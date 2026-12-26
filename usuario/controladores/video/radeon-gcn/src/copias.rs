@@ -88,6 +88,9 @@ pub enum Tarea {
 pub struct Copias {
     bloque: Bloque,
     sdma: bool,
+    /// El microcódigo de SDMA, leído una vez: al volver de dormir el disco
+    /// puede no estar todavía.
+    ucode: Option<Microcodigo>,
     /// Próxima palabra del anillo.
     escritura: u32,
     /// Palabras puestas desde la última vez que el motor quedó sin nada.
@@ -97,15 +100,18 @@ pub struct Copias {
 }
 
 impl Copias {
-    pub fn nueva(gmc: &mut Gmc, chip: Chip) -> Result<Copias, Fallo> {
+    pub fn nueva(gmc: &mut Gmc, firmware: &Firmware, chip: Chip) -> Result<Copias, Fallo> {
         if chip.familia() == Familia::Vi {
             return Err(Fallo::no_soportado(
                 "copiar en Volcanic Islands y Polaris (el microcódigo de SDMA lo carga el SMU, y este módulo no lo arranca)",
             ));
         }
+        let sdma = chip.familia() == Familia::Ci;
+        let ucode = if sdma { Some(Microcodigo::leer(firmware, chip, "sdma")?) } else { None };
         Ok(Copias {
             bloque: gmc.reservar_sistema(u64::from(ANILLO) * 4 + 4096)?,
-            sdma: chip.familia() == Familia::Ci,
+            sdma,
+            ucode,
             escritura: 0,
             ocupadas: 0,
             emitida: 0,
@@ -129,11 +135,10 @@ impl Copias {
 
     /// Carga el microcódigo si lo pide, pone el anillo y comprueba que el motor
     /// conteste.
-    pub fn encender(&mut self, gmc: &Gmc, firmware: &Firmware, chip: Chip) -> Result<(), Fallo> {
+    pub fn encender(&mut self, gmc: &Gmc) -> Result<(), Fallo> {
         self.detener(gmc);
         let m = &gmc.mmio;
-        if self.sdma {
-            let ucode = Microcodigo::leer(firmware, chip, "sdma")?;
+        if let Some(ucode) = &self.ucode {
             m.escribir(SDMA0_UCODE_ADDR, 0);
             for palabra in ucode.palabras() {
                 m.escribir(SDMA0_UCODE_DATA, palabra);
@@ -178,7 +183,7 @@ impl Copias {
 
     /// Reinicia el motor colgado y lo vuelve a encender. Lo que estaba en el
     /// anillo se pierde.
-    pub fn reiniciar(&mut self, gmc: &Gmc, firmware: &Firmware, chip: Chip) -> Result<(), Fallo> {
+    pub fn reiniciar(&mut self, gmc: &Gmc) -> Result<(), Fallo> {
         self.detener(gmc);
         let m = &gmc.mmio;
         let bits = REINICIO_DMA | REINICIO_DMA1;
@@ -188,7 +193,7 @@ impl Copias {
         m.cambiar(reg::SRBM_SOFT_RESET, bits, 0);
         let _ = m.leer(reg::SRBM_SOFT_RESET);
         espera::pausa_us(50);
-        self.encender(gmc, firmware, chip)
+        self.encender(gmc)
     }
 
     fn leida(&self) -> u32 {

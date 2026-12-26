@@ -21,6 +21,7 @@ use crate::microcodigo::Microcodigo;
 use crate::mmio::Mmio;
 use crate::reg;
 
+const SENAL: u32 = 0x5a3c_96e1;
 const PAGINA: u64 = 4096;
 /// Lo que ocupa la tabla de la memoria del sistema que ve la gráfica.
 const GART_BYTES: u64 = 256 << 20;
@@ -165,7 +166,9 @@ pub struct Gmc {
 
 impl Gmc {
     /// Lee cómo dejó el firmware la memoria y prepara el reparto. No toca nada.
-    pub fn abrir(aparato: &Aparato, mmio: Rc<Mmio>) -> Result<Gmc, Fallo> {
+    /// `ocupado` son los rangos (dirección en el espacio de la gráfica y largo)
+    /// que ya muestra una pantalla: nada se reserva encima de ellos.
+    pub fn abrir(aparato: &Aparato, mmio: Rc<Mmio>, ocupado: &[(u64, u64)]) -> Result<Gmc, Fallo> {
         let base_video = u64::from(mmio.leer(reg::MC_VM_FB_LOCATION) & 0xffff) << 24;
         let megas = mmio.leer(reg::CONFIG_MEMSIZE);
         if megas == 0 || megas == u32::MAX {
@@ -184,6 +187,13 @@ impl Gmc {
         let mut libres = Libres::de(0, visible);
         if visible == video {
             libres.apartar(visible.saturating_sub(RESERVA_ALTA.min(visible / 4)), RESERVA_ALTA);
+        }
+        // El modo VGA de la placa usa el principio de la memoria.
+        libres.apartar(0, 256 << 10);
+        for &(direccion, largo) in ocupado {
+            if let Some(desde) = direccion.checked_sub(base_video) {
+                libres.apartar(desde & !(PAGINA - 1), largo.saturating_add(2 * PAGINA - 1) & !(PAGINA - 1));
+            }
         }
         let dma = Dma::nuevo(aparato, 40)?;
         aparato.bus_maestro(true).con("AparatoBusMaestro")?;
@@ -337,9 +347,53 @@ impl Gmc {
     }
 
     pub fn poner_cero(&self, desde: u64, largo: u64) {
-        for n in (0..largo).step_by(4) {
-            self.escribir32(desde.saturating_add(n), 0);
+        if desde.saturating_add(largo) <= self.visible {
+            const CEROS: [u8; 4096] = [0; 4096];
+            let mut hecho = 0;
+            while hecho < largo {
+                let ahora = (largo - hecho).min(4096);
+                self.mapa.copiar_a((desde + hecho) as usize, &CEROS[..ahora as usize]);
+                hecho += ahora;
+            }
         }
+    }
+
+    /// Escribe bytes en la memoria de video (de a 4, desde una dirección
+    /// múltiplo de 4).
+    pub fn escribir_video(&self, desde: u64, datos: &[u8]) {
+        if desde % 4 == 0 && desde.saturating_add(datos.len().next_multiple_of(4) as u64) <= self.visible {
+            self.mapa.copiar_a(desde as usize, datos);
+        }
+    }
+
+    /// La dirección de bus de la página a la que van los accesos perdidos.
+    pub fn perdida_bus(&self) -> u64 {
+        self.perdida.bus()
+    }
+
+    /// Copia la tabla del GART a la memoria del procesador, antes de dormir.
+    pub fn guardar_tabla(&self) -> Vec<u8> {
+        let mut copia = alloc::vec![0u8; (GART_BYTES / PAGINA * 8) as usize];
+        self.invalidar_hdp();
+        self.mapa.copiar_de(self.gart.tabla as usize, &mut copia);
+        copia
+    }
+
+    pub fn reponer_tabla(&self, copia: &[u8]) {
+        let largo = copia.len().min((GART_BYTES / PAGINA * 8) as usize);
+        self.mapa.copiar_a(self.gart.tabla as usize, &copia[..largo]);
+    }
+
+    /// Deja una señal en la memoria de video; si al volver sigue ahí, no se
+    /// perdió nada.
+    pub fn marcar(&self) {
+        self.escribir32(self.rasguno, SENAL);
+        self.vaciar_hdp();
+    }
+
+    pub fn conserva(&self) -> bool {
+        self.invalidar_hdp();
+        self.leer32(self.rasguno) == SENAL
     }
 
     /// Memoria del sistema en cero, puesta en el GART.

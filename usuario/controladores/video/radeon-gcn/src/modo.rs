@@ -328,6 +328,43 @@ pub struct Encendida {
 }
 
 impl Consola<'_> {
+    /// Lo que dejó encendido el firmware, para poder apagarlo como lo propio.
+    /// `reloj_khz` es el de píxel, o el de símbolo en DisplayPort.
+    pub fn heredada(&self, camino: &Camino, dig: u8, senal: u8, reloj_khz: u32, carriles: u8) -> Encendida {
+        let mut phy = self.phy(camino, dig_de(camino).unwrap_or(dig), senal, reloj_khz, pll::NINGUNO);
+        if carriles != 0 {
+            phy.carriles = carriles;
+        }
+        Encendida { dig, enlace: None, phy }
+    }
+
+    /// Prepara un transmisor que todavía no arrancó nadie.
+    pub fn iniciar_transmisor(&self, camino: &Camino) -> Result<(), Fallo> {
+        let Some(dig) = dig_de(camino) else { return Ok(()) };
+        let phy = self.phy(camino, dig, modo_senal::DP, 0, pll::NINGUNO);
+        self.ordenes.borrow_mut().transmisor(self.mmio, &phy, accion_tx::INICIAR, 0)
+    }
+
+    /// Frecuencia variable: la tubería alarga cada imagen hasta `maximo` líneas
+    /// esperando el volteo que viene; sin él, vuelve a las de su modo.
+    pub fn frecuencia_variable(&self, crtc: u8, lineas: Option<(u32, u32)>) {
+        let b = base_crtc(self.dce, crtc);
+        let (minimo, maximo, control) = match lineas {
+            // Los dos límites salen de sus registros.
+            Some((minimo, maximo)) => (minimo.saturating_sub(1), maximo.saturating_sub(1), 1 | 1 << 4),
+            None => (0, 0, 0),
+        };
+        self.mmio.escribir(b + reg::CRTC_V_TOTAL_MIN, minimo);
+        self.mmio.escribir(b + reg::CRTC_V_TOTAL_MAX, maximo);
+        self.mmio.escribir(b + reg::CRTC_V_TOTAL_CONTROL, control);
+    }
+
+    /// El modo de codificación con que anda un transmisor (`ordenes::modo_senal`).
+    pub fn modo_de_transmisor(&self, transmisor: u8) -> u8 {
+        let be = if self.dce < Dce::V10 { DIG_BE_CNTL_DCE8 } else { DIG_BE_CNTL_DCE10 };
+        (self.mmio.leer(be + base_dig(self.dce, transmisor)) >> 16 & 7) as u8
+    }
+
     fn phy(&self, camino: &Camino, dig: u8, senal: u8, pixel_khz: u32, pll: u8) -> Transmisor {
         let doble = matches!(camino.tipo, TipoConector::Dvi) && camino.doble_enlace && pixel_khz > 165_000;
         let dp = senal == modo_senal::DP;

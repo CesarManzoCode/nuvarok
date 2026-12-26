@@ -11,6 +11,7 @@
 //! | `memoria` | memoria de video, GART y búferes |
 //! | `salidas` | conectores, detección, I²C, AUX y enlace DisplayPort |
 //! | `modo`, `planos`, `audio` | tuberías, imagen, puntero, gama y sonido |
+//! | `pantallas` | qué muestra cada salida y cómo cambia |
 //! | `ih` | interrupciones |
 //! | `energia` | temperatura y ventilador |
 //! | `copias` | el motor de copias |
@@ -33,6 +34,7 @@ mod microcodigo;
 mod mmio;
 mod modo;
 mod ordenes;
+mod pantallas;
 mod planos;
 mod pll;
 mod reg;

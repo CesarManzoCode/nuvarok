@@ -119,13 +119,22 @@ fn de_registros(mmio: &Mmio, chip: Chip) -> Result<Vec<u8>, Fallo> {
 }
 
 /// El BIOS de video; si ninguna copia vale, por qué cada una.
-pub fn leer(aparato: &Aparato, gmc: &Gmc, chip: Chip, recurso: Option<&Recurso>) -> Result<Bios, Fallo> {
+pub fn leer(
+    aparato: &Aparato,
+    mmio: &Mmio,
+    gmc: Option<&Gmc>,
+    chip: Chip,
+    recurso: Option<&Recurso>,
+) -> Result<Bios, Fallo> {
     let mut razones = String::new();
     let intentos: [(&str, &dyn Fn() -> Result<Vec<u8>, Fallo>); 4] = [
-        ("memoria de video", &|| de_video(gmc)),
+        ("memoria de video", &|| match gmc {
+            Some(g) => de_video(g),
+            None => Err(error(String::from("la gráfica todavía no está en marcha"))),
+        }),
         ("sombra de la ROM en 0xC0000", &|| fisica(recurso, SOMBRA, "0xC0000")),
         ("ROM de expansión", &|| de_expansion(aparato, recurso)),
-        ("ROM leída por registros", &|| de_registros(&gmc.mmio, chip)),
+        ("ROM leída por registros", &|| de_registros(mmio, chip)),
     ];
     for (origen, leer) in intentos {
         match leer().and_then(validar) {

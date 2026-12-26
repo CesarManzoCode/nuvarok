@@ -1,0 +1,1463 @@
+//! Lo que ve el servicio `video`: arranca la gráfica sin cambiar lo que se ve,
+//! lleva la cuenta de los búferes y traduce cada pedido a las partes del módulo.
+
+use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::rc::Rc;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+use core::cell::RefCell;
+
+use biblioteca::interfaz::Paquete;
+use biblioteca::{Aparato, Memoria};
+use controlador::familias::Comun;
+use controlador::familias::video::*;
+use controlador::modulo::Diario;
+use controlador::pci::Vectores;
+use controlador::{Causa, Con, Contexto, Fallo, Firmware, espera};
+use pantalla::ddc::{Datos, Tramo};
+use pantalla::edid::Edid;
+use pantalla::enlace::{self, Capacidades as CapacidadesDp};
+
+use crate::audio;
+use crate::bios;
+use crate::chip::{Chip, Dce, Familia};
+use crate::copias::{Copias, Tarea};
+use crate::energia;
+use crate::ih::Ih;
+use crate::memoria::{Almacen, Bloque, Gmc};
+use crate::mmio::Mmio;
+use crate::modo;
+use crate::ordenes::{Ordenes, modo_senal};
+use crate::pantallas::{Activa, Cursor, Pantallas, Placa, mismos_tiempos, no_hay, tipo_de_senal};
+use crate::planos;
+use crate::pll::{self, EnUso};
+use crate::reg;
+use crate::salidas;
+use crate::tablas::{self, Relojes};
+
+/// `BIOS_SCRATCH_7`: el BIOS marca aquí que la gráfica ya está en marcha.
+const BIOS_SCRATCH_7: u32 = 0x05d0;
+const EN_MARCHA: u32 = 1 << 9;
+/// Las revisiones con que el identificador 67FF es un Polaris 10.
+const REVISIONES_67FF_POLARIS10: [u64; 4] = [0xe3, 0xe7, 0xf3, 0xf7];
+/// Lo que se espera a un motor de copias.
+const PLAZO_COPIAS_US: u64 = 2_000_000;
+const LADO_MAXIMO: u32 = 16384;
+
+struct Bufer {
+    bloque: Bloque,
+    forma: Option<Forma>,
+    paso: u32,
+}
+
+/// Lo que un cambio le hace a una salida.
+struct Paso {
+    salida: usize,
+    /// `None`: queda apagada.
+    destino: Option<Activa>,
+    /// Hay que encenderla de nuevo.
+    modo: bool,
+}
+
+struct Radeon {
+    chip: Chip,
+    aparato: Aparato,
+    mmio: Rc<Mmio>,
+    gmc: Gmc,
+    pantallas: Pantallas,
+    /// Lo que dejó el firmware en cada salida que encendió.
+    de_firmware: Vec<(usize, Activa)>,
+    firmware: Firmware,
+    diario: Diario,
+    origen_del_bios: String,
+    bufers: BTreeMap<u32, Bufer>,
+    siguiente_bufer: u32,
+    ih: Option<Ih>,
+    vectores: Option<Vectores>,
+    copias: Option<Copias>,
+    pendientes: Vec<Suceso>,
+    /// Sube cada vez que se reinicia el motor de copias: las vallas de antes
+    /// ya no dicen nada.
+    epoca: u64,
+    /// La tanda de copias que no avanza y desde cuándo (ns).
+    atascada: Option<(u32, i64)>,
+    ausente: bool,
+    /// La tabla del GART guardada al dormir.
+    dormida: Option<Vec<u8>>,
+}
+
+// SEGURIDAD: lo que no es `Send` son el `Rc` de los registros y las celdas, y
+// todos viven dentro de esta estructura: pasan juntos de un hilo a otro. El
+// servicio llama al controlador desde un solo hilo a la vez.
+unsafe impl Send for Radeon {}
+
+/// Si el firmware de la máquina (o el BIOS de la tarjeta) ya arrancó la gráfica.
+fn publicada(mmio: &Mmio, chip: Chip) -> bool {
+    if chip.familia() == Familia::Si {
+        let megas = mmio.leer(reg::CONFIG_MEMSIZE);
+        megas != 0 && megas != u32::MAX
+    } else {
+        mmio.leer(BIOS_SCRATCH_7) & EN_MARCHA != 0
+    }
+}
+
+/// La memoria que están mostrando las tuberías, para no reservar encima.
+fn a_la_vista(mmio: &Mmio, chip: Chip) -> Vec<(u64, u64)> {
+    let Some(dce) = chip.dce() else { return Vec::new() };
+    let mut rangos = Vec::new();
+    for crtc in 0..chip.tuberias() as u8 {
+        if !modo::encendida(mmio, dce, crtc) {
+            continue;
+        }
+        let b = modo::base_crtc(dce, crtc);
+        let direccion = u64::from(mmio.leer(b + reg::GRPH_PRIMARY_SURFACE_ADDRESS_HIGH)) << 32
+            | u64::from(mmio.leer(b + reg::GRPH_PRIMARY_SURFACE_ADDRESS) & !0xff);
+        let paso = u64::from(mmio.leer(b + reg::GRPH_PITCH) & 0x7fff) * 4;
+        let alto = modo::leer_tiempos(mmio, dce, crtc).map_or(4096, |m| u64::from(m.alto));
+        rangos.push((direccion, paso * alto));
+    }
+    rangos
+}
+
+pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
+    let Contexto { aparato, avisos, firmware, mut diario, recursos, dato, .. } = contexto;
+    let aparato = aparato.pci()?;
+    let mut chip = Chip::de_numero(dato)
+        .ok_or_else(|| Fallo::nuevo(Causa::Argumento, format!("la regla dio el número de chip {dato}, que no existe")))?;
+    if chip == Chip::Polaris11 {
+        let identificador = aparato.config_leer(2, 2).con("AparatoConfigLeer(identificador)")?;
+        let revision = aparato.config_leer(8, 1).con("AparatoConfigLeer(revisión)")?;
+        if identificador == 0x67ff && REVISIONES_67FF_POLARIS10.contains(&revision) {
+            chip = Chip::Polaris10;
+        }
+    }
+    let recurso = recursos.iter().find(|(n, _)| n == "memoria-fisica").map(|(_, r)| r);
+    let mmio = Rc::new(Mmio::abrir(&aparato, chip)?);
+    let en_marcha = publicada(&mmio, chip);
+    let ocupado = if en_marcha { a_la_vista(&mmio, chip) } else { Vec::new() };
+    // Sin la gráfica en marcha no se sabe cuánta memoria tiene.
+    let gmc = if en_marcha { Some(Gmc::abrir(&aparato, mmio.clone(), &ocupado)?) } else { None };
+    let bios = bios::leer(&aparato, &mmio, gmc.as_ref(), chip, recurso)?;
+    let origen_del_bios = bios.origen;
+    diario.anotar(format!("{}; BIOS de video: {origen_del_bios}", chip.nombre()));
+    let mut ordenes = Ordenes::nuevas(bios.atom);
+    if !en_marcha {
+        ordenes.poner_en_marcha(&mmio).con("ASIC_Init")?;
+        diario.anotar("la gráfica estaba sin arrancar: ASIC_Init del BIOS");
+    }
+    let mut gmc = match gmc {
+        Some(g) => g,
+        None => Gmc::abrir(&aparato, mmio.clone(), &[])?,
+    };
+    if let Err(f) = gmc.cargar_microcodigo(&firmware, chip) {
+        diario.avisar(format!("microcódigo del controlador de memoria: {f}"));
+    }
+    gmc.encender(true)?;
+    diario.anotar(format!("memoria de video: {} MiB, {} a la vista", gmc.video >> 20, gmc.visible >> 20));
+
+    let relojes = if chip.dce().is_some() { tablas::relojes(ordenes.atom())? } else { Relojes::default() };
+    let lineas = match tablas::lineas_i2c(ordenes.atom()) {
+        Ok(l) => l,
+        Err(f) => {
+            diario.avisar(format!("líneas I²C de la placa: {f}"));
+            Vec::new()
+        }
+    };
+    let placa = Placa {
+        chip,
+        dce: chip.dce().unwrap_or(Dce::V6),
+        mmio: mmio.clone(),
+        ordenes: RefCell::new(ordenes),
+        relojes,
+        lineas,
+    };
+    if !en_marcha && chip.dce().is_some() {
+        // Sin la pata de enchufe: aquí solo importan los transmisores.
+        let caminos = tablas::caminos(placa.ordenes.borrow().atom(), 0)?;
+        for camino in &caminos {
+            if let Err(f) = placa.consola().iniciar_transmisor(camino) {
+                diario.avisar(format!("arrancar un transmisor: {f}"));
+            }
+        }
+    }
+    let mut avisados = Vec::new();
+    let pantallas = Pantallas::abrir(placa, &mut avisados)?;
+    for a in avisados {
+        diario.avisar(a);
+    }
+    let de_firmware =
+        pantallas.salidas.iter().enumerate().filter_map(|(i, s)| s.activa.clone().map(|a| (i, a))).collect();
+
+    let interrupciones = (|| -> Result<(Ih, Vectores), Fallo> {
+        let vectores = Vectores::pedir(&aparato, &avisos, 0, 1, 1)?;
+        let mut ih = Ih::nuevo(&mut gmc, chip.familia())?;
+        ih.encender(&mmio, gmc.perdida_bus(), !vectores.es_linea())?;
+        Ok((ih, vectores))
+    })();
+    let (ih, vectores) = match interrupciones {
+        Ok((ih, v)) => {
+            diario.anotar(format!("interrupciones por {}", v.nombre()));
+            (Some(ih), Some(v))
+        }
+        Err(f) => {
+            diario.avisar(format!("sin interrupciones, se sondea: {f}"));
+            (None, None)
+        }
+    };
+    let copias = Copias::nueva(&mut gmc, &firmware, chip).and_then(|mut c| c.encender(&gmc).map(|()| c));
+    let copias = match copias {
+        Ok(c) => {
+            diario.anotar(format!("copias por {}", c.nombre()));
+            Some(c)
+        }
+        Err(f) => {
+            diario.anotar(format!("sin motor de copias: {f}"));
+            None
+        }
+    };
+
+    Ok(Box::new(Radeon {
+        chip,
+        aparato,
+        mmio,
+        gmc,
+        pantallas,
+        de_firmware,
+        firmware,
+        diario,
+        origen_del_bios,
+        bufers: BTreeMap::new(),
+        siguiente_bufer: 1,
+        ih,
+        vectores,
+        copias,
+        pendientes: Vec::new(),
+        epoca: 0,
+        atascada: None,
+        ausente: false,
+        dormida: None,
+    }))
+}
+
+fn argumento(texto: impl Into<String>) -> Fallo {
+    Fallo::nuevo(Causa::Argumento, texto)
+}
+
+impl Radeon {
+    fn indice(&self, conector: u32) -> Result<usize, Fallo> {
+        let i = (conector as usize).wrapping_sub(1);
+        if i < self.pantallas.salidas.len() {
+            Ok(i)
+        } else {
+            Err(argumento(format!("no hay un conector {conector}")))
+        }
+    }
+
+    fn activa(&self, i: usize) -> Result<&Activa, Fallo> {
+        self.pantallas
+            .salidas
+            .get(i)
+            .and_then(|s| s.activa.as_ref())
+            .ok_or_else(|| argumento(format!("el conector {} no está encendido", i + 1)))
+    }
+
+    fn bufer(&self, id: u32) -> Result<&Bufer, Fallo> {
+        self.bufers.get(&id).ok_or_else(|| argumento(format!("no existe el búfer {id}")))
+    }
+
+    /// Un búfer que la pantalla puede leer.
+    fn superficie(&self, id: u32) -> Result<Superficie, Fallo> {
+        let b = self.bufer(id)?;
+        let Almacen::Video { .. } = b.bloque.almacen else {
+            return Err(argumento(format!("el búfer {id} está en memoria del sistema: la pantalla no lo lee")));
+        };
+        let Some(forma) = b.forma else {
+            return Err(argumento(format!("el búfer {id} no tiene forma de imagen")));
+        };
+        let formato =
+            forma.formato.pixel().ok_or_else(|| Fallo::no_soportado("mostrar ese formato de píxel"))?;
+        let s = Superficie { direccion: b.bloque.direccion, ancho: forma.ancho, alto: forma.alto, paso: b.paso, formato };
+        planos::comprobar_superficie(&s)?;
+        Ok(s)
+    }
+
+    // --- Planear un cambio ----------------------------------------------------------------
+
+    fn senal_para(&mut self, i: usize, monitor: Option<&[u8]>) -> Result<u8, Fallo> {
+        let camino = self.pantallas.salidas[i].camino.clone();
+        if modo::analogica(&camino) {
+            return Ok(modo_senal::CRT);
+        }
+        let bytes = match monitor {
+            Some(b) => Some(b.to_vec()),
+            None => self.pantallas.edid_guardado(i).ok(),
+        };
+        let hdmi = bytes.and_then(|b| Edid::leer(&b).ok()).is_some_and(|e| e.es_hdmi());
+        let displayport = self.pantallas.placa.enlazado(&camino).es_displayport();
+        Ok(self.pantallas.placa.consola().senal(&camino, displayport, hdmi))
+    }
+
+    /// Que el modo lo declare el monitor (o sea el del firmware) y que la salida
+    /// pueda con su reloj.
+    fn validar_modo(&mut self, i: usize, m: &Modo, senal: u8, monitor: Option<&[u8]>) -> Result<(), Fallo> {
+        if m.entrelazado {
+            return Err(Fallo::no_soportado("un modo entrelazado"));
+        }
+        let en_orden = |visible: u32, inicio: u32, fin: u32, total: u32| {
+            visible > 0 && visible <= inicio && inicio <= fin && fin <= total && total <= LADO_MAXIMO
+        };
+        if m.reloj_khz == 0
+            || !en_orden(m.ancho, m.h_sinc_inicio, m.h_sinc_fin, m.h_total)
+            || !en_orden(m.alto, m.v_sinc_inicio, m.v_sinc_fin, m.v_total)
+        {
+            return Err(argumento(format!("el modo {m:?} no es coherente")));
+        }
+        if self.de_firmware.iter().any(|(n, a)| *n == i && mismos_tiempos(&a.modo, m)) {
+            return Ok(());
+        }
+        let bytes = match monitor {
+            Some(b) => Some(b.to_vec()),
+            None => self.pantallas.edid_guardado(i).ok(),
+        };
+        let edid = bytes.and_then(|b| Edid::leer(&b).ok());
+        let camino = self.pantallas.salidas[i].camino.clone();
+        let mut declarado = edid.as_ref().is_some_and(|e| e.modos().iter().any(|d| mismos_tiempos(d, m)));
+        if camino.tipo == TipoConector::Lvds {
+            let panel = tablas::modo_del_panel(self.pantallas.placa.ordenes.borrow().atom());
+            declarado |= panel.is_some_and(|p| mismos_tiempos(&p, m));
+        }
+        if !declarado {
+            return Err(argumento(format!("el monitor no declara el modo {}×{} a {} kHz", m.ancho, m.alto, m.reloj_khz)));
+        }
+        let pantalla_khz = self.pantallas.placa.relojes.pantalla_khz;
+        if pantalla_khz != 0 && m.reloj_khz > pantalla_khz {
+            return Err(Fallo::nuevo(
+                Causa::NoSoportado,
+                format!("{} kHz pasa del reloj del bloque de pantalla ({pantalla_khz} kHz)", m.reloj_khz),
+            ));
+        }
+        let tope = match senal {
+            modo_senal::DP => {
+                let edp = camino.tipo == TipoConector::Edp;
+                let enlazado = self.pantallas.placa.enlazado(&camino);
+                let mut aux = enlazado.aux().ok_or_else(|| Fallo::protocolo("el conector no tiene canal AUX"))?;
+                let capacidades = CapacidadesDp::leer(&mut aux, edp).con("lectura del DPCD")?;
+                let limites = salidas::limites_dp(camino.hbr2);
+                if enlace::candidatos(&capacidades, &limites, m.reloj_khz, 24 * 16, false).is_empty() {
+                    return Err(Fallo::nuevo(
+                        Causa::NoSoportado,
+                        format!("ningún enlace DisplayPort alcanza para {} kHz: {}", m.reloj_khz, capacidades.describir()),
+                    ));
+                }
+                return Ok(());
+            }
+            modo_senal::HDMI => edid.map_or(165_000, |e| e.reloj_tmds_maximo_khz()).min(340_000),
+            modo_senal::DVI if camino.doble_enlace && camino.tipo == TipoConector::Dvi => 330_000,
+            modo_senal::DVI => 165_000,
+            _ => 400_000,
+        };
+        if m.reloj_khz > tope {
+            return Err(Fallo::nuevo(
+                Causa::NoSoportado,
+                format!("{} kHz no sale por esta conexión (hasta {tope} kHz)", m.reloj_khz),
+            ));
+        }
+        Ok(())
+    }
+
+    /// El estado al que un cambio lleva su salida.
+    fn planear_uno(&mut self, c: &CambioPantalla, i: usize, ocupadas: &mut Vec<u8>) -> Result<Paso, Fallo> {
+        let actual = self.pantallas.salidas[i].activa.clone();
+        let mut enciende = false;
+        let mut destino = match &c.senal {
+            Some(Senal::Apagar) => {
+                if actual.is_none() {
+                    return Err(argumento(format!("el conector {} ya está apagado", c.conector)));
+                }
+                if !c.planos.is_empty() || c.cursor.is_some() || c.gama.is_some() || c.variable == Some(true) {
+                    return Err(argumento("una pantalla que se apaga no cambia nada más"));
+                }
+                return Ok(Paso { salida: i, destino: None, modo: false });
+            }
+            Some(Senal::Encender(e)) => {
+                if !matches!(e.bits, 0 | 8) || e.hdr.is_some() {
+                    return Err(Fallo::no_soportado("más de 8 bits por color o HDR en el cable"));
+                }
+                if !matches!(e.codificacion, Codificacion::Automatica | Codificacion::Rgb)
+                    || e.colorimetria != Colorimetria::Normal
+                {
+                    return Err(Fallo::no_soportado("otra codificación que RGB en el cable"));
+                }
+                enciende = true;
+                let senal = self.senal_para(i, e.monitor.as_deref())?;
+                self.validar_modo(i, &e.modo, senal, e.monitor.as_deref())?;
+                let crtc = match &actual {
+                    Some(a) => a.crtc,
+                    None => {
+                        let crtc = self
+                            .pantallas
+                            .tuberia_libre(ocupadas)
+                            .ok_or_else(|| Fallo::nuevo(Causa::NoSoportado, "no quedan tuberías libres"))?;
+                        ocupadas.push(crtc);
+                        crtc
+                    }
+                };
+                let mut d = Activa::nueva(crtc, e.modo, senal);
+                if let Some(a) = &actual {
+                    d.superficie = a.superficie;
+                    d.imagen = a.imagen;
+                    d.origen = a.origen;
+                    d.cursor = a.cursor;
+                    d.posicion = a.posicion;
+                    d.gama = a.gama.clone();
+                    d.avisar = a.avisar;
+                    d.variable = a.variable;
+                }
+                d
+            }
+            None => actual.clone().ok_or_else(|| argumento(format!("el conector {} no está encendido", c.conector)))?,
+        };
+
+        for p in &c.planos {
+            match (p.plano, &p.estado) {
+                (ClasePlano::Primario, Some(e)) => {
+                    if e.giro != Giro::Ninguno || e.alfa != 255 {
+                        return Err(Fallo::no_soportado("girar o transparentar el plano principal"));
+                    }
+                    let s = self.superficie(e.bufer)?;
+                    let entera = EnPantalla { x: 0, y: 0, ancho: destino.modo.ancho, alto: destino.modo.alto };
+                    if e.destino.is_some_and(|d| d != entera)
+                        || e.origen.is_some_and(|z| z.ancho != destino.modo.ancho || z.alto != destino.modo.alto)
+                    {
+                        return Err(Fallo::no_soportado("escalar o mover el plano principal"));
+                    }
+                    destino.superficie = Some(s);
+                    destino.imagen = Some(e.bufer);
+                    destino.origen = e.origen.map_or((0, 0), |z| (z.x, z.y));
+                }
+                (ClasePlano::Primario, None) => {
+                    return Err(Fallo::no_soportado("quitar el plano principal sin apagar la pantalla"));
+                }
+                (ClasePlano::Superpuesto(_), None) => {}
+                (ClasePlano::Superpuesto(_), Some(_)) => return Err(Fallo::no_soportado("los planos superpuestos")),
+            }
+        }
+        if let Some(cursor) = &c.cursor {
+            destino.cursor = match cursor {
+                Some(f) => {
+                    self.revisar_cursor(f.bufer)?;
+                    Some(Cursor { bufer: f.bufer, punta: f.punta })
+                }
+                None => None,
+            };
+        }
+        if let Some(gama) = &c.gama {
+            if let Some(g) = gama {
+                if g.rojo.len() < 2 || g.verde.len() != g.rojo.len() || g.azul.len() != g.rojo.len() {
+                    return Err(argumento("la gama pide tres curvas del mismo largo, de dos entradas o más"));
+                }
+            }
+            destino.gama = gama.clone();
+        }
+        if c.matriz.as_ref().is_some_and(Option::is_some) {
+            return Err(Fallo::no_soportado("la matriz de color"));
+        }
+        match c.variable {
+            Some(true) => destino.variable = Some(self.minimo_variable(i, destino.senal)?),
+            Some(false) => destino.variable = None,
+            None => {}
+        }
+
+        let Some(s) = destino.superficie else {
+            return Err(argumento("encender una pantalla pide qué mostrar en el plano principal"));
+        };
+        let cabe = |desde: u32, largo: u32, lado: u32| desde.checked_add(largo).is_some_and(|f| f <= lado);
+        if !cabe(destino.origen.0, destino.modo.ancho, s.ancho) || !cabe(destino.origen.1, destino.modo.alto, s.alto) {
+            return Err(argumento(format!(
+                "la imagen de {}×{} no cubre el modo {}×{}",
+                s.ancho, s.alto, destino.modo.ancho, destino.modo.alto
+            )));
+        }
+        // La que dejó el firmware escalando hay que encenderla de nuevo.
+        let escalada = actual.as_ref().is_some_and(|a| {
+            a.heredada && a.superficie.is_none_or(|s| (s.ancho, s.alto) != (a.modo.ancho, a.modo.alto))
+        });
+        let modo = enciende
+            && actual.as_ref().is_none_or(|a| {
+                escalada || a.senal != destino.senal || !mismos_tiempos(&a.modo, &destino.modo)
+            });
+        // Sin encender de nuevo, sigue el modo que ya anda.
+        if !modo {
+            if let Some(a) = &actual {
+                destino.modo = a.modo;
+            }
+        }
+        Ok(Paso { salida: i, destino: Some(destino), modo })
+    }
+
+    /// Todos los pasos de un cambio, con lo que hay que comprobar entre ellos.
+    fn planear(&mut self, cambios: &[CambioPantalla]) -> Result<Vec<Paso>, Fallo> {
+        if self.chip.dce().is_none() {
+            return Err(Fallo::no_soportado("este chip no tiene salidas de video"));
+        }
+        let mut ocupadas: Vec<u8> =
+            self.pantallas.salidas.iter().filter_map(|s| s.activa.as_ref().map(|a| a.crtc)).collect();
+        for c in cambios {
+            if matches!(c.senal, Some(Senal::Apagar)) {
+                let i = self.indice(c.conector)?;
+                if let Some(a) = &self.pantallas.salidas[i].activa {
+                    ocupadas.retain(|&x| x != a.crtc);
+                }
+            }
+        }
+        let mut pasos: Vec<Paso> = Vec::new();
+        for c in cambios {
+            let i = self.indice(c.conector)?;
+            if pasos.iter().any(|p| p.salida == i) {
+                return Err(argumento(format!("el conector {} aparece dos veces", c.conector)));
+            }
+            let paso = self.planear_uno(c, i, &mut ocupadas)?;
+            pasos.push(paso);
+        }
+        // No se sabe qué PLL usa lo del firmware: antes de repartirlos, lo que
+        // quede del firmware se enciende también por este módulo.
+        if pasos.iter().any(|p| p.modo) {
+            for (i, s) in self.pantallas.salidas.iter().enumerate() {
+                if pasos.iter().any(|p| p.salida == i) {
+                    continue;
+                }
+                if let Some(a) = s.activa.as_ref().filter(|a| a.heredada) {
+                    pasos.push(Paso { salida: i, destino: Some(a.clone()), modo: true });
+                }
+            }
+        }
+        self.comprobar_conjunto(&pasos)?;
+        Ok(pasos)
+    }
+
+    /// Que las salidas que quedarían encendidas puedan andar a la vez.
+    fn comprobar_conjunto(&self, pasos: &[Paso]) -> Result<(), Fallo> {
+        let quedan: Vec<(usize, &Activa, bool)> = (0..self.pantallas.salidas.len())
+            .filter_map(|i| match pasos.iter().find(|p| p.salida == i) {
+                Some(p) => p.destino.as_ref().map(|a| (i, a, p.modo)),
+                None => self.pantallas.salidas[i].activa.as_ref().map(|a| (i, a, false)),
+            })
+            .collect();
+        let mut en_uso: Vec<EnUso> = quedan
+            .iter()
+            .filter(|(_, _, modo)| !modo)
+            .map(|(_, a, _)| EnUso { pll: a.pll, dp: a.senal == modo_senal::DP, reloj_khz: a.modo.reloj_khz })
+            .collect();
+        for (n, &(i, a, modo)) in quedan.iter().enumerate() {
+            let camino = &self.pantallas.salidas[i].camino;
+            let choca = quedan.iter().skip(n + 1).any(|&(j, b, _)| {
+                let otro = &self.pantallas.salidas[j].camino;
+                a.crtc == b.crtc || (otro.codificador, otro.enlace_b) == (camino.codificador, camino.enlace_b)
+            });
+            if choca {
+                return Err(Fallo::nuevo(
+                    Causa::NoSoportado,
+                    format!("el conector {} comparte transmisor o tubería con otro encendido", i + 1),
+                ));
+            }
+            if modo {
+                let dp = a.senal == modo_senal::DP;
+                let placa = &self.pantallas.placa;
+                let pll = pll::elegir(
+                    placa.chip,
+                    placa.dce,
+                    dp,
+                    a.modo.reloj_khz,
+                    camino.codificador,
+                    camino.enlace_b,
+                    &placa.relojes,
+                    &en_uso,
+                )
+                .ok_or_else(|| Fallo::nuevo(Causa::NoSoportado, "no quedan PLL para tantas frecuencias distintas"))?;
+                en_uso.push(EnUso { pll, dp, reloj_khz: a.modo.reloj_khz });
+            }
+        }
+        Ok(())
+    }
+
+    fn minimo_variable(&mut self, i: usize, senal: u8) -> Result<u32, Fallo> {
+        if senal != modo_senal::DP || self.pantallas.placa.dce < Dce::V8 {
+            return Err(Fallo::no_soportado("frecuencia variable fuera de DisplayPort o en Southern Islands"));
+        }
+        let bytes = self.pantallas.edid_guardado(i)?;
+        let edid = Edid::leer(&bytes).map_err(Fallo::from)?;
+        let rangos = edid.rangos.ok_or_else(|| Fallo::no_soportado("el monitor no dice entre qué frecuencias va"))?;
+        if rangos.v_maximo_hz <= rangos.v_minimo_hz + 10 {
+            return Err(Fallo::no_soportado("el monitor admite muy poco margen de frecuencia"));
+        }
+        let camino = self.pantallas.salidas[i].camino.clone();
+        let enlazado = self.pantallas.placa.enlazado(&camino);
+        let mut aux = enlazado.aux().ok_or_else(|| Fallo::protocolo("el conector no tiene canal AUX"))?;
+        if !CapacidadesDp::leer(&mut aux, camino.tipo == TipoConector::Edp).con("lectura del DPCD")?.variable {
+            return Err(Fallo::no_soportado("el monitor no anuncia frecuencia variable"));
+        }
+        Ok(rangos.v_minimo_hz)
+    }
+
+    // --- Puntero --------------------------------------------------------------------------
+
+    fn revisar_cursor(&self, bufer: u32) -> Result<(), Fallo> {
+        let lado = planos::lado_cursor(self.pantallas.placa.dce);
+        let b = self.bufer(bufer)?;
+        match (b.forma, &b.bloque.almacen) {
+            (Some(f), Almacen::Video { .. })
+                if f.formato == Formato::Argb8888 && f.ancho <= lado && f.alto <= lado =>
+            {
+                Ok(())
+            }
+            _ => Err(argumento(format!("el puntero es ARGB8888 de hasta {lado}×{lado} en memoria de video"))),
+        }
+    }
+
+    /// Lleva la forma del puntero de una salida a la memoria que lee la tubería.
+    fn copiar_cursor(&mut self, i: usize) -> Result<(), Fallo> {
+        let Some(cursor) = self.pantallas.salidas.get(i).and_then(|s| s.activa.as_ref()).and_then(|a| a.cursor) else {
+            self.pantallas.poner_puntero(i);
+            return Ok(());
+        };
+        let b = self.bufer(cursor.bufer)?;
+        let (Some(forma), Almacen::Video { desde }) = (b.forma, &b.bloque.almacen) else {
+            return Err(argumento("el búfer del puntero ya no sirve"));
+        };
+        let (desde, paso) = (*desde, u64::from(b.paso));
+        let lado = planos::lado_cursor(self.pantallas.placa.dce);
+        let mut filas = Vec::new();
+        for y in 0..forma.alto.min(lado) {
+            let mut fila = alloc::vec![0u8; forma.ancho.min(lado) as usize * 4];
+            self.gmc.leer_video(desde + u64::from(y) * paso, &mut fila)?;
+            filas.push(fila);
+        }
+        self.pantallas.escribir_cursor(&mut self.gmc, i, &filas)?;
+        self.pantallas.poner_puntero(i);
+        Ok(())
+    }
+
+    // --- Hacer un cambio ------------------------------------------------------------------
+
+    fn ejecutar(&mut self, pasos: &[Paso], ya: bool) -> Result<(), Fallo> {
+        // Primero se apaga lo que se va o cambia de modo: así quedan libres
+        // tuberías, PLL y transmisores.
+        for p in pasos.iter().filter(|p| p.modo || p.destino.is_none()) {
+            self.pantallas.apagar(p.salida)?;
+        }
+        for p in pasos {
+            let Some(destino) = &p.destino else { continue };
+            if p.modo {
+                self.pantallas.encender(p.salida, destino.clone())?;
+                self.copiar_cursor(p.salida)?;
+            } else {
+                let forma_del_cursor = destino.cursor.is_some();
+                self.pantallas.actualizar(p.salida, destino.clone(), ya)?;
+                if forma_del_cursor {
+                    self.copiar_cursor(p.salida)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Lleva una salida a un estado que ya tuvo.
+    fn volver(&mut self, i: usize, antes: Option<Activa>) -> Result<(), Fallo> {
+        let Some(antes) = antes else { return self.pantallas.apagar(i) };
+        let igual = self.pantallas.salidas[i].activa.as_ref().is_some_and(|a| {
+            a.crtc == antes.crtc && a.senal == antes.senal && mismos_tiempos(&a.modo, &antes.modo)
+        });
+        if igual {
+            self.pantallas.actualizar(i, antes, false)?;
+        } else {
+            self.pantallas.apagar(i)?;
+            self.pantallas.encender(i, antes)?;
+        }
+        self.copiar_cursor(i)
+    }
+
+    /// Las pantallas como las dejó el firmware.
+    fn como_el_firmware(&mut self) -> Vec<Fallo> {
+        let mut fallos = Vec::new();
+        let de_firmware = self.de_firmware.clone();
+        for i in 0..self.pantallas.salidas.len() {
+            self.apagar_sonido(i);
+            let Some(actual) = &self.pantallas.salidas[i].activa else { continue };
+            let sigue = de_firmware.iter().any(|(n, a)| {
+                *n == i && a.crtc == actual.crtc && a.senal == actual.senal && mismos_tiempos(&a.modo, &actual.modo)
+            });
+            if !sigue {
+                fallos.extend(self.pantallas.apagar(i).err());
+            }
+        }
+        for (i, a) in de_firmware {
+            fallos.extend(self.volver(i, Some(a)).err().map(|f| f.en("volver a la imagen del firmware")));
+        }
+        fallos
+    }
+
+    fn apagar_sonido(&mut self, i: usize) {
+        let (mmio, dce) = (self.mmio.clone(), self.pantallas.placa.dce);
+        let Some(a) = self.pantallas.salidas.get_mut(i).and_then(|s| s.activa.as_mut()) else { return };
+        if let (Some(pata), Some(hecha)) = (a.audio.take(), &a.hecha) {
+            audio::apagar(&mmio, dce, hecha.dig, pata);
+        }
+    }
+
+    // --- Vida ------------------------------------------------------------------------------
+
+    /// Reinicia el motor de copias colgado y dice cómo quedó.
+    fn recuperar_copias(&mut self) -> String {
+        let Some(c) = self.copias.as_mut() else { return String::from("no hay motor de copias") };
+        self.epoca += 1;
+        match c.reiniciar(&self.gmc) {
+            Ok(()) => format!("el motor {} no avanzaba: reiniciado", c.nombre()),
+            Err(f) => {
+                let texto = format!("FALLO: el motor de copias no volvió tras reiniciarlo: {f}");
+                self.copias = None;
+                texto
+            }
+        }
+    }
+
+    /// La valla que se da hacia afuera para una tanda de copias.
+    fn valla(&self, numero: u32) -> u64 {
+        self.epoca << 32 | u64::from(numero)
+    }
+
+    fn zona(&self, id: u32, z: &Zona2d) -> Result<(u64, u64), Fallo> {
+        let b = self.bufer(id)?;
+        let forma = b.forma.ok_or_else(|| argumento(format!("el búfer {id} no tiene forma de imagen")))?;
+        if forma.formato.pixel().is_none() {
+            return Err(Fallo::no_soportado("operar con ese formato de píxel"));
+        }
+        let cabe = |desde: u32, largo: u32, lado: u32| desde.checked_add(largo).is_some_and(|f| f <= lado);
+        if !cabe(z.x, z.ancho, forma.ancho) || !cabe(z.y, z.alto, forma.alto) {
+            return Err(argumento(format!("la zona {z:?} se sale del búfer de {}×{}", forma.ancho, forma.alto)));
+        }
+        let inicio = b.bloque.direccion + u64::from(z.y) * u64::from(b.paso) + u64::from(z.x) * 4;
+        Ok((inicio, u64::from(b.paso)))
+    }
+
+    fn probar_copias(&mut self) -> Result<String, Fallo> {
+        const LARGO: u64 = 64 << 10;
+        const DIBUJO: u32 = 0x1234_abcd;
+        if self.copias.is_none() {
+            return Err(Fallo::no_soportado("no hay motor de copias en este chip"));
+        }
+        let video = self.gmc.reservar_video(LARGO, 4096)?;
+        let sistema = match self.gmc.reservar_sistema(LARGO) {
+            Ok(s) => s,
+            Err(f) => {
+                self.gmc.soltar(video)?;
+                return Err(f);
+            }
+        };
+        let resultado = (|| -> Result<String, Fallo> {
+            let c = self.copias.as_mut().ok_or_else(|| Fallo::protocolo("sin motor de copias"))?;
+            self.gmc.vaciar_hdp();
+            let numero = c.hacer(
+                &self.gmc,
+                [
+                    Tarea::Rellenar { destino: video.direccion, valor: DIBUJO, bytes: LARGO },
+                    Tarea::Copiar { origen: video.direccion, destino: sistema.direccion, bytes: LARGO },
+                ],
+            )?;
+            c.esperar(&self.gmc, numero, PLAZO_COPIAS_US)?;
+            let t = sistema.tramos().ok_or_else(|| Fallo::protocolo("el bloque no es del sistema"))?;
+            for n in 0..LARGO as usize / 4 {
+                let leido = t.leer32(n * 4);
+                if leido != DIBUJO {
+                    return Err(Fallo::protocolo(format!("en el byte {:#x} llegó {leido:#010x}", n * 4)));
+                }
+            }
+            Ok(format!("{} KiB rellenados y copiados por {}", LARGO >> 10, c.nombre()))
+        })();
+        self.gmc.soltar(video)?;
+        self.gmc.soltar(sistema)?;
+        resultado
+    }
+}
+
+impl Comun for Radeon {
+    fn describir(&self) -> String {
+        let mut t = format!(
+            "{} (GCN), {} MiB de video ({} a la vista, {} libres)\nBIOS de video: {}\n",
+            self.chip.nombre(),
+            self.gmc.video >> 20,
+            self.gmc.visible >> 20,
+            self.gmc.video_libre() >> 20,
+            self.origen_del_bios
+        );
+        for (i, s) in self.pantallas.salidas.iter().enumerate() {
+            t.push_str(&format!("conector {}: {:?}, {}", i + 1, s.camino.tipo, if s.conectado { "conectado" } else { "vacío" }));
+            if let Some(a) = &s.activa {
+                t.push_str(&format!(
+                    ", {}×{} a {} kHz por {} en la tubería {}",
+                    a.modo.ancho,
+                    a.modo.alto,
+                    a.modo.reloj_khz,
+                    modo::Consola::nombre_senal(a.senal),
+                    a.crtc
+                ));
+            }
+            t.push('\n');
+        }
+        match &self.copias {
+            Some(c) => t.push_str(&format!("copias: {} (tanda {})\n", c.nombre(), c.ultima())),
+            None => t.push_str("sin motor de copias\n"),
+        }
+        match &self.ih {
+            Some(ih) => t.push_str(&format!("interrupciones: anillo lleno {} veces\n", ih.perdidas)),
+            None => t.push_str("sin interrupciones\n"),
+        }
+        if let Some(mc) = energia::temperatura(&self.mmio, self.chip) {
+            t.push_str(&format!("temperatura: {} °C\n", mc / 1000));
+        }
+        t
+    }
+
+    fn diario(&self) -> Vec<String> {
+        self.diario.lineas().to_vec()
+    }
+
+    fn ausente(&self) -> bool {
+        self.ausente
+    }
+
+    fn suspender(&mut self) -> Vec<String> {
+        let mut notas = Vec::new();
+        for i in 0..self.pantallas.salidas.len() {
+            if let Err(f) = self.pantallas.apagar(i) {
+                notas.push(format!("FALLO: {f}"));
+            }
+            if let Some(n) = self.pantallas.salidas[i].camino.hpd {
+                salidas::callar_hpd(&self.mmio, self.pantallas.placa.dce, n);
+            }
+        }
+        notas.push(String::from("pantallas apagadas"));
+        if let Some(c) = self.copias.as_mut() {
+            if let Err(f) = c.esperar(&self.gmc, c.ultima(), PLAZO_COPIAS_US) {
+                notas.push(format!("FALLO: {f}"));
+            }
+            c.detener(&self.gmc);
+        }
+        if let Some(ih) = self.ih.as_mut() {
+            ih.apagar(&self.mmio);
+        }
+        self.dormida = Some(self.gmc.guardar_tabla());
+        self.gmc.marcar();
+        notas.push(String::from("motores e interrupciones detenidos"));
+        notas
+    }
+
+    fn reanudar(&mut self) -> Result<Reanudacion, Fallo> {
+        let tabla = self.dormida.take();
+        self.aparato.bus_maestro(true).con("AparatoBusMaestro")?;
+        if self.mmio.ausente(reg::CONFIG_MEMSIZE) && self.mmio.ausente(reg::MC_VM_FB_LOCATION) {
+            self.ausente = true;
+            return Err(Fallo::ausente("la gráfica"));
+        }
+        let mut notas = Vec::new();
+        let en_marcha = publicada(&self.mmio, self.chip);
+        if !en_marcha {
+            self.pantallas.placa.ordenes.borrow_mut().poner_en_marcha(&self.mmio).con("ASIC_Init")?;
+            notas.push(String::from("ASIC_Init"));
+        }
+        let retomado = !en_marcha || !self.gmc.conserva();
+        if let Err(f) = self.gmc.cargar_microcodigo(&self.firmware, self.chip) {
+            notas.push(format!("FALLO: microcódigo del controlador de memoria: {f}"));
+        }
+        if let Some(t) = &tabla {
+            self.gmc.reponer_tabla(t);
+        }
+        self.gmc.encender(false)?;
+        if retomado {
+            self.pantallas.olvidar_cursores();
+        }
+        if let (Some(ih), Some(v)) = (self.ih.as_mut(), &self.vectores) {
+            if let Err(f) = ih.encender(&self.mmio, self.gmc.perdida_bus(), !v.es_linea()) {
+                notas.push(format!("FALLO: interrupciones: {f}"));
+            }
+        }
+        if let Some(c) = self.copias.as_mut() {
+            self.epoca += 1;
+            if let Err(f) = c.encender(&self.gmc) {
+                notas.push(format!("FALLO: motor de copias: {f}"));
+                self.copias = None;
+            }
+        }
+        for s in &self.pantallas.salidas {
+            if retomado {
+                if let Err(f) = self.pantallas.placa.consola().iniciar_transmisor(&s.camino) {
+                    notas.push(format!("FALLO: transmisor: {f}"));
+                }
+            }
+            if let Some(n) = s.camino.hpd {
+                salidas::preparar_hpd(&self.mmio, self.pantallas.placa.dce, n);
+            }
+        }
+        Ok(Reanudacion { retomado, perdidas: 0, notas })
+    }
+}
+
+impl ControladorVideo for Radeon {
+    fn grafica(&self) -> String {
+        format!("AMD Radeon ({})", self.chip.nombre())
+    }
+
+    fn capacidades(&self) -> Capacidades {
+        let salidas = self.chip.dce().is_some();
+        let lado = planos::lado_cursor(self.pantallas.placa.dce);
+        Capacidades {
+            pantallas: if salidas { self.chip.tuberias() as u32 } else { 0 },
+            superpuestos: 0,
+            cursor: salidas.then_some((lado, lado)),
+            lado_maximo: LADO_MAXIMO,
+            formatos: alloc::vec![Formato::Xrgb8888, Formato::Argb8888],
+            vsync: self.ih.is_some(),
+            cambio_con_aviso: self.ih.is_some(),
+            inmediato: true,
+            gama: 256,
+            variable: salidas && self.pantallas.placa.dce >= Dce::V8,
+            bits: 8,
+            sonido: salidas,
+            operaciones: if self.copias.is_some() { operaciones::LLENAR | operaciones::COPIAR } else { 0 },
+            ..Capacidades::default()
+        }
+    }
+
+    fn conectores(&mut self) -> Result<Vec<EstadoConector>, Fallo> {
+        if self.mmio.ausente(reg::CONFIG_MEMSIZE) && self.mmio.ausente(reg::MC_VM_FB_LOCATION) {
+            self.ausente = true;
+            return Err(Fallo::ausente("la gráfica"));
+        }
+        let mut lista = Vec::new();
+        for i in 0..self.pantallas.salidas.len() {
+            let conectado = self.pantallas.presente(i);
+            let brillo_por_grafica = self.pantallas.placa.relojes.brillo_por_grafica;
+            let s = &mut self.pantallas.salidas[i];
+            if s.conectado != conectado {
+                s.edid = None;
+                s.conectado = conectado;
+            }
+            lista.push(EstadoConector {
+                id: i as u32 + 1,
+                tipo: s.camino.tipo,
+                conectado,
+                rama: None,
+                brillo: s.panel() && (s.brillo.is_some() || brillo_por_grafica),
+            });
+        }
+        Ok(lista)
+    }
+
+    fn edid(&mut self, conector: u32) -> Result<Vec<u8>, Fallo> {
+        let i = self.indice(conector)?;
+        self.pantallas.edid(i)
+    }
+
+    fn modos(&mut self, conector: u32) -> Result<Option<Vec<Modo>>, Fallo> {
+        let i = self.indice(conector)?;
+        if self.pantallas.salidas[i].camino.tipo != TipoConector::Lvds || self.pantallas.edid_guardado(i).is_ok() {
+            return Ok(None);
+        }
+        Ok(tablas::modo_del_panel(self.pantallas.placa.ordenes.borrow().atom()).map(|m| alloc::vec![m]))
+    }
+
+    fn encendidas(&self) -> Vec<Encendida> {
+        let mut orden: Vec<usize> = self.de_firmware.iter().map(|(i, _)| *i).collect();
+        orden.extend((0..self.pantallas.salidas.len()).filter(|i| !self.de_firmware.iter().any(|(n, _)| n == i)));
+        orden
+            .into_iter()
+            .filter_map(|i| {
+                let s = self.pantallas.salidas.get(i)?;
+                let a = s.activa.as_ref()?;
+                Some(Encendida {
+                    conector: i as u32 + 1,
+                    modo: a.modo,
+                    senal: tipo_de_senal(&s.camino, a.senal),
+                    reloj_khz: a.modo.reloj_khz,
+                    superficie: a.superficie,
+                })
+            })
+            .collect()
+    }
+
+    fn i2c_monitor(&mut self, conector: u32, direccion: u8, escribir: &[u8], leer: &mut [u8]) -> Result<(), Fallo> {
+        let i = self.indice(conector)?;
+        let camino = self.pantallas.salidas[i].camino.clone();
+        self.pantallas.placa.enlazado(&camino).con_ddc(|d| {
+            let mut tramos = Vec::new();
+            if !escribir.is_empty() {
+                tramos.push(Tramo { direccion, datos: Datos::Escribir(escribir) });
+            }
+            if !leer.is_empty() {
+                tramos.push(Tramo { direccion, datos: Datos::Leer(leer) });
+            }
+            if tramos.is_empty() { Ok(()) } else { d.transferir(&mut tramos) }
+        })
+    }
+
+    fn crear_bufer(&mut self, pedido: &PedidoBufer) -> Result<BuferCreado, Fallo> {
+        let (paso, bytes) = match pedido.forma {
+            Some(f) => {
+                if f.ancho == 0 || f.alto == 0 || f.ancho > LADO_MAXIMO || f.alto > LADO_MAXIMO {
+                    return Err(argumento(format!("un búfer de {}×{}", f.ancho, f.alto)));
+                }
+                let paso = (f.ancho * f.formato.bytes()).next_multiple_of(256);
+                let alto = if f.formato.con_croma() { f.alto + f.alto.div_ceil(2) } else { f.alto };
+                (paso, u64::from(paso) * u64::from(alto))
+            }
+            None => (0, pedido.bytes),
+        };
+        let bloque = match pedido.donde {
+            Donde::Video => self.gmc.reservar_video(bytes, 4096)?,
+            Donde::Sistema => self.gmc.reservar_sistema(bytes)?,
+        };
+        let memoria = match self.gmc.rebanada(&bloque) {
+            Ok(m) => m,
+            Err(f) => {
+                self.gmc.soltar(bloque)?;
+                return Err(f);
+            }
+        };
+        let id = self.siguiente_bufer;
+        self.siguiente_bufer =
+            id.checked_add(1).ok_or_else(|| Fallo::nuevo(Causa::Lleno, "se acabaron los números de búfer"))?;
+        let creado = BuferCreado { id, paso, bytes: bloque.largo, direccion: bloque.direccion, memoria };
+        self.bufers.insert(id, Bufer { bloque, forma: pedido.forma, paso });
+        Ok(creado)
+    }
+
+    fn destruir_bufer(&mut self, bufer: u32) -> Result<(), Fallo> {
+        if self.pantallas.salidas.iter().any(|s| s.activa.as_ref().is_some_and(|a| a.imagen == Some(bufer))) {
+            return Err(argumento(format!("el búfer {bufer} se está mostrando")));
+        }
+        let b = self.bufers.remove(&bufer).ok_or_else(|| argumento(format!("no existe el búfer {bufer}")))?;
+        self.gmc.soltar(b.bloque)
+    }
+
+    fn imagen_nucleo(&self, bufer: u32) -> Option<(&Memoria, u64)> {
+        match self.bufers.get(&bufer)?.bloque.almacen {
+            Almacen::Video { desde } => Some((self.gmc.bar0(), desde)),
+            Almacen::Sistema { .. } => None,
+        }
+    }
+
+    fn memoria(&self) -> EstadoMemoria {
+        EstadoMemoria {
+            video: self.gmc.video,
+            visible: self.gmc.visible,
+            video_libre: self.gmc.video_libre(),
+            sistema: self.gmc.sistema_tomado,
+        }
+    }
+
+    fn comprobar(&mut self, cambios: &[CambioPantalla]) -> Result<(), Fallo> {
+        self.planear(cambios).map(|_| ())
+    }
+
+    fn aplicar(&mut self, cambios: &[CambioPantalla], cuando: Cuando) -> Result<(), Fallo> {
+        if matches!(cuando, Cuando::ConAviso(_)) && self.ih.is_none() {
+            return Err(Fallo::no_soportado("avisar cuándo entra un cambio sin interrupciones"));
+        }
+        let pasos = self.planear(cambios)?;
+        self.gmc.vaciar_hdp();
+        let antes: Vec<(usize, Option<Activa>)> =
+            pasos.iter().map(|p| (p.salida, self.pantallas.salidas[p.salida].activa.clone())).collect();
+        if let Err(mut fallo) = self.ejecutar(&pasos, cuando == Cuando::Inmediato) {
+            // Entra entero o no entra: se vuelve a lo que había.
+            for p in &pasos {
+                if let Err(f) = self.pantallas.apagar(p.salida) {
+                    fallo.texto.push_str(&format!("; al deshacer: {f}"));
+                }
+            }
+            for (i, estado) in antes {
+                if estado.is_some() {
+                    if let Err(f) = self.volver(i, estado) {
+                        fallo.texto.push_str(&format!("; al volver a lo anterior: {f}"));
+                    }
+                }
+            }
+            return Err(fallo);
+        }
+        match cuando {
+            Cuando::EnVsync => {
+                for p in pasos.iter().filter(|p| !p.modo && p.destino.is_some()) {
+                    self.pantallas.esperar_entrada(p.salida)?;
+                }
+            }
+            Cuando::ConAviso(marca) => {
+                let (mmio, dce) = (self.mmio.clone(), self.pantallas.placa.dce);
+                for p in &pasos {
+                    match self.pantallas.salidas[p.salida].activa.as_mut() {
+                        Some(a) => {
+                            a.marca = Some(marca);
+                            planos::avisar_vsync(&mmio, dce, a.crtc, true);
+                        }
+                        None => self.pendientes.push(Suceso::Entro {
+                            conector: p.salida as u32 + 1,
+                            marca,
+                            instante: biblioteca::tiempo::monotonico(),
+                        }),
+                    }
+                }
+            }
+            Cuando::Ahora | Cuando::Inmediato => {}
+        }
+        Ok(())
+    }
+
+    fn terminar_cambio(&mut self, conector: u32) -> Result<(), Fallo> {
+        let i = self.indice(conector)?;
+        self.pantallas.esperar_entrada(i)
+    }
+
+    fn mover_cursor(&mut self, conector: u32, x: i32, y: i32) -> Result<(), Fallo> {
+        let i = self.indice(conector)?;
+        let a = self.pantallas.salidas[i].activa.as_mut().ok_or_else(|| no_hay(i))?;
+        a.posicion = (x, y);
+        self.pantallas.poner_puntero(i);
+        Ok(())
+    }
+
+    fn esperar_vsync(&mut self, conector: u32) -> Result<i64, Fallo> {
+        let i = self.indice(conector)?;
+        let crtc = self.activa(i)?.crtc;
+        let (mmio, dce) = (&self.mmio, self.pantallas.placa.dce);
+        let antes = planos::contador(mmio, dce, crtc);
+        if !espera::hasta(100_000, || planos::contador(mmio, dce, crtc) != antes) {
+            return Err(Fallo::plazo("la tubería no llega al blanqueo"));
+        }
+        Ok(biblioteca::tiempo::monotonico())
+    }
+
+    fn avisar_vsync(&mut self, conector: u32, si: bool) -> Result<bool, Fallo> {
+        let i = self.indice(conector)?;
+        if self.ih.is_none() {
+            return Ok(false);
+        }
+        let (mmio, dce) = (self.mmio.clone(), self.pantallas.placa.dce);
+        let a = self.pantallas.salidas[i].activa.as_mut().ok_or_else(|| no_hay(i))?;
+        a.avisar = si;
+        planos::avisar_vsync(&mmio, dce, a.crtc, si || a.marca.is_some());
+        Ok(si)
+    }
+
+    fn comprobar_imagen(&mut self, conector: u32, bufer: u32) -> Result<Option<String>, Fallo> {
+        let i = self.indice(conector)?;
+        let a = self.activa(i)?;
+        if a.imagen != Some(bufer) || self.pantallas.saliendo(a) {
+            return Ok(None);
+        }
+        let crtc = a.crtc;
+        self.pantallas.placa.consola().arrancar_tuberia(crtc)?;
+        if !self.pantallas.saliendo(self.activa(i)?) {
+            return Err(Fallo::protocolo(format!("la imagen no sale por la tubería {crtc}: {}", self.describir())));
+        }
+        Ok(Some(format!("la tubería {crtc} estaba sin imagen y se volvió a encender")))
+    }
+
+    fn restaurar(&mut self) -> Vec<Fallo> {
+        self.como_el_firmware()
+    }
+
+    fn asegurar_imagen(&mut self) -> Result<Option<String>, Fallo> {
+        let se_ve = self.de_firmware.iter().all(|(i, f)| {
+            self.pantallas.salidas.get(*i).and_then(|s| s.activa.as_ref()).is_some_and(|a| {
+                self.pantallas.saliendo(a)
+                    && a.superficie.map(|s| s.direccion) == f.superficie.map(|s| s.direccion)
+            })
+        });
+        if se_ve {
+            return Ok(None);
+        }
+        match self.como_el_firmware().into_iter().next() {
+            Some(f) => Err(f),
+            None => Ok(Some(String::from("la imagen del firmware no se veía: se encendieron de nuevo sus salidas"))),
+        }
+    }
+
+    fn encender_audio(&mut self, conector: u32, monitor: &AudioMonitor) -> Result<(), Fallo> {
+        let i = self.indice(conector)?;
+        // El reloj de sonido es uno: suena una salida a la vez.
+        for n in 0..self.pantallas.salidas.len() {
+            self.apagar_sonido(n);
+        }
+        let (mmio, chip, dce) = (self.mmio.clone(), self.chip, self.pantallas.placa.dce);
+        let a = self.pantallas.salidas[i].activa.as_mut().ok_or_else(|| no_hay(i))?;
+        if a.senal != modo_senal::HDMI {
+            return Err(Fallo::no_soportado("el sonido por una señal que no es HDMI"));
+        }
+        let Some(hecha) = &a.hecha else { return Err(Fallo::protocolo("la salida no tiene codificador")) };
+        if a.heredada {
+            return Err(Fallo::no_soportado("el sonido por una salida que sigue como la dejó el firmware"));
+        }
+        let pata = audio::elegir_pata(&mmio, chip, dce, &[])
+            .ok_or_else(|| Fallo::no_soportado("la placa no cablea ninguna salida de sonido"))?;
+        audio::encender(&mmio, dce, hecha.dig, a.crtc, pata, a.modo.reloj_khz, monitor)?;
+        a.audio = Some(pata);
+        Ok(())
+    }
+
+    fn apagar_audio(&mut self, conector: u32) {
+        if let Ok(i) = self.indice(conector) {
+            self.apagar_sonido(i);
+        }
+    }
+
+    fn brillo(&mut self, conector: u32) -> Result<u16, Fallo> {
+        let i = self.indice(conector)?;
+        let s = &self.pantallas.salidas[i];
+        if !s.panel() {
+            return Err(Fallo::no_soportado("el brillo de un monitor externo"));
+        }
+        match s.brillo {
+            Some(b) => {
+                let enlazado = self.pantallas.placa.enlazado(&s.camino);
+                let mut aux = enlazado.aux().ok_or_else(|| Fallo::protocolo("el panel no tiene canal AUX"))?;
+                b.leer(&mut aux)
+            }
+            None if self.pantallas.placa.relojes.brillo_por_grafica => {
+                Ok(u16::from(self.pantallas.placa.consola().nivel_de_luz()) * 257)
+            }
+            None => Err(Fallo::no_soportado("el brillo de este panel lo gobierna la máquina")),
+        }
+    }
+
+    fn fijar_brillo(&mut self, conector: u32, brillo: u16) -> Result<(), Fallo> {
+        let i = self.indice(conector)?;
+        let s = &self.pantallas.salidas[i];
+        if !s.panel() {
+            return Err(Fallo::no_soportado("el brillo de un monitor externo"));
+        }
+        match s.brillo {
+            Some(b) => {
+                let enlazado = self.pantallas.placa.enlazado(&s.camino);
+                let mut aux = enlazado.aux().ok_or_else(|| Fallo::protocolo("el panel no tiene canal AUX"))?;
+                b.encender(&mut aux, brillo)
+            }
+            None => self.pantallas.placa.consola().fijar_nivel_de_luz(&s.camino, (brillo >> 8) as u8),
+        }
+    }
+
+    fn operar(&mut self, o: &Operacion2d) -> Result<u64, Fallo> {
+        let (destino, paso_destino) = self.zona(o.destino, &o.hasta)?;
+        let mut tareas = Vec::new();
+        match o.que {
+            Que2d::Llenar { color } => {
+                for y in 0..u64::from(o.hasta.alto) {
+                    tareas.push(Tarea::Rellenar {
+                        destino: destino + y * paso_destino,
+                        valor: color,
+                        bytes: u64::from(o.hasta.ancho) * 4,
+                    });
+                }
+            }
+            Que2d::Copiar => {
+                let (origen, paso_origen) = self.zona(o.origen, &o.desde)?;
+                if o.desde.ancho != o.hasta.ancho || o.desde.alto != o.hasta.alto {
+                    return Err(argumento("copiar pide zonas del mismo tamaño"));
+                }
+                let se_pisan = o.origen == o.destino
+                    && o.desde.x < o.hasta.x.saturating_add(o.hasta.ancho)
+                    && o.hasta.x < o.desde.x.saturating_add(o.desde.ancho)
+                    && o.desde.y < o.hasta.y.saturating_add(o.hasta.alto)
+                    && o.hasta.y < o.desde.y.saturating_add(o.desde.alto);
+                if se_pisan {
+                    return Err(Fallo::no_soportado("copiar una zona sobre sí misma"));
+                }
+                for y in 0..u64::from(o.desde.alto) {
+                    tareas.push(Tarea::Copiar {
+                        origen: origen + y * paso_origen,
+                        destino: destino + y * paso_destino,
+                        bytes: u64::from(o.desde.ancho) * 4,
+                    });
+                }
+            }
+            Que2d::Mezclar { .. } | Que2d::Escalar { .. } | Que2d::Convertir => {
+                return Err(Fallo::no_soportado("mezclar, escalar o convertir"));
+            }
+        }
+        self.gmc.vaciar_hdp();
+        let c = self.copias.as_mut().ok_or_else(|| Fallo::no_soportado("las operaciones 2D sin motor de copias"))?;
+        match c.hacer(&self.gmc, tareas) {
+            Ok(numero) => Ok(self.valla(numero)),
+            Err(f) => {
+                let hecho = self.recuperar_copias();
+                Err(Fallo::nuevo(f.causa, format!("{}; {hecho}", f.texto)))
+            }
+        }
+    }
+
+    fn esperar_valla(&mut self, motor: Option<Motor>, valla: u64, plazo_us: u64) -> Result<(), Fallo> {
+        if motor.is_some_and(|m| m != Motor::Copias) {
+            return Err(Fallo::no_soportado("las órdenes para los motores de gráficos y cómputo"));
+        }
+        if valla >> 32 != self.epoca {
+            return Err(Fallo::protocolo("la valla es de antes de reiniciar el motor: la operación pudo no hacerse"));
+        }
+        let c = self.copias.as_ref().ok_or_else(|| Fallo::no_soportado("las operaciones 2D sin motor de copias"))?;
+        if let Err(f) = c.esperar(&self.gmc, valla as u32, plazo_us) {
+            let hecho = self.recuperar_copias();
+            return Err(Fallo::nuevo(f.causa, format!("{}; {hecho}", f.texto)));
+        }
+        Ok(())
+    }
+
+    fn terminar(&mut self) -> Result<(), Fallo> {
+        match &self.copias {
+            Some(c) => {
+                let valla = self.valla(c.ultima());
+                self.esperar_valla(None, valla, PLAZO_COPIAS_US)
+            }
+            None => Ok(()),
+        }
+    }
+
+    fn atender(&mut self, numero: u32, _paquete: &Paquete) -> Vec<Suceso> {
+        let mut sucesos = core::mem::take(&mut self.pendientes);
+        let (mmio, dce) = (self.mmio.clone(), self.pantallas.placa.dce);
+        let entradas = self.ih.as_mut().map_or_else(Vec::new, |ih| ih.recoger(&mmio));
+        let tuberias = self.chip.tuberias() as u32;
+        for e in entradas {
+            if e.fuente >= reg::IRQ_CRTC_PRIMERA && e.fuente < reg::IRQ_CRTC_PRIMERA + tuberias && e.dato == 0 {
+                let crtc = (e.fuente - reg::IRQ_CRTC_PRIMERA) as u8;
+                planos::confirmar_vsync(&mmio, dce, crtc);
+                let instante = biblioteca::tiempo::monotonico();
+                for (i, s) in self.pantallas.salidas.iter_mut().enumerate() {
+                    let Some(a) = s.activa.as_mut().filter(|a| a.crtc == crtc) else { continue };
+                    let conector = i as u32 + 1;
+                    if a.avisar {
+                        sucesos.push(Suceso::Vsync { conector, instante });
+                    }
+                    if let Some(marca) = a.marca.filter(|_| !planos::pendiente(&mmio, dce, crtc)) {
+                        a.marca = None;
+                        sucesos.push(Suceso::Entro { conector, marca, instante });
+                        if !a.avisar {
+                            planos::avisar_vsync(&mmio, dce, crtc, false);
+                        }
+                    }
+                }
+            } else if e.fuente == reg::IRQ_HPD && e.dato < 6 {
+                let pata = e.dato as u8;
+                salidas::rearmar_hpd(&mmio, dce, pata);
+                for s in self.pantallas.salidas.iter_mut().filter(|s| s.camino.hpd == Some(pata)) {
+                    s.edid = None;
+                }
+                sucesos.push(Suceso::Conectores);
+            }
+        }
+        if let Some(v) = &self.vectores {
+            if let Err(f) = v.confirmar(numero) {
+                sucesos.push(Suceso::Aviso(format!("FALLO interrupción: {f}")));
+            }
+        }
+        sucesos
+    }
+
+    fn vigilar(&mut self) -> Vec<Suceso> {
+        if self.ausente || self.dormida.is_some() {
+            return Vec::new();
+        }
+        if self.mmio.ausente(reg::CONFIG_MEMSIZE) && self.mmio.ausente(reg::MC_VM_FB_LOCATION) {
+            self.ausente = true;
+            return Vec::new();
+        }
+        let mut sucesos = core::mem::take(&mut self.pendientes);
+        let ahora = biblioteca::tiempo::monotonico();
+        let parada = self.copias.as_ref().filter(|c| !c.hecha(c.ultima())).map(|c| c.ultima());
+        match (parada, self.atascada) {
+            (Some(n), Some((antes, desde))) if n == antes => {
+                if ahora.saturating_sub(desde) > PLAZO_COPIAS_US as i64 * 1000 {
+                    self.atascada = None;
+                    sucesos.push(Suceso::Aviso(self.recuperar_copias()));
+                    sucesos.push(Suceso::Recuperado { perdio_memoria: false });
+                }
+            }
+            (Some(n), _) => self.atascada = Some((n, ahora)),
+            (None, _) => self.atascada = None,
+        }
+        // Sin interrupciones, el enchufe se sondea.
+        if self.ih.is_none() {
+            let cambio = (0..self.pantallas.salidas.len())
+                .any(|i| self.pantallas.presente(i) != self.pantallas.salidas[i].conectado);
+            if cambio {
+                sucesos.push(Suceso::Conectores);
+            }
+        }
+        sucesos
+    }
+
+    fn reiniciar(&mut self) -> Result<Vec<Suceso>, Fallo> {
+        let mut hecho = Vec::new();
+        if self.copias.is_some() {
+            hecho.push(self.recuperar_copias());
+        }
+        if let (Some(ih), Some(v)) = (self.ih.as_mut(), &self.vectores) {
+            ih.encender(&self.mmio, self.gmc.perdida_bus(), !v.es_linea())?;
+            hecho.push(String::from("anillo de interrupciones encendido de nuevo"));
+        }
+        for i in 0..self.pantallas.salidas.len() {
+            let Some(a) = self.pantallas.salidas[i].activa.clone() else { continue };
+            self.apagar_sonido(i);
+            self.pantallas.apagar(i)?;
+            self.pantallas.encender(i, a)?;
+            self.copiar_cursor(i)?;
+            hecho.push(format!("conector {} encendido de nuevo", i + 1));
+        }
+        Ok(alloc::vec![Suceso::Aviso(hecho.join("; ")), Suceso::Recuperado { perdio_memoria: false }])
+    }
+
+    fn medidas(&mut self) -> Medidas {
+        let mut m = Medidas::default();
+        if let Some(t) = energia::temperatura(&self.mmio, self.chip) {
+            m.temperaturas.push((String::from("gráfica"), t));
+        }
+        let referencia = self.pantallas.placa.relojes.referencia_khz;
+        if let Some(rpm) = energia::ventilador(&self.mmio, self.chip, referencia) {
+            m.ventiladores.push((String::from("gráfica"), rpm));
+        }
+        if let Some(ciclo) = energia::ciclo_del_ventilador(&self.mmio, self.chip) {
+            m.uso.push((String::from("ventilador"), ciclo * 10));
+        }
+        m
+    }
+
+    fn probar(&mut self, parte: Parte) -> Vec<Comprobacion> {
+        let (nombre, pruebas): (&str, Vec<(String, Result<String, Fallo>)>) = match parte {
+            Parte::Bios => {
+                let atom = self.pantallas.placa.ordenes.borrow().nombre();
+                ("atom", alloc::vec![(String::from("imagen"), Ok(format!("{atom}: {}", self.origen_del_bios)))])
+            }
+            Parte::Pantalla => {
+                let mut pruebas = Vec::new();
+                for conector in 1..=self.pantallas.salidas.len() as u32 {
+                    if self.activa(conector as usize - 1).is_ok() {
+                        let r = self.esperar_vsync(conector).map(|_| String::from("la tubería avanza"));
+                        pruebas.push((format!("conector {conector}"), r));
+                    }
+                }
+                ("pantalla", pruebas)
+            }
+            Parte::Motores => {
+                let r = energia::temperatura(&self.mmio, self.chip)
+                    .map(|t| format!("{} °C", t / 1000))
+                    .ok_or_else(|| Fallo::protocolo("el sensor no da una temperatura creíble"));
+                ("gráfica", alloc::vec![(String::from("temperatura"), r)])
+            }
+            Parte::Aceleracion => ("copias", alloc::vec![("relleno y copia".to_string(), self.probar_copias())]),
+            Parte::Dibujo => (
+                "dibujo",
+                alloc::vec![(String::from("disponibilidad"), Err(Fallo::no_soportado("el dibujo en estas gráficas")))],
+            ),
+        };
+        pruebas
+            .into_iter()
+            .map(|(prueba, resultado)| Comprobacion { parte: String::from(nombre), nombre: prueba, resultado })
+            .collect()
+    }
+}

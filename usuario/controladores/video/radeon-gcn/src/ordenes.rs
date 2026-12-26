@@ -140,6 +140,26 @@ impl Ordenes {
         Ordenes { atom }
     }
 
+    /// Arranca una gráfica que el firmware de la máquina no arrancó, o que
+    /// perdió la energía: `ASIC_Init` con los relojes por defecto que declara
+    /// `FirmwareInfo`.
+    pub fn poner_en_marcha(&mut self, regs: &Mmio) -> Result<(), Fallo> {
+        const FIRMWARE_INFO: usize = 4;
+        let (motor, memoria) = {
+            let tabla = self.atom.tabla_datos(FIRMWARE_INFO)?;
+            let t = atom::Imagen(tabla.bytes);
+            (t.u32(8)?, t.u32(0xc)?)
+        };
+        if motor == 0 || memoria == 0 {
+            return Err(Fallo::protocolo("FirmwareInfo no trae los relojes con los que arrancar la gráfica"));
+        }
+        let mut parametros = [0u32; 16];
+        parametros[0] = motor;
+        parametros[1] = memoria;
+        self.atom.ejecutar(regs, atom::Orden::Indice(0), &mut parametros)?;
+        Ok(())
+    }
+
     pub fn atom(&self) -> &Atom {
         &self.atom
     }

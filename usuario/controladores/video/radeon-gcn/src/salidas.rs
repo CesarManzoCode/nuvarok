@@ -316,16 +316,22 @@ impl EnlaceDp<'_> {
     }
 }
 
+/// Hasta dónde llega el lado de la gráfica de un enlace DisplayPort; `hbr2` es
+/// lo que la placa dice de esa salida.
+pub fn limites_dp(hbr2: bool) -> Limites {
+    Limites {
+        carriles: 4,
+        simbolo_khz: if hbr2 { 540_000 } else { 270_000 },
+        voltaje: 3,
+        preenfasis: 3,
+        patron3: hbr2,
+        patron4: false,
+    }
+}
+
 impl LadoGrafica for EnlaceDp<'_> {
     fn limites(&self) -> Limites {
-        Limites {
-            carriles: 4,
-            simbolo_khz: if self.hbr2 { 540_000 } else { 270_000 },
-            voltaje: 3,
-            preenfasis: 3,
-            patron3: self.hbr2,
-            patron4: false,
-        }
+        limites_dp(self.hbr2)
     }
 
     fn encender(&mut self, enlace: &Enlace) -> Result<(), Fallo> {
