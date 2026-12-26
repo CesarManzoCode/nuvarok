@@ -290,7 +290,7 @@ pub static MANEJADORES: [Manejador; 6] = [
         archivo: "buses.elf",
         canal_administrador: buses::NOMBRE_CANAL_ADMINISTRADOR,
         usa: ninguno,
-        familias: &[Buses::NOMBRE, "usbc", "plataforma", "thunderbolt"],
+        familias: &[Buses::NOMBRE, "usbc", "plataforma", "thunderbolt", "modem"],
         cuando: Cuando::ConAparato,
         cliente_de: Some(red::NOMBRE_CANAL),
         recursos: &buses::RECURSOS,
@@ -358,6 +358,12 @@ fn servir_video(canal: Canal, administrador: Option<Canal>, _propios: Propios, e
 fn servir_buses(canal: Canal, administrador: Option<Canal>, propios: Propios, enlaces: Enlaces) -> i64 {
     match (administrador, enlaces.catalogo) {
         (Some(a), Some(c)) => {
+            if let Some(red) = &enlaces.servicio {
+                match red.duplicar_igual() {
+                    Ok(copia) => buses::modem::preparar(nv::Canal::desde_manija(copia)),
+                    Err(e) => eprintln!("buses: los módems quedan sin el servicio de red: {}", e.nombre()),
+                }
+            }
             buses::thunderbolt::preparar(buses::thunderbolt::Externas { red: enlaces.servicio, ..Default::default() });
             buses::servir(canal, a, c, enlaces.recursos, Some(propios))
         }

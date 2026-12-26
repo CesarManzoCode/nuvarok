@@ -95,6 +95,15 @@ impl Aparato {
         self.diario.push_back(texto);
     }
 
+    /// Apareció o se fue una de sus funciones: se abre (de nuevo) en `espera`,
+    /// salvo que haya conexiones en marcha.
+    pub fn aparece(&mut self, espera: i64) {
+        if !self.deseadas.iter().any(|d| d.conectada) {
+            self.cerrar();
+        }
+        self.revision = monotonico().saturating_add(espera);
+    }
+
     /// Los puertos de todos sus controladores: (controlador, índice, habla, máximo).
     fn puertos(&self) -> Vec<(u32, usize, Habla, usize)> {
         let n = self.nucleo.borrow();
@@ -187,6 +196,11 @@ impl Aparato {
     pub fn abandonar(&mut self) {
         self.principal = None;
         self.auxiliar = None;
+        self.principal_en = None;
+        self.datos_activos = false;
+        for d in &mut self.deseadas {
+            d.conectada = false;
+        }
         self.nucleo.borrow_mut().quitar_enlaces(&self.ubicacion, None);
     }
 

@@ -107,6 +107,7 @@ pub static FAMILIAS: &[Alojada] = &[
     // Antes que thunderbolt, que se queda con el recurso del ACPI.
     Alojada { nombre: "plataforma", crear: crate::plataforma::crear },
     Alojada { nombre: "thunderbolt", crear: crate::thunderbolt::crear },
+    Alojada { nombre: "modem", crear: crate::modem::crear },
 ];
 
 /// Crea las que se puedan: una que falla no detiene a las otras.
