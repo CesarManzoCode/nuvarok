@@ -1,16 +1,115 @@
-//! Qué puertos tiene la máquina cuando su VBT no se consulta: el cableado de
-//! referencia de cada plataforma, más lo que el firmware dejó encendido.
+//! Qué puertos tiene la máquina: lo que dice su VBT (`intel-pantalla`) y, si no
+//! se puede leer, el cableado de referencia de cada plataforma. A eso se suma
+//! después lo que el firmware dejó encendido.
 
+use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
 
+use biblioteca::{Aparato, Recurso};
 use controlador::familias::video::TipoConector;
+use controlador::modulo::Diario;
+use intel_pantalla::opregion::OpRegion;
+use intel_pantalla::vbt::{self, Pines};
 
 use crate::chip::{Chip, Familia};
 use crate::enchufe::Enchufe;
 
-/// Los de referencia. El A es el panel; los demás admiten HDMI y DisplayPort, y
-/// cuál es se sabe al enchufar.
-pub fn de_referencia(chip: &Chip) -> Vec<Enchufe> {
+/// Cómo numera pines y canales el VBT de cada plataforma.
+fn pines(familia: Familia) -> Pines {
+    use Familia::*;
+    match familia {
+        Skylake | KabyLake | Broxton | GeminiLake | Dg1 => Pines::Directo,
+        CoffeeLake | CometLake => Pines::Cnp,
+        IceLake | ElkhartLake | JasperLake | TigerLake | Dg2 => Pines::Icp,
+        RocketLake => Pines::RklTgp,
+        AlderLakeS | RaptorLakeS => Pines::AdlS,
+        _ => Pines::AdlP,
+    }
+}
+
+/// El DDI de la letra que usa el VBT, que en algunas plataformas no coincide.
+fn puerto_de(pines: Pines, letra: u8) -> u8 {
+    match pines {
+        Pines::RklTgp if letra >= 2 => letra + 1,
+        Pines::AdlS if letra >= 1 => letra + 2,
+        Pines::AdlP => match letra {
+            0..=2 => letra,
+            3 | 4 => letra + 4,
+            _ => letra - 2,
+        },
+        _ => letra,
+    }
+}
+
+fn del_vbt(t: &vbt::Vbt, chip: &Chip) -> Vec<Enchufe> {
+    let pines = pines(chip.familia);
+    let mut lista: Vec<Enchufe> = Vec::new();
+    for h in &t.hijos {
+        let Some(letra) = h.letra() else { continue };
+        if h.es_crt() || h.es_dsi() || h.es_lvds() || !(h.es_dp() || h.es_dvi()) {
+            continue;
+        }
+        let puerto = puerto_de(pines, letra);
+        let canal = if h.aux == 0 { Some(puerto) } else { pines.aux(h.aux) };
+        let par = pines.gmbus(h.pin_ddc);
+        let tipo = if h.es_edp() {
+            TipoConector::Edp
+        } else if h.usb_c {
+            TipoConector::UsbC
+        } else if h.es_hdmi() {
+            TipoConector::Hdmi
+        } else if h.es_dp() {
+            TipoConector::DisplayPort
+        } else {
+            TipoConector::Dvi
+        };
+        let nuevo = Enchufe {
+            puerto,
+            tipo,
+            canal_aux: canal.filter(|_| h.es_dp()),
+            par_gmbus: par.filter(|_| h.es_dvi()),
+        };
+        // Un puerto de doble modo puede venir en dos entradas.
+        match lista.iter_mut().find(|e| e.puerto == puerto) {
+            Some(e) => {
+                e.canal_aux = e.canal_aux.or(nuevo.canal_aux);
+                e.par_gmbus = e.par_gmbus.or(nuevo.par_gmbus);
+            }
+            None => lista.push(nuevo),
+        }
+    }
+    // El panel primero.
+    lista.sort_by_key(|e| (e.tipo != TipoConector::Edp, e.puerto));
+    lista
+}
+
+pub fn de_la_maquina(aparato: &Aparato, chip: &Chip, recursos: &[(String, Recurso)], diario: &mut Diario) -> Vec<Enchufe> {
+    let fisica = recursos.iter().find(|(n, _)| n == "memoria-fisica").map(|(_, r)| r);
+    let opregion = match OpRegion::abrir(aparato, fisica) {
+        Ok(o) => o,
+        Err(f) => {
+            diario.avisar(format!("FALLO al leer el OpRegion: {f}"));
+            None
+        }
+    };
+    match vbt::obtener(fisica, opregion.as_ref()) {
+        Ok((t, origen)) => {
+            diario.anotar(format!("VBT {} de {origen}", t.version));
+            let lista = del_vbt(&t, chip);
+            if !lista.is_empty() {
+                return lista;
+            }
+            diario.avisar("el VBT no describe puertos digitales: se usa el cableado de referencia");
+        }
+        Err(f) => diario.avisar(format!("sin VBT ({f}): se usa el cableado de referencia de la plataforma")),
+    }
+    de_referencia(chip)
+}
+
+/// El A es el panel; los demás admiten HDMI y DisplayPort, y cuál es se sabe al
+/// enchufar.
+fn de_referencia(chip: &Chip) -> Vec<Enchufe> {
     // (puerto, canal AUX, par GMBUS)
     let puertos: &[(u8, u8, u8)] = match chip.familia {
         // Sunrise Point y Kaby Point.

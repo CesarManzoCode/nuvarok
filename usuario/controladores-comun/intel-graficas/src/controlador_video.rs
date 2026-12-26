@@ -24,6 +24,7 @@ use crate::chip::Chip;
 use crate::enchufe::Enchufe;
 use crate::estado::{Pantalla, PlanoPuesto, Puntero, mismos_tiempos};
 use crate::marcas::Trozo;
+use crate::mmio::Mmio;
 use crate::memoria::{Bufer, Gestor};
 use crate::planos::{self, Plano};
 use crate::plataforma::{Plataforma, sin_reloj};
@@ -60,7 +61,7 @@ pub struct Intel {
 
 /// El inicio de un módulo de Intel: cada uno trae su chip y su plataforma.
 pub fn iniciar(contexto: Contexto, chip: Chip, plataforma: Box<dyn Plataforma>) -> Result<Box<dyn ControladorVideo>, Fallo> {
-    let Contexto { aparato, mut diario, .. } = contexto;
+    let Contexto { aparato, mut diario, recursos, .. } = contexto;
     let aparato = aparato.pci()?;
     aparato.bus_maestro(true).con("AparatoBusMaestro(true)")?;
     let registros = Registros::bar(&aparato, 0, 16 << 20)?;
@@ -75,10 +76,9 @@ pub fn iniciar(contexto: Contexto, chip: Chip, plataforma: Box<dyn Plataforma>) 
         9 => mmio.cambiar(0xc2020, 0, 1 << 31),
         _ => {}
     }
-    let gestor = Gestor::nuevo(&aparato, &mmio, &chip)?;
-    let mut gestor = gestor;
+    let mut gestor = Gestor::nuevo(&aparato, &mmio, &chip)?;
     let mut hw = Hw::nuevo(mmio, chip, plataforma);
-    let mut enchufes = conectores::de_referencia(&chip);
+    let mut enchufes = conectores::de_la_maquina(&aparato, &chip, &recursos, &mut diario);
     let pantallas = firmware::leer(&mut hw, &mut gestor, &mut enchufes, &mut diario);
     let n = enchufes.len();
     let mut intel = Intel {
