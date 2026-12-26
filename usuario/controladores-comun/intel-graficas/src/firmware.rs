@@ -1,10 +1,13 @@
 //! Lo que dejó encendido el firmware, leído de los registros sin tocar nada.
 
 use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use controlador::familias::video::{MezclaPlano, Modo, TipoConector, TipoSenal};
+use controlador::fallo::Fallo;
 use controlador::modulo::Diario;
+use pantalla::canal_aux;
 use pantalla::enlace::{Enlace, Velocidad};
 
 use crate::enchufe::Enchufe;
@@ -32,6 +35,49 @@ fn enlace_de(hw: &Hw, trans: u32, carriles: u8, pixel_khz: u32) -> Option<Enlace
     let cerca = normas.iter().copied().min_by_key(|v| v.abs_diff(medido))?;
     (cerca.abs_diff(medido) <= cerca / 100)
         .then_some(Enlace { carriles, velocidad: Velocidad { simbolo_khz: cerca as u32, indice: None }, fec: false })
+}
+
+// Autorrefresco del panel (PSR, PSR2 y Panel Replay), desde la base del
+// transcodificador.
+const PSR_CTL: u32 = 0x800;
+const PSR_ESTADO: u32 = 0x840;
+const PSR2_CTL: u32 = 0x900;
+const PSR2_ESTADO: u32 = 0x940;
+const DP2_CTL: u32 = 0xa0;
+const PSR_ENCENDIDO: u32 = 1 << 31;
+const PANEL_REPLAY: u32 = 1 << 30;
+const DPCD_ALPM: u32 = 0x116;
+const DPCD_PSR: u32 = 0x170;
+
+/// Si el firmware dejó el panel refrescándose solo, se quita: el controlador no
+/// le avisa de lo que se dibuja y la imagen se quedaría quieta. Dice qué había.
+fn sin_autorrefresco(hw: &Hw, trans: u32, enchufe: &Enchufe) -> Result<Option<String>, Fallo> {
+    let (m, chip) = (&hw.mmio, &hw.chip);
+    // Antes de Tiger Lake solo lo tiene el transcodificador del panel.
+    if !chip.transcodificador_nuevo() && trans != tiempos::TRANS_EDP {
+        return Ok(None);
+    }
+    let que;
+    if chip.pantalla >= 14 && m.leer(trans + DP2_CTL) & PANEL_REPLAY != 0 {
+        m.cambiar(trans + DP2_CTL, PANEL_REPLAY, 0);
+        m.esperar("Panel Replay no sale", trans + PSR2_ESTADO, 0xf << 28, 0, 2_000_000)?;
+        que = "Panel Replay";
+    } else if m.leer(trans + PSR2_CTL) & PSR_ENCENDIDO != 0 {
+        m.cambiar(trans + PSR2_CTL, PSR_ENCENDIDO, 0);
+        m.esperar("PSR2 no sale", trans + PSR2_ESTADO, 0xf << 28, 0, 2_000_000)?;
+        que = "PSR2";
+    } else if m.leer(trans + PSR_CTL) & PSR_ENCENDIDO != 0 {
+        m.cambiar(trans + PSR_CTL, PSR_ENCENDIDO, 0);
+        m.esperar("PSR no sale", trans + PSR_ESTADO, 0x7 << 29, 0, 2_000_000)?;
+        que = "PSR";
+    } else {
+        return Ok(None);
+    }
+    // Y en el panel.
+    if let Some(r) = enchufe.con_aux(m, |a| canal_aux::escribir(a, DPCD_PSR, &[0]).and_then(|()| canal_aux::escribir(a, DPCD_ALPM, &[0]))) {
+        r?;
+    }
+    Ok(Some(format!("el firmware dejó {que}: apagado")))
 }
 
 /// Las pantallas encendidas. Aparta de la GGTT lo que están mostrando y agrega
@@ -93,6 +139,14 @@ pub fn leer(hw: &mut Hw, gestor: &mut Gestor, enchufes: &mut Vec<Enchufe>, diari
             _ => TipoConector::Hdmi,
         };
         let enlace = matches!(senal, TipoSenal::DisplayPort | TipoSenal::Panel).then(|| enlace_de(hw, trans, f.carriles, modo.reloj_khz)).flatten();
+
+        if matches!(senal, TipoSenal::DisplayPort | TipoSenal::Panel) {
+            match sin_autorrefresco(hw, trans, &enchufes[conector]) {
+                Ok(Some(nota)) => diario.anotar(format!("tubería {tuberia}: {nota}")),
+                Ok(None) => {}
+                Err(e) => diario.avisar(format!("FALLO al quitar el autorrefresco de la tubería {tuberia}: {e}")),
+            }
+        }
 
         let m = &hw.mmio;
         let mut primario = None;
