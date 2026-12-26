@@ -11,7 +11,7 @@ use controlador::{Causa, Fallo};
 use lsi::memoria::{le16, le32, le64, poner, poner16, poner32, poner64};
 use lsi::{Clase, Destino, Gestion, PLAZO_GESTION_US, mpi};
 
-use crate::chip::{CONFIGURACION, Datos, ETIQUETA_ACUSE, ETIQUETA_SUCESOS, FUNCION_SUCESOS, Mpi3, TRAMA_ADMIN};
+use crate::chip::{CONFIGURACION, Datos, ETIQUETA_ACUSE, ETIQUETA_SUCESOS, FUNCION_SUCESOS, MAX_BYTES_NVME, Mpi3, TRAMA_ADMIN};
 
 pub const PLAZO_US: u64 = 60_000_000;
 /// Incluye el descubrimiento de los discos.
@@ -359,7 +359,7 @@ fn destino(s: &mut Mpi3, p: &[u8]) -> Option<Destino> {
 pub fn destinos(s: &mut Mpi3) -> Result<Vec<Destino>, Fallo> {
     let mut lista = Vec::new();
     let mut asa = 0xffffu16;
-    s.bytes_nvme = 128 << 10;
+    s.bytes_nvme = MAX_BYTES_NVME;
     // Cota: no hay más asas que estas.
     for _ in 0..4096 {
         let Some(p) = pagina_aparato(s, ASA_SIGUIENTE | u32::from(asa))? else { break };

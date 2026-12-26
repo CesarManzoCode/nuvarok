@@ -71,7 +71,7 @@ const FIN_DE_LISTA: u8 = 0x08;
 const BYTES_CADENA: usize = 4096;
 const ELEMENTOS_CADENA: usize = BYTES_CADENA / ELEMENTO;
 const MAX_BYTES_ORDEN: u64 = 4 << 20;
-const MAX_BYTES_NVME: u32 = 128 << 10;
+pub const MAX_BYTES_NVME: u32 = 128 << 10;
 
 const DESCRIPTOR_TRAMA: u16 = 0x0000;
 const DESCRIPTOR_BIEN: u16 = 0x1000;
