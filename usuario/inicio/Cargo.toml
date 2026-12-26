@@ -32,6 +32,7 @@ configuracion = { path = "../configuracion" }
 red = { path = "../red" }
 usb = { path = "../usb" }
 wifi = { path = "../wifi" }
+entrada = { path = "../entrada" }
 escritorio = { path = "../escritorio" }
 cripto = { path = "../cripto" }
 paquetes = { path = "../paquetes" }

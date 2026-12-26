@@ -22,6 +22,7 @@ use nv::interfaz::{Instante, Paquete, TipoObjeto, modo_espera, senales};
 use nv::tiempo::{Duracion, FechaHora, plazo_en};
 use nv::{Canal, Error, Memoria, Proceso};
 use teclado::Teclado;
+use entrada::tipo_basico;
 use usb::{EventoUsb, boton, estado_tecla, mascara, modificador, pagina, tipo_evento};
 
 use crate::atajos::{Accion, Atajos};
@@ -140,7 +141,10 @@ enum CualMenu {
 
 struct Escritorio {
     sesion: Sesion,
+    /// El servicio que da los avisos: `entrada` o, sin él, `usb`.
     usb: usb::Cliente,
+    /// `usb`, por si los de `entrada` se cortan.
+    reserva: Option<usb::Cliente>,
     entrada: usb::Suscripcion,
     teclado: Teclado,
     pantalla: Pantalla,
@@ -993,6 +997,25 @@ impl Escritorio {
         }
     }
 
+    /// Un puntero absoluto (pantalla táctil, lápiz, ratón de máquina
+    /// virtual): el puntero va al punto y los botones siguen como en el ratón.
+    fn raton_absoluto(&mut self, s: &mut Servidor, e: &EventoUsb) {
+        let (ancho, alto) = self.pantalla.tamano();
+        let llevar = |v: i32, tope: i32| {
+            let v = i64::from(v.clamp(0, tipo_basico::MAXIMO_ABSOLUTO));
+            (v * i64::from(tope.max(1) - 1) / i64::from(tipo_basico::MAXIMO_ABSOLUTO)) as i32
+        };
+        let antes = self.puntero;
+        self.puntero = (llevar(e.dx, ancho), llevar(e.dy, alto));
+        self.resto = (0, 0);
+        if antes != self.puntero {
+            self.movido();
+        }
+        let mut botones = *e;
+        (botones.tipo, botones.dx, botones.dy, botones.rueda, botones.rueda_h) = (tipo_evento::RATON, 0, 0, 0, 0);
+        self.raton(s, &botones);
+    }
+
     fn movido(&mut self) {
         let (x, y) = self.puntero;
         let momento = ahora();
@@ -1248,6 +1271,7 @@ impl Escritorio {
                             }
                         }
                         tipo_evento::RATON => self.raton(s, &e),
+                        tipo_basico::ABSOLUTO => self.raton_absoluto(s, &e),
                         // Se perdieron avisos: el teclado olvida el acento a medias.
                         tipo_evento::RESINCRONIZADO => drop(self.teclado.traducir(&e)),
                         _ => {}
@@ -1257,10 +1281,19 @@ impl Escritorio {
                 Err(_) => {
                     // El servicio suelta al que se le llena el canal.
                     let _ = s.puerto.cancelar_espera(CLAVE_USB);
-                    let de_nuevo = self.usb.suscribir(mascara::ENTRADA).and_then(|e| {
-                        s.observar(e.canal(), CLAVE_USB, senales::LEGIBLE | senales::PAR_CERRADO)?;
-                        Ok(e)
-                    });
+                    let pedir = |de: &usb::Cliente, s: &mut Servidor| {
+                        de.suscribir(mascara::ENTRADA).and_then(|e| {
+                            s.observar(e.canal(), CLAVE_USB, senales::LEGIBLE | senales::PAR_CERRADO)?;
+                            Ok(e)
+                        })
+                    };
+                    let mut de_nuevo = pedir(&self.usb, s);
+                    if de_nuevo.is_err()
+                        && let Some(reserva) = self.reserva.take()
+                    {
+                        self.usb = reserva;
+                        de_nuevo = pedir(&self.usb, s);
+                    }
                     match de_nuevo {
                         Ok(e) => self.entrada = e,
                         Err(e) => self.fin = Some(Some(format!("se perdió el teclado y el ratón: usb: {}", e.nombre()))),
@@ -1953,11 +1986,26 @@ impl Atender for Escritorio {
 
 /// Toma la pantalla, atiende hasta que se pida salir y la devuelve. `Err` dice
 /// completo por qué no se pudo o por qué se cortó.
-pub fn correr(sesion: Sesion, video: Canal, usb: Canal) -> Result<(), String> {
+pub fn correr(sesion: Sesion, video: Canal, usb: Canal, unida: Option<Canal>) -> Result<(), String> {
     let (estilo, atajos, problemas, avisar_ancla) = Escritorio::leer_configuracion(&sesion);
     let mut s = Servidor::nuevo("escritorio").map_err(|e| format!("no se pudo crear el puerto: {}", e.nombre()))?;
-    let usb = usb::Cliente::nuevo(usb);
-    let entrada = usb.suscribir(mascara::ENTRADA).map_err(|e| format!("sin teclado ni ratón: usb: SUSCRIBIR: {}", e.nombre()))?;
+    let mut usb = usb::Cliente::nuevo(usb);
+    let mut reserva = None;
+    // Con `entrada`, todo teclado y puntero llega en un solo flujo.
+    let de_entrada = unida.map(usb::Cliente::nuevo).and_then(|c| match c.suscribir(mascara::ENTRADA) {
+        Ok(suscripcion) => Some((c, suscripcion)),
+        Err(e) => {
+            nv::eprintln!("escritorio: entrada no dio los avisos: {}; se usa usb", e.nombre());
+            None
+        }
+    });
+    let entrada = match de_entrada {
+        Some((c, suscripcion)) => {
+            reserva = Some(core::mem::replace(&mut usb, c));
+            suscripcion
+        }
+        None => usb.suscribir(mascara::ENTRADA).map_err(|e| format!("sin teclado ni ratón: usb: SUSCRIBIR: {}", e.nombre()))?,
+    };
     s.observar(entrada.canal(), CLAVE_USB, senales::LEGIBLE | senales::PAR_CERRADO)
         .map_err(|e| format!("no se pudo observar la entrada: {}", e.nombre()))?;
 
@@ -1973,6 +2021,7 @@ pub fn correr(sesion: Sesion, video: Canal, usb: Canal) -> Result<(), String> {
     let mut e = Escritorio {
         sesion,
         usb,
+        reserva,
         entrada,
         teclado: Teclado::nueva(&estilo.distribucion),
         pantalla,

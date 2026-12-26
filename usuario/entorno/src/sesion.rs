@@ -44,6 +44,8 @@ pub const ARGUMENTOS: &str = "argumentos";
 /// Solo `escritorio.elf`: conexiones con `video` y con `usb`.
 pub const VIDEO: &str = "video";
 pub const USB: &str = "usb";
+/// `entrada`: se lee como `usb` (su vista básica); sin él se usa `USB`.
+pub const ENTRADA: &str = "entrada";
 
 /// Las conexiones de un programa de la sesión.
 #[derive(Debug)]

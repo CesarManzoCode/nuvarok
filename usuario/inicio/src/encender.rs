@@ -15,7 +15,7 @@ use crate::ctx::Ctx;
 use crate::en_caliente;
 use crate::entrar::Vivos;
 use crate::informe::Falla;
-use crate::pruebas::{self, administrador, bluetooth, catalogo, depuracion_red, disco, hibernar, manejadores, politica_energia, red, sonido, usb, video, wifi};
+use crate::pruebas::{self, administrador, bluetooth, catalogo, depuracion_red, disco, entrada, hibernar, manejadores, politica_energia, red, sonido, usb, video, wifi};
 
 /// Los servicios encendidos. Los que no se usan después se guardan para que
 /// sigan vivos.
@@ -33,6 +33,7 @@ pub struct Encendidos {
     video: Option<video::Prueba>,
     sonido: Option<::sonido::Cliente>,
     bluetooth: Option<::bluetooth::Cliente>,
+    entrada: Option<::entrada::Cliente>,
 }
 
 impl Encendidos {
@@ -46,6 +47,7 @@ impl Encendidos {
             disco: self.disco.as_ref(),
             sonido: self.sonido.as_ref(),
             bluetooth: self.bluetooth.as_ref(),
+            entrada: self.entrada.as_ref(),
         }
     }
 }
@@ -78,7 +80,7 @@ fn contar_volcado(inicio: &Inicio) {
 /// Enciende todo en el orden que piden las dependencias: el administrador
 /// reparte los aparatos, el catálogo dice qué controlador le toca a cada uno (y
 /// lee de los discos y del USB en cuanto los hay), `hibernar` escribe por el disco y `usb` y `wifi` ponen
-/// sus interfaces en `red`.
+/// sus interfaces en `red`, y `entrada` recibe de `usb` teclas y ratón.
 pub fn encender(ctx: &Ctx, inicio: &Inicio) -> Encendidos {
     contar_volcado(inicio);
     let programas = inicio.programas_con_indice();
@@ -96,6 +98,7 @@ pub fn encender(ctx: &Ctx, inicio: &Inicio) -> Encendidos {
         video: None,
         sonido: None,
         bluetooth: None,
+        entrada: None,
     };
     let Some(admin) = dado("administrador de aparatos", administrador::encender(ctx, programas)) else { return e };
     let cat = dado("catálogo de controladores", catalogo::encender(ctx, inicio));
@@ -116,6 +119,8 @@ pub fn encender(ctx: &Ctx, inicio: &Inicio) -> Encendidos {
         if let Some(c) = &cat {
             dado("el USB para el catálogo", c.con_usb(e.usb.as_ref()));
         }
+        // Después de `usb`, de quien es cliente: junta todo teclado y puntero.
+        e.entrada = dado("entrada", entrada::encender(ctx, programas, Some(&admin), e.usb.as_ref(), &mut m));
         // Con el USB el catálogo ya tiene todos los sitios donde puede estar su módulo.
         e.wifi = dado("wifi", wifi::encender(ctx, programas, Some(&admin), e.red.as_ref(), &mut m));
         e.video = dado("video", video::encender(ctx, programas, &admin, &mut m));

@@ -20,6 +20,8 @@ pub struct Base {
     /// Los archivos del paquete de arranque.
     pub paquete: Vec<ProgramaInicial>,
     pub usb: Option<usb::Cliente>,
+    /// El flujo único de teclado y puntero; se lee como `usb`.
+    pub entrada: Option<usb::Cliente>,
     pub video: Option<video::cliente::Cliente>,
     pub red: Option<red::Cliente>,
     pub wifi: Option<wifi::Cliente>,
@@ -47,6 +49,7 @@ impl Base {
         Base {
             arranque,
             usb: tomar_canal(inicio, recibe::USB).map(usb::Cliente::nuevo),
+            entrada: tomar_canal(inicio, recibe::ENTRADA).map(usb::Cliente::nuevo),
             video: tomar_canal(inicio, recibe::VIDEO).map(video::cliente::Cliente::nuevo),
             red: tomar_canal(inicio, recibe::RED).map(red::Cliente::nuevo),
             wifi: tomar_canal(inicio, recibe::WIFI).map(wifi::Cliente::nuevo),

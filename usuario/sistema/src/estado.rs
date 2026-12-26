@@ -45,6 +45,7 @@ const SERVICIOS: &[&str] = &[
     "configuracion.elf",
     "depuracion-red.elf",
     "disco.elf",
+    "entrada.elf",
     "hibernar.elf",
     "hora.elf",
     "inicio.elf",
@@ -201,14 +202,7 @@ impl Estado {
 
     fn arrancar(&mut self, s: &mut Servidor) {
         print!("{}", LIMPIAR);
-        match self.base.usb.as_ref().map(|u| u.suscribir(usb::mascara::ENTRADA)) {
-            Some(Ok(t)) => match s.observar(t.canal(), CLAVE_TECLADO, senales::LEGIBLE | senales::PAR_CERRADO) {
-                Ok(()) => self.teclas = Some(t),
-                Err(e) => println!("sistema: no se pudo observar el teclado: {} ({:?})", e.nombre(), e),
-            },
-            Some(Err(e)) => println!("sistema: no hay teclado, usb no dio los avisos: {} ({:?})", e.nombre(), e),
-            None => println!("sistema: no hay teclado: inicio no dio la conexión con usb"),
-        }
+        self.escuchar_teclado(s);
         match self.base.energia.as_ref().map(|e| e.suscribir()) {
             Some(Ok(a)) => {
                 if s.observar(a.canal(), CLAVE_ENERGIA, senales::LEGIBLE | senales::PAR_CERRADO).is_ok() {
@@ -767,10 +761,16 @@ impl Estado {
         let video = video.conectar().map_err(|e| format!("no hay video: {}", e.texto))?.en_canal();
         let usb = self.base.usb.as_ref().ok_or_else(|| String::from("no hay servicio usb para el escritorio"))?;
         let usb = usb.conectar_canal().map_err(|e| format!("otra conexión con usb: {}", e.nombre()))?;
-        let adjuntos = vec![
+        let mut adjuntos = vec![
             (String::from(entorno::sesion::VIDEO), video.en_manija()),
             (String::from(entorno::sesion::USB), usb.en_manija()),
         ];
+        if let Some(entrada) = &self.base.entrada {
+            match entrada.conectar_canal() {
+                Ok(c) => adjuntos.push((String::from(entorno::sesion::ENTRADA), c.en_manija())),
+                Err(e) => println!("sistema: el escritorio va sin entrada, con usb: {} ({:?})", e.nombre(), e),
+            }
+        }
         self.escritorio = Some(self.lanzar(s, sesion, ESCRITORIO, &[], adjuntos, 0, Rol::Escritorio)?);
         Ok(())
     }
@@ -933,6 +933,31 @@ impl Estado {
 
     // ---- Teclado ------------------------------------------------------------
 
+    /// Se suscribe en `entrada` y, si no está o no los da, en `usb`.
+    fn escuchar_teclado(&mut self, s: &mut Servidor) {
+        if let Some(entrada) = &self.base.entrada {
+            match entrada.suscribir(usb::mascara::ENTRADA) {
+                Ok(t) => match s.observar(t.canal(), CLAVE_TECLADO, senales::LEGIBLE | senales::PAR_CERRADO) {
+                    Ok(()) => {
+                        self.teclas = Some(t);
+                        return;
+                    }
+                    Err(e) => println!("sistema: no se pudo observar a entrada: {} ({:?}); se usa usb", e.nombre(), e),
+                },
+                Err(e) => println!("sistema: entrada no dio los avisos: {} ({:?}); se usa usb", e.nombre(), e),
+            }
+            self.base.entrada = None;
+        }
+        match self.base.usb.as_ref().map(|u| u.suscribir(usb::mascara::ENTRADA)) {
+            Some(Ok(t)) => match s.observar(t.canal(), CLAVE_TECLADO, senales::LEGIBLE | senales::PAR_CERRADO) {
+                Ok(()) => self.teclas = Some(t),
+                Err(e) => println!("sistema: no se pudo observar el teclado: {} ({:?})", e.nombre(), e),
+            },
+            Some(Err(e)) => println!("sistema: no hay teclado, usb no dio los avisos: {} ({:?})", e.nombre(), e),
+            None => println!("sistema: no hay teclado: inicio no dio la conexión con usb"),
+        }
+    }
+
     fn teclas(&mut self, s: &mut Servidor) {
         for _ in 0..256 {
             let Some(t) = &self.teclas else { return };
@@ -947,6 +972,10 @@ impl Estado {
                     println!("sistema: se cortaron los avisos del teclado: {} ({:?})", e.nombre(), e);
                     let _ = s.puerto.cancelar_espera(CLAVE_TECLADO);
                     self.teclas = None;
+                    // Si eran los de `entrada`, quedan los de `usb`.
+                    if self.base.entrada.take().is_some() {
+                        self.escuchar_teclado(s);
+                    }
                     return;
                 }
             }
