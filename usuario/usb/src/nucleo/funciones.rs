@@ -30,7 +30,7 @@ const CLASE_CDC: u8 = 0x02;
 const SALIDA_U1_US: u16 = 10;
 const SALIDA_U2_US: u16 = 2047;
 /// Lo que se suma a la latencia de salida: ida y vuelta de un PING con un
-/// paquete por delante (USB 3.2, apéndice C).
+/// paquete por delante (USB 3.1, C.1.5.2.4), redondeado hacia arriba.
 const PING_US: u16 = 4;
 /// Sin tráfico hasta U1 (µs) y hasta U2 (unidades de 256 µs, unos 10 ms).
 const ESPERA_U1_US: u8 = 127;
