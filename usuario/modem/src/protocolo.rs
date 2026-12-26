@@ -20,7 +20,7 @@ pub trait Canal {
 
 /// Las operaciones. Todas esperan su respuesta con un plazo; lo que llegue de
 /// paso queda para `eventos`.
-pub trait Protocolo: Send {
+pub trait Protocolo {
     fn nombre(&self) -> &'static str;
     /// Abre la sesión con el módem y pide que avise de sus cambios.
     fn iniciar(&mut self) -> R<()>;

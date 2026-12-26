@@ -110,6 +110,8 @@ pub trait ControladorModem: Comun {
         Err(Fallo::no_soportado("datos por el módem"))
     }
     fn desactivar_datos(&mut self) {}
+    /// Las sesiones se cuentan desde 0; con QMAP, el «mux id» es la sesión más 1.
+    ///
     /// Envía paquetes IP de la sesión; devuelve cuántos aceptó (0 si no hay
     /// lugar: llegará `puede_enviar`).
     fn enviar_ip(&mut self, _sesion: u8, _paquetes: &[&[u8]]) -> Result<usize, Fallo> {

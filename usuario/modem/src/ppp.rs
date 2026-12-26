@@ -496,6 +496,13 @@ impl Ppp {
         s.escribir.extend(entramar(protocolo, &paquete(codigo, id, &respuesta)));
     }
 
+    /// Pide cerrar el enlace.
+    pub fn cerrar(&mut self) -> Vec<u8> {
+        self.fase = Fase::Terminado;
+        self.lcp.id = self.lcp.id.wrapping_add(1);
+        entramar(LCP, &paquete(TERMINAR, self.lcp.id, &[]))
+    }
+
     /// Un paquete IP hacia la red; nada si el enlace no está abierto.
     pub fn enviar_ip(&self, p: &[u8]) -> Option<Vec<u8>> {
         if self.fase != Fase::Abierto {

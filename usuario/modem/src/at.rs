@@ -187,7 +187,7 @@ pub struct At<C> {
     avisos: VecDeque<String>,
 }
 
-impl<C: Canal + Send> At<C> {
+impl<C: Canal> At<C> {
     pub fn nuevo(canal: C) -> At<C> {
         At { canal, lineas: Lineas::default(), avisos: VecDeque::new() }
     }
@@ -357,7 +357,7 @@ impl<C: Canal + Send> At<C> {
     }
 }
 
-impl<C: Canal + Send> Protocolo for At<C> {
+impl<C: Canal> Protocolo for At<C> {
     fn nombre(&self) -> &'static str {
         "AT"
     }

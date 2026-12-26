@@ -264,7 +264,7 @@ const PLAZO_MS: u32 = 10_000;
 /// Conectar y buscar redes tardan.
 const PLAZO_LARGO_MS: u32 = 180_000;
 
-impl<C: Canal + Send> Mbim<C> {
+impl<C: Canal> Mbim<C> {
     pub fn nuevo(canal: C) -> Mbim<C> {
         let maximo = canal.maximo().clamp(64, 0x8000);
         Mbim { canal, transaccion: 0, abierta: false, armando: None, avisos: VecDeque::new(), version_ex: 0, activas: Vec::new(), despertar_sms: false, maximo }
@@ -655,7 +655,7 @@ impl<C: Canal + Send> Mbim<C> {
     }
 }
 
-impl<C: Canal + Send> Protocolo for Mbim<C> {
+impl<C: Canal> Protocolo for Mbim<C> {
     fn nombre(&self) -> &'static str {
         if self.version_ex >= 0x200 { "MBIM 1.0 (MBIMEx 2.0)" } else { "MBIM 1.0" }
     }

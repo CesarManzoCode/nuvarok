@@ -131,7 +131,7 @@ impl<M> PorMbim<M> {
 impl<M, C> Canal for PorMbim<M>
 where
     M: core::borrow::BorrowMut<Mbim<C>>,
-    C: Canal + Send,
+    C: Canal,
 {
     fn enviar(&mut self, datos: &[u8]) -> R<()> {
         let r = self.mbim.borrow_mut().qmi(datos)?;
@@ -152,7 +152,7 @@ where
 
 /// Las respuestas de MBIM no caben en el mismo trait: el desbloqueo abre su
 /// propio cliente QMI sobre la sesión y lo suelta.
-pub fn desbloquear_por_mbim<C: Canal + Send>(mbim: &mut Mbim<C>, metodo: &Metodo) -> R<()> {
+pub fn desbloquear_por_mbim<C: Canal>(mbim: &mut Mbim<C>, metodo: &Metodo) -> R<()> {
     let mut q = Qmi::nuevo(PorMbim::<&mut Mbim<C>>::nuevo(mbim));
     let r = q.desbloquear(metodo);
     q.soltar_clientes();
@@ -211,7 +211,7 @@ fn tecnologia(radio: u8) -> Tecnologia {
     }
 }
 
-impl<C: Canal + Send> Qmi<C> {
+impl<C: Canal> Qmi<C> {
     pub fn nuevo(canal: C) -> Qmi<C> {
         Qmi { canal, transaccion: 0, clientes: Vec::new(), sesiones: Vec::new(), eventos: Vec::new(), formato: FormatoDatos::default(), aid: Vec::new(), ranura: 1 }
     }
@@ -488,7 +488,7 @@ fn leer_senal(c: &[u8]) -> Option<Senal> {
     (s != Senal::default()).then_some(s)
 }
 
-impl<C: Canal + Send> Protocolo for Qmi<C> {
+impl<C: Canal> Protocolo for Qmi<C> {
     fn nombre(&self) -> &'static str {
         "QMI"
     }
@@ -969,7 +969,7 @@ impl<C: Canal + Send> Protocolo for Qmi<C> {
     }
 }
 
-impl<C: Canal + Send> Qmi<C> {
+impl<C: Canal> Qmi<C> {
     /// Un archivo transparente de la tarjeta, por su camino de directorios.
     fn leer_archivo(&mut self, archivo: u16, camino: &[u16]) -> Option<Vec<u8>> {
         let mut f = Vec::new();
