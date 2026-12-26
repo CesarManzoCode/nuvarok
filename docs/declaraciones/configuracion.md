@@ -29,6 +29,10 @@ cada cambio se aplica sin reconstruir (D-033).
   cuándo se nota, explicación y ejemplos). De ahí salen la comprobación, el
   archivo inicial (`texto_inicial`, que usa el instalador) y la guía
   `/sistema/configuracion-guia.txt`. Una clave nueva se agrega solo aquí.
+- `pantalla.monitores`, `pantalla.principal`, `pantalla.grafica` y `pantalla.dedicada` van con
+  varios monitores o gráficas; la lista de monitores se lee y se escribe con
+  `entorno::pantallas`, que es también lo que usan el escritorio y la ventana de pantallas
+  (2026-12-26, escrito, sin compilar ni probar).
 - `servicio`: crea el archivo si falta (dueño 0, grupo `configuracion` si
   existe, 0664), lo mira cada segundo y avisa de las claves que cambiaron. Una
   clave mala conserva su último valor bueno y el problema se dice con su línea.

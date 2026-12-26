@@ -6,8 +6,9 @@
 //! - `papel::CANAL` «video»: el canal de servicio (`protocolo`).
 //! - `papel::CANAL` «aparatos»: una conexión con el administrador de aparatos.
 //! - `papel::CANAL` «catalogo»: una conexión con el catálogo de controladores.
-//! - `papel::RECURSO` «pantalla» (`PantallaObtener`, `PantallaCambiar`) y
-//!   «memoria-fisica» (la sombra del BIOS de video).
+//! - `papel::RECURSO` «pantalla» (`PantallaObtener`, `PantallaCambiar`),
+//!   «memoria-fisica» (la sombra del BIOS de video) y «puertos-video» (los puertos
+//!   de E/S, para las gráficas VGA).
 //! - `papel::PROGRAMA` `gpu-*.bin`: el microcódigo de la gráfica Cezanne, para
 //!   arrancarla sin esperar al paquete con todo el firmware.
 //! - El recurso de energía (`biblioteca::energia`).

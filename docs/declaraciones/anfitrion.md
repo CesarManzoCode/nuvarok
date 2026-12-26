@@ -50,7 +50,7 @@ controlador y los otros recibían `Ocupado` ([E-045](../errores/E-045.md)).
   módulos es: maneja además los aparatos que el catálogo les asigna; `red`, `video`, y `buses` y
   `usbc` del servicio [buses](buses.md)), `cuando` (si se lanza siempre o solo con un
   aparato suyo; `buses`, solo con uno),
-  los `recursos` de más que pide (el video: `pantalla` y `memoria-fisica`; `buses`: `puertos` y
+  los `recursos` de más que pide (el video: `pantalla`, `memoria-fisica` y `puertos-video`; `buses`: `puertos` y
   `memoria-chipset`; en un mismo proceso se reparten por su nombre, que no se repite), qué
   `archivos` usa (el video: su microcódigo `gpu-*.bin`), `cliente_de` (el
   nombre del canal de servicio de otro manejador del que este es cliente:

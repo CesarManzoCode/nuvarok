@@ -18,7 +18,7 @@ zonas_protegidas:
 
 `aplicaciones.elf`, los programas con ventana del escritorio. El primer
 argumento de la sesión dice cuál: `terminal`, `archivos` (con carpeta
-opcional), `editor` (con ruta opcional) o `monitor`. Hablan con el escritorio
+opcional), `editor` (con ruta opcional), `monitor` o `pantallas`. Hablan con el escritorio
 por `entorno::ventanas`, se dibujan con `dibujo` con los colores, la escala y
 el radio del tema, y corren en la sesión de la persona: un permiso negado se
 muestra entero y el programa sigue.
@@ -40,6 +40,11 @@ muestra entero y el programa sigue.
   de `/sistema` da «sin permiso», ofrece hacerlo con el super sudo.
 - **monitor:** memoria, procesador del último minuto, procesos de la sesión
   (terminar uno, con confirmación) y estado del equipo.
+- **pantallas:** los monitores con su modo y su gráfica, y lo que se puede cambiar de cada uno
+  (principal, encendido, resolución, lado, escala, giro, bits, HDR, frecuencia variable), el
+  brillo y la gráfica principal. Nada cambia hasta «Aplicar», que lo escribe en la
+  configuración. No se actualiza sola al conectar un monitor (está «Actualizar») ni los coloca
+  con el ratón, y no deshace sola un modo que no se vea (2026-12-26, escrito, sin compilar ni probar).
 
 - **distribuciones:** el catálogo con su estado; instalar (queda estrenada) y quitar (con
   confirmación), barra de avance y, si una protección lo niega, el super sudo.

@@ -65,6 +65,9 @@ máquina se apaga. El contrato con los programas está en `entorno::sistema`.
   vez por segundo. Lo que escribe el programa pasa por `dibujo::rejilla`, que
   le contesta sus consultas y deja en la consola del núcleo lo que ella sabe
   mostrar.
+- **Pantallas** (`monitores.rs`, orden `PANTALLAS`): las gráficas y los monitores, preguntados
+  al servicio de video en el momento. Lee cada monitor: tarda decenas de milisegundos
+  (2026-12-26, escrito, sin compilar ni probar).
 - **Energía**: apagan, reinician y suspenden el dueño o quien tenga
   `maquina.apagar`. Antes se cierran las sesiones y se vacía y desmonta; si
   `politica-energia` no puede, se usa el recurso raíz.
