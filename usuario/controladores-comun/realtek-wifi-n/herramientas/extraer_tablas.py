@@ -4,10 +4,10 @@ Realtek 802.11n y las deja en `../tablas/*.bin`: pares (dirección, valor) de 32
 bits en little endian, sin los finales de cada fuente. Los marcadores de retardo
 y de condición van tal cual: los entiende `tablas.rs`.
 
-Uso: python3 -I extraer_tablas.py <linux> <rtl8189es> <rtl8189fs> <rtl8723bs>
+Uso: python3 -I extraer_tablas.py <linux> <rtl8723bs>
   <linux>: árbol con drivers/net/wireless/realtek/{rtl8xxxu,rtlwifi}
-  <rtl8189es>, <rtl8189fs>: árboles de github.com/jwrdegoede/rtl8189ES_linux
-  <rtl8723bs>: carpeta con HalHWImg8723B_{BB,MAC,RF}.c (staging de Linux 6.12)
+  <rtl8723bs>: carpeta con HalHWImg8723B_{BB,MAC,RF}.c y Hal8723PwrSeq.h (el
+  hal_pwr_seq.h de drivers/staging/rtl8723bs en Linux 6.12)
 """
 import glob
 import os
@@ -15,7 +15,7 @@ import re
 import struct
 import sys
 
-linux, es, fs, bs = sys.argv[1:5]
+linux, bs = sys.argv[1:3]
 salida = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tablas")
 
 
@@ -52,13 +52,6 @@ def guardar(archivo, fuente, nombre):
     with open(os.path.join(salida, archivo + ".bin"), "wb") as f:
         for a, v in pares(fuente, nombre):
             f.write(struct.pack("<II", a, v))
-
-
-def uno(patron):
-    r = glob.glob(patron, recursive=True)
-    if len(r) != 1:
-        sys.exit("%s: %d archivos" % (patron, len(r)))
-    return r[0]
 
 
 usb = texto(sorted(glob.glob(linux + "/drivers/net/wireless/realtek/rtl8xxxu/*.c")))
@@ -159,11 +152,6 @@ for archivo, nombre in [
 ]:
     guardar(archivo, f, nombre)
 
-for prefijo, raiz, chip in [("s_8188e", es, "8188e"), ("s_8188f", fs, "8188f")]:
-    d = os.path.dirname(uno(raiz + "/**/hal/phydm/rtl%s/halhwimg%s_bb.c" % (chip, chip)))
-    f = texto([d + "/halhwimg%s_%s.c" % (chip, x) for x in ("bb", "mac", "rf")])
-    for sufijo, nombre in [("mac", "mac_reg"), ("bb", "phy_reg"), ("agc", "agc_tab"), ("a", "radioa")]:
-        guardar("%s_%s" % (prefijo, sufijo), f, "array_mp_%s_%s" % (chip, nombre))
 
 
 # Secuencias de encendido: entradas de 6 bytes (dirección u16, interfaces,
@@ -233,8 +221,6 @@ for archivo, fuente, prefijo in [
     ("p_8192e", pci + "rtl8192ee/pwrseq.h", "RTL8192E"),
     ("p_8723a", pci + "rtl8723ae/pwrseq.h", "RTL8723A"),
     ("p_8723b", pci + "rtl8723be/pwrseq.h", "RTL8723B"),
-    ("s_8188e", uno(es + "/**/include/Hal8188EPwrSeq.h"), "RTL8188E"),
-    ("s_8188f", uno(fs + "/**/include/Hal8188FPwrSeq.h"), "RTL8188F"),
     ("s_8723b", bs + "/Hal8723PwrSeq.h", "RTL8723B"),
 ]:
     f = crudo([fuente])

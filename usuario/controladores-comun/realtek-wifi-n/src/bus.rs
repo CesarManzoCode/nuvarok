@@ -70,7 +70,7 @@ pub trait Bus {
     fn enviar(&mut self, cola: Cola, desc: &[u32], trama: &[u8]) -> Result<(), ErrorTx>;
     /// Atiende el aviso o interrupción `numero` y deja en `rx` lo llegado.
     fn atender(&mut self, numero: u32, paquete: &Paquete, rx: &mut Vec<Recibido>);
-    /// Si tras un  volvió a haber lugar (se pregunta una vez).
+    /// Si tras un `ColaLlena` volvió a haber lugar (se pregunta una vez).
     fn hay_lugar(&mut self) -> bool {
         false
     }
