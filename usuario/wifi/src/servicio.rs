@@ -79,7 +79,7 @@ fn mal(texto: impl Into<String>) -> Fallo {
 
 /// Lo que la tarjeta no puede hacer ahora.
 fn no_puede(texto: String) -> Fallo {
-    Fallo::nuevo(Error::EstadoInvalido, texto)
+    Fallo::nuevo(Error::EstadoIncorrecto, texto)
 }
 
 fn oyente(s: &Servidor) -> Option<Oyente> {
@@ -262,11 +262,12 @@ impl Servicio {
     fn atender_boca(&mut self, s: &Servidor, clave: u64, ahora: i64) {
         let n = clave - BASE_BOCA;
         let boca = (n % 2) as usize;
-        let Some(r) = self.puesto((n / 2) as u32).and_then(|p| p.radio.as_mut()) else { return };
-        let Some(o) = &mut r.bocas[boca].ofrecida else {
+        // La interfaz pudo soltarse con su aviso todavía en el puerto.
+        let Some(r) = self.puesto((n / 2) as u32).and_then(|p| p.radio.as_mut()).filter(|r| r.bocas[boca].ofrecida.is_some()) else {
             let _ = s.puerto.cancelar_espera(clave);
             return;
         };
+        let Some(o) = &mut r.bocas[boca].ofrecida else { return };
         let cerrada = match o.sacar(TRAMAS_POR_TANDA) {
             Ok(tramas) => {
                 let cerrada = tramas.is_empty() && o.cerrada();
@@ -343,7 +344,7 @@ impl Servicio {
     fn escribir_guardadas(&mut self) -> R<()> {
         let r = self.guardadas.borrow().escribir();
         self.avisar(Aviso { tipo: aviso::GUARDADAS, ..Aviso::default() });
-        r.map_err(|t| Fallo::nuevo(Error::EntradaSalida, t))
+        r.map_err(|t| Fallo::nuevo(Error::Hardware, t))
     }
 
     /// Las que esperan una red guardada vuelven a mirar.
@@ -424,7 +425,7 @@ impl Servicio {
         }
         self.apurar_solas();
         self.avisar(Aviso { tipo: aviso::GUARDADAS, ..Aviso::default() });
-        r.map_err(|t| Fallo::nuevo(Error::EntradaSalida, t))
+        r.map_err(|t| Fallo::nuevo(Error::Hardware, t))
     }
 
     fn tarjetas(&self) -> Vec<Tarjeta> {
@@ -552,7 +553,7 @@ impl Atender for Servicio {
             }
             operacion::ESTADO => match self.radio(l) {
                 Ok(r) => r.estado(ahora).escribir(&mut e),
-                Err(f) if f.error == Error::EstadoInvalido => {
+                Err(f) if f.error == Error::EstadoIncorrecto => {
                     crate::protocolo::Estado { fase: Fase::Desconectada, fallo: f.texto, ..Default::default() }.escribir(&mut e);
                 }
                 Err(f) => return Err(f),
@@ -600,7 +601,7 @@ impl Atender for Servicio {
             }
             operacion::ALMACEN => {
                 if conexion != self.primera {
-                    return Err(Fallo::nuevo(Error::AccesoDenegado, "el almacén solo lo da la conexión con que arrancó el servicio"));
+                    return Err(Fallo::nuevo(Error::SinDerechos, "el almacén solo lo da la conexión con que arrancó el servicio"));
                 }
                 self.almacen(manijas)?;
             }

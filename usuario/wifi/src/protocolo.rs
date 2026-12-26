@@ -54,7 +54,7 @@ pub mod operacion {
     pub const EXPULSAR: u32 = 17;
     /// Tarjeta, `u32` MHz y `u32` ancho en MHz → un canal por el que llega cada
     /// trama con su cabecera radiotap; lo que se escriba en él se inyecta. Al
-    /// soltarlo termina.
+    /// soltarlo termina. Con 0 MHz oye el canal de la conexión sin quitarla.
     pub const MONITOR: u32 = 18;
     /// Dos letras del país, o vacío para deducirlo.
     pub const PAIS: u32 = 19;

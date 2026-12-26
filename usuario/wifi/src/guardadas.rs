@@ -12,7 +12,7 @@ use controlador::familias::wifi::Mac;
 use entorno::codec::{Escritor, Lector};
 use wifi_seguridad::azar;
 
-use crate::protocolo::{Clase, Guardada, Perfil, Viaja, leer_lista, poner_lista};
+use crate::protocolo::{Clase, Guardada, Perfil, leer_lista, poner_lista};
 
 const DIRECTORIO: &str = "/sistema/wifi";
 const REDES: &str = "/sistema/wifi/redes";
