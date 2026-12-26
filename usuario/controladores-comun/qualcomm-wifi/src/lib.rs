@@ -10,3 +10,4 @@ pub mod bmi;
 pub mod htc;
 pub mod le;
 pub mod tlv;
+pub mod mac;
