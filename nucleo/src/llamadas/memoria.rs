@@ -21,6 +21,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use comun::llamadas::{
+    CONTIGUA_BAJA,
     CLON_COPIA_AL_ESCRIBIR, CLON_REBANADA, Cache, Error, InfoRegion, MEMORIA_REDIMENSIONABLE, Manija,
     OperacionMemoria, OperacionPaginador, TipoObjeto, TipoRecurso, derechos, proteccion_base,
 };
@@ -29,7 +30,7 @@ use super::usuario::{self, MAX_BLOQUE};
 use super::{Resultado, Salida, a_u32, argumentos};
 use crate::cpu::MarcoInterrupcion;
 use crate::memoria::nodos::Politica;
-use crate::memoria::{DirFisica, Espacio, ObjetoMemoria, Paginador};
+use crate::memoria::{DirFisica, fisica, Espacio, ObjetoMemoria, Paginador};
 use crate::objetos::{Objeto, Puerto, como};
 use crate::tareas::{self, Hilo, Proceso};
 
@@ -261,15 +262,17 @@ pub fn memoria_fisica(marco: &mut MarcoInterrupcion) -> Resultado {
 /// reserva contigua y en cero; el dominio DMA la autoriza.
 pub fn memoria_contigua(marco: &mut MarcoInterrupcion) -> Resultado {
     let [dominio, largo, opciones, ..] = argumentos(marco);
-    if opciones != 0 {
-        return Err(Error::ArgumentoInvalido);
-    }
+    let zona = match opciones {
+        0 => fisica::Zona::Normal,
+        o if o == u64::from(CONTIGUA_BAJA) => fisica::Zona::Dma32,
+        _ => return Err(Error::ArgumentoInvalido),
+    };
     let proceso = proceso()?;
     let dominio = proceso.manijas().obtener_con(manija(dominio)?, derechos::ESCRIBIR)?;
     if dominio.tipo() != TipoObjeto::DominioDma {
         return Err(Error::TipoIncorrecto);
     }
-    let memoria = ObjetoMemoria::nueva_contigua(largo)?;
+    let memoria = ObjetoMemoria::nueva_contigua(largo, zona)?;
     let d = derechos_de(&*memoria);
     Ok(Salida::uno(u64::from(agregar(&proceso, memoria, d)?)))
 }

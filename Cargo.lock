@@ -214,6 +214,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-usb-ehci"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "usb-anfitrion",
+]
+
+[[package]]
+name = "ctl-usb-ohci"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "usb-anfitrion",
+]
+
+[[package]]
+name = "ctl-usb-uhci"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "usb-anfitrion",
+]
+
+[[package]]
 name = "ctl-usbc-ccgx"
 version = "0.1.0"
 dependencies = [
@@ -607,6 +634,14 @@ dependencies = [
  "biblioteca",
  "comun",
  "red",
+]
+
+[[package]]
+name = "usb-anfitrion"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
 ]
 
 [[package]]
