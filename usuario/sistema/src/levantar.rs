@@ -346,6 +346,14 @@ pub fn levantar(base: &Base, archivos: &archivos::Cliente, para: Para) -> Maquin
     let disco = if para == Para::Prueba { Disco::Memoria } else { montar_disco(base, archivos, para, &mut avisos) };
     let montado = matches!(disco, Disco::Montado);
     preparar_directorios(archivos, montado, &mut avisos);
+    // Los vínculos de Bluetooth se guardan en el disco del sistema.
+    if montado
+        && para != Para::Prueba
+        && let Some(b) = &base.bluetooth
+        && let Err(t) = dar_almacen_bluetooth(b, archivos)
+    {
+        avisos.push(format!("bluetooth: {}", t));
+    }
     let mut m = Maquina {
         grupo: None,
         procesos: Vec::new(),
@@ -402,6 +410,10 @@ pub fn levantar(base: &Base, archivos: &archivos::Cliente, para: Para) -> Maquin
     }
     m.grupo = Some(grupo);
     m
+}
+
+fn dar_almacen_bluetooth(b: &bluetooth::Cliente, archivos: &archivos::Cliente) -> Result<(), String> {
+    b.almacen(&conexion_archivos(archivos)?).map_err(|f| f.texto)
 }
 
 /// El servicio de distribuciones, con los archivos del dueño y la red. Lo que

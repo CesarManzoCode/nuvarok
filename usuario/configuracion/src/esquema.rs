@@ -82,6 +82,7 @@ pub const SECCIONES: &[(&str, &str)] = &[
     ("hora", "Zona horaria y sincronización del reloj."),
     ("red", "La conexión de red."),
     ("sonido", "El sonido."),
+    ("bluetooth", "Bluetooth."),
     ("memoria", "La memoria."),
     ("cuentas", "Las reglas de las contraseñas."),
     ("linux", "Los programas de Linux."),
@@ -217,6 +218,16 @@ claves! {
     "sonido.silencio" SiNo, "no", YA, "Silenciar todo.",
         "Con `si` no suena nada; `volumen` se conserva para cuando se quite.",
         ["silencio = si"];
+
+    "bluetooth.encendido" SiNo, "si", YA, "Usar el adaptador Bluetooth.",
+        "Con `no`, el chip se suelta y queda apagado.",
+        ["encendido = no"];
+    "bluetooth.nombre" Texto, "", YA, "Nombre con que la máquina se presenta por Bluetooth.",
+        "Vacío usa el de `sistema.nombre`.",
+        ["nombre = Escritorio de casa"];
+    "bluetooth.visible" SiNo, "no", YA, "Que otros aparatos la encuentren y se emparejen.",
+        "Con `no` solo vuelven a conectarse los ya emparejados.",
+        ["visible = si"];
 
     "memoria.respaldo" SiNo, "no", YA, "Usar espacio de respaldo cuando falte memoria.",
         "Con `si`, lo que la memoria no alcance a guardar puede pasar a un respaldo, que es más lento. Con `no`, al llenarse la memoria las peticiones de más fallan.",

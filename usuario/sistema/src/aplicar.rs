@@ -31,17 +31,19 @@ enum Grupos {
     Hora,
     Red,
     Sonido,
+    Bluetooth,
     Memoria,
     Cuentas,
 }
 
-const TODOS: [Grupos; 8] = [
+const TODOS: [Grupos; 9] = [
     Grupos::Nombre,
     Grupos::Teclado,
     Grupos::Energia,
     Grupos::Hora,
     Grupos::Red,
     Grupos::Sonido,
+    Grupos::Bluetooth,
     Grupos::Memoria,
     Grupos::Cuentas,
 ];
@@ -54,6 +56,7 @@ fn grupo_de(clave: &str) -> Option<Grupos> {
         "hora" => Grupos::Hora,
         "red" => Grupos::Red,
         "sonido" => Grupos::Sonido,
+        "bluetooth" => Grupos::Bluetooth,
         "memoria" => Grupos::Memoria,
         "cuentas" => Grupos::Cuentas,
         _ => return None,
@@ -74,6 +77,7 @@ pub struct Aplicador {
     hora: Option<hora::Cliente>,
     red: Option<red::Cliente>,
     sonido: Option<sonido::Cliente>,
+    bluetooth: Option<bluetooth::Cliente>,
     /// Sesión del dueño, para la política de las cuentas.
     usuarios: Option<usuarios::Cliente>,
     respaldo: Option<Respaldo>,
@@ -99,6 +103,7 @@ impl Aplicador {
             hora: base.hora.as_ref().and_then(|c| c.conectar_canal().ok()).map(hora::Cliente::nuevo),
             red: base.red.as_ref().and_then(|c| c.conectar_canal().ok()).map(red::Cliente::nuevo),
             sonido: base.sonido.as_ref().and_then(|c| c.conectar().ok()),
+            bluetooth: base.bluetooth.as_ref().and_then(|c| c.conectar_otro().ok()),
             usuarios,
             respaldo,
             avisos,
@@ -119,7 +124,11 @@ impl Aplicador {
         }
         if let Some(cambios) = cambios {
             while let Ok(claves) = cambios.esperar(PLAZO_INFINITO) {
-                let grupos: Vec<Grupos> = claves.iter().filter_map(|c| grupo_de(c)).collect();
+                let mut grupos: Vec<Grupos> = claves.iter().filter_map(|c| grupo_de(c)).collect();
+                // Sin nombre propio, Bluetooth usa el del sistema.
+                if grupos.contains(&Grupos::Nombre) {
+                    grupos.push(Grupos::Bluetooth);
+                }
                 for g in TODOS {
                     if grupos.contains(&g) {
                         self.aplicar_y_decir(g);
@@ -153,6 +162,7 @@ impl Aplicador {
             Grupos::Hora => self.hora(),
             Grupos::Red => self.red(),
             Grupos::Sonido => self.sonido(),
+            Grupos::Bluetooth => self.bluetooth(),
             Grupos::Memoria => self.memoria(),
             Grupos::Cuentas => self.cuentas(),
         };
@@ -287,6 +297,18 @@ impl Aplicador {
             }
         }
         if fallos.is_empty() { Ok(()) } else { Err(fallos) }
+    }
+
+    fn bluetooth(&mut self) -> Result<(), String> {
+        let b = self.bluetooth.as_ref().ok_or_else(|| String::from("bluetooth.*: el servicio de Bluetooth no corre"))?;
+        let mut nombre = self.leer("bluetooth.nombre")?;
+        if nombre.is_empty() {
+            nombre = self.leer("sistema.nombre")?;
+        }
+        let fallo = |f: bluetooth::cliente::Fallo| format!("bluetooth: {}", f.texto);
+        b.nombrar(&nombre).map_err(fallo)?;
+        b.visible(self.leer("bluetooth.visible")? == "si").map_err(fallo)?;
+        b.encender(self.leer("bluetooth.encendido")? == "si").map_err(fallo)
     }
 
     fn memoria(&mut self) -> Result<(), String> {

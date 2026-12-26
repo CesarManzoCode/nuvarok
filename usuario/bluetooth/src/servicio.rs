@@ -80,6 +80,8 @@ struct Servicio {
     suscriptores: Vec<Suscriptor>,
     vistos: BTreeMap<Direccion, Visto>,
     almacen: Option<Almacen>,
+    /// El último guardado no se pudo.
+    almacen_falla: bool,
     /// Hay vínculos sin guardar.
     cambiado: bool,
     averias: u32,
@@ -107,6 +109,7 @@ pub fn servir(primero: Canal, administrador: Option<Canal>, catalogo: Option<Arc
         suscriptores: Vec::new(),
         vistos: BTreeMap::new(),
         almacen: None,
+        almacen_falla: false,
         cambiado: false,
         averias: 0,
         primera_averia: 0,
@@ -328,8 +331,11 @@ impl Servicio {
         if !core::mem::take(&mut self.cambiado) {
             return;
         }
-        if let Err(t) = a.guardar(&self.pila.guardar_vinculos()) {
+        let hecho = a.guardar(&self.pila.guardar_vinculos());
+        self.almacen_falla = hecho.is_err();
+        if let Err(t) = hecho {
             eprintln!("bluetooth: no se guardaron los vínculos: {t}");
+            self.contar(&Aviso::Texto(format!("Bluetooth: no se guardaron los vínculos: {t}")));
         }
     }
 
@@ -638,7 +644,13 @@ impl Servicio {
                 self.pila.fijar_capacidad(c);
             }
             operacion::ALMACEN => {
-                let (almacen, guardado) = Almacen::abrir(canal_recibido(manijas)?)?;
+                let canal = canal_recibido(manijas)?;
+                // Un almacén que funciona no se cambia: ningún cliente puede
+                // desviar las claves a otro lado.
+                if self.almacen.is_some() && !self.almacen_falla {
+                    return Ok(r.0);
+                }
+                let (almacen, guardado) = Almacen::abrir(canal)?;
                 if let Some(g) = guardado
                     && !self.pila.cargar_vinculos(&g, ahora)
                 {
@@ -646,6 +658,7 @@ impl Servicio {
                     return Err(String::from("los vínculos guardados no se entienden; no se tocan"));
                 }
                 self.almacen = Some(almacen);
+                self.almacen_falla = false;
                 self.cambiado = !self.pila.vinculos().0.is_empty();
             }
             operacion::DETALLE => {
