@@ -102,7 +102,7 @@ impl Bnxt {
             let cabeceras = envio
                 .suma
                 .and_then(|s| comun_broadcom::Tcp::leer(envio.datos, &s))
-                .map(|t| t.cabeceras())
+                .map(|t| comun_broadcom::Tcp::ETHERNET + t.cabeceras())
                 .filter(|c| *c <= 510 && *c < largo);
             let Some(cabeceras) = cabeceras else { return Err(ErrorTx::NoSoportado) };
             if mss == 0 {
