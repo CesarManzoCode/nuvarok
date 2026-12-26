@@ -35,7 +35,8 @@ fn puerto_de(familia: Familia, letra: u8) -> u8 {
         // El VBT numera por PHY: C y D son USB-C 1 y 2.
         RocketLake | Dg1 if letra >= 2 => letra + 1,
         AlderLakeS | RaptorLakeS if letra >= 1 => letra + 2,
-        AlderLakeP | AlderLakeN | RaptorLakeP => match letra {
+        // Desde Alder Lake P, D y E son los puertos 7 y 8, y F a I, USB-C 1 a 4.
+        AlderLakeP | AlderLakeN | RaptorLakeP | Dg2 | MeteorLake | ArrowLake | LunarLake | Battlemage | PantherLake => match letra {
             0..=2 => letra,
             3 | 4 => letra + 4,
             _ => letra - 2,
