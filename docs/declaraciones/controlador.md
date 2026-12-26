@@ -234,6 +234,8 @@ impl ControladorRed for Ejemplo {
 ### Módulos que hay
 - `ctl-red-rtl8168`: Realtek RTL8168/8111 (`10ec:8168`), el Ethernet de la máquina de
   César. Lo que hace: [red](red.md) e [I-028](../investigacion/externa/I-028.md).
+  También las demás versiones: [ctl-red-rtl8168](ctl-red-rtl8168.md).
+- [ctl-red-rtl8125](ctl-red-rtl8125.md) y [ctl-red-rtl8139](ctl-red-rtl8139.md).
 
 ## Se toca libremente
 Los módulos (menos lo protegido), los textos, y agregar reglas, ayudas o familias.
