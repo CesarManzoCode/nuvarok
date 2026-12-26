@@ -25,6 +25,11 @@ struct Lugares {
     /// HUBP, en el orden de `d21::HUBP`, y su paso.
     hubp: [u32; 11],
     paso_hubp: u32,
+    /// Los del puntero en la tubería, en el orden de `d21::CURSOR` (con el paso
+    /// de HUBP), su control en el DPP y su cerrojo. Sin cotejar, todo ceros.
+    cursor: [u32; 8],
+    dpp_cursor: u32,
+    cerrojo_cursor: Sitio,
     /// Mezclador: `TOP_SEL` y `BOT_SEL` van seguidos y `CONTROL` tres después.
     mezcla: Sitio,
     mezcla_salida: Sitio,
@@ -45,12 +50,19 @@ struct Lugares {
 }
 
 const HUBP_2: [u32; 11] = [0x5e5, 0x5e7, 0x5e9, 0x5ea, 0x5f3, 0x607, 0x60a, 0x60b, 0x61a, 0x61b, 0x66c];
+const CURSOR_2: [u32; 8] = [0x678, 0x679, 0x67a, 0x67b, 0x67c, 0x67d, 0x67f, 0x65e];
+/// Desde la 3.0 y desde la 3.2 solo se mueve `CURSOR_SETTINGS`.
+const CURSOR_3: [u32; 8] = [0x678, 0x679, 0x67a, 0x67b, 0x67c, 0x67d, 0x67f, 0x65c];
+const CURSOR_32: [u32; 8] = [0x678, 0x679, 0x67a, 0x67b, 0x67c, 0x67d, 0x67f, 0x65b];
 const TIEMPOS_1: [u32; 6] = [0x1b36, 0x1b37, 0x1b38, 0x1b41, 0x1b44, 0x1b4c];
 const TIEMPOS_35: [u32; 6] = [0x1b38, 0x1b39, 0x1b3a, 0x1b43, 0x1b45, 0x1b4d];
 
 const DCN_1_0: Lugares = Lugares {
     hubp: [0x559, 0x55b, 0x55c, 0x55d, 0x566, 0x57b, 0x57d, 0x57e, 0x58d, 0x58e, 0x5e0],
     paso_hubp: 0xc4,
+    cursor: [0; 8],
+    dpp_cursor: 0,
+    cerrojo_cursor: Sitio(2, 0, 5),
     mezcla: Sitio(2, 0x1630, 0x1b),
     mezcla_salida: Sitio(2, 0x172f, 1),
     origen_alto: false,
@@ -63,19 +75,42 @@ const DCN_1_0: Lugares = Lugares {
     tuberias: 4,
     codificadores: 5,
 };
-const DCN_2_0: Lugares =
-    Lugares { hubp: HUBP_2, paso_hubp: 0xdc, mezcla: Sitio(2, 0x1271, 0x1b), mezcla_salida: Sitio(2, 0x1385, 4), ..DCN_1_0 };
-const DCN_3_0: Lugares =
-    Lugares { mezcla: Sitio(3, 0, 0x20), mezcla_salida: Sitio(3, 0x580, 4), dig: [0x208b, 0x20b0, 0x20b1, 0x210b], ..DCN_2_0 };
+const DCN_2_0: Lugares = Lugares {
+    hubp: HUBP_2,
+    paso_hubp: 0xdc,
+    cursor: CURSOR_2,
+    dpp_cursor: 0xce0,
+    cerrojo_cursor: Sitio(2, 0x1361, 5),
+    mezcla: Sitio(2, 0x1271, 0x1b),
+    mezcla_salida: Sitio(2, 0x1385, 4),
+    ..DCN_1_0
+};
+const DCN_3_0: Lugares = Lugares {
+    cursor: CURSOR_3,
+    dpp_cursor: 0xcf1,
+    cerrojo_cursor: Sitio(3, 0x513, 5),
+    mezcla: Sitio(3, 0, 0x20),
+    mezcla_salida: Sitio(3, 0x580, 4),
+    dig: [0x208b, 0x20b0, 0x20b1, 0x210b],
+    ..DCN_2_0
+};
 const DCN_3_0_1: Lugares = Lugares { codificadores: 4, ..DCN_3_0 };
 const DCN_3_0_3: Lugares = Lugares { tuberias: 2, codificadores: 2, ..DCN_3_0 };
 const DCN_3_1: Lugares = Lugares { origen_alto: true, ..DCN_3_0 };
 const DCN_3_1_4: Lugares = Lugares { dig: [0x208b, 0x20b1, 0x20b2, 0x210b], ..DCN_3_1 };
-const DCN_3_2: Lugares = Lugares { mezcla: Sitio(3, 0, 0x15), mezcla_salida: Sitio(3, 0x3d8, 4), ..DCN_3_1_4 };
+const DCN_3_2: Lugares = Lugares {
+    cursor: CURSOR_32,
+    cerrojo_cursor: Sitio(3, 0x3ab, 5),
+    mezcla: Sitio(3, 0, 0x15),
+    mezcla_salida: Sitio(3, 0x3d8, 4),
+    ..DCN_3_1_4
+};
 const DCN_3_5: Lugares =
     Lugares { tiempos: TIEMPOS_35, dig: [0x2093, 0x20bc, 0x20bb, 0x2121], paso_dig: 0x124, dig_reloj: true, ..DCN_3_2 };
 const DCN_4_1: Lugares = Lugares {
     hubp: [0x5e5, 0x5e7, 0x5e9, 0x5eb, 0x5f4, 0x607, 0x60a, 0x60b, 0x612, 0x613, 0x66d],
+    cursor: [0x679, 0x67a, 0x67b, 0x67c, 0x67d, 0x67e, 0x680, 0x653],
+    cerrojo_cursor: Sitio(3, 0x2c5, 5),
     mezcla_salida: Sitio(3, 0x2f2, 4),
     hpd: 0x175a,
     aux: 0x16b2,
@@ -139,6 +174,11 @@ impl Vista {
         Some(Vista { motor, version })
     }
 
+    /// Se sabe manejar el puntero por hardware.
+    pub fn con_cursor(&self) -> bool {
+        matches!(self.motor, Motor::Dcn(l) if l.dpp_cursor != 0)
+    }
+
     pub fn describir(&self) -> String {
         let (a, b, c) = self.version;
         match self.motor {
@@ -190,6 +230,10 @@ impl Vista {
 /// instancia.
 enum Cual {
     Hubp(usize, u32),
+    Cursor(usize, u32),
+    /// 0 control, 3 escala.
+    CursorDpp(u32, u32),
+    CerrojoCursor(u32),
     Mezcla(u32, u32),
     MezclaSalida(u32),
     /// Los dos de la salida: 0 datos agotados, 1 origen.
@@ -214,7 +258,14 @@ fn en_fila(registro: u32, base: u32, paso: u32, cuantas: u32) -> Option<(u32, u3
 /// Reconoce un registro. Las instancias que el chip no tiene no se reconocen.
 fn cual(registro: u32, tuberias: u32, codificadores: u32) -> Option<Cual> {
     if let Some((i, d)) = en_fila(registro, d21::HUBP[0], d21::PASO_HUBP, tuberias) {
-        return d21::HUBP.iter().position(|&r| r - d21::HUBP[0] == d).map(|k| Cual::Hubp(k, i));
+        let lugar = |lista: &[u32]| lista.iter().position(|&r| r - d21::HUBP[0] == d);
+        return lugar(&d21::HUBP).map(|k| Cual::Hubp(k, i)).or_else(|| lugar(&d21::CURSOR).map(|k| Cual::Cursor(k, i)));
+    }
+    if let Some((i, d @ (0 | 3))) = en_fila(registro, d21::DPP_CURSOR, d21::PASO_DPP, tuberias) {
+        return Some(Cual::CursorDpp(d, i));
+    }
+    if let Some((i, 0)) = en_fila(registro, d21::CERROJO_CURSOR, d21::PASO_CERROJO_CURSOR, tuberias) {
+        return Some(Cual::CerrojoCursor(i));
     }
     if let Some((i, d @ (0 | 1 | 3))) = en_fila(registro, d21::MEZCLA, d21::PASO_MEZCLA, tuberias) {
         return Some(Cual::Mezcla(d, i));
@@ -257,6 +308,10 @@ fn lugar(l: &Lugares, version: Version, registro: u32) -> Option<(usize, u32)> {
     }
     Some(match cual(registro, l.tuberias, l.codificadores)? {
         Cual::Hubp(k, i) => (2, l.hubp[k] + l.paso_hubp * i),
+        Cual::Cursor(..) | Cual::CursorDpp(..) | Cual::CerrojoCursor(_) if l.dpp_cursor == 0 => return None,
+        Cual::Cursor(k, i) => (2, l.cursor[k] + l.paso_hubp * i),
+        Cual::CursorDpp(d, i) => (2, l.dpp_cursor + d + d21::PASO_DPP * i),
+        Cual::CerrojoCursor(i) => (l.cerrojo_cursor.0, l.cerrojo_cursor.1 + l.cerrojo_cursor.2 * i),
         Cual::Mezcla(d, i) => (l.mezcla.0, l.mezcla.1 + d + l.mezcla.2 * i),
         Cual::MezclaSalida(i) => (l.mezcla_salida.0, l.mezcla_salida.1 + l.mezcla_salida.2 * i),
         Cual::Salida(..) | Cual::Tiempo(..) | Cual::I2c | Cual::Pines => (2, registro),
@@ -290,10 +345,11 @@ fn leer_dcn(l: &Lugares, version: Version, regs: &Mmio, registro: u32) -> u32 {
 }
 
 /// Lo único que se escribe: la dirección, el paso y la forma de cambiar de
-/// superficie, y lo de hablar con los monitores.
+/// superficie, el puntero, y lo de hablar con los monitores.
 fn se_escribe(c: &Cual) -> bool {
     match c {
         Cual::Hubp(k, _) => matches!(*k, d21::PASO_LINEA | d21::DIR_BAJA | d21::DIR_ALTA | d21::CAMBIO),
+        Cual::Cursor(..) | Cual::CursorDpp(..) | Cual::CerrojoCursor(_) => true,
         Cual::Hpd(..) | Cual::Aux(..) | Cual::I2c | Cual::Pines => true,
         _ => false,
     }
@@ -309,6 +365,15 @@ fn escribir_dcn(l: &Lugares, version: Version, regs: &Mmio, registro: u32, valor
     let valor = match c {
         // Del registro del cambio solo importa si es inmediato (bit 1).
         Some(Cual::Hubp(d21::CAMBIO, _)) => regs.leer_directo(Bloque::Dmu, segmento, r) & !2 | valor & 2,
+        // Dónde empieza el puntero, en ciclos de un reloj de referencia que no
+        // es el mismo en todas (de 24 a 50 MHz) y aquí viene a 48: con la mitad
+        // se pide antes de tiempo en cualquiera, nunca después.
+        Some(Cual::Cursor(d21::CURSOR_DESTINO, _)) => valor / 2,
+        // La 4.1 tiene la escala del verde y la de los otros dos aparte.
+        Some(Cual::CursorDpp(3, _)) if version.0 == 4 => {
+            regs.escribir_directo(Bloque::Dmu, segmento, r + 1, valor);
+            valor
+        }
         // Los tiempos eléctricos del AUX de la 1.0 tienen otros campos: quedan
         // los del firmware.
         Some(Cual::Aux(9 | 10, _)) if version.0 == 1 => return,

@@ -17,6 +17,24 @@ pub const HUBP: [u32; 11] = [
     r::HUBP_CAMBIO,
     r::HUBP_RETORNO,
 ];
+/// Los del puntero en cada tubería.
+pub const CURSOR: [u32; 8] = [
+    r::CURSOR_CONTROL,
+    r::CURSOR_DIR_BAJA,
+    r::CURSOR_DIR_ALTA,
+    r::CURSOR_TAMANO,
+    r::CURSOR_POSICION,
+    r::CURSOR_PUNTA,
+    r::CURSOR_DESTINO,
+    r::HUBP_CURSOR_AJUSTE,
+];
+/// Lugar de `CURSOR_DESTINO` en `CURSOR`.
+pub const CURSOR_DESTINO: usize = 6;
+/// Control del puntero en el DPP; su escala está tres después.
+pub const DPP_CURSOR: u32 = r::DPP_CURSOR;
+pub const PASO_DPP: u32 = r::PASO_DPP;
+pub const CERROJO_CURSOR: u32 = r::CERROJO_CURSOR;
+pub const PASO_CERROJO_CURSOR: u32 = r::PASO_CERROJO_CURSOR;
 /// Lugares en `HUBP`.
 pub const FORMATO: usize = 0;
 pub const MOSAICO: usize = 1;

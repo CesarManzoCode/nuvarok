@@ -41,7 +41,7 @@ use crate::interfaz::{Bufer, Falla, FormatoPixel, MemoriaVideo, Modo, Motor, R, 
 const LADO_MAXIMO: u32 = 16384;
 /// El paso de una superficie es múltiplo de esto (lo pide el motor).
 const PASO: u32 = 256;
-/// Lado máximo del puntero.
+/// Lado máximo del puntero de un motor de pantalla entero.
 const LADO_CURSOR: u32 = 256;
 /// Valores por color de la curva que mejor aprovecha el motor de pantalla.
 const ENTRADAS_GAMA: u32 = 256;
@@ -198,8 +198,12 @@ impl Radeon {
         self.e.pantalla.as_ref().is_some_and(Pantalla::solo_firmware)
     }
 
-    /// Con la señal del firmware solo se cambia la superficie por otra igual:
-    /// lo demás se rechaza aquí, antes de tocar nada.
+    fn lado_cursor(&self) -> Option<u32> {
+        self.e.pantalla.as_ref().map_or(Some(LADO_CURSOR), Pantalla::lado_cursor)
+    }
+
+    /// Con la señal del firmware solo se cambia la superficie por otra igual y
+    /// el puntero: lo demás se rechaza aquí, antes de tocar nada.
     fn revisar_del_firmware(&self, c: &CambioPantalla) -> Result<(), Fallo> {
         let sin = |que: &str| Err(Fallo::no_soportado(&format!("{} en esta generación", que)));
         match &c.senal {
@@ -214,8 +218,13 @@ impl Radeon {
             }
             None => {}
         }
-        if c.cursor.as_ref().is_some_and(Option::is_some) {
-            return sin("el puntero por hardware");
+        if let Some(Some(f)) = &c.cursor {
+            let s = self.para_mostrar(f.bufer)?;
+            match self.lado_cursor() {
+                None => return sin("el puntero por hardware"),
+                Some(l) if s.ancho > l || s.alto > l => return sin(&format!("un puntero de {}×{} (hasta {})", s.ancho, s.alto, l)),
+                Some(_) => {}
+            }
         }
         if c.gama.as_ref().is_some_and(Option::is_some) {
             return sin("la curva de color");
@@ -539,7 +548,7 @@ impl Radeon {
         if let (Some(_), Some(atom)) = (&e.pantalla, e.atom.as_mut()) {
             // Sin saber poner un modo, la imagen vuelve solo si la dejó el firmware.
             let tomada = match &e.pantalla {
-                Some(p) if p.solo_firmware() => Pantalla::tomar_del_firmware(&*e.regs, atom),
+                Some(p) if p.solo_firmware() => Pantalla::tomar_del_firmware(&*e.regs, atom, p.lado_cursor().is_some()),
                 _ => Pantalla::tomar(&*e.regs, atom),
             };
             match tomada {
@@ -674,7 +683,7 @@ impl ControladorVideo for Radeon {
         Capacidades {
             pantallas: self.e.pantalla.as_ref().map_or(0, |p| if entera { p.salidas_maximas() } else { p.salidas().len() } as u32),
             superpuestos: u32::from(entera),
-            cursor: entera.then_some((LADO_CURSOR, LADO_CURSOR)),
+            cursor: self.lado_cursor().map(|l| (l, l)),
             lado_maximo: LADO_MAXIMO,
             formatos,
             vsync: con_motor && self.e.interrupcion.is_some(),
@@ -705,7 +714,7 @@ impl ControladorVideo for Radeon {
 
     /// Con la señal del firmware el único modo es el que ya está; los demás
     /// los dice el monitor.
-    fn modos(&self, conector: u32) -> Result<Option<Vec<Modo>>, Fallo> {
+    fn modos(&mut self, conector: u32) -> Result<Option<Vec<Modo>>, Fallo> {
         if !self.solo_firmware() {
             return Ok(None);
         }

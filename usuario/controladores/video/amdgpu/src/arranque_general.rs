@@ -84,6 +84,7 @@ pub fn arrancar(etapas: &mut Etapas, aparato: Aparato, memoria_fisica: Option<&R
             None => Err(Falla::nueva("este chip no tiene motor de pantalla")),
         },
     )?;
+    let con_cursor = vista.con_cursor();
     regs.poner_vista(vista);
     let regs = Rc::new(regs);
 
@@ -102,7 +103,7 @@ pub fn arrancar(etapas: &mut Etapas, aparato: Aparato, memoria_fisica: Option<&R
 
     let pantalla = etapas.anotar(
         "pantalla",
-        Pantalla::tomar_del_firmware(&*regs, &mut atom).and_then(|p| match p.estado_actual() {
+        Pantalla::tomar_del_firmware(&*regs, &mut atom, con_cursor).and_then(|p| match p.estado_actual() {
             Some((m, s)) => {
                 let detalle = format!("el firmware muestra {}×{} desde {:#x}; se usa ese modo", m.ancho, m.alto, s.direccion);
                 Ok((p, detalle))

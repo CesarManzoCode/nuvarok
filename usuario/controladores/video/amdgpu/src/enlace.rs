@@ -14,10 +14,13 @@ use crate::gfx::v9::dibujo::Grafica;
 use pantalla::edid::Edid;
 use crate::gpu::Gpu;
 use crate::interfaz::{Anillo, EspacioGpu, Falla, MemoriaVideo, Modo, Motor, R, Registros, Superficie};
+use crate::dcn::v2_1::firmware::LADO_CURSOR as LADO_FIRMWARE;
 use crate::dcn::v2_1::{Cuadro as Recorte, Curva, ImagenCursor, MotorPantalla, Plano, SalidaActiva};
 
 /// Lo más que se espera un cuadro: más que el período del modo más lento.
 const PLAZO_CUADRO_US: u64 = 100_000;
+/// Lado máximo del puntero con el motor de pantalla entero.
+const LADO_ENTERO: u32 = 256;
 
 fn tipo(t: TipoAtom) -> TipoConector {
     match t {
@@ -33,21 +36,30 @@ fn tipo(t: TipoAtom) -> TipoConector {
 }
 
 /// El motor de pantalla y si solo se usa la señal que dejó el firmware (todas
-/// las generaciones menos la DCN 2.1, que se maneja entera).
-pub struct Pantalla(MotorPantalla, bool);
+/// las generaciones menos la DCN 2.1, que se maneja entera). Lo último dice si
+/// con esa señal se puede usar el puntero por hardware.
+pub struct Pantalla(MotorPantalla, bool, bool);
 
 impl Pantalla {
     pub fn tomar(regs: &dyn Registros, atom: &mut Atom) -> R<Pantalla> {
-        Ok(Pantalla(MotorPantalla::tomar(regs, atom)?, false))
+        Ok(Pantalla(MotorPantalla::tomar(regs, atom)?, false, true))
     }
 
-    /// Para las generaciones que se ven por `dcn::vista`.
-    pub fn tomar_del_firmware(regs: &dyn Registros, atom: &mut Atom) -> R<Pantalla> {
-        Ok(Pantalla(MotorPantalla::tomar_del_firmware(regs, atom)?, true))
+    /// Para las generaciones que se ven por `dcn::vista`; `cursor` dice si esa
+    /// vista sabe manejar el puntero.
+    pub fn tomar_del_firmware(regs: &dyn Registros, atom: &mut Atom, cursor: bool) -> R<Pantalla> {
+        let motor = MotorPantalla::tomar_del_firmware(regs, atom)?;
+        let cursor = cursor && motor.admite_cursor();
+        Ok(Pantalla(motor, true, cursor))
     }
 
-    /// Solo se usa la señal del firmware: sin otros modos, planos, cursor,
-    /// curva de color ni sonido.
+    /// Lado máximo del puntero, si lo dibuja la gráfica.
+    pub fn lado_cursor(&self) -> Option<u32> {
+        self.2.then_some(if self.1 { LADO_FIRMWARE } else { LADO_ENTERO })
+    }
+
+    /// Solo se usa la señal del firmware: sin otros modos, planos, curva de
+    /// color ni sonido.
     pub fn solo_firmware(&self) -> bool {
         self.1
     }
@@ -171,17 +183,21 @@ impl Pantalla {
     /// La imagen del cursor (ARGB, de 64, 128 o 256 puntos de paso) y el punto
     /// que señala; `None` lo quita.
     pub fn cursor(&mut self, regs: &dyn Registros, salida: &SalidaActiva, forma: Option<(&Superficie, &FormaCursor)>) -> R<()> {
-        if forma.is_none() && self.1 {
+        if forma.is_none() && !self.2 {
             return Ok(());
         }
-        self.entera("el puntero por hardware")?;
+        if self.1 && !self.2 {
+            self.entera("el puntero por hardware")?;
+        }
         let imagen = forma
             .map(|(s, f)| ImagenCursor { direccion: s.direccion, ancho: s.ancho, alto: s.alto, paso: s.paso / 4, punta: f.punta });
+        if self.1 {
+            return self.0.cursor_del_firmware(regs, salida, imagen.as_ref());
+        }
         self.0.cursor(regs, salida, imagen.as_ref())
     }
 
     pub fn mover_cursor(&mut self, regs: &dyn Registros, salida: &SalidaActiva, x: i32, y: i32) -> R<()> {
-        self.entera("el puntero por hardware")?;
         self.0.mover_cursor(regs, salida, x, y)
     }
 

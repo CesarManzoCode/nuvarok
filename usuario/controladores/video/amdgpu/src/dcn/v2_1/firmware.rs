@@ -6,12 +6,15 @@
 use super::foto::FotoTuberia;
 use super::registros::*;
 use super::tuberia::{self, Plano};
-use super::{MotorPantalla, SalidaActiva, iguales, salida};
+use super::{ImagenCursor, MotorPantalla, SalidaActiva, iguales, salida};
 use crate::atom::Atom;
 use crate::interfaz::{FormatoPixel, Modo, R, Registros, Superficie};
 
 /// Lo que se espera a que el cambio entre: más que el cuadro más lento.
 const PLAZO_US: u64 = 100_000;
+/// Lado máximo del puntero: uno mayor pide más memoria de paso que la que
+/// calculó el firmware, y desde DCN 3.2 otra forma de leerlo.
+pub const LADO_CURSOR: u32 = 64;
 
 impl MotorPantalla {
     /// Toma lo que dejó el firmware y describe también las imágenes que
@@ -115,6 +118,30 @@ impl MotorPantalla {
         }
         plano.superficie = *s;
         Ok(())
+    }
+
+    /// Cada salida la lee una sola tubería: el puntero va en ella.
+    pub fn admite_cursor(&self) -> bool {
+        self.cabezas.iter().all(|c| c.tuberias().len() == 1)
+    }
+
+    /// Pone, cambia o quita el puntero sin reprogramar la tubería.
+    pub fn cursor_del_firmware(&mut self, regs: &dyn Registros, activa: &SalidaActiva, imagen: Option<&ImagenCursor>) -> R<()> {
+        let p = Puerto::nuevo(regs);
+        let i = self.indice(activa)?;
+        if let Some(k) = imagen {
+            k.revisar()?;
+            if k.ancho > LADO_CURSOR || k.alto > LADO_CURSOR {
+                return Err(falla!("no soportado: un puntero de {}x{} en esta generación; hasta {}", k.ancho, k.alto, LADO_CURSOR));
+            }
+            for t in self.cabezas[i].tuberias() {
+                // Sin correr el pedido de líneas, con el plazo más holgado; 1.0 de escala.
+                p.e(inst(HUBP_CURSOR_AJUSTE, PASO_HUBP, t), 3 << 8);
+                p.e(inst(DPP_CURSOR_ESCALA, PASO_DPP, t), 0x3c00);
+            }
+        }
+        self.cabezas[i].cursor = imagen.copied();
+        self.poner_cursor(p, &self.cabezas[i], true)
     }
 
     /// Vuelve a mostrar lo que mostraba el firmware.
