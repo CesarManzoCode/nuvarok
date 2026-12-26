@@ -2,7 +2,7 @@
 //! las revisiones que trae este BIOS. Cada envío comprueba la revisión de la
 //! tabla: con otra, los mismos bytes significarían otra cosa.
 
-use crate::interfaz::{Falla, R, Registros};
+use crate::{Falla, R, Registros};
 
 use super::Atom;
 

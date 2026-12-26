@@ -7,7 +7,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
-use crate::interfaz::{Falla, R, Registros};
+use crate::{Falla, R, Registros};
 
 use super::instruccion::{
     CASO, Condicion, DESPLAZAMIENTOS, Espacio, FIN_DE_CASOS, Instruccion, Lector, MASCARAS, Operacion,

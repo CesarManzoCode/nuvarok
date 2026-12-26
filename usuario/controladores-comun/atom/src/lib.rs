@@ -2,6 +2,11 @@
 //! de datos y el intérprete de sus tablas de órdenes. No sabe nada del
 //! aparato salvo lo que la propia imagen dice; los registros los toca por
 //! `Registros`. Declaración: `docs/declaraciones/video-atom.md`.
+//! Lo comparten los módulos de las gráficas AMD.
+
+#![no_std]
+
+extern crate alloc;
 
 mod datos;
 mod instruccion;
@@ -13,7 +18,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::interfaz::{Falla, R, Registros};
+pub use pantalla::{Falla, R};
 
 pub use datos::{
     Conector, Ddc, Gpio, Hpd, InfoFirmware, InfoIntegrada, InfoPantalla, InfoSmu, ReservaFirmware,
@@ -24,6 +29,15 @@ pub use ordenes::{
     Transmisor,
 };
 pub use prueba::probar;
+
+/// Lo que las órdenes necesitan de la gráfica.
+pub trait Registros {
+    /// Por dirección absoluta en palabras de 32 bits (la que usan las tablas).
+    fn leer_absoluto(&self, palabra: u32) -> u32;
+    fn escribir_absoluto(&self, palabra: u32, valor: u32);
+    /// Espera ocupada con precisión de microsegundos.
+    fn pausa_us(&self, us: u64);
+}
 
 /// Bytes de la memoria de trabajo del intérprete cuando las tablas no reservan otra.
 const BYTES_MARCADOR: usize = 20 * 1024;
@@ -39,7 +53,7 @@ pub struct TablaDatos<'a> {
 
 /// Lecturas con límite sobre la imagen; todo en orden de bytes del formato (little endian).
 #[derive(Clone, Copy)]
-pub(crate) struct Imagen<'a>(pub &'a [u8]);
+pub struct Imagen<'a>(pub &'a [u8]);
 
 impl Imagen<'_> {
     pub fn u8(&self, en: usize) -> R<u8> {

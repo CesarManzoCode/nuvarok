@@ -3,7 +3,7 @@
 
 use alloc::vec::Vec;
 
-use crate::interfaz::{Falla, R};
+use crate::{Falla, R};
 
 use super::{Atom, Imagen, TablaDatos};
 
