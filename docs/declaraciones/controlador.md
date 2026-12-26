@@ -26,7 +26,7 @@ zonas_protegidas:
 La interfaz de los controladores de aparatos (`usuario/controlador`), la forma de
 sus paquetes (`usuario/paquete-controladores`) y los módulos
 (`usuario/controladores/<familia>/<nombre>`). Investigación:
-[I-057](../investigacion/externa/I-057.md).
+[I-057](../investigacion/externa/I-057.md); USB, [I-065](../investigacion/externa/I-065.md).
 
 Un **módulo** es un controlador en un objeto compartido propio. El
 [catálogo](catalogo.md) lo elige por los identificadores del aparato; el servicio
@@ -46,6 +46,7 @@ grupo de aislamiento de la IOMMU sigue con un solo dueño
 | `firmware` | `Firmware::leer` (espera al paquete), `leer_ya` (no espera), `primero` |
 | `pci` | `Registros`, `Dma`, `Coherente`, `Tramos`, `Anillo`, `Vectores`, `Capacidades` |
 | `buses` | los traits de lo que no es PCI: USB, I²C, SPI, GPIO, SDIO, serie, ACPI, HDA, virtio, VMBus |
+| `remoto::usb` | una función USB por un canal: el cliente y lo que comparte con el servicio `usb` |
 | `espera` | esperar al hardware, siempre con plazo |
 | `fallo` | `Fallo`: causa y texto completo; `.con("qué se hacía")` |
 | `reglas`, `ficha`, `indice` | con qué aparatos trabaja un módulo y cómo va en los paquetes |
@@ -261,6 +262,36 @@ impl ControladorRed for Ejemplo {
    de `usuario/controlador/src/familias/`. Cambiarla cambia la huella: se reconstruye
    todo.
 
+### La familia `usb`: los anfitriones
+`familias/usb.rs`, trait `AnfitrionUsb`, el mismo para xHCI, EHCI, OHCI y UHCI. Lo usa
+el servicio [usb](usb.md) desde un solo hilo.
+- El anfitrión pone sus puertos raíz, los aparatos que el servicio le agrega y las
+  transferencias; todo lo demás (enumerar, concentradores, configuraciones) es del servicio.
+- Lo que pasa sale por `tomar`, como sucesos: `Puerto`, `Terminada`, `Muerto`… `encolar`
+  no espera. Cada transferencia termina una vez, o sale en lo que devuelve `cancelar`.
+- Un error detiene el punto hasta `cancelar`; los isócronos no se detienen.
+- `Capacidades::asigna_direccion` dice si la dirección la pone el chip (xHCI) o el servicio.
+- `Tt` lleva el concentrador que traduce; `Conexion::Cedida`, que el puerto pasó al
+  compañero.
+- Lo opcional (corrientes, suspender, ahorro del enlace, modos de prueba, detener sin
+  vaciar) contesta `no_soportado` si el módulo no lo escribe.
+- `tiempo_bus` da lo que ocupa cada transacción, para quienes reparten el tiempo.
+
+El xHCI va dentro del servicio: de él puede colgar la memoria de arranque.
+
+### Una función USB desde otro proceso (`remoto/usb.rs`)
+`Cliente::nuevo(canal)` da un `buses::usb::AparatoUsb` completo sobre el canal que entrega el
+administrador. El módulo no nota la diferencia.
+- Las transferencias van por el **tablero**, dos anillos de 256 lugares en memoria
+  compartida, y los datos por **zonas**, memoria que el servicio tiene fijada para el
+  controlador. `leer`, `escribir` y las de control también van por ahí.
+- El timbre es un mensaje sin respuesta, y solo si el servicio se había dormido. Cada fin
+  llega como un aviso al puerto del cliente.
+- Por el canal van las órdenes que cambian algo: tomar otra interfaz, alternar,
+  configurar, cancelar, despejar, corrientes, reiniciar, suspender y reanudar.
+- Ningún lado se fía del otro: se copia de la memoria compartida y se comprueba después.
+- Un `leer` o `escribir` que vence cancela todo lo encolado en ese punto.
+
 ### Módulos que hay
 - `ctl-red-rtl8168`: Realtek RTL8168/8111 (`10ec:8168`), el Ethernet de la máquina de
   César. Lo que hace: [red](red.md) e [I-028](../investigacion/externa/I-028.md).
@@ -288,10 +319,19 @@ Las cuatro zonas protegidas. Tampoco el nombre `nuvarok_modulo` ni las opciones 
   comprueba antes que la familia de la ficha sea la suya.
 
 ### Lo que falta
+<<<<<<< HEAD
 - Tienen trait `red`, `video`, `buses`, `usbc`, `usb` y `thunderbolt`. Las demás familias son un archivo con su
   propósito: un módulo suyo no se puede escribir hasta ponerlo.
-- `remoto` no tiene HDA ni Bluetooth; el de USB es de su servicio.
-- `disco`, `usb` y `sonido` no cargan módulos: usan sus controladores de siempre.
+- `remoto` no tiene HDA ni Bluetooth; `remoto::usb` no deja elegir en qué trama empieza una isócrona.
+- `disco` y `sonido` no cargan módulos: usan sus controladores de siempre.
+=======
+- Solo las familias `red` y `usb` tienen trait. Las demás son un archivo con su propósito: un
+  módulo suyo no se puede escribir hasta ponerlo.
+- De los aparatos que no son PCI, solo los USB los entrega un servicio.
+- `disco`, `sonido` y `video` no cargan módulos: usan sus controladores de siempre.
+- `remoto::usb` no deja elegir en qué trama empieza una isócrona. Nada de la familia `usb`
+  ni de `remoto::usb` se ha compilado ni probado.
+>>>>>>> ctl-usbsvc
 
 ## Pruebas
 Sección «catálogo de controladores» y «red por la Ethernet de la máquina» de

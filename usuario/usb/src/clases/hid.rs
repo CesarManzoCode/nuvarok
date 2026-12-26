@@ -271,12 +271,7 @@ impl Manejador for Hid {
         if !c.bien() {
             self.errores += 1;
             if self.errores <= MAX_ERRORES_ANOTADOS {
-                ctx.anotar(format!(
-                    "hid interfaz {}: transferencia con código {} ({})",
-                    self.interfaz,
-                    c.codigo,
-                    crate::xhci::regs::nombre_codigo(c.codigo)
-                ));
+                ctx.anotar(format!("hid interfaz {}: la transferencia terminó con {}", self.interfaz, c.texto()));
             }
             return;
         }
