@@ -3,7 +3,7 @@ id: escritorio
 tipo: declaracion
 capa: pieza
 codigo: usuario/escritorio
-depende_de: [comun, biblioteca, entorno, dibujo, teclado, video, usb, linux]
+depende_de: [comun, biblioteca, entorno, dibujo, teclado, video, usb, entrada, linux]
 decisiones: [D-012, D-015, D-019, D-029, D-035, D-044, D-059]
 errores: [E-235, E-236, E-272, E-288, E-307]
 zonas_protegidas:
@@ -23,6 +23,11 @@ zonas_protegidas:
 ## Qué hace y qué promete
 `escritorio.elf`: el escritorio gráfico (D-015, D-019). `sistema.elf` lo lanza
 con la sesión y los canales `video` y `usb`; al salir vuelve la consola.
+
+- Teclado y puntero llegan de [entrada](entrada.md) (canal `entrada`, con el
+  mismo protocolo de `usb`); sin él, o si se corta, de `usb`. Un puntero
+  absoluto (pantalla táctil, lápiz) lleva el cursor al punto, sin aplicar la
+  velocidad del ratón.
 
 - Toma la pantalla, usa el modo de `pantalla.modo` (automático: el puesto),
   compone en memoria normal y copia solo lo dañado a la superficie oculta, que

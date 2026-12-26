@@ -3,7 +3,7 @@ id: inicio
 tipo: declaracion
 capa: usuario
 codigo: usuario/inicio
-depende_de: [comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, btrfs, usuarios, politica-energia, administrador, controlador, catalogo, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, paquetes, linux, prueba-linux, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red, hora, cripto, cifrado, volumenes, video-pantalla, video-dibujo, raid, maquinas, capas, respaldo, virtio, video, video-edid, nucleo-ancla, entorno, configuracion, aplicaciones, teclado, interprete, instalador, ancla, sistema, escritorio, dibujo]
+depende_de: [entrada, comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, btrfs, usuarios, politica-energia, administrador, controlador, catalogo, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, paquetes, linux, prueba-linux, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red, hora, cripto, cifrado, volumenes, video-pantalla, video-dibujo, raid, maquinas, capas, respaldo, virtio, video, video-edid, nucleo-ancla, entorno, configuracion, aplicaciones, teclado, interprete, instalador, ancla, sistema, escritorio, dibujo]
 decisiones: [D-029, D-035, D-038, D-045, D-056, D-059]
 errores: [E-075, E-005, E-045, E-047, E-048, E-041, E-044, E-058, E-070, E-071, E-080, E-081, E-082, E-065, E-066, E-067, E-085, E-086, E-087, E-089, E-115, E-117, E-118, E-119, E-126, E-127, E-128, E-130, E-131, E-132, E-095, E-097, E-100, E-111, E-133, E-134, E-135, E-140, E-141, E-142, E-143, E-144, E-196, E-202, E-203, E-211, E-212, E-217, E-237, E-269]
 zonas_protegidas:
@@ -622,6 +622,11 @@ por el código de salida del hijo.
   controladores xHCI ya se pidieron antes y esa comprobación cuenta sus avisos
   del núcleo (por eso lee hasta 32 avisos, no 16). El
   servicio queda corriendo hasta el final. Nunca toca un disco.
+- `entrada`: justo después de `usb`, lanza el servicio [entrada](entrada.md)
+  (programa propio `entrada.elf` o dentro de un anfitrión), con una conexión al
+  administrador, el catálogo y una conexión con `usb`; pide su `INFORME` y su
+  `LISTAR`. Queda corriendo y `sistema` recibe una conexión con él (`entrada`).
+  En el arranque normal se lanza en el mismo orden.
 - `rndis`: justo después de `usb`, la red por el celular Samsung
   (`04e8:6864`, «conexión compartida por USB»), que es el internet de César
   (detalle en las declaraciones [usb](usb.md) y [red](red.md)). Mira el árbol

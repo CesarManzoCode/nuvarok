@@ -3,7 +3,7 @@ id: sistema
 tipo: declaracion
 capa: pieza
 codigo: usuario/sistema
-depende_de: [comun, biblioteca, nucleo, entorno, teclado, archivos, usuarios, ancla, configuracion, instalador, interprete, usb, disco, video, red, hora, sonido, politica-energia, respaldo, dibujo, distribuciones, linux]
+depende_de: [comun, biblioteca, nucleo, entorno, teclado, archivos, usuarios, ancla, configuracion, instalador, interprete, usb, entrada, disco, video, red, hora, sonido, politica-energia, respaldo, dibujo, distribuciones, linux]
 decisiones: [D-012, D-025, D-028, D-029, D-032, D-033, D-034, D-035, D-044, D-055, D-057, D-059]
 errores: [E-270, E-275, E-282, E-288]
 zonas_protegidas:
@@ -58,8 +58,9 @@ máquina se apaga. El contrato con los programas está en `entorno::sistema`.
   con conexiones que ya llevan la identidad de la persona; si no se pudo
   identificar la de `ancla` o la de `configuracion`, la recibe muerta. Los
   servicios del paquete no se lanzan.
-- **Consola**: es el anfitrión de `entorno::terminal`. El teclado llega de `usb`
-  y lo traduce [teclado](teclado.md). Con el escritorio a la vista no toma
+- **Consola**: es el anfitrión de `entorno::terminal`. El teclado llega de
+  [entrada](entrada.md) y, si no está, no da los avisos o se corta, de `usb`;
+  lo traduce [teclado](teclado.md). El escritorio recibe además `entrada`. Con el escritorio a la vista no toma
   teclas; si el escritorio cae, dice el código y vuelve. Ctrl+Alt+Supr ofrece
   reiniciar. Cada entrada avisa actividad a `politica-energia`, como mucho una
   vez por segundo. Lo que escribe el programa pasa por `dibujo::rejilla`, que
