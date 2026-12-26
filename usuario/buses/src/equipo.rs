@@ -46,11 +46,12 @@ type Manijas = Arc<Mutex<Vec<(u32, AparatoAcpi)>>>;
 
 struct EnMarcha {
     id: u32,
-    // El orden importa: los pines se sueltan antes que el controlador.
+    // Se sueltan en este orden: lo último es el controlador, y con él se avisa al
+    // administrador que el aparato quedó libre.
     pines: Option<Pines>,
-    controlador: Cargado<Buses>,
     /// Otra manija de su aparato del ACPI.
     acpi: Option<AparatoAcpi>,
+    controlador: Cargado<Buses>,
     compuerta: Arc<Compuerta>,
     da_lineas: bool,
 }
