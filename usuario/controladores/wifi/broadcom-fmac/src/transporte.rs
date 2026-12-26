@@ -15,14 +15,39 @@ pub const AVISO_PENDIENTE: u32 = 0;
 /// Lo que dejó el bus en una pasada.
 #[derive(Default)]
 pub struct Recogido {
-    /// Tramas Ethernet: datos y también los avisos del firmware.
+    /// Tramas Ethernet de datos.
     pub tramas: Vec<Vec<u8>>,
+    /// Tramas con avisos del firmware, que no se mezclan con las de datos.
+    pub avisos: Vec<Vec<u8>>,
+    /// Lo que hay que dejar en el diario.
+    pub notas: Vec<String>,
     /// Las enviadas con marca, y si salieron.
     pub enviadas: Vec<(u32, bool)>,
     /// El firmware dejó de funcionar, con lo que se sepa del porqué.
     pub caido: Option<String>,
     /// Volvió a haber lugar para enviar.
     pub hay_lugar: bool,
+}
+
+impl Recogido {
+    pub fn vacio(&self) -> bool {
+        self.tramas.is_empty()
+            && self.avisos.is_empty()
+            && self.notas.is_empty()
+            && self.enviadas.is_empty()
+            && self.caido.is_none()
+            && !self.hay_lugar
+    }
+
+    /// Añade al final lo de `otro`.
+    pub fn juntar(&mut self, mut otro: Recogido) {
+        self.tramas.append(&mut otro.tramas);
+        self.avisos.append(&mut otro.avisos);
+        self.notas.append(&mut otro.notas);
+        self.enviadas.append(&mut otro.enviadas);
+        self.caido = self.caido.take().or(otro.caido);
+        self.hay_lugar |= otro.hay_lugar;
+    }
 }
 
 pub trait Transporte: Send {

@@ -364,13 +364,15 @@ impl Fmac {
     // --- Lo que llega --------------------------------------------------------------------------
 
     fn entregar(&mut self, recogido: Recogido, n: &mut Novedades) {
-        for trama in recogido.tramas {
-            if eventos::es_aviso(&trama) {
-                if let Some(aviso) = eventos::leer(&trama) {
-                    self.avisado(&aviso, n);
-                }
-                continue;
+        for nota in recogido.notas {
+            self.diario.avisar(nota);
+        }
+        for trama in recogido.avisos {
+            if let Some(aviso) = eventos::leer(&trama) {
+                self.avisado(&aviso, n);
             }
+        }
+        for trama in recogido.tramas {
             let Some(interfaz) = self.interfaz.map(|i| i.0) else { continue };
             self.contadores.rx_tramas = self.contadores.rx_tramas.wrapping_add(1);
             self.contadores.rx_bytes = self.contadores.rx_bytes.wrapping_add(trama.len() as u64);
