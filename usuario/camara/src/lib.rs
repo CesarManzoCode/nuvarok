@@ -26,7 +26,7 @@ pub mod ts;
 mod tv;
 
 pub use cliente::Cliente;
-pub use servicio::{Vecino, servir};
+pub use servicio::servir;
 
 /// Nombre del canal de servicio (`papel::CANAL`) en el mensaje inicial.
 pub const NOMBRE_CANAL: &str = "camara";

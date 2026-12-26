@@ -8,11 +8,11 @@
 //! | Operación | Petición | Respuesta |
 //! |---|---|---|
 //! | `INFORME` | `a` = desde | `valor` = bytes del informe; un trozo de texto |
-//! | `CAMARAS` | — | `valor` cámaras (`escribir_camara`) |
-//! | `CONTROLES` | `id` = cámara | `valor` controles (`escribir_control`) |
+//! | `CAMARAS` | `a` = desde | `valor` = cuántas hay; `u32` las que van y ellas (`escribir_camara`) |
+//! | `CONTROLES` | `id` = cámara, `a` = desde | como `CAMARAS`, con `escribir_control` |
 //! | `LEER_CONTROL` | `id`, `a` = control | `valor` |
 //! | `FIJAR_CONTROL` | `id`, `a` = control, `b` = valor | — |
-//! | `EXTENSIONES` | `id` | `valor` unidades: unidad, GUID y selectores |
+//! | `EXTENSIONES` | `id`, `a` = desde | como `CAMARAS`, con `escribir_extension` |
 //! | `CONSULTAR_EXTENSION` | `id`, `a` = unidad<<8\|selector, `b` = consulta | los bytes |
 //! | `FIJAR_EXTENSION` | `id`, `a` = unidad<<8\|selector, los bytes | — |
 //! | `ABRIR` | `id` = cámara, `a` = búferes, `b` = 0, `Pedido` y un canal para los sucesos | `valor` = flujo; `Abierto` y la memoria de cada búfer (solo lectura) |
@@ -20,10 +20,10 @@
 //! | `DEVOLVER` | `id` = flujo, `a` = búfer | — |
 //! | `CERRAR` | `id` = flujo | — |
 //! | `FOTO` | `id` = cámara, `Pedido` y un canal | — (llega un suceso `FOTO` con su memoria) |
-//! | `FRONTALES` | — | `valor` frontales (`escribir_frontal`) |
+//! | `FRONTALES` | `a` = desde | como `CAMARAS`, con `escribir_frontal` |
 //! | `SINTONIZAR` | `id` = frontal, `Parametros` | — |
 //! | `SENAL` | `id` = frontal | `EstadoSenal` |
-//! | `PROGRAMAS` | `id` = frontal | `valor` programas del múltiplex (`escribir_programa`) |
+//! | `PROGRAMAS` | `id` = frontal, `a` = desde | como `CAMARAS`, con `escribir_programa` |
 //! | `ABRIR_TS` | `id` = frontal, `a` = programa (0 = los de la lista, o todo), los PID y un canal | `valor` = flujo; llegan sucesos `TS` |
 //! | `SUSCRIBIR` | un canal | — |
 //! | `PERMISOS` | — | `valor` reglas: clase, decisión y programa (solo el dueño) |
@@ -37,7 +37,7 @@ use alloc::vec::Vec;
 
 use controlador::Fallo;
 use controlador::familias::camara::{
-    Abierto, ClaseSensor, Control, Empaquetado, EstadoSenal, Fec, Formato, InfoCamara, InfoControl, InfoFrontal, Intervalos, Lnb,
+    Abierto, ClaseSensor, Control, Empaquetado, EstadoSenal, Extension, Fec, Formato, InfoCamara, InfoControl, InfoFrontal, Intervalos, Lnb,
     Modo, Modulacion, OrdenBayer, Parametros, Pedido, Posicion, Sistema, TipoControl,
 };
 use controlador::remoto::{Escritor, Lector};
@@ -301,6 +301,17 @@ pub fn leer_control(l: &mut Lector<'_>) -> Result<InfoControl, Fallo> {
     let n = (l.u32()? as usize).min(64);
     let opciones = (0..n).map(|_| l.u64().map(|v| v as i64)).collect::<Result<_, _>>()?;
     Ok(InfoControl { control, tipo, minimo, maximo, paso, defecto, solo_lectura, opciones })
+}
+
+pub fn escribir_extension(e: &mut Escritor, x: &Extension) {
+    e.u8(x.unidad).crudo(&x.guid).bytes(&x.selectores[..x.selectores.len().min(256)]);
+}
+
+pub fn leer_extension(l: &mut Lector<'_>) -> Result<Extension, Fallo> {
+    let unidad = l.u8()?;
+    let mut guid = [0u8; 16];
+    guid.copy_from_slice(l.crudo(16)?);
+    Ok(Extension { unidad, guid, selectores: l.bytes()?.to_vec() })
 }
 
 const SISTEMAS: [Sistema; 8] = [

@@ -130,6 +130,7 @@ struct Flujo {
 struct Foto {
     camara: u32,
     conexion: u64,
+    programa: String,
     pedido: Pedido,
     canal: Canal,
     /// La hace el controlador.
@@ -661,7 +662,7 @@ impl Camaras {
             false
         });
         self.fotos.retain(|f| {
-            let fuera = es(f.conexion, "");
+            let fuera = es(f.conexion, &f.programa);
             if fuera {
                 camaras.push(f.camara);
             }
@@ -688,7 +689,15 @@ impl Camaras {
 
     // --- Fotos ----------------------------------------------------------------------------------
 
-    pub fn foto(&mut self, equipos: &mut [Equipo], conexion: u64, numero: u32, pedido: &Pedido, canal: Canal) -> Result<(), Negado> {
+    pub fn foto(
+        &mut self,
+        equipos: &mut [Equipo],
+        conexion: u64,
+        programa: &str,
+        numero: u32,
+        pedido: &Pedido,
+        canal: Canal,
+    ) -> Result<(), Negado> {
         if self.fotos.len() >= MAX_FLUJOS {
             return Err(Negado::nuevo(Error::SinRecursos, "hay demasiadas fotos pendientes"));
         }
@@ -702,7 +711,8 @@ impl Camaras {
         {
             let del_aparato = Pedido { formato: m.formato, ancho: m.ancho, alto: m.alto, intervalo: 0 };
             equipo(equipos, id).ok_or_else(|| no_hay("el equipo"))?.tomar_foto(local, &del_aparato)?;
-            self.fotos.push(Foto { camara: numero, conexion, pedido: *pedido, canal, propia: true, previos: 0 });
+            let programa = String::from(programa);
+            self.fotos.push(Foto { camara: numero, conexion, programa, pedido: *pedido, canal, propia: true, previos: 0 });
             return Ok(());
         }
         // Si no, el primer cuadro asentado de un flujo.
@@ -720,7 +730,8 @@ impl Camaras {
             (true, true) => PREVIOS_FOTO_CRUDA,
             (true, false) => PREVIOS_FOTO,
         };
-        self.fotos.push(Foto { camara: numero, conexion, pedido: *pedido, canal, propia: false, previos });
+        let programa = String::from(programa);
+        self.fotos.push(Foto { camara: numero, conexion, programa, pedido: *pedido, canal, propia: false, previos });
         if let Err(e) = self.activar(equipos, numero) {
             self.fotos.pop();
             self.soltar_si_sobra(equipos, numero, &mut Vec::new());

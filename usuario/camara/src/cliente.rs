@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 
 use biblioteca as nv;
 use controlador::familias::camara::{
-    Abierto, Consulta, Control, EstadoSenal, InfoCamara, InfoControl, InfoFrontal, Parametros, Pedido,
+    Abierto, Consulta, Control, EstadoSenal, Extension, InfoCamara, InfoControl, InfoFrontal, Parametros, Pedido,
 };
 use controlador::remoto::{Escritor, Lector};
 use nv::canal::Adjunto;
@@ -171,17 +171,30 @@ impl Cliente {
         if let Err(error) = nv::interfaz::resultado(i64::from(estado)) {
             return Err(Rechazo { error, texto: protocolo::texto_de(texto) });
         }
-        // El informe es solo texto.
-        let datos = if op == operacion::INFORME { texto.to_vec() } else { datos.to_vec() };
-        Ok(Respondida { valor, datos, manijas: m.manijas })
+        Ok(Respondida { valor, datos: datos.to_vec(), manijas: m.manijas })
     }
 
+    /// Una lista, que puede llegar en varias respuestas: `valor` son todos los
+    /// que hay y cada una dice cuántos trae.
     fn lista<T>(&self, op: u32, id: u32, leer: impl Fn(&mut Lector<'_>) -> Result<T, controlador::Fallo>) -> Result<Vec<T>, Rechazo> {
-        let r = self.llamar(op, id, 0, 0, &[], &[])?;
-        let mut l = Lector::nuevo(&r.datos);
-        (0..r.valor.min(4096))
-            .map(|_| leer(&mut l).map_err(|f| Rechazo { error: f.error(), texto: f.texto }))
-            .collect()
+        let de_fallo = |f: controlador::Fallo| Rechazo { error: f.error(), texto: f.texto };
+        let mut todos = Vec::new();
+        loop {
+            let r = self.llamar(op, id, todos.len() as u64, 0, &[], &[])?;
+            let mut l = Lector::nuevo(&r.datos);
+            let n = l.u32().map_err(de_fallo)?;
+            for _ in 0..n.min(4096) {
+                todos.push(leer(&mut l).map_err(de_fallo)?);
+            }
+            if n == 0 || todos.len() as u64 >= r.valor.min(4096) {
+                return Ok(todos);
+            }
+        }
+    }
+
+    /// Las unidades de extensión: unidad, GUID y selectores.
+    pub fn extensiones(&self, camara: u32) -> Result<Vec<Extension>, Rechazo> {
+        self.lista(operacion::EXTENSIONES, camara, protocolo::leer_extension)
     }
 
     pub fn informe(&self) -> Result<String, Rechazo> {
@@ -309,6 +322,20 @@ impl Cliente {
         let d = decision.map_or(3, Decision::numero);
         self.llamar(operacion::FIJAR_PERMISO, 0, u64::from(clase.numero()), u64::from(d), programa.as_bytes(), &[])?;
         Ok(())
+    }
+
+    /// Las reglas de permiso; las de programa vacío son las de los demás. Solo la
+    /// conexión del dueño.
+    pub fn permisos(&self) -> Result<Vec<(String, Clase, Decision)>, Rechazo> {
+        self.lista(operacion::PERMISOS, 0, |l| {
+            let clase = Clase::de_numero(l.u32()?);
+            let decision = Decision::de_numero(l.u32()?);
+            let programa = l.texto()?;
+            match (clase, decision) {
+                (Some(c), Some(d)) => Ok((programa, c, d)),
+                _ => Err(controlador::Fallo::protocolo("un permiso que no existe")),
+            }
+        })
     }
 
     /// Otra conexión, para dársela a un programa: sus permisos son los suyos.

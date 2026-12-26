@@ -31,5 +31,5 @@ fn principal(mut inicio: Inicio) -> i64 {
     else {
         return -(Error::NoEncontrado as i64);
     };
-    servir(propio, administrador, Arc::new(catalogo::Cliente::nuevo(catalogo)), None)
+    servir(propio, administrador, Arc::new(catalogo::Cliente::nuevo(catalogo)))
 }
