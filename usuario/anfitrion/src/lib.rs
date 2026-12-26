@@ -10,7 +10,7 @@
 //! `usb`, `red`) corren aquí, en el mismo proceso, que es el único dueño del
 //! grupo. Cada manejador sigue siendo el mismo código (`disco::servir`,
 //! `usb::servir`, `red::servir_en_anfitrion`, `sonido::servir`,
-//! `video::servir`); el programa
+//! `video::servir`, `buses::servir`); el programa
 //! propio de cada uno (`main.rs`) y este anfitrión solo cambian quién los
 //! llama.
 //!
@@ -31,7 +31,7 @@
 //!   con `CONECTAR_MISMO_DUENO`, una conexión para cada manejador: todas
 //!   cuentan como un solo dueño para la regla del grupo del administrador.
 //! - Un `papel::CANAL` por manejador, con el nombre del canal de servicio de
-//!   ese manejador (`disco`, `usb`, `red`, `sonido`, `video`): por ahí
+//!   ese manejador (`disco`, `usb`, `red`, `sonido`, `video`, `buses`): por ahí
 //!   atiende a sus clientes. Solo corren los manejadores cuyo canal llega.
 //! - `papel::CANAL` de nombre `catalogo`: una conexión con el catálogo de
 //!   controladores, si alguno usa módulos (`Manejador::familias`).
@@ -49,11 +49,15 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use administrador::EntradaAparato;
+use administrador::{Cliente as Administrador, EntradaAparato};
 use biblioteca as nv;
 use controlador::Identidad;
 use controlador::catalogo::Cliente as Catalogo;
+use controlador::familias::buses::Buses;
 use controlador::familias::red::Red;
+use controlador::familias::sonido::Sonido;
+use controlador::familias::usb::Usb;
+use controlador::familias::video::Video;
 use controlador::modulo::Familia;
 use nv::interfaz::TipoRecurso;
 use nv::sinc::Mutex;
@@ -93,6 +97,9 @@ pub struct Asignador {
     vistos: Mutex<Vec<(Identidad, Option<String>)>>,
     /// Ya se dijo que el catálogo no contesta.
     avisado: AtomicBool,
+    /// Con qué se elige cada aparato que no es PCI, por su `direccion`: no está en
+    /// su entrada (`aprender`).
+    otros: Mutex<Vec<(u32, Identidad)>>,
 }
 
 impl Asignador {
@@ -101,10 +108,33 @@ impl Asignador {
         Asignador { catalogo, ..Asignador::default() }
     }
 
+    /// Pregunta al administrador la identidad de los aparatos de la lista que no son
+    /// PCI. Antes de esto no le tocan a ningún manejador.
+    pub fn aprender(&self, administrador: &Administrador, lista: &[EntradaAparato]) {
+        if self.catalogo.is_none() {
+            return;
+        }
+        let mut otros = self.otros.tomar();
+        otros.retain(|(d, _)| lista.iter().any(|e| e.direccion == *d));
+        for e in lista.iter().filter(|e| !e.es_pci()) {
+            if otros.iter().any(|(d, _)| *d == e.direccion) {
+                continue;
+            }
+            // Uno publicado puede haberse ido desde que se leyó la lista.
+            if let Ok(id) = administrador.identidad(e) {
+                otros.push((e.direccion, id));
+            }
+        }
+    }
+
     /// La familia del módulo que el catálogo le da a un aparato.
     fn familia(&self, e: &EntradaAparato) -> Option<String> {
         let catalogo = self.catalogo.as_ref()?;
-        let id = e.identidad();
+        let id = if e.es_pci() {
+            e.identidad()
+        } else {
+            self.otros.tomar().iter().find(|(d, _)| *d == e.direccion).map(|(_, id)| id.clone())?
+        };
         if let Some((_, f)) = self.vistos.tomar().iter().find(|(i, _)| *i == id) {
             return f.clone();
         }
@@ -193,7 +223,7 @@ pub struct Manejador {
 
 /// Los manejadores de aparatos. Para que un manejador nuevo comparta proceso
 /// con los demás, se agrega aquí, con su `usa` y sus `familias`.
-pub static MANEJADORES: [Manejador; 5] = [
+pub static MANEJADORES: [Manejador; 6] = [
     Manejador {
         nombre: disco::NOMBRE_CANAL,
         archivo: "disco.elf",
@@ -211,7 +241,7 @@ pub static MANEJADORES: [Manejador; 5] = [
         archivo: "usb.elf",
         canal_administrador: usb::NOMBRE_CANAL_ADMINISTRADOR,
         usa: usb::usa,
-        familias: &[],
+        familias: &[Usb::NOMBRE],
         cuando: Cuando::Siempre,
         cliente_de: Some(red::NOMBRE_CANAL),
         recursos: &[],
@@ -235,7 +265,7 @@ pub static MANEJADORES: [Manejador; 5] = [
         archivo: "sonido.elf",
         canal_administrador: sonido::NOMBRE_CANAL_APARATOS,
         usa: sonido::usa,
-        familias: &[],
+        familias: &[Sonido::NOMBRE],
         cuando: Cuando::Siempre,
         cliente_de: None,
         recursos: &[],
@@ -246,13 +276,25 @@ pub static MANEJADORES: [Manejador; 5] = [
         nombre: video::NOMBRE_CANAL,
         archivo: "video.elf",
         canal_administrador: video::NOMBRE_CANAL_APARATOS,
-        usa: video::usa,
-        familias: &[],
+        usa: ninguno,
+        familias: &[Video::NOMBRE],
         cuando: Cuando::Siempre,
         cliente_de: None,
         recursos: &video::RECURSOS,
         archivos: video::usa_archivo,
         servir: servir_video,
+    },
+    Manejador {
+        nombre: buses::NOMBRE_CANAL,
+        archivo: "buses.elf",
+        canal_administrador: buses::NOMBRE_CANAL_ADMINISTRADOR,
+        usa: ninguno,
+        familias: &[Buses::NOMBRE, "usbc", "thunderbolt"],
+        cuando: Cuando::ConAparato,
+        cliente_de: Some(red::NOMBRE_CANAL),
+        recursos: &buses::RECURSOS,
+        archivos: ningun_archivo,
+        servir: servir_buses,
     },
 ];
 
@@ -287,14 +329,17 @@ fn servir_disco(canal: Canal, administrador: Option<Canal>, _propios: Propios, _
 
 fn servir_usb(canal: Canal, administrador: Option<Canal>, _propios: Propios, enlaces: Enlaces) -> i64 {
     match administrador {
-        Some(a) => usb::servir(canal, a, enlaces.servicio),
+        Some(a) => usb::servir(canal, a, enlaces.servicio, enlaces.catalogo),
         None => sin_administrador("usb"),
     }
 }
 
-fn servir_sonido(canal: Canal, administrador: Option<Canal>, _propios: Propios, _enlaces: Enlaces) -> i64 {
+/// Como la Ethernet: una función de sonido comparte grupo de aislamiento con la
+/// gráfica (su HDMI), que maneja este mismo proceso.
+fn servir_sonido(canal: Canal, administrador: Option<Canal>, propios: Propios, enlaces: Enlaces) -> i64 {
+    let vecino: sonido::VecinoPropio = Box::new(move |e: &EntradaAparato| propios(e));
     match administrador {
-        Some(a) => sonido::servir(canal, a),
+        Some(a) => sonido::servir(canal, a, enlaces.catalogo, Some(vecino)),
         None => sin_administrador("sonido"),
     }
 }
@@ -303,9 +348,23 @@ fn servir_video(canal: Canal, administrador: Option<Canal>, _propios: Propios, e
     match administrador {
         Some(a) => {
             let entregas = video::Entregas { recursos: enlaces.recursos, archivos: enlaces.archivos };
-            video::servir(canal, a, entregas)
+            video::servir(canal, a, enlaces.catalogo, entregas)
         }
         None => sin_administrador("video"),
+    }
+}
+
+fn servir_buses(canal: Canal, administrador: Option<Canal>, propios: Propios, enlaces: Enlaces) -> i64 {
+    match (administrador, enlaces.catalogo) {
+        (Some(a), Some(c)) => {
+            buses::thunderbolt::preparar(buses::thunderbolt::Externas { red: enlaces.servicio, ..Default::default() });
+            buses::servir(canal, a, c, enlaces.recursos, Some(propios))
+        }
+        (None, _) => sin_administrador("buses"),
+        (_, None) => {
+            eprintln!("buses: el anfitrión no tiene una conexión con el catálogo de controladores: el servicio no arranca");
+            -(nv::Error::NoEncontrado as i64)
+        }
     }
 }
 

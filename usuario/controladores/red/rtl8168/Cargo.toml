@@ -14,3 +14,4 @@ bench = false
 [dependencies]
 biblioteca = { path = "../../../biblioteca" }
 controlador = { path = "../../../controlador" }
+realtek = { path = "../../../controladores-comun/realtek" }

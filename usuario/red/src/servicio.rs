@@ -13,7 +13,6 @@
 //! eventos, el servicio duerme hasta el plazo más próximo (ARP, DHCP, pings,
 //! temporizadores de TCP, reensamblado, sondeo del enlace).
 
-use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::string::String;
@@ -21,18 +20,17 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::mem::size_of;
 
-use administrador::{Cliente as ClienteAdmin, EntradaAparato, EventoAparato, RESINCRONIZADO, Suscripcion, bytes_de, fijar_texto, leer};
+use administrador::{Cliente as ClienteAdmin, bytes_de, fijar_texto, leer};
 use biblioteca as nv;
-use controlador::avisos::POR_APARATO;
-use controlador::cargador::{Cargado, Modulos, Pedido, arrancar_aparte};
+use controlador::cargador::{Cargado, Modulos};
 use controlador::catalogo::Cliente as Catalogo;
 use controlador::familias::red::{EstadoEnlace, Red};
-use controlador::modulo::Familia;
-use controlador::{AparatoModulo, Avisos, Candidato, Fallo as FalloControlador};
+use controlador::gestor::{Ajustes, Cambio, Clave, Gestor, Nuevo, Politica};
+use controlador::remoto::gpio::PorAdministrador;
+use controlador::remoto::acpi::{FuenteGpio, SinGpio};
 use nv::canal::{ManijaRecibida, Peticion as PeticionCanal};
 use nv::energia::{self, Oyente, REANUDADO, SUSPENDIENDO};
-use nv::interfaz::{Paquete, TipoObjeto, evento_aparato, modo_espera, senales};
-use nv::sinc::Mutex;
+use nv::interfaz::{Paquete, TipoObjeto, modo_espera, senales};
 use nv::tiempo::monotonico;
 use nv::{Canal, Error, Manija, Puerto, eprintln};
 
@@ -50,9 +48,6 @@ use crate::tcp_servicio::{Cubeta, TablaTcp};
 
 /// Claves del puerto: la clase en los bits altos y el id en los bajos.
 pub const BASE_CONEXION: u64 = 0;
-/// Terminó de arrancar algún controlador: está en `Servicio::listos`.
-pub const BASE_LISTO: u64 = 1 << 16;
-pub const BASE_RETIRO: u64 = 2 << 16;
 pub const BASE_EXTERNA: u64 = 3 << 16;
 pub const BASE_SOCKET: u64 = 4 << 16;
 /// El evento de energía (un solo oyente por servicio).
@@ -65,13 +60,13 @@ pub const BASE_TCP_ESCRIBIBLE: u64 = 7 << 16;
 pub const BASE_ESCUCHA: u64 = 8 << 16;
 /// Lugar en el canal de un suscriptor con avisos pendientes: solo despierta.
 const CLAVE_SALIDA: u64 = 9 << 16;
-/// Los avisos del administrador de aparatos.
-const BASE_APARATOS: u64 = 10 << 16;
 /// El par de eventos de una interfaz que ofrece otro servicio.
-const BASE_OFRECIDA: u64 = 11 << 16;
-/// Los avisos de los controladores: `POR_APARATO` claves por interfaz, por
-/// encima de todas las demás.
-const BASE_CONTROLADOR: u64 = 1 << 40;
+const BASE_OFRECIDA: u64 = 10 << 16;
+/// Las del gestor de las Ethernet integradas y sus controladores, por encima de
+/// todas las demás.
+const BASE_GESTOR: u64 = 1 << 40;
+/// Una Ethernet que se retira se vuelve a pedir cada 2 s, 30 veces.
+const REINTENTOS: Politica = Politica { primera_ms: 2_000, maxima_ms: 2_000, intentos: 30, desde_el_inicio: false };
 /// El nombre con que el servicio se registra como oyente de energía.
 const NOMBRE_ENERGIA: &str = "red";
 
@@ -92,10 +87,6 @@ const MAX_DETALLE: usize = 14_000;
 
 /// Los módulos de controlador cargados en este proceso.
 static MODULOS: Modulos = Modulos::nuevos();
-
-/// Los controladores que terminaron de arrancar (o no pudieron) en su hilo, con
-/// el id de su interfaz.
-pub type Listos = Arc<Mutex<Vec<(u32, Result<Cargado<Red>, FalloControlador>)>>>;
 
 /// El medio por el que una interfaz envía y recibe tramas.
 pub enum Medio {
@@ -219,20 +210,8 @@ pub struct Interfaz {
     pub diario: Vec<String>,
     /// Todo lo de IPv6 de la interfaz (direcciones, vecinos, routers, DHCPv6, MLD).
     pub v6: Estado6,
-    /// Nombre del aparato en el administrador (de las integradas).
-    pub aparato: Option<String>,
-    /// El módulo que el catálogo le dio al aparato.
-    pub candidato: Option<Candidato>,
-    /// Otra manija del aparato entregado, para vigilar su señal de retiro.
-    vigia: Option<Manija>,
-    /// Su controlador está arrancando en otro hilo.
-    pub arrancando: bool,
-    /// El sistema se durmió mientras arrancaba.
-    durmio_arrancando: bool,
-    /// `true` mientras se reintenta tomar el aparato.
-    pub reintentar: bool,
-    pub proximo_reintento: i64,
-    pub intentos: u32,
+    /// Con qué la conoce el gestor (de las integradas; 0 en las demás).
+    gestion: u32,
     /// La métrica pedida con `METRICA`; sin ella, la de su tipo.
     pub metrica: Option<u32>,
 }
@@ -336,28 +315,15 @@ pub struct Salida {
 /// `None` = la respuesta sale después (un ping).
 pub type Resultado = Result<Option<Salida>, Fallo>;
 
-/// Dice si una función del mismo grupo de aislamiento que la Ethernet la
-/// maneja otro manejador del mismo proceso (el `anfitrion`): entonces el dueño
-/// del grupo es uno solo y un DMA entre ellas no cruza a un dueño distinto.
-pub type VecinoPropio = Box<dyn Fn(&EntradaAparato) -> bool + Send>;
+pub use controlador::gestor::VecinoPropio;
 
 pub struct Servicio {
     pub puerto: Puerto,
     /// Los eventos de energía de este proceso (`biblioteca::energia`); `None` si
     /// el proceso no recibió el recurso de energía.
     pub energia: Option<Oyente>,
-    pub administrador: Option<ClienteAdmin>,
-    /// Los avisos de aparatos que aparecen y vuelven.
-    aparatos: Option<Suscripcion>,
-    /// Qué módulo maneja a cada aparato, y de dónde salen.
-    catalogo: Option<Arc<Catalogo>>,
-    listos: Listos,
-    /// Cuándo volver a preguntarle al catálogo, si no contestó; 0 si contestó.
-    pub proxima_revision: i64,
-    /// Entre `SUSPENDIENDO` y `REANUDADO`.
-    durmiendo: bool,
-    /// Qué funciones del grupo maneja este mismo proceso (`None`: ninguna).
-    pub vecino_propio: Option<VecinoPropio>,
+    /// De los aparatos del administrador a las Ethernet integradas.
+    pub gestor: Gestor<Red>,
     pub interfaces: Vec<Interfaz>,
     pub conexiones: Vec<Conexion>,
     pub suscriptores: Vec<nv::canal::Buzon>,
@@ -441,16 +407,18 @@ impl Servicio {
         let puerto = Puerto::crear().map_err(|e| ("PuertoCrear", e))?;
         let ahora = monotonico();
         let energia = Self::oyente_de_energia(&puerto);
+        let administrador = canal_administrador.map(ClienteAdmin::nuevo);
+        // Las líneas GPIO que use una Ethernet son de quien maneja los pines.
+        let gpio: Arc<dyn FuenteGpio> = match administrador.as_ref().map(ClienteAdmin::conectar) {
+            Some(Ok(a)) => Arc::new(PorAdministrador::nuevo(a)),
+            _ => Arc::new(SinGpio),
+        };
+        let ajustes = Ajustes { servicio: "red", que: "Ethernet", base: BASE_GESTOR, politica: REINTENTOS, gpio, vecino_propio, entregar: None };
+        let gestor = Gestor::nuevo(ajustes, &puerto, administrador, catalogo, &MODULOS).map_err(|e| ("ManijaDuplicar del puerto", e))?;
         let mut s = Servicio {
             puerto,
             energia,
-            administrador: canal_administrador.map(ClienteAdmin::nuevo),
-            aparatos: None,
-            catalogo,
-            listos: Listos::default(),
-            proxima_revision: 0,
-            durmiendo: false,
-            vecino_propio,
+            gestor,
             interfaces: Vec::new(),
             conexiones: Vec::new(),
             suscriptores: Vec::new(),
@@ -493,7 +461,10 @@ impl Servicio {
         for propia in conexiones_propias {
             s.agregar_conexion(propia).map_err(|e| ("ObjetoEsperarAsincrono (conexión del anfitrión)", e))?;
         }
-        s.descubrir_integradas();
+        // Una Ethernet que no arranca queda en la lista, sin enlace, con el
+        // motivo en su diario.
+        let cambios = s.gestor.descubrir();
+        s.aplicar(cambios);
         // El bucle va después de las Ethernet para que sus ids no se muevan.
         s.crear_bucle();
         Ok(s)
@@ -558,14 +529,7 @@ impl Servicio {
             chip,
             diario: Vec::new(),
             v6: Estado6::nuevo(self.secreto6),
-            aparato: None,
-            candidato: None,
-            vigia: None,
-            arrancando: false,
-            durmio_arrancando: false,
-            reintentar: false,
-            proximo_reintento: 0,
-            intentos: 0,
+            gestion: 0,
             metrica: None,
         });
         self.interfaces.len() - 1
@@ -605,302 +569,94 @@ impl Servicio {
         }
     }
 
-    /// Se suscribe a los avisos del administrador y toma las Ethernet de su
-    /// lista. Una que no arranca queda en la lista, sin enlace, con el motivo en
-    /// su diario.
-    fn descubrir_integradas(&mut self) {
-        let Some(a) = &self.administrador else {
-            self.anotar(String::from("el mensaje inicial no trajo la conexión con el administrador de aparatos: sin Ethernet integrada"));
-            return;
-        };
-        if self.catalogo.is_none() {
-            self.anotar(String::from("el mensaje inicial no trajo la conexión con el catálogo de controladores: sin Ethernet integrada"));
-            return;
-        }
-        // Primero la suscripción: lo que aparezca mientras se lee la lista llega como aviso.
-        let suscrito = a.suscribir().and_then(|s| {
-            self.puerto.observar(s.canal(), BASE_APARATOS, senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL)?;
-            Ok(s)
-        });
-        match suscrito {
-            Ok(s) => self.aparatos = Some(s),
-            Err(e) => {
-                let texto = format!("no se pudo suscribir a los avisos de aparatos: {} ({:?}); no se verán las Ethernet que aparezcan", e.nombre(), e);
-                eprintln!("red: {}", texto);
-                self.anotar(texto);
-            }
-        }
-        self.revisar_aparatos();
-        if self.proxima_revision == 0 && !self.interfaces.iter().any(|i| i.tipo == tipo_interfaz::INTEGRADA) {
-            self.anotar(String::from("el catálogo de controladores no tiene ninguno de Ethernet para los aparatos de la lista del administrador"));
-        }
-    }
-
-    /// Una interfaz por cada aparato de la lista del administrador al que el
-    /// catálogo le da un módulo de esta familia y que todavía no la tiene.
-    pub fn revisar_aparatos(&mut self) {
-        let lista = match self.administrador.as_ref().map(|a| a.listar()) {
-            Some(Ok((l, _))) => l,
-            Some(Err(e)) => {
-                let texto = format!("no se pudo pedir la lista de aparatos al administrador: {} ({:?})", e.nombre(), e);
-                eprintln!("red: {}", texto);
-                self.anotar(texto);
-                return;
-            }
-            None => return,
-        };
-        for e in lista.iter().filter(|e| !e.desconocido()) {
-            if self.interfaz_de(e.nombre()).is_some() {
-                continue;
-            }
-            let candidatos = match &self.catalogo {
-                Some(c) => c.candidatos(&e.identidad()),
-                None => return,
-            };
-            match candidatos {
-                Ok(c) => {
-                    if let Some(candidato) = c.into_iter().next().filter(|c| c.familia == Red::NOMBRE) {
-                        self.agregar_integrada(&lista, e, candidato);
+    /// Lo que pasó con los aparatos de las Ethernet integradas.
+    pub fn aplicar(&mut self, cambios: Vec<Cambio<Red>>) {
+        for c in cambios {
+            match c {
+                Cambio::Nuevo(n) => self.agregar_integrada(&n),
+                Cambio::Arrancado { id, controlador, notas } => {
+                    if let Some(idx) = self.integrada(id) {
+                        self.poner_integrada(idx, controlador, notas);
                     }
                 }
-                // Sin contestación no se sabe de ninguno: se vuelve a preguntar.
-                Err(f) => {
-                    if self.proxima_revision == 0 {
-                        let texto = format!("no se sabe qué controlador le toca a «{}» ni a los que siguen: {}; se vuelve a preguntar cada 5 s", e.nombre(), f);
-                        eprintln!("red: {}", texto);
-                        self.anotar(texto);
+                Cambio::Soltar { id } => {
+                    if let Some(idx) = self.integrada(id) {
+                        self.retirar_integrada(idx);
                     }
-                    self.proxima_revision = monotonico() + 5 * SEGUNDO;
-                    return;
                 }
+                Cambio::Quitado { id } => {
+                    if let Some(idx) = self.integrada(id) {
+                        self.quitar_interfaz(idx);
+                    }
+                }
+                Cambio::Nota { id, texto } => match id.and_then(|id| self.integrada(id)) {
+                    Some(idx) => self.interfaces[idx].anotar(texto),
+                    None => self.anotar(texto),
+                },
             }
         }
-        self.proxima_revision = 0;
     }
 
-    /// La interfaz de un aparato, por su nombre en el administrador.
-    fn interfaz_de(&self, aparato: &str) -> Option<usize> {
-        self.interfaces.iter().position(|i| i.aparato.as_deref() == Some(aparato))
+    /// La interfaz del aparato que el gestor llama `gestion`.
+    fn integrada(&self, gestion: u32) -> Option<usize> {
+        self.interfaces.iter().position(|i| i.gestion == gestion && i.tipo == tipo_interfaz::INTEGRADA)
     }
 
-    fn agregar_integrada(&mut self, lista: &[EntradaAparato], e: &EntradaAparato, candidato: Candidato) {
+    fn agregar_integrada(&mut self, n: &Nuevo) {
+        let e = &n.entrada;
         if self.interfaces.len() >= MAX_INTERFACES {
             self.anotar(format!("«{}» queda sin interfaz: ya hay {}", e.nombre(), MAX_INTERFACES));
+            self.gestor.descartar(n.id);
             return;
         }
-        let nombre = format!("ethernet{}", self.interfaces.iter().filter(|i| i.tipo == tipo_interfaz::INTEGRADA).count());
-        let idx = self.nueva_interfaz(nombre, tipo_interfaz::INTEGRADA, [0; 6], 1500, Medio::Ausente);
+        // El primer número libre: una que se quitó deja el suyo.
+        let nombre = (0u32..)
+            .map(|k| format!("ethernet{}", k))
+            .find(|nombre| !self.interfaces.iter().any(|i| i.nombre == *nombre))
+            .unwrap_or_default();
+        let idx = self.nueva_interfaz(nombre.clone(), tipo_interfaz::INTEGRADA, [0; 6], 1500, Medio::Ausente);
+        let modulo = &n.candidato.modulo;
         let i = &mut self.interfaces[idx];
-        i.aparato = Some(String::from(e.nombre()));
+        i.gestion = n.id;
         // El nombre del módulo sin lo que tienen todos los de la familia.
-        i.controlador = String::from(candidato.modulo.strip_prefix("ctl-red-").unwrap_or(&candidato.modulo));
+        i.controlador = String::from(modulo.strip_prefix("ctl-red-").unwrap_or(modulo));
         i.anotar(format!(
             "aparato «{}» ({}), {}, grupo de aislamiento {}; módulo «{}»",
             e.nombre(),
             e.ruta(),
-            e.identidad().describir(),
+            n.identidad.describir(),
             e.grupo,
-            candidato.modulo
+            modulo
         ));
-        i.candidato = Some(candidato);
         let id = i.id;
-        // Mientras el chip comparta grupo de aislamiento con almacenamiento,
-        // pantalla o USB que maneja otro dueño, un DMA suyo podría
-        // alcanzarlos sin pasar por la IOMMU: no se toca.
-        // Lo que maneja este mismo proceso (el `anfitrion`) no cuenta: el
-        // grupo tiene un solo dueño.
-        match grupo_seguro(lista, e, self.vecino_propio.as_deref()) {
-            Ok(()) => self.tomar_integrada(idx),
-            Err(motivo) => {
-                eprintln!("red: {}: {}", self.interfaces[idx].nombre, motivo);
-                self.interfaces[idx].anotar(motivo);
-            }
-        }
+        let cambios = self.gestor.adoptar(n, &nombre);
+        self.aplicar(cambios);
         self.emitir(evento::INTERFAZ_NUEVA, id, u64::from(tipo_interfaz::INTEGRADA));
     }
 
-    /// Lo que avisó el administrador: aparatos nuevos y los que volvieron.
-    fn atender_aparatos(&mut self) {
-        let mut revisar = false;
-        loop {
-            let leido = match &self.aparatos {
-                Some(s) => s.canal().leer(),
-                None => return,
-            };
-            let e = match leido {
-                Ok(m) => match leer::<EventoAparato>(&m.datos) {
-                    Ok(e) => e,
-                    Err(_) => continue,
-                },
-                Err(Error::DebeEsperar) => break,
-                Err(e) => {
-                    eprintln!("red: se perdieron los avisos de aparatos: {} ({:?}); no se verán las Ethernet que aparezcan", e.nombre(), e);
-                    let _ = self.puerto.cancelar_espera(BASE_APARATOS);
-                    self.aparatos = None;
-                    break;
-                }
-            };
-            if e.evento == RESINCRONIZADO {
-                revisar = true;
-                continue;
-            }
-            if e.aparato.retirado() || e.aparato.desconocido() || e.aparato.nombre().is_empty() {
-                continue;
-            }
-            match self.interfaz_de(e.aparato.nombre()) {
-                None => revisar = true,
-                // Volvió uno que se había dejado de intentar.
-                Some(idx) if e.evento == evento_aparato::REGRESO => {
-                    let i = &mut self.interfaces[idx];
-                    if matches!(i.medio, Medio::Ausente) && !i.arrancando && !i.reintentar {
-                        i.intentos = 0;
-                        i.reintentar = true;
-                        i.proximo_reintento = monotonico();
-                    }
-                }
-                Some(_) => {}
-            }
-        }
-        if revisar {
-            self.revisar_aparatos();
-        }
-    }
-
-    /// Pide el aparato al administrador y arranca su controlador en otro hilo:
-    /// el módulo o su firmware pueden estar en un disco que todavía no arranca.
-    /// El resultado llega por `atender_listos`. Si el aparato no se entrega, deja
-    /// el motivo en el diario de la interfaz.
-    pub fn tomar_integrada(&mut self, idx: usize) {
-        let i = &self.interfaces[idx];
-        if i.arrancando {
-            return;
-        }
-        let (Some(nombre), Some(candidato), Some(catalogo)) = (i.aparato.clone(), i.candidato.clone(), self.catalogo.clone()) else { return };
-        let id = i.id;
-        let aparato = match self.administrador.as_ref().map(|a| a.obtener(&nombre)) {
-            Some(Ok(a)) => a,
-            Some(Err(e)) => {
-                let texto = format!("el administrador no entregó «{}»: {} ({:?})", nombre, e.nombre(), e);
-                // Un aparato retirado vuelve solo: se reintenta sin escándalo.
-                if e != Error::NoEncontrado && self.interfaces[idx].intentos == 0 {
-                    eprintln!("red: {}: {}", self.interfaces[idx].nombre, texto);
-                }
-                self.interfaces[idx].anotar(texto);
-                return;
-            }
-            None => return,
-        };
-        let identidad = match self.administrador.as_ref().map(|a| a.listar()) {
-            Some(Ok((lista, _))) => lista.iter().find(|e| e.nombre() == nombre).map(|e| e.identidad()),
-            _ => None,
-        };
-        let modulo = candidato.modulo.clone();
-        let arranque = (|| {
-            let identidad = identidad.ok_or_else(|| FalloControlador::ausente(&nombre))?;
-            let vigia = aparato.duplicar_igual().map_err(|e| FalloControlador::sistema("ManijaDuplicar del aparato", e))?;
-            let avisos = Avisos::nuevos(&self.puerto, BASE_CONTROLADOR + u64::from(id) * u64::from(POR_APARATO))?;
-            let listo = Avisos::nuevos(&self.puerto, BASE_LISTO)?;
-            let pedido = Pedido {
-                nombre: self.interfaces[idx].nombre.clone(),
-                candidato,
-                identidad,
-                aparato: AparatoModulo::Pci(aparato),
-                avisos,
-            };
-            let listos = Arc::clone(&self.listos);
-            arrancar_aparte::<Red>(catalogo, &MODULOS, pedido, move |resultado| {
-                listos.tomar().push((id, resultado));
-                if let Err(f) = listo.avisar(0, [0; 4]) {
-                    eprintln!("red: no se pudo avisar que arrancó un controlador: {}", f);
-                }
-            })?;
-            Ok::<Manija, FalloControlador>(vigia)
-        })();
-        let i = &mut self.interfaces[idx];
-        match arranque {
-            Ok(vigia) => {
-                i.vigia = Some(vigia);
-                i.arrancando = true;
-                i.durmio_arrancando = self.durmiendo;
-                i.anotar(format!("arrancando con el módulo «{}» (espera si todavía no se puede leer)", modulo));
-            }
-            Err(f) => {
-                eprintln!("red: {}: no se pudo empezar a arrancar su controlador: {}", i.nombre, f);
-                i.anotar(format!("no se pudo empezar a arrancar su controlador: {}", f));
-            }
-        }
-    }
-
-    /// Los controladores que terminaron de arrancar, o por qué no pudieron.
-    fn atender_listos(&mut self) {
-        let listos = core::mem::take(&mut *self.listos.tomar());
-        for (id, resultado) in listos {
-            let Some(idx) = self.indice_de(id) else { continue };
-            self.interfaces[idx].arrancando = false;
-            match resultado {
-                Ok(c) => self.poner_integrada(idx, c),
-                Err(f) => {
-                    let i = &mut self.interfaces[idx];
-                    i.vigia = None;
-                    if i.intentos == 0 {
-                        eprintln!("red: {}: el controlador no arrancó:\n{}", i.nombre, f);
-                    }
-                    i.anotar(format!("el controlador no arrancó:\n{}", f));
-                }
-            }
-        }
-    }
-
     /// Un controlador que ya arrancó empieza a manejar su interfaz.
-    fn poner_integrada(&mut self, idx: usize, mut c: Cargado<Red>) {
-        let id = self.interfaces[idx].id;
-        // El sistema se durmió mientras arrancaba: pasa por lo mismo que los demás.
-        if core::mem::take(&mut self.interfaces[idx].durmio_arrancando) {
-            let mut notas = c.suspender();
-            if !self.durmiendo {
-                match c.reanudar() {
-                    Ok(r) => notas.extend(r.notas),
-                    Err(f) => {
-                        eprintln!("red: {}: arrancó mientras el sistema dormía y no se pudo reanudar:\n{}", self.interfaces[idx].nombre, f);
-                        self.interfaces[idx].anotar(format!("arrancó mientras el sistema dormía y no se pudo reanudar:\n{}", f));
-                        self.retirar_integrada(idx);
-                        return;
-                    }
-                }
-            }
-            self.interfaces[idx].anotar(format!("arrancó mientras el sistema dormía: {}", notas.join("; ")));
-        }
-        if let Some(v) = &self.interfaces[idx].vigia
-            && let Err(e) = self.puerto.observar(v, BASE_RETIRO + u64::from(id), senales::RETIRADO, modo_espera::NIVEL)
-        {
-            eprintln!("red: no se pudo vigilar el retiro del aparato: {} ({:?})", e.nombre(), e);
-        }
+    fn poner_integrada(&mut self, idx: usize, c: Cargado<Red>, notas: Vec<String>) {
         let enlace = c.enlace();
         let i = &mut self.interfaces[idx];
+        if !notas.is_empty() {
+            i.anotar(format!("arrancó mientras el sistema dormía: {}", notas.join("; ")));
+        }
         i.mac = c.mac();
         i.chip = c.chip();
         for linea in c.diario() {
             i.anotar(linea);
         }
         i.medio = Medio::Integrada(c);
-        i.reintentar = false;
         i.anotar(format!("manejador arrancado: MAC {}", red::cliente::texto_mac(&i.mac)));
         self.cambio_enlace(idx, enlace);
     }
 
     /// El aparato dejó de responder: se suelta el manejador y se reintenta.
     pub fn retirar_integrada(&mut self, idx: usize) {
-        let id = self.interfaces[idx].id;
-        let _ = self.puerto.cancelar_espera(BASE_RETIRO + u64::from(id));
-        let ahora = monotonico();
-        let i = &mut self.interfaces[idx];
         // Soltar el manejador detiene el chip y devuelve el aparato.
-        i.medio = Medio::Ausente;
-        i.vigia = None;
-        i.anotar(String::from("el aparato dejó de responder: se soltó el manejador; se vuelve a pedir cada 2 s"));
-        i.reintentar = true;
-        i.intentos = 0;
-        i.proximo_reintento = ahora + 2 * SEGUNDO;
+        self.interfaces[idx].medio = Medio::Ausente;
+        let nota = self.gestor.soltado(self.interfaces[idx].gestion);
+        self.aplicar(nota.into_iter().collect());
         self.cambio_enlace(idx, EstadoEnlace::default());
     }
 
@@ -920,11 +676,17 @@ impl Servicio {
                 }
             };
             for p in paquetes {
-                if p.clave >> 40 == 1 {
-                    let n = p.clave - BASE_CONTROLADOR;
-                    self.atender_controlador((n / u64::from(POR_APARATO)) as u32, (n % u64::from(POR_APARATO)) as u32, &p);
-                } else {
-                    self.atender_clave(p.clave);
+                match self.gestor.clave(p.clave) {
+                    Clave::Aviso { id, numero } => {
+                        if let Some(idx) = self.integrada(id) {
+                            self.atender_controlador(idx, numero, &p);
+                        }
+                    }
+                    Clave::Propia => {
+                        let cambios = self.gestor.atender(p.clave);
+                        self.aplicar(cambios);
+                    }
+                    Clave::Ajena => self.atender_clave(p.clave),
                 }
             }
             self.tareas_de_tiempo();
@@ -941,16 +703,13 @@ impl Servicio {
         let id = (clave & 0xffff) as u32;
         match clave >> 16 {
             0 => self.atender_conexion(clave),
-            1 => self.atender_listos(),
-            2 => self.atender_retiro(id),
             3 => self.atender_externa(id),
             4 => self.atender_socket(id),
             5 => self.atender_energia(),
             6 => self.leer_tcp_canal(id),
             7 => self.tcp_escribible(id),
             8 => self.atender_escucha(id),
-            10 => self.atender_aparatos(),
-            11 => self.atender_ofrecida(id),
+            10 => self.atender_ofrecida(id),
             _ => {}
         }
     }
@@ -980,17 +739,15 @@ impl Servicio {
     /// avisos, sin DMA). Las interfaces externas no tienen aparato propio: su
     /// medio es de quien las entregó.
     fn preparar_suspension(&mut self) {
-        self.durmiendo = true;
+        self.gestor.dormir();
         for idx in 0..self.interfaces.len() {
-            if self.interfaces[idx].arrancando {
-                self.interfaces[idx].durmio_arrancando = true;
-            }
             let notas = match &mut self.interfaces[idx].medio {
                 Medio::Integrada(r) => r.suspender(),
                 _ => continue,
             };
             self.interfaces[idx].anotar(format!("antes de dormir: {}", notas.join("; ")));
         }
+        self.gestor.dormidos();
     }
 
     /// Despertó (de S3 o de S4), o se canceló una suspensión o una hibernación.
@@ -999,7 +756,7 @@ impl Servicio {
     /// Si no se puede, se muestra completo, se suelta el manejador y se vuelve a
     /// pedir el aparato al administrador cada 2 s (`retirar_integrada`).
     fn reanudar(&mut self) {
-        self.durmiendo = false;
+        self.gestor.despertar();
         let mut retomadas = 0u32;
         let mut fallidas = 0u32;
         for idx in 0..self.interfaces.len() {
@@ -1029,7 +786,7 @@ impl Servicio {
                         self.cambio_enlace(idx, EstadoEnlace::default());
                     }
                     // Lo que ya llegó, y el enlace como está ahora.
-                    self.atender_controlador(id, 0, &Paquete::default());
+                    self.atender_controlador(idx, 0, &Paquete::default());
                     if let Some(idx) = self.indice_de(id) {
                         let cambio = match &mut self.interfaces[idx].medio {
                             Medio::Integrada(r) => r.revisar_enlace(),
@@ -1070,8 +827,7 @@ impl Servicio {
     }
 
     /// Llegó el aviso `numero` del controlador de una interfaz.
-    fn atender_controlador(&mut self, id: u32, numero: u32, paquete: &Paquete) {
-        let Some(idx) = self.indice_de(id) else { return };
+    fn atender_controlador(&mut self, idx: usize, numero: u32, paquete: &Paquete) {
         let novedades = match &mut self.interfaces[idx].medio {
             Medio::Integrada(r) => r.atender(numero, paquete),
             _ => return,
@@ -1085,13 +841,6 @@ impl Servicio {
             self.cambio_enlace(idx, e);
         }
         self.revisar_ausencia(idx);
-    }
-
-    fn atender_retiro(&mut self, id: u32) {
-        let Some(idx) = self.indice_de(id) else { return };
-        if matches!(self.interfaces[idx].medio, Medio::Integrada(_)) {
-            self.retirar_integrada(idx);
-        }
     }
 
     /// Si el manejador vio que el chip salió del bus, se retira.
@@ -1164,6 +913,11 @@ impl Servicio {
     fn quitar_externa(&mut self, id: u32) {
         let Some(idx) = self.indice_de(id) else { return };
         let _ = self.puerto.cancelar_espera(BASE_EXTERNA + u64::from(id));
+        self.quitar_interfaz(idx);
+    }
+
+    fn quitar_interfaz(&mut self, idx: usize) {
+        let id = self.interfaces[idx].id;
         // Cae su enlace primero, para que se vayan su dirección y sus esperas.
         self.cambio_enlace(idx, EstadoEnlace::default());
         if let Some(idx) = self.indice_de(id) {
@@ -1990,34 +1744,6 @@ impl Servicio {
         let e = EventoRed { tipo, interfaz, valor };
         self.suscriptores.retain_mut(|c| c.enviar(bytes_de(&e)).is_ok());
     }
-}
-
-/// Un Ethernet comparte grupo de aislamiento con algo que no se puede arriesgar:
-/// almacenamiento, pantalla o USB que no maneja este mismo proceso.
-fn grupo_seguro(
-    lista: &[EntradaAparato],
-    e: &EntradaAparato,
-    propio: Option<&(dyn Fn(&EntradaAparato) -> bool + Send)>,
-) -> Result<(), String> {
-    if e.grupo == 0 {
-        return Ok(());
-    }
-    for otro in lista {
-        if otro.direccion != e.direccion
-            && otro.grupo == e.grupo
-            && matches!(otro.clase, 0x01 | 0x03 | 0x0c)
-            && !propio.is_some_and(|p| p(otro))
-        {
-            return Err(format!(
-                "no se toca: comparte el grupo de aislamiento {} con «{}» (clase {:02x}, {}); un DMA suyo podría alcanzarlo sin pasar por la IOMMU",
-                e.grupo,
-                otro.nombre(),
-                otro.clase,
-                otro.ruta()
-            ));
-        }
-    }
-    Ok(())
 }
 
 /// La `InfoInterfaz` de una interfaz.

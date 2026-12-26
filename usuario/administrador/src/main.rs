@@ -8,6 +8,10 @@
 //! lleva la lista al día, avisa a sus suscriptores y entrega aparatos a quien
 //! los pida por una conexión con el servicio.
 //!
+//! Con el recurso `Acpi` (`papel::RECURSO`, nombre `acpi`), además pone en la
+//! lista los aparatos que solo describe ACPI. Y los servicios de otros buses
+//! publican por su conexión lo que cuelga de ellos (`no_pci`).
+//!
 //! # Lo que decide este servicio (política de modo usuario)
 //! - Entrega los aparatos de almacenamiento a quien los pide: el servicio
 //!   `disco`, por una conexión con este servicio.
@@ -26,6 +30,8 @@
 
 extern crate alloc;
 
+mod no_pci;
+
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -41,6 +47,8 @@ use nv::interfaz::{
     InfoAparato, PLAZO_INFINITO, Paquete, TipoObjeto, evento_aparato, modo_espera, paquete, papel, senales,
 };
 use nv::{Aparato, Canal, Error, Inicio, Manija, Puerto, Recurso, eprintln};
+
+use no_pci::NoPci;
 
 nv::programa!(principal);
 
@@ -79,9 +87,15 @@ struct Servicio {
     /// (ruta, nombre) de todo lo que hubo desde el arranque: un nombre no cambia
     /// ni pasa a otro aparato, y quien vuelve a su lugar recupera el suyo.
     conocidos: Vec<(String, String)>,
+    /// Los que no son funciones PCI.
+    otros: NoPci,
 }
 
 fn principal(mut inicio: Inicio) -> i64 {
+    let acpi = match inicio.tomar_papel(papel::RECURSO, Some("acpi")) {
+        Some(m) if m.tipo == Some(TipoObjeto::Recurso) => Some(Recurso::desde_manija(m.manija)),
+        _ => None,
+    };
     let recurso = match inicio.tomar_papel(papel::RECURSO, None) {
         Some(m) if m.tipo == Some(TipoObjeto::Recurso) => Recurso::desde_manija(m.manija),
         _ => {
@@ -96,7 +110,7 @@ fn principal(mut inicio: Inicio) -> i64 {
             return -(Error::NoEncontrado as i64);
         }
     };
-    match Servicio::iniciar(recurso, canal) {
+    match Servicio::iniciar(recurso, acpi, canal) {
         Ok(mut servicio) => servicio.atender(),
         Err((que, e)) => {
             eprintln!("administrador: {}: {} ({:?})", que, e.nombre(), e);
@@ -106,7 +120,7 @@ fn principal(mut inicio: Inicio) -> i64 {
 }
 
 impl Servicio {
-    fn iniciar(recurso: Recurso, canal: Canal) -> Result<Servicio, (&'static str, Error)> {
+    fn iniciar(recurso: Recurso, acpi: Option<Recurso>, canal: Canal) -> Result<Servicio, (&'static str, Error)> {
         let puerto = Puerto::crear().map_err(|e| ("PuertoCrear", e))?;
         // Primero la suscripción y después la lista: lo que cambie entre medio
         // llega como aviso.
@@ -122,8 +136,13 @@ impl Servicio {
             siguiente_clave: PRIMERA_CLAVE_CONEXION,
             desconocidos: 0,
             conocidos: Vec::new(),
+            otros: NoPci::nuevo(acpi),
         };
         servicio.leer_lista().map_err(|e| ("AparatoEnumerar", e))?;
+        // Sin ellos el servicio sirve igual para todo lo demás.
+        if let Err(e) = servicio.otros.enumerar_acpi(&servicio.lista) {
+            eprintln!("administrador: no se pudieron leer los aparatos de ACPI: {} ({:?})", e.nombre(), e);
+        }
         servicio.agregar_conexion(canal, None).map_err(|e| ("ObjetoEsperarAsincrono", e))?;
         Ok(servicio)
     }
@@ -164,6 +183,7 @@ impl Servicio {
                 subsistema_fabricante: info.subsistema_fabricante,
                 subsistema: info.subsistema,
                 revision: info.revision,
+                aislado: u8::from(info.iommu != 0),
                 ..EntradaAparato::default()
             };
             if info.entregado != 0 {
@@ -226,7 +246,11 @@ impl Servicio {
             for p in paquetes {
                 match p.tipo {
                     paquete::APARATO if p.clave == CLAVE_NUCLEO => self.aviso_del_nucleo(&p),
-                    paquete::SENAL => self.atender_conexion(p.clave),
+                    paquete::SENAL => {
+                        if !self.senal_de_otros(p.clave) {
+                            self.atender_conexion(p.clave);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -424,7 +448,15 @@ impl Servicio {
             operacion::SUSCRIBIR => self.suscribir(posicion, id, p.manijas),
             operacion::CONECTAR => self.conectar(posicion, id, p.manijas, false),
             operacion::CONECTAR_MISMO_DUENO => self.conectar(posicion, id, p.manijas, true),
+            operacion::OBTENER | operacion::OBTENER_DE_BUS if self.otros.buscar(texto(&cabecera.nombre)).is_some() => {
+                self.obtener_otro(posicion, id, &cabecera)
+            }
             operacion::OBTENER => self.obtener(posicion, id, dueno, &cabecera.nombre),
+            operacion::PUBLICAR => self.publicar(posicion, id, &cabecera, &p.datos, p.manijas),
+            operacion::RETIRAR => self.retirar(posicion, id, cabecera.desde),
+            operacion::IDENTIDAD => self.identidad(posicion, id, cabecera.desde),
+            operacion::PLANTILLA => self.plantilla(posicion, id, cabecera.desde),
+            operacion::ACOMPANANTE => self.acompanante(posicion, id, cabecera.desde),
             _ => Err(Error::NoSoportado),
         };
         if let Err(e) = resultado {
@@ -442,9 +474,10 @@ impl Servicio {
     }
 
     fn listar(&self, posicion: usize, id: u32, desde: u32) -> Result<(), Error> {
-        let desde = (desde as usize).min(self.lista.len());
-        let parte = &self.lista[desde..(desde + MAX_ENTRADAS_RESPUESTA).min(self.lista.len())];
-        let r = Respuesta { total: self.lista.len() as u32, cantidad: parte.len() as u32, ..self.respuesta() };
+        let total = self.lista.len() + self.otros.cantidad();
+        let entradas = self.lista.iter().chain(self.otros.entradas());
+        let parte: Vec<&EntradaAparato> = entradas.skip(desde as usize).take(MAX_ENTRADAS_RESPUESTA).collect();
+        let r = Respuesta { total: total as u32, cantidad: parte.len() as u32, ..self.respuesta() };
         let mut bytes = Vec::with_capacity(size_of::<Respuesta>() + parte.len() * size_of::<EntradaAparato>());
         bytes.extend_from_slice(bytes_de(&r));
         for e in parte {

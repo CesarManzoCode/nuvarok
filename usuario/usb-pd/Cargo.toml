@@ -1,0 +1,13 @@
+[package]
+name = "usb-pd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# USB Power Delivery 3.2 sin hardware debajo: mensajes, objetos de datos y la
+# máquina de políticas. No depende de nada: quien tiene el puerto le entrega lo
+# que llega y ejecuta lo que pide.
+[lib]
+path = "src/lib.rs"
+test = false
+bench = false

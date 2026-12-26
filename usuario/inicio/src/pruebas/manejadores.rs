@@ -1,5 +1,5 @@
 //! Cómo se lanzan los manejadores de aparatos (`disco`, `usb`, `red`,
-//! `sonido`, `video`): los que manejan aparatos de un mismo grupo de aislamiento de la
+//! `sonido`, `video`, `buses`): los que manejan aparatos de un mismo grupo de aislamiento de la
 //! IOMMU corren juntos en un `anfitrion`, que es el único dueño del grupo; los
 //! demás corren como programa propio.
 //!
@@ -266,6 +266,7 @@ impl Manejadores {
         lista: &[EntradaAparato],
     ) -> Vec<Falla> {
         let mut fallas = Vec::new();
+        self.asignador.aprender(administrador, lista);
         for (i, m) in MANEJADORES.iter().enumerate() {
             if m.cuando != Cuando::ConAparato
                 || self.lanzados.iter().any(|c| c.manejadores.contains(&i))

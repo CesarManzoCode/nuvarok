@@ -10,7 +10,7 @@ zonas_protegidas:
   - ruta: usuario/red/src/protocolo.rs#formas
     huella: ""
     motivo: "La forma en bytes de las peticiones, respuestas, cabeceras de trama y de datagrama, avisos e `InfoInterfaz` la comparten el servicio, su biblioteca cliente y los programas que le entregan interfaces (el manejador RNDIS del teléfono, la depuración por red). Los tamaños se comprueban al compilar; cambiar un campo o un número de operación o de motivo rompe a todos esos programas sin que el compilador lo note."
-  - ruta: usuario/red/src/servicio.rs#grupo_seguro
+  - ruta: usuario/controlador/src/gestor.rs#grupo_seguro
     huella: ""
     motivo: "Decide si el servicio se atreve a pedir la Ethernet integrada: la rechaza si alguna función de su grupo de aislamiento es de almacenamiento, pantalla o USB que no maneja este mismo proceso (el anfitrión le dice cuáles maneja, `VecinoPropio`: un grupo con un solo dueño no cruza DMA entre dueños). El núcleo ve al servicio como dueño de todo lo que obtiene, así que esa regla solo la cumple este servicio; aflojarla pone en riesgo los discos y lo demás del grupo."
   - ruta: usuario/red/src/tcp/entrada.rs#validacion
@@ -77,7 +77,7 @@ con `red::servir_en_anfitrion` cuando los aparatos de otro manejador comparten
 grupo de aislamiento con la Ethernet ([E-045](../errores/E-045.md),
 [E-046](../errores/E-046.md)); ésta recibe además `VecinoPropio`, un predicado
 que dice qué funciones del grupo maneja el mismo proceso (ver
-`servicio.rs#grupo_seguro`), y `conexiones_propias`: extremos de canal que el
+`gestor.rs#grupo_seguro` de [controlador](controlador.md)), y `conexiones_propias`: extremos de canal que el
 anfitrión le da de otros manejadores de su proceso (`usb`), que atiende como
 una conexión más (`servir` las deja vacías). Como programa propio, su mensaje inicial trae tres
 manijas, todas `papel::CANAL`; el anfitrión le da lo mismo con otros medios:
@@ -90,6 +90,7 @@ manijas, todas `papel::CANAL`; el anfitrión le da lo mismo con otros medios:
 - con nombre `catalogo`: una conexión con el [catálogo](catalogo.md), que dice qué
   módulo maneja cada aparato. Opcional, igual que la anterior.
 
+De todo lo que sigue se ocupa el gestor común (`Gestor<Red>`, [controlador](controlador.md)).
 Al arrancar se suscribe a los avisos del administrador, pide su lista y por cada
 aparato al que el catálogo le da un módulo de la familia `red` crea una interfaz
 integrada (`ethernet0`, `ethernet1`…, en el orden de la lista; todas las que haya, con
@@ -764,7 +765,7 @@ Los avisos a un suscriptor lento se guardan en su buzón y salen cuando hay luga
 
 ## No tocar sin revisar
 - `protocolo.rs` (formas, operaciones, motivos): ver la zona protegida.
-- `servicio.rs#grupo_seguro`: ver la zona protegida.
+- `gestor.rs#grupo_seguro` (de [controlador](controlador.md)): ver la zona protegida.
 - `pila.rs#dhcp` y `nd6.rs#dad`: ver las zonas protegidas.
 - `tcp/entrada.rs#validacion`, `tcp_servicio.rs#cookies` y `protocolo.rs#tcp`:
   ver las zonas protegidas.

@@ -2,7 +2,8 @@
 //!
 //! ```text
 //! empaquetar-controladores --modulos <carpeta> --firmware <carpeta> \
-//!     --salida <carpeta> [--arranque <familia>[,<familia>…]] [--tope <bytes>]
+//!     --salida <carpeta> [--arranque <familia>[,<familia>…]] \
+//!     [--modulos-arranque <módulo>[,<módulo>…]] [--tope <bytes>]
 //! ```
 //!
 //! - `--modulos`: los objetos compartidos de `usuario/controladores`, ya sin
@@ -13,6 +14,9 @@
 //!   archivo de FAT32) y `ARRANQUE.PAQ`.
 //! - `--arranque`: las familias cuyos módulos y firmware van en `ARRANQUE.PAQ`,
 //!   que se carga entero en memoria antes de que haya discos.
+//! - `--modulos-arranque`: módulos sueltos que van también en `ARRANQUE.PAQ`, sin
+//!   su firmware: los que hacen falta pronto y lo reciben por otro lado o andan
+//!   sin él.
 //! - `--tope`: bytes de cada parte como mucho.
 //!
 //! Los módulos se comprimen con el programa `zstd` del sistema. El firmware que
@@ -46,6 +50,7 @@ struct Opciones {
     firmware: PathBuf,
     salida: PathBuf,
     arranque: Vec<String>,
+    modulos_arranque: Vec<String>,
     tope: u64,
 }
 
@@ -87,7 +92,8 @@ fn main() -> ExitCode {
 
 fn opciones() -> Resultado<Opciones> {
     let (mut modulos, mut firmware, mut salida) = (None, None, None);
-    let (mut arranque, mut tope) = (Vec::new(), TOPE_FAT32);
+    let (mut arranque, mut modulos_arranque, mut tope) = (Vec::new(), Vec::new(), TOPE_FAT32);
+    let lista = |v: &std::ffi::OsStr| -> Vec<String> { v.to_string_lossy().split(',').filter(|f| !f.is_empty()).map(String::from).collect() };
     let mut args = std::env::args_os().skip(1);
     while let Some(opcion) = args.next() {
         let opcion = opcion.to_string_lossy().into_owned();
@@ -96,7 +102,8 @@ fn opciones() -> Resultado<Opciones> {
             "--modulos" => modulos = Some(PathBuf::from(valor)),
             "--firmware" => firmware = Some(PathBuf::from(valor)),
             "--salida" => salida = Some(PathBuf::from(valor)),
-            "--arranque" => arranque = valor.to_string_lossy().split(',').filter(|f| !f.is_empty()).map(String::from).collect(),
+            "--arranque" => arranque = lista(&valor),
+            "--modulos-arranque" => modulos_arranque = lista(&valor),
             "--tope" => {
                 let texto = valor.to_string_lossy();
                 tope = texto.parse().map_err(|_| format!("--tope {texto}: no es una cantidad de bytes"))?;
@@ -112,6 +119,7 @@ fn opciones() -> Resultado<Opciones> {
         firmware: firmware.ok_or("falta --firmware")?,
         salida: salida.ok_or("falta --salida")?,
         arranque,
+        modulos_arranque,
         tope,
     })
 }
@@ -122,7 +130,10 @@ fn correr() -> Resultado<()> {
     let (huella, modulos) = leer_modulos(&o.modulos, &mut piezas)?;
     let (firmware, faltan) = elegir_firmware(&o, &modulos, &mut piezas)?;
 
-    let es_de_arranque = |m: &ModuloLeido| o.arranque.contains(&m.ficha.familia);
+    if let Some(n) = o.modulos_arranque.iter().find(|n| !modulos.iter().any(|m| m.ficha.nombre == **n)) {
+        return Err(format!("--modulos-arranque: no hay un módulo «{n}» en {}", o.modulos.display()));
+    }
+    let es_de_arranque = |m: &ModuloLeido| o.arranque.contains(&m.ficha.familia) || o.modulos_arranque.contains(&m.ficha.nombre);
     let todo = vec![true; piezas.len()];
     let mut al_arrancar = vec![false; piezas.len()];
     for m in modulos.iter().filter(|m| es_de_arranque(m)) {

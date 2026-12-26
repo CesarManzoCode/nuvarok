@@ -691,7 +691,7 @@ impl ObjetoMemoria {
     }
 
     /// Memoria físicamente contigua de `largo` bytes, en cero, para DMA.
-    pub fn nueva_contigua(largo: u64) -> Result<Arc<ObjetoMemoria>, Error> {
+    pub fn nueva_contigua(largo: u64, zona: fisica::Zona) -> Result<Arc<ObjetoMemoria>, Error> {
         if largo == 0 {
             return Err(Error::ArgumentoInvalido);
         }
@@ -702,7 +702,7 @@ impl ObjetoMemoria {
             presion::registrar_grupo(g)?;
             g.cargar_memoria(paginas * PAGINA)?;
         }
-        let base = match fisica::reservar_contiguas(cantidad, fisica::Zona::Normal, PAGINA) {
+        let base = match fisica::reservar_contiguas(cantidad, zona, PAGINA) {
             Ok(b) => b,
             Err(e) => {
                 if let Some(g) = &grupo {
