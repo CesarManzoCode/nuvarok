@@ -123,7 +123,8 @@ impl Ehci {
         let mascaras = |y: u32| -> Option<(u32, u32)> {
             match (iso, d.entra()) {
                 // Varias partes seguidas y ninguna confirmación.
-                (true, false) => (y + trozos <= 8).then(|| (((1 << trozos) - 1) << y, 0)),
+                // Ninguna sale en la última microtrama.
+                (true, false) => (y + trozos <= 7).then(|| (((1 << trozos) - 1) << y, 0)),
                 (true, true) => (y + 2 + trozos <= 7).then(|| (1 << y, ((1 << (trozos + 1)) - 1) << (y + 2))),
                 // Interrupción: tres confirmaciones desde dos microtramas después.
                 (false, _) => (y <= 3).then(|| (1 << y, 0b111 << (y + 2))),
