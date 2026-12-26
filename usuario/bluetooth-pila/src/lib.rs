@@ -86,7 +86,8 @@ pub enum Suceso {
     GattSuscripcion { de: Direccion, handle: u16, valor: u16 },
     /// El otro quiere abrir la voz: [`Pila::voz_aceptar`] o `voz_rechazar`.
     PideVoz(Direccion),
-    Voz { de: Direccion, resultado: Result<u16, String> },
+    /// `transparente`: el anfitrión codifica la voz (mSBC).
+    Voz { de: Direccion, resultado: Result<u16, String>, transparente: bool },
     VozDatos { enlace: u16, datos: Vec<u8> },
     VozCerrada { enlace: u16 },
     Iso(EventoIso),
@@ -233,9 +234,14 @@ impl Pila {
         &self.vinculos
     }
 
-    /// Carga los vínculos guardados; `false` si no se entienden.
+    /// Carga los vínculos guardados (los hechos antes de cargarlos se
+    /// conservan); `false` si no se entienden.
     pub fn cargar_vinculos(&mut self, bytes: &[u8], ahora: i64) -> bool {
-        let Some(v) = Vinculos::de_bytes(bytes) else { return false };
+        let Some(mut v) = Vinculos::de_bytes(bytes) else { return false };
+        for nuevo in core::mem::take(&mut self.vinculos.0) {
+            v.0.retain(|x| !vinculos::mismo(x.direccion, nuevo.direccion));
+            v.0.push(nuevo);
+        }
         self.vinculos = v;
         self.esperar(ahora);
         true
@@ -806,7 +812,9 @@ impl Pila {
                 } else {
                     Err(format!("{} ({estado:#04x})", texto_error(estado)))
                 };
-                self.contar(Suceso::Voz { de, resultado });
+                // Modo aéreo, tras tipo de enlace, intervalos y largos.
+                let transparente = d.get(16) == Some(&0x03);
+                self.contar(Suceso::Voz { de, resultado, transparente });
             }
             evento::DISCONNECTION_COMPLETE => {
                 let (Some(0), Some(enlace), Some(motivo)) = (l.u8(), l.u16(), l.u8()) else { return };

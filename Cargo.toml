@@ -28,6 +28,7 @@ members = [
     # Bibliotecas que comparten varios módulos de una familia.
     "usuario/controladores-comun/bluetooth-transporte",
     "usuario/bluetooth-pila",
+    "usuario/bluetooth",
     "usuario/depuracion-red",
     "usuario/cripto",
     "usuario/compresion",
