@@ -257,7 +257,7 @@ fn identificar(usb: &dyn AparatoUsb, interfaz: u8, alternativa: u8, protocolo: u
         }
     };
     let (fabricante_usb, producto_usb, serie_usb) = usb.textos();
-    let texto = |claves: &[&str], otro: &str| campo(&identificacion, claves).filter(|v| !v.is_empty()).unwrap_or(otro).into();
+    let texto = |claves: &[&str], otro: &str| -> String { campo(&identificacion, claves).filter(|v| !v.is_empty()).unwrap_or(otro).into() };
     let fabricante: String = texto(&["MANUFACTURER", "MFG"], fabricante_usb.trim());
     let modelo: String = texto(&["MODEL", "MDL"], producto_usb.trim());
     let serie: String = texto(&["SERIALNUMBER", "SERN", "SN"], serie_usb.trim());
