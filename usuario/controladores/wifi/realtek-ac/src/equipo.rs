@@ -68,20 +68,31 @@ impl Equipo {
         Ok((&self.par.reparto[i], &self.par.paginas[i]))
     }
 
-    /// Manda un paquete por una cola, con su descriptor.
-    pub fn mandar(&mut self, cola: Cola, info: &InfoTx, trama: &[u8]) -> Result<(), Fallo> {
-        let suma = match self.regs.via() {
+    /// Cuántas palabras de 16 bits del descriptor entran en su suma de
+    /// comprobación; PCIe no la usa.
+    pub fn palabras_suma(&self) -> usize {
+        match self.regs.via() {
             Via::Pcie => 0,
             _ if self.chip() == Chip::R8822c => self.par.desc_tx / 2,
             _ => 16,
-        };
-        let paquete = descriptor::armar(info, trama, self.par.desc_tx, suma);
+        }
+    }
+
+    /// Manda un paquete por una cola, con su descriptor.
+    pub fn mandar(&mut self, cola: Cola, info: &InfoTx, trama: &[u8]) -> Result<(), Fallo> {
+        let paquete = descriptor::armar(info, trama, self.par.desc_tx, self.palabras_suma());
         self.regs.bus.enviar(cola, paquete, self.par.desc_tx)
     }
 
     /// Escribe `datos` en las páginas reservadas a partir de `pagina`, por la
     /// cola de balizas, y espera a que el chip los dé por recibidos.
     pub fn escribir_reservada(&mut self, pagina: u16, datos: &[u8], tim: u32) -> Result<(), Fallo> {
+        self.escribir_reservada_con(pagina, datos, InfoTx { tim, ..InfoTx::default() })
+    }
+
+    /// Lo mismo, con lo que diga `info` del primer paquete (la baliza de un
+    /// punto de acceso, que además sale al aire).
+    pub fn escribir_reservada_con(&mut self, pagina: u16, datos: &[u8], info: InfoTx) -> Result<(), Fallo> {
         if datos.is_empty() {
             return Err(Fallo::nuevo(Causa::Argumento, "página reservada sin datos"));
         }
@@ -105,7 +116,7 @@ impl Equipo {
         } else {
             None
         };
-        let info = InfoTx { qsel: QSEL_BALIZA, sin_secuencia_por_cola: true, numera_chip: true, tim, ..InfoTx::default() };
+        let info = InfoTx { qsel: QSEL_BALIZA, sin_secuencia_por_cola: true, numera_chip: true, ..info };
         let envio = self.regs.comprobar("antes de la página reservada").and_then(|()| self.mandar(Cola::Baliza, &info, datos));
         let r = &mut self.regs;
         let valida = envio.and_then(|()| {

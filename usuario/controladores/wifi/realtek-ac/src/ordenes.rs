@@ -122,6 +122,7 @@ pub fn puerto_por_defecto(e: &mut Equipo, macid: u8) -> Result<(), Fallo> {
 }
 
 /// Lo que el control de tasas del firmware sabe de una estación.
+#[derive(Clone, Copy, Default)]
 pub struct Tasas {
     pub macid: u8,
     pub rate_id: u8,
@@ -149,6 +150,12 @@ pub fn informar_tasas(e: &mut Equipo, t: &Tasas, reiniciar: bool) -> Result<(), 
 }
 
 /// Dormir entre balizas (LPS) o quedarse despierto.
+pub fn paginas_reservadas(e: &mut Equipo, sondeo: u8, nula: u8, nula_qos: u8) -> Result<(), Fallo> {
+    // Orden 0: dónde quedó cada plantilla (respuesta de sondeo, PS-Poll, nula y
+    // nula con QoS), en páginas desde la primera reservada.
+    casilla(e, [0x00, 0, sondeo, nula, nula_qos, 0, 0, 0])
+}
+
 pub fn ahorro(e: &mut Equipo, dormir: bool, intervalo: u8) -> Result<(), Fallo> {
     // Modo, ritmo de balizas y sondeo, intervalo de despertar y estado de la radio.
     let (modo, ritmo, intervalo, estado) = if dormir { (1u8, 1 | (2 << 4), intervalo.max(1), 0x00) } else { (0, 0, 1, 0x0c) };
