@@ -11,3 +11,4 @@ bench = false
 [dependencies]
 biblioteca = { path = "../../biblioteca" }
 controlador = { path = "../../controlador" }
+comun-buses = { path = "../buses" }

@@ -110,7 +110,27 @@ impl Tipo {
 
     /// Si el chip hace el RTS/CTS con su registro EFR.
     fn flujo_por_efr(self) -> bool {
-        matches!(self, Tipo::U16650 | Tipo::U16850 | Tipo::U16950 | Tipo::OxfordPcie)
+        matches!(self, Tipo::U16650 | Tipo::U16850 | Tipo::U16950 | Tipo::OxfordPcie) || self.exar()
+    }
+
+    fn exar(self) -> bool {
+        matches!(self, Tipo::ExarXr17c | Tipo::ExarXr17v35x)
+    }
+}
+
+/// En los Exar, EFR está aparte, sin el desvío de LCR.
+const EXAR_EFR: u16 = 9;
+const EXAR_DORMIR: u16 = 0x8b;
+/// La fracción del divisor de los XR17V35x, donde otros tienen FCR, con DLAB.
+const EXAR_DLD: u16 = 2;
+
+/// Escribe el registro EFR. Deja LCR cambiado en los que lo necesitan para verlo.
+fn poner_efr(tipo: Tipo, b: &dyn Banco, valor: u8) {
+    if tipo.exar() {
+        b.escribir(EXAR_EFR, valor);
+    } else {
+        b.escribir(LCR, LCR_EXTENDIDO);
+        b.escribir(EFR, valor);
     }
 }
 
@@ -529,7 +549,7 @@ impl Uart {
         }
     }
 
-    /// `(prescalado TCR, divisor, velocidad que queda)`.
+    /// `(TCR de Oxford o fracción de Exar, divisor, velocidad que queda)`.
     fn divisor(&self, baudios: u32) -> Result<(u8, u16, u32), Fallo> {
         let fuera = || Fallo::nuevo(Causa::Argumento, format!("esta UART no genera {} baudios", baudios));
         if baudios == 0 {
@@ -541,28 +561,35 @@ impl Uart {
         } else {
             (0, self.base)
         };
-        let d = (base.saturating_add(baudios / 2)) / baudios;
-        let d = u16::try_from(d).ok().filter(|d| *d != 0).ok_or_else(fuera)?;
-        let queda = base / u32::from(d);
+        // Los XR17V35x dividen en dieciseisavos.
+        let partes: u64 = if self.tipo == Tipo::ExarXr17v35x { 16 } else { 1 };
+        let escalada = u64::from(base) * partes;
+        let cociente = (escalada + u64::from(baudios / 2)) / u64::from(baudios);
+        let d = u16::try_from(cociente / partes).ok().filter(|d| *d != 0).ok_or_else(fuera)?;
+        let extra = if partes == 16 { (cociente % 16) as u8 } else { tcr };
+        let queda = u32::try_from(escalada / cociente.max(1)).map_err(|_| fuera())?;
         if u64::from(queda.abs_diff(baudios)) * 100 > u64::from(baudios) * 3 {
             return Err(fuera());
         }
-        Ok((tcr, d, queda))
+        Ok((extra, d, queda))
     }
 
     fn programar(&self, e: &mut Estado, modo: &ModoSerial) -> Result<ModoSerial, Fallo> {
-        let (tcr, d, queda) = self.divisor(modo.baudios)?;
+        let (extra, d, queda) = self.divisor(modo.baudios)?;
         let lcr = formato(modo)? | e.lcr & LCR_CORTE;
         if self.tipo.flujo_por_efr() {
             let efr = EFR_MEJORADO | if modo.flujo == Flujo::RtsCts { EFR_RTS | EFR_CTS } else { 0 };
-            e.banco.escribir(LCR, LCR_EXTENDIDO);
-            e.banco.escribir(EFR, efr);
+            poner_efr(self.tipo, e.banco.as_ref(), efr);
         }
         e.banco.escribir(LCR, lcr | LCR_DLAB);
         poner_divisor(e.banco.as_ref(), d);
+        if self.tipo == Tipo::ExarXr17v35x {
+            let alto = e.banco.leer(EXAR_DLD) & 0xf0;
+            e.banco.escribir(EXAR_DLD, alto | extra);
+        }
         e.banco.escribir(LCR, lcr);
         if self.tipo == Tipo::OxfordPcie {
-            icr_poner(e.banco.as_ref(), TCR, tcr);
+            icr_poner(e.banco.as_ref(), TCR, extra);
             // Preescalador en 8/8.
             icr_poner(e.banco.as_ref(), CPR, 8);
             icr_poner(e.banco.as_ref(), CKS, 0);
@@ -577,6 +604,9 @@ impl Uart {
 
     fn encender(&self, e: &mut Estado) {
         let b = e.banco.as_ref();
+        if self.tipo.exar() {
+            b.escribir(EXAR_DORMIR, 0);
+        }
         // Disparo a mitad de cola.
         let mut fcr = FCR_ACTIVAR | FCR_LIMPIAR_ENTRADA | FCR_LIMPIAR_SALIDA | 0x80;
         if self.tipo == Tipo::U16750 {
@@ -585,8 +615,7 @@ impl Uart {
             b.escribir(FCR, fcr);
         } else {
             if self.tipo.flujo_por_efr() {
-                b.escribir(LCR, LCR_EXTENDIDO);
-                b.escribir(EFR, EFR_MEJORADO);
+                poner_efr(self.tipo, b, EFR_MEJORADO);
             }
             b.escribir(LCR, 0);
             b.escribir(FCR, fcr);
