@@ -5,7 +5,7 @@
 use crate::modo::{Cambio, Filtro, hex};
 
 #[rustfmt::skip]
-pub static TABLA: &[(u16, u16, Filtro, Cambio)] = &[
+pub const TABLA: &[(u16, u16, Filtro, Cambio)] = &[
     (0x03f0, 0x002a, Filtro::Ninguno, Cambio::Mensajes(&[&hex(b"555342431234567800000000000006d0000000000000000000000000000000")])),
     (0x03f0, 0x032a, Filtro::Ninguno, Cambio::Mensajes(&[&hex(b"555342431234567800000000000006d0000000000000000000000000000000")])),
     (0x0408, 0x1000, Filtro::Ninguno, Cambio::Mensajes(&[&hex(b"55534243123456780002000000000a2a000000003300000100000000000000")])),

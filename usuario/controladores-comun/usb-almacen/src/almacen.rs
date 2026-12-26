@@ -140,6 +140,7 @@ impl<T: Transporte> Almacen<T> {
         let mut rarezas = self.rarezas.scsi();
         rarezas.ata = !self.rarezas.sin_ata && matches!(conocido, Some(p) if p != Puente::SinAta);
         rarezas.sin_ata |= conocido == Some(Puente::SinAta);
+        rarezas.modo10 |= self.t.modo10();
         let mut ej = Lun { t: &mut self.t, lun };
         let Some(mut s) = UnidadScsi::descubrir(&mut ej, base, rarezas, 2000)? else { return Ok(()) };
         // El servicio pide en sectores de la unidad: que no pase de `MAX_BYTES`.
@@ -196,7 +197,7 @@ impl<T: Transporte> Almacen<T> {
                     u.registro.push(format!("{}: {}", orden.que.nombre(), f));
                     // El medio pudo cambiar: se mira en la próxima vuelta.
                     if matches!(f.clase, ClaseFallo::MedioCambiado | ClaseFallo::SinMedio) {
-                        u.medio = Instante::ahora().saturating_sub_duracion(ESPERA_MEDIO);
+                        u.medio = Instante::ahora() - ESPERA_MEDIO;
                     }
                 }
             }
@@ -465,7 +466,7 @@ impl<T: Transporte> Comun for Almacen<T> {
         };
         self.suspendido = false;
         for u in &mut self.unidades {
-            u.medio = Instante::ahora().saturating_sub_duracion(ESPERA_MEDIO);
+            u.medio = Instante::ahora() - ESPERA_MEDIO;
         }
         Ok(Reanudacion { retomado: false, perdidas: 0, notas })
     }

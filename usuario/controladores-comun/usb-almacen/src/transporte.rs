@@ -18,6 +18,10 @@ pub struct Hecha {
 pub trait Transporte: Send {
     fn nombre(&self) -> &'static str;
     fn aparato(&self) -> &dyn AparatoUsb;
+    /// Las unidades solo entienden las formas de 10 bytes (ATAPI, UFI).
+    fn modo10(&self) -> bool {
+        false
+    }
     /// Los números de unidad lógica que dice tener.
     fn unidades(&mut self) -> Vec<u8>;
     /// Manda una orden y la espera. Un `Err` es que no llegó a contestar.
