@@ -59,7 +59,7 @@ impl Clase {
     pub fn de_firma(cuenta: u8, lba: u32) -> Clase {
         match (cuenta, lba & 0xff_ffff) {
             (_, 0xeb_14_01) | (_, 0xeb_14_00) => Clase::Atapi,
-            (1, 0x00_00_01) | (_, 0) => Clase::Ata,
+            (1, 0x00_00_01) => Clase::Ata,
             _ => Clase::Nada,
         }
     }

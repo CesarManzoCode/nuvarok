@@ -177,7 +177,7 @@ impl Unidad {
         base.serie = atapi.serie.clone();
         base.firmware = atapi.firmware.clone();
         base.limites = Limites { sectores: (MAX_TRANSFERENCIA / 2048) as u32, tramos: 1, bytes_tramo: MAX_TRANSFERENCIA as u32, alineacion: 2, frontera: 0, sin_huecos: 0, profundidad: 1 };
-        let mut ej = Paquetes { puerto: self.puerto, largo_cdb: atapi.largo_cdb, dma: atapi.dma && chip.usa_dma(self.puerto), chip };
+        let mut ej = Paquetes { puerto: self.puerto, largo_cdb: atapi.largo_cdb, dma: atapi.dma && !atapi.dmadir && chip.usa_dma(self.puerto), chip };
         let rarezas = Rarezas { sin_vpd: true, sin_ata: true, modo10: true, ..Rarezas::default() };
         let unidad = UnidadScsi::descubrir(&mut ej, base, rarezas, 5_000)?
             .ok_or_else(|| FalloOrden::nuevo(ClaseFallo::Ausente, "la unidad de paquetes dice que no hay nada"))?;
@@ -458,7 +458,7 @@ impl Unidad {
 
     fn ejecutar_paquete(&mut self, chip: &mut dyn Chip, que: &Que, datos: &mut Datos) -> Result<Respuesta, FalloOrden> {
         let puerto = self.puerto;
-        let (largo_cdb, admite) = self.atapi.as_ref().map_or((12, false), |a| (a.largo_cdb, a.dma));
+        let (largo_cdb, admite) = self.atapi.as_ref().map_or((12, false), |a| (a.largo_cdb, a.dma && !a.dmadir));
         let dma = admite && chip.usa_dma(puerto);
         let Some(scsi) = self.scsi.as_ref() else { return Err(FalloOrden::nuevo(ClaseFallo::NoLista, "la unidad no se terminó de reconocer")) };
         let mut ej = Paquetes { puerto, largo_cdb, dma, chip };
