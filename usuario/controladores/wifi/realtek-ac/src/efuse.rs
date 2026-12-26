@@ -35,6 +35,8 @@ pub struct Efuse {
     pub coexistencia: bool,
     pub termico: [u8; 2],
     pub tipo_seguimiento: u8,
+    /// Ajuste de la escala digital de transmisión en 2,4 y 5 GHz.
+    pub escala: [u8; 2],
     pub pa_2g_externo: bool,
     pub lna_2g_externo: bool,
     pub pa_5g_externo: bool,
@@ -196,6 +198,7 @@ fn interpretar(e: &mut Equipo, logica: &[u8]) -> Result<Efuse, Fallo> {
         coexistencia: placa & 0xe0 == 0x20,
         termico,
         tipo_seguimiento: en(0xc8) >> 4,
+        escala: [limpio(en(0xc6)), limpio(en(0xc7))],
         pa_2g_externo: pa & (1 << 4) != 0,
         lna_2g_externo: lna_2g & (1 << 3) != 0,
         pa_5g_externo: pa & 1 != 0,

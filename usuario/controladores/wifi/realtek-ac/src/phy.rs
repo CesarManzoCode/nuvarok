@@ -1,0 +1,174 @@
+//! La banda base y la radio: acceso a los registros de la radio, carga de las
+//! tablas del fabricante y lo común a todos los chips al programarlas.
+
+use alloc::format;
+
+use controlador::espera::{pausa_ms, pausa_us};
+use controlador::fallo::Fallo;
+use realtek_wifi::Condicion;
+
+use crate::chip::Chip;
+use crate::efuse::Efuse;
+use crate::equipo::Equipo;
+use crate::potencia::Potencias;
+
+pub const RF_TODO: u32 = 0x000f_ffff;
+
+/// Lo que se sabe de la radio de esta tarjeta.
+pub struct Radio {
+    pub efuse: Efuse,
+    pub cond: Condicion,
+    /// Tabla de ganancia aparte que piden algunas placas.
+    agc_btg: Option<u8>,
+    pub potencias: Potencias,
+    /// 1 la cadena A, 2 la B, 3 las dos.
+    pub antena_tx: u8,
+    pub antena_rx: u8,
+    pub caminos: usize,
+    /// En el 8821C, la antena de 2,4 GHz es la compartida con Bluetooth.
+    pub btg: bool,
+    /// Valores de la banda base de 2,4 GHz que el 8821C guarda para volver a ellos.
+    pub filtro_cck: [u32; 3],
+}
+
+impl Radio {
+    /// `Err` si la placa (`rfe`) no está en las tablas del fabricante.
+    pub fn nueva(e: &Equipo, mut efuse: Efuse) -> Result<Radio, Fallo> {
+        // El 8821C lleva el tipo de encapsulado en el byte de la placa.
+        let mut paquete = 15;
+        let mut btg = false;
+        if e.chip() == Chip::R8821c {
+            if efuse.rfe & 0x20 != 0 {
+                paquete = 1;
+            }
+            efuse.rfe &= 0x1f;
+            btg = matches!(efuse.rfe, 0x2 | 0x4 | 0x7 | 0xa | 0xc | 0xf);
+            // Con estas placas, la potencia de 2,4 GHz es la de la segunda cadena.
+            if matches!(efuse.rfe, 2 | 4) {
+                let b = efuse.potencias[1];
+                efuse.potencias[0][..18].copy_from_slice(&b[..18]);
+            }
+        }
+        let sin = || Fallo::no_soportado(format!("la placa de radio {:#04x} de {} no tiene tablas", efuse.rfe, e.par.nombre));
+        let mapa = e.par.contenedor().and_then(|c| c.bloque(30)).ok_or_else(sin)?;
+        // {rfe, tabla por tasa, tabla de límites, seguimiento, ganancia btg}.
+        let fila = mapa.chunks_exact(8).find(|f| f[0] == efuse.rfe).ok_or_else(sin)?;
+        let potencias = Potencias::cargar(e.par, fila[1], fila[2]).ok_or_else(sin)?;
+        let intf = match e.regs.via() {
+            realtek_wifi::Via::Pcie => 1,
+            realtek_wifi::Via::Usb => 2,
+            realtek_wifi::Via::Sdio => 4,
+        };
+        let cond = Condicion {
+            corte: if e.corte != 0 { e.corte } else { 15 },
+            paquete,
+            intf,
+            rfe: efuse.rfe,
+            tipos: [0; 4],
+            por_bits: false,
+        };
+        let caminos = if e.dos_cadenas { usize::from(e.par.cadenas.min(2)) } else { 1 };
+        let antenas = if caminos >= 2 { 3 } else { 1 };
+        Ok(Radio {
+            efuse,
+            cond,
+            agc_btg: (fila[4] != 0xff).then_some(fila[4]),
+            potencias,
+            antena_tx: antenas,
+            antena_rx: antenas,
+            caminos,
+            btg,
+            filtro_cck: [0; 3],
+        })
+    }
+}
+
+/// Escribe `valor` en el campo `mascara` de un registro.
+pub fn campo(e: &mut Equipo, registro: u32, mascara: u32, valor: u32) {
+    e.regs.poner_campo32(registro, mascara, valor);
+}
+
+/// Lo mismo en los bloques de las dos cadenas (0xCxx y 0xExx).
+pub fn campo_ab(e: &mut Equipo, registro: u32, mascara: u32, valor: u32) {
+    e.regs.poner_campo32(registro, mascara, valor);
+    e.regs.poner_campo32(registro + 0x200, mascara, valor);
+}
+
+/// Una tanda de (registro, campo, valor).
+pub fn aplicar(e: &mut Equipo, pasos: &[(u32, u32, u32)]) {
+    for &(registro, mascara, valor) in pasos {
+        e.regs.poner_campo32(registro, mascara, valor);
+    }
+}
+
+pub fn leer_rf(e: &mut Equipo, camino: usize, dir: u32, mascara: u32) -> u32 {
+    let base = e.par.rf_base[camino & 3];
+    e.regs.campo32(base + ((dir & 0xff) << 2), mascara & RF_TODO)
+}
+
+/// Por la interfaz serie, como escriben los 8822B y 8821C (y el registro 0 del
+/// 8822C); o directo a la ventana de la radio.
+pub fn escribir_rf(e: &mut Equipo, camino: usize, dir: u32, mascara: u32, valor: u32) {
+    let dir = dir & 0xff;
+    let mascara = mascara & RF_TODO;
+    if e.chip() == Chip::R8822c && dir != 0 {
+        let base = e.par.rf_base[camino & 3];
+        e.regs.poner_campo32(base + (dir << 2), mascara, valor);
+        pausa_us(1);
+        return;
+    }
+    let dato = if mascara != RF_TODO {
+        let antes = leer_rf(e, camino, dir, RF_TODO);
+        (antes & !mascara) | ((valor << mascara.trailing_zeros()) & mascara)
+    } else {
+        valor
+    };
+    let serie = e.par.rf_serie[camino & 3];
+    e.regs.e32(serie, ((dir << 20) | (dato & RF_TODO)) & 0x0fff_ffff);
+    pausa_us(13);
+}
+
+fn bloque(e: &Equipo, n: u16) -> Option<&'static [u8]> {
+    e.par.contenedor().and_then(|c| c.bloque(n))
+}
+
+/// Carga las tablas de MAC, banda base, ganancia y radio.
+pub fn tablas(e: &mut Equipo, r: &Radio) -> Result<(), Fallo> {
+    let falta = |n: &str| Fallo::protocolo(format!("falta la tabla de {}", n));
+    let mac = bloque(e, 1).ok_or_else(|| falta("MAC"))?;
+    r.cond.recorrer(mac, |dir, dato| e.regs.e8(dir, dato as u8));
+    let bb = bloque(e, 2).ok_or_else(|| falta("banda base"))?;
+    r.cond.recorrer(bb, |dir, dato| match dir {
+        0xfe => pausa_ms(50),
+        0xfd => pausa_ms(5),
+        0xfc => pausa_ms(1),
+        0xfb => pausa_us(50),
+        0xfa => pausa_us(5),
+        0xf9 => pausa_us(1),
+        _ => e.regs.e32(dir, dato),
+    });
+    let agc = bloque(e, 3).ok_or_else(|| falta("ganancia"))?;
+    r.cond.recorrer(agc, |dir, dato| e.regs.e32(dir, dato));
+    if let Some(n) = r.agc_btg {
+        let t = bloque(e, 0x100 + u16::from(n)).ok_or_else(|| falta("ganancia con Bluetooth"))?;
+        r.cond.recorrer(t, |dir, dato| e.regs.e32(dir, dato));
+    }
+    if let Some(rfk) = bloque(e, 8) {
+        e.regs.poner_campo32(0x1e24, 1 << 17, 1);
+        e.regs.poner32(0x1cd0, (1 << 28) | (1 << 29) | (1 << 30));
+        e.regs.quitar32(0x1cd0, 1 << 31);
+        r.cond.recorrer(rfk, |dir, dato| e.regs.e32(dir, dato));
+    }
+    for camino in 0..r.caminos {
+        let t = bloque(e, 4 + camino as u16).ok_or_else(|| falta("radio"))?;
+        r.cond.recorrer(t, |dir, dato| match dir {
+            0xffe => pausa_ms(50),
+            0xfe => pausa_us(100),
+            _ => {
+                escribir_rf(e, camino, dir, RF_TODO, dato);
+                pausa_us(1);
+            }
+        });
+    }
+    e.regs.comprobar("cargar las tablas de la radio")
+}
