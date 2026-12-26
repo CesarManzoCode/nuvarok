@@ -29,19 +29,13 @@ pub enum Cola {
     Orden = 0x13,
 }
 
-/// Una trama tal como la entrega el chip: su descriptor (ya en el orden del
-/// equipo) y lo que le sigue (datos del PHY, relleno y trama).
-pub struct Recibido {
-    pub desc: [u32; 6],
-    pub datos: Vec<u8>,
-}
-
-/// Qué salidas de envío tiene el transporte USB, para repartir las colas.
-#[derive(Clone, Copy, Default)]
-pub struct Salidas {
-    pub alta: bool,
-    pub normal: bool,
-    pub baja: bool,
+/// Lo que entrega el transporte al recibir.
+pub enum Recibido {
+    /// Un bloque USB o SDIO: uno o varios descriptores, cada uno con su trama.
+    Bloque(Vec<u8>),
+    /// Una trama PCI: el descriptor está en el anillo, aparte de sus datos (los
+    /// del PHY, el relleno y la trama).
+    Trama { desc: [u32; 6], datos: Vec<u8> },
 }
 
 pub trait Bus {
@@ -59,9 +53,10 @@ pub trait Bus {
     fn tomar_error(&self) -> Option<Fallo>;
     fn ausente(&self) -> bool;
 
-    /// Salidas USB; los demás transportes no las usan.
-    fn salidas(&self) -> Salidas {
-        Salidas::default()
+    /// Cuántas salidas de envío tiene el aparato USB (1 a 3), para repartir las
+    /// colas del MAC entre ellas; 0 en los demás transportes.
+    fn salidas(&self) -> u8 {
+        0
     }
     /// Ajustes del DMA propios del transporte, con el MAC ya encendido y antes
     /// de repartir sus páginas.
@@ -75,6 +70,10 @@ pub trait Bus {
     fn enviar(&mut self, cola: Cola, desc: &[u32], trama: &[u8]) -> Result<(), ErrorTx>;
     /// Atiende el aviso o interrupción `numero` y deja en `rx` lo llegado.
     fn atender(&mut self, numero: u32, paquete: &Paquete, rx: &mut Vec<Recibido>);
+    /// Si tras un  volvió a haber lugar (se pregunta una vez).
+    fn hay_lugar(&mut self) -> bool {
+        false
+    }
     /// Cada segundo: recupera envíos o recepciones que quedaran detenidos.
     fn revisar(&mut self, rx: &mut Vec<Recibido>) {
         let _ = rx;

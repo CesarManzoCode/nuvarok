@@ -29,6 +29,6 @@ mod rx;
 mod tablas;
 mod tx;
 
-pub use bus::{Bus, Cola, Recibido, Salidas, TipoBus};
+pub use bus::{Bus, Cola, Recibido, TipoBus};
 pub use chip::Chip;
 pub use nucleo::{Opciones, Realtek};
