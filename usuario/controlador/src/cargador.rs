@@ -413,6 +413,15 @@ pub fn arrancar<F: Familia>(catalogo: Arc<catalogo::Cliente>, modulos: &Modulos,
     let Pedido { nombre, candidato, identidad, aparato, avisos } = pedido;
     let modulo = modulos.tomar(&candidato.modulo, || catalogo.modulo(&candidato.modulo, true))?;
     let diario = Diario::nuevo(&nombre);
-    let contexto = Contexto { nombre, aparato, identidad, dato: candidato.dato, avisos, firmware: Firmware::de(catalogo), diario };
+    let contexto = Contexto {
+        nombre,
+        aparato,
+        identidad,
+        dato: candidato.dato,
+        avisos,
+        firmware: Firmware::de(catalogo),
+        diario,
+        recursos: Vec::new(),
+    };
     modulo.iniciar::<F>(contexto).map_err(|f| f.en(&candidato.modulo))
 }

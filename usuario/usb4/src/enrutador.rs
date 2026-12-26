@@ -172,21 +172,19 @@ impl Dominio {
         c[1] = c[1] & !(0x3F << 8 | 0x7 << 20) | u32::from(subida) << 8 | u32::from(nivel) << 20;
         c[2] = ruta as u32;
         c[3] = (ruta >> 32) as u32 & 0x7FFF_FFFF;
-        let mut x = Enrutador {
-            ruta,
-            padre,
-            profundidad: nivel,
-            subida,
-            cabecera: c,
-            fabricante,
-            dispositivo,
-            revision,
-            usb4: version,
-            generacion,
-            modelo,
-            permiso: if ruta == 0 { Permiso::Dado } else { Permiso::Pendiente },
-            ..Enrutador::default()
-        };
+        let mut x = Enrutador::default();
+        x.ruta = ruta;
+        x.padre = padre;
+        x.profundidad = nivel;
+        x.subida = subida;
+        x.cabecera = c;
+        x.fabricante = fabricante;
+        x.dispositivo = dispositivo;
+        x.revision = revision;
+        x.usb4 = version;
+        x.generacion = generacion;
+        x.modelo = modelo;
+        x.permiso = if ruta == 0 { Permiso::Dado } else { Permiso::Pendiente };
         x.con_adaptadores(ultimo);
         let e = self.topo.agregar(x);
         if let Err(f) = self.capacidades_enr(e) {

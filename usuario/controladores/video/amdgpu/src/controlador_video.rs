@@ -1,0 +1,1066 @@
+//! La gráfica como la ve el servicio `video`: sus búferes, sus pantallas por
+//! número de conector, las operaciones 2D, los clientes, las interrupciones y
+//! la energía. Qué hace cada parte del chip está en su bloque.
+
+use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::rc::Rc;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::cell::Cell;
+
+use biblioteca as nv;
+use controlador::familias::Comun;
+use controlador::familias::video::cuadro::Cuadro;
+use controlador::familias::video::{
+    AudioMonitor, BuferCreado, CambioPantalla, Capacidades, ClasePlano, Codificacion, Colorimetria, Comprobacion, ControladorVideo, Cuando,
+    Donde, Encendida, Encender, EnPantalla, EstadoConector, EstadoMemoria, EstadoPlano, EstadoTrabajo, Formato, FormaCursor, Gama, Giro,
+    Medidas, MezclaPlano, Operacion2d, Parte, PedidoBufer, Que2d, Reanudacion, Senal, Suceso, TipoSenal, Zona2d, operaciones,
+};
+use controlador::modulo::Diario;
+use controlador::{Causa, Contexto, Fallo};
+use nv::interfaz::{CLON_REBANADA, Paquete};
+use nv::tiempo::Instante;
+use nv::{Error, Memoria};
+use pantalla::edid::Edid;
+
+use crate::arranque::{self, Equipo, Etapas};
+use crate::base::memoria::{BuferSistema, BuferVideo, Memorias};
+use crate::dcn::v2_1::{Curva, SalidaActiva, audio};
+use crate::enlace::{Pantalla, SinMotores, Vigilada, falta};
+use crate::gfx::v9::aceleracion::{self, Anillos, Equipo as EquipoAcel, Filtro, Imagen, Rect};
+use crate::gfx::v9::dibujo::{self, Dibujo, Estado};
+use crate::gpu::{self, Evento};
+use crate::interfaz::{Bufer, Falla, FormatoPixel, MemoriaVideo, Modo, Motor, R, Superficie, Valla};
+
+/// Lado máximo de una superficie.
+const LADO_MAXIMO: u32 = 16384;
+/// El paso de una superficie es múltiplo de esto (lo pide el motor).
+const PASO: u32 = 256;
+/// Lado máximo del puntero.
+const LADO_CURSOR: u32 = 256;
+/// Valores por color de la curva que mejor aprovecha el motor de pantalla.
+const ENTRADAS_GAMA: u32 = 256;
+/// Cuántos puntos se miran, por lado, para saber si una superficie tiene algo.
+const MUESTRAS: u32 = 48;
+/// Plazo de lo que espera el módulo por una operación propia.
+const PLAZO_US: u64 = 2_000_000;
+/// «NUVAROK» en la memoria de video antes de dormir.
+const TESTIGO: u64 = 0x004b_4f52_4156_554e;
+
+enum Almacen {
+    Video(Rc<BuferVideo>),
+    Sistema(Rc<BuferSistema>),
+}
+
+impl Almacen {
+    fn bufer(&self) -> Rc<dyn Bufer> {
+        match self {
+            Almacen::Video(b) => b.clone(),
+            Almacen::Sistema(b) => b.clone(),
+        }
+    }
+}
+
+struct Reservado {
+    superficie: Superficie,
+    almacen: Almacen,
+}
+
+/// Lo que se puso en una pantalla, para volver a ponerlo si un cambio no entra.
+#[derive(Clone, Default)]
+struct Puesto {
+    senal: Option<Encender>,
+    imagen: Option<u32>,
+    encima: Option<EstadoPlano>,
+    cursor: Option<FormaCursor>,
+    gama: Option<Gama>,
+}
+
+/// Una parte de un cambio que ya se hizo.
+#[derive(Clone, Copy)]
+enum Hecho {
+    Senal,
+    Imagen,
+    Encima,
+    Cursor,
+    Gama,
+}
+
+struct Radeon {
+    e: Equipo,
+    etapas: Etapas,
+    diario: Diario,
+    bufers: BTreeMap<u32, Reservado>,
+    siguiente_bufer: u32,
+    puestos: BTreeMap<u32, Puesto>,
+    /// Salida con el sonido encendido.
+    audio: Option<SalidaActiva>,
+    /// Se recuperó un motor y la aceleración todavía no se volvió a preparar.
+    motor_recuperado: Cell<bool>,
+    /// La última valla de aceleración entregada y hasta cuál pudo perderse.
+    ultima_valla: u64,
+    vallas_perdidas: u64,
+    /// La tabla de la GART guardada al dormir.
+    tabla_gart: Option<Vec<u8>>,
+}
+
+// SEGURIDAD: lo que no es `Send` son los `Rc` y las celdas que comparten las
+// partes del chip, y todos viven dentro de esta estructura: pasan juntos de un
+// hilo a otro. El servicio llama al controlador desde un solo hilo a la vez, y
+// los punteros son a memoria mapeada en el proceso entero.
+unsafe impl Send for Radeon {}
+
+pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
+    let Contexto { aparato, avisos, firmware, diario, recursos, .. } = contexto;
+    let memoria_fisica = recursos.iter().find(|(n, _)| n == "memoria-fisica").map(|(_, r)| r);
+    let mut etapas = Etapas::default();
+    let Some(e) = arranque::arrancar(&mut etapas, aparato.pci()?, memoria_fisica, &firmware, &avisos) else {
+        let mut texto = String::from("la gráfica no arrancó:\n");
+        etapas.informe(&mut texto);
+        return Err(hardware(texto));
+    };
+    Ok(Box::new(Radeon {
+        e,
+        etapas,
+        diario,
+        bufers: BTreeMap::new(),
+        siguiente_bufer: 1,
+        puestos: BTreeMap::new(),
+        audio: None,
+        motor_recuperado: Cell::new(false),
+        ultima_valla: 0,
+        vallas_perdidas: 0,
+        tabla_gart: None,
+    }))
+}
+
+fn hardware(texto: String) -> Fallo {
+    Fallo::nuevo(Causa::Sistema(Error::Hardware), texto)
+}
+
+fn argumento(texto: String) -> Fallo {
+    Fallo::nuevo(Causa::Argumento, texto)
+}
+
+fn estado(texto: String) -> Fallo {
+    Fallo::nuevo(Causa::Sistema(Error::EstadoIncorrecto), texto)
+}
+
+fn memoria(f: Falla) -> Fallo {
+    Fallo::nuevo(Causa::Sistema(Error::SinMemoria), f.texto)
+}
+
+fn rect(z: &Zona2d) -> Rect {
+    Rect { x: z.x.min(i32::MAX as u32) as i32, y: z.y.min(i32::MAX as u32) as i32, ancho: z.ancho, alto: z.alto }
+}
+
+fn anillos(motores: &Option<gpu::Gpu>) -> &dyn Anillos {
+    match motores {
+        Some(m) => m,
+        None => &SinMotores,
+    }
+}
+
+fn senal(s: &SalidaActiva) -> TipoSenal {
+    match (s.dp, s.hdmi) {
+        (true, _) => TipoSenal::DisplayPort,
+        (_, true) => TipoSenal::Hdmi,
+        _ => TipoSenal::Dvi,
+    }
+}
+
+fn comprobaciones(parte: &str, lista: Vec<(String, R<String>)>) -> Vec<Comprobacion> {
+    lista
+        .into_iter()
+        .map(|(nombre, r)| Comprobacion { parte: String::from(parte), nombre, resultado: r.map_err(Fallo::from) })
+        .collect()
+}
+
+impl Radeon {
+    fn pantalla(&self) -> Result<&Pantalla, Fallo> {
+        self.e.pantalla.as_ref().ok_or_else(|| falta("la pantalla").into())
+    }
+
+    /// La salida encendida de un conector.
+    fn salida(&self, conector: u32) -> Result<SalidaActiva, Fallo> {
+        let salidas = self.pantalla()?.salidas();
+        salidas
+            .iter()
+            .find(|s| s.conector == conector as usize)
+            .copied()
+            .ok_or_else(|| estado(format!("el conector {} no está encendido; están {:?}", conector, salidas)))
+    }
+
+    fn superficie(&self, bufer: u32) -> Result<&Reservado, Fallo> {
+        self.bufers.get(&bufer).ok_or_else(|| argumento(format!("no existe el búfer {}", bufer)))
+    }
+
+    /// Un búfer que la pantalla puede leer.
+    fn para_mostrar(&self, bufer: u32) -> Result<Superficie, Fallo> {
+        let r = self.superficie(bufer)?;
+        match r.almacen {
+            Almacen::Video(_) => Ok(r.superficie),
+            Almacen::Sistema(_) => {
+                Err(argumento(format!("el búfer {} está en memoria del sistema: la pantalla no lo puede leer", bufer)))
+            }
+        }
+    }
+
+    // --- Cambios de pantalla --------------------------------------------------------------
+
+    fn revisar_plano(&self, clase: ClasePlano, e: &EstadoPlano) -> Result<Superficie, Fallo> {
+        let s = self.para_mostrar(e.bufer)?;
+        if e.giro != Giro::Ninguno {
+            return Err(Fallo::no_soportado("girar un plano"));
+        }
+        if clase == ClasePlano::Primario {
+            if e.origen.is_some() || e.destino.is_some() || e.alfa != 255 {
+                return Err(Fallo::no_soportado("recortar, mover o transparentar el plano principal"));
+            }
+        } else if e.mezcla != MezclaPlano::Premultiplicada {
+            return Err(Fallo::no_soportado("un plano superpuesto con otra mezcla que la premultiplicada"));
+        }
+        if let Some(z) = e.origen {
+            let cabe = |desde: u32, largo: u32, lado: u32| largo > 0 && desde.checked_add(largo).is_some_and(|f| f <= lado);
+            if !cabe(z.x, z.ancho, s.ancho) || !cabe(z.y, z.alto, s.alto) {
+                return Err(argumento(format!("el origen {:?} se sale de la superficie de {}×{}", z, s.ancho, s.alto)));
+            }
+        }
+        Ok(s)
+    }
+
+    fn revisar_senal(&self, c: &CambioPantalla, e: &Encender) -> Result<(), Fallo> {
+        if !matches!(e.bits, 0 | 8) || e.hdr.is_some() {
+            return Err(Fallo::no_soportado("más de 8 bits por color o HDR en el cable"));
+        }
+        if !matches!(e.codificacion, Codificacion::Automatica | Codificacion::Rgb) || e.colorimetria != Colorimetria::Normal {
+            return Err(Fallo::no_soportado("otra codificación que RGB en el cable"));
+        }
+        let con_imagen = c.planos.iter().any(|p| p.plano == ClasePlano::Primario && p.estado.is_some());
+        if !con_imagen && self.puestos.get(&c.conector).is_none_or(|p| p.imagen.is_none()) {
+            return Err(argumento(String::from("encender una pantalla pide qué mostrar en el plano principal")));
+        }
+        Ok(())
+    }
+
+    fn revisar_cambio(&self, c: &CambioPantalla) -> Result<(), Fallo> {
+        let enciende = match &c.senal {
+            Some(Senal::Encender(e)) => {
+                self.revisar_senal(c, e)?;
+                true
+            }
+            Some(Senal::Apagar) => {
+                self.salida(c.conector)?;
+                if !c.planos.is_empty() || c.cursor.is_some() || c.gama.is_some() {
+                    return Err(argumento(String::from("una pantalla que se apaga no cambia nada más")));
+                }
+                false
+            }
+            None => false,
+        };
+        if !enciende {
+            self.salida(c.conector)?;
+        }
+        for p in &c.planos {
+            match (&p.estado, p.plano) {
+                (_, ClasePlano::Superpuesto(n)) if n > 0 => return Err(Fallo::no_soportado("más de un plano superpuesto")),
+                (None, ClasePlano::Primario) => return Err(Fallo::no_soportado("quitar el plano principal sin apagar la pantalla")),
+                (Some(e), clase) => {
+                    self.revisar_plano(clase, e)?;
+                }
+                (None, _) => {}
+            }
+        }
+        if let Some(Some(f)) = &c.cursor {
+            self.para_mostrar(f.bufer)?;
+        }
+        if c.matriz.as_ref().is_some_and(Option::is_some) {
+            return Err(Fallo::no_soportado("la matriz de color"));
+        }
+        if c.variable == Some(true) {
+            return Err(Fallo::no_soportado("la frecuencia variable"));
+        }
+        Ok(())
+    }
+
+    fn poner_senal(&mut self, conector: u32, e: &Encender, imagen: u32) -> Result<(), Fallo> {
+        let superficie = self.para_mostrar(imagen)?;
+        let monitor = e.monitor.as_ref().and_then(|b| Edid::leer(b).ok());
+        let (Some(p), Some(atom)) = (self.e.pantalla.as_mut(), self.e.atom.as_mut()) else {
+            return Err(falta("la pantalla").into());
+        };
+        p.fijar_modo(&*self.e.regs, atom, conector as usize, &e.modo, &superficie, monitor.as_ref())?;
+        Ok(())
+    }
+
+    fn poner_imagen(&mut self, conector: u32, bufer: u32, en_vsync: bool) -> Result<(), Fallo> {
+        let (salida, superficie) = (self.salida(conector)?, self.para_mostrar(bufer)?);
+        let p = self.e.pantalla.as_mut().ok_or_else(|| falta("la pantalla"))?;
+        Ok(p.cambiar_superficie(&*self.e.regs, &salida, &superficie, en_vsync)?)
+    }
+
+    fn poner_encima(&mut self, conector: u32, estado: Option<&EstadoPlano>) -> Result<(), Fallo> {
+        let salida = self.salida(conector)?;
+        let superficie = match estado {
+            Some(e) => Some((self.para_mostrar(e.bufer)?, e)),
+            None => None,
+        };
+        let p = self.e.pantalla.as_mut().ok_or_else(|| falta("la pantalla"))?;
+        let modo = p.modo_de(&salida)?;
+        let plano = superficie.as_ref().map(|(s, e)| {
+            let origen = e.origen.unwrap_or(Zona2d { x: 0, y: 0, ancho: s.ancho, alto: s.alto });
+            let destino = e.destino.unwrap_or(EnPantalla { x: 0, y: 0, ancho: modo.ancho, alto: modo.alto });
+            (s, origen, destino, e.alfa)
+        });
+        Ok(p.plano(&*self.e.regs, &salida, plano)?)
+    }
+
+    fn poner_cursor(&mut self, conector: u32, forma: Option<&FormaCursor>) -> Result<(), Fallo> {
+        let salida = self.salida(conector)?;
+        let forma = match forma {
+            Some(f) => Some((self.para_mostrar(f.bufer)?, f)),
+            None => None,
+        };
+        let p = self.e.pantalla.as_mut().ok_or_else(|| falta("la pantalla"))?;
+        Ok(p.cursor(&*self.e.regs, &salida, forma.as_ref().map(|(s, f)| (s, *f)))?)
+    }
+
+    fn poner_gama(&mut self, conector: u32, gama: Option<&Gama>) -> Result<(), Fallo> {
+        let salida = self.salida(conector)?;
+        let curva = gama.map(|g| Curva { rojo: g.rojo.clone(), verde: g.verde.clone(), azul: g.azul.clone() });
+        let p = self.e.pantalla.as_mut().ok_or_else(|| falta("la pantalla"))?;
+        Ok(p.gama(&*self.e.regs, &salida, curva.as_ref())?)
+    }
+
+    fn apagar_salida(&mut self, conector: u32) -> Result<(), Fallo> {
+        let salida = self.salida(conector)?;
+        let (Some(p), Some(atom)) = (self.e.pantalla.as_mut(), self.e.atom.as_mut()) else {
+            return Err(falta("la pantalla").into());
+        };
+        Ok(p.apagar(&*self.e.regs, atom, &salida)?)
+    }
+
+    /// Hace un cambio parte por parte y anota en `hechos` las que entraron.
+    fn hacer(&mut self, c: &CambioPantalla, en_vsync: bool, hechos: &mut Vec<(u32, Hecho)>) -> Result<(), Fallo> {
+        let n = c.conector;
+        let pedida = c.planos.iter().rev().find(|p| p.plano == ClasePlano::Primario).and_then(|p| p.estado).map(|e| e.bufer);
+        match &c.senal {
+            Some(Senal::Encender(e)) => {
+                let imagen = pedida
+                    .or_else(|| self.puestos.get(&n).and_then(|p| p.imagen))
+                    .ok_or_else(|| argumento(String::from("no hay qué mostrar en el plano principal")))?;
+                self.poner_senal(n, e, imagen)?;
+                let puesto = self.puestos.entry(n).or_default();
+                // Se vuelve a leer el monitor si hay que repetirlo: puede ser otro.
+                puesto.senal = Some(Encender { monitor: None, ..(**e).clone() });
+                puesto.imagen = Some(imagen);
+                // El motor quita el segundo plano al cambiar de modo.
+                puesto.encima = None;
+                hechos.push((n, Hecho::Senal));
+            }
+            Some(Senal::Apagar) => {
+                self.apagar_salida(n)?;
+                self.puestos.remove(&n);
+                hechos.push((n, Hecho::Senal));
+            }
+            None => {
+                if let Some(bufer) = pedida {
+                    self.poner_imagen(n, bufer, en_vsync)?;
+                    self.puestos.entry(n).or_default().imagen = Some(bufer);
+                    hechos.push((n, Hecho::Imagen));
+                }
+            }
+        }
+        for p in c.planos.iter().filter(|p| p.plano != ClasePlano::Primario) {
+            self.poner_encima(n, p.estado.as_ref())?;
+            self.puestos.entry(n).or_default().encima = p.estado;
+            hechos.push((n, Hecho::Encima));
+        }
+        if let Some(forma) = &c.cursor {
+            self.poner_cursor(n, forma.as_ref())?;
+            self.puestos.entry(n).or_default().cursor = *forma;
+            hechos.push((n, Hecho::Cursor));
+        }
+        if let Some(gama) = &c.gama {
+            self.poner_gama(n, gama.as_ref())?;
+            self.puestos.entry(n).or_default().gama = gama.clone();
+            hechos.push((n, Hecho::Gama));
+        }
+        Ok(())
+    }
+
+    /// Repone una parte como estaba antes de un cambio que no entró entero.
+    fn deshacer(&mut self, conector: u32, hecho: Hecho, antes: &Puesto) -> Result<(), Fallo> {
+        match hecho {
+            Hecho::Senal => match (&antes.senal, antes.imagen) {
+                (Some(e), Some(imagen)) => {
+                    self.poner_senal(conector, e, imagen)?;
+                    if antes.encima.is_some() { self.poner_encima(conector, antes.encima.as_ref()) } else { Ok(()) }
+                }
+                // Antes estaba lo del firmware.
+                _ => self.restaurar().into_iter().next().map_or(Ok(()), Err),
+            },
+            Hecho::Imagen => match antes.imagen {
+                Some(b) => self.poner_imagen(conector, b, false),
+                None => self.restaurar().into_iter().next().map_or(Ok(()), Err),
+            },
+            Hecho::Encima => self.poner_encima(conector, antes.encima.as_ref()),
+            Hecho::Cursor => self.poner_cursor(conector, antes.cursor.as_ref()),
+            Hecho::Gama => self.poner_gama(conector, antes.gama.as_ref()),
+        }
+    }
+
+    // --- Motores --------------------------------------------------------------------------
+
+    /// Tras recuperar un motor, lo que la aceleración tenía en él se perdió y
+    /// ella se prepara otra vez.
+    fn tras_recuperar(&mut self) {
+        if !self.motor_recuperado.replace(false) {
+            return;
+        }
+        let Some(acel) = self.e.aceleracion.as_mut() else { return };
+        let equipo = EquipoAcel { anillos: anillos(&self.e.motores), memoria: &self.e.memorias };
+        let perdido = acel.esperar_todo(&equipo).err();
+        let rearmada = acel.reanudar(&self.e.memorias).err();
+        if let Some(f) = perdido {
+            self.vallas_perdidas = self.ultima_valla;
+            self.diario.avisar(format!("aviso de la gráfica: se perdieron operaciones de aceleración: {}", f));
+        }
+        if let Some(f) = rearmada {
+            self.diario.avisar(format!("FALLO al preparar otra vez la aceleración: {}", f));
+        }
+    }
+
+    /// Hace algo con `dibujo` y la gráfica; si por el camino se recuperó un
+    /// motor, la aceleración se prepara otra vez.
+    fn con_dibujo<T>(&mut self, hacer: impl FnOnce(&mut Dibujo, &Vigilada, &Memorias) -> R<T>) -> Result<T, Fallo> {
+        let (Some(d), Some(m)) = (self.e.dibujo.as_mut(), self.e.motores.as_ref()) else {
+            return Err(falta("el dibujo").into());
+        };
+        let r = hacer(d, &Vigilada { gpu: m, recuperado: &self.motor_recuperado }, &self.e.memorias);
+        self.tras_recuperar();
+        Ok(r?)
+    }
+
+    /// Si la memoria de video conserva lo de antes de dormir.
+    fn video_conservado(&self) -> bool {
+        let Some(t) = &self.e.testigo else { return true };
+        self.e.memorias.vaciar_hdp();
+        // SEGURIDAD: la página del testigo es solo de este módulo.
+        unsafe { t.puntero().cast::<u64>().read_volatile() == TESTIGO }
+    }
+
+    fn reanudar_motores(&mut self) -> Vec<String> {
+        let mut fallos = Vec::new();
+        if let Some(m) = &self.e.motores {
+            if let Err(f) = m.reanudar() {
+                fallos.push(format!("el motor gráfico: {}", f));
+            }
+        }
+        if let Some(d) = self.e.dibujo.as_mut() {
+            d.motores_repuestos();
+        }
+        fallos
+    }
+
+    /// Sin la memoria de video: la tabla de la GART se repone, la pantalla se
+    /// vuelve a leer y el motor y el dibujo se crean otra vez. Los espacios de
+    /// los clientes se pierden.
+    fn rehacer_grafica(&mut self) -> Vec<String> {
+        let mut fallos = Vec::new();
+        let e = &mut self.e;
+        // Antes de armar lo nuevo se suelta lo viejo: al soltarse, el motor
+        // viejo apaga los anillos de interrupciones.
+        e.dibujo = None;
+        if let Some(copia) = &self.tabla_gart {
+            if let Err(f) = e.memorias.reponer_gart(copia) {
+                fallos.push(format!("la GART: {}", f));
+            }
+        }
+        let habia_motor = e.motores.take().is_some();
+        if let (Some(_), Some(atom)) = (&e.pantalla, e.atom.as_mut()) {
+            match Pantalla::tomar(&*e.regs, atom) {
+                Ok(p) => e.pantalla = Some(p),
+                Err(f) => fallos.push(format!("la pantalla: {}", f)),
+            }
+        }
+        let Some(gart) = e.memorias.gart().filter(|_| habia_motor) else { return fallos };
+        match arranque::motor_grafico(&e.regs, gart, &e.memorias, &e.microcodigo) {
+            Ok(m) => {
+                for (nombre, r) in m.etapas() {
+                    if let Err(f) = r {
+                        fallos.push(format!("el motor gráfico, {}: {}", nombre, f));
+                    }
+                }
+                match Dibujo::nuevo(&m, &e.memorias) {
+                    Ok(d) => e.dibujo = Some(d),
+                    Err(f) => fallos.push(format!("el dibujo: {}", f)),
+                }
+                e.motores = Some(m);
+            }
+            Err(f) => fallos.push(format!("el motor gráfico: {}", f)),
+        }
+        fallos
+    }
+
+    fn probar_pantalla(&mut self) -> Vec<Comprobacion> {
+        let e = &mut self.e;
+        let lista = match (e.pantalla.as_mut(), e.atom.as_mut()) {
+            (Some(p), Some(atom)) => p.probar(&*e.regs, atom, &e.memorias),
+            _ => return comprobaciones("pantalla", alloc::vec![(String::from("disponibilidad"), Err(falta("la pantalla")))]),
+        };
+        // Quedó lo del firmware, sin planos ni puntero.
+        self.puestos.clear();
+        comprobaciones("pantalla", lista)
+    }
+}
+
+impl Drop for Radeon {
+    /// El motor se detiene y la gráfica deja de leer la memoria del sistema
+    /// antes de que esa memoria se devuelva. La imagen sigue: sale de la de video.
+    fn drop(&mut self) {
+        self.apagar_audio(0);
+        self.e.dibujo = None;
+        self.e.aceleracion = None;
+        self.e.motores = None;
+        if let Err(e) = self.e.aparato.bus_maestro(false) {
+            nv::eprintln!("video: AparatoBusMaestro(false): {:?} ({})", e, e.nombre());
+        }
+    }
+}
+
+impl Comun for Radeon {
+    fn describir(&self) -> String {
+        let e = &self.e;
+        let mut s = String::new();
+        self.etapas.informe(&mut s);
+        e.memorias.vram.informe(&mut s);
+        s.push_str(&format!("interrupción: {}\n", if e.interrupcion.is_some() { "MSI vinculada" } else { "sin interrupción" }));
+        let partes = [
+            e.motores.as_ref().map(|m| m.informe()),
+            e.pantalla.as_ref().map(|p| p.informe(&*e.regs)),
+            e.aceleracion.as_ref().map(|a| a.informe()),
+            e.dibujo.as_ref().map(|d| d.informe()),
+        ];
+        for parte in partes.into_iter().flatten() {
+            s.push_str(&parte);
+            s.push('\n');
+        }
+        for f in e.regs.faltas() {
+            s.push_str(&format!("aviso registros: {}\n", f));
+        }
+        s
+    }
+
+    fn diario(&self) -> Vec<String> {
+        self.diario.lineas().to_vec()
+    }
+
+    /// Es parte del procesador: no se puede quitar.
+    fn ausente(&self) -> bool {
+        false
+    }
+
+    fn suspender(&mut self) -> Vec<String> {
+        let mut notas = Vec::new();
+        let e = &self.e;
+        if let Some(f) = e.motores.as_ref().and_then(|m| m.suspender().err()) {
+            notas.push(format!("FALLO al suspender el motor gráfico: {}", f));
+        }
+        if let Some(t) = &e.testigo {
+            // SEGURIDAD: la página del testigo es solo de este módulo.
+            unsafe { t.puntero().cast::<u64>().write_volatile(TESTIGO) };
+        }
+        e.memorias.vaciar_hdp();
+        self.tabla_gart = e.memorias.copiar_gart();
+        notas
+    }
+
+    fn reanudar(&mut self) -> Result<Reanudacion, Fallo> {
+        let conservado = self.video_conservado();
+        let mut fallos = if conservado { self.reanudar_motores() } else { self.rehacer_grafica() };
+        if let Some(a) = self.e.aceleracion.as_mut() {
+            if let Err(f) = a.reanudar(&self.e.memorias) {
+                fallos.push(format!("la aceleración: {}", f));
+            }
+        }
+        let notas = fallos.into_iter().map(|f| format!("FALLO al reanudar {}", f)).collect();
+        Ok(Reanudacion { retomado: !conservado, perdidas: 0, notas })
+    }
+}
+
+impl ControladorVideo for Radeon {
+    fn grafica(&self) -> String {
+        String::from("gráfica Radeon integrada")
+    }
+
+    fn capacidades(&self) -> Capacidades {
+        let con_motor = self.e.motores.is_some();
+        let con_dibujo = self.e.dibujo.is_some();
+        Capacidades {
+            pantallas: self.e.pantalla.as_ref().map_or(0, |p| p.salidas_maximas() as u32),
+            superpuestos: 1,
+            cursor: Some((LADO_CURSOR, LADO_CURSOR)),
+            lado_maximo: LADO_MAXIMO,
+            formatos: alloc::vec![Formato::Xrgb8888, Formato::Argb8888, Formato::Xrgb2101010],
+            vsync: con_motor && self.e.interrupcion.is_some(),
+            gama: ENTRADAS_GAMA,
+            bits: 8,
+            sonido: true,
+            operaciones: if self.e.aceleracion.is_some() {
+                operaciones::LLENAR | operaciones::COPIAR | operaciones::MEZCLAR | operaciones::ESCALAR | operaciones::CONVERTIR
+            } else {
+                0
+            },
+            motores: if con_dibujo { alloc::vec![Motor::Graficos, Motor::Computo, Motor::Copias] } else { Vec::new() },
+            dibuja: con_dibujo,
+            arquitectura: String::from(if con_dibujo { "gfx90c" } else { "" }),
+            ..Capacidades::default()
+        }
+    }
+
+    // --- Monitores ------------------------------------------------------------------------
+
+    fn conectores(&mut self) -> Result<Vec<EstadoConector>, Fallo> {
+        Ok(self.pantalla()?.conectores(&*self.e.regs))
+    }
+
+    fn edid(&mut self, conector: u32) -> Result<Vec<u8>, Fallo> {
+        Ok(self.pantalla()?.leer_edid(&*self.e.regs, conector as usize)?)
+    }
+
+    fn encendidas(&self) -> Vec<Encendida> {
+        let Some(p) = &self.e.pantalla else { return Vec::new() };
+        p.salidas()
+            .iter()
+            .filter_map(|s| {
+                Some(Encendida {
+                    conector: s.conector as u32,
+                    modo: p.modo_de(s).ok()?,
+                    senal: senal(s),
+                    reloj_khz: s.reloj_khz,
+                    superficie: p.imagen_de(s),
+                })
+            })
+            .collect()
+    }
+
+    // --- Memoria --------------------------------------------------------------------------
+
+    fn crear_bufer(&mut self, pedido: &PedidoBufer) -> Result<BuferCreado, Fallo> {
+        let (ancho, alto, paso, formato, bytes) = match &pedido.forma {
+            Some(f) => {
+                let formato = f.formato.pixel().ok_or_else(|| Fallo::no_soportado(&format!("una superficie {:?}", f.formato)))?;
+                if f.ancho == 0 || f.alto == 0 || f.ancho > LADO_MAXIMO || f.alto > LADO_MAXIMO {
+                    return Err(argumento(format!("superficie de {}×{}: cada lado va de 1 a {}", f.ancho, f.alto, LADO_MAXIMO)));
+                }
+                let paso = (f.ancho * 4).next_multiple_of(PASO);
+                (f.ancho, f.alto, paso, formato, u64::from(paso) * u64::from(f.alto))
+            }
+            None => {
+                if pedido.bytes == 0 || pedido.bytes > 1 << 30 {
+                    return Err(argumento(format!("búfer de {} bytes: va de 1 byte a 1 GiB", pedido.bytes)));
+                }
+                let ancho = pedido.bytes.div_ceil(4) as u32;
+                (ancho, 1, ancho * 4, FormatoPixel::Xrgb8888, pedido.bytes)
+            }
+        };
+        let memorias = &self.e.memorias;
+        let clonar = |m: &Memoria, desde: u64, largo: usize| {
+            m.clonar(CLON_REBANADA, desde, largo as u64).map_err(|e| Fallo::sistema("MemoriaClonar", e))
+        };
+        let (almacen, direccion, largo, rebanada) = match pedido.donde {
+            Donde::Sistema => {
+                let b = memorias.reservar_sistema(bytes as usize, 4096).map_err(memoria)?;
+                let (m, desde) = b.memoria();
+                let rebanada = clonar(m, desde, b.largo())?;
+                let (d, l) = (b.direccion(), b.largo());
+                (Almacen::Sistema(Rc::new(b)), d, l, rebanada)
+            }
+            Donde::Video => {
+                let b = memorias.reservar_video(bytes as usize, 4096).map_err(memoria)?;
+                let rebanada = clonar(memorias.vram.memoria(), b.desplazamiento(), b.largo())?;
+                let (d, l) = (b.direccion(), b.largo());
+                (Almacen::Video(Rc::new(b)), d, l, rebanada)
+            }
+        };
+        let id = self.siguiente_bufer;
+        self.siguiente_bufer = id.checked_add(1).ok_or_else(|| Fallo::nuevo(Causa::Lleno, "se acabaron los números de búfer"))?;
+        self.bufers.insert(id, Reservado { superficie: Superficie { direccion, ancho, alto, paso, formato }, almacen });
+        Ok(BuferCreado { id, paso: if pedido.forma.is_some() { paso } else { 0 }, bytes: largo as u64, direccion, memoria: rebanada })
+    }
+
+    fn destruir_bufer(&mut self, bufer: u32) -> Result<(), Fallo> {
+        self.superficie(bufer)?;
+        self.bufers.remove(&bufer);
+        // Lo que ya no existe no se puede reponer.
+        for p in self.puestos.values_mut() {
+            p.imagen = p.imagen.filter(|b| *b != bufer);
+            p.encima = p.encima.filter(|e| e.bufer != bufer);
+            p.cursor = p.cursor.filter(|c| c.bufer != bufer);
+        }
+        Ok(())
+    }
+
+    fn imagen_nucleo(&self, bufer: u32) -> Option<(&Memoria, u64)> {
+        match &self.bufers.get(&bufer)?.almacen {
+            Almacen::Video(b) => Some((self.e.memorias.vram.memoria(), b.desplazamiento())),
+            Almacen::Sistema(_) => None,
+        }
+    }
+
+    fn memoria(&self) -> EstadoMemoria {
+        let v = &self.e.memorias.vram;
+        let sistema = self.bufers.values().map(|r| match &r.almacen {
+            Almacen::Sistema(b) => b.largo() as u64,
+            Almacen::Video(_) => 0,
+        });
+        EstadoMemoria { video: v.total, visible: v.visible, video_libre: v.libre(), sistema: sistema.sum() }
+    }
+
+    // --- Pantalla -------------------------------------------------------------------------
+
+    fn comprobar(&mut self, cambios: &[CambioPantalla]) -> Result<(), Fallo> {
+        let conectores = self.conectores()?;
+        for c in cambios {
+            self.revisar_cambio(c)?;
+            let Some(Senal::Encender(e)) = &c.senal else { continue };
+            if !conectores.iter().any(|x| x.id == c.conector && x.conectado) {
+                return Err(argumento(format!("el conector {} no tiene nada enchufado", c.conector)));
+            }
+            let igual = |m: &Modo| Modo { vic: 0, preferido: false, ..*m } == Modo { vic: 0, preferido: false, ..e.modo };
+            let visto = self.encendidas().iter().any(|x| x.conector == c.conector && igual(&x.modo));
+            let bytes = match &e.monitor {
+                Some(b) => b.clone(),
+                None if visto => continue,
+                None => self.edid(c.conector)?,
+            };
+            if !visto && !Edid::leer(&bytes)?.modos().iter().any(igual) {
+                return Err(argumento(format!("el monitor del conector {} no declara el modo {:?}", c.conector, e.modo)));
+            }
+        }
+        Ok(())
+    }
+
+    fn aplicar(&mut self, cambios: &[CambioPantalla], cuando: Cuando) -> Result<(), Fallo> {
+        let en_vsync = match cuando {
+            Cuando::Ahora => false,
+            Cuando::EnVsync => true,
+            Cuando::ConAviso(_) => return Err(Fallo::no_soportado("avisar cuándo entra un cambio")),
+            Cuando::Inmediato => return Err(Fallo::no_soportado("cambiar en medio de un cuadro")),
+        };
+        for c in cambios {
+            self.revisar_cambio(c)?;
+        }
+        // La pantalla lee la memoria directamente: que ya esté lo escrito.
+        self.e.memorias.vaciar_hdp();
+        let antes = self.puestos.clone();
+        let mut hechos = Vec::new();
+        for c in cambios {
+            let Err(mut fallo) = self.hacer(c, en_vsync, &mut hechos) else { continue };
+            // La parte que falló ya volvió sola a lo suyo; faltan las anteriores.
+            let nada = Puesto::default();
+            for (conector, hecho) in hechos.into_iter().rev() {
+                if let Err(f) = self.deshacer(conector, hecho, antes.get(&conector).unwrap_or(&nada)) {
+                    fallo.texto.push_str(&format!("; y al volver a lo anterior: {}", f));
+                }
+            }
+            self.puestos = antes;
+            return Err(fallo);
+        }
+        Ok(())
+    }
+
+    fn terminar_cambio(&mut self, conector: u32) -> Result<(), Fallo> {
+        let Ok(salida) = self.salida(conector) else { return Ok(()) };
+        Ok(self.pantalla()?.terminar_cambio(&*self.e.regs, &salida)?)
+    }
+
+    fn mover_cursor(&mut self, conector: u32, x: i32, y: i32) -> Result<(), Fallo> {
+        let salida = self.salida(conector)?;
+        let p = self.e.pantalla.as_mut().ok_or_else(|| falta("la pantalla"))?;
+        Ok(p.mover_cursor(&*self.e.regs, &salida, x, y)?)
+    }
+
+    fn esperar_vsync(&mut self, conector: u32) -> Result<i64, Fallo> {
+        let salida = self.salida(conector)?;
+        self.pantalla()?.esperar_vsync(&*self.e.regs, &salida)?;
+        Ok(Instante::ahora().como_ns())
+    }
+
+    fn avisar_vsync(&mut self, conector: u32, si: bool) -> Result<bool, Fallo> {
+        let salida = self.salida(conector)?;
+        let si = si && self.e.motores.is_some() && self.e.interrupcion.is_some();
+        self.pantalla()?.avisar_vsync(&*self.e.regs, &salida, si)?;
+        Ok(si)
+    }
+
+    /// Si la superficie tiene algo que mostrar y lo que sale es todo negro,
+    /// enciende de nuevo la salida; si sigue negra lo dice en vez de darlo por
+    /// hecho (E-272).
+    fn comprobar_imagen(&mut self, _conector: u32, bufer: u32) -> Result<Option<String>, Fallo> {
+        let Some(r) = self.bufers.get(&bufer) else { return Ok(None) };
+        let Almacen::Video(b) = &r.almacen else { return Ok(None) };
+        let (base, s) = (b.puntero(), &r.superficie);
+        let visible = |x: u32, y: u32| {
+            let lugar = y as usize * s.paso as usize + x as usize * 4;
+            // SEGURIDAD: `x` e `y` caen dentro de la superficie, que ocupa
+            // `paso * alto` bytes de este búfer, mapeado mientras exista.
+            unsafe { core::ptr::read_volatile(base.add(lugar).cast::<u32>()) & 0x00ff_ffff != 0 }
+        };
+        // Al centro de cada cuadro de la cuadrícula.
+        let punto = |i: u32, lado: u32| (u64::from(2 * i + 1) * u64::from(lado) / u64::from(2 * MUESTRAS)) as u32;
+        if !(0..MUESTRAS).any(|j| (0..MUESTRAS).any(|i| visible(punto(i, s.ancho), punto(j, s.alto)))) {
+            return Ok(None);
+        }
+        let (Some(p), Some(atom)) = (self.e.pantalla.as_mut(), self.e.atom.as_mut()) else { return Ok(None) };
+        p.asegurar_imagen(&*self.e.regs, atom)
+            .map_err(|f| hardware(format!("la imagen no sale por la pantalla: {}\n{}", f, p.informe(&*self.e.regs))))
+    }
+
+    fn restaurar(&mut self) -> Vec<Fallo> {
+        let mut fallos = Vec::new();
+        for (conector, puesto) in core::mem::take(&mut self.puestos) {
+            // Si la salida ya no está, no queda nada que quitar.
+            if self.salida(conector).is_err() {
+                continue;
+            }
+            if puesto.cursor.is_some() {
+                fallos.extend(self.poner_cursor(conector, None).err().map(|f| f.en("apagar el cursor")));
+            }
+            if puesto.encima.is_some() {
+                fallos.extend(self.poner_encima(conector, None).err().map(|f| f.en("apagar el plano")));
+            }
+        }
+        if let (Some(p), Some(atom)) = (self.e.pantalla.as_mut(), self.e.atom.as_mut()) {
+            fallos.extend(p.restaurar(&*self.e.regs, atom).err().map(|f| Fallo::from(f).en("restaurar la pantalla")));
+        }
+        fallos
+    }
+
+    fn asegurar_imagen(&mut self) -> Result<Option<String>, Fallo> {
+        let (Some(p), Some(atom)) = (self.e.pantalla.as_mut(), self.e.atom.as_mut()) else { return Ok(None) };
+        Ok(p.asegurar_imagen(&*self.e.regs, atom)?)
+    }
+
+    fn encender_audio(&mut self, conector: u32, monitor: &AudioMonitor) -> Result<(), Fallo> {
+        self.apagar_audio(conector);
+        let salida = self.salida(conector)?;
+        if !senal(&salida).lleva_sonido() {
+            return Err(Fallo::no_soportado("el sonido por una señal DVI"));
+        }
+        audio::encender(&*self.e.regs, &salida, monitor)?;
+        self.audio = Some(salida);
+        Ok(())
+    }
+
+    /// Solo hay una salida con sonido a la vez.
+    fn apagar_audio(&mut self, _conector: u32) {
+        if let Some(salida) = self.audio.take() {
+            audio::apagar(&*self.e.regs, &salida);
+        }
+    }
+
+    // --- Operaciones 2D -------------------------------------------------------------------
+
+    fn operar(&mut self, o: &Operacion2d) -> Result<u64, Fallo> {
+        let buscar = |id: u32| {
+            let r = self.bufers.get(&id).ok_or_else(|| argumento(format!("no existe el búfer {}", id)))?;
+            Ok::<_, Fallo>((r.almacen.bufer(), r.superficie))
+        };
+        let (destino_bufer, destino_superficie) = buscar(o.destino)?;
+        let origen = if matches!(o.que, Que2d::Llenar { .. }) { None } else { Some(buscar(o.origen)?) };
+        let acel = self.e.aceleracion.as_mut().ok_or_else(|| falta("la aceleración"))?;
+        let equipo = EquipoAcel { anillos: anillos(&self.e.motores), memoria: &self.e.memorias };
+        let destino = Imagen::de(&*destino_bufer, &destino_superficie)?;
+        let (desde, hasta) = (rect(&o.desde), rect(&o.hasta));
+        let valla = match (o.que, &origen) {
+            (Que2d::Llenar { color }, _) => acel.llenar(&equipo, destino, hasta, color)?,
+            (que, Some((bufer, superficie))) => {
+                let origen = Imagen::de(&**bufer, superficie)?;
+                match que {
+                    Que2d::Mezclar { alfa } => acel.mezclar(&equipo, destino, hasta.x, hasta.y, origen, desde, alfa)?,
+                    Que2d::Convertir => acel.convertir(&equipo, destino, hasta.x, hasta.y, origen, desde)?,
+                    Que2d::Escalar { bilineal } => {
+                        let filtro = if bilineal { Filtro::Bilineal } else { Filtro::Vecino };
+                        acel.escalar(&equipo, destino, hasta, origen, desde, filtro)?
+                    }
+                    _ => acel.copiar(&equipo, destino, hasta.x, hasta.y, origen, desde)?,
+                }
+            }
+            (que, None) => return Err(argumento(format!("la operación {:?} necesita un origen", que))),
+        };
+        self.ultima_valla = valla.0;
+        Ok(valla.0)
+    }
+
+    fn esperar_valla(&mut self, motor: Option<Motor>, valla: u64, plazo_us: u64) -> Result<(), Fallo> {
+        let Some(motor) = motor else {
+            if valla <= self.vallas_perdidas {
+                return Err(hardware(format!("la valla {} es de antes de recuperar un motor: la operación pudo no hacerse", valla)));
+            }
+            let acel = self.e.aceleracion.as_mut().ok_or_else(|| falta("la aceleración"))?;
+            let equipo = EquipoAcel { anillos: anillos(&self.e.motores), memoria: &self.e.memorias };
+            return Ok(acel.esperar(&equipo, Valla(valla), plazo_us)?);
+        };
+        let anillo = anillos(&self.e.motores).anillo(motor).ok_or_else(|| falta("el anillo pedido"))?;
+        Ok(anillo.esperar(Valla(valla), plazo_us)?)
+    }
+
+    fn terminar(&mut self) -> Result<(), Fallo> {
+        let Some(acel) = self.e.aceleracion.as_mut() else { return Ok(()) };
+        let equipo = EquipoAcel { anillos: anillos(&self.e.motores), memoria: &self.e.memorias };
+        Ok(acel.esperar(&equipo, Valla(u64::MAX), PLAZO_US)?)
+    }
+
+    // --- Clientes -------------------------------------------------------------------------
+
+    fn abrir_cliente(&mut self) -> Result<u32, Fallo> {
+        self.con_dibujo(|d, g, mem| d.abrir(g, mem))
+    }
+
+    fn cerrar_cliente(&mut self, cliente: u32) -> Result<(), Fallo> {
+        if self.e.dibujo.is_none() {
+            return Ok(());
+        }
+        self.con_dibujo(|d, g, _| d.cerrar(g, cliente))
+    }
+
+    fn mapear(&mut self, cliente: u32, bufer: u32, direccion: u64, escribir: bool, ejecutar: bool) -> Result<(), Fallo> {
+        let bufer = self.superficie(bufer)?.almacen.bufer();
+        self.con_dibujo(|d, _, _| d.mapear(cliente, direccion, bufer, escribir, ejecutar))
+    }
+
+    fn desmapear(&mut self, cliente: u32, direccion: u64) -> Result<(), Fallo> {
+        self.con_dibujo(|d, g, _| d.desmapear(g, cliente, direccion))
+    }
+
+    fn ordenar(&mut self, cliente: u32, motor: Motor, palabras: &[u32]) -> Result<u64, Fallo> {
+        self.con_dibujo(|d, g, mem| d.ordenar(g, mem, cliente, motor, palabras))
+    }
+
+    fn dibujar(&mut self, cliente: u32, cuadro: &Cuadro) -> Result<u64, Fallo> {
+        self.con_dibujo(|d, g, mem| d.dibujar_cliente(g, mem, cliente, cuadro))
+    }
+
+    fn estado_trabajo(&mut self, trabajo: u64) -> Result<EstadoTrabajo, Fallo> {
+        Ok(match self.con_dibujo(|d, g, _| d.estado(g, trabajo))? {
+            Estado::EnCurso => EstadoTrabajo::EnCurso,
+            Estado::Terminado => EstadoTrabajo::Terminado,
+            Estado::Fallido(f) => EstadoTrabajo::Fallido(f.into()),
+        })
+    }
+
+    fn esperar_trabajo(&mut self, trabajo: u64) -> Result<(), Fallo> {
+        self.con_dibujo(|d, g, _| d.esperar(g, trabajo))
+    }
+
+    // --- Vida de la gráfica ---------------------------------------------------------------
+
+    fn atender(&mut self, _numero: u32, _paquete: &Paquete) -> Vec<Suceso> {
+        let mut sucesos = Vec::new();
+        let mut de_pantalla = false;
+        if let Some(m) = &self.e.motores {
+            for suceso in m.interrupcion() {
+                match suceso {
+                    Evento::FalloMemoria(f) => sucesos.push(Suceso::Aviso(format!("aviso de la gráfica: {}", f.texto()))),
+                    Evento::OrdenRechazada(t) => sucesos.push(Suceso::Aviso(format!("aviso de la gráfica: {}", t))),
+                    Evento::Pantalla(_) => de_pantalla = true,
+                    Evento::Valla(_) | Evento::Otro(_) => {}
+                }
+            }
+            if let Some(d) = self.e.dibujo.as_mut() {
+                d.atender(&Vigilada { gpu: m, recuperado: &self.motor_recuperado });
+            }
+        }
+        if let Some(i) = &self.e.interrupcion {
+            if let Err(e) = i.confirmar() {
+                sucesos.push(Suceso::Aviso(format!("FALLO interrupción: InterrupcionConfirmar: {:?} ({})", e, e.nombre())));
+            }
+        }
+        self.tras_recuperar();
+        if let Some(p) = self.e.pantalla.as_ref().filter(|_| de_pantalla) {
+            // Un suceso de la pantalla es un blanqueo o, si no lo es, algo de
+            // los conectores.
+            let llegaron = p.atender_vsync(&*self.e.regs);
+            let instante = Instante::ahora().como_ns();
+            if llegaron.is_empty() {
+                sucesos.push(Suceso::Conectores);
+            }
+            sucesos.extend(llegaron.iter().map(|s| Suceso::Vsync { conector: s.conector as u32, instante }));
+        }
+        sucesos
+    }
+
+    fn vigilar(&mut self) -> Vec<Suceso> {
+        let Some(m) = &self.e.motores else { return Vec::new() };
+        let ahora = Instante::ahora().como_ns() as u64 / 1000;
+        let Some(hecho) = m.vigilar(ahora) else { return Vec::new() };
+        self.motor_recuperado.set(true);
+        if let Some(d) = self.e.dibujo.as_mut() {
+            // Primero recoge lo que se perdió y después vuelve a contar con
+            // los motores.
+            d.atender(&Vigilada { gpu: m, recuperado: &self.motor_recuperado });
+            d.motores_repuestos();
+        }
+        self.tras_recuperar();
+        alloc::vec![Suceso::Aviso(format!("aviso de la gráfica: {}", hecho)), Suceso::Recuperado { perdio_memoria: false }]
+    }
+
+    fn medidas(&mut self) -> Medidas {
+        let Some(m) = &self.e.motores else { return Medidas::default() };
+        let v = match m.medir() {
+            Ok(v) => v,
+            Err(f) => {
+                self.diario.anotar(format!("no se pudo medir la gráfica: {}", f));
+                return Medidas::default();
+            }
+        };
+        // Vienen en centésimas de grado, MHz y centésimas de por ciento.
+        let grados = |n: &str, c: u32| (String::from(n), c.saturating_mul(10).min(i32::MAX as u32) as i32);
+        let reloj = |n: &str, mhz: u32| (String::from(n), mhz.saturating_mul(1000));
+        Medidas {
+            temperaturas: alloc::vec![grados("gráfica", v.temperatura_grafica), grados("procesador", v.temperatura_soc)],
+            relojes: alloc::vec![reloj("gráficos", v.grafico_mhz), reloj("memoria", v.memoria_mhz), reloj("pantalla", v.pantalla_mhz)],
+            ventiladores: Vec::new(),
+            potencia_mw: Some(v.soc_mw),
+            uso: alloc::vec![(String::from("gráficos"), v.actividad / 10)],
+        }
+    }
+
+    fn probar(&mut self, parte: Parte) -> Vec<Comprobacion> {
+        let sin = |parte: &str, que: &str| comprobaciones(parte, alloc::vec![(String::from("disponibilidad"), Err(falta(que)))]);
+        let hechas = match parte {
+            Parte::Bios => comprobaciones("atom", crate::atom::probar(&self.e.bios)),
+            Parte::Pantalla => self.probar_pantalla(),
+            Parte::Motores => match &self.e.motores {
+                Some(m) => comprobaciones("gpu", gpu::probar(m, &self.e.memorias, &self.motor_recuperado)),
+                None => sin("gpu", "el motor gráfico"),
+            },
+            Parte::Aceleracion => match &self.e.motores {
+                Some(m) => {
+                    let rescatar = || {
+                        let hecho: Vec<String> =
+                            [Motor::Graficos, Motor::Computo, Motor::Copias].into_iter().filter_map(|x| m.recuperar_si_quedo(x)).collect();
+                        self.motor_recuperado.set(self.motor_recuperado.get() || !hecho.is_empty());
+                        (!hecho.is_empty()).then(|| hecho.join("\n"))
+                    };
+                    comprobaciones("aceleración", aceleracion::probar(m, &self.e.memorias, &rescatar))
+                }
+                None => sin("aceleración", "el motor gráfico"),
+            },
+            Parte::Dibujo => match (self.e.dibujo.as_mut(), self.e.motores.as_ref()) {
+                (Some(d), Some(m)) => {
+                    let g = Vigilada { gpu: m, recuperado: &self.motor_recuperado };
+                    comprobaciones("dibujo", dibujo::probar(d, &g, &self.e.memorias))
+                }
+                _ => sin("dibujo", "el dibujo"),
+            },
+        };
+        // Las comprobaciones de los motores pueden haber recuperado alguno.
+        self.tras_recuperar();
+        hechas
+    }
+}

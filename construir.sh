@@ -432,7 +432,8 @@ controladores="target/controladores"
 # En ARRANQUE.PAQ, que se carga entero en memoria, solo lo que hace falta para
 # llegar al disco o a la memoria USB de la que se arranca.
 target/herramientas/release/empaquetar-controladores --modulos "$paquete" \
-    --firmware /usr/lib/firmware --salida "$controladores" --arranque almacenamiento,buses
+    --firmware /usr/lib/firmware --salida "$controladores" --arranque almacenamiento,buses \
+    --modulos-arranque ctl-video-amdgpu
 
 # Microcódigo de la gráfica: lo carga la propia gráfica (viene firmado por AMD).
 gpu_dir="target/microcodigo-gpu"

@@ -466,7 +466,7 @@ Marcado `[ ]` pendiente, `[~]` escrito sin probar en la máquina real, `[x]` hec
 
 César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por separado; se marca al cerrar cada parte.
 
-- [ ] 30. Base para cualquier máquina
+- [~] 30. Base para cualquier máquina
   - [~] Elección automática por identificador, clase o ACPI, y carga bajo demanda con firmware comprimido ([controlador](docs/declaraciones/controlador.md), [catalogo](docs/declaraciones/catalogo.md)); el RTL8168 ya es módulo
   - [~] Conexión en caliente: ranuras PCIe, expulsión y funciones nuevas que se entregan; con Resizable BAR y SR-IOV; falta EDR ([aparatos](docs/declaraciones/aparatos.md))
   - [~] IOMMU Intel VT-d con remapeo de interrupciones ([iommu](docs/declaraciones/iommu.md))
@@ -480,11 +480,11 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] USB: UHCI ([ctl-usb-uhci](docs/declaraciones/ctl-usb-uhci.md))
   - [ ] USB: particularidades de xHCI por fabricante
   - [~] USB-C: UCSI, Power Delivery y controladores de puerto; falta ANX74xx (sin documentación de sus registros) ([usbc](docs/declaraciones/usbc.md))
-  - [ ] USB4 y Thunderbolt 3, 4 y 5 con túneles
-  - [ ] I2C y SMBus de Intel y AMD
-  - [ ] SPI de Intel y AMD
-  - [ ] GPIO de Intel y AMD
-  - [ ] I3C
+  - [~] USB4 y Thunderbolt 3, 4 y 5 con túneles; falta guardar los permisos al apagar ([usb4](docs/declaraciones/usb4.md))
+  - [~] I2C y SMBus de Intel y AMD, y SMBus de NVIDIA, SiS y VIA; falta AMD ASF ([controladores-i2c](docs/declaraciones/controladores-i2c.md))
+  - [~] SPI de Intel y AMD ([controladores-spi](docs/declaraciones/controladores-spi.md))
+  - [~] GPIO de Intel y AMD ([controladores-gpio](docs/declaraciones/controladores-gpio.md))
+  - [~] I3C ([controladores-i3c](docs/declaraciones/controladores-i3c.md))
 - [ ] 32. Almacenamiento
   - [ ] Interfaz común y AHCI de cualquier fabricante
   - [ ] NVMe
@@ -506,8 +506,8 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] Intel igb, igc (I210, I225, I226); falta PTP y SR-IOV ([intel-gbe](docs/declaraciones/intel-gbe.md))
   - [ ] Intel ixgbe
   - [ ] Intel i40e e ice (E810)
-  - [ ] Realtek 8139
-  - [ ] Realtek 8125, 8126 y 8127
+  - [~] Realtek 8139 ([ctl-red-rtl8139](docs/declaraciones/ctl-red-rtl8139.md))
+  - [~] Realtek 8125, 8126 y 8127; faltan las de fibra ([ctl-red-rtl8125](docs/declaraciones/ctl-red-rtl8125.md))
   - [ ] Broadcom tg3
   - [ ] Broadcom bnx2
   - [ ] Broadcom bnxt
@@ -550,7 +550,7 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [ ] Transferencia de archivos
   - [ ] Red
 - [ ] 36. Video
-  - [ ] Interfaz común y Cezanne
+  - [~] Interfaz común y Cezanne ([video](docs/declaraciones/video.md), [ctl-video-amdgpu](docs/declaraciones/ctl-video-amdgpu.md))
   - [ ] AMD GCN
   - [ ] AMD Vega
   - [ ] AMD RDNA

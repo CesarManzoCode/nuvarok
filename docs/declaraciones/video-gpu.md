@@ -2,31 +2,31 @@
 id: video-gpu
 tipo: declaracion
 capa: pieza
-codigo: usuario/video/src/gpu
-depende_de: [video]
+codigo: usuario/controladores/video/amdgpu/src/gpu/, usuario/controladores/video/amdgpu/src/gfx/v9/, usuario/controladores/video/amdgpu/src/gmc/, usuario/controladores/video/amdgpu/src/sdma/, usuario/controladores/video/amdgpu/src/psp/, usuario/controladores/video/amdgpu/src/smu/, usuario/controladores/video/amdgpu/src/ih/
+depende_de: [ctl-video-amdgpu]
 decisiones: [D-011, D-017, D-021, D-029, D-035, D-045]
 errores: [E-194, E-199, E-200, E-201, E-205, E-206, E-207, E-208, E-209, E-210, E-213, E-214, E-216, E-217]
 zonas_protegidas:
-  - ruta: usuario/video/src/gpu/concentrador.rs#programar
+  - ruta: usuario/controladores/video/amdgpu/src/gmc/v9/concentrador.rs#programar
     huella: ""
     motivo: "La apertura del sistema debe cubrir siempre la memoria de video entera: por ella lee la pantalla encendida. La página para lo que cae fuera de las aperturas va por su dirección física de video y la de los fallos por la de bus de una página del sistema: cruzarlas cuelga los motores (E-200). Los contextos de clientes van con reintento y el del manejador sin él (E-206)."
-  - ruta: usuario/video/src/gpu/espacios.rs#mapear
+  - ruta: usuario/controladores/video/amdgpu/src/gmc/v9/espacios.rs#mapear
     huella: ""
     motivo: "Aislamiento entre clientes: resuelve todas las páginas antes de tocar una tabla, no pisa una ya mapeada y solo devuelve tablas y VMID a la reserva después de confirmar el vaciado de la TLB. Cambiarlo puede dejar a un programa alcanzando memoria de otro."
-  - ruta: usuario/video/src/gpu/espacios.rs#desviar
+  - ruta: usuario/controladores/video/amdgpu/src/gmc/v9/espacios.rs#desviar
     huella: ""
     motivo: "Le da página a un acceso que falló: siempre la de descarte del mismo espacio, nunca una compartida, para que un cliente no lea lo que otro escribió fuera de su mapa."
-  - ruta: usuario/video/src/gpu/mod.rs#arrancar
+  - ruta: usuario/controladores/video/amdgpu/src/gpu/mod.rs#arrancar
     huella: ""
     motivo: "Orden del arranque: la SMU saca al motor gráfico de GFXOFF antes de tocar sus registros (si no, no contestan), el PSP recibe la TMR antes que cualquier pieza, el RLC arranca antes que el CP, y el cómputo antes que gráficos (E-199)."
-  - ruta: usuario/video/src/gpu/grafico.rs#reiniciar
+  - ruta: usuario/controladores/video/amdgpu/src/gfx/v9/grafico.rs#reiniciar
     huella: ""
     motivo: "Solo reinicia el CP con sus tres partes (CPF, CPC y CPG; sin el CPF las colas quedan trabadas, E-214), el RLC y las tuberías gráficas. Agregar el concentrador de memoria o usar los reinicios de gráfica entera (modos 1 y 2) apaga la pantalla. La cola de cómputo se saca antes de llamarla (E-207) y el microcódigo se carga después (E-209), con los procesadores detenidos otra vez al soltar el reinicio (E-210). El CPF y el CPC tienen el reloj forzado mientras dura (E-216)."
 ---
 
 # video-gpu
 
-Motor de la gráfica dentro del servicio [video](video.md): memoria,
+Motor de la gráfica dentro del módulo [ctl-video-amdgpu](ctl-video-amdgpu.md): memoria,
 interrupciones, microcódigo y los tres anillos de órdenes (gráficos, cómputo y
 copias) de la Radeon integrada (GC 9.3, SDMA 4.1.2, PSP 12, SMU 12).
 Investigación: [I-052](../investigacion/externa/I-052.md). Vive en modo usuario
@@ -41,16 +41,17 @@ faltó en la octava corrida y salió completo en la novena; la causa no se conoc
 ## Qué hace y qué promete
 
 ### Archivos
-- `registros.rs`: registros con su bloque y segmento, valores dorados, HDP y
+Por bloque de hardware, en `usuario/controladores/video/amdgpu/src/`:
+- `gpu/registros.rs`: registros con su bloque y segmento, valores dorados, HDP y
   acceso a búferes.
-- `concentrador.rs`: GFXHUB y MMHUB (aperturas, contextos, vaciado de TLB, fallos).
-- `gart.rs`: memoria del sistema para el VMID 0. `espacios.rs`: VMID 1 a 15.
-- `interrupciones.rs`: anillo IH. `sucesos.rs`: qué dice cada aviso y qué se hace
-  con él. `psp.rs`, `microcodigo.rs`: carga firmada.
-  `smu.rs`: energía, relojes y temperatura.
-- `paquetes.rs`: PM4 y SDMA. `anillo.rs`: el anillo, común a los tres motores.
-- `grafico.rs` (RLC y CP), `computo.rs` (MEC), `copias.rs` (SDMA).
-- `volcado.rs`: estado de un motor. `prueba.rs`: `probar`. `mod.rs`: `Gpu`.
+- `gmc/v9/concentrador.rs`: GFXHUB y MMHUB (aperturas, contextos, vaciado de TLB, fallos).
+- `gmc/v9/gart.rs`: memoria del sistema para el VMID 0. `gmc/v9/espacios.rs`: VMID 1 a 15.
+- `ih/v4.rs`: anillo IH. `gpu/sucesos.rs`: qué dice cada aviso y qué se hace
+  con él. `psp/v12.rs`, `gpu/microcodigo.rs`: carga firmada.
+  `smu/v12.rs`: energía, relojes y temperatura.
+- `gpu/paquetes.rs`: PM4 y SDMA. `gpu/anillo.rs`: el anillo, común a los tres motores.
+- `gfx/v9/grafico.rs` (RLC y CP), `gfx/v9/computo.rs` (MEC), `sdma/v4.rs` (SDMA).
+- `gpu/volcado.rs`: estado de un motor. `gpu/prueba.rs`: `probar`. `gpu/mod.rs`: `Gpu`.
 
 ### Interfaz
 - `gart::Gart::iniciar(regs: Rc<dyn Registros>, tabla: Box<dyn Bufer>, descarte: u64)`: `tabla`
