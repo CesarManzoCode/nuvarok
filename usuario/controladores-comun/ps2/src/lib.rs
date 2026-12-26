@@ -23,7 +23,9 @@ pub mod raton;
 pub mod sentelic;
 pub mod synaptics;
 mod tablas;
+
 pub mod teclado;
+pub mod trackpoint;
 
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -65,6 +67,12 @@ pub trait Puerto {
     /// se conocen. Algunos paneles solo se reconocen así.
     fn identificadores(&self) -> Vec<String> {
         Vec::new()
+    }
+
+    /// El nombre de producto del equipo según su firmware (SMBIOS), si quien
+    /// implementa el puerto lo sabe.
+    fn equipo(&self) -> Option<String> {
+        None
     }
 }
 
