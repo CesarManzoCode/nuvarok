@@ -1,298 +1,228 @@
-//! El chip: se busca entre los aparatos, se arranca su módulo, y se vuelve a
-//! tomar si se retira o se cuelga. Se maneja un adaptador.
+//! El chip: el `gestor` lo halla en cualquier bus (USB, serie, SDIO o PCI),
+//! carga su módulo, vigila que siga ahí y vuelve a intentar. Aquí se decide
+//! cuál se usa: un adaptador a la vez, el primero; los demás quedan de reserva.
 
-use alloc::format;
+use alloc::boxed::Box;
+use alloc::collections::VecDeque;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use administrador::{Cliente as ClienteAdmin, EntradaAparato, EventoAparato, RESINCRONIZADO, Suscripcion, leer};
+use administrador::Cliente as Administrador;
 use biblioteca as nv;
-use controlador::avisos::POR_APARATO;
-use controlador::cargador::{Cargado, Modulos, Pedido, arrancar_aparte};
+use controlador::cargador::{Cargado, Modulos};
 use controlador::catalogo::Cliente as Catalogo;
 use controlador::familias::bluetooth::Bluetooth;
-use controlador::modulo::Familia;
-use controlador::{AparatoModulo, Avisos, Candidato, Fallo};
-use nv::interfaz::{modo_espera, senales};
-use nv::sinc::Mutex;
-use nv::tiempo::monotonico;
-use nv::{Canal, Error, Manija, Puerto, eprintln};
+use controlador::gestor::{Ajustes, Cambio, Clave, Gestor, Nuevo, Politica};
+use controlador::remoto::acpi::{FuenteGpio, SinGpio};
+use controlador::remoto::gpio::PorAdministrador;
+use nv::{Canal, Puerto, eprintln};
 
-pub const CLAVE_LISTO: u64 = 1 << 16;
-pub const CLAVE_RETIRO: u64 = 2 << 16;
-pub const CLAVE_APARATOS: u64 = 10 << 16;
-/// Los avisos del módulo; cada toma del aparato usa su propia tanda para no
-/// confundir avisos atrasados.
-pub const BASE_CONTROLADOR: u64 = 1 << 40;
-
-const SEGUNDO: i64 = 1_000_000_000;
-const ESPERA_REINTENTO: i64 = 2 * SEGUNDO;
-/// Reintentos seguidos antes de dejarlo hasta que el aparato vuelva.
-const MAX_INTENTOS: u32 = 5;
+/// Desde aquí, las claves del puerto que usa el gestor.
+const BASE_GESTOR: u64 = 1 << 40;
 
 static MODULOS: Modulos = Modulos::nuevos();
 
-type Listos = Arc<Mutex<Vec<(u64, Result<Cargado<Bluetooth>, Fallo>)>>>;
+/// Qué cambió con el chip.
+#[derive(Default)]
+pub struct Paso {
+    /// Arrancó: hay que configurarlo.
+    pub listo: bool,
+    /// El que estaba en marcha se fue: sus enlaces ya no existen.
+    pub perdido: bool,
+}
 
 pub struct Adaptador {
-    administrador: Option<ClienteAdmin>,
-    aparatos: Option<Suscripcion>,
-    catalogo: Option<Arc<Catalogo>>,
-    listos: Listos,
-    elegido: Option<(String, Candidato)>,
+    gestor: Option<Gestor<Bluetooth>>,
+    /// Los de la familia que se conocen.
+    conocidos: Vec<Box<Nuevo>>,
+    elegido: Option<u32>,
     pub control: Option<Cargado<Bluetooth>>,
-    vigia: Option<Manija>,
-    pub tanda: u64,
-    arrancando: bool,
-    reintento: Option<i64>,
-    intentos: u32,
     /// El usuario lo quiere encendido.
     encendido: bool,
     /// Por qué no hay chip.
     pub problema: String,
 }
 
-/// El aparato como lo recibe el módulo, y una manija para vigilar su retiro.
-/// Aquí, y solo aquí, se arma según el bus.
-fn tomar_aparato(a: &ClienteAdmin, nombre: &str) -> Result<(AparatoModulo, Option<Manija>), Fallo> {
-    let aparato = a.obtener(nombre).map_err(|e| Fallo::sistema("el administrador no entregó el aparato", e))?;
-    let vigia = aparato.duplicar_igual().map_err(|e| Fallo::sistema("ManijaDuplicar del aparato", e))?;
-    Ok((AparatoModulo::Pci(aparato), Some(vigia)))
-}
-
-/// Un chip PCI no se toca si comparte grupo de aislamiento con almacenamiento,
-/// pantalla o USB de otro dueño: un DMA suyo podría alcanzarlos.
-fn grupo_seguro(lista: &[EntradaAparato], e: &EntradaAparato) -> Result<(), String> {
-    let otro = lista.iter().find(|o| {
-        e.grupo != 0 && o.direccion != e.direccion && o.grupo == e.grupo && matches!(o.clase, 0x01 | 0x03 | 0x0c)
-    });
-    match otro {
-        Some(o) => Err(format!("no se toca: comparte el grupo de aislamiento {} con «{}»", e.grupo, o.nombre())),
-        None => Ok(()),
-    }
-}
-
 impl Adaptador {
-    pub fn nuevo(administrador: Option<Canal>, catalogo: Option<Arc<Catalogo>>) -> Adaptador {
-        Adaptador {
-            administrador: administrador.map(ClienteAdmin::nuevo),
-            aparatos: None,
-            catalogo,
-            listos: Listos::default(),
-            elegido: None,
-            control: None,
-            vigia: None,
-            tanda: 0,
-            arrancando: false,
-            reintento: None,
-            intentos: 0,
-            encendido: true,
-            problema: String::from("no hay adaptador Bluetooth"),
-        }
-    }
-
-    fn decir(&mut self, texto: String) {
-        eprintln!("bluetooth: {texto}");
-        self.problema = texto;
-    }
-
-    /// Se suscribe a los aparatos que aparecen y toma el que ya haya.
-    pub fn empezar(&mut self, puerto: &Puerto) {
-        let Some(a) = &self.administrador else { return };
-        let suscrito = a.suscribir().and_then(|s| {
-            puerto.observar(s.canal(), CLAVE_APARATOS, senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL)?;
-            Ok(s)
-        });
-        match suscrito {
-            Ok(s) => self.aparatos = Some(s),
-            Err(e) => self.decir(format!("no se verán adaptadores que aparezcan: {} ({:?})", e.nombre(), e)),
-        }
-        self.buscar(puerto);
-    }
-
-    /// Busca en la lista el primer aparato con módulo de esta familia.
-    fn buscar(&mut self, puerto: &Puerto) {
-        if self.elegido.is_some() {
-            return;
-        }
-        let (Some(a), Some(catalogo)) = (&self.administrador, &self.catalogo) else { return };
-        let lista = match a.listar() {
-            Ok((l, _)) => l,
-            Err(e) => return self.decir(format!("no hay lista de aparatos: {} ({:?})", e.nombre(), e)),
+    pub fn nuevo(puerto: &Puerto, administrador: Option<Canal>, catalogo: Option<Arc<Catalogo>>) -> Adaptador {
+        let administrador = administrador.map(Administrador::nuevo);
+        // Las líneas GPIO de un chip por serie o SDIO son de quien maneja los pines.
+        let gpio: Arc<dyn FuenteGpio> = match administrador.as_ref().map(Administrador::conectar) {
+            Some(Ok(a)) => Arc::new(PorAdministrador::nuevo(a)),
+            _ => Arc::new(SinGpio),
         };
-        let mut hallado = None;
-        let mut fallo = None;
-        for e in lista.iter().filter(|e| !e.desconocido() && !e.retirado()) {
-            match catalogo.candidatos(&e.identidad()) {
-                Ok(c) => {
-                    if let Some(c) = c.into_iter().find(|c| c.familia == Bluetooth::NOMBRE) {
-                        match grupo_seguro(&lista, e) {
-                            Ok(()) => {
-                                hallado = Some((String::from(e.nombre()), c));
-                                break;
-                            }
-                            Err(t) => fallo = Some(format!("«{}»: {t}", e.nombre())),
+        let ajustes = Ajustes {
+            servicio: "bluetooth",
+            que: "Bluetooth",
+            base: BASE_GESTOR,
+            politica: Politica::CRECIENTE,
+            gpio,
+            vecino_propio: None,
+            entregar: None,
+        };
+        let mut problema = String::from("no hay adaptador Bluetooth");
+        let gestor = match Gestor::nuevo(ajustes, puerto, administrador, catalogo, &MODULOS) {
+            Ok(g) => Some(g),
+            Err(e) => {
+                problema = alloc::format!("no se puede tomar ningún adaptador: {} ({:?})", e.nombre(), e);
+                eprintln!("bluetooth: {problema}");
+                None
+            }
+        };
+        Adaptador { gestor, conocidos: Vec::new(), elegido: None, control: None, encendido: true, problema }
+    }
+
+    /// Mira los aparatos que ya hay y se suscribe a los que aparezcan.
+    pub fn empezar(&mut self) -> Paso {
+        let cambios = self.gestor.as_mut().map(Gestor::descubrir).unwrap_or_default();
+        self.aplicar(cambios)
+    }
+
+    pub fn clave(&self, clave: u64) -> Clave {
+        self.gestor.as_ref().map_or(Clave::Ajena, |g| g.clave(clave))
+    }
+
+    /// El número con que el gestor conoce al que se usa.
+    pub fn elegido(&self) -> Option<u32> {
+        self.elegido
+    }
+
+    pub fn atender(&mut self, clave: u64) -> Paso {
+        let cambios = self.gestor.as_mut().map(|g| g.atender(clave)).unwrap_or_default();
+        self.aplicar(cambios)
+    }
+
+    pub fn vencer(&mut self) -> Paso {
+        let cambios = self.gestor.as_mut().map(Gestor::vencer).unwrap_or_default();
+        self.aplicar(cambios)
+    }
+
+    pub fn plazo(&self) -> Option<i64> {
+        self.gestor.as_ref().map(Gestor::proximo_plazo).filter(|&t| t != i64::MAX)
+    }
+
+    fn aplicar(&mut self, cambios: Vec<Cambio<Bluetooth>>) -> Paso {
+        let mut paso = Paso::default();
+        let mut cola: VecDeque<Cambio<Bluetooth>> = cambios.into();
+        while let Some(c) = cola.pop_front() {
+            let Some(gestor) = &mut self.gestor else { break };
+            match c {
+                Cambio::Nuevo(n) => {
+                    if self.elegido.is_none() {
+                        self.elegido = Some(n.id);
+                        if self.encendido {
+                            cola.extend(gestor.adoptar(&n, "bluetooth"));
+                        }
+                    }
+                    self.conocidos.push(n);
+                }
+                Cambio::Arrancado { id, controlador, notas } => {
+                    for n in notas {
+                        eprintln!("bluetooth: {n}");
+                    }
+                    if self.elegido == Some(id) && self.encendido {
+                        self.control = Some(controlador);
+                        self.problema.clear();
+                        paso.listo = true;
+                    } else {
+                        // Se apagó mientras arrancaba: soltarlo detiene el chip.
+                        drop(controlador);
+                        cola.extend(gestor.soltado(id));
+                        gestor.descartar(id);
+                    }
+                }
+                Cambio::Soltar { id } => {
+                    if self.elegido == Some(id) && self.control.take().is_some() {
+                        self.problema = String::from("el adaptador dejó de responder");
+                        paso.perdido = true;
+                        cola.extend(gestor.soltado(id));
+                    } else {
+                        cola.extend(gestor.soltado(id));
+                        gestor.descartar(id);
+                    }
+                }
+                Cambio::Quitado { id } => {
+                    self.conocidos.retain(|n| n.id != id);
+                    if self.elegido == Some(id) {
+                        paso.perdido |= self.control.take().is_some();
+                        self.problema = String::from("el adaptador se retiró");
+                        self.elegido = self.conocidos.first().map(|n| n.id);
+                        if let Some(n) = self.conocidos.first()
+                            && self.encendido
+                        {
+                            cola.extend(gestor.adoptar(n, "bluetooth"));
                         }
                     }
                 }
-                Err(f) => {
-                    // Sin contestación se pregunta otra vez más tarde.
-                    self.reintento = Some(monotonico().saturating_add(5 * SEGUNDO));
-                    fallo = Some(format!("el catálogo no contesta: {f}"));
-                    break;
-                }
-            }
-        }
-        if let Some(t) = fallo {
-            self.decir(t);
-        }
-        if hallado.is_some() {
-            self.elegido = hallado;
-            self.intentos = 0;
-            self.tomar(puerto);
-        }
-    }
-
-    /// Pide el aparato y arranca su módulo en otro hilo.
-    fn tomar(&mut self, puerto: &Puerto) {
-        if self.arrancando || self.control.is_some() || !self.encendido {
-            return;
-        }
-        let (Some((nombre, candidato)), Some(a), Some(catalogo)) =
-            (self.elegido.clone(), &self.administrador, self.catalogo.clone())
-        else {
-            return;
-        };
-        self.tanda = self.tanda.wrapping_add(1) & 0xffff;
-        let tanda = self.tanda;
-        let pedido = (|| {
-            let (lista, _) = a.listar().map_err(|e| Fallo::sistema("la lista de aparatos", e))?;
-            let entrada = lista.iter().find(|e| e.nombre() == nombre).ok_or_else(|| Fallo::ausente(&nombre))?;
-            let identidad = entrada.identidad();
-            let (aparato, vigia) = tomar_aparato(a, &nombre)?;
-            let avisos = Avisos::nuevos(puerto, BASE_CONTROLADOR + tanda * u64::from(POR_APARATO))?;
-            let listo = Avisos::nuevos(puerto, CLAVE_LISTO)?;
-            let pedido = Pedido { nombre: String::from("bluetooth"), candidato, identidad, aparato, avisos };
-            let listos = Arc::clone(&self.listos);
-            arrancar_aparte::<Bluetooth>(catalogo, &MODULOS, pedido, move |r| {
-                listos.tomar().push((tanda, r));
-                if let Err(f) = listo.avisar(0, [0; 4]) {
-                    eprintln!("bluetooth: no se pudo avisar que arrancó el controlador: {f}");
-                }
-            })?;
-            Ok::<_, Fallo>(vigia)
-        })();
-        match pedido {
-            Ok(vigia) => {
-                self.vigia = vigia;
-                self.arrancando = true;
-                self.problema = format!("arrancando «{nombre}»");
-            }
-            Err(f) => self.fallido(format!("«{nombre}»: {f}")),
-        }
-    }
-
-    /// No arrancó: se reintenta unas veces.
-    fn fallido(&mut self, texto: String) {
-        self.decir(texto);
-        self.intentos = self.intentos.saturating_add(1);
-        self.reintento = (self.intentos < MAX_INTENTOS).then(|| monotonico().saturating_add(ESPERA_REINTENTO));
-    }
-
-    /// El controlador que terminó de arrancar, si es de la toma vigente.
-    pub fn atender_listos(&mut self, puerto: &Puerto) -> bool {
-        let listos = core::mem::take(&mut *self.listos.tomar());
-        let mut hay = false;
-        for (tanda, r) in listos {
-            if tanda != self.tanda {
-                continue;
-            }
-            self.arrancando = false;
-            match r {
-                // Se apagó mientras arrancaba: soltarlo detiene el chip.
-                Ok(_) if !self.encendido => {}
-                Ok(c) => {
-                    if let Some(v) = &self.vigia
-                        && let Err(e) = puerto.observar(v, CLAVE_RETIRO, senales::RETIRADO, modo_espera::NIVEL)
-                    {
-                        eprintln!("bluetooth: no se vigila el retiro del aparato: {} ({:?})", e.nombre(), e);
+                Cambio::Nota { texto, .. } => {
+                    if self.control.is_none() && self.encendido {
+                        self.problema = texto;
                     }
-                    self.control = Some(c);
-                    self.problema.clear();
-                    self.intentos = 0;
-                    hay = true;
                 }
-                Err(f) => self.fallido(format!("el controlador no arrancó:\n{f}")),
             }
         }
-        hay
+        paso
     }
 
-    /// Suelta el chip; `volver` lo pide otra vez en un rato.
-    pub fn soltar(&mut self, puerto: &Puerto, volver: bool, motivo: &str) {
-        let _ = puerto.cancelar_espera(CLAVE_RETIRO);
-        self.control = None;
-        self.vigia = None;
+    /// Suelta el chip y lo pide otra vez en un rato.
+    pub fn soltar(&mut self, motivo: &str) {
         self.problema = String::from(motivo);
-        self.reintento = volver.then(|| monotonico().saturating_add(ESPERA_REINTENTO));
+        // De uno que todavía arranca no se olvida cómo vigilar su retiro.
+        if self.control.take().is_some()
+            && let (Some(g), Some(id)) = (&mut self.gestor, self.elegido)
+        {
+            g.soltado(id);
+        }
     }
 
-    /// El aparato se retiró: se busca el que haya.
-    pub fn retirado(&mut self, puerto: &Puerto) {
-        self.soltar(puerto, true, "el adaptador se retiró");
-        self.elegido = None;
-        self.intentos = 0;
+    /// Suelta el chip hasta que se apague y encienda.
+    pub fn abandonar(&mut self, motivo: &str) {
+        self.soltar(motivo);
+        if let (Some(g), Some(id)) = (&mut self.gestor, self.elegido) {
+            g.descartar(id);
+        }
     }
 
     pub fn encendido(&self) -> bool {
         self.encendido
     }
 
-    pub fn encender(&mut self, puerto: &Puerto, si: bool) {
+    pub fn encender(&mut self, si: bool) -> Paso {
         self.encendido = si;
-        if si {
-            self.intentos = 0;
-            if self.elegido.is_some() { self.tomar(puerto) } else { self.buscar(puerto) }
-        } else {
-            self.soltar(puerto, false, "apagado");
+        if !si {
+            self.abandonar("apagado");
+            return Paso::default();
         }
-    }
-
-    pub fn atender_aparatos(&mut self, puerto: &Puerto) {
-        let mut cambio = false;
-        loop {
-            let Some(s) = &self.aparatos else { break };
-            match s.canal().leer() {
-                Ok(m) => {
-                    if let Ok(e) = leer::<EventoAparato>(&m.datos)
-                        && (e.evento == RESINCRONIZADO || !e.aparato.retirado())
-                    {
-                        cambio = true;
-                    }
-                }
-                Err(Error::DebeEsperar) => break,
-                Err(e) => {
-                    let _ = puerto.cancelar_espera(CLAVE_APARATOS);
-                    self.aparatos = None;
-                    self.decir(format!("se perdieron los avisos de aparatos: {} ({:?})", e.nombre(), e));
-                }
+        // El que ya está en marcha no se pide de nuevo (`adoptar` lo sabe).
+        self.problema = String::from("poniendo en marcha el adaptador");
+        let id = self.elegido;
+        let cambios = match (&mut self.gestor, self.conocidos.iter().find(|n| Some(n.id) == id)) {
+            (Some(g), Some(n)) => g.adoptar(n, "bluetooth"),
+            _ => {
+                self.problema = String::from("no hay adaptador Bluetooth");
+                Vec::new()
             }
-        }
-        if cambio && self.control.is_none() && !self.arrancando {
-            self.intentos = 0;
-            if self.elegido.is_some() { self.tomar(puerto) } else { self.buscar(puerto) }
+        };
+        self.aplicar(cambios)
+    }
+
+    pub fn dormir(&mut self) {
+        if let Some(g) = &mut self.gestor {
+            g.dormir();
         }
     }
 
-    pub fn plazo(&self) -> Option<i64> {
-        self.reintento
+    /// El que estaba en marcha ya se suspendió: se le dice a quien maneja su bus.
+    pub fn dormidos(&self) {
+        if let Some(g) = &self.gestor {
+            g.dormidos();
+        }
     }
 
-    pub fn tic(&mut self, puerto: &Puerto, ahora: i64) {
-        if self.reintento.is_some_and(|t| ahora >= t) {
-            self.reintento = None;
-            if self.elegido.is_some() { self.tomar(puerto) } else { self.buscar(puerto) }
+    pub fn despertar(&mut self) {
+        if let Some(g) = &mut self.gestor {
+            g.despertar();
         }
     }
 }

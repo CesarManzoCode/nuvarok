@@ -15,16 +15,17 @@ use bluetooth::protocolo::{self, APARATOS_POR_RESPUESTA, Aparato, Aviso, Escrito
 use bluetooth_pila::datos::{Direccion, Lector};
 use bluetooth_pila::seguridad::{Capacidad, Pregunta, Respuesta};
 use bluetooth_pila::{Pila, Suceso};
-use controlador::avisos::POR_APARATO;
 use controlador::catalogo::Cliente as Catalogo;
+use controlador::familias::Comun;
 use controlador::familias::bluetooth::{ErrorEnvio, FormatoVoz, Novedades};
+use controlador::gestor::Clave;
 use nv::canal::{Buzon, ManijaRecibida};
 use nv::energia::{self, Oyente, REANUDADO, SUSPENDIENDO};
 use nv::interfaz::{Paquete, TipoObjeto, modo_espera, senales};
 use nv::tiempo::monotonico;
 use nv::{Canal, Error, Puerto, eprintln};
 
-use crate::adaptador::{Adaptador, BASE_CONTROLADOR, CLAVE_APARATOS, CLAVE_LISTO, CLAVE_RETIRO};
+use crate::adaptador::{Adaptador, Paso};
 use crate::almacen::Almacen;
 
 const CLAVE_ENERGIA: u64 = 5 << 16;
@@ -97,10 +98,11 @@ pub fn servir(primero: Canal, administrador: Option<Canal>, catalogo: Option<Arc
         }
     };
     let energia = oyente_de_energia(&puerto);
+    let adaptador = Adaptador::nuevo(&puerto, administrador, catalogo);
     let mut s = Servicio {
         puerto,
         energia,
-        adaptador: Adaptador::nuevo(administrador, catalogo),
+        adaptador,
         pila: Pila::nueva(azar, NOMBRE, CLASE, APARIENCIA),
         perfiles: perfiles::todos(),
         textos: Vec::new(),
@@ -122,7 +124,8 @@ pub fn servir(primero: Canal, administrador: Option<Canal>, catalogo: Option<Arc
     for p in &mut s.perfiles {
         p.instalar(&mut ctx);
     }
-    s.adaptador.empezar(&s.puerto);
+    let paso = s.adaptador.empezar();
+    s.paso(paso);
     s.atender()
 }
 
@@ -204,33 +207,37 @@ impl Servicio {
     }
 
     fn paquete(&mut self, p: &Paquete) {
-        if p.clave >= BASE_CONTROLADOR {
-            let n = p.clave - BASE_CONTROLADOR;
-            let por = u64::from(POR_APARATO);
-            if n / por != self.adaptador.tanda {
-                return;
-            }
-            let Some(c) = &mut self.adaptador.control else { return };
-            let novedades = c.atender((n % por) as u32, p);
-            self.novedades(novedades);
-            return;
-        }
-        match p.clave {
-            CLAVE_LISTO => {
-                if self.adaptador.atender_listos(&self.puerto) {
-                    self.empezar_pila();
+        match self.adaptador.clave(p.clave) {
+            Clave::Aviso { id, numero } => {
+                if self.adaptador.elegido() != Some(id) {
+                    return;
                 }
-                self.decir_estado();
+                let Some(c) = &mut self.adaptador.control else { return };
+                let novedades = c.atender(numero, p);
+                self.novedades(novedades);
             }
-            CLAVE_RETIRO => {
-                self.pila.olvidar_enlaces(monotonico());
-                self.adaptador.retirado(&self.puerto);
-                self.decir_estado();
+            Clave::Propia => {
+                let paso = self.adaptador.atender(p.clave);
+                self.paso(paso);
             }
-            CLAVE_APARATOS => self.adaptador.atender_aparatos(&self.puerto),
-            CLAVE_ENERGIA => self.atender_energia(),
-            CLAVE_SALIDA => {}
-            clave => self.atender_conexion(clave),
+            Clave::Ajena => match p.clave {
+                CLAVE_ENERGIA => self.atender_energia(),
+                CLAVE_SALIDA => {}
+                clave => self.atender_conexion(clave),
+            },
+        }
+    }
+
+    /// Lo que cambió con el chip.
+    fn paso(&mut self, paso: Paso) {
+        if paso.perdido {
+            self.pila.olvidar_enlaces(monotonico());
+        }
+        if paso.listo {
+            self.empezar_pila();
+        }
+        if paso.perdido || paso.listo {
+            self.decir_estado();
         }
     }
 
@@ -286,11 +293,16 @@ impl Servicio {
         }
         self.averias = self.averias.saturating_add(1);
         let Some(c) = &mut self.adaptador.control else { return };
+        if c.ausente() {
+            self.pila.olvidar_enlaces(ahora);
+            self.adaptador.soltar(texto);
+            return;
+        }
         if self.averias > MAX_AVERIAS {
             let t = format!("el chip falló {} veces seguidas; último motivo: {texto}", self.averias);
             eprintln!("bluetooth: {t}; apáguelo y enciéndalo para volver a intentar");
             self.pila.olvidar_enlaces(ahora);
-            self.adaptador.soltar(&self.puerto, false, &t);
+            self.adaptador.abandonar(&t);
             return;
         }
         match c.recuperar() {
@@ -303,7 +315,7 @@ impl Servicio {
             Err(f) => {
                 eprintln!("bluetooth: no se pudo recuperar:\n{f}\nse vuelve a tomar el aparato");
                 self.pila.olvidar_enlaces(ahora);
-                self.adaptador.soltar(&self.puerto, true, texto);
+                self.adaptador.soltar(texto);
             }
         }
     }
@@ -323,7 +335,8 @@ impl Servicio {
                 p.tic(&mut ctx);
             }
         }
-        self.adaptador.tic(&self.puerto, ahora);
+        let paso = self.adaptador.vencer();
+        self.paso(paso);
     }
 
     fn persistir(&mut self) {
@@ -565,7 +578,8 @@ impl Servicio {
                         self.pila.olvidar_enlaces(ahora);
                     }
                     self.averias = 0;
-                    self.adaptador.encender(&self.puerto, encender);
+                    let paso = self.adaptador.encender(encender);
+                    self.paso(paso);
                     self.decir_estado();
                 }
             }
@@ -720,16 +734,19 @@ impl Servicio {
             None => return,
         };
         if mascara & SUSPENDIENDO != 0 {
+            self.adaptador.dormir();
             if let Some(c) = &mut self.adaptador.control {
                 for n in c.suspender() {
                     eprintln!("bluetooth: antes de dormir: {n}");
                 }
             }
+            self.adaptador.dormidos();
             if let Some(o) = &self.energia {
                 o.confirmar();
             }
         }
         if mascara & REANUDADO != 0 {
+            self.adaptador.despertar();
             self.reanudar();
         }
     }
@@ -751,7 +768,7 @@ impl Servicio {
             Err(f) => {
                 eprintln!("bluetooth: no reanudó; se vuelve a tomar el aparato:\n{f}");
                 self.pila.olvidar_enlaces(monotonico());
-                self.adaptador.soltar(&self.puerto, true, "no reanudó tras dormir");
+                self.adaptador.soltar("no reanudó tras dormir");
             }
         }
     }
