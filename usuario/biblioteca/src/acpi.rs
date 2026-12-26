@@ -288,7 +288,23 @@ impl AparatoAcpi {
         llamada::acpi_aparato_operar(self.bruta(), cual, a, b, c)
     }
 
+    /// La manija del aparato, para darle una copia a quien trabaja con él.
+    pub fn entrega(&self) -> &EntregaAcpi {
+        &self.entrega
+    }
+
+    /// Otra manija del mismo aparato: se devuelve cuando se suelta la última.
+    pub fn duplicar(&self) -> Result<AparatoAcpi, Error> {
+        let entrega = EntregaAcpi::desde_manija(self.entrega.duplicar_igual()?);
+        Ok(AparatoAcpi { entrega, info: self.info.clone() })
+    }
+
     // --- Métodos ------------------------------------------------------------
+
+    /// Si tiene ese método u objeto, sin evaluarlo.
+    pub fn existe(&self, nombre: &str) -> Result<bool, Error> {
+        llamada::acpi_aparato_existe(self.bruta(), nombre)
+    }
 
     /// Evalúa un nombre del aparato (`_BST`, `WMAA`, `HIDD.GPIO`).
     pub fn evaluar(&self, nombre: &str, argumentos: &[Valor]) -> Result<Valor, Error> {
@@ -357,6 +373,13 @@ impl AparatoAcpi {
             .ok_or(Error::FueraDeRango)?;
         let inicio = crate::memoria::mapear(&memoria, 0, mapeado, mapeo::LEER | mapeo::ESCRIBIR)?;
         Ok(RegistrosAcpi { _memoria: memoria, inicio, mapeado, base: inicio + desplazamiento as usize, largo })
+    }
+
+    /// La memoria número `indice` de su `_CRS`, sin mapear: las páginas enteras,
+    /// dónde empieza el recurso en ellas y su largo.
+    pub fn memoria(&self, indice: u32) -> Result<(Memoria, u64, u64), Error> {
+        let (bruta, extra) = llamada::acpi_aparato_recurso(self.bruta(), clase_recurso::MEMORIA, indice)?;
+        Ok((tomar!(Memoria, a_bruta(bruta)?), extra & 0xFFFF, extra >> 16))
     }
 
     /// Habilita al proceso los puertos número `indice` de su `_CRS`: el primero y cuántos.

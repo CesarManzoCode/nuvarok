@@ -1,0 +1,17 @@
+[package]
+name = "ctl-red-e1000"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "../../enlace.rs"
+
+[[bin]]
+name = "ctl-red-e1000"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+biblioteca = { path = "../../../biblioteca" }
+controlador = { path = "../../../controlador" }
+intel-gbe = { path = "../../../controladores-comun/intel-gbe" }

@@ -9,7 +9,8 @@ use biblioteca::manija::Interrupcion;
 
 use crate::avisos::Avisos;
 use crate::buses::gpio::{Disparo, LineaGpio, Tiro};
-use crate::fallo::Fallo;
+use crate::fallo::{Causa, Fallo};
+use crate::pci::Registros;
 
 /// Un valor de un método del ACPI.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,8 +64,17 @@ pub trait AparatoAcpi: Send {
 
     /// Los de `_CRS`.
     fn recursos(&self) -> Result<Vec<Recurso>, Fallo>;
-    /// La memoria del recurso `n`, para `pci::Registros::de`.
+    /// La memoria del recurso `n`: las páginas enteras que lo contienen, así que
+    /// empieza en `base & 4095` de ella. Para usarla como registros, `registros`.
     fn memoria(&self, n: usize) -> Result<Memoria, Fallo>;
+    /// Los registros del recurso de memoria `n`, desde su primer byte.
+    fn registros(&self, n: usize) -> Result<Registros, Fallo> {
+        let Some(Recurso::Memoria { base, largo, .. }) = self.recursos()?.into_iter().nth(n) else {
+            return Err(Fallo::nuevo(Causa::Argumento, alloc::format!("el recurso {} de {} no es memoria", n, self.ruta())));
+        };
+        let largo = usize::try_from(largo).map_err(|_| Fallo::protocolo(alloc::format!("un recurso de memoria de {:#x} bytes", largo)))?;
+        Registros::desde(self.memoria(n)?, (base & 0xfff) as usize, largo)
+    }
     fn puertos(&self, n: usize) -> Result<Box<dyn PuertosEs>, Fallo>;
     fn interrupcion(&self, n: usize) -> Result<Interrupcion, Fallo>;
     /// La línea `linea` del recurso GPIO `n`.
@@ -72,13 +82,13 @@ pub trait AparatoAcpi: Send {
 
     /// Si existe un método u objeto con ese nombre en este aparato.
     fn tiene(&self, metodo: &str) -> bool;
-    /// Evalúa un método u objeto (`_STA`, `_DSM`…), con ruta relativa a este
-    /// aparato o absoluta.
+    /// Evalúa un método u objeto (`_STA`, `_DSM`…) de este aparato, con ruta
+    /// relativa a él o absoluta: uno de otro aparato se rechaza.
     fn evaluar(&self, metodo: &str, argumentos: &[Valor]) -> Result<Valor, Fallo>;
     /// Una propiedad de `_DSD` (`compatible`, `touchscreen-size-x`…).
     fn propiedad(&self, nombre: &str) -> Result<Option<Valor>, Fallo>;
     /// Cada `Notify` sobre este aparato llega como el aviso `aviso`, con su
-    /// número en `datos[0]`.
+    /// número en los 8 bits bajos de `datos[0]` (lo demás es la ruta).
     fn avisar_notificaciones(&self, avisos: &Avisos, aviso: u32) -> Result<(), Fallo>;
     /// Lo pasa a D0..D3 (`_PSx` y sus fuentes de energía).
     fn fijar_energia(&self, estado: u8) -> Result<(), Fallo>;

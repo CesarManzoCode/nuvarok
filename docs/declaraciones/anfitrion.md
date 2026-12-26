@@ -3,7 +3,7 @@ id: anfitrion
 tipo: declaracion
 capa: pieza
 codigo: usuario/anfitrion
-depende_de: [comun, biblioteca, administrador, controlador, catalogo, disco, usb, red, sonido, video, aparatos, programas, llamadas]
+depende_de: [comun, biblioteca, administrador, controlador, catalogo, disco, usb, red, sonido, video, buses, aparatos, programas, llamadas]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045, D-059, D-061]
 errores: [E-045, E-046, E-047, E-048]
 zonas_protegidas:
@@ -12,7 +12,7 @@ zonas_protegidas:
     motivo: "Reparte los manejadores en procesos: los que comparten algún grupo de aislamiento (directamente o por medio de otro) van al mismo conjunto. Un manejador que comparte grupo y corre en otro proceso deja el grupo con dos dueños: el administrador le da `Ocupado` o, si no, la IOMMU no ve el DMA de igual a igual entre sus funciones (I-012, sección 7). `inicio` lanza lo que esta función dice."
   - ruta: usuario/anfitrion/src/lib.rs#servir_red
     huella: ""
-    motivo: "Le dice al servicio de red qué funciones de su grupo maneja este mismo proceso (los de los manejadores que corren juntos, por `Asignador`). Con eso la Ethernet se toma aunque su grupo tenga almacenamiento o USB. Si se le dijera más de lo que el proceso maneja, la regla de `red.md` (`servicio.rs#grupo_seguro`) dejaría de proteger los discos del grupo."
+    motivo: "Le dice al servicio de red qué funciones de su grupo maneja este mismo proceso (los de los manejadores que corren juntos, por `Asignador`). Con eso la Ethernet se toma aunque su grupo tenga almacenamiento o USB. Si se le dijera más de lo que el proceso maneja, la regla de `red.md` (`gestor.rs#grupo_seguro`) dejaría de proteger los discos del grupo."
 ---
 
 # anfitrion
@@ -43,13 +43,15 @@ controlador y los otros recibían `Ocupado` ([E-045](../errores/E-045.md)).
 ### Biblioteca (`lib.rs`)
 - `MANEJADORES`: la tabla de manejadores que el anfitrión sabe correr. Cada
   entrada trae el nombre de su canal de servicio (`disco`, `usb`, `red`,
-  `sonido`, `video`), su archivo propio en el paquete de arranque, cómo llama su
+  `sonido`, `video`, `buses`), su archivo propio en el paquete de arranque, cómo llama su
   programa propio a la conexión con el administrador, `usa` (qué aparatos de
   la lista del administrador maneja; cada manejador la define junto a sus
-  constantes: `disco::usa`, `usb::usa`, `sonido::usa`, `video::usa`), `familias` (de qué familias de
-  módulos es: maneja además los aparatos que el catálogo les asigna; hoy, `red`), `cuando`
-  (si se lanza siempre o solo con un aparato suyo; hoy, todos siempre),
-  los `recursos` de más que pide (el video: `pantalla` y `memoria-fisica`), qué
+  constantes: `disco::usa`, `usb::usa`, `sonido::usa`), `familias` (de qué familias de
+  módulos es: maneja además los aparatos que el catálogo les asigna; `red`, `video`, y `buses` y
+  `usbc` del servicio [buses](buses.md)), `cuando` (si se lanza siempre o solo con un
+  aparato suyo; `buses`, solo con uno),
+  los `recursos` de más que pide (el video: `pantalla` y `memoria-fisica`; `buses`: `puertos` y
+  `memoria-chipset`; en un mismo proceso se reparten por su nombre, que no se repite), qué
   `archivos` usa (el video: su microcódigo `gpu-*.bin`), `cliente_de` (el
   nombre del canal de servicio de otro manejador del que este es cliente:
   `usb` lo es de `red`, para registrar las interfaces RNDIS) y `servir`, que
@@ -58,6 +60,8 @@ controlador y los otros recibían `Ocupado` ([E-045](../errores/E-045.md)).
   Un manejador nuevo se agrega aquí y queda cubierto por el reparto.
 - `Asignador`: a qué manejador le toca un aparato, según `usa` y, si ninguno lo conoce
   por sí mismo, la familia que diga el [catálogo](catalogo.md). Sin catálogo solo cuenta `usa`.
+  La identidad de los que no son PCI no va en la lista: `aprender` se la pide al
+  administrador antes de decidir.
 - `planificar(lista, asignador)`: reparte los manejadores en conjuntos. Dos manejadores
   quedan juntos si algún aparato de uno y alguno del otro son el mismo o
   tienen el mismo grupo distinto de 0; la relación es transitiva. Devuelve

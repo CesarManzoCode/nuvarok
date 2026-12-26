@@ -1314,9 +1314,6 @@ impl Servicio {
             for e in &i.espera_arp {
                 m = m.min(e.proximo);
             }
-            if i.reintentar {
-                m = m.min(i.proximo_reintento);
-            }
         }
         for p in &self.pings {
             m = m.min(p.limite);
@@ -1334,9 +1331,7 @@ impl Servicio {
         if self.interfaces.iter().any(|i| matches!(i.medio, Medio::Integrada(_))) {
             m = m.min(self.proximo_sondeo);
         }
-        if self.proxima_revision != 0 {
-            m = m.min(self.proxima_revision);
-        }
+        m = m.min(self.gestor.proximo_plazo());
         if m == i64::MAX { PLAZO_INFINITO } else { m }
     }
 
@@ -1354,17 +1349,14 @@ impl Servicio {
             if p != 0 && ahora >= p {
                 self.dhcp_tareas(idx, ahora);
             }
-            let i = &self.interfaces[idx];
-            if i.reintentar && ahora >= i.proximo_reintento {
-                self.reintentar_integrada(idx, ahora);
-            }
         }
         let vencidos: Vec<u32> = self.pings.iter().filter(|p| p.limite <= ahora).map(|p| p.id).collect();
         for id in vencidos {
             self.terminar_ping_ip(id, Err(motivo::SIN_RESPUESTA), None);
         }
-        if self.proxima_revision != 0 && ahora >= self.proxima_revision {
-            self.revisar_aparatos();
+        let cambios = self.gestor.vencer();
+        if !cambios.is_empty() {
+            self.aplicar(cambios);
         }
         if ahora >= self.proximo_sondeo {
             self.proximo_sondeo = ahora + PERIODO_SONDEO;
@@ -1379,22 +1371,5 @@ impl Servicio {
                 self.revisar_ausencia(idx);
             }
         }
-    }
-
-    fn reintentar_integrada(&mut self, idx: usize, ahora: i64) {
-        let i = &mut self.interfaces[idx];
-        if i.arrancando {
-            // El módulo o su firmware todavía no se pueden leer: no es un intento fallido.
-            i.proximo_reintento = ahora + 2 * SEGUNDO;
-            return;
-        }
-        i.intentos += 1;
-        if i.intentos > 30 {
-            i.reintentar = false;
-            i.anotar(String::from("se dejó de intentar tomar el aparato (30 intentos)"));
-            return;
-        }
-        i.proximo_reintento = ahora + 2 * SEGUNDO;
-        self.tomar_integrada(idx);
     }
 }

@@ -2,7 +2,7 @@
 //! aceptan el infoframe por los verbos de la especificación; tienen los suyos
 //! para lo que el monitor acepta, la asignación de canales y las ranuras. El
 //! infoframe lo arma la gráfica con lo que se le fija aquí (el manejador de
-//! video enciende el resto, `video::audio`).
+//! video enciende el resto, por su módulo).
 
 use alloc::string::String;
 use alloc::vec::Vec;

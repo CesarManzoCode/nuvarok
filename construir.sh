@@ -98,7 +98,7 @@ RUSTFLAGS="$banderas_comunes -C code-model=kernel -Z stack-protector=strong --cf
 
 echo "== programas"
 RUSTFLAGS="$banderas_comunes" \
-    cargo build --profile "$perfil" -p inicio -p politica-energia -p administrador -p disco -p hibernar -p sonido -p red -p archivos -p usuarios -p usb -p anfitrion -p catalogo -p depuracion-red -p capas -p respaldo -p hora -p video -p configuracion -p ancla -p sistema -p interprete -p instalador -p escritorio -p aplicaciones -p linux -p distribuciones -p cargador-dinamico --target x86_64-unknown-none \
+    cargo build --profile "$perfil" -p inicio -p politica-energia -p administrador -p disco -p hibernar -p sonido -p red -p archivos -p usuarios -p usb -p anfitrion -p buses -p catalogo -p depuracion-red -p capas -p respaldo -p hora -p video -p configuracion -p ancla -p sistema -p interprete -p instalador -p escritorio -p aplicaciones -p linux -p distribuciones -p cargador-dinamico --target x86_64-unknown-none \
     --target-dir target/usuario
 
 usuario="target/usuario/x86_64-unknown-none/$perfil"
@@ -432,7 +432,8 @@ controladores="target/controladores"
 # En ARRANQUE.PAQ, que se carga entero en memoria, solo lo que hace falta para
 # llegar al disco o a la memoria USB de la que se arranca.
 target/herramientas/release/empaquetar-controladores --modulos "$paquete" \
-    --firmware /usr/lib/firmware --salida "$controladores" --arranque almacenamiento,buses
+    --firmware /usr/lib/firmware --salida "$controladores" --arranque almacenamiento,buses \
+    --modulos-arranque ctl-video-amdgpu
 
 # Microcódigo de la gráfica: lo carga la propia gráfica (viene firmado por AMD).
 gpu_dir="target/microcodigo-gpu"
@@ -462,7 +463,7 @@ for f in ext4 ext3 ext4j ext4l ext4f ext4x diario; do
 done
 poner "$btrfs_dir/btrfs.img" /NUVAROK/PRUEBAS/BTRFS.IMG
 for p in politica-energia administrador disco hibernar sonido red archivos usuarios usb anfitrion \
-    catalogo depuracion-red capas respaldo configuracion ancla sistema interprete instalador \
+    buses catalogo depuracion-red capas respaldo configuracion ancla sistema interprete instalador \
     escritorio aplicaciones linux distribuciones hora video; do
     poner "$usuario/$p" "/NUVAROK/PROGRAMAS/${p^^}.ELF"
 done

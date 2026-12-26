@@ -31,6 +31,7 @@ version = "0.1.0"
 dependencies = [
  "administrador",
  "biblioteca",
+ "buses",
  "comun",
  "controlador",
  "disco",
@@ -86,6 +87,18 @@ dependencies = [
  "compresion",
  "comun",
  "cripto",
+]
+
+[[package]]
+name = "buses"
+version = "0.1.0"
+dependencies = [
+ "administrador",
+ "biblioteca",
+ "comun",
+ "controlador",
+ "red",
+ "usb4",
 ]
 
 [[package]]
@@ -149,6 +162,14 @@ name = "comun"
 version = "0.1.0"
 
 [[package]]
+name = "comun-buses"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
 name = "configuracion"
 version = "0.1.0"
 dependencies = [
@@ -163,6 +184,7 @@ dependencies = [
 name = "controlador"
 version = "0.1.0"
 dependencies = [
+ "administrador",
  "biblioteca",
  "cargador-dinamico",
  "comun",
@@ -178,11 +200,328 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-buses-gpio-amd"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-gpio-intel"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-i2c-amd-mp2"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-i2c-designware"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-i3c-dw"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-i3c-hci"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-smbus-amd756"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-smbus-amd8111"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-smbus-asf"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-smbus-intel"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-smbus-nvidia"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-smbus-piix4"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-smbus-sis"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-spi-amd"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-spi-dw"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-spi-intel"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-spi-intel-flash"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-red-e1000"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "intel-gbe",
+]
+
+[[package]]
+name = "ctl-red-e1000e"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "intel-gbe",
+]
+
+[[package]]
+name = "ctl-red-igb"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "intel-gbe",
+]
+
+[[package]]
+name = "ctl-red-igc"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "intel-gbe",
+]
+
+[[package]]
+name = "ctl-red-rtl8125"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "realtek",
+]
+
+[[package]]
+name = "ctl-red-rtl8139"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "realtek",
+]
+
+[[package]]
 name = "ctl-red-rtl8168"
 version = "0.1.0"
 dependencies = [
  "biblioteca",
  "controlador",
+ "realtek",
+]
+
+[[package]]
+name = "ctl-thunderbolt-generico"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "nhi",
+]
+
+[[package]]
+name = "ctl-thunderbolt-intel-discreto"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "nhi",
+]
+
+[[package]]
+name = "ctl-thunderbolt-intel-integrado"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "nhi",
+]
+
+[[package]]
+name = "ctl-usb-ehci"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "usb-anfitrion",
+]
+
+[[package]]
+name = "ctl-usb-ohci"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "usb-anfitrion",
+]
+
+[[package]]
+name = "ctl-usb-uhci"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "usb-anfitrion",
+]
+
+[[package]]
+name = "ctl-usbc-ccgx"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "ucsi",
+]
+
+[[package]]
+name = "ctl-usbc-fusb302"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "tcpc",
+ "usb-pd",
+]
+
+[[package]]
+name = "ctl-usbc-rt1711h"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "tcpc",
+]
+
+[[package]]
+name = "ctl-usbc-tcpci"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "tcpc",
+]
+
+[[package]]
+name = "ctl-usbc-tps6598x"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "usb-pd",
+]
+
+[[package]]
+name = "ctl-usbc-ucsi-acpi"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "ucsi",
 ]
 
 [[package]]
@@ -344,6 +683,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "intel-gbe"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
 name = "interprete"
 version = "0.1.0"
 dependencies = [
@@ -378,6 +725,14 @@ dependencies = [
  "biblioteca",
  "comun",
  "red",
+]
+
+[[package]]
+name = "nhi"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
 ]
 
 [[package]]
@@ -440,6 +795,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "realtek"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
 name = "red"
 version = "0.1.0"
 dependencies = [
@@ -492,6 +855,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tcpc"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "usb-pd",
+]
+
+[[package]]
 name = "teclado"
 version = "0.1.0"
 dependencies = [
@@ -502,6 +874,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ucsi"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
 name = "usb"
 version = "0.1.0"
 dependencies = [
@@ -509,6 +889,27 @@ dependencies = [
  "biblioteca",
  "comun",
  "red",
+]
+
+[[package]]
+name = "usb-anfitrion"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "usb-pd"
+version = "0.1.0"
+
+[[package]]
+name = "usb4"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "cripto",
 ]
 
 [[package]]

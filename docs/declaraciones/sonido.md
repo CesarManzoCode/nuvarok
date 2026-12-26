@@ -16,7 +16,7 @@ zonas_protegidas:
   - ruta: usuario/sonido/src/mezcla.rs#mezclar
     huella: ""
     motivo: "La posición que ve cada cliente sale de las marcas (hasta dónde del anillo llega lo ya tomado de cada flujo) y la mezcla solo espera a un cliente atrasado mientras quedan más de 20 ms por sonar. Cambiarlo da posiciones que adelantan al altavoz, vacíos falsos o silencio en todos por uno."
-  - ruta: usuario/video/src/audio.rs#encender
+  - ruta: usuario/controladores/video/amdgpu/src/dcn/v2_1/audio.rs#encender
     huella: ""
     motivo: "Las muestras van silenciadas hasta que el reloj, el formateador y el extremo están programados, y la presencia del extremo se apaga antes de escribirlo y se enciende al final: es lo que hace que el códec avise con los datos completos."
   - ruta: usuario/controladores-comun/codec-hda/src/ruta.rs#aplicar_volumen
@@ -51,7 +51,7 @@ lo que el administrador le entrega.
 Reproduce y captura sonido: varios clientes a la vez, cada uno en su formato y
 con su volumen, por la salida que pidan o por la preferida del momento, y pasa
 MIDI. Son dos partes: el servicio `sonido` (con sus módulos) y
-`usuario/video/src/audio.rs`, que enciende en la gráfica el audio de la salida
+`usuario/controladores/video/amdgpu/src/dcn/v2_1/audio.rs`, que enciende en la gráfica el audio de la salida
 HDMI o DisplayPort y que llama el servicio de [video](video.md)
 ([D-052](../decisiones/D-052.md)).
 
@@ -147,6 +147,23 @@ Los puertos que declare cada tarjeta; los bytes pasan tal cual. Varias
 conexiones pueden abrir el mismo puerto; cada una recibe todo lo que llegue
 (hasta 4 KiB sin leer; lo más viejo se pierde). Ninguna tarjeta escrita declara
 puertos todavía.
+
+### Audio HDMI/DP
+Lo del códec está en [codec-hda](codec-hda.md).
+
+**En la gráfica** (`usuario/controladores/video/amdgpu/src/dcn/v2_1/audio.rs`, DCN 2.1):
+`audio::encender(regs, salida, monitor)` para una salida que ya muestra su
+modo: reloj de muestras sacado del reloj de píxel (HDMI) o de la referencia de
+DisplayPort; formateador de audio del codificador, con N y CTS de la tabla de
+HDMI, número de canal en el estado de canal e infoframe (HDMI) o paquetes
+secundarios (DisplayPort); extremo de audio (altavoces, hasta 14 descriptores,
+identificación del monitor, retraso; las frecuencias multicanal que no caben en
+el borrado de la línea no se anuncian) y, al final, presencia y muestras.
+`audio::apagar` deshace. No guarda estado: qué extremo usa cada codificador lo
+lee de la gráfica. Un DVI (sin HDMI ni flujo DisplayPort) devuelve error.
+
+Sin presencia la salida figura `utilizable = 0` y su aviso trae el valor crudo
+del sensor; `ABRIR` devuelve `NoSoportado` con ese texto.
 
 ### Energía (`reposo.rs`)
 El servicio se suscribe a los eventos de energía con
@@ -265,7 +282,7 @@ declaración `ctl-sonido-<nombre>.md`.
 - `mezcla.rs#mezclar`: las marcas de posición y cuándo se deja de esperar.
 - `ruta.rs#aplicar_volumen`: el tope de 0 dB.
 - `memoria_dma.rs#vaciar_cache`: la coherencia de la caché con el DMA.
-- `video/src/audio.rs#encender`: silenciar, programar, presencia y sonar, en ese
+- `dcn/v2_1/audio.rs#encender` del módulo: silenciar, programar, presencia y sonar, en ese
   orden; lo que se escribe a un registro compartido conserva los bits ajenos.
 - Las disposiciones de `Peticion`, `Respuesta`, `Salida`, `Entrada`,
   `EventoSalida` y `PuertoMidiInfo` (tamaños comprobados al compilar): las

@@ -18,6 +18,8 @@ use crate::fallo::{Causa, Con, Fallo};
 pub struct Registros {
     base: usize,
     largo: usize,
+    /// Bytes mapeados antes de `base`.
+    antes: usize,
     _memoria: Option<Memoria>,
     /// `false` si es una parte de otros `Registros` (`parte`).
     propio: bool,
@@ -50,8 +52,15 @@ impl Registros {
 
     /// Mapea los primeros `largo` bytes de `memoria` como registros.
     pub fn de(memoria: Memoria, largo: usize) -> Result<Registros, Fallo> {
-        let base = nv::memoria::mapear(&memoria, 0, largo, mapeo::LEER | mapeo::ESCRIBIR).con("EspacioMapear de los registros")?;
-        Ok(Registros { base, largo, _memoria: Some(memoria), propio: true })
+        Registros::desde(memoria, 0, largo)
+    }
+
+    /// Como `de`, con los registros `antes` bytes después del comienzo de la
+    /// memoria (un recurso de ACPI que no empieza en una página).
+    pub fn desde(memoria: Memoria, antes: usize, largo: usize) -> Result<Registros, Fallo> {
+        let entero = antes.checked_add(largo).ok_or_else(|| Fallo::nuevo(Causa::Argumento, format!("{:#x} bytes de registros", largo)))?;
+        let inicio = nv::memoria::mapear(&memoria, 0, entero, mapeo::LEER | mapeo::ESCRIBIR).con("EspacioMapear de los registros")?;
+        Ok(Registros { base: inicio + antes, largo, antes, _memoria: Some(memoria), propio: true })
     }
 
     /// Una ventana dentro de estos registros, con sus desplazamientos desde 0.
@@ -66,7 +75,7 @@ impl Registros {
             largo,
             self.largo
         );
-        Registros { base: self.base + desde, largo, _memoria: None, propio: false }
+        Registros { base: self.base + desde, largo, antes: 0, _memoria: None, propio: false }
     }
 
     pub fn largo(&self) -> usize {
@@ -174,7 +183,7 @@ impl Drop for Registros {
     fn drop(&mut self) {
         if self.propio {
             // SEGURIDAD: el mapeo es propio y nadie más tiene su dirección.
-            let _ = unsafe { nv::memoria::desmapear(self.base, self.largo) };
+            let _ = unsafe { nv::memoria::desmapear(self.base - self.antes, self.antes + self.largo) };
         }
     }
 }

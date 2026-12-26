@@ -1,0 +1,113 @@
+---
+id: buses
+tipo: declaracion
+capa: pieza
+codigo: usuario/buses
+depende_de: [comun, biblioteca, administrador, controlador, catalogo, anfitrion, aparatos, usbc]
+decisiones: [D-011, D-012, D-017, D-021, D-029, D-031, D-035, D-061]
+errores: [E-045, E-314]
+zonas_protegidas:
+  - ruta: usuario/buses/src/concesion.rs#puertos
+    huella: ""
+    motivo: "Qué puertos y memoria del chipset, fuera de los BAR, se conceden a un controlador. Conceder de más deja que un módulo escriba en registros que apagan o dañan la máquina."
+  - ruta: usuario/buses/src/sondeo.rs#memorias
+    huella: ""
+    motivo: "Lee direcciones de un SMBus sin saber qué hay. Solo lecturas y solo 0x50 a 0x57: tocar otras puede cambiar voltajes, proteger memorias o dejar una SPD inservible."
+---
+
+# buses
+
+Servicio de los buses del equipo que no son PCI ni USB (`buses.elf`): I²C, SMBus, SPI,
+GPIO, serie, SDIO, virtio y VMBus. Carga sus módulos (familia `buses` de
+[controlador](controlador.md)), publica lo que cuelga de cada uno en el
+[administrador](administrador.md) y atiende por ellos al AML. Investigación:
+[I-064](../investigacion/externa/I-064.md).
+
+## Qué hace y qué promete
+
+### Partes
+| Archivo | Para qué |
+|---|---|
+| `servicio` | el bucle: puerto, energía y clientes |
+| `familias` | la tabla de lo que aloja (`FAMILIAS`) y el trait `Hospedada` |
+| `equipo` | la familia `buses`: sus controladores, con el gestor común |
+| `hijos` | encuentra lo que cuelga de cada bus, lo publica y lo entrega |
+| `pines` | un controlador GPIO como fuente de interrupciones del núcleo |
+| `espacios` | los espacios GeneralPurposeIo y GenericSerialBus del AML |
+| `lineas` | las líneas GPIO, para el ACPI, el AML y las interrupciones |
+| `sondeo` | las memorias SPD de los SMBus |
+| `concesion` | los registros del chipset que no están en un BAR |
+| `enlace_usbc` | da a `usbc` ([usbc](usbc.md)) sus aparatos |
+
+### Cuándo corre
+Solo si la lista del administrador tiene un aparato que el catálogo da a `buses` o
+`usbc` (`Cuando::ConAparato` en [anfitrion](anfitrion.md)). Pide los recursos `puertos` y
+`memoria-chipset`; sin ellos solo faltan los SMBus que los usan.
+
+### Lo que publica
+| De qué | Ruta | Con qué se elige |
+|---|---|---|
+| aparato del ACPI en I²C, SPI o serie | `i2c:`, `spi:`, `serie:` y su ruta del ACPI (`#1`… las demás conexiones) | `_HID`, `_CID` y `compatible` de su `_DSD` |
+| controlador GPIO | `gpio:` y su ruta del ACPI, o la suya | `gpio/controlador` |
+| puerto serie sin nada | `serie:<controlador>/<lugar>` | `serie/puerto` |
+| función SDIO, virtio, VMBus | `sdio:`, `virtio:`, `vmbus:` | sus identificadores |
+| memoria SPD | `i2c:<controlador>/<lugar>/<dirección>` | `i2c/spd5118`, `i2c/ee1004`, `i2c/spd` |
+
+- La dirección, la velocidad, la selección y el modo salen del `_CRS`; un cliente solo
+  habla con su aparato. Su manija del ACPI va con él, y se enciende (D0) al abrirlo.
+- Se esperan los controladores que nombra `_DEP`, si todavía pueden llegar, hasta 30 s.
+- Al irse un controlador se retira lo suyo; sus clientes reciben `Ausente`.
+
+### Al AML
+- GPIO: lee y escribe líneas. Una que ya interrumpe se comparte, no se reconfigura.
+- Bus serie: los diez protocolos de `AccessAttrib` en I²C; en SPI y serie, solo los
+  crudos. Un fallo del aparato va en el estado del búfer, como espera el AML.
+
+### Suspensión
+Al dormir se espera, hasta 2 s, a que los clientes digan que están quietos; duermen los
+controladores y los GPIO al final. Al despertar, al revés. Uno que no se reanuda se
+suelta y se vuelve a pedir.
+
+### Concesión
+Un controlador PCI que en el catálogo figura también como `pci-puertos/vvvv:dddd` recibe
+`AparatoModulo::Otro` con un `PciConcedido`. Se conceden: 0xCD6 (2 puertos), un bloque
+de 9 puertos desde 0x400 fuera de la configuración PCI, y 4 KiB en 0xFED80000.
+
+### Órdenes
+`Cliente::estado()` y `Cliente::orden("<familia> <orden>")`: `buses lista`,
+`buses diario <controlador>`, `buses recuperar <controlador>`; las de `usbc` las lista
+`usbc ayuda`.
+
+### Cómo se agrega una familia
+Un archivo con un tipo que implemente `Hospedada`, su línea en `FAMILIAS` y su nombre en
+`familias` del manejador `buses` de `anfitrion`. Thunderbolt va en `thunderbolt.rs`.
+
+## Se toca libremente
+Textos, órdenes, plazos y las familias alojadas.
+
+## No tocar sin revisar
+Las dos zonas protegidas.
+
+## Dónde tener más cuidado
+- El hilo principal atiende interrupciones: lo que espera (AML, administrador, bus) va en
+  otro hilo.
+- Los módulos de `buses` quedan cargados para siempre: sus objetos viven en otros hilos.
+- La copia de la manija del ACPI de un controlador que no arrancó se suelta enseguida: si
+  no, el intento siguiente recibe `Ocupado`.
+
+### Lo que falta
+- Nada se compiló ni se probó.
+- Un aparato del ACPI que aparece después del arranque no se ve: el administrador los
+  enumera una vez.
+- Un `GpioInt` que debe despertar al sistema interrumpe, pero no despierta: `LineaGpio` no
+  lo tiene.
+- El espacio SMBus del AML (0x04): nadie lo atiende.
+- SPI de tres hilos, y serie con paridad de marca o espacio o con parada y media:
+  `NoSoportado`.
+- El módulo de una función PCI no recibe su aparato del ACPI: el I²C de LPSS por PCI usa
+  tiempos de perfil.
+- Al cerrar un aparato no se apaga: queda en D0.
+- PEC por un aparato publicado: `NoSoportado`.
+
+## Pruebas
+Ninguna propia. Al arrancar, `inicio` lo lanza si hay un aparato para él.

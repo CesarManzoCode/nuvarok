@@ -325,7 +325,8 @@ Formatos: `comun::aparatos_acpi` y `comun::recursos_acpi`. Investigación:
 - `AcpiAparatoOperar`: energía D0 a D3 frío (`acpi/energia.rs`: `_PRx`,
   `_PSx` y recursos de energía con cuenta de usos; no se apaga uno que
   nombra un aparato sin dueño), `_SRS`, `_DIS`, `Notify` a un puerto y
-  despertar por `_PRW` o, en el reposo activo, por sus interrupciones.
+  despertar por `_PRW` o, en el reposo activo, por sus interrupciones; y decir
+  si tiene un método sin evaluarlo (`EXISTE`).
 - `AcpiEspacioAtender` da un canal por el que llegan los accesos del AML
   (`PedidoEspacio` → `RespuestaEspacio`, 3 s). Cerrarlo deja de atender.
 - Pines (`acpi/gpio.rs`): el controlador se registra con sus pines y un

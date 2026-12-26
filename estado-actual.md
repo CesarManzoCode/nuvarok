@@ -475,11 +475,11 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] Reposo y frecuencia (HWP, CPPC, estados P), contadores, núcleos híbridos, varios zócalos y NUMA; falta PEBS, IBS, LBR y desborde de contadores, estados P de K8, y procesadores y memoria en caliente ([energia](docs/declaraciones/energia.md), [medicion](docs/declaraciones/medicion.md))
   - [~] Controlador embebido, aparatos ACPI, GPIO y suspensión moderna (S0ix)
 - [ ] 31. Buses
-  - [ ] USB: EHCI
-  - [ ] USB: OHCI
-  - [ ] USB: UHCI
+  - [~] USB: EHCI; falta el arreglo del PLL de AMD y el de SB700 ([ctl-usb-ehci](docs/declaraciones/ctl-usb-ehci.md))
+  - [~] USB: OHCI; faltan los arreglos de SB700/SB800, NSC, OPTi ([ctl-usb-ohci](docs/declaraciones/ctl-usb-ohci.md))
+  - [~] USB: UHCI ([ctl-usb-uhci](docs/declaraciones/ctl-usb-uhci.md))
   - [ ] USB: particularidades de xHCI por fabricante
-  - [ ] USB-C: UCSI y Power Delivery
+  - [~] USB-C: UCSI, Power Delivery y controladores de puerto; falta ANX74xx (sin documentación de sus registros) ([usbc](docs/declaraciones/usbc.md))
   - [ ] USB4 y Thunderbolt 3, 4 y 5 con túneles
   - [ ] I2C y SMBus de Intel y AMD
   - [ ] SPI de Intel y AMD
@@ -501,9 +501,9 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [ ] Unidades ópticas
   - [ ] Cintas
 - [ ] 33. Red por cable
-  - [ ] Interfaz común y Realtek 8168
-  - [ ] Intel e1000, e1000e, I219
-  - [ ] Intel igb, igc (I210, I225, I226)
+  - [~] Interfaz común y Realtek 8168 ([controlador](docs/declaraciones/controlador.md))
+  - [~] Intel e1000, e1000e, I219; falta CE4100 y el ahorro ULP al suspender ([intel-gbe](docs/declaraciones/intel-gbe.md))
+  - [~] Intel igb, igc (I210, I225, I226); falta PTP y SR-IOV ([intel-gbe](docs/declaraciones/intel-gbe.md))
   - [ ] Intel ixgbe
   - [ ] Intel i40e e ice (E810)
   - [ ] Realtek 8139

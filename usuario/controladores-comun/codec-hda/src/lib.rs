@@ -680,7 +680,7 @@ impl CodecSonido for CodecGenerico {
         let ff = leido(self.bus.v4(conv, V4_LEER_FORMATO, 0));
         texto.push_str(&format!(". Conversor {:#04x}: flujo y canal {}, formato {}", conv, lf, ff));
         if digital {
-            texto.push_str(". El reloj de muestras de un puerto HDMI/DP lo da el bloque de audio de la gráfica y lo programa el servicio de video (video::audio)");
+            texto.push_str(". El reloj de muestras de un puerto HDMI/DP lo da el bloque de audio de la gráfica y lo programa el servicio de video con el módulo de esa gráfica");
             if !presente {
                 texto.push_str(". ");
                 texto.push_str(SIN_PRESENCIA);
