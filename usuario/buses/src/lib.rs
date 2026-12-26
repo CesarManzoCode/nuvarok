@@ -45,10 +45,11 @@ use biblioteca::interfaz::TipoRecurso;
 
 /// Nombre del recurso de puertos de E/S en el mensaje inicial.
 pub const RECURSO_PUERTOS: &str = "puertos";
-/// El de memoria física.
-pub const RECURSO_MEMORIA: &str = "memoria-fisica";
+/// El de memoria física. No se llama como el de `video`: en un `anfitrion` los
+/// recursos se reparten por su nombre.
+pub const RECURSO_MEMORIA: &str = "memoria-chipset";
 
 /// Lo que hace falta para los controladores del chipset cuyos registros no están
 /// en un BAR (`concesion`).
-pub static RECURSOS: [(TipoRecurso, &str); 2] =
+pub const RECURSOS: [(TipoRecurso, &str); 2] =
     [(TipoRecurso::PuertosEs, RECURSO_PUERTOS), (TipoRecurso::MemoriaFisica, RECURSO_MEMORIA)];

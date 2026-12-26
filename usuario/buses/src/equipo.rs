@@ -113,7 +113,7 @@ fn conceder(catalogo: &Catalogo, concesionario: &Arc<Concesionario>, e: &Entrada
 
 pub(crate) fn crear(e: &mut Entorno<'_>) -> Result<Box<dyn Hospedada>, Fallo> {
     let manijas: Manijas = Arc::new(Mutex::new(Vec::new()));
-    let concesionario = Concesionario::nuevo(e.recursos);
+    let concesionario = Concesionario::nuevo(e.recursos, e.conectar()?);
     let entregar = al_entregar(e.conectar()?, Arc::clone(&e.catalogo), concesionario, Arc::clone(&manijas));
     let gpio: Arc<dyn FuenteGpio> = Arc::clone(&e.lineas) as Arc<dyn FuenteGpio>;
     let ajustes = Ajustes {

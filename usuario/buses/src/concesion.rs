@@ -8,6 +8,7 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
+use administrador::Cliente as Administrador;
 use biblioteca as nv;
 use controlador::buses::acpi::PuertosEs;
 use controlador::buses::concesion::Concesion;
@@ -36,15 +37,16 @@ const CONFIGURACION_PCI: core::ops::Range<u32> = 0xcf8..0xd00;
 pub(crate) struct Concesionario {
     puertos: Option<Recurso>,
     memoria: Option<Recurso>,
+    administrador: Administrador,
     /// Rangos habilitados y cuántos los usan: el núcleo no lleva la cuenta.
     habilitados: Mutex<Vec<(u16, u16, u32)>>,
 }
 
 impl Concesionario {
-    pub fn nuevo(recursos: &mut Vec<(String, Recurso)>) -> Arc<Concesionario> {
+    pub fn nuevo(recursos: &mut Vec<(String, Recurso)>, administrador: Administrador) -> Arc<Concesionario> {
         let mut sacar = |nombre: &str| recursos.iter().position(|(n, _)| n == nombre).map(|i| recursos.swap_remove(i).1);
         let (puertos, memoria) = (sacar(RECURSO_PUERTOS), sacar(RECURSO_MEMORIA));
-        Arc::new(Concesionario { puertos, memoria, habilitados: Mutex::new(Vec::new()) })
+        Arc::new(Concesionario { puertos, memoria, administrador, habilitados: Mutex::new(Vec::new()) })
     }
 }
 
@@ -106,5 +108,10 @@ impl Concesion for Puerta {
         }
         let recurso = self.0.memoria.as_ref().ok_or_else(|| Fallo::no_soportado("conceder memoria sin su recurso"))?;
         Memoria::fisica(recurso, base, largo).con("MemoriaFisica")
+    }
+
+    fn hay_pci(&self, fabricante: u16, aparato: u16) -> Result<bool, Fallo> {
+        let (lista, _) = self.0.administrador.listar().con("administrador: LISTAR")?;
+        Ok(lista.iter().any(|e| e.es_pci() && (e.fabricante, e.aparato) == (fabricante, aparato)))
     }
 }
