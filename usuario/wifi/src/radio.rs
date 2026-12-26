@@ -763,7 +763,7 @@ impl Radio {
     /// El firmware se cayó y volvió: se perdió lo puesto y se empieza de nuevo.
     fn rearrancado(&mut self, motivo: &str) {
         self.quejarse("el firmware del chip se cayó y volvió a arrancar", motivo);
-        let punto = self.punto.take().map(|p| p.pedido);
+        let punto = self.punto.take().map(|p| p.pedido.clone());
         self.olvidar_puesto();
         self.busqueda = None;
         self.proximo_intento = 0;
@@ -897,7 +897,7 @@ impl Radio {
         let r = self.chip.reanudar().map_err(|f| format!("{}", f))?;
         self.anotar(format!("reanudada: {}{}", if r.retomado { "volvió a tomar el chip; " } else { "" }, r.notas.join("; ")));
         if r.retomado {
-            let punto = self.punto.take().map(|p| p.pedido);
+            let punto = self.punto.take().map(|p| p.pedido.clone());
             self.olvidar_puesto();
             self.region = Region::default();
             if self.encendida {

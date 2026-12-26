@@ -173,7 +173,7 @@ impl Radio {
             dtim: 2,
             propias: self.banda(canal.banda).map(|b| Propias::de(b, &canal, true)).unwrap_or_default(),
             seguridad: seguridad_de(&pedido),
-            uapsd: false,
+            uapsd: !self.firmware(),
             con_b: false,
             sin_ht: false,
             color: azar::<1>().map_or(1, |b| 1 + b[0] % 63),
@@ -594,7 +594,7 @@ impl Radio {
         let cuantas = match (uapsd, o.e.por_servicio) {
             (false, _) => 1,
             (true, 0) => usize::MAX,
-            (true, n) => usize::from(n) * 2,
+            (true, n) => usize::from(n),
         };
         let mut lote = Vec::new();
         while lote.len() < cuantas
