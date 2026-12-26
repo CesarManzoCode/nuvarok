@@ -19,6 +19,7 @@ use crate::interrupcion::{Causas, Mascara};
 use crate::ordenes::ColaOrdenes;
 use crate::recibir::{AnilloRx, Paq};
 use crate::reg::*;
+use crate::volcado::Tablas;
 
 /// Cómo se identifica el chip.
 #[derive(Clone, Copy, Debug, Default)]
@@ -100,6 +101,8 @@ pub struct Transporte {
     pub(crate) tabla_bytes: Option<Coherente>,
     pub(crate) tibio: Option<Coherente>,
     pub(crate) scd: u32,
+    /// Dónde deja escritos sus errores el firmware que corre.
+    pub tablas: Tablas,
 }
 
 impl Transporte {
@@ -150,6 +153,7 @@ impl Transporte {
             tabla_bytes: None,
             tibio: None,
             scd: 0,
+            tablas: Tablas::default(),
         };
         t.identificar()?;
         Ok(t)
