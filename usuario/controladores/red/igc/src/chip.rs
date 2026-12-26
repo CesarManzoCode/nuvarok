@@ -9,10 +9,11 @@ use controlador::familias::red::{EstadoEnlace, Negociar, velocidades};
 use controlador::modulo::Diario;
 use controlador::{Fallo, espera};
 use intel_gbe::anillos::Formato;
+use intel_gbe::nvm;
 use intel_gbe::phy::Phy;
 use intel_gbe::regs::{self as r, Regs};
 use intel_gbe::semaforo::Cerrojo;
-use intel_gbe::{Msix, Rasgos, Variante, estado_de_status};
+use intel_gbe::{Msix, Rasgos, Trocear, Variante, estado_de_status};
 
 const CTRL_REINICIAR_APARATO: u32 = 1 << 29;
 const IPCNFG_EEE: u32 = (1 << 2) | (1 << 3) | (1 << 4);
@@ -43,6 +44,10 @@ impl Chip {
             tipg: None,
             mrqc: 2,
             reta_bit: 0,
+            colas_c000: true,
+            sin_aspm: 0,
+            vaciar_anillos: false,
+            trocear: Trocear::default(),
         };
         Chip { phy: None, rasgos }
     }
@@ -91,9 +96,14 @@ impl Variante for Chip {
         e
     }
 
-    fn cambio(&mut self, regs: &Regs, enlace: EstadoEnlace, _diario: &mut Diario) {
-        let atender = enlace.arriba && self.phy.is_some_and(|p| p.atender_pausas(regs));
-        regs.cambiar(r::CTRL, r::CTRL_RFCE, if atender { r::CTRL_RFCE } else { 0 });
+    fn pausas(&mut self, regs: &Regs) -> (bool, bool) {
+        self.phy.map_or((false, false), |p| p.pausas(regs))
+    }
+
+    /// 34 KiB de búfer de recepción; sitio para la trama y la más larga (0x2600).
+    fn umbrales(&mut self, _regs: &Regs, marco: u32) -> (u32, u32, u16) {
+        let alto = (34 * 1024u32).saturating_sub(marco + 0x2600) & !15;
+        (alto, alto.saturating_sub(16), 0xffff)
     }
 
     fn negociar(&mut self, regs: &Regs, como: Negociar) -> Result<(), Fallo> {
@@ -103,8 +113,8 @@ impl Variante for Chip {
         }
     }
 
-    fn mac_nvm(&mut self, _aparato: &Aparato, _regs: &Regs) -> Result<[u8; 6], Fallo> {
-        Err(Fallo::no_soportado("leer la NVM del I225/I226 (la MAC la carga el chip en RAL0)"))
+    fn mac_nvm(&mut self, _aparato: &Aparato, regs: &Regs) -> Result<[u8; 6], Fallo> {
+        nvm::mac_de_palabras(|p| nvm::leer_eerd_i225(regs, p))
     }
 
     fn describir(&self, regs: &Regs) -> String {

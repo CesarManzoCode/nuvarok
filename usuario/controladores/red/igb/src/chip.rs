@@ -13,7 +13,7 @@ use intel_gbe::nvm::{self, Eerd};
 use intel_gbe::phy::Phy;
 use intel_gbe::regs::{self as r, Regs};
 use intel_gbe::semaforo::Cerrojo;
-use intel_gbe::{Msix, Rasgos, Variante, estado_de_status};
+use intel_gbe::{Msix, Rasgos, Trocear, Variante, estado_de_status};
 
 /// En orden de antigüedad: las comparaciones `>=` cuentan con él.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -66,6 +66,10 @@ const CTRL_EXT_SDP3: u32 = 1 << 7;
 const CTRL_EXT_I2C: u32 = 1 << 25;
 const MDICNFG_EXTERNO: u32 = 1 << 31;
 const PCS_EN: u32 = 1 << 3;
+const PCS_ENLACE_ARRIBA: u32 = 1 << 0;
+const PCS_FORZAR_ENLACE: u32 = 1 << 5;
+const PCS_FORZAR_PAUSAS: u32 = 1 << 7;
+const PCS_AN_PLAZO: u32 = 1 << 18;
 const PCS_1000: u32 = 1 << 2;
 const PCS_COMPLETO: u32 = 1 << 3;
 const PCS_FORZAR: u32 = 1 << 4;
@@ -77,6 +81,8 @@ const EEER_LPI: u32 = (1 << 16) | (1 << 17) | (1 << 18);
 pub struct Chip {
     modelo: Modelo,
     medio: Medio,
+    /// El modo de enlace que pone la placa, antes de mirar el módulo SFP.
+    de_placa: Medio,
     funcion: u32,
     phy: Option<Phy>,
     rasgos: Rasgos,
@@ -116,8 +122,12 @@ impl Chip {
             tipg: None,
             mrqc: 2,
             reta_bit: if modelo == Modelo::E82575 { 6 } else { 0 },
+            colas_c000: false,
+            sin_aspm: 0,
+            vaciar_anillos: false,
+            trocear: Trocear::default(),
         };
-        Chip { modelo, medio, funcion, phy: None, rasgos }
+        Chip { modelo, medio, de_placa: medio, funcion, phy: None, rasgos }
     }
 
     fn cerrojo(&self) -> Cerrojo {
@@ -131,18 +141,97 @@ impl Chip {
 
     /// El PCS del MAC, para SerDes, KX y SGMII.
     fn preparar_pcs(&self, regs: &Regs) {
-        regs.cambiar(r::CTRL_EXT, CTRL_EXT_SDP3, 0);
+        regs.cambiar(r::CTRL_EXT, CTRL_EXT_SDP3, CTRL_EXT_I2C);
         regs.cambiar(r::CTRL, 0, r::CTRL_SLU);
-        regs.cambiar(r::PCS_CFG0, 0, PCS_EN);
-        if self.medio == Medio::Kx {
-            // Sin autonegociación en el fondo de la placa: 1000 completo fijo.
-            regs.cambiar(r::CTRL, r::CTRL_VELOCIDAD, (2 << 8) | r::CTRL_FRCSPD | r::CTRL_FRCDPLX | r::CTRL_FD);
-            regs.cambiar(r::PCS_LCTL, PCS_AN, PCS_1000 | PCS_COMPLETO | PCS_FORZAR);
-        } else {
-            regs.cambiar(r::CTRL, r::CTRL_FRCSPD | r::CTRL_FRCDPLX, 0);
-            regs.cambiar(r::PCS_LCTL, PCS_FORZAR, PCS_AN | PCS_REINICIAR_AN);
+        if matches!(self.modelo, Modelo::E82575 | Modelo::E82576) {
+            // SWDPIN0 y 1, y que CONNSW avise de señal en el SerDes.
+            regs.cambiar(r::CTRL, 0, (1 << 18) | (1 << 19));
+            regs.cambiar(r::CONNSW, 0, 1 << 2);
         }
+        regs.cambiar(r::PCS_CFG0, 0, PCS_EN);
+        let mut lctl = regs.leer(r::PCS_LCTL) & !(PCS_AN | PCS_ENLACE_ARRIBA | PCS_FORZAR | PCS_FORZAR_ENLACE);
+        if self.medio == Medio::Sgmii {
+            regs.cambiar(r::CTRL, r::CTRL_FRCSPD | r::CTRL_FRCDPLX, 0);
+            lctl &= !PCS_AN_PLAZO;
+            lctl |= PCS_AN | PCS_REINICIAR_AN;
+        } else {
+            // SerDes y KX van siempre a 1000 dúplex completo; KX sin autonegociar.
+            regs.cambiar(r::CTRL, r::CTRL_VELOCIDAD, (2 << 8) | r::CTRL_FRCSPD | r::CTRL_FRCDPLX | r::CTRL_FD);
+            lctl |= PCS_1000 | PCS_COMPLETO;
+            if self.medio == Medio::Kx {
+                lctl |= PCS_FORZAR | PCS_FORZAR_PAUSAS;
+            } else {
+                lctl = lctl & !PCS_FORZAR_PAUSAS | PCS_AN | PCS_REINICIAR_AN;
+            }
+        }
+        regs.escribir(r::PCS_LCTL, lctl);
         regs.asentar();
+    }
+
+    /// Un byte de la EEPROM del módulo SFP, por el I²C del chip.
+    fn byte_sfp(regs: &Regs, donde: u16) -> Result<u8, Fallo> {
+        // Orden de lectura (bit 27), dirección en los bits 16 y siguientes;
+        // listo en el 29 y error en el 31.
+        regs.escribir(r::I2CCMD, (u32::from(donde) << 16) | (1 << 27));
+        let v = regs.esperar("leer la EEPROM del módulo SFP", 20_000, r::I2CCMD, 1 << 29, 1 << 29)?;
+        if v & (1 << 31) != 0 {
+            return Err(Fallo::protocolo("el módulo SFP no contesta por I²C"));
+        }
+        Ok(v as u8)
+    }
+
+    /// Qué hay en la jaula SFP: decide entre SerDes (1000BASE-X) y SGMII
+    /// (100BASE-FX o 1000BASE-T). Sin módulo queda lo que dice la placa.
+    fn mirar_sfp(&mut self, regs: &Regs, diario: &mut Diario) {
+        regs.cambiar(r::CTRL_EXT, CTRL_EXT_SDP3, CTRL_EXT_I2C);
+        espera::pausa_ms(20);
+        let leido = Self::byte_sfp(regs, 0).and_then(|tipo| Self::byte_sfp(regs, 6).map(|clases| (tipo, clases)));
+        match leido {
+            // Tipo 2 (SFF) o 3 (SFP). Clases: bit 0 SX, 1 LX, 3 T, 4 100LX, 5 FX.
+            Ok((2 | 3, clases)) => {
+                if clases & 0x03 != 0 {
+                    self.medio = Medio::Serdes;
+                } else if clases & 0x38 != 0 {
+                    self.medio = Medio::Sgmii;
+                }
+                diario.anotar(format!("módulo SFP de clases {:#04x}: {:?}", clases, self.medio));
+            }
+            Ok((tipo, _)) => diario.anotar(format!("módulo de tipo {:#04x}, no es SFP", tipo)),
+            Err(f) => diario.anotar(format!("sin módulo SFP legible: {}", f)),
+        }
+        self.rasgos.velocidades = match self.medio {
+            Medio::Cobre | Medio::Sgmii => velocidades::M10 | velocidades::M100 | velocidades::G1,
+            Medio::Kx | Medio::Serdes => velocidades::G1,
+        };
+    }
+
+    /// La MAC de la iNVM del I211: registros desde 0x12120, cada uno con el
+    /// tipo (bits 2:0), la palabra (15:9) y el dato (31:16).
+    fn mac_invm(regs: &Regs) -> Result<[u8; 6], Fallo> {
+        let mut palabras: [Option<u16>; 3] = [None; 3];
+        let mut n = 0usize;
+        while n < 64 {
+            let v = regs.leer(0x12120 + 4 * n);
+            match v & 7 {
+                0 => break,
+                // Palabra autocargada.
+                1 => {
+                    if let Some(p) = palabras.get_mut(((v >> 9) & 0x7f) as usize)
+                        && p.is_none()
+                    {
+                        *p = Some((v >> 16) as u16);
+                    }
+                }
+                // Un registro autocargado ocupa uno más; una firma, ocho.
+                2 => n += 1,
+                4 => n += 8,
+                _ => {}
+            }
+            n += 1;
+        }
+        nvm::mac_de_palabras(|p| {
+            palabras.get(usize::from(p)).copied().flatten().ok_or_else(|| Fallo::protocolo("la iNVM del I211 no trae la MAC"))
+        })
     }
 
     fn preparar_phy(&mut self, regs: &Regs, como: Negociar, diario: &mut Diario) -> Result<(), Fallo> {
@@ -168,6 +257,12 @@ impl Variante for Chip {
     }
 
     fn preparar(&mut self, _aparato: &Aparato, regs: &Regs, como: Negociar, diario: &mut Diario) -> Result<(), Fallo> {
+        // Con jaula SFP (SerDes, o SGMII sin MDIO externo) manda el módulo.
+        let externo = self.modelo >= Modelo::E82580 && regs.leer(r::MDICNFG) & MDICNFG_EXTERNO != 0;
+        if self.de_placa == Medio::Serdes || (self.de_placa == Medio::Sgmii && !externo) {
+            self.medio = self.de_placa;
+            self.mirar_sfp(regs, diario);
+        }
         match self.medio {
             Medio::Cobre => {
                 regs.cambiar(r::CTRL, r::CTRL_FRCSPD | r::CTRL_FRCDPLX, r::CTRL_SLU);
@@ -213,9 +308,22 @@ impl Variante for Chip {
         }
     }
 
-    fn cambio(&mut self, regs: &Regs, enlace: EstadoEnlace, _diario: &mut Diario) {
-        let atender = enlace.arriba && self.phy.is_some_and(|p| p.atender_pausas(regs));
-        regs.cambiar(r::CTRL, r::CTRL_RFCE, if atender { r::CTRL_RFCE } else { 0 });
+    fn pausas(&mut self, regs: &Regs) -> (bool, bool) {
+        self.phy.map_or((false, false), |p| p.pausas(regs))
+    }
+
+    /// El búfer de recepción lo dice `RXPBS` (82576 en adelante); las marcas
+    /// dejan sitio a la trama y a la más larga posible (0x2600).
+    fn umbrales(&mut self, regs: &Regs, marco: u32) -> (u32, u32, u16) {
+        const TABLA: [u32; 11] = [36, 72, 144, 1, 2, 4, 8, 16, 35, 70, 140];
+        let rxpbs = regs.leer(r::RXPBS);
+        let kib = match self.modelo {
+            Modelo::E82576 => rxpbs & 0x7f,
+            Modelo::E82580 | Modelo::I350 | Modelo::I354 => TABLA.get((rxpbs & 0xf) as usize).copied().unwrap_or(0),
+            Modelo::E82575 | Modelo::I210 | Modelo::I211 => 34,
+        };
+        let alto = (kib * 1024).saturating_sub(marco + 0x2600) & !15;
+        (alto, alto.saturating_sub(16), 0xffff)
     }
 
     fn negociar(&mut self, regs: &Regs, como: Negociar) -> Result<(), Fallo> {
@@ -227,7 +335,7 @@ impl Variante for Chip {
 
     fn mac_nvm(&mut self, _aparato: &Aparato, regs: &Regs) -> Result<[u8; 6], Fallo> {
         if self.modelo == Modelo::I211 {
-            return Err(Fallo::no_soportado("leer la iNVM del I211 (la MAC la carga el chip en RAL0)"));
+            return Self::mac_invm(regs);
         }
         // Desde el 82580 cada puerto tiene su bloque; antes, el segundo suma uno.
         let base = if self.modelo >= Modelo::E82580 && self.funcion != 0 { 0x40 + 0x40 * self.funcion as u16 } else { 0 };

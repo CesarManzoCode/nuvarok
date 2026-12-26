@@ -11,7 +11,8 @@ mod chip;
 use alloc::boxed::Box;
 
 use controlador::familias::red::{ControladorRed, Red};
-use controlador::{Contexto, Fallo, Regla};
+use controlador::pci::capacidades::Capacidades;
+use controlador::{Con, Contexto, Fallo, Regla};
 use intel_gbe::{INTEL, Motor};
 
 use chip::{Chip, Modelo};
@@ -43,5 +44,8 @@ controlador::modulo! {
 
 fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorRed>, Fallo> {
     let modelo = Modelo::de(contexto.dato)?;
-    Motor::iniciar(contexto, modelo == Modelo::E82542, |_, regs, _| Ok(Chip::nuevo(modelo, regs)))
+    Motor::iniciar(contexto, modelo == Modelo::E82542, |aparato, regs, _| {
+        let id = Capacidades::de(aparato).leer16(2).con("leer el identificador del chip")?;
+        Ok(Chip::nuevo(modelo, id, regs))
+    })
 }
