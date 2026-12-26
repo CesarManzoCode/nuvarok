@@ -234,6 +234,7 @@ impl ControladorRed for Ejemplo {
 ### Módulos que hay
 - `ctl-red-rtl8168`: Realtek RTL8168/8111 (`10ec:8168`), el Ethernet de la máquina de
   César. Lo que hace: [red](red.md) e [I-028](../investigacion/externa/I-028.md).
+- `ctl-video-amdgpu`: la Radeon Cezanne (`1002:1638`): [ctl-video-amdgpu](ctl-video-amdgpu.md).
 
 ## Se toca libremente
 Los módulos (menos lo protegido), los textos, y agregar reglas, ayudas o familias.
@@ -248,11 +249,11 @@ Las tres zonas protegidas. Tampoco el nombre `nuvarok_modulo` ni las opciones de
   comprueba antes que la familia de la ficha sea la suya.
 
 ### Lo que falta
-- Solo la familia `red` tiene trait. Las demás son un archivo con su propósito: un
+- Solo las familias `red` y `video` tienen trait. Las demás son un archivo con su propósito: un
   módulo suyo no se puede escribir hasta ponerlo.
 - Ningún servicio entrega todavía aparatos que no sean PCI: los traits de `buses`
   están y nadie los implementa.
-- `disco`, `usb`, `sonido` y `video` no cargan módulos: usan sus controladores de siempre.
+- `disco`, `usb` y `sonido` no cargan módulos: usan sus controladores de siempre.
 
 ## Pruebas
 Sección «catálogo de controladores» y «red por la Ethernet de la máquina» de

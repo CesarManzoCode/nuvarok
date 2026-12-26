@@ -46,8 +46,8 @@ controlador y los otros recibían `Ocupado` ([E-045](../errores/E-045.md)).
   `sonido`, `video`), su archivo propio en el paquete de arranque, cómo llama su
   programa propio a la conexión con el administrador, `usa` (qué aparatos de
   la lista del administrador maneja; cada manejador la define junto a sus
-  constantes: `disco::usa`, `usb::usa`, `sonido::usa`, `video::usa`), `familias` (de qué familias de
-  módulos es: maneja además los aparatos que el catálogo les asigna; hoy, `red`), `cuando`
+  constantes: `disco::usa`, `usb::usa`, `sonido::usa`), `familias` (de qué familias de
+  módulos es: maneja además los aparatos que el catálogo les asigna; hoy, `red` y `video`), `cuando`
   (si se lanza siempre o solo con un aparato suyo; hoy, todos siempre),
   los `recursos` de más que pide (el video: `pantalla` y `memoria-fisica`), qué
   `archivos` usa (el video: su microcódigo `gpu-*.bin`), `cliente_de` (el
