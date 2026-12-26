@@ -67,6 +67,23 @@ fn chip_de(familia: Familia, nombre: &'static str) -> Chip {
     Chip { familia, nombre, pantalla, graficos, discreta: familia == Dg1, tuberias }
 }
 
+/// El firmware del microcontrolador de pantalla de cada familia.
+fn dmc_de(familia: Familia) -> &'static [&'static str] {
+    use Familia::*;
+    match familia {
+        Skylake => &["i915/skl_dmc_ver1_27.bin"],
+        KabyLake | CoffeeLake | CometLake => &["i915/kbl_dmc_ver1_04.bin"],
+        Broxton => &["i915/bxt_dmc_ver1_07.bin"],
+        GeminiLake => &["i915/glk_dmc_ver1_04.bin"],
+        IceLake | ElkhartLake | JasperLake => &["i915/icl_dmc_ver1_09.bin"],
+        TigerLake => &["i915/tgl_dmc_ver2_12.bin"],
+        RocketLake => &["i915/rkl_dmc_ver2_03.bin"],
+        Dg1 => &["i915/dg1_dmc_ver2_02.bin"],
+        AlderLakeS | RaptorLakeS => &["i915/adls_dmc_ver2_01.bin"],
+        _ => &["i915/adlp_dmc.bin", "i915/adlp_dmc_ver2_16.bin"],
+    }
+}
+
 fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
     use Familia::*;
     let dato = contexto.dato;
@@ -86,7 +103,7 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
         Broxton | GeminiLake => Box::new(RelojFijo),
         _ => Box::new(icl::Combo::nuevo(familia)),
     };
-    intel_graficas::iniciar(contexto, chip_de(familia, nombre), plataforma)
+    intel_graficas::iniciar(contexto, chip_de(familia, nombre), plataforma, dmc_de(familia))
 }
 
 controlador::modulo! {
@@ -284,6 +301,18 @@ controlador::modulo! {
         Regla::pci(INTEL, 0xa7aa).dato(16),
         Regla::pci(INTEL, 0xa7ab).dato(16),
     ],
-    firmware: &[],
+    firmware: &[
+        "i915/skl_dmc_ver1_27.bin",
+        "i915/kbl_dmc_ver1_04.bin",
+        "i915/bxt_dmc_ver1_07.bin",
+        "i915/glk_dmc_ver1_04.bin",
+        "i915/icl_dmc_ver1_09.bin",
+        "i915/tgl_dmc_ver2_12.bin",
+        "i915/rkl_dmc_ver2_03.bin",
+        "i915/dg1_dmc_ver2_02.bin",
+        "i915/adls_dmc_ver2_01.bin",
+        "i915/adlp_dmc.bin",
+        "i915/adlp_dmc_ver2_16.bin",
+    ],
     iniciar: iniciar,
 }

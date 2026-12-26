@@ -21,6 +21,7 @@ use pantalla::canal_aux;
 use pantalla::edid::Edid;
 
 use crate::chip::Chip;
+use crate::energia::{self, Motores, Relojes};
 use crate::enchufe::Enchufe;
 use crate::estado::{Pantalla, PlanoPuesto, Puntero, mismos_tiempos};
 use crate::marcas::Trozo;
@@ -29,13 +30,15 @@ use crate::memoria::{Bufer, Gestor};
 use crate::planos::{self, Plano};
 use crate::plataforma::{Plataforma, sin_reloj};
 use crate::salidas::{self, Hw};
-use crate::{audio, conectores, firmware, panel, pozos, tiempos};
+use crate::{audio, conectores, dmc, firmware, panel, pozos, tiempos};
 
 /// Pantallas a la vez: el DBuf se parte en dos.
 const PANTALLAS: usize = 2;
 const LADO_MAXIMO: u32 = 8192;
 const PASO: u32 = 256;
 const DPCD_REVISION: u32 = 0;
+/// Los anillos de dibujo y de copias, para el reposo de los motores.
+const ANILLOS: [u32; 2] = [0x2000, 0x22000];
 
 struct Guardado {
     b: Bufer,
@@ -57,11 +60,22 @@ pub struct Intel {
     siguiente: u32,
     diario: Diario,
     ausente: bool,
+    relojes: Relojes,
+    motores: Motores,
+    dmc: Option<dmc::Programa>,
 }
 
 /// El inicio de un módulo de Intel: cada uno trae su chip y su plataforma.
-pub fn iniciar(contexto: Contexto, chip: Chip, plataforma: Box<dyn Plataforma>) -> Result<Box<dyn ControladorVideo>, Fallo> {
-    let Contexto { aparato, mut diario, recursos, .. } = contexto;
+///
+/// `nombres_dmc` es el firmware del microcontrolador de pantalla de esa familia, por
+/// orden de preferencia.
+pub fn iniciar(
+    contexto: Contexto,
+    chip: Chip,
+    plataforma: Box<dyn Plataforma>,
+    nombres_dmc: &[&str],
+) -> Result<Box<dyn ControladorVideo>, Fallo> {
+    let Contexto { aparato, mut diario, recursos, firmware: fuente, .. } = contexto;
     let aparato = aparato.pci()?;
     aparato.bus_maestro(true).con("AparatoBusMaestro(true)")?;
     let registros = Registros::bar(&aparato, 0, 16 << 20)?;
@@ -76,6 +90,16 @@ pub fn iniciar(contexto: Contexto, chip: Chip, plataforma: Box<dyn Plataforma>) 
         9 => mmio.cambiar(0xc2020, 0, 1 << 31),
         _ => {}
     }
+    energia::sin_estados_dc(&mmio);
+    let relojes = Relojes::guardar(&mmio);
+    let motores = Motores::nuevo(&mmio, &chip);
+    let programa = (!nombres_dmc.is_empty())
+        .then(|| fuente.primero(nombres_dmc).and_then(|(_, datos)| dmc::leer(&datos)))
+        .and_then(|r| r.map_err(|f| diario.avisar(format!("sin DMC: {f}"))).ok());
+    if let Some(p) = &programa {
+        dmc::cargar(&mmio, &chip, p);
+    }
+    diario.anotar(motores.describir());
     let mut gestor = Gestor::nuevo(&aparato, &mmio, &chip)?;
     let mut hw = Hw::nuevo(mmio, chip, plataforma);
     let mut enchufes = conectores::de_la_maquina(&aparato, &chip, &recursos, &mut diario);
@@ -93,7 +117,13 @@ pub fn iniciar(contexto: Contexto, chip: Chip, plataforma: Box<dyn Plataforma>) 
         siguiente: 1,
         diario,
         ausente: false,
+        relojes,
+        motores,
+        dmc: programa,
     };
+    if let Err(f) = intel.motores.reposar(&intel.hw.mmio, &intel.hw.chip, &ANILLOS) {
+        intel.diario.avisar(format!("los motores no quedan en reposo: {f}"));
+    }
     intel.mirar_conectores();
     Ok(Box::new(intel))
 }
@@ -565,6 +595,9 @@ impl Comun for Intel {
                 notas.push(format!("FALLO al apagar la tubería {}: {f}", p.tuberia));
             }
         }
+        if let Err(f) = self.motores.sin_reposo(&self.hw.mmio, &self.hw.chip) {
+            notas.push(format!("FALLO al sacar los motores del reposo: {f}"));
+        }
         if let Err(e) = self.aparato.bus_maestro(false) {
             notas.push(format!("FALLO AparatoBusMaestro(false): {e:?}"));
         }
@@ -580,18 +613,25 @@ impl Comun for Intel {
         for g in self.bufers.values() {
             self.gestor.reponer(&self.hw.mmio, &g.b);
         }
-        // Lo encendido es lo que diga el hardware ahora; lo demás lo vuelve a
-        // pedir el servicio.
         let mut notas = Vec::new();
-        let ahora = firmware::leer(&mut self.hw, &mut self.gestor, &mut self.enchufes, &mut self.diario);
-        self.conectados.resize(self.enchufes.len(), false);
-        self.pantallas = ahora;
+        energia::sin_estados_dc(&self.hw.mmio);
         if let Err(f) = pozos::base(&self.hw.mmio, &self.hw.chip) {
             notas.push(format!("FALLO al encender la energía de la pantalla: {f}"));
         }
-        if pozos::reloj_pantalla_khz(&self.hw.mmio, &self.hw.chip).is_none() && self.hw.chip.pantalla < 20 {
-            notas.push(String::from("FALLO el reloj de la pantalla (CDCLK) quedó apagado y no se sabe arrancar: sin imagen hasta reiniciar"));
+        if let Err(f) = self.relojes.reponer(&self.hw.mmio, &self.hw.chip) {
+            notas.push(format!("FALLO al reponer el reloj de la pantalla (CDCLK): {f}"));
         }
+        if let Some(p) = &self.dmc {
+            dmc::cargar(&self.hw.mmio, &self.hw.chip, p);
+        }
+        if let Err(f) = self.motores.reposar(&self.hw.mmio, &self.hw.chip, &ANILLOS).and_then(|()| self.motores.repetir(&self.hw.mmio)) {
+            notas.push(format!("los motores quedaron sin ajustar: {f}"));
+        }
+        // Lo encendido es lo que diga el hardware ahora; lo demás lo vuelve a
+        // pedir el servicio.
+        let ahora = firmware::leer(&mut self.hw, &mut self.gestor, &mut self.enchufes, &mut self.diario);
+        self.conectados.resize(self.enchufes.len(), false);
+        self.pantallas = ahora;
         Ok(Reanudacion { retomado: true, perdidas: 0, notas })
     }
 }
@@ -836,6 +876,14 @@ impl ControladorVideo for Intel {
             return Err(Fallo::no_soportado("el brillo de un monitor externo"));
         }
         panel::fijar_brillo(&self.hw.mmio, &self.hw.chip, brillo)
+    }
+
+    fn medidas(&mut self) -> Medidas {
+        self.motores.medidas(&self.hw.mmio, &self.hw.chip)
+    }
+
+    fn fijar_perfil(&mut self, perfil: Perfil) -> Result<(), Fallo> {
+        self.motores.fijar_perfil(&self.hw.mmio, perfil)
     }
 
     fn atender(&mut self, _numero: u32, _paquete: &Paquete) -> Vec<Suceso> {

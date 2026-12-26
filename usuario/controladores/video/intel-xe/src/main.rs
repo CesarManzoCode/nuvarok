@@ -36,7 +36,15 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
     let &(familia, nombre, pantalla, graficos, discreta) =
         CHIPS.get(dato as usize).ok_or_else(|| Fallo::no_soportado(&format!("la familia {dato} de la regla")))?;
     let chip = Chip { familia, nombre, pantalla, graficos, discreta, tuberias: 4 };
-    intel_graficas::iniciar(contexto, chip, Box::new(RelojFijo))
+    // El firmware del microcontrolador de pantalla de cada familia.
+    let dmc: &[&str] = match familia {
+        Familia::Dg2 => &["i915/dg2_dmc_ver2_08.bin"],
+        Familia::MeteorLake | Familia::ArrowLake => &["i915/mtl_dmc.bin"],
+        Familia::LunarLake => &["i915/xe2lpd_dmc.bin"],
+        Familia::Battlemage => &["i915/bmg_dmc.bin"],
+        _ => &["i915/xe3lpd_dmc.bin"],
+    };
+    intel_graficas::iniciar(contexto, chip, Box::new(RelojFijo), dmc)
 }
 
 controlador::modulo! {
@@ -113,6 +121,12 @@ controlador::modulo! {
         Regla::pci(INTEL, 0xfd80).dato(5),
         Regla::pci(INTEL, 0xfd81).dato(5),
     ],
-    firmware: &[],
+    firmware: &[
+        "i915/dg2_dmc_ver2_08.bin",
+        "i915/mtl_dmc.bin",
+        "i915/xe2lpd_dmc.bin",
+        "i915/bmg_dmc.bin",
+        "i915/xe3lpd_dmc.bin",
+    ],
     iniciar: iniciar,
 }

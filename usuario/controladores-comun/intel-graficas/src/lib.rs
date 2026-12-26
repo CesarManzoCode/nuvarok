@@ -11,6 +11,8 @@ pub mod audio;
 pub mod chip;
 pub mod conectores;
 pub mod controlador_video;
+pub mod dmc;
+pub mod energia;
 pub mod enchufe;
 pub mod estado;
 pub mod firmware;
