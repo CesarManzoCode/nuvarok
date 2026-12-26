@@ -3,6 +3,7 @@
 //! - `acceso`: los registros, por PCI o por USB.
 //! - `tablas`: las tablas iniciales por revisión.
 //! - `canal`, `tasas`: el canal del chip y sus códigos de velocidad.
+//! - `trama`: lo que hay que saber de una trama 802.11 para pasársela al chip.
 //! - `claves`: la caché de claves (la misma en ath5k y ath9k).
 //! - `regulacion`: dominio y límites por canal (CTL) de la EEPROM.
 //! - `radar`: el detector de radares a partir de los pulsos que ve el chip.
@@ -20,3 +21,4 @@ pub mod radar;
 pub mod regulacion;
 pub mod tablas;
 pub mod tasas;
+pub mod trama;

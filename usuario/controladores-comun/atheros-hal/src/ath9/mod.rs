@@ -10,10 +10,12 @@
 //! - `mac`: colas, interrupciones, filtro, balizas y reloj.
 //! - `desc`: descriptores de envío y recepción.
 //! - `ani`: la defensa contra interferencias.
+//! - `comun`: capacidades, claves, filtro y potencia como los ve el servicio.
 
 pub mod ani;
 pub mod calib;
 pub mod chip;
+pub mod comun;
 pub mod desc;
 pub mod eeprom;
 pub mod gpio;
