@@ -6,6 +6,7 @@
 //! - `phy`, `phy9003`: el canal en la banda base y la radio de cada familia.
 //! - `eeprom`: las cuatro formas de EEPROM, sus ajustes de placa y la potencia.
 //! - `calib`: ruido de fondo y calibraciones.
+//! - `gpio`: las patas de la placa y el interruptor de radio.
 //! - `mac`: colas, interrupciones, filtro, balizas y reloj.
 //! - `desc`: descriptores de envío y recepción.
 //! - `ani`: la defensa contra interferencias.
@@ -15,6 +16,7 @@ pub mod calib;
 pub mod chip;
 pub mod desc;
 pub mod eeprom;
+pub mod gpio;
 pub mod ini;
 pub mod mac;
 pub mod phy;
@@ -178,6 +180,10 @@ impl Ath9 {
         }
         self.eep = Eeprom::leer(&mut self.r, &self.v, self.usb)?;
         self.fijar_capacidades()?;
+        // Las ganancias de las tablas iniciales las elige la EEPROM.
+        let synth9 = if self.v.es_9285() { self.r.leer(r::AR_AN_SYNTH9) } else { 0 };
+        self.ini.elegir_ganancias(&self.v, self.eep.datos(), synth9);
+        self.preparar_interruptor();
         self.r.comprobar()
     }
 
