@@ -333,6 +333,8 @@ pub struct Recibida {
     /// Sobre el ruido de fondo, en dB; `None` si no es de fiar.
     pub rssi: Option<i8>,
     pub rssi_cadena: [i8; 3],
+    /// Lo mismo, en el canal de extensión.
+    pub rssi_extension: [i8; 3],
     pub tasa: u8,
     pub ht40: bool,
     pub gi_corto: bool,
@@ -409,6 +411,7 @@ pub fn recibida_9002(d: &[u32; PALABRAS_RX_9002]) -> Option<Recibida> {
         tsf: d[6],
         rssi: Some((d[8] >> 24) as u8 as i8),
         rssi_cadena: octetos_rssi(d[4]),
+        rssi_extension: octetos_rssi(d[8]),
         tasa: (d[4] >> 24) as u8,
         gi_corto: d[7] & RX_GI_CORTO != 0,
         ht40: d[7] & RX_40 != 0,
@@ -431,6 +434,7 @@ pub fn recibida_9003(d: &[u32; PALABRAS_RX_9003]) -> Option<Recibida> {
         tsf: d[3],
         rssi: Some((d[5] >> 24) as u8 as i8),
         rssi_cadena: octetos_rssi(d[1]),
+        rssi_extension: octetos_rssi(d[5]),
         tasa: (d[1] >> 24) as u8,
         gi_corto: d[4] & RX_GI_CORTO != 0,
         ht40: d[4] & RX_40 != 0,

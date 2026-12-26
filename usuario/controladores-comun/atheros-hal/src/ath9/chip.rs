@@ -531,7 +531,9 @@ impl Ath9 {
             self.r.escribir(r::AR_CFG, orden);
         }
         if v.es_9003() {
-            self.cargar_ruido(canal);
+            if let Err(f) = self.cargar_ruido(canal) {
+                self.anotar(f.texto);
+            }
             self.iniciar_ruido(true);
             self.vigilar_banda_base();
         }

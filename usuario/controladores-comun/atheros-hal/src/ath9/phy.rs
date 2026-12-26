@@ -3,6 +3,7 @@
 //! AR9287; las de AR9003 están en `phy9003`.
 
 use super::Ath9;
+use crate::acceso::sm;
 use super::regs::{p2, p3, r};
 use crate::canal::CanalAth;
 
@@ -309,5 +310,60 @@ fn modificar_banco(banco: &mut [u32], valor: u32, bits: u32, primero: u32, colum
         resto >>= aqui;
         posicion = 0;
         entrada += 1;
+    }
+}
+
+impl Ath9 {
+    /// Hace que la banda base entregue (o deje de entregar) los pulsos que
+    /// parecen de radar. Se pide otra vez tras cada reinicio.
+    pub fn detectar_radar(&mut self, activo: bool) {
+        let Some(canal) = self.canal else { return };
+        let ar9003 = self.v.es_9003();
+        let (cero, uno, ext) = if ar9003 {
+            (p3::AR_PHY_RADAR_0, p3::AR_PHY_RADAR_1, p3::AR_PHY_RADAR_EXT)
+        } else {
+            (p2::AR_PHY_RADAR_0, p2::AR_PHY_RADAR_1, p2::AR_PHY_RADAR_EXT)
+        };
+        if !activo {
+            self.r.quitar(cero, p2::AR_PHY_RADAR_0_ENA);
+            return;
+        }
+        // Potencia del filtro, RSSI de radar, altura y RSSI de pulso, dentro de
+        // banda (dos veces).
+        let (fir, rrssi, altura, prssi, dentro, paso, relativa): (i32, u32, u32, u32, u32, u32, u32) =
+            if ar9003 { (-28, 0, 10, 15, 8, 12, 8) } else { (-33, 20, 10, 15, 15, 12, 8) };
+        let v = p2::AR_PHY_RADAR_0_ENA
+            | p2::AR_PHY_RADAR_0_FFT_ENA
+            | sm(fir as u32, p2::AR_PHY_RADAR_0_FIRPWR)
+            | sm(rrssi, p2::AR_PHY_RADAR_0_RRSSI)
+            | sm(altura, p2::AR_PHY_RADAR_0_HEIGHT)
+            | sm(prssi, p2::AR_PHY_RADAR_0_PRSSI)
+            | sm(dentro, p2::AR_PHY_RADAR_0_INBAND);
+        let mut segundo = self.r.leer(uno)
+            & !(p2::AR_PHY_RADAR_1_MAXLEN | p2::AR_PHY_RADAR_1_RELSTEP_THRESH | p2::AR_PHY_RADAR_1_RELPWR_THRESH);
+        segundo |= p2::AR_PHY_RADAR_1_MAX_RRSSI
+            | p2::AR_PHY_RADAR_1_BLOCK_CHECK
+            | sm(255, p2::AR_PHY_RADAR_1_MAXLEN)
+            | sm(paso, p2::AR_PHY_RADAR_1_RELSTEP_THRESH)
+            | sm(relativa, p2::AR_PHY_RADAR_1_RELPWR_THRESH);
+        self.r.escribir(cero, v);
+        self.r.escribir(uno, segundo);
+        if canal.es_40() {
+            self.r.poner(ext, p2::AR_PHY_RADAR_EXT_ENA);
+        } else {
+            self.r.quitar(ext, p2::AR_PHY_RADAR_EXT_ENA);
+        }
+        // AR9300 y AR9580 cambian además algunos umbrales de las tablas.
+        if self.v.es_9380() {
+            self.r.escribir(0x9824, 0x5ac6_68d0);
+            self.r.escribir(0x9e0c, 0x6d40_00e2);
+            self.r.escribir(0x9e14, 0x37b9_625e);
+        } else if self.v.es_9580() {
+            self.r.escribir(0x9814, 0x3400_c00f);
+            self.r.escribir(0x9824, 0x5ac6_68d0);
+            self.r.escribir(0x9828, 0x0690_3080);
+            self.r.escribir(0x9e0c, 0x6d40_00e2);
+            self.r.escribir(0x9e14, 0x37b9_625e);
+        }
     }
 }
