@@ -75,7 +75,14 @@ fn parte(d: &[u8], desde: usize, largo: usize) -> Result<&[u8], Fallo> {
 
 /// La dirección de arranque y la versión (número, semana y año) que trae.
 pub fn marca(datos: &[u8]) -> Option<(u32, [u8; 3])> {
-    let mut en = CABECERA_RSA;
+    // Las órdenes empiezan tras las cabeceras, que son de largo distinto.
+    let mut en = if le32(datos, 8) == Some(HIBRIDA) {
+        CABECERA_HIBRIDA
+    } else if datos.get(CABECERA_RSA) == Some(&0x06) && le32(datos, CABECERA_RSA + 8) == Some(ECDSA) {
+        CABECERA_DOBLE
+    } else {
+        CABECERA_RSA
+    };
     while let Some(&[c0, c1, largo]) = datos.get(en..en + 3) {
         let parametros = datos.get(en + 3..en + 3 + usize::from(largo))?;
         if u16::from_le_bytes([c0, c1]) == MARCA_DE_ARRANQUE {
