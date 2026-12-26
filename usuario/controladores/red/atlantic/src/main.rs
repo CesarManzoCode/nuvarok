@@ -47,7 +47,7 @@ controlador::modulo! {
         Regla::pci(0x1d6a, 0x92b1).dato(2500),
         Regla::pci(0x1d6a, 0x04c0).dato(10_001), Regla::pci(0x1d6a, 0x14c0).dato(10_001),
         Regla::pci(0x1d6a, 0x34c0).dato(10_001), Regla::pci(0x1d6a, 0x94c0).dato(10_001),
-        Regla::pci(0x1d6a, 0x93c0).dato(10_001), Regla::pci(0x1d6a, 0x12c0).dato(2501),
+        Regla::pci(0x1d6a, 0x93c0).dato(5001), Regla::pci(0x1d6a, 0x12c0).dato(2501),
         Regla::pci(0x1d6a, 0x11c0).dato(1001),
     ],
     firmware: &[],
