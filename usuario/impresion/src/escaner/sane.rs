@@ -499,7 +499,10 @@ struct Marco {
 fn a_pnm(marcos: &[Marco]) -> Result<Documento, String> {
     let primero = marcos.first().ok_or_else(|| String::from("página sin datos"))?;
     let (pixeles, por_linea, bits) = (primero.pixeles, primero.por_linea, primero.bits);
-    let tres = marcos.len() == 3;
+    let tres = marcos.len() == 3 && marcos.iter().all(|m| (MARCO_ROJO..=MARCO_AZUL).contains(&m.formato));
+    if marcos.len() > 1 && !tres {
+        return Err(String::from("el escáner mandó marcos de más para una imagen"));
+    }
     let canales = if tres || primero.formato == MARCO_RGB { 3 } else { 1 };
     if pixeles == 0 || pixeles > 100_000 || !matches!(bits, 1 | 8 | 16) || (bits == 1 && canales != 1) {
         return Err(format!("imagen que no se sabe armar: {} píxeles, {} bits, {} canales", pixeles, bits, canales));
