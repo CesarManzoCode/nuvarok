@@ -180,7 +180,8 @@ impl Tarjeta {
         for k in 0..self.control.dominios.len() {
             let Some(d) = self.control.dominios.get(k) else { break };
             let (id, recuperacion) = (d.id, d.recuperacion_us);
-            match self.canal().fijar(DOMINIO, 0, id, &[0]) {
+            let r = self.canal().fijar(DOMINIO, 0, id, &[0]);
+            match r {
                 Ok(()) => espera_us = espera_us.max(recuperacion),
                 Err(f) => self.diario.avisar(format!("encender el dominio de alimentación {}: {}", id, f)),
             }
