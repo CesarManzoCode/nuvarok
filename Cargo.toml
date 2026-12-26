@@ -51,6 +51,7 @@ members = [
     "usuario/bluetooth-pila",
     "usuario/bluetooth",
     "usuario/controladores-comun/wmi",
+    # Lo que comparten varios módulos.
     "usuario/depuracion-red",
     "usuario/cripto",
     "usuario/compresion",
@@ -79,6 +80,8 @@ members = [
     "usuario/cargador-dinamico",
     "usuario/prueba-dinamica/biblioteca",
     "usuario/prueba-dinamica/programa",
+    "usuario/controladores-comun/disco-ata",
+    "usuario/controladores-comun/nvme-oculto",
 ]
 
 [workspace.package]
