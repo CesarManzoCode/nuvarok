@@ -35,6 +35,8 @@ el resto del manejador. Lo aprendido del formato está en
   video, lo que el firmware se reserva de ella), `conectores()` (tipo,
   codificador, PHY, línea DDC, pin de conexión, capacidades), `pin_gpio()`,
   `pantalla()`, `smu()`, `integrado()` y `tabla_datos(indice)` para lo demás.
+  Lee también los conectores 1.4 y 1.5 y la memoria reservada 2.2, de las gráficas posteriores
+  ([I-087](../investigacion/externa/I-087.md)).
   Una revisión de tabla que no se conoce es un error con su número.
 - **Órdenes** (`ejecutar` y los envíos tipados: `codificador`, `transmisor`,
   `reloj_pixel`, `tiempos_crtc`, `encender_crtc`, `blanquear_crtc`,

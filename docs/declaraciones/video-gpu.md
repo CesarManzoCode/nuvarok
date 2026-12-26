@@ -48,7 +48,7 @@ Por bloque de hardware, en `usuario/controladores/video/amdgpu/src/`:
 - `gmc/v9/gart.rs`: memoria del sistema para el VMID 0. `gmc/v9/espacios.rs`: VMID 1 a 15.
 - `ih/v4.rs`: anillo IH. `gpu/sucesos.rs`: qué dice cada aviso y qué se hace
   con él. `psp/v12.rs`, `gpu/microcodigo.rs`: carga firmada.
-  `smu/v12.rs`: energía, relojes y temperatura.
+  `smu/v12.rs`: energía, relojes y temperatura. `smu/energia.rs`: lo que se mide en las demás generaciones, sin este motor ([ctl-video-amdgpu](ctl-video-amdgpu.md)).
 - `gpu/paquetes.rs`: PM4 y SDMA. `gpu/anillo.rs`: el anillo, común a los tres motores.
 - `gfx/v9/grafico.rs` (RLC y CP), `gfx/v9/computo.rs` (MEC), `sdma/v4.rs` (SDMA).
 - `gpu/volcado.rs`: estado de un motor. `gpu/prueba.rs`: `probar`. `gpu/mod.rs`: `Gpu`.

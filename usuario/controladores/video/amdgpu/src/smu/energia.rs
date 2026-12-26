@@ -28,8 +28,8 @@ const fn buzon(segmento: usize) -> Buzon {
     (mp1(segmento, 0x282), mp1(segmento, 0x292), mp1(segmento, 0x29a))
 }
 
-/// Mendocino usa C2PMSG 2, 34 y 33, en otro lugar.
-const BUZON_MENDOCINO: Buzon = (mp1(0, 0xea_e142), mp1(0, 0xea_e262), mp1(0, 0xea_e261));
+/// La 13.0.5 usa C2PMSG 2, 34 y 33, en otro lugar.
+const BUZON_13_0_5: Buzon = (mp1(0, 0xea_e142), mp1(0, 0xea_e262), mp1(0, 0xea_e261));
 
 const VERSION: u32 = 2;
 /// Número de la tabla de medidas en todas las integradas.
@@ -68,7 +68,7 @@ const REMBRANDT: Lugares = Lugares {
     consumo: 43,
     consumo_doble: false,
 };
-const MENDOCINO: Lugares = Lugares { temperatura_grafica: 14, temperatura_soc: 15, consumo: 17, ..REMBRANDT };
+const V13_0_5: Lugares = Lugares { temperatura_grafica: 14, temperatura_soc: 15, consumo: 17, ..REMBRANDT };
 const VAN_GOGH: Lugares = Lugares { centesimas: false, temperatura_grafica: 36, temperatura_soc: 37, consumo: 21, ..REMBRANDT };
 /// La de Van Gogh antes de la versión 3 de la interfaz.
 const VAN_GOGH_ANTES: Lugares = Lugares { temperatura_grafica: 46, temperatura_soc: 47, consumo: 17, ..VAN_GOGH };
@@ -116,7 +116,7 @@ impl Energia {
             (11, 5, 0 | 2) => (buzon(0), Ordenes { interfaz: 0x03, alta: 0x10, baja: 0x11, traer: 0x12 }, &VAN_GOGH),
             (13, 0, 1 | 3 | 8) => (buzon(0), comunes, &REMBRANDT),
             (13, 0, 4 | 11) => (buzon(1), comunes, &REMBRANDT),
-            (13, 0, 5) => (BUZON_MENDOCINO, Ordenes { interfaz: 25, alta: 11, baja: 12, traer: 13 }, &MENDOCINO),
+            (13, 0, 5) => (BUZON_13_0_5, Ordenes { interfaz: 25, alta: 11, baja: 12, traer: 13 }, &V13_0_5),
             (14, 0, 0 | 1 | 4 | 5) => (buzon(0), comunes, &STRIX),
             (9, 0, _) => return Ok(termico(0x5a, None)),
             (11, 0, 0 | 2 | 5 | 7 | 9 | 11 | 12 | 13) => return Ok(termico(0x5f, Some(0x6b))),

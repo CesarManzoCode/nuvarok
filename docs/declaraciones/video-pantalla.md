@@ -26,10 +26,11 @@ zonas_protegidas:
 
 # video-pantalla
 
-El motor de pantalla DCN 2.1, dentro de la pieza de video (`usuario/video`).
+El motor de pantalla, dentro de la pieza de video (`usuario/video`).
 Toma lo que el firmware dejó encendido, cambia de modo, muestra superficies y
-sabe volver. Lo aprendido del aparato está en
-[I-051](../investigacion/externa/I-051.md).
+sabe volver. Entero en DCN 2.1; en las demás generaciones, sobre la señal del firmware. Lo aprendido del aparato está en
+[I-051](../investigacion/externa/I-051.md) y, de las otras generaciones, en
+[I-087](../investigacion/externa/I-087.md).
 
 ## Qué hace y qué promete
 
@@ -73,6 +74,11 @@ sabe volver. Lo aprendido del aparato está en
 - El transmisor se enciende con las órdenes del BIOS de video
   ([video-atom](video-atom.md)); no usa DMUB. Los relojes se piden por el buzón de
   pantalla de [video-gpu](video-gpu.md), que sirve aunque el motor gráfico no arranque.
+- **Las demás generaciones** (`dcn/vista.rs`, `dcn/v2_1/firmware.rs`): DCE 12.0 y 12.1 y DCN 1.0, 2.0, 3.0, 3.1, 3.2, 3.5,
+  3.6 y 4.1 se ven con las direcciones de DCN 2.1, y `v2_1` las lee sin saber cuál es. La vista solo conoce lo
+  cotejado: lo demás se lee 0, y **solo deja escribir** HPD, AUX, I2C y sus patas, paso, dirección, cambio y puntero.
+  Con ella no se cambia de modo: `mostrar` pone otra superficie de la misma forma, también cuando el
+  firmware reparte la imagen entre varias tuberías, y `devolver` repone la suya.
 - **No hace:** entrelazado, YCbCr, más de 8 bits por color en el cable, HDR,
   varios monitores por un DP, USB-C. Lo pedido fuera de esto es un error con su
   causa.
@@ -89,6 +95,7 @@ debe dar 1 exacto) y los márgenes hacia arriba.
 - `calculo.rs`: plazos y marcas. Un valor corto se ve como parpadeos o
   franjas solo con la memoria cargada.
 - `registros.rs`: direcciones, campos y pasos por instancia.
+- `dcn/vista.rs`: qué se puede escribir. Un registro de más escribe a ciegas en una pantalla encendida.
 
 ## Dónde tener más cuidado
 
