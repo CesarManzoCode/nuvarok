@@ -64,7 +64,7 @@ pub struct Tarjeta {
 }
 
 /// `_HID` de los amplificadores sueltos que acompañan a un códec de HD Audio.
-const AMPLIFICADORES: [&str; 3] = ["CSC3551", "CLSA0100", "CLSA0101"];
+const AMPLIFICADORES: [&str; 6] = ["CSC3551", "CLSA0100", "CLSA0101", "CSC3554", "CSC3556", "CSC3557"];
 
 /// Vendedor, revisión y subsistema del códec en `direccion`; 0 lo que no diga
 /// (quien lo recorra da la causa).

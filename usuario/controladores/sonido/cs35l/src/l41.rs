@@ -1,43 +1,21 @@
-//! El amplificador de altavoces Cirrus Logic CS35L41 por I²C, unido por I²S a
-//! un códec de HD Audio. Sin el programa de su DSP: el sonido entra por el
-//! enlace y va directo al conversor, con ganancia fija.
-//!
-//! El equipo lo describe en su ACPI (`_DSD`) o, si no, está en la tabla por
-//! `_SUB` de `datos.rs`. Cada aparato de I²C es un amplificador.
-
-#![no_std]
-#![no_main]
-
-extern crate alloc;
-
-mod datos;
+//! CS35L41 sin el programa de su DSP: el sonido entra por el enlace y va
+//! directo al conversor, con ganancia fija. El equipo lo describe en su `_DSD`
+//! o, si no, está en la tabla por `_SUB` de `datos.rs`.
 
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use biblioteca as nv;
 use biblioteca::interfaz::Paquete;
-use controlador::buses::acpi::{AparatoAcpi, Recurso, Valor};
+use controlador::Fallo;
+use controlador::buses::acpi::{AparatoAcpi, Valor};
 use controlador::buses::gpio::LineaGpio;
 use controlador::buses::i2c::AparatoI2c;
-use controlador::familias::sonido::{CodecSonido, Componente, Enlace, Novedad, Punto, Sonido, TipoEnlace};
+use controlador::familias::sonido::{CodecSonido, Enlace, Novedad, Punto, TipoEnlace};
 use controlador::familias::{Comun, Reanudacion};
-use controlador::{Contexto, Fallo, Regla};
-use nv::tiempo::Duracion;
 
-controlador::modulo! {
-    nombre: "ctl-sonido-cs35l41",
-    familia: Sonido,
-    reglas: &[Regla::acpi("CSC3551"), Regla::acpi("CLSA0100"), Regla::acpi("CLSA0101")],
-    firmware: &[],
-    iniciar: iniciar,
-}
-
-const PLAZO_I2C_MS: u32 = 100;
-/// Vueltas de 1 ms que se espera un bit del aparato.
-const VUELTAS: u32 = 100;
+use crate::{Registros32, datos, dormir_ms, propiedad, reinicio_dsd, tomar_linea};
 
 const DEVID: u32 = 0x0000_0000;
 const REVID: u32 = 0x0000_0004;
@@ -62,6 +40,8 @@ const IRQ1_STATUS4: u32 = 0x0001_001c;
 const GPIO1_CTRL1: u32 = 0x0001_1008;
 const DSP1_CCM: u32 = 0x02bc_1000;
 
+/// Vueltas de 1 ms que se espera un bit del aparato.
+const VUELTAS: u32 = 100;
 const PALABRAS_OTP: usize = 32;
 const ORDEN_REINICIO: u32 = 0x5a00_0000;
 const ID_CS35L41: u32 = 0x35a40;
@@ -100,7 +80,7 @@ struct Cableado {
 }
 
 struct Amplificador {
-    i2c: Box<dyn AparatoI2c>,
+    regs: Registros32,
     cableado: Cableado,
     /// Se guarda para que la línea siga siendo nuestra y en alto.
     linea: Option<Box<dyn LineaGpio>>,
@@ -111,74 +91,25 @@ struct Amplificador {
     fallos: Vec<String>,
 }
 
-fn dormir_ms(ms: u64) {
-    nv::hilo::dormir(Duracion::desde_ms(ms));
-}
-
 impl Amplificador {
-    fn leer(&self, registro: u32) -> Result<u32, Fallo> {
-        let mut r = [0u8; 4];
-        self.i2c
-            .pedir(&registro.to_be_bytes(), &mut r, PLAZO_I2C_MS)
-            .map_err(|f| f.en(&format!("leer el registro {:#x}", registro)))?;
-        Ok(u32::from_be_bytes(r))
-    }
-
-    fn escribir(&self, registro: u32, valor: u32) -> Result<(), Fallo> {
-        let mut b = [0u8; 8];
-        for (d, o) in b.iter_mut().zip(registro.to_be_bytes().iter().chain(valor.to_be_bytes().iter())) {
-            *d = *o;
-        }
-        self.i2c.escribir(&b, PLAZO_I2C_MS).map_err(|f| f.en(&format!("escribir {:#x} en el registro {:#x}", valor, registro)))
-    }
-
-    fn cambiar(&self, registro: u32, mascara: u32, valor: u32) -> Result<(), Fallo> {
-        let antes = self.leer(registro)?;
-        let despues = (antes & !mascara) | (valor & mascara);
-        if despues != antes {
-            self.escribir(registro, despues)?;
-        }
-        Ok(())
-    }
-
-    fn secuencia(&self, pasos: &[(u32, u32, u32)]) -> Result<(), Fallo> {
-        for (registro, valor, espera) in pasos {
-            self.escribir(*registro, *valor)?;
-            if *espera != 0 {
-                nv::hilo::dormir(Duracion::desde_us(u64::from(*espera)));
-            }
-        }
-        Ok(())
-    }
-
-    fn esperar(&self, registro: u32, bit: u32, que: &str) -> Result<(), Fallo> {
-        for _ in 0..VUELTAS {
-            if self.leer(registro)? & bit != 0 {
-                return Ok(());
-            }
-            dormir_ms(1);
-        }
-        Err(Fallo::protocolo(format!("el CS35L41 no llegó a {} (registro {:#x}, bit {:#x}) en {} ms", que, registro, bit, VUELTAS)))
-    }
-
     fn clave(&self, abrir: bool) -> Result<(), Fallo> {
         let (a, b) = if abrir { (0x55, 0xaa) } else { (0xcc, 0x33) };
-        self.escribir(CLAVE_PRUEBA, a)?;
-        self.escribir(CLAVE_PRUEBA, b)
+        self.regs.escribir(CLAVE_PRUEBA, a)?;
+        self.regs.escribir(CLAVE_PRUEBA, b)
     }
 
     /// Reinicio por programa, identidad, correcciones, recortes de fábrica,
     /// refuerzo, pines y canal. Queda callado y apagado.
     fn preparar_chip(&mut self) -> Result<(), Fallo> {
         dormir_ms(2);
-        self.escribir(REINICIO, ORDEN_REINICIO)?;
+        self.regs.escribir(REINICIO, ORDEN_REINICIO)?;
         dormir_ms(2);
-        self.esperar(IRQ1_STATUS4, OTP_ARRANCADO, "cargar su memoria de fábrica")?;
-        if self.leer(IRQ1_STATUS3)? & OTP_CON_ERROR != 0 {
+        self.regs.esperar(IRQ1_STATUS4, OTP_ARRANCADO, VUELTAS, "cargar su memoria de fábrica")?;
+        if self.regs.leer(IRQ1_STATUS3)? & OTP_CON_ERROR != 0 {
             return Err(Fallo::protocolo("el CS35L41 dice que su memoria de fábrica está dañada"));
         }
-        let id = self.leer(DEVID)?;
-        self.revision = self.leer(REVID)?;
+        let id = self.regs.leer(DEVID)?;
+        self.revision = self.regs.leer(REVID)?;
         let esperado = if self.revision & 0x0f & 1 != 0 { ID_CS35L41R } else { ID_CS35L41 };
         if id != esperado {
             return Err(Fallo::protocolo(format!("identificador {:#x} con revisión {:#x}: no es un CS35L41", id, self.revision)));
@@ -190,26 +121,26 @@ impl Amplificador {
             otra => return Err(Fallo::no_soportado(&format!("la revisión {:#x} del CS35L41", otra))),
         };
         self.clave(true)?;
-        let r = self.secuencia(errata).and_then(|_| self.escribir(DSP1_CCM, 0)).and_then(|_| self.recortes());
+        let r = self.regs.secuencia(errata).and_then(|_| self.regs.escribir(DSP1_CCM, 0)).and_then(|_| self.recortes());
         let cerrada = self.clave(false);
         r?;
         cerrada?;
-        self.secuencia(datos::CALLAR)?;
+        self.regs.secuencia(datos::CALLAR)?;
         self.refuerzo()?;
         self.pines()?;
-        self.cambiar(SP_RANURAS_RX, 0x3f, if self.cableado.posicion == 1 { 1 } else { 0 })
+        self.regs.cambiar(SP_RANURAS_RX, 0x3f, if self.cableado.posicion == 1 { 1 } else { 0 })
     }
 
     /// Los recortes de fábrica van empaquetados bit a bit en la memoria OTP.
     fn recortes(&self) -> Result<(), Fallo> {
-        let id = self.leer(OTPID)?;
+        let id = self.regs.leer(OTPID)?;
         let Some((_, mapa)) = datos::MAPAS.iter().find(|(i, _)| *i == id) else {
             return Err(Fallo::no_soportado(&format!("el mapa de memoria de fábrica {:#x} del CS35L41", id)));
         };
         let mut memoria = [0u32; PALABRAS_OTP];
         let mut registro = OTP_MEM0;
         for p in memoria.iter_mut() {
-            *p = self.leer(registro)?;
+            *p = self.regs.leer(registro)?;
             registro = registro.saturating_add(4);
         }
         // Todos los mapas empiezan en el bit 16 de la palabra 2.
@@ -223,7 +154,7 @@ impl Amplificador {
             bit = bit.saturating_add(bits as usize);
             if *destino != 0 {
                 let d = u32::from(*desplazamiento);
-                self.cambiar(*destino, ancho.wrapping_shl(d), valor.wrapping_shl(d))?;
+                self.regs.cambiar(*destino, ancho.wrapping_shl(d), valor.wrapping_shl(d))?;
             }
         }
         Ok(())
@@ -253,15 +184,15 @@ impl Amplificador {
                 let (Some(k1), Some(k2), Some(pendiente)) = (k(&datos::K1), k(&datos::K2), datos::PENDIENTE.get(l).copied()) else {
                     return Err(Fallo::protocolo("no hay coeficientes para ese refuerzo"));
                 };
-                self.cambiar(BST_COEFICIENTES, 0xffff, k1 | (k2 << 8))?;
-                self.cambiar(BST_PENDIENTE, 0xff03, (u32::from(pendiente) << 8) | l as u32)?;
-                self.cambiar(BST_PICO, 0x7f, (pico - 1600) / 50 + 0x10)?;
-                self.cambiar(PWR_CTRL2, 0x30, 0x20)
+                self.regs.cambiar(BST_COEFICIENTES, 0xffff, k1 | (k2 << 8))?;
+                self.regs.cambiar(BST_PENDIENTE, 0xff03, (u32::from(pendiente) << 8) | l as u32)?;
+                self.regs.cambiar(BST_PICO, 0x7f, (pico - 1600) / 50 + 0x10)?;
+                self.regs.cambiar(PWR_CTRL2, 0x30, 0x20)
             }
             Refuerzo::Externo | Refuerzo::ExternoFijo => {
-                self.escribir(GPIO1_CTRL1, 0x0000_0001)?;
-                self.secuencia(datos::DE_REINICIO_A_SEGURO)?;
-                self.cambiar(PWR_CTRL2, 0x30, 0)
+                self.regs.escribir(GPIO1_CTRL1, 0x0000_0001)?;
+                self.regs.secuencia(datos::DE_REINICIO_A_SEGURO)?;
+                self.regs.cambiar(PWR_CTRL2, 0x30, 0)
             }
         }
     }
@@ -270,23 +201,23 @@ impl Amplificador {
     fn pines(&self) -> Result<(), Fallo> {
         let con_interruptor = self.cableado.refuerzo == Refuerzo::Externo;
         let entrada = if con_interruptor { 0 } else { 0x8000_0000 };
-        self.cambiar(GPIO1_CTRL1, 0x8000_1000, entrada)?;
+        self.regs.cambiar(GPIO1_CTRL1, 0x8000_1000, entrada)?;
         if self.cableado.refuerzo != Refuerzo::ExternoFijo {
-            self.cambiar(PADS_GPIO, 0x0003_0000, if con_interruptor { 1 << 16 } else { 0 })?;
+            self.regs.cambiar(PADS_GPIO, 0x0003_0000, if con_interruptor { 1 << 16 } else { 0 })?;
         }
         Ok(())
     }
 
     fn activo(&self, encender: bool) -> Result<(), Fallo> {
-        let ahora = self.leer(PWR_CTRL1)? & 1 != 0;
+        let ahora = self.regs.leer(PWR_CTRL1)? & 1 != 0;
         if ahora == encender {
             return Ok(());
         }
         let (bit, que) = if encender { (ENCENDIDO_LISTO, "encenderse (¿llega el reloj del enlace?)") } else { (APAGADO_LISTO, "apagarse") };
         if let Refuerzo::Interno(..) = self.cableado.refuerzo {
-            self.cambiar(PWR_CTRL1, 1, u32::from(encender))?;
-            let r = self.esperar(IRQ1_STATUS1, bit, que);
-            self.escribir(IRQ1_STATUS1, bit)?;
+            self.regs.cambiar(PWR_CTRL1, 1, u32::from(encender))?;
+            let r = self.regs.esperar(IRQ1_STATUS1, bit, VUELTAS, que);
+            self.regs.escribir(IRQ1_STATUS1, bit)?;
             return r;
         }
         let (antes, despues) = if encender {
@@ -295,10 +226,10 @@ impl Amplificador {
             (datos::DE_ACTIVO_A_SEGURO, datos::DE_ACTIVO_A_SEGURO_FIN)
         };
         let r = self
-            .secuencia(antes)
-            .and_then(|_| self.esperar(IRQ1_STATUS1, bit, que))
-            .and_then(|_| self.escribir(IRQ1_STATUS1, bit))
-            .and_then(|_| self.secuencia(despues));
+            .regs.secuencia(antes)
+            .and_then(|_| self.regs.esperar(IRQ1_STATUS1, bit, VUELTAS, que))
+            .and_then(|_| self.regs.escribir(IRQ1_STATUS1, bit))
+            .and_then(|_| self.regs.secuencia(despues));
         // Al encender, la clave queda abierta hasta aquí; al apagar, el final la cierra.
         if encender || r.is_err() {
             let cerrada = self.clave(false);
@@ -309,7 +240,7 @@ impl Amplificador {
 
     /// Lee las averías que quedaron retenidas, las anota y las suelta.
     fn soltar_averias(&mut self) -> Result<(), Fallo> {
-        let estado = self.leer(IRQ1_STATUS1)?;
+        let estado = self.regs.leer(IRQ1_STATUS1)?;
         for (bit, suelta, del_refuerzo, que) in AVERIAS {
             if estado & bit == 0 {
                 continue;
@@ -317,21 +248,21 @@ impl Amplificador {
             self.fallos.push(format!("CS35L41: {}", que));
             let interno = *del_refuerzo && matches!(self.cableado.refuerzo, Refuerzo::Interno(..));
             if interno {
-                self.cambiar(PWR_CTRL2, 0x30, 0)?;
+                self.regs.cambiar(PWR_CTRL2, 0x30, 0)?;
             }
-            self.escribir(IRQ1_STATUS1, *bit)?;
-            self.escribir(PROTECCION, 0)?;
-            self.cambiar(PROTECCION, *suelta, *suelta)?;
-            self.cambiar(PROTECCION, *suelta, 0)?;
+            self.regs.escribir(IRQ1_STATUS1, *bit)?;
+            self.regs.escribir(PROTECCION, 0)?;
+            self.regs.cambiar(PROTECCION, *suelta, *suelta)?;
+            self.regs.cambiar(PROTECCION, *suelta, 0)?;
             if interno {
-                self.cambiar(PWR_CTRL2, 0x30, 0x20)?;
+                self.regs.cambiar(PWR_CTRL2, 0x30, 0x20)?;
             }
         }
         Ok(())
     }
 
     fn ganancia(&self) -> Result<(), Fallo> {
-        self.secuencia(if self.callado { datos::CALLAR } else { datos::SONAR })
+        self.regs.secuencia(if self.callado { datos::CALLAR } else { datos::SONAR })
     }
 
     fn sonar(&mut self) -> Result<(), Fallo> {
@@ -339,15 +270,15 @@ impl Amplificador {
             return Ok(());
         }
         self.sonando = true;
-        self.secuencia(datos::CONFIGURACION)?;
-        self.secuencia(datos::SIN_DSP)?;
+        self.regs.secuencia(datos::CONFIGURACION)?;
+        self.regs.secuencia(datos::SIN_DSP)?;
         let central = self.cableado.posicion == 2;
-        self.escribir(SP_ENABLES, 0x0001_0000 | if central { 0x0002_0000 } else { 0 })?;
-        self.escribir(DSP1_RX1_SRC, 0x08)?;
-        self.escribir(DSP1_RX2_SRC, if central { 0x09 } else { 0x08 })?;
-        self.cambiar(PWR_CTRL2, 1, 1)?;
+        self.regs.escribir(SP_ENABLES, 0x0001_0000 | if central { 0x0002_0000 } else { 0 })?;
+        self.regs.escribir(DSP1_RX1_SRC, 0x08)?;
+        self.regs.escribir(DSP1_RX2_SRC, if central { 0x09 } else { 0x08 })?;
+        self.regs.cambiar(PWR_CTRL2, 1, 1)?;
         if self.cableado.refuerzo == Refuerzo::Externo {
-            self.escribir(GPIO1_CTRL1, 0x0000_8001)?;
+            self.regs.escribir(GPIO1_CTRL1, 0x0000_8001)?;
         }
         let encendido = self.activo(true);
         self.ganancia()?;
@@ -359,11 +290,11 @@ impl Amplificador {
             return Ok(());
         }
         self.sonando = false;
-        self.secuencia(datos::CALLAR)?;
+        self.regs.secuencia(datos::CALLAR)?;
         let apagado = self.activo(false);
-        self.cambiar(PWR_CTRL2, 1, 0)?;
+        self.regs.cambiar(PWR_CTRL2, 1, 0)?;
         if self.cableado.refuerzo == Refuerzo::Externo {
-            self.escribir(GPIO1_CTRL1, 0x0000_0001)?;
+            self.regs.escribir(GPIO1_CTRL1, 0x0000_0001)?;
         }
         self.soltar_averias()?;
         apagado
@@ -374,7 +305,7 @@ impl Comun for Amplificador {
     fn describir(&self) -> String {
         format!(
             "amplificador CS35L41 en I²C {:#04x}, revisión {:#x}, altavoz {}, refuerzo {}\n",
-            self.i2c.direccion(),
+            self.regs.i2c.direccion(),
             self.revision,
             match self.cableado.posicion {
                 0 => "izquierdo",
@@ -403,7 +334,7 @@ impl Comun for Amplificador {
         }
         if self.cableado.refuerzo == Refuerzo::Externo {
             // Deja el refuerzo externo en su estado seguro antes de perder la corriente.
-            if let Err(f) = self.escribir(GPIO1_CTRL1, 0x0000_0001).and_then(|_| self.secuencia(datos::A_SEGURO_PARA_REINICIO)) {
+            if let Err(f) = self.regs.escribir(GPIO1_CTRL1, 0x0000_0001).and_then(|_| self.regs.secuencia(datos::A_SEGURO_PARA_REINICIO)) {
                 notas.push(format!("CS35L41 al dormir: {}", f));
             }
         }
@@ -470,19 +401,6 @@ impl CodecSonido for Amplificador {
     }
 }
 
-fn enteros(valor: &Valor) -> Vec<u64> {
-    match valor {
-        Valor::Entero(n) => alloc::vec![*n],
-        Valor::Paquete(lista) => lista.iter().flat_map(enteros).collect(),
-        // Los sitios de una referencia se conservan para no correr los demás.
-        _ => alloc::vec![0],
-    }
-}
-
-fn propiedad(acpi: &dyn AparatoAcpi, nombre: &str) -> Result<Option<Vec<u64>>, Fallo> {
-    Ok(acpi.propiedad(nombre)?.map(|v| enteros(&v)))
-}
-
 /// Cableado según el `_DSD` del firmware. `None` si no trae el de Cirrus.
 fn del_firmware(acpi: &dyn AparatoAcpi, direccion: u16) -> Result<Option<Cableado>, Fallo> {
     let Some(indices) = propiedad(acpi, "cirrus,dev-index")? else {
@@ -501,17 +419,6 @@ fn del_firmware(acpi: &dyn AparatoAcpi, direccion: u16) -> Result<Option<Cablead
         (medida("cirrus,boost-ind-nanohenry")?, medida("cirrus,boost-peak-milliamp")?, medida("cirrus,boost-cap-microfarad")?);
     let refuerzo = if bobina > 0 || pico > 0 || condensador > 0 { Refuerzo::Interno(bobina, pico, condensador) } else { Refuerzo::Externo };
     Ok(Some(Cableado { posicion, refuerzo, reinicio: reinicio_dsd(acpi, i)? }))
-}
-
-/// `reset-gpios`: cuatro valores por amplificador (referencia, recurso GPIO,
-/// línea, activa en bajo).
-fn reinicio_dsd(acpi: &dyn AparatoAcpi, i: usize) -> Result<Option<(usize, usize)>, Fallo> {
-    let Some(v) = propiedad(acpi, "reset-gpios")? else {
-        return Ok(None);
-    };
-    let base = i.saturating_mul(4);
-    let dato = |n: usize| v.get(base.saturating_add(n)).and_then(|x| usize::try_from(*x).ok());
-    Ok(dato(1).zip(dato(2)))
 }
 
 fn cableado(acpi: &dyn AparatoAcpi, direccion: u16) -> Result<Cableado, Fallo> {
@@ -553,46 +460,17 @@ fn cableado(acpi: &dyn AparatoAcpi, direccion: u16) -> Result<Cableado, Fallo> {
     Ok(Cableado { posicion: u32::from(posicion), refuerzo, reinicio })
 }
 
-/// Toma la línea de reinicio y la pone en alto. No la baja: la comparten los
-/// amplificadores y el reinicio por programa basta.
-fn linea_de_reinicio(acpi: &dyn AparatoAcpi, cual: (usize, usize)) -> Result<Box<dyn LineaGpio>, Fallo> {
-    let recursos = acpi.recursos()?;
-    let posicion = recursos
-        .iter()
-        .enumerate()
-        .filter(|(_, r)| matches!(r, Recurso::Gpio { .. } | Recurso::InterrupcionGpio { .. }))
-        .nth(cual.0)
-        .map(|(n, _)| n);
-    let Some(n) = posicion else {
-        return Err(Fallo::protocolo(format!("el _CRS no tiene el recurso GPIO {}", cual.0)));
-    };
-    let linea = acpi.gpio(n, cual.1)?;
-    linea.escribir(true)?;
-    Ok(linea)
-}
-
-fn iniciar(contexto: Contexto) -> Result<Componente, Fallo> {
-    let Contexto { aparato, .. } = contexto;
-    let i2c = aparato.i2c()?;
+pub fn arrancar(i2c: Box<dyn AparatoI2c>) -> Result<Box<dyn CodecSonido>, Fallo> {
     let Some(acpi) = i2c.acpi() else {
         return Err(Fallo::ausente("el aparato del ACPI del amplificador"));
     };
     let cableado = cableado(acpi, i2c.direccion())?;
     let mut diario = Vec::new();
-    let linea = match cableado.reinicio.map(|c| linea_de_reinicio(acpi, c)) {
-        Some(Ok(l)) => Some(l),
-        Some(Err(f)) => {
-            // Lo normal en el segundo: la línea ya la tiene el primero.
-            diario.push(format!("sin la línea de reinicio ({}): se sigue con el reinicio por programa", f));
-            dormir_ms(10);
-            None
-        }
-        None => None,
-    };
+    let linea = tomar_linea(acpi, cableado.reinicio, &mut diario);
     let mut a = Amplificador {
-        i2c,
+        regs: Registros32 { i2c },
         cableado,
-        linea: linea,
+        linea,
         revision: 0,
         sonando: false,
         callado: false,
@@ -600,5 +478,5 @@ fn iniciar(contexto: Contexto) -> Result<Componente, Fallo> {
         fallos: Vec::new(),
     };
     a.preparar_chip()?;
-    Ok(Componente::Codec(Box::new(a)))
+    Ok(Box::new(a))
 }
