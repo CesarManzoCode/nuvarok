@@ -17,3 +17,4 @@ controlador = { path = "../../../controlador" }
 comun-buses = { path = "../../../controladores-comun/buses" }
 pantalla = { path = "../../../controladores-comun/pantalla" }
 video-marco = { path = "../../../controladores-comun/video-marco" }
+comun-virtio = { path = "../../../controladores-comun/virtio" }

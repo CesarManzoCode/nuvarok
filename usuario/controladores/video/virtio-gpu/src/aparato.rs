@@ -10,6 +10,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use biblioteca as nv;
+use comun_virtio::{f, negociar};
 use controlador::avisos::Avisos;
 use controlador::buses::virtio::AparatoVirtio;
 use controlador::familias::video::{Encendida, EstadoConector, Formato, Modo, Reanudacion, Suceso};
@@ -18,7 +19,7 @@ use controlador::pci::{Coherente, Dma};
 use controlador::{Causa, Con, Fallo};
 use video_marco::{Bloque, Chip, Imagen, conector_virtual, de_sistema, modos_virtuales};
 
-use crate::cola::{Cola, Parte};
+use crate::cola::Cola;
 
 // Características.
 const F_EDID: u64 = 1 << 1;
@@ -99,11 +100,9 @@ pub struct Gpu {
 
 /// Negocia, arma las dos colas y pone el aparato en marcha.
 fn arrancar(aparato: &dyn AparatoVirtio, dma: &Dma, avisos: &Avisos) -> Result<(Enlace, bool, bool), Fallo> {
-    aparato.reiniciar()?;
-    let aceptadas = aparato.ofrece() & (F_EDID | F_BLOB);
-    aparato.aceptar(aceptadas)?;
-    let control = Cola::nueva(aparato, dma, 0, avisos, AVISO_CONTROL)?;
-    let puntero = Cola::nueva(aparato, dma, 1, avisos, AVISO_PUNTERO)?;
+    let aceptadas = negociar(aparato, F_EDID | F_BLOB, f::VERSION_1)?;
+    let control = Cola::nueva(aparato, dma, 0, aceptadas, avisos, AVISO_CONTROL)?;
+    let puntero = Cola::nueva(aparato, dma, 1, aceptadas, avisos, AVISO_PUNTERO)?;
     aparato.avisar_config(avisos, AVISO_CONFIG)?;
     let enlace = Enlace { control, puntero, pedido: dma.coherente(4096)?, respuesta: dma.coherente(4096)? };
     aparato.listo()?;
@@ -171,8 +170,8 @@ impl Gpu {
         let aparte = if datos.len() > self.enlace.pedido.largo() { Some(self.dma.coherente(datos.len())?) } else { None };
         let pedido = aparte.as_ref().unwrap_or(&self.enlace.pedido);
         pedido.copiar_a(0, datos);
-        let parte = Parte { bus: pedido.bus(), largo: datos.len() as u32 };
-        let respuesta = Parte { bus: self.enlace.respuesta.bus(), largo: RESPUESTA as u32 };
+        let parte = (pedido.bus(), datos.len() as u32);
+        let respuesta = (self.enlace.respuesta.bus(), RESPUESTA as u32);
         self.enlace.respuesta.escribir(0, 0u32);
         let r = self.enlace.control.pedir(&*self.aparato, parte, Some(respuesta));
         if r.is_err() {
@@ -197,7 +196,7 @@ impl Gpu {
         self.despertar()?;
         let datos = orden(tipo, &[salida, x as u32, y as u32, 0, recurso, self.punta.0, self.punta.1, 0]);
         self.enlace.pedido.copiar_a(0, &datos);
-        let parte = Parte { bus: self.enlace.pedido.bus(), largo: datos.len() as u32 };
+        let parte = (self.enlace.pedido.bus(), datos.len() as u32);
         self.enlace.puntero.pedir(&*self.aparato, parte, None)
     }
 
