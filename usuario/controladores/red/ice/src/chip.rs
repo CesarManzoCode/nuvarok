@@ -6,16 +6,16 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use controlador::familias::red::{Capacidades, Contadores, EstadoEnlace};
+use controlador::familias::red::{Capacidades, Contadores, Despertar, EstadoEnlace, Negociar, velocidades};
 use controlador::modulo::Diario;
 use controlador::pci::{Dma, Registros};
-use controlador::{Fallo, espera};
+use controlador::{Causa, Fallo, espera};
 use intel_ethernet::colas::BUFER;
 use intel_ethernet::contadores::Corrido;
 use intel_ethernet::formatos::{Cuarenta, Flexible};
 use intel_ethernet::tarjeta::{Anillos, Chip, Config, MTU_MAXIMO, Nivel, Sucesos};
 
-use crate::admin::{AVISO_ENLACE, Admin, Enlace, Puerto, Recursos, leer_enlace};
+use crate::admin::{AVISO_ENLACE, Admin, Enlace, Puerto, Recursos, leer_enlace, u32_de};
 use crate::ddp;
 
 const PFGEN_CTRL: usize = 0x91000;
@@ -48,6 +48,41 @@ const MODERACION_US: u32 = 50;
 /// ITR cuenta en pasos de 4 µs, y con 50G o más, de 2 µs.
 const GL_PWR_MODE_CTL: usize = 0xb820c;
 const ANCHO_25G: u32 = 3;
+
+// Tiempo de pausa y umbral de repetición del control de flujo de enlace.
+const E800_PAUSA: usize = 0x1e36e0 + 8 * 32;
+const E800_UMBRAL: usize = 0x1e3800 + 8 * 32;
+const E830_PAUSA: usize = 0x1e32a0;
+const E830_UMBRAL: usize = 0x1e3320;
+// Despertar.
+const PFPM_APM: usize = 0xb8080;
+const PFPM_WUFC: usize = 0x9dc00;
+
+/// Los tipos de PHY (parte baja y alta) de cada velocidad.
+const TIPOS_PHY: [(u32, u64, u64); 10] = [
+    (velocidades::M100, 0x3, 0),
+    (velocidades::G1, 0x7c, 0),
+    (velocidades::G2_5, 0x380, 0),
+    (velocidades::G5, 0xc00, 0),
+    (velocidades::G10, 0x7f000, 0),
+    (velocidades::G25, 0x3ff8_0000, 0),
+    (velocidades::G40, 0x0000_000f_c000_0000, 0),
+    (velocidades::G50, 0x0007_fff0_0000_0000, 0),
+    (velocidades::G100, 0xfff8_0000_0000_0000, 0x1f),
+    (velocidades::G200, 0, 0x7fe0),
+];
+
+fn u64_de(b: &[u8], d: usize) -> u64 {
+    u64::from(u32_de(b, d)) | u64::from(u32_de(b, d + 4)) << 32
+}
+
+/// Los Mbit/s de cada entrada de [`TIPOS_PHY`].
+const MBPS_DE_TIPOS: [u32; 10] = [100, 1000, 2500, 5000, 10_000, 25_000, 40_000, 50_000, 100_000, 200_000];
+
+/// Las velocidades que hay en unos tipos de PHY.
+fn velocidades_de(bajo: u64, alto: u64) -> u32 {
+    TIPOS_PHY.iter().filter(|t| bajo & t.1 != 0 || alto & t.2 != 0).fold(0u32, |a, t| a | t.0)
+}
 
 fn dyn_ctl(vector: u32) -> usize {
     0x160000 + vector as usize * 4
@@ -98,6 +133,9 @@ pub struct Serie800 {
     cortas: Corrido,
     largas: Corrido,
     perdidas: Corrido,
+    /// Las velocidades que admite el PHY con su cable o módulo.
+    velocidades: u32,
+    mac: [u8; 6],
 }
 
 impl Serie800 {
@@ -124,6 +162,8 @@ impl Serie800 {
             cortas: Corrido::default(),
             largas: Corrido::default(),
             perdidas: Corrido::default(),
+            velocidades: 0,
+            mac: [0; 6],
         })
     }
 
@@ -204,9 +244,42 @@ impl Serie800 {
             self.puerto.lport
         ));
         let mac = self.admin.mac(&self.regs)?;
+        self.leer_phy(diario);
         self.cargar_paquete(diario)?;
         self.admin.apagar(&self.regs);
         Ok(mac)
+    }
+
+    fn leer_phy(&mut self, diario: &mut Diario) {
+        match self.admin.capacidades_phy(&self.regs, self.puerto.lport) {
+            Ok(c) => self.velocidades = velocidades_de(u64_de(&c, 0), u64_de(&c, 8)),
+            Err(f) => diario.anotar(format!("no se leyó lo que admite el PHY: {}", f.texto)),
+        }
+    }
+
+    /// Configura el PHY para autonegociar solo `pedidas`, con la corrección de
+    /// errores (FEC) que el cable o el módulo admitan, elegida en automático.
+    fn anunciar(&mut self, pedidas: u32) -> Result<(), Fallo> {
+        let c = self.admin.capacidades_phy(&self.regs, self.puerto.lport)?;
+        let (mut bajo, mut alto) = (0u64, 0u64);
+        for t in TIPOS_PHY.iter().filter(|t| pedidas & t.0 != 0) {
+            bajo |= u64_de(&c, 0) & t.1;
+            alto |= u64_de(&c, 8) & t.2;
+        }
+        if bajo == 0 && alto == 0 {
+            return Err(Fallo::nuevo(Causa::Argumento, "el puerto no admite ninguna de las velocidades pedidas"));
+        }
+        let mut d = [0u8; 24];
+        d[0..8].copy_from_slice(&bajo.to_le_bytes());
+        d[8..16].copy_from_slice(&alto.to_le_bytes());
+        // Las capacidades leídas, con el enlace encendido y que se aplique solo.
+        d[16] = (c[16] | 0x08 | 0x20) & 0xef;
+        // Bajo consumo y EEE, como estaban.
+        d[17..22].copy_from_slice(&c[17..22]);
+        // Opciones de FEC y exigencia de módulo, como las da el PHY.
+        d[22] = c[36];
+        d[23] = c[37];
+        self.admin.configurar_phy(&self.regs, self.puerto.lport, &mut d)
     }
 
     fn propiedades(&self) -> [u8; 128] {
@@ -403,6 +476,9 @@ impl Chip for Serie800 {
             vlan: true,
             filtro: true,
             promiscuo: true,
+            velocidades: self.velocidades,
+            despierta_magico: true,
+            despierta_enlace: true,
             ..Capacidades::default()
         }
     }
@@ -417,7 +493,13 @@ impl Chip for Serie800 {
         self.cargar_paquete(diario)?;
         self.vectores = anillos.vectores;
         self.quita_vlan = config.vlans.is_some();
-        self.admin.trama_maxima(&self.regs, config.trama_maxima() as u16)?;
+        let (pausa, umbral) = if self.e830() { (E830_PAUSA, E830_UMBRAL) } else { (E800_PAUSA, E800_UMBRAL) };
+        let (pausa, umbral) = (self.regs.leer32(pausa) as u16, self.regs.leer32(umbral) as u16);
+        self.admin.trama_maxima(&self.regs, config.trama_maxima() as u16, pausa, umbral)?;
+        if let Err(f) = self.admin.vlan_sencilla(&self.regs) {
+            diario.avisar(format!("no se fijó el modo de una VLAN: {}", f.texto));
+        }
+        self.mac = config.mac;
         let mut p = self.propiedades();
         self.vsi = self.admin.crear_vsi(&self.regs, &mut p).map_err(|f| f.en("al crear la interfaz virtual"))?;
         self.poner_reglas(config, diario)?;
@@ -435,7 +517,7 @@ impl Chip for Serie800 {
             r.escribir32(0x140000 + usize::from(q) * 4, vector | CAUSA_ACTIVA);
         }
         let paso = if r.leer32(GL_PWR_MODE_CTL) >> 30 == ANCHO_25G { 4 } else { 2 };
-            r.escribir32(0x154000 + vector as usize * 4, MODERACION_US / paso);
+        r.escribir32(0x154000 + vector as usize * 4, MODERACION_US / paso);
         r.escribir32(OICR_ENA, 0);
         let _ = r.leer32(OICR);
         r.escribir32(OICR_ENA, CAUSA_MALICIOSO | CAUSA_GLOBAL | CAUSA_PCI | CAUSA_HMC);
@@ -446,6 +528,10 @@ impl Chip for Serie800 {
             r.escribir32(dyn_ctl(v), HABILITAR);
         }
         self.enlace = self.admin.enlace(&self.regs, self.puerto.lport)?;
+        self.leer_phy(diario);
+        if config.negociar != Negociar::Todo {
+            self.negociar(config.negociar, diario)?;
+        }
         for c in [&mut self.crc, &mut self.ilegales, &mut self.largo, &mut self.cortas, &mut self.largas, &mut self.perdidas] {
             c.reiniciado();
         }
@@ -552,6 +638,35 @@ impl Chip for Serie800 {
             self.admin.cambiar_vsi(&self.regs, self.vsi, &mut p)?;
         }
         self.poner_reglas(config, diario)
+    }
+
+    fn negociar(&mut self, como: Negociar, diario: &mut Diario) -> Result<(), Fallo> {
+        let pedidas = match como {
+            Negociar::Todo => u32::MAX,
+            Negociar::Solo(v) => v,
+            // El firmware no apaga la autonegociación: se deja un solo tipo de
+            // velocidad, que es como queda fijada.
+            Negociar::Fijo(mbps, true) => {
+                diario.anotar(format!("velocidad limitada a {mbps} Mbit/s"));
+                MBPS_DE_TIPOS.iter().zip(&TIPOS_PHY).find(|(m, _)| **m == mbps).map_or(0, |(_, t)| t.0)
+            }
+            Negociar::Fijo(_, false) => return Err(Fallo::no_soportado("medio dúplex")),
+        };
+        self.anunciar(pedidas)
+    }
+
+    fn preparar_despertar(&mut self, que: Despertar) -> Result<(), Fallo> {
+        // `parar` apagó la cola de administración: se enciende para esto.
+        if que.magico {
+            self.admin.encender(&self.regs)?;
+            let hecho = self.admin.mac_de_despertar(&self.regs, self.mac);
+            self.admin.apagar(&self.regs);
+            hecho?;
+        }
+        let r = &self.regs;
+        r.cambiar32(PFPM_APM, 1, u32::from(que.magico));
+        r.escribir32(PFPM_WUFC, u32::from(que.enlace) | u32::from(que.magico) << 1);
+        Ok(())
     }
 
     fn contar(&mut self, c: &mut Contadores) {

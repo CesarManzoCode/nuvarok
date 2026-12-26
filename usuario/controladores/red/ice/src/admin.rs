@@ -11,6 +11,8 @@ use intel_ethernet::adminq::{AQ_RD, ColaAdmin, Orden, RegistrosAq};
 use crate::ddp::{BUFER_DDP, Paso};
 
 pub const AVISO_ENLACE: u16 = 0x0607;
+/// Lo que ocupan las capacidades del PHY: 48 bytes y 16 módulos de 32.
+pub const BYTES_PHY: usize = 560;
 /// El objeto ya estaba.
 const YA_EXISTE: u16 = 13;
 
@@ -219,17 +221,28 @@ impl Admin {
         // Cabecera de 8 bytes y un elemento de 24 por capa: padre, nodo, tipo.
         let cuantos = usize::from(u16_de(&b, 4)).min(9);
         let nodos: Vec<(u32, u8)> = (0..cuantos).map(|i| (u32_de(&b, 12 + i * 24), b[16 + i * 24])).collect();
-        // Punto de entrada más hondo; si no hay, la clase de tráfico.
         let (mut capa, mut padre) = nodos
             .iter()
             .enumerate()
-            .rfind(|(_, n)| n.1 == 4)
-            .or_else(|| nodos.iter().enumerate().find(|(_, n)| n.1 == 2))
+            .find(|(_, n)| n.1 == 2)
             .map(|(i, n)| (i, n.0))
             .ok_or_else(|| Fallo::protocolo("el planificador no tiene clase de tráfico"))?;
+        // Los nodos que el firmware puso por defecto desde la capa del punto de
+        // entrada (tipo 4) se quitan, del más hondo al más alto; las hojas
+        // (tipo 5) no se pueden quitar solas y caen con su padre.
+        if let Some(entrada) = nodos.iter().rposition(|n| n.1 == 4) {
+            for i in (entrada.max(1)..nodos.len()).rev() {
+                if nodos[i].1 == 5 {
+                    let _ = self.quitar_nodo(r, nodos[i - 1].0, nodos[i].0);
+                } else {
+                    self.quitar_nodo(r, nodos[i - 1].0, nodos[i].0)
+                        .map_err(|f| f.en("al quitar el árbol de envío por defecto"))?;
+                }
+            }
+        }
         let grupos = capas - 2;
         if capa >= grupos {
-            return Err(Fallo::protocolo(format!("el punto de entrada está en la capa {capa} de {capas}")));
+            return Err(Fallo::protocolo(format!("la clase de tráfico está en la capa {capa} de {capas}")));
         }
         while capa < grupos {
             let mut e = [0u8; 32];
@@ -246,6 +259,16 @@ impl Admin {
             capa += 1;
         }
         Ok(padre)
+    }
+
+    fn quitar_nodo(&mut self, r: &Registros, padre: u32, nodo: u32) -> Result<(), Fallo> {
+        // Cabecera (padre y cuántos) y el identificador del nodo; un grupo.
+        let mut b = [0u8; 12];
+        b[0..4].copy_from_slice(&padre.to_le_bytes());
+        b[4] = 1;
+        b[8..12].copy_from_slice(&nodo.to_le_bytes());
+        self.dar(r, 0x040f, [1, 0, 0, 0], &mut b)?;
+        Ok(())
     }
 
     /// Añade una cola de envío bajo `padre`, con su contexto de 22 bytes.
@@ -286,8 +309,50 @@ impl Admin {
         Ok(())
     }
 
-    pub fn trama_maxima(&mut self, r: &Registros, bytes: u16) -> Result<(), Fallo> {
-        self.orden(r, 0x0603, [u32::from(bytes), 0, 0, 0])?;
+    /// La trama más larga, con el tiempo de pausa que se envía y el umbral
+    /// para repetirla (los que el chip ya tiene).
+    pub fn trama_maxima(&mut self, r: &Registros, bytes: u16, pausa: u16, umbral: u16) -> Result<(), Fallo> {
+        self.orden(r, 0x0603, [u32::from(bytes), u32::from(pausa) | u32::from(umbral) << 16, 0, 0])?;
+        Ok(())
+    }
+
+    /// Pone el puerto en el modo de una sola VLAN, que es el que se programa
+    /// aquí. `false` si el firmware no tiene modos de VLAN.
+    pub fn vlan_sencilla(&mut self, r: &Registros) -> Result<bool, Fallo> {
+        let mut modo = [0u8; 100];
+        if self.pedir(r, 0x020d, [0; 4], &mut modo).is_err() {
+            return Ok(false);
+        }
+        // Parámetros del puerto: modo de bucle válido y normal, sin doble VLAN.
+        self.orden(r, 0x0203, [0, 0x04 << 16, 0, 0])?;
+        // Etiqueta de prioridad en la VLAN interior, paquetes RDMA de modo
+        // sencillo y protocolo de gestión el interior.
+        let mut b = [0u8; 100];
+        b[1] = 0x4;
+        b[66] = 0x10;
+        b[69] = 0x11;
+        self.dar(r, 0x020c, [0; 4], &mut b)?;
+        Ok(true)
+    }
+
+    /// Lo que admite el PHY con lo que tiene puesto (cable o módulo).
+    pub fn capacidades_phy(&mut self, r: &Registros, lport: u8) -> Result<[u8; BYTES_PHY], Fallo> {
+        let mut b = [0u8; BYTES_PHY];
+        // Informe de la topología con su medio.
+        self.pedir(r, 0x0600, [u32::from(lport) | 0x02 << 16, 0, 0, 0], &mut b)?;
+        Ok(b)
+    }
+
+    pub fn configurar_phy(&mut self, r: &Registros, lport: u8, datos: &mut [u8; 24]) -> Result<(), Fallo> {
+        self.dar(r, 0x0601, [u32::from(lport), 0, 0, 0], datos)?;
+        Ok(())
+    }
+
+    /// La dirección con la que el firmware reconoce el paquete mágico.
+    pub fn mac_de_despertar(&mut self, r: &Registros, mac: [u8; 6]) -> Result<(), Fallo> {
+        // Banderas: cambiar la dirección local y la de despertar.
+        let p0 = 0x40 << 8 | u32::from(mac[0]) << 16 | u32::from(mac[1]) << 24;
+        self.orden(r, 0x0108, [p0, u32::from_le_bytes([mac[2], mac[3], mac[4], mac[5]]), 0, 0])?;
         Ok(())
     }
 
