@@ -26,3 +26,4 @@ red = { path = "../red" }
 sonido = { path = "../sonido" }
 video = { path = "../video" }
 buses = { path = "../buses" }
+camara = { path = "../camara" }

@@ -3,7 +3,7 @@ id: anfitrion
 tipo: declaracion
 capa: pieza
 codigo: usuario/anfitrion
-depende_de: [comun, biblioteca, administrador, controlador, catalogo, disco, usb, red, sonido, video, buses, aparatos, programas, llamadas]
+depende_de: [comun, biblioteca, administrador, controlador, catalogo, disco, usb, red, sonido, video, buses, camara, aparatos, programas, llamadas]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045, D-059, D-061]
 errores: [E-045, E-046, E-047, E-048]
 zonas_protegidas:
@@ -43,13 +43,13 @@ controlador y los otros recibían `Ocupado` ([E-045](../errores/E-045.md)).
 ### Biblioteca (`lib.rs`)
 - `MANEJADORES`: la tabla de manejadores que el anfitrión sabe correr. Cada
   entrada trae el nombre de su canal de servicio (`disco`, `usb`, `red`,
-  `sonido`, `video`, `buses`), su archivo propio en el paquete de arranque, cómo llama su
+  `sonido`, `video`, `buses`, `camara`), su archivo propio en el paquete de arranque, cómo llama su
   programa propio a la conexión con el administrador, `usa` (qué aparatos de
   la lista del administrador maneja; cada manejador la define junto a sus
   constantes: `disco::usa`, `usb::usa`, `sonido::usa`), `familias` (de qué familias de
-  módulos es: maneja además los aparatos que el catálogo les asigna; `red`, `usb`, `video`, y `buses` y
+  módulos es: maneja además los aparatos que el catálogo les asigna; `red`, `usb`, `video`, `camara`, y `buses` y
   `usbc` del servicio [buses](buses.md)), `cuando` (si se lanza siempre o solo con un
-  aparato suyo; `buses`, solo con uno),
+  aparato suyo; `buses` y [camara](camara.md), solo con uno),
   los `recursos` de más que pide (el video: `pantalla` y `memoria-fisica`; `buses`: `puertos` y
   `memoria-chipset`; en un mismo proceso se reparten por su nombre, que no se repite), qué
   `archivos` usa (el video: su microcódigo `gpu-*.bin`), `cliente_de` (el

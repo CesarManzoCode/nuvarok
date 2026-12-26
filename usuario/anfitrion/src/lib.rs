@@ -10,7 +10,7 @@
 //! `usb`, `red`) corren aquí, en el mismo proceso, que es el único dueño del
 //! grupo. Cada manejador sigue siendo el mismo código (`disco::servir`,
 //! `usb::servir`, `red::servir_en_anfitrion`, `sonido::servir`,
-//! `video::servir`, `buses::servir`); el programa
+//! `video::servir`, `buses::servir`, `camara::servir`); el programa
 //! propio de cada uno (`main.rs`) y este anfitrión solo cambian quién los
 //! llama.
 //!
@@ -31,7 +31,7 @@
 //!   con `CONECTAR_MISMO_DUENO`, una conexión para cada manejador: todas
 //!   cuentan como un solo dueño para la regla del grupo del administrador.
 //! - Un `papel::CANAL` por manejador, con el nombre del canal de servicio de
-//!   ese manejador (`disco`, `usb`, `red`, `sonido`, `video`, `buses`): por ahí
+//!   ese manejador (`disco`, `usb`, `red`, `sonido`, `video`, `buses`, `camara`): por ahí
 //!   atiende a sus clientes. Solo corren los manejadores cuyo canal llega.
 //! - `papel::CANAL` de nombre `catalogo`: una conexión con el catálogo de
 //!   controladores, si alguno usa módulos (`Manejador::familias`).
@@ -54,6 +54,7 @@ use biblioteca as nv;
 use controlador::Identidad;
 use controlador::catalogo::Cliente as Catalogo;
 use controlador::familias::buses::Buses;
+use controlador::familias::camara::Camara;
 use controlador::familias::red::Red;
 use controlador::familias::usb::Usb;
 use controlador::familias::video::Video;
@@ -222,7 +223,7 @@ pub struct Manejador {
 
 /// Los manejadores de aparatos. Para que un manejador nuevo comparta proceso
 /// con los demás, se agrega aquí, con su `usa` y sus `familias`.
-pub static MANEJADORES: [Manejador; 6] = [
+pub static MANEJADORES: [Manejador; 7] = [
     Manejador {
         nombre: disco::NOMBRE_CANAL,
         archivo: "disco.elf",
@@ -295,6 +296,18 @@ pub static MANEJADORES: [Manejador; 6] = [
         archivos: ningun_archivo,
         servir: servir_buses,
     },
+    Manejador {
+        nombre: camara::NOMBRE_CANAL,
+        archivo: "camara.elf",
+        canal_administrador: camara::NOMBRE_CANAL_ADMINISTRADOR,
+        usa: ninguno,
+        familias: &[Camara::NOMBRE],
+        cuando: Cuando::ConAparato,
+        cliente_de: None,
+        recursos: &[],
+        archivos: ningun_archivo,
+        servir: servir_camara,
+    },
 ];
 
 /// El índice en `MANEJADORES` del manejador con ese nombre de canal.
@@ -359,6 +372,17 @@ fn servir_buses(canal: Canal, administrador: Option<Canal>, propios: Propios, en
         (None, _) => sin_administrador("buses"),
         (_, None) => {
             eprintln!("buses: el anfitrión no tiene una conexión con el catálogo de controladores: el servicio no arranca");
+            -(nv::Error::NoEncontrado as i64)
+        }
+    }
+}
+
+fn servir_camara(canal: Canal, administrador: Option<Canal>, _propios: Propios, enlaces: Enlaces) -> i64 {
+    match (administrador, enlaces.catalogo) {
+        (Some(a), Some(c)) => camara::servir(canal, a, c),
+        (None, _) => sin_administrador("camara"),
+        (_, None) => {
+            eprintln!("camara: el anfitrión no tiene una conexión con el catálogo de controladores: el servicio no arranca");
             -(nv::Error::NoEncontrado as i64)
         }
     }
