@@ -13,6 +13,9 @@ zonas_protegidas:
   - ruta: usuario/controlador/build.rs#huella
     huella: ""
     motivo: "Todo código cuya forma cruza entre servicio y módulo tiene que entrar en la suma. Dejar fuera una pieza hace que se acepten módulos incompatibles."
+  - ruta: usuario/controlador/src/gestor.rs#grupo_seguro
+    huella: ""
+    motivo: "Decide si un servicio se atreve a tomar una función PCI: la rechaza si alguna de su grupo de aislamiento es de almacenamiento, pantalla o USB que no maneja este mismo proceso. El núcleo ve un solo dueño, así que esta regla solo la cumple el servicio; aflojarla deja que un DMA suyo alcance los discos."
   - ruta: usuario/controladores/red/rtl8168/src/rtl8168.rs#anillos
     huella: ""
     motivo: "El orden de las escrituras en los descriptores (dirección y largo antes que el bit de dueño `OWN`, barreras antes de avisar al chip) y la dirección de bus de cada búfer, que sale de `DominioFijar`. Un orden distinto hace que el chip lea un descriptor a medias o escriba por DMA donde la IOMMU no lo permite."
@@ -48,6 +51,8 @@ grupo de aislamiento de la IOMMU sigue con un solo dueño
 | `reglas`, `ficha`, `indice` | con qué aparatos trabaja un módulo y cómo va en los paquetes |
 | `cargador` | `Modulo`, `Modulos`, `Cargado`, `arrancar_aparte`: para el servicio |
 | `catalogo` | el cliente del catálogo: para el servicio |
+| `gestor` | `Gestor<F>`: el ciclo de los aparatos de una familia, para todo servicio |
+| `remoto` | los traits de `buses` por un canal: el cliente y quien los atiende |
 
 ### Cómo se elige
 Cada regla nombra un bus y los campos que compara. Gana la que compara cosas más
@@ -67,6 +72,31 @@ un número de la regla que el módulo recibe en `Contexto::dato`.
   desmapea, salvo que haya creado hilos o dejado destructores: entonces se queda.
 - `arrancar_aparte` lo hace en otro hilo: el módulo o su firmware pueden estar en
   un disco que todavía no arranca.
+
+### El gestor (`gestor.rs`)
+Lo usa todo servicio que carga módulos (`red`, [buses](buses.md)). Mira la lista del
+administrador, pregunta al catálogo, toma el aparato de cualquier bus, arranca su módulo
+en otro hilo y devuelve `Cambio`s que el servicio aplica: `Nuevo` (se `adopta` o se
+`descarta`), `Arrancado`, `Soltar` (después, `soltado`), `Quitado` y `Nota`.
+- Claves: `ANCHO` desde `Ajustes::base`; `clave()` dice de quién es cada paquete.
+- `Politica`: reintento con espera creciente (de 0.5 a 60 s, 16 veces) o fija.
+- Suspensión: `dormir`, suspender los controladores, `dormidos`; al volver, `despertar`.
+- `grupo_seguro`: no toma una función PCI cuyo grupo tenga almacenamiento, pantalla o USB
+  de otro dueño.
+- `Ajustes::entregar`: lo que el servicio agrega antes de dárselo al módulo.
+- Uno del ACPI que cuelga de un bus no se toma directo (`cuelga`), sino como lo publique
+  quien maneja el bus.
+
+### Aparatos por un canal (`remoto/`)
+- Cada archivo tiene su `Cliente` (implementa el trait de `buses`) y su `Atendido`
+  (lo sirve con cualquier implementación local): I²C, SPI, GPIO, SDIO, serie, virtio, VMBus.
+- `mod.rs`, común a todos: `Escritor`, `Lector`, `Enlace`, la `Zona` de memoria compartida
+  para lo que no cabe en el mensaje, y los avisos, que van directo al puerto del cliente.
+- ACPI va sin intermediario: `acpi::Local` usa la manija del núcleo. `FuenteGpio` dice de
+  dónde salen sus líneas.
+- `Compuerta`: el bus duerme después de que sus clientes digan que están quietos
+  (`avisar_quieto`); mientras duerme, sus operaciones esperan.
+- `Cargado::conservar_modulo`: para los módulos cuyos objetos viven en otros hilos.
 
 ### Cómo se escribe un módulo
 1. **Carpeta** `usuario/controladores/<familia>/<nombre>/`. No hay que anotarla en
@@ -245,7 +275,7 @@ impl ControladorRed for Ejemplo {
 Los módulos (menos lo protegido), los textos, y agregar reglas, ayudas o familias.
 
 ## No tocar sin revisar
-Las tres zonas protegidas. Tampoco el nombre `nuvarok_modulo` ni las opciones de
+Las cuatro zonas protegidas. Tampoco el nombre `nuvarok_modulo` ni las opciones de
 `usuario/controladores/enlace.rs`: el cargador cuenta con ellas.
 
 ## Dónde tener más cuidado
@@ -256,8 +286,7 @@ Las tres zonas protegidas. Tampoco el nombre `nuvarok_modulo` ni las opciones de
 ### Lo que falta
 - Tienen trait `red`, `buses` y `usbc`. Las demás familias son un archivo con su
   propósito: un módulo suyo no se puede escribir hasta ponerlo.
-- Ningún servicio entrega todavía aparatos que no sean PCI: los traits de `buses`
-  están y nadie los implementa.
+- `remoto` no tiene HDA ni Bluetooth; el de USB es de su servicio.
 - `disco`, `usb`, `sonido` y `video` no cargan módulos: usan sus controladores de siempre.
 
 ## Pruebas

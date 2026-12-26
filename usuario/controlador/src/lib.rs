@@ -18,6 +18,9 @@
 //! escribe un módulo») y uno real en `usuario/controladores/red/rtl8168`.
 //!
 //! # Para el servicio que los usa
+//! - `gestor`: del aparato en la lista del administrador al controlador en
+//!   marcha, con sus reintentos: es lo que usa un servicio.
+//! - `remoto`: los buses de otro servicio, por un canal.
 //! - `cargador`: comprueba, mapea y arranca un módulo, y lo quita.
 //! - `catalogo`: el cliente del servicio que los elige y los entrega.
 //! - `Identidad`: con qué se le pregunta al catálogo.
@@ -34,8 +37,10 @@ pub mod espera;
 pub mod fallo;
 pub mod familias;
 pub mod firmware;
+pub mod gestor;
 pub mod modulo;
 pub mod pci;
+pub mod remoto;
 
 pub use avisos::Avisos;
 pub use fallo::{Causa, Con, Fallo};

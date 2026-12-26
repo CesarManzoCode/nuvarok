@@ -453,7 +453,8 @@ por el código de salida del hijo.
   energía (`biblioteca::energia`) para volver a tomar su aparato al reanudar
   ([E-048](../errores/E-048.md)). `Manejadores::lanzado_de(nombre)` da el
   proceso que de verdad corre un manejador y `con_quien_corre(nombre)` los
-  manejadores que comparten ese proceso.
+  manejadores que comparten ese proceso. `lanzar_con_aparato` lanza los que solo corren
+  con un aparato suyo (`buses`), al arrancar y cuando aparece uno.
 - `disco`: pide su canal a `manejadores` (programa propio `disco.elf` o dentro
   del anfitrión; la conexión con el administrador la abre `inicio` con
   `conectar_canal`, de donde el servicio toma los controladores SATA) y abre

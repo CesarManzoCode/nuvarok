@@ -1948,7 +1948,7 @@ pub fn acpi_aparato_recurso(aparato: Bruta, clase: u32, indice: u32) -> Result<(
 
 /// Una orden de `aparatos_acpi::orden` sin punteros.
 pub fn acpi_aparato_operar(aparato: Bruta, orden: u32, a: u64, b: u64, c: u64) -> Result<u64, Error> {
-    if matches!(orden, orden_acpi::ASIGNAR | orden_acpi::GPIO_CAMBIO) {
+    if matches!(orden, orden_acpi::ASIGNAR | orden_acpi::GPIO_CAMBIO | orden_acpi::EXISTE) {
         // Esas llevan direcciones: tienen su propia función.
         return Err(Error::ArgumentoInvalido);
     }
@@ -1965,6 +1965,19 @@ pub fn acpi_aparato_asignar(aparato: Bruta, plantilla: &[u8]) -> Result<(), Erro
         plantilla.len() as u64
     )
     .nada()
+}
+
+/// Si el aparato tiene ese método u objeto, sin evaluarlo.
+pub fn acpi_aparato_existe(aparato: Bruta, nombre: &str) -> Result<bool, Error> {
+    let hay = sys!(
+        Llamada::AcpiAparatoOperar,
+        aparato as u64,
+        orden_acpi::EXISTE as u64,
+        nombre.as_ptr() as u64,
+        nombre.len() as u64
+    )
+    .valor()?;
+    Ok(hay != 0)
 }
 
 /// Saca el siguiente cambio de pines por hacer.

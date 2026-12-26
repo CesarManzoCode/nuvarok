@@ -100,9 +100,9 @@ y lleva su comentario `// SEGURIDAD:`.
 
 ### `acpi`
 `AparatoAcpi` (`enumerar`, `abrir`, `desde`, `en_entrega`, `info`, `ruta`,
-`hid`, `uid`): `evaluar`, `evaluar_con` (plazo y capacidad; no repite el
+`hid`, `uid`, `duplicar`): `existe`, `evaluar`, `evaluar_con` (plazo y capacidad; no repite el
 método si el resultado no cabe), `dsm`, `funciones_dsm`; `recursos`, `mapear`
-→ `RegistrosAcpi` (accesos comprobados), `puertos`, `interrupcion`,
+→ `RegistrosAcpi` (accesos comprobados), `memoria` (sin mapear), `puertos`, `interrupcion`,
 `interrupcion_pin`, `asignar`, `desactivar`; `energia`, `despertar`,
 `notificaciones`; `atender_espacio` → `Atencion` (`siguiente`, `esperar`,
 `responder`); `registrar_pines`, `siguiente_cambio`, `disparar_pin`. `Valor`

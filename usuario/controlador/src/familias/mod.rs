@@ -27,6 +27,7 @@
 //! - Ninguna función espera más que el plazo que dice; lo largo se hace con
 //!   avisos o en un hilo propio.
 
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -80,4 +81,28 @@ pub trait Comun: Send {
     /// lo que tenía y, si no, lo vuelve a tomar. Con un fallo, el servicio lo
     /// suelta y pide el aparato de nuevo.
     fn reanudar(&mut self) -> Result<Reanudacion, Fallo>;
+}
+
+/// Lo que devuelve un módulo es la caja con el trait de su familia: así el
+/// `gestor` lo trata igual sea de la que sea.
+impl<T: Comun + ?Sized> Comun for Box<T> {
+    fn describir(&self) -> String {
+        (**self).describir()
+    }
+
+    fn diario(&self) -> Vec<String> {
+        (**self).diario()
+    }
+
+    fn ausente(&self) -> bool {
+        (**self).ausente()
+    }
+
+    fn suspender(&mut self) -> Vec<String> {
+        (**self).suspender()
+    }
+
+    fn reanudar(&mut self) -> Result<Reanudacion, Fallo> {
+        (**self).reanudar()
+    }
 }

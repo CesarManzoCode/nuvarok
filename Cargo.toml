@@ -20,6 +20,7 @@ members = [
     "usuario/usuarios",
     "usuario/usb",
     "usuario/anfitrion",
+    "usuario/buses",
     "usuario/paquete-controladores",
     "usuario/controlador",
     "usuario/catalogo",

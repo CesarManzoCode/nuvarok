@@ -303,6 +303,13 @@ impl<F: Familia> Cargado<F> {
     pub fn modulo(&self) -> &Modulo {
         &self.modulo
     }
+
+    /// Deja el módulo cargado mientras viva el programa. Lo pide quien reparte
+    /// objetos suyos (un bus compartido) que otros hilos pueden soltar después que
+    /// el controlador: su código tiene que seguir ahí.
+    pub fn conservar_modulo(&self) {
+        mem::forget(Arc::clone(&self.modulo));
+    }
 }
 
 impl<F: Familia> Deref for Cargado<F> {
@@ -379,9 +386,22 @@ pub fn arrancar_aparte<F: Familia>(
     pedido: Pedido,
     listo: impl FnOnce(Result<Cargado<F>, Fallo>) + Send + 'static,
 ) -> Result<(), Fallo> {
-    let hilo = format!("carga {}", pedido.nombre);
+    let nombre = pedido.nombre.clone();
+    arrancar_aparte_con(catalogo, modulos, &nombre, move || Ok(pedido), listo)
+}
+
+/// Como `arrancar_aparte`, armando el pedido en ese mismo hilo: presentarse a
+/// quien maneja el bus del aparato puede esperar.
+pub fn arrancar_aparte_con<F: Familia>(
+    catalogo: Arc<catalogo::Cliente>,
+    modulos: &'static Modulos,
+    nombre: &str,
+    preparar: impl FnOnce() -> Result<Pedido, Fallo> + Send + 'static,
+    listo: impl FnOnce(Result<Cargado<F>, Fallo>) + Send + 'static,
+) -> Result<(), Fallo> {
+    let hilo = format!("carga {}", nombre);
     let cuerpo = move || {
-        listo(arrancar(catalogo, modulos, pedido));
+        listo(preparar().and_then(|pedido| arrancar(catalogo, modulos, pedido)));
         0
     };
     // Al soltarlo queda desprendido y su pila se libera cuando termina.

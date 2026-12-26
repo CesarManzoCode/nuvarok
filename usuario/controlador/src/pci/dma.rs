@@ -52,6 +52,15 @@ impl Dma {
         Ok(Dma { dominio: Arc::new(aparato.dominio_dma().con("AparatoDominioDma")?), bits })
     }
 
+    /// Sobre un dominio que otro servicio entregó (`remoto::virtio`).
+    pub fn de(dominio: DominioDma, bits: u32) -> Dma {
+        Dma { dominio: Arc::new(dominio), bits }
+    }
+
+    pub fn bits(&self) -> u32 {
+        self.bits
+    }
+
     pub fn dominio(&self) -> &DominioDma {
         &self.dominio
     }

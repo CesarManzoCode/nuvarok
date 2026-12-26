@@ -152,6 +152,14 @@ pub fn acpi_aparato_operar(marco: &mut MarcoInterrupcion) -> Resultado {
         }
         orden::GPIO_DISPARAR => gpio::disparar(aparato.id_entrega(), a_u32(a)?)?,
         orden::RELEER_RECURSOS => aparato.releer_recursos()?,
+        orden::EXISTE => {
+            let largo = a_largo(b)?;
+            if largo == 0 || largo > MAX_NOMBRE {
+                return Err(Error::ArgumentoInvalido);
+            }
+            let nombre = usuario::leer_texto(a, largo)?;
+            return Ok(Salida::uno(u64::from(crate::acpi::aml::existe_en(aparato.ruta(), &nombre))));
+        }
         _ => return Err(Error::ArgumentoInvalido),
     }
     Ok(Salida::NADA)
