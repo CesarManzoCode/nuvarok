@@ -62,7 +62,7 @@ impl Equipo {
                 2 => 2,
                 3 => 3,
                 4 => 4,
-                n => return Err(Fallo::no_soportado(format!("un aparato USB con {} puntos bulk de salida", n))),
+                n => return Err(Fallo::nuevo(Causa::NoSoportado, format!("un aparato USB con {} puntos bulk de salida", n))),
             },
         };
         Ok((&self.par.reparto[i], &self.par.paginas[i]))

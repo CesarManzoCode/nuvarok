@@ -92,7 +92,7 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
     let chip = chip::de_dato(dato).ok_or_else(|| Fallo::nuevo(Causa::Argumento, "regla sin chip"))?;
     let par: &'static Parametros = chip.parametros();
     if !chip.radio_escrita() {
-        return Err(Fallo::no_soportado(format!(
+        return Err(Fallo::nuevo(Causa::NoSoportado, format!(
             "{}: el aparato se reconoce, pero la programación de su banda base y radio no está escrita",
             par.nombre
         )));
@@ -110,7 +110,7 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
                 2 => 2,
                 3 => 3,
                 4 => 4,
-                n => return Err(Fallo::no_soportado(format!("un aparato USB con {} puntos bulk de salida", n))),
+                n => return Err(Fallo::nuevo(Causa::NoSoportado, format!("un aparato USB con {} puntos bulk de salida", n))),
             };
             Box::new(crate::via_usb::ViaUsb::nuevo(usb, &par.reparto[i]))
         }

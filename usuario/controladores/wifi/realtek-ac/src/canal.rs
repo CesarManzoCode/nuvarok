@@ -2,7 +2,7 @@
 
 use alloc::format;
 
-use controlador::fallo::Fallo;
+use controlador::fallo::{Causa, Fallo};
 use controlador::familias::wifi::{Ancho, Banda, Canal, numero_de};
 
 use crate::equipo::Equipo;
@@ -29,7 +29,7 @@ pub struct Sintonia {
 
 impl Sintonia {
     pub fn de(c: &Canal, con_5ghz: bool) -> Result<Sintonia, Fallo> {
-        let mal = || Fallo::no_soportado(format!("el canal {} no lo maneja este chip", c.texto()));
+        let mal = || Fallo::nuevo(Causa::NoSoportado, format!("el canal {} no lo maneja este chip", c.texto()));
         let ancho = match c.ancho {
             Ancho::M20SinHt | Ancho::M20 => 0,
             Ancho::M40 => 1,

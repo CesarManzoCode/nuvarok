@@ -4,7 +4,7 @@
 use alloc::format;
 
 use controlador::espera::{pausa_ms, pausa_us};
-use controlador::fallo::Fallo;
+use controlador::fallo::{Causa, Fallo};
 use realtek_wifi::Condicion;
 
 use crate::chip::Chip;
@@ -51,7 +51,7 @@ impl Radio {
                 efuse.potencias[0][..18].copy_from_slice(&b[..18]);
             }
         }
-        let sin = || Fallo::no_soportado(format!("la placa de radio {:#04x} de {} no tiene tablas", efuse.rfe, e.par.nombre));
+        let sin = || Fallo::nuevo(Causa::NoSoportado, format!("la placa de radio {:#04x} de {} no tiene tablas", efuse.rfe, e.par.nombre));
         let mapa = e.par.contenedor().and_then(|c| c.bloque(30)).ok_or_else(sin)?;
         // {rfe, tabla por tasa, tabla de límites, seguimiento, ganancia btg}.
         let fila = mapa.chunks_exact(8).find(|f| f[0] == efuse.rfe).ok_or_else(sin)?;
