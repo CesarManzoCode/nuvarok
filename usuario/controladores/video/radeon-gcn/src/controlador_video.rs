@@ -126,12 +126,10 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
     let aparato = aparato.pci()?;
     let mut chip = Chip::de_numero(dato)
         .ok_or_else(|| Fallo::nuevo(Causa::Argumento, format!("la regla dio el número de chip {dato}, que no existe")))?;
-    if chip == Chip::Polaris11 {
-        let identificador = aparato.config_leer(2, 2).con("AparatoConfigLeer(identificador)")?;
-        let revision = aparato.config_leer(8, 1).con("AparatoConfigLeer(revisión)")?;
-        if identificador == 0x67ff && REVISIONES_67FF_POLARIS10.contains(&revision) {
-            chip = Chip::Polaris10;
-        }
+    let identificador = aparato.config_leer(2, 2).con("AparatoConfigLeer(identificador)")?;
+    let revision = aparato.config_leer(8, 1).con("AparatoConfigLeer(revisión)")?;
+    if chip == Chip::Polaris11 && identificador == 0x67ff && REVISIONES_67FF_POLARIS10.contains(&revision) {
+        chip = Chip::Polaris10;
     }
     let recurso = recursos.iter().find(|(n, _)| n == "memoria-fisica").map(|(_, r)| r);
     let mmio = Rc::new(Mmio::abrir(&aparato, chip)?);
@@ -211,7 +209,8 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
             (None, None)
         }
     };
-    let copias = Copias::nueva(&mut gmc, &firmware, chip).and_then(|mut c| c.encender(&gmc).map(|()| c));
+    let copias = Copias::nueva(&mut gmc, &firmware, chip, identificador as u32, revision as u32)
+        .and_then(|mut c| c.encender(&gmc).map(|()| c));
     let copias = match copias {
         Ok(c) => {
             diario.anotar(format!("copias por {}", c.nombre()));

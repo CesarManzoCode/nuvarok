@@ -1,6 +1,7 @@
 //! El motor de copias: el DMA de Southern Islands, que anda sin microcódigo, y
-//! SDMA de Sea Islands, que hay que cargarle. Copia y rellena memoria de video
-//! y del sistema; cada tanda termina escribiendo su número en la memoria, y así
+//! SDMA desde Sea Islands, que hay que cargarle: por registros en Sea Islands y
+//! por el SMU en Volcanic Islands y Polaris. Copia y rellena memoria de video y
+//! del sistema; cada tanda termina escribiendo su número en la memoria, y así
 //! se sabe cuál llegó.
 
 use alloc::format;
@@ -12,6 +13,7 @@ use crate::chip::{Chip, Familia};
 use crate::memoria::{Bloque, Gmc};
 use crate::microcodigo::Microcodigo;
 use crate::reg;
+use crate::smu::Smu;
 
 /// Palabras del anillo (potencia de dos).
 const ANILLO: u32 = 4096;
@@ -42,6 +44,9 @@ const SDMA0_GFX_RB_BASE_HI: u32 = 0x3482;
 const SDMA0_GFX_RB_RPTR: u32 = 0x3483;
 const SDMA0_GFX_RB_WPTR: u32 = 0x3484;
 const SDMA0_GFX_IB_CNTL: u32 = 0x348a;
+/// Solo de Volcanic Islands en adelante.
+const SDMA0_GFX_RB_WPTR_POLL_CNTL: u32 = 0x3485;
+const SDMA0_GFX_DOORBELL: u32 = 0x3492;
 const F32_DETENIDO: u32 = 1;
 const RB_ENCENDIDO: u32 = 1;
 /// `SRBM_SOFT_RESET`: los dos motores.
@@ -91,6 +96,8 @@ pub struct Copias {
     /// El microcódigo de SDMA, leído una vez: al volver de dormir el disco
     /// puede no estar todavía.
     ucode: Option<Microcodigo>,
+    /// En Volcanic Islands y Polaris lo carga el SMU.
+    smu: Option<Smu>,
     /// Próxima palabra del anillo.
     escritura: u32,
     /// Palabras puestas desde la última vez que el motor quedó sin nada.
@@ -100,18 +107,18 @@ pub struct Copias {
 }
 
 impl Copias {
-    pub fn nueva(gmc: &mut Gmc, firmware: &Firmware, chip: Chip) -> Result<Copias, Fallo> {
-        if chip.familia() == Familia::Vi {
-            return Err(Fallo::no_soportado(
-                "copiar en Volcanic Islands y Polaris (el microcódigo de SDMA lo carga el SMU, y este módulo no lo arranca)",
-            ));
-        }
-        let sdma = chip.familia() == Familia::Ci;
-        let ucode = if sdma { Some(Microcodigo::leer(firmware, chip, "sdma")?) } else { None };
+    /// `identificador` y `revision` son los del aparato PCI: con ellos se elige
+    /// el firmware del SMU.
+    pub fn nueva(gmc: &mut Gmc, firmware: &Firmware, chip: Chip, identificador: u32, revision: u32) -> Result<Copias, Fallo> {
+        let sdma = chip.familia() != Familia::Si;
+        let ucode = if chip.familia() == Familia::Ci { Some(Microcodigo::leer(firmware, chip, "sdma")?) } else { None };
+        let smu =
+            if chip.familia() == Familia::Vi { Some(Smu::nuevo(gmc, firmware, chip, identificador, revision)?) } else { None };
         Ok(Copias {
             bloque: gmc.reservar_sistema(u64::from(ANILLO) * 4 + 4096)?,
             sdma,
             ucode,
+            smu,
             escritura: 0,
             ocupadas: 0,
             emitida: 0,
@@ -145,6 +152,9 @@ impl Copias {
             }
             m.escribir(SDMA0_UCODE_ADDR, ucode.version);
         }
+        if let Some(smu) = &mut self.smu {
+            smu.cargar(gmc)?;
+        }
         let Some(t) = self.bloque.tramos() else {
             return Err(Fallo::protocolo("el anillo de copias no está en memoria del sistema"));
         };
@@ -157,6 +167,10 @@ impl Copias {
         let base = self.bloque.direccion;
         if self.sdma {
             m.escribir(SDMA0_SEM_WAIT_FAIL_TIMER_CNTL, 0);
+            if self.smu.is_some() {
+                m.escribir(SDMA0_GFX_DOORBELL, 0);
+                m.escribir(SDMA0_GFX_RB_WPTR_POLL_CNTL, 0);
+            }
             m.escribir(SDMA0_GFX_RB_CNTL, control);
             m.escribir(SDMA0_GFX_RB_RPTR, 0);
             m.escribir(SDMA0_GFX_RB_WPTR, 0);

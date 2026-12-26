@@ -15,6 +15,7 @@
 //! | `ih` | interrupciones |
 //! | `energia` | temperatura y ventilador |
 //! | `copias` | el motor de copias |
+//! | `smu` | la carga de microcódigo en Volcanic Islands y Polaris |
 //! | `controlador_video` | lo que ve el servicio |
 
 #![no_std]
@@ -39,6 +40,7 @@ mod planos;
 mod pll;
 mod reg;
 mod salidas;
+mod smu;
 mod tablas;
 
 use chip::Chip;
