@@ -358,7 +358,17 @@ impl Servicio {
         let mut e = Escritor::default();
         aviso.escribir(&mut e);
         // Un aviso que no cabe en el buzón se pierde; uno cerrado se quita.
+        let antes = self.suscriptores.len();
         self.suscriptores.retain_mut(|s| !matches!(s.buzon.enviar(&e.0), Err(Error::ParCerrado)));
+        if self.suscriptores.len() != antes {
+            self.fijar_capacidad();
+        }
+    }
+
+    /// Pregunta el último que se suscribió; sin ninguno no hay cómo.
+    fn fijar_capacidad(&mut self) {
+        let c = self.suscriptores.last().map_or(Capacidad::Nada, |s| s.capacidad);
+        self.pila.fijar_capacidad(c);
     }
 
     fn estado(&self) -> Estado {
@@ -478,13 +488,11 @@ impl Servicio {
             }
             Suceso::FalloConexion(d, t) => self.contar(&Aviso::Texto(format!("{d}: no se conectó: {t}"))),
             Suceso::Preguntar(d, p) => {
-                if self.suscriptores.is_empty() {
-                    // No hay a quién preguntar. Lo que solo se muestra se deja.
-                    if !matches!(p, Pregunta::Mostrar(_)) {
-                        self.pila.responder(d, &Respuesta::No, monotonico());
-                    }
-                } else {
-                    self.contar(&Aviso::Pregunta(d, p));
+                let solo_muestra = matches!(p, Pregunta::Mostrar(_));
+                self.contar(&Aviso::Pregunta(d, p));
+                // No hay a quién preguntar. Lo que solo se muestra se deja.
+                if self.suscriptores.is_empty() && !solo_muestra {
+                    self.pila.responder(d, &Respuesta::No, monotonico());
                 }
             }
             Suceso::Emparejado(d, r) => {
@@ -653,9 +661,7 @@ impl Servicio {
                 let capacidad = Capacidad::de(l.u8().ok_or_else(falta)?);
                 let buzon = Buzon::nuevo(canal_recibido(manijas)?);
                 self.suscriptores.push(Suscriptor { buzon, capacidad });
-                // Pregunta el último que se suscribió.
-                let c = self.suscriptores.last().map_or(Capacidad::Nada, |s| s.capacidad);
-                self.pila.fijar_capacidad(c);
+                self.fijar_capacidad();
             }
             operacion::ALMACEN => {
                 let canal = canal_recibido(manijas)?;

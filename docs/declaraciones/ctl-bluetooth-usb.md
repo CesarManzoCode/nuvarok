@@ -25,6 +25,10 @@ Nada.
 ## Dónde tener más cuidado
 - Sus reglas son por clase: un chip que necesita firmware debe tener módulo
   propio con reglas por fabricante y producto, o este lo toma sin subírselo.
+- El servicio `usb` publica por separado la interfaz de HCI y la de voz, las dos
+  con la clase de Bluetooth. El módulo toma la de voz al abrirse y su
+  publicación se retira; como el servicio adopta la primera que aparece, la de
+  HCI, la de voz no llega a arrancarse sola.
 
 ## Lo que falta
 | Falta | Lo que contesta el código |

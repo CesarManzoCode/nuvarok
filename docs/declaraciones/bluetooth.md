@@ -31,13 +31,14 @@ avisos. Lo lanza `inicio` y corre aunque no haya adaptador.
 - **Adaptador**: lo halla el `gestor` de controladores en USB, serie, SDIO o
   PCI. Se usa el primero; los demás quedan de reserva y entran si se retira.
 - **Fallos**: una avería se dice a quien escucha; se intenta `recuperar` el chip
-  y, si no se puede, se vuelve a tomar. Tres averías seguidas en dos minutos lo
+  y, si no se puede, se vuelve a tomar. Más de tres averías en dos minutos lo
   dejan suelto hasta apagar y encender. `ESTADO` dice por qué no hay chip.
 - **Energía**: al dormir suspende el chip; al despertar lo reanuda y, si perdió
   lo que tenía, lo vuelve a configurar. Apagado, el aparato se suelta.
 - **Emparejar**: pregunta el último cliente suscrito, con la capacidad de
   entrada y salida que declaró. Sin suscritos no se acepta nada que haya que
-  confirmar. Solo se admiten emparejamientos ajenos mientras está visible.
+  confirmar. Un emparejamiento que pide el otro solo se admite mientras está
+  visible, o si ya estaba emparejado.
 - **Vínculos**: `/sistema/bluetooth/vinculos` (0600), reemplazado entero. Lo
   entrega `sistema` al montar el disco; los protege el cifrado del disco si lo
   hay. Sin disco duran lo que dure el arranque. Si lo guardado no se entiende,
