@@ -12,12 +12,13 @@ use biblioteca as nv;
 use controlador::familias::video::TipoSenal;
 use nv::canal::Peticion as PeticionCanal;
 use nv::interfaz::TipoObjeto;
-use nv::{Canal, Error, Manija, eprintln};
+use nv::{Canal, Error, Manija, Memoria, eprintln};
 
 use super::Servicio;
 use crate::dibujo::Cuadro;
 use crate::interfaz::Falla;
 use crate::protocolo::*;
+use crate::protocolo::varias::*;
 
 /// Por qué no se pudo: el error del núcleo que va en `estado` y la causa.
 pub struct Fallo {
@@ -110,11 +111,19 @@ fn canal(manijas: Vec<nv::canal::ManijaRecibida>) -> Result<Canal, Fallo> {
     }
 }
 
+/// La manija de memoria que viaja con la petición.
+fn memoria(manijas: Vec<nv::canal::ManijaRecibida>) -> Result<Memoria, Fallo> {
+    match manijas.into_iter().next() {
+        Some(m) if m.tipo == Some(TipoObjeto::Memoria) => Ok(Memoria::desde_manija(m.manija)),
+        _ => Err(Fallo::argumento(String::from("la petición no trae una memoria"))),
+    }
+}
+
 /// Lo que toca la gráfica: nada de esto se hace mientras el sistema duerme.
 fn usa_hardware(op: u32) -> bool {
     !matches!(
         op,
-        operacion::INFORME | operacion::ENERGIA | operacion::CONECTAR | operacion::SUSCRIBIR | operacion::ESTADO
+        operacion::INFORME | operacion::ENERGIA | operacion::CONECTAR | operacion::SUSCRIBIR | operacion::ESTADO | operacion::GRAFICAS | operacion::CODECS
     )
 }
 
@@ -193,10 +202,11 @@ impl Servicio {
                 Contesta::valor(u64::from(self.fijar_modo(clave, p.id, cuerpo(resto)?)?), 0)
             }
             operacion::CREAR_SUPERFICIE | operacion::CREAR_BUFER => {
+                let en = self.grafica_pedida(clave, p.id);
                 let (id, memoria) = if p.operacion == operacion::CREAR_SUPERFICIE {
-                    self.crear_superficie(clave, cuerpo(resto)?)?
+                    self.crear_superficie(clave, en, cuerpo(resto)?)?
                 } else {
-                    self.crear_bufer(clave, p.a, p.b != 0)?
+                    self.crear_bufer(clave, en, p.a, p.b != 0)?
                 };
                 let mut c = Contesta::datos(&[self.superficie(clave, id)?.datos]);
                 c.manija = Some(memoria.en_manija());
@@ -236,13 +246,14 @@ impl Servicio {
                     c.suscripcion = Some((nv::canal::Buzon::nuevo(canal), mascara));
                 }
                 self.mirar_conectores();
+                self.mirar_otras();
                 Contesta::default()
             }
             operacion::COPIAR | operacion::LLENAR | operacion::MEZCLAR | operacion::ESCALAR | operacion::CONVERTIR => {
                 Contesta::valor(0, self.acelerar(clave, p.operacion, cuerpo(resto)?)?)
             }
             operacion::ESPERAR_VALLA => {
-                self.esperar_valla(p.id, p.a, p.b)?;
+                self.esperar_valla(clave, p.id, p.a, p.b)?;
                 Contesta::default()
             }
             operacion::MAPEAR => {
@@ -286,6 +297,73 @@ impl Servicio {
                 let canal = canal(manijas)?;
                 self.agregar_conexion(canal).map_err(|e| Fallo::nucleo("observar la conexión nueva", e))?;
                 Contesta::default()
+            }
+            operacion::GRAFICAS => Contesta::datos(&self.graficas()),
+            operacion::PANTALLAS => Contesta::datos(&self.pantallas()?),
+            operacion::EDID_DE => Contesta { datos: self.controlador_de(p.a as u32)?.edid(p.id)?, ..Contesta::default() },
+            operacion::MODOS_DE => {
+                let modos = self.modos_de(p.a as u32, p.id)?;
+                Contesta::datos(&modos.iter().map(ModoRed::from).collect::<Vec<_>>())
+            }
+            operacion::CAMBIAR => {
+                let lista = cambio_red::decodificar(&palabras(resto)?).map_err(Fallo::argumento)?;
+                self.cambiar_pantallas(clave, lista, p.id, p.a, p.b != 0)?;
+                Contesta::default()
+            }
+            operacion::MOVER_CURSOR_DE => {
+                self.exigir_duena(clave)?;
+                self.controlador_de(p.a as u32)?.mover_cursor(p.id, p.b as u32 as i32, (p.b >> 32) as u32 as i32)?;
+                Contesta::default()
+            }
+            operacion::VSYNC_DE => {
+                self.pedir_cuadros(clave, p.a as u32, p.id, p.b != 0)?;
+                Contesta::default()
+            }
+            operacion::BRILLO => {
+                let c = self.controlador_de(p.a as u32)?;
+                if let Ok(brillo) = u16::try_from(p.b) {
+                    c.fijar_brillo(p.id, brillo)?;
+                }
+                Contesta::valor(u64::from(c.brillo(p.id)?), 0)
+            }
+            operacion::TRABAJAR_EN => {
+                self.trabajar_en(clave, p.id)?;
+                Contesta::default()
+            }
+            operacion::IMPORTAR => {
+                let (id, memoria) = self.importar(clave, p.id, p.a as u32)?;
+                let mut c = Contesta::datos(&[self.superficie(clave, id)?.datos]);
+                c.manija = Some(memoria.en_manija());
+                c
+            }
+            operacion::MEDIDAS => Contesta::datos(&self.medidas(p.id)?),
+            operacion::PERFIL => {
+                self.fijar_perfil(p.id, p.a)?;
+                Contesta::default()
+            }
+            operacion::REINICIAR => {
+                self.reiniciar_grafica(p.id)?;
+                Contesta::default()
+            }
+            operacion::CORRIENTE => {
+                if p.a == 0 { self.apagar_grafica(p.id)? } else { self.encender_grafica(p.id)? }
+                Contesta::default()
+            }
+            operacion::PRINCIPAL => {
+                self.preferir((p.id != u32::MAX).then_some(p.id))?;
+                Contesta::default()
+            }
+            operacion::CODECS => Contesta::datos(&self.lista_codecs()),
+            operacion::ABRIR_CODEC => Contesta::valor(u64::from(self.abrir_codec(clave, cuerpo(resto)?, memoria(manijas)?)?), 0),
+            operacion::CERRAR_CODEC => {
+                self.cerrar_codec(clave, p.id)?;
+                Contesta::default()
+            }
+            operacion::DECODIFICAR => Contesta::valor(0, self.decodificar(clave, p.id, p.a, p.b, &palabras(resto)?)?),
+            operacion::CODIFICAR => Contesta::valor(0, self.codificar(clave, p.id, cuerpo(resto)?)?),
+            operacion::TOMAR_CODIFICADO => {
+                let (bytes, es_clave) = self.tomar_codificado(clave, p.id, p.a, p.b)?;
+                Contesta::valor(bytes, u64::from(es_clave))
             }
             otra => return Err(Fallo::nuevo(Error::NoSoportado, format!("operación {} desconocida", otra))),
         })
@@ -331,6 +409,7 @@ impl Servicio {
             None => String::from("video: sin gráfica ni pantalla\n"),
         };
         s.push_str(&self.informe_salida());
+        s.push_str(&self.informe_varias());
         s.push_str(&self.informe_graficas());
         if let Some(p) = &self.principal {
             s.push_str(&p.ver().describir());

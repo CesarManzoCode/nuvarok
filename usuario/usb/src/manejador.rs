@@ -5,14 +5,16 @@
 //! otros manejadores que comparten con él un grupo de aislamiento de la
 //! IOMMU). Lo que hace no depende de quién lo llame.
 //!
-//! Pide al administrador todos los controladores xHCI (clase 0x0C, subclase
-//! 0x03, interfaz 0x30), arma cada uno (`xhci::Controlador`), enumera lo que
-//! hay en sus puertos y atiende a los clientes: lista del árbol, suscripción
-//! a eventos de entrada y de conexión y registro de lo que pasó. El protocolo
-//! está en la biblioteca del crate (`lib.rs`); lo que cada pieza promete, en
-//! `docs/declaraciones/usb.md`.
+//! Pide al administrador los controladores USB (clase 0x0C, subclase 0x03) y
+//! arma con cada uno un `nucleo::Controlador`. Los xHCI los maneja el servicio
+//! y son los primeros, sin depender de nada más: por ahí puede venir el disco de
+//! arranque. Los demás (EHCI, OHCI y UHCI) son módulos del catálogo, que se
+//! cargan en otro hilo: el catálogo puede estar esperando a ese disco.
 //!
-//! Todo corre en un solo hilo: espera en un puerto los avisos de los canales
+//! El protocolo está en la biblioteca del crate (`lib.rs`); lo que cada pieza
+//! promete, en `docs/declaraciones/usb.md`.
+//!
+//! Lo demás corre en un solo hilo: espera en un puerto los avisos de los canales
 //! y las interrupciones de los controladores, y como mucho cada 100 ms (o
 //! cuando vence el plazo de un manejador, o 5 ms si algún controlador no tiene
 //! interrupciones) revisa los controladores. Las órdenes de almacenamiento no
@@ -20,16 +22,24 @@
 //! aparato, en el orden en que llegaron) y se contestan cuando terminan;
 //! mientras tanto se atiende todo lo demás.
 
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::mem::size_of;
 
 use administrador::Cliente as ClienteAdministrador;
 use biblioteca as nv;
+use controlador::avisos::POR_APARATO;
+use controlador::cargador::{Cargado, Modulos, Pedido, arrancar};
+use controlador::catalogo::Cliente as Catalogo;
+use controlador::familias::usb::Usb;
+use controlador::{AparatoModulo, Avisos, Fallo, Firmware};
 use nv::canal::Peticion as PeticionCanal;
 use nv::energia::{self, Oyente, REANUDADO, SUSPENDIENDO};
-use nv::interfaz::{TipoObjeto, modo_espera, paquete, senales};
+use nv::interfaz::{Paquete, TipoObjeto, modo_espera, senales};
+use nv::sinc::Mutex;
 use nv::tiempo::{Duracion, Instante};
 use nv::{Canal, Error, Puerto, eprintln};
 use usb::{
@@ -40,17 +50,23 @@ use usb::{
 use crate::clases;
 use crate::clases::masa::{InfoMasa, Orden, Resultado, Termino};
 use crate::registro;
-use crate::xhci::Controlador;
+use crate::nucleo::{Anfitrion, BASE_CLAVE_REMOTA, Controlador, Origen};
+use crate::xhci::Xhci;
 
-/// `true` si este servicio maneja el aparato: un controlador xHCI (clase
-/// 0x0C, subclase 0x03, interfaz 0x30) que el administrador conoce. La usa el
-/// `anfitrion` para saber qué grupos de aislamiento toca el servicio.
+/// Interfaces de programación de los controladores USB (PCI).
+const UHCI: u8 = 0x00;
+const OHCI: u8 = 0x10;
+const EHCI: u8 = 0x20;
+const XHCI: u8 = 0x30;
+
+/// `true` si este servicio maneja el aparato: un controlador USB (clase 0x0C,
+/// subclase 0x03) que el administrador conoce. La usa el `anfitrion` para saber
+/// qué grupos de aislamiento toca el servicio.
 pub fn usa(e: &administrador::EntradaAparato) -> bool {
-    e.clase == 0x0c && e.subclase == 0x03 && e.interfaz == 0x30 && !e.desconocido()
+    e.clase == 0x0c && e.subclase == 0x03 && matches!(e.interfaz, UHCI | OHCI | EHCI | XHCI) && !e.desconocido()
 }
 
-/// Las conexiones con clientes usan claves desde aquí; las interrupciones de
-/// los controladores, su índice.
+/// Las conexiones con clientes usan claves desde aquí.
 const PRIMERA_CLAVE_CONEXION: u64 = 16;
 /// Lugar en el canal de un suscriptor con avisos pendientes: solo despierta.
 const CLAVE_SALIDA: u64 = 1 << 30;
@@ -58,6 +74,19 @@ const CLAVE_SALIDA: u64 = 1 << 30;
 /// (que empiezan en `PRIMERA_CLAVE_CONEXION`) y debajo de las de los
 /// manejadores de clase (`clases::BASE_CLAVE_MANEJADOR`).
 const CLAVE_ENERGIA: u64 = 1 << 31;
+/// Un módulo terminó de arrancar, o no pudo.
+const CLAVE_LLEGADA: u64 = CLAVE_ENERGIA + 1;
+/// Los avisos de los anfitriones: `POR_APARATO` por cada uno.
+const BASE_CLAVE_AVISOS: u64 = 1 << 40;
+/// Controladores como mucho: el identificador de un aparato lleva el suyo en un byte.
+const MAX_CONTROLADORES: usize = 256;
+/// Lo que se espera, al suspender, a que los controladores de otros procesos
+/// digan que sus aparatos están quietos.
+const ESPERA_CLIENTES: Duracion = Duracion::desde_s(2);
+/// Pila del hilo que carga los módulos: la de un programa.
+const PILA_CARGA: usize = 1 << 20;
+
+static MODULOS: Modulos = Modulos::nuevos();
 /// Cada cuánto se mira el puerto mientras el servicio está quieto por una
 /// suspensión: solo para atender la reanudación, sin dar vueltas en vacío.
 const ESPERA_QUIETO: Duracion = Duracion::desde_ms(5);
@@ -119,8 +148,29 @@ impl PedidoAlmacen {
     }
 }
 
+/// Un anfitrión del catálogo que terminó de arrancar.
+struct Llegado {
+    /// Cuáles son sus avisos.
+    avisos: usize,
+    origen: Origen,
+    anfitrion: Cargado<Usb>,
+}
+
+/// Un controlador que falta arrancar con un módulo.
+struct Pendiente {
+    avisos: usize,
+    entrada: administrador::EntradaAparato,
+}
+
 struct Servicio {
     puerto: Puerto,
+    administrador: Arc<ClienteAdministrador>,
+    /// De quién son los avisos de cada número: el índice en `controladores`.
+    de_avisos: Vec<Option<usize>>,
+    /// Los anfitriones que dejó listos el hilo de carga.
+    llegados: Arc<Mutex<Vec<Llegado>>>,
+    /// Avisos que llegaron con todo quieto: se atienden al reanudar.
+    guardados: Vec<Paquete>,
     /// Los eventos de energía de este proceso (`biblioteca::energia`); `None`
     /// si el proceso no recibió el recurso de energía.
     energia: Option<Oyente>,
@@ -138,13 +188,15 @@ struct Servicio {
 }
 
 /// Corre el servicio USB en el hilo que lo llama: pide a `administrador` (una
-/// conexión con el administrador de aparatos) cada controlador xHCI y atiende
+/// conexión con el administrador de aparatos) cada controlador USB y atiende
 /// a los clientes por `canal` (su primera conexión). `red` es, si la hay, una
 /// conexión con el servicio `red`, donde se registran las interfaces RNDIS del
 /// celular; sin ella las interfaces RNDIS se listan pero no se registran en la
-/// red. No vuelve mientras el servicio viva. Si no puede arrancar o el puerto falla, lo escribe completo
-/// en pantalla y devuelve `-(Error)`.
-pub fn servir(canal: Canal, administrador: Canal, red: Option<Canal>) -> i64 {
+/// red. `catalogo` da los módulos de los controladores que no son xHCI y el
+/// firmware; sin él, solo hay xHCI. No vuelve mientras el servicio viva. Si no
+/// puede arrancar o el puerto falla, lo escribe completo en pantalla y devuelve
+/// `-(Error)`.
+pub fn servir(canal: Canal, administrador: Canal, red: Option<Canal>, catalogo: Option<Arc<Catalogo>>) -> i64 {
     let puerto = match Puerto::crear() {
         Ok(p) => p,
         Err(e) => {
@@ -155,6 +207,10 @@ pub fn servir(canal: Canal, administrador: Canal, red: Option<Canal>) -> i64 {
     let energia = Servicio::oyente_de_energia(&puerto);
     let mut servicio = Servicio {
         puerto,
+        administrador: Arc::new(ClienteAdministrador::nuevo(administrador)),
+        de_avisos: Vec::new(),
+        llegados: Arc::new(Mutex::new(Vec::new())),
+        guardados: Vec::new(),
         energia,
         quieto: false,
         controladores: Vec::new(),
@@ -175,7 +231,7 @@ pub fn servir(canal: Canal, administrador: Canal, red: Option<Canal>) -> i64 {
         }
         None => nota!("sin conexión con el servicio red: las interfaces RNDIS se listan pero no se registran en la red"),
     }
-    servicio.buscar_controladores(ClienteAdministrador::nuevo(administrador));
+    servicio.buscar_controladores(catalogo);
     servicio.atender()
 }
 
@@ -214,50 +270,124 @@ impl Servicio {
         }
     }
 
-    /// Pide al administrador cada controlador xHCI y lo arma. Lo que falle se
-    /// anota completo y se sigue con el siguiente.
-    fn buscar_controladores(&mut self, administrador: ClienteAdministrador) {
-        let lista = match administrador.listar() {
+    /// Pide al administrador los controladores USB: arma los xHCI y deja los
+    /// demás al hilo de carga. Lo que falle se anota completo y se sigue con el
+    /// siguiente.
+    fn buscar_controladores(&mut self, catalogo: Option<Arc<Catalogo>>) {
+        let lista = match self.administrador.listar() {
             Ok((l, _)) => l,
             Err(e) => {
                 error!("no se pudo listar los aparatos del administrador: {} ({:?})", e.nombre(), e);
                 return;
             }
         };
-        for entrada in lista.iter() {
-            if !usa(entrada) {
+        let mut con_modulo = Vec::new();
+        for entrada in lista.iter().filter(|e| usa(e) && !e.retirado()) {
+            if self.de_avisos.len() >= MAX_CONTROLADORES {
+                error!("{}: demasiados controladores; se ignora", entrada.nombre());
                 continue;
             }
-            if entrada.retirado() {
+            let avisos = self.de_avisos.len();
+            self.de_avisos.push(None);
+            if entrada.interfaz != XHCI {
+                con_modulo.push(Pendiente { avisos, entrada: *entrada });
                 continue;
             }
-            let nombre = String::from(entrada.nombre());
-            let indice = self.controladores.len();
-            if indice as u64 >= PRIMERA_CLAVE_CONEXION {
-                error!("{}: demasiados controladores; se ignora", nombre);
-                continue;
-            }
-            let aparato = match administrador.obtener(&nombre) {
-                Ok(a) => a,
-                Err(e) => {
-                    error!("{}: el administrador no entregó el aparato: {} ({:?})", nombre, e.nombre(), e);
-                    continue;
-                }
-            };
-            nota!("{}: entregado por el administrador ({:04x}:{:04x}, ruta {})", nombre, entrada.fabricante, entrada.aparato, entrada.ruta());
-            match Controlador::iniciar(
-                indice,
-                nombre.clone(),
-                (entrada.fabricante, entrada.aparato, entrada.direccion),
-                aparato,
-                &self.puerto,
-                indice as u64,
-            ) {
-                Ok(c) => self.controladores.push(c),
-                Err(e) => error!("{}: no se pudo iniciar el controlador: {}", nombre, e),
+            if let Err(e) = self.arrancar_xhci(entrada, avisos, catalogo.as_ref()) {
+                error!("{}: no se pudo iniciar el controlador: {}", entrada.nombre(), e);
             }
         }
         nota!("{} controladores xHCI en marcha", self.controladores.len());
+        if con_modulo.is_empty() {
+            return;
+        }
+        let Some(catalogo) = catalogo else {
+            error!("sin conexión con el catálogo de controladores: {} controladores que no son xHCI quedan sin manejar", con_modulo.len());
+            return;
+        };
+        if let Err(f) = self.cargar_aparte(con_modulo, catalogo) {
+            error!("no se pudieron arrancar los controladores que no son xHCI: {}", f);
+        }
+    }
+
+    fn avisos(&self, numero: usize) -> Result<Avisos, Fallo> {
+        Avisos::nuevos(&self.puerto, BASE_CLAVE_AVISOS + numero as u64 * u64::from(POR_APARATO))
+    }
+
+    fn origen(entrada: &administrador::EntradaAparato) -> Origen {
+        Origen {
+            // Lo pone `agregar_controlador`.
+            indice: 0,
+            nombre: String::from(entrada.nombre()),
+            pci: (entrada.fabricante, entrada.aparato),
+            direccion: entrada.direccion,
+            ruta: String::from(entrada.ruta()),
+        }
+    }
+
+    fn arrancar_xhci(&mut self, entrada: &administrador::EntradaAparato, avisos: usize, catalogo: Option<&Arc<Catalogo>>) -> Result<(), String> {
+        let nombre = String::from(entrada.nombre());
+        let aparato = self
+            .administrador
+            .obtener(&nombre)
+            .map_err(|e| format!("el administrador no entregó el aparato: {} ({:?})", e.nombre(), e))?;
+        nota!("{}: entregado por el administrador ({:04x}:{:04x}, ruta {})", nombre, entrada.fabricante, entrada.aparato, entrada.ruta());
+        let firmware = match catalogo {
+            Some(c) => Firmware::de(c.clone()),
+            None => Firmware::ninguno(),
+        };
+        let suyos = self.avisos(avisos).map_err(|f| format!("{}", f))?;
+        let xhci = Xhci::iniciar(nombre, (entrada.fabricante, entrada.aparato), aparato, suyos, firmware).map_err(|e| format!("{}", e))?;
+        self.agregar_controlador(avisos, Self::origen(entrada), Anfitrion::Propio(Box::new(xhci)))
+    }
+
+    fn agregar_controlador(&mut self, avisos: usize, mut origen: Origen, anfitrion: Anfitrion) -> Result<(), String> {
+        origen.indice = self.controladores.len();
+        let c = Controlador::nuevo(origen, anfitrion, &self.puerto, Arc::clone(&self.administrador)).map_err(|e| format!("{}", e))?;
+        if let Some(a) = self.de_avisos.get_mut(avisos) {
+            *a = Some(self.controladores.len());
+        }
+        self.controladores.push(c);
+        Ok(())
+    }
+
+    /// Arranca los que llevan módulo, uno tras otro, en un hilo aparte. Los EHCI
+    /// van antes que sus compañeros: al tomar los puertos les quitarían un
+    /// aparato ya enumerado.
+    fn cargar_aparte(&self, mut lista: Vec<Pendiente>, catalogo: Arc<Catalogo>) -> Result<(), Fallo> {
+        lista.sort_by_key(|p| p.entrada.interfaz != EHCI);
+        let lista = lista.into_iter().map(|p| self.avisos(p.avisos).map(|a| (p, a))).collect::<Result<Vec<_>, Fallo>>()?;
+        let administrador = Arc::clone(&self.administrador);
+        let llegados = Arc::clone(&self.llegados);
+        let puerto = Puerto::desde_manija(self.puerto.duplicar_igual().map_err(|e| Fallo::sistema("ManijaDuplicar del puerto", e))?);
+        let cuerpo = move || -> i64 {
+            for (p, avisos) in lista {
+                let nombre = String::from(p.entrada.nombre());
+                match cargar(&administrador, &catalogo, &p.entrada, &avisos) {
+                    Ok(anfitrion) => {
+                        llegados.tomar().push(Llegado { avisos: p.avisos, origen: Self::origen(&p.entrada), anfitrion });
+                        if let Err(e) = puerto.encolar_usuario(CLAVE_LLEGADA, [0; 4]) {
+                            error!("{}: avisar que arrancó: {} ({:?})", nombre, e.nombre(), e);
+                        }
+                    }
+                    Err(f) => error!("{}: no se pudo iniciar el controlador: {}", nombre, f),
+                }
+            }
+            0
+        };
+        nv::hilo::crear("carga usb", PILA_CARGA, Box::new(cuerpo)).map(drop).map_err(|e| Fallo::sistema("HiloCrear para cargar los módulos USB", e))
+    }
+
+    /// Pone en marcha los anfitriones que dejó el hilo de carga.
+    fn recoger_llegados(&mut self) {
+        let llegados = core::mem::take(&mut *self.llegados.tomar());
+        for l in llegados {
+            let nombre = l.origen.nombre.clone();
+            match self.agregar_controlador(l.avisos, l.origen, Anfitrion::Modulo(l.anfitrion)) {
+                Ok(()) => nota!("{}: en marcha", nombre),
+                Err(e) => error!("{}: no se pudo poner en marcha: {}", nombre, e),
+            }
+        }
     }
 
     /// El bucle del servicio. No vuelve salvo que el puerto falle.
@@ -286,28 +416,52 @@ impl Servicio {
                     return -(e as i64);
                 }
             };
-            for p in paquetes {
-                match p.tipo {
-                    paquete::INTERRUPCION => {
-                        if let Some(c) = self.controladores.get_mut(p.clave as usize) {
-                            c.interrupcion_pendiente = true;
-                        }
-                    }
-                    paquete::SENAL if p.clave == CLAVE_ENERGIA => self.atender_energia(),
-                    // Quieto: los canales de las clases (que tocan el hardware) esperan.
-                    paquete::SENAL if self.quieto && clases::manejador_de_clave(p.clave).is_some() => {}
-                    paquete::SENAL => match clases::manejador_de_clave(p.clave) {
-                        Some((controlador, ranura, manejador)) => self.despertar_manejador(p.clave, controlador, ranura, manejador),
-                        None => self.atender_conexion(p.clave),
-                    },
-                    _ => {}
-                }
-            }
+            self.despachar(paquetes);
             if !self.quieto || !self.almacen.is_empty() {
                 self.servir_controladores();
             }
             self.recoger_almacen();
             self.lanzar_almacen();
+        }
+    }
+
+    fn despachar(&mut self, paquetes: Vec<Paquete>) {
+        for p in paquetes {
+            match p.clave {
+                CLAVE_ENERGIA => self.atender_energia(),
+                CLAVE_LLEGADA => self.recoger_llegados(),
+                c if c >= BASE_CLAVE_REMOTA => {
+                    // Quieto: los controladores de otros procesos esperan.
+                    let indice = (c >> 32) & 0xff;
+                    if !self.quieto
+                        && let Some(k) = self.controladores.get_mut(indice as usize)
+                    {
+                        k.senal_remota(c as u32);
+                    }
+                }
+                c if c >= BASE_CLAVE_AVISOS => {
+                    if self.quieto {
+                        self.guardados.push(p);
+                    } else {
+                        self.aviso(&p);
+                    }
+                }
+                c => match clases::manejador_de_clave(c) {
+                    // Quieto: los canales de las clases (que tocan el hardware) esperan.
+                    Some(_) if self.quieto => {}
+                    Some((controlador, ranura, manejador)) => self.despertar_manejador(c, controlador, ranura, manejador),
+                    None => self.atender_conexion(c),
+                },
+            }
+        }
+    }
+
+    /// Un aviso de un anfitrión (su interrupción, casi siempre).
+    fn aviso(&mut self, p: &Paquete) {
+        let n = p.clave - BASE_CLAVE_AVISOS;
+        let cual = self.de_avisos.get((n / u64::from(POR_APARATO)) as usize).copied().flatten();
+        if let Some(c) = cual.and_then(|k| self.controladores.get_mut(k)) {
+            c.aviso((n % u64::from(POR_APARATO)) as u32, p);
         }
     }
 
@@ -343,10 +497,24 @@ impl Servicio {
             return;
         }
         self.servir_controladores();
+        // Los que manejan aparatos desde otros procesos los dejan quietos antes.
+        let limite = Instante::ahora().mas(ESPERA_CLIENTES);
+        while !self.controladores.iter().all(|c| c.clientes_quietos()) {
+            if limite.vencido() {
+                error!("SUSPENDIENDO: hay controladores de otros procesos que no dijeron que sus aparatos están quietos; se sigue");
+                break;
+            }
+            let paquetes = self.puerto.esperar_varios(64, Instante::ahora().mas(ESPERA_QUIETO).plazo()).unwrap_or_default();
+            self.despachar(paquetes);
+            self.servir_controladores();
+        }
         // Las órdenes de almacenamiento que ya se mandaron terminan antes de dormir.
         self.recoger_almacen();
         while self.almacen_en_curso() {
             self.esperar_almacen();
+        }
+        for c in &mut self.controladores {
+            c.suspender();
         }
         self.quieto = true;
         nota!("SUSPENDIENDO: controladores quietos hasta REANUDADO");
@@ -358,7 +526,7 @@ impl Servicio {
     /// queda en el registro; lo que falla, completo en la consola (D-035).
     fn reanudar(&mut self) {
         self.quieto = false;
-        nota!("REANUDADO: se comprueban {} controladores xHCI", self.controladores.len());
+        nota!("REANUDADO: se comprueban {} controladores", self.controladores.len());
         let (mut retomados, mut fallidos) = (0u32, 0u32);
         for k in 0..self.controladores.len() {
             let nombre = self.controladores[k].nombre.clone();
@@ -388,6 +556,9 @@ impl Servicio {
             if retomados == 0 && fallidos == 0 {
                 o.anotar_reanudado(false, false);
             }
+        }
+        for p in core::mem::take(&mut self.guardados) {
+            self.aviso(&p);
         }
         // Lo que se publicó al quitar los aparatos y lo que hay que enumerar.
         self.servir_controladores();
@@ -808,7 +979,33 @@ impl Servicio {
     }
 }
 
-#[allow(dead_code)]
-fn _formato(x: u32) -> String {
-    format!("{}", x)
+/// Arranca un anfitrión con el primero de sus módulos que pueda.
+fn cargar(
+    administrador: &ClienteAdministrador,
+    catalogo: &Arc<Catalogo>,
+    entrada: &administrador::EntradaAparato,
+    avisos: &Avisos,
+) -> Result<Cargado<Usb>, Fallo> {
+    let identidad = entrada.identidad();
+    let mut fallos: Vec<String> = Vec::new();
+    for candidato in catalogo.candidatos(&identidad)? {
+        let modulo = candidato.modulo.clone();
+        // Se pide cada vez: el módulo que falló lo soltó.
+        let aparato = administrador.obtener(entrada.nombre()).map_err(|e| Fallo::sistema("pedir el aparato al administrador", e))?;
+        let pedido = Pedido {
+            nombre: String::from(entrada.nombre()),
+            candidato,
+            identidad: identidad.clone(),
+            aparato: AparatoModulo::Pci(aparato),
+            avisos: avisos.duplicar()?,
+        };
+        match arrancar::<Usb>(Arc::clone(catalogo), &MODULOS, pedido) {
+            Ok(a) => return Ok(a),
+            Err(f) => fallos.push(format!("{}: {}", modulo, f)),
+        }
+    }
+    if fallos.is_empty() {
+        return Err(Fallo::no_soportado(&format!("{}: ningún módulo lo conoce", identidad.describir())));
+    }
+    Err(Fallo::protocolo(fallos.join("; ")))
 }

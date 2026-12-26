@@ -250,6 +250,7 @@ pub fn para_el_modulo(e: &EntradaAparato, identidad: &Identidad, que: Obtenido, 
         codigo_bus::SPI => AparatoModulo::Spi(Box::new(remoto::spi::Cliente::nuevo(canal, gpio)?)),
         codigo_bus::SERIE => AparatoModulo::Serie(Box::new(remoto::serie::Cliente::nuevo(canal, gpio)?)),
         codigo_bus::SDIO => AparatoModulo::Sdio(Box::new(remoto::sdio::Cliente::nuevo(canal)?)),
+        codigo_bus::USB => AparatoModulo::Usb(Box::new(remoto::usb::Cliente::nuevo(canal)?)),
         codigo_bus::VIRTIO => AparatoModulo::Virtio(Box::new(remoto::virtio::Cliente::nuevo(canal)?)),
         codigo_bus::VMBUS => AparatoModulo::Vmbus(Box::new(remoto::vmbus::Cliente::nuevo(canal)?)),
         // El módulo habla con el protocolo que ese bus tenga.
@@ -258,7 +259,7 @@ pub fn para_el_modulo(e: &EntradaAparato, identidad: &Identidad, que: Obtenido, 
             let bus = identidad.textos.first().and_then(|t| t.split('/').next()).map(String::from).unwrap_or_default();
             AparatoModulo::Otro { bus, conexion: Box::new(canal) }
         }
-        // Cada bus que gane su cliente en `remoto` (`usb`) agrega aquí su línea.
+        // Cada bus que gane su cliente en `remoto` agrega aquí su línea.
         otro => return Err(Fallo::no_soportado(&format!("tomar un aparato del bus {} por un canal", otro))),
     })
 }

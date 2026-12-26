@@ -29,6 +29,10 @@ cada cambio se aplica sin reconstruir (D-033).
   cuándo se nota, explicación y ejemplos). De ahí salen la comprobación, el
   archivo inicial (`texto_inicial`, que usa el instalador) y la guía
   `/sistema/configuracion-guia.txt`. Una clave nueva se agrega solo aquí.
+- `pantalla.monitores`, `pantalla.principal`, `pantalla.grafica` y `pantalla.dedicada` van con
+  varios monitores o gráficas; la lista de monitores se lee y se escribe con
+  `entorno::pantallas`, que es también lo que usan el escritorio y la ventana de pantallas
+  (2026-12-26, escrito, sin compilar ni probar).
 - `servicio`: crea el archivo si falta (dueño 0, grupo `configuracion` si
   existe, 0664), lo mira cada segundo y avisa de las claves que cambiaron. Una
   clave mala conserva su último valor bueno y el problema se dice con su línea.
@@ -44,6 +48,9 @@ cada cambio se aplica sin reconstruir (D-033).
 El servicio solo decide lo que rige: aplicar cada valor es de quien se suscribe.
 
 Los avisos de cambios a un suscriptor lento se guardan en su buzón y salen cuando hay lugar. ([E-288](../errores/E-288.md); 2026-12-23, escrito, sin probar en la máquina real).
+
+La sección `wifi` manda sobre la radio solo cuando una clave deja de valer `como_quedo` o
+de estar vacía; las redes y contraseñas no van en el archivo, que lo lee cualquiera.
 
 ## Se toca libremente
 Las explicaciones, recetas y claves del esquema.

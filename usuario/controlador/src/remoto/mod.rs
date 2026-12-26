@@ -50,6 +50,7 @@ pub mod i2c;
 pub mod sdio;
 pub mod serie;
 pub mod spi;
+pub mod usb;
 pub mod virtio;
 pub mod vmbus;
 // `usb` lo pone el servicio `usb`: `remoto/usb.rs`.
@@ -122,6 +123,11 @@ impl Escritor {
 
     pub fn texto(&mut self, t: &str) -> &mut Escritor {
         self.bytes(t.as_bytes())
+    }
+
+    /// Lo armado, para quien lo manda por su cuenta.
+    pub fn terminar(&mut self) -> Vec<u8> {
+        core::mem::take(&mut self.0)
     }
 }
 

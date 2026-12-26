@@ -2,7 +2,7 @@
 id: video
 tipo: declaracion
 capa: pieza
-codigo: usuario/video/src/lib.rs, usuario/video/src/main.rs, usuario/video/src/servicio.rs, usuario/video/src/servicio/, usuario/video/src/protocolo.rs, usuario/video/src/protocolo/, usuario/video/src/cliente.rs
+codigo: usuario/video/src/lib.rs, usuario/video/src/main.rs, usuario/video/src/servicio.rs, usuario/video/src/servicio/, usuario/video/src/protocolo.rs, usuario/video/src/protocolo/, usuario/video/src/cliente.rs, usuario/video/src/cliente/, usuario/video/src/codec.rs
 depende_de: [comun, biblioteca, administrador, controlador, catalogo, pantalla, aparatos, consola, llamadas, sonido]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-031, D-035, D-052]
 errores: [E-193, E-201, E-272, E-288]
@@ -19,7 +19,8 @@ programas. No conoce ninguna gráfica: cada una es un módulo de la familia `vid
 ([controlador](controlador.md)), y lo que sirve a varias está en la biblioteca
 [pantalla](pantalla.md). Módulos: [ctl-video-amdgpu](ctl-video-amdgpu.md).
 Investigación: [I-048](../investigacion/propia/I-048.md),
-[I-073](../investigacion/externa/I-073.md).
+[I-073](../investigacion/externa/I-073.md),
+[I-085](../investigacion/externa/I-085.md).
 
 ## Qué hace y qué promete
 
@@ -27,7 +28,8 @@ Investigación: [I-048](../investigacion/propia/I-048.md),
 `papel::CANAL` `video` (servicio), `aparatos` (conexión con el administrador) y
 `catalogo` (conexión con el [catálogo](catalogo.md)); `papel::RECURSO` `pantalla`
 (`PantallaObtener`, `PantallaCambiar`), `memoria-fisica` (la sombra del BIOS; se le da
-una copia a cada módulo en `Contexto::recursos`) y `energia`; `papel::PROGRAMA`
+una copia a cada módulo en `Contexto::recursos`), `puertos-video` (los puertos de E/S; al
+módulo de una gráfica VGA, clase 03 subclase 00, le llega una copia como `puertos`) y `energia`; `papel::PROGRAMA`
 `gpu-*.bin` (microcódigo de la Cezanne). Corre como programa propio o en el
 [anfitrion](anfitrion.md) si la gráfica comparte grupo de aislamiento con otro
 manejador; en la máquina de César la gráfica está sola en el suyo.
@@ -35,8 +37,11 @@ manejador; en la máquina de César la gráfica está sola en el suyo.
 ### Las gráficas (`servicio/graficas.rs`)
 - Por cada aparato al que el catálogo le da un módulo de la familia, se carga y se
   arranca en un hilo aparte. Se esperan 10 s como mucho antes de atender.
-- La **principal** es la que ya muestra algo; si ninguna, la que tiene un monitor. Las
-  demás quedan en marcha sin usar y salen en el informe.
+- La **principal** es la que ya muestra algo; si ninguna, la que tiene un monitor. Un cliente
+  elige otra con `PRINCIPAL` mientras nadie tenga la pantalla ni superficies. Las demás
+  quedan en marcha y se usan por su número (ver «Varias pantallas y gráficas»).
+- Las que no son PCI (USB, virtio, VMBus) las da el gestor común de
+  [controlador](controlador.md), con los buses que él sepa entregar; no reciben recursos.
 - **Sin ninguna, la pantalla del firmware** (`servicio/heredada.rs`): un conector, un
   modo, superficies en memoria del sistema; mostrar es copiar, y no hay 2D, cursor,
   plano ni gama. Si después queda lista una gráfica, se pasa a ella cuando nadie
@@ -85,6 +90,32 @@ recuperado), las cinco operaciones 2D con sus vallas, los trabajos de clientes
 comprobaciones de cada parte, energía y conectar. `cliente.rs` es su cliente.
 Lo que una conexión crea se suelta al cerrarse.
 
+### Varias pantallas y gráficas
+(`servicio/varias.rs`, `protocolo/varias.rs`, `cliente/varias.rs`; 2026-12-26, escrito, sin
+compilar ni probar.)
+- Una pantalla es (gráfica, conector). `GRAFICAS` y `PANTALLAS` dicen qué hay y qué sabe cada
+  una; `EDID_DE` y `MODOS_DE`, lo del monitor.
+- `CAMBIAR` lleva una lista de `CambioPantalla` (señal, planos, cursor, gama, matriz, frecuencia
+  variable) y entra entera o nada; `Cliente::comprobar` solo pregunta. Entra ya, en vsync, con
+  aviso (`ENTRO` con la marca) o a mitad de cuadro. Entre gráficas distintas no hay un mismo
+  blanqueo: van una tras otra, la principal al final, y si una falla las anteriores vuelven.
+- Lo que la gráfica no anunció en `Capacidades` se rechaza antes de llegar al módulo.
+- Lo puesto se guarda por pantalla y se repone tras dormir, un cuelgue o reconectar el monitor.
+- El núcleo sigue una sola pantalla: la primera que se encendió en la principal. Si se apaga,
+  pasa a otra encendida de la misma gráfica.
+- Cada superficie es de una gráfica. `IMPORTAR` la da a otra sin copiarla, si esa sabe usar
+  memoria ajena; `cliente::varias::Puente` elige entre eso y copiar.
+- `BRILLO` (paneles), `MEDIDAS`, `PERFIL`, `REINICIAR` y `VSYNC_DE`. Avisos: `PANTALLAS`,
+  `GRAFICAS`, `CUADRO`, `ENTRO`, `RECUPERADA`.
+- `CORRIENTE` apaga una PCI que no sea la principal y que nadie use: suelta su módulo y la deja
+  en D3 con alimentación. Encenderla la arranca de nuevo.
+
+### Video comprimido (`servicio/codecs.rs`, `codec.rs`)
+`CODECS` dice qué normas lee y escribe cada gráfica (H.264, HEVC, VP9, AV1). El cliente da una
+memoria, la cinta, por donde van los bytes. `video::codec` es lo que usa un programa: con
+`Decodificador` y `Codificador` no distingue si lo hace la gráfica o un códec por programa
+(`PorPrograma`), que da él. (2026-12-26, escrito, sin compilar ni probar.)
+
 ### Energía
 Al dormir termina lo pendiente, apaga el audio y suspende cada gráfica; al volver las
 reanuda. Si el módulo dice `retomado`, se perdieron los espacios de los clientes y lo
@@ -129,10 +160,20 @@ Textos del informe, operaciones nuevas del protocolo y plazos.
 ### Lo que falta
 - El módulo por catálogo y la pantalla del firmware: escritos el 2026-12-25, sin compilar
   ni probar.
-- El protocolo usa una pantalla de una gráfica a la vez. El trait ya admite varias
-  pantallas, otra gráfica que dibuje (`importar`), HDR, frecuencia variable, brillo,
-  códecs y medidas; ningún cliente puede pedirlos todavía.
-- Solo se entregan gráficas PCI: nadie publica aún las de USB (DisplayLink).
+- Todo lo del 2026-12-26: sin compilar ni probar.
+- **Quitarle la alimentación a la dedicada** (`_PR3`, métodos de cada fabricante): se pierde su
+  configuración PCI y el núcleo no la repone desde ahí. Hoy `CORRIENTE` baja a D3 con
+  alimentación, y `apagada` gasta más que en otros sistemas. Lo que se conecte a una apagada
+  no se ve.
+- Conmutar el panel entre dos gráficas: el panel es de la que lo tenga cableado.
+- Las de USB, virtio y VMBus dependen de que el gestor común entregue ese bus; al que no sabe
+  contesta que no está soportado. Sus módulos no reciben recursos.
+- **Hyper-V:** su módulo necesita un tramo libre de los rangos de memoria de aparatos de VMBus,
+  con su dirección física, alineado a 1 MiB. Nadie se lo da
+  ([I-085](../investigacion/externa/I-085.md)).
+- Brillo de monitores externos (DDC/CI): `BRILLO` solo sirve en paneles.
+- Códecs por programa: ninguno. Sin una gráfica que sepa la norma, contesta que no hay.
+- Un cuadro codificado que no cabe en la cinta se pierde: el trabajo se toma una vez.
 - Con la pantalla del firmware, escribir en la superficie a la vista no se ve hasta el
   siguiente `MOSTRAR`.
 

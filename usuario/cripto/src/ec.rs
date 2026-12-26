@@ -1,5 +1,5 @@
-//! Las curvas P-256 y P-384 (FIPS 186-4): verificación ECDSA y acuerdo de
-//! claves ECDH. Los puntos van en coordenadas proyectivas con la suma completa
+//! Las curvas P-256 y P-384 (FIPS 186-4): ECDSA, acuerdo de claves ECDH y las
+//! operaciones de grupo sueltas (`GrupoEc`). Los puntos van en coordenadas proyectivas con la suma completa
 //! para a = -3 (Renes, Costello y Batina, algoritmo 4), la misma para sumar y
 //! doblar; las claves privadas no deciden ningún salto ni índice.
 
@@ -223,6 +223,284 @@ impl<const N: usize> Grupo<N> {
         let mut salida = vec![0u8; 8 * N];
         entero::a_bytes(&x, &mut salida);
         Some(salida)
+    }
+}
+
+/// Las operaciones de grupo que piden SAE y sus parientes. Los puntos van
+/// afines (`x || y`) y los escalares en orden de red, del largo de la curva; el
+/// neutro no se representa: sale como `None`.
+impl<const N: usize> Grupo<N> {
+    const L: usize = 8 * N;
+
+    /// Lee `x || y`, comprobando que está en la curva.
+    fn leer_afin(&self, p: &[u8]) -> Option<Punto<N>> {
+        let mut b = Vec::with_capacity(1 + p.len());
+        b.push(4);
+        b.extend_from_slice(p);
+        self.leer(&b)
+    }
+
+    fn escribir(&self, p: &Punto<N>) -> Option<Vec<u8>> {
+        let (x, y) = self.afin(p)?;
+        let mut salida = vec![0u8; 2 * Self::L];
+        entero::a_bytes(&x, &mut salida[..Self::L]);
+        entero::a_bytes(&y, &mut salida[Self::L..]);
+        Some(salida)
+    }
+
+    fn numero(&self, n: &[u64; N]) -> Vec<u8> {
+        let mut salida = vec![0u8; Self::L];
+        entero::a_bytes(n, &mut salida);
+        salida
+    }
+
+    fn sumar_puntos(&self, a: &[u8], b: &[u8]) -> Option<Vec<u8>> {
+        self.escribir(&self.sumar(&self.leer_afin(a)?, &self.leer_afin(b)?))
+    }
+
+    fn por_escalar(&self, k: &[u8], p: &[u8]) -> Option<Vec<u8>> {
+        self.escribir(&self.multiplicar(&self.escalar(k)?, &self.leer_afin(p)?))
+    }
+
+    fn negar(&self, p: &[u8]) -> Option<Vec<u8>> {
+        let mut q = self.leer_afin(p)?;
+        q.y = self.f.resta(&[0; N], &q.y);
+        self.escribir(&q)
+    }
+
+    /// `x³ - 3x + b`, todo en Montgomery.
+    fn ecuacion(&self, x: &[u64; N]) -> [u64; N] {
+        let f = &self.f;
+        let d = f.mul(&f.mul(x, x), x);
+        f.suma(&f.resta(&d, &f.suma(&f.suma(x, x), x)), &self.b)
+    }
+
+    /// La raíz y si de veras lo es: los dos primos son 3 módulo 4.
+    fn raiz(&self, v: &[u64; N]) -> ([u64; N], bool) {
+        let r = self.f.potencia(v, &self.f.exponente(2, 1));
+        let mut d = self.f.mul(&r, &r);
+        d = self.f.resta(&d, v);
+        (r, entero::es_cero(&d))
+    }
+
+    /// Los puntos con esa x: (`x || y` con la y par o impar que se pide, si la x
+    /// es de la curva). Hace el mismo trabajo valga o no.
+    fn con_x(&self, x: &[u8], impar: bool) -> (Vec<u8>, bool) {
+        let mut n = [0u64; N];
+        let cabe = x.len() == Self::L && entero::de_bytes(x, &mut n) && entero::menor(&n, &self.f.m);
+        let xm = self.f.entrar(&n);
+        let (y, es) = self.raiz(&self.ecuacion(&xm));
+        let y = self.con_paridad(&y, u64::from(impar));
+        let mut salida = vec![0u8; 2 * Self::L];
+        entero::a_bytes(&n, &mut salida[..Self::L]);
+        entero::a_bytes(&self.f.salir(&y), &mut salida[Self::L..]);
+        (salida, cabe & es)
+    }
+
+    /// `y` o `-y`, la que tenga ese bit bajo.
+    fn con_paridad(&self, y: &[u64; N], bit: u64) -> [u64; N] {
+        let distinta = (self.f.salir(y)[0] & 1) ^ (bit & 1);
+        let mut r = *y;
+        entero::elegir(&mut r, &self.f.resta(&[0; N], y), distinta);
+        r
+    }
+
+    /// El mapa SWU simplificado (RFC 9380, 6.6.2), con z = -10 o -12.
+    fn sswu(&self, u: &[u8]) -> Option<Vec<u8>> {
+        let f = &self.f;
+        let u = f.reducir(u)?;
+        let par = u[0] & 1;
+        let u = f.entrar(&u);
+        let mut z = [0u64; N];
+        z[0] = if N == 4 { 10 } else { 12 };
+        let z = f.resta(&[0; N], &f.entrar(&z));
+        let mut tres = [0u64; N];
+        tres[0] = 3;
+        let tres = f.entrar(&tres);
+        // -b/a = b/3 y b/(z·a) = -b/(3z).
+        let b_a = f.mul(&self.b, &f.inverso(&tres));
+        let zu2 = f.mul(&z, &f.mul(&u, &u));
+        let m = f.suma(&f.mul(&zu2, &zu2), &zu2);
+        let mut x1 = f.mul(&b_a, &f.suma(&f.uno, &f.inverso(&m)));
+        let excepcion = f.resta(&[0; N], &f.mul(&b_a, &f.inverso(&z)));
+        entero::elegir(&mut x1, &excepcion, u64::from(entero::es_cero(&m)));
+        let x2 = f.mul(&zu2, &x1);
+        let (y1, primera) = self.raiz(&self.ecuacion(&x1));
+        let (y2, _) = self.raiz(&self.ecuacion(&x2));
+        let (mut x, mut y) = (x2, y2);
+        entero::elegir(&mut x, &x1, u64::from(primera));
+        entero::elegir(&mut y, &y1, u64::from(primera));
+        self.escribir(&Punto { x, y: self.con_paridad(&y, par), z: f.uno })
+    }
+
+    fn escalares(&self, a: &[u8], b: &[u8], producto: bool) -> Option<Vec<u8>> {
+        let (a, b) = (self.orden.reducir(a)?, self.orden.reducir(b)?);
+        let r = if producto { self.orden.mul(&self.orden.entrar(&a), &b) } else { self.orden.suma(&a, &b) };
+        Some(self.numero(&r))
+    }
+
+    /// `v mod (n - 1) + 1`: un escalar que nunca es cero.
+    fn escalar_de(&self, v: &[u8]) -> Option<Vec<u8>> {
+        // n - 1 es par y Montgomery pide impar: se resta doblando.
+        let mut m = self.orden.m;
+        m[0] -= 1;
+        let mut r = [0u64; N];
+        for &byte in v {
+            for i in (0..8).rev() {
+                let copia = r;
+                entero::suma_mod(&mut r, &copia, &m);
+                let mut bit = [0u64; N];
+                bit[0] = u64::from(byte >> i) & 1;
+                entero::suma_mod(&mut r, &bit, &m);
+            }
+        }
+        // r ≤ n - 2: sumar uno no pasa del orden.
+        let mut uno = [0u64; N];
+        uno[0] = 1;
+        Some(self.numero(&self.orden.suma(&r, &uno)))
+    }
+
+    fn firmar(&self, privada: &[u8], resumen: &[u8], azar: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+        let n = &self.orden;
+        let d = self.escalar(privada)?;
+        let k = n.reducir(azar)?;
+        if entero::es_cero(&k) {
+            return None;
+        }
+        let mut z = [0u64; N];
+        entero::de_bytes(&resumen[..resumen.len().min(8 * N)], &mut z);
+        let (x, _) = self.afin(&self.multiplicar(&k, &self.g))?;
+        let r = n.salir(&n.entrar(&x));
+        // s = k^-1 · (z + r·d)
+        let suma = n.suma(&n.entrar(&z), &n.mul(&n.entrar(&r), &n.entrar(&d)));
+        let s = n.salir(&n.mul(&n.inverso(&n.entrar(&k)), &suma));
+        (!entero::es_cero(&r) && !entero::es_cero(&s)).then(|| (self.numero(&r), self.numero(&s)))
+    }
+}
+
+/// Un grupo de curva elíptica con sus tablas hechas, para quien hace varias
+/// operaciones seguidas.
+pub struct GrupoEc(Interno);
+
+enum Interno {
+    P256(Grupo<4>),
+    P384(Grupo<6>),
+}
+
+macro_rules! en_grupo {
+    ($s:expr, $g:ident => $e:expr) => {
+        match &$s.0 {
+            Interno::P256($g) => $e,
+            Interno::P384($g) => $e,
+        }
+    };
+}
+
+impl GrupoEc {
+    pub fn nuevo(curva: Curva) -> GrupoEc {
+        GrupoEc(match curva {
+            Curva::P256 => Interno::P256(Grupo::nuevo(&P256)),
+            Curva::P384 => Interno::P384(Grupo::nuevo(&P384)),
+        })
+    }
+
+    /// Bytes de una coordenada y de un escalar.
+    pub fn largo(&self) -> usize {
+        match self.0 {
+            Interno::P256(_) => 32,
+            Interno::P384(_) => 48,
+        }
+    }
+
+    /// El primo del campo.
+    pub fn primo(&self) -> Vec<u8> {
+        en_grupo!(self, g => g.numero(&g.f.m))
+    }
+
+    /// Si `x || y` es un punto de la curva.
+    pub fn es_punto(&self, p: &[u8]) -> bool {
+        en_grupo!(self, g => g.leer_afin(p).is_some())
+    }
+
+    /// Si está entre 1 y el orden menos 1.
+    pub fn es_escalar(&self, k: &[u8]) -> bool {
+        k.len() == self.largo() && en_grupo!(self, g => g.escalar(k).is_some())
+    }
+
+    pub fn sumar(&self, a: &[u8], b: &[u8]) -> Option<Vec<u8>> {
+        en_grupo!(self, g => g.sumar_puntos(a, b))
+    }
+
+    pub fn multiplicar(&self, k: &[u8], p: &[u8]) -> Option<Vec<u8>> {
+        en_grupo!(self, g => g.por_escalar(k, p))
+    }
+
+    pub fn negar(&self, p: &[u8]) -> Option<Vec<u8>> {
+        en_grupo!(self, g => g.negar(p))
+    }
+
+    /// El punto con esa x y la y impar (o par). El `bool` dice si la x es de la
+    /// curva; el trabajo es el mismo en los dos casos, y lo devuelto cuando no
+    /// lo es no sirve.
+    pub fn con_x(&self, x: &[u8], impar: bool) -> (Vec<u8>, bool) {
+        en_grupo!(self, g => g.con_x(x, impar))
+    }
+
+    /// De un valor de hasta dos veces el largo a un punto (SWU simplificado).
+    pub fn sswu(&self, u: &[u8]) -> Option<Vec<u8>> {
+        en_grupo!(self, g => g.sswu(u))
+    }
+
+    /// `a + b` módulo el orden; valores de hasta dos veces el largo.
+    pub fn sumar_escalares(&self, a: &[u8], b: &[u8]) -> Option<Vec<u8>> {
+        en_grupo!(self, g => g.escalares(a, b, false))
+    }
+
+    /// `a · b` módulo el orden.
+    pub fn multiplicar_escalares(&self, a: &[u8], b: &[u8]) -> Option<Vec<u8>> {
+        en_grupo!(self, g => g.escalares(a, b, true))
+    }
+
+    /// `v mod (orden - 1) + 1`.
+    pub fn escalar_de(&self, v: &[u8]) -> Option<Vec<u8>> {
+        en_grupo!(self, g => g.escalar_de(v))
+    }
+
+    /// `x` de un punto comprimido o no a `x || y`: acepta `04 || x || y`,
+    /// `02/03 || x` y la x sola (con la y par, la que usa OWE para el secreto,
+    /// que no depende de cuál sea).
+    pub fn de_sec1(&self, p: &[u8]) -> Option<Vec<u8>> {
+        let l = self.largo();
+        match (p.first().copied(), p.len()) {
+            (Some(4), n) if n == 1 + 2 * l => self.es_punto(&p[1..]).then(|| p[1..].to_vec()),
+            (Some(m @ (2 | 3)), n) if n == 1 + l => {
+                let (q, es) = self.con_x(&p[1..], m == 3);
+                es.then_some(q)
+            }
+            (_, n) if n == l => {
+                let (q, es) = self.con_x(p, false);
+                es.then_some(q)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Firma `resumen` con ECDSA y devuelve (`r`, `s`) en orden de red. `azar` son
+/// de 40 a 64 bytes (P-256) o de 56 a 96 (P-384) recién sacados del azar del
+/// sistema y usados una sola vez: repetirlos delata la clave. `None` si algo no
+/// es válido (con azar bueno, no pasa).
+pub fn firmar(curva: Curva, privada: &[u8], resumen: &[u8], azar: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+    let minimo = match curva {
+        Curva::P256 => 40,
+        Curva::P384 => 56,
+    };
+    if azar.len() < minimo {
+        return None;
+    }
+    match curva {
+        Curva::P256 => Grupo::<4>::nuevo(&P256).firmar(privada, resumen, azar),
+        Curva::P384 => Grupo::<6>::nuevo(&P384).firmar(privada, resumen, azar),
     }
 }
 
