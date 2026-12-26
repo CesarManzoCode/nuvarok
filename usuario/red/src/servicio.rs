@@ -408,7 +408,7 @@ impl Servicio {
             Some(Ok(a)) => Arc::new(PorAdministrador::nuevo(a)),
             _ => Arc::new(SinGpio),
         };
-        let ajustes = Ajustes { servicio: "red", que: "Ethernet", base: BASE_GESTOR, politica: REINTENTOS, gpio, vecino_propio };
+        let ajustes = Ajustes { servicio: "red", que: "Ethernet", base: BASE_GESTOR, politica: REINTENTOS, gpio, vecino_propio, entregar: None };
         let gestor = Gestor::nuevo(ajustes, &puerto, administrador, catalogo, &MODULOS).map_err(|e| ("ManijaDuplicar del puerto", e))?;
         let mut s = Servicio {
             puerto,

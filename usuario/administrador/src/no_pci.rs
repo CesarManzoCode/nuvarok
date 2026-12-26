@@ -54,6 +54,8 @@ pub struct NoPci {
     siguiente: u32,
     /// Ruta y nombre de todos los que hubo: el que vuelve recupera el suyo.
     nombres: Vec<(String, String)>,
+    /// Los que describen una función PCI, con su dirección.
+    acompanantes: Vec<(u32, Box<InfoAparatoAcpi>)>,
 }
 
 /// `true` si un `_CRS` dice que el aparato cuelga de un bus.
@@ -63,7 +65,7 @@ fn cuelga_de_un_bus(plantilla: &[u8]) -> bool {
 
 impl NoPci {
     pub fn nuevo(acpi: Option<Recurso>) -> NoPci {
-        NoPci { acpi, lista: Vec::new(), siguiente: 1, nombres: Vec::new() }
+        NoPci { acpi, lista: Vec::new(), siguiente: 1, nombres: Vec::new(), acompanantes: Vec::new() }
     }
 
     pub fn cantidad(&self) -> usize {
@@ -126,6 +128,9 @@ impl NoPci {
             let padre = direcciones.get(info.padre as usize).copied().unwrap_or(SIN_PADRE);
             if info.tiene & tiene::PCI != 0 {
                 let funcion = info.funcion_pci as u32;
+                if info.tiene & tiene::DEL_NUCLEO == 0 && !self.acompanantes.iter().any(|(f, _)| *f == funcion) {
+                    self.acompanantes.push((funcion, Box::new(*info)));
+                }
                 direcciones.push(if pci.iter().any(|e| e.direccion == funcion && !e.desconocido()) { funcion } else { padre });
                 continue;
             }
@@ -302,6 +307,20 @@ impl Servicio {
             return Err(Error::FueraDeRango);
         }
         self.responder_con(posicion, id, &bytes)
+    }
+
+    /// El aparato ACPI de una función PCI, para quien la tiene.
+    pub(crate) fn acompanante(&self, posicion: usize, id: u32, funcion: u32) -> Result<(), Error> {
+        let suya = self.lista.iter().position(|e| e.direccion == funcion && !e.desconocido()).ok_or(Error::NoEncontrado)?;
+        if self.duenos.get(suya) != Some(&self.conexiones[posicion].dueno) {
+            return Err(Error::SinDerechos);
+        }
+        let (_, info) = self.otros.acompanantes.iter().find(|(f, _)| *f == funcion).ok_or(Error::NoEncontrado)?;
+        let recurso = self.otros.acpi.as_ref().ok_or(Error::NoEncontrado)?;
+        let (entrega, info) = AparatoAcpi::abrir(recurso, info)?.en_entrega();
+        let mut bytes = bytes_de(&self.respuesta()).to_vec();
+        bytes.extend_from_slice(bytes_info(&info));
+        self.conexiones[posicion].canal.responder_con_manijas(id, &bytes, vec![entrega.en_manija()]).map_err(|e| e.error)
     }
 
     /// Entrega uno que no es PCI.

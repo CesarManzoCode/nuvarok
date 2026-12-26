@@ -303,6 +303,13 @@ impl<F: Familia> Cargado<F> {
     pub fn modulo(&self) -> &Modulo {
         &self.modulo
     }
+
+    /// Deja el módulo cargado mientras viva el programa. Lo pide quien reparte
+    /// objetos suyos (un bus compartido) que otros hilos pueden soltar después que
+    /// el controlador: su código tiene que seguir ahí.
+    pub fn conservar_modulo(&self) {
+        mem::forget(Arc::clone(&self.modulo));
+    }
 }
 
 impl<F: Familia> Deref for Cargado<F> {

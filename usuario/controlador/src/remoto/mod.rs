@@ -414,6 +414,8 @@ pub fn avisar_quieto(canal: &Canal) -> Result<(), Error> {
 #[derive(Default)]
 struct EstadoCompuerta {
     durmiendo: bool,
+    /// Su controlador ya no está.
+    retirada: bool,
     /// Clientes que usan un aparato del bus, y cuántos dijeron que está quieto.
     clientes: u32,
     quietos: u32,
@@ -437,7 +439,7 @@ impl Compuerta {
     pub fn cerrar(&self, plazo_ms: u32) -> u32 {
         let plazo = plazo_en(Duracion::desde_ms(u64::from(plazo_ms)));
         let mut e = self.estado.tomar();
-        while e.quietos < e.clientes {
+        while e.quietos < e.clientes && !e.retirada {
             let (nuevo, vencido) = self.cambio.esperar_hasta(e, plazo);
             e = nuevo;
             if vencido {
@@ -457,9 +459,18 @@ impl Compuerta {
         self.cambio.avisar_todos();
     }
 
-    /// Espera a que el bus no duerma.
-    fn pasar(&self) -> Result<(), Fallo> {
+    /// El controlador del bus se quitó: desde ahora toda operación da `Ausente`.
+    pub fn retirar(&self) {
+        self.estado.tomar().retirada = true;
+        self.cambio.avisar_todos();
+    }
+
+    /// Espera a que el bus no duerma. Va antes de cada operación.
+    pub fn pasar(&self) -> Result<(), Fallo> {
         let mut e = self.estado.tomar();
+        if e.retirada {
+            return Err(Fallo::ausente("el controlador del bus"));
+        }
         if !e.durmiendo {
             return Ok(());
         }
@@ -467,6 +478,9 @@ impl Compuerta {
         while e.durmiendo {
             let (nuevo, vencido) = self.cambio.esperar_hasta(e, plazo);
             e = nuevo;
+            if e.retirada {
+                return Err(Fallo::ausente("el controlador del bus"));
+            }
             if vencido && e.durmiendo {
                 return Err(Fallo::nuevo(Causa::Suspendido, "el bus está suspendido"));
             }

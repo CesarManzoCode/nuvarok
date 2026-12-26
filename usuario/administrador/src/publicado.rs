@@ -241,6 +241,12 @@ impl Obtenido {
     }
 }
 
+/// El aparato de una respuesta a `ACOMPANANTE`.
+pub(crate) fn leer_acpi(mut m: Mensaje) -> Result<AparatoAcpi, Error> {
+    let info = leer_info(m.datos.get(size_of::<Respuesta>()..).unwrap_or_default())?;
+    Ok(AparatoAcpi::desde(EntregaAcpi::desde_manija(sacar(&mut m.manijas, TipoObjeto::AparatoAcpi)?), info))
+}
+
 /// Los bytes de la descripción de un aparato ACPI.
 pub fn bytes_info(info: &InfoAparatoAcpi) -> &[u8] {
     // SEGURIDAD: es `repr(C)`, solo enteros y arreglos de bytes, y sin huecos

@@ -75,6 +75,9 @@ pub mod operacion {
     /// Como `OBTENER`, para el servicio de los buses: entrega un aparato ACPI
     /// que cuelga de uno (`estado::EN_BUS`).
     pub const OBTENER_DE_BUS: u32 = 10;
+    /// `desde` = dirección de una función PCI que ya tomó quien pide: entrega el
+    /// aparato ACPI que la describe. Una manija y la descripción, como en uno ACPI.
+    pub const ACOMPANANTE: u32 = 11;
 }
 
 /// Bits de `EntradaAparato::estado`.
@@ -550,6 +553,18 @@ impl Cliente {
     /// Como `tomar`, también los que cuelgan de un bus: es para quien lo maneja.
     pub fn tomar_de_bus(&self, nombre: &str) -> Result<Obtenido, Error> {
         self.tomar_con(operacion::OBTENER_DE_BUS, nombre)
+    }
+
+    /// El aparato ACPI que describe a una función PCI ya tomada por esta conexión
+    /// (o por una del mismo dueño), si el firmware lo tiene: su ruta, sus métodos y
+    /// lo que cuelga de él. Es de un solo dueño, como la función.
+    pub fn acompanante(&self, e: &EntradaAparato) -> Result<Option<nv::acpi::AparatoAcpi>, Error> {
+        let peticion = Peticion { operacion: operacion::ACOMPANANTE, desde: e.direccion, ..Peticion::default() };
+        match self.llamar(&peticion, None) {
+            Ok((_, mensaje)) => publicado::leer_acpi(mensaje).map(Some),
+            Err(Error::NoEncontrado) => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 
     fn tomar_con(&self, operacion: u32, nombre: &str) -> Result<Obtenido, Error> {

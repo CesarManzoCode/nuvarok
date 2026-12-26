@@ -105,7 +105,21 @@ pub struct Ajustes {
     /// De dónde salen las líneas GPIO de los aparatos del ACPI.
     pub gpio: Arc<dyn FuenteGpio>,
     pub vecino_propio: Option<VecinoPropio>,
+    /// Lo que el servicio hace con lo entregado antes de dárselo al módulo.
+    pub entregar: Option<Entregar>,
 }
+
+/// Con qué sigue la entrega de un aparato.
+pub enum Entrega {
+    /// Como en cualquier servicio (`para_el_modulo`).
+    Igual(Obtenido),
+    /// El servicio ya armó lo que recibe el módulo.
+    Modulo(AparatoModulo),
+}
+
+/// Corre en el hilo donde arranca el módulo, con el identificador del aparato: ahí
+/// el servicio se queda con una copia de su manija o le agrega algo.
+pub type Entregar = Arc<dyn Fn(u32, &EntradaAparato, Obtenido) -> Result<Entrega, Fallo> + Send + Sync>;
 
 /// Un aparato de la familia que apareció.
 pub struct Nuevo {
@@ -187,7 +201,7 @@ pub struct Gestor<F: Familia> {
 
 /// `true` si es un aparato del ACPI que cuelga de un bus: no se toma así, sino
 /// como lo publique quien maneja el bus.
-fn cuelga(administrador: &Administrador, e: &EntradaAparato) -> bool {
+pub fn cuelga(administrador: &Administrador, e: &EntradaAparato) -> bool {
     if e.bus != codigo_bus::ACPI {
         return false;
     }
@@ -225,7 +239,7 @@ fn grupo_seguro(lista: &[EntradaAparato], e: &EntradaAparato, propio: Option<&Ve
 
 /// Lo entregado, como lo recibe el módulo. Con uno de un bus, habla con quien lo
 /// maneja: puede esperar.
-fn para_el_modulo(e: &EntradaAparato, identidad: &Identidad, que: Obtenido, gpio: Arc<dyn FuenteGpio>) -> Result<AparatoModulo, Fallo> {
+pub fn para_el_modulo(e: &EntradaAparato, identidad: &Identidad, que: Obtenido, gpio: Arc<dyn FuenteGpio>) -> Result<AparatoModulo, Fallo> {
     let canal = match que {
         Obtenido::Pci(a) => return Ok(AparatoModulo::Pci(a)),
         Obtenido::Acpi(a, testigo) => return Ok(AparatoModulo::Acpi(Box::new(remoto::acpi::Local::nuevo(a, Some(testigo), gpio)))),
@@ -527,8 +541,16 @@ where
         let listo = self.avisos(0)?;
         let (id, nombre, candidato) = (a.id, a.nombre.clone(), a.candidato.clone());
         let (listos, gpio, servicio) = (Arc::clone(&self.listos), Arc::clone(&self.ajustes.gpio), self.ajustes.servicio);
+        let entregar = self.ajustes.entregar.clone();
         let preparar = move || -> Result<Pedido, Fallo> {
-            let aparato = para_el_modulo(&entrada, &identidad, obtenido, gpio)?;
+            let entrega = match entregar {
+                Some(f) => f(id, &entrada, obtenido)?,
+                None => Entrega::Igual(obtenido),
+            };
+            let aparato = match entrega {
+                Entrega::Igual(o) => para_el_modulo(&entrada, &identidad, o, gpio)?,
+                Entrega::Modulo(a) => a,
+            };
             Ok(Pedido { nombre, candidato, identidad, aparato, avisos })
         };
         arrancar_aparte_con::<F>(catalogo, self.modulos, &a.nombre, preparar, move |resultado| {
@@ -792,6 +814,11 @@ where
     /// Despertó, o se canceló la suspensión.
     pub fn despertar(&mut self) {
         self.durmiendo = false;
+    }
+
+    /// Si su controlador está arrancando en su hilo.
+    pub fn arrancando(&self, id: u32) -> bool {
+        self.indice(id).is_some_and(|i| self.aparatos[i].arrancando)
     }
 
     /// Si un aparato está en marcha, arrancando o por reintentarse.

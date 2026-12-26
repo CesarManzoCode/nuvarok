@@ -422,6 +422,7 @@ impl Servicio {
             operacion::RETIRAR => self.retirar(posicion, id, cabecera.desde),
             operacion::IDENTIDAD => self.identidad(posicion, id, cabecera.desde),
             operacion::PLANTILLA => self.plantilla(posicion, id, cabecera.desde),
+            operacion::ACOMPANANTE => self.acompanante(posicion, id, cabecera.desde),
             _ => Err(Error::NoSoportado),
         };
         if let Err(e) = resultado {

@@ -10,6 +10,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::any::Any;
 use core::arch::asm;
 
 use administrador::Testigo;
@@ -327,7 +328,7 @@ impl AparatoAcpi for Local {
         match self.abrir(n)? {
             Abrir::Puertos(i) => {
                 let (base, largo) = self.aparato.puertos(i).con("AcpiAparatoRecurso (puertos)")?;
-                Ok(Box::new(Puertos { base, largo }))
+                Ok(Box::new(Puertos { base, largo, _guarda: None }))
             }
             _ => Err(self.no_es(n, "de puertos")),
         }
@@ -418,12 +419,22 @@ impl AparatoAcpi for Local {
 }
 
 /// Un rango de puertos de E/S habilitado a este proceso por el núcleo.
-struct Puertos {
+pub struct Puertos {
     base: u16,
     largo: u32,
+    /// Lo que se suelta cuando ya no se usan.
+    _guarda: Option<Box<dyn Any + Send>>,
 }
 
 impl Puertos {
+    /// Los puertos `base..base + largo`; `guarda` se suelta con ellos.
+    ///
+    /// # Seguridad
+    /// El núcleo los tiene habilitados para este proceso mientras viva `guarda`.
+    pub unsafe fn habilitados(base: u16, largo: u16, guarda: Box<dyn Any + Send>) -> Puertos {
+        Puertos { base, largo: u32::from(largo), _guarda: Some(guarda) }
+    }
+
     fn en(&self, d: u16, ancho: u32) -> Result<u16, Fallo> {
         match self.base.checked_add(d) {
             Some(p) if u32::from(d) + ancho <= self.largo => Ok(p),
