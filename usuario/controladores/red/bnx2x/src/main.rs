@@ -6,6 +6,10 @@
 
 extern crate alloc;
 
+// El intérprete del microcódigo, primera capa del controlador; aún sin quien lo use.
+#[allow(dead_code)]
+mod microcodigo;
+
 use alloc::boxed::Box;
 use alloc::format;
 
