@@ -1,0 +1,16 @@
+[package]
+name = "nvme"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# NVMe por PCIe para los controladores que lo llevan: el módulo NVMe, y los que
+# esconden sus discos detrás de otro aparato (Intel VMD y RST).
+[lib]
+path = "src/lib.rs"
+test = false
+bench = false
+
+[dependencies]
+controlador = { path = "../../controlador" }
+biblioteca = { path = "../../biblioteca" }

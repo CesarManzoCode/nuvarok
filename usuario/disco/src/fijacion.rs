@@ -6,6 +6,9 @@
 //! llamada no la hace el hilo del servicio: la hace uno de estos hilos, que le
 //! devuelve la fijación hecha con un paquete de usuario en su puerto.
 //!
+//! Lo mismo vale para copiar esa memoria, que es lo que se hace cuando el
+//! controlador no tiene DMA propio.
+//!
 //! Los hilos se crean cuando hay más trabajo que hilos libres (hasta
 //! `MAX_HILOS`) y se reutilizan: uno detenido en una fijación que no termina
 //! solo se gasta a sí mismo.
@@ -17,31 +20,39 @@ use alloc::vec::Vec;
 
 use biblioteca as nv;
 use nv::sinc::{Condvar, Mutex};
-use nv::{DominioDma, Error, Fijacion, Memoria, Puerto, eprintln, hilo};
+use nv::{DominioDma, Error, Memoria, Puerto, eprintln, hilo};
+
+use crate::motor::Fijada;
 
 /// Hilos de fijación a la vez, contando los detenidos.
 const MAX_HILOS: usize = 64;
 const PILA_HILO: usize = 64 * 1024;
 
-/// Una fijación por hacer.
+/// Algo que hacer con la memoria de un cliente.
 pub struct Trabajo {
-    /// Con qué número la reconoce el servicio.
+    /// Con qué número lo reconoce el servicio.
     pub numero: u64,
-    pub dominio: DominioDma,
-    pub memoria: Memoria,
-    pub desplazamiento: u64,
-    /// En bytes, múltiplo de página.
-    pub largo: u64,
-    pub permisos: u32,
+    pub que: Tarea,
 }
 
-/// Una fijación terminada, bien o mal. La memoria vuelve para que la suelte el
-/// servicio después de transferir.
+pub enum Tarea {
+    /// `largo` en bytes, múltiplo de página.
+    Fijar { dominio: DominioDma, memoria: Memoria, desplazamiento: u64, largo: u64, permisos: u32 },
+    /// Copiar de la memoria del cliente, y a ella.
+    Traer { memoria: Memoria, desplazamiento: u64, largo: usize },
+    Llevar { memoria: Memoria, desplazamiento: u64, datos: Vec<u8> },
+}
+
+/// Un trabajo terminado, bien o mal.
 pub struct Listo {
     pub numero: u64,
-    pub memoria: Memoria,
-    /// La fijación y una dirección de bus por página.
-    pub fijado: Result<(Fijacion, Vec<u64>), Error>,
+    pub resultado: Result<Hecho, Error>,
+}
+
+pub enum Hecho {
+    Fijada(Fijada),
+    Traida(Vec<u8>),
+    Llevada,
 }
 
 #[derive(Default)]
@@ -133,24 +144,42 @@ fn fijar(c: &Compartido) -> i64 {
             continue;
         };
         drop(e);
-        let mut direcciones = alloc::vec![0u64; (t.largo / crate::servicio::PAGINA) as usize];
-        let fijado = t
-            .dominio
-            .fijar(&t.memoria, t.desplazamiento, t.largo, t.permisos, 0, &mut direcciones)
-            .map(|f| (f, direcciones))
-            .inspect_err(|err| {
-                eprintln!(
-                    "disco: DominioFijar de la memoria del cliente ({} bytes desde {}): {} ({:?})",
-                    t.largo,
-                    t.desplazamiento,
-                    err.nombre(),
-                    err
-                );
-            });
+        let resultado = hacer(t.que);
         e = c.estado.tomar();
-        e.listos.push(Listo { numero: t.numero, memoria: t.memoria, fijado });
+        e.listos.push(Listo { numero: t.numero, resultado });
         if let Err(err) = c.puerto.encolar_usuario(c.clave, [0; 4]) {
             eprintln!("disco: no se pudo avisar de una fijación terminada: {} ({:?})", err.nombre(), err);
+        }
+    }
+}
+
+fn hacer(que: Tarea) -> Result<Hecho, Error> {
+    match que {
+        Tarea::Fijar { dominio, memoria, desplazamiento, largo, permisos } => {
+            let mut direcciones = alloc::vec![0u64; (largo / crate::servicio::PAGINA) as usize];
+            dominio
+                .fijar(&memoria, desplazamiento, largo, permisos, 0, &mut direcciones)
+                .inspect_err(|err| {
+                    eprintln!(
+                        "disco: DominioFijar de la memoria del cliente ({} bytes desde {}): {} ({:?})",
+                        largo,
+                        desplazamiento,
+                        err.nombre(),
+                        err
+                    );
+                })
+                .map(|fijacion| Hecho::Fijada(Fijada { fijacion, direcciones, memoria }))
+        }
+        Tarea::Traer { memoria, desplazamiento, largo } => {
+            let mut datos = Vec::new();
+            datos.try_reserve_exact(largo).map_err(|_| Error::SinMemoria)?;
+            datos.resize(largo, 0);
+            memoria.leer(desplazamiento, &mut datos)?;
+            Ok(Hecho::Traida(datos))
+        }
+        Tarea::Llevar { memoria, desplazamiento, datos } => {
+            memoria.escribir(desplazamiento, &datos)?;
+            Ok(Hecho::Llevada)
         }
     }
 }

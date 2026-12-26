@@ -142,6 +142,9 @@ fn probar_y_entrar(mut inicio: Inicio) -> ! {
     // El servicio de red pide su Ethernet al administrador (por eso va después
     // de él y antes de la prueba de aparatos, que salta los ya entregados).
     let red = pruebas::red::ejecutar(&mut informe, &ctx, inicio.programas_con_indice(), administrador.as_ref(), &mut manejadores);
+    if let Err(f) = pruebas::red::para_los_demas(red.as_ref(), &mut manejadores) {
+        println!("{}la red para los demás manejadores: {}{}", color::ROJO_VIVO, f, color::REINICIAR);
+    }
     // La depuración por red toma el transporte del depurador del núcleo y
     // abre su socket UDP en el servicio de red; queda corriendo hasta el final.
     let _depuracion_red =
@@ -166,6 +169,7 @@ fn probar_y_entrar(mut inicio: Inicio) -> ! {
     if let Some(r) = &red {
         pruebas::red::con_la_ethernet(&mut informe, r);
     }
+    let wifi = pruebas::wifi::ejecutar(&mut informe, &ctx, inicio.programas_con_indice(), administrador.as_ref(), red.as_ref(), &mut manejadores);
     // La red por el celular: la interfaz RNDIS que el servicio `usb` registró en `red`.
     pruebas::rndis::ejecutar(&mut informe, usb.as_ref(), red.as_ref());
 
@@ -205,14 +209,22 @@ fn probar_y_entrar(mut inicio: Inicio) -> ! {
     informe.terminar_avance();
     let _manejadores = administrador.as_ref().map(|a| en_caliente::empezar(&ctx, inicio.programas_con_indice(), a, manejadores));
 
+    let bluetooth = administrador.as_ref().and_then(|a| {
+        pruebas::bluetooth::encender(&ctx, inicio.programas_con_indice(), a, catalogo.as_ref())
+            .map_err(|f| println!("{}bluetooth: {}{}", color::ROJO_VIVO, f, color::REINICIAR))
+            .ok()
+    });
+
     // Lo que quedó corriendo es lo que recibirá `sistema`.
     let vivos = entrar::Vivos {
         usb: usb.as_ref(),
+        wifi: wifi.as_ref(),
         video: video.as_ref(),
         red: red.as_ref(),
         energia: politica.as_ref(),
         disco: disco.as_ref(),
         sonido: sonido.as_ref(),
+        bluetooth: bluetooth.as_ref(),
     };
     pruebas::sistema::ejecutar(&mut informe, &ctx, &inicio, &vivos);
 

@@ -19,6 +19,9 @@ pub mod operacion {
     pub const ORDEN: u32 = 2;
     /// Otra conexión: el canal va adjunto.
     pub const CONECTAR: u32 = 3;
+    /// Una conexión con el protocolo propio de una familia: su nombre y el canal
+    /// adjunto.
+    pub const CONECTAR_FAMILIA: u32 = 4;
 }
 
 /// Bytes de texto de una respuesta como mucho.
@@ -74,6 +77,13 @@ impl Cliente {
     pub fn conectar_canal(&self) -> Result<Canal, Error> {
         let (nuestro, suyo) = Canal::crear()?;
         self.llamar(operacion::CONECTAR, "", &[Adjunto::igual(&suyo)])?;
+        Ok(nuestro)
+    }
+
+    /// Una conexión con el protocolo de una familia (`plataforma::Cliente`).
+    pub fn conectar_familia(&self, familia: &str) -> Result<Canal, Error> {
+        let (nuestro, suyo) = Canal::crear()?;
+        self.llamar(operacion::CONECTAR_FAMILIA, familia, &[Adjunto::igual(&suyo)])?;
         Ok(nuestro)
     }
 }

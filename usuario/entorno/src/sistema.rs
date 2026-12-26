@@ -28,8 +28,10 @@ pub mod recibe {
     pub const USB: &str = "usb";
     pub const VIDEO: &str = "video";
     pub const RED: &str = "red";
+    pub const WIFI: &str = "wifi";
     pub const HORA: &str = "hora";
     pub const SONIDO: &str = "sonido";
+    pub const BLUETOOTH: &str = "bluetooth";
     pub const ENERGIA: &str = "politica-energia";
     /// Conexión con `disco` que puede escribir.
     pub const DISCO: &str = "disco";

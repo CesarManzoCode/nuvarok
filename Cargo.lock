@@ -39,6 +39,7 @@ dependencies = [
  "sonido",
  "usb",
  "video",
+ "wifi",
 ]
 
 [[package]]
@@ -74,10 +75,46 @@ dependencies = [
 ]
 
 [[package]]
+name = "ata"
+version = "0.1.0"
+dependencies = [
+ "controlador",
+]
+
+[[package]]
 name = "biblioteca"
 version = "0.1.0"
 dependencies = [
  "comun",
+]
+
+[[package]]
+name = "bluetooth"
+version = "0.1.0"
+dependencies = [
+ "administrador",
+ "archivos",
+ "biblioteca",
+ "bluetooth-pila",
+ "comun",
+ "controlador",
+ "cripto",
+]
+
+[[package]]
+name = "bluetooth-pila"
+version = "0.1.0"
+dependencies = [
+ "controlador",
+ "cripto",
+]
+
+[[package]]
+name = "bluetooth-transporte"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
 ]
 
 [[package]]
@@ -99,6 +136,7 @@ dependencies = [
  "controlador",
  "red",
  "usb4",
+ "wmi",
 ]
 
 [[package]]
@@ -146,12 +184,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "cinta"
+version = "0.1.0"
+dependencies = [
+ "controlador",
+ "scsi",
+]
+
+[[package]]
+name = "codec-hda"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
 name = "compresion"
 version = "0.1.0"
 
 [[package]]
 name = "comun"
 version = "0.1.0"
+
+[[package]]
+name = "comun-broadcom"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
 
 [[package]]
 name = "comun-buses"
@@ -189,6 +251,95 @@ version = "0.1.0"
 dependencies = [
  "biblioteca",
  "comun",
+]
+
+[[package]]
+name = "ctl-almacenamiento-ahci"
+version = "0.1.0"
+dependencies = [
+ "ata",
+ "biblioteca",
+ "controlador",
+ "scsi",
+]
+
+[[package]]
+name = "ctl-almacenamiento-ide"
+version = "0.1.0"
+dependencies = [
+ "ata",
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+ "disco-ata",
+]
+
+[[package]]
+name = "ctl-almacenamiento-intel-vmd"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "nvme",
+ "nvme-oculto",
+]
+
+[[package]]
+name = "ctl-almacenamiento-nvme"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "nvme",
+]
+
+[[package]]
+name = "ctl-almacenamiento-sata-propia"
+version = "0.1.0"
+dependencies = [
+ "ata",
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+ "disco-ata",
+]
+
+[[package]]
+name = "ctl-almacenamiento-ufs"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "scsi",
+]
+
+[[package]]
+name = "ctl-almacenamiento-usb-masa"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "scsi",
+ "usb-almacen",
+]
+
+[[package]]
+name = "ctl-almacenamiento-usb-uas"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "scsi",
+ "usb-almacen",
+]
+
+[[package]]
+name = "ctl-bluetooth-usb"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "bluetooth-transporte",
+ "controlador",
 ]
 
 [[package]]
@@ -345,6 +496,119 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-plataforma-bateria-acpi"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-plataforma-brillo-acpi"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-plataforma-tapa-botones"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-plataforma-termica-acpi"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-plataforma-tpm"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-plataforma-wmi"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "wmi",
+]
+
+[[package]]
+name = "ctl-red-alx"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "ethernet-comun",
+]
+
+[[package]]
+name = "ctl-red-atl1"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "ethernet-comun",
+]
+
+[[package]]
+name = "ctl-red-atl1c"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "ethernet-comun",
+]
+
+[[package]]
+name = "ctl-red-atlantic"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "ethernet-comun",
+]
+
+[[package]]
+name = "ctl-red-bnx2"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-broadcom",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-red-bnx2x"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "compresion",
+ "comun-broadcom",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-red-bnxt"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-broadcom",
+ "controlador",
+]
+
+[[package]]
 name = "ctl-red-e1000"
 version = "0.1.0"
 dependencies = [
@@ -363,6 +627,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-red-i40e"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "intel-ethernet",
+]
+
+[[package]]
+name = "ctl-red-iavf"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "intel-ethernet",
+]
+
+[[package]]
+name = "ctl-red-ice"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "intel-ethernet",
+]
+
+[[package]]
 name = "ctl-red-igb"
 version = "0.1.0"
 dependencies = [
@@ -378,6 +669,24 @@ dependencies = [
  "biblioteca",
  "controlador",
  "intel-gbe",
+]
+
+[[package]]
+name = "ctl-red-ixgbe"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "intel-ethernet",
+]
+
+[[package]]
+name = "ctl-red-ixgbevf"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "intel-ethernet",
 ]
 
 [[package]]
@@ -405,6 +714,89 @@ dependencies = [
  "biblioteca",
  "controlador",
  "realtek",
+]
+
+[[package]]
+name = "ctl-red-skge"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "ethernet-comun",
+]
+
+[[package]]
+name = "ctl-red-sky2"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "ethernet-comun",
+]
+
+[[package]]
+name = "ctl-red-tg3"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-broadcom",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-red-usb-asix"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "red-usb",
+]
+
+[[package]]
+name = "ctl-red-usb-cdc"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "red-usb",
+]
+
+[[package]]
+name = "ctl-red-usb-iphone"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "cripto",
+ "red-usb",
+]
+
+[[package]]
+name = "ctl-red-usb-otros"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "red-usb",
+]
+
+[[package]]
+name = "ctl-red-usb-realtek"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "cripto",
+ "red-usb",
+]
+
+[[package]]
+name = "ctl-sonido-hda"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "codec-hda",
+ "controlador",
 ]
 
 [[package]]
@@ -548,8 +940,20 @@ name = "disco"
 version = "0.1.0"
 dependencies = [
  "administrador",
+ "ata",
  "biblioteca",
  "comun",
+ "controlador",
+]
+
+[[package]]
+name = "disco-ata"
+version = "0.1.0"
+dependencies = [
+ "ata",
+ "biblioteca",
+ "controlador",
+ "scsi",
 ]
 
 [[package]]
@@ -584,6 +988,14 @@ dependencies = [
  "teclado",
  "usb",
  "video",
+]
+
+[[package]]
+name = "ethernet-comun"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
 ]
 
 [[package]]
@@ -627,6 +1039,7 @@ dependencies = [
  "aplicaciones",
  "archivos",
  "biblioteca",
+ "bluetooth",
  "btrfs",
  "capas",
  "cifrado",
@@ -657,6 +1070,7 @@ dependencies = [
  "usuarios",
  "video",
  "volumenes",
+ "wifi",
 ]
 
 [[package]]
@@ -672,6 +1086,14 @@ dependencies = [
  "ext4",
  "fat",
  "usuarios",
+]
+
+[[package]]
+name = "intel-ethernet"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
 ]
 
 [[package]]
@@ -695,6 +1117,13 @@ dependencies = [
  "fat",
  "ntfs",
  "usuarios",
+]
+
+[[package]]
+name = "iso9660"
+version = "0.1.0"
+dependencies = [
+ "comun",
 ]
 
 [[package]]
@@ -739,6 +1168,32 @@ name = "nucleo"
 version = "0.1.0"
 dependencies = [
  "comun",
+]
+
+[[package]]
+name = "nvme"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "nvme-oculto"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "nvme",
+]
+
+[[package]]
+name = "optica"
+version = "0.1.0"
+dependencies = [
+ "comun",
+ "controlador",
+ "scsi",
 ]
 
 [[package]]
@@ -813,6 +1268,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "red-usb"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
 name = "respaldo"
 version = "0.1.0"
 dependencies = [
@@ -824,11 +1287,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "scsi"
+version = "0.1.0"
+dependencies = [
+ "ata",
+ "controlador",
+]
+
+[[package]]
 name = "sistema"
 version = "0.1.0"
 dependencies = [
  "archivos",
  "biblioteca",
+ "bluetooth",
  "comun",
  "dibujo",
  "disco",
@@ -842,6 +1314,7 @@ dependencies = [
  "usb",
  "usuarios",
  "video",
+ "wifi",
 ]
 
 [[package]]
@@ -851,6 +1324,7 @@ dependencies = [
  "administrador",
  "biblioteca",
  "comun",
+ "controlador",
 ]
 
 [[package]]
@@ -881,6 +1355,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "udf"
+version = "0.1.0"
+dependencies = [
+ "comun",
+]
+
+[[package]]
 name = "usb"
 version = "0.1.0"
 dependencies = [
@@ -889,6 +1370,16 @@ dependencies = [
  "comun",
  "controlador",
  "red",
+]
+
+[[package]]
+name = "usb-almacen"
+version = "0.1.0"
+dependencies = [
+ "ata",
+ "biblioteca",
+ "controlador",
+ "scsi",
 ]
 
 [[package]]
@@ -939,4 +1430,47 @@ version = "0.1.0"
 dependencies = [
  "biblioteca",
  "comun",
+]
+
+[[package]]
+name = "wifi"
+version = "0.1.0"
+dependencies = [
+ "administrador",
+ "archivos",
+ "biblioteca",
+ "comun",
+ "controlador",
+ "cripto",
+ "entorno",
+ "paquetes",
+ "red",
+ "wifi-80211",
+ "wifi-seguridad",
+]
+
+[[package]]
+name = "wifi-80211"
+version = "0.1.0"
+dependencies = [
+ "controlador",
+ "wifi-seguridad",
+]
+
+[[package]]
+name = "wifi-seguridad"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "cripto",
+ "paquetes",
+]
+
+[[package]]
+name = "wmi"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
 ]

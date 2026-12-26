@@ -1,9 +1,14 @@
 //! Cliente TLS 1.3 (RFC 8446) y 1.2 (RFC 5246, solo ECDHE con AEAD) sobre un
-//! `Transporte`. El certificado del servidor se comprueba siempre: no hay
-//! forma de pedir que no. Sin reanudación de sesiones, sin certificado de
-//! cliente (si lo piden se contesta vacío) y sin renegociación.
+//! `Transporte`. `conectar` comprueba siempre el certificado del servidor: no
+//! hay forma de pedir que no. `conectar_con` es para quien no habla con un sitio
+//! de internet (802.1X): decide de qué se fía, puede presentar un certificado de
+//! cliente y sacar claves de la sesión. Sin reanudación de sesiones ni
+//! renegociación.
 
+mod identidad;
 mod registro;
+
+pub use self::identidad::{ErrorIdentidad, Identidad};
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -60,16 +65,49 @@ pub struct Config<'a> {
     pub semilla: [u8; 32],
 }
 
-/// La confianza en un certificado concreto, aunque no lo firme ninguna raíz: la de
-/// los equipos de la red local (impresoras) que traen uno propio. El nombre y la
-/// fecha no cuentan para él; que el servidor tiene su clave se comprueba igual.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct HojaFijada {
-    /// El SHA-256 del certificado en que se confía.
-    pub esperada: Option<[u8; 32]>,
-    /// El del que mandó el servidor; queda puesto aunque se rechace, para poder
-    /// mostrarlo y que alguien decida confiar en él.
-    pub vista: Option<[u8; 32]>,
+/// En qué se basa la confianza en el servidor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Confianza {
+    /// La cadena llega a una raíz y el certificado es para `Config::nombre`.
+    Nombre,
+    /// La cadena llega a una raíz; el nombre no se mira.
+    Raiz,
+    /// El certificado del servidor tiene este SHA-256, y nada más.
+    Huella([u8; 32]),
+    /// No se comprueba quién es (solo que tiene la clave de su certificado).
+    /// Quien lo pide tiene que habérselo dicho a la persona.
+    Ninguna,
+}
+
+/// Lo que cambia respecto de una conexión corriente.
+pub struct Opciones<'a> {
+    pub confianza: Confianza,
+    /// Con qué identificarse si el servidor lo pide; sin ella se contesta vacío.
+    pub identidad: Option<&'a Identidad>,
+    /// El protocolo que se anuncia por ALPN.
+    pub alpn: Option<&'a [u8]>,
+}
+
+impl Default for Opciones<'_> {
+    fn default() -> Self {
+        Opciones { confianza: Confianza::Nombre, identidad: None, alpn: Some(b"http/1.1") }
+    }
+}
+
+/// De dónde salen las claves que piden otros protocolos.
+struct Exportador {
+    hash: Hash,
+    tls13: bool,
+    /// El secreto maestro (1.2) o el del exportador (1.3).
+    secreto: Vec<u8>,
+    /// El azar del cliente y el del servidor, solo en 1.2.
+    azares: Vec<u8>,
+}
+
+impl Drop for Exportador {
+    fn drop(&mut self) {
+        cripto::borrar(&mut self.secreto);
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -186,7 +224,7 @@ fn mensaje(tipo: u8, cuerpo: &[u8]) -> Vec<u8> {
     m
 }
 
-fn saludo(nombre: &str, azar: &[u8], sesion: &[u8], grupo: u16, clave: &[u8], galleta: Option<&[u8]>) -> Vec<u8> {
+fn saludo(nombre: &str, azar: &[u8], sesion: &[u8], grupo: u16, clave: &[u8], galleta: Option<&[u8]>, alpn: Option<&[u8]>) -> Vec<u8> {
     let mut c = vec![3, 3];
     c.extend_from_slice(azar);
     vector(&mut c, 1, sesion);
@@ -199,7 +237,7 @@ fn saludo(nombre: &str, azar: &[u8], sesion: &[u8], grupo: u16, clave: &[u8], ga
         vector(&mut ext, 2, datos);
     };
     // El nombre del servidor, si no es una dirección.
-    if x509::nombre::direccion(nombre).is_none() {
+    if !nombre.is_empty() && x509::nombre::direccion(nombre).is_none() {
         let mut uno = vec![0];
         vector(&mut uno, 2, nombre.strip_suffix('.').unwrap_or(nombre).as_bytes());
         let mut lista = Vec::new();
@@ -213,7 +251,13 @@ fn saludo(nombre: &str, azar: &[u8], sesion: &[u8], grupo: u16, clave: &[u8], ga
     let mut lista = Vec::new();
     vector(&mut lista, 2, &firmas.iter().flat_map(|f| f.to_be_bytes()).collect::<Vec<u8>>());
     extension(13, &lista);
-    extension(16, b"\x00\x09\x08http/1.1");
+    if let Some(p) = alpn {
+        let mut uno = Vec::new();
+        vector(&mut uno, 1, p);
+        let mut lista = Vec::new();
+        vector(&mut lista, 2, &uno);
+        extension(16, &lista);
+    }
     extension(23, &[]);
     extension(43, &[4, 3, 4, 3, 3]);
     let mut entrada = grupo.to_be_bytes().to_vec();
@@ -340,7 +384,7 @@ fn firma_tls(id: usize, tls13: bool, clave: &ClavePublica) -> Option<Esquema> {
 }
 
 /// La lista de certificados; en 1.3 cada uno trae sus extensiones.
-fn leer_cadena(cuerpo: &[u8], tls13: bool) -> Result<(Vec<Certificado>, [u8; 32]), ErrorTls> {
+fn leer_cadena(cuerpo: &[u8], tls13: bool) -> Result<Vec<Certificado>, ErrorTls> {
     let mut l = Lector(cuerpo);
     if tls13 && !l.vector(1)?.is_empty() {
         return Err(MAL);
@@ -349,7 +393,6 @@ fn leer_cadena(cuerpo: &[u8], tls13: bool) -> Result<(Vec<Certificado>, [u8; 32]
     l.final_()?;
     let mut cadena = Vec::new();
     let mut cuantos = 0;
-    let mut huella = [0; 32];
     while !lista.0.is_empty() {
         let der = lista.vector(3)?;
         if tls13 {
@@ -359,9 +402,6 @@ fn leer_cadena(cuerpo: &[u8], tls13: bool) -> Result<(Vec<Certificado>, [u8; 32]
         if cuantos > 16 {
             return Err(ErrorTls::Protocolo("cadena de certificados demasiado larga"));
         }
-        if cuantos == 1 {
-            huella = cripto::sha256(der);
-        }
         match Certificado::leer(der) {
             Ok(c) => cadena.push(c),
             // Un intermedio que no se entiende puede sobrar; el del servidor no.
@@ -369,25 +409,50 @@ fn leer_cadena(cuerpo: &[u8], tls13: bool) -> Result<(Vec<Certificado>, [u8; 32]
             Err(_) => {}
         }
     }
-    Ok((cadena, huella))
+    Ok(cadena)
 }
 
-/// La clave del servidor, si su certificado es el fijado o su cadena es buena.
-fn clave_del_servidor(
-    cadena: &[Certificado],
-    huella: [u8; 32],
-    config: &Config<'_>,
-    hoja: Option<&mut HojaFijada>,
-) -> Result<ClavePublica, ErrorTls> {
-    if let Some(h) = hoja {
-        h.vista = Some(huella);
-        if h.esperada == Some(huella)
-            && let Some(c) = cadena.first()
-        {
-            return Ok(c.publica.clone());
-        }
+/// El certificado del servidor tal como llegó, el primero de la lista.
+fn primer_der(cuerpo: &[u8], tls13: bool) -> Result<&[u8], ErrorTls> {
+    let mut l = Lector(cuerpo);
+    if tls13 {
+        l.vector(1)?;
     }
-    x509::verificar_cadena(cadena, config.raices, config.nombre, config.ahora).map_err(ErrorTls::Certificado)
+    Lector(l.vector(3)?).vector(3)
+}
+
+/// Decide si el servidor es de fiar; devuelve su clave y la huella de su
+/// certificado.
+fn aceptar_servidor(
+    cuerpo: &[u8],
+    tls13: bool,
+    config: &Config<'_>,
+    confianza: Confianza,
+) -> Result<(ClavePublica, [u8; 32]), ErrorTls> {
+    let cadena = leer_cadena(cuerpo, tls13)?;
+    let huella = cripto::sha256(primer_der(cuerpo, tls13)?);
+    let publica = match confianza {
+        Confianza::Nombre => x509::verificar_cadena(&cadena, config.raices, config.nombre, config.ahora),
+        Confianza::Raiz => x509::verificar_sin_nombre(&cadena, config.raices, config.ahora),
+        Confianza::Huella(h) if h != huella => Err(ErrorCert::Desconocido),
+        Confianza::Huella(_) | Confianza::Ninguna => cadena.first().map(|c| c.publica.clone()).ok_or(ErrorCert::Formato),
+    };
+    Ok((publica.map_err(ErrorTls::Certificado)?, huella))
+}
+
+/// Los esquemas de firma de una lista de dos en dos bytes.
+fn esquemas(mut l: Lector<'_>) -> Result<Vec<u16>, ErrorTls> {
+    let mut r = Vec::new();
+    while !l.0.is_empty() {
+        r.push(l.entero(2)? as u16);
+    }
+    Ok(r)
+}
+
+/// El azar de la firma del cliente, propio de esta conexión.
+fn azar_de_firma(config: &Config<'_>) -> Result<Vec<u8>, ErrorTls> {
+    let clave = hkdf::extraer(Hash::Sha256, b"paquetes tls", &config.semilla);
+    hkdf::expandir(Hash::Sha256, &clave, b"firma", 96).map_err(|_| ErrorTls::Protocolo("derivación de claves"))
 }
 
 /// El saludo: el canal y lo que se lleva dicho.
@@ -444,6 +509,23 @@ impl<T: Transporte> Apreton<T> {
         Ok(c)
     }
 
+    /// El `CertificateVerify` del cliente.
+    fn probar_identidad(
+        &mut self,
+        identidad: &Identidad,
+        admite: &[u16],
+        tls13: bool,
+        firmado: &[u8],
+        config: &Config<'_>,
+    ) -> Result<(), ErrorTls> {
+        let (id, firma) = identidad
+            .firmar(admite, tls13, firmado, &azar_de_firma(config)?)
+            .ok_or(ErrorTls::Protocolo("el servidor no admite ninguna firma de este certificado de cliente"))?;
+        let mut c = id.to_be_bytes().to_vec();
+        vector(&mut c, 2, &firma);
+        self.decir(&mensaje(15, &c))
+    }
+
     /// Un cambio de claves no puede partir un registro.
     fn limpio(&self) -> Result<(), ErrorTls> {
         if self.pendiente.is_empty() { Ok(()) } else { Err(ErrorTls::Protocolo("datos pegados a un cambio de claves")) }
@@ -466,20 +548,19 @@ pub struct Conexion<T: Transporte> {
     manejo: Vec<u8>,
     cerrada: bool,
     fallo: Option<ErrorTls>,
+    exportador: Exportador,
+    huella: [u8; 32],
 }
 
 impl<T: Transporte> Conexion<T> {
     /// Hace el saludo y comprueba el certificado para `config.nombre`.
     pub fn conectar(transporte: T, config: &Config<'_>) -> Result<Conexion<T>, ErrorTls> {
-        Conexion::conectar_con(transporte, config, None)
+        Conexion::conectar_con(transporte, config, &Opciones::default())
     }
 
-    /// Como `conectar`, admitiendo además el certificado de `hoja`.
-    pub fn conectar_con_hoja(transporte: T, config: &Config<'_>, hoja: &mut HojaFijada) -> Result<Conexion<T>, ErrorTls> {
-        Conexion::conectar_con(transporte, config, Some(hoja))
-    }
-
-    fn conectar_con(transporte: T, config: &Config<'_>, hoja: Option<&mut HojaFijada>) -> Result<Conexion<T>, ErrorTls> {
+    /// Como `conectar`, con lo que digan las `opciones`. Con un
+    /// `config.nombre` vacío no se le dice al servidor a quién se busca.
+    pub fn conectar_con(transporte: T, config: &Config<'_>, opciones: &Opciones<'_>) -> Result<Conexion<T>, ErrorTls> {
         let clave = hkdf::extraer(Hash::Sha256, b"paquetes tls", &config.semilla);
         let sacar = |para: &[u8]| {
             hkdf::expandir(Hash::Sha256, &clave, para, 32).map_err(|_| ErrorTls::Protocolo("derivación de claves"))
@@ -497,7 +578,7 @@ impl<T: Transporte> Conexion<T> {
             ignorados: 0,
         };
         let publica = efimeras.publica(X25519)?;
-        a.decir(&saludo(config.nombre, &azar, &sesion, X25519, &publica, None))?;
+        a.decir(&saludo(config.nombre, &azar, &sesion, X25519, &publica, None, opciones.alpn))?;
         let mut cuerpo = a.oir_tipo(2)?;
         let mut grupo = X25519;
         let mut repetido = None;
@@ -522,7 +603,7 @@ impl<T: Transporte> Conexion<T> {
             a.tolera_cambio = true;
             a.canal.enviar(CAMBIO, &[1])?;
             let publica = efimeras.publica(grupo)?;
-            a.decir(&saludo(config.nombre, &azar, &sesion, grupo, &publica, galleta.as_deref()))?;
+            a.decir(&saludo(config.nombre, &azar, &sesion, grupo, &publica, galleta.as_deref(), opciones.alpn))?;
             cuerpo = a.oir_tipo(2)?;
         }
         a.anotar(2, &cuerpo);
@@ -541,7 +622,7 @@ impl<T: Transporte> Conexion<T> {
                     return Err(ErrorTls::Protocolo("el servidor contestó con otro grupo"));
                 }
                 let compartido = efimeras.acordar(grupo, hola.clave)?;
-                Conexion::seguir_13(a, config, suite, &compartido, repetido.is_some(), hoja)
+                Conexion::seguir_13(a, config, opciones, suite, &compartido, repetido.is_some())
             }
             None if !suite.tls13 && repetido.is_none() => {
                 // La marca de que alguien bajó la versión por el camino.
@@ -551,7 +632,7 @@ impl<T: Transporte> Conexion<T> {
                 let mut azares = azar.clone();
                 azares.extend_from_slice(hola.azar);
                 let extendido = hola.secreto_extendido;
-                Conexion::seguir_12(a, config, suite, &efimeras, &azares, extendido, hoja)
+                Conexion::seguir_12(a, config, opciones, suite, &efimeras, &azares, extendido)
             }
             _ => Err(ErrorTls::Protocolo("versión y cifrado que no casan")),
         }
@@ -560,10 +641,10 @@ impl<T: Transporte> Conexion<T> {
     fn seguir_13(
         mut a: Apreton<T>,
         config: &Config<'_>,
+        opciones: &Opciones<'_>,
         suite: Suite,
         compartido: &[u8],
         cambio_enviado: bool,
-        hoja: Option<&mut HojaFijada>,
     ) -> Result<Conexion<T>, ErrorTls> {
         let h = suite.hash;
         let ceros = vec![0u8; h.largo()];
@@ -581,7 +662,18 @@ impl<T: Transporte> Conexion<T> {
         let (mut tipo, mut cuerpo) = a.oir()?;
         let mut piden_certificado = None;
         if tipo == 13 {
-            piden_certificado = Some(Lector(&cuerpo).vector(1)?.to_vec());
+            let mut l = Lector(&cuerpo);
+            let contexto = l.vector(1)?.to_vec();
+            let mut ext = Lector(l.vector(2)?);
+            let mut admite = Vec::new();
+            while !ext.0.is_empty() {
+                let cual = ext.entero(2)?;
+                let mut d = Lector(ext.vector(2)?);
+                if cual == 13 {
+                    admite = esquemas(Lector(d.vector(2)?))?;
+                }
+            }
+            piden_certificado = Some((contexto, admite));
             a.anotar(tipo, &cuerpo);
             (tipo, cuerpo) = a.oir()?;
         }
@@ -589,8 +681,7 @@ impl<T: Transporte> Conexion<T> {
             return Err(ErrorTls::Protocolo("el servidor no mandó su certificado"));
         }
         a.anotar(11, &cuerpo);
-        let (cadena, huella) = leer_cadena(&cuerpo, true)?;
-        let publica = clave_del_servidor(&cadena, huella, config, hoja)?;
+        let (publica, huella) = aceptar_servidor(&cuerpo, true, config, opciones.confianza)?;
 
         let prueba = a.oir_tipo(15)?;
         let mut l = Lector(&prueba);
@@ -614,39 +705,51 @@ impl<T: Transporte> Conexion<T> {
         a.limpio()?;
         let datos_cliente = derivar(h, &maestro, b"c ap traffic", &a.dicho)?;
         let datos_servidor = derivar(h, &maestro, b"s ap traffic", &a.dicho)?;
+        let exportador =
+            Exportador { hash: h, tls13: true, secreto: derivar(h, &maestro, b"exp master", &a.dicho)?, azares: Vec::new() };
 
         if !cambio_enviado {
             a.canal.enviar(CAMBIO, &[1])?;
         }
         a.canal.escritura = Some(Proteccion::de_secreto(&suite, &del_cliente)?);
-        if let Some(contexto) = piden_certificado {
+        if let Some((contexto, admite)) = piden_certificado {
+            let mut lista = Vec::new();
+            for der in opciones.identidad.map_or(&[] as &[Vec<u8>], |i| &i.cadena[..]) {
+                vector(&mut lista, 3, der);
+                lista.extend_from_slice(&[0, 0]);
+            }
             let mut c = Vec::new();
             vector(&mut c, 1, &contexto);
-            c.extend_from_slice(&[0, 0, 0]);
+            vector(&mut c, 3, &lista);
             a.decir(&mensaje(11, &c))?;
+            if let Some(i) = opciones.identidad {
+                let mut firmado = vec![0x20u8; 64];
+                firmado.extend_from_slice(b"TLS 1.3, client CertificateVerify\0");
+                firmado.extend_from_slice(&h.resumir(&[&a.dicho]));
+                a.probar_identidad(i, &admite, true, &firmado, config)?;
+            }
         }
         let fin = mensaje(20, &terminado_13(h, &del_cliente, &a.dicho)?);
         a.decir(&fin)?;
         a.canal.escritura = Some(Proteccion::de_secreto(&suite, &datos_cliente)?);
         a.canal.lectura = Some(Proteccion::de_secreto(&suite, &datos_servidor)?);
         let secretos = Secretos { suite, lectura: datos_servidor, escritura: datos_cliente };
-        Ok(Conexion::lista(a.canal, Some(secretos)))
+        Ok(Conexion::lista(a.canal, Some(secretos), exportador, huella))
     }
 
     fn seguir_12(
         mut a: Apreton<T>,
         config: &Config<'_>,
+        opciones: &Opciones<'_>,
         suite: Suite,
         efimeras: &Efimeras,
         azares: &[u8],
         extendido: bool,
-        hoja: Option<&mut HojaFijada>,
     ) -> Result<Conexion<T>, ErrorTls> {
         let h = suite.hash;
         let cuerpo = a.oir_tipo(11)?;
         a.anotar(11, &cuerpo);
-        let (cadena, huella) = leer_cadena(&cuerpo, false)?;
-        let publica = clave_del_servidor(&cadena, huella, config, hoja)?;
+        let (publica, huella) = aceptar_servidor(&cuerpo, false, config, opciones.confianza)?;
         let es_rsa = matches!(publica, ClavePublica::Rsa(_));
         if suite.ecdsa == es_rsa {
             return Err(ErrorTls::Protocolo("el certificado no es del tipo del cifrado elegido"));
@@ -673,9 +776,11 @@ impl<T: Transporte> Conexion<T> {
         let previo = efimeras.acordar(grupo, otra)?;
 
         let (mut tipo, mut cuerpo) = a.oir()?;
-        let mut piden_certificado = false;
+        let mut piden_certificado = None;
         if tipo == 13 {
-            piden_certificado = true;
+            let mut l = Lector(&cuerpo);
+            l.vector(1)?;
+            piden_certificado = Some(esquemas(Lector(l.vector(2)?))?);
             a.anotar(tipo, &cuerpo);
             (tipo, cuerpo) = a.oir()?;
         }
@@ -685,8 +790,14 @@ impl<T: Transporte> Conexion<T> {
         a.anotar(14, &cuerpo);
         a.limpio()?;
 
-        if piden_certificado {
-            a.decir(&mensaje(11, &[0, 0, 0]))?;
+        if piden_certificado.is_some() {
+            let mut lista = Vec::new();
+            for der in opciones.identidad.map_or(&[] as &[Vec<u8>], |i| &i.cadena[..]) {
+                vector(&mut lista, 3, der);
+            }
+            let mut c = Vec::new();
+            vector(&mut c, 3, &lista);
+            a.decir(&mensaje(11, &c))?;
         }
         let mut c = Vec::new();
         vector(&mut c, 1, &efimeras.publica(grupo)?);
@@ -697,6 +808,10 @@ impl<T: Transporte> Conexion<T> {
         } else {
             prf(h, &previo, b"master secret", azares, 48)
         };
+        if let (Some(admite), Some(i)) = (&piden_certificado, opciones.identidad) {
+            let dicho = a.dicho.clone();
+            a.probar_identidad(i, admite, false, &dicho, config)?;
+        }
         let n = suite.largo_clave();
         let fijo = if suite.chacha { 12 } else { 4 };
         let semilla = [azar_servidor, azar_cliente].concat();
@@ -718,11 +833,43 @@ impl<T: Transporte> Conexion<T> {
             return Err(ErrorTls::Autenticidad);
         }
         a.limpio()?;
-        Ok(Conexion::lista(a.canal, None))
+        let exportador = Exportador { hash: h, tls13: false, secreto: maestro, azares: azares.to_vec() };
+        Ok(Conexion::lista(a.canal, None, exportador, huella))
     }
 
-    fn lista(canal: Canal<T>, secretos: Option<Secretos>) -> Conexion<T> {
-        Conexion { canal, secretos, claro: Vec::new(), entregado: 0, manejo: Vec::new(), cerrada: false, fallo: None }
+    fn lista(canal: Canal<T>, secretos: Option<Secretos>, exportador: Exportador, huella: [u8; 32]) -> Conexion<T> {
+        Conexion {
+            canal,
+            secretos,
+            claro: Vec::new(),
+            entregado: 0,
+            manejo: Vec::new(),
+            cerrada: false,
+            fallo: None,
+            exportador,
+            huella,
+        }
+    }
+
+    /// El SHA-256 del certificado del servidor.
+    pub fn huella(&self) -> [u8; 32] {
+        self.huella
+    }
+
+    /// Si la conexión es de TLS 1.3 (y no de 1.2).
+    pub fn es_13(&self) -> bool {
+        self.exportador.tls13
+    }
+
+    /// `largo` bytes de claves de esta sesión para otro protocolo (RFC 5705 y
+    /// RFC 8446, 7.5). En 1.2 sin contexto, que es como lo usa EAP.
+    pub fn exportar(&self, etiqueta: &[u8], contexto: &[u8], largo: usize) -> Result<Vec<u8>, ErrorTls> {
+        let x = &self.exportador;
+        if !x.tls13 {
+            return Ok(prf(x.hash, &x.secreto, etiqueta, &x.azares, largo));
+        }
+        let de_etiqueta = derivar(x.hash, &x.secreto, etiqueta, &[])?;
+        expandir_etiqueta(x.hash, &de_etiqueta, b"exporter", &x.hash.resumir(&[contexto]), largo)
     }
 
     /// Lo que falló, si algo falló.

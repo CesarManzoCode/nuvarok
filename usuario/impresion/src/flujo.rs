@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 use biblioteca as nv;
 use nv::sinc::Mutex;
 use nv::tiempo::{Duracion, Instante};
-use paquetes::tls::{Config, Conexion, HojaFijada};
+use paquetes::tls::{Config, Conexion, Confianza, Opciones};
 use paquetes::x509::Raices;
 use red::cliente::{Cliente as Red, ConexionTcp, DirSocket, texto_ip};
 use red::trama::DirIp;
@@ -218,22 +218,19 @@ impl TlsFlujo {
         let ahora = u64::try_from(nv::tiempo::pared() / 1_000_000_000).unwrap_or(0);
         let nombre = equipo.split('%').next().unwrap_or(equipo);
         let config = Config { nombre, raices: &raices, ahora, semilla };
-        let mut hoja = HojaFijada { esperada: huella, vista: None };
-        match Conexion::conectar_con_hoja(debajo, &config, &mut hoja) {
-            Ok(tls) => Ok(TlsFlujo { tls, causa, espera }),
-            Err(e) => {
-                let texto = texto_tls(e, &causa);
-                Err(match hoja.vista {
-                    Some(v) if hoja.esperada != Some(v) => format!(
-                        "{}\nEl certificado de «{}» no está fijado. Si es de su equipo, confíe en él con «ajustar <nombre> huella={}».",
-                        texto,
-                        nombre,
-                        hexadecimal(&v)
-                    ),
-                    _ => texto,
-                })
-            }
+        // Ningún equipo local tiene una raíz que lo avale: se hace el saludo sin
+        // juzgar quién es y, antes de mandarle nada, se compara su certificado.
+        let opciones = Opciones { confianza: Confianza::Ninguna, ..Opciones::default() };
+        let tls = Conexion::conectar_con(debajo, &config, &opciones).map_err(|e| texto_tls(e, &causa))?;
+        let vista = tls.huella();
+        if huella != Some(vista) {
+            return Err(format!(
+                "El certificado de «{}» no está fijado. Si es de su equipo, confíe en él con «ajustar <nombre> huella={}».",
+                nombre,
+                hexadecimal(&vista)
+            ));
         }
+        Ok(TlsFlujo { tls, causa, espera })
     }
 }
 

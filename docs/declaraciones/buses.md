@@ -3,7 +3,7 @@ id: buses
 tipo: declaracion
 capa: pieza
 codigo: usuario/buses
-depende_de: [comun, biblioteca, administrador, controlador, catalogo, anfitrion, aparatos, usbc]
+depende_de: [comun, biblioteca, administrador, controlador, catalogo, anfitrion, aparatos, usbc, wmi]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-031, D-035, D-061]
 errores: [E-045, E-314]
 zonas_protegidas:
@@ -38,10 +38,11 @@ GPIO, serie, SDIO, virtio y VMBus. Carga sus módulos (familia `buses` de
 | `sondeo` | las memorias SPD de los SMBus |
 | `concesion` | los registros del chipset que no están en un BAR |
 | `enlace_usbc` | da a `usbc` ([usbc](usbc.md)) sus aparatos |
+| `plataforma` | la familia [plataforma](plataforma.md), en su propio hilo |
 
 ### Cuándo corre
-Solo si la lista del administrador tiene un aparato que el catálogo da a `buses` o
-`usbc` (`Cuando::ConAparato` en [anfitrion](anfitrion.md)). Pide los recursos `puertos` y
+Solo si la lista del administrador tiene un aparato que el catálogo da a una de sus
+familias (`Cuando::ConAparato` en [anfitrion](anfitrion.md)). Pide los recursos `puertos` y
 `memoria-chipset`; sin ellos solo faltan los SMBus que los usan.
 
 ### Lo que publica
@@ -76,11 +77,14 @@ de 9 puertos desde 0x400 fuera de la configuración PCI, y 4 KiB en 0xFED80000.
 ### Órdenes
 `Cliente::estado()` y `Cliente::orden("<familia> <orden>")`: `buses lista`,
 `buses diario <controlador>`, `buses recuperar <controlador>`; las de `usbc` las lista
-`usbc ayuda`.
+`usbc ayuda` y las de `plataforma`, `plataforma ayuda`.
+
+`Cliente::conectar_familia(nombre)` da una conexión propia con una familia que tenga
+protocolo (hoy `plataforma`).
 
 ### Cómo se agrega una familia
-Un archivo con un tipo que implemente `Hospedada`, su línea en `FAMILIAS` y su nombre en
-`familias` del manejador `buses` de `anfitrion`. Thunderbolt va en `thunderbolt.rs`.
+Un archivo con un tipo que implemente `Hospedada` (y `conectar` si tiene protocolo), su línea
+en `FAMILIAS` y su nombre en `familias` del manejador `buses` de `anfitrion`. Thunderbolt va en `thunderbolt.rs`.
 
 ## Se toca libremente
 Textos, órdenes, plazos y las familias alojadas.
