@@ -37,6 +37,8 @@ const CODIGOS: [(u32, u32); 10] = [
 ];
 
 pub struct Mct {
+    /// El Sitecom no admite más de 16 bytes por transferencia de salida.
+    sitecom: bool,
     /// Los que reciben un código en vez del divisor de 115200.
     por_codigo: bool,
     lcr: Mutex<u8>,
@@ -44,7 +46,7 @@ pub struct Mct {
 
 impl Mct {
     pub fn nuevo(producto: u16) -> Mct {
-        Mct { por_codigo: matches!(producto, 0x0230 | 0x0109), lcr: Mutex::new(3) }
+        Mct { sitecom: producto == 0x0230, por_codigo: matches!(producto, 0x0230 | 0x0109), lcr: Mutex::new(3) }
     }
 
     fn poner(&self, usb: &Usb, pedido: u8, datos: &[u8]) -> Result<(), Fallo> {
@@ -63,6 +65,10 @@ impl Chip for Mct {
             eeprom: false,
             pines: 0,
         }
+    }
+
+    fn largo_de_escritura(&self) -> usize {
+        if self.sitecom { 16 } else { 4096 }
     }
 
     fn fijar_modo(&self, usb: &Usb, modo: &ModoSerial) -> Result<ModoSerial, Fallo> {

@@ -1,5 +1,7 @@
-//! Fintek F81232: una UART 16550 detrás de pedidos de registro. Cada byte
-//! recibido llega con el estado de la línea delante.
+//! Fintek F81232 y la serie F81534A: una UART 16550 detrás de pedidos de
+//! registro. El primero manda cada byte con el estado de la línea delante; los
+//! otros, `[largo, datos…, estado]`. Los puertos de la serie A están apagados
+//! hasta que su aparato de control (2c42:16f8) los enciende.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -18,18 +20,28 @@ const RELOJ: u16 = 0x106;
 /// Las cuatro bases de baudios y cómo se eligen en el registro de reloj.
 const BASES: [(u32, u8); 4] = [(115_200, 0), (921_600, 3), (1_152_000, 1), (1_500_000, 2)];
 const DISPARO_8: u8 = 0x80;
+// Solo en la serie A.
+const MODO: u16 = 0x107;
+/// Disparo por cuatro y colas de 128 bytes.
+const MODO_COLAS: u8 = 0x0b;
+const MODO_MASCARA: u8 = 0x0f;
+const PATAS: u16 = 0x10e;
+/// RS-232: patas sueltas, la tercera como entrada.
+const PATAS_RS232: u8 = 0x40;
+const PUERTOS_ENCENDIDOS: u16 = 0x116;
 
 struct Registros {
     lcr: u8,
 }
 
 pub struct Fintek {
+    serie_a: bool,
     registros: Mutex<Registros>,
 }
 
 impl Fintek {
-    pub fn nuevo() -> Fintek {
-        Fintek { registros: Mutex::new(Registros { lcr: 3 }) }
+    pub fn nuevo(serie_a: bool) -> Fintek {
+        Fintek { serie_a, registros: Mutex::new(Registros { lcr: 3 }) }
     }
 
     fn escribir(&self, usb: &Usb, registro: u16, valor: u8) -> Result<(), Fallo> {
@@ -48,7 +60,7 @@ impl Fintek {
 impl Chip for Fintek {
     fn info(&self) -> InfoSerie {
         InfoSerie {
-            chip: String::from("Fintek F81232"),
+            chip: String::from(if self.serie_a { "Fintek F81534A" } else { "Fintek F81232" }),
             baudios_minimos: 2,
             baudios_maximos: 1_500_000,
             rs485: false,
@@ -59,6 +71,11 @@ impl Chip for Fintek {
     }
 
     fn abrir(&self, usb: &Usb) -> Result<(), Fallo> {
+        if self.serie_a {
+            self.escribir(usb, PATAS, PATAS_RS232)?;
+            let antes = self.leer(usb, MODO)?;
+            self.escribir(usb, MODO, antes & !MODO_MASCARA | MODO_COLAS)?;
+        }
         let fifo = DISPARO_8 | uart::FCR_ACTIVAR | uart::FCR_LIMPIAR_ENTRADA | uart::FCR_LIMPIAR_SALIDA;
         self.escribir(usb, BASE + FCR, fifo)?;
         self.escribir(usb, BASE + IER, uart::IER_MODEM)
@@ -115,6 +132,16 @@ impl Chip for Fintek {
     }
 
     fn datos(&self, paquete: &mut Vec<u8>, recibido: &mut Recibido) {
+        if self.serie_a {
+            match paquete.as_slice() {
+                [largo, datos @ .., estado] if usize::from(*largo) == paquete.len() && !datos.is_empty() => {
+                    uart::anotar(*estado, recibido);
+                    *paquete = datos.to_vec();
+                }
+                _ => paquete.clear(),
+            }
+            return;
+        }
         let mut datos = Vec::with_capacity(paquete.len() / 2);
         for par in paquete.chunks_exact(2) {
             uart::anotar(par[0], recibido);
@@ -122,4 +149,14 @@ impl Chip for Fintek {
         }
         *paquete = datos;
     }
+}
+
+/// El aparato de control de la serie A: enciende todos los puertos, o los apaga.
+pub fn encender_puertos(usb: &Usb, encender: bool) -> Result<(), Fallo> {
+    let mut valor = [0u8; 2];
+    if encender {
+        usb.control_entrada(0xc0, PEDIDO, PUERTOS_ENCENDIDOS, 0, &mut valor)?;
+        valor = [0xff, 0x8f];
+    }
+    usb.control_salida(0x40, PEDIDO, PUERTOS_ENCENDIDOS, 0, &valor)
 }
