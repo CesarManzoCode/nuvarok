@@ -323,7 +323,7 @@ impl Copias {
                     }
                 } else {
                     for (i, t) in tabla.chunks(4).enumerate() {
-                        let v = t.iter().rev().fold(0, |a, &b| a << 8 | b);
+                        let v = t.iter().rev().fold(0u32, |a, &b| a << 8 | b);
                         mmio.escribir(PAT_GEN9 + 4 * i as u32, v);
                     }
                 }
