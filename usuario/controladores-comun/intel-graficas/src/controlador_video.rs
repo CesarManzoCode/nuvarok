@@ -26,9 +26,11 @@ use crate::enchufe::Enchufe;
 use crate::estado::{Pantalla, PlanoPuesto, Puntero, mismos_tiempos};
 use crate::marcas::Trozo;
 use crate::mmio::Mmio;
+use crate::motor::{self, Copias};
 use crate::memoria::{Bufer, Gestor};
 use crate::planos::{self, Plano};
 use crate::plataforma::{Plataforma, sin_reloj};
+use crate::trabajos::sin_copias;
 use crate::salidas::{self, Hw};
 use crate::{audio, conectores, dmc, firmware, panel, pozos, tiempos};
 
@@ -40,23 +42,25 @@ const DPCD_REVISION: u32 = 0;
 /// Los anillos de dibujo y de copias, para el reposo de los motores.
 const ANILLOS: [u32; 2] = [0x2000, 0x22000];
 
-struct Guardado {
-    b: Bufer,
-    forma: Option<Forma>,
-    paso: u32,
+pub(crate) struct Guardado {
+    pub(crate) b: Bufer,
+    pub(crate) forma: Option<Forma>,
+    pub(crate) paso: u32,
 }
 
 pub struct Intel {
     aparato: nv::Aparato,
-    hw: Hw,
-    gestor: Gestor,
+    pub(crate) hw: Hw,
+    pub(crate) gestor: Gestor,
+    /// El motor de copias, donde se sabe usar.
+    pub(crate) copias: Option<Copias>,
     /// El conector `n` es `enchufes[n - 1]`.
     enchufes: Vec<Enchufe>,
     conectados: Vec<bool>,
     pantallas: Vec<Pantalla>,
     /// Lo que había al arrancar, para `restaurar`.
     firmware: Vec<Pantalla>,
-    bufers: BTreeMap<u32, Guardado>,
+    pub(crate) bufers: BTreeMap<u32, Guardado>,
     siguiente: u32,
     diario: Diario,
     ausente: bool,
@@ -120,7 +124,17 @@ pub fn iniciar(
         relojes,
         motores,
         dmc: programa,
+        copias: None,
     };
+    // Después de leer lo del firmware: sus sitios en la GGTT ya están apartados.
+    if motor::hay(&chip) {
+        match Copias::nuevo(&intel.hw.mmio, &chip, &mut intel.gestor) {
+            Ok(c) => intel.copias = Some(c),
+            Err(f) => intel.diario.avisar(format!("sin motor de copias: {f}")),
+        }
+    } else {
+        intel.diario.anotar(String::from("sin copias ni órdenes: en esta gráfica los trabajos van por el GuC, que no está hecho"));
+    }
     if let Err(f) = intel.motores.reposar(&intel.hw.mmio, &intel.hw.chip, &ANILLOS) {
         intel.diario.avisar(format!("los motores no quedan en reposo: {f}"));
     }
@@ -541,6 +555,11 @@ impl Drop for Intel {
         for f in self.restaurar() {
             nv::eprintln!("video: al soltar la gráfica de Intel: {}", f);
         }
+        if let Some(c) = &mut self.copias
+            && let Err(f) = c.parar(&self.hw.mmio)
+        {
+            nv::eprintln!("video: al parar el motor de copias: {}", f);
+        }
         if let Err(e) = self.aparato.bus_maestro(false) {
             nv::eprintln!("video: AparatoBusMaestro(false): {:?}", e);
         }
@@ -589,6 +608,9 @@ impl Comun for Intel {
 
     fn suspender(&mut self) -> Vec<String> {
         let mut notas = Vec::new();
+        if let Err(f) = self.terminar() {
+            notas.push(format!("FALLO al acabar las copias antes de dormir: {f}"));
+        }
         for p in self.pantallas.clone() {
             let Ok(i) = self.indice(p.conector) else { continue };
             if let Err(f) = self.hw.apagar(&p, &self.enchufes[i]) {
@@ -627,6 +649,11 @@ impl Comun for Intel {
         if let Err(f) = self.motores.reposar(&self.hw.mmio, &self.hw.chip, &ANILLOS).and_then(|()| self.motores.repetir(&self.hw.mmio)) {
             notas.push(format!("los motores quedaron sin ajustar: {f}"));
         }
+        if let Some(c) = &mut self.copias
+            && let Err(f) = c.reanudar(&self.hw.mmio, &mut self.gestor)
+        {
+            notas.push(format!("FALLO al volver a poner en marcha el motor de copias: {f}"));
+        }
         // Lo encendido es lo que diga el hardware ahora; lo demás lo vuelve a
         // pedir el servicio.
         let ahora = firmware::leer(&mut self.hw, &mut self.gestor, &mut self.enchufes, &mut self.diario);
@@ -651,6 +678,13 @@ impl ControladorVideo for Intel {
             gama: 256,
             bits: 8,
             sonido: true,
+            operaciones: if self.copias.is_some() { operaciones::LLENAR | operaciones::COPIAR } else { 0 },
+            motores: if self.copias.is_some() { vec![Motor::Copias] } else { Vec::new() },
+            arquitectura: if self.copias.is_some() {
+                format!("intel-bcs-gen{}", self.hw.chip.graficos / 100)
+            } else {
+                String::new()
+            },
             ..Capacidades::default()
         }
     }
@@ -736,6 +770,12 @@ impl ControladorVideo for Intel {
         };
         let id = self.siguiente;
         self.siguiente = id.checked_add(1).ok_or_else(|| Fallo::nuevo(Causa::Lleno, "se acabaron los números de búfer"))?;
+        if let Some(c) = &mut self.copias
+            && let Err(f) = c.mapear_modulo(&mut self.gestor, &b)
+        {
+            self.gestor.soltar(&self.hw.mmio, b);
+            return Err(f);
+        }
         let creado = BuferCreado { id, paso, bytes: b.bytes, direccion: b.ggtt, memoria };
         self.bufers.insert(id, Guardado { b, forma: pedido.forma, paso });
         Ok(creado)
@@ -760,7 +800,15 @@ impl ControladorVideo for Intel {
                 tiempos::esperar_cuadro(&self.hw.mmio, p.tuberia)?;
             }
         }
+        // Ni el motor de copias puede estar tocándola. Si se colgó, ya quedó
+        // reiniciado.
+        if let Err(f) = self.terminar() {
+            self.diario.avisar(format!("al soltar el búfer {bufer}: {f}"));
+        }
         if let Some(g) = self.bufers.remove(&bufer) {
+            if let Some(c) = &mut self.copias {
+                c.olvidar(&mut self.gestor, bufer, g.b.ggtt, g.b.bytes);
+            }
             self.gestor.soltar(&self.hw.mmio, g.b);
         }
         Ok(())
@@ -892,10 +940,93 @@ impl ControladorVideo for Intel {
     }
 
     fn vigilar(&mut self) -> Vec<Suceso> {
-        if !self.ausente && self.hw.mmio.ausente() {
+        if self.ausente {
+            return Vec::new();
+        }
+        if self.hw.mmio.ausente() {
             self.ausente = true;
             return vec![Suceso::Aviso(String::from("la gráfica de Intel ya no contesta"))];
         }
-        if !self.ausente && self.mirar_conectores() { vec![Suceso::Conectores] } else { Vec::new() }
+        let mut sucesos = if self.mirar_conectores() { vec![Suceso::Conectores] } else { Vec::new() };
+        if let Some(aviso) = self.copias.as_mut().and_then(|c| c.vigilar(&self.hw.mmio)) {
+            sucesos.push(Suceso::Aviso(aviso));
+            sucesos.push(Suceso::Recuperado { perdio_memoria: false });
+        }
+        sucesos
+    }
+
+    fn reiniciar(&mut self) -> Result<Vec<Suceso>, Fallo> {
+        let (copias, mmio) = self.motor()?;
+        copias.reiniciar(mmio)?;
+        Ok(vec![Suceso::Recuperado { perdio_memoria: false }])
+    }
+
+    fn operar(&mut self, op: &Operacion2d) -> Result<u64, Fallo> {
+        self.operacion(op)
+    }
+
+    fn esperar_valla(&mut self, motor: Option<Motor>, valla: u64, plazo_us: u64) -> Result<(), Fallo> {
+        if motor.is_some_and(|m| m != Motor::Copias) {
+            return Err(Fallo::no_soportado("otro motor que el de copias"));
+        }
+        let (copias, mmio) = self.motor()?;
+        copias.esperar(mmio, valla, plazo_us)
+    }
+
+    fn terminar(&mut self) -> Result<(), Fallo> {
+        match &mut self.copias {
+            Some(c) => c.terminar(&self.hw.mmio),
+            None => Ok(()),
+        }
+    }
+
+    fn abrir_cliente(&mut self) -> Result<u32, Fallo> {
+        let mmio = &self.hw.mmio;
+        let gestor = &mut self.gestor;
+        self.copias.as_mut().ok_or_else(sin_copias)?.abrir_cliente(mmio, gestor)
+    }
+
+    fn cerrar_cliente(&mut self, cliente: u32) -> Result<(), Fallo> {
+        let mmio = &self.hw.mmio;
+        let gestor = &mut self.gestor;
+        self.copias.as_mut().ok_or_else(sin_copias)?.cerrar_cliente(mmio, gestor, cliente)
+    }
+
+    fn mapear(&mut self, cliente: u32, bufer: u32, direccion: u64, escribir: bool, _ejecutar: bool) -> Result<(), Fallo> {
+        let g = self.bufers.get(&bufer).ok_or_else(|| argumento(format!("no hay un búfer {bufer}")))?;
+        if direccion < INICIO_CLIENTE || direccion.checked_add(g.b.bytes).is_none_or(|f| f > FIN_CLIENTE) {
+            return Err(argumento(format!("la dirección {direccion:#x} está fuera de lo que puede usar un cliente")));
+        }
+        self.copias.as_mut().ok_or_else(sin_copias)?.mapear(&mut self.gestor, cliente, bufer, &g.b, direccion, escribir)
+    }
+
+    fn desmapear(&mut self, cliente: u32, direccion: u64) -> Result<(), Fallo> {
+        let mmio = &self.hw.mmio;
+        let gestor = &mut self.gestor;
+        self.copias.as_mut().ok_or_else(sin_copias)?.desmapear(mmio, gestor, cliente, direccion)
+    }
+
+    fn ordenar(&mut self, cliente: u32, motor: Motor, palabras: &[u32]) -> Result<u64, Fallo> {
+        if motor != Motor::Copias {
+            return Err(Fallo::no_soportado("órdenes para otro motor que el de copias"));
+        }
+        let (copias, mmio) = self.motor()?;
+        copias.ordenar(mmio, cliente, palabras)
+    }
+
+    fn estado_trabajo(&mut self, trabajo: u64) -> Result<EstadoTrabajo, Fallo> {
+        self.motor()?.0.estado(trabajo)
+    }
+
+    fn esperar_trabajo(&mut self, trabajo: u64) -> Result<(), Fallo> {
+        let (copias, mmio) = self.motor()?;
+        copias.esperar(mmio, trabajo, 2_000_000)
+    }
+
+    fn probar(&mut self, parte: Parte) -> Vec<Comprobacion> {
+        match parte {
+            Parte::Aceleracion => self.probar_copias(),
+            _ => Vec::new(),
+        }
     }
 }

@@ -19,13 +19,16 @@ pub mod firmware;
 pub mod marcas;
 pub mod memoria;
 pub mod mmio;
+pub mod motor;
 pub mod panel;
 pub mod planos;
 pub mod plataforma;
+pub mod ppgtt;
 pub mod pozos;
 pub mod salida;
 pub mod salidas;
 pub mod tiempos;
+mod trabajos;
 
 pub use chip::{Chip, Familia};
 pub use controlador_video::iniciar;

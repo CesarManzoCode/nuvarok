@@ -109,6 +109,67 @@ enum Origen {
     },
 }
 
+/// Una página de la gráfica sin sitio en la GGTT: para las tablas de páginas.
+pub struct Suelta {
+    /// Su dirección, como la pide una entrada de tabla.
+    pub fisica: u64,
+    pub memoria: Memoria,
+    origen: Origen,
+}
+
+/// Memoria de la gráfica mapeada en este proceso, para lo que el módulo lee y
+/// escribe a menudo: anillos, contextos y tablas. Lo que cae fuera se ignora.
+pub struct Vista {
+    dir: usize,
+    largo: usize,
+}
+
+impl Vista {
+    pub fn nueva(memoria: &Memoria, largo: u64) -> Result<Vista, Fallo> {
+        let largo = usize::try_from(largo).map_err(|_| Fallo::nuevo(Causa::Argumento, format!("un mapeo de {largo} bytes")))?;
+        let dir = nv::memoria::mapear(memoria, 0, largo, mapeo::LEER | mapeo::ESCRIBIR).con("EspacioMapear de la memoria de la gráfica")?;
+        Ok(Vista { dir, largo })
+    }
+
+    fn en(&self, d: usize) -> Option<*mut u32> {
+        (d % 4 == 0 && d.checked_add(4).is_some_and(|f| f <= self.largo)).then(|| (self.dir + d) as *mut u32)
+    }
+
+    pub fn leer32(&self, d: usize) -> u32 {
+        // SEGURIDAD: `en` comprobó límites y alineación del mapeo propio.
+        self.en(d).map_or(0, |p| unsafe { core::ptr::read_volatile(p) })
+    }
+
+    pub fn escribir32(&self, d: usize, v: u32) {
+        if let Some(p) = self.en(d) {
+            // SEGURIDAD: `en` comprobó límites y alineación del mapeo propio.
+            unsafe { core::ptr::write_volatile(p, v) }
+        }
+    }
+
+    pub fn escribir64(&self, d: usize, v: u64) {
+        self.escribir32(d, v as u32);
+        self.escribir32(d + 4, (v >> 32) as u32);
+    }
+
+    pub fn leer64(&self, d: usize) -> u64 {
+        u64::from(self.leer32(d)) | u64::from(self.leer32(d + 4)) << 32
+    }
+
+    pub fn poner_cero(&self) {
+        // SEGURIDAD: el mapeo de `largo` bytes es propio.
+        unsafe { core::ptr::write_bytes(self.dir as *mut u8, 0, self.largo) };
+    }
+}
+
+impl Drop for Vista {
+    fn drop(&mut self) {
+        // SEGURIDAD: el mapeo lo hizo `nueva` y nadie más lo usa. Si fallara no
+        // hay nada que hacer: se queda mapeado.
+        let _ = unsafe { nv::memoria::desmapear(self.dir, self.largo) };
+    }
+}
+
 /// Un búfer puesto en la GGTT.
 pub struct Bufer {
     /// Dirección en la GGTT.
@@ -277,6 +338,21 @@ impl Gestor {
             self.sistema_bytes = self.sistema_bytes.saturating_add(bytes);
         }
         Ok(Bufer { ggtt: inicio * PAGINA, bytes, paginas, en_lmem, memoria, origen })
+    }
+
+    /// Una página en cero: en la memoria propia si la hay.
+    pub fn pagina_suelta(&mut self) -> Result<Suelta, Fallo> {
+        let (memoria, paginas, origen) = self.paginas_nuevas(PAGINA, self.discreta)?;
+        let Some(&fisica) = paginas.first() else {
+            return Err(Fallo::protocolo("una página sin dirección"));
+        };
+        Ok(Suelta { fisica, memoria, origen })
+    }
+
+    pub fn devolver(&mut self, s: Suelta) {
+        if let Origen::Video { desde, paginas } = s.origen {
+            self.lmem.soltar(desde, paginas);
+        }
     }
 
     fn extra_pte(&self, en_lmem: bool) -> u64 {
