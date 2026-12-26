@@ -25,3 +25,4 @@ pub mod usos;
 pub use controlador_hid::{ControladorHid, Llegada, Transporte};
 pub use descriptor::{Campo, Coleccion, Descriptor, TipoInforme};
 pub use interprete::Datos;
+pub use rarezas::Validez;

@@ -16,6 +16,7 @@ use controlador::{Avisos, Causa, Fallo};
 use crate::controlador_hid::{ControladorHid, Llegada, Transporte};
 use crate::descriptor::TipoInforme;
 use crate::interprete::Datos;
+use crate::rarezas::Validez;
 
 /// Clase de interfaz de HID.
 pub const CLASE: u8 = 0x03;
@@ -54,7 +55,12 @@ pub struct Usb {
 
 /// Abre la primera interfaz del aparato (la que eligió la regla) y arranca el
 /// controlador HID sobre ella. Es el `iniciar` de los módulos HID por USB.
-pub fn arrancar(aparato: Box<dyn AparatoUsb>, avisos: Avisos, diario: Diario) -> Result<Box<dyn ControladorEntrada>, Fallo> {
+pub fn arrancar(
+    aparato: Box<dyn AparatoUsb>,
+    avisos: Avisos,
+    diario: Diario,
+    validez: Validez,
+) -> Result<Box<dyn ControladorEntrada>, Fallo> {
     let interfaces = aparato.interfaces();
     let Some(i) = interfaces.first().filter(|i| i.clase == CLASE) else {
         return Err(Fallo::no_soportado("la interfaz que se entregó no es HID"));
@@ -101,7 +107,7 @@ pub fn arrancar(aparato: Box<dyn AparatoUsb>, avisos: Avisos, diario: Diario) ->
     let (fabricante, producto, version) = (usb.aparato.fabricante(), usb.aparato.producto(), usb.aparato.version());
     let textos = usb.aparato.textos();
     let nombre = if textos.1.is_empty() { format!("aparato HID {:04x}:{:04x}", fabricante, producto) } else { textos.1 };
-    let datos = Datos { nombre, fabricante, producto, version, conexion: Conexion::Usb, ruta: usb.aparato.ruta() };
+    let datos = Datos { nombre, fabricante, producto, version, conexion: Conexion::Usb, ruta: usb.aparato.ruta(), validez };
     ControladorHid::arrancar(usb, &descriptor, datos, diario)
 }
 

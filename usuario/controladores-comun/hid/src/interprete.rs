@@ -16,7 +16,7 @@ use controlador::familias::entrada::{
 
 use crate::descriptor::{APLICACION, Campo, Descriptor, TipoInforme};
 use crate::informe;
-use crate::rarezas::{self, Validez};
+use crate::rarezas::Validez;
 use crate::usos::{self, dig, escritorio, pag, simulacion};
 
 /// Sin noticias de unos contactos que estaban puestos, se dan por levantados: un
@@ -37,6 +37,9 @@ pub struct Datos {
     pub version: u16,
     pub conexion: Conexion,
     pub ruta: String,
+    /// Qué bit marca un contacto, en los que no hacen caso a la especificación
+    /// (`rarezas`).
+    pub validez: Validez,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -201,7 +204,7 @@ pub struct Interprete {
 
 impl Interprete {
     pub fn nuevo(descriptor: Descriptor, datos: Datos) -> Interprete {
-        let validez = rarezas::validez(datos.fabricante, datos.producto);
+        let validez = datos.validez;
         let mut funciones: Vec<Funcion> = Vec::new();
         for (n, c) in descriptor.colecciones.iter().enumerate() {
             let papel = papel_de(c.uso);

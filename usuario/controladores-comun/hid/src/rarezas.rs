@@ -1,4 +1,5 @@
-//! Los aparatos que no dicen lo que hacen como lo declara su descriptor.
+//! Los aparatos que no dicen lo que hacen como lo declara su descriptor. Los
+//! aplica el módulo que los toma (`ctl-entrada-precision` por USB).
 //!
 //! En estas pantallas táctiles, lo que marca que un contacto está tocando no es
 //! el interruptor de punta sino otro bit. Los identificadores y qué bit vale en
