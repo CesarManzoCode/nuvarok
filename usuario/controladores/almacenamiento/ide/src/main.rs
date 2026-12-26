@@ -62,7 +62,7 @@ fn abrir(
 ) -> Result<Puertos, Fallo> {
     let (ordenes, control, desfase_control) = if nativo {
         let n = 2 * canal as u32;
-        (buses::puertos::de_bar(aparato, n, 8)?, buses::puertos::de_bar(aparato, n + 1, 4)?, 2)
+        (comun_buses::puertos::de_bar(aparato, n, 8)?, comun_buses::puertos::de_bar(aparato, n + 1, 4)?, 2)
     } else {
         let Some(c) = concesion else {
             return Err(Fallo::no_soportado("el canal en modo compatible sin que el servicio conceda sus puertos (pci-puertos)"));
@@ -70,7 +70,7 @@ fn abrir(
         let (o, k) = COMPATIBLE[canal & 1];
         (c.puertos(o, 8)?, c.puertos(k, 1)?, 0)
     };
-    let motor = match buses::puertos::de_bar(aparato, 4, 16) {
+    let motor = match comun_buses::puertos::de_bar(aparato, 4, 16) {
         Ok(m) => Some(m),
         Err(f) => {
             diario.avisar(format!("canal {}: sin DMA de bus maestro, va por PIO: {}", canal, f));

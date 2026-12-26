@@ -65,7 +65,7 @@ impl Phy<'_> {
             return Err(f);
         }
         if !listo {
-            return Err(Fallo::nuevo(Causa::Tiempo, format!("el PHY no terminó con su registro {}", reg)));
+            return Err(Fallo::nuevo(Causa::PlazoVencido, format!("el PHY no terminó con su registro {}", reg)));
         }
         poner(self.0, COMPARTIDO_CTL, 0)
     }

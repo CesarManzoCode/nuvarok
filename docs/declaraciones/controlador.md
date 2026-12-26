@@ -316,6 +316,11 @@ administrador. El módulo no nota la diferencia.
 - `ctl-bluetooth-usb`: adaptadores Bluetooth USB genéricos: [ctl-bluetooth-usb](ctl-bluetooth-usb.md).
 - `ctl-sonido-hda`: cualquier controlador HD Audio. Lo que hace:
   [ctl-sonido-hda](ctl-sonido-hda.md).
+- `ctl-almacenamiento-ide`, `-sata-propia`, `-ufs`, `-intel-vmd`, `-usb-masa` y `-usb-uas`: discos
+  por [IDE](ctl-almacenamiento-ide.md), [SATA de otros fabricantes](ctl-almacenamiento-sata-propia.md),
+  [UFS](ctl-almacenamiento-ufs.md), [VMD](ctl-almacenamiento-intel-vmd.md) y [USB](usb-almacen.md).
+- `ctl-red-usb-cdc`, `-usb-asix`, `-usb-realtek`, `-usb-otros` y `-usb-iphone`: red por USB, sobre
+  [red-usb](red-usb.md).
 
 ## Se toca libremente
 Los módulos (menos lo protegido), los textos, y agregar reglas, ayudas o familias.

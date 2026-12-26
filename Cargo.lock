@@ -184,6 +184,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "cinta"
+version = "0.1.0"
+dependencies = [
+ "controlador",
+ "scsi",
+]
+
+[[package]]
 name = "codec-hda"
 version = "0.1.0"
 dependencies = [
@@ -256,12 +264,73 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-almacenamiento-ide"
+version = "0.1.0"
+dependencies = [
+ "ata",
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+ "disco-ata",
+]
+
+[[package]]
+name = "ctl-almacenamiento-intel-vmd"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "nvme",
+ "nvme-oculto",
+]
+
+[[package]]
 name = "ctl-almacenamiento-nvme"
 version = "0.1.0"
 dependencies = [
  "biblioteca",
  "controlador",
  "nvme",
+]
+
+[[package]]
+name = "ctl-almacenamiento-sata-propia"
+version = "0.1.0"
+dependencies = [
+ "ata",
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+ "disco-ata",
+]
+
+[[package]]
+name = "ctl-almacenamiento-ufs"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "scsi",
+]
+
+[[package]]
+name = "ctl-almacenamiento-usb-masa"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "scsi",
+ "usb-almacen",
+]
+
+[[package]]
+name = "ctl-almacenamiento-usb-uas"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "scsi",
+ "usb-almacen",
 ]
 
 [[package]]
@@ -675,6 +744,53 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-red-usb-asix"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "red-usb",
+]
+
+[[package]]
+name = "ctl-red-usb-cdc"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "red-usb",
+]
+
+[[package]]
+name = "ctl-red-usb-iphone"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "cripto",
+ "red-usb",
+]
+
+[[package]]
+name = "ctl-red-usb-otros"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "red-usb",
+]
+
+[[package]]
+name = "ctl-red-usb-realtek"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "cripto",
+ "red-usb",
+]
+
+[[package]]
 name = "ctl-sonido-hda"
 version = "0.1.0"
 dependencies = [
@@ -828,6 +944,16 @@ dependencies = [
  "biblioteca",
  "comun",
  "controlador",
+]
+
+[[package]]
+name = "disco-ata"
+version = "0.1.0"
+dependencies = [
+ "ata",
+ "biblioteca",
+ "controlador",
+ "scsi",
 ]
 
 [[package]]
@@ -994,6 +1120,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "iso9660"
+version = "0.1.0"
+dependencies = [
+ "comun",
+]
+
+[[package]]
 name = "linux"
 version = "0.1.0"
 dependencies = [
@@ -1043,6 +1176,24 @@ version = "0.1.0"
 dependencies = [
  "biblioteca",
  "controlador",
+]
+
+[[package]]
+name = "nvme-oculto"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "nvme",
+]
+
+[[package]]
+name = "optica"
+version = "0.1.0"
+dependencies = [
+ "comun",
+ "controlador",
+ "scsi",
 ]
 
 [[package]]
@@ -1113,6 +1264,14 @@ dependencies = [
  "administrador",
  "biblioteca",
  "comun",
+ "controlador",
+]
+
+[[package]]
+name = "red-usb"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
  "controlador",
 ]
 
@@ -1196,6 +1355,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "udf"
+version = "0.1.0"
+dependencies = [
+ "comun",
+]
+
+[[package]]
 name = "usb"
 version = "0.1.0"
 dependencies = [
@@ -1204,6 +1370,16 @@ dependencies = [
  "comun",
  "controlador",
  "red",
+]
+
+[[package]]
+name = "usb-almacen"
+version = "0.1.0"
+dependencies = [
+ "ata",
+ "biblioteca",
+ "controlador",
+ "scsi",
 ]
 
 [[package]]

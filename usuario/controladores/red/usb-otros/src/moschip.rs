@@ -54,7 +54,7 @@ impl Phy<'_> {
                 return Ok(());
             }
         }
-        Err(Fallo::nuevo(Causa::Tiempo, format!("el PHY no terminó con su registro {}", reg)))
+        Err(Fallo::nuevo(Causa::PlazoVencido, format!("el PHY no terminó con su registro {}", reg)))
     }
 }
 

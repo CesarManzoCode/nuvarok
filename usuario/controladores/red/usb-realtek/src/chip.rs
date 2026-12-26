@@ -25,7 +25,7 @@ const DESPIERTA_MAGICO: u16 = 0x0001;
 
 pub struct Rtl815x {
     puntos: Puntos,
-    gen: Gen,
+    generacion: Gen,
     ver: u16,
     nombre: &'static str,
     velocidad_usb: Velocidad,
@@ -60,8 +60,8 @@ impl Rtl815x {
         let r = Ocp::nuevo(usb, false);
         let ver = r.leer16(PLA, PLA_TCR1) & 0x7cf0;
         r.estado("leer la versión del chip")?;
-        let Some(&(_, gen, nombre)) = VERSIONES.iter().find(|v| v.0 == ver) else {
-            return Err(Fallo::no_soportado(format!("la versión de RTL815x {:#06x}, que no se conoce", ver)));
+        let Some(&(_, generacion, nombre)) = VERSIONES.iter().find(|v| v.0 == ver) else {
+            return Err(Fallo::no_soportado(&format!("la versión de RTL815x {:#06x}, que no se conoce", ver)));
         };
         let parche = firmware::nombre(ver).and_then(|n| match firmware.leer(n).and_then(|d| Parche::nuevo(n, d)) {
             Ok(p) => Some(p),
@@ -72,7 +72,7 @@ impl Rtl815x {
         });
         let mut chip = Rtl815x {
             puntos,
-            gen,
+            generacion,
             ver,
             nombre,
             velocidad_usb: usb.aparato.velocidad(),
@@ -84,8 +84,8 @@ impl Rtl815x {
             despertar: Despertar::default(),
             parche,
         };
-        let r = Ocp::nuevo(usb, gen.nueva());
-        inicio::iniciar(&r, gen, ver, chip.velocidad_usb)?;
+        let r = Ocp::nuevo(usb, generacion.nueva());
+        inicio::iniciar(&r, generacion, ver, chip.velocidad_usb)?;
         // La del 8152 0x4c00 está en el registro activo; las demás, en la copia
         // que deja la fábrica.
         let mut m = [0u8; 8];
@@ -103,11 +103,11 @@ impl Rtl815x {
 
     fn parchar(&mut self, r: &Ocp, diario: &mut Diario) {
         let Some(p) = &self.parche else { return };
-        inicio::aldps(r, self.gen, false);
+        inicio::aldps(r, self.generacion, false);
         if let Err(f) = r.estado("apagar el ahorro del PHY").and_then(|()| p.aplicar(r, self.ver)) {
             diario.avisar(format!("aplicar el parche: {}", f));
         }
-        inicio::aldps(r, self.gen, true);
+        inicio::aldps(r, self.generacion, true);
     }
 
     fn trama_maxima(&self) -> u16 {
@@ -116,19 +116,19 @@ impl Rtl815x {
     }
 
     fn bufer_rx(&self) -> usize {
-        if self.gen == Gen::G8152 { 16 * 1024 } else { 32 * 1024 }
+        if self.generacion == Gen::G8152 { 16 * 1024 } else { 32 * 1024 }
     }
 
     fn bufer_tx(&self) -> usize {
-        if self.gen.rapida() { 32 * 1024 } else { 16 * 1024 }
+        if self.generacion.rapida() { 32 * 1024 } else { 16 * 1024 }
     }
 
     /// Memorias, MAC, filtros y corte de las transferencias de recepción.
     fn programar(&self, r: &Ocp) -> Result<(), Fallo> {
-        inicio::memorias(r, self.gen, self.ver, self.velocidad_usb, self.trama_maxima())?;
+        inicio::memorias(r, self.generacion, self.ver, self.velocidad_usb, self.trama_maxima())?;
         self.poner_mac(r, self.mac);
         self.poner_vlan(r);
-        if self.gen != Gen::G8152 {
+        if self.generacion != Gen::G8152 {
             self.cortar_recepcion(r);
         }
         // Reinicia el filtro de paquetes.
@@ -143,12 +143,12 @@ impl Rtl815x {
 
     /// Cuándo entrega el chip una transferencia sin llenarla.
     fn cortar_recepcion(&self, r: &Ocp) {
-        if matches!(self.gen, Gen::G8156B | Gen::G8157 | Gen::G8159) {
+        if matches!(self.generacion, Gen::G8156B | Gen::G8157 | Gen::G8159) {
             r.bits16(USB, 0xd4ee, 0x01ff, 0);
         }
-        let (descriptor, paso) = if self.gen.nueva() { (16, 16) } else { (24, 8) };
+        let (descriptor, paso) = if self.generacion.nueva() { (16, 16) } else { (24, 8) };
         let libre = (self.bufer_rx() as u32).saturating_sub(u32::from(self.trama_maxima()) + descriptor + paso);
-        if self.gen == Gen::G8153 {
+        if self.generacion == Gen::G8153 {
             r.poner16(USB, 0xd42e, (libre / 4) as u16);
             let ns: u32 = match self.velocidad_usb {
                 Velocidad::Super | Velocidad::SuperPlus => 85_000,
@@ -158,7 +158,7 @@ impl Rtl815x {
             r.poner16(USB, 0xd42c, (ns / 8).min(0xffff) as u16);
         } else {
             r.poner16(USB, 0xd42e, (libre / paso) as u16);
-            r.poner16(USB, 0xd42c, if self.gen == Gen::G8153B { 158 } else { 80 });
+            r.poner16(USB, 0xd42c, if self.generacion == Gen::G8153B { 158 } else { 80 });
             r.poner16(USB, 0xd432, 1875);
             if self.velocidad_usb == Velocidad::Alta {
                 r.bits16(USB, 0xb45e, 0x000f, 0x0001);
@@ -167,7 +167,7 @@ impl Rtl815x {
         if self.ver == 0x7420 {
             r.bits16(PLA, 0xe0ce, 0, 0x0040);
         }
-        if self.ver == 0x6010 || self.gen == Gen::G8156B {
+        if self.ver == 0x6010 || self.generacion == Gen::G8156B {
             r.bits16(USB, 0xd4e8, 0x0002, 0);
             espera::pausa_ms(1);
             r.bits16(USB, 0xd4e8, 0, 0x0002);
@@ -175,7 +175,7 @@ impl Rtl815x {
     }
 
     fn avisar_recepcion(&self, r: &Ocp) {
-        if !matches!(self.gen, Gen::G8152 | Gen::G8153) {
+        if !matches!(self.generacion, Gen::G8152 | Gen::G8153) {
             r.poner8(USB, 0xd437, 0x03);
         }
     }
@@ -190,7 +190,7 @@ impl Rtl815x {
 
     fn poner_vlan(&self, r: &Ocp) {
         let quitar = self.vlan.is_some();
-        if self.gen.rapida() {
+        if self.generacion.rapida() {
             r.bits16(PLA, PLA_RCR1, 0x00c0, if quitar { 0x00c0 } else { 0 });
         } else {
             r.bits16(PLA, PLA_CPCR, 0x0040, if quitar { 0x0040 } else { 0 });
@@ -205,7 +205,7 @@ impl Rtl815x {
     /// Anuncia las velocidades y (re)negocia.
     fn anunciar(&self, r: &Ocp, como: Negociar) -> Result<(), Fallo> {
         // El 8153D (0x7420) no tiene 2.5 Gbit/s.
-        if self.gen.rapida() && self.ver != 0x7420 {
+        if self.generacion.rapida() && self.ver != 0x7420 {
             let pide = match como {
                 Negociar::Solo(v) => v,
                 Negociar::Todo => self.velocidades(),
@@ -215,10 +215,10 @@ impl Rtl815x {
             if pide & velocidades::G2_5 != 0 {
                 v |= R_2500;
             }
-            if pide & velocidades::G5 != 0 && self.gen.nueva() {
+            if pide & velocidades::G5 != 0 && self.generacion.nueva() {
                 v |= R_5000;
             }
-            if pide & velocidades::G10 != 0 && self.gen == Gen::G8159 {
+            if pide & velocidades::G10 != 0 && self.generacion == Gen::G8159 {
                 v |= R_10000;
             }
             r.phy_bits(MULTIGIGA, R_2500 | R_5000 | R_10000, v);
@@ -229,16 +229,16 @@ impl Rtl815x {
 
     fn velocidades(&self) -> u32 {
         let mut v = velocidades::M10 | velocidades::M100;
-        if self.gen != Gen::G8152 {
+        if self.generacion != Gen::G8152 {
             v |= velocidades::G1;
         }
-        if self.gen.rapida() && self.ver != 0x7420 {
+        if self.generacion.rapida() && self.ver != 0x7420 {
             v |= velocidades::G2_5;
         }
-        if self.gen.nueva() {
+        if self.generacion.nueva() {
             v |= velocidades::G5;
         }
-        if self.gen == Gen::G8159 {
+        if self.generacion == Gen::G8159 {
             v |= velocidades::G10;
         }
         v
@@ -247,14 +247,14 @@ impl Rtl815x {
     /// Deja el chip recibiendo por su cuenta, para que reconozca el paquete que
     /// despierta.
     fn fuera_de_banda(&self, r: &Ocp) -> Result<(), Fallo> {
-        if self.gen.rapida() {
+        if self.generacion.rapida() {
             r.bits16(PLA, 0xe0cc, 0, 0x4000);
         }
         r.bits16(USB, 0xcfd8, 0x0001, 0);
         r.bits16(USB, 0xb460, 0x0001, 0);
-        inicio::aldps(r, self.gen, false);
+        inicio::aldps(r, self.generacion, false);
         r.bits8(PLA, 0xe84f, 0x80, 0);
-        if self.gen.rapida() {
+        if self.generacion.rapida() {
             r.poner16(PLA, 0xc0a2, 64 / 16);
             r.poner16(PLA, 0xc0a6, 1024 / 16);
             r.poner16(PLA, 0xc0aa, 4096 / 16);
@@ -265,8 +265,8 @@ impl Rtl815x {
         }
         r.bits32(PLA, PLA_RCR, RCR_ACEPTA, 0);
         r.bits16(PLA, PLA_MISC_1, 0, RXDY_CERRADO);
-        inicio::apagar_mac(r, self.gen)?;
-        if !self.gen.rapida() {
+        inicio::apagar_mac(r, self.generacion)?;
+        if !self.generacion.rapida() {
             inicio::esperar_lista(r)?;
             r.bits16(PLA, 0xe8de, 0, 0x8000);
             inicio::esperar_lista(r)?;
@@ -274,12 +274,12 @@ impl Rtl815x {
         r.poner16(PLA, PLA_RMS, 1522);
         r.bits16(PLA, 0xd1a0, 0, 0x0001);
         r.bits8(PLA, 0xe84f, 0, 0x80 | 0x01);
-        if self.gen.rapida() {
+        if self.generacion.rapida() {
             r.bits16(PLA, 0xe8de, 0, 0x4000);
         }
         r.bits16(PLA, PLA_MISC_1, RXDY_CERRADO, 0);
         r.bits32(PLA, PLA_RCR, 0, 0x0000_000e);
-        inicio::aldps(r, self.gen, true);
+        inicio::aldps(r, self.generacion, true);
         r.estado("dejar el chip escuchando")
     }
 
@@ -309,7 +309,7 @@ impl Chip for Rtl815x {
 
     fn capacidades(&self) -> Capacidades {
         Capacidades {
-            mtu_maximo: if self.gen == Gen::G8152 { 1500 } else { 9000 },
+            mtu_maximo: if self.generacion == Gen::G8152 { 1500 } else { 9000 },
             suma_envio: true,
             // El 8152 0x4c00 las comprueba mal.
             suma_recepcion: self.ver != 0x4c00,
@@ -329,7 +329,7 @@ impl Chip for Rtl815x {
     }
 
     fn armar(&mut self, bufer: &mut Vec<u8>, envio: &Envio<'_>) -> Result<bool, ErrorTx> {
-        let (cabecera, paso) = if self.gen.nueva() { (16, 16) } else { (8, 4) };
+        let (cabecera, paso) = if self.generacion.nueva() { (16, 16) } else { (8, 4) };
         let desde = bufer.len().next_multiple_of(paso);
         let largo = envio.datos.len();
         if !bufer.is_empty() && desde + cabecera + largo > self.bufer_tx() {
@@ -349,7 +349,7 @@ impl Chip for Rtl815x {
             dos |= u32::from(mss) << 17;
             copia = Some(seudo_sin_largo(envio.datos, &s).ok_or(ErrorTx::Medida)?);
         } else if let Some(s) = envio.suma {
-            let tope = if self.gen.nueva() { 0x3ff } else { 0x7ff };
+            let tope = if self.generacion.nueva() { 0x3ff } else { 0x7ff };
             if s.desde > tope {
                 return Err(ErrorTx::NoSoportado);
             }
@@ -363,7 +363,7 @@ impl Chip for Rtl815x {
         bufer.resize(desde, 0);
         bufer.extend_from_slice(&uno.to_le_bytes());
         bufer.extend_from_slice(&dos.to_le_bytes());
-        if self.gen.nueva() {
+        if self.generacion.nueva() {
             bufer.extend_from_slice(&((largo as u32) << 4).to_le_bytes());
             bufer.extend_from_slice(&0xa800_0000u32.to_le_bytes());
         }
@@ -372,7 +372,7 @@ impl Chip for Rtl815x {
     }
 
     fn desarmar(&mut self, datos: &[u8], recibo: &mut Recibo) {
-        let nueva = self.gen.nueva();
+        let nueva = self.generacion.nueva();
         let (cabecera, paso) = if nueva { (16, 16) } else { (24, 8) };
         let mut pos = 0usize;
         while let (Some(uno), Some(dos), Some(tres)) = (le32(datos, pos), le32(datos, pos + 4), le32(datos, pos + 8)) {
@@ -411,7 +411,7 @@ impl Chip for Rtl815x {
     }
 
     fn leer_enlace(&mut self, usb: &Usb) -> Result<EstadoEnlace, Fallo> {
-        let r = Ocp::nuevo(usb, self.gen.nueva());
+        let r = Ocp::nuevo(usb, self.generacion.nueva());
         let e = r.leer16(PLA, PLA_PHYSTATUS);
         r.estado("leer el enlace (PHYSTATUS)")?;
         if e & 0x0002 == 0 {
@@ -436,7 +436,7 @@ impl Chip for Rtl815x {
     }
 
     fn contadores(&self, usb: &Usb, c: &mut Contadores) {
-        let r = Ocp::nuevo(usb, self.gen.nueva());
+        let r = Ocp::nuevo(usb, self.generacion.nueva());
         let mut b = [0u8; 64];
         r.leer_bloque(PLA, CUENTAS, &mut b);
         if r.estado("leer las cuentas del chip").is_err() {
@@ -472,7 +472,7 @@ impl Chip for Rtl815x {
     }
 
     fn fijar_mac(&mut self, usb: &Usb, mac: [u8; 6]) -> Result<(), Fallo> {
-        let r = Ocp::nuevo(usb, self.gen.nueva());
+        let r = Ocp::nuevo(usb, self.generacion.nueva());
         self.poner_mac(&r, mac);
         r.estado("cambiar la MAC")?;
         self.mac = mac;
@@ -482,9 +482,9 @@ impl Chip for Rtl815x {
     fn fijar_mtu(&mut self, usb: &Usb, mtu: u16) -> Result<(), Fallo> {
         let anterior = self.mtu;
         self.mtu = mtu;
-        let r = Ocp::nuevo(usb, self.gen.nueva());
+        let r = Ocp::nuevo(usb, self.generacion.nueva());
         r.poner16(PLA, PLA_RMS, self.trama_maxima());
-        if self.gen != Gen::G8152 {
+        if self.generacion != Gen::G8152 {
             self.cortar_recepcion(&r);
         }
         r.estado("cambiar el MTU").inspect_err(|_| self.mtu = anterior)
@@ -505,20 +505,20 @@ impl Chip for Rtl815x {
             tabla = [0xff; 8];
         }
         (self.rcr, self.tabla) = (rcr, tabla);
-        let r = Ocp::nuevo(usb, self.gen.nueva());
+        let r = Ocp::nuevo(usb, self.generacion.nueva());
         self.poner_filtro(&r);
         r.estado("poner el filtro")
     }
 
     fn filtrar_vlan(&mut self, usb: &Usb, vlan: Option<&[u16]>) -> Result<(), Fallo> {
         self.vlan = vlan.map(|v| v.to_vec());
-        let r = Ocp::nuevo(usb, self.gen.nueva());
+        let r = Ocp::nuevo(usb, self.generacion.nueva());
         self.poner_vlan(&r);
         r.estado("cambiar la etiqueta de VLAN")
     }
 
     fn negociar(&mut self, usb: &Usb, como: Negociar) -> Result<(), Fallo> {
-        self.anunciar(&Ocp::nuevo(usb, self.gen.nueva()), como)
+        self.anunciar(&Ocp::nuevo(usb, self.generacion.nueva()), como)
     }
 
     fn despertar_con(&mut self, _usb: &Usb, que: Despertar) -> Result<(), Fallo> {
@@ -527,7 +527,7 @@ impl Chip for Rtl815x {
     }
 
     fn dormir(&mut self, usb: &Usb) -> Result<bool, Fallo> {
-        let r = Ocp::nuevo(usb, self.gen.nueva());
+        let r = Ocp::nuevo(usb, self.generacion.nueva());
         let despierta = self.despertar.magico || self.despertar.enlace;
         self.armar_despertar(&r, self.despertar)?;
         if despierta {
@@ -540,14 +540,14 @@ impl Chip for Rtl815x {
 
     fn despertar(&mut self, usb: &mut Usb) -> Result<(), Fallo> {
         usb.exigir_configuracion(1)?;
-        let r = Ocp::nuevo(usb, self.gen.nueva());
-        inicio::iniciar(&r, self.gen, self.ver, self.velocidad_usb)?;
+        let r = Ocp::nuevo(usb, self.generacion.nueva());
+        inicio::iniciar(&r, self.generacion, self.ver, self.velocidad_usb)?;
         self.armar_despertar(&r, Despertar::default())?;
         if let Some(p) = &self.parche {
-            inicio::aldps(&r, self.gen, false);
+            inicio::aldps(&r, self.generacion, false);
             // Lo que no se pueda parchar deja el código de fábrica.
             let parchado = p.aplicar(&r, self.ver);
-            inicio::aldps(&r, self.gen, true);
+            inicio::aldps(&r, self.generacion, true);
             if parchado.is_err() {
                 self.parche = None;
             }
@@ -557,9 +557,9 @@ impl Chip for Rtl815x {
     }
 
     fn detener(&mut self, usb: &Usb) {
-        let r = Ocp::nuevo(usb, self.gen.nueva());
+        let r = Ocp::nuevo(usb, self.generacion.nueva());
         r.bits32(PLA, PLA_RCR, RCR_ACEPTA, 0);
-        let _ = inicio::apagar_mac(&r, self.gen);
+        let _ = inicio::apagar_mac(&r, self.generacion);
     }
 }
 

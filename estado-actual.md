@@ -488,17 +488,17 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
 - [ ] 32. Almacenamiento
   - [~] Interfaz común y AHCI de cualquier fabricante; falta FBS ([disco](docs/declaraciones/disco.md), [ctl-almacenamiento-ahci](docs/declaraciones/ctl-almacenamiento-ahci.md))
   - [~] NVMe; faltan multipath, ZNS y CMB/PMR ([nvme](docs/declaraciones/nvme.md), [ctl-almacenamiento-nvme](docs/declaraciones/ctl-almacenamiento-nvme.md))
-  - [ ] IDE/PATA
+  - [~] IDE/PATA y SATA de otros fabricantes ([ide](docs/declaraciones/ctl-almacenamiento-ide.md), [sata-propia](docs/declaraciones/ctl-almacenamiento-sata-propia.md)); falta que `disco` les conceda sus puertos en modo compatible
   - [ ] SDHCI: SD, SDIO y eMMC
   - [ ] Lectores Realtek
-  - [ ] UFS
-  - [ ] USB con UAS
+  - [~] UFS por PCI ([ufs](docs/declaraciones/ctl-almacenamiento-ufs.md)); falta el que llega por ACPI
+  - [~] USB con UAS y Bulk-Only ([uas](docs/declaraciones/ctl-almacenamiento-usb-uas.md), [masa](docs/declaraciones/ctl-almacenamiento-usb-masa.md)); falta que `disco` tome los aparatos USB publicados
   - [ ] Broadcom/LSI MPT
   - [ ] Broadcom/LSI MegaRAID
   - [ ] Microchip/Adaptec
   - [ ] HPE Smart Array
-  - [ ] Intel VMD y RST
-  - [ ] Unidades ópticas
+  - [~] Intel VMD ([intel-vmd](docs/declaraciones/ctl-almacenamiento-intel-vmd.md)); faltan los NVMe de RST en AHCI y los volúmenes RST
+  - [~] Unidades ópticas con ISO 9660 y UDF ([optica](docs/declaraciones/optica.md)); falta el servicio que las use
   - [ ] Cintas
 - [ ] 33. Red por cable
   - [~] Interfaz común y Realtek 8168 ([controlador](docs/declaraciones/controlador.md))
@@ -517,8 +517,8 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [ ] NVIDIA Mellanox ConnectX
   - [ ] Amazon ENA
   - [ ] Google gVNIC
-  - [ ] USB: Realtek RTL815x
-  - [ ] USB: ASIX
+  - [~] USB: Realtek RTL815x ([usb-realtek](docs/declaraciones/ctl-red-usb-realtek.md))
+  - [~] USB: ASIX, SMSC, Davicom, MosChip y Aquantia ([usb-asix](docs/declaraciones/ctl-red-usb-asix.md), [usb-otros](docs/declaraciones/ctl-red-usb-otros.md))
   - [ ] USB: CDC-ECM, CDC-NCM y MBIM
   - [ ] Anclaje de Android y de iPhone
   - [ ] Módems 4G y 5G

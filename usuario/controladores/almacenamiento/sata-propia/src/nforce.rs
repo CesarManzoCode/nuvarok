@@ -77,16 +77,16 @@ impl Nforce {
         }
         let scr = match Registros::bar(&aparato, 5, 0x80) {
             Ok(r) => Acceso::Memoria(r),
-            Err(_) => Acceso::Puertos(buses::puertos::de_bar(&aparato, 5, 0x50)?),
+            Err(_) => Acceso::Puertos(comun_buses::puertos::de_bar(&aparato, 5, 0x50)?),
         };
         let dma = Dma::nuevo(&aparato, 32)?;
         let mut canales = Vec::new();
         for c in 0..2u32 {
             let p = Puertos {
-                ordenes: buses::puertos::de_bar(&aparato, 2 * c, 8)?,
-                control: buses::puertos::de_bar(&aparato, 2 * c + 1, 4)?,
+                ordenes: comun_buses::puertos::de_bar(&aparato, 2 * c, 8)?,
+                control: comun_buses::puertos::de_bar(&aparato, 2 * c + 1, 4)?,
                 desfase_control: 2,
-                motor: Some(buses::puertos::de_bar(&aparato, 4, 16)?),
+                motor: Some(comun_buses::puertos::de_bar(&aparato, 4, 16)?),
                 desfase_motor: 8 * c as u16,
             };
             canales.push(Sff::nuevo(p, Some(&dma))?);

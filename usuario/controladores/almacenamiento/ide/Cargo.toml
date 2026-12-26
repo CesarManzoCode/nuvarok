@@ -14,6 +14,6 @@ bench = false
 [dependencies]
 biblioteca = { path = "../../../biblioteca" }
 controlador = { path = "../../../controlador" }
-buses = { path = "../../../controladores-comun/buses" }
+comun-buses = { path = "../../../controladores-comun/buses" }
 ata = { path = "../../../controladores-comun/ata" }
 disco-ata = { path = "../../../controladores-comun/disco-ata" }

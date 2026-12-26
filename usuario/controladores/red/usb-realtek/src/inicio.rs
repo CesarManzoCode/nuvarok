@@ -77,8 +77,8 @@ const PHY_ESTADO: u16 = 0xa420;
 const PHY_ENERGIA: u16 = 0xa430;
 
 /// El ahorro del PHY sin cable (ALDPS).
-pub fn aldps(r: &Ocp, gen: Gen, si: bool) {
-    if gen == Gen::G8152 {
+pub fn aldps(r: &Ocp, generacion: Gen, si: bool) {
+    if generacion == Gen::G8152 {
         r.phy_poner(PHY_ALDPS_8152, if si { 0x8310 } else { 0x0310 });
         if !si {
             espera::pausa_ms(20);
@@ -211,24 +211,24 @@ fn control_de_flujo(r: &Ocp) {
     r.bits16(USB, 0xd4e8, 0, 0x0002);
 }
 
-fn iniciar_8153b(r: &Ocp, gen: Gen, velocidad: Velocidad) -> Result<(), Fallo> {
-    if matches!(gen, Gen::G8156 | Gen::G8156B) {
+fn iniciar_8153b(r: &Ocp, generacion: Gen, velocidad: Velocidad) -> Result<(), Fallo> {
+    if matches!(generacion, Gen::G8156 | Gen::G8156B) {
         r.bits8(USB, 0xd26b, 0x01, 0);
         r.poner16(USB, 0xd32a, 0);
         r.bits16(USB, 0xcfee, 0, 0x0020);
-        if gen == Gen::G8156B {
+        if generacion == Gen::G8156B {
             r.bits16(USB, 0xb460, 0, 0x0008);
         }
     }
     r.bits16(USB, 0xcfd8, 0x0001, 0);
-    if gen == Gen::G8156B {
+    if generacion == Gen::G8156B {
         esperar_flash(r)?;
     }
     esperar_carga(r)?;
     phy_listo(r)?;
     r.bits16(USB, 0xb460, 0x0001, 0);
     r.poner16(USB, 0xcbfc, 4095);
-    if gen != Gen::G8153B {
+    if generacion != Gen::G8153B {
         r.poner16(USB, 0xd4da, 500);
     }
     r.bits16(USB, 0xd80a, 0x0001, 0);
@@ -236,26 +236,26 @@ fn iniciar_8153b(r: &Ocp, gen: Gen, velocidad: Velocidad) -> Result<(), Fallo> {
     r.bits8(USB, 0xd80a, 0x30, 0);
     r.bits8(USB, 0xcfff, 0x81, 0);
     limpiar_avisos(r);
-    if gen == Gen::G8153B {
+    if generacion == Gen::G8153B {
         anotar_enlace_actual(r);
     }
     if matches!(velocidad, Velocidad::Super | Velocidad::SuperPlus) {
         r.bits16(USB, 0xcfd8, 0, 0x0001);
     }
-    if gen == Gen::G8156B {
+    if generacion == Gen::G8156B {
         control_de_flujo(r);
     }
-    if matches!(gen, Gen::G8156 | Gen::G8156B) {
+    if matches!(generacion, Gen::G8156 | Gen::G8156B) {
         r.bits16(PLA, 0xe0cc, 0x4000, 0);
         anotar_enlace_actual(r);
     } else {
         r.bits16(PLA, 0xe0ca, 0, 0x8000);
     }
     agregacion_rx(r, 0);
-    if gen == Gen::G8156 {
+    if generacion == Gen::G8156 {
         r.bits8(USB, 0xd4b4, 0, 0x02);
     }
-    if gen != Gen::G8153B {
+    if generacion != Gen::G8153B {
         // Velocidad fija por MDIO, no por MMD.
         r.phy_bits(0xa5b4, 0x8000, 0);
     }
@@ -263,7 +263,7 @@ fn iniciar_8153b(r: &Ocp, gen: Gen, velocidad: Velocidad) -> Result<(), Fallo> {
     r.estado("arrancar el RTL8153B/8156")
 }
 
-fn iniciar_8157(r: &Ocp, gen: Gen) -> Result<(), Fallo> {
+fn iniciar_8157(r: &Ocp, generacion: Gen) -> Result<(), Fallo> {
     r.bits8(USB, 0xcffe, 0, 0x08);
     r.bits8(USB, 0xd3ca, 0x01, 0);
     r.bits8(USB, 0xd26b, 0x01, 0);
@@ -288,7 +288,7 @@ fn iniciar_8157(r: &Ocp, gen: Gen) -> Result<(), Fallo> {
     r.bits16(PLA, 0xe0cc, 0x4000, 0);
     anotar_enlace_actual(r);
     // Descriptores de 16 bytes; el 8159 además cierra cada transferencia.
-    agregacion_rx(r, 0x0400 | if gen == Gen::G8159 { 0x0800 } else { 0 });
+    agregacion_rx(r, 0x0400 | if generacion == Gen::G8159 { 0x0800 } else { 0 });
     r.cmd_bits(0x2300, 0x0000, 0x0000_0008, 0);
     r.bits8(USB, 0xd4ae, 0x02, 0);
     r.estado("arrancar el RTL8157/8159")?;
@@ -301,18 +301,18 @@ fn iniciar_8157(r: &Ocp, gen: Gen) -> Result<(), Fallo> {
     r.estado("arrancar el RTL8157/8159")
 }
 
-pub fn iniciar(r: &Ocp, gen: Gen, ver: u16, velocidad: Velocidad) -> Result<(), Fallo> {
-    match gen {
+pub fn iniciar(r: &Ocp, generacion: Gen, ver: u16, velocidad: Velocidad) -> Result<(), Fallo> {
+    match generacion {
         Gen::G8152 => iniciar_8152(r, ver),
         Gen::G8153 => iniciar_8153(r, ver, velocidad),
-        Gen::G8153B | Gen::G8156 | Gen::G8156B => iniciar_8153b(r, gen, velocidad),
-        Gen::G8157 | Gen::G8159 => iniciar_8157(r, gen),
+        Gen::G8153B | Gen::G8156 | Gen::G8156B => iniciar_8153b(r, generacion, velocidad),
+        Gen::G8157 | Gen::G8159 => iniciar_8157(r, generacion),
     }
 }
 
 /// Detiene el emisor y el receptor.
-pub fn apagar_mac(r: &Ocp, gen: Gen) -> Result<(), Fallo> {
-    match gen {
+pub fn apagar_mac(r: &Ocp, generacion: Gen) -> Result<(), Fallo> {
+    match generacion {
         Gen::G8157 | Gen::G8159 => r.bits8(PLA, PLA_CR, CR_EMISOR_RECEPTOR, 0),
         Gen::G8156 => {
             r.bits8(PLA, PLA_CR, 0x04, 0);
@@ -330,8 +330,8 @@ pub fn apagar_mac(r: &Ocp, gen: Gen) -> Result<(), Fallo> {
     r.estado("parar el MAC")
 }
 
-fn reiniciar_colas_usb(r: &Ocp, gen: Gen) {
-    if gen.nueva() {
+fn reiniciar_colas_usb(r: &Ocp, generacion: Gen) {
+    if generacion.nueva() {
         for (dir, bits) in [(0x2350, 2), (0x2360, 1), (0x2350, 1), (0x2450, 2), (0x2460, 1), (0x2450, 1)] {
             r.cmd_bits(dir, 0x0000, 0, bits);
         }
@@ -341,8 +341,8 @@ fn reiniciar_colas_usb(r: &Ocp, gen: Gen) {
     }
 }
 
-fn sin_teredo(r: &Ocp, gen: Gen) {
-    if gen == Gen::G8153 || gen == Gen::G8152 {
+fn sin_teredo(r: &Ocp, generacion: Gen) {
+    if generacion == Gen::G8153 || generacion == Gen::G8152 {
         r.bits16(PLA, 0xc0bc, 0x8000 | 0x00fe | 0x0001, 0);
     } else {
         r.poner8(PLA, 0xc0bc, 0xff);
@@ -393,27 +393,27 @@ fn memorias_8152(r: &Ocp, velocidad: Velocidad) -> Result<(), Fallo> {
 
 /// Vacía el MAC y reparte sus memorias para tramas de hasta `trama` bytes (con
 /// cabecera, etiqueta y CRC).
-pub fn memorias(r: &Ocp, gen: Gen, ver: u16, velocidad: Velocidad, trama: u16) -> Result<(), Fallo> {
-    if gen == Gen::G8152 {
+pub fn memorias(r: &Ocp, generacion: Gen, ver: u16, velocidad: Velocidad, trama: u16) -> Result<(), Fallo> {
+    if generacion == Gen::G8152 {
         return memorias_8152(r, velocidad);
     }
-    if gen == Gen::G8153 {
+    if generacion == Gen::G8153 {
         r.escribir_bloque(USB, 0xd490, BYTES_SEIS, &[0; 8]);
     } else {
         r.bits16(USB, 0xcfd8, 0x0001, 0);
     }
     r.bits16(USB, 0xb460, 0x0001, 0);
-    aldps(r, gen, false);
+    aldps(r, generacion, false);
     r.bits16(PLA, PLA_MISC_1, 0, RXDY_CERRADO);
-    sin_teredo(r, gen);
+    sin_teredo(r, generacion);
     r.bits32(PLA, PLA_RCR, RCR_ACEPTA, 0);
-    apagar_mac(r, gen)?;
-    reiniciar_colas_usb(r, gen);
-    tomar_del_reposo(r, !gen.rapida())?;
+    apagar_mac(r, generacion)?;
+    reiniciar_colas_usb(r, generacion);
+    tomar_del_reposo(r, !generacion.rapida())?;
     r.poner16(PLA, PLA_RMS, trama);
-    r.poner8(PLA, 0xe615, if gen.nueva() { 255 } else { 192 });
-    if gen.rapida() {
-        let primero = gen == Gen::G8156;
+    r.poner8(PLA, 0xe615, if generacion.nueva() { 255 } else { 192 });
+    if generacion.rapida() {
+        let primero = generacion == Gen::G8156;
         r.poner16(PLA, 0xc0a6, if primero { 1024 } else { 512 });
         r.poner16(PLA, 0xc0aa, if primero { 2048 } else { 1024 });
         r.poner16(PLA, 0xe618, 8);
@@ -423,18 +423,18 @@ pub fn memorias(r: &Ocp, gen: Gen, ver: u16, velocidad: Velocidad, trama: u16) -
         }
         r.bits16(PLA, 0xc0a2, 0x0fff, 0x0008);
         r.bits16(PLA, 0xe0cc, 0x4000, 0);
-        if !gen.nueva() {
+        if !generacion.nueva() {
             r.bits16(USB, 0xd32a, 0x0300, 0);
         }
         r.poner32(USB, 0xd40c, 0x0060_0400);
     } else {
         r.bits16(PLA, 0xe610, 0, 0x0080);
-        apagar_mac(r, gen)?;
+        apagar_mac(r, generacion)?;
         r.poner32(PLA, 0xc0a0, 0x0008_0002);
         r.poner16(PLA, 0xc0a4, 0x00a0);
         r.poner16(PLA, 0xc0a8, 0x0110);
         r.poner32(PLA, 0xe618, 0x0100_0008);
-        if gen == Gen::G8153B {
+        if generacion == Gen::G8153B {
             r.poner32(USB, 0xd40c, 0x0001_0001);
             r.bits16(PLA, 0xe0cc, 0x4000, 0);
         } else {
@@ -443,19 +443,19 @@ pub fn memorias(r: &Ocp, gen: Gen, ver: u16, velocidad: Velocidad, trama: u16) -
             r.bits16(USB, 0xb426, 0x0002, 0);
         }
     }
-    aldps(r, gen, true);
-    if gen.nueva() {
+    aldps(r, generacion, true);
+    if generacion.nueva() {
         r.bits8(USB, 0xd378, 0, 0x80);
         r.bits16(USB, 0xcd06, 0x8000, 0);
     }
-    if matches!(ver, 0x5c20 | 0x5c30) || matches!(gen, Gen::G8156 | Gen::G8156B) {
+    if matches!(ver, 0x5c20 | 0x5c30) || matches!(generacion, Gen::G8156 | Gen::G8156B) {
         r.bits16(USB, 0xb460, 0, 0x0001);
     }
-    if matches!(gen, Gen::G8153B | Gen::G8156 | Gen::G8156B) {
+    if matches!(generacion, Gen::G8153B | Gen::G8156 | Gen::G8156B) {
         if matches!(velocidad, Velocidad::Super | Velocidad::SuperPlus) {
             r.bits16(USB, 0xcfd8, 0, 0x0001);
         }
-    } else if gen == Gen::G8153 {
+    } else if generacion == Gen::G8153 {
         r.escribir_bloque(USB, 0xd490, BYTES_SEIS, &[0xff; 8]);
     }
     r.estado("preparar las memorias del MAC")

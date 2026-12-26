@@ -98,7 +98,7 @@ RUSTFLAGS="$banderas_comunes -C code-model=kernel -Z stack-protector=strong --cf
 
 echo "== programas"
 RUSTFLAGS="$banderas_comunes" \
-    cargo build --profile "$perfil" -p inicio -p politica-energia -p administrador -p disco -p hibernar -p sonido -p bluetooth -p red -p wifi -p archivos -p usuarios -p usb -p anfitrion -p buses -p catalogo -p depuracion-red -p capas -p respaldo -p hora -p video -p configuracion -p ancla -p sistema -p interprete -p instalador -p escritorio -p aplicaciones -p linux -p distribuciones -p cargador-dinamico --target x86_64-unknown-none \
+    cargo build --keep-going --profile "$perfil" -p inicio -p politica-energia -p administrador -p disco -p hibernar -p sonido -p bluetooth -p red -p wifi -p archivos -p usuarios -p usb -p anfitrion -p buses -p catalogo -p depuracion-red -p capas -p respaldo -p hora -p video -p configuracion -p ancla -p sistema -p interprete -p instalador -p escritorio -p aplicaciones -p linux -p distribuciones -p cargador-dinamico --target x86_64-unknown-none \
     --target-dir target/usuario
 
 usuario="target/usuario/x86_64-unknown-none/$perfil"
@@ -110,7 +110,7 @@ for m in usuario/controladores/*/*/Cargo.toml; do
     modulos+=("ctl-$(basename "$(dirname "$carpeta")")-$(basename "$carpeta")")
 done
 RUSTFLAGS="$banderas_comunes" \
-    cargo build --profile "$perfil" "${modulos[@]/#/--package=}" --target x86_64-unknown-none \
+    cargo build --keep-going --profile "$perfil" "${modulos[@]/#/--package=}" --target x86_64-unknown-none \
     --target-dir target/usuario
 
 echo "== prueba del cargador dinámico"

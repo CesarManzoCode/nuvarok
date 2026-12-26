@@ -38,7 +38,7 @@ pub fn esperar(usb: &Usb, reg: u16, mascara: u32, valor: u32, que: &str) -> Resu
         }
         espera::pausa_ms(1);
     }
-    Err(Fallo::nuevo(Causa::Tiempo, format!("el chip no terminó: {} (registro {:#05x})", que, reg)))
+    Err(Fallo::nuevo(Causa::PlazoVencido, format!("el chip no terminó: {} (registro {:#05x})", que, reg)))
 }
 
 /// Los dos registros por los que se llega al PHY.
