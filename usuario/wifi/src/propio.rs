@@ -843,7 +843,7 @@ impl Radio {
             Akm::Sae => p.pedido.seguridad != 1,
             _ => false,
         };
-        // Los números son los de 802.11 (tabla 9-78): grupo 41, pareja 42, AKM 43 y
+        // Los números son los de 802.11: grupo 41, pareja 42, AKM 43 y
         // política de gestión 31.
         if r.grupo != Some(Cifrado::Ccmp128) {
             return Err(41);
@@ -1139,7 +1139,7 @@ impl Radio {
     pub fn sin_radar(&mut self, ahora: i64) {
         let Some(p) = self.punto.as_ref().filter(|p| p.oyendo != 0) else { return };
         let canal = p.red.canal;
-        self.radares.libre(&canal, ahora);
+        self.radares.libre(&self.region, &canal, ahora);
         if let Err(e) = self.empezar_punto(ahora) {
             self.quejarse("empezar el punto de acceso", e);
             self.quitar_punto();

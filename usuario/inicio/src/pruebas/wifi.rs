@@ -75,7 +75,7 @@ pub fn ejecutar(
     let mut lista = Vec::new();
     informe.probar_con("Tarjetas Wi-Fi (TARJETAS, DETALLE)", |detalle| tarjetas(&prueba.cliente, &mut lista, detalle));
     informe.probar("Redes guardadas: guardar, prioridad y olvidar, sin enseñar la contraseña", || guardadas(&prueba.cliente));
-    informe.probar("Rechazos: tarjeta que no está, contraseña corta y país desconocido", || rechazos(&prueba.cliente));
+    informe.probar("Rechazos: tarjeta que no está, clave WEP imposible y país desconocido", || rechazos(&prueba.cliente));
     for t in lista.iter().filter(|t| t.lista && t.encendida) {
         informe.probar_con("Redes a la vista (SUSCRIBIR, BUSCAR, REDES)", |detalle| redes(&prueba.cliente, t, detalle));
     }
@@ -143,8 +143,8 @@ fn guardadas(c: &Cliente) -> R {
 
 fn rechazos(c: &Cliente) -> R {
     exigir(c.estado(u32::MAX).is_err(), || String::from("aceptó una tarjeta que no existe"))?;
-    let corta = Perfil { ssid: b"nuvarok-prueba".to_vec(), clase: Clase::Personal, contrasena: b"corta".to_vec(), ..Perfil::default() };
-    exigir(c.guardar(&corta).is_err(), || String::from("aceptó una contraseña de 5 letras"))?;
+    let mala = Perfil { ssid: b"nuvarok-prueba".to_vec(), clase: Clase::Wep, contrasena: b"siete77".to_vec(), ..Perfil::default() };
+    exigir(c.guardar(&mala).is_err(), || String::from("aceptó una clave WEP de 7 letras"))?;
     exigir(c.pais("QQ").is_err(), || String::from("aceptó el país QQ, que no existe"))?;
     Ok(dice("pidió tres cosas imposibles", "las tres rechazadas"))
 }

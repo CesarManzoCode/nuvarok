@@ -10,8 +10,10 @@ use crate::region;
 const SEGUNDO: i64 = 1_000_000_000;
 /// Cuánto no se usa un canal tras ver un radar.
 const VEDA: i64 = 30 * 60 * SEGUNDO;
-/// Cuánto vale haberlo oído sin radares.
-const VALE: i64 = 24 * 3600 * SEGUNDO;
+/// Cuánto vale haberlo oído sin radares: en Europa se puede adelantar; en las demás
+/// regiones solo da tiempo de empezar.
+const VALE_ETSI: i64 = 24 * 3600 * SEGUNDO;
+const VALE: i64 = 2 * SEGUNDO;
 
 #[derive(Default)]
 pub struct Radares {
@@ -54,9 +56,10 @@ impl Radares {
         Paso::Oir(if clima { 600_000 } else { 60_000 })
     }
 
-    pub fn libre(&mut self, canal: &Canal, ahora: i64) {
+    pub fn libre(&mut self, region: &Region, canal: &Canal, ahora: i64) {
+        let vale = if region.radar == 2 { VALE_ETSI } else { VALE };
         for m in canal.de_20_mhz() {
-            self.libres.push((m, ahora.saturating_add(VALE)));
+            self.libres.push((m, ahora.saturating_add(vale)));
         }
     }
 
