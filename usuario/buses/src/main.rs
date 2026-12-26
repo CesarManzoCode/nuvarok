@@ -14,6 +14,7 @@ use controlador::catalogo;
 use nv::interfaz::{TipoObjeto, papel};
 use nv::{Canal, Error, Inicio, Recurso, eprintln};
 
+use buses::thunderbolt::Externas;
 use buses::{NOMBRE_CANAL, NOMBRE_CANAL_ADMINISTRADOR, RECURSOS, servir};
 
 nv::programa!(principal);
@@ -32,11 +33,14 @@ fn principal(mut inicio: Inicio) -> i64 {
     else {
         return -(Error::NoEncontrado as i64);
     };
+    if let Some(m) = inicio.tomar_papel(papel::CANAL, Some("red")) {
+        buses::thunderbolt::preparar(Externas { red: Some(Canal::desde_manija(m.manija)), ..Externas::default() });
+    }
     let mut recursos = Vec::new();
     for (_, nombre) in RECURSOS {
         match inicio.tomar_papel(papel::RECURSO, Some(nombre)) {
             Some(m) if m.tipo == Some(TipoObjeto::Recurso) => recursos.push((m.nombre, Recurso::desde_manija(m.manija))),
-            _ => eprintln!("buses: el mensaje inicial no trae el recurso «{}»: sin los SMBus que lo necesitan", nombre),
+            _ => eprintln!("buses: el mensaje inicial no trae el recurso «{}»: sin lo que lo necesita", nombre),
         }
     }
     servir(propio, administrador, Arc::new(catalogo::Cliente::nuevo(catalogo)), recursos, None)

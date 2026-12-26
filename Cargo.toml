@@ -28,6 +28,8 @@ members = [
     "usuario/controladores/*/*",
     # Lo que comparten varios módulos de una familia.
     "usuario/usb-pd",
+    "usuario/usb4",
+    "usuario/controladores-comun/nhi",
     "usuario/controladores-comun/buses",
     "usuario/controladores-comun/intel-gbe",
     "usuario/controladores-comun/usb-anfitrion",

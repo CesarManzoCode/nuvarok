@@ -161,7 +161,9 @@ pub struct EntradaAparato {
     pub revision: u8,
     /// `BusAparato::codigo` (0 y 1 = PCI).
     pub bus: u8,
-    pub _relleno: [u8; 6],
+    /// 1 si una IOMMU traduce su DMA.
+    pub aislado: u8,
+    pub _relleno: [u8; 5],
 }
 
 impl Default for EntradaAparato {
@@ -183,7 +185,8 @@ impl Default for EntradaAparato {
             ruta: [0; LARGO_RUTA],
             revision: 0,
             bus: 0,
-            _relleno: [0; 6],
+            aislado: 0,
+            _relleno: [0; 5],
         }
     }
 }

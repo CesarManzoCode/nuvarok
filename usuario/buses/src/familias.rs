@@ -102,7 +102,7 @@ pub struct Alojada {
 pub static FAMILIAS: &[Alojada] = &[
     Alojada { nombre: "buses", crear: crate::equipo::crear },
     Alojada { nombre: "usbc", crear: crate::enlace_usbc::crear },
-    // Alojada { nombre: "thunderbolt", crear: crate::thunderbolt::crear },
+    Alojada { nombre: "thunderbolt", crear: crate::thunderbolt::crear },
 ];
 
 /// Crea las que se puedan: una que falla no detiene a las otras.

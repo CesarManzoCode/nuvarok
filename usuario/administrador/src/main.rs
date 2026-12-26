@@ -183,6 +183,7 @@ impl Servicio {
                 subsistema_fabricante: info.subsistema_fabricante,
                 subsistema: info.subsistema,
                 revision: info.revision,
+                aislado: u8::from(info.iommu != 0),
                 ..EntradaAparato::default()
             };
             if info.entregado != 0 {

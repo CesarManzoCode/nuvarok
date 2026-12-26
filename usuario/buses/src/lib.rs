@@ -4,7 +4,7 @@
 //! toma el servicio de su familia como a cualquier otro aparato.
 //!
 //! También aloja familias chicas que no piden un proceso propio (`familias`):
-//! hoy USB-C.
+//! USB-C, y Thunderbolt con USB4.
 //!
 //! # Hilos
 //! - El principal (`servicio`) es el único que llama a los controladores.
@@ -33,10 +33,8 @@ mod pines;
 pub mod protocolo;
 mod servicio;
 mod sondeo;
+pub mod thunderbolt;
 pub mod usbc;
-// Thunderbolt y USB4: `thunderbolt.rs`, un `Hospedada` con su `Gestor<Thunderbolt>`.
-// Al agregarlo van aquí `mod thunderbolt;`, su línea en `familias::FAMILIAS` y su
-// nombre en las `familias` del manejador `buses` del anfitrión.
 
 pub use protocolo::{Cliente, NOMBRE_CANAL, NOMBRE_CANAL_ADMINISTRADOR};
 pub use servicio::{Vecino, servir};
@@ -51,5 +49,5 @@ pub const RECURSO_MEMORIA: &str = "memoria-chipset";
 
 /// Lo que hace falta para los controladores del chipset cuyos registros no están
 /// en un BAR (`concesion`).
-pub const RECURSOS: [(TipoRecurso, &str); 2] =
-    [(TipoRecurso::PuertosEs, RECURSO_PUERTOS), (TipoRecurso::MemoriaFisica, RECURSO_MEMORIA)];
+pub const RECURSOS: [(TipoRecurso, &str); 3] =
+    [(TipoRecurso::PuertosEs, RECURSO_PUERTOS), (TipoRecurso::MemoriaFisica, RECURSO_MEMORIA), (TipoRecurso::Acpi, thunderbolt::RECURSO_ACPI)];

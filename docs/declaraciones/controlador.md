@@ -270,6 +270,9 @@ impl ControladorRed for Ejemplo {
   [intel-gbe](intel-gbe.md).
 - `ctl-usbc-ucsi-acpi`, `-ccgx`, `-tcpci`, `-rt1711h`, `-fusb302` y `-tps6598x`: los
   puertos USB-C. Lo que hacen: [usbc](usbc.md).
+- `ctl-thunderbolt-intel-discreto`, `ctl-thunderbolt-intel-integrado` y
+  `ctl-thunderbolt-generico` (clase 0C0340: AMD, ASMedia y los que vengan), sobre
+  `usuario/controladores-comun/nhi`. Lo que hacen: [usb4](usb4.md).
 
 ## Se toca libremente
 Los módulos (menos lo protegido), los textos, y agregar reglas, ayudas o familias.
@@ -284,7 +287,7 @@ Las cuatro zonas protegidas. Tampoco el nombre `nuvarok_modulo` ni las opciones 
   comprueba antes que la familia de la ficha sea la suya.
 
 ### Lo que falta
-- Tienen trait `red`, `buses` y `usbc`. Las demás familias son un archivo con su
+- Tienen trait `red`, `buses`, `usbc`, `usb` y `thunderbolt`. Las demás familias son un archivo con su
   propósito: un módulo suyo no se puede escribir hasta ponerlo.
 - `remoto` no tiene HDA ni Bluetooth; el de USB es de su servicio.
 - `disco`, `usb`, `sonido` y `video` no cargan módulos: usan sus controladores de siempre.

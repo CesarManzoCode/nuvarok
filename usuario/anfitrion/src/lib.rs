@@ -286,9 +286,9 @@ pub static MANEJADORES: [Manejador; 6] = [
         archivo: "buses.elf",
         canal_administrador: buses::NOMBRE_CANAL_ADMINISTRADOR,
         usa: ninguno,
-        familias: &[Buses::NOMBRE, "usbc"],
+        familias: &[Buses::NOMBRE, "usbc", "thunderbolt"],
         cuando: Cuando::ConAparato,
-        cliente_de: None,
+        cliente_de: Some(red::NOMBRE_CANAL),
         recursos: &buses::RECURSOS,
         archivos: ningun_archivo,
         servir: servir_buses,
@@ -350,7 +350,10 @@ fn servir_video(canal: Canal, administrador: Option<Canal>, _propios: Propios, e
 
 fn servir_buses(canal: Canal, administrador: Option<Canal>, propios: Propios, enlaces: Enlaces) -> i64 {
     match (administrador, enlaces.catalogo) {
-        (Some(a), Some(c)) => buses::servir(canal, a, c, enlaces.recursos, Some(propios)),
+        (Some(a), Some(c)) => {
+            buses::thunderbolt::preparar(buses::thunderbolt::Externas { red: enlaces.servicio, ..Default::default() });
+            buses::servir(canal, a, c, enlaces.recursos, Some(propios))
+        }
         (None, _) => sin_administrador("buses"),
         (_, None) => {
             eprintln!("buses: el anfitrión no tiene una conexión con el catálogo de controladores: el servicio no arranca");
