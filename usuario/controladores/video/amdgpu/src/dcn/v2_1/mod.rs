@@ -563,7 +563,7 @@ impl MotorPantalla {
             relojes::dpp_entero(p, *i);
         }
         salida::bloquear(p, otg)?;
-        let r = (|| {
+        let r = (|| -> R<()> {
             salida::sincronia(p, otg, &t, &s);
             for (i, plano, e) in &puestos {
                 tuberia::programar(p, *i, plano, e, &destino)?;
