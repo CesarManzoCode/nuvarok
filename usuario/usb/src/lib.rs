@@ -1,7 +1,6 @@
 //! USB de modo usuario: el protocolo del servicio `usb` y su cliente.
 //!
-//! El servicio (`main.rs`) maneja los controladores xHCI de la máquina (USB 2
-//! y USB 3), enumera lo que se conecta (también detrás de concentradores),
+//! El servicio (`main.rs`) maneja los controladores USB de la máquina, enumera lo que se conecta (también detrás de concentradores),
 //! maneja teclados y ratones HID y atiende a sus clientes por canales. Esta
 //! parte la comparten el servicio y sus clientes.
 //!
@@ -50,8 +49,8 @@ mod clases;
 mod descriptores;
 mod dma;
 mod error;
-mod hub;
 mod manejador;
+mod nucleo;
 mod xhci;
 
 pub use almacen::{
@@ -162,7 +161,7 @@ pub mod boton {
 
 /// `EntradaUsb::tipo`.
 pub mod tipo_entrada {
-    /// Un controlador xHCI.
+    /// Un controlador USB.
     pub const CONTROLADOR: u8 = 0;
     /// Un aparato USB.
     pub const APARATO: u8 = 1;

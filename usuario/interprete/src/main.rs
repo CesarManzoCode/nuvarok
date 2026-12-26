@@ -15,6 +15,7 @@ mod equipo;
 mod gestion;
 mod linux;
 mod shell;
+mod wifi_ordenes;
 
 use biblioteca as nv;
 use entorno::Sesion;

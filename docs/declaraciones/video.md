@@ -2,71 +2,56 @@
 id: video
 tipo: declaracion
 capa: pieza
-codigo: usuario/video/src/lib.rs, usuario/video/src/main.rs, usuario/video/src/servicio.rs, usuario/video/src/servicio/, usuario/video/src/base/, usuario/video/src/protocolo.rs, usuario/video/src/protocolo/, usuario/video/src/cliente.rs
-depende_de: [comun, biblioteca, administrador, aparatos, consola, llamadas, video-atom, video-edid, video-pantalla, video-gpu, video-aceleracion, video-dibujo, sonido]
+codigo: usuario/video/src/lib.rs, usuario/video/src/main.rs, usuario/video/src/servicio.rs, usuario/video/src/servicio/, usuario/video/src/protocolo.rs, usuario/video/src/protocolo/, usuario/video/src/cliente.rs, usuario/video/src/cliente/, usuario/video/src/codec.rs
+depende_de: [comun, biblioteca, administrador, controlador, catalogo, pantalla, aparatos, consola, llamadas, sonido]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-031, D-035, D-052]
 errores: [E-193, E-201, E-272, E-288]
 zonas_protegidas:
-  - ruta: usuario/video/src/base/memoria.rs#Vram
-    huella: ""
-    motivo: "Reparte la memoria de video apartando lo que usa el firmware: un tramo mal apartado pisa la imagen a la vista, la tabla de descubrimiento o la zona del procesador de seguridad."
   - ruta: usuario/video/src/servicio/salida.rs#liberar_pantalla
     huella: ""
     motivo: "El orden en que se devuelve la pantalla (hardware, PantallaCambiar, manija): otro orden deja la consola del núcleo dibujando donde no se ve."
-  - ruta: usuario/video/src/servicio/arranque.rs#arrancar
-    huella: ""
-    motivo: "Las reservas de la memoria de video se hacen antes de la primera asignación; ninguna etapa arrastra a las que no dependen de ella."
 ---
 
 # video
 
-Manejador de video de modo usuario para la gráfica Radeon integrada
-(`usuario/video`): la base, el servicio y su protocolo. La pantalla, el motor
-gráfico, la aceleración, el dibujo, el BIOS, los datos del monitor y el audio
-de la salida son otras partes con su propia declaración
-([video-pantalla](video-pantalla.md), [video-gpu](video-gpu.md),
-[video-aceleracion](video-aceleracion.md), [video-dibujo](video-dibujo.md),
-[video-atom](video-atom.md), [video-edid](video-edid.md),
-[sonido](sonido.md)). Investigación: [I-048](../investigacion/propia/I-048.md).
+El servicio de las gráficas (`usuario/video`) y su protocolo con el escritorio y los
+programas. No conoce ninguna gráfica: cada una es un módulo de la familia `video`
+([controlador](controlador.md)), y lo que sirve a varias está en la biblioteca
+[pantalla](pantalla.md). Módulos: [ctl-video-amdgpu](ctl-video-amdgpu.md).
+Investigación: [I-048](../investigacion/propia/I-048.md),
+[I-073](../investigacion/externa/I-073.md),
+[I-085](../investigacion/externa/I-085.md).
 
 ## Qué hace y qué promete
 
 ### Mensaje inicial (`lib.rs`)
-`papel::CANAL` `video` (servicio) y `aparatos` (conexión con el
-administrador); `papel::RECURSO` `pantalla` (`PantallaObtener`,
-`PantallaCambiar`), `memoria-fisica` (la sombra del BIOS) y `energia`;
-`papel::PROGRAMA` `gpu-*.bin` (microcódigo). Corre como programa propio o en el
+`papel::CANAL` `video` (servicio), `aparatos` (conexión con el administrador) y
+`catalogo` (conexión con el [catálogo](catalogo.md)); `papel::RECURSO` `pantalla`
+(`PantallaObtener`, `PantallaCambiar`), `memoria-fisica` (la sombra del BIOS; se le da
+una copia a cada módulo en `Contexto::recursos`), `puertos-video` (los puertos de E/S; al
+módulo de una gráfica VGA, clase 03 subclase 00, le llega una copia como `puertos`) y `energia`; `papel::PROGRAMA`
+`gpu-*.bin` (microcódigo de la Cezanne). Corre como programa propio o en el
 [anfitrion](anfitrion.md) si la gráfica comparte grupo de aislamiento con otro
 manejador; en la máquina de César la gráfica está sola en el suyo.
 
-### Base (`base/`)
-- `aparato`: comprueba que es de AMD, mapea BAR 0 (memoria de video visible),
-  BAR 2 (campanas, sin caché) y BAR 5 (registros), dominio de DMA, bus maestro
-  y MSI. No reinicia la gráfica: compartiría puente con el USB y el sonido.
-- `descubrimiento`: lee la tabla del final de la memoria de video (por el BAR 0
-  o por el índice MM) y la valida entera (firmas y sumas); de ella salen las
-  bases y versiones de cada bloque. No hay direcciones de registros fijas salvo
-  las que hacen falta para leerla.
-- `registros` (`Mmio`, implementa `interfaz::Registros`): por el BAR 5 y, fuera
-  de él, por el par índice/dato de NBIF. Un bloque que la tabla no trae se lee
-  como todo unos y queda anotado en el informe.
-- `bios`: la sombra de 0xC0000; si no valida (firma, largo, suma, tablas), la
-  ROM de expansión del aparato si el firmware la dejó encendida, y el principio
-  de la memoria de video. Si ninguna vale, dice por qué cada una.
-- `memoria` (`Memorias`, implementa `MemoriaVideo`): memoria de video de la
-  parte que se ve por el BAR 0, apartando lo del firmware (desde el principio
-  hasta el fin de la imagen encendida y al menos 16 MiB), lo que el BIOS
-  reserva y los últimos 16 MiB; memoria del sistema contigua si se puede,
-  fijada en el dominio de DMA y puesta en la GART.
-
-### Arranque (`servicio/arranque.rs`)
-Aparato, tabla, BIOS, memoria de video, pantalla (sin apagar nada), DMA, GART,
-MSI, motor gráfico (con sus etapas), aceleración (por el procesador si no hay
-motor) y dibujo. Cada etapa deja «bien» o «FALLO» con su causa en el informe.
-Si la salida del firmware tiene un monitor con audio y su señal lo lleva (HDMI o
-DisplayPort; en la máquina de César el firmware la deja como DVI, que no), se
-enciende su audio (lo
-usa [sonido](sonido.md)).
+### Las gráficas (`servicio/graficas.rs`)
+- Por cada aparato al que el catálogo le da un módulo de la familia, se carga y se
+  arranca en un hilo aparte. Se esperan 10 s como mucho antes de atender.
+- La **principal** es la que ya muestra algo; si ninguna, la que tiene un monitor. Un cliente
+  elige otra con `PRINCIPAL` mientras nadie tenga la pantalla ni superficies. Las demás
+  quedan en marcha y se usan por su número (ver «Varias pantallas y gráficas»).
+- Las que no son PCI (USB, virtio, VMBus) las da el gestor común de
+  [controlador](controlador.md), con los buses que él sepa entregar; no reciben recursos.
+- **Sin ninguna, la pantalla del firmware** (`servicio/heredada.rs`): un conector, un
+  modo, superficies en memoria del sistema; mostrar es copiar, y no hay 2D, cursor,
+  plano ni gama. Si después queda lista una gráfica, se pasa a ella cuando nadie
+  sea dueño de la pantalla ni tenga superficies.
+- Si la principal se retira, deja de contestar o no vuelve de dormir, se suelta con
+  todo lo suyo, se sigue con otra o con la del firmware, se avisa `RECUPERADO`
+  (`a` = 1) y se vuelve a pedir cada 2 s, 5 veces. Los clientes toman la pantalla de nuevo.
+- El firmware `amdgpu/green_sardine_*.bin` sale de los `gpu-*.bin` del mensaje inicial y
+  todo lo demás del catálogo: el paquete grande está en el USB y esperarlo retrasaría la
+  primera imagen.
 
 ### La pantalla y el núcleo
 - El dueño de la pantalla es una conexión (`TOMAR`). Mientras lo es, el
@@ -82,20 +67,18 @@ usa [sonido](sonido.md)).
   lo ya leído (desde el 2026-12-23, sin probar en la máquina real).
 - Después de soltar, con la consola ya dibujada, se comprueba que haya imagen; si
   todo sale negro, la salida se enciende de nuevo.
-- Al soltar (`SOLTAR` o al cerrarse la conexión): audio apagado, cursor y
-  plano fuera, `MotorPantalla::restaurar`, `PantallaCambiar(0)` y la manija.
+- Al soltar (`SOLTAR` o al cerrarse la conexión): audio apagado,
+  `ControladorVideo::restaurar` (quita cursor y plano), `PantallaCambiar(0)` y la manija.
 - El audio de la salida se apaga antes de cambiar de modo o de salida y se
   enciende después; una superficie no se libera mientras la pantalla pueda
-  seguir leyéndola (`cambio_pendiente`).
+  seguir leyéndola (`terminar_cambio`).
 
-### Interrupciones y motores
-La interrupción MSI llega al puerto del servicio: los sucesos de pantalla van
-a la pantalla (el blanqueo avisa a los suscritos a vsync; otro suceso hace
-mirar los conectores) y los de los motores a `dibujo`. Si el aviso de blanqueo
-no llega en 200 ms, se sondea cada cuadro. Cada medio segundo se buscan motores
-colgados (`Gpu::vigilar`) y conexiones de monitor. Tras recuperar un motor (lo
-haga el servicio o `dibujo`), la aceleración se prepara otra vez y las vallas
-entregadas antes se contestan como perdidas en vez de darlas por hechas.
+### Avisos y motores
+Los avisos de cada gráfica llegan al puerto del servicio y los atiende su módulo, que
+contesta con `Suceso`s: conectores, vsync, recuperado o un texto. Si el aviso de blanqueo
+no llega en 200 ms, se sondea cada cuadro. Cada medio segundo se miran los conectores y
+se llama a `vigilar`, donde el módulo busca motores colgados. Una valla o un trabajo
+perdido por un cuelgue falla: no se da por hecho.
 
 ### Protocolo (`protocolo.rs`)
 Conectores, EDID, modos, estado, dueño, modo, superficies en memoria de video o
@@ -107,24 +90,59 @@ recuperado), las cinco operaciones 2D con sus vallas, los trabajos de clientes
 comprobaciones de cada parte, energía y conectar. `cliente.rs` es su cliente.
 Lo que una conexión crea se suelta al cerrarse.
 
+### Varias pantallas y gráficas
+(`servicio/varias.rs`, `protocolo/varias.rs`, `cliente/varias.rs`; 2026-12-26, escrito, sin
+compilar ni probar.)
+- Una pantalla es (gráfica, conector). `GRAFICAS` y `PANTALLAS` dicen qué hay y qué sabe cada
+  una; `EDID_DE` y `MODOS_DE`, lo del monitor.
+- `CAMBIAR` lleva una lista de `CambioPantalla` (señal, planos, cursor, gama, matriz, frecuencia
+  variable) y entra entera o nada; `Cliente::comprobar` solo pregunta. Entra ya, en vsync, con
+  aviso (`ENTRO` con la marca) o a mitad de cuadro. Entre gráficas distintas no hay un mismo
+  blanqueo: van una tras otra, la principal al final, y si una falla las anteriores vuelven.
+- Lo que la gráfica no anunció en `Capacidades` se rechaza antes de llegar al módulo.
+- Lo puesto se guarda por pantalla y se repone tras dormir, un cuelgue o reconectar el monitor.
+- El núcleo sigue una sola pantalla: la primera que se encendió en la principal. Si se apaga,
+  pasa a otra encendida de la misma gráfica.
+- Cada superficie es de una gráfica. `IMPORTAR` la da a otra sin copiarla, si esa sabe usar
+  memoria ajena; `cliente::varias::Puente` elige entre eso y copiar.
+- `BRILLO` (paneles), `MEDIDAS`, `PERFIL`, `REINICIAR` y `VSYNC_DE`. Avisos: `PANTALLAS`,
+  `GRAFICAS`, `CUADRO`, `ENTRO`, `RECUPERADA`.
+- `CORRIENTE` apaga una PCI que no sea la principal y que nadie use: suelta su módulo y la deja
+  en D3 con alimentación. Encenderla la arranca de nuevo.
+
+### Video comprimido (`servicio/codecs.rs`, `codec.rs`)
+`CODECS` dice qué normas lee y escribe cada gráfica (H.264, HEVC, VP9, AV1). El cliente da una
+memoria, la cinta, por donde van los bytes. `video::codec` es lo que usa un programa: con
+`Decodificador` y `Codificador` no distingue si lo hace la gráfica o un códec por programa
+(`PorPrograma`), que da él. (2026-12-26, escrito, sin compilar ni probar.)
+
 ### Energía
-Al dormir termina lo pendiente, apaga el audio, suspende el motor, deja un
-testigo en la memoria de video y guarda la tabla de la GART. Al volver:
-- si el testigo sigue (S3 o suspensión cancelada), el motor se reanuda;
-- si no (hibernación), se repone la tabla de la GART, se vuelve a leer la
-  pantalla y el motor y el dibujo se crean de nuevo: los espacios de los
-  clientes y lo que había en la memoria de video se pierden.
+Al dormir termina lo pendiente, apaga el audio y suspende cada gráfica; al volver las
+reanuda. Si el módulo dice `retomado`, se perdieron los espacios de los clientes y lo
+que había en la memoria de video.
 En los dos casos se vuelve a programar el modo fijado (o el del firmware) y se
 avisa `RECUPERADO` (`a` = 1 si se perdió la memoria de video).
 
 Los avisos de un suscriptor lento se guardan en su buzón y salen cuando hay lugar, menos el vsync, que lo repone el siguiente. ([E-288](../errores/E-288.md); 2026-12-23, escrito, sin probar en la máquina real).
 
+## Cómo se agrega una gráfica
+1. Crear `usuario/controladores/video/<nombre>`, paquete `ctl-video-<nombre>`, como dice
+   «Cómo se agrega un controlador» en [controlador](controlador.md). Otra AMD no lleva
+   módulo nuevo: se agrega en [ctl-video-amdgpu](ctl-video-amdgpu.md).
+2. En `modulo!`: `familia: Video`, sus reglas y su firmware. `iniciar` toma el aparato y
+   lee lo que dejó el firmware **sin apagarlo**.
+3. Implementar `ControladorVideo` (`usuario/controlador/src/familias/video.rs`): lo mínimo
+   lo dice su encabezado. Lo que la gráfica no haga se deja como está: contesta
+   `NoSoportado`, y `Capacidades` no lo anuncia.
+4. Para el monitor, usar [pantalla](pantalla.md): el módulo solo pone `Ddc` (una
+   transferencia I²C), `Aux` (una transacción) y `Transmisor` (los carriles).
+5. Escribir `ctl-video-<nombre>.md`. El servicio, el protocolo y el escritorio no se tocan.
+
 ## Se toca libremente
 Textos del informe, operaciones nuevas del protocolo y plazos.
 
 ## No tocar sin revisar
-- `base/memoria.rs#Vram`, `servicio/salida.rs#liberar_pantalla` y
-  `servicio/arranque.rs#arrancar`: ver las zonas protegidas.
+- `servicio/salida.rs#liberar_pantalla`: ver las zonas protegidas.
 
 ## Dónde tener más cuidado
 - **Si el núcleo cae, lo que está encima de la imagen queda encima:** el cursor,
@@ -138,6 +156,26 @@ Textos del informe, operaciones nuevas del protocolo y plazos.
   la paciencia de un cliente ([E-201](../errores/E-201.md)).
 - Los errores de las partes llegan al cliente completos; una causa de más de
   12 KiB solo queda entera en el informe.
+
+### Lo que falta
+- El módulo por catálogo y la pantalla del firmware: escritos el 2026-12-25, sin compilar
+  ni probar.
+- Todo lo del 2026-12-26: sin compilar ni probar.
+- **Quitarle la alimentación a la dedicada** (`_PR3`, métodos de cada fabricante): se pierde su
+  configuración PCI y el núcleo no la repone desde ahí. Hoy `CORRIENTE` baja a D3 con
+  alimentación, y `apagada` gasta más que en otros sistemas. Lo que se conecte a una apagada
+  no se ve.
+- Conmutar el panel entre dos gráficas: el panel es de la que lo tenga cableado.
+- Las de USB, virtio y VMBus dependen de que el gestor común entregue ese bus; al que no sabe
+  contesta que no está soportado. Sus módulos no reciben recursos.
+- **Hyper-V:** su módulo necesita un tramo libre de los rangos de memoria de aparatos de VMBus,
+  con su dirección física, alineado a 1 MiB. Nadie se lo da
+  ([I-085](../investigacion/externa/I-085.md)).
+- Brillo de monitores externos (DDC/CI): `BRILLO` solo sirve en paneles.
+- Códecs por programa: ninguno. Sin una gráfica que sepa la norma, contesta que no hay.
+- Un cuadro codificado que no cabe en la cinta se pierde: el trabajo se toma una vez.
+- Con la pantalla del firmware, escribir en la superficie a la vista no se ve hasta el
+  siguiente `MOSTRAR`.
 
 ## Pruebas
 La sección «video» de [inicio](inicio.md) ejercita el servicio por su canal y

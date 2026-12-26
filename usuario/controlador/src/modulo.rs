@@ -9,7 +9,7 @@ use core::any::Any;
 use core::sync::atomic::AtomicUsize;
 
 use biblioteca as nv;
-use nv::{Aparato, eprintln};
+use nv::{Aparato, Recurso, eprintln};
 use paquete_controladores::ficha::Cabecera;
 
 use crate::avisos::Avisos;
@@ -152,6 +152,9 @@ pub struct Contexto {
     pub avisos: Avisos,
     pub firmware: Firmware,
     pub diario: Diario,
+    /// Recursos del núcleo que el servicio de la familia entrega además del
+    /// aparato, por su nombre (en `video`, «memoria-fisica»). Los más no traen.
+    pub recursos: Vec<(String, Recurso)>,
 }
 
 /// Una familia de controladores: cómo se llama y qué trait implementan los

@@ -1,5 +1,5 @@
 //! Cómo se lanzan los manejadores de aparatos (`disco`, `usb`, `red`,
-//! `sonido`, `video`, `buses`): los que manejan aparatos de un mismo grupo de aislamiento de la
+//! `sonido`, `video`, `buses`, `wifi`): los que manejan aparatos de un mismo grupo de aislamiento de la
 //! IOMMU corren juntos en un `anfitrion`, que es el único dueño del grupo; los
 //! demás corren como programa propio.
 //!
@@ -13,6 +13,7 @@
 //! entrega el canal que quedó guardado. Las secciones siguen ejercitando cada
 //! manejador por su canal de servicio, igual que cuando corría solo.
 
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::sync::Arc;
@@ -40,6 +41,10 @@ struct Corriendo {
     lanzado: Lanzado,
 }
 
+/// Le da a un servicio que corre el extremo de una conexión que un cliente suyo ya
+/// tiene.
+pub type Unir = Box<dyn Fn(&Canal) -> Result<(), Falla> + Send>;
+
 /// El reparto de los manejadores en procesos y lo que ya se lanzó.
 pub struct Manejadores {
     /// Conjuntos de manejadores por proceso (`anfitrion::planificar`).
@@ -51,6 +56,11 @@ pub struct Manejadores {
     /// El catálogo de controladores, para los que usan módulos.
     catalogo: Option<Arc<Catalogo>>,
     asignador: Asignador,
+    /// Los servicios de los que otros manejadores son clientes, desde `ya_corre`.
+    servicios: Vec<(&'static str, Unir)>,
+    /// Los extremos de los que todavía no corren: sus clientes van en un anfitrión
+    /// que arrancó antes.
+    por_unir: Vec<(&'static str, Canal)>,
 }
 
 /// Lo que recibe una sección cuando pide su manejador.
@@ -103,6 +113,8 @@ impl Manejadores {
             canales: Vec::new(),
             asignador: Asignador::nuevo(catalogo.clone()),
             catalogo,
+            servicios: Vec::new(),
+            por_unir: Vec::new(),
         }
     }
 
@@ -205,8 +217,8 @@ impl Manejadores {
     /// Como `tomar`, para un manejador que es cliente de otro (`Manejador::cliente_de`,
     /// `usb` de `red`): `conectar_servicio` abre una conexión con el servicio de
     /// ese otro, y solo se llama si el manejador corre como programa propio (se la
-    /// pasa en su mensaje inicial). Si corre en un anfitrión con el otro, el
-    /// anfitrión los une él mismo y no se llama.
+    /// pasa en su mensaje inicial). Si corre en un anfitrión, los une el anfitrión
+    /// o, si el otro está en otro proceso, `ya_corre`.
     pub fn tomar_con_servicio(
         &mut self,
         ctx: &Ctx,
@@ -241,6 +253,32 @@ impl Manejadores {
         } else {
             self.lanzar_anfitrion(ctx, programas, conexion(administrador)?, indice, conjunto)
         }
+    }
+
+    /// El servicio `nombre` ya corre y `unir` le da conexiones; con `None`, no
+    /// corre y sus clientes lo ven cerrado.
+    pub fn ya_corre(&mut self, nombre: &'static str, unir: Option<Unir>) -> Result<(), Falla> {
+        let mut resultado = Ok(());
+        for (_, canal) in self.por_unir.extract_if(.., |(s, _)| *s == nombre) {
+            if let Some(f) = unir.as_ref().and_then(|u| u(&canal).err()) {
+                resultado = Err(f);
+            }
+        }
+        if let Some(u) = unir {
+            self.servicios.push((nombre, u));
+        }
+        resultado
+    }
+
+    /// El extremo de cliente de una conexión con `servicio`. Si todavía no corre, lo
+    /// que se le pida espera en el canal hasta `ya_corre`.
+    fn enlazar(&mut self, servicio: &'static str) -> Result<Canal, Falla> {
+        let (nuestro, suyo) = Canal::crear().en("CanalCrear")?;
+        match self.servicios.iter().find(|(s, _)| *s == servicio) {
+            Some((_, unir)) => unir(&suyo)?,
+            None => self.por_unir.push((servicio, suyo)),
+        }
+        Ok(nuestro)
     }
 
     /// Una conexión con el catálogo para el proceso, si alguno de los suyos usa
@@ -402,6 +440,15 @@ impl Manejadores {
             entregar_lo_suyo(ctx, programas, i, &mut entregas)?;
         }
         self.entregar_catalogo(&conjunto, &mut entregas)?;
+        // Los que son clientes de un servicio que corre en otro proceso.
+        for &i in &conjunto {
+            if let Some(servicio) = MANEJADORES[i].cliente_de
+                && !conjunto.iter().any(|&j| MANEJADORES[j].nombre == servicio)
+            {
+                let manija = self.enlazar(servicio)?.en_manija();
+                entregas.push(Entrega { manija, papel: papel::CANAL, indice: i as u32, nombre: anfitrion::enlace_de(MANEJADORES[i].nombre) });
+            }
+        }
         let inicio = Instante::ahora();
         let archivo = Archivo { nombre: anfitrion::ARCHIVO, memoria: &programa.memoria, desplazamiento: 0, largo };
         let lanzado = lanzar(ctx.grupo()?, anfitrion::NOMBRE_PROCESO, &archivo, &[], entregas)

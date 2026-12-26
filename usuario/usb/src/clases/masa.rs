@@ -45,10 +45,11 @@ use core::fmt;
 
 use biblioteca::tiempo::{Duracion, Instante};
 
+use controlador::familias::usb::Fin;
+
 use super::{Clase, Completada, ContextoClase, InfoDispositivo, Manejador, Reclamo};
 use crate::descriptores::{ConfiguracionUsb, SolicitudControl, TipoTransferencia, solicitud, tipo_solicitud};
 use crate::error::{ErrorUsb, R};
-use crate::xhci::regs::{codigo, nombre_codigo};
 
 const CLASE_ALMACENAMIENTO: u8 = 0x08;
 const SUBCLASE_SCSI: u8 = 0x06;
@@ -370,7 +371,7 @@ fn texto_ascii(b: &[u8]) -> String {
 }
 
 fn describir(c: &Completada) -> String {
-    format!("código de finalización {} ({}), {} bytes transferidos", c.codigo, nombre_codigo(c.codigo), c.transferidos)
+    format!("terminó con {}, {} bytes transferidos", c.texto(), c.transferidos)
 }
 
 impl Masa {
@@ -677,7 +678,7 @@ impl Masa {
                     self.actual = Some(ev);
                     return;
                 }
-                if c.codigo != codigo::STALL {
+                if c.fin != Fin::Rechazo {
                     ev.fase = Fase::Datos;
                     self.roto(ctx, ev, format!("la etapa de datos falló: {}", describir(&c)));
                     return;
@@ -699,7 +700,7 @@ impl Masa {
                 self.actual = Some(ev);
             }
             Fase::Csw => {
-                if c.codigo == codigo::STALL && !ev.csw_repetido {
+                if c.fin == Fin::Rechazo && !ev.csw_repetido {
                     ev.csw_repetido = true;
                     if let Err(e) = self.limpiar_halt(ctx, self.entrada) {
                         self.roto(ctx, ev, format!("STALL al leer el CSW y no se pudo limpiar: {}", e));

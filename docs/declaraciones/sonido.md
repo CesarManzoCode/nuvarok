@@ -3,26 +3,26 @@ id: sonido
 tipo: declaracion
 capa: pieza
 codigo: usuario/sonido
-depende_de: [comun, biblioteca, aparatos, administrador, programas, llamadas, energia, video]
-decisiones: [D-011, D-012, D-021, D-029, D-030, D-035, D-045, D-052, D-059]
-errores: [E-009, E-023, E-045, E-046, E-186, E-187, E-188, E-189, E-190, E-288]
+depende_de: [comun, biblioteca, aparatos, administrador, programas, llamadas, energia, video, controlador, catalogo, codec-hda, ctl-sonido-hda]
+decisiones: [D-011, D-012, D-021, D-029, D-030, D-035, D-045, D-052, D-059, D-061]
+errores: [E-009, E-023, E-045, E-046, E-186, E-187, E-188, E-189, E-190, E-288, E-314]
 zonas_protegidas:
-  - ruta: usuario/sonido/src/controlador.rs#reiniciar
+  - ruta: usuario/controladores/sonido/hda/src/controlador_hda.rs#reiniciar
     huella: ""
     motivo: "Orden de reinicio del controlador: CORB, RIRB e interrupciones apagados, CRST en 0 y esperar a que lea 0, CRST en 1 y esperar a que lea 1, esperar a los códecs (STATESTS) y recién entonces encender UNSOL. Cambiar el orden deja códecs sin avisar o respuestas que llegan a un CORB y un RIRB que todavía no están armados."
-  - ruta: usuario/sonido/src/flujo.rs#actualizar
+  - ruta: usuario/controladores/sonido/hda/src/flujo.rs#actualizar
     huella: ""
     motivo: "Mantiene la posición del DMA, cuenta los vacíos, pone a cero lo ya sonado (detrás de la guarda), devuelve la escritura delante del DMA en un límite de cuadro tras un vacío y detecta el DMA atascado. Si se limpia delante de la guarda se pisa lo que el FIFO del controlador todavía está trayendo; si no se limpia, un cliente atrasado produce un eco del búfer; si la escritura queda en medio de un cuadro, los canales se cruzan (E-190)."
   - ruta: usuario/sonido/src/mezcla.rs#mezclar
     huella: ""
     motivo: "La posición que ve cada cliente sale de las marcas (hasta dónde del anillo llega lo ya tomado de cada flujo) y la mezcla solo espera a un cliente atrasado mientras quedan más de 20 ms por sonar. Cambiarlo da posiciones que adelantan al altavoz, vacíos falsos o silencio en todos por uno."
-  - ruta: usuario/video/src/audio.rs#encender
+  - ruta: usuario/controladores/video/amdgpu/src/dcn/v2_1/audio.rs#encender
     huella: ""
     motivo: "Las muestras van silenciadas hasta que el reloj, el formateador y el extremo están programados, y la presencia del extremo se apaga antes de escribirlo y se enciende al final: es lo que hace que el códec avise con los datos completos."
-  - ruta: usuario/sonido/src/ruta.rs#aplicar_volumen
+  - ruta: usuario/controladores-comun/codec-hda/src/ruta.rs#aplicar_volumen
     huella: ""
     motivo: "Tope de volumen: el amplificador que lleva el volumen nunca pasa de 0 dB (el valor crudo máximo es el desplazamiento del amplificador) y los demás van a 0 dB. Subir el tope deja pasar ganancia positiva a los audífonos y altavoces de César."
-  - ruta: usuario/sonido/src/memoria_dma.rs#vaciar_cache
+  - ruta: usuario/controladores/sonido/hda/src/memoria_dma.rs#vaciar_cache
     huella: ""
     motivo: "El DMA del controlador no se supone coherente con la caché del procesador (el aparato puede ir sin espionaje): lo que se escribe para el aparato se vacía de la caché después, y lo que el aparato escribió se invalida antes de leerlo. Quitarlo hace que el aparato lea muestras viejas o que se lea una respuesta vieja del RIRB."
 ---
@@ -30,161 +30,154 @@ zonas_protegidas:
 # sonido
 
 Servicio de sonido de modo usuario (`usuario/sonido`, crate `sonido`,
-programa `sonido.elf` del paquete de arranque): manejador de controladores
-Intel HD Audio. Es la pieza de sonido de [D-030](../decisiones/D-030.md), y
-vive en modo usuario sobre los mecanismos que da el núcleo
-([D-021](../decisiones/D-021.md), [D-029](../decisiones/D-029.md)): MMIO
-(`AparatoBar`), MSI o INTx (`AparatoInterrupcion`), DMA con IOMMU
-(`AparatoDominioDma`, `MemoriaContigua`, `DominioFijar`) y el
-[administrador](administrador.md), al que le pide sus aparatos. No usa
-llamadas nuevas. Investigación: [I-029](../investigacion/externa/I-029.md).
+programa `sonido.elf` del paquete de arranque). Es la pieza de sonido de
+[D-030](../decisiones/D-030.md), y vive en modo usuario sobre los mecanismos que
+da el núcleo ([D-021](../decisiones/D-021.md), [D-029](../decisiones/D-029.md)) y
+el [administrador](administrador.md). No conoce ningún aparato: cada fuente de
+sonido es un módulo de la familia `sonido` ([controlador](controlador.md),
+[D-061](../decisiones/D-061.md)). Hay los de
+[ctl-sonido-hda](ctl-sonido-hda.md) (HD Audio), con el códec genérico de
+[codec-hda](codec-hda.md) y módulos de códec por fabricante
+(`ctl-sonido-{realtek,conexant,cirrus,idt,via,analog,creative,cmedia,senarytech,hdmi-intel,hdmi-nvidia}`)
+y del amplificador [ctl-sonido-cs35l](ctl-sonido-cs35l.md) ([I-110](../investigacion/externa/I-110.md)), el de [USB Audio](ctl-sonido-usb-audio.md)
+y los de MIDI ([USB](ctl-sonido-usb-midi.md) y [serie](ctl-sonido-midi-serie.md)).
+No usa llamadas nuevas. Investigación:
+[I-029](../investigacion/externa/I-029.md), [I-074](../investigacion/externa/I-074.md),
+[I-113](../investigacion/externa/I-113.md).
 
-Máquina de César: AMD Ryzen HD Audio (`1022:15e3`, códec analógico de la
-ASUS PRIME A320M-K) y audio HDMI/DP de la gráfica integrada (`1002:1637`).
-El código no depende de esos dos modelos: toma todo aparato de clase 0x04,
-subclase 0x03 que el administrador liste. Nunca pide otra clase y
-no toca nada fuera de lo que el administrador le entrega.
+Máquina de César: AMD Ryzen HD Audio (`1022:15e3`, códec analógico Realtek
+ALC897, subsistema `1043:87fb`, de la ASUS PRIME A320M-K) y audio HDMI/DP de la gráfica integrada (`1002:1637`).
+Toma todo aparato de clase 0x04, subclase 0x03 que el administrador liste, y
+además los que el catálogo asigne a la familia `sonido`, PCI o publicados por el
+que maneja su bus (USB, I²C, SoundWire, Bluetooth); no toca nada fuera de lo que
+el administrador le entrega.
 
 ## Qué hace y qué promete
 
 Reproduce y captura sonido: varios clientes a la vez, cada uno en su formato y
-con su volumen, por la salida que pidan o por la preferida del momento. Son dos
-partes: el servicio `sonido` (los controladores HD Audio y sus códecs) y
-`usuario/video/src/audio.rs`, que enciende en la gráfica el audio de la salida
+con su volumen, por la salida que pidan o por la preferida del momento, y pasa
+MIDI. Son dos partes: el servicio `sonido` (con sus módulos) y
+`usuario/controladores/video/amdgpu/src/dcn/v2_1/audio.rs`, que enciende en la gráfica el audio de la salida
 HDMI o DisplayPort y que llama el servicio de [video](video.md)
 ([D-052](../decisiones/D-052.md)).
 
 ### Arranque
-Todo el servicio es la función de biblioteca `sonido::servir(canal, aparatos)
--> i64` (`manejador.rs`; el bucle `atender` vive ahí): no vuelve mientras el
-servicio viva y devuelve `-(Error)` si no puede arrancar. La llama `main.rs`
-(el programa `sonido.elf`) o, si los controladores de audio comparten grupo de
-aislamiento con los aparatos de otro manejador, el
+Todo el servicio es la función de biblioteca `sonido::servir(canal, aparatos,
+catalogo, vecino_propio) -> i64` (`manejador.rs`; el bucle `atender` vive ahí): no vuelve
+mientras el servicio viva y devuelve `-(Error)` si no puede arrancar. La llama
+`main.rs` (el programa `sonido.elf`, sin `vecino_propio`) o, si los controladores de audio comparten
+grupo de aislamiento con los aparatos de otro manejador, el
 [anfitrion](anfitrion.md), que la corre en un hilo
-([E-045](../errores/E-045.md), [E-046](../errores/E-046.md)). `sonido::usa`
-dice qué aparatos maneja (clase 0x04, subclase 0x03); la usa el anfitrión.
-En la máquina de César sus dos funciones están en grupos propios y corre como
+([E-045](../errores/E-045.md), [E-046](../errores/E-046.md)); el anfitrión pasa
+`vecino_propio`, que dice qué aparatos del mismo grupo maneja ese proceso (sin
+él, un aparato de audio que comparte grupo con otro sin controlador aquí no se
+toma). `sonido::usa`
+dice qué aparatos conoce por sí mismo (clase 0x04, subclase 0x03). En la
+máquina de César sus dos funciones están en grupos propios y corre como
 programa propio.
 
-Como programa propio lo lanza `inicio` con `biblioteca::lanzar`. Su mensaje
-inicial trae dos canales (`papel::CANAL`): `aparatos`, una conexión nueva con
-el administrador (`administrador::Cliente::conectar`, entregada con
-`Cliente::en_canal`), y `sonido`, su primera conexión con un cliente. Si falta
-alguno, `main.rs` escribe qué faltó y termina con `-(NoEncontrado)`.
+Como programa propio lo lanza `inicio`. Su mensaje inicial trae tres canales
+(`papel::CANAL`): `aparatos`, con el administrador; `catalogo`, con el
+[catálogo](catalogo.md), y `sonido`, su primera conexión con un cliente. Sin los
+de aparatos o sonido termina con `-(NoEncontrado)`; sin el del catálogo corre sin
+ningún controlador y lo anota.
 
-Por cada controlador HDA que el administrador lista (no retirado ni
-desconocido; hasta 15) lo pide por su nombre y hace, en este orden
-(`controlador.rs`): mapea el BAR 0; arma su dominio DMA; enciende el bus
-maestro; lo reinicia (CRST) y espera a los códecs (STATESTS, hasta 150 ms);
-arma CORB y RIRB (256 entradas si el aparato lo ofrece) en una página de DMA
-con IOMMU; busca la mejor interrupción (MSI, después INTx, si no, sondeo cada
-100 ms) y la vincula al puerto del servicio; prueba un verbo y, si el CORB no
-responde, cambia al comando inmediato (`ICOI`/`ICII`); recorre cada códec;
-arma las rutas; y enciende las interrupciones del controlador (global, de
-códecs y de los flujos abiertos).
+### Módulos y componentes (`tarjetas.rs`)
+El contrato está en `usuario/controlador/src/familias/sonido.rs`: un módulo es
+una **tarjeta** (mueve el audio: `TarjetaSonido`) o un **códec** (pone los
+conectores: `CodecSonido`). Solo el servicio llama a los dos; un módulo no llama
+a otro. Los aparatos los toma el gestor común (`controlador::gestor`,
+[controlador](controlador.md)): pide los candidatos al catálogo, carga el primero
+en un hilo aparte y, si falla, prueba el siguiente (hasta 32 tarjetas, numeradas
+los PCI en el orden en que los lista el administrador).
 
-### Códecs y rutas (`codec.rs`, `ruta.rs`)
-- Por cada códec presente: vendedor, revisión, grupos de función; el grupo de
-  audio se pone en D0 y se espera su estado; por cada widget: capacidades,
-  lista de conexiones (con rangos), amplificadores (propios o los del grupo),
-  PCM y formatos de los conversores, y capacidades y configuración por defecto
-  de los pines. Un verbo sin respuesta se anota (con registros) y se sigue;
-  ocho seguidos detienen ese códec.
-- **Salidas.** Cada pin de salida con conexión según su configuración y
-  dispositivo de salida (o HDMI/DP) recibe una ruta hasta un conversor de
-  salida (profundidad máxima 8; primero conversores sin usar). El nombre sale
-  de su configuración (dispositivo, color, ubicación). Tipos: salida de línea,
-  altavoz, audífonos, S/PDIF, HDMI, DisplayPort.
-- **Entradas.** Cada pin de entrada con un conversor de entrada desde el que se
-  llegue a él; se arman (pin, selección, amplificadores sin silencio,
-  polarización de micrófono) si no están desconectadas. En un mezclador de la
-  ruta se silencian las entradas que no son de ella
-  ([E-188](../errores/E-188.md)).
-- **Conexión de cada pin.** `GET_PIN_SENSE` (con el disparo previo si el pin
-  lo pide): `CONECTADA`, `DESCONECTADA`, `FIJA` (conectividad de función fija)
-  o `NO_DETECTABLE`. La presencia es el bit 31 y sin él no se lee nada más
-  ([E-186](../errores/E-186.md)). En HDMI/DP hace falta además el ELD: un códec
-  estándar lo anuncia con el bit 30; los de AMD no usan ese bit ni ese ELD
-  ([E-187](../errores/E-187.md)). Los pines con detección y aviso posible quedan
-  armados para avisar por respuesta no solicitada; al llegar una, el servicio
-  vuelve a medir los pines de ese códec y avisa a los suscriptores si algo
-  cambió.
-- **`REVISAR`** (un cliente lo pide): recorre los códecs que hayan aparecido
-  en `STATESTS`, vuelve a leer la configuración de los pines HDMI/DP (la pone
-  la gráfica y puede cambiar cuando el video enciende el audio), arma las
-  salidas nuevas y mide cada pin. Una salida HDMI que aparece después de
-  arrancar queda utilizable sin reiniciar el servicio.
-- Las salidas conectadas o fijas se arman al arrancar (selección, pin,
-  EAPD, amplificadores); las demás, al conectarse o al abrir un flujo.
+**Atiende desde el principio**: no espera a las cargas. Cada tarjeta aparece
+cuando termina de cargar, con el aviso a los suscriptores si cambia la
+predeterminada. `REVISAR` contesta cuando acaban las cargas en curso (como
+mucho a los 4 s), sin frenar a las demás conexiones.
+
+Puesta una tarjeta, el servicio pide sus **hijos** (los códecs de su bus): a
+cada uno el catálogo le busca módulo por su identidad y, si no hay o falla, se
+le pide a la tarjeta el que trae (`codec_incluido`). Con los códecs recorridos
+llama a `unidos` (ahí entran las interrupciones). Un **códec suelto** (tomado por
+el gestor, no hijo de una tarjeta) se une a la primera tarjeta cuyo `puerto_para`
+diga tenerlo cableado, y espera mientras ninguna lo diga. Los avisos de un
+componente que todavía se carga se guardan y se le entregan al quedar puesto. Los
+códecs se sueltan siempre antes que su tarjeta; los sueltos sobreviven a ella y
+vuelven a esperar.
+
+Lo que aparece y se va: el gestor oye los avisos del administrador y la señal de
+retiro de cada aparato. Al retirarse una tarjeta, o si deja de responder, sus
+flujos quedan con la causa, sus puntos y puertos MIDI desaparecen (los números
+no se reutilizan) y los que seguían a la predeterminada pasan a otra. Un aparato
+que sigue presente después de soltarse o de una carga fallida se vuelve a pedir
+cada 2 s, hasta 30 veces.
+
+### Puntos, predeterminada y volumen (`servicio.rs`)
+- Cada componente dice sus **puntos** (conector, altavoz, micrófono): tipo,
+  presencia, modos, latencia. El servicio les da el número que ve un cliente y
+  antepone el nombre de la tarjeta. Se vuelven a leer cuando el componente avisa
+  que cambiaron y con `REVISAR`.
 - **Predeterminada**: audífonos conectados; si no, altavoz fijo, salida de línea
   conectada, HDMI/DP, S/PDIF, otra conectada y, sin nada conectado, la primera
   que se pueda usar. Al cambiar, los flujos abiertos en `PREDETERMINADA` pasan a
   la nueva (lo que estaba en el anillo anterior se da por sonado) y los
   suscriptores reciben el aviso.
-
-### Volumen (`ruta.rs#aplicar_volumen`)
-0 a 100 sobre el amplificador de la ruta con más pasos (a igualdad, el más
-cercano al conversor); 100 es 0 dB y no se pasa de ahí; el resto de los
-amplificadores de la ruta va a 0 dB y sin silencio. El silencio se pone en el
-amplificador del pin si este puede silenciar; si no, en el del volumen. Cada
-salida arranca en 50. La respuesta de `VOLUMEN` trae en el texto los dB
-resultantes.
+- **Volumen**: 0 a 100 por punto; cada salida arranca en 50 salvo que su punto
+  diga otra cosa. Lo aplica el componente por hardware y nunca pasa de 0 dB en
+  una salida; si el punto dice que no tiene volumen propio, lo aplica la mezcla
+  (o el reparto de la captura). El de un altavoz se repite en los amplificadores
+  sueltos.
 
 ### Mezcla (`mezcla.rs`, `conversion.rs`)
 - Un cliente puede pedir de 4 a 384 kHz, 8, 16, 20, 24 o 32 bits (20, 24 y 32
   viajan en 4 bytes, justificados a la izquierda) y de 1 a 16 canales: el
   servicio convierte.
-- Cada salida con flujos tiene **un** flujo del controlador. Su formato sale de
-  lo que declara el conversor (y el monitor en HDMI/DP): la mayor precisión
-  (24, 32, 20, 16, 8 bits); en analógico, estéreo y la frecuencia del primer
-  cliente si se puede; en HDMI/DP, 2 canales o los 6 u 8 que pida el primero, y
-  su frecuencia si es de 48 kHz o menos, si no 48 kHz.
+- Cada salida con flujos tiene **un** flujo de su tarjeta; hay tantas mezclas
+  como salidas en uso, en una o varias tarjetas. Su formato sale de los modos del
+  punto (recortados por lo que admita el enlace): estéreo, o 6 u 8 canales si los
+  pide el primer cliente y los hay; la mayor precisión (24, 32, 20, 16, 8 bits);
+  la frecuencia del primer cliente si se puede, sin pasar del tope que declare
+  el punto. Dos puntos que comparten conversor no suenan a la vez (`Ocupado`).
 - Conversión de cada flujo, en este orden: canales (matriz; lo que no tiene
-  altavoz se reparte al frente con −3 dB; en HDMI/DP las ranuras van en el
-  orden de CEA-861), frecuencia (filtro de seno cardinal con ventana, 32
-  coeficientes o más al bajar, posición como fracción exacta), volumen propio
+  altavoz se reparte al frente con −3 dB; si el punto pide el orden de HDMI, las
+  ranuras van como en CEA-861), frecuencia (filtro de seno cardinal con ventana,
+  32 coeficientes o más al bajar, posición como fracción exacta), volumen propio
   (medio decibel por paso, 100 no atenúa) y suma con saturación.
-- La mezcla va unos 60 ms por delante del DMA. Mientras quedan más de 20 ms por
-  sonar, espera al cliente atrasado; por debajo, le pone silencio y le cuenta
-  un vacío. Cada cliente tiene unos 200 ms de cola sin mezclar; un flujo nuevo
-  entra al juntar 20 ms.
-- `VACIAR` marca el fin: `TERMINADO` cuando lo último ya salió del anillo (más
-  5 ms del FIFO). `POSICION` da bytes del cliente que ya sonaron, aceptados y
-  vacíos. Tras 500 ms sin nada que sonar el DMA se detiene; al cerrarse el
-  último flujo se suelta.
-- El servicio mezcla y captura cada 5 ms y en cada petición e interrupción.
+- La mezcla va unos 60 ms por delante del aparato (más, si la tarjeta lo pide).
+  Mientras quedan más de 20 ms por sonar, espera al cliente atrasado; por debajo,
+  le pone silencio y le cuenta un vacío. Cada cliente tiene unos 200 ms de cola
+  sin mezclar; un flujo nuevo entra al juntar 20 ms.
+- `VACIAR` marca el fin: `TERMINADO` cuando lo último ya salió del anillo (más la
+  latencia del punto y del flujo). `POSICION` da bytes del cliente que ya
+  sonaron, aceptados y vacíos. Tras 500 ms sin nada que sonar el flujo de la
+  tarjeta se detiene; al cerrarse el último flujo se suelta y se les pide a la
+  tarjeta y a sus códecs que ahorren energía (antes de abrir otro, que dejen de
+  hacerlo).
+- El servicio mezcla y captura cada 5 ms y en cada petición; las tarjetas sin
+  interrupción se sondean cada 100 ms.
 
 ### Captura (`captura.rs`)
-- `ENTRADAS` las lista. `ABRIR_CAPTURA` arma un flujo de entrada del
-  controlador (los de entrada y, si no quedan, los bidireccionales) en el
-  formato del conversor; varios clientes leen la misma entrada, cada uno en su
-  formato y con su volumen. Un conversor lo usa una entrada a la vez.
+- `ENTRADAS` las lista. `ABRIR_CAPTURA` arma un flujo de entrada de la tarjeta
+  en un formato del punto; varios clientes leen la misma entrada, cada uno en su
+  formato y con su volumen.
 - `LEER` entrega lo capturado (hasta 12 KiB por vez). Cada cliente tiene un
   segundo de cola; lo que no lee a tiempo se pierde y se cuenta.
-- `VOLUMEN_ENTRADA` usa todo el recorrido del amplificador de captura de la
-  ruta; arranca en 0 dB.
 
-### El flujo del controlador (`flujo.rs`)
-- Una página de BDL y un anillo de ocho fragmentos de unos 20 ms cada uno sea
-  cual sea el formato ([E-189](../errores/E-189.md)), múltiplos de 128 y de un
-  cuadro, con interrupción por fragmento. Antes de empezar se comprueba por
-  lectura que el conversor guardó el número de flujo y el formato.
-- **Si el DMA no avanza en 150 ms** el flujo se detiene y sus clientes reciben
-  en la siguiente petición la causa completa (registros del descriptor y del
-  conversor, sensor del pin).
+### MIDI (`midi.rs`)
+Los puertos que declare cada tarjeta; los bytes pasan tal cual. Varias
+conexiones pueden abrir el mismo puerto; cada una recibe todo lo que llegue
+(hasta 4 KiB sin leer; lo más viejo se pierde). Los declaran
+[ctl-sonido-usb-midi](ctl-sonido-usb-midi.md),
+[ctl-sonido-usb-audio](ctl-sonido-usb-audio.md) y
+[ctl-sonido-midi-serie](ctl-sonido-midi-serie.md). Un puerto con `ump` en
+`PuertoMidiInfo` no pasa bytes MIDI 1.0 sino paquetes UMP (MIDI 2.0): palabras de
+32 bits, el byte bajo primero.
 
 ### Audio HDMI/DP
-**En el códec** (`hdmi.rs` para los estándar, `amd.rs` para los de AMD): de un
-códec estándar se lee el ELD byte a byte y al abrir se manda el infoframe de
-audio (suma de comprobación y asignación de canales), la cuenta de canales y
-las ranuras. De uno de AMD (`1002`) se leen por sus verbos los altavoces, los
-descriptores, la identificación del monitor y el retraso; al abrir se fijan
-cuenta de canales, ranuras de a una, rampa, asignación de canales, sin mezcla
-hacia abajo ni HBR, y el infoframe lo arma la gráfica. Con presencia y sin
-descriptores se supone el audio básico (PCM estéreo, 32, 44,1 y 48 kHz, 16
-bits) y el aviso lo dice.
+Lo del códec está en [codec-hda](codec-hda.md).
 
-**En la gráfica** (`usuario/video/src/audio.rs`, DCN 2.1):
+**En la gráfica** (`usuario/controladores/video/amdgpu/src/dcn/v2_1/audio.rs`, DCN 2.1):
 `audio::encender(regs, salida, monitor)` para una salida que ya muestra su
 modo: reloj de muestras sacado del reloj de píxel (HDMI) o de la referencia de
 DisplayPort; formateador de audio del codificador, con N y CTS de la tabla de
@@ -198,54 +191,24 @@ lee de la gráfica. Un DVI (sin HDMI ni flujo DisplayPort) devuelve error.
 Sin presencia la salida figura `utilizable = 0` y su aviso trae el valor crudo
 del sensor; `ABRIR` devuelve `NoSoportado` con ese texto.
 
-### Energía (`reposo.rs`, `controlador.rs#retomar`, `flujo.rs#reprogramar`)
+### Energía (`reposo.rs`)
 El servicio se suscribe a los eventos de energía con
 `biblioteca::energia::oyente("sonido")` al arrancar (`main.rs` llama antes a
-`energia::iniciar_desde`; en el [anfitrion](anfitrion.md) lo hace el
-anfitrión una vez y cada servicio su oyente). El oyente se observa en el
-puerto del servicio con la clave `CLAVE_ENERGIA` (0; las de los controladores
-son 1..=15 y las de las conexiones empiezan en 16). Sin recurso de energía el
-servicio corre igual, lo dice en su informe y en la consola, y no se
-suscribe (`suscrito` = 0).
-- **`SUSPENDIENDO`**: detiene los flujos del controlador que corren (salida y
-  captura) (`RUN` = 0, cada uno queda
-  pausado con lo que le falta), deja de tocar los controladores
-  (las peticiones que los usarían reciben `Ocupado` con la causa; las
-  interrupciones se ignoran) y da su conformidad (`confirmar`).
-- **`REANUDADO`** (S3, S4 o suspensión o hibernación cancelada: no hay forma
-  de saber si el firmware reinició el aparato, así que se comprueba). Por
-  cada controlador, `razon_para_retomar` revisa `GCTL.CRST`, el CORB y el RIRB
-  en la memoria de DMA propia y encendidos, y `INTCTL.GIE`:
-  - si lo conserva, pide otra interrupción (la del aparato se pierde con su
-    configuración PCI), enciende las interrupciones y arranca los flujos
-    pausados donde iban;
-  - si no, lo vuelve a tomar (`retomar`): bus maestro, reinicio (CRST), CORB y
-    RIRB en la memoria de DMA que ya tenía fijada, interrupción nueva y prueba
-    de verbos, y exige que los códecs de antes sigan en `STATESTS`. Cada códec
-    vuelve a D0 y debe decir el mismo vendedor (`Codec::reponer`). Se repite lo
-    que el servicio había hecho en los códecs: el aviso de presencia de cada
-    pin, las rutas de salida y de entrada que estaban preparadas (con el
-    volumen y el silencio) y, por cada mezcla y captura, el conversor
-    (potencia, formato, número de flujo y canal, digital, audio HDMI/DP)
-    comprobando que lo escrito quedó. El audio de la gráfica lo repone el
-    video. Cada flujo se vuelve a
-    programar (descriptor, BDL en su memoria, `flujo.rs#reprogramar`), se pone
-    al comienzo del anillo lo que le faltaba por sonar (`realinear`; los
-    contadores del cliente no cambian) y se arranca si corría. Al final se
-    vuelven a medir los pines con aviso para avisar a los suscriptores lo que
-    cambió.
-  - Lo que no se pudo reponer deja el flujo detenido con su avería completa
-    (la recibe el cliente en su próxima petición) y el controlador, con su
-    causa en el informe (`energía:` y `FALLO:`) y en la consola
-    ([D-035](../decisiones/D-035.md)); el servicio no cae.
-- Un verbo en vuelo cuando el controlador pierde su configuración no se da por
-  respondido: `verbo_corb` comprueba `GCTL.CRST` y `CORBLBASE` antes y durante
-  la espera y falla con la causa; un flujo que corría y ya no tiene `RUN` se
-  marca interrumpido y espera a `REANUDADO` en lugar de declararse atascado.
-- El registro de energía (`SUSPENDIENDO`, `REANUDADO` por controlador, qué se
-  repuso y qué falló; hasta 64 renglones) sale en el informe como líneas
-  `energía:`. `anotar_reanudado` cuenta en el `InformeEnergia` si hubo que
-  volver a tomar algún controlador y si algo falló.
+`energia::iniciar_desde`; en el [anfitrion](anfitrion.md) lo hace el anfitrión
+una vez y cada servicio su oyente), con la clave `CLAVE_ENERGIA` (0). Sin recurso
+de energía corre igual y lo dice en su informe y en la consola.
+- **`SUSPENDIENDO`**: suspende los códecs y después las tarjetas (que detienen
+  sus flujos), deja de tocar el hardware (las peticiones que lo usarían reciben
+  `Ocupado`; los avisos de componentes se ignoran) y da su conformidad.
+- **`REANUDADO`**: `reanudar` de cada tarjeta; si dice que se volvió a tomar,
+  `reanudar` de sus códecs, `reprogramar` de la tarjeta (descriptores de sus
+  flujos) y `conectar` otra vez cada flujo abierto; después `continuar`, que
+  arranca lo que corría. Lo que no se pudo reponer deja el
+  flujo con su avería completa. Una tarjeta que no vuelve se suelta y se pide de
+  nuevo ([D-035](../decisiones/D-035.md)).
+- El registro de energía (hasta 64 renglones) sale en el informe como líneas
+  `energía:`; el `InformeEnergia` cuenta si hubo que volver a tomar algo y si
+  algo falló.
 
 ### Protocolo (`sonido::{Peticion, Respuesta, Salida, …}`)
 Por un canal, con `CanalLlamar`. Cada petición empieza con `Peticion` (32
@@ -274,27 +237,36 @@ bytes) y, en `ESCRIBIR`, las muestras (hasta 16 KiB). Cada respuesta con
 | `LEER` (16) | `id` flujo, `valor` bytes como máximo | `valor` bytes + muestras, `a` entregados, `b` capturados, `c` perdidos |
 | `VOLUMEN_FLUJO` (17) | `id` flujo, `valor` 0..=100 | `valor` aplicado |
 | `VOLUMEN_ENTRADA` (18) | `id` entrada, `valor` 0..=100 | `valor` aplicado; texto con los dB |
+| `MIDI_PUERTOS` (19) | — | `cantidad` × `PuertoMidiInfo` (56 bytes) |
+| `MIDI_ABRIR` (20) | `id` puerto | `valor` puerto abierto |
+| `MIDI_ESCRIBIR` (21) | `id` puerto abierto + bytes | `valor` bytes aceptados |
+| `MIDI_LEER` (22) | `id` puerto abierto, `valor` bytes como máximo | `valor` bytes + lo llegado |
 
-Errores del servicio: `NoEncontrado` (salida, entrada o flujo), `Ocupado`
+`CERRAR` cierra también un puerto MIDI abierto (comparten numeración).
+
+Errores del servicio: `NoEncontrado` (salida, entrada, flujo o puerto), `Ocupado`
 (conversor en uso), `NoSoportado` (salida sin un formato que sirva, o HDMI/DP
 sin lo que necesita), `ArgumentoInvalido` (formato imposible), `SinRecursos`
-(no quedan flujos en el controlador), `Ocupado` también entre
+(no quedan flujos en el controlador), los que correspondan a la causa que dé un
+módulo (`controlador::fallo::Causa`), `Ocupado` también entre
 `SUSPENDIENDO` y `REANUDADO` (pedir de nuevo), `SinDerechos` (flujo de otra
-conexión), `Hardware` (el aparato no respondió o no guardó lo escrito), todos
+conexión), todos
 con el texto completo. Un flujo queda ligado a la conexión que lo abrió: al
 cerrarse, se cierran sus flujos.
 
-El **informe** (`informe.rs`) lista controladores (GCAP, interrupción
-usada, verbos enviados y sin respuesta, notas del arranque), códecs, una línea
-por widget (con la conexión de cada pin y su sensor), salidas con su ruta,
-ELD, avisos, la predeterminada, entradas, mezclas, capturas, flujos de los
-clientes, el registro de energía y cada `FALLO`.
+El **informe** (`informe.rs`) lista candidatos y, por cada tarjeta, lo que dicen
+ella y sus códecs de sí mismos y de su arranque, salidas con su ruta, ELD y
+avisos, la predeterminada, entradas, mezclas, capturas, flujos de los clientes,
+puertos MIDI, el registro de energía y cada `FALLO`.
 
 ### Cliente (`sonido::Cliente`)
 `salidas`, `entradas`, `revisar`, `informe`, `volumen`, `silencio`,
 `volumen_entrada`, `abrir` → `Flujo` (con `escribir`, `escribir_todo`,
 `volumen`, `posicion`, `pedir_vaciado`, `vaciar`, `cerrar`), `abrir_captura` →
-`Captura` (con `leer`, `cerrar`); los dos se cierran al soltarlos; `suscribir` →
+`Captura` (con `leer`, `cerrar`); los dos se cierran al soltarlos;
+`puertos_midi`, `abrir_midi`, `escribir_midi`, `escribir_midi_todo` (insiste
+hasta 2 s), `leer_midi`, `cerrar_midi`;
+`suscribir` →
 `Suscripcion`, `conectar`, `energia`, `en_canal`; `tono` genera un tono
 senoidal en el formato pedido.
 
@@ -302,48 +274,94 @@ senoidal en el formato pedido.
 
 Los avisos a un suscriptor lento se guardan en su buzón y salen cuando hay lugar; solo se le quita si cierra o si su buzón está en el tope. ([E-288](../errores/E-288.md); 2026-12-23, escrito, sin probar en la máquina real).
 
+## Cómo se agrega un códec o un aparato de sonido
+La forma común de un módulo está en [controlador](controlador.md) («Cómo se
+escribe un módulo»); familia `Sonido`, carpeta `usuario/controladores/sonido/<nombre>/`,
+declaración `ctl-sonido-<nombre>.md`.
+- **Códec de HD Audio de un fabricante**: el módulo usa la biblioteca
+  [codec-hda](codec-hda.md). Reglas `Regla::hda(0xFFFFCCCC)` (fabricante y códec) o `Regla::hda_fabricante`; recibe
+  `AparatoModulo::Hda` y devuelve
+  `Componente::Codec(CodecGenerico::nuevo(hda, avisos, ARREGLOS))`. Los
+  arreglos por modelo de equipo (pines, verbos, coeficientes, GPIO) van en esa
+  tabla `Arreglo`, elegidos por el subsistema del códec, el del controlador o su
+  fabricante. Si el chip pide algo que la tabla no expresa (su propio
+  amplificador, otra secuencia), el módulo envuelve a `CodecGenerico` en un tipo
+  suyo que implementa `CodecSonido` y delega lo demás.
+- **Aparato que mueve audio** (tarjeta PCI, DSP, USB Audio, Bluetooth):
+  implementa `TarjetaSonido`; lo mínimo lo dice el trait. Sus conectores son sus
+  `puntos` o sus `hijos`; si el códec cuelga de I²C o SPI, `puerto_para` y
+  `modos_enlace`. Si no es PCI, basta con que quien maneja su bus lo publique en
+  el [administrador](administrador.md): el servicio lo toma por las reglas del
+  módulo (el canal de uno de Bluetooth llega como `AparatoModulo::Otro`).
+- **Códec en I²C, SPI o SoundWire**: implementa `CodecSonido`; recibe su bus en
+  el `AparatoModulo` (SoundWire: `familias::sonido::soundwire`).
+- Lo que el aparato no sepa hacer contesta `no_soportado` y se anota en «Lo que
+  falta».
+
 ## Se toca libremente
-- Los textos, los nombres de pines, la latencia y las colas (`mezcla.rs`,
-  `captura.rs`), el tamaño y la cantidad de fragmentos (`flujo.rs`), el volumen
-  inicial, el orden de preferencia de la predeterminada, los plazos de espera y
-  los 5 ms de vigilancia.
+- Los textos, la latencia y las colas (`mezcla.rs`, `captura.rs`, `midi.rs`), el
+  volumen inicial, el orden de preferencia de la predeterminada, los plazos y los
+  5 ms de vigilancia.
 - `MAX_TEXTO_RESPUESTA`, `MAX_BYTES_ESCRITURA` y `MAX_BYTES_LECTURA` (tienen
   que caber en la respuesta que `CanalLlamar` acepta, 16 KiB).
 
 ## No tocar sin revisar
-- `controlador.rs#reiniciar`: el orden del reinicio.
+- `controlador_hda.rs#reiniciar`: el orden del reinicio.
 - `flujo.rs#actualizar`: posición, guarda, limpieza, alineación tras un vacío y
   atasco.
 - `mezcla.rs#mezclar`: las marcas de posición y cuándo se deja de esperar.
 - `ruta.rs#aplicar_volumen`: el tope de 0 dB.
 - `memoria_dma.rs#vaciar_cache`: la coherencia de la caché con el DMA.
-- `video/src/audio.rs#encender`: silenciar, programar, presencia y sonar, en ese
+- `dcn/v2_1/audio.rs#encender` del módulo: silenciar, programar, presencia y sonar, en ese
   orden; lo que se escribe a un registro compartido conserva los bits ajenos.
-- Las disposiciones de `Peticion`, `Respuesta`, `Salida`, `Entrada` y
-  `EventoSalida` (tamaños comprobados al compilar): las comparten el servicio y
-  sus clientes.
+- Las disposiciones de `Peticion`, `Respuesta`, `Salida`, `Entrada`,
+  `EventoSalida` y `PuertoMidiInfo` (tamaños comprobados al compilar): las
+  comparten el servicio y sus clientes.
 
 ## Dónde tener más cuidado
-- **La mezcla, la captura, la conversión de frecuencia, el audio de HDMI/DP y
-  la reanudación no están probados en la máquina real.** En especial: que el
-  audio que enciende el video llegue al códec `1002:aa01` (presencia, aviso y
-  descriptores) y que suene; y si `SDnLPIB` es fiable en los dos
-  controladores.
+- **La mezcla, la captura, la conversión de frecuencia, el audio de HDMI/DP, la
+  reanudación, la carga por módulos, el arranque sin espera y el ahorro de
+  energía no están probados en la máquina real.** En
+  especial: que el audio que enciende el video llegue al códec `1002:aa01`
+  (presencia, aviso y descriptores) y que suene.
+- **El sonido depende del catálogo**: sin la conexión con él, o sin el módulo en
+  `ARRANQUE.PAQ` o `CONTROLADORES.PAQ`, no hay sonido. `ctl-sonido-hda` va en
+  `ARRANQUE.PAQ`.
+- **Ajustes al arrancar**: quien aplica `sonido.volumen` y `sonido.silencio`
+  ([sistema](sistema.md)) pide `REVISAR` si todavía no hay salidas; una tarjeta
+  que cargue después de los 4 s queda con su volumen inicial.
 - **HDMI depende del video.** Si el servicio de video no deja el audio
   encendido en la salida, la HDMI figura sin presencia.
 - **Volumen.** Un tono de prueba es de −18 dBFS con el volumen a la mitad del
   recorrido hasta 0 dB; aun así sale por audífonos y altavoces reales.
-- **Un solo hilo.** Un verbo lento (hasta 5 ms sin respuesta) o la conversión
-  de muchos flujos frenan a los demás; la mezcla aguanta unos 40 ms de atraso.
+- **Un solo hilo.** Un módulo que tarde o la conversión de muchos flujos frenan
+  a los demás; la mezcla aguanta unos 40 ms de atraso.
 - **Un cliente lento de HDMI con más canales que el primero** se mezcla a los
   canales con que se abrió la salida.
-- **`CLAVE_ENERGIA` (0)** no puede coincidir con la de un controlador
-  (`1 + índice`) ni con la de una conexión (desde 16).
+- **Las claves del puerto** (`servicio.rs`): energía 0, conexiones desde 16,
+  avisos de componentes desde 2^40 y las del gestor desde 2^50; no pueden
+  pisarse.
 - **El administrador reparte por grupo de aislamiento.** Las dos funciones de
   audio de la gráfica pueden estar en el mismo grupo que ella; el servicio las
-  pide por una sola conexión, como exige el administrador. Si el grupo lo
-  comparte con aparatos de otro manejador, el servicio corre en el
-  [anfitrion](anfitrion.md) con él (un proceso, un dueño).
+  pide por una sola conexión. Si el grupo lo comparte con aparatos de otro
+  manejador, el servicio corre en el [anfitrion](anfitrion.md) con él.
+
+### Lo que falta
+- **DSP de Intel (SOF) y AMD (ACP), códecs I²S por I²C o SPI, SoundWire y Bluetooth**: el
+  servicio los toma y los une; de ellos solo hay el amplificador CS35L por I²C. Sin
+  módulo, un aparato PCI de clase 0x0403 queda como «el catálogo no tiene
+  controlador de sonido para él»; los demás no se ven.
+- **SoundWire**: los periféricos llegan como hijos de su tarjeta; no hay cliente
+  para uno publicado en el administrador.
+- **Aparato con dos candidatos de familias distintas**: el gestor solo toma el
+  que tiene `sonido` como primero.
+- **USB Audio y MIDI**: escritos, sin probar con aparatos reales.
+- **Módulos de códec**: ninguno está compilado ni probado; la máquina de César
+  sigue en el genérico o, con su módulo cargado, por el mismo camino.
+- **Ahorro de energía del controlador**: contesta que no está soportado; apagar
+  algo suyo (su enlace o sus anillos) perdería los avisos de conexión.
+- **Cambiar de formato una salida abierta** (un monitor que cambia sus
+  capacidades mientras suena): la mezcla sigue en el formato con que se abrió.
 
 ## Pruebas
 Sección «sonido (HD Audio)» de `inicio` (declaración [inicio](inicio.md)),
