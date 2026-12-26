@@ -151,14 +151,14 @@ impl Protocolos {
 
     /// Las velocidades que se pueden anunciar, como bits de `velocidades`.
     pub fn velocidades(&self) -> u32 {
-        (0..32usize).filter(|i| self.capacidad & 1 << i != 0).fold(0, |b, i| b | bit_velocidad(self.tabla()[i]))
+        (0..32usize).filter(|i| self.capacidad & (1u32 << i) != 0).fold(0, |b, i| b | bit_velocidad(self.tabla()[i]))
     }
 
     /// Los bits de protocolo que corresponden a estas velocidades.
     pub fn para(&self, pedidas: u32) -> u32 {
         (0..32usize)
-            .filter(|&i| self.capacidad & 1 << i != 0 && bit_velocidad(self.tabla()[i]) & pedidas != 0)
-            .fold(0, |b, i| b | 1 << i)
+            .filter(|&i| self.capacidad & (1u32 << i) != 0 && bit_velocidad(self.tabla()[i]) & pedidas != 0)
+            .fold(0, |b, i| b | (1u32 << i))
     }
 }
 
