@@ -15,7 +15,7 @@ use crate::ctx::Ctx;
 use crate::en_caliente;
 use crate::entrar::Vivos;
 use crate::informe::Falla;
-use crate::pruebas::{self, administrador, catalogo, depuracion_red, disco, hibernar, manejadores, politica_energia, red, sonido, usb, video};
+use crate::pruebas::{self, administrador, bluetooth, catalogo, depuracion_red, disco, hibernar, manejadores, politica_energia, red, sonido, usb, video};
 
 /// Los servicios encendidos. Los que no se usan después se guardan para que
 /// sigan vivos.
@@ -31,6 +31,7 @@ pub struct Encendidos {
     usb: Option<usb::Prueba>,
     video: Option<video::Prueba>,
     sonido: Option<::sonido::Cliente>,
+    bluetooth: Option<::bluetooth::Cliente>,
 }
 
 impl Encendidos {
@@ -42,6 +43,7 @@ impl Encendidos {
             energia: self.politica.as_ref(),
             disco: self.disco.as_ref(),
             sonido: self.sonido.as_ref(),
+            bluetooth: self.bluetooth.as_ref(),
         }
     }
 }
@@ -90,6 +92,7 @@ pub fn encender(ctx: &Ctx, inicio: &Inicio) -> Encendidos {
         usb: None,
         video: None,
         sonido: None,
+        bluetooth: None,
     };
     let Some(admin) = dado("administrador de aparatos", administrador::encender(ctx, programas)) else { return e };
     let cat = dado("catálogo de controladores", catalogo::encender(ctx, inicio));
@@ -113,6 +116,7 @@ pub fn encender(ctx: &Ctx, inicio: &Inicio) -> Encendidos {
         e.sonido = dado("sonido", sonido::encender(ctx, programas, &admin, &mut m));
         e._manejadores = Some(en_caliente::empezar(ctx, programas, &admin, m));
     }
+    e.bluetooth = dado("bluetooth", bluetooth::encender(ctx, programas, &admin, cat.as_ref()));
     e._catalogo = cat;
     e._administrador = Some(admin);
     e

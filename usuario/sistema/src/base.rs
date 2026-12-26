@@ -24,6 +24,7 @@ pub struct Base {
     pub red: Option<red::Cliente>,
     pub hora: Option<hora::Cliente>,
     pub sonido: Option<sonido::Cliente>,
+    pub bluetooth: Option<bluetooth::Cliente>,
     pub energia: Option<politica_energia::Cliente>,
     pub disco: Option<disco::Cliente>,
     /// El disco desde el que arrancó Nuvarok.
@@ -49,6 +50,7 @@ impl Base {
             red: tomar_canal(inicio, recibe::RED).map(red::Cliente::nuevo),
             hora: tomar_canal(inicio, recibe::HORA).map(hora::Cliente::nuevo),
             sonido: tomar_canal(inicio, recibe::SONIDO).map(sonido::Cliente::nuevo),
+            bluetooth: tomar_canal(inicio, recibe::BLUETOOTH).map(bluetooth::Cliente::nuevo),
             energia: tomar_canal(inicio, recibe::ENERGIA).map(politica_energia::Cliente::nuevo),
             disco: tomar_canal(inicio, recibe::DISCO).map(disco::Cliente::nuevo),
             prueba: tomar_canal(inicio, recibe::PRUEBA),

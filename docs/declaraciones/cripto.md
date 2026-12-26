@@ -74,6 +74,11 @@ aprendido está en [I-041](../investigacion/externa/I-041.md).
   claves se validan.
 - `igual_constante`, `borrar`, `borrar_todo`. Las claves expandidas de `Aes`
   se borran al soltarlas.
+- `cmac::cmac` (AES-128-CMAC, RFC 4493) sobre una lista de partes, y
+  `bluetooth` (2026-12-25): las funciones del emparejamiento del Core
+  Specification 5.4 (`e`, `c1`, `s1`, `ah`, `f4`, `f5`, `f6`, `g2`, `h6`,
+  `h7`, las dos derivaciones entre transportes, la firma de ATT y ECDH P-256).
+  Todo entra y sale en el orden del aire. Escrito sin vectores: ver más abajo.
 
 El crate llega al proceso de Linux (por `usuarios` y por `archivos` y `btrfs`): lo
 nuevo no usa registros vectoriales. El flujo de AES-GCM y ChaCha20 se suma por
@@ -92,7 +97,10 @@ los motores.
 
 ## Dónde tener más cuidado
 - Lo de claves públicas, HKDF y AEAD no tiene todavía vectores en
-  [inicio](inicio.md).
+  [inicio](inicio.md), y `cmac` y `bluetooth` tampoco: los vectores son los del
+  RFC 4493 y los del apéndice D del volumen 3, parte H, del Core Specification.
+  Un orden de bytes equivocado no se ve hasta que un aparato rechaza el
+  emparejamiento.
 - La versión por software de AES es mucho más lenta que la del procesador.
 - El borrado cubre las claves que guarda la caja; no los registros ni las
   copias que el compilador deje en la pila.
