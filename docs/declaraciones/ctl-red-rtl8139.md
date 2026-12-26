@@ -37,4 +37,3 @@ Ninguna automática y nada probado en hardware. Los datos se cotejaron como dice
 - Modo original: sin VLAN, envío grande ni suma de recepción; MTU 1500.
 - El DMA es de 32 bits: con memoria por encima de 4 GiB falla al arrancar, porque
   el núcleo no ofrece pedir memoria contigua baja.
-- El 8129 (PHY externo) no está.
