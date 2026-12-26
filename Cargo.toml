@@ -40,6 +40,7 @@ members = [
     "usuario/depuracion-red",
     "usuario/cripto",
     "usuario/compresion",
+    "usuario/impresion-formatos",
     "usuario/paquetes",
     "usuario/cifrado",
     "usuario/raid",
