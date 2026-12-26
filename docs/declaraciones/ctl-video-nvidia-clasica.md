@@ -104,6 +104,7 @@ no está soportado.
 | Cambio en medio de un cuadro y aviso de cuándo entra; aviso de blanqueo por interrupción | `Inmediato` y `ConAviso`: `NoSoportado`; `avisar_vsync` falso |
 | Codificadores externos y salidas de TV | El conector no aparece; queda en el diario |
 | Detectar un monitor VGA sin EDID por la carga del DAC | Sale como no conectado |
+| Reiniciar el chip entero | `reiniciar` apaga y vuelve a armar los canales de pantalla y el de copia |
 | Mostrar memoria de otra gráfica | `importar`: `NoSoportado` |
 | Volver a la imagen del firmware si no está en los primeros 64 MiB de la VRAM o usa máscaras propias | `restaurar` usa la imagen leída del motor (EVO) o dice que no sabe dónde está |
 | Limpiar la zona protegida de VRAM en GP102 a GP108 (programa `scrubber` de NVDEC), si el firmware de la máquina no lo hizo | No se comprueba |
