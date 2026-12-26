@@ -30,6 +30,24 @@ pub struct Prestada {
     auxiliar: Option<Coherente>,
     /// Cada región con su dirección en la memoria de contexto.
     contexto: Vec<(u64, Coherente)>,
+    /// Dónde está la MTT: la función física la escribe ahí mismo.
+    mtt: u64,
+}
+
+impl Prestada {
+    /// La entrada `indice` de la MTT, de `tam` bytes, apunta a la página `bus`.
+    pub fn poner_mtt(&self, indice: u32, tam: u64, bus: u64) -> Result<(), Fallo> {
+        let en = u64::from(indice) * tam;
+        let region = self.contexto.iter().find(|(v, _)| *v == self.mtt).map(|(_, m)| m);
+        match region {
+            Some(m) if en.saturating_add(8) <= m.largo() as u64 && en % 8 == 0 => {
+                // El bit 0 marca la entrada como presente.
+                m.escribir::<u64>(en as usize, (bus | 1).to_be());
+                Ok(())
+            }
+            _ => Err(Fallo::protocolo("una entrada de la MTT fuera de su tabla")),
+        }
+    }
 }
 
 pub struct Arrancado {
@@ -308,6 +326,7 @@ pub fn fisica(
 
     // Los timbres de la primera página libre: las bajas son del firmware y las
     // de las EQ.
+    prestada.mtt = base(Tabla::Mtt);
     let num_uar = (c.tam_uar / PAGINA as u64).min(1 << 24) as u32;
 
     let mut h = alloc::vec![0u8; 0x200];
