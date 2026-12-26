@@ -120,6 +120,12 @@ impl Transmisor for PuertoDp<'_> {
             if enlace.velocidad.simbolo_khz == 162_000 {
                 self.valor |= PLL_EDP_162;
             }
+            // Si ya corre a esa frecuencia, no se toca.
+            let puesto = self.regs.leer(DP_A);
+            if puesto & PLL_EDP_ENCENDER != 0 && puesto & 3 << 16 == self.valor & 3 << 16 {
+                self.valor |= PLL_EDP_ENCENDER;
+                return Ok(());
+            }
             self.escribir();
             espera::pausa_us(500);
             self.valor |= PLL_EDP_ENCENDER;
@@ -175,6 +181,15 @@ impl Transmisor for PuertoDp<'_> {
         v &= !PUERTO_ENCENDIDO;
         self.regs.escribir(self.registro, v);
         self.regs.asentar(self.registro);
+        // En Ironlake un puerto que quedó en la tubería B estorba a los demás:
+        // se pasa un momento por la A.
+        if self.chip.plataforma == Plataforma::Ironlake && self.registro != DP_A && v & 1 << 30 != 0 {
+            v &= !(1 << 30 | 3 << 28);
+            for bits in [PUERTO_ENCENDIDO, PUERTO_ENCENDIDO, 0] {
+                self.regs.escribir(self.registro, v | bits);
+                self.regs.asentar(self.registro);
+            }
+        }
         if self.registro == DP_A {
             self.regs.escribir(self.registro, v & !PLL_EDP_ENCENDER);
             self.regs.asentar(self.registro);
