@@ -2,6 +2,7 @@
 //! (salidas y entradas) con los números que ve un cliente; cuál salida es la
 //! predeterminada y lo que se le avisa a quien está suscrito.
 
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::sync::Arc;

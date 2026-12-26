@@ -567,7 +567,7 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [ ] DisplayLink
   - [ ] virtio-gpu, QXL, Bochs y VMware
 - [ ] 37. Sonido
-  - [ ] Interfaz común y HD Audio genérico
+  - [~] Interfaz común y HD Audio genérico ([sonido](docs/declaraciones/sonido.md), [codec-hda](docs/declaraciones/codec-hda.md), [ctl-sonido-hda](docs/declaraciones/ctl-sonido-hda.md))
   - [ ] Realtek
   - [ ] Conexant
   - [ ] Cirrus Logic

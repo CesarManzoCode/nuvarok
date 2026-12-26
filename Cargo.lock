@@ -515,6 +515,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-sonido-hda"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "codec-hda",
+ "controlador",
+]
+
+[[package]]
 name = "ctl-thunderbolt-generico"
 version = "0.1.0"
 dependencies = [
@@ -621,15 +630,6 @@ dependencies = [
  "biblioteca",
  "controlador",
  "ucsi",
-]
-
-[[package]]
-name = "ctl-sonido-hda"
-version = "0.1.0"
-dependencies = [
- "biblioteca",
- "codec-hda",
- "controlador",
 ]
 
 [[package]]
