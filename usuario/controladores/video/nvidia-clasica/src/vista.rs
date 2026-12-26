@@ -131,6 +131,12 @@ fn pixel_de(codigo: u32) -> Option<FormatoPixel> {
     }
 }
 
+/// El mismo raster, con el reloj que el PLL redondea.
+fn mismo_modo(a: &Modo, b: &Modo) -> bool {
+    (a.ancho, a.alto, a.h_total, a.v_total, a.entrelazado) == (b.ancho, b.alto, b.h_total, b.v_total, b.entrelazado)
+        && a.reloj_khz.abs_diff(b.reloj_khz) <= a.reloj_khz / 200
+}
+
 /// La curva de color de 1024 puntos que pide la tabla, a partir de `g`.
 fn curva(g: Option<&Gama>, i: usize) -> [u16; 3] {
     let Some(g) = g else {
@@ -239,7 +245,7 @@ impl Vista {
         }
     }
 
-    fn conector(&self, id: u32) -> Result<&Conector, Fallo> {
+    pub fn conector(&self, id: u32) -> Result<&Conector, Fallo> {
         self.conectores.iter().find(|c| c.id == id).ok_or_else(|| argumento(format!("no hay conector {id}")))
     }
 
@@ -539,6 +545,17 @@ impl Vista {
         let monitor = monitor.or_else(|| c.edid(s.regs, s.chip).ok());
         let leido = monitor.as_deref().and_then(|b| Edid::leer(b).ok());
         let senal = self.senal_de(&salida, leido.as_ref());
+        // Solo lo que el monitor declara, o lo que ya está mostrando.
+        let puesto = obra.nuevas[i].as_ref().map(|a| a.modo).or_else(|| self.heredadas[i].map(|x| x.modo));
+        if let Some(e) = &leido
+            && !e.modos().iter().any(|m| mismo_modo(m, &modo))
+            && !puesto.is_some_and(|m| mismo_modo(&m, &modo))
+        {
+            return Err(argumento(format!(
+                "el monitor del conector {id} no declara {}×{} a {} kHz",
+                modo.ancho, modo.alto, modo.reloj_khz
+            )));
+        }
         self.limitar(s, c, &salida, &modo, senal, leido.as_ref())?;
         let mut codificador = self.elegir_sor(s, &salida, h, &obra.nuevas)?;
         let protocolo = match salida.tipo {
@@ -1301,7 +1318,7 @@ impl Vista {
         self.brillos.clear();
     }
 
-    pub fn describir(&self, s: &Soporte<'_>) -> Vec<String> {
+    pub fn describir_estado(&self, regs: &controlador::pci::mmio::Registros) -> Vec<String> {
         let mut lineas: Vec<String> = self.conectores.iter().map(Conector::describir).collect();
         for h in 0..4u8 {
             let i = usize::from(h);
@@ -1321,7 +1338,7 @@ impl Vista {
             }
         }
         if self.canales.abiertos() {
-            lineas.push(self.canales.describir(s.regs));
+            lineas.push(self.canales.describir(regs));
         }
         lineas
     }
