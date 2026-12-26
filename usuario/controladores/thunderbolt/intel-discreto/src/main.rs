@@ -46,8 +46,8 @@ controlador::modulo! {
 /// En el orden del `dato` de las reglas. Los que son «solo USB» no llevan
 /// túneles administrados por el firmware.
 const CHIPS: [(&str, DialectoFirmware); 14] = [
-    ("Alpine Ridge 2C (JHL6340)", DialectoFirmware::AlpineRidge),
-    ("Alpine Ridge 4C (JHL6540)", DialectoFirmware::AlpineRidge),
+    ("Alpine Ridge 2C (DSL6340)", DialectoFirmware::AlpineRidge),
+    ("Alpine Ridge 4C (DSL6540)", DialectoFirmware::AlpineRidge),
     ("Alpine Ridge solo USB", DialectoFirmware::Ninguno),
     ("Alpine Ridge LP (JHL6240)", DialectoFirmware::AlpineRidge),
     ("Alpine Ridge LP solo USB", DialectoFirmware::Ninguno),
@@ -59,7 +59,7 @@ const CHIPS: [(&str, DialectoFirmware); 14] = [
     ("Maple Ridge 2C", DialectoFirmware::MapleRidge),
     ("Maple Ridge 4C", DialectoFirmware::MapleRidge),
     ("Barlow Ridge 80/120G (JHL9580)", DialectoFirmware::Ninguno),
-    ("Barlow Ridge 40G", DialectoFirmware::Ninguno),
+    ("Barlow Ridge 40G (JHL9540)", DialectoFirmware::Ninguno),
 ];
 
 fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorThunderbolt>, Fallo> {

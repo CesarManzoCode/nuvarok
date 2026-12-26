@@ -45,6 +45,7 @@ const CLAVES_RED: u64 = 2 * ANCHO;
 const TRAMAS_POR_VUELTA: usize = 256;
 const MTU: u16 = 1500;
 const NOTAS: usize = 200;
+const APAGADO: &str = "Thunderbolt no está en marcha: la consola dice por qué";
 /// Cada cuánto se mira si ya cabe una trama que no cupo.
 const SIN_LUGAR_NS: i64 = 1_000_000;
 /// Lo que se espera al hilo: despedirse de otro equipo y dormir la cadena.
@@ -70,6 +71,10 @@ pub struct Externas {
     pub opciones: Opciones,
     /// Con qué nombre se presenta este equipo a otros.
     pub nombre: String,
+    /// Si la IOMMU traduce a la función PCI de esa dirección
+    /// (`InfoAparato::iommu`). Sin ella se supone que no, y lo conectado pide
+    /// permiso antes de usar PCIe.
+    pub iommu: Option<Box<dyn Fn(u32) -> bool + Send>>,
 }
 
 static EXTERNAS: Mutex<Option<Externas>> = Mutex::new(None);
@@ -107,14 +112,18 @@ pub(crate) fn crear(e: &mut Entorno<'_>) -> Result<Box<dyn Hospedada>, Fallo> {
 pub fn iniciar(piezas: Piezas) -> Result<Servicio, Fallo> {
     let puerto = Puerto::crear().con("PuertoCrear")?;
     let suyo = Puerto::desde_manija(puerto.duplicar_igual().con("ManijaDuplicar del puerto")?);
-    let cola = Arc::new(Cola::default());
+    let cola = Arc::new(Cola::new(Some(VecDeque::new())));
     let de_el = Arc::clone(&cola);
-    hilo::lanzar("thunderbolt", move || match Familia::nueva(piezas, suyo, de_el) {
-        Ok(mut f) => f.bucle(),
-        Err(f) => {
-            eprintln!("thunderbolt: no arrancó: {}", f);
-            -1
-        }
+    hilo::lanzar("thunderbolt", move || {
+        let codigo = match Familia::nueva(piezas, suyo, Arc::clone(&de_el)) {
+            Ok(mut f) => f.bucle(),
+            Err(f) => {
+                eprintln!("thunderbolt: no arrancó: {}", f);
+                -1
+            }
+        };
+        cerrar(&de_el);
+        codigo
     })
     .con("al crear el hilo de Thunderbolt")?;
     Ok(Servicio { puerto, cola })
@@ -129,7 +138,27 @@ enum Pedido {
     Orden(String, Responder),
 }
 
-type Cola = Mutex<VecDeque<Pedido>>;
+/// `None` cuando el hilo terminó: ya nadie contesta.
+type Cola = Mutex<Option<VecDeque<Pedido>>>;
+
+/// Contesta lo que quedó en la cola para que nadie espere de más.
+fn cerrar(cola: &Cola) {
+    let quedaron = cola.tomar().take();
+    for p in quedaron.into_iter().flatten() {
+        p.sin_nadie();
+    }
+}
+
+impl Pedido {
+    fn sin_nadie(self) {
+        match self {
+            Pedido::Dormir(e) => e.dar(()),
+            Pedido::Despertar(e) => e.dar(AlDespertar::default()),
+            Pedido::Describir(e) => e.dar(String::from(APAGADO)),
+            Pedido::Orden(_, r) => r.dar(APAGADO),
+        }
+    }
+}
 
 struct Espera<T> {
     valor: Mutex<Option<T>>,
@@ -170,7 +199,16 @@ pub struct Servicio {
 
 impl Servicio {
     fn pedir(&self, p: Pedido) {
-        self.cola.tomar().push_back(p);
+        let sobra = match &mut *self.cola.tomar() {
+            Some(c) => {
+                c.push_back(p);
+                None
+            }
+            None => Some(p),
+        };
+        if let Some(p) = sobra {
+            return p.sin_nadie();
+        }
         if let Err(e) = self.puerto.encolar_usuario(CLAVE_COLA, [0; 4]) {
             eprintln!("thunderbolt: no se pudo avisar a su hilo: {} ({:?})", e.nombre(), e);
         }
@@ -244,6 +282,7 @@ struct Familia {
     guardado: Option<Box<dyn Guardado>>,
     red: Option<Red>,
     nombre: String,
+    iommu: Option<Box<dyn Fn(u32) -> bool + Send>>,
     /// Qué NHI están detrás de una IOMMU.
     aislados: Vec<(u32, bool)>,
     puestos: Vec<Puesto>,
@@ -284,7 +323,7 @@ impl Familia {
         };
         let gestor = Gestor::nuevo(ajustes, &puerto, Some(piezas.administrador), Some(piezas.catalogo), &MODULOS)
             .con("al crear el gestor de aparatos")?;
-        let Externas { red, mut guardado, opciones, nombre } = piezas.externas;
+        let Externas { red, mut guardado, opciones, nombre, iommu } = piezas.externas;
         let mut llavero = Llavero::default();
         match guardado.as_mut().map(|g| g.leer()) {
             Some(Ok(Some(texto))) => {
@@ -310,6 +349,7 @@ impl Familia {
             guardado,
             red: red.map(Red::nuevo),
             nombre: if nombre.is_empty() { String::from("Nuvarok") } else { nombre },
+            iommu,
             aislados: Vec::new(),
             puestos: Vec::new(),
             puentes: Vec::new(),
@@ -361,7 +401,7 @@ impl Familia {
     fn atender(&mut self, p: &Paquete) {
         if p.clave == CLAVE_COLA {
             loop {
-                let pedido = self.cola.tomar().pop_front();
+                let pedido = self.cola.tomar().as_mut().and_then(|c| c.pop_front());
                 let Some(x) = pedido else { return };
                 self.pedido(x);
             }
@@ -394,8 +434,8 @@ impl Familia {
         while let Some(c) = cola.pop_front() {
             match c {
                 Cambio::Nuevo(n) => {
-                    // El núcleo pone en un grupo a lo que la IOMMU traduce.
-                    self.aislados.push((n.id, n.entrada.grupo != 0));
+                    let aislado = self.iommu.as_ref().is_some_and(|f| f(n.entrada.direccion));
+                    self.aislados.push((n.id, aislado));
                     let nombre = format!("thunderbolt{}", n.id);
                     cola.extend(self.gestor.adoptar(&n, &nombre));
                 }
@@ -473,7 +513,12 @@ impl Familia {
         while let Some(n) = self.puentes.iter().position(|p| p.id == id) {
             self.quitar_puente(n);
         }
-        self.puestos.retain(|p| p.id != id);
+        if let Some(n) = self.puestos.iter().position(|p| p.id == id) {
+            let mut p = self.puestos.remove(n);
+            if !p.dominio.ausente() {
+                p.dominio.detener();
+            }
+        }
     }
 
     fn soltar_ausentes(&mut self) {
