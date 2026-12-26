@@ -1,0 +1,597 @@
+//! El chip de la serie 800: reinicio, paquete DDP, colas, interrupciones,
+//! filtros y contadores. Registros cotejados con los encabezados de datos de
+//! Intel (I-077).
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use controlador::familias::red::{Capacidades, Contadores, EstadoEnlace, velocidades};
+use controlador::modulo::Diario;
+use controlador::pci::{Dma, Registros};
+use controlador::{Fallo, espera};
+use intel_ethernet::colas::BUFER;
+use intel_ethernet::contadores::Corrido;
+use intel_ethernet::formatos::{Cuarenta, Flexible};
+use intel_ethernet::tarjeta::{Anillos, Chip, Config, MTU_MAXIMO, Nivel, Sucesos};
+
+use crate::admin::{AVISO_ENLACE, Admin, Enlace, Puerto, Recursos, leer_enlace};
+use crate::ddp;
+
+const PFGEN_CTRL: usize = 0x91000;
+const GLGEN_RSTCTL: usize = 0xb8180;
+const GLGEN_RSTAT: usize = 0xb8188;
+const GLGEN_RTRIG: usize = 0xb8190;
+const GLNVM_ULD: usize = 0xb6008;
+/// Todo lo que tiene que haber terminado tras un reinicio.
+const ULD_HECHO: u32 = 0x33b;
+const PF_FUNC_RID: usize = 0x9e880;
+const OICR: usize = 0x16ca00;
+const OICR_ENA: usize = 0x16c900;
+const OICR_CTL: usize = 0x16ca80;
+const FW_CTL: usize = 0x16c800;
+const PF_MDET_RX: usize = 0x294280;
+const PF_MDET_TX: [usize; 3] = [0x2d2c80, 0xfc000, 0x40800];
+
+// Causas de OICR.
+const CAUSA_MALICIOSO: u32 = 1 << 19;
+const CAUSA_GLOBAL: u32 = 1 << 20;
+const CAUSA_PCI: u32 = 1 << 21;
+const CAUSA_HMC: u32 = 1 << 26;
+
+/// Activar, limpiar la pendiente y no tocar la moderación.
+const HABILITAR: u32 = 1 | 1 << 1 | 3 << 3;
+const CAUSA_ACTIVA: u32 = 1 << 30;
+/// Moderación, en pasos de 2 µs.
+const ITR: u32 = 25;
+
+fn dyn_ctl(vector: u32) -> usize {
+    0x160000 + vector as usize * 4
+}
+
+/// Pone `ancho` bits de `valor` desde el bit `desde` de `b`.
+fn poner_bits(b: &mut [u8], desde: usize, ancho: usize, valor: u64) {
+    for i in 0..ancho.min(64) {
+        let bit = desde + i;
+        let Some(byte) = b.get_mut(bit / 8) else { return };
+        if valor >> i & 1 != 0 {
+            *byte |= 1 << (bit % 8);
+        }
+    }
+}
+
+/// Lo que filtra una regla del conmutador.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Regla {
+    /// Tramas para esta dirección.
+    Mac([u8; 6]),
+    /// Admite esta VLAN (solo cuenta con la poda encendida).
+    Vlan(u16),
+    /// Todo lo que llega al puerto, de una sola estación o de grupo.
+    Promiscua { grupos: bool },
+}
+
+pub struct Serie800 {
+    regs: Registros,
+    id: u16,
+    admin: Admin,
+    paquete: Vec<u8>,
+    pf: u32,
+    puerto: Puerto,
+    recursos: Recursos,
+    version: [u32; 4],
+    vsi: u16,
+    /// El nodo del planificador del que cuelga la cola de envío.
+    rama: u32,
+    colas: u16,
+    vectores: u32,
+    enlace: Enlace,
+    reglas: Vec<(Regla, u16)>,
+    quita_vlan: bool,
+    crc: Corrido,
+    ilegales: Corrido,
+    largo: Corrido,
+    cortas: Corrido,
+    largas: Corrido,
+    perdidas: Corrido,
+}
+
+impl Serie800 {
+    pub fn nueva(regs: Registros, dma: &Dma, id: u16, paquete: Vec<u8>) -> Result<Serie800, Fallo> {
+        Ok(Serie800 {
+            regs,
+            id,
+            admin: Admin::nueva(dma)?,
+            paquete,
+            pf: 0,
+            puerto: Puerto::default(),
+            recursos: Recursos::default(),
+            version: [0; 4],
+            vsi: 0,
+            rama: 0,
+            colas: 0,
+            vectores: 1,
+            enlace: Enlace::default(),
+            reglas: Vec::new(),
+            quita_vlan: false,
+            crc: Corrido::default(),
+            ilegales: Corrido::default(),
+            largo: Corrido::default(),
+            cortas: Corrido::default(),
+            largas: Corrido::default(),
+            perdidas: Corrido::default(),
+        })
+    }
+
+    pub fn apagar_admin(&mut self) {
+        self.admin.apagar(&self.regs);
+    }
+
+    fn e830(&self) -> bool {
+        matches!(self.id, 0x12d1..=0x12de)
+    }
+
+    fn esperar_firmware(&self) -> Result<(), Fallo> {
+        let r = &self.regs;
+        // El plazo lo dice el chip, en décimas de segundo, con margen.
+        let decimas = u64::from(r.leer32(GLGEN_RSTCTL) & 0x3f) + 10;
+        if !espera::hasta(decimas * 100_000, || r.leer32(GLGEN_RSTAT) & 3 == 0) {
+            return Err(Fallo::plazo("que termine el reinicio global del chip"));
+        }
+        espera::bits("que el firmware termine de cargar", 3_000_000, ULD_HECHO, ULD_HECHO, || r.leer32(GLNVM_ULD))?;
+        Ok(())
+    }
+
+    fn reiniciar(&mut self, global: bool) -> Result<(), Fallo> {
+        if global {
+            self.regs.escribir32(GLGEN_RTRIG, 1);
+            self.regs.asentar(GLGEN_RSTAT);
+            espera::pausa_ms(100);
+        }
+        self.esperar_firmware()?;
+        let r = &self.regs;
+        r.cambiar32(PFGEN_CTRL, 0, 1);
+        if !espera::hasta(2_000_000, || r.leer32(PFGEN_CTRL) & 1 == 0 || r.leer32(GLGEN_RSTAT) & 3 != 0) {
+            return Err(Fallo::plazo("el reinicio de la función"));
+        }
+        if r.leer32(GLGEN_RSTAT) & 3 != 0 {
+            self.esperar_firmware()?;
+        }
+        self.reglas.clear();
+        self.enlace = Enlace::default();
+        self.colas = 0;
+        self.admin.encender(&self.regs)?;
+        self.version = self.admin.version(&self.regs)?;
+        self.admin.salir_de_pxe(&self.regs);
+        self.recursos = self.admin.recursos(&self.regs)?;
+        self.puerto = self.admin.puerto(&self.regs)?;
+        Ok(())
+    }
+
+    /// Carga el paquete DDP (queda en el chip hasta un reinicio global).
+    fn cargar_paquete(&mut self, diario: &mut Diario) -> Result<(), Fallo> {
+        // Segmento de configuración y firma de cada familia.
+        let (tipo, firma) = match self.id {
+            _ if self.e830() => (0x17, 3),
+            _ => (0x10, 1),
+        };
+        let pasos = ddp::pasos(&self.paquete, tipo, firma)?;
+        if self.admin.cargar(&self.regs, &pasos)? {
+            diario.anotar(format!("paquete DDP cargado, {} búferes", pasos.len()));
+        } else {
+            diario.anotar("el paquete DDP ya estaba cargado");
+        }
+        Ok(())
+    }
+
+    pub fn identificar(&mut self, diario: &mut Diario) -> Result<[u8; 6], Fallo> {
+        if self.regs.ausente(GLGEN_RSTAT) {
+            return Err(Fallo::ausente("al leer el estado del chip"));
+        }
+        self.pf = self.regs.leer32(PF_FUNC_RID) & 7;
+        self.reiniciar(false)?;
+        let [_, _, fw, api] = self.version;
+        diario.anotar(format!(
+            "firmware {}.{}, interfaz {}.{}, puerto {}",
+            fw & 0xffff,
+            fw >> 16,
+            api & 0xffff,
+            api >> 16,
+            self.puerto.lport
+        ));
+        let mac = self.admin.mac(&self.regs)?;
+        self.cargar_paquete(diario)?;
+        self.admin.apagar(&self.regs);
+        Ok(mac)
+    }
+
+    fn propiedades(&self) -> [u8; 128] {
+        let mut b = [0u8; 128];
+        // Conmutación, seguridad, VLAN, tablas de prioridad y reparto de colas.
+        b[0..2].copy_from_slice(&0x0177u16.to_le_bytes());
+        b[2] = self.puerto.conmutador as u8;
+        // Red encendida; con VLAN pedidas, además se podan las que no estén.
+        b[4] = 0x10 | u8::from(self.quita_vlan);
+        // Admite con y sin etiqueta; quitarla a la llegada o no tocarla.
+        b[12] = 0x03 | if self.quita_vlan { 0x00 } else { 0x18 };
+        for d in [16, 20, 84] {
+            b[d..d + 4].copy_from_slice(&0x00fa_c688u32.to_le_bytes());
+        }
+        // Colas contiguas: la 0 y una sola.
+        b[32..34].copy_from_slice(&1u16.to_le_bytes());
+        // Tabla de reparto de la función física.
+        b[78] = 0x02;
+        b
+    }
+
+    /// La regla como la quiere el firmware: cabecera, a dónde va y una trama de
+    /// muestra con lo que ha de coincidir.
+    fn escribir_regla(&self, regla: Regla) -> [u8; 32] {
+        let mut b = [0u8; 32];
+        let vsi = u32::from(self.vsi) << 4;
+        let mut muestra = [2, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0x81, 0, 0, 0];
+        // Tipo (0 recepción, 1 envío), receta, origen y acción.
+        let (tipo, receta, origen, accion) = match regla {
+            Regla::Mac(mac) => {
+                muestra[..6].copy_from_slice(&mac);
+                // Las de grupo salen además por el puerto.
+                let fuera = if mac[0] & 1 != 0 { 1 << 3 } else { 0 };
+                (1u16, 1u16, self.vsi, vsi | 1 << 17 | 1 << 2 | fuera)
+            }
+            Regla::Vlan(v) => {
+                muestra[14..16].copy_from_slice(&v.to_be_bytes());
+                (1, 4, self.vsi, vsi | 0x2 | 1 << 15 | 1 << 16 | 1 << 3)
+            }
+            Regla::Promiscua { grupos } => {
+                muestra[0] |= u8::from(grupos);
+                (0, 3, u16::from(self.puerto.lport), vsi | 1 << 17)
+            }
+        };
+        b[0..2].copy_from_slice(&tipo.to_le_bytes());
+        b[4..6].copy_from_slice(&receta.to_le_bytes());
+        b[6..8].copy_from_slice(&origen.to_le_bytes());
+        b[8..12].copy_from_slice(&accion.to_le_bytes());
+        b[14..16].copy_from_slice(&16u16.to_le_bytes());
+        b[16..32].copy_from_slice(&muestra);
+        b
+    }
+
+    fn poner_reglas(&mut self, config: &Config, diario: &mut Diario) -> Result<(), Fallo> {
+        let f = &config.filtro;
+        let grupos = f.todos_los_grupos || f.grupos.len() > 64 || f.promiscuo;
+        let mut quiere = alloc::vec![Regla::Mac(config.mac), Regla::Mac([0xff; 6])];
+        quiere.extend(f.direcciones.iter().take(16).map(|&m| Regla::Mac(m)));
+        if grupos {
+            quiere.push(Regla::Promiscua { grupos: true });
+        } else {
+            quiere.extend(f.grupos.iter().map(|&m| Regla::Mac(m)));
+        }
+        if f.promiscuo {
+            quiere.push(Regla::Promiscua { grupos: false });
+        }
+        if let Some(v) = &config.vlans {
+            // La 0: las tramas sin etiqueta.
+            quiere.push(Regla::Vlan(0));
+            quiere.extend(v.iter().filter(|&&v| v != 0).take(64).map(|&v| Regla::Vlan(v)));
+        }
+        let mut sobran = Vec::new();
+        self.reglas.retain(|&(r, i)| {
+            let queda = quiere.contains(&r);
+            if !queda {
+                sobran.push(i);
+            }
+            queda
+        });
+        for i in sobran {
+            if let Err(e) = self.admin.quitar_regla(&self.regs, i) {
+                diario.anotar(format!("no se quitó una regla: {}", e.texto));
+            }
+        }
+        for regla in quiere {
+            if self.reglas.iter().any(|x| x.0 == regla) {
+                continue;
+            }
+            let mut b = self.escribir_regla(regla);
+            match self.admin.poner_regla(&self.regs, &mut b) {
+                Ok(i) => self.reglas.push((regla, i)),
+                Err(e) if matches!(regla, Regla::Promiscua { .. }) => {
+                    diario.anotar(format!("sin modo promiscuo o sin todos los grupos: {}", e.texto));
+                }
+                Err(e) => return Err(e.en(&format!("al poner la regla {regla:?}"))),
+            }
+        }
+        Ok(())
+    }
+
+    fn cambiar_rx(&self, cola: u16, encender: bool) -> Result<(), Fallo> {
+        let r = &self.regs;
+        let reg = 0x120000 + usize::from(cola) * 4;
+        r.cambiar32(reg, if encender { 0 } else { 1 }, if encender { 1 } else { 0 });
+        let quiere = if encender { 5 } else { 0 };
+        if !espera::hasta(1_000_000, || r.leer32(reg) & 5 == quiere) {
+            return Err(Fallo::plazo(if encender { "que se encienda la recepción" } else { "que se apague la recepción" }));
+        }
+        Ok(())
+    }
+
+    fn cola_de_recepcion(&mut self, q: u16, dir: u64, entradas: u32, trama: u32) -> Result<(), Fallo> {
+        let mut c = [0u8; 32];
+        poner_bits(&mut c, 32, 57, dir / 128);
+        poner_bits(&mut c, 89, 13, u64::from(entradas));
+        poner_bits(&mut c, 102, 7, BUFER as u64 >> 7);
+        // Descriptores de 32 bytes, sin CRC, con la etiqueta y con lectura
+        // adelantada.
+        poner_bits(&mut c, 116, 1, 1);
+        poner_bits(&mut c, 117, 1, 1);
+        poner_bits(&mut c, 119, 1, 1);
+        poner_bits(&mut c, 174, 14, u64::from(trama));
+        poner_bits(&mut c, 198, 3, 2);
+        poner_bits(&mut c, 201, 1, 1);
+        let r = &self.regs;
+        // El formato flexible de la tarjeta de red (número 2).
+        r.escribir32(0x480000 + usize::from(q) * 4, 2 | 3 << 8);
+        for (i, p) in c.chunks_exact(4).enumerate() {
+            r.escribir32(0x280000 + i * 8192 + usize::from(q) * 4, u32::from_le_bytes([p[0], p[1], p[2], p[3]]));
+        }
+        r.escribir32(0x290000 + usize::from(q) * 4, 0);
+        self.cambiar_rx(q, true)
+    }
+
+    fn cola_de_envio(&mut self, q: u16, dir: u64, entradas: u32) -> Result<(), Fallo> {
+        let mut c = [0u8; 22];
+        poner_bits(&mut c, 0, 57, dir / 128);
+        poner_bits(&mut c, 57, 3, u64::from(self.puerto.lport));
+        poner_bits(&mut c, 65, 3, u64::from(self.pf));
+        // Cola de la función física.
+        poner_bits(&mut c, 78, 2, 2);
+        poner_bits(&mut c, 80, 10, u64::from(self.vsi));
+        poner_bits(&mut c, 135, 13, u64::from(entradas));
+        // Con segmentación TCP.
+        poner_bits(&mut c, 152, 1, 1);
+        poner_bits(&mut c, 153, 11, u64::from(q));
+        poner_bits(&mut c, 164, 1, 1);
+        self.regs.escribir32(0x2c0000 + usize::from(q) * 4, 0);
+        self.admin.anadir_cola_tx(&self.regs, self.rama, q, &c)
+    }
+
+    fn avisos_del_firmware(&mut self, diario: &mut Diario) -> bool {
+        let mut enlace = false;
+        for _ in 0..64 {
+            let Some((codigo, datos)) = self.admin.evento(&self.regs) else { break };
+            if codigo == AVISO_ENLACE {
+                self.enlace = leer_enlace(&datos);
+                if !self.enlace.modulo && !self.enlace.arriba {
+                    diario.anotar("el puerto no tiene módulo o cable");
+                }
+                enlace = true;
+            } else {
+                diario.anotar(format!("aviso del firmware {codigo:#06x}"));
+            }
+        }
+        enlace
+    }
+}
+
+/// Los bits de velocidad del firmware (del 0 en adelante) en Mbit/s.
+const VELOCIDADES: [u32; 12] = [10, 100, 1000, 2500, 5000, 10_000, 20_000, 25_000, 40_000, 50_000, 100_000, 200_000];
+
+impl Chip for Serie800 {
+    type Tx = Cuarenta<false>;
+    type Rx = Flexible;
+
+    fn nombre(&self) -> String {
+        let n = match self.id {
+            0x1591..=0x159b => "E810",
+            0x124c..=0x124f | 0x151d | 0x188a..=0x188e => "E823",
+            0x12d1..=0x12de => "E830",
+            _ => "E822",
+        };
+        format!("Intel {n} ({:#06x})", self.id)
+    }
+
+    fn capacidades(&self) -> Capacidades {
+        let trama = self.recursos.trama_maxima;
+        Capacidades {
+            mtu_maximo: if trama > 26 { (trama - 26).min(u32::from(MTU_MAXIMO)) as u16 } else { 9000 },
+            suma_envio: true,
+            suma_recepcion: true,
+            segmentacion: 65_535,
+            vlan: true,
+            filtro: true,
+            promiscuo: true,
+            velocidades: if self.e830() || matches!(self.id, 0x1591 | 0x1592) {
+                velocidades::G10 | velocidades::G25 | velocidades::G50 | velocidades::G100
+            } else {
+                velocidades::G1 | velocidades::G10 | velocidades::G25
+            },
+            ..Capacidades::default()
+        }
+    }
+
+    fn colas_maximas(&self) -> u16 {
+        // Sin las tablas de reparto del chip programadas, todo llega a una.
+        1
+    }
+
+    fn arrancar(&mut self, anillos: &Anillos, config: &Config, nivel: Nivel, diario: &mut Diario) -> Result<(), Fallo> {
+        self.reiniciar(nivel == Nivel::Global)?;
+        self.cargar_paquete(diario)?;
+        self.vectores = anillos.vectores;
+        self.quita_vlan = config.vlans.is_some();
+        self.admin.trama_maxima(&self.regs, config.trama_maxima() as u16)?;
+        let mut p = self.propiedades();
+        self.vsi = self.admin.crear_vsi(&self.regs, &mut p).map_err(|f| f.en("al crear la interfaz virtual"))?;
+        self.poner_reglas(config, diario)?;
+        self.rama = self.admin.rama_de_envio(&self.regs, self.puerto.lport).map_err(|f| f.en("al armar el planificador de envío"))?;
+        for (q, (&tx, &rx)) in anillos.tx.iter().zip(&anillos.rx).enumerate().take(1) {
+            let q = q as u16;
+            self.cola_de_envio(q, tx, anillos.entradas())?;
+            self.cola_de_recepcion(q, rx, anillos.entradas(), config.trama_maxima())?;
+            self.colas = q + 1;
+        }
+        let r = &self.regs;
+        let vector = anillos.vector(0);
+        for q in 0..self.colas {
+            r.escribir32(0x150000 + usize::from(q) * 4, vector | CAUSA_ACTIVA);
+            r.escribir32(0x140000 + usize::from(q) * 4, vector | CAUSA_ACTIVA);
+        }
+        r.escribir32(0x154000 + vector as usize * 4, ITR);
+        r.escribir32(OICR_ENA, 0);
+        let _ = r.leer32(OICR);
+        r.escribir32(OICR_ENA, CAUSA_MALICIOSO | CAUSA_GLOBAL | CAUSA_PCI | CAUSA_HMC);
+        // Las causas varias y la cola de administración, al vector 0.
+        r.escribir32(OICR_CTL, CAUSA_ACTIVA);
+        r.escribir32(FW_CTL, CAUSA_ACTIVA);
+        for v in 0..self.vectores {
+            r.escribir32(dyn_ctl(v), HABILITAR);
+        }
+        self.enlace = self.admin.enlace(&self.regs, self.puerto.lport)?;
+        for c in [&mut self.crc, &mut self.ilegales, &mut self.largo, &mut self.cortas, &mut self.largas, &mut self.perdidas] {
+            c.reiniciado();
+        }
+        Ok(())
+    }
+
+    fn parar(&mut self, diario: &mut Diario) {
+        if self.ausente() {
+            return;
+        }
+        let r = &self.regs;
+        r.escribir32(OICR_ENA, 0);
+        r.escribir32(FW_CTL, 0);
+        r.escribir32(OICR_CTL, 0);
+        for v in 0..self.vectores {
+            r.escribir32(dyn_ctl(v), 3 << 3);
+        }
+        for q in 0..self.colas {
+            r.escribir32(0x150000 + usize::from(q) * 4, 0);
+            r.escribir32(0x140000 + usize::from(q) * 4, 0);
+        }
+        for q in 0..self.colas {
+            if let Err(f) = self.admin.quitar_cola_tx(&self.regs, self.rama, q) {
+                diario.avisar(format!("la cola de envío {q} no se quitó: {}", f.texto));
+            }
+            if let Err(f) = self.cambiar_rx(q, false) {
+                diario.avisar(f.texto);
+            }
+        }
+        self.colas = 0;
+        self.admin.apagar(&self.regs);
+        self.reglas.clear();
+        // Lo que no se haya podido apagar lo apaga el reinicio de la función.
+        self.regs.cambiar32(PFGEN_CTRL, 0, 1);
+        espera::hasta(1_000_000, || self.regs.leer32(PFGEN_CTRL) & 1 == 0);
+    }
+
+    fn ausente(&self) -> bool {
+        self.regs.ausente(GLGEN_RSTAT)
+    }
+
+    fn cola_tx(&self, cola: u16, cabeza: u32) {
+        self.regs.escribir32(0x2c0000 + usize::from(cola) * 4, cabeza);
+    }
+
+    fn cola_rx(&self, cola: u16, ultimo: u32) {
+        self.regs.escribir32(0x290000 + usize::from(cola) * 4, ultimo);
+    }
+
+    fn sucesos(&mut self, diario: &mut Diario) -> Sucesos {
+        let causas = self.regs.leer32(OICR);
+        let mut s = Sucesos::default();
+        if causas == u32::MAX {
+            return s;
+        }
+        if causas & CAUSA_MALICIOSO != 0 {
+            let mut mio = false;
+            for reg in PF_MDET_TX.into_iter().chain([PF_MDET_RX]) {
+                if self.regs.leer32(reg) & 1 != 0 {
+                    mio = true;
+                    self.regs.escribir32(reg, 0xffff);
+                }
+            }
+            if mio {
+                s.reiniciar = Some((Nivel::Funcion, String::from("el chip detectó una cola mal programada")));
+            }
+        }
+        if causas & CAUSA_GLOBAL != 0 {
+            s.reiniciar = Some((Nivel::Funcion, String::from("alguien pidió un reinicio global del chip")));
+        }
+        if causas & (CAUSA_HMC | CAUSA_PCI) != 0 {
+            s.reiniciar = Some((Nivel::Funcion, format!("error de memoria o de PCIe (OICR {causas:#010x})")));
+        }
+        s.enlace = self.avisos_del_firmware(diario);
+        s
+    }
+
+    fn habilitar(&mut self, vector: u32) {
+        self.regs.escribir32(dyn_ctl(vector), HABILITAR);
+    }
+
+    fn enlace(&mut self, _diario: &mut Diario) -> EstadoEnlace {
+        if !self.enlace.arriba {
+            return EstadoEnlace::default();
+        }
+        let velocidad = (0..VELOCIDADES.len()).find(|&i| self.enlace.velocidad & 1 << i != 0).map_or(0, |i| VELOCIDADES[i]);
+        EstadoEnlace { arriba: true, velocidad, duplex: 2 }
+    }
+
+    fn periodico(&mut self, diario: &mut Diario) -> Sucesos {
+        let mut s = Sucesos::default();
+        if self.regs.leer32(GLGEN_RSTAT) & 3 != 0 {
+            s.reiniciar = Some((Nivel::Funcion, String::from("el chip se está reiniciando")));
+            return s;
+        }
+        s.enlace = self.avisos_del_firmware(diario);
+        s
+    }
+
+    fn filtrar(&mut self, config: &Config, diario: &mut Diario) -> Result<(), Fallo> {
+        if self.quita_vlan != config.vlans.is_some() {
+            self.quita_vlan = config.vlans.is_some();
+            let mut p = self.propiedades();
+            self.admin.cambiar_vsi(&self.regs, self.vsi, &mut p)?;
+        }
+        self.poner_reglas(config, diario)
+    }
+
+    fn contar(&mut self, c: &mut Contadores) {
+        let p = usize::from(self.puerto.lport & 7) * 8;
+        for (cuenta, reg) in [
+            (&mut self.crc, 0x380100 + p),
+            (&mut self.ilegales, 0x3801c0 + p),
+            (&mut self.largo, 0x380140 + p),
+            (&mut self.cortas, 0x380200 + p),
+            (&mut self.largas, 0x380240 + p),
+            (&mut self.perdidas, 0x294c04 + usize::from(self.vsi.min(767)) * 4),
+        ] {
+            cuenta.leer(u64::from(self.regs.leer32(reg)), 32);
+        }
+        c.rx_perdidas = self.perdidas.total;
+        c.otros = alloc::vec![
+            (String::from("errores de CRC"), self.crc.total),
+            (String::from("símbolos ilegales"), self.ilegales.total),
+            (String::from("largo incoherente"), self.largo.total),
+            (String::from("tramas cortas"), self.cortas.total),
+            (String::from("tramas demasiado largas"), self.largas.total),
+        ];
+    }
+
+    fn soltar(&mut self) {
+        self.admin.apagar(&self.regs);
+    }
+
+    fn describir(&self) -> String {
+        let [_, _, fw, api] = self.version;
+        format!(
+            "firmware {}.{}, interfaz {}.{}; VSI {}, puerto {}, conmutador {}, {} vectores de la función\n",
+            fw & 0xffff,
+            fw >> 16,
+            api & 0xffff,
+            api >> 16,
+            self.vsi,
+            self.puerto.lport,
+            self.puerto.conmutador,
+            self.recursos.vectores
+        )
+    }
+}
