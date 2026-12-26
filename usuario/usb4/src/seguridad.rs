@@ -186,6 +186,12 @@ impl Dominio {
         &self.llavero
     }
 
+    /// Lo que se decidió en otro dominio vale también para este: un aparato puede
+    /// cambiar de puerto.
+    pub fn poner_llavero(&mut self, llavero: Llavero) {
+        self.llavero = llavero;
+    }
+
     pub fn opciones(&self) -> Opciones {
         self.opciones
     }
