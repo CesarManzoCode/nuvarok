@@ -25,7 +25,8 @@ zonas_protegidas:
 
 Servicio (`wifi.elf`) que maneja las tarjetas Wi-Fi ([D-041](../decisiones/D-041.md)).
 Fuentes en [I-071](../investigacion/externa/I-071.md) (802.11) e
-[I-072](../investigacion/externa/I-072.md) (seguridad). Escrito el 2026-12-26; **sin
+[I-072](../investigacion/externa/I-072.md) (seguridad); lo de compartir la conexión en
+[I-119](../investigacion/externa/I-119.md). Escrito el 2026-12-26; **sin
 compilar ni probar en la máquina real**, y aún sin ningún módulo de tarjeta.
 
 ## Qué hace y qué promete
@@ -38,13 +39,19 @@ compilar ni probar en la máquina real**, y aún sin ningún módulo de tarjeta.
 | [wifi-seguridad](wifi-seguridad.md) | WPA, WPA2, WPA3, OWE, 802.1X, FT y cifrado por software. Sin hardware. |
 | `wifi/src/servicio.rs` | Tarjetas (`controlador::gestor`), clientes, interfaces en [red](red.md) y energía. Un solo hilo. |
 | `radio`, `buscar`, `conexion`, `estancia`, `propio`, `datos`, `llavero`, `vista` | Una tarjeta. |
-| `guardadas` | Las redes guardadas. |
+| `guardadas` | Las redes guardadas y sus ajustes. |
+| `direccion` | Lo de cada red que se le pone a la interfaz en `red`. |
+| `mando` | Cómo se le dicen las cosas a una persona (consola, ventana e indicador). |
 | `protocolo` y `cliente` | Lo que usan los demás programas. |
 
 ### Promesas
 - Corre aunque no haya tarjeta, administrador, catálogo ni `red`: lo que no puede lo dice.
 - Cada tarjeta es una interfaz ofrecida a `red`; DHCP y rutas son de `red`. El punto
-  propio es otra interfaz.
+  propio es otra interfaz, y al ofrecerla pide a `red` que la comparta (`COMPARTIR`).
+- Cada red guardada puede llevar dirección fija, DNS propios y la marca de datos medidos
+  (`AjustesRed`): se le ponen a la interfaz mientras se está en ella y se quitan al salir.
+  Medida significa métrica 1000: cualquier otra conexión le gana.
+- Conectada 20 s sin dirección, el estado dice que la red no tiene DHCP.
 - Con una red guardada automática se conecta sola, y vuelve a intentarlo si se cae.
   `DESCONECTAR` la detiene hasta que se pida o se reinicie.
 - Se muda a otro punto de la misma red si el actual se oye a menos de -70 dBm y el otro
@@ -63,21 +70,19 @@ otro manejador. [sistema](sistema.md) recibe una conexión (`recibe::WIFI`) y le
 almacén cuando el disco está montado.
 
 ### Cómo se usa desde el escritorio, la consola o la configuración
-La interfaz de usuario no está escrita. Quien la haga:
-1. Abre una conexión desde `sistema` con `base.wifi.conectar_canal()` y se la pasa al
-   programa, como `VIDEO` en `lanzar_escritorio` (`sistema/src/estado.rs`), con un nombre
-   nuevo en `entorno::sesion`. En el otro lado: `wifi::Cliente::nuevo(canal)`.
-2. Se suscribe (`suscribir()`) y espera en `Suscripcion::canal()`; cada `Aviso` dice qué
-   cambió (`TARJETA`, `REDES`, `ESTADO`, `SENAL`, `GUARDADAS`, `PUNTO`) y se vuelve a pedir.
-3. Lista: `tarjetas()`, `buscar(id)` y, al llegar `REDES`, `redes(id)` (una por nombre y
-   clase, la mejor primero).
-4. Conectar: `conectar(id, &perfil, guardar)` o `conectar_guardada(id, guardada)`. Contestan
-   al empezar; el resultado llega con `ESTADO` y se lee con `estado(id)` (`fase`, `fallo`).
-   Según `Clase`: nada, `contrasena` o `empresa`.
-5. Guardadas: `guardadas()`, `guardar()` (con el secreto vacío conserva el que había),
-   `olvidar()`, `prioridad()`.
-6. Lo demás: `encender`, `punto`/`quitar_punto`/`estaciones`/`expulsar`, `monitor`, `pais`,
-   `ahorro` y `detalle` (texto completo para diagnosticar).
+- **Consola**: orden `wifi` ([interprete](interprete.md)).
+- **Escritorio**: ventana «Wi-Fi» ([aplicaciones](aplicaciones.md)) e indicador en la barra
+  ([escritorio](escritorio.md)).
+- **Configuración**: `wifi.encendido`, `wifi.pais`, `wifi.ahorro` y `wifi.mac_aleatoria`
+  ([configuracion](configuracion.md)). Las redes y sus contraseñas no van en el archivo de
+  configuración, que lo puede leer cualquiera.
+
+Los programas piden la conexión a `sistema` (`CANAL` con `sesion::WIFI`) y usan
+`wifi::Cliente`: `tarjetas`, `buscar`, `redes`, `conectar`, `conectar_guardada`,
+`desconectar`, `guardadas`, `guardar` (el secreto vacío conserva el que había), `olvidar`,
+`prioridad`, `ajustes`, `fijar_ajustes`, `estado` (con dirección, puerta y DNS), `encender`,
+`punto`, `quitar_punto`, `estaciones`, `expulsar`, `monitor`, `pais`, `ahorro`, `detalle`,
+`suscribir` y, sin esperar, `pedir_panel` y `mirar_panel`.
 
 Toda conexión puede todo, salvo dar el almacén, que es solo de la de arranque y de las
 abiertas desde ella.
@@ -116,11 +121,14 @@ cambiarlo los reconstruye todos.
 ## Lo que falta
 - **Módulos**: ninguno todavía. Sin ellos la tarjeta no aparece en `tarjetas()` o aparece
   con su `fallo`.
-- **Interfaz de usuario**: escritorio, consola y configuración.
+- **Interfaz de usuario**: no hay actualización por avisos en la ventana (pregunta cada
+  segundo); la ventana lee certificados solo por ruta absoluta escrita; el ahorro actual no
+  se puede consultar; el punto de acceso no se guarda para el siguiente arranque.
+- **Red medida**: solo cambia qué conexión se prefiere; ningún programa deja de bajar cosas
+  por ella.
 - **WPS, Wi-Fi Direct (P2P) y Passpoint**: no hay operación para pedirlos.
 - **FT**: solo por el aire, no a través del punto actual (sobre el DS).
-- **Punto propio**: sin DHCP ni traducción de direcciones (tampoco los tiene `red`), así que
-  las estaciones necesitan dirección a mano; sin OWE (sin contraseña queda abierto), sin
+- **Punto propio**: solo comparte IPv4; sin OWE (sin contraseña queda abierto), sin
   baliza protegida, sin TWT, sin 802.11k/v/r y con un solo enlace.
 - **Canales**: 80+80 MHz, solo como estación y si el chip lo anuncia; el punto propio no lo
   ofrece y un chip que no lo tenga usa 80.

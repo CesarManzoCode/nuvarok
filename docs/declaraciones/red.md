@@ -245,6 +245,8 @@ como `ErrorRed`.
 | `GRUPO_UDP` (38) | `socket`, `interfaz`, `valor` 1 entra o 0 sale + `DireccionSocket` del grupo | vacía; entrar dos veces da `YaExiste`, salir sin estar `NoEncontrado` |
 | `VECINOS` (39) | — | `EntradaVecino` (32 bytes) por vecino ARP o NDP: dirección, MAC, interfaz y estado |
 | `OFRECER` (40) | `CuerpoOfrecer` (80 bytes) | `a` = id de la interfaz, `b` = casillas; la memoria de los anillos y un extremo del par de eventos (movidos) |
+| `COMPARTIR` (41) | `interfaz`, `valor` 1 o 0 | `a` = su dirección. Solo una interfaz ofrecida, y solo quien la ofreció o quien arrancó el servicio |
+| `FIJAR_DNS` (42) | `interfaz` + `CuerpoFijar` (solo `dns`; en 0, los de la red) | vacía |
 
 Avisos (`protocolo::evento`): 1 `INTERFAZ_NUEVA` (`valor` = tipo), 2
 `INTERFAZ_QUITADA`, 3 `ENLACE` (`valor` 1 o 0), 4 `DIRECCION` (`valor` = la
@@ -476,8 +478,22 @@ Encendido:
   no cabe en el MTU de la salida, «paquete demasiado grande» con el MTU (un router no
   fragmenta); baja el límite de saltos y no toca nada más. De las cabeceras de
   extensión solo mira la de salto a salto.
-- No manda redirecciones, no reenvía multidifusión, no traduce direcciones (sin NAT)
-  y no anuncia routers.
+- No manda redirecciones, no reenvía multidifusión, no traduce direcciones (de eso se
+  ocupa «Conexión compartida») y no anuncia routers.
+
+### Conexión compartida (`compartir.rs`)
+Apagada salvo en las interfaces que se comparten con `COMPARTIR` (hoy, el punto de acceso de
+[wifi](wifi.md)); no necesita el reenvío encendido. La interfaz queda con 10.42.N.1/24, que
+ni `FIJAR` ni `DHCP` pueden cambiar mientras se comparte.
+- **Servidor DHCP** (RFC 2131): reparte .10 a .250 con máscara, puerta y los DNS que la
+  máquina esté usando; una hora de arrendamiento, o dos minutos si todavía no hay DNS.
+- **Traducción** (NAT de IPv4 con puertos): puertos externos 32768 a 49151, mapeo
+  independiente del destino y vuelta solo desde el destino y puerto usados; UDP 300 s, TCP
+  7440 s con respuesta y 240 s sin ella o al cerrar, eco 60 s; hasta 8192 flujos y 2048 por
+  vecino. Traduce los errores ICMP, parte o avisa según «no fragmentar» y no deja entrar
+  nada que no sea la vuelta de un flujo.
+- El estado muere con la interfaz. Fuentes y lo que no cumple:
+  [I-119](../investigacion/externa/I-119.md).
 
 ### Bucle local
 `lo` (tipo 3): 127.0.0.1/8 y `::1/128`, MTU 16384, enlace siempre arriba, configuración
@@ -747,7 +763,8 @@ servicio por grupos unidos.
 
 ### Lo que la pila no hace
 Solo reenvía paquetes si se enciende (ver «Reenvío entre interfaces»); no envía
-anuncios de router, no hace NAT ni reparte los prefijos que delega DHCPv6. No tiene
+anuncios de router, solo hace NAT de IPv4 en lo compartido (ni abre puertos hacia adentro ni
+vuelve por la dirección externa a otro vecino), no comparte IPv6 ni reparte los prefijos que delega DHCPv6. No tiene
 detección de dirección repetida por ARP en IPv4. IPv6: sin cabecera de
 enrutamiento, AH ni ESP, sin jumbogramas, sin DAD optimista, sin direcciones
 temporales ni `RECONFIGURE` de DHCPv6, sin NAT64. En TCP: TCP Fast Open, datos urgentes, Eifel, ajuste automático de los

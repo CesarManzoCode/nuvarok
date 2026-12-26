@@ -3,7 +3,7 @@ id: aplicaciones
 tipo: declaracion
 capa: pieza
 codigo: usuario/aplicaciones
-depende_de: [comun, biblioteca, entorno, dibujo, archivos, linux, distribuciones]
+depende_de: [comun, biblioteca, entorno, dibujo, archivos, linux, distribuciones, wifi]
 decisiones: [D-015, D-019, D-028, D-029, D-035, D-044, D-057]
 errores: [E-235, E-280]
 zonas_protegidas:
@@ -50,6 +50,11 @@ muestra entero y el programa sigue.
   terminal, que se queda abierta si no salió con 0.
 
 Todo se maneja con ratón y con teclado.
+
+**Wi-Fi** (`ventana_wifi.rs`): redes a la vista con señal, banda y seguridad; guardadas y
+sus ajustes; formularios para redes con contraseña, ocultas y 802.1X; punto de acceso y
+quién está unido; encender, país, ahorro y detalles. Los fallos se dicen en claro y enteros
+en «Detalles»; sin tarjeta, lo dice. Ver [wifi](wifi.md).
 
 ## Se toca libremente
 

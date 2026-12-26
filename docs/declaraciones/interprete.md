@@ -3,7 +3,7 @@ id: interprete
 tipo: declaracion
 capa: pieza
 codigo: usuario/interprete
-depende_de: [comun, biblioteca, entorno, archivos, usuarios, disco, ext4, ntfs, fat, linux, distribuciones]
+depende_de: [comun, biblioteca, entorno, archivos, usuarios, disco, ext4, ntfs, fat, linux, distribuciones, wifi]
 decisiones: [D-025, D-026, D-028, D-032, D-033, D-035, D-044, D-058, D-060]
 errores: [E-288]
 zonas_protegidas: []
@@ -49,6 +49,11 @@ atiende la terminal; con `-c <texto>` corre ese renglón y sale con 0 o 1.
 
 - Cada renglón va a la terminal en un solo mensaje; `ver` y `contar` leen de a 32 KiB; el tabulador solo pregunta
   adónde apuntan los enlaces cuyo nombre cuadra con lo escrito (2026-12-23, escrito, sin probar en la máquina real).
+
+La orden `wifi` (`wifi_ordenes.rs`) hace todo lo de [wifi](wifi.md): ver, buscar, conectar
+(también redes ocultas y 802.1X, con certificados por ruta), guardadas y sus ajustes,
+detalles, punto de acceso, país y ahorro. La contraseña no se ve al teclearla salvo con
+`--mostrar`. Sin tarjeta, lo dice. No hay completado de sus subórdenes.
 
 ## Se toca libremente
 Órdenes, textos de ayuda y colores.
