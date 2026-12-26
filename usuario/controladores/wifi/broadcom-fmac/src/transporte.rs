@@ -56,7 +56,8 @@ pub trait Transporte: Send {
     fn orden(&mut self, orden: u32, escribir: bool, datos: &[u8], respuesta: usize) -> Result<Vec<u8>, Fallo>;
     /// Una trama Ethernet con su prioridad 802.1D. No espera.
     fn transmitir(&mut self, trama: &[u8], prioridad: u8, marca: u32) -> Result<(), ErrorTx>;
-    fn atender(&mut self, numero: u32, salida: &mut Recogido);
+    /// Llegó el aviso `numero`; `id` es el de la transferencia, si es de una.
+    fn atender(&mut self, numero: u32, id: u64, salida: &mut Recogido);
     /// Comprobación periódica de que el firmware sigue vivo.
     fn revisar(&mut self, salida: &mut Recogido);
     /// Si la interfaz pasa a ser punto de acceso (cambia cómo se encolan).

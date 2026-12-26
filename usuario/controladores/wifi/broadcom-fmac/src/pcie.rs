@@ -646,7 +646,7 @@ impl Transporte for Pcie {
         }
     }
 
-    fn atender(&mut self, numero: u32, salida: &mut Recogido) {
+    fn atender(&mut self, numero: u32, _id: u64, salida: &mut Recogido) {
         salida.juntar(core::mem::take(&mut self.pendiente));
         if numero == AVISO_PENDIENTE {
             self.recorrer(salida);

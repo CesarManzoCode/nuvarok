@@ -897,13 +897,13 @@ impl ControladorWifi for Fmac {
         Ok(())
     }
 
-    fn atender(&mut self, numero: u32, _paquete: &Paquete) -> Novedades {
+    fn atender(&mut self, numero: u32, paquete: &Paquete) -> Novedades {
         let mut n = Novedades::default();
         if self.suspendida {
             return n;
         }
         let mut recogido = Recogido::default();
-        self.t.atender(numero, &mut recogido);
+        self.t.atender(numero, paquete.datos[0], &mut recogido);
         self.entregar(recogido, &mut n);
         n
     }

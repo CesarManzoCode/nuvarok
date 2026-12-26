@@ -9,6 +9,7 @@ extern crate alloc;
 mod eventos;
 mod firmware;
 mod fmac;
+mod msgbuf;
 mod pcie;
 mod transporte;
 mod usb;
