@@ -11,18 +11,22 @@ use controlador::fallo::{Con, Fallo};
 use controlador::pci::Registros;
 use controlador::{Causa, espera};
 
-use crate::chip::Familia;
+use crate::chip::{Chip, Familia};
 
 /// Índice y dato para llegar a un registro por su número.
 const MM_INDEX: u32 = 0;
 const MM_DATA: u32 = 1;
-/// Índice y dato del bus interno del SMC.
-const SMC_IND_INDEX_0: u32 = 0x80;
-const SMC_IND_DATA_0: u32 = 0x81;
+/// Índice del bus interno del SMC (el dato es el registro siguiente): en
+/// Southern y Sea Islands, en las tarjetas Volcanic Islands y Polaris y en
+/// sus gráficas integradas.
+const SMC_INDICE: u32 = 0x80;
+const SMC_INDICE_VI: u32 = 0x1ac;
+const SMC_INDICE_VI_INTEGRADA: u32 = 0x180;
 
 /// Los registros de la gráfica.
 pub struct Mmio {
     registros: Registros,
+    smc: u32,
 }
 
 /// El BAR de registros según la familia.
@@ -34,8 +38,13 @@ pub fn bar_de_registros(familia: Familia) -> u32 {
 }
 
 impl Mmio {
-    pub fn abrir(aparato: &Aparato, familia: Familia) -> Result<Mmio, Fallo> {
-        let numero = bar_de_registros(familia);
+    pub fn abrir(aparato: &Aparato, chip: Chip) -> Result<Mmio, Fallo> {
+        let numero = bar_de_registros(chip.familia());
+        let smc = match chip.familia() {
+            Familia::Vi if chip.integrada() => SMC_INDICE_VI_INTEGRADA,
+            Familia::Vi => SMC_INDICE_VI,
+            Familia::Si | Familia::Ci => SMC_INDICE,
+        };
         let (memoria, tamano) = aparato.bar(numero).con(&format!("AparatoBar({numero})"))?;
         let memoria = memoria
             .ok_or_else(|| Fallo::nuevo(Causa::NoSoportado, format!("el BAR {numero} de registros es de puertos de E/S")))?;
@@ -45,7 +54,7 @@ impl Mmio {
         }
         // Los registros no admiten combinar escrituras.
         memoria.cache(Cache::SinCache).con(&format!("MemoriaCache(BAR {numero})"))?;
-        Ok(Mmio { registros: Registros::de(memoria, largo)? })
+        Ok(Mmio { registros: Registros::de(memoria, largo)?, smc })
     }
 
     /// Si el registro está en el BAR, su desplazamiento en bytes.
@@ -80,13 +89,13 @@ impl Mmio {
     }
 
     pub fn leer_smc(&self, indice: u32) -> u32 {
-        self.escribir(SMC_IND_INDEX_0, indice);
-        self.leer(SMC_IND_DATA_0)
+        self.escribir(self.smc, indice);
+        self.leer(self.smc + 1)
     }
 
     pub fn escribir_smc(&self, indice: u32, valor: u32) {
-        self.escribir(SMC_IND_INDEX_0, indice);
-        self.escribir(SMC_IND_DATA_0, valor);
+        self.escribir(self.smc, indice);
+        self.escribir(self.smc + 1, valor);
     }
 
     /// Espera a que los bits de `mascara` del registro valgan `esperado`.

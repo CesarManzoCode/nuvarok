@@ -12,7 +12,7 @@
 //! | `salidas` | conectores, detección, I²C, AUX y enlace DisplayPort |
 //! | `modo`, `planos`, `audio` | tuberías, imagen, puntero, gama y sonido |
 //! | `ih` | interrupciones |
-//! | `energia` | temperatura, ventilador y relojes |
+//! | `energia` | temperatura y ventilador |
 //! | `copias` | el motor de copias |
 //! | `controlador_video` | lo que ve el servicio |
 
