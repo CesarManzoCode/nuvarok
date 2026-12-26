@@ -1544,6 +1544,10 @@ impl Servicio {
         if self.interfaces[idx].tipo == tipo_interfaz::BUCLE {
             return Err(Fallo::Sistema(Error::NoSoportado));
         }
+        // La dirección de una compartida solo se quita dejando de compartirla.
+        if self.es_compartida(idx) {
+            return Err(Fallo::Sistema(Error::EstadoIncorrecto));
+        }
         self.descartar_direccion(idx);
         self.interfaces[idx].configuracion = configuracion::NINGUNA;
         self.dhcp_iniciar(idx);
@@ -1563,6 +1567,9 @@ impl Servicio {
         let idx = self.indice_de(interfaz).ok_or(Fallo::Motivo(motivo::INTERFAZ_INEXISTENTE))?;
         if self.interfaces[idx].tipo == tipo_interfaz::BUCLE {
             return Err(Fallo::Sistema(Error::NoSoportado));
+        }
+        if self.es_compartida(idx) {
+            return Err(Fallo::Sistema(Error::EstadoIncorrecto));
         }
         let c: CuerpoFijar = cuerpo_de(p)?;
         if c.direccion == [0; 4] && c.mascara == [0; 4] && c.puerta == [0; 4] && c.dns == [[0; 4]; 3] {

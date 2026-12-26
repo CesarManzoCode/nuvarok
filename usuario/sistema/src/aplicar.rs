@@ -33,9 +33,10 @@ enum Grupos {
     Sonido,
     Memoria,
     Cuentas,
+    Wifi,
 }
 
-const TODOS: [Grupos; 8] = [
+const TODOS: [Grupos; 9] = [
     Grupos::Nombre,
     Grupos::Teclado,
     Grupos::Energia,
@@ -44,6 +45,7 @@ const TODOS: [Grupos; 8] = [
     Grupos::Sonido,
     Grupos::Memoria,
     Grupos::Cuentas,
+    Grupos::Wifi,
 ];
 
 fn grupo_de(clave: &str) -> Option<Grupos> {
@@ -56,6 +58,7 @@ fn grupo_de(clave: &str) -> Option<Grupos> {
         "sonido" => Grupos::Sonido,
         "memoria" => Grupos::Memoria,
         "cuentas" => Grupos::Cuentas,
+        "wifi" => Grupos::Wifi,
         _ => return None,
     })
 }
@@ -73,6 +76,9 @@ pub struct Aplicador {
     energia: Option<politica_energia::Cliente>,
     hora: Option<hora::Cliente>,
     red: Option<red::Cliente>,
+    /// La interfaz a la que `red.direccion` le puso una fija.
+    fijada: Option<u32>,
+    wifi: Option<wifi::Cliente>,
     sonido: Option<sonido::Cliente>,
     /// Sesión del dueño, para la política de las cuentas.
     usuarios: Option<usuarios::Cliente>,
@@ -98,6 +104,8 @@ impl Aplicador {
             energia: base.energia.as_ref().and_then(|c| c.conectar().ok()),
             hora: base.hora.as_ref().and_then(|c| c.conectar_canal().ok()).map(hora::Cliente::nuevo),
             red: base.red.as_ref().and_then(|c| c.conectar_canal().ok()).map(red::Cliente::nuevo),
+            fijada: None,
+            wifi: base.wifi.as_ref().and_then(|c| c.conectar_canal().ok()).map(wifi::Cliente::nuevo),
             sonido: base.sonido.as_ref().and_then(|c| c.conectar().ok()),
             usuarios,
             respaldo,
@@ -155,6 +163,7 @@ impl Aplicador {
             Grupos::Sonido => self.sonido(),
             Grupos::Memoria => self.memoria(),
             Grupos::Cuentas => self.cuentas(),
+            Grupos::Wifi => self.wifi(),
         };
         if let Err(t) = hecho {
             self.problema(&t);
@@ -234,9 +243,15 @@ impl Aplicador {
         let dns = self.leer("red.dns")?;
         let reenvio = self.leer("red.reenvio")? == "si";
         let interfaces = r.interfaces().map_err(|e| format!("red: listar las interfaces: {:?}", e))?;
-        let externas: Vec<_> = interfaces.iter().filter(|i| i.tipo != red::protocolo::tipo_interfaz::BUCLE).collect();
+        // El punto de acceso propio tiene la dirección que le pone `red` al compartir.
+        let externas: Vec<_> =
+            interfaces.iter().filter(|i| i.tipo != red::protocolo::tipo_interfaz::BUCLE && !i.nombre().ends_with("-ap")).collect();
         if direccion == "automatica" {
-            for i in externas.iter().filter(|i| i.configuracion == red::protocolo::configuracion::FIJA) {
+            // Las direcciones fijas de una red Wi-Fi guardada son de `wifi`, salvo la que
+            // se haya puesto desde aquí.
+            let puesta = self.fijada.take();
+            let de_aqui = |i: &&&red::protocolo::InfoInterfaz| !i.nombre().starts_with("wifi") || puesta == Some(i.id);
+            for i in externas.iter().filter(|i| i.configuracion == red::protocolo::configuracion::FIJA).filter(de_aqui) {
                 r.quitar_fija(i.id).map_err(|e| format!("red.direccion: quitar la fija de {}: {:?}", i.nombre(), e))?;
                 r.dhcp(i.id).map_err(|e| format!("red.direccion: pedir dirección en {}: {:?}", i.nombre(), e))?;
             }
@@ -261,6 +276,7 @@ impl Aplicador {
                 .or(externas.first())
                 .ok_or_else(|| String::from("red.direccion: no hay ninguna interfaz a la que ponérsela"))?;
             r.fijar(i.id, &config).map_err(|e| format!("red.direccion en {}: {:?}", i.nombre(), e))?;
+            self.fijada = Some(i.id);
         }
         let ahora = r.reenvio().map_err(|e| format!("red.reenvio: {:?}", e))?;
         if (ahora.ipv4 != 0) != reenvio || (ahora.ipv6 != 0) != reenvio {
@@ -268,6 +284,41 @@ impl Aplicador {
         }
         if direccion == "automatica" && !(puerta.is_empty() && dns.is_empty()) {
             return Err(String::from("red.puerta y red.dns solo se aplican con una dirección fija en red.direccion"));
+        }
+        Ok(())
+    }
+
+    /// Las claves `wifi.*`. Las que valen `como_quedo` o están vacías no tocan lo que
+    /// se haya puesto desde la consola o el escritorio.
+    fn wifi(&mut self) -> Result<(), String> {
+        let encendido = self.leer("wifi.encendido")?;
+        let pais = self.leer("wifi.pais")?;
+        let ahorro = self.leer("wifi.ahorro")?;
+        if encendido == "como_quedo" && pais.is_empty() && ahorro == "como_quedo" {
+            return Ok(());
+        }
+        let w = self.wifi.as_ref().ok_or_else(|| String::from("wifi.*: el servicio de Wi-Fi no corre"))?;
+        let de = |clave: &str, f: entorno::llamar::Fallo| format!("{}: {}", clave, f.texto);
+        if !pais.is_empty() {
+            w.pais(&pais).map_err(|f| de("wifi.pais", f))?;
+        }
+        if ahorro != "como_quedo" {
+            let nivel = wifi::mando::AHORROS.iter().position(|a| *a == ahorro).ok_or_else(|| format!("wifi.ahorro: no hay un nivel «{}»", ahorro))?;
+            w.ahorro(nivel as u32).map_err(|f| de("wifi.ahorro", f))?;
+        }
+        if encendido != "como_quedo" {
+            let mut tarjetas = w.tarjetas().map_err(|f| de("wifi.encendido", f))?;
+            // Al arrancar las tarjetas pueden estar todavía cargando su controlador.
+            for _ in 0..20 {
+                if tarjetas.iter().any(|t| t.lista) {
+                    break;
+                }
+                nv::hilo::dormir_ns(500_000_000);
+                tarjetas = w.tarjetas().map_err(|f| de("wifi.encendido", f))?;
+            }
+            for t in tarjetas.iter().filter(|t| t.lista && t.encendida != (encendido == "si")) {
+                w.encender(t.id, encendido == "si").map_err(|f| de("wifi.encendido", f))?;
+            }
         }
         Ok(())
     }

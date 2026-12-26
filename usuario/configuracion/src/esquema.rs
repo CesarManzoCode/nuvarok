@@ -75,6 +75,7 @@ pub fn protegida(clave: &str) -> bool {
 pub const SECCIONES: &[(&str, &str)] = &[
     ("sistema", "La máquina y lo que pasa al entrar."),
     ("ancla", "Qué está protegido. Con `si`, hacer eso pide el super sudo (la llave del dueño, que se define al instalar)."),
+    ("wifi", "La radio Wi-Fi."),
     ("teclado", "El teclado."),
     ("raton", "El ratón y el panel táctil."),
     ("pantalla", "El monitor."),
@@ -210,6 +211,19 @@ claves! {
     "red.reenvio" SiNo, "no", YA, "Reenviar paquetes de otras máquinas.",
         "Con `si`, esta máquina pasa tráfico de una red a otra (hace de enrutador). Casi siempre `no`.",
         ["reenvio = si"];
+
+    "wifi.encendido" Opcion(&["como_quedo", "si", "no"]), "como_quedo", YA, "La radio Wi-Fi al arrancar.",
+        "`como_quedo` deja la radio como se haya dejado la última vez; `si` o `no` mandan al arrancar y al cambiarlo. Las redes y sus contraseñas no van en este archivo: se manejan con la orden `wifi` o la ventana de Wi-Fi.",
+        ["encendido = no", "encendido = como_quedo"];
+    "wifi.pais" Texto, "", YA, "País, que decide canales y potencia.",
+        "Dos letras, como MX. Vacío deja el que se haya puesto o lo deduce de los puntos de acceso cercanos.",
+        ["pais = MX", "pais ="];
+    "wifi.ahorro" Opcion(&["como_quedo", "apagado", "normal", "maximo"]), "como_quedo", YA, "Ahorro de energía de la radio.",
+        "`maximo` gasta menos y tarda más en contestar.",
+        ["ahorro = apagado"];
+    "wifi.mac_aleatoria" SiNo, "no", YA, "Dirección MAC al azar en las redes nuevas.",
+        "Con `si`, lo que se guarde desde ahora usa una dirección inventada, siempre la misma para cada red, en vez de la de fábrica. Cada red puede cambiarlo.",
+        ["mac_aleatoria = si"];
 
     "sonido.volumen" Entero(0, 100), "70", YA, "Volumen de salida, en porcentaje.",
         "El volumen general de todo lo que suena.",
