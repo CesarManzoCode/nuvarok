@@ -85,3 +85,38 @@ pub fn avisar(c: &Chip, patilla: u32, en_alto: bool, puerto: u32) -> Result<(), 
     c.soltar(r::HW_LOCK_RESOURCE_GPIO);
     Ok(())
 }
+
+/// Una patilla según el número con que la nombra la memoria compartida de los
+/// 578xx: las ocho del chip o las 32 del firmware de gestión.
+pub fn poner_de_placa(c: &Chip, patilla: u32, alto: bool) -> Result<(), Fallo> {
+    if patilla == r::PIN_CFG_NA {
+        return Ok(());
+    }
+    if patilla < r::PIN_CFG_EPIO0 {
+        let n = patilla - r::PIN_CFG_GPIO0_P0;
+        return poner(c, n & 3, if alto { Nivel::Alto } else { Nivel::Bajo }, n >> 2);
+    }
+    let bit = de_gestion(patilla)?;
+    if alto { c.poner(r::MCP_REG_MCPR_GP_OUTPUTS, bit) } else { c.quitar(r::MCP_REG_MCPR_GP_OUTPUTS, bit) }
+    c.poner(r::MCP_REG_MCPR_GP_OENABLE, bit);
+    Ok(())
+}
+
+/// `None` si la placa no tiene esa patilla.
+pub fn leer_de_placa(c: &Chip, patilla: u32) -> Result<Option<bool>, Fallo> {
+    if patilla == r::PIN_CFG_NA {
+        return Ok(None);
+    }
+    if patilla < r::PIN_CFG_EPIO0 {
+        let n = patilla - r::PIN_CFG_GPIO0_P0;
+        return Ok(Some(leer(c, n & 3, n >> 2)));
+    }
+    let bit = de_gestion(patilla)?;
+    c.quitar(r::MCP_REG_MCPR_GP_OENABLE, bit);
+    Ok(Some(c.leer(r::MCP_REG_MCPR_GP_INPUTS) & bit != 0))
+}
+
+fn de_gestion(patilla: u32) -> Result<u32, Fallo> {
+    let n = patilla - r::PIN_CFG_EPIO0;
+    1u32.checked_shl(n).ok_or_else(|| Fallo::protocolo(alloc::format!("la placa nombra la patilla {}, que no existe", patilla)))
+}
