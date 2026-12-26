@@ -22,4 +22,5 @@ mod tarjeta;
 mod unidades;
 
 pub use anfitrion::{Ancho, Anfitrion, Capacidades, Carga, Clase, Comando, ErrorBus, Formato, Modo, Senal, Sucesos};
+pub use anfitrion::{ocr, tipos, uhs};
 pub use control::Tarjetas;

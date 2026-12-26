@@ -370,7 +370,20 @@ impl Puente {
         }
     }
 
-    /// Resultado `i` de la cola: un byte por cada lectura o comprobación.
+    /// Manda la cola y espera; si falla, frena el lector.
+    pub fn mandar(&mut self, lote: &Lote, plazo_ms: u32) -> Fin {
+        if let Err(f) = self.lanzar(lote) {
+            self.anotar_fallo(f.texto);
+            return Fin::Error;
+        }
+        let fin = self.esperar_fin(plazo_ms);
+        if fin != Fin::Bien {
+            self.frenar();
+        }
+        fin
+    }
+
+    /// Los resultados de la cola: un byte por cada lectura o comprobación.
     pub fn resultados(&self, destino: &mut [u8]) {
         controlador::pci::dma::recoger();
         let n = destino.len().min(BYTES_DE_COLA);

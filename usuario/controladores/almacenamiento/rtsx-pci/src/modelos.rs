@@ -158,7 +158,7 @@ impl Ajustes {
                 (a.fuerza_18, a.fuerza_33) = (DRIVER_TYPE_B, DRIVER_TYPE_D);
                 (a.fase_sdr104, a.fase_sdr50) = (23, 7);
             }
-            Modelo::R5227 => {}
+            Modelo::R5227 => a.ltr = true,
             Modelo::R522a => {
                 (a.fase_sdr104, a.fase_sdr50) = (20, 20);
                 a.pm_ctrl3 = RTS522A_PM_CTRL3;
@@ -633,6 +633,76 @@ impl Puente {
             self.poner(r, 0xFF, v);
         }
         self.poner(LTR_CTL, LTR_TX_EN_MASK | LTR_LATENCY_MODE_MASK, LTR_TX_EN_1 | LTR_LATENCY_MODE_SW);
+    }
+
+    /// En reposo el enlace puede dormir; con trabajo se deja despierto.
+    pub fn reposo_del_enlace(&mut self, si: bool) {
+        use Modelo::{R5228, R522a, R524a, R525a, R5260, R5261, R5264};
+        let original = self.enlace.aspm_original;
+        let por_registro = matches!(self.modelo, R522a | R524a | R525a | R5260);
+        let nuevo_pll = self.modelo.pll_nuevo();
+        if si {
+            self.latencia_ltr(LTR_L1OFF_LATENCY_DEF);
+            self.compuertas_l1(false);
+            if por_registro {
+                if original & 2 != 0 {
+                    self.poner(ASPM_FORCE_CTL, 0x30, 0);
+                }
+            } else {
+                if nuevo_pll {
+                    self.poner(ASPM_FORCE_CTL, 0x33, 0x30 | (original as u8 & 2));
+                }
+                self.aspm(true);
+            }
+        } else {
+            if por_registro {
+                self.poner(ASPM_FORCE_CTL, 0x30, 0x30);
+            } else {
+                self.aspm(false);
+                if nuevo_pll {
+                    self.poner(ASPM_FORCE_CTL, 0x33, 0x30);
+                    self.poner(SD_CFG1, SD_ASYNC_FIFO_NOT_RST, 0);
+                }
+            }
+            if original & 2 != 0 {
+                espera::pausa_ms(10);
+            }
+            self.latencia_ltr(LTR_ACTIVE_LATENCY_DEF);
+            self.compuertas_l1(true);
+        }
+    }
+
+    /// Entrega la ranura de un RTS5261 o RTS5264 al modo PCIe de la tarjeta
+    /// SD Express: a partir de aquí la tarjeta aparece como un NVMe.
+    pub fn ceder_a_express(&mut self) {
+        let es_5264 = self.modelo == Modelo::R5264;
+        if es_5264 {
+            self.velocidad_objetivo(false);
+            self.config_poner8(0x80E, 0x02);
+            self.velocidad_objetivo(true);
+        }
+        // Plazo de reenlace: 0x8FFF.
+        self.poner(AUTOLOAD_CFG_BASE + 1, 0xFF, 0xFF);
+        self.poner(AUTOLOAD_CFG_BASE + 2, 0xFF, 0x8F);
+        self.poner(AUTOLOAD_CFG_BASE + 3, RELINK_TIME_MASK, 0);
+        self.poner(PETXCFG, 0x80, 0x80);
+        self.poner(RTS5261_LDO1_CFG0, RTS5261_LDO1_OCP_THD_MASK, self.ajustes.ocp_umbral);
+        self.parpadeo(false);
+        if es_5264 {
+            self.poner(RTS5264_AUTOLOAD_CFG2, RTS5264_CHIP_RST_N_SEL, RTS5264_CHIP_RST_N_SEL);
+            self.poner(GPIO_CTL, 0x02, 0x00);
+        }
+        // Sin avisos de tarjeta, o el enlace no se puede soltar.
+        let v = self.r.leer32(RTSX_BIER);
+        self.r.escribir32(RTSX_BIER, v & !SD_INT);
+        self.poner(RTS5261_AUTOLOAD_CFG4, RTS5261_AUX_CLK_16M_EN, RTS5261_AUX_CLK_16M_EN);
+        self.poner(RTS5261_FW_CFG0, RTS5261_FW_ENTER_EXPRESS, RTS5261_FW_ENTER_EXPRESS);
+        self.poner(RTS5261_FW_CFG1, RTS5261_MCU_CLOCK_GATING, RTS5261_MCU_CLOCK_GATING);
+        self.poner(
+            RTS5261_FW_CFG1,
+            RTS5261_MCU_BUS_SEL_MASK | RTS5261_MCU_CLOCK_SEL_MASK | RTS5261_DRIVER_ENABLE_FW,
+            RTS5261_MCU_CLOCK_SEL_16M | RTS5261_DRIVER_ENABLE_FW,
+        );
     }
 
     /// Las compuertas de L1: con trabajo (`activo`) o en reposo.
