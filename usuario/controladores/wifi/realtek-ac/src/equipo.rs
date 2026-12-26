@@ -11,6 +11,7 @@ use realtek_wifi::{Cola, Regs, Via};
 
 use crate::chip::{Chip, Cpu, Parametros, Reparto};
 use crate::descriptor::{self, InfoTx, QSEL_BALIZA};
+use crate::ordenes::Ordenes;
 use crate::reg;
 use crate::transporte::Transporte;
 
@@ -32,6 +33,7 @@ pub struct Equipo {
     /// Dos cadenas de radio según el chip que está puesto.
     pub dos_cadenas: bool,
     pub memoria: Memoria,
+    pub ordenes: Ordenes,
     pub diario: Vec<String>,
 }
 

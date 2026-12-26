@@ -238,5 +238,6 @@ pub fn cargar(e: &mut Equipo, datos: &[u8]) -> Result<(), Fallo> {
     r.map_err(|f| f.en("cargar el firmware"))?;
     let v = version(datos);
     e.anotar(format!("firmware {} cargado, versión {}", e.par.firmware, v));
+    e.ordenes.reiniciar();
     e.regs.bus.preparar()
 }

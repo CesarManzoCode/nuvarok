@@ -39,6 +39,8 @@ pub struct InfoTx {
     pub para_bt: bool,
     /// Dónde está el elemento TIM de una baliza, contado desde el cuerpo.
     pub tim: u32,
+    /// Es una orden al firmware: va sin desplazamiento ni marca de último.
+    pub orden: bool,
 }
 
 /// Arma el descriptor y le pega la trama. `palabras_suma` son las palabras de 16
@@ -48,7 +50,8 @@ pub fn armar(info: &InfoTx, trama: &[u8], largo_desc: usize, palabras_suma: usiz
     let mut v = alloc::vec![0u8; largo_desc + trama.len()];
     let b = |x: bool, n: u32| u32::from(x) << n;
     let mut w = [0u32; 12];
-    w[0] = (trama.len() as u32 & 0xffff) | ((largo_desc as u32) << 16) | b(info.de_grupo, 24) | b(true, 26) | b(info.sin_secuencia_por_cola, 31);
+    let desde = if info.orden { 0 } else { largo_desc as u32 };
+    w[0] = (trama.len() as u32 & 0xffff) | (desde << 16) | b(info.de_grupo, 24) | b(!info.orden, 26) | b(info.sin_secuencia_por_cola, 31);
     w[1] = (info.macid & 0xff)
         | ((info.qsel & 0x1f) << 8)
         | ((info.rate_id & 0x1f) << 16)
