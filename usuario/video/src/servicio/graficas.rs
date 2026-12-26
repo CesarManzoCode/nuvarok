@@ -1,6 +1,10 @@
 //! Qué gráficas hay y quién las maneja: el módulo de cada una se pide y se
-//! arranca en un hilo aparte; una es la principal, con la que trabaja el resto
-//! del servicio, y las demás solo se cuentan en el informe.
+//! arranca en un hilo aparte; una es la principal, la de la pantalla que sigue el
+//! núcleo, y las demás se usan por su número (`varias`).
+//!
+//! Las que son funciones PCI las lleva este archivo, porque reciben el firmware
+//! entregado y la memoria física. Las de cualquier otro bus (una pantalla por
+//! USB) las lleva el gestor común de aparatos.
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -11,21 +15,23 @@ use alloc::vec::Vec;
 use administrador::{EntradaAparato, EventoAparato, RESINCRONIZADO, leer};
 use biblioteca as nv;
 use controlador::cargador::{Cargado, Modulos};
+use controlador::gestor::{Cambio, Nuevo};
 use controlador::catalogo::Cliente as Catalogo;
 use controlador::familias::video::{ControladorVideo, Video};
 use controlador::modulo::{Diario, Familia};
 use controlador::{AparatoModulo, Avisos, Candidato, Causa, Con, Contexto, Fallo, Firmware, FuenteFirmware, Identidad};
 use nv::interfaz::{Paquete, evento_aparato, modo_espera, senales};
 use nv::tiempo::{Duracion, Instante};
-use nv::{Error, Manija, Memoria, Recurso, eprintln};
+use nv::{Aparato, Error, Manija, Memoria, Recurso, eprintln};
 
 use super::heredada::Heredada;
 use super::{BASE_CONTROLADOR, BASE_RETIRO, CLAVE_APARATOS, CLAVE_LISTOS, POR_APARATO, Servicio};
 use crate::protocolo::evento;
+use crate::protocolo::varias::{HEREDADA, estado_grafica};
 use crate::{PREFIJO_MICROCODIGO, RECURSO_MEMORIA_FISICA, SUFIJO_MICROCODIGO};
 
 /// Los módulos cargados en este proceso.
-static MODULOS: Modulos = Modulos::nuevos();
+pub static MODULOS: Modulos = Modulos::nuevos();
 /// Pila del hilo que arranca una gráfica: la de un programa.
 const PILA_ARRANQUE: usize = 1 << 20;
 /// Cuánto se espera a las gráficas antes de atender con lo que haya: menos de
@@ -38,6 +44,56 @@ const REINTENTOS: u32 = 5;
 const MAX_PENDIENTES: usize = 64;
 /// Cómo se llaman, para el módulo, los archivos que llegan como `gpu-*.bin`.
 const FIRMWARE_ENTREGADO: &str = "amdgpu/green_sardine_";
+
+/// Espacio de configuración de PCI: estado, la lista de capacidades y la de
+/// energía con su registro de control (PCI Local Bus 3.0, 6.7, y PCI Power
+/// Management 1.2, 3.2).
+mod pci {
+    pub const ESTADO: u32 = 0x06;
+    pub const CON_LISTA: u64 = 1 << 4;
+    pub const LISTA: u32 = 0x34;
+    pub const ID_ENERGIA: u64 = 0x01;
+    pub const CONTROL_ENERGIA: u32 = 0x04;
+    pub const NIVEL: u64 = 0b11;
+    pub const D0: u64 = 0;
+    pub const D3: u64 = 3;
+    /// Capacidades que caben en los 256 bytes.
+    pub const MAX_CAPACIDADES: usize = 48;
+}
+/// Lo que tarda una función en contestar tras pasar de D3 a D0.
+const ESPERA_D0: Duracion = Duracion::desde_ms(10);
+
+/// Dónde está el registro de energía de una función PCI.
+fn control_de_energia(a: &Aparato) -> Result<u32, Fallo> {
+    let leer = |d: u32, ancho: u32| a.config_leer(d, ancho).con("AparatoConfigLeer");
+    if leer(pci::ESTADO, 2)? & pci::CON_LISTA != 0 {
+        let mut en = (leer(pci::LISTA, 1)? & 0xfc) as u32;
+        for _ in 0..pci::MAX_CAPACIDADES {
+            if en == 0 {
+                break;
+            }
+            if leer(en, 1)? == pci::ID_ENERGIA {
+                return Ok(en + pci::CONTROL_ENERGIA);
+            }
+            en = (leer(en + 1, 1)? & 0xfc) as u32;
+        }
+    }
+    Err(Fallo::no_soportado("bajar la corriente: la gráfica no tiene la capacidad de energía de PCI"))
+}
+
+/// Lleva una función a D0 o a D3 sin quitarle la alimentación. Al volver, el
+/// núcleo le repone su configuración.
+fn fijar_nivel(a: &Aparato, nivel: u64) -> Result<(), Fallo> {
+    let control = control_de_energia(a)?;
+    let antes = a.config_leer(control, 2).con("AparatoConfigLeer del control de energía")?;
+    a.config_escribir(control, 2, (antes & !pci::NIVEL) | nivel).con("AparatoConfigEscribir del control de energía")?;
+    nv::hilo::dormir(ESPERA_D0);
+    let quedo = a.config_leer(control, 2).con("AparatoConfigLeer del control de energía")? & pci::NIVEL;
+    if quedo != nivel {
+        return Err(Fallo::protocolo(format!("se pidió el estado de energía D{} y quedó en D{}", nivel, quedo)));
+    }
+    Ok(())
+}
 
 /// El firmware: primero lo que vino con el mensaje inicial, que no espera a
 /// ningún disco, y lo demás del catálogo.
@@ -91,16 +147,23 @@ enum Lugar {
     Arrancando,
     /// Es la principal: su controlador está en `Servicio::principal`.
     Principal,
-    /// En marcha, sin usar.
+    /// En marcha, sin ser la principal.
     Lista(Cargado<Video>),
+    /// Sin controlador y en D3. La manija la conserva para poder encenderla.
+    Apagada(Aparato),
 }
 
 /// Una gráfica de la lista del administrador con módulo de esta familia.
 pub struct Grafica {
-    id: u32,
-    aparato: String,
-    candidato: Candidato,
+    pub id: u32,
+    pub aparato: String,
+    pub candidato: Candidato,
     lugar: Lugar,
+    /// Su número en el gestor común, si no es una función PCI.
+    gestion: Option<u32>,
+    /// Los conectores y si tenían monitor la última vez (los de la principal
+    /// están en `Salida`).
+    pub conectados: Vec<(u32, bool)>,
     /// Otra manija del aparato, para enterarse de que se fue.
     vigia: Option<Manija>,
     /// El sistema se durmió mientras arrancaba.
@@ -132,6 +195,211 @@ impl Servicio {
                 String::from("la gráfica no está en marcha (ver el informe)"),
             )),
         }
+    }
+
+    pub fn id_principal(&self) -> Option<u32> {
+        match &self.principal {
+            Some(Activo::Modulo { id, .. }) => Some(*id),
+            Some(Activo::Heredada(_)) => Some(HEREDADA),
+            None => None,
+        }
+    }
+
+    pub fn es_principal(&self, id: u32) -> bool {
+        self.id_principal() == Some(id)
+    }
+
+    /// Una gráfica en marcha, sea o no la principal.
+    pub fn controlador_de(&mut self, id: u32) -> Result<&mut (dyn ControladorVideo + 'static), super::peticiones::Fallo> {
+        use super::peticiones::Fallo as F;
+        if self.es_principal(id) {
+            return self.controlador();
+        }
+        let Some(g) = self.graficas.iter_mut().find(|g| g.id == id) else {
+            return Err(F::argumento(format!("no hay ninguna gráfica {}", id)));
+        };
+        match &mut g.lugar {
+            Lugar::Lista(c) => Ok(&mut ***c),
+            Lugar::Arrancando => Err(F::nuevo(Error::DebeEsperar, format!("la gráfica «{}» todavía arranca", g.aparato))),
+            Lugar::Apagada(_) => Err(F::nuevo(Error::EstadoIncorrecto, format!("la gráfica «{}» está apagada (CORRIENTE)", g.aparato))),
+            _ => Err(F::nuevo(Error::Hardware, format!("la gráfica «{}» no está en marcha (ver el informe)", g.aparato))),
+        }
+    }
+
+    /// Los números de las que están en marcha, la principal primero.
+    pub fn en_marcha(&self) -> Vec<u32> {
+        let otras = self.graficas.iter().filter(|g| matches!(g.lugar, Lugar::Lista(_))).map(|g| g.id);
+        self.id_principal().into_iter().chain(otras).collect()
+    }
+
+    /// `estado_grafica::*`.
+    pub fn estado_de(&self, id: u32) -> u32 {
+        if self.es_principal(id) {
+            return estado_grafica::EN_MARCHA;
+        }
+        match self.graficas.iter().find(|g| g.id == id).map(|g| &g.lugar) {
+            Some(Lugar::Lista(_) | Lugar::Principal) => estado_grafica::EN_MARCHA,
+            Some(Lugar::Arrancando) => estado_grafica::ARRANCANDO,
+            Some(Lugar::Apagada(_)) => estado_grafica::APAGADA,
+            _ => estado_grafica::SIN_CONTROLADOR,
+        }
+    }
+
+    // --- Las del gestor común ------------------------------------------------------------
+
+    /// Empieza a buscar las que no son funciones PCI.
+    pub fn descubrir_otros_buses(&mut self) {
+        let Some(g) = &mut self.gestor else { return };
+        let cambios = g.descubrir();
+        self.aplicar_gestor(cambios);
+    }
+
+    fn de_gestion(&self, gestion: u32) -> Option<usize> {
+        self.graficas.iter().position(|g| g.gestion == Some(gestion))
+    }
+
+    /// La gráfica del aparato que el gestor llama `gestion`.
+    pub fn id_de_gestion(&self, gestion: u32) -> Option<u32> {
+        self.de_gestion(gestion).map(|i| self.graficas[i].id)
+    }
+
+    pub fn aplicar_gestor(&mut self, cambios: Vec<Cambio<Video>>) {
+        for c in cambios {
+            match c {
+                Cambio::Nuevo(n) => self.agregar_de_gestor(&n),
+                Cambio::Arrancado { id, controlador, notas } => {
+                    let Some(i) = self.de_gestion(id) else { continue };
+                    notas.into_iter().for_each(|n| self.guardar(n));
+                    self.poner_grafica(i, controlador);
+                    if self.arrancado {
+                        self.adoptar();
+                    }
+                }
+                Cambio::Soltar { id } => {
+                    if let Some(g) = self.id_de_gestion(id) {
+                        self.atender_retiro(g);
+                    }
+                }
+                Cambio::Quitado { id } => {
+                    let Some(g) = self.id_de_gestion(id) else { continue };
+                    if self.es_principal(g) {
+                        self.perder_principal("el aparato se quitó");
+                    } else {
+                        self.olvidar_grafica(g);
+                    }
+                    self.graficas.retain(|x| x.id != g);
+                    self.avisar_grafica(g);
+                }
+                Cambio::Nota { id, texto } => {
+                    let aparato = id.and_then(|id| self.de_gestion(id)).map(|i| self.graficas[i].aparato.clone());
+                    self.guardar(match aparato {
+                        Some(a) => format!("«{}»: {}", a, texto),
+                        None => texto,
+                    });
+                }
+            }
+        }
+    }
+
+    fn agregar_de_gestor(&mut self, n: &Nuevo) {
+        let Some(gestor) = &mut self.gestor else { return };
+        // Las PCI ya las toma `revisar_graficas`.
+        if n.entrada.es_pci() {
+            gestor.descartar(n.id);
+            return;
+        }
+        let id = self.siguiente_grafica;
+        self.siguiente_grafica = id.wrapping_add(1);
+        self.graficas.push(Grafica {
+            id,
+            aparato: String::from(n.entrada.nombre()),
+            candidato: n.candidato.clone(),
+            lugar: Lugar::Quieta,
+            gestion: Some(n.id),
+            conectados: Vec::new(),
+            vigia: None,
+            durmio: false,
+            intentos: 0,
+            proximo: None,
+        });
+        let cambios = gestor.adoptar(n, n.entrada.nombre());
+        if gestor.arrancando(n.id) && let Some(g) = self.graficas.last_mut() {
+            g.lugar = Lugar::Arrancando;
+        }
+        self.aplicar_gestor(cambios);
+        self.avisar_grafica(id);
+    }
+
+    // --- Corriente -----------------------------------------------------------------------
+
+    /// Apaga una gráfica que nadie usa: suelta su controlador y la deja en D3.
+    pub fn apagar_grafica(&mut self, id: u32) -> Result<(), super::peticiones::Fallo> {
+        use super::peticiones::Fallo as F;
+        if self.es_principal(id) {
+            return Err(F::nuevo(Error::Ocupado, String::from("es la gráfica principal")));
+        }
+        if let Some(motivo) = self.uso_de(id) {
+            return Err(F::nuevo(Error::Ocupado, format!("la gráfica {} se está usando: {}", id, motivo)));
+        }
+        let Some(i) = self.graficas.iter().position(|g| g.id == id) else {
+            return Err(F::argumento(format!("no hay ninguna gráfica {}", id)));
+        };
+        let g = &mut self.graficas[i];
+        match &g.lugar {
+            Lugar::Apagada(_) => return Ok(()),
+            Lugar::Lista(_) if g.gestion.is_none() => {}
+            Lugar::Lista(_) => return Err(F::nuevo(Error::NoSoportado, String::from("solo se apagan las gráficas PCI"))),
+            _ => return Err(F::nuevo(Error::EstadoIncorrecto, format!("la gráfica «{}» no está en marcha", g.aparato))),
+        }
+        let Some(manija) = g.vigia.take() else {
+            return Err(F::nuevo(Error::EstadoIncorrecto, format!("la gráfica «{}» no tiene manija de su aparato", g.aparato)));
+        };
+        let aparato = Aparato::desde_manija(manija);
+        // Que se pueda, antes de soltar nada.
+        if let Err(f) = control_de_energia(&aparato) {
+            g.vigia = Some(aparato.en_manija());
+            return Err(f.into());
+        }
+        let _ = self.puerto.cancelar_espera(BASE_RETIRO + u64::from(id));
+        g.conectados.clear();
+        g.proximo = None;
+        // Soltar el controlador la detiene; la otra manija la conserva entregada.
+        g.lugar = Lugar::Quieta;
+        let _ = aparato.bus_maestro(false);
+        match fijar_nivel(&aparato, pci::D3) {
+            Ok(()) => {
+                g.lugar = Lugar::Apagada(aparato);
+                let linea = format!("la gráfica «{}» quedó apagada", g.aparato);
+                self.guardar(linea);
+                self.avisar_grafica(id);
+                Ok(())
+            }
+            Err(f) => {
+                drop(aparato);
+                self.soltar_grafica(id);
+                Err(f.en("la gráfica no se apagó y se vuelve a arrancar").into())
+            }
+        }
+    }
+
+    /// Enciende una apagada y pide su controlador de nuevo: arranca en su hilo, y
+    /// `evento::GRAFICAS` dice cuándo está.
+    pub fn encender_grafica(&mut self, id: u32) -> Result<(), super::peticiones::Fallo> {
+        let Some(g) = self.graficas.iter_mut().find(|g| g.id == id) else {
+            return Err(super::peticiones::Fallo::argumento(format!("no hay ninguna gráfica {}", id)));
+        };
+        if !matches!(g.lugar, Lugar::Apagada(_)) {
+            return Ok(());
+        }
+        let hecho = match core::mem::replace(&mut g.lugar, Lugar::Quieta) {
+            Lugar::Apagada(a) => fijar_nivel(&a, pci::D0),
+            _ => Ok(()),
+        };
+        // El aparato ya se soltó: aunque haya fallado, tomarlo otra vez lo reinicia.
+        g.intentos = 1;
+        g.proximo = Some(Instante::ahora());
+        self.avisar_grafica(id);
+        Ok(hecho?)
     }
 
     // --- Arranque -------------------------------------------------------------------------
@@ -178,7 +446,7 @@ impl Servicio {
             }
         };
         let conocida = |s: &Servicio, e: &EntradaAparato| s.graficas.iter().any(|g| g.aparato == e.nombre());
-        for e in lista.iter().filter(|e| !e.desconocido() && !e.retirado()) {
+        for e in lista.iter().filter(|e| e.es_pci() && !e.desconocido() && !e.retirado()) {
             if conocida(self, e) {
                 continue;
             }
@@ -192,6 +460,8 @@ impl Servicio {
                         aparato: String::from(e.nombre()),
                         candidato,
                         lugar: Lugar::Quieta,
+                        gestion: None,
+                        conectados: Vec::new(),
                         vigia: None,
                         durmio: false,
                         intentos: 0,
@@ -279,7 +549,9 @@ impl Servicio {
         } else {
             format!("FALLO al arrancar la gráfica «{}»: {}", g.aparato, f)
         };
+        let id = g.id;
         self.anotar(texto);
+        self.avisar_grafica(id);
     }
 
     /// Las gráficas que terminaron de arrancar, o por qué no pudieron.
@@ -328,6 +600,8 @@ impl Servicio {
         for (_, numero, paquete) in suyos {
             self.atender_controlador(id, numero, &paquete);
         }
+        self.avisar_grafica(id);
+        self.revisar_otras();
     }
 
     // --- La principal ---------------------------------------------------------------------
@@ -338,7 +612,7 @@ impl Servicio {
         let mut mejor: Option<(usize, u32)> = None;
         for (i, g) in self.graficas.iter_mut().enumerate() {
             let Lugar::Lista(c) = &mut g.lugar else { continue };
-            let vale = conviene(&mut ***c);
+            let vale = if self.preferida == Some(g.id) { u32::MAX } else { conviene(&mut ***c) };
             if mejor.is_none_or(|(_, m)| vale > m) {
                 mejor = Some((i, vale));
             }
@@ -364,6 +638,40 @@ impl Servicio {
             }
             None => None,
         };
+    }
+
+    /// La persona elige la principal (`None`: la que más convenga).
+    pub fn preferir(&mut self, id: Option<u32>) -> Result<(), super::peticiones::Fallo> {
+        use super::peticiones::Fallo as F;
+        if let Some(id) = id
+            && !self.es_principal(id)
+        {
+            let c = self.controlador_de(id)?;
+            if !c.conectores()?.iter().any(|x| x.conectado) {
+                return Err(F::nuevo(Error::EstadoIncorrecto, format!("la gráfica {} no tiene ningún monitor", id)));
+            }
+        }
+        let cambia = id.is_some_and(|id| !self.es_principal(id)) || (id.is_none() && self.preferida.is_some());
+        if !cambia {
+            self.preferida = id;
+            return Ok(());
+        }
+        if self.salida.duena.is_some() || !self.superficies.is_empty() || self.conexiones.iter().any(|c| c.dibujo.is_some()) {
+            return Err(F::nuevo(Error::Ocupado, String::from("la gráfica principal se está usando")));
+        }
+        self.preferida = id;
+        self.apagar_audio();
+        self.rearmar_vsync();
+        let conectados = self.salida.olvidar_conectores();
+        if let Some(Activo::Modulo { id, controlador }) = self.principal.take()
+            && let Some(g) = self.graficas.iter_mut().find(|g| g.id == id)
+        {
+            g.lugar = Lugar::Lista(controlador);
+            g.conectados = conectados;
+        }
+        self.elegir_principal();
+        self.principal_nueva();
+        Ok(())
     }
 
     /// Con la pantalla del firmware y sin nadie usándola, se pasa a una gráfica
@@ -393,6 +701,9 @@ impl Servicio {
             self.avisar(evento::CONEXION, conector, 1);
         }
         self.encender_audio();
+        if let Some(id) = self.id_principal() {
+            self.avisar_grafica(id);
+        }
     }
 
     /// La principal ya no está o no volvió de dormir: se suelta con todo lo que
@@ -408,9 +719,9 @@ impl Servicio {
         if let Some(Err(e)) = self.recurso_pantalla.as_ref().map(|r| r.cambiar_pantalla(None)) {
             self.anotar(format!("FALLO PantallaCambiar(0): {:?} ({})", e, e.nombre()));
         }
+        // Las demás pantallas se quedan sin dueña.
+        self.soltar_puestas();
         self.salida.vaciar();
-        self.superficies.clear();
-        self.olvidar_espacios();
         self.principal = None;
         self.soltar_grafica(id);
         self.elegir_principal();
@@ -418,8 +729,32 @@ impl Servicio {
         self.avisar(evento::RECUPERADO, 1, 0);
     }
 
+    /// Una que no es la principal queda sin controlador, con todo lo que había
+    /// en ella.
+    fn olvidar_grafica(&mut self, id: u32) {
+        self.olvidar_puestas(id);
+        self.superficies.retain(|_, s| s.grafica != id);
+        self.olvidar_espacios(id);
+        let mut idos = Vec::new();
+        if let Some(g) = self.graficas.iter_mut().find(|g| g.id == id) {
+            idos = core::mem::take(&mut g.conectados);
+            g.lugar = Lugar::Quieta;
+            g.vigia = None;
+        }
+        for (conector, _) in idos.into_iter().filter(|c| c.1) {
+            self.avisar_conexion(Some(id), conector, false);
+        }
+    }
+
     /// Queda sin controlador, y se vuelve a pedir en un rato.
     fn soltar_grafica(&mut self, id: u32) {
+        self.olvidar_grafica(id);
+        if let Some(gestion) = self.graficas.iter().find(|g| g.id == id).and_then(|g| g.gestion) {
+            let nota = self.gestor.as_mut().and_then(|g| g.soltado(gestion));
+            self.aplicar_gestor(nota.into_iter().collect());
+            self.avisar_grafica(id);
+            return;
+        }
         let _ = self.puerto.cancelar_espera(BASE_RETIRO + u64::from(id));
         if let Some(g) = self.graficas.iter_mut().find(|g| g.id == id) {
             g.lugar = Lugar::Quieta;
@@ -427,6 +762,7 @@ impl Servicio {
             g.intentos = 1;
             g.proximo = Some(Instante::ahora().mas(REINTENTO));
         }
+        self.avisar_grafica(id);
     }
 
     // --- Avisos ---------------------------------------------------------------------------
@@ -446,7 +782,7 @@ impl Servicio {
             Lugar::Lista(c) => {
                 let sucesos = c.atender(numero, paquete);
                 let ausente = c.ausente();
-                self.contar_avisos(sucesos);
+                self.atender_sucesos_de(id, sucesos);
                 if ausente {
                     self.soltar_grafica(id);
                 }
@@ -463,6 +799,23 @@ impl Servicio {
             self.perder_principal("el aparato se retiró");
         } else {
             self.soltar_grafica(id);
+        }
+    }
+
+    /// Las que se usan sin ser la principal también se vigilan.
+    pub fn vigilar_otras(&mut self) {
+        let otras: Vec<u32> = self.graficas.iter().filter(|g| matches!(g.lugar, Lugar::Lista(_))).map(|g| g.id).collect();
+        for id in otras {
+            if self.uso_de(id).is_none() {
+                continue;
+            }
+            let Ok(c) = self.controlador_de(id) else { continue };
+            let sucesos = c.vigilar();
+            let ausente = c.ausente();
+            self.atender_sucesos_de(id, sucesos);
+            if ausente {
+                self.soltar_grafica(id);
+            }
         }
     }
 
@@ -546,7 +899,8 @@ impl Servicio {
         for g in &mut self.graficas {
             match &mut g.lugar {
                 Lugar::Lista(c) => notas.extend(c.suspender()),
-                Lugar::Arrancando => g.durmio = true,
+                // De las suyas se encarga el gestor.
+                Lugar::Arrancando => g.durmio = g.gestion.is_none(),
                 _ => {}
             }
         }
@@ -554,19 +908,35 @@ impl Servicio {
     }
 
     pub fn reanudar_otras(&mut self) {
-        let (mut notas, mut perdidas) = (Vec::new(), Vec::new());
+        let (mut notas, mut perdidas, mut olvidadas) = (Vec::new(), Vec::new(), Vec::new());
         for g in &mut self.graficas {
             let Lugar::Lista(c) = &mut g.lugar else { continue };
             match c.reanudar() {
-                Ok(r) => notas.extend(r.notas),
+                Ok(r) => {
+                    if r.retomado {
+                        olvidadas.push(g.id);
+                    }
+                    notas.extend(r.notas);
+                }
                 Err(f) => {
                     notas.push(format!("FALLO al reanudar la gráfica «{}»: {}", g.aparato, f));
                     perdidas.push(g.id);
                 }
             }
         }
+        for g in &self.graficas {
+            // Al dormir pudo quedar sin alimentación, y despierta encendida.
+            if let Lugar::Apagada(a) = &g.lugar
+                && let Err(f) = fijar_nivel(a, pci::D3)
+            {
+                notas.push(format!("la gráfica «{}» no volvió a quedar apagada: {}", g.aparato, f));
+            }
+        }
         notas.into_iter().for_each(|n| self.anotar_nota(n));
         perdidas.into_iter().for_each(|id| self.soltar_grafica(id));
+        for id in olvidadas {
+            self.olvidar_espacios(id);
+        }
     }
 
     // --- Informe --------------------------------------------------------------------------
@@ -579,7 +949,8 @@ impl Servicio {
                 Lugar::Quieta => ("sin controlador", String::new()),
                 Lugar::Arrancando => ("arrancando", String::new()),
                 Lugar::Principal => ("en uso", String::new()),
-                Lugar::Lista(c) => ("en marcha, sin usar", c.describir()),
+                Lugar::Lista(c) => ("en marcha", c.describir()),
+                Lugar::Apagada(_) => ("apagada", String::new()),
             };
             s.push_str(&format!("gráfica «{}», módulo «{}»: {}\n{}", g.aparato, g.candidato.modulo, que, detalle));
         }

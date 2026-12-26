@@ -17,6 +17,7 @@
 extern crate alloc;
 
 pub mod cliente;
+pub mod codec;
 pub mod protocolo;
 mod servicio;
 
@@ -29,6 +30,12 @@ pub mod dibujo {
 /// Los tipos que comparten el servicio, sus módulos y sus clientes.
 pub mod interfaz {
     pub use controlador::familias::video::{AudioMonitor, FormatoPixel, Modo, Motor, Superficie};
+    // Con lo que se arma un cambio de varias pantallas (`Cliente::cambiar`): donde
+    // la familia lleva un búfer, aquí va el número de una superficie.
+    pub use controlador::familias::video::{
+        CambioPantalla, CambioPlano, ClasePlano, Codificacion, Colorimetria, EnPantalla, Encender, EstadoPlano, FormaCursor,
+        Formato, Gama, Giro, MetadatosHdr, MezclaPlano, Norma, Senal, Tasa, Transferencia, Zona2d,
+    };
     pub use pantalla::{Falla, R};
 }
 

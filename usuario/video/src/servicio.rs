@@ -1,16 +1,19 @@
 //! El servicio: el bucle de conexiones, los avisos de las gráficas, la energía
 //! y los eventos. Las gráficas y sus módulos se llevan en `graficas`; las
 //! peticiones se atienden en `peticiones`, la pantalla en `salida` y lo demás en
-//! `trabajos`. `heredada` es la pantalla del firmware, para cuando no hay
+//! `trabajos`. `varias` son las pantallas y gráficas además de la principal, y
+//! `codecs` el video comprimido. `heredada` es la pantalla del firmware, para cuando no hay
 //! ninguna gráfica.
 //!
 //! Todo corre en un hilo, salvo el arranque de cada gráfica, que tiene el suyo.
 
+mod codecs;
 mod graficas;
 mod heredada;
 mod peticiones;
 mod salida;
 mod trabajos;
+mod varias;
 
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -22,15 +25,20 @@ use administrador::{Cliente as ClienteAparatos, Suscripcion, bytes_de};
 use biblioteca as nv;
 use controlador::avisos::POR_APARATO;
 use controlador::catalogo::Cliente as Catalogo;
-use controlador::familias::video::Suceso;
+use controlador::familias::video::{Suceso, Video};
+use controlador::gestor::{Ajustes, Clave, Gestor, Politica};
+use controlador::remoto::acpi::SinGpio;
 use nv::energia::{InformeEnergia, Oyente};
 use nv::interfaz::{PLAZO_INFINITO, Paquete, modo_espera, senales};
 use nv::sinc::Mutex;
 use nv::tiempo::{Duracion, Instante};
 use nv::{Canal, Error, Memoria, Puerto, Recurso, eprintln};
 
-use self::graficas::{Activo, Grafica, Listos};
+use self::graficas::{Activo, Grafica, Listos, MODULOS};
+use self::codecs::Codec;
 use self::salida::{Salida, Superficie};
+use self::varias::Puesta;
+use crate::protocolo::varias::{EventoPantalla, HEREDADA};
 use crate::protocolo::{EventoVideo, evento};
 use crate::{Entregas, RECURSO_MEMORIA_FISICA, RECURSO_PANTALLA};
 
@@ -47,6 +55,8 @@ const CLAVE_SALIDA: u64 = 1 << 30;
 const BASE_RETIRO: u64 = 1 << 32;
 /// Los avisos de cada gráfica: `POR_APARATO` claves por su número.
 const BASE_CONTROLADOR: u64 = 1 << 40;
+/// Las del gestor de las que no son funciones PCI.
+const BASE_GESTOR: u64 = 1 << 50;
 const NOMBRE_ENERGIA: &str = "video";
 /// Cada cuánto se mira si se conectó o desconectó un monitor.
 const PERIODO_CONEXION: Duracion = Duracion::desde_ms(500);
@@ -70,8 +80,10 @@ enum Vsync {
 struct Conexion {
     clave: u64,
     canal: Canal,
-    /// Su espacio en la gráfica, si ya lo abrió.
-    dibujo: Option<u32>,
+    /// Con qué gráfica trabaja (`TRABAJAR_EN`); `None`: con la principal.
+    grafica: Option<u32>,
+    /// Su espacio en ella, si ya lo abrió: la gráfica y el cliente.
+    dibujo: Option<(u32, u32)>,
     /// Los trabajos que mandó.
     trabajos: Vec<u64>,
     /// Canal de eventos y máscara.
@@ -90,6 +102,14 @@ pub(crate) struct Servicio {
     principal: Option<Activo>,
     graficas: Vec<Grafica>,
     siguiente_grafica: u32,
+    /// La principal que eligió la persona.
+    preferida: Option<u32>,
+    /// Las que llegan por otros buses.
+    gestor: Option<Gestor<Video>>,
+    /// Lo fijado en cada pantalla por `CAMBIAR`: gráfica y conector.
+    puestas: BTreeMap<(u32, u32), Puesta>,
+    codecs: BTreeMap<u32, Codec>,
+    siguiente_codec: u32,
     listos: Arc<Mutex<Listos>>,
     /// Avisos de gráficas que todavía arrancan: gráfica, número y paquete.
     avisos_guardados: Vec<(u32, u32, Paquete)>,
@@ -151,6 +171,11 @@ impl Servicio {
             principal: None,
             graficas: Vec::new(),
             siguiente_grafica: 0,
+            preferida: None,
+            gestor: None,
+            puestas: BTreeMap::new(),
+            codecs: BTreeMap::new(),
+            siguiente_codec: 1,
             listos: Arc::new(Mutex::new(Vec::new())),
             avisos_guardados: Vec::new(),
             arrancado: false,
@@ -168,7 +193,9 @@ impl Servicio {
             pruebas: String::new(),
             proxima_revision: Instante::ahora(),
         };
+        s.preparar_gestor();
         s.arrancar_graficas();
+        s.descubrir_otros_buses();
         s.oir_energia();
         s.mirar_conectores();
         // El firmware deja la imagen sin audio: se enciende en la salida que
@@ -176,6 +203,32 @@ impl Servicio {
         s.encender_audio();
         s.agregar_conexion(canal)?;
         Ok(s)
+    }
+
+    /// El gestor de las gráficas que llegan por otros buses. Sin él las PCI
+    /// siguen igual.
+    fn preparar_gestor(&mut self) {
+        let Some(catalogo) = self.catalogo.clone() else { return };
+        let administrador = match self.aparatos.conectar() {
+            Ok(a) => a,
+            Err(e) => {
+                self.anotar(format!("no se verán las pantallas por USB: CONECTAR del administrador: {} ({:?})", e.nombre(), e));
+                return;
+            }
+        };
+        let ajustes = Ajustes {
+            servicio: "video",
+            que: "pantalla",
+            base: BASE_GESTOR,
+            politica: Politica::CRECIENTE,
+            gpio: Arc::new(SinGpio),
+            vecino_propio: None,
+            entregar: None,
+        };
+        match Gestor::nuevo(ajustes, &self.puerto, Some(administrador), Some(catalogo), &MODULOS) {
+            Ok(g) => self.gestor = Some(g),
+            Err(e) => self.anotar(format!("no se verán las pantallas por USB: ManijaDuplicar del puerto: {} ({:?})", e.nombre(), e)),
+        }
     }
 
     fn anotar(&mut self, linea: String) {
@@ -213,7 +266,7 @@ impl Servicio {
         let clave = self.siguiente_clave;
         self.puerto.observar(&canal, clave, senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL)?;
         self.siguiente_clave += 1;
-        self.conexiones.push(Conexion { clave, canal, dibujo: None, trabajos: Vec::new(), suscripcion: None });
+        self.conexiones.push(Conexion { clave, canal, grafica: None, dibujo: None, trabajos: Vec::new(), suscripcion: None });
         Ok(())
     }
 
@@ -225,12 +278,15 @@ impl Servicio {
         }
         let conexion = self.conexiones.remove(i);
         let _ = self.puerto.cancelar_espera(clave);
-        if let Some(id) = conexion.dibujo {
-            self.cerrar_dibujo(id);
+        if let Some((grafica, id)) = conexion.dibujo {
+            self.cerrar_dibujo(grafica, id);
         }
+        self.cerrar_codecs(clave);
         self.terminar_aceleracion();
         // La memoria que la pantalla todavía lea no se devuelve.
-        match self.terminar_cambio() {
+        let otras: Vec<u32> = self.en_marcha();
+        let quieto = self.terminar_cambio().and_then(|()| otras.into_iter().try_for_each(|g| self.terminar_en(g)));
+        match quieto {
             Ok(()) => {
                 let suyas: Vec<u32> = self.superficies.iter().filter(|(_, s)| s.duena == clave).map(|(id, _)| *id).collect();
                 for id in suyas {
@@ -251,12 +307,14 @@ impl Servicio {
                 Instante::ahora().plazo()
             } else if matches!(self.vsync, Vsync::Aviso { .. }) {
                 Instante::ahora().mas(PERIODO_VIGILIA_VSYNC).plazo()
-            } else if self.suscritos(evento::CONEXION) || self.salida.duena.is_some() {
+            } else if self.suscritos(evento::CONEXION | evento::PANTALLAS) || self.salida.duena.is_some() {
                 self.proxima_revision.plazo()
             } else {
                 PLAZO_INFINITO
             };
             let pendientes = self.graficas.iter().filter_map(|g| g.proximo).chain(self.revisar_lista).map(Instante::plazo).min();
+            let gestor = self.gestor.as_ref().map(Gestor::proximo_plazo).filter(|p| *p != i64::MAX).map(|p| Instante::desde_ns(p).plazo());
+            let pendientes = pendientes.into_iter().chain(gestor).min();
             let plazo = match pendientes {
                 Some(p) if !self.dormido => plazo.min(p),
                 _ => plazo,
@@ -279,17 +337,37 @@ impl Servicio {
                 self.sondear_vsync();
             }
             self.reintentar_graficas();
+            if let Some(g) = &mut self.gestor {
+                let cambios = g.vencer();
+                self.aplicar_gestor(cambios);
+            }
             if Instante::ahora() >= self.proxima_revision {
                 self.proxima_revision = Instante::ahora().mas(PERIODO_CONEXION);
                 if !self.dormido {
                     self.revisar_conectores();
+                    self.revisar_otras();
                     self.vigilar_motores();
+                    self.vigilar_otras();
                 }
             }
         }
     }
 
     fn atender_paquete(&mut self, p: &Paquete) {
+        match self.gestor.as_ref().map_or(Clave::Ajena, |g| g.clave(p.clave)) {
+            Clave::Aviso { id, numero } => {
+                if let Some(id) = self.id_de_gestion(id) {
+                    self.atender_controlador(id, numero, p);
+                }
+                return;
+            }
+            Clave::Propia => {
+                let cambios = self.gestor.as_mut().map(|g| g.atender(p.clave)).unwrap_or_default();
+                self.aplicar_gestor(cambios);
+                return;
+            }
+            Clave::Ajena => {}
+        }
         match p.clave {
             CLAVE_ENERGIA => self.atender_energia(),
             CLAVE_LISTOS => self.atender_listos(),
@@ -308,6 +386,7 @@ impl Servicio {
 
     /// Lo que pasó en la gráfica principal.
     fn atender_sucesos(&mut self, sucesos: Vec<Suceso>) {
+        let principal = self.id_principal().unwrap_or(HEREDADA);
         for suceso in sucesos {
             match suceso {
                 Suceso::Conectores => self.revisar_conectores(),
@@ -316,34 +395,51 @@ impl Servicio {
                         self.vsync = Vsync::Aviso { conector, ultimo: Instante::desde_ns(instante) };
                         self.avisar(evento::VSYNC, 0, instante as u64);
                     }
+                    self.avisar_cuadro(principal, conector, instante);
                 }
-                Suceso::Recuperado { perdio_memoria: true } => {
-                    self.olvidar_espacios();
-                    self.reponer_pantalla();
-                    self.avisar(evento::RECUPERADO, 1, 0);
+                Suceso::Recuperado { perdio_memoria } => {
+                    if perdio_memoria {
+                        self.olvidar_espacios(principal);
+                        self.reponer_pantalla();
+                        self.reponer_puestas(principal);
+                        self.avisar(evento::RECUPERADO, 1, 0);
+                    }
+                    self.avisar_pantalla(evento::RECUPERADA, principal, u32::MAX, u64::from(perdio_memoria), 0);
                 }
-                // Los cambios no se piden con aviso.
-                Suceso::Recuperado { .. } | Suceso::Entro { .. } => {}
+                Suceso::Entro { conector, marca, instante } => {
+                    self.avisar_pantalla(evento::ENTRO, principal, conector, marca, instante);
+                }
                 Suceso::Aviso(texto) => self.anotar(texto),
             }
         }
     }
 
-    /// De una gráfica que no se usa solo importa lo que cuenta.
-    fn contar_avisos(&mut self, sucesos: Vec<Suceso>) {
+    /// Lo que pasó en otra gráfica.
+    fn atender_sucesos_de(&mut self, id: u32, sucesos: Vec<Suceso>) {
         for suceso in sucesos {
-            if let Suceso::Aviso(texto) = suceso {
-                self.anotar(texto);
+            match suceso {
+                Suceso::Conectores => self.revisar_otras(),
+                Suceso::Vsync { conector, instante } => self.avisar_cuadro(id, conector, instante),
+                Suceso::Entro { conector, marca, instante } => self.avisar_pantalla(evento::ENTRO, id, conector, marca, instante),
+                Suceso::Recuperado { perdio_memoria } => {
+                    if perdio_memoria {
+                        self.olvidar_espacios(id);
+                        self.reponer_puestas(id);
+                    }
+                    self.avisar_pantalla(evento::RECUPERADA, id, u32::MAX, u64::from(perdio_memoria), 0);
+                }
+                Suceso::Aviso(texto) => self.anotar(texto),
             }
         }
     }
 
-    /// Los espacios de los clientes en la gráfica ya no están.
-    fn olvidar_espacios(&mut self) {
-        for c in &mut self.conexiones {
+    /// Los espacios y los códecs de los clientes en una gráfica ya no están.
+    fn olvidar_espacios(&mut self, grafica: u32) {
+        for c in self.conexiones.iter_mut().filter(|c| c.dibujo.is_some_and(|d| d.0 == grafica)) {
             c.dibujo = None;
             c.trabajos.clear();
         }
+        self.codecs.retain(|_, c| c.grafica != grafica);
     }
 
     /// Pide o quita la interrupción de vsync según quién la espere; si no
@@ -423,6 +519,17 @@ impl Servicio {
         }
     }
 
+    /// Un evento de `evento::DE_PANTALLA`.
+    fn avisar_pantalla(&mut self, tipo: u32, grafica: u32, conector: u32, dato: u64, instante: i64) {
+        let e = EventoPantalla { tipo, grafica, conector, _relleno: 0, dato, instante };
+        for c in &mut self.conexiones {
+            let Some((buzon, mascara)) = &mut c.suscripcion else { continue };
+            if *mascara & tipo != 0 && buzon.enviar(bytes_de(&e)) == Err(Error::ParCerrado) {
+                c.suscripcion = None;
+            }
+        }
+    }
+
     fn sondear_vsync(&mut self) {
         match self.esperar_vsync() {
             Ok(instante) => self.avisar(evento::VSYNC, 0, instante as u64),
@@ -465,6 +572,10 @@ impl Servicio {
             notas.into_iter().for_each(|n| self.anotar_nota(n));
         }
         self.suspender_otras();
+        if let Some(g) = &mut self.gestor {
+            g.dormir();
+            g.dormidos();
+        }
     }
 
     /// Al volver de dormir la memoria de video se conserva; tras hibernar se
@@ -472,7 +583,11 @@ impl Servicio {
     /// superficies.
     fn reanudar(&mut self) {
         self.dormido = false;
+        if let Some(g) = &mut self.gestor {
+            g.despertar();
+        }
         self.reanudar_otras();
+        self.reponer_otras();
         let hecho = match self.controlador() {
             Ok(c) => c.reanudar(),
             Err(_) => return,
@@ -487,10 +602,12 @@ impl Servicio {
         };
         let mut bien = !r.notas.iter().any(|n| n.starts_with("FALLO"));
         r.notas.into_iter().for_each(|n| self.anotar_nota(n));
+        let principal = self.id_principal().unwrap_or(HEREDADA);
         if r.retomado {
-            self.olvidar_espacios();
+            self.olvidar_espacios(principal);
         }
         bien &= self.reponer_pantalla();
+        self.reponer_puestas(principal);
         if bien {
             self.cuenta_energia.retomados += 1;
         } else {
