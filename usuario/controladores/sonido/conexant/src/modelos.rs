@@ -1,7 +1,10 @@
 //! Arreglos por modelo de equipo de Conexant y Synaptics. Tabla sacada con un programa de los
 //! datos de hardware que otros sistemas publican (subsistema, pines, verbos,
 //! coeficientes, GPIO, luces): ver I-110. No se edita a mano.
-//! MODELOS: 61 equipos en la fuente, 43 aquí.
+//! CXT5045_FIXUPS: 6 equipos en la fuente, 2 aquí.
+//! CXT5047_FIXUPS: 1 equipos en la fuente, 0 aquí.
+//! CXT5051_FIXUPS: 2 equipos en la fuente, 2 aquí.
+//! CXT5066_FIXUPS: 52 equipos en la fuente, 39 aquí.
 
 use codec_hda::{Arreglo, Gpio, Led, Modelo, Rasgos, m};
 
@@ -24,11 +27,18 @@ const R0: Rasgos = Rasgos { led_mudo: Led::Ninguno, led_micro: Led::Ninguno, dia
 const R1: Rasgos = Rasgos { led_mudo: Led::Gpio { mascara: 0x1, invertido: false }, led_micro: Led::Gpio { mascara: 0x2, invertido: false }, diadema: false, amplificador: "" };
 const R2: Rasgos = Rasgos { led_mudo: Led::Ninguno, led_micro: Led::Ninguno, diadema: true, amplificador: "" };
 const R3: Rasgos = Rasgos { led_mudo: Led::Gpio { mascara: 0x10, invertido: false }, led_micro: Led::Gpio { mascara: 0x20, invertido: false }, diadema: false, amplificador: "" };
-pub static MODELOS: &[Modelo] = &[
+pub static CXT5045_FIXUPS: &[Modelo] = &[
     m(0x103c30d5, 0xffffffff, false, A0, &R0),
     m(0x1179ff31, 0xffffffff, false, A1, &R0),
+];
+pub static CXT5047_FIXUPS: &[Modelo] = &[
+
+];
+pub static CXT5051_FIXUPS: &[Modelo] = &[
     m(0x103c360b, 0xffffffff, false, A2, &R0),
     m(0x17aa20f2, 0xffffffff, false, A3, &R0),
+];
+pub static CXT5066_FIXUPS: &[Modelo] = &[
     m(0x1025054c, 0xffffffff, false, A4, &R0),
     m(0x1025054f, 0xffffffff, false, A4, &R0),
     m(0x103c8079, 0xffffffff, false, A5, &R1),

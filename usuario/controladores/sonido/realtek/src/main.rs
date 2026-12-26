@@ -14,7 +14,7 @@ use alloc::boxed::Box;
 use core::cell::Cell;
 
 use codec_hda::modelos::{elegir, elegir_por_pines};
-use codec_hda::{CodecFabricante, CodecGenerico, Modelo, Rasgos};
+use codec_hda::{CodecFabricante, CodecGenerico, Modelo, Rasgos, SIN_RASGOS};
 use controlador::familias::sonido::{Componente, Sonido};
 use controlador::{Contexto, Fallo, Regla};
 
@@ -25,13 +25,6 @@ controlador::modulo! {
     firmware: &[],
     iniciar: iniciar,
 }
-
-static SIN_RASGOS: Rasgos = Rasgos {
-    led_mudo: codec_hda::Led::Ninguno,
-    led_micro: codec_hda::Led::Ninguno,
-    diadema: false,
-    amplificador: "",
-};
 
 /// La tabla de modelos de cada parte de la familia.
 fn tabla(codec: u32, revision: u32) -> &'static [Modelo] {

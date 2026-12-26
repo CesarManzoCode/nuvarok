@@ -2,18 +2,22 @@
 //! hacer en cada momento; `CodecFabricante` lo llama y lleva las luces de
 //! silencio. Lo demás lo sigue haciendo el genérico.
 
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use biblioteca::interfaz::Paquete;
+use controlador::avisos::Avisos;
+use controlador::buses::hda::CodecHda;
 use controlador::fallo::Fallo;
 use controlador::familias::sonido::{CodecSonido, Enlace, Novedad, Presencia, Punto, Reanudacion, Sentido, TipoEnlace};
 use controlador::familias::Comun;
 
+use crate::arreglos::Arreglo;
 use crate::bus::Bus;
 use crate::codec::Codec;
-use crate::modelos::{Led, Rasgos};
+use crate::modelos::{self, Led, Modelo, Rasgos};
 use crate::verbos::*;
 use crate::CodecGenerico;
 
@@ -71,6 +75,53 @@ pub trait Perfil: Send {
     fn describir(&self) -> String {
         String::new()
     }
+}
+
+/// El perfil de los que solo piden encender el amplificador externo (EAPD) y
+/// apagarlo al dormir.
+pub struct PerfilEapd;
+
+/// EAPD de todos los pines que lo tienen.
+pub fn eapd(bus: &Bus, codec: &Codec, encendido: bool) -> Result<(), Fallo> {
+    for w in &codec.widgets {
+        if w.pin.as_ref().is_some_and(|p| p.caps & caps_pin::EAPD != 0) {
+            bus.v12(w.nid, V_FIJAR_EAPD, if encendido { 2 } else { 0 })?;
+        }
+    }
+    Ok(())
+}
+
+impl Perfil for PerfilEapd {
+    fn iniciar(&mut self, bus: &Bus, codec: &Codec, _puntos: &Salidas) -> Result<(), Fallo> {
+        eapd(bus, codec, true)
+    }
+
+    fn apagar(&mut self, bus: &Bus, codec: &Codec, _puntos: &Salidas) -> Result<(), Fallo> {
+        eapd(bus, codec, false)
+    }
+}
+
+pub static SIN_RASGOS: Rasgos =
+    Rasgos { led_mudo: Led::Ninguno, led_micro: Led::Ninguno, diadema: false, amplificador: "" };
+
+/// Arma el códec de un fabricante: los arreglos `base` de su modelo de chip,
+/// los del modelo de equipo que le toque en `tabla`, y el perfil.
+pub fn armar<P: Perfil>(
+    hda: Box<dyn CodecHda>,
+    avisos: Avisos,
+    tabla: &'static [Modelo],
+    base: &'static [Arreglo],
+    perfil: impl FnOnce(&'static Rasgos) -> P,
+) -> Result<CodecFabricante<P>, Fallo> {
+    let modelo = modelos::elegir(tabla, &*hda);
+    let rasgos = modelo.map_or(&SIN_RASGOS, |m| m.rasgos);
+    // El del equipo va entero; el del chip solo si el equipo no dice otra cosa.
+    let arreglos = modelo.map_or(base, |m| m.arreglos);
+    let mut generico = CodecGenerico::nuevo(hda, avisos, arreglos)?;
+    if modelo.is_some() {
+        generico.aplicar_base(base);
+    }
+    Ok(CodecFabricante::nuevo(generico, perfil(rasgos), rasgos))
 }
 
 pub struct CodecFabricante<P: Perfil> {

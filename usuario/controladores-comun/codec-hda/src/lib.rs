@@ -42,7 +42,7 @@ use nv::tiempo::{Duracion, Instante};
 
 pub use arreglos::{Arreglo, Coeficiente, Equipo, Gpio, co};
 pub use modelos::{Led, Modelo, PorPines, Rasgos, m};
-pub use perfil::{CodecFabricante, Perfil, Salidas};
+pub use perfil::{CodecFabricante, Perfil, PerfilEapd, SIN_RASGOS, Salidas, armar, eapd};
 pub use bus::{Bus, hardware};
 
 use crate::codec::{Codec, InfoPin, Widget};
@@ -241,6 +241,12 @@ impl CodecGenerico {
         c.fallos.extend(arreglos::aplicar_verbos(arreglos, &c.bus, &c.codec));
         c.armar_rutas();
         Ok(c)
+    }
+
+    /// Manda además los verbos, coeficientes y líneas de `base` (lo del chip,
+    /// cuando los arreglos propios son los del equipo).
+    pub fn aplicar_base(&mut self, base: &'static [Arreglo]) {
+        self.fallos.extend(arreglos::aplicar_verbos(base, &self.bus, &self.codec));
     }
 
     pub fn codec(&self) -> &Codec {
