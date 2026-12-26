@@ -57,7 +57,8 @@ pub mod operacion {
     pub const MONITOR: u32 = 18;
     /// Dos letras del país, o vacío para deducirlo.
     pub const PAIS: u32 = 19;
-    /// Tarjeta y `u32`: ahorro de energía apagado (0) o encendido (1).
+    /// `u32`: ahorro de energía apagado (0), normal (1) o el máximo (2, que además
+    /// acuerda con el punto cuándo despertar: gasta menos y tarda más en contestar).
     pub const AHORRO: u32 = 20;
     /// Un canal con `archivos`, donde se guardan las redes. Solo la conexión con
     /// que arrancó el servicio.

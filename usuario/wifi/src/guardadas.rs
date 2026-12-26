@@ -28,7 +28,8 @@ pub struct Guardadas {
     pub redes: Vec<Guardada>,
     /// Vacío: se deduce de las redes que se oyen.
     pub pais: String,
-    pub ahorro_apagado: bool,
+    /// 0 apagado, 1 normal, 2 el máximo (con TWT).
+    pub ahorro: u32,
     /// Tarjetas que se dejaron apagadas, por su dirección.
     pub apagadas: Vec<Mac>,
     /// De aquí salen las direcciones propias de cada red.
@@ -67,7 +68,7 @@ impl Guardadas {
         Guardadas {
             redes: Vec::new(),
             pais: String::new(),
-            ahorro_apagado: false,
+            ahorro: 1,
             apagadas: Vec::new(),
             semilla: azar().unwrap_or_default(),
             siguiente: 1,
@@ -127,7 +128,7 @@ impl Guardadas {
         self.siguiente = l.u32()?.max(1);
         self.redes = leer_lista(l)?;
         self.pais = l.texto()?;
-        self.ahorro_apagado = l.u32()? != 0;
+        self.ahorro = l.u32()?.min(2);
         self.semilla = l.trozo()?.try_into().map_err(|_| biblioteca::Error::FormatoInvalido)?;
         self.apagadas = l.trozo()?.chunks_exact(6).filter_map(|m| m.try_into().ok()).collect();
         Ok(())
@@ -139,7 +140,7 @@ impl Guardadas {
         let mut e = Escritor::default();
         e.u32(self.siguiente);
         poner_lista(&mut e, &self.redes);
-        e.texto(&self.pais).u32(u32::from(self.ahorro_apagado)).trozo(&self.semilla).trozo(&self.apagadas.concat());
+        e.texto(&self.pais).u32(self.ahorro).trozo(&self.semilla).trozo(&self.apagadas.concat());
         let nonce: [u8; 12] = azar().ok_or("el sistema no da azar: no se guardó")?;
         let mut datos = e.0;
         let etiqueta = cripto::chacha::cifrar(llave, &nonce, MAGIA, &mut datos);

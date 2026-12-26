@@ -158,8 +158,9 @@ impl Cliente {
         self.hacer(operacion::PAIS, Escritor::default().texto(pais))
     }
 
-    pub fn ahorro(&self, tarjeta: u32, si: bool) -> R<()> {
-        self.hacer(operacion::AHORRO, de(tarjeta).u32(u32::from(si)))
+    /// 0 apagado, 1 normal, 2 el máximo.
+    pub fn ahorro(&self, nivel: u32) -> R<()> {
+        self.hacer(operacion::AHORRO, &de(nivel))
     }
 
     /// Le da una conexión con `archivos` para guardar las redes.
