@@ -126,6 +126,16 @@ pub struct Bloque {
     pub largo: u64,
 }
 
+impl Bloque {
+    /// El acceso del procesador a un bloque de memoria del sistema.
+    pub fn tramos(&self) -> Option<&Tramos> {
+        match &self.almacen {
+            Almacen::Sistema { tramos, .. } => Some(tramos),
+            Almacen::Video { .. } => None,
+        }
+    }
+}
+
 struct Gart {
     /// Dónde está la tabla, dentro de la memoria de video.
     tabla: u64,
