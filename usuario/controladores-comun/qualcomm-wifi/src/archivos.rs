@@ -77,3 +77,40 @@ pub fn de_board2<'a>(d: &'a [u8], marca: &str, tipo: u32, nombres: &[String]) ->
     }
     Err(Fallo::protocolo(format!("board-2.bin no tiene dato para ninguna de: {}", nombres.join(" | "))))
 }
+
+/// Las imágenes que trae un `firmware-2.bin` de ath11k o ath12k.
+#[derive(Default, Clone, Copy)]
+pub struct Firmware2<'a> {
+    pub amss: Option<&'a [u8]>,
+    pub m3: Option<&'a [u8]>,
+    /// El microcontrolador auxiliar de los QCC2072.
+    pub auxiliar: Option<&'a [u8]>,
+}
+
+pub fn de_firmware2<'a>(d: &'a [u8], marca: &str) -> Result<Firmware2<'a>, Fallo> {
+    let resto = cuerpo(d, marca, true, "firmware-2.bin")?;
+    let mut f = Firmware2::default();
+    for e in elementos(resto, true)? {
+        match e.id {
+            2 => f.amss = Some(e.datos),
+            3 => f.m3 = Some(e.datos),
+            5 => f.auxiliar = Some(e.datos),
+            _ => {}
+        }
+    }
+    Ok(f)
+}
+
+/// Los nombres con que se busca el dato de placa de un ath11k o ath12k, del
+/// más preciso al más general.
+pub fn nombres_de_placa(bus: &str, pci: (u16, u16, u16, u16), chip: u32, placa: u32) -> Vec<String> {
+    alloc::vec![
+        format!(
+            "bus={},vendor={:04x},device={:04x},subsystem-vendor={:04x},subsystem-device={:04x},qmi-chip-id={},qmi-board-id={}",
+            bus, pci.0, pci.1, pci.2, pci.3, chip, placa
+        ),
+        format!("bus={},qmi-chip-id={},qmi-board-id={}", bus, chip, placa),
+        format!("bus={},qmi-chip-id={}", bus, chip),
+        format!("bus={}", bus),
+    ]
+}
