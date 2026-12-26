@@ -61,6 +61,11 @@ pub fn fijar_hora(ns: u64, umbral_ns: u64) -> Result<bool, Error> {
     Ok(r != 0)
 }
 
+/// La memoria del huésped y la que está libre, en bytes.
+pub fn memoria() -> Result<(u64, u64), Error> {
+    Ok((escalar(operacion_anfitrion::MEMORIA, 0)?, escalar(operacion_anfitrion::MEMORIA, 1)?))
+}
+
 /// Un dominio DMA sin traducción: la dirección de bus es la física del huésped.
 pub fn dominio_directo() -> Result<DominioDma, Error> {
     let ([dominio, ..], _) = objetos(objetos_anfitrion::DOMINIO, 0)?;

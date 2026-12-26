@@ -49,6 +49,14 @@ pub fn anfitrion(marco: &mut MarcoInterrupcion) -> Resultado {
             crate::reloj::fijar_pared(ns)?;
             Ok(Salida::uno(1))
         }
+        operacion_anfitrion::MEMORIA => {
+            let memoria = crate::memoria::estadisticas();
+            match a {
+                0 => Ok(Salida::uno(memoria.total)),
+                1 => Ok(Salida::uno(memoria.libre)),
+                _ => Err(Error::ArgumentoInvalido),
+            }
+        }
         operacion_anfitrion::HYPERV_LLAMAR => {
             let largo = a_largo(c)?;
             if largo > hyperv::MAX_ENTRADA {

@@ -27,6 +27,7 @@ Lo de dentro de una máquina virtual que solo puede hacer el núcleo. Sin el bit
 
 - `PEDIR_APAGADO`: eventos `APAGADO_PEDIDO` / `REINICIO_PEDIDO` para quien decide la energía; sin nadie que escuche, el núcleo apaga o reinicia en orden.
 - `HORA`: pone la hora de pared (no el RTC).
+- `MEMORIA`: la memoria total o la libre del huésped, para quien la presta al anfitrión.
 - `DOMINIO`: un dominio DMA sin traducción, para lo que el anfitrión lee por dirección física.
 
 ## Se toca libremente

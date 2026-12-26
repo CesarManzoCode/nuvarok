@@ -2422,6 +2422,9 @@ pub mod operacion_anfitrion {
     /// Pone la hora de pared en `a` (ns desde 1970) si la actual se aparta más de
     /// `b` ns (0: siempre). Devuelve 1 si la cambió.
     pub const HORA: u64 = 1;
+    /// La memoria del huésped, en bytes: `a` = 0 la total, 1 la libre. Para quien
+    /// la presta al anfitrión y tiene que dejar un margen.
+    pub const MEMORIA: u64 = 2;
     /// Hyper-V: `HvCallPostMessage` o `HvCallSignalEvent`. `a` = código, `b` =
     /// puntero a la entrada, `c` = bytes (hasta 256). Devuelve el estado.
     pub const HYPERV_LLAMAR: u64 = 0x100;
