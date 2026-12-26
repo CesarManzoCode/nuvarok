@@ -493,6 +493,8 @@ impl Chip for Uhci {
         }
         self.io.escribir16(regs::USBCMD, cmd::SUSPENSION_GLOBAL | cmd::CONFIGURADO);
         espera::pausa_ms(5);
+        // Sin interrupciones hacia el sistema mientras duerme.
+        let _ = Configuracion::de(&self.aparato).escribir16(TRASPASO, 0);
         if self.fabricante == INTEL && avisa {
             let _ = Configuracion::de(&self.aparato).escribir8(DESPERTAR_INTEL, 3);
         }
