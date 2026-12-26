@@ -119,6 +119,8 @@ impl<E: Ejecutor> Cinta<E> {
         p[..2].copy_from_slice(&FIJAR.to_be_bytes());
         // Alcance 2: todos los nexos.
         p[4] = 2 << 5;
+        // CEEM 1: sin comprobar el modo de cifrado externo, para poder leer lo de otros.
+        p[5] = 1 << 6;
         p[6] = cifrar as u8;
         p[7] = descifrar as u8;
         p[8] = algoritmo.indice;
