@@ -34,7 +34,7 @@ use crate::tg3::Tg3;
 controlador::modulo! {
     nombre: "ctl-red-tg3",
     familia: Red,
-    reglas: ident::REGLAS,
+    reglas: ident::IDENTIFICADORES,
     firmware: &["tigon/tg3.bin"],
     iniciar: iniciar,
 }
