@@ -67,6 +67,20 @@ pub trait Chip: Send + Sync {
     fn cerrar(&self, _usb: &Usb) {}
     /// Deja en un paquete recibido solo los datos y anota lo demás.
     fn datos(&self, _paquete: &mut Vec<u8>, _recibido: &mut Recibido) {}
+    /// Como `datos`, en los aparatos que mandan lo de todos sus puertos por un
+    /// mismo punto: deja lo de este y devuelve lo de los otros `(puerto, datos)`.
+    fn repartir(&self, paquete: &mut Vec<u8>, recibido: &mut Recibido) -> Vec<(usize, Vec<u8>)> {
+        self.datos(paquete, recibido);
+        Vec::new()
+    }
+    /// El segundo punto de entrada y de salida, en los chips que se turnan.
+    fn alternos(&self) -> (Option<u8>, Option<u8>) {
+        (None, None)
+    }
+    /// Bytes por transferencia de salida como mucho.
+    fn largo_de_escritura(&self) -> usize {
+        TROZO
+    }
     /// Un paquete del punto de estado.
     fn estado(&self, _paquete: &[u8], _recibido: &mut Recibido) {}
     /// Pone a lo que se manda el encabezado que el chip pida; `None` si va tal cual.
@@ -186,6 +200,7 @@ impl PuertoSerial for Puerto {
         let quedo = self.chip.fijar_modo(&self.usb, &modo).map_err(|f| f.en("programar el modo al abrir"))?;
         self.chip.vaciar(&self.usb, true, true)?;
         self.entrada.vaciar();
+        self.salida.reiniciar_turno();
         {
             let mut i = self.interno.tomar();
             i.modo = quedo;
@@ -384,11 +399,13 @@ pub fn armar(
     let mut armados = Vec::with_capacity(puertos.len());
     for (i, (lugar, chip, p)) in puertos.into_iter().enumerate() {
         let base = i as u32 * POR_PUERTO;
+        let (otra_entrada, otra_salida) = chip.alternos();
+        let largo = chip.largo_de_escritura();
         let puerto = Puerto {
             usb: Arc::clone(&usb),
             chip,
-            entrada: Entrada::nueva(p.entrada, p.largo_entrada, base + DATOS, 2),
-            salida: Salida::nueva(p.salida, TROZO, base + ESCRITURA),
+            entrada: Entrada::nueva(p.entrada, p.largo_entrada, base + DATOS, 2).con_alterno(otra_entrada),
+            salida: Salida::nueva(p.salida, largo, base + ESCRITURA).con_alterno(otra_salida),
             estado: p.estado.map(|(punto, largo)| Entrada::nueva(punto, largo, base + ESTADO, 1)),
             avisos: avisos.duplicar()?,
             interno: Mutex::new(Interno {
@@ -479,7 +496,15 @@ impl ControladorPeriferico for ControladorSerie {
         let Some((_, p)) = self.puertos.get((numero / POR_PUERTO) as usize) else { return Vec::new() };
         let id = paquete.datos[0];
         match numero % POR_PUERTO {
-            DATOS => p.entrada.atender(&p.usb, &self.avisos, id, |d| p.chip.datos(d, &mut p.interno.tomar().recibido)),
+            DATOS => {
+                let mut ajenos = Vec::new();
+                p.entrada.atender(&p.usb, &self.avisos, id, |d| ajenos = p.chip.repartir(d, &mut p.interno.tomar().recibido));
+                for (otro, datos) in ajenos {
+                    if let Some((_, q)) = self.puertos.get(otro) {
+                        q.entrada.meter(datos);
+                    }
+                }
+            }
             ESCRITURA => p.salida.atender(&p.usb, id),
             ESTADO => {
                 if let Some(e) = &p.estado {

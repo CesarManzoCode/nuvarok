@@ -107,7 +107,8 @@ impl Usb {
 struct EstadoEntrada {
     cola: VecDeque<Vec<u8>>,
     guardados: usize,
-    en_vuelo: usize,
+    /// Las transferencias pedidas: `(id, punto)`.
+    vuelo: Vec<(u64, u8)>,
     andando: bool,
     perdidos: u64,
     /// Lo que la detuvo.
@@ -117,6 +118,8 @@ struct EstadoEntrada {
 /// Un punto del que llega: bulk o de interrupción.
 pub struct Entrada {
     pub punto: u8,
+    /// El segundo punto, en los chips que se turnan entre dos.
+    alterno: Option<u8>,
     /// Bytes que se piden en cada transferencia.
     pub largo: usize,
     pub aviso: u32,
@@ -128,7 +131,27 @@ pub struct Entrada {
 
 impl Entrada {
     pub fn nueva(punto: u8, largo: usize, aviso: u32, cuantas: usize) -> Entrada {
-        Entrada { punto, largo, aviso, cuantas, estado: Mutex::new(EstadoEntrada::default()), cambio: Condvar::new() }
+        Entrada { punto, alterno: None, largo, aviso, cuantas, estado: Mutex::new(EstadoEntrada::default()), cambio: Condvar::new() }
+    }
+
+    /// Con un segundo punto: queda una transferencia en cada uno, y lo que
+    /// llega se guarda en el orden en que termina.
+    pub fn con_alterno(mut self, alterno: Option<u8>) -> Entrada {
+        self.alterno = alterno;
+        self
+    }
+
+    /// Cuántas transferencias debe haber pedidas en `punto`.
+    fn cupo(&self) -> usize {
+        if self.alterno.is_some() { 1 } else { self.cuantas }
+    }
+
+    fn pedir(&self, usb: &Usb, avisos: &Avisos, punto: u8, e: &mut EstadoEntrada) -> Result<(), Fallo> {
+        while e.vuelo.iter().filter(|(_, p)| *p == punto).count() < self.cupo() {
+            let id = usb.aparato().encolar(punto, Transferencia::Leer(self.largo), avisos, self.aviso)?;
+            e.vuelo.push((id, punto));
+        }
+        Ok(())
     }
 
     /// Empieza a pedir. No hace nada si ya andaba.
@@ -136,9 +159,9 @@ impl Entrada {
         let mut e = self.estado.tomar();
         e.andando = true;
         e.fallo = None;
-        while e.en_vuelo < self.cuantas {
-            usb.aparato().encolar(self.punto, Transferencia::Leer(self.largo), avisos, self.aviso)?;
-            e.en_vuelo += 1;
+        self.pedir(usb, avisos, self.punto, &mut e)?;
+        if let Some(otro) = self.alterno {
+            self.pedir(usb, avisos, otro, &mut e)?;
         }
         Ok(())
     }
@@ -146,12 +169,15 @@ impl Entrada {
     /// Deja de pedir y cancela lo que hay en vuelo. Lo ya recibido queda.
     pub fn parar(&self, usb: &Usb) {
         let mut e = self.estado.tomar();
-        if !e.andando && e.en_vuelo == 0 {
+        if !e.andando && e.vuelo.is_empty() {
             return;
         }
         e.andando = false;
         // Un aparato que se fue ya las terminó.
         let _ = usb.aparato().cancelar(self.punto);
+        if let Some(otro) = self.alterno {
+            let _ = usb.aparato().cancelar(otro);
+        }
         self.cambio.avisar_todos();
     }
 
@@ -163,7 +189,7 @@ impl Entrada {
         match recogida {
             Err(f) if f.causa == Causa::Lleno => return,
             resultado => {
-                e.en_vuelo = e.en_vuelo.saturating_sub(1);
+                let punto = e.vuelo.iter().position(|(v, _)| *v == id).map_or(self.punto, |i| e.vuelo.swap_remove(i).1);
                 match resultado {
                     Ok(t) => {
                         let mut datos = t.datos;
@@ -182,23 +208,34 @@ impl Entrada {
                     // La cancelación de `parar`.
                     Err(f) if f.causa == Causa::Suspendido => {}
                     Err(f) => {
-                        let despejado = f.causa == Causa::Rechazado && usb.aparato().despejar(self.punto).is_ok();
+                        let despejado = f.causa == Causa::Rechazado && usb.aparato().despejar(punto).is_ok();
                         if !despejado {
                             e.andando = false;
-                            e.fallo = Some(f.en(&format!("el punto {:#04x}", self.punto)));
+                            e.fallo = Some(f.en(&format!("el punto {:#04x}", punto)));
                         }
                     }
                 }
-            }
-        }
-        if e.andando && e.en_vuelo < self.cuantas {
-            match usb.aparato().encolar(self.punto, Transferencia::Leer(self.largo), avisos, self.aviso) {
-                Ok(_) => e.en_vuelo += 1,
-                Err(f) => {
+                if e.andando && let Err(f) = self.pedir(usb, avisos, punto, &mut e) {
                     e.andando = false;
                     e.fallo = Some(f.en("volver a pedir lo que llega"));
                 }
             }
+        }
+        self.cambio.avisar_todos();
+    }
+
+    /// Guarda datos que llegaron por la transferencia de otro puerto.
+    pub fn meter(&self, datos: Vec<u8>) {
+        let mut e = self.estado.tomar();
+        if datos.is_empty() {
+            return;
+        }
+        e.guardados = e.guardados.saturating_add(datos.len());
+        e.cola.push_back(datos);
+        while e.guardados > MAX_GUARDADOS {
+            let Some(viejo) = e.cola.pop_front() else { break };
+            e.guardados = e.guardados.saturating_sub(viejo.len());
+            e.perdidos = e.perdidos.saturating_add(viejo.len() as u64);
         }
         self.cambio.avisar_todos();
     }
@@ -279,18 +316,31 @@ struct EstadoSalida {
 /// Un punto al que se manda.
 pub struct Salida {
     pub punto: u8,
+    /// El segundo punto, en los chips que se turnan entre dos.
+    alterno: Option<u8>,
     pub aviso: u32,
     /// Bytes por transferencia como mucho.
     pub largo: usize,
     estado: Mutex<EstadoSalida>,
     cambio: Condvar,
-    /// Un solo escritor a la vez: los trozos no se intercalan.
-    turno: Mutex<()>,
+    /// Un solo escritor a la vez: los trozos no se intercalan. Guarda si toca
+    /// el segundo punto.
+    turno: Mutex<bool>,
 }
 
 impl Salida {
     pub fn nueva(punto: u8, largo: usize, aviso: u32) -> Salida {
-        Salida { punto, aviso, largo: largo.max(1), estado: Mutex::new(EstadoSalida::default()), cambio: Condvar::new(), turno: Mutex::new(()) }
+        Salida { punto, alterno: None, aviso, largo: largo.max(1), estado: Mutex::new(EstadoSalida::default()), cambio: Condvar::new(), turno: Mutex::new(false) }
+    }
+
+    pub fn con_alterno(mut self, alterno: Option<u8>) -> Salida {
+        self.alterno = alterno;
+        self
+    }
+
+    /// Vuelve a empezar por el primer punto.
+    pub fn reiniciar_turno(&self) {
+        *self.turno.tomar() = false;
     }
 
     pub fn atender(&self, usb: &Usb, id: u64) {
@@ -301,6 +351,9 @@ impl Salida {
             Err(f) => {
                 if f.causa == Causa::Rechazado {
                     let _ = usb.aparato().despejar(self.punto);
+                    if let Some(otro) = self.alterno {
+                        let _ = usb.aparato().despejar(otro);
+                    }
                 }
                 Err(f)
             }
@@ -317,14 +370,19 @@ impl Salida {
     /// Manda entero, en trozos de `largo`. Con `cerrar`, termina con un paquete
     /// vacío cuando el largo es múltiplo del paquete del punto.
     pub fn escribir(&self, usb: &Usb, avisos: &Avisos, datos: &[u8], cerrar: bool, plazo_ms: u32) -> Result<(), Fallo> {
-        let _turno = self.turno.tomar();
+        let mut turno = self.turno.tomar();
         let plazo = plazo_en(Duracion::desde_ms(u64::from(plazo_ms)));
         let mut resto = datos;
         loop {
             let (trozo, sigue) = resto.split_at(resto.len().min(self.largo));
             resto = sigue;
             let fin = resto.is_empty();
-            let id = usb.aparato().encolar(self.punto, Transferencia::Escribir(trozo.to_vec(), cerrar && fin), avisos, self.aviso)?;
+            let punto = match self.alterno {
+                Some(otro) if *turno => otro,
+                _ => self.punto,
+            };
+            let id = usb.aparato().encolar(punto, Transferencia::Escribir(trozo.to_vec(), cerrar && fin), avisos, self.aviso)?;
+            *turno = self.alterno.is_some() && !*turno;
             let mut e = self.estado.tomar();
             let hecho = loop {
                 if let Some(r) = e.terminadas.remove(&id) {
@@ -334,14 +392,14 @@ impl Salida {
                 e = nuevo;
                 if vencido && !e.terminadas.contains_key(&id) {
                     drop(e);
-                    let _ = usb.aparato().cancelar(self.punto);
-                    return Err(Fallo::plazo(&format!("escribir en el punto {:#04x}", self.punto)));
+                    let _ = usb.aparato().cancelar(punto);
+                    return Err(Fallo::plazo(&format!("escribir en el punto {:#04x}", punto)));
                 }
             };
             drop(e);
-            let n = hecho.map_err(|f| f.en(&format!("escribir en el punto {:#04x}", self.punto)))?;
+            let n = hecho.map_err(|f| f.en(&format!("escribir en el punto {:#04x}", punto)))?;
             if n != trozo.len() {
-                return Err(Fallo::protocolo(format!("el punto {:#04x} aceptó {} bytes de {}", self.punto, n, trozo.len())));
+                return Err(Fallo::protocolo(format!("el punto {:#04x} aceptó {} bytes de {}", punto, n, trozo.len())));
             }
             if fin {
                 return Ok(());
