@@ -7,12 +7,14 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use administrador::{Cliente as ClienteAparatos, EntradaAparato, bytes_de};
+use administrador::publicado::codigo_bus;
+use administrador::{Cliente as ClienteAparatos, EntradaAparato, Obtenido, bytes_de};
 use biblioteca as nv;
 use controlador::catalogo;
 use controlador::fallo::{Causa, Fallo as FalloControlador};
 use controlador::familias::sonido::{Presencia, Punto, Sentido, Sonido, TipoPunto, VOLUMEN_INICIAL};
-use controlador::gestor::{Ajustes, Gestor, VecinoPropio};
+use controlador::AparatoModulo;
+use controlador::gestor::{Ajustes, Entrega, Gestor, VecinoPropio};
 use controlador::remoto::acpi::{FuenteGpio, SinGpio};
 use controlador::remoto::gpio::PorAdministrador;
 use nv::energia::Oyente;
@@ -29,6 +31,17 @@ use crate::tarjetas::{BASE_GESTOR, Carga, Conocido, Listos, MODULOS, Quien, REIN
 /// Clase y subclase PCI de un controlador de audio (multimedia, HD Audio).
 pub const CLASE_MULTIMEDIA: u8 = 0x04;
 pub const SUBCLASE_HDA: u8 = 0x03;
+/// Lo que recibe el módulo de cada aparato: lo de su bus, y de uno que publica
+/// el servicio de Bluetooth, el canal tal cual (no hay cliente de ese bus).
+fn entregar(_: u32, e: &EntradaAparato, que: Obtenido) -> Result<Entrega, FalloControlador> {
+    Ok(match que {
+        Obtenido::Remoto(canal) if e.bus == codigo_bus::BLUETOOTH => {
+            Entrega::Modulo(AparatoModulo::Otro { bus: String::from("bluetooth"), conexion: Box::new(canal) })
+        }
+        que => Entrega::Igual(que),
+    })
+}
+
 /// `true` si el aparato es un controlador HD Audio que el administrador conoce.
 /// La usa el `anfitrion` para saber qué grupos de aislamiento toca el servicio.
 pub fn usa(e: &EntradaAparato) -> bool {
@@ -210,7 +223,7 @@ impl Servicio {
             politica: REINTENTOS,
             gpio,
             vecino_propio,
-            entregar: None,
+            entregar: Some(Arc::new(entregar)),
         };
         let gestor = Gestor::nuevo(ajustes, &puerto, Some(admin), catalogo.clone(), &MODULOS)
             .map_err(|e| ("ManijaDuplicar del puerto", e))?;
