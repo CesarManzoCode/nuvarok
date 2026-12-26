@@ -279,7 +279,7 @@ impl Pcie {
             d3_confirmado: false,
             detenido: false,
         };
-        let nucleo_pcie = p.chip.nucleo(nucleo::PCIE2).ok_or_else(|| Fallo::protocolo("el chip no tiene núcleo PCIe2".to_string()))?;
+        let nucleo_pcie = p.chip.nucleo(nucleo::PCIE2).ok_or_else(|| Fallo::protocolo("el chip no tiene núcleo PCIe2"))?;
         p.chapa.pcie2 = nucleo_pcie.base;
         p.chapa.fija = nucleo_pcie.rev >= 64;
         p.chapa.mapa = if nucleo_pcie.rev >= 64 { &NUEVOS } else { &VIEJOS };
@@ -300,7 +300,7 @@ impl Pcie {
         c.aparato
             .config_escribir(CFG_ENLACE, 4, enlace & !u64::from(ASPM))
             .map_err(|e| Fallo::sistema("quitar ASPM", e))?;
-        let cc = self.chip.nucleo(nucleo::COMUN).ok_or_else(|| Fallo::protocolo("el chip no tiene ChipCommon".to_string()))?;
+        let cc = self.chip.nucleo(nucleo::COMUN).ok_or_else(|| Fallo::protocolo("el chip no tiene ChipCommon"))?;
         let perro = cc.base + comun::PERRO;
         if cc.rev >= 65 {
             let mut mascara = 0x1000_0000u32;

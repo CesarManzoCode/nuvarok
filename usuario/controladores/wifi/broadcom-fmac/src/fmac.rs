@@ -165,7 +165,7 @@ impl Fmac {
 
     fn preparar(&mut self) -> Result<(), Fallo> {
         let r = self.var_leer("cur_etheraddr", &[], 6)?;
-        let mut mac: Mac = r.get(..6).and_then(|m| m.try_into().ok()).ok_or_else(|| Fallo::protocolo("dirección corta".into()))?;
+        let mut mac: Mac = r.get(..6).and_then(|m| m.try_into().ok()).ok_or_else(|| Fallo::protocolo("dirección corta"))?;
         // La dirección de relleno del firmware sin NVRAM de la placa.
         if mac == [0x00, 0x90, 0x4c, 0xc5, 0x12, 0x38] || mac == [0; 6] {
             azar_obtener(&mut mac).map_err(|e| Fallo::sistema("azar para la dirección", e))?;

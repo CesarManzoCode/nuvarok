@@ -68,7 +68,7 @@ impl Sprom {
 /// Desplazamiento en ChipCommon donde se lee: la SPROM de fuera si la hay, o la
 /// región de uso general de la OTP.
 fn donde(placa: &dyn Placa, chip: &Chip) -> Result<u32, Fallo> {
-    let cc = chip.nucleo(crate::nucleo::COMUN).ok_or_else(|| Fallo::protocolo("sin ChipCommon".into()))?;
+    let cc = chip.nucleo(crate::nucleo::COMUN).ok_or_else(|| Fallo::protocolo("sin ChipCommon"))?;
     let estado = placa.leer32(COMUN + 0x2C)?;
     let de_fuera = if cc.rev >= 31 {
         chip.capacidades & HAY_SPROM != 0 && placa.leer32(COMUN + comun::SROM_CONTROL)? & 1 != 0

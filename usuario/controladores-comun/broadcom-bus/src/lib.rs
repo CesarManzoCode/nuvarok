@@ -333,7 +333,7 @@ impl Chip {
         if arm.id == nucleo::ARM_CM3 {
             let memoria = self.exigir_nucleo(nucleo::MEMORIA)?;
             if !self.activo(placa, memoria)? {
-                return Err(Fallo::protocolo("la memoria del chip quedó apagada antes de arrancar".into()));
+                return Err(Fallo::protocolo("la memoria del chip quedó apagada antes de arrancar"));
             }
             placa.activar(0)?;
             return self.reiniciar(placa, arm, 0, 0, 0);
@@ -535,7 +535,7 @@ impl Tabla<'_> {
     fn siguiente(&mut self) -> Result<(u32, u32), Fallo> {
         self.leidas += 1;
         if self.leidas > 1024 {
-            return Err(Fallo::protocolo("la tabla de enumeración no termina".into()));
+            return Err(Fallo::protocolo("la tabla de enumeración no termina"));
         }
         let valor = self.placa.leer32(self.direccion)?;
         self.direccion = self.direccion.wrapping_add(4);
