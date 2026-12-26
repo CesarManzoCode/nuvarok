@@ -81,6 +81,12 @@ impl Vinculo {
     }
 }
 
+/// Si son el mismo aparato: un aparato de modo doble usa su dirección pública
+/// en BR/EDR y en LE.
+pub fn mismo(a: Direccion, b: Direccion) -> bool {
+    a == b || (a.bytes == b.bytes && a.tipo != TipoDireccion::Aleatoria && b.tipo != TipoDireccion::Aleatoria)
+}
+
 const VERSION: u8 = 1;
 const MAX_VINCULOS: usize = 256;
 const MAX_NOMBRE: usize = 248;
@@ -93,18 +99,18 @@ impl Vinculos {
     /// El de una dirección; las privadas resolubles se reconocen por su IRK.
     pub fn buscar(&self, d: Direccion) -> Option<&Vinculo> {
         let id = self.identidad(d);
-        self.0.iter().find(|v| v.direccion == id)
+        self.0.iter().find(|v| mismo(v.direccion, id))
     }
 
     pub fn buscar_mut(&mut self, d: Direccion) -> Option<&mut Vinculo> {
         let id = self.identidad(d);
-        self.0.iter_mut().find(|v| v.direccion == id)
+        self.0.iter_mut().find(|v| mismo(v.direccion, id))
     }
 
     /// El de `d`, creándolo si no está.
     pub fn tomar(&mut self, d: Direccion) -> Option<&mut Vinculo> {
         let id = self.identidad(d);
-        let lugar = match self.0.iter().position(|v| v.direccion == id) {
+        let lugar = match self.0.iter().position(|v| mismo(v.direccion, id)) {
             Some(i) => i,
             None => {
                 if self.0.len() >= MAX_VINCULOS {
@@ -119,7 +125,7 @@ impl Vinculos {
 
     pub fn quitar(&mut self, d: Direccion) {
         let id = self.identidad(d);
-        self.0.retain(|v| v.direccion != id);
+        self.0.retain(|v| !mismo(v.direccion, id));
     }
 
     /// La dirección de identidad de quien usa `d`.
