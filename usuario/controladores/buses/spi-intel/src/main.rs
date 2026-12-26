@@ -66,15 +66,27 @@ pub struct Forma {
     /// La compuerta de reloj hay que abrirla y cerrarla al cambiar la selección.
     compuerta: bool,
     capacidades: bool,
+    reinicio: Reinicio,
 }
 
-pub const SPT: Forma = Forma { privado: 0x200, control_cs: 0x24, reloj_hz: 120_000_000, desplazamiento_cs: 0, selecciones: 1, compuerta: false, capacidades: false };
-pub const CNL: Forma = Forma { privado: 0x200, control_cs: 0x24, reloj_hz: 120_000_000, desplazamiento_cs: 8, selecciones: 4, compuerta: true, capacidades: true };
+/// Cómo se sacan de reinicio las funciones del bloque.
+#[derive(Clone, Copy)]
+enum Reinicio {
+    /// Se reinicia y se suelta (LPSS por PCI).
+    Completo,
+    /// Solo se sueltan los dos primeros bits (Braswell).
+    Soltar,
+    /// No se toca (Lynx Point y Bay Trail).
+    Ninguno,
+}
+
+pub const SPT: Forma = Forma { privado: 0x200, control_cs: 0x24, reloj_hz: 120_000_000, desplazamiento_cs: 0, selecciones: 1, compuerta: false, capacidades: false, reinicio: Reinicio::Completo };
+pub const CNL: Forma = Forma { privado: 0x200, control_cs: 0x24, reloj_hz: 120_000_000, desplazamiento_cs: 8, selecciones: 4, compuerta: true, capacidades: true, reinicio: Reinicio::Completo };
 pub const BXT: Forma = Forma { reloj_hz: 100_000_000, ..CNL };
 pub const TGL: Forma = Forma { reloj_hz: 100_000_000, ..CNL };
-const LPT: Forma = Forma { privado: 0x800, control_cs: 0x18, reloj_hz: 100_000_000, desplazamiento_cs: 0, selecciones: 1, compuerta: false, capacidades: false };
+const LPT: Forma = Forma { privado: 0x800, control_cs: 0x18, reloj_hz: 100_000_000, desplazamiento_cs: 0, selecciones: 1, compuerta: false, capacidades: false, reinicio: Reinicio::Ninguno };
 const BYT: Forma = Forma { privado: 0x400, ..LPT };
-const BSW: Forma = Forma { privado: 0x400, desplazamiento_cs: 2, selecciones: 2, ..LPT };
+const BSW: Forma = Forma { privado: 0x400, desplazamiento_cs: 2, selecciones: 2, reinicio: Reinicio::Soltar, ..LPT };
 
 const POR_ACPI: &[Regla] = &[
     Regla::acpi("INT33C0"), Regla::acpi("INT33C1"), Regla::acpi("INT3430"), Regla::acpi("INT3431"),
@@ -113,9 +125,15 @@ impl Ssp {
 
     /// Saca de reinicio, da reloj sin dividir y toma la selección a mano.
     fn encender(&self) {
-        self.regs.escribir32(self.privado(REINICIOS), 0);
-        espera::pausa_us(10);
-        self.regs.escribir32(self.privado(REINICIOS), 7);
+        match self.forma.reinicio {
+            Reinicio::Completo => {
+                self.regs.escribir32(self.privado(REINICIOS), 0);
+                espera::pausa_us(10);
+                self.regs.escribir32(self.privado(REINICIOS), 7);
+            }
+            Reinicio::Soltar => self.regs.cambiar32(self.privado(REINICIOS), 0, 3),
+            Reinicio::Ninguno => {}
+        }
         // Divisor 1/1, encendido y aplicado.
         let reloj = 1 << 16 | 1 << 1 | 1;
         self.regs.escribir32(self.privado(RELOJ), reloj);
@@ -127,13 +145,14 @@ impl Ssp {
     fn seleccion(&self, cual: u8, activa: bool) {
         let en = self.privado(self.forma.control_cs);
         if self.forma.desplazamiento_cs != 0 {
-            let mascara = 3 << self.forma.desplazamiento_cs;
+            let mascara = u32::from(self.forma.selecciones.saturating_sub(1)) << self.forma.desplazamiento_cs;
             self.regs.cambiar32(en, mascara, u32::from(cual) << self.forma.desplazamiento_cs & mascara);
         }
         self.regs.cambiar32(en, CS_EN_ALTO, if activa { 0 } else { CS_EN_ALTO });
         if self.forma.compuerta {
-            self.regs.cambiar32(self.privado(COMPUERTA), 3, 0);
+            // Forzar el reloj un momento hace que la selección se mueva.
             self.regs.cambiar32(self.privado(COMPUERTA), 0, 3);
+            self.regs.cambiar32(self.privado(COMPUERTA), 3, 0);
         }
         let _ = self.regs.leer32(en);
     }

@@ -87,11 +87,14 @@ impl BayTrail {
         Ok(())
     }
 
-    /// El modo GPIO es el 0 salvo en unos pocos pads, donde el firmware deja 1:
-    /// uno que ya esté en 0 o 1 no se toca.
+    /// El modo GPIO es el 0 salvo en SCORE 92 y 93 y en SUS 11 a 21, que es el 1.
     fn a_gpio(&mut self, linea: u32) -> Result<(), Fallo> {
-        if self.leer_reg(linea, CONF0)? & MODO > 1 {
-            self.cambiar(linea, CONF0, MODO, 0)?;
+        let modo = match (self.nombre, linea) {
+            ("SCORE", 92..=93) | ("SUS", 11..=21) => 1,
+            _ => 0,
+        };
+        if self.leer_reg(linea, CONF0)? & MODO != modo {
+            self.cambiar(linea, CONF0, MODO, modo)?;
         }
         Ok(())
     }
