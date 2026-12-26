@@ -10,6 +10,7 @@ use controlador::pci::Registros;
 use controlador::{Causa, Fallo, espera};
 
 use crate::chip::{ESDP, Generacion, STATUS};
+use crate::x550::SEM_I2C_COMPARTIDO;
 
 const EERD: usize = 0x10014;
 const AUTOC: usize = 0x42a0;
@@ -46,17 +47,21 @@ pub enum Medio {
     Placa,
     Cx4,
     Sgmii,
-    /// Óptica que el equipo no gobierna por SFP+: módulos QSFP+ o fibra
-    /// integrada. El enlace queda como lo dejó la NVM.
+    /// Módulo QSFP+ del 82599, con el I²C compartido por pines.
+    Qsfp,
+    /// Óptica integrada, o el QSFP del X553 que la fuente no gobierna: el
+    /// enlace queda como lo dejó la NVM.
     Optica,
 }
 
 fn medio_de(id: u16) -> Medio {
     match id {
         0x10c6 | 0x10c7 | 0x10db | 0x10e1 | 0x10f4 | 0x10f1 | 0x10fb | 0x1529 | 0x1507 | 0x154d | 0x154a | 0x1557
-        | 0x15ac | 0x15c4 | 0x15ce | 0x15ca | 0x15cc => Medio::Fibra,
+        | 0x15ac | 0x15c4 | 0x15ce => Medio::Fibra,
         0x10c8 | 0x150b | 0x151c | 0x1528 | 0x1560 | 0x1563 | 0x15d1 | 0x15ad | 0x15ae | 0x15c8 | 0x15e4 | 0x15e5 => Medio::Cobre,
-        0x1558 | 0x154f => Medio::Optica,
+        0x15ca | 0x15cc => Medio::Optica,
+        0x1558 => Medio::Qsfp,
+        0x154f => Medio::Optica,
         0x10dd | 0x10ec | 0x10f9 => Medio::Cx4,
         0x15c6 | 0x15c7 => Medio::Sgmii,
         _ => Medio::Placa,
@@ -87,6 +92,10 @@ pub struct Enlace {
     sin_enlace: u32,
     /// La última velocidad que se intentó en fibra de dos velocidades.
     intento: u32,
+    /// Dirección MDIO del PHY del 82598 que lee los módulos.
+    nl: Option<u8>,
+    /// Las del PHY que gobierna el firmware.
+    pub velocidades_fw: u32,
 }
 
 impl Enlace {
@@ -103,12 +112,15 @@ impl Enlace {
             pedida: Negociar::Todo,
             sin_enlace: 0,
             intento: v::G10,
+            nl: None,
+            velocidades_fw: 0,
         }
     }
 
     pub fn descripcion(&self) -> String {
         match self.medio {
             Medio::Fibra if self.modulo.is_some() => format!("SFP+ {}", self.nombre_modulo),
+            Medio::Qsfp if self.modulo.is_some() => format!("QSFP+ {}", self.nombre_modulo),
             Medio::Fibra => String::from("SFP+ sin módulo reconocido"),
             m => format!("{m:?}"),
         }
@@ -116,7 +128,8 @@ impl Enlace {
 
     pub fn velocidades(&self) -> u32 {
         match (self.medio, self.gen_) {
-            (Medio::Fibra, _) => self.modulo.map_or(v::G1 | v::G10, |m| m.velocidades),
+            (Medio::Fibra | Medio::Qsfp, _) => self.modulo.map_or(v::G1 | v::G10, |m| m.velocidades),
+            (Medio::Cobre, _) if self.phy_por_firmware() => self.velocidades_fw,
             (Medio::Cobre, Generacion::X550) => v::M100 | v::G1 | v::G2_5 | v::G5 | v::G10,
             (Medio::Cobre, Generacion::X540) => v::M100 | v::G1 | v::G10,
             (Medio::Cx4, _) => v::G10,
@@ -125,13 +138,56 @@ impl Enlace {
         }
     }
 
+    fn phy_por_firmware(&self) -> bool {
+        matches!(self.id, 0x15e4 | 0x15e5)
+    }
+
+    /// El MDIO del 10GBASE-T y del SFP+ del X553 lo comparten los puertos.
+    fn mdio_con_testigo(&self) -> bool {
+        matches!(self.id, 0x15c8 | 0x15ce)
+    }
+
+    fn x550em(&self) -> bool {
+        self.gen_ >= Generacion::X550emX
+    }
+
+    fn con_modulo(&self) -> bool {
+        matches!(self.medio, Medio::Fibra | Medio::Qsfp)
+    }
+
     pub fn identificar(&mut self, r: &Registros, diario: &mut Diario) {
         self.autoc_nvm.get_or_insert_with(|| r.leer32(AUTOC));
         match self.medio {
-            Medio::Fibra if self.gen_ == Generacion::E82599 => self.identificar_modulo(r, diario),
-            Medio::Fibra => diario.avisar(
-                "los módulos SFP/SFP+ de este modelo no se programan desde aquí: el enlace queda como lo dejó la NVM",
-            ),
+            Medio::Fibra if self.gen_ == Generacion::E82598 => {
+                // Los módulos se leen a través del PHY NetLogic de la placa.
+                self.nl = (0..32u8).find(|&dir| {
+                    let alto = self.mdio_leer(r, dir, 1, 2).unwrap_or(0);
+                    let bajo = self.mdio_leer(r, dir, 1, 3).unwrap_or(0);
+                    u32::from(alto) << 16 | u32::from(bajo & 0xfff0) == 0x0342_9050
+                });
+                if self.nl.is_some() {
+                    self.identificar_modulo(r, diario);
+                } else {
+                    diario.anotar("óptica fija: no hay PHY de módulos");
+                }
+            }
+            Medio::Fibra => {
+                if self.id == 0x15ac {
+                    self.preparar_multiplexor(r);
+                    self.revisar_cs4227(r, diario);
+                }
+                self.identificar_modulo(r, diario);
+            }
+            Medio::Qsfp => {
+                // SDP0 pide el bus de los módulos y SDP1 lo concede.
+                r.cambiar32(ESDP, 0x200 | 0x1 | 0x0003_0000, 0x100);
+                self.identificar_modulo(r, diario);
+            }
+            Medio::Cobre if self.phy_por_firmware() => {
+                if let Err(f) = self.iniciar_phy_fw(r) {
+                    diario.avisar(format!("el PHY que gobierna el firmware: {}", f.texto));
+                }
+            }
             Medio::Cobre => {
                 for dir in 0..32u8 {
                     match self.mdio_leer(r, dir, 1, 2) {
@@ -194,8 +250,9 @@ impl Enlace {
         r.asentar(STATUS);
     }
 
-    fn tomar(&self, r: &Registros, mascara: u32) -> Result<(), Fallo> {
-        let firmware = mascara << 5;
+    pub(crate) fn tomar(&self, r: &Registros, mascara: u32) -> Result<(), Fallo> {
+        // Solo la EEPROM, los PHY y el MAC tienen un bit gemelo del firmware.
+        let firmware = (mascara & 0xf) << 5;
         let mut fallo = None;
         let listo = espera::hasta(1_000_000, || match self.tomar_guarda(r) {
             Err(f) => {
@@ -219,7 +276,7 @@ impl Enlace {
         }
     }
 
-    fn soltar(&self, r: &Registros, mascara: u32) {
+    pub(crate) fn soltar(&self, r: &Registros, mascara: u32) {
         if self.tomar_guarda(r).is_ok() {
             r.cambiar32(self.sync(), mascara, 0);
             self.soltar_guarda(r);
@@ -227,7 +284,7 @@ impl Enlace {
     }
 
     fn sem_phy(&self) -> u32 {
-        SEM_PHY0 << u32::from(self.puerto & 1)
+        if self.id == 0x15ac { SEM_I2C_COMPARTIDO } else { SEM_PHY0 << u32::from(self.puerto & 1) }
     }
 
     // --- EEPROM ------------------------------------------------------------
@@ -329,7 +386,19 @@ impl Enlace {
         !self.i2c_leer_bit(r)
     }
 
-    fn i2c_intentar(&self, r: &Registros, dispositivo: u8, byte: u8) -> Option<u8> {
+    /// Recibe un byte y contesta con el bit `no_mas`.
+    fn i2c_recibir(&self, r: &Registros, no_mas: bool) -> u8 {
+        let mut x = 0u8;
+        for _ in 0..8 {
+            x = x << 1 | u8::from(self.i2c_leer_bit(r));
+        }
+        self.i2c_dato(r, no_mas);
+        self.i2c_reloj(r, true);
+        self.i2c_reloj(r, false);
+        x
+    }
+
+    pub(crate) fn i2c_byte_leer(&self, r: &Registros, dispositivo: u8, byte: u8) -> Option<u8> {
         self.i2c_inicio(r);
         if !self.i2c_enviar(r, dispositivo) || !self.i2c_enviar(r, byte) {
             return None;
@@ -338,24 +407,79 @@ impl Enlace {
         if !self.i2c_enviar(r, dispositivo | 1) {
             return None;
         }
-        let mut x = 0u8;
-        for _ in 0..8 {
-            x = x << 1 | u8::from(self.i2c_leer_bit(r));
-        }
         // NACK: no se piden más.
-        self.i2c_dato(r, true);
-        self.i2c_reloj(r, true);
-        self.i2c_reloj(r, false);
+        let x = self.i2c_recibir(r, true);
         self.i2c_fin(r);
         Some(x)
     }
 
+    pub(crate) fn i2c_byte_escribir(&self, r: &Registros, dispositivo: u8, byte: u8, valor: u8) -> bool {
+        self.i2c_inicio(r);
+        let bien = self.i2c_enviar(r, dispositivo) && self.i2c_enviar(r, byte) && self.i2c_enviar(r, valor);
+        self.i2c_fin(r);
+        bien
+    }
+
+    /// Lectura de 16 bits con dirección de 15 bits y suma (CS4227).
+    pub(crate) fn i2c_combinado_leer(&self, r: &Registros, dispositivo: u8, registro: u16) -> Option<u16> {
+        let alto = (registro >> 7) as u8 & 0xfe | 1;
+        let suma = !suma_i2c(alto, registro as u8);
+        self.i2c_inicio(r);
+        for b in [dispositivo, alto, registro as u8, suma] {
+            if !self.i2c_enviar(r, b) {
+                self.i2c_fin(r);
+                return None;
+            }
+        }
+        self.i2c_inicio(r);
+        if !self.i2c_enviar(r, dispositivo | 1) {
+            self.i2c_fin(r);
+            return None;
+        }
+        let a = self.i2c_recibir(r, false);
+        let b = self.i2c_recibir(r, false);
+        // La suma, que se contesta también a 0.
+        self.i2c_recibir(r, false);
+        self.i2c_fin(r);
+        Some(u16::from(a) << 8 | u16::from(b))
+    }
+
+    pub(crate) fn i2c_combinado_escribir(&self, r: &Registros, dispositivo: u8, registro: u16, valor: u16) -> bool {
+        let alto = (registro >> 7) as u8 & 0xfe;
+        let [va, vb] = valor.to_be_bytes();
+        let suma = !suma_i2c(suma_i2c(suma_i2c(alto, registro as u8), va), vb);
+        self.i2c_inicio(r);
+        let bien = [dispositivo, alto, registro as u8, va, vb, suma].iter().all(|&b| self.i2c_enviar(r, b));
+        self.i2c_fin(r);
+        bien
+    }
+
+    /// Un byte de la memoria del módulo (dirección 0xA0) a través del PHY del
+    /// 82598.
+    fn modulo_leer_nl(&self, r: &Registros, phy: u8, byte: u8) -> Option<u8> {
+        self.mdio_escribir(r, phy, 1, 0xc30a, 0xa000 | u16::from(byte) | 0x100).ok()?;
+        for _ in 0..100 {
+            match self.mdio_leer(r, phy, 1, 0xc30c).ok()? & 0x3 {
+                0x3 => espera::pausa_ms(10),
+                0x1 => return self.mdio_leer(r, phy, 1, 0xc30b).ok().map(|x| (x >> 8) as u8),
+                _ => break,
+            }
+        }
+        None
+    }
+
     /// Un byte de la memoria del módulo (dirección 0xA0).
     fn modulo_leer(&self, r: &Registros, byte: u8) -> Option<u8> {
+        if self.gen_ == Generacion::E82598 {
+            return self.modulo_leer_nl(r, self.nl?, byte);
+        }
+        if self.medio == Medio::Qsfp && !self.pedir_bus_qsfp(r) {
+            return None;
+        }
         self.tomar(r, self.sem_phy()).ok()?;
         let mut hallado = None;
         for _ in 0..3 {
-            hallado = self.i2c_intentar(r, 0xa0, byte);
+            hallado = self.i2c_byte_leer(r, 0xa0, byte);
             if hallado.is_some() {
                 break;
             }
@@ -370,24 +494,56 @@ impl Enlace {
             self.i2c_fin(r);
         }
         self.soltar(r, self.sem_phy());
+        if self.medio == Medio::Qsfp {
+            r.cambiar32(ESDP, 0x1, 0);
+        }
         hallado
+    }
+
+    fn pedir_bus_qsfp(&self, r: &Registros) -> bool {
+        r.cambiar32(ESDP, 0, 0x1);
+        r.asentar(STATUS);
+        let concedido = espera::hasta(1_000_000, || r.leer32(ESDP) & 0x2 != 0);
+        if !concedido {
+            r.cambiar32(ESDP, 0x1, 0);
+        }
+        concedido
+    }
+
+    /// Pide al módulo de dos velocidades que filtre para la elegida (bit 3 de
+    /// los bytes 0x6E y 0x76 de su página de diagnóstico).
+    fn velocidad_del_modulo(&self, r: &Registros, que: u32) {
+        if self.tomar(r, self.sem_phy()).is_err() {
+            return;
+        }
+        let rs = if que == v::G10 { 0x8 } else { 0 };
+        for byte in [0x6e, 0x76] {
+            if let Some(x) = self.i2c_byte_leer(r, 0xa2, byte) {
+                self.i2c_byte_escribir(r, 0xa2, byte, x & !0x8 | rs);
+            }
+        }
+        self.soltar(r, self.sem_phy());
     }
 
     // --- módulos SFP+ (82599) ----------------------------------------------
 
     fn identificar_modulo(&mut self, r: &Registros, diario: &mut Diario) {
         self.modulo = None;
-        // Identificador 3 = SFP/SFP+.
+        let esperado = self.identificador();
         match self.modulo_leer(r, 0) {
-            Some(0x3) => {}
+            Some(x) if x == esperado => {}
             Some(x) => {
-                diario.avisar(format!("el módulo puesto no es SFP (identificador {x:#04x})"));
+                diario.avisar(format!("el módulo puesto no es el de este puerto (identificador {x:#04x})"));
                 return;
             }
             None => {
-                diario.anotar("no hay módulo SFP+ (no contesta por I²C)");
+                diario.anotar("no hay módulo (no contesta por I²C)");
                 return;
             }
+        }
+        if self.medio == Medio::Qsfp {
+            self.identificar_qsfp(r, diario);
+            return;
         }
         let leer = |b: u8| self.modulo_leer(r, b).unwrap_or(0);
         let (c1, c10, cable) = (leer(6), leer(3), leer(8));
@@ -416,7 +572,7 @@ impl Enlace {
             return;
         };
         // La NVM puede exigir módulos de Intel para 10G ópticos.
-        if base == 5 {
+        if base == 5 && self.gen_ == Generacion::E82599 {
             let oui = [leer(0x25), leer(0x26), leer(0x27)];
             let cualquiera = self.eeprom(r, 0x2c).is_ok_and(|c| c & 1 != 0);
             if !cualquiera && oui != [0x00, 0x1b, 0x21] {
@@ -427,12 +583,59 @@ impl Enlace {
                 return;
             }
         }
-        self.modulo = Some(Modulo { tipo: base + nucleo, velocidades });
-        self.nombre_modulo = nombre;
-        diario.anotar(format!("módulo SFP+ {nombre}"));
-        if let Err(f) = self.iniciar_modulo(r) {
-            diario.avisar(format!("no se pudo preparar el módulo SFP+: {}", f.texto));
+        if base == 9 && self.x550em() {
+            diario.avisar("el X552 y el X553 no admiten módulos 1000BASE-T");
+            return;
         }
+        if base == 3 && self.gen_ == Generacion::E82598 && self.id == 0x10e1 {
+            diario.avisar("esta tarjeta no admite cable de cobre pasivo");
+            return;
+        }
+        self.poner_modulo(r, Modulo { tipo: base + nucleo, velocidades }, nombre, diario);
+    }
+
+    fn identificador(&self) -> u8 {
+        if self.medio == Medio::Qsfp { 0x0d } else { 0x3 }
+    }
+
+    fn poner_modulo(&mut self, r: &Registros, m: Modulo, nombre: &'static str, diario: &mut Diario) {
+        self.modulo = Some(m);
+        self.nombre_modulo = nombre;
+        diario.anotar(format!("módulo {nombre}"));
+        // En X552 y X553 no hay secuencia: se programa al configurar el enlace.
+        if !self.x550em()
+            && let Err(f) = self.iniciar_modulo(r)
+        {
+            diario.avisar(format!("no se pudo preparar el módulo: {}", f.texto));
+        }
+    }
+
+    fn identificar_qsfp(&mut self, r: &Registros, diario: &mut Diario) {
+        let leer = |b: u8| self.modulo_leer(r, b).unwrap_or(0);
+        let (c10, c1) = (leer(0x83), leer(0x86));
+        let nucleo = u16::from(self.puerto & 1);
+        // Cable activo sin decirlo: conector no separable, con largo y
+        // transmisor VCSEL de 850 nm.
+        let activo = c10 & 0x1 != 0 || (leer(0x82) == 0x23 && leer(0x92) > 0 && leer(0x93) >> 4 == 0);
+        let (base, velocidades, nombre) = if c10 & 0x8 != 0 {
+            (3, v::G10, "de cobre pasivo")
+        } else if c10 & 0x30 != 0 {
+            (5, if c1 & 0x3 != 0 { v::G10 | v::G1 } else { v::G10 }, "óptico")
+        } else if activo {
+            (7, v::G10, "de cable activo")
+        } else {
+            diario.avisar(format!("módulo QSFP+ de clase desconocida (10G {c10:#04x})"));
+            return;
+        };
+        if base == 5 {
+            let oui = [leer(0xa5), leer(0xa6), leer(0xa7)];
+            let cualquiera = self.eeprom(r, 0x2c).is_ok_and(|c| c & 1 != 0);
+            if !cualquiera && oui != [0x00, 0x1b, 0x21] {
+                diario.avisar("la NVM de la tarjeta solo admite módulos 10G de Intel y este no lo es");
+                return;
+            }
+        }
+        self.poner_modulo(r, Modulo { tipo: base + nucleo, velocidades }, nombre, diario);
     }
 
     /// Carga en el PHY del MAC la secuencia que la NVM tiene para este módulo.
@@ -462,6 +665,9 @@ impl Enlace {
             Some(d) if d != 0 && d != 0xffff => d,
             _ => return Err(Fallo::protocolo(format!("la NVM no tiene la secuencia del módulo de tipo {tipo}"))),
         };
+        if self.gen_ == Generacion::E82598 {
+            return self.iniciar_nl(r, datos);
+        }
         self.tomar(r, SEM_MAC)?;
         let mut resultado = Ok(());
         for _ in 0..1024 {
@@ -483,6 +689,45 @@ impl Enlace {
         espera::pausa_ms(20);
         let autoc = self.autoc_nvm.unwrap_or_else(|| r.leer32(AUTOC));
         self.autoc(r, autoc & !AUTOC_LMS | LMS_10G_SERIE)
+    }
+
+    /// La secuencia del 82598: órdenes de la NVM para el PHY NetLogic.
+    fn iniciar_nl(&mut self, r: &Registros, mut datos: u16) -> Result<(), Fallo> {
+        let Some(phy) = self.nl else { return Err(Fallo::protocolo("no hay PHY de módulos")) };
+        let x = self.mdio_leer(r, phy, 4, 0)?;
+        self.mdio_escribir(r, phy, 4, 0, x | 0x8000)?;
+        for _ in 0..100 {
+            if self.mdio_leer(r, phy, 4, 0)? & 0x8000 == 0 {
+                break;
+            }
+            espera::pausa_ms(10);
+        }
+        // La primera palabra es la suma del bloque.
+        datos = datos.wrapping_add(1);
+        for _ in 0..1024 {
+            let orden = self.eeprom(r, datos)?;
+            let (control, n) = (orden >> 12, orden & 0x0fff);
+            datos = datos.wrapping_add(1);
+            match control {
+                // Espera en ms.
+                0 => espera::pausa_ms(u64::from(n)),
+                // Datos: registro inicial y `n` palabras.
+                1 => {
+                    let mut registro = self.eeprom(r, datos)?;
+                    datos = datos.wrapping_add(1);
+                    for _ in 0..n {
+                        let x = self.eeprom(r, datos)?;
+                        self.mdio_escribir(r, phy, 1, registro, x)?;
+                        datos = datos.wrapping_add(1);
+                        registro = registro.wrapping_add(1);
+                    }
+                }
+                0xf if n == 0x0fff => return Ok(()),
+                0xf if n == 0 => {}
+                _ => return Err(Fallo::protocolo(format!("orden {orden:#06x} desconocida en la secuencia del PHY"))),
+            }
+        }
+        Err(Fallo::protocolo("la secuencia del PHY no termina"))
     }
 
     /// Escribe AUTOC y reinicia su tubería cambiando un momento el modo.
@@ -550,6 +795,22 @@ impl Enlace {
         if nuevo == actual { Ok(()) } else { self.autoc(r, nuevo) }
     }
 
+    /// Fibra de X552 y X553: PHY interno y retemporizador según el módulo.
+    fn fibra_x550(&mut self, r: &Registros, que: u32) -> Result<(), Fallo> {
+        let Some(m) = self.modulo else { return Ok(()) };
+        self.intento = que;
+        let lineal = m.tipo == 3 || m.tipo == 4;
+        if m.velocidades == v::G10 | v::G1 {
+            self.velocidad_del_modulo(r, que);
+        }
+        if self.id == 0x15c4 {
+            self.sfi(r, que, lineal)
+        } else {
+            self.kr(r, que)?;
+            self.cs4227_modo(r, lineal)
+        }
+    }
+
     // --- PHY de cobre por MDIO (cláusula 45) -------------------------------
 
     fn mdio(&self, r: &Registros, orden: u32) -> Result<(), Fallo> {
@@ -560,23 +821,41 @@ impl Enlace {
         Ok(())
     }
 
-    fn mdio_leer(&self, r: &Registros, phy: u8, aparato: u32, registro: u16) -> Result<u16, Fallo> {
-        let base = u32::from(registro) | aparato << 16 | u32::from(phy) << 21;
+    fn tomar_mdio(&self, r: &Registros) -> Result<(), Fallo> {
         self.tomar(r, self.sem_phy())?;
+        if self.mdio_con_testigo()
+            && let Err(f) = self.testigo(r, true)
+        {
+            self.soltar(r, self.sem_phy());
+            return Err(f);
+        }
+        Ok(())
+    }
+
+    fn soltar_mdio(&self, r: &Registros) {
+        if self.mdio_con_testigo() {
+            let _ = self.testigo(r, false);
+        }
+        self.soltar(r, self.sem_phy());
+    }
+
+    pub(crate) fn mdio_leer(&self, r: &Registros, phy: u8, aparato: u32, registro: u16) -> Result<u16, Fallo> {
+        let base = u32::from(registro) | aparato << 16 | u32::from(phy) << 21;
+        self.tomar_mdio(r)?;
         let x = self
             .mdio(r, base)
             .and_then(|()| self.mdio(r, base | 0x0c00_0000))
             .map(|()| (r.leer32(MSRWD) >> 16) as u16);
-        self.soltar(r, self.sem_phy());
+        self.soltar_mdio(r);
         x
     }
 
-    fn mdio_escribir(&self, r: &Registros, phy: u8, aparato: u32, registro: u16, valor: u16) -> Result<(), Fallo> {
+    pub(crate) fn mdio_escribir(&self, r: &Registros, phy: u8, aparato: u32, registro: u16, valor: u16) -> Result<(), Fallo> {
         let base = u32::from(registro) | aparato << 16 | u32::from(phy) << 21;
-        self.tomar(r, self.sem_phy())?;
+        self.tomar_mdio(r)?;
         r.escribir32(MSRWD, u32::from(valor));
         let x = self.mdio(r, base).and_then(|()| self.mdio(r, base | 0x0400_0000));
-        self.soltar(r, self.sem_phy());
+        self.soltar_mdio(r);
         x
     }
 
@@ -600,6 +879,23 @@ impl Enlace {
         ajustar(0x0, 0, 0x200)
     }
 
+    /// Los dos bits de pausa del registro de anuncio del PHY de cobre.
+    pub(crate) fn anunciar_pausas_cobre(&self, r: &Registros) {
+        if let Some(phy) = self.phy
+            && let Ok(x) = self.mdio_leer(r, phy, 7, 0x10)
+        {
+            let _ = self.mdio_escribir(r, phy, 7, 0x10, x | 0x0c00);
+        }
+    }
+
+    /// (lo anunciado, lo que anuncia el otro extremo).
+    pub(crate) fn pausas_cobre(&self, r: &Registros) -> Option<(u32, u32)> {
+        let phy = self.phy?;
+        let mio = self.mdio_leer(r, phy, 7, 0x10).ok()?;
+        let suyo = self.mdio_leer(r, phy, 7, 0x13).ok()?;
+        (mio != 0 && suyo != 0).then_some((u32::from(mio), u32::from(suyo)))
+    }
+
     // --- lo común ----------------------------------------------------------
 
     pub fn configurar(&mut self, r: &Registros, como: Negociar, diario: &mut Diario) -> Result<(), Fallo> {
@@ -608,22 +904,24 @@ impl Enlace {
             Negociar::Todo => posibles,
             Negociar::Solo(x) => x & posibles,
             // En fibra «fijo» es elegir la velocidad del módulo.
-            Negociar::Fijo(10_000, true) if self.medio == Medio::Fibra => v::G10 & posibles,
-            Negociar::Fijo(1_000, true) if self.medio == Medio::Fibra => v::G1 & posibles,
+            Negociar::Fijo(10_000, true) if self.con_modulo() => v::G10 & posibles,
+            Negociar::Fijo(1_000, true) if self.con_modulo() => v::G1 & posibles,
             Negociar::Fijo(..) => return Err(Fallo::no_soportado("fijar la velocidad sin autonegociar")),
         };
         if pedidas == 0 {
             return Err(Fallo::nuevo(Causa::Argumento, "ninguna de las velocidades pedidas la admite este puerto"));
         }
+        let todas = como == Negociar::Todo;
+        let primera = if pedidas & v::G10 != 0 { v::G10 } else { v::G1 };
         let resultado = match (self.medio, self.gen_) {
-            (Medio::Fibra, Generacion::E82599) if self.modulo.is_some() => {
-                let primera = if pedidas & v::G10 != 0 { v::G10 } else { v::G1 };
-                self.fibra(r, primera)
-            }
+            (Medio::Fibra | Medio::Qsfp, Generacion::E82599) if self.modulo.is_some() => self.fibra(r, primera),
+            (Medio::Fibra, _) if self.x550em() && self.modulo.is_some() => self.fibra_x550(r, primera),
             (Medio::Placa, Generacion::E82599) => self.placa(r, pedidas),
-            (Medio::Cobre, Generacion::X540 | Generacion::X550) => self.cobre(r, pedidas),
-            (Medio::Cobre, Generacion::E82599) if self.phy.is_some() => self.cobre(r, pedidas),
-            _ if como == Negociar::Todo => Ok(()),
+            (Medio::Placa, _) if matches!(self.id, 0x15ab | 0x15c2 | 0x15c3) => self.kr(r, pedidas),
+            (Medio::Sgmii, _) if todas => self.sgmii(r, false),
+            (Medio::Cobre, _) if self.phy_por_firmware() => self.enlazar_phy_fw(r, pedidas),
+            (Medio::Cobre, _) if self.phy.is_some() => self.cobre(r, pedidas),
+            _ if todas => Ok(()),
             _ => Err(Fallo::no_soportado("elegir la velocidad en este modelo")),
         };
         match resultado {
@@ -642,7 +940,7 @@ impl Enlace {
 
     pub fn estado(&self, r: &Registros) -> EstadoEnlace {
         let l = r.leer32(LINKS);
-        if l == u32::MAX || l & 0x4000_0000 == 0 || (self.medio == Medio::Fibra && self.modulo.is_none() && self.gen_ == Generacion::E82599) {
+        if l == u32::MAX || l & 0x4000_0000 == 0 || (self.con_modulo() && self.modulo.is_none() && self.gen_ != Generacion::E82598) {
             return EstadoEnlace::default();
         }
         let velocidad = if self.gen_ == Generacion::E82598 {
@@ -665,7 +963,7 @@ impl Enlace {
     /// Cada segundo: en fibra, reconocer un módulo que se haya puesto o cambiado
     /// y probar la otra velocidad mientras no haya enlace.
     pub fn periodico(&mut self, r: &Registros, diario: &mut Diario) {
-        if self.medio != Medio::Fibra || self.gen_ != Generacion::E82599 {
+        if !self.con_modulo() || (self.gen_ == Generacion::E82598 && self.nl.is_none()) {
             return;
         }
         if r.leer32(LINKS) & 0x4000_0000 != 0 && self.modulo.is_some() {
@@ -678,7 +976,7 @@ impl Enlace {
         }
         let antes = self.modulo;
         // Se mira en silencio si el módulo sigue siendo el mismo.
-        let presente = self.modulo_leer(r, 0) == Some(0x3);
+        let presente = self.modulo_leer(r, 0) == Some(self.identificador());
         if !presente {
             self.modulo = None;
             return;
@@ -694,9 +992,16 @@ impl Enlace {
             if matches!(self.pedida, Negociar::Solo(x) if x & otra == 0) {
                 return;
             }
-            if let Err(f) = self.fibra(r, otra) {
+            let probado = if self.x550em() { self.fibra_x550(r, otra) } else { self.fibra(r, otra) };
+            if let Err(f) = probado {
                 diario.anotar(format!("al probar la otra velocidad: {}", f.texto));
             }
         }
     }
+}
+
+/// Suma en complemento a uno de dos bytes (órdenes combinadas del I²C).
+fn suma_i2c(a: u8, b: u8) -> u8 {
+    let s = u16::from(a) + u16::from(b);
+    ((s & 0xff) + (s >> 8)) as u8
 }

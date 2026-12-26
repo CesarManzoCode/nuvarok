@@ -9,6 +9,8 @@ extern crate alloc;
 
 mod chip;
 mod enlace;
+mod flujo;
+mod x550;
 
 use alloc::boxed::Box;
 use alloc::format;

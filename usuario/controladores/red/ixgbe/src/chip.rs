@@ -262,6 +262,10 @@ impl Ixgbe {
         if f.promiscuo || sobran {
             fctrl |= FCTRL_UPE;
         }
+        if self.gen_ == Generacion::E82598 {
+            // Se conserva la obediencia a las pausas ya acordada.
+            fctrl |= r.leer32(FCTRL) & 0x8000;
+        }
         r.escribir32(FCTRL, fctrl);
         let mut vfta = [0u32; 128];
         let filtra = match &c.vlans {
@@ -484,6 +488,7 @@ impl Chip for Ixgbe {
         self.programar_filtro(c);
         self.programar_interrupciones(a);
         self.encender_recepcion();
+        self.anunciar_pausas();
         self.enlace.configurar(&self.regs, c.negociar, diario)?;
         Ok(())
     }
@@ -540,7 +545,11 @@ impl Chip for Ixgbe {
     }
 
     fn enlace(&mut self, _diario: &mut Diario) -> EstadoEnlace {
-        self.enlace.estado(&self.regs)
+        let e = self.enlace.estado(&self.regs);
+        if e.arriba {
+            self.control_de_flujo(e.velocidad);
+        }
+        e
     }
 
     fn periodico(&mut self, diario: &mut Diario) -> Sucesos {
