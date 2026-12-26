@@ -9,9 +9,11 @@
 //! el módulo pasa al pedirlo, con el número que él elija.
 
 pub mod acpi;
+pub mod concesion;
 pub mod gpio;
 pub mod hda;
 pub mod i2c;
+pub mod i3c;
 pub mod sdio;
 pub mod serie;
 pub mod spi;
