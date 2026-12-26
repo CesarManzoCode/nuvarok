@@ -65,7 +65,7 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorBluetooth>, Fallo> {
         }
         AparatoModulo::Pci(aparato) => {
             let adaptador = Adaptador::nuevo(
-                Vigilado::nuevo(pcie::Pcie::abrir(aparato, avisos)?, vigia()),
+                Vigilado::nuevo(pcie::Pcie::abrir(aparato, avisos, u16::try_from(dato).unwrap_or(0))?, vigia()),
                 diario,
                 Box::new(move |e: &mut Vigilado<pcie::Pcie>, d: &mut Diario| chip::preparar(e, d, &firmware, false)),
             )?;
