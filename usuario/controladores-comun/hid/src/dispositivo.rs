@@ -12,12 +12,13 @@ use biblioteca::interfaz::Paquete;
 use biblioteca::tiempo::{Duracion, Instante};
 use controlador::familias::Comun;
 use controlador::familias::entrada::{
-    Ajuste, Cambios, ControladorEntrada, Efecto, InfoAparato, InfoEje, Reanudacion, Salida, Suceso, Vibracion, boton, eje,
+    Ajuste, Cambios, Capacidades, ControladorEntrada, Efecto, InfoAparato, InfoEje, Reanudacion, Salida, Suceso, Vibracion, boton, eje,
 };
 use controlador::modulo::Diario;
 use controlador::Fallo;
 
 use crate::controlador_hid::{Llegada, Transporte};
+use crate::interprete::Datos;
 
 /// Lo que dura una vibración pedida sin duración, y lo más que dura una: un
 /// programa que muere no deja el motor girando.
@@ -340,4 +341,19 @@ pub fn crc32(trozos: &[&[u8]]) -> u32 {
         }
     }
     !c
+}
+
+/// Un `InfoAparato` con lo que se sabe de quién es.
+pub fn aparato(datos: &Datos, id: u16, clase: u32, capacidades: Capacidades) -> InfoAparato {
+    InfoAparato {
+        id,
+        clase,
+        nombre: datos.nombre.clone(),
+        fabricante: datos.fabricante,
+        producto: datos.producto,
+        version: datos.version,
+        conexion: datos.conexion,
+        ruta: datos.ruta.clone(),
+        capacidades,
+    }
 }
