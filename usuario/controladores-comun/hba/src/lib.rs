@@ -11,6 +11,7 @@
 
 extern crate alloc;
 
+pub mod mapa;
 pub mod motor;
 pub mod util;
 
