@@ -783,7 +783,7 @@ impl Controlador {
         for i in 0..n {
             self.llamar_manejador(ranura, i, |obj, ctx| obj.desconectado(ctx));
         }
-        self.retirar_funciones(ranura);
+        let clientes = self.retirar_funciones(ranura);
         if publicar && let Ok(d) = self.en_ranura(ranura) {
             let ev = self.evento_conexion(d, false);
             self.salida.push(ev);
@@ -797,6 +797,8 @@ impl Controlador {
             self.anfitrion.quitar(ranura);
             self.soltar_direccion(direccion);
         }
+        // Ahora sí: el controlador ya no toca su memoria.
+        drop(clientes);
         let Some(dev) = self.ranuras[usize::from(ranura)].take() else { return };
         self.pendientes.retain(|_, d| {
             !matches!(d, super::Destino::Clase { ranura: r, .. } | super::Destino::Periodica { ranura: r, .. } | super::Destino::Remota { ranura: r, .. } if *r == ranura)
