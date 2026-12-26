@@ -3,7 +3,7 @@ id: ctl-camara-int3472
 tipo: declaracion
 capa: pieza
 codigo: usuario/controladores/camara/int3472
-depende_de: [controlador, camara, adquisicion, i2c]
+depende_de: [controlador, camara, acpi, buses, controladores-gpio, controladores-i2c]
 decisiones: [D-011, D-029, D-035]
 errores: [E-314]
 zonas_protegidas:

@@ -3,7 +3,7 @@ id: ctl-camara-uvc
 tipo: declaracion
 capa: pieza
 codigo: usuario/controladores/camara/uvc
-depende_de: [controlador, camara, usb, biblioteca]
+depende_de: [controlador, camara, usb, usb-anfitrion, biblioteca]
 decisiones: [D-011, D-029, D-035]
 errores: [E-314]
 zonas_protegidas:
