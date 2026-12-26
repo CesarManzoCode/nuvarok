@@ -29,6 +29,7 @@ controlador::modulo! {
     nombre: "ctl-red-ena",
     familia: Red,
     reglas: &[
+        Regla::pci(0x1d0f, 0x0051),
         Regla::pci(0x1d0f, 0x0ec2),
         Regla::pci(0x1d0f, 0x1ec2),
         Regla::pci(0x1d0f, 0xec20),
