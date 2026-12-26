@@ -1,0 +1,116 @@
+//! Las operaciones 2D del servicio, con el motor de copia: llenar, copiar y
+//! convertir entre XRGB y ARGB. Mezclar y escalar piden las unidades de dibujo
+//! con sombreadores, que este módulo no tiene.
+
+use alloc::format;
+use alloc::vec::Vec;
+
+use controlador::familias::video::tipos::{Formato, Operacion2d, Que2d, Zona2d};
+use controlador::{Causa, Fallo};
+
+use super::ordenes::{self, ESCRIBIR_ALFA, ESCRIBIR_RGB, Plana};
+use super::{DEL_MODULO, Motores};
+use crate::memoria::Bufers;
+use crate::mmio::Mmio;
+
+const TODO: u32 = ESCRIBIR_RGB | ESCRIBIR_ALFA;
+
+fn argumento(texto: alloc::string::String) -> Fallo {
+    Fallo::nuevo(Causa::Argumento, texto)
+}
+
+/// La superficie de un búfer y su tamaño.
+fn superficie(bufers: &Bufers, id: u32) -> Result<(Plana, Formato, u32, u32), Fallo> {
+    let (forma, direccion, paso) = bufers.forma(id)?;
+    if forma.formato.con_croma() {
+        return Err(Fallo::no_soportado("operar en 2D con imágenes de video (YUV)"));
+    }
+    Ok((Plana { direccion, paso, bytes: forma.formato.bytes() }, forma.formato, forma.ancho, forma.alto))
+}
+
+fn dentro(z: &Zona2d, ancho: u32, alto: u32) -> Result<(), Fallo> {
+    let cabe = z.x.checked_add(z.ancho).is_some_and(|f| f <= ancho) && z.y.checked_add(z.alto).is_some_and(|f| f <= alto);
+    if cabe {
+        Ok(())
+    } else {
+        Err(argumento(format!("la zona {}×{} en ({}, {}) se sale de la superficie de {}×{}", z.ancho, z.alto, z.x, z.y, ancho, alto)))
+    }
+}
+
+impl Motores {
+    /// El búfer de paso, del tamaño pedido como mínimo.
+    fn de_paso(&mut self, regs: &Mmio, bufers: &mut Bufers, bytes: u64) -> Result<u64, Fallo> {
+        if let Some((_, direccion, tiene)) = self.paso
+            && tiene >= bytes
+        {
+            return Ok(direccion);
+        }
+        if let Some((id, ..)) = self.paso.take() {
+            // Nada puede seguir leyendo el viejo.
+            self.terminar(regs)?;
+            bufers.destruir(regs, id)?;
+        }
+        let (id, direccion) = bufers.interno(regs, bytes)?;
+        self.paso = Some((id, direccion, bytes));
+        Ok(direccion)
+    }
+
+    /// Manda una operación 2D y da su valla (el número del trabajo).
+    pub fn operar(&mut self, regs: &Mmio, bufers: &mut Bufers, o: &Operacion2d) -> Result<u64, Fallo> {
+        let gen8 = self.chip.generacion() >= 8;
+        let (destino, formato_destino, ancho, alto) = superficie(bufers, o.destino)?;
+        dentro(&o.hasta, ancho, alto)?;
+        let h = (o.hasta.x, o.hasta.y, o.hasta.ancho, o.hasta.alto);
+        let mut c = Vec::new();
+        match o.que {
+            Que2d::Llenar { color } => {
+                if o.hasta.ancho > 0 && o.hasta.alto > 0 {
+                    ordenes::llenar(&mut c, gen8, &destino, h, color, TODO)?;
+                }
+            }
+            Que2d::Copiar | Que2d::Convertir => {
+                let (origen, formato_origen, ancho, alto) = superficie(bufers, o.origen)?;
+                dentro(&o.desde, ancho, alto)?;
+                // El alfa de un destino ARGB que viene de XRGB se pone entero.
+                let alfa = match (formato_origen, formato_destino) {
+                    (a, b) if a == b => false,
+                    (Formato::Argb8888, Formato::Xrgb8888) => false,
+                    (Formato::Xrgb8888, Formato::Argb8888) if o.que == Que2d::Convertir => true,
+                    (a, b) => return Err(Fallo::no_soportado(&format!("copiar de {:?} a {:?}", a, b))),
+                };
+                let tam = (o.desde.ancho.min(o.hasta.ancho), o.desde.alto.min(o.hasta.alto));
+                let desde = (o.desde.x, o.desde.y);
+                let hasta = (o.hasta.x, o.hasta.y);
+                if tam.0 > 0 && tam.1 > 0 {
+                    let canales = if alfa { ESCRIBIR_RGB } else { TODO };
+                    let solapa = o.origen == o.destino
+                        && desde.0 < hasta.0 + tam.0
+                        && hasta.0 < desde.0 + tam.0
+                        && desde.1 < hasta.1 + tam.1
+                        && hasta.1 < desde.1 + tam.1;
+                    if solapa {
+                        // El motor no garantiza el orden: se pasa por otro búfer.
+                        let paso = (tam.0 * origen.bytes).next_multiple_of(256);
+                        let direccion = self.de_paso(regs, bufers, u64::from(paso) * u64::from(tam.1))?;
+                        let medio = Plana { direccion, paso, bytes: origen.bytes };
+                        ordenes::copiar(&mut c, gen8, &medio, (0, 0), &origen, desde, tam, TODO)?;
+                        ordenes::copiar(&mut c, gen8, &destino, hasta, &medio, (0, 0), tam, canales)?;
+                    } else {
+                        ordenes::copiar(&mut c, gen8, &destino, hasta, &origen, desde, tam, canales)?;
+                    }
+                    if alfa {
+                        ordenes::llenar(&mut c, gen8, &destino, (hasta.0, hasta.1, tam.0, tam.1), 0xff00_0000, ESCRIBIR_ALFA)?;
+                    }
+                }
+            }
+            Que2d::Mezclar { .. } | Que2d::Escalar { .. } => {
+                return Err(Fallo::no_soportado("mezclar y escalar: hacen falta las unidades de dibujo"));
+            }
+        }
+        if c.is_empty() {
+            c.push(ordenes::NADA);
+        }
+        let i = self.indice_copias()?;
+        self.enviar(regs, bufers, i, DEL_MODULO, &c)
+    }
+}

@@ -147,6 +147,46 @@ impl Ggtt {
         }
     }
 
+    /// La dirección de una página tal como va en una entrada, sin banderas
+    /// (para las tablas de páginas de los espacios de gen 6 y 7).
+    pub fn direccion_codificada(&self, bus: u64) -> u64 {
+        match self.entrada {
+            Entrada::Cuatro => (bus & 0xffff_f000) | (bus >> 28 & 0xf0),
+            Entrada::Seis | Entrada::Atom7 => (bus & 0xffff_f000) | (bus >> 28 & 0xff0),
+            Entrada::Haswell => (bus & 0xffff_f000) | (bus >> 28 & 0x7f0),
+            Entrada::Ocho => bus & !0xfff,
+        }
+    }
+
+    /// Una entrada de página de un espacio de gen 6 y 7, sin caché. Solo
+    /// Valleyview distingue la lectura sola.
+    pub fn pte_de_espacio(&self, bus: u64, escribir: bool) -> u64 {
+        let v = self.codificar(bus);
+        if self.entrada == Entrada::Atom7 && !escribir { v & !(1 << 1) } else { v }
+    }
+
+    /// Aparta `largo` bytes de la GGTT sin mapear nada: sus entradas las
+    /// escribe quien los pidió.
+    pub fn reservar(&mut self, largo: u64) -> Result<u64, Fallo> {
+        let largo = largo.next_multiple_of(PAGINA);
+        let base = self
+            .buscar(largo, u64::MAX)
+            .ok_or_else(|| Fallo::sistema("no queda lugar en la GGTT", nv::Error::SinMemoria))?;
+        self.ocupado.insert(base, largo);
+        Ok(base)
+    }
+
+    /// Escribe entradas tal cual en un rango apartado, desde la número `desde`.
+    pub fn escribir_crudas(&self, regs: &Mmio, base: u64, desde: u64, valores: &[u64]) {
+        let primera = base / PAGINA + desde;
+        for (i, &v) in valores.iter().enumerate() {
+            self.escribir_entrada(regs, primera + i as u64, v);
+        }
+        if !valores.is_empty() {
+            self.asentar(regs, primera + valores.len() as u64 - 1);
+        }
+    }
+
     fn leer_entrada(&self, regs: &Mmio, n: u64) -> u64 {
         let r = regs.crudos();
         if self.entrada == Entrada::Ocho {
@@ -306,6 +346,10 @@ fn argumento(que: alloc::string::String) -> Fallo {
 impl Bufers {
     pub fn nuevos(ggtt: Ggtt, dma: Dma, apertura: u64) -> Bufers {
         Bufers { ggtt, apertura, dma, mapa: BTreeMap::new(), siguiente: 1 }
+    }
+
+    pub fn dma(&self) -> &Dma {
+        &self.dma
     }
 
     pub fn dar(&self, id: u32) -> Result<&Bufer, Fallo> {

@@ -8,7 +8,8 @@
 //! | `mmio` | los registros del BAR 0 |
 //! | `memoria` | la GGTT y los búferes |
 //! | `pantalla` | conectores, relojes, modos, planos, panel, sonido por el cable |
-//! | `controlador` | lo que ve el servicio `video` |
+//! | `motor` | anillos, execlists, espacios propios, copias, reinicio y energía |
+//! | `controlador_video` | lo que ve el servicio `video` |
 
 #![no_std]
 #![no_main]
@@ -21,6 +22,7 @@ mod chip;
 mod controlador_video;
 mod memoria;
 mod mmio;
+mod motor;
 mod pantalla;
 
 use controlador::Regla;
