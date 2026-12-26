@@ -1,0 +1,32 @@
+---
+id: ctl-plataforma-lenovo-wmi
+tipo: declaracion
+capa: pieza
+codigo: usuario/controladores/plataforma/lenovo-wmi
+depende_de: [controlador, plataforma, marcas, ctl-plataforma-wmi]
+decisiones: [D-011, D-021, D-029, D-035, D-061]
+errores: []
+zonas_protegidas: []
+---
+
+# ctl-plataforma-lenovo-wmi
+
+## Qué hace y qué promete
+Legion, LOQ y Yoga por WMI: perfiles, giro de ventiladores, carga de larga vida y teclas. Fuentes en [I-116](../investigacion/externa/I-116.md).
+
+## Se toca libremente
+Textos.
+
+## No tocar sin revisar
+Los identificadores, números de función y bits: son del firmware del fabricante y están cotejados en I-116.
+
+## Dónde tener más cuidado
+Lenovo reparte los bloques en varios aparatos: cada instancia ofrece lo que declara.
+
+## Pruebas
+Ninguna: sin compilar ni probar en hardware (2026-12-26).
+
+## Lo que falta
+- Modo extremo y personalizado: no se fijan.
+- Datos de capacidades y curvas de ventilador: no se leen ni se fijan.
+- Postura de las Yoga (YMC): no se atiende.
