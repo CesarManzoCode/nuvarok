@@ -298,7 +298,8 @@ impl Sesion {
     /// Una trama llegada por L2CAP. `ofrecidos`: los canales de este equipo.
     pub fn recibir(&mut self, datos: &[u8], ofrecidos: &BTreeSet<u8>) {
         let Some((&fcs, resto)) = datos.split_last() else { return };
-        let [dir, control, l0, mut carga @ ..] = resto else { return };
+        let [dir, control, l0, carga @ ..] = resto else { return };
+        let mut carga = carga;
         let (dir, control, l0) = (*dir, *control, *l0);
         let mut largo = usize::from(l0 >> 1);
         let mut cabeza = 3;
