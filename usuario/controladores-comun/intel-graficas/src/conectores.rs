@@ -29,11 +29,13 @@ fn pines(familia: Familia) -> Pines {
 }
 
 /// El DDI de la letra que usa el VBT, que en algunas plataformas no coincide.
-fn puerto_de(pines: Pines, letra: u8) -> u8 {
-    match pines {
-        Pines::RklTgp if letra >= 2 => letra + 1,
-        Pines::AdlS if letra >= 1 => letra + 2,
-        Pines::AdlP => match letra {
+fn puerto_de(familia: Familia, letra: u8) -> u8 {
+    use Familia::*;
+    match familia {
+        // El VBT numera por PHY: C y D son USB-C 1 y 2.
+        RocketLake | Dg1 if letra >= 2 => letra + 1,
+        AlderLakeS | RaptorLakeS if letra >= 1 => letra + 2,
+        AlderLakeP | AlderLakeN | RaptorLakeP => match letra {
             0..=2 => letra,
             3 | 4 => letra + 4,
             _ => letra - 2,
@@ -50,8 +52,10 @@ fn del_vbt(t: &vbt::Vbt, chip: &Chip) -> Vec<Enchufe> {
         if h.es_crt() || h.es_dsi() || h.es_lvds() || !(h.es_dp() || h.es_dvi()) {
             continue;
         }
-        let puerto = puerto_de(pines, letra);
-        let canal = if h.aux == 0 { Some(puerto) } else { pines.aux(h.aux) };
+        let puerto = puerto_de(chip.familia, letra);
+        // Los canales de DG1 se numeran como los de Rocket Lake.
+        let tabla_aux = if chip.familia == Familia::Dg1 { Pines::RklTgp } else { pines };
+        let canal = if h.aux == 0 { Some(puerto) } else { tabla_aux.aux(h.aux) };
         let par = pines.gmbus(h.pin_ddc);
         let tipo = if h.es_edp() {
             TipoConector::Edp
@@ -110,15 +114,20 @@ pub fn de_la_maquina(aparato: &Aparato, chip: &Chip, recursos: &[(String, Recurs
 /// El A es el panel; los demás admiten HDMI y DisplayPort, y cuál es se sabe al
 /// enchufar.
 fn de_referencia(chip: &Chip) -> Vec<Enchufe> {
+    use Familia::*;
     // (puerto, canal AUX, par GMBUS)
     let puertos: &[(u8, u8, u8)] = match chip.familia {
         // Sunrise Point y Kaby Point.
-        Familia::Skylake | Familia::KabyLake => &[(1, 1, 5), (2, 2, 4), (3, 3, 6)],
+        Skylake | KabyLake => &[(1, 1, 5), (2, 2, 4), (3, 3, 6)],
         // Cannon Point y Comet Point.
-        Familia::CoffeeLake | Familia::CometLake => &[(1, 1, 1), (2, 2, 2), (3, 3, 4)],
-        Familia::Broxton | Familia::GeminiLake => &[(1, 1, 1), (2, 2, 2)],
-        Familia::Dg2 => &[(1, 1, 2), (2, 2, 3), (3, 3, 4)],
-        _ => &[(1, 1, 2), (2, 2, 3)],
+        CoffeeLake | CometLake => &[(1, 1, 1), (2, 2, 2), (3, 3, 4)],
+        Broxton | GeminiLake => &[(1, 1, 1), (2, 2, 2)],
+        IceLake => &[(1, 1, 2), (2, 2, 9), (3, 3, 10)],
+        ElkhartLake | JasperLake => &[(1, 1, 2), (2, 2, 3)],
+        Dg1 => &[(1, 1, 2), (3, 3, 3), (4, 4, 4)],
+        AlderLakeS | RaptorLakeS => &[(3, 3, 9), (4, 4, 10), (5, 5, 11), (6, 6, 12)],
+        Dg2 => &[(1, 1, 2), (2, 2, 3), (3, 3, 4)],
+        _ => &[(1, 1, 2), (3, 3, 9), (4, 4, 10)],
     };
     let mut lista = Vec::new();
     // En una tarjeta no hay panel.

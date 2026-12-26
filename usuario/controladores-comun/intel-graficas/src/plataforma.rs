@@ -62,6 +62,16 @@ pub trait Plataforma: Send {
     }
 }
 
+/// La de un chip cuyos PLL y PHY no se saben programar: todo puerto se queda
+/// con el reloj que dejó el firmware.
+pub struct RelojFijo;
+
+impl Plataforma for RelojFijo {
+    fn cambia_reloj(&self, _puerto: u8) -> bool {
+        false
+    }
+}
+
 pub fn sin_reloj(puerto: u8) -> Fallo {
     Fallo::no_soportado(&format!(
         "cambiar el reloj del puerto {} (su PLL y su PHY no se saben programar: queda el que dejó el firmware)",

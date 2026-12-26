@@ -28,4 +28,4 @@ pub mod tiempos;
 pub use chip::{Chip, Familia};
 pub use controlador_video::iniciar;
 pub use mmio::Mmio;
-pub use plataforma::{Plataforma, indice_nivel};
+pub use plataforma::{Plataforma, RelojFijo, indice_nivel};
