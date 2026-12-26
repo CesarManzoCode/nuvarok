@@ -81,6 +81,17 @@ pub enum Calidad {
     Alta,
 }
 
+/// Cómo pide la impresora el reverso de una hoja a doble cara en raster
+/// (`pwg-raster-document-sheet-back` de PWG 5102.4).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Reverso {
+    #[default]
+    Normal,
+    Volteado,
+    Girado,
+    VolteoManual,
+}
+
 /// Lo que se pide de un trabajo.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Opciones {
@@ -91,6 +102,8 @@ pub struct Opciones {
     pub calidad: Calidad,
     /// Copias de cada página; 0 cuenta como 1.
     pub copias: u16,
+    /// Solo cuenta en PWG y Apple Raster a doble cara.
+    pub reverso: Reverso,
 }
 
 impl Opciones {
