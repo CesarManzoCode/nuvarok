@@ -264,7 +264,6 @@ pub mod ext {
     pub const WR_REL_PARAM: usize = 166;
     pub const RPMB_SIZE_MULT: usize = 168;
     pub const BOOT_WP: usize = 173;
-    pub const BOOT_WP_STATUS: usize = 174;
     pub const ERASE_GROUP_DEF: usize = 175;
     pub const PARTITION_CONFIG: usize = 179;
     pub const ERASED_MEM_CONT: usize = 181;
