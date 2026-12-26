@@ -314,13 +314,13 @@ const SECTORES_1024: Modelo = Modelo { maximo_sectores: 1024, ..NADA };
 const SAMSUNG: Modelo = Modelo { sin_ncq_en_ati: true, ..NADA };
 
 /// Modelo, firmware (vacío = cualquiera) y qué le pasa. `*` es cualquier cosa y
-/// `?` un carácter; vale la primera que coincide.
+/// `[…]` uno de esos caracteres; vale la primera que coincide.
 const MODELOS: &[(&str, &str, Modelo)] = &[
     ("ST380013AS", "3.20", SECTORES_1024),
     ("LITEON CX1-JB*-HP", "", SECTORES_1024),
     ("LITEON EP1-*", "", SECTORES_1024),
     ("DELLBOSS VD", "MV.R00-0", SECTORES_1024),
-    ("INTEL SSDSC2K?480G8", "XCV10120", SECTORES_1024),
+    ("INTEL SSDSC2K[BG]480G8", "XCV10120", SECTORES_1024),
     ("INTEL SSDSCKKB240G8", "XC311102", SECTORES_1024),
     ("WDC WD740ADFD-00", "", NCQ),
     ("WDC WD740ADFD-00NLR1", "", NCQ),
@@ -330,21 +330,21 @@ const MODELOS: &[(&str, &str, Modelo)] = &[
     ("ST380817AS", "3.42", NCQ),
     ("ST3160023AS", "3.42", NCQ),
     ("OCZ CORE_SSD", "02.10104", NCQ),
-    ("ST31500341AS", "SD1?", NCQ),
-    ("ST31000333AS", "SD1?", NCQ),
-    ("ST3640?23AS", "SD1?", NCQ),
-    ("ST3320?13AS", "SD1?", NCQ),
+    ("ST31500341AS", "SD1[56789]", NCQ),
+    ("ST31000333AS", "SD1[56789]", NCQ),
+    ("ST3640[36]23AS", "SD1[56789]", NCQ),
+    ("ST3320[68]13AS", "SD1[56789]", NCQ),
     ("HTS541060G9SA00", "MB3OC60D", NCQ),
     ("HTS541080G9SA00", "MB4OC60D", NCQ),
     ("HTS541010G9SA00", "MBZOC60D", NCQ),
     ("C300-CTFDDAC128MAG", "0001", NCQ),
     ("SuperSSpeed S238*", "", TRIM),
     ("M88V29*", "", TRIM),
-    ("SanDisk SD7*", "", TRIM_CORTO),
-    ("SanDisk SD8*", "", TRIM_CORTO),
-    ("SanDisk SD9*", "", TRIM_CORTO),
+    ("SanDisk SD[789]*", "", TRIM_CORTO),
     ("INTEL*SSDSC2CT*", "", FUA),
-    ("WDC*WD2500J*", "", FUA_Y_AHORRO),
+    ("WDC WD2500JD-*", "", FUA_Y_AHORRO),
+    ("WDC*WD2500J*", "", FUA),
+    ("Maxtor", "BANC1G10", FUA),
     ("OCZ-VERTEX*", "", FUA),
     ("Samsung SSD 860*", "", SAMSUNG),
     ("Samsung SSD 870*", "", SAMSUNG),
@@ -406,11 +406,12 @@ fn casa(patron: &[u8], texto: &[u8]) -> bool {
                 vuelta = Some((p, t));
                 p += 1;
             }
-            Some(&c) if c == b'?' || c == texto[t] => {
-                p += 1;
-                t += 1;
-            }
             _ => {
+                if let Some(largo) = casa_uno(&patron[p..], texto[t]) {
+                    p += largo;
+                    t += 1;
+                    continue;
+                }
                 let Some((pv, tv)) = vuelta else { return false };
                 vuelta = Some((pv, tv + 1));
                 p = pv + 1;
@@ -419,4 +420,13 @@ fn casa(patron: &[u8], texto: &[u8]) -> bool {
         }
     }
     patron[p..].iter().all(|&c| c == b'*')
+}
+
+/// Si el comienzo de `patron` admite `c`, cuántos bytes del patrón ocupa.
+fn casa_uno(patron: &[u8], c: u8) -> Option<usize> {
+    if patron.first() != Some(&b'[') {
+        return (patron.first() == Some(&c)).then_some(1);
+    }
+    let cierre = patron.iter().position(|&x| x == b']')?;
+    patron[1..cierre].contains(&c).then_some(cierre + 1)
 }

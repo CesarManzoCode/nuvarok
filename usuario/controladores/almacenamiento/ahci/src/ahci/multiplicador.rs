@@ -20,6 +20,9 @@ const ESCRIBIR: u8 = 0xE8;
 /// Registros generales: identidad y puertos.
 const IDENTIDAD: u8 = 0;
 const PUERTOS: u8 = 2;
+/// Propio de los SiI3726 y SiI3826: el bit 0 confirma antes de tiempo, y con
+/// varios discos a la vez se pierde alguna confirmación.
+const SII_POLITICA: u8 = 129;
 /// Registros de cada enlace, con la forma de `SSTS`, `SERR` y `SCTL`.
 const ENLACE_ESTADO: u8 = 0;
 const ENLACE_ERROR: u8 = 1;
@@ -276,6 +279,10 @@ impl PuertoSata {
         self.arrancar();
         let identidad = self.leer_multiplicador(IDENTIDAD, LUGAR_MULTIPLICADOR)?;
         let cuantos = (self.leer_multiplicador(PUERTOS, LUGAR_MULTIPLICADOR)? & 0xF) as u8;
+        if matches!(partes(identidad), (0x1095, 0x3726 | 0x3826)) {
+            let v = self.leer_multiplicador(SII_POLITICA, LUGAR_MULTIPLICADOR)?;
+            self.escribir_multiplicador(SII_POLITICA, LUGAR_MULTIPLICADOR, v & !1)?;
+        }
         let caja = lugar_de_la_caja(identidad);
         let lugares = || (0..cuantos).filter(move |&n| Some(n) != caja);
         for n in lugares() {
