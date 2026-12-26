@@ -431,5 +431,6 @@ impl Escala {
 }
 
 fn ht_corto(h: &[u8; 26], ancho: Ancho) -> bool {
-    h[0] >> if ancho.mhz() > 20 { 6 } else { 5 } & 1 == 1
+    let bit = if ancho.mhz() > 20 { 6 } else { 5 };
+    h[0] >> bit & 1 == 1
 }
