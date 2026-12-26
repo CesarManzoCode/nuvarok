@@ -295,10 +295,8 @@ fn dack(e: &mut Equipo, r: &Radio) -> Result<(), Fallo> {
     for cadena in 0..r.caminos {
         resultado = resultado.and_then(|()| {
             let (ci, cq, escrito) = dack_recepcion(e, cadena)?;
-            let (mut a, mut b) = (ci, cq);
             for _ in 0..10 {
-                let (i, q) = dack_transmision(e, cadena, a, b, escrito)?;
-                (a, b) = (ci, cq);
+                let (i, q) = dack_transmision(e, cadena, ci, cq, escrito)?;
                 if magnitud(i) < 5 && magnitud(q) < 5 {
                     break;
                 }
