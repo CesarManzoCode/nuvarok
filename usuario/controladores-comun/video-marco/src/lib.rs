@@ -709,3 +709,71 @@ pub fn habilitar_memoria(aparato: &nv::Aparato) -> Result<(), Fallo> {
     let orden = aparato.config_leer(4, 2).con("AparatoConfigLeer(orden)")? as u32;
     aparato.config_escribir(4, 2, u64::from(orden | 3)).con("AparatoConfigEscribir(orden)")
 }
+
+// --- Lo que cambió en una imagen ----------------------------------------------------------
+
+/// Un rectángulo de píxeles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cambio {
+    pub x: u32,
+    pub y: u32,
+    pub ancho: u32,
+    pub alto: u32,
+}
+
+/// La copia de lo último mandado a una pantalla, para mandar solo lo que cambió.
+#[derive(Default)]
+pub struct Sombra {
+    pixeles: Vec<u32>,
+    ancho: u32,
+    alto: u32,
+}
+
+impl Sombra {
+    /// La próxima vez se manda todo.
+    pub fn olvidar(&mut self) {
+        self.pixeles = Vec::new();
+    }
+
+    /// Mira las líneas de `imagen` contra lo anterior, entrega a `linea` cada
+    /// una que cambió (número y píxeles XRGB8888 de `ancho`) y dice el
+    /// rectángulo que las cubre.
+    pub fn cambios(&mut self, imagen: &Imagen, ancho: u32, alto: u32, mut linea: impl FnMut(u32, &[u32])) -> Option<Cambio> {
+        let (ancho, alto) = (ancho.min(imagen.ancho), alto.min(imagen.alto));
+        let puntos = ancho as usize;
+        let todo = self.pixeles.len() != puntos * alto as usize || (self.ancho, self.alto) != (ancho, alto);
+        if todo {
+            self.pixeles = alloc::vec![0; puntos * alto as usize];
+            (self.ancho, self.alto) = (ancho, alto);
+        }
+        if puntos == 0 {
+            return None;
+        }
+        let mut leida = alloc::vec![0u32; puntos];
+        let (mut x0, mut x1, mut y0, mut y1) = (puntos, 0usize, alto, 0u32);
+        for (y, vieja) in (0..alto).zip(self.pixeles.chunks_exact_mut(puntos)) {
+            let origen = (imagen.cpu + y as usize * imagen.paso as usize) as *const u32;
+            for (x, p) in leida.iter_mut().enumerate() {
+                // SEGURIDAD: `x < ancho <= imagen.ancho` e `y < alto <= imagen.alto`
+                // caen dentro del búfer mapeado. Quien dibuja puede estar
+                // escribiendo: cada punto se lee una vez.
+                *p = unsafe { origen.add(x).read_volatile() };
+            }
+            if !todo && vieja == leida.as_slice() {
+                continue;
+            }
+            let primero = if todo { 0 } else { vieja.iter().zip(&leida).position(|(a, b)| a != b).unwrap_or(0) };
+            let ultimo = if todo { puntos - 1 } else { vieja.iter().zip(&leida).rposition(|(a, b)| a != b).unwrap_or(puntos - 1) };
+            (x0, x1, y0, y1) = (x0.min(primero), x1.max(ultimo), y0.min(y), y1.max(y));
+            vieja.copy_from_slice(&leida);
+            linea(y, &leida);
+        }
+        (y0 <= y1 && x0 <= x1).then(|| Cambio { x: x0 as u32, y: y0, ancho: (x1 - x0) as u32 + 1, alto: y1 - y0 + 1 })
+    }
+}
+
+/// Los bytes de una línea de píxeles.
+pub fn bytes_de(linea: &[u32]) -> &[u8] {
+    // SEGURIDAD: cualquier `u32` son cuatro bytes válidos y el largo es el mismo.
+    unsafe { core::slice::from_raw_parts(linea.as_ptr().cast(), linea.len() * 4) }
+}
