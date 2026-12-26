@@ -43,8 +43,8 @@ y del amplificador [ctl-sonido-cs35l](ctl-sonido-cs35l.md) ([I-110](../investiga
 No usa llamadas nuevas. Investigación:
 [I-029](../investigacion/externa/I-029.md), [I-074](../investigacion/externa/I-074.md).
 
-Máquina de César: AMD Ryzen HD Audio (`1022:15e3`, códec analógico Realtek de
-la ASUS PRIME A320M-K) y audio HDMI/DP de la gráfica integrada (`1002:1637`).
+Máquina de César: AMD Ryzen HD Audio (`1022:15e3`, códec analógico Realtek
+ALC897, subsistema `1043:87fb`, de la ASUS PRIME A320M-K) y audio HDMI/DP de la gráfica integrada (`1002:1637`).
 Toma todo aparato de clase 0x04, subclase 0x03 que el administrador liste, y
 además los que el catálogo asigne a la familia `sonido`, PCI o publicados por el
 que maneja su bus (USB, I²C, SoundWire, Bluetooth); no toca nada fuera de lo que

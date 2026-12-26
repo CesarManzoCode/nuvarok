@@ -18,8 +18,9 @@ Módulo de la familia `sonido` para los códecs Realtek (fabricante `10ec`, y el
 - Elige el arreglo del equipo por subsistema en la tabla de su parte de la
   familia; sin él, en los ALC269 y parientes, por fabricante del equipo y
   configuración de sus pines.
-- **El ALC887 (`10ec:0887`) sin arreglo va por el genérico sin nada encima**: es
-  el códec de la máquina de César, cuyo camino no cambia.
+- **El ALC887 y el ALC897 (`10ec:0887`, `10ec:0897`) sin arreglo del equipo van
+  por el genérico sin nada encima.** La máquina de César lleva un ALC897 con
+  subsistema `1043:87fb`, que no está en ninguna tabla: su camino no cambia.
 - Coeficientes de arranque por grupo de chip, quitado del chasquido de los
   audífonos al armar y al reanudar, EAPD de los pines con amplificador y apagado
   sin chasquido al dormir.

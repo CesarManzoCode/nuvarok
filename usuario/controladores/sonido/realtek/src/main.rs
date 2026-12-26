@@ -48,6 +48,11 @@ fn iniciar(contexto: Contexto) -> Result<Componente, Fallo> {
     let hda = aparato.hda()?;
     let id = hda.identificador();
     let modelo = elegir(tabla(id, hda.revision()), &*hda);
+    // ALC887 y ALC897 sin arreglo del equipo (las placas de escritorio más
+    // comunes, y la de César) no piden nada más: el genérico tal cual.
+    if matches!(id, 0x10ec0887 | 0x10ec0897) && modelo.is_none() {
+        return Ok(Componente::Codec(Box::new(CodecGenerico::nuevo(hda, avisos, &[])?)));
+    }
     let rasgos: Cell<&'static Rasgos> = Cell::new(modelo.map_or(&SIN_RASGOS, |m| m.rasgos));
     let generico = CodecGenerico::eligiendo(hda, avisos, |hda, codec| {
         if let Some(m) = modelo {
@@ -62,11 +67,6 @@ fn iniciar(contexto: Contexto) -> Result<Componente, Fallo> {
             None => &[],
         }
     })?;
-    // El ALC887 sin arreglo (el de las placas de escritorio más comunes) no
-    // pide nada más: va por el genérico tal cual.
-    if id == 0x10ec0887 && modelo.is_none() {
-        return Ok(Componente::Codec(Box::new(generico)));
-    }
     let rasgos = rasgos.get();
     let perfil = perfil::Realtek::nuevo(id, rasgos);
     Ok(Componente::Codec(Box::new(CodecFabricante::nuevo(generico, perfil, rasgos))))
