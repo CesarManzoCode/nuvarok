@@ -6,12 +6,12 @@ use alloc::vec::Vec;
 use biblioteca as nv;
 use controlador::familias::wifi::Mac;
 use entorno::codec::{Escritor, Lector};
-use entorno::llamar::{CONECTAR as OTRA_CONEXION, Conexion, R};
+use entorno::llamar::{CONECTAR as OTRA_CONEXION, Conexion, Pendiente, R};
 use nv::interfaz::Instante;
 use nv::{Canal, Error};
 
 use crate::protocolo::{
-    Aviso, EstacionUnida, Estado, Guardada, Perfil, PuntoAcceso, RedVista, Tarjeta, Viaja, leer_lista, operacion, poner_mac,
+    AjustesRed, Aviso, EstacionUnida, Estado, Guardada, Panel, Perfil, PuntoAcceso, RedVista, Tarjeta, Viaja, leer_lista, operacion, poner_mac,
 };
 
 #[derive(Debug)]
@@ -116,6 +116,31 @@ impl Cliente {
 
     pub fn estado(&self, tarjeta: u32) -> R<Estado> {
         Ok(Estado::leer(&mut self.c.pedir(operacion::ESTADO, &de(tarjeta), &[])?.lector())?)
+    }
+
+    pub fn ajustes(&self, id: u32) -> R<AjustesRed> {
+        Ok(AjustesRed::leer(&mut self.c.pedir(operacion::AJUSTES, &de(id), &[])?.lector())?)
+    }
+
+    pub fn fijar_ajustes(&self, id: u32, a: &AjustesRed) -> R<()> {
+        let mut e = de(id);
+        a.escribir(&mut e);
+        self.hacer(operacion::FIJAR_AJUSTES, &e)
+    }
+
+    /// Pide el `Panel` sin esperar; se recoge con `mirar_panel` cuando `canal` tenga
+    /// algo que leer.
+    pub fn pedir_panel(&self) -> R<Pendiente> {
+        self.c.enviar(operacion::PANEL, &Escritor::default())
+    }
+
+    /// El panel pedido, si ya llegó.
+    pub fn mirar_panel(&self, p: &Pendiente) -> Option<R<Panel>> {
+        Some(self.c.mirar(p)?.and_then(|v| Ok(Panel::leer(&mut v.lector())?)))
+    }
+
+    pub fn canal(&self) -> &Canal {
+        self.c.canal()
     }
 
     pub fn encender(&self, tarjeta: u32, si: bool) -> R<()> {

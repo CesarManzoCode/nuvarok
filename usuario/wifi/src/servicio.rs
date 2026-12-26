@@ -31,7 +31,7 @@ use crate::buscar::Motivo;
 use crate::conexion::{Meta, validar};
 use crate::guardadas::{Guardadas, sin_secretos};
 use crate::protocolo::{
-    Aviso, Clase, Fase, Guardada, NOMBRE_CANAL, Perfil, PuntoAcceso, Tarjeta, Viaja, ancho_de, aviso, leer_mac, operacion, poner_lista,
+    AjustesRed, Aviso, Clase, Estado, Fase, Guardada, NOMBRE_CANAL, Panel, Perfil, PuntoAcceso, Tarjeta, Viaja, ancho_de, aviso, leer_mac, operacion, poner_lista,
 };
 use crate::radio::{PUNTO, Radio, SEGUNDO};
 
@@ -59,6 +59,8 @@ struct Puesto {
     /// Lo que se anotó antes de que hubiera radio, y por qué no la hay.
     notas: Vec<String>,
     radio: Option<Radio>,
+    /// Lo de su red que se le puso a su interfaz.
+    puesta: crate::direccion::Puesto,
 }
 
 struct Servicio {
@@ -174,6 +176,7 @@ impl Servicio {
             controlador: String::from(modulo.strip_prefix("ctl-wifi-").unwrap_or(modulo)),
             notas: alloc::vec![format!("aparato «{}» ({}), {}; módulo «{}»", e.nombre(), e.ruta(), n.identidad.describir(), modulo)],
             radio: None,
+            puesta: None,
         });
         let cambios = self.gestor.adoptar(n, &nombre);
         self.aplicar(s, cambios);
@@ -246,8 +249,10 @@ impl Servicio {
                         }
                         r.anotar(format!("interfaz «{}» puesta en la red", nombre));
                         let (arriba, mbps) = r.bocas[n].enlace;
+                        let id = o.id();
                         r.bocas[n].ofrecida = Some(o);
                         r.bocas[n].poner_enlace(arriba, mbps);
+                        crate::direccion::compartir(red, r, n, id);
                         r.avisar(aviso::ESTADO, 0);
                     }
                     Err(ErrorRed::Sistema(Error::ParCerrado)) => {
@@ -454,6 +459,41 @@ impl Servicio {
         self.puestos.iter().map(una).collect()
     }
 
+    fn estado(&mut self, l: &mut Lector<'_>, ahora: i64) -> R<Estado> {
+        let id = l.u32()?;
+        let red = self.red.as_ref();
+        let p = self.puestos.iter_mut().find(|p| p.id == id).ok_or_else(|| Fallo::nuevo(Error::NoEncontrado, "esa tarjeta ya no está"))?;
+        let Some(r) = &p.radio else {
+            let porque = p.notas.last().cloned().unwrap_or_default();
+            return Ok(Estado { fase: Fase::Desconectada, fallo: format!("la tarjeta no está en marcha: {}", porque), ..Default::default() });
+        };
+        let mut e = r.estado(ahora);
+        crate::direccion::completar(red, r, &mut e);
+        Ok(e)
+    }
+
+    /// La tarjeta conectada o, sin ninguna, la primera.
+    fn panel(&mut self, ahora: i64) -> Panel {
+        let mut panel = Panel { tarjetas: self.puestos.len() as u32, ..Panel::default() };
+        let conectada = |p: &Puesto| p.radio.as_ref().is_some_and(|r| r.union.as_ref().is_some_and(|u| u.conectada()));
+        let Some(p) = self.puestos.iter().find(|p| conectada(p)).or_else(|| self.puestos.first()) else { return panel };
+        let Some(r) = &p.radio else {
+            panel.fallo = p.notas.last().cloned().unwrap_or_default();
+            return panel;
+        };
+        let mut e = r.estado(ahora);
+        crate::direccion::completar(self.red.as_ref(), r, &mut e);
+        panel.lista = true;
+        panel.encendida = e.fase != Fase::Apagada;
+        panel.fase = e.fase;
+        panel.sin_direccion = e.fase == Fase::Conectada && e.direccion == [0; 4] && !e.fallo.is_empty();
+        panel.ssid = e.ssid;
+        panel.calidad = e.calidad;
+        panel.punto = e.punto.is_some();
+        panel.fallo = e.fallo;
+        panel
+    }
+
     fn detalle(&mut self, l: &mut Lector<'_>, ahora: i64) -> R<String> {
         let id = l.u32()?;
         let p = self.puesto(id).ok_or_else(|| Fallo::nuevo(Error::NoEncontrado, "esa tarjeta ya no está"))?;
@@ -568,13 +608,24 @@ impl Atender for Servicio {
                 self.apurar_solas();
                 self.escribir_guardadas()?;
             }
-            operacion::ESTADO => match self.radio(l) {
-                Ok(r) => r.estado(ahora).escribir(&mut e),
-                Err(f) if f.error == Error::EstadoIncorrecto => {
-                    crate::protocolo::Estado { fase: Fase::Desconectada, fallo: f.texto, ..Default::default() }.escribir(&mut e);
-                }
-                Err(f) => return Err(f),
-            },
+            operacion::ESTADO => self.estado(l, ahora)?.escribir(&mut e),
+            operacion::AJUSTES => {
+                let id = l.u32()?;
+                let g = self.guardadas.borrow();
+                g.de(id).ok_or_else(|| Fallo::nuevo(Error::NoEncontrado, "esa red ya no está guardada"))?;
+                g.ajustes_de(id).escribir(&mut e);
+            }
+            operacion::FIJAR_AJUSTES => {
+                let id = l.u32()?;
+                let a = AjustesRed::leer(l)?;
+                a.revisar().map_err(mal)?;
+                let mut g = self.guardadas.borrow_mut();
+                g.de(id).ok_or_else(|| Fallo::nuevo(Error::NoEncontrado, "esa red ya no está guardada"))?;
+                g.fijar_ajustes(id, a);
+                drop(g);
+                self.escribir_guardadas()?;
+            }
+            operacion::PANEL => self.panel(ahora).escribir(&mut e),
             operacion::ENCENDER => self.encender(l)?,
             operacion::SUSCRIBIR => self.suscriptores.push(Buzon::nuevo(canal_adjunto(manijas)?)),
             operacion::PUNTO => {
@@ -704,6 +755,13 @@ impl Atender for Servicio {
             self.soltar(s, id);
         }
         self.ofrecer(s, ahora);
+        if let Some(red) = &self.red {
+            for p in &mut self.puestos {
+                if let Some(r) = &mut p.radio {
+                    crate::direccion::ajustar(red, r, &mut p.puesta);
+                }
+            }
+        }
         for a in avisos {
             self.avisar(a);
         }
