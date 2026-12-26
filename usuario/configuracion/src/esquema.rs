@@ -29,6 +29,10 @@ pub enum Tipo {
     Ips,
     Servidores,
     Zona,
+    /// La palabra que deja elegir al sistema, o el nombre de un monitor o de un aparato.
+    Elegido(&'static str),
+    /// La lista de `entorno::pantallas`.
+    Monitores,
 }
 
 impl Tipo {
@@ -49,6 +53,12 @@ impl Tipo {
             Tipo::Ips => "direcciones IPv4 separadas por comas, o vacío",
             Tipo::Servidores => "nombres o direcciones separados por comas, o vacío",
             Tipo::Zona => "diferencia con UTC como `-06:00` o `+05:30`",
+            Tipo::Elegido(automatico) => return format!("`{}` o un nombre como lo da la orden `pantallas`", automatico),
+            Tipo::Monitores => {
+                "monitores separados por comas (puede quedar vacía); cada uno es su nombre como lo da la orden `pantallas` y sus opciones \
+                 separadas por espacios: `apagado=si`, `modo=ANCHOxALTO@HZ`, `lugar=` (`izquierda`, `derecha`, `arriba`, `abajo` o `X:Y`), \
+                 `escala=` (50 a 400, en porcentaje), `giro=` (90, 180 o 270, hacia la derecha), `bits=` (6, 8, 10, 12 o 16), `hdr=si` y `variable=si`"
+            }
         };
         String::from(s)
     }
@@ -177,6 +187,18 @@ claves! {
     "pantalla.gama" Entero(50, 250), "100", YA, "Gama, en centésimas (100 = sin cambios).",
         "Aclara (más de 100) u oscurece (menos de 100) los tonos medios sin cambiar el blanco ni el negro.",
         ["gama = 120"];
+    "pantalla.principal" Elegido("automatico"), "automatico", YA, "El monitor principal, si hay varios.",
+        "En él van la barra, los avisos y la consola. `automatico` deja el que ya mostraba imagen al encender. El nombre lo da la orden `pantallas`.",
+        ["principal = HDMI-1", "principal = automatico"];
+    "pantalla.monitores" Monitores, "", YA, "Cómo va cada monitor, si hay varios.",
+        "Lo que no se diga queda de fábrica: encendido, en el modo que prefiera, a la derecha del anterior, sin escala ni giro. Para el principal, `modo` va antes que `pantalla.modo` y `lugar` no se usa: los demás se colocan alrededor de él. Si dos gráficas tienen un monitor con el mismo nombre, se escribe `aparato/NOMBRE`.",
+        ["monitores = HDMI-2 lugar=izquierda escala=150", "monitores = DP-1 modo=2560x1440@144 variable=si, HDMI-2 giro=90 lugar=arriba", "monitores = HDMI-2 apagado=si"];
+    "pantalla.grafica" Elegido("automatica"), "automatica", YA, "La gráfica principal, si hay varias.",
+        "Es la que dibuja y la que tiene el monitor principal. `automatica` deja la que ya mostraba imagen al encender. El nombre del aparato lo da la orden `pantallas`; tiene que tener un monitor conectado.",
+        ["grafica = automatica"];
+    "pantalla.dedicada" Opcion(&["encendida", "apagada"]), "encendida", YA, "Las gráficas que no son la principal.",
+        "Con `apagada`, una que no muestre nada ni la use ningún programa baja su consumo al mínimo, y lo que se le conecte no se verá hasta volver a `encendida`.",
+        ["dedicada = apagada"];
 
     "energia.perfil" Opcion(&["ahorro", "equilibrado", "rendimiento"]), "equilibrado", YA, "Perfil de consumo del procesador.",
         "`ahorro` gasta y calienta menos, `rendimiento` mantiene el procesador rápido, `equilibrado` sube solo cuando hace falta.",
@@ -336,6 +358,8 @@ pub fn atajos_de_fabrica() -> Vec<(String, String)> {
         ("super+v", "flotante"),
         ("super+h", "minimizar"),
         ("super+tab", "siguiente"),
+        ("super+o", "otra_pantalla"),
+        ("super+mayus+o", "llevar_a_otra_pantalla"),
         ("super+mayus+e", "salir"),
     ]
     .iter()
@@ -371,6 +395,8 @@ const ACCIONES: &[(&str, &str)] = &[
     ("espacio N", "va al espacio de trabajo N (1 a 9)"),
     ("llevar N", "manda la ventana activa al espacio N"),
     ("siguiente", "pasa el teclado a la ventana siguiente"),
+    ("otra_pantalla", "pasa el teclado al monitor siguiente"),
+    ("llevar_a_otra_pantalla", "manda la ventana activa al monitor siguiente"),
     ("salir", "cierra el escritorio y vuelve a la consola"),
     ("nada", "desactiva esa combinación (para anular un atajo de fábrica)"),
 ];
@@ -405,7 +431,7 @@ fn nombre_de_programa(n: &str) -> bool {
 fn accion(texto: &str) -> Result<String, String> {
     let palabras: Vec<&str> = texto.split_whitespace().collect();
     let buena = match palabras[..] {
-        ["lanzador" | "cerrar" | "pantalla_completa" | "flotante" | "minimizar" | "siguiente" | "salir" | "nada"] => true,
+        ["lanzador" | "cerrar" | "pantalla_completa" | "flotante" | "minimizar" | "siguiente" | "otra_pantalla" | "llevar_a_otra_pantalla" | "salir" | "nada"] => true,
         ["abrir", p] => nombre_de_programa(p),
         ["foco" | "mover", d] => DIRECCIONES.contains(&d),
         ["espacio" | "llevar", n] => matches!(n.parse::<u32>(), Ok(1..=9)),
@@ -494,6 +520,10 @@ fn canonico(tipo: &Tipo, v: &str) -> Option<String> {
             let (h, m) = resto.split_once(':')?;
             igual(h.len() == 2 && m.len() == 2 && en_rango(h, 0, 14).is_some() && en_rango(m, 0, 59).is_some())
         }
+        Elegido(automatico) => {
+            igual(v == *automatico || (!v.is_empty() && v.len() <= 64 && v.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.:/".contains(&b))))
+        }
+        Monitores => entorno::pantallas::leer(v).ok().map(|l| entorno::pantallas::escribir(&l)),
     }
 }
 
@@ -514,6 +544,9 @@ pub fn comprobar(nombre: &str, valor: &str) -> Result<(String, String), String> 
         return Ok((nombre, a));
     }
     let tipo = &clave(&nombre).ok_or_else(|| format!("«{}» no es una clave de la configuración", nombre))?.tipo;
+    if let (Monitores, Err(e)) = (tipo, entorno::pantallas::leer(v)) {
+        return Err(format!("«{}»: {}; es {}", nombre, e, tipo.descripcion()));
+    }
     match canonico(tipo, v) {
         Some(c) => Ok((nombre, c)),
         None => Err(format!("«{}» no puede valer «{}»: es {}", nombre, v, tipo.descripcion())),
