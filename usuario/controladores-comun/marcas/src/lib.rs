@@ -58,6 +58,10 @@ impl<C: Copy> Partes<C> {
         self.lista.iter().find(|p| p.0.clase == clase).map(|p| p.0.id)
     }
 
+    pub fn cuantas(&self) -> IdParte {
+        self.lista.len().min(usize::from(u16::MAX)) as IdParte
+    }
+
     pub fn vacia(&self) -> bool {
         self.lista.is_empty()
     }
