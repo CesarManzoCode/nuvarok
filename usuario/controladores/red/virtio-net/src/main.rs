@@ -211,9 +211,10 @@ fn anuncio(mac: [u8; 6]) -> [u8; 60] {
 
 impl Modulo {
     fn arrancar(&mut self) -> Result<(), Fallo> {
-        self.marcha = None;
+        // Primero se detiene el aparato: después se puede soltar su memoria.
         let aparato = &*self.aparato;
         aparato.reiniciar()?;
+        self.marcha = None;
         let ofrece = aparato.ofrece();
         let mut deseadas = F_CSUM | F_GUEST_CSUM | F_MTU | F_MAC | F_STATUS | F_SPEED_DUPLEX | F_ANY_LAYOUT;
         if ofrece & F_CSUM != 0 {
