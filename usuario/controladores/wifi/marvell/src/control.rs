@@ -41,14 +41,6 @@ const PAQUETE_GESTION: u16 = 0xE5;
 const PAQUETE_AMSDU: u16 = 0xE6;
 const PAQUETE_PEDIDO_BA: u16 = 0xE7;
 
-/// Lo que distingue a cada chip y no dice el propio firmware.
-#[derive(Clone, Copy)]
-pub struct Chip {
-    pub nombre: &'static str,
-    /// Tiene la banda de 5 GHz.
-    pub g5: bool,
-}
-
 /// Qué hacer con la respuesta de una orden que se dejó pendiente.
 enum Que {
     Asociar,
@@ -118,7 +110,7 @@ pub struct Mwifiex {
     t: Box<dyn Transporte>,
     avisos: Avisos,
     diario: Diario,
-    chip: Chip,
+    nombre: &'static str,
     eq: Equipo,
     mac: Mac,
     capacidades: Capacidades,
@@ -192,12 +184,12 @@ fn separar_amsdu(mut d: &[u8]) -> Vec<Vec<u8>> {
 }
 
 impl Mwifiex {
-    pub fn nuevo(t: Box<dyn Transporte>, chip: Chip, avisos: Avisos, diario: Diario) -> Result<Mwifiex, Fallo> {
+    pub fn nuevo(t: Box<dyn Transporte>, nombre: &'static str, avisos: Avisos, diario: Diario) -> Result<Mwifiex, Fallo> {
         let mut m = Mwifiex {
             t,
             avisos,
             diario,
-            chip,
+            nombre,
             eq: Equipo::default(),
             mac: [0; 6],
             capacidades: Capacidades::default(),
@@ -445,7 +437,7 @@ impl Mwifiex {
             ht: ht.then(|| self.eq.capacidad_ht(true)),
             ..CapacidadesBanda::default()
         }];
-        if self.chip.g5 {
+        if self.eq.cinco_ghz() {
             let radar = limite::RADAR | limite::SOLO_ESCUCHAR;
             let numeros = [36u16, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 149, 153, 157, 161, 165];
             let canales = numeros
@@ -1082,7 +1074,7 @@ impl Comun for Mwifiex {
 impl ControladorWifi for Mwifiex {
     fn chip(&self) -> String {
         let v = self.eq.version.to_le_bytes();
-        format!("Marvell {} (firmware {}.{}.{}.p{}, {})", self.chip.nombre, v[2], v[1], v[0], v[3], self.t.firmware())
+        format!("Marvell {} (firmware {}.{}.{}.p{}, {})", self.nombre, v[2], v[1], v[0], v[3], self.t.firmware())
     }
 
     fn mac(&self) -> Mac {
@@ -1171,11 +1163,6 @@ impl ControladorWifi for Mwifiex {
         self.enviar(trama, tid, envio.marca)?;
         self.contadores.tx_tramas = self.contadores.tx_tramas.wrapping_add(1);
         self.contadores.tx_bytes = self.contadores.tx_bytes.wrapping_add(trama.len() as u64);
-        if envio.marca != 0 {
-            // El firmware no informa trama por trama: se da por entregada al bus.
-            let _ = self.avisos.avisar(AVISO_PENDIENTE, [0; 4]);
-            self.guardado.enviadas.push((envio.marca, true));
-        }
         // Las del saludo de claves no se agregan.
         if let Some(par) = agregar_a
             && trama.get(12..14) != Some(&[0x88, 0x8E][..])

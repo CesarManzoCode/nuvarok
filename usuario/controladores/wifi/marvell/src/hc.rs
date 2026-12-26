@@ -258,6 +258,11 @@ impl Equipo {
         Some(e)
     }
 
+    /// Lleva la banda de 5 GHz (802.11a, bit 10).
+    pub fn cinco_ghz(&self) -> bool {
+        self.capacidades & 0x0400 != 0
+    }
+
     pub fn flujos(&self) -> usize {
         usize::from(self.mcs & 0x0F).clamp(1, 4)
     }
