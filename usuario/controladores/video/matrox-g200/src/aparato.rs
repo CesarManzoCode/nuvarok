@@ -795,7 +795,7 @@ impl Chip for G200 {
     }
 
     fn ausente(&self) -> bool {
-        self.r.ausente()
+        self.r.ausente(ESTADO as usize)
     }
 
     fn reanudar(&mut self) -> Result<Reanudacion, Fallo> {
