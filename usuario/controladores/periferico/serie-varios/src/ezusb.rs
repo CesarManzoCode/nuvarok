@@ -16,8 +16,9 @@ const ESCRIBIR_INTERNA: u8 = 0xa0;
 const ESCRIBIR_EXTERNA: u8 = 0xa3;
 const PLAZO_MS: u32 = 3000;
 
-fn registros(imagen: &[u8]) -> Result<Vec<(u32, &[u8])>, Fallo> {
-    let malo = || Fallo::nuevo(Causa::FaltaFirmware, "el firmware del EZ-USB está cortado o no es de registros");
+/// Los registros de un archivo de firmware: dirección y datos.
+pub fn registros(imagen: &[u8]) -> Result<Vec<(u32, &[u8])>, Fallo> {
+    let malo = || Fallo::nuevo(Causa::FaltaFirmware, "el firmware está cortado o no es de registros");
     let mut salida = Vec::new();
     let mut en = 0usize;
     loop {
