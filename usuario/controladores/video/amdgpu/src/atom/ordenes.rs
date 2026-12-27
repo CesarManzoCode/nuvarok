@@ -275,6 +275,26 @@ impl Atom {
         Ok(())
     }
 
+    /// Prepara una tarjeta que perdió la energía y que el firmware no volvió a
+    /// preparar: relojes y memoria. Dice si hacía falta.
+    pub fn iniciar_tarjeta(&mut self, regs: &dyn Registros) -> R<bool> {
+        /// El octavo marcador del BIOS dice en este bit que ya se hizo.
+        const HECHA: u32 = 0x200;
+        let info = self.firmware()?;
+        if regs.leer_absoluto(info.registro_marcadores + 7) & HECHA != 0 {
+            return Ok(false);
+        }
+        let revision = self.revision_orden(Orden::IniciarAsic);
+        if !revision.is_some_and(|r| r.0 == 2 && r.1 >= 1) {
+            return Err(Falla::nueva(alloc::format!("no soportado: la orden de iniciar la tarjeta en la revisión {:?}", revision)));
+        }
+        let mut p = [0; 18];
+        p[0] = info.reloj_motor_khz / 10 & 0xff_ffff;
+        p[1] = info.reloj_memoria_khz / 10 & 0xff_ffff;
+        self.ejecutar(regs, Orden::IniciarAsic, &mut p)?;
+        Ok(true)
+    }
+
     pub fn codificador(&mut self, regs: &dyn Registros, c: &Codificador) -> R<()> {
         self.enviar(regs, Orden::CodificadorDig, (1, 5), c.palabras()).map(drop)
     }

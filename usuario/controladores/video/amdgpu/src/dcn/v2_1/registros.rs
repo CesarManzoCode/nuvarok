@@ -310,6 +310,8 @@ pub const DPG_NEGRO: u32 = 1 | 4 << 4 | 1 << 12;
 pub const PASO_ODM: u32 = 0x10;
 pub const OPTC_ENTRADA: u32 = 0x1aca;
 pub const OPTC_ORIGEN: u32 = 0x1acb;
+/// El mismo sin traducir: desde la 3.0 puede juntar cuatro partes.
+pub const ORIGEN_CRUDO: Sitio = Sitio(2, 0x1acb, PASO_ODM);
 pub const OPTC_RELOJ: u32 = 0x1acf;
 pub const OPTC_MEMORIA: u32 = 0x1ad0;
 pub const VTG_CONTROL: u32 = 0x528;

@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 
 use super::calculo::Eje;
 use super::registros::*;
-use super::{relojes, tuberia};
+use super::{gama, relojes, tuberia};
 use crate::interfaz::R;
 
 /// Rangos (primero, último) de configuración de una tubería, por bloque. Las
@@ -30,7 +30,7 @@ const DE_DPP: [(u32, u32); 14] = [
     (ESC_AUTO, ESC_SOBRE_TB),
     (ESC_DEST_INICIO, LB_MEMORIA),
     (COLOR_CONTROL, COLOR_ICSC),
-    (COLOR_GAMUT, COLOR_GAMUT),
+    (COLOR_GAMUT, COLOR_GAMUT + 6),
     (COLOR_DGAM, COLOR_DGAM),
     (COLOR_BLND, COLOR_BLND),
     (COLOR_HDR, COLOR_HDR),
@@ -103,7 +103,7 @@ impl FotoTuberia {
         }
         p.e(inst(ESC_MODO, PASO_DPP, i), modo);
         // La curva de salida que hubiera puesto este manejador se quita.
-        p.e(inst(OGAM_MODO, PASO_OGAM, i), 0);
+        gama::poner(p, i, None)?;
         tuberia::direccion(p, i, self.direccion, false);
         p.e(inst(HUBP_CONTROL, PASO_HUBP, i), self.control & !(HUBP_AGOTADO | HUBP_AGOTADO_LIMPIAR));
         Ok(())

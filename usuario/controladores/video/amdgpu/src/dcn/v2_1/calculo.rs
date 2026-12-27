@@ -71,6 +71,11 @@ impl Tiempos {
         u64::from(self.h_total) * 1_000_000 / u64::from(self.pixel_khz)
     }
 
+    /// El blanqueo vertical en ciclos de referencia.
+    pub fn blanqueo_ref(&self) -> u64 {
+        self.linea_ref() * u64::from(self.v_total - (self.v_borrado - self.v_activo))
+    }
+
     /// Una línea en ciclos de referencia.
     fn linea_ref(&self) -> u64 {
         en_ref(u64::from(self.h_total), self)
@@ -292,7 +297,7 @@ pub fn plazos(e: &Encaje, t: &Tiempos, r: &Relojes, s: &Sincronia, m: &Marcas, c
     let en_vblank = (linea_ref / 2 / grupos).clamp(1, 0x7f_ffff) as u32;
     // Una memoria que tarda más en cambiar de velocidad que lo que dura el
     // blanqueo no puede hacerlo ahí: pedirlo dejaría a la tubería sin leer.
-    let blanqueo = t.linea_ref() * u64::from(t.v_total - (t.v_borrado - t.v_activo));
+    let blanqueo = t.blanqueo_ref();
     let cambio = if u64::from(m.cambio) < blanqueo { m.cambio } else { 0 };
     let minimo = u64::from(cambio.max(m.entrar)) + 24 * u64::from(t.ref_khz) / u64::from(r.dormido_khz.max(1));
 

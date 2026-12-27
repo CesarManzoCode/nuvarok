@@ -1,6 +1,7 @@
 //! Una salida: los tiempos (OTG), el ajuste final de los píxeles (OPP), el
 //! codificador (DIG) y el transmisor. Aquí vive el orden de encender y apagar.
 
+use alloc::vec::Vec;
 use core::cell::Cell;
 
 use super::calculo::{Sincronia, Tiempos};
@@ -9,7 +10,7 @@ use super::dp::{self, Enlace};
 use super::flujo;
 use super::registros::*;
 use super::relojes;
-use crate::atom::{AccionCodificador, AccionTransmisor, Atom, Codificador, ModoSenal, RelojPixel, Transmisor};
+use crate::atom::{AccionCodificador, AccionTransmisor, Atom, Codificador, ModoSenal, RelojPixel, TipoConector, Transmisor};
 use pantalla::edid::Edid;
 use pantalla::infoframe;
 use crate::interfaz::{Falla, Modo, R};
@@ -23,6 +24,8 @@ pub const PLAZO_CUADRO_US: u64 = 250_000;
 const MARGEN_NS: u64 = 600_000;
 /// Más separadas que esto, dos lecturas no dicen cuándo empezó el cuadro.
 const SEGUIDAS_NS: u64 = 200_000;
+/// La señal con que AMD prepara un transmisor que no es de panel: ninguna.
+const SIN_SENAL: u8 = 15;
 /// Pasados estos cuadros, el error del período acumulado ya no deja predecir.
 const FASE_VIEJA: u32 = 120;
 
@@ -66,6 +69,35 @@ fn otg(r: u32, i: usize) -> u32 {
 
 pub fn encendida(p: Puerto, i: usize) -> bool {
     p.l(otg(OTG_CONTROL, i)) & OTG_ENCENDIDO_AHORA != 0
+}
+
+/// Los ajustes finales que una salida junta, de izquierda a derecha.
+pub fn partes(p: Puerto, i: usize) -> Vec<usize> {
+    let v = p.l(inst(OPTC_ORIGEN, PASO_ODM, i));
+    // En la 3.0 caben cuatro, y en la 3.1.2 cambian de lugar.
+    let (cuantas, desde, v) = match p.g.version {
+        ver if ver >= (3, 1, 2) => (3, 16, p.lx(ORIGEN_CRUDO, 0, i)),
+        ver if ver >= (3, 0, 0) => (3, 8, p.lx(ORIGEN_CRUDO, 0, i)),
+        _ => (1, 8, v),
+    };
+    (0..=v & cuantas).map(|k| (v >> (desde + 4 * k) & 0xf) as usize).collect()
+}
+
+/// Deja un transmisor listo después de perder la energía.
+pub fn iniciar_transmisor(p: Puerto, atom: &mut Atom, k: &Conexion) -> R<()> {
+    atom.transmisor(
+        p.regs,
+        &Transmisor {
+            phy: k.fisico as u8,
+            accion: AccionTransmisor::Iniciar,
+            modo_o_ajuste: if k.tipo == TipoConector::Edp { ModoSenal::Dp as u8 } else { SIN_SENAL },
+            carriles: 4,
+            reloj_simbolo_khz: 0,
+            hpd: k.presencia.map_or(0, |h| h as u8 + 1),
+            digs: 0,
+            conector: k.objeto,
+        },
+    )
 }
 
 /// Retiene los cambios de una salida para que entren juntos en un cuadro.

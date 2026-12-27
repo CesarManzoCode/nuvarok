@@ -38,6 +38,7 @@ use conector::Conexion;
 use foto::{FotoComun, FotoSalida};
 use registros::*;
 use salida::{Camino, Fase, PLAZO_CUADRO_US};
+use tuberia::Compartido;
 
 /// Reloj TMDS que admite cualquier entrada DVI sencilla.
 const DVI_KHZ: u32 = 165_000;
@@ -74,8 +75,13 @@ struct Cabeza {
     conector: usize,
     camino: Camino,
     /// Tubería y plano de fondo. `None`: el firmware muestra algo que no se
-    /// sabe describir, y solo se puede reponer desde su foto.
+    /// sabe describir, o por varias tuberías a la vez, y solo se puede reponer
+    /// desde su foto.
     base: Option<(usize, Plano)>,
+    /// La superficie entera, si el firmware la reparte entre varias tuberías.
+    vista: Option<Superficie>,
+    /// Los demás ajustes finales de una salida que el firmware arma por partes.
+    otras: Vec<usize>,
     encima: Option<(usize, Plano)>,
     /// Las tuberías siguen con la programación del firmware.
     cruda: bool,
@@ -112,6 +118,29 @@ impl Cabeza {
     fn pantalla(&self) -> (u32, u32) {
         (self.camino.modo.ancho, self.camino.modo.alto)
     }
+
+    /// Lo que muestra de fondo, si se sabe describir.
+    fn superficie(&self) -> Option<Superficie> {
+        self.base.map(|b| b.1.superficie).or(self.vista)
+    }
+
+    /// Una salida que el firmware armaba por partes, o cuyas tuberías se
+    /// perdieron, dicha como un solo plano: así se enciende de cero.
+    fn de_una_pieza(&mut self, libre: usize) -> R<()> {
+        let (ancho, alto) = self.pantalla();
+        let tuberia = self.tuberias().first().copied().unwrap_or(libre);
+        if self.base.is_none() {
+            let s = self.vista.ok_or_else(|| falla!("la salida {} mostraba algo que no se sabe volver a poner", self.camino.otg))?;
+            self.base = Some((tuberia, Plano::completo(&s, ancho, alto)));
+        }
+        self.vista = None;
+        self.otras.clear();
+        self.cruda = false;
+        if self.camino.opp != self.camino.otg {
+            self.camino.opp = self.camino.otg;
+        }
+        Ok(())
+    }
 }
 
 pub struct MotorPantalla {
@@ -120,8 +149,9 @@ pub struct MotorPantalla {
     /// Las salidas como estaban al tomar el motor.
     firmware: Vec<Cabeza>,
     comun: FotoComun,
-    /// Una tubería que el firmware dejó andando: de ella salen los ajustes compartidos.
-    modelo: Option<usize>,
+    /// Los ajustes que comparten las tuberías, de una que el firmware dejó
+    /// andando si la había.
+    modelo: Compartido,
     /// Lo último pedido al procesador de energía (píxel y mínimo de datos, en
     /// kHz): mientras alcance no se le vuelve a pedir en cada cuadro.
     pedido: Cell<(u32, u32)>,
@@ -160,20 +190,25 @@ impl MotorPantalla {
                 },
             });
         }
-        let mut m = MotorPantalla { conexiones, cabezas: Vec::new(), firmware: Vec::new(), comun: FotoComun::tomar(p), modelo: None, pedido: Cell::new((0, 0)) };
+        let mut m = MotorPantalla { conexiones, cabezas: Vec::new(), firmware: Vec::new(), comun: FotoComun::tomar(p), modelo: Compartido::propio(p), pedido: Cell::new((0, 0)) };
+        let mut primera = None;
         for otg in p.tuberias() {
             if salida::encendida(p, otg) {
                 let c = m.leer_cabeza(p, otg)?;
-                m.modelo = m.modelo.or(c.tuberias().first().copied());
+                primera = primera.or(c.tuberias().first().copied());
                 m.cabezas.push(c);
             }
+        }
+        if let Some(i) = primera {
+            m.modelo = Compartido::tomar(p, i);
         }
         m.firmware = m.cabezas.clone();
         Ok(m)
     }
 
     fn leer_cabeza(&self, p: Puerto, otg: usize) -> R<Cabeza> {
-        let opp = (p.l(inst(OPTC_ORIGEN, PASO_ODM, otg)) >> 8 & 0xf) as usize;
+        let partes = salida::partes(p, otg);
+        let opp = partes[0];
         let par = p.codificadores().find_map(|f| {
             let be = p.l(inst(DIG_BE, PASO_DIG, f));
             let vivo = p.l(inst(DIG_BE_HABILITADO, PASO_DIG, f)) & 1 != 0;
@@ -196,15 +231,27 @@ impl MotorPantalla {
             dp::Enlace { carriles, velocidad }
         });
         let camino = Camino { conexion, otg, opp, fe, modo, hdmi: senal == 3, dp, enlace };
-        let tuberias = tuberia::conectadas(p, opp);
-        let base = match tuberias[..] {
-            [una] => tuberia::superficie(p, una).map(|s| (una, Plano::completo(&s, modo.ancho, modo.alto))),
-            _ => None,
+        if let Some(mala) = partes.iter().find(|&&o| o >= p.g.tuberias) {
+            return Err(falla!("la salida {} junta {:?} partes y la {} no existe", otg, partes, mala));
+        }
+        let mut tuberias = Vec::new();
+        for &o in &partes {
+            for t in tuberia::conectadas(p, o) {
+                if !tuberias.contains(&t) {
+                    tuberias.push(t);
+                }
+            }
+        }
+        let (base, vista) = match tuberias[..] {
+            [una] => (tuberia::superficie(p, una).map(|s| (una, Plano::completo(&s, modo.ancho, modo.alto))), None),
+            _ => (None, firmware::repartida(p, &tuberias)),
         };
         Ok(Cabeza {
             conector,
             camino,
             base,
+            vista,
+            otras: partes[1..].to_vec(),
             encima: None,
             cruda: true,
             foto: Some(FotoSalida::tomar(p, otg, opp, fe, &tuberias)),
@@ -245,7 +292,7 @@ impl MotorPantalla {
 
     /// Qué muestra la primera salida, si se puede describir.
     pub fn estado_actual(&self) -> Option<(Modo, Superficie)> {
-        self.cabezas.iter().find_map(|c| c.base.map(|(_, b)| (c.camino.modo, b.superficie)))
+        self.cabezas.iter().find_map(|c| c.superficie().map(|s| (c.camino.modo, s)))
     }
 
     /// El modo de la primera salida, aunque no se sepa describir lo que muestra.
@@ -264,7 +311,7 @@ impl MotorPantalla {
 
     /// Lo que muestra el plano de fondo de una salida, si se puede describir.
     pub fn imagen_de(&self, salida: &SalidaActiva) -> Option<Superficie> {
-        self.cabezas.iter().find(|c| c.activa() == *salida).and_then(|c| c.base.map(|(_, b)| b.superficie))
+        self.cabezas.iter().find(|c| c.activa() == *salida).and_then(Cabeza::superficie)
     }
 
     pub fn modo_de(&self, salida: &SalidaActiva) -> R<Modo> {
@@ -359,6 +406,8 @@ impl MotorPantalla {
         };
         nueva.encima = None;
         nueva.cruda = false;
+        nueva.vista = None;
+        nueva.otras.clear();
         nueva.edid = edid;
         nueva.camino = Camino { modo: *modo, hdmi, dp, enlace: None, ..nueva.camino };
         if lugar.is_none() || nueva.camino.opp >= p.g.tuberias {
@@ -414,6 +463,8 @@ impl MotorPantalla {
             conector,
             camino: Camino { conexion, otg, opp: otg, fe, modo: *modo, hdmi: false, dp: false, enlace: None },
             base: Some((self.tuberia_libre(p)?, plano)),
+            vista: None,
+            otras: Vec::new(),
             encima: None,
             cruda: false,
             foto: None,
@@ -477,6 +528,12 @@ impl MotorPantalla {
                 p.c(r(reg), 0xffff, v);
             }
         }
+        // Si el cambio de velocidad de la memoria no cabe en el blanqueo de
+        // alguna salida, no se permite (en Renoir y Cezanne siempre cupo).
+        if p.g.demoras.is_some() {
+            let cabe = modos().filter_map(|k| Tiempos::de(p.g, &k.camino.modo).ok()).all(|t| u64::from(m.cambio) < t.blanqueo_ref());
+            p.c(ARB_ESTADO_DRAM, 1 << 4 | 1 << 5, if cabe { 0 } else { 1 << 5 });
+        }
         Ok(Relojes { disp_khz, dpp_khz, dormido_khz: dormido })
     }
 
@@ -514,7 +571,9 @@ impl MotorPantalla {
             salida::tapar(p, &c.camino);
         }
         let bloqueo = salida::bloquear(p, otg);
-        p.e(inst(MPC_SALIDA, PASO_MPC_SALIDA, c.camino.opp), MPCC_NADIE);
+        for &opp in c.otras.iter().chain([&c.camino.opp]) {
+            p.e(inst(MPC_SALIDA, PASO_MPC_SALIDA, opp), MPCC_NADIE);
+        }
         let tuberias = c.tuberias();
         tuberias.iter().for_each(|&i| tuberia::sacar(p, i));
         salida::soltar(p, otg);
@@ -526,6 +585,9 @@ impl MotorPantalla {
         }
         tuberias.iter().for_each(|&i| tuberia::apagar(p, i));
         anotar(salida::apagar(p, atom, &c.camino));
+        for &opp in &c.otras {
+            p.c(inst(OPP_RELOJ, PASO_OPP, opp), 1, 0);
+        }
         fallo
     }
 
@@ -564,7 +626,7 @@ impl MotorPantalla {
             }
         }
         for (i, ..) in &puestos {
-            tuberia::energizar(p, *i, self.modelo)?;
+            tuberia::energizar(p, *i, Some(&self.modelo))?;
             flujo::dpp_entero(p, *i);
         }
         salida::bloquear(p, otg)?;
@@ -781,7 +843,7 @@ impl MotorPantalla {
         };
         let misma = |a: &Cabeza, b: &Cabeza| {
             let (x, y) = (&a.camino, &b.camino);
-            a.conector == b.conector && iguales(&x.modo, &y.modo) && (x.otg, x.opp, x.fe, x.hdmi, x.dp) == (y.otg, y.opp, y.fe, y.hdmi, y.dp)
+            a.conector == b.conector && iguales(&x.modo, &y.modo) && (x.otg, x.opp, x.fe, x.hdmi, x.dp) == (y.otg, y.opp, y.fe, y.hdmi, y.dp) && a.otras == b.otras
         };
         let (siguen, sobran): (Vec<_>, Vec<_>) = core::mem::take(&mut self.cabezas).into_iter().partition(|c| self.firmware.iter().any(|f| misma(c, f)));
         for c in &sobran {
@@ -791,6 +853,14 @@ impl MotorPantalla {
         for f in self.firmware.clone() {
             let Some(i) = self.cabezas.iter().position(|c| misma(c, &f)) else {
                 let mut f = f;
+                if !f.otras.is_empty() {
+                    // Las partes las armó el firmware: vuelve la misma imagen en una sola.
+                    if let Err(r) = self.tuberia_libre(p).and_then(|t| f.de_una_pieza(t)) {
+                        anotar(Err(r));
+                        continue;
+                    }
+                    self.firmware.iter_mut().filter(|k| k.conector == f.conector).for_each(|k| *k = f.clone());
+                }
                 anotar(self.encender_cabeza(p, atom, &mut f));
                 self.cabezas.push(f);
                 continue;
@@ -821,6 +891,53 @@ impl MotorPantalla {
             }
         }
         fallo
+    }
+
+    /// Tras perder la energía. Si el firmware volvió a encender algo, se toma
+    /// eso; si no, se prepara la pantalla desde cero y cada salida se enciende
+    /// con lo que mostraba. Sigue con las demás aunque una falle.
+    pub fn despertar(&mut self, regs: &dyn Registros, atom: &mut Atom) -> R<()> {
+        let nuevo = Self::tomar(regs, atom)?;
+        if !nuevo.cabezas.is_empty() {
+            *self = nuevo;
+            return Ok(());
+        }
+        let p = Puerto::nuevo(regs);
+        for r in VGA_CONTROLES {
+            p.cr(r, 1, 0);
+        }
+        self.comun.poner_bases(p);
+        // Nada de lo pedido antes sigue en pie.
+        p.g.anotar_concedido(0, 0);
+        p.g.anotar_concedido(1, 0);
+        self.pedido.set((0, 0));
+        self.modelo.olvidar();
+        let mut fallos = Vec::new();
+        for c in &self.conexiones {
+            if let Err(f) = salida::iniciar_transmisor(p, atom, c) {
+                fallos.push(falla!("preparar el conector {:?}: {}", c.tipo, f).texto);
+            }
+        }
+        for mut c in core::mem::take(&mut self.cabezas) {
+            // Sus registros crudos se perdieron: se arma con lo que se sabe de ella.
+            if c.cruda {
+                if let Err(f) = self.tuberia_libre(p).and_then(|t| c.de_una_pieza(t)) {
+                    fallos.push(f.texto);
+                    continue;
+                }
+            }
+            c.camino.enlace = None;
+            c.fase.set(None);
+            let r = self.encender_cabeza(p, atom, &mut c);
+            if let Err(f) = r {
+                fallos.push(falla!("encender otra vez la salida {}: {}", c.camino.otg, f).texto);
+            }
+            self.cabezas.push(c);
+        }
+        if let Err(f) = self.contar(p, self.cabezas.len()) {
+            fallos.push(f.texto);
+        }
+        if fallos.is_empty() { Ok(()) } else { Err(falla!("{}", fallos.join("; "))) }
     }
 
     /// Una salida muestra: sus tiempos avanzan, el transmisor está encendido y

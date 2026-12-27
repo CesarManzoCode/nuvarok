@@ -568,6 +568,12 @@ impl Radeon {
         // Antes de armar lo nuevo se suelta lo viejo: al soltarse, el motor
         // viejo apaga los anillos de interrupciones.
         e.dibujo = None;
+        // En una tarjeta nadie más prepara la memoria antes de usarla.
+        if let Some(atom) = e.atom.as_mut().filter(|_| !e.chip.integrada) {
+            if let Err(f) = atom.iniciar_tarjeta(&*e.regs) {
+                fallos.push(format!("la tarjeta: {}", f));
+            }
+        }
         if let Some(copia) = &self.tabla_gart {
             if let Err(f) = e.memorias.reponer_gart(copia) {
                 fallos.push(format!("la GART: {}", f));
