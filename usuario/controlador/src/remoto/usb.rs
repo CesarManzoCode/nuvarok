@@ -561,7 +561,7 @@ pub struct Cliente {
 }
 
 fn se_fue() -> Fallo {
-    Fallo::ausente("el aparato USB")
+    Fallo::ausente("USB")
 }
 
 /// Hace una orden por el canal; vuelven los datos de la respuesta (tras la

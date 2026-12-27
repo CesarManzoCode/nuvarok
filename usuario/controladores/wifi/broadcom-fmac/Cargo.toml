@@ -1,0 +1,17 @@
+[package]
+name = "ctl-wifi-broadcom-fmac"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "../../enlace.rs"
+
+[[bin]]
+name = "ctl-wifi-broadcom-fmac"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+biblioteca = { path = "../../../biblioteca" }
+controlador = { path = "../../../controlador" }
+broadcom-bus = { path = "../../../controladores-comun/broadcom-bus" }

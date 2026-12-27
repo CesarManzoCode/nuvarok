@@ -21,4 +21,7 @@ biblioteca = { path = "../biblioteca" }
 administrador = { path = "../administrador" }
 controlador = { path = "../controlador" }
 red = { path = "../red" }
+modem = { path = "../modem" }
 usb4 = { path = "../usb4" }
+wmi = { path = "../controladores-comun/wmi" }
+comun-superio = { path = "../controladores-comun/superio" }

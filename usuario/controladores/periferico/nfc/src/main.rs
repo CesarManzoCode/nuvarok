@@ -34,7 +34,7 @@ const NXP: u64 = 5;
 /// El aviso de que el aparato USB se fue.
 const RETIRO: u32 = 0;
 
-const REGLAS: [Regla; 9] = [
+const LECTORES: [Regla; 9] = [
     Regla::usb(0x04cc, 0x2533).dato(PN533),
     Regla::usb(0x04e6, 0x5591).dato(PN533),
     Regla::usb(0x054c, 0x02e1).dato(PASORI),
@@ -49,7 +49,7 @@ const REGLAS: [Regla; 9] = [
 controlador::modulo! {
     nombre: "ctl-periferico-nfc",
     familia: Periferico,
-    reglas: &REGLAS,
+    reglas: &LECTORES,
     firmware: &[],
     iniciar: iniciar,
 }

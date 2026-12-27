@@ -828,6 +828,17 @@ impl PuertoParalelo for Paralelo {
         InfoParalelo { chip: self.describir(), modos, fifo: u16::try_from(self.cap.fifo).unwrap_or(u16::MAX) }
     }
 
+    fn reiniciar(&self) -> Result<(), Fallo> {
+        self.vivo()?;
+        let mut e = self.estado.tomar();
+        e.terminar();
+        // IEEE 1284: nINIT bajo 50 µs como mínimo.
+        e.cambiar(C_INIT, 0);
+        espera::pausa_us(100);
+        e.iniciar();
+        Ok(())
+    }
+
     fn estado(&self) -> Result<EstadoParalelo, Fallo> {
         self.vivo()?;
         let s = self.mirada.leer(ESTADO);

@@ -21,15 +21,18 @@ pub mod operacion {
     /// Otra conexión: el canal va adjunto. Con clases de periférico en el texto
     /// (`serie fido`), la nueva queda limitada a ellas.
     pub const CONECTAR: u32 = 3;
+    /// Una conexión con el protocolo propio de una familia: su nombre y el canal
+    /// adjunto.
+    pub const CONECTAR_FAMILIA: u32 = 4;
     /// Los periféricos que hay, uno por línea (`periferico::Entrada`).
-    pub const PERIFERICOS: u32 = 4;
+    pub const PERIFERICOS: u32 = 5;
     /// Abrir el periférico que dice el texto; el canal va adjunto.
-    pub const ABRIR: u32 = 5;
+    pub const ABRIR: u32 = 6;
     /// Avisar por el canal adjunto cada periférico que aparece o se va.
-    pub const SUSCRIBIR: u32 = 6;
+    pub const SUSCRIBIR: u32 = 7;
     /// Cancelar lo que hace la llave FIDO que dice el texto. Va por otra conexión
     /// que la del intercambio, y la pueden pedir las limitadas a `fido`.
-    pub const CANCELAR: u32 = 7;
+    pub const CANCELAR: u32 = 8;
 }
 
 /// Bytes de texto de una respuesta como mucho.
@@ -98,6 +101,13 @@ impl Cliente {
     pub fn conectar_canal(&self) -> Result<Canal, Error> {
         let (nuestro, suyo) = Canal::crear()?;
         self.llamar(operacion::CONECTAR, "", &[Adjunto::igual(&suyo)])?;
+        Ok(nuestro)
+    }
+
+    /// Una conexión con el protocolo de una familia (`plataforma::Cliente`).
+    pub fn conectar_familia(&self, familia: &str) -> Result<Canal, Error> {
+        let (nuestro, suyo) = Canal::crear()?;
+        self.llamar(operacion::CONECTAR_FAMILIA, familia, &[Adjunto::igual(&suyo)])?;
         Ok(nuestro)
     }
 }

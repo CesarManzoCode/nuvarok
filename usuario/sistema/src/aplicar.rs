@@ -31,19 +31,23 @@ enum Grupos {
     Hora,
     Red,
     Sonido,
+    Bluetooth,
     Memoria,
     Cuentas,
+    Wifi,
 }
 
-const TODOS: [Grupos; 8] = [
+const TODOS: [Grupos; 10] = [
     Grupos::Nombre,
     Grupos::Teclado,
     Grupos::Energia,
     Grupos::Hora,
     Grupos::Red,
     Grupos::Sonido,
+    Grupos::Bluetooth,
     Grupos::Memoria,
     Grupos::Cuentas,
+    Grupos::Wifi,
 ];
 
 fn grupo_de(clave: &str) -> Option<Grupos> {
@@ -54,8 +58,10 @@ fn grupo_de(clave: &str) -> Option<Grupos> {
         "hora" => Grupos::Hora,
         "red" => Grupos::Red,
         "sonido" => Grupos::Sonido,
+        "bluetooth" => Grupos::Bluetooth,
         "memoria" => Grupos::Memoria,
         "cuentas" => Grupos::Cuentas,
+        "wifi" => Grupos::Wifi,
         _ => return None,
     })
 }
@@ -73,7 +79,11 @@ pub struct Aplicador {
     energia: Option<politica_energia::Cliente>,
     hora: Option<hora::Cliente>,
     red: Option<red::Cliente>,
+    /// La interfaz a la que `red.direccion` le puso una fija.
+    fijada: Option<u32>,
+    wifi: Option<wifi::Cliente>,
     sonido: Option<sonido::Cliente>,
+    bluetooth: Option<bluetooth::Cliente>,
     /// Sesión del dueño, para la política de las cuentas.
     usuarios: Option<usuarios::Cliente>,
     respaldo: Option<Respaldo>,
@@ -98,7 +108,10 @@ impl Aplicador {
             energia: base.energia.as_ref().and_then(|c| c.conectar().ok()),
             hora: base.hora.as_ref().and_then(|c| c.conectar_canal().ok()).map(hora::Cliente::nuevo),
             red: base.red.as_ref().and_then(|c| c.conectar_canal().ok()).map(red::Cliente::nuevo),
+            fijada: None,
+            wifi: base.wifi.as_ref().and_then(|c| c.conectar_canal().ok()).map(wifi::Cliente::nuevo),
             sonido: base.sonido.as_ref().and_then(|c| c.conectar().ok()),
+            bluetooth: base.bluetooth.as_ref().and_then(|c| c.conectar_otro().ok()),
             usuarios,
             respaldo,
             avisos,
@@ -119,7 +132,11 @@ impl Aplicador {
         }
         if let Some(cambios) = cambios {
             while let Ok(claves) = cambios.esperar(PLAZO_INFINITO) {
-                let grupos: Vec<Grupos> = claves.iter().filter_map(|c| grupo_de(c)).collect();
+                let mut grupos: Vec<Grupos> = claves.iter().filter_map(|c| grupo_de(c)).collect();
+                // Sin nombre propio, Bluetooth usa el del sistema.
+                if grupos.contains(&Grupos::Nombre) {
+                    grupos.push(Grupos::Bluetooth);
+                }
                 for g in TODOS {
                     if grupos.contains(&g) {
                         self.aplicar_y_decir(g);
@@ -153,8 +170,10 @@ impl Aplicador {
             Grupos::Hora => self.hora(),
             Grupos::Red => self.red(),
             Grupos::Sonido => self.sonido(),
+            Grupos::Bluetooth => self.bluetooth(),
             Grupos::Memoria => self.memoria(),
             Grupos::Cuentas => self.cuentas(),
+            Grupos::Wifi => self.wifi(),
         };
         if let Err(t) = hecho {
             self.problema(&t);
@@ -234,9 +253,15 @@ impl Aplicador {
         let dns = self.leer("red.dns")?;
         let reenvio = self.leer("red.reenvio")? == "si";
         let interfaces = r.interfaces().map_err(|e| format!("red: listar las interfaces: {:?}", e))?;
-        let externas: Vec<_> = interfaces.iter().filter(|i| i.tipo != red::protocolo::tipo_interfaz::BUCLE).collect();
+        // El punto de acceso propio tiene la dirección que le pone `red` al compartir.
+        let externas: Vec<_> =
+            interfaces.iter().filter(|i| i.tipo != red::protocolo::tipo_interfaz::BUCLE && !i.nombre().ends_with("-ap")).collect();
         if direccion == "automatica" {
-            for i in externas.iter().filter(|i| i.configuracion == red::protocolo::configuracion::FIJA) {
+            // Las direcciones fijas de una red Wi-Fi guardada son de `wifi`, salvo la que
+            // se haya puesto desde aquí.
+            let puesta = self.fijada.take();
+            let de_aqui = |i: &&&red::protocolo::InfoInterfaz| !i.nombre().starts_with("wifi") || puesta == Some(i.id);
+            for i in externas.iter().filter(|i| i.configuracion == red::protocolo::configuracion::FIJA).filter(de_aqui) {
                 r.quitar_fija(i.id).map_err(|e| format!("red.direccion: quitar la fija de {}: {:?}", i.nombre(), e))?;
                 r.dhcp(i.id).map_err(|e| format!("red.direccion: pedir dirección en {}: {:?}", i.nombre(), e))?;
             }
@@ -261,6 +286,7 @@ impl Aplicador {
                 .or(externas.first())
                 .ok_or_else(|| String::from("red.direccion: no hay ninguna interfaz a la que ponérsela"))?;
             r.fijar(i.id, &config).map_err(|e| format!("red.direccion en {}: {:?}", i.nombre(), e))?;
+            self.fijada = Some(i.id);
         }
         let ahora = r.reenvio().map_err(|e| format!("red.reenvio: {:?}", e))?;
         if (ahora.ipv4 != 0) != reenvio || (ahora.ipv6 != 0) != reenvio {
@@ -272,11 +298,53 @@ impl Aplicador {
         Ok(())
     }
 
+    /// Las claves `wifi.*`. Las que valen `como_quedo` o están vacías no tocan lo que
+    /// se haya puesto desde la consola o el escritorio.
+    fn wifi(&mut self) -> Result<(), String> {
+        let encendido = self.leer("wifi.encendido")?;
+        let pais = self.leer("wifi.pais")?;
+        let ahorro = self.leer("wifi.ahorro")?;
+        if encendido == "como_quedo" && pais.is_empty() && ahorro == "como_quedo" {
+            return Ok(());
+        }
+        let w = self.wifi.as_ref().ok_or_else(|| String::from("wifi.*: el servicio de Wi-Fi no corre"))?;
+        let de = |clave: &str, f: entorno::llamar::Fallo| format!("{}: {}", clave, f.texto);
+        if !pais.is_empty() {
+            w.pais(&pais).map_err(|f| de("wifi.pais", f))?;
+        }
+        if ahorro != "como_quedo" {
+            let nivel = wifi::mando::AHORROS.iter().position(|a| *a == ahorro).ok_or_else(|| format!("wifi.ahorro: no hay un nivel «{}»", ahorro))?;
+            w.ahorro(nivel as u32).map_err(|f| de("wifi.ahorro", f))?;
+        }
+        if encendido != "como_quedo" {
+            let mut tarjetas = w.tarjetas().map_err(|f| de("wifi.encendido", f))?;
+            // Al arrancar las tarjetas pueden estar todavía cargando su controlador.
+            for _ in 0..20 {
+                if tarjetas.iter().any(|t| t.lista) {
+                    break;
+                }
+                nv::hilo::dormir_ns(500_000_000);
+                tarjetas = w.tarjetas().map_err(|f| de("wifi.encendido", f))?;
+            }
+            for t in tarjetas.iter().filter(|t| t.lista && t.encendida != (encendido == "si")) {
+                w.encender(t.id, encendido == "si").map_err(|f| de("wifi.encendido", f))?;
+            }
+        }
+        Ok(())
+    }
+
     fn sonido(&mut self) -> Result<(), String> {
         let s = self.sonido.as_ref().ok_or_else(|| String::from("sonido.*: el servicio de sonido no corre"))?;
         let volumen = self.entero("sonido.volumen")?.min(100) as u32;
         let silencio = self.leer("sonido.silencio")? == "si";
-        let salidas = s.salidas().map_err(|e| format!("sonido: listar las salidas: {}", e.texto))?;
+        let listar = || s.salidas().map_err(|e| format!("sonido: listar las salidas: {}", e.texto));
+        let mut salidas = listar()?;
+        if !salidas.iter().any(|s| s.utilizable != 0) {
+            // Las tarjetas pueden estar todavía cargando: `REVISAR` contesta
+            // cuando terminan.
+            s.revisar().map_err(|e| format!("sonido: revisar: {}", e.texto))?;
+            salidas = listar()?;
+        }
         let mut fallos = String::new();
         for salida in salidas.iter().filter(|s| s.utilizable != 0) {
             if let Err(e) = s.volumen(salida.id, volumen) {
@@ -287,6 +355,18 @@ impl Aplicador {
             }
         }
         if fallos.is_empty() { Ok(()) } else { Err(fallos) }
+    }
+
+    fn bluetooth(&mut self) -> Result<(), String> {
+        let b = self.bluetooth.as_ref().ok_or_else(|| String::from("bluetooth.*: el servicio de Bluetooth no corre"))?;
+        let mut nombre = self.leer("bluetooth.nombre")?;
+        if nombre.is_empty() {
+            nombre = self.leer("sistema.nombre")?;
+        }
+        let fallo = |f: bluetooth::cliente::Fallo| format!("bluetooth: {}", f.texto);
+        b.nombrar(&nombre).map_err(fallo)?;
+        b.visible(self.leer("bluetooth.visible")? == "si").map_err(fallo)?;
+        b.encender(self.leer("bluetooth.encendido")? == "si").map_err(fallo)
     }
 
     fn memoria(&mut self) -> Result<(), String> {

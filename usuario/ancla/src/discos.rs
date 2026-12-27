@@ -165,6 +165,10 @@ impl Discos {
         }
     }
 
+    pub fn internos(&self) -> Option<&disco::Cliente> {
+        self.aparatos.internos.as_ref()
+    }
+
     fn quitar(&mut self, cual: impl Fn(&Puesto) -> bool) {
         let idos: Vec<u32> = self.puestos.iter().filter(|p| cual(p)).map(|p| p.id).collect();
         self.puestos.retain(|p| !idos.contains(&p.id));

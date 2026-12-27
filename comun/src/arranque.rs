@@ -8,7 +8,7 @@
 /// Firma de `InfoArranque`: "NUVAROK\0" en little endian.
 pub const FIRMA_INFO: u64 = u64::from_le_bytes(*b"NUVAROK\0");
 /// Versión del formato de `InfoArranque`. Cambia con cualquier cambio de campos.
-pub const VERSION_INFO: u32 = 2;
+pub const VERSION_INFO: u32 = 3;
 
 /// Tamaño de página base.
 pub const PAGINA: u64 = 4096;
@@ -16,7 +16,7 @@ pub const PAGINA: u64 = 4096;
 /// Máximo de regiones del mapa de memoria que se entregan.
 pub const MAX_REGIONES: usize = 512;
 /// Máximo de programas del paquete de arranque.
-pub const MAX_PROGRAMAS: usize = 56;
+pub const MAX_PROGRAMAS: usize = 120;
 /// Largo máximo del nombre de un programa del paquete de arranque.
 pub const LARGO_NOMBRE: usize = 48;
 /// Largo máximo de la línea de opciones del núcleo.

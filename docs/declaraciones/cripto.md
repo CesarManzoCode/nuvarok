@@ -34,6 +34,9 @@ zonas_protegidas:
   - ruta: usuario/cripto/src/ec.rs#Grupo
     huella: ""
     motivo: "La validación de puntos y escalares y la multiplicación sin saltos por la clave privada."
+  - ruta: usuario/cripto/src/ec.rs#sswu
+    huella: ""
+    motivo: "De un error aquí sale otra contraseña de SAE y ninguna red WPA3 abre; un salto que dependa del valor la delata."
   - ruta: usuario/cripto/src/ed25519.rs#verificar
     huella: ""
     motivo: "Las comprobaciones de codificación canónica y de orden pequeño."
@@ -50,8 +53,8 @@ zonas_protegidas:
 La caja de primitivas de cifrado del modo usuario (`usuario/cripto`), escrita
 el 2026-12-21 a partir de las especificaciones, sin copiar código
 ([D-011](../decisiones/D-011.md), [D-029](../decisiones/D-029.md)). La usan
-[cifrado](cifrado.md), [usuarios](usuarios.md), [btrfs](btrfs.md) y
-[paquetes](paquetes.md) (lo de claves públicas y AEAD, del 2026-12-22). Lo
+[cifrado](cifrado.md), [usuarios](usuarios.md), [btrfs](btrfs.md),
+[wifi-seguridad](wifi-seguridad.md) y [paquetes](paquetes.md) (lo de claves públicas y AEAD, del 2026-12-22). Lo
 aprendido está en [I-041](../investigacion/externa/I-041.md).
 
 ## Qué hace y qué promete
@@ -69,15 +72,24 @@ aprendido está en [I-041](../investigacion/externa/I-041.md).
   HMAC) y `hkdf`.
 - `gcm::Gcm` y `chacha` (ChaCha20-Poly1305): cifran en su sitio; al descifrar,
   si la etiqueta no es, no tocan nada.
-- `rsa::Publica` (PKCS#1 v1.5 y PSS, 1024 a 8192 bits), `ed25519::verificar`,
-  `ec` (P-256 y P-384: ECDSA y ECDH) y `x25519`. No firman. Puntos, escalares y
-  claves se validan.
-- `des::TripleDes`: Triple DES de tres claves en ECB, un bloque a la vez
-  (FIPS 46-3, 2026-12-27). Retirado: solo para la clave de administración de
-  PIV ([tarjetas](tarjetas.md)). No es de tiempo constante. Sin vectores en
-  [inicio](inicio.md); las tablas se cotejaron con el estándar.
+- `rsa::{Publica, Privada}` (PKCS#1 v1.5 y PSS, 1024 a 8192 bits; firmar desde
+  el 2026-12-25), `ed25519::verificar`, `ec` (P-256 y P-384: ECDSA para
+  verificar y firmar, y ECDH) y `x25519`. Puntos, escalares y claves se validan.
+- `ec::GrupoEc` (2026-12-25): sumar, multiplicar, negar, sacar la y de una x,
+  el mapa SWU simplificado y la aritmética módulo el orden, con puntos `x || y`.
+  Lo pide SAE ([wifi-seguridad](wifi-seguridad.md)).
+- `cmac`, `ccm` (nonce de 13 bytes) y `envoltura` (RFC 3394) (2026-12-25).
+- `md` (MD4 y MD5), `rc4` y `des` (2026-12-25): rotos, solo para WEP, TKIP y
+  MSCHAPv2. No se usan en nada nuevo; `Algoritmo` y `Hash` no los ofrecen.
+  `des` da además descifrado y Triple DES de tres claves (2026-12-27), solo para
+  la clave de administración de PIV ([tarjetas](tarjetas.md)).
 - `igual_constante`, `borrar`, `borrar_todo`. Las claves expandidas de `Aes`
   se borran al soltarlas.
+- `cmac::cmac` (AES-128-CMAC, RFC 4493) sobre una lista de partes, y
+  `bluetooth` (2026-12-25): las funciones del emparejamiento del Core
+  Specification 5.4 (`e`, `c1`, `s1`, `ah`, `f4`, `f5`, `f6`, `g2`, `h6`,
+  `h7`, las dos derivaciones entre transportes, la firma de ATT y ECDH P-256).
+  Todo entra y sale en el orden del aire. Escrito sin vectores: ver más abajo.
 
 El crate llega al proceso de Linux (por `usuarios` y por `archivos` y `btrfs`): lo
 nuevo no usa registros vectoriales. El flujo de AES-GCM y ChaCha20 se suma por
@@ -96,7 +108,14 @@ los motores.
 
 ## Dónde tener más cuidado
 - Lo de claves públicas, HKDF y AEAD no tiene todavía vectores en
+  [inicio](inicio.md), y `cmac` y `bluetooth` tampoco: los vectores son los del
+  RFC 4493 y los del apéndice D del volumen 3, parte H, del Core Specification.
+  Un orden de bytes equivocado no se ve hasta que un aparato rechaza el
+  emparejamiento.
   [inicio](inicio.md).
+- Lo del 2026-12-25 está escrito sin compilar ni probar; las tablas de DES sí se
+  comprobaron aparte contra dos vectores conocidos.
+- `ec::firmar` pide azar nuevo en cada firma: repetirlo delata la clave.
 - La versión por software de AES es mucho más lenta que la del procesador.
 - El borrado cubre las claves que guarda la caja; no los registros ni las
   copias que el compilador deje en la pila.

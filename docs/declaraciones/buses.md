@@ -3,7 +3,7 @@ id: buses
 tipo: declaracion
 capa: pieza
 codigo: usuario/buses
-depende_de: [comun, biblioteca, administrador, controlador, catalogo, anfitrion, aparatos, usbc, comun-periferico]
+depende_de: [comun, biblioteca, administrador, controlador, catalogo, anfitrion, aparatos, usbc, wmi, modem, comun-periferico]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-031, D-035, D-061]
 errores: [E-045, E-314]
 zonas_protegidas:
@@ -12,7 +12,7 @@ zonas_protegidas:
     motivo: "Qué puertos y memoria del chipset, fuera de los BAR, se conceden a un controlador. Conceder de más deja que un módulo escriba en registros que apagan o dañan la máquina."
   - ruta: usuario/buses/src/sondeo.rs#memorias
     huella: ""
-    motivo: "Lee direcciones de un SMBus sin saber qué hay. Solo lecturas y solo 0x50 a 0x57: tocar otras puede cambiar voltajes, proteger memorias o dejar una SPD inservible."
+    motivo: "Lee direcciones de un SMBus sin saber qué hay. Solo lecturas y solo las listadas (0x50 a 0x57, sensores de 0x18 a 0x1F y controladores ENE): tocar otras puede cambiar voltajes, proteger memorias o dejar una SPD inservible."
 ---
 
 # buses
@@ -37,14 +37,16 @@ sueltos. Investigación: [I-064](../investigacion/externa/I-064.md) y
 | `pines` | un controlador GPIO como fuente de interrupciones del núcleo |
 | `espacios` | los espacios GeneralPurposeIo y GenericSerialBus del AML |
 | `lineas` | las líneas GPIO, para el ACPI, el AML y las interrupciones |
-| `sondeo` | las memorias SPD de los SMBus |
+| `sondeo` | memorias SPD, sus sensores y los controladores de luces de los SMBus |
 | `concesion` | los registros del chipset que no están en un BAR |
 | `enlace_usbc` | da a `usbc` ([usbc](usbc.md)) sus aparatos |
+| `plataforma` | la familia [plataforma](plataforma.md), en su propio hilo |
+| `modem` | la familia [modem](modem.md): los módems celulares, en su propio hilo |
 | `periferico` | la familia `periferico`: servicio (`mod`, `atender`), protocolo (`codigo`) y cliente (`cliente`, `remoto`) |
 
 ### Cuándo corre
-Solo si la lista del administrador tiene un aparato que el catálogo da a `buses` o
-`usbc` (`Cuando::ConAparato` en [anfitrion](anfitrion.md)). Pide los recursos `puertos` y
+Solo si la lista del administrador tiene un aparato que el catálogo da a una de sus
+familias (`Cuando::ConAparato` en [anfitrion](anfitrion.md)). Pide los recursos `puertos` y
 `memoria-chipset`; sin ellos solo faltan los SMBus que los usan.
 
 ### Lo que publica
@@ -55,6 +57,7 @@ Solo si la lista del administrador tiene un aparato que el catálogo da a `buses
 | puerto serie sin nada | `serie:<controlador>/<lugar>` | `serie/puerto` |
 | función SDIO, virtio, VMBus | `sdio:`, `virtio:`, `vmbus:` | sus identificadores |
 | memoria SPD | `i2c:<controlador>/<lugar>/<dirección>` | `i2c/spd5118`, `i2c/ee1004`, `i2c/spd` |
+| sensor de una DDR3 o DDR4, y luces ENE, del SMBus del chipset | igual | `i2c/jc42`, `i2c/ene-rgb` |
 
 - La dirección, la velocidad, la selección y el modo salen del `_CRS`; un cliente solo
   habla con su aparato. Su manija del ACPI va con él, y se enciende (D0) al abrirlo.
@@ -74,12 +77,20 @@ suelta y se vuelve a pedir.
 ### Concesión
 Un controlador PCI que en el catálogo figura también como `pci-puertos/vvvv:dddd` recibe
 `AparatoModulo::Otro` con un `PciConcedido`. Se conceden: 0xCD6 (2 puertos), un bloque
-de 9 puertos desde 0x400 fuera de la configuración PCI, y 4 KiB en 0xFED80000.
+de 9 puertos desde 0x400 fuera de la configuración PCI, y 4 KiB en 0xFED80000. El recurso de
+puertos se copia: cada puerto se habilita una vez y se cuenta quién lo usa.
+
+La familia `plataforma` publica además lo que no declara ningún bus: Super I/O, WDAT, el TCO
+de AMD o de Intel, el BMC que solo dice SMBIOS y la temperatura de Intel, cada uno con solo sus
+puertos y páginas. El sondeo no toca las direcciones que el ACPI ya reclama en ese bus.
 
 ### Órdenes
 `Cliente::estado()` y `Cliente::orden("<familia> <orden>")`: `buses lista`,
 `buses diario <controlador>`, `buses recuperar <controlador>`; las de `usbc` las lista
-`usbc ayuda`.
+`usbc ayuda` y las de `plataforma`, `plataforma ayuda`.
+
+`Cliente::conectar_familia(nombre)` da una conexión propia con una familia que tenga
+protocolo (hoy `plataforma`).
 
 ### Periféricos
 - Sus controladores son módulos `ctl-periferico-*`; cada uno ofrece funciones de una clase
@@ -99,8 +110,8 @@ de 9 puertos desde 0x400 fuera de la configuración PCI, y 4 KiB en 0xFED80000.
 `periferico lista`, `negar`, `permitir`, `cancelar <nombre>`, `diario <nombre>`.
 
 ### Cómo se agrega una familia
-Un archivo con un tipo que implemente `Hospedada`, su línea en `FAMILIAS` y su nombre en
-`familias` del manejador `buses` de `anfitrion`. Thunderbolt va en `thunderbolt.rs`.
+Un archivo con un tipo que implemente `Hospedada` (y `conectar` si tiene protocolo), su línea
+en `FAMILIAS` y su nombre en `familias` del manejador `buses` de `anfitrion`. Thunderbolt va en `thunderbolt.rs`.
 
 ## Se toca libremente
 Textos, órdenes, plazos y las familias alojadas.

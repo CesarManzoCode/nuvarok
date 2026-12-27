@@ -96,6 +96,8 @@ pub trait Hospedada {
     fn orden(&mut self, _linea: &str, responder: Responder) {
         responder.dar("esta familia no tiene órdenes");
     }
+    /// Una conexión con su protocolo propio; sin él, se cierra.
+    fn conectar(&mut self, _canal: Canal) {}
     /// Una operación del protocolo que es de una familia (abrir un periférico).
     /// `limite`: las clases que la conexión puede tocar, si está limitada. Con
     /// `None` la atendió; si no es suya, devuelve lo que recibió.
@@ -120,7 +122,10 @@ pub struct Alojada {
 pub static FAMILIAS: &[Alojada] = &[
     Alojada { nombre: "buses", crear: crate::equipo::crear },
     Alojada { nombre: "usbc", crear: crate::enlace_usbc::crear },
+    // Antes que thunderbolt, que se queda con el recurso del ACPI.
+    Alojada { nombre: "plataforma", crear: crate::plataforma::crear },
     Alojada { nombre: "thunderbolt", crear: crate::thunderbolt::crear },
+    Alojada { nombre: "modem", crear: crate::modem::crear },
     // Detrás de `buses`: lo que cuelga de un bus duerme antes que él.
     Alojada { nombre: "periferico", crear: crate::periferico::crear },
 ];

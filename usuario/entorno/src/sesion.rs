@@ -35,15 +35,22 @@ pub const ESCRITORIO: &str = "escritorio";
 pub const LINUX: &str = "linux";
 /// Conexión con el servicio de distribuciones (`distribuciones::Distribuciones`).
 pub const DISTRIBUCIONES: &str = "distribuciones";
+/// Conexión con el servicio de impresión (`impresion::Cliente`); se pide con
+/// `sistema.canal`.
+pub const IMPRESION: &str = "impresion";
 /// Solo `linux.elf` y `distribuciones.elf`: conexión con `red`; y solo
 /// `linux.elf`: conexión con `sonido`.
 pub const RED: &str = "red";
 pub const SONIDO: &str = "sonido";
+/// Se pide al `sistema` (`CANAL`): conexión con `wifi`.
+pub const WIFI: &str = "wifi";
 /// Canal con un solo mensaje: los argumentos (`Escritor::textos`).
 pub const ARGUMENTOS: &str = "argumentos";
 /// Solo `escritorio.elf`: conexiones con `video` y con `usb`.
 pub const VIDEO: &str = "video";
 pub const USB: &str = "usb";
+/// `entrada`: se lee como `usb` (su vista básica); sin él se usa `USB`.
+pub const ENTRADA: &str = "entrada";
 
 /// Las conexiones de un programa de la sesión.
 #[derive(Debug)]

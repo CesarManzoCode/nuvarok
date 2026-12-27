@@ -1,0 +1,29 @@
+[package]
+name = "wifi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+path = "src/lib.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "wifi"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+comun = { path = "../../comun" }
+biblioteca = { path = "../biblioteca" }
+administrador = { path = "../administrador" }
+archivos = { path = "../archivos" }
+controlador = { path = "../controlador" }
+cripto = { path = "../cripto" }
+entorno = { path = "../entorno" }
+paquetes = { path = "../paquetes" }
+red = { path = "../red" }
+wifi-80211 = { path = "../wifi-80211" }
+wifi-seguridad = { path = "../wifi-seguridad" }

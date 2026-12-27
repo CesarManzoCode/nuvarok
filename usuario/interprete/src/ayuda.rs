@@ -49,13 +49,51 @@ pub static ORDENES: &[Ficha] = &[
     ficha!("formatear", [], "discos", "da formato a una partición (se pierde lo que tenga)", "formatear <ext4|ntfs> <disco> <número> [etiqueta]", ["super-sudo formatear ext4 1 3 RESPALDO"]),
     ficha!("montar", [], "discos", "monta una partición en un directorio", "montar <disco> <número> <punto> [formato] [-l]", ["super-sudo montar 1 3 /respaldo", "super-sudo montar 1 3 /respaldo ext4 -l"]),
     ficha!("desmontar", [], "discos", "desmonta", "desmontar <punto>", ["super-sudo desmontar /respaldo"]),
+    ficha!("unidades", [], "discos", "las unidades de CD, DVD y Blu-ray, de cinta y los cambiadores", "unidades", ["unidades"]),
+    ficha!("expulsar", ["eject"], "discos", "desmonta y saca el disco óptico, o cierra la bandeja", "expulsar [unidad] [--cerrar]\n     (el disco que se pone aparece solo en /discos)", ["expulsar", "expulsar 2 --cerrar"]),
+    ficha!(
+        "optica",
+        [],
+        "discos",
+        "mira, copia y extrae el audio de un disco óptico",
+        "optica ver | copiar <imagen> | audio <carpeta> [pista] | bloquear | soltar | velocidad <kB/s>   [--unidad n]",
+        ["super-sudo optica ver", "optica copiar disco.iso", "super-sudo optica audio musica"]
+    ),
+    ficha!(
+        "grabar",
+        [],
+        "discos",
+        "graba un CD, DVD o Blu-ray",
+        "grabar datos <imagen> | audio <pista.wav…> | borrar [--completo] | formatos | formatear <número>\n     [--unidad n] [--simular] [--seguir] [--verificar] [--dentro] [--velocidad kB/s]\n     (--seguir deja el disco abierto a otra sesión; --dentro no lo expulsa al terminar)",
+        ["super-sudo grabar datos disco.iso --verificar", "super-sudo grabar audio 1.wav 2.wav", "super-sudo grabar borrar"]
+    ),
+    ficha!(
+        "cinta",
+        [],
+        "discos",
+        "maneja una unidad de cinta",
+        "cinta ver | alertas | rebobinar | cargar | expulsar | bloquear | soltar | final | ir <bloque> [partición]\n     cinta saltar bloques|marcas <n> | marcas <n> | borrar [--completo] | comprimir si|no\n     cinta leer <archivo> | escribir <archivo>   [--bloque bytes]\n     cinta cifrar <algoritmo> [nombre] | descifrar <algoritmo> | sin-cifrar <algoritmo>   [--unidad n]",
+        ["super-sudo cinta ver", "super-sudo cinta escribir respaldo.tar", "super-sudo cinta saltar marcas -1"]
+    ),
+    ficha!(
+        "cambiador",
+        [],
+        "discos",
+        "mueve cartuchos en una biblioteca o un cargador",
+        "cambiador ver | inventariar | mover <de> <a> | intercambiar <de> <a> <lo que había a>   [--unidad n]",
+        ["super-sudo cambiador ver", "super-sudo cambiador mover 1000 1"]
+    ),
     ficha!("programas", [], "programas", "los programas que se pueden lanzar", "programas", ["programas"]),
     ficha!("lanzar", [], "programas", "corre un programa (--aparte: sin esperarlo)", "lanzar [--aparte] programa [argumentos…]", ["lanzar aplicaciones"]),
     ficha!("procesos", ["ps"], "programas", "lo que corre en esta sesión", "procesos", ["procesos"]),
     ficha!("terminar", ["kill"], "programas", "termina un proceso", "terminar <id>", ["terminar 12"]),
     ficha!("linux", [], "programas", "corre una orden de una distribución de Linux concreta", "linux <distribucion> <orden…>\n     (sin «linux», una orden que Nuvarok no tiene se busca en las distribuciones instaladas)", ["linux arch pacman -S htop", "sudo linux debian apt install htop"]),
     ficha!("distribuciones", [], "programas", "las distribuciones de Linux y sus gestores de paquetes", "distribuciones [lista] | instalar <id> | quitar <id>\n     (la primera es libre; otra más y quitar piden el super sudo)", ["distribuciones", "distribuciones instalar arch", "super-sudo distribuciones instalar debian"]),
+    ficha!("impresora", [], "impresión", "impresoras, escáneres y trabajos; «impresora ayuda» dice todo", "impresora <orden…>", ["impresora buscar", "impresora impresoras", "impresora agregar ipp://impresora.local/ipp/print", "impresora trabajos"]),
+    ficha!("imprimir", ["lp"], "impresión", "imprime archivos", "imprimir [impresora=] [copias=] [papel=] [color=si|no] [duplex=no|largo|corto] archivo…", ["imprimir carta.txt", "imprimir impresora=oficina copias=2 plano.pdf"]),
+    ficha!("escanear", [], "impresión", "escanea a un archivo (una página por archivo si son varias)", "escanear destino [escaner=] [fuente=plana|alimentador|doble] [color=color|gris|bn] [ppp=] [vista_previa]", ["escanear foto", "escanear acta.pdf fuente=alimentador"]),
     ficha!("estado", [], "equipo", "memoria, procesador y tiempo encendido", "estado", ["estado"]),
+    ficha!("pantallas", ["monitores"], "equipo", "las gráficas y los monitores, con sus modos", "pantallas [monitor]\n     (cómo va cada uno se decide con «configuracion fijar pantalla.monitores …»)", ["pantallas", "pantallas HDMI-1"]),
     ficha!("fecha", ["date"], "equipo", "fecha y hora en su zona", "fecha", ["fecha"]),
     ficha!("apagar", ["poweroff"], "equipo", "apaga la máquina", "apagar", ["apagar"]),
     ficha!("reiniciar", ["reboot"], "equipo", "reinicia", "reiniciar", ["reiniciar"]),
@@ -64,6 +102,15 @@ pub static ORDENES: &[Ficha] = &[
     ficha!("escritorio", [], "equipo", "entra al escritorio", "escritorio", ["escritorio"]),
     ficha!("instalar", [], "equipo", "vuelve a la pregunta de instalación", "instalar", ["instalar"]),
     ficha!("actualizar", [], "equipo", "pone otra versión de Nuvarok en el disco donde está instalado; lo suyo no cambia", "actualizar [imagen]\n     (sin imagen, la versión que está corriendo desde otro disco)", ["actualizar ~/nuvarok.img", "actualizar"]),
+    ficha!("entrada", [], "equipo", "mandos, volantes y receptores: verlos, emparejar, giro y SmartShift", "entrada [estado | emparejar N [segundos] | desemparejar N | giro N grados | embrague N 0..255 | poner clave=valor]", ["entrada", "entrada emparejar 3 30", "entrada giro 5 900", "entrada poner volante.giro=540"]),
+    ficha!(
+        "wifi",
+        [],
+        "equipo",
+        "redes Wi-Fi: verlas, conectarse, guardarlas y compartir la conexión",
+        "wifi [estado|detalles|tarjetas|encender|apagar|buscar|redes|desconectar|guardadas] [--tarjeta wifi0]\n     wifi conectar <red> [--oculta] [--mostrar] [--no-guardar] [--preguntar] [--abierta|--wep] [--banda 2|5|6] [--bssid mac]\n       802.1X: --usuario u [--anonima u] [--metodo auto|tls|ttls|peap] [--interno mschapv2|pap|gtc|md5]\n       [--certificado archivo.pem] [--raices archivo.pem] [--servidor nombre] [--huella sha256]\n     wifi olvidar <red> | prioridad <red> <n> | auto <red> si|no | medida <red> si|no | mac <red> aleatoria|fabrica\n     wifi ip <red> auto | <dirección/bits> [puerta]      wifi dns <red> auto | <dirección…>\n     wifi punto iniciar <nombre> [--mostrar] [--abierta] [--oculta] [--aislar] [--banda b] [--canal MHz] [--ancho MHz] [--seguridad wpa2+wpa3|wpa2|wpa3]\n     wifi punto parar | estaciones | expulsar <mac>\n     wifi pais [XX|auto]      wifi ahorro apagado|normal|maximo",
+        ["wifi buscar", "wifi conectar casa", "wifi conectar oficina --usuario ana --huella …", "wifi punto iniciar mired"]
+    ),
     ficha!("limpiar", ["clear"], "equipo", "limpia la pantalla", "limpiar", ["limpiar"]),
     ficha!("ayuda", ["help"], "equipo", "esta ayuda", "ayuda [orden]", ["ayuda", "ayuda buscar"]),
 ];

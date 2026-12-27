@@ -64,6 +64,10 @@ pub struct Descriptor {
     pub largo_maximo: usize,
     /// Aplicaciones de nivel superior: (página, uso).
     pub aplicaciones: Vec<(u16, u16)>,
+    /// Los LED de los informes de salida: (número de informe, bit, uso).
+    pub luces: Vec<(u8, u32, u16)>,
+    /// Bits de cada informe de salida.
+    salidas: Vec<(u8, u32)>,
 }
 
 /// Lo que dice un reporte.
@@ -185,6 +189,21 @@ pub fn parsear(bytes: &[u8]) -> Option<Descriptor> {
                             agregar_campo(&mut d, &global, &local, inicio, sin_signo);
                         }
                     }
+                    0x9 => {
+                        let i = match d.salidas.iter().position(|(i, _)| *i == global.id) {
+                            Some(i) => i,
+                            None => {
+                                d.salidas.push((global.id, 0));
+                                d.salidas.len() - 1
+                            }
+                        };
+                        let inicio = d.salidas[i].1;
+                        d.salidas[i].1 = inicio.saturating_add(global.tamano.saturating_mul(global.cantidad));
+                        // Datos variables de un bit: cada uno puede ser un LED.
+                        if sin_signo & 3 == 2 && global.tamano == 1 {
+                            agregar_luces(&mut d, &global, &local, inicio);
+                        }
+                    }
                     0xa => {
                         if profundidad == 0 && sin_signo == 1 {
                             let uso = local.usos.first().copied().or(local.uso_min).unwrap_or(0);
@@ -231,6 +250,25 @@ pub fn parsear(bytes: &[u8]) -> Option<Descriptor> {
         return None;
     }
     Some(d)
+}
+
+/// La página de uso de los LED.
+const PAGINA_LED: u16 = 0x08;
+/// Elementos de un campo de luces que se miran como mucho.
+const MAX_LUCES: u32 = 64;
+
+fn agregar_luces(d: &mut Descriptor, global: &Global, local: &Local, inicio: u32) {
+    for i in 0..global.cantidad.min(MAX_LUCES) {
+        let uso = match (local.usos.get(i as usize), local.uso_min) {
+            (Some(&u), _) => u,
+            (None, Some(minimo)) => minimo.saturating_add(i).min(local.uso_max.unwrap_or(minimo)),
+            (None, None) => continue,
+        };
+        let pagina = if uso > 0xffff { (uso >> 16) as u16 } else { global.pagina };
+        if pagina == PAGINA_LED && d.luces.len() < MAX_LUCES as usize {
+            d.luces.push((global.id, inicio.saturating_add(i), uso as u16));
+        }
+    }
 }
 
 fn agregar_campo(d: &mut Descriptor, global: &Global, local: &Local, inicio: u32, banderas: u32) {
@@ -302,6 +340,27 @@ impl Descriptor {
             if self.tiene_raton() { ", ratón" } else { "" },
             if self.tiene_consumidor() { ", control del consumidor" } else { "" },
         )
+    }
+
+    /// El informe de salida que enciende las luces de `luces` (bit 0 = uso 1):
+    /// su número y sus bytes enteros, con el número delante si los hay.
+    pub fn informe_de_luces(&self, luces: u8) -> Option<(u8, Vec<u8>)> {
+        let id = self.luces.first()?.0;
+        let bits = self.salidas.iter().find(|s| s.0 == id)?.1;
+        let desde = usize::from(self.con_ids);
+        let largo = (bits as usize).div_ceil(8).min(64) + desde;
+        let mut informe = alloc::vec![0u8; largo];
+        if self.con_ids {
+            *informe.first_mut()? = id;
+        }
+        for &(_, bit, uso) in self.luces.iter().filter(|l| l.0 == id && (1..=5).contains(&l.2)) {
+            if luces & (1 << (uso - 1)) != 0
+                && let Some(b) = informe.get_mut(desde + (bit / 8) as usize)
+            {
+                *b |= 1 << (bit % 8);
+            }
+        }
+        Some((id, informe))
     }
 
     /// Decodifica un reporte de entrada. `None` si no sirve (largo cero,

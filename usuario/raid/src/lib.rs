@@ -7,6 +7,7 @@
 //!
 //! - `reconocer` dice si un aparato es miembro de un conjunto y de cuál.
 //! - `crear` hace un conjunto nuevo y `armar` junta los miembros de uno.
+//! - `firmware` lee los volúmenes que hizo el firmware de la máquina.
 //! - `Conjunto` es a su vez un `AparatoBloques`; sus operaciones (fallar,
 //!   quitar, agregar, avanzar, comprobar, crecer, detener) están en él.
 
@@ -16,6 +17,7 @@ extern crate alloc;
 
 mod armado;
 mod conjunto;
+pub mod firmware;
 mod geometria;
 mod mapabits;
 mod miembro;

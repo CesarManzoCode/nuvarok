@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 
 use controlador::{Causa, Fallo};
 use cripto::aes::Aes;
-use cripto::des::TripleDes;
+use cripto::des;
 
 use crate::{
     CAMBIAR_REFERENCIA, GENERAR_PAR, PLAZO_GENERAR_MS, PLAZO_MS, REPONER_INTENTOS, Tarjeta, VERIFICAR, fallo_estado, intentos, tlv,
@@ -55,8 +55,16 @@ impl Administracion {
 }
 
 enum Cifra {
-    Des(TripleDes),
+    Des([u8; 24]),
     Aes(Aes),
+}
+
+impl Drop for Cifra {
+    fn drop(&mut self) {
+        if let Cifra::Des(clave) = self {
+            cripto::borrar(clave);
+        }
+    }
 }
 
 impl Cifra {
@@ -64,9 +72,11 @@ impl Cifra {
         if clave.len() != algoritmo.largo() {
             return Err(Fallo::nuevo(Causa::Argumento, format!("la clave de administración mide {} bytes", algoritmo.largo())));
         }
-        let mal = |e| Fallo::nuevo(Causa::Argumento, format!("clave de administración: {}", e));
+        let mal = |e: cripto::ErrorCripto| Fallo::nuevo(Causa::Argumento, format!("clave de administración: {}", e));
         Ok(match algoritmo {
-            Administracion::TripleDes => Cifra::Des(TripleDes::nuevo(clave).map_err(mal)?),
+            Administracion::TripleDes => {
+                Cifra::Des(clave.try_into().map_err(|_| Fallo::nuevo(Causa::Argumento, "la clave de Triple DES mide 24 bytes"))?)
+            }
             _ => Cifra::Aes(Aes::nuevo(clave).map_err(mal)?),
         })
     }
@@ -82,10 +92,9 @@ impl Cifra {
     fn operar(&self, datos: &[u8], descifrar: bool) -> Result<Vec<u8>, Fallo> {
         let mal = || Fallo::protocolo("la tarjeta mandó un bloque de mal tamaño");
         match self {
-            Cifra::Des(c) => {
-                let mut b: [u8; 8] = datos.try_into().map_err(|_| mal())?;
-                if descifrar { c.descifrar_bloque(&mut b) } else { c.cifrar_bloque(&mut b) }
-                Ok(b.to_vec())
+            Cifra::Des(clave) => {
+                let b: &[u8; 8] = datos.try_into().map_err(|_| mal())?;
+                Ok(if descifrar { des::descifrar_triple(clave, b) } else { des::cifrar_triple(clave, b) }.to_vec())
             }
             Cifra::Aes(c) => {
                 let mut b: [u8; 16] = datos.try_into().map_err(|_| mal())?;

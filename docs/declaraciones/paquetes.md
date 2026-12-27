@@ -29,8 +29,8 @@ zonas_protegidas:
 Lo que hace falta para bajar una distribución sin fiarse de la red (`usuario/paquetes`),
 escrita el 2026-12-22 a partir de las especificaciones, sin copiar código
 ([D-011](../decisiones/D-011.md), [D-029](../decisiones/D-029.md)). Es una biblioteca:
-no instala, no toca discos ni red; los bytes los entrega quien la usa. La usa
-[distribuciones](distribuciones.md).
+no instala, no toca discos ni red; los bytes los entrega quien la usa. La usan
+[distribuciones](distribuciones.md) y [wifi-seguridad](wifi-seguridad.md).
 
 ## Qué hace y qué promete
 Todo en flujo sobre el rasgo `Leer` (`Ok(0)` es el fin); TLS sobre `Transporte`
@@ -49,6 +49,12 @@ Todo en flujo sobre el rasgo `Leer` (`Ok(0)` es el fin); TLS sobre `Transporte`
   AES-GCM y ChaCha20-Poly1305); `recibir`, `mandar`, `cerrar`; también es `Leer` y
   `Transporte`. `Config::semilla` son 32 bytes de `azar_obtener`, nuevos cada vez.
   Ofrece `http/1.1` por ALPN. Un corte sin `close_notify` es `Cortado`.
+- `tls::Conexion::conectar_con(…, &Opciones)` (2026-12-25), para 802.1X
+  ([wifi-seguridad](wifi-seguridad.md)): de qué se fía (`Confianza`: nombre, solo la
+  raíz, una huella o nada), `Identidad` de cliente (PEM o DER; RSA, P-256 y P-384) y
+  el ALPN; `exportar` saca claves de la sesión y `huella` dice qué certificado llegó.
+  `conectar` sigue igual: siempre comprueba cadena y nombre. Las claves cifradas con
+  contraseña y PKCS#12 no se leen (`ErrorIdentidad`).
 - `x509::Raices`: `agregar_der`, `agregar_pem`. La cadena se comprueba contra ellas:
   firmas, fechas, nombre (también direcciones IP), usos, largo de ruta y restricciones
   de nombres. No consulta revocación (CRL ni OCSP).

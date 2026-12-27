@@ -30,7 +30,7 @@ use comun::aparatos_acpi::{PedidoEspacio, RespuestaEspacio, clase_recurso, orden
 use comun::llamadas::{Instante, MANIJA_INVALIDA, mapeo, valor_acpi};
 
 use crate::llamada::{self, Bruta, Error};
-use crate::manija::{Canal, EntregaAcpi, Interrupcion, Memoria, Puerto, Recurso};
+use crate::manija::{Canal, DominioDma, EntregaAcpi, Interrupcion, Memoria, Puerto, Recurso};
 
 /// Búfer inicial de un resultado. Si no cabe no se repite el método (ya
 /// corrió): `evaluar_con_capacidad` permite pedir más desde el principio.
@@ -297,6 +297,12 @@ impl AparatoAcpi {
     pub fn duplicar(&self) -> Result<AparatoAcpi, Error> {
         let entrega = EntregaAcpi::desde_manija(self.entrega.duplicar_igual()?);
         Ok(AparatoAcpi { entrega, info: self.info.clone() })
+    }
+
+    /// Dominio de DMA del aparato: traducido si la IOMMU lo nombra; si no, sus
+    /// direcciones de bus son las físicas.
+    pub fn dominio_dma(&self) -> Result<DominioDma, Error> {
+        Ok(tomar!(DominioDma, llamada::aparato_dominio_dma(self.bruta())?))
     }
 
     // --- Métodos ------------------------------------------------------------

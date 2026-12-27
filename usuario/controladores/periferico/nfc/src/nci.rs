@@ -81,7 +81,7 @@ struct Interno {
 }
 
 fn pausa(ms: u32) {
-    controlador::espera::pausa_ms(ms);
+    controlador::espera::pausa_ms(u64::from(ms));
 }
 
 impl Interno {
@@ -236,7 +236,9 @@ impl Interno {
                 let (uid, r) = r.split_at_checked(usize::from(largo))?;
                 e.atq = alloc::vec![a, b];
                 e.uid = uid.to_vec();
-                if let [1.., sak, ..] = *r {
+                if let [n, sak, ..] = *r
+                    && n > 0
+                {
                     e.sak = alloc::vec![sak];
                 }
             }
