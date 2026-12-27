@@ -26,3 +26,4 @@ red = { path = "../red" }
 cripto = { path = "../cripto" }
 paquetes = { path = "../paquetes" }
 impresion-formatos = { path = "../impresion-formatos" }
+rasterizar = { path = "../rasterizar" }

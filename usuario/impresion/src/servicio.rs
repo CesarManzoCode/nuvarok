@@ -344,7 +344,15 @@ fn atender_cola(c: Arc<Compartido>, nombre: String) {
         };
         let mut avisar = |m: &str| {
             if let Ok(t) = c.estado.tomar().cola.trabajo(id) {
-                t.mensaje = String::from(m);
+                match m.strip_prefix("aviso: ") {
+                    Some(a) => {
+                        eprintln!("impresion: el trabajo {}: {}", id, a);
+                        if t.avisos.len() < 16 && !t.avisos.iter().any(|x| x == a) {
+                            t.avisos.push(String::from(a));
+                        }
+                    }
+                    None => t.mensaje = String::from(m),
+                }
             }
         };
         let resultado = trabajos::imprimir(&impresora, c.red.clone(), &encargo, &mut avisar);

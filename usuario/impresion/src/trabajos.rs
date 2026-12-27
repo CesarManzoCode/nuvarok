@@ -8,12 +8,14 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use biblioteca as nv;
-use impresion_formatos::{Codificador, Lenguaje, Opciones, Pagina, texto};
+use impresion_formatos::{Codificador, Lenguaje, Opciones, Pagina, Papel, Pixel, texto};
 use nv::tiempo::{Duracion, Instante};
+use rasterizar::documento::Tipo;
+use rasterizar::hoja::Papel as Hoja;
 use red::cliente::Cliente as Red;
 
 use crate::guardado::TrabajoGuardado;
-use crate::documento::{Documento, Salida};
+use crate::documento::{Documento, MAX_DOCUMENTO, Salida};
 use crate::equipos::{Camino, Impresora, puerta_de_red, puerta_de_usb};
 use crate::flujo::{Flujo, PLAZO_LARGO, PLAZO_NORMAL, TcpFlujo};
 use crate::ipp::{self, Capacidades, Progreso, Puerta};
@@ -76,7 +78,7 @@ fn reconocer(d: &Documento) -> Formato {
     let tipo = |t: &str| Formato::Tipo(String::from(t));
     if p.starts_with(b"%PDF-") {
         tipo("application/pdf")
-    } else if p.starts_with(b"%!") {
+    } else if p.starts_with(b"%!") || p.starts_with(&[0xC5, 0xD0, 0xD3, 0xC6]) {
         tipo("application/postscript")
     } else if p.starts_with(b"RaS2") {
         tipo("image/pwg-raster")
@@ -103,6 +105,8 @@ pub struct Trabajo {
     pub situacion: Situacion,
     /// Lo que pasa ahora («sin papel», «en la impresora»).
     pub mensaje: String,
+    /// Lo que no salió como debía al dibujarlo; se queda al terminar.
+    pub avisos: Vec<String>,
     pub cancelado: Arc<AtomicBool>,
     /// La conexión que lo está entregando.
     pub de: u64,
@@ -121,6 +125,9 @@ impl Trabajo {
         );
         if !self.mensaje.is_empty() {
             s.push_str(&format!(" ({})", self.mensaje));
+        }
+        for a in &self.avisos {
+            s.push_str(&format!(" [aviso: {}]", a));
         }
         s
     }
@@ -154,6 +161,7 @@ impl Cola {
             documento: Documento::default(),
             situacion: Situacion::Recibiendo,
             mensaje: String::new(),
+            avisos: Vec::new(),
             cancelado: Arc::new(AtomicBool::new(false)),
             de,
             guardado: false,
@@ -308,16 +316,91 @@ fn codificar(e: &Encargo, pagina: Pagina, lenguaje: Lenguaje, opciones: Opciones
     volcar(salida, &mut buf, true)
 }
 
+/// Los puntos por pulgada a que se dibuja para un lenguaje: los de la impresora
+/// más cercanos a 300, o los propios de las de tiques y etiquetas.
+fn ppp_de(l: Lenguaje, c: Option<&Capacidades>) -> u32 {
+    let de = |v: &[u32]| v.iter().copied().min_by_key(|r| r.abs_diff(300));
+    let suyos = match (l, c) {
+        (Lenguaje::Pwg, Some(c)) => de(&c.ppp_pwg),
+        (Lenguaje::Urf, Some(c)) => de(&c.ppp_urf),
+        _ => None,
+    };
+    suyos.unwrap_or(match l {
+        Lenguaje::EscPos | Lenguaje::Zpl | Lenguaje::Epl => 203,
+        Lenguaje::EscP => 360,
+        _ => 300,
+    })
+}
+
+/// El papel en píxeles; en los rollos, el ancho que la cabeza imprime.
+fn hoja_de(papel: Papel, ppp: u32) -> Hoja {
+    let (ancho, alto) = match papel {
+        Papel::Rollo80 => ((7200 * ppp) / 2540, 0),
+        Papel::Rollo58 => ((4800 * ppp) / 2540, 0),
+        p => p.pixeles(ppp),
+    };
+    Hoja { ancho: ancho as usize, alto: alto as usize, ppp_x: f64::from(ppp), ppp_y: f64::from(ppp) }
+}
+
+/// Dibuja el documento y lo manda como páginas de píxeles.
+fn dibujar(
+    e: &Encargo,
+    tipo: Tipo,
+    lenguaje: Lenguaje,
+    ppp: u32,
+    opciones: Opciones,
+    salida: &mut dyn Salida,
+    avisos: &mut Vec<String>,
+) -> Result<(), String> {
+    let datos = e.documento.junto(MAX_DOCUMENTO)?;
+    let gris = !(opciones.color && lenguaje.color());
+    let mut c = Codificador::nuevo(lenguaje, opciones);
+    let mut buf = Vec::new();
+    let mut entregar = |hoja: &rasterizar::lienzo::Lienzo| -> Result<bool, String> {
+        let pagina = Pagina {
+            ancho: hoja.ancho() as u32,
+            alto: hoja.alto() as u32,
+            ppp,
+            pixel: if hoja.gris() { Pixel::Gris8 } else { Pixel::Rgb8 },
+        };
+        c.empezar_pagina(pagina, &mut buf).map_err(|x| x.to_string())?;
+        for y in 0..hoja.alto() {
+            if e.cancelado.load(Ordering::Acquire) {
+                return Err(String::from("cancelado"));
+            }
+            c.fila(hoja.fila(y), &mut buf).map_err(|x| x.to_string())?;
+            volcar(salida, &mut buf, false)?;
+        }
+        c.terminar_pagina(&mut buf).map_err(|x| x.to_string())?;
+        Ok(true)
+    };
+    for a in rasterizar::documento::dibujar(datos, tipo, hoja_de(opciones.papel, ppp), gris, &mut entregar)? {
+        if !avisos.contains(&a) {
+            avisos.push(a);
+        }
+    }
+    c.terminar(&mut buf).map_err(|x| x.to_string())?;
+    volcar(salida, &mut buf, true)
+}
+
 /// Qué se hace con el documento.
 #[derive(Clone, Copy)]
 enum Conversion {
     Ninguna,
     Texto(Lenguaje),
     Imagen(Pagina, Lenguaje),
+    /// Se dibuja por programa, a esos puntos por pulgada.
+    Dibujo(Tipo, Lenguaje, u32),
 }
 
 impl Conversion {
-    fn escribir(self, e: &Encargo, opciones: Opciones, salida: &mut dyn Salida) -> Result<(), String> {
+    fn escribir(
+        self,
+        e: &Encargo,
+        opciones: Opciones,
+        salida: &mut dyn Salida,
+        avisos: &mut Vec<String>,
+    ) -> Result<(), String> {
         match self {
             Conversion::Ninguna => {
                 for t in e.documento.trozos() {
@@ -334,6 +417,7 @@ impl Conversion {
                 salida.poner(&bytes)
             }
             Conversion::Imagen(p, l) => codificar(e, p, l, opciones, salida),
+            Conversion::Dibujo(tipo, l, ppp) => dibujar(e, tipo, l, ppp, opciones, salida, avisos),
         }
     }
 
@@ -342,7 +426,9 @@ impl Conversion {
         let sin_copias = match self {
             Conversion::Ninguna => true,
             Conversion::Texto(l) => l == Lenguaje::Pdf,
-            Conversion::Imagen(_, l) => matches!(l, Lenguaje::Urf | Lenguaje::Pdf | Lenguaje::EscP),
+            Conversion::Imagen(_, l) | Conversion::Dibujo(_, l, _) => {
+                matches!(l, Lenguaje::Urf | Lenguaje::Pdf | Lenguaje::EscP)
+            }
         };
         if sin_copias { copias.max(1) } else { 1 }
     }
@@ -375,6 +461,8 @@ fn plan_ipp(i: &Impresora, c: &Capacidades, e: &Encargo) -> Result<(Conversion, 
         Formato::Tipo(t) => {
             if c.admite(t) || t == "application/octet-stream" {
                 Ok((Conversion::Ninguna, t.clone(), o))
+            } else if let Some(tipo) = Tipo::de_mime(t) {
+                dibujo_ipp(i, c, tipo, o)
             } else {
                 Err(format!("la impresora no admite {}; admite: {}", t, c.formatos.join(" ")))
             }
@@ -383,11 +471,10 @@ fn plan_ipp(i: &Impresora, c: &Capacidades, e: &Encargo) -> Result<(Conversion, 
             if c.admite("text/plain") {
                 return Ok((Conversion::Ninguna, String::from("text/plain"), o));
             }
-            let l = CON_TEXTO
-                .into_iter()
-                .find(|l| l.mime().is_some_and(|m| c.admite(m)))
-                .ok_or_else(|| String::from("esta impresora solo admite imágenes ya compuestas: mande formato=pixeles"))?;
-            Ok((Conversion::Texto(l), l.mime().unwrap_or_default().to_string(), o))
+            match CON_TEXTO.into_iter().find(|l| l.mime().is_some_and(|m| c.admite(m))) {
+                Some(l) => Ok((Conversion::Texto(l), l.mime().unwrap_or_default().to_string(), o)),
+                None => dibujo_ipp(i, c, Tipo::Texto, o),
+            }
         }
         Formato::Pixeles(p) => {
             let sirve = |l: &Lenguaje| {
@@ -409,19 +496,36 @@ fn plan_ipp(i: &Impresora, c: &Capacidades, e: &Encargo) -> Result<(Conversion, 
                     format!("la impresora quiere las imágenes a {} ppp", lista(if c.ppp_pwg.is_empty() { &c.ppp_urf } else { &c.ppp_pwg }))
                 });
             };
-            match l {
-                Lenguaje::Pwg => {
-                    o.reverso = c.reverso_pwg;
-                    if !c.tipos_pwg.is_empty() && !c.tipos_pwg.iter().any(|t| t.starts_with("srgb")) {
-                        o.color = false;
-                    }
-                }
-                Lenguaje::Urf => o.reverso = c.reverso_urf,
-                _ => {}
-            }
+            ajustar_pixeles(l, c, &mut o);
             Ok((Conversion::Imagen(*p, l), l.mime().unwrap_or_default().to_string(), o))
         }
     }
+}
+
+/// Lo que PWG y Apple Raster piden de las opciones.
+fn ajustar_pixeles(l: Lenguaje, c: &Capacidades, o: &mut Opciones) {
+    match l {
+        Lenguaje::Pwg => {
+            o.reverso = c.reverso_pwg;
+            if !c.tipos_pwg.is_empty() && !c.tipos_pwg.iter().any(|t| t.starts_with("srgb")) {
+                o.color = false;
+            }
+        }
+        Lenguaje::Urf => o.reverso = c.reverso_urf,
+        _ => {}
+    }
+}
+
+/// Dibujar el documento en algo que la impresora IPP admita.
+fn dibujo_ipp(i: &Impresora, c: &Capacidades, tipo: Tipo, mut o: Opciones) -> Result<(Conversion, String, Opciones), String> {
+    let sirve = |l: &Lenguaje| l.mime().is_some_and(|m| c.admite(m));
+    let l = i
+        .lenguaje
+        .filter(sirve)
+        .or_else(|| Lenguaje::TODOS.into_iter().find(sirve))
+        .ok_or_else(|| format!("no se sabe generar ninguno de sus formatos: {}", c.formatos.join(" ")))?;
+    ajustar_pixeles(l, c, &mut o);
+    Ok((Conversion::Dibujo(tipo, l, ppp_de(l, Some(c))), l.mime().unwrap_or_default().to_string(), o))
 }
 
 /// Cómo se le mandan los bytes a una impresora sin IPP.
@@ -436,6 +540,8 @@ fn plan_directo(i: &Impresora, e: &Encargo) -> Result<Conversion, String> {
         Formato::Tipo(t) => {
             if suyos.is_empty() || suyos.iter().any(|l| l.mime().is_some_and(|m| m.eq_ignore_ascii_case(t))) {
                 Ok(Conversion::Ninguna)
+            } else if let Some(tipo) = Tipo::de_mime(t) {
+                dibujo_directo(&suyos, tipo).ok_or_else(desconocido)
             } else {
                 Err(format!("la impresora no habla {}; para mandarlo igual, formato=crudo", t))
             }
@@ -445,9 +551,16 @@ fn plan_directo(i: &Impresora, e: &Encargo) -> Result<Conversion, String> {
             .copied()
             .find(|l| CON_TEXTO.contains(l))
             .map(Conversion::Texto)
+            .or_else(|| dibujo_directo(&suyos, Tipo::Texto))
             .ok_or_else(desconocido),
         Formato::Pixeles(p) => suyos.first().map(|&l| Conversion::Imagen(*p, l)).ok_or_else(desconocido),
     }
+}
+
+/// Dibujar el documento en el mejor de los lenguajes de la impresora.
+fn dibujo_directo(suyos: &[Lenguaje], tipo: Tipo) -> Option<Conversion> {
+    let l = Lenguaje::TODOS.into_iter().find(|l| suyos.contains(l))?;
+    Some(Conversion::Dibujo(tipo, l, ppp_de(l, None)))
 }
 
 /// Sigue un trabajo ya aceptado por una impresora IPP hasta que termine.
@@ -490,10 +603,21 @@ fn por_ipp(i: &Impresora, puerta: &Puerta, e: &Encargo, avisar: &mut dyn FnMut(&
     opciones.copias = 1;
     for _ in 0..veces {
         avisar("enviando");
-        let numero = ipp::imprimir(puerta, &c, &e.titulo, &tipo, &opciones, pedidas, &mut |s| conversion.escribir(e, opciones, s))?;
+        let mut avisos = Vec::new();
+        let numero = ipp::imprimir(puerta, &c, &e.titulo, &tipo, &opciones, pedidas, &mut |s| {
+            conversion.escribir(e, opciones, s, &mut avisos)
+        })?;
+        contar(&avisos, avisar);
         seguir(puerta, &c, numero, &e.cancelado, avisar)?;
     }
     Ok(())
+}
+
+/// Lo que no salió como debía al dibujar, para que se vea.
+fn contar(avisos: &[String], avisar: &mut dyn FnMut(&str)) {
+    for a in avisos {
+        avisar(&format!("aviso: {}", a));
+    }
 }
 
 struct ATubo<'a>(&'a mut TcpFlujo);
@@ -530,8 +654,10 @@ pub fn imprimir(i: &Impresora, red: Option<Arc<Red>>, e: &Encargo, avisar: &mut 
             }
             for _ in 0..veces {
                 avisar("enviando");
+                let mut avisos = Vec::new();
                 let mut salida = AUsb { enlace, cancelado: &e.cancelado, avisar: &mut *avisar };
-                conversion.escribir(e, opciones, &mut salida)?;
+                conversion.escribir(e, opciones, &mut salida, &mut avisos)?;
+                contar(&avisos, avisar);
                 enlace.vaciar(&e.cancelado, avisar)?;
             }
             Ok(())
@@ -548,7 +674,9 @@ pub fn imprimir(i: &Impresora, red: Option<Arc<Red>>, e: &Encargo, avisar: &mut 
             flujo.plazo(PLAZO_LARGO);
             avisar("enviando");
             for _ in 0..veces {
-                conversion.escribir(e, opciones, &mut ATubo(&mut flujo))?;
+                let mut avisos = Vec::new();
+                conversion.escribir(e, opciones, &mut ATubo(&mut flujo), &mut avisos)?;
+                contar(&avisos, avisar);
             }
             flujo.terminar_envio()?;
             // Algunas devuelven estado antes de cerrar; si no cierran, no importa.
@@ -572,7 +700,9 @@ pub fn imprimir(i: &Impresora, red: Option<Arc<Red>>, e: &Encargo, avisar: &mut 
                 opciones.copias = 1;
             }
             let mut convertido = Documento::default();
-            conversion.escribir(e, opciones, &mut convertido)?;
+            let mut avisos = Vec::new();
+            conversion.escribir(e, opciones, &mut convertido, &mut avisos)?;
+            contar(&avisos, avisar);
             avisar("enviando");
             lpd::imprimir(&red, uri, &e.titulo, &convertido, veces, &e.cancelado)
         }
