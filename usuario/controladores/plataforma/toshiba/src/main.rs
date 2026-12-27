@@ -43,6 +43,12 @@ const SCI_LEER: u64 = 0xf300;
 const SCI_FIJAR: u64 = 0xf400;
 const ILUMINACION: u64 = 0x14e;
 const PANEL_TACTIL: u64 = 0x50e;
+/// Las radios: aquí solo se manda la de la red móvil.
+const RADIOS: u64 = 0x56;
+const RADIOS_INTERRUPTOR: u64 = 0x1;
+const HAY_RED_MOVIL: u64 = 0x3;
+const RED_MOVIL: u64 = 0x2000;
+const RED_MOVIL_CORRIENTE: u64 = 0x4000;
 // Códigos de respuesta.
 const BIEN: [u64; 2] = [0, 1];
 const NO_HAY: u64 = 0x8000;
@@ -57,12 +63,15 @@ enum Clave {
     Limite,
     /// Un registro de la SCI de sí o no.
     Sci(u64),
+    RedMovil,
 }
 
 struct Toshiba {
     acpi: Box<dyn AparatoAcpi>,
     partes: Partes<Clave>,
     metodo: &'static str,
+    /// Lo último que se mandó: la radio no se puede leer.
+    red_movil: Option<bool>,
 }
 
 impl Toshiba {
@@ -97,6 +106,24 @@ impl Toshiba {
         let r = r?;
         Self::comprobar(r[0], "registro de configuración")?;
         Ok(r[2])
+    }
+
+    fn hay_red_movil(&self) -> Result<bool, Fallo> {
+        let r = self.tci([LEER, RADIOS, 0, HAY_RED_MOVIL, 0, 0])?;
+        Ok(r[0] == 0 && r[2] == RED_MOVIL)
+    }
+
+    fn fijar_red_movil(&self, si: bool) -> Result<(), Fallo> {
+        let r = self.tci([LEER, RADIOS, 0, RADIOS_INTERRUPTOR, 0, 0])?;
+        Self::comprobar(r[0], "interruptor de las radios")?;
+        if r[2] & 1 == 0 {
+            return Err(Fallo::nuevo(Causa::Rechazado, "el interruptor físico de las radios está apagado"));
+        }
+        for cual in [RED_MOVIL, RED_MOVIL_CORRIENTE] {
+            let r = self.tci([ESCRIBIR, RADIOS, u64::from(si), cual, 0, 0])?;
+            Self::comprobar(r[0], "red móvil")?;
+        }
+        Ok(())
     }
 
     fn giro(&self) -> Result<u64, Fallo> {
@@ -158,6 +185,9 @@ impl Equipo for Toshiba {
     fn leer(&mut self, clave: Clave) -> Result<Lectura, Fallo> {
         Ok(match clave {
             Clave::Teclas => Lectura::Nada,
+            Clave::RedMovil => Lectura::Interruptor(
+                self.red_movil.ok_or_else(|| Fallo::no_soportado("la radio no se puede leer antes de fijarla"))?,
+            ),
             Clave::Sci(registro) => Lectura::Interruptor(self.sci(SCI_LEER, registro, 0)? != 0),
             Clave::Giro => giro(self.giro()?),
             Clave::Limite => {
@@ -169,6 +199,11 @@ impl Equipo for Toshiba {
 
     fn ordenar(&mut self, clave: Clave, orden: &Orden) -> Result<Respuesta, Fallo> {
         match (clave, orden) {
+            (Clave::RedMovil, Orden::Interruptor(si)) => {
+                self.fijar_red_movil(*si)?;
+                self.red_movil = Some(*si);
+                Ok(Respuesta::Hecho)
+            }
             (Clave::Sci(registro), Orden::Interruptor(si)) => {
                 self.sci(SCI_FIJAR, registro, u64::from(*si))?;
                 Ok(Respuesta::Hecho)
@@ -214,7 +249,7 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPlataforma>, Fallo> 
         .into_iter()
         .find(|m| acpi.tiene(m))
         .ok_or_else(|| Fallo::no_soportado("sin método GHCI ni SPFC"))?;
-    let mut t = Toshiba { acpi, partes: Partes::default(), metodo };
+    let mut t = Toshiba { acpi, partes: Partes::default(), metodo, red_movil: None };
     if t.acpi.tiene("INFO") {
         match t.preparar_teclas().and_then(|()| t.acpi.avisar_notificaciones(&avisos, AVISO)) {
             Ok(()) => {
@@ -239,6 +274,9 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPlataforma>, Fallo> 
         if t.sci(SCI_LEER, registro, 0).is_ok() {
             t.partes.agregar(Clase::Interruptor, nombre, Clave::Sci(registro));
         }
+    }
+    if t.hay_red_movil().unwrap_or(false) {
+        t.partes.agregar(Clase::Interruptor, "red móvil", Clave::RedMovil);
     }
     marcas::controlador(t, diario)
 }

@@ -12,7 +12,7 @@ zonas_protegidas: []
 # ctl-plataforma-toshiba
 
 ## Qué hace y qué promete
-Toshiba y dynabook por `TOS*`: teclas, giro, límite de carga al 80 %, luces de adorno y panel táctil. Fuentes en [I-116](../investigacion/externa/I-116.md).
+Toshiba y dynabook por `TOS*`: teclas, giro, límite de carga al 80 %, luces de adorno, panel táctil y radio de la red móvil (solo se escribe). Fuentes en [I-116](../investigacion/externa/I-116.md).
 
 ## Se toca libremente
 Textos.
@@ -27,5 +27,5 @@ Un método de seis registros; el primero de la respuesta es el resultado. La int
 Ninguna: sin compilar ni probar en hardware (2026-12-26).
 
 ## Lo que falta
-- Luz del teclado, método de enfriamiento, radios y carga por USB: no se ofrecen.
+- Luz del teclado, método de enfriamiento, el wifi y el bluetooth, y carga por USB: no se ofrecen.
 - El bloque WMI de Toshiba y su Bluetooth: no se manejan.
