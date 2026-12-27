@@ -13,6 +13,7 @@ extern crate alloc;
 
 mod control;
 mod irq12;
+mod relevo;
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -63,6 +64,8 @@ controlador::modulo! {
         Regla::acpi("AUI0200"), Regla::acpi("FJC6000"), Regla::acpi("FJC6001"), Regla::acpi("PNP0F03"),
         Regla::acpi("PNP0F0B"), Regla::acpi("PNP0F0E"), Regla::acpi("PNP0F12"), Regla::acpi("PNP0F13"),
         Regla::acpi("PNP0F19"), Regla::acpi("PNP0F1C"), Regla::acpi("SYN0801"),
+        // Los paneles que `buses` halla también por SMBus.
+        Regla::otro("i2c", "ps2-relevo-synaptics").dato(1), Regla::otro("i2c", "ps2-relevo-elan").dato(2),
     ],
     firmware: &[],
     iniciar: iniciar,
@@ -83,7 +86,10 @@ const PUNTEROS: usize = 4;
 const TECLA_PAUSA: u16 = 0x48;
 
 fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorEntrada>, Fallo> {
-    let Contexto { aparato, avisos, diario, .. } = contexto;
+    let Contexto { aparato, avisos, diario, dato, .. } = contexto;
+    if dato != 0 {
+        return relevo::iniciar(aparato.i2c()?, dato);
+    }
     let aparato = aparato.acpi()?;
     let recursos = aparato.recursos()?;
     let puerto = |base: u16| recursos.iter().position(|r| matches!(r, Recurso::Puertos { base: b, .. } if *b == base));
@@ -102,6 +108,7 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorEntrada>, Fallo> {
         irq: None,
         teclado: None,
         punteros: Default::default(),
+        relevados: [false; PUNTEROS],
         por_reiniciar: Vec::new(),
         despierta,
         despertar: false,
@@ -140,6 +147,8 @@ struct Principal {
     irq: Option<Interrupcion>,
     teclado: Option<Teclado>,
     punteros: [Option<Puntero>; PUNTEROS],
+    /// Los que ahora se leen por SMBus: su puerto PS/2 calla.
+    relevados: [bool; PUNTEROS],
     por_reiniciar: Vec<Origen>,
     despierta: bool,
     despertar: bool,
@@ -176,6 +185,14 @@ impl Principal {
             _ => PUNTEROS,
         };
         for n in 0..PUNTEROS {
+            // Al relevado no se lo reinicia: desharía lo que configuró el otro.
+            if self.relevados[n] && self.punteros[n].as_ref().is_some_and(|p| relevo::tomado(&p.protocolo.aparato().nombre)) {
+                if let Err(f) = self.control.enviar(Origen::Aux(n as u8), orden::APAGAR) {
+                    self.diario.anotar(format!("el puntero {} relevado no se apagó: {}", n, f));
+                }
+                continue;
+            }
+            self.relevados[n] = false;
             self.punteros[n] = None;
             if n < cuantos {
                 match self.preparar_puntero(n as u8) {
@@ -190,6 +207,7 @@ impl Principal {
         }
         for n in 0..PUNTEROS {
             if self.punteros[n].is_some()
+                && !self.relevados[n]
                 && let Err(f) = self.control.enviar(Origen::Aux(n as u8), orden::ENCENDER)
             {
                 self.diario.avisar(format!("el puntero {} no empezó a informar: {}", n, f));
@@ -307,6 +325,9 @@ impl Principal {
     }
 
     fn byte_puntero(&mut self, n: u8, byte: u8, salida: &mut Salida) {
+        if self.relevados.get(usize::from(n)) == Some(&true) {
+            return;
+        }
         let Some(puntero) = self.punteros.get_mut(usize::from(n)).and_then(Option::as_mut) else {
             if byte == 0xaa {
                 self.reiniciar_luego(Origen::Aux(n));
@@ -338,6 +359,7 @@ impl Principal {
 
     /// Lo que se conectó o se reinició mientras funcionaba, y lo que haya que contar.
     fn terminar(&mut self, salida: &mut Salida, cambios: &mut Cambios) {
+        self.relevar(salida, cambios);
         for origen in core::mem::take(&mut self.por_reiniciar) {
             cambios.aparatos = true;
             let hecho = match origen {
@@ -362,6 +384,30 @@ impl Principal {
         for nota in core::mem::take(&mut self.control.notas) {
             self.diario.anotar(nota.clone());
             cambios.notas.push(nota);
+        }
+    }
+
+    /// Calla los punteros que ya se leen por SMBus y devuelve a PS/2 los que
+    /// dejaron de leerse.
+    fn relevar(&mut self, salida: &mut Salida, cambios: &mut Cambios) {
+        for n in 0..PUNTEROS {
+            let tomado = self.punteros[n].as_ref().is_some_and(|p| relevo::tomado(&p.protocolo.aparato().nombre));
+            if tomado == self.relevados[n] {
+                continue;
+            }
+            let origen = Origen::Aux(n as u8);
+            self.relevados[n] = tomado;
+            cambios.aparatos = true;
+            if tomado {
+                salida.push((1 + n as u16, Suceso::Perdidos));
+                cambios.notas.push(match self.control.enviar(origen, orden::APAGAR) {
+                    Ok(()) => format!("el puntero {} pasa de PS/2 a SMBus", n),
+                    Err(f) => format!("el puntero {} pasa a SMBus, pero no se apagó su PS/2: {}", n, f),
+                });
+            } else {
+                cambios.notas.push(format!("el puntero {} vuelve a PS/2", n));
+                self.reiniciar_luego(origen);
+            }
         }
     }
 
@@ -453,8 +499,11 @@ impl ControladorEntrada for Principal {
                 ..InfoAparato::default()
             });
         }
-        for (n, p) in (0u16..).zip(&self.punteros) {
+        for (n, (p, &relevado)) in (0u16..).zip(self.punteros.iter().zip(&self.relevados)) {
             let Some(p) = p else { continue };
+            if relevado {
+                continue;
+            }
             let mut aparato = p.protocolo.aparato();
             aparato.id = 1 + n;
             aparato.conexion = Conexion::Ps2;

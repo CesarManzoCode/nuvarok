@@ -29,6 +29,7 @@ mod espacios;
 pub mod familias;
 mod hijos;
 mod lineas;
+mod paneles;
 mod pines;
 pub mod plataforma;
 pub mod protocolo;
