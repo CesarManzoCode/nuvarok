@@ -157,6 +157,11 @@ pub trait Tactil: Send {
     fn cambiaron(&mut self) -> bool {
         false
     }
+    /// Cuándo hay que llamar a `vencido`, si el chip cuenta algún tiempo.
+    fn plazo(&self) -> Option<Instante> {
+        None
+    }
+    fn vencido(&mut self, _ahora: Instante, _salida: &mut Salida) {}
     /// Las luces del aparato (`luz::*`), si tiene.
     fn luces(&mut self, _aparato: u16, _luces: u32) -> Result<(), Fallo> {
         Err(Fallo::no_soportado("las luces de este aparato"))
@@ -291,12 +296,21 @@ impl<T: Tactil + 'static> ControladorEntrada for Montado<T> {
     }
 
     fn proximo_plazo(&self) -> Option<Instante> {
-        if self.dormido || self.ausente { None } else { self.plazo }
+        if self.dormido || self.ausente {
+            return None;
+        }
+        [self.plazo, self.tactil.plazo()].into_iter().flatten().min()
     }
 
     fn vencer(&mut self, ahora: Instante, salida: &mut Salida) -> Cambios {
         let mut cambios = Cambios::default();
-        if self.dormido || self.plazo.is_none_or(|p| ahora < p) {
+        if self.dormido || self.ausente {
+            return cambios;
+        }
+        if self.tactil.plazo().is_some_and(|p| ahora >= p) {
+            self.tactil.vencido(ahora, salida);
+        }
+        if self.plazo.is_none_or(|p| ahora < p) {
             return cambios;
         }
         self.plazo = None;
