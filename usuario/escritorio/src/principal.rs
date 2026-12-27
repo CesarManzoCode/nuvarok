@@ -199,6 +199,8 @@ struct Escritorio {
     botones: u32,
     superior: bool,
     tragadas: Vec<u16>,
+    /// Lo compuesto que se le dijo por última vez a la ventana con el foco.
+    preedicion: String,
     /// La pantalla bloqueada, si `sistema` dice que lo está.
     cerrojo: Option<Cerrojo>,
     /// Cuándo se abrió: las teclas de antes eran de la contraseña.
@@ -1016,8 +1018,27 @@ impl Escritorio {
         if salida.panel {
             self.danos.todo();
         }
+        let escrito = salida.teclas.iter().any(|(t, _)| t.codigo == 0);
         for (t, estado) in salida.teclas {
             self.tecla(s, t, estado);
+        }
+        // Lo escrito borra en el programa lo compuesto: se le vuelve a decir.
+        if escrito {
+            self.preedicion.clear();
+        }
+        self.decir_preedicion();
+    }
+
+    /// Le cuenta a la ventana con el foco lo que el método lleva compuesto.
+    fn decir_preedicion(&mut self) {
+        let texto = self.teclado.panel().map(|p| p.preedicion).unwrap_or_default();
+        if texto == self.preedicion {
+            return;
+        }
+        let Some(f) = self.gestor.foco() else { return };
+        self.preedicion = texto.clone();
+        if self.consola_de(f).is_none() {
+            self.enviar(f, Suceso::Preedicion(texto));
         }
     }
 
@@ -2399,6 +2420,7 @@ pub fn correr(
         botones: 0,
         superior: false,
         tragadas: Vec::new(),
+        preedicion: String::new(),
         cerrojo: None,
         abierta_ns: 0,
         de_sistema: None,
