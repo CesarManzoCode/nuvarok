@@ -94,6 +94,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "atheros-hal"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
 name = "biblioteca"
 version = "0.1.0"
 dependencies = [
@@ -2553,6 +2561,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-wifi-ath5k"
+version = "0.1.0"
+dependencies = [
+ "atheros-hal",
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-wifi-ath9k"
+version = "0.1.0"
+dependencies = [
+ "atheros-hal",
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-wifi-ath9k-htc"
+version = "0.1.0"
+dependencies = [
+ "atheros-hal",
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
 name = "ctl-wifi-broadcom-fmac"
 version = "0.1.0"
 dependencies = [
@@ -2567,6 +2602,15 @@ version = "0.1.0"
 dependencies = [
  "biblioteca",
  "broadcom-bus",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-wifi-carl9170"
+version = "0.1.0"
+dependencies = [
+ "atheros-hal",
+ "biblioteca",
  "controlador",
 ]
 

@@ -705,10 +705,10 @@ impl Radio {
             return self.autenticar(ahora);
         }
         let elementos = self.elementos_de_seguridad()?;
-        self.pedir_conexion(elementos, ahora)
+        self.pedir_al_firmware(elementos, ahora)
     }
 
-    fn pedir_conexion(&mut self, elementos: Vec<u8>, ahora: i64) -> Result<(), String> {
+    fn pedir_al_firmware(&mut self, elementos: Vec<u8>, ahora: i64) -> Result<(), String> {
         let cuatro = self.hace(descarga::CUATRO_VIAS);
         let sae = self.hace(descarga::SAE);
         let Some(u) = &mut self.union else { return Ok(()) };
@@ -1027,7 +1027,7 @@ impl Radio {
         // Con el firmware, solo se llega con el cambio rápido: reasocia él.
         if self.firmware() {
             let r = match de_ft {
-                Some(e) => self.pedir_conexion(e, ahora),
+                Some(e) => self.pedir_al_firmware(e, ahora),
                 None => self.conectar_con_firmware(ahora),
             };
             if let Err(e) = r {
