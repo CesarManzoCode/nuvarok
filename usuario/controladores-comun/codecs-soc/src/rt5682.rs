@@ -1,7 +1,9 @@
-//! Realtek RT5682 por I²C (registros de 16 bits): auriculares y micrófono de la
-//! diadema. Su reloj sale de la PLL1, que toma el reloj de bit del enlace.
+//! Realtek RT5682 (registros de 16 bits), por I²C o por SoundWire:
+//! auriculares y micrófono de la diadema. Por I²S su reloj sale de la PLL1, que
+//! toma el reloj de bit del enlace; por SoundWire, de la PLL2, que toma el del
+//! bus.
 
-use controlador::familias::sonido::{Enlace, FormatoI2s, TipoPunto};
+use controlador::familias::sonido::{Enlace, EnlaceDigital, FormatoI2s, TipoPunto};
 use controlador::{Con, Fallo};
 
 use crate::acceso::Acceso;
@@ -13,20 +15,51 @@ const ADMITE: Admite = Admite { frecuencias: &[44_100, 48_000, 96_000], profundi
 /// Volumen de los DAC: 0,75 dB por paso; 87 es 0 dB.
 const VOLUMEN: Escala = Escala { cero: 87, minimo: 0, paso: 75 };
 
-/// Identifica, calibra los auriculares y deja los ajustes de fábrica.
 fn arranque(a: &Acceso, e: &mut Entorno) -> Result<(), Fallo> {
     // Activa el modo I²C.
     a.escribir(0xffff, 0x0001).con("poner el RT5682 en modo I²C")?;
     correr(a, &[Paso::Ms(10)])?;
-    let identidad = a.leer(0xff).con("leer la identidad del RT5682")?;
+    preparar(a, e, true)
+}
+
+fn arranque_sdw(a: &Acceso, e: &mut Entorno) -> Result<(), Fallo> {
+    preparar(a, e, false)?;
+    // La PLL2 sobre el reloj del bus y la detección de clavija.
+    correr(a, &[
+        Paso::T(&[
+            (0x156, 0xa266), (0x9b, 0x1700), (0x9c, 0x0006), (0x9d, 0x2600), (0x9e, 0x0c8f),
+            (0x84, 0x3000), (0x85, 0x4000),
+        ]),
+        Paso::C(0x80, 0xec00, 0x4800),
+        Paso::C(0x9f, 0xd000, 0xd000),
+        Paso::C(0x64, 0x0008, 0x0008),
+        Paso::C(0xb7, 0x8400, 0x8400),
+    ])
+    .con("reloj SoundWire del RT5682")
+}
+
+/// Identifica, calibra los auriculares y deja los ajustes de fábrica.
+fn preparar(a: &Acceso, e: &mut Entorno, i2c: bool) -> Result<(), Fallo> {
+    // Al aparecer en el bus tarda un poco en contestar.
+    let mut identidad = 0;
+    for _ in 0..10 {
+        identidad = a.leer(0xff).con("leer la identidad del RT5682")?;
+        if identidad == 0x6530 {
+            break;
+        }
+        correr(a, &[Paso::Ms(30)])?;
+    }
     if identidad != 0x6530 {
         return Err(Fallo::no_soportado("no es un RT5682"));
     }
     let variante_ve = a.leer(0xf9)? == 0x6956;
     let (adc, medida, reposo) = if variante_ve { (0x13d, 0x7005, 0x2005) } else { (0x13c, 0x7005, 0x2005) };
+    correr(a, &[Paso::E(0x00, 0x0000)]).con("reiniciar el RT5682")?;
+    if i2c {
+        // El reinicio lo saca del modo I²C.
+        correr(a, &[Paso::E(0xffff, 0x0001)])?;
+    }
     correr(a, &[
-        Paso::E(0x00, 0x0000),
-        Paso::E(0xffff, 0x0001),
         Paso::E(0x08, 0x000f),
         Paso::E(0x63, 0xa2af),
         Paso::Ms(15),
@@ -121,11 +154,95 @@ fn formato(a: &Acceso, _punto: usize, enlace: &Enlace, _e: &mut Entorno) -> Resu
     a.cambiar(0x73, 0xf00f, sobre << 12 | sobre)
 }
 
+/// Por SoundWire no hay formato de enlace: la frecuencia, el sobremuestreo del
+/// sentido y las alimentaciones de la PLL2.
+fn formato_sdw(a: &Acceso, punto: usize, enlace: &Enlace, _e: &mut Entorno) -> Result<(), Fallo> {
+    let EnlaceDigital::SoundWire(_) = &enlace.digital else {
+        return Err(Fallo::no_soportado("el RT5682 SoundWire fuera de su bus"));
+    };
+    let referencia = match enlace.formato.frecuencia {
+        48_000 => 0x00,
+        44_100 => 0x88,
+        _ => return Err(Fallo::no_soportado("esa frecuencia en el RT5682 por SoundWire")),
+    };
+    if punto == 0 {
+        a.cambiar(0x8d, 0x000f, referencia)?;
+        a.cambiar(0x73, 0x000f, 0x0004)?;
+    } else {
+        a.cambiar(0x8d, 0x00f0, referencia)?;
+        a.cambiar(0x73, 0xf000, 0x4000)?;
+    }
+    a.cambiar(0x65, 0x0030, 0x0030).con("PLL2 del RT5682")
+}
+
 /// La pata de la clavija se lee en alto cuando no hay nada puesto.
 fn clavija(a: &Acceso) -> Result<Clavija, Fallo> {
     let puesta = a.leer(0xf0)? & 0x10 == 0;
     Ok(Clavija { auriculares: puesta, microfono: puesta })
 }
+
+const ENCENDER_AURICULARES: &[Paso] = &[
+    // Referencia, con su carga rápida.
+    Paso::C(0x63, 0xc000, 0x8000),
+    Paso::Ms(15),
+    Paso::C(0x63, 0x4000, 0x4000),
+    Paso::C(0x6b, 0xc001, 0xc001),
+    Paso::C(0x83, 0x3100, 0x3100),
+    Paso::C(0x65, 0x0044, 0x0044),
+    Paso::C(0x61, 0x8c00, 0x8c00),
+    Paso::C(0x62, 0x0400, 0x0400),
+    Paso::C(0x13a, 0x1000, 0x1000),
+    // Los mezcladores digitales.
+    Paso::C(0x29, 0x4040, 0x0000),
+    Paso::C(0x2a, 0x8020, 0x0000),
+    Paso::C(0x63, 0x8003, 0x8003),
+    // Encendido del amplificador de auriculares.
+    Paso::C(0x03, 0x8000, 0x0000),
+    Paso::C(0x1db, 0x0010, 0x0010),
+    Paso::C(0x8e, 0x0060, 0x0060),
+    Paso::C(0x100, 0x00c0, 0x0080),
+    Paso::C(0x03, 0x6000, 0x6000),
+    Paso::Ms(5),
+    Paso::C(0x125, 0x0700, 0x0400),
+    Paso::C(0x8e, 0x0009, 0x0009),
+    Paso::C(0x02, 0x8080, 0x0000),
+];
+
+const APAGAR_AURICULARES: &[Paso] = &[
+    Paso::C(0x02, 0x8080, 0x8080),
+    Paso::C(0x03, 0x6000, 0x0000),
+    Paso::C(0x125, 0x0700, 0x0200),
+    Paso::C(0x8e, 0x0069, 0x0000),
+    Paso::C(0x100, 0x00c0, 0x0000),
+    Paso::C(0x61, 0x0c00, 0x0000),
+    Paso::C(0x62, 0x0400, 0x0000),
+    Paso::C(0x13a, 0x1000, 0x0000),
+];
+
+const ENCENDER_MICROFONO: &[Paso] = &[
+    Paso::C(0x63, 0xc000, 0x8000),
+    Paso::Ms(15),
+    Paso::C(0x63, 0x4000, 0x4000),
+    Paso::C(0x64, 0x0c02, 0x0c02),
+    Paso::C(0x6b, 0x0001, 0x0001),
+    Paso::C(0x83, 0x2104, 0x2104),
+    Paso::C(0x13b, 0x1000, 0x1000),
+    Paso::C(0x3c, 0x0080, 0x0000),
+    Paso::C(0x61, 0x8010, 0x8010),
+    Paso::C(0x62, 0x8000, 0x8000),
+    Paso::C(0x63, 0x8000, 0x8000),
+    Paso::C(0x26, 0x8080, 0x0000),
+    Paso::C(0x70, 0x8000, 0x0000),
+    Paso::C(0x1c, 0x8080, 0x0000),
+];
+
+const APAGAR_MICROFONO: &[Paso] = &[
+    Paso::C(0x1c, 0x8080, 0x8080),
+    Paso::C(0x70, 0x8000, 0x8000),
+    Paso::C(0x64, 0x0c00, 0x0000),
+    Paso::C(0x62, 0x8000, 0x0000),
+    Paso::C(0x61, 0x0010, 0x0000),
+];
 
 pub static RT5682: Tabla = Tabla {
     nombre: "RT5682",
@@ -136,42 +253,8 @@ pub static RT5682: Tabla = Tabla {
     caminos: &[
         Camino {
             def: DefPunto::salida(TipoPunto::Auriculares, "Auriculares", 2, 0),
-            encender: &[
-                // Referencia, con su carga rápida.
-                Paso::C(0x63, 0xc000, 0x8000),
-                Paso::Ms(15),
-                Paso::C(0x63, 0x4000, 0x4000),
-                Paso::C(0x6b, 0xc001, 0xc001),
-                Paso::C(0x83, 0x3100, 0x3100),
-                Paso::C(0x65, 0x0044, 0x0044),
-                Paso::C(0x61, 0x8c00, 0x8c00),
-                Paso::C(0x62, 0x0400, 0x0400),
-                Paso::C(0x13a, 0x1000, 0x1000),
-                // Los mezcladores digitales.
-                Paso::C(0x29, 0x4040, 0x0000),
-                Paso::C(0x2a, 0x8020, 0x0000),
-                Paso::C(0x63, 0x8003, 0x8003),
-                // Encendido del amplificador de auriculares.
-                Paso::C(0x03, 0x8000, 0x0000),
-                Paso::C(0x1db, 0x0010, 0x0010),
-                Paso::C(0x8e, 0x0060, 0x0060),
-                Paso::C(0x100, 0x00c0, 0x0080),
-                Paso::C(0x03, 0x6000, 0x6000),
-                Paso::Ms(5),
-                Paso::C(0x125, 0x0700, 0x0400),
-                Paso::C(0x8e, 0x0009, 0x0009),
-                Paso::C(0x02, 0x8080, 0x0000),
-            ],
-            apagar: &[
-                Paso::C(0x02, 0x8080, 0x8080),
-                Paso::C(0x03, 0x6000, 0x0000),
-                Paso::C(0x125, 0x0700, 0x0200),
-                Paso::C(0x8e, 0x0069, 0x0000),
-                Paso::C(0x100, 0x00c0, 0x0000),
-                Paso::C(0x61, 0x0c00, 0x0000),
-                Paso::C(0x62, 0x0400, 0x0000),
-                Paso::C(0x13a, 0x1000, 0x0000),
-            ],
+            encender: ENCENDER_AURICULARES,
+            apagar: APAGAR_AURICULARES,
             volumen: Some(Volumen {
                 campos: &[(0x19, 0xfe00), (0x19, 0x00fe)],
                 escala: VOLUMEN,
@@ -182,32 +265,43 @@ pub static RT5682: Tabla = Tabla {
         },
         Camino {
             def: DefPunto::entrada(TipoPunto::Microfono, "Micrófono de la diadema", 2, 0),
-            encender: &[
-                Paso::C(0x63, 0xc000, 0x8000),
-                Paso::Ms(15),
-                Paso::C(0x63, 0x4000, 0x4000),
-                Paso::C(0x64, 0x0c02, 0x0c02),
-                Paso::C(0x6b, 0x0001, 0x0001),
-                Paso::C(0x83, 0x2104, 0x2104),
-                Paso::C(0x13b, 0x1000, 0x1000),
-                Paso::C(0x3c, 0x0080, 0x0000),
-                Paso::C(0x61, 0x8010, 0x8010),
-                Paso::C(0x62, 0x8000, 0x8000),
-                Paso::C(0x63, 0x8000, 0x8000),
-                Paso::C(0x26, 0x8080, 0x0000),
-                Paso::C(0x70, 0x8000, 0x0000),
-                Paso::C(0x1c, 0x8080, 0x0000),
-            ],
-            apagar: &[
-                Paso::C(0x1c, 0x8080, 0x8080),
-                Paso::C(0x70, 0x8000, 0x8000),
-                Paso::C(0x64, 0x0c00, 0x0000),
-                Paso::C(0x62, 0x8000, 0x0000),
-                Paso::C(0x61, 0x0010, 0x0000),
-            ],
+            encender: ENCENDER_MICROFONO,
+            apagar: APAGAR_MICROFONO,
             volumen: None,
         },
     ],
+    informe: &[("identidad", 0xff), ("clavija", 0xf0)],
+    ..BASE
+};
+
+/// Los mismos caminos por sus puertos SoundWire 1 (ida) y 2 (vuelta).
+pub static RT5682_SDW: Tabla = Tabla {
+    nombre: "RT5682",
+    admite: Admite { frecuencias: &[44_100, 48_000], profundidades: &[16, 24] },
+    carga: Some(arranque_sdw),
+    formato: Some(formato_sdw),
+    clavija: Some(clavija),
+    caminos: &[
+        Camino {
+            def: DefPunto::salida(TipoPunto::Auriculares, "Auriculares", 2, 1),
+            encender: ENCENDER_AURICULARES,
+            apagar: APAGAR_AURICULARES,
+            volumen: Some(Volumen {
+                campos: &[(0x19, 0xfe00), (0x19, 0x00fe)],
+                escala: VOLUMEN,
+                mudo: &[Paso::C(0x02, 0x8080, 0x8080)],
+                suena: &[Paso::C(0x02, 0x8080, 0x0000)],
+                escribir: None,
+            }),
+        },
+        Camino {
+            def: DefPunto::entrada(TipoPunto::Microfono, "Micrófono de la diadema", 2, 2),
+            encender: ENCENDER_MICROFONO,
+            apagar: APAGAR_MICROFONO,
+            volumen: None,
+        },
+    ],
+    apagado: &[Paso::C(0x65, 0x0030, 0x0000)],
     informe: &[("identidad", 0xff), ("clavija", 0xf0)],
     ..BASE
 };

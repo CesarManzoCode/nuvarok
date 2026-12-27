@@ -32,6 +32,8 @@ const TI: Forma = Forma { paginas: Paginas::LibroPagina, ..Forma::de(1, 1) };
 const PAGINADO: Forma = Forma { paginas: Paginas::Pagina, ..Forma::de(1, 1) };
 /// CS42L42 por SoundWire: la dirección entera, 0x8000 más arriba.
 const CS42L42_SDW: Forma = Forma { base_sdw: 0x8000, sdw: ModoSdw::Diferido, ..Forma::de(4, 1) };
+/// RT5682 por SoundWire: sus registros de 16 bits por la ventana.
+const RT5682_SDW: Forma = Forma { sdw: ModoSdw::Ventana, ..Forma::de(2, 2) };
 /// Realtek SoundWire: dirección de 32 bits y valores de un byte.
 const REALTEK: Forma = Forma::de(4, 1);
 
@@ -82,6 +84,7 @@ pub(crate) fn por_acpi(id: &str, _spi: bool, _direccion: u16) -> Option<Reconoci
 pub(crate) fn por_soundwire(fabricante: u16, pieza: u16, clase: u8) -> Option<Reconocido> {
     let sdca_ = clase == 1;
     Some(match (fabricante, pieza) {
+        (0x025d, 0x5682) => tabla(RT5682_SDW, &rt5682::RT5682_SDW),
         (0x025d, 0x0700) => tabla(REALTEK, &hda::RT700),
         (0x025d, 0x0711) if sdca_ => tabla(REALTEK, &sdca::RT711_SDCA),
         (0x025d, 0x0711) => tabla(REALTEK, &hda::RT711),
