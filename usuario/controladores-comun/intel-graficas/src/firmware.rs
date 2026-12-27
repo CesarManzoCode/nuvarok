@@ -121,7 +121,7 @@ pub fn leer(hw: &mut Hw, gestor: &mut Gestor, enchufes: &mut Vec<Enchufe>, diari
                     _ => TipoConector::DisplayPort,
                 };
                 let aux = matches!(f.senal, Senalizacion::DisplayPort | Senalizacion::DisplayPortMst).then_some(f.puerto);
-                enchufes.push(Enchufe { puerto: f.puerto, tipo, canal_aux: aux, par_gmbus: None, tbt: false });
+                enchufes.push(Enchufe { puerto: f.puerto, tipo, canal_aux: aux, par_gmbus: None, tbt: false, pantalla: chip.pantalla });
                 enchufes.len() - 1
             }
         };

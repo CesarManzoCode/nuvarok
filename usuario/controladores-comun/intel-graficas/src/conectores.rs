@@ -75,6 +75,7 @@ fn del_vbt(t: &vbt::Vbt, chip: &Chip) -> Vec<Enchufe> {
             canal_aux: canal.filter(|_| h.es_dp()),
             par_gmbus: par.filter(|_| h.es_dvi()),
             tbt: false,
+            pantalla: chip.pantalla,
         };
         // Un puerto de doble modo puede venir en dos entradas.
         match lista.iter_mut().find(|e| e.puerto == puerto) {
@@ -134,8 +135,9 @@ fn de_referencia(chip: &Chip) -> Vec<Enchufe> {
     let mut lista = Vec::new();
     // En una tarjeta no hay panel.
     if !chip.discreta {
-        lista.push(Enchufe { puerto: 0, tipo: TipoConector::Edp, canal_aux: Some(0), par_gmbus: None, tbt: false });
+        lista.push(Enchufe { puerto: 0, tipo: TipoConector::Edp, canal_aux: Some(0), par_gmbus: None, tbt: false, pantalla: chip.pantalla });
     }
-    lista.extend(puertos.iter().map(|&(puerto, aux, par)| Enchufe { puerto, tipo: TipoConector::Hdmi, canal_aux: Some(aux), par_gmbus: Some(par), tbt: false }));
+    let pantalla = chip.pantalla;
+    lista.extend(puertos.iter().map(|&(puerto, aux, par)| Enchufe { puerto, tipo: TipoConector::Hdmi, canal_aux: Some(aux), par_gmbus: Some(par), tbt: false, pantalla }));
     lista
 }

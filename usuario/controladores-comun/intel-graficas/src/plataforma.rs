@@ -25,6 +25,11 @@ pub trait Plataforma: Send {
         None
     }
 
+    /// El puerto lleva el panel de la máquina (eDP).
+    fn panel(&mut self, puerto: u8) {
+        let _ = puerto;
+    }
+
     /// Si en `puerto` se sabe programar un reloj y los niveles de la señal:
     /// sin eso, un puerto solo puede seguir con el reloj que ya tiene.
     fn cambia_reloj(&self, puerto: u8) -> bool;

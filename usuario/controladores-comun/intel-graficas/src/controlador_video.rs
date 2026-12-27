@@ -118,6 +118,9 @@ pub fn iniciar(
     let mut hw = Hw::nuevo(mmio, chip, plataforma);
     let mut enchufes = conectores::de_la_maquina(&aparato, &chip, &recursos, &mut diario);
     let pantallas = firmware::leer(&mut hw, &mut gestor, &mut enchufes, &mut diario);
+    for e in enchufes.iter().filter(|e| e.tipo == TipoConector::Edp) {
+        hw.plataforma.panel(e.puerto);
+    }
     let n = enchufes.len();
     let mut intel = Intel {
         aparato,

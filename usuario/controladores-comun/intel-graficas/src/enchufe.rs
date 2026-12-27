@@ -20,7 +20,13 @@ pub struct Enchufe {
     pub par_gmbus: Option<u8>,
     /// Lo enchufado llega por un túnel de Thunderbolt.
     pub tbt: bool,
+    /// Versión de la pantalla: desde la 14 los canales AUX cambian de lugar.
+    pub pantalla: u32,
 }
+
+/// El canal tiene que pedir su energía (desde Meteor Lake) y la confirma.
+const AUX_PEDIDO: u32 = 1 << 19;
+const AUX_CON_ENERGIA: u32 = 1 << 18;
 
 impl Enchufe {
     pub fn es_dp(&self) -> bool {
@@ -30,8 +36,24 @@ impl Enchufe {
     /// Hace `f` con el canal AUX del conector, si tiene.
     pub fn con_aux<T>(&self, m: &Mmio, f: impl FnOnce(&mut dyn Aux) -> T) -> Option<T> {
         let canal = self.canal_aux?;
-        let mut c = CanalAux { regs: m.registros(), ctl: aux::ctl_ddi(canal), reloj: RelojAux::Sincronia { tbt: self.tbt } };
+        let ctl = if self.pantalla >= 14 { self.canal_pica(m, canal) } else { aux::ctl_ddi(canal) };
+        let mut c = CanalAux { regs: m.registros(), ctl, reloj: RelojAux::Sincronia { tbt: self.tbt } };
         Some(f(&mut c))
+    }
+
+    /// Desde Meteor Lake: los canales USB-C (3 en adelante) están aparte, y
+    /// desde Lunar Lake también A y B, detrás del último USB-C. Se pide la
+    /// energía del canal antes de usarlo.
+    fn canal_pica(&self, m: &Mmio, canal: u8) -> usize {
+        let i = u32::from(canal);
+        let i = if self.pantalla >= 20 && i < 3 { 7 + i } else { i };
+        let ctl = if i < 3 { 0x6_4010 + i * 0x100 } else { 0x16_f210 + (i - 3) * 0x200 };
+        if m.leer(ctl) & AUX_CON_ENERGIA == 0 {
+            m.cambiar(ctl, 0, AUX_PEDIDO);
+            // Si no llega, la transacción falla y lo dice.
+            let _ = m.esperar("el canal AUX sin energía", ctl, AUX_CON_ENERGIA, AUX_CON_ENERGIA, 2_000);
+        }
+        ctl as usize
     }
 
     /// Hace `f` con el I²C del monitor: por el canal AUX si la señal es

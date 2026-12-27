@@ -18,6 +18,8 @@ const BUF_QUIETO: u32 = 1 << 7;
 const BUF_GIRADO: u32 = 1 << 16;
 const BUF_PHY_TOMADO: u32 = 1 << 6;
 const BUF_A_4_CARRILES: u32 = 1 << 4;
+/// Desde Lunar Lake, el enlace entre los bloques de la pantalla (D2D).
+const BUF_D2D: u32 = 1 << 29;
 const FUNC: u32 = 0x400;
 const FUNC2: u32 = 0x404;
 pub const FUNC_ENCENDIDA: u32 = 1 << 31;
@@ -100,9 +102,34 @@ pub fn leer_funcion(m: &Mmio, chip: &Chip, trans: u32) -> Option<Funcion> {
     })
 }
 
+/// El PHY de un puerto desde Alder Lake P y Arc: los USB-C van del sexto en
+/// adelante, y los puertos D y E, detrás del C.
+pub fn phy_de(puerto: u8) -> u8 {
+    match puerto {
+        3..=6 => puerto + 2,
+        7 | 8 => puerto - 4,
+        p => p,
+    }
+}
+
+/// Dirección de un registro de puerto desde Meteor Lake: A y B en un juego y
+/// los USB-C en otro (`a`, `b`, `tc1` y `tc2` son los de esos cuatro puertos).
+/// Desde Lunar Lake los A y B pasan detrás del último USB-C.
+pub fn registro_de_puerto(chip: &Chip, puerto: u8, a: u32, b: u32, tc1: u32, tc2: u32) -> u32 {
+    let i = u32::from(puerto);
+    let i = if chip.pantalla >= 20 && i < 3 { 7 + i } else { i };
+    if i < 3 { a + i * (b - a) } else { tc1 + (i - 3) * (tc2 - tc1) }
+}
+
+/// `XELPDP_PORT_BUF_CTL1`: el estado y el ancho del puerto desde Meteor Lake.
+pub fn puerto_buf_ctl1(chip: &Chip, puerto: u8) -> u32 {
+    registro_de_puerto(chip, puerto, 0x6_4004, 0x6_4104, 0x16_f200, 0x16_f400)
+}
+
 /// El transcodificador escucha al reloj del puerto (no vale para el de eDP).
 pub fn elegir_reloj(m: &Mmio, chip: &Chip, transcodificador: u8, puerto: Option<u8>) {
     let desplazo = if chip.transcodificador_nuevo() { 28 } else { 29 };
+    let puerto = puerto.map(|p| if chip.pantalla >= 13 { phy_de(p) } else { p });
     let v = puerto.map_or(0, |p| (u32::from(p) + 1) << desplazo);
     m.escribir(CLK_SEL + u32::from(transcodificador) * 4, v);
 }
@@ -191,9 +218,12 @@ pub fn encender_buffer(m: &Mmio, chip: &Chip, puerto: u8, nivel: u32, carriles: 
     // Lo que el firmware sabe del cableado (carriles al revés, A de 4) y la
     // propiedad de un PHY USB-C se conservan.
     let fijos = m.leer(r) & (BUF_GIRADO | BUF_A_4_CARRILES | BUF_PHY_TOMADO);
-    m.escribir(r, BUF_ENCENDIDO | fijos | nivel << 24 | u32::from(carriles.saturating_sub(1)) << 1);
+    let d2d = if chip.pantalla >= 20 { BUF_D2D } else { 0 };
+    m.escribir(r, BUF_ENCENDIDO | fijos | d2d | nivel << 24 | u32::from(carriles.saturating_sub(1)) << 1);
     m.asentar(r);
-    if chip.pantalla >= 10 {
+    if chip.pantalla >= 14 {
+        m.esperar("el puerto no salió del reposo", puerto_buf_ctl1(chip, puerto), BUF_QUIETO, 0, 10_000)?;
+    } else if chip.pantalla >= 10 {
         m.esperar("el puerto no salió del reposo", r, BUF_QUIETO, 0, 10_000)?;
     } else {
         espera::pausa_us(600);
@@ -211,7 +241,8 @@ pub fn apagar_buffer(m: &Mmio, chip: &Chip, puerto: u8) -> Result<(), Fallo> {
         espera::pausa_us(20);
         return Ok(());
     }
-    m.esperar("el puerto no quedó en reposo", r, BUF_QUIETO, BUF_QUIETO, 10_000).map(|_| ())
+    let estado = if chip.pantalla >= 14 { puerto_buf_ctl1(chip, puerto) } else { r };
+    m.esperar("el puerto no quedó en reposo", estado, BUF_QUIETO, BUF_QUIETO, 10_000).map(|_| ())
 }
 
 fn tp_ctl(chip: &Chip, puerto: u8, trans: u32) -> u32 {
