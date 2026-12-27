@@ -497,7 +497,7 @@ impl Ath11k {
             return Err(Fallo::protocolo("la radio no anuncia ninguna banda"));
         };
         let todas = (1u32 << self.basico.cadenas.clamp(1, 8)) - 1;
-        let cadenas = |mascara: u32| if mascara == 0 { todas.count_ones() } else { mascara.count_ones() }.min(8) as u8;
+        let cadenas = |mascara: u32| (if mascara == 0 { todas } else { mascara }).count_ones().min(8) as u8;
         self.cadenas_tx = cadenas(banda.cadenas_tx);
         self.cadenas_rx = cadenas(banda.cadenas_rx);
         self.radio = if self.chip.un_radio { 0 } else { radio };
@@ -1222,9 +1222,10 @@ impl Ath11k {
                 (false, _) => modo_fisico::HE160,
             };
         }
-        if ancho >= Ancho::M80Mas80 && !dos {
-            // El mapa de flujos a 160 MHz.
-            p.anchos_flujos = 1 << 31 | (p.flujos.max(1) - 1);
+        // Con 160 MHz (u 80+80, en otro campo) se dicen los flujos a ese ancho.
+        if ancho >= Ancho::M80Mas80 && !dos && (enlace.vht.is_some() || enlace.he.is_some()) {
+            let desde = if ancho == Ancho::M80Mas80 { 3 } else { 0 };
+            p.anchos_flujos = 1 << 31 | ((p.flujos.clamp(1, 8) - 1) << desde);
         }
         p.modo = modo;
         Ok(p)
