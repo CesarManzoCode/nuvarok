@@ -5,9 +5,11 @@ use alloc::format;
 use alloc::string::String;
 
 use controlador::Fallo;
+use controlador::familias::wifi::Evento;
 use intel_wifi::tasas::Escrita;
 use intel_wifi::ucode::buscar_pnvm;
-use intel_wifi::{Arma, Clase, Familia, en16, en32};
+use intel_wifi::transporte::Trato;
+use intel_wifi::{Arma, Clase, Familia, Ucode, en16, en32};
 
 use crate::chip::Chip;
 use crate::modelos::Radio;
@@ -19,6 +21,11 @@ const VIVO: u16 = 0xcafe;
 const POR_CACHE: u32 = 0xc000_0000;
 /// El SKU no llega a 320 MHz ni a 4096-QAM.
 const SKU_RECORTADO: u32 = 1 << 25;
+
+/// Cómo se habla con los firmware de 22000 en adelante.
+pub fn trato(u: &Ucode) -> Trato {
+    Trato { cola_ordenes: 0, fifo_ordenes: 7, cabecera_ancha: true, saluda_reinicio: u.capa(57), activa_planificador: false, pnvm_en_trozos: u.capa(32) }
+}
 
 impl Chip {
     /// Arranca el firmware y lo configura. `primera`: solo para saber qué es, sin
@@ -56,12 +63,18 @@ impl Chip {
 
         if primera {
             self.nvm = self.leer_nvm()?;
+            self.elegir_antenas();
         }
         self.escrita = Escrita::de_envio(self.v(1, 0x1c, 9));
         if self.region_propia() {
-            self.pedir_pais(*b"ZZ", EL_QUE_RIGE)?;
+            let cambio = self.pedir_pais(*b"ZZ", EL_QUE_RIGE)?;
+            if cambio && !primera {
+                let pais = self.pais;
+                self.evento(Evento::Region { pais });
+            }
         }
         if primera {
+            self.armar_capacidades();
             return Ok(());
         }
         self.configurar_todo()
