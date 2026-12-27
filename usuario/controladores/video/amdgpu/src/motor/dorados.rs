@@ -716,6 +716,9 @@ const ATHUB_1_0: &[DoradoDeBloque] = &[
     (Reg(Bloque::Athub, 0, 0xd3), 0x00ff00ff, 0x00080008), // RPB_ARB_CNTL2
 ];
 
+/// Revisión del chip (bits 27:24 de RCC_DEV0_EPF0_STRAP0) en RDNA 4.
+const REVISION: Reg = Reg(Bloque::Nbif, 2, 0x1c);
+
 /// Los del motor gráfico. En RDNA 3 y 4 van con el microcódigo ya repartido.
 pub fn graficos(a: &Acceso, p: &Perfil) -> R<()> {
     let listas: &[&[Dorado]] = match p.gc {
@@ -737,7 +740,7 @@ pub fn graficos(a: &Acceso, p: &Perfil) -> R<()> {
         (10, 3, 7) => &[GC_10_3_7],
         (11, 0, 1 | 4) => &[GC_11_0_1, GC_11],
         (11, _, _) => &[GC_11],
-        (12, 0, _) if p.revision_interna == 0 => &[GC_12, GC_12_REV0],
+        (12, 0, _) if REVISION.leer(a.regs) >> 24 & 0xf == 0 => &[GC_12, GC_12_REV0],
         (12, 0, _) => &[GC_12],
         v => return Err(Falla::nueva(format!("no soportado: sin registros dorados para GC {v:?}"))),
     };

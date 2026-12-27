@@ -4,7 +4,7 @@
 
 use crate::base::aparato::Identidad;
 use crate::base::chips::Chip;
-use crate::base::descubrimiento::Tabla;
+use crate::base::descubrimiento::{Tabla, posicion_de, u16_en, u32_en};
 use crate::interfaz::{Bloque, Falla, R};
 use alloc::format;
 use alloc::string::String;
@@ -35,6 +35,64 @@ pub enum Carga {
     Autocarga,
 }
 
+/// Cuántas piezas de sombreado trae el chip de fábrica, contando las apagadas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reparto {
+    pub motores: u32,
+    /// Arreglos de cada motor.
+    pub arreglos: u32,
+    /// CU (GCN) o pares de CU (RDNA) de cada arreglo.
+    pub unidades: u32,
+    /// Salidas de color (RB) de cada motor.
+    pub salidas: u32,
+    /// Trazadores de cada motor.
+    pub trazadores: u32,
+    /// Empacadores de cada trazador.
+    pub empacadores: u32,
+}
+
+/// Los que no traen esos datos en su tabla: los que AMD publica aparte con su
+/// microcódigo (`*_gpu_info.bin`). De Vega 20 no hay.
+fn reparto_fijo(gc: Version) -> Option<Reparto> {
+    let (motores, arreglos, unidades, salidas, trazadores, empacadores) = match gc {
+        (9, 0, 1) => (4, 1, 16, 4, 1, 1),
+        (9, 2, 1) => (4, 1, 5, 2, 1, 1),
+        (9, 1, 0) => (1, 1, 11, 2, 1, 1),
+        (9, 2, 2) => (1, 1, 3, 1, 1, 1),
+        (10, 1, 10 | 2) => (2, 2, 5, 8, 2, 2),
+        (10, 1, 1) => (1, 2, 6, 8, 2, 2),
+        _ => return None,
+    };
+    Some(Reparto { motores, arreglos, unidades, salidas, trazadores, empacadores })
+}
+
+/// La parte del motor gráfico de la tabla de descubrimiento (la número 1).
+fn reparto_de_tabla(d: &[u8]) -> Option<Reparto> {
+    const FIRMA: u32 = 0x4347;
+    let p = posicion_de(d, 1)?;
+    // Solo la forma 1 (la 2 es de tarjetas de cálculo que aquí no entran).
+    if u32_en(d, p).ok()? != FIRMA || u16_en(d, p + 4).ok()? != 1 {
+        return None;
+    }
+    let campo = |n: usize| u32_en(d, p + 12 + n * 4).ok();
+    let r = Reparto {
+        motores: campo(0)?,
+        arreglos: campo(16)?,
+        unidades: campo(1)?.checked_add(campo(2)?)?,
+        salidas: campo(3)?,
+        trazadores: campo(15)?,
+        empacadores: campo(17)?,
+    };
+    // Fuera de lo que cabe en los registros, la tabla no sirve.
+    let bien = (1..=8).contains(&r.motores)
+        && (1..=2).contains(&r.arreglos)
+        && (1..=16).contains(&r.unidades)
+        && (1..=32).contains(&r.salidas)
+        && r.trazadores <= 16
+        && r.empacadores <= 16;
+    bien.then_some(r)
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Perfil {
     pub nombre: &'static str,
@@ -50,6 +108,8 @@ pub struct Perfil {
     pub sdma: Version,
     pub mp0: Version,
     pub mp1: Version,
+    /// `None`: ni la tabla del chip ni los datos de AMD lo dicen.
+    pub reparto: Option<Reparto>,
 }
 
 impl Perfil {
@@ -80,6 +140,7 @@ impl Perfil {
             sdma: version(Bloque::Sdma0)?,
             mp0: version(Bloque::Mp0)?,
             mp1: version(Bloque::Mp1)?,
+            reparto: reparto_de_tabla(&tabla.crudo).or_else(|| reparto_fijo(gc)),
         })
     }
 

@@ -2,8 +2,17 @@
 //! integradas Renoir y Cezanne: Vega 10 a Navi 48. Una pieza por generación con
 //! tablas; no una copia por chip. Datos: `docs/investigacion/externa/I-123.md`.
 
+pub mod acceso;
+pub mod colas;
+pub mod dorados;
+pub mod gfx;
 pub mod hubs;
+pub mod limpio;
+pub mod mes;
 pub mod microcodigo;
 pub mod nbio;
+pub mod paquetes;
 pub mod perfil;
 pub mod psp;
+pub mod sdma;
+pub mod tablas;
