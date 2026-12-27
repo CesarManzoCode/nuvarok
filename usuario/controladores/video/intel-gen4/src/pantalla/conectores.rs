@@ -302,6 +302,11 @@ impl Cables {
         Gmbus { regs: regs.crudos(), base: self.gmbus, par, gpio: gpio_gen4(self.gmbus, par) }
     }
 
+    /// El divisor del reloj del canal AUX del DDI A.
+    pub fn divisor_aux_a(&self) -> u32 {
+        (self.cdclk_khz + 1000) / 2000
+    }
+
     /// El codificador SDVO de una salida.
     pub fn sdvo<'a>(&self, regs: &'a Mmio, s: &Salida) -> Option<Sdvo<'a>> {
         let par = s.par.filter(|_| s.clase == Clase::Sdvo)?;

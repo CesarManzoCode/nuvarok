@@ -12,6 +12,7 @@ pub mod panel;
 pub mod pch;
 pub mod planos;
 pub mod pll;
+pub mod psr;
 pub mod sdvo;
 mod superpuesto;
 pub mod tiempos;
@@ -112,6 +113,12 @@ pub struct Pantalla {
     /// La copia del registro de control del PHY de Cherryview, que se lleva
     /// en memoria.
     control_phy: Cell<Option<u32>>,
+    /// El perfil deja usar el autorrefresco del panel.
+    psr_permitido: bool,
+    /// El conector que lo tiene encendido.
+    psr_en: Option<usize>,
+    /// El panel o la placa no dan para él: no se vuelve a preguntar.
+    psr_sin: bool,
 }
 
 /// Lo que hace falta calcular para encender un modo.
@@ -190,7 +197,20 @@ impl Pantalla {
         }
         let n = lista.len();
         let cambiados = alloc::vec![false; n];
-        Pantalla { chip, cables, vbt, conectores: lista, puestas, originales, cambiados, ultimo_fallo: None, control_phy: Cell::new(None) }
+        Pantalla {
+            chip,
+            cables,
+            vbt,
+            conectores: lista,
+            puestas,
+            originales,
+            cambiados,
+            ultimo_fallo: None,
+            control_phy: Cell::new(None),
+            psr_permitido: true,
+            psr_en: None,
+            psr_sin: false,
+        }
     }
 
     /// Cuántas pantallas a la vez.
@@ -652,7 +672,72 @@ impl Pantalla {
             .ok_or_else(|| Fallo::no_soportado("no queda ninguna tubería libre"))
     }
 
+    // --- Autorrefresco del panel -----------------------------------------------------
+
+    /// Lo apaga si es el de ese conector (o el de cualquiera).
+    fn quitar_psr(&mut self, regs: &Mmio, i: Option<usize>) {
+        if self.psr_en.is_none() || i.is_some_and(|i| self.psr_en != Some(i)) {
+            return;
+        }
+        self.psr_en = None;
+        if let Err(f) = psr::apagar(&self.chip, regs) {
+            self.ultimo_fallo = Some(format!("autorrefresco del panel: {}", f.texto));
+        }
+    }
+
+    /// Tras mostrar algo en el panel eDP del DDI A, se deja que se repinte solo.
+    fn poner_psr(&mut self, regs: &Mmio) {
+        if !self.psr_permitido || self.psr_sin || self.psr_en.is_some() || psr::registro(&self.chip).is_none() {
+            return;
+        }
+        let candidato = (0..self.conectores.len()).find(|&i| {
+            let c = &self.conectores[i];
+            c.salida.clase == Clase::Edp
+                && c.salida.letra == 0
+                && c.rama.is_none()
+                && self.puestas[i].as_ref().is_some_and(|p| p.imagen.is_some())
+        });
+        let Some(i) = candidato else { return };
+        let placa = self.vbt.as_ref().and_then(|v| v.panel(v.tipo_panel(None)).psr);
+        let mut ajustes = match placa {
+            Some(p) => psr::Ajustes {
+                cuadros_quieto: p.cuadros_quieto,
+                enlace_vivo: p.enlace_completo,
+                tp1_us: u32::from(p.tp1) * 100,
+                tp2_tp3_us: u32::from(p.tp2_tp3) * 100,
+                patron3: false,
+            },
+            None => psr::Ajustes { cuadros_quieto: 6, enlace_vivo: false, tp1_us: 500, tp2_tp3_us: 500, patron3: false },
+        };
+        let Some(canal) = self.conectores[i].salida.aux else { return };
+        let divisor = self.cables.divisor_aux_a();
+        let mut aux = self.cables.aux(regs, canal);
+        let hecho = match psr::leer_panel(&mut aux, &mut ajustes) {
+            Ok(true) => psr::encender(&self.chip, regs, &mut aux, divisor, &ajustes).map(|_| true),
+            otro => otro,
+        };
+        drop(aux);
+        match hecho {
+            Ok(true) => self.psr_en = Some(i),
+            Ok(false) => self.psr_sin = true,
+            Err(f) => {
+                self.psr_sin = true;
+                self.ultimo_fallo = Some(format!("autorrefresco del panel: {}", f.texto));
+            }
+        }
+    }
+
+    pub fn permitir_psr(&mut self, regs: &Mmio, si: bool) {
+        self.psr_permitido = si;
+        if si {
+            self.poner_psr(regs);
+        } else {
+            self.quitar_psr(regs, None);
+        }
+    }
+
     fn apagar(&mut self, regs: &Mmio, i: usize) -> Result<(), Fallo> {
+        self.quitar_psr(regs, Some(i));
         let Some(p) = self.puestas[i].take() else { return Ok(()) };
         self.cambiados[i] = true;
         if self.conectores[i].rama.is_some() {
@@ -874,6 +959,7 @@ impl Pantalla {
             }
             return Err(fallo);
         }
+        self.poner_psr(regs);
         Ok(())
     }
 
@@ -923,7 +1009,13 @@ impl Pantalla {
     }
 
     pub fn esperar_vsync(&self, regs: &Mmio, id: u32) -> Result<(), Fallo> {
-        let p = self.puesta(self.conector(id)?)?;
+        let i = self.conector(id)?;
+        let p = self.puesta(i)?;
+        // En reposo el panel no tiene blanqueos: escribir el registro de la
+        // superficie viva del puntero lo saca.
+        if self.psr_en == Some(i) {
+            regs.escribir(0x7_00ac + 0x1000 * p.tuberia, 0);
+        }
         tiempos::esperar_blanqueo(regs, &self.chip, p.tuberia, p.fuente.1.max(p.modo.alto)).map(|_| ())
     }
 
@@ -1011,6 +1103,7 @@ impl Pantalla {
 
     /// Vuelve a lo que dejó el firmware.
     pub fn restaurar(&mut self, regs: &Mmio) -> Vec<Fallo> {
+        self.quitar_psr(regs, None);
         let mut fallos = Vec::new();
         // Los concentradores vuelven a un solo flujo.
         fallos.append(&mut self.cerrar_redes(regs));
@@ -1057,6 +1150,8 @@ impl Pantalla {
         ahorros::apagar(&self.chip, regs);
         self.cables = Cables::nuevos(&self.chip, regs);
         let mut fallos = Vec::new();
+        // El chip perdió sus registros.
+        self.psr_en = None;
         let habia: Vec<Option<Puesta>> = self.puestas.clone();
         if self.chip.atom() {
             let phy = dpio::Phy { chip: &self.chip, regs, control: &self.control_phy };

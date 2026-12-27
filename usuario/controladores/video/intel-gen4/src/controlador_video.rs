@@ -633,6 +633,9 @@ impl ControladorVideo for Intel {
     }
 
     fn fijar_perfil(&mut self, perfil: Perfil) -> Result<(), Fallo> {
+        // El autorrefresco del panel repinta lo que se escribe sin avisar con
+        // medio segundo de retraso: en rendimiento no se usa.
+        self.pantalla.permitir_psr(&self.regs, perfil != Perfil::Rendimiento);
         let (m, regs, _) = self.motores()?;
         m.fijar_perfil(regs, perfil)
     }
