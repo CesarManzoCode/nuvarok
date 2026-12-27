@@ -1,6 +1,6 @@
 //! Lectores de huella de Egis (LighTuning): los que comparan en el chip
 //! (`chip.rs`) y los de deslizamiento 0570 y 0571, que dan la imagen
-//! (`imagen.rs`).
+//! (`imagen.rs`), y el ES603 (`es603.rs`).
 
 #![no_std]
 #![no_main]
@@ -8,6 +8,7 @@
 extern crate alloc;
 
 mod chip;
+mod es603;
 mod imagen;
 
 use alloc::boxed::Box;
@@ -21,9 +22,12 @@ pub const IMAGEN: u64 = 1;
 /// La orden de comprobación de los modelos nuevos.
 pub const COMPROBACION_2: u64 = 2;
 pub const VEINTE_TOMAS: u64 = 4;
+const ES603: u64 = 8;
 
 fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPlataforma>, Fallo> {
-    if contexto.dato & IMAGEN != 0 {
+    if contexto.dato & ES603 != 0 {
+        iniciar_lector(contexto, |_, _| Ok(EnEquipo(es603::Es603::default())))
+    } else if contexto.dato & IMAGEN != 0 {
         iniciar_lector(contexto, |_, _| Ok(EnEquipo(imagen::Imagenes::default())))
     } else {
         iniciar_lector(contexto, |_, dato| Ok(chip::Chip::nuevo(dato)))
@@ -40,7 +44,7 @@ controlador::modulo! {
     reglas: &[
         r(0x0570, IMAGEN), r(0x0571, IMAGEN),
         r(0x0582, 0), r(0x0583, 0), r(0x0584, VEINTE_TOMAS), r(0x0586, VEINTE_TOMAS), r(0x0587, VEINTE_TOMAS),
-        r(0x0588, VEINTE_TOMAS), r(0x05a1, COMPROBACION_2),
+        r(0x0588, VEINTE_TOMAS), r(0x05a1, COMPROBACION_2), r(0x0603, ES603),
     ],
     firmware: &[],
     iniciar: iniciar,
