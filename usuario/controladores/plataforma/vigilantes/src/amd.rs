@@ -6,8 +6,7 @@ use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 
-use controlador::buses::acpi::PuertosEs;
-use controlador::buses::concesion::AcpiConcedido;
+use controlador::buses::concesion::{AcpiConcedido, Indexado};
 use controlador::pci::Registros;
 use controlador::{Causa, Fallo};
 
@@ -38,29 +37,23 @@ enum Forma {
 /// Cómo se llega a los registros de energía.
 enum Energia {
     /// Índice y dato en 0xCD6.
-    Puertos(Box<dyn PuertosEs>),
+    Puertos(Box<dyn Indexado>),
     Memoria(Registros),
 }
 
 impl Energia {
     fn leer(&self, r: u8) -> Result<u8, Fallo> {
         match self {
-            Energia::Puertos(p) => {
-                p.escribir8(0, r)?;
-                p.leer8(1)
-            }
+            Energia::Puertos(p) => p.leer(r),
             Energia::Memoria(m) => Ok(m.leer8(FCH_PM + usize::from(r))),
         }
     }
 
     fn cambiar(&self, r: u8, quitar: u8, poner: u8) -> Result<(), Fallo> {
-        let v = (self.leer(r)? & !quitar) | poner;
         match self {
-            Energia::Puertos(p) => {
-                p.escribir8(0, r)?;
-                p.escribir8(1, v)
-            }
+            Energia::Puertos(p) => p.cambiar(r, quitar, poner).map(drop),
             Energia::Memoria(m) => {
+                let v = (m.leer8(FCH_PM + usize::from(r)) & !quitar) | poner;
                 m.escribir8(FCH_PM + usize::from(r), v);
                 Ok(())
             }
@@ -119,7 +112,7 @@ impl Fch {
         };
         let energia = match forma {
             Forma::EfchMemoria => Energia::Memoria(pagina(FCH)?),
-            _ => Energia::Puertos(c.concesion.puertos(0xcd6, 2)?),
+            _ => Energia::Puertos(c.concesion.indexado(0xcd6)?),
         };
         // Los sitios donde puede estar, del preferido al otro.
         let mut sitios = [None, None];

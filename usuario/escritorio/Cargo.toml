@@ -25,3 +25,4 @@ usb = { path = "../usb" }
 entrada = { path = "../entrada" }
 video = { path = "../video" }
 wifi = { path = "../wifi" }
+modem = { path = "../modem" }

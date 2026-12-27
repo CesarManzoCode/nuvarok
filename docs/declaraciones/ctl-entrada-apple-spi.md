@@ -18,8 +18,8 @@ Módulo de la familia `entrada` ([entrada](entrada.md)): teclado y panel por SPI
   navegar, luz de mayúsculas, panel con su tamaño según el modelo.
 
 ## Lo que falta
-- Hoy no llega el aparato: `buses` publica los hijos SPI por `_CRS`, y Apple los
-  describe por `_DSM` y avisa por GPE (se consulta).
+- Apple avisa por GPE y el aviso de un aparato SPI solo sale de su `_CRS`: se
+  consulta. El aparato lo publica [buses](buses.md) por su `_DSM`.
 - Las funciones de la fila superior y la luz del teclado no están.
 
 ## Pruebas

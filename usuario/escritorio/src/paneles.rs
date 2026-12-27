@@ -17,6 +17,7 @@ pub enum Clic {
     Lanzador,
     Menu,
     Wifi,
+    Movil,
 }
 
 /// Cómo está el Wi-Fi.
@@ -68,6 +69,8 @@ pub struct DatosBarra<'a> {
     pub levantado: bool,
     /// `None`: no se sabe nada del servicio y no se muestra.
     pub wifi: Option<Senal>,
+    /// Lo que se dice del módem celular, si hay uno.
+    pub movil: Option<&'a str>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -131,6 +134,9 @@ pub fn armar_barra(estilo: &Estilo, rect: Rect, datos: &DatosBarra<'_>) -> Barra
     }
     if let Some(w) = datos.wifi {
         derecha.push(rotulo(String::new(), Some(Clic::Wifi), Clase::Texto, Icono::Wifi(w)));
+    }
+    if let Some(m) = datos.movil {
+        derecha.push(rotulo(String::from(m), Some(Clic::Movil), Clase::Texto, Icono::Ninguno));
     }
     derecha.push(rotulo(String::new(), Some(Clic::Menu), Clase::Texto, Icono::Apagar));
 

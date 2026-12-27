@@ -361,6 +361,15 @@ pub fn levantar(base: &Base, archivos: &archivos::Cliente, para: Para) -> Maquin
     {
         avisos.push(format!("darle al wifi dónde guardar sus redes: {}", t));
     }
+    // Y los APN y PIN de los módems celulares.
+    if montado
+        && para != Para::Prueba
+        && let Some(b) = &base.buses
+        && let Err(t) = conexion_archivos(archivos)
+            .and_then(|c| modem::mando::dar_almacen(b, &c).map_err(|e| format!("{} ({:?})", e.nombre(), e)))
+    {
+        avisos.push(format!("darle a los módems dónde guardar lo suyo: {}", t));
+    }
     let mut m = Maquina {
         grupo: None,
         procesos: Vec::new(),

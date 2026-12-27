@@ -3,7 +3,7 @@ id: sistema
 tipo: declaracion
 capa: pieza
 codigo: usuario/sistema
-depende_de: [comun, biblioteca, nucleo, entorno, teclado, archivos, usuarios, ancla, configuracion, instalador, interprete, usb, entrada, disco, video, red, hora, sonido, bluetooth, politica-energia, respaldo, dibujo, distribuciones, linux, wifi, impresion]
+depende_de: [comun, biblioteca, nucleo, entorno, teclado, archivos, usuarios, ancla, configuracion, instalador, interprete, usb, entrada, disco, video, red, hora, sonido, bluetooth, politica-energia, respaldo, dibujo, distribuciones, linux, wifi, impresion, modem]
 decisiones: [D-012, D-025, D-028, D-029, D-032, D-033, D-034, D-035, D-044, D-055, D-057, D-059]
 errores: [E-270, E-275, E-282, E-288]
 zonas_protegidas:
@@ -106,7 +106,9 @@ Las respuestas y el primer tamaño de la consola van por la misma cola que las t
 
 Da a los programas la conexión con [entrada](entrada.md) (`CANAL` con `sesion::ENTRADA`).
 Da a los programas la conexión con [wifi](wifi.md) (`CANAL` con `sesion::WIFI`) y aplica las
-claves `wifi.*`. Al volver `red.direccion` a automática no toca las direcciones fijas de las
+claves `wifi.*`. Lo mismo con los [módems](modem.md) (`sesion::MODEM` y `modem.*`), y da la
+conexión con `red` al intérprete al lanzarlo, para la
+descarga de perfiles eSIM. Al volver `red.direccion` a automática no toca las direcciones fijas de las
 redes Wi-Fi ni el punto de acceso compartido.
 
 ## Se toca libremente

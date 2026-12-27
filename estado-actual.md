@@ -492,14 +492,14 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] SD, eMMC y SDIO por SDHCI y lectores Realtek y Alcor; falta UHS-II ([sdmmc](docs/declaraciones/sdmmc.md))
   - [~] Lectores Realtek por PCI y USB ([rtsx-pci](docs/declaraciones/ctl-almacenamiento-rtsx-pci.md), [rtsx-usb](docs/declaraciones/ctl-almacenamiento-rtsx-usb.md))
   - [~] UFS por PCI ([ufs](docs/declaraciones/ctl-almacenamiento-ufs.md)); falta el que llega por ACPI
-  - [~] USB con UAS y Bulk-Only ([uas](docs/declaraciones/ctl-almacenamiento-usb-uas.md), [masa](docs/declaraciones/ctl-almacenamiento-usb-masa.md)); falta que `disco` tome los aparatos USB publicados
+  - [~] USB con UAS y Bulk-Only ([uas](docs/declaraciones/ctl-almacenamiento-usb-uas.md), [masa](docs/declaraciones/ctl-almacenamiento-usb-masa.md))
   - [~] Broadcom/LSI MPT y MPI3 ([lsi](docs/declaraciones/lsi.md))
   - [~] Broadcom/LSI MegaRAID; falta la vía rápida y administrar volúmenes ([ctl-almacenamiento-megaraid](docs/declaraciones/ctl-almacenamiento-megaraid.md))
   - [~] Microchip/Adaptec ([aacraid](docs/declaraciones/ctl-almacenamiento-aacraid.md), [smartpqi](docs/declaraciones/ctl-almacenamiento-smartpqi.md), [pm80xx](docs/declaraciones/ctl-almacenamiento-pm80xx.md))
   - [~] HPE Smart Array ([hpsa](docs/declaraciones/ctl-almacenamiento-hpsa.md), [smartpqi](docs/declaraciones/ctl-almacenamiento-smartpqi.md))
-  - [~] Intel VMD ([intel-vmd](docs/declaraciones/ctl-almacenamiento-intel-vmd.md)); faltan los NVMe de RST en AHCI y los volúmenes RST
-  - [~] Unidades ópticas con ISO 9660 y UDF ([optica](docs/declaraciones/optica.md)); falta el servicio que las use
-  - [~] Cintas y cambiadores ([cinta](docs/declaraciones/cinta.md)); falta el servicio que las use
+  - [~] Intel VMD ([intel-vmd](docs/declaraciones/ctl-almacenamiento-intel-vmd.md)), NVMe de RST en AHCI y RAID del firmware IMSM, DDF y Promise; los que tienen redundancia van de solo lectura
+  - [~] Unidades ópticas con ISO 9660 y UDF ([optica](docs/declaraciones/optica.md)), en la consola y el escritorio; faltan SAO y CD-TEXT
+  - [~] Cintas y cambiadores ([cinta](docs/declaraciones/cinta.md)), con sus órdenes de consola
 - [ ] 33. Red por cable
   - [~] Interfaz común y Realtek 8168 ([controlador](docs/declaraciones/controlador.md))
   - [~] Intel e1000, e1000e, I219; falta CE4100 y el ahorro ULP al suspender ([intel-gbe](docs/declaraciones/intel-gbe.md))
@@ -559,14 +559,14 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [ ] Intel generaciones 9 a 12
   - [ ] Intel Xe, Arc y Xe2
   - [ ] NVIDIA Kepler, Maxwell y Pascal
-  - [ ] NVIDIA Volta y Turing en adelante con GSP
+  - [~] NVIDIA Turing en adelante con GSP; faltan DSC, HDMI FRL, y consumo y ventiladores; Volta va con las anteriores ([nvidia-gsp](docs/declaraciones/ctl-video-nvidia-gsp.md))
   - [ ] DisplayPort MST, eDP, brillo, frecuencia variable y HDR
   - [ ] Decodificación y codificación AMD
   - [ ] Decodificación y codificación Intel
   - [ ] Decodificación y codificación NVIDIA
   - [~] Varias pantallas y equipos con dos gráficas; falta encender y apagar la dedicada por ACPI ([video](docs/declaraciones/video.md))
-  - [ ] DisplayLink
-  - [ ] virtio-gpu, QXL, Bochs y VMware
+  - [~] DisplayLink ([displaylink](docs/declaraciones/ctl-video-displaylink.md))
+  - [~] virtio-gpu, QXL, Bochs, VMware, VirtualBox y Hyper-V ([virtio-gpu](docs/declaraciones/ctl-video-virtio-gpu.md), [qxl](docs/declaraciones/ctl-video-qxl.md), [bochs](docs/declaraciones/ctl-video-bochs.md), [vmware-svga](docs/declaraciones/ctl-video-vmware-svga.md), [vbox](docs/declaraciones/ctl-video-vbox.md), [hyperv](docs/declaraciones/ctl-video-hyperv.md))
 - [ ] 37. Sonido
   - [~] Interfaz común y HD Audio genérico ([sonido](docs/declaraciones/sonido.md), [codec-hda](docs/declaraciones/codec-hda.md), [ctl-sonido-hda](docs/declaraciones/ctl-sonido-hda.md))
   - [~] Realtek ([ctl-sonido-realtek](docs/declaraciones/ctl-sonido-realtek.md))
@@ -599,8 +599,8 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [ ] Distribuciones de teclado de todos los idiomas
   - [ ] Teclas especiales de portátiles
 - [ ] 39. Cámaras, impresión y periféricos
-  - [ ] UVC
-  - [ ] MIPI Intel
+  - [~] UVC; faltan la aplicación y el acceso desde Linux ([camara](docs/declaraciones/camara.md), [uvc](docs/declaraciones/ctl-camara-uvc.md))
+  - [~] MIPI Intel IPU3, IPU6 y IPU7; faltan enfoque y dos sensores a la vez ([ipu3](docs/declaraciones/ctl-camara-ipu3.md), [ipu6](docs/declaraciones/ctl-camara-ipu6.md), [sensor](docs/declaraciones/ctl-camara-sensor.md), [int3472](docs/declaraciones/ctl-camara-int3472.md))
   - [ ] MIPI AMD
   - [~] Impresoras USB y de red (IPP, PCL, PostScript, ESC/POS); faltan el puerto paralelo, guardar las agregadas y dibujar PDF ([impresion](docs/declaraciones/impresion.md))
   - [~] Escáneres eSCL, WSD y SANE ([impresion](docs/declaraciones/impresion.md))
@@ -613,20 +613,21 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] Tarjetas inteligentes: lectores, PIV y OpenPGP ([ccid](docs/declaraciones/ctl-periferico-ccid.md))
   - [~] NFC; falta emular tarjetas por NCI ([nfc](docs/declaraciones/ctl-periferico-nfc.md))
   - [~] FIDO2; solo reconoce las llaves de su lista ([fido](docs/declaraciones/ctl-periferico-fido.md))
-  - [ ] Sintonizadores de TV
+  - [~] Sintonizadores de TV RTL2832U, Siano y em28xx; faltan satélite y ATSC ([tv-usb](docs/declaraciones/ctl-camara-tv-usb.md))
 - [ ] 40. Portátiles, sensores y aceleradores
   - [~] Interfaz común, batería, cargador, tapa, brillo, temperatura y ventiladores por ACPI; faltan retroiluminación y perfiles ([plataforma](docs/declaraciones/plataforma.md), [wmi](docs/declaraciones/wmi.md))
-  - [ ] ASUS
-  - [ ] Lenovo
-  - [ ] Dell
-  - [ ] HP
-  - [ ] Acer
-  - [ ] MSI
-  - [ ] Samsung
-  - [ ] Toshiba
-  - [ ] Huawei
-  - [ ] Framework
-  - [ ] Microsoft Surface
+  - [~] ASUS ([asus](docs/declaraciones/ctl-plataforma-asus.md))
+  - [~] Lenovo; faltan interruptores de Legion ([lenovo-ideapad](docs/declaraciones/ctl-plataforma-lenovo-ideapad.md), [lenovo-thinkpad](docs/declaraciones/ctl-plataforma-lenovo-thinkpad.md), [lenovo-wmi](docs/declaraciones/ctl-plataforma-lenovo-wmi.md))
+  - [~] Dell y Alienware; faltan interruptores de radio ([dell](docs/declaraciones/ctl-plataforma-dell.md), [dell-ddv](docs/declaraciones/ctl-plataforma-dell-ddv.md), [alienware](docs/declaraciones/ctl-plataforma-alienware.md))
+  - [~] HP ([hp](docs/declaraciones/ctl-plataforma-hp.md))
+  - [~] Acer ([acer](docs/declaraciones/ctl-plataforma-acer.md))
+  - [~] MSI ([msi](docs/declaraciones/ctl-plataforma-msi.md), [msi-ec](docs/declaraciones/ctl-plataforma-msi-ec.md))
+  - [~] Samsung ([samsung](docs/declaraciones/ctl-plataforma-samsung.md))
+  - [~] Toshiba; faltan interruptores de wifi y bluetooth ([toshiba](docs/declaraciones/ctl-plataforma-toshiba.md))
+  - [~] Huawei ([huawei](docs/declaraciones/ctl-plataforma-huawei.md))
+  - [~] Framework ([framework](docs/declaraciones/ctl-plataforma-framework.md))
+  - [~] Microsoft Surface; faltan portalápiz, sensores y línea de despertar ([surface](docs/declaraciones/ctl-plataforma-surface.md), [surface-botones](docs/declaraciones/ctl-plataforma-surface-botones.md))
+  - [~] Otras marcas: LG, Sony, Fujitsu, Gigabyte y Apple ([lg](docs/declaraciones/ctl-plataforma-lg.md), [sony](docs/declaraciones/ctl-plataforma-sony.md), [sony-spic](docs/declaraciones/ctl-plataforma-sony-spic.md), [fujitsu](docs/declaraciones/ctl-plataforma-fujitsu.md), [gigabyte](docs/declaraciones/ctl-plataforma-gigabyte.md), [apple](docs/declaraciones/ctl-plataforma-apple.md), [apple-gmux](docs/declaraciones/ctl-plataforma-apple-gmux.md))
   - [~] Sensores Nuvoton ([nuvoton](docs/declaraciones/ctl-plataforma-nuvoton.md))
   - [~] Sensores ITE ([ite](docs/declaraciones/ctl-plataforma-ite.md))
   - [~] Sensores Fintek ([fintek](docs/declaraciones/ctl-plataforma-fintek.md))
@@ -639,11 +640,11 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [ ] NPU de Intel
   - [ ] NPU de AMD
 - [ ] 41. Máquinas virtuales como anfitrión de Nuvarok
-  - [ ] virtio
-  - [ ] Hyper-V
-  - [ ] VMware
-  - [ ] VirtualBox
-  - [ ] Xen
+  - [~] virtio: transportes, red, memoria dinámica, azar, consola y vsock; faltan disco y entrada ([virtio](docs/declaraciones/virtio.md), [virtio-net](docs/declaraciones/ctl-red-virtio-net.md), [virtio-balloon](docs/declaraciones/ctl-buses-virtio-balloon.md))
+  - [~] Hyper-V: VMBus, red, pantalla, hora, apagado y memoria dinámica; faltan disco y entrada ([hv-vmbus](docs/declaraciones/ctl-buses-hv-vmbus.md), [hv-netvsc](docs/declaraciones/ctl-red-hv-netvsc.md))
+  - [~] VMware: red vmxnet3, pantalla, hora, apagado y globo; faltan pvscsi y puntero ([vmware](docs/declaraciones/ctl-buses-vmware.md), [vmxnet3](docs/declaraciones/ctl-red-vmxnet3.md))
+  - [~] VirtualBox: hora, globo y pantalla; faltan puntero e integración ([vbox](docs/declaraciones/ctl-buses-vbox.md), [vbox](docs/declaraciones/ctl-video-vbox.md))
+  - [~] Xen: XenStore, red y apagado; faltan disco, entrada y globo ([xen](docs/declaraciones/ctl-buses-xen.md), [xen-netfront](docs/declaraciones/ctl-red-xen-netfront.md))
 
 ## Imagen
 

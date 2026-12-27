@@ -35,9 +35,11 @@ enum Grupos {
     Memoria,
     Cuentas,
     Wifi,
+    Modem,
+    Camaras,
 }
 
-const TODOS: [Grupos; 10] = [
+const TODOS: [Grupos; 12] = [
     Grupos::Nombre,
     Grupos::Teclado,
     Grupos::Energia,
@@ -48,6 +50,8 @@ const TODOS: [Grupos; 10] = [
     Grupos::Memoria,
     Grupos::Cuentas,
     Grupos::Wifi,
+    Grupos::Modem,
+    Grupos::Camaras,
 ];
 
 fn grupo_de(clave: &str) -> Option<Grupos> {
@@ -62,6 +66,8 @@ fn grupo_de(clave: &str) -> Option<Grupos> {
         "memoria" => Grupos::Memoria,
         "cuentas" => Grupos::Cuentas,
         "wifi" => Grupos::Wifi,
+        "modem" => Grupos::Modem,
+        "camara" | "television" => Grupos::Camaras,
         _ => return None,
     })
 }
@@ -82,6 +88,11 @@ pub struct Aplicador {
     /// La interfaz a la que `red.direccion` le puso una fija.
     fijada: Option<u32>,
     wifi: Option<wifi::Cliente>,
+    modem: Option<modem::mando::Cliente>,
+    /// La primera conexión con `camara`: la propia se pide solo si hay algo que
+    /// decirle, porque pedirla lo arranca.
+    camara: Option<camara::Cliente>,
+    camara_propia: Option<camara::Cliente>,
     sonido: Option<sonido::Cliente>,
     bluetooth: Option<bluetooth::Cliente>,
     /// Sesión del dueño, para la política de las cuentas.
@@ -110,6 +121,9 @@ impl Aplicador {
             red: base.red.as_ref().and_then(|c| c.conectar_canal().ok()).map(red::Cliente::nuevo),
             fijada: None,
             wifi: base.wifi.as_ref().and_then(|c| c.conectar_canal().ok()).map(wifi::Cliente::nuevo),
+            modem: base.buses.as_ref().and_then(|b| modem::mando::desde_buses(b).ok()).map(modem::mando::Cliente::nuevo),
+            camara: base.camara.as_ref().and_then(|c| c.duplicar_igual().ok()).map(|m| camara::Cliente::nuevo(Canal::desde_manija(m))),
+            camara_propia: None,
             sonido: base.sonido.as_ref().and_then(|c| c.conectar().ok()),
             bluetooth: base.bluetooth.as_ref().and_then(|c| c.conectar_otro().ok()),
             usuarios,
@@ -174,6 +188,8 @@ impl Aplicador {
             Grupos::Memoria => self.memoria(),
             Grupos::Cuentas => self.cuentas(),
             Grupos::Wifi => self.wifi(),
+            modem: base.buses.as_ref().and_then(|b| modem::mando::desde_buses(b).ok()).map(modem::mando::Cliente::nuevo),
+            Grupos::Camaras => self.camaras(),
         };
         if let Err(t) = hecho {
             self.problema(&t);
@@ -331,6 +347,77 @@ impl Aplicador {
             }
         }
         Ok(())
+    }
+
+    /// Las claves `modem.*`, como las de `wifi.*`.
+    fn modem(&mut self) -> Result<(), String> {
+        let encendido = self.leer("modem.encendido")?;
+        let itinerancia = self.leer("modem.itinerancia")?;
+        let operador = self.leer("modem.operador")?;
+        let apn = self.leer("modem.apn")?;
+        let mut ordenes = Vec::new();
+        if encendido != "como_quedo" {
+            ordenes.push(("modem.encendido", format!("radio {}", encendido)));
+        }
+        if itinerancia != "como_quedo" {
+            ordenes.push(("modem.itinerancia", format!("itinerancia {}", itinerancia)));
+        }
+        if !operador.trim().is_empty() {
+            ordenes.push(("modem.operador", format!("operador {}", operador.trim())));
+        }
+        if !apn.trim().is_empty() {
+            ordenes.push(("modem.apn", format!("conectar apn {}", apn.trim())));
+        }
+        if ordenes.is_empty() {
+            return Ok(());
+        }
+        let m = self.modem.as_ref().ok_or_else(|| String::from("modem.*: los módems no se alcanzan"))?;
+        let mut modems = m.estado().map_err(|f| format!("modem.*: {}", f.texto))?;
+        // Al arrancar pueden estar todavía cargando.
+        for _ in 0..20 {
+            if !modems.is_empty() {
+                break;
+            }
+            nv::hilo::dormir_ns(500_000_000);
+            modems = m.estado().map_err(|f| format!("modem.*: {}", f.texto))?;
+        }
+        for x in &modems {
+            for (clave, orden) in &ordenes {
+                m.orden(&format!("{} {}", x.nombre, orden)).map_err(|f| format!("{}: {}", clave, f.texto))?;
+            }
+        }
+        Ok(())
+    /// Las claves `camara.*` y `television.*`: las reglas de permiso que mandan
+    /// sobre lo decidido a mano.
+    fn camaras(&mut self) -> Result<(), String> {
+        let mut reglas = Vec::new();
+        for (seccion, clase) in [("camara", camara::permisos::Clase::Camara), ("television", camara::permisos::Clase::Television)] {
+            let por_defecto = self.leer(&format!("{}.permiso", seccion))?;
+            if let Some(d) = camara::permisos::Decision::de_palabra(&por_defecto) {
+                reglas.push((String::new(), clase, d));
+            }
+            for (lista, decision) in [
+                ("permitidos", camara::permisos::Decision::Permitir),
+                ("negados", camara::permisos::Decision::Negar),
+                ("preguntar", camara::permisos::Decision::Preguntar),
+            ] {
+                let nombres = self.leer(&format!("{}.{}", seccion, lista))?;
+                for n in nombres.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+                    reglas.push((String::from(n), clase, decision));
+                }
+            }
+        }
+        // Sin nada que decir y sin haber dicho nada, el servicio ni se toca.
+        if reglas.is_empty() && self.camara_propia.is_none() {
+            return Ok(());
+        }
+        if self.camara_propia.is_none() {
+            let primera = self.camara.as_ref().ok_or_else(|| String::from("camara.*: no hay servicio de cámaras"))?;
+            let canal = primera.encargar_conexion("").map_err(|f| format!("camara: otra conexión: {}", f.texto))?;
+            self.camara_propia = Some(camara::Cliente::nuevo(canal));
+        }
+        let c = self.camara_propia.as_ref().ok_or_else(|| String::from("camara.*: no hay conexión"))?;
+        c.configurar_permisos(&reglas).map_err(|f| format!("camara: poner los permisos: {}", f.texto))
     }
 
     fn sonido(&mut self) -> Result<(), String> {

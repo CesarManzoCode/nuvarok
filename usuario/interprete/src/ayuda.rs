@@ -102,7 +102,7 @@ pub static ORDENES: &[Ficha] = &[
     ficha!("escritorio", [], "equipo", "entra al escritorio", "escritorio", ["escritorio"]),
     ficha!("instalar", [], "equipo", "vuelve a la pregunta de instalación", "instalar", ["instalar"]),
     ficha!("actualizar", [], "equipo", "pone otra versión de Nuvarok en el disco donde está instalado; lo suyo no cambia", "actualizar [imagen]\n     (sin imagen, la versión que está corriendo desde otro disco)", ["actualizar ~/nuvarok.img", "actualizar"]),
-    ficha!("entrada", [], "equipo", "mandos, volantes y receptores: verlos, emparejar, giro y SmartShift", "entrada [estado | emparejar N [segundos] | desemparejar N | giro N grados | embrague N 0..255 | poner clave=valor]", ["entrada", "entrada emparejar 3 30", "entrada giro 5 900", "entrada poner volante.giro=540"]),
+    ficha!("entrada", [], "equipo", "mandos, volantes y receptores: verlos, emparejar, giro, SmartShift y luces", "entrada [estado | emparejar N [segundos] | desemparejar N | giro N grados | embrague N 0..255 | color N zona rrggbb | poner clave=valor]", ["entrada", "entrada color 3 1 ff0000", "entrada emparejar 3 30", "entrada giro 5 900", "entrada poner volante.giro=540"]),
     ficha!(
         "wifi",
         [],
@@ -110,6 +110,30 @@ pub static ORDENES: &[Ficha] = &[
         "redes Wi-Fi: verlas, conectarse, guardarlas y compartir la conexión",
         "wifi [estado|detalles|tarjetas|encender|apagar|buscar|redes|desconectar|guardadas] [--tarjeta wifi0]\n     wifi conectar <red> [--oculta] [--mostrar] [--no-guardar] [--preguntar] [--abierta|--wep] [--banda 2|5|6] [--bssid mac]\n       802.1X: --usuario u [--anonima u] [--metodo auto|tls|ttls|peap] [--interno mschapv2|pap|gtc|md5]\n       [--certificado archivo.pem] [--raices archivo.pem] [--servidor nombre] [--huella sha256]\n     wifi olvidar <red> | prioridad <red> <n> | auto <red> si|no | medida <red> si|no | mac <red> aleatoria|fabrica\n     wifi ip <red> auto | <dirección/bits> [puerta]      wifi dns <red> auto | <dirección…>\n     wifi punto iniciar <nombre> [--mostrar] [--abierta] [--oculta] [--aislar] [--banda b] [--canal MHz] [--ancho MHz] [--seguridad wpa2+wpa3|wpa2|wpa3]\n     wifi punto parar | estaciones | expulsar <mac>\n     wifi pais [XX|auto]      wifi ahorro apagado|normal|maximo",
         ["wifi buscar", "wifi conectar casa", "wifi conectar oficina --usuario ana --huella …", "wifi punto iniciar mired"]
+    ),
+    ficha!(
+        "modem",
+        [],
+        "equipo",
+        "módems celulares: SIM y PIN, red, señal, conexión de datos, SMS y eSIM",
+        "modem [modemN] [estado|senal|bandas|operadores|usado|fcc|reiniciar]\n     modem pin [PIN [recordar]] | puk | pin-cambiar VIEJO NUEVO | pin-exigir si|no PIN | pin-olvidar\n     modem radio si|no | operador auto|MCCMNC | itinerancia si|no | despertar si|no\n     modem conectar [apn A] [usuario U] [clave C] [auth pap|chap] [tipo v4|v6|v4v6] | desconectar\n     modem sms listar | enviar NUMERO TEXTO | borrar INDICE…\n     modem esim eid|perfiles|habilitar ICCID|deshabilitar ICCID|borrar ICCID|apodar ICCID TEXTO\n     modem esim descargar 'LPA:1$servidor$codigo' [--confirmacion C] [--raices archivo.pem]",
+        ["modem", "modem conectar apn internet", "modem sms listar"]
+    ),
+    ficha!(
+        "camara",
+        ["cámara", "camaras"],
+        "equipo",
+        "cámaras: verlas, tomar fotos, ajustar controles y decidir qué programa las usa",
+        "camara [lista] | informe | controles [n] | control <n> <nombre> <valor> | foto [n] [archivo.bmp]\n     camara permisos | pedidos | permitir|negar|preguntar|olvidar <programa>|--todos [camara|tv]",
+        ["camara", "camara foto ~/yo.bmp", "camara control 1 brillo 140", "camara negar linux:zoom"]
+    ),
+    ficha!(
+        "tv",
+        [],
+        "equipo",
+        "sintonizadores de televisión: sintonizar, ver sus programas y grabar",
+        "tv [frontales] | sintonizar <MHz> [--sistema dvbt|dvbt2|dvbc|qam|dvbs|dvbs2|atsc|isdbt] [--ancho MHz] [--simbolos kBd]\n       [--modulacion m] [--fec 2/3] [--flujo n] [--polarizacion h|v] [--banda-alta] [--puerto 1-4] [--frontal n]\n     tv senal | programas | grabar <programa|todo> <archivo.ts> [segundos]      (para verlos: la aplicación «Cámara y TV»)",
+        ["tv sintonizar 514", "tv programas", "tv grabar 1 ~/noticias.ts 1800"]
     ),
     ficha!("limpiar", ["clear"], "equipo", "limpia la pantalla", "limpiar", ["limpiar"]),
     ficha!("ayuda", ["help"], "equipo", "esta ayuda", "ayuda [orden]", ["ayuda", "ayuda buscar"]),

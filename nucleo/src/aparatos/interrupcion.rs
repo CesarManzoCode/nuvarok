@@ -223,6 +223,9 @@ pub enum Fuente {
     Gpe { numero: u32 },
     /// Un pin de un controlador GPIO de modo usuario (`aparatos::acpi`).
     Gpio { controlador: u64, pin: u32 },
+    /// Un suceso que avisa el anfitrión de una máquina virtual (`anfitriones`):
+    /// el puerto de Xen, o 0 para el SINT del SynIC. Por flanco.
+    Anfitrion { puerto: u32 },
 }
 
 struct EstadoInterrupcion {
@@ -279,13 +282,18 @@ impl InterrupcionUsuario {
         InterrupcionUsuario::nueva(Fuente::Gpio { controlador, pin }, nivel)
     }
 
+    /// La de un suceso del anfitrión; la dispara `anfitriones`.
+    pub(crate) fn del_anfitrion(puerto: u32) -> Arc<InterrupcionUsuario> {
+        InterrupcionUsuario::nueva(Fuente::Anfitrion { puerto }, false)
+    }
+
     /// Desde ahora sus disparos sacan (o no) al sistema del reposo activo.
     pub(super) fn fijar_despertar(&self, activo: bool) {
         self.despierta.store(activo, Ordering::Relaxed);
     }
 
     /// Registra un disparo. Corre dentro de la interrupción.
-    pub(super) fn disparar(&self) {
+    pub(crate) fn disparar(&self) {
         self.disparar_con(|| {});
     }
 
@@ -373,7 +381,7 @@ impl InterrupcionUsuario {
             },
             Fuente::Gpe { numero } => gpe::rearmar(numero),
             Fuente::Gpio { controlador, pin } => super::acpi::gpio::abrir(controlador, pin),
-            Fuente::Msi { .. } | Fuente::MsiX { .. } => Ok(()),
+            Fuente::Msi { .. } | Fuente::MsiX { .. } | Fuente::Anfitrion { .. } => Ok(()),
         }
     }
 
@@ -411,7 +419,7 @@ impl InterrupcionUsuario {
                 self.mover_mensaje(f, &mut est, indice, permitidas)
             }
             Fuente::Intx { .. } | Fuente::Gsi { .. } => self.mover_linea(permitidas),
-            Fuente::Gpe { .. } | Fuente::Gpio { .. } => Err(Error::NoSoportado),
+            Fuente::Gpe { .. } | Fuente::Gpio { .. } | Fuente::Anfitrion { .. } => Err(Error::NoSoportado),
         }
     }
 
@@ -558,7 +566,9 @@ impl InterrupcionUsuario {
                     None => self.revocar_con(None),
                 }
             }
-            Fuente::Gsi { .. } | Fuente::Gpe { .. } | Fuente::Gpio { .. } => self.revocar_con(None),
+            Fuente::Gsi { .. } | Fuente::Gpe { .. } | Fuente::Gpio { .. } | Fuente::Anfitrion { .. } => {
+                self.revocar_con(None)
+            }
         }
     }
 }

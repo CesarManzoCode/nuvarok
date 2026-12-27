@@ -16,13 +16,12 @@ Módulo de la familia `entrada` ([entrada](entrada.md)): tabletas Huion, Gaomon,
 ## Qué hace y qué promete
 - Pide las medidas en los descriptores de texto (protocolos 1, 2 y UGEE v2, con
   su saludo) y lee lápiz, inclinación, goma, teclas, aro, tira y diales.
+- Las UC-Logic antiguas, con sus disposiciones propias, y las teclas de G5, EX07S
+  y TWHA60.
 - El lápiz del protocolo 2 no avisa que se va: se da por ido a los 100 ms.
 
 ## Lo que falta
-- Las UC-Logic antiguas que necesitan otro descriptor (PF1209, WP4030U, WP5540U,
-  WP8060U, WP1062, TWHL850) quedan a cargo de `hid-usb`.
-- Teclas de las G5 y EX07S; el dial con ratón de las Deco Pro MW y SW; la
-  batería de las inalámbricas.
+- El dial con ratón de las Deco Pro MW y SW; la batería de las inalámbricas.
 
 ## Pruebas
 Sin pruebas automáticas; no se ha probado con el aparato.

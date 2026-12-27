@@ -9,13 +9,15 @@
 
 use alloc::collections::VecDeque;
 use alloc::format;
+use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
 use biblioteca::Aparato;
+use biblioteca::tiempo::monotonico;
 use controlador::pci::dma::{self, Coherente, Dma};
 use controlador::pci::{Registros, Vectores};
-use controlador::{Avisos, Causa, Fallo, espera};
+use controlador::{Avisos, Causa, Fallo, Firmware, espera};
 
 mod reg {
     pub const MHIREGLEN: usize = 0x00;
@@ -36,8 +38,17 @@ mod reg {
     pub const DATALIMITE: usize = 0xa0;
     pub const REINICIO_SOC: usize = 0xb0;
     /// Desde `BHIOFF`.
+    pub const BHI_IMGADDR_BAJA: usize = 0x08;
+    pub const BHI_IMGADDR_ALTA: usize = 0x0c;
+    pub const BHI_IMGSIZE: usize = 0x10;
+    pub const BHI_IMGTXDB: usize = 0x18;
     pub const BHI_INTVEC: usize = 0x20;
     pub const BHI_EXECENV: usize = 0x28;
+    pub const BHI_STATUS: usize = 0x2c;
+    pub const BHI_ERRCODE: usize = 0x30;
+    pub const BHI_ERRDBG1: usize = 0x34;
+    /// Lo que hay que tener de BHI para subir una imagen.
+    pub const BHI_LARGO: usize = 0x40;
 }
 
 const RESET: u32 = 1 << 1;
@@ -52,8 +63,13 @@ pub mod estado {
     pub const SYS_ERR: u32 = 0xff;
 }
 
-/// Entorno de ejecución del módem en marcha (su firmware principal).
+/// Entornos de ejecución: el cargador de la ROM, el firmware principal y el
+/// modo de descarga de emergencia.
+const EE_PBL: u32 = 0;
 const EE_AMSS: u32 = 2;
+const EE_EDL: u32 = 6;
+/// Cuánto puede tardar el módem en tomar la imagen y en arrancarla.
+const PLAZO_IMAGEN_US: u64 = 30_000_000;
 
 mod paquete {
     pub const TRANSFERENCIA: u32 = 0x02;
@@ -205,6 +221,10 @@ pub struct Mhi {
     avisado: u32,
     pub version: u32,
     pub errores: u32,
+    /// El cargador que se le sube si espera uno en la ROM.
+    cargador: Option<(Firmware, &'static str)>,
+    /// La imagen subida: se conserva por si el módem la sigue leyendo.
+    imagen: Option<Coherente>,
 }
 
 /// Elementos de los anillos de eventos: control y los dos de datos.
@@ -242,7 +262,53 @@ impl Mhi {
             avisado: estado::RESET,
             version: 0,
             errores: 0,
+            cargador: None,
+            imagen: None,
         })
+    }
+
+    /// El archivo que este módem espera del equipo para arrancar.
+    pub fn con_cargador(&mut self, firmware: Firmware, nombre: &'static str) {
+        self.cargador = Some((firmware, nombre));
+    }
+
+    /// Sube el cargador por BHI (una sola transferencia contigua).
+    fn subir(&mut self, bhi: usize) -> Result<(), Fallo> {
+        let Some((firmware, nombre)) = &self.cargador else {
+            return Ok(());
+        };
+        if bhi + reg::BHI_LARGO > self.regs.largo() {
+            return Err(Fallo::protocolo(format!("BHI no cabe en los registros: {:#x}", bhi)));
+        }
+        let datos = firmware.leer(nombre)?;
+        if datos.is_empty() {
+            return Err(Fallo::protocolo(format!("el firmware «{}» está vacío", nombre)));
+        }
+        let memoria = self.dma.coherente(datos.len())?;
+        memoria.copiar_a(0, &datos);
+        dma::publicar();
+        // La secuencia no puede ser cero (30 bits).
+        let secuencia = (monotonico() as u32 & 0x3fff_ffff) | 1;
+        self.regs.escribir32(bhi + reg::BHI_STATUS, 0);
+        self.regs.escribir32(bhi + reg::BHI_IMGADDR_ALTA, (memoria.bus() >> 32) as u32);
+        self.regs.escribir32(bhi + reg::BHI_IMGADDR_BAJA, memoria.bus() as u32);
+        self.regs.escribir32(bhi + reg::BHI_IMGSIZE, datos.len() as u32);
+        self.regs.escribir32(bhi + reg::BHI_IMGTXDB, secuencia);
+        self.imagen = Some(memoria);
+        // Bits 30 y 31: 2 es bien, 3 es error.
+        let estado = || self.regs.leer32(bhi + reg::BHI_STATUS) >> 30;
+        if !espera::hasta(PLAZO_IMAGEN_US, || estado() != 0) {
+            return Err(Fallo::protocolo(format!("el módem no terminó de tomar «{}»", nombre)));
+        }
+        if estado() != 2 {
+            return Err(Fallo::protocolo(format!(
+                "el módem rechazó «{}»: código {:#x}, detalle {:#x}",
+                nombre,
+                self.regs.leer32(bhi + reg::BHI_ERRCODE),
+                self.regs.leer32(bhi + reg::BHI_ERRDBG1)
+            )));
+        }
+        Ok(())
     }
 
     pub fn interrupciones(&self) -> (&'static str, u32) {
@@ -323,11 +389,22 @@ impl Mhi {
         self.regs.escribir32(bhi + reg::BHI_INTVEC, 0);
         espera::exigir("que MHI salga del reinicio", PLAZO_US, || self.regs.leer32(reg::MHICTRL) & RESET == 0)?;
         espera::exigir("que el módem esté listo", PLAZO_LISTO_US, || self.regs.leer32(reg::MHISTATUS) & LISTO != 0)?;
-        if !espera::hasta(PLAZO_US, || self.regs.leer32(bhi + reg::BHI_EXECENV) == EE_AMSS) {
-            return Err(Fallo::no_soportado(&format!(
-                "el módem quedó en el entorno {} y no en su firmware principal; subirle el firmware no está escrito",
-                self.regs.leer32(bhi + reg::BHI_EXECENV)
-            )));
+        // En la ROM, los que no traen su arranque en la memoria del módem lo
+        // esperan del equipo.
+        if self.regs.leer32(bhi + reg::BHI_EXECENV) == EE_PBL {
+            self.subir(bhi)?;
+        }
+        if !espera::hasta(PLAZO_IMAGEN_US, || self.regs.leer32(bhi + reg::BHI_EXECENV) == EE_AMSS) {
+            let entorno = self.regs.leer32(bhi + reg::BHI_EXECENV);
+            return Err(Fallo::no_soportado(&match entorno {
+                EE_PBL => String::from(
+                    "el módem sigue en su ROM y no hay cargador conocido para este modelo: hay que grabarle el firmware",
+                ),
+                EE_EDL => String::from(
+                    "el módem está en descarga de emergencia (EDL): hay que grabarle el firmware con la herramienta de su fabricante",
+                ),
+                e => format!("el módem quedó en el entorno {} y no en su firmware principal", e),
+            }));
         }
 
         let canales = self.regs.leer32(reg::CHDBOFF) as usize;

@@ -16,7 +16,7 @@ zonas_protegidas:
 
 ## Qué hace y qué promete
 Intel XMM7560 (`8086:7560`): MBIM, AT y datos por su multiplexor. XMM7360 (`8086:7360`):
-solo órdenes AT (SIM, red y mensajes). Fuentes en [I-106](../investigacion/externa/I-106.md).
+XMMRPC (datos y radio) con AT, y datos por el mismo multiplexor. Fuentes en [I-106](../investigacion/externa/I-106.md).
 
 ## Se toca libremente
 Mensajes y textos.
@@ -29,8 +29,8 @@ Las tablas de los bloques ADB vienen del aparato y solo se recorren hacia delant
 
 ## Lo que falta
 - Que no se ha compilado ni probado.
-- XMMRPC: sin él el XMM7360 no conecta datos ni desbloquea su radio.
-- Cargar el firmware a un módem que no arrancó solo, y el volcado tras una caída.
+- Grabar el firmware a un módem sin él (no es un arranque desde el equipo, sino una
+  escritura en su memoria) y el volcado tras una caída.
 - El sueño del enlace que dicta el `_DSM` del ACPI (aquí se avisa con un mensaje).
 - Las tablas de nivel de cola (QLT) en la subida agrupada.
 

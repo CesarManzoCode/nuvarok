@@ -30,6 +30,10 @@ pub static FUENTES: AtomicUsize = AtomicUsize::new(0);
 /// algunos paneles no se reconocen de otra manera.
 pub static IDENTIFICADORES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+/// El fabricante y el nombre del equipo según su SMBIOS, cuando `buses` los
+/// publica.
+pub static EQUIPO: Mutex<Option<(String, String)>> = Mutex::new(None);
+
 pub struct Irq12 {
     _aparato: alloc::boxed::Box<dyn AparatoAcpi>,
     interrupcion: Interrupcion,

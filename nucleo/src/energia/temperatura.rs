@@ -283,6 +283,13 @@ fn sin_bit_19(registro: u32) -> u32 {
     if registro == u32::MAX { registro } else { registro & !(1 << 19) }
 }
 
+/// La del núcleo de `cpu`, donde cada uno tiene su sensor (Intel).
+pub fn del_nucleo_mc(cpu: usize) -> Option<i32> {
+    let Fuente::Intel(_, maximo) = FUENTE.intentar_obtener()? else { return None };
+    let v = msr::leer(cpu, TERMICO_ESTADO).ok()?;
+    (v & LECTURA_VALIDA != 0).then(|| (maximo - ((v >> 16) & 0x7F) as i32) * 1000)
+}
+
 /// Temperatura del procesador en milésimas de grado Celsius (en AMD, Tctl).
 /// Lee el hardware como mucho cada 100 ms.
 pub fn temperatura_mc() -> Result<i32, Error> {

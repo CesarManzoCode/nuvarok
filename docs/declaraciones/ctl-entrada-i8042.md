@@ -29,6 +29,12 @@ teclados y punteros. Lo usa [entrada](entrada.md). Investigación:
 - Ratón: reinicio, protocolos propios (`PROPIOS`) y el estándar; un paquete a
   medias se corta tras 100 ms de silencio.
 - Sin una interrupción se sondea cada 10 ms; con ellas, de respaldo cada 500 ms.
+- `relevo.rs`: cuando `buses` halla el mismo panel en el SMBus del chipset
+  ([buses](buses.md)), comprueba que contesta ahí, hace callar al puerto
+  auxiliar y lo deja al módulo de SMBus; si no contesta o ese módulo se va, el
+  puerto sigue o vuelve por PS/2.
+- El nombre del equipo (SMBIOS) lo publica `buses` y llega por una regla propia:
+  con él se activa Lifebook y se aplican las particularidades por modelo.
 - Suspender apaga el envío (F5) y cierra los puertos, salvo el teclado si debe
   despertar; reanudar lo inicia todo de nuevo.
 

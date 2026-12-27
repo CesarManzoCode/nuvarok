@@ -223,6 +223,19 @@ fn probar_y_entrar(mut inicio: Inicio) -> ! {
             .ok()
     });
 
+    // Para los módems: `buses` corre si hay aparatos, o cuando le hablen.
+    let buses = administrador.as_ref().zip(_manejadores.as_ref()).and_then(|(a, m)| {
+        en_caliente::a_pedido(&ctx, inicio.programas_con_indice(), a, m, entorno::sistema::recibe::BUSES)
+            .map_err(|f| println!("{}buses: {}{}", color::ROJO_VIVO, f, color::REINICIAR))
+            .ok()
+    });
+
+    let camara = administrador.as_ref().zip(_manejadores.as_ref()).and_then(|(a, m)| {
+        en_caliente::a_pedido(&ctx, inicio.programas_con_indice(), a, m, entorno::sistema::recibe::CAMARA)
+            .map_err(|f| println!("{}cámaras: {}{}", color::ROJO_VIVO, f, color::REINICIAR))
+            .ok()
+    });
+
     // Lo que quedó corriendo es lo que recibirá `sistema`.
     let vivos = entrar::Vivos {
         usb: usb.as_ref(),
@@ -235,6 +248,8 @@ fn probar_y_entrar(mut inicio: Inicio) -> ! {
         bluetooth: bluetooth.as_ref(),
         entrada: entrada.as_ref(),
         impresion: impresion.as_ref(),
+        buses: buses.as_ref(),
+        camara: camara.as_ref(),
     };
     pruebas::sistema::ejecutar(&mut informe, &ctx, &inicio, &vivos);
 

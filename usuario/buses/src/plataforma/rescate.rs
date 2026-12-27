@@ -8,13 +8,15 @@ use core::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering};
 
 use biblioteca as nv;
 use controlador::familias::plataforma::Rescate;
-use nv::acpi::AparatoAcpi;
+use nv::Recurso;
+use nv::acpi::{AparatoAcpi, operacion_ec};
 
 const HUECOS: usize = 32;
 const NOMBRE: usize = 16;
 const ARGUMENTOS: usize = 32;
 const ACPI: u8 = 1;
 const PUERTO: u8 = 2;
+const EMBEBIDO: u8 = 3;
 /// Lo que espera un método en el rescate.
 const PLAZO_NS: u64 = 500_000_000;
 
@@ -48,7 +50,9 @@ static HUECOS_DE: [Hueco; HUECOS] = [const {
 
 /// Registra el rescate de `equipo`. `aparato` tiene que vivir hasta `quitar`.
 /// `false` si alguno no se puede dejar listo.
-pub fn registrar(equipo: u32, rescates: &[Rescate], aparato: Option<&AparatoAcpi>) -> bool {
+/// `acpi`: el recurso con que se alcanza el controlador embebido; tiene que vivir
+/// mientras viva el proceso.
+pub fn registrar(equipo: u32, rescates: &[Rescate], aparato: Option<&AparatoAcpi>, acpi: Option<&Recurso>) -> bool {
     nv::panico::al_morir(rescatar);
     let mut todos = true;
     for r in rescates {
@@ -80,6 +84,16 @@ pub fn registrar(equipo: u32, rescates: &[Rescate], aparato: Option<&AparatoAcpi
                 h.puerto.store(*puerto, Ordering::Relaxed);
                 h.valor.store(*valor, Ordering::Relaxed);
                 h.clase.store(PUERTO, Ordering::Release);
+            }
+            Rescate::Embebido { direccion, valor } => {
+                let Some(acpi) = acpi else {
+                    todos = false;
+                    continue;
+                };
+                h.manija.store(acpi.en_bruto() as u64, Ordering::Relaxed);
+                h.puerto.store(u16::from(*direccion), Ordering::Relaxed);
+                h.valor.store(*valor, Ordering::Relaxed);
+                h.clase.store(EMBEBIDO, Ordering::Release);
             }
         }
     }
@@ -127,6 +141,15 @@ fn rescatar() {
                     asm!("out dx, al", in("dx") h.puerto.load(Ordering::Relaxed), in("al") h.valor.load(Ordering::Relaxed),
                         options(nomem, nostack, preserves_flags));
                 }
+            }
+            EMBEBIDO => {
+                let _ = nv::llamada::acpi_ec(
+                    h.manija.load(Ordering::Relaxed) as nv::llamada::Bruta,
+                    operacion_ec::ESCRIBIR,
+                    h.puerto.load(Ordering::Relaxed) as u8,
+                    h.valor.load(Ordering::Relaxed),
+                    0,
+                );
             }
             _ => {}
         }

@@ -366,7 +366,7 @@ impl<B: AparatoBloques> Volumen<B> {
         }
         let banderas = u16_en(&b, 34);
         // Desplazamientos de cada forma de la entrada.
-        let (fija, l_atributos, tiempos, creacion, bloques) =
+        let (fija, l_atributos, tiempos, creacion, bloques): (usize, _, _, _, _) =
             if extendida { (216, 208, [80, 92, 116], Some(104), 72) } else { (176, 168, [72, 84, 96], None, 64) };
         let atributos_n = u32_en(&b, l_atributos) as usize;
         let descriptores_n = u32_en(&b, l_atributos + 4) as usize;
