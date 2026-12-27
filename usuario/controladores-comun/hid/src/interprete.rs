@@ -1112,7 +1112,7 @@ fn inclinacion_de(acimut: i32, altitud: i32) -> (i32, i32) {
 }
 
 /// Seno de un ángulo en grados, por su serie (error menor que 0,001).
-fn seno(grados: f64) -> f64 {
+pub(crate) fn seno(grados: f64) -> f64 {
     let mut g = grados % 360.0;
     if g > 180.0 {
         g -= 360.0;
@@ -1130,7 +1130,7 @@ fn seno(grados: f64) -> f64 {
 }
 
 /// Arco tangente en grados de un valor entre 0 y 1 (error menor que 0,1°).
-fn arco_tangente(t: f64) -> f64 {
+pub(crate) fn arco_tangente(t: f64) -> f64 {
     45.0 * t + t * (1.0 - t) * (14.02 + 3.8 * t)
 }
 

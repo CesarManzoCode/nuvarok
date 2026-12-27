@@ -24,6 +24,7 @@ pub mod dispositivo;
 pub mod fuerza;
 pub mod informe;
 pub mod interprete;
+pub mod mapacalor;
 pub mod rarezas;
 pub mod usb;
 pub mod usos;
