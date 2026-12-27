@@ -331,7 +331,7 @@ impl Modulo {
         }
         self.tx.tras_reiniciar(&mut self.ah);
         self.rx.arrancar(&mut self.ah);
-        if let Some(b) = self.balizas.activa() {
+        if let Some(b) = self.balizas.armado.activa() {
             let intervalo = b.intervalo;
             self.ah.iniciar_balizas(intervalo);
         }
@@ -560,9 +560,8 @@ impl Modulo {
     fn mandar_baliza(&mut self) {
         let medio = self.medio();
         let grupos = self.tx.hay_en_cab();
-        let tanda = self.balizas.mandar(&mut self.ah, grupos, medio.es_5g);
-        if tanda.cambiar {
-            let interfaz = self.balizas.activa().map_or(1, |b| b.interfaz);
+        if self.balizas.mandar(&mut self.ah, grupos, medio.es_5g) {
+            let interfaz = self.balizas.armado.activa().map_or(1, |b| b.interfaz);
             self.eventos.push(Evento::CuentaCumplida { interfaz, enlace: 0 });
         }
     }
@@ -775,7 +774,7 @@ impl ControladorWifi for Modulo {
         self.contextos.clear();
         self.ligadas.clear();
         self.estaciones.clear();
-        self.balizas.fijar(None);
+        self.balizas.armado.fijar(None);
         self.bssid = [0; 6];
         self.aid = 0;
         self.escucha_radar = None;
@@ -873,8 +872,8 @@ impl ControladorWifi for Modulo {
     fn quitar_interfaz(&mut self, id: u8) -> Result<(), Fallo> {
         self.soltar_estaciones(id);
         self.llaves.quitar_de_interfaz(&mut self.ah, id);
-        if self.balizas.activa().is_some_and(|b| b.interfaz == id) {
-            self.balizas.fijar(None);
+        if self.balizas.armado.activa().is_some_and(|b| b.interfaz == id) {
+            self.balizas.armado.fijar(None);
             self.ah.parar_balizas();
         }
         self.interfaces.retain(|i| i.id != id);
@@ -1095,7 +1094,7 @@ impl ControladorWifi for Modulo {
     }
 
     fn fijar_baliza(&mut self, _interfaz: u8, _enlace: u8, baliza: Option<&Baliza>) -> Result<(), Fallo> {
-        let relojes = self.balizas.fijar(baliza);
+        let relojes = self.balizas.armado.fijar(baliza);
         if !self.encendida || !relojes {
             return Ok(());
         }
@@ -1119,13 +1118,13 @@ impl ControladorWifi for Modulo {
     }
 
     fn fijar_tim(&mut self, _interfaz: u8, aid: u16, hay: bool) -> Result<(), Fallo> {
-        self.balizas.tim(aid, hay);
+        self.balizas.armado.tim(aid, hay);
         Ok(())
     }
 
     fn cambiar_canal(&mut self, interfaz: u8, _enlace: u8, _canal: &Canal, cuenta: u8, _callar: bool) -> Result<(), Fallo> {
-        if self.balizas.activa().is_some_and(|b| b.interfaz == interfaz) {
-            self.balizas.contar_cambio(cuenta);
+        if self.balizas.armado.activa().is_some_and(|b| b.interfaz == interfaz) {
+            self.balizas.armado.contar_cambio(cuenta);
             return Ok(());
         }
         // Como estación, el servicio cambia el contexto cuando toca.

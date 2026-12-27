@@ -15,6 +15,7 @@ extern crate alloc;
 
 pub mod acceso;
 pub mod ath9;
+pub mod baliza;
 pub mod canal;
 pub mod claves;
 pub mod radar;
