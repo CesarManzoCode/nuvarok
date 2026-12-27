@@ -10,7 +10,9 @@
 //! | `ordenes` | las órdenes del BIOS para relojes, codificadores y enlaces |
 //! | `memoria` | memoria de video, GART y búferes |
 //! | `salidas` | conectores, detección, I²C, AUX y enlace DisplayPort |
-//! | `modo`, `planos`, `audio` | tuberías, imagen, puntero, gama y sonido |
+//! | `modo`, `planos`, `color` | tuberías, imagen, puntero, gama y formato de salida |
+//! | `audio` | paquetes de información y sonido por HDMI y DisplayPort |
+//! | `eleccion` | con qué color se puede encender cada modo |
 //! | `pantallas` | qué muestra cada salida y cómo cambia |
 //! | `ih` | interrupciones |
 //! | `energia` | temperatura y ventilador |
@@ -32,10 +34,12 @@ mod audio;
 mod bios;
 mod chip;
 mod clientes;
+mod color;
 mod computo;
 mod controlador_video;
 mod copias;
 mod dibujo;
+mod eleccion;
 mod energia;
 mod fabrica;
 mod fabrica_datos;

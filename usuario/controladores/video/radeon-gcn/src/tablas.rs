@@ -15,6 +15,7 @@ const GPIO_I2C: usize = 10;
 const GPIO_PIN_LUT: usize = 12;
 const GFX_INFO: usize = 14;
 const OBJECT_HEADER: usize = 22;
+const INTEGRATED_SYSTEM_INFO: usize = 30;
 
 /// Tipos de objeto de la tabla de conectores (bits 12 a 14 del identificador).
 const OBJETO_CODIFICADOR: u16 = 2;
@@ -44,6 +45,12 @@ pub struct Relojes {
     pub pantalla_khz: u32,
     /// Reloj externo para DisplayPort; 0 si sale de un PLL de la gráfica.
     pub dp_externo_khz: u32,
+    /// Salida del PLL de la gráfica, de la que sale la referencia de
+    /// DisplayPort en DCE 8 en adelante; 0 si no se dice.
+    pub gpupll_khz: u32,
+    /// La misma en las gráficas integradas (`IntegratedSystemInfo`); 0 si no
+    /// hay esa tabla.
+    pub vco_integrado_khz: u32,
     /// El brillo lo gobierna la gráfica y no el BIOS.
     pub brillo_por_grafica: bool,
 }
@@ -121,6 +128,11 @@ pub fn relojes(atom: &Atom) -> Result<Relojes, Fallo> {
         brillo_por_grafica: t.u16(80).map_err(fallo)? & CAPACIDAD_BRILLO_POR_GRAFICA != 0,
         referencia_khz: l16(82)?,
         dp_externo_khz: l16(86)?,
+        gpupll_khz: l32(20)?,
+        vco_integrado_khz: tabla(atom, INTEGRATED_SYSTEM_INFO, "IntegratedSystemInfo")
+            .ok()
+            .and_then(|(b, ..)| Imagen(b).u32(8).ok())
+            .map_or(0, |v| v.saturating_mul(10)),
     };
     if r.pll_salida_min_khz == 0 {
         r.pll_salida_min_khz = 648_000;

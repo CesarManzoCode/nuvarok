@@ -86,6 +86,8 @@ pub struct Codificador {
     pub enlace_khz: u32,
     /// La pata de enchufe.
     pub hpd: Option<u8>,
+    /// Bits por color; 0 cuenta como 8.
+    pub bits: u8,
 }
 
 /// Lo que se le dice al transmisor (el PHY).
@@ -97,7 +99,8 @@ pub struct Transmisor {
     pub codificador: u8,
     pub enlace_b: bool,
     pub carriles: u8,
-    /// Reloj de píxel, o de símbolo en DisplayPort.
+    /// Reloj de caracteres del cable (el de píxel salvo en HDMI de 10 bits o
+    /// 4:2:0), o el de símbolo en DisplayPort.
     pub reloj_khz: u32,
     pub pll: u8,
     /// Hay reloj externo para DisplayPort.
@@ -118,6 +121,9 @@ pub struct RelojPixel {
     /// 0 apaga el PLL.
     pub reloj_khz: u32,
     pub divisores: Divisores,
+    /// Bits por color; 0 cuenta como 8.
+    pub bits: u8,
+    pub y420: bool,
 }
 
 fn poner16(p: &mut Parametros, en: usize, valor: u32) {
@@ -126,6 +132,11 @@ fn poner16(p: &mut Parametros, en: usize, valor: u32) {
 
 fn poner32(p: &mut Parametros, en: usize, valor: u32) {
     p[en..en + 4].copy_from_slice(&valor.to_le_bytes());
+}
+
+/// `PANEL_8BIT_PER_COLOR` y `PANEL_10BIT_PER_COLOR`.
+fn codigo_de_bits(bits: u8) -> u8 {
+    if bits > 8 { 3 } else { 2 }
 }
 
 fn desconocida(que: &str, revision: (u8, u8)) -> Fallo {
@@ -244,7 +255,7 @@ impl Ordenes {
     }
 
     /// Qué codificador alimenta a la tubería.
-    pub fn fuente(&mut self, regs: &Mmio, crtc: u8, codificador_dig: u8, modo: u8) -> Result<(), Fallo> {
+    pub fn fuente(&mut self, regs: &Mmio, crtc: u8, codificador_dig: u8, modo: u8, bits: u8) -> Result<(), Fallo> {
         let revision = self.revision(FUENTE_CRTC, "SelectCRTC_Source")?;
         let id = match codificador_dig {
             0 => 0x03,
@@ -260,7 +271,7 @@ impl Ordenes {
         p[2] = modo;
         match revision {
             (1, 2) => {}
-            (1, 3) => p[3] = 2, // 8 bits por color
+            (1, 3) => p[3] = codigo_de_bits(bits),
             r => return Err(desconocida("SelectCRTC_Source", r)),
         }
         self.ejecutar(regs, FUENTE_CRTC, &mut p)
@@ -303,6 +314,11 @@ impl Ordenes {
         let revision = self.revision(RELOJ_PIXEL, "SetPixelClock")?;
         let d = r.divisores;
         let decimales = d.fraccion.saturating_mul(100_000);
+        // Solo HDMI multiplica el reloj del cable por el color profundo.
+        let profundo = r.modo == modo_senal::HDMI && r.bits > 8;
+        if (profundo && revision == (1, 3)) || (r.y420 && revision != (1, 7)) {
+            return Err(Fallo::no_soportado("esta revisión de «SetPixelClock» no programa color profundo ni 4:2:0"));
+        }
         let mut p = [0u8; 32];
         match revision {
             (1, 3) => {
@@ -326,6 +342,8 @@ impl Ordenes {
                 p[8] = r.pll;
                 p[9] = r.codificador;
                 p[10] = r.modo;
+                // Los nombres de la tabla del BIOS están cambiados: 30 bits es 0x08.
+                p[11] = if profundo { 0x08 } else { 0 };
                 poner32(&mut p, 12, decimales);
             }
             (1, 6) => {
@@ -336,6 +354,7 @@ impl Ordenes {
                 p[8] = r.pll;
                 p[9] = r.codificador;
                 p[10] = r.modo;
+                p[11] = if profundo { 0x04 } else { 0 };
                 poner32(&mut p, 12, decimales);
             }
             (1, 7) => {
@@ -345,8 +364,10 @@ impl Ordenes {
                 p[5] = r.codificador;
                 p[6] = r.modo;
                 // DVI de doble enlace.
-                p[7] = u8::from(r.modo == modo_senal::DVI && r.reloj_khz > 165_000) << 3;
+                p[7] = u8::from(r.modo == modo_senal::DVI && r.reloj_khz > 165_000) << 3 | u8::from(r.y420) << 2;
                 p[8] = r.crtc;
+                // Proporción 5:4 del color profundo de 30 bits.
+                p[9] = u8::from(profundo);
             }
             rev => return Err(desconocida("SetPixelClock", rev)),
         }
@@ -369,7 +390,7 @@ impl Ordenes {
                 p[3] = accion;
                 p[4] = if accion == accion_dig::MODO_PANEL { modo_panel } else { c.modo };
                 p[5] = c.carriles;
-                p[6] = 2; // 8 bits por color
+                p[6] = codigo_de_bits(c.bits);
                 if crev == 4 {
                     p[7] = c.hpd.map_or(0, |h| h.saturating_add(1));
                 }
@@ -381,8 +402,14 @@ impl Ordenes {
                     accion_dig::PREPARAR => {
                         p[2] = c.modo;
                         p[3] = c.carriles;
-                        poner32(&mut p, 4, c.pixel_khz / 10);
-                        p[8] = 2;
+                        // Esta revisión pide el reloj del cable.
+                        let khz = if c.modo == modo_senal::HDMI && c.bits > 8 {
+                            c.pixel_khz.saturating_mul(u32::from(c.bits)) / 8
+                        } else {
+                            c.pixel_khz
+                        };
+                        poner32(&mut p, 4, khz / 10);
+                        p[8] = codigo_de_bits(c.bits);
                         p[9] = (c.enlace_khz / 27_000) as u8;
                     }
                     accion_dig::MODO_PANEL => p[2] = modo_panel,

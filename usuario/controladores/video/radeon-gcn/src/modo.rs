@@ -14,15 +14,13 @@ use pantalla::canal_aux;
 use pantalla::enlace::{self, Capacidades as CapacidadesDp, Enlace, Transmisor as LadoGrafica};
 
 use crate::chip::{Chip, Dce};
+use crate::color::{self, Color};
 use crate::mmio::Mmio;
 use crate::ordenes::{Codificador, Ordenes, RelojPixel, Transmisor, accion_dig, accion_tx, modo_senal};
 use crate::pll::{self, Divisores, Exigido};
 use crate::reg;
 use crate::salidas::{self, EnlaceDp, Enlazado};
 use crate::tablas::{Camino, Relojes, codificador};
-
-/// 8 bits por color, en dieciseisavos de bit por píxel.
-const BPP_16: u32 = 24 * 16;
 
 const DIG_FE_CNTL_DCE8: u32 = 0x1c00;
 const DIG_FE_CNTL_DCE10: u32 = 0x4a00;
@@ -50,7 +48,9 @@ const PRIORIDAD_SIEMPRE: u32 = 1 << 20;
 const VGA_CONTROL: [u32; 6] = [0xcc, 0xce, 0xf8, 0xf9, 0xfa, 0xfb];
 /// Donde el BIOS lee el nivel de la luz del panel.
 const BIOS_SCRATCH_2: u32 = 0x05cb;
-const FMT_TRUNCAR_A_8: u32 = 1 | 1 << 4;
+/// Un registro por PLL de transmisor: vuelve a sincronizar el divisor del color
+/// profundo (solo DCE 11.2).
+const PHYPLL_PIXCLK_RESYNC_CNTL: [u32; 6] = [0x100, 0x101, 0x102, 0x103, 0x10c, 0x13e];
 
 /// Lo que hay que sumar a un registro de la tubería `n`.
 pub fn base_crtc(dce: Dce, n: u8) -> u32 {
@@ -81,6 +81,11 @@ pub fn digs(chip: Chip) -> u8 {
         Chip::Polaris11 | Chip::Polaris12 => 5,
         _ => 6,
     }
+}
+
+/// Un panel en 8 bits RGB: el formato que dejó el BIOS no se toca.
+fn como_el_bios(camino: &Camino, color: &Color) -> bool {
+    matches!(camino.tipo, TipoConector::Edp | TipoConector::Lvds) && *color == Color::default()
 }
 
 /// El codificador digital que va con un transmisor.
@@ -229,12 +234,17 @@ impl Consola<'_> {
     }
 
     pub fn programar_tiempos(&self, crtc: u8, m: &Modo) -> Result<(), Fallo> {
+        let mut m = *m;
+        // El CRTC no acepta en entrelazado una sincronía pegada a la imagen.
         if m.entrelazado {
-            return Err(Fallo::no_soportado("un modo entrelazado"));
+            m.v_sinc_inicio = m.v_sinc_inicio.max(m.alto.saturating_add(2));
+            m.v_sinc_fin = m.v_sinc_fin.max(m.v_sinc_inicio.saturating_add(1));
         }
         let mut o = self.ordenes.borrow_mut();
-        o.tiempos(self.mmio, crtc, m)?;
-        o.sin_escalado(self.mmio, crtc)
+        o.tiempos(self.mmio, crtc, &m)?;
+        o.sin_escalado(self.mmio, crtc)?;
+        color::entrelazado(self.mmio, self.dce, crtc, m.entrelazado);
+        Ok(())
     }
 
     /// Echa a andar la tubería ya programada.
@@ -249,11 +259,11 @@ impl Consola<'_> {
         self.ordenes.borrow_mut().apagado_de_tuberia(self.mmio, crtc, true)
     }
 
-    /// Formato de salida de una tubería: 8 bits por color. Los paneles se quedan
-    /// con lo que puso el BIOS.
-    pub fn formato(&self, crtc: u8, camino: &Camino) {
-        if !matches!(camino.tipo, TipoConector::Edp | TipoConector::Lvds) && !analogica(camino) {
-            self.mmio.escribir(base_crtc(self.dce, crtc) + reg::FMT_BIT_DEPTH_CONTROL, FMT_TRUNCAR_A_8);
+    /// Formato de salida de una tubería. Los paneles en el color de siempre se
+    /// quedan con lo que puso el BIOS.
+    pub fn formato(&self, crtc: u8, camino: &Camino, color: &Color) {
+        if !analogica(camino) && !como_el_bios(camino, color) {
+            color::formateador(self.mmio, self.dce, crtc, color);
         }
     }
 
@@ -317,6 +327,9 @@ pub struct Encendido<'a> {
     /// Uno de `ordenes::modo_senal`.
     pub senal: u8,
     pub pll: u8,
+    pub color: Color,
+    /// El monitor HDMI tiene canal SCDC.
+    pub scdc: bool,
 }
 
 /// Lo que quedó encendido.
@@ -366,7 +379,8 @@ impl Consola<'_> {
     }
 
     fn phy(&self, camino: &Camino, dig: u8, senal: u8, pixel_khz: u32, pll: u8) -> Transmisor {
-        let doble = matches!(camino.tipo, TipoConector::Dvi) && camino.doble_enlace && pixel_khz > 165_000;
+        // El doble enlace es cosa de DVI: HDMI sube el reloj por uno solo.
+        let doble = senal == modo_senal::DVI && camino.tipo == TipoConector::Dvi && camino.doble_enlace && pixel_khz > 165_000;
         let dp = senal == modo_senal::DP;
         Transmisor {
             modo: senal,
@@ -409,10 +423,13 @@ impl Consola<'_> {
     fn reloj(&self, e: &Encendido<'_>, enlace_khz: u32, doble: bool) -> Result<(), Fallo> {
         let mut o = self.ordenes.borrow_mut();
         let dp = e.senal == modo_senal::DP;
-        let mut divisores = Divisores { referencia: 0, multiplicador: 0, fraccion: 0, posterior: 0, reloj_khz: e.modo.reloj_khz };
+        let hdmi = e.senal == modo_senal::HDMI;
+        // Con 4:2:0 la tubería pide la mitad de reloj y el PLL la dobla.
+        let pixel = if e.color.es_420() { e.modo.reloj_khz / 2 } else { e.modo.reloj_khz };
+        let mut divisores = Divisores { referencia: 0, multiplicador: 0, fraccion: 0, posterior: 0, reloj_khz: pixel };
         // En Polaris y Vega M la orden calcula los divisores ella sola.
         if self.dce < Dce::V112 {
-            let pedido = if dp { enlace_khz } else { e.modo.reloj_khz };
+            let pedido = if dp { enlace_khz } else { e.color.cable_khz(e.modo.reloj_khz, hdmi) };
             let (ajustado, exigido): (u32, Exigido) =
                 o.ajustar_pll(self.mmio, e.camino.codificador, e.senal, pedido, doble)?;
             // Con reloj externo para DisplayPort no hay PLL que programar.
@@ -429,10 +446,23 @@ impl Consola<'_> {
                 pll: e.pll,
                 codificador: e.camino.codificador,
                 modo: e.senal,
-                reloj_khz: e.modo.reloj_khz,
+                reloj_khz: pixel,
                 divisores,
+                bits: e.color.bits,
+                y420: e.color.es_420(),
             },
-        )
+        )?;
+        if self.dce == Dce::V112 && !dp {
+            let registro = e
+                .pll
+                .checked_sub(pll::COMBOPHY0)
+                .and_then(|n| PHYPLL_PIXCLK_RESYNC_CNTL.get(usize::from(n)));
+            if let Some(&r) = registro {
+                let profundo = u32::from(hdmi && e.color.profundo());
+                self.mmio.cambiar(r, 3 << 4 | 1 << 9, profundo << 4 | u32::from(e.color.es_420()) << 9);
+            }
+        }
+        Ok(())
     }
 
     /// Para un PLL que ya nadie usa.
@@ -443,7 +473,16 @@ impl Consola<'_> {
         let nada = Divisores { referencia: 0, multiplicador: 0, fraccion: 0, posterior: 0, reloj_khz: 0 };
         self.ordenes.borrow_mut().reloj_pixel(
             self.mmio,
-            &RelojPixel { crtc, pll, codificador: camino.codificador, modo: senal, reloj_khz: 0, divisores: nada },
+            &RelojPixel {
+                crtc,
+                pll,
+                codificador: camino.codificador,
+                modo: senal,
+                reloj_khz: 0,
+                divisores: nada,
+                bits: 8,
+                y420: false,
+            },
         )
     }
 
@@ -461,7 +500,10 @@ impl Consola<'_> {
         if edp {
             self.energia_del_panel(camino, true)?;
         }
-        let mut phy = self.phy(camino, dig, e.senal, e.modo.reloj_khz, e.pll);
+        let hdmi = e.senal == modo_senal::HDMI;
+        let cable_khz = e.color.cable_khz(e.modo.reloj_khz, hdmi);
+        let bpp_16 = e.color.bpp_16();
+        let mut phy = self.phy(camino, dig, e.senal, cable_khz, e.pll);
         let mut codificador = Codificador {
             dig,
             modo: e.senal,
@@ -469,6 +511,7 @@ impl Consola<'_> {
             pixel_khz: e.modo.reloj_khz,
             enlace_khz: 0,
             hpd: camino.hpd,
+            bits: e.color.bits,
         };
         let capacidades = if dp { Some(self.capacidades_dp(enlazado, edp)?) } else { None };
         let mut modo_panel = 0;
@@ -477,14 +520,14 @@ impl Consola<'_> {
             // Un panel eDP que lo anuncia usa su propio modo de codificación.
             modo_panel = u8::from(edp && c.edp & 1 != 0);
             let limites = self.enlace_dp(&phy, &codificador, camino, modo_panel).limites();
-            let primero = enlace::candidatos(c, &limites, e.modo.reloj_khz, BPP_16, false).into_iter().next();
+            let primero = enlace::candidatos(c, &limites, e.modo.reloj_khz, bpp_16, false).into_iter().next();
             let primero = primero.ok_or_else(|| {
                 Fallo::nuevo(Causa::NoSoportado, format!("ningún enlace alcanza para {} kHz: {}", e.modo.reloj_khz, c.describir()))
             })?;
             enlace_khz = primero.velocidad.simbolo_khz;
         }
-        self.ordenes.borrow_mut().fuente(self.mmio, e.crtc, dig, e.senal)?;
-        self.formato(e.crtc, camino);
+        self.ordenes.borrow_mut().fuente(self.mmio, e.crtc, dig, e.senal, e.color.bits)?;
+        self.formato(e.crtc, camino, &e.color);
         self.reloj(e, enlace_khz, phy.doble_enlace)?;
         self.programar_tiempos(e.crtc, &e.modo)?;
         self.arrancar_tuberia(e.crtc)?;
@@ -493,15 +536,33 @@ impl Consola<'_> {
         if let Some(c) = &capacidades {
             let mut lado = self.enlace_dp(&phy, &codificador, camino, modo_panel);
             let mut aux = enlazado.aux().ok_or_else(|| Fallo::protocolo("el conector no tiene canal AUX"))?;
-            let hecho = enlace::entrenar(&mut aux, &mut lado, c, e.modo.reloj_khz, BPP_16, false)?;
+            let hecho = enlace::entrenar(&mut aux, &mut lado, c, e.modo.reloj_khz, bpp_16, false)?;
             phy = lado.phy;
             codificador = lado.codificador;
+            if !como_el_bios(camino, &e.color) {
+                color::atributos_dp(self.mmio, self.dce, dig, &e.color);
+            }
             self.ordenes.borrow_mut().codificador(self.mmio, &codificador, accion_dig::VIDEO_ENCENDER, modo_panel)?;
             enlace_hecho = Some(hecho);
         } else {
-            let mut o = self.ordenes.borrow_mut();
-            o.codificador(self.mmio, &codificador, accion_dig::PREPARAR, 0)?;
-            o.transmisor(self.mmio, &phy, accion_tx::ENCENDER, 0)?;
+            self.ordenes.borrow_mut().codificador(self.mmio, &codificador, accion_dig::PREPARAR, 0)?;
+            let aleatorio = cable_khz > color::HDMI_SIN_ALEATORIZAR_KHZ;
+            if hdmi {
+                color::atributos_tmds(self.mmio, self.dce, dig, &e.color);
+                color::hdmi(self.mmio, self.dce, dig, &e.color, cable_khz);
+                // El monitor se entera antes de que cambie la señal; también de
+                // que vuelve a ir sin aleatorizar.
+                if aleatorio || e.scdc {
+                    let avisar = enlazado.con_ddc(|d| pantalla::ddc::aleatorizar(d, aleatorio, aleatorio));
+                    if aleatorio {
+                        avisar?;
+                    }
+                }
+            }
+            self.ordenes.borrow_mut().transmisor(self.mmio, &phy, accion_tx::ENCENDER, 0)?;
+            if hdmi && aleatorio {
+                enlazado.con_ddc(|d| pantalla::ddc::esperar_aleatorio(d))?;
+            }
         }
         if edp || camino.tipo == TipoConector::Lvds {
             self.luz_del_panel(camino, true)?;
@@ -522,7 +583,7 @@ impl Consola<'_> {
     }
 
     fn encender_analogica(&self, e: &Encendido<'_>) -> Result<Encendida, Fallo> {
-        self.ordenes.borrow_mut().fuente(self.mmio, e.crtc, 0, modo_senal::CRT)?;
+        self.ordenes.borrow_mut().fuente(self.mmio, e.crtc, 0, modo_senal::CRT, 8)?;
         self.reloj(e, 0, false)?;
         self.programar_tiempos(e.crtc, &e.modo)?;
         self.arrancar_tuberia(e.crtc)?;
@@ -549,6 +610,7 @@ impl Consola<'_> {
                 pixel_khz: 0,
                 enlace_khz: hecha.phy.reloj_khz,
                 hpd: camino.hpd,
+                bits: 8,
             };
             self.ordenes.borrow_mut().codificador(self.mmio, &codificador, accion_dig::VIDEO_APAGAR, 0)?;
             // El monitor puede no estar ya: que no conteste no detiene el apagado.

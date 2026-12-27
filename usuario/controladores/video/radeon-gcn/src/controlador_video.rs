@@ -17,14 +17,17 @@ use controlador::familias::video::*;
 use controlador::modulo::Diario;
 use controlador::pci::{Vectores, dma};
 use controlador::{Causa, Con, Contexto, Fallo, Firmware, espera};
+use pantalla::canal_aux;
 use pantalla::ddc::{Datos, Tramo};
 use pantalla::edid::Edid;
-use pantalla::enlace::{self, Capacidades as CapacidadesDp};
+use pantalla::enlace::Capacidades as CapacidadesDp;
 
 use crate::audio;
 use crate::bios;
 use crate::chip::{Chip, Dce, Familia};
 use crate::clientes::Clientes;
+use crate::color::Color;
+use crate::eleccion::{self, Destino};
 use crate::copias::Tarea;
 use crate::dibujo::{Servicio, Trazado};
 use crate::energia;
@@ -48,6 +51,8 @@ const BIOS_SCRATCH_7: u32 = 0x05d0;
 const EN_MARCHA: u32 = 1 << 9;
 /// Las revisiones con que el identificador 67FF es un Polaris 10.
 const REVISIONES_67FF_POLARIS10: [u64; 4] = [0xe3, 0xe7, 0xf3, 0xf7];
+/// DPCD: lista de funciones del receptor (DP 1.3).
+const DPCD_FUNCIONES: u32 = 0x2210;
 const LADO_MAXIMO: u32 = 16384;
 
 struct Bufer {
@@ -340,12 +345,9 @@ impl Radeon {
         Ok(self.pantallas.placa.consola().senal(&camino, displayport, hdmi))
     }
 
-    /// Que el modo lo declare el monitor (o sea el del firmware) y que la salida
-    /// pueda con su reloj.
-    fn validar_modo(&mut self, i: usize, m: &Modo, senal: u8, monitor: Option<&[u8]>) -> Result<(), Fallo> {
-        if m.entrelazado {
-            return Err(Fallo::no_soportado("un modo entrelazado"));
-        }
+    /// Que el modo sea coherente y lo declare el monitor (o sea el del
+    /// firmware).
+    fn validar_modo(&mut self, i: usize, m: &Modo, edid: Option<&Edid>) -> Result<(), Fallo> {
         let en_orden = |visible: u32, inicio: u32, fin: u32, total: u32| {
             visible > 0 && visible <= inicio && inicio <= fin && fin <= total && total <= LADO_MAXIMO
         };
@@ -355,22 +357,22 @@ impl Radeon {
         {
             return Err(argumento(format!("el modo {m:?} no es coherente")));
         }
-        if self.de_firmware.iter().any(|(n, a)| *n == i && mismos_tiempos(&a.modo, m)) {
+        if self.del_firmware(i, m) {
             return Ok(());
         }
-        let bytes = match monitor {
-            Some(b) => Some(b.to_vec()),
-            None => self.pantallas.edid_guardado(i).ok(),
-        };
-        let edid = bytes.and_then(|b| Edid::leer(&b).ok());
         let camino = self.pantallas.salidas[i].camino.clone();
-        let mut declarado = edid.as_ref().is_some_and(|e| e.modos().iter().any(|d| mismos_tiempos(d, m)));
+        let mut declarado = edid.is_some_and(|e| {
+            e.modos().iter().chain(&e.modos_420()).any(|d| mismos_tiempos(d, m))
+        });
         if camino.tipo == TipoConector::Lvds {
             let panel = tablas::modo_del_panel(self.pantallas.placa.ordenes.borrow().atom());
             declarado |= panel.is_some_and(|p| mismos_tiempos(&p, m));
         }
         if !declarado {
             return Err(argumento(format!("el monitor no declara el modo {}×{} a {} kHz", m.ancho, m.alto, m.reloj_khz)));
+        }
+        if m.entrelazado && self.pantallas.salidas[i].panel() {
+            return Err(Fallo::no_soportado("un modo entrelazado en un panel"));
         }
         let pantalla_khz = self.pantallas.placa.relojes.pantalla_khz;
         if pantalla_khz != 0 && m.reloj_khz > pantalla_khz {
@@ -379,33 +381,37 @@ impl Radeon {
                 format!("{} kHz pasa del reloj del bloque de pantalla ({pantalla_khz} kHz)", m.reloj_khz),
             ));
         }
-        let tope = match senal {
-            modo_senal::DP => {
-                let edp = camino.tipo == TipoConector::Edp;
-                let enlazado = self.pantallas.placa.enlazado(&camino);
-                let mut aux = enlazado.aux().ok_or_else(|| Fallo::protocolo("el conector no tiene canal AUX"))?;
-                let capacidades = CapacidadesDp::leer(&mut aux, edp).con("lectura del DPCD")?;
-                let limites = salidas::limites_dp(camino.hbr2);
-                if enlace::candidatos(&capacidades, &limites, m.reloj_khz, 24 * 16, false).is_empty() {
-                    return Err(Fallo::nuevo(
-                        Causa::NoSoportado,
-                        format!("ningún enlace DisplayPort alcanza para {} kHz: {}", m.reloj_khz, capacidades.describir()),
-                    ));
-                }
-                return Ok(());
-            }
-            modo_senal::HDMI => edid.map_or(165_000, |e| e.reloj_tmds_maximo_khz()).min(340_000),
-            modo_senal::DVI if camino.doble_enlace && camino.tipo == TipoConector::Dvi => 330_000,
-            modo_senal::DVI => 165_000,
-            _ => 400_000,
-        };
-        if m.reloj_khz > tope {
-            return Err(Fallo::nuevo(
-                Causa::NoSoportado,
-                format!("{} kHz no sale por esta conexión (hasta {tope} kHz)", m.reloj_khz),
-            ));
-        }
         Ok(())
+    }
+
+    fn del_firmware(&self, i: usize, m: &Modo) -> bool {
+        self.de_firmware.iter().any(|(n, a)| *n == i && mismos_tiempos(&a.modo, m))
+    }
+
+    /// Con qué color se enciende lo que pide `e` en la salida `i`.
+    fn elegir_color(&mut self, i: usize, e: &Encender, senal: u8, edid: Option<&Edid>) -> Result<Color, Fallo> {
+        // El modo del firmware pedido sin nada especial va como estaba.
+        let corriente = matches!(e.bits, 0 | 8)
+            && e.hdr.is_none()
+            && matches!(e.codificacion, Codificacion::Automatica | Codificacion::Rgb)
+            && e.colorimetria == Colorimetria::Normal;
+        if corriente && self.del_firmware(i, &e.modo) {
+            return Ok(Color::default());
+        }
+        let camino = self.pantallas.salidas[i].camino.clone();
+        let dp = if senal == modo_senal::DP {
+            let edp = camino.tipo == TipoConector::Edp;
+            let enlazado = self.pantallas.placa.enlazado(&camino);
+            let mut aux = enlazado.aux().ok_or_else(|| Fallo::protocolo("el conector no tiene canal AUX"))?;
+            let capacidades = CapacidadesDp::leer(&mut aux, edp).con("lectura del DPCD")?;
+            // Bit 3 de la lista de funciones: lee la colorimetría del VSC.
+            let vsc = canal_aux::leer_uno(&mut aux, DPCD_FUNCIONES).is_ok_and(|v| v & 1 << 3 != 0);
+            Some((capacidades, vsc))
+        } else {
+            None
+        };
+        let destino = Destino { senal, camino: &camino, edid, dce: self.pantallas.placa.dce, dp };
+        eleccion::color(&destino, &e.modo, e)
     }
 
     /// El estado al que un cambio lleva su salida.
@@ -423,17 +429,15 @@ impl Radeon {
                 return Ok(Paso { salida: i, destino: None, modo: false });
             }
             Some(Senal::Encender(e)) => {
-                if !matches!(e.bits, 0 | 8) || e.hdr.is_some() {
-                    return Err(Fallo::no_soportado("más de 8 bits por color o HDR en el cable"));
-                }
-                if !matches!(e.codificacion, Codificacion::Automatica | Codificacion::Rgb)
-                    || e.colorimetria != Colorimetria::Normal
-                {
-                    return Err(Fallo::no_soportado("otra codificación que RGB en el cable"));
-                }
                 enciende = true;
                 let senal = self.senal_para(i, e.monitor.as_deref())?;
-                self.validar_modo(i, &e.modo, senal, e.monitor.as_deref())?;
+                let bytes = match &e.monitor {
+                    Some(b) => Some(b.clone()),
+                    None => self.pantallas.edid_guardado(i).ok(),
+                };
+                let edid = bytes.and_then(|b| Edid::leer(&b).ok());
+                self.validar_modo(i, &e.modo, edid.as_ref())?;
+                let color = self.elegir_color(i, e, senal, edid.as_ref())?;
                 let crtc = match &actual {
                     Some(a) => a.crtc,
                     None => {
@@ -446,6 +450,7 @@ impl Radeon {
                     }
                 };
                 let mut d = Activa::nueva(crtc, e.modo, senal);
+                d.color = color;
                 if let Some(a) = &actual {
                     d.superficie = a.superficie;
                     d.imagen = a.imagen;
@@ -527,7 +532,10 @@ impl Radeon {
         });
         let modo = enciende
             && actual.as_ref().is_none_or(|a| {
-                escalada || a.senal != destino.senal || !mismos_tiempos(&a.modo, &destino.modo)
+                escalada
+                    || a.senal != destino.senal
+                    || a.color != destino.color
+                    || !mismos_tiempos(&a.modo, &destino.modo)
             });
         // Sin encender de nuevo, sigue el modo que ya anda.
         if !modo {
@@ -1279,13 +1287,14 @@ impl ControladorVideo for Radeon {
             superpuestos: 0,
             cursor: salidas.then_some((lado, lado)),
             lado_maximo: LADO_MAXIMO,
-            formatos: alloc::vec![Formato::Xrgb8888, Formato::Argb8888],
+            formatos: alloc::vec![Formato::Xrgb8888, Formato::Argb8888, Formato::Xrgb2101010],
             vsync: self.ih.is_some(),
             cambio_con_aviso: self.ih.is_some(),
             inmediato: true,
             gama: 256,
             variable: salidas && self.pantallas.placa.dce >= Dce::V8,
-            bits: 8,
+            bits: if salidas { 10 } else { 8 },
+            hdr: salidas,
             sonido: salidas,
             operaciones: {
                 let mut o = 0;
@@ -1585,17 +1594,26 @@ impl ControladorVideo for Radeon {
             self.apagar_sonido(n);
         }
         let (mmio, chip, dce) = (self.mmio.clone(), self.chip, self.pantallas.placa.dce);
+        let (panel, relojes) = (self.pantallas.salidas[i].panel(), self.pantallas.placa.relojes);
         let a = self.pantallas.salidas[i].activa.as_mut().ok_or_else(|| no_hay(i))?;
-        if a.senal != modo_senal::HDMI {
-            return Err(Fallo::no_soportado("el sonido por una señal que no es HDMI"));
-        }
+        let enlace = match a.senal {
+            modo_senal::HDMI => audio::Enlace::Hdmi {
+                pixel_khz: a.modo.reloj_khz,
+                cable_khz: a.color.cable_khz(a.modo.reloj_khz, true),
+                profundo: a.color.profundo(),
+            },
+            modo_senal::DP if !panel => audio::Enlace::DisplayPort {
+                referencia_khz: audio::referencia_dp(&mmio, chip, dce, &relojes)?,
+            },
+            _ => return Err(Fallo::no_soportado("el sonido por una salida que no es HDMI ni DisplayPort")),
+        };
         let Some(hecha) = &a.hecha else { return Err(Fallo::protocolo("la salida no tiene codificador")) };
         if a.heredada {
             return Err(Fallo::no_soportado("el sonido por una salida que sigue como la dejó el firmware"));
         }
         let pata = audio::elegir_pata(&mmio, chip, dce, &[])
             .ok_or_else(|| Fallo::no_soportado("la placa no cablea ninguna salida de sonido"))?;
-        audio::encender(&mmio, dce, hecha.dig, a.crtc, pata, a.modo.reloj_khz, monitor)?;
+        audio::encender(&mmio, dce, hecha.dig, a.crtc, pata, enlace, monitor)?;
         a.audio = Some(pata);
         Ok(())
     }

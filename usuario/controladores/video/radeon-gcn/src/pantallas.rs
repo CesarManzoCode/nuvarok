@@ -19,6 +19,7 @@ use pantalla::panel::Brillo;
 
 use crate::audio;
 use crate::chip::{Chip, Dce};
+use crate::color::{self, Color};
 use crate::memoria::{Bloque, Gmc};
 use crate::mmio::Mmio;
 use crate::modo::{self, Consola, Encendido};
@@ -84,6 +85,10 @@ pub struct Activa {
     pub cursor: Option<Cursor>,
     pub posicion: (i32, i32),
     pub gama: Option<Gama>,
+    /// Cómo van los píxeles por el cable.
+    pub color: Color,
+    /// El monitor HDMI tiene canal SCDC.
+    pub scdc: bool,
     /// Frecuencia vertical mínima en hercios si va con frecuencia variable.
     pub variable: Option<u32>,
     /// El servicio quiere cada blanqueo vertical.
@@ -109,6 +114,8 @@ impl Activa {
             cursor: None,
             posicion: (0, 0),
             gama: None,
+            color: Color::default(),
+            scdc: false,
             variable: None,
             avisar: false,
             marca: None,
@@ -396,21 +403,33 @@ impl Pantallas {
         destino.pll = self.elegir_pll(i, destino.senal, destino.modo.reloj_khz)?;
         destino.heredada = false;
         destino.audio = None;
+        let color = destino.color;
         let avi = if destino.senal == modo_senal::HDMI {
             let edid = self.edid_guardado(i).ok().and_then(|b| Edid::leer(&b).ok());
-            Some(infoframe::avi(&destino.modo, edid.as_ref()))
+            destino.scdc = edid.as_ref().is_some_and(|e| e.cta.hdmi_forum.is_some_and(|f| f.scdc));
+            Some(infoframe::avi_con(&destino.modo, edid.as_ref(), color.codificacion, color.colorimetria))
         } else {
             None
         };
         let resultado = (|| -> Result<modo::Encendida, Fallo> {
             self.placa.consola().preparar_tuberia(crtc)?;
             planos::cargar_gama(&mmio, dce, crtc, destino.gama.as_ref());
+            color::tuberia(&mmio, dce, crtc, &color);
             if let Some(s) = destino.superficie {
                 let vista = Vista { superficie: s, x: destino.origen.0, y: destino.origen.1 };
                 planos::poner(&mmio, dce, crtc, &vista, &destino.modo);
             }
+            planos::saltar_tabla(&mmio, dce, crtc, destino.superficie.as_ref(), destino.gama.as_ref());
             self.repartir(Some((crtc, destino.modo)))?;
-            let pedido = Encendido { camino: &camino, crtc, modo: destino.modo, senal: destino.senal, pll: destino.pll };
+            let pedido = Encendido {
+                camino: &camino,
+                crtc,
+                modo: destino.modo,
+                senal: destino.senal,
+                pll: destino.pll,
+                color,
+                scdc: destino.scdc,
+            };
             self.placa.consola().encender(&pedido, &self.placa.enlazado(&camino))
         })();
         let hecha = match resultado {
@@ -423,6 +442,12 @@ impl Pantallas {
         };
         if let Some(avi) = &avi {
             audio::paquetes_hdmi(&mmio, dce, hecha.dig, avi);
+            let hdr = color.hdr.map(|m| infoframe::hdr(Some(&m)));
+            audio::metadatos_hdmi(&mmio, dce, hecha.dig, hdr.as_ref());
+        } else if destino.senal == modo_senal::DP {
+            let vsc = color.por_vsc().then(|| color.paquete_vsc());
+            let hdr = color.hdr.map(|m| infoframe::hdr_dp(Some(&m)));
+            audio::secundarios_dp(&mmio, dce, hecha.dig, vsc.as_ref(), hdr.as_ref());
         }
         destino.hecha = Some(hecha);
         if let Some(hz) = destino.variable {
@@ -462,9 +487,13 @@ impl Pantallas {
                 planos::poner(&mmio, dce, crtc, &vista, &nuevo.modo);
             }
         }
+        nuevo.color = antes.color;
+        nuevo.scdc = antes.scdc;
         if antes.gama != nuevo.gama {
             planos::cargar_gama(&mmio, dce, crtc, nuevo.gama.as_ref());
+            color::tuberia(&mmio, dce, crtc, &nuevo.color);
         }
+        planos::saltar_tabla(&mmio, dce, crtc, nuevo.superficie.as_ref(), nuevo.gama.as_ref());
         if antes.variable != nuevo.variable {
             self.frecuencia_variable(i, &nuevo, nuevo.variable)?;
         }
