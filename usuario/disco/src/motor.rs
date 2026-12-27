@@ -81,6 +81,8 @@ pub enum Hacer {
     Ceros(Rango),
     /// `datos`: los que van al aparato, o el lugar para los que vienen.
     Cruda { orden: Cruda, datos: Vec<u8>, plazo_ms: u32 },
+    /// La misma, con los datos en la memoria del cliente.
+    CrudaMemoria { orden: Cruda, largo: usize, plazo_ms: u32, fijada: Fijada },
     /// Medio o salud: una orden sin datos.
     Suelta(Que),
     /// Nada más que releer la tabla de particiones (`Trabajo::tabla`).
@@ -95,6 +97,26 @@ pub struct Fijada {
     /// Una dirección de bus por página.
     pub direcciones: Vec<u64>,
     pub memoria: Memoria,
+}
+
+impl Fijada {
+    /// Sus primeros `largo` bytes, con las páginas seguidas juntas.
+    fn tramos(&self, largo: usize) -> Vec<Tramo> {
+        let mut tramos: Vec<Tramo> = Vec::new();
+        let mut resto = largo;
+        for &bus in &self.direcciones {
+            if resto == 0 {
+                break;
+            }
+            let n = resto.min(PAGINA);
+            match tramos.last_mut() {
+                Some(t) if t.bus + t.largo as u64 == bus => t.largo += n,
+                _ => tramos.push(Tramo { bus, largo: n }),
+            }
+            resto -= n;
+        }
+        tramos
+    }
 }
 
 /// Lo que da un trabajo que salió bien.
@@ -353,6 +375,8 @@ struct Operacion {
     respuesta: Respuesta,
     /// Vaciar al final, porque la unidad no sabe forzar al medio.
     vaciar: bool,
+    /// Lo que conteste el aparato va a quien pidió, también si es un fallo.
+    cruda: bool,
     /// Releer la tabla antes de darlo por hecho.
     tabla: bool,
     /// Bytes que se le devuelven a quien pidió: están en `bufer`, o en `bytes`
@@ -683,6 +707,7 @@ impl Motor {
             fallo: None,
             respuesta: Respuesta::Nada,
             vaciar: false,
+            cruda: false,
             tabla: t.tabla,
             devolver: 0,
             bytes: Vec::new(),
@@ -706,19 +731,7 @@ impl Motor {
             }
             Hacer::Memoria { escribir, lba, largo, fua, fijada } => {
                 o.nombre = if escribir { "escribir desde memoria" } else { "leer a memoria" };
-                let mut tramos: Vec<Tramo> = Vec::new();
-                let mut resto = largo;
-                for &bus in &fijada.direcciones {
-                    if resto == 0 {
-                        break;
-                    }
-                    let n = resto.min(PAGINA);
-                    match tramos.last_mut() {
-                        Some(t) if t.bus + t.largo as u64 == bus => t.largo += n,
-                        _ => tramos.push(Tramo { bus, largo: n }),
-                    }
-                    resto -= n;
-                }
+                let tramos = fijada.tramos(largo);
                 o._fijada = Some(fijada);
                 self.por_tramos(&mut o, info, escribir, lba, fua, &tramos)?;
             }
@@ -747,6 +760,7 @@ impl Motor {
             }
             Hacer::Cruda { orden, datos, plazo_ms: pedido } => {
                 o.nombre = "orden cruda";
+                o.cruda = true;
                 plazo_ms = pedido;
                 let largo = alineado(datos.len());
                 let sentido = orden.sentido();
@@ -766,6 +780,19 @@ impl Motor {
                     }
                 };
                 o.ordenes.push_back(PorMandar { que: Que::Cruda(orden), datos, desde: 0, plazo_ms: 0 });
+            }
+            Hacer::CrudaMemoria { orden, largo, plazo_ms: pedido, fijada } => {
+                o.nombre = "orden cruda";
+                o.cruda = true;
+                plazo_ms = pedido;
+                // Lo que se redondea sigue en la última página fijada.
+                let tramos = dma::partir(&fijada.tramos(alineado(largo)), info.limites.bytes_tramo as usize, info.limites.frontera);
+                if tramos.len() > info.limites.tramos as usize {
+                    let texto = format!("{} bytes en {} tramos; el controlador admite {}", largo, tramos.len(), info.limites.tramos);
+                    return Err(FalloOrden::nuevo(ClaseFallo::Argumento, texto));
+                }
+                o._fijada = Some(fijada);
+                o.ordenes.push_back(PorMandar { que: Que::Cruda(orden), datos: Datos::Dma(tramos), desde: 0, plazo_ms: 0 });
             }
             Hacer::Suelta(que) => {
                 o.nombre = que.nombre();
@@ -969,6 +996,13 @@ impl Motor {
                 }
             }
             Err(f) => {
+                // Una lectura de cinta que da con una marca trae datos.
+                if let Datos::Bytes(b) = t.datos
+                    && o.cruda
+                    && o.devolver != 0
+                {
+                    o.bytes = b;
+                }
                 // Lo que falta no se manda; lo que está en curso se espera.
                 o.ordenes.clear();
                 o.fallo.get_or_insert(f);
@@ -978,6 +1012,13 @@ impl Motor {
 
     /// Contesta un trabajo y devuelve lo que usaba.
     fn terminar(&mut self, mut o: Operacion) {
+        // Lo que contestó el aparato a una orden cruda lo interpreta quien la pidió.
+        if o.cruda
+            && let Some(respuesta) = o.fallo.as_mut().and_then(|f| f.respuesta.take())
+        {
+            o.fallo = None;
+            o.respuesta = Respuesta::Cruda { respuesta, movidos: 0 };
+        }
         let resultado = match o.fallo.take() {
             Some(f) => {
                 // Completo en pantalla lo que es una falla y no una respuesta.

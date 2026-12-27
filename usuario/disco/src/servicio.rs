@@ -9,6 +9,7 @@
 //! mande una orden que cambie el medio es que la pida una conexión que no sea de
 //! solo lectura (zona protegida `servicio.rs#escribir_sectores`).
 
+use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::string::String;
@@ -22,14 +23,14 @@ use biblioteca as nv;
 use controlador::cargador::Cargado;
 use controlador::catalogo::Cliente as Catalogo;
 use controlador::familias::almacenamiento::{
-    Ahorro, Almacenamiento, Aviso, ClaseFallo, FalloOrden, IdUnidad, InfoUnidad, Medio, Que, Rango, Respuesta as Resultado, TipoUnidad, estado, sabe,
+    Ahorro, Almacenamiento, Aviso, ClaseFallo, FalloOrden, IdUnidad, InfoUnidad, Medio, Que, Rango, Respuesta as Resultado, Sentido, TipoUnidad, estado, sabe,
 };
 use controlador::gestor::{Ajustes, Cambio, Clave, Gestor, Politica};
 use controlador::modulo::Familia;
 use controlador::remoto::acpi::SinGpio;
 use controlador::{Avisos, Con, Fallo};
 use disco::{
-    EventoDisco, InfoDisco, MAX_BYTES_DATOS, Peticion, RangoSectores, Respuesta, SIN_PARTICION, ahorro, ata, bandera, bytes_de, evento_disco,
+    EventoDisco, InfoDisco, MAX_BYTES_CRUDA, MAX_BYTES_DATOS, Peticion, RangoSectores, Respuesta, SIN_PARTICION, ahorro, ata, bandera, bytes_de, evento_disco,
     fijar_texto, interrupcion, leer, medio, opciones, operacion, tipo_disco,
 };
 use nv::canal::{Buzon, ManijaRecibida, Peticion as PeticionCanal};
@@ -86,6 +87,10 @@ struct Pendiente {
     cabecera: Peticion,
     acceso: Acceso,
     etapa: Etapa,
+    /// La orden cruda que lleva sus datos en memoria del cliente.
+    crudo: Vec<u8>,
+    /// Qué contestar cuando lo leído esté en la memoria del cliente.
+    contesta: Option<(Respuesta, Vec<u8>)>,
 }
 
 enum Etapa {
@@ -108,6 +113,8 @@ enum Material {
     Fijada(Fijada),
     /// La memoria del cliente, para copiarle lo leído.
     Destino(Memoria),
+    /// Una orden cruda y sus datos, que no venían en el mensaje.
+    Cruda(Vec<u8>, Box<Material>),
 }
 
 /// Qué parte del disco toca un pedido, para saber con cuáles se pisa.
@@ -1073,6 +1080,7 @@ impl Servicio {
         let sobre = |r: Absoluto| Acceso { disco: c.disco, desde: r.lba, hasta: r.lba + r.sectores, escribe, vaciar: false, relativo };
         let entero = Acceso { hasta: u64::MAX, escribe, ..Acceso::ninguno(c.disco) };
         let mut tarea = None;
+        let mut crudo = Vec::new();
         let (acceso, etapa) = match c.operacion {
             operacion::LEER => {
                 if c.largo as usize > MAX_BYTES_DATOS {
@@ -1110,6 +1118,14 @@ impl Servicio {
                 }
                 (acceso, Etapa::Lista(Material::Rangos(rangos)))
             }
+            operacion::CRUDA if !manijas.is_empty() => {
+                let orden = mensajes::sacar_cruda(&mut Lector(datos)).ok_or(Error::FormatoInvalido)?;
+                let largo = u32::try_from(c.lba).ok().filter(|l| (1..=MAX_BYTES_CRUDA).contains(l)).ok_or(Error::ArgumentoInvalido)?;
+                let (t, material) = self.por_memoria(&Peticion { largo, ..*c }, manijas, orden.sentido() == Sentido::AlAparato)?;
+                tarea = t;
+                crudo = datos.to_vec();
+                (entero, material.map_or(Etapa::Memoria, Etapa::Lista))
+            }
             // Una orden cruda puede hacer cualquier cosa con el disco.
             operacion::CRUDA => (entero, Etapa::Lista(Material::Bytes(datos.to_vec()))),
             operacion::PARTICIONES => {
@@ -1127,7 +1143,7 @@ impl Servicio {
         if let Some(que) = tarea {
             self.fijadores.pedir(Fijar { numero, que })?;
         }
-        self.conexiones[posicion].pendientes.push(Pendiente { numero, id, cabecera: *c, acceso, etapa });
+        self.conexiones[posicion].pendientes.push(Pendiente { numero, id, cabecera: *c, acceso, etapa, crudo, contesta: None });
         self.avanzar(posicion);
         Ok(())
     }
@@ -1184,6 +1200,8 @@ impl Servicio {
                 }
                 otro => otro,
             };
+            let crudo = core::mem::take(&mut p.crudo);
+            let material = if crudo.is_empty() { material } else { Material::Cruda(crudo, Box::new(material)) };
             if let Err(e) = self.mandar(posicion, numero, &c, material) {
                 self.conexiones[posicion].pendientes.remove(i);
                 self.responder_error(posicion, id, e);
@@ -1252,6 +1270,16 @@ impl Servicio {
                 }
                 Hacer::Cruda { orden, datos, plazo_ms: c.largo }
             }
+            (operacion::CRUDA, Material::Cruda(cuerpo, con)) => {
+                let orden = mensajes::sacar_cruda(&mut Lector(&cuerpo)).ok_or(Error::FormatoInvalido)?;
+                // `apartar` ya comprobó que cabe.
+                let largo = c.lba as usize;
+                match *con {
+                    Material::Fijada(fijada) => Hacer::CrudaMemoria { orden, largo, plazo_ms: c.largo, fijada },
+                    Material::Bytes(datos) => Hacer::Cruda { orden, datos, plazo_ms: c.largo },
+                    _ => Hacer::Cruda { orden, datos: alloc::vec![0; largo], plazo_ms: c.largo },
+                }
+            }
             (operacion::VACIAR, _) => Hacer::Vaciar,
             (operacion::MEDIO, _) => Hacer::Suelta(Que::Medio(match c.particion {
                 medio::EXPULSAR => Medio::Expulsar,
@@ -1293,7 +1321,8 @@ impl Servicio {
                 Ok(Hecho::Llevada) => {
                     let p = self.conexiones[posicion].pendientes.remove(i);
                     let r = Respuesta { valor: u64::from(p.cabecera.largo), ..Respuesta::default() };
-                    self.responder(posicion, p.id, &r, &[]);
+                    let (r, cuerpo) = p.contesta.unwrap_or((r, Vec::new()));
+                    self.responder(posicion, p.id, &r, &cuerpo);
                 }
                 Err(e) => {
                     let p = self.conexiones[posicion].pendientes.remove(i);
@@ -1325,6 +1354,12 @@ impl Servicio {
             && let Some(memoria) = destino.take()
         {
             p.etapa = Etapa::Llevando;
+            if let Resultado::Cruda { respuesta, movidos } = respuesta {
+                let mut e = Escritor::default();
+                mensajes::poner_respuesta(&mut e, &respuesta);
+                e.bytes(&[]);
+                p.contesta = Some((Respuesta { valor: movidos, ..Respuesta::default() }, e.0));
+            }
             let que = Tarea::Llevar { memoria, desplazamiento: p.cabecera.desplazamiento, datos };
             if let Err(e) = self.fijadores.pedir(Fijar { numero, que }) {
                 let p = self.conexiones[posicion].pendientes.remove(i);

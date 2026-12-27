@@ -29,6 +29,7 @@
 //! | `DESCARTAR` | `disco`, `particion` y rangos `RangoSectores` | — |
 //! | `CEROS` | `disco`, `particion` y un `RangoSectores` | — |
 //! | `CRUDA` | `disco`, `largo` = plazo en ms o 0; la `Cruda`, y los bytes que van al aparato o tantos ceros como se quieran recibir | `valor` = bytes movidos; la `RespuestaCruda` y los bytes recibidos |
+//! | `CRUDA` con memoria | además `lba` = bytes de datos, `desplazamiento`, y la memoria adjunta; la `Cruda` sola | igual, sin bytes: quedan en la memoria |
 //! | `MEDIO` | `disco`; `particion` = `medio::*` | — |
 //! | `AHORRAR` | `disco`; `particion` = `ahorro::*` | — |
 //! | `REINICIAR` | `disco` | — ; reinicia la unidad |
@@ -71,6 +72,7 @@ mod mensajes;
 mod motor;
 mod ofrecidos;
 mod servicio;
+mod unidades;
 
 /// Los tipos de la familia que cruzan tal cual por el protocolo.
 pub use controlador::familias::almacenamiento::{
@@ -78,6 +80,7 @@ pub use controlador::familias::almacenamiento::{
     sabe,
 };
 pub use manejador::servir;
+pub use unidades::Unidad;
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -171,6 +174,9 @@ pub const SIN_PARTICION: u32 = u32::MAX;
 /// Bytes de datos como mucho en un mensaje de `LEER` o `ESCRIBIR`. Divide a
 /// 512 y a 4096, así que es un número entero de sectores de cualquier disco.
 pub const MAX_BYTES_DATOS: usize = 32 * 1024;
+
+/// Bytes de datos como mucho en una `CRUDA` por memoria.
+pub const MAX_BYTES_CRUDA: u32 = 4 << 20;
 
 /// Tipos de aparato (`InfoDisco::tipo`).
 pub mod tipo_disco {
@@ -778,6 +784,18 @@ impl Cliente {
         let contesto = mensajes::sacar_respuesta(&mut l).ok_or(Error::FormatoInvalido)?;
         let bytes = l.bytes().ok_or(Error::FormatoInvalido)?.to_vec();
         Ok((contesto, bytes, respuesta.valor))
+    }
+
+    /// Como `cruda`, con `largo` bytes de datos (hasta `MAX_BYTES_CRUDA`) que van
+    /// o llegan al principio de `memoria`, que tiene que poderse leer y escribir.
+    pub fn cruda_memoria(&self, disco: u32, orden: &Cruda, memoria: &Memoria, largo: u32, plazo_ms: u32) -> Result<(RespuestaCruda, u64), Error> {
+        let mut cuerpo = mensajes::Escritor::default();
+        mensajes::poner_cruda(&mut cuerpo, orden);
+        let peticion = Peticion { operacion: operacion::CRUDA, disco, largo: plazo_ms, lba: u64::from(largo), ..Peticion::default() };
+        let espera = self.espera.suma_saturada(nv::tiempo::Duracion::desde_ms(u64::from(plazo_ms)));
+        let (respuesta, mensaje) = self.llamar_en(espera, &peticion, &cuerpo.0, Some(memoria), 1024)?;
+        let mut l = mensajes::Lector(mensaje.datos.get(size_of::<Respuesta>()..).ok_or(Error::FormatoInvalido)?);
+        Ok((mensajes::sacar_respuesta(&mut l).ok_or(Error::FormatoInvalido)?, respuesta.valor))
     }
 
     /// Expulsa, carga, bloquea o suelta el medio de una unidad removible.
