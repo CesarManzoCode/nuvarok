@@ -36,6 +36,8 @@ pub mod modo_senal {
     pub const LVDS: u8 = 1;
     pub const DVI: u8 = 2;
     pub const HDMI: u8 = 3;
+    /// DisplayPort con varios monitores.
+    pub const DP_MST: u8 = 5;
     pub const CRT: u8 = 15;
 }
 
@@ -426,7 +428,7 @@ impl Ordenes {
     pub fn transmisor(&mut self, regs: &Mmio, t: &Transmisor, accion: u8, ajuste: u8) -> Result<(), Fallo> {
         use crate::tablas::codificador as c;
         let revision = self.revision(TRANSMISOR, "UNIPHYTransmitterControl")?;
-        let dp = t.modo == modo_senal::DP;
+        let dp = matches!(t.modo, modo_senal::DP | modo_senal::DP_MST);
         let phy = match t.codificador {
             c::UNIPHY => u8::from(t.enlace_b),
             c::UNIPHY1 => 2 + u8::from(t.enlace_b),

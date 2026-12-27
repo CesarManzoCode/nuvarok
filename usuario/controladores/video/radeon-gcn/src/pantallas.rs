@@ -19,6 +19,7 @@ use pantalla::panel::Brillo;
 
 use crate::audio;
 use crate::chip::{Chip, Dce};
+use crate::concentrador::{Concentrador, Rama};
 use crate::color::{self, Color};
 use crate::memoria::{Bloque, Gmc};
 use crate::mmio::Mmio;
@@ -132,9 +133,19 @@ pub struct Salida {
     /// El brillo por AUX de un panel eDP.
     pub brillo: Option<Brillo>,
     pub conectado: bool,
+    /// Es un puerto de un concentrador DisplayPort y no un conector de la placa.
+    pub rama: Option<Rama>,
+    /// El concentrador que cuelga de este conector.
+    pub red: Option<Concentrador>,
+    /// Ya se miró y no hay concentrador.
+    pub sin_red: bool,
 }
 
 impl Salida {
+    pub fn nueva(camino: Camino, rama: Option<Rama>) -> Salida {
+        Salida { camino, activa: None, edid: None, brillo: None, conectado: false, rama, red: None, sin_red: false }
+    }
+
     pub fn panel(&self) -> bool {
         matches!(self.camino.tipo, TipoConector::Edp | TipoConector::Lvds)
     }
@@ -183,10 +194,7 @@ impl Pantallas {
         }
         let registro = if placa.dce < Dce::V10 { GPIO_HPD_DCE8 } else { GPIO_HPD_DCE10 };
         let caminos = tablas::caminos(placa.ordenes.borrow().atom(), registro).con("conectores de la placa")?;
-        let mut salidas: Vec<Salida> = caminos
-            .into_iter()
-            .map(|camino| Salida { camino, activa: None, edid: None, brillo: None, conectado: false })
-            .collect();
+        let mut salidas: Vec<Salida> = caminos.into_iter().map(|camino| Salida::nueva(camino, None)).collect();
         for s in &mut salidas {
             if let Some(n) = s.camino.hpd {
                 salidas::preparar_hpd(&placa.mmio, placa.dce, n);
@@ -289,6 +297,9 @@ impl Pantallas {
     /// Si hay algo del otro lado, sin leer el monitor.
     pub fn presente(&self, i: usize) -> bool {
         let Some(s) = self.salidas.get(i) else { return false };
+        if let Some(r) = &s.rama {
+            return r.presente && !r.retirada;
+        }
         match s.camino.hpd {
             Some(n) => salidas::presente(&self.placa.mmio, self.placa.dce, n),
             None if s.panel() => true,
@@ -304,6 +315,15 @@ impl Pantallas {
     /// El EDID del monitor, leído ahora.
     pub fn edid(&mut self, i: usize) -> Result<Vec<u8>, Fallo> {
         let s = self.salidas.get(i).ok_or_else(|| no_hay(i))?;
+        if s.rama.is_some() {
+            return self.edid_de_rama(i);
+        }
+        if s.red.is_some() {
+            return Err(Fallo::nuevo(
+                Causa::Argumento,
+                format!("el conector {} tiene un concentrador: los monitores son sus ramas", i + 1),
+            ));
+        }
         // Un panel apagado no contesta: se le da energía un momento.
         let apagado = s.camino.tipo == TipoConector::Edp && s.activa.is_none();
         if apagado {
@@ -380,8 +400,12 @@ impl Pantallas {
             if let Some(pata) = a.audio {
                 audio::apagar(&mmio, dce, hecha.dig, pata);
             }
-            let enlazado = self.placa.enlazado(&camino);
-            fallos.extend(self.placa.consola().apagar(&camino, hecha, &enlazado).err());
+            if self.salidas[i].rama.is_some() {
+                fallos.extend(self.apagar_rama(i).err());
+            } else {
+                let enlazado = self.placa.enlazado(&camino);
+                fallos.extend(self.placa.consola().apagar(&camino, hecha, &enlazado).err());
+            }
         }
         fallos.extend(self.placa.consola().suspender_tuberia(a.crtc).err());
         planos::quitar(&mmio, dce, a.crtc);
@@ -411,27 +435,24 @@ impl Pantallas {
         } else {
             None
         };
-        let resultado = (|| -> Result<modo::Encendida, Fallo> {
-            self.placa.consola().preparar_tuberia(crtc)?;
-            planos::cargar_gama(&mmio, dce, crtc, destino.gama.as_ref());
-            color::tuberia(&mmio, dce, crtc, &color);
-            if let Some(s) = destino.superficie {
-                let vista = Vista { superficie: s, x: destino.origen.0, y: destino.origen.1 };
-                planos::poner(&mmio, dce, crtc, &vista, &destino.modo);
+        let varios = self.salidas[i].rama.is_some();
+        let pedido = Encendido {
+            camino: &camino,
+            crtc,
+            modo: destino.modo,
+            senal: destino.senal,
+            pll: destino.pll,
+            color,
+            scdc: destino.scdc,
+            varios,
+        };
+        let resultado = self.preparar(&destino).and_then(|()| {
+            if varios {
+                self.encender_rama(i, &pedido)
+            } else {
+                self.placa.consola().encender(&pedido, &self.placa.enlazado(&camino))
             }
-            planos::saltar_tabla(&mmio, dce, crtc, destino.superficie.as_ref(), destino.gama.as_ref());
-            self.repartir(Some((crtc, destino.modo)))?;
-            let pedido = Encendido {
-                camino: &camino,
-                crtc,
-                modo: destino.modo,
-                senal: destino.senal,
-                pll: destino.pll,
-                color,
-                scdc: destino.scdc,
-            };
-            self.placa.consola().encender(&pedido, &self.placa.enlazado(&camino))
-        })();
+        });
         let hecha = match resultado {
             Ok(h) => h,
             Err(f) => {
@@ -459,6 +480,21 @@ impl Pantallas {
         self.salidas[i].activa = Some(destino);
         self.poner_puntero(i);
         Ok(())
+    }
+
+    /// La tubería con su imagen, su color y su parte del ancho de banda, antes
+    /// de encender la salida.
+    fn preparar(&mut self, a: &Activa) -> Result<(), Fallo> {
+        let (mmio, dce, crtc) = (self.placa.mmio.clone(), self.placa.dce, a.crtc);
+        self.placa.consola().preparar_tuberia(crtc)?;
+        planos::cargar_gama(&mmio, dce, crtc, a.gama.as_ref());
+        color::tuberia(&mmio, dce, crtc, &a.color);
+        if let Some(s) = a.superficie {
+            let vista = Vista { superficie: s, x: a.origen.0, y: a.origen.1 };
+            planos::poner(&mmio, dce, crtc, &vista, &a.modo);
+        }
+        planos::saltar_tabla(&mmio, dce, crtc, a.superficie.as_ref(), a.gama.as_ref());
+        self.repartir(Some((crtc, a.modo)))
     }
 
     /// Lleva una salida encendida a `nuevo` sin volver a encenderla: imagen,

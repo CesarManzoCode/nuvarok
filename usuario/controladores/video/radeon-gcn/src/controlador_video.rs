@@ -27,6 +27,7 @@ use crate::bios;
 use crate::chip::{Chip, Dce, Familia};
 use crate::clientes::Clientes;
 use crate::color::Color;
+use crate::concentrador;
 use crate::eleccion::{self, Destino};
 use crate::copias::Tarea;
 use crate::dibujo::{Servicio, Trazado};
@@ -105,6 +106,8 @@ struct Radeon {
     ultima_valla: u32,
     /// En cada cola, la tanda que no avanza y desde cuándo (ns).
     atascada: [Option<(u32, i64)>; Cola::CUANTAS],
+    /// Cuándo se miraron por última vez los concentradores DisplayPort.
+    concentradores_mirados: i64,
     ausente: bool,
     /// La tabla del GART guardada al dormir.
     dormida: Option<Vec<u8>>,
@@ -282,6 +285,7 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
         vallas: VecDeque::new(),
         ultima_valla: 0,
         atascada: [None; Cola::CUANTAS],
+        concentradores_mirados: 0,
         ausente: false,
         dormida: None,
     }))
@@ -294,7 +298,13 @@ fn argumento(texto: impl Into<String>) -> Fallo {
 impl Radeon {
     fn indice(&self, conector: u32) -> Result<usize, Fallo> {
         let i = (conector as usize).wrapping_sub(1);
-        if i < self.pantallas.salidas.len() {
+        // La rama que se fue solo se puede nombrar para apagarla.
+        let existe = self
+            .pantallas
+            .salidas
+            .get(i)
+            .is_some_and(|s| s.activa.is_some() || s.rama.as_ref().is_none_or(|r| !r.retirada));
+        if existe {
             Ok(i)
         } else {
             Err(argumento(format!("no hay un conector {conector}")))
@@ -333,6 +343,9 @@ impl Radeon {
 
     fn senal_para(&mut self, i: usize, monitor: Option<&[u8]>) -> Result<u8, Fallo> {
         let camino = self.pantallas.salidas[i].camino.clone();
+        if self.pantallas.salidas[i].rama.is_some() {
+            return Ok(modo_senal::DP);
+        }
         if modo::analogica(&camino) {
             return Ok(modo_senal::CRT);
         }
@@ -399,7 +412,14 @@ impl Radeon {
             return Ok(Color::default());
         }
         let camino = self.pantallas.salidas[i].camino.clone();
-        let dp = if senal == modo_senal::DP {
+        let padre = self.pantallas.salidas[i].rama.as_ref().map(|r| r.padre);
+        let dp = if let Some(padre) = padre {
+            // El enlace es el del concentrador; la colorimetría por VSC no se
+            // pide a través de él.
+            let red = self.pantallas.salidas.get(padre).and_then(|s| s.red.as_ref());
+            let red = red.ok_or_else(|| Fallo::ausente("el concentrador DisplayPort"))?;
+            Some((red.caps.clone(), false))
+        } else if senal == modo_senal::DP {
             let edp = camino.tipo == TipoConector::Edp;
             let enlazado = self.pantallas.placa.enlazado(&camino);
             let mut aux = enlazado.aux().ok_or_else(|| Fallo::protocolo("el conector no tiene canal AUX"))?;
@@ -430,6 +450,16 @@ impl Radeon {
             }
             Some(Senal::Encender(e)) => {
                 enciende = true;
+                let salida = &self.pantallas.salidas[i];
+                if salida.red.is_some() {
+                    return Err(argumento(format!(
+                        "el conector {} tiene un concentrador: se encienden sus ramas",
+                        c.conector
+                    )));
+                }
+                if salida.rama.as_ref().is_some_and(|r| !r.presente || r.retirada) {
+                    return Err(Fallo::ausente("el monitor del concentrador"));
+                }
                 let senal = self.senal_para(i, e.monitor.as_deref())?;
                 let bytes = match &e.monitor {
                     Some(b) => Some(b.clone()),
@@ -601,9 +631,13 @@ impl Radeon {
             .collect();
         for (n, &(i, a, modo)) in quedan.iter().enumerate() {
             let camino = &self.pantallas.salidas[i].camino;
+            let padre = |k: usize| self.pantallas.salidas[k].rama.as_ref().map(|r| r.padre);
             let choca = quedan.iter().skip(n + 1).any(|&(j, b, _)| {
                 let otro = &self.pantallas.salidas[j].camino;
-                a.crtc == b.crtc || (otro.codificador, otro.enlace_b) == (camino.codificador, camino.enlace_b)
+                // Las ramas de un mismo concentrador van por el mismo transmisor.
+                let hermanas = padre(i).is_some() && padre(i) == padre(j);
+                let mismo = (otro.codificador, otro.enlace_b) == (camino.codificador, camino.enlace_b);
+                a.crtc == b.crtc || mismo && !hermanas
             });
             if choca {
                 return Err(Fallo::nuevo(
@@ -628,10 +662,44 @@ impl Radeon {
                 en_uso.push(EnUso { pll, dp, reloj_khz: a.modo.reloj_khz });
             }
         }
+        self.comprobar_concentradores(&quedan)
+    }
+
+    /// Que las ramas que quedarían quepan en el enlace de su concentrador y que
+    /// ningún flujo ocupe el codificador de una salida que se enciende.
+    fn comprobar_concentradores(&self, quedan: &[(usize, &Activa, bool)]) -> Result<(), Fallo> {
+        let mut pedidas: BTreeMap<usize, Vec<u8>> = BTreeMap::new();
+        for &(i, a, _) in quedan {
+            if let Some((padre, ranuras)) = self.pantallas.ranuras_de_rama(i, a)? {
+                pedidas.entry(padre).or_default().push(ranuras);
+            }
+        }
+        for ranuras in pedidas.values() {
+            concentrador::caben(ranuras)?;
+        }
+        for &(i, _, modo) in quedan {
+            let salida = &self.pantallas.salidas[i];
+            if !modo || salida.rama.is_some() {
+                continue;
+            }
+            let Some(propio) = modo::dig_de(&salida.camino) else { continue };
+            let tomado = self.pantallas.salidas.iter().filter_map(|s| s.red.as_ref()).any(|c| {
+                c.codificadores().any(|(n, dig)| dig == propio && quedan.iter().any(|q| q.0 == n))
+            });
+            if tomado {
+                return Err(Fallo::nuevo(
+                    Causa::NoSoportado,
+                    format!("el codificador del conector {} lo está usando un concentrador", i + 1),
+                ));
+            }
+        }
         Ok(())
     }
 
     fn minimo_variable(&mut self, i: usize, senal: u8) -> Result<u32, Fallo> {
+        if self.pantallas.salidas[i].rama.is_some() {
+            return Err(Fallo::no_soportado("frecuencia variable a través de un concentrador"));
+        }
         if senal != modo_senal::DP || self.pantallas.placa.dce < Dce::V8 {
             return Err(Fallo::no_soportado("frecuencia variable fuera de DisplayPort o en Southern Islands"));
         }
@@ -741,10 +809,25 @@ impl Radeon {
                 fallos.extend(self.pantallas.apagar(i).err());
             }
         }
+        fallos.extend(self.pantallas.cerrar_concentradores());
         for (i, a) in de_firmware {
             fallos.extend(self.volver(i, Some(a)).err().map(|f| f.en("volver a la imagen del firmware")));
         }
         fallos
+    }
+
+    /// Abre, cierra y relee los concentradores; dice si cambiaron los conectores.
+    fn mirar_concentradores(&mut self) -> bool {
+        if self.chip.dce().is_none() {
+            return false;
+        }
+        self.concentradores_mirados = biblioteca::tiempo::monotonico();
+        let mut notas = Vec::new();
+        let cambio = self.pantallas.mirar_concentradores(&mut notas);
+        for n in notas {
+            self.diario.avisar(n);
+        }
+        cambio
     }
 
     fn apagar_sonido(&mut self, i: usize) {
@@ -856,7 +939,7 @@ impl Radeon {
         }
         self.atascada = [None; Cola::CUANTAS];
         notas.extend(self.motores.encender(&self.gmc));
-        for s in &self.pantallas.salidas {
+        for s in self.pantallas.salidas.iter().filter(|s| s.rama.is_none()) {
             if retomado {
                 if let Err(f) = self.pantallas.placa.consola().iniciar_transmisor(&s.camino) {
                     notas.push(format!("FALLO: transmisor: {f}"));
@@ -1236,6 +1319,7 @@ impl Comun for Radeon {
                 salidas::callar_hpd(&self.mmio, self.pantallas.placa.dce, n);
             }
         }
+        self.pantallas.olvidar_concentradores();
         notas.push(String::from("pantallas apagadas"));
         for cola in Cola::TODAS {
             if let Some(tanda) = self.motores.atrasada(cola) {
@@ -1270,6 +1354,7 @@ impl Comun for Radeon {
             s.olvidar();
         }
         let (retomado, notas) = self.levantar(tabla, false)?;
+        self.mirar_concentradores();
         Ok(Reanudacion { retomado, perdidas: 0, notas })
     }
 }
@@ -1296,6 +1381,7 @@ impl ControladorVideo for Radeon {
             bits: if salidas { 10 } else { 8 },
             hdr: salidas,
             sonido: salidas,
+            mst: salidas,
             operaciones: {
                 let mut o = 0;
                 if self.motores.hay(Cola::Copias) {
@@ -1335,8 +1421,15 @@ impl ControladorVideo for Radeon {
             self.ausente = true;
             return Err(Fallo::ausente("la gráfica"));
         }
+        self.mirar_concentradores();
         let mut lista = Vec::new();
         for i in 0..self.pantallas.salidas.len() {
+            let rama = match &self.pantallas.salidas[i].rama {
+                // La que se fue ya no está, salvo que siga encendida.
+                Some(r) if r.retirada && self.pantallas.salidas[i].activa.is_none() => continue,
+                Some(r) => Some((r.padre as u32 + 1, r.puertos.clone())),
+                None => None,
+            };
             let conectado = self.pantallas.presente(i);
             let brillo_por_grafica = self.pantallas.placa.relojes.brillo_por_grafica;
             let s = &mut self.pantallas.salidas[i];
@@ -1347,8 +1440,9 @@ impl ControladorVideo for Radeon {
             lista.push(EstadoConector {
                 id: i as u32 + 1,
                 tipo: s.camino.tipo,
-                conectado,
-                rama: None,
+                // Con un concentrador, los monitores son las ramas.
+                conectado: conectado && s.red.is_none(),
+                rama,
                 brillo: s.panel() && (s.brillo.is_some() || brillo_por_grafica),
             });
         }
@@ -1389,6 +1483,9 @@ impl ControladorVideo for Radeon {
 
     fn i2c_monitor(&mut self, conector: u32, direccion: u8, escribir: &[u8], leer: &mut [u8]) -> Result<(), Fallo> {
         let i = self.indice(conector)?;
+        if self.pantallas.salidas[i].rama.is_some() || self.pantallas.salidas[i].red.is_some() {
+            return Err(Fallo::no_soportado("el I²C de un monitor detrás de un concentrador"));
+        }
         let camino = self.pantallas.salidas[i].camino.clone();
         self.pantallas.placa.enlazado(&camino).con_ddc(|d| {
             let mut tramos = Vec::new();
@@ -1834,6 +1931,7 @@ impl ControladorVideo for Radeon {
                 salidas::rearmar_hpd(&mmio, dce, pata);
                 for s in self.pantallas.salidas.iter_mut().filter(|s| s.camino.hpd == Some(pata)) {
                     s.edid = None;
+                    s.sin_red = false;
                 }
                 sucesos.push(Suceso::Conectores);
             }
@@ -1870,6 +1968,14 @@ impl ControladorVideo for Radeon {
                 (Some(tanda), _) => self.atascada[n] = Some((tanda, ahora)),
                 (None, _) => self.atascada[n] = None,
             }
+        }
+        // Los avisos de un concentrador no llegan por interrupción: se miran
+        // una vez por segundo.
+        if ahora.saturating_sub(self.concentradores_mirados) >= 1_000_000_000
+            && self.pantallas.salidas.iter().any(|s| s.red.is_some())
+            && self.mirar_concentradores()
+        {
+            sucesos.push(Suceso::Conectores);
         }
         // Sin interrupciones, el enchufe se sondea.
         if self.ih.is_none() {

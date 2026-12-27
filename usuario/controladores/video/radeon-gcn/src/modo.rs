@@ -333,6 +333,8 @@ pub struct Encendido<'a> {
     pub color: Color,
     /// El monitor HDMI tiene canal SCDC.
     pub scdc: bool,
+    /// Es un flujo de un concentrador DisplayPort.
+    pub varios: bool,
 }
 
 /// Lo que quedó encendido.
@@ -381,10 +383,10 @@ impl Consola<'_> {
         (self.mmio.leer(be + base_dig(self.dce, transmisor)) >> 16 & 7) as u8
     }
 
-    fn phy(&self, camino: &Camino, dig: u8, senal: u8, pixel_khz: u32, pll: u8) -> Transmisor {
+    pub fn phy(&self, camino: &Camino, dig: u8, senal: u8, pixel_khz: u32, pll: u8) -> Transmisor {
         // El doble enlace es cosa de DVI: HDMI sube el reloj por uno solo.
         let doble = senal == modo_senal::DVI && camino.tipo == TipoConector::Dvi && camino.doble_enlace && pixel_khz > 165_000;
-        let dp = senal == modo_senal::DP;
+        let dp = matches!(senal, modo_senal::DP | modo_senal::DP_MST);
         Transmisor {
             modo: senal,
             dig,
@@ -423,10 +425,12 @@ impl Consola<'_> {
 
     /// Divisores y reloj de píxel de una tubería. `enlace_khz` es el reloj de
     /// símbolo cuando la salida es DisplayPort.
-    fn reloj(&self, e: &Encendido<'_>, enlace_khz: u32, doble: bool) -> Result<(), Fallo> {
+    pub fn reloj(&self, e: &Encendido<'_>, enlace_khz: u32, doble: bool) -> Result<(), Fallo> {
         let mut o = self.ordenes.borrow_mut();
         let dp = e.senal == modo_senal::DP;
         let hdmi = e.senal == modo_senal::HDMI;
+        // Al BIOS se le dice que la salida es de varios flujos.
+        let senal = if e.varios { modo_senal::DP_MST } else { e.senal };
         // Con 4:2:0 la tubería pide la mitad de reloj y el PLL la dobla.
         let pixel = if e.color.es_420() { e.modo.reloj_khz / 2 } else { e.modo.reloj_khz };
         let mut divisores = Divisores { referencia: 0, multiplicador: 0, fraccion: 0, posterior: 0, reloj_khz: pixel };
@@ -434,7 +438,7 @@ impl Consola<'_> {
         if self.dce < Dce::V112 {
             let pedido = if dp { enlace_khz } else { e.color.cable_khz(e.modo.reloj_khz, hdmi) };
             let (ajustado, exigido): (u32, Exigido) =
-                o.ajustar_pll(self.mmio, e.camino.codificador, e.senal, pedido, doble)?;
+                o.ajustar_pll(self.mmio, e.camino.codificador, senal, pedido, doble)?;
             // Con reloj externo para DisplayPort no hay PLL que programar.
             if e.pll != pll::NINGUNO {
                 divisores = pll::calcular(ajustado, self.relojes, self.chip.familia(), exigido).ok_or_else(|| {
@@ -448,7 +452,7 @@ impl Consola<'_> {
                 crtc: e.crtc,
                 pll: e.pll,
                 codificador: e.camino.codificador,
-                modo: e.senal,
+                modo: senal,
                 reloj_khz: pixel,
                 divisores,
                 bits: e.color.bits,
@@ -573,7 +577,7 @@ impl Consola<'_> {
         Ok(Encendida { dig, enlace: enlace_hecho, phy })
     }
 
-    fn enlace_dp<'a>(&'a self, phy: &Transmisor, codificador: &Codificador, camino: &Camino, modo_panel: u8) -> EnlaceDp<'a> {
+    pub fn enlace_dp<'a>(&'a self, phy: &Transmisor, codificador: &Codificador, camino: &Camino, modo_panel: u8) -> EnlaceDp<'a> {
         EnlaceDp {
             mmio: self.mmio,
             ordenes: self.ordenes,

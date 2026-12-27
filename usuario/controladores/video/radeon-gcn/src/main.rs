@@ -12,6 +12,7 @@
 //! | `salidas` | conectores, detección, I²C, AUX y enlace DisplayPort |
 //! | `ancho` | ancho de banda de memoria y marcas de agua de la pantalla |
 //! | `modo`, `planos`, `color` | tuberías, imagen, puntero, gama y formato de salida |
+//! | `concentrador` | varios monitores por un conector DisplayPort (MST) |
 //! | `audio` | paquetes de información y sonido por HDMI y DisplayPort |
 //! | `eleccion` | con qué color se puede encender cada modo |
 //! | `pantallas` | qué muestra cada salida y cómo cambia |
@@ -38,6 +39,7 @@ mod chip;
 mod clientes;
 mod color;
 mod computo;
+mod concentrador;
 mod controlador_video;
 mod copias;
 mod dibujo;
