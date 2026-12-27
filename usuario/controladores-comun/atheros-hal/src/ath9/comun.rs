@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 
 use controlador::familias::wifi::{
     Banda, CabeceraClave, CanalChip, Capacidades, CapacidadesBanda, Cifrado, Clave, Combinacion, Filtro, Formato,
-    Modo, Region, Reparto, Trama, UsoClave, recibida, sabe,
+    Modo, Reparto, Trama, UsoClave, recibida, sabe,
 };
 use controlador::{Causa, Fallo};
 
@@ -433,14 +433,7 @@ pub fn mascara_de(direcciones: &[[u8; 6]]) -> [u8; 6] {
     mascara
 }
 
-/// Lo más que se puede transmitir en `mhz`, en medios dBm.
-pub fn limite_de_canal(region: Option<&Region>, mhz: u16, pedida: Option<i8>) -> u8 {
-    let de_region = region.and_then(|r| r.canales.iter().find(|c| c.mhz == mhz)).map_or(63, |c| {
-        (i32::from(c.potencia_max).max(0) * 2).min(63) as u8
-    });
-    let de_quien = pedida.map_or(63, |p| (i32::from(p).max(0) * 2).min(63) as u8);
-    de_region.min(de_quien)
-}
+pub use crate::regulacion::limite_de_canal;
 
 impl Ath9 {
     /// Cambia el tope de potencia, en medios dBm, y lo aplica al canal puesto.

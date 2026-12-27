@@ -2,6 +2,8 @@
 //! que dé el servicio y, si no la sabe, del dominio grabado en la EEPROM. Con él
 //! se busca en las tablas CTL el máximo de cada borde de banda.
 
+use controlador::familias::wifi::Region;
+
 use crate::tablas::dominios::{PAISES, PARES};
 
 /// Los bits de grupo de un índice CTL.
@@ -124,4 +126,13 @@ pub fn limite(grupo: u8, modo: u8, indices: &[u8], bordes: impl Fn(usize) -> [Bo
         }
     }
     maximo
+}
+
+/// Lo más que se puede transmitir en `mhz`, en medios dBm.
+pub fn limite_de_canal(region: Option<&Region>, mhz: u16, pedida: Option<i8>) -> u8 {
+    let de_region = region.and_then(|r| r.canales.iter().find(|c| c.mhz == mhz)).map_or(MAXIMA, |c| {
+        (i32::from(c.potencia_max).max(0) * 2).min(i32::from(MAXIMA)) as u8
+    });
+    let de_quien = pedida.map_or(MAXIMA, |p| (i32::from(p).max(0) * 2).min(i32::from(MAXIMA)) as u8);
+    de_region.min(de_quien)
 }
