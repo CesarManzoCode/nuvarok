@@ -22,6 +22,9 @@ pub mod operacion {
     /// Una conexión con el protocolo propio de una familia: su nombre y el canal
     /// adjunto.
     pub const CONECTAR_FAMILIA: u32 = 4;
+    /// Dónde guarda lo suyo una familia: su nombre y un canal con `archivos`
+    /// adjunto.
+    pub const ALMACEN: u32 = 5;
 }
 
 /// Bytes de texto de una respuesta como mucho.

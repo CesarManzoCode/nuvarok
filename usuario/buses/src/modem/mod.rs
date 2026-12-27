@@ -31,10 +31,15 @@ use nv::{Canal, Puerto, eprintln, hilo};
 use crate::familias::{AlDespertar, Entorno, Hospedada, Responder};
 
 mod aparato;
+mod clientes;
+mod guardado;
 mod nucleo;
 mod ordenes;
+mod recuerdo;
 
 use aparato::Aparato;
+use clientes::Clientes;
+use guardado::Guardado;
 use nucleo::{CLAVE_COLA, Nucleo, Parte};
 
 const APAGADO: &str = "los módems no están en marcha: la consola dice por qué";
@@ -59,6 +64,8 @@ enum Pedido {
     Despertar(Arc<Espera<AlDespertar>>),
     Describir(Arc<Espera<String>>),
     Orden(String, Responder),
+    Conectar(Canal),
+    Almacen(Canal),
 }
 
 impl Pedido {
@@ -68,6 +75,8 @@ impl Pedido {
             Pedido::Despertar(e) => e.dar(AlDespertar::default()),
             Pedido::Describir(e) => e.dar(String::from(APAGADO)),
             Pedido::Orden(_, r) => r.dar(APAGADO),
+            // El programa ve su canal cerrado.
+            Pedido::Conectar(_) | Pedido::Almacen(_) => {}
         }
     }
 }
@@ -160,6 +169,14 @@ impl Hospedada for Servicio {
     fn orden(&mut self, linea: &str, responder: Responder) {
         self.pedir(Pedido::Orden(String::from(linea), responder));
     }
+
+    fn conectar(&mut self, canal: Canal) {
+        self.pedir(Pedido::Conectar(canal));
+    }
+
+    fn almacen(&mut self, archivos: Canal) {
+        self.pedir(Pedido::Almacen(archivos));
+    }
 }
 
 pub(crate) fn crear(e: &mut Entorno<'_>) -> Result<Box<dyn Hospedada>, Fallo> {
@@ -204,11 +221,20 @@ struct Hilo {
     cola: Arc<Cola>,
     /// El número del próximo «modemN».
     siguiente: u32,
+    clientes: Clientes,
+    guardado: Rc<RefCell<Guardado>>,
 }
 
 impl Hilo {
     fn nuevo(nucleo: Nucleo, cola: Arc<Cola>) -> Hilo {
-        Hilo { nucleo: Rc::new(RefCell::new(nucleo)), aparatos: Vec::new(), cola, siguiente: 0 }
+        Hilo {
+            nucleo: Rc::new(RefCell::new(nucleo)),
+            aparatos: Vec::new(),
+            cola,
+            siguiente: 0,
+            clientes: Clientes::default(),
+            guardado: Rc::default(),
+        }
     }
 
     fn bucle(&mut self) -> i64 {
@@ -222,12 +248,16 @@ impl Hilo {
             let plazo = self.aparatos.iter().filter(|a| self.presente(&a.ubicacion)).map(Aparato::proximo_plazo).min();
             let pendiente = {
                 let n = self.nucleo.borrow();
-                n.hay_pedidos || !n.cambios.is_empty() || !n.avisados.is_empty() || !n.reiniciados.is_empty() || !n.caidos.is_empty()
+                n.hay_pedidos || !n.clientes_listos.is_empty() || !n.cambios.is_empty() || !n.avisados.is_empty() || !n.reiniciados.is_empty() || !n.caidos.is_empty()
             };
             self.nucleo.borrow_mut().girar(if pendiente { 0 } else { plazo.unwrap_or(i64::MAX) });
             self.cambios();
             self.novedades();
             self.pedidos();
+            let listos = core::mem::take(&mut self.nucleo.borrow_mut().clientes_listos);
+            for clave in listos {
+                self.clientes.atender(clave, &mut self.aparatos, &self.nucleo);
+            }
             let ahora = monotonico();
             for i in 0..self.aparatos.len() {
                 if self.presente(&self.aparatos[i].ubicacion) && self.aparatos[i].proximo_plazo() <= ahora {
@@ -269,7 +299,7 @@ impl Hilo {
                     None => {
                         let nombre = format!("modem{}", self.siguiente);
                         self.siguiente = self.siguiente.saturating_add(1);
-                        self.aparatos.push(Aparato::nuevo(ubicacion, nombre, Rc::clone(&self.nucleo)));
+                        self.aparatos.push(Aparato::nuevo(ubicacion, nombre, Rc::clone(&self.nucleo), Rc::clone(&self.guardado)));
                         self.aparatos.len() - 1
                     }
                 };
@@ -356,6 +386,18 @@ impl Hilo {
                 Pedido::Despertar(e) => e.dar(self.despertar()),
                 Pedido::Describir(e) => e.dar(ordenes::describir(&mut self.aparatos, &self.nucleo)),
                 Pedido::Orden(linea, r) => r.dar(&ordenes::ejecutar(&mut self.aparatos, &self.nucleo, &linea)),
+                Pedido::Conectar(c) => self.clientes.agregar(&self.nucleo.borrow().puerto, c),
+                Pedido::Almacen(c) => {
+                    let r = self.guardado.borrow_mut().abrir(archivos::Cliente::nuevo(c));
+                    match r {
+                        Ok(()) => {
+                            for a in &mut self.aparatos {
+                                a.aplicar_guardado();
+                            }
+                        }
+                        Err(t) => eprintln!("modem: lo guardado no se usa: {}", t),
+                    }
+                }
             }
         }
     }

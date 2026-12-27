@@ -13,6 +13,7 @@ use biblioteca as nv;
 use controlador::familias::modem::Habla;
 use modem::at::{self, At};
 use modem::fcc::{self, Metodo};
+use modem::mando::InfoModem;
 use modem::mbim::Mbim;
 use modem::ppp::{Fase, Ppp};
 use modem::qmi::Qmi;
@@ -20,6 +21,7 @@ use modem::{Apn, Clase, ConfigIp, ErrorModem, EstadoSim, Evento, FormatoDatos, I
 use nv::eprintln;
 use nv::tiempo::monotonico;
 
+use super::guardado::Guardado;
 use super::nucleo::{CanalModem, Nucleo, Via};
 
 const S: i64 = 1_000_000_000;
@@ -43,6 +45,17 @@ pub struct Deseada {
     fallos: u32,
 }
 
+impl Deseada {
+    pub fn nueva(sesion: u8, apn: Apn, reintento: i64) -> Deseada {
+        Deseada { sesion, apn, conectada: false, config: ConfigIp::default(), reintento, fallos: 0 }
+    }
+
+    pub fn reintentar(&mut self, cuando: i64) {
+        self.reintento = cuando;
+        self.fallos = 0;
+    }
+}
+
 pub struct Aparato {
     pub ubicacion: String,
     /// «modem0»…
@@ -64,10 +77,15 @@ pub struct Aparato {
     revision: i64,
     datos_activos: bool,
     qmap: u8,
+    /// Lo que se recuerda entre arranques, común a todos los módems.
+    pub guardado: Rc<RefCell<Guardado>>,
+    /// La última foto del estado y cuándo se sacó (0: hay que sacarla).
+    pub info: InfoModem,
+    pub info_en: i64,
 }
 
 impl Aparato {
-    pub fn nuevo(ubicacion: String, nombre: String, nucleo: Rc<RefCell<Nucleo>>) -> Aparato {
+    pub fn nuevo(ubicacion: String, nombre: String, nucleo: Rc<RefCell<Nucleo>>, guardado: Rc<RefCell<Guardado>>) -> Aparato {
         Aparato {
             ubicacion,
             nombre,
@@ -84,6 +102,9 @@ impl Aparato {
             revision: 0,
             datos_activos: false,
             qmap: 0,
+            guardado,
+            info: InfoModem::default(),
+            info_en: 0,
         }
     }
 
@@ -175,6 +196,8 @@ impl Aparato {
         }
         let sim = self.principal.as_mut().map(|p| p.sim().map_or_else(|e| e.texto, |s| s.texto())).unwrap_or_default();
         self.anotar(format!("{} {} por {}; SIM: {}", self.identidad.fabricante, self.identidad.modelo, nombre, sim));
+        self.info_en = 0;
+        self.aplicar_guardado();
         self.revision = monotonico().saturating_add(REVISION_NS);
     }
 
@@ -297,7 +320,7 @@ impl Aparato {
             return Err(ErrorModem::nuevo(Clase::Argumento, format!("este módem admite {} conexiones de datos", sesiones.max(1))));
         }
         self.desconectar(sesion);
-        self.deseadas.push(Deseada { sesion, apn, conectada: false, config: ConfigIp::default(), reintento: 0, fallos: 0 });
+        self.deseadas.push(Deseada::nueva(sesion, apn, 0));
         self.intentar(sesion)
     }
 
@@ -306,6 +329,7 @@ impl Aparato {
         let Some(apn) = self.deseadas.iter().find(|d| d.sesion == sesion).map(|d| d.apn.clone()) else {
             return Err(ErrorModem::rechazado("no se pidió esa conexión"));
         };
+        self.info_en = 0;
         let r = self.establecer(sesion, &apn);
         let r = self.vigilar(r);
         let ahora = monotonico();
@@ -491,6 +515,8 @@ impl Aparato {
         for e in eventos {
             match e {
                 Evento::Sim => {
+                    self.info_en = 0;
+                    self.ingresar_pin_guardado();
                     let t = self.principal.as_mut().and_then(|p| p.sim().ok()).map(|s| s.texto()).unwrap_or_default();
                     self.anotar(format!("SIM: {}", t));
                 }

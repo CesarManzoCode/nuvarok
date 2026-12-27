@@ -25,6 +25,8 @@ use red::cliente::{InterfazOfrecida, Oferta};
 /// Claves del puerto del hilo; las del gestor empiezan en 0.
 pub const CLAVE_COLA: u64 = ANCHO;
 const CLAVES_RED: u64 = 2 * ANCHO;
+/// Las de las conexiones de los programas (`clientes`).
+pub const CLAVES_CLIENTE: u64 = 1 << 62;
 
 const MS: i64 = 1_000_000;
 /// Cada cuánto repite PPP lo que no le contestaron.
@@ -85,6 +87,8 @@ pub struct Nucleo {
     /// Lo que el gestor contó y el bucle todavía no miró.
     pub cambios: VecDeque<Cambio<Modem>>,
     pub hay_pedidos: bool,
+    /// Conexiones de programas con algo que leer.
+    pub clientes_listos: Vec<u64>,
     /// Aparatos (por ubicación) con algo en sus puertos de control.
     pub avisados: BTreeSet<String>,
     pub reiniciados: BTreeSet<String>,
@@ -106,6 +110,7 @@ impl Nucleo {
             enlaces: Vec::new(),
             cambios: VecDeque::new(),
             hay_pedidos: false,
+            clientes_listos: Vec::new(),
             avisados: BTreeSet::new(),
             reiniciados: BTreeSet::new(),
             caidos: Vec::new(),
@@ -156,6 +161,9 @@ impl Nucleo {
     fn atender(&mut self, p: &Paquete) {
         if p.clave == CLAVE_COLA {
             self.hay_pedidos = true;
+        } else if p.clave >= CLAVES_CLIENTE {
+            let _ = self.puerto.cancelar_espera(p.clave);
+            self.clientes_listos.push(p.clave);
         } else if p.clave >= CLAVES_RED {
             if let Some(i) = self.enlaces.iter().position(|e| e.clave == p.clave) {
                 self.de_red(i);

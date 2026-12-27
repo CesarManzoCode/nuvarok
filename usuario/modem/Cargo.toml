@@ -11,5 +11,6 @@ bench = false
 
 [dependencies]
 biblioteca = { path = "../biblioteca" }
+entorno = { path = "../entorno" }
 cripto = { path = "../cripto" }
 red = { path = "../red" }

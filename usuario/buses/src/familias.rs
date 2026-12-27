@@ -93,6 +93,9 @@ pub trait Hospedada {
     }
     /// Una conexión con su protocolo propio; sin él, se cierra.
     fn conectar(&mut self, _canal: Canal) {}
+    /// Dónde guardar lo suyo: un canal con `archivos`. Solo lo da quien tiene
+    /// la conexión con el servicio.
+    fn almacen(&mut self, _archivos: Canal) {}
 }
 
 pub struct Alojada {

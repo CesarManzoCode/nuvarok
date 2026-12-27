@@ -173,17 +173,20 @@ impl Servicio {
             let resultado = match partir(&p.datos) {
                 Some((operacion::ESTADO, _)) => Ok(Some(self.describir())),
                 Some((operacion::ORDEN, linea)) => self.orden(i, p.id, linea).map(|()| None),
-                Some((operacion::CONECTAR, _)) => match p.manijas.pop() {
+                // La de `entorno::llamar` sirve a quien une conexiones ya repartidas
+                // (`inicio`).
+                Some((operacion::CONECTAR | entorno::llamar::CONECTAR, _)) => match p.manijas.pop() {
                     Some(m) if m.tipo == Some(TipoObjeto::Canal) => {
                         self.conectar(Canal::desde_manija(m.manija)).map(|()| Some(String::new()))
                     }
                     _ => Err(Error::TipoIncorrecto),
                 },
-                Some((operacion::CONECTAR_FAMILIA, nombre)) => match p.manijas.pop() {
+                Some((que @ (operacion::CONECTAR_FAMILIA | operacion::ALMACEN), nombre)) => match p.manijas.pop() {
                     Some(m) if m.tipo == Some(TipoObjeto::Canal) => {
                         match self.familias.iter_mut().find(|(n, _, _)| *n == nombre) {
                             Some((_, _, f)) => {
-                                f.conectar(Canal::desde_manija(m.manija));
+                                let c = Canal::desde_manija(m.manija);
+                                if que == operacion::ALMACEN { f.almacen(c) } else { f.conectar(c) }
                                 Ok(Some(String::new()))
                             }
                             None => Err(Error::NoEncontrado),

@@ -444,6 +444,11 @@ impl Estado {
             }
             entorno::sesion::DISTRIBUCIONES => self.canal_distribuciones(s),
             entorno::sesion::WIFI => self.base.wifi.as_ref().and_then(|w| w.conectar_canal().ok()),
+            entorno::sesion::MODEM => self.base.buses.as_ref().and_then(|b| {
+                modem::mando::desde_buses(b)
+                    .map_err(|e| println!("sistema: otra conexión con los módems: {} ({:?})", e.nombre(), e))
+                    .ok()
+            }),
             entorno::sesion::IMPRESION => self.base.impresion.as_ref().and_then(|c| {
                 base::conectar_sin_esperar(c).map_err(|t| println!("sistema: otra conexión con impresion: {}", t)).ok()
             }),
