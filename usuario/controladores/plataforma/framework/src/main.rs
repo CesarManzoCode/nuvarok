@@ -1,7 +1,6 @@
-//! Las Framework con AMD o Core Ultra: temperaturas y ventiladores (solo
-//! lectura), tapa, retroiluminación del teclado y límite de carga, por su
-//! controlador embebido. Las de Intel anteriores lo anuncian como el del ACPI,
-//! que es del núcleo, y no se manejan. Fuentes: I-116.
+//! Las Framework. Las de AMD y Core Ultra, por el controlador embebido que
+//! anuncian aparte (`FRMWC004`): temperaturas y giros, tapa, retroiluminación
+//! del teclado y límite de carga. Las de Intel anteriores, en `intel`. I-116.
 
 #![no_std]
 #![no_main]
@@ -9,6 +8,7 @@
 extern crate alloc;
 
 mod ec;
+mod intel;
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -16,7 +16,6 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use biblioteca::interfaz::Paquete;
-use controlador::buses::concesion::AcpiConcedido;
 use controlador::familias::plataforma::{
     Clase, ControladorPlataforma, Lectura, LimiteCarga, Magnitud, Orden, Plataforma, Respuesta,
 };
@@ -29,7 +28,7 @@ use ec::{Ec, MAPA_IDENTIDAD};
 controlador::modulo! {
     nombre: "ctl-plataforma-framework",
     familia: Plataforma,
-    reglas: &[Regla::otro("acpi-concedido", "FRMWC004")],
+    reglas: &[Regla::otro("acpi-concedido", "FRMWC004"), Regla::otro("equipo", "Framework*")],
     firmware: &[],
     iniciar: iniciar,
 }
@@ -151,12 +150,10 @@ impl Equipo for Framework {
 
 fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPlataforma>, Fallo> {
     let Contexto { aparato, mut diario, .. } = contexto;
-    let concedido = match aparato {
-        AparatoModulo::Otro { bus, conexion } if bus == "acpi-concedido" => conexion
-            .downcast::<AcpiConcedido>()
-            .map_err(|_| Fallo::nuevo(Causa::Argumento, "«acpi-concedido» sin el aparato concedido"))?,
-        _ => return Err(Fallo::nuevo(Causa::Argumento, "se esperaba el aparato del ACPI con concesión")),
-    };
+    if matches!(&aparato, AparatoModulo::Otro { bus, .. } if bus == "equipo") {
+        return intel::iniciar(marcas::del_equipo(aparato)?.concesion.as_ref(), diario);
+    }
+    let concedido = marcas::concedido(aparato)?;
     let ec = Ec::nuevo(concedido.concesion.as_ref())?;
     if (ec.mapa8(MAPA_IDENTIDAD)?, ec.mapa8(MAPA_IDENTIDAD + 1)?) != (b'E', b'C') {
         return Err(Fallo::protocolo("no está la firma del controlador embebido en su mapa de memoria"));
