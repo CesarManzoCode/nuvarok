@@ -22,6 +22,21 @@ pub struct Puntero {
     pub punta: (u32, u32),
 }
 
+/// Un flujo de un enlace MST: varios monitores por un puerto.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FlujoMst {
+    /// Los puertos del concentrador hasta el monitor.
+    pub camino: alloc::vec::Vec<u8>,
+    /// Su número en el enlace (1 a 63).
+    pub canal: u8,
+    /// Las ranuras de tiempo que ocupa y la primera.
+    pub ranuras: u8,
+    pub desde: u8,
+    pub pbn: u16,
+    /// El transcodificador que lleva el enlace (el primer flujo).
+    pub maestro: u32,
+}
+
 #[derive(Clone)]
 pub struct Pantalla {
     pub conector: u32,
@@ -51,6 +66,8 @@ pub struct Pantalla {
     /// Su parte del búfer de datos de la pantalla.
     pub parte: Trozo,
     pub enlace: Option<Enlace>,
+    /// Si va por un concentrador MST.
+    pub mst: Option<FlujoMst>,
     /// El autorrefresco puesto en el monitor.
     pub autorrefresco: Option<crate::psr::Tipo>,
     /// Apagada en negro: el puerto no sabe volver a arrancar si se apaga.
@@ -66,6 +83,7 @@ impl Pantalla {
             && self.senal == otra.senal
             && mismos_tiempos(&self.modo, &otra.modo)
             && self.bits == otra.bits
+            && self.mst.as_ref().map(|f| &f.camino) == otra.mst.as_ref().map(|f| &f.camino)
     }
 
     /// Si cambia algo de lo que se le dice al monitor de cómo leer la imagen.

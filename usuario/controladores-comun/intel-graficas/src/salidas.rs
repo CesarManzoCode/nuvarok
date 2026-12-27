@@ -4,13 +4,13 @@
 use alloc::boxed::Box;
 use alloc::format;
 
-use controlador::fallo::Fallo;
+use controlador::fallo::{Causa, Fallo};
 use controlador::familias::video::{EnPantalla, TipoSenal};
-use pantalla::{edid, enlace};
+use pantalla::{edid, enlace, mst};
 
 use crate::chip::Chip;
 use crate::enchufe::Enchufe;
-use crate::estado::{Pantalla, PlanoPuesto};
+use crate::estado::{FlujoMst, Pantalla, PlanoPuesto};
 use crate::marcas::{self, Latencias, PLANOS, Pedido, Reparto, Salto, Superficie};
 use crate::mmio::Mmio;
 use crate::plataforma::{Plataforma, sin_reloj};
@@ -196,8 +196,12 @@ impl Hw {
     }
 
     /// Deja la pantalla sin imagen. Un puerto que no se sabe volver a arrancar
-    /// queda en negro con su señal puesta.
-    pub fn apagar(&mut self, p: &Pantalla, e: &Enchufe) -> Result<(), Fallo> {
+    /// queda en negro con su señal puesta. Con MST, `red` es la del conector y
+    /// `ultimo` dice si no queda otro flujo en el enlace.
+    pub fn apagar(&mut self, p: &Pantalla, e: &Enchufe, red: Option<&mut mst::Red>, ultimo: bool) -> Result<(), Fallo> {
+        if let Some(flujo) = &p.mst {
+            return self.apagar_mst(p, e, flujo, red, ultimo);
+        }
         self.quietar(p, e)?;
         self.quitar_planos(p);
         if let Some(n) = numero(p.trans) {
@@ -229,8 +233,89 @@ impl Hw {
         Ok(())
     }
 
+    /// Saca un flujo de un enlace MST. Si el concentrador ya no está, lo de la
+    /// gráfica se apaga igual.
+    fn apagar_mst(&mut self, p: &Pantalla, e: &Enchufe, flujo: &FlujoMst, mut red: Option<&mut mst::Red>, ultimo: bool) -> Result<(), Fallo> {
+        self.quitar_planos(p);
+        if let Some(n) = numero(p.trans) {
+            audio::apagar(&self.mmio, n);
+        }
+        let m = &self.mmio;
+        tiempos::apagar(m, p.trans)?;
+        if let Some(r) = red.as_deref_mut() {
+            let _ = e.con_aux(m, |a| {
+                let _ = r.reservar_camino(a, &flujo.camino, flujo.canal, 0, false);
+                let _ = mst::repartir(a, flujo.canal, flujo.desde, 0);
+            });
+        }
+        let soltadas = salida::repartir_ranuras(m, &self.chip, p.puerto, flujo.maestro, p.trans, false);
+        if red.is_some() {
+            let _ = e.con_aux(m, mst::esperar_cambio);
+        }
+        soltadas?;
+        paquetes::quitar(m, p.trans);
+        salida::apagar_funcion(m, p.trans);
+        if let Some(n) = numero(p.trans) {
+            salida::elegir_reloj(m, &self.chip, n, None);
+        }
+        if let Some(r) = red {
+            let _ = e.con_aux(m, |a| r.energia(a, &flujo.camino, false));
+        }
+        if ultimo {
+            let _ = e.con_aux(m, enlace::dormir);
+            salida::apagar_buffer(m, &self.chip, p.puerto)?;
+            salida::apagar_tp(m, &self.chip, p.puerto, flujo.maestro);
+            self.plataforma.soltar_reloj(m, p.puerto);
+        }
+        Ok(())
+    }
+
+    /// Enciende un flujo de un enlace MST. El primero (el maestro) entrena el
+    /// enlace al máximo; los demás usan `p.enlace`, que ya viene puesto.
+    fn encender_mst(&mut self, p: &mut Pantalla, e: &Enchufe, red: &mut mst::Red) -> Result<(), Fallo> {
+        let mut flujo = p.mst.clone().ok_or_else(|| Fallo::no_soportado("un flujo MST sin camino"))?;
+        let sin_aux = || Fallo::no_soportado("MST en un puerto sin canal AUX");
+        let (khz, bpp) = (p.modo.reloj_khz, bpp_16(p));
+        e.con_aux(&self.mmio, |a| red.energia(a, &flujo.camino, true)).ok_or_else(sin_aux)??;
+        if let Some(n) = numero(p.trans) {
+            salida::elegir_reloj(&self.mmio, &self.chip, n, Some(p.puerto));
+        }
+        if flujo.maestro == p.trans {
+            let (mmio, chip, plataforma, puerto, trans) = (&self.mmio, &self.chip, &mut *self.plataforma, p.puerto, p.trans);
+            let entrenado = e
+                .con_aux(mmio, |aux| -> Result<enlace::Enlace, Fallo> {
+                    let capacidades = enlace::Capacidades::leer(aux, false)?;
+                    let mut t = Enlazador { mmio, chip, plataforma, puerto, trans, mejorado: capacidades.mejorado, mst: true };
+                    entrenar_al_maximo(aux, &mut t, &capacidades, bpp)
+                })
+                .ok_or_else(sin_aux)??;
+            p.enlace = Some(entrenado);
+        }
+        let enlazado = p.enlace.ok_or_else(|| Fallo::no_soportado("un flujo MST sin enlace entrenado"))?;
+        let pbn = mst::ancho(khz, bpp);
+        let paso = 4 / enlazado.carriles.clamp(1, 4);
+        let ranuras = mst::ranuras(pbn, &enlazado)
+            .map(|r| r.next_multiple_of(paso))
+            .filter(|r| u32::from(*r) + u32::from(flujo.desde) <= 64)
+            .ok_or_else(|| Fallo::nuevo(Causa::Lleno, format!("MST: {khz} kHz no caben en lo que queda del enlace de {} carriles a {} kHz", enlazado.carriles, enlazado.velocidad.simbolo_khz)))?;
+        flujo.ranuras = ranuras;
+        flujo.pbn = u16::try_from(u64::from(ranuras) * u64::from(enlazado.velocidad.simbolo_khz) * u64::from(enlazado.carriles) / 54_000).unwrap_or(u16::MAX);
+        p.mst = Some(flujo.clone());
+        e.con_aux(&self.mmio, |a| mst::repartir(a, flujo.canal, flujo.desde, flujo.ranuras)).ok_or_else(sin_aux)??;
+        self.flujo_dp(p)?;
+        self.planos(p)?;
+        paquetes::poner(&self.mmio, &self.chip, p);
+        salida::repartir_ranuras(&self.mmio, &self.chip, p.puerto, flujo.maestro, p.trans, true)?;
+        e.con_aux(&self.mmio, |a| -> Result<(), Fallo> {
+            mst::esperar_cambio(a)?;
+            red.reservar_camino(a, &flujo.camino, flujo.canal, flujo.pbn, true)
+        })
+        .ok_or_else(sin_aux)??;
+        tiempos::encender(&self.mmio, p.trans)
+    }
+
     /// Enciende la salida de `p` desde apagada. Rellena su enlace.
-    pub fn encender(&mut self, p: &mut Pantalla, e: &Enchufe) -> Result<(), Fallo> {
+    pub fn encender(&mut self, p: &mut Pantalla, e: &Enchufe, red: Option<&mut mst::Red>) -> Result<(), Fallo> {
         pozos::puerto(&self.mmio, &self.chip, p.puerto)?;
         pozos::tuberia(&self.mmio, &self.chip, p.tuberia)?;
         if !self.plataforma.cambia_reloj(p.puerto) {
@@ -238,6 +323,10 @@ impl Hw {
         }
         p.en_negro = false;
         p.autorrefresco = None;
+        if p.mst.is_some() {
+            let red = red.ok_or_else(|| Fallo::no_soportado("un flujo MST sin concentrador"))?;
+            return self.encender_mst(p, e, red);
+        }
         match p.senal {
             TipoSenal::Hdmi | TipoSenal::Dvi => self.encender_tmds(p, e),
             TipoSenal::DisplayPort | TipoSenal::Panel => self.encender_dp(p, e),
@@ -255,6 +344,7 @@ impl Hw {
             reloj_khz,
             bits: p.bits,
             tuberia_edp: numero(p.trans).is_none().then_some(p.tuberia),
+            maestro: p.mst.as_ref().and_then(|f| numero(f.maestro)),
         };
         salida::encender_funcion(&self.mmio, &self.chip, p.trans, &pedido);
     }
@@ -294,7 +384,7 @@ impl Hw {
         let entrenado = e
             .con_aux(mmio, |aux| -> Result<enlace::Enlace, Fallo> {
                 let capacidades = enlace::Capacidades::leer(aux, interno)?;
-                let mut t = Enlazador { mmio, chip, plataforma, puerto, trans, mejorado: capacidades.mejorado };
+                let mut t = Enlazador { mmio, chip, plataforma, puerto, trans, mejorado: capacidades.mejorado, mst: false };
                 let entrenado = enlace::entrenar(aux, &mut t, &capacidades, khz, bpp, false)?;
                 if capacidades.variable {
                     enlace::variable(aux, variable)?;
@@ -327,10 +417,14 @@ impl Hw {
         if !enlace.alcanza(p.modo.reloj_khz, bpp_16(p)) {
             return Err(Fallo::no_soportado(&format!("{} kHz en un enlace de {} carriles a {} kHz", p.modo.reloj_khz, enlace.carriles, enlace.velocidad.simbolo_khz)));
         }
-        salida::escribir_mn(&self.mmio, p.trans, &enlace, p.modo.reloj_khz, p.bits, paquetes::gama_amplia(p.colorimetria))?;
+        let (senal, ranuras) = match &p.mst {
+            Some(f) => (Senalizacion::DisplayPortMst, f.ranuras),
+            None => (Senalizacion::DisplayPort, 64),
+        };
+        salida::escribir_mn(&self.mmio, p.trans, &enlace, p.modo.reloj_khz, p.bits, paquetes::gama_amplia(p.colorimetria), ranuras)?;
         tiempos::escribir(&self.mmio, p.trans, &p.modo);
         tiempos::origen(&self.mmio, p.tuberia, p.origen.0, p.origen.1);
-        self.funcion(p, Senalizacion::DisplayPort, enlace.carriles, p.modo.reloj_khz);
+        self.funcion(p, senal, enlace.carriles, p.modo.reloj_khz);
         Ok(())
     }
 
@@ -340,7 +434,8 @@ impl Hw {
         let dp = matches!(a.senal, TipoSenal::DisplayPort | TipoSenal::Panel);
         if !de.mismo_color(a) {
             if dp && let Some(enlace) = a.enlace {
-                salida::escribir_mn(&self.mmio, a.trans, &enlace, a.modo.reloj_khz, a.bits, paquetes::gama_amplia(a.colorimetria))?;
+                let ranuras = a.mst.as_ref().map_or(64, |f| f.ranuras);
+                salida::escribir_mn(&self.mmio, a.trans, &enlace, a.modo.reloj_khz, a.bits, paquetes::gama_amplia(a.colorimetria), ranuras)?;
             }
             paquetes::poner(&self.mmio, &self.chip, a);
         }
@@ -361,12 +456,13 @@ impl Hw {
         if de.mismo_cable(a) {
             tiempos::origen(&self.mmio, a.tuberia, a.origen.0, a.origen.1);
             // El monitor puede haber vuelto de dormir o de soltar el enlace.
-            if let (false, Some(enlace)) = (a.en_negro, a.enlace)
+            if a.mst.is_none()
+                && let (false, Some(enlace)) = (a.en_negro, a.enlace)
                 && e.con_aux(&self.mmio, |x| enlace::sano(x, &enlace)).is_some_and(|r| r.is_err())
                 && self.plataforma.cambia_reloj(a.puerto)
             {
-                self.apagar(de, e)?;
-                return self.encender(a, e);
+                self.apagar(de, e, None, true)?;
+                return self.encender(a, e, None);
             }
             self.planos(a)?;
             self.retocar(de, a, e)?;
@@ -398,8 +494,8 @@ impl Hw {
                 if !self.plataforma.cambia_reloj(a.puerto) {
                     return Err(sin_reloj(a.puerto));
                 }
-                self.apagar(de, e)?;
-                self.encender(a, e)
+                self.apagar(de, e, None, true)?;
+                self.encender(a, e, None)
             }
         }
     }
@@ -408,4 +504,21 @@ impl Hw {
 /// Si el monitor declara HDMI (lleva paquetes y sonido) o es DVI.
 pub fn es_hdmi(monitor: &[u8]) -> bool {
     edid::Edid::leer(monitor).is_ok_and(|e| e.es_hdmi())
+}
+
+/// El enlace con más ancho que entrene: con MST se reparte entre varios.
+fn entrenar_al_maximo(aux: &mut dyn pantalla::canal_aux::Aux, t: &mut Enlazador<'_>, c: &enlace::Capacidades, bpp: u32) -> Result<enlace::Enlace, Fallo> {
+    use pantalla::enlace::Transmisor;
+    let limites = t.limites();
+    let mut todos = enlace::candidatos(c, &limites, 0, bpp, false);
+    todos.sort_by_key(|x| core::cmp::Reverse(x.capacidad_kbps()));
+    let mut ultimo = Fallo::no_soportado("MST: el puerto y el concentrador no tienen un enlace en común");
+    for x in todos {
+        let pixel = u32::try_from(x.capacidad_kbps() * 16 / u64::from(bpp.max(1))).unwrap_or(u32::MAX);
+        match enlace::entrenar(aux, t, c, pixel, bpp, false) {
+            Ok(e) => return Ok(e),
+            Err(f) => ultimo = f,
+        }
+    }
+    Err(ultimo)
 }

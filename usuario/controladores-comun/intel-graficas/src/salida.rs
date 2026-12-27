@@ -42,6 +42,10 @@ const TP_ENCENDIDO: u32 = 1 << 31;
 const TP_MEJORADO: u32 = 1 << 18;
 const TP_SIN_SCRAMBLING: u32 = 1 << 7;
 const TP_PARADO: u32 = 1 << 25;
+const TP_MST: u32 = 1 << 27;
+/// En el estado del transporte: el cambio de tabla (ACT) ya se mandó.
+const TP_ACT_MANDADO: u32 = 1 << 24;
+const FUNC_RANURAS: u32 = 1 << 8;
 
 /// Qué va por un transcodificador.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,6 +152,8 @@ pub struct PedidoFuncion {
     pub bits: u8,
     /// Tubería, cuando el transcodificador es el de eDP.
     pub tuberia_edp: Option<u8>,
+    /// Con MST desde Tiger Lake, el transcodificador que lleva el enlace.
+    pub maestro: Option<u8>,
 }
 
 pub fn encender_funcion(m: &Mmio, chip: &Chip, trans: u32, p: &PedidoFuncion) {
@@ -161,6 +167,9 @@ pub fn encender_funcion(m: &Mmio, chip: &Chip, trans: u32, p: &PedidoFuncion) {
     let mut v = FUNC_ENCENDIDA | puerto | modo << 24 | u32::from(p.carriles.saturating_sub(1)) << 1;
     v |= u32::from(p.bits == 10) << 20;
     v |= if p.h_positivo { FUNC_H_POSITIVO } else { 0 } | if p.v_positivo { FUNC_V_POSITIVO } else { 0 };
+    if chip.pantalla >= 12 && p.senal == Senalizacion::DisplayPortMst {
+        v |= u32::from(p.maestro.unwrap_or(0) & 3) << 10;
+    }
     if let Some(t) = p.tuberia_edp {
         v |= match t {
             0 => 0,
@@ -181,8 +190,18 @@ pub fn apagar_funcion(m: &Mmio, trans: u32) {
     m.cambiar(trans + FUNC, FUNC_ENCENDIDA | 0xf << 27 | 7 << 24, 0);
 }
 
+/// Pide (`si`) o suelta las ranuras de tiempo de un flujo MST y espera a que
+/// salga el aviso de cambio. `maestro`: el transcodificador que lleva el enlace.
+pub fn repartir_ranuras(m: &Mmio, chip: &Chip, puerto: u8, maestro: u32, trans: u32, si: bool) -> Result<(), Fallo> {
+    let estado = tp_ctl(chip, puerto, maestro) + 4;
+    m.escribir(estado, TP_ACT_MANDADO);
+    m.cambiar(trans + FUNC, FUNC_RANURAS, if si { FUNC_RANURAS } else { 0 });
+    m.esperar("el cambio de ranuras MST no salió", estado, TP_ACT_MANDADO, TP_ACT_MANDADO, 5_000).map(|_| ())
+}
+
 /// Los dos M/N y los atributos de un flujo DisplayPort de `bits` por color.
-pub fn escribir_mn(m: &Mmio, trans: u32, enlace: &Enlace, pixel_khz: u32, bits: u8, por_vsc: bool) -> Result<(), Fallo> {
+/// `ranuras`: las del flujo en cada trama MST; 64 sin MST.
+pub fn escribir_mn(m: &Mmio, trans: u32, enlace: &Enlace, pixel_khz: u32, bits: u8, por_vsc: bool, ranuras: u8) -> Result<(), Fallo> {
     let capacidad = u64::from(enlace.velocidad.simbolo_khz) * u64::from(enlace.carriles) * 8;
     if capacidad == 0 {
         return Err(Fallo::protocolo("un enlace sin velocidad"));
@@ -193,8 +212,7 @@ pub fn escribir_mn(m: &Mmio, trans: u32, enlace: &Enlace, pixel_khz: u32, bits: 
         return Err(Fallo::no_soportado(&format!("{} kHz en un enlace de {} carriles a {} kHz", pixel_khz, enlace.carriles, enlace.velocidad.simbolo_khz)));
     }
     let (m_enlace, n_enlace) = enlace.mn(pixel_khz);
-    // TU de 64 símbolos.
-    m.escribir(trans + DATOS_M, 63 << 25 | datos_m as u32);
+    m.escribir(trans + DATOS_M, u32::from(ranuras.clamp(1, 64) - 1) << 25 | datos_m as u32);
     m.escribir(trans + DATOS_N, N_DATOS as u32);
     m.escribir(trans + ENLACE_M, m_enlace);
     m.escribir(trans + ENLACE_N, n_enlace);
@@ -253,7 +271,7 @@ pub fn apagar_tp(m: &Mmio, chip: &Chip, puerto: u8, trans: u32) {
     m.cambiar(tp_ctl(chip, puerto, trans), TP_ENCENDIDO, 0);
 }
 
-/// El lado de la gráfica de un enlace DisplayPort SST por un puerto.
+/// El lado de la gráfica de un enlace DisplayPort por un puerto.
 pub struct Enlazador<'a> {
     pub mmio: &'a Mmio,
     pub chip: &'a Chip,
@@ -261,6 +279,8 @@ pub struct Enlazador<'a> {
     pub puerto: u8,
     pub trans: u32,
     pub mejorado: bool,
+    /// Con MST el enlace va por ranuras de tiempo.
+    pub mst: bool,
 }
 
 impl Transmisor for Enlazador<'_> {
@@ -296,7 +316,7 @@ impl Transmisor for Enlazador<'_> {
         let r = tp_ctl(self.chip, self.puerto, self.trans);
         let v = TP_ENCENDIDO
             | codigo << 8
-            | if self.mejorado { TP_MEJORADO } else { 0 }
+            | if self.mst { TP_MST } else if self.mejorado { TP_MEJORADO } else { 0 }
             | if scrambling { 0 } else { TP_SIN_SCRAMBLING };
         // Antes de los datos, el puerto manda un tramo de reposo.
         if matches!(patron, Patron::Normal { .. }) {
