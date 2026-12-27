@@ -510,7 +510,7 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] Realtek 8125, 8126 y 8127; faltan las de fibra ([ctl-red-rtl8125](docs/declaraciones/ctl-red-rtl8125.md))
   - [~] Broadcom tg3; faltan varias colas y TSO en los chips antiguos ([ctl-red-tg3](docs/declaraciones/ctl-red-tg3.md))
   - [~] Broadcom bnx2 ([ctl-red-bnx2](docs/declaraciones/ctl-red-bnx2.md))
-  - [ ] Broadcom bnx2x
+  - [~] Broadcom bnx2x; faltan puerto partido, funciones virtuales, LRO y DCBX ([ctl-red-bnx2x](docs/declaraciones/ctl-red-bnx2x.md))
   - [~] Broadcom bnxt; faltan LRO y las funciones virtuales desde la física ([ctl-red-bnxt](docs/declaraciones/ctl-red-bnxt.md))
   - [~] Qualcomm Atheros; falta leer la MAC de la flash en L1, L2 y L1E, y VLAN y RSS en alx ([ctl-red-atl1](docs/declaraciones/ctl-red-atl1.md), [ctl-red-atl1c](docs/declaraciones/ctl-red-atl1c.md), [ctl-red-alx](docs/declaraciones/ctl-red-alx.md))
   - [~] Marvell y Aquantia; faltan las Genesis, el segundo puerto de las dobles y el despertar por red con firmware 1.x ([ctl-red-skge](docs/declaraciones/ctl-red-skge.md), [ctl-red-sky2](docs/declaraciones/ctl-red-sky2.md), [ctl-red-atlantic](docs/declaraciones/ctl-red-atlantic.md))

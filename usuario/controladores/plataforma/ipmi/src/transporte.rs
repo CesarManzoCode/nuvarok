@@ -282,7 +282,7 @@ fn ssif_bloque(bus: &dyn AparatoI2c, orden: u8, datos: &[u8]) -> Result<(), Fall
 
 /// El BMC no reconoce mientras prepara la respuesta: se insiste cada 60 ms.
 fn ssif_leer(bus: &dyn AparatoI2c, orden: u8) -> Result<Vec<u8>, Fallo> {
-    let mut fallo = Fallo::ausente();
+    let mut fallo = Fallo::ausente("IPMI");
     for _ in 0..50 {
         espera::pausa_ms(60);
         match bus.leer_bloque(orden, 1000) {

@@ -62,7 +62,7 @@ impl Tco {
 
     fn control(&self) -> Result<u16, Fallo> {
         let v = self.puertos.leer16(CONTROL1)?;
-        if v == 0xffff { Err(Fallo::ausente()) } else { Ok(v & !NMI_YA) }
+        if v == 0xffff { Err(Fallo::ausente("vigilante")) } else { Ok(v & !NMI_YA) }
     }
 
     /// Permite o impide que el vencimiento reinicie.

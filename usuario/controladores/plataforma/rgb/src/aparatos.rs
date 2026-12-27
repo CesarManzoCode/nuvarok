@@ -132,7 +132,7 @@ impl Luz for Aura {
 
     fn poner(&mut self, zona: usize, efecto: u8, color: [u8; 3]) -> Result<(), Fallo> {
         if zona >= usize::from(self.fijos) + usize::from(self.direccionables) {
-            return Err(Fallo::ausente());
+            return Err(Fallo::ausente("luces"));
         }
         // El efecto es de todo el canal; los códigos coinciden con `EFECTOS`.
         let canal = match zona.checked_sub(usize::from(self.fijos)) {
@@ -261,7 +261,7 @@ impl Luz for Mystic {
     }
 
     fn poner(&mut self, zona: usize, efecto: u8, color: [u8; 3]) -> Result<(), Fallo> {
-        let &(nombre, i) = self.zonas.get(zona).ok_or_else(Fallo::ausente)?;
+        let &(nombre, i) = self.zonas.get(zona).ok_or_else(|| Fallo::nuevo(controlador::Causa::Argumento, "esa zona de luces no existe"))?;
         let z = self.informe.get_mut(i..i + 9).ok_or_else(|| Fallo::protocolo("zona fuera del informe"))?;
         z[0] = efecto;
         z[1..4].copy_from_slice(&color);
@@ -328,7 +328,7 @@ impl Luz for Msi761 {
     }
 
     fn poner(&mut self, zona: usize, efecto: u8, color: [u8; 3]) -> Result<(), Fallo> {
-        let &(_, clase, numero) = Z761.get(zona).ok_or_else(Fallo::ausente)?;
+        let &(_, clase, numero) = Z761.get(zona).ok_or_else(|| Fallo::nuevo(controlador::Causa::Argumento, "esa zona de luces no existe"))?;
         let mut t = [0u8; MSI_COLORES];
         t[..7].copy_from_slice(&[0x51, 0x09, clase, numero, 0, 0, 240]);
         let c = if efecto == 0 { [0; 3] } else { color };
@@ -606,7 +606,7 @@ impl Luz for Logitech {
     }
 
     fn poner(&mut self, zona: usize, efecto: u8, color: [u8; 3]) -> Result<(), Fallo> {
-        let &fijo = self.fijos.get(zona).ok_or_else(Fallo::ausente)?;
+        let &fijo = self.fijos.get(zona).ok_or_else(|| Fallo::nuevo(controlador::Causa::Argumento, "esa zona de luces no existe"))?;
         let [r, g, b] = if efecto == 0 { [0; 3] } else { color };
         let mut a = [0u8; 16];
         a[..6].copy_from_slice(&[zona as u8, fijo, r, g, b, 0x02]);
