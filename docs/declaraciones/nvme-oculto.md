@@ -12,8 +12,8 @@ zonas_protegidas: []
 # nvme-oculto
 
 Biblioteca de los NVMe que un chip de Intel esconde. La usan
-[ctl-almacenamiento-intel-vmd](ctl-almacenamiento-intel-vmd.md) y, cuando se una,
-el módulo AHCI. Investigación: I-103.
+[ctl-almacenamiento-intel-vmd](ctl-almacenamiento-intel-vmd.md) y
+[ctl-almacenamiento-ahci](ctl-almacenamiento-ahci.md). Investigación: I-103.
 
 ## Qué hace y qué promete
 `Grupo` presenta varios NVMe de la biblioteca [nvme](nvme.md) como un solo
@@ -31,12 +31,7 @@ La numeración de las unidades: no puede chocar con la del chip que las contiene
 El remapeo no tiene MSI ni reinicio PCI.
 
 ### Lo que falta
-- El módulo AHCI todavía no llama a `rst::abrir`: hasta entonces esos NVMe no se
-  ven. Tiene que sumar el `Grupo` a sus unidades, pasarle órdenes de las suyas
-  (`Grupo::es_suya`), dar otra manija de su aparato y su dominio como `Dma`.
-- Volúmenes RAID de RST (metadatos IMSM): propuesta, un lector del formato en
-  [raid](raid.md) que arme su `Conjunto` sobre los discos que dan este módulo y
-  AHCI (RAID 0, 1, 10 y 5). Sin investigar el formato ni escribir.
+- Los volúmenes RAID de RST no son de aquí: los arma [raid](raid.md) (`firmware`).
 
 ## Pruebas
 Ninguna todavía. Sin compilar ni probar en hardware (2026-12-26).

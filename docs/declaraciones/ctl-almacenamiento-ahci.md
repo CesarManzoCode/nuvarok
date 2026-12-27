@@ -3,7 +3,7 @@ id: ctl-almacenamiento-ahci
 tipo: declaracion
 capa: pieza
 codigo: usuario/controladores/almacenamiento/ahci
-depende_de: [comun, biblioteca, controlador, disco, ata, scsi]
+depende_de: [comun, biblioteca, controlador, disco, ata, scsi, nvme-oculto]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-031, D-035, D-061]
 errores: [E-048, E-150]
 zonas_protegidas:
@@ -70,6 +70,12 @@ recibidos en 0x400, 32 tablas de 0x2000 desde 0x1000 y un búfer de 64 KiB en 0x
 - Plazos: 30 s por orden, 5 s IDENTIFY, 60 s vaciar.
 - ATAPI usa DMA solo en múltiplos de 16 bytes. Un `CHECK CONDITION` no reinicia el
   enlace: se arranca el puerto otra vez y se piden los datos de sentido.
+
+### NVMe escondidos por Intel RST
+Solo si el fabricante es Intel, y con la AHCI ya abierta, llama a `rst::abrir` de
+[nvme-oculto](nvme-oculto.md). Sus unidades salen junto a las SATA y sus órdenes,
+esperas, suspensión y contadores van al `Grupo` (`Grupo::es_suya`). Con alguno,
+`atiende_suspendido` es falso. Que fallen no quita los discos SATA.
 
 ### Errores
 Ante un `PxIS` fatal, un plazo vencido o `TFD.ERR`, muestra todos los registros del
