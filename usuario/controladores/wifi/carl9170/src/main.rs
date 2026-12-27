@@ -8,6 +8,7 @@
 
 extern crate alloc;
 
+mod ahorro;
 mod claves;
 mod eeprom;
 mod enlace;
@@ -31,7 +32,7 @@ use biblioteca::interfaz::{Paquete, modo_espera, senales};
 use biblioteca::manija::Temporizador;
 use biblioteca::tiempo::{Duracion, Instante};
 use controlador::familias::wifi::{
-    AccionBa, Baliza, Banda, Canal, CanalChip, Capacidades, CapacidadesBanda, Cifrado, Clave, Combinacion, Contadores,
+    AccionBa, Ahorro, Baliza, Banda, Canal, CanalChip, Capacidades, CapacidadesBanda, Cifrado, Clave, Combinacion, Contadores,
     ControladorWifi, Edca, Enlace, Envio, ErrorTx, Estacion, EstadoEstacion, Evento, Filtro, Formato, Interfaz,
     Interruptor, Mac, MedidasEstacion, Modo, Novedades, Region, Reparto, Tasa, Trama, UsoClave, Wifi, cambio, sabe,
 };
@@ -142,6 +143,7 @@ struct Modulo {
     claves: Claves,
     balizas: Armado,
     recepcion: Recepcion,
+    siesta: ahorro::Siesta,
 
     interfaces: Vec<Puesta>,
     estaciones: Vec<Conocida>,
@@ -278,6 +280,7 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
         claves: Claves::default(),
         balizas: Armado::default(),
         recepcion: Recepcion::default(),
+        siesta: ahorro::Siesta::default(),
         interfaces: Vec::new(),
         estaciones: Vec::new(),
         contextos: Vec::new(),
@@ -474,7 +477,9 @@ impl Modulo {
         if !self.encendida {
             return;
         }
+        self.radio_despierta();
         self.encendida = false;
+        self.siesta.olvidar();
         let _ = self.reloj.cancelar();
         self.avisos.cancelar(AVISO_RELOJ);
         if !self.t.ausente {
@@ -510,6 +515,7 @@ impl Modulo {
         let canal = self.canal.filter(|_| self.encendida);
         self.envios.tirar();
         self.encendida = false;
+        self.siesta.olvidar();
         let r = self.arrancar_chip().and_then(|()| match canal {
             Some(c) => self.prender(c),
             None => Ok(()),
@@ -531,6 +537,7 @@ impl Modulo {
             Some(c) if self.encendida && self.canal != Some(c) => {
                 // Lo pendiente sale en el canal viejo o no sale.
                 self.envios.tirar();
+                self.radio_despierta();
                 self.sintonizar(c)
             }
             _ => Ok(()),
@@ -547,7 +554,8 @@ impl Modulo {
         if puesta.is_some() {
             self.mandar_baliza()?;
         }
-        Ok(())
+        // Sin punto de acceso, los relojes pueden ser los de una estación.
+        self.relojes_de_sueno()
     }
 
     /// Escribe la baliza de este TBTT en la memoria del chip y la entrega.
@@ -599,6 +607,7 @@ impl Modulo {
         };
         self.envios.ver_ba(&t.datos);
         self.destinar(&mut t);
+        self.ver_baliza(&t.datos);
         self.contadores.rx_tramas = self.contadores.rx_tramas.wrapping_add(1);
         self.contadores.rx_bytes = self.contadores.rx_bytes.wrapping_add(t.datos.len() as u64);
         n.tramas.push(t);
@@ -636,6 +645,7 @@ impl Modulo {
                 match s.codigo {
                     suceso::PRETBTT => {
                         if self.encendida {
+                            self.siesta.estado_del_firmware(&s.datos);
                             let r = self.mandar_baliza();
                             self.anotar_si_falla("mandar la baliza", r);
                         }
@@ -647,6 +657,7 @@ impl Modulo {
                         let r = self.envios.estados(&mut self.t, pares, n);
                         self.anotar_si_falla("seguir enviando", r);
                         self.seguir_estaciones(n.enviadas.get(antes..).unwrap_or(&[]));
+                        self.tras_los_envios();
                     }
                     suceso::PERRO => self.rearrancar("el perro guardián del firmware saltó"),
                     // Un arranque que nadie pidió: el firmware se reinició solo.
@@ -880,6 +891,7 @@ impl ControladorWifi for Modulo {
         let rts = self.rts.is_some_and(|u| envio.datos.len() > usize::from(u));
         let cuadro = Cuadro { envio, vif, cifrado, agregado, rts, cts: false };
         let m = self.modulacion();
+        self.despertar_para_enviar();
         self.envios.mandar(&mut self.t, &cuadro, &m)
     }
 
@@ -895,8 +907,10 @@ impl ControladorWifi for Modulo {
         if interfaz.modo == Modo::PuntoAcceso && self.ficha.capacidades & puede::GRUPOS_TRAS_BALIZA == 0 {
             return Err(Fallo::no_soportado("el punto de acceso con este firmware"));
         }
+        self.radio_despierta();
         self.interfaces.push(Puesta { interfaz: *interfaz, vif: 0 });
-        self.aplicar_modo()
+        self.aplicar_modo()?;
+        self.relojes_de_sueno()
     }
 
     fn quitar_interfaz(&mut self, id: u8) -> Result<(), Fallo> {
@@ -904,6 +918,7 @@ impl ControladorWifi for Modulo {
         for e in suyas {
             self.sacar_estacion(e);
         }
+        self.radio_despierta();
         let r = self.claves.quitar_de_interfaz(&mut self.t, id);
         self.anotar_si_falla("quitar las claves", r);
         if self.balizas.activa().is_some_and(|b| b.interfaz == id) {
@@ -919,8 +934,10 @@ impl ControladorWifi for Modulo {
         self.ligadas.retain(|l| l.0 != id);
         if self.interfaces.iter().all(|p| p.interfaz.modo != Modo::Estacion) {
             self.bssid = [0; 6];
+            self.siesta.enlace(false, 0, 0, 0);
         }
-        self.aplicar_modo()
+        self.aplicar_modo()?;
+        self.relojes_de_sueno()
     }
 
     fn poner_contexto(&mut self, id: u8, canal: &Canal) -> Result<(), Fallo> {
@@ -992,13 +1009,23 @@ impl ControladorWifi for Modulo {
 
     fn recorriendo(&mut self, _interfaz: u8, si: bool) {
         self.buscando = si;
+        self.radio_fuera(si);
+    }
+
+    fn ahorro(&mut self, _interfaz: u8, como: &Ahorro) -> Result<(), Fallo> {
+        self.configurar_ahorro(como)
     }
 
     fn configurar_enlace(&mut self, interfaz: u8, enlace: &Enlace, cambios: u32) -> Result<(), Fallo> {
         let es_estacion = self.interfaces.iter().any(|p| p.interfaz.id == interfaz && p.interfaz.modo == Modo::Estacion);
+        if es_estacion {
+            self.siesta.enlace(enlace.asociado, enlace.aid, enlace.intervalo, enlace.dtim);
+        }
         if es_estacion && cambios & (cambio::BSSID | cambio::ASOCIADO) != 0 {
+            self.radio_despierta();
             self.bssid = enlace.bssid;
             self.aplicar_modo()?;
+            self.relojes_de_sueno()?;
         }
         if cambios & cambio::ERP != 0 {
             self.ranura_corta = enlace.ranura_corta;

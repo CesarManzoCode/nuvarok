@@ -43,6 +43,7 @@ pub mod orden {
     pub const TSF: u8 = 0x06;
     pub const FILTRO: u8 = 0x07;
     pub const CUENTAS: u8 = 0x09;
+    pub const AHORRO: u8 = 0x24 | ASINCRONA;
     pub const PONER_CLAVE: u8 = 0x10;
     pub const QUITAR_CLAVE: u8 = 0x11;
     pub const INICIAR_RADIO: u8 = 0x21;

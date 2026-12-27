@@ -18,6 +18,9 @@ pub mod puede {
     pub const GRUPOS_TRAS_BALIZA: u32 = 1 << 9;
     pub const CONTESTA_BAR: u32 = 1 << 10;
     pub const FILTRO: u32 = 1 << 13;
+    /// Sabe apagar la radio, y también en 5 GHz.
+    pub const AHORRO: u32 = 1 << 12;
+    pub const AHORRO_5G: u32 = 1 << 15;
     pub const CONTADORES: u32 = 1 << 16;
 }
 

@@ -111,6 +111,8 @@ struct Trama {
     sin_acuse: bool,
     agregada: bool,
     grupo: bool,
+    /// Lleva puesto el bit de ahorro de energía.
+    anuncia_sueno: bool,
     series: [Intento; SERIES],
     n_series: usize,
     /// Si es un BlockAckReq: a quién va y qué pide, para reconocer la respuesta.
@@ -167,6 +169,8 @@ pub struct Envios {
     pub bytes: u64,
     pub errores: u64,
     pub sin_respuesta: u64,
+    /// Si el último anuncio de sueño enviado llegó; lo recoge quien lo duerme.
+    pub sueno: Option<bool>,
 }
 
 impl Envios {
@@ -184,6 +188,7 @@ impl Envios {
             bytes: 0,
             errores: 0,
             sin_respuesta: 0,
+            sueno: None,
         }
     }
 
@@ -292,6 +297,7 @@ impl Envios {
             sin_acuse,
             agregada,
             grupo: e.tras_dtim,
+            anuncia_sueno: !grupo && d.first().is_some_and(|b| b & 0x0c == 0x08) && d.get(1).is_some_and(|b| b & 0x10 != 0),
             series,
             n_series,
             bar,
@@ -415,6 +421,9 @@ impl Envios {
                 self.bytes = self.bytes.wrapping_add(v.trama.largo as u64);
             } else {
                 self.errores = self.errores.wrapping_add(1);
+            }
+            if v.trama.anuncia_sueno {
+                self.sueno = Some(acusada);
             }
             n.enviadas.extend(v.trama.informe(acusada, rix, veces));
         }

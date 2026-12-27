@@ -43,6 +43,8 @@ const BCN_PLCP: u32 = MAC + 0xd90;
 const BCN_HT1: u32 = MAC + 0xda0;
 
 const BCN_AP: u32 = 1 << 24;
+const BCN_ENERGIA: u32 = 1 << 26;
+const BCN_ESTACION: u32 = 1 << 27;
 /// Cuántos ms antes de cada TBTT avisa el chip.
 pub const ADELANTO_TBTT: u16 = 6;
 
@@ -199,6 +201,13 @@ pub fn balizas(t: &mut Transporte, puesta: Option<(u16, u8)>) -> Result<(), Fall
         None => (0, 0),
     };
     t.escribir(&[(PRETBTT, antes), (BCN_PERIOD, periodo)])
+}
+
+/// Relojes de baliza de una estación que ahorra energía.
+pub fn balizas_de_estacion(t: &mut Transporte, intervalo: u16, dtim: u8) -> Result<(), Fallo> {
+    let antes = u32::from(intervalo.saturating_sub(ADELANTO_TBTT));
+    let periodo = u32::from(intervalo) | u32::from(dtim.max(1)) << 16 | BCN_ENERGIA | BCN_ESTACION;
+    t.escribir(&[(PRETBTT, antes | antes << 16), (BCN_PERIOD, periodo)])
 }
 
 /// La potencia (medios dBm) y las cadenas de lo que el chip transmite solo:
