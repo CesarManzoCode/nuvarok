@@ -173,6 +173,35 @@ impl Lienzo {
         });
     }
 
+    /// Pinta la hoja entera de un gris.
+    pub fn llenar(&mut self, gris: u8) {
+        self.datos.fill(gris);
+    }
+
+    /// El recorte que además deja pasar cada píxel según lo claro que esté en
+    /// `mascara` (las máscaras suaves de luminosidad).
+    pub fn enmascarar(&self, mascara: &Lienzo, recorte: &Recorte) -> Recorte {
+        let total = self.ancho * self.alto;
+        let mut salida = Vec::new();
+        if salida.try_reserve_exact(total).is_err() || mascara.ancho != self.ancho || mascara.alto != self.alto {
+            return recorte.clone();
+        }
+        salida.resize(total, 0u8);
+        for y in recorte.y0..recorte.y1 {
+            let fila = mascara.fila(y);
+            for x in recorte.x0..recorte.x1 {
+                let gris = match mascara.canales {
+                    1 => fila.get(x).copied().unwrap_or(0),
+                    _ => fila.get(x * 3..x * 3 + 3).map_or(0, |p| gris_de([p[0], p[1], p[2]])),
+                };
+                if let Some(s) = salida.get_mut(y * self.ancho + x) {
+                    *s = (u32::from(gris) * self.paso(recorte, x, y) / 255) as u8;
+                }
+            }
+        }
+        Recorte { x0: recorte.x0, y0: recorte.y0, x1: recorte.x1, y1: recorte.y1, mascara: Some(Rc::new(salida)) }
+    }
+
     /// El recorte que queda al cortar `recorte` con los polígonos.
     pub fn cortar(&self, p: &Poligonos, regla: Regla, recorte: &Recorte) -> Recorte {
         // Un rectángulo recto de píxeles enteros no necesita máscara.
