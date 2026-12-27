@@ -346,6 +346,9 @@ administrador. El módulo no nota la diferencia.
 - `ctl-modem-usb-mbim`, `-usb-qmi`, `-usb-serie`, `-mhi`, `-t7xx` y `-iosm`: [modem](modem.md).
 - `ctl-wifi-realtek-n-usb`, `-n-pcie`, `-n-sdio` y `-realtek-g`: wifi Realtek a/b/g/n, sobre
   [realtek-wifi-n](realtek-wifi-n.md).
+- `ctl-periferico-ftdi`, `-cp210x`, `-ch34x`, `-pl2303`, `-cdc-acm`, `-serie-varios`, `-uart-pci`,
+  `-paralelo`, `-ccid`, `-nfc` y `-fido`: puertos serie y paralelo, tarjetas, NFC y llaves de
+  seguridad: [buses](buses.md).
 
 ## Se toca libremente
 Los módulos (menos lo protegido), los textos, y agregar reglas, ayudas o familias.
@@ -360,7 +363,7 @@ Las cuatro zonas protegidas. Tampoco el nombre `nuvarok_modulo` ni las opciones 
   comprueba antes que la familia de la ficha sea la suya.
 
 ### Lo que falta
-- Tienen trait `almacenamiento`, `bluetooth`, `entrada`, `impresion`, `modem`, `plataforma`, `red`, `wifi`, `sonido`, `video`, `buses`, `usbc`, `usb` y `thunderbolt`. Las demás
+- Tienen trait `almacenamiento`, `bluetooth`, `entrada`, `impresion`, `modem`, `periferico`, `plataforma`, `red`, `wifi`, `sonido`, `video`, `buses`, `usbc`, `usb` y `thunderbolt`. Las demás
   familias son un archivo con su propósito: un módulo suyo no se puede escribir hasta ponerlo.
 - `remoto` no tiene HDA ni Bluetooth (de un aparato de Bluetooth publicado,
   `sonido` entrega a su módulo el canal tal cual); `remoto::usb` no deja elegir en qué trama empieza una isócrona.

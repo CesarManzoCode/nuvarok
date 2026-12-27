@@ -237,6 +237,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "comun-periferico"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+]
+
+[[package]]
 name = "comun-superio"
 version = "0.1.0"
 dependencies = [
@@ -966,6 +975,108 @@ dependencies = [
  "controlador",
  "modem",
  "modem-usb",
+]
+
+[[package]]
+name = "ctl-periferico-ccid"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-periferico",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-periferico-cdc-acm"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-periferico",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-periferico-ch34x"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-periferico",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-periferico-cp210x"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-periferico",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-periferico-fido"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-periferico",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-periferico-ftdi"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-periferico",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-periferico-nfc"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-periferico",
+ "controlador",
+ "nfc",
+]
+
+[[package]]
+name = "ctl-periferico-paralelo"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "comun-periferico",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-periferico-pl2303"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-periferico",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-periferico-serie-varios"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-periferico",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-periferico-uart-pci"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "comun-periferico",
+ "controlador",
 ]
 
 [[package]]
@@ -1804,6 +1915,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fido2"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "cripto",
+]
+
+[[package]]
 name = "hba"
 version = "0.1.0"
 dependencies = [
@@ -2010,6 +2130,14 @@ dependencies = [
  "biblioteca",
  "controlador",
  "modem",
+]
+
+[[package]]
+name = "nfc"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
 ]
 
 [[package]]
@@ -2227,6 +2355,13 @@ name = "tactil"
 version = "0.1.0"
 dependencies = [
  "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "tarjetas"
+version = "0.1.0"
+dependencies = [
  "controlador",
 ]
 

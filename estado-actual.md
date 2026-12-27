@@ -604,15 +604,15 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [ ] MIPI AMD
   - [~] Impresoras USB y de red (IPP, PCL, PostScript, ESC/POS); faltan el puerto paralelo, guardar las agregadas y dibujar PDF ([impresion](docs/declaraciones/impresion.md))
   - [~] Escáneres eSCL, WSD y SANE ([impresion](docs/declaraciones/impresion.md))
-  - [ ] FTDI
-  - [ ] CP210x
-  - [ ] CH34x
-  - [ ] PL2303
-  - [ ] CDC-ACM
-  - [ ] Puerto paralelo
-  - [ ] Tarjetas inteligentes
-  - [ ] NFC
-  - [ ] FIDO2
+  - [~] FTDI ([ftdi](docs/declaraciones/ctl-periferico-ftdi.md))
+  - [~] CP210x ([cp210x](docs/declaraciones/ctl-periferico-cp210x.md))
+  - [~] CH34x ([ch34x](docs/declaraciones/ctl-periferico-ch34x.md))
+  - [~] PL2303 ([pl2303](docs/declaraciones/ctl-periferico-pl2303.md))
+  - [~] CDC-ACM, puentes USB varios y tarjetas serie PCI ([cdc-acm](docs/declaraciones/ctl-periferico-cdc-acm.md), [serie-varios](docs/declaraciones/ctl-periferico-serie-varios.md), [uart-pci](docs/declaraciones/ctl-periferico-uart-pci.md))
+  - [~] Puerto paralelo ([paralelo](docs/declaraciones/ctl-periferico-paralelo.md))
+  - [~] Tarjetas inteligentes: lectores, PIV y OpenPGP ([ccid](docs/declaraciones/ctl-periferico-ccid.md))
+  - [~] NFC; falta emular tarjetas por NCI ([nfc](docs/declaraciones/ctl-periferico-nfc.md))
+  - [~] FIDO2; solo reconoce las llaves de su lista ([fido](docs/declaraciones/ctl-periferico-fido.md))
   - [ ] Sintonizadores de TV
 - [ ] 40. Portátiles, sensores y aceleradores
   - [~] Interfaz común, batería, cargador, tapa, brillo, temperatura y ventiladores por ACPI; faltan retroiluminación y perfiles ([plataforma](docs/declaraciones/plataforma.md), [wmi](docs/declaraciones/wmi.md))

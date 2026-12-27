@@ -3,7 +3,7 @@ id: buses
 tipo: declaracion
 capa: pieza
 codigo: usuario/buses
-depende_de: [comun, biblioteca, administrador, controlador, catalogo, anfitrion, aparatos, usbc, wmi, modem]
+depende_de: [comun, biblioteca, administrador, controlador, catalogo, anfitrion, aparatos, usbc, wmi, modem, comun-periferico]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-031, D-035, D-061]
 errores: [E-045, E-314]
 zonas_protegidas:
@@ -20,8 +20,10 @@ zonas_protegidas:
 Servicio de los buses del equipo que no son PCI ni USB (`buses.elf`): I²C, SMBus, SPI,
 GPIO, serie, SDIO, virtio y VMBus. Carga sus módulos (familia `buses` de
 [controlador](controlador.md)), publica lo que cuelga de cada uno en el
-[administrador](administrador.md) y atiende por ellos al AML. Investigación:
-[I-064](../investigacion/externa/I-064.md).
+[administrador](administrador.md) y atiende por ellos al AML. Aloja además la familia
+`periferico`: puertos serie y paralelo, lectores de tarjetas y de NFC, llaves FIDO y aparatos
+sueltos. Investigación: [I-064](../investigacion/externa/I-064.md) y
+[I-109](../investigacion/externa/I-109.md).
 
 ## Qué hace y qué promete
 
@@ -40,6 +42,7 @@ GPIO, serie, SDIO, virtio y VMBus. Carga sus módulos (familia `buses` de
 | `enlace_usbc` | da a `usbc` ([usbc](usbc.md)) sus aparatos |
 | `plataforma` | la familia [plataforma](plataforma.md), en su propio hilo |
 | `modem` | la familia [modem](modem.md): los módems celulares, en su propio hilo |
+| `periferico` | la familia `periferico`: servicio (`mod`, `atender`), protocolo (`codigo`) y cliente (`cliente`, `remoto`) |
 
 ### Cuándo corre
 Solo si la lista del administrador tiene un aparato que el catálogo da a una de sus
@@ -89,6 +92,23 @@ puertos y páginas. El sondeo no toca las direcciones que el ACPI ya reclama en 
 `Cliente::conectar_familia(nombre)` da una conexión propia con una familia que tenga
 protocolo (hoy `plataforma`).
 
+### Periféricos
+- Sus controladores son módulos `ctl-periferico-*`; cada uno ofrece funciones de una clase
+  (trait en `controlador::familias::periferico`). Una función se llama por su clase y un número
+  (`serie0`, `tarjetas0`, `nfc0`, `fido0`), el mismo para el mismo lugar mientras dure el
+  servicio.
+- `periferico::Cliente` lista, abre y avisa apariciones y retiros. Lo abierto implementa el
+  mismo trait que en el módulo, así que `tarjetas`, `nfc` y `fido2` sirven sobre él.
+- Cada función la tiene un programa a la vez, con su hilo en el servicio; al cerrarse el canal
+  queda libre. El canal atiende una operación a la vez: las esperas van por tramos.
+- Permisos del usuario: `periferico negar <clase|nombre|aparato>` impide abrir. Una conexión
+  limitada (`Cliente::limitada`) solo lista, abre, cancela y se suscribe a sus clases; no usa
+  órdenes.
+- Las llaves FIDO avisan sus KEEPALIVE; `cancelar` va por otra conexión.
+
+### Órdenes de los periféricos
+`periferico lista`, `negar`, `permitir`, `cancelar <nombre>`, `diario <nombre>`.
+
 ### Cómo se agrega una familia
 Un archivo con un tipo que implemente `Hospedada` (y `conectar` si tiene protocolo), su línea
 en `FAMILIAS` y su nombre en `familias` del manejador `buses` de `anfitrion`. Thunderbolt va en `thunderbolt.rs`.
@@ -119,6 +139,10 @@ Las dos zonas protegidas.
   tiempos de perfil.
 - Al cerrar un aparato no se apaga: queda en D0.
 - PEC por un aparato publicado: `NoSoportado`.
+- Periféricos: lo negado no se guarda entre arranques.
+- Periféricos: negar no quita la función a quien ya la tiene abierta.
+- Periféricos: ningún programa recibe todavía una conexión limitada: quien lanza programas
+  tiene que darla.
 
 ## Pruebas
 Ninguna propia. Al arrancar, `inicio` lo lanza si hay un aparato para él.
