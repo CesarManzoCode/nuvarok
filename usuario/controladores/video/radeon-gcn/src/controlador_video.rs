@@ -829,6 +829,48 @@ impl Radeon {
         self.gmc.soltar(sistema)?;
         resultado
     }
+
+    /// Un relleno mandado como lo haría un programa: a través de su espacio de
+    /// direcciones.
+    fn probar_espacio(&mut self) -> Result<String, Fallo> {
+        const LARGO: u64 = 16 << 10;
+        const DIBUJO: u32 = 0x5a5a_1234;
+        let cliente = self.abrir_cliente()?;
+        let bufer = self.crear_bufer(&PedidoBufer { bytes: LARGO, forma: None, donde: Donde::Sistema });
+        let bufer = match bufer {
+            Ok(b) => b,
+            Err(f) => {
+                self.cerrar_cliente(cliente)?;
+                return Err(f);
+            }
+        };
+        let resultado = (|| -> Result<String, Fallo> {
+            self.mapear(cliente, bufer.id, INICIO_CLIENTE, true, false)?;
+            let (baja, alta) = (INICIO_CLIENTE as u32, (INICIO_CLIENTE >> 32) as u32);
+            let ordenes = if self.chip.familia() == Familia::Si {
+                alloc::vec![0xd << 28 | (LARGO / 4) as u32, baja, DIBUJO, alta << 16]
+            } else {
+                alloc::vec![11, baja, alta, DIBUJO, LARGO as u32]
+            };
+            let trabajo = self.ordenar(cliente, Motor::Copias, &ordenes)?;
+            self.esperar_trabajo(trabajo)?;
+            let t = self
+                .bufer(bufer.id)?
+                .bloque
+                .tramos()
+                .ok_or_else(|| Fallo::protocolo("el bloque no es del sistema"))?;
+            for n in 0..LARGO as usize / 4 {
+                let leido = t.leer32(n * 4);
+                if leido != DIBUJO {
+                    return Err(Fallo::protocolo(format!("en el byte {:#x} llegó {leido:#010x}", n * 4)));
+                }
+            }
+            Ok(format!("{} KiB rellenados desde el espacio de un programa", LARGO >> 10))
+        })();
+        self.cerrar_cliente(cliente)?;
+        self.destruir_bufer(bufer.id)?;
+        resultado
+    }
 }
 
 impl Comun for Radeon {
@@ -1577,7 +1619,13 @@ impl ControladorVideo for Radeon {
                     .ok_or_else(|| Fallo::protocolo("el sensor no da una temperatura creíble"));
                 ("gráfica", alloc::vec![(String::from("temperatura"), r)])
             }
-            Parte::Aceleracion => ("copias", alloc::vec![("relleno y copia".to_string(), self.probar_copias())]),
+            Parte::Aceleracion => (
+                "copias",
+                alloc::vec![
+                    ("relleno y copia".to_string(), self.probar_copias()),
+                    ("espacio de un programa".to_string(), self.probar_espacio()),
+                ],
+            ),
             Parte::Dibujo => (
                 "dibujo",
                 alloc::vec![(String::from("disponibilidad"), Err(Fallo::no_soportado("el dibujo en estas gráficas")))],
