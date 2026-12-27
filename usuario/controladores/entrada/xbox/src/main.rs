@@ -1,11 +1,14 @@
-//! Mandos de Xbox por USB: 360 con cable (XInput), su receptor inalámbrico y
-//! One, Series y Elite (GIP). Formatos en la hoja I-121. Por Bluetooth, One y
+//! Mandos de Xbox por USB: 360 con cable (XInput), su receptor inalámbrico,
+//! One, Series y Elite (GIP) y el adaptador inalámbrico de estos. Formatos en la hoja I-121. Por Bluetooth, One y
 //! Series son HID corriente y los toma el genérico.
 
 #![no_std]
 #![no_main]
 
 extern crate alloc;
+
+mod adaptador;
+mod mt76;
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -37,7 +40,7 @@ controlador::modulo! {
         Regla::usb(0x045e, 0x02e6).dato(ADAPTADOR),
         Regla::usb(0x045e, 0x02fe).dato(ADAPTADOR),
     ],
-    firmware: &[],
+    firmware: &["xow_dongle.bin"],
     iniciar: iniciar,
 }
 
@@ -48,6 +51,7 @@ const ZONA_MUERTA: i32 = 7849;
 // GIP: órdenes y la opción «pide acuse».
 const GIP_ACUSE: u8 = 0x01;
 const GIP_ANUNCIO: u8 = 0x02;
+const GIP_ESTADO: u8 = 0x03;
 const GIP_ENCENDER: u8 = 0x05;
 const GIP_AUTENTICAR: u8 = 0x06;
 const GIP_TECLA_GUIA: u8 = 0x07;
@@ -98,6 +102,8 @@ struct Xbox {
     /// En el receptor, si hay un mando enlazado.
     presente: bool,
     secuencia: u8,
+    /// El mando GIP dijo que tiene batería.
+    bateria: bool,
 }
 
 impl Xbox {
@@ -205,6 +211,18 @@ impl Xbox {
     fn informe_gip(&mut self, t: &mut dyn Transporte, d: &[u8], salida: &mut Salida, cambios: &mut Cambios) {
         match byte(d, 0) {
             GIP_ENTRADA => self.entrada_gip(d, salida),
+            GIP_ESTADO => {
+                let estado = byte(d, 4);
+                // Bits 2 y 3: qué batería lleva (0, ninguna); 0 y 1: cuánto le queda.
+                if estado & 0x0c != 0 {
+                    if !self.bateria {
+                        self.bateria = true;
+                        cambios.aparatos = true;
+                    }
+                    let porcentaje = [10, 40, 70, 100][usize::from(estado & 3)];
+                    salida.push((0, Suceso::Bateria { porcentaje: Some(porcentaje), cargando: None }));
+                }
+            }
             GIP_TECLA_GUIA => {
                 if byte(d, 1) == (GIP_CON_ACUSE | GIP_INTERNA) {
                     // Sin acuse lo repite para siempre.
@@ -281,9 +299,10 @@ impl Protocolo for Xbox {
         let capacidades = Capacidades {
             botones,
             ejes: ejes_de_mando(32767, ZONA_MUERTA, if gip { 1023 } else { 255 }),
-            luces: if gip { 0 } else { luz::JUGADOR_1 | luz::JUGADOR_2 | luz::JUGADOR_3 | luz::JUGADOR_4 },
+            // En GIP hay una sola luz, la del botón de Xbox.
+            luces: if gip { luz::JUGADOR_1 } else { luz::JUGADOR_1 | luz::JUGADOR_2 | luz::JUGADOR_3 | luz::JUGADOR_4 },
             motores: if gip { 4 } else { 2 },
-            bateria: self.variante == RECEPTOR_360,
+            bateria: self.variante == RECEPTOR_360 || self.bateria,
             ..Capacidades::default()
         };
         alloc::vec![aparato(&self.datos, 0, clase::MANDO, capacidades)]
@@ -321,7 +340,11 @@ impl Protocolo for Xbox {
         match self.variante {
             CABLE_360 => Xbox::mandar(t, &[0x01, 0x03, orden]),
             RECEPTOR_360 => Xbox::mandar(t, &[0x00, 0x00, 0x08, 0x40 + orden, 0, 0, 0, 0, 0, 0, 0, 0]),
-            _ => Err(Fallo::no_soportado("las luces de jugador en un mando GIP")),
+            // Encendida al brillo de siempre, o apagada.
+            _ => {
+                let modo = u8::from(luces != 0);
+                self.gip(t, GIP_LUZ, GIP_INTERNA, &[0x00, modo, 0x14])
+            }
         }
     }
 
@@ -341,12 +364,10 @@ impl Protocolo for Xbox {
 }
 
 fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorEntrada>, Fallo> {
-    let Contexto { aparato, avisos, diario, dato, .. } = contexto;
-    if dato == ADAPTADOR {
-        return Err(Fallo::no_soportado(
-            "el adaptador inalámbrico de Xbox (es una radio Wi-Fi MediaTek con su firmware; su enlace no está escrito)",
-        ));
+    if contexto.dato == ADAPTADOR {
+        return adaptador::iniciar(contexto);
     }
+    let Contexto { aparato, avisos, diario, dato, .. } = contexto;
     let usb = hid::usb::Usb::abrir(aparato.usb()?, avisos)?;
     if dato == CABLE_360 {
         // Algunos de terceros no terminan de arrancar sin esta lectura.
@@ -360,6 +381,6 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorEntrada>, Fallo> {
         let _ = usb.aparato().control_entrada(pedido, &mut nada, 100);
     }
     let datos = usb.datos();
-    let protocolo = Xbox { variante: dato, datos, previo: Previo::default(), presente: dato != RECEPTOR_360, secuencia: 0 };
+    let protocolo = Xbox { variante: dato, datos, previo: Previo::default(), presente: dato != RECEPTOR_360, secuencia: 0, bateria: false };
     Dispositivo::arrancar(Box::new(usb), protocolo, MAYOR, diario)
 }
