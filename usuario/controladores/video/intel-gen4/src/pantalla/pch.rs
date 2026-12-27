@@ -344,7 +344,7 @@ fn tiempos_pch(chip: &Chip, regs: &Mmio, pch: usize, cpu: usize) {
 }
 
 /// Enciende el transcodificador del PCH de la tubería.
-pub fn encender_transcodificador(chip: &Chip, regs: &Mmio, t: usize, hdmi: bool) -> Result<(), Fallo> {
+pub fn encender_transcodificador(chip: &Chip, regs: &Mmio, t: usize, hdmi: bool, sdvo: bool) -> Result<(), Fallo> {
     tiempos_pch(chip, regs, t, t);
     normal(chip, regs, t);
     if es_cpt(chip) {
@@ -352,6 +352,11 @@ pub fn encender_transcodificador(chip: &Chip, regs: &Mmio, t: usize, hdmi: bool)
     }
     let reg = PCH_TRANSCONF + 0x1000 * t;
     let mut v = regs.leer(reg) & !(7 << 21);
+    // Entrelazado como la tubería; Ibex Peak con un SDVO usa la sincronía de
+    // antes.
+    if regs.leer(chip.tuberia(t) + tiempos::PIPECONF) & 7 << 21 == 3 << 21 {
+        v |= if sdvo && !es_cpt(chip) { 2 << 21 } else { 3 << 21 };
+    }
     if !es_cpt(chip) {
         let color = if hdmi { 0 } else { regs.leer(chip.tuberia(t) + tiempos::PIPECONF) & 7 << 5 };
         v = v & !(7 << 5) | color;

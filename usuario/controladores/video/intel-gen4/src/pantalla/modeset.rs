@@ -139,6 +139,21 @@ fn color_conf(chip: &Chip, bpp: u32) -> u32 {
     if chip.plataforma == Plataforma::I965 || bpp != 18 { 0 } else { 2 << 5 | 1 << 4 }
 }
 
+/// Los bits de entrelazado de PIPECONF: con campos buscados del mismo modo en
+/// que se muestran (IF-ID) desde Ironlake; antes, con la sincronía corrida (o
+/// marcando el campo, para un SDVO).
+fn entrelazado_conf(chip: &Chip, s: &Salida, m: &Modo) -> u32 {
+    if !m.entrelazado {
+        0
+    } else if chip.arquitectura() != Arquitectura::Gmch {
+        3 << 21
+    } else if s.clase == Clase::Sdvo {
+        6 << 21
+    } else {
+        5 << 21
+    }
+}
+
 fn bits_tuberia(chip: &Chip, t: usize, pch: bool) -> u32 {
     let t = t as u32;
     if pch && chip.plataforma != Plataforma::Ironlake {
@@ -355,12 +370,12 @@ impl<'a> Mando<'a> {
         };
         let base = chip.transcodificador(t);
         tiempos::escribir(regs, base, &e.modo);
-        tiempos::sin_corrimiento(regs, base);
+        tiempos::corrimiento(regs, base, &e.modo, s.clase == Clase::Sdvo);
         tiempos::fijar_fuente(regs, chip, t, e.fuente.0, e.fuente.1);
         planos::ajustar(chip, regs, t, e.fuente, (e.modo.ancho, e.modo.alto));
         planos::apagar(chip, regs, t);
         let reg = conf(chip, t);
-        let color = color_conf(chip, e.bpp);
+        let color = color_conf(chip, e.bpp) | entrelazado_conf(chip, s, &e.modo);
         regs.escribir(reg, color);
         encender_dpll(regs, t, dpll);
         // Los píxeles repetidos que el codificador descarta.
@@ -396,12 +411,12 @@ impl<'a> Mando<'a> {
         let phy = self.phy();
         let base = chip.transcodificador(t);
         tiempos::escribir(regs, base, &e.modo);
-        tiempos::sin_corrimiento(regs, base);
+        tiempos::corrimiento(regs, base, &e.modo, s.clase == Clase::Sdvo);
         tiempos::fijar_fuente(regs, chip, t, e.fuente.0, e.fuente.1);
         planos::ajustar(chip, regs, t, e.fuente, (e.modo.ancho, e.modo.alto));
         planos::apagar(chip, regs, t);
         let reg = conf(chip, t);
-        let color = color_conf(chip, e.bpp);
+        let color = color_conf(chip, e.bpp) | entrelazado_conf(chip, s, &e.modo);
         regs.escribir(reg, color);
         if let (true, Some(enl)) = (s.dp, e.enlace.as_ref()) {
             let (datos, l) = repartos(e.modo.reloj_khz, e.bpp, enl.velocidad.simbolo_khz, u32::from(enl.carriles));
@@ -447,12 +462,12 @@ impl<'a> Mando<'a> {
         let (chip, regs, s, t) = (self.chip, self.regs, e.salida, e.tuberia);
         let base = chip.transcodificador(t);
         tiempos::escribir(regs, base, &e.modo);
-        tiempos::sin_corrimiento(regs, base);
+        tiempos::corrimiento(regs, base, &e.modo, s.clase == Clase::Sdvo);
         tiempos::fijar_fuente(regs, chip, t, e.fuente.0, e.fuente.1);
         planos::ajustar(chip, regs, t, e.fuente, (e.modo.ancho, e.modo.alto));
         planos::apagar(chip, regs, t);
         let reg = conf(chip, t);
-        let color = color_conf(chip, e.bpp);
+        let color = color_conf(chip, e.bpp) | entrelazado_conf(chip, s, &e.modo);
         regs.escribir(reg, color);
         if let (true, Some(enl)) = (s.dp, e.enlace.as_ref()) {
             let (datos, l) = repartos(e.modo.reloj_khz, e.bpp, enl.velocidad.simbolo_khz, u32::from(enl.carriles));
@@ -502,12 +517,12 @@ impl<'a> Mando<'a> {
         let remoto = por_pch(chip, s);
         let base = chip.transcodificador(t);
         tiempos::escribir(regs, base, &e.modo);
-        tiempos::sin_corrimiento(regs, base);
+        tiempos::corrimiento(regs, base, &e.modo, s.clase == Clase::Sdvo);
         tiempos::fijar_fuente(regs, chip, t, e.fuente.0, e.fuente.1);
         planos::ajustar(chip, regs, t, e.fuente, (e.modo.ancho, e.modo.alto));
         planos::apagar(chip, regs, t);
         let reg = conf(chip, t);
-        let color = color_conf(chip, e.bpp);
+        let color = color_conf(chip, e.bpp) | entrelazado_conf(chip, s, &e.modo);
         regs.escribir(reg, color);
         let carriles = pch::carriles_fdi(e.modo.reloj_khz, e.bpp);
         if remoto {
@@ -559,7 +574,7 @@ impl<'a> Mando<'a> {
                     pch::puerto_dp(regs, t, u32::from(s.letra.saturating_sub(1)), e.bpp, &e.modo);
                 }
             }
-            pch::encender_transcodificador(chip, regs, t, s.clase == Clase::Digital && !s.dp)?;
+            pch::encender_transcodificador(chip, regs, t, s.clase == Clase::Digital && !s.dp, s.clase == Clase::Sdvo)?;
         }
         if s.dp {
             self.panel_encender(s)?;
@@ -648,7 +663,7 @@ impl<'a> Mando<'a> {
             escribir_mn(chip, regs, trans, datos, l);
         }
         tiempos::escribir(regs, base, &e.modo);
-        tiempos::sin_corrimiento(regs, base);
+        tiempos::corrimiento(regs, base, &e.modo, s.clase == Clase::Sdvo);
         planos::ajustar(chip, regs, t, e.fuente, (e.modo.ancho, e.modo.alto));
         planos::apagar(chip, regs, t);
         let reg = conf(chip, trans);

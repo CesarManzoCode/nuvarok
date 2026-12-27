@@ -574,7 +574,18 @@ impl Pantalla {
                     }
                     let m = &e.modo;
                     if m.entrelazado {
-                        return Err(Fallo::no_soportado("los modos entrelazados"));
+                        let por = if salida.interna() {
+                            Some("un panel entrelazado")
+                        } else if self.conectores[i].rama.is_some() {
+                            Some("entrelazado por un concentrador MST")
+                        } else if salida.dp && self.chip.arquitectura() == Arquitectura::Gmch {
+                            Some("DisplayPort entrelazado antes de Ironlake")
+                        } else {
+                            None
+                        };
+                        if let Some(que) = por {
+                            return Err(Fallo::no_soportado(que));
+                        }
                     }
                     if m.ancho == 0 || m.alto == 0 || m.ancho > 4096 || m.alto > 4096 || m.h_total > 8192 || m.v_total > 8192 {
                         return Err(Fallo::no_soportado(&format!("un modo de {}×{}", m.ancho, m.alto)));
@@ -616,7 +627,11 @@ impl Pantalla {
                     }
                 }
                 if primario {
-                    self.fuente_pedida(bufers, c, i, pantalla)?;
+                    let fuente = self.fuente_pedida(bufers, c, i, pantalla)?;
+                    let entrelazado = matches!(&c.senal, Some(Senal::Encender(e)) if e.modo.entrelazado);
+                    if entrelazado && fuente != pantalla {
+                        return Err(Fallo::no_soportado("escalar una imagen en un modo entrelazado"));
+                    }
                 }
                 if let Some(Some(f)) = &c.cursor {
                     self.puntero(bufers, f)?;

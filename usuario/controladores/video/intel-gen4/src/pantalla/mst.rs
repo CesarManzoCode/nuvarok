@@ -325,7 +325,7 @@ impl Pantalla {
         regs.escribir(base + 0x40, l.0);
         regs.escribir(base + 0x44, l.1);
         tiempos::escribir(regs, base, &modo);
-        tiempos::sin_corrimiento(regs, base);
+        tiempos::corrimiento(regs, base, &modo, false);
         planos::ajustar(&chip, regs, t, fuente, (modo.ancho, modo.alto));
         planos::apagar(&chip, regs, t);
         let reg = modeset::conf(&chip, t);
