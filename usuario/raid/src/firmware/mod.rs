@@ -3,15 +3,16 @@
 //! RAIDXpert2. Cada formato se lee a un `Volumen` común, que se arma como un
 //! `Conjunto` (I-129).
 //!
-//! Los metadatos del firmware no se escriben nunca. Un volumen con redundancia
-//! hay que marcarlo antes de escribir en él, así que se arma de solo lectura; uno
-//! sin redundancia no lleva estado y se puede escribir.
+//! Los metadatos son de todos los volúmenes que comparten discos, así que los
+//! tiene un `Grupo`: cada `Conjunto` le dice en qué está y él los anota en todos
+//! los discos (`grupo.rs`). Se escriben como los escribe cada formato, para que el
+//! firmware y otros sistemas encuentren lo que esperan.
 
 mod ddf;
+mod grupo;
 mod imsm;
 mod promise;
 
-use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
@@ -19,11 +20,12 @@ use alloc::vec::Vec;
 
 use comun::bloques::AparatoBloques;
 
-use crate::conjunto::Conjunto;
 use crate::geometria::Geometria;
-use crate::miembro::Miembro;
-use crate::superbloque::{self as sbq, Super};
-use crate::{ErrorRaid, Nivel, OpcionesArmar, Version};
+use crate::superbloque as sbq;
+use crate::{ErrorRaid, Nivel};
+
+pub use grupo::{Disco, Grupo};
+pub(crate) use grupo::{Externo, miembro, salud};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Formato {
@@ -32,18 +34,14 @@ pub enum Formato {
     Promise,
 }
 
-/// Un disco donde buscar volúmenes.
-pub struct Disco<D: AparatoBloques + ?Sized> {
-    pub ap: Box<D>,
-    /// El número de serie del aparato: IMSM no dice de otro modo cuál es cada uno.
-    pub serie: String,
-}
-
 /// Lo que ocupa un lugar de un volumen.
 #[derive(Clone, Debug)]
 pub struct Puesto {
-    /// Cuál de los discos dados, si está y sus datos valen.
+    /// Cuál de los discos dados, si está y sirve.
     pub disco: Option<usize>,
+    /// El disco está y sus datos no valen desde este sector de su parte: hay que
+    /// rehacerlo.
+    pub rehacer: Option<u64>,
     /// Por qué no hay ninguno.
     pub falta: String,
     /// Sector del disco donde empiezan los datos, y cuántos son.
@@ -68,6 +66,142 @@ pub struct Volumen {
     /// Las copias o la paridad pueden no coincidir.
     pub sucio: bool,
     pub puestos: Vec<Puesto>,
+    /// Por qué no se puede escribir en él, si no se puede.
+    pub solo_lectura: Option<String>,
+}
+
+impl Volumen {
+    pub(crate) fn geometria(&self) -> Result<Geometria, String> {
+        let areas: Vec<u64> = self.puestos.iter().map(|p| p.sectores).collect();
+        let lugares = u32::try_from(areas.len()).unwrap_or(u32::MAX);
+        Geometria::nueva(self.nivel, self.disposicion, self.trozo, lugares, areas.iter().copied().min().unwrap_or(0), &areas)
+    }
+
+    /// Lugares cuyos datos no se pueden usar enteros.
+    pub(crate) fn vacios(&self) -> Vec<bool> {
+        self.puestos.iter().map(|p| p.disco.is_none() || p.rehacer.is_some()).collect()
+    }
+}
+
+/// Con cuántos de sus discos queda un volumen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Salud {
+    Entera,
+    Degradada,
+    Perdida,
+}
+
+/// Quién ocupa un lugar de un volumen armado.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Plaza {
+    AlDia(usize),
+    /// Hasta qué sector de su parte va rehecho.
+    Rehaciendo(usize, u64),
+    /// Nadie; el disco que falló, si sigue conectado.
+    Fuera(Option<usize>),
+}
+
+impl Plaza {
+    fn disco(self) -> Option<usize> {
+        match self {
+            Plaza::AlDia(d) | Plaza::Rehaciendo(d, _) => Some(d),
+            Plaza::Fuera(_) => None,
+        }
+    }
+}
+
+/// En qué está un volumen: lo que hay que anotar en los metadatos.
+#[derive(Clone, Debug)]
+pub(crate) struct Situacion {
+    pub plazas: Vec<Plaza>,
+    /// Sector del disco donde empieza la parte de cada lugar.
+    pub desde: Vec<u64>,
+    /// Sectores de cada parte.
+    pub dev: u64,
+    pub redundante: bool,
+    /// Hubo escrituras desde el último punto limpio.
+    pub sucio: bool,
+    /// Por dónde va la sincronización, si falta.
+    pub pendiente: Option<u64>,
+    /// Como está hoy y como quedará al terminar lo que se rehace.
+    pub hoy: Salud,
+    pub al_final: Salud,
+    /// Sectores malos de cada disco.
+    pub malos: Vec<(usize, Vec<(u64, u64)>)>,
+}
+
+impl Situacion {
+    fn con_diferencias(&self) -> bool {
+        self.redundante && (self.sucio || self.pendiente.is_some())
+    }
+}
+
+/// Una escritura de metadatos. Con `aparte`, lo anterior tiene que haber llegado
+/// al medio primero.
+pub(crate) struct Paso {
+    sector: u64,
+    bytes: Vec<u8>,
+    aparte: bool,
+}
+
+/// Los metadatos de un grupo de discos, en memoria. Cada formato tiene los suyos.
+trait Metadatos {
+    fn volumenes(&self) -> Result<Vec<Volumen>, ErrorRaid>;
+    /// La cuenta de escrituras de los metadatos del volumen.
+    fn generacion(&self, v: usize) -> u64;
+    /// Si esa cuenta es la misma para todos los volúmenes.
+    fn generacion_comun(&self) -> bool {
+        true
+    }
+    /// Pone en memoria la situación del volumen; dice si algo cambió. `rehaciendo`
+    /// dice si otro volumen rehace todavía ese disco.
+    fn anotar(&mut self, v: usize, s: &Situacion, rehaciendo: &dyn Fn(usize) -> bool) -> Result<bool, ErrorRaid>;
+    /// Una escritura más.
+    fn subir(&mut self, v: usize);
+    /// Lo que hay que escribir en el disco; nada si no le toca.
+    fn pasos(&self, v: usize, disco: usize) -> Vec<Paso>;
+    /// Lo que hay que escribir una vez antes de cambiar datos del volumen.
+    fn antes(&self, _v: usize, _disco: usize) -> Vec<Paso> {
+        Vec::new()
+    }
+    /// Los discos que esperan de repuesto.
+    fn repuestos(&self) -> Vec<usize>;
+    /// Un disco libre con sitio para una parte del volumen, y dónde. Solo valen los
+    /// que `sirve` admite.
+    fn repuesto(&self, v: usize, dev: u64, sirve: &dyn Fn(usize) -> bool) -> Option<(usize, u64)>;
+    /// Suma como repuesto un disco sin metadatos, que será el número `disco`. Lo
+    /// que devuelve se escribe en él.
+    fn agregar(&mut self, disco: usize, serie: &str, sectores: u64) -> Result<Vec<Paso>, ErrorRaid>;
+    /// Sector y largo del sitio para el registro de regiones sucias.
+    fn lugar_mapa(&self, _v: usize, _disco: usize) -> Option<(u64, u64)> {
+        None
+    }
+    /// El registro es parte del formato y su identificador es el que ya tenga.
+    fn mapa_del_formato(&self, _v: usize) -> bool {
+        false
+    }
+    /// Cuántos rangos malos puede anotar cada disco.
+    fn tope_malos(&self, _v: usize) -> usize {
+        0
+    }
+}
+
+/// Poner enteros en una imagen; fuera de ella no hacen nada.
+fn poner(b: &mut [u8], en: usize, v: &[u8]) {
+    if let Some(d) = b.get_mut(en..en.saturating_add(v.len())) {
+        d.copy_from_slice(v);
+    }
+}
+
+fn poner32(b: &mut [u8], en: usize, v: u32) {
+    poner(b, en, &v.to_le_bytes());
+}
+
+/// El azar que llevan los identificadores nuevos.
+fn azar<const N: usize>() -> Result<[u8; N], ErrorRaid> {
+    let mut b = [0u8; N];
+    crate::armado::azar(&mut b)?;
+    Ok(b)
 }
 
 /// Lee `cuantos` sectores desde `sector`, que van alineados al bloque.
@@ -134,36 +268,13 @@ pub fn reconocer<D: AparatoBloques + ?Sized>(ap: &mut D) -> Result<Option<Format
     })
 }
 
-/// Los volúmenes que hay en estos discos. Van todos los que se tengan, en
-/// cualquier orden: con uno de menos, su volumen sale incompleto.
-pub fn volumenes<D: AparatoBloques + ?Sized>(discos: &mut [Disco<D>]) -> Result<Vec<Volumen>, ErrorRaid> {
-    let mut formato = None;
-    for (i, d) in discos.iter_mut().enumerate() {
-        sbq::comprobar_aparato(&*d.ap, i)?;
-        match (reconocer(&mut *d.ap)?, formato) {
-            (None, _) => return Err(mal(i, String::from("no tiene metadatos de RAID por firmware"))),
-            (Some(f), None) => formato = Some(f),
-            (Some(f), Some(antes)) if f != antes => return Err(ErrorRaid::NoArma(format!("hay discos de {:?} y de {:?}", antes, f))),
-            _ => {}
-        }
-    }
-    let hay = match formato {
-        Some(Formato::Imsm) => imsm::volumenes(discos)?,
-        Some(Formato::Ddf) => ddf::volumenes(discos)?,
-        Some(Formato::Promise) => promise::volumenes(discos)?,
-        None => return Err(ErrorRaid::NoArma(String::from("no se dio ningún disco"))),
-    };
-    comprobar_lugares(discos, &hay)?;
-    Ok(hay)
-}
-
 /// Ningún volumen se sale de su disco ni pisa a otro.
-fn comprobar_lugares<D: AparatoBloques + ?Sized>(discos: &[Disco<D>], hay: &[Volumen]) -> Result<(), ErrorRaid> {
+fn comprobar_lugares(totales: &[u64], hay: &[Volumen]) -> Result<(), ErrorRaid> {
     let mut usados: Vec<(usize, u64, u64)> = Vec::new();
     for v in hay {
         for p in &v.puestos {
             let Some(disco) = p.disco else { continue };
-            let total = discos.get(disco).map_or(0, |d| sbq::sectores(&*d.ap));
+            let total = totales.get(disco).copied().unwrap_or(0);
             let Some(fin) = p.desde.checked_add(p.sectores).filter(|f| *f <= total) else {
                 return Err(mal(disco, format!("«{}» ocupa {} sectores desde el {} y el disco tiene {}", v.nombre, p.sectores, p.desde, total)));
             };
@@ -174,97 +285,4 @@ fn comprobar_lugares<D: AparatoBloques + ?Sized>(discos: &[Disco<D>], hay: &[Vol
         }
     }
     Ok(())
-}
-
-/// Arma un volumen. `tomar` da el aparato de cada disco por su número: con varios
-/// volúmenes en los mismos discos, cada uno recibe el suyo.
-pub fn armar<D: AparatoBloques + ?Sized>(
-    v: &Volumen,
-    mut tomar: impl FnMut(usize) -> Result<Box<D>, ErrorRaid>,
-    opciones: &OpcionesArmar,
-) -> Result<Conjunto<D>, ErrorRaid> {
-    let lugares = u32::try_from(v.puestos.len()).unwrap_or(u32::MAX);
-    let areas: Vec<u64> = v.puestos.iter().map(|p| p.sectores).collect();
-    let tamano = areas.iter().copied().min().unwrap_or(0);
-    let mut geo = Geometria::nueva(v.nivel, v.disposicion, v.trozo, lugares, tamano, &areas).map_err(ErrorRaid::NoArma)?;
-    if v.sectores == 0 || v.sectores > geo.total {
-        return Err(ErrorRaid::NoArma(format!("«{}» dice tener {} sectores y en sus discos caben {}", v.nombre, v.sectores, geo.total)));
-    }
-    geo.total = v.sectores;
-
-    let faltan: Vec<u32> = (0..lugares).filter(|&l| v.puestos[l as usize].disco.is_none()).collect();
-    let vacios: Vec<bool> = v.puestos.iter().map(|p| p.disco.is_none()).collect();
-    if !geo.recuperable(&vacios) {
-        let causas: String = v.puestos.iter().enumerate().filter(|(_, p)| p.disco.is_none()).map(|(l, p)| format!("; lugar {}: {}", l, p.falta)).collect();
-        return Err(ErrorRaid::NoArma(format!("los discos que hay no alcanzan para leer «{}»{}", v.nombre, causas)));
-    }
-    if !faltan.is_empty() && !opciones.degradado {
-        return Err(ErrorRaid::Degradado { faltan });
-    }
-    if v.sucio && geo.hay_hueco(&vacios) && !opciones.forzar_sucio {
-        return Err(ErrorRaid::SucioDegradado { faltan });
-    }
-
-    let mut miembros = Vec::new();
-    let mut bs = 512;
-    let mut solo_lectura = opciones.solo_lectura || v.nivel.redundante();
-    for (l, p) in v.puestos.iter().enumerate() {
-        let Some(disco) = p.disco else { continue };
-        let ap = tomar(disco)?;
-        bs = bs.max(ap.tamano_bloque());
-        // Lo que el firmware anotó como malo se lo tendría que borrar él.
-        solo_lectura |= ap.solo_lectura() || !p.malos.is_empty();
-        let mut sb = Super::vacio();
-        for (a, b) in sb.0[sbq::NOMBRE..sbq::NOMBRE + 32].iter_mut().zip(v.nombre.bytes()) {
-            *a = b;
-        }
-        sb.poner32(sbq::TROZO, v.trozo as u32);
-        // Con copias que pueden no coincidir se lee siempre de la misma.
-        sb.0[sbq::BANDERAS] = u8::from(v.sucio && !miembros.is_empty());
-        miembros.push(Some(Miembro {
-            ap,
-            sb,
-            version: Version::V1_0,
-            numero: l as u32,
-            lugar: Some(l as u32),
-            hasta: None,
-            fallido: None,
-            super_sector: 0,
-            datos_desde: p.desde,
-            datos_sectores: p.sectores,
-            malos: p.malos.clone(),
-            malos_sucios: false,
-            corregidas: 0,
-        }));
-    }
-    let bsec = bs as u64 / 512;
-    if v.puestos.iter().any(|p| p.disco.is_some() && p.desde % bsec != 0) || (v.trozo != 0 && v.trozo % bsec != 0) {
-        return Err(ErrorRaid::NoArma(format!("«{}» no está alineado a los bloques de {} bytes de sus discos", v.nombre, bs)));
-    }
-    let mut c = Conjunto {
-        miembros,
-        geo,
-        uuid: v.uuid,
-        tamano,
-        eventos: 0,
-        bsec,
-        solo_lectura,
-        externo: true,
-        sucio: false,
-        pendiente: (v.sucio && v.nivel.redundante()).then_some(0),
-        mapa: None,
-        por_sincronizar: None,
-        comprobacion: None,
-        meta_pendiente: false,
-        sin_guardar: 0,
-        avisos: Vec::new(),
-        ultimo_error: None,
-    };
-    for (l, p) in v.puestos.iter().enumerate().filter(|(_, p)| p.disco.is_none()) {
-        c.avisar(format!("el lugar {} está vacío: {}", l, p.falta));
-    }
-    if v.nivel.redundante() && !opciones.solo_lectura {
-        c.avisar(String::from("de solo lectura: no se escriben los metadatos del firmware, y sin eso las copias pueden quedar distintas"));
-    }
-    Ok(c)
 }
