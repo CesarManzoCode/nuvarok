@@ -26,12 +26,16 @@ pub const CAMBIO_DE_PUNTO: u32 = 19;
 pub const SUPLICANTE: u32 = 46;
 pub const PAIS: u32 = 47;
 pub const RESULTADO_BUSQUEDA: u32 = 69;
+/// El firmware creó, quitó o cambió una interfaz.
+pub const INTERFAZ: u32 = 54;
+/// `INTERFAZ`: la creó.
+pub const INTERFAZ_NUEVA: u8 = 1;
 /// Los de SAE desde el equipo, solo en el firmware de Cypress.
 pub const PIDE_SAE: u32 = 187;
 pub const TRAMA_SAE: u32 = 188;
 
 /// Los códigos que se piden al firmware, además de los de SAE.
-pub const PEDIDOS: [u32; 15] = [
+pub const PEDIDOS: [u32; 16] = [
     SET_SSID,
     AUTENTICACION,
     DESAUTENTICADO,
@@ -47,6 +51,7 @@ pub const PEDIDOS: [u32; 15] = [
     SUPLICANTE,
     PAIS,
     RESULTADO_BUSQUEDA,
+    INTERFAZ,
 ];
 
 /// Estados de un aviso.
@@ -65,6 +70,8 @@ pub struct Aviso<'a> {
     pub estado: u32,
     pub motivo: u32,
     pub mac: Mac,
+    /// El índice de la interfaz en el firmware.
+    pub interfaz: u8,
     pub datos: &'a [u8],
 }
 
@@ -93,6 +100,7 @@ pub fn leer(trama: &[u8]) -> Option<Aviso<'_>> {
         estado: be32(trama, 32)?,
         motivo: be32(trama, 36)?,
         mac: trama.get(48..54)?.try_into().ok()?,
+        interfaz: *trama.get(70)?,
         datos,
     })
 }

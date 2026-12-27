@@ -71,6 +71,27 @@ pub fn variable(nombre: &str, datos: &[u8]) -> Vec<u8> {
     v
 }
 
+/// Una variable de un BSS que no es el primero: `bsscfg:`, el nombre, su NUL,
+/// el índice del BSS y los datos.
+pub fn variable_de_bss(nombre: &str, bss: u8, datos: &[u8]) -> Vec<u8> {
+    let mut v = Vec::with_capacity(12 + nombre.len() + datos.len());
+    v.extend_from_slice(b"bsscfg:");
+    v.extend_from_slice(nombre.as_bytes());
+    v.push(0);
+    v.extend_from_slice(&u32::from(bss).to_le_bytes());
+    v.extend_from_slice(datos);
+    v
+}
+
+/// El parámetro de una orden con forma `id, largo, valor` (`xtlv`), rellenado a
+/// múltiplo de 4.
+pub fn xtlv(id: u16, largo: u16) -> Vec<u8> {
+    let mut v = vec![0u8; (usize::from(largo) + 4).next_multiple_of(4)];
+    poner(&mut v, 0, &id.to_le_bytes());
+    poner(&mut v, 2, &largo.to_le_bytes());
+    v
+}
+
 /// Cómo codifica un chip sus canales (lo dice `VERSION`): los 802.11n de una
 /// forma y los 802.11ac de otra.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -87,7 +108,9 @@ pub fn chanspec(codigo: Codigo, mhz: u16) -> Option<u16> {
         (Banda::G5, Codigo::N) => 0x1000 | 0x0800 | 0x0300,
         (Banda::G2, Codigo::Ac) => 0x1000,
         (Banda::G5, Codigo::Ac) => 0xC000 | 0x1000,
-        (Banda::G6, _) => return None,
+        // Solo los chips de la codificación de 802.11ac tienen 6 GHz.
+        (Banda::G6, Codigo::Ac) => 0x4000 | 0x1000,
+        (Banda::G6, Codigo::N) => return None,
     };
     Some(alta | numero)
 }
@@ -119,12 +142,36 @@ pub fn mhz_de_chanspec(codigo: Codigo, c: u16) -> Option<u16> {
             };
             (match c & 0xC000 {
                 0x0000 => Banda::G2,
+                0x4000 => Banda::G6,
                 0xC000 => Banda::G5,
                 _ => return None,
             }, corrido)
         }
     };
     mhz_de(banda, u8::try_from(centro + corrido).ok()?)
+}
+
+/// El número de canal del centro de un código.
+pub fn numero_de_centro(c: u16) -> u16 {
+    c & 0xFF
+}
+
+/// El ancho de un código, en MHz.
+pub fn ancho_de_chanspec(codigo: Codigo, c: u16) -> Option<u16> {
+    match (codigo, c) {
+        (Codigo::N, c) => match c & 0x0C00 {
+            0x0800 => Some(20),
+            0x0C00 => Some(40),
+            _ => None,
+        },
+        (Codigo::Ac, c) => match c & 0x3800 {
+            0x1000 => Some(20),
+            0x1800 => Some(40),
+            0x2000 => Some(80),
+            0x2800 => Some(160),
+            _ => None,
+        },
+    }
 }
 
 /// Lo que el chip dice de una red que oyó.
@@ -147,7 +194,14 @@ pub fn red(codigo: Codigo, d: &[u8]) -> Option<Red<'_>> {
     let elementos = d.get(desde..desde.checked_add(cuantos)?)?;
     let mhz = if *d.get(81)? != 0 {
         let canal = *d.get(88)?;
-        mhz_de(if canal <= 14 { Banda::G2 } else { Banda::G5 }, canal)?
+        // Los números de 6 GHz se repiten en las otras bandas: la banda la dice
+        // el código.
+        let banda = match mhz_de_chanspec(codigo, le16(d, 72)?).and_then(Banda::de_mhz) {
+            Some(Banda::G6) => Banda::G6,
+            _ if canal <= 14 => Banda::G2,
+            _ => Banda::G5,
+        };
+        mhz_de(banda, canal)?
     } else {
         mhz_de_chanspec(codigo, le16(d, 72)?)?
     };

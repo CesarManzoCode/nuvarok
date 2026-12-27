@@ -561,6 +561,13 @@ impl Identidad {
         Identidad::de(Bus::Sdio, &[u32::from(fabricante), u32::from(aparato), u32::from(clase)], 0)
     }
 
+    /// El número de una función SDIO va donde la revisión: un módulo cuyo chip
+    /// usa varias elige la que toma con `Regla::revision`.
+    pub fn en_funcion(mut self, funcion: u8) -> Identidad {
+        self.revision = u16::from(funcion);
+        self
+    }
+
     pub fn virtio(tipo: u32, fabricante: u32) -> Identidad {
         Identidad::de(Bus::Virtio, &[tipo, fabricante], 0)
     }
