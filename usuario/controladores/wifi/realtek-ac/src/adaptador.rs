@@ -26,7 +26,7 @@ use crate::potencia::norma_de;
 use crate::seguimiento::Seguimiento;
 use crate::tramas::{self, Destino, Perfil};
 use crate::transporte::{AVISO_IRQ, AVISO_USB_RX, AVISO_USB_TX, Transporte};
-use crate::{coex, descriptor, encendido, firmware, mac, r8821c, r8822b, r8822c, reg, reservadas};
+use crate::{coex, descriptor, encendido, firmware, mac, r8723x, r8821c, r8822b, r8822c, reg, reservadas};
 
 /// Identificadores que el chip distingue; el 0 es el de la interfaz.
 const MACIDS: u8 = 32;
@@ -228,6 +228,7 @@ impl Modulo {
             Chip::R8822b => r8822b::preparar(e, &mut self.radio)?,
             Chip::R8821c => r8821c::preparar(e, &mut self.radio)?,
             Chip::R8822c => r8822c::preparar(e, &mut self.radio)?,
+            Chip::R8723d | Chip::R8703b => r8723x::preparar(e, &mut self.radio)?,
             _ => return Err(Fallo::no_soportado("la radio de este chip")),
         }
         mac::despues(e)?;
@@ -276,6 +277,7 @@ impl Modulo {
                 }
             }
             Chip::R8821c => r8821c::poner_potencias(&mut self.e, 0, &a),
+            Chip::R8723d | Chip::R8703b => r8723x::poner_potencias(&mut self.e, &a),
             _ => {}
         }
         self.e.regs.comprobar("poner las potencias")
@@ -289,6 +291,7 @@ impl Modulo {
             Chip::R8822b => r8822b::sintonizar(&mut self.e, &self.radio, &s)?,
             Chip::R8821c => r8821c::sintonizar(&mut self.e, &self.radio, &s, self.pais == *b"CN")?,
             Chip::R8822c => r8822c::sintonizar(&mut self.e, &self.radio, &s)?,
+            Chip::R8723d | Chip::R8703b => r8723x::sintonizar(&mut self.e, &s)?,
             _ => return Err(Fallo::no_soportado("la radio de este chip")),
         }
         self.sintonia = s;
@@ -468,7 +471,7 @@ impl Modulo {
     fn capacidades_de_banda(&self, banda: Banda) -> CapacidadesBanda {
         let chip = self.e.chip();
         let cadenas = self.radio.caminos;
-        let ldpc = chip != Chip::R8821c;
+        let ldpc = !matches!(chip, Chip::R8821c | Chip::R8723d | Chip::R8703b);
         let tx_stbc = chip == Chip::R8822c && cadenas > 1;
         let anchos = self.radio.efuse.anchos;
         let de_40 = anchos == 0 || anchos & 0x02 != 0;

@@ -28,6 +28,8 @@ pub struct Efuse {
     pub mac_inventada: bool,
     pub rfe: u8,
     pub placa: u8,
+    /// Tipo de frente analógico; solo lo usa el 8723D.
+    pub afe: u8,
     pub cristal: u8,
     pub plan_canales: u8,
     pub pais: Option<[u8; 2]>,
@@ -191,6 +193,7 @@ fn interpretar(e: &mut Equipo, logica: &[u8]) -> Result<Efuse, Fallo> {
         mac_inventada,
         rfe: en(0xca),
         placa,
+        afe: en(0x04),
         cristal,
         plan_canales: if en(0xb8) == 0xff { 0x7f } else { en(0xb8) },
         pais: pais.iter().all(u8::is_ascii_uppercase).then_some(pais),

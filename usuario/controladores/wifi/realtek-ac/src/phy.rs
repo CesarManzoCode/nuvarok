@@ -108,9 +108,61 @@ pub fn aplicar(e: &mut Equipo, pasos: &[(u32, u32, u32)]) {
     }
 }
 
+/// Lee un registro de la radio: por la ventana directa o, en los chips que no
+/// la tienen, pidiéndolo por la interfaz serie.
 pub fn leer_rf(e: &mut Equipo, camino: usize, dir: u32, mascara: u32) -> u32 {
-    let base = e.par.rf_base[camino & 3];
-    e.regs.campo32(base + ((dir & 0xff) << 2), mascara & RF_TODO)
+    let mascara = mascara & RF_TODO;
+    match e.chip() {
+        Chip::R8723d | Chip::R8703b => leer_rf_serie(e, camino & 1, dir & 0xff, mascara),
+        Chip::R8812a | Chip::R8821a => leer_rf_xxa(e, camino & 1, dir & 0xff, mascara),
+        _ => {
+            let base = e.par.rf_base[camino & 3];
+            e.regs.campo32(base + ((dir & 0xff) << 2), mascara)
+        }
+    }
+}
+
+/// La lectura serie de los 8723: se pide la dirección, se da un flanco en la
+/// cadena A y se recoge el dato.
+fn leer_rf_serie(e: &mut Equipo, camino: usize, dir: u32, mascara: u32) -> u32 {
+    // (control 1, control 2, dato, dato por PI).
+    const PUERTOS: [(u32, u32, u32, u32); 2] = [(0x820, 0x824, 0x8a0, 0x8b8), (0x828, 0x82c, 0x8a4, 0x8bc)];
+    let (uno, dos, dato, dato_pi) = PUERTOS[camino & 1];
+    let v = e.regs.l32(dos);
+    e.regs.e32(dos, (v & !0x7f80_0000) | dir << 23);
+    let flanco = e.regs.l32(PUERTOS[0].1);
+    e.regs.e32(PUERTOS[0].1, flanco & !0x8000_0000);
+    e.regs.e32(PUERTOS[0].1, flanco | 0x8000_0000);
+    pausa_us(120);
+    let origen = if e.regs.l32(uno) & (1 << 8) != 0 { dato_pi } else { dato };
+    e.regs.campo32(origen, mascara)
+}
+
+/// La de los 8812A y 8821A.
+fn leer_rf_xxa(e: &mut Equipo, camino: usize, dir: u32, mascara: u32) -> u32 {
+    let es_8812a = e.chip() == Chip::R8812a;
+    let corte_c = e.corte == 2;
+    // En el 8812A hay que quitar la escucha del canal mientras se lee.
+    let sin_escucha = dir != 0 && es_8812a && !corte_c;
+    if sin_escucha {
+        e.regs.poner32(0x0838, 1 << 3);
+    }
+    let por_pi = e.regs.l32(if camino == 0 { 0x0c00 } else { 0x0e00 }) & 0x4 != 0;
+    e.regs.poner_campo32(0x08b0, 0xff, dir);
+    if !es_8812a || corte_c {
+        pausa_us(20);
+    }
+    let origen = match (por_pi, camino) {
+        (false, 0) => 0x0d08,
+        (false, _) => 0x0d48,
+        (true, 0) => 0x0d04,
+        (true, _) => 0x0d44,
+    };
+    let v = e.regs.campo32(origen, mascara);
+    if sin_escucha {
+        e.regs.quitar32(0x0838, 1 << 3);
+    }
+    v
 }
 
 /// Por la interfaz serie, como escriben los 8822B y 8821C (y el registro 0 del
