@@ -407,7 +407,7 @@ impl Receptor for Ipu6 {
         if let Some(c) = &self.captura {
             return Err(Fallo::nuevo(Causa::Lleno, format!("el IPU6 ya captura del puerto {}", c.enlace.puerto)));
         }
-        let abierto = self.preparar(puerto, modo)?;
+        let abierto = Receptor::preparar(self, puerto, modo)?;
         if buferes.is_empty() || buferes.len() > entrada::MAXIMO_BUFERES {
             return Err(Fallo::nuevo(Causa::Argumento, format!("{} búferes", buferes.len())));
         }

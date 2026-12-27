@@ -32,6 +32,7 @@ dependencies = [
  "administrador",
  "biblioteca",
  "buses",
+ "camara",
  "comun",
  "controlador",
  "disco",
@@ -156,6 +157,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "camara"
+version = "0.1.0"
+dependencies = [
+ "administrador",
+ "archivos",
+ "biblioteca",
+ "comun",
+ "controlador",
+]
+
+[[package]]
 name = "capas"
 version = "0.1.0"
 dependencies = [
@@ -240,6 +252,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "comun-globo"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
 name = "comun-periferico"
 version = "0.1.0"
 dependencies = [
@@ -249,7 +269,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "comun-sensores-camara"
+version = "0.1.0"
+dependencies = [
+ "controlador",
+]
+
+[[package]]
 name = "comun-superio"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "comun-virtio"
 version = "0.1.0"
 dependencies = [
  "biblioteca",
@@ -553,6 +588,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-buses-hv-vmbus"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-globo",
+ "controlador",
+]
+
+[[package]]
 name = "ctl-buses-i2c-amd-mp2"
 version = "0.1.0"
 dependencies = [
@@ -684,6 +728,136 @@ version = "0.1.0"
 dependencies = [
  "biblioteca",
  "comun-buses",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-vbox"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-globo",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-virtio-balloon"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-globo",
+ "comun-virtio",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-virtio-console"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-virtio",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-virtio-mmio"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-virtio-pci"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-virtio-rng"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-virtio",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-virtio-vsock"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-virtio",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-vmware"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-globo",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-xen"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-camara-int3472"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-camara-ipu3"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-camara-ipu6"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-camara-sensor"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-sensores-camara",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-camara-tv-usb"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-camara-uvc"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
  "controlador",
 ]
 
@@ -1544,6 +1718,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-red-hv-netvsc"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
 name = "ctl-red-i40e"
 version = "0.1.0"
 dependencies = [
@@ -1723,6 +1905,31 @@ dependencies = [
  "controlador",
  "cripto",
  "red-usb",
+]
+
+[[package]]
+name = "ctl-red-virtio-net"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-virtio",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-red-vmxnet3"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-red-xen-netfront"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
 ]
 
 [[package]]
@@ -1986,6 +2193,50 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-video-aspeed"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+ "pantalla",
+ "video-marco",
+]
+
+[[package]]
+name = "ctl-video-bochs"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+ "pantalla",
+ "video-marco",
+]
+
+[[package]]
+name = "ctl-video-displaylink"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+ "pantalla",
+ "video-marco",
+]
+
+[[package]]
+name = "ctl-video-hyperv"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+ "pantalla",
+ "video-marco",
+]
+
+[[package]]
 name = "ctl-video-intel-gen4"
 version = "0.1.0"
 dependencies = [
@@ -1994,6 +2245,71 @@ dependencies = [
  "intel-pantalla",
  "pantalla",
  "video-flujo",
+]
+
+[[package]]
+name = "ctl-video-matrox-g200"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+ "pantalla",
+ "video-marco",
+]
+
+[[package]]
+name = "ctl-video-nvidia-gsp"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "pantalla",
+]
+
+[[package]]
+name = "ctl-video-qxl"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+ "pantalla",
+ "video-marco",
+]
+
+[[package]]
+name = "ctl-video-vbox"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+ "pantalla",
+ "video-marco",
+]
+
+[[package]]
+name = "ctl-video-virtio-gpu"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "comun-virtio",
+ "controlador",
+ "pantalla",
+ "video-marco",
+]
+
+[[package]]
+name = "ctl-video-vmware-svga"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+ "pantalla",
+ "video-marco",
 ]
 
 [[package]]
@@ -2327,6 +2643,7 @@ version = "0.1.0"
 dependencies = [
  "archivos",
  "biblioteca",
+ "camara",
  "cinta",
  "comun",
  "controlador",
@@ -2599,6 +2916,7 @@ dependencies = [
  "archivos",
  "biblioteca",
  "bluetooth",
+ "camara",
  "comun",
  "dibujo",
  "disco",
@@ -2749,6 +3067,15 @@ dependencies = [
 [[package]]
 name = "video-flujo"
 version = "0.1.0"
+
+[[package]]
+name = "video-marco"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "pantalla",
+]
 
 [[package]]
 name = "volumenes"
