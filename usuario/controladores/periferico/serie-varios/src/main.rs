@@ -17,10 +17,12 @@ mod digi;
 mod edge;
 mod exar;
 mod ezusb;
+mod f81534;
 mod fintek;
 mod keyspan;
 mod klsi;
 mod mct;
+mod mos7715;
 mod moschip;
 mod mxu;
 mod oti;
@@ -92,9 +94,11 @@ const KEYSPAN: [u16; 27] = [
     0x012a, 0x0131, 0x0135,
 ];
 
-/// OTi-6858, SPCP8x5, uPD78F0730, KL5KUSB105, Quatech, WhiteHEAT, Digi y los
+/// Fintek F81534, OTi-6858, SPCP8x5, uPD78F0730, KL5KUSB105, Quatech, WhiteHEAT, Digi y los
 /// EPiC de NCR y Axiohm.
-const MAS: [(u16, u16); 30] = [
+const MAS: [(u16, u16); 32] = [
+    // Fintek F81532 y F81534 sin ser de la serie A.
+    (0x1934, 0x1202), (0x2c42, 0x1202),
     (0x0ea0, 0x6858),
     (0x0471, 0x081e), (0x04fc, 0x0201), (0x04fc, 0x0204), (0x04fc, 0x0231), (0x04fc, 0x0235),
     (0x0409, 0x0063), (0x045b, 0x0212), (0x064b, 0x7825),
@@ -320,7 +324,15 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPeriferico>, Fallo> 
         p
     };
 
-    let puertos: Vec<Puerto> = if vendedor == 0x0ea0 {
+    let puertos: Vec<Puerto> = if matches!((vendedor, producto), (0x1934 | 0x2c42, 0x1202)) {
+        let usb = Usb::nuevo(aparato);
+        let chips = f81534::preparar(&usb)?;
+        let mut puertos: Vec<Puerto> = Vec::with_capacity(chips.len());
+        for (i, chip) in chips.into_iter().enumerate() {
+            puertos.push((lugar(i), chip, d.par(0, false)?));
+        }
+        return serie::armar(Arc::new(usb), avisos, diario, nombre, puertos);
+    } else if vendedor == 0x0ea0 {
         let mut p = d.par(0, false)?;
         p.estado = d.aviso(0);
         uno(Box::new(oti::Oti::default()), p)
@@ -422,7 +434,11 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPeriferico>, Fallo> 
         uno(Box::new(exar::Exar::nuevo(tipo, numero)), d.par(0, false)?)
     } else if (vendedor, producto) == (0x9710, 0x7715) {
         // Su primer par es el del puerto paralelo.
-        uno(Box::new(moschip::Mos7720::nuevo(0)), d.par(1, false)?)
+        let salida = d.par(0, false)?.salida;
+        let p = uno(Box::new(moschip::Mos7720::nuevo(0)), d.par(1, false)?);
+        let usb = Arc::new(Usb::nuevo(aparato));
+        let serie = serie::armar(Arc::clone(&usb), avisos, diario, nombre, p)?;
+        return Ok(Box::new(mos7715::ConParalelo::nuevo(serie, usb, salida)?));
     } else if (vendedor, producto) == (0x9710, 0x7720) {
         let mut puertos = Vec::with_capacity(2);
         for i in 0..2 {
@@ -431,6 +447,7 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPeriferico>, Fallo> 
         }
         puertos
     } else if matches!(vendedor, 0x9710 | 0x0557 | 0x110a | 0x0856) {
+        let luz = (vendedor, producto) == (0x9710, 0x7810);
         let n = match (vendedor, producto) {
             (0x9710, 0x7840) | (0x0557, 0x2011) => 4,
             (0x9710, 0x7843) => 3,
@@ -440,10 +457,10 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPeriferico>, Fallo> 
             _ => {
                 let usb = Usb::nuevo(aparato);
                 let n = moschip::contar(&usb)?;
-                return serie::armar(Arc::new(usb), avisos, diario, nombre, mos7840(&d, n)?);
+                return serie::armar(Arc::new(usb), avisos, diario, nombre, mos7840(&d, n, false)?);
             }
         };
-        mos7840(&d, n)?
+        mos7840(&d, n, luz)?
     } else {
         // Los que ya vienen programados; alguno con más de un puerto.
         let n = if vendedor == 0x09d7 { d.entradas.len().min(d.salidas.len()).min(3) } else { 1 };
@@ -509,7 +526,8 @@ fn digi_puertos(d: &Disposicion, producto: u16) -> Result<Vec<Puerto>, Fallo> {
     Ok(puertos)
 }
 
-fn mos7840(d: &Disposicion, n: usize) -> Result<Vec<Puerto>, Fallo> {
+/// Con `luz`, el aparato tiene un indicador que se enciende con el puerto.
+fn mos7840(d: &Disposicion, n: usize, luz: bool) -> Result<Vec<Puerto>, Fallo> {
     let mut puertos = Vec::with_capacity(n);
     for i in 0..n {
         let mut p = d.par(i, false)?;
@@ -518,7 +536,7 @@ fn mos7840(d: &Disposicion, n: usize) -> Result<Vec<Puerto>, Fallo> {
             p.entrada = p.entrada.saturating_add(2);
             p.salida = p.salida.saturating_add(2);
         }
-        let chip: Box<dyn Chip> = Box::new(moschip::Mos7840::nuevo(i, n));
+        let chip: Box<dyn Chip> = Box::new(moschip::Mos7840::nuevo(i, n).con_luz(luz));
         puertos.push((lugar(i), chip, p));
     }
     Ok(puertos)
