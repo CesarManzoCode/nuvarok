@@ -3,7 +3,7 @@ id: aplicaciones
 tipo: declaracion
 capa: pieza
 codigo: usuario/aplicaciones
-depende_de: [comun, biblioteca, entorno, dibujo, archivos, linux, distribuciones, wifi]
+depende_de: [comun, biblioteca, entorno, dibujo, archivos, linux, distribuciones, wifi, modem]
 decisiones: [D-015, D-019, D-028, D-029, D-035, D-044, D-057]
 errores: [E-235, E-280]
 zonas_protegidas:
@@ -60,6 +60,10 @@ Todo se maneja con ratón y con teclado.
 sus ajustes; formularios para redes con contraseña, ocultas y 802.1X; punto de acceso y
 quién está unido; encender, país, ahorro y detalles. Los fallos se dicen en claro y enteros
 en «Detalles»; sin tarjeta, lo dice. Ver [wifi](wifi.md).
+
+**Datos móviles** (`ventana_modem.rs`): estado, operador y señal; PIN y PUK, conectar con su
+APN, desconectar, operador, buscar redes, radio, itinerancia, leer, borrar y enviar SMS. Ver
+[modem](modem.md). Mientras el módem busca redes o conecta, la ventana espera.
 
 ## Se toca libremente
 

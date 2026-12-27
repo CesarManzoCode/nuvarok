@@ -276,6 +276,9 @@ nominal y el tiempo mínimo entre órdenes.
 - EC de hardware reducido que interrumpe por GpioInt: se le pregunta cada 250 ms.
 - Ejecutado en máquina: nada de lo de esta parte se ha probado.
 
+El núcleo guarda al arrancar la tabla de estructuras del SMBIOS 3 y la entrega como una
+tabla más, `_SM3`: la lee la familia [modem](modem.md) para el desbloqueo de radio.
+
 ## Se toca libremente
 Los cuerpos de las funciones, mientras se cumplan los contratos de esta hoja y
 los de [nucleo](nucleo.md). Agregar campos de la FADT o entradas de la MADT.
