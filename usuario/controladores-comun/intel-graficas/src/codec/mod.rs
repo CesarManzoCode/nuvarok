@@ -8,6 +8,7 @@ mod almacen;
 mod anillo;
 mod bits;
 mod h264;
+mod hcp;
 mod hevc;
 mod jpeg;
 mod lote;

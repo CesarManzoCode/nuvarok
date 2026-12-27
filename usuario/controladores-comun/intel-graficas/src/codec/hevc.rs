@@ -15,31 +15,19 @@ use controlador::familias::video::codec::Decodificar;
 use self::cabeceras::{Listas, Porcion, Pps, Sps};
 use super::almacen::Almacen;
 use super::bits::{mal, nales};
-use super::lote::{Lote, cabecera, direccion};
-use super::mfx::{self, MFX_WAIT};
+use super::hcp::{self, BSD_OBJECT, hcp};
+use super::lote::{Lote, direccion};
 use super::superficie::Forma;
 use super::{Lector, Mesa, Salida};
 use crate::chip::{Chip, Familia};
 use crate::memoria::Bufer;
 
-/// Una orden de HCP.
-const fn hcp(orden: u32) -> u32 {
-    cabecera(2, 3, 4, 0) | orden << 16
-}
-const PIPE_MODE_SELECT: u32 = hcp(0x00);
-const SURFACE_STATE: u32 = hcp(0x01);
-const PIPE_BUF_ADDR_STATE: u32 = hcp(0x02);
-const IND_OBJ_BASE_ADDR_STATE: u32 = hcp(0x03);
 const QM_STATE: u32 = hcp(0x04);
-const CONTROL_STATE: u32 = hcp(0x0a);
 const PIC_STATE: u32 = hcp(0x10);
 const TILE_STATE: u32 = hcp(0x11);
 const REF_IDX_STATE: u32 = hcp(0x12);
 const WEIGHTOFFSET_STATE: u32 = hcp(0x13);
 const SLICE_STATE: u32 = hcp(0x14);
-const BSD_OBJECT: u32 = hcp(0x20);
-/// `VD_PIPELINE_FLUSH`: espera a que HCP acabe y lo vacía.
-const VD_PIPELINE_FLUSH: u32 = cabecera(2, 7, 4, 0);
 
 /// Lo que se sabe de un cuadro guardado.
 #[derive(Default, Clone, Copy)]
@@ -485,34 +473,10 @@ impl Lector for Hevc {
         }
 
         let chip = mesa.chip;
-        mfx::despertar_pozo(l, chip, false);
-        if chip.graficos >= 1200 {
-            // Arranca la tubería.
-            l.orden(CONTROL_STATE, 3)[1] = 1;
-        }
-        let largo_modo = match chip.familia {
-            Familia::Skylake | Familia::Broxton => 4,
-            _ if chip.graficos >= 1200 => 7,
-            _ => 6,
-        };
-        if chip.graficos >= 1100 {
-            l.palabra(MFX_WAIT);
-        }
-        // Decodificar, H.265: todo en cero.
-        l.orden(PIPE_MODE_SELECT, largo_modo);
-        if chip.graficos >= 1100 {
-            l.palabra(MFX_WAIT);
-        }
-        let (largo_superficie, corrida) = match chip.graficos {
-            g if g >= 1200 => (5, 27),
-            g if g >= 1100 => (4, 27),
-            _ => (3, 28),
-        };
-        let o = l.orden(SURFACE_STATE, largo_superficie);
-        o[1] = forma.paso() - 1;
-        o[2] = if diez { 13 } else { 4 } << corrida | forma.filas();
+        hcp::abrir(l, chip, hcp::HEVC);
+        hcp::superficie(l, chip, 0, &forma);
 
-        let o = l.orden(PIPE_BUF_ADDR_STATE, if chip.graficos >= 1100 { 121 } else { 95 });
+        let o = hcp::buferes(l, chip);
         direccion(o, 1, va);
         for (i, &f) in filas.iter().enumerate() {
             direccion(o, 4 + 3 * i, f);
@@ -522,9 +486,7 @@ impl Lector for Hevc {
             direccion(o, 37 + 2 * i, cuadro);
             direccion(o, 66 + 2 * i, movimiento);
         }
-        let o = l.orden(IND_OBJ_BASE_ADDR_STATE, if chip.graficos >= 1100 { 29 } else { 14 });
-        direccion(o, 1, flujo);
-        direccion(o, 4, flujo + (d.datos.len() as u64 + 4096).next_multiple_of(4096));
+        hcp::flujo(l, chip, flujo, d.datos.len());
 
         match (&sps.listas, &pps.listas) {
             (Some(_), Some(m)) | (Some(m), None) => Hevc::matrices(l, m),
@@ -537,12 +499,7 @@ impl Lector for Hevc {
         for (i, t) in imagen.trozos.iter().enumerate() {
             Hevc::trozo(l, chip, &comun, t, imagen.trozos.get(i + 1).map(|s| s.direccion), &mut colocada);
         }
-        if chip.graficos >= 1200 {
-            // Vacía las cachés de memoria de la tubería.
-            l.orden(CONTROL_STATE, 3)[2] = 1 << 2;
-        }
-        // HCP acabó y vaciado, y el intérprete de órdenes de VD libre.
-        l.orden(VD_PIPELINE_FLUSH, 2)[1] = 1 << 0 | 1 << 4 | 1 << 16;
+        hcp::cerrar(l, chip);
 
         if let Some(c) = self.almacen.as_mut().and_then(|a| a.cuadros.get_mut(&d.destino)) {
             c.info.referencia = true;
