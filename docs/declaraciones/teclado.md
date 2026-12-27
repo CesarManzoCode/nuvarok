@@ -45,6 +45,8 @@ Las tablas de `tablas.rs` y las listas de `especiales.rs` y `opciones.rs`.
 Nada.
 
 ## Dónde tener más cuidado
+- Los datos pesan unos 6 MiB y van dentro de cada programa que los usa (los
+  diccionarios, solo en los que crean métodos de entrada).
 - Las tres propias no salen de los datos: quien ya las usa escribe igual que
   antes de que hubiera datos.
 - En ellas la alt derecha es AltGr según la distribución (`ingles` no); en las de
