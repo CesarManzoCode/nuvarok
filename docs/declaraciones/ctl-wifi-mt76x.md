@@ -12,8 +12,9 @@ zonas_protegidas: []
 # ctl-wifi-mt76x
 
 ## Qué hace y qué promete
-MediaTek MT7612, MT7632, MT7662 y MT7602, por PCIe y USB. Firmware, eFuse y
-calibraciones, 2,4 y 5 GHz hasta 80 MHz, estación, punto de acceso y monitor,
+MediaTek MT7612, MT7632, MT7662, MT7602 (dos antenas) y MT7610, MT7630, MT7650
+(una), por PCIe y USB. Firmware, eFuse y calibraciones, 2,4 y 5 GHz hasta 80
+MHz, estación, punto de acceso y monitor,
 claves WEP, TKIP y CCMP en el chip, agregación, búsqueda, región, reinicio,
 suspender y reanudar, desconexión.
 
@@ -24,12 +25,13 @@ Identificadores, contra la fuente.
 No tiene zonas protegidas.
 
 ## Dónde tener más cuidado
-`phy.rs`: valores y orden de la radio y sus calibraciones.
+`phy.rs` y `x0.rs`: valores y orden de la radio y sus calibraciones.
+`tablas0.rs` son datos de la radio del MT76x0.
 
 ## Pruebas
 Ni compilado ni probado en hardware.
 
 ## Lo que falta
-- MT7610, MT7630, MT7650 y MT7603: los tres primeros se reconocen y contestan
-  que no están soportados; el MT7603 no tiene reglas.
+- MT7603: no tiene reglas.
+- MT76x0: detección de radares y límites de potencia por tabla de región.
 - Ahorro de energía con el punto, convivencia con Bluetooth, A-MSDU, VHT de 160.
