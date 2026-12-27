@@ -146,15 +146,23 @@ impl Guardia {
     }
 }
 
-// --- Relojes (lectura, Kepler y Maxwell 1) ----------------------------------------------------
+// --- Relojes (lectura) ------------------------------------------------------------------------
 
-/// Los relojes que se saben leer: nombre y kHz.
+/// Los relojes que se saben leer: nombre y kHz. Desde Maxwell 2 solo GPC, con
+/// los registros que envytools declara desde Fermi en adelante y con su PLL
+/// fijado; la memoria de esos chips no se lee.
 pub fn relojes(regs: &Registros, chip: &Chip) -> Vec<(String, u32)> {
-    if chip.familia > Familia::Maxwell1 {
-        return Vec::new();
-    }
     let cristal = chip.cristal_khz;
     let mut lista = Vec::new();
+    if chip.familia > Familia::Maxwell1 {
+        // Con el PLL elegido, sin fijarse lo leído no quiere decir nada.
+        let sin_fijar = regs.leer32(0x13_7100) & 1 != 0 && regs.leer32(0x13_7000) & 0x0002_0000 == 0;
+        let gpc = if sin_fijar { 0 } else { reloj_dominio(regs, cristal, 0) };
+        if (27_000..=3_000_000).contains(&gpc) {
+            lista.push((String::from("GPC"), gpc));
+        }
+        return lista;
+    }
     let gpc = reloj_dominio(regs, cristal, 0);
     if gpc != 0 {
         lista.push((String::from("GPC"), gpc));
@@ -206,12 +214,14 @@ fn pll(regs: &Registros, cristal: u32, pll_: usize) -> u32 {
     if divide == 0 { 0 } else { acotar(base / divide) }
 }
 
-fn vco(regs: &Registros, cristal: u32, fuente: usize) -> u32 {
+/// El VCO que alimenta la fuente.
+pub fn vco(regs: &Registros, cristal: u32, fuente: usize) -> u32 {
     let elegido = if regs.leer32(fuente) & 0x100 == 0 { 0x00_e800 } else { 0x00_e820 };
     pll(regs, cristal, elegido)
 }
 
-fn divisor(regs: &Registros, cristal: u32, n: usize, fuentes: usize, controles: usize) -> u32 {
+/// El reloj que da la fuente `n` con su divisor.
+pub fn divisor(regs: &Registros, cristal: u32, n: usize, fuentes: usize, controles: usize) -> u32 {
     let fuente = regs.leer32(fuentes + n * 4);
     let control = regs.leer32(controles + n * 4);
     match fuente & 3 {

@@ -125,6 +125,39 @@ impl Limites {
         Ok(l)
     }
 
+    /// Los coeficientes sin fracción que más se acercan a `khz` con otra
+    /// referencia, para los PLL de los dominios del motor, y lo que dan.
+    pub fn calcular_entero(&self, referencia_khz: u32, khz: u32) -> Option<(Coeficientes, u32)> {
+        let referencia = u64::from(referencia_khz);
+        let khz = u64::from(khz);
+        if khz == 0 || referencia == 0 {
+            return None;
+        }
+        let p = (u64::from(self.vco_max) / khz).min(u64::from(self.p_max)).max(u64::from(self.p_min)).max(1);
+        let entrada_max = u64::from(self.entrada_max).max(1);
+        let entrada_min = u64::from(self.entrada_min).max(1);
+        let mut m_desde = (referencia + entrada_max) / entrada_max;
+        m_desde = m_desde.max(u64::from(self.m_min)).max(1);
+        let m_hasta = ((referencia + entrada_min) / entrada_min).min(u64::from(self.m_max));
+        m_desde = m_desde.min(m_hasta);
+        let mut mejor: Option<(Coeficientes, u32)> = None;
+        for m in m_desde.max(1)..=m_hasta {
+            let n = (khz * p * m + referencia / 2) / referencia;
+            if n < u64::from(self.n_min) {
+                continue;
+            }
+            if n > u64::from(self.n_max) {
+                break;
+            }
+            let da = referencia * n / m / p;
+            if mejor.is_none_or(|(_, antes)| khz.abs_diff(da) < khz.abs_diff(u64::from(antes))) {
+                let c = Coeficientes { n: n as u32, fraccion: 0, m: m as u32, p: p as u32 };
+                mejor = Some((c, da.min(u64::from(u32::MAX)) as u32));
+            }
+        }
+        mejor
+    }
+
     /// Los coeficientes para `khz`, con la fracción de N que tienen los VPLL.
     pub fn calcular(&self, khz: u32) -> Option<Coeficientes> {
         let referencia = u64::from(self.referencia_khz);

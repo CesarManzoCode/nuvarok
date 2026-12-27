@@ -32,6 +32,7 @@ mod mem;
 mod modo;
 mod motor;
 mod ramas;
+mod relojes;
 mod sor;
 mod soporte;
 mod supervisor;

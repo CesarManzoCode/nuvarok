@@ -30,6 +30,7 @@ use crate::mem::{self, Vram};
 use crate::vpr;
 use crate::modo::{Canales, PUNTERO_MAXIMO};
 use crate::motor::Recursos;
+use crate::relojes::Perfiles;
 use crate::soporte::Soporte;
 use crate::vista::{Bufer, Vista};
 
@@ -134,6 +135,8 @@ struct Nvidia {
     copias: Option<Copias>,
     ventilador: Option<Ventilador>,
     guardia: Guardia,
+    /// Las tablas de relojes y tensión, leídas al primer cambio de perfil.
+    perfiles: Option<Perfiles>,
     regs: Registros,
     chip: Chip,
     bios: Bios,
@@ -199,6 +202,7 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
         copias,
         ventilador,
         guardia: Guardia::default(),
+        perfiles: None,
         regs,
         chip,
         bios,
@@ -450,6 +454,13 @@ impl Comun for Nvidia {
             }
             Err(f) => notas.push(format!("FALLO al poner en marcha la placa: {}", f.texto)),
         }
+        match vpr::abrir(&self.regs, &self.chip, &self.firmware) {
+            Ok(true) => notas.push(String::from("la memoria protegida (VPR) se abrió")),
+            Ok(false) => {}
+            Err(f) => notas.push(format!("FALLO al abrir la memoria protegida: {}", f.texto)),
+        }
+        // Los relojes volvieron a ser los del arranque.
+        self.perfiles = None;
         self.vista.reanudar(&mut s);
         self.guardia.olvidar();
         self.dormido = false;
@@ -769,12 +780,13 @@ impl ControladorVideo for Nvidia {
         }
     }
 
-    fn fijar_perfil(&mut self, _perfil: Perfil) -> Result<(), Fallo> {
-        Err(Fallo::no_soportado(if self.chip.familia >= Familia::Maxwell2 {
-            "cambiar los relojes: desde Maxwell 2 solo puede el firmware firmado, que no lo ofrece"
-        } else {
-            "cambiar los relojes: hace falta reentrenar la memoria y este módulo no lo hace"
-        }))
+    fn fijar_perfil(&mut self, perfil: Perfil) -> Result<(), Fallo> {
+        self.comprobar_presente()?;
+        if self.perfiles.is_none() {
+            self.perfiles = Some(Perfiles::leer(&self.regs, &self.bios, &self.chip, &self.dcb)?);
+        }
+        let Some(p) = self.perfiles.as_mut() else { return Ok(()) };
+        p.fijar(&self.regs, &self.bios, &self.chip, perfil).map_err(|f| f.en("cambiar los relojes"))
     }
 
     fn reiniciar(&mut self) -> Result<Vec<Suceso>, Fallo> {
@@ -817,6 +829,8 @@ impl ControladorVideo for Nvidia {
         self.vista = armada.vista;
         self.ventilador = Ventilador::de(&self.regs, &self.dcb);
         self.guardia = Guardia::default();
+        // Lo guardado del arranque anterior ya no vale.
+        self.perfiles = None;
         self.caido = false;
         let mut sucesos: Vec<Suceso> = notas.into_iter().map(Suceso::Aviso).collect();
         sucesos.push(Suceso::Recuperado { perdio_memoria: true });
