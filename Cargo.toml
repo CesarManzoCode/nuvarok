@@ -43,6 +43,7 @@ members = [
     "usuario/controladores-comun/usb-anfitrion",
     "usuario/controladores-comun/hid",
     "usuario/controladores-comun/ps2",
+    "usuario/controladores-comun/atom",
     "usuario/controladores-comun/pantalla",
     "usuario/controladores-comun/realtek",
     "usuario/controladores-comun/ethernet",

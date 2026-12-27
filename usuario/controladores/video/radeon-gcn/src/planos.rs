@@ -16,6 +16,9 @@ const CURSOR_ALFA: u32 = 0x2;
 const PRESCALE_OVL_CONTROL: u32 = 0x1a31;
 const ALPHA_CONTROL: u32 = 0x1abc;
 const DENORM_CONTROL: u32 = 0x1a50;
+/// Las superficies de 10 bits pueden saltarse la tabla de color.
+const GRPH_LUT_10BIT_BYPASS: u32 = 0x1a02;
+const SALTAR_TABLA: u32 = 1 << 8;
 
 /// Lado mayor del puntero.
 pub fn lado_cursor(dce: Dce) -> u32 {
@@ -50,9 +53,6 @@ pub struct Vista {
 
 /// Comprueba que la pantalla pueda leer así una superficie.
 pub fn comprobar_superficie(s: &Superficie) -> Result<(), Fallo> {
-    if !matches!(s.formato, FormatoPixel::Xrgb8888 | FormatoPixel::Argb8888) {
-        return Err(Fallo::no_soportado("mostrar 10 bits por color"));
-    }
     if s.paso % 256 != 0 || s.direccion % 256 != 0 || s.ancho == 0 || s.alto == 0 {
         return Err(Fallo::protocolo("la superficie no está alineada a 256 bytes"));
     }
@@ -75,8 +75,12 @@ pub fn poner(mmio: &Mmio, dce: Dce, crtc: u8, v: &Vista, modo: &Modo) {
     let b = base_crtc(dce, crtc);
     let s = &v.superficie;
     mmio.cambiar(b + reg::GRPH_UPDATE, 0, reg::GRPH_UPDATE_LOCK);
+    let formato = match s.formato {
+        FormatoPixel::Xrgb2101010 => reg::GRPH_FORMAT_ARGB2101010,
+        FormatoPixel::Xrgb8888 | FormatoPixel::Argb8888 => reg::GRPH_FORMAT_ARGB8888,
+    };
     mmio.escribir(b + reg::GRPH_CONTROL, reg::GRPH_DEPTH_32BPP
-        | reg::GRPH_FORMAT_ARGB8888 << reg::GRPH_FORMAT_SHIFT
+        | formato << reg::GRPH_FORMAT_SHIFT
         | reg::GRPH_ARRAY_LINEAR_ALIGNED << reg::GRPH_ARRAY_MODE_SHIFT);
     mmio.escribir(b + reg::GRPH_SWAP_CNTL, 0);
     mmio.escribir(b + reg::GRPH_FLIP_CONTROL, 0);
@@ -170,6 +174,13 @@ pub fn cargar_gama(mmio: &Mmio, dce: Dce, crtc: u8, gama: Option<&Gama>) {
     if dce != Dce::V6 {
         poner(ALPHA_CONTROL, CURSOR_ALFA);
     }
+}
+
+/// La tabla de color se indexa con 8 bits: una superficie de 10 la salta para
+/// no perder los dos bajos, salvo que haya una gama que aplicar.
+pub fn saltar_tabla(mmio: &Mmio, dce: Dce, crtc: u8, superficie: Option<&Superficie>, gama: Option<&Gama>) {
+    let saltar = gama.is_none() && superficie.is_some_and(|s| s.formato == FormatoPixel::Xrgb2101010);
+    mmio.cambiar(base_crtc(dce, crtc) + GRPH_LUT_10BIT_BYPASS, SALTAR_TABLA, if saltar { SALTAR_TABLA } else { 0 });
 }
 
 // --- Puntero ----------------------------------------------------------------------------

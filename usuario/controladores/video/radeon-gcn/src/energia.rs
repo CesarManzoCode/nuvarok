@@ -473,6 +473,18 @@ impl Energia {
         notas
     }
 
+    /// El reloj del motor más bajo que se puede llegar a poner, en kHz, para
+    /// que las marcas de agua de la pantalla no queden cortas. El de la
+    /// memoria no se cambia nunca.
+    pub fn reloj_minimo_del_motor(&self) -> Option<u32> {
+        let khz10 = match &self.gobierno {
+            Gobierno::Bios(r) => Some(r.reloj(Escalon::Bajo)),
+            Gobierno::Smc { .. } => self.tablas.dependencia.iter().map(|n| n.khz10).filter(|&k| k != 0).min(),
+            Gobierno::Ninguno(_) => None,
+        };
+        khz10.map(|k| k.saturating_mul(10))
+    }
+
     /// El reloj del motor que se puso, en kHz, si lo gobiernan las órdenes del BIOS.
     pub fn reloj_del_motor(&self) -> Option<u32> {
         match &self.gobierno {

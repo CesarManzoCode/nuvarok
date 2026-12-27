@@ -30,38 +30,75 @@ Oland, Hainan), Sea Islands (Bonaire, Hawaii, Kaveri, Kabini, Mullins), Volcanic
 | `chip`, `reg`, `mmio`, `microcodigo` | los chips, sus registros y los archivos de firmware |
 | `bios`, `tablas`, `ordenes` | el BIOS de video ([video-atom](video-atom.md)), sus tablas y sus órdenes |
 | `memoria` | memoria de video, GART y controlador de memoria (GMC 6 a 8) |
-| `salidas`, `modo`, `planos`, `pll`, `audio` | conectores, DisplayPort, tuberías, imagen, puntero, gama y HDMI (DCE 6 a 11.2) |
+| `salidas`, `modo`, `planos`, `pll` | conectores, DisplayPort, tuberías, imagen, puntero y gama (DCE 6 a 11.2) |
+| `color`, `eleccion` | cómo van los píxeles por el cable y con qué color se puede cada modo |
+| `ancho` | ancho de banda de la pantalla y marcas de agua |
+| `concentrador` | varios monitores por un DisplayPort (MST) |
+| `audio` | paquetes de información y sonido por HDMI y DisplayPort |
 | `pantallas` | qué muestra cada salida y cómo pasa de un estado a otro |
 | `ih` | interrupciones |
-| `energia` | sensores, relojes, voltajes, ventilador, PCIe y compuertas de reloj |
+| `energia` | sensores, relojes, voltajes, reparto del SMU y del SMC, ventilador, PCIe y compuertas de reloj |
 | `video` | decodificación (UVD) y codificación (VCE y UVD) |
-| `motores`, `copias`, `gfx` | las colas: la de copias y la gráfica (RLC y CP) |
+| `fabrica`, `fabrica_datos` | valores de fábrica, mosaico, reparto del rasterizado y estado limpio |
+| `motores`, `copias`, `gfx`, `computo` | las colas: copias, gráfica (RLC y CP) y cómputo (MEC) |
+| `anillo`, `pm4` | los anillos y qué paquetes puede mandar un programa |
+| `dibujo` | triángulos con sombreadores de GCN, para el servicio y los programas |
+| `reinicio` | reinicio de la gráfica entera |
 | `smu` | la carga de microcódigo por el SMU en Volcanic Islands y Polaris |
 | `clientes` | los espacios de los programas y sus trabajos |
 | `controlador_video` | lo que ve el servicio |
 
+### Arranque y pantalla
 - Al arrancar lee lo que dejó el firmware (tiempos, imagen, codificador, transmisor) y
   no lo cambia. Si la gráfica no está en marcha (una segunda tarjeta) la arranca con
   `ASIC_Init`.
 - Un cambio entra entero o se vuelve a lo anterior. La salida que dejó el firmware se
   enciende de nuevo antes de repartir PLL, porque no se sabe cuál usa.
-- Modos declarados por el monitor o el del firmware, a 8 bits RGB: DisplayPort y eDP
-  (entrenamiento de la biblioteca [video-pantalla](video-pantalla.md)), HDMI hasta 340 MHz,
-  DVI de uno o dos enlaces, VGA y LVDS. Puntero, gama, frecuencia variable en
-  DisplayPort (DCE 8 en adelante), brillo del panel, sonido por HDMI de una salida.
+- Modos declarados por el monitor o el del firmware, progresivos y entrelazados:
+  DisplayPort y eDP (entrenamiento de la biblioteca
+  [video-pantalla](video-pantalla.md)), HDMI, DVI de uno o dos enlaces, VGA y LVDS.
+- Color: 8 o 10 bits, RGB o YCbCr 4:4:4 y 4:2:2, 4:2:0 solo por HDMI en Polaris y Vega M;
+  BT.601, 709 y 2020; HDR (PQ y HLG) con sus metadatos. Con cero bits y codificación
+  automática se elige lo mejor que quepa; lo pedido expresamente se cumple o se rechaza.
+- HDMI hasta 340 MHz, y hasta 600 MHz con aleatorización (SCDC) en Polaris y Vega M.
+- Sonido por HDMI y por DisplayPort, de una salida a la vez.
+- MST (`Capacidades::mst`): cada puerto con monitor es un conector (`rama`). El enlace se
+  entrena una vez, cada monitor usa un codificador digital y una tubería y se reparten las
+  63 ranuras; lo que no cabe se rechaza. El conector del concentrador figura desconectado.
+  Si el firmware tenía encendido un monitor por el concentrador, se apaga la primera vez
+  que se piden los conectores, para ponerlo en varios flujos; al devolver las pantallas
+  como estaban, vuelve. Los avisos del concentrador se miran una vez por segundo.
+- El ancho de banda sale de los canales de memoria y los relojes del arranque; la tubería
+  que no cabe holgada pide con urgencia desde una línea antes.
+- Plano principal (XRGB8888 y XRGB2101010), puntero, gama, frecuencia variable en
+  DisplayPort (DCE 8 en adelante), brillo del panel.
 - Interrupciones de blanqueo y enchufe por MSI o línea; sin ellas sondea.
+
+### Colas y dibujo
 - Copias y rellenos en todas: DMA en Southern Islands (sin firmware) y SDMA desde Sea
   Islands.
 - Cola gráfica en todas: RLC y CP (PFP, ME, CE) con `amdgpu/<chip>_{rlc,pfp,me,ce}.bin`
-  (en Polaris se prefieren los `_2`). En Volcanic Islands y Polaris el microcódigo de las
-  dos colas lo carga el SMU, al que antes se le arranca su firmware
-  (`amdgpu/<chip>_smc*.bin`); sin él no hay colas y se dice.
-- Cada programa tiene su espacio de direcciones (hasta 15) y manda órdenes a
-  `Motor::Copias`, `Motor::Graficos` o `Motor::Computo` (los dos por la cola gráfica).
-- Una cola que deja de avanzar se reinicia sola; los trabajos que tenía fallan.
+  (en Polaris se prefieren los `_2`). Antes se ponen los valores de fábrica del chip, las
+  tablas de mosaico, el reparto del rasterizado entre los bloques presentes y el estado
+  limpio (`CLEAR_STATE`).
+- Cola de cómputo: el segundo anillo en Southern Islands; desde Sea Islands, una cola del
+  MEC (`amdgpu/<chip>_mec.bin`, y `_mec2` donde lo pide).
+- En Volcanic Islands y Polaris el microcódigo de las colas lo carga el SMU, al que antes
+  se le arranca su firmware (`amdgpu/<chip>_smc*.bin`); sin él no hay colas y se dice.
+- Dibujo: triángulos indexados con profundidad, recorte, mezcla y textura, con
+  sombreadores incluidos en binario para GCN 1 y 2 y para GCN 3 y 4 (su fuente va al
+  lado) o con los del programa. Con él `operar` mezcla, escala y convierte.
+- Una cola que deja de avanzar se reinicia sola y los trabajos que tenía fallan. Si no
+  vuelve, en las tarjetas se reinicia el chip entero por el espacio de configuración y se
+  levanta todo otra vez, con las pantallas; la memoria de video se pierde y se avisa.
+
+### Energía
 - Suspender y reanudar: apaga salidas y motores, guarda la tabla del GART, vuelve a
-  arrancar la gráfica si perdió la energía y lo dice.
-- Temperatura en todos y vueltas del ventilador donde hay tacómetro o PWM legible.
+  arrancar la gráfica si perdió la energía y lo dice. Los concentradores se vuelven a
+  abrir y sus conectores conservan el número. El reinicio de toda la gráfica hace lo
+  mismo: repone la memoria de UVD y VCE, las compuertas, el perfil pedido y el
+  ventilador al chip.
+- Temperatura en todos y ventilador donde hay tacómetro o PWM legible.
 
 ## Video comprimido
 
@@ -93,8 +130,9 @@ Oland, Hainan), Sea Islands (Bonaire, Hawaii, Kaveri, Kabini, Mullins), Volcanic
 
 - **De fábrica** no se cambia ningún voltaje ni se toca el ventilador: relojes y voltajes
   se gobiernan desde que se pide un perfil.
-- **Relojes**: en Carrizo y Stoney reparte su SMU y el perfil le pone los niveles. En
-  Southern y Sea Islands, las órdenes del BIOS (`SetEngineClock`, `SetVoltage`) con los
+- **Relojes**: en Carrizo y Stoney reparte su SMU, y en Kaveri, Kabini y Mullins su SMC
+  (`energia/dpm_kv.rs`); el perfil le pone los niveles. En Southern y Sea Islands con
+  tarjeta, las órdenes del BIOS (`SetEngineClock`, `SetVoltage`) con los
   niveles de PowerPlay; en automático sube al haber trabajo y baja tras unos segundos sin
   él. El voltaje solo se cambia donde se puede releer (Sea Islands con tarjeta), nunca
   por encima del máximo de la tabla de la placa, antes que el reloj al subir y después al
@@ -123,8 +161,7 @@ Oland, Hainan), Sea Islands (Bonaire, Hawaii, Kaveri, Kabini, Mullins), Volcanic
   escriben en memoria, registros de contexto y de sombreadores, y tipo de primitiva, de
   índice y número de instancias. No se admiten órdenes indirectas, cargas de registros,
   `CLEAR_STATE`, `CP_DMA`/`DMA_DATA` ni `COPY_DATA`.
-- El programa pone todo el estado que usa (no hay estado de fábrica) y sus superficies son
-  lineales: no se cargan las tablas de mosaico.
+- Cada trabajo parte del estado limpio y pone lo que necesite distinto.
 - Las órdenes se copian a una zona que el programa no puede escribir y se revisan ahí.
 
 ## Se toca libremente
@@ -145,36 +182,36 @@ con su fuente.
 ## Lo que falta
 Cada punto contesta `NoSoportado` (o no se anuncia en `Capacidades`).
 
-- **Dibujo del sistema**: `dibujar` (no hay sombreadores propios de GCN ni el estado de
-  la tubería gráfica), y mezcla, escala y conversión en `operar`.
-- **Cola gráfica**: sin MEC (colas de cómputo aparte), sin los valores de fábrica por
-  chip, tablas de mosaico, reparto de motores de rasterizado, `CLEAR_STATE` ni ahorro de
-  energía del bloque.
 - **Video comprimido**: MJPEG, VP9 y H.264 SVC no se anuncian. H.264 entrelazado solo se
   decodifica; no se codifica con cuadros B, varias referencias, escala ni desde P010, y la
   tasa supone 30 cuadros por segundo. Ningún trabajo de video es asíncrono y no se
   espera solo a lo que un programa tenga en las colas sobre los mismos búferes.
 - **Energía**:
-  - No se arman las tablas del SMC: Tonga, Fiji, Topaz, Polaris y Vega M con tarjeta
-    propia quedan a los relojes de arranque, y `fijar_perfil` de ahorro o rendimiento
-    contesta `NoSoportado`. En Southern y Sea Islands el reloj de la memoria no se cambia
-    y no hay reparto por el SMC.
-  - Kaveri, Kabini y Mullins: solo ahorro (bajar el reloj); no se sube porque su voltaje
-    lo lleva el SMU, cuyo reparto no se arma.
+  - No se arman las tablas del SMC de las tarjetas: Tonga, Fiji, Topaz, Polaris y Vega M
+    quedan a los relojes de arranque, y `fijar_perfil` de ahorro o rendimiento contesta
+    `NoSoportado`. En Southern y Sea Islands con tarjeta no hay reparto por el SMC ni
+    cambia el reloj de la memoria.
+  - Kaveri, Kabini y Mullins: sin los niveles de UVD y VCE en la tabla del SMC, sin
+    reparto del puente norte ni sueño profundo.
   - Los topes de potencia y corriente se informan y no se programan; el trait no tiene
     cómo cambiar topes ni curva.
   - Compuertas de reloj y de energía de los bloques de gráficos, SDMA (desde Sea
     Islands), UVD, VCE y enlace PCIe; anchura del enlace y ASPM.
   - No se reprograma el reloj del bloque de pantalla: un modo que lo pase se rechaza.
-- **Pantalla**: planos superpuestos, escala, matriz de color, HDR, 10 bits, YCbCr,
-  4096 entradas de gama, HDMI 2.0 (más de 340 MHz), sonido por DisplayPort, MST, DSC,
-  modos entrelazados, espectro ensanchado, reparto calculado del ancho de banda (se pide
-  urgencia máxima siempre).
 - **Ventilador tras una caída**: si el programa muere por una excepción de memoria (sin
   pánico) con la curva tomada, nadie lo devuelve; al volver a abrir se avisa que está en
   ciclo fijo y se deja así.
-- **Reinicio**: se reinician las colas (la de copias y la gráfica, por separado) y las
-  interrupciones, y se vuelven a encender las salidas; no hay reinicio de toda la gráfica.
+- **Planos superpuestos** (`superpuestos: 0`): de la capa `OVL` de cada tubería no hay
+  ninguna secuencia publicada, y la tubería extra de Carrizo y Stoney va debajo del plano
+  principal, no encima como pide la familia. El servicio compone.
+- **DSC**: el bloque de pantalla de estos chips no comprime; un modo que solo entre
+  comprimido se rechaza.
+- **Pantalla**: escala y giro, matriz de color, 12 bits, 4096 entradas de gama, 4:2:0 por
+  DisplayPort, espectro ensanchado.
+- **A través de un concentrador**: I²C del monitor, frecuencia variable, colorimetría por
+  VSC y cambiar el brillo.
+- **Reinicio**: las gráficas integradas no tienen reinicio de chip entero; una cola que no
+  vuelve sola queda fuera hasta reiniciar el equipo.
 
 ## Pruebas
 Las de `probar` en el aparato: BIOS, avance de cada tubería, temperatura, relleno y

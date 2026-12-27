@@ -10,12 +10,19 @@
 //! | `ordenes` | las órdenes del BIOS para relojes, codificadores y enlaces |
 //! | `memoria` | memoria de video, GART y búferes |
 //! | `salidas` | conectores, detección, I²C, AUX y enlace DisplayPort |
-//! | `modo`, `planos`, `audio` | tuberías, imagen, puntero, gama y sonido |
+//! | `ancho` | ancho de banda de memoria y marcas de agua de la pantalla |
+//! | `modo`, `planos`, `color` | tuberías, imagen, puntero, gama y formato de salida |
+//! | `concentrador` | varios monitores por un conector DisplayPort (MST) |
+//! | `audio` | paquetes de información y sonido por HDMI y DisplayPort |
+//! | `eleccion` | con qué color se puede encender cada modo |
 //! | `pantallas` | qué muestra cada salida y cómo cambia |
 //! | `ih` | interrupciones |
 //! | `energia` | temperatura y ventilador |
-//! | `motores`, `copias`, `gfx` | las colas: la de copias y la gráfica |
+//! | `fabrica`, `fabrica_datos` | lo que la gráfica necesita antes de recibir órdenes |
+//! | `motores`, `copias`, `gfx`, `computo` | las colas: copias, gráfica y cómputo |
+//! | `anillo`, `pm4` | los anillos de órdenes y sus paquetes |
 //! | `clientes` | los espacios de los programas y sus órdenes |
+//! | `dibujo` | triángulos con sombreadores, para el servicio y los programas |
 //! | `smu` | la carga de microcódigo en Volcanic Islands y Polaris |
 //! | `video` | decodificación (UVD) y codificación (VCE y UVD) |
 //! | `controlador_video` | lo que ve el servicio |
@@ -25,13 +32,22 @@
 
 extern crate alloc;
 
+mod anillo;
+mod ancho;
 mod audio;
 mod bios;
 mod chip;
 mod clientes;
+mod color;
+mod computo;
+mod concentrador;
 mod controlador_video;
 mod copias;
+mod dibujo;
+mod eleccion;
 mod energia;
+mod fabrica;
+mod fabrica_datos;
 mod gfx;
 mod ih;
 mod memoria;
@@ -43,7 +59,9 @@ mod ordenes;
 mod pantallas;
 mod planos;
 mod pll;
+mod pm4;
 mod reg;
+mod reinicio;
 mod salidas;
 mod smu;
 mod tablas;

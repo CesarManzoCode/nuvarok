@@ -28,6 +28,8 @@ const SMC_INDICE_VI_INTEGRADA: u32 = 0x180;
 pub struct Mmio {
     registros: Registros,
     smc: u32,
+    /// Los timbres de las colas (BAR 2 de Sea Islands en adelante).
+    timbres: Option<Registros>,
 }
 
 /// El BAR de registros según la familia.
@@ -55,7 +57,36 @@ impl Mmio {
         }
         // Los registros no admiten combinar escrituras.
         memoria.cache(Cache::SinCache).con(&format!("MemoriaCache(BAR {numero})"))?;
-        Ok(Mmio { registros: Registros::de(memoria, largo)?, smc })
+        let timbres = if chip.familia() == Familia::Si { None } else { Mmio::abrir_timbres(aparato).ok() };
+        Ok(Mmio { registros: Registros::de(memoria, largo)?, smc, timbres })
+    }
+
+    /// Sin ellos la gráfica anda igual, pero sin cola de cómputo.
+    fn abrir_timbres(aparato: &Aparato) -> Result<Registros, Fallo> {
+        let (memoria, tamano) = aparato.bar(2).con("AparatoBar(2)")?;
+        let memoria = memoria.ok_or_else(|| Fallo::protocolo("el BAR 2 de timbres es de puertos de E/S"))?;
+        let largo = usize::try_from(tamano).map_err(|_| Fallo::protocolo("el BAR 2 de timbres no cabe"))?;
+        if largo < 4096 {
+            return Err(Fallo::protocolo("el BAR 2 de timbres es demasiado chico"));
+        }
+        memoria.cache(Cache::SinCache).con("MemoriaCache(BAR 2)")?;
+        Registros::de(memoria, largo)
+    }
+
+    pub fn hay_timbres(&self) -> bool {
+        self.timbres.is_some()
+    }
+
+    /// Toca el timbre `numero` (de 32 bits). `false` si no hay timbres.
+    pub fn timbre(&self, numero: u32, valor: u32) -> bool {
+        let en = (numero as usize).saturating_mul(4);
+        match &self.timbres {
+            Some(t) if en.saturating_add(4) <= t.largo() => {
+                t.escribir32(en, valor);
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Si el registro está en el BAR, su desplazamiento en bytes.
