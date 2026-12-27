@@ -3,7 +3,7 @@ id: ctl-sonido-intel-dsp
 tipo: declaracion
 capa: pieza
 codigo: usuario/controladores/sonido/intel-dsp
-depende_de: [biblioteca, controlador, codec-hda, sof, soundwire, codecs-soc, ctl-sonido-hda]
+depende_de: [biblioteca, controlador, codec-hda, hda-comun, sof, soundwire, codecs-soc]
 decisiones: [D-011, D-029, D-035, D-061]
 errores: [E-314]
 zonas_protegidas: []
@@ -16,7 +16,7 @@ zonas_protegidas: []
 El audio de los Intel con DSP (de Apollo Lake a Panther Lake) con el firmware
 SOF. Toma el aparato PCI entero por su identificador, así que no compite con
 [ctl-sonido-hda](ctl-sonido-hda.md), que sirve a los demás; comparte con él el
-código del controlador HD Audio incluyendo sus archivos (no los de la tarjeta).
+controlador HD Audio ([hda-comun](hda-comun.md)).
 
 Elige solo: usa el DSP si la clase es 0x0401, si la tabla NHLT describe
 micrófonos digitales o I²S, si no hay códec HD Audio que no sea el de la

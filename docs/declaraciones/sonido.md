@@ -3,14 +3,14 @@ id: sonido
 tipo: declaracion
 capa: pieza
 codigo: usuario/sonido
-depende_de: [comun, biblioteca, aparatos, administrador, programas, llamadas, energia, video, controlador, catalogo, codec-hda, ctl-sonido-hda]
+depende_de: [comun, biblioteca, aparatos, administrador, programas, llamadas, energia, video, controlador, catalogo, codec-hda, ctl-sonido-hda, hda-comun]
 decisiones: [D-011, D-012, D-021, D-029, D-030, D-035, D-045, D-052, D-059, D-061]
 errores: [E-009, E-023, E-045, E-046, E-186, E-187, E-188, E-189, E-190, E-288, E-314]
 zonas_protegidas:
-  - ruta: usuario/controladores/sonido/hda/src/controlador_hda.rs#reiniciar
+  - ruta: usuario/controladores-comun/hda/src/controlador_hda.rs#reiniciar
     huella: ""
     motivo: "Orden de reinicio del controlador: CORB, RIRB e interrupciones apagados, CRST en 0 y esperar a que lea 0, CRST en 1 y esperar a que lea 1, esperar a los códecs (STATESTS) y recién entonces encender UNSOL. Cambiar el orden deja códecs sin avisar o respuestas que llegan a un CORB y un RIRB que todavía no están armados."
-  - ruta: usuario/controladores/sonido/hda/src/flujo.rs#actualizar
+  - ruta: usuario/controladores-comun/hda/src/flujo.rs#actualizar
     huella: ""
     motivo: "Mantiene la posición del DMA, cuenta los vacíos, pone a cero lo ya sonado (detrás de la guarda), devuelve la escritura delante del DMA en un límite de cuadro tras un vacío y detecta el DMA atascado. Si se limpia delante de la guarda se pisa lo que el FIFO del controlador todavía está trayendo; si no se limpia, un cliente atrasado produce un eco del búfer; si la escritura queda en medio de un cuadro, los canales se cruzan (E-190)."
   - ruta: usuario/sonido/src/mezcla.rs#mezclar
@@ -22,7 +22,7 @@ zonas_protegidas:
   - ruta: usuario/controladores-comun/codec-hda/src/ruta.rs#aplicar_volumen
     huella: ""
     motivo: "Tope de volumen: el amplificador que lleva el volumen nunca pasa de 0 dB (el valor crudo máximo es el desplazamiento del amplificador) y los demás van a 0 dB. Subir el tope deja pasar ganancia positiva a los audífonos y altavoces de César."
-  - ruta: usuario/controladores/sonido/hda/src/memoria_dma.rs#vaciar_cache
+  - ruta: usuario/controladores-comun/hda/src/memoria_dma.rs#vaciar_cache
     huella: ""
     motivo: "El DMA del controlador no se supone coherente con la caché del procesador (el aparato puede ir sin espionaje): lo que se escribe para el aparato se vacía de la caché después, y lo que el aparato escribió se invalida antes de leerlo. Quitarlo hace que el aparato lea muestras viejas o que se lea una respuesta vieja del RIRB."
 ---

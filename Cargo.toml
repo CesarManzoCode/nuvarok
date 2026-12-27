@@ -32,6 +32,7 @@ members = [
     "usuario/catalogo",
     "usuario/controladores-comun/codec-hda",
     "usuario/controladores-comun/usb-midi",
+    "usuario/controladores-comun/hda",
     # Los módulos de controlador: usuario/controladores/<familia>/<nombre>.
     "usuario/controladores/*/*",
     # Lo que comparten varios módulos de una familia.
@@ -121,6 +122,9 @@ members = [
     "usuario/huella",
     "usuario/controladores-comun/lector-huella",
     "usuario/controladores-comun/intel-wifi",
+    "usuario/controladores-comun/soundwire",
+    "usuario/controladores-comun/sof",
+    "usuario/controladores-comun/codecs-soc",
 ]
 
 [workspace.package]

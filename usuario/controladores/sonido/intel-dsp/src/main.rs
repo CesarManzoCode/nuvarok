@@ -8,19 +8,6 @@
 
 extern crate alloc;
 
-#[path = "../../hda/src/controlador_hda.rs"]
-mod controlador_hda;
-#[path = "../../hda/src/enlace.rs"]
-mod enlace;
-#[path = "../../hda/src/flujo.rs"]
-mod flujo;
-#[path = "../../hda/src/memoria_dma.rs"]
-mod memoria_dma;
-#[path = "../../hda/src/rarezas.rs"]
-mod rarezas;
-#[path = "../../hda/src/registros.rs"]
-mod registros;
-
 mod arranque;
 mod dai;
 mod eleccion;
@@ -44,6 +31,7 @@ use codec_hda::verbos::{NODO_RAIZ, P_VENDEDOR};
 use controlador::familias::sonido::{Componente, Sonido};
 use controlador::pci::Registros;
 use controlador::{Contexto, Fallo, Regla};
+use hda_comun::{controlador_hda, enlace, flujo, memoria_dma, registros};
 
 /// El BAR de los registros y la memoria del DSP.
 const BAR_DSP: u32 = 4;

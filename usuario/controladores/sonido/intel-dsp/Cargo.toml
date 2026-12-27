@@ -15,6 +15,7 @@ bench = false
 biblioteca = { path = "../../../biblioteca" }
 controlador = { path = "../../../controlador" }
 codec-hda = { path = "../../../controladores-comun/codec-hda" }
+hda-comun = { path = "../../../controladores-comun/hda" }
 sof = { path = "../../../controladores-comun/sof" }
 soundwire = { path = "../../../controladores-comun/soundwire" }
 codecs-soc = { path = "../../../controladores-comun/codecs-soc" }
