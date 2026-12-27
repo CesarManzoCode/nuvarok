@@ -59,6 +59,10 @@ pub trait Sesion {
     fn recoger(&mut self, regs: &dyn Registros) -> R<Codificado>;
     /// Las órdenes que la cierran.
     fn cierre(&mut self) -> Vec<u32>;
+    /// La lleva el VCE de Vega y no el motor que decodifica.
+    fn del_vce(&self) -> bool {
+        false
+    }
 }
 
 pub struct Codificador {
@@ -116,6 +120,9 @@ impl Codificador {
         pedido: Pedido,
     ) -> R<Codificador> {
         let Pedido { h265, ancho, alto, diez, control } = pedido;
+        if generacion == Generacion::Uvd7 && (!h265 || diez) {
+            return Err(Falla::nueva("video: UVD 7 solo codifica H.265 de 8 bits"));
+        }
         let minimo = if h265 { 130 } else { 128 };
         if ancho < minimo || alto < 128 || ancho > ANCHO_MAXIMO || alto > ALTO_MAXIMO || ancho % 2 != 0 || alto % 2 != 0 {
             return Err(Falla::nueva(format!(
@@ -244,15 +251,22 @@ impl Sesion for Codificador {
 
     fn recoger(&mut self, regs: &dyn Registros) -> R<Codificado> {
         invalidar_hdp(regs);
-        // La respuesta: si salió bien, hasta dónde escribió y desde dónde.
         let palabra = |i: usize| sacar32(&self.respuesta, i * 4);
-        let (estado, hasta, desde) = (palabra(1), palabra(6), palabra(8));
+        // Hasta dónde escribió y desde dónde; UVD 7 lo dice con otro reparto y
+        // su estado es cero cuando salió bien.
+        let (mal, hasta, desde) = if self.ajustes.generacion == Generacion::Uvd7 {
+            (palabra(3) != 0, palabra(6), palabra(9))
+        } else {
+            (palabra(1) == 0, palabra(6), palabra(8))
+        };
         let largo = hasta.saturating_sub(desde) as usize;
-        if estado == 0 || largo == 0 || largo > self.salida.largo() {
+        if mal || largo == 0 || largo > self.salida.largo() {
             // Lo que se daba por referencia no sirve.
             self.pedir_clave = true;
             return Err(Falla::nueva(format!(
-                "video: el codificador no entregó el cuadro (estado {estado:#x}, de {desde:#x} a {hasta:#x}, búfer de {:#x})",
+                "video: el codificador no entregó el cuadro (respuesta {:#x} y {:#x}, de {desde:#x} a {hasta:#x}, búfer de {:#x})",
+                palabra(1),
+                palabra(3),
                 self.salida.largo()
             )));
         }

@@ -1,6 +1,7 @@
-//! Los búferes de órdenes del codificador de VCN 1 a 4: paquetes de largo,
-//! identificador y cuerpo. Lo que cambia entre generaciones son algunos
-//! identificadores y campos de más.
+//! Los búferes de órdenes del codificador de VCN 1 a 4 y del codificador H.265
+//! de UVD 7: paquetes de largo, identificador y cuerpo. Lo que cambia entre
+//! generaciones son algunos identificadores y campos de más; el de UVD 7, que
+//! va en `uvd`, numera todo distinto.
 //!
 //! Codifica cuadros progresivos I y P con una referencia, H.264 (Main) y H.265
 //! (Main y Main 10), sin pre-codificación ni mapas de calidad.
@@ -42,10 +43,25 @@ const H264_FILTRO: u32 = 0x0020_0004;
 /// Instrucciones de la plantilla de cabecera de rebanada.
 const FIN: u32 = 0;
 const COPIAR: u32 = 1;
-const H265_PRIMERA: u32 = 0x0001_0001;
-const H265_SEGMENTO: u32 = 0x0001_0002;
-const H265_CUANTIZADOR: u32 = 0x0001_0003;
-const H265_FIN_DE_DEPENDIENTE: u32 = 0x0001_0000;
+
+/// Cómo se numeran las instrucciones de una cabecera H.265.
+#[derive(Clone, Copy)]
+struct Instrucciones265 {
+    copiar: u32,
+    primera: u32,
+    segmento: u32,
+    fin_de_dependiente: u32,
+    cuantizador: u32,
+}
+
+const DE_VCN: Instrucciones265 = Instrucciones265 {
+    copiar: COPIAR,
+    primera: 0x0001_0001,
+    segmento: 0x0001_0002,
+    fin_de_dependiente: 0x0001_0000,
+    cuantizador: 0x0001_0003,
+};
+const DE_UVD: Instrucciones265 = Instrucciones265 { copiar: 2, primera: 3, segmento: 4, fin_de_dependiente: 1, cuantizador: 5 };
 const H264_PRIMER_BLOQUE: u32 = 0x0002_0000;
 const H264_CUANTIZADOR: u32 = 0x0002_0001;
 const PALABRAS_DE_PLANTILLA: usize = 16;
@@ -262,6 +278,9 @@ fn tasa_de_cuadro(o: &mut Ordenes, a: &Ajustes) {
 
 /// Lo que abre la sesión en el firmware.
 pub fn iniciar(a: &Ajustes, m: &Memoria, numero: u32) -> Vec<u32> {
+    if a.generacion == Generacion::Uvd7 {
+        return uvd::iniciar(a, m, numero);
+    }
     let mut o = Ordenes::nuevas(a, m, numero, false);
     o.orden(INICIAR);
     let mut forma = alloc::vec![
@@ -305,14 +324,16 @@ pub fn iniciar(a: &Ajustes, m: &Memoria, numero: u32) -> Vec<u32> {
 /// La cabecera de rebanada como la completa el firmware: tramos que copia tal
 /// cual y campos que pone él.
 struct Plantilla {
+    /// El número de la instrucción de copiar un tramo.
+    de_copiar: u32,
     palabras: Vec<u32>,
     pasos: Vec<(u32, u32)>,
     tramo: Escritor,
 }
 
 impl Plantilla {
-    fn nueva() -> Plantilla {
-        Plantilla { palabras: Vec::new(), pasos: Vec::new(), tramo: Escritor::nuevo() }
+    fn nueva(de_copiar: u32) -> Plantilla {
+        Plantilla { de_copiar, palabras: Vec::new(), pasos: Vec::new(), tramo: Escritor::nuevo() }
     }
 
     /// Cierra el tramo que se venía escribiendo; cada uno empieza palabra.
@@ -324,7 +345,7 @@ impl Plantilla {
             p[..t.len()].copy_from_slice(t);
             self.palabras.push(u32::from_be_bytes(p));
         }
-        self.pasos.push((COPIAR, bits));
+        self.pasos.push((self.de_copiar, bits));
     }
 
     fn firmware(&mut self, instruccion: u32) {
@@ -342,7 +363,7 @@ impl Plantilla {
 }
 
 fn cabecera_h264(c: &Cuadro) -> Vec<u32> {
-    let mut t = Plantilla::nueva();
+    let mut t = Plantilla::nueva(COPIAR);
     // Tipo de unidad y su importancia: 5 (IDR) o 1.
     t.tramo.bits(8, if c.clave { 0x65 } else { 0x41 });
     t.copiar();
@@ -371,21 +392,21 @@ fn cabecera_h264(c: &Cuadro) -> Vec<u32> {
     t.terminar()
 }
 
-fn cabecera_h265(c: &Cuadro) -> Vec<u32> {
-    let mut t = Plantilla::nueva();
+fn cabecera_h265(c: &Cuadro, i: Instrucciones265) -> Vec<u32> {
+    let mut t = Plantilla::nueva(i.copiar);
     // IDR_W_RADL (19) o TRAIL_R (1), capa 0 y temporal 0.
     let tipo = if c.clave { 19 } else { 1 };
     t.tramo.bits(16, tipo << 9 | 1);
     t.copiar();
-    t.firmware(H265_PRIMERA);
+    t.firmware(i.primera);
     if c.clave {
         // no_output_of_prior_pics.
         t.tramo.bit(0);
     }
     t.tramo.ue(0);
     t.copiar();
-    t.firmware(H265_SEGMENTO);
-    t.firmware(H265_FIN_DE_DEPENDIENTE);
+    t.firmware(i.segmento);
+    t.firmware(i.fin_de_dependiente);
     t.tramo.ue(if c.clave { 2 } else { 1 });
     if !c.clave {
         t.tramo.bits(BITS_DE_CUENTA, c.cuenta);
@@ -396,7 +417,7 @@ fn cabecera_h265(c: &Cuadro) -> Vec<u32> {
         t.tramo.ue(0);
     }
     t.copiar();
-    t.firmware(H265_CUANTIZADOR);
+    t.firmware(i.cuantizador);
     // slice_loop_filter_across_slices_enabled.
     t.tramo.bit(1);
     t.copiar();
@@ -442,6 +463,9 @@ fn contexto(o: &mut Ordenes, a: &Ajustes, m: &Memoria) {
 
 /// Las órdenes de un cuadro.
 pub fn codificar(a: &Ajustes, m: &Memoria, c: &Cuadro, numero: u32) -> Vec<u32> {
+    if a.generacion == Generacion::Uvd7 {
+        return uvd::codificar(a, m, c, numero);
+    }
     let v2 = a.desde(Generacion::V2);
     let v3 = a.desde(Generacion::V3);
     // La imagen que se escribe y la que se lee se turnan.
@@ -493,7 +517,7 @@ pub fn codificar(a: &Ajustes, m: &Memoria, c: &Cuadro, numero: u32) -> Vec<u32> 
         o.paquete(H264_FILTRO, &[0, 0, 0, 0, 0]);
     }
 
-    let cabecera = if a.h265 { cabecera_h265(c) } else { cabecera_h264(c) };
+    let cabecera = if a.h265 { cabecera_h265(c, DE_VCN) } else { cabecera_h264(c) };
     o.paquete(if v2 { 0xb } else { 0xa }, &cabecera);
 
     let ([la, lb], [ca, cb]) = (direccion(c.luz), direccion(c.color));
@@ -554,7 +578,143 @@ pub fn codificar(a: &Ajustes, m: &Memoria, c: &Cuadro, numero: u32) -> Vec<u32> 
 
 /// Lo que cierra la sesión.
 pub fn cerrar(a: &Ajustes, m: &Memoria, numero: u32) -> Vec<u32> {
+    if a.generacion == Generacion::Uvd7 {
+        return uvd::cerrar(a, m, numero);
+    }
     let mut o = Ordenes::nuevas(a, m, numero, false);
     o.orden(CERRAR);
     o.cerrar()
+}
+
+/// El codificador H.265 de UVD 7, en su anillo aparte.
+mod uvd {
+    use alloc::vec::Vec;
+
+    use super::*;
+
+    const SESION: u32 = 0x1;
+    const TAREA: u32 = 0x2;
+    const FORMA: u32 = 0x3;
+    const CAPAS: u32 = 0x4;
+    const CAPA: u32 = 0x5;
+    const REBANADAS: u32 = 0x6;
+    const VARIOS: u32 = 0x7;
+    const TASA_DE_SESION: u32 = 0x8;
+    const TASA_DE_CAPA: u32 = 0x9;
+    const TASA_DE_CUADRO: u32 = 0xa;
+    const CABECERA: u32 = 0xb;
+    const PARAMETROS: u32 = 0xc;
+    const CALIDAD: u32 = 0xd;
+    const FILTRO: u32 = 0xe;
+    const REFRESCO: u32 = 0xf;
+    const CONTEXTO: u32 = 0x10;
+    const SALIDA: u32 = 0x11;
+    const RETORNO: u32 = 0x12;
+    const INICIAR: u32 = 0x0800_0001;
+    const CERRAR: u32 = 0x0800_0002;
+    const CODIFICAR: u32 = 0x0800_0003;
+    const INICIAR_TASA: u32 = 0x0800_0004;
+    const INICIAR_NIVEL_DE_TASA: u32 = 0x0800_0005;
+    const MODO_RAPIDO: u32 = 0x0800_0006;
+    /// La interfaz 1.1.
+    const INTERFAZ: u32 = 1 << 16 | 1;
+
+    fn nuevas(m: &Memoria, numero: u32, con_respuesta: bool) -> Ordenes {
+        let mut o = Ordenes { p: Vec::new(), total: 0, tarea: 0 };
+        let [alta, baja] = direccion(m.sesion);
+        o.paquete(SESION, &[0, INTERFAZ, alta, baja]);
+        o.total = 0;
+        o.tarea = o.p.len() + 2;
+        o.paquete(TAREA, &[0, numero, u32::from(con_respuesta)]);
+        o
+    }
+
+    fn tasa_de_cuadro(o: &mut Ordenes, a: &Ajustes) {
+        let qp = match a.control {
+            Control::Fijo(q) => q,
+            _ => CUANTIZADOR,
+        };
+        o.paquete(CAPA, &[0]);
+        o.paquete(TASA_DE_CUADRO, &[qp, 0, 51, 0, 0, 0, 0]);
+    }
+
+    pub(super) fn iniciar(a: &Ajustes, m: &Memoria, numero: u32) -> Vec<u32> {
+        let mut o = nuevas(m, numero, false);
+        o.orden(INICIAR);
+        o.paquete(
+            FORMA,
+            &[a.ancho_codificado, a.alto_codificado, a.ancho_codificado - a.ancho, a.alto_codificado - a.alto, 0, 0],
+        );
+        let bloques = a.bloques();
+        o.paquete(REBANADAS, &[0, bloques, bloques]);
+        o.paquete(VARIOS, &[0, 1, 1, 0, 0, 1, 1]);
+        o.paquete(FILTRO, &[1, 0, 0, 0, 0, 0]);
+        o.paquete(CAPAS, &[1, 1]);
+        let (media, maximo, metodo) = match a.control {
+            Control::Fijo(_) => (0, 0, 0),
+            Control::Variable { media, maximo } => (media, maximo.max(media), 2),
+            Control::Constante(b) => (b, b, 3),
+        };
+        o.paquete(TASA_DE_SESION, &[metodo, 64]);
+        o.paquete(CALIDAD, &[0, 0, 0]);
+        let fraccion = (u64::from(maximo % CUADROS_POR_SEGUNDO) << 32) / u64::from(CUADROS_POR_SEGUNDO);
+        o.paquete(CAPA, &[0]);
+        o.paquete(
+            TASA_DE_CAPA,
+            &[
+                media,
+                maximo,
+                CUADROS_POR_SEGUNDO,
+                1,
+                media,
+                media / CUADROS_POR_SEGUNDO,
+                maximo / CUADROS_POR_SEGUNDO,
+                fraccion as u32,
+            ],
+        );
+        tasa_de_cuadro(&mut o, a);
+        o.orden(INICIAR_TASA);
+        o.orden(INICIAR_NIVEL_DE_TASA);
+        o.cerrar()
+    }
+
+    pub(super) fn codificar(a: &Ajustes, m: &Memoria, c: &Cuadro, numero: u32) -> Vec<u32> {
+        let ahora = c.cuenta % RECONSTRUIDAS;
+        let antes = if c.clave { NINGUNO } else { (c.cuenta + RECONSTRUIDAS - 1) % RECONSTRUIDAS };
+        let tipo = if c.clave { TIPO_I } else { TIPO_P };
+        let mut o = nuevas(m, numero, true);
+        o.paquete(CAPA, &[0]);
+        o.paquete(CABECERA, &cabecera_h265(c, DE_UVD));
+        let ([la, lb], [ca, cb]) = (direccion(c.luz), direccion(c.color));
+        o.paquete(PARAMETROS, &[tipo, m.largo_salida, la, lb, ca, cb, c.paso, c.paso, 0, 0, antes, ahora]);
+
+        let (paso, luz, color) = a.reconstruida();
+        let [alta, baja] = direccion(m.referencias);
+        let mut v = alloc::vec![alta, baja, 0, 0, paso, paso, RECONSTRUIDAS];
+        let primera = v.len();
+        v.resize(primera + HUECOS * 2, 0);
+        for i in 0..RECONSTRUIDAS as usize {
+            let desde = i as u64 * (luz + color);
+            v[primera + i * 2] = desde as u32;
+            v[primera + i * 2 + 1] = (desde + luz) as u32;
+        }
+        // Lo de la pre-codificación: pasos, imágenes e imagen de entrada.
+        v.resize(v.len() + 2 + HUECOS * 2 + 2, 0);
+        o.paquete(CONTEXTO, &v);
+        let [sa, sb] = direccion(m.salida);
+        o.paquete(SALIDA, &[0, sa, sb, m.largo_salida, 0]);
+        let [ra, rb] = direccion(m.respuesta);
+        o.paquete(RETORNO, &[0, ra, rb, 16, 40]);
+        // Sin refresco por partes; su región cuenta uno más con el filtro.
+        o.paquete(REFRESCO, &[0, 0, 1]);
+        o.orden(MODO_RAPIDO);
+        o.orden(CODIFICAR);
+        o.cerrar()
+    }
+
+    pub(super) fn cerrar(_a: &Ajustes, m: &Memoria, numero: u32) -> Vec<u32> {
+        let mut o = nuevas(m, numero, false);
+        o.orden(CERRAR);
+        o.cerrar()
+    }
 }

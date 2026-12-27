@@ -143,7 +143,7 @@ impl Motor {
             mapa: modelo.generacion.registros(),
             memoria: memorias.reservar_video(memoria as usize, 4096)?,
             anillo: Anillo::nuevo(memorias)?,
-            anillo_cod: if uvd || modelo.generacion.cola_unica() { None } else { Some(Anillo::nuevo(memorias)?) },
+            anillo_cod: if modelo.generacion.cola_unica() { None } else { Some(Anillo::nuevo(memorias)?) },
             codigo: direccion,
             largo_codigo,
             corriente,
@@ -433,7 +433,7 @@ impl Motor {
         memorias.vaciar_hdp();
     }
 
-    /// El anillo de codificación de VCN 1 a 3.
+    /// El anillo de codificación de UVD 7 y de VCN 1 a 3.
     fn programar_codificacion(&mut self, regs: &dyn Registros) {
         let [baja, alta, largo, lectura, escritura] = self.mapa.cola;
         // encode_generalpurpose_queue_mode, desde VCN 2.
@@ -466,7 +466,9 @@ impl Motor {
             poner32(bufer, i * 4, *p);
         }
         let largo = ib.len() as u32;
+        let uvd = self.generacion == Generacion::Uvd7;
         let (numero, puntero, hasta) = match self.anillo_cod.as_mut() {
+            Some(a) if uvd => (a.codificacion_con_espacio(bufer.direccion(), largo), self.mapa.cola[4], a.escritura()),
             Some(a) => (a.codificacion(bufer.direccion(), largo), self.mapa.cola[4], a.escritura()),
             None if unica => {
                 let n = self.anillo.cola_con(bufer.direccion(), largo);
@@ -592,6 +594,8 @@ impl Motor {
         self.anillo.reiniciar(donde);
         vcn(escritura).escribir(regs, self.anillo.escritura());
         vcn(control).cambiar(regs, 1 << 16, 0);
+        self.programar_codificacion(regs);
+        memorias.vaciar_hdp();
         Ok(())
     }
 

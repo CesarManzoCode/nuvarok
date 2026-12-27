@@ -210,7 +210,7 @@ impl Motor {
         for (i, p) in ordenes.iter().enumerate() {
             poner32(bufer, i * 4, *p);
         }
-        let numero = self.anillo.vce(bufer.direccion(), ordenes.len() as u32);
+        let numero = self.anillo.codificacion_con_espacio(bufer.direccion(), ordenes.len() as u32);
         memorias.vaciar_hdp();
         ANILLO_ESCRITURA.escribir(regs, self.anillo.escritura());
         Ok(numero)

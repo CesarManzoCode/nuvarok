@@ -414,4 +414,8 @@ impl Sesion for Codificador {
         p.poner(DESTRUIR, &[]);
         p.0
     }
+
+    fn del_vce(&self) -> bool {
+        true
+    }
 }
