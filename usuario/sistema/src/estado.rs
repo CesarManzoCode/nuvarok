@@ -9,6 +9,7 @@ use alloc::vec::Vec;
 use biblioteca as nv;
 use controlador::familias::entrada::luz;
 use entorno::Tecla;
+use entorno::bloqueo::Aviso as AvisoDeBloqueo;
 use entorno::llamar::{Fallo, borrar};
 use entorno::servidor::{Atender, Servidor};
 use entorno::sistema::{self, energia};
@@ -23,6 +24,7 @@ use usb::EventoUsb;
 
 use crate::aplicar::{self, Aplicador};
 use crate::base::{self, Base};
+use crate::bloqueo::Bloqueo;
 use crate::levantar::{self, DUENO, Disco, Maquina, Para};
 use crate::pantalla::{self, Hecho, LIMPIAR, Renglon, Terminal};
 use crate::sesion::{self, Pedido, Sesion};
@@ -136,11 +138,20 @@ pub struct Estado {
     plataforma: crate::plataforma_teclas::Compartido,
     /// Los LED que se pidieron por última vez.
     luces: Option<u32>,
+    /// La sesión bloqueada, si la hay.
+    bloqueo: Option<Bloqueo>,
+    /// Por donde el escritorio sabe del bloqueo y de las teclas de la máquina.
+    al_escritorio: Option<Canal>,
+    /// El instante de la última tecla procesada.
+    instante_tecla: u64,
+    proxima_inactividad: Instante,
+    /// La tecla de apagar la pantalla la dejó apagada.
+    pantalla_apagada: bool,
     /// Hay un renglón nuestro sobre el último de la terminal.
     encimado: bool,
     /// Quien cumple las teclas especiales, y la conexión con que se anota la
     /// distribución puesta con el atajo.
-    teclas: Option<(crate::teclas::Teclas, entorno::configuracion::Configuracion)>,
+    especiales: Option<(crate::teclas::Teclas, entorno::configuracion::Configuracion)>,
     teclas: Option<usb::Suscripcion>,
     avisos_energia: Option<politica_energia::Suscripcion>,
     aplicador: Option<Canal>,
@@ -195,8 +206,13 @@ impl Estado {
             teclas_de_plataforma: None,
             plataforma: Default::default(),
             luces: None,
-            teclas: None,
+            especiales: None,
             encimado: false,
+            bloqueo: None,
+            al_escritorio: None,
+            instante_tecla: 0,
+            proxima_inactividad: Instante::desde_ns(0),
+            pantalla_apagada: false,
             teclas: None,
             avisos_energia: None,
             aplicador: None,
@@ -271,7 +287,7 @@ impl Estado {
             println!("sistema: la configuración de la máquina no se aplica: {}", t);
         }
         self.escuchar_plataforma(s);
-        self.teclas = self.lanzar_teclas().map_err(|t| println!("sistema: sin teclas especiales: {}", t)).ok();
+        self.especiales = self.lanzar_teclas().map_err(|t| println!("sistema: sin teclas especiales: {}", t)).ok();
     }
 
     /// Una sola vez: su conexión con `buses` se queda en su hilo.
@@ -310,6 +326,7 @@ impl Estado {
                     self.evento(s, &e);
                     e.estado = usb::estado_tecla::SOLTADA;
                     self.evento(s, &e);
+                    self.al_escritorio_de_plataforma(e.pagina, e.codigo);
                 }
                 Err(Error::DebeEsperar) => return,
                 Err(_) => {
@@ -317,6 +334,30 @@ impl Estado {
                     self.teclas_de_plataforma = None;
                 }
             }
+        }
+    }
+
+    /// El escritorio lee el teclado por su cuenta y no ve estas teclas: lo que
+    /// le toca a él se le pide.
+    fn al_escritorio_de_plataforma(&mut self, pagina: u16, uso: u16) {
+        if self.bloqueo.is_some() || self.escritorio.is_none() {
+            return;
+        }
+        let Some(nombre) = teclado::especiales::nombre(pagina, uso) else { return };
+        let texto = self.configuracion("teclado.especiales").unwrap_or_default();
+        let (cambios, _) = teclado::especiales::cambios(&texto);
+        let accion = cambios
+            .into_iter()
+            .find(|c| c.0 == nombre)
+            .map(|c| c.1)
+            .or_else(|| teclado::especiales::TECLAS.iter().find(|t| t.0 == nombre).and_then(|t| Accion::leer(t.1)));
+        let pedido = match accion {
+            Some(Accion::Lanzador) => String::from("lanzador"),
+            Some(Accion::Abrir(n)) => format!("abrir {n}"),
+            _ => return,
+        };
+        if let Some(c) = &self.al_escritorio {
+            drop(c.escribir(&AvisoDeBloqueo::Accion(pedido).bytes()));
         }
     }
 
@@ -695,6 +736,12 @@ impl Estado {
     }
 
     fn autenticar(&mut self, nombre: &str, clave: &[u8]) -> Result<Sesion, String> {
+        let (usuarios, entrada) = self.identificar(nombre, clave)?;
+        self.armar_sesion(usuarios, entrada)
+    }
+
+    /// Comprueba quién es: la conexión con la sesión que se abrió para ello.
+    fn identificar(&mut self, nombre: &str, clave: &[u8]) -> Result<(usuarios::Cliente, usuarios::cliente::Entrada), String> {
         let m = self.maquina.as_ref().ok_or_else(|| String::from("no hay servicios"))?;
         let primera = m.usuarios.as_ref().ok_or_else(|| String::from("usuarios no corre"))?;
         let c = primera.abrir_conexion().map_err(|e| format!("{}", e))?.con_origen("consola");
@@ -719,7 +766,7 @@ impl Estado {
             }
             Err(e) => return Err(format!("{}", e)),
         };
-        self.armar_sesion(usuarios, entrada)
+        Ok((usuarios, entrada))
     }
 
     /// Lo que ve quien acaba de entrar: primero `sistema.al_entrar`.
@@ -727,6 +774,7 @@ impl Estado {
         nv::medir::hito("entra una persona");
         let id = sesion.id;
         self.sesiones.push(sesion);
+        self.ultima_actividad = Instante::ahora();
         if limpiar {
             print!("{}", LIMPIAR);
         }
@@ -867,7 +915,7 @@ impl Estado {
 
     fn cerrar_terminal(&mut self, s: &mut Servidor) {
         if let Some(mut t) = self.terminal.take() {
-            t.mostrar();
+            t.mostrar(self.bloqueo.is_none());
             let _ = s.puerto.cancelar_espera(t.clave);
         }
     }
@@ -891,11 +939,25 @@ impl Estado {
                 Err(e) => println!("sistema: el escritorio va sin entrada, con usb: {} ({:?})", e.nombre(), e),
             }
         }
+        let (nuestro, suyo) = base::par()?;
+        adjuntos.push((String::from(entorno::sesion::BLOQUEO), suyo.en_manija()));
         self.escritorio = Some(self.lanzar(s, sesion, ESCRITORIO, &[], adjuntos, 0, Rol::Escritorio)?);
+        self.al_escritorio = Some(nuestro);
         Ok(())
     }
 
     fn programa_terminado(&mut self, s: &mut Servidor, clave: u64) {
+        // Bloqueada no se vuelve a la consola ni se abre nada: se atiende al abrir.
+        let a_la_vista = self.escritorio == Some(clave) || self.frente == Some(clave);
+        if a_la_vista && let Some(b) = &mut self.bloqueo {
+            let suyo = self.programas.iter().any(|p| p.clave == clave && p.sesion == b.sesion);
+            if suyo && !b.aplazados.contains(&clave) {
+                let _ = s.puerto.cancelar_espera(clave);
+                b.aplazados.push(clave);
+                self.mostrar_bloqueo();
+                return;
+            }
+        }
         let Some(i) = self.programas.iter().position(|p| p.clave == clave) else { return };
         let p = self.programas.remove(i);
         let _ = s.puerto.cancelar_espera(clave);
@@ -917,7 +979,7 @@ impl Estado {
             if self.frente.is_some() {
                 if let Some(t) = &mut self.terminal {
                     t.enviar(pantalla::tamano());
-                    t.mostrar();
+                    t.mostrar(true);
                 }
             } else if self.con_interprete.contains(&p.sesion) {
                 self.cerrar_sesion(s, p.sesion);
@@ -971,6 +1033,10 @@ impl Estado {
             era_escritorio |= self.escritorio == Some(p.clave);
         }
         ses.cerrar();
+        // Sin la sesión no queda nada que proteger.
+        if self.bloqueo.as_ref().is_some_and(|b| b.sesion == sesion) {
+            self.bloqueo = None;
+        }
         self.programas.retain(|p| p.sesion != sesion);
         self.linux.retain(|l| l.0 != sesion);
         self.con_interprete.retain(|x| *x != sesion);
@@ -1045,7 +1111,110 @@ impl Estado {
         self.entrada(s);
     }
 
+    // ---- Bloqueo ------------------------------------------------------------
+
+    /// La sesión de lo que se ve: el escritorio o el programa de la consola.
+    fn sesion_a_la_vista(&self) -> Option<u32> {
+        let clave = self.escritorio.or(self.frente)?;
+        self.programas.iter().find(|p| p.clave == clave).map(|p| p.sesion)
+    }
+
+    fn bloquear(&mut self) -> Result<(), String> {
+        if self.bloqueo.is_some() {
+            return Ok(());
+        }
+        if !self.instalada() || self.maquina.as_ref().is_none_or(|m| m.usuarios.is_none()) {
+            return Err(String::from("sin instalación o sin usuarios no hay contraseña con que abrir"));
+        }
+        if self.tras_instalar.is_some() {
+            return Err(String::from("mientras se termina de instalar no se bloquea"));
+        }
+        let sesion = self.sesion_a_la_vista().ok_or_else(|| String::from("no hay ninguna sesión a la vista"))?;
+        let persona = self.sesion(sesion).map(|x| x.persona.clone()).ok_or_else(|| String::from("la sesión ya no está"))?;
+        self.bloqueo = Some(Bloqueo::nuevo(sesion, persona));
+        self.confirmar_reinicio = false;
+        self.mostrar_bloqueo();
+        Ok(())
+    }
+
+    /// Lo pinta quien esté a la vista: el escritorio o, sin él, la consola.
+    fn mostrar_bloqueo(&mut self) {
+        let Some(b) = &self.bloqueo else { return };
+        let con_escritorio = self.escritorio.is_some_and(|c| !b.aplazados.contains(&c));
+        match (&self.al_escritorio, con_escritorio) {
+            // Si no lee, ya está sin atender a nadie.
+            (Some(c), true) => drop(c.escribir(&b.aviso().bytes())),
+            _ => b.pintar(),
+        }
+    }
+
+    fn tecla_bloqueada(&mut self, s: &mut Servidor, t: Tecla) {
+        let Some(b) = &mut self.bloqueo else { return };
+        let Some(mut clave) = b.tecla(&t) else {
+            self.mostrar_bloqueo();
+            return;
+        };
+        let persona = b.persona.clone();
+        let hecho = self.identificar(&persona, &clave);
+        borrar(&mut clave);
+        match hecho {
+            Ok((usuarios, _)) => {
+                // Esa sesión solo sirvió para comprobar.
+                let _ = usuarios.salir();
+                self.desbloquear(s);
+            }
+            Err(t) => {
+                if let Some(b) = &mut self.bloqueo {
+                    b.mensaje = t;
+                }
+                self.mostrar_bloqueo();
+            }
+        }
+    }
+
+    fn desbloquear(&mut self, s: &mut Servidor) {
+        let Some(b) = self.bloqueo.take() else { return };
+        self.ultima_actividad = Instante::ahora();
+        if let Some(c) = &self.al_escritorio {
+            drop(c.escribir(&AvisoDeBloqueo::Abierta { instante_ns: self.instante_tecla }.bytes()));
+        }
+        if self.escritorio.is_none_or(|c| b.aplazados.contains(&c)) {
+            print!("{}", LIMPIAR);
+            if let Some(t) = &self.terminal {
+                t.repintar();
+            }
+        }
+        for clave in b.aplazados {
+            self.programa_terminado(s, clave);
+        }
+    }
+
+    /// Bloquea si pasaron los minutos de `sistema.bloquear_tras` sin usarla.
+    fn revisar_inactividad(&mut self) {
+        self.proxima_inactividad = Instante::ahora().mas(Duracion::desde_s(15));
+        if self.bloqueo.is_some() || self.sesion_a_la_vista().is_none() {
+            return;
+        }
+        let minutos = self.configuracion("sistema.bloquear_tras").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+        if minutos > 0
+            && self.ultima_actividad.mas(Duracion::desde_s(minutos.saturating_mul(60))).vencido()
+            && let Err(t) = self.bloquear()
+        {
+            println!("sistema: no se bloqueó: {}", t);
+        }
+    }
+
+    fn bloquear_al_suspender(&mut self) {
+        if self.configuracion("sistema.bloquear_al_suspender").as_deref() != Some("no")
+            && self.sesion_a_la_vista().is_some()
+            && let Err(t) = self.bloquear()
+        {
+            println!("sistema: no se bloqueó: {}", t);
+        }
+    }
+
     fn suspender(&mut self) -> Result<(), Fallo> {
+        self.bloquear_al_suspender();
         self.vaciar();
         let e = self.base.energia.as_ref().ok_or_else(|| fallo("no hay servicio de política de energía"))?;
         e.accion(accion::SUSPENDER, false).map_err(|x| Fallo::nuevo(x, format!("suspender: {}", x.nombre())))
@@ -1111,12 +1280,23 @@ impl Estado {
             }
         }
         // Los nombres de cuenta y las contraseñas se escriben sin método.
-        self.teclado.sin_metodo(!matches!(self.modo, Modo::Terminal));
+        self.teclado.sin_metodo(self.bloqueo.is_some() || !matches!(self.modo, Modo::Terminal));
+        self.instante_tecla = e.instante_ns;
+        // La pantalla apagada vuelve con cualquier pulsación.
+        if self.pantalla_apagada
+            && e.tipo == usb::tipo_evento::TECLA
+            && e.estado == usb::estado_tecla::PRESIONADA
+            && e.pagina != teclado::especiales::PLACA
+            && let Some((t, _)) = &self.especiales
+        {
+            t.hacer(&Accion::ApagarPantalla);
+            self.pantalla_apagada = false;
+        }
         let salida = self.teclado.procesar(e);
         let luces = u32::from(self.teclado.bloqueo_mayusculas()) * luz::BLOQ_MAYUS
             + u32::from(self.teclado.bloqueo_numerico()) * luz::BLOQ_NUM;
         if self.luces != Some(luces)
-            && let Some((t, _)) = &self.teclas
+            && let Some((t, _)) = &self.especiales
         {
             t.luces(luces);
             self.luces = Some(luces);
@@ -1135,19 +1315,35 @@ impl Estado {
                     }
                 }
                 Accion::Apagar => self.apagar(s, energia::APAGAR),
+                Accion::Bloquear => {
+                    if let Err(f) = self.bloquear() {
+                        println!("\nsistema: {}", f);
+                    }
+                }
                 a if !a.del_escritorio() => {
-                    if let Some((t, _)) = &self.teclas {
+                    if let Some((t, _)) = &self.especiales {
+                        if *a == Accion::ApagarPantalla {
+                            self.pantalla_apagada = !self.pantalla_apagada;
+                        }
                         t.hacer(a);
                     }
                 }
                 _ => {}
             }
         }
+        if self.bloqueo.is_some() {
+            for (t, _) in &salida.teclas {
+                if t.presionada {
+                    self.tecla(s, *t);
+                }
+            }
+            return;
+        }
         if self.escritorio.is_some() {
             return;
         }
         if let Some(nombre) = &salida.cambio {
-            if let Some((_, c)) = &self.teclas
+            if let Some((_, c)) = &self.especiales
                 && let Err(f) = c.fijar("teclado.activa", nombre, None)
             {
                 println!("\nsistema: no se anotó la distribución puesta: {}", f);
@@ -1195,6 +1391,10 @@ impl Estado {
                 println!("no");
                 self.repintar();
             }
+            return;
+        }
+        if self.bloqueo.is_some() && !(t.ctrl && t.alt && t.codigo == tecla::SUPRIMIR) {
+            self.tecla_bloqueada(s, t);
             return;
         }
         if t.ctrl && t.alt && t.codigo == tecla::SUPRIMIR {
@@ -1373,6 +1573,12 @@ impl Atender for Estado {
         use entorno::codec::Escritor;
         use sistema::orden;
         let (sesion, programa) = self.quien(conexion)?;
+        // Bloqueada, a esa sesión no se le da ningún programa ni conexión.
+        if self.bloqueo.as_ref().is_some_and(|b| b.sesion == sesion)
+            && [orden::LANZAR, orden::ESCRITORIO, orden::CANAL, orden::INSTALADO].contains(&operacion)
+        {
+            return Err(Fallo::nuevo(Error::SinDerechos, "la sesión está bloqueada"));
+        }
         let mut e = Escritor::default();
         match operacion {
             orden::PROGRAMAS => {
@@ -1442,6 +1648,7 @@ impl Atender for Estado {
                 hecho?;
             }
             orden::ESCRITORIO => self.lanzar_escritorio(s, sesion).map_err(fallo)?,
+            orden::BLOQUEAR => self.bloquear().map_err(fallo)?,
             orden::CANAL => {
                 let nombre = cuerpo.texto()?;
                 let canal = self.canal_pedido(s, sesion, programa, &nombre)?;
@@ -1477,7 +1684,19 @@ impl Atender for Estado {
                 let Some(a) = &self.avisos_energia else { return };
                 loop {
                     match a.leer() {
-                        Ok(x) if x.tipo == aviso::ACCION => self.vaciar(),
+                        Ok(x) if x.tipo == aviso::ACCION => {
+                            if x.dato == accion::SUSPENDER {
+                                self.bloquear_al_suspender();
+                            }
+                            self.vaciar();
+                        }
+                        Ok(x) if x.tipo == aviso::BLOQUEAR => {
+                            if let Err(t) = self.bloquear() {
+                                println!("sistema: no se bloqueó: {}", t);
+                            }
+                        }
+                        // Lo que se escribiera en la consola al reanudar tapó el pedido.
+                        Ok(x) if x.tipo == aviso::REANUDADO => self.mostrar_bloqueo(),
                         Ok(_) => {}
                         Err(Error::DebeEsperar) => return,
                         Err(_) => break,
@@ -1490,7 +1709,7 @@ impl Atender for Estado {
                 if let Some(t) = &mut self.terminal
                     && t.clave == clave
                 {
-                    if !t.mostrar() {
+                    if !t.mostrar(self.bloqueo.is_none()) {
                         let _ = s.puerto.cancelar_espera(clave);
                     }
                 } else if self.clave_distribuciones == Some(clave) {
@@ -1508,7 +1727,10 @@ impl Atender for Estado {
         if self.terminal.as_ref().is_some_and(Terminal::hay_pendiente) {
             return plazo_en(Duracion::desde_ms(20));
         }
-        let propio = self.tras_instalar.as_ref().and_then(|x| x.1).map_or(PLAZO_INFINITO, Instante::plazo);
+        let mut propio = self.tras_instalar.as_ref().and_then(|x| x.1).map_or(PLAZO_INFINITO, Instante::plazo);
+        if self.bloqueo.is_none() && !self.sesiones.is_empty() {
+            propio = propio.min(self.proxima_inactividad.plazo());
+        }
         self.teclado.proximo_plazo().map_or(propio, |t| propio.min(t.plazo()))
     }
 
@@ -1532,6 +1754,9 @@ impl Atender for Estado {
         }
         if let Some(t) = &mut self.terminal {
             t.vaciar();
+        }
+        if !self.sesiones.is_empty() && self.proxima_inactividad.vencido() {
+            self.revisar_inactividad();
         }
         if self.teclado.proximo_plazo().is_some_and(Instante::vencido) {
             let salida = self.teclado.vencer();

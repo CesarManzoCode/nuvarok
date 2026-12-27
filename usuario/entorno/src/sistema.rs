@@ -90,6 +90,8 @@ pub mod orden {
     /// → `pantallas::Equipo`: las gráficas y los monitores que hay. Lee cada
     /// monitor: tarda decenas de milisegundos.
     pub const PANTALLAS: u32 = 11;
+    /// Bloquea la sesión que está a la vista.
+    pub const BLOQUEAR: u32 = 12;
 }
 
 pub mod energia {
@@ -215,6 +217,10 @@ impl Sistema {
     /// Lo pedido con `pedir_estado`; `None` si todavía no llegó.
     pub fn mirar_estado(&self, p: &Pendiente) -> Option<R<Estado>> {
         Some(self.0.mirar(p)?.and_then(|v| Ok(Estado::leer(&mut v.lector())?)))
+    }
+
+    pub fn bloquear(&self) -> R<()> {
+        self.0.orden(orden::BLOQUEAR).map(drop)
     }
 
     pub fn pantallas(&self) -> R<Equipo> {

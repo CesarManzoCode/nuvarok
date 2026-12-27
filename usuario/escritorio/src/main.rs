@@ -22,13 +22,14 @@ fn principal(mut inicio: nv::Inicio) -> i64 {
     let video = sesion::tomar_canal(&mut inicio, sesion::VIDEO);
     let usb = sesion::tomar_canal(&mut inicio, sesion::USB);
     let entrada = sesion::tomar_canal(&mut inicio, sesion::ENTRADA);
+    let bloqueo = sesion::tomar_canal(&mut inicio, sesion::BLOQUEO);
     let sesion = match Sesion::tomar(&mut inicio) {
         Ok(s) => s,
         Err(cual) => return sesion::falta("escritorio", cual),
     };
     let Some(video) = video else { return sesion::falta("escritorio", sesion::VIDEO) };
     let Some(usb) = usb else { return sesion::falta("escritorio", sesion::USB) };
-    match escritorio::principal::correr(sesion, video, usb, entrada) {
+    match escritorio::principal::correr(sesion, video, usb, entrada, bloqueo) {
         Ok(()) => 0,
         Err(causa) => {
             // La pantalla ya volvió a la consola, pero `sistema` la limpia

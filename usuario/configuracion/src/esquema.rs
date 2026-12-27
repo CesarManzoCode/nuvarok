@@ -102,6 +102,7 @@ pub const SECCIONES: &[(&str, &str)] = &[
     ("ancla", "Qué está protegido. Con `si`, hacer eso pide el super sudo (la llave del dueño, que se define al instalar)."),
     ("wifi", "La radio Wi-Fi."),
     ("modem", "Los datos móviles."),
+    ("radios", "El modo avión."),
     ("camara", "Qué programas pueden usar las cámaras."),
     ("television", "Qué programas pueden usar los sintonizadores de televisión."),
     ("teclado", "El teclado."),
@@ -145,6 +146,12 @@ claves! {
     "sistema.escritorio_al_entrar" SiNo, "no", ENTRADA, "Abrir el escritorio gráfico al entrar.",
         "Con `no`, al entrar queda la consola de texto y el escritorio se abre escribiendo `escritorio`. Con `si`, se abre solo; al salir de él vuelve la consola.",
         ["escritorio_al_entrar = si"];
+    "sistema.bloquear_tras" Entero(0, 1440), "0", YA, "Minutos sin usar la máquina antes de bloquear la sesión (0 = nunca).",
+        "Se desbloquea con la contraseña de quien tiene la sesión. Sin instalación no hay contraseña y no se bloquea.",
+        ["bloquear_tras = 10"];
+    "sistema.bloquear_al_suspender" SiNo, "si", YA, "Bloquear la sesión al suspender.",
+        "Con `si`, al volver se pide la contraseña.",
+        ["bloquear_al_suspender = no"];
     "sistema.al_entrar" Texto, "", ENTRADA, "Órdenes del intérprete que se ejecutan al entrar, separadas por `;`.",
         "Cada orden se ejecuta como si la persona la escribiera en la consola al entrar, en el orden dado. Vacío = nada.",
         ["al_entrar = hora; red", "al_entrar ="];
@@ -308,6 +315,12 @@ claves! {
         "Con `si`, lo que se guarde desde ahora usa una dirección inventada, siempre la misma para cada red, en vez de la de fábrica. Cada red puede cambiarlo.",
         ["mac_aleatoria = si"];
 
+    "radios.avion" SiNo, "no", YA, "Modo avión: apaga Wi-Fi, Bluetooth y los datos móviles.",
+        "Lo cambia la tecla de avión; se recuerda al reiniciar.",
+        ["avion = si"];
+    "radios.avion_antes" Texto, "", YA, "Cómo estaban los radios antes del modo avión; lo escribe la tecla.",
+        "Con esto se reponen al quitarlo.",
+        ["avion_antes = wifi.encendido=si"];
     "modem.encendido" Opcion(&["como_quedo", "si", "no"]), "como_quedo", YA, "La radio celular al arrancar.",
         "`como_quedo` la deja como se haya dejado la última vez. El PIN no va en este archivo: se da con la orden `modem` o la ventana de datos móviles.",
         ["encendido = no"];
