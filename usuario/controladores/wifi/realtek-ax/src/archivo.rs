@@ -139,7 +139,7 @@ fn largo_de_reserva(desde_seccion: &[u8], largo: usize) -> Result<usize, Fallo> 
     let claves = u16::from_le_bytes([h[26], h[27]]) as usize;
     let mut tabla = claves.saturating_mul(clientes).saturating_mul(dispositivos) >> 3;
     if defecto {
-        tabla += 16;
+        tabla += 8;
     }
     let firma = desde_seccion.get(60..62).map(|b| u16::from_le_bytes([b[0], b[1]]) >> 2).ok_or_else(mal)?;
     let firma = if firma == 0 { 512 } else { usize::from(firma) };
