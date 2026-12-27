@@ -103,6 +103,8 @@ pub struct Punteros {
 }
 
 pub const PRIMER_ANILLO_LMAC: u16 = 128;
+/// El anillo de los descriptores de enlace libres (WBM).
+pub const ENLACES_LIBRES: u16 = 0x68;
 const ANILLOS: usize = 192;
 
 impl Punteros {
@@ -205,8 +207,11 @@ impl Anillo {
                 ventana.escribir32(r0 + 0x08, self.palabras);
                 ventana.escribir32(r0 + 0x30, (p.espera_us.min(0xffff) << 16) | lote);
                 ventana.escribir32(r0 + 0x34, p.umbral_bajo.saturating_mul(self.palabras) & 0xffff);
-                ventana.escribir32(r0 + 0x1c, compartido as u32);
-                ventana.escribir32(r0 + 0x20, (compartido >> 32) as u32);
+                // El de enlaces libres no informa de su cola.
+                if self.id != ENLACES_LIBRES {
+                    ventana.escribir32(r0 + 0x1c, compartido as u32);
+                    ventana.escribir32(r0 + 0x20, (compartido >> 32) as u32);
+                }
             }
             Sentido::Destino => {
                 ventana.escribir32(r0 + 0x08, u32::from(self.id) << 8 | self.palabras);

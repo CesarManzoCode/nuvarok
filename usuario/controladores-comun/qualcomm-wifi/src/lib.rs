@@ -9,6 +9,7 @@ pub mod archivos;
 pub mod bmi;
 pub mod ce_srng;
 pub mod htc;
+pub mod htt;
 pub mod le;
 pub mod tlv;
 pub mod wlfw;
