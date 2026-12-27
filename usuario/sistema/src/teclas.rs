@@ -55,7 +55,7 @@ impl Ejecutor {
 
     fn microfono(&mut self) -> Result<(), String> {
         let s = self.sonido.as_ref().ok_or_else(|| String::from("no hay servicio de sonido"))?;
-        let fallo = |e| format!("micrófono: {:?}", e);
+        let fallo = |e: sonido::ErrorSonido| format!("micrófono: {:?}", e);
         if self.microfonos.is_empty() {
             for x in s.entradas().map_err(fallo)? {
                 self.microfonos.push((x.id, u32::from(x.volumen)));

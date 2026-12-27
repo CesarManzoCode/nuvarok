@@ -91,6 +91,11 @@ con la sesión y los canales `video` y `usb`; al salir vuelve la consola.
 
 **Mediciones** ([medicion](medicion.md), opción de arranque `medir`): cada cuadro (componer y mostrar, hasta que queda a la vista), cada programa que se lanza, cada ventana y la primera vez que muestra algo.
 
+**Teclado.** Las claves `teclado.*` valen al guardarse. El escritorio pinta la
+ventana de candidatas abajo y al centro, avisa al cambiar de distribución,
+anota `teclado.activa` y abre lo que pidan las teclas especiales (lanzador y
+programas); las de la máquina las cumple [sistema](sistema.md).
+
 ## Se toca libremente
 Colores, medidas, rótulos y dibujo de la barra, los menús, los avisos y el
 puntero.

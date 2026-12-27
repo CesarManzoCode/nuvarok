@@ -3,7 +3,7 @@ id: configuracion
 tipo: declaracion
 capa: pieza
 codigo: usuario/configuracion
-depende_de: [comun, biblioteca, entorno, archivos, usuarios]
+depende_de: [comun, biblioteca, entorno, archivos, usuarios, teclado]
 decisiones: [D-009, D-029, D-033, D-035]
 errores: [E-236, E-261, E-288]
 zonas_protegidas:
@@ -44,6 +44,9 @@ cada cambio se aplica sin reconstruir (D-033).
 El servicio solo decide lo que rige: aplicar cada valor es de quien se suscribe.
 
 Los avisos de cambios a un suscriptor lento se guardan en su buzón y salen cuando hay lugar. ([E-288](../errores/E-288.md); 2026-12-23, escrito, sin probar en la máquina real).
+
+**Claves de teclado.** Los nombres de distribuciones, reasignaciones y teclas
+especiales se validan con [teclado](teclado.md).
 
 ## Se toca libremente
 Las explicaciones, recetas y claves del esquema.

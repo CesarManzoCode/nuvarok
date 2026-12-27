@@ -95,6 +95,13 @@ máquina se apaga. El contrato con los programas está en `entorno::sistema`.
 
 Las respuestas y el primer tamaño de la consola van por la misma cola que las teclas. El aplicador espera a que el principal tenga lugar. ([E-288](../errores/E-288.md); 2026-12-23, escrito, sin probar en la máquina real).
 
+**Teclado.** Las claves `teclado.*` llegan por el aplicador. Las teclas de la
+máquina (volumen, silencio, micrófono, brillo, avión) las cumple un hilo aparte
+(`teclas.rs`), también con el escritorio abierto; suspender y apagar, el
+anfitrión. En la terminal, la ventana de candidatas es el último renglón. Al
+pedir nombre, contraseñas o disco no hay método de entrada. El avión apaga solo
+Bluetooth; el brillo es el de `pantalla.brillo`.
+
 ## Se toca libremente
 Textos de la consola y el orden en que se aplican los grupos de claves.
 

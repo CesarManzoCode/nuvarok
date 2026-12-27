@@ -147,7 +147,7 @@ impl Japones {
     }
 
     pub fn cerrar(&mut self) -> String {
-        let t = if self.convirtiendo() {
+        let t: String = if self.convirtiendo() {
             self.segmentos.iter().filter_map(|s| s.candidatas.get(s.elegida).map(String::as_str)).collect()
         } else {
             self.avanzar(true);

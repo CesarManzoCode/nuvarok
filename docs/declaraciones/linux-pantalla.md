@@ -3,7 +3,7 @@ id: linux-pantalla
 tipo: declaracion
 capa: personalidad
 codigo: usuario/linux/src/{pantalla,sonido}
-depende_de: [linux, escritorio, entorno, sonido]
+depende_de: [linux, escritorio, entorno, sonido, teclado]
 decisiones: [D-015, D-021, D-031, D-035]
 errores: [E-252, E-318]
 zonas_protegidas:
@@ -32,8 +32,10 @@ cada menú una ventana hija; el marco lo pone el escritorio.
 
 - Portapapeles unido al de Nuvarok (solo texto entre los dos; cualquier tipo
   entre programas de Linux); selección primaria; arrastrar dentro del programa.
-- Teclado con el mapa XKB de `xkeyboard-config` de la distribución según
-  `teclado.distribucion`; la repetición la hace el programa.
+- Teclado con el mapa XKB que da [teclado](teclado.md) para la distribución
+  puesta (`teclado.activa` o `teclado.distribucion`) y el `teclado.fisico`; lo
+  compila el `xkeyboard-config` de la distribución de Linux. La repetición la
+  hace el programa.
 - El escritorio no escala (escala 1) y no tiene método de entrada: `text-input`
   solo dice dónde está el foco. La inhibición de inactividad no hace nada
   porque no hay inactividad. Sin táctil ni `dmabuf`.
