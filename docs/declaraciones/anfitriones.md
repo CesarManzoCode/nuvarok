@@ -17,7 +17,9 @@ Lo de dentro de una máquina virtual que solo puede hacer el núcleo. Sin el bit
 - **Detección** (`Tipo`): KVM, Hyper-V, Xen, VMware, VirtualBox u otro, por la firma CPUID en 0x40000000..0x40010000. Si hay hojas de Hyper-V y además las propias del anfitrión, ganan las propias.
 - **Frecuencia del TSC**: la que anuncian KVM y VMware (hoja base + 0x10) o Hyper-V (MSR 0x40000022); `tsc::calibrar` la usa antes de medir.
 - **Reloj** (`reloj.rs`): sin TSC invariante, el monotónico sale de `kvmclock`, del `pvclock` de Xen o de la página (o el contador) de referencia de Hyper-V, antes que del HPET.
-- **KVM**: `PV EOI` (`apic::eoi` se salta la escritura cuando el anfitrión lo dice).
+- **KVM**: `PV EOI` (`apic::eoi` se salta la escritura cuando el anfitrión lo dice) y
+  `async-pf`: ante el fallo de una página que el anfitrión está trayendo, el hilo de usuario
+  duerme y corre otro, hasta la interrupción de «página lista».
 - **Hyper-V**: identidad del huésped, página de hiperllamadas, SynIC y SINT2 en la CPU 0, `HvCallPostMessage`, `HvCallSignalEvent`, fin de mensaje.
 - **Xen (HVM)**: página de hiperllamadas, `shared_info`, sucesos por vector, puertos sin conectar, anillo de XenStore, marcos de la tabla de permisos. Desenchufa los discos y las redes emulados antes de enumerar el PCI y al volver de S3. Presta y recupera páginas para el globo (quedan fijadas en el núcleo aunque muera quien las prestó).
 - **VMware**: la puerta trasera, solo con las órdenes de sus servicios.
@@ -45,7 +47,6 @@ Añadir operaciones con números nuevos.
 - El núcleo no sigue quién tiene un permiso de Xen: si muere el proceso que concedió páginas, el anfitrión las conserva mapeadas.
 
 ## Lo que falta
-- `async-pf` de KVM: no se usa (pide un camino de fallo de página propio y solo sirve si el anfitrión pagina al huésped).
 - Tiempo robado, TLB e IPI paravirtuales: no se usan.
 - Xen PV y PVH (arranque sin firmware) no se soportan; tampoco la suspensión y migración propias de Xen.
 

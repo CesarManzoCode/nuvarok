@@ -143,3 +143,10 @@ fn pagina_para_anfitrion() -> Result<(DirFisica, *mut u8), comun::llamadas::Erro
     let fisica = memoria::fisica::reservar_pagina_cero()?;
     Ok((fisica, memoria::fisica_a_virtual(fisica)))
 }
+
+/// Si el fallo de página de usuario en curso es de una página que el anfitrión
+/// está trayendo (`async-pf` de KVM), la espera y devuelve `true`. Con las
+/// interrupciones apagadas.
+pub fn esperar_pagina(cr2: u64) -> bool {
+    tipo() == Tipo::Kvm && kvm::esperar_pagina(cr2)
+}
