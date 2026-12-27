@@ -27,7 +27,6 @@ const DIRECCION: usize = 0x2a;
 const VERSION: usize = 0x88;
 const HABILITADO: usize = 0x8a;
 const RADIO: usize = 0x90;
-const DIRECCIONES: usize = 0x98;
 /// Dónde empiezan las partes que cambian de lugar.
 const ENLACE_REGULATORIO: usize = 0xcc;
 const ENLACE_CALIBRACION: usize = 0xce;
@@ -73,7 +72,6 @@ pub struct CanalFabrica {
 #[derive(Clone, Debug, Default)]
 pub struct Fabrica {
     pub mac: Mac,
-    pub direcciones: u16,
     pub version: u16,
     /// Versión de la calibración y tensión con que se hizo.
     pub calibracion: u8,
@@ -207,7 +205,6 @@ impl Fabrica {
         let radio = en16(d, RADIO);
         let hay = en16(d, HABILITADO);
         let mut f = Fabrica {
-            direcciones: en16(d, DIRECCIONES),
             version: en16(d, VERSION),
             calibracion: en8(d, cal),
             tension: en16(d, cal + 2),

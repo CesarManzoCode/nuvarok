@@ -42,8 +42,9 @@ impl Hay {
 
     fn ht(&self, ldpc: bool) -> [u8; 26] {
         let mut b = [0u8; 26];
-        // 40 MHz, DSSS en 40, GI corto en 20 y en 40, y STBC de un flujo.
-        let mut info = 0x1000u16 | 0x100 | 0x20 | 0x40 | 0x2;
+        // 40 MHz, DSSS en 40, todas las antenas siempre despiertas, GI corto en 20 y
+        // en 40, y STBC de un flujo.
+        let mut info = 0x1000u16 | 0x100 | 0xc | 0x20 | 0x40 | 0x2;
         if self.tx.count_ones() > 1 && !self.una_tx {
             info |= 0x80;
         }

@@ -489,11 +489,6 @@ impl Chip {
         };
         self.estaciones.iter().map(una).collect()
     }
-
-    /// El punto de acceso de la conexión, si está asociada.
-    pub fn punto_unido(&self) -> Option<usize> {
-        self.punto_de(BSS).filter(|_| self.redes[BSS].asociada())
-    }
 }
 
 fn fija(fifo: u8) -> Reparto {

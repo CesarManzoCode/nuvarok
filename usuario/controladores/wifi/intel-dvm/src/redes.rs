@@ -386,7 +386,7 @@ impl Chip {
         if self.busca.is_some() && !forzar {
             return Ok(());
         }
-        let mut dbm = i16::from(self.potencia);
+        let mut dbm = i16::from(i8::MAX);
         for r in 0..2 {
             let Some(c) = self.canal_de(r) else { continue };
             if let Some(f) = self.fab.canal(c.banda, c.numero()) {

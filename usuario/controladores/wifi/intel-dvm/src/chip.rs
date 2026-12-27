@@ -13,13 +13,14 @@ use biblioteca::tiempo::monotonico;
 use controlador::fallo::Causa;
 use controlador::familias::wifi::{
     Ahorro, Baliza, Banda, Buscar, Canal, Capacidades, Cifrado, Clave, Contadores, Enlace, Enviada, Estacion, EstadoEstacion, Evento, Filtro, Interfaz, MedidasEstacion,
-    Modo, Novedades, Ocupacion, Region,
+    Modo, Novedades, Region,
 };
-use controlador::{Diario, Fallo, Firmware};
+use controlador::{Diario, Fallo};
 use intel_wifi::tasas::Escala;
 use intel_wifi::{Arma, Ficha, Transporte, Ucode};
 
 use crate::ajuste::Ajuste;
+use crate::arranque::Rastro;
 use crate::bluetooth::Bluetooth;
 use crate::energia::Calor;
 use crate::fabrica::Fabrica;
@@ -142,7 +143,6 @@ pub struct Busca {
 pub struct Chip {
     pub t: Transporte,
     pub m: Modelo,
-    pub archivos: Firmware,
     pub diario: Diario,
     pub u: Ucode,
     pub fab: Fabrica,
@@ -181,16 +181,15 @@ pub struct Chip {
     pub lugares: u16,
     /// Lo que midió el firmware de arranque; se le da al de trabajo.
     pub resultados: Vec<(u8, Vec<u8>)>,
+    /// Dónde deja sus errores el firmware en marcha.
+    pub rastro: Rastro,
     pub ajuste: Ajuste,
     pub calor: Calor,
     pub bt: Bluetooth,
-    /// El límite puesto, en dBm.
-    pub potencia: i8,
     /// Lo último que dijo el RX_PHY, que va aparte de la trama.
     pub fisica: Vec<u8>,
     pub ampdu: u32,
     pub ruido: i8,
-    pub ocupacion: Vec<Ocupacion>,
     pub cuenta: Contadores,
     pub aire: Novedades,
 }
@@ -304,7 +303,6 @@ impl Chip {
         self.calor.olvidar();
         self.bt.olvidar();
         self.ruido = 0;
-        self.ocupacion.clear();
     }
 
     /// El firmware falló: se muestra lo que dejó dicho y se vuelve a arrancar.
