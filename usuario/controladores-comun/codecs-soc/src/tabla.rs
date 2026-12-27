@@ -32,11 +32,31 @@ pub enum Paso {
     V(u32, u16),
     /// Un coeficiente privado Realtek: `(nodo, índice, valor)`.
     I(u8, u8, u16),
+    /// Un control de 16 bits SoundWire (MBQ): `(registro, valor)`.
+    M(u32, u16),
+    /// Cambiar bits de un control de 16 bits: `(registro, máscara, valor)`.
+    MC(u32, u16, u16),
 }
 
 pub fn verbo(a: &Acceso, registro: u32, valor: u16) -> Result<(), Fallo> {
     a.escribir(registro, u32::from(valor >> 8))?;
     a.escribir((registro + 0x1000) | 0x80, u32::from(valor & 0xff))
+}
+
+/// El bit de la dirección que lleva el byte alto de un control de 16 bits.
+const MBQ: u32 = 1 << 13;
+
+/// Primero el byte alto y después el bajo, que aplica los dos.
+pub fn escribir16(a: &Acceso, registro: u32, valor: u16) -> Result<(), Fallo> {
+    a.escribir(registro | MBQ, u32::from(valor >> 8))?;
+    a.escribir(registro, u32::from(valor & 0xff))
+}
+
+/// Primero el byte bajo, cuya lectura retiene el alto.
+pub fn leer16(a: &Acceso, registro: u32) -> Result<u16, Fallo> {
+    let bajo = a.leer(registro)?;
+    let alto = a.leer(registro | MBQ)?;
+    Ok(((alto & 0xff) << 8 | (bajo & 0xff)) as u16)
 }
 
 pub fn correr(a: &Acceso, pasos: &[Paso]) -> Result<(), Fallo> {
@@ -54,6 +74,11 @@ pub fn correr(a: &Acceso, pasos: &[Paso]) -> Result<(), Fallo> {
                 let nodo = u32::from(nodo);
                 verbo(a, 0x7500 | nodo, u16::from(indice))?;
                 verbo(a, 0x7400 | nodo, v)?;
+            }
+            Paso::M(r, v) => escribir16(a, r, v)?,
+            Paso::MC(r, m, v) => {
+                let antes = leer16(a, r)?;
+                escribir16(a, r, (antes & !m) | (v & m))?;
             }
         }
     }

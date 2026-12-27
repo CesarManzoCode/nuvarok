@@ -100,3 +100,6 @@ pub fn hay_acpi(id: &str) -> bool {
 }
 
 mod catalogo;
+mod realtek_sdca;
+mod realtek_sdw;
+pub mod tabla;
