@@ -29,5 +29,6 @@ Se elige por el equipo (`Framework*`), una sola vez; el camino sale del producto
 Ninguna: sin compilar ni probar en hardware (2026-12-26).
 
 ## Lo que falta
+- El límite de carga de las Intel (chip MEC) no se ha probado en un equipo; depende de que el mutex `ECMT` esté en el aparato del controlador embebido.
 - Con AMD o Core Ultra: mando del ventilador y avisos de la tapa.
 - Con Intel de 11.ª a 13.ª: límite de carga (no está en el espacio del controlador que da el ACPI).

@@ -994,6 +994,14 @@ pub enum Llamada {
     /// (o `BuferChico` con el tamaño en rdx). `NoEncontrado` sin tabla. Pide un
     /// recurso `Acpi`.
     EquipoSmbios = 295,
+    /// (recurso, recurso de puertos, *nombre, largo, *operaciones, cantidad)
+    /// -> 0. Hace seguidas unas lecturas y escrituras de puertos de 8 bits
+    /// (`operacion_puerto`) sin que el AML entre en medio, y solo si nadie
+    /// tiene tomado el mutex `nombre` del aparato del controlador embebido
+    /// (`Ocupado` si lo tiene: se reintenta). Para lo que el firmware protege
+    /// con un mutex suyo. `NoEncontrado` sin ese mutex. Pide un recurso `Acpi`
+    /// y uno de `PuertosEs`.
+    AcpiPuertosConEc = 296,
     // --- Energía medida y memoria por nodo ---------------------------------------------
     /// (recurso, operación, cpu, *dato) -> 0. `operacion_energia::LEER` escribe un
     /// `MedicionEnergia`; `LIMITAR` lee un `LimitePotencia` y lo aplica al paquete
@@ -1037,7 +1045,7 @@ pub enum Llamada {
 }
 
 /// Cantidad de entradas de la tabla de llamadas (mayor número + 1).
-pub const CANTIDAD_LLAMADAS: usize = 296;
+pub const CANTIDAD_LLAMADAS: usize = 297;
 
 /// Bytes que se toman o se entregan como mucho en un `DepuracionIntercambiar`.
 pub const MAX_INTERCAMBIO_DEPURACION: usize = 8192;

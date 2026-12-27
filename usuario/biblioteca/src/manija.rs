@@ -1523,6 +1523,12 @@ impl Recurso {
         llamada::acpi_ec(self.en_bruto(), operacion, direccion, valor, mascara)
     }
 
+    /// Puertos seguidos, con el mutex `mutex` del controlador embebido libre
+    /// (recurso `Acpi`; `puertos`, el de `PuertosEs`).
+    pub fn acpi_puertos_con_ec(&self, puertos: &Recurso, mutex: &str, operaciones: &mut [u8]) -> Result<(), Error> {
+        llamada::acpi_puertos_con_ec(self.en_bruto(), puertos.en_bruto(), mutex, operaciones)
+    }
+
     /// Las estructuras SMBIOS 3 del equipo (recurso `Acpi`).
     pub fn smbios(&self) -> Result<Vec<u8>, Error> {
         let recurso = self.en_bruto();

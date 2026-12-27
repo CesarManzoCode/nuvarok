@@ -14,12 +14,13 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use biblioteca as nv;
+use biblioteca::tiempo::monotonico;
 use controlador::buses::acpi::PuertosEs;
 use controlador::buses::concesion::{Concesion, Embebido};
 use controlador::pci::Registros;
 use controlador::remoto::acpi::Puertos;
-use controlador::{Causa, Con, Fallo};
-use nv::acpi::operacion_ec;
+use controlador::{Causa, Con, Fallo, espera};
+use nv::acpi::{operacion_ec, operacion_puerto};
 use nv::{Memoria, Recurso};
 
 const PAGINA: u64 = 4096;
@@ -60,6 +61,8 @@ const SOLO_DATOS: [&str; 1] = ["A80593CE-A997-11DA-B012-B622A1EF5492"];
 const CON_METODOS: [(&str, &[&str]); 1] = [("ABBC0F5B-8EA1-11D1-A000-C90629100000", &["GFRS", "SFRS"])];
 /// Fabricantes (principio de su nombre en SMBIOS) cuyo equipo los recibe.
 pub const EQUIPOS_CON_EMBEBIDO: [&str; 3] = ["Micro-Star", "MICRO-STAR", "Framework"];
+
+const PLAZO_MUTEX_NS: i64 = 500_000_000;
 
 /// Los recursos de los que sale lo concedido.
 #[derive(Default)]
@@ -187,6 +190,39 @@ impl Concesion for DeAparato {
             (Some([3, 0, 0, 0]), Some(datos)) => Ok(datos.to_vec()),
             _ => Err(Fallo::protocolo(format!("{} no contestó un búfer", ruta))),
         }
+    }
+
+    fn puertos_con_ec(&self, mutex: &str, operaciones: &[(u16, Option<u8>)]) -> Result<Vec<u8>, Fallo> {
+        let dentro = |p: u16| self.rangos.iter().any(|(b, n)| p >= *b && p - *b < *n);
+        if !operaciones.iter().all(|(p, _)| dentro(*p)) {
+            return Err(Fallo::nuevo(Causa::Rechazado, "puertos que no son de este aparato"));
+        }
+        let (Some(acpi), Some(puertos)) = (self.embebido.as_ref(), self.puertos.as_ref()) else {
+            return Err(Fallo::no_soportado("los puertos en exclusiva no se conceden a este aparato"));
+        };
+        let mut lista: Vec<u8> = operaciones
+            .iter()
+            .flat_map(|(p, v)| {
+                let [bajo, alto] = p.to_le_bytes();
+                let clase = if v.is_some() { operacion_puerto::ESCRIBIR } else { operacion_puerto::LEER };
+                [bajo, alto, clase, v.unwrap_or(0)]
+            })
+            .collect();
+        // El firmware lo tiene a ratos cortos.
+        let plazo = monotonico().saturating_add(PLAZO_MUTEX_NS);
+        loop {
+            match acpi.acpi_puertos_con_ec(puertos, mutex, &mut lista) {
+                Ok(()) => break,
+                Err(nv::Error::Ocupado) if monotonico() < plazo => espera::pausa_us(200),
+                Err(e) => return Err(e).con("AcpiPuertosConEc"),
+            }
+        }
+        Ok(operaciones
+            .iter()
+            .zip(lista.chunks_exact(operacion_puerto::BYTES))
+            .filter(|((_, v), _)| v.is_none())
+            .filter_map(|(_, o)| o.get(3).copied())
+            .collect())
     }
 
     fn smbios(&self) -> Result<Vec<u8>, Fallo> {

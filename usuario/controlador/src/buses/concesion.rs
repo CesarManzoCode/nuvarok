@@ -41,6 +41,13 @@ pub trait Concesion: Send {
     fn metodo_raiz(&self, _nombre: &str, _argumento: u64) -> Result<Vec<u8>, Fallo> {
         Err(Fallo::no_soportado("los métodos de la raíz del ACPI no se conceden a este aparato"))
     }
+    /// Lecturas y escrituras seguidas en puertos concedidos sin que el AML
+    /// entre en medio, con el mutex `mutex` del controlador embebido libre
+    /// (se espera un momento si está tomado). Cada operación: puerto, lo que
+    /// se escribe (`None` es leer). Devuelve lo leído, en orden.
+    fn puertos_con_ec(&self, _mutex: &str, _operaciones: &[(u16, Option<u8>)]) -> Result<Vec<u8>, Fallo> {
+        Err(Fallo::no_soportado("los puertos en exclusiva no se conceden a este aparato"))
+    }
     /// Las estructuras SMBIOS 3 del equipo.
     fn smbios(&self) -> Result<Vec<u8>, Fallo> {
         Err(Fallo::no_soportado("los datos del equipo no se conceden a este aparato"))
