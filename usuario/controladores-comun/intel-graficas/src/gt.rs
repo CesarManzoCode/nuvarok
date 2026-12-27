@@ -255,7 +255,7 @@ impl<'a> Gt<'a> {
 
     /// Qué copia (grupo, instancia) de un registro contesta. `None`: no hace
     /// falta elegir.
-    fn copia(&self, r: u32) -> Option<(u32, u32)> {
+    pub fn copia(&self, r: u32) -> Option<(u32, u32)> {
         if self.chip.graficos < 1255 {
             return None;
         }

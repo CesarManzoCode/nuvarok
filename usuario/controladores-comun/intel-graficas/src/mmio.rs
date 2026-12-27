@@ -9,7 +9,7 @@ use controlador::espera;
 use controlador::fallo::Fallo;
 use controlador::pci::Registros;
 
-use crate::chip::Chip;
+use crate::chip::{Chip, Familia};
 
 /// Dónde empieza la tabla de la GGTT dentro del BAR 0.
 pub const GGTT_EN_BAR0: usize = 8 << 20;
@@ -33,7 +33,13 @@ pub struct Mmio {
     despiertos: Cell<u32>,
     /// Lo mismo del GT de video, donde lo hay aparte.
     despiertos_medios: Cell<u32>,
+    /// 15015404425: en Lunar Lake y Panther Lake una lectura puede adelantar a
+    /// las escrituras de antes; cuatro escrituras sin efecto las empujan.
+    empujar: bool,
 }
+
+/// Un registro que no hace nada.
+const SIN_EFECTO: usize = 0x130030;
 
 /// Cuánto se corren los registros de los motores en el GT de video de Meteor
 /// Lake en adelante.
@@ -51,7 +57,7 @@ pub const fn sin_mascara(bits: u32) -> u32 {
 impl Mmio {
     pub fn nuevo(r: Registros, chip: &Chip) -> Mmio {
         let ack_gt = if chip.graficos >= 1270 { FW_GT_ACK_MTL } else { FW_GT_ACK };
-        Mmio { r, ack_gt, despiertos: Cell::new(0), despiertos_medios: Cell::new(0) }
+        Mmio { r, ack_gt, despiertos: Cell::new(0), despiertos_medios: Cell::new(0), empujar: matches!(chip.familia, Familia::LunarLake | Familia::PantherLake) }
     }
 
     /// Para lo que se maneja con sus propios accesos (GMBUS, AUX). Los de la
@@ -60,7 +66,16 @@ impl Mmio {
         &self.r
     }
 
+    fn empujar(&self) {
+        if self.empujar {
+            for _ in 0..4 {
+                self.r.escribir32(SIN_EFECTO, 0);
+            }
+        }
+    }
+
     pub fn leer(&self, d: u32) -> u32 {
+        self.empujar();
         self.r.leer32(d as usize)
     }
 
@@ -69,14 +84,17 @@ impl Mmio {
     }
 
     pub fn cambiar(&self, d: u32, quitar: u32, poner: u32) {
+        self.empujar();
         self.r.cambiar32(d as usize, quitar, poner);
     }
 
     pub fn asentar(&self, d: u32) {
+        self.empujar();
         self.r.asentar(d as usize);
     }
 
     pub fn leer64(&self, d: u32) -> u64 {
+        self.empujar();
         self.r.leer64_partido(d as usize)
     }
 

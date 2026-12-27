@@ -381,6 +381,19 @@ impl Gestor {
         self.poner_en_ggtt(mmio, bytes, false, (propia, lista, Origen::Ajena { _fijada: fijada }))
     }
 
+    /// Un búfer de páginas físicas seguidas, para lo que el hardware alcanza sin
+    /// pasar por ninguna tabla.
+    pub fn crear_contigua(&mut self, mmio: &Mmio, bytes: u64) -> Result<Bufer, Fallo> {
+        if self.discreta {
+            // La memoria propia siempre se reparte seguida.
+            return self.crear(mmio, bytes, true);
+        }
+        let bytes = bytes.next_multiple_of(PAGINA);
+        let memoria = Memoria::contigua(self.dma.dominio(), bytes, 0).con(&format!("MemoriaContigua({bytes} bytes)"))?;
+        memoria.cache(Cache::CombinarEscrituras).con("MemoriaCache")?;
+        self.importar(mmio, &memoria, 0, bytes)
+    }
+
     /// Da sitio en la GGTT a unas páginas. Si no lo hay, las devuelve.
     fn poner_en_ggtt(&mut self, mmio: &Mmio, bytes: u64, en_lmem: bool, (memoria, paginas, origen): (Memoria, Vec<u64>, Origen)) -> Result<Bufer, Fallo> {
         let n = bytes / PAGINA;

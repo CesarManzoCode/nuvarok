@@ -19,7 +19,7 @@ pub enum Dg2 {
 }
 
 impl Dg2 {
-    fn de(dispositivo: u16) -> Dg2 {
+    pub fn de(dispositivo: u16) -> Dg2 {
         match dispositivo {
             0x56a5 | 0x56a6 | 0x56b0 | 0x56b1 | 0x56ba..=0x56bd | 0x5693..=0x5695 | 0x56c1 => Dg2::G11,
             0x56a3 | 0x56a4 | 0x56b2 | 0x56b3 | 0x5696 | 0x5697 => Dg2::G12,
