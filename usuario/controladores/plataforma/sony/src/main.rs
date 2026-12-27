@@ -21,7 +21,7 @@ use controlador::familias::plataforma::{
 };
 use controlador::modulo::Diario;
 use controlador::{Contexto, Fallo, Regla};
-use marcas::{AVISO, Equipo, Partes, aviso, codigo_de, fuera, metodo, niveles, no_admite, perfiles, suceso};
+use marcas::{AVISO, Equipo, Partes, aviso, bytes, codigo_de, fuera, metodo, niveles, no_admite, perfiles, suceso};
 
 controlador::modulo! {
     nombre: "ctl-plataforma-sony",
@@ -42,6 +42,10 @@ enum Clave {
     Perfil,
     /// El asa y la base de sus órdenes.
     LuzTeclado(u64, u64),
+    /// El asa de las radios y la dirección de una.
+    Radio(u64, u64),
+    PanelTactil(u64),
+    AlAbrir(u64),
 }
 
 struct Sony {
@@ -162,6 +166,10 @@ impl Equipo for Sony {
     fn leer(&mut self, clave: Clave) -> Result<Lectura, Fallo> {
         Ok(match clave {
             Clave::Teclas => Lectura::Nada,
+            Clave::Radio(asa, en) => Lectura::Interruptor(self.por_asa(asa, en)? & 2 != 0),
+            // El firmware dice si está apagado.
+            Clave::PanelTactil(asa) => Lectura::Interruptor(self.por_asa(asa, 0)? & 1 == 0),
+            Clave::AlAbrir(asa) => Lectura::Interruptor(self.por_asa(asa, 0)? & 1 != 0),
             Clave::Limite(asa) => {
                 let fin = Some(self.limite(asa)?);
                 Lectura::LimiteCarga(LimiteCarga { inicio: None, fin, finales: vec![50, 80, 100] })
@@ -183,6 +191,18 @@ impl Equipo for Sony {
                 self.por_asa(TERMICA, (modo << 16) | 0x200)?;
             }
             (Clave::LuzTeclado(asa, base), Orden::Brillo(n)) => self.fijar_luz(asa, base, *n)?,
+            (Clave::Radio(asa, en), Orden::Interruptor(si)) => {
+                self.por_asa(asa, (en + 0x100) | if *si { 0x07_0000 } else { 0 })?;
+            }
+            (Clave::PanelTactil(asa), Orden::Interruptor(si)) => {
+                self.por_asa(asa, (u64::from(!*si) << 16) | 0x100)?;
+            }
+            (Clave::AlAbrir(asa), Orden::Interruptor(si)) => {
+                // Los otros dos estados (dormido e hibernado) quedan como estén.
+                let estado = self.por_asa(asa, 0)? & 7;
+                let nuevo = (estado & !1) | u64::from(*si);
+                self.por_asa(asa, (nuevo << 16) | 0x100)?;
+            }
             _ => return Err(no_admite()),
         }
         Ok(Respuesta::Hecho)
@@ -227,6 +247,26 @@ impl Equipo for Sony {
     }
 }
 
+/// `SN06` dice qué radios hay: un byte por cada una, hasta un 0xff.
+fn partes_de_radios(s: &mut Sony, asa: u64) -> Result<(), Fallo> {
+    let Some(i) = s.posicion(asa) else { return Ok(()) };
+    let lista = bytes(s.acpi.evaluar("SN06", &[controlador::buses::acpi::Valor::Entero(i as u64)])?)?;
+    let hay: Vec<u8> = lista.into_iter().take(32).take_while(|b| *b != 0xff).collect();
+    type Radio = (&'static str, u64, fn(u8) -> bool);
+    let radios: [Radio; 4] = [
+        ("wifi", 0x300, |b| b == 0),
+        ("bluetooth", 0x500, |b| b == 0x10),
+        ("red móvil", 0x700, |b| matches!(b & 0xf0, 0x20 | 0x50)),
+        ("WiMAX", 0x900, |b| b == 0x30),
+    ];
+    for (nombre, en, es) in radios {
+        if hay.iter().any(|b| es(*b)) {
+            s.partes.agregar(Clase::Interruptor, nombre, Clave::Radio(asa, en));
+        }
+    }
+    Ok(())
+}
+
 fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPlataforma>, Fallo> {
     let Contexto { aparato, avisos, mut diario, .. } = contexto;
     let mut s = Sony { acpi: aparato.acpi()?, partes: Partes::default(), asas: [0; ASAS], tabla: Vec::new(), luz: None };
@@ -261,6 +301,17 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPlataforma>, Fallo> 
     }
     if let Some((asa, base)) = s.buscar_luz() {
         s.partes.agregar(Clase::LuzTeclado, "luz del teclado", Clave::LuzTeclado(asa, base));
+    }
+    if let Some(asa) = [0x124u64, 0x135].into_iter().find(|a| s.posicion(*a).is_some())
+        && let Err(f) = partes_de_radios(&mut s, asa)
+    {
+        diario.avisar(format!("radios: {}", f));
+    }
+    if let Some(asa) = [0x105u64, 0x148].into_iter().find(|a| s.posicion(*a).is_some()) {
+        s.partes.agregar(Clase::Interruptor, "panel táctil", Clave::PanelTactil(asa));
+    }
+    if let Some(asa) = [0x119u64, 0x15d].into_iter().find(|a| s.posicion(*a).is_some()) {
+        s.partes.agregar(Clase::Interruptor, "encender al abrir la tapa", Clave::AlAbrir(asa));
     }
     marcas::controlador(s, diario)
 }
