@@ -102,6 +102,8 @@ pub const FIRMWARE: &[&str] = &[
     "intel/sof-ace-tplg/*.tplg",
     "intel/sof-ipc4-tplg/*.tplg",
     "intel/avs-tplg/*.tplg",
+    // Los que piden los códecs SoundWire incluidos.
+    "cs42l43.bin",
 ];
 
 impl Plataforma {

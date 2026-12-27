@@ -103,6 +103,7 @@ mod acf;
 mod aw88399;
 mod catalogo;
 mod cs42l42;
+mod cs42l43;
 mod cirrus_amp;
 mod dialog;
 mod everest;

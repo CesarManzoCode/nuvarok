@@ -8,6 +8,7 @@ use crate::aw88399::Aw88399;
 use crate::chip::Chip;
 use crate::cirrus_amp::Cs35l56;
 use crate::cs42l42;
+use crate::cs42l43::Cs42l43;
 use crate::dialog;
 use crate::everest;
 use crate::maxim::{Max98373, Max98390};
@@ -90,6 +91,7 @@ pub(crate) fn por_soundwire(fabricante: u16, pieza: u16, clase: u8) -> Option<Re
         (0x025d, 0x1316) => tabla(REALTEK, &hda::RT1316),
         (0x025d, 0x1318) => tabla(REALTEK, &hda::RT1318),
         (0x019f, 0x8373) => chip(Forma::de(4, 1), Max98373::nuevo()),
+        (0x01fa, 0x4243) => chip(Forma::de(4, 4), Cs42l43::nuevo()),
         (0x01fa, 0x3556 | 0x3557) => chip(CIRRUS, Cs35l56::nuevo(false)),
         (0x01fa, 0x3562 | 0x3563) => chip(CIRRUS, Cs35l56::nuevo(true)),
         _ => return None,
