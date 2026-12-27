@@ -28,6 +28,12 @@ const DOBLE_BUFER_CRTC: u8 = 44;
 const TIEMPOS_DTD: u8 = 49;
 const DAC1_SALIDA: u8 = 68;
 const RELOJ_MOTORES: u8 = 60;
+const FIJAR_RELOJ_MOTOR: u8 = 10;
+const VOLTAJE: u8 = 67;
+/// `ucVoltageType` del voltaje del motor y `ucVoltageMode` para leer el de un
+/// identificador de fuga.
+const VOLTAJE_DEL_MOTOR: u8 = 1;
+const VOLTAJE_DE_FUGA: u8 = 6;
 const TRANSMISOR: u8 = 76;
 const TRANSACCION_AUX: u8 = 78;
 
@@ -193,6 +199,52 @@ impl Ordenes {
         p[0] = que;
         p[1] = valor;
         self.ejecutar(regs, indice, &mut p)
+    }
+
+    /// Pone el reloj del motor, en decenas de kHz (`SetEngineClock`). La
+    /// gráfica tiene que estar sin trabajo.
+    pub fn reloj_del_motor(&mut self, regs: &Mmio, khz10: u32) -> Result<(), Fallo> {
+        self.revision(FIJAR_RELOJ_MOTOR, "fijar el reloj del motor")?;
+        let mut p = [0u8; 32];
+        p[..4].copy_from_slice(&khz10.to_le_bytes());
+        self.ejecutar(regs, FIJAR_RELOJ_MOTOR, &mut p)
+    }
+
+    /// Los formatos 2 y 3 de `SetVoltage` piden el voltaje en milivoltios.
+    fn formato_de_voltaje(&self, admitidas: core::ops::RangeInclusive<u8>) -> Result<(), Fallo> {
+        let (formato, revision) = self.revision(VOLTAJE, "voltaje")?;
+        if admitidas.contains(&revision) {
+            Ok(())
+        } else {
+            Err(Fallo::nuevo(
+                Causa::NoSoportado,
+                format!("el BIOS de video trae «voltaje» en el formato {formato}.{revision}, sin soporte"),
+            ))
+        }
+    }
+
+    pub fn admite_voltaje(&self) -> bool {
+        self.formato_de_voltaje(2..=3).is_ok()
+    }
+
+    /// Pone el voltaje del motor, en milivoltios.
+    pub fn voltaje_del_motor(&mut self, regs: &Mmio, mv: u16) -> Result<(), Fallo> {
+        self.formato_de_voltaje(2..=3)?;
+        let mut p = [0u8; 32];
+        p[0] = VOLTAJE_DEL_MOTOR;
+        p[2..4].copy_from_slice(&mv.to_le_bytes());
+        self.ejecutar(regs, VOLTAJE, &mut p)
+    }
+
+    /// Los milivoltios que esta gráfica necesita para un identificador de fuga.
+    pub fn voltaje_de_fuga(&mut self, regs: &Mmio, identificador: u16) -> Result<u16, Fallo> {
+        self.formato_de_voltaje(3..=3)?;
+        let mut p = [0u8; 32];
+        p[0] = VOLTAJE_DEL_MOTOR;
+        p[1] = VOLTAJE_DE_FUGA;
+        p[2..4].copy_from_slice(&identificador.to_le_bytes());
+        self.ejecutar(regs, VOLTAJE, &mut p)?;
+        Ok(u16::from_le_bytes([p[2], p[3]]))
     }
 
     /// El divisor que da a un motor de video (Sea y Volcanic Islands) el reloj

@@ -1,0 +1,102 @@
+//! La velocidad del enlace PCI Express de una tarjeta, que se cambia desde sus
+//! registros de puerto (`PCIE_LC_SPEED_CNTL`).
+
+use alloc::format;
+
+use biblioteca::Aparato;
+use controlador::pci::capacidades::{Capacidades, id};
+use controlador::{Causa, Fallo, espera};
+
+use crate::chip::{Chip, Familia};
+use crate::mmio::Mmio;
+
+const PUERTO_INDICE: u32 = 0x0e;
+const PUERTO_DATOS: u32 = 0x0f;
+const VELOCIDAD_SI: u32 = 0x00a4;
+const VELOCIDAD: u32 = 0x1001_00a4;
+
+const ADMITE_GEN2: u32 = 1 << 0;
+const ADMITE_GEN3: u32 = 1 << 1;
+const POR_PROGRAMA: u32 = 1 << 5;
+const SIN_PROGRAMA: u32 = 1 << 6;
+const SIN_APARATO: u32 = 1 << 8;
+const CAMBIAR: u32 = 1 << 9;
+const PLAZO_US: u64 = 100_000;
+
+/// En la capacidad PCIe: lo que admite el enlace y su control 2.
+const ENLACE_CAPACIDADES: u32 = 0x0c;
+const ENLACE_CONTROL_2: u32 = 0x30;
+
+pub struct Enlace {
+    registro: u32,
+    /// Generaciones: con la que arrancó y la mayor que sirve.
+    pub inicial: u8,
+    pub maxima: u8,
+    control_2: u32,
+}
+
+fn leer(mmio: &Mmio, registro: u32) -> u32 {
+    mmio.escribir(PUERTO_INDICE, registro);
+    let _ = mmio.leer(PUERTO_INDICE);
+    mmio.leer(PUERTO_DATOS)
+}
+
+fn escribir(mmio: &Mmio, registro: u32, valor: u32) {
+    mmio.escribir(PUERTO_INDICE, registro);
+    let _ = mmio.leer(PUERTO_INDICE);
+    mmio.escribir(PUERTO_DATOS, valor);
+    let _ = mmio.leer(PUERTO_DATOS);
+}
+
+impl Enlace {
+    /// `None`: integrada, sin capacidad PCIe o sin más velocidad que una.
+    pub fn abrir(chip: Chip, mmio: &Mmio, aparato: &Aparato) -> Result<Option<Enlace>, Fallo> {
+        if chip.integrada() {
+            return Ok(None);
+        }
+        let capacidades = Capacidades::de(aparato);
+        let Some(pcie) = capacidades.buscar(id::PCIE)? else { return Ok(None) };
+        let del_aparato = (capacidades.leer32(pcie + ENLACE_CAPACIDADES)? & 0xf).min(3) as u8;
+        let registro = if chip.familia() == Familia::Si { VELOCIDAD_SI } else { VELOCIDAD };
+        let estado = leer(mmio, registro);
+        if estado == u32::MAX {
+            return Ok(None);
+        }
+        let de_fabrica = if estado & ADMITE_GEN3 != 0 {
+            3
+        } else if estado & ADMITE_GEN2 != 0 {
+            2
+        } else {
+            1
+        };
+        let maxima = de_fabrica.min(del_aparato);
+        if maxima < 2 {
+            return Ok(None);
+        }
+        let inicial = (((estado >> 13 & 3) + 1) as u8).min(maxima);
+        Ok(Some(Enlace { registro, inicial, maxima, control_2: pcie + ENLACE_CONTROL_2 }))
+    }
+
+    /// La generación a la que va ahora.
+    pub fn actual(&self, mmio: &Mmio) -> u8 {
+        ((leer(mmio, self.registro) >> 13 & 3) + 1) as u8
+    }
+
+    /// Lleva el enlace a una generación; la ranura puede dar menos.
+    pub fn poner(&self, generacion: u8, mmio: &Mmio, aparato: &Aparato) -> Result<(), Fallo> {
+        let generacion = generacion.clamp(1, self.maxima);
+        let cntl = leer(mmio, self.registro) & !SIN_PROGRAMA | POR_PROGRAMA | SIN_APARATO;
+        escribir(mmio, self.registro, cntl);
+        let capacidades = Capacidades::de(aparato);
+        let control = capacidades.leer16(self.control_2)?;
+        capacidades.escribir16(self.control_2, control & !0xf | u16::from(generacion))?;
+        escribir(mmio, self.registro, leer(mmio, self.registro) | CAMBIAR);
+        if !espera::hasta(PLAZO_US, || leer(mmio, self.registro) & CAMBIAR == 0) {
+            return Err(Fallo::nuevo(
+                Causa::PlazoVencido,
+                format!("el enlace PCIe no terminó de cambiar a la generación {generacion}"),
+            ));
+        }
+        Ok(())
+    }
+}

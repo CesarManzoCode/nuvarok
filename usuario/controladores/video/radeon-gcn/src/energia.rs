@@ -1,7 +1,29 @@
-//! Lo que se lee de la energía: temperatura y ventilador. El firmware de la
-//! placa sigue gobernando los relojes, los voltajes y el ventilador: cambiarlos
-//! pide cargar el microcódigo del SMC y sus tablas, que este módulo no hace.
+//! La energía: temperatura, ventilador, relojes y voltajes, enlace PCIe y
+//! compuertas de reloj.
+//!
+//! Quién gobierna los relojes del motor depende del chip: en Carrizo y Stoney
+//! su SMU; en Southern Islands con tarjeta y en Sea Islands, las órdenes del
+//! BIOS. En Volcanic Islands y Polaris con tarjeta propia hacen falta las
+//! tablas del SMC, que este módulo no arma: quedan como los dejó el arranque.
 
+pub mod compuertas;
+pub mod pcie;
+pub mod powerplay;
+pub mod relojes;
+pub mod smu8;
+pub mod ventilador;
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use biblioteca::Aparato;
+use controlador::familias::video::Perfil;
+use controlador::{Causa, Fallo};
+
+use self::relojes::{Escalon, Relojes};
+use self::smu8::Smu8;
+use crate::ordenes::Ordenes;
 use crate::chip::{Chip, Familia};
 use crate::mmio::Mmio;
 
@@ -79,4 +101,310 @@ pub fn ventilador(mmio: &Mmio, chip: Chip, referencia_khz: u32) -> Option<u32> {
         u64::from(referencia_khz) * 1000
     };
     u32::try_from(60 * cristal_hz / u64::from(periodo)).ok()
+}
+
+/// Pasadas de la vigilancia sin trabajo antes de bajar el reloj.
+const PASADAS_DE_OCIO: u32 = 4;
+/// Cuánto tiene que enfriarse, en milésimas, para dejar de frenar.
+const ENFRIADO_MC: i32 = 10_000;
+/// Si la placa no declara su límite.
+const TEMPERATURA_MAX: u16 = 90;
+
+enum Gobierno {
+    Bios(Relojes),
+    Smu8(Smu8),
+    /// Por qué no hay quien cambie los relojes.
+    Ninguno(String),
+}
+
+pub struct Energia {
+    chip: Chip,
+    tablas: powerplay::Tablas,
+    gobierno: Gobierno,
+    ventilador: Option<ventilador::Ventilador>,
+    enlace: Option<pcie::Enlace>,
+    perfil: Perfil,
+    /// Pasadas seguidas sin trabajo.
+    ocio: u32,
+    caliente: bool,
+    /// Lo que no se pudo al abrir o el último fallo, para el informe.
+    nota: Option<String>,
+}
+
+fn gobierno(
+    chip: Chip,
+    tablas: &powerplay::Tablas,
+    motor_khz: u32,
+    mmio: &Mmio,
+    ordenes: &mut Ordenes,
+) -> (Gobierno, Option<String>) {
+    let resultado = match (chip.familia(), chip.integrada()) {
+        (Familia::Vi, true) => Smu8::encender(mmio, tablas.dependencia.len()).map(|s| (Gobierno::Smu8(s), None)),
+        (Familia::Si, false) | (Familia::Ci, _) => Relojes::nuevos(tablas, motor_khz, mmio, ordenes)
+            .map(|(r, motivo)| (Gobierno::Bios(r), motivo.map(|m| format!("no sube del reloj de arranque: {m}")))),
+        _ => Err(Fallo::nuevo(
+            Causa::NoSoportado,
+            format!("los relojes de {} se gobiernan con las tablas del SMC, que este módulo no arma", chip.nombre()),
+        )),
+    };
+    resultado.unwrap_or_else(|f| (Gobierno::Ninguno(f.texto.clone()), Some(f.texto)))
+}
+
+impl Energia {
+    /// Nunca falla: lo que no se pueda queda en los avisos y en el informe.
+    pub fn abrir(
+        chip: Chip,
+        mmio: &Mmio,
+        ordenes: &mut Ordenes,
+        aparato: &Aparato,
+        motor_khz: u32,
+    ) -> (Energia, Vec<String>) {
+        let mut avisos = Vec::new();
+        let tablas = powerplay::leer(ordenes.atom(), chip).unwrap_or_else(|f| {
+            avisos.push(format!("energía: {f}"));
+            powerplay::Tablas::default()
+        });
+        let (gobierno, nota) = gobierno(chip, &tablas, motor_khz, mmio, ordenes);
+        if let Some(n) = &nota {
+            avisos.push(format!("energía: {n}"));
+        }
+        let ventilador = match tablas.curva {
+            Some(c) if !tablas.sin_ventilador => ventilador::Ventilador::nuevo(chip, c),
+            _ => None,
+        };
+        let enlace = pcie::Enlace::abrir(chip, mmio, aparato).unwrap_or_else(|f| {
+            avisos.push(format!("energía: enlace PCIe: {f}"));
+            None
+        });
+        compuertas::encender(chip, mmio);
+        let energia = Energia {
+            chip,
+            tablas,
+            gobierno,
+            ventilador,
+            enlace,
+            perfil: Perfil::Automatico,
+            ocio: 0,
+            caliente: false,
+            nota,
+        };
+        (energia, avisos)
+    }
+
+    /// El escalón que toca ahora, con los relojes por el BIOS.
+    fn objetivo(&self, puede_subir: bool) -> Escalon {
+        let alto = if puede_subir { Escalon::Alto } else { Escalon::Arranque };
+        match self.perfil {
+            _ if self.caliente => Escalon::Bajo,
+            Perfil::Ahorro => Escalon::Bajo,
+            Perfil::Rendimiento => alto,
+            Perfil::Automatico if self.ocio < PASADAS_DE_OCIO => alto,
+            Perfil::Automatico => Escalon::Bajo,
+        }
+    }
+
+    /// Pone lo que toque. Con las órdenes del BIOS, solo sin trabajo en la
+    /// gráfica; si no, queda para la siguiente vigilancia.
+    fn aplicar(&mut self, mmio: &Mmio, ordenes: &mut Ordenes, ocupada: bool) -> Result<(), Fallo> {
+        match &mut self.gobierno {
+            Gobierno::Bios(_) if ocupada => Ok(()),
+            Gobierno::Bios(r) => {
+                let puede = r.puede_subir();
+                let escalon = self.objetivo(puede);
+                self.poner(escalon, mmio, ordenes)
+            }
+            Gobierno::Smu8(s) => {
+                let (desde, hasta) = match self.perfil {
+                    _ if self.caliente => (0, 0),
+                    Perfil::Ahorro => (0, 0),
+                    Perfil::Automatico => (0, s.maximo),
+                    Perfil::Rendimiento => (s.maximo, s.maximo),
+                };
+                s.limitar(mmio, desde, hasta)
+            }
+            Gobierno::Ninguno(_) => Ok(()),
+        }
+    }
+
+    fn poner(&mut self, escalon: Escalon, mmio: &Mmio, ordenes: &mut Ordenes) -> Result<(), Fallo> {
+        match &mut self.gobierno {
+            Gobierno::Bios(r) => r.poner(escalon, mmio, ordenes),
+            _ => Ok(()),
+        }
+    }
+
+    pub fn fijar(
+        &mut self,
+        perfil: Perfil,
+        mmio: &Mmio,
+        ordenes: &mut Ordenes,
+        aparato: &Aparato,
+        ocupada: bool,
+    ) -> Result<(), Fallo> {
+        if perfil != Perfil::Automatico {
+            match &self.gobierno {
+                Gobierno::Ninguno(motivo) => {
+                    return Err(Fallo::nuevo(Causa::NoSoportado, motivo.clone()));
+                }
+                Gobierno::Bios(r) if perfil == Perfil::Rendimiento && !r.puede_subir() => {
+                    let motivo = self.nota.clone().unwrap_or_default();
+                    return Err(Fallo::nuevo(Causa::NoSoportado, motivo));
+                }
+                _ => {}
+            }
+        }
+        self.perfil = perfil;
+        self.ocio = PASADAS_DE_OCIO;
+        self.aplicar(mmio, ordenes, ocupada)?;
+        match &self.enlace {
+            Some(e) => {
+                let generacion = match perfil {
+                    Perfil::Ahorro => 1,
+                    Perfil::Automatico => e.inicial,
+                    Perfil::Rendimiento => e.maxima,
+                };
+                e.poner(generacion, mmio, aparato)
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// Antes de entregar trabajo de un programa: en automático, subir ya.
+    pub fn antes_de_trabajar(&mut self, mmio: &Mmio, ordenes: &mut Ordenes, ocupada: bool) {
+        self.ocio = 0;
+        if self.perfil == Perfil::Automatico && matches!(self.gobierno, Gobierno::Bios(_)) {
+            if let Err(f) = self.aplicar(mmio, ordenes, ocupada) {
+                self.nota = Some(f.texto);
+            }
+        }
+    }
+
+    /// La pasada periódica: frenar si hace calor, bajar el reloj sin trabajo y
+    /// el ventilador.
+    pub fn vigilar(&mut self, mmio: &Mmio, ordenes: &mut Ordenes, ocupada: bool) -> Vec<String> {
+        let mut avisos = Vec::new();
+        self.ocio = if ocupada { 0 } else { self.ocio.saturating_add(1) };
+        let temperatura = temperatura(mmio, self.chip);
+        let limite = i32::from(self.tablas.limites.temperatura_max.unwrap_or(TEMPERATURA_MAX)) * 1000;
+        let antes = self.caliente;
+        if let Some(t) = temperatura {
+            self.caliente = t >= limite || (antes && t > limite - ENFRIADO_MC);
+            if self.caliente != antes {
+                avisos.push(if self.caliente {
+                    format!("la gráfica llegó a {} °C: se frena el reloj", t / 1000)
+                } else {
+                    format!("la gráfica bajó a {} °C: se quita el freno", t / 1000)
+                });
+            }
+        }
+        // El SMU de las integradas reparte solo: basta con los cambios de freno.
+        let toca = matches!(self.gobierno, Gobierno::Bios(_)) || antes != self.caliente;
+        if toca {
+            if let Err(f) = self.aplicar(mmio, ordenes, ocupada) {
+                if self.nota.as_ref() != Some(&f.texto) {
+                    avisos.push(format!("FALLO relojes: {f}"));
+                    self.nota = Some(f.texto);
+                }
+            }
+        }
+        if let (Some(v), Some(t)) = (self.ventilador.as_mut(), temperatura) {
+            if let Err(f) = v.ajustar(mmio, t, self.caliente) {
+                avisos.push(format!("FALLO ventilador: {f}; queda el del aparato"));
+                v.soltar(mmio);
+                self.ventilador = None;
+            }
+        }
+        avisos
+    }
+
+    /// Antes de suspender o de soltar la gráfica: todo como estaba.
+    pub fn suspender(&mut self, mmio: &Mmio, ordenes: &mut Ordenes) -> Vec<String> {
+        let mut notas = Vec::new();
+        if let Some(v) = self.ventilador.as_mut() {
+            v.soltar(mmio);
+        }
+        let resultado = match &mut self.gobierno {
+            Gobierno::Bios(r) => r.poner(Escalon::Arranque, mmio, ordenes),
+            Gobierno::Smu8(s) => s.apagar(mmio),
+            Gobierno::Ninguno(_) => Ok(()),
+        };
+        if let Err(f) = resultado {
+            notas.push(format!("FALLO: energía: {f}"));
+        }
+        notas
+    }
+
+    pub fn reanudar(&mut self, mmio: &Mmio, ordenes: &mut Ordenes, aparato: &Aparato) -> Vec<String> {
+        let mut notas = Vec::new();
+        compuertas::encender(self.chip, mmio);
+        if let Some(v) = self.ventilador.as_mut() {
+            v.olvidar();
+        }
+        match &mut self.gobierno {
+            Gobierno::Bios(r) => r.olvidar(),
+            Gobierno::Smu8(s) => match Smu8::encender(mmio, self.tablas.dependencia.len()) {
+                Ok(nuevo) => *s = nuevo,
+                Err(f) => notas.push(format!("FALLO: SMU: {f}")),
+            },
+            Gobierno::Ninguno(_) => {}
+        }
+        let perfil = self.perfil;
+        if let Err(f) = self.fijar(perfil, mmio, ordenes, aparato, false) {
+            notas.push(format!("FALLO: energía: {f}"));
+        }
+        notas
+    }
+
+    /// El reloj del motor que se puso, en kHz, si lo gobiernan las órdenes del BIOS.
+    pub fn reloj_del_motor(&self) -> Option<u32> {
+        match &self.gobierno {
+            Gobierno::Bios(r) => Some(r.reloj(r.actual).saturating_mul(10)),
+            _ => None,
+        }
+    }
+
+    pub fn describir(&self) -> String {
+        let mut t = format!(
+            "energía: perfil {}",
+            match self.perfil {
+                Perfil::Ahorro => "de ahorro",
+                Perfil::Automatico => "automático",
+                Perfil::Rendimiento => "de rendimiento",
+            }
+        );
+        match &self.gobierno {
+            Gobierno::Bios(r) => t.push_str(&format!(
+                ", motor a {} MHz por las órdenes del BIOS ({} a {})",
+                r.reloj(r.actual) / 100,
+                r.reloj(Escalon::Bajo) / 100,
+                r.reloj(Escalon::Alto) / 100
+            )),
+            Gobierno::Smu8(s) => t.push_str(&format!(", {} niveles del motor por el SMU", s.maximo + 1)),
+            Gobierno::Ninguno(motivo) => t.push_str(&format!(", relojes de arranque ({motivo})")),
+        }
+        if let Some(e) = &self.enlace {
+            t.push_str(&format!(", PCIe hasta la generación {}", e.maxima));
+        }
+        if let Some(ciclo) = self.ventilador.as_ref().and_then(ventilador::Ventilador::puesto) {
+            t.push_str(&format!(", ventilador con la curva al {ciclo} %"));
+        }
+        if self.caliente {
+            t.push_str(", frenada por temperatura");
+        }
+        let limites = self.tablas.limites;
+        if let Some(w) = limites.potencia_w {
+            t.push_str(&format!("; placa de {w} W"));
+        }
+        if let Some(a) = limites.corriente_a {
+            t.push_str(&format!(" y {a} A"));
+        }
+        if let Some(c) = limites.temperatura_max {
+            t.push_str(&format!(", límite {c} °C"));
+        }
+        if let Some(c) = limites.apagado {
+            t.push_str(&format!(", apagado a {c} °C"));
+        }
+        t.push('\n');
+        t
+    }
 }

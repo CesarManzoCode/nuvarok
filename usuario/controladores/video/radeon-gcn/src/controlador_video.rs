@@ -95,6 +95,8 @@ struct Radeon {
     dormida: Option<Vec<u8>>,
     /// Decodificación y codificación de video comprimido.
     video: video::Video,
+    /// Relojes, ventilador, enlace y compuertas.
+    energia: energia::Energia,
 }
 
 /// Lo que el video usa del resto del módulo.
@@ -185,6 +187,11 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
             Vec::new()
         }
     };
+    let (energia, avisos_de_energia) =
+        energia::Energia::abrir(chip, &mmio, &mut ordenes, &aparato, relojes.motor_khz);
+    for a in avisos_de_energia {
+        diario.avisar(a);
+    }
     let placa = Placa {
         chip,
         dce: chip.dce().unwrap_or(Dce::V6),
@@ -264,6 +271,7 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
         ausente: false,
         dormida: None,
         video: video::Video::nuevo(chip),
+        energia,
     }))
 }
 
@@ -784,6 +792,11 @@ impl Radeon {
         self.epoca << 32 | u64::from(numero)
     }
 
+    /// Hay trabajo sin terminar en alguna cola.
+    fn ocupada(&self) -> bool {
+        Cola::TODAS.iter().any(|&c| self.motores.atrasada(c).is_some())
+    }
+
     /// El video no toca una gráfica quitada ni dormida.
     fn despierta(&self) -> Result<(), Fallo> {
         if self.ausente {
@@ -942,6 +955,7 @@ impl Comun for Radeon {
             t.push_str(&format!("temperatura: {} °C\n", mc / 1000));
         }
         t.push_str(&self.video.describir());
+        t.push_str(&self.energia.describir());
         t
     }
 
@@ -976,6 +990,7 @@ impl Comun for Radeon {
             self.clientes.cola_reiniciada(cola);
         }
         notas.extend(self.video.suspender(&mut medio(&mut self.gmc, &self.firmware, &self.pantallas.placa)));
+        notas.extend(self.energia.suspender(&self.mmio, &mut self.pantallas.placa.ordenes.borrow_mut()));
         self.motores.detener(&self.gmc);
         if let Some(ih) = self.ih.as_mut() {
             ih.apagar(&self.mmio);
@@ -1022,6 +1037,11 @@ impl Comun for Radeon {
         self.atascada = [None; 2];
         notas.extend(self.motores.encender(&self.gmc));
         notas.extend(self.video.reanudar(&mut medio(&mut self.gmc, &self.firmware, &self.pantallas.placa)));
+        notas.extend(self.energia.reanudar(
+            &self.mmio,
+            &mut self.pantallas.placa.ordenes.borrow_mut(),
+            &self.aparato,
+        ));
         for s in &self.pantallas.salidas {
             if retomado {
                 if let Err(f) = self.pantallas.placa.consola().iniciar_transmisor(&s.camino) {
@@ -1495,6 +1515,8 @@ impl ControladorVideo for Radeon {
         if !self.motores.hay(cola) {
             return Err(Fallo::no_soportado("ese motor en este chip"));
         }
+        let ocupada = self.ocupada();
+        self.energia.antes_de_trabajar(&self.mmio, &mut self.pantallas.placa.ordenes.borrow_mut(), ocupada);
         self.clientes.ordenar(&mut self.gmc, &mut self.motores, cliente, cola, palabras)
     }
 
@@ -1666,6 +1688,9 @@ impl ControladorVideo for Radeon {
                 (None, _) => self.atascada[n] = None,
             }
         }
+        let ocupada = self.ocupada();
+        let avisos = self.energia.vigilar(&self.mmio, &mut self.pantallas.placa.ordenes.borrow_mut(), ocupada);
+        sucesos.extend(avisos.into_iter().map(Suceso::Aviso));
         // Sin interrupciones, el enchufe se sondea.
         if self.ih.is_none() {
             let cambio = (0..self.pantallas.salidas.len())
@@ -1700,8 +1725,18 @@ impl ControladorVideo for Radeon {
         Ok(alloc::vec![Suceso::Aviso(hecho.join("; ")), Suceso::Recuperado { perdio_memoria: false }])
     }
 
+    fn fijar_perfil(&mut self, perfil: Perfil) -> Result<(), Fallo> {
+        self.despierta()?;
+        let ocupada = self.ocupada();
+        let mut ordenes = self.pantallas.placa.ordenes.borrow_mut();
+        self.energia.fijar(perfil, &self.mmio, &mut ordenes, &self.aparato, ocupada)
+    }
+
     fn medidas(&mut self) -> Medidas {
         let mut m = Medidas::default();
+        if let Some(khz) = self.energia.reloj_del_motor() {
+            m.relojes.push((String::from("motor"), khz));
+        }
         if let Some(t) = energia::temperatura(&self.mmio, self.chip) {
             m.temperaturas.push((String::from("gráfica"), t));
         }
