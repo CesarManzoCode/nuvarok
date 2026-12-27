@@ -48,8 +48,8 @@ impl Usb {
             .find(|p| p.tipo == TipoPunto::Bulk && p.es_entrada())
             .map(|p| p.direccion)
             .ok_or_else(|| Fallo::protocolo("el aparato USB no tiene un punto bulk de entrada"))?;
-        if salidas.is_empty() || salidas.len() > 4 {
-            return Err(Fallo::protocolo(alloc::format!("{} puntos bulk de salida; se esperaban de 1 a 4", salidas.len())));
+        if salidas.is_empty() || salidas.len() > 7 {
+            return Err(Fallo::protocolo(alloc::format!("{} puntos bulk de salida; se esperaban de 1 a 7", salidas.len())));
         }
         Ok(Usb {
             aparato,
@@ -149,6 +149,19 @@ impl Usb {
             }
         }
         false
+    }
+
+    /// Recoge los envíos ya terminados sin esperar sus avisos.
+    pub fn recoger_envios(&mut self) {
+        let Usb { aparato, envios, errores_tx, .. } = self;
+        envios.retain(|&(id, _)| match aparato.recoger(id) {
+            Err(ref f) if f.causa == Causa::Lleno => true,
+            Ok(_) => false,
+            Err(_) => {
+                *errores_tx = errores_tx.saturating_add(1);
+                false
+            }
+        });
     }
 
     /// Envíos sin terminar.

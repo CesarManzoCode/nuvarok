@@ -8,6 +8,8 @@ use realtek_wifi::datos::palabra;
 pub const TRAMA: u8 = 0;
 /// El informe de la capa física sobre una transmisión oída.
 pub const INFORME: u8 = 1;
+/// Un aviso del firmware.
+pub const C2H: u8 = 10;
 
 /// Un paquete de los que llegan, con lo que dice su descriptor.
 pub struct Paquete<'a> {
@@ -23,6 +25,34 @@ pub struct Paquete<'a> {
     tsf: u32,
     fcs_mal: bool,
     descifrada: bool,
+}
+
+/// Si un aviso es el informe de entrega de una trama enviada: su número y si la
+/// acusaron.
+pub fn informe_de_entrega(c2h: &[u8]) -> Option<(u8, bool)> {
+    if c2h.len() < 12 {
+        return None;
+    }
+    // Categoría 1 (MAC), clase 9 (varios), función 1.
+    let w0 = palabra(c2h, 0);
+    if w0 & 0x3 != 1 || (w0 >> 2) & 0x3f != 0x9 || (w0 >> 8) & 0xff != 1 {
+        return None;
+    }
+    let w2 = palabra(c2h, 8);
+    Some((((w2 >> 8) & 0x0f) as u8, (w2 >> 6) & 0x3 == 0))
+}
+
+/// Lo que sigue al descriptor del primer paquete de un bloque: en los informes
+/// de liberación por PCIe, una palabra por trama hasta el final del búfer.
+pub fn tras_descriptor(b: &[u8]) -> &[u8] {
+    if b.len() < 16 {
+        return &[];
+    }
+    let w0 = palabra(b, 0);
+    let corrido = ((w0 >> 14) & 0x3) as usize * 2;
+    let informacion = ((w0 >> 28) & 0x7) as usize * 8;
+    let descriptor = if w0 & 1 << 31 != 0 { 32 } else { 16 };
+    b.get(descriptor + corrido + informacion..).unwrap_or(&[])
 }
 
 /// Los paquetes de un bloque: cada uno con su descriptor delante y alineado a

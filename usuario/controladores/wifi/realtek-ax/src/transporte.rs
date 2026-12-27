@@ -1,7 +1,8 @@
 //! El camino al chip: registros por PCIe o USB, la cola de órdenes (CH12 en
-//! PCIe, el tercer punto de salida en USB), por la que se carga el firmware, y
-//! la recepción (el anillo RXQ con la interrupción del aparato, o las lecturas
-//! por el punto de entrada).
+//! PCIe, el tercer punto de salida en USB), por la que se carga el firmware, el
+//! envío de tramas (los anillos de datos, o el punto de salida de cada canal) y
+//! la recepción (los anillos RXQ y RPQ con la interrupción del aparato, o las
+//! lecturas por el punto de entrada).
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -15,10 +16,13 @@ use controlador::fallo::{Causa, Con, Fallo};
 use controlador::pci::{Coherente, Dma, Registros, Vectores, dma};
 use realtek_wifi::pcie::Mmio;
 use realtek_wifi::usb::Usb;
+use realtek_wifi::datos::palabra;
 use realtek_wifi::{Camino, Regs, Via};
 
+use crate::anillos::{self, Entrega, Marca, Salidas, TRAMA_MAXIMA};
 use crate::chip::Chip;
-use crate::enlace;
+use crate::descriptor::Descriptor;
+use crate::{enlace, recepcion};
 
 const BAR: u32 = 2;
 /// Hasta el puerto de acceso indirecto (`0x40000`).
@@ -31,6 +35,8 @@ const TAMANO_RANURA: usize = 4096;
 const ENTRADAS: usize = 16;
 const ENTRADAS_RX: usize = 32;
 const TAMANO_RX: usize = 12 * 1024;
+/// Informes de entrega que el firmware distingue por USB (número de 4 bits).
+const INFORMES_USB: usize = 16;
 
 /// Los registros que cambian entre el PCIe del 8852C y el de los demás.
 struct Mapa {
@@ -98,7 +104,8 @@ pub struct Pcie {
     _aparato: Aparato,
     mmio: Mmio,
     vectores: Vectores,
-    general_v1: bool,
+    chip: Chip,
+    salidas: Salidas,
     escuchando: bool,
     rx_lee: usize,
     rpq_lee: usize,
@@ -117,6 +124,15 @@ pub struct UsbAx {
     usb: Usb,
     avisos: Avisos,
     salida: u8,
+    /// Tramas que esperan su informe de entrega, por su número.
+    esperan: [Option<EsperaUsb>; INFORMES_USB],
+    siguiente: u8,
+}
+
+#[derive(Clone, Copy)]
+struct EsperaUsb {
+    para: Marca,
+    edad: u8,
 }
 
 pub enum Bus {
@@ -157,11 +173,13 @@ pub fn pcie(aparato: Aparato, chip: Chip, avisos: &Avisos) -> Result<Bus, Fallo>
         rx_buferes.push(asignador.coherente(TAMANO_RX)?);
     }
     let anillo = asignador.coherente(ENTRADAS * 8)?;
+    let salidas = Salidas::nuevas(&asignador)?;
     Ok(Bus::Pcie(Box::new(Pcie {
         _aparato: aparato,
         mmio,
         vectores,
-        general_v1: chip == Chip::R8852c,
+        chip,
+        salidas,
         escuchando: false,
         rx_lee: 0,
         rpq_lee: 0,
@@ -184,7 +202,7 @@ pub fn usb(aparato: Box<dyn AparatoUsb>, avisos: Avisos) -> Result<Bus, Fallo> {
         .map(|p| p.direccion)
         .ok_or_else(|| Fallo::protocolo("el aparato USB no tiene un tercer punto de salida para las órdenes"))?;
     let usb = Usb::nuevo(aparato, avisos.duplicar()?, AVISO_RECEPCION, AVISO_ENVIO)?;
-    Ok(Bus::Usb(Box::new(UsbAx { usb, avisos, salida })))
+    Ok(Bus::Usb(Box::new(UsbAx { usb, avisos, salida, esperan: [None; INFORMES_USB], siguiente: 0 })))
 }
 
 impl Pcie {
@@ -213,7 +231,7 @@ impl Pcie {
         r.comprobar("preparar el enlace PCIe")?;
 
         let Bus::Pcie(p) = &mut *r.bus else { return Ok(()) };
-        let Pcie { mmio, anillo, escribe, rx_lee, rpq_lee, rx_anillo, rpq_anillo, rx_buferes, mapa, .. } = &mut **p;
+        let Pcie { mmio, anillo, escribe, rx_lee, rpq_lee, rx_anillo, rpq_anillo, rx_buferes, mapa, salidas, .. } = &mut **p;
         *escribe = 0;
         *rx_lee = 0;
         *rpq_lee = 0;
@@ -234,6 +252,7 @@ impl Pcie {
         mmio.escribir(mapa.rx_base + 4, 4, 0)?;
         mmio.escribir(mapa.rpq_base, 4, rpq_anillo.bus() as u32)?;
         mmio.escribir(mapa.rpq_base + 4, 4, 0)?;
+        salidas.montar(mmio, chip)?;
 
         // Poner a cero la memoria de descriptores.
         r.poner32(0x1000, 1 << 3);
@@ -243,10 +262,10 @@ impl Pcie {
         if matches!(chip, Chip::R8852a | Chip::R8852c) {
             r.poner32(if chip == Chip::R8852c { 0x11c0 } else { 0x1310 }, 0x3);
         }
-        r.quitar32(0x1010, CANAL_ORDENES);
+        r.quitar32(0x1010, CANAL_ORDENES | anillos::BITS_DE_PARADA);
         r.quitar32(dir_total, total);
         r.poner32(0x1000, m_hci | m_rx);
-        r.comprobar("abrir la cola de órdenes")
+        r.comprobar("abrir las colas de envío")
     }
 
     fn mandar(&mut self, paquete: &[u8]) -> Result<(), Fallo> {
@@ -281,7 +300,7 @@ impl Pcie {
 
     fn interrupciones(&self, si: bool) -> Result<(), Fallo> {
         let de = |v| if si { v } else { 0 };
-        if self.general_v1 {
+        if self.chip == Chip::R8852c {
             self.mmio.escribir(HIMR_V1, 4, de(1 << 29))?;
         } else {
             self.mmio.escribir(HIMR_PCIE_10, 4, 0)?;
@@ -291,8 +310,8 @@ impl Pcie {
         self.mmio.escribir(HIMR_PCIE, 4, de(INTERRUPCIONES))
     }
 
-    /// Recoge los dos anillos de recepción.
-    fn recoger(&mut self, bloques: &mut Vec<Vec<u8>>) -> Result<(), Fallo> {
+    /// Recoge los dos anillos: lo recibido y los informes de liberación.
+    fn recoger(&mut self, bloques: &mut Vec<Vec<u8>>, entregas: &mut Vec<Entrega>) -> Result<(), Fallo> {
         let estado = self.mmio.leer(HISR0, 4)?;
         if estado != u32::MAX && estado != 0 {
             self.mmio.escribir(HISR0, 4, estado)?;
@@ -302,36 +321,56 @@ impl Pcie {
             self.mmio.escribir(HISR_PCIE, 4, estado & INTERRUPCIONES)?;
         }
 
-        let hasta = ((self.mmio.leer(self.mapa.rx_indice, 4)? >> 16) & 0xfff) as usize;
-        if hasta < ENTRADAS_RX && hasta != self.rx_lee {
-            while self.rx_lee != hasta {
-                dma::recoger();
-                if let Some(b) = self.rx_buferes.get(self.rx_lee) {
-                    // Delante va una palabra con lo escrito (contando la propia
-                    // palabra) y si el paquete empieza y acaba en este búfer.
-                    let info = b.leer32(0);
-                    let largo = (info & 0x3fff) as usize;
-                    if info & (3 << 14) == 3 << 14 && (4..=TAMANO_RX).contains(&largo) {
-                        let mut v = alloc::vec![0u8; largo - 4];
-                        b.copiar_de(4, &mut v);
-                        bloques.push(v);
-                    } else {
-                        self.rx_malas = self.rx_malas.saturating_add(1);
-                    }
-                }
-                self.rx_lee = (self.rx_lee + 1) % ENTRADAS_RX;
-            }
-            dma::publicar();
-            self.mmio.escribir(self.mapa.rx_indice, 2, self.rx_lee as u32)?;
-        }
-        // Los informes de envío se descartan: aún no se envían tramas.
-        let hasta = ((self.mmio.leer(self.mapa.rpq_indice, 4)? >> 16) & 0xfff) as usize;
-        if hasta < ENTRADAS_RX && hasta != self.rpq_lee {
-            self.rpq_lee = hasta;
-            self.mmio.escribir(self.mapa.rpq_indice, 2, hasta as u32)?;
-        }
-        Ok(())
+        let Pcie { mmio, mapa, rx_buferes, rx_lee, rx_malas, .. } = self;
+        let rx = rx_buferes.get(..ENTRADAS_RX).unwrap_or(&[]);
+        vaciar_anillo(mmio, mapa.rx_indice, rx, rx_lee, rx_malas, &mut |v| bloques.push(v))?;
+        self.recoger_informes(entregas)
     }
+
+    /// El anillo RPQ: cada bloque trae una palabra por trama liberada.
+    fn recoger_informes(&mut self, entregas: &mut Vec<Entrega>) -> Result<(), Fallo> {
+        let Pcie { mmio, mapa, rx_buferes, rpq_lee, rx_malas, salidas, chip, .. } = self;
+        let rpq = rx_buferes.get(ENTRADAS_RX..).unwrap_or(&[]);
+        vaciar_anillo(mmio, mapa.rpq_indice, rpq, rpq_lee, rx_malas, &mut |v| {
+            for p in recepcion::tras_descriptor(&v).chunks_exact(4) {
+                salidas.informe(*chip, palabra(p, 0), entregas);
+            }
+        })
+    }
+}
+
+/// Lee los búferes que el chip llenó desde la última vez y le devuelve el índice.
+fn vaciar_anillo(
+    mmio: &Mmio,
+    indice: u32,
+    buferes: &[Coherente],
+    lee: &mut usize,
+    malas: &mut u64,
+    entregar: &mut dyn FnMut(Vec<u8>),
+) -> Result<(), Fallo> {
+    let hasta = ((mmio.leer(indice, 4)? >> 16) & 0xfff) as usize;
+    if hasta >= ENTRADAS_RX || hasta == *lee {
+        return Ok(());
+    }
+    while *lee != hasta {
+        dma::recoger();
+        if let Some(b) = buferes.get(*lee) {
+            // Delante va una palabra con lo escrito (contando la propia
+            // palabra) y si el paquete empieza y acaba en este búfer.
+            let info = b.leer32(0);
+            let largo = (info & 0x3fff) as usize;
+            if info & (3 << 14) == 3 << 14 && (4..=TAMANO_RX).contains(&largo) {
+                let mut v = alloc::vec![0u8; largo - 4];
+                b.copiar_de(4, &mut v);
+                entregar(v);
+            } else {
+                *malas = malas.saturating_add(1);
+            }
+        }
+        *lee = (*lee + 1) % ENTRADAS_RX;
+    }
+    dma::publicar();
+    mmio.escribir(indice, 2, *lee as u32)
 }
 
 impl UsbAx {
@@ -350,6 +389,39 @@ impl UsbAx {
             return Err(Fallo::nuevo(Causa::PlazoVencido, "la orden USB no terminó de salir"));
         }
         resultado.unwrap_or(Ok(()))
+    }
+
+    /// Una trama con su descriptor delante, por el punto de salida de su canal.
+    fn enviar(&mut self, chip: Chip, d: &Descriptor, trama: &[u8], para: Marca) -> Result<(), Fallo> {
+        let dos = matches!(chip, Chip::R8852a | Chip::R8852c);
+        // Gestión, alta, órdenes (tercero) y las cuatro de acceso.
+        let n = match d.canal {
+            8 => 0,
+            9 if dos => 0,
+            9 => 1,
+            c => 3 + usize::from(c),
+        };
+        if n >= self.usb.salidas.len() {
+            return Err(Fallo::no_soportado("el aparato USB no tiene un punto de salida para ese canal"));
+        }
+        let mut d = *d;
+        let numero = (para.marca != 0).then(|| {
+            let numero = self.siguiente;
+            self.siguiente = (numero + 1) % INFORMES_USB as u8;
+            d.informe = Some(numero);
+            d.intentos = Some(8);
+            numero
+        });
+        let mut v = Vec::with_capacity(56 + trama.len());
+        d.armar(chip, Via::Usb, 0, &mut v);
+        v.extend_from_slice(trama);
+        self.usb.enviar(n, v)?;
+        if let Some(numero) = numero {
+            if let Some(e) = self.esperan.get_mut(usize::from(numero)) {
+                *e = Some(EsperaUsb { para, edad: 0 });
+            }
+        }
+        Ok(())
     }
 }
 
@@ -386,6 +458,87 @@ impl Bus {
         }
     }
 
+    /// Manda una trama. `Causa::Lleno` si su canal no tiene lugar.
+    pub fn enviar(&mut self, chip: Chip, d: &Descriptor, trama: &[u8], para: Marca) -> Result<(), Fallo> {
+        if trama.len() > TRAMA_MAXIMA {
+            return Err(Fallo::nuevo(Causa::Argumento, "trama más larga de lo que se sabe enviar"));
+        }
+        match self {
+            Bus::Pcie(p) => {
+                let Pcie { mmio, salidas, .. } = &mut **p;
+                salidas.enviar(mmio, chip, d, trama, para)
+            }
+            Bus::Usb(u) => u.enviar(chip, d, trama, para),
+        }
+    }
+
+    /// El informe de entrega que llegó del firmware (por USB).
+    pub fn informe_usb(&mut self, numero: u8, acusada: bool, entregas: &mut Vec<Entrega>) {
+        let Bus::Usb(u) = self else { return };
+        if let Some(e) = u.esperan.get_mut(usize::from(numero)).and_then(Option::take) {
+            entregas.push(Entrega { para: e.para, acusada });
+        }
+    }
+
+    /// Una vuelta de revisión: devuelve `true` si algún canal de PCIe se atascó.
+    /// Por USB, lo que lleva demasiado sin informe se da por perdido.
+    pub fn envejecer(&mut self, entregas: &mut Vec<Entrega>) -> bool {
+        match self {
+            Bus::Pcie(p) => p.salidas.envejecer(4),
+            Bus::Usb(u) => {
+                for e in &mut u.esperan {
+                    if let Some(v) = e {
+                        v.edad = v.edad.saturating_add(1);
+                        if v.edad > 2 {
+                            entregas.push(Entrega { para: v.para, acusada: false });
+                            *e = None;
+                        }
+                    }
+                }
+                false
+            }
+        }
+    }
+
+    /// Da por perdido todo lo que espera informe, antes de apagar.
+    pub fn abandonar(&mut self, entregas: &mut Vec<Entrega>) {
+        match self {
+            Bus::Pcie(p) => p.salidas.abandonar(entregas),
+            Bus::Usb(u) => {
+                for e in &mut u.esperan {
+                    if let Some(v) = e.take() {
+                        entregas.push(Entrega { para: v.para, acusada: false });
+                    }
+                }
+            }
+        }
+    }
+
+    /// Espera hasta 200 ms a que salga lo encolado, recogiendo los informes de
+    /// liberación; lo recibido se queda en su anillo.
+    pub fn vaciar(&mut self, entregas: &mut Vec<Entrega>) -> Result<(), Fallo> {
+        match self {
+            Bus::Pcie(p) => {
+                let mut falla = None;
+                espera::hasta(200_000, || match p.recoger_informes(entregas) {
+                    Ok(()) => p.salidas.pendientes() == 0,
+                    Err(f) => {
+                        falla = Some(f);
+                        true
+                    }
+                });
+                falla.map_or(Ok(()), Err)
+            }
+            Bus::Usb(u) => {
+                espera::hasta(200_000, || {
+                    u.usb.recoger_envios();
+                    u.usb.pendientes() == 0
+                });
+                Ok(())
+            }
+        }
+    }
+
     /// Empieza a recibir: activa la interrupción o pone las lecturas.
     pub fn escuchar(&mut self) -> Result<(), Fallo> {
         match self {
@@ -409,32 +562,37 @@ impl Bus {
     }
 
     /// Atiende un aviso: cada bloque son uno o más paquetes con su descriptor de
-    /// recepción delante.
-    pub fn atender(&mut self, numero: u32, id: u64, bloques: &mut Vec<Vec<u8>>) -> Result<(), Fallo> {
+    /// recepción delante. Contesta `true` si algún canal de envío pudo quedar
+    /// con lugar.
+    pub fn atender(
+        &mut self,
+        numero: u32,
+        id: u64,
+        bloques: &mut Vec<Vec<u8>>,
+        entregas: &mut Vec<Entrega>,
+    ) -> Result<bool, Fallo> {
         match self {
             Bus::Pcie(p) => {
                 if numero != AVISO_RECEPCION || !p.escuchando {
-                    return Ok(());
+                    return Ok(false);
                 }
                 p.interrupciones(false)?;
-                let resultado = p.recoger(bloques);
+                let antes = entregas.len();
+                let resultado = p.recoger(bloques, entregas);
                 p.interrupciones(true)?;
                 if p.vectores.es_linea() {
                     p.vectores.confirmar(0)?;
                 }
-                resultado
+                resultado.map(|()| entregas.len() > antes)
             }
-            Bus::Usb(u) => {
-                u.usb.atender(numero, id, &mut |b| bloques.push(b.to_vec()));
-                Ok(())
-            }
+            Bus::Usb(u) => Ok(u.usb.atender(numero, id, &mut |b| bloques.push(b.to_vec()))),
         }
     }
 
     /// Lo que se perdió o falló en el camino desde que se tomó el aparato.
     pub fn errores(&self) -> u64 {
         match self {
-            Bus::Pcie(p) => p.rx_malas,
+            Bus::Pcie(p) => p.rx_malas.saturating_add(p.salidas.raros),
             Bus::Usb(u) => u.usb.errores_rx,
         }
     }

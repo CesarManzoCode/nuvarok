@@ -1,6 +1,5 @@
 //! La interfaz de red de los chips cuyo canal se sabe sintonizar (8852B y
-//! 8852BT): encender y apagar, cambiar de canal y escuchar en modo monitor. El
-//! envío de tramas no está escrito, así que no hay estación ni punto de acceso.
+//! 8852BT): encender y apagar, cambiar de canal, enviar y recibir.
 
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -9,18 +8,20 @@ use alloc::vec::Vec;
 use biblioteca::interfaz::Paquete;
 use controlador::fallo::{Causa, Con, Fallo};
 use controlador::familias::wifi::{
-    Ancho, Banda, Canal, CanalChip, Capacidades, CapacidadesBanda, Contadores, ControladorWifi, Envio, ErrorTx, Evento,
-    Filtro, Interfaz, Mac, Modo, Novedades, Reparto, Trama, limite, mhz_de, recibida, sabe,
+    Ancho, Banda, Canal, CanalChip, Capacidades, CapacidadesBanda, Contadores, ControladorWifi, Envio, Enviada,
+    ErrorTx, Evento, Filtro, Interfaz, Mac, Modo, Novedades, Reparto, Trama, limite, mhz_de, recibida, sabe,
 };
 use controlador::familias::{Comun, Reanudacion};
 use realtek_wifi::Regs;
 
+use crate::anillos::{Entrega, Marca};
 use crate::archivo::{Archivo, Imagen};
 use crate::chip::Parametros;
 use crate::efuse::Fabrica;
+use crate::envio::{self, Destino};
 use crate::mac::FILTRO_RECEPCION;
 use crate::ordenes::Ordenes;
-use crate::recepcion::{INFORME, Paquetes, TRAMA};
+use crate::recepcion::{C2H, INFORME, Paquetes, TRAMA, informe_de_entrega};
 use crate::sintonia::{Ajuste, Sintonia, Sintonizador};
 use crate::transporte::Bus;
 use crate::{banda_base, calibracion, descarga, encendido, mac};
@@ -52,6 +53,10 @@ pub struct Radio {
     filtro: Filtro,
     cuentas: Contadores,
     diario: Vec<String>,
+    /// Avisos de entrega por contar en la siguiente vuelta.
+    por_contar: Vec<Entrega>,
+    /// Categorías que se quedaron sin lugar, un bit por cada una.
+    sin_lugar: u8,
 }
 
 impl Radio {
@@ -82,6 +87,8 @@ impl Radio {
             filtro: Filtro::default(),
             cuentas: Contadores::default(),
             diario,
+            por_contar: Vec::new(),
+            sin_lugar: 0,
         }
     }
 
@@ -140,6 +147,8 @@ impl Radio {
 
     fn detener(&mut self) -> Result<(), Fallo> {
         self.encendido = None;
+        self.sin_lugar = 0;
+        self.regs.bus.abandonar(&mut self.por_contar);
         self.regs.bus.callar();
         Bus::parar(&mut self.regs, self.par.chip);
         let apagado = encendido::apagar(&mut self.regs, self.par.chip, self.corte);
@@ -159,7 +168,42 @@ impl Radio {
         Ok(())
     }
 
-    fn bloque(&self, bloque: &[u8], pendientes: &mut Vec<(u8, Trama)>, n: &mut Novedades) {
+    /// Convierte los avisos de entrega en lo que espera el servicio.
+    fn contar(&mut self, n: &mut Novedades) {
+        for e in self.por_contar.drain(..) {
+            if !e.acusada {
+                self.cuentas.tx_errores += 1;
+            }
+            if e.para.marca != 0 {
+                n.enviadas.push(Enviada {
+                    marca: e.para.marca,
+                    estacion: e.para.estacion,
+                    acusada: e.acusada,
+                    tramas: 1,
+                    acusadas: u16::from(e.acusada),
+                    ..Enviada::default()
+                });
+            }
+        }
+    }
+
+    /// Apaga y vuelve a encender el chip tras una caída.
+    fn rearrancar(&mut self, motivo: String, n: &mut Novedades) {
+        self.anotar(motivo.clone());
+        if let Err(f) = self.detener() {
+            self.anotar(format!("apagar tras la caída: {}", f.texto));
+        }
+        match self.arrancar() {
+            Ok(()) => n.eventos.push(Evento::Rearrancado { motivo }),
+            Err(f) => {
+                self.anotar(format!("volver a arrancar el chip: {}", f.texto));
+                self.ausente = true;
+            }
+        }
+        self.contar(n);
+    }
+
+    fn bloque(&mut self, bloque: &[u8], pendientes: &mut Vec<(u8, Trama)>, n: &mut Novedades) {
         for p in Paquetes(bloque) {
             match p.tipo {
                 TRAMA => {
@@ -178,6 +222,11 @@ impl Radio {
                             }
                             n.tramas.push(t);
                         }
+                    }
+                }
+                C2H => {
+                    if let Some((numero, acusada)) = informe_de_entrega(p.datos) {
+                        self.regs.bus.informe_usb(numero, acusada, &mut self.por_contar);
                     }
                 }
                 _ => {}
@@ -318,14 +367,20 @@ impl ControladorWifi for Radio {
         }
         let mut bloques = Vec::new();
         let [id, ..] = paquete.datos;
-        if let Err(f) = self.regs.bus.atender(numero, id, &mut bloques) {
-            self.anotar(format!("recoger lo recibido: {}", f.texto));
+        match self.regs.bus.atender(numero, id, &mut bloques, &mut self.por_contar) {
+            Ok(lugar) => {
+                if lugar {
+                    n.hay_lugar = core::mem::take(&mut self.sin_lugar);
+                }
+            }
+            Err(f) => self.anotar(format!("recoger lo recibido: {}", f.texto)),
         }
         let mut pendientes = Vec::new();
         for b in &bloques {
             self.bloque(b, &mut pendientes, &mut n);
         }
         n.tramas.extend(pendientes.into_iter().map(|(_, t)| t));
+        self.contar(&mut n);
         for t in &n.tramas {
             self.cuentas.rx_tramas += 1;
             self.cuentas.rx_bytes += t.datos.len() as u64;
@@ -346,29 +401,66 @@ impl ControladorWifi for Radio {
             return n;
         }
         if self.encendido.is_none() {
+            self.contar(&mut n);
             return n;
         }
+        let atascado = self.regs.bus.envejecer(&mut self.por_contar);
+        self.contar(&mut n);
         // El firmware avisa de que se cayó dejando el motivo en un registro.
         let caido = self.regs.l32(0x0164);
         if caido != 0 && caido != u32::MAX {
             let motivo = format!("el firmware se cayó (motivo {:#010x})", self.regs.l32(0x016c));
-            self.anotar(motivo.clone());
-            if let Err(f) = self.detener() {
-                self.anotar(format!("apagar tras la caída: {}", f.texto));
-            }
-            match self.arrancar() {
-                Ok(()) => n.eventos.push(Evento::Rearrancado { motivo }),
-                Err(f) => {
-                    self.anotar(format!("volver a arrancar el chip: {}", f.texto));
-                    self.ausente = true;
-                }
-            }
+            self.rearrancar(motivo, &mut n);
+        } else if atascado {
+            self.rearrancar("una cola de envío se atascó".to_string(), &mut n);
         }
         n
     }
 
-    fn transmitir(&mut self, _envio: &Envio<'_>) -> Result<(), ErrorTx> {
-        Err(ErrorTx::NoSoportado)
+    fn transmitir(&mut self, envio: &Envio<'_>) -> Result<(), ErrorTx> {
+        if self.ausente {
+            return Err(ErrorTx::Ausente);
+        }
+        if self.suspendida {
+            return Err(ErrorTx::Suspendido);
+        }
+        if self.encendido.is_none() || self.interfaz.is_none_or(|i| i.id != envio.interfaz) {
+            return Err(ErrorTx::Desconocida);
+        }
+        if envio.fuera_de_canal.is_some_and(|f| f != self.canal.primario) || envio.clave.is_some() {
+            return Err(ErrorTx::NoSoportado);
+        }
+        let destino = Destino { tasa_baja: if self.canal.banda == Banda::G2 { 0 } else { 4 }, ..Destino::default() };
+        let chip = self.par.chip;
+        let d = envio::preparar(envio, chip, self.regs.via(), &destino)?;
+        let para = Marca { marca: envio.marca, estacion: envio.estacion };
+        match self.regs.bus.enviar(chip, &d, envio.datos, para) {
+            Ok(()) => {
+                self.cuentas.tx_tramas += 1;
+                self.cuentas.tx_bytes += envio.datos.len() as u64;
+                Ok(())
+            }
+            Err(f) => Err(match f.causa {
+                Causa::Lleno => {
+                    self.sin_lugar |= 1 << envio.acceso as u8;
+                    ErrorTx::ColaLlena
+                }
+                Causa::Argumento => ErrorTx::Medida,
+                Causa::NoSoportado => ErrorTx::NoSoportado,
+                _ => {
+                    self.anotar(format!("enviar una trama: {}", f.texto));
+                    ErrorTx::Ausente
+                }
+            }),
+        }
+    }
+
+    fn vaciar(&mut self, _interfaz: u8, _tirar: bool) {
+        if self.encendido.is_some() {
+            if let Err(f) = self.regs.bus.vaciar(&mut self.por_contar) {
+                self.anotar(format!("vaciar las colas de envío: {}", f.texto));
+            }
+        }
     }
 
     fn poner_interfaz(&mut self, interfaz: &Interfaz) -> Result<(), Fallo> {
