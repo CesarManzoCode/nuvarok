@@ -14,7 +14,7 @@
 //! | `psp` | seguridad: carga el microcódigo |
 //! | `smu` | energía, relojes y temperatura |
 //! | `ih` | interrupciones |
-//! | `vcn` | video comprimido: el decodificador JPEG |
+//! | `vcn` | video comprimido: JPEG, H.264, H.265 y VP9 |
 //!
 //! Lo que no es de una versión: `base` (aparato, tabla de descubrimiento, BIOS,
 //! memoria), `atom` (el BIOS de video), `gpu` (junta los bloques de un chip:
@@ -62,6 +62,6 @@ controlador::modulo! {
         Regla::pci_fabricante(base::aparato::AMD).clase_pci(0x03, 0x00),
         Regla::pci_fabricante(base::aparato::AMD).clase_pci(0x03, 0x80),
     ],
-    firmware: &["amdgpu/green_sardine_*.bin", "amdgpu/renoir_*.bin"],
+    firmware: &["amdgpu/green_sardine_*.bin", "amdgpu/renoir_*.bin", "amdgpu/*_vcn.bin", "amdgpu/vcn_*.bin"],
     iniciar: controlador_video::iniciar,
 }

@@ -36,7 +36,14 @@ use crate::gfx::v9::aceleracion::{self, Anillos, Equipo as EquipoAcel, Filtro, I
 use crate::gfx::v9::dibujo::{self, Dibujo, Estado};
 use crate::gpu::{self, Evento};
 use crate::interfaz::{Bloque, Bufer, Falla, FormatoPixel, MemoriaVideo, Modo, Motor, R, Superficie, Valla};
+use crate::arranque_general::DelVideo;
+use crate::smu::video::CorrienteVideo;
+use crate::vcn::carga;
+use crate::vcn::generacion::{self, Generacion};
 use crate::vcn::jpeg_v2::{self, Como, Destino, Jpeg};
+use crate::vcn::motor::{Modelo, Motor as MotorVideo};
+use crate::vcn::tallas::Estandar;
+use crate::vcn::video::{self, Destino as DestinoVideo, Pedido as PedidoVideo, Video};
 
 /// Lado máximo de una superficie.
 const LADO_MAXIMO: u32 = 16384;
@@ -80,6 +87,8 @@ struct Nv12 {
     ancho: u32,
     alto: u32,
     paso: u32,
+    /// 10 bits en palabras de 16 (P010).
+    diez: bool,
 }
 
 impl Nv12 {
@@ -126,6 +135,11 @@ struct Radeon {
     tabla_gart: Option<Vec<u8>>,
     /// Con el primer códec que se abre.
     jpeg: Option<Jpeg>,
+    /// La decodificación de H.264, H.265 y VP9: se prepara con el primer códec.
+    video: Option<Video>,
+    del_video: DelVideo,
+    numero_pci: u16,
+    firmware: Firmware,
 }
 
 // SEGURIDAD: lo que no es `Send` son los `Rc` y las celdas que comparten las
@@ -140,12 +154,13 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
     let mut etapas = Etapas::default();
     let aparato = aparato.pci()?;
     let numero = crate::base::aparato::identificador(&aparato)?;
-    let e = if chips::como_cezanne(numero) {
-        arranque::arrancar(&mut etapas, aparato, memoria_fisica, &firmware, &avisos)
+    let arrancada = if chips::como_cezanne(numero) {
+        let video = DelVideo { motor: Some(generacion::DE_CEZANNE), graficos: (9, 3, 0) };
+        arranque::arrancar(&mut etapas, aparato, memoria_fisica, &firmware, &avisos).map(|e| (e, video))
     } else {
         arranque_general::arrancar(&mut etapas, aparato, memoria_fisica)
     };
-    let Some(e) = e else {
+    let Some((e, del_video)) = arrancada else {
         let mut texto = String::from("la gráfica no arrancó:\n");
         etapas.informe(&mut texto);
         return Err(hardware(texto));
@@ -163,6 +178,10 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
         vallas_perdidas: 0,
         tabla_gart: None,
         jpeg: None,
+        video: None,
+        del_video,
+        numero_pci: numero,
+        firmware,
     }))
 }
 
@@ -283,6 +302,75 @@ impl Radeon {
     /// `arranque`, con el motor gráfico en marcha (de él sale la GART).
     fn hay_jpeg(&self) -> bool {
         self.e.motores.is_some() && self.e.memorias.hay_sistema() && self.e.regs.bases(Bloque::Vcn).len() > 1
+    }
+
+    /// El motor de video del chip, si el módulo lo maneja y hay quien le
+    /// cargue el microcódigo.
+    fn hay_video(&self) -> Option<Generacion> {
+        let generacion = Generacion::de(self.del_video.motor?)?;
+        carga::psp_disponible(self.e.motores.as_ref()).then_some(generacion)
+    }
+
+    fn codecs(&self) -> Vec<CapacidadCodec> {
+        let mut codecs = self.hay_video().map(video::capacidades).unwrap_or_default();
+        if self.hay_jpeg() {
+            let lado = jpeg_v2::LADO_MAXIMO;
+            codecs.push(CapacidadCodec { norma: Norma::Jpeg, codifica: false, ancho_maximo: lado, alto_maximo: lado, bits: 8 });
+        }
+        codecs
+    }
+
+    /// Prepara el motor de video: su microcódigo, su memoria y su energía.
+    fn preparar_video(&mut self) -> Result<(), Fallo> {
+        if self.video.is_some() {
+            return Ok(());
+        }
+        let sin = || Fallo::no_soportado("el video comprimido en esta gráfica");
+        let generacion = self.hay_video().ok_or_else(sin)?;
+        let version = self.del_video.motor.ok_or_else(sin)?;
+        let nombre = generacion::firmware(version, self.e.chip.nombre, self.numero_pci);
+        let archivo = self.firmware.leer(&nombre)?;
+        // Con `arranque` la energía la gobierna el motor gráfico de Cezanne.
+        let corriente = match (&self.e.motores, &self.e.energia) {
+            (Some(_), _) => CorrienteVideo::V12,
+            (None, Some(e)) => e.video(),
+            (None, None) => CorrienteVideo::Ninguna,
+        };
+        let modelo = Modelo {
+            version,
+            generacion,
+            integrada: self.e.chip.integrada,
+            graficos9: self.del_video.graficos.0 == 9,
+            nombre: &nombre,
+            archivo: &archivo,
+        };
+        let base = self.e.regs.bases(Bloque::Vcn).get(1).copied();
+        let motor = MotorVideo::nuevo(base, &self.e.memorias, self.e.motores.as_ref(), &modelo, corriente)?;
+        self.video = Some(Video::nuevo(motor, generacion));
+        Ok(())
+    }
+
+    fn abrir_video(&mut self, cliente: u32, pedido: &PedidoCodec, norma: Estandar) -> Result<u32, Fallo> {
+        let diez = pedido.formato == Formato::P010;
+        if pedido.formato != Formato::Nv12 && !(diez && norma != Estandar::H264) {
+            return Err(Fallo::no_soportado(&format!("decodificar {:?} a {:?}", pedido.norma, pedido.formato)));
+        }
+        self.preparar_video()?;
+        let tope = self
+            .codecs()
+            .into_iter()
+            .find(|c| c.norma == pedido.norma)
+            .ok_or_else(|| Fallo::no_soportado(&format!("decodificar {:?}", pedido.norma)))?;
+        let (ancho, alto) = (pedido.ancho, pedido.alto);
+        if ancho == 0 || alto == 0 || ancho > tope.ancho_maximo || alto > tope.alto_maximo {
+            return Err(argumento(format!(
+                "códec de {}×{}: hasta {}×{}",
+                ancho, alto, tope.ancho_maximo, tope.alto_maximo
+            )));
+        }
+        let pedido = PedidoVideo { norma, ancho, alto, diez, referencias: usize::from(pedido.referencias) };
+        let v = self.video.as_mut().ok_or_else(|| Fallo::no_soportado("el video comprimido en esta gráfica"))?;
+        Ok(v.abrir(&*self.e.regs, &self.e.memorias, cliente, pedido)?)
     }
 
     /// Un búfer que la pantalla puede leer.
@@ -629,6 +717,10 @@ impl Drop for Radeon {
         if let Some(f) = jpeg.as_mut().and_then(|j| j.apagar(&*self.e.regs, "se cerró la gráfica").err()) {
             nv::eprintln!("video: {}", f);
         }
+        let mut video = self.video.take();
+        if let Some(f) = video.as_mut().and_then(|v| v.apagar(&*self.e.regs, "se cerró la gráfica").err()) {
+            nv::eprintln!("video: {}", f);
+        }
         self.e.dibujo = None;
         self.e.aceleracion = None;
         self.e.motores = None;
@@ -653,6 +745,10 @@ impl Comun for Radeon {
         ];
         for parte in partes.into_iter().flatten() {
             s.push_str(&parte);
+            s.push('\n');
+        }
+        if let Some(v) = &self.video {
+            s.push_str(&v.informe(&*e.regs));
             s.push('\n');
         }
         for f in e.regs.faltas() {
@@ -681,6 +777,9 @@ impl Comun for Radeon {
         if let Some(f) = self.jpeg.as_mut().and_then(|j| j.apagar(&*e.regs, "la máquina se durmió").err()) {
             notas.push(format!("FALLO al apagar el JPEG: {}", f));
         }
+        if let Some(f) = self.video.as_mut().and_then(|v| v.apagar(&*e.regs, "la máquina se durmió").err()) {
+            notas.push(format!("FALLO al apagar el video: {}", f));
+        }
         if let Some(f) = e.motores.as_ref().and_then(|m| m.suspender().err()) {
             notas.push(format!("FALLO al suspender el motor gráfico: {}", f));
         }
@@ -695,6 +794,11 @@ impl Comun for Radeon {
 
     fn reanudar(&mut self) -> Result<Reanudacion, Fallo> {
         let conservado = self.video_conservado();
+        if !conservado {
+            // Las referencias y la memoria del motor de video se perdieron: sus
+            // códecs dejan de existir y el que los usa los abre de nuevo.
+            self.video = None;
+        }
         let mut fallos = if conservado { self.reanudar_motores() } else { self.rehacer_grafica() };
         if let Some(a) = self.e.aceleracion.as_mut() {
             if let Err(f) = a.reanudar(&self.e.memorias) {
@@ -743,12 +847,7 @@ impl ControladorVideo for Radeon {
             motores: if con_dibujo { alloc::vec![Motor::Graficos, Motor::Computo, Motor::Copias] } else { Vec::new() },
             dibuja: con_dibujo,
             arquitectura: String::from(if con_dibujo { "gfx90c" } else { "" }),
-            codecs: if self.hay_jpeg() {
-                let lado = jpeg_v2::LADO_MAXIMO;
-                alloc::vec![CapacidadCodec { norma: Norma::Jpeg, codifica: false, ancho_maximo: lado, alto_maximo: lado, bits: 8 }]
-            } else {
-                Vec::new()
-            },
+            codecs: self.codecs(),
             ..Capacidades::default()
         }
     }
@@ -793,12 +892,13 @@ impl ControladorVideo for Radeon {
     fn crear_bufer(&mut self, pedido: &PedidoBufer) -> Result<BuferCreado, Fallo> {
         let mut nv12 = None;
         let (ancho, alto, paso, formato, bytes) = match &pedido.forma {
-            Some(f) if f.formato == Formato::Nv12 => {
+            Some(f) if matches!(f.formato, Formato::Nv12 | Formato::P010) => {
                 let lado = jpeg_v2::LADO_MAXIMO;
                 if f.ancho == 0 || f.alto == 0 || f.ancho > lado || f.alto > lado {
                     return Err(argumento(format!("cuadro de {}×{}: cada lado va de 1 a {}", f.ancho, f.alto, lado)));
                 }
-                let forma = Nv12 { ancho: f.ancho, alto: f.alto, paso: f.ancho.next_multiple_of(PASO) };
+                let paso = (f.ancho * f.formato.bytes()).next_multiple_of(PASO);
+                let forma = Nv12 { ancho: f.ancho, alto: f.alto, paso, diez: f.formato == Formato::P010 };
                 let bytes = forma.croma() / 2 * 3;
                 nv12 = Some(forma);
                 (bytes.div_ceil(4), 1, forma.paso, FormatoPixel::Xrgb8888, u64::from(bytes))
@@ -1084,10 +1184,14 @@ impl ControladorVideo for Radeon {
             Some(j) => j.cerrar_cliente(&*self.e.regs, &self.e.memorias, cliente),
             None => Ok(()),
         };
+        let de_video = match self.video.as_mut() {
+            Some(v) => v.cerrar_cliente(&*self.e.regs, &self.e.memorias, cliente),
+            None => Ok(()),
+        };
         if self.e.dibujo.is_some() {
             self.con_dibujo(|d, g, _| d.cerrar(g, cliente))?;
         }
-        Ok(codecs?)
+        Ok(codecs.and(de_video)?)
     }
 
     fn mapear(&mut self, cliente: u32, bufer: u32, direccion: u64, escribir: bool, ejecutar: bool) -> Result<(), Fallo> {
@@ -1108,9 +1212,16 @@ impl ControladorVideo for Radeon {
     }
 
     fn estado_trabajo(&mut self, trabajo: u64) -> Result<EstadoTrabajo, Fallo> {
-        if jpeg_v2::es_trabajo(trabajo) {
-            let j = self.jpeg.as_mut().ok_or_else(|| argumento(format!("no se conoce el trabajo {:#x}", trabajo)))?;
-            return Ok(match j.como(&*self.e.regs, &self.e.memorias, trabajo)? {
+        let desconocido = || argumento(format!("no se conoce el trabajo {:#x}", trabajo));
+        let como = if jpeg_v2::es_trabajo(trabajo) {
+            Some(self.jpeg.as_mut().ok_or_else(desconocido)?.como(&*self.e.regs, &self.e.memorias, trabajo)?)
+        } else if video::es_trabajo(trabajo) {
+            Some(self.video.as_mut().ok_or_else(desconocido)?.como(&*self.e.regs, trabajo)?)
+        } else {
+            None
+        };
+        if let Some(como) = como {
+            return Ok(match como {
                 Como::EnCurso => EstadoTrabajo::EnCurso,
                 Como::Terminado => EstadoTrabajo::Terminado,
                 Como::Fallido(f) => EstadoTrabajo::Fallido(f.into()),
@@ -1128,12 +1239,25 @@ impl ControladorVideo for Radeon {
             let j = self.jpeg.as_mut().ok_or_else(|| argumento(format!("no se conoce el trabajo {:#x}", trabajo)))?;
             return Ok(j.esperar(&*self.e.regs, &self.e.memorias, trabajo)?);
         }
+        if video::es_trabajo(trabajo) {
+            let v = self.video.as_mut().ok_or_else(|| argumento(format!("no se conoce el trabajo {:#x}", trabajo)))?;
+            return Ok(v.esperar(&*self.e.regs, trabajo)?);
+        }
         self.con_dibujo(|d, g, _| d.esperar(g, trabajo))
     }
 
     // --- Video ----------------------------------------------------------------------------
 
     fn abrir_codec(&mut self, cliente: u32, pedido: &PedidoCodec) -> Result<u32, Fallo> {
+        let estandar = match pedido.norma {
+            Norma::H264 => Some(Estandar::H264),
+            Norma::H265 => Some(Estandar::H265),
+            Norma::Vp9 => Some(Estandar::Vp9),
+            _ => None,
+        };
+        if let Some(estandar) = estandar.filter(|_| !pedido.codifica) {
+            return self.abrir_video(cliente, pedido, estandar);
+        }
         if !self.hay_jpeg() {
             return Err(Fallo::no_soportado("el video comprimido en esta gráfica"));
         }
@@ -1156,6 +1280,10 @@ impl ControladorVideo for Radeon {
     }
 
     fn cerrar_codec(&mut self, codec: u32) -> Result<(), Fallo> {
+        if video::es_codec(codec) {
+            let v = self.video.as_mut().ok_or_else(|| argumento(format!("no existe el códec {}", codec)))?;
+            return Ok(v.cerrar(&*self.e.regs, &self.e.memorias, codec)?);
+        }
         let j = self.jpeg.as_mut().ok_or_else(|| argumento(format!("no existe el códec {}", codec)))?;
         Ok(j.cerrar(&*self.e.regs, &self.e.memorias, codec)?)
     }
@@ -1163,6 +1291,21 @@ impl ControladorVideo for Radeon {
     fn decodificar(&mut self, codec: u32, cuadro: &Decodificar<'_>) -> Result<u64, Fallo> {
         let r = self.superficie(cuadro.destino)?;
         let forma = r.nv12.ok_or_else(|| argumento(format!("el búfer {} no es un cuadro NV12", cuadro.destino)))?;
+        if video::es_codec(codec) {
+            let destino = DestinoVideo {
+                id: cuadro.destino,
+                bufer: r.almacen.bufer(),
+                paso: forma.paso,
+                croma: forma.croma(),
+                diez: forma.diez,
+            };
+            let v = self.video.as_mut().ok_or_else(|| argumento(format!("no existe el códec {}", codec)))?;
+            let (regs, memorias) = (&*self.e.regs, &self.e.memorias);
+            return Ok(v.decodificar(regs, memorias, codec, cuadro.datos, &destino, cuadro.referencias)?);
+        }
+        if forma.diez {
+            return Err(argumento(format!("el búfer {} es de 10 bits: el JPEG sale a NV12", cuadro.destino)));
+        }
         let destino = Destino { bufer: r.almacen.bufer(), ancho: forma.ancho, alto: forma.alto, paso: forma.paso, croma: forma.croma() };
         let j = self.jpeg.as_mut().ok_or_else(|| argumento(format!("no existe el códec {}", codec)))?;
         Ok(j.decodificar(&*self.e.regs, &self.e.memorias, codec, cuadro.datos, &destino)?)
@@ -1212,6 +1355,9 @@ impl ControladorVideo for Radeon {
         if let Some(j) = self.jpeg.as_mut() {
             // Uno que pasó su plazo se corta aunque nadie lo espere.
             j.recoger(&*self.e.regs, &self.e.memorias);
+        }
+        if let Some(v) = self.video.as_mut() {
+            v.recoger(&*self.e.regs);
         }
         let Some(m) = &self.e.motores else { return Vec::new() };
         let ahora = Instante::ahora().como_ns() as u64 / 1000;

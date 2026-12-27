@@ -1,0 +1,464 @@
+//! La decodificación de H.264, H.265 y VP9: sesiones, cuadros y su final. Va
+//! un cuadro a la vez; el que sigue espera al anterior. Las imágenes de
+//! referencia son internas de cada sesión y la salida (NV12 o P010, lineal) va
+//! al búfer del que llama.
+
+use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::rc::Rc;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use biblioteca as nv;
+use controlador::familias::video::{CapacidadCodec, Norma as NormaVideo};
+use nv::tiempo::{Duracion, Instante};
+
+use super::anillo::Clase;
+use super::avc::Avc;
+use super::generacion::Generacion;
+use super::hevc::Hevc;
+use super::jpeg_v2::Como;
+use super::mensaje;
+use super::motor::Motor;
+use super::norma::{Norma, Preparado};
+use super::tallas::{self, Estandar, SESION};
+use super::vp9::{self, Vp9};
+use crate::base::memoria::{BuferVideo, Memorias};
+use crate::gpu::registros::{limpiar, poner_bytes, poner32};
+use crate::interfaz::{Bufer, Falla, R, Registros};
+
+/// Los números de sus trabajos y de sus códecs llevan estos bits, para no
+/// chocar con los de dibujo ni con los de JPEG.
+const DE_VIDEO: u64 = 1 << 62;
+const CODEC_DE_VIDEO: u32 = 1 << 30;
+const RESULTADOS: usize = 64;
+const PLAZO_CUADRO_US: u64 = 5_000_000;
+/// Lo que ocupa un cuadro comprimido, como mucho, y lo que se reserva al abrir.
+const FLUJO_MAXIMO: usize = 64 << 20;
+const FLUJO_INICIAL: usize = 4 << 20;
+/// Dentro del búfer de mensajes: el mensaje, las tablas y la respuesta.
+const EN_TABLA: usize = 4096;
+const EN_RETORNO: usize = 8192;
+const MENSAJES: usize = 12288;
+/// Lo más que se reserva para las referencias o el contexto de una sesión.
+const RESERVA_MAXIMA: u64 = 1 << 30;
+
+/// Las probabilidades de partida de VP9, con las que empieza su contexto.
+const PROBABILIDADES_VP9: &[u8] = include_bytes!("../../tablas/vp9.bin");
+
+/// Los trabajos que son de aquí.
+pub fn es_trabajo(trabajo: u64) -> bool {
+    trabajo >> 62 == 1
+}
+
+/// Los códecs que son de aquí.
+pub fn es_codec(codec: u32) -> bool {
+    codec >= CODEC_DE_VIDEO
+}
+
+/// El número de flujo de cada norma para el firmware y la clase de su parte.
+fn numeros(norma: Estandar) -> (u32, u32) {
+    match norma {
+        Estandar::H264 => (0x07, 0x06),
+        Estandar::H265 => (0x10, 0x0d),
+        Estandar::Vp9 => (0x11, 0x0e),
+    }
+}
+
+/// Lo que se pide al abrir una sesión.
+pub struct Pedido {
+    pub norma: Estandar,
+    pub ancho: u32,
+    pub alto: u32,
+    /// La salida es P010.
+    pub diez: bool,
+    pub referencias: usize,
+}
+
+/// Dónde queda el cuadro: luz y, a `croma` bytes, el color.
+pub struct Destino {
+    pub id: u32,
+    pub bufer: Rc<dyn Bufer>,
+    pub paso: u32,
+    pub croma: u32,
+    pub diez: bool,
+}
+
+struct Sesion {
+    cliente: u32,
+    pedido: Pedido,
+    lector: Box<dyn Norma>,
+    /// La sesión y el contexto del firmware.
+    contexto: BuferVideo,
+    referencias: BuferVideo,
+    mensajes: BuferVideo,
+    flujo: BuferVideo,
+    numero: u32,
+    /// El firmware tiene la sesión: se pierde si el motor se reinicia.
+    abierta: bool,
+}
+
+struct EnVuelo {
+    trabajo: u64,
+    numero: u32,
+    limite: Instante,
+    /// Sigue vivo mientras el motor escriba en él.
+    _destino: Rc<dyn Bufer>,
+}
+
+pub struct Video {
+    motor: Motor,
+    generacion: Generacion,
+    sesiones: BTreeMap<u32, Sesion>,
+    siguiente: u32,
+    trabajos: u64,
+    en_vuelo: Option<EnVuelo>,
+    resultados: BTreeMap<u64, Option<Falla>>,
+}
+
+/// Qué normas decodifica una generación y hasta qué medidas.
+pub fn capacidades(generacion: Generacion) -> Vec<CapacidadCodec> {
+    let (ancho, alto) = if generacion == Generacion::V1 { (4096, 4096) } else { (8192, 4352) };
+    let una = |norma, ancho_maximo, alto_maximo, bits| CapacidadCodec { norma, codifica: false, ancho_maximo, alto_maximo, bits };
+    alloc::vec![
+        una(NormaVideo::H264, 4096, 4096, 8),
+        una(NormaVideo::H265, ancho, alto, 10),
+        una(NormaVideo::Vp9, ancho, alto, 10),
+    ]
+}
+
+/// Los búferes de un trabajo de sesión (abrir o cerrar).
+fn de_sesion(s: &Sesion) -> [(Clase, u64); 2] {
+    [(Clase::Sesion, s.contexto.direccion()), (Clase::Mensaje, s.mensajes.direccion())]
+}
+
+impl Video {
+    pub fn nuevo(motor: Motor, generacion: Generacion) -> Video {
+        Video {
+            motor,
+            generacion,
+            sesiones: BTreeMap::new(),
+            siguiente: CODEC_DE_VIDEO,
+            trabajos: 0,
+            en_vuelo: None,
+            resultados: BTreeMap::new(),
+        }
+    }
+
+    pub fn informe(&self, regs: &dyn Registros) -> String {
+        let estado = if self.motor.encendido() { self.motor.estado(regs) } else { String::from("apagado") };
+        format!("video ({:?}): {} sesiones, {}", self.generacion, self.sesiones.len(), estado)
+    }
+
+    /// Espera a que el motor llegue al trabajo `numero`.
+    fn hasta(&self, regs: &dyn Registros, numero: u32, limite: Instante) -> R<()> {
+        loop {
+            if self.motor.hecho(regs) == numero {
+                return Ok(());
+            }
+            if limite.vencido() {
+                return Err(Falla::nueva(format!("video: el motor no terminó a tiempo: {}", self.motor.estado(regs))));
+            }
+            regs.dormir_us(100);
+        }
+    }
+
+    fn plazo() -> Instante {
+        Instante::ahora().mas(Duracion::desde_us(PLAZO_CUADRO_US))
+    }
+
+    fn anotar(&mut self, trabajo: u64, fallo: Option<Falla>) {
+        self.resultados.insert(trabajo, fallo);
+        while self.resultados.len() > RESULTADOS {
+            self.resultados.pop_first();
+        }
+    }
+
+    /// El motor no contesta: se apaga y el próximo cuadro lo arranca de nuevo.
+    /// El firmware olvida las sesiones; sus referencias siguen en memoria.
+    fn reiniciar(&mut self, regs: &dyn Registros, f: Falla) -> Falla {
+        self.sesiones.values_mut().for_each(|s| s.abierta = false);
+        match self.motor.apagar(regs) {
+            Ok(()) => f,
+            Err(g) => Falla::nueva(format!("{f}; y al apagarlo: {g}")),
+        }
+    }
+
+    /// Cierra el trabajo en vuelo si ya terminó o venció.
+    pub fn recoger(&mut self, regs: &dyn Registros) {
+        let Some(v) = &self.en_vuelo else { return };
+        let terminado = self.motor.hecho(regs) == v.numero;
+        if !terminado && !v.limite.vencido() {
+            return;
+        }
+        let Some(v) = self.en_vuelo.take() else { return };
+        let fallo = (!terminado).then(|| {
+            let f = Falla::nueva(format!("video: el cuadro no terminó a tiempo: {}", self.motor.estado(regs)));
+            self.reiniciar(regs, f)
+        });
+        self.anotar(v.trabajo, fallo);
+    }
+
+    pub fn esperar(&mut self, regs: &dyn Registros, trabajo: u64) -> R<()> {
+        while self.en_vuelo.as_ref().is_some_and(|v| v.trabajo == trabajo) {
+            self.recoger(regs);
+            regs.dormir_us(100);
+        }
+        match self.resultados.get(&trabajo) {
+            Some(Some(f)) => Err(f.clone()),
+            Some(None) => Ok(()),
+            None if trabajo <= self.trabajos | DE_VIDEO => Ok(()),
+            None => Err(Falla::nueva(format!("video: no se conoce el trabajo {trabajo:#x}"))),
+        }
+    }
+
+    pub fn como(&mut self, regs: &dyn Registros, trabajo: u64) -> R<Como> {
+        self.recoger(regs);
+        if self.en_vuelo.as_ref().is_some_and(|v| v.trabajo == trabajo) {
+            return Ok(Como::EnCurso);
+        }
+        Ok(match self.resultados.get(&trabajo) {
+            Some(Some(f)) => Como::Fallido(f.clone()),
+            Some(None) => Como::Terminado,
+            None if trabajo <= self.trabajos | DE_VIDEO => Como::Terminado,
+            None => return Err(Falla::nueva(format!("video: no se conoce el trabajo {trabajo:#x}"))),
+        })
+    }
+
+    /// Espera al trabajo en vuelo, si hay uno. Su fallo queda anotado en él.
+    fn vaciar(&mut self, regs: &dyn Registros) {
+        if let Some(trabajo) = self.en_vuelo.as_ref().map(|v| v.trabajo) {
+            let _ = self.esperar(regs, trabajo);
+        }
+    }
+
+    /// Manda el mensaje de abrir la sesión `id` y espera a que el motor lo lea.
+    fn abrir_en_motor(&mut self, regs: &dyn Registros, memorias: &Memorias, id: u32) -> R<()> {
+        self.motor.encender(regs, memorias)?;
+        let s = self.sesiones.get(&id).ok_or_else(|| Falla::nueva("video: la sesión ya no existe"))?;
+        let (tipo, _) = numeros(s.pedido.norma);
+        poner_bytes(&s.mensajes, 0, &mensaje::abrir(id, tipo, s.pedido.ancho, s.pedido.alto));
+        let buferes = de_sesion(s);
+        let numero = self.motor.enviar(regs, memorias, &buferes, false);
+        if let Err(f) = self.hasta(regs, numero, Self::plazo()) {
+            return Err(self.reiniciar(regs, f));
+        }
+        if let Some(s) = self.sesiones.get_mut(&id) {
+            s.abierta = true;
+        }
+        Ok(())
+    }
+
+    pub fn abrir(&mut self, regs: &dyn Registros, memorias: &Memorias, cliente: u32, pedido: Pedido) -> R<u32> {
+        let (norma, ancho, alto, diez) = (pedido.norma, pedido.ancho, pedido.alto, pedido.diez);
+        let referencias = pedido.referencias.clamp(1, 16);
+        let huecos = if norma == Estandar::Vp9 { vp9::HUECOS } else { referencias + 1 };
+        let lector: Box<dyn Norma> = match norma {
+            Estandar::H264 => Box::new(Avc::nuevo(referencias)),
+            Estandar::H265 => Box::new(Hevc::nuevo(referencias, diez)),
+            Estandar::Vp9 => Box::new(Vp9::nuevo(diez)),
+        };
+        let en_referencias = tallas::referencias(self.generacion, norma, ancho, alto, diez, huecos as u64);
+        let en_contexto = SESION + tallas::contexto(self.generacion, norma, ancho, alto, diez, huecos as u64);
+        if en_referencias > RESERVA_MAXIMA || en_contexto > RESERVA_MAXIMA {
+            return Err(Falla::nueva(format!("video: {ancho}×{alto} con {referencias} referencias pide demasiada memoria")));
+        }
+        let contexto = memorias.reservar_video(en_contexto.next_multiple_of(4096) as usize, 4096)?;
+        limpiar(&contexto, 0, contexto.largo());
+        if norma == Estandar::Vp9 {
+            poner_bytes(&contexto, SESION as usize, PROBABILIDADES_VP9);
+        }
+        let id = self.siguiente;
+        self.siguiente = id.checked_add(1).ok_or_else(|| Falla::nueva("video: se acabaron los números de códec"))?;
+        let sesion = Sesion {
+            cliente,
+            lector,
+            contexto,
+            referencias: memorias.reservar_video(en_referencias.next_multiple_of(4096) as usize, 4096)?,
+            mensajes: memorias.reservar_video(MENSAJES, 4096)?,
+            flujo: memorias.reservar_video(FLUJO_INICIAL, 4096)?,
+            numero: 0,
+            abierta: false,
+            pedido: Pedido { referencias, ..pedido },
+        };
+        self.vaciar(regs);
+        self.sesiones.insert(id, sesion);
+        if let Err(f) = self.abrir_en_motor(regs, memorias, id) {
+            self.sesiones.remove(&id);
+            if self.sesiones.is_empty() {
+                let _ = self.motor.apagar(regs);
+            }
+            return Err(f);
+        }
+        Ok(id)
+    }
+
+    /// Cierra una sesión; con la última el motor se apaga.
+    pub fn cerrar(&mut self, regs: &dyn Registros, memorias: &Memorias, id: u32) -> R<()> {
+        self.vaciar(regs);
+        let s = self.sesiones.get(&id).ok_or_else(|| Falla::nueva(format!("video: no existe el códec {id}")))?;
+        let mut r = Ok(());
+        if s.abierta && self.motor.encendido() {
+            poner_bytes(&s.mensajes, 0, &mensaje::cerrar(id));
+            let buferes = de_sesion(s);
+            let numero = self.motor.enviar(regs, memorias, &buferes, false);
+            if let Err(f) = self.hasta(regs, numero, Self::plazo()) {
+                r = Err(self.reiniciar(regs, f));
+            }
+        }
+        // Con el motor parado o ya contestado, su memoria se puede devolver.
+        self.sesiones.remove(&id);
+        if self.sesiones.is_empty() {
+            r = r.and(self.motor.apagar(regs));
+        }
+        r
+    }
+
+    pub fn cerrar_cliente(&mut self, regs: &dyn Registros, memorias: &Memorias, cliente: u32) -> R<()> {
+        let suyos: Vec<u32> = self.sesiones.iter().filter(|(_, s)| s.cliente == cliente).map(|(id, _)| *id).collect();
+        let mut r = Ok(());
+        for id in suyos {
+            r = r.and(self.cerrar(regs, memorias, id));
+        }
+        r
+    }
+
+    /// Apaga el motor; el cuadro que tuviera se da por perdido. Las sesiones
+    /// siguen: el próximo cuadro lo enciende otra vez.
+    pub fn apagar(&mut self, regs: &dyn Registros, motivo: &str) -> R<()> {
+        if let Some(v) = self.en_vuelo.take() {
+            self.anotar(v.trabajo, Some(Falla::nueva(format!("video: {motivo}"))));
+        }
+        self.sesiones.values_mut().for_each(|s| s.abierta = false);
+        self.motor.apagar(regs)
+    }
+
+    pub fn decodificar(
+        &mut self,
+        regs: &dyn Registros,
+        memorias: &Memorias,
+        id: u32,
+        datos: &[u8],
+        destino: &Destino,
+        referencias: &[u32],
+    ) -> R<u64> {
+        if datos.len() > FLUJO_MAXIMO {
+            return Err(Falla::nueva(format!("video: el cuadro mide {} bytes; hasta {FLUJO_MAXIMO}", datos.len())));
+        }
+        self.vaciar(regs);
+        let s = self.sesiones.get_mut(&id).ok_or_else(|| Falla::nueva(format!("video: no existe el códec {id}")))?;
+        if destino.diez != s.pedido.diez {
+            return Err(Falla::nueva("video: el búfer de destino no es del formato con que se abrió el códec"));
+        }
+        let preparados = s.lector.preparar(datos, destino.id, referencias)?;
+        if !s.abierta {
+            self.abrir_en_motor(regs, memorias, id)?;
+        }
+        let mut ultimo = None;
+        for p in &preparados {
+            if let Some((_, numero, limite)) = ultimo {
+                // Un paquete con dos cuadros: el segundo espera al primero.
+                if let Err(f) = self.hasta(regs, numero, limite) {
+                    return Err(self.reiniciar(regs, f));
+                }
+            }
+            let numero = self.cuadro(regs, memorias, id, p, destino)?;
+            self.trabajos = self.trabajos.wrapping_add(1) & (DE_VIDEO - 1);
+            ultimo = Some((DE_VIDEO | self.trabajos, numero, Self::plazo()));
+        }
+        let (trabajo, numero, limite) = ultimo.ok_or_else(|| Falla::nueva("video: los datos no traen ningún cuadro"))?;
+        self.en_vuelo = Some(EnVuelo { trabajo, numero, limite, _destino: destino.bufer.clone() });
+        Ok(trabajo)
+    }
+
+    /// Arma el mensaje de un cuadro y lo manda.
+    fn cuadro(
+        &mut self,
+        regs: &dyn Registros,
+        memorias: &Memorias,
+        id: u32,
+        p: &Preparado,
+        destino: &Destino,
+    ) -> R<u32> {
+        let generacion = self.generacion;
+        let s = self.sesiones.get_mut(&id).ok_or_else(|| Falla::nueva("video: la sesión ya no existe"))?;
+        let norma = s.pedido.norma;
+        if p.ancho == 0 || p.alto == 0 || p.ancho > s.pedido.ancho || p.alto > s.pedido.alto {
+            return Err(Falla::nueva(format!(
+                "video: el cuadro es de {}×{} y el códec se abrió para {}×{}",
+                p.ancho, p.alto, s.pedido.ancho, s.pedido.alto
+            )));
+        }
+        // El motor escribe filas enteras de a 16.
+        let bytes_por_muestra = if destino.diez { 2 } else { 1 };
+        let luz = u64::from(destino.paso) * u64::from(p.alto.next_multiple_of(16));
+        if u64::from(p.ancho) * bytes_por_muestra > u64::from(destino.paso)
+            || luz > u64::from(destino.croma)
+            || u64::from(destino.croma) + luz / 2 > destino.bufer.largo() as u64
+        {
+            return Err(Falla::nueva(format!("video: el cuadro de {}×{} no cabe en el búfer de destino", p.ancho, p.alto)));
+        }
+
+        // El comprimido, en múltiplos de 128 bytes con el resto en cero.
+        let largo = p.flujo.len().next_multiple_of(128);
+        if largo > s.flujo.largo() {
+            s.flujo = memorias.reservar_video(largo.next_multiple_of(1 << 20), 4096)?;
+        }
+        limpiar(&s.flujo, 0, largo);
+        poner_bytes(&s.flujo, 0, &p.flujo);
+
+        let cola_unica = generacion.cola_unica();
+        let mut buferes = alloc::vec![
+            (Clase::Sesion, s.contexto.direccion()),
+            (Clase::Mensaje, s.mensajes.direccion()),
+            (Clase::Referencias, s.referencias.direccion()),
+            (Clase::Contexto, s.contexto.direccion() + SESION),
+        ];
+        limpiar(&s.mensajes, EN_TABLA, MENSAJES - EN_TABLA);
+        poner_bytes(&s.mensajes, EN_TABLA, &p.tabla);
+        let tabla = s.mensajes.direccion() + EN_TABLA as u64;
+        buferes.push((if norma == Estandar::Vp9 { Clase::Probabilidades } else { Clase::Escalado }, tabla));
+        if !cola_unica {
+            // La respuesta del firmware: solo su cabecera.
+            poner32(&s.mensajes, EN_RETORNO, 44);
+            poner32(&s.mensajes, EN_RETORNO + 4, 44);
+            buferes.push((Clase::Retorno, s.mensajes.direccion() + EN_RETORNO as u64));
+        }
+        buferes.push((Clase::Flujo, s.flujo.direccion()));
+        buferes.push((Clase::Destino, destino.bufer.direccion()));
+
+        let alineacion = tallas::alineacion(generacion, norma, s.pedido.ancho, s.pedido.diez);
+        s.numero = s.numero.wrapping_add(1);
+        let comun = mensaje::Cuadro {
+            tipo: numeros(norma).0,
+            ancho: p.ancho,
+            alto: p.alto,
+            largo_flujo: largo as u32,
+            referencias: s.referencias.largo() as u32,
+            salida: (u64::from(destino.croma) + luz / 2) as u32,
+            contexto: (s.contexto.largo() as u64 - SESION) as u32,
+            sesion: SESION as u32,
+            paso_referencias: p.ancho.next_multiple_of(alineacion),
+            alto_referencias: p.alto.next_multiple_of(64),
+            paso_color_referencias: (p.ancho / 2).next_multiple_of(alineacion),
+            // En VCN 5 las referencias van en mosaico de 256 bytes.
+            mosaico_referencias: u32::from(generacion == Generacion::V5),
+            // Direccionamiento de la familia de la gráfica: 10 (0) u 11 (3).
+            direccionado: if cola_unica { 3 } else { 0 },
+            paso_salida: destino.paso / bytes_por_muestra as u32,
+            color_salida: destino.croma,
+            mif: !matches!(generacion, Generacion::V1 | Generacion::V2),
+        };
+        let mut m = mensaje::cuadro(id, s.numero, &comun, numeros(norma).1, &p.parte);
+        // Qué búferes van, menos el de la sesión.
+        let marcas = buferes.iter().fold(0, |v, (c, _)| if *c == Clase::Sesion { v } else { v | c.bit() });
+        mensaje::marcar_buferes(&mut m, marcas);
+        if m.len() > EN_TABLA {
+            return Err(Falla::nueva("video: el mensaje no cabe"));
+        }
+        limpiar(&s.mensajes, 0, EN_TABLA);
+        poner_bytes(&s.mensajes, 0, &m);
+        Ok(self.motor.enviar(regs, memorias, &buferes, true))
+    }
+}

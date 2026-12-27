@@ -17,6 +17,7 @@ use nv::{Aparato, Recurso};
 use crate::arranque::{Equipo, Etapas, apartar};
 use crate::base::memoria::{Memorias, Vram};
 use crate::base::registros::Mmio;
+use crate::base::chips::Version;
 use crate::base::{Mapa, aparato, bios, chips};
 use crate::dcn::vista::Vista;
 use crate::enlace::{Pantalla, SinMotores};
@@ -26,6 +27,16 @@ use crate::smu::energia::Energia;
 
 /// Identificador del bloque de pantalla en la tabla de descubrimiento.
 const PANTALLA: u16 = 271;
+/// Identificador del bloque de video en la tabla de descubrimiento.
+const VIDEO: u16 = 12;
+
+/// Lo que la tabla del chip dice para el video comprimido.
+pub struct DelVideo {
+    /// La versión del motor, si el chip lo trae entero.
+    pub motor: Option<Version>,
+    pub graficos: Version,
+}
+
 /// Lo del final de la memoria de video que se deja para el firmware: la tabla
 /// de descubrimiento y las zonas de sus procesadores. Lo que ocupan de verdad
 /// solo lo dice su microcódigo, que aquí no se carga.
@@ -33,7 +44,7 @@ const FINAL_DEL_FIRMWARE: u64 = 64 << 20;
 
 /// Toma la gráfica y lo que se pueda usar de ella. `None` si no se reconoce o
 /// si no hay forma de mostrar nada: entonces la imagen queda como estaba.
-pub fn arrancar(etapas: &mut Etapas, aparato: Aparato, memoria_fisica: Option<&Recurso>) -> Option<Equipo> {
+pub fn arrancar(etapas: &mut Etapas, aparato: Aparato, memoria_fisica: Option<&Recurso>) -> Option<(Equipo, DelVideo)> {
     let aparato::Abierto { aparato, identidad, bar0, registros, campanas } = etapas.anotar(
         "aparato",
         aparato::abrir(aparato).map(|abierto| {
@@ -62,6 +73,10 @@ pub fn arrancar(etapas: &mut Etapas, aparato: Aparato, memoria_fisica: Option<&R
             .ok_or_else(|| Falla::nueva(format!("no soportado: una gráfica con el bloque de gráficos {:?}", gc))),
     )?;
     regs.fijar_bases(tabla.bases());
+    let video = DelVideo {
+        motor: tabla.version(Bloque::Vcn).filter(|_| !tabla.cosechado(VIDEO, 0)),
+        graficos: gc.unwrap_or_default(),
+    };
 
     // La ROM se lee antes de poner la vista, que toma para sí el SMUIO.
     let rom = tabla.version(Bloque::Smuio).and_then(chips::registros_rom).filter(|_| !chip.integrada);
@@ -136,7 +151,7 @@ pub fn arrancar(etapas: &mut Etapas, aparato: Aparato, memoria_fisica: Option<&R
         "motor gráfico",
         Err(Falla::nueva(format!("no soportado en {}: sin colas de copia, dibujo ni video por la gráfica", chip.nombre))),
     );
-    Some(Equipo {
+    let equipo = Equipo {
         regs,
         memorias,
         bios: rom,
@@ -151,5 +166,6 @@ pub fn arrancar(etapas: &mut Etapas, aparato: Aparato, memoria_fisica: Option<&R
         aparato,
         chip,
         energia,
-    })
+    };
+    Some((equipo, video))
 }

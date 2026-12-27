@@ -17,6 +17,8 @@ pub enum Mensaje {
     Version = 0x02,
     VersionInterfaz = 0x03,
     NegarGfxoff = 0x08,
+    ApagarVcn = 0x0b,
+    EncenderVcn = 0x0c,
     ApagarSdma = 0x0d,
     EncenderSdma = 0x0e,
     TablaAlta = 0x1a,

@@ -13,6 +13,7 @@ use controlador::familias::video::{Medidas, Perfil};
 pub use super::tarjeta::{Reloj, Ventilacion};
 use super::tarjeta::Tarjeta;
 use super::v12::{TABLA_LARGO, hablar};
+use super::video::CorrienteVideo;
 use crate::base::chips::Version;
 use crate::base::memoria::{BuferVideo, Memorias};
 use crate::gpu::registros::{Reg, sacar32};
@@ -46,6 +47,8 @@ struct Ordenes {
     traer: u32,
     /// Permitir y prohibir GFXOFF.
     gfxoff: (u32, u32),
+    /// Encender y apagar el motor de video.
+    video: (u32, u32),
 }
 
 /// Dónde está cada medida, en números de 16 bits. Los relojes van en MHz, las
@@ -103,16 +106,16 @@ impl Energia {
     /// Busca cómo medir según la versión del procesador de energía (MP1); la
     /// de gráficos distingue a las tarjetas que comparten la de MP1.
     pub fn nueva(regs: &dyn Registros, memorias: &Memorias, version: Version, gc: Version) -> R<(Energia, String)> {
-        const fn ordenes(gfxoff: (u32, u32)) -> Ordenes {
-            Ordenes { interfaz: 0x03, alta: 0x0d, baja: 0x0e, traer: 0x0f, gfxoff }
+        const fn ordenes(gfxoff: (u32, u32), video: (u32, u32)) -> Ordenes {
+            Ordenes { interfaz: 0x03, alta: 0x0d, baja: 0x0e, traer: 0x0f, gfxoff, video }
         }
         let (buzon, ordenes, lugares) = match version {
             (10, 0, _) => return Ok((Energia(Fuente::Raven), String::from("sensor y mensajes de Raven"))),
-            (11, 5, 0 | 2) => (buzon(0), Ordenes { alta: 0x10, baja: 0x11, traer: 0x12, ..ordenes((0x1d, 0x1e)) }, &VAN_GOGH),
-            (13, 0, 1 | 3 | 8) => (buzon(0), ordenes((0x19, 0x1a)), &REMBRANDT),
-            (13, 0, 4 | 11) => (buzon(1), ordenes((0x19, 0x1a)), &REMBRANDT),
-            (13, 0, 5) => (BUZON_13_0_5, Ordenes { interfaz: 25, alta: 11, baja: 12, traer: 13, gfxoff: (0x16, 0x17) }, &V13_0_5),
-            (14, 0, 0 | 1 | 4 | 5) => (buzon(0), ordenes((0x19, 0x1a)), &STRIX),
+            (11, 5, 0 | 2) => (buzon(0), Ordenes { alta: 0x10, baja: 0x11, traer: 0x12, ..ordenes((0x1d, 0x1e), (0x09, 0x08)) }, &VAN_GOGH),
+            (13, 0, 1 | 3 | 8) => (buzon(0), ordenes((0x19, 0x1a), (0x07, 0x06)), &REMBRANDT),
+            (13, 0, 4 | 11) => (buzon(1), ordenes((0x19, 0x1a), (0x07, 0x06)), &REMBRANDT),
+            (13, 0, 5) => (BUZON_13_0_5, Ordenes { interfaz: 25, alta: 11, baja: 12, traer: 13, gfxoff: (0x16, 0x17), video: (6, 5) }, &V13_0_5),
+            (14, 0, 0 | 1 | 4 | 5) => (buzon(0), ordenes((0x19, 0x1a), (0x07, 0x06)), &STRIX),
             _ => {
                 let (t, detalle) = Tarjeta::nueva(regs, memorias, version, gc)?;
                 return Ok((Energia(Fuente::Tarjeta(t)), detalle));
@@ -125,6 +128,17 @@ impl Energia {
         let bufer = memorias.reservar_video(TABLA_LARGO, TABLA_LARGO)?;
         let detalle = format!("tabla de medidas del procesador de energía, programa {:#x}, interfaz {}", programa, interfaz);
         Ok((Energia(Fuente::Tabla { buzon, ordenes, lugares, centesimas, bufer }), detalle))
+    }
+
+    /// Cómo encender el motor de video en el arranque por descubrimiento.
+    pub fn video(&self) -> CorrienteVideo {
+        match &self.0 {
+            Fuente::Tabla { buzon, ordenes: Ordenes { video: (encender, apagar), .. }, .. } => {
+                CorrienteVideo::Buzon { buzon: *buzon, encender: *encender, apagar: *apagar, argumento: 0 }
+            }
+            Fuente::Tarjeta(t) => t.video(),
+            Fuente::Raven => CorrienteVideo::Ninguna,
+        }
     }
 
     /// La tarjeta, para lo que solo ellas tienen: límites, relojes, ventilador

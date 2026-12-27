@@ -1,4 +1,18 @@
-//! Video comprimido por el aparato (VCN). Hoy, el decodificador JPEG de VCN 2.
+//! Video comprimido por el aparato (VCN): JPEG de VCN 2 (`jpeg_v2`) y la
+//! decodificación de H.264, H.265 y VP9 de VCN 1 a 5 (`video`), con sus
+//! registros por generación, su motor y sus mensajes.
 
+pub mod anillo;
+pub mod avc;
+pub mod carga;
 pub mod flujo_jpeg;
+pub mod generacion;
+pub mod hevc;
 pub mod jpeg_v2;
+pub mod mensaje;
+pub mod motor;
+pub mod norma;
+pub mod registros;
+pub mod tallas;
+pub mod video;
+pub mod vp9;

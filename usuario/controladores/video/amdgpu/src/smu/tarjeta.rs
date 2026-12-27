@@ -12,6 +12,7 @@ use controlador::familias::video::{Medidas, Perfil};
 use super::energia::{Buzon, TABLA_MEDIDAS_LARGO, VERSION, buzon};
 use super::familias::{Campo, Familia, Frecuencias, Termico, familia};
 use super::v12::hablar;
+use super::video::CorrienteVideo;
 use crate::base::chips::Version;
 use crate::base::memoria::{BuferVideo, Memorias};
 use crate::gpu::registros::sacar32;
@@ -143,6 +144,15 @@ impl Tarjeta {
             m.temperaturas.push((nombre("gráfica"), borde));
         }
         Ok(m)
+    }
+
+    pub(super) fn video(&self) -> CorrienteVideo {
+        match (&self.smu, self.familia.mensajes.video) {
+            (Some(s), Some((encender, apagar, argumento))) => {
+                CorrienteVideo::Buzon { buzon: s.buzon, encender, apagar, argumento }
+            }
+            _ => CorrienteVideo::Ninguna,
+        }
     }
 
     fn smu(&self) -> R<&Smu> {

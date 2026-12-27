@@ -15,3 +15,4 @@ bench = false
 biblioteca = { path = "../../../biblioteca" }
 controlador = { path = "../../../controlador" }
 pantalla = { path = "../../../controladores-comun/pantalla" }
+video-flujo = { path = "../../../controladores-comun/video-flujo" }
