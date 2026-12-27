@@ -146,6 +146,10 @@ impl Corte {
         v & FIN != 0 || v & (PEDIDO | DENTRO) == PEDIDO | DENTRO
     }
 
+    pub fn pedido(&self) -> bool {
+        self.0.load(Ordering::SeqCst) & PEDIDO != 0
+    }
+
     pub fn termina(&self) -> bool {
         self.0.load(Ordering::SeqCst) & FIN != 0
     }
