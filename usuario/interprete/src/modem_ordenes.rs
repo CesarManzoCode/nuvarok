@@ -73,11 +73,10 @@ impl Shell {
                 };
                 let m = Self::modem_cual(&c, nombre.as_deref())?;
                 let imei = c.estado().map_err(|f| f.texto)?.into_iter().find(|x| x.nombre == m).map(|x| x.imei).unwrap_or_default();
-                let canal = self.sistema.canal(sesion::RED).map_err(|f| format!("la red no se alcanza: {}", f))?;
-                let red = red::cliente::Cliente::nuevo(canal);
+                let red = self.red.as_ref().ok_or_else(|| String::from("este intérprete no tiene la conexión con la red"))?;
                 let mut pasos = Vec::new();
                 let mut tarjeta = c.tarjeta(&m);
-                let r = descarga::descargar(&mut tarjeta, &red, codigo, confirmacion, &imei, &raices, &mut |p| {
+                let r = descarga::descargar(&mut tarjeta, red, codigo, confirmacion, &imei, &raices, &mut |p| {
                     pasos.push(String::from(p))
                 });
                 for p in pasos {

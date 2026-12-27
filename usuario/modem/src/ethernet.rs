@@ -6,7 +6,8 @@
 use alloc::vec::Vec;
 
 use red::trama::{self, Arp, Mac, MensajeDhcp, dhcp, operacion_arp, protocolo_ip, tipo_ethernet};
-use red::trama6::{self, InfoPrefijo, Ip6, proto6, tipo_icmp6};
+use red::trama::Ip6;
+use red::trama6::{self, InfoPrefijo, proto6, tipo_icmp6};
 
 use crate::tipos::ConfigIp;
 

@@ -34,6 +34,9 @@ pub mod recibe {
     pub const WIFI: &str = "wifi";
     /// Conexión con `buses`: de ella salen las de los módems.
     pub const BUSES: &str = "buses";
+    /// El servicio de cámaras y televisión: arranca cuando se le habla o hay un
+    /// aparato.
+    pub const CAMARA: &str = "camara";
     pub const HORA: &str = "hora";
     pub const SONIDO: &str = "sonido";
     pub const BLUETOOTH: &str = "bluetooth";

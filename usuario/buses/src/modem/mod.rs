@@ -209,13 +209,13 @@ pub(crate) fn crear(e: &mut Entorno<'_>) -> Result<Box<dyn Hospedada>, Fallo> {
                 let mut h = Hilo::nuevo(Nucleo::nuevo(suyo, gestor, red), Arc::clone(&de_el));
                 h.nucleo.borrow_mut().modelo_smbios = acpi
                     .as_ref()
-                    .and_then(|a| a.acpi_tabla(b"_SM3", 0).ok())
+                    .and_then(|a| a.smbios().ok())
                     .and_then(|t| modem::fcc::modelo_de_smbios(&t).map(<[u8]>::to_vec));
                 h.acpi = acpi;
                 h.bucle()
             }
             Err(f) => {
-                eprintln!("modem: no arrancó: al crear el gestor de aparatos: {}", f);
+                eprintln!("modem: no arrancó: al crear el gestor de aparatos: {}", f.nombre());
                 -1
             }
         };

@@ -1,4 +1,4 @@
-//! Controlador UFS (UFSHCI 1.1 a 4.0) por PCI.
+//! Controlador UFS (UFSHCI 1.1 a 4.0) por PCI o anunciado por ACPI.
 
 #![no_std]
 #![no_main]
@@ -38,9 +38,14 @@ fn iniciar(c: Contexto) -> Result<Box<dyn ControladorAlmacenamiento>, Fallo> {
     let Contexto { aparato, diario, .. } = c;
     let aparato = match aparato {
         AparatoModulo::Pci(a) => a,
-        // El ACPI entrega los registros pero todavía no un dominio DMA.
-        AparatoModulo::Acpi(_) => return Err(Fallo::no_soportado("UFS por ACPI: falta que el aparato ACPI dé un dominio DMA")),
-        _ => return Err(Fallo::no_soportado("se esperaba un aparato PCI")),
+        AparatoModulo::Acpi(a) => {
+            // `_PS0` es opcional: sin él, el aparato ya está encendido.
+            let _ = a.fijar_energia(0);
+            let registros = a.registros(0)?;
+            let dma = a.dma(bits(&registros))?;
+            return Ok(Box::new(unidades::Ufs::nuevo(registros, dma, false, false, diario, Some(a))?));
+        }
+        _ => return Err(Fallo::no_soportado("se esperaba un aparato PCI o ACPI")),
     };
     let ids = aparato.config_leer(0, 4).con("AparatoConfigLeer(0)")? as u32;
     let (fabricante, id) = (ids as u16, (ids >> 16) as u16);
@@ -52,8 +57,12 @@ fn iniciar(c: Contexto) -> Result<Box<dyn ControladorAlmacenamiento>, Fallo> {
     let orden = cfg.leer16(0x04)?;
     cfg.escribir16(0x04, orden | 0x400)?;
     let registros = Registros::bar(&aparato, 0, reg::LARGO)?;
-    let bits = if registros.leer32(reg::CAP) & reg::cap::DIR64 != 0 { 64 } else { 32 };
-    let dma = Dma::nuevo(&aparato, bits)?;
+    let dma = Dma::nuevo(&aparato, bits(&registros))?;
     aparato.bus_maestro(true).con("AparatoBusMaestro")?;
-    Ok(Box::new(unidades::Ufs::nuevo(registros, dma, intel, sin_ahit, diario)?))
+    Ok(Box::new(unidades::Ufs::nuevo(registros, dma, intel, sin_ahit, diario, None)?))
+}
+
+/// Bits de dirección que sabe dar el anfitrión.
+fn bits(registros: &Registros) -> u32 {
+    if registros.leer32(reg::CAP) & reg::cap::DIR64 != 0 { 64 } else { 32 }
 }

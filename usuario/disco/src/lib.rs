@@ -29,6 +29,7 @@
 //! | `DESCARTAR` | `disco`, `particion` y rangos `RangoSectores` | — |
 //! | `CEROS` | `disco`, `particion` y un `RangoSectores` | — |
 //! | `CRUDA` | `disco`, `largo` = plazo en ms o 0; la `Cruda`, y los bytes que van al aparato o tantos ceros como se quieran recibir | `valor` = bytes movidos; la `RespuestaCruda` y los bytes recibidos |
+//! | `CRUDA` con memoria | además `lba` = bytes de datos, `desplazamiento`, y la memoria adjunta; la `Cruda` sola | igual, sin bytes: quedan en la memoria |
 //! | `MEDIO` | `disco`; `particion` = `medio::*` | — |
 //! | `AHORRAR` | `disco`; `particion` = `ahorro::*` | — |
 //! | `REINICIAR` | `disco` | — ; reinicia la unidad |
@@ -64,11 +65,14 @@ extern crate self as disco;
 pub use ::ata;
 pub mod gpt;
 
+mod concesion;
 mod fijacion;
 mod manejador;
 mod mensajes;
 mod motor;
+mod ofrecidos;
 mod servicio;
+mod unidades;
 
 /// Los tipos de la familia que cruzan tal cual por el protocolo.
 pub use controlador::familias::almacenamiento::{
@@ -76,6 +80,7 @@ pub use controlador::familias::almacenamiento::{
     sabe,
 };
 pub use manejador::servir;
+pub use unidades::Unidad;
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -96,6 +101,11 @@ pub const NOMBRE_CANAL: &str = "disco";
 pub const NOMBRE_CANAL_ADMINISTRADOR: &str = "administrador";
 /// Nombre del canal con el catálogo de controladores.
 pub const NOMBRE_CANAL_CATALOGO: &str = "catalogo";
+/// El recurso con que se le conceden sus puertos fijos a un IDE en modo
+/// compatible.
+pub const RECURSO_PUERTOS: &str = "puertos-disco";
+/// Los recursos que pide el servicio (`papel::RECURSO`).
+pub const RECURSOS: [(nv::interfaz::TipoRecurso, &str); 1] = [(nv::interfaz::TipoRecurso::PuertosEs, RECURSO_PUERTOS)];
 
 /// Operaciones.
 pub mod operacion {
@@ -156,6 +166,12 @@ pub mod opciones {
     /// `ESCRIBIR`, `ESCRIBIR_MEMORIA`: no vuelve hasta que lo escrito está en
     /// el medio (FUA).
     pub const FUA: u32 = 1 << 1;
+    /// `CONECTAR`: la conexión solo ve y usa la unidad `disco`. La segunda manija,
+    /// si viene, es un canal: cuando se cierre su otro extremo, la conexión deja
+    /// de servir.
+    pub const UNA_UNIDAD: u32 = 1 << 2;
+    /// `CONECTAR` con `SOLO_LECTURA`: puede además expulsar, cargar y bloquear.
+    pub const MOVER_MEDIO: u32 = 1 << 3;
 }
 
 /// `Peticion::particion` cuando el pedido es sobre el disco entero.
@@ -164,6 +180,9 @@ pub const SIN_PARTICION: u32 = u32::MAX;
 /// Bytes de datos como mucho en un mensaje de `LEER` o `ESCRIBIR`. Divide a
 /// 512 y a 4096, así que es un número entero de sectores de cualquier disco.
 pub const MAX_BYTES_DATOS: usize = 32 * 1024;
+
+/// Bytes de datos como mucho en una `CRUDA` por memoria.
+pub const MAX_BYTES_CRUDA: u32 = 4 << 20;
 
 /// Tipos de aparato (`InfoDisco::tipo`).
 pub mod tipo_disco {
@@ -773,6 +792,18 @@ impl Cliente {
         Ok((contesto, bytes, respuesta.valor))
     }
 
+    /// Como `cruda`, con `largo` bytes de datos (hasta `MAX_BYTES_CRUDA`) que van
+    /// o llegan al principio de `memoria`, que tiene que poderse leer y escribir.
+    pub fn cruda_memoria(&self, disco: u32, orden: &Cruda, memoria: &Memoria, largo: u32, plazo_ms: u32) -> Result<(RespuestaCruda, u64), Error> {
+        let mut cuerpo = mensajes::Escritor::default();
+        mensajes::poner_cruda(&mut cuerpo, orden);
+        let peticion = Peticion { operacion: operacion::CRUDA, disco, largo: plazo_ms, lba: u64::from(largo), ..Peticion::default() };
+        let espera = self.espera.suma_saturada(nv::tiempo::Duracion::desde_ms(u64::from(plazo_ms)));
+        let (respuesta, mensaje) = self.llamar_en(espera, &peticion, &cuerpo.0, Some(memoria), 1024)?;
+        let mut l = mensajes::Lector(mensaje.datos.get(size_of::<Respuesta>()..).ok_or(Error::FormatoInvalido)?);
+        Ok((mensajes::sacar_respuesta(&mut l).ok_or(Error::FormatoInvalido)?, respuesta.valor))
+    }
+
     /// Expulsa, carga, bloquea o suelta el medio de una unidad removible.
     pub fn medio(&self, disco: u32, que: Medio) -> Result<(), Error> {
         let cual = match que {
@@ -830,6 +861,20 @@ impl Cliente {
         };
         self.llamar(&peticion, &[], Some(&suyo), 1024)?;
         Ok(nuestro)
+    }
+
+    /// Una conexión que solo alcanza la unidad `disco`, para dársela a otro
+    /// programa: entera, o solo para mirar y mover el medio. Al cerrarse el canal
+    /// que vuelve segundo, deja de servir.
+    pub fn conectar_unidad(&self, disco: u32, entera: bool) -> Result<(Canal, Canal), Error> {
+        let (nuestro, suyo) = Canal::crear()?;
+        let (vida, testigo) = Canal::crear()?;
+        let limites = if entera { 0 } else { opciones::SOLO_LECTURA | opciones::MOVER_MEDIO };
+        let peticion = Peticion { operacion: operacion::CONECTAR, disco, opciones: opciones::UNA_UNIDAD | limites, ..Peticion::default() };
+        let plazo = nv::tiempo::plazo_en(self.espera);
+        let m = self.canal.llamar_con_capacidad(bytes_de(&peticion), &[Adjunto::igual(&suyo), Adjunto::igual(&testigo)], 1024, 4, plazo)?;
+        estado_a_resultado(leer::<Respuesta>(&m.datos)?.estado)?;
+        Ok((nuestro, vida))
     }
 
     /// Abre otra conexión con el servicio. Una conexión de solo lectura solo

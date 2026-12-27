@@ -92,6 +92,10 @@ impl Guardado {
     /// Lee lo guardado y desde ahora escribe ahí. Lo anotado antes de tener
     /// dónde queda por encima de lo leído.
     pub fn abrir(&mut self, a: Archivos) -> Result<(), String> {
+        // El primero vale: quien llegue después no se lleva lo guardado a otro sitio.
+        if self.almacen.is_some() {
+            return Ok(());
+        }
         for d in ["/sistema", DIRECTORIO] {
             match a.crear_directorio(d, 0o700) {
                 Err(e) if !e.es(ErrorArchivos::YaExiste) => return Err(format!("crear {}: {}", d, e)),

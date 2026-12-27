@@ -32,11 +32,9 @@ Ninguna zona protegida todavía.
 No tiene. Nada de esta pieza se ha compilado ni probado en un equipo.
 
 ## Lo que falta
-- Por ACPI no hay dominio de DMA: se va por el registro de datos, más lento.
 - _DSM de Intel solo por el camino ACPI: un aparato PCI no trae su par ACPI.
 - ADMA3 solo se elige donde la cola lo pide; no se arman cadenas de órdenes.
 - UHS-II no se maneja.
 - SD Express solo en O2 Micro 986x; el del GL9767 no.
 - En Genesys no se hace el apagado y encendido por D3hot ni se enmascaran sus
   avisos de error del enlace.
-- El servicio de discos solo carga aparatos PCI: los de ACPI no llegan todavía.

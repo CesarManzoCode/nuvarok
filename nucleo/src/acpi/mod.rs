@@ -15,7 +15,6 @@ pub mod espacios;
 pub mod fadt;
 pub mod madt;
 pub mod otras;
-pub mod smbios;
 pub mod tablas;
 
 pub use otras::resumen;

@@ -15,7 +15,8 @@ zonas_protegidas: []
 Unidades ópticas por MMC sobre cualquier `Ejecutor`: disco puesto, índice y
 sesiones, datos y audio, bandeja, velocidad, región y protección (solo se
 informa); formatear, borrar, grabar pistas con simulación donde existe, cerrar y
-verificar; y el disco como `AparatoBloques` de solo lectura. Fuentes: I-104.
+verificar; y el disco como `AparatoBloques` de solo lectura. La usan [disco](disco.md) (`Cliente::optica`), el montaje de discos de
+[ancla](ancla.md) y las órdenes `optica` y `grabar` del [interprete](interprete.md). Fuentes: I-104.
 
 ## Se toca libremente
 Descripciones y plazos.
@@ -35,4 +36,4 @@ No tiene. Nada de esta pieza se ha compilado ni probado con un aparato.
   puede escribir de fuentes libres de esa obligación.
 - Grabación de disco entero (SAO) con hoja de pistas para CD, y escribir
   CD-TEXT.
-- Ningún servicio la usa todavía.
+- La grabación termina con error si se corta: no se retoma.

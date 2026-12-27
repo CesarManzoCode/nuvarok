@@ -3,7 +3,7 @@ id: archivos
 tipo: declaracion
 capa: pieza
 codigo: usuario/archivos
-depende_de: [comun, biblioteca, fat, ext4, btrfs, ntfs, usb, disco]
+depende_de: [comun, biblioteca, fat, ext4, btrfs, ntfs, udf, iso9660, usb, disco]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045, D-058, D-059]
 errores: [E-081, E-076, E-077, E-118, E-100, E-135, E-243, E-244, E-265, E-271, E-274, E-276, E-279, E-283, E-289, E-293, E-306, E-311]
 zonas_protegidas:
@@ -133,6 +133,11 @@ guarda). Orígenes:
   disco y el primer bloque, así que lo mismo no se monta dos veces. Un fallo
   del aparato se escribe en el diario del servicio con todo su detalle. Como
   todo montaje, solo lo puede pedir una conexión con todos los permisos.
+- **Disco óptico** (2026-12-27): también por `DISCO`, sin salir en la lista de discos que
+  usan los instaladores (`Discos::opticas`). Con `OpcionesMontar::sesion`, desde la
+  última sesión. Si lo sacan, el tramo se da por perdido y todo contesta con error. Un
+  disco dañado detiene al servicio mientras la unidad reintenta: estos formatos no tienen
+  hilo lector.
 - **Temporal**: un sistema en memoria nuevo, con un tope de bytes (0 = sin
   tope) y los permisos de su raíz.
 - **Enlazado**: un directorio del árbol visto en otro punto, opcionalmente de
@@ -397,7 +402,9 @@ memoria y se mapea (`ArchivoMapeado`: el objeto, el tamaño y la clave para
 ### Formatos (`formatos.rs`)
 Un `Formato` tiene un nombre, `reconocer` (lee solo lo mínimo y dice sí o
 no) y `montar` (da un `VolumenMontado`). `formatos_del_sistema()` es el
-registro por omisión: `fat`, `ext4`, `btrfs` y `ntfs`, en ese orden. **Sumar un
+registro por omisión: `fat`, `ext4`, `btrfs`, `ntfs`, `udf` e `iso9660`, en ese orden. Los dos últimos
+**ceden** (`Formato::cede`): solo se prueban si ningún otro reconoce el volumen, y gana el
+primero, porque muchos discos traen los dos a la vez. **Sumar un
 formato**: agregar su crate a las dependencias de `usuario/archivos/Cargo.toml`
 y una entrada `formato_de_crate!` en `formatos_del_sistema()`; el crate debe
 cumplir el contrato de montaje de `comun::archivos` (`reconocer`, `montar`,

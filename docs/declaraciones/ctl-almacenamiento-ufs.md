@@ -30,9 +30,8 @@ La secuencia de arranque (HCE, enlace, NOP, fDeviceInit, cambio de modo) y los d
 La RPMB no se repite tras un error: una escritura autenticada no es idempotente. El protocolo RPMB (tramas y MAC) lo pone quien la use.
 
 ### Lo que falta
-- ACPI (`QCOM24A5`): `AparatoAcpi` no da un dominio DMA; el módulo contesta que
-  falta. Además el servicio `disco` no entrega aparatos ACPI, y los Qualcomm
-  pueden pedir iniciar su PHY, que no está escrito.
+- ACPI (`QCOM24A5`): usa el enlace como lo dejó el firmware; iniciar el PHY de
+  Qualcomm no está escrito.
 - Una orden a la vez, sin interrupciones (se sondea) y una sola cola MCQ.
 - MCQ fuera de Intel toma los desplazamientos de sus registros `DAO`, como hace
   la emulación; otro fabricante puede necesitar los suyos.

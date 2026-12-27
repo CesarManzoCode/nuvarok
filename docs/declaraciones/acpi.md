@@ -266,6 +266,8 @@ nominal y el tiempo mínimo entre órdenes.
 - `suspender()` después de `_PTS` y `reanudar()` después de `_WAK`: no se
   empieza ningún evento en medio. En el reposo activo sigue funcionando.
 - Sus puertos son del núcleo (`usa_puerto`) y su aparato no se entrega.
+- Desde fuera se lee y se escribe solo con `operar` (la llamada `AcpiEc`): toma el intérprete
+  como cualquier transacción y contesta `Ocupado` suspendido.
 
 ### Lo que falta
 - `OperationRegion` FFixedHW: sin definición pública para x86; `SinManejador`.
@@ -275,9 +277,6 @@ nominal y el tiempo mínimo entre órdenes.
   controlador de modo usuario; el núcleo no trae uno.
 - EC de hardware reducido que interrumpe por GpioInt: se le pregunta cada 250 ms.
 - Ejecutado en máquina: nada de lo de esta parte se ha probado.
-
-El núcleo guarda al arrancar la tabla de estructuras del SMBIOS 3 y la entrega como una
-tabla más, `_SM3`: la lee la familia [modem](modem.md) para el desbloqueo de radio.
 
 ## Se toca libremente
 Los cuerpos de las funciones, mientras se cumplan los contratos de esta hoja y

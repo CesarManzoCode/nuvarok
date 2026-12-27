@@ -47,6 +47,10 @@ pub const WIFI: &str = "wifi";
 /// Se pide al `sistema` (`CANAL`): conexión con la familia de módems celulares
 /// (`modem::mando`).
 pub const MODEM: &str = "modem";
+/// Se pide al `sistema` (`CANAL`): conexión con `camara`. Los programas del
+/// sistema reciben la del dueño; los demás, una a su nombre, y la personalidad
+/// de Linux una desde la que abre las de sus programas.
+pub const CAMARA: &str = "camara";
 /// Canal con un solo mensaje: los argumentos (`Escritor::textos`).
 pub const ARGUMENTOS: &str = "argumentos";
 /// Solo `escritorio.elf`: conexiones con `video` y con `usb`.

@@ -15,6 +15,7 @@
 pub mod energia;
 pub mod gpio;
 
+use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::string::String;
 use alloc::sync::{Arc, Weak};
@@ -28,8 +29,10 @@ use comun::llamadas::{Error, PLAZO_INFINITO, TipoObjeto, derechos};
 use comun::recursos_acpi::{Polaridad, Recurso, recursos};
 
 use super::aparato::PuertosEntregados;
+use super::dma::DominioDma;
 use super::interrupcion::{self, InterrupcionUsuario};
-use super::{funciones, iommu, puertos};
+use super::pci::{Direccion, Funcion};
+use super::{funcion_por_id, funciones, iommu, puertos};
 use crate::acpi::aml::{self, AccesoServido, ClaseErrorAml, ErrorAml, RespuestaServida, ServidorEspacio, Valor};
 use crate::acpi::{Disparo, Polaridad as PolaridadLinea, embebido};
 use crate::memoria::{DirFisica, ObjetoMemoria, PAGINA, alinear_arriba};
@@ -93,6 +96,18 @@ struct MemoriaEntregada {
 
 static MEMORIAS: Candado<Vec<MemoriaEntregada>> = Candado::new(Vec::new());
 
+/// Identificadores de la IOMMU en uso por aparatos ACPI: dos con el mismo no
+/// pueden tener cada uno su dominio.
+static SOLICITANTES: Candado<Vec<(Direccion, u64)>> = Candado::new(Vec::new());
+/// Se crea un dominio a la vez. Con él tomado no se evalúa AML.
+static CREAR_DOMINIO: Cerrojo<()> = Cerrojo::new(());
+
+/// El dominio de DMA de un aparato y cómo lo ve la IOMMU, si lo traduce.
+struct DominioEntregado {
+    dominio: Arc<DominioDma>,
+    visto: Option<Box<Funcion>>,
+}
+
 #[derive(Default)]
 struct Estado {
     cerrado: bool,
@@ -102,6 +117,7 @@ struct Estado {
     espacios: Vec<(u64, Arc<Canal>)>,
     oyente: Option<(Arc<Puerto>, u64)>,
     despierta: bool,
+    dominio: Option<DominioEntregado>,
 }
 
 /// Objeto `AparatoAcpi`.
@@ -376,6 +392,81 @@ impl AparatoAcpi {
         }
     }
 
+    /// `AparatoDominioDma`: el dominio del aparato (lo crea y lo pone la
+    /// primera vez). Traducido si una tabla de la IOMMU lo nombra; si no,
+    /// directo.
+    pub fn dominio_dma(&self) -> Result<Arc<DominioDma>, Error> {
+        if let Some(d) = self.dominio_puesto()? {
+            return Ok(d);
+        }
+        let visto = iommu::funcion_acpi(&self.descripcion()?).filter(|f| iommu::cubre(f));
+        let _uno = CREAR_DOMINIO.lock();
+        if let Some(d) = self.dominio_puesto()? {
+            return Ok(d);
+        }
+        let Some(f) = visto else {
+            if iommu::activa() {
+                crate::aviso!(
+                    "aparatos: ninguna tabla de la IOMMU nombra a {}; su DMA va sin traducir, y si pasa por la IOMMU queda bloqueado",
+                    self.ruta
+                );
+            }
+            return self.poner_dominio(DominioDma::directo()?, None);
+        };
+        let d = f.direccion;
+        if funcion_por_id(d.segmento, d.id_aparato()).is_some() {
+            crate::error!("aparatos: la IOMMU ve a {} con el identificador de la función PCI {}; no se le da DMA", self.ruta, d);
+            return Err(Error::Ocupado);
+        }
+        {
+            let mut s = SOLICITANTES.lock();
+            if s.iter().any(|(otra, _)| *otra == d) {
+                crate::error!("aparatos: la IOMMU ve a {} con el identificador {}, que ya usa otro aparato de ACPI", self.ruta, d);
+                return Err(Error::Ocupado);
+            }
+            s.try_reserve(1).map_err(|_| Error::SinMemoria)?;
+            s.push((d, self.id));
+        }
+        let puesto = DominioDma::para(&f).and_then(|dominio| self.poner_dominio(dominio, Some(f)));
+        if puesto.is_err() {
+            SOLICITANTES.lock().retain(|(_, id)| *id != self.id);
+        }
+        puesto
+    }
+
+    fn dominio_puesto(&self) -> Result<Option<Arc<DominioDma>>, Error> {
+        let e = self.estado.lock();
+        if e.cerrado {
+            return Err(Error::EstadoIncorrecto);
+        }
+        Ok(e.dominio.as_ref().map(|d| d.dominio.clone()))
+    }
+
+    fn poner_dominio(&self, dominio: Arc<DominioDma>, visto: Option<Box<Funcion>>) -> Result<Arc<DominioDma>, Error> {
+        let mut e = self.estado.lock();
+        if e.cerrado {
+            return Err(Error::EstadoIncorrecto);
+        }
+        if let (Some(f), Some(t)) = (&visto, dominio.traduccion()) {
+            if let Err(error) = iommu::poner_dominio(f, Some(t)) {
+                // Que no quede apuntando a tablas que se van a soltar.
+                let _ = iommu::poner_dominio(f, None);
+                return Err(error);
+            }
+        }
+        e.dominio = Some(DominioEntregado { dominio: dominio.clone(), visto });
+        Ok(dominio)
+    }
+
+    /// Lo que la lista dice de este aparato.
+    fn descripcion(&self) -> Result<InfoAparatoAcpi, Error> {
+        let mia = |l: &[InfoAparatoAcpi]| l.iter().find(|i| i.ruta() == self.ruta).copied();
+        if let Some(i) = mia(&LISTA.lock()) {
+            return Ok(i);
+        }
+        mia(&aml::aparatos()?).ok_or(Error::NoEncontrado)
+    }
+
     /// `_SRS` con `plantilla`, y vuelve a leer `_CRS`.
     pub fn asignar(&self, plantilla: Vec<u8>) -> Result<(), Error> {
         self.vigente()?;
@@ -489,6 +580,16 @@ impl AparatoAcpi {
             encargar(Trabajo::QuitarServidor(id));
         }
         drop(viejo.oyente);
+        if let Some(d) = viejo.dominio {
+            if let Some(f) = &d.visto {
+                // Bloqueado antes de soltar las tablas del dominio.
+                if let Err(e) = iommu::poner_dominio(f, None) {
+                    crate::error!("aparatos: no se confirmó en la IOMMU que {} quedó bloqueado al soltarlo ({:?})", self.ruta, e);
+                }
+                SOLICITANTES.lock().retain(|(_, id)| *id != self.id);
+            }
+            drop(d);
+        }
         // La entrega se borra cuando el hilo deshizo lo que evalúa AML: así
         // el dueño siguiente no se cruza con lo que queda del anterior.
         encargar(Trabajo::TerminarEntrega { id: self.id, despierta: viejo.despierta });

@@ -23,7 +23,7 @@ pub const SERVICIO: &str = "buses";
 const FAMILIA: &str = "modem";
 /// Las operaciones de `buses` que se usan (`buses::protocolo::operacion`).
 const BUSES_CONECTAR_FAMILIA: u32 = 4;
-const BUSES_ALMACEN: u32 = 5;
+const BUSES_ALMACEN: u32 = 9;
 
 pub mod operacion {
     /// → `u32` cuántos y cada `InfoModem`.

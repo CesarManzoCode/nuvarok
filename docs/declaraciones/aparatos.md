@@ -331,6 +331,13 @@ Formatos: `comun::aparatos_acpi` y `comun::recursos_acpi`. Investigación:
   nombra un aparato sin dueño), `_SRS`, `_DIS`, `Notify` a un puerto y
   despertar por `_PRW` o, en el reposo activo, por sus interrupciones; y decir
   si tiene un método sin evaluarlo (`EXISTE`).
+- `AparatoDominioDma` acepta también un aparato ACPI: con una tabla de la
+  IOMMU que lo nombre, su dominio es traducido y al soltarlo queda bloqueado; sin
+  ella es directo (bus = físico) y, si hay IOMMU, se avisa. Dos aparatos con el
+  mismo identificador, o uno con el de una función PCI, dan `Ocupado`. **Cuidado**:
+  a un aparato ACPI no se le puede cortar el bus desde el núcleo; con dominio
+  directo, su controlador tiene que detenerlo antes de soltar la memoria, y si el
+  proceso muere sin hacerlo el aparato puede escribir en memoria ajena.
 - `AcpiEspacioAtender` da un canal por el que llegan los accesos del AML
   (`PedidoEspacio` → `RespuestaEspacio`, 3 s). Cerrarlo deja de atender.
 - Pines (`acpi/gpio.rs`): el controlador se registra con sus pines y un

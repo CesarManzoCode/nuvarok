@@ -49,8 +49,13 @@ que [buses](buses.md) aloja (`usuario/buses/src/modem`), el trait de sus control
   desconectar, itinerancia, datos usados, SMS, eSIM (listar, activar, desactivar, borrar,
   apodo, EID, descargar), FCC, despertar y reiniciar.
 - APN, preferencias y, si el usuario lo manda, el PIN de cada SIM se guardan entre
-  arranques como las redes de Wi-Fi: cifrados en `/sistema/modem`, con la llave al lado,
-  ambos solo para `sistema`. El PIN no se le enseña a ningún programa.
+  arranques como las redes de Wi-Fi, cifrados en `/sistema/modem`. El PIN no se le enseña
+  a ningún programa.
+- La llave está junto a lo cifrado, así que el cifrado protege poco: lo que guarda son los
+  permisos (directorio 0700 y archivos 0600 del dueño de la máquina). Comprobado leyendo:
+  la cuenta de una persona (número 1000 en adelante) no los puede leer. Sí los leen el
+  super sudo, los servicios del sistema con todos los permisos, la sesión de emergencia sin
+  `usuarios` y quien lea el disco desde fuera del sistema.
 - Se maneja desde la orden `modem`, la ventana de datos móviles, el indicador de la barra
   y las claves `modem.*` de la configuración.
 - Un programa solo llega a la eUICC (la aplicación ISD-R) y solo con las órdenes de ES10:

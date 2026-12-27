@@ -3,7 +3,7 @@ id: aplicaciones
 tipo: declaracion
 capa: pieza
 codigo: usuario/aplicaciones
-depende_de: [comun, biblioteca, entorno, dibujo, archivos, linux, distribuciones, wifi, modem]
+depende_de: [comun, biblioteca, entorno, dibujo, archivos, linux, distribuciones, wifi, disco, modem]
 decisiones: [D-015, D-019, D-028, D-029, D-035, D-044, D-057]
 errores: [E-235, E-280]
 zonas_protegidas:
@@ -32,7 +32,9 @@ muestra entero y el programa sigue.
 - **archivos:** lista con tamaño y fecha (zona `hora.zona`), volver, subir,
   ruta editable, abrir (lo que no es carpeta va al editor), carpeta nueva,
   renombrar, copiar, cortar, pegar, borrar con confirmación y ocultos. Escape
-  para una copia o un borrado largos. El portapapeles es la ruta como texto.
+  para una copia o un borrado largos. El portapapeles es la ruta como texto. «Discos»
+  lista las unidades ópticas: ver el disco puesto, expulsarlo o mover la bandeja
+  (2026-12-27, escrito, sin compilar ni probar).
 - **editor:** texto UTF-8 hasta 64 MiB, números de renglón, selección, deshacer
   y rehacer, buscar, guardar y aviso al cerrar. Lo que no es UTF-8 no se abre.
   Tras guardar `/sistema/configuracion.txt` pide aplicar, muestra los problemas

@@ -41,6 +41,9 @@ protocolo que `disco`. Investigación: [I-044](../investigacion/propia/I-044.md)
 - **Operaciones propias** (desde la 100) y `capas::Cliente`: agregar y cerrar,
   reconocer, formatear/abrir cifrado y sus claves, crear/armar RAID y sus
   operaciones, grupos y volúmenes, avance, sincronizar y apagar.
+- **RAID del firmware** (`raid_firmware`): dados los discos enteros, arma de una vez
+  todos los volúmenes que el firmware hizo en ellos. Un disco puede sostener
+  varios; mientras alguno siga abierto, el disco está ocupado.
 - **Clases de volumen**: lineal, franjas, espejo con y sin diario, depósito de
   reserva delgada y delgado (en el depósito que se nombre, o en el del grupo,
   que se crea si no hay).
@@ -54,6 +57,10 @@ protocolo que `disco`. Investigación: [I-044](../investigacion/propia/I-044.md)
   cierra de arriba abajo; antes de dormir vacía en el mismo orden.
 - Los fallos se muestran completos en la consola, en la respuesta de las
   operaciones propias y en `ERRORES` del nodo (D-035).
+
+## Lo que falta
+- Una orden de consola o una parte del escritorio que lo use: hoy solo lo llaman
+  las pruebas. Los volúmenes del firmware tampoco se arman solos.
 
 ## Se toca libremente
 El cliente, los textos del árbol y el ritmo del trabajo a ratos.
