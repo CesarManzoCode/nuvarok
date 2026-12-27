@@ -59,6 +59,8 @@ familias (`Cuando::ConAparato` en [anfitrion](anfitrion.md)). Pide los recursos 
 | memoria SPD | `i2c:<controlador>/<lugar>/<dirección>` | `i2c/spd5118`, `i2c/ee1004`, `i2c/spd` |
 | sensor de una DDR3 o DDR4, y luces ENE, del SMBus del chipset | igual | `i2c/jc42`, `i2c/ene-rgb` |
 
+- A un HID por I²C se le lee el descriptor de informes antes de publicarlo, para elegir su módulo
+  también por el uso de sus colecciones.
 - La dirección, la velocidad, la selección y el modo salen del `_CRS`; un cliente solo
   habla con su aparato. Su manija del ACPI va con él, y se enciende (D0) al abrirlo.
 - Se esperan los controladores que nombra `_DEP`, si todavía pueden llegar, hasta 30 s.
@@ -77,11 +79,14 @@ suelta y se vuelve a pedir.
 ### Concesión
 Un controlador PCI que en el catálogo figura también como `pci-puertos/vvvv:dddd` recibe
 `AparatoModulo::Otro` con un `PciConcedido`. Se conceden: 0xCD6 (2 puertos), un bloque
-de 9 puertos desde 0x400 fuera de la configuración PCI, y 4 KiB en 0xFED80000. El recurso de
+de 9 puertos desde 0x400 fuera de la configuración PCI, y 4 KiB en 0xFED80000. El par 0xCD6 no se
+entrega en crudo: se usa por `Concesion::indexado`, con un cerrojo común del servicio (lo comparten
+el SMBus y el vigilante). El recurso de
 puertos se copia: cada puerto se habilita una vez y se cuenta quién lo usa.
 
 La familia `plataforma` publica además lo que no declara ningún bus: Super I/O, WDAT, el TCO
-de AMD o de Intel, el BMC que solo dice SMBIOS y la temperatura de Intel, cada uno con solo sus
+de AMD o de Intel, el BMC que solo dice SMBIOS (el de SSIF, como aparato del SMBus) y la
+temperatura y energía de Intel, cada uno con solo sus
 puertos y páginas. El sondeo no toca las direcciones que el ACPI ya reclama en ese bus.
 
 ### Órdenes

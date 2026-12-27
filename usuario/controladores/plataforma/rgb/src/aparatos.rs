@@ -24,6 +24,11 @@ pub trait Luz: Send {
     fn efectos(&self) -> usize;
     /// Pone una zona. `color` ya lleva el brillo aplicado.
     fn poner(&mut self, zona: usize, efecto: u8, color: [u8; 3]) -> Result<(), Fallo>;
+    /// Manda lo que `poner` dejó pendiente: quien pinta por cuadros enteros
+    /// los envía una vez por orden.
+    fn enviar(&mut self) -> Result<(), Fallo> {
+        Ok(())
+    }
     fn presente(&self) -> bool {
         true
     }
@@ -116,6 +121,29 @@ pub fn aura(usb: Box<dyn AparatoUsb>) -> Result<Box<dyn Luz>, Fallo> {
     Ok(Box::new(Aura { hid, fijos, direccionables }))
 }
 
+/// Los LED que se pintan en una tira: no dice cuántos tiene, y los que sobran
+/// no van a ninguna parte.
+const LED_DE_TIRA: u8 = 120;
+
+impl Aura {
+    fn directo(&self, tira: u8, color: [u8; 3]) -> Result<(), Fallo> {
+        let mut desde = 0u8;
+        while desde < LED_DE_TIRA {
+            let cuantos = (LED_DE_TIRA - desde).min(20);
+            // El último paquete aplica.
+            let aplica = if desde + cuantos == LED_DE_TIRA { 0x80 } else { 0 };
+            let mut t = [0u8; 64];
+            t[..4].copy_from_slice(&[0x40, tira | aplica, desde, cuantos]);
+            for led in t[4..].chunks_exact_mut(3).take(usize::from(cuantos)) {
+                led.copy_from_slice(&color);
+            }
+            aura_trama(&self.hid, &t)?;
+            desde += cuantos;
+        }
+        Ok(())
+    }
+}
+
 impl Luz for Aura {
     fn nombre(&self) -> &'static str {
         "ASUS Aura"
@@ -133,6 +161,15 @@ impl Luz for Aura {
     fn poner(&mut self, zona: usize, efecto: u8, color: [u8; 3]) -> Result<(), Fallo> {
         if zona >= usize::from(self.fijos) + usize::from(self.direccionables) {
             return Err(Fallo::ausente("luces"));
+        }
+        // Una tira direccionable, apagada o fija, va en modo directo (0xFF): se
+        // pinta LED por LED y vale para cualquier posición.
+        if let Some(tira) = zona.checked_sub(usize::from(self.fijos))
+            && efecto <= 1
+        {
+            let canal = tira + usize::from(self.fijos != 0);
+            aura_trama(&self.hid, &[0x35, canal as u8, 0, 0, 0xff])?;
+            return self.directo(tira as u8, if efecto == 0 { [0; 3] } else { color });
         }
         // El efecto es de todo el canal; los códigos coinciden con `EFECTOS`.
         let canal = match zona.checked_sub(usize::from(self.fijos)) {
@@ -223,7 +260,7 @@ const Z185: &[(&str, usize)] = &[("JRGB 1", 1), ("JRAINBOW 1", 31), ("JRAINBOW 2
 const Z162: &[(&str, usize)] = &[("JRGB 1", 1), ("JRAINBOW 1", 11), ("JCORSAIR", 21), ("placa", 41), ("JRGB 2", 151)];
 const Z112: &[(&str, usize)] = &[("JRGB 1", 1), ("JRAINBOW 1", 11), ("JCORSAIR", 21), ("placa", 41)];
 
-pub fn mystic(usb: Box<dyn AparatoUsb>, interfaz: u8) -> Result<Box<dyn Luz>, Fallo> {
+pub fn mystic(usb: Box<dyn AparatoUsb>, interfaz: u8, placa: &str) -> Result<Box<dyn Luz>, Fallo> {
     let hid = Hid::nuevo(usb, interfaz)?;
     let mut informe = [0u8; 185];
     let respuesta = hid.pedir(0x52, &mut informe);
@@ -235,7 +272,7 @@ pub fn mystic(usb: Box<dyn AparatoUsb>, interfaz: u8) -> Result<Box<dyn Luz>, Fa
         otra => {
             let mut c = [0u8; MSI_CONFIGURACION];
             return match hid.pedir(0x50, &mut c) {
-                Ok(MSI_CONFIGURACION) => msi761(hid),
+                Ok(MSI_CONFIGURACION) => msi761(hid, placa),
                 _ => Err(match otra {
                     Ok(n) => Fallo::no_soportado(&format!("un MSI cuyo informe de luces mide {} bytes", n)),
                     Err(f) => f,
@@ -282,36 +319,71 @@ impl Luz for Mystic {
 
 const MSI_CONFIGURACION: usize = 290;
 const MSI_COLORES: usize = 727;
-/// Nombre, clase y número de cada conector (los que tienen todas las placas).
-const Z761: [(&str, u8, u8); 4] = [("JARGB 1", 0x04, 0), ("JARGB 2", 0x04, 1), ("JARGB 3", 0x04, 2), ("JAF", 0x08, 0)];
+/// Un conector: nombre, clase y número en el informe de colores, cuántos LED se
+/// mandan, su fila en la configuración y su byte de opciones.
+type Conector = (&'static str, u8, u8, u8, usize, u8);
+
+/// Los que tienen todas las placas.
+const Z761: [Conector; 4] = [
+    ("JARGB 1", 0x04, 0, 240, 0, 0x15),
+    ("JARGB 2", 0x04, 1, 240, 1, 0x15),
+    ("JARGB 3", 0x04, 2, 240, 2, 0x15),
+    ("JAF", 0x08, 0, 240, 3, 0x15),
+];
+
+/// Los demás, según la placa que diga SMBIOS.
+fn propios(placa: &str) -> &'static [Conector] {
+    match placa {
+        "MPG X870E EDGE TI WIFI (MS-7E59)" | "MPG B850 EDGE TI WIFI (MS-7E62)" => &[("J_PIPE 1", 0x06, 0, 10, 4, 0x95)],
+        "MEG X870E ACE MAX (MS-7E85)" => &[("J_PIPE 1", 0x06, 0, 6, 4, 0x95), ("J_PIPE 3", 0x03, 2, 2, 6, 0x15)],
+        "B850MPOWER (MS-7E83)" => &[("JRGB 1", 0x02, 0, 1, 9, 0x95)],
+        _ => &[],
+    }
+}
 
 struct Msi761 {
     hid: Hid,
+    configuracion: [u8; MSI_CONFIGURACION],
+    conectores: Vec<Conector>,
+    /// Los que ya tienen su fila puesta en modo directo.
+    activas: Vec<bool>,
 }
 
-/// Fija la configuración de los conectores, sin guardarla en la placa.
-fn msi761(hid: Hid) -> Result<Box<dyn Luz>, Fallo> {
+/// Fija la configuración de los conectores comunes, sin guardarla en la placa.
+/// Lo demás se deja como la placa lo tenga.
+fn msi761(hid: Hid, placa: &str) -> Result<Box<dyn Luz>, Fallo> {
     let mut c = [0u8; MSI_CONFIGURACION];
-    c[0] = 0x50;
-    // Diecisiete filas de 16 bytes; solo las cuatro primeras, encendidas.
-    for fila in 0..18usize {
-        let base = fila * 16 + 1;
-        let Some(f) = c.get_mut(base..base + 16) else { break };
-        let activa = fila < 4;
-        let (modo, leds): (u8, u8) = match fila {
-            0..4 => (0x15, 0x78),
-            4 | 6 | 9 | 17 => (0x95, 0x1e),
-            _ => (0x94, 0x1e),
-        };
-        if activa {
-            f.copy_from_slice(&[0x09, 0xff, 0, 0, 0, 0xff, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0x03, modo, leds]);
-        } else {
-            // Apagadas: queda solo la cuenta de LED.
-            f[15] = leds;
+    let leida = hid.pedir(0x50, &mut c);
+    if !leida.is_ok_and(|n| n == MSI_CONFIGURACION && c[0] == 0x50) {
+        // Sin poder leerla: las demás filas quedan apagadas, con su cuenta de LED.
+        c = [0; MSI_CONFIGURACION];
+        for fila in 4..18 {
+            c[fila * 16 + 16] = 0x1e;
         }
     }
-    hid.mandar(CARACTERISTICA, 0x50, &c)?;
-    Ok(Box::new(Msi761 { hid }))
+    c[0] = 0x50;
+    // El último byte pide guardarla.
+    c[MSI_CONFIGURACION - 1] = 0;
+    let conectores: Vec<Conector> = Z761.iter().chain(propios(placa)).copied().collect();
+    let activas = alloc::vec![false; conectores.len()];
+    let mut m = Msi761 { hid, configuracion: c, conectores, activas };
+    for zona in 0..4 {
+        m.activar(zona);
+    }
+    m.hid.mandar(CARACTERISTICA, 0x50, &m.configuracion)?;
+    Ok(Box::new(m))
+}
+
+impl Msi761 {
+    fn activar(&mut self, zona: usize) {
+        let Some(&(_, _, _, _, fila, modo)) = self.conectores.get(zona) else { return };
+        let leds = if fila < 4 { 0x78 } else { 0x1e };
+        let desde = fila * 16 + 1;
+        if let Some(f) = self.configuracion.get_mut(desde..desde + 16) {
+            f.copy_from_slice(&[0x09, 0xff, 0, 0, 0, 0xff, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0x03, modo, leds]);
+            self.activas[zona] = true;
+        }
+    }
 }
 
 impl Luz for Msi761 {
@@ -320,7 +392,7 @@ impl Luz for Msi761 {
     }
 
     fn zonas(&self) -> Vec<String> {
-        Z761.iter().map(|z| String::from(z.0)).collect()
+        self.conectores.iter().map(|z| String::from(z.0)).collect()
     }
 
     fn efectos(&self) -> usize {
@@ -328,11 +400,15 @@ impl Luz for Msi761 {
     }
 
     fn poner(&mut self, zona: usize, efecto: u8, color: [u8; 3]) -> Result<(), Fallo> {
-        let &(_, clase, numero) = Z761.get(zona).ok_or_else(|| Fallo::nuevo(controlador::Causa::Argumento, "esa zona de luces no existe"))?;
+        let &(_, clase, numero, cuantos, _, _) = self.conectores.get(zona).ok_or_else(|| Fallo::nuevo(controlador::Causa::Argumento, "esa zona de luces no existe"))?;
+        if !self.activas[zona] {
+            self.activar(zona);
+            self.hid.mandar(CARACTERISTICA, 0x50, &self.configuracion)?;
+        }
         let mut t = [0u8; MSI_COLORES];
-        t[..7].copy_from_slice(&[0x51, 0x09, clase, numero, 0, 0, 240]);
+        t[..7].copy_from_slice(&[0x51, 0x09, clase, numero, 0, 0, cuantos]);
         let c = if efecto == 0 { [0; 3] } else { color };
-        for led in t[7..].chunks_exact_mut(3) {
+        for led in t[7..].chunks_exact_mut(3).take(usize::from(cuantos)) {
             led.copy_from_slice(&c);
         }
         self.hid.mandar(CARACTERISTICA, 0x51, &t)
@@ -457,12 +533,102 @@ impl Luz for Corsair {
 
 // --- Teclados Corsair ----------------------------------------------------------------------------
 
+/// Los identificadores de tecla que tienen todos los teclados completos.
+#[rustfmt::skip]
+const TECLAS: &[u8] = &[
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 15, 17, 18, 20, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 36, 37, 38,
+    39, 40, 42, 43, 44, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 60, 61, 62, 63, 64, 66, 67, 68, 69, 72, 73, 74, 75, 76,
+    78, 79, 80, 81, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 108, 109,
+    110, 111, 112, 113, 115, 116, 117, 120, 121, 122, 123, 124, 126, 127, 128, 129, 132, 133, 134, 135, 136, 137, 139,
+    140, 141, 16, 114,
+];
+/// Las que añaden el K70 LUX RGB y el MK.2, el K95 y el K95 Platinum.
+const EXTRA_K70: &[u8] = &[47, 59, 125];
+#[rustfmt::skip]
+const EXTRA_K95: &[u8] = &[10, 22, 34, 46, 58, 70, 82, 94, 106, 118, 59, 71, 83, 95, 107, 119, 131, 143, 11, 23, 35, 47];
+#[rustfmt::skip]
+const EXTRA_PLATINUM: &[u8] = &[
+    10, 22, 34, 46, 58, 70, 125, 144, 145, 146, 158, 160, 147, 148, 149, 150, 151, 152, 153, 154, 155, 159, 162, 161,
+    156, 157,
+];
+/// Identificadores que se saltan al repartir los de los modelos nuevos.
+const SALTADOS_ANSI: &[u8] = &[0x31, 0x3f, 0x41, 0x42, 0x51, 0x53, 0x55, 0x6f, 0x7e, 0x7f, 0x80, 0x81];
+const SALTADOS_ISO: &[u8] = &[0x3f, 0x41, 0x42, 0x50, 0x53, 0x55, 0x6f, 0x78, 0x7e, 0x7f, 0x80, 0x81];
+#[rustfmt::skip]
+const SALTADOS_ISO_K70: &[u8] = &[
+    0x3f, 0x41, 0x42, 0x50, 0x53, 0x55, 0x6f, 0x78, 0x79, 0x7a, 0x7b, 0x7c, 0x7d, 0x7e, 0x7f, 0x80, 0x81,
+];
+
+/// Un cuadro tiene un plano de 168 bytes por canal.
+const PLANO: usize = 168;
+
 struct CorsairTeclado {
     hid: Hid,
+    /// Las teclas, por su identificador; el K55 solo tiene tres franjas.
+    teclas: Vec<u8>,
+    planos: [[u8; PLANO]; 3],
 }
 
 pub fn corsair_teclado(usb: Box<dyn AparatoUsb>) -> Result<Box<dyn Luz>, Fallo> {
-    Ok(Box::new(CorsairTeclado { hid: Hid::nuevo(usb, 1)? }))
+    let producto = usb.producto();
+    let extra = match producto {
+        0x1b3d => None,
+        0x1b11 => Some(EXTRA_K95),
+        0x1b2d | 0x1b82 => Some(EXTRA_PLATINUM),
+        0x1b33 | 0x1b38 | 0x1b49 | 0x1b6b | 0x1b55 => Some(EXTRA_K70),
+        _ => Some(&[][..]),
+    };
+    let teclas = match extra {
+        Some(extra) => TECLAS.iter().chain(extra).copied().collect(),
+        None => alloc::vec![0, 1, 2],
+    };
+    Ok(Box::new(CorsairTeclado { hid: Hid::nuevo(usb, 1)?, teclas, planos: [[0; PLANO]; 3] }))
+}
+
+impl CorsairTeclado {
+    fn orden(&self, cabeza: &[u8]) -> Result<(), Fallo> {
+        let mut t = [0u8; 64];
+        t[..cabeza.len()].copy_from_slice(cabeza);
+        self.hid.mandar(SALIDA, 0, &t)
+    }
+
+    /// La distribución física, de la respuesta a la consulta del firmware.
+    fn iso(&self) -> bool {
+        let mut t = [0u8; 64];
+        let leida = self.orden(&[0x0e, 0x01]).and_then(|()| self.hid.entrada()).and_then(|p| self.hid.usb.leer(p, &mut t, PLAZO));
+        leida.is_ok_and(|n| n > 0x17 && t[0x17] == 1)
+    }
+
+    /// Las luces las manda el equipo; los modelos nuevos piden además las
+    /// teclas especiales y el reparto de identificadores.
+    fn tomar_luces(&self) -> Result<(), Fallo> {
+        let producto = self.hid.usb.producto();
+        let nuevo = matches!(producto, 0x1b2d | 0x1b82 | 0x1b3d | 0x1b38 | 0x1b49 | 0x1b6b | 0x1b55 | 0x1b4f);
+        if nuevo {
+            self.orden(&[0x07, 0x04, 0x02])?;
+        }
+        self.orden(&[0x07, 0x05, 0x02, 0x00, 0x03])?;
+        if !nuevo {
+            return Ok(());
+        }
+        self.orden(&[0x07, 0x05, 0x08, 0x00, 0x01])?;
+        let k70 = matches!(producto, 0x1b38 | 0x1b49 | 0x1b6b | 0x1b55);
+        let saltados = match (self.iso(), k70) {
+            (false, _) => SALTADOS_ANSI,
+            (true, true) => SALTADOS_ISO_K70,
+            (true, false) => SALTADOS_ISO,
+        };
+        let mut ids = (0..=u8::MAX).filter(|i| !saltados.contains(i));
+        for _ in 0..4 {
+            let mut t = [0u8; 64];
+            t[..3].copy_from_slice(&[0x07, 0x40, 0x1e]);
+            for par in t[4..].chunks_exact_mut(2) {
+                par.copy_from_slice(&[ids.next().unwrap_or(u8::MAX), 0xc0]);
+            }
+            self.hid.mandar(SALIDA, 0, &t)?;
+        }
+        Ok(())
+    }
 }
 
 impl Luz for CorsairTeclado {
@@ -471,134 +637,10 @@ impl Luz for CorsairTeclado {
     }
 
     fn zonas(&self) -> Vec<String> {
-        alloc::vec![String::from("teclado")]
-    }
-
-    fn efectos(&self) -> usize {
-        2
-    }
-
-    fn poner(&mut self, _zona: usize, efecto: u8, color: [u8; 3]) -> Result<(), Fallo> {
-        let color = if efecto == 0 { [0; 3] } else { color };
-        // Las luces las manda el equipo (modo 3 en teclados).
-        let mut t = [0u8; 64];
-        t[..5].copy_from_slice(&[0x07, 0x05, 0x02, 0x00, 0x03]);
-        self.hid.mandar(SALIDA, 0, &t)?;
-        // Un plano por canal en tres trozos (60, 60 y el resto); el K95 tiene más teclas.
-        let resto: u8 = if self.hid.usb.producto() == 0x1b11 { 48 } else { 24 };
-        for (canal, valor) in (1u8..).zip(color) {
-            for (trozo, largo) in [(1u8, 60u8), (2, 60), (3, resto)] {
-                let mut t = [0u8; 64];
-                t[..4].copy_from_slice(&[0x7f, trozo, largo, 0]);
-                t[4..4 + usize::from(largo)].fill(valor);
-                self.hid.mandar(SALIDA, 0, &t)?;
-            }
-            // El último canal aplica.
-            let mut t = [0u8; 64];
-            t[..5].copy_from_slice(&[0x07, 0x28, canal, 3, if canal == 3 { 2 } else { 1 }]);
-            self.hid.mandar(SALIDA, 0, &t)?;
+        if self.hid.usb.producto() == 0x1b3d {
+            return ["izquierda", "centro", "derecha"].map(String::from).to_vec();
         }
-        Ok(())
-    }
-}
-
-// --- Ratones Logitech (HID++ 2.0) ----------------------------------------------------------------
-
-/// Identificador de programa que la respuesta repite.
-const HIDPP_PROGRAMA: u8 = 0x07;
-
-struct Logitech {
-    hid: Hid,
-    entrada: u8,
-    /// Índice de la función de luces.
-    funcion: u8,
-    /// Es la 0x8071 y no la 0x8070.
-    nueva: bool,
-    /// Cada zona: el índice de su efecto fijo.
-    fijos: Vec<u8>,
-}
-
-impl Logitech {
-    /// Una orden en informe largo; devuelve los 16 bytes de la respuesta.
-    fn orden(&self, funcion: u8, orden: u8, argumentos: &[u8]) -> Result<[u8; 16], Fallo> {
-        let mut t = [0u8; 20];
-        t[..4].copy_from_slice(&[0x11, 0xff, funcion, orden | HIDPP_PROGRAMA]);
-        for (destino, valor) in t[4..].iter_mut().zip(argumentos) {
-            *destino = *valor;
-        }
-        self.hid.mandar(SALIDA, 0x11, &t)?;
-        // Entre medias pueden llegar avisos del ratón.
-        for _ in 0..16 {
-            let mut r = [0u8; 20];
-            let n = self.hid.usb.leer(self.entrada, &mut r, PLAZO).map_err(|f| f.en("al esperar la respuesta HID++"))?;
-            if n < 7 || !matches!(r[0], 0x10 | 0x11) || r[1] != 0xff {
-                continue;
-            }
-            if matches!(r[2], 0x8f | 0xff) && r[3] == funcion && r[4] == t[3] {
-                return Err(Fallo::protocolo(format!("HID++ rechazó la orden con el error {:#04x}", r[5])));
-            }
-            if r[2] == funcion && r[3] == t[3] {
-                let mut datos = [0u8; 16];
-                datos.copy_from_slice(&r[4..]);
-                return Ok(datos);
-            }
-        }
-        Err(Fallo::protocolo("HID++ no contestó a la orden"))
-    }
-}
-
-pub fn logitech(usb: Box<dyn AparatoUsb>) -> Result<Box<dyn Luz>, Fallo> {
-    let hid = Hid::nuevo(usb, 1)?;
-    let entrada = hid.entrada()?;
-    let mut l = Logitech { hid, entrada, funcion: 0, nueva: true, fijos: Vec::new() };
-    // La raíz (índice 0) dice en qué índice está cada función.
-    l.funcion = l.orden(0, 0x00, &[0x80, 0x71])?[0];
-    if l.funcion == 0 {
-        l.nueva = false;
-        l.funcion = l.orden(0, 0x00, &[0x80, 0x70])?[0];
-    }
-    if l.funcion == 0 {
-        return Err(Fallo::no_soportado("un Logitech sin las funciones de luces 0x8070 ni 0x8071"));
-    }
-    let zonas = if l.nueva { l.orden(l.funcion, 0x00, &[0xff, 0xff, 0])?[2] } else { l.orden(l.funcion, 0x00, &[])?[0] };
-    for zona in 0..zonas.min(16) {
-        let efectos = if l.nueva {
-            l.orden(l.funcion, 0x00, &[zona, 0xff])?[4]
-        } else {
-            l.orden(l.funcion, 0x10, &[zona, 0])?[3]
-        };
-        let pedido: u8 = if l.nueva { 0x00 } else { 0x20 };
-        for efecto in 0..efectos.min(32) {
-            let r = l.orden(l.funcion, pedido, &[zona, efecto])?;
-            // El tipo 1 es el color fijo.
-            if u16::from_be_bytes([r[2], r[3]]) == 0x0001 {
-                l.fijos.push(efecto);
-                break;
-            }
-        }
-        if l.fijos.len() != usize::from(zona) + 1 {
-            return Err(Fallo::no_soportado("una zona Logitech sin color fijo"));
-        }
-    }
-    if l.fijos.is_empty() {
-        return Err(Fallo::protocolo("el Logitech no declara ninguna zona"));
-    }
-    // Las luces las manda el equipo.
-    if l.nueva {
-        l.orden(l.funcion, 0x50, &[0x01, 0x03, 0x05])?;
-    } else {
-        l.orden(l.funcion, 0x80, &[0x01, 0x01])?;
-    }
-    Ok(Box::new(l))
-}
-
-impl Luz for Logitech {
-    fn nombre(&self) -> &'static str {
-        "ratón Logitech"
-    }
-
-    fn zonas(&self) -> Vec<String> {
-        (1..=self.fijos.len()).map(|i| format!("zona {}", i)).collect()
+        self.teclas.iter().map(|t| format!("tecla {}", t)).collect()
     }
 
     fn efectos(&self) -> usize {
@@ -606,13 +648,36 @@ impl Luz for Logitech {
     }
 
     fn poner(&mut self, zona: usize, efecto: u8, color: [u8; 3]) -> Result<(), Fallo> {
-        let &fijo = self.fijos.get(zona).ok_or_else(|| Fallo::nuevo(controlador::Causa::Argumento, "esa zona de luces no existe"))?;
-        let [r, g, b] = if efecto == 0 { [0; 3] } else { color };
-        let mut a = [0u8; 16];
-        a[..6].copy_from_slice(&[zona as u8, fijo, r, g, b, 0x02]);
-        // El byte 12 pide guardar: no. El 8071 usa la orden 0x10; el 8070, la 0x30.
-        let orden = if self.nueva { 0x10 } else { 0x30 };
-        self.orden(self.funcion, orden, &a).map(|_| ())
+        let tecla = usize::from(*self.teclas.get(zona).ok_or_else(|| Fallo::nuevo(controlador::Causa::Argumento, "esa zona de luces no existe"))?);
+        let color = if efecto == 0 { [0; 3] } else { color };
+        for (plano, valor) in self.planos.iter_mut().zip(color) {
+            if let Some(b) = plano.get_mut(tecla) {
+                *b = valor;
+            }
+        }
+        Ok(())
+    }
+
+    fn enviar(&mut self) -> Result<(), Fallo> {
+        self.tomar_luces()?;
+        let producto = self.hid.usb.producto();
+        if producto == 0x1b3d {
+            let [r, g, b] = &self.planos;
+            return self.orden(&[0x07, 0x25, 0, 0, r[0], g[0], b[0], r[1], g[1], b[1], r[2], g[2], b[2]]);
+        }
+        // Cada plano en tres trozos (60, 60 y el resto, mayor en los K95).
+        let resto = if matches!(producto, 0x1b11 | 0x1b2d | 0x1b82) { 48 } else { 24 };
+        for (canal, plano) in (1u8..).zip(&self.planos) {
+            for (trozo, desde, largo) in [(1u8, 0usize, 60usize), (2, 60, 60), (3, 120, resto)] {
+                let mut t = [0u8; 64];
+                t[..4].copy_from_slice(&[0x7f, trozo, largo as u8, 0]);
+                t[4..4 + largo].copy_from_slice(&plano[desde..desde + largo]);
+                self.hid.mandar(SALIDA, 0, &t)?;
+            }
+            // El último canal aplica.
+            self.orden(&[0x07, 0x28, canal, 3, if canal == 3 { 2 } else { 1 }])?;
+        }
+        Ok(())
     }
 }
 

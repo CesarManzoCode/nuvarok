@@ -26,7 +26,7 @@ use administrador::{AparatoPublicado, Apertura, BusAparato, Cliente as Administr
 use biblioteca as nv;
 use controlador::buses::acpi::{AparatoAcpi as _, Valor};
 use controlador::buses::gpio::Gpio;
-use controlador::buses::i2c::BusI2c;
+use controlador::buses::i2c::{BusI2c, Tramo};
 use controlador::buses::sdio::AparatoSdio;
 use controlador::buses::serie::{ModoSerie, Paridad, PuertoSerie};
 use controlador::buses::spi::{BusSpi, ModoSpi};
@@ -110,7 +110,7 @@ pub(crate) struct Hijos {
 }
 
 impl Hijos {
-    pub fn empezar(administrador: Administrador, esperados: Arc<Esperados>) -> Result<Hijos, Fallo> {
+    pub fn empezar(administrador: Administrador, esperados: Arc<Esperados>, ssif: Option<u16>) -> Result<Hijos, Fallo> {
         let puerto = Puerto::crear().con("PuertoCrear")?;
         let copia = Puerto::desde_manija(puerto.duplicar_igual().con("ManijaDuplicar del puerto")?);
         let cola = Arc::new(Mutex::new(VecDeque::new()));
@@ -121,6 +121,7 @@ impl Hijos {
             notas: Arc::clone(&notas),
             administrador,
             esperados,
+            ssif,
             padres: Vec::new(),
             aparatos: Vec::new(),
             publicadas: Vec::new(),
@@ -209,6 +210,8 @@ struct Hilo {
     notas: Arc<Mutex<VecDeque<String>>>,
     administrador: Administrador,
     esperados: Arc<Esperados>,
+    /// Dónde dice SMBIOS que está un BMC en el SMBus.
+    ssif: Option<u16>,
     padres: Vec<Padre>,
     aparatos: Vec<Tomado>,
     publicadas: Vec<Publicada>,
@@ -295,6 +298,50 @@ fn identidad(aparato: &AparatoAcpi) -> Result<Identidad, Fallo> {
     }
     let vistos: Vec<&str> = nombres.iter().map(String::as_str).collect();
     Ok(Identidad::acpi(&vistos))
+}
+
+/// HID sobre I²C por cualquiera de sus identificadores.
+fn es_hid(identidad: &Identidad) -> bool {
+    identidad.textos.iter().any(|t| matches!(t.as_str(), "PNP0C50" | "ACPI0C50" | "hid-over-i2c"))
+}
+
+/// El descriptor de informes de un aparato HID sobre I²C (1.0, 5.1), para saber
+/// por sus usos quién lo atiende. Solo lee.
+fn descriptor_hid(
+    aparato: &AparatoAcpi,
+    bus: &dyn BusI2c,
+    compuerta: &Compuerta,
+    lugar: &remoto::i2c::Lugar,
+) -> Result<Vec<u8>, Fallo> {
+    if aparato.info().tiene & tiene::ENERGIA != 0 {
+        aparato.energia(energia::D0).con("encender el aparato")?;
+    }
+    let local = Local::nuevo(aparato.duplicar().con("ManijaDuplicar del aparato ACPI")?, None, Arc::new(SinGpio));
+    let entero = |v: Valor| match v {
+        Valor::Entero(n) => u16::try_from(n).ok(),
+        _ => None,
+    };
+    let dado = biblioteca::acpi::uuid("3cdff6f7-4267-4555-ad05-b30a3d8938de")
+        .and_then(|guid| local.dsm(guid, 1, 1, Valor::Paquete(Vec::new())).ok())
+        .and_then(entero);
+    let registro = match dado {
+        Some(r) => r,
+        None => local.propiedad("hid-descr-addr")?.and_then(entero).ok_or_else(|| Fallo::protocolo("no dice dónde está su descriptor HID"))?,
+    };
+    let leer = |registro: u16, destino: &mut [u8]| {
+        compuerta.pasar()?;
+        let tramos = &mut [Tramo::Escribir(&registro.to_le_bytes()), Tramo::Leer(destino)];
+        bus.transferir(lugar.direccion, lugar.diez_bits, lugar.velocidad, tramos, 200)
+    };
+    let mut hid = [0u8; 30];
+    leer(registro, &mut hid)?;
+    let largo = usize::from(u16::from_le_bytes([hid[4], hid[5]]));
+    if !(1..=4096).contains(&largo) {
+        return Err(Fallo::protocolo(format!("su descriptor de informes dice medir {} bytes", largo)));
+    }
+    let mut informes = alloc::vec![0u8; largo];
+    leer(u16::from_le_bytes([hid[6], hid[7]]), &mut informes)?;
+    Ok(informes)
 }
 
 /// Los aparatos que nombra su `_DEP`, cada uno con los lugares donde puede estar.
@@ -539,6 +586,9 @@ impl Hilo {
                 halladas.push((d, &["jc42"], "jc42"));
             }
             halladas.extend(memorias.into_iter().map(|(d, n)| (d, n, "spd")));
+            if let Some(d) = self.ssif.filter(|d| !ocupadas.contains(d)) {
+                halladas.push((d, &["ipmi-ssif"], "bmc"));
+            }
         }
         for d in sondeo::luces(bus, compuerta, &ocupadas) {
             halladas.push((d, &["ene-rgb"], "luces"));
@@ -714,6 +764,15 @@ impl Hilo {
             ruta.push_str(&format!("#{}", numero));
         }
         let mut que = AparatoPublicado::nuevo(bus, identidad.clone(), &ruta, prefijo);
+        if let Entregable::I2c(b, lugar) = &entregable
+            && es_hid(identidad)
+            && let Some(compuerta) = self.padres.iter().find(|p| p.id == padre).map(|p| &p.compuerta)
+        {
+            match descriptor_hid(aparato, &**b, compuerta, lugar) {
+                Ok(descriptor) => que.identidad.anotar_hid(&descriptor),
+                Err(f) => eprintln!("buses: el descriptor de informes de {}: {}", ruta, f),
+            }
+        }
         if let Some(d) = direccion_padre {
             que.padre = d;
         }

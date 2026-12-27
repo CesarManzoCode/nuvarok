@@ -27,6 +27,9 @@ Lo que teclean y mueven los aparatos de un receptor sigue llegando por [usb](usb
 - SmartShift (`Ajuste::Embrague`).
 - Aparatos HID++ por cable directo (`c07d` a `c094` y `c32b` a `c344`, tercera interfaz).
 
+- Luces por HID++ 2.0 (0x8070, 0x8071) con `hid::luces`: apagado y color fijo por zona, en aparatos
+  por cable y en los de un receptor. Se averiguan con cada enlace y se reponen los colores puestos.
+
 ## Se toca libremente
 Textos y plazos.
 

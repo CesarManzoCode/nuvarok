@@ -36,6 +36,10 @@ grupo de aislamiento de la IOMMU sigue con un solo dueño
 ([E-045](../errores/E-045.md)) y no hay un mensaje por cada trama.
 
 ## Qué hace y qué promete
+- `Concesion::indexado` da un par índice/dato compartido entre módulos, con cerrojo del servicio.
+- `Termometro` entrega además la temperatura de cada CPU y la energía de RAPL.
+- `ControladorEntrada::zonas_de_color` y `fijar_color`: las luces de un aparato de entrada las pone
+  el módulo que tiene su interfaz; quien no tiene, no contesta zonas.
 
 ### Partes
 | Parte | Para qué |

@@ -7,7 +7,8 @@
 //! norte, con el registro 0xA4. Solo se lee.
 //!
 //! En Intel está en un MSR, que un módulo no puede leer: el servicio le entrega
-//! un termómetro sobre `EnergiaMediciones`.
+//! un termómetro sobre `EnergiaMediciones`, con la de cada núcleo y la energía
+//! de RAPL.
 
 #![no_std]
 #![no_main]
@@ -21,6 +22,7 @@ use alloc::vec::Vec;
 use core::arch::x86_64::__cpuid;
 
 use biblioteca::Aparato;
+use biblioteca::tiempo::monotonico;
 use controlador::buses::concesion::{TemperaturaNucleo, Termometro};
 use controlador::familias::plataforma::{
     Clase, ControladorPlataforma, IdParte, Lectura, Magnitud, Parte, Plataforma, Sensor,
@@ -244,15 +246,80 @@ impl ControladorPlataforma for Cpu {
     }
 }
 
-/// El procesador cuya temperatura lee el núcleo.
+/// Los dominios de energía de RAPL, en el orden de `Termometro::energia_uj`.
+const DOMINIOS: [&str; 5] = ["paquete", "núcleos", "gráficos", "memoria", "plataforma"];
+
+#[derive(Clone, Copy)]
+enum DelNucleo {
+    Paquete,
+    Cpu(u32),
+    Energia(usize),
+    /// Lo que se gastó desde la lectura anterior.
+    Potencia(usize),
+}
+
+/// El procesador cuya temperatura y energía lee el núcleo.
 struct Nucleo {
     termometro: Box<dyn Termometro>,
+    canales: Vec<(String, DelNucleo)>,
+    /// La lectura anterior de cada dominio: µJ e instante en ns.
+    antes: [Option<(u64, i64)>; 5],
     diario: Diario,
+}
+
+impl Nucleo {
+    fn nuevo(termometro: Box<dyn Termometro>, diario: Diario) -> Nucleo {
+        let mut canales = alloc::vec![(String::from("procesador"), DelNucleo::Paquete)];
+        for (cpu, _) in termometro.nucleos() {
+            canales.push((format!("CPU {}", cpu), DelNucleo::Cpu(cpu)));
+        }
+        let mut n = Nucleo { termometro, canales, antes: [None; 5], diario };
+        match n.termometro.energia_uj() {
+            Ok(energia) => {
+                for (d, (nombre, uj)) in DOMINIOS.iter().zip(energia).enumerate() {
+                    if let Some(uj) = uj {
+                        n.antes[d] = Some((uj, monotonico()));
+                        n.canales.push((format!("energía de {}", nombre), DelNucleo::Energia(d)));
+                        n.canales.push((format!("potencia de {}", nombre), DelNucleo::Potencia(d)));
+                    }
+                }
+            }
+            Err(f) => n.diario.anotar(format!("sin la energía del procesador: {}", f)),
+        }
+        n
+    }
+
+    fn uj(&self, dominio: usize) -> Result<u64, Fallo> {
+        self.termometro.energia_uj()?.get(dominio).copied().flatten().ok_or_else(|| Fallo::ausente("energía del procesador"))
+    }
+
+    fn medir(&mut self, canal: DelNucleo) -> Result<Sensor, Fallo> {
+        let (magnitud, valor) = match canal {
+            DelNucleo::Paquete => (Magnitud::Temperatura, Some(i64::from(self.termometro.medir()?))),
+            DelNucleo::Cpu(cpu) => {
+                let mc = self.termometro.nucleos().into_iter().find(|n| n.0 == cpu);
+                (Magnitud::Temperatura, mc.map(|n| i64::from(n.1)))
+            }
+            // 1 mWh son 3 600 000 µJ.
+            DelNucleo::Energia(d) => (Magnitud::Energia, Some((self.uj(d)? / 3_600_000) as i64)),
+            DelNucleo::Potencia(d) => {
+                let (uj, ahora) = (self.uj(d)?, monotonico());
+                let antes = self.antes.get_mut(d).and_then(|a| a.replace((uj, ahora)));
+                // µJ por ms son mW.
+                let mw = antes.and_then(|(u, t)| {
+                    let ms = u64::try_from(ahora.saturating_sub(t)).ok()? / 1_000_000;
+                    Some((uj.checked_sub(u)?.checked_div(ms)?) as i64)
+                });
+                (Magnitud::Potencia, mw)
+            }
+        };
+        Ok(Sensor { magnitud, valor, ..Sensor::default() })
+    }
 }
 
 impl Comun for Nucleo {
     fn describir(&self) -> String {
-        format!("{}: temperatura del paquete, leída por el núcleo\n", marca())
+        format!("{}: {} lecturas del núcleo\n", marca(), self.canales.len())
     }
 
     fn diario(&self) -> Vec<String> {
@@ -274,15 +341,18 @@ impl Comun for Nucleo {
 
 impl ControladorPlataforma for Nucleo {
     fn partes(&self) -> Vec<Parte> {
-        alloc::vec![Parte { id: 0, clase: Clase::Sensor, nombre: String::from("procesador"), ruta: String::new() }]
+        self.canales
+            .iter()
+            .enumerate()
+            .map(|(i, c)| Parte { id: i as IdParte, clase: Clase::Sensor, nombre: c.0.clone(), ruta: String::new() })
+            .collect()
     }
 
     fn leer(&mut self, parte: IdParte) -> Result<Lectura, Fallo> {
-        if parte != 0 {
+        let Some(&(_, canal)) = self.canales.get(usize::from(parte)) else {
             return Err(Fallo::nuevo(Causa::Argumento, "esa parte no existe"));
-        }
-        let valor = i64::from(self.termometro.medir()?);
-        Ok(Lectura::Sensor(Sensor { magnitud: Magnitud::Temperatura, valor: Some(valor), ..Sensor::default() }))
+        };
+        Ok(Lectura::Sensor(self.medir(canal)?))
     }
 }
 
@@ -293,7 +363,7 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPlataforma>, Fallo> 
             return Err(Fallo::nuevo(Causa::Argumento, "el termómetro no llegó del servicio"));
         };
         let t = conexion.downcast::<TemperaturaNucleo>().map_err(|_| Fallo::nuevo(Causa::Argumento, "falta el termómetro"))?;
-        return Ok(Box::new(Nucleo { termometro: t.0, diario }));
+        return Ok(Box::new(Nucleo::nuevo(t.0, diario)));
     }
     let aparato = aparato.pci()?;
     let es_zen = dato == ZEN;

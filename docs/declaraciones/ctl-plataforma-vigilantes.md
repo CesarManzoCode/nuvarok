@@ -15,7 +15,8 @@ Vigilantes del conjunto de chips; los de Super I/O van en su módulo. Fuentes en
 
 ## Qué hace y qué promete
 - Intel 6300ESB; TCO de AMD en sus cuatro formas (SP5100, SB800, EFCH por puertos y por
-  memoria); TCO de Intel versiones 1, 2, 3 y 6; y la tabla WDAT del ACPI, que se prefiere.
+  memoria); TCO de Intel versiones 1 a 6 (la 4 con NO_REBOOT en la banda lateral y la 5 en el
+  controlador de energía INT34D2); y la tabla WDAT del ACPI, que se prefiere.
 - Ninguno se arma solo; se para al suspender y al soltar.
 
 ## Se toca libremente
@@ -31,5 +32,5 @@ Un latido mal hecho reinicia el equipo.
 Ninguna: sin compilar ni probar en hardware.
 
 ## Lo que falta
-- TCO de Intel versiones 4 y 5.
-- En los AMD por puertos, el par 0xCD6 lo usa también el controlador del SMBus sin cerrojo común.
+- TCO de Intel: la banda lateral de la versión 4 solo se busca en 00:1f.1.
+- El firmware también toca el par 0xCD6 desde el AML, sin el cerrojo de los controladores.
