@@ -3,7 +3,7 @@ id: interprete
 tipo: declaracion
 capa: pieza
 codigo: usuario/interprete
-depende_de: [comun, biblioteca, entorno, archivos, usuarios, disco, ext4, ntfs, fat, linux, distribuciones, wifi, impresion]
+depende_de: [comun, biblioteca, entorno, archivos, usuarios, disco, ext4, ntfs, fat, linux, distribuciones, wifi, impresion, entrada, optica, cinta, scsi, controlador, modem, teclado]
 decisiones: [D-025, D-026, D-028, D-032, D-033, D-035, D-044, D-058, D-060]
 errores: [E-288]
 zonas_protegidas: []
@@ -55,10 +55,28 @@ atiende la terminal; con `-c <texto>` corre ese renglón y sale con 0 o 1.
 - Cada renglón va a la terminal en un solo mensaje; `ver` y `contar` leen de a 32 KiB; el tabulador solo pregunta
   adónde apuntan los enlaces cuyo nombre cuadra con lo escrito (2026-12-23, escrito, sin probar en la máquina real).
 
+La orden `entrada` (`entrada_ordenes.rs`) hace lo de [entrada](entrada.md): sin nada, lista
+aparatos y configuración; `emparejar`, `desemparejar`, `giro`, `embrague` y `poner clave=valor`
+(2026-12-26, escrito, sin compilar ni probar).
+
 La orden `wifi` (`wifi_ordenes.rs`) hace todo lo de [wifi](wifi.md): ver, buscar, conectar
 (también redes ocultas y 802.1X, con certificados por ruta), guardadas y sus ajustes,
 detalles, punto de acceso, país y ahorro. La contraseña no se ve al teclearla salvo con
 `--mostrar`. Sin tarjeta, lo dice. No hay completado de sus subórdenes.
+
+La orden `modem` (`modem_ordenes.rs`) pasa cada línea a la familia [modem](modem.md), pide el
+PIN y el PUK sin que se vean y descarga perfiles eSIM por la red del sistema.
+
+Las unidades ópticas y de cinta (`unidades_ordenes.rs`, 2026-12-27, escrito, sin compilar
+ni probar): `unidades`, `expulsar`, `optica` (ver, copiar a imagen, extraer audio a WAV),
+`grabar` (imagen de datos, WAV, borrar, formatear; simular, dejar abierto, verificar),
+`cinta` (posición, marcas, borrar, leer y escribir un archivo, compresión, cifrado, alertas)
+y `cambiador`. Sin `--unidad` usan la única que haya. Lo que destruye exige «si», también
+grabar; una copia no pisa un archivo que ya existe. Menos `unidades`, `expulsar`, `optica
+copiar`, `bloquear` y `soltar`, piden `super-sudo`.
+
+**`teclado`.** Dice la distribución puesta, las lista (`lista [texto]`) y pone
+una (`poner <nombre>`).
 
 ## Se toca libremente
 Órdenes, textos de ayuda y colores.

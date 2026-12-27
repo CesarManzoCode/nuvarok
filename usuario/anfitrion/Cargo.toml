@@ -29,3 +29,4 @@ video = { path = "../video" }
 buses = { path = "../buses" }
 impresion = { path = "../impresion" }
 wifi = { path = "../wifi" }
+camara = { path = "../camara" }

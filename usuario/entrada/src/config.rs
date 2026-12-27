@@ -31,6 +31,8 @@ pub struct Config {
     /// No atender el panel mientras se escribe.
     pub callar_al_escribir: bool,
     pub clic: Clic,
+    /// Grados de giro de todo volante; 0 es dejar el de cada uno.
+    pub volante_giro: u16,
 }
 
 impl Default for Config {
@@ -48,6 +50,7 @@ impl Default for Config {
             rechazar_palma: true,
             callar_al_escribir: true,
             clic: Clic::Zonas,
+            volante_giro: 0,
         }
     }
 }
@@ -89,6 +92,14 @@ impl Config {
                 let v: u32 = valor.parse().ok().filter(|v| (100..=5000).contains(v)).ok_or_else(|| format!("{}: «{}» no está entre 100 y 5000", clave, valor))?;
                 if clave == "raton.velocidad" { self.raton_velocidad = v } else { self.panel_velocidad = v }
             }
+            "volante.giro" => {
+                self.volante_giro = match valor {
+                    "no" => 0,
+                    _ => valor.parse().ok().filter(|v| (40..=2530).contains(v)).ok_or_else(|| {
+                        format!("{}: «{}» no es «no» ni está entre 40 y 2530", clave, valor)
+                    })?,
+                };
+            }
             "panel.clic" => {
                 self.clic = match valor {
                     "zonas" => Clic::Zonas,
@@ -103,7 +114,7 @@ impl Config {
 
     pub fn texto(&self) -> String {
         format!(
-            "raton.aceleracion={}\nraton.velocidad={}\npanel.aceleracion={}\npanel.velocidad={}\npanel.toque={}\npanel.arrastre={}\npanel.dos_dedos={}\npanel.natural={}\npanel.inercia={}\npanel.palma={}\npanel.escribiendo={}\npanel.clic={}\n",
+            "raton.aceleracion={}\nraton.velocidad={}\npanel.aceleracion={}\npanel.velocidad={}\npanel.toque={}\npanel.arrastre={}\npanel.dos_dedos={}\npanel.natural={}\npanel.inercia={}\npanel.palma={}\npanel.escribiendo={}\npanel.clic={}\nvolante.giro={}\n",
             si_no(self.raton_aceleracion),
             self.raton_velocidad,
             si_no(self.panel_aceleracion),
@@ -116,6 +127,7 @@ impl Config {
             si_no(self.rechazar_palma),
             si_no(self.callar_al_escribir),
             if self.clic == Clic::Zonas { "zonas" } else { "dedos" },
+            if self.volante_giro == 0 { String::from("no") } else { format!("{}", self.volante_giro) },
         )
     }
 }

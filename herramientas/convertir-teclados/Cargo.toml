@@ -1,0 +1,19 @@
+# Herramienta del lado de Arch: arma `usuario/teclado/datos/teclado.dat` a partir
+# de fuentes públicas (I-122; `fuentes.sh` las descarga). Es su propio espacio de
+# trabajo: se compila para el anfitrión, con std.
+[package]
+name = "convertir-teclados"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[[bin]]
+name = "convertir-teclados"
+path = "src/main.rs"
+
+[dependencies]
+
+[profile.release]
+overflow-checks = true
+
+[workspace]

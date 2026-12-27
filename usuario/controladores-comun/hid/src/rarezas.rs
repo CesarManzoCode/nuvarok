@@ -24,6 +24,8 @@ pub struct Rareza {
     pub validez: Validez,
 }
 
+use crate::descriptor::Descriptor;
+
 const fn r(fabricante: u16, producto: u16, validez: Validez) -> Rareza {
     Rareza { fabricante, producto, validez }
 }
@@ -61,4 +63,52 @@ pub const TABLA: [Rareza; 26] = [
 
 pub fn validez(fabricante: u16, producto: u16) -> Validez {
     TABLA.iter().find(|r| r.fabricante == fabricante && r.producto == producto).map_or(Validez::Punta, |r| r.validez)
+}
+
+/// Fabricante: Wacom.
+pub const WACOM: u16 = 0x056a;
+/// El dato de característica que pone a una Wacom a mandar sus informes propios.
+pub const MODO_WACOM: u32 = 0xff0d_1002;
+
+/// Las Wacom describen sus lápices en páginas propias (0xFF0D y 0xFF00) que
+/// repiten las normales: el byte alto del uso dice cuál.
+pub fn uso_wacom(uso: u32) -> u32 {
+    let pagina = uso >> 16;
+    if pagina != 0xff0d && pagina != 0xff00 {
+        return uso;
+    }
+    let (sub, bajo) = (uso >> 8 & 0xff, uso & 0xff);
+    if pagina == 0xff0d {
+        // El aro es un dial.
+        if uso & 0xffff == 0x0138 {
+            return 0x0001_0037;
+        }
+        // Las teclas rápidas pasan a la página de botones.
+        if (0x0910..=0x0933).contains(&(uso & 0xffff)) {
+            return 0x0009_0000 | ((uso & 0xffff) - 0x0910 + 1);
+        }
+        let propio = matches!(uso & 0xffff, 0x36 | 0x5c | 0x5d | 0x77 | 0x132 | 0x136 | 0x137 | 0x139 | 0x1d0 | 0x220);
+        if propio || matches!(sub, 0x04 | 0x09 | 0x0d | 0x10) {
+            return uso;
+        }
+    } else if uso & 0xffff == 0x1d0 {
+        return uso;
+    }
+    let pagina = if sub == 0 { 0x0d } else { sub };
+    pagina << 16 | bajo
+}
+
+/// Arregla lo que un aparato describe a su manera.
+pub fn corregir(fabricante: u16, descriptor: &mut Descriptor) {
+    if fabricante != WACOM {
+        return;
+    }
+    for c in &mut descriptor.colecciones {
+        c.uso = uso_wacom(c.uso);
+    }
+    for c in &mut descriptor.campos {
+        for (desde, hasta) in &mut c.usos {
+            (*desde, *hasta) = (uso_wacom(*desde), uso_wacom(*hasta));
+        }
+    }
 }

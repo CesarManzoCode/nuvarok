@@ -28,6 +28,9 @@ Lo corre [anfitrion](anfitrion.md) o su programa propio; lo lanza
 [I-082](../investigacion/externa/I-082.md).
 
 ## Qué hace y qué promete
+- Luces: `ZONAS_DE_COLOR` (114) da las zonas de un aparato y `COLOR` (113) pone una
+  (valor = zona, extra = 0x00RRGGBB). Hoy, teclados y ratones Razer y los Logitech con HID++
+  2.0; desde la consola, `entrada color <aparato> <zona> <rrggbb>` (las zonas desde 1).
 
 ### Dos vistas por el mismo canal
 - **Básica**: el protocolo de `usb` (`SUSCRIBIR` y `CONECTAR`, mismos
@@ -60,7 +63,15 @@ izquierdo y sus botones, derecho y medio.
 Líneas `clave=valor`: `raton.aceleracion`, `raton.velocidad` (100 a 5000),
 `panel.aceleracion`, `panel.velocidad`, `panel.toque`, `panel.arrastre`,
 `panel.dos_dedos`, `panel.natural`, `panel.inercia`, `panel.palma`,
-`panel.escribiendo`, `panel.clic=zonas|dedos`.
+`panel.escribiendo`, `panel.clic=zonas|dedos`, `volante.giro` (`no`, o de 40 a 2530 grados: se
+pone a cada volante al llegar y al cambiarlo).
+
+### Ajustes de un aparato y la orden `entrada`
+`AJUSTAR` lleva resolución, emparejar (segundos; 0 lo corta), desemparejar, giro de un volante y
+embrague de una rueda SmartShift. Un receptor que empareja se ve como un aparato de clase
+`RECEPTOR`. El [interprete](interprete.md) tiene la orden `entrada`: lista aparatos y
+configuración, empareja, desempareja, ajusta giro y embrague y cambia la configuración. El canal
+del servicio se lo da [sistema](sistema.md) con `sesion::ENTRADA`.
 
 ### Fallos y energía
 Un controlador que deja de contestar o no vuelve tras dormir se suelta y se
@@ -74,7 +85,8 @@ al diario, que sale entero en `INFORME` (D-035).
    del transporte I²C).
 3. Si es un panel PS/2 con protocolo propio: una función `ps2::Detectar` y su
    `ps2::Protocolo`, puesta en la lista `PROPIOS` de
-   [ctl-entrada-i8042](ctl-entrada-i8042.md) (biblioteca [ps2](ps2.md)).
+   [ctl-entrada-i8042](ctl-entrada-i8042.md) (biblioteca [ps2](ps2.md)). Un panel
+   o pantalla que no sea HID usa la biblioteca [tactil](tactil.md).
 4. Si habla otra cosa (SPI, SMBus, serie, un protocolo de fabricante, Bluetooth):
    un módulo nuevo en `usuario/controladores/entrada/<nombre>` con
    `controlador::modulo!{ familia: Entrada, reglas, … }`, que implementa `Comun`
@@ -110,10 +122,7 @@ Los umbrales de gestos, la curva de aceleración, los textos y el informe.
 - La configuración no se guarda: dura lo que el servicio.
 - Ningún perfil HID de Bluetooth publica aparatos todavía; los módulos los esperan como
   `AparatoModulo::Otro` con `bus` `bluetooth` y el protocolo de `hid::bluetooth`.
-- Ningún módulo de SPI ni SMBus.
-- Ninguna operación de la familia pide emparejar en un receptor ni fija el giro de un volante.
-- Protocolos propios de Synaptics, Elan y ALPS: la lista `PROPIOS` está vacía y
-  esos paneles funcionan como ratón PS/2.
+- Los módulos de SMBus no reciben aparatos porque `buses` no los publica.
 
 ## Pruebas
 `inicio`, sección «entrada»: lanza el servicio y pide `INFORME` y `LISTAR`. No

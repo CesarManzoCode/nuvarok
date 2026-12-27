@@ -116,6 +116,19 @@ fn nombre_de(clase: u8, subclase: u8, protocolo: u8) -> &'static str {
     }
 }
 
+/// La interfaz HID de una función y el largo de su descriptor de informes, según
+/// su descriptor HID (6.2.1).
+fn informes_hid(d: &Dispositivo, interfaces: &[u8]) -> Option<(u8, u16)> {
+    let numero = *interfaces.first()?;
+    let i = d.config.as_ref()?.interfaz(numero, 0)?;
+    if i.clase != 3 {
+        return None;
+    }
+    let hid = i.extras.iter().find(|x| x.get(1) == Some(&0x21))?;
+    let largo = u16::from_le_bytes([*hid.get(7)?, *hid.get(8)?]);
+    (hid.get(6) == Some(&0x22) && (1..=4096).contains(&largo)).then_some((numero, largo))
+}
+
 impl Controlador {
     /// El lugar de un aparato, igual entre arranques: los puertos por los que se
     /// llega a él.
@@ -171,7 +184,15 @@ impl Controlador {
 
     fn publicar_una(&mut self, ranura: u8, interfaces: Vec<u8>) {
         let Ok(d) = self.en_ranura(ranura) else { return };
-        let Some(que) = self.para_publicar(d, &interfaces) else { return };
+        let Some(mut que) = self.para_publicar(d, &interfaces) else { return };
+        if let Some((interfaz, largo)) = informes_hid(d, &interfaces) {
+            // Los usos de un aparato HID solo se saben leyendo su descriptor.
+            let s = SolicitudControl::nueva(0x81, 0x06, 0x2200, u16::from(interfaz));
+            match self.control(ranura, s, &[], usize::from(largo)) {
+                Ok(descriptor) => que.identidad.anotar_hid(&descriptor),
+                Err(e) => crate::error!("{} ranura {}: el descriptor de informes de {}: {}", self.nombre, ranura, que.ruta, e),
+            }
+        }
         let mut f = Funcion::nueva(interfaces);
         match self.publicar_en(&que) {
             Ok(p) => {

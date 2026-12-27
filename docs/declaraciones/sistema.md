@@ -3,7 +3,7 @@ id: sistema
 tipo: declaracion
 capa: pieza
 codigo: usuario/sistema
-depende_de: [comun, biblioteca, nucleo, entorno, teclado, archivos, usuarios, ancla, configuracion, instalador, interprete, usb, entrada, disco, video, red, hora, sonido, bluetooth, politica-energia, respaldo, dibujo, distribuciones, linux, wifi, impresion]
+depende_de: [comun, biblioteca, nucleo, entorno, teclado, archivos, usuarios, ancla, configuracion, instalador, interprete, usb, entrada, disco, video, red, hora, sonido, bluetooth, politica-energia, respaldo, dibujo, distribuciones, linux, wifi, impresion, modem]
 decisiones: [D-012, D-025, D-028, D-029, D-032, D-033, D-034, D-035, D-044, D-055, D-057, D-059]
 errores: [E-270, E-275, E-282, E-288]
 zonas_protegidas:
@@ -63,7 +63,7 @@ máquina se apaga. El contrato con los programas está en `entorno::sistema`.
   `inicio`; `CANAL` `impresion` saca de ella otra sin esperar respuesta, y ese primer mensaje
   es lo que lo hace arrancar. Antes le entrega por esa primera conexión, una vez cada una, una
   conexión con `archivos` para lo que recuerda (al arrancar, si ya había algo guardado) y una con
-  `buses` limitada a los periféricos, para los puertos paralelo.
+  `buses` limitada a los puertos paralelo.
 - **Programas**: cada uno recibe su `entorno::sesion` en el grupo de la sesión,
   con conexiones que ya llevan la identidad de la persona; si no se pudo
   identificar la de `ancla` o la de `configuracion`, la recibe muerta. Los
@@ -106,9 +106,34 @@ máquina se apaga. El contrato con los programas está en `entorno::sistema`.
 
 Las respuestas y el primer tamaño de la consola van por la misma cola que las teclas. El aplicador espera a que el principal tenga lugar. ([E-288](../errores/E-288.md); 2026-12-23, escrito, sin probar en la máquina real).
 
+Da a los programas la conexión con [entrada](entrada.md) (`CANAL` con `sesion::ENTRADA`).
 Da a los programas la conexión con [wifi](wifi.md) (`CANAL` con `sesion::WIFI`) y aplica las
-claves `wifi.*`. Al volver `red.direccion` a automática no toca las direcciones fijas de las
+claves `wifi.*`. Lo mismo con los [módems](modem.md) (`sesion::MODEM` y `modem.*`), y da la
+conexión con `red` al intérprete al lanzarlo, para la
+descarga de perfiles eSIM. Al volver `red.direccion` a automática no toca las direcciones fijas de las
 redes Wi-Fi ni el punto de acceso compartido.
+
+**Teclado.** Las claves `teclado.*` llegan por el aplicador. Las teclas de la
+máquina las cumple un hilo aparte (`teclas.rs`), también con el escritorio
+abierto; suspender y apagar, el anfitrión. En la terminal, la ventana de
+candidatas es el último renglón. Al pedir nombre, contraseñas o disco no hay
+método de entrada.
+
+- Brillo: el de la gráfica si el panel lo tiene; si no, el de `plataforma`; si
+  no, `pantalla.brillo` por programa.
+- Avión: apaga Wi-Fi, Bluetooth y los módems, y al salir repone las claves.
+- Pantalla: rota qué monitores muestran, en `pantalla.monitores`.
+- LED de mayúsculas y números: siguen al estado de `teclado`.
+- `teclado.dat` se entrega como `PROGRAMA` a configuración, instalador,
+  intérprete, escritorio y Linux.
+- `buses` se escucha en un hilo (`plataforma_teclas.rs`) que espera sin plazo a
+  que se lance; las teclas de ACPI y WMI entran como las de un teclado.
+
+Lo que falta: las teclas de `plataforma` de acciones del escritorio (buscar y
+bloquear) no le llegan, porque él lee el teclado por su cuenta; apagar la
+pantalla y apagar o alternar el panel táctil, la cámara y el perfil desde esas
+teclas no se cumplen; en la consola no se bloquea; el modo avión no se recuerda
+al reiniciar y no apaga los LED de Bloq Despl. Sin compilar ni probar.
 
 ## Se toca libremente
 Textos de la consola y el orden en que se aplican los grupos de claves.

@@ -15,8 +15,8 @@ zonas_protegidas: []
 USB Attached SCSI con corrientes en SuperSpeed y READ/WRITE READY en alta
 velocidad; aborta una orden con ABORT TASK, luego LOGICAL UNIT RESET y luego
 reinicio del puerto. Los puentes que no pueden con UAS, o el aparato cuyo UAS no
-arranca, se manejan por Bulk-Only. Cómo se reparte 8/6/50 con la clase interna
-del servicio `usb`: ver ctl-almacenamiento-usb-masa.
+arranca, se manejan por Bulk-Only. La clase interna del servicio `usb` deja toda
+interfaz que ofrezca UAS en una alterna ([usb](usb.md)).
 
 ## Se toca libremente
 Los puentes exceptuados, con su fuente.
@@ -32,6 +32,4 @@ corrompe datos.
 No tiene. Nada de esta pieza se ha compilado ni probado con un aparato.
 
 ## Lo que falta
-- Si la interfaz arranca en 8/6/50, la toma la clase interna aunque ofrezca UAS
-  como alternativa: el servicio `usb` tendría que soltarla.
-- El servicio de discos tiene que aceptar aparatos USB publicados.
+- Nada que se conozca.

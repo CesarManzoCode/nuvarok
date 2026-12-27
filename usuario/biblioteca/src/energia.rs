@@ -145,11 +145,13 @@ struct Central {
 /// Lo que guarda este archivo (`compartido`).
 pub(crate) struct Propios {
     central: Una<Central>,
+    /// Otra manija del recurso de la central, para quien mide.
+    recurso: Mutex<Option<Recurso>>,
 }
 
 impl Propios {
     pub(crate) const fn nuevos() -> Propios {
-        Propios { central: Una::new() }
+        Propios { central: Una::new(), recurso: Mutex::new(None) }
     }
 }
 
@@ -184,6 +186,7 @@ pub fn iniciar_desde(inicio: &mut Inicio) -> bool {
 /// `EstadoIncorrecto`.
 pub fn iniciar(recurso: Recurso) -> Result<(), Error> {
     let evento = recurso.evento_energia()?;
+    let copia = recurso.duplicar_igual().ok().map(Recurso::desde_manija);
     let central = Central {
         estado: Mutex::new(Estado { oyentes: Vec::new(), generacion: 0 }),
         confirmacion: Condvar::new(),
@@ -192,9 +195,24 @@ pub fn iniciar(recurso: Recurso) -> Result<(), Error> {
     if self::central().iniciar(central).is_err() {
         return Err(Error::EstadoIncorrecto);
     }
+    *estaticos().energia.recurso.tomar() = copia;
     let hilo = hilo::crear("energia", PILA_CENTRAL, Box::new(move || ciclo(&recurso, &evento)))?;
     hilo.desprender();
     Ok(())
+}
+
+/// Lo que el núcleo mide de la CPU `cpu` y su paquete. `NoEncontrado` sin
+/// recurso de energía.
+pub fn medicion(cpu: u32) -> Result<crate::interfaz::MedicionEnergia, Error> {
+    let guardado = estaticos().energia.recurso.tomar();
+    guardado.as_ref().ok_or(Error::NoEncontrado)?.medir_energia(cpu)
+}
+
+/// Temperatura del procesador en milésimas de °C, como la lee el núcleo.
+/// `NoEncontrado` sin recurso de energía, `NoSoportado` si el núcleo no la sabe.
+pub fn temperatura_mc() -> Result<i32, Error> {
+    let m = medicion(0)?;
+    if m.temperatura_mc == i32::MIN { Err(Error::NoSoportado) } else { Ok(m.temperatura_mc) }
 }
 
 /// `true` si hay una central en marcha en este proceso.

@@ -182,6 +182,28 @@ pub fn acpi_espacio_atender(marco: &mut MarcoInterrupcion) -> Resultado {
     }
 }
 
+/// `AcpiEc(recurso, operacion, direccion, valor, mascara) -> byte`.
+pub fn acpi_ec(marco: &mut MarcoInterrupcion) -> Resultado {
+    let [r, operacion, direccion, valor, mascara, ..] = argumentos(marco);
+    recurso::exigir(manija(r)?, TipoRecurso::Acpi)?;
+    let byte = |v: u64| u8::try_from(v).map_err(|_| Error::ArgumentoInvalido);
+    let antes = crate::acpi::embebido::operar(a_u32(operacion)?, byte(direccion)?, byte(valor)?, byte(mascara)?)?;
+    Ok(Salida::uno(u64::from(antes)))
+}
+
+/// `EquipoSmbios(recurso, *buf, largo) -> bytes`.
+pub fn equipo_smbios(marco: &mut MarcoInterrupcion) -> Resultado {
+    let [r, destino, largo, ..] = argumentos(marco);
+    recurso::exigir(manija(r)?, TipoRecurso::Acpi)?;
+    let tabla = crate::smbios::tabla().ok_or(Error::NoEncontrado)?;
+    if a_largo(largo)? < tabla.len() {
+        marco.rdx = tabla.len() as u64;
+        return Err(Error::BuferChico);
+    }
+    usuario::escribir_bytes(destino, tabla)?;
+    Ok(Salida::uno(tabla.len() as u64))
+}
+
 /// `AcpiReposoInfo(recurso, *InfoReposoActivo) -> 0`.
 pub fn acpi_reposo_info(marco: &mut MarcoInterrupcion) -> Resultado {
     let [r, destino, ..] = argumentos(marco);

@@ -593,7 +593,7 @@ pub enum Llamada {
     AparatoBar = 164,
     /// (aparato, modo, indice) -> manija interrupción. `modo`: `ModoInterrupcion`.
     AparatoInterrupcion = 165,
-    /// (aparato) -> manija dominio DMA (aislado por la IOMMU).
+    /// (aparato o aparato ACPI) -> manija dominio DMA (aislado por la IOMMU).
     AparatoDominioDma = 166,
     /// (aparato, habilitar) -> 0. Habilita o quita el acceso del aparato al bus (bus master).
     AparatoBusMaestro = 167,
@@ -985,6 +985,15 @@ pub enum Llamada {
     AcpiEspacioAtender = 283,
     /// (recurso, *InfoReposoActivo) -> 0.
     AcpiReposoInfo = 284,
+    /// (recurso, `operacion_ec::*`, direccion, valor, mascara) -> el byte leído
+    /// (o el que había antes de escribir). El controlador embebido lo atiende el
+    /// núcleo: cada operación entra entera, con el mismo cerrojo que el AML.
+    /// `NoSoportado` si el equipo no tiene. Pide un recurso `Acpi`.
+    AcpiEc = 294,
+    /// (recurso, *buf, largo) -> bytes de las estructuras SMBIOS 3 del firmware
+    /// (o `BuferChico` con el tamaño en rdx). `NoEncontrado` sin tabla. Pide un
+    /// recurso `Acpi`.
+    EquipoSmbios = 295,
     // --- Energía medida y memoria por nodo ---------------------------------------------
     /// (recurso, operación, cpu, *dato) -> 0. `operacion_energia::LEER` escribe un
     /// `MedicionEnergia`; `LIMITAR` lee un `LimitePotencia` y lo aplica al paquete
@@ -1015,10 +1024,20 @@ pub enum Llamada {
     /// (`Ocupado` si alguna está en uso). `CONSULTAR_VIRTUALES` solo lee. Pide un
     /// recurso `Aparatos`.
     AparatoVirtuales = 287,
+    // --- Dentro de una máquina virtual ------------------------------------------------
+    /// (recurso, `operacion_anfitrion::*`, a, b, c) -> según la operación. Lo que
+    /// un controlador de modo usuario pide al anfitrión y solo puede hacer el
+    /// núcleo. Fuera de una máquina virtual, `NoSoportado`. Pide un recurso
+    /// `Anfitrion`.
+    Anfitrion = 292,
+    /// (recurso, `objetos_anfitrion::*`, a, *[u32; 4]) -> valor. Como `Anfitrion`,
+    /// para las operaciones que entregan manijas: las escribe en el arreglo, con 0
+    /// en las que no usa.
+    AnfitrionObjetos = 293,
 }
 
 /// Cantidad de entradas de la tabla de llamadas (mayor número + 1).
-pub const CANTIDAD_LLAMADAS: usize = 294;
+pub const CANTIDAD_LLAMADAS: usize = 296;
 
 /// Bytes que se toman o se entregan como mucho en un `DepuracionIntercambiar`.
 pub const MAX_INTERCAMBIO_DEPURACION: usize = 8192;
@@ -1243,6 +1262,8 @@ pub enum TipoRecurso {
     RespaldoMemoria = 18,
     /// Levantar las protecciones de la base: `Ancla*`, `Msr*`.
     Ancla = 19,
+    /// Lo de dentro de una máquina virtual: `Anfitrion*`.
+    Anfitrion = 20,
 }
 
 /// GUID de proveedor de una variable de UEFI, con la disposición de
@@ -2351,7 +2372,8 @@ pub struct MedicionEnergia {
     pub frecuencia_mhz: u32,
     /// Temperatura en milésimas de °C (`i32::MIN` si no se sabe).
     pub temperatura_mc: i32,
-    pub _relleno: u32,
+    /// La de esa CPU, donde cada núcleo tiene su sensor (`i32::MIN` si no).
+    pub nucleo_mc: i32,
     /// Veces que la CPU se frenó por calor desde el arranque.
     pub frenadas: u64,
 }
@@ -2396,6 +2418,58 @@ pub mod evento_energia {
     /// su siguiente `EnergiaEventos`. Si alguno no responde en 5 s, la suspensión
     /// se cancela (`PlazoVencido`) y llega `REANUDADO`.
     pub const SUSPENDIENDO: u32 = 1 << 5;
+    /// El anfitrión de esta máquina virtual pide apagarla.
+    pub const APAGADO_PEDIDO: u32 = 1 << 6;
+    /// El anfitrión de esta máquina virtual pide reiniciarla.
+    pub const REINICIO_PEDIDO: u32 = 1 << 7;
+}
+
+/// Operaciones de `Anfitrion` (`a`, `b`, `c` son sus argumentos).
+pub mod operacion_anfitrion {
+    /// Avisa a quien decide la energía que el anfitrión pide apagar (`a` = 0) o
+    /// reiniciar (`a` = 1): eventos `APAGADO_PEDIDO` y `REINICIO_PEDIDO`.
+    pub const PEDIR_APAGADO: u64 = 0;
+    /// Pone la hora de pared en `a` (ns desde 1970) si la actual se aparta más de
+    /// `b` ns (0: siempre). Devuelve 1 si la cambió.
+    pub const HORA: u64 = 1;
+    /// La memoria del huésped, en bytes: `a` = 0 la total, 1 la libre. Para quien
+    /// la presta al anfitrión y tiene que dejar un margen.
+    pub const MEMORIA: u64 = 2;
+    /// Hyper-V: `HvCallPostMessage` o `HvCallSignalEvent`. `a` = código, `b` =
+    /// puntero a la entrada, `c` = bytes (hasta 256). Devuelve el estado.
+    pub const HYPERV_LLAMAR: u64 = 0x100;
+    /// Hyper-V: fin de mensaje del SynIC de la CPU 0 (`HV_X64_MSR_EOM`).
+    pub const HYPERV_FIN_MENSAJE: u64 = 0x101;
+    /// Xen: `EVTCHNOP_send` al puerto `a`.
+    pub const XEN_NOTIFICAR: u64 = 0x200;
+    /// Xen: cierra el puerto `a` que este proceso abrió.
+    pub const XEN_CERRAR: u64 = 0x201;
+    /// VMware: la puerta trasera. `a` = puntero a `[u32; 6]` (EAX, EBX, ECX, EDX,
+    /// ESI, EDI), que entran y salen. Solo las órdenes que usan sus servicios.
+    pub const VMWARE_PUERTA: u64 = 0x300;
+}
+
+/// Operaciones de `AnfitrionObjetos`.
+pub mod objetos_anfitrion {
+    /// [dominio DMA directo]: la dirección de bus es la física del huésped. Para
+    /// lo que el anfitrión lee por dirección física y no pasa por una IOMMU.
+    pub const DOMINIO: u64 = 0;
+    /// Hyper-V: identifica al huésped, activa la página de hiperllamadas y el
+    /// SynIC en la CPU 0. [interrupción del SINT2, página de mensajes, página de
+    /// sucesos]; devuelve el índice de procesador virtual de la CPU 0. Se repite
+    /// al despertar.
+    pub const HYPERV: u64 = 0x100;
+    /// Xen: página de hiperllamadas, `shared_info` y vector de sucesos. Sin
+    /// manijas. Se repite al despertar.
+    pub const XEN: u64 = 0x200;
+    /// Xen: abre un puerto de sucesos sin conectar para el dominio `a`.
+    /// [interrupción]; devuelve el puerto.
+    pub const XEN_PUERTO: u64 = 0x201;
+    /// Xen: el anillo de XenStore. [memoria, interrupción]; devuelve su puerto.
+    pub const XEN_ALMACEN: u64 = 0x202;
+    /// Xen: `a` marcos de la tabla de permisos (versión 1). [memoria]; devuelve
+    /// los marcos.
+    pub const XEN_TABLA: u64 = 0x203;
 }
 
 /// Políticas de ahorro de energía de los enlaces PCIe (`EnergiaAspm`).

@@ -3,13 +3,13 @@ id: disco
 tipo: declaracion
 capa: pieza
 codigo: usuario/disco
-depende_de: [comun, biblioteca, administrador, controlador, catalogo, aparatos, programas, llamadas]
+depende_de: [comun, biblioteca, administrador, controlador, catalogo, aparatos, programas, llamadas, scsi, optica, cinta]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-031, D-035, D-045, D-061]
-errores: [E-045, E-046, E-048, E-150]
+errores: [E-045, E-046, E-048, E-150, E-417]
 zonas_protegidas:
   - ruta: usuario/disco/src/servicio.rs#escribir_sectores
     huella: ""
-    motivo: "La única función del servicio que arma un trabajo que cambia el disco o lo que tiene puesto (escribir, descartar, ceros, orden cruda, expulsar, reiniciar). Comprueba antes que la conexión no sea de solo lectura y que el pedido cabe en el disco o en la partición. Aflojarla deja a un cliente sin derecho escribir en el disco, o fuera de su partición."
+    motivo: "La única función del servicio que arma un trabajo que cambia el disco o lo que tiene puesto (escribir, descartar, ceros, orden cruda, reiniciar). Comprueba antes que la conexión no sea de solo lectura y que el pedido cabe en el disco o en la partición. Aflojarla deja a un cliente sin derecho escribir en el disco, o fuera de su partición."
 ---
 
 # disco
@@ -21,12 +21,13 @@ GPT de cada disco y atiende por canal
 ningún chip: eso es de los módulos de la familia `almacenamiento` de
 [controlador](controlador.md), hoy [ahci](ctl-almacenamiento-ahci.md) y
 [nvme](ctl-almacenamiento-nvme.md). Investigación:
-[I-026](../investigacion/externa/I-026.md), [I-070](../investigacion/externa/I-070.md).
+[I-026](../investigacion/externa/I-026.md), [I-070](../investigacion/externa/I-070.md),
+[I-129](../investigacion/externa/I-129.md).
 
 ## Qué hace y qué promete
 
 ### Arranque (`servicio.rs`)
-`disco::servir(canal, administrador, catalogo) -> i64` es todo el servicio; la llama
+`disco::servir(canal, administrador, catalogo, puertos) -> i64` es todo el servicio; la llama
 `main.rs` o el [anfitrion](anfitrion.md) ([E-045](../errores/E-045.md),
 [E-046](../errores/E-046.md)). De la lista del [administrador](administrador.md)
 toma los aparatos cuyo mejor candidato en el [catálogo](catalogo.md) es de la familia
@@ -37,6 +38,15 @@ catálogo no maneja ningún disco, y lo dice.
 - Un controlador que falla o deja de responder se vuelve a tomar cada 5 s, hasta 5
   veces seguidas, y otra vez cuando el administrador avisa que regresó.
 - El número de un disco no cambia ni se reutiliza mientras viva el servicio.
+- **Lo que no es PCI** (USB, SDIO, ACPI, virtio, VMBus) lo toma y lo sigue el gestor
+  común de [controlador](controlador.md), al arrancar y en marcha. Los PCI siguen por el
+  camino de siempre (2026-12-26).
+- **IDE en modo compatible** (`concesion.rs`): si el catálogo también tiene esa función
+  como `pci-puertos`, se le conceden los puertos fijos de los canales y ninguno más, del
+  recurso `puertos-disco`. Sin el recurso, el módulo arranca con lo que dan sus BAR.
+- **Funciones SDIO** (`ofrecidos.rs`): las que ofrece un lector de tarjetas se publican en
+  el administrador y cada cliente se atiende en un hilo propio, que habla con la tarjeta.
+  Al dormir se espera 2 s a que estén quietas.
 
 ### Un hilo por controlador (`motor.rs`)
 - Es el único que llama a su módulo. Parte cada trabajo según los `Limites` de la
@@ -104,6 +114,14 @@ SCSI o NVMe tal cual), `MEDIO`, `AHORRAR`, `REINICIAR`, `BUSCAR` y `SUSCRIBIR` (
   que sea, sin copiar, en múltiplos de página.
 - **Derechos.** Una conexión `SOLO_LECTURA` recibe `SinDerechos` en todo lo que pasa
   por `escribir_sectores` y solo deriva otras de solo lectura.
+- **Una sola unidad** (`Cliente::conectar_unidad`): conexión que no ve ni usa las demás,
+  entera o solo para mirar y mover el medio. Deja de servir al cerrarse el canal que la
+  acompaña. Es lo que [ancla](ancla.md) entrega.
+- **Ópticas, cintas y cambiadores** (`unidades.rs`): `Cliente::optica`, `cinta` y
+  `cambiador` dan las piezas [optica](optica.md) y [cinta](cinta.md) sobre órdenes crudas.
+  Hasta 32 KiB van en el mensaje; hasta 4 MiB (`MAX_BYTES_CRUDA`), por memoria. Una orden
+  cruda que falla devuelve también los datos que llegaron
+  ([E-417](../errores/E-417.md)).
 - `Cliente::bloques(objetivo)` da un `AparatoBloques` para montar encima un sistema de
   archivos.
 - Una escritura está en el medio cuando vuelve `vaciar`, o si llevaba `FUA`. Una que
@@ -161,10 +179,10 @@ mensaje de canal de 64 KiB).
 
 ### Lo que falta
 - Ningún cliente puede cancelar un pedido: `cancelar` del trait existe y no se llama.
-- Las funciones de otro bus que ofrece un controlador (SDIO, `Novedades::ofrecidos`)
-  solo se informan en pantalla: no se publican como aparatos.
-- Solo toma aparatos de la lista del administrador: los USB y los demás que no son PCI
-  esperan a que alguien los publique.
+- De lo que ofrece un controlador (`Novedades::ofrecidos`) solo se publican las funciones
+  SDIO; lo demás contesta «no está soportado».
+- Una orden larga a una óptica o una cinta detiene a los otros discos del mismo
+  controlador si su módulo no la hace aparte (AHCI con ATAPI).
 
 ## Pruebas
 La sección `gpt` de [inicio](inicio.md) prueba `TablaGpt` sobre discos en memoria.

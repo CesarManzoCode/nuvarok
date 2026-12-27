@@ -24,6 +24,10 @@ Lo que hablan los aparatos PS/2, sin el controlador que los conecta. La usa
 - `Protocolo` y `Detectar`: la interfaz para los paneles con protocolo propio;
   `en_rodajas` manda un byte como lo esperan varios fabricantes (E6 y cuatro E8).
 
+- `synaptics`, `elantech` (v1 a v4), `alps` (v1 a v8), `cypress`, `sentelic`,
+  `focaltech`, `lifebook` y `trackpoint`: los paneles y palancas con protocolo
+  propio, sobre lo común de `panel.rs` (I-120).
+
 ## Se toca libremente
 Agregar teclas a las tablas con su fuente.
 
@@ -32,8 +36,12 @@ Las secuencias de detección de rueda (frecuencias 200, 100, 80 y 200, 200, 80):
 son las que hacen cambiar de identificador al aparato.
 
 ## Lo que falta
-Los protocolos de Synaptics, Elan y ALPS: sin ellos esos paneles se ven como
-ratón.
+- ALPS v9 (contesta E7 con 73 03 c8): no hay fuente de su formato; se rechaza
+  diciéndolo.
+- Lifebook y lo que depende del modelo esperan al nombre del equipo, que da
+  [ctl-entrada-i8042](ctl-entrada-i8042.md); sin SMBIOS no se activan.
+- Elan v4 con palanca.
+- En los paneles que solo dan el recuadro de dos dedos, los demás se duplican.
 
 ## Pruebas
 Sin pruebas automáticas.

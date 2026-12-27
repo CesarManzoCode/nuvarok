@@ -22,4 +22,6 @@ entorno = { path = "../entorno" }
 dibujo = { path = "../dibujo" }
 archivos = { path = "../archivos" }
 wifi = { path = "../wifi" }
+modem = { path = "../modem" }
+disco = { path = "../disco" }
 impresion = { path = "../impresion" }

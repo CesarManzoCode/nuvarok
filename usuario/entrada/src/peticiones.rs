@@ -89,14 +89,15 @@ impl Servicio {
             self.basicos.push(Suscriptor { buzon: Buzon::nuevo(canal), mascara: peticion.mascara });
             return Ok(Contesta::default());
         }
+        // También la pide `usb::Cliente`, con su cabecera, más corta que la propia.
+        if que == usb::operacion::CONECTAR {
+            let canal = canal_recibido(p.manijas).map_err(seco)?;
+            self.agregar_conexion(canal).map_err(seco)?;
+            return Ok(Contesta::default());
+        }
         let orden = leer::<Orden>(&p.datos).map_err(seco)?;
         let cuerpo = p.datos.get(size_of::<Orden>()..).unwrap_or_default();
         match que {
-            usb::operacion::CONECTAR => {
-                let canal = canal_recibido(p.manijas).map_err(seco)?;
-                self.agregar_conexion(canal).map_err(seco)?;
-                Ok(Contesta::default())
-            }
             operacion::SUCESOS => {
                 let canal = canal_recibido(p.manijas).map_err(seco)?;
                 if self.completos.len() >= MAX_SUSCRIPTORES {
@@ -152,6 +153,19 @@ impl Servicio {
                 }
                 self.al_controlador(orden.aparato, |c, local| c.fijar_luces(local, luces))
             }
+            operacion::COLOR => {
+                let zona = u8::try_from(orden.valor).map_err(|_| seco(Error::ArgumentoInvalido))?;
+                let [_, rojo, verde, azul] = orden.extra.to_be_bytes();
+                self.al_controlador(orden.aparato, |c, local| c.fijar_color(local, zona, [rojo, verde, azul]))
+            }
+            operacion::ZONAS_DE_COLOR => {
+                let mut zonas = Vec::new();
+                self.al_controlador(orden.aparato, |c, local| {
+                    zonas = c.zonas_de_color(local);
+                    Ok(())
+                })?;
+                Ok(Contesta { total: zonas.len() as u32, cuerpo: zonas.join("\n").into_bytes(), ..Contesta::default() })
+            }
             operacion::AJUSTAR => {
                 let valor = orden.extra.min(u32::from(u16::MAX)) as u16;
                 let cual = match orden.valor {
@@ -159,6 +173,10 @@ impl Servicio {
                     ajuste::RESOLUCION => Ajuste::Resolucion(valor),
                     ajuste::SUPERFICIE => Ajuste::Superficie(valor != 0),
                     ajuste::BOTONES => Ajuste::Botones(valor != 0),
+                    ajuste::EMPAREJAR => Ajuste::Emparejar(valor),
+                    ajuste::DESEMPAREJAR => Ajuste::Desemparejar,
+                    ajuste::GIRO => Ajuste::Giro(valor),
+                    ajuste::EMBRAGUE => Ajuste::Embrague(valor),
                     _ => return Err(seco(Error::ArgumentoInvalido)),
                 };
                 self.al_controlador(orden.aparato, |c, local| c.ajustar(local, cual))
@@ -170,6 +188,9 @@ impl Servicio {
             operacion::CONFIGURAR => {
                 let texto = core::str::from_utf8(cuerpo).map_err(|_| seco(Error::FormatoInvalido))?;
                 self.config.fijar(texto).map_err(|t| (Error::ArgumentoInvalido, t))?;
+                if texto.trim_start().starts_with("volante.") {
+                    self.girar_volantes();
+                }
                 Ok(Contesta::default())
             }
             operacion::CONFIGURACION => Ok(Contesta { cuerpo: self.config.texto().into_bytes(), ..Contesta::default() }),

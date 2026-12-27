@@ -387,7 +387,10 @@ pub fn enmascarar_pic() {
 /// Fin de interrupción.
 #[inline]
 pub fn eoi() {
-    escribir(DESPL_EOI, 0);
+    // En KVM el anfitrión puede haberlo dado ya por hecho (`anfitriones::kvm`).
+    if !crate::anfitriones::kvm::fin_de_interrupcion_ahorrado() {
+        escribir(DESPL_EOI, 0);
+    }
 }
 
 /// ID del APIC local de esta CPU (32 bits en x2APIC, 8 en xAPIC).

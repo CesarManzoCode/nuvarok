@@ -135,6 +135,18 @@ impl Cliente {
         self.llamar(&Self::orden(operacion::AJUSTAR, aparato, ajuste, u32::from(valor)), &[], None).map(drop)
     }
 
+    /// Los nombres de las zonas de color del aparato.
+    pub fn zonas_de_color(&self, aparato: u32) -> Result<Vec<String>, Error> {
+        let (_, cuerpo) = self.llamar(&Self::orden(operacion::ZONAS_DE_COLOR, aparato, 0, 0), &[], None)?;
+        Ok(String::from_utf8_lossy(&cuerpo).lines().map(String::from).collect())
+    }
+
+    /// Pone de ese color (rojo, verde, azul) una zona de `zonas_de_color`.
+    pub fn fijar_color(&self, aparato: u32, zona: u8, color: [u8; 3]) -> Result<(), Error> {
+        let extra = u32::from_be_bytes([0, color[0], color[1], color[2]]);
+        self.llamar(&Self::orden(operacion::COLOR, aparato, u32::from(zona), extra), &[], None).map(drop)
+    }
+
     /// Si el aparato puede despertar al equipo.
     pub fn permitir_despertar(&self, aparato: u32, si: bool) -> Result<(), Error> {
         self.llamar(&Self::orden(operacion::DESPERTAR, aparato, u32::from(si), 0), &[], None).map(drop)
