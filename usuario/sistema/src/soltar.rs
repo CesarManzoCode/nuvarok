@@ -160,6 +160,10 @@ impl Soltador {
             Err(e) => return vec![format!("listar lo montado: {}", e)],
         };
         montajes.retain(|m| m.disco.as_ref().is_some_and(|d| matches!(d.origen, Origen::Usb(_))));
+        // Sin saber cuál es el de arranque, podría ser cualquiera de ellos.
+        if self.arranque.is_none() && !montajes.is_empty() {
+            return vec![String::from("no se sabe desde qué disco arrancó el sistema: se cancela, no se desmonta ningún disco USB")];
+        }
         let de_arranque: Vec<String> = montajes
             .iter()
             .filter(|m| m.disco.as_ref().is_some_and(|d| Some(d.origen) == self.arranque))
