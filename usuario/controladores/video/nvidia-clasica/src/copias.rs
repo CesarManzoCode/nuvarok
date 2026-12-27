@@ -178,7 +178,7 @@ fn elegir(regs: &Registros) -> Result<Motor, Fallo> {
 }
 
 /// La clase de copia de cada generación.
-fn clase(chip: &Chip) -> u32 {
+pub fn clase(chip: &Chip) -> u32 {
     match chip.familia {
         Familia::Kepler | Familia::Maxwell1 => 0xa0b5,
         Familia::Maxwell2 => 0xb0b5,
