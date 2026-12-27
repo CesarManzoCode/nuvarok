@@ -72,6 +72,10 @@ aprendido está en [I-041](../investigacion/externa/I-041.md).
 - `rsa::Publica` (PKCS#1 v1.5 y PSS, 1024 a 8192 bits), `ed25519::verificar`,
   `ec` (P-256 y P-384: ECDSA y ECDH) y `x25519`. No firman. Puntos, escalares y
   claves se validan.
+- `des::TripleDes`: Triple DES de tres claves en ECB, un bloque a la vez
+  (FIPS 46-3, 2026-12-27). Retirado: solo para la clave de administración de
+  PIV ([tarjetas](tarjetas.md)). No es de tiempo constante. Sin vectores en
+  [inicio](inicio.md); las tablas se cotejaron con el estándar.
 - `igual_constante`, `borrar`, `borrar_todo`. Las claves expandidas de `Aes`
   se borran al soltarlas.
 

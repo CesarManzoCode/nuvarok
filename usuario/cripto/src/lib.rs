@@ -24,6 +24,7 @@ pub mod argon2;
 pub mod blake2b;
 pub mod chacha;
 mod curva25519;
+pub mod des;
 pub mod ec;
 pub mod ed25519;
 mod entero;
