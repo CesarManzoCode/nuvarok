@@ -157,3 +157,33 @@ impl Tablas {
         escribir_bytes(bus, base, material);
     }
 }
+
+/// La protección de las tramas (CCK, OFDM y HT de 20 y 40 MHz, mixto y
+/// «greenfield») según haya estaciones 802.11b (`erp`) y según el campo
+/// `HT Operation Mode` de la red.
+pub fn proteccion(bus: &mut dyn Bus, erp: bool, modo_ht: u16) {
+    const NAV: u32 = 1 << 18;
+    const TODOS: u32 = 0x3f << 20;
+    // Sin los TXOP de 40 MHz.
+    const VEINTE: u32 = 0x17 << 20;
+    const RTS_CTS: u32 = 1 << 16;
+    let cck = NAV | TODOS | 1 << 26;
+    let ofdm = if erp { cck | 1 << 17 } else { cck };
+    // Tasa de la trama de control: CCK 11, o OFDM 24 (duplicada en 40 MHz).
+    let (estrecha, ancha) = if erp { (0x0003, 0x0003) } else { (0x4004, 0x4084) };
+    let mut ht = [NAV | VEINTE | estrecha, NAV | TODOS | ancha, NAV | VEINTE | estrecha, NAV | TODOS | ancha];
+    let pedir = match modo_ht & 3 {
+        1 | 3 => [true; 4],
+        2 => [false, true, false, true],
+        _ => [false; 4],
+    };
+    let sin_greenfield = modo_ht & 4 != 0;
+    for (i, v) in ht.iter_mut().enumerate() {
+        if pedir[i] || (sin_greenfield && i >= 2) {
+            *v |= RTS_CTS;
+        }
+    }
+    for (i, v) in [cck, ofdm].into_iter().chain(ht).enumerate() {
+        bus.escribir(0x1364 + i as u32 * 4, v);
+    }
+}

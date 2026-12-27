@@ -12,7 +12,7 @@ use controlador::familias::wifi::{
 use controlador::familias::{Comun, Reanudacion};
 use controlador::{Causa, Fallo};
 use mediatek_wifi::registros::Bus;
-use mediatek_wifi::tablas::MEDIATEK;
+use mediatek_wifi::tablas::{MEDIATEK, proteccion};
 use mediatek_wifi::{tasas, trama};
 
 use crate::chip::{Chip, ESTACIONES, FILTRO, Par, Recorrido, Vif, ahora};
@@ -463,6 +463,9 @@ impl<M: Medio + LeerEeprom> ControladorWifi for Chip<M> {
             } else {
                 self.m.quitar(r::AUTO_RSP_CFG, r::AUTO_RSP_PREAMB_SHORT);
             }
+        }
+        if cambios & (cambio::ERP | cambio::HT | cambio::ASOCIADO) != 0 {
+            proteccion(&mut self.m, enlace.proteger_erp, enlace.modo_ht);
         }
         if cambios & (cambio::EDCA | cambio::ASOCIADO) != 0 {
             let copia = enlace.clone();
