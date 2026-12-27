@@ -251,6 +251,9 @@ impl Modulo {
         self.mapa_control = e.regs.l16(reg::RXFLTMAP1);
         self.seguimiento = Seguimiento::nuevo(e, &self.radio);
         self.dinamico = Dinamico::nuevo(e);
+        // El chip arranca en 2,4 GHz: la próxima sintonía tiene que ver el
+        // cambio de banda.
+        self.sintonia.g5 = false;
         self.claves = Claves::default();
         self.dormido = false;
         e.regs.comprobar("encender la radio")

@@ -1,6 +1,9 @@
 //! Convivencia con el Bluetooth del mismo adaptador: quién usa la antena. El
 //! árbitro lo lleva el chip (PTA) con un reparto fijo; aquí no se ajusta según
 //! lo que el Bluetooth esté haciendo.
+//!
+//! El RTL8812A no tiene Bluetooth propio ni tabla de reparto: solo se dan las
+//! prioridades a sus respuestas y balizas.
 
 use controlador::fallo::Fallo;
 
@@ -24,22 +27,35 @@ enum Antena {
     Wifi5G,
 }
 
+/// La ventana por la que se alcanza el árbitro: (control, dato a escribir, dato
+/// leído). Los 8723 la tienen en otro sitio.
+fn ventana(e: &Equipo) -> (u32, u32, u32) {
+    if matches!(e.chip(), Chip::R8723d | Chip::R8703b) {
+        (0x07c0, 0x07c4, 0x07c8)
+    } else {
+        (reg::LTECOEX_CTRL, reg::LTECOEX_WDATA, reg::LTECOEX_RDATA)
+    }
+}
+
+fn esperar_ventana(e: &mut Equipo, control: u32) -> Result<(), Fallo> {
+    e.regs.esperar32("el registro de coexistencia", 10_000, control, reg::LTECOEX_READY, reg::LTECOEX_READY)
+}
+
 /// Lee un registro del árbitro, que solo se alcanza por una ventana.
 pub(crate) fn leer_indirecto(e: &mut Equipo, direccion: u32) -> Result<u32, Fallo> {
-    e.regs.esperar32("el registro de coexistencia", 10_000, reg::LTECOEX_CTRL, reg::LTECOEX_READY, reg::LTECOEX_READY)?;
-    e.regs.e32(reg::LTECOEX_CTRL, 0x800f_0000 | direccion);
-    Ok(e.regs.l32(reg::LTECOEX_RDATA))
+    let (control, _, leido) = ventana(e);
+    esperar_ventana(e, control)?;
+    e.regs.e32(control, 0x800f_0000 | direccion);
+    Ok(e.regs.l32(leido))
 }
 
 pub(crate) fn indirecto(e: &mut Equipo, direccion: u32, mascara: u32, valor: u32) -> Result<(), Fallo> {
-    const PLAZO: u32 = 10_000;
-    let que = "el registro de coexistencia";
-    e.regs.esperar32(que, PLAZO, reg::LTECOEX_CTRL, reg::LTECOEX_READY, reg::LTECOEX_READY)?;
-    e.regs.e32(reg::LTECOEX_CTRL, 0x800f_0000 | direccion);
-    let v = (e.regs.l32(reg::LTECOEX_RDATA) & !mascara) | ((valor << mascara.trailing_zeros()) & mascara);
-    e.regs.esperar32(que, PLAZO, reg::LTECOEX_CTRL, reg::LTECOEX_READY, reg::LTECOEX_READY)?;
-    e.regs.e32(reg::LTECOEX_WDATA, v);
-    e.regs.e32(reg::LTECOEX_CTRL, 0xc00f_0000 | direccion);
+    let (control, escrito, _) = ventana(e);
+    let antes = leer_indirecto(e, direccion)?;
+    let v = (antes & !mascara) | ((valor << mascara.trailing_zeros()) & mascara);
+    esperar_ventana(e, control)?;
+    e.regs.e32(escrito, v);
+    e.regs.e32(control, 0xc00f_0000 | direccion);
     Ok(())
 }
 
@@ -142,6 +158,97 @@ fn antena_8822c(e: &mut Equipo, ef: &Efuse, g5: bool) {
     }
 }
 
+/// Prioridad alta para las respuestas y las balizas propias (bits 3, 4 y 27 de
+/// la máscara que empieza en 0x6CC).
+fn prioridades(e: &mut Equipo) {
+    e.regs.poner8(0x06cc, (1 << 3) | (1 << 4));
+    e.regs.poner8(0x06cf, 1 << 3);
+}
+
+/// Reparto fijo del tiempo de antena.
+fn reparto(e: &mut Equipo) {
+    e.regs.e32(0x06c0, 0x5555_5555);
+    e.regs.e32(0x06c4, 0x5555_5555);
+    e.regs.e32(0x06c8, 0xf0ff_ffff);
+}
+
+/// El conmutador de antena del 8821A.
+fn conmutar_8821a(e: &mut Equipo, ef: &Efuse, destino: Option<Antena>) {
+    let compartida = ef.antena_compartida;
+    e.regs.quitar32(0x004c, 1 << 23);
+    let (manual, pines, ruta) = match destino {
+        // Apagado: el conmutador se suelta para el Bluetooth.
+        None => (true, 0x77u8, if compartida { 2 } else { 1 }),
+        Some(Antena::SoloWifi) => (false, 0x77, 1),
+        Some(Antena::Comparte2G) => (false, if compartida { 0x66 } else { 0x77 }, 1),
+        Some(Antena::Wifi5G) => (true, 0x77, if compartida { 2 } else { 1 }),
+    };
+    if destino.is_some() {
+        e.regs.poner32(0x004c, 1 << 24);
+    } else {
+        e.regs.quitar32(0x004c, 1 << 24);
+    }
+    bits8(e, 0x0765, 0x18, if manual { 3 } else { 0 });
+    e.regs.e8(0x0cb4, pines);
+    campo(e, 0x0cb4, 0x3000_0000, ruta);
+}
+
+/// Los 8723 y los 88xxA tienen su propio arranque del árbitro.
+fn iniciar_n(e: &mut Equipo, ef: &Efuse) -> Result<(), Fallo> {
+    let chip = e.chip();
+    let es_8723 = matches!(chip, Chip::R8723d | Chip::R8703b);
+    if chip == Chip::R8812a {
+        prioridades(e);
+        e.regs.poner8(0x0073, 0x04);
+        return e.regs.comprobar("preparar la coexistencia con Bluetooth");
+    }
+    // Función de baliza y ritmo de los informes del Bluetooth.
+    e.regs.poner8(0x0550, 0x08);
+    bits8(e, 0x0790, 0x3f, 0x05);
+    if es_8723 {
+        e.regs.e8(0x0778, 0x01);
+        // El árbitro y sus patillas, y la señal de envío del wifi.
+        e.regs.poner32(0x0040, (1 << 5) | (1 << 9));
+        e.regs.poner8(0x04c6, 1 << 4);
+        if chip == Chip::R8723d {
+            // Por qué entrada va la antena: la principal o la auxiliar.
+            let ruta = match (ef.antena_compartida, ef.antena_auxiliar) {
+                (true, true) => 0x0080,
+                (true, false) => 0x0200,
+                (false, true) => 0x0280,
+                (false, false) => 0x0000,
+            };
+            e.regs.e16(0x0948, ruta);
+        }
+        // Sin la coexistencia con LTE, que no existe aquí.
+        indirecto(e, 0x38, 0x80, 0)?;
+        indirecto(e, 0x00a0, 0xffff, 0xffff)?;
+        indirecto(e, 0x00a4, 0xffff, 0xffff)?;
+        if chip == Chip::R8723d {
+            for (registro, mascara) in [(0x4e, 0x40), (0x67, 0x01), (0x4a, 0x10), (0x42, 0x02), (0x67, 0x02), (0x66, 0x80), (0x09, 0x02), (0x73, 0x08)] {
+                bits8(e, registro, mascara, 0);
+            }
+            // La ruta BTG la lleva el wifi.
+            e.regs.poner8(0x0067, 0x80);
+        }
+    } else {
+        e.regs.e8(0x076e, if ef.antena_compartida { 0x0c } else { 0x04 });
+        e.regs.e8(0x0778, 0x03);
+        e.regs.poner32(0x0040, 1 << 5);
+    }
+    e.regs.e8(0xff1a, 0);
+    prioridades(e);
+    reparto(e);
+    if es_8723 {
+        // Avisar al Bluetooth de que el wifi está encendido.
+        e.regs.e16(0x00aa, 0x8003);
+    }
+    // La coordinación la lleva el lado wifi.
+    e.regs.poner8(0x0073, 0x04);
+    banda(e, ef, false)?;
+    e.regs.comprobar("preparar la coexistencia con Bluetooth")
+}
+
 /// Al encender, ya con el firmware en marcha.
 pub fn iniciar(e: &mut Equipo, ef: &Efuse) -> Result<(), Fallo> {
     let chip = e.chip();
@@ -153,7 +260,11 @@ pub fn iniciar(e: &mut Equipo, ef: &Efuse) -> Result<(), Fallo> {
             bits8(e, 0x0cbe, 0x08, 0);
         }
         Chip::R8821c | Chip::R8822c => {}
-        _ => return Ok(()),
+        Chip::R8814a => return Ok(()),
+        // En los 88xxA sin Bluetooth no hay nada que repartir; los 8723 eligen
+        // igualmente por dónde va la antena.
+        Chip::R8812a | Chip::R8821a if !ef.coexistencia => return Ok(()),
+        _ => return iniciar_n(e, ef),
     }
     indirecto(e, 0x38, 0x80, 0)?;
     indirecto(e, 0x00a0, 0xffff, 0xffff)?;
@@ -176,14 +287,8 @@ pub fn iniciar(e: &mut Equipo, ef: &Efuse) -> Result<(), Fallo> {
         }
         _ => {}
     }
-    // Prioridad alta para las respuestas y las balizas propias (bits 3, 4 y 27
-    // de la máscara que empieza en 0x6CC).
-    e.regs.poner8(0x06cc, (1 << 3) | (1 << 4));
-    e.regs.poner8(0x06cf, 1 << 3);
-    // Reparto fijo del tiempo de antena.
-    e.regs.e32(0x06c0, 0x5555_5555);
-    e.regs.e32(0x06c4, 0x5555_5555);
-    e.regs.e32(0x06c8, 0xf0ff_ffff);
+    prioridades(e);
+    reparto(e);
     // Avisar al Bluetooth de que el wifi está encendido.
     e.regs.e16(0x00aa, 0x8003);
     // La coordinación la lleva el lado wifi.
@@ -195,33 +300,52 @@ pub fn iniciar(e: &mut Equipo, ef: &Efuse) -> Result<(), Fallo> {
 /// Al cambiar de banda: en 5 GHz el Bluetooth no estorba.
 pub fn banda(e: &mut Equipo, ef: &Efuse, g5: bool) -> Result<(), Fallo> {
     let chip = e.chip();
-    if !matches!(chip, Chip::R8822b | Chip::R8821c | Chip::R8822c) {
+    if matches!(chip, Chip::R8812a | Chip::R8814a) {
         return Ok(());
     }
     let destino = if !ef.coexistencia {
-        concesion(e, CONCEDIDO_NO, CONCEDIDO_SI)?;
         Antena::SoloWifi
     } else if g5 {
-        concesion(e, ARBITRO, CONCEDIDO_SI)?;
         Antena::Wifi5G
     } else {
-        concesion(e, ARBITRO, ARBITRO)?;
         Antena::Comparte2G
     };
-    if chip == Chip::R8822c {
-        antena_8822c(e, ef, g5);
-    } else {
-        conmutar(e, ef, destino);
+    if chip == Chip::R8821a {
+        // Sin Bluetooth, el conmutador lo lleva la sintonía.
+        if ef.coexistencia {
+            conmutar_8821a(e, ef, Some(destino));
+        }
+        return Ok(());
+    }
+    match destino {
+        Antena::SoloWifi => concesion(e, CONCEDIDO_NO, CONCEDIDO_SI)?,
+        Antena::Wifi5G => concesion(e, ARBITRO, CONCEDIDO_SI)?,
+        Antena::Comparte2G => concesion(e, ARBITRO, ARBITRO)?,
+    }
+    match chip {
+        Chip::R8822c => antena_8822c(e, ef, g5),
+        Chip::R8822b | Chip::R8821c => conmutar(e, ef, destino),
+        // Los 8723 no llevan conmutador fuera del chip.
+        _ => {}
     }
     Ok(())
 }
 
 /// Al apagar: el Bluetooth se queda con la antena.
 pub fn apagar(e: &mut Equipo, ef: &Efuse) -> Result<(), Fallo> {
-    if !ef.coexistencia || !matches!(e.chip(), Chip::R8822b | Chip::R8821c | Chip::R8822c) {
+    let chip = e.chip();
+    if !ef.coexistencia || chip == Chip::R8814a {
         return Ok(());
     }
-    e.regs.e16(0x00aa, 0x8000);
+    match chip {
+        Chip::R8821a => conmutar_8821a(e, ef, None),
+        Chip::R8812a => {}
+        // Los demás comparten un tablón de avisos con el Bluetooth.
+        _ => e.regs.e16(0x00aa, 0x8000),
+    }
+    if chip == Chip::R8723d {
+        e.regs.quitar8(0x0067, 0x80);
+    }
     e.regs.quitar8(0x0073, 0x04);
     Ok(())
 }
