@@ -81,6 +81,7 @@ pub struct Tarjeta {
     pendientes: VecDeque<(Vec<u8>, u32)>,
     esperando: u8,
     es_pcie: bool,
+    producto: u16,
     txwi: usize,
     rxwi: usize,
 }
@@ -103,9 +104,15 @@ impl Tarjeta {
             pendientes: VecDeque::new(),
             esperando: 0,
             es_pcie,
+            producto,
             txwi: 16,
             rxwi: 16,
         })
+    }
+
+    /// El identificador PCI de producto.
+    pub fn producto(&self) -> u16 {
+        self.producto
     }
 
     fn vaciar(&mut self) {

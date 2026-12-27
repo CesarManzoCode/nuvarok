@@ -34,9 +34,6 @@ const TSSI_A1: usize = 0x6a;
 pub const POTENCIA_POR_TASA: usize = 0x6f;
 pub const BBP_DE_FABRICA: usize = 0x78;
 
-// Bytes de las calibraciones IQ del 5592, desde el comienzo.
-pub const IQ_GANANCIA_TX0_2G: usize = 0x130;
-
 /// Canales de 5 GHz en el orden en que la EEPROM da su potencia.
 pub const CANALES_5G: [u16; 35] = [
     36, 38, 40, 44, 46, 48, 52, 54, 56, 60, 62, 64, 100, 102, 104, 108, 110, 112, 116, 118, 120, 124, 126, 128, 132, 134, 136, 140, 149, 151, 153, 157, 159, 161, 165,
@@ -255,9 +252,4 @@ impl Eeprom {
         let base = if es_5g { TSSI_A1 } else { TSSI_BG1 };
         (core::array::from_fn(|i| self.byte(base, i)), self.byte(base, 9))
     }
-}
-
-/// Espera a que el MCU termine con el buzón (su byte de dueño en cero).
-pub fn buzon_libre(m: &mut dyn Medio) -> bool {
-    hubo(m, 100_000, r::H2M_MAILBOX_CSR, 0xff00_0000, 0)
 }

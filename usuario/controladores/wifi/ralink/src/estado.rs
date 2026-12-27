@@ -87,6 +87,8 @@ pub struct Ralink {
     proximo_ajuste: i64,
     proximo_oscilador: i64,
     rearranques: u32,
+    /// La radio estaba encendida al suspender.
+    pub al_despertar: bool,
 }
 
 impl Ralink {
@@ -119,6 +121,7 @@ impl Ralink {
             proximo_ajuste: 0,
             proximo_oscilador: 0,
             rearranques: 0,
+            al_despertar: false,
         })
     }
 

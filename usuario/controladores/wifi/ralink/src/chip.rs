@@ -145,10 +145,6 @@ impl Chip {
         matches!(self.rf, RF2850 | RF2750 | RF3052 | RF5592)
     }
 
-    pub fn viejo(&self, rt: u16, rev: u16) -> bool {
-        self.rt == rt && self.rev < rev
-    }
-
     fn despertar_wlan_3290(&mut self) -> Result<(), Fallo> {
         let m = &mut *self.m;
         let v = m.leer(r::WLAN_FUN_CTRL);
