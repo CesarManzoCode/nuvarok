@@ -16,6 +16,7 @@ pub mod energia;
 pub mod enchufe;
 pub mod estado;
 pub mod firmware;
+pub mod irq;
 pub mod marcas;
 pub mod memoria;
 pub mod mmio;
