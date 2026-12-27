@@ -15,8 +15,8 @@ use biblioteca::Memoria;
 use biblioteca::interfaz::InfoPantalla;
 use controlador::familias::video::{
     AudioMonitor, CambioPantalla, ClasePlano, Codificacion, Colorimetria, Cuando, Encender, Encendida, EstadoConector,
-    EstadoPlano, FormaCursor, Formato, FormatoPixel, Gama, Giro, MetadatosHdr, Modo, Senal, Superficie, TipoSenal,
-    Transferencia,
+    EnPantalla, EstadoPlano, FormaCursor, Formato, FormatoPixel, Gama, Giro, MetadatosHdr, MezclaPlano, Modo, Senal,
+    Superficie, TipoSenal, Transferencia, Zona2d,
 };
 use controlador::{Causa, Fallo, espera};
 use pantalla::canal_aux::{self, Aux};
@@ -33,7 +33,7 @@ use crate::chip::Familia;
 use crate::conectores::{self, Conector};
 use crate::dp;
 use crate::mem;
-use crate::modo::{Canales, Color, Imagen, PUNTERO_MAXIMO, Tiempos, formato};
+use crate::modo::{Canales, Capa, Color, Imagen, PUNTERO_MAXIMO, Tiempos, formato};
 use crate::motor;
 use crate::sor::{self, Sor};
 use crate::soporte::Soporte;
@@ -67,6 +67,8 @@ struct Activa {
     dp: Option<(Enlace, bool)>,
     /// El búfer (0 si es la del firmware) y su imagen.
     imagen: Option<(u32, Imagen)>,
+    /// El plano superpuesto: su búfer y cómo va.
+    superpuesto: Option<(u32, Capa)>,
     cursor: Option<FormaCursor>,
     posicion: (i32, i32),
     gama: Option<Gama>,
@@ -94,6 +96,7 @@ struct Obra {
     encender: u8,
     /// Cabezas cuya imagen, puntero o color cambian sin cambiar de modo.
     imagen: u8,
+    superpuesto: u8,
     cursor: u8,
     color: u8,
 }
@@ -597,6 +600,96 @@ impl Vista {
         Ok((e.bufer, imagen))
     }
 
+    /// El plano superpuesto de un cambio, comprobado y recortado a la
+    /// pantalla; `None` si queda entero fuera.
+    fn capa_de(&self, e: &EstadoPlano, modo: &Modo, bufers: Bufers<'_>) -> Result<Option<(u32, Capa)>, Fallo> {
+        let nvdisplay = self.canales.generacion == Generacion::NvDisplay;
+        if e.giro != Giro::Ninguno {
+            return Err(Fallo::no_soportado("girar un plano superpuesto"));
+        }
+        let b = bufers(e.bufer)?;
+        let f = b.formato.ok_or_else(|| argumento(format!("el búfer {} no es una imagen", e.bufer)))?;
+        let yuv = matches!(f, Formato::Yuyv | Formato::Uyvy);
+        let codigo = match f {
+            Formato::Yuyv => 0x28,
+            Formato::Uyvy => 0x29,
+            // El canal de superpuesto de EVO no tiene estos órdenes.
+            Formato::Xbgr8888 | Formato::Abgr8888 | Formato::Rgb565 if !nvdisplay => {
+                return Err(Fallo::no_soportado(&format!("un plano superpuesto {f:?} en este chip")));
+            }
+            f => codigo(f)?,
+        };
+        let con_alfa =
+            matches!(f, Formato::Argb8888 | Formato::Abgr8888 | Formato::Argb2101010 | Formato::Abgr2101010);
+        let mezcla = match e.mezcla {
+            MezclaPlano::Premultiplicada if con_alfa => 1,
+            MezclaPlano::Recta if con_alfa => 2,
+            _ => 0,
+        };
+        if !nvdisplay && (e.alfa != 255 || mezcla != 0) {
+            return Err(Fallo::no_soportado("mezclar el plano superpuesto en este chip: va opaco"));
+        }
+        let o = e.origen.unwrap_or(Zona2d { x: 0, y: 0, ancho: b.ancho, alto: b.alto });
+        let dentro = |desde: u32, largo: u32, tope: u32| largo > 0 && desde.checked_add(largo).is_some_and(|f| f <= tope);
+        if !dentro(o.x, o.ancho, b.ancho) || !dentro(o.y, o.alto, b.alto) {
+            return Err(argumento("la zona del plano no está dentro de su superficie"));
+        }
+        let d = e.destino.unwrap_or(EnPantalla { x: 0, y: 0, ancho: modo.ancho, alto: modo.alto });
+        if (d.ancho, d.alto) != (o.ancho, o.alto) {
+            return Err(Fallo::no_soportado("escalar un plano superpuesto"));
+        }
+        if b.paso % 256 != 0 || b.direccion % 256 != 0 {
+            return Err(argumento("la imagen tiene que estar alineada a 256 bytes"));
+        }
+        let ycc = match e.colorimetria {
+            _ if !yuv => 0,
+            Colorimetria::Bt601 => 1,
+            Colorimetria::Bt709 => 2,
+            Colorimetria::Bt2020 if nvdisplay => 3,
+            Colorimetria::Bt2020 | Colorimetria::DciP3 => {
+                return Err(Fallo::no_soportado("esa colorimetría en un plano YCbCr"));
+            }
+            Colorimetria::Normal if b.alto < 720 => 1,
+            Colorimetria::Normal => 2,
+        };
+        let completo = yuv && e.rango_completo;
+        if completo && !nvdisplay {
+            return Err(Fallo::no_soportado("YCbCr de rango completo en un plano en este chip"));
+        }
+        // Lo que se ve: la parte del destino que cae en la pantalla.
+        let recorte = |desde: i32, largo: u32, tope: u32| {
+            let inicio = i64::from(desde).max(0);
+            let fin = (i64::from(desde) + i64::from(largo)).min(i64::from(tope));
+            (fin > inicio).then(|| (inicio as u32, (inicio - i64::from(desde)) as u32, (fin - inicio) as u32))
+        };
+        let (Some((x, saltado_x, mut ancho)), Some((y, saltado_y, alto))) =
+            (recorte(d.x, d.ancho, modo.ancho), recorte(d.y, d.alto, modo.alto))
+        else {
+            return Ok(None);
+        };
+        let mut origen_x = o.x + saltado_x;
+        if yuv {
+            // Los pares de puntos comparten color.
+            origen_x &= !1;
+            ancho &= !1;
+            if ancho == 0 {
+                return Ok(None);
+            }
+        }
+        let imagen = Imagen { direccion: b.direccion, ancho: b.ancho, alto: b.alto, paso: b.paso, formato: codigo };
+        let capa = Capa {
+            imagen,
+            origen: (origen_x, o.y + saltado_y),
+            posicion: (x, y),
+            tamano: (ancho, alto),
+            alfa: e.alfa,
+            mezcla,
+            ycc,
+            completo,
+        };
+        Ok(Some((e.bufer, capa)))
+    }
+
     /// Enciende (en `nuevas`) el conector `id` con `modo`.
     #[allow(clippy::too_many_arguments)]
     fn planear(&self, s: &mut Soporte<'_>, obra: &mut Obra, id: u32, pedido: &Encender) -> Result<u8, Fallo> {
@@ -670,6 +763,8 @@ impl Vista {
         let bits = self.bits_para(c, &salida, pedido.bits, leido.as_ref(), modo.reloj_khz);
         let color = self.color_para(pedido, senal, leido.as_ref(), bits)?;
         let previa = obra.nuevas[i].take().filter(|a| a.conector == id);
+        // Los planos se miden en la pantalla: con otro tamaño no valen.
+        let igual = previa.as_ref().is_some_and(|a| (a.modo.ancho, a.modo.alto) == (modo.ancho, modo.alto));
         obra.nuevas[i] = Some(Activa {
             conector: id,
             conexion: Conexion { salida, codificador, protocolo },
@@ -682,6 +777,7 @@ impl Vista {
             hdr: pedido.hdr,
             dp: None,
             imagen: previa.as_ref().and_then(|a| a.imagen),
+            superpuesto: previa.as_ref().filter(|_| igual).and_then(|a| a.superpuesto),
             cursor: previa.as_ref().and_then(|a| a.cursor),
             posicion: previa.as_ref().map_or((0, 0), |a| a.posicion),
             gama: previa.and_then(|a| a.gama),
@@ -702,6 +798,7 @@ impl Vista {
             soltar: 0,
             encender: 0,
             imagen: 0,
+            superpuesto: 0,
             cursor: 0,
             color: 0,
         };
@@ -751,8 +848,18 @@ impl Vista {
                         activa.imagen = None;
                         obra.imagen |= 1 << h;
                     }
+                    (ClasePlano::Superpuesto(0), estado) => {
+                        if estado.is_some() && !self.canales.admite_superpuesto(h) {
+                            return Err(Fallo::no_soportado("un plano superpuesto en esta cabeza"));
+                        }
+                        activa.superpuesto = match estado {
+                            Some(e) => self.capa_de(e, &activa.modo, bufers)?,
+                            None => None,
+                        };
+                        obra.superpuesto |= 1 << h;
+                    }
                     (ClasePlano::Superpuesto(_), Some(_)) => {
-                        return Err(Fallo::no_soportado("planos superpuestos"));
+                        return Err(Fallo::no_soportado("más de un plano superpuesto por pantalla"));
                     }
                     (ClasePlano::Superpuesto(_), None) => {}
                 }
@@ -832,6 +939,10 @@ impl Vista {
             }
             self.canales.imagen(s.regs, h, None)?;
             self.canales.puntero(s.regs, h, None)?;
+            if self.activas[i].as_ref().is_some_and(|a| a.superpuesto.is_some()) {
+                self.canales.superpuesto(s.regs, h, None)?;
+                self.canales.reservar_superpuesto(s.regs, h, false)?;
+            }
             if c.salida.tipo == TipoSalida::Analogica {
                 self.canales.salida_analogica(s.regs, c.codificador.id, 0)?;
             } else {
@@ -971,6 +1082,9 @@ impl Vista {
             self.preparar_salida(s, h, &mut a)?;
             self.canales.tabla(s.regs, h, &|n| curva(a.gama.as_ref(), n))?;
             self.canales.modo(s.regs, h, &a.tiempos, Color { bits: a.bits, ..a.color })?;
+            if a.superpuesto.is_some() {
+                self.canales.reservar_superpuesto(s.regs, h, true)?;
+            }
             self.canales.imagen(s.regs, h, a.imagen.as_ref().map(|x| &x.1))?;
             let c = a.conexion;
             if c.salida.tipo == TipoSalida::Analogica {
@@ -991,6 +1105,9 @@ impl Vista {
             let Some(a) = obra.nuevas[i].clone() else { continue };
             self.activas[i] = Some(a.clone());
             self.tocadas |= 1 << h;
+            if let Some((_, capa)) = &a.superpuesto {
+                self.canales.superpuesto(s.regs, h, Some(capa))?;
+            }
             self.completar(s, h, &a)?;
         }
         Ok(())
@@ -1048,12 +1165,17 @@ impl Vista {
                 self.canales.imagen(s.regs, h, a.imagen.as_ref().map(|x| &x.1))?;
                 tocadas |= bit;
             }
+            if obra.superpuesto & bit != 0 && !encendida {
+                self.cambiar_superpuesto(s, h, a.superpuesto.map(|x| x.1))?;
+                tocadas |= bit;
+            }
             if obra.cursor & bit != 0 || (encendida && a.cursor.is_some()) {
                 self.cargar_puntero(s, h, a.cursor, bufers)?;
                 tocadas |= bit;
             }
             if let Some(vieja) = self.activas[i].as_mut() {
                 vieja.imagen = a.imagen;
+                vieja.superpuesto = a.superpuesto;
                 vieja.gama = a.gama;
                 vieja.cursor = a.cursor;
             }
@@ -1061,17 +1183,39 @@ impl Vista {
         }
         if tocadas != 0 {
             if en_vsync {
-                let generacion = self.canales.generacion;
-                let recursos = self.canales.recursos;
-                let cambio = Cambio::default();
-                self.canales
-                    .aplicar(s.regs, tocadas, &mut |p| supervisor::paso(s, generacion, &recursos, &cambio, p))?;
+                self.aplicar_nucleo(s, tocadas)?;
                 for h in (0..4u8).filter(|h| tocadas & (1 << h) != 0) {
                     self.esperar_vsync(s, h)?;
                 }
             } else {
                 self.canales.lanzar(s.regs, tocadas)?;
             }
+        }
+        Ok(())
+    }
+
+    /// Aplica lo que haya en el canal del núcleo, fuera de un cambio de modo.
+    fn aplicar_nucleo(&mut self, s: &mut Soporte<'_>, cabezas: u8) -> Result<(), Fallo> {
+        let generacion = self.canales.generacion;
+        let recursos = self.canales.recursos;
+        let cambio = Cambio::default();
+        self.canales.aplicar(s.regs, cabezas, &mut |p| supervisor::paso(s, generacion, &recursos, &cambio, p))
+    }
+
+    /// Pone, mueve o quita el plano superpuesto de una cabeza encendida. En EVO
+    /// el núcleo lo reserva antes de usarlo y lo suelta después.
+    fn cambiar_superpuesto(&mut self, s: &mut Soporte<'_>, h: u8, capa: Option<Capa>) -> Result<(), Fallo> {
+        let antes = self.activas[usize::from(h)].as_ref().is_some_and(|a| a.superpuesto.is_some());
+        let evo = self.canales.generacion != Generacion::NvDisplay;
+        if evo && !antes && capa.is_some() {
+            self.canales.reservar_superpuesto(s.regs, h, true)?;
+            self.aplicar_nucleo(s, 1 << h)?;
+        }
+        self.canales.superpuesto(s.regs, h, capa.as_ref())?;
+        if evo && antes && capa.is_none() {
+            self.esperar_vsync(s, h)?;
+            self.canales.reservar_superpuesto(s.regs, h, false)?;
+            self.aplicar_nucleo(s, 1 << h)?;
         }
         Ok(())
     }
@@ -1106,6 +1250,7 @@ impl Vista {
                     & (soltar | encender),
                 encender: 0,
                 imagen: 0,
+                superpuesto: 0,
                 cursor: 0,
                 color: 0,
             };
@@ -1224,7 +1369,8 @@ impl Vista {
         if tocadas == 0 {
             return fallos;
         }
-        let mut obra = Obra { nuevas: self.activas.clone(), soltar: 0, encender: 0, imagen: 0, cursor: 0, color: 0 };
+        let nuevas = self.activas.clone();
+        let mut obra = Obra { nuevas, soltar: 0, encender: 0, imagen: 0, superpuesto: 0, cursor: 0, color: 0 };
         for h in 0..4u8 {
             let i = usize::from(h);
             let bit = 1u8 << h;
@@ -1264,6 +1410,7 @@ impl Vista {
                 hdr: None,
                 dp: None,
                 imagen: Some((0, imagen)),
+                superpuesto: None,
                 cursor: None,
                 posicion: (0, 0),
                 gama: None,

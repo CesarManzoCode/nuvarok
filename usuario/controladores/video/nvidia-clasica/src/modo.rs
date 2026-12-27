@@ -127,6 +127,25 @@ pub mod formato {
     pub const A2B10G10R10: u32 = 0xd1;
 }
 
+/// Un plano superpuesto ya recortado a la pantalla.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Capa {
+    /// La superficie entera.
+    pub imagen: Imagen,
+    /// Dónde empieza lo que se muestra, en la superficie.
+    pub origen: (u32, u32),
+    /// Dónde va en la pantalla y cuánto mide (sin escalar).
+    pub posicion: (u32, u32),
+    pub tamano: (u32, u32),
+    /// Opacidad del plano, y qué hace con el alfa de los píxeles: 0 nada, 1
+    /// está premultiplicado, 2 es recto. Las dos cosas solo en NVDisplay.
+    pub alfa: u8,
+    pub mezcla: u8,
+    /// Matriz de YCbCr (0: RGB; 1 BT.601, 2 BT.709, 3 BT.2020) y rango completo.
+    pub ycc: u8,
+    pub completo: bool,
+}
+
 /// Lo que se sabe de cada cabeza: sus búferes propios de color y puntero.
 struct Cabeza {
     /// Dos tablas de color, que se turnan.
@@ -150,6 +169,11 @@ pub struct Canales {
     nucleo: Anillo,
     ventanas: Vec<Anillo>,
     pub cursores: Vec<Cursor>,
+    /// El canal del plano superpuesto de cada cabeza (en NVDisplay, la segunda
+    /// ventana) y el que lo coloca.
+    superpuestos: Vec<Anillo>,
+    posiciones_evo: Vec<Cursor>,
+    posiciones_nvd: Vec<Anillo>,
     cabezas: Vec<Cabeza>,
     /// Palabra donde el canal del núcleo dice que terminó.
     aviso: u64,
@@ -166,12 +190,20 @@ impl Canales {
         let cuantas = recursos.cabezas().map(|h| usize::from(h) + 1).max().unwrap_or(0);
         let mut ventanas = Vec::new();
         let mut cursores = Vec::new();
+        let mut superpuestos = Vec::new();
+        let mut posiciones_evo = Vec::new();
+        let mut posiciones_nvd = Vec::new();
         let mut cabezas = Vec::new();
         for h in 0..cuantas as u8 {
             if generacion == Generacion::NvDisplay {
                 ventanas.push(Anillo::nuevo(regs, vram, generacion, Clase::Ventana(h * 2))?);
+                superpuestos.push(Anillo::nuevo(regs, vram, generacion, Clase::Ventana(h * 2 + 1))?);
+                posiciones_nvd.push(Anillo::nuevo(regs, vram, generacion, Clase::Posicion(h * 2 + 1))?);
+            } else {
+                superpuestos.push(Anillo::nuevo(regs, vram, generacion, Clase::Superpuesto(h))?);
+                posiciones_evo.push(Cursor::nuevo(generacion, Clase::PosicionSuperpuesto(h)));
             }
-            cursores.push(Cursor::nuevo(generacion, h));
+            cursores.push(Cursor::nuevo(generacion, Clase::Cursor(h)));
             let tabla = (ENTRADAS_TABLA as u64 * 8 + 0xfff) & !0xfff;
             let lado = u64::from(PUNTERO_MAXIMO);
             let puntero = lado * lado * 4;
@@ -182,7 +214,20 @@ impl Canales {
                 puntero: 0,
             });
         }
-        Ok(Canales { generacion, recursos, instancia, nucleo, ventanas, cursores, cabezas, aviso, abiertos: false })
+        Ok(Canales {
+            generacion,
+            recursos,
+            instancia,
+            nucleo,
+            ventanas,
+            cursores,
+            superpuestos,
+            posiciones_evo,
+            posiciones_nvd,
+            cabezas,
+            aviso,
+            abiertos: false,
+        })
     }
 
     /// Después de que la VRAM perdió su contenido (suspender): vuelve a armar
@@ -190,7 +235,7 @@ impl Canales {
     pub fn rehacer(&mut self, regs: &Registros) {
         self.instancia.reiniciar(regs);
         self.nucleo.reiniciar(regs);
-        for v in &mut self.ventanas {
+        for v in self.ventanas.iter_mut().chain(&mut self.superpuestos).chain(&mut self.posiciones_nvd) {
             v.reiniciar(regs);
         }
         mem::rellenar(regs, self.aviso, 0x1000, 0);
@@ -214,7 +259,7 @@ impl Canales {
         self.instancia.atar(regs, Clase::Nucleo, asa::AVISOS, avisos)?;
         self.instancia.atar(regs, Clase::Nucleo, asa::DATOS, datos)?;
         self.instancia.atar(regs, Clase::Nucleo, asa::IMAGEN, imagen)?;
-        for v in &self.ventanas {
+        for v in self.ventanas.iter().chain(&self.superpuestos) {
             self.instancia.atar(regs, v.clase, asa::IMAGEN, imagen)?;
         }
         mem::asentar(regs)?;
@@ -251,12 +296,12 @@ impl Canales {
         if !self.abiertos {
             return fallos;
         }
-        for c in &mut self.cursores {
+        for c in self.cursores.iter_mut().chain(&mut self.posiciones_evo) {
             if let Err(f) = c.cerrar(regs) {
                 fallos.push(f);
             }
         }
-        for v in &mut self.ventanas {
+        for v in self.ventanas.iter_mut().chain(&mut self.superpuestos).chain(&mut self.posiciones_nvd) {
             if let Err(f) = v.cerrar(regs) {
                 fallos.push(f);
             }
@@ -272,7 +317,8 @@ impl Canales {
     /// Los canales y sus punteros, para un fallo.
     pub fn describir(&self, regs: &Registros) -> String {
         let mut lineas = Vec::from([self.nucleo.describir(regs)]);
-        lineas.extend(self.ventanas.iter().filter(|v| v.abierto()).map(|v| v.describir(regs)));
+        let otros = self.ventanas.iter().chain(&self.superpuestos).chain(&self.posiciones_nvd);
+        lineas.extend(otros.filter(|v| v.abierto()).map(|v| v.describir(regs)));
         lineas.join("; ")
     }
 
@@ -495,6 +541,106 @@ impl Canales {
             return Err(Fallo::no_soportado("una salida analógica en este chip"));
         }
         self.nucleo.metodo(regs, 0x180 + u32::from(dac) * 0x20, &[u32::from(cabezas)])
+    }
+
+    // --- El plano superpuesto -------------------------------------------------------------
+
+    /// Si en la cabeza `h` se puede poner un plano superpuesto.
+    pub fn admite_superpuesto(&self, h: u8) -> bool {
+        match self.generacion {
+            Generacion::NvDisplay => h < 4 && self.recursos.ventanas & (1 << (h * 2 + 1)) != 0,
+            _ => usize::from(h) < self.superpuestos.len(),
+        }
+    }
+
+    /// Reserva (o suelta) en la cabeza lo que pide el plano superpuesto de EVO;
+    /// entra con el próximo `aplicar`. En NVDisplay no hace falta.
+    pub fn reservar_superpuesto(&mut self, regs: &Registros, h: u8, si: bool) -> Result<(), Fallo> {
+        if self.generacion == Generacion::NvDisplay {
+            return Ok(());
+        }
+        // Utilizable, hasta 32 bits, sin tabla propia.
+        self.nucleo.metodo(regs, 0x4d4 + u32::from(h) * 0x300, &[if si { 0x301 } else { 0x100 }])
+    }
+
+    /// Pone el plano superpuesto de la cabeza `h`, o lo quita. Entra en el
+    /// blanqueo que viene.
+    pub fn superpuesto(&mut self, regs: &Registros, h: u8, capa: Option<&Capa>) -> Result<(), Fallo> {
+        let n = usize::from(h);
+        let sin_canal = || Fallo::protocolo(format!("la cabeza {h} no tiene plano superpuesto"));
+        let canal = self.superpuestos.get_mut(n).ok_or_else(sin_canal)?;
+        if capa.is_none() && !canal.abierto() {
+            return Ok(());
+        }
+        canal.abrir(regs)?;
+        match self.generacion {
+            Generacion::NvDisplay => {
+                let Some(c) = capa else {
+                    canal.metodo(regs, 0x240, &[0])?;
+                    canal.metodo(regs, 0x370, &[0, 0])?;
+                    canal.metodo(regs, 0x200, &[1])?;
+                    return canal.lanzar(regs);
+                };
+                let posicion = self.posiciones_nvd.get_mut(n).ok_or_else(sin_canal)?;
+                posicion.abrir(regs)?;
+                let i = &c.imagen;
+                let tamano = c.tamano.0 | c.tamano.1 << 16;
+                // En RGB el rango pasa tal cual; en YCbCr se dice cuál es.
+                let rango = match (c.ycc, c.completo) {
+                    (0, _) => 0,
+                    (_, false) => 1,
+                    (_, true) => 2,
+                };
+                let parametros = i.formato | u32::from(c.ycc) << 8 | rango << 12;
+                // Factores de mezcla del color: cuánto del plano y cuánto de
+                // lo de abajo (K1 es la opacidad).
+                let (de_este, de_abajo) = match c.mezcla {
+                    1 => (2, 7),
+                    2 => (5, 7),
+                    _ => (2, 4),
+                };
+                let factores = de_este | de_este << 4 | de_abajo << 8 | de_abajo << 12;
+                canal.metodo(regs, 0x308, &[1])?;
+                canal.metodo(regs, 0x224, &[i.ancho | i.alto << 16, 1 << 4, parametros, i.paso >> 6])?;
+                canal.metodo(regs, 0x240, &[asa::IMAGEN])?;
+                canal.metodo(regs, 0x260, &[(i.direccion >> 8) as u32])?;
+                canal.metodo(regs, 0x290, &[c.origen.0 | c.origen.1 << 16])?;
+                canal.metodo(regs, 0x298, &[tamano])?;
+                canal.metodo(regs, 0x2a4, &[tamano])?;
+                // Profundidad 254: encima del primario (255).
+                canal.metodo(regs, 0x2ec, &[254 << 4, u32::from(c.alfa), factores])?;
+                canal.metodo(regs, 0x2f8, &[0xffff_0000; 4])?;
+                // La posición y la imagen entran a la vez.
+                posicion.metodo(regs, 0x208, &[c.posicion.0 | c.posicion.1 << 16])?;
+                posicion.metodo(regs, 0x200, &[1 | 1 << 1])?;
+                canal.metodo(regs, 0x370, &[0, 0])?;
+                canal.metodo(regs, 0x200, &[1 | 1 << 12])?;
+                canal.lanzar(regs)?;
+                posicion.lanzar(regs)
+            }
+            _ => {
+                let Some(c) = capa else {
+                    canal.metodo(regs, 0xc0, &[0])?;
+                    canal.metodo(regs, 0x80, &[0])?;
+                    return canal.lanzar(regs);
+                };
+                let i = &c.imagen;
+                canal.metodo(regs, 0x84, &[0])?;
+                // Opaco: este plano no mezcla por alfa.
+                canal.metodo(regs, 0x100, &[2])?;
+                canal.metodo(regs, 0xc0, &[asa::IMAGEN])?;
+                canal.metodo(regs, 0xe0, &[c.origen.0 | c.origen.1 << 16, c.tamano.0 | c.tamano.1 << 16, c.tamano.0])?;
+                canal.metodo(regs, 0x400, &[(i.direccion >> 8) as u32])?;
+                let lineal = (i.paso >> 8) << 8 | 1 << 24;
+                canal.metodo(regs, 0x408, &[i.ancho | i.alto << 16, lineal, i.formato << 8 | u32::from(c.ycc)])?;
+                canal.metodo(regs, 0x80, &[0])?;
+                canal.lanzar(regs)?;
+                let posicion = self.posiciones_evo.get_mut(n).ok_or_else(sin_canal)?;
+                posicion.abrir(regs)?;
+                posicion.mover(regs, c.posicion.0 as i32, c.posicion.1 as i32);
+                Ok(())
+            }
+        }
     }
 
     // --- Aplicar --------------------------------------------------------------------------

@@ -38,7 +38,7 @@ const LADO_MAXIMO: u32 = 16384;
 const LIMPIEZA: usize = 64 << 10;
 
 /// Los formatos que muestra la pantalla.
-const FORMATOS: [Formato; 9] = [
+const FORMATOS: [Formato; 11] = [
     Formato::Xrgb8888,
     Formato::Argb8888,
     Formato::Xbgr8888,
@@ -48,6 +48,9 @@ const FORMATOS: [Formato; 9] = [
     Formato::Argb2101010,
     Formato::Xbgr2101010,
     Formato::Abgr2101010,
+    // Los dos, solo en el plano superpuesto.
+    Formato::Yuyv,
+    Formato::Uyvy,
 ];
 
 /// Lo que cada búfer tiene reservado.
@@ -423,7 +426,7 @@ impl ControladorVideo for Nvidia {
         let generacion = self.vista.canales.generacion;
         Capacidades {
             pantallas: self.vista.canales.recursos.cabezas().count() as u32,
-            superpuestos: 0,
+            superpuestos: 1,
             cursor: Some((PUNTERO_MAXIMO, PUNTERO_MAXIMO)),
             lado_maximo: LADO_MAXIMO,
             formatos: FORMATOS.to_vec(),

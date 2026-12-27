@@ -40,6 +40,10 @@ pub enum Clase {
     Posicion(u8),
     /// El puntero de la cabeza `n`.
     Cursor(u8),
+    /// El plano superpuesto de la cabeza `n` en EVO (clase 917E).
+    Superpuesto(u8),
+    /// La posición de ese plano (clase 917B).
+    PosicionSuperpuesto(u8),
 }
 
 /// La numeración de canales de cada generación.
@@ -71,6 +75,9 @@ impl Generacion {
             (Generacion::NvDisplay, Clase::Cursor(c)) => (73 + usize::from(c), 73 + usize::from(c)),
             (Generacion::EvoPascal, Clase::Cursor(c)) => (13 + usize::from(c), 17 + usize::from(c)),
             (_, Clase::Cursor(c)) => (13 + usize::from(c), 13 + usize::from(c)),
+            (_, Clase::Superpuesto(c)) => (5 + usize::from(c), 5 + usize::from(c)),
+            (Generacion::EvoPascal, Clase::PosicionSuperpuesto(c)) => (9 + usize::from(c), 13 + usize::from(c)),
+            (_, Clase::PosicionSuperpuesto(c)) => (9 + usize::from(c), 9 + usize::from(c)),
             // Las capas base de EVO; el módulo no las usa.
             (_, Clase::Ventana(i) | Clase::Posicion(i)) => (1 + usize::from(i), 1 + usize::from(i)),
         }
@@ -403,20 +410,21 @@ impl Anillo {
     }
 }
 
-/// El canal del puntero de una cabeza: se maneja escribiendo sus registros.
+/// Un canal que solo coloca (el puntero, o el plano superpuesto de EVO): se
+/// maneja escribiendo sus registros.
 pub struct Cursor {
     generacion: Generacion,
-    cabeza: u8,
+    clase: Clase,
     abierto: bool,
 }
 
 impl Cursor {
-    pub fn nuevo(generacion: Generacion, cabeza: u8) -> Cursor {
-        Cursor { generacion, cabeza, abierto: false }
+    pub fn nuevo(generacion: Generacion, clase: Clase) -> Cursor {
+        Cursor { generacion, clase, abierto: false }
     }
 
     fn clase(&self) -> Clase {
-        Clase::Cursor(self.cabeza)
+        self.clase
     }
 
     fn registro_control(&self) -> usize {
