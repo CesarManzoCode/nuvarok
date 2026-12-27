@@ -18,7 +18,7 @@ zonas_protegidas:
 # buses
 
 Servicio de los buses del equipo que no son PCI ni USB (`buses.elf`): I²C, SMBus, SPI,
-GPIO, serie, SDIO, virtio y VMBus. Carga sus módulos (familia `buses` de
+GPIO, serie, SDIO, virtio, VMBus, Xen y los servicios de la máquina anfitriona. Carga sus módulos (familia `buses` de
 [controlador](controlador.md)), publica lo que cuelga de cada uno en el
 [administrador](administrador.md) y atiende por ellos al AML. Aloja además la familia
 `periferico`: puertos serie y paralelo, lectores de tarjetas y de NFC, llaves FIDO y aparatos
@@ -56,6 +56,8 @@ familias (`Cuando::ConAparato` en [anfitrion](anfitrion.md)). Pide los recursos 
 | controlador GPIO | `gpio:` y su ruta del ACPI, o la suya | `gpio/controlador` |
 | puerto serie sin nada | `serie:<controlador>/<lugar>` | `serie/puerto` |
 | función SDIO, virtio, VMBus | `sdio:`, `virtio:`, `vmbus:` | sus identificadores |
+| aparato de Xen (`Ofrecido::Xen`) | `xen:<controlador>/<lugar>` | `xen/<tipo>` |
+| servicio del anfitrión (`Ofrecido::Anfitrion`) | `anfitrion:<controlador>/<lugar>` | `anfitrion/<tipo>` |
 | memoria SPD | `i2c:<controlador>/<lugar>/<dirección>` | `i2c/spd5118`, `i2c/ee1004`, `i2c/spd` |
 | sensor de una DDR3 o DDR4, y luces ENE, del SMBus del chipset | igual | `i2c/jc42`, `i2c/ene-rgb` |
 

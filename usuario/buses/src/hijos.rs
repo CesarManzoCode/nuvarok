@@ -32,6 +32,7 @@ use controlador::buses::serie::{ModoSerie, Paridad, PuertoSerie};
 use controlador::buses::spi::{BusSpi, ModoSpi};
 use controlador::buses::virtio::AparatoVirtio;
 use controlador::buses::vmbus::CanalVmbus;
+use controlador::buses::anfitrion::CanalAnfitrion;
 use controlador::buses::xen::AparatoXen;
 use controlador::remoto::acpi::{Local, SinGpio, candidatas, normal};
 use controlador::remoto::{self, Compuerta, Lector, Llegada, Prestado, Salida, Servidor};
@@ -69,6 +70,7 @@ pub(crate) enum Cosa {
     Virtio(Prestado<Box<dyn AparatoVirtio>>),
     Vmbus(Prestado<Box<dyn CanalVmbus>>),
     Xen(Prestado<Box<dyn AparatoXen>>),
+    Anfitrion(Prestado<Box<dyn CanalAnfitrion>>),
 }
 
 /// Un controlador en marcha, para el hilo.
@@ -498,6 +500,11 @@ impl Hilo {
                 let id = Identidad::otro(controlador::buses::xen::BUS, &[tipo.as_str()]);
                 (BusAparato::Otro(controlador::buses::xen::BUS), id, format!("xen:{}", de), "xen")
             }
+            Cosa::Anfitrion(c) => {
+                let tipo = c.tomar().tipo();
+                let id = Identidad::otro(controlador::buses::anfitrion::BUS, &[tipo.as_str()]);
+                (BusAparato::Otro(controlador::buses::anfitrion::BUS), id, format!("anfitrion:{}", de), "anfitrion")
+            }
         };
         let que = AparatoPublicado { padre: entrada.direccion, ..AparatoPublicado::nuevo(bus, identidad, &ruta, nombre) };
         let entregable = match cosa {
@@ -779,6 +786,9 @@ impl Hilo {
             Entregable::Otra(Cosa::Virtio(a)) => (String::from("virtio"), Box::new(remoto::virtio::Atendido::nuevo(Arc::clone(a)))),
             Entregable::Otra(Cosa::Vmbus(c)) => (String::from("vmbus"), Box::new(remoto::vmbus::Atendido::nuevo(Arc::clone(c)))),
             Entregable::Otra(Cosa::Xen(a)) => (String::from("xen"), Box::new(remoto::xen::Atendido::nuevo(Arc::clone(a)))),
+            Entregable::Otra(Cosa::Anfitrion(c)) => {
+                (String::from("anfitrion"), Box::new(remoto::anfitrion::Atendido::nuevo(Arc::clone(c))))
+            }
             Entregable::Otra(_) => return Err(Fallo::protocolo("una publicación sin su aparato")),
         };
         let servidor = Box::new(Encendido { dentro, aparato: acpi_encender });

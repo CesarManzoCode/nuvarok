@@ -156,6 +156,7 @@ fn compartir(o: Ofrecido) -> Cosa {
         Ofrecido::Virtio(a) => Cosa::Virtio(Arc::new(Mutex::new(a))),
         Ofrecido::Vmbus(c) => Cosa::Vmbus(Arc::new(Mutex::new(c))),
         Ofrecido::Xen(a) => Cosa::Xen(Arc::new(Mutex::new(a))),
+        Ofrecido::Anfitrion(c) => Cosa::Anfitrion(Arc::new(Mutex::new(c))),
     }
 }
 
