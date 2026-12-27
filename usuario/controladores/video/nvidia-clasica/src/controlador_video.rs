@@ -27,6 +27,7 @@ use crate::chip::{Chip, Familia};
 use crate::copias::{Copias, Extremo, Rectangulo};
 use crate::energia::{self, Guardia, Ventilador};
 use crate::mem::{self, Vram};
+use crate::vpr;
 use crate::modo::{Canales, PUNTERO_MAXIMO};
 use crate::motor::Recursos;
 use crate::soporte::Soporte;
@@ -102,7 +103,7 @@ macro_rules! soporte {
 }
 
 pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
-    let Contexto { aparato, avisos: _avisos, mut diario, .. } = contexto;
+    let Contexto { aparato, avisos: _avisos, firmware, mut diario, .. } = contexto;
     let pci = aparato.pci()?;
     let regs = Registros::bar(&pci, 0, 0x100_0000)?;
     pci.bus_maestro(true).map_err(|e| Fallo::sistema("AparatoBusMaestro", e))?;
@@ -118,6 +119,13 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
         if energia::arrancar(&mut s)? {
             diario.anotar("la placa no estaba en marcha: se corrieron los guiones del VBIOS");
         }
+    }
+    // Antes de usar la VRAM. Sin abrirla, lo que caiga en la parte cerrada
+    // falla: se dice y se sigue.
+    match vpr::abrir(&regs, &chip, &firmware) {
+        Ok(true) => diario.anotar("la memoria protegida (VPR) se abrió"),
+        Ok(false) => {}
+        Err(f) => diario.avisar(format!("parte de la VRAM sigue cerrada: {}", f.texto)),
     }
     let (bar1, largo) = pci.bar(1).map_err(|e| Fallo::sistema("AparatoBar(1)", e))?;
     let bar1 = bar1.ok_or_else(|| Fallo::protocolo("el BAR1 no es de memoria"))?;

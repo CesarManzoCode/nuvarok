@@ -36,6 +36,7 @@ mod sor;
 mod soporte;
 mod supervisor;
 mod vista;
+mod vpr;
 
 use controlador::Regla;
 use controlador::familias::video::Video;
@@ -59,6 +60,13 @@ controlador::modulo! {
         0x1640, 0x1700, 0x1740, 0x1780, 0x17c0, 0x1b00, 0x1b40, 0x1b80, 0x1bc0, 0x1c00, 0x1c40, 0x1c80, 0x1cc0,
         0x1d00, 0x1d40, 0x1d80, 0x1dc0,
     ),
-    firmware: &[],
+    firmware: &[
+        "nvidia/gp102/nvdec/scrubber.bin",
+        "nvidia/gp104/nvdec/scrubber.bin",
+        "nvidia/gp106/nvdec/scrubber.bin",
+        "nvidia/gp107/nvdec/scrubber.bin",
+        "nvidia/gp108/nvdec/scrubber.bin",
+        "nvidia/gv100/nvdec/scrubber.bin",
+    ],
     iniciar: controlador_video::iniciar,
 }
