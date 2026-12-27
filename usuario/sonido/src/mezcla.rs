@@ -1,4 +1,4 @@
-//! La mezcla: cada salida con flujos abiertos tiene un flujo del controlador
+//! La mezcla: cada salida con flujos abiertos tiene un flujo de su tarjeta
 //! en el formato del aparato, y en él se suman los flujos de los clientes,
 //! cada uno convertido (bits, canales, frecuencia) y con su volumen.
 //!
@@ -13,17 +13,16 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use biblioteca as nv;
+use controlador::fallo::{Causa, Fallo as FalloControlador};
+use controlador::familias::sonido::{
+    Destino, Enlace, EnlaceDigital, FlujoAbierto, Formato, Modo, OrdenCanales, PedidoFlujo, Sentido, TipoPunto,
+};
 use nv::Error;
 use nv::tiempo::{Duracion, Instante};
-use sonido::{FRECUENCIAS, FormatoPcm, MAX_BYTES_ESCRITURA, PREDETERMINADA, PROFUNDIDADES, tipo_salida};
+use sonido::{FRECUENCIAS, FormatoPcm, MAX_BYTES_ESCRITURA, PREDETERMINADA, PROFUNDIDADES};
 
-use crate::amd;
 use crate::conversion::{Convertidor, codificar, ganancia, saturar};
 use crate::fallo::Fallo;
-use crate::flujo::{FlujoHw, formato_hda};
-use crate::hdmi;
-use crate::registros::*;
-use crate::ruta;
 use crate::servicio::Servicio;
 
 /// Cuánto va la mezcla por delante del DMA.
@@ -34,18 +33,26 @@ const MINIMO_MS: u64 = 20;
 const PREPARAR_MS: u64 = 20;
 /// Sin nada que sonar este tiempo, el DMA se detiene.
 const OCIOSA_MS: u64 = 500;
-/// Lo que el FIFO del controlador todavía tiene cuando la posición pasa.
-const MARGEN_FIFO_MS: u64 = 5;
 /// Lo que se guarda de cada cliente sin mezclar.
 const COLA_MS: u64 = 200;
 
 pub struct Mezcla {
     pub salida: usize,
-    pub ctl: usize,
-    pub hw: FlujoHw,
+    pub tarjeta: usize,
+    pub codec: Option<usize>,
+    pub punto: u32,
+    /// El flujo de la tarjeta y cómo lo recibe el códec.
+    pub flujo: u32,
+    pub enlace: Enlace,
     /// El formato del aparato.
     pub formato: FormatoPcm,
+    /// Los amplificadores sueltos van con ella (es un altavoz).
+    pub altavoz: bool,
+    adelanto_ms: u64,
+    /// Lo que tarda en sonar lo que ya pasó por el aparato.
+    margen_us: u64,
     ociosa_desde: Option<Instante>,
+    pub corriendo: bool,
 }
 
 /// Un flujo de salida de un cliente.
@@ -178,105 +185,198 @@ pub fn elegir_bits(mascara: u32) -> Option<u32> {
         .find(|b| PROFUNDIDADES.iter().position(|p| p == b).is_some_and(|i| mascara & (1 << i) != 0))
 }
 
+/// El modo para un cliente de `pedidos` canales: los del flujo si se puede, y
+/// si no los que más se acerquen.
+pub fn elegir_modo(modos: &[Modo], pedidos: u32) -> Option<Modo> {
+    let preferidos = match pedidos {
+        0..=2 => [2, 2, 2],
+        3..=6 => [6, 2, 2],
+        _ => [8, 6, 2],
+    };
+    preferidos
+        .into_iter()
+        .find_map(|c| modos.iter().find(|m| m.canales == c && m.frecuencias != 0))
+        .or_else(|| modos.iter().filter(|m| m.canales <= pedidos.max(2) && m.frecuencias != 0).max_by_key(|m| m.canales))
+        .or_else(|| modos.first())
+        .copied()
+}
+
 impl Servicio {
     pub fn mezcla_de(&self, salida: usize) -> Option<usize> {
         self.mezclas.iter().position(|m| m.salida == salida)
     }
 
-    pub fn es_hdmi(&self, salida: usize) -> bool {
-        matches!(self.salidas[salida].tipo, tipo_salida::HDMI | tipo_salida::DISPLAYPORT)
+    /// Lo de `modos` que además admite el enlace entre la tarjeta y el códec.
+    pub fn modos_por_el_enlace(&self, ci: usize, codec: Option<usize>, sentido: Sentido, modos: &[Modo]) -> Vec<Modo> {
+        let enlace = codec
+            .and_then(|k| Some((self.tarjetas.get(ci)?, k)))
+            .and_then(|(t, k)| Some(t.mando()?.modos_enlace(t.codecs.get(k)?.as_ref()?.puerto, sentido)))
+            .unwrap_or_default();
+        if enlace.is_empty() {
+            return modos.to_vec();
+        }
+        modos
+            .iter()
+            .filter_map(|m| {
+                let e = enlace.iter().find(|e| e.canales == m.canales)?;
+                let comun = Modo {
+                    canales: m.canales,
+                    frecuencias: m.frecuencias & e.frecuencias,
+                    profundidades: m.profundidades & e.profundidades,
+                };
+                (comun.frecuencias != 0 && comun.profundidades != 0).then_some(comun)
+            })
+            .collect()
     }
 
     /// El formato en el que se abre el aparato de una salida para un cliente
     /// que pide `pedido`.
     fn formato_de_aparato(&self, si: usize, pedido: FormatoPcm) -> Result<FormatoPcm, Fallo> {
         let s = &self.salidas[si];
-        let caps = self.capacidades(s);
         let sin = |que: &str| {
+            let (canales, frecuencias, profundidades) = s.capacidades();
             Fallo::nuevo(
                 Error::NoSoportado,
                 format!(
                     "la salida «{}» no tiene {} que sirva (canales {}, frecuencias {:#05x}, profundidades {:#04x}){}{}",
                     s.nombre,
                     que,
-                    caps.canales,
-                    caps.frecuencias,
-                    caps.profundidades,
-                    if s.aviso.is_empty() { "" } else { ": " },
-                    s.aviso
+                    canales,
+                    frecuencias,
+                    profundidades,
+                    if s.punto.aviso.is_empty() { "" } else { ": " },
+                    s.punto.aviso
                 ),
             )
         };
-        let bits = elegir_bits(caps.profundidades).ok_or_else(|| sin("profundidad"))?;
-        if !self.es_hdmi(si) {
-            let canales = caps.canales.min(2);
-            let frecuencia = elegir_frecuencia(caps.frecuencias, pedido.frecuencia).ok_or_else(|| sin("frecuencia"))?;
-            return Ok(FormatoPcm { frecuencia, bits, canales });
-        }
-        let eld = s.eld.as_ref().ok_or_else(|| sin("monitor"))?;
-        let mas = match pedido.canales {
-            0..=2 => [2, 2, 2],
-            3..=6 => [6, 2, 2],
-            _ => [8, 6, 2],
-        };
-        let canales = mas
-            .into_iter()
-            .find(|&c| c <= caps.canales && eld.frecuencias(c) & caps.frecuencias != 0)
-            .ok_or_else(|| sin("cantidad de canales"))?;
-        let mascara = eld.frecuencias(canales) & caps.frecuencias;
-        // Las de la familia básica tal como vienen; las demás, a 48 kHz (las
-        // más altas piden multiplicar N en la gráfica).
-        let frecuencia = frecuencia_en(mascara, |f| f == pedido.frecuencia && f <= 48000)
-            .or_else(|| frecuencia_en(mascara, |f| f == 48000))
+        let modos = self.modos_por_el_enlace(s.tarjeta, s.codec, Sentido::Salida, &s.punto.modos);
+        let modo = elegir_modo(&modos, pedido.canales).ok_or_else(|| sin("formato"))?;
+        let bits = elegir_bits(modo.profundidades).ok_or_else(|| sin("profundidad"))?;
+        let tope = s.punto.tope_directo;
+        let mascara = modo.frecuencias;
+        // Hasta el tope tal como vienen; las más altas, al tope.
+        let directa = (tope != 0).then(|| {
+            frecuencia_en(mascara, |f| f == pedido.frecuencia && f <= tope).or_else(|| frecuencia_en(mascara, |f| f == tope))
+        });
+        let frecuencia = directa
+            .flatten()
             .or_else(|| elegir_frecuencia(mascara, pedido.frecuencia))
             .ok_or_else(|| sin("frecuencia"))?;
-        Ok(FormatoPcm { frecuencia, bits, canales })
+        Ok(FormatoPcm { frecuencia, bits, canales: modo.canales })
     }
 
-    /// Deja el conversor (y, en HDMI/DP, el pin) listos para el flujo
-    /// `etiqueta` en el formato dado, y comprueba que lo guardó.
-    pub fn configurar_salida(&mut self, si: usize, formato: FormatoPcm, etiqueta: u8) -> Result<(), Fallo> {
-        let (ci, cd, pin, conv, hdmi_dp) = {
-            let s = &self.salidas[si];
-            (s.ctl, s.codec, s.pin, s.ruta.conversor, self.es_hdmi(si))
-        };
-        let dp = self.salidas[si].eld.as_ref().is_some_and(|e| e.conexion == 1) || self.salidas[si].tipo == tipo_salida::DISPLAYPORT;
-        let codec = &self.codecs[cd].codec;
-        let d = codec.direccion;
-        let digital = codec.widget(conv).is_some_and(|w| w.es_digital());
-        let fmt = formato_hda(formato.frecuencia, formato.bits, formato.canales).ok_or_else(|| {
-            Fallo::nuevo(Error::NoSoportado, format!("{} Hz, {} bits, {} canales no tienen formato HDA", formato.frecuencia, formato.bits, formato.canales))
+    // --- Flujos de tarjeta ----------------------------------------------------------------------
+
+    /// Prepara el punto, arma un flujo detenido en su tarjeta y engancha el
+    /// códec. Devuelve el flujo y el volumen que quedó.
+    pub fn abrir_en_tarjeta(
+        &mut self,
+        ci: usize,
+        codec: Option<usize>,
+        punto: u32,
+        volumen: u32,
+        silencio: bool,
+        sentido: Sentido,
+        formato: FormatoPcm,
+    ) -> Result<(FlujoAbierto, Option<i32>), Fallo> {
+        self.ahorrar(ci, false);
+        let db = self.preparar_punto(ci, codec, punto, volumen, silencio).map_err(|f| {
+            Fallo::from(f).en(if sentido == Sentido::Salida { "armar la ruta de salida" } else { "armar la ruta de entrada" })
         })?;
-        let ctl = &mut self.controladores[ci];
-        let en = |f: Fallo| f.en(&format!("configurar el conversor {:#04x} del códec {}", conv, d));
-        ctl.v12(d, conv, V_FIJAR_POTENCIA, 0).map_err(en)?;
-        ctl.v4(d, conv, V4_FIJAR_FORMATO, u32::from(fmt)).map_err(en)?;
-        ctl.v12(d, conv, V_FIJAR_FLUJO_CANAL, u32::from(etiqueta) << 4).map_err(en)?;
-        if digital {
-            ctl.v12(d, conv, V_FIJAR_DIGITAL1, 0x01).map_err(en)?;
+        let destino = match codec {
+            Some(k) => Destino::Codec(
+                self.tarjetas[ci]
+                    .codecs
+                    .get(k)
+                    .and_then(|c| c.as_ref())
+                    .ok_or_else(|| Fallo::nuevo(Error::NoEncontrado, "el códec de ese punto ya no está"))?
+                    .puerto,
+            ),
+            None => Destino::Punto(punto),
+        };
+        let formato = Formato { frecuencia: formato.frecuencia, bits: formato.bits, canales: formato.canales };
+        let pedido = PedidoFlujo { sentido, formato, destino };
+        let tarjeta = self.tarjetas[ci]
+            .mando_mut()
+            .ok_or_else(|| Fallo::nuevo(Error::NoEncontrado, "el controlador de ese punto ya no está"))?;
+        let abierto = tarjeta.abrir_flujo(&pedido)?;
+        if let Err(f) = self.conectar_punto(ci, codec, punto, &abierto.enlace) {
+            if let Some(t) = self.tarjetas[ci].mando_mut() {
+                t.cerrar_flujo(abierto.flujo);
+            }
+            return Err(f.into());
         }
-        if hdmi_dp {
-            let ca = hdmi::asignacion(formato.canales).ok_or_else(|| {
-                Fallo::nuevo(Error::NoSoportado, format!("HDMI/DP: {} canales no tienen asignación de canales", formato.canales))
-            })?;
-            if amd::es_amd(codec) {
-                amd::configurar_audio(ctl, codec, pin, conv, formato.canales, ca).map_err(|f| en(f.en("audio HDMI/DP de AMD")))?;
-            } else {
-                hdmi::configurar_audio(ctl, d, pin, conv, formato.canales, dp).map_err(|f| en(f.en("audio HDMI/DP")))?;
+        Ok((abierto, db))
+    }
+
+    pub fn conectar_punto(&mut self, ci: usize, codec: Option<usize>, punto: u32, enlace: &Enlace) -> Result<(), FalloControlador> {
+        let Some(k) = codec else { return Ok(()) };
+        match self.tarjetas.get_mut(ci).and_then(|t| t.codec(k)) {
+            Some(c) => c.conectar(punto, enlace),
+            None => Err(FalloControlador::ausente("el códec de ese punto")),
+        }
+    }
+
+    /// Engancha los amplificadores de la tarjeta al flujo de un altavoz.
+    pub fn conectar_amplificadores(&mut self, ci: usize, enlace: &Enlace, volumen: u32, silencio: bool) {
+        let Some(t) = self.tarjetas.get_mut(ci) else { return };
+        let mut fallos = Vec::new();
+        for a in t.amplificadores() {
+            if let Err(f) = a.preparar(0, volumen, silencio).and_then(|_| a.conectar(0, enlace)) {
+                fallos.push(format!("no se pudo encender un amplificador: {}", f));
             }
         }
-        let lf = ctl.v12(d, conv, V_LEER_FLUJO_CANAL, 0).map_err(en)? & 0xff;
-        let ff = ctl.v4(d, conv, V4_LEER_FORMATO, 0).map_err(en)? & 0xffff;
-        if lf != u32::from(etiqueta) << 4 || ff != u32::from(fmt) {
-            return Err(en(Fallo::hardware(format!(
-                "no guardó lo escrito: flujo y canal {:#04x} (se escribió {:#04x}), formato {:#06x} (se escribió {:#06x})",
-                lf,
-                u32::from(etiqueta) << 4,
-                ff,
-                fmt
-            ))));
+        for f in fallos {
+            self.anotar_fallo(f);
         }
-        Ok(())
+    }
+
+    /// Cierra el flujo de la tarjeta, suelta el códec y, si la tarjeta quedó
+    /// sin flujos, le pide que ahorre.
+    pub fn cerrar_en_tarjeta(&mut self, ci: usize, codec: Option<usize>, punto: u32, flujo: u32, altavoz: bool) -> Result<(), Fallo> {
+        let Some(t) = self.tarjetas.get_mut(ci) else { return Ok(()) };
+        if let Some(m) = t.mando_mut() {
+            m.cerrar_flujo(flujo);
+        }
+        let mut errores = Vec::new();
+        if let Some(k) = codec
+            && let Some(c) = t.codec(k)
+            && let Err(f) = c.desconectar(punto)
+        {
+            errores.push(f);
+        }
+        if altavoz && !self.mezclas.iter().any(|m| m.tarjeta == ci && m.altavoz) {
+            errores.extend(t.amplificadores().filter_map(|a| a.desconectar(0).err()));
+        }
+        if !self.mezclas.iter().any(|m| m.tarjeta == ci) && !self.capturas.iter().any(|c| c.tarjeta == ci) {
+            self.ahorrar(ci, true);
+        }
+        let mut errores = errores.into_iter();
+        match errores.next() {
+            Some(primero) => Err(errores.fold(Fallo::from(primero), |a, b| Fallo::nuevo(a.error, format!("{}; {}", a.texto, b.texto)))),
+            None => Ok(()),
+        }
+    }
+
+    /// Le pide a la tarjeta y a sus códecs que ahorren energía, o que dejen de
+    /// hacerlo. No saber hacerlo no es un fallo.
+    pub fn ahorrar(&mut self, ci: usize, activo: bool) {
+        let Some(t) = self.tarjetas.get_mut(ci) else { return };
+        if t.ahorrando == activo {
+            return;
+        }
+        t.ahorrando = activo;
+        let mut fallos = Vec::new();
+        if let Some(m) = t.mando_mut() {
+            fallos.extend(m.fijar_ahorro(activo).err());
+        }
+        for c in t.codecs.iter_mut().flatten() {
+            fallos.extend(c.mando().and_then(|m| m.fijar_ahorro(activo).err()));
+        }
+        let nombre = t.nombre.clone();
+        for f in fallos.into_iter().filter(|f| f.causa != Causa::NoSoportado) {
+            self.anotar_fallo(format!("{}: ahorro de energía: {}", nombre, f));
+        }
     }
 
     /// La mezcla de la salida `si`, armándola si no la tiene.
@@ -284,44 +384,44 @@ impl Servicio {
         if let Some(i) = self.mezcla_de(si) {
             return Ok(i);
         }
-        let (ci, cd, conv, volumen, silencio) = {
-            let s = &self.salidas[si];
-            (s.ctl, s.codec, s.ruta.conversor, s.volumen, s.silencio)
-        };
-        if !self.salidas[si].utilizable {
-            return Err(Fallo::nuevo(Error::NoSoportado, format!("la salida «{}» no se puede usar: {}", self.salidas[si].nombre, self.salidas[si].aviso)));
+        let s = &self.salidas[si];
+        let (ci, codec, punto, volumen, silencio, recurso, latencia) =
+            (s.tarjeta, s.codec, s.punto.id, s.volumen, s.silencio, s.punto.recurso, s.punto.latencia_us);
+        let altavoz = s.punto.tipo == TipoPunto::Altavoz;
+        if !s.punto.utilizable {
+            return Err(Fallo::nuevo(Error::NoSoportado, format!("la salida «{}» no se puede usar: {}", s.nombre, s.punto.aviso)));
         }
-        if let Some(otra) = self.mezclas.iter().find(|m| {
-            let o = &self.salidas[m.salida];
-            o.ctl == ci && o.codec == cd && o.ruta.conversor == conv
-        }) {
+        if let Some(recurso) = recurso
+            && let Some(otra) = self.mezclas.iter().find(|m| {
+                let o = &self.salidas[m.salida];
+                o.tarjeta == ci && o.codec == codec && o.punto.recurso == Some(recurso)
+            })
+        {
             return Err(Fallo::nuevo(
                 Error::Ocupado,
-                format!("el conversor {:#04x} de la salida «{}» lo está usando la salida «{}»", conv, self.salidas[si].nombre, self.salidas[otra.salida].nombre),
+                format!("el conversor {:#04x} de la salida «{}» lo está usando la salida «{}»", recurso, s.nombre, self.salidas[otra.salida].nombre),
             ));
         }
         let formato = self.formato_de_aparato(si, pedido)?;
-        let ctl_ref = &self.controladores[ci];
-        let sd = (ctl_ref.iss..ctl_ref.iss + ctl_ref.oss)
-            .find(|n| !self.mezclas.iter().any(|m| m.ctl == ci && m.hw.sd == *n))
-            .ok_or_else(|| Fallo::nuevo(Error::SinRecursos, format!("el controlador {} tiene {} flujos de salida y todos están en uso", ctl_ref.nombre, ctl_ref.oss)))?;
-        let codec = &self.codecs[cd].codec;
-        let ctl = &mut self.controladores[ci];
-        let db = ruta::preparar_salida(ctl, codec, &self.salidas[si].ruta, volumen, silencio).map_err(|f| f.en("armar la ruta de salida"))?;
-        let fmt = formato_hda(formato.frecuencia, formato.bits, formato.canales).ok_or_else(|| {
-            Fallo::nuevo(Error::NoSoportado, format!("{} Hz, {} bits, {} canales no tienen formato HDA", formato.frecuencia, formato.bits, formato.canales))
-        })?;
-        let cuadro = formato.bytes_cuadro();
-        let bps = u64::from(formato.frecuencia) * cuadro as u64;
-        let mut hw = FlujoHw::armar(ctl, sd, fmt, cuadro, bps, false).map_err(|f| f.en("armar el flujo"))?;
-        if let Err(f) = self.configurar_salida(si, formato, hw.etiqueta) {
-            hw.soltar(&mut self.controladores[ci]);
-            return Err(f);
+        let (abierto, db) = self.abrir_en_tarjeta(ci, codec, punto, volumen, silencio, Sentido::Salida, formato)?;
+        self.salidas[si].decimas_db = db.or(self.salidas[si].decimas_db);
+        if altavoz {
+            self.conectar_amplificadores(ci, &abierto.enlace, volumen, silencio);
         }
-        let s = &mut self.salidas[si];
-        s.preparada = true;
-        s.decimas_db = db;
-        self.mezclas.push(Mezcla { salida: si, ctl: ci, hw, formato, ociosa_desde: None });
+        self.mezclas.push(Mezcla {
+            salida: si,
+            tarjeta: ci,
+            codec,
+            punto,
+            flujo: abierto.flujo,
+            enlace: abierto.enlace,
+            formato,
+            altavoz,
+            adelanto_ms: LATENCIA_MS.max(u64::from(abierto.adelanto_us) / 1000),
+            margen_us: u64::from(latencia) + u64::from(abierto.latencia_us),
+            ociosa_desde: None,
+            corriendo: false,
+        });
         Ok(self.mezclas.len() - 1)
     }
 
@@ -330,29 +430,16 @@ impl Servicio {
         let pedido = self.flujos[fi].formato;
         let mi = self.asegurar_mezcla(si, pedido)?;
         let dev = self.mezclas[mi].formato;
-        let conversor = Convertidor::nuevo(pedido, dev.frecuencia, dev.canales, self.es_hdmi(si));
+        let hdmi = self.salidas[si].punto.orden == OrdenCanales::Hdmi;
+        let conversor = Convertidor::nuevo(pedido, dev.frecuencia, dev.canales, hdmi);
         self.flujos[fi].cambiar_de_mezcla(si, conversor);
         Ok(())
     }
 
     /// Detiene la mezcla `mi` y deja libre su conversor.
     pub fn soltar_mezcla(&mut self, mi: usize) -> Result<(), Fallo> {
-        let mut m = self.mezclas.remove(mi);
-        m.hw.soltar(&mut self.controladores[m.ctl]);
-        let s = &self.salidas[m.salida];
-        let codec = &self.codecs[s.codec].codec;
-        let ctl = &mut self.controladores[m.ctl];
-        let mut errores = Vec::new();
-        if let Err(e) = ctl.v12(codec.direccion, s.ruta.conversor, V_FIJAR_FLUJO_CANAL, 0) {
-            errores.push(e.texto);
-        }
-        if matches!(s.tipo, tipo_salida::HDMI | tipo_salida::DISPLAYPORT)
-            && !amd::es_amd(codec)
-            && let Err(e) = hdmi::apagar_audio(ctl, codec.direccion, s.pin)
-        {
-            errores.push(e.texto);
-        }
-        if errores.is_empty() { Ok(()) } else { Err(Fallo::hardware(errores.join("; ")).en("cerrar la mezcla")) }
+        let m = self.mezclas.remove(mi);
+        self.cerrar_en_tarjeta(m.tarjeta, m.codec, m.punto, m.flujo, m.altavoz).map_err(|f| f.en("cerrar la mezcla"))
     }
 
     /// Suelta las mezclas en las que ya no queda ningún flujo.
@@ -381,29 +468,61 @@ impl Servicio {
         }
     }
 
+    /// Completa la avería de una mezcla con lo que dice su códec del pin y
+    /// del conversor.
+    fn averia_con_contexto(&mut self, mi: usize, mut a: FalloControlador) -> Fallo {
+        let m = &self.mezclas[mi];
+        let (ci, codec, punto) = (m.tarjeta, m.codec, m.punto);
+        let etiqueta = match m.enlace.digital {
+            EnlaceDigital::Hda { etiqueta } => format!(", etiqueta de flujo {}", etiqueta),
+            _ => Default::default(),
+        };
+        a.texto = format!("{} (salida «{}»{})", a.texto, self.salidas[m.salida].nombre, etiqueta);
+        let c = match codec {
+            Some(k) => self.tarjetas.get_mut(ci).and_then(|t| t.codec(k)),
+            None => None,
+        };
+        match c {
+            Some(c) => c.explicar_averia(punto, a).into(),
+            None => a.into(),
+        }
+    }
+
+    fn averia_de_tarjeta(&mut self, mi: usize, a: FalloControlador) {
+        let ci = self.mezclas[mi].tarjeta;
+        let a = self.averia_con_contexto(mi, a);
+        self.averiar_mezcla(mi, a);
+        self.comprobar_presencia(ci);
+    }
+
     /// Avanza la mezcla `mi`: posición de cada flujo, mezcla de lo que falte
     /// hasta la latencia, arranque o parada del DMA.
     pub fn mezclar(&mut self, mi: usize) {
         let m = &mut self.mezclas[mi];
-        let ctl = &mut self.controladores[m.ctl];
-        m.hw.actualizar(ctl);
-        if let Some(a) = m.hw.averia.take() {
-            let a = self.averia_con_contexto(mi, a);
-            self.averiar_mezcla(mi, a);
+        let Some(tarjeta) = self.tarjetas[m.tarjeta].mando_mut() else { return };
+        let pos = match tarjeta.avanzar(m.flujo) {
+            Ok(p) => p,
+            Err(a) => {
+                self.averia_de_tarjeta(mi, a);
+                return;
+            }
+        };
+        m.corriendo = pos.corriendo;
+        if pos.en_espera {
             return;
         }
-        if m.hw.interrumpido || m.hw.pausado {
-            return;
-        }
+        // El volumen que el aparato no tiene se aplica aquí.
+        let s = &self.salidas[m.salida];
+        let propio = s.punto.volumen_software.then(|| if s.silencio { 0 } else { ganancia(s.volumen) });
         let salida = m.salida;
         let formato = m.formato;
         let cuadro = formato.bytes_cuadro();
         let cuadros_en = |ms: u64| (u64::from(formato.frecuencia) * ms / 1000) as usize;
-        let margen = (cuadros_en(MARGEN_FIFO_MS) * cuadro) as u64;
+        let margen = u64::from(formato.frecuencia) * m.margen_us / 1_000_000 * cuadro as u64;
         let preparar = cuadros_en(PREPARAR_MS);
         for f in self.flujos.iter_mut().filter(|f| f.salida == salida && f.averia.is_none()) {
             while let Some(&(fin, tomados)) = f.marcas.front() {
-                if fin + margen > m.hw.reproducidos {
+                if fin + margen > pos.reproducidos {
                     break;
                 }
                 f.reproducidos = tomados;
@@ -413,10 +532,10 @@ impl Servicio {
                 f.reproducidos = f.aceptados;
             }
         }
-        let pendientes = (m.hw.pendientes() as usize) / cuadro;
-        let mut hacen_falta = cuadros_en(LATENCIA_MS).saturating_sub(pendientes).min(m.hw.libres() / cuadro);
+        let pendientes = (pos.escritos.saturating_sub(pos.reproducidos) as usize) / cuadro;
+        let mut hacen_falta = cuadros_en(m.adelanto_ms).saturating_sub(pendientes).min(pos.libres / cuadro);
         let mut alguno = false;
-        let espera = !m.hw.corriendo || pendientes >= cuadros_en(MINIMO_MS);
+        let espera = !pos.corriendo || pendientes >= cuadros_en(MINIMO_MS);
         for f in self.flujos.iter().filter(|f| f.salida == salida && f.averia.is_none()) {
             if !f.listo(preparar) {
                 continue;
@@ -432,11 +551,12 @@ impl Servicio {
             m.ociosa_desde = None;
         } else {
             let desde = *m.ociosa_desde.get_or_insert(ahora);
-            if m.hw.corriendo && ahora.duracion_desde(desde) >= Duracion::desde_ms(OCIOSA_MS) {
-                m.hw.detener(ctl);
+            if m.corriendo && ahora.duracion_desde(desde) >= Duracion::desde_ms(OCIOSA_MS) {
+                tarjeta.detener(m.flujo);
+                m.corriendo = false;
             }
         }
-        if !m.hw.corriendo && !alguno {
+        if !m.corriendo && !alguno {
             return;
         }
         if hacen_falta == 0 {
@@ -445,7 +565,7 @@ impl Servicio {
         let canales = formato.canales as usize;
         let mut suma = vec![0i64; hacen_falta * canales];
         let mut propias: Vec<i32> = Vec::with_capacity(hacen_falta * canales);
-        let escritos = m.hw.escritos();
+        let escritos = pos.escritos;
         for f in self.flujos.iter_mut().filter(|f| f.salida == salida && f.averia.is_none()) {
             if !f.listo(preparar) {
                 continue;
@@ -468,11 +588,15 @@ impl Servicio {
         }
         let mut bytes = Vec::with_capacity(hacen_falta * cuadro);
         for v in suma {
+            let v = propio.map_or(v, |g| (v * g) >> 16);
             codificar(formato.bits, saturar(v), &mut bytes);
         }
-        m.hw.escribir(&bytes);
-        if !m.hw.corriendo {
-            m.hw.iniciar(ctl);
+        tarjeta.escribir(m.flujo, &bytes);
+        if !m.corriendo {
+            match tarjeta.iniciar(m.flujo) {
+                Ok(()) => m.corriendo = true,
+                Err(a) => self.averia_de_tarjeta(mi, a),
+            }
         }
     }
 
@@ -483,7 +607,7 @@ impl Servicio {
             self.predeterminada.ok_or_else(|| Fallo::nuevo(Error::NoSoportado, "no hay ninguna salida utilizable"))?
         } else {
             let si = destino as usize;
-            if si >= self.salidas.len() {
+            if self.salidas.get(si).is_none_or(|s| s.retirada) {
                 return Err(Fallo::nuevo(Error::NoEncontrado, format!("no hay salida {}", destino)));
             }
             si

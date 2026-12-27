@@ -1,9 +1,9 @@
 //! Anfitrión de manejadores de aparatos (modo usuario).
 //!
 //! Lo arranca `inicio` con `biblioteca::lanzar` cuando dos o más manejadores
-//! (`disco`, `usb`, `red`, `sonido`, `video`, `buses`, `camara`) manejan
-//! aparatos de un mismo grupo de aislamiento de la IOMMU: el grupo tiene un solo
-//! dueño, así que todos corren en este proceso, cada uno en su hilo, sobre el mismo código que corre cada
+//! (`disco`, `usb`, `red`, `sonido`, `video`, `buses`, `camara`, `wifi`) manejan aparatos de un mismo grupo de
+//! aislamiento de la IOMMU: el grupo tiene un solo dueño, así que todos corren
+//! en este proceso, cada uno en su hilo, sobre el mismo código que corre cada
 //! uno como programa propio. Qué recibe en su mensaje inicial y qué promete,
 //! en la biblioteca del crate (`lib.rs`) y en `docs/declaraciones/anfitrion.md`.
 //!
@@ -25,7 +25,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use administrador::{Cliente as ClienteAdministrador, EntradaAparato};
-use anfitrion::{Asignador, Enlaces, MANEJADORES, NOMBRE_CANAL_ADMINISTRADOR, Propios, indice_de};
+use anfitrion::{Asignador, Enlaces, MANEJADORES, NOMBRE_CANAL_ADMINISTRADOR, PREFIJO_ENLACE, Propios, indice_de};
 use biblioteca as nv;
 use controlador::catalogo::{self, Cliente as Catalogo};
 use nv::hilo::{self, HiloUnido};
@@ -50,6 +50,8 @@ fn principal(mut inicio: Inicio) -> i64 {
     let mut catalogo: Option<Arc<Catalogo>> = None;
     // (índice en la tabla, canal de servicio)
     let mut servicios: Vec<(usize, Canal)> = Vec::new();
+    // Conexiones de los que son clientes de un servicio de otro proceso.
+    let mut de_fuera: Vec<(usize, Canal)> = Vec::new();
     let mut recursos = Vec::new();
     for m in inicio.tomar_otras() {
         if m.papel == papel::RECURSO && m.tipo == Some(TipoObjeto::Recurso) {
@@ -67,6 +69,8 @@ fn principal(mut inicio: Inicio) -> i64 {
             administrador = Some(ClienteAdministrador::nuevo(Canal::desde_manija(m.manija)));
         } else if m.nombre == catalogo::NOMBRE_CANAL {
             catalogo = Some(Arc::new(Catalogo::nuevo(Canal::desde_manija(m.manija))));
+        } else if let Some(i) = m.nombre.strip_prefix(PREFIJO_ENLACE).and_then(indice_de) {
+            de_fuera.push((i, Canal::desde_manija(m.manija)));
         } else if let Some(i) = indice_de(&m.nombre) {
             servicios.push((i, Canal::desde_manija(m.manija)));
         } else {
@@ -95,6 +99,9 @@ fn principal(mut inicio: Inicio) -> i64 {
     for k in 0..servicios.len() {
         let Some(servidor) = MANEJADORES[servicios[k].0].cliente_de else { continue };
         let Some(s) = servicios.iter().position(|(i, _)| MANEJADORES[*i].nombre == servidor) else {
+            if let Some(n) = de_fuera.iter().position(|(i, _)| *i == servicios[k].0) {
+                enlaces[k].servicio = Some(de_fuera.swap_remove(n).1);
+            }
             continue;
         };
         match Canal::crear() {

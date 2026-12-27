@@ -17,6 +17,7 @@
 //! | `REGISTRO` | `desde` = número de la primera línea | `total` = número de la línea siguiente, `cantidad` líneas y su texto |
 //! | `ALMACENES`, `ALMACEN_LEER`, `ALMACEN_ESCRIBIR`, `ALMACEN_VACIAR` | ver el módulo `almacen` | ver el módulo `almacen` |
 //! | `DETALLE` | — | texto: estado, contadores y mensajes de cada manejador que los cuente (hoy `rndis`) |
+//! | `LUCES` | `desde` = aparato (0, todos) y `mascara` = LED | — |
 //! | `ENERGIA` | — | 40 bytes de `biblioteca::energia::InformeEnergia` (si el servicio oye los eventos de energía y cuántas veces suspendió, reanudó y volvió a tomar sus controladores) |
 //!
 //! # Lo que se ve
@@ -99,6 +100,10 @@ pub mod operacion {
     /// Lo que los manejadores de clase saben de sus aparatos (texto tras la
     /// `Respuesta`; hoy, el de la red del celular).
     pub const DETALLE: u32 = 10;
+    /// Fija las luces de los teclados: `Peticion::desde` es el identificador
+    /// del aparato (0, todos) y `mascara` los LED (bit 0 Bloq Num, 1 Bloq
+    /// Mayús, 2 Bloq Despl, 3 Composición, 4 Kana).
+    pub const LUCES: u32 = 11;
 }
 
 /// Qué avisos pide un suscriptor (`Peticion::mascara`).
@@ -605,6 +610,12 @@ impl Cliente {
         let (_, mensaje) = self.llamar(&peticion, None)?;
         let cuerpo = mensaje.datos.get(size_of::<Respuesta>()..).ok_or(Error::FormatoInvalido)?;
         nv::energia::InformeEnergia::desde_bytes(cuerpo).ok_or(Error::FormatoInvalido)
+    }
+
+    /// Fija las luces de un teclado (`EntradaUsb::id`; 0, todos).
+    pub fn luces(&self, aparato: u32, luces: u32) -> Result<(), Error> {
+        let peticion = Peticion { operacion: operacion::LUCES, desde: aparato, mascara: luces, ..Peticion::default() };
+        self.llamar(&peticion, None).map(drop)
     }
 
     /// Lo que los manejadores de clase cuentan de sus aparatos (`DETALLE`), en líneas.

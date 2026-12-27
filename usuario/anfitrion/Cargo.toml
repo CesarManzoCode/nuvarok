@@ -22,8 +22,11 @@ administrador = { path = "../administrador" }
 controlador = { path = "../controlador" }
 disco = { path = "../disco" }
 usb = { path = "../usb" }
+entrada = { path = "../entrada" }
 red = { path = "../red" }
 sonido = { path = "../sonido" }
 video = { path = "../video" }
 buses = { path = "../buses" }
+impresion = { path = "../impresion" }
+wifi = { path = "../wifi" }
 camara = { path = "../camara" }

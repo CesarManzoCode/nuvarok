@@ -1,0 +1,179 @@
+//! De lo compuesto a lo que lee el monitor: escala, giro y color. Se hace con el
+//! procesador, renglón por renglón y solo en lo dañado; la superficie nunca se lee.
+
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+
+use dibujo::Rect;
+use video::cliente::Superficie;
+
+use crate::pantalla::{bytes, exponencial, logaritmo};
+
+/// Lo más claro de lo normal en HDR, en cd/m².
+pub const BLANCO: u32 = 203;
+
+/// Cómo van los colores.
+pub enum Tono {
+    /// Tal cual.
+    Igual,
+    /// Con brillo y gama hechos aquí: la gráfica no tiene tabla.
+    Curva(Box<[u8; 256]>),
+    /// 10 bits por color.
+    Diez,
+    /// BT.2020 con la curva PQ, en 10 bits.
+    Hdr(Box<Pq>),
+}
+
+pub struct Pq {
+    /// De sRGB a luz, en 65535 partes.
+    luz: [u32; 256],
+    /// De luz a PQ de 10 bits.
+    pq: Vec<u16>,
+}
+
+fn potencia(x: f64, e: f64) -> f64 {
+    if x <= 0.0 { 0.0 } else { exponencial(e * logaritmo(x)) }
+}
+
+/// De los primarios de sRGB a los de BT.2020, en partes de 16384: sale de sus
+/// coordenadas (IEC 61966-2-1 y BT.2020). Cada fila suma 16384.
+const A_BT2020: [[u32; 3]; 3] = [[10279, 5395, 710], [1132, 15065, 187], [269, 1442, 14673]];
+
+impl Pq {
+    /// `blanco`: a cuántos cd/m² sale el blanco.
+    pub fn nuevo(blanco: u32) -> Pq {
+        let mut luz = [0u32; 256];
+        for (i, l) in luz.iter_mut().enumerate() {
+            // sRGB (IEC 61966-2-1).
+            let c = i as f64 / 255.0;
+            let v = if c <= 0.04045 { c / 12.92 } else { potencia((c + 0.055) / 1.055, 2.4) };
+            *l = (v * 65535.0 + 0.5).clamp(0.0, 65535.0) as u32;
+        }
+        // SMPTE ST 2084.
+        let (m1, m2) = (2610.0 / 16384.0, 2523.0 / 32.0);
+        let (c1, c2, c3) = (3424.0 / 4096.0, 2413.0 / 128.0, 2392.0 / 128.0);
+        let tope = f64::from(blanco) / 10_000.0;
+        let pq = (0..65536u32)
+            .map(|i| {
+                let y = potencia(f64::from(i) / 65535.0 * tope, m1);
+                (potencia((c1 + c2 * y) / (1.0 + c3 * y), m2) * 1023.0 + 0.5).clamp(0.0, 1023.0) as u16
+            })
+            .collect();
+        Pq { luz, pq }
+    }
+
+    fn punto(&self, p: u32) -> u32 {
+        let c = [p >> 16 & 0xff, p >> 8 & 0xff, p & 0xff].map(|c| self.luz[c as usize]);
+        let [r, g, b] = A_BT2020.map(|f| {
+            let v = (f[0] * c[0] + f[1] * c[1] + f[2] * c[2]) >> 14;
+            u32::from(self.pq[v.min(65535) as usize])
+        });
+        r << 20 | g << 10 | b
+    }
+}
+
+impl Tono {
+    fn renglon(&self, fila: &mut [u32]) {
+        match self {
+            Tono::Igual => {}
+            Tono::Curva(t) => {
+                for p in fila {
+                    let c = |de: u32| u32::from(t[(*p >> de & 0xff) as usize]) << de;
+                    *p = c(16) | c(8) | c(0);
+                }
+            }
+            Tono::Diez => {
+                for p in fila {
+                    let c = |de: u32| {
+                        let v = *p >> de & 0xff;
+                        v << 2 | v >> 6
+                    };
+                    *p = c(16) << 20 | c(8) << 10 | c(0);
+                }
+            }
+            Tono::Hdr(pq) => fila.iter_mut().for_each(|p| *p = pq.punto(*p)),
+        }
+    }
+}
+
+/// El camino de una pantalla: de `tamano` puntos compuestos a los de su modo.
+pub struct Paso {
+    /// Lo que se compone.
+    ancho: usize,
+    alto: usize,
+    /// Lo que mide el modo.
+    modo: (i32, i32),
+    giro: u32,
+    /// De cada columna y renglón de la imagen derecha, el de lo compuesto.
+    columnas: Vec<u32>,
+    renglones: Vec<u32>,
+    pub tono: Tono,
+}
+
+impl Paso {
+    /// `escala` en centésimas; `giro` en grados hacia la derecha.
+    pub fn nuevo(modo: (i32, i32), escala: u32, giro: u32, tono: Tono) -> Paso {
+        let derecha = if matches!(giro, 90 | 270) { (modo.1, modo.0) } else { modo };
+        let medida = |m: i32| (i64::from(m.max(1)) * 100 / i64::from(escala.max(1))).max(1) as usize;
+        let (ancho, alto) = (medida(derecha.0), medida(derecha.1));
+        let mapa = |de: i32, a: usize| -> Vec<u32> {
+            (0..de.max(1) as usize).map(|i| (i * a / de.max(1) as usize) as u32).collect()
+        };
+        Paso { ancho, alto, modo, giro, columnas: mapa(derecha.0, ancho), renglones: mapa(derecha.1, alto), tono }
+    }
+
+    /// Lo que hay que componer.
+    pub fn tamano(&self) -> (i32, i32) {
+        (self.ancho as i32, self.alto as i32)
+    }
+
+    /// Dónde cae una zona de lo compuesto.
+    fn zona(&self, r: Rect) -> Rect {
+        let (ow, oh) = (self.columnas.len() as i64, self.renglones.len() as i64);
+        let baja = |v: i32, o: i64, l: usize| (i64::from(v) * o / l as i64) as i32;
+        let sube = |v: i32, o: i64, l: usize| ((i64::from(v) * o + l as i64 - 1) / l as i64).min(o) as i32;
+        let (x0, x1) = (baja(r.x, ow, self.ancho), sube(r.derecha(), ow, self.ancho));
+        let (y0, y1) = (baja(r.y, oh, self.alto), sube(r.abajo(), oh, self.alto));
+        let (mw, mh) = self.modo;
+        let (ancho, alto) = (x1 - x0, y1 - y0);
+        let fisica = match self.giro {
+            90 => Rect::nuevo(mw - y1, x0, alto, ancho),
+            180 => Rect::nuevo(mw - x1, mh - y1, ancho, alto),
+            270 => Rect::nuevo(y0, mh - x1, alto, ancho),
+            _ => Rect::nuevo(x0, y0, ancho, alto),
+        };
+        fisica.cruzar(&Rect::nuevo(0, 0, mw, mh))
+    }
+
+    /// Escribe en `s` esas zonas de lo compuesto.
+    pub fn pasar(&self, s: &Superficie, lienzo: &[u32], zonas: &[Rect]) {
+        if lienzo.len() < self.ancho * self.alto {
+            return;
+        }
+        let (mw, mh) = self.modo;
+        let mut fila: Vec<u32> = Vec::with_capacity(mw.max(0) as usize);
+        for &zona in zonas {
+            let r = self.zona(zona);
+            for py in r.y..r.abajo() {
+                fila.clear();
+                // El punto de la imagen derecha que cae en (px, py).
+                let punto = |ox: i32, oy: i32| {
+                    let (x, y) = (self.columnas[ox as usize] as usize, self.renglones[oy as usize] as usize);
+                    lienzo[y * self.ancho + x]
+                };
+                match self.giro {
+                    90 => fila.extend((r.x..r.derecha()).map(|px| punto(py, mw - 1 - px))),
+                    180 => fila.extend((r.x..r.derecha()).map(|px| punto(mw - 1 - px, mh - 1 - py))),
+                    270 => fila.extend((r.x..r.derecha()).map(|px| punto(mh - 1 - py, px))),
+                    _ if self.ancho == mw as usize => {
+                        let y = self.renglones[py as usize] as usize * self.ancho;
+                        fila.extend_from_slice(&lienzo[y + r.x as usize..y + r.derecha() as usize]);
+                    }
+                    _ => fila.extend((r.x..r.derecha()).map(|px| punto(px, py))),
+                }
+                self.tono.renglon(&mut fila);
+                s.escribir(py as usize * s.datos.paso as usize + r.x as usize * 4, bytes(&fila));
+            }
+        }
+    }
+}

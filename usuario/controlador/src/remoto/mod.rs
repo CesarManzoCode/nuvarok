@@ -125,7 +125,7 @@ impl Escritor {
         self.bytes(t.as_bytes())
     }
 
-    /// Lo armado, para quien habla por un canal con su propio protocolo.
+    /// Lo armado, para quien lo manda por su cuenta.
     pub fn terminar(&mut self) -> Vec<u8> {
         core::mem::take(&mut self.0)
     }
