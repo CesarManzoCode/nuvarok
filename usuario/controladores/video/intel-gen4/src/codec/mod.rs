@@ -1,0 +1,339 @@
+//! La decodificación de video por la unidad MFX, en Broadwell y Cherryview.
+//!
+//! La unidad escribe y lee imágenes NV12 en mosaico Y; las del cliente son
+//! lineales. Por eso cada sesión tiene sus imágenes en mosaico, donde quedan
+//! también las referencias, y al terminar cada cuadro el motor de copia lo pasa
+//! al búfer del cliente.
+//!
+//! | Norma | Qué lee el módulo | Qué lee la unidad |
+//! |---|---|---|
+//! | MPEG-2 | secuencia, imagen, matrices y cabecera de cada rebanada | los macrobloques |
+//! | H.264 | conjuntos de parámetros y la primera rebanada | las rebanadas enteras (formato corto) |
+
+mod h264;
+mod mpeg2;
+
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::vec::Vec;
+
+use controlador::familias::video::tipos::Formato;
+use controlador::familias::video::{CapacidadCodec, Decodificar, Norma, PedidoCodec};
+use controlador::{Causa, Fallo};
+
+use crate::chip::Chip;
+use crate::memoria::Bufers;
+use crate::mmio::Mmio;
+use crate::motor::{Motores, PLAZO_US};
+
+// Las órdenes de la unidad: tipo 3, tubería 2, operación y suboperaciones.
+const MFX_WAIT: u32 = 0x6800_0000 | 1 << 8;
+const PIPE_MODE_SELECT: u32 = 0x7000_0000;
+const SURFACE_STATE: u32 = 0x7001_0000;
+const PIPE_BUF_ADDR: u32 = 0x7002_0000;
+const IND_OBJ_BASE_ADDR: u32 = 0x7003_0000;
+const BSP_BUF_BASE_ADDR: u32 = 0x7004_0000;
+const QM_STATE: u32 = 0x7007_0000;
+
+const NORMA_MPEG2: u32 = 0;
+const NORMA_H264: u32 = 2;
+const SALIDA_SIN_FILTRO: u32 = 1 << 8;
+const SALIDA_FILTRADA: u32 = 1 << 9;
+
+const SESIONES: usize = 16;
+
+/// Los huecos de referencias que la unidad admite.
+const REFERENCIAS: usize = 16;
+
+/// Las normas que se decodifican.
+pub fn capacidades(chip: &Chip) -> Vec<CapacidadCodec> {
+    if chip.generacion() != 8 {
+        return Vec::new();
+    }
+    alloc::vec![
+        CapacidadCodec { norma: Norma::Mpeg2, codifica: false, ancho_maximo: 1920, alto_maximo: 1152, bits: 8 },
+        CapacidadCodec { norma: Norma::H264, codifica: false, ancho_maximo: 4096, alto_maximo: 2304, bits: 8 },
+    ]
+}
+
+/// Un búfer propio de una sesión.
+#[derive(Clone, Copy)]
+struct Interno {
+    id: u32,
+    direccion: u64,
+    bytes: u64,
+}
+
+impl Interno {
+    /// El búfer de `donde`, hecho o agrandado hasta `bytes`.
+    fn asegurar(donde: &mut Option<Interno>, regs: &Mmio, bufers: &mut Bufers, bytes: u64) -> Result<Interno, Fallo> {
+        if let Some(i) = donde
+            && i.bytes >= bytes
+        {
+            return Ok(*i);
+        }
+        // Los trabajos anteriores ya terminaron: cada cuadro se espera.
+        if let Some(viejo) = donde.take() {
+            bufers.destruir(regs, viejo.id)?;
+        }
+        let (id, direccion) = bufers.interno(regs, bytes)?;
+        let i = Interno { id, direccion, bytes };
+        *donde = Some(i);
+        Ok(i)
+    }
+}
+
+/// Las medidas de las imágenes en mosaico de una sesión.
+#[derive(Clone, Copy)]
+struct Marco {
+    /// En macrobloques.
+    ancho: u32,
+    alto: u32,
+}
+
+impl Marco {
+    fn paso(&self) -> u32 {
+        (self.ancho * 16).next_multiple_of(128)
+    }
+
+    /// La línea en la que empieza la crominancia.
+    fn linea_croma(&self) -> u32 {
+        (self.alto * 16).next_multiple_of(32)
+    }
+
+    fn bytes(&self) -> u64 {
+        u64::from(self.paso()) * u64::from(self.linea_croma() + (self.alto * 8).next_multiple_of(32))
+    }
+}
+
+/// Las direcciones que pide cada cuadro.
+struct Direcciones {
+    destino: u64,
+    referencias: [u64; REFERENCIAS],
+    /// Las filas de trabajo; las que la norma no usa, en cero.
+    fila_intra: u64,
+    fila_filtro: u64,
+    fila_bsd: u64,
+    fila_mpr: u64,
+    datos: u64,
+}
+
+fn direccion(c: &mut Vec<u32>, d: u64) {
+    c.push(d as u32);
+    c.push((d >> 32) as u32);
+}
+
+/// Lo que empieza igual en las dos normas: el modo, la forma de las imágenes y
+/// dónde está cada cosa.
+fn cabecera(c: &mut Vec<u32>, norma: u32, salida: u32, marco: &Marco, d: &Direcciones) {
+    c.push(MFX_WAIT);
+    c.push(PIPE_MODE_SELECT | 3);
+    // Decodificar por flujo de bits; en H.264, con el formato corto.
+    c.push(norma | salida);
+    c.extend_from_slice(&[0, 0, 0]);
+    c.push(MFX_WAIT);
+
+    c.extend_from_slice(&[SURFACE_STATE | 4, 0]);
+    c.push((marco.alto * 16 - 1) << 18 | (marco.ancho * 16 - 1) << 4);
+    // NV12 con la crominancia entrelazada, en mosaico Y.
+    c.push(4 << 28 | 1 << 27 | (marco.paso() - 1) << 3 | 1 << 1 | 1);
+    c.push(marco.linea_croma());
+    c.push(0);
+
+    let desde = c.len();
+    c.push(PIPE_BUF_ADDR | 59);
+    for bit in [SALIDA_SIN_FILTRO, SALIDA_FILTRADA] {
+        direccion(c, if salida & bit != 0 { d.destino } else { 0 });
+        c.push(0);
+    }
+    // La imagen original y la copia de la salida son del codificador.
+    c.extend_from_slice(&[0; 6]);
+    for fila in [d.fila_intra, d.fila_filtro] {
+        direccion(c, fila);
+        c.push(0);
+    }
+    for r in d.referencias {
+        direccion(c, r);
+    }
+    c.resize(desde + 61, 0);
+
+    let desde = c.len();
+    c.push(IND_OBJ_BASE_ADDR | 24);
+    direccion(c, d.datos);
+    c.resize(desde + 26, 0);
+
+    c.push(BSP_BUF_BASE_ADDR | 8);
+    for fila in [d.fila_bsd, d.fila_mpr, 0] {
+        direccion(c, fila);
+        c.push(0);
+    }
+}
+
+/// Una matriz de cuantización: 64 bytes en orden de filas.
+fn matriz(c: &mut Vec<u32>, cual: u32, bytes: &[u8; 64]) {
+    c.extend_from_slice(&[QM_STATE | 16, cual]);
+    c.extend(bytes.as_chunks::<4>().0.iter().map(|p| u32::from_le_bytes(*p)));
+}
+
+fn leido(e: &'static str) -> Fallo {
+    let causa = if e.starts_with("no soportado") { Causa::NoSoportado } else { Causa::Argumento };
+    Fallo::nuevo(causa, e)
+}
+
+enum Estado {
+    Mpeg2(mpeg2::Estado),
+    H264(h264::Estado),
+}
+
+struct Sesion {
+    cliente: u32,
+    /// El tamaño pedido, que es el de las imágenes del cliente.
+    ancho: u32,
+    alto: u32,
+    /// El de las imágenes en mosaico.
+    marco: Marco,
+    estado: Estado,
+    /// Por hueco: la imagen en mosaico.
+    imagenes: Vec<Option<Interno>>,
+    /// Por hueco: los vectores de movimiento, para la predicción directa.
+    vectores: Vec<Option<Interno>>,
+    filas: Option<Interno>,
+    datos: Option<Interno>,
+}
+
+/// Un cuadro listo para mandarse: las órdenes y en qué hueco queda.
+struct Trabajo {
+    ordenes: Vec<u32>,
+    hueco: usize,
+}
+
+impl Sesion {
+    fn imagen(&mut self, regs: &Mmio, bufers: &mut Bufers, hueco: usize) -> Result<u64, Fallo> {
+        let bytes = self.marco.bytes();
+        let donde = self.imagenes.get_mut(hueco).ok_or_else(|| Fallo::protocolo("un hueco de imagen que no existe"))?;
+        Ok(Interno::asegurar(donde, regs, bufers, bytes)?.direccion)
+    }
+
+    fn soltar(self, regs: &Mmio, bufers: &mut Bufers) {
+        for i in self.imagenes.into_iter().chain(self.vectores).chain([self.filas, self.datos]).flatten() {
+            let _ = bufers.destruir(regs, i.id);
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Codecs {
+    sesiones: BTreeMap<u32, Sesion>,
+    siguiente: u32,
+}
+
+impl Codecs {
+    pub fn abrir(&mut self, chip: &Chip, cliente: u32, p: &PedidoCodec) -> Result<u32, Fallo> {
+        if p.codifica {
+            return Err(Fallo::no_soportado("codificar video"));
+        }
+        let capacidad = capacidades(chip)
+            .into_iter()
+            .find(|c| c.norma == p.norma)
+            .ok_or_else(|| Fallo::no_soportado(&format!("decodificar {:?} en esta gráfica", p.norma)))?;
+        if p.formato != Formato::Nv12 {
+            return Err(Fallo::no_soportado(&format!("decodificar a {:?} (sale NV12)", p.formato)));
+        }
+        if p.ancho == 0 || p.alto == 0 || p.ancho > capacidad.ancho_maximo || p.alto > capacidad.alto_maximo {
+            return Err(Fallo::no_soportado(&format!("video de {}×{}", p.ancho, p.alto)));
+        }
+        if self.sesiones.len() >= SESIONES {
+            return Err(Fallo::nuevo(Causa::Argumento, "hay demasiados códecs abiertos"));
+        }
+        let ancho = p.ancho.div_ceil(16);
+        // En MPEG-2 entrelazado el alto va de dos en dos macrobloques.
+        let (estado, huecos, alto) = match p.norma {
+            Norma::Mpeg2 => (Estado::Mpeg2(mpeg2::Estado::nuevo()), mpeg2::HUECOS, 2 * p.alto.div_ceil(32)),
+            _ => (Estado::H264(h264::Estado::nuevo()), h264::HUECOS, p.alto.div_ceil(16)),
+        };
+        let marco = Marco { ancho, alto };
+        self.siguiente += 1;
+        let sesion = Sesion {
+            cliente,
+            ancho: p.ancho,
+            alto: p.alto,
+            marco,
+            estado,
+            imagenes: (0..huecos).map(|_| None).collect(),
+            vectores: (0..huecos).map(|_| None).collect(),
+            filas: None,
+            datos: None,
+        };
+        self.sesiones.insert(self.siguiente, sesion);
+        Ok(self.siguiente)
+    }
+
+    pub fn cerrar(&mut self, regs: &Mmio, bufers: &mut Bufers, id: u32) -> Result<(), Fallo> {
+        let s = self.sesiones.remove(&id).ok_or_else(|| Fallo::nuevo(Causa::Argumento, format!("no hay códec {}", id)))?;
+        s.soltar(regs, bufers);
+        Ok(())
+    }
+
+    pub fn cerrar_cliente(&mut self, regs: &Mmio, bufers: &mut Bufers, cliente: u32) {
+        let suyos: Vec<u32> = self.sesiones.iter().filter(|(_, s)| s.cliente == cliente).map(|(id, _)| *id).collect();
+        for id in suyos {
+            let _ = self.cerrar(regs, bufers, id);
+        }
+    }
+
+    /// Decodifica un cuadro y da el número del trabajo que lo deja en `destino`.
+    pub fn decodificar(
+        &mut self,
+        regs: &Mmio,
+        bufers: &mut Bufers,
+        motores: &mut Motores,
+        id: u32,
+        cuadro: &Decodificar<'_>,
+    ) -> Result<u64, Fallo> {
+        let s = self.sesiones.get_mut(&id).ok_or_else(|| Fallo::nuevo(Causa::Argumento, format!("no hay códec {}", id)))?;
+        let (forma, destino, paso) = bufers.forma(cuadro.destino)?;
+        let bytes = bufers.dar(cuadro.destino)?.bytes;
+        let marco = s.marco;
+        let lineas = u64::from(forma.alto) + u64::from(forma.alto.div_ceil(2));
+        if forma.formato != Formato::Nv12
+            || (forma.ancho, forma.alto) != (s.ancho, s.alto)
+            || paso % 4 != 0
+            || bytes < u64::from(paso) * lineas
+        {
+            return Err(Fallo::nuevo(Causa::Argumento, "el destino no es una imagen NV12 con la forma del códec"));
+        }
+        if cuadro.datos.is_empty() || cuadro.datos.len() > 16 << 20 {
+            return Err(Fallo::nuevo(Causa::Argumento, format!("un cuadro de {} bytes", cuadro.datos.len())));
+        }
+        // Los bytes del cuadro, donde los lee la unidad (con sitio de sobra,
+        // que adelanta lecturas).
+        let datos = Interno::asegurar(&mut s.datos, regs, bufers, (cuadro.datos.len() as u64 + 4096).next_multiple_of(4096))?;
+        let cpu = bufers.dar_mut(datos.id)?.cpu()?;
+        // SEGURIDAD: el búfer propio mide al menos 4096 bytes más que los datos.
+        unsafe { core::ptr::copy_nonoverlapping(cuadro.datos.as_ptr(), cpu as *mut u8, cuadro.datos.len()) };
+
+        let es_mpeg2 = matches!(s.estado, Estado::Mpeg2(_));
+        let trabajos = if es_mpeg2 {
+            mpeg2::preparar(s, regs, bufers, cuadro, datos.direccion)?
+        } else {
+            h264::preparar(s, regs, bufers, cuadro, datos.direccion)?
+        };
+        let mut hueco = None;
+        for t in trabajos {
+            let video = motores.indice_video()?;
+            let numero = motores.enviar_propio(regs, bufers, video, &t.ordenes)?;
+            motores.esperar(regs, numero, PLAZO_US)?;
+            hueco = Some(t.hueco);
+        }
+        let hueco = hueco.ok_or_else(|| Fallo::nuevo(Causa::Argumento, "el cuadro no trae ninguna imagen"))?;
+        let origen = s.imagen(regs, bufers, hueco)?;
+        let ancho = forma.ancho.next_multiple_of(4).min(paso);
+        motores.sacar_de_mosaico(
+            regs,
+            bufers,
+            (destino, paso),
+            (origen, marco.paso()),
+            (ancho, forma.alto, marco.linea_croma()),
+        )
+    }
+}

@@ -106,6 +106,32 @@ impl Motores {
         Ok(String::from("llenar y copiar dejan lo que deben"))
     }
 
+    /// Pasa una imagen NV12 en mosaico Y a una lineal con el mismo formato:
+    /// las dos planas, como píxeles de 32 bits. La crominancia empieza en la
+    /// línea `linea_croma` del origen y tras `alto` líneas en el destino.
+    pub(crate) fn sacar_de_mosaico(
+        &mut self,
+        regs: &Mmio,
+        bufers: &mut Bufers,
+        (destino, paso): (u64, u32),
+        (origen, paso_origen): (u64, u32),
+        (ancho, alto, linea_croma): (u32, u32, u32),
+    ) -> Result<u64, Fallo> {
+        let generacion = self.chip.generacion();
+        let lineal = Plana { direccion: destino, paso, bytes: 4 };
+        let croma = Plana { direccion: destino + u64::from(paso) * u64::from(alto), paso, bytes: 4 };
+        let mosaico = Plana { direccion: origen, paso: paso_origen, bytes: 4 };
+        let mut c = Vec::new();
+        ordenes::origen_en_mosaico_y(&mut c, true);
+        ordenes::copiar_de_mosaico(&mut c, generacion >= 8, &lineal, &mosaico, 0, (ancho / 4, alto))?;
+        ordenes::copiar_de_mosaico(&mut c, generacion >= 8, &croma, &mosaico, linea_croma, (ancho / 4, alto.div_ceil(2)))?;
+        // La copia tiene que haber acabado antes de devolver el registro.
+        let i = self.indice_copias()?;
+        ordenes::invalidar(&mut c, ordenes::Clase::Copias, generacion, true, self.borrador(i)?);
+        ordenes::origen_en_mosaico_y(&mut c, false);
+        self.enviar(regs, bufers, i, DEL_MODULO, &c)
+    }
+
     /// Manda una operación 2D y da su valla (el número del trabajo).
     pub fn operar(&mut self, regs: &Mmio, bufers: &mut Bufers, o: &Operacion2d) -> Result<u64, Fallo> {
         let gen8 = self.chip.generacion() >= 8;

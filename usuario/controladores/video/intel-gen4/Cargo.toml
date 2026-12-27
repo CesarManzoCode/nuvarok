@@ -16,3 +16,4 @@ biblioteca = { path = "../../../biblioteca" }
 controlador = { path = "../../../controlador" }
 pantalla = { path = "../../../controladores-comun/pantalla" }
 intel-pantalla = { path = "../../../controladores-comun/intel-pantalla" }
+video-flujo = { path = "../../../controladores-comun/video-flujo" }

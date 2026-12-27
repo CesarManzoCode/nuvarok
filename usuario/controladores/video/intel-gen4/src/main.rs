@@ -19,6 +19,7 @@
 extern crate alloc;
 
 mod chip;
+mod codec;
 mod controlador_video;
 mod memoria;
 mod mmio;

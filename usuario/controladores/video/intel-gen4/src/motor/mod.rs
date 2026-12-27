@@ -307,8 +307,25 @@ impl Motores {
         self.indice(Clase::Copias).or_else(|_| self.indice(Clase::Dibujo))
     }
 
-    pub fn hay_copias_aparte(&self) -> bool {
-        self.indice(Clase::Copias).is_ok()
+    pub(crate) fn indice_video(&self) -> Result<usize, Fallo> {
+        self.indice(Clase::Video)
+    }
+
+    /// Ocho bytes de la GGTT que el motor `i` puede escribir.
+    pub(crate) fn borrador(&self, i: usize) -> Result<u64, Fallo> {
+        let m = self.motores.get(i).ok_or_else(|| Fallo::protocolo(format!("no hay motor {}", i)))?;
+        Ok(m.estado + BORRADOR as u64)
+    }
+
+    /// Un trabajo del módulo en el motor `i`.
+    pub(crate) fn enviar_propio(
+        &mut self,
+        regs: &Mmio,
+        bufers: &mut Bufers,
+        i: usize,
+        ordenes_del_lote: &[u32],
+    ) -> Result<u64, Fallo> {
+        self.enviar(regs, bufers, i, DEL_MODULO, ordenes_del_lote)
     }
 
     /// Los espacios propios existen desde gen 6.

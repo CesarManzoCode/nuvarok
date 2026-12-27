@@ -11,7 +11,7 @@ use biblioteca::interfaz::Paquete;
 use biblioteca::tiempo::Instante;
 use biblioteca::{Aparato, Memoria};
 use controlador::familias::video::tipos::*;
-use controlador::familias::video::{ControladorVideo, Reanudacion};
+use controlador::familias::video::{ControladorVideo, Decodificar, PedidoCodec, Reanudacion};
 use controlador::familias::Comun;
 use controlador::pci::{Dma, Registros};
 use controlador::modulo::Diario;
@@ -22,6 +22,7 @@ use pantalla::edid::{self, Edid};
 use pantalla::infoframe;
 
 use crate::chip::{self, Chip};
+use crate::codec::{self, Codecs};
 use crate::memoria::{Bufers, FORMATOS, Ggtt, LADO_MAXIMO};
 use crate::mmio::Mmio;
 use crate::motor::{Motores, PLAZO_US};
@@ -49,6 +50,7 @@ struct Intel {
     motores: Result<Motores, Fallo>,
     /// Búferes ya destruidos que algún cliente todavía tiene mapeados.
     retenidos: Vec<u32>,
+    codecs: Codecs,
 }
 
 fn abrir(aparato: Aparato, recursos: &[(String, nv::Recurso)], mut diario: Diario) -> Result<Intel, Fallo> {
@@ -135,6 +137,7 @@ fn abrir(aparato: Aparato, recursos: &[(String, nv::Recurso)], mut diario: Diari
         con_sonido: Vec::new(),
         motores,
         retenidos: Vec::new(),
+        codecs: Codecs::default(),
     })
 }
 
@@ -332,6 +335,7 @@ impl ControladorVideo for Intel {
             ..Capacidades::default()
         };
         if let Ok(m) = &self.motores {
+            c.codecs = codec::capacidades(&self.chip);
             c.operaciones = operaciones::LLENAR | operaciones::COPIAR | operaciones::CONVERTIR;
             if m.admite_clientes() {
                 c.motores = alloc::vec![Motor::Graficos, Motor::Computo, Motor::Copias];
@@ -500,9 +504,26 @@ impl ControladorVideo for Intel {
     }
 
     fn cerrar_cliente(&mut self, cliente: u32) -> Result<(), Fallo> {
+        self.codecs.cerrar_cliente(&self.regs, &mut self.bufers, cliente);
         let (m, regs, bufers) = self.motores()?;
         m.cerrar_cliente(regs, bufers, cliente)?;
         self.soltar_retenidos()
+    }
+
+    // --- Video ----------------------------------------------------------------------------
+
+    fn abrir_codec(&mut self, cliente: u32, pedido: &PedidoCodec) -> Result<u32, Fallo> {
+        self.motores()?;
+        self.codecs.abrir(&self.chip, cliente, pedido)
+    }
+
+    fn cerrar_codec(&mut self, codec: u32) -> Result<(), Fallo> {
+        self.codecs.cerrar(&self.regs, &mut self.bufers, codec)
+    }
+
+    fn decodificar(&mut self, codec: u32, cuadro: &Decodificar<'_>) -> Result<u64, Fallo> {
+        let motores = self.motores.as_mut().map_err(|f| f.clone())?;
+        self.codecs.decodificar(&self.regs, &mut self.bufers, motores, codec, cuadro)
     }
 
     /// Estas generaciones no distinguen en sus páginas lo que se puede ejecutar.

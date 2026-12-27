@@ -155,6 +155,35 @@ pub fn copiar(
     Ok(())
 }
 
+/// El motor de copia lee (o deja de leer) su origen como mosaico Y: el bit de
+/// la orden dice «en mosaico» y este registro dice cuál (BCS_SWCTRL, con la
+/// máscara de escritura en la mitad alta).
+pub fn origen_en_mosaico_y(c: &mut Vec<u32>, si: bool) {
+    const BCS_SWCTRL: u32 = 0x2_2200;
+    const ORIGEN_Y: u32 = 1;
+    c.extend_from_slice(&[CARGAR_REGISTRO | 1, BCS_SWCTRL, ORIGEN_Y << 16 | u32::from(si)]);
+}
+
+/// Como `copiar`, desde una superficie en mosaico (su paso va en palabras),
+/// empezando en su línea `linea`.
+pub fn copiar_de_mosaico(
+    c: &mut Vec<u32>,
+    gen8: bool,
+    destino: &Plana,
+    origen: &Plana,
+    linea: u32,
+    tam: (u32, u32),
+) -> Result<(), Fallo> {
+    const ORIGEN_EN_MOSAICO: u32 = 1 << 15;
+    let desde = c.len();
+    let en_palabras = Plana { paso: origen.paso / 4, ..*origen };
+    copiar(c, gen8, destino, (0, 0), &en_palabras, (0, linea), tam, ESCRIBIR_RGB | ESCRIBIR_ALFA)?;
+    if let Some(orden) = c.get_mut(desde) {
+        *orden |= ORIGEN_EN_MOSAICO;
+    }
+    Ok(())
+}
+
 fn pipe_control(c: &mut Vec<u32>, generacion: u8, banderas: u32, direccion: u64, valor: u32) {
     if generacion >= 8 {
         c.extend_from_slice(&[PIPE_CONTROL | 4, banderas, direccion as u32, (direccion >> 32) as u32, valor, 0]);
