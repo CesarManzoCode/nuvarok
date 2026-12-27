@@ -279,3 +279,15 @@ pub const RMAC_EIFS_CLR: u32 = 1 << 21;
 /// Filtro de recepción y su segunda parte (tramas de control).
 pub const RFCR: u32 = 0x000;
 pub const RFCR1: u32 = 0x004;
+
+/// Bits de `RFCR` que nunca se descartan: otras redes y balizas, sondas,
+/// grupo, difusión, repetidas y lo que el chip llama control no deseado.
+pub const RF_SIEMPRE: u32 = 1 << 17 | 1 << 11 | 1 << 12 | 1 << 4 | 1 << 7 | 1 << 5 | 1 << 6 | 1 << 16 | 1 << 10 | 1 << 21 | 1;
+/// Lo de otras redes: TIM ajeno y las direcciones de la tercera posición.
+pub const RF_AJENAS: u32 = 1 << 19 | 1 << 8 | 1 << 9;
+pub const RF_FCS: u32 = 1 << 1;
+/// CTS, RTS y los tipos de control reservados.
+pub const RF_CONTROL: u32 = 1 << 14 | 1 << 15 | 1 << 13;
+pub const RF_OTRA_UNIDIFUSION: u32 = 1 << 18;
+/// En `RFCR1`: ACK, BF_POLL, BA, CF-End y CF-Ack.
+pub const RF1_CONTROL: u32 = 1 << 4 | 1 << 5 | 1 << 6 | 1 << 7 | 1 << 8;

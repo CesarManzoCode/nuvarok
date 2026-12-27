@@ -9,7 +9,7 @@ use biblioteca::interfaz::{modo_espera, senales};
 use biblioteca::manija::Temporizador;
 use controlador::familias::wifi::{
     Acceso, Baliza, Banda, Canal, Capacidades, CapacidadesBanda, Cifrado, Combinacion, Contadores, Enlace, Enviada, Estacion,
-    EstadoEstacion, Evento, Mac, Modo, Novedades, Region, Reparto, TASAS_LEGADAS, Tasa, limite, recibida, sabe,
+    EstadoEstacion, Evento, Filtro, Mac, Modo, Novedades, Region, Reparto, TASAS_LEGADAS, Tasa, limite, recibida, sabe,
 };
 use controlador::{Avisos, Diario, Fallo, Firmware};
 use mediatek_wifi::connac::{self, COLA_GESTION, paquete};
@@ -148,6 +148,8 @@ pub struct Par {
     pub fila: u16,
     pub datos: Estacion,
     pub estado: EstadoEstacion,
+    /// Está en la tabla del chip (desde que se asocia).
+    pub puesta: bool,
     pub senal: i8,
     pub tasa_rx: Option<Tasa>,
     pub tasa_tx: Option<Tasa>,
@@ -177,6 +179,10 @@ pub struct Chip {
     pub busca: usize,
     /// Interfaz y hasta cuándo se retiene un canal.
     pub permanencia: Option<(u8, i64)>,
+    /// Qué pide recibir el servicio además de lo propio.
+    pub filtro: Filtro,
+    /// El umbral de RTS.
+    pub rts: u32,
     /// Los envíos de los que se pidió el estado: su marca y su estación.
     marcas: [Option<(u32, Option<u16>)>; 128],
     siguiente_marca: u8,
@@ -208,6 +214,8 @@ impl Chip {
             recorrido: None,
             busca: 0,
             permanencia: None,
+            filtro: Filtro::default(),
+            rts: UMBRAL_RTS,
             marcas: [None; 128],
             siguiente_marca: 3,
             eventos: Vec::new(),
@@ -383,13 +391,49 @@ impl Chip {
             let Some(radio) = self.radios[usize::from(n)] else { continue };
             self.ext(id::ENERGIA, &ordenes::despierto(n))?;
             self.ext(id::MAC, &ordenes::mac(n, true)).map_err(|f| f.en("encender el MAC"))?;
-            self.ext(id::PROTECCION, &ordenes::umbral_rts(n, UMBRAL_RTS))?;
+            self.ext(id::PROTECCION, &ordenes::umbral_rts(n, self.rts))?;
             let Some(canal) = Canal::de_20(if radio.g2 { 2412 } else { 5180 }) else { continue };
             let cuerpo = ordenes::canal(&canal, n, radio.cadenas, radio.mascara(), ordenes::CAMBIO_NORMAL);
             self.ext(id::RUTA_RX, &cuerpo).map_err(|f| f.en("preparar la recepción"))?;
         }
         self.encendida = true;
+        self.aplicar_filtro();
         Ok(())
+    }
+
+    /// Qué tramas deja pasar cada radio: un bit puesto las descarta.
+    pub fn aplicar_filtro(&mut self) {
+        let f = self.filtro;
+        let monitor = self.vifs.iter().flatten().any(|v| v.modo == Modo::Monitor);
+        // Una búsqueda con otra MAC necesita oír lo que va a ella.
+        let otra_mac = self.recorrido.as_ref().is_some_and(|r| r.que.mac != [0; 6]);
+        let mut quitar = regs::RF_SIEMPRE;
+        let mut poner = 0;
+        if !f.ajenas {
+            poner |= regs::RF_AJENAS;
+        }
+        if !f.fcs_mal {
+            poner |= regs::RF_FCS;
+        }
+        if !f.control {
+            poner |= regs::RF_CONTROL;
+        }
+        if !monitor && !otra_mac {
+            poner |= regs::RF_OTRA_UNIDIFUSION;
+        }
+        quitar |= (regs::RF_AJENAS | regs::RF_FCS | regs::RF_CONTROL | regs::RF_OTRA_UNIDIFUSION) & !poner;
+        for n in 0..2u8 {
+            if self.radios[usize::from(n)].is_none() {
+                continue;
+            }
+            let base = regs::rmac(n);
+            self.t.cambiar(base + regs::RFCR, quitar, poner);
+            if f.control {
+                self.t.quitar(base + regs::RFCR1, regs::RF1_CONTROL);
+            } else {
+                self.t.poner(base + regs::RFCR1, regs::RF1_CONTROL);
+            }
+        }
     }
 
     pub fn apagar_radio(&mut self) -> Result<(), Fallo> {
@@ -574,6 +618,7 @@ impl Chip {
 
     /// Vuelve cada radio al canal de las interfaces que la usan.
     pub fn volver_al_canal(&mut self) {
+        self.aplicar_filtro();
         for indice in 0..self.vifs.len() {
             if let Some(c) = self.canal_de(indice)
                 && let Err(f) = self.sintonizar(&c, ordenes::CAMBIO_NORMAL)
@@ -586,6 +631,9 @@ impl Chip {
     pub fn dejar_de_permanecer(&mut self) {
         if let Some((interfaz, _)) = self.permanencia.take() {
             self.eventos.push(Evento::FinProteccion { interfaz });
+            if self.recorrido.is_none() {
+                self.volver_al_canal();
+            }
         }
     }
 

@@ -166,7 +166,7 @@ pub fn bss(b: &Bss) -> Vec<u8> {
 }
 
 /// La baliza que el firmware emite: `paquete` es su descriptor y la trama.
-/// `tim`: dónde empieza el elemento TIM, contado desde el descriptor.
+/// `tim`: dónde empieza el elemento TIM dentro de la trama.
 pub fn baliza(indice: u8, paquete: Option<(&[u8], u16)>) -> Vec<u8> {
     let mut r = Registros::nuevos(indice, 0, 0);
     r.tlv(15, |e| {
