@@ -144,6 +144,16 @@ impl Enlace {
         Ok(v)
     }
 
+    /// El estado estándar del aparato (GET_STATUS): algunos lectores lo esperan
+    /// al arrancar.
+    pub fn estado_del_aparato(&self) -> Result<Vec<u8>, Fallo> {
+        let mut v = vec![0; 2];
+        let p = Pedido { tipo: tipo::ESTANDAR, pedido: 0, valor: 0, indice: 0 };
+        let n = self.bus.tomar().usb.control_entrada(p, &mut v, PLAZO_MS)?;
+        v.truncate(n);
+        Ok(v)
+    }
+
     /// Control de fabricante hacia el lector.
     pub fn control_salida(&self, pedido: u8, valor: u16, indice: u16, datos: &[u8]) -> Result<(), Fallo> {
         let p = Pedido { tipo: tipo::FABRICANTE, pedido, valor, indice };
