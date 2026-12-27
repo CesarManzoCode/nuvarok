@@ -130,6 +130,8 @@ pub struct Pantalla {
     sencillas: Vec<u32>,
     ramas: Vec<Rama>,
     siguiente_rama: u32,
+    /// Los canales ya tienen los nombres con que llaman a la memoria.
+    nombrados: bool,
     motor: Option<Motor>,
     encendidos: Vec<Encendido>,
     firmware: Vec<DelFirmware>,
@@ -183,6 +185,7 @@ impl Pantalla {
             sencillas: Vec::new(),
             ramas: Vec::new(),
             siguiente_rama: siguiente_rama.max(PRIMERA_RAMA),
+            nombrados: false,
             motor: None,
             encendidos: Vec::new(),
             firmware: Vec::new(),
@@ -502,20 +505,23 @@ impl Pantalla {
         let mut nucleo = Nucleo::nuevo(c, clases, &self.avisos)?;
         let mut m_ventanas = BTreeMap::new();
         let mut cursores = BTreeMap::new();
+        let mut nombrados = self.nombrados;
         for h in bits(self.cabezas) {
             cursores.insert(h, Cursor::nuevo(c, clases.raiz << 16, clases.cursor, h)?);
         }
         for v in ventanas_de(self.cabezas) {
             m_ventanas.insert(v, Ventana::nueva(c, clases, v, &self.avisos, &self.identidad)?);
         }
-        if self.generacion() < Generacion::Gb20x {
+        if self.generacion() < Generacion::Gb20x && !self.nombrados {
             let avisos = self.instancia.alcance(self.avisos.inicio(), self.avisos.inicio() + self.avisos.largo() - 1)?;
             let toda = self.instancia.alcance(0, self.c.rm.b.memoria_total()? - 1)?;
             for n in core::iter::once(nucleo.numero()).chain(m_ventanas.values().map(Ventana::numero)) {
                 self.instancia.nombrar(n, self.c.h, instancia::AVISOS, avisos)?;
                 self.instancia.nombrar(n, self.c.h, instancia::VIDEO, toda)?;
             }
+            nombrados = true;
         }
+        self.nombrados = nombrados;
         nucleo.preparar(self.cabezas);
         nucleo.repartir(self.cabezas);
         for h in bits(self.cabezas) {
@@ -703,6 +709,11 @@ impl Pantalla {
         let mas_fina = d.planos.iter().flatten().any(|p| p.fuente.imagen.formato.bits() > s.bits);
         m.nucleo.senal(cabeza, &Senal { modo: s.modo, bits: s.bits, trama: mas_fina, salida: s.salida() });
         m.nucleo.curva(cabeza, &curva, matriz.as_ref());
+        for (k, p) in d.planos.iter().enumerate() {
+            let ycc = p.as_ref().is_some_and(|p| ventana::es_ycc(p.fuente.imagen.formato));
+            m.nucleo.formatos(cabeza * nucleo::VENTANAS + k as u32, ycc);
+            self.encendidos[n].ycc[k] = ycc;
+        }
         m.nucleo.pantalla(cabeza, id);
         m.nucleo.codificador(codificador, juntas, protocolo);
         self.encendidos[n].deseo.variable = false;
@@ -848,7 +859,6 @@ impl Pantalla {
 
     /// Un cambio sin volver a encender.
     fn cambiar(&mut self, n: usize, d: &Deseo, entrada: Entrada) -> Result<(), Fallo> {
-        let mut nucleo = false;
         let mut formatos = false;
         {
             let e = &mut self.encendidos[n];
@@ -893,7 +903,6 @@ impl Pantalla {
         if !igual {
             let antes = self.encendidos[n].deseo.cursor.clone();
             self.poner_cursor(n, d.cursor.as_ref())?;
-            nucleo = true;
             // Su imagen vieja se suelta después de que entre la nueva.
             if let Some(m) = self.motor.as_mut() {
                 m.nucleo.actualizar(0, 0, true)?;
@@ -901,7 +910,6 @@ impl Pantalla {
             }
             drop(antes);
         }
-        let _ = nucleo;
         if d.variable != self.encendidos[n].deseo.variable {
             self.fijar_variable(n, d)?;
         }
