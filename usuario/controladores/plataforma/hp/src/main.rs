@@ -1,12 +1,14 @@
 //! Las HP por los dos bloques WMI de su BIOS: teclas, tapa de la cámara y modo
 //! tableta por sucesos; perfil térmico (Spectre, Envy y demás que lo ofrecen) y
-//! ventiladores (Omen y Victus). Los perfiles propios de Omen y Victus cambian
-//! de números según la placa, que no se puede saber desde aquí. Fuentes: I-116.
+//! ventiladores (Omen y Victus). Los perfiles de Omen y Victus cambian de números
+//! según la placa (`juego`). Fuentes: I-116.
 
 #![no_std]
 #![no_main]
 
 extern crate alloc;
+
+mod juego;
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -29,7 +31,7 @@ const BIOS: &str = "5FB7F034-2C63-45E9-BE91-3D44E2C707E4";
 controlador::modulo! {
     nombre: "ctl-plataforma-hp",
     familia: Plataforma,
-    reglas: &[Regla::otro("wmi", BIOS), Regla::otro("wmi", SUCESOS)],
+    reglas: &[Regla::otro("acpi-concedido", BIOS), Regla::otro("acpi-concedido", SUCESOS)],
     firmware: &[],
     iniciar: iniciar,
 }
@@ -45,6 +47,7 @@ const TECLA_PULSADA: u32 = 0x0c;
 const PERFIL_TERMICO: u32 = 0x4c;
 const CUANTOS_VENTILADORES: u32 = 0x10;
 const GIRO: u32 = 0x11;
+const GIRO_POSTERIOR: u32 = 0x2d;
 const AL_MAXIMO: u32 = 0x26;
 const FIJAR_AL_MAXIMO: u32 = 0x27;
 const BIT_TABLETA: u32 = 0x04;
@@ -65,6 +68,7 @@ struct Hp {
     partes: Partes<Clave>,
     tableta: Option<bool>,
     al_maximo: bool,
+    juego: Option<juego::Juego>,
 }
 
 impl Hp {
@@ -175,7 +179,15 @@ impl Equipo for Hp {
         Ok(match clave {
             Clave::Teclas => Lectura::Nada,
             // Los bits de arriba traen banderas.
-            Clave::Perfil => perfiles(&DE_PERFIL, self.leer_entero(PERFIL_TERMICO)? & 0xff),
+            Clave::Perfil => match &self.juego {
+                Some(j) => j.leer(self)?,
+                None => perfiles(&DE_PERFIL, self.leer_entero(PERFIL_TERMICO)? & 0xff),
+            },
+            Clave::Giro(n) if self.juego.as_ref().is_some_and(juego::Juego::es_posterior) => {
+                // En cientos, uno por ventilador.
+                let r = self.consulta(DE_JUEGO, GIRO_POSTERIOR, &[0], 128)?;
+                giro(u64::from(r.get(usize::from(n)).copied().unwrap_or(0)) * 100)
+            }
             Clave::Giro(n) => {
                 let r = self.consulta(DE_JUEGO, GIRO, &[n], 4)?;
                 let alto = r.get(2).copied().unwrap_or(0);
@@ -198,6 +210,12 @@ impl Equipo for Hp {
 
     fn ordenar(&mut self, clave: Clave, orden: &Orden) -> Result<Respuesta, Fallo> {
         match (clave, orden) {
+            (Clave::Perfil, Orden::Perfil(p)) if self.juego.is_some() => {
+                let Some(mut j) = self.juego.take() else { return Err(no_admite()) };
+                let r = j.fijar(self, *p);
+                self.juego = Some(j);
+                r?;
+            }
             (Clave::Perfil, Orden::Perfil(p)) => {
                 let codigo = codigo_de(&DE_PERFIL, *p)?;
                 self.consulta(ESCRIBIR, PERFIL_TERMICO, &codigo.to_le_bytes(), 0)?;
@@ -250,7 +268,8 @@ impl Equipo for Hp {
 
 fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPlataforma>, Fallo> {
     let Contexto { aparato, avisos, mut diario, .. } = contexto;
-    let mut h = Hp { wmi: Wmi::nuevo(aparato.acpi()?)?, partes: Partes::default(), tableta: None, al_maximo: false };
+    let concedido = marcas::concedido(aparato)?;
+    let mut h = Hp { wmi: Wmi::nuevo(concedido.aparato)?, partes: Partes::default(), tableta: None, al_maximo: false, juego: None };
     let con_bios = h.wmi.tiene(BIOS);
     if h.wmi.tiene(SUCESOS) {
         match h.wmi.avisar(&avisos, AVISO) {
@@ -263,7 +282,18 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPlataforma>, Fallo> 
     }
     if con_bios {
         h.tableta = h.como_tableta().ok();
+        // La placa dice si es una Omen o una Victus.
+        match marcas::equipo_smbios(concedido.concesion.as_ref()) {
+            Ok(e) => match concedido.concesion.embebido().and_then(|ec| juego::buscar(&h, &e.placa, ec)) {
+                Ok(j) => h.juego = j,
+                Err(f) => diario.avisar(format!("perfiles de la placa {}: {}", e.placa, f)),
+            },
+            Err(f) => diario.anotar(format!("no se sabe qué placa es: {}", f)),
+        }
         match h.leer_entero(PERFIL_TERMICO) {
+            _ if h.juego.is_some() => {
+                h.partes.agregar(Clase::Perfil, "perfil de energía", Clave::Perfil);
+            }
             Ok(v) if v & 0xff <= 3 => {
                 h.partes.agregar(Clase::Perfil, "perfil térmico", Clave::Perfil);
             }
