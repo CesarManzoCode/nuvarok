@@ -86,6 +86,11 @@ pub fn revisar<'a>(chip: &Chip, motor: Motor, subcanales: &mut Subcanales, palab
                 if dato >> 16 != 0 || !permitida(chip, motor, dato) {
                     return falla(&format!("la clase {dato:#x} no es de este motor"));
                 }
+                // En la lista de gráficos el subcanal 4 es el del motor de copia
+                // y los de 5 en adelante no son de ninguno.
+                if (dato == copias::clase(chip)) != (subcanal == 4) || subcanal > 4 {
+                    return falla(&format!("la clase {dato:#x} no va en el subcanal {subcanal}: del 0 al 3 son de gráficos y el 4, de copia"));
+                }
                 *clase = dato;
                 continue;
             }

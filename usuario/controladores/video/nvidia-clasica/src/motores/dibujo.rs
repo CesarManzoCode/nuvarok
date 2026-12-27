@@ -120,8 +120,8 @@ impl Imagen {
         let bien = (1..=LADO_MAXIMO).contains(&self.ancho)
             && (1..=LADO_MAXIMO).contains(&self.alto)
             && self.paso % 256 == 0
-            && u64::from(self.paso) >= u64::from(self.ancho) * 4
-            && self.paso <= 1 << 18
+            && u64::from(self.paso) >= u64::from(self.ancho) * u64::from(self.formato.bytes())
+            && self.paso <= 1 << 16
             && self.direccion % 4 == 0;
         let zona = Zona::nueva(self.direccion, u64::from(self.paso) * u64::from(self.alto));
         if !bien || zona.fin().is_none() {

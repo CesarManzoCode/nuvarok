@@ -542,6 +542,11 @@ impl Graficos {
         vram.liberar(self.desvio, 0x2000);
     }
 
+    /// Su número en PFIFO.
+    pub fn motor(&self) -> u32 {
+        self.motor
+    }
+
     pub fn firmado(&self) -> bool {
         matches!(self.programas, Programas::Firmados { .. })
     }

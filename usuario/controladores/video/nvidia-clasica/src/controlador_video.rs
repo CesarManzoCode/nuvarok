@@ -12,7 +12,7 @@ use biblioteca::interfaz::{CLON_REBANADA, FIJAR_CONTIGUO, InfoPantalla, Paquete,
 use controlador::familias::Comun;
 use controlador::familias::video::{
     AudioMonitor, BuferCreado, CambioPantalla, Capacidades, Comprobacion, ControladorVideo, Cuando, Donde, Encendida,
-    EstadoConector, EstadoMemoria, Formato, Medidas, Motor, Operacion2d, Parte, PedidoBufer, Perfil, Que2d,
+    Cuadro, EstadoConector, EstadoMemoria, EstadoTrabajo, Formato, Medidas, Motor, Operacion2d, Parte, PedidoBufer, Perfil, Que2d,
     PedidoCodec, Reanudacion, Suceso, Zona2d, operaciones,
 };
 use controlador::modulo::Diario;
@@ -29,6 +29,7 @@ use crate::energia::{self, Guardia, Ventilador};
 use crate::mem::{self, Vram};
 use crate::modo::{Canales, PUNTERO_MAXIMO};
 use crate::motor::Recursos;
+use crate::motores::{self, Base, Lado, Motores};
 use crate::soporte::Soporte;
 use crate::vista::{Bufer, Vista};
 
@@ -36,6 +37,9 @@ use crate::vista::{Bufer, Vista};
 const LADO_MAXIMO: u32 = 16384;
 /// Ceros con que se limpia la memoria de video.
 const LIMPIEZA: usize = 64 << 10;
+
+/// Vallas de `operar` que se recuerdan: más de las que caben en marcha.
+const VALLAS: usize = 2048;
 
 /// Los formatos que muestra la pantalla.
 const FORMATOS: [Formato; 9] = [
@@ -63,6 +67,29 @@ struct Reservado {
     _memoria: Option<Memoria>,
 }
 
+/// Quién hace la operación de una valla de `operar`.
+#[derive(Clone, Copy)]
+enum Hecha {
+    /// La valla del motor de copia.
+    Copias(u64),
+    /// El trabajo del motor de gráficos.
+    Graficos(u64),
+}
+
+impl Reservado {
+    /// Cómo lo alcanza el motor de gráficos.
+    fn memoria(&self, id: u32) -> Result<motores::Memoria, Fallo> {
+        let fisica = match (self.sistema, self.bus) {
+            (false, _) => self.bufer.direccion,
+            (true, Some(b)) => b,
+            (true, None) => {
+                return Err(Fallo::no_soportado(&format!("el motor no alcanza el búfer {id} (memoria sin fijar)")));
+            }
+        };
+        Ok(motores::Memoria { bufer: id, fisica, largo: self.bytes, sistema: self.sistema })
+    }
+}
+
 struct Nvidia {
     /// Se conserva: el bus maestro es suyo.
     _aparato: Aparato,
@@ -81,8 +108,14 @@ struct Nvidia {
     diario: Diario,
     /// Lo que se notó al programar el hardware, para mostrarlo.
     avisos: Vec<String>,
+    motores: Motores,
     bufers: BTreeMap<u32, Reservado>,
     siguiente_bufer: u32,
+    /// Búferes ya destruidos que el espacio de un programa todavía usa.
+    huerfanos: BTreeMap<u32, Reservado>,
+    /// Las vallas de `operar` y la última que se dio.
+    vallas: BTreeMap<u64, Hecha>,
+    ultima_valla: u64,
     dormido: bool,
     perdido: bool,
 }
@@ -98,8 +131,20 @@ macro_rules! soporte {
     };
 }
 
+/// Las piezas que usan los motores, sin tomar lo demás.
+macro_rules! base {
+    ($n:expr) => {
+        match $n.copias.as_mut() {
+            Some(copias) => {
+                Ok(Base { regs: &$n.regs, bios: &$n.bios, dcb: &$n.dcb, chip: &$n.chip, vram: &mut $n.vram, copias })
+            }
+            None => Err(Fallo::no_soportado("el motor de gráficos: PFIFO no arrancó con el motor de copia")),
+        }
+    };
+}
+
 pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
-    let Contexto { aparato, avisos: _avisos, mut diario, .. } = contexto;
+    let Contexto { aparato, avisos: _avisos, firmware, mut diario, .. } = contexto;
     let pci = aparato.pci()?;
     let regs = Registros::bar(&pci, 0, 0x100_0000)?;
     pci.bus_maestro(true).map_err(|e| Fallo::sistema("AparatoBusMaestro", e))?;
@@ -151,7 +196,12 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
     for a in &avisos {
         diario.avisar(a.clone());
     }
+    for codifica in [false, true] {
+        let que = if codifica { "codificar" } else { "decodificar" };
+        diario.avisar(format!("sin {que} video: {}", motores::video::falta(&chip, codifica)));
+    }
     let ventilador = Ventilador::de(&regs, &dcb);
+    let motores = Motores::nuevos(&regs, &chip, firmware);
     Ok(Box::new(Nvidia {
         _aparato: pci,
         dominio,
@@ -166,8 +216,12 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
         vista,
         diario,
         avisos,
+        motores,
         bufers: BTreeMap::new(),
         siguiente_bufer: 1,
+        huerfanos: BTreeMap::new(),
+        vallas: BTreeMap::new(),
+        ultima_valla: 0,
         dormido: false,
         perdido: false,
     }))
@@ -256,9 +310,7 @@ impl Nvidia {
         let (color, origen) = match o.que {
             Que2d::Llenar { color } => (color, None),
             Que2d::Copiar => (0, Some(o.origen)),
-            Que2d::Mezclar { .. } => return Err(Fallo::no_soportado("mezclar con el motor de copia")),
-            Que2d::Escalar { .. } => return Err(Fallo::no_soportado("escalar con el motor de copia")),
-            Que2d::Convertir => return Err(Fallo::no_soportado("convertir formatos con el motor de copia")),
+            _ => return Err(Fallo::no_soportado("esa operación con el motor de copia")),
         };
         let Some(origen) = origen else {
             let (destino, bytes) = self.extremo(o.destino, &o.hasta)?;
@@ -301,6 +353,80 @@ impl Nvidia {
             hecho += n;
         }
         Ok(lista)
+    }
+
+    /// Un búfer como lo ve el motor de gráficos, con su zona comprobada.
+    fn lado(&self, id: u32, zona: &Zona2d) -> Result<Lado, Fallo> {
+        self.extremo(id, zona)?;
+        let r = self.bufers.get(&id).ok_or_else(|| Fallo::nuevo(Causa::Argumento, format!("no hay búfer {id}")))?;
+        let formato = r.bufer.formato.ok_or_else(|| Fallo::nuevo(Causa::Argumento, format!("el búfer {id} no es una imagen")))?;
+        let memoria = r.memoria(id)?;
+        Ok(Lado { memoria, ancho: r.bufer.ancho, alto: r.bufer.alto, paso: r.bufer.paso, formato })
+    }
+
+    /// Manda una operación al motor de gráficos.
+    fn operar_graficos(&mut self, o: &Operacion2d) -> Result<u64, Fallo> {
+        let hasta = match o.que {
+            Que2d::Llenar { .. } | Que2d::Escalar { .. } => o.hasta,
+            _ => Zona2d { ancho: o.desde.ancho, alto: o.desde.alto, ..o.hasta },
+        };
+        let destino = self.lado(o.destino, &hasta)?;
+        let origen = match o.que {
+            Que2d::Llenar { .. } => None,
+            _ => Some((self.lado(o.origen, &o.desde)?, o.desde)),
+        };
+        let mut b = base!(self)?;
+        self.motores.operar(&mut b, o.que, origen.as_ref().map(|(l, z)| (l, *z)), (&destino, hasta))
+    }
+
+    fn operar_copias(&mut self, o: &Operacion2d) -> Result<u64, Fallo> {
+        let lista = self.rectangulos(o)?;
+        let copias = self.copias.as_mut().ok_or_else(|| Fallo::no_soportado("el motor de copia"))?;
+        let (bar1, _) = self.vram.bar1();
+        // Lo que el procesador escribió por el BAR1 tiene que estar en la VRAM.
+        mem::asentar(&self.regs)?;
+        let mut valla = copias.ultima();
+        for r in &lista {
+            valla = copias.transferir(&self.regs, bar1, r)?;
+        }
+        Ok(valla)
+    }
+
+    fn esperar_hecha(&mut self, h: Hecha, plazo_us: u64) -> Result<(), Fallo> {
+        match h {
+            Hecha::Copias(0) => Ok(()),
+            Hecha::Copias(v) => {
+                let copias = self.copias.as_mut().ok_or_else(|| Fallo::no_soportado("el motor de copia"))?;
+                copias.esperar(&self.regs, v, plazo_us)
+            }
+            Hecha::Graficos(t) => {
+                let mut b = base!(self)?;
+                self.motores.esperar(&mut b, t, plazo_us)
+            }
+        }
+    }
+
+    /// Suelta los búferes destruidos que ya no usa ningún espacio.
+    fn soltar_huerfanos(&mut self) {
+        let libres: Vec<u32> = self.huerfanos.keys().copied().filter(|&id| !self.motores.en_uso(id)).collect();
+        for id in libres {
+            if let Some(r) = self.huerfanos.remove(&id)
+                && !r.sistema
+            {
+                self.vram.liberar(r.bufer.direccion, r.bytes);
+            }
+        }
+    }
+
+    /// Apaga el motor de gráficos y el de copia, que comparten PFIFO.
+    fn apagar_motores(&mut self, motivo: &str) {
+        if let Ok(mut b) = base!(self) {
+            self.motores.apagar(&mut b, motivo);
+        }
+        self.motores.perdonar();
+        if let Some(c) = self.copias.as_mut() {
+            c.apagar(&self.regs);
+        }
     }
 
     /// Llena un trozo y lo copia a otro, y comprueba lo que llegó.
@@ -358,6 +484,11 @@ impl Comun for Nvidia {
         lineas.push(format!("búferes: {}", self.bufers.len()));
         lineas.extend(self.vista.describir_estado(&self.regs));
         lineas.extend(self.copias.as_ref().map(|c| c.describir(&self.regs)));
+        lineas.push(self.motores.describir(&self.regs));
+        for codifica in [false, true] {
+            let que = if codifica { "codificar" } else { "decodificar" };
+            lineas.push(format!("sin {que} video: {}", motores::video::falta(&self.chip, codifica)));
+        }
         if let Some(t) = energia::temperatura(&self.regs, &self.chip) {
             lineas.push(format!("temperatura {} °C", t / 1000));
         }
@@ -382,8 +513,11 @@ impl Comun for Nvidia {
             if let Err(f) = c.terminar(&self.regs) {
                 extra.push(format!("FALLO al terminar las copias: {}", f.texto));
             }
-            c.perder(&self.regs);
         }
+        self.apagar_motores("la gráfica se durmió");
+        // Con la memoria de video se van los espacios de los programas.
+        self.motores.olvidar_clientes();
+        self.soltar_huerfanos();
         let mut s = soporte!(self);
         let mut notas = self.vista.suspender(&mut s);
         notas.extend(extra);
@@ -421,6 +555,10 @@ impl ControladorVideo for Nvidia {
 
     fn capacidades(&self) -> Capacidades {
         let generacion = self.vista.canales.generacion;
+        let motores = if self.copias.is_some() { self.motores.motores() } else { Vec::new() };
+        let dibuja = !motores.is_empty();
+        let de_copias = if self.copias.is_some() { operaciones::LLENAR | operaciones::COPIAR } else { 0 };
+        let de_graficos = if dibuja { operaciones::MEZCLAR | operaciones::ESCALAR | operaciones::CONVERTIR } else { 0 };
         Capacidades {
             pantallas: self.vista.canales.recursos.cabezas().count() as u32,
             superpuestos: 0,
@@ -432,7 +570,10 @@ impl ControladorVideo for Nvidia {
             bits: 10,
             sonido: true,
             mst: false,
-            operaciones: if self.copias.is_some() { operaciones::LLENAR | operaciones::COPIAR } else { 0 },
+            operaciones: de_copias | de_graficos,
+            motores,
+            dibuja,
+            arquitectura: if dibuja { self.chip.nombre().to_ascii_lowercase() } else { String::new() },
             ..Capacidades::default()
         }
     }
@@ -510,13 +651,19 @@ impl ControladorVideo for Nvidia {
         {
             self.avisos.push(f.texto);
         }
-        let r = self
-            .bufers
-            .remove(&bufer)
-            .ok_or_else(|| Fallo::nuevo(Causa::Argumento, format!("no hay búfer {bufer}")))?;
-        if !r.sistema {
-            self.vram.liberar(r.bufer.direccion, r.bytes);
+        let falta = || Fallo::nuevo(Causa::Argumento, format!("no hay búfer {bufer}"));
+        if !self.bufers.contains_key(&bufer) {
+            return Err(falta());
         }
+        if !self.dormido
+            && let Ok(mut b) = base!(self)
+        {
+            self.motores.soltar_bufer(&mut b, bufer)?;
+        }
+        let r = self.bufers.remove(&bufer).ok_or_else(falta)?;
+        // Si está en el espacio de un programa, se conserva hasta que lo quite.
+        self.huerfanos.insert(bufer, r);
+        self.soltar_huerfanos();
         Ok(())
     }
 
@@ -535,35 +682,57 @@ impl ControladorVideo for Nvidia {
 
     fn operar(&mut self, operacion: &Operacion2d) -> Result<u64, Fallo> {
         self.comprobar_presente()?;
-        let lista = self.rectangulos(operacion)?;
-        let copias = self.copias.as_mut().ok_or_else(|| Fallo::no_soportado("el motor de copia"))?;
-        let (bar1, _) = self.vram.bar1();
-        // Lo que el procesador escribió por el BAR1 tiene que estar en la VRAM.
-        mem::asentar(&self.regs)?;
-        let mut valla = copias.ultima();
-        for r in &lista {
-            valla = copias.transferir(&self.regs, bar1, r)?;
+        // Lo último que mandó el motor de gráficos y sigue en marcha. Los dos
+        // motores no se esperan entre sí: antes de cambiar de uno al otro, el
+        // primero termina.
+        let pendiente = self.motores.ultima_operacion(&self.regs);
+        let por_copias = match operacion.que {
+            Que2d::Llenar { .. } => pendiente.is_none(),
+            Que2d::Copiar => pendiente.is_none() || operacion.origen == operacion.destino,
+            _ => false,
+        };
+        let hecha = if por_copias {
+            if let Some(t) = pendiente {
+                self.esperar_hecha(Hecha::Graficos(t), u64::MAX)?;
+            }
+            Hecha::Copias(self.operar_copias(operacion)?)
+        } else {
+            if let Some(c) = self.copias.as_mut() {
+                c.terminar(&self.regs)?;
+            }
+            Hecha::Graficos(self.operar_graficos(operacion)?)
+        };
+        self.ultima_valla += 1;
+        self.vallas.insert(self.ultima_valla, hecha);
+        while self.vallas.len() > VALLAS {
+            self.vallas.pop_first();
         }
-        Ok(valla)
+        Ok(self.ultima_valla)
     }
 
     fn esperar_valla(&mut self, motor: Option<Motor>, valla: u64, plazo_us: u64) -> Result<(), Fallo> {
         self.comprobar_presente()?;
         if motor.is_some() {
-            return Err(Fallo::no_soportado("las vallas de motores de programas"));
+            return self.esperar_hecha(Hecha::Graficos(valla), plazo_us);
         }
-        if valla == 0 {
-            return Ok(());
+        if valla > self.ultima_valla {
+            return Err(Fallo::nuevo(Causa::Argumento, format!("la valla {valla} no existe")));
         }
-        let copias = self.copias.as_mut().ok_or_else(|| Fallo::no_soportado("el motor de copia"))?;
-        copias.esperar(&self.regs, valla, plazo_us)
+        match self.vallas.get(&valla).copied() {
+            Some(h) => self.esperar_hecha(h, plazo_us),
+            None => Ok(()),
+        }
     }
 
     fn terminar(&mut self) -> Result<(), Fallo> {
-        match self.copias.as_mut() {
-            Some(c) if !self.dormido => c.terminar(&self.regs),
-            _ => Ok(()),
+        if self.dormido {
+            return Ok(());
         }
+        let copias = self.copias.as_mut().map_or(Ok(()), |c| c.terminar(&self.regs));
+        if let Some(t) = self.motores.ultima_operacion(&self.regs) {
+            self.esperar_hecha(Hecha::Graficos(t), u64::MAX)?;
+        }
+        copias
     }
 
     // --- Pantalla -------------------------------------------------------------------------
@@ -668,19 +837,68 @@ impl ControladorVideo for Nvidia {
         self.vista.fijar_brillo(&mut s, conector, brillo)
     }
 
-    // --- Lo que esta gráfica no puede aquí ------------------------------------------------
+    // --- Espacios y trabajos de los programas ---------------------------------------------
 
     fn abrir_cliente(&mut self) -> Result<u32, Fallo> {
-        Err(Fallo::no_soportado(
-            "los trabajos de los programas: el motor de gráficos necesita cargar y preparar su microcódigo y este \
-             módulo no lo hace",
-        ))
+        self.comprobar_presente()?;
+        self.motores.abrir_cliente(&mut base!(self)?)
     }
 
-    fn abrir_codec(&mut self, _cliente: u32, _pedido: &PedidoCodec) -> Result<u32, Fallo> {
-        Err(Fallo::no_soportado(
-            "el video comprimido: NVDEC y NVENC de estos chips piden un firmware que no se distribuye",
-        ))
+    fn cerrar_cliente(&mut self, cliente: u32) -> Result<(), Fallo> {
+        self.comprobar_presente()?;
+        self.motores.cerrar_cliente(&mut base!(self)?, cliente)?;
+        self.soltar_huerfanos();
+        Ok(())
+    }
+
+    fn mapear(&mut self, cliente: u32, bufer: u32, direccion: u64, escribir: bool, _ejecutar: bool) -> Result<(), Fallo> {
+        // La MMU de estos chips no distingue lo que se ejecuta de lo que se lee.
+        self.comprobar_presente()?;
+        let r = self.bufers.get(&bufer).ok_or_else(|| Fallo::nuevo(Causa::Argumento, format!("no hay búfer {bufer}")))?;
+        let memoria = r.memoria(bufer)?;
+        self.motores.mapear(&mut base!(self)?, cliente, memoria, direccion, escribir)
+    }
+
+    fn desmapear(&mut self, cliente: u32, direccion: u64) -> Result<(), Fallo> {
+        self.comprobar_presente()?;
+        self.motores.desmapear(&mut base!(self)?, cliente, direccion)?;
+        self.soltar_huerfanos();
+        Ok(())
+    }
+
+    fn ordenar(&mut self, cliente: u32, motor: Motor, palabras: &[u32]) -> Result<u64, Fallo> {
+        self.comprobar_presente()?;
+        self.motores.ordenar(&mut base!(self)?, cliente, motor, palabras)
+    }
+
+    fn dibujar(&mut self, cliente: u32, cuadro: &Cuadro) -> Result<u64, Fallo> {
+        self.comprobar_presente()?;
+        let (bufers, huerfanos) = (&self.bufers, &self.huerfanos);
+        let sistema = |id: u32, desde: u64, datos: &mut [u8]| {
+            let memoria = bufers.get(&id).or_else(|| huerfanos.get(&id)).and_then(|r| r._memoria.as_ref());
+            let memoria = memoria.ok_or_else(|| Fallo::nuevo(Causa::Argumento, format!("no hay búfer {id} que leer")))?;
+            memoria.leer(desde, datos).map_err(|e| Fallo::sistema("MemoriaLeer", e))
+        };
+        self.motores.dibujar(&mut base!(self)?, cliente, cuadro, &sistema)
+    }
+
+    fn estado_trabajo(&mut self, trabajo: u64) -> Result<EstadoTrabajo, Fallo> {
+        if !self.dormido {
+            self.comprobar_presente()?;
+        }
+        self.motores.estado_trabajo(&self.regs, trabajo)
+    }
+
+    fn esperar_trabajo(&mut self, trabajo: u64) -> Result<(), Fallo> {
+        // Dormida ya no hay ninguno en marcha: contesta cómo acabó.
+        if !self.dormido {
+            self.comprobar_presente()?;
+        }
+        self.motores.esperar(&mut base!(self)?, trabajo, u64::MAX)
+    }
+
+    fn abrir_codec(&mut self, _cliente: u32, pedido: &PedidoCodec) -> Result<u32, Fallo> {
+        Err(motores::video::abrir(&self.chip, pedido))
     }
 
     // --- Vida de la gráfica ---------------------------------------------------------------
@@ -702,6 +920,9 @@ impl ControladorVideo for Nvidia {
         let mut s = soporte!(self);
         let mut sucesos: Vec<Suceso> = self.vista.vigilar(&mut s).into_iter().map(Suceso::Aviso).collect();
         sucesos.extend(aviso.map(Suceso::Aviso));
+        if let Ok(mut b) = base!(self) {
+            sucesos.extend(self.motores.vigilar(&mut b));
+        }
         sucesos
     }
 
@@ -729,9 +950,8 @@ impl ControladorVideo for Nvidia {
 
     fn reiniciar(&mut self) -> Result<Vec<Suceso>, Fallo> {
         self.comprobar_presente()?;
-        if let Some(c) = self.copias.as_mut() {
-            c.perder(&self.regs);
-        }
+        // La memoria de video sigue: los espacios vuelven solos al usarlos.
+        self.apagar_motores("se reinició la gráfica");
         let mut s = soporte!(self);
         let notas = self.vista.suspender(&mut s);
         self.vista.reanudar(&mut s);
@@ -777,9 +997,26 @@ impl ControladorVideo for Nvidia {
             Parte::Motores | Parte::Aceleracion => {
                 let r = self.probar_copias();
                 anotar(String::from("motor de copia"), r);
+                self.motores.perdonar();
+                match base!(self) {
+                    Ok(mut b) => {
+                        for (nombre, r) in motores::probar_operaciones(&mut self.motores, &mut b) {
+                            anotar(nombre, r);
+                        }
+                    }
+                    Err(f) => anotar(String::from("motor de gráficos"), Err(f)),
+                }
             }
             Parte::Dibujo => {
-                anotar(String::from("dibujo"), Err(Fallo::no_soportado("dibujar con esta gráfica")));
+                self.motores.perdonar();
+                match base!(self) {
+                    Ok(mut b) => {
+                        for (nombre, r) in motores::probar_dibujo(&mut self.motores, &mut b) {
+                            anotar(nombre, r);
+                        }
+                    }
+                    Err(f) => anotar(String::from("dibujo"), Err(f)),
+                }
             }
         }
         lista
