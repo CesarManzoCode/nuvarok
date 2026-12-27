@@ -13,6 +13,7 @@ use controlador::Fallo;
 use controlador::familias::periferico::{
     Clase, EstadoRanura, Etiqueta, Flujo, LectorNfc, LectorTarjetas, LlaveFido, ModoSerial, Paradas, Paridad, PuertoSerial,
 };
+use entorno::ancla::proteccion;
 use entorno::terminal::tecla;
 use entorno::{Tecla, sesion};
 use fido2::{ctap2, gestion, huellas, pin, u2f};
@@ -130,13 +131,37 @@ impl Shell {
         }
     }
 
+    /// Ver y usar es de todos; negar, permitir y leer el diario de un
+    /// controlador piden la conexión entera, que `sistema` solo da con el super
+    /// sudo levantado.
     pub fn orden_periferico(&mut self, args: &[String], es: &mut Es) -> Hecho {
-        let canal = self.sistema.canal(sesion::BUSES).map_err(|f| f.to_string())?;
-        let linea = format!("periferico {}", args.join(" "));
-        let texto = buses::Cliente::nuevo(canal).orden(linea.trim()).map_err(|e| format!("buses: {}", e.nombre()))?;
-        self.di(es, &texto);
-        if !texto.ends_with('\n') {
-            self.di(es, "\n");
+        let palabras: Vec<&str> = args.iter().map(String::as_str).collect();
+        let abierto = self.ancla.estado().is_ok_and(|e| e.abiertas() & proteccion::APARATOS != 0);
+        match palabras[..] {
+            [] | ["lista"] if !abierto => {
+                for e in self.perifericos()?.listar().map_err(texto_fallo)? {
+                    let estado = if e.negada { "negado" } else if e.ocupada { "en uso" } else { "libre" };
+                    self.linea(es, &format!("{:<10} {:<10} {:<8} {}", e.nombre, e.clase.nombre(), estado, e.descripcion));
+                }
+                self.linea(es, "(con lo negado y el diario: «super-sudo periferico»)");
+            }
+            ["cancelar", nombre] => {
+                self.perifericos()?.cancelar(nombre).map_err(texto_fallo)?;
+                self.linea(es, "cancelado");
+            }
+            [] | ["lista"] | ["negar" | "permitir", ..] | ["diario", ..] => {
+                let canal = self
+                    .sistema
+                    .canal(sesion::BUSES_ENTERO)
+                    .map_err(|f| format!("{} (con «super-sudo periferico {}»)", f, args.join(" ")))?;
+                let linea = format!("periferico {}", args.join(" "));
+                let texto = buses::Cliente::nuevo(canal).orden(linea.trim()).map_err(|e| format!("buses: {}", e.nombre()))?;
+                self.di(es, &texto);
+                if !texto.ends_with('\n') {
+                    self.di(es, "\n");
+                }
+            }
+            _ => return Err(String::from("uso: periferico [lista] | negar X | permitir X | cancelar <nombre> | diario <nombre>")),
         }
         Ok(())
     }

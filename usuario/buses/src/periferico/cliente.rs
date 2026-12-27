@@ -64,6 +64,11 @@ impl Cliente {
         Ok(texto.lines().filter_map(leer_entrada).collect())
     }
 
+    /// Cancela lo que está haciendo la llave FIDO `nombre`.
+    pub fn cancelar(&self, nombre: &str) -> Result<(), Fallo> {
+        self.buses.pedir(operacion::CANCELAR, nombre, &[]).map(drop)
+    }
+
     fn enlace(&self, nombre: &str) -> Result<Enlace, Fallo> {
         let (nuestro, suyo) = Canal::crear().con("CanalCrear")?;
         self.buses.pedir(operacion::ABRIR, nombre, &[Adjunto::igual(&suyo)])?;

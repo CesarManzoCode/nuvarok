@@ -124,6 +124,11 @@ pub mod orden {
     /// `disco` que solo alcanza esa unidad. Entera (`DISCOS`) recibe cualquier
     /// orden; si no, solo mira y mueve el disco de una óptica.
     pub const UNIDAD: u32 = 24;
+    /// `u32` protecciones → canal que el ancla cierra en cuanto dejan de estar
+    /// abiertas para la sesión (se bajan, vencen o la sesión se va). Falla si
+    /// no lo están. Quien entrega algo que solo vale mientras tanto (`sistema`)
+    /// lo vigila y lo retira al cerrarse.
+    pub const VIGIA: u32 = 25;
 }
 
 /// Cómo está el ancla para esta conexión.
@@ -317,6 +322,11 @@ impl Ancla {
 
     pub fn distribucion(&self, id: &str) -> R<Canal> {
         self.0.pedir(orden::DISTRIBUCION, Escritor::default().texto(id), &[])?.canal()
+    }
+
+    /// Un canal que se cierra cuando `protecciones` dejen de estar abiertas.
+    pub fn vigia(&self, protecciones: u32) -> R<Canal> {
+        self.0.pedir(orden::VIGIA, Escritor::default().u32(protecciones), &[])?.canal()
     }
 
     pub fn verificar(&self, protecciones: u32, otra: Option<&Canal>) -> R<u32> {
