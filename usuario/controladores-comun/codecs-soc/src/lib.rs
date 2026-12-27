@@ -100,6 +100,10 @@ pub fn hay_acpi(id: &str) -> bool {
 }
 
 mod catalogo;
+mod cirrus_amp;
+mod everest;
+mod maxim;
+mod sin_placa;
 mod realtek_sdca;
 mod realtek_sdw;
 pub mod tabla;
