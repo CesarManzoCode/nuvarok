@@ -189,7 +189,6 @@ impl Taller {
         self.ordenes.clear();
         self.datos = EN_DATOS;
         let g = self.chip.graficos;
-        let hilos = (self.hilos - 1) << 16;
         match g {
             0..1255 => {
                 self.control(PIPE_CONTROL, pc::ESPERAR | pc::DATOS | pc::DIBUJO);
@@ -204,7 +203,7 @@ impl Taller {
                 self.control(PIPE_CONTROL, pc::ESPERAR | pc::DATOS);
                 let resto = if g >= 1100 { 0x200 } else { 0x280 };
                 let registros = ((COMUNES + POR_HILO * HILOS_GRUPO) / 32).next_multiple_of(2) as u32;
-                self.ordenes.extend_from_slice(&[MEDIA_VFE_STATE, 0, 0, hilos | resto, 0, 2 << 16 | registros, 0, 0, 0]);
+                self.ordenes.extend_from_slice(&[MEDIA_VFE_STATE, 0, 0, (self.hilos - 1) << 16 | resto, 0, 2 << 16 | registros, 0, 0, 0]);
             }
             _ => {
                 self.control(PIPE_CONTROL, pc::ESPERAR | pc::DIBUJO);
@@ -220,7 +219,7 @@ impl Taller {
                 }
                 let bits = pc::SIN_ESTADO | pc::SIN_CONSTANTES | pc::SIN_TEXTURAS | pc::SIN_INSTRUCCIONES | pc::ESPERAR;
                 self.control(primera(&self.chip, true) | primera(&self.chip, false), bits);
-                self.ordenes.extend_from_slice(&[CFE_STATE, 0, 0, hilos, 0, 0]);
+                self.ordenes.extend_from_slice(&[CFE_STATE, 0, 0, self.hilos << 16, 0, 0]);
             }
         }
     }

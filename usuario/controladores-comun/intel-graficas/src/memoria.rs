@@ -222,6 +222,10 @@ pub struct Gestor {
     bar2: Option<Memoria>,
     bar2_bytes: u64,
     lmem: Rangos,
+    /// Las páginas de la LMEM que se reparten: (inicio, fin).
+    lmem_toda: (u64, u64),
+    /// Lo que se guardó de ella para dormir: (desde qué byte, los datos).
+    guardada: Vec<(u64, Vec<u8>)>,
     /// Lo que rellena las páginas de guarda.
     relleno: Vec<u64>,
     _relleno_memoria: Vec<(Memoria, Option<Fijada>)>,
@@ -267,7 +271,7 @@ impl Gestor {
         }
         let ggtt = Rangos::nuevo(margen, fin_ggtt);
 
-        let mut lmem = Rangos::nuevo(0, 0);
+        let mut lmem_toda = (0, 0);
         let mut video_bytes = 0;
         if chip.discreta {
             let dsm = mmio.leer64(DSMBASE) & !0xf_ffff;
@@ -284,7 +288,7 @@ impl Gestor {
                 return Err(Fallo::protocolo(format!("LMEM visible de {bar2_bytes:#x} bytes con la reserva en {dsm:#x}")));
             }
             video_bytes = fin - inicio;
-            lmem = Rangos::nuevo(inicio / PAGINA, fin / PAGINA);
+            lmem_toda = (inicio / PAGINA, fin / PAGINA);
         }
 
         let mut gestor = Gestor {
@@ -301,7 +305,9 @@ impl Gestor {
             ggtt_paginas: entradas,
             bar2,
             bar2_bytes,
-            lmem,
+            lmem: Rangos::nuevo(lmem_toda.0, lmem_toda.1),
+            lmem_toda,
+            guardada: Vec::new(),
             relleno: Vec::new(),
             _relleno_memoria: Vec::new(),
             video_bytes,
@@ -465,6 +471,50 @@ impl Gestor {
             mmio.escribir_pte((inicio + b.bytes / PAGINA + i) as usize, (guarda & PTE_DIRECCION) | PTE_PRESENTE | self.extra_pte(self.discreta));
         }
         self.invalidar(mmio);
+    }
+
+    /// Guarda la memoria propia que está en uso, menos la de `salvo`: al dormir
+    /// se queda sin corriente. La lee el procesador, despacio.
+    pub fn guardar_propia(&mut self, salvo: &[&Bufer]) -> Result<(), Fallo> {
+        const TROZO: u64 = 1 << 20;
+        self.guardada.clear();
+        let Some(bar2) = self.bar2.as_ref().filter(|_| self.discreta) else {
+            return Ok(());
+        };
+        let mut usada = Rangos::nuevo(self.lmem_toda.0, self.lmem_toda.1);
+        for &(desde, largo) in &self.lmem.libres {
+            usada.reservar(desde, largo);
+        }
+        for b in salvo.iter().filter(|b| b.en_lmem) {
+            if let Some(&fisica) = b.paginas.first() {
+                usada.reservar(fisica / PAGINA, b.bytes / PAGINA);
+            }
+        }
+        for &(desde, largo) in &usada.libres {
+            let (mut d, fin) = (desde * PAGINA, (desde + largo) * PAGINA);
+            while d < fin {
+                let n = (fin - d).min(TROZO) as usize;
+                let mut datos = Vec::new();
+                datos.try_reserve_exact(n).map_err(|_| Fallo::sistema("guardar la memoria de la tarjeta", Error::SinMemoria))?;
+                datos.resize(n, 0);
+                bar2.leer(d, &mut datos).con("MemoriaLeer de la LMEM")?;
+                self.guardada.push((d, datos));
+                d += n as u64;
+            }
+        }
+        Ok(())
+    }
+
+    /// Devuelve a su sitio lo que guardó `guardar_propia`.
+    pub fn devolver_propia(&mut self) -> Result<(), Fallo> {
+        let guardada = core::mem::take(&mut self.guardada);
+        let Some(bar2) = self.bar2.as_ref().filter(|_| self.discreta) else {
+            return Ok(());
+        };
+        for (d, datos) in &guardada {
+            bar2.escribir(*d, datos).con("MemoriaEscribir en la LMEM")?;
+        }
+        Ok(())
     }
 
     pub fn invalidar(&self, mmio: &Mmio) {

@@ -72,7 +72,7 @@ const VA_LOTE: u64 = 16 << 20;
 const VA_TALLER: u64 = 32 << 20;
 const CLIENTES: u32 = 64;
 const PLAZO_MODULO_US: u64 = 1_000_000;
-const PLAZO_CLIENTE_US: u64 = 2_000_000;
+pub(crate) const PLAZO_CLIENTE_US: u64 = 2_000_000;
 /// Un trabajo que sigue en vuelo tras esto se da por colgado.
 const COLGADO_NS: i64 = 5_000_000_000;
 const RECORDADOS: usize = 256;
@@ -85,8 +85,8 @@ pub struct Superficie {
     pub paso: u32,
     /// Bytes por píxel.
     pub bytes: u32,
-    /// El formato, como lo cuentan los sombreadores.
-    pub formato: u32,
+    /// El formato, como lo cuentan los sombreadores, si es uno de los suyos.
+    pub formato: Option<u32>,
     /// Está en la memoria propia de la tarjeta.
     pub propia: bool,
 }
@@ -490,14 +490,12 @@ impl Copias {
     /// Vuelve a dejar sin estrenar los contextos que diga `cuales`.
     fn rearmar(&mut self, cuales: impl Fn(&Hilo) -> bool) {
         let chip = self.chip;
-        let raiz = |e: &Espacio, bits: u64| e.raiz_con(bits);
-        let bits = Espacio::bits_raiz(&chip);
-        let suyos = self.modulo.values_mut().map(|h| (raiz(&self.espacio, bits), ESPACIO_MODULO, h));
+        let suyos = self.modulo.values_mut().map(|h| (self.espacio.raiz(), ESPACIO_MODULO, h));
         let ajenos = self
             .clientes
             .iter_mut()
             .flat_map(|(&id, c)| {
-                let r = raiz(&c.espacio, bits);
+                let r = c.espacio.raiz();
                 c.hilos.values_mut().map(move |h| (r, ESPACIO_MODULO + id, h))
             });
         for (raiz, espacio, h) in suyos.chain(ajenos).filter(|(_, _, h)| cuales(h)) {
@@ -522,7 +520,7 @@ impl Copias {
         if hilos.contains_key(&clase) {
             return Ok(());
         }
-        let raiz = espacio.raiz(gestor);
+        let raiz = espacio.raiz();
         let usado = self.moldes.get(&clase).map(Vec::as_slice);
         let molde = Molde { chip: &self.chip, raiz, espacio: id, potencia: self.potencia, usado };
         let h = Hilo::nuevo(mmio, gestor, unidad, numero, &molde)?;
@@ -670,6 +668,9 @@ impl Copias {
     /// Lo que las copias no saben: mezclar, escalar, convertir y los píxeles de
     /// más de 4 bytes.
     pub fn componer(&mut self, mmio: &Mmio, c: &Componer) -> Result<u64, Fallo> {
+        if c.destino.formato.is_none() || c.origen.is_some_and(|o| o.formato.is_none()) {
+            return Err(Fallo::no_soportado("calcular con ese formato"));
+        }
         let u = self.unidad_calculo().ok_or_else(sin_calculo)?;
         let _ = self.desocupar(mmio, self.plazo());
         let t = self.taller.as_mut().ok_or_else(sin_calculo)?;
@@ -716,21 +717,21 @@ impl Copias {
             return Ok(());
         };
         let Cliente { espacio, hilos, lote, vista_lote, taller, .. } = c;
-        let mut enganchado = false;
+        let mut reiniciado = false;
         for h in hilos.into_values() {
             // Su contexto puede seguir cargado hasta que sale.
             match &mut self.envio {
-                Envio::Guc(g) if h.registrado => enganchado |= g.principal.quitar(mmio, h.numero).is_err(),
-                Envio::Guc(_) => {}
+                Envio::Guc(g) => {
+                    // Si el GuC no lo suelta, solo un reinicio lo garantiza.
+                    if h.registrado && !reiniciado && g.principal.quitar(mmio, h.numero).is_err() {
+                        reiniciado = true;
+                        self.reiniciar(mmio)?;
+                    }
+                }
                 Envio::Execlists => {
                     let base = h.unidad.base;
                     let _ = mmio.despierto(|| Ok(espera::hasta(10_000, || mmio.leer(base + RING_MI_MODE) & MODE_IDLE != 0)));
                 }
-            }
-            if enganchado {
-                // El GuC no lo suelta: solo un reinicio lo garantiza.
-                enganchado = false;
-                self.reiniciar(mmio)?;
             }
             h.soltar(mmio, gestor);
         }
@@ -808,6 +809,10 @@ impl Copias {
         let t = c.taller.insert(taller);
         t.empezar();
         Ok(t)
+    }
+
+    pub(crate) fn taller_de(&mut self, id: u32) -> Result<&mut Taller, Fallo> {
+        self.clientes.get_mut(&id).ok_or_else(|| sin_cliente(id))?.taller.as_mut().ok_or_else(sin_calculo)
     }
 
     /// Manda lo que se armó en el taller de un cliente.
@@ -928,16 +933,20 @@ impl Copias {
     // --- Dormir -------------------------------------------------------------------------
 
     /// Antes de dormir: acaba lo pendiente, guarda la memoria propia y para.
-    /// `bufers`: los que hay que conservar, como (dirección, bytes).
-    pub fn dormir(&mut self, mmio: &Mmio, gestor: &mut Gestor, bufers: &[(u64, u64)]) -> Vec<Fallo> {
+    /// `bufers`: los que hay que conservar; los copia el motor, que es mucho más
+    /// rápido leyendo su memoria que el procesador.
+    pub fn dormir(&mut self, mmio: &Mmio, gestor: &mut Gestor, bufers: &[&Bufer]) -> Vec<Fallo> {
         let mut fallos = Vec::new();
         fallos.extend(self.terminar(mmio).err());
-        for &(va, bytes) in bufers {
-            if let Err(f) = self.guardar(mmio, gestor, va, bytes) {
-                fallos.push(f.en(&format!("guardar {bytes} bytes de la memoria de la tarjeta")));
+        let mut copiados = Vec::new();
+        for &b in bufers.iter().filter(|b| b.en_lmem) {
+            match self.guardar(mmio, gestor, b.ggtt, b.bytes) {
+                Ok(()) => copiados.push(b),
+                // Va con lo que lee el procesador.
+                Err(f) => fallos.push(f.en(&format!("copiar {} bytes de la memoria de la tarjeta", b.bytes))),
             }
         }
-        fallos.extend(gestor.guardar_propia(bufers).err());
+        fallos.extend(gestor.guardar_propia(&copiados).err());
         if matches!(self.envio, Envio::Guc(_)) {
             fallos.extend(self.parar(mmio).err());
         }
@@ -966,7 +975,7 @@ impl Copias {
     fn copiar_seguido(&mut self, mmio: &Mmio, destino: (u64, bool), origen: (u64, bool), bytes: u64) -> Result<(), Fallo> {
         const LINEA: u64 = 4096;
         const LINEAS: u64 = 16384;
-        let como = |(va, propia): (u64, bool), d: u64| Superficie { va: va + d, paso: LINEA as u32, bytes: 4, formato: 0, propia };
+        let como = |(va, propia): (u64, bool), d: u64| Superficie { va: va + d, paso: LINEA as u32, bytes: 4, formato: None, propia };
         let mut d = 0;
         while d < bytes {
             let lineas = ((bytes - d).div_ceil(LINEA)).min(LINEAS);
@@ -1184,8 +1193,8 @@ pub(crate) fn reiniciar_anillo(mmio: &Mmio, base: u32, grdom: u32, cual: &str) -
 }
 
 /// Los parámetros del sombreador que compone, como los lee él.
-fn pedido(c: &Componer) -> [u32; 24] {
-    let nada = Superficie { va: 0, paso: 0, bytes: 4, formato: 0, propia: false };
+pub(crate) fn pedido(c: &Componer) -> [u32; 24] {
+    let nada = Superficie { va: 0, paso: 0, bytes: 4, formato: None, propia: false };
     let o = c.origen.unwrap_or(nada);
     let (que, color, alfa) = match c.que {
         Composicion::Llenar(color) => (0, color, 1.0f32),
@@ -1204,8 +1213,8 @@ fn pedido(c: &Componer) -> [u32; 24] {
         (o.va >> 32) as u32,
         d.paso,
         o.paso,
-        d.formato,
-        o.formato,
+        d.formato.unwrap_or(0),
+        o.formato.unwrap_or(0),
         x,
         y,
         ancho,

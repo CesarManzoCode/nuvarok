@@ -1,6 +1,8 @@
 //! Los sombreadores de cómputo del módulo, ya compilados para cada generación.
 //! La fuente, la herramienta y lo que hace cada uno están en `sombreadores/`.
 
+use controlador::familias::video::Formato;
+
 use crate::chip::Chip;
 
 #[path = "../sombreadores/tabla.rs"]
@@ -49,6 +51,24 @@ impl Paquete {
             Cual::Pintar => pintar,
         }
     }
+}
+
+/// El número con que los sombreadores conocen un formato de píxel.
+pub fn formato(f: Formato) -> Option<u32> {
+    Some(match f {
+        Formato::Xrgb8888 => 0,
+        Formato::Argb8888 => 1,
+        Formato::Xrgb2101010 => 2,
+        Formato::Argb2101010 => 3,
+        Formato::Xbgr8888 => 4,
+        Formato::Abgr8888 => 5,
+        Formato::Xbgr2101010 => 6,
+        Formato::Abgr2101010 => 7,
+        Formato::Rgb565 => 8,
+        Formato::Xbgr16161616F => 9,
+        Formato::Abgr16161616F => 10,
+        _ => return None,
+    })
 }
 
 pub fn de(chip: &Chip) -> &'static Paquete {

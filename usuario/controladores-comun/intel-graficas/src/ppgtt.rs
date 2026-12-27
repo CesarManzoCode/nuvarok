@@ -108,17 +108,19 @@ impl Tabla {
 
 pub struct Espacio {
     raiz: Tabla,
+    /// Bits de una entrada que apunta a una tabla.
+    bits: u64,
 }
 
 impl Espacio {
     pub fn nuevo(gestor: &mut Gestor) -> Result<Espacio, Fallo> {
-        Ok(Espacio { raiz: Tabla::nueva(gestor)? })
+        Ok(Espacio { raiz: Tabla::nueva(gestor)?, bits: gestor.entradas.tabla })
     }
 
     /// La dirección del primer nivel, como la pide el contexto: desde DG2, con
     /// los bits de una entrada.
-    pub fn raiz(&self, gestor: &Gestor) -> u64 {
-        match gestor.entradas.tabla {
+    pub fn raiz(&self) -> u64 {
+        match self.bits {
             0 => self.raiz.pagina.fisica,
             bits => self.raiz.pagina.fisica | PRESENTE | ESCRIBIBLE | bits,
         }
