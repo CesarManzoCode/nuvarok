@@ -47,6 +47,21 @@ const WOPCM_APARTADO: u32 = 16 * KIB;
 /// Lo que el GuC usa además de su código: lo apartado y su pila.
 const GUC_DE_MAS: u32 = 24 * KIB;
 
+/// Los archivos de cada gráfica, por orden de preferencia: el GuC y el HuC.
+pub fn nombres(chip: &Chip) -> (&'static [&'static str], &'static [&'static str]) {
+    match chip.familia {
+        Familia::Dg2 => (&["i915/dg2_guc_70.bin"], &["i915/dg2_huc_gsc.bin"]),
+        Familia::MeteorLake | Familia::ArrowLake => (&["i915/mtl_guc_70.bin"], &["i915/mtl_huc_gsc.bin"]),
+        Familia::LunarLake => (&["xe/lnl_guc_70.bin"], &["xe/lnl_huc.bin"]),
+        Familia::Battlemage => (&["xe/bmg_guc_70.bin"], &["xe/bmg_huc.bin"]),
+        Familia::PantherLake => (&["xe/ptl_guc_70.bin"], &["xe/ptl_huc.bin"]),
+        _ => (&[], &[]),
+    }
+}
+
+/// Un archivo leído: su nombre y lo que trae.
+pub type Archivo = (String, Vec<u8>);
+
 /// Un firmware ya comprobado.
 pub struct Imagen {
     pub nombre: String,

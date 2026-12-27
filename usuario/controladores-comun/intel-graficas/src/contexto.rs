@@ -33,6 +33,7 @@ const MI_ARB_ON_OFF: u32 = 0x08 << 23;
 pub const PIPE_CONTROL: u32 = 0x7a00_0004;
 const PC0_HDC: u32 = 1 << 9;
 const PC0_L3_LECTURA: u32 = 1 << 10;
+const PC0_DATOS_SIN_TIPO: u32 = 1 << 11;
 pub mod pc {
     pub const PROFUNDIDAD: u32 = 1 << 0;
     pub const ESPERAR_PIXELES: u32 = 1 << 1;
@@ -461,16 +462,18 @@ pub fn envolver(chip: &Chip, unidad: &Unidad, pagina: u32, arreglos: &[(u32, u32
     v
 }
 
-/// La primera palabra de un PIPE_CONTROL: desde gen 12 lleva la caché de datos
+/// La primera palabra de un PIPE_CONTROL: desde gen 12 lleva las cachés de datos
 /// de los sombreadores y la parte de solo lectura de la L3.
-fn primera(chip: &Chip, sacar: bool) -> u32 {
-    match (chip.graficos >= 1200, sacar) {
-        (false, _) => PIPE_CONTROL,
-        (true, true) => PIPE_CONTROL | PC0_HDC,
-        (true, false) => PIPE_CONTROL | PC0_L3_LECTURA,
+pub fn primera(chip: &Chip, sacar: bool) -> u32 {
+    match (chip.graficos, sacar) {
+        (0..1200, _) => PIPE_CONTROL,
+        (_, false) => PIPE_CONTROL | PC0_L3_LECTURA,
+        (1200..1255, true) => PIPE_CONTROL | PC0_HDC,
+        (_, true) => PIPE_CONTROL | PC0_HDC | PC0_DATOS_SIN_TIPO,
     }
 }
 
-fn bits_de(unidad: &Unidad, bits: u32) -> u32 {
+/// Los bits de un PIPE_CONTROL que ese motor entiende.
+pub fn bits_de(unidad: &Unidad, bits: u32) -> u32 {
     if unidad.clase == Clase::Computo { bits & !pc::SOLO_DIBUJO } else { bits }
 }

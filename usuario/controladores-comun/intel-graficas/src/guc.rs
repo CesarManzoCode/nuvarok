@@ -40,6 +40,7 @@ const FIRMA: u32 = 0xc200;
 const GT_PM_CONFIG: u32 = 0x13_816c;
 const PMINTRMSK: u32 = 0xa168;
 const GDRST_GUC: u32 = 1 << 3;
+const CORTES: u32 = 0xa210;
 /// El buzón por registros, antes de que haya canal.
 const BUZON: u32 = 0x19_0240;
 const BUZON_MEDIOS: u32 = 0x19_0310;
@@ -243,8 +244,9 @@ impl Guc {
         self.vivo = true;
 
         let mut pegas = Vec::new();
-        if let Err(f) = self.gobernar(&gt) {
-            pegas.push(f.en("la frecuencia y el reposo quedan sin gobernar"));
+        match self.gobernar(&gt) {
+            Ok(()) => self.cortes(&gt),
+            Err(f) => pegas.push(f.en("la frecuencia y el reposo quedan sin gobernar")),
         }
         if let Some(h) = huc
             && let Err(f) = self.autenticar(&gt, h)
@@ -521,6 +523,21 @@ impl Guc {
         self.fijar_perfil(m, self.perfil)?;
         self.ajustar(m, slpc::ESTRATEGIA, slpc::ESTRATEGIA_COMPUTO)?;
         self.pedir(m, &[slpc::ACCION_REPOSO, slpc::REPOSO_DEL_GUC], 100_000).map(|_| ())
+    }
+
+    /// Deja que cada bloque se apague por su cuenta cuando no trabaja.
+    fn cortes(&self, gt: &Gt) {
+        let mut v = u32::from(!gt.medios);
+        for u in &self.motores {
+            match u.clase {
+                // 14020316580: en los GT de video 13.01, el 0 y el 2 no.
+                Clase::Video if gt.medios && self.version.numero == 1301 && u.instancia % 2 == 0 => v |= 1 << 1,
+                Clase::Video => v |= 1 << 1 | 3 << (3 + 2 * u.instancia),
+                Clase::MejoraVideo => v |= 1 << 1,
+                _ => {}
+            }
+        }
+        gt.escribir(CORTES, v);
     }
 
     fn ajustar(&mut self, m: &Mmio, clave: u32, valor: u32) -> Result<(), Fallo> {
