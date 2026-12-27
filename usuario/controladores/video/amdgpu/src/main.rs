@@ -40,6 +40,7 @@ mod gmc;
 mod gpu;
 mod ih;
 mod interfaz;
+mod motor;
 mod psp;
 mod sdma;
 mod smu;

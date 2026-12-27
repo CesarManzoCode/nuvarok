@@ -209,19 +209,6 @@ pub fn tabla(regs: &Mmio, bar0: &super::Mapa, aparato: u16) -> R<Tabla> {
     Ok(Tabla { ips, crudo: Vec::new(), video, origen: String::from("los datos fijos de su generación (no trae tabla)") })
 }
 
-/// De dónde se lee la base de la memoria de video en el espacio de la gráfica
-/// (MC_VM_FB_LOCATION_BASE o MMMC_VM_FB_LOCATION_BASE), segmento 0 del MMHUB.
-pub fn registro_base_video(mmhub: Version) -> Option<u32> {
-    Some(match mmhub {
-        (9, 0..=4, _) => 0x82c,
-        (2, 0 | 1, _) | (3, 0, 2) => 0x86c,
-        (2, 3 | 4, _) | (3, 0, 0 | 1) => 0x8ec,
-        (3, 3, _) => 0x9ec,
-        (4, 1, 0) => 0x554,
-        _ => return None,
-    })
-}
-
 /// Índice y dato de la ROM del BIOS (SMUIO, segmento 0). Las integradas no la
 /// tienen; de las versiones que no están no se conoce.
 pub fn registros_rom(smuio: Version) -> Option<(u32, u32)> {

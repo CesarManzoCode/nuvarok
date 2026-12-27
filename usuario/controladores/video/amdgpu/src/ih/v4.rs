@@ -179,7 +179,7 @@ impl Interrupciones {
     fn encender_general(&self, a: &Ajustes) -> R<()> {
         let regs = &*self.regs;
         let (direccion, puntero) = (self.anillo.direccion(), self.escritura.direccion());
-        a.pagina.escribir(regs, (puntero >> 8) as u32);
+        a.pagina.escribir(regs, (self.escritura.direccion_bus().unwrap_or(puntero) >> 8) as u32);
         a.control.cambiar(regs, INTERRUPCION_LECTURA_O_SIN_ESPIONAJE, 0);
 
         self.lugares.base.escribir(regs, (direccion >> 8) as u32);

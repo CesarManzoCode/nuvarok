@@ -22,6 +22,7 @@ use crate::dcn::vista::Vista;
 use crate::enlace::{Pantalla, SinMotores};
 use crate::gfx::v9::aceleracion::Aceleracion;
 use crate::interfaz::{Bloque, Falla};
+use crate::motor::hubs;
 use crate::smu::energia::Energia;
 
 /// Identificador del bloque de pantalla en la tabla de descubrimiento.
@@ -92,7 +93,7 @@ pub fn arrancar(etapas: &mut Etapas, aparato: Aparato, memoria_fisica: Option<&R
     let mmhub = tabla.version(Bloque::Mmhub);
     let vram = etapas.anotar(
         "memoria de video",
-        match mmhub.and_then(chips::registro_base_video) {
+        match mmhub.and_then(hubs::registro_base_video) {
             Some(registro) => Vram::con_base_en(&regs, registro, bar0, tabla.video).map(|v| {
                 let detalle = format!("{} MiB en {:#x}, {} visibles", v.total >> 20, v.base, v.visible >> 20);
                 (v, detalle)
