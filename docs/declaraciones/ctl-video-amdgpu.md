@@ -79,7 +79,7 @@ no: mientras tanto esas normas no se anuncian en ninguna gráfica.
 |---|---|---|---|
 | UVD 7 y VCE 4 | Vega 10, 12 y 20 | H.264, H.265 (8 y 10 bits), hasta 4096×4096 | H.264 (VCE), H.265 de 8 bits (UVD) |
 | VCN 1 | Raven, Picasso, Raven 2 | y VP9 | H.264, H.265 de 8 bits |
-| VCN 2 | Navi 1x, Renoir, Cezanne | hasta 8192×4352 | H.264, H.265 (8 y 10 bits) |
+| VCN 2 | Navi 1x, Renoir, Cezanne | hasta 8192×4352 (H.264, 4096×4096) | H.264, H.265 (8 y 10 bits) |
 | VCN 3 | Navi 2x, Van Gogh, Rembrandt, Raphael, Mendocino | y AV1 (menos 3.0.33) | igual (3.0.33 no trae codificador) |
 | VCN 4 y 5 | Navi 3x y 4x, Phoenix, Strix | igual | y AV1 (8 y 10 bits) |
 
