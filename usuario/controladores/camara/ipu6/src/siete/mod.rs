@@ -23,8 +23,9 @@ use controlador::pci::{Capacidades, Dma, Registros, Tramos, Vectores};
 use controlador::{Causa, Con, Contexto, Fallo};
 
 use crate::contrafuerte;
+use crate::entrada::SIMULTANEAS;
 use crate::mmu::Mmu;
-use crate::{AVISO_IRQ, Marco, SIN_CUADROS_NS, abierto, compartir, fijar};
+use crate::{AVISO_IRQ, Marco, SIN_CUADROS_NS, abierto, compartir, fijar, ventana};
 use arranque::{CANAL, Subsistema};
 use entrada::{Flujo, Ordenes};
 use phy::{Enlace, Phy};
@@ -73,7 +74,8 @@ static SIETE_CINCO: Variante = Variante {
 struct Captura {
     enlace: Enlace,
     marcos: Vec<Marco>,
-    marca_mmu: u32,
+    /// Hasta dónde llegan sus mapeos en la ventana del flujo.
+    fin_mmu: u32,
     bytes: usize,
     comienzo_ns: i64,
     secuencia: u32,
@@ -121,7 +123,10 @@ struct Ipu7 {
     enlace: arranque::Enlace,
     ordenes: Ordenes,
     phy: Phy,
-    captura: Option<Captura>,
+    /// Un lugar por flujo del firmware.
+    capturas: [Option<Captura>; SIMULTANEAS],
+    /// Flujos que no se cerraron: no se reusan hasta apagar la entrada.
+    inservibles: u8,
     diario: Diario,
     cuadros: u64,
     ultimo_error: u32,
@@ -171,7 +176,8 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorCamara>, Fallo> 
         enlace,
         ordenes,
         phy: Phy::nuevo(v.siete_cinco),
-        captura: None,
+        capturas: Default::default(),
+        inservibles: 0,
         diario,
         cuadros: 0,
         ultimo_error: 0,
@@ -179,8 +185,20 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorCamara>, Fallo> 
 }
 
 impl Ipu7 {
-    fn encender(&mut self, enlace: Enlace, flujo: &Flujo, marcos: &[Marco]) -> Result<(), Fallo> {
+    fn capturando(&self) -> bool {
+        self.capturas.iter().any(Option::is_some)
+    }
+
+    /// El flujo que captura del puerto.
+    fn flujo_de(&self, puerto: u8) -> Option<usize> {
+        self.capturas.iter().position(|c| c.as_ref().is_some_and(|c| c.enlace.puerto == puerto))
+    }
+
+    /// Da energía a la entrada y arranca su firmware: antes del primer flujo.
+    fn encender_entrada(&mut self) -> Result<(), Fallo> {
         let regs = &self.regs;
+        self.inservibles = 0;
+        self.ordenes.olvidar();
         arranque::energia(regs, Subsistema::Entrada, true)?;
         mmu::encender(regs, self.v.entrada, self.mmu.raiz());
         mmu::invalidar(regs, self.v.entrada)?;
@@ -190,14 +208,18 @@ impl Ipu7 {
         regs.escribir32(AVISO_BORRAR, AVISOS_MICRO);
         regs.escribir32(AVISO_PASA, AVISOS_MICRO);
         regs.escribir32(AVISO_ENCENDER, AVISOS_MICRO);
-        self.enlace.arrancar(regs)?;
-        self.ordenes.abrir_flujo(&mut self.enlace, regs, flujo)?;
+        self.enlace.arrancar(regs)
+    }
+
+    /// Empieza a capturar en el flujo `n`, ya abierto.
+    fn encender_flujo(&mut self, n: usize, enlace: Enlace, marcos: &[Marco]) -> Result<(), Fallo> {
+        let regs = &self.regs;
         let Some(primero) = marcos.first() else {
             return Err(Fallo::nuevo(Causa::Argumento, "sin búferes"));
         };
-        self.ordenes.empezar(&mut self.enlace, regs, 0, primero.direccion)?;
+        self.ordenes.empezar(&mut self.enlace, regs, n, 0, primero.direccion)?;
         for (i, m) in marcos.iter().enumerate().skip(1) {
-            self.ordenes.capturar(&mut self.enlace, regs, i, m.direccion)?;
+            self.ordenes.capturar(&mut self.enlace, regs, n, i, m.direccion)?;
         }
         self.phy.encender(regs, enlace)?;
         arranque::avisar_entrada(regs, true);
@@ -220,33 +242,54 @@ impl Ipu7 {
         }
     }
 
-    fn soltar(&mut self, c: Captura) {
-        if self.apagar() {
-            self.mmu.volver(&self.dma, c.marca_mmu);
+    /// Suelta los búferes de un flujo ya retirado de `capturas`. `cerrado` si
+    /// el firmware lo dio por cerrado.
+    fn soltar(&mut self, n: usize, c: Captura, cerrado: bool) {
+        let (inicio, _) = ventana(n);
+        if self.capturando() {
+            // Otra cámara sigue: solo este flujo pierde sus direcciones.
+            self.mmu.quitar(&self.dma, inicio, c.fin_mmu);
+            let olvidado = mmu::invalidar(&self.regs, self.v.entrada);
+            let olvido = olvidado.is_ok();
+            if let Err(f) = olvidado {
+                self.diario.avisar(f.texto);
+            }
+            if !cerrado || !olvido {
+                self.inservibles |= 1 << n;
+                core::mem::forget(c.marcos);
+            }
+        } else if self.apagar() {
+            self.mmu.quitar(&self.dma, inicio, c.fin_mmu);
         } else {
             // Puede seguir escribiendo: los búferes no se sueltan.
             core::mem::forget(c.marcos);
         }
     }
 
-    fn parar(&mut self) {
-        let Some(c) = self.captura.take() else { return };
-        if let Err(f) = self.ordenes.vaciar(&mut self.enlace, &self.regs) {
+    fn parar(&mut self, n: usize) {
+        let Some(c) = self.capturas.get_mut(n).and_then(Option::take) else { return };
+        if let Err(f) = self.ordenes.vaciar(&mut self.enlace, &self.regs, n) {
             self.diario.avisar(f.texto);
         }
-        self.phy.apagar(&self.regs, c.enlace);
-        if let Err(f) = self.ordenes.cerrar_flujo(&mut self.enlace, &self.regs) {
-            self.diario.avisar(f.texto);
-        }
-        self.soltar(c);
+        let ultimo = !self.capturando();
+        self.phy.apagar(&self.regs, c.enlace, ultimo);
+        let cerrado = match self.ordenes.cerrar_flujo(&mut self.enlace, &self.regs, n) {
+            Ok(()) => true,
+            Err(f) => {
+                self.diario.avisar(f.texto);
+                false
+            }
+        };
+        self.soltar(n, c, cerrado);
     }
 
+    /// Lo que el firmware dice de los flujos.
     fn atender_respuesta(&mut self, r: entrada::Respuesta, sucesos: &mut Vec<Suceso>) {
         let descartado = r.grupo == entrada::G_CAPTURA && r.codigo == entrada::CUADRO_DESCARTADO;
         if r.codigo != 0 && !descartado {
             self.diario.avisar(format!("el firmware del IPU7 avisa el error {} del grupo {}", r.codigo, r.grupo));
         }
-        let Some(c) = self.captura.as_mut() else { return };
+        let Some(c) = self.capturas.get_mut(usize::from(r.flujo)).and_then(Option::as_mut) else { return };
         let ahora = monotonico();
         match r.tipo {
             entrada::R_COMIENZO => c.comienzo_ns = ahora,
@@ -277,10 +320,17 @@ impl Ipu7 {
 
 impl Comun for Ipu7 {
     fn describir(&self) -> String {
-        let estado = match &self.captura {
-            Some(c) => format!("capturando del puerto CSI-2 {} ({} errores de enlace)", c.enlace.puerto, c.errores_csi),
-            None => String::from("en reposo"),
-        };
+        let mut estado = String::new();
+        for c in self.capturas.iter().flatten() {
+            let uno = format!("capturando del puerto CSI-2 {} ({} errores de enlace)", c.enlace.puerto, c.errores_csi);
+            if !estado.is_empty() {
+                estado.push_str(" y ");
+            }
+            estado.push_str(&uno);
+        }
+        if estado.is_empty() {
+            estado.push_str("en reposo");
+        }
         format!("{}, {}; {} cuadros; último error de enlace {:#x}", self.v.nombre, estado, self.cuadros, self.ultimo_error)
     }
 
@@ -293,8 +343,10 @@ impl Comun for Ipu7 {
     }
 
     fn suspender(&mut self) -> Vec<String> {
-        let capturaba = self.captura.is_some();
-        self.parar();
+        let capturaba = self.capturando();
+        for n in 0..self.capturas.len() {
+            self.parar(n);
+        }
         if capturaba { alloc::vec![String::from("captura detenida")] } else { Vec::new() }
     }
 
@@ -319,29 +371,31 @@ impl Receptor for Ipu7 {
     }
 
     fn iniciar(&mut self, puerto: u8, modo: &ModoSensor, buferes: Vec<Arc<Bufer>>) -> Result<(), Fallo> {
-        if let Some(c) = &self.captura {
-            return Err(Fallo::nuevo(Causa::Lleno, format!("el IPU7 ya captura del puerto {}", c.enlace.puerto)));
+        if self.flujo_de(puerto).is_some() {
+            return Err(Fallo::nuevo(Causa::Lleno, format!("el IPU7 ya captura del puerto {puerto}")));
         }
+        let Some(n) = (0..SIMULTANEAS)
+            .find(|&n| self.inservibles & (1 << n) == 0 && self.capturas.get(n).is_some_and(Option::is_none))
+        else {
+            return Err(Fallo::nuevo(Causa::Lleno, "el IPU7 no tiene un flujo libre"));
+        };
         let salida = abierto(puerto, self.v.puertos, modo)?;
         if buferes.is_empty() || buferes.len() > entrada::MAXIMO_BUFERES {
             return Err(Fallo::nuevo(Causa::Argumento, format!("{} búferes", buferes.len())));
         }
-        self.verificacion.hacer(self.v, &self.regs, &self.pb)?;
-        let marca_mmu = self.mmu.marcar();
-        let marcos = match fijar(&self.dma, &mut self.mmu, buferes, salida.largo) {
-            Ok(m) => m,
-            Err(f) => {
-                self.mmu.volver(&self.dma, marca_mmu);
-                return Err(f);
-            }
-        };
+        let primero = !self.capturando();
+        // Verificar el firmware reinicia el canal: nunca con otra cámara andando.
+        if primero {
+            self.verificacion.hacer(self.v, &self.regs, &self.pb)?;
+        }
+        let (marcos, fin_mmu) = fijar(&self.dma, &mut self.mmu, n, buferes, salida.largo)?;
         let enlace = Enlace { puerto, carriles: modo.carriles, hz: modo.enlace_hz };
         let flujo = Flujo { puerto, ancho: modo.ancho, alto: modo.alto, paso: salida.linea };
         let ahora = monotonico();
         let captura = Captura {
             enlace,
             marcos,
-            marca_mmu,
+            fin_mmu,
             bytes: (salida.linea as usize).saturating_mul(modo.alto as usize),
             comienzo_ns: ahora,
             secuencia: 0,
@@ -349,27 +403,42 @@ impl Receptor for Ipu7 {
             errores_vistos: 0,
             plazo: ahora.saturating_add(SIN_CUADROS_NS),
         };
-        if let Err(f) = self.encender(enlace, &flujo, &captura.marcos) {
-            self.phy.apagar(&self.regs, enlace);
-            self.soltar(captura);
+        let encendido = if primero {
+            self.encender_entrada()
+        } else {
+            // La MMU ya traduce: que olvide lo que hubiera de estas direcciones.
+            mmu::invalidar(&self.regs, self.v.entrada)
+        };
+        if let Err(f) = encendido.and_then(|()| self.ordenes.abrir_flujo(&mut self.enlace, &self.regs, n, &flujo)) {
+            self.soltar(n, captura, true);
             return Err(f);
         }
-        self.captura = Some(captura);
+        if let Err(f) = self.encender_flujo(n, enlace, &captura.marcos) {
+            self.phy.apagar(&self.regs, enlace, primero);
+            // Con la entrada apagándose entera no hace falta cerrar el flujo.
+            let cerrado = primero || self.ordenes.cerrar_flujo(&mut self.enlace, &self.regs, n).is_ok();
+            self.soltar(n, captura, cerrado);
+            return Err(f);
+        }
+        if let Some(lugar) = self.capturas.get_mut(n) {
+            *lugar = Some(captura);
+        }
         Ok(())
     }
 
     fn devolver(&mut self, puerto: u8, indice: u32) {
-        let Some(c) = self.captura.as_mut().filter(|c| c.enlace.puerto == puerto) else { return };
+        let Some(n) = self.flujo_de(puerto) else { return };
+        let Some(c) = self.capturas.get_mut(n).and_then(Option::as_mut) else { return };
         let Some(m) = c.marcos.get_mut(indice as usize).filter(|m| !m.en_cola) else { return };
-        match self.ordenes.capturar(&mut self.enlace, &self.regs, indice as usize, m.direccion) {
+        match self.ordenes.capturar(&mut self.enlace, &self.regs, n, indice as usize, m.direccion) {
             Ok(()) => m.en_cola = true,
             Err(f) => self.diario.avisar(f.texto),
         }
     }
 
     fn detener(&mut self, puerto: u8) {
-        if self.captura.as_ref().is_some_and(|c| c.enlace.puerto == puerto) {
-            self.parar();
+        if let Some(n) = self.flujo_de(puerto) {
+            self.parar(n);
         }
     }
 }
@@ -385,13 +454,13 @@ impl ControladorCamara for Ipu7 {
         let causas = self.regs.leer32(arranque::ESTADO_IRQ);
         self.regs.escribir32(arranque::BORRAR_IRQ, causas);
         // Sin captura la entrada está apagada y sus registros no se tocan.
-        if causas & arranque::IRQ_ENTRADA != 0 && self.captura.is_some() {
+        if causas & arranque::IRQ_ENTRADA != 0 && self.capturando() {
             for _ in 0..16 {
                 let micro = self.regs.leer32(AVISO_ESTADO);
                 let puertos = self.regs.leer32(phy::IRQ_PUERTOS + phy::IRQ_ESTADO);
                 self.regs.escribir32(AVISO_BORRAR, micro);
                 self.regs.escribir32(phy::IRQ_PUERTOS + phy::IRQ_BORRAR, puertos);
-                if let Some(c) = self.captura.as_mut() {
+                for c in self.capturas.iter_mut().flatten() {
                     let puerto = c.enlace.puerto;
                     if puertos & self.phy.bits_puerto(puerto) != 0 {
                         let errores = self.phy.causas(&self.regs, puerto);
@@ -402,6 +471,10 @@ impl ControladorCamara for Ipu7 {
                     }
                 }
                 let mut hubo = false;
+                for r in self.ordenes.pendientes() {
+                    hubo = true;
+                    self.atender_respuesta(r, &mut sucesos);
+                }
                 for _ in 0..4 * entrada::MAXIMO_BUFERES {
                     let Some(r) = self.ordenes.respuesta(&mut self.enlace, &self.regs) else { break };
                     hubo = true;
@@ -420,19 +493,28 @@ impl ControladorCamara for Ipu7 {
     }
 
     fn proximo_plazo(&self) -> Option<i64> {
-        self.captura.as_ref().map(|c| c.plazo)
+        if self.ordenes.hay_pendientes() {
+            return Some(monotonico());
+        }
+        self.capturas.iter().flatten().map(|c| c.plazo).min()
     }
 
     fn vencer(&mut self) -> Vec<Suceso> {
+        let mut sucesos = Vec::new();
+        for r in self.ordenes.pendientes() {
+            self.atender_respuesta(r, &mut sucesos);
+        }
         let ahora = monotonico();
-        let Some(c) = self.captura.as_mut().filter(|c| c.plazo <= ahora) else { return Vec::new() };
-        c.plazo = i64::MAX;
-        let puerto = c.enlace.puerto;
-        let texto = format!(
-            "el puerto CSI-2 {} no entrega cuadros ({} errores de enlace, último {:#x})",
-            puerto, c.errores_csi, self.ultimo_error
-        );
-        self.diario.avisar(texto.clone());
-        alloc::vec![Suceso::Fallo { camara: puerto, texto }]
+        for c in self.capturas.iter_mut().flatten().filter(|c| c.plazo <= ahora) {
+            c.plazo = i64::MAX;
+            let puerto = c.enlace.puerto;
+            let texto = format!(
+                "el puerto CSI-2 {} no entrega cuadros ({} errores de enlace, último {:#x})",
+                puerto, c.errores_csi, self.ultimo_error
+            );
+            self.diario.avisar(texto.clone());
+            sucesos.push(Suceso::Fallo { camara: puerto, texto });
+        }
+        sucesos
     }
 }

@@ -29,12 +29,17 @@ IPU6 de Intel: Tiger Lake (8086:9a19), Jasper Lake (4e19), Alder y Raptor Lake (
 Panther Lake (b05d). Investigación: [I-107](../investigacion/externa/I-107.md).
 
 ## Qué hace y qué promete
-- Es un `Receptor` de 4 a 8 puertos según el chip; uno captura a la vez.
+- Es un `Receptor` de 4 a 8 puertos según el chip; capturan hasta cuatro a la vez, cada uno
+  en su flujo del firmware y en su ventana de la MMU (256 MiB), que se suelta sola.
+- Lo que comparten se toca solo con el primero y el último: la energía y el firmware de la
+  entrada, la verificación del firmware y, en el PHY de doble carril, su configuración: se
+  hace al encenderlo para todos los sensores que el servicio anunció en sus puertos.
 - Entrega RAW10 empaquetado de CSI-2, con las líneas en múltiplos de 64 bytes.
 - El firmware (`intel/ipu/*.bin`) lo verifica el coprocesador de seguridad; si falta o no lo
   acepta, el arranque del módulo falla diciendo cuál y por qué.
 - El subsistema de entrada solo tiene energía mientras se captura.
-- Si no se puede apagar tras una captura, los búferes se quedan fijados.
+- Si no se puede apagar tras una captura, o un flujo no se cierra mientras otro sigue, sus
+  búferes se quedan fijados; el flujo no se reusa hasta apagar la entrada.
 - El procesador de imagen (PSYS) es cerrado y no se usa: la imagen la arma el servicio.
 
 ## Se toca libremente
@@ -42,7 +47,7 @@ Los textos del diario y de `describir`.
 
 ## No tocar sin revisar
 - `tablas.rs` y `contrafuerte.rs#autenticar`.
-- El orden de `parar` y de `encender`: es el que espera el firmware.
+- El orden de `parar`, `encender_entrada` y `encender_flujo`: es el que espera el firmware.
 
 ## Dónde tener más cuidado
 El IPU6 tiene su propia MMU: cada memoria que vaya a tocar se fija en la del sistema y
@@ -55,7 +60,7 @@ No hay pruebas automáticas ni máquina de prueba con este aparato.
 - IPU8: otro PHY, otra MMU y otras órdenes.
 - C-PHY en el IPU7.
 - Chips sin arranque verificado (de ingeniería).
-- Capturar dos sensores a la vez.
+- Dos capturas a la vez no se han visto funcionar en un aparato.
 - El ajuste de consumo del búfer interno (umbrales de despertar); solo se pide latencia
   corta mientras se captura.
 - El generador de patrones de prueba.

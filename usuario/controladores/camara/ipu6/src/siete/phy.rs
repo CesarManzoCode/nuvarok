@@ -233,12 +233,16 @@ impl Phy {
         Ok(())
     }
 
-    pub fn apagar(&self, regs: &Registros, e: Enlace) {
+    /// Apaga el PHY de un puerto. `ultimo` si ningún otro puerto captura: solo
+    /// entonces se toca el reloj que comparten.
+    pub fn apagar(&self, regs: &Registros, e: Enlace, ultimo: bool) {
         self.reiniciar(regs, e.puerto);
         if self.une(e) {
             self.reiniciar(regs, 1);
         }
-        regs.escribir32(COMUNES + RELOJ_APB, 0x4);
+        if ultimo {
+            regs.escribir32(COMUNES + RELOJ_APB, 0x4);
+        }
         let err = errores(e.puerto);
         regs.escribir32(err + IRQ_BORRAR, ERRORES_CSI);
         regs.escribir32(err + IRQ_MASCARA, 0);
