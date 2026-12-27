@@ -22,9 +22,6 @@ const CABEZA_R2: u32 = 0x400;
 const CABEZA_ESTADO_R2: u32 = 0x408;
 const BASE_ESTADO_R0: u32 = 0x58;
 const CONTROL_DESTINO_R0: u32 = 0xb0;
-const ID_ORIGEN: u16 = 32;
-const ID_DESTINO: u16 = 56;
-const ID_ESTADO: u16 = 80;
 
 struct Entrada {
     anillo: Anillo,
@@ -49,6 +46,8 @@ pub struct Tubo {
 
 #[derive(Clone, Copy)]
 pub struct Forma {
+    /// Números de anillo del primer motor: de salida, de llegada y de estado.
+    pub ids: (u16, u16, u16),
     pub numero: u8,
     pub registros: RegistrosCe,
     pub salidas: u32,
@@ -63,7 +62,7 @@ impl Tubo {
         let n = u16::from(f.numero);
         let salida = if f.salidas > 0 {
             let pedido = Pedido {
-                id: ID_ORIGEN + n,
+                id: f.ids.0 + n,
                 sentido: Sentido::Origen,
                 base: f.registros.origen,
                 cabeza: f.registros.origen + CABEZA_R2,
@@ -82,7 +81,7 @@ impl Tubo {
         };
         let entrada = if f.entradas > 0 {
             let pedido = Pedido {
-                id: ID_DESTINO + n,
+                id: f.ids.1 + n,
                 sentido: Sentido::Origen,
                 base: f.registros.destino,
                 cabeza: f.registros.destino + CABEZA_R2,
@@ -95,7 +94,7 @@ impl Tubo {
             };
             let anillo = Anillo::nuevo(dma, ventana, punteros, &pedido)?;
             let estado = Pedido {
-                id: ID_ESTADO + n,
+                id: f.ids.2 + n,
                 sentido: Sentido::Destino,
                 base: f.registros.destino + BASE_ESTADO_R0,
                 cabeza: f.registros.destino + CABEZA_ESTADO_R2,

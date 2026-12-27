@@ -132,6 +132,8 @@ const fn equipo(nombre: &'static str, carpeta: &'static str) -> Equipo {
         generacion: Generacion::He,
         perfil: Perfil::Portatil,
         ce: &CE_DEMAS,
+        ids_ce: (32, 56, 80),
+        primer_lmac: 128,
         motores: &MOTORES,
         ce_llegadas: &[1, 2, 5],
         ce_wmi: 3,

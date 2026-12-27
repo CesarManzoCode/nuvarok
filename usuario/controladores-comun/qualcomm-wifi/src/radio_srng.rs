@@ -44,6 +44,10 @@ pub struct Equipo {
     pub perfil: Perfil,
     /// Motores de copia del equipo y entradas `(salida, entrada)` de cada uno.
     pub ce: &'static [RegistrosCe],
+    /// Números de anillo del primer motor: de salida, de llegada y de estado.
+    pub ids_ce: (u16, u16, u16),
+    /// Desde qué número los anillos los lleva el firmware.
+    pub primer_lmac: u16,
     pub motores: &'static [(u32, u32)],
     /// Motores por los que llega algo, los de WMI y HTT y los que no avisan.
     pub ce_llegadas: &'static [usize],
@@ -321,7 +325,7 @@ impl RadioSrng {
         let msi = pcie::aviso_msi(&aparato)?;
         // El firmware y los anillos viven en los primeros 4 GiB.
         let dma = Dma::nuevo(&aparato, 32)?;
-        let punteros = Punteros::nuevos(&dma)?;
+        let punteros = Punteros::nuevos(&dma, hw.equipo().primer_lmac)?;
         let mut a = RadioSrng {
             aparato,
             dma,
@@ -516,7 +520,7 @@ impl RadioSrng {
     fn motores(&mut self) -> Result<(), Fallo> {
         self.tubos.clear();
         for (i, (&registros, &(salidas, entradas))) in self.eq.ce.iter().zip(self.eq.motores).enumerate() {
-            let forma = FormaCe { numero: i as u8, registros, salidas, entradas, sin_aviso: self.eq.ce_sin_aviso.contains(&i) };
+            let forma = FormaCe { ids: self.eq.ids_ce, numero: i as u8, registros, salidas, entradas, sin_aviso: self.eq.ce_sin_aviso.contains(&i) };
             self.tubos.push(Tubo::nuevo(&self.dma, &mut self.v, &self.punteros, &forma, Some(self.msi))?);
         }
         Ok(())

@@ -100,20 +100,21 @@ pub struct Punteros {
     lectura: Coherente,
     /// Las cabezas de los anillos que lleva el firmware (LMAC).
     escritura: Coherente,
+    /// El primer número de los anillos que lleva el firmware.
+    primer_lmac: u16,
 }
 
-pub const PRIMER_ANILLO_LMAC: u16 = 128;
 /// El anillo de los descriptores de enlace libres (WBM).
 pub const ENLACES_LIBRES: u16 = 0x68;
-const ANILLOS: usize = 192;
+const ANILLOS: usize = 256;
 
 impl Punteros {
-    pub fn nuevos(dma: &Dma) -> Result<Punteros, Fallo> {
+    pub fn nuevos(dma: &Dma, primer_lmac: u16) -> Result<Punteros, Fallo> {
         let lectura = dma.coherente(ANILLOS * 4)?;
         let escritura = dma.coherente(ANILLOS * 4)?;
         lectura.poner_cero(0, ANILLOS * 4);
         escritura.poner_cero(0, ANILLOS * 4);
-        Ok(Punteros { lectura, escritura })
+        Ok(Punteros { lectura, escritura, primer_lmac })
     }
 
     pub fn poner_cero(&self) {
@@ -155,7 +156,8 @@ pub struct Anillo {
     pub sentido: Sentido,
     memoria: Coherente,
     cabeza_reg: u32,
-    lmac: bool,
+    /// El lugar de su puntero entre los que lleva el firmware.
+    lmac: Option<u16>,
     palabras: u32,
     pub entradas: u32,
     /// Lo que mueve el equipo, en palabras.
@@ -176,13 +178,13 @@ impl Anillo {
         let largo = total as usize * 4;
         let memoria = dma.coherente(largo)?;
         memoria.poner_cero(0, largo);
-        let lmac = p.id >= PRIMER_ANILLO_LMAC;
+        let lmac = p.id.checked_sub(punteros.primer_lmac);
         let anillo = Anillo { id: p.id, sentido: p.sentido, memoria, cabeza_reg: p.cabeza, lmac, palabras, entradas: p.entradas, propio: 0 };
         let propio = usize::from(p.id) * 4;
         punteros.lectura.escribir::<u32>(propio, 0);
         punteros.escritura.escribir::<u32>(propio, 0);
         // Los anillos LMAC los programa el firmware con lo que se le dice por HTT.
-        if !lmac {
+        if lmac.is_none() {
             anillo.programar(ventana, punteros, p);
         }
         Ok(anillo)
@@ -304,8 +306,8 @@ impl Anillo {
     /// Avisa al otro lado de lo que se puso (origen) o se consumió (destino).
     pub fn publicar(&self, ventana: &mut Ventana, punteros: &Punteros) {
         dma::publicar();
-        if self.lmac {
-            let i = usize::from(self.id - PRIMER_ANILLO_LMAC) * 4;
+        if let Some(n) = self.lmac {
+            let i = usize::from(n) * 4;
             punteros.escritura.escribir::<u32>(i, self.propio);
             dma::publicar();
             return;
@@ -319,7 +321,7 @@ impl Anillo {
     /// Para el HTT: dónde lee el firmware la cabeza y la cola de un anillo LMAC.
     pub fn direcciones_lmac(&self, punteros: &Punteros) -> (u64, u64) {
         let compartido = punteros.lectura.bus() + u64::from(self.id) * 4;
-        let propio = punteros.escritura.bus() + u64::from(self.id.saturating_sub(PRIMER_ANILLO_LMAC)) * 4;
+        let propio = punteros.escritura.bus() + u64::from(self.lmac.unwrap_or(0)) * 4;
         match self.sentido {
             // (cabeza, cola)
             Sentido::Origen => (propio, compartido),
