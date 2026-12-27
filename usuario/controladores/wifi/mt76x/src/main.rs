@@ -1,5 +1,5 @@
 //! Módulo del Wi-Fi MediaTek MT76x2 (MT7612, MT7632, MT7662 y MT7602) y MT76x0,
-//! por PCIe y por USB. El MCU hace poco: el MLME, la elección de tasas y las claves de
+//! por PCIe y por USB, y MT7603 por PCIe (`m7603`, otro MAC). El MCU hace poco: el MLME, la elección de tasas y las claves de
 //! difusión de un punto de acceso son del servicio.
 //!
 //! La familia MT76x0 (MT7610, MT7630, MT7650; una sola antena) comparte el MAC
@@ -13,6 +13,7 @@ extern crate alloc;
 mod chip;
 mod control;
 mod eeprom;
+mod m7603;
 mod mac;
 mod medio;
 mod phy;
@@ -30,6 +31,9 @@ use chip::Chip;
 use eeprom::LeerEeprom;
 use medio::{Llave, Medio, Tarjeta};
 
+/// Marca de la regla del MT7603, que va por otro camino.
+const MT7603: u64 = 0x7603;
+
 const fn llave(fabricante: u16, producto: u16) -> Regla {
     Regla::usb(fabricante, producto)
 }
@@ -38,6 +42,7 @@ controlador::modulo! {
     nombre: "ctl-wifi-mt76x",
     familia: Wifi,
     reglas: &[
+        Regla::pci(0x14c3, 0x7603).dato(MT7603),
         Regla::pci(0x14c3, 0x7662),
         Regla::pci(0x14c3, 0x7612),
         Regla::pci(0x14c3, 0x7602),
@@ -91,6 +96,8 @@ controlador::modulo! {
         "mediatek/mt7610e.bin",
         "mediatek/mt7610u.bin",
         "mediatek/mt7650e.bin",
+        "mt7603_e1.bin",
+        "mt7603_e2.bin",
     ],
     iniciar: iniciar,
 }
@@ -105,7 +112,13 @@ fn listo<M: Medio + LeerEeprom>(mut chip: Chip<M>) -> Result<Box<dyn Controlador
 }
 
 fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
-    let Contexto { aparato, avisos, firmware, diario, .. } = contexto;
+    let Contexto { aparato, dato, avisos, firmware, diario, .. } = contexto;
+    if dato == MT7603 {
+        return match aparato {
+            AparatoModulo::Pci(a) => m7603::iniciar(a, avisos, diario, firmware),
+            _ => Err(Fallo::no_soportado("el MT7603 fuera de PCIe")),
+        };
+    }
     match aparato {
         AparatoModulo::Pci(a) => {
             let m = Tarjeta::abrir(a, &avisos)?;
