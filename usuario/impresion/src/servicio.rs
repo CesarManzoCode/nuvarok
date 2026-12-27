@@ -29,10 +29,11 @@ use crate::buscar;
 use crate::documento::Documento;
 use crate::equipos::{Camino, Equipos, Escaner, Lector, puerta_de_red, puerta_de_usb};
 use crate::escaner::{self, Ajustes, Fuente, Modo, escl, sane, wsd};
-use crate::flujo::{hexadecimal, huella_de};
+use crate::consulta;
+use crate::flujo::{Flujo, TcpFlujo, hexadecimal, huella_de};
 use crate::guardado::{Almacen, Guardado, TrabajoGuardado};
 use crate::ipp;
-use crate::local::Enlace;
+use crate::local::{self, Enlace};
 use crate::lpd;
 use crate::protocolo::{MAX_CUERPO, armar, numero, operacion, partir};
 use crate::trabajos::{self, Cola, Encargo, Formato, Situacion};
@@ -436,7 +437,12 @@ fn listar_escaneres(e: &Estado) -> String {
 }
 
 fn estado_de_impresora(c: &Compartido, nombre: &str) -> Result<String, String> {
-    let i = c.estado.tomar().equipos.impresora(nombre)?.clone();
+    let (i, ocupada) = {
+        let e = c.estado.tomar();
+        let i = e.equipos.impresora(nombre)?.clone();
+        let ocupada = e.cola.atendidas.contains(&i.nombre);
+        (i, ocupada)
+    };
     let mut s = format!("impresora={} camino={}\n", i.nombre, i.camino.texto());
     match &i.camino {
         Camino::Ipp(uri) => s.push_str(&ipp::consultar(&puerta_de_red(c.red.clone(), uri, i.huella, i.clave.clone()))?.texto),
@@ -456,14 +462,41 @@ fn estado_de_impresora(c: &Compartido, nombre: &str) -> Result<String, String> {
             }
             let l: Vec<&str> = i.lenguajes.iter().map(|l| l.nombre()).collect();
             s.push_str(&format!("lenguajes: {}\n", l.join(" ")));
+            if enlace.informacion.bidireccional {
+                s.push_str(&por_su_lenguaje(&i.lenguajes, &enlace.informacion.lenguajes, ocupada, || {
+                    Ok(local::Charla::nueva(enlace))
+                }));
+            }
         }
         Camino::Lpd(uri) => {
             let red = c.red.as_deref().ok_or_else(|| String::from("el servicio no tiene conexión con la red"))?;
             s.push_str(&lpd::estado(red, uri)?);
         }
-        Camino::Tubo(_) => s.push_str("el puerto 9100 no informa del estado de la impresora\n"),
+        Camino::Tubo(uri) => {
+            let red = c.red.as_deref().ok_or_else(|| String::from("el servicio no tiene conexión con la red"))?;
+            s.push_str(&por_su_lenguaje(&i.lenguajes, &[], ocupada, || TcpFlujo::conectar(red, &uri.equipo, uri.puerto)));
+        }
     }
     Ok(s)
+}
+
+/// El estado preguntado en el lenguaje de la impresora, o por qué no se puede.
+fn por_su_lenguaje<F: Flujo>(
+    lenguajes: &[Lenguaje],
+    dichos: &[String],
+    ocupada: bool,
+    abrir: impl FnOnce() -> Result<F, String>,
+) -> String {
+    let Some(p) = consulta::protocolo(lenguajes, dichos) else {
+        return String::from("su lenguaje no tiene forma de preguntar el estado\n");
+    };
+    if ocupada {
+        return String::from("hay un trabajo imprimiendo: no se le pregunta para no estropearlo\n");
+    }
+    match abrir().and_then(|mut f| consulta::preguntar(&mut f, p)) {
+        Ok(t) => t,
+        Err(e) => format!("al preguntarle el estado: {}\n", e),
+    }
 }
 
 fn estado_de_escaner(c: &Compartido, nombre: &str) -> Result<String, String> {

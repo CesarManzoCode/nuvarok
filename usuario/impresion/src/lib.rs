@@ -13,6 +13,7 @@ pub mod protocolo;
 
 mod autenticar;
 mod buscar;
+mod consulta;
 mod documento;
 mod equipos;
 mod escaner;
