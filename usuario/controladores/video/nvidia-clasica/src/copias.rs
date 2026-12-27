@@ -528,7 +528,11 @@ impl Copias {
             let base = 0x04_0000 + p * 0x2000;
             let intr = regs.leer32(base + 0x108);
             if intr != 0 {
-                texto.push_str(&format!(", PBDMA {p} intr {intr:#010x} método {:#010x}", regs.leer32(base + 0x1c0)));
+                texto.push_str(&format!(
+                    ", PBDMA {p} intr {intr:#010x} método {:#010x} dato {:#010x}",
+                    regs.leer32(base + 0x0c0),
+                    regs.leer32(base + 0x0c4)
+                ));
             }
         }
         texto
