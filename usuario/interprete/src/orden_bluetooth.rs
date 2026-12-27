@@ -11,7 +11,7 @@ use bluetooth::Cliente;
 use bluetooth::objetos::{self, Estado, op};
 use bluetooth::presentacion;
 use bluetooth::protocolo::{Aparato, Aviso};
-use bluetooth_pila::datos::Direccion;
+use bluetooth_pila::datos::{Direccion, TipoDireccion};
 use bluetooth_pila::seguridad::{Capacidad, Pregunta, Respuesta};
 use entorno::sesion;
 use nv::Canal;
@@ -218,6 +218,13 @@ impl Shell {
             ["red", que] | ["red", que, _] => {
                 let pedido = args.get(2).copied().unwrap_or("conectar");
                 let r = b.perfil("red", self.elegido(&b, que)?.direccion, pedido.as_bytes()).map_err(falla)?;
+                self.linea(es, &String::from_utf8_lossy(&r));
+            }
+            // Las difusiones no son de ningún aparato.
+            ["difusiones"] | ["difusion", ..] => {
+                let pedido = args.get(1..).map_or_else(String::new, |r| r.join(" "));
+                let ninguno = Direccion::nueva([0; 6], TipoDireccion::Bredr);
+                let r = b.perfil("le-audio", ninguno, pedido.as_bytes()).map_err(falla)?;
                 self.linea(es, &String::from_utf8_lossy(&r));
             }
             ["desconectar", que] => b.desconectar(self.elegido(&b, que)?.direccion).map_err(falla)?,
