@@ -34,7 +34,7 @@ use permisos::Permisos;
 controlador::modulo! {
     nombre: "ctl-buses-xen",
     familia: Buses,
-    reglas: &[Regla::pci(0x5853, 0x0001)],
+    reglas: &[Regla::pci(0x5853, 0x0001), Regla::pci(0x5853, 0x0002)],
     firmware: &[],
     iniciar: iniciar,
 }

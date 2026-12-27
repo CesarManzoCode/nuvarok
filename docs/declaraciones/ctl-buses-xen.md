@@ -12,7 +12,7 @@ zonas_protegidas: []
 # ctl-buses-xen
 
 Los buses de Xen, como módulo de la familia `buses` para el aparato de plataforma PCI
-5853:0001. Investigación: [I-084](../investigacion/externa/I-084.md).
+5853:0001 o 5853:0002. Investigación: [I-084](../investigacion/externa/I-084.md).
 
 ## Qué hace y qué promete
 - XenStore por su anillo y su puerto: leer, listar, escribir en transacciones y vigilar.
