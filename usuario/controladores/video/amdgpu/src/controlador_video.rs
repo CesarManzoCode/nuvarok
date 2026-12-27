@@ -14,9 +14,11 @@ use biblioteca as nv;
 use controlador::familias::Comun;
 use controlador::familias::video::cuadro::Cuadro;
 use controlador::familias::video::{
-    AudioMonitor, BuferCreado, CambioPantalla, Capacidades, CapacidadCodec, ClasePlano, Codificacion, Colorimetria, Comprobacion, ControladorVideo, Cuando,
+    AudioMonitor, BuferCreado, CambioPantalla, Capacidades, CapacidadCodec, ClasePlano, Codificacion, Codificado, Codificar, Colorimetria, Comprobacion,
+    ControladorVideo, Cuando,
     Decodificar, Donde, Encendida, Encender, EnPantalla, EstadoConector, EstadoMemoria, EstadoPlano, EstadoTrabajo, Formato, FormaCursor, Gama, Giro,
-    Medidas, MezclaPlano, Norma, Operacion2d, Parte, PedidoBufer, PedidoCodec, Perfil, Que2d, Reanudacion, Senal, Suceso, TipoSenal, Zona2d, operaciones,
+    Medidas, MezclaPlano, Norma, Operacion2d, Parte, PedidoBufer, PedidoCodec, Perfil, Que2d, Reanudacion, Senal, Suceso, Tasa, TipoSenal, Zona2d,
+    operaciones,
 };
 use controlador::modulo::Diario;
 use controlador::{Causa, Contexto, Fallo};
@@ -39,6 +41,8 @@ use crate::interfaz::{Bloque, Bufer, Falla, FormatoPixel, MemoriaVideo, Modo, Mo
 use crate::arranque_general::DelVideo;
 use crate::smu::video::CorrienteVideo;
 use crate::vcn::carga;
+use crate::vcn::codificacion::{CUANTIZADOR, Control};
+use crate::vcn::codificador::{Origen, Pedido as PedidoCodificar};
 use crate::vcn::generacion::{self, Generacion};
 use crate::vcn::jpeg_v2::{self, Como, Destino, Jpeg};
 use crate::vcn::motor::{Modelo, Motor as MotorVideo};
@@ -135,7 +139,7 @@ struct Radeon {
     tabla_gart: Option<Vec<u8>>,
     /// Con el primer códec que se abre.
     jpeg: Option<Jpeg>,
-    /// La decodificación de H.264, H.265 y VP9: se prepara con el primer códec.
+    /// El video comprimido del motor VCN o UVD: se prepara con el primer códec.
     video: Option<Video>,
     del_video: DelVideo,
     numero_pci: u16,
@@ -349,7 +353,8 @@ impl Radeon {
         };
         let base = self.e.regs.bases(Bloque::Vcn).get(1).copied();
         let motor = MotorVideo::nuevo(base, &self.e.memorias, self.e.motores.as_ref(), &modelo, corriente)?;
-        self.video = Some(Video::nuevo(motor, generacion));
+        let version_del_archivo = carga::version(&nombre, &archivo)?;
+        self.video = Some(Video::nuevo(motor, generacion, version_del_archivo));
         Ok(())
     }
 
@@ -374,6 +379,32 @@ impl Radeon {
         let pedido = PedidoVideo { norma, ancho, alto, diez, referencias: usize::from(pedido.referencias) };
         let v = self.video.as_mut().ok_or_else(|| Fallo::no_soportado("el video comprimido en esta gráfica"))?;
         Ok(v.abrir(&*self.e.regs, &self.e.memorias, cliente, pedido)?)
+    }
+
+    fn abrir_codificador(&mut self, cliente: u32, pedido: &PedidoCodec) -> Result<u32, Fallo> {
+        let h265 = pedido.norma == Norma::H265;
+        let diez = pedido.formato == Formato::P010;
+        if pedido.formato != Formato::Nv12 && !(diez && h265) {
+            return Err(Fallo::no_soportado(&format!("codificar {:?} desde {:?}", pedido.norma, pedido.formato)));
+        }
+        self.preparar_video()?;
+        let bits = if diez { 10 } else { 8 };
+        if !self.codecs().iter().any(|c| c.codifica && c.norma == pedido.norma && c.bits >= bits) {
+            return Err(Fallo::no_soportado(&format!("codificar {:?} de {} bits", pedido.norma, bits)));
+        }
+        // El cuantizador de H.264 y H.265 va de 0 a 51.
+        let control = match pedido.tasa {
+            None => Control::Fijo(CUANTIZADOR),
+            Some(Tasa::Fija { cuantizador }) => Control::Fijo(u32::from(cuantizador).min(51)),
+            Some(Tasa::Constante { bits_por_segundo: 0 }) | Some(Tasa::Variable { bits_por_segundo: 0, .. }) => {
+                return Err(argumento(String::from("codificar a 0 bits por segundo")));
+            }
+            Some(Tasa::Constante { bits_por_segundo }) => Control::Constante(bits_por_segundo),
+            Some(Tasa::Variable { bits_por_segundo, maximo }) => Control::Variable { media: bits_por_segundo, maximo },
+        };
+        let pedido = PedidoCodificar { h265, ancho: pedido.ancho, alto: pedido.alto, diez, control };
+        let v = self.video.as_mut().ok_or_else(|| Fallo::no_soportado("el video comprimido en esta gráfica"))?;
+        Ok(v.abrir_codificador(&*self.e.regs, &self.e.memorias, cliente, pedido)?)
     }
 
     /// Un búfer que la pantalla puede leer.
@@ -1262,6 +1293,9 @@ impl ControladorVideo for Radeon {
         if let Some(estandar) = estandar.filter(|_| !pedido.codifica) {
             return self.abrir_video(cliente, pedido, estandar);
         }
+        if pedido.codifica && matches!(pedido.norma, Norma::H264 | Norma::H265) {
+            return self.abrir_codificador(cliente, pedido);
+        }
         if !self.hay_jpeg() {
             return Err(Fallo::no_soportado("el video comprimido en esta gráfica"));
         }
@@ -1313,6 +1347,42 @@ impl ControladorVideo for Radeon {
         let destino = Destino { bufer: r.almacen.bufer(), ancho: forma.ancho, alto: forma.alto, paso: forma.paso, croma: forma.croma() };
         let j = self.jpeg.as_mut().ok_or_else(|| argumento(format!("no existe el códec {}", codec)))?;
         Ok(j.decodificar(&*self.e.regs, &self.e.memorias, codec, cuadro.datos, &destino)?)
+    }
+
+    fn codificar(&mut self, codec: u32, cuadro: &Codificar) -> Result<u64, Fallo> {
+        let desconocido = || argumento(format!("no existe el códec {}", codec));
+        let (ancho, alto, diez) =
+            self.video.as_ref().and_then(|v| v.forma_de_codificador(codec)).ok_or_else(desconocido)?;
+        let r = self.superficie(cuadro.origen)?;
+        let forma = r.nv12.ok_or_else(|| argumento(format!("el búfer {} no es un cuadro NV12", cuadro.origen)))?;
+        let z = cuadro.zona;
+        if forma.ancho != ancho || forma.alto != alto || forma.diez != diez {
+            return Err(argumento(format!(
+                "el búfer {} es de {}×{} y el códec se abrió para {}×{} de {} bits",
+                cuadro.origen,
+                forma.ancho,
+                forma.alto,
+                ancho,
+                alto,
+                if diez { 10 } else { 8 }
+            )));
+        }
+        if (z.x, z.y, z.ancho, z.alto) != (0, 0, ancho, alto) {
+            return Err(Fallo::no_soportado("codificar solo una zona del cuadro"));
+        }
+        let bufer = r.almacen.bufer();
+        let origen = Origen {
+            luz: bufer.direccion(),
+            color: bufer.direccion() + u64::from(forma.croma()),
+            paso: forma.paso / if diez { 2 } else { 1 },
+        };
+        let v = self.video.as_mut().ok_or_else(desconocido)?;
+        Ok(v.codificar(&*self.e.regs, &self.e.memorias, codec, &origen, bufer, cuadro.clave)?)
+    }
+
+    fn tomar_codificado(&mut self, codec: u32, trabajo: u64) -> Result<Codificado, Fallo> {
+        let v = self.video.as_mut().ok_or_else(|| argumento(format!("no existe el códec {}", codec)))?;
+        Ok(v.tomar_codificado(&*self.e.regs, codec, trabajo)?)
     }
 
     // --- Vida de la gráfica ---------------------------------------------------------------

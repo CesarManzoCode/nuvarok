@@ -6,6 +6,8 @@ pub mod anillo;
 pub mod av1;
 pub mod avc;
 pub mod carga;
+pub mod codificacion;
+pub mod codificador;
 pub mod flujo_jpeg;
 pub mod generacion;
 pub mod hevc;

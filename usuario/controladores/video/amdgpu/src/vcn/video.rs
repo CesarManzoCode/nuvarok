@@ -1,7 +1,8 @@
-//! La decodificación de H.264, H.265, VP9 y AV1: sesiones, cuadros y su final. Va
-//! un cuadro a la vez; el que sigue espera al anterior. Las imágenes de
-//! referencia son internas de cada sesión y la salida (NV12 o P010, lineal) va
-//! al búfer del que llama.
+//! La decodificación de H.264, H.265, VP9 y AV1 y la codificación de H.264 y
+//! H.265: sesiones, cuadros y su final. Va un cuadro a la vez; el que sigue
+//! espera al anterior. Las imágenes de referencia son internas de cada sesión.
+//! Lo decodificado (NV12 o P010, lineal) va al búfer del que llama, y lo
+//! codificado se recoge al terminar.
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -11,12 +12,13 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use biblioteca as nv;
-use controlador::familias::video::{CapacidadCodec, Norma as NormaVideo};
+use controlador::familias::video::{CapacidadCodec, Codificado, Norma as NormaVideo};
 use nv::tiempo::{Duracion, Instante};
 
 use super::anillo::Clase;
 use super::av1::{self, Av1};
 use super::avc::Avc;
+use super::codificador::{self, Codificador, Origen, Pedido as PedidoCodificar};
 use super::generacion::Generacion;
 use super::hevc::Hevc;
 use super::jpeg_v2::Como;
@@ -107,14 +109,22 @@ struct EnVuelo {
     trabajo: u64,
     numero: u32,
     limite: Instante,
-    /// Sigue vivo mientras el motor escriba en él.
-    _destino: Rc<dyn Bufer>,
+    /// El códec que codifica; los de decodificar no lo llevan.
+    codificador: Option<u32>,
+    /// Sigue vivo mientras el motor escriba o lea en él.
+    _bufer: Rc<dyn Bufer>,
 }
 
 pub struct Video {
     motor: Motor,
     generacion: Generacion,
     sesiones: BTreeMap<u32, Sesion>,
+    codificadores: BTreeMap<u32, Codificador>,
+    /// La versión menor de la interfaz de codificar del firmware, si es la que
+    /// se sabe hablar.
+    interfaz: Option<u32>,
+    /// Lo codificado que todavía no se recogió.
+    codificados: BTreeMap<u64, (u32, Codificado)>,
     siguiente: u32,
     trabajos: u64,
     en_vuelo: Option<EnVuelo>,
@@ -150,6 +160,14 @@ pub fn capacidades(generacion: Generacion, version: Version) -> Vec<CapacidadCod
     if !(chico || generacion == Generacion::V2 || version == (3, 0, 33)) {
         normas.push(una(NormaVideo::Av1, 8192, 4352, 10));
     }
+    // Codifican VCN 1 a 4; la 3.0.33 no trae codificador.
+    if !matches!(generacion, Generacion::Uvd7 | Generacion::V5) && version != (3, 0, 33) {
+        let diez = if generacion == Generacion::V1 { 8 } else { 10 };
+        for (norma, bits) in [(NormaVideo::H264, 8), (NormaVideo::H265, diez)] {
+            let (ancho_maximo, alto_maximo) = (codificador::ANCHO_MAXIMO, codificador::ALTO_MAXIMO);
+            normas.push(CapacidadCodec { norma, codifica: true, ancho_maximo, alto_maximo, bits });
+        }
+    }
     normas
 }
 
@@ -159,11 +177,16 @@ fn de_sesion(s: &Sesion) -> [(Clase, u64); 2] {
 }
 
 impl Video {
-    pub fn nuevo(motor: Motor, generacion: Generacion) -> Video {
+    /// `firmware` es la versión que declara su archivo.
+    pub fn nuevo(motor: Motor, generacion: Generacion, firmware: u32) -> Video {
         Video {
             motor,
             generacion,
             sesiones: BTreeMap::new(),
+            codificadores: BTreeMap::new(),
+            // Versión mayor 1; la menor va en los bits 12 a 19.
+            interfaz: (firmware >> 20 & 0xf == 1).then_some(firmware >> 12 & 0xff),
+            codificados: BTreeMap::new(),
             siguiente: CODEC_DE_VIDEO,
             trabajos: 0,
             en_vuelo: None,
@@ -173,7 +196,13 @@ impl Video {
 
     pub fn informe(&self, regs: &dyn Registros) -> String {
         let estado = if self.motor.encendido() { self.motor.estado(regs) } else { String::from("apagado") };
-        format!("video ({:?}): {} sesiones, {}", self.generacion, self.sesiones.len(), estado)
+        format!(
+            "video ({:?}): {} sesiones de decodificar y {} de codificar, {}",
+            self.generacion,
+            self.sesiones.len(),
+            self.codificadores.len(),
+            estado
+        )
     }
 
     /// Espera a que el motor llegue al trabajo `numero`.
@@ -203,25 +232,51 @@ impl Video {
     /// El motor no contesta: se apaga y el próximo cuadro lo arranca de nuevo.
     /// El firmware olvida las sesiones; sus referencias siguen en memoria.
     fn reiniciar(&mut self, regs: &dyn Registros, f: Falla) -> Falla {
-        self.sesiones.values_mut().for_each(|s| s.abierta = false);
+        self.olvidar();
         match self.motor.apagar(regs) {
             Ok(()) => f,
             Err(g) => Falla::nueva(format!("{f}; y al apagarlo: {g}")),
         }
     }
 
+    fn olvidar(&mut self) {
+        self.sesiones.values_mut().for_each(|s| s.abierta = false);
+        self.codificadores.values_mut().for_each(Codificador::olvidar);
+    }
+
+    fn sin_sesiones(&self) -> bool {
+        self.sesiones.is_empty() && self.codificadores.is_empty()
+    }
+
     /// Cierra el trabajo en vuelo si ya terminó o venció.
     pub fn recoger(&mut self, regs: &dyn Registros) {
         let Some(v) = &self.en_vuelo else { return };
-        let terminado = self.motor.hecho(regs) == v.numero;
+        let hecho = match v.codificador {
+            Some(_) => self.motor.codificado(regs),
+            None => self.motor.hecho(regs),
+        };
+        let terminado = hecho == v.numero;
         if !terminado && !v.limite.vencido() {
             return;
         }
         let Some(v) = self.en_vuelo.take() else { return };
-        let fallo = (!terminado).then(|| {
+        let mut fallo = (!terminado).then(|| {
             let f = Falla::nueva(format!("video: el cuadro no terminó a tiempo: {}", self.motor.estado(regs)));
             self.reiniciar(regs, f)
         });
+        if let Some(id) = v.codificador.filter(|_| terminado)
+            && let Some(c) = self.codificadores.get_mut(&id)
+        {
+            match c.recoger(regs) {
+                Ok(salida) => {
+                    self.codificados.insert(v.trabajo, (id, salida));
+                    while self.codificados.len() > RESULTADOS {
+                        self.codificados.pop_first();
+                    }
+                }
+                Err(f) => fallo = Some(f),
+            }
+        }
         self.anotar(v.trabajo, fallo);
     }
 
@@ -319,7 +374,7 @@ impl Video {
         self.sesiones.insert(id, sesion);
         if let Err(f) = self.abrir_en_motor(regs, memorias, id) {
             self.sesiones.remove(&id);
-            if self.sesiones.is_empty() {
+            if self.sin_sesiones() {
                 let _ = self.motor.apagar(regs);
             }
             return Err(f);
@@ -330,6 +385,9 @@ impl Video {
     /// Cierra una sesión; con la última el motor se apaga.
     pub fn cerrar(&mut self, regs: &dyn Registros, memorias: &Memorias, id: u32) -> R<()> {
         self.vaciar(regs);
+        if self.codificadores.contains_key(&id) {
+            return self.cerrar_codificador(regs, memorias, id);
+        }
         let s = self.sesiones.get(&id).ok_or_else(|| Falla::nueva(format!("video: no existe el códec {id}")))?;
         let mut r = Ok(());
         if s.abierta && self.motor.encendido() {
@@ -343,14 +401,130 @@ impl Video {
         }
         // Con el motor parado o ya contestado, su memoria se puede devolver.
         self.sesiones.remove(&id);
-        if self.sesiones.is_empty() {
+        if self.sin_sesiones() {
             r = r.and(self.motor.apagar(regs));
         }
         r
     }
 
+    fn cerrar_codificador(&mut self, regs: &dyn Registros, memorias: &Memorias, id: u32) -> R<()> {
+        let mut r = Ok(());
+        if let Some(c) = self.codificadores.get_mut(&id)
+            && c.abierta
+            && self.motor.encendido()
+        {
+            let ordenes = c.cierre();
+            r = self.ordenar_y_esperar(regs, memorias, id, &ordenes);
+        }
+        self.codificadores.remove(&id);
+        self.codificados.retain(|_, (de, _)| *de != id);
+        if self.sin_sesiones() {
+            r = r.and(self.motor.apagar(regs));
+        }
+        r
+    }
+
+    /// Manda órdenes de sesión de un codificador y espera a que el motor las lea.
+    fn ordenar_y_esperar(&mut self, regs: &dyn Registros, memorias: &Memorias, id: u32, ordenes: &[u32]) -> R<()> {
+        let c = self.codificadores.get(&id).ok_or_else(|| Falla::nueva("video: la sesión ya no existe"))?;
+        let numero = self.motor.codificar(regs, memorias, &c.ordenes, ordenes)?;
+        let limite = Self::plazo();
+        while self.motor.codificado(regs) != numero {
+            if limite.vencido() {
+                let f = Falla::nueva(format!("video: el codificador no contestó a tiempo: {}", self.motor.estado(regs)));
+                return Err(self.reiniciar(regs, f));
+            }
+            regs.dormir_us(100);
+        }
+        Ok(())
+    }
+
+    /// Abre en el firmware la sesión del codificador `id`.
+    fn abrir_codificador_en_motor(&mut self, regs: &dyn Registros, memorias: &Memorias, id: u32) -> R<()> {
+        self.motor.encender(regs, memorias)?;
+        let c = self.codificadores.get_mut(&id).ok_or_else(|| Falla::nueva("video: la sesión ya no existe"))?;
+        let ordenes = c.inicio();
+        self.ordenar_y_esperar(regs, memorias, id, &ordenes)?;
+        if let Some(c) = self.codificadores.get_mut(&id) {
+            c.abierta = true;
+        }
+        Ok(())
+    }
+
+    pub fn abrir_codificador(
+        &mut self,
+        regs: &dyn Registros,
+        memorias: &Memorias,
+        cliente: u32,
+        pedido: PedidoCodificar,
+    ) -> R<u32> {
+        let menor = self
+            .interfaz
+            .ok_or_else(|| Falla::nueva("video: el firmware no trae la interfaz de codificar que se sabe hablar"))?;
+        let c = Codificador::nuevo(memorias, self.generacion, menor, cliente, pedido)?;
+        let id = self.siguiente;
+        self.siguiente = id.checked_add(1).ok_or_else(|| Falla::nueva("video: se acabaron los números de códec"))?;
+        self.vaciar(regs);
+        self.codificadores.insert(id, c);
+        if let Err(f) = self.abrir_codificador_en_motor(regs, memorias, id) {
+            self.codificadores.remove(&id);
+            if self.sin_sesiones() {
+                let _ = self.motor.apagar(regs);
+            }
+            return Err(f);
+        }
+        Ok(id)
+    }
+
+    /// Manda a codificar el cuadro que está en `bufer`, descrito por `origen`.
+    pub fn codificar(
+        &mut self,
+        regs: &dyn Registros,
+        memorias: &Memorias,
+        id: u32,
+        origen: &Origen,
+        bufer: Rc<dyn Bufer>,
+        clave: bool,
+    ) -> R<u64> {
+        self.vaciar(regs);
+        let c = self.codificadores.get(&id).ok_or_else(|| Falla::nueva(format!("video: no existe el códec {id}")))?;
+        if !c.abierta {
+            self.abrir_codificador_en_motor(regs, memorias, id)?;
+        }
+        let c = self.codificadores.get_mut(&id).ok_or_else(|| Falla::nueva("video: la sesión ya no existe"))?;
+        let ordenes = c.cuadro(origen, clave);
+        let numero = self.motor.codificar(regs, memorias, &c.ordenes, &ordenes)?;
+        self.trabajos = self.trabajos.wrapping_add(1) & (DE_VIDEO - 1);
+        let trabajo = DE_VIDEO | self.trabajos;
+        self.en_vuelo = Some(EnVuelo { trabajo, numero, limite: Self::plazo(), codificador: Some(id), _bufer: bufer });
+        Ok(trabajo)
+    }
+
+    /// Las medidas de un códec de codificar y si es de 10 bits.
+    pub fn forma_de_codificador(&self, id: u32) -> Option<(u32, u32, bool)> {
+        self.codificadores.get(&id).map(|c| (c.ancho, c.alto, c.diez))
+    }
+
+    pub fn tomar_codificado(&mut self, regs: &dyn Registros, id: u32, trabajo: u64) -> R<Codificado> {
+        self.esperar(regs, trabajo)?;
+        match self.codificados.get(&trabajo) {
+            Some((de, _)) if *de == id => {}
+            _ => return Err(Falla::nueva(format!("video: el códec {id} no tiene nada del trabajo {trabajo:#x}"))),
+        }
+        self.codificados
+            .remove(&trabajo)
+            .map(|(_, c)| c)
+            .ok_or_else(|| Falla::nueva("video: lo codificado ya se entregó"))
+    }
+
     pub fn cerrar_cliente(&mut self, regs: &dyn Registros, memorias: &Memorias, cliente: u32) -> R<()> {
-        let suyos: Vec<u32> = self.sesiones.iter().filter(|(_, s)| s.cliente == cliente).map(|(id, _)| *id).collect();
+        let suyos: Vec<u32> = self
+            .sesiones
+            .iter()
+            .filter(|(_, s)| s.cliente == cliente)
+            .map(|(id, _)| *id)
+            .chain(self.codificadores.iter().filter(|(_, c)| c.cliente == cliente).map(|(id, _)| *id))
+            .collect();
         let mut r = Ok(());
         for id in suyos {
             r = r.and(self.cerrar(regs, memorias, id));
@@ -364,7 +538,7 @@ impl Video {
         if let Some(v) = self.en_vuelo.take() {
             self.anotar(v.trabajo, Some(Falla::nueva(format!("video: {motivo}"))));
         }
-        self.sesiones.values_mut().for_each(|s| s.abierta = false);
+        self.olvidar();
         self.motor.apagar(regs)
     }
 
@@ -402,7 +576,8 @@ impl Video {
             ultimo = Some((DE_VIDEO | self.trabajos, numero, Self::plazo()));
         }
         let (trabajo, numero, limite) = ultimo.ok_or_else(|| Falla::nueva("video: los datos no traen ningún cuadro"))?;
-        self.en_vuelo = Some(EnVuelo { trabajo, numero, limite, _destino: destino.bufer.clone() });
+        let bufer = destino.bufer.clone();
+        self.en_vuelo = Some(EnVuelo { trabajo, numero, limite, codificador: None, _bufer: bufer });
         Ok(trabajo)
     }
 

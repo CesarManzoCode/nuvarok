@@ -20,6 +20,12 @@ pub fn psp_cargar_video(_motores: Option<&Gpu>, _imagen: &[u8]) -> R<u64> {
     Err(Falla::nueva("el PSP todavía no carga el microcódigo del video"))
 }
 
+/// La versión que declara el archivo en su cabecera.
+pub fn version(nombre: &str, archivo: &[u8]) -> R<u32> {
+    let b = archivo.get(16..20).ok_or_else(|| Falla::nueva(format!("video: «{nombre}» está cortado")))?;
+    Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
 /// El código dentro del archivo de microcódigo.
 pub fn codigo<'a>(nombre: &str, archivo: &'a [u8]) -> R<&'a [u8]> {
     let palabra = |desde: usize| -> R<usize> {

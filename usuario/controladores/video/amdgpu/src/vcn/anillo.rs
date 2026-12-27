@@ -22,6 +22,10 @@ const VALLA: u32 = 0x0;
 const AVISO: u32 = 0x1;
 const EMPIEZA: u32 = 0xa;
 const TERMINA: u32 = 0xb;
+/// Órdenes del anillo de codificación de VCN 1 a 3.
+const COD_FIN: u32 = 0x1;
+const COD_IB: u32 = 0x2;
+const COD_VALLA: u32 = 0x3;
 /// Órdenes de la cola.
 const COLA_FIN: u32 = 0x1;
 const COLA_IB: u32 = 0x2;
@@ -31,6 +35,7 @@ const COLA_AVISO: u32 = 0x4;
 /// Paquete de la cola única: qué motor lee el búfer de órdenes.
 const INFO_DEL_MOTOR: u32 = 0x3000_0001;
 const MOTOR_DECODIFICA: u32 = 0x3;
+const MOTOR_CODIFICA: u32 = 0x2;
 /// Paquete con los búferes de un cuadro, y su largo en palabras.
 const BUFERES_DE_CUADRO: u32 = 0x1;
 const CAMPOS_DE_BUFERES: usize = 33;
@@ -121,6 +126,15 @@ impl Internos {
 fn paquete(a: &mut Vec<u32>, registro: u32, valor: u32) {
     a.push(registro & 0xffff);
     a.push(valor);
+}
+
+/// Antepone a unas órdenes de codificar lo que la cola única pide: el motor
+/// que las lee y el largo en bytes de todo el búfer.
+pub fn para_la_cola(ordenes: &[u32]) -> Vec<u32> {
+    let mut ib = alloc::vec![0x10, INFO_DEL_MOTOR, MOTOR_CODIFICA, 0];
+    ib.extend_from_slice(ordenes);
+    ib[3] = ib.len() as u32 * 4;
+    ib
 }
 
 /// El búfer de órdenes de un cuadro para la cola única.
@@ -226,18 +240,23 @@ impl Anillo {
 
     /// Un trabajo de la cola única.
     pub fn cola(&mut self, buferes: &[(Clase, u64)]) -> u32 {
-        let numero = self.siguiente();
         let ib = ordenes_de_cola(buferes);
         for (i, p) in ib.iter().enumerate() {
             poner32(&self.ib, i * 4, *p);
         }
-        let (ib_en, valla) = (self.ib.direccion(), self.valla.direccion());
+        self.cola_con(self.ib.direccion(), ib.len() as u32)
+    }
+
+    /// Un trabajo de la cola única con un búfer de órdenes ya escrito.
+    pub fn cola_con(&mut self, ib_en: u64, largo: u32) -> u32 {
+        let numero = self.siguiente();
+        let valla = self.valla.direccion();
         let mut a = alloc::vec![
             COLA_IB,
             0,
             ib_en as u32,
             (ib_en >> 32) as u32,
-            ib.len() as u32,
+            largo,
             COLA_VALLA,
             valla as u32,
             (valla >> 32) as u32,
@@ -245,6 +264,28 @@ impl Anillo {
             COLA_AVISO,
             COLA_FIN,
         ];
+        a.resize(a.len().next_multiple_of(64), 0);
+        self.escribir(&a);
+        numero
+    }
+
+    /// Un trabajo del anillo de codificación de VCN 1 a 3.
+    pub fn codificacion(&mut self, ib_en: u64, largo: u32) -> u32 {
+        let numero = self.siguiente();
+        let valla = self.valla.direccion();
+        let mut a = alloc::vec![
+            COD_IB,
+            0,
+            ib_en as u32,
+            (ib_en >> 32) as u32,
+            largo,
+            COD_VALLA,
+            valla as u32,
+            (valla >> 32) as u32,
+            numero,
+            COD_FIN,
+        ];
+        // Ceros: no hacen nada.
         a.resize(a.len().next_multiple_of(64), 0);
         self.escribir(&a);
         numero

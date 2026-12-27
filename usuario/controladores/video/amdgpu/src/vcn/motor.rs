@@ -6,7 +6,7 @@
 use alloc::format;
 use alloc::string::String;
 
-use super::anillo::{Anillo, BYTES, Clase, Internos};
+use super::anillo::{para_la_cola, Anillo, BYTES, Clase, Internos};
 use super::carga;
 use super::generacion::Generacion;
 use super::registros::Registros as Mapa;
@@ -93,6 +93,8 @@ pub struct Motor {
     /// Pila, contexto y memoria compartida del procesador del motor.
     memoria: BuferVideo,
     anillo: Anillo,
+    /// El de codificar, aparte, de VCN 1 a 3; desde VCN 4 es la cola única.
+    anillo_cod: Option<Anillo>,
     /// Dónde dejó el PSP el microcódigo, y lo que ocupa su ventana.
     codigo: u64,
     largo_codigo: u32,
@@ -141,6 +143,7 @@ impl Motor {
             mapa: modelo.generacion.registros(),
             memoria: memorias.reservar_video(memoria as usize, 4096)?,
             anillo: Anillo::nuevo(memorias)?,
+            anillo_cod: if uvd || modelo.generacion.cola_unica() { None } else { Some(Anillo::nuevo(memorias)?) },
             codigo: direccion,
             largo_codigo,
             corriente,
@@ -158,8 +161,17 @@ impl Motor {
             Some([_, _, _, l, e]) => (l, e),
             None => (self.mapa.cola[3], self.mapa.cola[4]),
         };
+        let codificacion = self.anillo_cod.as_ref().map(|a| {
+            let [.., l, e] = self.mapa.cola;
+            format!(
+                ", codificación leído {:#x} de {:#x}, último {}",
+                vcn(l).leer(regs),
+                vcn(e).leer(regs),
+                a.hecho()
+            )
+        });
         format!(
-            "estado {:#x}, LMI {}, anillo leído {:#x} de {:#x}, último trabajo {}",
+            "estado {:#x}, LMI {}, anillo leído {:#x} de {:#x}, último trabajo {}{}",
             vcn(self.mapa.estado).leer(regs),
             // UVD 7 no tiene ese registro.
             if self.generacion == Generacion::Uvd7 {
@@ -169,7 +181,8 @@ impl Motor {
             },
             vcn(lectura).leer(regs),
             vcn(escritura).leer(regs),
-            self.anillo.hecho()
+            self.anillo.hecho(),
+            codificacion.unwrap_or_default()
         )
     }
 
@@ -416,7 +429,60 @@ impl Motor {
             }
         }
         self.modo_de_cola(0);
+        self.programar_codificacion(regs);
         memorias.vaciar_hdp();
+    }
+
+    /// El anillo de codificación de VCN 1 a 3.
+    fn programar_codificacion(&mut self, regs: &dyn Registros) {
+        let [baja, alta, largo, lectura, escritura] = self.mapa.cola;
+        // encode_generalpurpose_queue_mode, desde VCN 2.
+        let modo = (PILA + CONTEXTO) as usize + 58;
+        let compartida = matches!(self.generacion, Generacion::V2 | Generacion::V3);
+        let Some(anillo) = self.anillo_cod.as_mut() else { return };
+        anillo.reiniciar(0);
+        if compartida {
+            poner8(&self.memoria, modo, COLA_EN_REINICIO);
+        }
+        vcn(lectura).escribir(regs, 0);
+        vcn(escritura).escribir(regs, 0);
+        let base = anillo.direccion();
+        vcn(baja).escribir(regs, base as u32);
+        vcn(alta).escribir(regs, (base >> 32) as u32);
+        vcn(largo).escribir(regs, BYTES / 4);
+        if compartida {
+            poner8(&self.memoria, modo, 0);
+        }
+    }
+
+    /// Manda unas órdenes de codificar, escritas en `bufer`, y da su número.
+    pub fn codificar(&mut self, regs: &dyn Registros, memorias: &Memorias, bufer: &dyn Bufer, ordenes: &[u32]) -> R<u32> {
+        let unica = self.generacion.cola_unica();
+        let ib = if unica { para_la_cola(ordenes) } else { ordenes.to_vec() };
+        if ib.len() * 4 > bufer.largo() {
+            return Err(Falla::nueva(format!("video: las órdenes del codificador miden {} palabras y no caben", ib.len())));
+        }
+        for (i, p) in ib.iter().enumerate() {
+            poner32(bufer, i * 4, *p);
+        }
+        let largo = ib.len() as u32;
+        let (numero, puntero, hasta) = match self.anillo_cod.as_mut() {
+            Some(a) => (a.codificacion(bufer.direccion(), largo), self.mapa.cola[4], a.escritura()),
+            None if unica => {
+                let n = self.anillo.cola_con(bufer.direccion(), largo);
+                (n, self.mapa.cola[4], self.anillo.escritura())
+            }
+            None => return Err(Falla::nueva("video: este motor no codifica")),
+        };
+        memorias.vaciar_hdp();
+        vcn(puntero).escribir(regs, hasta);
+        Ok(numero)
+    }
+
+    /// El número del último trabajo de codificar terminado.
+    pub fn codificado(&self, regs: &dyn Registros) -> u32 {
+        invalidar_hdp(regs);
+        self.anillo_cod.as_ref().unwrap_or(&self.anillo).hecho()
     }
 
     /// Manda un trabajo y devuelve su número. `cuadro` distingue decodificar de
