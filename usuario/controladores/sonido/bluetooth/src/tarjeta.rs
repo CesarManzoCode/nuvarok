@@ -77,6 +77,7 @@ pub struct Tarjeta {
 fn convertir(id: u32, p: &Remoto) -> Punto {
     let tipo = match (p.entrada, p.clase) {
         (false, clase::ALTAVOZ) => TipoPunto::Altavoz,
+        (false, clase::LINEA) => TipoPunto::Linea,
         (false, _) => TipoPunto::Auriculares,
         (true, clase::MICROFONO) => TipoPunto::Microfono,
         (true, _) => TipoPunto::EntradaLinea,

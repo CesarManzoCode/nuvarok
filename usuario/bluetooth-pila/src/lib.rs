@@ -75,7 +75,8 @@ pub enum Suceso {
     CanalAbierto { de: Direccion, id: IdCanal, psm: u16, entrante: bool },
     CanalDatos { id: IdCanal, datos: Vec<u8> },
     CanalCerrado { id: IdCanal, psm: u16, motivo: String },
-    RfcommAbierto { de: Direccion, canal: u8, dlci: u8 },
+    /// `entrante`: lo abrió el otro, sobre un canal propio ofrecido.
+    RfcommAbierto { de: Direccion, canal: u8, dlci: u8, entrante: bool },
     RfcommDatos { de: Direccion, dlci: u8, datos: Vec<u8> },
     RfcommCerrado { de: Direccion, dlci: u8 },
     /// Lo que respondió SDP.
@@ -1113,11 +1114,12 @@ impl Pila {
                 let _ = self.l2cap.enviar(&mut self.hci, id, &t, ahora);
             }
             let eventos: Vec<EventoRfcomm> = s.eventos.drain(..).collect();
+            let bit = s.bit_entrante();
             let vacia = s.salida.is_empty();
             for e in eventos {
                 match e {
                     EventoRfcomm::Abierto(dlci) => {
-                        self.contar(Suceso::RfcommAbierto { de, canal: dlci >> 1, dlci });
+                        self.contar(Suceso::RfcommAbierto { de, canal: dlci >> 1, dlci, entrante: dlci & 1 == bit });
                     }
                     EventoRfcomm::Datos(dlci, datos) => self.contar(Suceso::RfcommDatos { de, dlci, datos }),
                     EventoRfcomm::Cerrado(dlci) => self.contar(Suceso::RfcommCerrado { de, dlci }),

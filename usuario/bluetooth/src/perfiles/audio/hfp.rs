@@ -129,13 +129,13 @@ impl Hfp {
     }
 
     /// `true` si el canal RFCOMM es de este aparato de voz.
-    pub fn abierto(&mut self, ctx: &mut Contexto, d: Direccion, canal: u8, dlci: u8) -> bool {
-        let pedido = self.remoto.filter(|r| self.esperando && r.canal == canal);
+    pub fn abierto(&mut self, ctx: &mut Contexto, d: Direccion, canal: u8, dlci: u8, entrante: bool) -> bool {
+        let pedido = self.remoto.filter(|r| !entrante && self.esperando && r.canal == canal);
         let (rol, hsp) = match (pedido, canal) {
             (Some(r), _) => (r.rol, r.hsp),
-            (None, CANAL_PASARELA) => (Rol::Pasarela, false),
-            (None, CANAL_PASARELA_HSP) => (Rol::Pasarela, true),
-            (None, CANAL_MANOS_LIBRES) => (Rol::ManosLibres, false),
+            (None, CANAL_PASARELA) if entrante => (Rol::Pasarela, false),
+            (None, CANAL_PASARELA_HSP) if entrante => (Rol::Pasarela, true),
+            (None, CANAL_MANOS_LIBRES) if entrante => (Rol::ManosLibres, false),
             _ => return false,
         };
         if pedido.is_some() {

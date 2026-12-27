@@ -615,13 +615,13 @@ impl Perfil for Audio {
                 }
                 true
             }
-            Suceso::RfcommAbierto { de, canal, dlci } => {
-                let propio = matches!(*canal, hfp::CANAL_MANOS_LIBRES | hfp::CANAL_PASARELA | hfp::CANAL_PASARELA_HSP);
+            Suceso::RfcommAbierto { de, canal, dlci, entrante } => {
+                let propio = *entrante && matches!(*canal, hfp::CANAL_MANOS_LIBRES | hfp::CANAL_PASARELA | hfp::CANAL_PASARELA_HSP);
                 if propio {
                     self.aparatos.entry(*de).or_insert_with(|| nuevo(*de));
                 }
                 let Some(a) = self.aparatos.get_mut(de) else { return false };
-                let mio = a.hfp.abierto(ctx, *de, *canal, *dlci);
+                let mio = a.hfp.abierto(ctx, *de, *canal, *dlci, *entrante);
                 if mio {
                     a.actualizar(ctx, *de);
                     // Los botones de unos auriculares.
