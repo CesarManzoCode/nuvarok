@@ -21,6 +21,7 @@ const RECEPTOR: u8 = 2;
 const PLAZO: i64 = 4_000_000_000;
 /// Cuánto audio se deja ir por delante del reloj hacia el aparato.
 const ADELANTO: i64 = 60_000_000;
+const REINTENTO: i64 = 5_000_000;
 /// PCM que se guarda sin codificar como mucho, en muestras.
 const MAX_PCM: usize = 48_000;
 
@@ -60,6 +61,8 @@ pub struct A2dp {
     codificador: Option<Codificador>,
     pcm: VecDeque<i16>,
     reloj: i64,
+    /// No volver a intentar antes de esto (faltaban datos o créditos).
+    reintento: i64,
     /// Muestras por canal ya mandadas desde que se empezó.
     mandadas: u64,
     secuencia: u16,
@@ -388,7 +391,7 @@ impl A2dp {
             .flatten()
             .map(|c| {
                 let ns = (self.mandadas as i64).saturating_mul(1_000_000_000) / i64::from(c.frecuencia);
-                self.reloj.saturating_add(ns).saturating_sub(ADELANTO)
+                self.reloj.saturating_add(ns).saturating_sub(ADELANTO).max(self.reintento)
             });
         p.into_iter().chain(envio).min()
     }
@@ -414,18 +417,31 @@ impl A2dp {
             self.reiniciar_reloj(ctx.ahora);
         }
         for _ in 0..8 {
-            if self.mandadas >= debidas(self.reloj, ctx.ahora) || !ctx.pila.libre(c) {
+            let vence = debidas(self.reloj, ctx.ahora);
+            if self.mandadas >= vence {
+                break;
+            }
+            if !ctx.pila.libre(c) {
+                self.reintento = ctx.ahora.saturating_add(REINTENTO);
                 break;
             }
             let muestras = por_trama * tramas;
             if self.pcm.len() < muestras * canales {
-                // Nada que mandar: el reloj avanza y se cuenta el vacío.
                 if self.pcm.is_empty() {
+                    // Nada que mandar: el reloj avanza y se cuenta el vacío.
                     self.vacios = self.vacios.saturating_add(1);
                     self.mandadas = self.mandadas.saturating_add(muestras as u64);
+                    break;
                 }
-                break;
+                // Se espera al resto; si no llega (el final), se rellena.
+                if vence - self.mandadas < 2 * muestras as u64 {
+                    self.reintento = ctx.ahora.saturating_add(REINTENTO);
+                    break;
+                }
             }
+            let reales = (self.pcm.len() / canales).min(muestras);
+            let tramas = reales.div_ceil(por_trama).max(1);
+            let muestras = por_trama * tramas;
             // RTP (versión 2, carga dinámica 96) y la cabecera de SBC con la cuenta.
             let mut paquete = Vec::with_capacity(13 + tramas * largo);
             paquete.extend_from_slice(&[0x80, 0x60]);
@@ -436,7 +452,9 @@ impl A2dp {
             let mut trama = Vec::with_capacity(por_trama * canales);
             for _ in 0..tramas {
                 trama.clear();
-                trama.extend(self.pcm.drain(..por_trama * canales));
+                let hay = self.pcm.len().min(por_trama * canales);
+                trama.extend(self.pcm.drain(..hay));
+                trama.resize(por_trama * canales, 0);
                 if let Some(cod) = &mut self.codificador {
                     cod.codificar(&trama, &mut paquete);
                 }
@@ -444,7 +462,7 @@ impl A2dp {
             self.secuencia = self.secuencia.wrapping_add(1);
             self.marca = self.marca.wrapping_add(muestras as u32);
             self.mandadas = self.mandadas.saturating_add(muestras as u64);
-            self.consumidas = self.consumidas.saturating_add(muestras as u64);
+            self.consumidas = self.consumidas.saturating_add(reales as u64);
             if let Err(t) = ctx.pila.enviar(c, &paquete, ctx.ahora) {
                 return Vec::from([Novedad::Averia(format!("no se pudo mandar audio: {t}"))]);
             }
