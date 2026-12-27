@@ -45,8 +45,10 @@ Los textos de `describir` y de los fallos.
 No hay pruebas automáticas ni máquina de prueba con estos sensores.
 
 ## Lo que falta
-- Ganancia en HI556, IMX208, IMX319 y OV2680: su escala no está documentada; se ajusta solo
-  la exposición.
+- Ganancia analógica en HI556, IMX208 e IMX319: su escala no está documentada en las
+  fuentes; se usa la digital del sensor (en el IMX208, solo potencias de dos).
+- OV2680: la escala absoluta de su ganancia no está documentada; ×1 es la de fábrica y
+  desde ahí sube lineal hasta unas cuatro veces.
 - OV08D10, HI846 y GC08A3.
 - OV08X40 a resolución entera (pide un relleno de registros en ráfaga) y con 2 carriles.
 - Motores de enfoque de los demás tipos de `SSDB` (AD5823, AD5816, DW9718, DW9806B, WV517S,

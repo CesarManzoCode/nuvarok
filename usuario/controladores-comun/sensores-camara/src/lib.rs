@@ -65,10 +65,14 @@ pub enum Curva {
     Lineal(u32),
     /// ×1 es 0 y la ganancia es base/(base − código).
     Inversa(u32),
+    /// Solo potencias de dos, en 8.8 (256 es ×1).
+    Potencias,
 }
 
 pub struct Ganancia {
     pub campo: Campo,
+    /// Registros que llevan además el mismo código (uno por color).
+    pub otros: &'static [u16],
     pub curva: Curva,
     pub minimo: u32,
     pub maximo: u32,
@@ -261,6 +265,8 @@ impl SensorI2c {
         let c = match g.curva {
             Curva::Lineal(uno) => (u64::from(v) * u64::from(uno) / 256).min(u64::from(u32::MAX)) as u32,
             Curva::Inversa(base) => base.saturating_sub((u64::from(base) * 256 / u64::from(v)) as u32),
+            // La mayor que no pase de lo pedido.
+            Curva::Potencias => 256 << (v / 256).ilog2().min(15),
         };
         c.clamp(g.minimo, g.maximo)
     }
@@ -271,6 +277,7 @@ impl SensorI2c {
             Curva::Inversa(base) => {
                 (u64::from(base) * 256 / u64::from(base.saturating_sub(codigo).max(1))).min(u64::from(u32::MAX)) as u32
             }
+            Curva::Potencias => codigo,
         }
     }
 
@@ -283,7 +290,12 @@ impl SensorI2c {
     fn aplicar_ganancia(&mut self) -> Result<(), Fallo> {
         let m = self.modelo;
         let Some(g) = &m.ganancia else { return Ok(()) };
-        self.campo(&g.campo, Self::codigo(g, self.ganancia))
+        let codigo = Self::codigo(g, self.ganancia);
+        self.campo(&g.campo, codigo)?;
+        for &registro in g.otros {
+            self.campo(&Campo { registro, bytes: g.campo.bytes, corrimiento: g.campo.corrimiento }, codigo)?;
+        }
+        Ok(())
     }
 
     fn cargar(&mut self, modo: &'static Modo) -> Result<(), Fallo> {

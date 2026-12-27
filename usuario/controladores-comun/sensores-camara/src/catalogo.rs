@@ -15,11 +15,15 @@ const fn campo(registro: u16, bytes: u8, corrimiento: u8) -> Campo {
 }
 
 const fn lineal(registro: u16, uno: u32, minimo: u32, maximo: u32) -> Option<Ganancia> {
-    Some(Ganancia { campo: campo(registro, 2, 0), curva: Curva::Lineal(uno), minimo, maximo })
+    ganancia(registro, 0, &[], Curva::Lineal(uno), minimo, maximo)
 }
 
 const fn inversa(base: u32, maximo: u32) -> Option<Ganancia> {
-    Some(Ganancia { campo: campo(0x0204, 2, 0), curva: Curva::Inversa(base), minimo: 0, maximo })
+    ganancia(0x0204, 0, &[], Curva::Inversa(base), 0, maximo)
+}
+
+const fn ganancia(registro: u16, corrimiento: u8, otros: &'static [u16], curva: Curva, minimo: u32, maximo: u32) -> Option<Ganancia> {
+    Some(Ganancia { campo: campo(registro, 2, corrimiento), otros, curva, minimo, maximo })
 }
 
 const fn modo(
@@ -325,7 +329,7 @@ static OV02C10: Modelo = Modelo {
     transmitir: TRANSMITIR,
     parar: PARAR,
     exposicion: campo(0x3501, 2, 0),
-    ganancia: Some(Ganancia { campo: campo(0x3508, 2, 4), curva: Curva::Lineal(16), minimo: 16, maximo: 248 }),
+    ganancia: ganancia(0x3508, 4, &[], Curva::Lineal(16), 16, 248),
     vts: campo(0x380e, 2, 0),
     margen: 8,
     minima: 4,
@@ -346,7 +350,7 @@ static OV02E10: Modelo = Modelo {
     transmitir: &[(0xfd, 0x00), (0xa0, 0x01), (0xfd, 0x01), (0x01, 0x02)],
     parar: &[(0xfd, 0x00), (0xa0, 0x00), (0xfd, 0x01), (0x01, 0x02)],
     exposicion: campo(0x03, 2, 0),
-    ganancia: Some(Ganancia { campo: campo(0x24, 1, 0), curva: Curva::Lineal(16), minimo: 16, maximo: 248 }),
+    ganancia: Some(Ganancia { campo: campo(0x24, 1, 0), otros: &[], curva: Curva::Lineal(16), minimo: 16, maximo: 248 }),
     vts: campo(0x35, 2, 0),
     margen: 2,
     minima: 1,
@@ -369,7 +373,7 @@ static OV08X40: Modelo = Modelo {
     transmitir: TRANSMITIR,
     parar: PARAR,
     exposicion: campo(0x3500, 3, 0),
-    ganancia: Some(Ganancia { campo: campo(0x3508, 2, 1), curva: Curva::Lineal(128), minimo: 128, maximo: 0x07c0 }),
+    ganancia: ganancia(0x3508, 1, &[], Curva::Lineal(128), 128, 0x07c0),
     vts: campo(0x380e, 2, 0),
     margen: 8,
     minima: 4,
@@ -405,8 +409,8 @@ static OV7251: Modelo = Modelo {
 
 // ----- OV2680 -----
 
-/// El multiplicador del PLL (69) y la ganancia de fábrica (250), que no se
-/// cambia: su escala no está documentada.
+/// El multiplicador del PLL (69) y la ganancia de fábrica (250). La escala de
+/// esta no está documentada: se la toma por ×1 y se sube desde ahí.
 const OV2680_PLL: Tabla = &[(0x3081, 0x00), (0x3082, 69), (0x350a, 0x00), (0x350b, 250)];
 const OV2680_ENTERO: Tabla = &[
     (0x370a, 0x21), (0x3800, 0), (0x3801, 8), (0x3802, 0), (0x3803, 8),
@@ -438,7 +442,7 @@ static OV2680: Modelo = Modelo {
     transmitir: TRANSMITIR,
     parar: PARAR,
     exposicion: campo(0x3500, 3, 4),
-    ganancia: None,
+    ganancia: lineal(0x350a, 250, 250, 1023),
     vts: campo(0x380e, 2, 0),
     margen: 8,
     minima: 1,
@@ -462,7 +466,8 @@ static HI556: Modelo = Modelo {
     transmitir: &[(0x0a00, 0x0100)],
     parar: &[(0x0a00, 0x0000)],
     exposicion: campo(0x0074, 2, 0),
-    ganancia: None,
+    // La digital de cada color, hasta ×8.
+    ganancia: ganancia(0x0078, 0, &[0x007a, 0x007c, 0x007e], Curva::Lineal(256), 256, 2048),
     vts: campo(0x0006, 2, 0),
     margen: 2,
     minima: 6,
@@ -489,7 +494,8 @@ static IMX208: Modelo = Modelo {
     transmitir: TRANSMITIR,
     parar: PARAR,
     exposicion: campo(0x0202, 2, 0),
-    ganancia: None,
+    // La digital de cada color, de ×1 a ×16 en potencias de dos.
+    ganancia: ganancia(0x020e, 0, &[0x0210, 0x0212, 0x0214], Curva::Potencias, 256, 4096),
     vts: campo(0x0340, 2, 0),
     margen: 8,
     minima: 4,
@@ -549,7 +555,8 @@ static IMX319: Modelo = Modelo {
     transmitir: TRANSMITIR,
     parar: PARAR,
     exposicion: campo(0x0202, 2, 0),
-    ganancia: None,
+    // La digital global, en 8.8.
+    ganancia: ganancia(0x020e, 0, &[], Curva::Lineal(256), 256, 4095),
     vts: campo(0x0340, 2, 0),
     margen: 18,
     minima: 1,
