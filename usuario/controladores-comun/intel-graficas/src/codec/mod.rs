@@ -16,6 +16,7 @@ mod lote;
 mod mfx;
 mod mpeg2;
 mod superficie;
+mod vp8;
 mod vp9;
 
 use alloc::boxed::Box;
@@ -148,6 +149,7 @@ fn lector(norma: Norma) -> Option<Box<dyn Lector>> {
     Some(match norma {
         Norma::H264 => Box::new(h264::H264::default()),
         Norma::H265 => Box::new(hevc::Hevc::default()),
+        Norma::Vp8 => Box::new(vp8::Vp8::nuevo()),
         Norma::Vp9 => Box::new(vp9::Vp9::nuevo()),
         Norma::Jpeg => Box::new(jpeg::Jpeg::nuevo()),
         Norma::Mpeg2 => Box::new(mpeg2::Mpeg2::nuevo()),
@@ -206,6 +208,10 @@ impl Video {
         }
         if !matches!(self.chip.familia, Familia::Skylake | Familia::Broxton) {
             v.push(lee(Norma::Vp9, 4096, 10));
+        }
+        // DG1, DG2 y los de gen 12 salvo Tiger Lake no traen VP8.
+        if self.chip.graficos < 1200 || self.chip.graficos >= 1270 || self.chip.familia == Familia::TigerLake {
+            v.push(lee(Norma::Vp8, 4096, 8));
         }
         v
     }

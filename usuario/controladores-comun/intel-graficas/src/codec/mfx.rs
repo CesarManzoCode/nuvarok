@@ -8,6 +8,7 @@ use crate::chip::Chip;
 pub(crate) const MPEG2: u32 = 0;
 pub(crate) const AVC: u32 = 2;
 pub(crate) const JPEG: u32 = 3;
+pub(crate) const VP8: u32 = 5;
 
 /// El orden en zigzag de un bloque de 8×8: el sitio en filas de cada entrada.
 #[rustfmt::skip]
