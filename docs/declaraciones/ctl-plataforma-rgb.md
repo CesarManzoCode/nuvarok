@@ -53,5 +53,6 @@ Ninguna: sin compilar ni probar en hardware.
   los firmware AULA3-AR32 (numeran distinto los canales).
 - ENE de memoria: recolocarlas desde la dirección común (0x77) a una libre.
 - Gigabyte: efectos animados y tiras direccionables por LED.
-- MSI: en las placas nuevas, J_PIPE y JRGB se ofrecen en todas (el modelo de placa no se sabe
-  desde el módulo) y el color es el mismo para todo el conector; en las demás, velocidad elegible.
+- MSI: en las placas nuevas, J_PIPE y JRGB solo se ofrecen en los modelos conocidos (el nombre
+  de placa de SMBIOS) y el color es el mismo para todo el conector; en las demás, velocidad
+  elegible.
