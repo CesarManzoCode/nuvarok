@@ -21,7 +21,8 @@ otros tiempos que quepan en el enlace ya entrenado, EDID, brillo, sonido, energ√
 el DMC, el GuC y el HuC de `/usr/lib/firmware/i915` y `xe`. Copias, dibujo y c√≥mputo van por el GuC:
 sin su archivo no hay motores, y la pantalla sigue; sin el HuC solo se avisa.
 
-El GuC y el HuC suman 4 890 688 bytes descomprimidos (1 787 127 en `.zst`) entre las cinco parejas:
+El GuC y el HuC suman 1 787 127 bytes a `CONTROLADORES.PAQ`, donde van en `.zst` tal como vienen
+(4 890 688 descomprimidos), entre las cinco parejas:
 DG2, Meteor y Arrow Lake (la misma), Lunar Lake, Battlemage y Panther Lake.
 
 ## Lo que falta
