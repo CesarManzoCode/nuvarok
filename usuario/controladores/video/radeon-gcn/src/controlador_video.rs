@@ -158,6 +158,9 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
     if let Err(f) = gmc.cargar_microcodigo(&firmware, chip) {
         diario.avisar(format!("microcódigo del controlador de memoria: {f}"));
     }
+    if chip.familia() == Familia::Si {
+        gmc.gart_al_principio();
+    }
     gmc.encender(true)?;
     diario.anotar(format!("memoria de video: {} MiB, {} a la vista", gmc.video >> 20, gmc.visible >> 20));
 

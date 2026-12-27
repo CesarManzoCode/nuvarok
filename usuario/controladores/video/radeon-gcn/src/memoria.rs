@@ -480,6 +480,41 @@ impl Gmc {
         Ok(Bloque { almacen: Almacen::Sistema { tramos, pagina }, direccion: self.gart.inicio + pagina * PAGINA, largo })
     }
 
+    /// Lleva el GART al principio del espacio, para que sus direcciones quepan
+    /// en 32 bits (lo pide el codificador de Southern Islands). Solo si la
+    /// memoria de video no empieza ahí, y antes de la primera reserva.
+    pub fn gart_al_principio(&mut self) {
+        if self.base_video >= GART_BYTES && self.sistema_tomado == 0 {
+            self.gart.inicio = 0;
+        }
+    }
+
+    /// Muestra además por el GART un trozo de memoria de video de una gráfica
+    /// dedicada. Devuelve la primera página tomada y la dirección nueva.
+    pub fn reflejar(&mut self, bloque: &Bloque) -> Result<(u64, u64), Fallo> {
+        let Almacen::Video { desde } = bloque.almacen else {
+            return Err(Fallo::protocolo("solo se refleja memoria de video"));
+        };
+        let cuantas = bloque.largo / PAGINA;
+        let pagina = self.gart.paginas.tomar(cuantas, 1).ok_or_else(|| sin_memoria("el GART", bloque.largo))?;
+        for n in 0..cuantas {
+            let entrada = desde + n * PAGINA | PTE_VALIDA | PTE_LEER | PTE_ESCRIBIR;
+            self.poner64(self.gart.tabla + 8 * (pagina + n), entrada);
+        }
+        self.actualizar_tablas()?;
+        Ok((pagina, self.gart.inicio + pagina * PAGINA))
+    }
+
+    /// Quita un reflejo de `largo` bytes.
+    pub fn soltar_reflejo(&mut self, pagina: u64, largo: u64) -> Result<(), Fallo> {
+        for n in 0..largo / PAGINA {
+            self.poner64(self.gart.tabla + 8 * (pagina + n), 0);
+        }
+        self.actualizar_tablas()?;
+        self.gart.paginas.devolver(pagina, largo / PAGINA);
+        Ok(())
+    }
+
     pub fn soltar(&mut self, bloque: Bloque) -> Result<(), Fallo> {
         match bloque.almacen {
             Almacen::Video { desde } => self.libres.devolver(desde, bloque.largo),

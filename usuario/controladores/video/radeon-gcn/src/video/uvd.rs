@@ -487,6 +487,10 @@ impl Uvd {
         let energia = if self.generacion < Generacion::V5 { POWER_STATUS_V3 } else { POWER_STATUS_V5 };
         mmio.cambiar(energia, 1 << 2, 0);
         self.anillo.reiniciar();
+        self.valla.limpiar(gmc)?;
+        if let Some(c) = &self.codificador {
+            c.valla.limpiar(gmc)?;
+        }
         if let Some(c) = self.codificador.as_mut() {
             c.anillo.reiniciar();
         }

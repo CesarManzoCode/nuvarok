@@ -335,6 +335,9 @@ impl Decodificador {
             let m = self.cabecera(MENSAJE_CERRAR);
             self.avisar(gmc, uvd, m).con("cerrando la sesión anterior de UVD")?;
         }
+        if let Some(s) = &self.sesion {
+            s.borrar(gmc, 0, s.largo())?;
+        }
         renovar(gmc, uvd, &mut self.referencias, cuadro.dpb, "las referencias")?;
         renovar(gmc, uvd, &mut self.contexto, cuadro.contexto, "el contexto")?;
         let mut m = self.cabecera(MENSAJE_CREAR);

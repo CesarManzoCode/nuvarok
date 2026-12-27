@@ -68,6 +68,11 @@ impl Zona {
         gmc.leer_video(self.desde + en, destino)
     }
 
+    /// La muestra además por el GART; ver `Gmc::reflejar`.
+    pub fn reflejar(&self, gmc: &mut Gmc) -> Result<(u64, u64), Fallo> {
+        gmc.reflejar(&self.bloque)
+    }
+
     pub fn soltar(self, gmc: &mut Gmc) -> Result<(), Fallo> {
         gmc.soltar(self.bloque)
     }
@@ -154,6 +159,12 @@ impl Valla {
 
     pub fn direccion(&self) -> u64 {
         self.zona.direccion()
+    }
+
+    /// Vuelve a escribir la última entrega como terminada: al arrancar un
+    /// motor, la memoria pudo perderse.
+    pub fn limpiar(&self, gmc: &Gmc) -> Result<(), Fallo> {
+        self.zona.palabras(gmc, 0, &[self.ultima])
     }
 
     /// El número de la siguiente entrega.
