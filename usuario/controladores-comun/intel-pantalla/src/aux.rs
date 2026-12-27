@@ -17,6 +17,9 @@ const ERROR_PLAZO: u32 = 1 << 28;
 const ERROR_RECIBIDO: u32 = 1 << 25;
 const LARGO_DESPLAZA: u32 = 20;
 const LARGO_MASCARA: u32 = 0x1f << LARGO_DESPLAZA;
+/// Desde Meteor Lake, el pedido de energía del canal: se conserva (en los
+/// anteriores de generación 9 en adelante ese bit no se usa).
+const PEDIDO_ENERGIA: u32 = 1 << 19;
 
 /// Dirección del registro de control del canal `canal` (0 = A) en los chips sin
 /// PCH aparte de gen 4 (G4x) y en Skylake y siguientes.
@@ -73,7 +76,8 @@ impl CanalAux<'_> {
             }
             RelojAux::Sincronia { tbt } => {
                 // Plazo máximo; sincronía de 32 pulsos y de 18 en el despertar rápido.
-                comun | 3 << 26 | u32::from(tbt) << 11 | (18 - 1) << 5 | (32 - 1)
+                let energia = self.regs.leer32(self.ctl) & PEDIDO_ENERGIA;
+                comun | energia | 3 << 26 | u32::from(tbt) << 11 | (18 - 1) << 5 | (32 - 1)
             }
         }
     }
