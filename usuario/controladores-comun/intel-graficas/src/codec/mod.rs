@@ -1,11 +1,12 @@
-//! Video comprimido en los motores de video de las gráficas de Intel (gen 9 a
-//! Xe, por execlists): cada códec abierto lee las cabeceras de su flujo, arma
-//! las órdenes del VDBOX, escribe en cuadros propios en mosaico y la VEBOX deja
-//! el resultado lineal en el búfer de quien pide. Cada trabajo se espera antes
-//! de volver. Declaración: `docs/declaraciones/intel-graficas.md`.
+//! Video comprimido en los motores de video de las gráficas de Intel: cada
+//! códec abierto lee las cabeceras de su flujo, arma las órdenes del VDBOX,
+//! escribe en cuadros propios en mosaico y la VEBOX deja el resultado lineal en
+//! el búfer de quien pide. Los contextos y el envío (execlists o GuC) son los
+//! de `motor.rs`; los búferes van en el espacio del módulo, cada uno en su
+//! dirección de la GGTT. Cada trabajo se espera antes de volver. Declaración:
+//! `docs/declaraciones/intel-graficas.md`.
 
 mod almacen;
-mod anillo;
 mod bits;
 mod h264;
 mod hcp;
@@ -28,13 +29,15 @@ use controlador::familias::video::codec::{CapacidadCodec, Decodificar, Norma, Pe
 use controlador::familias::video::EstadoTrabajo;
 use controlador::familias::video::tipos::Formato;
 
-use self::anillo::{Anillo, CLASE_DECODIFICAR, CLASE_MEJORAR, Sitio};
 use self::lote::Lote;
-use self::superficie::{Forma, Lineal, Taller};
+use self::superficie::{Forma, Lineal};
 use crate::chip::{Chip, Familia};
+use crate::contexto::{MI_BATCH_BUFFER_END, MI_NOOP};
 use crate::controlador_video::Guardado;
-use crate::memoria::{Bufer, Gestor};
+use crate::gt::Clase;
+use crate::memoria::{Bufer, Gestor, Vista};
 use crate::mmio::Mmio;
+use crate::motor::Copias;
 
 /// Los números de trabajo de video llevan este bit: no chocan con los de copias.
 const TRABAJO: u64 = 1 << 62;
@@ -42,33 +45,61 @@ const CODECS: usize = 32;
 /// Lo más que ocupa el flujo de un cuadro.
 const FLUJO_MAXIMO: usize = 64 << 20;
 
-/// El fusible que dice qué motores de video faltan, desde gen 11.
-const FUSIBLE_MEDIA: u32 = 0x9140;
-/// Las gráficas gen 9 (GT3 y GT4) que traen un segundo VDBOX.
-const DOS_VDBOX: [u16; 17] = [
-    0x1923, 0x1926, 0x1927, 0x192a, 0x192b, 0x192d, 0x1932, 0x193a, 0x193b, 0x193d, 0x5923, 0x5926, 0x5927, 0x3ea5, 0x3ea6,
-    0x3ea7, 0x3ea8,
-];
+/// Cabe el peor cuadro: miles de porciones con sus listas y pesos.
+const LOTE: u64 = 1 << 20;
 
-/// Lo que un códec usa para preparar su trabajo.
+/// Lo que un códec usa para preparar y mandar su trabajo.
 pub(crate) struct Mesa<'a> {
     pub mmio: &'a Mmio,
     pub chip: &'a Chip,
     pub gestor: &'a mut Gestor,
-    pub taller: &'a mut Taller,
+    pub motores: &'a mut Copias,
+    /// El lote de los trabajos de video, el mismo para todos.
+    lote: (&'a Bufer, &'a Vista),
 }
 
 impl Mesa<'_> {
     pub fn crear(&mut self, bytes: u64) -> Result<Bufer, Fallo> {
-        self.taller.crear(self.mmio, self.gestor, bytes)
+        let b = self.gestor.crear(self.mmio, bytes, true)?;
+        if let Err(f) = self.motores.mapear_modulo(self.gestor, &b) {
+            self.gestor.soltar(self.mmio, b);
+            return Err(f);
+        }
+        Ok(b)
     }
 
     pub fn soltar(&mut self, b: Bufer) {
-        self.taller.soltar(self.mmio, self.gestor, b);
+        self.motores.desmapear_modulo(self.gestor, &b);
+        self.gestor.soltar(self.mmio, b);
     }
 
+    /// Que `sitio` tenga un búfer de al menos `bytes`; devuelve su dirección.
     pub fn asegurar(&mut self, sitio: &mut Option<Bufer>, bytes: u64) -> Result<u64, Fallo> {
-        self.taller.asegurar(self.mmio, self.gestor, sitio, bytes)
+        if let Some(b) = sitio
+            && b.bytes >= bytes
+        {
+            return Ok(b.ggtt);
+        }
+        if let Some(b) = sitio.take() {
+            self.soltar(b);
+        }
+        let b = self.crear(bytes)?;
+        let va = b.ggtt;
+        *sitio = Some(b);
+        Ok(va)
+    }
+
+    /// Manda `ordenes` al motor de video `motor` y espera a que acabe.
+    pub fn ejecutar(&mut self, motor: usize, ordenes: &[u32], que: &str) -> Result<(), Fallo> {
+        let (bufer, vista) = self.lote;
+        let maximo = (LOTE / 4) as usize - 2;
+        if ordenes.len() > maximo {
+            return Err(Fallo::no_soportado(&format!("{que}: un lote de {} palabras (caben {maximo})", ordenes.len())));
+        }
+        for (i, &p) in ordenes.iter().chain(&[MI_BATCH_BUFFER_END, MI_NOOP]).enumerate() {
+            vista.escribir32(i * 4, p);
+        }
+        self.motores.ejecutar_video(self.mmio, motor, bufer.ggtt).map_err(|f| f.en(que))
     }
 }
 
@@ -91,6 +122,7 @@ pub(crate) trait Lector {
 struct Abierto {
     cliente: u32,
     motor: usize,
+    norma: Norma,
     formato: Formato,
     flujo: Option<Bufer>,
     lector: Box<dyn Lector>,
@@ -98,9 +130,11 @@ struct Abierto {
 
 pub(crate) struct Video {
     chip: Chip,
-    taller: Taller,
-    vdbox: Vec<Anillo>,
-    vebox: Anillo,
+    lote: Bufer,
+    vista_lote: Vista,
+    /// Los motores, como los nombra `motor.rs`.
+    vdbox: Vec<usize>,
+    vebox: usize,
     codecs: BTreeMap<u32, Abierto>,
     ultimo_codec: u32,
     ultimo: u64,
@@ -109,71 +143,55 @@ pub(crate) struct Video {
     pub avisos: Vec<String>,
 }
 
-/// Dónde están los motores de video que tiene esta gráfica.
-fn sitios(mmio: &Mmio, chip: &Chip, aparato: u16) -> Result<(Vec<Sitio>, Option<Sitio>), Fallo> {
-    let sitio = |base: u32, clase: u32, instancia: u32, grdom: u32, despertar: (u32, u32)| Sitio { base, clase, instancia, grdom, despertar };
-    if chip.graficos < 1100 {
-        let medios = (0xa270, 0x0d88);
-        let mut vdbox = Vec::new();
-        vdbox.push(sitio(0x12000, CLASE_DECODIFICAR, 0, 1 << 2, medios));
-        if DOS_VDBOX.contains(&aparato) {
-            vdbox.push(sitio(0x1c000, CLASE_DECODIFICAR, 1, 1 << 7, medios));
-        }
-        return Ok((vdbox, Some(sitio(0x1a000, CLASE_MEJORAR, 0, 1 << 4, medios))));
-    }
-    let fusible = mmio.despierto(|| Ok(!mmio.leer(FUSIBLE_MEDIA)))?;
-    let vdbox = [0x1c_0000, 0x1c_4000, 0x1d_0000, 0x1d_4000]
-        .into_iter()
-        .zip(0u32..)
-        .filter(|&(_, n)| fusible & (1 << n) != 0)
-        .map(|(base, n)| sitio(base, CLASE_DECODIFICAR, n, 1 << (5 + n), (0xa540 + 4 * n, 0xd50 + 4 * n)))
-        .collect();
-    let vebox = [0x1c_8000, 0x1d_8000]
-        .into_iter()
-        .zip(0u32..)
-        .find(|&(_, n)| fusible & (1 << (16 + n)) != 0)
-        .map(|(base, n)| sitio(base, CLASE_MEJORAR, n, 1 << (13 + n), (0xa560 + 4 * n, 0xd70 + 4 * n)));
-    Ok((vdbox, vebox))
+/// El lector de una norma, sin nada decodificado.
+fn lector(norma: Norma) -> Option<Box<dyn Lector>> {
+    Some(match norma {
+        Norma::H264 => Box::new(h264::H264::default()),
+        Norma::H265 => Box::new(hevc::Hevc::default()),
+        Norma::Vp9 => Box::new(vp9::Vp9::nuevo()),
+        Norma::Jpeg => Box::new(jpeg::Jpeg::nuevo()),
+        Norma::Mpeg2 => Box::new(mpeg2::Mpeg2::nuevo()),
+        _ => return None,
+    })
 }
 
 impl Video {
-    pub fn nuevo(mmio: &Mmio, chip: &Chip, gestor: &mut Gestor, aparato: u16) -> Result<Video, Fallo> {
-        let (vdbox, vebox) = sitios(mmio, chip, aparato)?;
-        let vebox = vebox.ok_or_else(|| Fallo::no_soportado("una gráfica sin VEBOX"))?;
-        if vdbox.is_empty() {
-            return Err(Fallo::no_soportado("una gráfica sin VDBOX"));
-        }
-        let mut taller = Taller::nuevo(gestor)?;
-        let mejora = Anillo::nuevo(mmio, chip, gestor, &mut taller.espacio, vebox)?;
-        let mut video = Video { chip: *chip, taller, vdbox: Vec::new(), vebox: mejora, codecs: BTreeMap::new(), ultimo_codec: 0, ultimo: 0, turno: 0, avisos: Vec::new() };
-        for s in vdbox {
-            match Anillo::nuevo(mmio, chip, gestor, &mut video.taller.espacio, s) {
-                Ok(a) => video.vdbox.push(a),
-                Err(f) if video.vdbox.is_empty() => {
-                    video.soltar(mmio, gestor);
-                    return Err(f);
+    pub fn nuevo(mmio: &Mmio, chip: &Chip, gestor: &mut Gestor, motores: &mut Copias) -> Result<Video, Fallo> {
+        let unidades = motores.motores_de_video(mmio)?;
+        let mejora = unidades.iter().find(|u| u.clase == Clase::MejoraVideo).copied();
+        let mejora = mejora.ok_or_else(|| Fallo::no_soportado("una gráfica sin VEBOX"))?;
+        let lote = gestor.crear(mmio, LOTE, true)?;
+        let vista_lote = match Vista::nueva(&lote.memoria, LOTE).and_then(|v| motores.mapear_modulo(gestor, &lote).map(|()| v)) {
+            Ok(v) => v,
+            Err(f) => {
+                gestor.soltar(mmio, lote);
+                return Err(f);
+            }
+        };
+        let mut avisos = Vec::new();
+        let mut vdbox = Vec::new();
+        let puesto = motores.abrir_video(mmio, gestor, mejora).and_then(|vebox| {
+            for u in unidades.into_iter().filter(|u| u.clase == Clase::Video) {
+                match motores.abrir_video(mmio, gestor, u) {
+                    Ok(n) => vdbox.push(n),
+                    Err(f) => avisos.push(format!("sin uno de los VDBOX: {f}")),
                 }
-                Err(f) => video.avisos.push(format!("sin uno de los VDBOX: {f}")),
+            }
+            if vdbox.is_empty() {
+                return Err(Fallo::no_soportado("ningún VDBOX en marcha"));
+            }
+            Ok(vebox)
+        });
+        match puesto {
+            Ok(vebox) => Ok(Video { chip: *chip, lote, vista_lote, vdbox, vebox, codecs: BTreeMap::new(), ultimo_codec: 0, ultimo: 0, turno: 0, avisos }),
+            Err(f) => {
+                motores.cerrar_video(mmio, gestor);
+                motores.desmapear_modulo(gestor, &lote);
+                drop(vista_lote);
+                gestor.soltar(mmio, lote);
+                Err(avisos.pop().map_or(f.clone(), |a| f.en(&a)))
             }
         }
-        if let Err(f) = video.habilitar(mmio) {
-            video.parar(mmio).con("al parar los motores de video")?;
-            video.soltar(mmio, gestor);
-            return Err(f);
-        }
-        Ok(video)
-    }
-
-    fn soltar(self, mmio: &Mmio, gestor: &mut Gestor) {
-        let Video { mut taller, vdbox, vebox, .. } = self;
-        for a in vdbox.into_iter().chain([vebox]) {
-            a.soltar(mmio, gestor, &mut taller.espacio);
-        }
-        taller.espacio.soltar(gestor);
-    }
-
-    fn habilitar(&self, mmio: &Mmio) -> Result<(), Fallo> {
-        self.vdbox.iter().chain([&self.vebox]).try_for_each(|a| a.habilitar(mmio, &self.chip))
     }
 
     pub fn describir(&self) -> String {
@@ -210,37 +228,30 @@ impl Video {
         if self.codecs.len() >= CODECS {
             return Err(Fallo::nuevo(Causa::Lleno, format!("ya hay {CODECS} códecs abiertos")));
         }
-        let lector: Box<dyn Lector> = match p.norma {
-            Norma::H264 => Box::new(h264::H264::default()),
-            Norma::H265 => Box::new(hevc::Hevc::default()),
-            Norma::Vp9 => Box::new(vp9::Vp9::nuevo()),
-            Norma::Jpeg => Box::new(jpeg::Jpeg::nuevo()),
-            Norma::Mpeg2 => Box::new(mpeg2::Mpeg2::nuevo()),
-            _ => return Err(Fallo::no_soportado(&format!("decodificar {:?}", p.norma))),
-        };
+        let lector = lector(p.norma).ok_or_else(|| Fallo::no_soportado(&format!("decodificar {:?}", p.norma)))?;
         // En gen 9 solo el primer VDBOX lleva HCP.
         let motor = if matches!(p.norma, Norma::H265 | Norma::Vp9) { 0 } else { self.turno % self.vdbox.len().max(1) };
         self.turno = self.turno.wrapping_add(1);
         self.ultimo_codec = self.ultimo_codec.checked_add(1).ok_or_else(|| Fallo::nuevo(Causa::Lleno, "se acabaron los números de códec"))?;
-        self.codecs.insert(self.ultimo_codec, Abierto { cliente, motor, formato: p.formato, flujo: None, lector });
+        self.codecs.insert(self.ultimo_codec, Abierto { cliente, motor, norma: p.norma, formato: p.formato, flujo: None, lector });
         Ok(self.ultimo_codec)
     }
 
-    pub fn cerrar(&mut self, mmio: &Mmio, gestor: &mut Gestor, id: u32) {
+    pub fn cerrar(&mut self, mmio: &Mmio, gestor: &mut Gestor, motores: &mut Copias, id: u32) {
         let Some(mut a) = self.codecs.remove(&id) else {
             return;
         };
-        let mut mesa = Mesa { mmio, chip: &self.chip, gestor, taller: &mut self.taller };
+        let mut mesa = Mesa { mmio, chip: &self.chip, gestor, motores, lote: (&self.lote, &self.vista_lote) };
         a.lector.soltar(&mut mesa);
         if let Some(b) = a.flujo {
             mesa.soltar(b);
         }
     }
 
-    pub fn cerrar_cliente(&mut self, mmio: &Mmio, gestor: &mut Gestor, cliente: u32) {
+    pub fn cerrar_cliente(&mut self, mmio: &Mmio, gestor: &mut Gestor, motores: &mut Copias, cliente: u32) {
         let suyos: Vec<u32> = self.codecs.iter().filter(|(_, a)| a.cliente == cliente).map(|(&id, _)| id).collect();
         for id in suyos {
-            self.cerrar(mmio, gestor, id);
+            self.cerrar(mmio, gestor, motores, id);
         }
     }
 
@@ -248,6 +259,7 @@ impl Video {
         &mut self,
         mmio: &Mmio,
         gestor: &mut Gestor,
+        motores: &mut Copias,
         id: u32,
         c: &Decodificar<'_>,
         bufers: &BTreeMap<u32, Guardado>,
@@ -261,7 +273,7 @@ impl Video {
         if c.datos.is_empty() || c.datos.len() > FLUJO_MAXIMO {
             return Err(Fallo::nuevo(Causa::Argumento, format!("un cuadro de {} bytes", c.datos.len())));
         }
-        let mut mesa = Mesa { mmio, chip: &self.chip, gestor, taller: &mut self.taller };
+        let mut mesa = Mesa { mmio, chip: &self.chip, gestor, motores, lote: (&self.lote, &self.vista_lote) };
 
         // El flujo, con ceros detrás: el motor lee un poco de más.
         let largo = c.datos.len() as u64;
@@ -273,18 +285,17 @@ impl Video {
 
         let mut l = Lote::default();
         let salida = a.lector.cuadro(&mut mesa, c, flujo, &mut l)?;
-        let motor = self.vdbox.get_mut(a.motor).ok_or_else(|| Fallo::protocolo("el códec quedó sin motor"))?;
-        motor.ejecutar(mmio, &self.chip, &mesa.taller.espacio, &l.palabras, "decodificar un cuadro")?;
+        let motor = *self.vdbox.get(a.motor).ok_or_else(|| Fallo::protocolo("el códec quedó sin motor"))?;
+        mesa.ejecutar(motor, &l.palabras, "decodificar un cuadro")?;
 
         // El flujo dice su profundidad; el búfer de quien pide ha de ser la misma.
         if salida.forma.bytes != if a.formato == Formato::Nv12 { 1 } else { 2 } {
             return Err(Fallo::nuevo(Causa::Argumento, format!("un video de {} bits no sale en {:?}", 2 + 6 * salida.forma.bytes, a.formato)));
         }
-        let va = mesa.taller.ajeno(mesa.gestor, c.destino, &destino.b)?;
         // La crominancia a la mitad pide un alto par.
         let alto = salida.alto.next_multiple_of(2).min(forma.alto & !1);
-        let lineal = Lineal { va, paso: destino.paso, ancho: salida.ancho.min(forma.ancho), alto, filas: forma.alto };
-        superficie::convertir(mmio, &self.chip, mesa.taller, &mut self.vebox, (salida.va, salida.forma), &lineal, true)?;
+        let lineal = Lineal { va: destino.b.ggtt, paso: destino.paso, ancho: salida.ancho.min(forma.ancho), alto, filas: forma.alto };
+        superficie::convertir(&mut mesa, self.vebox, (salida.va, salida.forma), &lineal, true)?;
         self.ultimo += 1;
         Ok(TRABAJO | self.ultimo)
     }
@@ -303,23 +314,19 @@ impl Video {
         Ok(EstadoTrabajo::Terminado)
     }
 
-    /// Antes de soltar un búfer de quien pide.
-    pub fn olvidar(&mut self, gestor: &mut Gestor, bufer: u32) {
-        self.taller.olvidar(gestor, bufer);
-    }
-
-    /// Para los motores: ni ejecutan ni tocan memoria.
-    pub fn parar(&self, mmio: &Mmio) -> Result<(), Fallo> {
-        self.vdbox.iter().chain([&self.vebox]).try_for_each(|a| a.parar(mmio))
-    }
-
-    pub fn reiniciar(&mut self, mmio: &Mmio) -> Result<(), Fallo> {
-        let (chip, espacio) = (&self.chip, &self.taller.espacio);
-        self.vdbox.iter_mut().chain([&mut self.vebox]).try_for_each(|a| a.reiniciar(mmio, chip, espacio))
-    }
-
-    pub fn reanudar(&mut self, mmio: &Mmio, gestor: &mut Gestor) -> Result<(), Fallo> {
-        let (chip, espacio) = (&self.chip, &self.taller.espacio);
-        self.vdbox.iter_mut().chain([&mut self.vebox]).try_for_each(|a| a.reanudar(mmio, chip, gestor, espacio))
+    /// Tras dormir: en una tarjeta, los cuadros de referencia que estaban en su
+    /// memoria se perdieron; cada códec empieza de nuevo en su cuadro clave.
+    pub fn reanudar(&mut self, mmio: &Mmio, gestor: &mut Gestor, motores: &mut Copias) {
+        gestor.reponer(mmio, &self.lote);
+        if !self.chip.discreta {
+            return;
+        }
+        let mut mesa = Mesa { mmio, chip: &self.chip, gestor, motores, lote: (&self.lote, &self.vista_lote) };
+        for a in self.codecs.values_mut() {
+            if let Some(nuevo) = lector(a.norma) {
+                let mut viejo = core::mem::replace(&mut a.lector, nuevo);
+                viejo.soltar(&mut mesa);
+            }
+        }
     }
 }

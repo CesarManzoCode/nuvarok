@@ -1,85 +1,21 @@
-//! Lo que el video guarda en su espacio de direcciones: los búferes propios, los
-//! ajenos (de quien pide) y los cuadros en mosaico Y, que es como escriben y
-//! leen los motores de video. Quien pide ve cuadros lineales: la VEBOX pasa de
-//! un mosaico al otro.
+//! Los cuadros en mosaico Y, que es como escriben y leen los motores de video
+//! (desde DG2 el hardware entiende por ese modo su Tile4, de las mismas
+//! baldosas; solo ellos los leen), y la conversión a los lineales de quien pide,
+//! que hace la VEBOX.
 
-use alloc::collections::BTreeMap;
 use alloc::format;
 
 use controlador::fallo::{Causa, Fallo};
 
-use super::anillo::Anillo;
 use super::lote::{self, Lote};
+use super::Mesa;
 use crate::chip::Chip;
-use crate::memoria::{Bufer, Gestor};
-use crate::mmio::Mmio;
-use crate::ppgtt::Espacio;
 
 /// El ancho de una baldosa Y en bytes y su alto en filas.
 const BALDOSA_ANCHO: u32 = 128;
 const BALDOSA_ALTO: u32 = 32;
 /// Lo menos que procesa la VEBOX a lo ancho.
 const VEBOX_ANCHO_MINIMO: u32 = 64;
-
-/// El espacio de los motores de video: cada búfer se ve en su dirección de la
-/// GGTT, así que dos nunca se pisan.
-pub(crate) struct Taller {
-    pub espacio: Espacio,
-    /// Los búferes de quien pide que están mapeados: número → bytes y dirección.
-    ajenos: BTreeMap<u32, (u64, u64)>,
-}
-
-impl Taller {
-    pub fn nuevo(gestor: &mut Gestor) -> Result<Taller, Fallo> {
-        Ok(Taller { espacio: Espacio::nuevo(gestor)?, ajenos: BTreeMap::new() })
-    }
-
-    pub fn crear(&mut self, mmio: &Mmio, gestor: &mut Gestor, bytes: u64) -> Result<Bufer, Fallo> {
-        let b = gestor.crear(mmio, bytes, true)?;
-        if let Err(f) = self.espacio.mapear(gestor, b.ggtt, &b.paginas, b.en_lmem, true) {
-            gestor.soltar(mmio, b);
-            return Err(f);
-        }
-        Ok(b)
-    }
-
-    pub fn soltar(&mut self, mmio: &Mmio, gestor: &mut Gestor, b: Bufer) {
-        self.espacio.desmapear(gestor, b.ggtt, b.bytes);
-        gestor.soltar(mmio, b);
-    }
-
-    /// Que `sitio` tenga un búfer de al menos `bytes`; devuelve su dirección.
-    pub fn asegurar(&mut self, mmio: &Mmio, gestor: &mut Gestor, sitio: &mut Option<Bufer>, bytes: u64) -> Result<u64, Fallo> {
-        if let Some(b) = sitio {
-            if b.bytes >= bytes {
-                return Ok(b.ggtt);
-            }
-        }
-        if let Some(b) = sitio.take() {
-            self.soltar(mmio, gestor, b);
-        }
-        let b = self.crear(mmio, gestor, bytes)?;
-        let va = b.ggtt;
-        *sitio = Some(b);
-        Ok(va)
-    }
-
-    /// Deja a la vista de los motores de video un búfer de quien pide.
-    pub fn ajeno(&mut self, gestor: &mut Gestor, id: u32, b: &Bufer) -> Result<u64, Fallo> {
-        if !self.ajenos.contains_key(&id) {
-            self.espacio.mapear(gestor, b.ggtt, &b.paginas, b.en_lmem, true)?;
-            self.ajenos.insert(id, (b.bytes, b.ggtt));
-        }
-        Ok(b.ggtt)
-    }
-
-    /// Antes de soltar un búfer de quien pide.
-    pub fn olvidar(&mut self, gestor: &mut Gestor, id: u32) {
-        if let Some((bytes, va)) = self.ajenos.remove(&id) {
-            self.espacio.desmapear(gestor, va, bytes);
-        }
-    }
-}
 
 /// Un cuadro 4:2:0 en mosaico Y: la luma y detrás la crominancia entrelazada.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -132,16 +68,8 @@ fn estado_vebox(l: &mut Lote, chip: &Chip, salida: u32, f: &Forma, paso: u32, fi
 }
 
 /// Pasa la parte visible de un cuadro entre el mosaico Y y el lineal, en el
-/// sentido que diga `a_lineal`.
-pub(crate) fn convertir(
-    mmio: &Mmio,
-    chip: &Chip,
-    taller: &Taller,
-    vebox: &mut Anillo,
-    mosaico: (u64, Forma),
-    lineal: &Lineal,
-    a_lineal: bool,
-) -> Result<(), Fallo> {
+/// sentido que diga `a_lineal`, en la VEBOX `vebox`.
+pub(crate) fn convertir(mesa: &mut Mesa<'_>, vebox: usize, mosaico: (u64, Forma), lineal: &Lineal, a_lineal: bool) -> Result<(), Fallo> {
     let (va, interno) = mosaico;
     let ancho = lineal.ancho.max(VEBOX_ANCHO_MINIMO);
     let alto = lineal.alto.next_multiple_of(2);
@@ -152,10 +80,10 @@ pub(crate) fn convertir(
     let mut l = Lote::default();
     let lados = [(va, interno.paso(), interno.filas(), true), (lineal.va, lineal.paso, lineal.filas, false)];
     let [entrada, salida] = if a_lineal { lados } else { [lados[1], lados[0]] };
-    estado_vebox(&mut l, chip, 0, &visible, entrada.1, entrada.2, entrada.3);
-    estado_vebox(&mut l, chip, 1, &visible, salida.1, salida.2, salida.3);
+    estado_vebox(&mut l, mesa.chip, 0, &visible, entrada.1, entrada.2, entrada.3);
+    estado_vebox(&mut l, mesa.chip, 1, &visible, salida.1, salida.2, salida.3);
     let o = l.orden(lote::cabecera(2, 4, 0, 1), 5);
     lote::direccion(o, 1, entrada.0);
     lote::direccion(o, 3, salida.0);
-    vebox.ejecutar(mmio, chip, &taller.espacio, &l.palabras, "la conversión de mosaico")
+    mesa.ejecutar(vebox, &l.palabras, "la conversión de mosaico")
 }
