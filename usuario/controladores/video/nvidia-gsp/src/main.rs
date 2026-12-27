@@ -10,6 +10,12 @@
 //! | `falcon`, `fsp`, `arranque` | cómo arranca y se descarga el GSP |
 //! | `rpc`, `rm`, `datos` | los mensajes y los objetos del RM |
 //! | `interrupciones` | el árbol de interrupciones |
+//! | `memoria`, `mmu` | la memoria de video y las tablas de páginas |
+//! | `imagen` | la pantalla: canales, modos, enlaces, planos y puntero |
+//! | `cola`, `graficos` | los canales de los motores y el estado de gráficos |
+//! | `copia` | las operaciones 2D del servicio |
+//! | `clientes` | los espacios y los trabajos de los programas |
+//! | `energia` | lo que se mide y se elige del consumo |
 //! | `controlador_video` | lo que ve el servicio `video` |
 
 #![no_std]
@@ -22,11 +28,17 @@ extern crate alloc;
 mod arranque;
 mod base;
 mod chip;
+mod clientes;
+mod cola;
 mod controlador_video;
+mod copia;
 mod datos;
+mod energia;
 mod falcon;
 mod fsp;
 mod fw;
+mod graficos;
+mod imagen;
 mod interrupciones;
 mod memoria;
 mod mmu;

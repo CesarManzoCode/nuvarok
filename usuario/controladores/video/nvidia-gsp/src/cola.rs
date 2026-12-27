@@ -163,7 +163,7 @@ pub struct Canal {
     /// Entrada del anillo que sigue, y byte de órdenes que sigue.
     entrada: Cell<usize>,
     lugar: Cell<usize>,
-    /// Lo mandado que todavía no se vio terminar: marca y byte donde termina.
+    /// Lo mandado que todavía no se vio terminar: marca y byte donde empieza.
     mandado: RefCell<VecDeque<(u64, usize)>>,
     marca: Cell<u64>,
     caido: RefCell<Option<Fallo>>,

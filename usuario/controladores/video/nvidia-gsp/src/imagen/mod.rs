@@ -105,6 +105,13 @@ struct DelFirmware {
     puesta: firmware::Puesta,
 }
 
+/// Lo que pasa a la pantalla que se arma después de reiniciar la gráfica.
+#[derive(Default)]
+pub struct Herencia {
+    siguiente_rama: u32,
+    firmware: Option<Vec<DelFirmware>>,
+}
+
 /// Los canales, desde el primer cambio.
 struct Motor {
     nucleo: Nucleo,
@@ -133,6 +140,8 @@ pub struct Pantalla {
     /// Los canales ya tienen los nombres con que llaman a la memoria.
     nombrados: bool,
     motor: Option<Motor>,
+    /// Ya no se ve lo que dejó el firmware.
+    cambiada: bool,
     encendidos: Vec<Encendido>,
     firmware: Vec<DelFirmware>,
     /// Paneles con brillo por AUX.
@@ -149,8 +158,8 @@ fn argumento(texto: String) -> Fallo {
 }
 
 impl Pantalla {
-    /// `siguiente_rama` viene de la pantalla anterior si la gráfica se reinició.
-    pub fn nueva(rm: &Rc<Rm>, video: &Rc<Video>, clases: ClasesPantalla, memoria: u64, siguiente_rama: u32) -> Result<Pantalla, Fallo> {
+    /// `antes` viene de la pantalla anterior si la gráfica se reinició.
+    pub fn nueva(rm: &Rc<Rm>, video: &Rc<Video>, clases: ClasesPantalla, memoria: u64, antes: &mut Herencia) -> Result<Pantalla, Fallo> {
         let instancia = Instancia::nueva(rm, video)?;
         let c = Rc::new(rm.cliente()?);
         c.crear(Cliente::APARATO, COMUN, 0x73, &Datos::nuevos(0)).map_err(|f| f.en("las órdenes de pantalla"))?;
@@ -184,9 +193,10 @@ impl Pantalla {
             redes: BTreeMap::new(),
             sencillas: Vec::new(),
             ramas: Vec::new(),
-            siguiente_rama: siguiente_rama.max(PRIMERA_RAMA),
+            siguiente_rama: antes.siguiente_rama.max(PRIMERA_RAMA),
             nombrados: false,
             motor: None,
+            cambiada: antes.firmware.is_some(),
             encendidos: Vec::new(),
             firmware: Vec::new(),
             brillos: BTreeMap::new(),
@@ -194,12 +204,16 @@ impl Pantalla {
             pendientes: Vec::new(),
             notas,
         };
-        p.leer_firmware(memoria);
+        match antes.firmware.take() {
+            // El reinicio apagó todo: lo que había se sabe por la anterior.
+            Some(f) => p.firmware = f,
+            None => p.leer_firmware(memoria),
+        }
         Ok(p)
     }
 
-    pub fn siguiente_rama(&self) -> u32 {
-        self.siguiente_rama
+    pub fn heredar(mut self) -> Herencia {
+        Herencia { siguiente_rama: self.siguiente_rama, firmware: Some(core::mem::take(&mut self.firmware)) }
     }
 
     pub fn cabezas(&self) -> u32 {
@@ -260,7 +274,7 @@ impl Pantalla {
 
     /// La toma muestra algo con una señal sola: no se le cambia el modo de enlace.
     fn en_uso_sencillo(&self, toma: usize) -> bool {
-        if self.motor.is_none() {
+        if !self.cambiada {
             return self.firmware.iter().any(|f| f.toma == toma);
         }
         self.encendidos.iter().any(|e| e.toma == toma && e.reparto.is_none())
@@ -398,9 +412,9 @@ impl Pantalla {
 
     // --- Qué se quiere --------------------------------------------------------------------
 
-    /// Lo que hay ahora, para cambiarlo.
+    /// Lo que se ve ahora, sea de este módulo o del firmware.
     pub fn deseos(&self) -> Vec<Deseo> {
-        self.encendidos.iter().map(|e| e.deseo.clone()).collect()
+        if self.cambiada { self.encendidos.iter().map(|e| e.deseo.clone()).collect() } else { self.del_firmware() }
     }
 
     /// La señal con que se encendería un conector.
@@ -522,6 +536,7 @@ impl Pantalla {
             nombrados = true;
         }
         self.nombrados = nombrados;
+        self.cambiada = true;
         nucleo.preparar(self.cabezas);
         nucleo.repartir(self.cabezas);
         for h in bits(self.cabezas) {
@@ -1004,7 +1019,7 @@ impl Pantalla {
             let t = nucleo::Tiempos::de(m);
             (t.fin_blanqueo.1, t.inicio_blanqueo.1)
         };
-        if self.motor.is_none() {
+        if !self.cambiada {
             let (toma, _) = self.lugar(conector)?;
             let f = self.firmware.iter().find(|f| f.toma == toma);
             let f = f.ok_or_else(|| argumento(format!("el conector {} no está encendido", conector)))?;
@@ -1076,7 +1091,7 @@ impl Pantalla {
                 continue;
             }
             r.escribir32(0x61_1800 + h as usize * 4, 2);
-            let de_firmware = self.firmware.iter().filter(|f| self.motor.is_none() && f.cabeza == h).map(|f| self.tomas[f.toma].numero);
+            let de_firmware = self.firmware.iter().filter(|f| !self.cambiada && f.cabeza == h).map(|f| self.tomas[f.toma].numero);
             let conector = self.encendidos.iter().find(|e| e.cabeza == h).map(|e| e.deseo.conector).or(de_firmware.last());
             if let Some(conector) = conector.filter(|_| self.avisar >> h & 1 != 0) {
                 sucesos.push(Suceso::Vsync { conector, instante });
@@ -1131,7 +1146,7 @@ impl Pantalla {
             (_, _, true) => TipoSenal::Hdmi,
             _ => TipoSenal::Dvi,
         };
-        if self.motor.is_none() {
+        if !self.cambiada {
             let una = |f: &DelFirmware| {
                 let t = &self.tomas[f.toma];
                 let reloj_khz = f.puesta.modo.reloj_khz;
@@ -1159,18 +1174,21 @@ impl Pantalla {
         self.encendidos.iter().map(una).collect()
     }
 
-    /// Lo que hay que poner para volver a lo que dejó el firmware, y lo que no se pudo describir.
-    pub fn deseos_firmware(&mut self) -> (Vec<Deseo>, Vec<Fallo>) {
-        let (mut lista, mut fallos) = (Vec::new(), Vec::new());
-        if self.motor.is_none() {
-            return (lista, fallos);
+    /// Lo que hay que poner para volver a lo que dejó el firmware, y lo que no se
+    /// sabe describir. Nada si todavía se ve.
+    pub fn deseos_firmware(&self) -> (Vec<Deseo>, Vec<Fallo>) {
+        if !self.cambiada {
+            return (Vec::new(), Vec::new());
         }
+        let (lista, sin): (Vec<Deseo>, Vec<Deseo>) = self.del_firmware().into_iter().partition(|d| d.planos[0].is_some());
+        let no = |d: &Deseo| Fallo::no_soportado(&format!("volver a la imagen del firmware en el conector {}: no se sabe dónde está", d.conector));
+        (lista, sin.iter().map(no).collect())
+    }
+
+    fn del_firmware(&self) -> Vec<Deseo> {
+        let mut lista = Vec::new();
         for f in &self.firmware {
             let t = &self.tomas[f.toma];
-            let Some(imagen) = f.puesta.imagen else {
-                fallos.push(Fallo::no_soportado(&format!("volver a la imagen del firmware en el conector {}: no se sabe dónde está", t.numero)));
-                continue;
-            };
             let m = f.puesta.modo;
             let monitor = t.vias[f.via].edid(&self.o).ok().and_then(|b| Edid::leer(&b).ok());
             let hdmi = !t.vias[f.via].es_dp() && monitor.as_ref().is_some_and(Edid::es_hdmi);
@@ -1183,25 +1201,25 @@ impl Pantalla {
                 monitor,
                 hdmi,
             };
-            let plano = Plano {
+            let plano = f.puesta.imagen.map(|imagen| Plano {
                 fuente: Fuente { imagen, sosten: None },
                 origen: Zona2d { x: 0, y: 0, ancho: m.ancho.min(imagen.ancho), alto: m.alto.min(imagen.alto) },
                 destino: EnPantalla { x: 0, y: 0, ancho: m.ancho.min(imagen.ancho), alto: m.alto.min(imagen.alto) },
                 alfa: 255,
                 mezcla: MezclaPlano::Ignorar,
                 completo: true,
-            };
+            });
             lista.push(Deseo {
                 conector: t.numero,
                 senal: Rc::new(senal),
-                planos: [Some(plano), None],
+                planos: [plano, None],
                 cursor: None,
                 gama: None::<Rc<Gama>>,
                 matriz: None,
                 variable: false,
             });
         }
-        (lista, fallos)
+        lista
     }
 
     // --- Sonido y brillo ------------------------------------------------------------------

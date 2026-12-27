@@ -5,7 +5,7 @@ use alloc::format;
 use biblioteca as nv;
 use controlador::pci::dma::{Coherente, Dma};
 use controlador::pci::mmio::Registros;
-use controlador::{Causa, Con, Fallo};
+use controlador::{Causa, Con, Fallo, espera};
 use nv::{Aparato, Memoria};
 
 use crate::chip::{Chip, Generacion};
@@ -56,6 +56,17 @@ impl Base {
         let dma = Dma::nuevo(&aparato, BITS_DMA)?;
         let vaciado = dma.coherente(4096)?;
         Ok(Base { aparato, r, dma, chip, revision, identificador, subsistema, bar0, bar1, bar1_largo, video, bar2, vaciado })
+    }
+
+    /// Después de encenderse, la gráfica se prepara sola con el programa de su
+    /// BIOS. Las que tienen FSP lo dicen por él (`fsp::esperar`).
+    pub fn esperar_encendido(&self) -> Result<(), Fallo> {
+        if self.chip.con_fsp() {
+            return Ok(());
+        }
+        // El segundo registro solo se puede leer cuando el primero lo permite.
+        let listo = || self.r.leer32(0x11_8128) & 1 != 0 && self.r.leer32(0x11_8234) & 0xff == 0xff;
+        espera::exigir("que la gráfica termine de prepararse con su BIOS", 4_000_000, listo)
     }
 
     /// Le dice al concentrador de memoria a dónde escribir para vaciar. Se repone

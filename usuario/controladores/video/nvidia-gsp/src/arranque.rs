@@ -1,6 +1,6 @@
 //! El arranque del GSP: dónde va cada cosa en la memoria de video, la región
 //! protegida, la imagen de su sistema y los argumentos. También su descarga,
-//! que deja la memoria protegida libre, y la vuelta de una suspensión.
+//! que deja la memoria protegida libre.
 
 use alloc::format;
 use alloc::string::String;
@@ -135,15 +135,6 @@ impl Plano {
         p.libre = resta(p.protegida, p.libre_largo)?;
         Ok(p)
     }
-
-    /// Lo que guarda el GSP de su región protegida al suspender.
-    fn guardado(&self) -> Result<usize, Fallo> {
-        (self.frts + self.frts_largo)
-            .checked_sub(self.libre + self.libre_largo)
-            .filter(|n| *n != 0 && *n < 1 << 30)
-            .map(|n| n as usize)
-            .ok_or_else(|| Fallo::protocolo(format!("no se sabe cuánto guarda el GSP al dormir: {:x?}", self)))
-    }
 }
 
 /// El informe del GSP ya andando.
@@ -169,13 +160,6 @@ enum Camino {
     Fsp { fmc: Fmc, argumentos: Coherente },
 }
 
-/// Lo guardado para volver de una suspensión.
-struct Dormido {
-    meta: Coherente,
-    _datos: Tramos,
-    _lista: Radix,
-}
-
 pub struct Arranque {
     camino: Camino,
     pub plano: Plano,
@@ -188,7 +172,6 @@ pub struct Arranque {
     libos: Coherente,
     registros: [Coherente; 3],
     argumentos: Coherente,
-    dormido: Option<Dormido>,
     pub version_bios: Option<[u8; 5]>,
 }
 
@@ -306,24 +289,17 @@ impl Arranque {
             libos,
             registros,
             argumentos,
-            dormido: None,
             version_bios,
         })
     }
 
-    fn argumentos_rm(&self, rm: &Rm, retomar: bool) {
+    fn argumentos_rm(&self, rm: &Rm) {
         let (bus, paginas, ordenes, respuestas) = rm.rpc.borrow().lugar();
         let mut a = Datos::nuevos(0x48);
         a.p64(0x00, bus);
         a.p32(0x08, paginas);
         a.p64(0x10, ordenes);
         a.p64(0x18, respuestas);
-        if retomar {
-            a.p32(0x20, 3);
-            // Se conservó el estado, y es un cambio de energía.
-            a.p32(0x24, 1 | 4);
-            a.p8(0x28, 1);
-        }
         a.p8(0x30, 1);
         self.argumentos.copiar_a(0, &a.0);
         barrera();
@@ -390,35 +366,29 @@ impl Arranque {
         Ok(())
     }
 
-    /// Arranca el GSP, o lo retoma si hay algo guardado de una suspensión.
+    /// Arranca el GSP desde cero, también al despertar: la gráfica que se apagó
+    /// no conserva nada, y el RM no guarda nada que este módulo no rehaga.
     pub fn arrancar(&mut self, b: &Base, rm: &Rm) -> Result<Informe, Fallo> {
-        let retomar = self.dormido.is_some();
+        b.esperar_encendido()?;
         b.fijar_vaciado();
-        self.argumentos_rm(rm, retomar);
-        if retomar {
-            // El RM repone sus colas como estaban: tienen que seguir igual.
-            rm.rpc.borrow_mut().muerto = None;
-        } else {
-            rm.rpc.borrow_mut().preparar();
-            self.presentar(b, rm)?;
-        }
-        let meta = self.dormido.as_ref().map_or(self.meta.bus(), |d| d.meta.bus());
+        self.argumentos_rm(rm);
+        rm.rpc.borrow_mut().preparar();
+        self.presentar(b, rm)?;
+        let meta = self.meta.bus();
         match &self.camino {
             Camino::Booter { cargar, limpiador, .. } => {
-                if !retomar {
-                    if Arranque::region_protegida(b) {
-                        // Quedó de quien usó la gráfica antes: sin quitarla no se puede empezar.
-                        self.quitar_region(b, 0xff | 0xff << 32).map_err(|f| f.en("había un GSP de antes"))?;
-                    }
-                    self.fwsec(b, true)?;
-                    GSP.a_riscv(b)?;
-                    GSP.fijar_buzones(b, self.libos.bus());
-                    if let Some(p) = limpiador.as_ref().filter(|_| b.r.leer32(0x11_80fc) >> 29 < 3) {
-                        SEC2.correr(b, p, None)?;
-                        let v = b.r.leer32(0x11_80fc);
-                        if v >> 29 < 3 {
-                            return Err(Fallo::protocolo(format!("el limpiador de memoria no terminó (0x1180fc = {:#x})", v)));
-                        }
+                if Arranque::region_protegida(b) {
+                    // Quedó de quien usó la gráfica antes: sin quitarla no se puede empezar.
+                    self.quitar_region(b).map_err(|f| f.en("había un GSP de antes"))?;
+                }
+                self.fwsec(b, true)?;
+                GSP.a_riscv(b)?;
+                GSP.fijar_buzones(b, self.libos.bus());
+                if let Some(p) = limpiador.as_ref().filter(|_| b.r.leer32(0x11_80fc) >> 29 < 3) {
+                    SEC2.correr(b, p, None)?;
+                    let v = b.r.leer32(0x11_80fc);
+                    if v >> 29 < 3 {
+                        return Err(Fallo::protocolo(format!("el limpiador de memoria no terminó (0x1180fc = {:#x})", v)));
                     }
                 }
                 SEC2.correr(b, cargar, Some(meta))?;
@@ -435,7 +405,7 @@ impl Arranque {
                 argumentos.copiar_a(0, &a.0);
                 barrera();
                 let reserva = (self.plano.libre_largo + self.plano.pmu).next_multiple_of(0x20_0000);
-                fsp::arrancar_gsp(b, fmc, argumentos.bus(), (!retomar).then_some(reserva))?;
+                fsp::arrancar_gsp(b, fmc, argumentos.bus(), reserva)?;
                 esperar_apertura(b, argumentos.bus())?;
             }
         }
@@ -446,7 +416,6 @@ impl Arranque {
         if let Err(f) = listo {
             return Err(f.en(&format!("el GSP no terminó de arrancar{}", self.registro())));
         }
-        self.dormido = None;
         self.informe(b, rm)
     }
 
@@ -490,46 +459,11 @@ impl Arranque {
         Ok(i)
     }
 
-    /// Bytes de memoria del sistema que el RM necesita para guardar lo suyo.
-    pub fn para_dormir(&self, fin_usable: u64) -> u64 {
-        self.plano.monton_largo + self.plano.vga_largo + self.plano.libre.saturating_sub(fin_usable)
-    }
-
-    /// Prepara dónde guarda el GSP su región protegida; da la dirección de su
-    /// descripción, que el RM pide al empezar a dormir.
-    pub fn preparar_sueno(&mut self, b: &Base) -> Result<u64, Fallo> {
-        let datos = b.dma.tramos(self.plano.guardado()?)?;
-        let lista = Radix::de(&b.dma, &datos)?;
-        let meta = b.dma.coherente(256)?;
-        meta.escribir(0x00, 0x8a3b_b9e6_c6c3_9d93u64);
-        meta.escribir(0x08, 2u64);
-        meta.escribir(0x10, lista.raiz.bus());
-        meta.escribir(0x18, self.plano.guardado()? as u64);
-        barrera();
-        let bus = meta.bus();
-        self.dormido = Some(Dormido { meta, _datos: datos, _lista: lista });
-        Ok(bus)
-    }
-
-    /// La suspensión no llegó a hacerse.
-    pub fn olvidar_sueno(&mut self) {
-        self.dormido = None;
-    }
-
-    pub fn durmiendo(&self) -> bool {
-        self.dormido.is_some()
-    }
-
     /// Despide al RM y libera la memoria protegida. Sigue aunque algo falle: lo
     /// que no se pudo queda dicho.
     pub fn descargar(&self, b: &Base, rm: &Rm) -> Vec<Fallo> {
         let mut fallos = Vec::new();
-        let durmiendo = self.dormido.is_some();
-        let mut adios = Datos::nuevos(8);
-        if durmiendo {
-            adios.p8(0, 1);
-            adios.p32(4, 3);
-        }
+        let adios = Datos::nuevos(8);
         if !rm.muerto() {
             let r = rm.rpc.borrow_mut().pedir(b, funcion::DESPEDIR, &adios.0, 0);
             if let Err(f) = r {
@@ -547,8 +481,7 @@ impl Arranque {
             if let Err(f) = espera::bits("que el GSP se despida", 2_000_000, u32::MAX, 0x8000_0000, || GSP.leer(b, 0x40)) {
                 fallos.push(f);
             }
-            let dato = self.dormido.as_ref().map_or(0xff | 0xff << 32, |d| d.meta.bus());
-            if let Err(f) = self.quitar_region(b, dato) {
+            if let Err(f) = self.quitar_region(b) {
                 fallos.push(f);
             }
         }
@@ -557,14 +490,14 @@ impl Arranque {
         fallos
     }
 
-    fn quitar_region(&self, b: &Base, dato: u64) -> Result<(), Fallo> {
+    fn quitar_region(&self, b: &Base) -> Result<(), Fallo> {
         let Camino::Booter { descargar, .. } = &self.camino else {
             return Ok(());
         };
         GSP.reiniciar(b)?;
         let sb = self.fwsec(b, false);
         if Arranque::region_protegida(b) {
-            SEC2.correr(b, descargar, Some(dato))?;
+            SEC2.correr(b, descargar, Some(0xff | 0xff << 32))?;
             if Arranque::region_protegida(b) {
                 return Err(Fallo::protocolo(format!("la región protegida sigue puesta ({:#x})", b.r.leer32(WPR2_ALTO))));
             }

@@ -8,7 +8,7 @@ use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use core::ptr;
 
 use biblioteca as nv;
@@ -32,7 +32,7 @@ pub struct Video {
     /// Tramos libres (inicio, largo), ordenados y sin tocarse.
     libres: RefCell<Vec<(u64, u64)>>,
     reservas: RefCell<Vec<(u64, u64, String)>>,
-    raiz_bar1: u64,
+    raiz_bar1: Cell<u64>,
     tablas_bar1: u64,
 }
 
@@ -55,7 +55,7 @@ impl Video {
             memoria,
             libres: RefCell::new(Vec::new()),
             reservas: RefCell::new(Vec::new()),
-            raiz_bar1,
+            raiz_bar1: Cell::new(raiz_bar1),
             tablas_bar1: 0,
         };
         for &(desde, largo) in regiones {
@@ -66,7 +66,7 @@ impl Video {
         }
         let paginas = v.paginas_bar1();
         v.tablas_bar1 = v.tomar(paginas * PAGINA, PAGINA, false)?;
-        v.poner_bar1()?;
+        v.poner_bar1(raiz_bar1)?;
         Ok(Rc::new(v))
     }
 
@@ -81,8 +81,10 @@ impl Video {
     }
 
     /// Escribe las tablas del BAR 1 por la ventana de los registros, que anda
-    /// sin él, y las engancha en la raíz del RM. Se repite al despertar.
-    pub fn poner_bar1(&self) -> Result<(), Fallo> {
+    /// sin él, y las engancha en la raíz del RM, que puede ser otra cada vez que
+    /// el GSP arranca.
+    pub fn poner_bar1(&self, raiz: u64) -> Result<(), Fallo> {
+        self.raiz_bar1.set(raiz);
         let b = &self.rm.b;
         let e = Entradas::de(&b.chip);
         let p64 = |d: u64, v: u64| {
@@ -107,9 +109,9 @@ impl Video {
             p64(abajo + n * 16, e.pagina(n * GRANDE, Clase::Video, Permisos { escribir: true, privado: false }, 0));
         }
         b.asentar_video();
-        p64(self.raiz_bar1, e.tabla(self.tablas_bar1));
+        p64(raiz, e.tabla(self.tablas_bar1));
         b.asentar_video();
-        invalidar(b, self.raiz_bar1, true)?;
+        invalidar(b, raiz, true)?;
         self.comprobar_bar1()
     }
 

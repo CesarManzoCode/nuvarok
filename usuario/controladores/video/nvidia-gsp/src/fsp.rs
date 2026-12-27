@@ -55,8 +55,8 @@ pub fn esperar(b: &Base) -> Result<(), Fallo> {
 }
 
 /// Pide arrancar el GSP. `reserva`: lo que queda al final de la memoria de
-/// video detrás de la región protegida; sin ella se retoma una suspensión.
-pub fn arrancar_gsp(b: &Base, fmc: &Fmc, argumentos: u64, reserva: Option<u64>) -> Result<(), Fallo> {
+/// video detrás de la región protegida.
+pub fn arrancar_gsp(b: &Base, fmc: &Fmc, argumentos: u64, reserva: u64) -> Result<(), Fallo> {
     const LARGO: usize = 8 + 860;
     const COT: usize = 8;
     let mut m = Datos::nuevos(LARGO);
@@ -65,10 +65,8 @@ pub fn arrancar_gsp(b: &Base, fmc: &Fmc, argumentos: u64, reserva: Option<u64>) 
     m.p16(COT, 2);
     m.p16(COT + 2, (LARGO - COT) as u16);
     m.p64(COT + 4, fmc.imagen.bus());
-    if let Some(r) = reserva {
-        m.p64(COT + 24, r.next_multiple_of(0x20_0000));
-        m.p32(COT + 32, 0x10_0000);
-    }
+    m.p64(COT + 24, reserva.next_multiple_of(0x20_0000));
+    m.p32(COT + 32, 0x10_0000);
     m.poner(COT + 36, &fmc.suma);
     m.poner(COT + 84, &fmc.clave);
     m.poner(COT + 468, &fmc.firma);
