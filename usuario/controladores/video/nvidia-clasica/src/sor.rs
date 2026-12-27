@@ -269,6 +269,9 @@ pub fn hdmi(regs: &Registros, volta: bool, h: u8, encender: Option<(u8, u8)>) {
     let Some((paquetes, recambio)) = encender else {
         regs.cambiar32(c.hdmi, 0x4000_0000, 0);
         regs.cambiar32(vsi, 1, 0);
+        if volta {
+            regs.cambiar32(c.infoframe + 0x40, 1, 0);
+        }
         regs.cambiar32(gcp, 1, 0);
         regs.cambiar32(c.infoframe, 1, 0);
         return;
@@ -318,6 +321,25 @@ pub fn infoframe_fabricante(regs: &Registros, volta: bool, h: u8, paquete: Optio
         for i in 0..5 {
             regs.escribir32(base + 0x14 + i * 4, 0);
         }
+    }
+    regs.cambiar32(base, 1, 1);
+}
+
+/// El paquete genérico (metadatos de HDR), o ninguno. En NVDisplay tiene su
+/// sitio; en EVO es el mismo del de fabricante, y no van los dos.
+pub fn infoframe_generico(regs: &Registros, volta: bool, h: u8, paquete: Option<&[u8]>) {
+    let base = cabeza(volta, h).infoframe + if volta { 0x40 } else { 0x100 };
+    regs.cambiar32(base, 0x0001_0001, 0);
+    let Some(p) = paquete else { return };
+    let byte = |i: usize| u32::from(p.get(i).copied().unwrap_or(0));
+    regs.escribir32(base + 0x08, byte(0) | byte(1) << 8 | byte(2) << 16);
+    // Cuatro subpaquetes de 7 bytes, desde la suma de control.
+    for n in 0..4usize {
+        let i = 3 + n * 7;
+        let bajo = byte(i) | byte(i + 1) << 8 | byte(i + 2) << 16 | byte(i + 3) << 24;
+        let alto = byte(i + 4) | byte(i + 5) << 8 | byte(i + 6) << 16;
+        regs.escribir32(base + 0x0c + n * 8, bajo);
+        regs.escribir32(base + 0x10 + n * 8, alto);
     }
     regs.cambiar32(base, 1, 1);
 }

@@ -95,6 +95,18 @@ impl Tiempos {
     }
 }
 
+/// Cómo salen los píxeles de una cabeza.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Color {
+    /// Bits por color en el cable.
+    pub bits: u8,
+    /// 0: RGB; si no, la matriz de YCbCr: 1 BT.601, 2 BT.709, 3 BT.2020 (esta
+    /// solo en NVDisplay).
+    pub ycc: u8,
+    /// YCbCr 4:2:2 en vez de 4:4:4.
+    pub medio: bool,
+}
+
 /// Una imagen lineal en la VRAM, con el código de formato de la pantalla.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Imagen {
@@ -266,9 +278,8 @@ impl Canales {
 
     // --- Lo que se programa por cabeza ---------------------------------------------------
 
-    /// El raster, el reloj y cómo salen los píxeles de la cabeza `h`, con `bits`
-    /// por color.
-    pub fn modo(&mut self, regs: &Registros, h: u8, t: &Tiempos, bits: u8) -> Result<(), Fallo> {
+    /// El raster, el reloj y cómo salen los píxeles de la cabeza `h`.
+    pub fn modo(&mut self, regs: &Registros, h: u8, t: &Tiempos, color: Color) -> Result<(), Fallo> {
         let hz = t.reloj_khz.saturating_mul(1000);
         let raster = [
             t.h_total | t.v_total << 16,
@@ -280,18 +291,25 @@ impl Canales {
         // El segundo blanqueo (`VERT_BLANK2`) y la estructura del cuadro.
         let blanco2 = t.v_blanco2_inicio | t.v_blanco2_fin << 16;
         let entrelazado = u32::from(t.entrelazado);
+        let ycc = u32::from(color.ycc & 3);
+        let medio = color.medio && ycc != 0;
+        // En YCbCr, rango de vídeo (CTA); en 4:2:2, con filtro de croma.
+        let video = u32::from(ycc != 0);
         let core = &mut self.nucleo;
         match self.generacion {
             Generacion::NvDisplay => {
                 let base = u32::from(h) * 0x400;
-                let profundidad = match bits {
-                    6 => 1,
-                    10 => 5,
+                let profundidad = match (color.bits, medio) {
+                    (10, true) => 2,
+                    (_, true) => 0,
+                    (6, false) => 1,
+                    (10, false) => 5,
                     _ => 4,
                 };
                 let salida = u32::from(t.h_negativo) << 2 | u32::from(t.v_negativo) << 3 | profundidad << 4;
                 // Saturación 1.0, rango completo.
-                core.metodo(regs, 0x2000 + base, &[0x400 << 4, salida])?;
+                let procamp = 0x400 << 4 | ycc | u32::from(medio) << 3 | video << 28;
+                core.metodo(regs, 0x2000 + base, &[procamp, salida])?;
                 core.metodo(regs, 0x2008 + base, &[entrelazado, hz])?;
                 core.metodo(regs, 0x2018 + base, &[0])?;
                 core.metodo(regs, 0x2028 + base, &[hz])?;
@@ -305,9 +323,11 @@ impl Canales {
             }
             _ => {
                 let base = u32::from(h) * 0x300;
-                let profundidad = match bits {
-                    6 => 2,
-                    10 => 6,
+                let profundidad = match (color.bits, medio) {
+                    (10, true) => 3,
+                    (_, true) => 1,
+                    (6, false) => 2,
+                    (10, false) => 6,
                     _ => 5,
                 };
                 let salida = u32::from(t.h_negativo) << 3 | u32::from(t.v_negativo) << 4 | profundidad << 6;
@@ -316,7 +336,8 @@ impl Canales {
                 core.metodo(regs, 0x42c + base, &[0])?;
                 // Reloj pedido, «a medida» (modo 2) y su tope.
                 core.metodo(regs, 0x450 + base, &[hz, 2 << 20, hz])?;
-                core.metodo(regs, 0x494 + base, &[0, 0x400 << 8])?;
+                let procamp = 0x400 << 8 | ycc | u32::from(medio) << 2 | video << 5;
+                core.metodo(regs, 0x494 + base, &[0, procamp])?;
                 core.metodo(regs, 0x4a0 + base, &[0])?;
                 core.metodo(regs, 0x4b0 + base, &[0])?;
                 core.metodo(regs, 0x4b8 + base, &[tamano])?;

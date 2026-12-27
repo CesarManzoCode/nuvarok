@@ -14,8 +14,9 @@ use alloc::vec::Vec;
 use biblioteca::Memoria;
 use biblioteca::interfaz::InfoPantalla;
 use controlador::familias::video::{
-    AudioMonitor, CambioPantalla, ClasePlano, Codificacion, Cuando, Encendida, EstadoConector, EstadoPlano, FormaCursor,
-    Formato, FormatoPixel, Gama, Giro, Modo, Senal, Superficie, TipoSenal,
+    AudioMonitor, CambioPantalla, ClasePlano, Codificacion, Colorimetria, Cuando, Encender, Encendida, EstadoConector,
+    EstadoPlano, FormaCursor, Formato, FormatoPixel, Gama, Giro, MetadatosHdr, Modo, Senal, Superficie, TipoSenal,
+    Transferencia,
 };
 use controlador::{Causa, Fallo, espera};
 use pantalla::canal_aux::{self, Aux};
@@ -32,7 +33,7 @@ use crate::chip::Familia;
 use crate::conectores::{self, Conector};
 use crate::dp;
 use crate::mem;
-use crate::modo::{Canales, Imagen, PUNTERO_MAXIMO, Tiempos, formato};
+use crate::modo::{Canales, Color, Imagen, PUNTERO_MAXIMO, Tiempos, formato};
 use crate::motor;
 use crate::sor::{self, Sor};
 use crate::soporte::Soporte;
@@ -60,6 +61,9 @@ struct Activa {
     tiempos: Tiempos,
     senal: TipoSenal,
     bits: u8,
+    color: Color,
+    colorimetria: Colorimetria,
+    hdr: Option<MetadatosHdr>,
     dp: Option<(Enlace, bool)>,
     /// El búfer (0 si es la del firmware) y su imagen.
     imagen: Option<(u32, Imagen)>,
@@ -481,6 +485,87 @@ impl Vista {
         }
     }
 
+    /// Cómo van los píxeles por el cable, comprobado contra el monitor y el
+    /// chip. `bits` es lo que la salida admite en RGB.
+    fn color_para(&self, pedido: &Encender, senal: TipoSenal, monitor: Option<&Edid>, bits: u8) -> Result<Color, Fallo> {
+        let nvdisplay = self.canales.generacion == Generacion::NvDisplay;
+        let hdmi = senal == TipoSenal::Hdmi;
+        let cta = monitor.map(|m| &m.cta);
+        if let Some(m) = &pedido.hdr {
+            if !hdmi {
+                return Err(Fallo::no_soportado("HDR fuera de HDMI: el enlace no marca la colorimetría"));
+            }
+            let curva = match m.transferencia {
+                Transferencia::Pq => 0x04,
+                Transferencia::Hlg => 0x08,
+            };
+            if cta.and_then(|c| c.hdr).is_none_or(|h| h.curvas & curva == 0) {
+                return Err(argumento("el monitor no declara esa curva de HDR"));
+            }
+            if !nvdisplay && infoframe::vic_hdmi(&pedido.modo) != 0 {
+                return Err(Fallo::no_soportado("HDR en un modo 4K de HDMI en este chip: los dos paquetes no caben"));
+            }
+        }
+        let admite_422 = cta.is_some_and(|c| c.ycbcr_422);
+        let codificacion = match pedido.codificacion {
+            // 10 bits por HDMI van en 4:2:2; si no, RGB.
+            Codificacion::Automatica if pedido.hdr.is_some() && pedido.bits != 8 && admite_422 && nvdisplay => {
+                Codificacion::Ycc422
+            }
+            Codificacion::Automatica => Codificacion::Rgb,
+            c => c,
+        };
+        let (ycc, medio) = match codificacion {
+            Codificacion::Automatica | Codificacion::Rgb => (false, false),
+            Codificacion::Ycc420 => return Err(Fallo::no_soportado("mandar YCbCr 4:2:0")),
+            Codificacion::Ycc444 | Codificacion::Ycc422 => {
+                let medio = codificacion == Codificacion::Ycc422;
+                if !hdmi {
+                    return Err(Fallo::no_soportado("mandar YCbCr fuera de HDMI"));
+                }
+                if cta.is_none_or(|c| if medio { !c.ycbcr_422 } else { !c.ycbcr_444 }) {
+                    return Err(argumento("el monitor no declara esa codificación YCbCr"));
+                }
+                (true, medio)
+            }
+        };
+        let colores = cta.and_then(|c| c.colorimetria);
+        match pedido.colorimetria {
+            Colorimetria::Bt2020 => {
+                let bit = if ycc { 0x40 } else { 0x80 };
+                if colores.is_none_or(|c| c.0 & bit == 0) {
+                    return Err(argumento("el monitor no declara BT.2020"));
+                }
+            }
+            Colorimetria::DciP3 => {
+                if ycc {
+                    return Err(Fallo::no_soportado("DCI-P3 en YCbCr"));
+                }
+                if colores.is_none_or(|c| c.1 & 0x80 == 0) {
+                    return Err(argumento("el monitor no declara DCI-P3"));
+                }
+            }
+            _ => {}
+        }
+        let matriz = match pedido.colorimetria {
+            _ if !ycc => 0,
+            Colorimetria::Bt601 => 1,
+            Colorimetria::Bt709 => 2,
+            Colorimetria::Bt2020 if nvdisplay => 3,
+            Colorimetria::Bt2020 => return Err(Fallo::no_soportado("YCbCr BT.2020 en este chip")),
+            // La del modo: 601 para definición estándar.
+            _ if pedido.modo.alto < 720 => 1,
+            _ => 2,
+        };
+        let bits = match medio {
+            false => bits,
+            true if pedido.bits == 0 && pedido.hdr.is_some() => 10,
+            true if pedido.bits >= 10 => 10,
+            true => 8,
+        };
+        Ok(Color { bits, ycc: matriz, medio })
+    }
+
     /// La imagen principal de un cambio, comprobada contra el modo.
     fn imagen_de(&self, e: &EstadoPlano, modo: &Modo, bufers: Bufers<'_>) -> Result<(u32, Imagen), Fallo> {
         if e.alfa != 255 || e.giro != Giro::Ninguno {
@@ -514,15 +599,8 @@ impl Vista {
 
     /// Enciende (en `nuevas`) el conector `id` con `modo`.
     #[allow(clippy::too_many_arguments)]
-    fn planear(
-        &self,
-        s: &mut Soporte<'_>,
-        obra: &mut Obra,
-        id: u32,
-        modo: Modo,
-        pedidos: u8,
-        monitor: Option<Vec<u8>>,
-    ) -> Result<u8, Fallo> {
+    fn planear(&self, s: &mut Soporte<'_>, obra: &mut Obra, id: u32, pedido: &Encender) -> Result<u8, Fallo> {
+        let (modo, monitor) = (pedido.modo, pedido.monitor.clone());
         let c = self.conector(id)?;
         if !c.conectado(s.regs, s.chip) {
             return Err(argumento(format!("el conector {id} no tiene nada enchufado")));
@@ -589,6 +667,8 @@ impl Vista {
                 return Err(argumento("esas dos salidas comparten cables: no pueden ir a la vez"));
             }
         }
+        let bits = self.bits_para(c, &salida, pedido.bits, leido.as_ref(), modo.reloj_khz);
+        let color = self.color_para(pedido, senal, leido.as_ref(), bits)?;
         let previa = obra.nuevas[i].take().filter(|a| a.conector == id);
         obra.nuevas[i] = Some(Activa {
             conector: id,
@@ -596,7 +676,10 @@ impl Vista {
             modo,
             tiempos,
             senal,
-            bits: self.bits_para(c, &salida, pedidos, leido.as_ref(), modo.reloj_khz),
+            bits: color.bits,
+            color,
+            colorimetria: pedido.colorimetria,
+            hdr: pedido.hdr,
             dp: None,
             imagen: previa.as_ref().and_then(|a| a.imagen),
             cursor: previa.as_ref().and_then(|a| a.cursor),
@@ -640,13 +723,7 @@ impl Vista {
                     continue;
                 }
                 Some(Senal::Encender(e)) => {
-                    if e.hdr.is_some() {
-                        return Err(Fallo::no_soportado("HDR"));
-                    }
-                    if !matches!(e.codificacion, Codificacion::Automatica | Codificacion::Rgb) {
-                        return Err(Fallo::no_soportado("mandar YCbCr"));
-                    }
-                    self.planear(s, &mut obra, id, e.modo, e.bits, e.monitor.clone())?
+                    self.planear(s, &mut obra, id, e)?
                 }
                 None => {
                     let h = self
@@ -656,7 +733,7 @@ impl Vista {
                     if self.activas[usize::from(h)].is_none() {
                         let modo = self.heredadas[usize::from(h)].map(|x| x.modo);
                         let modo = modo.ok_or_else(|| argumento("la cabeza no tiene modo"))?;
-                        self.planear(s, &mut obra, id, modo, 0, None)?
+                        self.planear(s, &mut obra, id, &Encender { modo, ..Encender::default() })?
                     } else {
                         h
                     }
@@ -843,11 +920,27 @@ impl Vista {
                 let hueco = a.modo.h_total.saturating_sub(a.modo.ancho + 56 + 18) / 32;
                 sor::hdmi(s.regs, volta, h, Some((hueco.min(0x1f) as u8, 56)));
                 let leido = a.monitor.as_deref().and_then(|b| Edid::leer(b).ok());
-                let avi = infoframe::avi(&a.modo, leido.as_ref());
+                let codificacion = match (a.color.ycc, a.color.medio) {
+                    (0, _) => Codificacion::Rgb,
+                    (_, true) => Codificacion::Ycc422,
+                    _ => Codificacion::Ycc444,
+                };
+                let avi = infoframe::avi_con(&a.modo, leido.as_ref(), codificacion, a.colorimetria);
                 sor::infoframe_avi(s.regs, volta, h, Some(&avi[..4 + usize::from(avi[2]).min(13)]));
                 let fabricante = (infoframe::vic_hdmi(&a.modo) != 0).then(|| infoframe::vendor_hdmi(&a.modo));
                 let fabricante = fabricante.as_ref().map(|v| &v[..4 + usize::from(v[2]).min(13)]);
-                sor::infoframe_fabricante(s.regs, volta, h, fabricante);
+                let hdr = a.hdr.as_ref().map(|m| infoframe::hdr(Some(m)));
+                let hdr = hdr.as_ref().map(|p| &p[..4 + usize::from(p[2]).min(26)]);
+                // En EVO los dos paquetes comparten sitio; `color_para` no
+                // deja pedir HDR con un modo que necesite el de fabricante.
+                if volta {
+                    sor::infoframe_fabricante(s.regs, volta, h, fabricante);
+                    sor::infoframe_generico(s.regs, volta, h, hdr);
+                } else if hdr.is_some() {
+                    sor::infoframe_generico(s.regs, volta, h, hdr);
+                } else {
+                    sor::infoframe_fabricante(s.regs, volta, h, fabricante);
+                }
             } else {
                 sor::hdmi(s.regs, volta, h, None);
             }
@@ -877,7 +970,7 @@ impl Vista {
             let Some(mut a) = obra.nuevas[i].clone() else { continue };
             self.preparar_salida(s, h, &mut a)?;
             self.canales.tabla(s.regs, h, &|n| curva(a.gama.as_ref(), n))?;
-            self.canales.modo(s.regs, h, &a.tiempos, a.bits)?;
+            self.canales.modo(s.regs, h, &a.tiempos, Color { bits: a.bits, ..a.color })?;
             self.canales.imagen(s.regs, h, a.imagen.as_ref().map(|x| &x.1))?;
             let c = a.conexion;
             if c.salida.tipo == TipoSalida::Analogica {
@@ -1166,6 +1259,9 @@ impl Vista {
                 tiempos: x.tiempos,
                 senal,
                 bits,
+                color: Color { bits, ycc: 0, medio: false },
+                colorimetria: Colorimetria::Normal,
+                hdr: None,
                 dp: None,
                 imagen: Some((0, imagen)),
                 cursor: None,
@@ -1337,8 +1433,14 @@ impl Vista {
                 let dp = a.dp.map_or(String::new(), |(e, _)| {
                     format!(", DP {} carriles a {} kHz", e.carriles, e.velocidad.simbolo_khz)
                 });
+                let color = match (a.color.ycc, a.color.medio) {
+                    (0, _) => "RGB",
+                    (_, true) => "YCbCr 4:2:2",
+                    _ => "YCbCr 4:4:4",
+                };
+                let hdr = if a.hdr.is_some() { ", HDR" } else { "" };
                 lineas.push(format!(
-                    "cabeza {h}: conector {}, {}×{} a {} kHz, {:?} {} bits, SOR {}{dp}",
+                    "cabeza {h}: conector {}, {}×{} a {} kHz, {:?} {color} {} bits{hdr}, SOR {}{dp}",
                     a.conector, a.modo.ancho, a.modo.alto, a.modo.reloj_khz, a.senal, a.bits, a.conexion.codificador.id
                 ));
             } else if let Some(x) = &self.heredadas[i] {

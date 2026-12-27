@@ -429,6 +429,8 @@ impl ControladorVideo for Nvidia {
             formatos: FORMATOS.to_vec(),
             vsync: false,
             gama: 1024,
+            // Metadatos de HDR por HDMI.
+            hdr: true,
             bits: 10,
             sonido: true,
             mst: false,
