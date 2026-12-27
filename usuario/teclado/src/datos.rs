@@ -1,15 +1,77 @@
-//! Lectura de `datos/distribuciones.nvt` y `datos/componer.nvc`, que arma
-//! `herramientas/convertir-teclados`. Van dentro del programa; aun así todo se
-//! lee comprobando los largos.
+//! Los datos de `teclado.dat`, que arma `herramientas/convertir-teclados` y va
+//! en el paquete de arranque: cada programa que lo necesita mapea la misma
+//! memoria, de solo lectura, con `cargar`. Sin él quedan las tres distribuciones
+//! propias. Aun siendo nuestro, todo se lee comprobando los largos.
 //!
-//! `NVT1`: teclas distintas (`hid`, banderas, niveles de 3 bytes), cadenas de
-//! las teclas que escriben varios caracteres y, por distribución, nombre, nombre
-//! en xkb, descripción, banderas, índices de sus teclas y sus composiciones.
+//! `NVTD`: un índice de partes (nombre, desplazamiento, largo) y las partes.
+//! `distribuciones.nvt` (`NVT1`): teclas distintas (`hid`, banderas, niveles de
+//! 3 bytes), cadenas de las teclas que escriben varios caracteres y, por
+//! distribución, nombre, nombre en xkb, descripción, banderas, índices de sus
+//! teclas y sus composiciones.
 
+use alloc::string::String;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 
-static DISTRIBUCIONES: &[u8] = include_bytes!("../datos/distribuciones.nvt");
-static COMPONER: &[u8] = include_bytes!("../datos/componer.nvc");
+use biblioteca::entrada::ProgramaInicial;
+use biblioteca::memoria::{TAMANO_PAGINA, mapear};
+use comun::llamadas::mapeo;
+
+/// El nombre del archivo en el paquete de arranque.
+pub const ARCHIVO: &str = "teclado.dat";
+
+static BASE: AtomicPtr<u8> = AtomicPtr::new(core::ptr::null_mut());
+static LARGO: AtomicUsize = AtomicUsize::new(0);
+
+/// Mapea los datos, que llegan con los archivos del paquete de arranque. Sin
+/// llamarla, o si falla, solo hay distribuciones propias.
+pub fn cargar(programas: &[ProgramaInicial]) -> Result<(), String> {
+    if !BASE.load(Ordering::Acquire).is_null() {
+        return Ok(());
+    }
+    let p = programas.iter().find(|p| p.nombre.eq_ignore_ascii_case(ARCHIVO));
+    let p = p.ok_or_else(|| String::from("teclado: falta «teclado.dat» en el paquete de arranque: solo quedan las distribuciones propias"))?;
+    let fallo = |que: &str, e: comun::llamadas::Error| alloc::format!("teclado: {} «teclado.dat»: {}", que, e.nombre());
+    let largo = p.memoria.tamano().map_err(|e| fallo("medir", e))?;
+    let largo = usize::try_from(largo).unwrap_or(0).next_multiple_of(TAMANO_PAGINA);
+    let base = mapear(&p.memoria, 0, largo, mapeo::LEER).map_err(|e| fallo("mapear", e))? as *mut u8;
+    LARGO.store(largo, Ordering::Relaxed);
+    BASE.store(base, Ordering::Release);
+    if todo().starts_with(b"NVTD") {
+        Ok(())
+    } else {
+        Err(String::from("teclado: «teclado.dat» no tiene el formato esperado"))
+    }
+}
+
+fn todo() -> &'static [u8] {
+    let base = BASE.load(Ordering::Acquire);
+    if base.is_null() {
+        return &[];
+    }
+    // SEGURIDAD: `cargar` mapeó esos bytes de solo lectura y nunca se desmapean.
+    unsafe { core::slice::from_raw_parts(base, LARGO.load(Ordering::Relaxed)) }
+}
+
+/// Una parte de los datos; vacía si no están.
+pub fn parte(nombre: &str) -> &'static [u8] {
+    buscar_parte(todo(), nombre).unwrap_or(&[])
+}
+
+fn buscar_parte(datos: &'static [u8], nombre: &str) -> Option<&'static [u8]> {
+    let mut l = Lector(datos);
+    if l.bytes(4)? != b"NVTD" {
+        return None;
+    }
+    for _ in 0..l.u32()? {
+        let suyo = l.corta()?;
+        let (en, largo) = (l.u32()? as usize, l.u32()? as usize);
+        if suyo == nombre {
+            return datos.get(en..en.checked_add(largo)?);
+        }
+    }
+    None
+}
 
 /// Un valor de un nivel: un carácter, o uno de los de abajo.
 pub const MUERTA: u32 = 0x20_0000;
@@ -53,6 +115,11 @@ impl<'a> Lector<'a> {
         Some(usize::from(u16::from_le_bytes([b[0], b[1]])))
     }
 
+    fn u32(&mut self) -> Option<u32> {
+        let b = self.bytes(4)?;
+        Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
     fn u24(&mut self) -> Option<u32> {
         let b = self.bytes(3)?;
         Some(u32::from_le_bytes([b[0], b[1], b[2], 0]))
@@ -85,7 +152,7 @@ struct Partes {
 }
 
 fn partes() -> Option<Partes> {
-    let mut l = Lector(DISTRIBUCIONES);
+    let mut l = Lector(parte("distribuciones.nvt"));
     if l.bytes(4)? != b"NVT1" {
         return None;
     }
@@ -203,14 +270,14 @@ pub enum Composicion {
 }
 
 /// La secuencia `i` de `componer.nvc`: sus teclas (7 como mucho) y lo que da.
-fn regla(i: usize) -> Option<([u32; 7], usize, u32)> {
-    let cuantas = u32::from_le_bytes(COMPONER.get(4..8)?.try_into().ok()?) as usize;
+fn regla(componer: &[u8], i: usize) -> Option<([u32; 7], usize, u32)> {
+    let cuantas = u32::from_le_bytes(componer.get(4..8)?.try_into().ok()?) as usize;
     if i >= cuantas {
         return None;
     }
     let en = 8 + i * 4;
-    let desde = u32::from_le_bytes(COMPONER.get(en..en + 4)?.try_into().ok()?) as usize;
-    let mut l = Lector(COMPONER.get(8 + cuantas * 4 + desde..)?);
+    let desde = u32::from_le_bytes(componer.get(en..en + 4)?.try_into().ok()?) as usize;
+    let mut l = Lector(componer.get(8 + cuantas * 4 + desde..)?);
     let n = usize::from(l.u8()?).min(7);
     let mut teclas = [0; 7];
     for x in teclas.iter_mut().take(n) {
@@ -220,17 +287,18 @@ fn regla(i: usize) -> Option<([u32; 7], usize, u32)> {
 }
 
 pub fn componer(secuencia: &[u32]) -> Composicion {
-    let cuantas = COMPONER.get(4..8).and_then(|b| b.try_into().ok()).map_or(0, u32::from_le_bytes) as usize;
+    let datos = parte("componer.nvc");
+    let cuantas = datos.get(4..8).and_then(|b| b.try_into().ok()).map_or(0, u32::from_le_bytes) as usize;
     // Están ordenadas: la primera que no es menor es la igual o una que la alarga.
     let (mut a, mut b) = (0, cuantas);
     while a < b {
         let m = a + (b - a) / 2;
-        match regla(m) {
+        match regla(datos, m) {
             Some((t, n, _)) if t[..n] < *secuencia => a = m + 1,
             _ => b = m,
         }
     }
-    match regla(a) {
+    match regla(datos, a) {
         Some((t, n, r)) if t[..n] == *secuencia => char::from_u32(r).map_or(Composicion::Nada, Composicion::Da),
         Some((t, n, _)) if t[..n].starts_with(secuencia) => Composicion::Sigue,
         _ => Composicion::Nada,

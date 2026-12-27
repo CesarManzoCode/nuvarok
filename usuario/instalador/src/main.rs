@@ -34,6 +34,9 @@ nv::programa!(principal);
 const CORTADO: &str = "";
 
 fn principal(mut inicio: nv::Inicio) -> i64 {
+    if let Err(t) = teclado::cargar(inicio.programas_con_indice()) {
+        nv::eprintln!("{}", t);
+    }
     let sesion = match Sesion::tomar(&mut inicio) {
         Ok(s) => s,
         Err(cual) => return entorno::sesion::falta("instalador", cual),

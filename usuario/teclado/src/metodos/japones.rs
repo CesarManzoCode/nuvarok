@@ -7,20 +7,23 @@ use alloc::vec::Vec;
 
 use super::diccionario::Diccionario;
 
-static ROMAJI: &str = include_str!("../../datos/romaji.tsv");
-const DICCIONARIO: Diccionario = Diccionario(include_bytes!("../../datos/japones.nvd"));
+pub const DICCIONARIO: Diccionario = Diccionario("japones.nvd");
 /// Kana como mucho antes de convertir.
 const MAXIMO: usize = 80;
 
+fn romaji() -> &'static str {
+    core::str::from_utf8(crate::datos::parte("romaji.tsv")).unwrap_or("")
+}
+
 fn exacta(entrada: &str) -> Option<(&'static str, &'static str)> {
-    ROMAJI.lines().find_map(|l| {
+    romaji().lines().find_map(|l| {
         let mut c = l.split('\t');
         (c.next()? == entrada).then(|| (c.next().unwrap_or(""), c.next().unwrap_or("")))
     })
 }
 
 fn alarga(entrada: &str) -> bool {
-    ROMAJI.lines().any(|l| l.split('\t').next().is_some_and(|k| k.len() > entrada.len() && k.starts_with(entrada)))
+    romaji().lines().any(|l| l.split('\t').next().is_some_and(|k| k.len() > entrada.len() && k.starts_with(entrada)))
 }
 
 fn katakana(s: &str) -> String {

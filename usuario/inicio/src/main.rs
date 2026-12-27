@@ -44,6 +44,12 @@ fn principal(mut inicio: Inicio) -> i64 {
     if let Some((canal, cpus)) = pruebas::huesped::canal_de_adentro(&mut inicio) {
         return pruebas::huesped::adentro::correr(canal, cpus, inicio);
     }
+    // Las pruebas de `terminal` usan las distribuciones de los datos.
+    if inicio.con_pruebas()
+        && let Err(t) = teclado::cargar(inicio.programas_con_indice())
+    {
+        nv::eprintln!("inicio: {}", t);
+    }
     if inicio.con_pruebas() {
         probar_y_entrar(inicio)
     }

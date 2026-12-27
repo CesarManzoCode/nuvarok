@@ -506,6 +506,8 @@ done
 poner "$inicio" /NUVAROK/PRUEBAS/prueba-huesped.elf
 # Los nombres son los que piden PT_INTERP y DT_NEEDED del programa de prueba.
 poner "$usuario/cargador-dinamico" /NUVAROK/PROGRAMAS/cargador-dinamico.elf
+# Distribuciones de teclado y diccionarios: cada programa mapea la misma copia.
+poner usuario/teclado/datos/teclado.dat /NUVAROK/PROGRAMAS/TECLADO.DAT
 poner "$usuario/libprueba" /NUVAROK/PRUEBAS/libprueba.so
 poner "$usuario/prueba-dinamica" /NUVAROK/PRUEBAS/prueba-dinamica.elf
 # Los de la sección «linux» de `inicio`, que los pone en su distribución de prueba.

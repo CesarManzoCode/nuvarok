@@ -5,7 +5,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 #[derive(Clone, Copy, Debug)]
-pub struct Diccionario(pub &'static [u8]);
+pub struct Diccionario(pub &'static str);
 
 /// Lo que cuesta cada palabra además de lo suyo: así se prefieren las largas.
 const POR_PALABRA: u32 = 2000;
@@ -15,8 +15,17 @@ const DESCONOCIDO: u32 = 40000;
 const CLAVE_MAS_LARGA: usize = 48;
 
 impl Diccionario {
+    /// La parte de `teclado.dat`; vacía si no están los datos.
+    fn datos(&self) -> &'static [u8] {
+        crate::datos::parte(self.0)
+    }
+
+    pub fn hay(&self) -> bool {
+        self.cuantas() > 0
+    }
+
     fn cuantas(&self) -> usize {
-        self.0.get(4..8).and_then(|b| b.try_into().ok()).map_or(0, u32::from_le_bytes) as usize
+        self.datos().get(4..8).and_then(|b| b.try_into().ok()).map_or(0, u32::from_le_bytes) as usize
     }
 
     /// La clave `i` y lo que sigue de su registro.
@@ -26,8 +35,8 @@ impl Diccionario {
             return None;
         }
         let en = 8 + i * 4;
-        let desde = u32::from_le_bytes(self.0.get(en..en + 4)?.try_into().ok()?) as usize;
-        let r = self.0.get((8 + cuantas * 4).checked_add(desde)?..)?;
+        let desde = u32::from_le_bytes(self.datos().get(en..en + 4)?.try_into().ok()?) as usize;
+        let r = self.datos().get((8 + cuantas * 4).checked_add(desde)?..)?;
         let (&n, r) = r.split_first()?;
         r.split_at_checked(usize::from(n))
     }

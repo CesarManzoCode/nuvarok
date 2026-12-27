@@ -7,8 +7,8 @@ use alloc::vec::Vec;
 
 use super::diccionario::Diccionario;
 
-const PINYIN: Diccionario = Diccionario(include_bytes!("../../datos/pinyin.nvd"));
-const ZHUYIN: Diccionario = Diccionario(include_bytes!("../../datos/zhuyin.nvd"));
+pub const PINYIN: Diccionario = Diccionario("pinyin.nvd");
+pub const ZHUYIN: Diccionario = Diccionario("zhuyin.nvd");
 /// Bytes de entrada como mucho.
 const MAXIMO: usize = 120;
 /// Candidatas como mucho.

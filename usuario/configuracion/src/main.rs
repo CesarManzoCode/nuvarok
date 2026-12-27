@@ -14,6 +14,9 @@ use entorno::{configuracion::NOMBRE_CANAL, sesion};
 nv::programa!(principal);
 
 fn principal(mut inicio: nv::Inicio) -> i64 {
+    if let Err(t) = teclado::cargar(inicio.programas_con_indice()) {
+        nv::eprintln!("{}", t);
+    }
     let [Some(primera), Some(archivos), Some(usuarios), Some(ancla)] =
         [NOMBRE_CANAL, sesion::ARCHIVOS, sesion::USUARIOS, sesion::ANCLA].map(|n| sesion::tomar_canal(&mut inicio, n))
     else {

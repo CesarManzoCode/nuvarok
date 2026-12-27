@@ -73,6 +73,16 @@ pub struct Hecho {
 impl Metodo {
     pub fn nuevo(nombre: &str) -> Option<Metodo> {
         let etiqueta = METODOS.iter().find(|m| m.0 == nombre)?.1;
+        // Sin su diccionario no hay método.
+        let hay = match nombre {
+            "japones" => japones::DICCIONARIO.hay(),
+            "pinyin" => chino::PINYIN.hay(),
+            "zhuyin" => chino::ZHUYIN.hay(),
+            _ => true,
+        };
+        if !hay {
+            return None;
+        }
         let motor = match nombre {
             "coreano_2" => Motor::Coreano(coreano::Coreano::nuevo(false)),
             "coreano_3" => Motor::Coreano(coreano::Coreano::nuevo(true)),

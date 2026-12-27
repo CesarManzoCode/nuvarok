@@ -28,6 +28,7 @@ use entorno::terminal::tecla;
 use usb::{EventoUsb, estado_tecla, modificador, pagina, tipo_evento};
 
 use datos::{CADENA, COMPONER_TECLA, Composicion, FUNCION, MUERTA, NIVEL3, NIVEL5, Tabla};
+pub use datos::cargar;
 pub use especiales::Accion;
 pub use metodos::{METODOS, Panel};
 use metodos::Metodo;
