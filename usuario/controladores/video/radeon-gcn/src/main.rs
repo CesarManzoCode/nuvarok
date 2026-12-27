@@ -14,7 +14,9 @@
 //! | `pantallas` | qué muestra cada salida y cómo cambia |
 //! | `ih` | interrupciones |
 //! | `energia` | temperatura y ventilador |
-//! | `motores`, `copias`, `gfx` | las colas: la de copias y la gráfica |
+//! | `fabrica`, `fabrica_datos` | lo que la gráfica necesita antes de recibir órdenes |
+//! | `motores`, `copias`, `gfx`, `computo` | las colas: copias, gráfica y cómputo |
+//! | `anillo`, `pm4` | los anillos de órdenes y sus paquetes |
 //! | `clientes` | los espacios de los programas y sus órdenes |
 //! | `smu` | la carga de microcódigo en Volcanic Islands y Polaris |
 //! | `controlador_video` | lo que ve el servicio |
@@ -24,13 +26,17 @@
 
 extern crate alloc;
 
+mod anillo;
 mod audio;
 mod bios;
 mod chip;
 mod clientes;
+mod computo;
 mod controlador_video;
 mod copias;
 mod energia;
+mod fabrica;
+mod fabrica_datos;
 mod gfx;
 mod ih;
 mod memoria;
@@ -42,6 +48,7 @@ mod ordenes;
 mod pantallas;
 mod planos;
 mod pll;
+mod pm4;
 mod reg;
 mod salidas;
 mod smu;

@@ -13,6 +13,7 @@ const FIRMWARE_INFO: usize = 4;
 const LCD_INFO: usize = 6;
 const GPIO_I2C: usize = 10;
 const GPIO_PIN_LUT: usize = 12;
+const GFX_INFO: usize = 14;
 const OBJECT_HEADER: usize = 22;
 
 /// Tipos de objeto de la tabla de conectores (bits 12 a 14 del identificador).
@@ -87,6 +88,18 @@ fn tabla<'a>(atom: &'a Atom, indice: usize, nombre: &str) -> Result<(&'a [u8], u
         return Err(Fallo::protocolo(format!("la tabla {nombre} mide {} bytes", t.bytes.len())));
     }
     Ok((t.bytes, t.formato, t.contenido))
+}
+
+/// Los bloques de la parte gráfica (`GFX_Info` 2.x): motores de sombreadores,
+/// arreglos por motor y salidas por motor. Es la fuente en Polaris.
+pub fn bloques_graficos(atom: &Atom) -> Result<(u32, u32, u32), Fallo> {
+    let (bytes, formato, contenido) = tabla(atom, GFX_INFO, "GFX_Info")?;
+    match (formato, bytes.get(6), bytes.get(9), bytes.get(10)) {
+        (2, Some(&motores), Some(&arreglos), Some(&salidas)) => {
+            Ok((u32::from(motores), u32::from(arreglos), u32::from(salidas)))
+        }
+        _ => Err(Fallo::protocolo(format!("GFX_Info {formato}.{contenido} de {} bytes no se entiende", bytes.len()))),
+    }
 }
 
 pub fn relojes(atom: &Atom) -> Result<Relojes, Fallo> {

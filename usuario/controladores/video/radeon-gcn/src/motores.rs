@@ -1,5 +1,6 @@
-//! Las dos colas de la gráfica (la de copias y la gráfica) y lo que comparten:
-//! en Volcanic Islands y Polaris, la carga de su microcódigo por el SMU.
+//! Las colas de la gráfica (la de copias, la gráfica y la de cómputo) y lo que
+//! comparten: lo de fábrica que se pone antes de encenderlas y, en Volcanic
+//! Islands y Polaris, la carga de su microcódigo por el SMU.
 
 use alloc::format;
 use alloc::string::String;
@@ -8,24 +9,30 @@ use alloc::vec::Vec;
 use controlador::{Fallo, Firmware};
 
 use crate::chip::{Chip, Familia};
+use crate::computo::Computo;
 use crate::copias::Copias;
-use crate::gfx::{self, Grafica};
+use crate::fabrica::{self, Configuracion};
+use crate::gfx::Grafica;
 use crate::memoria::Gmc;
+use crate::pm4;
 use crate::smu::Smu;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cola {
     Copias,
     Grafica,
+    Computo,
 }
 
 impl Cola {
-    pub const TODAS: [Cola; 2] = [Cola::Copias, Cola::Grafica];
+    pub const CUANTAS: usize = 3;
+    pub const TODAS: [Cola; Cola::CUANTAS] = [Cola::Copias, Cola::Grafica, Cola::Computo];
 
     pub fn numero(self) -> usize {
         match self {
             Cola::Copias => 0,
             Cola::Grafica => 1,
+            Cola::Computo => 2,
         }
     }
 
@@ -34,40 +41,63 @@ impl Cola {
         match self {
             Cola::Copias => 2_000_000,
             // Un sombreador largo no es un cuelgue.
-            Cola::Grafica => 10_000_000,
+            Cola::Grafica | Cola::Computo => 10_000_000,
         }
     }
 }
 
 pub struct Motores {
-    familia: Familia,
+    chip: Chip,
     pub copias: Option<Copias>,
     pub grafica: Option<Grafica>,
+    pub computo: Option<Computo>,
     smu: Option<Smu>,
+    /// Cuántos bloques gráficos tiene el chip.
+    configuracion: Option<Configuracion>,
 }
 
 impl Motores {
     /// Lee los archivos y aparta la memoria, sin encender. Lo que no se pueda
-    /// tener queda fuera y sale en los avisos.
-    pub fn nuevos(gmc: &mut Gmc, firmware: &Firmware, chip: Chip, identificador: u32, revision: u32) -> (Motores, Vec<String>) {
+    /// tener queda fuera y sale en los avisos. `bloques` es lo que dice la tabla
+    /// `GFX_Info` del BIOS.
+    pub fn nuevos(
+        gmc: &mut Gmc,
+        firmware: &Firmware,
+        chip: Chip,
+        identificador: u32,
+        revision: u32,
+        bloques: Option<(u32, u32, u32)>,
+    ) -> (Motores, Vec<String>) {
         let mut avisos = Vec::new();
-        let familia = chip.familia();
-        let mut smu = None;
-        if familia == Familia::Vi {
+        let mut m = Motores { chip, copias: None, grafica: None, computo: None, smu: None, configuracion: None };
+        if chip.familia() == Familia::Vi {
             match Smu::nuevo(gmc, firmware, chip, identificador, revision) {
-                Ok(s) => smu = Some(s),
+                Ok(s) => m.smu = Some(s),
                 Err(f) => {
-                    avisos.push(format!("sin colas de copias ni gráfica: {f}"));
-                    return (Motores { familia, copias: None, grafica: None, smu }, avisos);
+                    avisos.push(format!("sin colas de copias, gráfica ni de cómputo: {f}"));
+                    return (m, avisos);
                 }
             }
         }
-        let copias = Copias::nueva(gmc, firmware, chip).map_err(|f| avisos.push(format!("sin motor de copias: {f}"))).ok();
-        let grafica = Grafica::nueva(gmc, firmware, chip).map_err(|f| avisos.push(format!("sin cola gráfica: {f}"))).ok();
-        (Motores { familia, copias, grafica, smu }, avisos)
+        m.copias = Copias::nueva(gmc, firmware, chip).map_err(|f| avisos.push(format!("sin motor de copias: {f}"))).ok();
+        match fabrica::configuracion(chip, bloques) {
+            Ok(c) => {
+                m.configuracion = Some(c);
+                m.grafica =
+                    Grafica::nueva(gmc, firmware, chip).map_err(|f| avisos.push(format!("sin cola gráfica: {f}"))).ok();
+                m.computo = Computo::nuevo(gmc, firmware, chip)
+                    .map_err(|f| avisos.push(format!("sin cola de cómputo: {f}")))
+                    .ok();
+            }
+            Err(f) => avisos.push(format!("sin colas gráfica ni de cómputo: {f}")),
+        }
+        (m, avisos)
     }
 
     pub fn detener(&mut self, gmc: &Gmc) {
+        if let Some(c) = self.computo.as_mut() {
+            c.detener(gmc);
+        }
         if let Some(g) = self.grafica.as_mut() {
             g.detener(gmc);
         }
@@ -76,8 +106,12 @@ impl Motores {
         }
     }
 
-    /// Carga el microcódigo y enciende las colas. La que no conteste queda
-    /// fuera; se dice por qué.
+    fn imagen_del_mec(&self) -> Option<u64> {
+        self.smu.as_ref().and_then(Smu::imagen_del_mec)
+    }
+
+    /// Carga el microcódigo, pone lo de fábrica y enciende las colas. La que no
+    /// conteste queda fuera; se dice por qué.
     pub fn encender(&mut self, gmc: &Gmc) -> Vec<String> {
         let mut fallos = Vec::new();
         self.detener(gmc);
@@ -85,10 +119,12 @@ impl Motores {
             if let Err(f) = smu.cargar(gmc) {
                 self.copias = None;
                 self.grafica = None;
+                self.computo = None;
                 fallos.push(format!("FALLO: SMU: {f}"));
                 return fallos;
             }
         }
+        fabrica::preparar(gmc, self.chip, self.configuracion.as_ref());
         if let Some(c) = self.copias.as_mut() {
             if let Err(f) = c.encender(gmc) {
                 fallos.push(format!("FALLO: motor de copias: {f}"));
@@ -102,6 +138,19 @@ impl Motores {
                 self.grafica = None;
             }
         }
+        // En Southern Islands la cola de cómputo es del mismo procesador de
+        // órdenes que la gráfica.
+        if self.chip.familia() == Familia::Si && self.grafica.is_none() {
+            self.computo = None;
+        }
+        let imagen = self.imagen_del_mec();
+        if let Some(c) = self.computo.as_mut() {
+            if let Err(f) = c.encender(gmc, imagen) {
+                fallos.push(format!("FALLO: cola de cómputo: {f}"));
+                c.detener(gmc);
+                self.computo = None;
+            }
+        }
         fallos
     }
 
@@ -109,6 +158,7 @@ impl Motores {
         match cola {
             Cola::Copias => self.copias.is_some(),
             Cola::Grafica => self.grafica.is_some(),
+            Cola::Computo => self.computo.is_some(),
         }
     }
 
@@ -116,6 +166,7 @@ impl Motores {
         match cola {
             Cola::Copias => self.copias.as_ref().is_some_and(|c| c.hecha(numero)),
             Cola::Grafica => self.grafica.as_ref().is_some_and(|g| g.hecha(numero)),
+            Cola::Computo => self.computo.as_ref().is_some_and(|c| c.hecha(numero)),
         }
     }
 
@@ -124,6 +175,7 @@ impl Motores {
         let ultima = match cola {
             Cola::Copias => self.copias.as_ref().map(Copias::ultima),
             Cola::Grafica => self.grafica.as_ref().map(Grafica::ultima),
+            Cola::Computo => self.computo.as_ref().map(Computo::ultima),
         }?;
         (!self.hecha(cola, ultima)).then_some(ultima)
     }
@@ -132,13 +184,14 @@ impl Motores {
         match cola {
             Cola::Copias => self.copias.as_ref().ok_or_else(|| sin(cola))?.esperar(gmc, numero, plazo_us),
             Cola::Grafica => self.grafica.as_ref().ok_or_else(|| sin(cola))?.esperar(gmc, numero, plazo_us),
+            Cola::Computo => self.computo.as_ref().ok_or_else(|| sin(cola))?.esperar(gmc, numero, plazo_us),
         }
     }
 
     /// La palabra con que se rellenan las órdenes de una cola.
     pub fn nada(&self, cola: Cola) -> u32 {
-        match (cola, self.familia) {
-            (Cola::Grafica, f) => gfx::nada(f),
+        match (cola, self.chip.familia()) {
+            (Cola::Grafica | Cola::Computo, f) => pm4::nada(f),
             (Cola::Copias, Familia::Si) => 0xf000_0000,
             (Cola::Copias, _) => 0,
         }
@@ -148,6 +201,18 @@ impl Motores {
         match cola {
             Cola::Copias => self.copias.as_mut().ok_or_else(|| sin(cola))?.ordenar(gmc, direccion, palabras, vmid),
             Cola::Grafica => self.grafica.as_mut().ok_or_else(|| sin(cola))?.ordenar(gmc, direccion, palabras, vmid),
+            Cola::Computo => self.computo.as_mut().ok_or_else(|| sin(cola))?.ordenar(gmc, direccion, palabras, vmid),
+        }
+    }
+
+    /// Las colas cuyo trabajo se pierde al reiniciar `cola`: el reinicio de la
+    /// parte gráfica se lleva también el cómputo.
+    pub fn arrastradas(&self, cola: Cola) -> &'static [Cola] {
+        match cola {
+            Cola::Copias => &[Cola::Copias],
+            Cola::Grafica => &[Cola::Grafica, Cola::Computo],
+            Cola::Computo if self.chip.familia() == Familia::Si => &[Cola::Grafica, Cola::Computo],
+            Cola::Computo => &[Cola::Computo],
         }
     }
 
@@ -164,16 +229,39 @@ impl Motores {
                     }
                 }
             }
-            Cola::Grafica => {
-                let Some(g) = self.grafica.as_mut() else { return String::from("no hay cola gráfica") };
-                match g.reiniciar(gmc) {
-                    Ok(()) => String::from("la cola gráfica no avanzaba: reiniciada"),
-                    Err(f) => {
-                        g.detener(gmc);
-                        self.grafica = None;
-                        format!("FALLO: la cola gráfica no volvió tras reiniciarla: {f}")
-                    }
-                }
+            Cola::Grafica => format!("la cola gráfica no avanzaba: {}", self.reiniciar_grafica(gmc)),
+            Cola::Computo if self.chip.familia() == Familia::Si => {
+                format!("la cola de cómputo no avanzaba: {}", self.reiniciar_grafica(gmc))
+            }
+            Cola::Computo => format!("la cola de cómputo no avanzaba: {}", self.reiniciar_computo(gmc)),
+        }
+    }
+
+    fn reiniciar_grafica(&mut self, gmc: &Gmc) -> String {
+        let Some(g) = self.grafica.as_mut() else { return String::from("no hay cola gráfica") };
+        if let Err(f) = g.reiniciar(gmc) {
+            g.detener(gmc);
+            self.grafica = None;
+            if self.chip.familia() == Familia::Si {
+                self.computo = None;
+            }
+            return format!("FALLO: la parte gráfica no volvió tras reiniciarla: {f}");
+        }
+        if self.computo.is_some() {
+            return format!("parte gráfica reiniciada; {}", self.reiniciar_computo(gmc));
+        }
+        String::from("parte gráfica reiniciada")
+    }
+
+    fn reiniciar_computo(&mut self, gmc: &Gmc) -> String {
+        let imagen = self.imagen_del_mec();
+        let Some(c) = self.computo.as_mut() else { return String::from("no hay cola de cómputo") };
+        match c.reiniciar(gmc, imagen) {
+            Ok(()) => String::from("cola de cómputo encendida de nuevo"),
+            Err(f) => {
+                c.detener(gmc);
+                self.computo = None;
+                format!("FALLO: la cola de cómputo no volvió tras reiniciarla: {f}")
             }
         }
     }
@@ -183,5 +271,6 @@ fn sin(cola: Cola) -> Fallo {
     Fallo::no_soportado(match cola {
         Cola::Copias => "trabajos sin motor de copias",
         Cola::Grafica => "trabajos sin cola gráfica",
+        Cola::Computo => "trabajos sin cola de cómputo",
     })
 }

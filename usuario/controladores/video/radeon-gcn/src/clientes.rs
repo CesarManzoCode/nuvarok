@@ -15,7 +15,7 @@ use controlador::pci::dma;
 use controlador::{Causa, Fallo};
 
 use crate::chip::{Chip, Familia};
-use crate::gfx;
+use crate::pm4::{self, Tipo};
 use crate::memoria::{
     Almacen, Bloque, Gmc, PTE_COHERENTE, PTE_EJECUTABLE, PTE_ESCRIBIR, PTE_LEER, PTE_SISTEMA, PTE_VALIDA, VM_CONTEXTOS,
     VM_PAGINAS, VM_POR_TABLA,
@@ -75,7 +75,7 @@ struct Espacio {
     /// Palabras ya usadas de la zona de órdenes.
     usado: u64,
     /// La tanda del último trabajo en cada cola.
-    ultima: [Option<u32>; 2],
+    ultima: [Option<u32>; Cola::CUANTAS],
     /// Un fallo de traducción todavía sin atribuir a un trabajo.
     fallo: Option<Fallo>,
 }
@@ -213,7 +213,7 @@ impl Clientes {
             mapas: BTreeMap::new(),
             ordenes,
             usado: 0,
-            ultima: [None; 2],
+            ultima: [None; Cola::CUANTAS],
             fallo: None,
         };
         if let Err(f) = Clientes::poner_ordenes(gmc, &mut e) {
@@ -228,8 +228,8 @@ impl Clientes {
     }
 
     /// La tanda que hay que esperar en cada cola antes de tocar el espacio.
-    pub fn pendiente(&self, cliente: u32) -> [Option<u32>; 2] {
-        self.espacios.get(&cliente).map_or([None; 2], |e| e.ultima)
+    pub fn pendiente(&self, cliente: u32) -> [Option<u32>; Cola::CUANTAS] {
+        self.espacios.get(&cliente).map_or([None; Cola::CUANTAS], |e| e.ultima)
     }
 
     /// Cierra el espacio y da los búferes que tenía mapeados.
@@ -319,7 +319,8 @@ impl Clientes {
         self.espacio(cliente)?;
         match cola {
             Cola::Copias => revisar_copias(self.chip.familia() != Familia::Si, palabras)?,
-            Cola::Grafica => gfx::revisar(self.chip.familia(), palabras)?,
+            Cola::Grafica => pm4::revisar(self.chip.familia(), Tipo::Grafica, palabras)?,
+            Cola::Computo => pm4::revisar(self.chip.familia(), Tipo::Computo, palabras)?,
         }
         // La longitud de una tanda de órdenes es múltiplo de 8.
         let largo = (palabras.len().max(1) as u64).next_multiple_of(8);

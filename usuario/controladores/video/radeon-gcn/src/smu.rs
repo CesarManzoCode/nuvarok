@@ -86,6 +86,10 @@ pub enum Motor {
     Ce,
     Pfp,
     Me,
+    /// El MEC: su programa y sus dos tablas de saltos.
+    Mec,
+    MecJt1,
+    MecJt2,
     Rlc,
 }
 
@@ -98,19 +102,26 @@ impl Motor {
             Motor::Ce => 3,
             Motor::Pfp => 4,
             Motor::Me => 5,
+            Motor::Mec => 6,
+            Motor::MecJt1 => 7,
+            Motor::MecJt2 => 8,
             Motor::Rlc => 10,
         }
     }
 
-    /// El del SMU 8 (`smu_ucode_xfer_cz.h`).
-    fn en_smu8(self) -> u32 {
+    /// El del SMU 8 (`smu_ucode_xfer_cz.h`). El programa del MEC no lo carga
+    /// él: lo lee el MEC de memoria.
+    fn en_smu8(self) -> Option<u32> {
         match self {
-            Motor::Sdma0 => 0,
-            Motor::Sdma1 => 1,
-            Motor::Ce => 2,
-            Motor::Pfp => 3,
-            Motor::Me => 4,
-            Motor::Rlc => 8,
+            Motor::Sdma0 => Some(0),
+            Motor::Sdma1 => Some(1),
+            Motor::Ce => Some(2),
+            Motor::Pfp => Some(3),
+            Motor::Me => Some(4),
+            Motor::Mec => None,
+            Motor::MecJt1 => Some(5),
+            Motor::MecJt2 => Some(6),
+            Motor::Rlc => Some(8),
         }
     }
 
@@ -121,6 +132,7 @@ impl Motor {
             Motor::Ce => "ce",
             Motor::Pfp => "pfp",
             Motor::Me => "me",
+            Motor::Mec | Motor::MecJt1 | Motor::MecJt2 => "mec",
             Motor::Rlc => "rlc",
         }
     }
@@ -129,24 +141,47 @@ impl Motor {
     /// órdenes, que se prefiere.
     fn leer(self, firmware: &Firmware, chip: Chip) -> Result<Microcodigo, Fallo> {
         let polaris = matches!(chip, Chip::Polaris10 | Chip::Polaris11 | Chip::Polaris12);
-        if polaris && matches!(self, Motor::Ce | Motor::Pfp | Motor::Me) {
+        if polaris && !matches!(self, Motor::Sdma0 | Motor::Sdma1 | Motor::Rlc) {
             if let Ok(m) = Microcodigo::leer(firmware, chip, &format!("{}_2", self.archivo())) {
                 return Ok(m);
             }
         }
         Microcodigo::leer(firmware, chip, self.archivo())
     }
+
+    /// Qué bytes de su archivo se cargan. El MEC trae detrás de su programa una
+    /// tabla de saltos, que va aparte (`jt_offset` y `jt_size`, en palabras, en
+    /// los bytes 36 y 40 de la cabecera).
+    fn imagen(self, chip: Chip, ucode: &Microcodigo) -> Result<Vec<u32>, Fallo> {
+        let bytes = |en: usize| -> Result<usize, Fallo> { Ok((ucode.u32_en(en)? as usize).saturating_mul(4)) };
+        let palabras: Vec<u32> = match self {
+            // En las gráficas integradas el MEC lee su archivo entero.
+            Motor::Mec if !chip.integrada() => ucode.palabras().take(bytes(36)? / 4).collect(),
+            Motor::MecJt1 | Motor::MecJt2 => ucode.palabras().skip(bytes(36)? / 4).take(bytes(40)? / 4).collect(),
+            _ => ucode.palabras().collect(),
+        };
+        if palabras.is_empty() || palabras.len() > 1 << 18 {
+            return Err(Fallo::protocolo(format!("{}: tamaño imposible", ucode.nombre)));
+        }
+        Ok(palabras)
+    }
 }
 
-/// Lo que se carga en cada chip. Stoney tiene un solo motor SDMA.
+/// Lo que se carga en cada chip. Stoney tiene un solo motor SDMA y un solo
+/// MEC.
 fn motores(chip: Chip) -> &'static [Motor] {
-    use Motor::{Ce, Me, Pfp, Rlc, Sdma0, Sdma1};
-    if chip == Chip::Stoney { &[Sdma0, Ce, Pfp, Me, Rlc] } else { &[Sdma0, Sdma1, Ce, Pfp, Me, Rlc] }
+    use Motor::{Ce, Me, Mec, MecJt1, MecJt2, Pfp, Rlc, Sdma0, Sdma1};
+    if chip == Chip::Stoney {
+        &[Sdma0, Ce, Pfp, Me, Mec, MecJt1, Rlc]
+    } else {
+        &[Sdma0, Sdma1, Ce, Pfp, Me, Mec, MecJt1, MecJt2, Rlc]
+    }
 }
 
 struct Parte {
     motor: Motor,
-    ucode: Microcodigo,
+    version: u32,
+    palabras: Vec<u32>,
     /// Dónde queda su imagen dentro del búfer de imágenes.
     en: u32,
 }
@@ -245,12 +280,9 @@ impl Smu {
         let mut total = 0u32;
         for &motor in motores(chip) {
             let ucode = motor.leer(firmware, chip)?;
-            let largo = u32::try_from(ucode.cantidad())
-                .ok()
-                .and_then(|n| n.checked_mul(4))
-                .filter(|&n| n > 0 && n <= 1 << 20)
-                .ok_or_else(|| Fallo::protocolo(format!("{}: tamaño imposible", ucode.nombre)))?;
-            partes.push(Parte { motor, ucode, en: total });
+            let palabras = motor.imagen(chip, &ucode)?;
+            let largo = palabras.len() as u32 * 4;
+            partes.push(Parte { motor, version: ucode.version, palabras, en: total });
             total = total.saturating_add(largo.next_multiple_of(PAGINA));
         }
         let imagenes = gmc.reservar_sistema(u64::from(total.max(PAGINA)))?;
@@ -268,7 +300,7 @@ impl Smu {
             return Err(Fallo::protocolo("las imágenes del microcódigo no están en memoria del sistema"));
         };
         for parte in &self.partes {
-            for (n, palabra) in parte.ucode.palabras().enumerate() {
+            for (n, &palabra) in parte.palabras.iter().enumerate() {
                 t.escribir32(parte.en as usize + n * 4, palabra);
             }
         }
@@ -278,6 +310,11 @@ impl Smu {
 
     fn direccion_de(&self, parte: &Parte) -> u64 {
         self.imagenes.direccion + u64::from(parte.en)
+    }
+
+    /// Dónde quedó el programa del MEC.
+    pub fn imagen_del_mec(&self) -> Option<u64> {
+        self.partes.iter().find(|p| p.motor == Motor::Mec).map(|p| self.direccion_de(p))
     }
 
     fn escribir_indice(&self, gmc: &Gmc, palabras: &[u32]) -> Result<(), Fallo> {
@@ -434,15 +471,19 @@ impl Smu {
         for parte in &self.partes {
             let direccion = self.direccion_de(parte);
             let id = parte.motor.en_smu7();
-            mascara |= 1 << id;
+            // Las tablas de saltos van en el índice, pero solo Topaz las pide
+            // aparte.
+            if self.chip == Chip::Topaz || !matches!(parte.motor, Motor::MecJt1 | Motor::MecJt2) {
+                mascara |= 1 << id;
+            }
             indice.extend_from_slice(&[
-                u32::from(id) | (parte.ucode.version & 0xffff) << 16,
+                u32::from(id) | (parte.version & 0xffff) << 16,
                 (direccion >> 32) as u32,
                 direccion as u32,
                 0,
                 0,
-                parte.ucode.cantidad() as u32 * 4,
-                u32::from(parte.motor == Motor::Rlc),
+                parte.palabras.len() as u32 * 4,
+                u32::from(matches!(parte.motor, Motor::Rlc | Motor::Mec)),
             ]);
         }
         self.escribir_indice(gmc, &indice)?;
@@ -493,17 +534,17 @@ impl Smu {
         // Índice: 32 trabajos sin usar (bytes en 0xff) y la lista de tareas.
         let mut indice = alloc::vec![u32::MAX; TRABAJOS / 4];
         let mut mascara = 0u32;
-        let cuantas = self.partes.len();
-        for (n, parte) in self.partes.iter().enumerate() {
+        let tareas: Vec<(u32, &Parte)> = self.partes.iter().filter_map(|p| Some((p.motor.en_smu8()?, p))).collect();
+        let cuantas = tareas.len();
+        for (n, &(argumento, parte)) in tareas.iter().enumerate() {
             let direccion = self.direccion_de(parte);
-            let argumento = parte.motor.en_smu8();
             mascara |= 1 << argumento;
             let siguiente = if n + 1 == cuantas { FIN_DE_TAREAS } else { n as u32 + 1 };
             indice.extend_from_slice(&[
                 TAREA_CARGAR | argumento << 8 | siguiente << 16,
                 (direccion >> 32) as u32,
                 direccion as u32,
-                parte.ucode.cantidad() as u32 * 4,
+                parte.palabras.len() as u32 * 4,
             ]);
         }
         self.escribir_indice(gmc, &indice)?;
