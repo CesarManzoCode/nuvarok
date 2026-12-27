@@ -176,7 +176,7 @@ impl Equipo for Msi {
                 }
                 self.ec.escribir(r, base | *n as u8)?;
             }
-            _ => return no_admite(),
+            _ => return Err(no_admite()),
         }
         Ok(Respuesta::Hecho)
     }
