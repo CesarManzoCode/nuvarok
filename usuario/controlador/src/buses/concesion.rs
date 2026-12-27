@@ -64,6 +64,15 @@ pub struct AcpiConcedido {
 pub trait Termometro: Send {
     /// Milésimas de °C.
     fn medir(&self) -> Result<i32, Fallo>;
+    /// La de cada CPU con sensor propio: (CPU, milésimas de °C).
+    fn nucleos(&self) -> Vec<(u32, i32)> {
+        Vec::new()
+    }
+    /// La energía gastada por cada dominio de RAPL del primer paquete, en µJ
+    /// (paquete, núcleos, gráficos, memoria, plataforma); `None` el que no hay.
+    fn energia_uj(&self) -> Result<[Option<u64>; 5], Fallo> {
+        Ok([None; 5])
+    }
 }
 
 pub struct TemperaturaNucleo(pub Box<dyn Termometro>);

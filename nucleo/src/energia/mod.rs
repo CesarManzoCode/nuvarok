@@ -104,7 +104,12 @@ pub fn info() -> InfoEnergia {
 /// Lo que gasta el paquete de la CPU `cpu`, su temperatura y sus frenadas. Lo
 /// que este procesador no sabe medir queda en 0 (`dominios` lo dice). Desde un hilo.
 pub fn medir(cpu: usize) -> Result<MedicionEnergia, Error> {
-    let mut m = MedicionEnergia { temperatura_mc: i32::MIN, frenadas: termico::frenadas(cpu), ..Default::default() };
+    let mut m = MedicionEnergia {
+        temperatura_mc: i32::MIN,
+        nucleo_mc: temperatura::del_nucleo_mc(cpu).unwrap_or(i32::MIN),
+        frenadas: termico::frenadas(cpu),
+        ..Default::default()
+    };
     if let Ok(mc) = temperatura::temperatura_mc() {
         m.temperatura_mc = mc;
     }

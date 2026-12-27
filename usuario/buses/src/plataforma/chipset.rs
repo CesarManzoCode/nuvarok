@@ -559,6 +559,23 @@ impl Termometro for DelNucleo {
     fn medir(&self) -> Result<i32, Fallo> {
         nv::energia::temperatura_mc().con("temperatura del procesador (EnergiaMediciones)")
     }
+
+    fn nucleos(&self) -> Vec<(u32, i32)> {
+        // La primera CPU que no está termina la lista.
+        (0..256)
+            .map_while(|cpu| nv::energia::medicion(cpu).ok().map(|m| (cpu, m.nucleo_mc)))
+            .filter(|&(_, mc)| mc != i32::MIN)
+            .collect()
+    }
+
+    fn energia_uj(&self) -> Result<[Option<u64>; 5], Fallo> {
+        let m = nv::energia::medicion(0).con("energía del procesador (EnergiaMediciones)")?;
+        let mut v = [None; 5];
+        for (n, (destino, uj)) in v.iter_mut().zip(m.energia_uj).enumerate() {
+            *destino = (m.dominios & 1 << n != 0).then_some(uj);
+        }
+        Ok(v)
+    }
 }
 
 /// En Intel la temperatura sale de un MSR que lee el núcleo. En AMD la toma el
