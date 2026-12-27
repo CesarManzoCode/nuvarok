@@ -43,12 +43,14 @@ fn permitida(chip: &Chip, motor: Motor, clase: u32) -> bool {
     }
 }
 
-fn metodo_permitido(copia: bool, metodo: u32, dato: u32) -> Result<(), &'static str> {
+fn metodo_permitido(copia: bool, de_3d: bool, metodo: u32, dato: u32) -> Result<(), &'static str> {
     match metodo {
         // Semáforos, cuenta de referencia y esperar al motor.
         0x10 | 0x14 | 0x18 | 0x1c | 0x50 | 0x78 => Ok(()),
         0x00..=0xff => Err("un método del planificador que es solo del módulo"),
         0x2300..=0x237c if !copia => Err("una orden para el microcódigo del motor"),
+        // Una macro podría mandar por dentro lo que aquí se rechaza.
+        0x114..=0x120 if de_3d => Err("cargar una macro"),
         // LAUNCH_DMA con el origen o el destino por dirección física.
         0x300 if copia && dato & 3 << 12 != 0 => Err("una copia por dirección física"),
         _ => Ok(()),
@@ -97,7 +99,7 @@ pub fn revisar<'a>(chip: &Chip, motor: Motor, subcanales: &mut Subcanales, palab
             if metodo >= 0x100 && !permitida(chip, motor, *clase) {
                 return falla(&format!("el subcanal {subcanal} no tiene una clase de este motor"));
             }
-            if let Err(t) = metodo_permitido(*clase == copias::clase(chip), metodo, dato) {
+            if let Err(t) = metodo_permitido(*clase == copias::clase(chip), *clase == clase_3d(chip), metodo, dato) {
                 return falla(&format!("el método {metodo:#x} es {t}"));
             }
         }
