@@ -11,7 +11,7 @@ use comun::llamadas::Error;
 
 use super::Tipo;
 use crate::aparatos::InterrupcionUsuario;
-use crate::cpu::{MarcoInterrupcion, interrupciones, msr};
+use crate::cpu::{MarcoInterrupcion, interrupciones, msr, registros};
 use crate::memoria::{self, DirFisica, PAGINA, fisica::Zona};
 use crate::sinc::{Candado, Una};
 
@@ -347,4 +347,38 @@ pub fn tabla(marcos: usize) -> Result<(DirFisica, usize), Error> {
         agregar_a_mapa(ESPACIO_PERMISOS, i as u64, DirFisica(base.0 + i as u64 * PAGINA))?;
     }
     Ok((base, cuantos))
+}
+
+/// Puertos del protocolo para desenchufar los aparatos emulados
+/// (`hvm-emulated-unplug`): los atiende el aparato de la plataforma de Xen.
+const PUERTO_MAGIA: u16 = 0x10;
+const PUERTO_PRODUCTO: u16 = 0x12;
+const MAGIA_PRESENTE: u16 = 0x49d2;
+const MAGIA_VETADO: u16 = 0xd249;
+/// El número reservado para controladores aún sin publicar.
+const PRODUCTO: u16 = 0xffff;
+const VERSION_PROPIA: u32 = 1;
+/// Discos IDE y SCSI, redes y discos NVMe.
+const EMULADOS: u16 = 1 << 0 | 1 << 1 | 1 << 3;
+
+/// Quita los discos y las redes emulados: quedan los paravirtuales, que manejan
+/// `xen-blkfront` y `xen-netfront`. Sin eso, cada disco se vería dos veces.
+pub fn desenchufar_emulados() {
+    // SEGURIDAD: en un huésped de Xen estos puertos son del protocolo; si no
+    // contesta su magia no se escribe nada.
+    unsafe {
+        if registros::entrada_puerto_16(PUERTO_MAGIA) != MAGIA_PRESENTE {
+            return;
+        }
+        if registros::entrada_puerto_8(PUERTO_PRODUCTO) != 0 {
+            registros::salida_puerto_16(PUERTO_PRODUCTO, PRODUCTO);
+            registros::salida_puerto_32(PUERTO_MAGIA, VERSION_PROPIA);
+            if registros::entrada_puerto_16(PUERTO_MAGIA) == MAGIA_VETADO {
+                crate::aviso!("anfitrión: Xen veta estos controladores; se usan los aparatos emulados");
+                return;
+            }
+        }
+        registros::salida_puerto_16(PUERTO_MAGIA, EMULADOS);
+    }
+    crate::info!("anfitrión: aparatos emulados de Xen desenchufados (discos y redes)");
 }

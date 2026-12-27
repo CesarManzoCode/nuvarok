@@ -36,7 +36,6 @@ Los buses de Xen, como módulo de la familia `buses` para el aparato de platafor
   `control/shutdown` y sin la hora de Xen.
 - Tabla de permisos versión 1 y puertos de sucesos de dos niveles (los pone el núcleo).
 - En PVH, que no tiene el aparato PCI de plataforma, no se carga.
-- No desenchufa los aparatos emulados: la red puede aparecer dos veces.
 - Sin compilar ni probar.
 
 ## Se toca libremente
