@@ -2,7 +2,7 @@
 //! lleva la cuenta de los búferes y traduce cada pedido a las partes del módulo.
 
 use alloc::boxed::Box;
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, VecDeque};
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::{String, ToString};
@@ -12,9 +12,10 @@ use core::cell::RefCell;
 use biblioteca::interfaz::Paquete;
 use biblioteca::{Aparato, Memoria};
 use controlador::familias::Comun;
+use controlador::familias::video::cuadro::{Cuadro, Filtro, Mezcla, Rectangulo};
 use controlador::familias::video::*;
 use controlador::modulo::Diario;
-use controlador::pci::Vectores;
+use controlador::pci::{Vectores, dma};
 use controlador::{Causa, Con, Contexto, Fallo, Firmware, espera};
 use pantalla::ddc::{Datos, Tramo};
 use pantalla::edid::Edid;
@@ -25,6 +26,7 @@ use crate::bios;
 use crate::chip::{Chip, Dce, Familia};
 use crate::clientes::Clientes;
 use crate::copias::Tarea;
+use crate::dibujo::{Servicio, Trazado};
 use crate::energia;
 use crate::pm4;
 use crate::ih::Ih;
@@ -64,6 +66,9 @@ struct Paso {
     modo: bool,
 }
 
+/// Cuántas vallas de operaciones 2D se recuerdan.
+const VALLAS_RECORDADAS: usize = 64;
+
 struct Radeon {
     chip: Chip,
     aparato: Aparato,
@@ -84,9 +89,14 @@ struct Radeon {
     vectores: Option<Vectores>,
     motores: Motores,
     pendientes: Vec<Suceso>,
-    /// Sube cada vez que se reinicia el motor de copias: las vallas de antes
-    /// ya no dicen nada.
+    /// Sube cada vez que se reinicia el motor de copias o el gráfico: las
+    /// vallas de antes ya no dicen nada.
     epoca: u64,
+    /// El dibujo del propio módulo: mezclar, escalar y convertir.
+    servicio: Option<Servicio>,
+    /// Las últimas operaciones 2D: su número de valla, la cola y la tanda.
+    vallas: VecDeque<(u32, Cola, u32)>,
+    ultima_valla: u32,
     /// En cada cola, la tanda que no avanza y desde cuándo (ns).
     atascada: [Option<(u32, i64)>; Cola::CUANTAS],
     ausente: bool,
@@ -199,7 +209,14 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
     let de_firmware =
         pantallas.salidas.iter().enumerate().filter_map(|(i, s)| s.activa.clone().map(|a| (i, a))).collect();
 
-    let mut clientes = Clientes::nuevos(chip);
+    let servicio = match Servicio::nuevo(&mut gmc, chip) {
+        Ok(s) => Some(s),
+        Err(f) => {
+            diario.avisar(format!("sin dibujo: {f}"));
+            None
+        }
+    };
+    let mut clientes = Clientes::nuevos(chip, servicio.as_ref().and_then(Servicio::bus_de_incluidos));
     clientes.reponer(&mut gmc)?;
 
     let interrupciones = (|| -> Result<(Ih, Vectores), Fallo> {
@@ -255,6 +272,9 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
         motores,
         pendientes: Vec::new(),
         epoca: 0,
+        servicio,
+        vallas: VecDeque::new(),
+        ultima_valla: 0,
         atascada: [None; Cola::CUANTAS],
         ausente: false,
         dormida: None,
@@ -731,11 +751,18 @@ impl Radeon {
     /// Reinicia la cola colgada y dice cómo quedó.
     fn recuperar(&mut self, cola: Cola) -> String {
         self.recoger_trabajos();
-        for &perdida in self.motores.arrastradas(cola) {
+        let arrastradas = self.motores.arrastradas(cola);
+        for &perdida in arrastradas {
             self.clientes.cola_reiniciada(perdida);
         }
-        if cola == Cola::Copias {
-            self.epoca += 1;
+        // Las operaciones 2D van por la de copias y por la gráfica.
+        if arrastradas.iter().any(|&c| c == Cola::Copias || c == Cola::Grafica) {
+            self.olvidar_vallas();
+        }
+        if arrastradas.contains(&Cola::Grafica) {
+            if let Some(s) = self.servicio.as_mut() {
+                s.olvidar();
+            }
         }
         self.motores.reiniciar(&self.gmc, cola)
     }
@@ -775,9 +802,165 @@ impl Radeon {
         Ok(())
     }
 
-    /// La valla que se da hacia afuera para una tanda de copias.
-    fn valla(&self, numero: u32) -> u64 {
-        self.epoca << 32 | u64::from(numero)
+    fn olvidar_vallas(&mut self) {
+        self.epoca = self.epoca.wrapping_add(1);
+        self.vallas.clear();
+    }
+
+    /// La valla de una operación 2D: la época y un número que solo crece.
+    fn anotar_valla(&mut self, cola: Cola, tanda: u32) -> u64 {
+        self.ultima_valla = self.ultima_valla.wrapping_add(1);
+        if self.vallas.len() >= VALLAS_RECORDADAS {
+            self.vallas.pop_front();
+        }
+        self.vallas.push_back((self.ultima_valla, cola, tanda));
+        self.epoca << 32 | u64::from(self.ultima_valla)
+    }
+
+    /// Espera una tanda; si vence, recupera el motor.
+    fn esperar_tanda(&mut self, cola: Cola, tanda: u32, plazo_us: u64) -> Result<(), Fallo> {
+        if let Err(f) = self.motores.esperar(&self.gmc, cola, tanda, plazo_us) {
+            let hecho = self.recuperar(cola);
+            return Err(Fallo::nuevo(f.causa, format!("{}; {hecho}", f.texto)));
+        }
+        Ok(())
+    }
+
+    /// Las operaciones 2D se hacen en orden aunque cambien de motor: antes de
+    /// mandar a `cola` se espera a la última si fue por otra.
+    fn tras_la_ultima(&mut self, cola: Cola) -> Result<(), Fallo> {
+        match self.vallas.back() {
+            Some(&(_, otra, tanda)) if otra != cola => self.esperar_tanda(otra, tanda, otra.plazo_us()),
+            _ => Ok(()),
+        }
+    }
+
+    /// El búfer como superficie que se puede dibujar o leer.
+    fn superficie_de(&self, id: u32) -> Result<Superficie, Fallo> {
+        let b = self.bufer(id)?;
+        let forma = b.forma.ok_or_else(|| argumento(format!("el búfer {id} no tiene forma de imagen")))?;
+        let formato =
+            forma.formato.pixel().ok_or_else(|| Fallo::no_soportado("operar con ese formato de píxel"))?;
+        Ok(Superficie { direccion: b.bloque.direccion, ancho: forma.ancho, alto: forma.alto, paso: b.paso, formato })
+    }
+
+    /// Mezclar, escalar y convertir: un rectángulo con textura por la cola
+    /// gráfica.
+    fn trazar(&mut self, o: &Operacion2d) -> Result<u64, Fallo> {
+        if self.servicio.is_none() || !self.motores.hay(Cola::Grafica) {
+            return Err(Fallo::no_soportado("mezclar, escalar o convertir sin la cola gráfica en marcha"));
+        }
+        if o.origen == o.destino {
+            return Err(Fallo::no_soportado("mezclar, escalar o convertir un búfer sobre sí mismo"));
+        }
+        let rectangulo = |z: &Zona2d| Rectangulo { x: z.x, y: z.y, ancho: z.ancho, alto: z.alto };
+        let (mut filtro, mut mezcla, mut alfa) = (Filtro::Vecino, Mezcla::Ninguna, 1.0);
+        let hasta = match o.que {
+            Que2d::Escalar { bilineal } => {
+                if bilineal {
+                    filtro = Filtro::Bilineal;
+                }
+                o.hasta
+            }
+            // Las demás van a tamaño original, desde la esquina de `hasta`.
+            _ => Zona2d { x: o.hasta.x, y: o.hasta.y, ancho: o.desde.ancho, alto: o.desde.alto },
+        };
+        if let Que2d::Mezclar { alfa: global } = o.que {
+            mezcla = Mezcla::Premultiplicada;
+            alfa = f32::from(global) / 255.0;
+        }
+        self.zona(o.origen, &o.desde)?;
+        self.zona(o.destino, &hasta)?;
+        if o.desde.ancho == 0 || o.desde.alto == 0 || hasta.ancho == 0 || hasta.alto == 0 {
+            return Err(argumento("una zona vacía"));
+        }
+        let t = Trazado {
+            destino: self.superficie_de(o.destino)?,
+            origen: self.superficie_de(o.origen)?,
+            desde: rectangulo(&o.desde),
+            hasta: rectangulo(&hasta),
+            filtro,
+            mezcla,
+            alfa,
+        };
+        self.tras_la_ultima(Cola::Grafica)?;
+        let Some(s) = self.servicio.as_mut() else {
+            return Err(Fallo::no_soportado("mezclar, escalar o convertir"));
+        };
+        match s.trazar(&self.gmc, &mut self.motores, &t) {
+            Ok(tanda) => Ok(self.anotar_valla(Cola::Grafica, tanda)),
+            Err(f) if f.causa == Causa::PlazoVencido => {
+                let hecho = self.recuperar(Cola::Grafica);
+                Err(Fallo::nuevo(f.causa, format!("{}; {hecho}", f.texto)))
+            }
+            Err(f) => Err(f),
+        }
+    }
+
+    /// Dibuja una superficie sobre otra en memoria del sistema y la compara.
+    fn probar_dibujo(&mut self) -> Result<String, Fallo> {
+        const LADO: u32 = 64;
+        const COLOR: u32 = 0x0033_6699;
+        if self.servicio.is_none() || !self.motores.hay(Cola::Grafica) {
+            return Err(Fallo::no_soportado("no hay cola gráfica en marcha"));
+        }
+        let largo = u64::from(LADO) * u64::from(LADO) * 4;
+        let origen = self.gmc.reservar_sistema(largo)?;
+        let destino = match self.gmc.reservar_sistema(largo) {
+            Ok(d) => d,
+            Err(f) => {
+                self.gmc.soltar(origen)?;
+                return Err(f);
+            }
+        };
+        let resultado = (|| -> Result<String, Fallo> {
+            let (Some(o), Some(d)) = (origen.tramos(), destino.tramos()) else {
+                return Err(Fallo::protocolo("el bloque no es del sistema"));
+            };
+            let palabras = (LADO * LADO) as usize;
+            for n in 0..palabras {
+                o.escribir32(n * 4, COLOR);
+                d.escribir32(n * 4, 0);
+            }
+            dma::publicar();
+            self.gmc.vaciar_hdp();
+            let superficie = |direccion| Superficie {
+                direccion,
+                ancho: LADO,
+                alto: LADO,
+                paso: LADO * 4,
+                formato: FormatoPixel::Xrgb8888,
+            };
+            let entero = Rectangulo { x: 0, y: 0, ancho: LADO, alto: LADO };
+            let t = Trazado {
+                destino: superficie(destino.direccion),
+                origen: superficie(origen.direccion),
+                desde: entero,
+                hasta: entero,
+                filtro: Filtro::Vecino,
+                mezcla: Mezcla::Ninguna,
+                alfa: 1.0,
+            };
+            let s = self.servicio.as_mut().ok_or_else(|| Fallo::protocolo("sin dibujo"))?;
+            let tanda = s.trazar(&self.gmc, &mut self.motores, &t)?;
+            self.motores.esperar(&self.gmc, Cola::Grafica, tanda, Cola::Grafica.plazo_us())?;
+            dma::recoger();
+            for n in 0..palabras {
+                let leido = d.leer32(n * 4) & 0x00ff_ffff;
+                if leido != COLOR {
+                    return Err(Fallo::protocolo(format!("en el píxel {n} llegó {leido:#08x}")));
+                }
+            }
+            Ok(format!("{LADO}×{LADO} con textura, igual píxel a píxel"))
+        })();
+        if resultado.as_ref().is_err_and(|f| f.causa == Causa::PlazoVencido) {
+            // La cola puede seguir usando los bloques: primero se reinicia.
+            let hecho = self.recuperar(Cola::Grafica);
+            self.diario.avisar(hecho);
+        }
+        self.gmc.soltar(origen)?;
+        self.gmc.soltar(destino)?;
+        resultado
     }
 
     fn zona(&self, id: u32, z: &Zona2d) -> Result<(u64, u64), Fallo> {
@@ -1005,7 +1188,10 @@ impl Comun for Radeon {
                 notas.push(format!("FALLO: interrupciones: {f}"));
             }
         }
-        self.epoca += 1;
+        self.olvidar_vallas();
+        if let Some(s) = self.servicio.as_mut() {
+            s.olvidar();
+        }
         self.atascada = [None; Cola::CUANTAS];
         notas.extend(self.motores.encender(&self.gmc));
         for s in &self.pantallas.salidas {
@@ -1043,7 +1229,17 @@ impl ControladorVideo for Radeon {
             variable: salidas && self.pantallas.placa.dce >= Dce::V8,
             bits: 8,
             sonido: salidas,
-            operaciones: if self.motores.hay(Cola::Copias) { operaciones::LLENAR | operaciones::COPIAR } else { 0 },
+            operaciones: {
+                let mut o = 0;
+                if self.motores.hay(Cola::Copias) {
+                    o |= operaciones::LLENAR | operaciones::COPIAR;
+                }
+                if self.servicio.is_some() && self.motores.hay(Cola::Grafica) {
+                    o |= operaciones::MEZCLAR | operaciones::ESCALAR | operaciones::CONVERTIR;
+                }
+                o
+            },
+            dibuja: self.servicio.is_some() && self.motores.hay(Cola::Grafica),
             motores: {
                 let mut m = Vec::new();
                 if self.motores.hay(Cola::Grafica) {
@@ -1427,6 +1623,13 @@ impl ControladorVideo for Radeon {
         self.clientes.ordenar(&mut self.gmc, &mut self.motores, cliente, cola, palabras)
     }
 
+    fn dibujar(&mut self, cliente: u32, cuadro: &Cuadro) -> Result<u64, Fallo> {
+        if !self.motores.hay(Cola::Grafica) {
+            return Err(Fallo::no_soportado("el dibujo sin la cola gráfica en marcha"));
+        }
+        self.clientes.dibujar(&mut self.gmc, &mut self.motores, cliente, cuadro)
+    }
+
     fn estado_trabajo(&mut self, trabajo: u64) -> Result<EstadoTrabajo, Fallo> {
         self.recoger_trabajos();
         self.clientes.estado(trabajo)
@@ -1450,6 +1653,9 @@ impl ControladorVideo for Radeon {
     }
 
     fn operar(&mut self, o: &Operacion2d) -> Result<u64, Fallo> {
+        if matches!(o.que, Que2d::Mezclar { .. } | Que2d::Escalar { .. } | Que2d::Convertir) {
+            return self.trazar(o);
+        }
         let (destino, paso_destino) = self.zona(o.destino, &o.hasta)?;
         let mut tareas = Vec::new();
         match o.que {
@@ -1484,13 +1690,14 @@ impl ControladorVideo for Radeon {
                 }
             }
             Que2d::Mezclar { .. } | Que2d::Escalar { .. } | Que2d::Convertir => {
-                return Err(Fallo::no_soportado("mezclar, escalar o convertir"));
+                return Err(Fallo::protocolo("esa operación va por la cola gráfica"));
             }
         }
+        self.tras_la_ultima(Cola::Copias)?;
         self.gmc.vaciar_hdp();
         let c = self.motores.copias.as_mut().ok_or_else(|| Fallo::no_soportado("las operaciones 2D sin motor de copias"))?;
         match c.hacer(&self.gmc, tareas) {
-            Ok(numero) => Ok(self.valla(numero)),
+            Ok(numero) => Ok(self.anotar_valla(Cola::Copias, numero)),
             Err(f) => {
                 let hecho = self.recuperar(Cola::Copias);
                 Err(Fallo::nuevo(f.causa, format!("{}; {hecho}", f.texto)))
@@ -1505,19 +1712,19 @@ impl ControladorVideo for Radeon {
         if valla >> 32 != self.epoca {
             return Err(Fallo::protocolo("la valla es de antes de reiniciar el motor: la operación pudo no hacerse"));
         }
-        if let Err(f) = self.motores.esperar(&self.gmc, Cola::Copias, valla as u32, plazo_us) {
-            let hecho = self.recuperar(Cola::Copias);
-            return Err(Fallo::nuevo(f.causa, format!("{}; {hecho}", f.texto)));
+        let numero = valla as u32;
+        // Las operaciones terminan en orden: si la valla ya no está recordada,
+        // esperar a la más vieja que la siga la cubre.
+        let desde = |v: &&(u32, Cola, u32)| v.0.wrapping_sub(numero) < u32::MAX / 2;
+        match self.vallas.iter().find(desde) {
+            Some(&(_, cola, tanda)) => self.esperar_tanda(cola, tanda, plazo_us),
+            None => Err(argumento(format!("la valla {valla:#x} no se ha dado"))),
         }
-        Ok(())
     }
 
     fn terminar(&mut self) -> Result<(), Fallo> {
-        match &self.motores.copias {
-            Some(c) => {
-                let valla = self.valla(c.ultima());
-                self.esperar_valla(None, valla, Cola::Copias.plazo_us())
-            }
+        match self.vallas.back() {
+            Some(&(_, cola, tanda)) => self.esperar_tanda(cola, tanda, cola.plazo_us()),
             None => Ok(()),
         }
     }
@@ -1667,10 +1874,7 @@ impl ControladorVideo for Radeon {
                     ("espacio de un programa, cómputo".to_string(), self.probar_espacio(Cola::Computo)),
                 ],
             ),
-            Parte::Dibujo => (
-                "dibujo",
-                alloc::vec![(String::from("disponibilidad"), Err(Fallo::no_soportado("el dibujo en estas gráficas")))],
-            ),
+            Parte::Dibujo => ("dibujo", alloc::vec![(String::from("textura por la cola gráfica"), self.probar_dibujo())]),
         };
         pruebas
             .into_iter()

@@ -18,6 +18,7 @@
 //! | `motores`, `copias`, `gfx`, `computo` | las colas: copias, gráfica y cómputo |
 //! | `anillo`, `pm4` | los anillos de órdenes y sus paquetes |
 //! | `clientes` | los espacios de los programas y sus órdenes |
+//! | `dibujo` | triángulos con sombreadores, para el servicio y los programas |
 //! | `smu` | la carga de microcódigo en Volcanic Islands y Polaris |
 //! | `controlador_video` | lo que ve el servicio |
 
@@ -34,6 +35,7 @@ mod clientes;
 mod computo;
 mod controlador_video;
 mod copias;
+mod dibujo;
 mod energia;
 mod fabrica;
 mod fabrica_datos;

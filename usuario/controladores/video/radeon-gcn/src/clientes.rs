@@ -10,11 +10,13 @@ use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::vec::Vec;
 
+use controlador::familias::video::cuadro::{Cuadro, Zona};
 use controlador::familias::video::{EstadoTrabajo, FIN_CLIENTE, INICIO_CLIENTE};
 use controlador::pci::dma;
 use controlador::{Causa, Fallo};
 
 use crate::chip::{Chip, Familia};
+use crate::dibujo::cuadro::{self, Uso};
 use crate::pm4::{self, Tipo};
 use crate::memoria::{
     Almacen, Bloque, Gmc, PTE_COHERENTE, PTE_EJECUTABLE, PTE_ESCRIBIR, PTE_LEER, PTE_SISTEMA, PTE_VALIDA, VM_CONTEXTOS,
@@ -23,9 +25,11 @@ use crate::memoria::{
 use crate::motores::{Cola, Motores};
 
 const PAGINA: u64 = 4096;
+/// Dónde queda la página de los sombreadores incluidos dentro del espacio.
+const INCLUIDOS_EN: u64 = 0x40_0000;
 /// Dónde quedan las órdenes dentro del espacio: debajo de lo del programa.
 const ORDENES_EN: u64 = 0x80_0000;
-const ORDENES_BYTES: u64 = 64 << 10;
+const ORDENES_BYTES: u64 = 256 << 10;
 /// Lo que puede ocupar un trabajo, en palabras.
 const ORDENES_PALABRAS: u64 = ORDENES_BYTES / 4;
 const DIRECTORIO_BYTES: u64 = VM_PAGINAS / VM_POR_TABLA * 8;
@@ -94,6 +98,9 @@ pub struct Clientes {
     trabajos: BTreeMap<u64, Trabajo>,
     ultimo_cliente: u32,
     ultimo_trabajo: u64,
+    /// La dirección de bus de la página de los sombreadores incluidos; sin ella
+    /// no se dibuja.
+    incluidos: Option<u64>,
 }
 
 /// Revisa las órdenes de copia de un programa: solo nada, copia, relleno y escritura en
@@ -133,8 +140,9 @@ fn revisar_copias(sdma: bool, palabras: &[u32]) -> Result<(), Fallo> {
 }
 
 impl Clientes {
-    pub fn nuevos(chip: Chip) -> Clientes {
-        Clientes { chip, espacios: BTreeMap::new(), trabajos: BTreeMap::new(), ultimo_cliente: 0, ultimo_trabajo: 0 }
+    pub fn nuevos(chip: Chip, incluidos: Option<u64>) -> Clientes {
+        let (espacios, trabajos) = (BTreeMap::new(), BTreeMap::new());
+        Clientes { chip, espacios, trabajos, ultimo_cliente: 0, ultimo_trabajo: 0, incluidos }
     }
 
     fn espacio(&self, cliente: u32) -> Result<&Espacio, Fallo> {
@@ -172,7 +180,13 @@ impl Clientes {
         Ok(())
     }
 
-    fn poner_ordenes(gmc: &mut Gmc, e: &mut Espacio) -> Result<(), Fallo> {
+    /// Mapea en el espacio la zona de órdenes y la página de los incluidos.
+    fn poner_ordenes(gmc: &mut Gmc, e: &mut Espacio, incluidos: Option<u64>) -> Result<(), Fallo> {
+        if let Some(bus) = incluidos {
+            // La leen y la ejecutan; nadie la escribe.
+            let entrada = bus & !(PAGINA - 1) | PTE_VALIDA | PTE_SISTEMA | PTE_COHERENTE | PTE_LEER | PTE_EJECUTABLE;
+            Clientes::entradas(gmc, &e.directorio, &mut e.tablas, INCLUIDOS_EN, 1, |_| entrada)?;
+        }
         let Some(tramos) = e.ordenes.tramos() else {
             return Err(Fallo::protocolo("las órdenes no están en memoria del sistema"));
         };
@@ -216,7 +230,7 @@ impl Clientes {
             ultima: [None; Cola::CUANTAS],
             fallo: None,
         };
-        if let Err(f) = Clientes::poner_ordenes(gmc, &mut e) {
+        if let Err(f) = Clientes::poner_ordenes(gmc, &mut e, self.incluidos) {
             Clientes::soltar(gmc, e)?;
             return Err(f);
         }
@@ -327,9 +341,15 @@ impl Clientes {
         if largo > ORDENES_PALABRAS {
             return Err(argumento(format!("{} palabras: un trabajo lleva hasta {ORDENES_PALABRAS}", palabras.len())));
         }
-        let trabajo = self.ultimo_trabajo + 1;
+        self.apartar(gmc, motores, cliente, largo)?;
+        self.lanzar(gmc, motores, cliente, cola, palabras, largo)
+    }
+
+    /// Deja `palabras` seguidas libres en la zona de órdenes del cliente: si no
+    /// quedan, espera a sus trabajos y empieza de nuevo.
+    fn apartar(&mut self, gmc: &Gmc, motores: &Motores, cliente: u32, palabras: u64) -> Result<(), Fallo> {
         let e = self.espacios.get_mut(&cliente).ok_or_else(|| argumento(format!("no existe el cliente {cliente}")))?;
-        if e.usado + largo > ORDENES_PALABRAS {
+        if e.usado + palabras > ORDENES_PALABRAS {
             for c in Cola::TODAS {
                 if let Some(tanda) = e.ultima[c.numero()] {
                     motores.esperar(gmc, c, tanda, c.plazo_us())?;
@@ -337,6 +357,22 @@ impl Clientes {
             }
             e.usado = 0;
         }
+        Ok(())
+    }
+
+    /// Copia `largo` palabras de órdenes (rellenas) a la zona ya apartada y las
+    /// lanza.
+    fn lanzar(
+        &mut self,
+        gmc: &mut Gmc,
+        motores: &mut Motores,
+        cliente: u32,
+        cola: Cola,
+        palabras: &[u32],
+        largo: u64,
+    ) -> Result<u64, Fallo> {
+        let trabajo = self.ultimo_trabajo + 1;
+        let e = self.espacios.get_mut(&cliente).ok_or_else(|| argumento(format!("no existe el cliente {cliente}")))?;
         let Some(t) = e.ordenes.tramos() else {
             return Err(Fallo::protocolo("las órdenes no están en memoria del sistema"));
         };
@@ -353,6 +389,61 @@ impl Clientes {
         self.ultimo_trabajo = trabajo;
         self.trabajos.insert(trabajo, Trabajo { cliente, cola, tanda, fin: None });
         Ok(trabajo)
+    }
+
+    /// Cada memoria que usa un cuadro tiene que estar entera en un mapa del
+    /// cliente con el permiso que pide.
+    fn comprobar_usos(e: &Espacio, usos: &[Uso]) -> Result<(), Fallo> {
+        for u in usos {
+            let bien = e.mapas.range(..=u.zona.direccion).next_back().is_some_and(|(&desde, m)| {
+                Zona::nueva(desde, m.paginas * PAGINA).contiene(&u.zona)
+                    && (!u.escribe || m.banderas & PTE_ESCRIBIR != 0)
+                    && (!u.ejecuta || m.banderas & PTE_EJECUTABLE != 0)
+            });
+            if !bien {
+                return Err(argumento(format!(
+                    "dibujo: {} ({:#x}, {} bytes) no está entero en un búfer mapeado con ese permiso",
+                    u.que, u.zona.direccion, u.zona.largo
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Dibuja un cuadro en el espacio del cliente, con sus direcciones. Las
+    /// órdenes las arma el módulo: van detrás de las tablas, en la zona que el
+    /// cliente no puede escribir.
+    pub fn dibujar(
+        &mut self,
+        gmc: &mut Gmc,
+        motores: &mut Motores,
+        cliente: u32,
+        dibujo: &Cuadro,
+    ) -> Result<u64, Fallo> {
+        if self.incluidos.is_none() {
+            return Err(Fallo::no_soportado("el dibujo sin la memoria de sus sombreadores"));
+        }
+        let e = self.espacios.get(&cliente).ok_or_else(|| argumento(format!("no existe el cliente {cliente}")))?;
+        Clientes::comprobar_usos(e, &cuadro::usos(dibujo)?)?;
+        // Las tablas van alineadas a 256 bytes, y su dirección se necesita antes
+        // de armar las órdenes: se aparta lo más que puede ocupar un cuadro.
+        const TABLAS: u64 = 64;
+        self.apartar(gmc, motores, cliente, cuadro::PALABRAS_MAXIMAS)?;
+        let e = self.espacios.get_mut(&cliente).ok_or_else(|| argumento(format!("no existe el cliente {cliente}")))?;
+        e.usado = e.usado.next_multiple_of(TABLAS);
+        let tablas_en = ORDENES_EN + e.usado * 4;
+        let armado = cuadro::componer(dibujo, self.chip, INCLUIDOS_EN, tablas_en)?;
+        let largo_de_tablas = (armado.tablas.len() as u64).next_multiple_of(TABLAS);
+        let largo = (armado.ordenes.len() as u64).next_multiple_of(8);
+        let e = self.espacios.get_mut(&cliente).ok_or_else(|| argumento(format!("no existe el cliente {cliente}")))?;
+        let Some(t) = e.ordenes.tramos() else {
+            return Err(Fallo::protocolo("las órdenes no están en memoria del sistema"));
+        };
+        for (n, &palabra) in armado.tablas.iter().enumerate() {
+            t.escribir32((e.usado as usize + n) * 4, palabra);
+        }
+        e.usado += largo_de_tablas;
+        self.lanzar(gmc, motores, cliente, Cola::Grafica, &armado.ordenes, largo)
     }
 
     /// Anota los trabajos que terminaron y los fallos de traducción. Da los
@@ -439,7 +530,7 @@ impl Clientes {
                 }
                 Clientes::escribir_entrada(gmc, &e.directorio, n, tabla.direccion | PTE_VALIDA);
             }
-            Clientes::poner_ordenes(gmc, e)?;
+            Clientes::poner_ordenes(gmc, e, self.incluidos)?;
             for (&direccion, mapa) in &e.mapas {
                 Clientes::entradas(gmc, &e.directorio, &mut e.tablas, direccion, mapa.paginas, |n| mapa.entrada(n))?;
             }

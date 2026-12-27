@@ -14,6 +14,7 @@ pub const ESTADO_LIMPIO: u32 = 0x12;
 pub const CONTROL_DE_CONTEXTO: u32 = 0x28;
 pub const INDICE_DE_TIPO: u32 = 0x2a;
 pub const DIBUJAR_AUTOMATICO: u32 = 0x2d;
+pub const DIBUJAR_INDICES: u32 = 0x27;
 pub const INSTANCIAS: u32 = 0x2f;
 pub const ESCRIBIR_DATOS: u32 = 0x37;
 pub const CORRER_IB: u32 = 0x3f;
