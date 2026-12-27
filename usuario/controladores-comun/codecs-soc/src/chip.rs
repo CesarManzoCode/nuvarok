@@ -88,6 +88,18 @@ pub trait Chip: Send {
     /// Enciende o apaga el camino de un punto.
     fn activar(&mut self, a: &Acceso, punto: usize, si: bool, e: &mut Entorno) -> Result<(), Fallo>;
 
+    /// Si quedó algo para más tarde (un encendido que espera a que corran los
+    /// relojes del enlace): dentro de cuántos milisegundos volver a intentarlo.
+    fn pendiente(&self) -> Option<u64> {
+        None
+    }
+
+    /// Lo intenta otra vez. Un error es que ya no se va a intentar más.
+    fn reintentar(&mut self, a: &Acceso, e: &mut Entorno) -> Result<(), Fallo> {
+        let _ = (a, e);
+        Ok(())
+    }
+
     /// Volumen (0..=100) y silencio; devuelve las décimas de decibelio.
     fn volumen(&mut self, a: &Acceso, punto: usize, volumen: u32, silencio: bool) -> Result<Option<i32>, Fallo>;
 

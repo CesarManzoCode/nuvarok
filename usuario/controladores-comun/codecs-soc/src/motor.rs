@@ -7,7 +7,9 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use biblioteca::interfaz::Paquete;
+use biblioteca::interfaz::{Paquete, modo_espera, senales};
+use biblioteca::manija::Temporizador;
+use biblioteca::tiempo::{Duracion, Instante};
 use controlador::familias::sonido::{
     CodecSonido, Enlace, EnlaceDigital, Modo, Novedad, OrdenCanales, Presencia, Punto, Sentido, TipoEnlace, TipoPunto,
 };
@@ -20,6 +22,8 @@ use crate::chip::{Chip, Clavija, Entorno};
 
 /// El aviso de su interrupción o de sus alertas.
 const AVISO_IRQ: u32 = 0;
+/// El aviso de lo que un chip dejó para más tarde.
+const AVISO_TIEMPO: u32 = 1;
 /// Fallos guardados como mucho.
 const MAX_FALLOS: usize = 16;
 
@@ -41,7 +45,8 @@ pub struct Codec {
     ausente: bool,
     suspendido: bool,
     interrupciones: bool,
-    _avisos: Avisos,
+    avisos: Avisos,
+    reloj: Option<Temporizador>,
 }
 
 impl Codec {
@@ -77,7 +82,8 @@ impl Codec {
             ausente: false,
             suspendido: false,
             interrupciones,
-            _avisos: avisos,
+            avisos,
+            reloj: None,
         };
         c.leer_clavija();
         c.entorno.diario.anotar(format!("{} en {}", c.chip.nombre(), c.acceso.por_donde()));
@@ -88,6 +94,28 @@ impl Codec {
         self.entorno.diario.avisar(texto.clone());
         if self.fallos.len() < MAX_FALLOS {
             self.fallos.push(texto);
+        }
+    }
+
+    /// Arma el aviso de lo que el chip tenga pendiente.
+    fn programar(&mut self) {
+        let Some(ms) = self.chip.pendiente() else { return };
+        if self.reloj.is_none() {
+            match Temporizador::crear() {
+                Ok(t) => self.reloj = Some(t),
+                Err(e) => return self.fallo(format!("sin temporizador: {:?}", e)),
+            }
+        }
+        let Some(reloj) = &self.reloj else { return };
+        self.avisos.cancelar(AVISO_TIEMPO);
+        let armado = reloj
+            .armar(Instante::ahora().mas(Duracion::desde_ms(ms)), 1_000_000)
+            .map_err(|e| format!("{:?}", e))
+            .and_then(|()| {
+                self.avisos.observar(AVISO_TIEMPO, reloj, senales::VENCIDO, modo_espera::UNA_VEZ).map_err(|f| format!("{}", f))
+            });
+        if let Err(e) = armado {
+            self.fallo(format!("armar el temporizador: {}", e));
         }
     }
 
@@ -149,6 +177,7 @@ impl Codec {
             x.enlace = Some(*enlace);
             x.decimas = d;
         }
+        self.programar();
         Ok(())
     }
 
@@ -336,7 +365,17 @@ impl CodecSonido for Codec {
     }
 
     fn atender(&mut self, numero: u32, _paquete: &Paquete) -> Vec<Novedad> {
-        if numero != AVISO_IRQ || self.suspendido {
+        if self.suspendido {
+            return Vec::new();
+        }
+        if numero == AVISO_TIEMPO {
+            if let Err(f) = self.chip.reintentar(&self.acceso, &mut self.entorno) {
+                self.fallo(format!("{}", f));
+            }
+            self.programar();
+            return Vec::new();
+        }
+        if numero != AVISO_IRQ {
             return Vec::new();
         }
         if let Err(f) = self.chip.atender_interrupcion(&self.acceso, &mut self.entorno) {

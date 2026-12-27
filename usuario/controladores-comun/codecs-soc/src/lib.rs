@@ -99,6 +99,8 @@ pub fn hay_acpi(id: &str) -> bool {
     catalogo::por_acpi(id, false, 0).is_some()
 }
 
+mod acf;
+mod aw88399;
 mod catalogo;
 mod cs42l42;
 mod cirrus_amp;

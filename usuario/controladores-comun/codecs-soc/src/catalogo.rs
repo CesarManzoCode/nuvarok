@@ -4,6 +4,7 @@ use alloc::boxed::Box;
 
 use crate::Reconocido;
 use crate::acceso::{Forma, Paginas};
+use crate::aw88399::Aw88399;
 use crate::chip::Chip;
 use crate::cirrus_amp::Cs35l56;
 use crate::cs42l42;
@@ -64,6 +65,7 @@ pub(crate) fn por_acpi(id: &str, _spi: bool, _direccion: u16) -> Option<Reconoci
         "10EC5640" | "INT33CA" => tabla(Forma::de(1, 2), &rt5640::RT5640),
         "10EC5645" => tabla(Forma::de(1, 2), &rt5645::RT5645),
         "10EC5650" => tabla(Forma::de(1, 2), &rt5645::RT5650),
+        "AWDZ8399" => chip(Forma::de(1, 2), Aw88399::nuevo()),
         "10134242" => Reconocido::de(PAGINADO, Box::new(PorTabla::nuevo(&cs42l42::CS42L42))),
         "CSC355C" => chip(CIRRUS, Cs35l56::nuevo(false)),
         "CSC356C" => chip(CIRRUS, Cs35l56::nuevo(true)),
