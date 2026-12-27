@@ -28,7 +28,7 @@ controlador::modulo! {
         Regla::acpi("INT3474"), Regla::acpi("INT33BE"), Regla::acpi("OVTI5693"), Regla::acpi("INT347A"),
         Regla::acpi("OVTID858"), Regla::acpi("INT3479"), Regla::acpi("OVTI5675"), Regla::acpi("OVTI9734"),
         Regla::acpi("OVTI01A0"), Regla::acpi("OVTI01AB"), Regla::acpi("OVTI02C1"), Regla::acpi("OVTI02E1"),
-        Regla::acpi("OVTI08F4"), Regla::acpi("INT347E"), Regla::acpi("OVTI2680"), Regla::acpi("INT3537"),
+        Regla::acpi("OVTI08F4"), Regla::acpi("OVTI08D1"), Regla::acpi("INT347E"), Regla::acpi("OVTI2680"), Regla::acpi("INT3537"),
         Regla::acpi("INT3478"), Regla::acpi("SONY258A"), Regla::acpi("SONY319A"), Regla::acpi("SONY355A"),
     ],
     firmware: &[],

@@ -5,7 +5,7 @@
 use controlador::familias::camara::OrdenBayer;
 
 use crate::tablas::*;
-use crate::{Campo, Curva, Ganancia, Modelo, Modo, Paginas, Tabla};
+use crate::{Campo, Curva, Ganancia, Modelo, Modo, Paginas, Propio, Tabla};
 
 const TRANSMITIR: Tabla = &[(0x0100, 0x01)];
 const PARAR: Tabla = &[(0x0100, 0x00)];
@@ -58,6 +58,7 @@ static OV2740: Modelo = Modelo {
     margen: 8,
     minima: 4,
     paginas: None,
+    propio: None,
 };
 
 // ----- OV5693 -----
@@ -91,6 +92,7 @@ static OV5693: Modelo = Modelo {
     margen: 8,
     minima: 1,
     paginas: None,
+    propio: None,
 };
 
 // ----- OV8865 -----
@@ -171,6 +173,7 @@ static OV8865: Modelo = Modelo {
     margen: 8,
     minima: 2,
     paginas: None,
+    propio: None,
 };
 
 // ----- OV13858 -----
@@ -195,6 +198,7 @@ static OV13858: Modelo = Modelo {
     margen: 8,
     minima: 4,
     paginas: None,
+    propio: None,
 };
 
 // ----- OV5670 -----
@@ -222,6 +226,7 @@ static OV5670: Modelo = Modelo {
     margen: 8,
     minima: 4,
     paginas: None,
+    propio: None,
 };
 
 // ----- OV5675 -----
@@ -246,6 +251,7 @@ static OV5675: Modelo = Modelo {
     margen: 4,
     minima: 4,
     paginas: None,
+    propio: None,
 };
 
 // ----- OV9734 -----
@@ -267,6 +273,7 @@ static OV9734: Modelo = Modelo {
     margen: 4,
     minima: 4,
     paginas: None,
+    propio: None,
 };
 
 // ----- OV01A10 y su gemelo sin color, OV01A1B -----
@@ -299,6 +306,7 @@ const fn ov01a10(nombre: &'static str, hids: &'static [&'static str], orden: Ord
         margen: 8,
         minima: 4,
         paginas: None,
+        propio: None,
     }
 }
 
@@ -334,6 +342,7 @@ static OV02C10: Modelo = Modelo {
     margen: 8,
     minima: 4,
     paginas: None,
+    propio: None,
 };
 
 // ----- OV02E10 -----
@@ -355,6 +364,7 @@ static OV02E10: Modelo = Modelo {
     margen: 2,
     minima: 1,
     paginas: Some(Paginas { registro: 0xfd, control: 1, retener: 0xe7 }),
+    propio: None,
 };
 
 // ----- OV08X40 -----
@@ -378,6 +388,45 @@ static OV08X40: Modelo = Modelo {
     margen: 8,
     minima: 4,
     paginas: None,
+    propio: None,
+};
+
+// ----- OV08D10 -----
+
+static OV08D10_PROPIO: Propio = Propio {
+    // Reinicio por programa.
+    secuencia: &[(0xfd, 0x00, 0), (0x20, 0x0e, 3_000), (0x20, 0x0b, 0)],
+    un_byte: true,
+    cuadro_en_blanco: true,
+    exposicion: Some((0x37, 66 * 36_000)),
+    confirma_despues: true,
+};
+
+const OV08D10_MODOS: &[Modo] = &[
+    modo(3280, 2460, 2, 720_000_000, 1840, 2504, 144_000_000, &[ov08d10::ENLACE_720, ov08d10::M3280]),
+    modo(3264, 2448, 2, 720_000_000, 1840, 2504, 144_000_000, &[ov08d10::ENLACE_720, ov08d10::M3264]),
+    modo(1632, 1224, 2, 360_000_000, 1912, 3736, 144_000_000, &[ov08d10::ENLACE_360, ov08d10::M1632]),
+];
+
+static OV08D10: Modelo = Modelo {
+    nombre: "OV08D10",
+    hids: &["OVTI08D1"],
+    direccion: 1,
+    valor: 1,
+    orden: OrdenBayer::Bggr,
+    identidad: (0x00, 2, 0x5608),
+    reinicio: None,
+    modos: OV08D10_MODOS,
+    transmitir: &[(0xfd, 0x00), (0xa0, 0x01), (0xfd, 0x01)],
+    parar: &[(0xfd, 0x00), (0xa0, 0x00), (0xfd, 0x01)],
+    exposicion: campo(0x02, 3, 0),
+    // El registro lleva la ganancia en dieciseisavos.
+    ganancia: Some(Ganancia { campo: campo(0x24, 1, 0), otros: &[], curva: Curva::Lineal(16), minimo: 16, maximo: 255 }),
+    vts: campo(0x05, 2, 0),
+    margen: 6,
+    minima: 6,
+    paginas: Some(Paginas { registro: 0xfd, control: 1, retener: 0x01 }),
+    propio: Some(&OV08D10_PROPIO),
 };
 
 // ----- OV7251 (infrarrojo) -----
@@ -405,6 +454,7 @@ static OV7251: Modelo = Modelo {
     margen: 20,
     minima: 1,
     paginas: None,
+    propio: None,
 };
 
 // ----- OV2680 -----
@@ -447,6 +497,7 @@ static OV2680: Modelo = Modelo {
     margen: 8,
     minima: 1,
     paginas: None,
+    propio: None,
 };
 
 // ----- HI556 -----
@@ -472,6 +523,7 @@ static HI556: Modelo = Modelo {
     margen: 2,
     minima: 6,
     paginas: None,
+    propio: None,
 };
 
 // ----- Sony -----
@@ -500,6 +552,7 @@ static IMX208: Modelo = Modelo {
     margen: 8,
     minima: 4,
     paginas: None,
+    propio: None,
 };
 
 /// El reloj del enlace queda continuo.
@@ -535,6 +588,7 @@ static IMX258: Modelo = Modelo {
     margen: 10,
     minima: 4,
     paginas: None,
+    propio: None,
 };
 
 /// Ganancia digital global.
@@ -561,6 +615,7 @@ static IMX319: Modelo = Modelo {
     margen: 18,
     minima: 1,
     paginas: None,
+    propio: None,
 };
 
 /// El reloj de entrada, la ganancia digital global y sin espejos.
@@ -615,12 +670,13 @@ static IMX355: Modelo = Modelo {
     margen: 10,
     minima: 1,
     paginas: None,
+    propio: None,
 };
 
 /// Todos los que se saben gobernar.
 pub static MODELOS: &[&Modelo] = &[
     &OV2740, &OV5693, &OV8865, &OV13858, &OV5670, &OV5675, &OV9734, &OV01A10, &OV01A1B, &OV02C10,
-    &OV02E10, &OV08X40, &OV7251, &OV2680, &HI556, &IMX208, &IMX258, &IMX319, &IMX355,
+    &OV02E10, &OV08D10, &OV08X40, &OV7251, &OV2680, &HI556, &IMX208, &IMX258, &IMX319, &IMX355,
 ];
 
 /// El modelo de un identificador de ACPI.

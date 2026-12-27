@@ -78,6 +78,21 @@ pub struct Ganancia {
     pub maximo: u32,
 }
 
+/// Lo que pide un sensor que no se gobierna como los demás.
+pub struct Propio {
+    /// Antes de las tablas: registro, valor y microsegundos de espera.
+    pub secuencia: &'static [(u16, u8, u64)],
+    /// Un registro por transacción: la dirección no avanza sola.
+    pub un_byte: bool,
+    /// El campo del cuadro guarda las líneas en blanco (cuadro menos alto).
+    pub cuadro_en_blanco: bool,
+    /// La exposición no se escribe en líneas sino en partes de `total / largo` por
+    /// cuadro útil, con el largo leído de este registro: (registro, total).
+    pub exposicion: Option<(u16, u32)>,
+    /// El registro de retención confirma después de escribir, no retiene antes.
+    pub confirma_despues: bool,
+}
+
 /// Los sensores con registros de 8 bits repartidos en páginas.
 pub struct Paginas {
     pub registro: u16,
@@ -109,6 +124,7 @@ pub struct Modelo {
     pub margen: u32,
     pub minima: u32,
     pub paginas: Option<Paginas>,
+    pub propio: Option<&'static Propio>,
 }
 
 /// Lo que se sabe del sensor por la placa, no por el sensor.
@@ -219,6 +235,34 @@ impl SensorI2c {
         Ok(u32::from_be_bytes(dato))
     }
 
+    fn un_byte(&self) -> bool {
+        self.modelo.propio.is_some_and(|p| p.un_byte)
+    }
+
+    /// Un valor de varios bytes, de una vez o registro por registro.
+    fn escribir_valor(&mut self, registro: u16, valor: u32, bytes: u8) -> Result<(), Fallo> {
+        if !self.un_byte() {
+            return self.escribir(registro, valor, bytes);
+        }
+        let n = bytes.clamp(1, 4);
+        for i in 0..n {
+            let byte = valor >> (8 * u32::from(n - 1 - i));
+            self.escribir(registro.wrapping_add(u16::from(i)), byte & 0xff, 1)?;
+        }
+        Ok(())
+    }
+
+    fn leer_valor(&mut self, registro: u16, bytes: u8) -> Result<u32, Fallo> {
+        if !self.un_byte() {
+            return self.leer(registro, bytes);
+        }
+        let mut valor = 0;
+        for i in 0..bytes.clamp(1, 4) {
+            valor = valor << 8 | self.leer(registro.wrapping_add(u16::from(i)), 1)?;
+        }
+        Ok(valor)
+    }
+
     fn tabla(&mut self, tabla: Tabla) -> Result<(), Fallo> {
         let bytes = self.modelo.valor;
         for &(registro, valor) in tabla {
@@ -229,17 +273,21 @@ impl SensorI2c {
 
     fn campo(&mut self, campo: &Campo, valor: u32) -> Result<(), Fallo> {
         let v = valor.checked_shl(u32::from(campo.corrimiento)).unwrap_or(u32::MAX);
-        self.escribir(campo.registro, v, campo.bytes)
+        self.escribir_valor(campo.registro, v, campo.bytes)
     }
 
     /// Lo que rodea a un cambio de controles en los sensores con páginas.
     fn retener(&mut self, si: bool) -> Result<(), Fallo> {
         let Some(p) = &self.modelo.paginas else { return Ok(()) };
         let (registro, pagina, retener) = (p.registro, p.control, p.retener);
+        let despues = self.modelo.propio.is_some_and(|p| p.confirma_despues);
         if si {
             self.escribir(registro, u32::from(pagina), 1)?;
+            if despues {
+                return Ok(());
+            }
         }
-        self.escribir(retener, u32::from(si), 1)
+        self.escribir(retener, u32::from(si || despues), 1)
     }
 
     fn modo(&self) -> Result<&'static Modo, Fallo> {
@@ -283,7 +331,16 @@ impl SensorI2c {
 
     fn aplicar_exposicion(&mut self) -> Result<(), Fallo> {
         let m = self.modelo;
-        let lineas = self.exposicion.clamp(m.minima, self.maxima(self.modo()?));
+        let modo = self.modo()?;
+        let mut lineas = self.exposicion.clamp(m.minima, self.maxima(modo));
+        if let Some((registro, total)) = m.propio.and_then(|p| p.exposicion) {
+            let largo = self.leer_valor(registro, 2)?;
+            if largo == 0 {
+                return Err(Fallo::protocolo(format!("{}: dice que su línea mide 0", m.nombre)));
+            }
+            let cuadro = u64::from(modo.vts.saturating_sub(m.margen).max(1));
+            lineas = u32::try_from(u64::from(lineas) * u64::from(total / largo) / cuadro).unwrap_or(u32::MAX);
+        }
         self.campo(&m.exposicion, lineas)
     }
 
@@ -304,6 +361,10 @@ impl SensorI2c {
             self.escribir(registro, 1, 1)?;
             espera::pausa_us(espera_us);
         }
+        for &(registro, valor, espera_us) in m.propio.map_or(&[][..], |p| p.secuencia) {
+            self.escribir(registro, u32::from(valor), 1)?;
+            espera::pausa_us(espera_us);
+        }
         for &t in modo.tablas {
             self.tabla(t)?;
         }
@@ -312,7 +373,8 @@ impl SensorI2c {
             self.escribir(registro, u32::from(antes & !mascara | valor & mascara), 1)?;
         }
         self.retener(true)?;
-        self.campo(&m.vts, modo.vts)?;
+        let en_blanco = m.propio.is_some_and(|p| p.cuadro_en_blanco);
+        self.campo(&m.vts, if en_blanco { modo.vts.saturating_sub(modo.alto) } else { modo.vts })?;
         self.aplicar_exposicion()?;
         self.aplicar_ganancia()?;
         self.retener(false)
@@ -359,7 +421,7 @@ impl Sensor for SensorI2c {
             self.escribir(registro, 0, 1)?;
         }
         let (registro, bytes, esperado) = self.modelo.identidad;
-        let leido = self.leer(registro, bytes)?;
+        let leido = self.leer_valor(registro, bytes)?;
         if leido != esperado {
             return Err(Fallo::protocolo(format!(
                 "{} en {}: se identifica como {:#x} y se esperaba {:#x}",
