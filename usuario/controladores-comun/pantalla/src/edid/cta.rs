@@ -8,6 +8,7 @@ use alloc::vec::Vec;
 
 const OUI_HDMI: u32 = 0x00_0c03;
 const OUI_HDMI_FORUM: u32 = 0xc4_5dd8;
+const OUI_AMD: u32 = 0x00_001a;
 
 const BLOQUE_AUDIO: u8 = 1;
 const BLOQUE_VIDEO: u8 = 2;
@@ -80,6 +81,8 @@ pub struct Cta {
     pub hdmi_forum: Option<HdmiForum>,
     pub colorimetria: Option<Colorimetria>,
     pub hdr: Option<Hdr>,
+    /// Las frecuencias entre las que se mueve por HDMI (bloque de AMD), en Hz.
+    pub freesync: Option<(u8, u8)>,
     pub capacidad_video: Option<u8>,
     /// Qué VIC de la lista admiten además 4:2:0 (vacío: todos).
     pub mapa_420: Option<Vec<u8>>,
@@ -165,6 +168,12 @@ pub(super) fn bloques_de_datos(e: &mut Edid, mut resto: &[u8]) {
                 match oui {
                     OUI_HDMI => hdmi(e, &datos[3..]),
                     OUI_HDMI_FORUM => foro(e, &datos[3..]),
+                    // La versión en dos bytes, la mínima y la máxima.
+                    OUI_AMD => {
+                        if let Some(&[minima, maxima]) = datos.get(5..7) {
+                            e.cta.freesync = (minima > 0 && maxima > minima).then_some((minima, maxima));
+                        }
+                    }
                     _ => {}
                 }
             }

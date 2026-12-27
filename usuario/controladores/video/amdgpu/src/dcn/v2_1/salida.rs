@@ -13,6 +13,7 @@ use super::relojes;
 use crate::atom::{AccionCodificador, AccionTransmisor, Atom, Codificador, ModoSenal, RelojPixel, TipoConector, Transmisor};
 use pantalla::edid::Edid;
 use pantalla::infoframe;
+use controlador::familias::video::{Codificacion, Colorimetria, MetadatosHdr};
 use crate::interfaz::{Falla, Modo, R};
 
 /// Por encima de este reloj HDMI va aleatorizado y con el reloj a un cuarto.
@@ -38,6 +39,21 @@ pub struct Fase {
     periodo_ns: u64,
 }
 
+/// Cómo van los colores por el cable, siempre en RGB.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Colores {
+    /// Bits por color: 8, 10 o 12; 0, los que convenga.
+    pub bits: u8,
+    pub colorimetria: Colorimetria,
+    pub hdr: Option<MetadatosHdr>,
+}
+
+impl Default for Colores {
+    fn default() -> Colores {
+        Colores { bits: 8, colorimetria: Colorimetria::Normal, hdr: None }
+    }
+}
+
 /// Los bloques y la señal de una salida.
 #[derive(Clone, Debug)]
 pub struct Camino {
@@ -51,6 +67,7 @@ pub struct Camino {
     /// Es DisplayPort; el enlace se conoce al entrenarlo.
     pub dp: bool,
     pub enlace: Option<Enlace>,
+    pub colores: Colores,
 }
 
 impl Camino {
@@ -61,6 +78,23 @@ impl Camino {
             _ => ModoSenal::Dvi,
         }
     }
+
+    /// El reloj del cable: en HDMI sube con los bits por color; en DisplayPort
+    /// y DVI se cuenta el de píxel.
+    pub fn simbolo_khz(&self) -> u32 {
+        let reloj = self.modo.reloj_khz;
+        if self.senal() == ModoSenal::Hdmi { con_color(reloj, self.colores.bits) } else { reloj }
+    }
+
+    /// HDMI 2.0: aleatorizado y con el reloj a un cuarto.
+    fn rapido(&self) -> bool {
+        self.senal() == ModoSenal::Hdmi && self.simbolo_khz() > HDMI_RAPIDO_KHZ
+    }
+}
+
+/// El reloj TMDS de un reloj de píxel con esos bits por color.
+pub fn con_color(reloj_khz: u32, bits: u8) -> u32 {
+    (u64::from(reloj_khz) * u64::from(bits.max(8)) / 8).min(u64::from(u32::MAX)) as u32
 }
 
 fn otg(r: u32, i: usize) -> u32 {
@@ -206,6 +240,46 @@ pub fn sincronia(p: Puerto, i: usize, t: &Tiempos, s: &Sincronia) {
     p.c(inst(VTG_CONTROL, 1, i), 0x7fff | 0x7fff << 16, s.fp2 | t.v_borrado << 16);
 }
 
+/// Frecuencia variable: cada cuadro dura hasta que llega una imagen nueva, y
+/// como mucho `maximo` líneas. `None` vuelve a la del modo.
+pub fn variable(p: Puerto, i: usize, t: &Tiempos, maximo: Option<u32>) {
+    let o = |r| otg(r, i);
+    let tope = maximo.unwrap_or(t.v_total).max(t.v_total) - 1;
+    p.e(o(OTG_V_TOTAL_MIN), t.v_total - 1);
+    p.e(o(OTG_V_TOTAL_MAX), tope);
+    if let Some(paro) = p.g.propio(|x| x.paro_v) {
+        p.ex(paro, 0, i, tope);
+    }
+    if maximo.is_none() {
+        p.e(o(OTG_V_TOTAL_CONTROL), 0);
+        p.e(o(OTG_DISPARO), 0);
+        return;
+    }
+    // El disparo A, que se da a mano, acaba el blanqueo.
+    p.c(o(OTG_V_TOTAL_CONTROL), 0xffff << 16 | 1 << 7 | 1 << 4 | 3, 1 << 17 | 3);
+    p.e(o(OTG_DISPARO), 21 | (i as u32) << 5 | 1 << 16 | 1 << 31);
+}
+
+/// Con frecuencia variable: la imagen nueva ya está puesta y puede entrar.
+pub fn disparar(p: Puerto, i: usize) {
+    p.e(otg(OTG_DISPARO_A_MANO, i), 1);
+}
+
+/// Dice por el cable HDMI, en el paquete del fabricante, entre qué
+/// frecuencias se mueve la imagen; `None` lo deja como estaba.
+pub fn anunciar_variable(p: Puerto, fe: usize, rango: Option<(u32, u32)>) -> R<()> {
+    let Some((minimo, maximo)) = rango else {
+        return paquete(p, fe, 2, Some(&infoframe::spd("Nuvarok", "Radeon")));
+    };
+    let mut b = [0u8; 32];
+    // Admitida, encendida y en uso.
+    let datos = [0x1a, 0, 0, 0, 0, 7, minimo.min(255) as u8, maximo.min(255) as u8];
+    b[..3].copy_from_slice(&[0x83, 1, datos.len() as u8]);
+    b[4..12].copy_from_slice(&datos);
+    b[3] = b.iter().fold(0u8, |s, x| s.wrapping_sub(*x));
+    paquete(p, fe, 2, Some(&b))
+}
+
 /// Tapa la imagen con negro (o la destapa) sin tocar lo que hay detrás.
 pub fn negro(p: Puerto, opp: usize, si: bool, m: &Modo) {
     let o = |r| inst(r, PASO_OPP, opp);
@@ -218,12 +292,18 @@ pub fn negro(p: Puerto, opp: usize, si: bool, m: &Modo) {
     p.e(o(DPG_CONTROL), if si { DPG_NEGRO } else { 0 });
 }
 
-fn ajuste_final(p: Puerto, opp: usize) {
+fn ajuste_final(p: Puerto, opp: usize, bits: u8) {
     let o = |r| inst(r, PASO_OPP, opp);
     p.e(o(FMT_EXPANSION), 0);
     p.e(o(FMT_CONTROL), 0);
-    // Se trama a 8 bits por color: esconde los escalones de la gama y los 10 bits.
-    p.e(o(FMT_BITS), 1 << 8 | 1 << 11 | 1 << 14 | 1 << 15);
+    // Se trama a los bits del cable: esconde los escalones de la gama y los
+    // bits que sobran. Por dentro van 12, y entonces no hay qué tramar.
+    let tramado = |hondo: u32| 1 << 8 | hondo << 11 | 1 << 14 | 1 << 15;
+    p.e(o(FMT_BITS), match bits {
+        12 => 0,
+        10 => tramado(2),
+        _ => tramado(1),
+    });
     p.e(o(FMT_LIMITE), 0);
     let s = |r| inst(r, PASO_MPC_SALIDA, opp);
     p.e(s(MPC_DENORM), 0xfff << 12 | 2 << 24);
@@ -265,19 +345,21 @@ fn paquete(p: Puerto, fe: usize, n: u32, bytes: Option<&[u8; 32]>) -> R<()> {
 
 fn atributos_hdmi(p: Puerto, c: &Camino, edid: Option<&Edid>) -> R<()> {
     let d = |r| inst(r, PASO_DIG, c.fe);
-    let rapido = c.modo.reloj_khz > HDMI_RAPIDO_KHZ;
+    let rapido = c.rapido();
+    let hondo = u32::from(c.colores.bits.saturating_sub(8) / 2);
     p.c(d(HDMI_DB), 1 << 12, 1 << 12);
     p.c(
         d(HDMI_CONTROL),
         0x1f | 1 << 24 | 3 << 28,
-        1 | u32::from(rapido) << 1 | u32::from(rapido) << 2 | 1 << 3 | 1 << 4,
+        1 | u32::from(rapido) << 1 | u32::from(rapido) << 2 | 1 << 3 | 1 << 4 | u32::from(hondo != 0) << 24 | hondo << 28,
     );
     p.c(d(HDMI_VBI), 1 | HDMI_GC_ENVIAR | 1 << 5 | 1 << 12, 1 | HDMI_GC_ENVIAR | 1 << 5);
-    paquete(p, c.fe, 0, Some(&infoframe::avi(&c.modo, edid)))?;
+    paquete(p, c.fe, 0, Some(&infoframe::avi_con(&c.modo, edid, Codificacion::Rgb, c.colores.colorimetria)))?;
     // Solo los modos 4K de HDMI 1.4 necesitan el paquete de fabricante.
     let propio = infoframe::vendor_hdmi(&c.modo);
     paquete(p, c.fe, 1, (infoframe::vic_hdmi(&c.modo) != 0).then_some(&propio))?;
-    paquete(p, c.fe, 2, Some(&infoframe::spd("Nuvarok", "Radeon")))
+    paquete(p, c.fe, 2, Some(&infoframe::spd("Nuvarok", "Radeon")))?;
+    paquete(p, c.fe, 3, c.colores.hdr.map(|m| infoframe::hdr(Some(&m))).as_ref())
 }
 
 fn preparar_flujo(p: Puerto, atom: &mut Atom, c: &Camino) -> R<()> {
@@ -289,7 +371,7 @@ fn preparar_flujo(p: Puerto, atom: &mut Atom, c: &Camino) -> R<()> {
             senal: c.senal(),
             carriles: c.enlace.map_or(4, |e| e.carriles),
             reloj_pixel_khz: c.modo.reloj_khz,
-            bits_por_color: 8,
+            bits_por_color: c.colores.bits,
             dp_270mhz: c.enlace.map_or(0, |e| e.velocidad),
         },
     )
@@ -304,7 +386,7 @@ fn transmisor_tmds(p: Puerto, atom: &mut Atom, c: &Camino, accion: AccionTransmi
             accion,
             modo_o_ajuste: c.senal() as u8,
             carriles: 4,
-            reloj_simbolo_khz: c.modo.reloj_khz,
+            reloj_simbolo_khz: c.simbolo_khz(),
             hpd: k.presencia.map_or(0, |h| h as u8 + 1),
             digs: 0,
             conector: k.objeto,
@@ -333,16 +415,19 @@ pub fn encender_tiempos(p: Puerto, atom: &mut Atom, c: &Camino, t: &Tiempos, s: 
         atom.reloj_pixel(
             p.regs,
             &RelojPixel {
-                reloj_100hz: c.modo.reloj_khz * 10,
+                reloj_100hz: c.simbolo_khz().saturating_mul(10),
                 // Los PLL de los transmisores se cuentan desde 20; 0xff es el divisor de DP.
                 pll: if c.dp { 0xff } else { 20 + c.conexion.fisico as u8 },
                 codificador: c.conexion.codificador,
                 senal: c.senal(),
                 banderas: 0,
                 crtc: i as u8,
-                color_profundo: 0,
+                color_profundo: if c.senal() == ModoSenal::Hdmi { c.colores.bits.saturating_sub(8) / 2 } else { 0 },
             },
         )?;
+        if !c.dp {
+            flujo::color_profundo(p, c.conexion.fisico, if c.hdmi { c.colores.bits } else { 8 });
+        }
     }
     if c.dp {
         flujo::reloj_dp(p, i, c.modo.reloj_khz)?;
@@ -354,7 +439,7 @@ pub fn encender_tiempos(p: Puerto, atom: &mut Atom, c: &Camino, t: &Tiempos, s: 
     p.c(inst(OPP_RELOJ, PASO_OPP, c.opp), 1, 1);
     p.c(inst(OPPBUF, PASO_OPP, c.opp), 0x3fff, c.modo.ancho);
     negro(p, c.opp, true, &c.modo);
-    ajuste_final(p, c.opp);
+    ajuste_final(p, c.opp, c.colores.bits);
     p.c(inst(VTG_CONTROL, 1, i), VTG_ENCENDIDO, VTG_ENCENDIDO);
     p.c(otg(OTG_CONTROL, i), 3 << 8 | OTG_ENCENDIDO, 3 << 8 | OTG_ENCENDIDO);
     // En TMDS el reloj de píxel sale del transmisor, que aún está apagado: los
@@ -368,18 +453,18 @@ pub fn encender_senal(p: Puerto, atom: &mut Atom, c: &mut Camino, t: &Tiempos, e
     let fe_reg = inst(DIG_FE, PASO_DIG, fe);
     if c.dp {
         conectar(p, c);
-        c.enlace = Some(dp::entrenar(p, atom, &c.conexion, c.modo.reloj_khz)?);
+        c.enlace = Some(dp::entrenar(p, atom, &c.conexion, c.modo.reloj_khz, c.colores.bits)?);
         conectar(p, c);
         flujo::abrir(p, c)?;
         preparar_flujo(p, atom, c)?;
         p.c(fe_reg, 7, c.otg as u32);
-        dp::describir(p, fe, t, c.modo.h_positivo, c.modo.v_positivo);
-        return Ok(());
+        dp::describir(p, fe, t, c.modo.h_positivo, c.modo.v_positivo, &c.colores);
+        return dp::paquetes(p, fe, &c.colores);
     }
-    let rapido = c.modo.reloj_khz > HDMI_RAPIDO_KHZ;
+    let rapido = c.rapido();
     // El monitor debe saber cómo viene la señal antes de recibirla.
     if c.hdmi && !c.conexion.scdc(p, rapido)? && rapido {
-        return Err(falla!("el monitor no tiene el control de HDMI 2.0 y {} kHz lo exige", c.modo.reloj_khz));
+        return Err(falla!("el monitor no tiene el control de HDMI 2.0 y {} kHz lo exige", c.simbolo_khz()));
     }
     flujo::abrir(p, c)?;
     preparar_flujo(p, atom, c)?;
@@ -396,7 +481,7 @@ pub fn encender_senal(p: Puerto, atom: &mut Atom, c: &mut Camino, t: &Tiempos, e
     conectar(p, c);
     // Hay firmware de energía que no conoce este aviso y sube el voltaje solo;
     // si de verdad faltara, el transmisor no engancha y `verificar` lo dice.
-    let _ = relojes::voltaje_enlace(p, c.modo.reloj_khz);
+    let _ = relojes::voltaje_enlace(p, c.simbolo_khz());
     transmisor_tmds(p, atom, c, AccionTransmisor::Encender)?;
     p.c(inst(DIG_PATRON_RELOJ, PASO_DIG, fisico), 0x3ff, 0x1f);
     // Encender el transmisor lo separa del codificador y puede cambiarle el
@@ -444,7 +529,7 @@ pub fn apagar(p: Puerto, atom: &mut Atom, c: &Camino) -> R<()> {
     };
     if c.dp {
         anotar(dp::callar(p, c.fe));
-    } else if c.hdmi && c.modo.reloj_khz > HDMI_RAPIDO_KHZ {
+    } else if c.rapido() {
         // El monitor vuelve a esperar señal normal, que es la que da el firmware.
         anotar(c.conexion.scdc(p, false).map(drop));
     }
@@ -507,8 +592,8 @@ pub fn verificar(p: Puerto, c: &Camino) -> R<()> {
     }
     if let Some(e) = &c.enlace {
         dp::sano(p, &c.conexion, e)?;
-    } else if c.hdmi && c.modo.reloj_khz > HDMI_RAPIDO_KHZ && !c.conexion.scdc_aleatorio(p)? {
-        return Err(falla!("el monitor no reconoce la señal aleatorizada a {} kHz", c.modo.reloj_khz));
+    } else if c.rapido() && !c.conexion.scdc_aleatorio(p)? {
+        return Err(falla!("el monitor no reconoce la señal aleatorizada a {} kHz", c.simbolo_khz()));
     }
     Ok(())
 }

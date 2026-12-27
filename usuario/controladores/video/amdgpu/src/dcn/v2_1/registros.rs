@@ -330,6 +330,9 @@ pub const OTG_V_BORRADO: u32 = 0x1b36;
 pub const OTG_V_SINC: u32 = 0x1b37;
 pub const OTG_V_SINC_POL: u32 = 0x1b38;
 pub const OTG_CONTROL: u32 = 0x1b41;
+/// El disparo A: de dónde sale y cómo se da a mano.
+pub const OTG_DISPARO: u32 = 0x1b39;
+pub const OTG_DISPARO_A_MANO: u32 = 0x1b3a;
 pub const OTG_BORRAR: u32 = 0x1b42;
 pub const OTG_ENTRELAZADO: u32 = 0x1b44;
 pub const OTG_POSICION: u32 = 0x1b4a;
@@ -395,6 +398,8 @@ pub const DP_FISICO: u32 = 0x2117;
 pub const DP_PATRON: u32 = 0x2118;
 pub const DP_PRBS: u32 = 0x211d;
 pub const DP_ALEATORIO: u32 = 0x211e;
+/// Qué paquetes van con el video de DisplayPort.
+pub const DP_SECUNDARIOS: u32 = 0x212b;
 pub const DP_TIEMPOS1: u32 = 0x214c;
 pub const DP_TIEMPOS2: u32 = 0x214d;
 pub const DP_TIEMPOS3: u32 = 0x214e;
@@ -413,6 +418,9 @@ pub const FISICO_REF_DP: u32 = 1 << 19;
 pub const PASO_HPD: u32 = 8;
 pub const HPD_ESTADO: u32 = 0x1f14;
 pub const HPD_CONTROL: u32 = 0x1f16;
+/// Avisos por interrupción: el de presencia y el pulso corto con que llama un
+/// monitor DisplayPort.
+pub const HPD_AVISO: u32 = 0x1f15;
 pub const HPD_PRESENTE: u32 = 1 << 1;
 
 pub const PASO_AUX: u32 = 0x1c;

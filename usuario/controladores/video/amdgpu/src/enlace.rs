@@ -15,7 +15,7 @@ use pantalla::edid::Edid;
 use crate::gpu::Gpu;
 use crate::interfaz::{Anillo, EspacioGpu, Falla, MemoriaVideo, Modo, Motor, R, Registros, Superficie};
 use crate::dcn::v2_1::firmware::LADO_CURSOR as LADO_FIRMWARE;
-use crate::dcn::v2_1::{Cuadro as Recorte, Curva, ImagenCursor, MotorPantalla, Plano, SalidaActiva};
+use crate::dcn::v2_1::{Colores, Cuadro as Recorte, Curva, ImagenCursor, MotorPantalla, Plano, SalidaActiva};
 
 /// Lo más que se espera un cuadro: más que el período del modo más lento.
 const PLAZO_CUADRO_US: u64 = 100_000;
@@ -142,13 +142,26 @@ impl Pantalla {
         modo: &Modo,
         superficie: &Superficie,
         monitor: Option<&Edid>,
+        colores: &Colores,
     ) -> R<SalidaActiva> {
         if self.1 {
             let salida = self.0.salida_con_modo(conector, modo)?;
-            self.cambiar_superficie(regs, &salida, superficie, true)?;
+            self.cambiar_superficie(regs, &salida, superficie, true, true)?;
             return Ok(salida);
         }
-        self.0.fijar_modo(regs, atom, conector, modo, superficie, monitor)
+        self.0.fijar_modo(regs, atom, conector, modo, superficie, monitor, colores)
+    }
+
+    /// Si `fijar_modo` con esto podría hacerse, sin tocar la pantalla.
+    pub fn revisar_modo(&self, regs: &dyn Registros, conector: usize, modo: &Modo, monitor: &Edid, colores: &Colores) -> R<()> {
+        if self.1 {
+            return if colores.bits <= 8 && *colores == (Colores { bits: colores.bits, ..Colores::default() }) {
+                Ok(())
+            } else {
+                self.entera("más de 8 bits por color, HDR u otra colorimetría")
+            };
+        }
+        self.0.revisar_modo(regs, conector, modo, monitor, colores)
     }
 
     /// Espera a que el último cambio de superficie haya entrado: hasta
@@ -163,27 +176,38 @@ impl Pantalla {
         Ok(())
     }
 
-    /// Cambia la superficie; con `en_vsync` vuelve cuando ya está en pantalla.
-    pub fn cambiar_superficie(&mut self, regs: &dyn Registros, salida: &SalidaActiva, s: &Superficie, en_vsync: bool) -> R<()> {
+    /// Cambia la superficie, en el blanqueo con `en_vsync`; con `esperar`
+    /// vuelve cuando ya está en pantalla.
+    pub fn cambiar_superficie(&mut self, regs: &dyn Registros, salida: &SalidaActiva, s: &Superficie, en_vsync: bool, esperar: bool) -> R<()> {
         if self.1 {
             self.0.mostrar(regs, salida, s, en_vsync)?;
         } else {
             self.0.cambiar_superficie(regs, salida, s, en_vsync)?;
         }
-        if en_vsync {
+        if esperar {
             self.esperar_vsync(regs, salida)?;
             self.terminar_cambio(regs, salida)?;
         }
         Ok(())
     }
 
-    /// Pone una superficie encima de la imagen, o quita el segundo plano.
-    pub fn plano(&mut self, regs: &dyn Registros, salida: &SalidaActiva, plano: Option<(&Superficie, Zona2d, EnPantalla, u8)>) -> R<()> {
+    /// El último cambio de superficie todavía no se ve.
+    pub fn cambio_pendiente(&self, regs: &dyn Registros, salida: &SalidaActiva) -> R<bool> {
+        self.0.cambio_pendiente(regs, salida)
+    }
+
+    /// Una superficie así entra con solo cambiar la dirección.
+    pub fn misma_forma(&self, salida: &SalidaActiva, s: &Superficie) -> R<bool> {
+        self.0.misma_forma(salida, s)
+    }
+
+    /// Pone una superficie encima de la imagen, en su nivel, o quita ese plano.
+    pub fn plano(&mut self, regs: &dyn Registros, salida: &SalidaActiva, nivel: u8, plano: Option<(&Superficie, Zona2d, EnPantalla, u8, bool)>) -> R<()> {
         if plano.is_none() && self.1 {
             return Ok(());
         }
         self.entera("un plano superpuesto")?;
-        let plano = plano.map(|(s, z, d, alfa)| Plano {
+        let plano = plano.map(|(s, z, d, alfa, recta)| Plano {
             superficie: *s,
             origen: Recorte { x: z.x, y: z.y, ancho: z.ancho, alto: z.alto },
             x: d.x,
@@ -191,8 +215,9 @@ impl Pantalla {
             ancho: d.ancho,
             alto: d.alto,
             alfa,
+            recta,
         });
-        self.0.plano(regs, salida, plano.as_ref())
+        self.0.plano(regs, salida, nivel, plano.as_ref())
     }
 
     /// La imagen del cursor (ARGB, de 64, 128 o 256 puntos de paso) y el punto
@@ -222,6 +247,44 @@ impl Pantalla {
         }
         self.entera("la curva de color")?;
         self.0.gama(regs, salida, curva)
+    }
+
+    pub fn matriz(&mut self, regs: &dyn Registros, salida: &SalidaActiva, matriz: Option<&[i64; 9]>) -> R<()> {
+        if matriz.is_none() && self.1 {
+            return Ok(());
+        }
+        self.entera("la matriz de color")?;
+        self.0.matriz(regs, salida, matriz)
+    }
+
+    pub fn admite_variable(&self, regs: &dyn Registros, salida: &SalidaActiva) -> R<()> {
+        self.entera("la frecuencia variable")?;
+        self.0.admite_variable(regs, salida)
+    }
+
+    pub fn variable(&mut self, regs: &dyn Registros, salida: &SalidaActiva, si: bool) -> R<()> {
+        if !si && self.1 {
+            return Ok(());
+        }
+        self.entera("la frecuencia variable")?;
+        self.0.variable(regs, salida, si)
+    }
+
+    /// Pide o deja de pedir una interrupción cuando cambia lo enchufado.
+    pub fn avisar_conectores(&self, regs: &dyn Registros, si: bool) {
+        if !self.1 {
+            self.0.avisar_conectores(regs, si);
+        }
+    }
+
+    /// Si cambió lo enchufado, y qué conectores llaman.
+    pub fn atender_conectores(&self, regs: &dyn Registros) -> (bool, Vec<usize>) {
+        if self.1 { (false, Vec::new()) } else { self.0.atender_conectores(regs) }
+    }
+
+    /// Atiende a un monitor DisplayPort que llama; dice qué hizo.
+    pub fn atender_llamada(&mut self, regs: &dyn Registros, atom: &mut Atom, conector: usize) -> R<Option<String>> {
+        self.0.atender_llamada(regs, atom, conector)
     }
 
     pub fn esperar_vsync(&self, regs: &dyn Registros, salida: &SalidaActiva) -> R<()> {

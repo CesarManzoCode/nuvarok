@@ -4,8 +4,11 @@ use super::conector::Conexion;
 use super::registros::*;
 use super::{flujo, relojes};
 use super::calculo::Tiempos;
+use super::salida::Colores;
 use crate::atom::{AccionTransmisor, Atom, ModoSenal, Transmisor};
 use crate::interfaz::R;
+use controlador::familias::video::Colorimetria;
+use pantalla::infoframe;
 
 /// Un enlace entrenado: carriles y velocidad en múltiplos de 270 MHz.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,9 +26,9 @@ impl Enlace {
         u32::from(self.velocidad) * 27_000
     }
 
-    /// Alcanza para 24 bits por píxel, con lo que se pierde en el espectro ensanchado.
-    fn alcanza(&self, pixel_khz: u32) -> bool {
-        u64::from(pixel_khz) * 3 * 1000 <= u64::from(self.simbolo_khz()) * u64::from(self.carriles) * 994
+    /// Alcanza para esos bits por color, con lo que se pierde en el espectro ensanchado.
+    fn alcanza(&self, pixel_khz: u32, bits: u8) -> bool {
+        u64::from(pixel_khz) * 3 * u64::from(bits) * 125 <= u64::from(self.simbolo_khz()) * u64::from(self.carriles) * 994
     }
 }
 
@@ -63,8 +66,8 @@ pub fn capacidades(p: Puerto, c: &Conexion) -> R<Capacidades> {
 
 impl Capacidades {
     /// El enlace más grande alcanza para ese reloj de píxel.
-    pub fn alcanza(&self, pixel_khz: u32) -> bool {
-        self.maximo.alcanza(pixel_khz)
+    pub fn alcanza(&self, pixel_khz: u32, bits: u8) -> bool {
+        self.maximo.alcanza(pixel_khz, bits)
     }
 }
 
@@ -106,15 +109,15 @@ fn normal(p: Puerto, f: usize, mejorado: bool) {
 
 /// Enciende el transmisor y entrena el enlace para `pixel_khz`. Empieza por lo
 /// más rápido que aguantan los dos lados y baja hasta que uno funcione.
-pub fn entrenar(p: Puerto, atom: &mut Atom, c: &Conexion, pixel_khz: u32) -> R<Enlace> {
+pub fn entrenar(p: Puerto, atom: &mut Atom, c: &Conexion, pixel_khz: u32, bits: u8) -> R<Enlace> {
     let cap = capacidades(p, c)?;
     c.dpcd_escribir(p, 0x600, &[1])?;
     p.pausa(1_000);
-    let mut ultimo = falla!("ningún enlace de hasta {:?} alcanza para {} kHz", cap.maximo, pixel_khz);
+    let mut ultimo = falla!("ningún enlace de hasta {:?} alcanza para {} kHz de {} bits por color", cap.maximo, pixel_khz, bits);
     for carriles in [4u8, 2, 1] {
         for velocidad in VELOCIDADES {
             let e = Enlace { carriles, velocidad };
-            if carriles > cap.maximo.carriles || velocidad > cap.maximo.velocidad || !e.alcanza(pixel_khz) {
+            if carriles > cap.maximo.carriles || velocidad > cap.maximo.velocidad || !e.alcanza(pixel_khz, bits) {
                 continue;
             }
             match entrenar_uno(p, atom, c, &cap, e) {
@@ -235,12 +238,54 @@ pub fn sano(p: Puerto, c: &Conexion, e: &Enlace) -> R<()> {
     Err(falla!("el monitor DP perdió el enlace {:?}: estado {:02x?}", e, estado))
 }
 
-/// Describe el video dentro del flujo: formato y tiempos (24 bits, RGB).
-pub fn describir(p: Puerto, fe: usize, t: &Tiempos, h_positivo: bool, v_positivo: bool) {
+/// La colorimetría no es la normal: solo se puede decir con un paquete, y el
+/// monitor tiene que saber leerlo.
+fn con_paquete(k: &Colores) -> bool {
+    k.colorimetria != Colorimetria::Normal
+}
+
+/// El monitor entiende la colorimetría dicha por paquete.
+pub fn entiende_colorimetria(p: Puerto, c: &Conexion) -> bool {
+    c.dpcd_leer(p, 0x2210, 1).is_ok_and(|v| v[0] & 1 << 3 != 0)
+}
+
+/// Los paquetes que acompañan al video: la colorimetría y los metadatos de HDR.
+pub fn paquetes(p: Puerto, fe: usize, k: &Colores) -> R<()> {
+    let mut cuales = 0;
+    if con_paquete(k) {
+        let mut datos = [0u8; 32];
+        datos[16] = match k.colorimetria {
+            Colorimetria::Bt2020 => 6,
+            Colorimetria::DciP3 => 4,
+            _ => 0,
+        };
+        datos[17] = (k.bits.saturating_sub(6)) / 2;
+        flujo::guardar_paquete(p, fe, 0, [0, 7, 5, 0x13], &datos)?;
+        cuales |= 1 << 20;
+    }
+    if let Some(m) = &k.hdr {
+        let (cabecera, datos) = infoframe::hdr_dp(Some(m));
+        flujo::guardar_paquete(p, fe, 3, cabecera, &datos)?;
+        cuales |= 1 << 23;
+    }
+    let r = inst(DP_SECUNDARIOS, PASO_DIG, fe);
+    if cuales != 0 || p.l(r) & (1 << 20 | 1 << 23) != 0 {
+        p.c(r, 1 << 20 | 1 << 23, cuales);
+    }
+    if cuales != 0 {
+        p.c(r, 1, 1);
+    }
+    Ok(())
+}
+
+/// Describe el video dentro del flujo: formato y tiempos, en RGB.
+pub fn describir(p: Puerto, fe: usize, t: &Tiempos, h_positivo: bool, v_positivo: bool, k: &Colores) {
     let d = |r| inst(r, PASO_DIG, fe);
-    p.c(d(DP_PIXELES), 7 | 7 << 24, 1 << 24);
-    p.c(d(DP_COLORIMETRIA), 0xff << 24, 1 << 29);
-    p.e(d(DP_MISC), 0);
+    // 1 son 8 bits por color, 2 son 10 y 3 son 12.
+    let hondo = u32::from(k.bits.saturating_sub(6) / 2);
+    p.c(d(DP_PIXELES), 7 | 7 << 24, hondo << 24);
+    p.c(d(DP_COLORIMETRIA), 0xff << 24, hondo << 29);
+    p.e(d(DP_MISC), if con_paquete(k) { 0x40 } else { 0 });
     let (ancho, alto) = (t.h_borrado - t.h_activo, t.v_borrado - t.v_activo);
     p.e(d(DP_TIEMPOS1), t.v_total | t.h_total << 16);
     p.e(d(DP_TIEMPOS2), t.v_activo | t.h_activo << 16);

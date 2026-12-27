@@ -19,12 +19,14 @@ pub struct Plano {
     pub alto: u32,
     /// Opacidad de todo el plano: 255 lo deja como es.
     pub alfa: u8,
+    /// Su color no viene multiplicado por el alfa de cada píxel.
+    pub recta: bool,
 }
 
 impl Plano {
     /// La superficie entera a pantalla completa.
     pub fn completo(s: &Superficie, ancho: u32, alto: u32) -> Plano {
-        Plano { superficie: *s, origen: Cuadro { x: 0, y: 0, ancho: s.ancho, alto: s.alto }, x: 0, y: 0, ancho, alto, alfa: 255 }
+        Plano { superficie: *s, origen: Cuadro { x: 0, y: 0, ancho: s.ancho, alto: s.alto }, x: 0, y: 0, ancho, alto, alfa: 255, recta: false }
     }
 }
 
@@ -297,10 +299,10 @@ pub fn apagar(p: Puerto, i: usize) {
 }
 
 /// Conecta a la salida `opp` las tuberías de `capas` (de abajo hacia arriba)
-/// con su opacidad y si traen alfa por píxel.
-pub fn mezclar(p: Puerto, opp: usize, capas: &[(usize, u8, bool)]) {
+/// con su opacidad, si traen alfa por píxel y si su color viene sin multiplicar.
+pub fn mezclar(p: Puerto, opp: usize, capas: &[(usize, u8, bool, bool)]) {
     let mut debajo = MPCC_NADIE;
-    for &(i, alfa, por_pixel) in capas {
+    for &(i, alfa, por_pixel, recta) in capas {
         let m = |r| inst(r, PASO_MPCC, i);
         let primera = debajo == MPCC_NADIE;
         // Alfa: 0 por píxel, 1 por píxel y global a la vez, 2 solo global.
@@ -313,7 +315,7 @@ pub fn mezclar(p: Puerto, opp: usize, capas: &[(usize, u8, bool)]) {
         // Color ya multiplicado por su alfa solo si el alfa viene en el píxel.
         let control = if primera { 2 } else { 3 }
             | clase << 4
-            | u32::from(por_pixel && !primera) << 6
+            | u32::from(por_pixel && !primera && !recta) << 6
             | 4 << 8
             | opaco << 16
             | if clase == 1 { opaco << 24 } else { 0xff << 24 };

@@ -194,7 +194,7 @@ fn elegir_extremo(regs: &dyn Registros, dig: usize) -> R<usize> {
     Ok(extremo)
 }
 
-/// N y CTS de las familias de 32, 44,1 y 48 kHz para un reloj de píxel (tabla
+/// N y CTS de las familias de 32, 44,1 y 48 kHz para un reloj de cable (tabla
 /// de la especificación HDMI; los relojes fuera de ella usan el N normal).
 fn n_y_cts(reloj_khz: u32) -> [(u32, u32); 3] {
     match reloj_khz {
@@ -332,9 +332,13 @@ fn apagar_extremo(regs: &dyn Registros, extremo: usize) {
     az_escribir(regs, extremo, AZ_PRESENCIA, presencia);
 }
 
-/// El divisor que da el reloj de muestras.
-fn reloj_de_muestras(regs: &dyn Registros, salida: &SalidaActiva, dp: bool) {
+/// El divisor que da el reloj de muestras. Es uno para todas las salidas: si
+/// otra ya suena por HDMI se queda el suyo, que vale igual.
+fn reloj_de_muestras(regs: &dyn Registros, salida: &SalidaActiva, dp: bool, suenan: &[SalidaActiva]) {
     if !dp {
+        if suenan.iter().any(|s| s.hdmi && s.dig != salida.dig) {
+            return;
+        }
         regs.cambiar(Bloque::Dmu, SEG_RELOJ, RELOJ_ORIGEN, RELOJ0_SINCRONIZADOR | RELOJ_ELEGIDO, salida.otg as u32);
         // Del reloj de píxel salen 24 MHz: fase sobre módulo.
         regs.escribir(Bloque::Dmu, SEG_RELOJ, RELOJ0_MODULO, salida.reloj_khz * 10);
@@ -349,6 +353,14 @@ fn reloj_de_muestras(regs: &dyn Registros, salida: &SalidaActiva, dp: bool) {
     let otro_suena = (0..regs.generacion().codificadores).any(|d| d != salida.dig && origen_de(regs, d).is_some_and(|e| presente(regs, e)) && en_codificador(regs, d, DP_VIDEO) & DP_VIDEO_ENCENDIDO == 0);
     if !otro_suena {
         regs.cambiar(Bloque::Dmu, SEG_RELOJ, RELOJ_ORIGEN, RELOJ_ELEGIDO, 1 << 4);
+    }
+}
+
+/// Tras apagar una: si era la que daba el reloj a las que siguen sonando, lo
+/// da otra.
+pub fn repartir_reloj(regs: &dyn Registros, suenan: &[SalidaActiva]) {
+    if let Some(s) = suenan.iter().find(|s| s.hdmi).or_else(|| suenan.first()) {
+        reloj_de_muestras(regs, s, !s.hdmi, &[]);
     }
 }
 
@@ -368,8 +380,8 @@ fn es_displayport(regs: &dyn Registros, salida: &SalidaActiva) -> R<bool> {
 }
 
 /// Enciende el audio de una salida que ya muestra su modo. `monitor`: lo que
-/// el EDID dice de su audio.
-pub fn encender(regs: &dyn Registros, salida: &SalidaActiva, monitor: &AudioMonitor) -> R<()> {
+/// el EDID dice de su audio; `suenan`: las demás salidas que ya llevan sonido.
+pub fn encender(regs: &dyn Registros, salida: &SalidaActiva, monitor: &AudioMonitor, suenan: &[SalidaActiva]) -> R<()> {
     let dig = salida.dig;
     if dig >= regs.generacion().codificadores || salida.otg >= regs.generacion().tuberias || salida.reloj_khz == 0 {
         return Err(Falla::nueva(format!(
@@ -385,7 +397,7 @@ pub fn encender(regs: &dyn Registros, salida: &SalidaActiva, monitor: &AudioMoni
         regs.escribir(Bloque::Dmu, SEG, CODEC_FRECUENCIAS, anunciadas | FRECUENCIAS_BASICAS);
     }
 
-    reloj_de_muestras(regs, salida, dp);
+    reloj_de_muestras(regs, salida, dp, suenan);
     cambiar_codificador(regs, dig, FORMATO_RELOJ, RELOJ_PEDIDO, RELOJ_PEDIDO);
     // En esta gráfica el bit de «en marcha» no siempre aparece aunque el reloj
     // ande: se le da tiempo y se sigue.
@@ -400,7 +412,7 @@ pub fn encender(regs: &dyn Registros, salida: &SalidaActiva, monitor: &AudioMoni
     } else {
         cambiar_codificador(regs, dig, HDMI_PAQUETE_AUDIO, RETRASO_AUDIO, 1 << 4);
         cambiar_codificador(regs, dig, HDMI_ACR, ACR_ORIGEN_PROGRAMA | ACR_AUTOMATICO | ACR_PRIORIDAD, ACR_AUTOMATICO);
-        for (i, (n, cts)) in n_y_cts(salida.reloj_khz).into_iter().enumerate() {
+        for (i, (n, cts)) in n_y_cts(salida.tmds_khz).into_iter().enumerate() {
             let registro = ACR_32_CTS + i as u32 * 2;
             cambiar_codificador(regs, dig, registro, ACR_CTS, cts << 12);
             cambiar_codificador(regs, dig, registro + 1, ACR_N, n);

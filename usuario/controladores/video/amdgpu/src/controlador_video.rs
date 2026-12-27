@@ -3,7 +3,7 @@
 //! la energía. Qué hace cada parte del chip está en su bloque.
 
 use alloc::boxed::Box;
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -14,7 +14,7 @@ use biblioteca as nv;
 use controlador::familias::Comun;
 use controlador::familias::video::cuadro::Cuadro;
 use controlador::familias::video::{
-    AudioMonitor, BuferCreado, CambioPantalla, Capacidades, CapacidadCodec, ClasePlano, Codificacion, Colorimetria, Comprobacion, ControladorVideo, Cuando,
+    AudioMonitor, BuferCreado, CambioPantalla, Capacidades, CapacidadCodec, ClasePlano, Codificacion, Comprobacion, ControladorVideo, Cuando,
     Decodificar, Donde, Encendida, Encender, EnPantalla, EstadoConector, EstadoMemoria, EstadoPlano, EstadoTrabajo, Formato, FormaCursor, Gama, Giro,
     Medidas, MezclaPlano, Norma, Operacion2d, Parte, PedidoBufer, PedidoCodec, Que2d, Reanudacion, Senal, Suceso, TipoSenal, Zona2d, operaciones,
 };
@@ -30,7 +30,7 @@ use crate::arranque_general;
 use crate::base::chips;
 use crate::base::descubrimiento::contesta;
 use crate::base::memoria::{BuferSistema, BuferVideo, Memorias};
-use crate::dcn::v2_1::{Curva, SalidaActiva, audio};
+use crate::dcn::v2_1::{Colores, Curva, SalidaActiva, audio};
 use crate::enlace::{Pantalla, SinMotores, Vigilada, falta};
 use crate::gfx::v9::aceleracion::{self, Anillos, Equipo as EquipoAcel, Filtro, Imagen, Rect};
 use crate::gfx::v9::dibujo::{self, Dibujo, Estado};
@@ -52,6 +52,8 @@ const MUESTRAS: u32 = 48;
 const PLAZO_US: u64 = 2_000_000;
 /// «NUVAROK» en la memoria de video antes de dormir.
 const TESTIGO: u64 = 0x004b_4f52_4156_554e;
+/// Lo que tarda en tomarse un cambio después del aviso del blanqueo.
+const TOMA_US: u64 = 500;
 
 enum Almacen {
     Video(Rc<BuferVideo>),
@@ -93,9 +95,11 @@ impl Nv12 {
 struct Puesto {
     senal: Option<Encender>,
     imagen: Option<u32>,
-    encima: Option<EstadoPlano>,
+    encima: BTreeMap<u8, EstadoPlano>,
     cursor: Option<FormaCursor>,
     gama: Option<Gama>,
+    matriz: Option<[i64; 9]>,
+    variable: bool,
 }
 
 /// Una parte de un cambio que ya se hizo.
@@ -103,9 +107,11 @@ struct Puesto {
 enum Hecho {
     Senal,
     Imagen,
-    Encima,
+    Encima(u8),
     Cursor,
     Gama,
+    Matriz,
+    Variable,
 }
 
 struct Radeon {
@@ -115,8 +121,14 @@ struct Radeon {
     bufers: BTreeMap<u32, Reservado>,
     siguiente_bufer: u32,
     puestos: BTreeMap<u32, Puesto>,
-    /// Salida con el sonido encendido.
-    audio: Option<SalidaActiva>,
+    /// Salidas con el sonido encendido.
+    audio: Vec<SalidaActiva>,
+    /// Conectores de los que se quiere cada blanqueo, y los que tienen la
+    /// interrupción puesta.
+    vsync: BTreeSet<u32>,
+    vsync_puesto: BTreeSet<u32>,
+    /// Cambios que faltan por verse, con la marca de quien los pidió.
+    avisos: Vec<(u32, u64)>,
     /// Se recuperó un motor y la aceleración todavía no se volvió a preparar.
     motor_recuperado: Cell<bool>,
     /// La última valla de aceleración entregada y hasta cuál pudo perderse.
@@ -150,20 +162,30 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
         etapas.informe(&mut texto);
         return Err(hardware(texto));
     };
-    Ok(Box::new(Radeon {
+    let radeon = Radeon {
         e,
         etapas,
         diario,
         bufers: BTreeMap::new(),
         siguiente_bufer: 1,
         puestos: BTreeMap::new(),
-        audio: None,
+        audio: Vec::new(),
+        vsync: BTreeSet::new(),
+        vsync_puesto: BTreeSet::new(),
+        avisos: Vec::new(),
         motor_recuperado: Cell::new(false),
         ultima_valla: 0,
         vallas_perdidas: 0,
         tabla_gart: None,
         jpeg: None,
-    }))
+    };
+    radeon.avisar_conectores(true);
+    Ok(Box::new(radeon))
+}
+
+/// Cómo piden los colores del cable.
+fn colores(e: &Encender) -> Colores {
+    Colores { bits: e.bits, colorimetria: e.colorimetria, hdr: e.hdr }
 }
 
 fn hardware(texto: String) -> Fallo {
@@ -310,8 +332,6 @@ impl Radeon {
             if e.origen.is_some() || e.destino.is_some() || e.alfa != 255 {
                 return Err(Fallo::no_soportado("recortar, mover o transparentar el plano principal"));
             }
-        } else if e.mezcla != MezclaPlano::Premultiplicada {
-            return Err(Fallo::no_soportado("un plano superpuesto con otra mezcla que la premultiplicada"));
         }
         if let Some(z) = e.origen {
             let cabe = |desde: u32, largo: u32, lado: u32| largo > 0 && desde.checked_add(largo).is_some_and(|f| f <= lado);
@@ -323,10 +343,7 @@ impl Radeon {
     }
 
     fn revisar_senal(&self, c: &CambioPantalla, e: &Encender) -> Result<(), Fallo> {
-        if !matches!(e.bits, 0 | 8) || e.hdr.is_some() {
-            return Err(Fallo::no_soportado("más de 8 bits por color o HDR en el cable"));
-        }
-        if !matches!(e.codificacion, Codificacion::Automatica | Codificacion::Rgb) || e.colorimetria != Colorimetria::Normal {
+        if !matches!(e.codificacion, Codificacion::Automatica | Codificacion::Rgb) {
             return Err(Fallo::no_soportado("otra codificación que RGB en el cable"));
         }
         let con_imagen = c.planos.iter().any(|p| p.plano == ClasePlano::Primario && p.estado.is_some());
@@ -359,7 +376,9 @@ impl Radeon {
         }
         for p in &c.planos {
             match (&p.estado, p.plano) {
-                (_, ClasePlano::Superpuesto(n)) if n > 0 => return Err(Fallo::no_soportado("más de un plano superpuesto")),
+                (Some(_), ClasePlano::Superpuesto(n)) if u32::from(n) >= self.superpuestos() => {
+                    return Err(Fallo::no_soportado(&format!("el plano superpuesto {}: esta gráfica tiene {}", n, self.superpuestos())));
+                }
                 (None, ClasePlano::Primario) => return Err(Fallo::no_soportado("quitar el plano principal sin apagar la pantalla")),
                 (Some(e), clase) => {
                     self.revisar_plano(clase, e)?;
@@ -370,13 +389,121 @@ impl Radeon {
         if let Some(Some(f)) = &c.cursor {
             self.para_mostrar(f.bufer)?;
         }
-        if c.matriz.as_ref().is_some_and(Option::is_some) {
-            return Err(Fallo::no_soportado("la matriz de color"));
-        }
-        if c.variable == Some(true) {
-            return Err(Fallo::no_soportado("la frecuencia variable"));
+        if self.solo_firmware() && (c.matriz.as_ref().is_some_and(Option::is_some) || c.variable == Some(true)) {
+            return Err(Fallo::no_soportado("la matriz de color o la frecuencia variable en esta generación"));
         }
         Ok(())
+    }
+
+    /// Un cambio que puede entrar en medio de un cuadro: solo otra imagen de la
+    /// misma forma en el plano principal.
+    fn revisar_inmediato(&self, c: &CambioPantalla) -> Result<(), Fallo> {
+        let otra_cosa = c.senal.is_some() || c.cursor.is_some() || c.gama.is_some() || c.matriz.is_some() || c.variable.is_some();
+        if self.solo_firmware() || otra_cosa || c.planos.iter().any(|p| p.plano != ClasePlano::Primario) {
+            return Err(Fallo::no_soportado("cambiar en medio de un cuadro algo más que la imagen principal"));
+        }
+        let salida = self.salida(c.conector)?;
+        for e in c.planos.iter().filter_map(|p| p.estado.as_ref()) {
+            if !self.pantalla()?.misma_forma(&salida, &self.para_mostrar(e.bufer)?)? {
+                return Err(Fallo::no_soportado("cambiar en medio de un cuadro a una superficie de otra forma"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Los planos superpuestos de una pantalla: uno por tubería, menos la del
+    /// fondo. Con varias pantallas se los reparten.
+    fn superpuestos(&self) -> u32 {
+        if self.solo_firmware() {
+            return 0;
+        }
+        self.e.pantalla.as_ref().map_or(0, |p| p.salidas_maximas(&*self.e.regs).saturating_sub(1) as u32)
+    }
+
+    /// Alcanzan las tuberías: una por pantalla encendida y una por plano.
+    fn alcanzan_tuberias(&self, cambios: &[CambioPantalla]) -> Result<(), Fallo> {
+        if self.solo_firmware() {
+            return Ok(());
+        }
+        let p = self.pantalla()?;
+        let mut usos: BTreeMap<u32, BTreeSet<u8>> = p.salidas().iter().map(|s| (s.conector as u32, BTreeSet::new())).collect();
+        for (n, puesto) in &self.puestos {
+            if let Some(u) = usos.get_mut(n) {
+                u.extend(puesto.encima.keys());
+            }
+        }
+        for c in cambios {
+            match &c.senal {
+                Some(Senal::Encender(_)) => {
+                    usos.insert(c.conector, BTreeSet::new());
+                }
+                Some(Senal::Apagar) => {
+                    usos.remove(&c.conector);
+                }
+                None => {}
+            }
+            let Some(u) = usos.get_mut(&c.conector) else { continue };
+            for plano in &c.planos {
+                if let ClasePlano::Superpuesto(n) = plano.plano {
+                    if plano.estado.is_some() { u.insert(n) } else { u.remove(&n) };
+                }
+            }
+        }
+        let (piden, hay) = (usos.values().map(|u| 1 + u.len()).sum::<usize>(), p.salidas_maximas(&*self.e.regs));
+        if piden > hay {
+            return Err(Fallo::no_soportado(&format!("{} pantallas y planos a la vez: la gráfica tiene {} tuberías", piden, hay)));
+        }
+        Ok(())
+    }
+
+    /// Pide o deja de pedir la interrupción de lo que se enchufa.
+    fn avisar_conectores(&self, si: bool) {
+        if let Some(p) = self.e.pantalla.as_ref().filter(|_| self.e.motores.is_some() && self.e.interrupcion.is_some()) {
+            p.avisar_conectores(&*self.e.regs, si);
+        }
+    }
+
+    /// Hay interrupción de blanqueo.
+    fn con_vsync(&self) -> bool {
+        self.e.motores.is_some() && self.e.interrupcion.is_some() && !self.solo_firmware()
+    }
+
+    /// Pone o quita la interrupción de blanqueo de un conector según quién la espere.
+    fn ajustar_vsync(&mut self, conector: u32) -> Result<(), Fallo> {
+        let quieren = self.vsync.contains(&conector) || self.avisos.iter().any(|a| a.0 == conector);
+        if quieren == self.vsync_puesto.contains(&conector) {
+            return Ok(());
+        }
+        let salida = self.salida(conector)?;
+        self.pantalla()?.avisar_vsync(&*self.e.regs, &salida, quieren)?;
+        if quieren { self.vsync_puesto.insert(conector) } else { self.vsync_puesto.remove(&conector) };
+        Ok(())
+    }
+
+    /// Los cambios con aviso que ya se ven, de los conectores que diga `cuales`.
+    fn entraron(&mut self, cuales: impl Fn(u32) -> bool, instante: i64) -> Vec<Suceso> {
+        let mut faltan = Vec::new();
+        let mut sucesos = Vec::new();
+        for (conector, marca) in core::mem::take(&mut self.avisos) {
+            let pendiente = || {
+                let salida = self.salida(conector).ok()?;
+                self.pantalla().ok()?.cambio_pendiente(&*self.e.regs, &salida).ok()
+            };
+            // El blanqueo se avisa un poco antes de que el cambio se tome.
+            let desde = Instante::ahora().como_ns();
+            let mut falta = !cuales(conector) || pendiente() == Some(true);
+            while falta && cuales(conector) && Instante::ahora().como_ns().saturating_sub(desde) < TOMA_US as i64 * 1000 {
+                self.e.regs.pausa_us(20);
+                falta = pendiente() == Some(true);
+            }
+            if falta {
+                faltan.push((conector, marca));
+            } else {
+                sucesos.push(Suceso::Entro { conector, marca, instante });
+            }
+        }
+        self.avisos = faltan;
+        sucesos
     }
 
     fn poner_senal(&mut self, conector: u32, e: &Encender, imagen: u32) -> Result<(), Fallo> {
@@ -385,20 +512,26 @@ impl Radeon {
         let (Some(p), Some(atom)) = (self.e.pantalla.as_mut(), self.e.atom.as_mut()) else {
             return Err(falta("la pantalla").into());
         };
-        p.fijar_modo(&*self.e.regs, atom, conector as usize, &e.modo, &superficie, monitor.as_ref())?;
+        p.fijar_modo(&*self.e.regs, atom, conector as usize, &e.modo, &superficie, monitor.as_ref(), &colores(e))?;
         Ok(())
     }
 
-    fn poner_imagen(&mut self, conector: u32, bufer: u32, en_vsync: bool) -> Result<(), Fallo> {
+    fn poner_imagen(&mut self, conector: u32, bufer: u32, en_vsync: bool, esperar: bool) -> Result<(), Fallo> {
         let (salida, superficie) = (self.salida(conector)?, self.para_mostrar(bufer)?);
         let p = self.e.pantalla.as_mut().ok_or_else(|| falta("la pantalla"))?;
-        Ok(p.cambiar_superficie(&*self.e.regs, &salida, &superficie, en_vsync)?)
+        Ok(p.cambiar_superficie(&*self.e.regs, &salida, &superficie, en_vsync, esperar)?)
     }
 
-    fn poner_encima(&mut self, conector: u32, estado: Option<&EstadoPlano>) -> Result<(), Fallo> {
+    fn poner_encima(&mut self, conector: u32, nivel: u8, estado: Option<&EstadoPlano>) -> Result<(), Fallo> {
         let salida = self.salida(conector)?;
         let superficie = match estado {
-            Some(e) => Some((self.para_mostrar(e.bufer)?, e)),
+            Some(e) => {
+                let mut s = self.para_mostrar(e.bufer)?;
+                if e.mezcla == MezclaPlano::Ignorar && s.formato == FormatoPixel::Argb8888 {
+                    s.formato = FormatoPixel::Xrgb8888;
+                }
+                Some((s, e))
+            }
             None => None,
         };
         let p = self.e.pantalla.as_mut().ok_or_else(|| falta("la pantalla"))?;
@@ -406,9 +539,9 @@ impl Radeon {
         let plano = superficie.as_ref().map(|(s, e)| {
             let origen = e.origen.unwrap_or(Zona2d { x: 0, y: 0, ancho: s.ancho, alto: s.alto });
             let destino = e.destino.unwrap_or(EnPantalla { x: 0, y: 0, ancho: modo.ancho, alto: modo.alto });
-            (s, origen, destino, e.alfa)
+            (s, origen, destino, e.alfa, e.mezcla == MezclaPlano::Recta)
         });
-        Ok(p.plano(&*self.e.regs, &salida, plano)?)
+        Ok(p.plano(&*self.e.regs, &salida, nivel, plano)?)
     }
 
     fn poner_cursor(&mut self, conector: u32, forma: Option<&FormaCursor>) -> Result<(), Fallo> {
@@ -428,6 +561,18 @@ impl Radeon {
         Ok(p.gama(&*self.e.regs, &salida, curva.as_ref())?)
     }
 
+    fn poner_matriz(&mut self, conector: u32, matriz: Option<&[i64; 9]>) -> Result<(), Fallo> {
+        let salida = self.salida(conector)?;
+        let p = self.e.pantalla.as_mut().ok_or_else(|| falta("la pantalla"))?;
+        Ok(p.matriz(&*self.e.regs, &salida, matriz)?)
+    }
+
+    fn poner_variable(&mut self, conector: u32, si: bool) -> Result<(), Fallo> {
+        let salida = self.salida(conector)?;
+        let p = self.e.pantalla.as_mut().ok_or_else(|| falta("la pantalla"))?;
+        Ok(p.variable(&*self.e.regs, &salida, si)?)
+    }
+
     fn apagar_salida(&mut self, conector: u32) -> Result<(), Fallo> {
         let salida = self.salida(conector)?;
         let (Some(p), Some(atom)) = (self.e.pantalla.as_mut(), self.e.atom.as_mut()) else {
@@ -437,7 +582,7 @@ impl Radeon {
     }
 
     /// Hace un cambio parte por parte y anota en `hechos` las que entraron.
-    fn hacer(&mut self, c: &CambioPantalla, en_vsync: bool, hechos: &mut Vec<(u32, Hecho)>) -> Result<(), Fallo> {
+    fn hacer(&mut self, c: &CambioPantalla, (en_vsync, esperar): (bool, bool), hechos: &mut Vec<(u32, Hecho)>) -> Result<(), Fallo> {
         let n = c.conector;
         let pedida = c.planos.iter().rev().find(|p| p.plano == ClasePlano::Primario).and_then(|p| p.estado).map(|e| e.bufer);
         match &c.senal {
@@ -446,31 +591,49 @@ impl Radeon {
                     .or_else(|| self.puestos.get(&n).and_then(|p| p.imagen))
                     .ok_or_else(|| argumento(String::from("no hay qué mostrar en el plano principal")))?;
                 self.poner_senal(n, e, imagen)?;
+                hechos.push((n, Hecho::Senal));
                 let puesto = self.puestos.entry(n).or_default();
                 // Se vuelve a leer el monitor si hay que repetirlo: puede ser otro.
                 puesto.senal = Some(Encender { monitor: None, ..(**e).clone() });
                 puesto.imagen = Some(imagen);
-                // El motor quita el segundo plano al cambiar de modo.
-                puesto.encima = None;
-                hechos.push((n, Hecho::Senal));
+                // Con otro modo los planos ya no están donde se pusieron.
+                let sobran = core::mem::take(&mut puesto.encima);
+                let variable = core::mem::take(&mut puesto.variable);
+                for nivel in sobran.into_keys() {
+                    self.poner_encima(n, nivel, None)?;
+                }
+                // La frecuencia variable sigue si el modo nuevo la admite.
+                if variable && c.variable.is_none() && self.poner_variable(n, true).is_ok() {
+                    self.puestos.entry(n).or_default().variable = true;
+                }
+                // Puede haber cambiado de salida.
+                self.vsync_puesto.remove(&n);
+                self.ajustar_vsync(n)?;
             }
             Some(Senal::Apagar) => {
                 self.apagar_salida(n)?;
                 self.puestos.remove(&n);
+                self.vsync.remove(&n);
+                self.vsync_puesto.remove(&n);
                 hechos.push((n, Hecho::Senal));
             }
             None => {
                 if let Some(bufer) = pedida {
-                    self.poner_imagen(n, bufer, en_vsync)?;
+                    self.poner_imagen(n, bufer, en_vsync, esperar)?;
                     self.puestos.entry(n).or_default().imagen = Some(bufer);
                     hechos.push((n, Hecho::Imagen));
                 }
             }
         }
-        for p in c.planos.iter().filter(|p| p.plano != ClasePlano::Primario) {
-            self.poner_encima(n, p.estado.as_ref())?;
-            self.puestos.entry(n).or_default().encima = p.estado;
-            hechos.push((n, Hecho::Encima));
+        for p in &c.planos {
+            let ClasePlano::Superpuesto(nivel) = p.plano else { continue };
+            self.poner_encima(n, nivel, p.estado.as_ref())?;
+            let encima = &mut self.puestos.entry(n).or_default().encima;
+            match p.estado {
+                Some(e) => encima.insert(nivel, e),
+                None => encima.remove(&nivel),
+            };
+            hechos.push((n, Hecho::Encima(nivel)));
         }
         if let Some(forma) = &c.cursor {
             self.poner_cursor(n, forma.as_ref())?;
@@ -482,6 +645,16 @@ impl Radeon {
             self.puestos.entry(n).or_default().gama = gama.clone();
             hechos.push((n, Hecho::Gama));
         }
+        if let Some(matriz) = &c.matriz {
+            self.poner_matriz(n, matriz.as_ref())?;
+            self.puestos.entry(n).or_default().matriz = *matriz;
+            hechos.push((n, Hecho::Matriz));
+        }
+        if let Some(si) = c.variable {
+            self.poner_variable(n, si)?;
+            self.puestos.entry(n).or_default().variable = si;
+            hechos.push((n, Hecho::Variable));
+        }
         Ok(())
     }
 
@@ -491,18 +664,54 @@ impl Radeon {
             Hecho::Senal => match (&antes.senal, antes.imagen) {
                 (Some(e), Some(imagen)) => {
                     self.poner_senal(conector, e, imagen)?;
-                    if antes.encima.is_some() { self.poner_encima(conector, antes.encima.as_ref()) } else { Ok(()) }
+                    for (nivel, estado) in &antes.encima {
+                        self.poner_encima(conector, *nivel, Some(estado))?;
+                    }
+                    if antes.variable { self.poner_variable(conector, true) } else { Ok(()) }
                 }
                 // Antes estaba lo del firmware.
                 _ => self.restaurar().into_iter().next().map_or(Ok(()), Err),
             },
             Hecho::Imagen => match antes.imagen {
-                Some(b) => self.poner_imagen(conector, b, false),
+                Some(b) => self.poner_imagen(conector, b, false, false),
                 None => self.restaurar().into_iter().next().map_or(Ok(()), Err),
             },
-            Hecho::Encima => self.poner_encima(conector, antes.encima.as_ref()),
+            Hecho::Encima(nivel) => self.poner_encima(conector, nivel, antes.encima.get(&nivel)),
             Hecho::Cursor => self.poner_cursor(conector, antes.cursor.as_ref()),
             Hecho::Gama => self.poner_gama(conector, antes.gama.as_ref()),
+            Hecho::Matriz => self.poner_matriz(conector, antes.matriz.as_ref()),
+            Hecho::Variable => self.poner_variable(conector, antes.variable),
+        }
+    }
+
+    /// Llegó una interrupción de pantalla: blanqueos, cambios que ya entraron,
+    /// algo que se enchufó o se quitó, o un monitor que llama.
+    fn atender_pantalla(&mut self, sucesos: &mut Vec<Suceso>) {
+        let Some(p) = self.e.pantalla.as_ref() else { return };
+        let llegaron: Vec<u32> = p.atender_vsync(&*self.e.regs).iter().map(|s| s.conector as u32).collect();
+        let instante = Instante::ahora().como_ns();
+        let (cambio, llaman) = p.atender_conectores(&*self.e.regs);
+        if cambio || llegaron.is_empty() && llaman.is_empty() {
+            sucesos.push(Suceso::Conectores);
+        }
+        for &conector in &llegaron {
+            if self.vsync.contains(&conector) {
+                sucesos.push(Suceso::Vsync { conector, instante });
+            } else if !self.avisos.iter().any(|a| a.0 == conector) {
+                // Ya nadie lo espera.
+                if let Err(f) = self.ajustar_vsync(conector) {
+                    self.diario.anotar(format!("no se pudo quitar el aviso de blanqueo: {}", f));
+                }
+            }
+        }
+        sucesos.extend(self.entraron(|c| llegaron.contains(&c), instante));
+        for conector in llaman {
+            let (Some(p), Some(atom)) = (self.e.pantalla.as_mut(), self.e.atom.as_mut()) else { return };
+            match p.atender_llamada(&*self.e.regs, atom, conector) {
+                Ok(None) => {}
+                Ok(Some(hecho)) => sucesos.push(Suceso::Aviso(format!("aviso de la pantalla {}: {}", conector, hecho))),
+                Err(f) => sucesos.push(Suceso::Aviso(format!("FALLO al atender al monitor del conector {}: {}", conector, f))),
+            }
         }
     }
 
@@ -628,7 +837,10 @@ impl Drop for Radeon {
     /// El motor se detiene y la gráfica deja de leer la memoria del sistema
     /// antes de que esa memoria se devuelva. La imagen sigue: sale de la de video.
     fn drop(&mut self) {
-        self.apagar_audio(0);
+        self.avisar_conectores(false);
+        for s in core::mem::take(&mut self.audio) {
+            audio::apagar(&*self.e.regs, &s);
+        }
         // Su memoria se devuelve al final, ya sin bus.
         let mut jpeg = self.jpeg.take();
         if let Some(f) = jpeg.as_mut().and_then(|j| j.apagar(&*self.e.regs, "se cerró la gráfica").err()) {
@@ -677,6 +889,7 @@ impl Comun for Radeon {
 
     fn suspender(&mut self) -> Vec<String> {
         let mut notas = Vec::new();
+        self.avisar_conectores(false);
         let e = &self.e;
         // El próximo cuadro lo enciende otra vez.
         if let Some(f) = self.jpeg.as_mut().and_then(|j| j.apagar(&*e.regs, "la máquina se durmió").err()) {
@@ -702,6 +915,17 @@ impl Comun for Radeon {
                 fallos.push(format!("la aceleración: {}", f));
             }
         }
+        if !conservado {
+            // Se fueron con la energía.
+            self.audio.clear();
+            self.vsync_puesto.clear();
+            for conector in self.vsync.clone() {
+                if self.salida(conector).is_ok() {
+                    fallos.extend(self.ajustar_vsync(conector).err().map(|f| format!("el aviso de blanqueo: {}", f)));
+                }
+            }
+        }
+        self.avisar_conectores(true);
         let notas = fallos.into_iter().map(|f| format!("FALLO al reanudar {}", f)).collect();
         Ok(Reanudacion { retomado: !conservado, perdidas: 0, notas })
     }
@@ -728,13 +952,18 @@ impl ControladorVideo for Radeon {
         };
         Capacidades {
             pantallas: self.e.pantalla.as_ref().map_or(0, |p| if entera { p.salidas_maximas(&*self.e.regs) } else { p.salidas().len() } as u32),
-            superpuestos: u32::from(entera),
+            superpuestos: self.superpuestos(),
             cursor: self.lado_cursor().map(|l| (l, l)),
             lado_maximo: LADO_MAXIMO,
             formatos,
             vsync: con_motor && self.e.interrupcion.is_some(),
             gama: if entera { ENTRADAS_GAMA } else { 0 },
-            bits: 8,
+            cambio_con_aviso: self.con_vsync(),
+            inmediato: entera,
+            matriz: entera,
+            variable: entera,
+            hdr: entera,
+            bits: if entera { 12 } else { 8 },
             sonido: entera,
             operaciones: if self.e.aceleracion.is_some() {
                 operaciones::LLENAR | operaciones::COPIAR | operaciones::MEZCLAR | operaciones::ESCALAR | operaciones::CONVERTIR
@@ -851,7 +1080,7 @@ impl ControladorVideo for Radeon {
         // Lo que ya no existe no se puede reponer.
         for p in self.puestos.values_mut() {
             p.imagen = p.imagen.filter(|b| *b != bufer);
-            p.encima = p.encima.filter(|e| e.bufer != bufer);
+            p.encima.retain(|_, e| e.bufer != bufer);
             p.cursor = p.cursor.filter(|c| c.bufer != bufer);
         }
         Ok(())
@@ -877,8 +1106,12 @@ impl ControladorVideo for Radeon {
 
     fn comprobar(&mut self, cambios: &[CambioPantalla]) -> Result<(), Fallo> {
         let conectores = self.conectores()?;
+        self.alcanzan_tuberias(cambios)?;
         for c in cambios {
             self.revisar_cambio(c)?;
+            if let (None, Some(true)) = (&c.senal, c.variable) {
+                self.pantalla()?.admite_variable(&*self.e.regs, &self.salida(c.conector)?)?;
+            }
             let Some(Senal::Encender(e)) = &c.senal else { continue };
             if !conectores.iter().any(|x| x.id == c.conector && x.conectado) {
                 return Err(argumento(format!("el conector {} no tiene nada enchufado", c.conector)));
@@ -887,32 +1120,38 @@ impl ControladorVideo for Radeon {
             let visto = self.encendidas().iter().any(|x| x.conector == c.conector && igual(&x.modo));
             let bytes = match &e.monitor {
                 Some(b) => b.clone(),
-                None if visto => continue,
+                None if visto && colores(e) == (Colores { bits: e.bits, ..Colores::default() }) && e.bits <= 8 => continue,
                 None => self.edid(c.conector)?,
             };
-            if !visto && !Edid::leer(&bytes)?.modos().iter().any(igual) {
+            let monitor = Edid::leer(&bytes)?;
+            if !visto && !monitor.modos().iter().any(igual) {
                 return Err(argumento(format!("el monitor del conector {} no declara el modo {:?}", c.conector, e.modo)));
             }
+            self.pantalla()?.revisar_modo(&*self.e.regs, c.conector as usize, &e.modo, &monitor, &colores(e))?;
         }
         Ok(())
     }
 
     fn aplicar(&mut self, cambios: &[CambioPantalla], cuando: Cuando) -> Result<(), Fallo> {
-        let en_vsync = match cuando {
-            Cuando::Ahora => false,
-            Cuando::EnVsync => true,
-            Cuando::ConAviso(_) => return Err(Fallo::no_soportado("avisar cuándo entra un cambio")),
-            Cuando::Inmediato => return Err(Fallo::no_soportado("cambiar en medio de un cuadro")),
+        // Si entra en el blanqueo y si se espera a verlo.
+        let como = match cuando {
+            Cuando::Ahora | Cuando::Inmediato => (false, false),
+            Cuando::EnVsync => (true, true),
+            Cuando::ConAviso(_) if self.con_vsync() => (true, false),
+            Cuando::ConAviso(_) => return Err(Fallo::no_soportado("avisar cuándo entra un cambio sin la interrupción de la gráfica")),
         };
         for c in cambios {
             self.revisar_cambio(c)?;
+            if cuando == Cuando::Inmediato {
+                self.revisar_inmediato(c)?;
+            }
         }
         // La pantalla lee la memoria directamente: que ya esté lo escrito.
         self.e.memorias.vaciar_hdp();
         let antes = self.puestos.clone();
         let mut hechos = Vec::new();
         for c in cambios {
-            let Err(mut fallo) = self.hacer(c, en_vsync, &mut hechos) else { continue };
+            let Err(mut fallo) = self.hacer(c, como, &mut hechos) else { continue };
             // La parte que falló ya volvió sola a lo suyo; faltan las anteriores.
             let nada = Puesto::default();
             for (conector, hecho) in hechos.into_iter().rev() {
@@ -922,6 +1161,14 @@ impl ControladorVideo for Radeon {
             }
             self.puestos = antes;
             return Err(fallo);
+        }
+        if let Cuando::ConAviso(marca) = cuando {
+            for c in cambios {
+                self.avisos.push((c.conector, marca));
+                if !matches!(c.senal, Some(Senal::Apagar)) {
+                    self.ajustar_vsync(c.conector)?;
+                }
+            }
         }
         Ok(())
     }
@@ -944,9 +1191,9 @@ impl ControladorVideo for Radeon {
     }
 
     fn avisar_vsync(&mut self, conector: u32, si: bool) -> Result<bool, Fallo> {
-        let salida = self.salida(conector)?;
-        let si = si && self.e.motores.is_some() && self.e.interrupcion.is_some();
-        self.pantalla()?.avisar_vsync(&*self.e.regs, &salida, si)?;
+        let si = si && self.con_vsync();
+        if si { self.vsync.insert(conector) } else { self.vsync.remove(&conector) };
+        self.ajustar_vsync(conector)?;
         Ok(si)
     }
 
@@ -983,8 +1230,8 @@ impl ControladorVideo for Radeon {
             if puesto.cursor.is_some() {
                 fallos.extend(self.poner_cursor(conector, None).err().map(|f| f.en("apagar el cursor")));
             }
-            if puesto.encima.is_some() {
-                fallos.extend(self.poner_encima(conector, None).err().map(|f| f.en("apagar el plano")));
+            for nivel in puesto.encima.into_keys() {
+                fallos.extend(self.poner_encima(conector, nivel, None).err().map(|f| f.en("apagar el plano")));
             }
         }
         if let (Some(p), Some(atom)) = (self.e.pantalla.as_mut(), self.e.atom.as_mut()) {
@@ -1007,16 +1254,15 @@ impl ControladorVideo for Radeon {
         if self.solo_firmware() {
             return Err(Fallo::no_soportado("el sonido por el cable en esta generación"));
         }
-        audio::encender(&*self.e.regs, &salida, monitor)?;
-        self.audio = Some(salida);
+        audio::encender(&*self.e.regs, &salida, monitor, &self.audio)?;
+        self.audio.push(salida);
         Ok(())
     }
 
-    /// Solo hay una salida con sonido a la vez.
-    fn apagar_audio(&mut self, _conector: u32) {
-        if let Some(salida) = self.audio.take() {
-            audio::apagar(&*self.e.regs, &salida);
-        }
+    fn apagar_audio(&mut self, conector: u32) {
+        let Some(i) = self.audio.iter().position(|s| s.conector == conector as usize) else { return };
+        audio::apagar(&*self.e.regs, &self.audio.remove(i));
+        audio::repartir_reloj(&*self.e.regs, &self.audio);
     }
 
     // --- Operaciones 2D -------------------------------------------------------------------
@@ -1193,15 +1439,8 @@ impl ControladorVideo for Radeon {
             }
         }
         self.tras_recuperar();
-        if let Some(p) = self.e.pantalla.as_ref().filter(|_| de_pantalla) {
-            // Un suceso de la pantalla es un blanqueo o, si no lo es, algo de
-            // los conectores.
-            let llegaron = p.atender_vsync(&*self.e.regs);
-            let instante = Instante::ahora().como_ns();
-            if llegaron.is_empty() {
-                sucesos.push(Suceso::Conectores);
-            }
-            sucesos.extend(llegaron.iter().map(|s| Suceso::Vsync { conector: s.conector as u32, instante }));
+        if de_pantalla {
+            self.atender_pantalla(&mut sucesos);
         }
         sucesos
     }
@@ -1211,9 +1450,11 @@ impl ControladorVideo for Radeon {
             // Uno que pasó su plazo se corta aunque nadie lo espere.
             j.recoger(&*self.e.regs, &self.e.memorias);
         }
-        let Some(m) = &self.e.motores else { return Vec::new() };
+        // Un cambio cuyo aviso se perdió no deja esperando a nadie.
+        let mut sucesos = self.entraron(|_| true, Instante::ahora().como_ns());
+        let Some(m) = &self.e.motores else { return sucesos };
         let ahora = Instante::ahora().como_ns() as u64 / 1000;
-        let Some(hecho) = m.vigilar(ahora) else { return Vec::new() };
+        let Some(hecho) = m.vigilar(ahora) else { return sucesos };
         self.motor_recuperado.set(true);
         if let Some(d) = self.e.dibujo.as_mut() {
             // Primero recoge lo que se perdió y después vuelve a contar con
@@ -1222,7 +1463,8 @@ impl ControladorVideo for Radeon {
             d.motores_repuestos();
         }
         self.tras_recuperar();
-        alloc::vec![Suceso::Aviso(format!("aviso de la gráfica: {}", hecho)), Suceso::Recuperado { perdio_memoria: false }]
+        sucesos.extend([Suceso::Aviso(format!("aviso de la gráfica: {}", hecho)), Suceso::Recuperado { perdio_memoria: false }]);
+        sucesos
     }
 
     fn medidas(&mut self) -> Medidas {

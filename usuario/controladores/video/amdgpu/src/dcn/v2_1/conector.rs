@@ -53,6 +53,38 @@ impl Conexion {
         p.l(inst(HPD_ESTADO, PASO_HPD, i)) & HPD_PRESENTE != 0
     }
 
+    /// Pide (o deja de pedir) que la gráfica avise cuando algo se enchufa, se
+    /// quita o llama.
+    pub fn avisar(&self, p: Puerto, si: bool) {
+        let Some(i) = self.presencia else { return };
+        let r = inst(HPD_AVISO, PASO_HPD, i);
+        if !si {
+            p.c(r, 1 << 16 | 1 << 24, 0);
+            return;
+        }
+        // Enciende el pin, si no lo estaba.
+        self.presente(p);
+        self.esperar_lo_contrario(p, i);
+        p.c(r, 1 << 16 | 1 << 24, 1 << 16 | 1 << 24);
+    }
+
+    /// Da por recibidos los avisos y deja puesto el del cambio contrario.
+    fn esperar_lo_contrario(&self, p: Puerto, i: usize) {
+        let hay = p.l(inst(HPD_ESTADO, PASO_HPD, i)) & 1 << 4 != 0;
+        p.c(inst(HPD_AVISO, PASO_HPD, i), 1 | 1 << 8 | 1 << 20, 1 | u32::from(!hay) << 8 | 1 << 20);
+    }
+
+    /// Si avisó de que cambió la presencia, y si el monitor llamó.
+    pub fn atender(&self, p: Puerto) -> (bool, bool) {
+        let Some(i) = self.presencia else { return (false, false) };
+        let v = p.l(inst(HPD_ESTADO, PASO_HPD, i));
+        let (cambio, llamada) = (v & 1 != 0, v & 1 << 8 != 0);
+        if cambio || llamada {
+            self.esperar_lo_contrario(p, i);
+        }
+        (cambio, llamada)
+    }
+
     /// Pone los pines del par a hablar I2C o AUX.
     fn pines(&self, p: Puerto, i2c: bool) -> R<usize> {
         let n = self.par()?;

@@ -84,6 +84,22 @@ pub fn cerrar(p: Puerto, c: &Camino) {
     }
 }
 
+/// Con más de 8 bits por color el reloj de píxel es una fracción del que da el
+/// transmisor `fisico`. Se escribe solo si cambia.
+pub fn color_profundo(p: Puerto, fisico: usize, bits: u8) {
+    let r = match fisico {
+        0..=3 => 0x40 + fisico as u32,
+        4 => 0x4c,
+        5 => 0x7e,
+        _ => return,
+    };
+    let razon = Sitio(1, r, 0);
+    let v = u32::from(bits.saturating_sub(8) / 2) << 4;
+    if p.lx(razon, 0, 0) & 3 << 4 != v {
+        p.cx(razon, 0, 0, 3 << 4, v);
+    }
+}
+
 /// En TMDS el reloj de píxel sale del transmisor.
 pub fn reloj_del_transmisor(p: Puerto, otg: usize) {
     if p.g.desde((3, 1, 4)) {
