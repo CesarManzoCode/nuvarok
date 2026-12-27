@@ -48,6 +48,8 @@ pub struct Viejo {
     uniones: [u8; CONTEXTOS],
     /// El reparto del aire que rige: contexto y cuota.
     cuotas: Vec<(u8, u32)>,
+    /// Desde qué reloj cuenta sus balizas cada MAC de punto.
+    horas: [u32; 8],
     /// Cuál tabla de tasas usa cada estación, para reconocerla en las respuestas.
     colores: [u8; 32],
 }

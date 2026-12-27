@@ -24,6 +24,8 @@ mod filtra {
     pub const SONDAS: u32 = 1 << 12;
 }
 
+/// Balizas que una estación puede dormir seguidas.
+const ESCUCHA: u32 = 10;
 const RANURA_CORTA: u32 = 1 << 4;
 const PREAMBULO_CORTO: u32 = 1 << 5;
 /// Mientras se hacen las claves, el Bluetooth cede el aire.
@@ -57,7 +59,13 @@ impl Chip {
             return self.orden(0, 0x28, Arma::nueva().w(fw).w(QUITAR).hasta(LARGO_MAC)).map(drop);
         }
         // Un punto elige desde cuándo cuenta sus balizas al empezar.
-        let hora = if accion == AGREGAR && self.interfaces[i].i.modo == Modo::PuntoAcceso { self.hora_de_balizas()? } else { 0 };
+        if accion == AGREGAR && self.interfaces[i].i.modo == Modo::PuntoAcceso {
+            let hora = self.hora_de_balizas()?;
+            if let Some(h) = self.viejo.horas.get_mut(fw as usize) {
+                *h = hora;
+            }
+        }
+        let hora = self.viejo.horas.get(fw as usize).copied().unwrap_or(0);
         let x = &self.interfaces[i];
         // Hay uno solo: la interfaz se hace con su enlace; al agregarla aún no está.
         let l = x.enlaces.first();
@@ -117,7 +125,7 @@ impl Chip {
                     a.ceros(12);
                 }
                 a.w(intervalo).w(0).w(dtim).w(if unida && !autorizada && self.u.capa(61) { PRISA } else { 0 });
-                a.w(1).w(u32::from(d.aid)).w(reloj);
+                a.w(ESCUCHA).w(u32::from(d.aid)).w(reloj);
             }
             Modo::PuntoAcceso => {
                 // En los que no tienen clases de estación, la cola de grupo es del MAC.

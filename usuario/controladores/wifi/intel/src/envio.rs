@@ -179,7 +179,7 @@ impl Chip {
         let i = self.inter(e.interfaz).map_err(|_| ErrorTx::Desconocida)?;
         let modo = self.interfaces[i].i.modo;
         if let Some(id) = e.estacion
-            && (modo != Modo::PuntoAcceso || c.datos() || c.guardable())
+            && (modo != Modo::PuntoAcceso || c.datos() || c.guardable() || c.control & 0xfc == 0x84)
         {
             let k = self.esta(id).map_err(|_| ErrorTx::Desconocida)?;
             // Las nulas van con la gestión: no gastan el número de secuencia de su TID.
