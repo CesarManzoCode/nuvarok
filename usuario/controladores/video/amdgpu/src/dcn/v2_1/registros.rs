@@ -400,6 +400,12 @@ pub const DP_PRBS: u32 = 0x211d;
 pub const DP_ALEATORIO: u32 = 0x211e;
 /// Qué paquetes van con el video de DisplayPort.
 pub const DP_SECUNDARIOS: u32 = 0x212b;
+/// Con varios monitores por el enlace: la parte de cada codificador y cuándo
+/// entra, y en el transmisor de quién es cada ranura y el cambio con aviso.
+pub const DP_RITMO: u32 = 0x2137;
+pub const DP_RITMO_ESTADO: u32 = 0x2139;
+pub const DP_RANURAS: u32 = 0x213a;
+pub const DP_RANURAS_CAMBIAR: u32 = 0x213d;
 pub const DP_TIEMPOS1: u32 = 0x214c;
 pub const DP_TIEMPOS2: u32 = 0x214d;
 pub const DP_TIEMPOS3: u32 = 0x214e;

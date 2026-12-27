@@ -131,8 +131,14 @@ fn normal(p: Puerto, f: usize, mejorado: bool, alterno: bool) {
 
 /// Enciende el transmisor y entrena el enlace para `pixel_khz`. Empieza por lo
 /// más rápido que aguantan los dos lados y baja hasta que uno funcione.
-pub fn entrenar(p: Puerto, atom: &mut Atom, c: &Conexion, pixel_khz: u32, bits: u8) -> R<Enlace> {
+///
+/// Para varios monitores (`modo` `DpMst`) se pide con 0 kHz: el más grande.
+pub fn entrenar(p: Puerto, atom: &mut Atom, c: &Conexion, modo: ModoSenal, pixel_khz: u32, bits: u8) -> R<Enlace> {
     let cap = capacidades(p, c)?;
+    if modo == ModoSenal::Dp && c.dpcd_leer(p, 0x111, 1).is_ok_and(|v| v[0] & 1 != 0) {
+        // Alguien lo dejó esperando varios flujos.
+        c.dpcd_escribir(p, 0x111, &[0])?;
+    }
     c.dpcd_escribir(p, 0x600, &[1])?;
     p.pausa(1_000);
     let mut ultimo = falla!("ningún enlace de hasta {:?} alcanza para {} kHz de {} bits por color", cap.maximo, pixel_khz, bits);
@@ -142,7 +148,7 @@ pub fn entrenar(p: Puerto, atom: &mut Atom, c: &Conexion, pixel_khz: u32, bits: 
             if carriles > cap.maximo.carriles || !e.alcanza(pixel_khz, bits) {
                 continue;
             }
-            match entrenar_uno(p, atom, c, &cap, e, lugar) {
+            match entrenar_uno(p, atom, c, &cap, e, lugar, modo) {
                 Ok(()) => return Ok(e),
                 Err(f) => {
                     ultimo = falla!("{:?}: {}", e, f);
@@ -161,12 +167,12 @@ pub fn apagar_fisico(p: Puerto, atom: &mut Atom, c: &Conexion, e: &Enlace) -> R<
     r
 }
 
-fn entrenar_uno(p: Puerto, atom: &mut Atom, c: &Conexion, cap: &Capacidades, e: Enlace, lugar: Option<u8>) -> R<()> {
+fn entrenar_uno(p: Puerto, atom: &mut Atom, c: &Conexion, cap: &Capacidades, e: Enlace, lugar: Option<u8>, modo: ModoSenal) -> R<()> {
     let f = c.fisico;
     p.c(inst(FISICO_CONTROL6, PASO_FISICO, f), FISICO_REF_DP, FISICO_REF_DP);
     // Si el firmware de energía no lo conoce, el entrenamiento lo mostrará.
     let _ = relojes::voltaje_enlace(p, e.simbolo_khz());
-    transmisor(p, atom, c, &e, AccionTransmisor::Encender, ModoSenal::Dp as u8, e.carriles)?;
+    transmisor(p, atom, c, &e, AccionTransmisor::Encender, modo as u8, e.carriles)?;
     p.e(inst(DP_CARRILES, PASO_DIG, f), u32::from(e.carriles) - 1);
     c.dpcd_escribir(p, 0x107, &[0x10, 1])?;
     let velocidad = if lugar.is_some() { 0 } else { e.velocidad };

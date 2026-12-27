@@ -8,6 +8,7 @@ use super::calculo::{Sincronia, Tiempos};
 use super::conector::Conexion;
 use super::dp::{self, Enlace};
 use super::flujo;
+use super::red::Flujo;
 use super::registros::*;
 use super::relojes;
 use crate::atom::{AccionCodificador, AccionTransmisor, Atom, Codificador, ModoSenal, RelojPixel, TipoConector, Transmisor};
@@ -67,12 +68,15 @@ pub struct Camino {
     /// Es DisplayPort; el enlace se conoce al entrenarlo.
     pub dp: bool,
     pub enlace: Option<Enlace>,
+    /// La parte del enlace que usa, si lo comparte con otros monitores.
+    pub mst: Option<Flujo>,
     pub colores: Colores,
 }
 
 impl Camino {
     pub fn senal(&self) -> ModoSenal {
         match (self.dp, self.hdmi) {
+            (true, _) if self.mst.is_some() => ModoSenal::DpMst,
             (true, _) => ModoSenal::Dp,
             (_, true) => ModoSenal::Hdmi,
             _ => ModoSenal::Dvi,
@@ -318,7 +322,18 @@ fn conectar(p: Puerto, c: &Camino) {
     if let Some(reloj) = p.g.propio(|x| x.be_reloj).filter(|_| p.g.desde((3, 5, 0))) {
         p.cx(reloj, 0, c.conexion.fisico, 7 | 1 << 4, c.senal() as u32 | 1 << 4);
     }
-    p.c(inst(DIG_BE, PASO_DIG, c.conexion.fisico), 0x7f << 8, 1 << (8 + c.fe));
+    let r = inst(DIG_BE, PASO_DIG, c.conexion.fisico);
+    if c.mst.is_some() {
+        // Los otros codificadores del mismo enlace siguen unidos.
+        p.c(r, 1 << (8 + c.fe) | 7 << 16, 1 << (8 + c.fe) | (ModoSenal::DpMst as u32) << 16);
+        return;
+    }
+    p.c(r, 0x7f << 8, 1 << (8 + c.fe));
+}
+
+/// Otro codificador sigue mandando por el transmisor de `c`.
+fn compartido(p: Puerto, c: &Camino) -> bool {
+    c.mst.is_some() && p.l(inst(DIG_BE, PASO_DIG, c.conexion.fisico)) >> 8 & 0x7f & !(1 << c.fe) != 0
 }
 
 fn silenciar(p: Puerto, fe: usize, si: bool) {
@@ -453,7 +468,12 @@ pub fn encender_senal(p: Puerto, atom: &mut Atom, c: &mut Camino, t: &Tiempos, e
     let fe_reg = inst(DIG_FE, PASO_DIG, fe);
     if c.dp {
         conectar(p, c);
-        c.enlace = Some(dp::entrenar(p, atom, &c.conexion, c.modo.reloj_khz, c.colores.bits)?);
+        match (&c.mst, c.enlace) {
+            // Ya lo entrenó otra salida que va por él.
+            (Some(_), Some(_)) => {}
+            (Some(_), None) => c.enlace = Some(dp::entrenar(p, atom, &c.conexion, ModoSenal::DpMst, 0, c.colores.bits)?),
+            (None, _) => c.enlace = Some(dp::entrenar(p, atom, &c.conexion, ModoSenal::Dp, c.modo.reloj_khz, c.colores.bits)?),
+        }
         conectar(p, c);
         flujo::abrir(p, c)?;
         preparar_flujo(p, atom, c)?;
@@ -539,15 +559,21 @@ pub fn apagar(p: Puerto, atom: &mut Atom, c: &Camino) -> R<()> {
     p.c(otg(OTG_CONTROL, i), 3 << 8 | OTG_ENCENDIDO, 3 << 8);
     p.c(inst(VTG_CONTROL, 1, i), VTG_ENCENDIDO, 0);
     anotar(p.espera("detener los tiempos", otg(OTG_RELOJ, i), OTG_OCUPADO, 0, 100_000).map(drop));
-    if c.dp {
+    let sigue = compartido(p, c);
+    if sigue {
+        // El transmisor queda para los demás monitores.
+    } else if c.dp {
         let e = c.enlace.unwrap_or(Enlace { carriles: 4, velocidad: 6 });
         // Monitor a dormir; si ya se desconectó no contesta y no importa.
-        let _ = c.conexion.dpcd_escribir(p, 0x600, &[2]);
+        // Un concentrador tiene que seguir atendiendo.
+        if c.mst.is_none() {
+            let _ = c.conexion.dpcd_escribir(p, 0x600, &[2]);
+        }
         anotar(dp::apagar_fisico(p, atom, &c.conexion, &e));
     } else {
         anotar(transmisor_tmds(p, atom, c, AccionTransmisor::Apagar));
     }
-    p.c(inst(DIG_BE, PASO_DIG, c.conexion.fisico), 0x7f << 8, 0);
+    p.c(inst(DIG_BE, PASO_DIG, c.conexion.fisico), if sigue { 1 << (8 + c.fe) } else { 0x7f << 8 }, 0);
     flujo::cerrar(p, c);
     p.e(inst(HDMI_GENERICOS, PASO_DIG, c.fe), 0);
     p.c(otg(OTG_RELOJ, i), 1, 0);
@@ -581,7 +607,9 @@ pub fn verificar(p: Puerto, c: &Camino) -> R<()> {
     let fuente = p.l(inst(DIG_FE, PASO_DIG, c.fe));
     let senal = union >> 16 & 7;
     let esperada = if c.dp { matches!(senal, 0 | 5) } else { senal == c.senal() as u32 };
-    if union >> 8 & 0x7f != 1 << c.fe || fuente & 7 != c.otg as u32 || !esperada {
+    let unidos = union >> 8 & 0x7f;
+    let unido = if c.mst.is_some() { unidos & 1 << c.fe != 0 } else { unidos == 1 << c.fe };
+    if !unido || fuente & 7 != c.otg as u32 || !esperada {
         return Err(falla!(
             "el transmisor {} no recibe la imagen de la salida {}: unión {:#x} (codificador {}, señal {:?}), fuente {:#x}",
             f, c.otg, union, c.fe, c.senal(), fuente

@@ -15,7 +15,7 @@ use pantalla::edid::Edid;
 use crate::gpu::Gpu;
 use crate::interfaz::{Anillo, EspacioGpu, Falla, MemoriaVideo, Modo, Motor, R, Registros, Superficie};
 use crate::dcn::v2_1::firmware::LADO_CURSOR as LADO_FIRMWARE;
-use crate::dcn::v2_1::{Colores, Cuadro as Recorte, Curva, ImagenCursor, MotorPantalla, Plano, SalidaActiva};
+use crate::dcn::v2_1::{Colores, Cuadro as Recorte, Curva, ImagenCursor, MotorPantalla, Novedad, Plano, SalidaActiva};
 
 /// Lo más que se espera un cuadro: más que el período del modo más lento.
 const PLAZO_CUADRO_US: u64 = 100_000;
@@ -92,8 +92,13 @@ impl Pantalla {
         self.0
             .conectores(regs)
             .iter()
-            .map(|c| EstadoConector { id: c.conector as u32, tipo: tipo(c.tipo), conectado: c.presente, rama: None, brillo: !self.1 && c.tipo == TipoAtom::Edp })
+            .map(|c| EstadoConector { id: c.conector as u32, tipo: tipo(c.tipo), conectado: c.presente, rama: c.rama.as_ref().map(|r| (r.0 as u32, r.1.clone())), brillo: !self.1 && c.tipo == TipoAtom::Edp })
             .collect()
+    }
+
+    /// Busca concentradores con varios monitores y sigue sus cambios.
+    pub fn mirar_redes(&mut self, regs: &dyn Registros, atom: &mut Atom) -> Novedad {
+        if self.1 { Novedad::default() } else { self.0.mirar_redes(regs, atom) }
     }
 
     pub fn leer_edid(&self, regs: &dyn Registros, conector: usize) -> R<Vec<u8>> {

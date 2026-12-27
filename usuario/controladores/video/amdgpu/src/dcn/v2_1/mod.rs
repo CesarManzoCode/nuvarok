@@ -13,6 +13,7 @@ mod foto;
 mod gama;
 mod panel;
 mod pruebas;
+mod red;
 mod registros;
 mod relojes;
 mod salida;
@@ -41,6 +42,8 @@ use calculo::{Relojes, Tiempos};
 use conector::Conexion;
 use foto::{FotoComun, FotoSalida};
 use panel::Panel;
+use red::{PRIMERA_RAMA, Tendida};
+pub use red::Novedad;
 use registros::*;
 use salida::{Camino, Fase, PLAZO_CUADRO_US};
 pub use salida::Colores;
@@ -74,6 +77,9 @@ pub struct EstadoConector {
     pub tipo: TipoConector,
     /// Hay algo enchufado.
     pub presente: bool,
+    /// El conector de la placa y los puertos por los que se llega a él, si
+    /// cuelga de un concentrador.
+    pub rama: Option<(usize, Vec<u8>)>,
     pub salida: Option<SalidaActiva>,
 }
 
@@ -178,6 +184,12 @@ pub struct MotorPantalla {
     /// El panel fijo y el EDID que dio: sin energía no contesta.
     panel: Panel,
     edid_panel: RefCell<Option<Vec<u8>>>,
+    /// Los concentradores con varios monitores, y el número del próximo monitor.
+    redes: RefCell<Vec<Tendida>>,
+    siguiente: usize,
+    /// Los conectores donde ya se vio si había un concentrador, y cuántos
+    /// monitores decía tener.
+    mirados: Vec<(usize, u8)>,
 }
 
 /// Dos modos dan la misma señal.
@@ -213,7 +225,7 @@ impl MotorPantalla {
                 },
             });
         }
-        let mut m = MotorPantalla { conexiones, cabezas: Vec::new(), firmware: Vec::new(), comun: FotoComun::tomar(p), modelo: Compartido::propio(p), pedido: Cell::new((0, 0)), panel: Panel::default(), edid_panel: RefCell::new(None) };
+        let mut m = MotorPantalla { conexiones, cabezas: Vec::new(), firmware: Vec::new(), comun: FotoComun::tomar(p), modelo: Compartido::propio(p), pedido: Cell::new((0, 0)), panel: Panel::default(), edid_panel: RefCell::new(None), redes: RefCell::new(Vec::new()), siguiente: PRIMERA_RAMA, mirados: Vec::new() };
         let mut primera = None;
         for otg in p.tuberias() {
             if salida::encendida(p, otg) {
@@ -253,7 +265,7 @@ impl MotorPantalla {
             let velocidad = conexion.dpcd_leer(p, 0x100, 1).map_or(10, |v| v[0]);
             dp::Enlace { carriles, velocidad }
         });
-        let camino = Camino { conexion, otg, opp, fe, modo, hdmi: senal == 3, dp, enlace, colores: Colores::default() };
+        let camino = Camino { conexion, otg, opp, fe, modo, hdmi: senal == 3, dp, enlace, mst: None, colores: Colores::default() };
         if let Some(mala) = partes.iter().find(|&&o| o >= p.g.tuberias) {
             return Err(falla!("la salida {} junta {:?} partes y la {} no existe", otg, partes, mala));
         }
@@ -290,24 +302,36 @@ impl MotorPantalla {
 
     pub fn conectores(&self, regs: &dyn Registros) -> Vec<EstadoConector> {
         let p = Puerto::nuevo(regs);
-        self.conexiones
-            .iter()
-            .enumerate()
-            .map(|(i, c)| EstadoConector {
-                conector: i,
-                tipo: c.tipo,
-                presente: c.presente(p),
-                salida: self.cabezas.iter().find(|k| k.conector == i).map(Cabeza::activa),
-            })
-            .collect()
+        let salida = |i: usize| self.cabezas.iter().find(|k| k.conector == i).map(Cabeza::activa);
+        // Con la red abierta los monitores son los que cuelgan de ella.
+        let placa = self.conexiones.iter().enumerate().map(|(i, c)| EstadoConector {
+            conector: i,
+            tipo: c.tipo,
+            presente: !self.con_red_abierta(i) && c.presente(p),
+            rama: None,
+            salida: salida(i),
+        });
+        let ramas = self.ramas().into_iter().map(|(id, padre, camino)| EstadoConector {
+            conector: id,
+            tipo: TipoConector::DisplayPort,
+            presente: true,
+            rama: Some((padre, camino)),
+            salida: salida(id),
+        });
+        placa.chain(ramas).collect()
     }
 
+    /// La conexión de la placa por la que se llega a un conector.
     fn conexion(&self, conector: usize) -> R<&Conexion> {
+        let conector = self.de_la_placa(conector)?;
         self.conexiones.get(conector).ok_or_else(|| falla!("no hay conector {}: la placa tiene {}", conector, self.conexiones.len()))
     }
 
     pub fn leer_edid(&self, regs: &dyn Registros, conector: usize) -> R<Vec<u8>> {
         let p = Puerto::nuevo(regs);
+        if conector >= PRIMERA_RAMA {
+            return self.edid_de_rama(p, conector);
+        }
         let c = self.conexion(conector)?;
         if !c.presente(p) {
             return Err(falla!("el conector {} ({:?}) no tiene nada enchufado", conector, c.tipo));
@@ -329,6 +353,9 @@ impl MotorPantalla {
         const MAXIMO: usize = 128;
         let p = Puerto::nuevo(regs);
         let c = self.conexion(conector)?;
+        if conector >= PRIMERA_RAMA {
+            return Err(falla!("no soportado: hablar por I2C con un monitor detrás de un concentrador"));
+        }
         if direccion > 0x7f || escribir.len() > MAXIMO || leer.len() > MAXIMO || escribir.is_empty() && leer.is_empty() {
             return Err(falla!("I2C: dirección {:#x} de 7 bits, {} bytes de ida y {} de vuelta; van de 1 a {}", direccion, escribir.len(), leer.len(), MAXIMO));
         }
@@ -443,7 +470,7 @@ impl MotorPantalla {
             return Ok(());
         }
         let dp = conexion.habla_dp(p);
-        elegir_colores(p, conexion, modo, dp, !dp && monitor.es_hdmi(), Some(monitor), colores).map(drop)
+        self.elegir_colores(p, conector, modo, dp, !dp && monitor.es_hdmi(), Some(monitor), colores).map(drop)
     }
 
     fn poner_modo(
@@ -464,12 +491,17 @@ impl MotorPantalla {
         if !conexion.presente(p) {
             return Err(falla!("el conector {} ({:?}) no tiene nada enchufado", conector, conexion.tipo));
         }
+        if self.con_red_abierta(conector) {
+            return Err(falla!("del conector {} cuelgan varios monitores: cada uno tiene su número", conector));
+        }
         if conexion.es_panel() {
             self.panel.encender(p, atom, &conexion)?;
         }
         let dp = conexion.habla_dp(p);
         let hdmi = !dp && edid.as_ref().is_some_and(Edid::es_hdmi);
-        let colores = elegir_colores(p, &conexion, modo, dp, hdmi, edid.as_ref(), colores)?;
+        let colores = self.elegir_colores(p, conector, modo, dp, hdmi, edid.as_ref(), colores)?;
+        let sonido = edid.as_ref().is_some_and(|e| e.cta.audio_basico || !e.cta.audio.is_empty());
+        let mst = self.flujo_para(conector, modo, colores.bits, sonido);
         let plano = Plano::completo(superficie, modo.ancho, modo.alto);
 
         let lugar = self.cabezas.iter().position(|c| c.conector == conector);
@@ -496,7 +528,7 @@ impl MotorPantalla {
         nueva.vista = None;
         nueva.otras.clear();
         nueva.edid = edid;
-        nueva.camino = Camino { modo: *modo, hdmi, dp, enlace: None, colores, ..nueva.camino };
+        nueva.camino = Camino { modo: *modo, hdmi, dp, enlace: None, mst, colores, ..nueva.camino };
         if lugar.is_none() || nueva.camino.opp >= p.g.tuberias {
             nueva.camino.opp = nueva.camino.otg;
         }
@@ -548,7 +580,7 @@ impl MotorPantalla {
             .ok_or_else(|| falla!("no quedan codificadores libres"))?;
         Ok(Cabeza {
             conector,
-            camino: Camino { conexion, otg, opp: otg, fe, modo: *modo, hdmi: false, dp: false, enlace: None, colores: Colores::default() },
+            camino: Camino { conexion, otg, opp: otg, fe, modo: *modo, hdmi: false, dp: false, enlace: None, mst: None, colores: Colores::default() },
             base: Some((self.tuberia_libre(p)?, plano)),
             vista: None,
             otras: Vec::new(),
@@ -630,6 +662,11 @@ impl MotorPantalla {
     /// protegida de esta pieza: tiempos en negro, señal, planos y destapar.
     fn encender_cabeza(&self, p: Puerto, atom: &mut Atom, c: &mut Cabeza) -> R<()> {
         let t = Tiempos::de(p.g, &c.camino.modo)?;
+        if c.camino.mst.is_some() {
+            c.camino.enlace = self.enlace_comun(c);
+        } else {
+            self.cerrar_red(p, c.conector);
+        }
         if c.camino.conexion.es_panel() {
             self.panel.encender(p, atom, &c.camino.conexion)?;
         }
@@ -637,6 +674,7 @@ impl MotorPantalla {
         let s = calculo::sincronia(&t, &relojes);
         salida::encender_tiempos(p, atom, &c.camino, &t, &s)?;
         salida::encender_senal(p, atom, &mut c.camino, &t, c.edid.as_ref())?;
+        self.reservar(p, c)?;
         salida::esperar_cuadros(p, c.camino.otg, 1, PLAZO_CUADRO_US)?;
         self.poner_planos(p, c)?;
         salida::esperar_cuadros(p, c.camino.otg, 1, PLAZO_CUADRO_US)?;
@@ -700,6 +738,10 @@ impl MotorPantalla {
             anotar(salida::esperar_cuadros(p, otg, 1, PLAZO_CUADRO_US));
         }
         tuberias.iter().for_each(|&i| tuberia::apagar(p, i));
+        if c.camino.mst.is_some() {
+            anotar(dp::callar(p, c.camino.fe));
+            anotar(self.devolver_parte(p, c));
+        }
         anotar(salida::apagar(p, atom, &c.camino));
         for &opp in &c.otras {
             p.c(inst(OPP_RELOJ, PASO_OPP, opp), 1, 0);
@@ -946,6 +988,9 @@ impl MotorPantalla {
     fn cuadro_mas_largo(&self, p: Puerto, c: &Cabeza) -> R<u32> {
         let (k, m) = (&c.camino, &c.camino.modo);
         let edid = c.edid.as_ref().ok_or_else(|| falla!("no se leyó el monitor de esta salida"))?;
+        if k.mst.is_some() {
+            return Err(falla!("no soportado: frecuencia variable en un monitor detrás de un concentrador"));
+        }
         let minimo = if k.dp {
             if k.conexion.dpcd_leer(p, 7, 1)?[0] & 1 << 6 == 0 {
                 return Err(falla!("no soportado: el monitor DisplayPort no admite frecuencia variable"));
@@ -1048,6 +1093,13 @@ impl MotorPantalla {
     /// Dice qué hizo, si hizo algo.
     pub fn atender_llamada(&mut self, regs: &dyn Registros, atom: &mut Atom, conector: usize) -> R<Option<String>> {
         let p = Puerto::nuevo(regs);
+        if let Some(n) = self.llamada_de_red(p, atom, conector)? {
+            return Ok(Some(match n.notas.is_empty() {
+                true => String::from("cambiaron los monitores del concentrador"),
+                false => n.notas.join("; "),
+            })
+            .filter(|_| n.cambio || !n.notas.is_empty()));
+        }
         let Some(i) = self.cabezas.iter().position(|c| c.conector == conector && c.camino.dp) else { return Ok(None) };
         let k = &self.cabezas[i].camino;
         // Los motivos se dan por recibidos escribiéndolos.
@@ -1091,6 +1143,7 @@ impl MotorPantalla {
             anotar(self.apagar_cabeza(p, atom, c));
         }
         self.cabezas = siguen;
+        self.cerrar_redes(p);
         for f in self.firmware.clone() {
             let Some(i) = self.cabezas.iter().position(|c| misma(c, &f)) else {
                 let mut f = f;
@@ -1141,8 +1194,9 @@ impl MotorPantalla {
     /// eso; si no, se prepara la pantalla desde cero y cada salida se enciende
     /// con lo que mostraba. Sigue con las demás aunque una falle.
     pub fn despertar(&mut self, regs: &dyn Registros, atom: &mut Atom) -> R<()> {
-        let nuevo = Self::tomar(regs, atom)?;
+        let mut nuevo = Self::tomar(regs, atom)?;
         if !nuevo.cabezas.is_empty() {
+            nuevo.siguiente = self.siguiente;
             *self = nuevo;
             return Ok(());
         }
@@ -1163,7 +1217,12 @@ impl MotorPantalla {
                 fallos.push(falla!("preparar el conector {:?}: {}", c.tipo, f).texto);
             }
         }
+        self.reabrir_redes(p);
         for mut c in core::mem::take(&mut self.cabezas) {
+            if c.camino.mst.is_some() && self.de_la_placa(c.conector).is_err() {
+                fallos.push(alloc::format!("el monitor {} ya no está en su concentrador", c.conector));
+                continue;
+            }
             // Sus registros crudos se perdieron: se arma con lo que se sabe de ella.
             if c.cruda {
                 if let Err(f) = self.tuberia_libre(p).and_then(|t| c.de_una_pieza(t)) {
@@ -1236,25 +1295,36 @@ fn refresco(m: &Modo) -> u32 {
     ((u64::from(m.reloj_khz) * 1000 + puntos / 2) / puntos) as u32
 }
 
-/// Los colores con los bits ya decididos, si caben en el cable y el monitor los
-/// entiende.
-fn elegir_colores(p: Puerto, c: &Conexion, m: &Modo, dp: bool, hdmi: bool, edid: Option<&Edid>, pedidos: &Colores) -> R<Colores> {
-    let probar = |bits: u8| -> R<Colores> {
-        let k = Colores { bits, ..*pedidos };
-        revisar_colores(p, c, dp, hdmi, edid, &k)?;
-        revisar_reloj(p, c, m, dp, hdmi, edid, bits)?;
-        Ok(k)
-    };
-    match pedidos.bits {
-        // En HDR 8 bits dejan escalones a la vista.
-        0 if pedidos.hdr.is_some() => probar(10).or_else(|_| probar(8)),
-        0 => probar(8),
-        n => probar(n),
+impl MotorPantalla {
+    /// Los colores con los bits ya decididos, si caben en el cable y el monitor
+    /// los entiende.
+    fn elegir_colores(&self, p: Puerto, conector: usize, m: &Modo, dp: bool, hdmi: bool, edid: Option<&Edid>, pedidos: &Colores) -> R<Colores> {
+        let c = self.conexion(conector)?;
+        let rama = conector >= PRIMERA_RAMA;
+        let entiende = || match rama {
+            true => self.dpcd_de_rama(p, conector, 0x2210).is_ok_and(|v| v & 1 << 3 != 0),
+            false => dp::entiende_colorimetria(p, c),
+        };
+        let probar = |bits: u8| -> R<Colores> {
+            let k = Colores { bits, ..*pedidos };
+            revisar_colores(dp, hdmi, edid, &k, &entiende)?;
+            revisar_reloj(p, c, m, dp, hdmi, edid, bits)?;
+            if rama {
+                self.cabe_en_la_red(p, conector, m, bits)?;
+            }
+            Ok(k)
+        };
+        match pedidos.bits {
+            // En HDR 8 bits dejan escalones a la vista.
+            0 if pedidos.hdr.is_some() => probar(10).or_else(|_| probar(8)),
+            0 => probar(8),
+            n => probar(n),
+        }
     }
 }
 
 /// El monitor admite esos bits, esa colorimetría y esa curva por este cable.
-fn revisar_colores(p: Puerto, c: &Conexion, dp: bool, hdmi: bool, edid: Option<&Edid>, k: &Colores) -> R<()> {
+fn revisar_colores(dp: bool, hdmi: bool, edid: Option<&Edid>, k: &Colores, entiende: &dyn Fn() -> bool) -> R<()> {
     if *k == Colores::default() {
         return Ok(());
     }
@@ -1279,7 +1349,7 @@ fn revisar_colores(p: Puerto, c: &Conexion, dp: bool, hdmi: bool, edid: Option<&
         Colorimetria::DciP3 => tiene.1 & 1 << 7 != 0,
         otra => return Err(falla!("no soportado: {:?} es de YCbCr y por el cable va RGB", otra)),
     };
-    if !color || dp && k.colorimetria != Colorimetria::Normal && !dp::entiende_colorimetria(p, c) {
+    if !color || dp && k.colorimetria != Colorimetria::Normal && !entiende() {
         return Err(falla!("no soportado: el monitor no admite la colorimetría {:?}", k.colorimetria));
     }
     if let Some(h) = &k.hdr {

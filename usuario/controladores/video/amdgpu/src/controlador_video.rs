@@ -456,6 +456,17 @@ impl Radeon {
         Ok(())
     }
 
+    /// Se apagaron salidas por dentro (los monitores de un concentrador que se
+    /// fue): lo que se sabía de ellas ya no vale.
+    fn olvidar_apagadas(&mut self) {
+        let vivas: BTreeSet<u32> = self.e.pantalla.iter().flat_map(|p| p.salidas()).map(|s| s.conector as u32).collect();
+        self.puestos.retain(|c, _| vivas.contains(c));
+        self.vsync.retain(|c| vivas.contains(c));
+        self.vsync_puesto.retain(|c| vivas.contains(c));
+        self.avisos.retain(|a| vivas.contains(&a.0));
+        self.audio.retain(|s| vivas.contains(&(s.conector as u32)));
+    }
+
     /// Pide o deja de pedir la interrupción de lo que se enchufa.
     fn avisar_conectores(&self, si: bool) {
         if let Some(p) = self.e.pantalla.as_ref().filter(|_| self.e.motores.is_some() && self.e.interrupcion.is_some()) {
@@ -709,7 +720,11 @@ impl Radeon {
             let (Some(p), Some(atom)) = (self.e.pantalla.as_mut(), self.e.atom.as_mut()) else { return };
             match p.atender_llamada(&*self.e.regs, atom, conector) {
                 Ok(None) => {}
-                Ok(Some(hecho)) => sucesos.push(Suceso::Aviso(format!("aviso de la pantalla {}: {}", conector, hecho))),
+                Ok(Some(hecho)) => {
+                    self.olvidar_apagadas();
+                    sucesos.push(Suceso::Aviso(format!("aviso de la pantalla {}: {}", conector, hecho)));
+                    sucesos.push(Suceso::Conectores);
+                }
                 Err(f) => sucesos.push(Suceso::Aviso(format!("FALLO al atender al monitor del conector {}: {}", conector, f))),
             }
         }
@@ -965,6 +980,7 @@ impl ControladorVideo for Radeon {
             hdr: entera,
             bits: if entera { 12 } else { 8 },
             sonido: entera,
+            mst: entera,
             operaciones: if self.e.aceleracion.is_some() {
                 operaciones::LLENAR | operaciones::COPIAR | operaciones::MEZCLAR | operaciones::ESCALAR | operaciones::CONVERTIR
             } else {
@@ -986,6 +1002,15 @@ impl ControladorVideo for Radeon {
     // --- Monitores ------------------------------------------------------------------------
 
     fn conectores(&mut self) -> Result<Vec<EstadoConector>, Fallo> {
+        if let (Some(p), Some(atom)) = (self.e.pantalla.as_mut(), self.e.atom.as_mut()) {
+            let n = p.mirar_redes(&*self.e.regs, atom);
+            for nota in n.notas {
+                self.diario.anotar(nota);
+            }
+            if n.cambio {
+                self.olvidar_apagadas();
+            }
+        }
         Ok(self.pantalla()?.conectores(&*self.e.regs))
     }
 
@@ -1109,7 +1134,7 @@ impl ControladorVideo for Radeon {
     // --- Pantalla -------------------------------------------------------------------------
 
     fn comprobar(&mut self, cambios: &[CambioPantalla]) -> Result<(), Fallo> {
-        let conectores = self.conectores()?;
+        let conectores = self.pantalla()?.conectores(&*self.e.regs);
         self.alcanzan_tuberias(cambios)?;
         for c in cambios {
             self.revisar_cambio(c)?;

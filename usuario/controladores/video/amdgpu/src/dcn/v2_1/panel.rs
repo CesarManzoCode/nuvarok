@@ -48,7 +48,7 @@ impl Aux for Canal<'_> {
     }
 }
 
-fn fallo(f: Fallo) -> crate::interfaz::Falla {
+pub(super) fn fallo(f: Fallo) -> crate::interfaz::Falla {
     falla!("{}", f)
 }
 
