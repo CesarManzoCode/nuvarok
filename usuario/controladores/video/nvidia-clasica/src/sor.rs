@@ -170,6 +170,34 @@ pub fn dac_energia(regs: &Registros, dac: u8, si: bool) -> Result<(), Fallo> {
     Ok(())
 }
 
+/// Prueba si hay un monitor en el DAC `dac` (la carga de sus 75 Ω), con el
+/// valor de prueba `valor` de la placa. El DAC no tiene que estar en uso.
+pub fn dac_carga(regs: &Registros, dac: u8, valor: u32) -> Result<bool, Fallo> {
+    let d = usize::from(dac) * 0x800;
+    let energia = 0x61_a004 + d;
+    let quieto = || {
+        espera::bits("el DAC no termina de cambiar de energía", 2_000_000, 0x8000_0000, 0, || regs.leer32(energia))
+    };
+    // Los estados de reposo (bits 16 a 23): encendido, sin datos ni sincronismo.
+    let poner = |estado: u32| -> Result<(), Fallo> {
+        quieto()?;
+        regs.cambiar32(energia, 0xc055_0000, estado);
+        quieto()?;
+        Ok(())
+    };
+    poner(0x8015_0000)?;
+    regs.escribir32(0x61_a00c + d, 0x0010_0000 | valor);
+    espera::pausa_ms(10);
+    let leido = regs.leer32(0x61_a00c + d);
+    regs.escribir32(0x61_a00c + d, 0);
+    poner(0x8055_0000)?;
+    if leido & 0x8000_0000 == 0 {
+        return Err(Fallo::plazo("el DAC no terminó la prueba de carga"));
+    }
+    // Un bit por color con carga.
+    Ok(leido & 0x3800_0000 != 0)
+}
+
 // --- Por cabeza -------------------------------------------------------------------------------
 
 /// Los registros de la cabeza que cambian entre NVDisplay y EVO.

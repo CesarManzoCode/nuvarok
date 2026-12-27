@@ -219,7 +219,7 @@ fn armado(s: &Soporte<'_>, generacion: Generacion, h: u8) -> Option<(Modo, Optio
 impl Vista {
     /// Lee los conectores y lo que está encendido; no toca la pantalla.
     pub fn nueva(s: &mut Soporte<'_>, canales: Canales, vram_total: u64) -> Vista {
-        let conectores = conectores::leer(s.dcb, s.avisos);
+        let conectores = conectores::leer(s.dcb, s.bios, s.avisos);
         let mut heredadas: [Option<Heredada>; 4] = [None; 4];
         let generacion = canales.generacion;
         for h in canales.recursos.cabezas().filter(|&h| h < 4) {
@@ -351,9 +351,16 @@ impl Vista {
 
     // --- Armar un cambio ------------------------------------------------------------------
 
-    /// La salida de la DCB con la que se llega al monitor del conector.
-    fn elegir_salida(&self, s: &Soporte<'_>, c: &Conector) -> Result<Salida, Fallo> {
-        let salida = if c.panel() {
+    /// La salida de la DCB con la que se llega al monitor del conector. En un
+    /// DVI-I, la analógica si el monitor es analógico.
+    fn elegir_salida(&self, s: &Soporte<'_>, c: &Conector, monitor: Option<&Edid>) -> Result<Salida, Fallo> {
+        let analogico = match monitor {
+            Some(m) => !m.digital,
+            None => c.salida(TipoSalida::Analogica).is_some() && c.con_carga(s.regs),
+        };
+        let salida = if analogico && let Some(a) = c.salida(TipoSalida::Analogica) {
+            Some(a)
+        } else if c.panel() {
             c.salida(TipoSalida::Lvds).or_else(|| c.salida(TipoSalida::Dp))
         } else if c.es_displayport(s.regs, s.chip) {
             c.salida(TipoSalida::Dp)
@@ -520,10 +527,12 @@ impl Vista {
         if !c.conectado(s.regs, s.chip) {
             return Err(argumento(format!("el conector {id} no tiene nada enchufado")));
         }
+        let monitor = monitor.or_else(|| c.edid(s.regs, s.chip).ok());
+        let leido = monitor.as_deref().and_then(|b| Edid::leer(b).ok());
+        let salida = self.elegir_salida(s, c, leido.as_ref())?;
         let h = match self.cabeza_de(id) {
             Some(h) => h,
             None => {
-                let salida = self.elegir_salida(s, c)?;
                 self.canales
                     .recursos
                     .cabezas()
@@ -536,7 +545,6 @@ impl Vista {
                     .ok_or_else(|| argumento("no queda una cabeza libre para otra pantalla"))?
             }
         };
-        let salida = self.elegir_salida(s, c)?;
         if modo.entrelazado && matches!(salida.tipo, TipoSalida::Dp | TipoSalida::Lvds) {
             return Err(Fallo::no_soportado("los modos entrelazados por DisplayPort o por el panel"));
         }
@@ -545,8 +553,6 @@ impl Vista {
         }
         let i = usize::from(h);
         let tiempos = Tiempos::de(&modo)?;
-        let monitor = monitor.or_else(|| c.edid(s.regs, s.chip).ok());
-        let leido = monitor.as_deref().and_then(|b| Edid::leer(b).ok());
         let senal = self.senal_de(&salida, leido.as_ref());
         // Solo lo que el monitor declara, o lo que ya está mostrando.
         let puesto = obra.nuevas[i].as_ref().map(|a| a.modo).or_else(|| self.heredadas[i].map(|x| x.modo));

@@ -11,9 +11,11 @@ use controlador::pci::mmio::Registros;
 use pantalla::canal_aux::{self, Aux, DdcPorAux};
 use pantalla::ddc;
 
+use crate::bios::Bios;
 use crate::bios::dcb::{Dcb, Gpio, Puerto, Salida, TipoSalida};
 use crate::bus::{self, CanalAux, I2c, ModoPad};
 use crate::chip::Chip;
+use crate::sor;
 
 pub struct Conector {
     /// El número con el que lo nombra el servicio (desde 1).
@@ -25,6 +27,8 @@ pub struct Conector {
     pub puerto: Option<Puerto>,
     /// La señal de «hay algo enchufado».
     pub hpd: Option<Gpio>,
+    /// El valor de prueba de carga de sus DAC.
+    pub carga: u32,
 }
 
 impl Conector {
@@ -66,15 +70,37 @@ impl Conector {
             return true;
         }
         if let Some(g) = &self.hpd {
-            return bus::gpio_activo(regs, g);
+            if bus::gpio_activo(regs, g) {
+                return true;
+            }
+            // Un adaptador a VGA no da la señal: en lo analógico se sigue.
+            if self.salida(TipoSalida::Analogica).is_none() {
+                return false;
+            }
         }
         // Sin señal de conexión (VGA y algunas DVI): se pregunta.
         if self.es_displayport(regs, chip) {
             return true;
         }
-        let Some(mut i2c) = self.i2c(regs, chip) else { return false };
-        let mut byte = [0u8; 1];
-        ddc::hablar(&mut i2c, 0x50, &[0], &mut byte).is_ok()
+        if let Some(mut i2c) = self.i2c(regs, chip) {
+            let mut byte = [0u8; 1];
+            if ddc::hablar(&mut i2c, 0x50, &[0], &mut byte).is_ok() {
+                return true;
+            }
+        }
+        // Sin EDID: por la carga del DAC.
+        self.con_carga(regs)
+    }
+
+    /// Si el DAC del conector tiene carga. Un DAC que ya alimenta una cabeza se
+    /// da por conectado: probarlo cortaría la imagen.
+    pub fn con_carga(&self, regs: &Registros) -> bool {
+        let Some(s) = self.salida(TipoSalida::Analogica).filter(|s| s.salidas_or != 0) else { return false };
+        let dac = s.salidas_or.trailing_zeros() as u8;
+        if regs.leer32(0x64_0180 + usize::from(dac) * 0x20) & 0x0f != 0 {
+            return true;
+        }
+        sor::dac_carga(regs, dac, self.carga).unwrap_or(false)
     }
 
     /// El EDID del monitor, leído ahora.
@@ -125,9 +151,23 @@ fn tipo(codigo: u8, salidas: &[Salida]) -> TipoConector {
     }
 }
 
+/// El valor de prueba de carga de los DAC (tabla `loadval`, BIT `A`).
+fn valor_de_carga(bios: &Bios) -> u32 {
+    let leer = || {
+        let a = bios.bit(b'A').filter(|a| a.largo == 3)?;
+        let t = usize::from(bios.r16(a.datos));
+        if t == 0 || [0, 1, 2, 3].map(|i| bios.r8(t + i)) != [0x10, 4, 4, 2] {
+            return None;
+        }
+        Some(bios.r32(t + 4) & 0x3ff)
+    };
+    leer().filter(|&v| v != 0).unwrap_or(340)
+}
+
 /// Los conectores, en el orden de la tabla. Las salidas con codificador fuera
 /// del chip no se manejan y se anotan en `avisos`.
-pub fn leer(dcb: &Dcb, avisos: &mut Vec<String>) -> Vec<Conector> {
+pub fn leer(dcb: &Dcb, bios: &Bios, avisos: &mut Vec<String>) -> Vec<Conector> {
+    let carga = valor_de_carga(bios);
     let mut indices: Vec<u8> = Vec::new();
     let mut usables: Vec<&Salida> = Vec::new();
     for s in &dcb.salidas {
@@ -155,7 +195,7 @@ pub fn leer(dcb: &Dcb, avisos: &mut Vec<String>) -> Vec<Conector> {
             let c = dcb.conector(indice);
             let puerto = salidas.iter().find_map(|s| dcb.puerto(s.puerto));
             let hpd = c.and_then(|c| c.funcion_hpd).and_then(|f| dcb.gpio(f)).copied();
-            Conector { id: n as u32 + 1, tipo: tipo(c.map_or(0xff, |c| c.tipo), &salidas), salidas, puerto, hpd }
+            Conector { id: n as u32 + 1, tipo: tipo(c.map_or(0xff, |c| c.tipo), &salidas), salidas, puerto, hpd, carga }
         })
         .collect()
 }
