@@ -134,7 +134,7 @@ pub fn controlador<E: Equipo>(equipo: E, mut diario: Diario) -> Result<Box<dyn C
 /// Si la orden deja algo que el firmware puede perder al dormir. Los
 /// ventiladores no: el servicio los devuelve al firmware y los vuelve a pedir.
 fn se_repone(orden: &Orden) -> bool {
-    matches!(orden, Orden::Brillo(_) | Orden::Luces(_) | Orden::Perfil(_) | Orden::LimiteCarga { .. })
+    matches!(orden, Orden::Brillo(_) | Orden::Luces(_) | Orden::Perfil(_) | Orden::LimiteCarga { .. } | Orden::Interruptor(_))
 }
 
 impl<E: Equipo> Comun for Marca<E> {

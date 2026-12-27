@@ -44,11 +44,12 @@ pub(crate) struct Concesionario {
 
 impl Concesionario {
     pub fn nuevo(recursos: &mut Vec<(String, Recurso)>, administrador: Administrador) -> Arc<Concesionario> {
-        // La de memoria la usa también `plataforma`: se copia, y se toma solo si
-        // no se deja copiar.
+        // Las de memoria y puertos las usa también `plataforma`: se copian, y se
+        // toman solo si no se dejan copiar.
         let copia = recursos.iter().find(|(n, _)| n == RECURSO_MEMORIA).and_then(|(_, r)| r.duplicar_igual().ok());
+        let copia_puertos = recursos.iter().find(|(n, _)| n == RECURSO_PUERTOS).and_then(|(_, r)| r.duplicar_igual().ok());
         let mut sacar = |nombre: &str| recursos.iter().position(|(n, _)| n == nombre).map(|i| recursos.swap_remove(i).1);
-        let puertos = sacar(RECURSO_PUERTOS);
+        let puertos = copia_puertos.map(Recurso::desde_manija).or_else(|| sacar(RECURSO_PUERTOS));
         let memoria = copia.map(Recurso::desde_manija).or_else(|| sacar(RECURSO_MEMORIA));
         Arc::new(Concesionario { puertos, memoria, administrador, habilitados: Mutex::new(Vec::new()) })
     }

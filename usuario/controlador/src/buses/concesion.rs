@@ -64,3 +64,10 @@ pub struct AcpiConcedido {
     pub tablas: Vec<(String, Vec<u8>)>,
     pub concesion: Box<dyn Concesion>,
 }
+
+/// El equipo mismo, sin un aparato del ACPI: para lo que se elige por el
+/// fabricante. `bus: "equipo"`, `conexion` un `Box<EquipoConcedido>`, elegido
+/// por `Regla::otro("equipo", "<principio del fabricante>*")`.
+pub struct EquipoConcedido {
+    pub concesion: Box<dyn Concesion>,
+}
