@@ -18,6 +18,8 @@ const APARATO: u32 = 12;
 /// Control: largo del primer búfer (bits 29:16), «último» (30) y «hecho» (31).
 const LARGO0: u32 = 0x3fff_0000;
 const ULTIMO0: u32 = 1 << 30;
+/// El segundo búfer es el último.
+const ULTIMO1: u32 = 1 << 14;
 const HECHO: u32 = 1 << 31;
 
 /// Lo común de un anillo: descriptores y un búfer fijo por descriptor.
@@ -129,6 +131,22 @@ impl Envios {
         true
     }
 
+    /// Como `poner_con`, con la entrada partida en dos tramos del mismo búfer:
+    /// los primeros `primero` bytes y el resto (así lo lee el WPDMA Ralink).
+    pub fn poner_partido(&mut self, info: u32, primero: usize, datos: &[u8]) -> bool {
+        let i = self.cabeza;
+        if primero == 0 || primero >= datos.len() || !self.poner_datos(datos) {
+            return false;
+        }
+        let d = i * 16;
+        let dir = self.m.bufers.bus_en(i * self.m.tam + primero);
+        self.m.descriptores.escribir::<u32>(d + 8, dir as u32);
+        self.m.descriptores.escribir::<u32>(d + 12, info);
+        publicar();
+        self.m.descriptores.escribir::<u32>(d + 4, ((primero as u32) << 16 & LARGO0) | ULTIMO1 | (datos.len() - primero) as u32);
+        true
+    }
+
     /// Copia `datos` a una entrada.
     pub fn poner_datos(&mut self, datos: &[u8]) -> bool {
         if datos.len() > self.m.tam {
@@ -205,6 +223,27 @@ impl Recepciones {
     pub fn siguiente_con(&mut self) -> Option<(Vec<u8>, u32)> {
         let d = self.siguiente()?;
         Some((d, self.info))
+    }
+
+    /// La siguiente entrada llena de un aparato que no anota el largo en el
+    /// descriptor: `medida` lo saca de los primeros `cabecera` bytes. Da los
+    /// datos y la palabra `info`. Tras una tanda hay que llamar a `empujar`.
+    pub fn siguiente_medida(&mut self, cabecera: usize, medida: impl FnOnce(&[u8]) -> usize) -> Option<(Vec<u8>, u32)> {
+        if self.cola == self.cabeza || self.m.control(self.cola) & HECHO == 0 {
+            return None;
+        }
+        recoger();
+        let o = self.cola * self.m.tam;
+        let cabecera = cabecera.min(self.m.tam);
+        let mut d = alloc::vec![0; cabecera];
+        self.m.bufers.copiar_de(o, &mut d);
+        let largo = medida(&d).clamp(cabecera, self.m.tam);
+        d.resize(largo, 0);
+        self.m.bufers.copiar_de(o + cabecera, &mut d[cabecera..]);
+        let info = self.m.descriptores.leer32(self.cola * 16 + 12);
+        self.cola = (self.cola + 1) % self.m.n;
+        self.entregar();
+        Some((d, info))
     }
 
     /// La siguiente trama entera que dejó el aparato. Tras una tanda hay que
