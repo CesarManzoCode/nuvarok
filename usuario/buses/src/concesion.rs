@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 use administrador::Cliente as Administrador;
 use biblioteca as nv;
 use controlador::buses::acpi::PuertosEs;
-use controlador::buses::concesion::Concesion;
+use controlador::buses::concesion::{Concesion, Indexado};
 use controlador::remoto::acpi::Puertos;
 use controlador::{Causa, Con, Fallo};
 use nv::sinc::Mutex;
@@ -95,6 +95,33 @@ pub(crate) fn habilitar(recurso: &Recurso, base: u16, cantidad: u16) -> Result<B
     Ok(Box::new(unsafe { Puertos::habilitados(base, cantidad, Box::new(uso)) }))
 }
 
+/// El cerrojo de los pares índice y dato: el SMBus y el vigilante del FCH usan
+/// el mismo desde hilos distintos de este proceso.
+static PARES: Mutex<()> = Mutex::new(());
+
+struct Par(Box<dyn PuertosEs>);
+
+impl Indexado for Par {
+    fn leer(&self, registro: u8) -> Result<u8, Fallo> {
+        let _en_uso = PARES.tomar();
+        self.0.escribir8(0, registro)?;
+        self.0.leer8(1)
+    }
+
+    fn cambiar(&self, registro: u8, quitar: u8, poner: u8) -> Result<u8, Fallo> {
+        let _en_uso = PARES.tomar();
+        self.0.escribir8(0, registro)?;
+        let habia = self.0.leer8(1)?;
+        self.0.escribir8(1, habia & !quitar | poner)?;
+        Ok(habia)
+    }
+}
+
+/// El par de `base`, con sus operaciones bajo el cerrojo común.
+pub(crate) fn indexado(recurso: &Recurso, base: u16) -> Result<Box<dyn Indexado>, Fallo> {
+    Ok(Box::new(Par(habilitar(recurso, base, 2)?)))
+}
+
 fn negado(que: String) -> Fallo {
     Fallo::nuevo(Causa::Rechazado, format!("{}: no es de lo que se concede a un controlador del chipset", que))
 }
@@ -106,11 +133,20 @@ impl Concesion for Puerta {
             && base >= PRIMERA_BASE
             && fin <= 0x1_0000
             && (fin <= CONFIGURACION_PCI.start || u32::from(base) >= CONFIGURACION_PCI.end);
-        if (base, cantidad) != FCH_INDICE && !de_smbus {
+        // El par del FCH solo se concede con cerrojo (`indexado`).
+        if !de_smbus {
             return Err(negado(format!("{} puertos desde {:#x}", cantidad, base)));
         }
         let recurso = self.0.puertos.as_ref().ok_or_else(|| Fallo::no_soportado("conceder puertos sin su recurso"))?;
         habilitar(recurso, base, cantidad)
+    }
+
+    fn indexado(&self, base: u16) -> Result<Box<dyn Indexado>, Fallo> {
+        if (base, 2) != FCH_INDICE {
+            return Err(negado(format!("el par índice/dato de {:#x}", base)));
+        }
+        let recurso = self.0.puertos.as_ref().ok_or_else(|| Fallo::no_soportado("conceder puertos sin su recurso"))?;
+        indexado(recurso, base)
     }
 
     fn memoria(&self, base: u64, largo: u64) -> Result<Memoria, Fallo> {

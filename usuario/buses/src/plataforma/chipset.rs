@@ -13,7 +13,7 @@ use alloc::vec::Vec;
 
 use biblioteca as nv;
 use controlador::buses::acpi::PuertosEs;
-use controlador::buses::concesion::{AcpiConcedido, Concesion, TemperaturaNucleo, Termometro};
+use controlador::buses::concesion::{AcpiConcedido, Concesion, Indexado, TemperaturaNucleo, Termometro};
 use controlador::modulo::AparatoModulo;
 use controlador::pci::Registros;
 use controlador::{Causa, Con, Fallo, Identidad};
@@ -43,11 +43,20 @@ struct DeRangos {
 
 impl Concesion for DeRangos {
     fn puertos(&self, base: u16, cantidad: u16) -> Result<Box<dyn PuertosEs>, Fallo> {
-        if !self.rangos.contains(&(base, cantidad)) {
+        // El par del FCH se comparte: solo con cerrojo (`indexado`).
+        if base == FCH_INDICE || !self.rangos.contains(&(base, cantidad)) {
             return Err(Fallo::nuevo(Causa::Rechazado, format!("{} puertos desde {:#x}: no son de este aparato", cantidad, base)));
         }
         let recurso = self.puertos.as_ref().ok_or_else(|| Fallo::no_soportado("conceder puertos sin su recurso"))?;
         crate::concesion::habilitar(recurso, base, cantidad)
+    }
+
+    fn indexado(&self, base: u16) -> Result<Box<dyn Indexado>, Fallo> {
+        if base != FCH_INDICE || !self.rangos.contains(&(base, 2)) {
+            return Err(Fallo::nuevo(Causa::Rechazado, format!("el par índice/dato de {:#x} no es de este aparato", base)));
+        }
+        let recurso = self.puertos.as_ref().ok_or_else(|| Fallo::no_soportado("conceder puertos sin su recurso"))?;
+        crate::concesion::indexado(recurso, base)
     }
 
     fn memoria(&self, base: u64, largo: u64) -> Result<Memoria, Fallo> {
@@ -171,18 +180,13 @@ const FCH_INDICE: u16 = 0xcd6;
 const FCH_MEMORIA: u64 = 0xfed8_0000;
 const PERRO_EFCH: u64 = 0xfeb0_0000;
 
-/// Cuatro registros seguidos de energía del FCH, leídos hasta que dos pasadas
-/// coincidan: el índice lo usa también quien maneja el SMBus.
-fn leer_pm(puertos: &dyn PuertosEs, desde: u8) -> Option<u32> {
-    let una = || -> Option<u32> {
-        let mut v = 0u32;
-        for i in 0..4u8 {
-            puertos.escribir8(0, desde.wrapping_add(i)).ok()?;
-            v |= u32::from(puertos.leer8(1).ok()?) << (8 * i);
-        }
-        Some(v)
-    };
-    (0..4).find_map(|_| una().filter(|a| una() == Some(*a)))
+/// Cuatro registros seguidos de energía del FCH.
+fn leer_pm(par: &dyn Indexado, desde: u8) -> Option<u32> {
+    let mut v = 0u32;
+    for i in 0..4u8 {
+        v |= u32::from(par.leer(desde.wrapping_add(i)).ok()?) << (8 * i);
+    }
+    Some(v)
 }
 
 fn tco_amd(placa: &Placa<'_>, hallados: &mut Vec<Hallado>, notas: &mut Vec<String>) {
@@ -207,7 +211,7 @@ fn tco_amd(placa: &Placa<'_>, hallados: &mut Vec<Hallado>, notas: &mut Vec<Strin
         paginas.push(PERRO_EFCH);
     } else {
         let Some(recurso) = placa.puertos else { return };
-        let indice = match crate::concesion::habilitar(recurso, FCH_INDICE, 2) {
+        let indice = match crate::concesion::indexado(recurso, FCH_INDICE) {
             Ok(p) => p,
             Err(f) => {
                 notas.push(format!("vigilante del FCH: {}", f));
