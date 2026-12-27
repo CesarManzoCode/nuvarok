@@ -7,11 +7,15 @@ use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use controlador::familias::impresion::ClaseCanal;
+use biblioteca as nv;
+use controlador::familias::impresion::{ClaseCanal, Informacion};
 use impresion_formatos::{Lenguaje, Opciones};
+use nv::sinc::Mutex;
 use red::cliente::Cliente as Red;
 
+use crate::autenticar::Credencial;
 use crate::buscar::{Hallado, Servicio};
+use crate::guardado::Recuerdo;
 use crate::flujo::{self, Flujo};
 use crate::ipp::Puerta;
 use crate::local::{Enlace, UsbFlujo};
@@ -65,6 +69,9 @@ pub struct Impresora {
     pub aparato: String,
     pub origen: Origen,
     pub huella: Option<[u8; 32]>,
+    pub clave: Option<Credencial>,
+    /// Lo que lo identifica entre arranques.
+    pub identidad: String,
     /// El lenguaje fijado por el usuario.
     pub lenguaje: Option<Lenguaje>,
     /// Los que el equipo dice hablar.
@@ -88,6 +95,8 @@ pub struct Escaner {
     pub aparato: String,
     pub origen: Origen,
     pub huella: Option<[u8; 32]>,
+    pub clave: Option<Credencial>,
+    pub identidad: String,
 }
 
 #[derive(Default)]
@@ -96,6 +105,16 @@ pub struct Equipos {
     pub escaneres: Vec<Escaner>,
     /// La que el usuario eligió.
     pub predeterminada: Option<String>,
+    /// Lo agregado y lo ajustado, esté o no el equipo a la vista.
+    pub recuerdos: Vec<Recuerdo>,
+}
+
+/// Lo más que se recuerda.
+const MAX_RECUERDOS: usize = 256;
+
+/// El mismo aparato USB, se enchufe donde se enchufe, si dice su número de serie.
+fn identidad_usb(info: &Informacion) -> String {
+    format!("usb:{:04x}:{:04x}:{}", info.vid, info.pid, info.serie)
 }
 
 pub fn opciones_de_siempre() -> Opciones {
@@ -175,13 +194,153 @@ pub fn nombre_corto(texto: &str) -> String {
 }
 
 impl Equipos {
+    fn puesto(&self, nombre: &str) -> bool {
+        self.impresoras.iter().any(|i| i.nombre == nombre) || self.escaneres.iter().any(|e| e.nombre == nombre)
+    }
+
+    /// Un nombre que no tiene ningún equipo ni está guardado para otro.
     fn libre(&self, base: &str) -> String {
-        let usado = |n: &str| self.impresoras.iter().any(|i| i.nombre == n) || self.escaneres.iter().any(|e| e.nombre == n);
+        let usado = |n: &str| self.puesto(n) || self.recuerdos.iter().any(|r| r.nombre == n);
         let base = if base.is_empty() || base == "-" { "equipo" } else { base };
         if !usado(base) {
             return base.to_string();
         }
         (2u32..).map(|k| format!("{}-{}", base, k)).find(|n| !usado(n)).unwrap_or_default()
+    }
+
+    /// Como `usb1`, `usb2`…
+    fn libre_numerado(&self, base: &str) -> String {
+        (1u32..)
+            .map(|k| format!("{}{}", base, k))
+            .find(|n| !self.puesto(n) && !self.recuerdos.iter().any(|r| r.nombre == *n))
+            .unwrap_or_default()
+    }
+
+    fn recuerdo(&self, identidad: &str, escaner: bool) -> Option<&Recuerdo> {
+        self.recuerdos.iter().find(|r| r.escaner == escaner && r.equipo == identidad)
+    }
+
+    /// El nombre que tenía guardado, si está libre.
+    fn nombre_guardado(&self, identidad: &str, escaner: bool) -> Option<String> {
+        self.recuerdo(identidad, escaner).map(|r| r.nombre.clone()).filter(|n| !self.puesto(n))
+    }
+
+    /// Le pone a una impresora lo que se le había ajustado.
+    fn vestir_impresora(&self, i: &mut Impresora) {
+        if let Some(r) = self.recuerdo(&i.identidad, false) {
+            i.huella = r.huella;
+            i.lenguaje = r.lenguaje;
+            i.defecto = r.opciones.unwrap_or(i.defecto);
+            i.clave = r.credencial.clone();
+        }
+    }
+
+    fn vestir_escaner(&self, e: &mut Escaner) {
+        if let Some(r) = self.recuerdo(&e.identidad, true) {
+            e.huella = r.huella;
+            e.clave = r.credencial.clone();
+        }
+    }
+
+    fn guardar_recuerdo(&mut self, r: Recuerdo) {
+        match self.recuerdos.iter_mut().find(|x| x.escaner == r.escaner && x.equipo == r.equipo) {
+            Some(x) => *x = r,
+            None => {
+                // Lleno: se olvida el ajuste más viejo de un equipo que se halla solo.
+                if self.recuerdos.len() >= MAX_RECUERDOS
+                    && let Some(k) = self.recuerdos.iter().position(|x| x.direccion.is_none())
+                {
+                    self.recuerdos.remove(k);
+                }
+                if self.recuerdos.len() < MAX_RECUERDOS {
+                    self.recuerdos.push(r);
+                }
+            }
+        }
+    }
+
+    /// Deja apuntado cómo está ahora el equipo `nombre`.
+    pub fn anotar(&mut self, nombre: &str) {
+        let direccion = |origen: Origen, aparato: &str| {
+            aparato.strip_prefix("mano:").filter(|_| origen == Origen::Mano).map(String::from)
+        };
+        let impresora = self.impresoras.iter().find(|i| i.nombre == nombre).map(|i| Recuerdo {
+            equipo: i.identidad.clone(),
+            nombre: i.nombre.clone(),
+            direccion: direccion(i.origen, &i.aparato),
+            escaner: false,
+            huella: i.huella,
+            lenguaje: i.lenguaje,
+            opciones: Some(i.defecto),
+            credencial: i.clave.clone(),
+        });
+        let escaner = self.escaneres.iter().find(|e| e.nombre == nombre).map(|e| Recuerdo {
+            equipo: e.identidad.clone(),
+            nombre: e.nombre.clone(),
+            direccion: direccion(e.origen, &e.aparato),
+            escaner: true,
+            huella: e.huella,
+            lenguaje: None,
+            opciones: None,
+            credencial: e.clave.clone(),
+        });
+        for r in impresora.into_iter().chain(escaner) {
+            self.guardar_recuerdo(r);
+        }
+    }
+
+    /// Recupera lo guardado: viste a los que ya están, devuelve los agregados a
+    /// mano y, de los renombrados, `(como estaban, como se llaman)`.
+    pub fn restaurar(&mut self, guardados: Vec<Recuerdo>, predeterminada: Option<String>) -> Vec<(String, String)> {
+        for r in guardados {
+            // Lo ajustado en este arranque manda sobre lo guardado.
+            if self.recuerdo(&r.equipo, r.escaner).is_none() && self.recuerdos.len() < MAX_RECUERDOS {
+                self.recuerdos.push(r);
+            }
+        }
+        self.predeterminada = self.predeterminada.take().or(predeterminada);
+        let mut cambios = Vec::new();
+        for k in 0..self.impresoras.len() {
+            let mut i = self.impresoras[k].clone();
+            if let Some(n) = self.nombre_guardado(&i.identidad, false) {
+                cambios.push((i.nombre.clone(), n.clone()));
+                i.nombre = n;
+            }
+            self.vestir_impresora(&mut i);
+            self.impresoras[k] = i;
+        }
+        for k in 0..self.escaneres.len() {
+            let mut e = self.escaneres[k].clone();
+            if let Some(n) = self.nombre_guardado(&e.identidad, true) {
+                e.nombre = n;
+            }
+            self.vestir_escaner(&mut e);
+            self.escaneres[k] = e;
+        }
+        let a_mano: Vec<(String, String, String, bool)> = self
+            .recuerdos
+            .iter()
+            .filter_map(|r| r.direccion.clone().map(|d| (d, r.nombre.clone(), r.equipo.clone(), r.escaner)))
+            .collect();
+        for (direccion, nombre, identidad, escaner) in a_mano {
+            let ya = if escaner {
+                self.escaneres.iter().any(|e| e.identidad == identidad)
+            } else {
+                self.impresoras.iter().any(|i| i.identidad == identidad)
+            };
+            if ya || self.puesto(&nombre) {
+                continue;
+            }
+            match Uri::leer(&direccion) {
+                Ok(uri) => {
+                    if let Err(m) = self.construir(uri, nombre, escaner) {
+                        nv::eprintln!("impresion: no se pudo recuperar «{}»: {}", direccion, m);
+                    }
+                }
+                Err(m) => nv::eprintln!("impresion: {}", m),
+            }
+        }
+        cambios
     }
 
     /// Un canal que entregó un módulo. Devuelve la impresora a la que fue y, si
@@ -195,18 +354,23 @@ impl Equipos {
                 if self.impresoras.len() >= MAX_EQUIPOS {
                     return Err(format!("ya hay {} impresoras", MAX_EQUIPOS));
                 }
-                let numero = (1u32..).find(|k| !self.impresoras.iter().any(|i| i.nombre == format!("usb{}", k))).unwrap_or(0);
-                self.impresoras.push(Impresora {
-                    nombre: format!("usb{}", numero),
+                let identidad = identidad_usb(&info);
+                let nombre = self.nombre_guardado(&identidad, false).unwrap_or_else(|| self.libre_numerado("usb"));
+                let mut nueva = Impresora {
+                    nombre,
                     modelo: format!("{} {}", info.fabricante, info.modelo).trim().to_string(),
                     camino: Camino::Usb { crudo: None, http: Vec::new() },
                     aparato: info.aparato.clone(),
                     origen: Origen::Usb,
                     huella: None,
+                    clave: None,
+                    identidad,
                     lenguaje: None,
                     lenguajes: de_identificacion(&info.lenguajes),
                     defecto: opciones_de_siempre(),
-                });
+                };
+                self.vestir_impresora(&mut nueva);
+                self.impresoras.push(nueva);
                 self.impresoras.len() - 1
             }
         };
@@ -253,15 +417,20 @@ impl Equipos {
         if self.escaneres.len() >= MAX_EQUIPOS {
             return;
         }
-        let numero = (1u32..).find(|k| !self.escaneres.iter().any(|e| e.nombre == format!("escaner-usb{}", k))).unwrap_or(0);
-        self.escaneres.push(Escaner {
-            nombre: format!("escaner-usb{}", numero),
+        let identidad = vivos.first().map(|c| identidad_usb(&c.informacion)).unwrap_or_default();
+        let nombre = self.nombre_guardado(&identidad, true).unwrap_or_else(|| self.libre_numerado("escaner-usb"));
+        let mut nuevo = Escaner {
+            nombre,
             modelo: modelo.to_string(),
             lector: Lector::EsclUsb(vivos),
             aparato: aparato.to_string(),
             origen: Origen::Usb,
             huella: None,
-        });
+            clave: None,
+            identidad,
+        };
+        self.vestir_escaner(&mut nuevo);
+        self.escaneres.push(nuevo);
     }
 
     /// Lo que dio una búsqueda: reemplaza lo hallado antes. Lo agregado a mano y
@@ -275,36 +444,56 @@ impl Equipos {
         self.escaneres.retain(|e| e.origen != Origen::Red);
         for h in hallados {
             let modelo = if h.modelo.is_empty() { h.nombre.clone() } else { h.modelo.clone() };
+            let identidad = format!("red:{}", h.equipo);
             if h.servicio.escanea() {
                 if self.escaneres.len() >= MAX_EQUIPOS || self.escaneres.iter().any(|e| e.aparato == h.equipo) {
                     continue;
                 }
-                let previo = fijadas.iter().find(|e| e.aparato == h.equipo);
-                let nombre = previo.map(|e| e.nombre.clone()).unwrap_or_else(|| self.libre(&format!("escaner-{}", nombre_corto(&h.nombre))));
-                let lector = if h.servicio == Servicio::Wsd { Lector::Wsd(h.uri) } else { Lector::Escl(h.uri) };
-                self.escaneres.push(Escaner { nombre, modelo, lector, aparato: h.equipo, origen: Origen::Red, huella: previo.and_then(|e| e.huella) });
+                let nombre = fijadas
+                    .iter()
+                    .find(|e| e.aparato == h.equipo)
+                    .map(|e| e.nombre.clone())
+                    .or_else(|| self.nombre_guardado(&identidad, true))
+                    .unwrap_or_else(|| self.libre(&format!("escaner-{}", nombre_corto(&h.nombre))));
+                let lector = match h.servicio {
+                    Servicio::Wsd => Lector::Wsd(h.uri),
+                    Servicio::Sane => Lector::Sane(h.uri),
+                    _ => Lector::Escl(h.uri),
+                };
+                let mut nuevo =
+                    Escaner { nombre, modelo, lector, aparato: h.equipo, origen: Origen::Red, huella: None, clave: None, identidad };
+                self.vestir_escaner(&mut nuevo);
+                self.escaneres.push(nuevo);
             } else {
                 if self.impresoras.len() >= MAX_EQUIPOS || self.impresoras.iter().any(|i| i.aparato == h.equipo) {
                     continue;
                 }
-                let previo = antes.iter().find(|i| i.aparato == h.equipo);
-                let nombre = previo.map(|i| i.nombre.clone()).unwrap_or_else(|| self.libre(&nombre_corto(&h.nombre)));
+                let nombre = antes
+                    .iter()
+                    .find(|i| i.aparato == h.equipo)
+                    .map(|i| i.nombre.clone())
+                    .or_else(|| self.nombre_guardado(&identidad, false))
+                    .unwrap_or_else(|| self.libre(&nombre_corto(&h.nombre)));
                 let camino = match h.servicio {
                     Servicio::Tubo => Camino::Tubo(h.uri),
                     Servicio::Lpd => Camino::Lpd(h.uri),
                     _ => Camino::Ipp(h.uri),
                 };
-                self.impresoras.push(Impresora {
+                let mut nueva = Impresora {
                     nombre,
                     modelo,
                     camino,
                     aparato: h.equipo,
                     origen: Origen::Red,
-                    huella: previo.and_then(|i| i.huella),
-                    lenguaje: previo.and_then(|i| i.lenguaje),
+                    huella: None,
+                    clave: None,
+                    identidad,
+                    lenguaje: None,
                     lenguajes: de_pdl(&h.formatos),
-                    defecto: previo.map_or_else(opciones_de_siempre, |i| i.defecto),
-                });
+                    defecto: opciones_de_siempre(),
+                };
+                self.vestir_impresora(&mut nueva);
+                self.impresoras.push(nueva);
             }
         }
     }
@@ -313,10 +502,26 @@ impl Equipos {
     pub fn agregar(&mut self, direccion: &str, nombre: Option<&str>, escaner: bool) -> Result<String, String> {
         let uri = Uri::leer(direccion)?;
         let base = nombre.map(nombre_corto).unwrap_or_else(|| nombre_corto(&uri.equipo));
+        let aparato = format!("mano:{}", uri.texto());
+        let es_escaner = uri.esquema == Esquema::Sane || (escaner && matches!(uri.esquema, Esquema::Http | Esquema::Https));
+        let ya = if es_escaner {
+            self.escaneres.iter().find(|e| e.aparato == aparato).map(|e| &e.nombre)
+        } else {
+            self.impresoras.iter().find(|i| i.aparato == aparato).map(|i| &i.nombre)
+        };
+        if let Some(n) = ya {
+            return Err(format!("esa dirección ya está agregada como «{}»", n));
+        }
+        let nombre = self.libre(&base);
+        self.construir(uri, nombre.clone(), escaner)?;
+        self.anotar(&nombre);
+        Ok(nombre)
+    }
+
+    fn construir(&mut self, uri: Uri, nombre: String, escaner: bool) -> Result<(), String> {
         if self.impresoras.len() >= MAX_EQUIPOS || self.escaneres.len() >= MAX_EQUIPOS {
             return Err(format!("ya hay {} equipos", MAX_EQUIPOS));
         }
-        let nombre = self.libre(&base);
         let lector = match uri.esquema {
             Esquema::Sane => Some(Lector::Sane(uri.clone())),
             Esquema::Http | Esquema::Https if escaner => {
@@ -330,9 +535,13 @@ impl Equipos {
             _ => None,
         };
         let aparato = format!("mano:{}", uri.texto());
+        let identidad = aparato.clone();
         if let Some(lector) = lector {
-            self.escaneres.push(Escaner { nombre: nombre.clone(), modelo: String::new(), lector, aparato, origen: Origen::Mano, huella: None });
-            return Ok(nombre);
+            let mut nuevo =
+                Escaner { nombre, modelo: String::new(), lector, aparato, origen: Origen::Mano, huella: None, clave: None, identidad };
+            self.vestir_escaner(&mut nuevo);
+            self.escaneres.push(nuevo);
+            return Ok(());
         }
         let camino = match uri.esquema {
             Esquema::Ipp | Esquema::Ipps => Camino::Ipp(uri),
@@ -341,18 +550,22 @@ impl Equipos {
             Esquema::Tubo => Camino::Tubo(uri),
             Esquema::Sane => return Err(String::from("una dirección sane:// es de un escáner")),
         };
-        self.impresoras.push(Impresora {
-            nombre: nombre.clone(),
+        let mut nueva = Impresora {
+            nombre,
             modelo: String::new(),
             camino,
             aparato,
             origen: Origen::Mano,
             huella: None,
+            clave: None,
+            identidad,
             lenguaje: None,
             lenguajes: Vec::new(),
             defecto: opciones_de_siempre(),
-        });
-        Ok(nombre)
+        };
+        self.vestir_impresora(&mut nueva);
+        self.impresoras.push(nueva);
+        Ok(())
     }
 
     /// Quita uno que no sea de USB.
@@ -363,15 +576,20 @@ impl Equipos {
             .find(|i| i.nombre == nombre)
             .map(|i| i.origen)
             .or_else(|| self.escaneres.iter().find(|e| e.nombre == nombre).map(|e| e.origen));
+        let recordado = self.recuerdos.iter().any(|r| r.nombre == nombre);
         match origen {
-            None => Err(format!("no hay ningún equipo «{}»", nombre)),
-            Some(Origen::Usb) => Err(format!("«{}» está enchufado por USB: se quita desenchufándolo", nombre)),
-            Some(_) => {
-                self.impresoras.retain(|i| i.nombre != nombre);
-                self.escaneres.retain(|e| e.nombre != nombre);
-                Ok(())
-            }
+            // Uno que no está a la vista se olvida.
+            None if !recordado => return Err(format!("no hay ningún equipo «{}»", nombre)),
+            Some(Origen::Usb) => return Err(format!("«{}» está enchufado por USB: se quita desenchufándolo", nombre)),
+            _ => {}
         }
+        self.impresoras.retain(|i| i.nombre != nombre);
+        self.escaneres.retain(|e| e.nombre != nombre);
+        self.recuerdos.retain(|r| r.nombre != nombre);
+        if self.predeterminada.as_deref() == Some(nombre) {
+            self.predeterminada = None;
+        }
+        Ok(())
     }
 
     /// La predeterminada: la elegida y, si no hay elegida, la primera de USB o la
@@ -409,7 +627,7 @@ impl Equipos {
 }
 
 /// La puerta a una impresora o un escáner HTTP de la red.
-pub fn puerta_de_red(red: Option<Arc<Red>>, uri: &Uri, huella: Option<[u8; 32]>) -> Puerta {
+pub fn puerta_de_red(red: Option<Arc<Red>>, uri: &Uri, huella: Option<[u8; 32]>, clave: Option<Credencial>) -> Puerta {
     let destino = uri.clone();
     Puerta {
         abrir: Box::new(move || flujo::abrir(red.as_deref(), &destino, huella)),
@@ -417,11 +635,13 @@ pub fn puerta_de_red(red: Option<Arc<Red>>, uri: &Uri, huella: Option<[u8; 32]>)
         ruta: uri.ruta.clone(),
         uri: uri.texto(),
         cerrar: true,
+        clave,
+        reto: Mutex::new(None),
     }
 }
 
 /// La puerta a los canales HTTP de un aparato USB: `/ipp/print` o `/eSCL`.
-pub fn puerta_de_usb(canales: &[Arc<Enlace>], ruta: &str) -> Puerta {
+pub fn puerta_de_usb(canales: &[Arc<Enlace>], ruta: &str, clave: Option<Credencial>) -> Puerta {
     let canales = canales.to_vec();
     Puerta {
         abrir: Box::new(move || UsbFlujo::tomar(&canales).map(|f| Box::new(f) as Box<dyn Flujo>)),
@@ -429,5 +649,7 @@ pub fn puerta_de_usb(canales: &[Arc<Enlace>], ruta: &str) -> Puerta {
         ruta: ruta.to_string(),
         uri: format!("ipp://localhost{}", ruta),
         cerrar: false,
+        clave,
+        reto: Mutex::new(None),
     }
 }

@@ -150,6 +150,8 @@ pub struct Estado {
     /// La conexión con `ancla` con que la consola prueba el super sudo del
     /// dueño: siempre la misma, para que las claves malas hagan esperar.
     llave_consola: Option<entorno::ancla::Ancla>,
+    /// Si `impresion` ya sabe dónde guardar lo que recuerda.
+    impresion_con_almacen: bool,
 }
 
 fn fallo(texto: impl Into<String>) -> Fallo {
@@ -193,6 +195,7 @@ impl Estado {
             con_interprete: Vec::new(),
             cpu_antes: (0, 0),
             llave_consola: None,
+            impresion_con_almacen: false,
         }
     }
 
@@ -445,6 +448,12 @@ impl Estado {
             entorno::sesion::DISTRIBUCIONES => self.canal_distribuciones(s),
             entorno::sesion::WIFI => self.base.wifi.as_ref().and_then(|w| w.conectar_canal().ok()),
             entorno::sesion::IMPRESION => self.base.impresion.as_ref().and_then(|c| {
+                if !self.impresion_con_almacen {
+                    match levantar::dar_almacen_impresion(c, &self.archivos) {
+                        Ok(()) => self.impresion_con_almacen = true,
+                        Err(t) => println!("sistema: la impresión no recordará nada: {}", t),
+                    }
+                }
                 base::conectar_sin_esperar(c).map_err(|t| println!("sistema: otra conexión con impresion: {}", t)).ok()
             }),
             entorno::sesion::ANCLA if instalado => {

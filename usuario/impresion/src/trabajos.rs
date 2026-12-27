@@ -12,6 +12,7 @@ use impresion_formatos::{Codificador, Lenguaje, Opciones, Pagina, texto};
 use nv::tiempo::{Duracion, Instante};
 use red::cliente::Cliente as Red;
 
+use crate::guardado::TrabajoGuardado;
 use crate::documento::{Documento, Salida};
 use crate::equipos::{Camino, Impresora, puerta_de_red, puerta_de_usb};
 use crate::flujo::{Flujo, PLAZO_LARGO, PLAZO_NORMAL, TcpFlujo};
@@ -105,6 +106,8 @@ pub struct Trabajo {
     pub cancelado: Arc<AtomicBool>,
     /// La conexión que lo está entregando.
     pub de: u64,
+    /// Si su documento está en el almacén.
+    pub guardado: bool,
 }
 
 impl Trabajo {
@@ -153,8 +156,32 @@ impl Cola {
             mensaje: String::new(),
             cancelado: Arc::new(AtomicBool::new(false)),
             de,
+            guardado: false,
         });
         Ok(self.siguiente)
+    }
+
+    pub fn siguiente(&self) -> u32 {
+        self.siguiente
+    }
+
+    /// Los números se siguen dando después de `numero`.
+    pub fn seguir_desde(&mut self, numero: u32) {
+        self.siguiente = self.siguiente.max(numero);
+    }
+
+    /// Devuelve a la cola un trabajo guardado; si su número ya está dado, lleva
+    /// otro, que se devuelve.
+    pub fn recuperar(&mut self, g: TrabajoGuardado, documento: Documento) -> Result<u32, String> {
+        let usado = self.trabajos.iter().any(|t| t.id == g.id);
+        let id = self.nuevo(&g.impresora, &g.titulo, g.formato, g.opciones, 0)?;
+        let id = if usado { id } else { g.id };
+        if let Some(t) = self.trabajos.last_mut() {
+            t.id = id;
+            t.documento = documento;
+            t.situacion = Situacion::EnCola;
+        }
+        Ok(id)
     }
 
     pub fn trabajo(&mut self, id: u32) -> Result<&mut Trabajo, String> {
@@ -481,8 +508,8 @@ impl Salida for ATubo<'_> {
 pub fn imprimir(i: &Impresora, red: Option<Arc<Red>>, e: &Encargo, avisar: &mut dyn FnMut(&str)) -> Result<(), String> {
     let sin_red = || String::from("el servicio no tiene conexión con la red");
     match &i.camino {
-        Camino::Ipp(uri) => por_ipp(i, &puerta_de_red(red, uri, i.huella), e, avisar),
-        Camino::Usb { http, .. } if !http.is_empty() => por_ipp(i, &puerta_de_usb(http, "/ipp/print"), e, avisar),
+        Camino::Ipp(uri) => por_ipp(i, &puerta_de_red(red, uri, i.huella, i.clave.clone()), e, avisar),
+        Camino::Usb { http, .. } if !http.is_empty() => por_ipp(i, &puerta_de_usb(http, "/ipp/print", i.clave.clone()), e, avisar),
         Camino::Usb { crudo, .. } => {
             let enlace = crudo.as_ref().ok_or_else(|| String::from("la impresora se desconectó"))?;
             let conversion = plan_directo(i, e)?;

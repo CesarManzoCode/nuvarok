@@ -26,6 +26,7 @@ usb = { path = "../usb" }
 video = { path = "../video" }
 red = { path = "../red" }
 wifi = { path = "../wifi" }
+impresion = { path = "../impresion" }
 hora = { path = "../hora" }
 sonido = { path = "../sonido" }
 bluetooth = { path = "../bluetooth" }

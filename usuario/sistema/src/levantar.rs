@@ -361,6 +361,15 @@ pub fn levantar(base: &Base, archivos: &archivos::Cliente, para: Para) -> Maquin
     {
         avisos.push(format!("darle al wifi dónde guardar sus redes: {}", t));
     }
+    // La impresión se arranca aquí solo si tiene algo que recordar (equipos o
+    // trabajos sin imprimir); si no, cuando un programa la pida.
+    if para != Para::Prueba
+        && let Some(i) = &base.impresion
+        && archivos.atributos(impresion::ARCHIVO_GUARDADO).is_ok()
+        && let Err(t) = dar_almacen_impresion(i, archivos)
+    {
+        avisos.push(format!("darle a la impresión lo que tenía guardado: {}", t));
+    }
     let mut m = Maquina {
         grupo: None,
         procesos: Vec::new(),
@@ -417,6 +426,10 @@ pub fn levantar(base: &Base, archivos: &archivos::Cliente, para: Para) -> Maquin
     }
     m.grupo = Some(grupo);
     m
+}
+
+pub fn dar_almacen_impresion(primera: &Canal, archivos: &archivos::Cliente) -> Result<(), String> {
+    impresion::dar_almacen(primera, conexion_archivos(archivos)?)
 }
 
 fn dar_almacen_bluetooth(b: &bluetooth::Cliente, archivos: &archivos::Cliente) -> Result<(), String> {

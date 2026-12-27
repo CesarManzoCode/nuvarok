@@ -26,22 +26,13 @@ pub struct Capacidades {
 }
 
 fn pedir(puerta: &Puerta, metodo: &str, ruta: &str, cuerpo: Option<&str>, tope: usize) -> Result<http::Respuesta, String> {
-    let mut flujo = (puerta.abrir)()?;
-    flujo.plazo(PLAZO_LARGO);
-    let pedido = http::Pedido {
-        metodo,
-        equipo: &puerta.equipo,
-        ruta,
-        tipo: cuerpo.map(|_| "text/xml"),
-        cerrar: puerta.cerrar,
-        tope,
-    };
+    let tipo = cuerpo.map(|_| "text/xml");
     match cuerpo {
         Some(c) => {
             let mut escribir = |s: &mut dyn Salida| s.poner(c.as_bytes());
-            http::pedir(flujo.as_mut(), &pedido, Some(&mut escribir))
+            puerta.pedir_http(metodo, ruta, tipo, tope, Some(PLAZO_LARGO), Some(&mut escribir))
         }
-        None => http::pedir(flujo.as_mut(), &pedido, None),
+        None => puerta.pedir_http(metodo, ruta, tipo, tope, Some(PLAZO_LARGO), None),
     }
 }
 
