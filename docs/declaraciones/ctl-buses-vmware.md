@@ -26,13 +26,21 @@ Investigación: [I-084](../investigacion/externa/I-084.md).
     los pedidos del anfitrión que no atiende este controlador (`Resolution_Set`,
     `DisplayTopology_Set`, `dnd.transport`, `copypaste.transport`, `Set_Option`, `f` y el aviso
     `Capabilities_Register`), a los que ya se contestó que sí.
+- Socket de VMware (vSockets sobre VMCI): datagramas, el protocolo de flujo como servidor en el
+  puerto 1024 y los datos por un par de colas de hasta 64 KiB. La conexión del anfitrión (CID 2)
+  se ofrece como puerto serie `vsock1024`, como la de virtio; poner DTR en falso la cierra.
 
 ## Dónde tener más cuidado
 - Una página que VMware no devuelve sigue prestada: no se usa.
 - Las órdenes de la puerta trasera las filtra el núcleo.
+- El anfitrión escribe las cabeceras de las colas: sus índices se comprueban antes de usarlos.
+  Si no suelta las colas, esa memoria no se vuelve a usar.
 
 ### Lo que falta
-- Sin el aparato VMCI no se carga, y no se usa para hablar (datagramas, vSockets).
+- Sin el aparato VMCI no se carga.
+- Sockets de máquina virtual para los programas: no hay familia ni llamada; por eso no hay
+  conexiones salientes, más puertos, datagramas de usuario ni más de una conexión a la vez.
+- VMCI por registros en memoria y datagramas por DMA (aparatos nuevos), y los timbres.
 - Sin las órdenes del globo por lotes ni páginas de 2 MiB, ni metas de más de 32 bits.
 - Sin suspender a pedido del anfitrión, sin informar direcciones IP ni nombre del equipo.
 - El puntero se pregunta cada 10 ms mientras se mueve y cada 50 quieto: su interrupción es la
