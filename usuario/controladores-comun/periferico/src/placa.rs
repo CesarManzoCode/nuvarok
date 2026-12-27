@@ -38,6 +38,10 @@ pub enum Forma {
     Exar { v35x: bool },
     /// CH384 de 8 puertos: su interrupción hay que habilitarla aparte.
     Ch384Ocho,
+    /// Cada puerto en su BAR y desplazamiento: `(bar, desde)`.
+    Lugares(&'static [(u32, u32)]),
+    /// Varios en un BAR de memoria, cada `paso` bytes desde `primero`.
+    Memoria { bar: u32, primero: u32, paso: u32, cuantos: u8 },
 }
 
 pub struct Placa {
@@ -182,10 +186,65 @@ pub fn armar(aparato: &Aparato, forma: Forma, base: u32, tipo: Option<Tipo>, dia
             }
             habilitacion = Some(BancoPuertos { puertos, base: 0 });
         }
+        Forma::Lugares(lugares) => {
+            let mut ventanas: Vec<(u32, Ventana)> = Vec::new();
+            for &(bar, desde) in lugares {
+                if !ventanas.iter().any(|(b, _)| *b == bar) {
+                    match Ventana::de(aparato, bar) {
+                        Ok((v, _)) => ventanas.push((bar, v)),
+                        Err(f) => a.diario.anotar(format!("los puertos serie del BAR {}: {}", bar, f)),
+                    }
+                }
+                if let Some((_, v)) = ventanas.iter().find(|(b, _)| *b == bar) {
+                    a.puerto(v.banco(desde)?);
+                }
+            }
+        }
+        Forma::Memoria { bar, primero, paso, cuantos } => {
+            let (primero, paso) = (primero as usize, paso as usize);
+            let r = Arc::new(Registros::bar(aparato, bar, primero + paso * usize::from(cuantos))?);
+            for i in 0..usize::from(cuantos) {
+                a.puerto(Box::new(BancoMemoria { registros: Arc::clone(&r), base: primero + i * paso }));
+            }
+        }
     }
     let placa = Placa { puertos: a.puertos, exar, habilitacion };
     placa.habilitar(true);
     Ok(placa)
+}
+
+/// Las SIIG arrancan con el reloj de 115200: se les pone el suyo antes de
+/// hablarles. Las de la serie 10x en un registro de su BAR 0; las 20x en la
+/// configuración PCI, puerto por puerto.
+pub fn preparar_siig(aparato: &Aparato, diario: &mut Diario) {
+    let hecho = (|| -> Result<(), Fallo> {
+        let modelo = aparato.config_leer(2, 2).con("AparatoConfigLeer del identificador")? as u16;
+        match modelo & 0xff00 {
+            0x1000 => {
+                let mascara = match modelo & 0xfff8 {
+                    0x1000 => 0xffdf,
+                    0x1030 => 0xf7ff,
+                    _ => 0xfffb,
+                };
+                let r = Registros::bar(aparato, 0, 0x80)?;
+                r.escribir16(0x28, r.leer16(0x28) & mascara);
+                // Que la escritura llegue antes de seguir.
+                let _ = r.leer16(0x28);
+            }
+            0x2000 => {
+                let dos = matches!(modelo & 0xfffc, 0x2030 | 0x2060);
+                for registro in [0x6f, 0x73].into_iter().take(if dos { 2 } else { 1 }) {
+                    let v = aparato.config_leer(registro, 1).con("AparatoConfigLeer del reloj")?;
+                    aparato.config_escribir(registro, 1, v & !0x10).con("AparatoConfigEscribir del reloj")?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    })();
+    if let Err(f) = hecho {
+        diario.anotar(format!("no se pudo poner el reloj de la tarjeta SIIG: {}", f));
+    }
 }
 
 fn generica(aparato: &Aparato, a: &mut Armado<'_>) -> Result<(), Fallo> {

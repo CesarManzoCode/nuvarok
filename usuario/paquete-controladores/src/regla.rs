@@ -277,6 +277,12 @@ impl Regla {
         self.con(campo::pci::CLASE, (clase as u32) << 16 | (subclase as u32) << 8, 0xff_ff00)
     }
 
+    /// Exige además el fabricante del subsistema PCI, sea cual sea el modelo.
+    pub const fn subfabricante(self, fabricante: u16) -> Regla {
+        self.exigir(Bus::Pci);
+        self.con(campo::pci::SUBSISTEMA_FABRICANTE, fabricante as u32, 0xffff)
+    }
+
     /// Exige además el subsistema PCI o el de un códec HD Audio.
     pub const fn subsistema(self, fabricante: u16, subsistema: u16) -> Regla {
         if self.bus == Bus::Hda as u16 {

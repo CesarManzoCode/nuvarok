@@ -1,6 +1,7 @@
 //! Puertos serie de placa y de tarjeta: las UART 8250, 16450, 16550A, 16650,
 //! 16750, 16850 y 16950 descritas por el ACPI (`PNP0500`, `PNP0501`), y las de
-//! las tarjetas PCI y PCIe (genéricas, Oxford, Exar, MosChip/NetMos y WCH).
+//! las tarjetas PCI y PCIe (genéricas, Oxford, Exar, MosChip/NetMos, WCH,
+//! Titan, SIIG, Timedia, Sunix, Brainboxes y Advantech).
 //! Las tarjetas con puerto paralelo en la misma función las lleva
 //! `ctl-periferico-paralelo`.
 //!
@@ -106,22 +107,193 @@ const TARJETAS: &[Tarjeta] = &[
     con_tipo(Regla::pci(WCHIC, 0x3253), seguidos(0, 0xc0, 2), 115_200, Tipo::U16850),
     con_tipo(Regla::pci(WCHIC, 0x3470), seguidos(0, 0xc0, 4), 115_200, Tipo::U16850),
     con_tipo(Regla::pci(WCHIC, 0x3853), Forma::Ch384Ocho, 115_200, Tipo::U16850),
+    // Titan.
+    tarjeta(Regla::pci(TITAN, 0xa001), seguidos(0, 0, 1), 921_600),
+    tarjeta(Regla::pci(TITAN, 0xa005), seguidos(0, 0, 2), 921_600),
+    tarjeta(Regla::pci(TITAN, 0xa003), seguidos(0, 0, 4), 921_600),
+    tarjeta(Regla::pci(TITAN, 0xa004), seguidos(0, 0, 4), 921_600),
+    tarjeta(Regla::pci(TITAN, 0x8010), seguidos(1, 0, 1), 921_600),
+    tarjeta(Regla::pci(TITAN, 0x8020), Forma::PorBar(&[1, 2]), 921_600),
+    tarjeta(Regla::pci(TITAN, 0x8040), Forma::Lugares(TITAN_400L), 921_600),
+    tarjeta(Regla::pci(TITAN, 0x8080), Forma::Lugares(TITAN_800L), 921_600),
+    tarjeta(Regla::pci(TITAN, 0x8028), seguidos(4, 0, 2), 921_600),
+    tarjeta(Regla::pci(TITAN, 0x8048), seguidos(4, 0, 4), 921_600),
+    tarjeta(Regla::pci(TITAN, 0x8088), seguidos(4, 0, 8), 921_600),
+    tarjeta(Regla::pci(TITAN, 0xa009), seguidos(0, 0, 4), 921_600),
+    tarjeta(Regla::pci(TITAN, 0xa007), seguidos(0, 0, 4), 921_600),
+    tarjeta(Regla::pci(TITAN, 0xa008), seguidos(0, 0, 4), 921_600),
+    tarjeta(Regla::pci(TITAN, 0xa306), Forma::PorBar(&[0, 1]), 921_600),
+    tarjeta(Regla::pci(TITAN, 0xa310), seguidos(0, 0, 4), 921_600),
+    tarjeta(Regla::pci(TITAN, 0xa312), seguidos(0, 0, 4), 921_600),
+    tarjeta(Regla::pci(TITAN, 0xa314), seguidos(0, 0, 4), 921_600),
+    tarjeta(Regla::pci(TITAN, 0xa315), seguidos(0, 0, 4), 921_600),
+    // Las PCIe de Titan: UART en memoria.
+    tarjeta(Regla::pci(TITAN, 0xa010), titan_pcie(1), 4_000_000),
+    tarjeta(Regla::pci(TITAN, 0xa012), titan_pcie(2), 4_000_000),
+    tarjeta(Regla::pci(TITAN, 0xa013), titan_pcie(4), 4_000_000),
+    tarjeta(Regla::pci(TITAN, 0xa014), titan_pcie(8), 4_000_000),
+    tarjeta(Regla::pci(TITAN, 0xa016), titan_pcie(2), 4_000_000),
+    tarjeta(Regla::pci(TITAN, 0xa017), titan_pcie(2), 4_000_000),
+    // SIIG: cada grupo son sus tres variantes de chip (550, 650 y 850).
+    tarjeta(Regla::pci_mascara(SIIG, 0x1000, 0xfffc), seguidos(2, 0, 1), 460_800),
+    tarjeta(Regla::pci_mascara(SIIG, 0x1030, 0xfffc), Forma::PorBar(&[2, 3]), 921_600),
+    tarjeta(Regla::pci_mascara(SIIG, 0x1050, 0xfffc), Forma::PorBar(&[2, 3, 4, 5]), 921_600),
+    tarjeta(Regla::pci_mascara(SIIG, 0x2000, 0xfffc), seguidos(0, 0, 1), 921_600),
+    tarjeta(Regla::pci_mascara(SIIG, 0x2030, 0xfffc), Forma::PorBar(&[0, 1]), 921_600),
+    tarjeta(Regla::pci_mascara(SIIG, 0x2050, 0xfffc), Forma::PorBar(&[0, 1, 2, 3]), 921_600),
+    tarjeta(Regla::pci_mascara(SIIG, 0x2080, 0xfffc), Forma::Lugares(SIIG_OCHO), 921_600),
+    // Advantech.
+    tarjeta(Regla::pci(ADVANTECH, 0x1600).subfabricante(0x1611), seguidos(0, 0, 4), 921_600),
+    tarjeta(Regla::pci(ADVANTECH, 0x3620).subsistema(0x3620, 0x0001), seguidos(2, 0, 8), 921_600),
+    tarjeta(Regla::pci(ADVANTECH, 0x3618).subfabricante(0x3618), seguidos(0, 0, 4), 921_600),
+    tarjeta(Regla::pci(ADVANTECH, 0xf618).subfabricante(0x3618), seguidos(0, 0, 4), 921_600),
+];
+
+const TITAN: u16 = 0x14d2;
+const SIIG: u16 = 0x131f;
+const ADVANTECH: u16 = 0x13fe;
+const TIMEDIA: u16 = 0x1409;
+const SUNIX: u16 = 0x1fd4;
+const BRAINBOXES: u16 = 0x135a;
+
+const fn titan_pcie(cuantos: u8) -> Forma {
+    Forma::Memoria { bar: 0, primero: 0x1000, paso: 0x200, cuantos }
+}
+
+const TITAN_400L: &[(u32, u32)] = &[(1, 0), (2, 0), (4, 0), (4, 8)];
+const TITAN_800L: &[(u32, u32)] = &[(1, 0), (2, 0), (4, 0), (4, 8), (4, 16), (4, 24), (4, 32), (4, 40)];
+const SIIG_OCHO: &[(u32, u32)] = &[(0, 0), (1, 0), (2, 0), (3, 0), (4, 0), (4, 8), (4, 16), (4, 24)];
+const TIMEDIA_1: &[(u32, u32)] = &[(0, 0)];
+const TIMEDIA_2: &[(u32, u32)] = &[(0, 0), (0, 8)];
+const TIMEDIA_4: &[(u32, u32)] = &[(0, 0), (0, 8), (1, 0), (1, 8)];
+const TIMEDIA_8: &[(u32, u32)] = &[(0, 0), (0, 8), (1, 0), (1, 8), (2, 0), (3, 0), (4, 0), (5, 0)];
+const SUNIX_1: &[(u32, u32)] = &[(0, 0)];
+const SUNIX_2: &[(u32, u32)] = &[(0, 0), (0, 8)];
+const SUNIX_4: &[(u32, u32)] = &[(0, 0), (0, 8), (0, 16), (0, 24)];
+const SUNIX_8: &[(u32, u32)] = &[(0, 0), (0, 8), (0, 16), (0, 24), (1, 0), (1, 8), (1, 16), (1, 24)];
+const SUNIX_16: &[(u32, u32)] = &[
+    (0, 0), (0, 8), (0, 16), (0, 24),
+    (1, 0), (1, 8), (1, 16), (1, 24),
+    (1, 64), (1, 72), (1, 80), (1, 88),
+    (1, 128), (1, 136), (1, 144), (1, 152),
+];
+
+/// Muchos modelos de una marca con la misma disposición.
+struct Grupo {
+    fabricante: u16,
+    /// `None`: `modelos` son identificadores de aparato. Si no, todos son ese
+    /// aparato y `modelos` sus subsistemas (del mismo fabricante).
+    aparato: Option<u16>,
+    modelos: &'static [u16],
+    forma: Forma,
+    base: u32,
+    tipo: Option<Tipo>,
+}
+
+const fn timedia(forma: &'static [(u32, u32)], modelos: &'static [u16]) -> Grupo {
+    Grupo { fabricante: TIMEDIA, aparato: Some(0x7168), modelos, forma: Forma::Lugares(forma), base: 921_600, tipo: None }
+}
+
+const fn sunix(forma: &'static [(u32, u32)], modelos: &'static [u16]) -> Grupo {
+    Grupo { fabricante: SUNIX, aparato: Some(0x1999), modelos, forma: Forma::Lugares(forma), base: 921_600, tipo: None }
+}
+
+const fn brainboxes(bar: u32, cuantos: u8, modelos: &'static [u16]) -> Grupo {
+    Grupo { fabricante: BRAINBOXES, aparato: None, modelos, forma: seguidos(bar, 0, cuantos), base: 115_200, tipo: None }
+}
+
+const GRUPOS: &[Grupo] = &[
+    // Timedia: las de solo serie (las que además traen paralelo son de
+    // `ctl-periferico-paralelo`).
+    timedia(TIMEDIA_1, &[0x4025, 0x4027, 0x4028, 0x5025, 0x5027]),
+    timedia(TIMEDIA_2, &[0x0002, 0x4036, 0x4037, 0x4038, 0x5037, 0x8137, 0x8138, 0x8237, 0x8238, 0x9137, 0x9138, 0x9237, 0x9238]),
+    timedia(
+        TIMEDIA_4,
+        &[
+            0x4055, 0x4056, 0x5056, 0x8156, 0x8157, 0x8256, 0x8257, 0x9056, 0x9156, 0x9157, 0x9158, 0x9159, 0x9256, 0x9257,
+            0xa056, 0xa157, 0xa158, 0xa159, 0xb056, 0xb157,
+        ],
+    ),
+    timedia(TIMEDIA_8, &[0x4065, 0x4066, 0x5065, 0x5066, 0x8166, 0x9066, 0x9166, 0x9167, 0x9168, 0xa066, 0xa167, 0xa168]),
+    sunix(SUNIX_1, &[0x0001]),
+    sunix(SUNIX_2, &[0x0002]),
+    sunix(SUNIX_4, &[0x0004, 0x0084]),
+    sunix(SUNIX_8, &[0x0008, 0x0088]),
+    sunix(SUNIX_16, &[0x0010]),
+    brainboxes(2, 1, &[0x0d60, 0x0aa1, 0x0aa2, 0x0a61]),
+    brainboxes(
+        2,
+        2,
+        &[
+            0x0d80, 0x0ba1, 0x0ba2, 0x0ba3, 0x0ca1, 0x08e1, 0x08e2, 0x08e3, 0x08c1, 0x08a1, 0x08a2, 0x08a3, 0x0a81, 0x0a82,
+            0x0a83, 0x09a1, 0x09a2, 0x09a3, 0x0ac1, 0x0ac2, 0x0ac3, 0x0b21, 0x0b22, 0x0b23, 0x0c01, 0x0c02, 0x0c03, 0x0c21,
+            0x0c22, 0x0c23,
+        ],
+    ),
+    brainboxes(2, 4, &[0x0dc0, 0x0841, 0x0b01, 0x0b02, 0x0c41, 0x0c42, 0x0c43, 0x0921, 0x0d41]),
+    brainboxes(2, 8, &[0x0881, 0x0e41]),
+    brainboxes(0, 1, &[0x4004, 0x4008]),
+    brainboxes(0, 2, &[0x4005, 0x4006, 0x4009]),
+    brainboxes(0, 4, &[0x4000, 0x4002]),
+    // Las PCIe de Brainboxes son bloques de Oxford: dicen cuántas UART traen.
+    Grupo {
+        fabricante: BRAINBOXES,
+        aparato: None,
+        modelos: &[
+            0x4027, 0x4028, 0x4029, 0x4019, 0x4016, 0x4015, 0x400a, 0x400e, 0x400c, 0x400b, 0x400f, 0x4010, 0x4011, 0x401d,
+            0x4018, 0x401e, 0x4013, 0x4017, 0x4026, 0x4021,
+        ],
+        forma: Forma::OxfordPcie,
+        base: 15_625_000,
+        tipo: Some(Tipo::OxfordPcie),
+    },
 ];
 
 const CUANTAS: usize = TARJETAS.len();
-/// Las del final: cualquier puerto serie PCI y los dos identificadores del ACPI.
-const DEMAS: usize = 3;
+/// Las del final: cualquier puerto serie o multiserie PCI y los dos
+/// identificadores del ACPI.
+const DEMAS: usize = 4;
+/// El `dato` de las reglas de `GRUPOS`: esto más su lugar.
+const DE_GRUPO: u64 = 1_000;
 
-const fn reglas() -> [Regla; CUANTAS + DEMAS] {
-    let mut r = [Regla::VACIA; CUANTAS + DEMAS];
+const fn en_grupos() -> usize {
+    let mut n = 0;
+    let mut g = 0;
+    while g < GRUPOS.len() {
+        n += GRUPOS[g].modelos.len();
+        g += 1;
+    }
+    n
+}
+
+const EN_GRUPOS: usize = en_grupos();
+
+const fn reglas() -> [Regla; CUANTAS + EN_GRUPOS + DEMAS] {
+    let mut r = [Regla::VACIA; CUANTAS + EN_GRUPOS + DEMAS];
     let mut i = 0;
     while i < CUANTAS {
         r[i] = TARJETAS[i].regla.dato(i as u64);
         i += 1;
     }
-    r[CUANTAS] = Regla::pci_subclase(0x07, 0x00).preferencia(-100).dato(CUANTAS as u64);
-    r[CUANTAS + 1] = Regla::acpi("PNP0501");
-    r[CUANTAS + 2] = Regla::acpi("PNP0500");
+    let (mut g, mut n) = (0, CUANTAS);
+    while g < GRUPOS.len() {
+        let grupo = &GRUPOS[g];
+        let mut k = 0;
+        while k < grupo.modelos.len() {
+            let regla = match grupo.aparato {
+                Some(a) => Regla::pci(grupo.fabricante, a).subsistema(grupo.fabricante, grupo.modelos[k]),
+                None => Regla::pci(grupo.fabricante, grupo.modelos[k]),
+            };
+            r[n] = regla.dato(DE_GRUPO + g as u64);
+            n += 1;
+            k += 1;
+        }
+        g += 1;
+    }
+    r[n] = Regla::pci_subclase(0x07, 0x00).preferencia(-100).dato(CUANTAS as u64);
+    r[n + 1] = Regla::pci_subclase(0x07, 0x02).preferencia(-100).dato(CUANTAS as u64);
+    r[n + 2] = Regla::acpi("PNP0501");
+    r[n + 3] = Regla::acpi("PNP0500");
     r
 }
 
@@ -272,10 +444,16 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPeriferico>, Fallo> 
     let (placa, linea, pci, acpi) = match aparato {
         AparatoModulo::Pci(aparato) => {
             // La genérica es la que sigue a la última de la tabla.
-            let (forma, base, tipo) = match TARJETAS.get(usize::try_from(dato).unwrap_or(usize::MAX)) {
-                Some(t) => (t.forma, t.base, t.tipo),
-                None => (Forma::Generica, 115_200, None),
+            let grupo = dato.checked_sub(DE_GRUPO).and_then(|g| GRUPOS.get(usize::try_from(g).ok()?));
+            let tarjeta = TARJETAS.get(usize::try_from(dato).unwrap_or(usize::MAX));
+            let (forma, base, tipo) = match (grupo, tarjeta) {
+                (Some(g), _) => (g.forma, g.base, g.tipo),
+                (None, Some(t)) => (t.forma, t.base, t.tipo),
+                (None, None) => (Forma::Generica, 115_200, None),
             };
+            if matches!(aparato.config_leer(0, 2), Ok(v) if v == u64::from(SIIG)) {
+                placa::preparar_siig(&aparato, &mut diario);
+            }
             let placa = placa::armar(&aparato, forma, base, tipo, &mut diario)?;
             let linea = Linea::pci(&aparato, &avisos, IRQ, &mut diario);
             (placa, linea, Some(aparato), None)
