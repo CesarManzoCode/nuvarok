@@ -312,7 +312,10 @@ impl Radeon {
     }
 
     fn codecs(&self) -> Vec<CapacidadCodec> {
-        let mut codecs = self.hay_video().map(video::capacidades).unwrap_or_default();
+        let mut codecs = match (self.hay_video(), self.del_video.motor) {
+            (Some(g), Some(v)) => video::capacidades(g, v),
+            _ => Vec::new(),
+        };
         if self.hay_jpeg() {
             let lado = jpeg_v2::LADO_MAXIMO;
             codecs.push(CapacidadCodec { norma: Norma::Jpeg, codifica: false, ancho_maximo: lado, alto_maximo: lado, bits: 8 });
@@ -1253,6 +1256,7 @@ impl ControladorVideo for Radeon {
             Norma::H264 => Some(Estandar::H264),
             Norma::H265 => Some(Estandar::H265),
             Norma::Vp9 => Some(Estandar::Vp9),
+            Norma::Av1 => Some(Estandar::Av1),
             _ => None,
         };
         if let Some(estandar) = estandar.filter(|_| !pedido.codifica) {

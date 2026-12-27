@@ -8,6 +8,7 @@ pub enum Estandar {
     H264,
     H265,
     Vp9,
+    Av1,
 }
 
 /// La parte fija de la sesión; detrás va el contexto de la norma.
@@ -18,7 +19,7 @@ pub fn alineacion(generacion: Generacion, norma: Estandar, ancho: u32, diez: boo
     match (generacion, norma) {
         (Generacion::V1, _) => 32,
         _ if ancho <= 32 => 32,
-        (Generacion::V5, _) | (_, Estandar::Vp9) => 64,
+        (Generacion::V5, _) | (_, Estandar::Vp9 | Estandar::Av1) => 64,
         (_, Estandar::H265) if diez => 64,
         _ => 32,
     }
@@ -40,6 +41,8 @@ pub fn referencias(generacion: Generacion, norma: Estandar, ancho: u32, alto: u3
         Estandar::H265 => arriba(puntos * 3 / 2, 256) * huecos,
         Estandar::Vp9 if diez => imagen * huecos * 3 / 2,
         Estandar::Vp9 => imagen * huecos,
+        // Con sitio para 10 bits, que el flujo puede pedir en cualquier cuadro.
+        Estandar::Av1 => imagen * huecos * 3 / 2,
     }
 }
 
@@ -70,5 +73,28 @@ pub fn contexto(generacion: Generacion, norma: Estandar, ancho: u32, alto: u32, 
             }
             total
         }
+        // El de AV1 no depende de las medidas: ver `contexto_av1`.
+        Estandar::Av1 => contexto_av1(generacion),
+    }
+}
+
+/// El contexto de AV1 es del tamaño del mayor cuadro que admite el motor.
+fn contexto_av1(generacion: Generacion) -> u64 {
+    let cuadro = probabilidades_av1(generacion).len() as u64 / 4;
+    // Filas de bloques de hasta 8K: los filtros guardan sus bordes.
+    let bordes = if generacion == Generacion::V5 {
+        124_416 + 522_240
+    } else {
+        124_416 + 248_320 + 96_768 + 27_648
+    };
+    (9 + 4) * cuadro + 9 * 64 * 34 * 512 + 9 * 64 * 34 * 256 * 5 + bordes * 2 + 68 * 512
+}
+
+/// Los cuatro contextos de partida de AV1 (uno por tramo de cuantización), en
+/// el formato de cada generación.
+pub fn probabilidades_av1(generacion: Generacion) -> &'static [u8] {
+    match generacion {
+        Generacion::V1 | Generacion::V2 | Generacion::V3 => include_bytes!("../../tablas/av1_v3.bin"),
+        _ => include_bytes!("../../tablas/av1_v4.bin"),
     }
 }

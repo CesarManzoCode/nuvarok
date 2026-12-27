@@ -1,4 +1,4 @@
-//! La decodificación de H.264, H.265 y VP9: sesiones, cuadros y su final. Va
+//! La decodificación de H.264, H.265, VP9 y AV1: sesiones, cuadros y su final. Va
 //! un cuadro a la vez; el que sigue espera al anterior. Las imágenes de
 //! referencia son internas de cada sesión y la salida (NV12 o P010, lineal) va
 //! al búfer del que llama.
@@ -15,6 +15,7 @@ use controlador::familias::video::{CapacidadCodec, Norma as NormaVideo};
 use nv::tiempo::{Duracion, Instante};
 
 use super::anillo::Clase;
+use super::av1::{self, Av1};
 use super::avc::Avc;
 use super::generacion::Generacion;
 use super::hevc::Hevc;
@@ -24,6 +25,7 @@ use super::motor::Motor;
 use super::norma::{Norma, Preparado};
 use super::tallas::{self, Estandar, SESION};
 use super::vp9::{self, Vp9};
+use crate::base::chips::Version;
 use crate::base::memoria::{BuferVideo, Memorias};
 use crate::gpu::registros::{limpiar, poner_bytes, poner32};
 use crate::interfaz::{Bufer, Falla, R, Registros};
@@ -37,10 +39,11 @@ const PLAZO_CUADRO_US: u64 = 5_000_000;
 /// Lo que ocupa un cuadro comprimido, como mucho, y lo que se reserva al abrir.
 const FLUJO_MAXIMO: usize = 64 << 20;
 const FLUJO_INICIAL: usize = 4 << 20;
-/// Dentro del búfer de mensajes: el mensaje, las tablas y la respuesta.
-const EN_TABLA: usize = 4096;
-const EN_RETORNO: usize = 8192;
-const MENSAJES: usize = 12288;
+/// Dentro del búfer de mensajes: el mensaje, la respuesta y las tablas. La de
+/// AV1 lleva detrás de los segmentos el sitio del grano de película.
+const EN_RETORNO: usize = 4096;
+const EN_TABLA: usize = 8192;
+const MENSAJES: usize = 32768;
 /// Lo más que se reserva para las referencias o el contexto de una sesión.
 const RESERVA_MAXIMA: u64 = 1 << 30;
 
@@ -63,6 +66,7 @@ fn numeros(norma: Estandar) -> (u32, u32) {
         Estandar::H264 => (0x07, 0x06),
         Estandar::H265 => (0x10, 0x0d),
         Estandar::Vp9 => (0x11, 0x0e),
+        Estandar::Av1 => (0x13, 0x11),
     }
 }
 
@@ -117,15 +121,20 @@ pub struct Video {
     resultados: BTreeMap<u64, Option<Falla>>,
 }
 
-/// Qué normas decodifica una generación y hasta qué medidas.
-pub fn capacidades(generacion: Generacion) -> Vec<CapacidadCodec> {
+/// Qué normas decodifica un motor y hasta qué medidas.
+pub fn capacidades(generacion: Generacion, version: Version) -> Vec<CapacidadCodec> {
     let (ancho, alto) = if generacion == Generacion::V1 { (4096, 4096) } else { (8192, 4352) };
     let una = |norma, ancho_maximo, alto_maximo, bits| CapacidadCodec { norma, codifica: false, ancho_maximo, alto_maximo, bits };
-    alloc::vec![
+    let mut normas = alloc::vec![
         una(NormaVideo::H264, 4096, 4096, 8),
         una(NormaVideo::H265, ancho, alto, 10),
         una(NormaVideo::Vp9, ancho, alto, 10),
-    ]
+    ];
+    // Desde VCN 3, menos el recortado de la 3.0.33.
+    if !matches!(generacion, Generacion::V1 | Generacion::V2) && version != (3, 0, 33) {
+        normas.push(una(NormaVideo::Av1, 8192, 4352, 10));
+    }
+    normas
 }
 
 /// Los búferes de un trabajo de sesión (abrir o cerrar).
@@ -253,11 +262,16 @@ impl Video {
     pub fn abrir(&mut self, regs: &dyn Registros, memorias: &Memorias, cliente: u32, pedido: Pedido) -> R<u32> {
         let (norma, ancho, alto, diez) = (pedido.norma, pedido.ancho, pedido.alto, pedido.diez);
         let referencias = pedido.referencias.clamp(1, 16);
-        let huecos = if norma == Estandar::Vp9 { vp9::HUECOS } else { referencias + 1 };
+        let huecos = match norma {
+            Estandar::Vp9 => vp9::HUECOS,
+            Estandar::Av1 => av1::HUECOS,
+            _ => referencias + 1,
+        };
         let lector: Box<dyn Norma> = match norma {
             Estandar::H264 => Box::new(Avc::nuevo(referencias)),
             Estandar::H265 => Box::new(Hevc::nuevo(referencias, diez)),
             Estandar::Vp9 => Box::new(Vp9::nuevo(diez)),
+            Estandar::Av1 => Box::new(Av1::nuevo(diez)),
         };
         let en_referencias = tallas::referencias(self.generacion, norma, ancho, alto, diez, huecos as u64);
         let en_contexto = SESION + tallas::contexto(self.generacion, norma, ancho, alto, diez, huecos as u64);
@@ -266,8 +280,10 @@ impl Video {
         }
         let contexto = memorias.reservar_video(en_contexto.next_multiple_of(4096) as usize, 4096)?;
         limpiar(&contexto, 0, contexto.largo());
-        if norma == Estandar::Vp9 {
-            poner_bytes(&contexto, SESION as usize, PROBABILIDADES_VP9);
+        match norma {
+            Estandar::Vp9 => poner_bytes(&contexto, SESION as usize, PROBABILIDADES_VP9),
+            Estandar::Av1 => poner_bytes(&contexto, SESION as usize, tallas::probabilidades_av1(self.generacion)),
+            _ => {}
         }
         let id = self.siguiente;
         self.siguiente = id.checked_add(1).ok_or_else(|| Falla::nueva("video: se acabaron los números de códec"))?;
@@ -415,10 +431,11 @@ impl Video {
             (Clase::Referencias, s.referencias.direccion()),
             (Clase::Contexto, s.contexto.direccion() + SESION),
         ];
-        limpiar(&s.mensajes, EN_TABLA, MENSAJES - EN_TABLA);
+        limpiar(&s.mensajes, EN_RETORNO, MENSAJES - EN_RETORNO);
         poner_bytes(&s.mensajes, EN_TABLA, &p.tabla);
         let tabla = s.mensajes.direccion() + EN_TABLA as u64;
-        buferes.push((if norma == Estandar::Vp9 { Clase::Probabilidades } else { Clase::Escalado }, tabla));
+        let clase = if matches!(norma, Estandar::Vp9 | Estandar::Av1) { Clase::Probabilidades } else { Clase::Escalado };
+        buferes.push((clase, tabla));
         if !cola_unica {
             // La respuesta del firmware: solo su cabecera.
             poner32(&s.mensajes, EN_RETORNO, 44);
@@ -454,10 +471,10 @@ impl Video {
         // Qué búferes van, menos el de la sesión.
         let marcas = buferes.iter().fold(0, |v, (c, _)| if *c == Clase::Sesion { v } else { v | c.bit() });
         mensaje::marcar_buferes(&mut m, marcas);
-        if m.len() > EN_TABLA {
+        if m.len() > EN_RETORNO {
             return Err(Falla::nueva("video: el mensaje no cabe"));
         }
-        limpiar(&s.mensajes, 0, EN_TABLA);
+        limpiar(&s.mensajes, 0, EN_RETORNO);
         poner_bytes(&s.mensajes, 0, &m);
         Ok(self.motor.enviar(regs, memorias, &buferes, true))
     }
