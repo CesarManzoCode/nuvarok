@@ -74,7 +74,8 @@ al diario, que sale entero en `INFORME` (D-035).
    del transporte I²C).
 3. Si es un panel PS/2 con protocolo propio: una función `ps2::Detectar` y su
    `ps2::Protocolo`, puesta en la lista `PROPIOS` de
-   [ctl-entrada-i8042](ctl-entrada-i8042.md) (biblioteca [ps2](ps2.md)).
+   [ctl-entrada-i8042](ctl-entrada-i8042.md) (biblioteca [ps2](ps2.md)). Un panel
+   o pantalla que no sea HID usa la biblioteca [tactil](tactil.md).
 4. Si habla otra cosa (SPI, SMBus, serie, un protocolo de fabricante, Bluetooth):
    un módulo nuevo en `usuario/controladores/entrada/<nombre>` con
    `controlador::modulo!{ familia: Entrada, reglas, … }`, que implementa `Comun`
@@ -110,10 +111,8 @@ Los umbrales de gestos, la curva de aceleración, los textos y el informe.
 - La configuración no se guarda: dura lo que el servicio.
 - Ningún perfil HID de Bluetooth publica aparatos todavía; los módulos los esperan como
   `AparatoModulo::Otro` con `bus` `bluetooth` y el protocolo de `hid::bluetooth`.
-- Ningún módulo de SPI ni SMBus.
+- Los módulos de SMBus no reciben aparatos porque `buses` no los publica.
 - Ninguna operación de la familia pide emparejar en un receptor ni fija el giro de un volante.
-- Protocolos propios de Synaptics, Elan y ALPS: la lista `PROPIOS` está vacía y
-  esos paneles funcionan como ratón PS/2.
 
 ## Pruebas
 `inicio`, sección «entrada»: lanza el servicio y pide `INFORME` y `LISTAR`. No

@@ -585,12 +585,12 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
 - [ ] 38. Entrada
   - [~] Interfaz común, PS/2, HID, gestos y servicio ([entrada](docs/declaraciones/entrada.md))
   - [ ] HID por I2C y Bluetooth
-  - [ ] Touchpads de precisión con gestos
-  - [ ] Synaptics
-  - [ ] Elan
-  - [ ] ALPS
-  - [ ] Pantallas táctiles y lápices
-  - [ ] Wacom
+  - [~] Touchpads de precisión con gestos ([precision](docs/declaraciones/ctl-entrada-precision.md), [entrada](docs/declaraciones/entrada.md))
+  - [~] Synaptics por PS/2, I²C y HID; falta por SMBus ([synaptics-rmi](docs/declaraciones/ctl-entrada-synaptics-rmi.md), [ps2](docs/declaraciones/ps2.md))
+  - [~] Elan por PS/2 e I²C; falta por SMBus ([elan-i2c](docs/declaraciones/ctl-entrada-elan-i2c.md), [ps2](docs/declaraciones/ps2.md))
+  - [~] ALPS v1 a v8 ([ps2](docs/declaraciones/ps2.md))
+  - [~] Pantallas táctiles y lápices; faltan las de Surface ([tactil](docs/declaraciones/tactil.md))
+  - [~] Wacom, Huion y UC-Logic; faltan las inalámbricas ([wacom](docs/declaraciones/ctl-entrada-wacom.md), [huion-uclogic](docs/declaraciones/ctl-entrada-huion-uclogic.md))
   - [~] Mandos de Xbox; falta el adaptador inalámbrico ([xbox](docs/declaraciones/ctl-entrada-xbox.md))
   - [~] Mandos de PlayStation ([playstation](docs/declaraciones/ctl-entrada-playstation.md))
   - [~] Mandos de Nintendo, Steam y genéricos ([nintendo](docs/declaraciones/ctl-entrada-nintendo.md), [steam](docs/declaraciones/ctl-entrada-steam.md), [mandos](docs/declaraciones/ctl-entrada-mandos.md))

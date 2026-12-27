@@ -148,7 +148,7 @@ impl ClienteRemoto {
         let vivos = core::mem::take(&mut self.vivos).into_values();
         let todos: Vec<Entrada> = vivos.chain(core::mem::take(&mut self.espera)).collect();
         for e in todos {
-            self.terminar(&e, Err(Fallo::ausente("el aparato USB")));
+            self.terminar(&e, Err(Fallo::ausente("USB")));
         }
     }
 

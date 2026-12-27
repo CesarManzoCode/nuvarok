@@ -337,6 +337,9 @@ administrador. El módulo no nota la diferencia.
 - `ctl-almacenamiento-sdhci`, `-rtsx-pci`, `-rtsx-usb` y `-alcor`: SD, eMMC y SDIO, sobre [sdmmc](sdmmc.md).
 - `ctl-entrada-xbox`, `-playstation`, `-nintendo`, `-mandos`, `-steam`, `-volantes` y `-logitech`:
   mandos, volantes y receptores: [entrada](entrada.md).
+- `ctl-entrada-elan-i2c`, `-goodix`, `-elants`, `-raydium`, `-silead`, `-atmel-mxt`, `-cypress-i2c`,
+  `-synaptics-rmi`, `-apple-usb`, `-apple-spi`, `-wacom`, `-huion-uclogic` y `-hid-spi`: paneles,
+  pantallas táctiles, lápices y tabletas, sobre [tactil](tactil.md) y [hid](hid.md).
 
 ## Se toca libremente
 Los módulos (menos lo protegido), los textos, y agregar reglas, ayudas o familias.

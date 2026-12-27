@@ -665,7 +665,79 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-entrada-apple-spi"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "tactil",
+]
+
+[[package]]
+name = "ctl-entrada-apple-usb"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "tactil",
+]
+
+[[package]]
+name = "ctl-entrada-atmel-mxt"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "tactil",
+]
+
+[[package]]
+name = "ctl-entrada-cypress-i2c"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "tactil",
+]
+
+[[package]]
+name = "ctl-entrada-elan-i2c"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "tactil",
+]
+
+[[package]]
+name = "ctl-entrada-elants"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "tactil",
+]
+
+[[package]]
+name = "ctl-entrada-goodix"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "tactil",
+]
+
+[[package]]
 name = "ctl-entrada-hid-i2c"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "hid",
+]
+
+[[package]]
+name = "ctl-entrada-hid-spi"
 version = "0.1.0"
 dependencies = [
  "biblioteca",
@@ -680,6 +752,15 @@ dependencies = [
  "biblioteca",
  "controlador",
  "hid",
+]
+
+[[package]]
+name = "ctl-entrada-huion-uclogic"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "tactil",
 ]
 
 [[package]]
@@ -737,6 +818,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-entrada-raydium"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "tactil",
+]
+
+[[package]]
+name = "ctl-entrada-silead"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "tactil",
+]
+
+[[package]]
 name = "ctl-entrada-steam"
 version = "0.1.0"
 dependencies = [
@@ -746,12 +845,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-entrada-synaptics-rmi"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "hid",
+ "ps2",
+ "tactil",
+]
+
+[[package]]
 name = "ctl-entrada-volantes"
 version = "0.1.0"
 dependencies = [
  "biblioteca",
  "controlador",
  "hid",
+]
+
+[[package]]
+name = "ctl-entrada-wacom"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "hid",
+ "tactil",
 ]
 
 [[package]]
@@ -1895,6 +2015,14 @@ dependencies = [
  "administrador",
  "biblioteca",
  "comun",
+ "controlador",
+]
+
+[[package]]
+name = "tactil"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
  "controlador",
 ]
 
