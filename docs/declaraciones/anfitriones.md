@@ -29,6 +29,7 @@ Lo de dentro de una máquina virtual que solo puede hacer el núcleo. Sin el bit
 - `HORA`: pone la hora de pared (no el RTC).
 - `MEMORIA`: la memoria total o la libre del huésped, para quien la presta al anfitrión.
 - `DOMINIO`: un dominio DMA sin traducción, para lo que el anfitrión lee por dirección física.
+- `XEN_PRESTAR` / `XEN_RECUPERAR`: el globo de Xen; solo memoria anónima, hasta 1 MiB por bloque.
 
 ## Se toca libremente
 Añadir operaciones con números nuevos.
