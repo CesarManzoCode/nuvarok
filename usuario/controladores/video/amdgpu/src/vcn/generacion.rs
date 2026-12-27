@@ -58,6 +58,16 @@ impl Generacion {
     }
 }
 
+/// El archivo del microcódigo del codificador de Vega, que va aparte.
+pub fn firmware_codificador(version: Version, chip: &str) -> Option<&'static str> {
+    Some(match version {
+        (7, 0, _) if chip == "Vega 12" => "amdgpu/vega12_vce.bin",
+        (7, 0, _) => "amdgpu/vega10_vce.bin",
+        (7, 2, _) => "amdgpu/vega20_vce.bin",
+        _ => return None,
+    })
+}
+
 /// El archivo de microcódigo. `chip` es el nombre con que se reconoció y
 /// `aparato` su número PCI.
 pub fn firmware(version: Version, chip: &str, aparato: u16) -> String {

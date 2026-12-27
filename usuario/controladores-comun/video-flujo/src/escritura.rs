@@ -22,6 +22,11 @@ pub struct Forma {
     pub nivel: u32,
     /// El codificador cambia el cuantizador dentro del cuadro (H.265 lo anuncia).
     pub cuantizador_variable: bool,
+    /// Bits de `frame_num` en H.264: cada motor escribe sus rebanadas con los
+    /// suyos.
+    pub bits_de_cuadro: u32,
+    /// Las rebanadas H.264 traen el control del filtro.
+    pub control_de_filtro: bool,
 }
 
 /// Los recortes de la derecha y de abajo, en unidades de 2 (4:2:0).
@@ -48,7 +53,7 @@ pub fn h264(f: &Forma) -> Vec<u8> {
     s.bits(8, 0x40);
     s.bits(8, f.nivel);
     s.ue(0);
-    s.ue(BITS_DE_CUENTA - 4);
+    s.ue(f.bits_de_cuadro.saturating_sub(4));
     s.ue(2);
     s.ue(1);
     s.bit(0);
@@ -73,9 +78,9 @@ pub fn h264(f: &Forma) -> Vec<u8> {
     p.se(0);
     p.se(0);
     p.se(0);
-    // Control del filtro en la rebanada; sin predicción restringida ni
-    // imágenes redundantes.
-    p.bits(3, 0b100);
+    // El control del filtro en la rebanada, si lo trae; sin predicción
+    // restringida ni imágenes redundantes.
+    p.bits(3, if f.control_de_filtro { 0b100 } else { 0 });
     p.cerrar();
 
     let mut salida = s.como_nal(&[0x67]);

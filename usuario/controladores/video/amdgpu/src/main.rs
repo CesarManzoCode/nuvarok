@@ -62,6 +62,6 @@ controlador::modulo! {
         Regla::pci_fabricante(base::aparato::AMD).clase_pci(0x03, 0x00),
         Regla::pci_fabricante(base::aparato::AMD).clase_pci(0x03, 0x80),
     ],
-    firmware: &["amdgpu/green_sardine_*.bin", "amdgpu/renoir_*.bin", "amdgpu/*_vcn.bin", "amdgpu/vcn_*.bin", "amdgpu/vega*_uvd.bin"],
+    firmware: &["amdgpu/green_sardine_*.bin", "amdgpu/renoir_*.bin", "amdgpu/*_vcn.bin", "amdgpu/vcn_*.bin", "amdgpu/vega*_uvd.bin", "amdgpu/vega*_vce.bin"],
     iniciar: controlador_video::iniciar,
 }

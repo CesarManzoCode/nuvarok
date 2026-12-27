@@ -39,15 +39,35 @@ pub struct Origen {
     pub paso: u32,
 }
 
-pub struct Codificador {
-    pub cliente: u32,
+/// Una sesión de codificar, del motor que sea: lo que necesita quien la lleva.
+pub trait Sesion {
+    fn cliente(&self) -> u32;
+    /// Ancho, alto y si es de 10 bits.
+    fn forma(&self) -> (u32, u32, bool);
     /// El firmware tiene la sesión: se pierde si el motor se reinicia.
-    pub abierta: bool,
-    pub diez: bool,
-    pub ancho: u32,
-    pub alto: u32,
-    /// Sus órdenes van aquí.
-    pub ordenes: BuferVideo,
+    fn abierta(&self) -> bool;
+    fn dar_por_abierta(&mut self);
+    /// El motor perdió la sesión: hay que abrirla otra vez y empezar con clave.
+    fn olvidar(&mut self);
+    /// Donde van sus órdenes.
+    fn ordenes(&self) -> &BuferVideo;
+    /// Las órdenes que abren la sesión en el firmware.
+    fn inicio(&mut self) -> Vec<u32>;
+    /// Las órdenes de un cuadro. `clave` pide poder empezar a leer desde él.
+    fn cuadro(&mut self, origen: &Origen, clave: bool) -> Vec<u32>;
+    /// Lo que dejó el cuadro que terminó.
+    fn recoger(&mut self, regs: &dyn Registros) -> R<Codificado>;
+    /// Las órdenes que la cierran.
+    fn cierre(&mut self) -> Vec<u32>;
+}
+
+pub struct Codificador {
+    cliente: u32,
+    abierta: bool,
+    diez: bool,
+    ancho: u32,
+    alto: u32,
+    ordenes: BuferVideo,
     ajustes: Ajustes,
     sesion: BuferVideo,
     referencias: BuferVideo,
@@ -65,7 +85,7 @@ pub struct Codificador {
 }
 
 /// `level_idc` para una imagen de ese tamaño a 30 cuadros por segundo.
-fn nivel(h265: bool, ancho: u32, alto: u32) -> u32 {
+pub(super) fn nivel(h265: bool, ancho: u32, alto: u32) -> u32 {
     let muestras = u64::from(ancho) * u64::from(alto);
     if h265 {
         // Treinta veces el número del nivel.
@@ -124,6 +144,8 @@ impl Codificador {
             diez,
             nivel: ajustes.nivel,
             cuantizador_variable: control.con_tasa(),
+            bits_de_cuadro: escritura::BITS_DE_CUENTA,
+            control_de_filtro: true,
         };
         let cabeceras = if h265 { escritura::h265(&forma) } else { escritura::h264(&forma) };
         // Un cuadro codificado no pasa de lo que mide sin codificar.
@@ -167,21 +189,41 @@ impl Codificador {
         self.tarea
     }
 
-    /// El motor perdió la sesión: hay que abrirla otra vez y empezar con clave.
-    pub fn olvidar(&mut self) {
+}
+
+impl Sesion for Codificador {
+    fn cliente(&self) -> u32 {
+        self.cliente
+    }
+
+    fn forma(&self) -> (u32, u32, bool) {
+        (self.ancho, self.alto, self.diez)
+    }
+
+    fn abierta(&self) -> bool {
+        self.abierta
+    }
+
+    fn dar_por_abierta(&mut self) {
+        self.abierta = true;
+    }
+
+    fn olvidar(&mut self) {
         self.abierta = false;
         self.pedir_clave = true;
     }
 
-    /// Las órdenes que abren la sesión en el firmware.
-    pub fn inicio(&mut self) -> Vec<u32> {
+    fn ordenes(&self) -> &BuferVideo {
+        &self.ordenes
+    }
+
+    fn inicio(&mut self) -> Vec<u32> {
         let n = self.tarea();
         self.pedir_clave = true;
         codificacion::iniciar(&self.ajustes, &self.memoria(), n)
     }
 
-    /// Las órdenes de un cuadro. `clave` pide poder empezar a leer desde él.
-    pub fn cuadro(&mut self, origen: &Origen, clave: bool) -> Vec<u32> {
+    fn cuadro(&mut self, origen: &Origen, clave: bool) -> Vec<u32> {
         let clave = clave || self.pedir_clave;
         if clave {
             self.cuenta = 0;
@@ -200,8 +242,7 @@ impl Codificador {
         codificacion::codificar(&self.ajustes, &self.memoria(), &cuadro, n)
     }
 
-    /// Lo que dejó el cuadro que terminó.
-    pub fn recoger(&mut self, regs: &dyn Registros) -> R<Codificado> {
+    fn recoger(&mut self, regs: &dyn Registros) -> R<Codificado> {
         invalidar_hdp(regs);
         // La respuesta: si salió bien, hasta dónde escribió y desde dónde.
         let palabra = |i: usize| sacar32(&self.respuesta, i * 4);
@@ -231,8 +272,7 @@ impl Codificador {
         Ok(Codificado { datos, clave })
     }
 
-    /// Las órdenes que cierran la sesión.
-    pub fn cierre(&mut self) -> Vec<u32> {
+    fn cierre(&mut self) -> Vec<u32> {
         let n = self.tarea();
         codificacion::cerrar(&self.ajustes, &self.memoria(), n)
     }

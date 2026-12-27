@@ -13,10 +13,18 @@ pub fn psp_disponible(_motores: Option<&Gpu>) -> bool {
     false
 }
 
-/// El PSP copia el microcódigo del video a su memoria protegida y dice en qué
+/// De qué procesador es un microcódigo: el PSP los carga como tipos distintos.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Pieza {
+    Vcn,
+    Uvd,
+    Vce,
+}
+
+/// El PSP copia un microcódigo del video a su memoria protegida y dice en qué
 /// dirección de la gráfica quedó. Es el único punto de contacto con él: hoy el
 /// módulo no le sabe pedir esta carga.
-pub fn psp_cargar_video(_motores: Option<&Gpu>, _imagen: &[u8]) -> R<u64> {
+pub fn psp_cargar_video(_motores: Option<&Gpu>, _pieza: Pieza, _imagen: &[u8]) -> R<u64> {
     Err(Falla::nueva("el PSP todavía no carga el microcódigo del video"))
 }
 

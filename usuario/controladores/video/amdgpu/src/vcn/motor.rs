@@ -7,7 +7,7 @@ use alloc::format;
 use alloc::string::String;
 
 use super::anillo::{para_la_cola, Anillo, BYTES, Clase, Internos};
-use super::carga;
+use super::carga::{self, Pieza};
 use super::generacion::Generacion;
 use super::registros::Registros as Mapa;
 use crate::base::chips::Version;
@@ -133,7 +133,7 @@ impl Motor {
             largo_codigo -= UVD_SIN_CABECERA;
         }
         let memoria = if uvd { UVD_MONTICULO + UVD_PILA + UVD_SESIONES * UVD_SESION } else { PILA + CONTEXTO + COMPARTIDA };
-        let direccion = carga::psp_cargar_video(motores, codigo)?;
+        let direccion = carga::psp_cargar_video(motores, if uvd { Pieza::Uvd } else { Pieza::Vcn }, codigo)?;
         Ok(Motor {
             base,
             generacion: modelo.generacion,

@@ -22,6 +22,8 @@ const VALLA: u32 = 0x0;
 const AVISO: u32 = 0x1;
 const EMPIEZA: u32 = 0xa;
 const TERMINA: u32 = 0xb;
+/// El búfer de órdenes del VCE va con su espacio de direcciones, el 0.
+const VCE_IB: u32 = 0x102;
 /// Órdenes del anillo de codificación de VCN 1 a 3.
 const COD_FIN: u32 = 0x1;
 const COD_IB: u32 = 0x2;
@@ -271,10 +273,19 @@ impl Anillo {
 
     /// Un trabajo del anillo de codificación de VCN 1 a 3.
     pub fn codificacion(&mut self, ib_en: u64, largo: u32) -> u32 {
+        self.anillo_de_codificar(COD_IB, ib_en, largo)
+    }
+
+    /// El mismo trabajo en el anillo del VCE, que nombra distinto su búfer.
+    pub fn vce(&mut self, ib_en: u64, largo: u32) -> u32 {
+        self.anillo_de_codificar(VCE_IB, ib_en, largo)
+    }
+
+    fn anillo_de_codificar(&mut self, orden: u32, ib_en: u64, largo: u32) -> u32 {
         let numero = self.siguiente();
         let valla = self.valla.direccion();
         let mut a = alloc::vec![
-            COD_IB,
+            orden,
             0,
             ib_en as u32,
             (ib_en >> 32) as u32,

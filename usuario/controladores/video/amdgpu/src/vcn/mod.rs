@@ -17,5 +17,7 @@ pub mod motor;
 pub mod norma;
 pub mod registros;
 pub mod tallas;
+pub mod vce;
+pub mod vce_ordenes;
 pub mod video;
 pub mod vp9;

@@ -47,6 +47,7 @@ use crate::vcn::generacion::{self, Generacion};
 use crate::vcn::jpeg::{self, Como, Destino, Jpeg};
 use crate::vcn::motor::{Modelo, Motor as MotorVideo};
 use crate::vcn::tallas::Estandar;
+use crate::vcn::vce;
 use crate::vcn::video::{self, Destino as DestinoVideo, Pedido as PedidoVideo, Video};
 
 /// Lado máximo de una superficie.
@@ -367,7 +368,13 @@ impl Radeon {
         let base = self.e.regs.bases(Bloque::Vcn).get(1).copied();
         let motor = MotorVideo::nuevo(base, &self.e.memorias, self.e.motores.as_ref(), &modelo, corriente)?;
         let version_del_archivo = carga::version(&nombre, &archivo)?;
-        self.video = Some(Video::nuevo(motor, generacion, version_del_archivo));
+        // El codificador de Vega lleva su microcódigo; si falta, se decodifica
+        // igual y codificar dice por qué no.
+        let vce = generacion::firmware_codificador(version, self.e.chip.nombre).map(|nombre| {
+            let archivo = self.firmware.leer(nombre).map_err(|f| Falla::nueva(format!("video: {f}")))?;
+            vce::Motor::nuevo(&self.e.memorias, self.e.motores.as_ref(), nombre, &archivo, corriente)
+        });
+        self.video = Some(Video::nuevo(motor, generacion, version_del_archivo, vce));
         Ok(())
     }
 
