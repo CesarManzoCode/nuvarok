@@ -3,7 +3,7 @@ id: ctl-red-xen-netfront
 tipo: declaracion
 capa: pieza
 codigo: usuario/controladores/red/xen-netfront
-depende_de: [biblioteca, controlador, ctl-buses-xen]
+depende_de: [biblioteca, controlador, ctl-buses-xen, xen-anillo]
 decisiones: [D-011, D-017, D-021, D-029, D-031, D-035, D-061]
 errores: []
 zonas_protegidas: []

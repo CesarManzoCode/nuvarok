@@ -8,8 +8,6 @@
 
 extern crate alloc;
 
-mod anillo;
-
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::format;
@@ -27,7 +25,7 @@ use controlador::{Avisos, Causa, Con, Contexto, Fallo, Regla, espera};
 use nv::Memoria;
 use nv::interfaz::{Paquete, mapeo};
 
-use anillo::{Anillo, ENTRADAS};
+use xen_anillo::Anillo;
 
 controlador::modulo! {
     nombre: "ctl-red-xen-netfront",
@@ -40,6 +38,7 @@ controlador::modulo! {
 const AVISO_PUERTO: u32 = 0;
 const AVISO_DORSO: u32 = 1;
 const PAGINA: usize = 4096;
+const ENTRADAS: u32 = 256;
 const BUFERES: usize = ENTRADAS as usize;
 const PEDIDO_DE_ENVIO: usize = 12;
 const PEDIDO_DE_RECEPCION: usize = 8;
@@ -279,8 +278,8 @@ impl Modulo {
         // SEGURIDAD: páginas propias mapeadas; 64 + 256 entradas caben en una.
         let (tx, rx) = unsafe {
             (
-                Anillo::nuevo(self.areas.anillo_de_envio.direccion, PEDIDO_DE_ENVIO),
-                Anillo::nuevo(self.areas.anillo_de_recibo.direccion, PEDIDO_DE_RECEPCION),
+                Anillo::nuevo(self.areas.anillo_de_envio.direccion, PEDIDO_DE_ENVIO, ENTRADAS),
+                Anillo::nuevo(self.areas.anillo_de_recibo.direccion, PEDIDO_DE_RECEPCION, ENTRADAS),
             )
         };
         let a_envio = self.conceder(Zona::AnilloDeEnvio, concedidas)?;
@@ -370,7 +369,7 @@ impl Modulo {
                 hay = m.tx.pendientes()?;
             }
             for _ in 0..hay {
-                let r = m.tx.sacar();
+                let r = m.tx.sacar::<8>();
                 let id = u16::from_le_bytes([r[0], r[1]]);
                 let estado = i16::from_le_bytes([r[2], r[3]]);
                 if estado == SIN_RESPUESTA {
@@ -401,7 +400,7 @@ impl Modulo {
             vueltas += 1;
             // Las respuestas llegan en el orden de los pedidos.
             let bufer = (m.rx.vistas % ENTRADAS) as usize;
-            let r = m.rx.sacar();
+            let r = m.rx.sacar::<8>();
             let a = &mut m.armado;
             if a.extras {
                 a.extras = r[1] & HAY_OTRO_EXTRA != 0;
