@@ -12,4 +12,5 @@ Derechos de autor, como los declaran esos archivos:
   2012 Patrick Marlier
   2021 Maxim Kolesnikov <kolesnikov@svyazcom.ru>
   2021 Saeed/Ali Rk <saeed.ali.rahimi@gmail.com>
-  y los que nombra egismoc.c
+  2023 Joshua Grisham <josh@joshuagrisham.com>
+  2021 Elan Microelectronics Inc.
