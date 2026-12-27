@@ -36,7 +36,7 @@ const MAXIMO_BUFER: u64 = 64 * 1024;
 const PUERTOS_FRAMEWORK: [(u16, u16); 3] = [(0x200, 8), (0x800, 0x100), (0xe00, 0xff)];
 const FRAMEWORK: &str = "FRMWC004";
 /// Con qué identificadores se concede el controlador embebido y el SMBIOS.
-const CON_EMBEBIDO: [&str; 6] = [
+const CON_EMBEBIDO: [&str; 9] = [
     "LEN0268",
     "LEN0068",
     "IBM0068",
@@ -44,6 +44,10 @@ const CON_EMBEBIDO: [&str; 6] = [
     "5FB7F034-2C63-45E9-BE91-3D44E2C707E4",
     "95F24279-4D7B-4334-9387-ACCDC67EF61C",
     FRAMEWORK,
+    // Los bloques WMI de las Acer de antes (radios).
+    "67C3371D-95A3-4C37-BB61-DD47B491DAAB",
+    "6AF4F258-B401-42FD-BE91-3D4AC2D7C0D3",
+    "61EF69EA-865C-4BC3-A502-A0DEBA0CB531",
 ];
 /// Fabricantes (principio de su nombre en SMBIOS) cuyo equipo los recibe.
 pub const EQUIPOS_CON_EMBEBIDO: [&str; 3] = ["Micro-Star", "MICRO-STAR", "Framework"];
