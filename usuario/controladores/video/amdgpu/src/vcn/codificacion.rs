@@ -1,4 +1,4 @@
-//! Los búferes de órdenes del codificador de VCN 1 a 4 y del codificador H.265
+//! Los búferes de órdenes del codificador de VCN 1 a 5 y del codificador H.265
 //! de UVD 7: paquetes de largo, identificador y cuerpo. Lo que cambia entre
 //! generaciones son algunos identificadores y campos de más; el de UVD 7, que
 //! va en `uvd`, numera todo distinto.
@@ -32,6 +32,15 @@ const TASA_DE_CAPA: u32 = 0x7;
 const TASA_DE_CUADRO: u32 = 0x8;
 const CALIDAD: u32 = 0x9;
 const TASA_DE_CUADRO_AMPLIADA: u32 = 0x1d;
+/// Desde VCN 5: el búfer de datos por imagen, los desplazamientos de las
+/// reconstruidas y lo propio de un cuadro H.265.
+const DATOS_POR_IMAGEN: u32 = 0x1c;
+const DESPLAZAMIENTOS: u32 = 0x1d;
+const H265_CUADRO5: u32 = 0x0010_0004;
+/// Lo que el firmware anota por cada imagen reconstruida en VCN 5.
+const ANOTACIONES: u64 = 1024;
+/// Las reconstruidas de VCN 5 van en baldosas de 256 bytes.
+const BALDOSAS5: u32 = 1;
 const H265_REBANADAS: u32 = 0x0010_0001;
 const H265_VARIOS: u32 = 0x0010_0002;
 const H265_FILTRO: u32 = 0x0010_0003;
@@ -123,6 +132,7 @@ impl Ajustes {
             Generacion::Uvd7 | Generacion::V1 => 9,
             Generacion::V2 => 20,
             Generacion::V3 => 30,
+            Generacion::V5 => 10,
             _ => 15,
         };
         1 << 16 | self.menor.min(tope)
@@ -134,6 +144,7 @@ impl Ajustes {
             Generacion::V1 => 1,
             Generacion::V2 => 2,
             Generacion::V3 => 3,
+            Generacion::V5 => 5,
             _ => 4,
         };
         orden(self.generacion) >= orden(g)
@@ -153,16 +164,24 @@ impl Ajustes {
     /// El paso de las imágenes reconstruidas y lo que ocupan su luz y su color.
     fn reconstruida(&self) -> (u32, u64, u64) {
         let paso = self.ancho_codificado.next_multiple_of(256);
-        let luz = (u64::from(paso) * u64::from(self.alto_codificado.max(256))).next_multiple_of(256);
+        // En H.265 las reconstruidas van en bloques de 64 filas.
+        let alto = if self.h265 { self.alto_codificado.next_multiple_of(64) } else { self.alto_codificado };
+        let luz = (u64::from(paso) * u64::from(alto.max(256))).next_multiple_of(256);
         let color = (luz / 2).next_multiple_of(256);
         let por = if self.diez { 2 } else { 1 };
         (paso, luz * por, color * por)
     }
 
-    /// Lo que ocupan las imágenes reconstruidas de una sesión.
-    pub fn referencias(&self) -> u64 {
+    fn imagenes(&self) -> u64 {
         let (_, luz, color) = self.reconstruida();
         u64::from(RECONSTRUIDAS) * (luz + color)
+    }
+
+    /// Lo que ocupan las imágenes reconstruidas de una sesión; en VCN 5, con
+    /// sus anotaciones detrás.
+    pub fn referencias(&self) -> u64 {
+        let anotaciones = if self.desde(Generacion::V5) { u64::from(RECONSTRUIDAS) * ANOTACIONES } else { 0 };
+        self.imagenes() + anotaciones
     }
 
     /// Bloques de la norma que tiene un cuadro: de 16 en H.264 y de 64 en H.265.
@@ -263,7 +282,10 @@ fn tasa_de_cuadro(o: &mut Ordenes, a: &Ajustes) {
         _ => CUANTIZADOR,
     };
     o.paquete(CAPA, &[0]);
-    if a.tasa_ampliada() {
+    if a.desde(Generacion::V5) {
+        // Los campos de la ampliada, con el identificador de siempre.
+        o.paquete(TASA_DE_CUADRO, &[qp, qp, qp, 0, 51, 0, 51, 0, 51, 0, 0, 0, 0, 0, 0, 0]);
+    } else if a.tasa_ampliada() {
         // Por tipo (I, P, B): cuantizador, sus topes y sin tope de tamaño; sin
         // relleno, saltos ni HRD.
         let mut v = alloc::vec![qp, qp, qp, 0, 51, 0, 51, 0, 51, 0, 0, 0, 0, 0, 0];
@@ -300,7 +322,9 @@ pub fn iniciar(a: &Ajustes, m: &Memoria, numero: u32) -> Vec<u32> {
     }
     // display_remote.
     forma.push(0);
-    if a.desde(Generacion::V4) {
+    if a.desde(Generacion::V5) {
+        forma.push(0);
+    } else if a.desde(Generacion::V4) {
         forma.extend([0, 0]);
     }
     o.paquete(FORMA, &forma);
@@ -461,6 +485,35 @@ fn contexto(o: &mut Ordenes, a: &Ajustes, m: &Memoria) {
     o.paquete(id, &v);
 }
 
+/// El contexto de VCN 5: cada reconstruida dice dónde está su búfer, sus pasos
+/// y sus anotaciones; los desplazamientos de luz y color van en otro paquete.
+/// Los huecos sin usar apuntan al principio de los búferes.
+fn contexto5(o: &mut Ordenes, a: &Ajustes, m: &Memoria) {
+    let (paso, luz, color) = a.reconstruida();
+    let [alta, baja] = direccion(m.referencias);
+    let anotaciones = m.referencias + a.imagenes();
+    let mut v = alloc::vec![alta, baja, RECONSTRUIDAS];
+    // Las de la pre-codificación, que no se usa, van igual que un hueco.
+    for i in 0..(HUECOS * 2) as u64 {
+        let usada = i < u64::from(RECONSTRUIDAS);
+        let [na, nb] = direccion(anotaciones + if usada { i * ANOTACIONES } else { 0 });
+        // Sin colocalizados: no hay cuadros B.
+        let colocalizados = if usada && !a.h265 { NINGUNO } else { 0 };
+        v.extend([alta, baja, paso, alta, baja, paso / 2, alta, baja, 0, BALDOSAS5, na, nb, colocalizados, 0, 0]);
+    }
+    // Pasos de la pre-codificación, su entrada en RGB y lo de AV1.
+    v.resize(v.len() + 6, 0);
+    o.paquete(0x11, &v);
+
+    let mut d = alloc::vec![0; HUECOS * 3 * 2];
+    for i in 0..RECONSTRUIDAS as usize {
+        let desde = i as u64 * (luz + color);
+        d[i * 3] = desde as u32;
+        d[i * 3 + 1] = (desde + luz) as u32;
+    }
+    o.paquete(DESPLAZAMIENTOS, &d);
+}
+
 /// Las órdenes de un cuadro.
 pub fn codificar(a: &Ajustes, m: &Memoria, c: &Cuadro, numero: u32) -> Vec<u32> {
     if a.generacion == Generacion::Uvd7 {
@@ -468,6 +521,7 @@ pub fn codificar(a: &Ajustes, m: &Memoria, c: &Cuadro, numero: u32) -> Vec<u32> 
     }
     let v2 = a.desde(Generacion::V2);
     let v3 = a.desde(Generacion::V3);
+    let v5 = a.desde(Generacion::V5);
     // La imagen que se escribe y la que se lee se turnan.
     let ahora = c.cuenta % RECONSTRUIDAS;
     let antes = if c.clave { NINGUNO } else { (c.cuenta + RECONSTRUIDAS - 1) % RECONSTRUIDAS };
@@ -496,6 +550,9 @@ pub fn codificar(a: &Ajustes, m: &Memoria, c: &Cuadro, numero: u32) -> Vec<u32> 
             // Sin saltar la transformada.
             v.push(1);
         }
+        if v5 {
+            v.push(0);
+        }
         if v2 {
             v.push(u32::from(a.control.con_tasa()));
         }
@@ -509,6 +566,10 @@ pub fn codificar(a: &Ajustes, m: &Memoria, c: &Cuadro, numero: u32) -> Vec<u32> 
     } else {
         // Sin predicción restringida, CABAC, medios y cuartos de píxel, Main.
         let mut v = alloc::vec![0, 1, 0, 1, 1, 77, a.nivel];
+        if v5 {
+            // Sin la transformada de 8×8, que Main no tiene.
+            v.insert(3, 0);
+        }
         if v3 {
             // Sin cuadros B ni predicción ponderada.
             v.extend([0, 0]);
@@ -522,9 +583,36 @@ pub fn codificar(a: &Ajustes, m: &Memoria, c: &Cuadro, numero: u32) -> Vec<u32> 
 
     let ([la, lb], [ca, cb]) = (direccion(c.luz), direccion(c.color));
     // Origen lineal, con el mismo paso en la luz y el color.
-    o.paquete(if v2 { 0xf } else { 0xb }, &[tipo, m.largo_salida, la, lb, ca, cb, c.paso, c.paso, 0, antes, ahora]);
+    if v5 {
+        // La referencia la dice lo propio de la norma.
+        o.paquete(0xf, &[tipo, m.largo_salida, la, lb, ca, cb, c.paso, c.paso, 0, ahora]);
+    } else {
+        o.paquete(if v2 { 0xf } else { 0xb }, &[tipo, m.largo_salida, la, lb, ca, cb, c.paso, c.paso, 0, antes, ahora]);
+    }
 
-    if !a.h265 {
+    let referencias = u32::from(!c.clave);
+    if a.h265 {
+        if v5 {
+            // La lista de la referencia (15), cuántas hay y cuál se usa.
+            let mut v = [0u32; 17];
+            v[0] = antes;
+            v[15] = referencias;
+            o.paquete(H265_CUADRO5, &v);
+        }
+    } else if v5 {
+        // Cuadro progresivo, su orden, que sirve de referencia y no es larga;
+        // las dos listas de 32 y los dos huecos de la memoria de referencias.
+        let mut v = [0u32; 5 + 33 + 33 + 4];
+        v[1] = c.cuenta.wrapping_mul(2);
+        v[2] = 1;
+        if !c.clave {
+            v[5] = antes;
+        }
+        v[5 + 32] = referencias;
+        v[5 + 33 + 33 + 1] = if c.clave { NINGUNO } else { 0 };
+        v[5 + 33 + 33 + 3] = NINGUNO;
+        o.paquete(H264_CUADRO, &v);
+    } else {
         if v3 {
             // Cuadro progresivo; de la referencia, su tipo y su orden, y sin
             // más referencias.
@@ -557,11 +645,19 @@ pub fn codificar(a: &Ajustes, m: &Memoria, c: &Cuadro, numero: u32) -> Vec<u32> 
         }
     }
 
-    contexto(&mut o, a, m);
+    if v5 {
+        contexto5(&mut o, a, m);
+    } else {
+        contexto(&mut o, a, m);
+    }
     let [sa, sb] = direccion(m.salida);
     o.paquete(if v2 { 0x12 } else { 0xe }, &[0, sa, sb, m.largo_salida, 0]);
     let [ra, rb] = direccion(m.respuesta);
     o.paquete(if v2 { 0x15 } else { 0x10 }, &[0, ra, rb, 16, 40]);
+    if v5 {
+        let [na, nb] = direccion(m.referencias + a.imagenes());
+        o.paquete(DATOS_POR_IMAGEN, &[na, nb, 0]);
+    }
     // Sin refresco por partes ni mapa de cuantizadores.
     o.paquete(if v2 { 0x10 } else { 0xc }, &[0, 0, 0]);
     o.paquete(if v2 { 0x14 } else { 0x21 }, &[0, 0, 0, 0]);
@@ -569,7 +665,11 @@ pub fn codificar(a: &Ajustes, m: &Memoria, c: &Cuadro, numero: u32) -> Vec<u32> 
         let profundidad = u32::from(a.diez);
         // BT.709 de rango reducido, YUV 4:2:0, NV12 (0) o P010 (1).
         o.paquete(0xc, &[0, 0, 1, 0, 0, profundidad, profundidad]);
-        o.paquete(0xd, &[0, 1, 0, profundidad]);
+        if v5 {
+            o.paquete(0xd, &[0, 1, 0, 0, profundidad]);
+        } else {
+            o.paquete(0xd, &[0, 1, 0, profundidad]);
+        }
     }
     o.orden(MODO_RAPIDO);
     o.orden(CODIFICAR);

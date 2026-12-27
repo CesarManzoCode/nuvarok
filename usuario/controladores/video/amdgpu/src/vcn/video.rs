@@ -164,12 +164,11 @@ pub fn capacidades(generacion: Generacion, version: Version) -> Vec<CapacidadCod
     if !(chico || generacion == Generacion::V2 || version == (3, 0, 33)) {
         normas.push(una(NormaVideo::Av1, 8192, 4352, 10));
     }
-    // Codifican el VCE de Vega y VCN 1 a 4; la 3.0.33 no trae codificador.
+    // Codifican el VCE de Vega y VCN 1 a 5; la 3.0.33 no trae codificador.
     let codifica: &[(NormaVideo, u32)] = match generacion {
         // H.264 en el VCE y H.265 en UVD.
         Generacion::Uvd7 => &[(NormaVideo::H264, 8), (NormaVideo::H265, 8)],
         Generacion::V1 => &[(NormaVideo::H264, 8), (NormaVideo::H265, 8)],
-        Generacion::V5 => &[],
         _ if version == (3, 0, 33) => &[],
         _ => &[(NormaVideo::H264, 8), (NormaVideo::H265, 10)],
     };
