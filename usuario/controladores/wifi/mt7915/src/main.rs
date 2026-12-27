@@ -1,0 +1,86 @@
+//! Módulo de los Wi-Fi MediaTek de puntos de acceso MT7915 y MT7916 (MT7906),
+//! por PCIe. El firmware lleva el control de tasas y las balizas; el MLME es
+//! del servicio `wifi`.
+//!
+//! Los MT7615 y MT7996 hablan otro idioma y no se manejan: sus reglas están
+//! para decirlo con claridad.
+
+#![no_std]
+#![no_main]
+
+extern crate alloc;
+
+mod chip;
+mod control;
+mod ordenes;
+mod regs;
+mod tarjeta;
+
+use alloc::boxed::Box;
+use alloc::format;
+
+use controlador::familias::wifi::{ControladorWifi, Wifi};
+use controlador::{Contexto, Fallo, Regla};
+
+use chip::Chip;
+use tarjeta::Tarjeta;
+
+/// Marcas de las reglas de lo que se reconoce y no se maneja.
+const SEGUNDA_FUNCION: u64 = 1;
+const MT7615: u64 = 7615;
+const MT7996: u64 = 7996;
+
+controlador::modulo! {
+    nombre: "ctl-wifi-mt7915",
+    familia: Wifi,
+    reglas: &[
+        Regla::pci(0x14c3, 0x7915).dato(0x7915),
+        Regla::pci(0x14c3, 0x7906).dato(0x7906),
+        // La otra función PCIe de los MT7916: solo suma colas de datos.
+        Regla::pci(0x14c3, 0x7916).dato(SEGUNDA_FUNCION),
+        Regla::pci(0x14c3, 0x790a).dato(SEGUNDA_FUNCION),
+        Regla::pci(0x14c3, 0x7615).dato(MT7615),
+        Regla::pci(0x14c3, 0x7663).dato(MT7615),
+        Regla::pci(0x14c3, 0x7611).dato(MT7615),
+        Regla::pci(0x14c3, 0x7990).dato(MT7996),
+        Regla::pci(0x14c3, 0x7991).dato(MT7996),
+        Regla::pci(0x14c3, 0x7992).dato(MT7996),
+        Regla::pci(0x14c3, 0x799a).dato(MT7996),
+        Regla::pci(0x14c3, 0x7993).dato(MT7996),
+        Regla::pci(0x14c3, 0x799b).dato(MT7996),
+    ],
+    firmware: &[
+        "mediatek/mt7915_rom_patch.bin",
+        "mediatek/mt7915_wm.bin",
+        "mediatek/mt7915_wa.bin",
+        "mediatek/mt7915_eeprom.bin",
+        "mediatek/mt7915_eeprom_dbdc.bin",
+        "mediatek/mt7916_rom_patch.bin",
+        "mediatek/mt7916_wm.bin",
+        "mediatek/mt7916_wa.bin",
+        "mediatek/mt7916_eeprom.bin",
+    ],
+    iniciar: iniciar,
+}
+
+fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
+    let Contexto { nombre, aparato, dato, avisos, firmware, diario, .. } = contexto;
+    let sin = match dato {
+        SEGUNDA_FUNCION => Some("la segunda función PCIe de un MT7916 (la primera maneja el chip)"),
+        MT7615 => Some("los MediaTek MT7615, MT7663 y MT7611 por PCIe"),
+        MT7996 => Some("el Wi-Fi 7 de punto de acceso de MediaTek (MT7996, MT7992, MT7990)"),
+        _ => None,
+    };
+    if let Some(que) = sin {
+        return Err(Fallo::no_soportado(&format!("{}: {}", nombre, que)));
+    }
+    let aparato = aparato.pci()?;
+    let tarjeta = Tarjeta::abrir(aparato, &avisos, dato as u16)?;
+    let mut chip = Chip::nuevo(tarjeta, avisos, diario, firmware);
+    if let Err(f) = chip.arrancar() {
+        let donde = chip.t.resumen();
+        chip.t.detener();
+        return Err(f.en(&donde));
+    }
+    Ok(Box::new(chip))
+}

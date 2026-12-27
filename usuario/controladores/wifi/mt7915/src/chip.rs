@@ -9,7 +9,7 @@ use biblioteca::interfaz::{modo_espera, senales};
 use biblioteca::manija::Temporizador;
 use controlador::familias::wifi::{
     Acceso, Baliza, Banda, Canal, Capacidades, CapacidadesBanda, Cifrado, Combinacion, Contadores, Enlace, Enviada, Estacion,
-    EstadoEstacion, Evento, Filtro, Mac, Modo, Novedades, Region, Reparto, TASAS_LEGADAS, Tasa, limite, recibida, sabe,
+    EstadoEstacion, Evento, Filtro, Mac, Modo, Novedades, Region, Reparto, TASAS_LEGADAS, Tasa, descarga, limite, recibida, sabe,
 };
 use controlador::{Avisos, Diario, Fallo, Firmware};
 use mediatek_wifi::connac::{self, COLA_GESTION, paquete};
@@ -306,7 +306,8 @@ impl Chip {
         Ok(Fabrica { mac: bytes::mac_en(datos, 4).unwrap_or([0; 6]), radios: radios_de(chip, dbdc, conf) })
     }
 
-    fn actualizar_fila(&mut self, fila: u16) {
+    /// Vacía los contadores y el estado de una fila de la tabla.
+    pub fn actualizar_fila(&mut self, fila: u16) {
         let r = self.t.mapa.wtbl_update;
         self.t.cambiar(r, regs::WTBL_IDX, u32::from(fila) | regs::WTBL_LIMPIAR_ADM);
         let _ = hubo(&mut self.t, 5_000, r, regs::WTBL_OCUPADO, 0);
@@ -482,7 +483,7 @@ impl Chip {
         let antenas = (1u8 << cadenas.clamp(1, 4)) - 1;
         Capacidades {
             reparto: Reparto::Equipo,
-            descarga: 0,
+            descarga: descarga::TASA,
             sabe: sabe::PUNTO_ACCESO | sabe::MONITOR,
             bandas,
             cifrados: alloc::vec![Cifrado::Tkip, Cifrado::Ccmp128, Cifrado::Ccmp256, Cifrado::Gcmp128, Cifrado::Gcmp256],
