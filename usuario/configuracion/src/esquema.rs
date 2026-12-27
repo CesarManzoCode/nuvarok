@@ -86,6 +86,7 @@ pub const SECCIONES: &[(&str, &str)] = &[
     ("sistema", "La máquina y lo que pasa al entrar."),
     ("ancla", "Qué está protegido. Con `si`, hacer eso pide el super sudo (la llave del dueño, que se define al instalar)."),
     ("wifi", "La radio Wi-Fi."),
+    ("modem", "Los datos móviles."),
     ("teclado", "El teclado."),
     ("raton", "El ratón y el panel táctil."),
     ("pantalla", "El monitor."),
@@ -247,6 +248,19 @@ claves! {
     "wifi.mac_aleatoria" SiNo, "no", YA, "Dirección MAC al azar en las redes nuevas.",
         "Con `si`, lo que se guarde desde ahora usa una dirección inventada, siempre la misma para cada red, en vez de la de fábrica. Cada red puede cambiarlo.",
         ["mac_aleatoria = si"];
+
+    "modem.encendido" Opcion(&["como_quedo", "si", "no"]), "como_quedo", YA, "La radio celular al arrancar.",
+        "`como_quedo` la deja como se haya dejado la última vez. El PIN no va en este archivo: se da con la orden `modem` o la ventana de datos móviles.",
+        ["encendido = no"];
+    "modem.itinerancia" Opcion(&["como_quedo", "si", "no"]), "como_quedo", YA, "Datos fuera de la red propia.",
+        "Con `no`, fuera de la red del operador no se conectan los datos.",
+        ["itinerancia = si"];
+    "modem.operador" Texto, "", YA, "Operador al que registrarse.",
+        "Su MCCMNC, o `auto`. Vacío deja el que se haya puesto.",
+        ["operador = auto", "operador ="];
+    "modem.apn" Texto, "", YA, "APN con el que conectar los datos al arrancar.",
+        "Vacío no conecta nada por sí solo.",
+        ["apn = internet", "apn ="];
 
     "sonido.volumen" Entero(0, 100), "70", YA, "Volumen de salida, en porcentaje.",
         "El volumen general de todo lo que suena.",
