@@ -269,6 +269,38 @@ impl ManejadorRegion for Region {
     }
 }
 
+// --- Acceso pedido desde fuera del AML -------------------------------------------------------
+
+/// Una operación de `AcpiEc` (`operacion_ec`): toma el intérprete, y el candado
+/// global si `_GLK` lo pide, como cualquier otra transacción. Devuelve el byte
+/// que había.
+pub fn operar(operacion: u32, direccion: u8, valor: u8, mascara: u8) -> Result<u8, Error> {
+    use comun::aparatos_acpi::operacion_ec;
+    let r = registros()?;
+    if SUSPENDIDO.load(Ordering::Acquire) {
+        return Err(Error::Ocupado);
+    }
+    let resultado = aml::en_exclusiva(CON_CANDADO.load(Ordering::Relaxed), || {
+        let antes = match operacion {
+            operacion_ec::ESCRIBIR => 0,
+            operacion_ec::LEER | operacion_ec::CAMBIAR => con_intentos(|| leer_una(r, direccion))?,
+            _ => return Err(Error::ArgumentoInvalido),
+        };
+        let nuevo = match operacion {
+            operacion_ec::ESCRIBIR => Some(valor),
+            operacion_ec::CAMBIAR => Some((antes & !mascara) | (valor & mascara)),
+            _ => None,
+        };
+        if let Some(n) = nuevo {
+            con_intentos(|| escribir_una(r, direccion, n))?;
+        }
+        Ok(antes)
+    })
+    .map_err(Error::from)?;
+    mirar_evento(r);
+    resultado
+}
+
 // --- Eventos ------------------------------------------------------------------------------
 
 /// El GPE del EC se activó (interrupciones apagadas; ya está deshabilitado).

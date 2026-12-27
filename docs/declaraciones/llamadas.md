@@ -160,6 +160,9 @@ su código ([D-035](../decisiones/D-035.md)).
   filas de la región de texto, sin la barra. `ConsolaEscribir` deja en el
   registro el texto sin sus secuencias.
 
+- `acpi.rs`: `AcpiEc` (294; operación de `operacion_ec`, dirección, valor y máscara → byte que había;
+  toma el intérprete) y `EquipoSmbios` (295; copia la tabla SMBIOS, `BuferChico` con el largo), ambas
+  con el recurso `Acpi`.
 - `acpi.rs`: `AcpiAparatoInfo` (278; `rdx` = cantidad), `AcpiAparatoAbrir`
   (279), con el recurso `Acpi`; `AcpiAparatoEvaluar` (280, `ESCRIBIR`; con
   `BuferChico` el método ya corrió), `AcpiAparatoRecurso` (281, `MAPEAR`; la
@@ -172,6 +175,10 @@ su código ([D-035](../decisiones/D-035.md)).
   `AparatoVirtuales` (287; `CONSULTAR_VIRTUALES` consulta). Exigen el recurso
   `Aparatos` o el raíz antes de leer nada más, duermen con la topología de
   [aparatos](aparatos.md) y están en `PRIVILEGIADAS`.
+- `aparatos.rs`: `AparatoDireccionFisica` (297; aparato con `ESCRIBIR`, memoria contigua o
+  física con `LEER`, desplazamiento en páginas y largo → dirección física). Para lo que un
+  coprocesador del aparato lee sin pasar por la IOMMU. `NoSoportado` si la memoria puede
+  moverse. Está en `PRIVILEGIADAS`.
 
 - `respaldo.rs`: respaldo de la memoria anónima (declaración
   [memoria](memoria.md)). `RespaldoCrear` (260; recurso, puerto con `ESCRIBIR`,

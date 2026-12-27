@@ -24,6 +24,8 @@ pub(crate) struct TramoDisco {
     solo_lectura: bool,
     /// Dice si el disco USB se desconectó: su número puede pasar a otro.
     avisos: Option<Suscripcion>,
+    /// Lo mismo de un disco óptico: lo pueden sacar en cualquier momento.
+    cambios: Option<Canal>,
     perdido: bool,
     /// La otra conexión del mismo montaje es la que dice en pantalla que el
     /// disco se desconectó.
@@ -59,7 +61,13 @@ impl TramoDisco {
                 discos.internos = Some(c);
             }
         }
-        let lista = discos.listar();
+        let mut lista = discos.listar();
+        let opticas = discos.opticas().unwrap_or_default();
+        let cambios = match &discos.internos {
+            Some(c) if opticas.iter().any(|d| d.origen == origen) => Some(c.suscribir().map_err(propia)?),
+            _ => None,
+        };
+        lista.discos.extend(opticas);
         let d = lista
             .discos
             .into_iter()
@@ -71,7 +79,7 @@ impl TramoDisco {
         if cantidad == 0 || primero.checked_add(cantidad).is_none_or(|fin| fin > d.bloques) {
             return Err(format!("{} bloques desde el {} no caben en el disco {}, que tiene {}", cantidad, primero, origen, d.bloques));
         }
-        Ok(TramoDisco { discos, disco: d, primero, cantidad, solo_lectura, avisos, perdido: false, callado: false })
+        Ok(TramoDisco { discos, disco: d, primero, cantidad, solo_lectura, avisos, cambios, perdido: false, callado: false })
     }
 
     /// El mismo tramo por otra conexión, para usarlo desde otro hilo.
@@ -111,6 +119,16 @@ impl TramoDisco {
                 if !self.callado {
                     eprintln!("archivos: el disco {} «{}» se desconectó", self.disco.origen, self.disco.nombre);
                 }
+            }
+        }
+        let mut algo = false;
+        while self.cambios.as_ref().is_some_and(|c| c.leer().is_ok()) {
+            algo = true;
+        }
+        if algo && !self.perdido && self.discos.opticas().is_ok_and(|v| !v.contains(&self.disco)) {
+            self.perdido = true;
+            if !self.callado {
+                eprintln!("archivos: sacaron el disco de la unidad {} «{}»", self.disco.origen, self.disco.nombre);
             }
         }
         if self.perdido { Err(ErrorBloques::Aparato(Error::NoEncontrado as u64)) } else { Ok(()) }

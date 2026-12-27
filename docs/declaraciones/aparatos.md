@@ -298,6 +298,10 @@ Investigación: [I-023](../investigacion/externa/I-023.md).
 - Al cerrar la última manija (sin dormir): bus maestro apagado,
   interrupciones revocadas, entrada de la IOMMU al estado de arranque (o al
   dominio de su alias entregado), puertos quitados.
+- `_RST` de ACPI (`AcpiAparatoEvaluar`) sobre el aparato que describe una
+  función PCI: el núcleo guarda su configuración antes y la repone después;
+  con otro dueño de la función, `Ocupado`. Es el reinicio de los módems PCIe
+  que no vuelven con FLR (ficha I-106).
 - `AparatoConfigEscribir` conserva los bits del núcleo (ver zona protegida)
   y deja el resto; con `CONFIGURACION` levantada
   ([nucleo-ancla](nucleo-ancla.md)) escribe todo. Pasar de D3 a D0 con reinicio suave revoca sus
@@ -327,6 +331,13 @@ Formatos: `comun::aparatos_acpi` y `comun::recursos_acpi`. Investigación:
   nombra un aparato sin dueño), `_SRS`, `_DIS`, `Notify` a un puerto y
   despertar por `_PRW` o, en el reposo activo, por sus interrupciones; y decir
   si tiene un método sin evaluarlo (`EXISTE`).
+- `AparatoDominioDma` acepta también un aparato ACPI: con una tabla de la
+  IOMMU que lo nombre, su dominio es traducido y al soltarlo queda bloqueado; sin
+  ella es directo (bus = físico) y, si hay IOMMU, se avisa. Dos aparatos con el
+  mismo identificador, o uno con el de una función PCI, dan `Ocupado`. **Cuidado**:
+  a un aparato ACPI no se le puede cortar el bus desde el núcleo; con dominio
+  directo, su controlador tiene que detenerlo antes de soltar la memoria, y si el
+  proceso muere sin hacerlo el aparato puede escribir en memoria ajena.
 - `AcpiEspacioAtender` da un canal por el que llegan los accesos del AML
   (`PedidoEspacio` → `RespuestaEspacio`, 3 s). Cerrarlo deja de atender.
 - Pines (`acpi/gpio.rs`): el controlador se registra con sus pines y un

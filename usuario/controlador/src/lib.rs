@@ -41,6 +41,7 @@ pub mod gestor;
 pub mod modulo;
 pub mod pci;
 pub mod remoto;
+pub mod smbios;
 
 pub use avisos::Avisos;
 pub use fallo::{Causa, Con, Fallo};

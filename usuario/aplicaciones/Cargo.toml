@@ -21,3 +21,10 @@ biblioteca = { path = "../biblioteca" }
 entorno = { path = "../entorno" }
 dibujo = { path = "../dibujo" }
 archivos = { path = "../archivos" }
+wifi = { path = "../wifi" }
+modem = { path = "../modem" }
+disco = { path = "../disco" }
+usuarios = { path = "../usuarios" }
+impresion = { path = "../impresion" }
+bluetooth = { path = "../bluetooth" }
+bluetooth-pila = { path = "../bluetooth-pila" }

@@ -142,7 +142,7 @@ impl Servicio {
 
     /// Un error ICMP de IPv4 para quien mandó `paquete`: solo si el origen es una máquina de verdad,
     /// por el primer fragmento, nunca por otro error ICMP y sin pasar del tope de frecuencia.
-    fn error4(&mut self, _idx: usize, paquete: &[u8], ip: &Ipv4<'_>, tipo: u8, codigo: u8, resto: [u8; 4]) {
+    pub(crate) fn error4(&mut self, _idx: usize, paquete: &[u8], ip: &Ipv4<'_>, tipo: u8, codigo: u8, resto: [u8; 4]) {
         let o = ip.origen;
         if o == [0; 4] || o == IP_DIFUSION || o[0] >= 224 || o[0] == 127 || ip.desplazamiento != 0 {
             return;

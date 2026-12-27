@@ -1,0 +1,15 @@
+[package]
+name = "hid"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Lo común de los módulos de entrada que hablan HID, sobre USB o I²C.
+[lib]
+path = "src/lib.rs"
+test = false
+bench = false
+
+[dependencies]
+biblioteca = { path = "../../biblioteca" }
+controlador = { path = "../../controlador" }

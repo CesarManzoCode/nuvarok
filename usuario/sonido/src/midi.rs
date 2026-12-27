@@ -26,6 +26,7 @@ pub struct PuertoSrv {
     pub nombre: String,
     pub entrada: bool,
     pub salida: bool,
+    pub ump: bool,
     pub retirado: bool,
 }
 
@@ -44,7 +45,7 @@ impl Servicio {
         for p in m.puertos_midi() {
             let id = self.puertos_midi.len() as u32;
             let nombre = format!("{}: {}", self.tarjetas[ci].nombre, p.nombre);
-            self.puertos_midi.push(PuertoSrv { id, tarjeta: ci, puerto: p.id, nombre, entrada: p.entrada, salida: p.salida, retirado: false });
+            self.puertos_midi.push(PuertoSrv { id, tarjeta: ci, puerto: p.id, nombre, entrada: p.entrada, salida: p.salida, ump: p.ump, retirado: false });
         }
     }
 
@@ -59,7 +60,7 @@ impl Servicio {
             .iter()
             .filter(|p| !p.retirado)
             .map(|p| {
-                let mut i = PuertoMidiInfo { id: p.id, entrada: u8::from(p.entrada), salida: u8::from(p.salida), ..PuertoMidiInfo::default() };
+                let mut i = PuertoMidiInfo { id: p.id, entrada: u8::from(p.entrada), salida: u8::from(p.salida), ump: u8::from(p.ump), ..PuertoMidiInfo::default() };
                 poner_texto(&mut i.nombre, &p.nombre);
                 i
             })

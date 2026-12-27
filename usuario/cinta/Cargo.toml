@@ -1,0 +1,15 @@
+[package]
+name = "cinta"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Cintas (SSC) y cambiadores (SMC).
+[lib]
+path = "src/lib.rs"
+test = false
+bench = false
+
+[dependencies]
+controlador = { path = "../controlador" }
+scsi = { path = "../controladores-comun/scsi" }

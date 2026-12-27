@@ -393,6 +393,9 @@ pub struct PuertoMidi {
     pub nombre: String,
     pub entrada: bool,
     pub salida: bool,
+    /// Por él no pasan bytes MIDI 1.0 sino paquetes UMP (MIDI 2.0): palabras de
+    /// 32 bits, el byte bajo primero.
+    pub ump: bool,
 }
 
 // --- SoundWire ------------------------------------------------------------------------------
@@ -571,7 +574,8 @@ pub trait TarjetaSonido: Comun {
         Err(Fallo::no_soportado("ahorro de energía"))
     }
 
-    /// Sus puertos MIDI. Por ellos pasan los bytes del protocolo MIDI tal cual.
+    /// Sus puertos MIDI. Por ellos pasan los bytes del protocolo MIDI tal cual
+    /// (o UMP, si el puerto lo dice).
     fn puertos_midi(&self) -> Vec<PuertoMidi> {
         Vec::new()
     }

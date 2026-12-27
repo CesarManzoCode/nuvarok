@@ -95,11 +95,22 @@ impl DominioDma {
     /// Dominio nuevo para la función `f`: traducido si la IOMMU la cubre,
     /// con la memoria del firmware ya mapeada; directo si no.
     pub(super) fn para(f: &Funcion) -> Result<Arc<DominioDma>, Error> {
+        DominioDma::nuevo(Some(f))
+    }
+
+    /// Dominio sin traducción: la dirección de bus es la física. Para un aparato
+    /// al que ninguna IOMMU traduce y para lo que el anfitrión de una máquina
+    /// virtual lee por dirección física (`anfitriones`).
+    pub(crate) fn directo() -> Result<Arc<DominioDma>, Error> {
+        DominioDma::nuevo(None)
+    }
+
+    fn nuevo(f: Option<&Funcion>) -> Result<Arc<DominioDma>, Error> {
         let mut asignador = Asignador { usados: Vec::new(), fin: LIMITE_32 };
         for &(i, fin) in &RESERVADOS {
             asignador.insertar(i, fin)?;
         }
-        let traduccion = if iommu::cubre(f) {
+        let traduccion = if let Some(f) = f.filter(|f| iommu::cubre(f)) {
             let d = iommu::Dominio::para(f)?;
             asignador.fin = 1 << d.bits_bus();
             for r in iommu::rangos_firmware(f) {

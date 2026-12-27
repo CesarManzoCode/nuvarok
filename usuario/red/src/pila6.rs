@@ -1438,7 +1438,7 @@ impl Servicio {
             let i = &self.interfaces[idx];
             // Primero los que dio el DHCP de IPv4; luego los de DHCPv6 y los anuncios.
             if let Some(c) = &i.config {
-                for d in &c.dns {
+                for d in if i.dns_propios.is_empty() { &c.dns } else { &i.dns_propios } {
                     let mut dir = [0u8; 16];
                     dir[..4].copy_from_slice(d);
                     if !lista.iter().any(|e| e.familia == familia::IPV4 && e.direccion == dir) {
@@ -1446,7 +1446,8 @@ impl Servicio {
                     }
                 }
             }
-            if !i.v6.activo {
+            // Con servidores propios no se consultan los que anuncie la red.
+            if !i.v6.activo || !i.dns_propios.is_empty() {
                 continue;
             }
             for d in &i.v6.dhcp.dns {

@@ -636,6 +636,7 @@ impl Servicio {
             operacion::REGISTRO => self.registro(posicion, id, cabecera.desde),
             operacion::ENERGIA => self.informe_energia(posicion, id),
             operacion::DETALLE => self.detalle(posicion, id),
+            operacion::LUCES => self.luces(posicion, id, cabecera.desde, cabecera.mascara),
             operacion::ALMACENES => self.almacenes(posicion, id),
             operacion::ALMACEN_LEER | operacion::ALMACEN_ESCRIBIR | operacion::ALMACEN_VACIAR => {
                 self.pedido_almacen(posicion, id, cabecera.operacion, p.datos)
@@ -704,6 +705,20 @@ impl Servicio {
         bytes.extend_from_slice(bytes_de(&self.respuesta()));
         bytes.extend_from_slice(&texto.as_bytes()[..largo]);
         self.conexiones[posicion].canal.responder(id, &bytes)
+    }
+
+    /// `LUCES`: los LED de un teclado, o de todos.
+    fn luces(&mut self, posicion: usize, id: u32, aparato: u32, luces: u32) -> Result<(), Error> {
+        let (mut cuantos, mut fallo) = (0u32, false);
+        for c in &mut self.controladores {
+            let (n, f) = c.luces(aparato, luces as u8);
+            cuantos = cuantos.saturating_add(n);
+            fallo |= f.is_some();
+        }
+        if cuantos == 0 {
+            return Err(if fallo { Error::FormatoInvalido } else { Error::NoEncontrado });
+        }
+        self.conexiones[posicion].canal.responder(id, bytes_de(&Respuesta { cantidad: cuantos, ..self.respuesta() }))
     }
 
     /// `ENERGIA`: si el servicio oye los eventos de energía y lo que ha hecho con

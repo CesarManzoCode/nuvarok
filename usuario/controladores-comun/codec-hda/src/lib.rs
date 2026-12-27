@@ -17,6 +17,8 @@ pub mod bus;
 pub mod codec;
 pub mod hdmi;
 pub mod informe;
+pub mod modelos;
+pub mod perfil;
 pub mod ruta;
 pub mod verbos;
 
@@ -38,7 +40,9 @@ use controlador::familias::sonido::{
 use nv::interfaz::Paquete;
 use nv::tiempo::{Duracion, Instante};
 
-pub use arreglos::{Arreglo, Coeficiente, Equipo, Gpio};
+pub use arreglos::{Arreglo, Coeficiente, Equipo, Gpio, co};
+pub use modelos::{Led, Modelo, PorPines, Rasgos, m};
+pub use perfil::{CodecFabricante, Perfil, PerfilEapd, SIN_RASGOS, Salidas, armar, eapd};
 pub use bus::{Bus, hardware};
 
 use crate::codec::{Codec, InfoPin, Widget};
@@ -60,6 +64,9 @@ pub const SIN_PRESENCIA: &str = "Sin presencia: la gráfica no anuncia audio en 
 struct Salida {
     id: u32,
     pin: u16,
+    /// Entrada de la lista de aparatos del pin, cuando su puerto DisplayPort
+    /// admite varios monitores (MST).
+    aparato: Option<u8>,
     ruta: Ruta,
     tipo: TipoPunto,
     nombre: String,
@@ -204,8 +211,18 @@ impl CodecGenerico {
     /// Recorre el códec, aplica los arreglos que le tocan, arma sus rutas y mide
     /// cada pin. Sus avisos van por `avisos`.
     pub fn nuevo(hda: Box<dyn CodecHda>, avisos: Avisos, arreglos: &'static [Arreglo]) -> Result<CodecGenerico, Fallo> {
+        CodecGenerico::eligiendo(hda, avisos, |_, _| arreglos)
+    }
+
+    /// Como `nuevo`, con los arreglos elegidos a la vista de lo recorrido.
+    pub fn eligiendo(
+        hda: Box<dyn CodecHda>,
+        avisos: Avisos,
+        elegir: impl FnOnce(&dyn CodecHda, &Codec) -> &'static [Arreglo],
+    ) -> Result<CodecGenerico, Fallo> {
         let bus = Bus { hda };
         let mut codec = Codec::recorrer(&bus)?;
+        let arreglos = elegir(&*bus.hda, &codec);
         arreglos::aplicar_pines(arreglos, &*bus.hda, &mut codec);
         let subsistema = bus.hda.subsistema();
         let mut c = CodecGenerico {
@@ -229,8 +246,19 @@ impl CodecGenerico {
         Ok(c)
     }
 
+    /// Manda además los verbos, coeficientes y líneas de `base` (lo del chip,
+    /// cuando los arreglos propios son los del equipo).
+    pub fn aplicar_base(&mut self, base: &'static [Arreglo]) {
+        self.fallos.extend(arreglos::aplicar_verbos(base, &self.bus, &self.codec));
+    }
+
     pub fn codec(&self) -> &Codec {
         &self.codec
+    }
+
+    /// Para quien lo envuelve: los verbos que el genérico no sabe.
+    pub fn bus(&self) -> &Bus {
+        &self.bus
     }
 
     fn etiqueta_libre(&self) -> u8 {
@@ -254,35 +282,47 @@ impl CodecGenerico {
 
     /// Arma las salidas y entradas que todavía no estén.
     fn armar_rutas(&mut self) {
-        let rutas_salida = ruta::rutas_de_salida(&self.codec);
+        let preferidos = arreglos::conversores_preferidos(self.arreglos, &*self.bus.hda);
+        let rutas_salida = ruta::rutas_de_salida(&self.codec, &preferidos);
         let rutas_entrada = ruta::rutas_de_entrada(&self.codec);
         for r in rutas_salida {
-            if self.salidas.iter().any(|s| s.pin == r.pin) {
-                continue;
-            }
             let Some(pin) = self.pin(r.pin) else { continue };
-            let etiqueta_aviso = self.pedir_aviso(r.pin);
-            let id = self.siguiente;
-            self.siguiente += 1;
-            self.salidas.push(Salida {
-                id,
-                pin: r.pin,
-                tipo: ruta::tipo_de_pin(&pin),
-                nombre: ruta::nombre_pin(r.pin, &pin),
-                ruta: r,
-                presencia: Presencia::Desconectado,
-                sensor: None,
-                eld: None,
-                volumen: VOLUMEN_INICIAL,
-                silencio: false,
-                decimas_db: None,
-                preparada: false,
-                etiqueta_aviso,
-                aviso: String::new(),
-                utilizable: false,
-                conectada: false,
-            });
-            self.medir_salida(self.salidas.len() - 1);
+            for aparato in self.aparatos_de(r.pin) {
+                if self.salidas.iter().any(|s| s.pin == r.pin && s.aparato == aparato) {
+                    continue;
+                }
+                // El aviso es del pin: se pide una vez.
+                let etiqueta_aviso = match self.salidas.iter().find(|s| s.pin == r.pin) {
+                    Some(s) => s.etiqueta_aviso,
+                    None => self.pedir_aviso(r.pin),
+                };
+                let mut nombre = ruta::nombre_pin(r.pin, &pin);
+                if let Some(n) = aparato {
+                    nombre.push_str(&format!(" (monitor {})", u32::from(n) + 1));
+                }
+                let id = self.siguiente;
+                self.siguiente += 1;
+                self.salidas.push(Salida {
+                    id,
+                    pin: r.pin,
+                    aparato,
+                    tipo: ruta::tipo_de_pin(&pin),
+                    nombre,
+                    ruta: r.clone(),
+                    presencia: Presencia::Desconectado,
+                    sensor: None,
+                    eld: None,
+                    volumen: VOLUMEN_INICIAL,
+                    silencio: false,
+                    decimas_db: None,
+                    preparada: false,
+                    etiqueta_aviso,
+                    aviso: String::new(),
+                    utilizable: false,
+                    conectada: false,
+                });
+                self.medir_salida(self.salidas.len() - 1);
+            }
         }
         for r in rutas_entrada {
             if self.entradas.iter().any(|e| e.ruta.pin == r.pin) {
@@ -310,12 +350,47 @@ impl CodecGenerico {
         }
     }
 
+    /// Los monitores que un pin puede llevar a la vez: `[None]` salvo en un
+    /// puerto DisplayPort con MST de Intel o NVIDIA.
+    fn aparatos_de(&mut self, pin: u16) -> Vec<Option<u8>> {
+        let digital = self.codec.widget(pin).is_some_and(|w| w.es_digital() && w.pin.as_ref().is_some_and(|p| p.es_hdmi_dp()));
+        let ya = self.salidas.iter().any(|s| s.pin == pin && s.aparato.is_some());
+        if !digital || !self.admite_mst() {
+            return vec![None];
+        }
+        match self.bus.parametro(pin, P_LARGO_LISTA_APARATOS) {
+            // El largo cuenta desde 0.
+            Ok(largo) if largo != u32::MAX && (largo & 0x3f > 0 || ya) => (0..=(largo & 0x3f) as u8).map(Some).collect(),
+            Ok(_) => vec![None],
+            Err(f) => {
+                self.fallos.push(format!("pin {:#04x}: no se pudo preguntar cuántos monitores admite: {}", pin, f));
+                vec![None]
+            }
+        }
+    }
+
+    fn admite_mst(&self) -> bool {
+        matches!(self.codec.vendedor >> 16, 0x8086 | 0x10de)
+    }
+
+    /// Las órdenes siguientes al pin de la salida `i` son para su monitor.
+    fn elegir_aparato(&self, i: usize) -> Result<(), Fallo> {
+        match self.salidas.get(i).and_then(|s| s.aparato.map(|a| (s.pin, a))) {
+            Some((pin, aparato)) => self.bus.v12(pin, V_FIJAR_APARATO, u32::from(aparato)).map(|_| ()),
+            None => Ok(()),
+        }
+    }
+
     fn pin(&self, nid: u16) -> Option<InfoPin> {
         self.codec.widget(nid)?.pin.clone()
     }
 
     /// Mide la salida `i`. Devuelve si cambió algo que un cliente ve.
     fn medir_salida(&mut self, i: usize) -> bool {
+        if let Err(f) = self.elegir_aparato(i) {
+            self.fallos.push(format!("no se pudo elegir el monitor del pin: {}", f));
+            return false;
+        }
         let Some(s) = self.salidas.get_mut(i) else { return false };
         let Some(w) = self.codec.widget(s.pin) else { return false };
         let m = medir_pin(&self.bus, &self.codec, w);
@@ -592,6 +667,9 @@ impl Comun for CodecGenerico {
         // `reponer` deja en D0 todo lo que tiene control de potencia.
         self.dormidos.clear();
         for i in 0..self.salidas.len() {
+            if let Err(f) = self.elegir_aparato(i) {
+                notas.push(format!("no se pudo elegir el monitor del pin al reanudar: {}", f));
+            }
             let s = &mut self.salidas[i];
             if let (Some(et), Some(w)) = (s.etiqueta_aviso, self.codec.widget(s.pin))
                 && let Err(f) = ruta::armar_aviso(&self.bus, w, et)
@@ -663,6 +741,7 @@ impl CodecSonido for CodecGenerico {
 
     fn preparar(&mut self, punto: u32, volumen: u32, silencio: bool) -> Result<Option<i32>, Fallo> {
         if let Some(i) = self.salida(punto) {
+            self.elegir_aparato(i)?;
             let s = &mut self.salidas[i];
             s.volumen = volumen;
             s.silencio = silencio;
@@ -687,6 +766,7 @@ impl CodecSonido for CodecGenerico {
         };
         let formato = enlace.formato;
         if let Some(i) = self.salida(punto) {
+            self.elegir_aparato(i)?;
             let s = &self.salidas[i];
             let (bus, codec, pin, conv) = (&self.bus, &self.codec, s.pin, s.ruta.conversor);
             let digital = matches!(s.tipo, TipoPunto::Hdmi | TipoPunto::DisplayPort);
@@ -701,7 +781,12 @@ impl CodecSonido for CodecGenerico {
                 if amd::es_amd(codec) {
                     amd::configurar_audio(bus, codec, pin, conv, formato.canales, ca).map_err(|f| f.en("audio HDMI/DP de AMD"))
                 } else {
-                    hdmi::configurar_audio(bus, pin, conv, formato.canales, dp).map_err(|f| f.en("audio HDMI/DP"))
+                    let trama = match dp {
+                        false => hdmi::Trama::Hdmi,
+                        true if codec.vendedor >> 16 == 0x10de => hdmi::Trama::NvidiaDisplayPort,
+                        true => hdmi::Trama::DisplayPort,
+                    };
+                    hdmi::configurar_audio(bus, pin, conv, formato.canales, trama).map_err(|f| f.en("audio HDMI/DP"))
                 }
             })
             .map_err(|f| f.en(&format!("configurar el conversor {:#04x} del códec {}", conv, codec.direccion)))?;
@@ -718,9 +803,13 @@ impl CodecSonido for CodecGenerico {
 
     fn desconectar(&mut self, punto: u32) -> Result<(), Fallo> {
         if let Some(i) = self.salida(punto) {
+            let elegido = self.elegir_aparato(i);
             let s = &mut self.salidas[i];
             s.conectada = false;
             let mut errores = Vec::new();
+            if let Err(e) = elegido {
+                errores.push(e.texto);
+            }
             if let Err(e) = self.bus.v12(s.ruta.conversor, V_FIJAR_FLUJO_CANAL, 0) {
                 errores.push(e.texto);
             }
@@ -782,7 +871,15 @@ impl CodecSonido for CodecGenerico {
 
     /// Cualquier respuesta espontánea vuelve a medir sus pines con aviso.
     fn atender(&mut self, numero: u32, _paquete: &Paquete) -> Vec<Novedad> {
-        if numero != AVISO_ESPONTANEA || !self.medir(true) {
+        if numero != AVISO_ESPONTANEA {
+            return Vec::new();
+        }
+        // Un concentrador MST puede traer monitores que antes no estaban.
+        let antes = self.salidas.len();
+        if self.admite_mst() {
+            self.armar_rutas();
+        }
+        if !self.medir(true) && antes == self.salidas.len() {
             return Vec::new();
         }
         vec![Novedad::Puntos]

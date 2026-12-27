@@ -14,6 +14,8 @@ use crate::llamar::{CONECTAR, Fallo, R, borrar};
 
 /// Las claves desde aquí son de las conexiones; las menores, de quien atiende.
 pub const BASE_CONEXION: u64 = 1 << 32;
+/// Desde aquí vuelven a ser de quien atiende: caben las de un `controlador::gestor`.
+pub const BASE_APARTE: u64 = 1 << 40;
 
 /// Lo que se contesta: el cuerpo y las manijas que se entregan.
 #[derive(Debug, Default)]
@@ -47,7 +49,8 @@ pub trait Atender {
     /// Nació una conexión; `de` es aquella de la que salió (`None` la primera).
     fn abierta(&mut self, _s: &mut Servidor, _conexion: u64, _de: Option<u64>) {}
     fn cerrada(&mut self, _s: &mut Servidor, _conexion: u64) {}
-    /// Un paquete con una clave propia (menor que `BASE_CONEXION`).
+    /// Un paquete con una clave propia (menor que `BASE_CONEXION`, o desde
+    /// `BASE_APARTE`).
     fn paquete(&mut self, _s: &mut Servidor, _p: &Paquete) {}
     /// Hasta cuándo se puede dormir.
     fn plazo(&self) -> Instante {
@@ -80,7 +83,7 @@ impl Servidor {
         Ok(clave)
     }
 
-    /// Observa algo propio con una clave menor que `BASE_CONEXION`.
+    /// Observa algo propio con una clave que no sea de las conexiones.
     pub fn observar(&self, objeto: &Manija, clave: u64, senales: u32) -> Result<(), Error> {
         self.puerto.observar(objeto, clave, senales, modo_espera::NIVEL)
     }
@@ -118,7 +121,7 @@ impl Servidor {
                 }
             };
             for p in &paquetes {
-                if p.clave < BASE_CONEXION {
+                if p.clave < BASE_CONEXION || p.clave >= BASE_APARTE {
                     quien.paquete(self, p);
                 } else {
                     self.leer(p.clave, quien);

@@ -17,6 +17,7 @@ use super::super::superficie::Papel;
 use super::super::ventanas::VentanaX;
 use super::cable::{self, Bienvenida, Peticion, Suceso, Vista, mascara, pide, predefinido, suceso};
 use super::seleccion::Selecciones;
+use super::xim::Xim;
 use crate::errno::Errno;
 use crate::espera::{Avisable, ev};
 use crate::red::ConexionInterna;
@@ -92,6 +93,17 @@ atomos! {
     timestamp = "TIMESTAMP",
     incr = "INCR",
     traspaso = "_NUVAROK_SELECCION",
+    xim_servidores = "XIM_SERVERS",
+    xim_servidor = "@server=nuvarok",
+    locales = "LOCALES",
+    transport = "TRANSPORT",
+    xim_xconnect = "_XIM_XCONNECT",
+    xim_protocol = "_XIM_PROTOCOL",
+    xim_moredata = "_XIM_MOREDATA",
+    xim_dato0 = "_NUVAROK_XIM0",
+    xim_dato1 = "_NUVAROK_XIM1",
+    xim_dato2 = "_NUVAROK_XIM2",
+    xim_dato3 = "_NUVAROK_XIM3",
     hora = "_NUVAROK_HORA",
 }
 
@@ -148,6 +160,8 @@ pub enum Espera {
     Geometria(u32),
     /// La propiedad de un traspaso de selección que llega (la ventana).
     Traspaso(u32),
+    /// Mensajes del método de entrada dejados en una propiedad (la ventana).
+    Xim(u32),
     /// El nombre de un tipo que ofrece una selección: cuál, turno, átomo y si es
     /// el último.
     Destino(usize, u32, u32, bool),
@@ -301,6 +315,7 @@ pub struct Gestor {
     /// La ventana propia que hace de gestor y de dueño de las selecciones.
     pub propia: u32,
     pub selecciones: Selecciones,
+    pub(super) xim: Xim,
 }
 
 impl Gestor {
@@ -334,6 +349,7 @@ impl Gestor {
             fuera: true,
             propia: 0,
             selecciones: Selecciones::default(),
+            xim: Xim::default(),
         }
     }
 
@@ -526,6 +542,7 @@ impl Gestor {
         self.cable.propiedad32(raiz, a.net_geometry, c, &[b.ancho, b.alto]);
         self.cable.propiedad32(raiz, a.net_workarea, c, &[0, 0, b.ancho, b.alto]);
         self.cable.propiedad32(raiz, a.net_active, predefinido::VENTANA, &[0]);
+        self.xim_anunciar(raiz);
         self.listas();
         // La flecha en la raíz: sin ella el puntero es una equis.
         let (fuente, flecha) = (self.cable.numero(), self.cable.numero());
@@ -601,6 +618,10 @@ impl Gestor {
                 self.propiedad(s, w, nombre, tipo, formato, datos);
             }
             Espera::Traspaso(ventana) => self.llego_propiedad(s, ventana, v),
+            Espera::Xim(w) => {
+                let largo = (v.u32(16) as usize).saturating_mul(usize::from(v.u8(1) / 8));
+                self.xim_datos(w, v.trozo(32, largo));
+            }
             Espera::Destino(i, turno, atomo, ultimo) => {
                 let nombre = String::from_utf8_lossy(v.trozo(32, usize::from(v.u16(8)))).into_owned();
                 self.anotar_destino(i, turno, atomo, nombre);
@@ -1011,10 +1032,25 @@ impl Gestor {
     }
 
     /// Lo que el escritorio dice de la ventana que muestra `superficie`.
-    pub fn suceso_del_escritorio(&mut self, s: &mut Servidor, superficie: u32, que: &DelEscritorio) {
+    /// `true` si era texto y lo recibió el programa por XIM.
+    pub fn suceso_del_escritorio(&mut self, s: &mut Servidor, superficie: u32, que: &DelEscritorio) -> bool {
         let w = self.de_superficie(superficie);
-        let Some(libre) = self.ventanas.get(&w).map(|x| x.libre) else { return };
+        let Some(libre) = self.ventanas.get(&w).map(|x| x.libre) else { return false };
         match *que {
+            DelEscritorio::Tecla(t) if t.codigo == 0 && t.presionada => {
+                let mut b = [0; 4];
+                let hecho = t.caracter.is_some_and(|c| self.xim_escribir(w, c.encode_utf8(&mut b)));
+                if hecho && self.vaciar().is_err() {
+                    self.cable.roto = true;
+                }
+                return hecho;
+            }
+            DelEscritorio::Preedicion(ref t) => {
+                self.xim_preedicion(w, t);
+                if self.vaciar().is_err() {
+                    self.cable.roto = true;
+                }
+            }
             DelEscritorio::Tamano { ancho, alto } if !libre => self.colocar(s, w, Some((ancho, alto))),
             DelEscritorio::Estado(bits) if !libre => {
                 if let Some(x) = self.ventanas.get_mut(&w) {
@@ -1042,6 +1078,7 @@ impl Gestor {
             }
             _ => {}
         }
+        false
     }
 
     // --- Los sucesos de X --------------------------------------------------
@@ -1061,6 +1098,7 @@ impl Gestor {
                 self.retirar(s, w);
                 self.ventanas.remove(&w);
                 self.olvidar_pedidor(w);
+                self.xim_olvidar_de(w);
             }
             suceso::DESMAPEADA => self.retirar(s, v.u32(8)),
             suceso::CAMBIO_DE_MADRE => {
@@ -1188,7 +1226,7 @@ impl Gestor {
     }
 
     fn mensaje(&mut self, s: &mut Servidor, v: Vista<'_>) {
-        if v.u8(1) != 32 {
+        if self.xim_mensaje(v.u8(1), v) || v.u8(1) != 32 {
             return;
         }
         let a = self.atomos;

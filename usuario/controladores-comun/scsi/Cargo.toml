@@ -1,0 +1,16 @@
+[package]
+name = "scsi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Órdenes SCSI para los controladores que las usan: USB masivo y UAS, RAID y
+# SAS, UFS, y las unidades ópticas y de cinta.
+[lib]
+path = "src/lib.rs"
+test = false
+bench = false
+
+[dependencies]
+controlador = { path = "../../controlador" }
+ata = { path = "../ata" }

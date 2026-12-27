@@ -1,0 +1,35 @@
+//! El servicio `camara`: cámaras, capturadoras y sintonizadores de TV, con los
+//! módulos de `usuario/controladores/camara`. Junta las piezas de las cámaras
+//! de portátil (receptor, sensor, energía), convierte formatos, revela la
+//! imagen de los sensores crudos, separa el transporte de la televisión y
+//! aplica los permisos del dueño por programa.
+//!
+//! Declaración: `docs/declaraciones/camara.md`.
+//!
+//! # Mensaje inicial
+//! `papel::CANAL`: el del servicio (`NOMBRE_CANAL`, la conexión del dueño), el
+//! administrador y el catálogo. `papel::RECURSO`: el de energía.
+
+#![no_std]
+
+extern crate alloc;
+
+pub mod bmp;
+mod camaras;
+pub mod cliente;
+mod crudo;
+mod imagen;
+mod mjpeg;
+pub mod permisos;
+pub mod protocolo;
+mod servicio;
+pub mod ts;
+mod tv;
+
+pub use cliente::Cliente;
+pub use servicio::servir;
+
+/// Nombre del canal de servicio (`papel::CANAL`) en el mensaje inicial.
+pub const NOMBRE_CANAL: &str = "camara";
+/// Nombre del canal con el administrador de aparatos en el mensaje inicial.
+pub const NOMBRE_CANAL_ADMINISTRADOR: &str = "administrador";

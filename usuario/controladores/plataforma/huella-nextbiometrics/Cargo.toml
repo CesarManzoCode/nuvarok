@@ -1,0 +1,18 @@
+[package]
+name = "ctl-plataforma-huella-nextbiometrics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "../../enlace.rs"
+
+[[bin]]
+name = "ctl-plataforma-huella-nextbiometrics"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+biblioteca = { path = "../../../biblioteca" }
+controlador = { path = "../../../controlador" }
+lector-huella = { path = "../../../controladores-comun/lector-huella" }
+huella = { path = "../../../huella" }

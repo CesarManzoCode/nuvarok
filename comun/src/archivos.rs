@@ -457,13 +457,16 @@ pub struct OpcionesMontaje {
     pub solo_lectura: bool,
     /// No actualizar el tiempo de acceso al leer.
     pub no_actualizar_acceso: bool,
+    /// En un disco grabado en varias sesiones, el primer bloque de la última, que
+    /// es la que dice qué hay en todo el disco. 0 en lo demás.
+    pub sesion: u32,
 }
 
 impl OpcionesMontaje {
     /// Lectura y escritura, con acceso actualizado.
-    pub const LECTURA_ESCRITURA: OpcionesMontaje = OpcionesMontaje { solo_lectura: false, no_actualizar_acceso: false };
+    pub const LECTURA_ESCRITURA: OpcionesMontaje = OpcionesMontaje { solo_lectura: false, no_actualizar_acceso: false, sesion: 0 };
     /// Solo lectura.
-    pub const SOLO_LECTURA: OpcionesMontaje = OpcionesMontaje { solo_lectura: true, no_actualizar_acceso: false };
+    pub const SOLO_LECTURA: OpcionesMontaje = OpcionesMontaje { solo_lectura: true, no_actualizar_acceso: false, sesion: 0 };
 }
 
 /// Lo que un formato soporta, para que el árbol de nombres se adapte. Es un

@@ -11,6 +11,7 @@ extern crate alloc;
 mod ajustes;
 mod discos;
 mod llave;
+mod opticas;
 mod registro;
 mod servicio;
 mod sesiones;

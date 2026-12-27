@@ -16,7 +16,7 @@
 //! | `TOMAR` | — | la conexión queda dueña de la pantalla (`Ocupado` si es otra) |
 //! | `SOLTAR` | — | se restaura lo que dejó el firmware |
 //! | `FIJAR_MODO` | `id` = conector, `CuerpoModo` | `valor` = superficie visible |
-//! | `CREAR_SUPERFICIE` | `CuerpoSuperficie` | `SuperficieRed` y la manija de su memoria |
+//! | `CREAR_SUPERFICIE` | `CuerpoSuperficie`; `id` = gráfica + 1 (0: aquella con la que trabaja la conexión) | `SuperficieRed` y la manija de su memoria |
 //! | `DESTRUIR` | `id` = superficie o búfer | — (`Ocupado` si se está mostrando) |
 //! | `MOSTRAR` | `id` = superficie, `a` = 1 en vsync | `a` = instante |
 //! | `PLANO` | `id` = superficie (0 apaga), `CuerpoPlano` | — |
@@ -27,8 +27,8 @@
 //! | `APAGAR` | — | apaga la salida (la enciende otra vez `FIJAR_MODO`) |
 //! | `SUSCRIBIR` | `a` = máscara de `evento::*` y una manija de canal (copia) | un `EventoVideo` por mensaje |
 //! | `COPIAR`, `LLENAR`, `MEZCLAR`, `ESCALAR`, `CONVERTIR` | `CuerpoCopia` | `a` = valla, `valor` = motor (0: la aceleración) |
-//! | `ESPERAR_VALLA` | `id` = motor, `a` = valla, `b` = plazo en ms | — |
-//! | `CREAR_BUFER` | `a` = bytes, `b` = 1 si en memoria del sistema | `SuperficieRed` y su manija |
+//! | `ESPERAR_VALLA` | `id` = motor, más (gráfica + 1) << 16 si no es la de la conexión, `a` = valla, `b` = plazo en ms | — |
+//! | `CREAR_BUFER` | `a` = bytes, `b` = 1 si en memoria del sistema, `id` como en `CREAR_SUPERFICIE` | `SuperficieRed` y su manija |
 //! | `MAPEAR` | `id` = búfer, `a` = dirección, `b` = `permiso::*` | en el espacio de la conexión |
 //! | `DESMAPEAR` | `a` = dirección, `b` = bytes | — |
 //! | `ENVIAR` | `id` = motor, las palabras de las órdenes | `a` = trabajo |
@@ -42,6 +42,9 @@
 //! | `ENERGIA` | — | 40 bytes de `biblioteca::energia::InformeEnergia` |
 //! | `CONECTAR` | una manija de canal (copia) | ese canal queda como otra conexión |
 //!
+//! Todo lo anterior trabaja con la gráfica principal y con una pantalla, la que
+//! sigue el núcleo; lo de varias gráficas y varias pantallas está en `varias`.
+//!
 //! Lo que una conexión crea (superficies, búferes, su espacio en la gráfica,
 //! su suscripción) es suyo: al cerrarse se suelta todo, y si era la dueña de
 //! la pantalla se restaura lo que dejó el firmware.
@@ -52,7 +55,9 @@ use administrador::Plano;
 
 use crate::interfaz::Modo;
 
+pub mod cambio_red;
 pub mod cuadro_red;
+pub mod varias;
 
 pub mod operacion {
     pub const INFORME: u32 = 1;
@@ -92,6 +97,28 @@ pub mod operacion {
     pub const ABRIR_ESPACIO: u32 = 35;
     pub const CERRAR_ESPACIO: u32 = 36;
     pub const ESTADO_TRABAJO: u32 = 37;
+    // Varias gráficas y varias pantallas (`varias`).
+    pub const GRAFICAS: u32 = 38;
+    pub const PANTALLAS: u32 = 39;
+    pub const EDID_DE: u32 = 40;
+    pub const MODOS_DE: u32 = 41;
+    pub const CAMBIAR: u32 = 42;
+    pub const MOVER_CURSOR_DE: u32 = 43;
+    pub const VSYNC_DE: u32 = 44;
+    pub const BRILLO: u32 = 45;
+    pub const TRABAJAR_EN: u32 = 46;
+    pub const IMPORTAR: u32 = 47;
+    pub const MEDIDAS: u32 = 48;
+    pub const PERFIL: u32 = 49;
+    pub const REINICIAR: u32 = 50;
+    pub const CORRIENTE: u32 = 51;
+    pub const PRINCIPAL: u32 = 52;
+    pub const CODECS: u32 = 53;
+    pub const ABRIR_CODEC: u32 = 54;
+    pub const CERRAR_CODEC: u32 = 55;
+    pub const DECODIFICAR: u32 = 56;
+    pub const CODIFICAR: u32 = 57;
+    pub const TOMAR_CODIFICADO: u32 = 58;
 }
 
 /// Eventos a los suscriptores (bits de la máscara y `EventoVideo::tipo`).
@@ -103,6 +130,22 @@ pub mod evento {
     /// La gráfica se volvió a iniciar tras dormir; `a` = 1 si se perdió el
     /// contenido de la memoria de video (hay que volver a dibujar).
     pub const RECUPERADO: u32 = 1 << 2;
+
+    // Los de abajo llegan como `varias::EventoPantalla`.
+
+    /// Un cambio pedido con aviso ya está a la vista: `dato` = su marca.
+    pub const ENTRO: u32 = 1 << 3;
+    /// Se conectó (`dato` = 1) o desconectó (0) un monitor de cualquier gráfica.
+    pub const PANTALLAS: u32 = 1 << 4;
+    /// Empezó un cuadro en una pantalla con `VSYNC_DE`.
+    pub const CUADRO: u32 = 1 << 5;
+    /// Una gráfica apareció, se fue, se apagó o cambió la principal: `dato` =
+    /// `varias::estado_grafica::*`.
+    pub const GRAFICAS: u32 = 1 << 6;
+    /// Una gráfica se colgó y volvió: `dato` = 1 si perdió su memoria.
+    pub const RECUPERADA: u32 = 1 << 7;
+
+    pub const DE_PANTALLA: u32 = ENTRO | PANTALLAS | CUADRO | GRAFICAS | RECUPERADA;
 }
 
 /// `ConectorRed::tipo`.
@@ -150,11 +193,43 @@ pub mod parte {
     pub const DIBUJO: u64 = 6;
 }
 
-/// Formatos como viajan (`FormatoPixel`).
+/// Formatos como viajan (`Formato`).
 pub mod formato {
+    use controlador::familias::video::Formato;
+
     pub const XRGB8888: u32 = 1;
     pub const ARGB8888: u32 = 2;
     pub const XRGB2101010: u32 = 3;
+
+    const TODOS: [(Formato, u32); 19] = [
+        (Formato::Xrgb8888, XRGB8888),
+        (Formato::Argb8888, ARGB8888),
+        (Formato::Xrgb2101010, XRGB2101010),
+        (Formato::C8, 4),
+        (Formato::Rgb565, 5),
+        (Formato::Rgb888, 6),
+        (Formato::Xbgr8888, 7),
+        (Formato::Abgr8888, 8),
+        (Formato::Argb2101010, 9),
+        (Formato::Xbgr2101010, 10),
+        (Formato::Abgr2101010, 11),
+        (Formato::Abgr16161616F, 12),
+        (Formato::Xbgr16161616F, 13),
+        (Formato::Yuyv, 14),
+        (Formato::Uyvy, 15),
+        (Formato::Nv12, 16),
+        (Formato::P010, 17),
+        (Formato::P012, 18),
+        (Formato::P016, 19),
+    ];
+
+    pub fn numero(f: Formato) -> u32 {
+        TODOS.iter().find(|t| t.0 == f).map_or(0, |t| t.1)
+    }
+
+    pub fn de(numero: u32) -> Option<Formato> {
+        TODOS.iter().find(|t| t.1 == numero).map(|t| t.0)
+    }
 }
 
 /// Las direcciones que una conexión puede usar en su espacio de la gráfica.
