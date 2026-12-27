@@ -172,7 +172,7 @@ impl Intel {
     }
 
     /// El paquete AVI de cada HDMI que se acaba de encender.
-    fn paquetes(&self, cambios: &[CambioPantalla]) {
+    fn paquetes(&mut self, cambios: &[CambioPantalla]) {
         for c in cambios {
             let Some(Senal::Encender(e)) = &c.senal else { continue };
             let bytes = match &e.monitor {
@@ -326,6 +326,7 @@ impl ControladorVideo for Intel {
             gama: 256,
             bits: 8,
             sonido: self.chip.plataforma != chip::Plataforma::I965,
+            mst: self.pantalla.hay_mst(),
             muestra_sistema: true,
             importa: true,
             ..Capacidades::default()

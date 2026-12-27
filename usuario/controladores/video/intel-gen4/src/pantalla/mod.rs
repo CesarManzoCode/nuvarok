@@ -5,12 +5,14 @@ pub mod conectores;
 pub mod dp;
 pub mod estado;
 pub mod modeset;
+mod mst;
 pub mod panel;
 pub mod pch;
 pub mod planos;
 pub mod pll;
 pub mod tiempos;
 
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -31,6 +33,7 @@ use crate::memoria::Bufers;
 use crate::mmio::Mmio;
 use conectores::{Cables, Clase, Salida};
 use modeset::{Encendido, Mando};
+use mst::{Mst, Rama};
 use panel::PanelFijo;
 
 /// Lo que muestra el plano principal.
@@ -70,6 +73,14 @@ struct Conector {
     panel: Option<PanelFijo>,
     /// El modo propio de un panel interno.
     nativo: Option<Modo>,
+    /// Un monitor detrás de un concentrador MST.
+    rama: Option<Rama>,
+    /// El concentrador que cuelga de este puerto.
+    mst: Option<Box<Mst>>,
+    /// Ya se miró si lo enchufado es un concentrador.
+    mirado: bool,
+    /// Una rama que se fue: su número no se usa más.
+    muerto: bool,
 }
 
 /// Cómo estaba una salida cuando se tomó.
@@ -89,6 +100,8 @@ pub struct Pantalla {
     originales: Vec<Original>,
     /// Ya se cambió algún modo: restaurar tiene que volver a encender.
     cambiados: Vec<bool>,
+    /// Lo último que falló con un concentrador MST, para el informe.
+    fallo_mst: Option<String>,
 }
 
 /// Lo que hace falta calcular para encender un modo.
@@ -153,10 +166,11 @@ impl Pantalla {
                 ));
             }
             puestas.push(puesta);
-            lista.push(Conector { salida, panel, nativo });
+            lista.push(Conector { salida, panel, nativo, rama: None, mst: None, mirado: false, muerto: false });
         }
         let n = lista.len();
-        Pantalla { chip, cables, vbt, conectores: lista, puestas, originales, cambiados: alloc::vec![false; n] }
+        let cambiados = alloc::vec![false; n];
+        Pantalla { chip, cables, vbt, conectores: lista, puestas, originales, cambiados, fallo_mst: None }
     }
 
     /// Cuántas pantallas a la vez.
@@ -166,7 +180,7 @@ impl Pantalla {
 
     pub fn informe(&self, regs: &Mmio) -> String {
         let mut s = String::new();
-        for (i, c) in self.conectores.iter().enumerate() {
+        for (i, c) in self.conectores.iter().enumerate().filter(|(_, c)| !c.muerto) {
             s.push_str(&format!(
                 "conector {}: {:?} puerto {}, {}",
                 i,
@@ -177,6 +191,17 @@ impl Pantalla {
             if let Some(p) = &self.puestas[i] {
                 s.push_str(&format!(", tubería {} a {}×{} ({} kHz)", p.tuberia, p.modo.ancho, p.modo.alto, p.modo.reloj_khz));
             }
+            if let Some(r) = &c.rama {
+                s.push_str(&format!(" (MST tras el conector {}, camino {:?})", r.padre, r.camino));
+            }
+            s.push('\n');
+            if let Some(red) = self.describir_red(i) {
+                s.push_str(&red);
+                s.push('\n');
+            }
+        }
+        if let Some(f) = &self.fallo_mst {
+            s.push_str(f);
             s.push('\n');
         }
         match &self.vbt {
@@ -188,7 +213,7 @@ impl Pantalla {
 
     fn conector(&self, id: u32) -> Result<usize, Fallo> {
         let i = id as usize;
-        if i >= self.conectores.len() {
+        if self.conectores.get(i).is_none_or(|c| c.muerto) {
             return Err(invalido(format!("no hay conector {}", id)));
         }
         Ok(i)
@@ -199,21 +224,28 @@ impl Pantalla {
     }
 
     pub fn estados(&mut self, regs: &Mmio) -> Vec<EstadoConector> {
+        self.vigilar_redes(regs);
         self.conectores
             .iter()
             .enumerate()
+            .filter(|(_, c)| !c.muerto)
             .map(|(i, c)| EstadoConector {
                 id: i as u32,
                 tipo: c.salida.tipo(),
-                conectado: self.cables.conectada(regs, &c.salida),
-                rama: None,
+                // Con un concentrador, los monitores son sus ramas.
+                conectado: c.rama.is_some() || (c.mst.is_none() && self.cables.conectada(regs, &c.salida)),
+                rama: c.rama.as_ref().map(|r| (r.padre as u32, r.camino.clone())),
                 brillo: c.salida.interna() && c.panel.is_some(),
             })
             .collect()
     }
 
-    pub fn edid(&self, regs: &Mmio, id: u32) -> Result<Vec<u8>, Fallo> {
-        let c = &self.conectores[self.conector(id)?];
+    pub fn edid(&mut self, regs: &Mmio, id: u32) -> Result<Vec<u8>, Fallo> {
+        let i = self.conector(id)?;
+        if self.conectores[i].rama.is_some() {
+            return self.edid_de_rama(regs, i);
+        }
+        let c = &self.conectores[i];
         // Un eDP solo contesta con su alimentación puesta.
         let forzado = c.salida.clase == Clase::Edp && c.panel.as_ref().is_some_and(|p| p.forzar_vdd(regs));
         let r = self.cables.edid(regs, &c.salida);
@@ -230,7 +262,7 @@ impl Pantalla {
     }
 
     /// Los modos de un panel sin EDID.
-    pub fn modos(&self, regs: &Mmio, id: u32) -> Result<Option<Vec<Modo>>, Fallo> {
+    pub fn modos(&mut self, regs: &Mmio, id: u32) -> Result<Option<Vec<Modo>>, Fallo> {
         let c = &self.conectores[self.conector(id)?];
         let Some(nativo) = c.nativo else { return Ok(None) };
         if self.edid(regs, id).is_ok() {
@@ -455,7 +487,7 @@ impl Pantalla {
                 Some(Senal::Apagar) => encendidas[i] = false,
                 Some(Senal::Encender(e)) => {
                     encendidas[i] = true;
-                    if !self.cables.conectada(regs, salida) {
+                    if self.conectores[i].rama.is_none() && !self.cables.conectada(regs, salida) {
                         return Err(invalido(format!("el conector {} no tiene nada enchufado", i)));
                     }
                     let m = &e.modo;
@@ -466,6 +498,11 @@ impl Pantalla {
                         return Err(Fallo::no_soportado(&format!("un modo de {}×{}", m.ancho, m.alto)));
                     }
                     pantalla = Some((m.ancho, m.alto));
+                    if self.conectores[i].rama.is_some() {
+                        self.comprobar_flujo(regs, i, m)?;
+                    } else if self.conectores[i].mst.is_some() {
+                        return Err(invalido(format!("el conector {} tiene un concentrador: se encienden sus ramas", i)));
+                    }
                     let cable = match self.conectores[i].nativo {
                         Some(n) if m.ancho <= n.ancho && m.alto <= n.alto => n,
                         Some(n) => {
@@ -480,7 +517,7 @@ impl Pantalla {
                             self.tope_khz(salida)
                         )));
                     }
-                    if !self.puestas[i].as_ref().is_some_and(|p| iguales(&p.modo, &cable)) {
+                    if self.conectores[i].rama.is_none() && !self.puestas[i].as_ref().is_some_and(|p| iguales(&p.modo, &cable)) {
                         self.plan(regs, i, &cable)?;
                     }
                 }
@@ -537,6 +574,9 @@ impl Pantalla {
     fn apagar(&mut self, regs: &Mmio, i: usize) -> Result<(), Fallo> {
         let Some(p) = self.puestas[i].take() else { return Ok(()) };
         self.cambiados[i] = true;
+        if self.conectores[i].rama.is_some() {
+            return self.apagar_flujo(regs, i, &p);
+        }
         let c = &self.conectores[i];
         let mando = Mando { chip: &self.chip, regs, panel: c.panel.as_ref() };
         let mut aux = c.salida.aux.filter(|_| c.salida.dp).map(|a| self.cables.aux(regs, a));
@@ -545,6 +585,9 @@ impl Pantalla {
 
     /// Enciende el modo en el conector, probando los enlaces que sirvan.
     fn encender(&mut self, regs: &Mmio, i: usize, modo: Modo, fuente: (u32, u32)) -> Result<(), Fallo> {
+        if self.conectores[i].rama.is_some() {
+            return self.encender_flujo(regs, i, modo, fuente);
+        }
         let plan = self.plan(regs, i, &modo)?;
         self.apagar(regs, i)?;
         let t = self.tuberia_libre(i)?;
@@ -797,6 +840,9 @@ impl Pantalla {
     /// de DDC en lo demás.
     pub fn i2c(&self, regs: &Mmio, id: u32, direccion: u8, escribir: &[u8], leer: &mut [u8]) -> Result<(), Fallo> {
         let c = &self.conectores[self.conector(id)?];
+        if c.rama.is_some() {
+            return Err(Fallo::no_soportado("hablar por I²C con un monitor detrás de un concentrador MST"));
+        }
         if c.salida.dp
             && let Some(canal) = c.salida.aux
         {
@@ -851,6 +897,8 @@ impl Pantalla {
     /// Vuelve a lo que dejó el firmware.
     pub fn restaurar(&mut self, regs: &Mmio) -> Vec<Fallo> {
         let mut fallos = Vec::new();
+        // Los concentradores vuelven a un solo flujo.
+        fallos.append(&mut self.cerrar_redes(regs));
         // Se apaga lo que se cambió o no estaba.
         for i in 0..self.conectores.len() {
             let original = self.originales.iter().any(|o| o.conector == i);
@@ -897,10 +945,13 @@ impl Pantalla {
                 p.reanudar(&self.chip, regs);
             }
         }
-        for (i, a) in habia.iter().enumerate() {
-            let Some(a) = a else { continue };
+        for i in 0..habia.len() {
             // Los registros se perdieron: no hay nada que apagar.
             self.puestas[i] = None;
+        }
+        fallos.append(&mut self.reanudar_redes(regs));
+        for (i, a) in habia.iter().enumerate() {
+            let Some(a) = a.as_ref().filter(|_| !self.conectores[i].muerto) else { continue };
             if self.chip.plataforma == Plataforma::Valleyview || self.chip.plataforma == Plataforma::Cherryview {
                 // Sin programar su PLL, se cuenta con que el firmware la encienda.
                 self.puestas[i] = Some(a.clone());

@@ -93,10 +93,17 @@ fn mn(datos: u64, total: u64, fijo: u64) -> (u32, u32) {
 }
 
 /// Los dos pares: datos (píxeles sobre capacidad) y enlace (reloj sobre reloj).
-fn repartos(pixel_khz: u32, bpp: u32, simbolo_khz: u32, carriles: u32) -> ((u32, u32), (u32, u32)) {
+pub fn repartos(pixel_khz: u32, bpp: u32, simbolo_khz: u32, carriles: u32) -> ((u32, u32), (u32, u32)) {
     let p = u64::from(pixel_khz);
     let s = u64::from(simbolo_khz);
     (mn(p * u64::from(bpp), s * u64::from(carriles) * 8, 0x80_0000), mn(p, s, 0x8_0000))
+}
+
+/// Lo que el monitor tiene que saber del flujo DisplayPort: reloj sincrónico
+/// y bits por color (`TRANS_MSA_MISC`, `base` es la del transcodificador).
+pub fn msa(regs: &Mmio, base: usize, bpp: u32) {
+    let color = if bpp == 18 { 0 } else { 1 << 5 };
+    regs.escribir(base + 0x410, color | 1);
 }
 
 fn escribir_mn(chip: &Chip, regs: &Mmio, trans: usize, datos: (u32, u32), enl: (u32, u32)) {
@@ -535,6 +542,9 @@ impl Mando<'_> {
             ctl |= 2 << 24 | u32::from(enl.carriles.saturating_sub(1)) << 1;
         } else if !s.hdmi {
             ctl |= 1 << 24;
+        }
+        if s.dp {
+            msa(regs, base, e.bpp);
         }
         regs.escribir(base + TRANS_DDI, ctl);
         regs.escribir(reg, valor | tiempos::PIPECONF_ENCENDER);
