@@ -20,6 +20,7 @@ const MM_DATA: u32 = 1;
 /// Southern y Sea Islands, en las tarjetas Volcanic Islands y Polaris y en
 /// sus gráficas integradas.
 const SMC_INDICE: u32 = 0x80;
+const SMC_INDICE_APARTE: u32 = 0x82;
 const SMC_INDICE_VI: u32 = 0x1ac;
 const SMC_INDICE_VI_INTEGRADA: u32 = 0x180;
 
@@ -86,6 +87,18 @@ impl Mmio {
     /// Quita los bits de `quitar` y pone los de `poner`.
     pub fn cambiar(&self, registro: u32, quitar: u32, poner: u32) {
         self.escribir(registro, self.leer(registro) & !quitar | poner);
+    }
+
+    /// Otra vista de los mismos registros para un hilo aparte. Entra al SMC por
+    /// el par de índice número 1 (`SMC_IND_INDEX_1`), para no cruzarse con los
+    /// accesos del principal.
+    ///
+    /// # Seguridad
+    /// No puede usarse después de soltar `self`.
+    pub unsafe fn vista_aparte(&self) -> Mmio {
+        // SEGURIDAD: la ventana es entera y la vida la exige quien llama.
+        let registros = unsafe { self.registros.parte(0, self.registros.largo()) };
+        Mmio { registros, smc: SMC_INDICE_APARTE }
     }
 
     pub fn leer_smc(&self, indice: u32) -> u32 {

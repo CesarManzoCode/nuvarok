@@ -1,12 +1,17 @@
 //! La energía: temperatura, ventilador, relojes y voltajes, enlace PCIe y
 //! compuertas de reloj.
 //!
+//! De fábrica no se cambia ningún voltaje ni se toca el ventilador: los relojes
+//! y voltajes se gobiernan desde que se pide un perfil, y la curva del
+//! ventilador solo con el de rendimiento.
+//!
 //! Quién gobierna los relojes del motor depende del chip: en Carrizo y Stoney
 //! su SMU; en Southern Islands con tarjeta y en Sea Islands, las órdenes del
 //! BIOS. En Volcanic Islands y Polaris con tarjeta propia hacen falta las
 //! tablas del SMC, que este módulo no arma: quedan como los dejó el arranque.
 
 pub mod compuertas;
+pub mod guardia;
 pub mod pcie;
 pub mod powerplay;
 pub mod relojes;
@@ -14,6 +19,7 @@ pub mod smu8;
 pub mod ventilador;
 
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -123,7 +129,11 @@ pub struct Energia {
     gobierno: Gobierno,
     ventilador: Option<ventilador::Ventilador>,
     enlace: Option<pcie::Enlace>,
+    /// Los registros, para la guardia del ventilador.
+    mmio: Rc<Mmio>,
     perfil: Perfil,
+    /// `false` mientras nadie pidió un perfil.
+    pedido: bool,
     /// Pasadas seguidas sin trabajo.
     ocio: u32,
     caliente: bool,
@@ -140,7 +150,7 @@ fn gobierno(
 ) -> (Gobierno, Option<String>) {
     let resultado = match (chip.familia(), chip.integrada()) {
         (Familia::Vi, true) => Smu8::encender(mmio, tablas.dependencia.len()).map(|s| (Gobierno::Smu8(s), None)),
-        (Familia::Si, false) | (Familia::Ci, _) => Relojes::nuevos(tablas, motor_khz, mmio, ordenes)
+        (Familia::Si, false) | (Familia::Ci, _) => Relojes::nuevos(chip, tablas, motor_khz, mmio, ordenes)
             .map(|(r, motivo)| (Gobierno::Bios(r), motivo.map(|m| format!("no sube del reloj de arranque: {m}")))),
         _ => Err(Fallo::nuevo(
             Causa::NoSoportado,
@@ -154,7 +164,7 @@ impl Energia {
     /// Nunca falla: lo que no se pueda queda en los avisos y en el informe.
     pub fn abrir(
         chip: Chip,
-        mmio: &Mmio,
+        mmio: &Rc<Mmio>,
         ordenes: &mut Ordenes,
         aparato: &Aparato,
         motor_khz: u32,
@@ -172,6 +182,9 @@ impl Energia {
             Some(c) if !tablas.sin_ventilador => ventilador::Ventilador::nuevo(chip, c),
             _ => None,
         };
+        if ventilador.as_ref().is_some_and(|v| v.en_ciclo_fijo(mmio)) {
+            avisos.push(String::from("energía: el ventilador ya estaba en ciclo fijo al abrir; se deja así"));
+        }
         let enlace = pcie::Enlace::abrir(chip, mmio, aparato).unwrap_or_else(|f| {
             avisos.push(format!("energía: enlace PCIe: {f}"));
             None
@@ -183,7 +196,9 @@ impl Energia {
             gobierno,
             ventilador,
             enlace,
+            mmio: Rc::clone(mmio),
             perfil: Perfil::Automatico,
+            pedido: false,
             ocio: 0,
             caliente: false,
             nota,
@@ -196,6 +211,7 @@ impl Energia {
         let alto = if puede_subir { Escalon::Alto } else { Escalon::Arranque };
         match self.perfil {
             _ if self.caliente => Escalon::Bajo,
+            _ if !self.pedido => Escalon::Arranque,
             Perfil::Ahorro => Escalon::Bajo,
             Perfil::Rendimiento => alto,
             Perfil::Automatico if self.ocio < PASADAS_DE_OCIO => alto,
@@ -216,6 +232,7 @@ impl Energia {
             Gobierno::Smu8(s) => {
                 let (desde, hasta) = match self.perfil {
                     _ if self.caliente => (0, 0),
+                    _ if !self.pedido => (0, s.maximo),
                     Perfil::Ahorro => (0, 0),
                     Perfil::Automatico => (0, s.maximo),
                     Perfil::Rendimiento => (s.maximo, s.maximo),
@@ -233,6 +250,8 @@ impl Energia {
         }
     }
 
+    /// Lo que pide el usuario: desde aquí se gobiernan relojes y voltajes, y
+    /// con el perfil de rendimiento, además, la curva del ventilador.
     pub fn fijar(
         &mut self,
         perfil: Perfil,
@@ -254,11 +273,33 @@ impl Energia {
             }
         }
         self.perfil = perfil;
+        self.pedido = true;
         self.ocio = PASADAS_DE_OCIO;
+        if let Some(v) = self.ventilador.as_mut() {
+            if perfil == Perfil::Rendimiento {
+                v.pedir(&self.mmio)?;
+            } else {
+                v.dejar();
+            }
+        }
+        let puesto = self.poner_perfil(mmio, ordenes, aparato, ocupada);
+        if puesto.is_err() {
+            self.soltar_ventilador();
+        }
+        puesto
+    }
+
+    fn poner_perfil(
+        &mut self,
+        mmio: &Mmio,
+        ordenes: &mut Ordenes,
+        aparato: &Aparato,
+        ocupada: bool,
+    ) -> Result<(), Fallo> {
         self.aplicar(mmio, ordenes, ocupada)?;
         match &self.enlace {
             Some(e) => {
-                let generacion = match perfil {
+                let generacion = match self.perfil {
                     Perfil::Ahorro => 1,
                     Perfil::Automatico => e.inicial,
                     Perfil::Rendimiento => e.maxima,
@@ -269,18 +310,26 @@ impl Energia {
         }
     }
 
-    /// Antes de entregar trabajo de un programa: en automático, subir ya.
+    /// Ante cualquier fallo, el ventilador vuelve al chip.
+    pub fn soltar_ventilador(&mut self) {
+        if let Some(v) = self.ventilador.as_mut() {
+            v.soltar();
+        }
+    }
+
+    /// Antes de entregar trabajo de un programa: en automático pedido, subir ya.
     pub fn antes_de_trabajar(&mut self, mmio: &Mmio, ordenes: &mut Ordenes, ocupada: bool) {
         self.ocio = 0;
-        if self.perfil == Perfil::Automatico && matches!(self.gobierno, Gobierno::Bios(_)) {
+        if self.pedido && self.perfil == Perfil::Automatico && matches!(self.gobierno, Gobierno::Bios(_)) {
             if let Err(f) = self.aplicar(mmio, ordenes, ocupada) {
+                self.soltar_ventilador();
                 self.nota = Some(f.texto);
             }
         }
     }
 
-    /// La pasada periódica: frenar si hace calor, bajar el reloj sin trabajo y
-    /// el ventilador.
+    /// La pasada periódica: frenar si hace calor, bajar el reloj sin trabajo y,
+    /// si se pidió, la curva del ventilador.
     pub fn vigilar(&mut self, mmio: &Mmio, ordenes: &mut Ordenes, ocupada: bool) -> Vec<String> {
         let mut avisos = Vec::new();
         self.ocio = if ocupada { 0 } else { self.ocio.saturating_add(1) };
@@ -299,20 +348,27 @@ impl Energia {
         }
         // El SMU de las integradas reparte solo: basta con los cambios de freno.
         let toca = matches!(self.gobierno, Gobierno::Bios(_)) || antes != self.caliente;
+        let mut fallo = false;
         if toca {
             if let Err(f) = self.aplicar(mmio, ordenes, ocupada) {
+                fallo = true;
                 if self.nota.as_ref() != Some(&f.texto) {
                     avisos.push(format!("FALLO relojes: {f}"));
                     self.nota = Some(f.texto);
                 }
             }
         }
-        if let (Some(v), Some(t)) = (self.ventilador.as_mut(), temperatura) {
-            if let Err(f) = v.ajustar(mmio, t, self.caliente) {
-                avisos.push(format!("FALLO ventilador: {f}; queda el del aparato"));
-                v.soltar(mmio);
-                self.ventilador = None;
+        match temperatura {
+            Some(t) if !fallo => {
+                if let Some(v) = self.ventilador.as_mut() {
+                    if let Err(f) = v.ajustar(t, self.caliente) {
+                        avisos.push(format!("FALLO ventilador: {f}; queda el del chip"));
+                        self.ventilador = None;
+                    }
+                }
             }
+            // Sin temperatura, o con los relojes fallando, lo lleva el chip.
+            _ => self.soltar_ventilador(),
         }
         avisos
     }
@@ -320,9 +376,7 @@ impl Energia {
     /// Antes de suspender o de soltar la gráfica: todo como estaba.
     pub fn suspender(&mut self, mmio: &Mmio, ordenes: &mut Ordenes) -> Vec<String> {
         let mut notas = Vec::new();
-        if let Some(v) = self.ventilador.as_mut() {
-            v.soltar(mmio);
-        }
+        self.soltar_ventilador();
         let resultado = match &mut self.gobierno {
             Gobierno::Bios(r) => r.poner(Escalon::Arranque, mmio, ordenes),
             Gobierno::Smu8(s) => s.apagar(mmio),
@@ -348,9 +402,11 @@ impl Energia {
             },
             Gobierno::Ninguno(_) => {}
         }
-        let perfil = self.perfil;
-        if let Err(f) = self.fijar(perfil, mmio, ordenes, aparato, false) {
-            notas.push(format!("FALLO: energía: {f}"));
+        if self.pedido {
+            if let Err(f) = self.poner_perfil(mmio, ordenes, aparato, false) {
+                self.soltar_ventilador();
+                notas.push(format!("FALLO: energía: {f}"));
+            }
         }
         notas
     }

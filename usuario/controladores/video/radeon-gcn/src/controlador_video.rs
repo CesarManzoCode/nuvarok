@@ -1709,6 +1709,7 @@ impl ControladorVideo for Radeon {
                 hecho.push(self.recuperar(cola));
             }
         }
+        self.energia.soltar_ventilador();
         hecho.extend(self.video.reiniciar(&mut medio(&mut self.gmc, &self.firmware, &self.pantallas.placa)));
         if let (Some(ih), Some(v)) = (self.ih.as_mut(), &self.vectores) {
             ih.encender(&self.mmio, self.gmc.perdida_bus(), !v.es_linea())?;

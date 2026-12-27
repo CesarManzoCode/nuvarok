@@ -1,29 +1,30 @@
-//! El ventilador de una tarjeta. Mientras está fresca lo lleva el aparato como
-//! lo dejó el BIOS; al calentarse se aplica la curva de la placa con su
-//! histéresis, y al enfriarse se devuelve.
+//! El ventilador de una tarjeta. De fábrica lo lleva el chip como lo dejó el
+//! BIOS. La curva de la placa solo se toma si se pide (perfil de rendimiento),
+//! con su histéresis, y siempre con la guardia (`guardia`) vigilando que se la
+//! siga atendiendo.
 
+use alloc::rc::Rc;
 use alloc::format;
 
 use controlador::{Causa, Fallo};
 
+use super::guardia::{Guardia, MODO, TEMPERATURA_MINIMA};
 use super::powerplay::Curva;
 use crate::chip::{Chip, Familia};
 use crate::mmio::Mmio;
 
-/// `CG_FDO_CTRL0`: en el BAR en Southern Islands y por el SMC después.
-const CTRL0_SI: u32 = 0x1d5;
-const CTRL0_SMC: u32 = 0xc030_0064;
 const CICLO_FIJO: u32 = 0xff;
-const MODO: u32 = 7 << 11;
 const MODO_FIJO: u32 = 1 << 11;
-const TEMPERATURA_MINIMA: u32 = 0xff;
+const CTRL2_SI: u32 = 0x1d7;
+const CTRL2_SMC: u32 = 0xc030_006c;
 const TODO: u32 = 10_000;
 
 pub struct Ventilador {
     smc: bool,
     curva: Curva,
-    /// `CG_FDO_CTRL2` de antes de tomar el ventilador.
-    antes: Option<u32>,
+    pedida: bool,
+    /// Se crea la primera vez que se pide la curva.
+    guardia: Option<Guardia>,
     /// Ciclo puesto, en centésimas de por ciento, y a qué temperatura.
     ciclo: u32,
     a: u32,
@@ -34,29 +35,40 @@ impl Ventilador {
         (!chip.integrada()).then_some(Ventilador {
             smc: chip.familia() != Familia::Si,
             curva,
-            antes: None,
+            pedida: false,
+            guardia: None,
             ciclo: 0,
             a: 0,
         })
     }
 
-    fn leer(&self, mmio: &Mmio, n: u32) -> u32 {
-        if self.smc { mmio.leer_smc(CTRL0_SMC + 4 * n) } else { mmio.leer(CTRL0_SI + n) }
+    /// `true` si el chip ya lo tiene en ciclo fijo sin que se lo haya tomado.
+    pub fn en_ciclo_fijo(&self, mmio: &Mmio) -> bool {
+        let ctrl2 = if self.smc { mmio.leer_smc(CTRL2_SMC) } else { mmio.leer(CTRL2_SI) };
+        ctrl2 & MODO == MODO_FIJO
     }
 
-    fn escribir(&self, mmio: &Mmio, n: u32, v: u32) {
-        if self.smc {
-            mmio.escribir_smc(CTRL0_SMC + 4 * n, v);
-        } else {
-            mmio.escribir(CTRL0_SI + n, v);
+    /// Pide la curva. Sin guardia que vigile no se concede.
+    pub fn pedir(&mut self, mmio: &Rc<Mmio>) -> Result<(), Fallo> {
+        if self.guardia.is_none() {
+            self.guardia = Some(Guardia::nueva(mmio, self.smc)?);
         }
+        self.pedida = true;
+        Ok(())
+    }
+
+    /// Deja de pedirla: el ventilador vuelve al chip.
+    pub fn dejar(&mut self) {
+        self.pedida = false;
+        self.soltar();
     }
 
     /// El ciclo que la curva pide a `t` centésimas de grado.
     fn pedido(&self, t: u32) -> u32 {
         let c = &self.curva;
         let entre = |t0: u32, t1: u32, d0: u32, d1: u32| {
-            let parte = u64::from(t.saturating_sub(t0)) * u64::from(d1.saturating_sub(d0)) / u64::from((t1 - t0).max(1));
+            let parte = u64::from(t.saturating_sub(t0)) * u64::from(d1.saturating_sub(d0))
+                / u64::from(t1.saturating_sub(t0).max(1));
             d0 + parte.min(u64::from(d1.saturating_sub(d0))) as u32
         };
         if t <= c.t_min {
@@ -72,56 +84,65 @@ impl Ventilador {
         }
     }
 
-    /// Según la temperatura, en milésimas de grado. `forzar` lo pone al máximo.
-    pub fn ajustar(&mut self, mmio: &Mmio, temperatura_mc: i32, forzar: bool) -> Result<(), Fallo> {
+    /// Según la temperatura, en milésimas de grado; sin la curva pedida no toca
+    /// nada. `forzar` la pone al máximo.
+    pub fn ajustar(&mut self, temperatura_mc: i32, forzar: bool) -> Result<(), Fallo> {
+        if !self.pedida {
+            return Ok(());
+        }
         let t = (temperatura_mc.max(0) / 10) as u32;
-        if !forzar && t < self.curva.t_min {
-            self.soltar(mmio);
+        let ciclo_pedido = if forzar { TODO } else { self.pedido(t) };
+        let (puesto, a, histeresis, t_min, t_med) =
+            (self.ciclo, self.a, self.curva.histeresis, self.curva.t_min, self.curva.t_med);
+        let Some(guardia) = &self.guardia else { return Ok(()) };
+        let (_turno, registros) = guardia.atender();
+        let tomado = registros.tomado();
+        if !forzar && t < t_min {
+            registros.devolver();
             return Ok(());
         }
-        if !forzar && self.antes.is_none() && t < self.curva.t_med {
+        if !forzar && !tomado && t < t_med {
             return Ok(());
         }
-        let mut ciclo = if forzar { TODO } else { self.pedido(t) };
+        let mut ciclo = ciclo_pedido;
         // Para bajar, la temperatura tiene que haber caído la histéresis.
-        if self.antes.is_some() && !forzar && ciclo < self.ciclo && t.saturating_add(self.curva.histeresis) > self.a {
-            ciclo = self.ciclo;
+        if tomado && !forzar && ciclo < puesto && t.saturating_add(histeresis) > a {
+            ciclo = puesto;
         }
-        if self.antes.is_some() && ciclo == self.ciclo {
+        if tomado && ciclo == puesto {
             return Ok(());
         }
-        let maximo = self.leer(mmio, 1) & CICLO_FIJO;
+        let maximo = registros.leer(1) & CICLO_FIJO;
         if maximo == 0 {
+            registros.devolver();
             return Err(Fallo::nuevo(Causa::Protocolo, format!("el control del ventilador no declara su ciclo máximo")));
         }
         let duro = (u64::from(ciclo.min(TODO)) * u64::from(maximo) / u64::from(TODO)) as u32;
-        self.escribir(mmio, 0, self.leer(mmio, 0) & !CICLO_FIJO | duro);
-        let ctrl2 = self.leer(mmio, 2);
-        if self.antes.is_none() {
-            self.antes = Some(ctrl2);
-        }
-        self.escribir(mmio, 2, ctrl2 & !(MODO | TEMPERATURA_MINIMA) | MODO_FIJO);
+        registros.escribir(0, registros.leer(0) & !CICLO_FIJO | duro);
+        let ctrl2 = registros.leer(2);
+        registros.tomar(ctrl2);
+        registros.escribir(2, ctrl2 & !(MODO | TEMPERATURA_MINIMA) | MODO_FIJO);
         self.ciclo = ciclo;
         self.a = t;
         Ok(())
     }
 
-    /// Devuelve el ventilador a como estaba.
-    pub fn soltar(&mut self, mmio: &Mmio) {
-        if let Some(antes) = self.antes.take() {
-            let ctrl2 = self.leer(mmio, 2);
-            let devueltos = MODO | TEMPERATURA_MINIMA;
-            self.escribir(mmio, 2, ctrl2 & !devueltos | antes & devueltos);
+    /// Devuelve el ventilador al chip; la curva sigue pedida.
+    pub fn soltar(&mut self) {
+        if let Some(g) = &self.guardia {
+            g.soltar();
         }
     }
 
     /// Tras perder la energía ya no hay nada que devolver.
     pub fn olvidar(&mut self) {
-        self.antes = None;
+        if let Some(g) = &self.guardia {
+            g.olvidar();
+        }
     }
 
-    /// El ciclo que se está poniendo, en por ciento, si se tomó el ventilador.
+    /// El ciclo que se está poniendo, en por ciento, si está tomado.
     pub fn puesto(&self) -> Option<u32> {
-        self.antes.map(|_| self.ciclo / 100)
+        self.guardia.as_ref().is_some_and(Guardia::tomado).then_some(self.ciclo / 100)
     }
 }

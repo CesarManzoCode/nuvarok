@@ -29,6 +29,7 @@ const TIEMPOS_DTD: u8 = 49;
 const DAC1_SALIDA: u8 = 68;
 const RELOJ_MOTORES: u8 = 60;
 const FIJAR_RELOJ_MOTOR: u8 = 10;
+const LEER_RELOJ_MOTOR: u8 = 48;
 const VOLTAJE: u8 = 67;
 /// `ucVoltageType` del voltaje del motor y `ucVoltageMode` para leer el de un
 /// identificador de fuga.
@@ -208,6 +209,14 @@ impl Ordenes {
         let mut p = [0u8; 32];
         p[..4].copy_from_slice(&khz10.to_le_bytes());
         self.ejecutar(regs, FIJAR_RELOJ_MOTOR, &mut p)
+    }
+
+    /// El reloj que tiene el motor, en decenas de kHz (`GetEngineClock`).
+    pub fn reloj_actual(&mut self, regs: &Mmio) -> Result<u32, Fallo> {
+        self.revision(LEER_RELOJ_MOTOR, "leer el reloj del motor")?;
+        let mut p = [0u8; 32];
+        self.ejecutar(regs, LEER_RELOJ_MOTOR, &mut p)?;
+        Ok(u32::from_le_bytes([p[0], p[1], p[2], p[3]]))
     }
 
     /// Los formatos 2 y 3 de `SetVoltage` piden el voltaje en milivoltios.

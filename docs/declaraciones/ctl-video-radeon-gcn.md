@@ -91,15 +91,24 @@ Oland, Hainan), Sea Islands (Bonaire, Hawaii, Kaveri, Kabini, Mullins), Volcanic
 
 ## Energía
 
+- **De fábrica** no se cambia ningún voltaje ni se toca el ventilador: relojes y voltajes
+  se gobiernan desde que se pide un perfil.
 - **Relojes**: en Carrizo y Stoney reparte su SMU y el perfil le pone los niveles. En
-  Southern Islands con tarjeta y en Sea Islands se usan las órdenes del BIOS
-  (`SetEngineClock`, `SetVoltage`) con los niveles de PowerPlay; en automático sube al
-  haber trabajo y baja tras unos segundos sin él. Solo sube si se conocen el voltaje de
-  arranque y el del nivel; nunca baja del de arranque porque la memoria queda como estaba.
+  Southern y Sea Islands, las órdenes del BIOS (`SetEngineClock`, `SetVoltage`) con los
+  niveles de PowerPlay; en automático sube al haber trabajo y baja tras unos segundos sin
+  él. El voltaje solo se cambia donde se puede releer (Sea Islands con tarjeta), nunca
+  por encima del máximo de la tabla de la placa, antes que el reloj al subir y después al
+  bajar, y nunca por debajo del de arranque porque la memoria queda como estaba. Cada
+  cambio se relee; si no quedó lo pedido se deshace y no se vuelve a subir.
 - **Límite de temperatura** de la tabla (90 °C si no lo da): frena el reloj hasta enfriar
-  10 °C (donde hay quien mande en los relojes) y pone el ventilador al máximo.
-- **Ventilador** de tarjeta con curva en PowerPlay: lo lleva el aparato mientras está
-  fresca; desde la temperatura media de la curva manda la curva, con su histéresis.
+  10 °C (sin tocar el voltaje si no se pidió perfil).
+- **Ventilador** de tarjeta con curva en PowerPlay: lo lleva el chip. Con el perfil de
+  rendimiento, desde la temperatura media manda la curva, con su histéresis, y con el
+  límite de temperatura al máximo. Mientras está tomado lo vigila un hilo propio
+  (`energia/guardia.rs`): sin atención durante 3 s (servicio sin suscriptores, detenido o
+  colgado) vuelve al chip. También vuelve al soltar el controlador, al suspender, al
+  reiniciar, ante un fallo de relojes o de lectura de la temperatura y al morir el
+  programa por un pánico (`panico::al_morir`, que es uno solo para todo el programa).
 - **PCIe**: ahorro lo lleva a la generación 1, rendimiento a la mayor, automático a la de
   arranque.
 - **Compuertas de reloj**: controlador de memoria (tarjetas), HDP y motores de copia de
@@ -161,6 +170,9 @@ Cada punto contesta `NoSoportado` (o no se anuncia en `Capacidades`).
   4096 entradas de gama, HDMI 2.0 (más de 340 MHz), sonido por DisplayPort, MST, DSC,
   modos entrelazados, espectro ensanchado, reparto calculado del ancho de banda (se pide
   urgencia máxima siempre).
+- **Ventilador tras una caída**: si el programa muere por una excepción de memoria (sin
+  pánico) con la curva tomada, nadie lo devuelve; al volver a abrir se avisa que está en
+  ciclo fijo y se deja así.
 - **Reinicio**: se reinician las colas (la de copias y la gráfica, por separado) y las
   interrupciones, y se vuelven a encender las salidas; no hay reinicio de toda la gráfica.
 
