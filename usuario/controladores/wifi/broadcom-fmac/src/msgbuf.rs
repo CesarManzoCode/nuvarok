@@ -181,6 +181,8 @@ enum Estado {
 }
 
 struct Flujo {
+    /// Índice de la interfaz en el firmware.
+    interfaz: u8,
     destino: Mac,
     cola: u8,
     estado: Estado,
@@ -243,7 +245,8 @@ pub struct Msgbuf {
     tx: Almacen,
     envios: Vec<Envio>,
     flujos: Vec<Option<Flujo>>,
-    como_punto: bool,
+    /// Las interfaces que son punto de acceso: un bit por índice.
+    como_punto: u16,
     transaccion: u16,
     respuesta: Option<Respuesta>,
     /// Lo que el chip dijo por su buzón y aún no se atendió.
@@ -291,7 +294,7 @@ impl Msgbuf {
             tx: Almacen::nuevo(&dma, HUECOS_TX, LARGO_DATOS)?,
             envios: vec![Envio::default(); HUECOS_TX],
             flujos: (0..flujos).map(|_| None).collect(),
-            como_punto: false,
+            como_punto: 0,
             transaccion: 0,
             respuesta: None,
             buzon: 0,
@@ -341,7 +344,8 @@ impl Msgbuf {
 
     /// Manda una orden al firmware y espera su respuesta, atendiendo entretanto
     /// todo lo demás.
-    pub fn orden(&mut self, e: &dyn Enlace, orden: u32, datos: &[u8], respuesta: usize, recogido: &mut Recogido) -> Result<Vec<u8>, Fallo> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn orden(&mut self, e: &dyn Enlace, interfaz: u8, orden: u32, datos: &[u8], respuesta: usize, recogido: &mut Recogido) -> Result<Vec<u8>, Fallo> {
         let largo = datos.len().max(respuesta).min(LARGO_CONTROL);
         let manda = largo.min(MAX_ENTRADA);
         if datos.len() > MAX_ENTRADA {
@@ -350,7 +354,7 @@ impl Msgbuf {
         self.entrada.poner_cero(0, manda);
         self.entrada.copiar_a(0, datos);
         self.transaccion = self.transaccion.wrapping_add(1);
-        let mut m: [u8; 40] = cabecera(ORDEN, 0, ID_ORDEN);
+        let mut m: [u8; 40] = cabecera(ORDEN, interfaz, ID_ORDEN);
         m[8..12].copy_from_slice(&orden.to_le_bytes());
         m[12..14].copy_from_slice(&self.transaccion.to_le_bytes());
         m[14..16].copy_from_slice(&(manda as u16).to_le_bytes());
@@ -407,12 +411,14 @@ impl Msgbuf {
                 }
                 let (largo, desde, marcas) = (usize::from(le16(m, 14)), usize::from(le16(m, 16)), le16(m, 18));
                 let desde = if desde == 0 { self.salto } else { desde };
-                // Solo tramas 802.3; un aviso no puede venir como dato.
-                if marcas & 7 != 2
-                    && let Some(d) = self.rx.leer(i, desde, largo)
-                    && !eventos::es_aviso(&d)
-                {
-                    recogido.tramas.push(d);
+                // 802.11 solo llega en modo monitor; un aviso no puede venir como
+                // dato.
+                if let Some(d) = self.rx.leer(i, desde, largo) {
+                    if marcas & 7 == 2 {
+                        recogido.monitor.push(d);
+                    } else if !eventos::es_aviso(&d) {
+                        recogido.tramas.push((m[1], d));
+                    }
                 }
             }
             EVENTO => {
@@ -472,11 +478,12 @@ impl Msgbuf {
 
     // --- Envío --------------------------------------------------------------------------------
 
-    pub fn modo_punto(&mut self, si: bool) {
-        self.como_punto = si;
+    pub fn modo_punto(&mut self, interfaz: u8, si: bool) {
+        let bit = 1u16.checked_shl(u32::from(interfaz)).unwrap_or(0);
+        self.como_punto = if si { self.como_punto | bit } else { self.como_punto & !bit };
     }
 
-    pub fn transmitir(&mut self, e: &dyn Enlace, trama: &[u8], prioridad: u8, marca: u32) -> Result<(), ErrorTx> {
+    pub fn transmitir(&mut self, e: &dyn Enlace, interfaz: u8, trama: &[u8], prioridad: u8, marca: u32) -> Result<(), ErrorTx> {
         let (Some(da), Some(sa)) = (trama.get(..6), trama.get(6..12)) else { return Err(ErrorTx::Medida) };
         if trama.len() < 14 || trama.len() - 14 > LARGO_DATOS {
             return Err(ErrorTx::Medida);
@@ -484,20 +491,23 @@ impl Msgbuf {
         let mut destino: Mac = da.try_into().map_err(|_| ErrorTx::Medida)?;
         let origen: Mac = sa.try_into().map_err(|_| ErrorTx::Medida)?;
         let mut cola = COLA_DE[usize::from(prioridad & 7)];
-        if self.como_punto && destino[0] & 1 != 0 {
+        let como_punto = self.como_punto.checked_shr(u32::from(interfaz)).unwrap_or(0) & 1 != 0;
+        if como_punto && destino[0] & 1 != 0 {
             destino = [0xFF; 6];
             cola = 0;
         }
         // Como estación hay un solo destino: el punto.
-        let como_punto = self.como_punto;
         let existe = self.flujos.iter().position(|f| {
             f.as_ref().is_some_and(|f| {
-                f.cola == cola && (!como_punto || f.destino == destino) && matches!(f.estado, Estado::Creando | Estado::Abierto)
+                f.interfaz == interfaz
+                    && f.cola == cola
+                    && (!como_punto || f.destino == destino)
+                    && matches!(f.estado, Estado::Creando | Estado::Abierto)
             })
         });
         let n = match existe {
             Some(n) => n,
-            None => self.crear(e, destino, origen, cola).map_err(|()| ErrorTx::ColaLlena)?,
+            None => self.crear(e, interfaz, destino, origen, cola).map_err(|()| ErrorTx::ColaLlena)?,
         };
         let Some(Some(f)) = self.flujos.get_mut(n) else { return Err(ErrorTx::ColaLlena) };
         if f.estado == Estado::Creando {
@@ -510,7 +520,7 @@ impl Msgbuf {
         self.encolar(e, n, trama, prioridad, marca)
     }
 
-    fn crear(&mut self, e: &dyn Enlace, destino: Mac, origen: Mac, cola: u8) -> Result<usize, ()> {
+    fn crear(&mut self, e: &dyn Enlace, interfaz: u8, destino: Mac, origen: Mac, cola: u8) -> Result<usize, ()> {
         let n = self.flujos.iter().position(Option::is_none).ok_or(())?;
         let numero = n as u16 + PRIMER_FLUJO;
         let paso = self.lugares.paso;
@@ -525,7 +535,7 @@ impl Msgbuf {
         // El chip espera los índices del anillo nuevo en cero.
         e.escribir_indice(anillo.en_w, 0);
         e.escribir_indice(anillo.en_r, 0);
-        let mut m: [u8; 40] = cabecera(CREAR_FLUJO, 0, 0);
+        let mut m: [u8; 40] = cabecera(CREAR_FLUJO, interfaz, 0);
         m[8..14].copy_from_slice(&destino);
         m[14..20].copy_from_slice(&origen);
         m[20] = [0, 1, 4, 6][usize::from(cola & 3)];
@@ -536,7 +546,7 @@ impl Msgbuf {
         if !self.control.meter(e, &m) {
             return Err(());
         }
-        let flujo = Flujo { destino, cola, estado: Estado::Creando, anillo, en_vuelo: 0, espera: VecDeque::new() };
+        let flujo = Flujo { interfaz, destino, cola, estado: Estado::Creando, anillo, en_vuelo: 0, espera: VecDeque::new() };
         *self.flujos.get_mut(n).ok_or(())? = Some(flujo);
         Ok(n)
     }
@@ -567,8 +577,9 @@ impl Msgbuf {
     fn encolar(&mut self, e: &dyn Enlace, n: usize, trama: &[u8], prioridad: u8, marca: u32) -> Result<(), ErrorTx> {
         let i = self.envios.iter().position(|x| !x.ocupado).ok_or(ErrorTx::ColaLlena)?;
         let datos = trama.get(14..).ok_or(ErrorTx::Medida)?;
+        let interfaz = self.flujos.get(n).and_then(Option::as_ref).ok_or(ErrorTx::ColaLlena)?.interfaz;
         self.tx.escribir(i, datos);
-        let mut m: [u8; ITEM_FLUJO] = cabecera(ENVIAR, 0, i as u32 + 1);
+        let mut m: [u8; ITEM_FLUJO] = cabecera(ENVIAR, interfaz, i as u32 + 1);
         m[8..22].copy_from_slice(trama.get(..14).ok_or(ErrorTx::Medida)?);
         // Trama 802.3 con su prioridad.
         m[22] = 1 | (prioridad & 7) << 5;
@@ -586,10 +597,10 @@ impl Msgbuf {
         Ok(())
     }
 
-    /// Cierra los anillos de envío: todos, o los que van a `destino`.
-    pub fn soltar_flujos(&mut self, e: &dyn Enlace, destino: Option<Mac>) {
+    /// Cierra los anillos de envío: todos, o los de una interfaz.
+    pub fn soltar_flujos(&mut self, e: &dyn Enlace, interfaz: Option<u8>) {
         for f in self.flujos.iter_mut().flatten() {
-            if destino.is_none_or(|d| d == f.destino) && matches!(f.estado, Estado::Creando | Estado::Abierto) {
+            if interfaz.is_none_or(|i| i == f.interfaz) && matches!(f.estado, Estado::Creando | Estado::Abierto) {
                 f.estado = Estado::Cerrando;
                 f.espera.clear();
             }
@@ -603,7 +614,7 @@ impl Msgbuf {
             if f.estado != Estado::Cerrando || f.en_vuelo != 0 {
                 continue;
             }
-            let mut m: [u8; 40] = cabecera(BORRAR_FLUJO, 0, 0);
+            let mut m: [u8; 40] = cabecera(BORRAR_FLUJO, f.interfaz, 0);
             m[8..10].copy_from_slice(&(n as u16 + PRIMER_FLUJO).to_le_bytes());
             if self.control.meter(e, &m) {
                 f.estado = Estado::Borrando;
