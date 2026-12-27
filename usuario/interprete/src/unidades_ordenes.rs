@@ -25,6 +25,9 @@ const TANDA_AUDIO: usize = 13;
 /// Lo que se escribe en la cinta de una vez, con bloques variables: cada tanda es
 /// un bloque.
 const BLOQUE_CINTA: usize = 64 * 1024;
+/// Lo que la capacidad que dice una unidad puede pasarse del último sector con
+/// datos (I-129).
+const SOBRAN: u64 = 75;
 const PLAZO_LISTA_MS: u64 = 120_000;
 
 #[derive(Default)]
@@ -411,10 +414,9 @@ impl Shell {
                         escribir_todo(&salida, &ruta, s)?;
                         continue;
                     }
-                    // Un CD grabado pista por pista cuenta dos sectores de cierre que no se leen.
-                    if total - este <= 2 {
+                    if total - este <= SOBRAN {
                         drop(avance);
-                        self.linea(es, &format!("los últimos {} sectores no se leen: suelen ser el cierre de la pista, no datos", total - este));
+                        self.linea(es, &format!("los últimos {} sectores no se leen: la unidad puede contar hasta 75 que no son datos, o estar dañado el final del disco", total - este));
                         return self.terminar_copia(&salida, &ruta, este * sector as u64, es);
                     }
                     return Err(format!("el sector {} no se pudo leer: {}; {} quedó a medias", este, del_disco(primero), ruta));
