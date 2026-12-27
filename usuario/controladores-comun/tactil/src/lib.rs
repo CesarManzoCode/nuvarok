@@ -338,3 +338,71 @@ impl<T: Tactil + 'static> ControladorEntrada for Montado<T> {
         Err(Fallo::no_soportado("ese ajuste en este aparato táctil"))
     }
 }
+
+/// La entrada de interrupción de un aparato USB, con una transferencia siempre
+/// pedida.
+pub mod usb {
+    use alloc::vec::Vec;
+
+    use biblioteca::sinc::Mutex;
+    use controlador::buses::usb::{AparatoUsb, Transferencia};
+    use controlador::{Avisos, Causa, Fallo};
+
+    pub struct Tuberia {
+        pub punto: u8,
+        largo: usize,
+        avisos: Mutex<Option<Avisos>>,
+        en_vuelo: Mutex<Option<u64>>,
+    }
+
+    impl Tuberia {
+        pub fn nueva(punto: u8, largo: usize) -> Tuberia {
+            Tuberia { punto, largo, avisos: Mutex::new(None), en_vuelo: Mutex::new(None) }
+        }
+
+        pub fn vincular(&self, aparato: &dyn AparatoUsb, avisos: &Avisos) -> Result<(), Fallo> {
+            *self.avisos.tomar() = Some(avisos.duplicar()?);
+            self.pedir(aparato)
+        }
+
+        /// Vuelve a pedir la entrada, si no está ya pedida.
+        pub fn pedir(&self, aparato: &dyn AparatoUsb) -> Result<(), Fallo> {
+            let avisos = self.avisos.tomar();
+            let mut vuelo = self.en_vuelo.tomar();
+            if let Some(a) = avisos.as_ref()
+                && vuelo.is_none()
+            {
+                *vuelo = Some(aparato.encolar(self.punto, Transferencia::Leer(self.largo), a, super::AVISO)?);
+            }
+            Ok(())
+        }
+
+        /// Lo que llegó; `None` si la transferencia no ha terminado.
+        pub fn recoger(&self, aparato: &dyn AparatoUsb) -> Result<Option<Vec<u8>>, Fallo> {
+            let mut vuelo = self.en_vuelo.tomar();
+            let Some(id) = *vuelo else { return Ok(None) };
+            match aparato.recoger(id) {
+                Ok(mut t) => {
+                    *vuelo = None;
+                    t.datos.truncate(t.largo);
+                    Ok(Some(t.datos))
+                }
+                Err(f) if f.causa == Causa::Lleno => Ok(None),
+                Err(f) => {
+                    *vuelo = None;
+                    Err(f)
+                }
+            }
+        }
+
+        /// Cancela lo pedido.
+        pub fn soltar(&self, aparato: &dyn AparatoUsb) -> Result<(), Fallo> {
+            if let Some(id) = self.en_vuelo.tomar().take() {
+                aparato.cancelar(self.punto)?;
+                // Termina con fallo; solo hay que soltarla.
+                let _ = aparato.recoger(id);
+            }
+            Ok(())
+        }
+    }
+}
