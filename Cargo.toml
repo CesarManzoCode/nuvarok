@@ -56,6 +56,7 @@ members = [
     "usuario/bluetooth-pila",
     "usuario/bluetooth",
     "usuario/controladores-comun/wmi",
+    "usuario/controladores-comun/superio",
     "usuario/depuracion-red",
     "usuario/cripto",
     "usuario/compresion",

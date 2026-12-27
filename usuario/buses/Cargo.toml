@@ -23,3 +23,4 @@ controlador = { path = "../controlador" }
 red = { path = "../red" }
 usb4 = { path = "../usb4" }
 wmi = { path = "../controladores-comun/wmi" }
+comun-superio = { path = "../controladores-comun/superio" }
