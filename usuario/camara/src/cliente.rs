@@ -14,7 +14,7 @@ use nv::interfaz::{Instante, TipoObjeto, mapeo};
 use nv::tiempo::{Duracion, plazo_en};
 use nv::{Canal, Error, Memoria};
 
-use crate::permisos::{Clase, Decision};
+use crate::permisos::{Clase, Decision, Regla};
 use crate::protocolo::{self, PETICION, RESPUESTA, operacion, suceso};
 use crate::ts::Programa;
 
@@ -336,6 +336,67 @@ impl Cliente {
                 _ => Err(controlador::Fallo::protocolo("un permiso que no existe")),
             }
         })
+    }
+
+    /// Lo que espera respuesta del dueño. Solo su conexión.
+    pub fn pedidos(&self) -> Result<Vec<(String, Clase)>, Rechazo> {
+        self.lista(operacion::PEDIDOS, 0, |l| {
+            let clase = Clase::de_numero(l.u32()?);
+            let _decision = l.u32()?;
+            let programa = l.texto()?;
+            clase.map(|c| (programa, c)).ok_or_else(|| controlador::Fallo::protocolo("un pedido que no existe"))
+        })
+    }
+
+    /// Otra conexión por esta, para `programa` (vacío: otra del dueño). Solo el
+    /// dueño o un delegado.
+    pub fn conectar(&self, programa: &str) -> Result<Canal, Rechazo> {
+        let (nuestro, suyo) = Canal::crear()?;
+        self.llamar(operacion::CONECTAR, 0, 0, 0, programa.as_bytes(), &[Adjunto::igual(&suyo)])?;
+        Ok(nuestro)
+    }
+
+    /// Manda una operación sin esperar la respuesta: para quien no puede
+    /// frenarse en un servicio que aún arranca. Lo pedido queda en cola.
+    fn encargar(&self, op: u32, cuerpo: &[u8], canal: Canal) -> Result<(), Rechazo> {
+        // Las respuestas de los encargos anteriores.
+        while self.canal.leer().is_ok() {}
+        let mut p = Escritor::nuevo();
+        // El identificador de transacción y después la petición.
+        p.u32(0).u32(op).u32(0).u64(0).u64(0).crudo(cuerpo);
+        self.canal.escribir_moviendo(&p.terminar(), alloc::vec![canal.en_manija()]).map_err(|e| Rechazo::from(e.error))
+    }
+
+    /// Le da una conexión con `archivos` donde guardar las reglas.
+    pub fn encargar_almacen(&self, archivos: Canal) -> Result<(), Rechazo> {
+        self.encargar(operacion::ALMACEN, &[], archivos)
+    }
+
+    /// Una conexión más, del dueño (nombre vacío) o de `programa`.
+    pub fn encargar_conexion(&self, programa: &str) -> Result<Canal, Rechazo> {
+        let (nuestro, suyo) = Canal::crear()?;
+        self.encargar(operacion::CONECTAR, programa.as_bytes(), suyo)?;
+        Ok(nuestro)
+    }
+
+    /// Una conexión desde la que `nombre` abre las de sus programas.
+    pub fn encargar_delegada(&self, nombre: &str) -> Result<Canal, Rechazo> {
+        let (nuestro, suyo) = Canal::crear()?;
+        self.encargar(operacion::DELEGAR, nombre.as_bytes(), suyo)?;
+        Ok(nuestro)
+    }
+
+    /// Las reglas de la configuración, que mandan sobre las guardadas. Solo el
+    /// dueño.
+    pub fn configurar_permisos(&self, reglas: &[Regla]) -> Result<(), Rechazo> {
+        let mut texto = String::new();
+        for (programa, clase, decision) in reglas.iter().filter(|r| crate::permisos::nombre_valido(&r.0)) {
+            for trozo in [clase.palabra(), "\t", decision.palabra(), "\t", programa.as_str(), "\n"] {
+                texto.push_str(trozo);
+            }
+        }
+        self.llamar(operacion::CONFIGURAR, 0, 0, 0, texto.as_bytes(), &[])?;
+        Ok(())
     }
 
     /// Otra conexión, para dársela a un programa: sus permisos son los suyos.

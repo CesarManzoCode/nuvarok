@@ -41,6 +41,18 @@ impl Clase {
             Clase::Television => "la televisión",
         }
     }
+
+    /// Como se escribe en la configuración, en las órdenes y en lo guardado.
+    pub fn palabra(self) -> &'static str {
+        match self {
+            Clase::Camara => "camara",
+            Clase::Television => "tv",
+        }
+    }
+
+    pub fn de_palabra(p: &str) -> Option<Clase> {
+        [Clase::Camara, Clase::Television].into_iter().find(|c| c.palabra() == p)
+    }
 }
 
 impl Decision {
@@ -60,20 +72,39 @@ impl Decision {
             _ => None,
         }
     }
+
+    pub fn palabra(self) -> &'static str {
+        match self {
+            Decision::Permitir => "permitir",
+            Decision::Negar => "negar",
+            Decision::Preguntar => "preguntar",
+        }
+    }
+
+    pub fn de_palabra(p: &str) -> Option<Decision> {
+        [Decision::Permitir, Decision::Negar, Decision::Preguntar].into_iter().find(|d| d.palabra() == p)
+    }
 }
 
 /// Programas con regla propia como mucho.
 const MAX_REGLAS: usize = 1024;
+/// Lo que mide como mucho el nombre de un programa.
+pub const MAX_NOMBRE: usize = 64;
 
+/// Una regla: programa (vacío: los que no tienen otra), clase y decisión.
+pub type Regla = (String, Clase, Decision);
+
+/// Las reglas guardadas (las que el dueño fue decidiendo) y las de la
+/// configuración, que mandan sobre ellas y no se guardan aquí.
+#[derive(Default)]
 pub struct Permisos {
-    por_defecto: [Decision; 2],
-    reglas: Vec<(String, Clase, Decision)>,
+    guardadas: Vec<Regla>,
+    configuradas: Vec<Regla>,
 }
 
-impl Default for Permisos {
-    fn default() -> Permisos {
-        Permisos { por_defecto: [Decision::Permitir; 2], reglas: Vec::new() }
-    }
+/// Un nombre que se puede guardar: sin saltos ni tabuladores.
+pub fn nombre_valido(programa: &str) -> bool {
+    programa.len() <= MAX_NOMBRE && !programa.bytes().any(|b| b < 0x20)
 }
 
 impl Permisos {
@@ -82,35 +113,75 @@ impl Permisos {
         if programa.is_empty() {
             return Decision::Permitir;
         }
-        self.reglas
-            .iter()
-            .find(|(p, c, _)| p == programa && *c == clase)
-            .map_or(self.por_defecto[clase.numero() as usize], |(_, _, d)| *d)
+        let en = |reglas: &[Regla], quien: &str| reglas.iter().find(|(p, c, _)| p == quien && *c == clase).map(|(_, _, d)| *d);
+        // Lo dicho de ese programa vale más que lo dicho de todos.
+        en(&self.configuradas, programa)
+            .or_else(|| en(&self.guardadas, programa))
+            .or_else(|| en(&self.configuradas, ""))
+            .or_else(|| en(&self.guardadas, ""))
+            .unwrap_or(Decision::Permitir)
     }
 
     /// Con `programa` vacío cambia lo que toca a los que no tienen regla. Sin
-    /// decisión, quita la regla. `false` si ya no caben más.
+    /// decisión, quita la regla. `false` si ya no caben más o el nombre no vale.
     pub fn fijar(&mut self, programa: &str, clase: Clase, decision: Option<Decision>) -> bool {
-        if programa.is_empty() {
-            self.por_defecto[clase.numero() as usize] = decision.unwrap_or(Decision::Permitir);
-            return true;
-        }
-        self.reglas.retain(|(p, c, _)| !(p == programa && *c == clase));
-        let Some(d) = decision else { return true };
-        if self.reglas.len() >= MAX_REGLAS {
+        if !nombre_valido(programa) {
             return false;
         }
-        self.reglas.push((String::from(programa), clase, d));
+        self.guardadas.retain(|(p, c, _)| !(p == programa && *c == clase));
+        let Some(d) = decision else { return true };
+        if self.guardadas.len() >= MAX_REGLAS {
+            return false;
+        }
+        self.guardadas.push((String::from(programa), clase, d));
         true
     }
 
-    /// Las reglas; las de nombre vacío son las de los demás programas.
-    pub fn lista(&self) -> Vec<(String, Clase, Decision)> {
-        let mut l = alloc::vec![
-            (String::new(), Clase::Camara, self.por_defecto[0]),
-            (String::new(), Clase::Television, self.por_defecto[1]),
-        ];
-        l.extend(self.reglas.iter().cloned());
+    /// Cambia las reglas de la configuración enteras.
+    pub fn configurar(&mut self, reglas: Vec<Regla>) {
+        self.configuradas = reglas;
+        self.configuradas.retain(|r| nombre_valido(&r.0));
+        self.configuradas.truncate(MAX_REGLAS);
+    }
+
+    /// Las reglas que valen: las de la configuración y las guardadas que ninguna
+    /// de aquellas tapa.
+    pub fn lista(&self) -> Vec<Regla> {
+        let mut l = self.configuradas.clone();
+        for r in &self.guardadas {
+            if !l.iter().any(|x| x.0 == r.0 && x.1 == r.1) {
+                l.push(r.clone());
+            }
+        }
         l
+    }
+
+    /// Lo guardado como texto, una regla por línea.
+    pub fn escribir(&self) -> String {
+        let mut t = String::new();
+        for (programa, clase, decision) in &self.guardadas {
+            for trozo in [clase.palabra(), "\t", decision.palabra(), "\t", programa.as_str(), "\n"] {
+                t.push_str(trozo);
+            }
+        }
+        t
+    }
+
+    /// Junta lo leído con lo que ya se hubiera decidido en este arranque, que
+    /// manda. Contesta cuántas líneas no se entendieron.
+    pub fn leer(&mut self, texto: &str) -> usize {
+        let mut malas = 0;
+        for linea in texto.lines().filter(|l| !l.is_empty()) {
+            let mut partes = linea.splitn(3, '\t');
+            let regla = (partes.next().and_then(Clase::de_palabra), partes.next().and_then(Decision::de_palabra), partes.next());
+            let (Some(c), Some(d), Some(p)) = regla else {
+                malas += 1;
+                continue;
+            };
+            if !self.guardadas.iter().any(|x| x.0 == p && x.1 == c) && !self.fijar(p, c, Some(d)) {
+                malas += 1;
+            }
+        }
+        malas
     }
 }

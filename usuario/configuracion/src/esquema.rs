@@ -86,6 +86,8 @@ pub const SECCIONES: &[(&str, &str)] = &[
     ("sistema", "La máquina y lo que pasa al entrar."),
     ("ancla", "Qué está protegido. Con `si`, hacer eso pide el super sudo (la llave del dueño, que se define al instalar)."),
     ("wifi", "La radio Wi-Fi."),
+    ("camara", "Qué programas pueden usar las cámaras."),
+    ("television", "Qué programas pueden usar los sintonizadores de televisión."),
     ("teclado", "El teclado."),
     ("raton", "El ratón y el panel táctil."),
     ("pantalla", "El monitor."),
@@ -247,6 +249,32 @@ claves! {
     "wifi.mac_aleatoria" SiNo, "no", YA, "Dirección MAC al azar en las redes nuevas.",
         "Con `si`, lo que se guarde desde ahora usa una dirección inventada, siempre la misma para cada red, en vez de la de fábrica. Cada red puede cambiarlo.",
         ["mac_aleatoria = si"];
+
+    "camara.permiso" Opcion(&["como_quedo", "permitir", "preguntar", "negar"]), "como_quedo", YA, "Si un programa sin regla propia puede usar las cámaras.",
+        "`como_quedo` deja lo que se haya decidido con la orden `camara` o la aplicación (de fábrica se permite). `preguntar` hace que el dueño conteste cada vez que un programa nuevo las pida. Los programas del sistema siempre pueden.",
+        ["permiso = preguntar"];
+    "camara.permitidos" Lista(&[]), "", YA, "Programas que siempre pueden usar las cámaras.",
+        "Nombres como los muestra `camara permisos`; los de Linux van como `linux:firefox`. Vale más que lo decidido a mano.",
+        ["permitidos = linux:firefox"];
+    "camara.negados" Lista(&[]), "", YA, "Programas que nunca pueden usar las cámaras.",
+        "Como `permitidos`. Lo que tengan abierto se corta.",
+        ["negados = linux:zoom"];
+    "camara.preguntar" Lista(&[]), "", YA, "Programas por los que se pregunta antes de dejarles usar las cámaras.",
+        "Como `permitidos`.",
+        ["preguntar = linux:obs"];
+
+    "television.permiso" Opcion(&["como_quedo", "permitir", "preguntar", "negar"]), "como_quedo", YA, "Si un programa sin regla propia puede usar la televisión.",
+        "`como_quedo` deja lo que se haya decidido con la orden `camara` o la aplicación (de fábrica se permite). `preguntar` hace que el dueño conteste cada vez que un programa nuevo las pida. Los programas del sistema siempre pueden.",
+        ["permiso = preguntar"];
+    "television.permitidos" Lista(&[]), "", YA, "Programas que siempre pueden usar la televisión.",
+        "Nombres como los muestra `camara permisos`; los de Linux van como `linux:firefox`. Vale más que lo decidido a mano.",
+        ["permitidos = linux:firefox"];
+    "television.negados" Lista(&[]), "", YA, "Programas que nunca pueden usar la televisión.",
+        "Como `permitidos`. Lo que tengan abierto se corta.",
+        ["negados = linux:zoom"];
+    "television.preguntar" Lista(&[]), "", YA, "Programas por los que se pregunta antes de dejarles usar la televisión.",
+        "Como `permitidos`.",
+        ["preguntar = linux:obs"];
 
     "sonido.volumen" Entero(0, 100), "70", YA, "Volumen de salida, en porcentaje.",
         "El volumen general de todo lo que suena.",

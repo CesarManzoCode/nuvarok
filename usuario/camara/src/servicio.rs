@@ -8,7 +8,9 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use administrador::Cliente as Administrador;
+use archivos::Cliente as Archivos;
 use biblioteca as nv;
+use comun::archivos::ErrorArchivos;
 use controlador::cargador::Modulos;
 use controlador::catalogo::Cliente as Catalogo;
 use controlador::familias::Comun;
@@ -23,7 +25,7 @@ use nv::tiempo::monotonico;
 use nv::{Canal, Error, Manija, Puerto, eprintln};
 
 use crate::camaras::{Aviso, Camaras, Equipo, Negado};
-use crate::permisos::{Clase, Decision, Permisos};
+use crate::permisos::{self, Clase, Decision, Permisos};
 use crate::protocolo::{self, PETICION, operacion, suceso};
 use crate::tv::{MARCA_TV, Television};
 
@@ -58,7 +60,16 @@ struct Conexion {
     canal: Canal,
     /// Vacío: el dueño.
     programa: String,
+    /// Puede abrir conexiones para programas suyos (`linux` para los de Linux).
+    delegada: bool,
 }
+
+/// Dónde se guardan las reglas.
+const DIRECTORIO: &str = "/sistema/camara";
+const REGLAS: &str = "/sistema/camara/permisos";
+const REGLAS_NUEVAS: &str = "/sistema/camara/permisos.nuevo";
+/// Lo que se lee como mucho de ese archivo.
+const MAX_ARCHIVO: usize = 128 * 1024;
 
 /// Lo que se contesta a una petición.
 #[derive(Default)]
@@ -111,6 +122,8 @@ struct Servicio {
     suscriptores: Vec<(u64, Buzon)>,
     siguiente: u64,
     permisos: Permisos,
+    /// Por donde se guardan; sin él, lo decidido dura lo que el servicio.
+    almacen: Option<Archivos>,
     /// Lo que ya se le preguntó al dueño y no contestó.
     preguntado: Vec<(String, Clase)>,
     notas: VecDeque<String>,
@@ -165,11 +178,12 @@ pub fn servir(canal: Canal, administrador: Canal, catalogo: Arc<Catalogo>) -> i6
         suscriptores: Vec::new(),
         siguiente: CONEXIONES,
         permisos: Permisos::default(),
+        almacen: None,
         preguntado: Vec::new(),
         notas: VecDeque::new(),
         dormido: (Vec::new(), Vec::new()),
     };
-    if let Err(e) = s.conectar(canal, String::new()) {
+    if let Err(e) = s.conectar(canal, String::new(), false) {
         eprintln!("camara: no se pudo observar su canal: {} ({:?})", e.nombre(), e);
         return -(e as i64);
     }
@@ -187,7 +201,7 @@ fn oyente(puerto: &Puerto) -> Option<Oyente> {
 }
 
 impl Servicio {
-    fn conectar(&mut self, canal: Canal, programa: String) -> Result<(), Error> {
+    fn conectar(&mut self, canal: Canal, programa: String, delegada: bool) -> Result<(), Error> {
         if self.conexiones.len() >= MAX_CONEXIONES {
             return Err(Error::SinRecursos);
         }
@@ -195,7 +209,7 @@ impl Servicio {
         self.puerto.observar(&canal, clave, senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL)?;
         // Nunca llegan a las claves del gestor.
         self.siguiente = self.siguiente.wrapping_add(1).clamp(CONEXIONES, BASE_GESTOR - 1);
-        self.conexiones.push(Conexion { clave, canal, programa });
+        self.conexiones.push(Conexion { clave, canal, programa, delegada });
         Ok(())
     }
 
@@ -408,28 +422,63 @@ impl Servicio {
                 Err(Negado::nuevo(Error::SinDerechos, format!("el dueño no deja que «{}» use {}", programa, clase.nombre())))
             }
             Decision::Preguntar => {
-                let pendiente = self.preguntado.iter().any(|(p, c)| p == programa && *c == clase);
-                if !pendiente {
-                    let m = mensaje(suceso::PEDIDO_PERMISO, 0, u64::from(clase.numero()), 0, 0, programa.as_bytes());
-                    if !self.publicar(&m, true) {
-                        return Err(Negado::nuevo(
-                            Error::SinDerechos,
-                            format!("hay que preguntarle al dueño si «{}» puede usar {}, y nadie está escuchando", programa, clase.nombre()),
-                        ));
-                    }
+                if !self.preguntado.iter().any(|(p, c)| p == programa && *c == clase) && self.preguntado.len() < MAX_NOTAS {
                     self.preguntado.push((String::from(programa), clase));
                 }
-                Err(Negado::nuevo(Error::DebeEsperar, "se le preguntó al dueño"))
+                let m = mensaje(suceso::PEDIDO_PERMISO, 0, u64::from(clase.numero()), 0, 0, programa.as_bytes());
+                if self.publicar(&m, true) {
+                    Err(Negado::nuevo(Error::DebeEsperar, "se le preguntó al dueño"))
+                } else {
+                    Err(Negado::nuevo(
+                        Error::SinDerechos,
+                        format!(
+                            "hay que preguntarle al dueño si «{}» puede usar {}: se contesta con «camara permitir» o «camara negar»",
+                            programa,
+                            clase.nombre()
+                        ),
+                    ))
+                }
             }
         }
     }
 
-    fn fijar_permiso(&mut self, programa: &str, clase: Clase, decision: Option<Decision>) -> Result<(), Negado> {
-        if !self.permisos.fijar(programa, clase, decision) {
-            return Err(Negado::nuevo(Error::SinRecursos, "no caben más reglas de permiso"));
+    /// Lee las reglas guardadas y desde ahora las escribe ahí.
+    fn usar_almacen(&mut self, a: Archivos) -> Result<(), Negado> {
+        let mal = |que: &str, e: archivos::ErrorServicio| Negado::nuevo(Error::NoEncontrado, format!("{}: {}", que, e));
+        for d in ["/sistema", DIRECTORIO] {
+            match a.crear_directorio(d, 0o700) {
+                Err(e) if !e.es(ErrorArchivos::YaExiste) => return Err(mal(d, e)),
+                _ => {}
+            }
         }
-        self.preguntado.retain(|(p, c)| !(*c == clase && (programa.is_empty() || p == programa)));
-        // Lo que ya no se permite se corta.
+        match a.leer_todo(REGLAS) {
+            Ok(b) => {
+                let texto = String::from_utf8_lossy(&b[..b.len().min(MAX_ARCHIVO)]);
+                let malas = self.permisos.leer(&texto);
+                if malas > 0 {
+                    self.anotar(format!("{}: {} líneas que no se entienden", REGLAS, malas));
+                }
+            }
+            Err(e) if e.es(ErrorArchivos::NoExiste) => {}
+            // Sin poder leerlas no se pisan.
+            Err(e) => return Err(mal(REGLAS, e)),
+        }
+        self.almacen = Some(a);
+        Ok(())
+    }
+
+    fn guardar_reglas(&mut self) -> Result<(), Negado> {
+        let Some(a) = &self.almacen else { return Ok(()) };
+        let texto = self.permisos.escribir();
+        // Primero el nuevo entero y luego el cambio de nombre.
+        a.escribir_archivo(REGLAS_NUEVAS, texto.as_bytes(), 0o600)
+            .and_then(|()| a.vaciar_todo())
+            .and_then(|()| a.renombrar(REGLAS_NUEVAS, REGLAS))
+            .map_err(|e| Negado::nuevo(Error::NoEncontrado, format!("la regla vale, pero no se pudo guardar en {}: {}", REGLAS, e)))
+    }
+
+    /// Lo que ya no se permite se corta.
+    fn cortar(&mut self, clase: Clase) {
         let permisos = &self.permisos;
         let negado = |_, p: &str| permisos.decidir(p, clase) == Decision::Negar;
         let motivo = "el dueño quitó el permiso";
@@ -441,7 +490,15 @@ impl Servicio {
             }
             Clase::Television => self.tv.cerrar_de(&mut self.equipos, negado, Some(motivo)),
         }
-        Ok(())
+    }
+
+    fn fijar_permiso(&mut self, programa: &str, clase: Clase, decision: Option<Decision>) -> Result<(), Negado> {
+        if !self.permisos.fijar(programa, clase, decision) {
+            return Err(Negado::nuevo(Error::SinRecursos, "no caben más reglas, o ese nombre no vale"));
+        }
+        self.preguntado.retain(|(p, c)| !(*c == clase && (programa.is_empty() || p == programa)));
+        self.cortar(clase);
+        self.guardar_reglas()
     }
 
     // --- Clientes -------------------------------------------------------------------------------
@@ -471,8 +528,8 @@ impl Servicio {
                     return;
                 }
             };
-            let programa = c.programa.clone();
-            let resultado = self.pedido(clave, &programa, &p.datos, p.manijas);
+            let (programa, delegada) = (c.programa.clone(), c.delegada);
+            let resultado = self.pedido(clave, &programa, delegada, &p.datos, p.manijas);
             let (estado, r) = match resultado {
                 Ok(r) => (0, r),
                 Err(n) => (-(n.error as i64) as i32, Respuesta { texto: n.texto, ..Respuesta::default() }),
@@ -494,6 +551,7 @@ impl Servicio {
         &mut self,
         conexion: u64,
         programa: &str,
+        delegada: bool,
         datos: &[u8],
         manijas: Vec<ManijaRecibida>,
     ) -> Result<Respuesta, Negado> {
@@ -648,13 +706,57 @@ impl Servicio {
                 Respuesta::default()
             }
             operacion::CONECTAR => {
+                if !delegada {
+                    dueno()?;
+                }
+                if cuerpo.len() > permisos::MAX_NOMBRE || !permisos::nombre_valido(&protocolo::texto_de(cuerpo)) {
+                    return Err(mal());
+                }
+                let pedido = protocolo::texto_de(cuerpo);
+                // Lo que abre un delegado lleva siempre su nombre delante: no
+                // puede hacerse pasar por el dueño ni por otro.
+                let nombre = if delegada { format!("{}:{}", programa, pedido) } else { pedido };
+                let canal = canal()?;
+                self.conectar(canal, nombre, false).map_err(|e| Negado::nuevo(e, "no se pudo abrir la conexión"))?;
+                Respuesta::default()
+            }
+            operacion::DELEGAR => {
                 dueno()?;
-                if cuerpo.len() > 64 {
+                let nombre = protocolo::texto_de(cuerpo);
+                if nombre.is_empty() || !permisos::nombre_valido(&nombre) {
                     return Err(mal());
                 }
                 let canal = canal()?;
-                self.conectar(canal, protocolo::texto_de(cuerpo)).map_err(|e| Negado::nuevo(e, "no se pudo abrir la conexión"))?;
+                self.conectar(canal, nombre, true).map_err(|e| Negado::nuevo(e, "no se pudo abrir la conexión"))?;
                 Respuesta::default()
+            }
+            operacion::ALMACEN => {
+                dueno()?;
+                let canal = canal()?;
+                self.usar_almacen(Archivos::nuevo(canal))?;
+                Respuesta::default()
+            }
+            operacion::CONFIGURAR => {
+                dueno()?;
+                let mut reglas = Vec::new();
+                for linea in protocolo::texto_de(cuerpo).lines() {
+                    let mut partes = linea.splitn(3, '\t');
+                    let regla =
+                        (partes.next().and_then(Clase::de_palabra), partes.next().and_then(Decision::de_palabra), partes.next());
+                    let (Some(c), Some(d), Some(p)) = regla else { return Err(mal()) };
+                    reglas.push((String::from(p), c, d));
+                }
+                self.permisos.configurar(reglas);
+                self.preguntado.clear();
+                self.cortar(Clase::Camara);
+                self.cortar(Clase::Television);
+                Respuesta::default()
+            }
+            operacion::PEDIDOS => {
+                dueno()?;
+                Respuesta::lista(&self.preguntado, a, |e, (p, c)| {
+                    e.u32(c.numero()).u32(Decision::Preguntar.numero()).texto(p);
+                })
             }
             _ => return Err(Negado::nuevo(Error::NoSoportado, format!("la operación {} no existe", op))),
         };

@@ -315,7 +315,7 @@ pub static MANEJADORES: [Manejador; 10] = [
         canal_administrador: camara::NOMBRE_CANAL_ADMINISTRADOR,
         usa: ninguno,
         familias: &[Camara::NOMBRE],
-        cuando: Cuando::ConAparato,
+        cuando: Cuando::ConAparatoOPedido,
         cliente_de: None,
         recursos: &[],
         archivos: ningun_archivo,

@@ -28,7 +28,11 @@
 //! | `SUSCRIBIR` | un canal | — |
 //! | `PERMISOS` | — | `valor` reglas: clase, decisión y programa (solo el dueño) |
 //! | `FIJAR_PERMISO` | `a` = clase, `b` = decisión (3 = sin regla), el programa (solo el dueño) | — |
-//! | `CONECTAR` | el nombre del programa y un canal (solo el dueño) | el canal queda como otra conexión de ese programa |
+//! | `CONECTAR` | el nombre del programa y un canal (el dueño o un delegado) | el canal queda como otra conexión de ese programa (nombre vacío: del dueño; la de un delegado, `delegado:nombre`) |
+//! | `ALMACEN` | un canal con `archivos` (solo el dueño) | — (lee y desde ahora guarda ahí las reglas) |
+//! | `DELEGAR` | el nombre y un canal (solo el dueño) | el canal queda como conexión que puede `CONECTAR` programas suyos |
+//! | `CONFIGURAR` | las reglas de la configuración, una por línea (solo el dueño) | — |
+//! | `PEDIDOS` | `a` = desde (solo el dueño) | como `PERMISOS`: lo que espera respuesta |
 //!
 //! Un **suceso** es `tipo: u32, id: u32, a: u64, b: u64, c: u64` y sus datos.
 
@@ -67,6 +71,10 @@ pub mod operacion {
     pub const PERMISOS: u32 = 20;
     pub const FIJAR_PERMISO: u32 = 21;
     pub const CONECTAR: u32 = 22;
+    pub const ALMACEN: u32 = 23;
+    pub const DELEGAR: u32 = 24;
+    pub const CONFIGURAR: u32 = 25;
+    pub const PEDIDOS: u32 = 26;
 }
 
 pub mod suceso {
