@@ -61,7 +61,8 @@ y lleva su comentario `// SEGURIDAD:`.
   `esperar_asincrono`, propiedades, `en_bruto`, `desde_bruto`,
   `soltar_sin_cerrar`.
 - `Aparato::suscribir_eventos(recurso, puerto, clave)` (`AparatoEventos`) y
-  `Aparato::suscribir_errores(puerto, clave)` (`AparatoErrores`).
+  `Aparato::suscribir_errores(puerto, clave)` (`AparatoErrores`),
+  `Aparato::reinicio_propio(reiniciar)` (`AparatoReinicioPropio`, antes y después).
 - `Recurso::pantalla()` (`PantallaObtener`) y
   `cambiar_pantalla(Some((memoria, desplazamiento, info)) | None)`
   (`PantallaCambiar`; `None` es la del firmware); en `llamada`,

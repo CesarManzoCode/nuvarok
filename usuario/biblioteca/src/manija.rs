@@ -1202,6 +1202,17 @@ impl Aparato {
         llamada::aparato_reiniciar(self.en_bruto())
     }
 
+    /// Corre `reiniciar`, que hace que el aparato se reinicie con sus propios
+    /// registros y espera lo que tarde, y le repone su configuración PCI. Las
+    /// interrupciones y el bus maestro se piden de nuevo; la memoria de sus BAR ya
+    /// mapeada sigue valiendo. El segundo resultado es lo que devolvió `reiniciar`.
+    pub fn reinicio_propio<T>(&self, reiniciar: impl FnOnce() -> T) -> Result<T, Error> {
+        llamada::aparato_reinicio_propio(self.en_bruto(), false)?;
+        let hecho = reiniciar();
+        llamada::aparato_reinicio_propio(self.en_bruto(), true)?;
+        Ok(hecho)
+    }
+
     /// Vectores de interrupción disponibles en el modo.
     pub fn capacidad_interrupciones(&self, modo: ModoInterrupcion) -> Result<u32, Error> {
         llamada::aparato_capacidad_interrupciones(self.en_bruto(), modo)
