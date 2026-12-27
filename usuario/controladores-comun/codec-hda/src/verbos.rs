@@ -31,6 +31,9 @@ pub const V4_FIJAR_AMP: u32 = 0x3;
 pub const V4_LEER_FORMATO: u32 = 0xa;
 pub const V4_LEER_AMP: u32 = 0xb;
 /// HDMI y DisplayPort.
+/// Cuál de los monitores de un pin MST reciben las órdenes siguientes.
+pub const V_FIJAR_APARATO: u32 = 0x735;
+pub const P_LARGO_LISTA_APARATOS: u32 = 0x15;
 pub const V_HDMI_TAMANO_DIP: u32 = 0xf2e;
 pub const V_HDMI_LEER_ELD: u32 = 0xf2f;
 pub const V_HDMI_FIJAR_INDICE_DIP: u32 = 0x730;

@@ -175,14 +175,24 @@ pub fn asignacion(canales: u32) -> Option<u8> {
     }
 }
 
+/// Cómo se arma el infoframe de audio.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Trama {
+    Hdmi,
+    DisplayPort,
+    /// Las gráficas de NVIDIA esperan por DisplayPort la disposición de HDMI
+    /// con la cabecera de DisplayPort.
+    NvidiaDisplayPort,
+}
+
 /// Manda el infoframe de audio por el pin, fija la cantidad de canales en el
 /// conversor y las ranuras en el pin.
-pub fn configurar_audio(bus: &Bus, pin: u16, conversor: u16, canales: u32, displayport: bool) -> Result<(), Fallo> {
+pub fn configurar_audio(bus: &Bus, pin: u16, conversor: u16, canales: u32, trama: Trama) -> Result<(), Fallo> {
     let ca = asignacion(canales).ok_or_else(|| Fallo::nuevo(Causa::NoSoportado, format!("HDMI/DP: {} canales no tienen asignación de canales definida (se manejan 1, 2, 6 y 8)", canales)))?;
     let enviados = if canales == 1 { 2 } else { canales };
     let mut b = [0u8; 14];
     b[0] = 0x84;
-    if displayport {
+    if trama == Trama::DisplayPort {
         // Cabecera del paquete secundario de DisplayPort: largo 0x1b y
         // versión 1.1; sin suma de comprobación.
         b[1] = 0x1b;
@@ -190,8 +200,7 @@ pub fn configurar_audio(bus: &Bus, pin: u16, conversor: u16, canales: u32, displ
         b[3] = (enviados - 1) as u8 & 7;
         b[6] = ca;
     } else {
-        b[1] = 0x01;
-        b[2] = 10;
+        (b[1], b[2]) = if trama == Trama::NvidiaDisplayPort { (0x1b, 0x11 << 2) } else { (0x01, 10) };
         b[4] = (enviados - 1) as u8 & 7;
         b[7] = ca;
         let suma: u32 = b.iter().map(|&x| u32::from(x)).sum();

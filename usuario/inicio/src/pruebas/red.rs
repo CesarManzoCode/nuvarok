@@ -55,7 +55,7 @@ use crate::apoyo::{en_segundo_plano, plazo_ms};
 use crate::ctx::Ctx;
 use crate::informe::{Falla, Informe, R, dice, exigir};
 use crate::pruebas::administrador::Prueba as PruebaAdministrador;
-use crate::pruebas::manejadores::Manejadores;
+use crate::pruebas::manejadores::{Manejadores, Unir};
 
 /// Fabricante y modelo de la Ethernet de la máquina de César.
 const REALTEK: (u16, u16) = (0x10ec, 0x8168);
@@ -97,12 +97,27 @@ impl Prueba {
     pub fn conectar_canal(&self) -> Result<Canal, Falla> {
         r(self.cliente.conectar_canal(), "red: CONECTAR")
     }
+
+    /// Con qué se le dan las conexiones que otros manejadores ya tienen.
+    pub fn unir(&self) -> Result<Unir, Falla> {
+        let c = Cliente::nuevo(self.conectar_canal()?);
+        Ok(alloc::boxed::Box::new(move |suyo: &Canal| r(c.atender_canal(suyo), "red: CONECTAR")))
+    }
 }
 
 /// La interfaz externa y el nombre con el que quedó registrada.
 struct Par {
     ext: InterfazExterna,
     id: u32,
+}
+
+/// Les da `red` a los manejadores que son sus clientes y corren en un anfitrión que
+/// arrancó antes que ella; si no corre, les dice que no la habrá.
+pub fn para_los_demas(red: Option<&Prueba>, manejadores: &mut Manejadores) -> Result<(), Falla> {
+    match red.map(Prueba::unir).transpose() {
+        Ok(unir) => manejadores.ya_corre(NOMBRE_CANAL, unir),
+        Err(f) => manejadores.ya_corre(NOMBRE_CANAL, None).and(Err(f)),
+    }
 }
 
 /// Lanza el servicio sin probarlo.

@@ -90,7 +90,9 @@ pub mod dig {
     pub const INCLINACION_X: u32 = uso(DIGITALIZADOR, 0x3d);
     pub const INCLINACION_Y: u32 = uso(DIGITALIZADOR, 0x3e);
     pub const AZIMUT: u32 = uso(DIGITALIZADOR, 0x3f);
+    pub const ALTITUD: u32 = uso(DIGITALIZADOR, 0x40);
     pub const GIRO: u32 = uso(DIGITALIZADOR, 0x41);
+    pub const TECLAS_TABLETA: u32 = uso(DIGITALIZADOR, 0x39);
     pub const PUNTA: u32 = uso(DIGITALIZADOR, 0x42);
     pub const BOTON_CUERPO: u32 = uso(DIGITALIZADOR, 0x44);
     pub const BORRADOR: u32 = uso(DIGITALIZADOR, 0x45);

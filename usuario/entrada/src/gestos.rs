@@ -184,6 +184,7 @@ impl Panel {
             let palma = config.rechazar_palma && self.es_palma(c);
             let orilla = self.ancho / 25;
             let en_borde = p.0 < orilla || p.0 > self.ancho - orilla;
+            let hay_lugar = self.dedos.len() < MAX_DEDOS;
             match self.dedos.iter_mut().find(|d| d.id == c.id) {
                 Some(d) => {
                     d.paso = (p.0.saturating_sub(d.ahora.0), p.1.saturating_sub(d.ahora.1));
@@ -192,7 +193,7 @@ impl Panel {
                     d.ignorado |= palma;
                     d.borde &= en_borde;
                 }
-                None if self.dedos.len() < MAX_DEDOS => self.dedos.push(Dedo {
+                None if hay_lugar => self.dedos.push(Dedo {
                     id: c.id,
                     inicio: p,
                     ahora: p,

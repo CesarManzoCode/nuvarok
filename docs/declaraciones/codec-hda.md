@@ -20,7 +20,7 @@ entradas y aplica arreglos por modelo. La usan
 [ctl-sonido-hda](ctl-sonido-hda.md) (para los códecs sin módulo) y los módulos
 de códec de cada fabricante ([sonido](sonido.md), «Cómo se agrega»).
 Investigación: [I-029](../investigacion/externa/I-029.md),
-[I-074](../investigacion/externa/I-074.md).
+[I-074](../investigacion/externa/I-074.md), [I-110](../investigacion/externa/I-110.md).
 
 ## Qué hace y qué promete
 - **Recorrido** (`codec.rs`): vendedor, revisión, grupos de función; el grupo de
@@ -51,7 +51,19 @@ Investigación: [I-029](../investigacion/externa/I-029.md),
   y lo dice. La gráfica la enciende [video](video.md).
 - **Arreglos** (`arreglos.rs`): tabla `Arreglo` por códec (con máscara) y equipo
   (subsistema del códec, subsistema del controlador o fabricante): pines,
-  verbos, coeficientes y GPIO. Se aplican al armar y al reanudar.
+  verbos, coeficientes (máscara 0xffff: escribir sin leer), GPIO y conversores.
+  Se aplican al armar y al reanudar.
+- **Modelos** (`modelos.rs`): la tabla de equipos de un módulo, por subsistema o
+  por fabricante y pines, con sus arreglos y sus rasgos (LED de silencio y de
+  micrófono, diadema, amplificador suelto).
+- **Perfil** (`perfil.rs`): `CodecFabricante` pone sobre el genérico lo propio de
+  un fabricante: al arrancar, antes de reanudar, al dormir, al enchufar, al
+  abrir y soltar un flujo, lo que se mira por fuera de los pines, puntos
+  corregidos y volumen que no lleva el códec. `armar` junta tabla y perfil, y
+  `PerfilEapd` sirve a los que solo piden EAPD.
+- **Varios monitores por puerto** (MST, códecs de Intel y NVIDIA): una salida por
+  cada monitor del pin, que se elige antes de medirlo o de sonar; comparten
+  conversores como cualquier otra salida.
 - **Reanudar**: vuelve a D0, exige el mismo vendedor, repite avisos, rutas
   preparadas y arreglos, y vuelve a medir.
 - **Ahorro de energía**: solo si el grupo de audio declara EPSS y D3 (parámetro
@@ -74,12 +86,11 @@ dato con su fuente).
   de César declara EPSS y si al volver de D3 suena sin chasquido.
 
 ### Lo que falta
-- Ninguna tabla de arreglos tiene entradas todavía.
 - Ahorro de energía del grupo de función, de los pines y de los conversores
   digitales: siguen en D0.
 - Audio de alta velocidad (HBR) y formatos comprimidos por HDMI o S/PDIF.
-- Modos de micrófono combinado, cambio de función de un conector y detección de
-  impedancia.
+- Cambio de función de un conector a pedido y detección de impedancia.
+- MST: dos monitores que comparten conversor no suenan a la vez.
 - El grupo de función de módem.
 
 ## Pruebas

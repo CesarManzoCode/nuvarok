@@ -3,7 +3,7 @@ id: interprete
 tipo: declaracion
 capa: pieza
 codigo: usuario/interprete
-depende_de: [comun, biblioteca, entorno, archivos, usuarios, disco, ext4, ntfs, fat, linux, distribuciones, teclado]
+depende_de: [comun, biblioteca, entorno, archivos, usuarios, disco, ext4, ntfs, fat, linux, distribuciones, wifi, impresion, entrada, optica, cinta, scsi, controlador, teclado]
 decisiones: [D-025, D-026, D-028, D-032, D-033, D-035, D-044, D-058, D-060]
 errores: [E-288]
 zonas_protegidas: []
@@ -22,6 +22,9 @@ atiende la terminal; con `-c <texto>` corre ese renglón y sale con 0 o 1.
   variables (`x=1`, `$x`, `$persona`, `$maquina`, `$dir`, `$inicio`,
   `$estado`), `~` y comodines `*` `?`. Una variable sin comillas no se parte
   en palabras. No hay `||`, `&` ni guiones.
+- `impresora <orden…>`, `imprimir` y `escanear` hablan con [impresion](impresion.md), con una
+  conexión nueva cada vez. `escanear` espera a que termine, guarda una página por archivo y con
+  ctrl+C descarta el escaneo (escrito, sin probar).
 - `ayuda` y `ayuda <orden>` salen de la tabla de `ayuda.rs`, que también
   alimenta el tabulador (órdenes y rutas).
 - Lo que no es una orden se lanza como programa, con la terminal por medio: su
@@ -45,10 +48,29 @@ atiende la terminal; con `-c <texto>` corre ese renglón y sale con 0 o 1.
 - `editar`: pantalla completa; no abre lo que no es texto.
 - Las claves se borran de la memoria tras usarse.
 - `formatear` ofrece ext4 y ntfs.
+- `pantallas` lista gráficas y monitores con los nombres que usa `pantalla.*`; `pantallas <monitor>`,
+  sus modos (2026-12-26, escrito, sin compilar ni probar).
 - `actualizar [imagen]` lanza el [instalador](instalador.md) para poner otra versión de Nuvarok en el disco donde está instalado.
 
 - Cada renglón va a la terminal en un solo mensaje; `ver` y `contar` leen de a 32 KiB; el tabulador solo pregunta
   adónde apuntan los enlaces cuyo nombre cuadra con lo escrito (2026-12-23, escrito, sin probar en la máquina real).
+
+La orden `entrada` (`entrada_ordenes.rs`) hace lo de [entrada](entrada.md): sin nada, lista
+aparatos y configuración; `emparejar`, `desemparejar`, `giro`, `embrague` y `poner clave=valor`
+(2026-12-26, escrito, sin compilar ni probar).
+
+La orden `wifi` (`wifi_ordenes.rs`) hace todo lo de [wifi](wifi.md): ver, buscar, conectar
+(también redes ocultas y 802.1X, con certificados por ruta), guardadas y sus ajustes,
+detalles, punto de acceso, país y ahorro. La contraseña no se ve al teclearla salvo con
+`--mostrar`. Sin tarjeta, lo dice. No hay completado de sus subórdenes.
+
+Las unidades ópticas y de cinta (`unidades_ordenes.rs`, 2026-12-27, escrito, sin compilar
+ni probar): `unidades`, `expulsar`, `optica` (ver, copiar a imagen, extraer audio a WAV),
+`grabar` (imagen de datos, WAV, borrar, formatear; simular, dejar abierto, verificar),
+`cinta` (posición, marcas, borrar, leer y escribir un archivo, compresión, cifrado, alertas)
+y `cambiador`. Sin `--unidad` usan la única que haya. Lo que destruye exige «si», también
+grabar; una copia no pisa un archivo que ya existe. Menos `unidades`, `expulsar`, `optica
+copiar`, `bloquear` y `soltar`, piden `super-sudo`.
 
 **`teclado`.** Dice la distribución puesta, las lista (`lista [texto]`) y pone
 una (`poner <nombre>`).

@@ -74,7 +74,8 @@ impl<T: Transporte + 'static> ControladorHid<T> {
         mut diario: Diario,
     ) -> Result<Box<dyn ControladorEntrada>, Fallo> {
         diario.anotar(format!("descriptor de informes de {} bytes", descriptor.len()));
-        let descriptor = Descriptor::analizar(descriptor)?;
+        let mut descriptor = Descriptor::analizar(descriptor)?;
+        crate::rarezas::corregir(datos.fabricante, &mut descriptor);
         let interprete = Interprete::nuevo(descriptor, datos);
         if !interprete.util() {
             return Err(Fallo::no_soportado("su descriptor no declara ningún aparato de entrada"));
@@ -185,6 +186,13 @@ impl<T: Transporte + 'static> ControladorHid<T> {
                 {
                     self.diario.avisar(format!("no dejó encender la superficie o los botones: {}", f));
                 }
+            }
+        }
+        if self.interprete.datos().fabricante == crate::rarezas::WACOM {
+            let cambios: Vec<(usize, u32, i32)> =
+                self.caracteristicas_con(crate::rarezas::MODO_WACOM).iter().map(|&(n, i, _)| (n, i, 2)).collect();
+            if let Err(f) = self.escribir(&cambios) {
+                self.diario.avisar(format!("la Wacom no aceptó su modo de datos: {}", f));
             }
         }
         // La rueda fina.
@@ -362,6 +370,7 @@ impl<T: Transporte + 'static> ControladorEntrada for ControladorHid<T> {
             Ajuste::Frecuencia(_) | Ajuste::Resolucion(_) => {
                 Err(Fallo::nuevo(Causa::NoSoportado, "HID no define cómo cambiar la frecuencia ni la resolución"))
             }
+            _ => Err(Fallo::no_soportado("ese ajuste en un aparato HID corriente")),
         }
     }
 

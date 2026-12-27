@@ -24,3 +24,4 @@ teclado = { path = "../teclado" }
 usb = { path = "../usb" }
 entrada = { path = "../entrada" }
 video = { path = "../video" }
+wifi = { path = "../wifi" }

@@ -212,6 +212,16 @@ pub trait Manejador {
     fn masa(&mut self) -> Option<&mut masa::Masa> {
         None
     }
+    /// Por qué deja su aparato a otro controlador, si no es de los suyos: el
+    /// servicio lo quita y publica sus interfaces.
+    fn suelta(&self) -> Option<String> {
+        None
+    }
+    /// Las luces de un teclado (bits en el orden de los LED de HID). `None` si
+    /// este manejador no tiene ninguna.
+    fn luces(&mut self, _ctx: &mut dyn ContextoClase, _luces: u8) -> Option<R<()>> {
+        None
+    }
 }
 
 /// Las clases que el servicio conoce, en orden de preferencia. Aquí se

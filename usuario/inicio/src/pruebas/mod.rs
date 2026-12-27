@@ -59,3 +59,4 @@ pub mod usb;
 pub mod video;
 pub mod virtualizacion;
 pub mod volumenes;
+pub mod wifi;

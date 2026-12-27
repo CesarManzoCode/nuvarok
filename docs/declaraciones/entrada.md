@@ -22,6 +22,7 @@ Servicio de entrada (`usuario/entrada`, programa `entrada.elf`, canal
 volante en un solo flujo. Sus aparatos propios los manejan módulos de la familia
 `entrada` (`controlador::familias::entrada`, que define el trait); los de USB que
 maneja [usb](usb.md) por sí mismo le llegan como suscriptor de `usb`.
+Las luces de un teclado que maneja `usb` se encienden pidiéndoselo a `usb`.
 Lo corre [anfitrion](anfitrion.md) o su programa propio; lo lanza
 [inicio](inicio.md) después de `usb`. Investigación:
 [I-082](../investigacion/externa/I-082.md).
@@ -59,7 +60,15 @@ izquierdo y sus botones, derecho y medio.
 Líneas `clave=valor`: `raton.aceleracion`, `raton.velocidad` (100 a 5000),
 `panel.aceleracion`, `panel.velocidad`, `panel.toque`, `panel.arrastre`,
 `panel.dos_dedos`, `panel.natural`, `panel.inercia`, `panel.palma`,
-`panel.escribiendo`, `panel.clic=zonas|dedos`.
+`panel.escribiendo`, `panel.clic=zonas|dedos`, `volante.giro` (`no`, o de 40 a 2530 grados: se
+pone a cada volante al llegar y al cambiarlo).
+
+### Ajustes de un aparato y la orden `entrada`
+`AJUSTAR` lleva resolución, emparejar (segundos; 0 lo corta), desemparejar, giro de un volante y
+embrague de una rueda SmartShift. Un receptor que empareja se ve como un aparato de clase
+`RECEPTOR`. El [interprete](interprete.md) tiene la orden `entrada`: lista aparatos y
+configuración, empareja, desempareja, ajusta giro y embrague y cambia la configuración. El canal
+del servicio se lo da [sistema](sistema.md) con `sesion::ENTRADA`.
 
 ### Fallos y energía
 Un controlador que deja de contestar o no vuelve tras dormir se suelta y se
@@ -73,7 +82,8 @@ al diario, que sale entero en `INFORME` (D-035).
    del transporte I²C).
 3. Si es un panel PS/2 con protocolo propio: una función `ps2::Detectar` y su
    `ps2::Protocolo`, puesta en la lista `PROPIOS` de
-   [ctl-entrada-i8042](ctl-entrada-i8042.md) (biblioteca [ps2](ps2.md)).
+   [ctl-entrada-i8042](ctl-entrada-i8042.md) (biblioteca [ps2](ps2.md)). Un panel
+   o pantalla que no sea HID usa la biblioteca [tactil](tactil.md).
 4. Si habla otra cosa (SPI, SMBus, serie, un protocolo de fabricante, Bluetooth):
    un módulo nuevo en `usuario/controladores/entrada/<nombre>` con
    `controlador::modulo!{ familia: Entrada, reglas, … }`, que implementa `Comun`
@@ -82,7 +92,9 @@ al diario, que sale entero en `INFORME` (D-035).
    gestos, aceleración ni repetición: eso es del servicio. No se toca el
    servicio. Un receptor con varios aparatos los da con números distintos y
    avisa en `Cambios::aparatos` cuando cambian.
-5. Si el aparato es HID sobre otro transporte: implementar `hid::Transporte` y
+5. Si es HID con formato propio: un `hid::Protocolo` corrido por `hid::Dispositivo`, sobre lo que
+   dé `hid::abrir` (USB o Bluetooth).
+6. Si el aparato es HID sobre otro transporte: implementar `hid::Transporte` y
    llamar a `ControladorHid::arrancar` ([hid](hid.md)).
 
 ## Se toca libremente
@@ -102,16 +114,12 @@ Los umbrales de gestos, la curva de aceleración, los textos y el informe.
   `entrada` solo toma aparatos que no comparten grupo con el USB.
 
 ## Lo que falta
-- `hid-usb` y `precision` no reciben nada mientras [usb](usb.md) tome toda
-  interfaz HID con punto de interrupción: mandos, volantes, paneles y pantallas
-  USB quedan hoy en `usb`, que solo entiende teclado y ratón.
-- Los LED de un teclado USB: `usb` no tiene operación para encenderlos; `LUCES`,
-  vibración y efectos sobre un aparato de `usb` contestan `NoSoportado`.
+- Vibración y efectos sobre un aparato que maneja `usb` (teclado y ratón de arranque) contestan
+  `NoSoportado`.
 - La configuración no se guarda: dura lo que el servicio.
-- Ningún módulo de Bluetooth, SPI ni SMBus; el canal de un aparato Bluetooth se
-  entrega como `AparatoModulo::Otro` con `bus` `bluetooth`.
-- Protocolos propios de Synaptics, Elan y ALPS: la lista `PROPIOS` está vacía y
-  esos paneles funcionan como ratón PS/2.
+- Ningún perfil HID de Bluetooth publica aparatos todavía; los módulos los esperan como
+  `AparatoModulo::Otro` con `bus` `bluetooth` y el protocolo de `hid::bluetooth`.
+- Los módulos de SMBus no reciben aparatos porque `buses` no los publica.
 
 ## Pruebas
 `inicio`, sección «entrada»: lanza el servicio y pide `INFORME` y `LISTAR`. No

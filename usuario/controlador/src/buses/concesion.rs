@@ -46,3 +46,12 @@ pub struct AcpiConcedido {
     pub tablas: Vec<(String, Vec<u8>)>,
     pub concesion: Box<dyn Concesion>,
 }
+
+/// La temperatura del procesador que lee el núcleo, para un módulo: va como
+/// `AparatoModulo::Otro { bus: "temperatura-nucleo", conexion }`.
+pub trait Termometro: Send {
+    /// Milésimas de °C.
+    fn medir(&self) -> Result<i32, Fallo>;
+}
+
+pub struct TemperaturaNucleo(pub Box<dyn Termometro>);

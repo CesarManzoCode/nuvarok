@@ -27,3 +27,5 @@ red = { path = "../red" }
 sonido = { path = "../sonido" }
 video = { path = "../video" }
 buses = { path = "../buses" }
+impresion = { path = "../impresion" }
+wifi = { path = "../wifi" }

@@ -3,7 +3,8 @@
 //! Lo arranca `inicio` con `biblioteca::lanzar`, con tres manijas de canal en su
 //! mensaje inicial (`papel::CANAL`): `disco`, su primera conexión (la que puede
 //! escribir); `administrador`, una conexión con el administrador de aparatos, y
-//! `catalogo`, de donde salen los módulos que manejan cada controlador.
+//! `catalogo`, de donde salen los módulos que manejan cada controlador. Y un
+//! recurso (`papel::RECURSO`), `puertos-disco`.
 //!
 //! # Lo que decide este servicio
 //! - Maneja todo aparato al que el catálogo le da un módulo de la familia
@@ -27,9 +28,9 @@ use biblioteca as nv;
 use alloc::sync::Arc;
 
 use controlador::catalogo::Cliente as Catalogo;
-use disco::{NOMBRE_CANAL, NOMBRE_CANAL_ADMINISTRADOR, NOMBRE_CANAL_CATALOGO, servir};
+use disco::{NOMBRE_CANAL, NOMBRE_CANAL_ADMINISTRADOR, NOMBRE_CANAL_CATALOGO, RECURSO_PUERTOS, servir};
 use nv::interfaz::{TipoObjeto, papel};
-use nv::{Canal, Error, Inicio, eprintln};
+use nv::{Canal, Error, Inicio, Recurso, eprintln};
 
 nv::programa!(principal);
 
@@ -54,5 +55,12 @@ fn principal(mut inicio: Inicio) -> i64 {
         return -(Error::NoEncontrado as i64);
     };
     let catalogo = canal_inicial(&mut inicio, NOMBRE_CANAL_CATALOGO).map(|c| Arc::new(Catalogo::nuevo(c)));
-    servir(canal, administrador, catalogo)
+    let puertos = match inicio.tomar_papel(papel::RECURSO, Some(RECURSO_PUERTOS)) {
+        Some(m) if m.tipo == Some(TipoObjeto::Recurso) => Some(Recurso::desde_manija(m.manija)),
+        _ => {
+            eprintln!("disco: el mensaje inicial no trae el recurso «{}»: un IDE en modo compatible no tendrá sus puertos", RECURSO_PUERTOS);
+            None
+        }
+    };
+    servir(canal, administrador, catalogo, puertos)
 }

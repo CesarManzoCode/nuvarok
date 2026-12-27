@@ -4,7 +4,7 @@
 //! toma el servicio de su familia como a cualquier otro aparato.
 //!
 //! También aloja familias chicas que no piden un proceso propio (`familias`):
-//! USB-C, la plataforma, y Thunderbolt con USB4.
+//! USB-C, la plataforma, Thunderbolt con USB4, los módems y los periféricos.
 //!
 //! # Hilos
 //! - El principal (`servicio`) es el único que llama a los controladores.
@@ -29,6 +29,8 @@ mod espacios;
 pub mod familias;
 mod hijos;
 mod lineas;
+pub mod modem;
+pub mod periferico;
 mod pines;
 pub mod plataforma;
 pub mod protocolo;
