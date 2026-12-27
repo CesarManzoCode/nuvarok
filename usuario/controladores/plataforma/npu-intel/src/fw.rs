@@ -23,8 +23,8 @@ const ARRANQUE_MINIMO: (u32, u32) = (3, 17);
 const MENSAJES_MINIMO: (u32, u32) = (3, 24);
 
 /// Qué archivos sirven a cada generación, el preferido primero.
-pub fn nombres(gen: Gen) -> [&'static str; 2] {
-    match gen {
+pub fn nombres(generacion: Gen) -> [&'static str; 2] {
+    match generacion {
         Gen::V37 => ["intel/vpu/vpu_37xx_v1.bin", "intel/vpu/vpu_37xx_v0.0.bin"],
         Gen::V40 => ["intel/vpu/vpu_40xx_v1.bin", "intel/vpu/vpu_40xx_v0.0.bin"],
         Gen::V50 => ["intel/vpu/vpu_50xx_v1.bin", "intel/vpu/vpu_50xx_v0.0.bin"],
@@ -159,7 +159,7 @@ pub struct Parametros {
     pub bus: u32,
     pub reloj_de_medida: u32,
     pub rangos: Rangos,
-    pub gen: Gen,
+    pub generacion: Gen,
     /// El área de IPC de entrada (dirección NPU y bytes): cabeceras y mensajes.
     pub ipc: (u64, u64),
     pub shave: u64,
@@ -189,7 +189,7 @@ pub fn parametros_en_frio(p: &Tramos, x: &Parametros) {
     poner32(p, 0x114, x.rangos.global.bytes as u32);
     poner64(p, 0x118, ipc + mitad);
     poner32(p, 0x120, mitad as u32);
-    if x.gen == Gen::V37 {
+    if x.generacion == Gen::V37 {
         poner64(p, 0x124, x.rangos.general.desde);
         poner32(p, 0x12c, x.rangos.general.bytes as u32);
     }

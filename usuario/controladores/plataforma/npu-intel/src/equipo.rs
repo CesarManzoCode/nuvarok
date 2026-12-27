@@ -152,8 +152,8 @@ const PERF_40: usize = 0x102_9008;
 
 /// Bytes que se le piden a cada BAR: hasta el último registro que se toca (los
 /// timbres, que en la 37xx están más arriba).
-pub fn minimo_ip(gen: Gen) -> usize {
-    if gen == Gen::V37 { 0x640_0000 } else { 0x140_0000 }
+pub fn minimo_ip(generacion: Gen) -> usize {
+    if generacion == Gen::V37 { 0x640_0000 } else { 0x140_0000 }
 }
 pub const MINIMO_BUTTRESS: usize = 0x180;
 
@@ -197,7 +197,7 @@ pub struct Causas {
 }
 
 pub struct Equipo {
-    pub gen: Gen,
+    pub generacion: Gen,
     pub ip: Registros,
     boton: Registros,
     pub dispositivo: u16,
@@ -211,8 +211,8 @@ pub struct Equipo {
 }
 
 impl Equipo {
-    pub fn nuevo(gen: Gen, ip: Registros, boton: Registros, dispositivo: u16, revision: u8) -> Result<Equipo, Fallo> {
-        let mut e = Equipo { gen, ip, boton, dispositivo, revision, tejas: 0, sku: 0, min: 0, pn: 0, max: 0 };
+    pub fn nuevo(generacion: Gen, ip: Registros, boton: Registros, dispositivo: u16, revision: u8) -> Result<Equipo, Fallo> {
+        let mut e = Equipo { generacion, ip, boton, dispositivo, revision, tejas: 0, sku: 0, min: 0, pn: 0, max: 0 };
         let b = e.botonera();
         let fusible_min = e.boton.leer32(b.fusible_min);
         let fusible_max = e.boton.leer32(b.fusible_max);
@@ -224,7 +224,7 @@ impl Equipo {
         e.max = fusible_max & 0xff;
         e.max = e.max.max(e.min);
         e.pn = e.pn.clamp(e.min, e.max);
-        if gen == Gen::V37 {
+        if generacion == Gen::V37 {
             e.sku = 0x3630;
         } else {
             let tejas = e.boton.leer32(LNL_FUSIBLE_TEJAS);
@@ -237,7 +237,7 @@ impl Equipo {
     }
 
     fn mtl(&self) -> bool {
-        self.gen == Gen::V37
+        self.generacion == Gen::V37
     }
 
     fn botonera(&self) -> &'static Botonera {
@@ -340,7 +340,7 @@ impl Equipo {
     }
 
     fn sin_cesion_de_reloj(&self) -> bool {
-        self.gen == Gen::V40 && self.revision < 4
+        self.generacion == Gen::V40 && self.revision < 4
     }
 
     fn reiniciar_ip(&self) -> Result<(), Fallo> {
@@ -422,7 +422,7 @@ impl Equipo {
     }
 
     fn encender_dominio(&self) -> Result<(), Fallo> {
-        if self.gen == Gen::V50 {
+        if self.generacion == Gen::V50 {
             self.ip.escribir32(AON_ISLA_POST, 0);
             self.ip.escribir32(AON_ISLA_DEMORA, 3);
         }

@@ -154,7 +154,7 @@ fn nombre_estado(n: u32) -> &'static str {
 fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPlataforma>, Fallo> {
     let Contexto { aparato, avisos, firmware, mut diario, dato, .. } = contexto;
     let aparato = aparato.pci()?;
-    let gen = match dato {
+    let generacion = match dato {
         0 => Gen::V37,
         1 => Gen::V40,
         _ => Gen::V50,
@@ -163,20 +163,20 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPlataforma>, Fallo> 
     let dispositivo = aparato.config_leer(0x02, 2).con("leer el identificador PCI")? as u16;
     let revision = aparato.config_leer(0x08, 1).con("leer la revisión PCI")? as u8;
     aparato.bus_maestro(true).con("AparatoBusMaestro")?;
-    let ip = Registros::bar(&aparato, 0, equipo::minimo_ip(gen))?;
+    let ip = Registros::bar(&aparato, 0, equipo::minimo_ip(generacion))?;
     let boton = Registros::bar(&aparato, 4, equipo::MINIMO_BUTTRESS)?;
-    let equipo = Equipo::nuevo(gen, ip, boton, dispositivo, revision)?;
-    diario.anotar(format!("NPU {} ({:04x}, revisión {}), {}..{} MHz", gen.nombre(), dispositivo, revision, equipo.mhz(equipo.min), equipo.mhz(equipo.max)));
+    let equipo = Equipo::nuevo(generacion, ip, boton, dispositivo, revision)?;
+    diario.anotar(format!("NPU {} ({:04x}, revisión {}), {}..{} MHz", generacion.nombre(), dispositivo, revision, equipo.mhz(equipo.min), equipo.mhz(equipo.max)));
 
     // La 37xx alcanza 38 bits de bus y las demás 42. A `Dma` se le piden 40 para
     // no obligar a la memoria a ser contigua y baja; las tablas comprueban lo real.
-    let bits = if gen == Gen::V37 { 38 } else { 42 };
+    let bits = if generacion == Gen::V37 { 38 } else { 42 };
     let dma = Dma::nuevo(&aparato, 40.max(bits))?;
     let vectores = Vectores::pedir(&aparato, &avisos, AVISO_IRQ, 1, 1)?;
     diario.anotar(format!("interrupciones por {}", vectores.nombre()));
 
-    let rangos = memoria::rangos(gen);
-    let (archivo, bytes) = firmware.primero(&fw::nombres(gen))?;
+    let rangos = memoria::rangos(generacion);
+    let (archivo, bytes) = firmware.primero(&fw::nombres(generacion))?;
     let imagen = Imagen::leer(bytes, &rangos).map_err(|f| f.en(archivo))?;
     diario.anotar(format!("firmware {}: {}", archivo, imagen.version));
 
@@ -327,7 +327,7 @@ impl Npu {
             bus: 0,
             reloj_de_medida: e.reloj_de_medida(),
             rangos: self.rangos,
-            gen: e.gen,
+            generacion: e.generacion,
             ipc: (self.ipc.entrada_npu, ipc::AREA as u64),
             shave: self.global.shave.as_ref().map_or(0, |b| b.direccion),
             revision: u32::from(e.revision),
@@ -864,8 +864,8 @@ impl Npu {
         let usados: u64 = self.contextos.values().flat_map(|c| c.buferes.values()).map(Bufer::bytes).sum();
         let total = self.rangos.general.bytes;
         InfoAcelerador {
-            nombre: format!("NPU de Intel {}", self.equipo.gen.nombre()),
-            arquitectura: format!("intel-npu-{}", self.equipo.gen.nombre()),
+            nombre: format!("NPU de Intel {}", self.equipo.generacion.nombre()),
+            arquitectura: format!("intel-npu-{}", self.equipo.generacion.nombre()),
             firmware: self.imagen.version.clone(),
             memoria_total: total,
             memoria_libre: total.saturating_sub(usados),
@@ -901,7 +901,7 @@ impl Comun for Npu {
         };
         format!(
             "NPU de Intel {} ({:04x}, revisión {}), versión de IP {:#010x}\nfirmware {} ({})\n{}; {}..{} MHz\n{} contextos, {} trabajos en curso, {} hechos, {} fallidos",
-            self.equipo.gen.nombre(),
+            self.equipo.generacion.nombre(),
             self.equipo.dispositivo,
             self.equipo.revision,
             self.equipo.version(),
@@ -969,7 +969,7 @@ impl ControladorPlataforma for Npu {
         vec![Parte {
             id: PARTE,
             clase: Clase::Acelerador,
-            nombre: format!("NPU de Intel {}", self.equipo.gen.nombre()),
+            nombre: format!("NPU de Intel {}", self.equipo.generacion.nombre()),
             ruta: String::new(),
         }]
     }

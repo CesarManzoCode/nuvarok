@@ -58,8 +58,8 @@ pub struct Rangos {
     pub alta: Rango,
 }
 
-pub fn rangos(gen: Gen) -> Rangos {
-    if gen == Gen::V37 {
+pub fn rangos(generacion: Gen) -> Rangos {
+    if generacion == Gen::V37 {
         Rangos {
             firmware: Rango::de(0x8480_0000, 64 * MB),
             global: Rango::de(0x9000_0000, 256 * MB),
