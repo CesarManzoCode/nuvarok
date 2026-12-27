@@ -209,6 +209,12 @@ impl Shell {
                 b.conectar(a.direccion).map_err(falla)?;
                 self.linea(es, &format!("conectando con {}…", presentacion::nombre(&a)));
             }
+            ["contestar", que] => b.perfil("audio", self.elegido(&b, que)?.direccion, b"contestar").map(drop).map_err(falla)?,
+            ["colgar", que] => b.perfil("audio", self.elegido(&b, que)?.direccion, b"colgar").map(drop).map_err(falla)?,
+            ["marcar", que, numero] => {
+                let pedido = format!("marcar {numero}");
+                b.perfil("audio", self.elegido(&b, que)?.direccion, pedido.as_bytes()).map(drop).map_err(falla)?;
+            }
             ["desconectar", que] => b.desconectar(self.elegido(&b, que)?.direccion).map_err(falla)?,
             ["olvidar", que] => b.olvidar(self.elegido(&b, que)?.direccion).map_err(falla)?,
             ["confiar", que] => b.confiar(self.elegido(&b, que)?.direccion, true).map_err(falla)?,

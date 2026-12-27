@@ -1,8 +1,10 @@
-//! Lo que manda un teléfono suena en la salida de la máquina. Un hilo aparte es
-//! el único que llama al servicio `sonido`: el hilo del servicio no puede
-//! esperarlo, porque `sonido` a su vez le pide cosas (el módulo de la tarjeta).
+//! Lo que manda un teléfono suena en la salida de la máquina, y en una llamada
+//! el micrófono va hacia él. Son dos hilos aparte, los únicos que llaman al
+//! servicio `sonido`: el hilo del servicio no puede esperarlo, porque `sonido`
+//! a su vez le pide cosas (el módulo de la tarjeta).
 
 use alloc::boxed::Box;
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -17,8 +19,14 @@ const PILA: usize = 256 * 1024;
 const OCIOSO: Duracion = Duracion::desde_s(2);
 const ESPERA_ESCRITURA: Duracion = Duracion::desde_ms(500);
 
+/// Cada cuánto se lee del micrófono.
+const PASO_MICROFONO: Duracion = Duracion::desde_ms(10);
+
 pub struct Oyente {
     canal: Canal,
+    microfono: Canal,
+    /// La frecuencia a la que se está grabando.
+    grabando: Option<u32>,
 }
 
 fn leer(datos: &[u8]) -> Option<(FormatoPcm, &[u8])> {
@@ -67,12 +75,58 @@ fn correr(sonido: Canal, entrada: Canal) -> i64 {
     }
 }
 
+/// `[frecuencia u32]` empieza a grabar; vacío, deja de hacerlo. De vuelta va el
+/// PCM de 16 bits mono.
+fn grabar(sonido: Canal, ordenes: Canal) -> i64 {
+    let cliente = Cliente::nuevo(sonido);
+    let frecuencia = |d: &[u8]| d.first_chunk::<4>().map(|b| u32::from_le_bytes(*b));
+    loop {
+        let Ok(m) = ordenes.esperar_mensaje(PLAZO_INFINITO) else { return 0 };
+        let Some(f) = frecuencia(&m.datos) else { continue };
+        let captura = match cliente.abrir_captura(PREDETERMINADA, FormatoPcm { frecuencia: f, bits: 16, canales: 1 }) {
+            Ok(c) => c,
+            Err(e) => {
+                nv::eprintln!("bluetooth: no hay micrófono para el teléfono: {}", e);
+                continue;
+            }
+        };
+        loop {
+            match ordenes.leer() {
+                Ok(m) if frecuencia(&m.datos) != Some(f) => break,
+                Ok(_) | Err(nv::Error::DebeEsperar) => {}
+                Err(_) => return 0,
+            }
+            match captura.leer() {
+                // Si el servicio va atrasado, se pierde.
+                Ok(l) if !l.muestras.is_empty() => drop(ordenes.escribir(&l.muestras)),
+                Ok(_) => {}
+                Err(e) => {
+                    nv::eprintln!("bluetooth: se cortó el micrófono: {}", e);
+                    break;
+                }
+            }
+            nv::hilo::dormir(PASO_MICROFONO);
+        }
+        let _ = captura.cerrar();
+    }
+}
+
+fn hilo(nombre: &str, sonido: Canal, cuerpo: fn(Canal, Canal) -> i64) -> Result<Canal, String> {
+    let (nuestro, suyo) = Canal::crear().map_err(|e| String::from(e.nombre()))?;
+    let cierre = move || cuerpo(sonido, suyo);
+    nv::hilo::crear(nombre, PILA, Box::new(cierre)).map(drop).map_err(|e| String::from(e.nombre()))?;
+    Ok(nuestro)
+}
+
 impl Oyente {
     pub fn nuevo(sonido: Canal) -> Result<Oyente, String> {
-        let (nuestro, suyo) = Canal::crear().map_err(|e| String::from(e.nombre()))?;
-        let cuerpo = move || correr(sonido, suyo);
-        nv::hilo::crear("bluetooth audio", PILA, Box::new(cuerpo)).map(drop).map_err(|e| String::from(e.nombre()))?;
-        Ok(Oyente { canal: nuestro })
+        let cliente = Cliente::nuevo(sonido);
+        let otro = cliente.conectar().map_err(|e| format!("{e}"))?.en_canal();
+        Ok(Oyente {
+            canal: hilo("bluetooth audio", cliente.en_canal(), correr)?,
+            microfono: hilo("bluetooth microfono", otro, grabar)?,
+            grabando: None,
+        })
     }
 
     /// Sin esperar: si el hilo va atrasado, se pierde.
@@ -84,5 +138,26 @@ impl Oyente {
             v.extend_from_slice(&m.to_le_bytes());
         }
         let _ = self.canal.escribir(&v);
+    }
+
+    /// Lo grabado desde la última vez, empezando a grabar si hace falta.
+    pub fn grabado(&mut self, frecuencia: u32) -> Vec<i16> {
+        if self.grabando != Some(frecuencia) {
+            self.dejar_de_grabar();
+            if self.microfono.escribir(&frecuencia.to_le_bytes()).is_ok() {
+                self.grabando = Some(frecuencia);
+            }
+        }
+        let mut v = Vec::new();
+        while let Ok(m) = self.microfono.leer() {
+            v.extend(m.datos.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])));
+        }
+        v
+    }
+
+    pub fn dejar_de_grabar(&mut self) {
+        if self.grabando.take().is_some() {
+            let _ = self.microfono.escribir(&[]);
+        }
     }
 }
