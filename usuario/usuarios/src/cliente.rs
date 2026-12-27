@@ -26,7 +26,7 @@ use biblioteca::{Canal, Error};
 use crate::errores::ErrorUsuarios;
 use crate::modelo::{CambiosUsuario, NuevoUsuario, Politica, Sujeto};
 use crate::protocolo::{
-    CABECERA_RESPUESTA, Estadisticas, InfoGrupo, InfoSesion, InfoUsuario, escribir_cambios_usuario, escribir_nuevo_usuario,
+    CABECERA_RESPUESTA, EstadoHuella, PasoHuella, Estadisticas, InfoGrupo, InfoSesion, InfoUsuario, escribir_cambios_usuario, escribir_nuevo_usuario,
     contrasena, escribir_politica, escribir_sujeto, leer_politica, operacion, peticion,
 };
 
@@ -238,6 +238,76 @@ impl Cliente {
     pub fn yo(&self) -> R<InfoSesion> {
         let r = self.simple(operacion::YO, &[])?;
         Ok(InfoSesion::leer(&mut Lector::nuevo(&r.cuerpo))?)
+    }
+
+    // ---- Huella ----------------------------------------------------------
+
+    /// Empieza a registrar una huella propia; se sigue con `huella_estado`.
+    pub fn huella_inscribir(&self, nombre: &str, contrasena: &[u8]) -> R<()> {
+        let mut e = Escritor::nuevo();
+        e.texto(nombre);
+        e.trozo(contrasena);
+        e.texto(&self.origen);
+        self.simple(operacion::HUELLA_INSCRIBIR, &e.en_bytes())?;
+        Ok(())
+    }
+
+    /// Empieza a entrar con huella como `nombre`; se sigue con `huella_estado`.
+    pub fn huella_entrar(&self, nombre: &str) -> R<()> {
+        let mut e = Escritor::nuevo();
+        e.texto(nombre);
+        e.texto(&self.origen);
+        self.simple(operacion::HUELLA_ENTRAR, &e.en_bytes())?;
+        Ok(())
+    }
+
+    /// Cómo va la lectura; con `Entrado` viene además la entrada. Conviene
+    /// preguntar unas cuantas veces por segundo.
+    pub fn huella_estado(&self) -> R<(EstadoHuella, Option<Entrada>)> {
+        let mut r = self.simple(operacion::HUELLA_ESTADO, &[])?;
+        let mut l = Lector::nuevo(&r.cuerpo);
+        let estado = EstadoHuella::leer(&mut l)?;
+        if estado.paso != PasoHuella::Entrado {
+            return Ok((estado, None));
+        }
+        let info = InfoSesion::leer(&mut l)?;
+        let archivos = ClienteArchivos::nuevo(Cliente::una_manija(&mut r)?);
+        Ok((estado, Some(Entrada { info, archivos })))
+    }
+
+    pub fn huella_cancelar(&self) -> R<()> {
+        self.simple(operacion::HUELLA_CANCELAR, &[])?;
+        Ok(())
+    }
+
+    /// Si está permitido entrar con huella, y las registradas (número, nombre).
+    pub fn huella_listar(&self) -> R<(bool, Vec<(u32, String)>)> {
+        let r = self.simple(operacion::HUELLA_LISTAR, &[])?;
+        let mut l = Lector::nuevo(&r.cuerpo);
+        let activa = l.booleano()?;
+        let mut huellas = Vec::new();
+        for _ in 0..l.u32()? {
+            huellas.push((l.u32()?, l.cadena()?));
+        }
+        Ok((activa, huellas))
+    }
+
+    /// Borra una huella propia; el texto no vacío avisa que quedó en el lector.
+    pub fn huella_borrar(&self, id: u32) -> R<String> {
+        let mut e = Escritor::nuevo();
+        e.u32(id);
+        let r = self.simple(operacion::HUELLA_BORRAR, &e.en_bytes())?;
+        Ok(Lector::nuevo(&r.cuerpo).cadena()?)
+    }
+
+    /// Permite o no entrar con huella a la cuenta de la sesión.
+    pub fn huella_activar(&self, activa: bool, contrasena: &[u8]) -> R<()> {
+        let mut e = Escritor::nuevo();
+        e.booleano(activa);
+        e.trozo(contrasena);
+        e.texto(&self.origen);
+        self.simple(operacion::HUELLA_ACTIVAR, &e.en_bytes())?;
+        Ok(())
     }
 
     // ---- Derechos y testigos --------------------------------------------

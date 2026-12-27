@@ -45,6 +45,8 @@ pub const NOMBRE_CANAL: &str = "usuarios";
 /// Nombre de la conexión con todos los permisos del servicio `archivos` en el
 /// mensaje inicial (`papel::CANAL`).
 pub const NOMBRE_ARCHIVOS: &str = "archivos";
+/// Nombre de la conexión con la familia `plataforma`; puede faltar.
+pub const NOMBRE_PLATAFORMA: &str = "plataforma";
 
 /// Bytes de la cabecera de toda respuesta.
 pub const CABECERA_RESPUESTA: usize = 16;
@@ -116,6 +118,22 @@ pub mod operacion {
     pub const POLITICA: u32 = 34;
     pub const CONFIGURAR_POLITICA: u32 = 35;
     pub const ESTADISTICAS: u32 = 36;
+    // Huella. Los seis primeros son seguidos: el servicio los toma como rango.
+    /// Registrar una huella propia: `nombre`, `contraseña`, [`origen`].
+    pub const HUELLA_INSCRIBIR: u32 = 40;
+    /// Cómo va la lectura de esta conexión → `EstadoHuella`; si dice
+    /// `Entrado`, además `InfoSesion` y la conexión con `archivos`.
+    pub const HUELLA_ESTADO: u32 = 41;
+    /// Las propias → `activa`, y número y nombre de cada una.
+    pub const HUELLA_LISTAR: u32 = 42;
+    /// `número` → aviso (vacío si salió también del lector).
+    pub const HUELLA_BORRAR: u32 = 43;
+    /// Permitir o no entrar con huella: `activa`, `contraseña`, [`origen`].
+    pub const HUELLA_ACTIVAR: u32 = 44;
+    /// Sin sesión: `nombre`, [`origen`]; se sigue con `HUELLA_ESTADO`.
+    pub const HUELLA_ENTRAR: u32 = 45;
+    /// Abandonar la lectura de esta conexión.
+    pub const HUELLA_CANCELAR: u32 = 46;
 }
 
 /// Opciones al final del cuerpo de `CAMBIAR_CONTRASENA`,
@@ -203,6 +221,63 @@ pub struct Estadisticas {
     pub revocaciones_fallidas: u64,
     /// Pares (cuenta, origen) con intentos fallidos anotados ahora mismo.
     pub origenes_anotados: u64,
+}
+
+/// En qué va una lectura de huella.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PasoHuella {
+    /// El lector se está preparando.
+    #[default]
+    Esperando,
+    PonerDedo,
+    QuitarDedo,
+    /// La toma no sirvió (`texto` dice qué hacer).
+    Repetir,
+    /// Terminó: la huella quedó registrada.
+    Inscrita,
+    /// El dedo coincide y falta abrir la sesión.
+    Coincide,
+    /// Terminó: la conexión ya tiene la sesión.
+    Entrado,
+    /// Terminó sin coincidir.
+    NoCoincide,
+    /// Terminó mal (`texto` dice por qué).
+    Fallo,
+}
+
+const PASOS: [PasoHuella; 9] = [
+    PasoHuella::Esperando,
+    PasoHuella::PonerDedo,
+    PasoHuella::QuitarDedo,
+    PasoHuella::Repetir,
+    PasoHuella::Inscrita,
+    PasoHuella::Coincide,
+    PasoHuella::Entrado,
+    PasoHuella::NoCoincide,
+    PasoHuella::Fallo,
+];
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EstadoHuella {
+    pub paso: PasoHuella,
+    /// Tomas hechas de las que pide el registro.
+    pub hechas: u16,
+    pub total: u16,
+    pub texto: String,
+}
+
+impl EstadoHuella {
+    pub fn escribir(&self, e: &mut Escritor) {
+        e.u8(self.paso as u8);
+        e.u16(self.hechas);
+        e.u16(self.total);
+        e.texto(&self.texto);
+    }
+
+    pub fn leer(l: &mut Lector<'_>) -> Result<EstadoHuella, Error> {
+        let paso = *PASOS.get(usize::from(l.u8()?)).ok_or(Error::FormatoInvalido)?;
+        Ok(EstadoHuella { paso, hechas: l.u16()?, total: l.u16()?, texto: l.cadena()? })
+    }
 }
 
 // ---------------------------------------------------------------------------
