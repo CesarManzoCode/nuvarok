@@ -4,7 +4,7 @@
 //! va en `uvd`, numera todo distinto.
 //!
 //! Codifica cuadros progresivos I y P con una referencia, H.264 (Main), H.265
-//! (Main y Main 10) y, en VCN 4, AV1 (Main de 8 y 10 bits), sin
+//! (Main y Main 10) y, desde VCN 4, AV1 (Main de 8 y 10 bits), sin
 //! pre-codificación ni mapas de calidad.
 
 use alloc::vec::Vec;
@@ -189,14 +189,26 @@ impl Ajustes {
 
     fn imagenes(&self) -> u64 {
         let (_, luz, color) = self.reconstruida();
-        let (antes, junto) = if self.av1 { (INTERMEDIO_AV1, PROBABILIDADES_DE_CUADRO + CDEF_DE_CUADRO) } else { (0, 0) };
-        antes + u64::from(RECONSTRUIDAS) * (luz + color + junto)
+        let antes = if self.av1 { INTERMEDIO_AV1 } else { 0 };
+        antes + u64::from(RECONSTRUIDAS) * (luz + color + self.junto_a_la_imagen())
+    }
+
+    /// Lo que va detrás de cada reconstruida AV1; desde VCN 5 va con sus
+    /// anotaciones.
+    fn junto_a_la_imagen(&self) -> u64 {
+        if self.av1 && !self.desde(Generacion::V5) { PROBABILIDADES_DE_CUADRO + CDEF_DE_CUADRO } else { 0 }
+    }
+
+    /// Lo que anota VCN 5 por cada reconstruida.
+    fn anotaciones_por_imagen(&self) -> u64 {
+        if self.av1 { ANOTACIONES + PROBABILIDADES_DE_CUADRO + CDEF_DE_CUADRO } else { ANOTACIONES }
     }
 
     /// Lo que ocupan las imágenes reconstruidas de una sesión; en VCN 5, con
     /// sus anotaciones detrás.
     pub fn referencias(&self) -> u64 {
-        let anotaciones = if self.desde(Generacion::V5) { u64::from(RECONSTRUIDAS) * ANOTACIONES } else { 0 };
+        let anotaciones =
+            if self.desde(Generacion::V5) { u64::from(RECONSTRUIDAS) * self.anotaciones_por_imagen() } else { 0 };
         self.imagenes() + anotaciones
     }
 
@@ -486,7 +498,7 @@ fn contexto(o: &mut Ordenes, a: &Ajustes, m: &Memoria) {
     v.resize(primera + HUECOS * por_imagen, 0);
     // En AV1 el contexto intermedio va primero, en el desplazamiento cero que
     // ya dice la última palabra.
-    let (antes, junto) = if a.av1 { (INTERMEDIO_AV1, PROBABILIDADES_DE_CUADRO + CDEF_DE_CUADRO) } else { (0, 0) };
+    let (antes, junto) = (if a.av1 { INTERMEDIO_AV1 } else { 0 }, a.junto_a_la_imagen());
     for i in 0..RECONSTRUIDAS as usize {
         let desde = antes + i as u64 * (luz + color + junto);
         v[primera + i * por_imagen] = desde as u32;
@@ -523,18 +535,25 @@ fn contexto5(o: &mut Ordenes, a: &Ajustes, m: &Memoria) {
     // Las de la pre-codificación, que no se usa, van igual que un hueco.
     for i in 0..(HUECOS * 2) as u64 {
         let usada = i < u64::from(RECONSTRUIDAS);
-        let [na, nb] = direccion(anotaciones + if usada { i * ANOTACIONES } else { 0 });
-        // Sin colocalizados: no hay cuadros B.
-        let colocalizados = if usada && !a.h265 { NINGUNO } else { 0 };
-        v.extend([alta, baja, paso, alta, baja, paso / 2, alta, baja, 0, BALDOSAS5, na, nb, colocalizados, 0, 0]);
+        let [na, nb] = direccion(anotaciones + if usada { i * a.anotaciones_por_imagen() } else { 0 });
+        // Lo propio de la norma dentro de las anotaciones: en H.264 los
+        // colocalizados (no hay, sin cuadros B) y en AV1 dónde van sus
+        // probabilidades y su CDEF.
+        let (uno, otro) = match (usada, a.av1, a.h265) {
+            (true, true, _) => (ANOTACIONES as u32, (ANOTACIONES + PROBABILIDADES_DE_CUADRO) as u32),
+            (true, false, false) => (NINGUNO, 0),
+            _ => (0, 0),
+        };
+        v.extend([alta, baja, paso, alta, baja, paso / 2, alta, baja, 0, BALDOSAS5, na, nb, uno, otro, 0]);
     }
     // Pasos de la pre-codificación, su entrada en RGB y lo de AV1.
     v.resize(v.len() + 6, 0);
     o.paquete(0x11, &v);
 
     let mut d = alloc::vec![0; HUECOS * 3 * 2];
+    let antes = if a.av1 { INTERMEDIO_AV1 } else { 0 };
     for i in 0..RECONSTRUIDAS as usize {
-        let desde = i as u64 * (luz + color);
+        let desde = antes + i as u64 * (luz + color);
         d[i * 3] = desde as u32;
         d[i * 3 + 1] = (desde + luz) as u32;
     }

@@ -141,16 +141,28 @@ impl Codificador {
         if generacion == Generacion::Uvd7 && (!h265 || diez) {
             return Err(Falla::nueva("video: UVD 7 solo codifica H.265 de 8 bits"));
         }
-        let minimo = if h265 { 130 } else { 128 };
+        let v5 = generacion == Generacion::V5;
+        let minimo = match (av1, h265) {
+            (true, _) if v5 => 320,
+            (false, true) if v5 => 384,
+            (false, true) => 130,
+            _ => 128,
+        };
         if ancho < minimo || alto < 128 || ancho > ANCHO_MAXIMO || alto > ALTO_MAXIMO || ancho % 2 != 0 || alto % 2 != 0 {
             return Err(Falla::nueva(format!(
                 "video: no se codifica {ancho}×{alto}: lados pares, de {minimo}×128 a {ANCHO_MAXIMO}×{ALTO_MAXIMO}"
             )));
         }
-        let lado = if h265 || av1 { 64 } else { 16 };
-        let (ancho_codificado, mut alto_codificado) = (ancho.next_multiple_of(lado), alto.next_multiple_of(16));
-        // En AV1 el firmware no admite rellenar 8 filas (1080): se le pide 1082.
-        if av1 && alto % 16 == 8 {
+        // A qué múltiplos se codifica: AV1 de VCN 4 va de 64×16 y el de VCN 5
+        // de 8×2.
+        let (por_ancho, por_alto) = match (av1, h265) {
+            (true, _) if v5 => (8, 2),
+            (true, _) | (false, true) => (64, 16),
+            _ => (16, 16),
+        };
+        let (ancho_codificado, mut alto_codificado) = (ancho.next_multiple_of(por_ancho), alto.next_multiple_of(por_alto));
+        // El AV1 de VCN 4 no admite rellenar 8 filas (1080): se le pide 1082.
+        if av1 && !v5 && alto % 16 == 8 {
             alto_codificado = alto + 2;
         }
         let ajustes = Ajustes {
