@@ -201,7 +201,7 @@ impl Servicio {
                         .map(|()| Some(String::new())),
                     _ => Err(Error::TipoIncorrecto),
                 },
-                Some((n @ (operacion::PERIFERICOS | operacion::ABRIR | operacion::SUSCRIBIR), texto)) => {
+                Some((n @ (operacion::PERIFERICOS | operacion::ABRIR | operacion::SUSCRIBIR | operacion::CANCELAR), texto)) => {
                     let canal = match p.manijas.pop() {
                         Some(m) if m.tipo == Some(TipoObjeto::Canal) => Some(Canal::desde_manija(m.manija)),
                         _ => None,

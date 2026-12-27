@@ -27,6 +27,9 @@ pub mod operacion {
     pub const ABRIR: u32 = 5;
     /// Avisar por el canal adjunto cada periférico que aparece o se va.
     pub const SUSCRIBIR: u32 = 6;
+    /// Cancelar lo que hace la llave FIDO que dice el texto. Va por otra conexión
+    /// que la del intercambio, y la pueden pedir las limitadas a `fido`.
+    pub const CANCELAR: u32 = 7;
 }
 
 /// Bytes de texto de una respuesta como mucho.

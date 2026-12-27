@@ -333,6 +333,20 @@ impl Familia {
         format!("negados: {}", if self.negados.is_empty() { String::from("ninguno") } else { self.negados.join(", ") })
     }
 
+    /// Manda CANCEL a la llave `nombre`, si quien lo pide puede con ella.
+    fn cancelar(&self, nombre: &str, limite: Option<&[Clase]>) -> Result<(), (Error, String)> {
+        let Some(p) = self.publicadas.iter().find(|p| p.nombre == nombre) else {
+            return Err((Error::NoEncontrado, format!("no hay un periférico «{}»", nombre)));
+        };
+        if !permite(limite, p.funcion.clase()) || self.negada(p) {
+            return Err((Error::SinDerechos, format!("«{}» está negado para quien lo pide", nombre)));
+        }
+        match &p.funcion {
+            Funcion::Fido(f) => f.cancelar().map_err(|f| (f.error(), f.texto)),
+            _ => Err((Error::NoSoportado, String::from("solo se cancela lo que hace una llave FIDO"))),
+        }
+    }
+
     fn controlador_de(&self, nombre: &str) -> Option<&EnMarcha> {
         let id = self.publicadas.iter().find(|p| p.nombre == nombre)?.id;
         self.en_marcha.iter().find(|m| m.id == id)
@@ -438,12 +452,9 @@ impl Hospedada for Familia {
             "" | "lista" => self.describir(),
             "negar" => self.negar(resto, true),
             "permitir" => self.negar(resto, false),
-            "cancelar" => match self.publicadas.iter().find(|p| p.nombre == resto).map(|p| &p.funcion) {
-                Some(Funcion::Fido(f)) => match f.cancelar() {
-                    Ok(()) => String::from("cancelado"),
-                    Err(f) => format!("error: {}", f),
-                },
-                _ => String::from("solo se cancela lo que hace una llave FIDO"),
+            "cancelar" => match self.cancelar(resto, None) {
+                Ok(()) => String::from("cancelado"),
+                Err((_, texto)) => format!("error: {}", texto),
             },
             "diario" => match self.controlador_de(resto) {
                 Some(m) => m.controlador.diario().join("\n"),
@@ -474,6 +485,10 @@ impl Hospedada for Familia {
                 self.suscriptores.push(Suscriptor { canal, limite: limite.map(<[Clase]>::to_vec) });
                 responder.dar("");
             }
+            (operacion::CANCELAR, _) => match self.cancelar(texto, limite) {
+                Ok(()) => responder.dar(""),
+                Err((e, texto)) => responder.fallar(e, &texto),
+            },
             (_, canal) => return Some((canal, responder)),
         }
         None

@@ -16,10 +16,11 @@ use controlador::familias::periferico::{
     PuertoParalelo, PuertoSerial, Rs485, Suelto, ValorSuelto,
 };
 use controlador::remoto::{EN_LINEA, Enlace, Escritor, PLAZO_CORTO_MS};
-use controlador::{Con, Fallo};
+use controlador::Fallo;
 use nv::tiempo::monotonico;
 
 use super::codigo::*;
+use crate::protocolo::operacion;
 
 /// Lo que dura cada tramo de una espera.
 const TRAMO_MS: u32 = 100;
@@ -384,7 +385,7 @@ impl LlaveFido for FidoRemoto {
     }
 
     fn cancelar(&self) -> Result<(), Fallo> {
-        self.aparte.orden(&alloc::format!("periferico cancelar {}", self.nombre)).map(drop).con("periferico cancelar")
+        self.aparte.pedir(operacion::CANCELAR, &self.nombre, &[]).map(drop)
     }
 
     fn avisar_estado(&self, avisos: &Avisos, numero: u32) -> Result<(), Fallo> {
