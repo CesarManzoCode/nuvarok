@@ -66,7 +66,9 @@ pub struct AnilloFw {
 
 /// Pide la versión de HTT del firmware.
 pub fn pedir_version() -> Vec<u8> {
-    Armado::nuevo().u32(0).0
+    let mut a = Armado::nuevo();
+    a.u32(0);
+    a.0
 }
 
 pub fn anillo(a: &AnilloFw) -> Vec<u8> {
@@ -84,8 +86,8 @@ pub fn anillo(a: &AnilloFw) -> Vec<u8> {
     }
     let lote = a.lote.saturating_mul(palabras).min(0x7fff);
     let (msi, dato) = a.msi.unwrap_or((0, 0));
-    Armado::nuevo()
-        .u32(0xb | (pdev & 0xff) << 8 | a.clase.numero() << 16 | (a.via as u32) << 24)
+    let mut m = Armado::nuevo();
+    m.u32(0xb | (pdev & 0xff) << 8 | a.clase.numero() << 16 | (a.via as u32) << 24)
         .u64(a.base)
         .u32(ancho)
         .u64(a.cabeza)
@@ -93,8 +95,8 @@ pub fn anillo(a: &AnilloFw) -> Vec<u8> {
         .u64(msi)
         .u32(dato)
         .u32(lote | (a.espera_us >> 3).min(0xffff) << 16)
-        .u32(a.umbral_bajo.saturating_mul(palabras) & 0xffff)
-        .0
+        .u32(a.umbral_bajo.saturating_mul(palabras) & 0xffff);
+    m.0
 }
 
 /// Lo que el firmware le cuenta al equipo.

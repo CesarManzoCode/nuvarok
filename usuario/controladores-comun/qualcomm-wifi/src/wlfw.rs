@@ -77,6 +77,8 @@ pub struct Objetivo {
     pub fw_version: u32,
     pub fw_texto: String,
     pub phys: u32,
+    /// La calibración está en la EEPROM del equipo.
+    pub eeprom: bool,
 }
 
 pub struct Wlfw {
@@ -220,6 +222,7 @@ impl Wlfw {
         self.objetivo.familia = chip.map_or(0, |v| o32(v, 4));
         self.objetivo.placa_id = m.u32(0x11).unwrap_or(0xff);
         self.objetivo.soc_id = m.u32(0x12).unwrap_or(0);
+        self.objetivo.eeprom = m.u32(0x19).unwrap_or(0) != 0;
         if let Some(v) = m.campo(0x13).filter(|v| v.len() >= 4) {
             self.objetivo.fw_version = o32(v, 0);
         }
