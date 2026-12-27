@@ -335,7 +335,7 @@ impl<T: Transporte> Chip<T> {
 
 impl<T: Transporte> Comun for Chip<T> {
     fn describir(&self) -> String {
-        format!("MediaTek MT{:04x} ({})", self.t.chip().0, if self.t.es_usb() { "USB" } else { "PCIe" })
+        format!("MediaTek MT{:04x} ({})", self.t.chip().0, self.t.bus())
     }
 
     fn diario(&self) -> Vec<String> {

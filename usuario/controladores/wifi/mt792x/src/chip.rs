@@ -30,7 +30,6 @@ pub const ESTACIONES: u16 = 15;
 /// El aviso con el que el controlador se llama a sí mismo.
 const AVISO_SEGUIR: u32 = 3;
 /// Trozos en que se descarga el firmware.
-const TROZO: usize = 4096;
 /// Plazo de una tanda de búsqueda antes de darla por perdida.
 const PLAZO_BUSQUEDA_NS: i64 = 15_000_000_000;
 /// Arranques seguidos del firmware antes de dar el chip por perdido.
@@ -207,6 +206,7 @@ impl<T: Transporte> Chip<T> {
     /// Reinicia la radio, carga el firmware y deja el MAC configurado.
     pub fn arrancar(&mut self) -> Result<(), Fallo> {
         let (chip, rev) = self.t.chip();
+        let trozo = self.t.trozo();
         let Some((parche, ram)) = firmware_de(chip) else {
             return Err(Fallo::no_soportado(&format!("el MediaTek {:04x} (no es un MT7902, MT7920, MT7921, MT7922 ni MT7925)", chip)));
         };
@@ -214,10 +214,11 @@ impl<T: Transporte> Chip<T> {
         self.mcu.reiniciar();
         self.diario.anotar(format!("MT{:04x} revisión {:#04x}", chip, rev));
         let imagen = self.firmware.leer(parche)?;
-        let texto = self.mcu.cargar_parche(&mut self.t, parche, &imagen, TROZO).map_err(|f| f.en("cargar el parche"))?;
+        let texto = self.mcu.cargar_parche(&mut self.t, parche, &imagen, trozo).map_err(|f| f.en("cargar el parche"))?;
         self.diario.anotar(texto);
+        self.t.tras_parche()?;
         let imagen = self.firmware.leer(ram)?;
-        let texto = self.mcu.cargar_ram(&mut self.t, ram, &imagen, TROZO, false).map_err(|f| f.en("cargar el firmware"))?;
+        let texto = self.mcu.cargar_ram(&mut self.t, ram, &imagen, trozo, false).map_err(|f| f.en("cargar el firmware"))?;
         self.diario.anotar(texto);
         esperar(&mut self.t, "que el firmware arranque", 1_500_000, regs::CONN_ON_MISC, regs::MISC_FW_N9_RDY, regs::MISC_FW_N9_RDY)?;
         self.t.firmware_listo();
@@ -236,6 +237,8 @@ impl<T: Transporte> Chip<T> {
     /// Un dato de la lista de capacidades.
     fn capacidad(&mut self, tipo: u32, dato: &[u8]) {
         match tipo {
+            // Las páginas de envío (solo importan por SDIO).
+            0 => self.t.recursos(dato),
             // La MAC.
             7 => {
                 if let Some(m) = bytes::mac_en(dato, 0) {

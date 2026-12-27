@@ -145,6 +145,10 @@ pub const RSCR_RCPI_PARAM: u32 = 3 << 24;
 
 // --- Lo propio del MT7925 -----------------------------------------------------
 
+/// El estado de la carga del parche (se borra al reiniciar por SDIO).
+pub const CONN_STATUS: u32 = 0x7c05_3c10;
+pub const WIFI_PATCH_DL_STATE: u32 = 1 << 0;
+
 pub const HW_EMI_CTL: u32 = 0x1801_1100;
 pub const HW_EMI_SLPPROT_EN: u32 = 1 << 1;
 pub const RST_DRX_PTR: u32 = 0xd_4280;

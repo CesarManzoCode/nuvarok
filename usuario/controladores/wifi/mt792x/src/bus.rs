@@ -22,7 +22,21 @@ pub struct Llegada {
 }
 
 pub trait Transporte: Bus + Mensajero + Send + 'static {
+    /// El descriptor de envío es el largo (USB y SDIO).
     fn es_usb(&self) -> bool;
+    fn bus(&self) -> &'static str {
+        if self.es_usb() { "USB" } else { "PCIe" }
+    }
+    /// Los trozos en que se manda el firmware.
+    fn trozo(&self) -> usize {
+        4096
+    }
+    /// Entre cargar el parche y el firmware.
+    fn tras_parche(&mut self) -> Result<(), Fallo> {
+        Ok(())
+    }
+    /// Las páginas de envío que dice tener el firmware.
+    fn recursos(&mut self, _dato: &[u8]) {}
     /// Identificador y revisión del chip, leídos al abrirlo.
     fn chip(&self) -> (u16, u8);
     /// Reinicia la radio y deja listo el camino de órdenes y datos, antes de
