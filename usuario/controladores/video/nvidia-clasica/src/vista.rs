@@ -537,6 +537,9 @@ impl Vista {
             }
         };
         let salida = self.elegir_salida(s, c)?;
+        if modo.entrelazado && matches!(salida.tipo, TipoSalida::Dp | TipoSalida::Lvds) {
+            return Err(Fallo::no_soportado("los modos entrelazados por DisplayPort o por el panel"));
+        }
         if salida.cabezas & (1 << h) == 0 {
             return Err(argumento(format!("la cabeza {h} no sirve para el conector {id}")));
         }
@@ -1046,7 +1049,9 @@ impl Vista {
         let generacion = self.canales.generacion;
         let visible = || {
             let linea = motor::linea(s.regs, generacion, h);
+            // En entrelazado, cualquiera de los dos campos.
             linea > t.v_blanco_fin && linea <= t.v_blanco_inicio
+                || t.entrelazado && linea > t.v_blanco2_fin && linea <= t.v_blanco2_inicio
         };
         if !espera::hasta(100_000, visible) || !espera::hasta(100_000, || !visible()) {
             return Err(Fallo::plazo(&format!(

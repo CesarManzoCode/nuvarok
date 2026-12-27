@@ -29,6 +29,11 @@ pub struct Tiempos {
     pub v_blanco_fin: u32,
     pub h_blanco_inicio: u32,
     pub v_blanco_inicio: u32,
+    /// El blanqueo del segundo campo (entrelazado); en progresivo, 1 y 0.
+    pub v_blanco2_inicio: u32,
+    pub v_blanco2_fin: u32,
+    pub entrelazado: bool,
+    /// Tamaño de la imagen: del cuadro completo.
     pub ancho: u32,
     pub alto: u32,
     pub reloj_khz: u32,
@@ -38,9 +43,6 @@ pub struct Tiempos {
 
 impl Tiempos {
     pub fn de(modo: &Modo) -> Result<Tiempos, Fallo> {
-        if modo.entrelazado {
-            return Err(Fallo::no_soportado("los modos entrelazados"));
-        }
         let bien = modo.ancho > 0
             && modo.alto > 0
             && modo.reloj_khz > 0
@@ -55,17 +57,35 @@ impl Tiempos {
         if !bien {
             return Err(Fallo::nuevo(controlador::Causa::Argumento, format!("el modo {modo:?} no tiene sentido")));
         }
+        // Los campos verticales del hardware son de un campo; los del modo,
+        // del cuadro completo. En entrelazado el raster tiene dos campos y
+        // media línea más en cada uno.
+        let veces = if modo.entrelazado { 2 } else { 1 };
+        let (v_total, v_sinc_inicio, v_sinc_fin, v_activo) =
+            (modo.v_total / veces, modo.v_sinc_inicio / veces, modo.v_sinc_fin / veces, modo.alto / veces);
+        if v_sinc_fin <= v_sinc_inicio || v_total <= v_sinc_inicio || v_activo == 0 {
+            return Err(Fallo::nuevo(controlador::Causa::Argumento, format!("el modo {modo:?} no tiene sentido")));
+        }
         let h_blanco_fin = modo.h_total - modo.h_sinc_inicio - 1;
-        let v_blanco_fin = modo.v_total - modo.v_sinc_inicio - 1;
+        let v_blanco_fin = v_total - v_sinc_inicio - 1;
+        let (v_blanco2_inicio, v_blanco2_fin) = if modo.entrelazado {
+            let fin = v_total + v_blanco_fin;
+            (fin + v_activo, fin)
+        } else {
+            (1, 0)
+        };
         Ok(Tiempos {
             h_total: modo.h_total,
-            v_total: modo.v_total,
+            v_total: if modo.entrelazado { v_total * 2 + 1 } else { v_total },
             h_sinc_fin: modo.h_sinc_fin - modo.h_sinc_inicio - 1,
-            v_sinc_fin: modo.v_sinc_fin - modo.v_sinc_inicio - 1,
+            v_sinc_fin: v_sinc_fin - v_sinc_inicio - 1,
             h_blanco_fin,
             v_blanco_fin,
             h_blanco_inicio: h_blanco_fin + modo.ancho,
-            v_blanco_inicio: v_blanco_fin + modo.alto,
+            v_blanco_inicio: v_blanco_fin + v_activo,
+            v_blanco2_inicio,
+            v_blanco2_fin,
+            entrelazado: modo.entrelazado,
             ancho: modo.ancho,
             alto: modo.alto,
             reloj_khz: modo.reloj_khz,
@@ -257,6 +277,9 @@ impl Canales {
             t.h_blanco_inicio | t.v_blanco_inicio << 16,
         ];
         let tamano = t.ancho | t.alto << 16;
+        // El segundo blanqueo (`VERT_BLANK2`) y la estructura del cuadro.
+        let blanco2 = t.v_blanco2_inicio | t.v_blanco2_fin << 16;
+        let entrelazado = u32::from(t.entrelazado);
         let core = &mut self.nucleo;
         match self.generacion {
             Generacion::NvDisplay => {
@@ -269,7 +292,7 @@ impl Canales {
                 let salida = u32::from(t.h_negativo) << 2 | u32::from(t.v_negativo) << 3 | profundidad << 4;
                 // Saturación 1.0, rango completo.
                 core.metodo(regs, 0x2000 + base, &[0x400 << 4, salida])?;
-                core.metodo(regs, 0x2008 + base, &[0, hz])?;
+                core.metodo(regs, 0x2008 + base, &[entrelazado, hz])?;
                 core.metodo(regs, 0x2018 + base, &[0])?;
                 core.metodo(regs, 0x2028 + base, &[hz])?;
                 // Puntero de 256, tabla de 1025, ampliación permitida.
@@ -278,7 +301,7 @@ impl Canales {
                 core.metodo(regs, 0x2048 + base, &[0])?;
                 core.metodo(regs, 0x2058 + base, &[tamano])?;
                 core.metodo(regs, 0x2064 + base, &raster)?;
-                core.metodo(regs, 0x2074 + base, &[1])?;
+                core.metodo(regs, 0x2074 + base, &[blanco2])?;
             }
             _ => {
                 let base = u32::from(h) * 0x300;
@@ -288,8 +311,8 @@ impl Canales {
                     _ => 5,
                 };
                 let salida = u32::from(t.h_negativo) << 3 | u32::from(t.v_negativo) << 4 | profundidad << 6;
-                core.metodo(regs, 0x404 + base, &[salida, 0x31ec_6000 | u32::from(h) << 25])?;
-                core.metodo(regs, 0x410 + base, &[0, raster[0], raster[1], raster[2], raster[3], 1])?;
+                core.metodo(regs, 0x404 + base, &[salida, 0x31ec_6000 | u32::from(h) << 25 | entrelazado])?;
+                core.metodo(regs, 0x410 + base, &[0, raster[0], raster[1], raster[2], raster[3], blanco2])?;
                 core.metodo(regs, 0x42c + base, &[0])?;
                 // Reloj pedido, «a medida» (modo 2) y su tope.
                 core.metodo(regs, 0x450 + base, &[hz, 2 << 20, hz])?;
