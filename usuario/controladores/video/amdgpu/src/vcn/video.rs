@@ -330,7 +330,9 @@ impl Video {
         }
         let Some(v) = self.en_vuelo.take() else { return };
         let mut fallo = (!terminado).then(|| {
-            let f = Falla::nueva(format!("video: el cuadro no terminó a tiempo: {}", self.motor.estado(regs)));
+            let vce = v.codificador.and_then(|id| self.del_vce(id)).map(|e| e.estado(regs));
+            let estado = vce.unwrap_or_else(|| self.motor.estado(regs));
+            let f = Falla::nueva(format!("video: el cuadro no terminó a tiempo: {estado}"));
             self.reiniciar(regs, f)
         });
         if let Some(id) = v.codificador.filter(|_| terminado)
