@@ -14,7 +14,7 @@ use controlador::familias::wifi::{
 };
 use controlador::modulo::Diario;
 use controlador::pci::{Coherente, Dma, Vectores, dma};
-use controlador::{Causa, Fallo, Firmware, espera};
+use controlador::{Causa, Con, Fallo, Firmware, espera};
 use qualcomm_wifi::archivos;
 use qualcomm_wifi::ce_srng::{Forma as FormaCe, Tubo};
 use qualcomm_wifi::htc::{Htc, SERVICIO_HTT, SERVICIO_WMI_CONTROL};
@@ -201,7 +201,8 @@ impl Ath11k {
         diario: Diario,
     ) -> Result<Ath11k, Fallo> {
         let msi = pci::aviso_msi(&aparato)?;
-        let dma = Dma::nuevo(&aparato, 36)?;
+        // El firmware y los anillos viven en los primeros 4 GiB.
+        let dma = Dma::nuevo(&aparato, 32)?;
         let punteros = Punteros::nuevos(&dma)?;
         let mut a = Ath11k {
             aparato,
@@ -319,6 +320,7 @@ impl Ath11k {
         self.punteros.poner_cero();
         pci::reiniciar(&mut self.v, self.chip, true)?;
         pci::sin_ahorro(&self.aparato)?;
+        self.aparato.bus_maestro(true).con("bus maestro")?;
         let (canales_max, elementos, espera_ms) = self.chip.mhi;
         let mut mhi = Mhi::nuevo(&self.dma, FormaMhi { canales_max, elementos, espera_ms })?;
         let encendido = mhi.encender(&mut self.v, &self.dma, &amss);
@@ -561,6 +563,7 @@ impl Ath11k {
         // El reinicio global corta toda escritura del chip: después se puede
         // devolver su memoria.
         let r = pci::reiniciar(&mut self.v, self.chip, false);
+        let r = r.and(self.aparato.bus_maestro(false).con("apagar el bus maestro"));
         self.en_marcha = false;
         self.mhi = None;
         self.dp = None;

@@ -159,6 +159,9 @@ pub static CHIP_QCA6390: Chip = Chip {
 
 pub static CHIP_WCN6855_20: Chip = Chip { carpeta: "ath11k/WCN6855/hw2.0", ..wcn6855("WCN6855 hw2.0") };
 pub static CHIP_WCN6855_21: Chip = Chip { carpeta: "ath11k/WCN6855/hw2.1", ..wcn6855("WCN6855 hw2.1") };
+/// Los mismos WCN6855 hw2.1 con su propio firmware.
+pub static CHIP_QCA2066: Chip = Chip { carpeta: "ath11k/QCA2066/hw2.1", ..wcn6855("QCA2066 hw2.1") };
+pub static CHIP_QCA6698AQ: Chip = Chip { carpeta: "ath11k/QCA6698AQ/hw2.1", ..wcn6855("QCA6698AQ hw2.1") };
 
 const fn wcn6855(nombre: &'static str) -> Chip {
     Chip {
