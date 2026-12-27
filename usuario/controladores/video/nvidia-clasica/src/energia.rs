@@ -1,10 +1,9 @@
 //! Temperatura, ventilador y relojes, y poner en marcha una placa que no
 //! arrancó (tras dormir o en una secundaria). Registros y formatos: I-091.
 //!
-//! El ventilador queda como lo manejan la placa y su firmware; el módulo solo
-//! lo pone al máximo si la GPU pasa de la temperatura de peligro. Los relojes
-//! no se cambian: en Kepler y Maxwell 1 hace falta el entrenamiento de la
-//! memoria; desde Maxwell 2 solo el firmware firmado puede.
+//! El ventilador sigue la curva que el VBIOS describe, si la describe; y pasada
+//! la temperatura de peligro va al máximo. Los relojes se cambian en
+//! `relojes`.
 
 use alloc::format;
 use alloc::string::String;
@@ -110,39 +109,166 @@ impl Ventilador {
     }
 }
 
+/// La curva del ventilador que describe el VBIOS: porcentajes de ciclo y
+/// grados.
+#[derive(Clone, Debug)]
+pub struct Curva {
+    minimo: u32,
+    maximo: u32,
+    /// Entre estas dos el ciclo va en línea recta del mínimo al máximo.
+    desde: i32,
+    hasta: i32,
+    /// Si la tabla va por escalones: grados, histéresis y ciclo.
+    escalones: Vec<(i32, i32, u32)>,
+}
+
+/// El puntero que la tabla BIT «P» tiene en `d`.
+fn puntero(bios: &Bios, version: u8, d: usize) -> Option<usize> {
+    let p = bios.bit(b'P').filter(|p| p.version == version && p.largo >= d + 4)?;
+    let t = bios.r32(p.datos + d) as usize;
+    (t != 0 && t < bios.largo().saturating_mul(2)).then_some(t)
+}
+
+impl Curva {
+    /// La tabla de ventiladores (BIT «P» + 0x58) o, si no la hay, la térmica.
+    pub fn de(bios: &Bios) -> Option<Curva> {
+        let mut c = Curva { minimo: 0, maximo: 100, desde: 40, hasta: 85, escalones: Vec::new() };
+        let propia = puntero(bios, 2, 0x58).filter(|&t| bios.r8(t) == 0x10 && bios.r8(t + 3) > 0);
+        if let Some(t) = propia {
+            let e = t + usize::from(bios.r8(t + 1));
+            (c.minimo, c.maximo) = (u32::from(bios.r8(e + 2)), u32::from(bios.r8(e + 3)));
+        } else {
+            let t = puntero(bios, 2, 0x10).or_else(|| puntero(bios, 1, 0x0c))?;
+            let (cabecera, largo, cuantas) =
+                (usize::from(bios.r8(t + 1)), usize::from(bios.r8(t + 2)), usize::from(bios.r8(t + 3)));
+            let mut hallada = false;
+            // Ciclos de los cuatro bits altos de un escalón.
+            const CICLOS: [u32; 16] = [0, 0, 25, 0, 40, 0, 50, 0, 75, 0, 85, 0, 100, 0, 100, 0];
+            for i in 0..cuantas {
+                let e = t + cabecera + i * largo;
+                let v = u32::from(bios.r16(e + 1));
+                match bios.r8(e) {
+                    0x22 => {
+                        (c.minimo, c.maximo) = (v & 0xff, v >> 8);
+                        hallada = true;
+                    }
+                    0x24 => {
+                        let grados = ((v & 0x0ff0) >> 4) as i32;
+                        c.escalones.push((grados, (v & 0x0f) as i32, CICLOS[(v >> 12) as usize]));
+                        hallada = true;
+                    }
+                    0x25 => {
+                        if let Some(u) = c.escalones.last_mut() {
+                            u.2 = v;
+                        }
+                    }
+                    0x46 => {
+                        (c.desde, c.hasta) = (i32::from(bios.r8(e + 1)), i32::from(bios.r8(e + 2)));
+                        hallada = true;
+                    }
+                    _ => {}
+                }
+            }
+            if !hallada {
+                return None;
+            }
+        }
+        c.maximo = c.maximo.min(100);
+        c.minimo = c.minimo.min(c.maximo);
+        (c.hasta > c.desde && c.maximo > 0).then_some(c)
+    }
+
+    /// El ciclo que pide a `grados`; `anterior` es el ciclo que se pedía.
+    fn ciclo(&self, grados: i32, anterior: u32) -> u32 {
+        let v = if self.escalones.is_empty() {
+            let tramo = (self.hasta - self.desde).max(1) as u32;
+            let sube = (grados - self.desde).clamp(0, self.hasta - self.desde) as u32;
+            self.minimo + sube * (self.maximo - self.minimo) / tramo
+        } else {
+            let mut pide = 0;
+            for &(desde, histeresis, ciclo) in &self.escalones {
+                if grados >= desde {
+                    pide = ciclo;
+                } else if ciclo == anterior && grados > desde - histeresis {
+                    // Todavía no bajó lo bastante para dejar este escalón.
+                    pide = anterior;
+                }
+            }
+            pide
+        };
+        v.clamp(self.minimo, self.maximo)
+    }
+}
+
+/// Lo que se cambia el ciclo por vez.
+const PASO: u32 = 3;
+
 /// Lo que el módulo tocó del ventilador para volverlo a como estaba.
 #[derive(Default)]
 pub struct Guardia {
     antes: Option<(u32, u32)>,
+    peligro: bool,
+    /// El ciclo que la curva pedía la vez anterior.
+    pedido: u32,
 }
 
 impl Guardia {
-    /// Mira la temperatura y pone o suelta el ventilador. Devuelve un aviso si
-    /// hizo algo.
-    pub fn mirar(&mut self, regs: &Registros, chip: &Chip, ventilador: Option<Ventilador>) -> Option<String> {
+    /// Mira la temperatura y pone el ventilador. Devuelve un aviso si pasó algo
+    /// que contar.
+    pub fn mirar(
+        &mut self,
+        regs: &Registros,
+        chip: &Chip,
+        ventilador: Option<Ventilador>,
+        curva: Option<&Curva>,
+    ) -> Option<String> {
         let t = temperatura(regs, chip)?;
         let v = ventilador?;
-        if t >= PELIGRO && self.antes.is_none() {
-            let (divisor, ciclo) = v.leer(regs);
-            if divisor == 0 {
-                return None;
-            }
-            self.antes = Some((divisor, ciclo));
-            v.escribir(regs, divisor, if v.invertido { 0 } else { divisor });
+        let (divisor, ciclo) = v.leer(regs);
+        if divisor == 0 {
+            return None;
+        }
+        let poner = |porcentaje: u32| {
+            let c = (u64::from(divisor) * u64::from(porcentaje.min(100)) / 100) as u32;
+            v.escribir(regs, divisor, if v.invertido { divisor - c } else { c });
+        };
+        let mut aviso = None;
+        if t >= PELIGRO && !self.peligro {
+            self.peligro = true;
+            self.antes.get_or_insert((divisor, ciclo));
+            poner(100);
             return Some(format!("la GPU llegó a {} °C: ventilador al máximo", t / 1000));
         }
-        if t <= SEGURA
-            && let Some((divisor, ciclo)) = self.antes.take()
-        {
-            v.escribir(regs, divisor, ciclo);
-            return Some(format!("la GPU bajó a {} °C: el ventilador vuelve a como estaba", t / 1000));
+        if self.peligro {
+            if t > SEGURA {
+                return None;
+            }
+            self.peligro = false;
+            aviso = Some(format!("la GPU bajó a {} °C: el ventilador deja el máximo", t / 1000));
         }
-        None
+        let Some(curva) = curva else {
+            // Sin curva, lo que había antes del peligro.
+            if let Some((d, c)) = self.antes.take() {
+                v.escribir(regs, d, c);
+            }
+            return aviso;
+        };
+        self.antes.get_or_insert((divisor, ciclo));
+        let ahora = v.ciclo(regs)?;
+        self.pedido = curva.ciclo(t / 1000, self.pedido);
+        if ahora.abs_diff(self.pedido) >= 2 {
+            poner(if self.pedido > ahora {
+                (ahora + PASO).min(self.pedido)
+            } else {
+                ahora.saturating_sub(PASO).max(self.pedido)
+            });
+        }
+        aviso
     }
 
     /// Después de dormir la placa vuelve a mandar en el ventilador.
     pub fn olvidar(&mut self) {
-        self.antes = None;
+        *self = Guardia::default();
     }
 }
 

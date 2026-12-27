@@ -25,7 +25,7 @@ use crate::bios::dcb::Dcb;
 use crate::canal::Generacion;
 use crate::chip::{Chip, Familia};
 use crate::copias::{Copias, Extremo, Rectangulo};
-use crate::energia::{self, Guardia, Ventilador};
+use crate::energia::{self, Curva, Guardia, Ventilador};
 use crate::mem::{self, Vram};
 use crate::vpr;
 use crate::modo::{Canales, PUNTERO_MAXIMO};
@@ -135,6 +135,8 @@ struct Nvidia {
     copias: Option<Copias>,
     ventilador: Option<Ventilador>,
     guardia: Guardia,
+    /// La curva del ventilador, si el VBIOS la describe.
+    curva: Option<Curva>,
     /// Las tablas de relojes y tensión, leídas al primer cambio de perfil.
     perfiles: Option<Perfiles>,
     regs: Registros,
@@ -194,6 +196,7 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
         diario.avisar(a.clone());
     }
     let ventilador = Ventilador::de(&regs, &dcb);
+    let curva = Curva::de(&bios);
     Ok(Box::new(Nvidia {
         aparato: pci,
         firmware,
@@ -202,6 +205,7 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
         copias,
         ventilador,
         guardia: Guardia::default(),
+        curva,
         perfiles: None,
         regs,
         chip,
@@ -755,7 +759,7 @@ impl ControladorVideo for Nvidia {
             self.perdido = true;
             return Vec::new();
         }
-        let aviso = self.guardia.mirar(&self.regs, &self.chip, self.ventilador);
+        let aviso = self.guardia.mirar(&self.regs, &self.chip, self.ventilador, self.curva.as_ref());
         let mut s = soporte!(self);
         let (avisos, cambio) = self.vista.vigilar(&mut s);
         let mut sucesos: Vec<Suceso> = avisos.into_iter().map(Suceso::Aviso).collect();
