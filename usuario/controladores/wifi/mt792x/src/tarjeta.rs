@@ -10,6 +10,7 @@ use controlador::pci::{Coherente, Dma, Registros, Vectores};
 use controlador::{Avisos, Causa, Fallo, espera};
 use mediatek_wifi::anillos::{Envios, Recepciones};
 use mediatek_wifi::connac::{self, paquete};
+use mediatek_wifi::connac3;
 use mediatek_wifi::mcu::Mensajero;
 use mediatek_wifi::pcie::Pcie;
 use mediatek_wifi::registros::{Bus, esperar};
@@ -104,8 +105,69 @@ fn traducir(r: &Registros, direccion: u32) -> Option<usize> {
     Some(regs::REMAP_L1_BASE + (direccion & 0xffff) as usize)
 }
 
+/// Las del MT7925: otra distribución y otro registro de ventana móvil.
+const VENTANAS_7925: [(u32, u32, u32); 30] = [
+    (0x830c_0000, 0x0_0000, 0x1000),
+    (0x5400_0000, 0x0_2000, 0x1000),
+    (0x5500_0000, 0x0_3000, 0x1000),
+    (0x5700_0000, 0x0_5000, 0x1000),
+    (0x820c_0000, 0x0_8000, 0x4000),
+    (0x820c_8000, 0x0_c000, 0x2000),
+    (0x820c_c000, 0x0_e000, 0x2000),
+    (0x7403_0000, 0x1_0000, 0x1000),
+    (0x820e_0000, 0x2_0000, 0x0400),
+    (0x820e_4000, 0x2_1000, 0x0400),
+    (0x820e_5000, 0x2_1400, 0x0800),
+    (0x820e_7000, 0x2_1e00, 0x0200),
+    (0x820e_9000, 0x2_3400, 0x0200),
+    (0x820e_d000, 0x2_4800, 0x0800),
+    (0x820c_a000, 0x2_6000, 0x2000),
+    (0x820d_0000, 0x3_0000, 0x10000),
+    (0x820f_0000, 0xa_0000, 0x0400),
+    (0x820f_4000, 0xa_1000, 0x0400),
+    (0x820f_5000, 0xa_1400, 0x0800),
+    (0x820f_7000, 0xa_1e00, 0x0200),
+    (0x820f_9000, 0xa_3400, 0x0200),
+    (0x820f_d000, 0xa_4800, 0x0800),
+    (0x820c_4000, 0xa_8000, 0x4000),
+    (0x820b_0000, 0xa_e000, 0x1000),
+    (0x8002_0000, 0xb_0000, 0x10000),
+    (0x8102_0000, 0xc_0000, 0x10000),
+    (0x7c02_0000, 0xd_0000, 0x10000),
+    (0x7c06_0000, 0xe_0000, 0x10000),
+    (0x7c00_0000, 0xf_0000, 0x10000),
+    (0x7002_0000, 0x1f_0000, 0x10000),
+];
+const REMAP_L1_7925: usize = 0x15_5024;
+const REMAP_L1_BASE_7925: usize = 0x13_0000;
+
+fn traducir_7925(r: &Registros, direccion: u32) -> Option<usize> {
+    if direccion < 0x20_0000 {
+        return Some(direccion as usize);
+    }
+    for (chip, bar, tam) in VENTANAS_7925 {
+        if let Some(o) = direccion.checked_sub(chip)
+            && o < tam
+        {
+            return Some(bar.saturating_add(o) as usize);
+        }
+    }
+    let movil = (0x1800_0000..0x18c0_0000).contains(&direccion)
+        || (0x7000_0000..0x7800_0000).contains(&direccion)
+        || (0x7c00_0000..0x7c40_0000).contains(&direccion);
+    if !movil || r.largo() <= REMAP_L1_7925 + 4 {
+        return None;
+    }
+    let v = (r.leer32(REMAP_L1_7925) & 0x0000_ffff) | (direccion & 0xffff_0000);
+    r.escribir32(REMAP_L1_7925, v);
+    let _ = r.leer32(REMAP_L1_7925);
+    Some(REMAP_L1_BASE_7925 + (direccion & 0xffff) as usize)
+}
+
 pub struct Tarjeta {
     pcie: Pcie,
+    /// Es un MT7925.
+    siete: bool,
     vectores: Vectores,
     chip: (u16, u8),
     datos: Envios,
@@ -126,9 +188,9 @@ pub struct Tarjeta {
     perdidas_de_guardar: u64,
 }
 
-/// El anillo del MCU y la distribución de la precarga cambian en el 7902.
+/// El anillo del MCU y la distribución de la precarga cambian con el chip.
 fn cola_de_ordenes(chip: u16) -> u32 {
-    if chip == 0x7902 { 15 } else { 17 }
+    if matches!(chip, 0x7902 | 0x7925) { 15 } else { 17 }
 }
 
 fn tomar_propiedad(pcie: &mut Pcie) -> Result<(), Fallo> {
@@ -145,8 +207,10 @@ fn tomar_propiedad(pcie: &mut Pcie) -> Result<(), Fallo> {
 }
 
 impl Tarjeta {
-    pub fn abrir(aparato: Aparato, avisos: &Avisos) -> Result<Tarjeta, Fallo> {
-        let mut pcie = Pcie::abrir(aparato, 0x10_0000, traducir)?;
+    pub fn abrir(aparato: Aparato, avisos: &Avisos, siete: bool) -> Result<Tarjeta, Fallo> {
+        let (minimo, mapa): (usize, mediatek_wifi::pcie::Traductor) =
+            if siete { (0x16_0000, traducir_7925) } else { (0x10_0000, traducir) };
+        let mut pcie = Pcie::abrir(aparato, minimo, mapa)?;
         tomar_propiedad(&mut pcie)?;
         let mut chip = pcie.leer(regs::HW_CHIPID) as u16;
         if pcie.ausente() || chip == 0xffff {
@@ -155,6 +219,13 @@ impl Tarjeta {
         if chip == 0x7961 && pcie.leer(regs::HW_BOUND) & 1 << 7 != 0 {
             chip = 0x7920;
         }
+        if siete {
+            if chip != 0x7925 {
+                return Err(Fallo::no_soportado(&alloc::format!("un MediaTek {:04x} con el identificador PCI del MT7925", chip)));
+            }
+            // Sin esto el chip no protege sus accesos al dormir.
+            pcie.poner(regs::HW_EMI_CTL, regs::HW_EMI_SLPPROT_EN);
+        }
         let rev = pcie.leer(regs::HW_REV) as u8;
         let vectores = Vectores::pedir(&pcie.aparato, avisos, 0, 1, 1)?;
         let dma = Dma::nuevo(&pcie.aparato, 32)?;
@@ -162,12 +233,14 @@ impl Tarjeta {
         let datos = Envios::nuevo(&dma, 256, 64, en(regs::TX_RING, 0))?;
         let ordenes = Envios::nuevo(&dma, 64, 2048, en(regs::TX_RING, cola_de_ordenes(chip)))?;
         let descarga = Envios::nuevo(&dma, 32, 4096, en(regs::TX_RING, 16))?;
-        let rx_mcu = Recepciones::nuevo(&dma, if chip == 0x7902 { 512 } else { 64 }, 2048, en(regs::RX_RING, 0))?;
-        let rx_mcu_2 = if chip == 0x7902 { None } else { Some(Recepciones::nuevo(&dma, 256, 2048, en(regs::RX_RING, 4))?) };
+        let solo_uno = matches!(chip, 0x7902 | 0x7925);
+        let rx_mcu = Recepciones::nuevo(&dma, if solo_uno { 512 } else { 64 }, 2048, en(regs::RX_RING, 0))?;
+        let rx_mcu_2 = if solo_uno { None } else { Some(Recepciones::nuevo(&dma, 256, 2048, en(regs::RX_RING, 4))?) };
         let rx_datos = Recepciones::nuevo(&dma, 512, 2048, en(regs::RX_RING, 2))?;
         let cuerpos = dma.coherente(FICHAS * TAM_FICHA)?;
         Ok(Tarjeta {
             pcie,
+            siete,
             vectores,
             chip: (chip, rev),
             datos,
@@ -187,11 +260,12 @@ impl Tarjeta {
     }
 
     fn reiniciar_radio(&mut self) -> Result<(), Fallo> {
+        let registro = if self.siete { regs::WFSYS_SW_RST_B_7925 } else { regs::WFSYS_SW_RST_B };
         let p = &mut self.pcie;
-        p.quitar(regs::WFSYS_SW_RST_B, regs::WFSYS_RST_B);
+        p.quitar(registro, regs::WFSYS_RST_B);
         espera::pausa_ms(50);
-        p.poner(regs::WFSYS_SW_RST_B, regs::WFSYS_RST_B);
-        esperar(p, "el reinicio del subsistema Wi-Fi", 500_000, regs::WFSYS_SW_RST_B, regs::WFSYS_INIT_DONE, regs::WFSYS_INIT_DONE)?;
+        p.poner(registro, regs::WFSYS_RST_B);
+        esperar(p, "el reinicio del subsistema Wi-Fi", 500_000, registro, regs::WFSYS_INIT_DONE, regs::WFSYS_INIT_DONE)?;
         Ok(())
     }
 
@@ -216,6 +290,15 @@ impl Tarjeta {
 
     /// Cuánto puede adelantar el chip de cada anillo, y dónde lo guarda.
     fn precarga(&mut self) {
+        if self.siete {
+            for (anillo, base) in [(0u32, 0u32), (1, 0x40), (2, 0x80), (3, 0xc0)] {
+                self.pcie.escribir(regs::RX_EXT_CTRL + anillo * 4, base << 16 | 4);
+            }
+            for (anillo, base, cuanto) in [(0u32, 0x100u32, 0x10u32), (1, 0x200, 0x10), (2, 0x300, 0x10), (3, 0x400, 0x10), (15, 0x500, 4), (16, 0x540, 4)] {
+                self.pcie.escribir(regs::TX_EXT_CTRL + anillo * 4, base << 16 | cuanto);
+            }
+            return;
+        }
         let siete = self.chip.0 == 0x7902;
         let rx: [u32; 5] = if siete { [0, 1, 2, 3, 3] } else { [0, 2, 3, 4, 5] };
         let mut base = 0u32;
@@ -249,13 +332,30 @@ impl Tarjeta {
                 | regs::GLO_OMIT_RX_INFO_PFET2,
         );
         self.pcie.poner(regs::GLO_CFG, regs::GLO_TX_DMA_EN | regs::GLO_RX_DMA_EN);
+        if self.siete {
+            // Prioridades de los anillos.
+            self.pcie.poner(regs::UWFDMA0_GLO_CFG_EXT1, 1 << 28);
+            self.pcie.poner(regs::INT_RX_PRI, 0x0f00);
+            self.pcie.poner(regs::INT_TX_PRI, 0x7f00);
+        }
         self.pcie.poner(regs::DUMMY_CR, regs::NEED_REINIT);
-        self.pcie.escribir(regs::INT_ENA, regs::INT_TODAS);
+        let causas = self.causas();
+        self.pcie.escribir(regs::INT_ENA, causas);
         self.pcie.poner(regs::MCU2HOST_SW_INT_ENA, regs::MCU_CMD_WAKE_RX);
     }
 
+    /// Las interrupciones que se atienden.
+    fn causas(&self) -> u32 {
+        if self.siete { regs::INT_TODAS_7925 } else { regs::INT_TODAS }
+    }
+
+    fn clase(&self, p: &[u8]) -> Option<u32> {
+        if self.siete { connac3::clase(p) } else { connac::clase(p) }
+    }
+
     fn liberar(&mut self, p: &[u8]) {
-        for l in connac::leer_liberados(p) {
+        let liberados = if self.siete { connac3::leer_liberados(p) } else { connac::leer_liberados(p) };
+        for l in liberados {
             let f = usize::from(l.ficha);
             if f < FICHAS && self.ocupada[f] {
                 self.ocupada[f] = false;
@@ -269,7 +369,7 @@ impl Tarjeta {
 
     /// Los avisos de envíos terminados se atienden aquí; lo demás se entrega.
     fn repartir(&mut self, p: Vec<u8>) -> Option<Vec<u8>> {
-        if connac::clase(&p) == Some(paquete::LIBERADOS) {
+        if self.clase(&p) == Some(paquete::LIBERADOS) {
             self.liberar(&p);
             None
         } else {
@@ -310,7 +410,7 @@ impl Tarjeta {
                 let Some(p) = self.siguiente(cual) else { break };
                 vistos += 1;
                 if let Some(p) = self.repartir(p) {
-                    if connac::clase(&p) == Some(paquete::EVENTO) {
+                    if self.clase(&p) == Some(paquete::EVENTO) {
                         hallado = Some(p);
                     } else {
                         self.guardar(p);
@@ -390,6 +490,9 @@ impl Transporte for Tarjeta {
         self.pcie.escribir(regs::PCIE_MAC_INT_ENABLE, 0xff);
         self.apagar_dma()?;
         self.pcie.escribir(regs::RST_DTX_PTR, u32::MAX);
+        if self.siete {
+            self.pcie.escribir(regs::RST_DRX_PTR, u32::MAX);
+        }
         self.datos.programar(&mut self.pcie);
         self.ordenes.programar(&mut self.pcie);
         self.descarga.programar(&mut self.pcie);
@@ -480,7 +583,8 @@ impl Transporte for Tarjeta {
             llegada.hay_lugar = core::mem::take(&mut self.esperando);
         }
         llegada.fallidas = core::mem::take(&mut self.fallidas);
-        self.pcie.escribir(regs::INT_ENA, regs::INT_TODAS);
+        let causas = self.causas();
+        self.pcie.escribir(regs::INT_ENA, causas);
         if numero == 0 {
             let _ = self.vectores.confirmar(0);
         }

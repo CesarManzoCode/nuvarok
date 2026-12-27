@@ -12,6 +12,7 @@ use controlador::familias::wifi::{
 use controlador::familias::{Comun, Reanudacion};
 use controlador::{Causa, Fallo};
 use mediatek_wifi::connac::{self, COLA_BALIZA, COLA_GESTION};
+use mediatek_wifi::connac3;
 use mediatek_wifi::registros::Bus;
 use mediatek_wifi::{aire, tasas, trama};
 
@@ -59,6 +60,9 @@ impl<T: Transporte> Chip<T> {
 
     /// Pone o quita el BSS en el firmware: conexión, HE y canal.
     fn poner_bss(&mut self, indice: usize, activo: bool) -> Result<(), Fallo> {
+        if self.siete {
+            return self.w7_poner_bss(indice, activo);
+        }
         let Some(canal) = self.canal_de(indice).or_else(|| Canal::de_20(2412)) else { return Ok(()) };
         let flujos = self.flujos;
         let Some(v) = self.vifs.get(indice).and_then(Option::as_ref) else { return Ok(()) };
@@ -96,6 +100,9 @@ impl<T: Transporte> Chip<T> {
     }
 
     fn poner_edca(&mut self, indice: usize) -> Result<(), Fallo> {
+        if self.siete {
+            return self.w7_edca(indice);
+        }
         let Some(v) = self.vifs.get(indice).and_then(Option::as_ref) else { return Ok(()) };
         let cuerpo = ordenes::edca(indice as u8, v.enlace.wmm, &v.enlace.edca);
         self.ce(id::CE_EDCA, &cuerpo)
@@ -115,6 +122,9 @@ impl<T: Transporte> Chip<T> {
             EstadoEstacion::Autenticada => 1,
             EstadoEstacion::Asociada | EstadoEstacion::Autorizada => 2,
         };
+        if self.siete {
+            return self.w7_estacion(n, estado, nueva);
+        }
         let otra = Otra { fila: par.fila, mac: enlace.mac, aid: par.datos.aid, wmm: par.datos.wmm, enlace, senal: par.senal };
         let cuerpo = estaciones::estacion(&propia, &otra, estado, nueva);
         self.uni(id::UNI_ESTACION, &cuerpo).map_err(|f| f.en("registrar la estación"))
@@ -136,6 +146,9 @@ impl<T: Transporte> Chip<T> {
         trama.extend_from_slice(&[5, (mapa.len() + 3) as u8, 0, b.dtim.max(1), primero as u8]);
         trama.extend_from_slice(mapa);
         trama.extend_from_slice(&b.cola);
+        if self.siete {
+            return self.w7_baliza(indice, &trama, posicion_tim);
+        }
         let (modo, tasa) = tasas::legada(tasas::mas_baja(v.enlace.tasas_basicas, banda != Banda::G2));
         let envio = connac::Envio {
             wcid: fila,
@@ -178,7 +191,11 @@ impl<T: Transporte> Chip<T> {
         }
         let propia = self.propia_de(indice)?;
         let mac = par.datos.enlaces.first().map(|e| e.mac).unwrap_or(par.datos.mac);
-        let r = self.uni(id::UNI_ESTACION, &estaciones::baja(&propia, par.fila, mac));
+        let r = if self.siete {
+            self.w7_baja(indice, par.fila)
+        } else {
+            self.uni(id::UNI_ESTACION, &estaciones::baja(&propia, par.fila, mac))
+        };
         self.limpiar_fila(par.fila);
         let quedan = self.pares.iter().any(|x| x.datos.interfaz == par.datos.interfaz);
         if !propia.punto_de_acceso && !quedan {
@@ -206,6 +223,12 @@ impl<T: Transporte> Chip<T> {
         } else if bss {
             self.poner_bss(indice, false)?;
         }
+        if self.siete {
+            self.w7_bss_suelto(indice, modo, mac, false)?;
+            self.w7_aparato(indice, false, &mac)?;
+            self.vifs[indice] = None;
+            return Ok(());
+        }
         // Primero el BSS y después la MAC propia.
         let cuerpo = ordenes::bss(&ordenes::Bss {
             indice: indice as u8,
@@ -228,7 +251,11 @@ impl<T: Transporte> Chip<T> {
         if v.modo == Modo::Monitor {
             self.uni(id::UNI_FISGON, &ordenes::fisgon_en(&canal, true))?;
         } else if v.bss {
-            self.uni(id::UNI_BSS, &ordenes::bss_canal(indice as u8, &canal, flujos))?;
+            if self.siete {
+                self.w7_canal(indice, &canal)?;
+            } else {
+                self.uni(id::UNI_BSS, &ordenes::bss_canal(indice as u8, &canal, flujos))?;
+            }
         }
         Ok(())
     }
@@ -241,7 +268,12 @@ impl<T: Transporte> Chip<T> {
             Some(Tasa::Legado { x100k, .. }) => TASAS_LEGADAS.iter().position(|t| t == x100k),
             _ => None,
         };
-        let (modo, indice_tasa) = tasas::legada(posicion.unwrap_or_else(|| tasas::mas_baja(basicas, banda != Banda::G2)));
+        let posicion = posicion.unwrap_or_else(|| tasas::mas_baja(basicas, banda != Banda::G2));
+        // El MT7925 las toma de la tabla que se le llenó al arrancar.
+        if self.siete {
+            return u16::from(crate::wifi7::TABLA_DE_TASAS) + posicion.min(11) as u16;
+        }
+        let (modo, indice_tasa) = tasas::legada(posicion);
         u16::from(modo) << 6 | u16::from(indice_tasa)
     }
 
@@ -286,7 +318,8 @@ impl<T: Transporte> Chip<T> {
             marca,
             numerada: true,
         };
-        let d = connac::txd(&conexion, envio.datos).ok_or(ErrorTx::Medida)?;
+        let armar = if self.siete { connac3::txd } else { connac::txd };
+        let d = armar(&conexion, envio.datos).ok_or(ErrorTx::Medida)?;
         self.t.transmitir(&d, envio.datos, acceso)?;
         if !gestion
             && let (Some(n), Some(t)) = (par, tid)
@@ -322,7 +355,9 @@ impl<T: Transporte> Comun for Chip<T> {
         let mut notas = Vec::new();
         self.detener_busqueda(false);
         self.dejar_de_permanecer();
+        // El MT7925 no tiene orden para apagar el MAC: se apaga al dormir.
         if self.encendida
+            && !self.siete
             && let Err(f) = self.ext(id::EXT_MAC, &ordenes::mac(false))
         {
             notas.push(format!("apagar el MAC: {}", f));
@@ -380,7 +415,9 @@ impl<T: Transporte> ControladorWifi for Chip<T> {
         self.eventos.clear();
         if self.encendida {
             self.encendida = false;
-            self.ext(id::EXT_MAC, &ordenes::mac(false))?;
+            if !self.siete {
+                self.ext(id::EXT_MAC, &ordenes::mac(false))?;
+            }
         }
         Ok(())
     }
@@ -412,22 +449,28 @@ impl<T: Transporte> ControladorWifi for Chip<T> {
         let Some(indice) = self.vifs.iter().position(Option::is_none) else {
             return Err(Fallo::nuevo(Causa::Lleno, "no quedan interfaces en el chip"));
         };
-        self.uni(id::UNI_APARATO, &ordenes::aparato(indice as u8, true, &i.mac))?;
-        let cuerpo = ordenes::bss(&ordenes::Bss {
-            indice: indice as u8,
-            activo: true,
-            conexion: if i.modo == Modo::Estacion { ordenes::CONEXION_DE_ESTACION } else { ordenes::CONEXION_DE_PUNTO },
-            estado: 1,
-            fila: Self::fila_propia(indice),
-            ..ordenes::Bss::default()
-        });
-        self.uni(id::UNI_BSS, &cuerpo)?;
+        if self.siete {
+            self.w7_aparato(indice, true, &i.mac)?;
+            self.w7_bss_suelto(indice, i.modo, i.mac, true)?;
+        } else {
+            self.uni(id::UNI_APARATO, &ordenes::aparato(indice as u8, true, &i.mac))?;
+            let cuerpo = ordenes::bss(&ordenes::Bss {
+                indice: indice as u8,
+                activo: true,
+                conexion: if i.modo == Modo::Estacion { ordenes::CONEXION_DE_ESTACION } else { ordenes::CONEXION_DE_PUNTO },
+                estado: 1,
+                fila: Self::fila_propia(indice),
+                ..ordenes::Bss::default()
+            });
+            self.uni(id::UNI_BSS, &cuerpo)?;
+        }
         self.limpiar_fila(Self::fila_propia(indice));
         let mut enlace = Enlace { mac: i.mac, ..Enlace::default() };
         if i.modo == Modo::PuntoAcceso {
             enlace.bssid = i.mac;
         }
-        self.vifs[indice] = Some(Vif { id: i.id, modo: i.modo, mac: i.mac, enlace, contexto: None, bss: false, baliza: None, tim: [0; 251] });
+        self.vifs[indice] =
+            Some(Vif { id: i.id, modo: i.modo, mac: i.mac, enlace, contexto: None, bss: false, baliza: None, cifrado: 0, tim: [0; 251] });
         if i.modo == Modo::Monitor {
             self.uni(id::UNI_FISGON, &ordenes::fisgon(true))?;
         }
@@ -541,16 +584,28 @@ impl<T: Transporte> ControladorWifi for Chip<T> {
                 // Ya con el AID, la calidad de servicio y lo de HE.
                 self.poner_bss(n, true)?;
                 let propia = self.propia_de(n)?;
-                self.uni(id::UNI_ESTACION, &estaciones::propia(&propia, Self::fila_propia(n), true))?;
+                if self.siete {
+                    self.w7_propia(n, false)?;
+                } else {
+                    self.uni(id::UNI_ESTACION, &estaciones::propia(&propia, Self::fila_propia(n), true))?;
+                }
                 if let Some(p) = self.pares.iter().position(|p| p.datos.interfaz == interfaz) {
                     self.mandar_estacion(p, false)?;
                 }
-                self.uni(id::UNI_BSS, &ordenes::bss_balizas(n as u8, enlace.intervalo, enlace.dtim))?;
-                self.ce(id::CE_SIN_CONEXION, &ordenes::sin_conexion(n as u8))?;
-                self.ce(id::CE_CONECTADO, &ordenes::conectado(n as u8, enlace.dtim, enlace.aid, enlace.intervalo))?;
+                if !self.siete {
+                    self.uni(id::UNI_BSS, &ordenes::bss_balizas(n as u8, enlace.intervalo, enlace.dtim))?;
+                    self.ce(id::CE_SIN_CONEXION, &ordenes::sin_conexion(n as u8))?;
+                    self.ce(id::CE_CONECTADO, &ordenes::conectado(n as u8, enlace.dtim, enlace.aid, enlace.intervalo))?;
+                }
                 self.poner_edca(n)?;
             } else {
-                self.ce(id::CE_SIN_CONEXION, &ordenes::sin_conexion(n as u8))?;
+                // La red se dejó: la próxima puede cifrar distinto.
+                if let Some(v) = self.vifs[n].as_mut() {
+                    v.cifrado = 0;
+                }
+                if !self.siete {
+                    self.ce(id::CE_SIN_CONEXION, &ordenes::sin_conexion(n as u8))?;
+                }
             }
         } else if bss && cambios & (cambio::EDCA | cambio::HE | cambio::HT | cambio::BALIZA) != 0 {
             if cambios & cambio::EDCA != 0 {
@@ -635,6 +690,21 @@ impl<T: Transporte> ControladorWifi for Chip<T> {
             }
             None => (Self::fila_propia(n), 0xe),
         };
+        if self.siete {
+            // La primera clave dice al BSS con qué se cifra.
+            let codigo = crate::wifi7_ordenes::codigo_de_cifrado(c.cifrado).unwrap_or(0);
+            if let Some(v) = self.vifs[n].as_mut()
+                && v.cifrado == 0
+            {
+                v.cifrado = codigo;
+                if v.bss {
+                    self.w7_poner_bss(n, true)?;
+                }
+            }
+            let mac = c.estacion.and_then(|e| self.pares.iter().find(|p| p.datos.id == e)).map(|p| p.datos.enlaces.first().map(|e| e.mac).unwrap_or(p.datos.mac));
+            self.w7_clave(n, fila, muar, mac, Some(c)).map_err(|f| f.en("instalar la clave"))?;
+            return Ok(UsoClave::default());
+        }
         let cuerpo = estaciones::clave(n as u8, fila, muar, Some(c), punto).ok_or_else(|| Fallo::no_soportado("ese cifrado"))?;
         self.uni(id::UNI_ESTACION, &cuerpo).map_err(|f| f.en("instalar la clave"))?;
         Ok(UsoClave::default())
@@ -650,6 +720,10 @@ impl<T: Transporte> ControladorWifi for Chip<T> {
             },
             None => (Self::fila_propia(n), 0xe),
         };
+        if self.siete {
+            let mac = estacion.and_then(|e| self.pares.iter().find(|p| p.datos.id == e)).map(|p| p.datos.enlaces.first().map(|e| e.mac).unwrap_or(p.datos.mac));
+            return self.w7_clave(n, fila, muar, mac, None);
+        }
         let Some(cuerpo) = estaciones::clave(n as u8, fila, muar, None, false) else { return Ok(()) };
         self.uni(id::UNI_ESTACION, &cuerpo)
     }
@@ -674,8 +748,12 @@ impl<T: Transporte> ControladorWifi for Chip<T> {
             }
             AccionBa::DejarDeEnviar => (Agregacion { tid, envio: true, poner: false, secuencia: 0, ventana: 0, amsdu: false }, 0),
         };
-        for cuerpo in estaciones::agregacion(bss, fila, mac, &a) {
-            self.uni(id::UNI_ESTACION, &cuerpo).map_err(|f| f.en("cambiar la agregación"))?;
+        if self.siete {
+            self.w7_agregacion(bss, fila, &a).map_err(|f| f.en("cambiar la agregación"))?;
+        } else {
+            for cuerpo in estaciones::agregacion(bss, fila, mac, &a) {
+                self.uni(id::UNI_ESTACION, &cuerpo).map_err(|f| f.en("cambiar la agregación"))?;
+            }
         }
         Ok(respuesta)
     }
@@ -719,16 +797,22 @@ impl<T: Transporte> ControladorWifi for Chip<T> {
             Some(_) => {
                 if !puesto {
                     self.poner_bss(n, true)?;
-                    self.ce(id::CE_SIN_CONEXION, &ordenes::sin_conexion(n as u8))?;
-                    self.ce(id::CE_CONECTADO, &ordenes::conectado(n as u8, dtim, 0, intervalo))?;
-                    let propia = self.propia_de(n)?;
-                    self.uni(id::UNI_ESTACION, &estaciones::propia(&propia, Self::fila_propia(n), true))?;
+                    if self.siete {
+                        self.w7_propia(n, true)?;
+                    } else {
+                        self.ce(id::CE_SIN_CONEXION, &ordenes::sin_conexion(n as u8))?;
+                        self.ce(id::CE_CONECTADO, &ordenes::conectado(n as u8, dtim, 0, intervalo))?;
+                        let propia = self.propia_de(n)?;
+                        self.uni(id::UNI_ESTACION, &estaciones::propia(&propia, Self::fila_propia(n), true))?;
+                    }
                     self.poner_edca(n)?;
                 }
                 self.mandar_baliza(n)
             }
             None if puesto => {
-                self.ce(id::CE_SIN_CONEXION, &ordenes::sin_conexion(n as u8))?;
+                if !self.siete {
+                    self.ce(id::CE_SIN_CONEXION, &ordenes::sin_conexion(n as u8))?;
+                }
                 self.poner_bss(n, false)
             }
             None => Ok(()),
@@ -760,7 +844,7 @@ impl<T: Transporte> ControladorWifi for Chip<T> {
         if f.otras_balizas || f.ajenas {
             marcas |= 1 << 6;
         }
-        self.ce(id::CE_FILTRO, &ordenes::filtro(marcas))
+        if self.siete { self.w7_filtrar(marcas) } else { self.ce(id::CE_FILTRO, &ordenes::filtro(marcas)) }
     }
 
     fn contadores(&self) -> Contadores {

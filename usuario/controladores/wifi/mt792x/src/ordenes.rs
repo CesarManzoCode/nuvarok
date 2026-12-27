@@ -44,7 +44,7 @@ pub fn ancho_mcu(a: Ancho) -> u8 {
 }
 
 /// El centro (en número de canal) de todo el ancho y el del segundo trozo.
-fn centros(c: &Canal) -> (u8, u8) {
+pub fn centros(c: &Canal) -> (u8, u8) {
     let numero = |mhz: u16| controlador::familias::wifi::numero_de(mhz).unwrap_or(0);
     // El centro de un canal ancho no es el de uno de 20: se cuenta desde la base.
     let de_centro = |mhz: u16| match c.banda {
@@ -68,7 +68,7 @@ fn centros(c: &Canal) -> (u8, u8) {
 }
 
 /// Dónde queda el secundario respecto del primario: 0, 1 arriba o 3 abajo.
-fn lado(c: &Canal) -> u8 {
+pub fn lado(c: &Canal) -> u8 {
     let (centro, _) = centros(c);
     match c.numero().cmp(&centro) {
         core::cmp::Ordering::Less => 1,

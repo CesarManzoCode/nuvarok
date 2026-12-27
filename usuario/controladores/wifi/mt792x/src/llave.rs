@@ -9,6 +9,7 @@ use controlador::buses::usb::AparatoUsb;
 use controlador::familias::wifi::{Acceso, ErrorTx};
 use controlador::{Avisos, Causa, Fallo, espera};
 use mediatek_wifi::connac::{self, paquete};
+use mediatek_wifi::connac3;
 use mediatek_wifi::mcu::Mensajero;
 use mediatek_wifi::registros::{Bus, esperar};
 use mediatek_wifi::usb::Usb;
@@ -96,11 +97,30 @@ impl Llave {
         self.escribir_uhw(regs::EPCTL_RST_OPT, v & !regs::EPCTL_RST_OPT_BITS);
     }
 
+    /// El MT7925 reinicia la radio por otro registro y avisa en otro.
+    fn reiniciar_radio_7925(&mut self) -> Result<(), Fallo> {
+        let v = self.leer_uhw(regs::CBTOP_WF_SUBSYS_RST_7925);
+        self.escribir_uhw(regs::CBTOP_WF_SUBSYS_RST_7925, v | regs::CBTOP_WF_WHOLE_PATH);
+        espera::pausa_ms(20);
+        let v = self.leer_uhw(regs::CBTOP_WF_SUBSYS_RST_7925);
+        self.escribir_uhw(regs::CBTOP_WF_SUBSYS_RST_7925, v & !regs::CBTOP_WF_WHOLE_PATH);
+        for _ in 0..5 {
+            if self.leer_uhw(regs::WFSYS_HECHO_7925) == regs::WFSYS_HECHO_7925_VALOR {
+                return Ok(());
+            }
+            espera::pausa_ms(100);
+        }
+        Err(Fallo::plazo("el subsistema Wi-Fi no terminó de reiniciarse por USB"))
+    }
+
     fn reiniciar_radio(&mut self) -> Result<(), Fallo> {
         // Se vacía lo que haya en vuelo antes de reiniciar.
         self.poner(regs::UDMA_WLCFG_0, regs::WL_RX_FLUSH);
         let _ = mediatek_wifi::registros::hubo(self, 1_000_000, regs::UDMA_WLCFG_0, regs::WL_RX_BUSY | regs::WL_TX_BUSY, 0);
         self.sin_reinicio_de_puntos();
+        if self.chip.0 == 0x7925 {
+            return self.reiniciar_radio_7925();
+        }
         let v = self.leer_uhw(regs::CBTOP_WF_SUBSYS_RST);
         self.escribir_uhw(regs::CBTOP_WF_SUBSYS_RST, v | regs::CBTOP_WF_WHOLE_PATH);
         espera::pausa_us(20);
@@ -198,9 +218,11 @@ impl Mensajero for Llave {
 
     fn evento_mcu(&mut self, plazo_us: u64) -> Result<Option<Vec<u8>>, Fallo> {
         let mut hallado = None;
+        let siete = self.chip.0 == 0x7925;
         espera::hasta(plazo_us, || {
             for (_, p) in self.usb.recibidos() {
-                if hallado.is_none() && connac::clase(&p) == Some(paquete::EVENTO) {
+                let clase = if siete { connac3::clase(&p) } else { connac::clase(&p) };
+                if hallado.is_none() && clase == Some(paquete::EVENTO) {
                     hallado = Some(p);
                 } else {
                     self.guardar(p);

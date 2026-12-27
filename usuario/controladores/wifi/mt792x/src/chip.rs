@@ -12,6 +12,7 @@ use controlador::familias::wifi::{
 };
 use controlador::{Avisos, Diario, Fallo, Firmware};
 use mediatek_wifi::connac::{self, paquete};
+use mediatek_wifi::connac3;
 use mediatek_wifi::mcu::{Generacion, Mcu, Orden, PLAZO, PLAZO_ARRANQUE, leer_evento};
 use mediatek_wifi::registros::{esperar, hubo};
 use mediatek_wifi::{aire, bytes, trama};
@@ -46,6 +47,7 @@ fn firmware_de(chip: u16) -> Option<(&'static str, &'static str)> {
         0x7920 => ("mediatek/WIFI_MT7961_patch_mcu_1a_2_hdr.bin", "mediatek/WIFI_RAM_CODE_MT7961_1a.bin"),
         0x7922 => ("mediatek/WIFI_MT7922_patch_mcu_1_1_hdr.bin", "mediatek/WIFI_RAM_CODE_MT7922_1.bin"),
         0x7902 => ("mediatek/WIFI_MT7902_patch_mcu_1_1_hdr.bin", "mediatek/WIFI_RAM_CODE_MT7902_1.bin"),
+        0x7925 => ("mediatek/mt7925/WIFI_MT7925_PATCH_MCU_1_1_hdr.bin", "mediatek/mt7925/WIFI_RAM_CODE_MT7925_1_1.bin"),
         _ => return None,
     })
 }
@@ -61,6 +63,8 @@ pub struct Vif {
     /// El BSS está puesto en el firmware (asociada, o emitiendo).
     pub bss: bool,
     pub baliza: Option<Baliza>,
+    /// El código de cifrado del BSS (solo lo pide el MT7925).
+    pub cifrado: u8,
     /// Los AID con tramas esperando, un bit por cada uno.
     pub tim: [u8; 251],
 }
@@ -108,6 +112,8 @@ pub struct Permanencia {
 
 pub struct Chip<T: Transporte> {
     pub t: T,
+    /// Es un MT7925: otro idioma de MCU y otros descriptores.
+    pub siete: bool,
     pub mcu: Mcu,
     pub avisos: Avisos,
     pub diario: Diario,
@@ -143,9 +149,11 @@ pub struct Chip<T: Transporte> {
 
 impl<T: Transporte> Chip<T> {
     pub fn nuevo(t: T, avisos: Avisos, diario: Diario, firmware: Firmware) -> Chip<T> {
+        let siete = t.chip().0 == 0x7925;
         Chip {
             t,
-            mcu: Mcu::nuevo(Generacion::Connac2),
+            siete,
+            mcu: Mcu::nuevo(if siete { Generacion::Connac3 } else { Generacion::Connac2 }),
             avisos,
             diario,
             firmware,
@@ -200,7 +208,7 @@ impl<T: Transporte> Chip<T> {
     pub fn arrancar(&mut self) -> Result<(), Fallo> {
         let (chip, rev) = self.t.chip();
         let Some((parche, ram)) = firmware_de(chip) else {
-            return Err(Fallo::no_soportado(&format!("el MediaTek {:04x} (no es un MT7902, MT7920, MT7921 ni MT7922)", chip)));
+            return Err(Fallo::no_soportado(&format!("el MediaTek {:04x} (no es un MT7902, MT7920, MT7921, MT7922 ni MT7925)", chip)));
         };
         self.t.preparar().map_err(|f| f.en("preparar el chip"))?;
         self.mcu.reiniciar();
@@ -215,50 +223,74 @@ impl<T: Transporte> Chip<T> {
         self.t.firmware_listo();
         self.preguntar_capacidades().map_err(|f| f.en("pedir las capacidades al firmware"))?;
         // La calibración sale de la memoria del chip.
-        self.mcu
-            .pedir(&mut self.t, Orden::Ext(id::EXT_EFUSE_BUFFER), &[0, 1, 0, 0], PLAZO_ARRANQUE)
-            .map_err(|f| f.en("cargar la calibración del chip"))?;
-        self.iniciar_mac()?;
+        if self.siete {
+            self.w7_efuse()
+        } else {
+            self.mcu.pedir(&mut self.t, Orden::Ext(id::EXT_EFUSE_BUFFER), &[0, 1, 0, 0], PLAZO_ARRANQUE).map(|_| ())
+        }
+        .map_err(|f| f.en("cargar la calibración del chip"))?;
+        if self.siete { self.w7_iniciar_mac(FILA_RESERVADA + 1)? } else { self.iniciar_mac()? }
         Ok(())
     }
 
+    /// Un dato de la lista de capacidades.
+    fn capacidad(&mut self, tipo: u32, dato: &[u8]) {
+        match tipo {
+            // La MAC.
+            7 => {
+                if let Some(m) = bytes::mac_en(dato, 0) {
+                    self.mac = m;
+                }
+            }
+            // Radio: flujos, códigos y bandas.
+            8 if dato.len() >= 11 => {
+                self.flujos = dato[4].clamp(1, 4);
+                self.ldpc = dato[7] != 0;
+                self.stbc = dato[8] != 0;
+                self.g2 = dato[10] & 1 != 0;
+                self.g5 = dato[10] & 2 != 0;
+            }
+            0x18 => self.g6 = dato.first().is_some_and(|v| *v != 0),
+            _ => {}
+        }
+    }
+
     fn preguntar_capacidades(&mut self) -> Result<(), Fallo> {
-        let r = self.mcu.pedir(&mut self.t, Orden::Ce(id::CE_CAPACIDADES), &[], PLAZO)?;
-        let cuerpo = r.get(mediatek_wifi::mcu::CABECERA_EVENTO..).unwrap_or(&[]);
-        let cuantos = bytes::le16(cuerpo, 0).ok_or_else(|| Fallo::protocolo("respuesta de capacidades vacía"))?;
+        let cuerpo = if self.siete {
+            self.w7_pedir_capacidades()?
+        } else {
+            let r = self.mcu.pedir(&mut self.t, Orden::Ce(id::CE_CAPACIDADES), &[], PLAZO)?;
+            r.get(mediatek_wifi::mcu::CABECERA_EVENTO..).unwrap_or(&[]).to_vec()
+        };
+        let cuantos = bytes::le16(&cuerpo, 0).ok_or_else(|| Fallo::protocolo("respuesta de capacidades vacía"))?;
         let mut o = 4usize;
         for _ in 0..cuantos {
-            let (Some(tipo), Some(largo)) = (bytes::le32(cuerpo, o), bytes::le32(cuerpo, o + 4)) else { break };
-            o += 8;
-            let Some(dato) = o.checked_add(largo as usize).and_then(|fin| cuerpo.get(o..fin)) else { break };
-            o += largo as usize;
-            match tipo {
-                // La MAC.
-                7 => {
-                    if let Some(m) = bytes::mac_en(dato, 0) {
-                        self.mac = m;
-                    }
-                }
-                // Radio: flujos, códigos y bandas.
-                8 if dato.len() >= 11 => {
-                    self.flujos = dato[4].clamp(1, 4);
-                    self.ldpc = dato[7] != 0;
-                    self.stbc = dato[8] != 0;
-                    self.g2 = dato[10] & 1 != 0;
-                    self.g5 = dato[10] & 2 != 0;
-                }
-                0x18 => self.g6 = dato.first().is_some_and(|v| *v != 0),
-                _ => {}
-            }
+            // En el MT7925 la etiqueta y el largo (con la cabecera) son de 16
+            // bits; en los demás, de 32 y sin ella.
+            let (tipo, largo, cabecera) = if self.siete {
+                let (Some(tipo), Some(largo)) = (bytes::le16(&cuerpo, o), bytes::le16(&cuerpo, o + 2)) else { break };
+                let Some(dato) = largo.checked_sub(4) else { break };
+                (u32::from(tipo), usize::from(dato), 4)
+            } else {
+                let (Some(tipo), Some(largo)) = (bytes::le32(&cuerpo, o), bytes::le32(&cuerpo, o + 4)) else { break };
+                (tipo, largo as usize, 8)
+            };
+            o += cabecera;
+            let Some(dato) = o.checked_add(largo).and_then(|fin| cuerpo.get(o..fin)) else { break };
+            o += largo;
+            self.capacidad(tipo, dato);
         }
         if self.mac == [0; 6] || trama::es_grupo(&self.mac) {
             return Err(Fallo::protocolo("el firmware no dio una dirección MAC válida"));
         }
-        self.ancho160 = self.t.chip().0 == 0x7922;
+        self.ancho160 = matches!(self.t.chip().0, 0x7922 | 0x7925);
         Ok(())
     }
 
     pub fn limpiar_fila(&mut self, fila: u16) {
+        if self.siete {
+            return self.w7_limpiar_fila(fila);
+        }
         mediatek_wifi::registros::Bus::escribir(&mut self.t, regs::WTBL_UPDATE, u32::from(fila) | regs::WTBL_ADM_COUNT_CLEAR);
         let _ = hubo(&mut self.t, 5_000, regs::WTBL_UPDATE, regs::WTBL_BUSY, 0);
     }
@@ -288,9 +320,9 @@ impl<T: Transporte> Chip<T> {
         aire::canales(banda, 20)
     }
 
-    /// La regla puesta, o todos los canales del chip.
-    pub fn mandar_canales(&mut self) -> Result<(), Fallo> {
-        let (pais, lista) = match &self.region {
+    /// El país y los canales: la regla puesta, o todos los del chip.
+    pub fn regla_de_canales(&self) -> ([u8; 2], Vec<controlador::familias::wifi::CanalPermitido>) {
+        match &self.region {
             Some(r) => (r.pais, r.canales.clone()),
             None => {
                 let todos = [(self.g2, Banda::G2), (self.g5, Banda::G5), (self.g6, Banda::G6)]
@@ -301,11 +333,25 @@ impl<T: Transporte> Chip<T> {
                     .collect();
                 (*b"00", todos)
             }
-        };
+        }
+    }
+
+    pub fn mandar_canales(&mut self) -> Result<(), Fallo> {
+        if self.siete {
+            return self.w7_canales();
+        }
+        let (pais, lista) = self.regla_de_canales();
         self.ce(id::CE_CANALES, &ordenes::canales_permitidos(pais, &lista))
     }
 
     pub fn encender_radio(&mut self) -> Result<(), Fallo> {
+        if self.siete {
+            // La radio ya está encendida: faltan la regla y el umbral de RTS.
+            self.mandar_canales()?;
+            self.w7_umbral_rts(0x92b)?;
+            self.encendida = true;
+            return Ok(());
+        }
         self.ext(id::EXT_MAC, &ordenes::mac(true)).map_err(|f| f.en("encender el MAC"))?;
         self.mandar_canales()?;
         if let Some(c) = Canal::de_20(2412) {
@@ -450,7 +496,7 @@ impl<T: Transporte> Chip<T> {
         b.secuencia = self.secuencia_busqueda;
         b.plazo = ahora().saturating_add(PLAZO_BUSQUEDA_NS);
         let nombres: &[Vec<u8>] = if fase.activa { &b.nombres } else { &[] };
-        let cuerpo = ordenes::buscar(&ordenes::Busqueda {
+        let tanda = ordenes::Busqueda {
             secuencia: b.secuencia,
             bss: b.bss,
             nombres,
@@ -458,8 +504,9 @@ impl<T: Transporte> Chip<T> {
             ies: &fase.ies,
             bssid: b.bssid,
             mac_al_azar: b.mac_al_azar,
-        });
-        match self.ce(id::CE_BUSCAR, &cuerpo) {
+        };
+        let r = if self.siete { self.w7_buscar(&tanda) } else { self.ce(id::CE_BUSCAR, &ordenes::buscar(&tanda)) };
+        match r {
             Ok(()) => {
                 self.busqueda = Some(b);
                 Ok(())
@@ -473,7 +520,12 @@ impl<T: Transporte> Chip<T> {
 
     pub fn detener_busqueda(&mut self, avisar: bool) {
         let Some(b) = self.busqueda.take() else { return };
-        if let Err(f) = self.ce(id::CE_CANCELAR_BUSQUEDA, &ordenes::cancelar_busqueda(b.secuencia)) {
+        let r = if self.siete {
+            self.w7_cancelar_busqueda(b.secuencia, b.bss)
+        } else {
+            self.ce(id::CE_CANCELAR_BUSQUEDA, &ordenes::cancelar_busqueda(b.secuencia))
+        };
+        if let Err(f) = r {
             self.diario.avisar(format!("cancelar la búsqueda: {}", f));
         }
         if avisar {
@@ -508,7 +560,8 @@ impl<T: Transporte> Chip<T> {
     fn recibir(&mut self, p: &[u8], n: &mut Novedades) {
         let monitor = self.vifs.iter().flatten().find(|v| v.modo == Modo::Monitor).map(|v| v.id);
         let antenas = (1u8 << self.flujos.min(4)) - 1;
-        let Some(mut r) = connac::leer_trama(p, antenas, monitor.is_some()) else {
+        let leer = if self.siete { connac3::leer_trama } else { connac::leer_trama };
+        let Some(mut r) = leer(p, antenas, monitor.is_some()) else {
             self.cuentas.rx_errores = self.cuentas.rx_errores.saturating_add(1);
             return;
         };
@@ -541,7 +594,8 @@ impl<T: Transporte> Chip<T> {
     }
 
     fn estados(&mut self, p: &[u8], n: &mut Novedades) {
-        for e in connac::leer_estados(p) {
+        let estados = if self.siete { connac3::leer_estados(p, 2, 8) } else { connac::leer_estados(p) };
+        for e in estados {
             if let Some(x) = self.pares.iter_mut().find(|x| x.fila == e.wcid) {
                 if e.tasa.is_some() {
                     x.tasa_tx = e.tasa;
@@ -556,6 +610,9 @@ impl<T: Transporte> Chip<T> {
     }
 
     fn evento(&mut self, p: &[u8]) {
+        if self.siete {
+            return self.w7_evento(p);
+        }
         let Some(e) = leer_evento(Generacion::Connac2, p) else { return };
         let dato = |o: usize| bytes::byte(p, o);
         if e.opcion & 4 != 0 {
@@ -590,7 +647,7 @@ impl<T: Transporte> Chip<T> {
         }
     }
 
-    fn tanda_terminada(&mut self) {
+    pub fn tanda_terminada(&mut self) {
         if self.busqueda.is_some()
             && let Err(f) = self.seguir_busqueda()
         {
@@ -599,7 +656,8 @@ impl<T: Transporte> Chip<T> {
     }
 
     fn procesar(&mut self, p: &[u8], n: &mut Novedades) {
-        match connac::clase(p) {
+        let clase = if self.siete { connac3::clase(p) } else { connac::clase(p) };
+        match clase {
             Some(paquete::DATOS | paquete::DATOS_DEL_MCU) => self.recibir(p, n),
             Some(paquete::ESTADO_ENVIO) => self.estados(p, n),
             Some(paquete::EVENTO) => self.evento(p),

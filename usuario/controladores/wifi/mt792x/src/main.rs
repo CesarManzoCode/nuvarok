@@ -1,9 +1,9 @@
 //! Módulo del Wi-Fi MediaTek MT7921 y sus parientes (MT7902, MT7920, MT7922;
-//! AMD RZ608 y RZ616), por PCIe y por USB. El firmware del chip hace poco: el
-//! MLME es del servicio `wifi`.
+//! AMD RZ608 y RZ616) y del MT7925 (Wi-Fi 7), por PCIe y por USB. El firmware
+//! del chip hace poco: el MLME es del servicio `wifi`.
 //!
-//! La familia MT7925 (Wi-Fi 7) tiene otro idioma de MCU y todavía no se maneja:
-//! sus reglas están para decirlo con claridad.
+//! Los MT7927 y MT7928 tienen otro DMA y todavía no se manejan: sus reglas están
+//! para decirlo con claridad.
 
 #![no_std]
 #![no_main]
@@ -18,6 +18,8 @@ mod llave;
 mod ordenes;
 mod regs;
 mod tarjeta;
+mod wifi7;
+mod wifi7_ordenes;
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -31,8 +33,10 @@ use chip::Chip;
 use llave::Llave;
 use tarjeta::Tarjeta;
 
-/// Marca de las reglas de los chips que se reconocen y no se manejan.
-const WIFI_7: u64 = 7925;
+/// Marcas de las reglas: el MT7925 (otro mapa de registros por PCIe), y los
+/// chips que se reconocen y no se manejan.
+const SIETE: u64 = 7925;
+const SIN_MANEJAR: u64 = 7927;
 
 /// Una interfaz USB del fabricante.
 const fn llave_usb(fabricante: u16, producto: u16) -> Regla {
@@ -56,17 +60,17 @@ controlador::modulo! {
         llave_usb(0x0846, 0x9060),
         llave_usb(0x0846, 0x9065),
         llave_usb(0x35bc, 0x0107),
-        Regla::pci(0x14c3, 0x7925).dato(WIFI_7),
-        Regla::pci(0x14c3, 0x0717).dato(WIFI_7),
-        Regla::pci(0x14c3, 0x7927).dato(WIFI_7),
-        Regla::pci(0x14c3, 0x6639).dato(WIFI_7),
-        Regla::pci(0x14c3, 0x0738).dato(WIFI_7),
-        Regla::pci(0x14c3, 0x7928).dato(WIFI_7),
-        Regla::pci(0x14c3, 0x7935).dato(WIFI_7),
-        llave_usb(0x0e8d, 0x6639).dato(WIFI_7),
-        llave_usb(0x0e8d, 0x7925).dato(WIFI_7),
-        llave_usb(0x0846, 0x9050).dato(WIFI_7),
-        llave_usb(0x0846, 0x9072).dato(WIFI_7),
+        Regla::pci(0x14c3, 0x7925).dato(SIETE),
+        Regla::pci(0x14c3, 0x0717).dato(SIETE),
+        llave_usb(0x0e8d, 0x7925),
+        llave_usb(0x0846, 0x9050),
+        llave_usb(0x0846, 0x9072),
+        Regla::pci(0x14c3, 0x7927).dato(SIN_MANEJAR),
+        Regla::pci(0x14c3, 0x6639).dato(SIN_MANEJAR),
+        Regla::pci(0x14c3, 0x0738).dato(SIN_MANEJAR),
+        Regla::pci(0x14c3, 0x7928).dato(SIN_MANEJAR),
+        Regla::pci(0x14c3, 0x7935).dato(SIN_MANEJAR),
+        llave_usb(0x0e8d, 0x6639).dato(SIN_MANEJAR),
     ],
     firmware: &[
         "mediatek/WIFI_MT7961_patch_mcu_1_2_hdr.bin",
@@ -77,6 +81,8 @@ controlador::modulo! {
         "mediatek/WIFI_RAM_CODE_MT7922_1.bin",
         "mediatek/WIFI_MT7902_patch_mcu_1_1_hdr.bin",
         "mediatek/WIFI_RAM_CODE_MT7902_1.bin",
+        "mediatek/mt7925/WIFI_MT7925_PATCH_MCU_1_1_hdr.bin",
+        "mediatek/mt7925/WIFI_RAM_CODE_MT7925_1_1.bin",
     ],
     iniciar: iniciar,
 }
@@ -93,12 +99,12 @@ fn listo<T: Transporte>(mut chip: Chip<T>) -> Result<Box<dyn ControladorWifi>, F
 
 fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
     let Contexto { nombre, aparato, dato, avisos, firmware, diario, .. } = contexto;
-    if dato == WIFI_7 {
-        return Err(Fallo::no_soportado(&format!("{}: el Wi-Fi 7 de MediaTek (MT7925/MT7927)", nombre)));
+    if dato == SIN_MANEJAR {
+        return Err(Fallo::no_soportado(&format!("{}: los MT7927 y MT7928 de MediaTek", nombre)));
     }
     match aparato {
         AparatoModulo::Pci(a) => {
-            let t = Tarjeta::abrir(a, &avisos)?;
+            let t = Tarjeta::abrir(a, &avisos, dato == SIETE)?;
             listo(Chip::nuevo(t, avisos, diario, firmware))
         }
         otro => {

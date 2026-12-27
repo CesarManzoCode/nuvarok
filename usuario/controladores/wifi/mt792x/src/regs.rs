@@ -16,6 +16,8 @@ pub const MISC_FW_PWR_ON: u32 = 1 << 0;
 pub const MISC_FW_N9_RDY: u32 = 0x3;
 /// Reinicio del subsistema Wi-Fi (PCIe).
 pub const WFSYS_SW_RST_B: u32 = 0x1800_0140;
+/// El del MT7925.
+pub const WFSYS_SW_RST_B_7925: u32 = 0x7c00_0140;
 pub const WFSYS_RST_B: u32 = 1 << 0;
 pub const WFSYS_INIT_DONE: u32 = 1 << 4;
 pub const SWDEF_MODE: u32 = 0x0041_f23c;
@@ -140,3 +142,18 @@ pub const DMA_DCR0_G5_EN: u32 = 1 << 23;
 pub const WTBLOFF_RSCR: u32 = 0x820e_9008;
 pub const RSCR_RCPI_MODE: u32 = 3 << 30;
 pub const RSCR_RCPI_PARAM: u32 = 3 << 24;
+
+// --- Lo propio del MT7925 -----------------------------------------------------
+
+pub const HW_EMI_CTL: u32 = 0x1801_1100;
+pub const HW_EMI_SLPPROT_EN: u32 = 1 << 1;
+pub const RST_DRX_PTR: u32 = 0xd_4280;
+pub const INT_RX_PRI: u32 = 0xd_4298;
+pub const INT_TX_PRI: u32 = 0xd_429c;
+pub const UWFDMA0_GLO_CFG_EXT1: u32 = 0x7c02_42b4;
+/// Las causas: eventos (anillo 0), datos (anillo 2), envíos de datos, órdenes
+/// (anillo 15), firmware y avisos del MCU.
+pub const INT_TODAS_7925: u32 = INT_RX_MCU | INT_RX_DATOS | INT_TX_DATOS | 1 << 25 | INT_TX_DESCARGA | INT_TX_MCU | INT_MCU;
+pub const CBTOP_WF_SUBSYS_RST_7925: u32 = 0x7002_8600;
+pub const WFSYS_HECHO_7925: u32 = 0x184c_1604;
+pub const WFSYS_HECHO_7925_VALOR: u32 = 0x0000_1d1e;
