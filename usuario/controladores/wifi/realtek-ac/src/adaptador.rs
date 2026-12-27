@@ -26,7 +26,7 @@ use crate::potencia::norma_de;
 use crate::seguimiento::Seguimiento;
 use crate::tramas::{self, Destino, Perfil};
 use crate::transporte::{AVISO_IRQ, AVISO_USB_RX, AVISO_USB_TX, Transporte};
-use crate::{coex, descriptor, encendido, firmware, iqk8723, iqk88xxa, mac, r8723x, r8814a, r8821c, r8822b, r8822c, r88xxa, reg, reservadas};
+use crate::{coex, descriptor, encendido, firmware, iqk8723, iqk88xxa, mac, r8723x, r8814a, r8821c, r8822b, r8822c, r88xxa, reg, reservadas, tx8822c};
 
 /// Identificadores que el chip distingue; el 0 es el de la interfaz.
 const MACIDS: u8 = 32;
@@ -329,7 +329,7 @@ impl Modulo {
         let r = match self.e.chip() {
             Chip::R8822b => r8822b::calibrar(&mut self.e, asociado),
             Chip::R8821c => r8821c::calibrar(&mut self.e, asociado),
-            Chip::R8822c => r8822c::calibrar(&mut self.e),
+            Chip::R8822c => r8822c::calibrar(&mut self.e, &mut self.radio.correcciones, self.radio.efuse.tipo_seguimiento),
             Chip::R8814a => r8814a::calibrar(&mut self.e, &self.sintonia),
             Chip::R8723d | Chip::R8703b => iqk8723::calibrar(&mut self.e).map(|m| self.radio.iq = Some(m)),
             Chip::R8812a | Chip::R8821a => iqk88xxa::calibrar(&mut self.e, &self.radio, &self.sintonia),
@@ -745,6 +745,10 @@ impl ControladorWifi for Modulo {
                     }
                 }
                 Err(f) => self.e.anotar(f.texto),
+            }
+            if self.e.chip() == Chip::R8822c {
+                let r = tx8822c::seguir(&mut self.e, &mut self.radio.correcciones);
+                self.anotar_fallo("ajustar la predistorsión", r);
             }
         }
         if self.ahorro.activo && asociada && !self.recorriendo && trafico == 0 {

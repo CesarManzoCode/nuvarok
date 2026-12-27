@@ -13,6 +13,7 @@ use crate::equipo::Equipo;
 use crate::potencia::Potencias;
 use crate::r8814a;
 use crate::r88xxa;
+use crate::tx8822c::Correcciones;
 
 pub const RF_TODO: u32 = 0x000f_ffff;
 
@@ -37,6 +38,8 @@ pub struct Radio {
     pub umbrales: [u32; 2],
     /// Lo que midió la última calibración I/Q de los 8723D y 8703B.
     pub iq: Option<[u32; 8]>,
+    /// GAPK y DPK del 8822C.
+    pub correcciones: Correcciones,
 }
 
 impl Radio {
@@ -99,6 +102,7 @@ impl Radio {
             filtro_cck: [0; 3],
             umbrales: [0; 2],
             iq: None,
+            correcciones: Correcciones::default(),
         })
     }
 

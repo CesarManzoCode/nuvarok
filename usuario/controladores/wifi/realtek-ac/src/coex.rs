@@ -24,7 +24,14 @@ enum Antena {
     Wifi5G,
 }
 
-fn indirecto(e: &mut Equipo, direccion: u32, mascara: u32, valor: u32) -> Result<(), Fallo> {
+/// Lee un registro del árbitro, que solo se alcanza por una ventana.
+pub(crate) fn leer_indirecto(e: &mut Equipo, direccion: u32) -> Result<u32, Fallo> {
+    e.regs.esperar32("el registro de coexistencia", 10_000, reg::LTECOEX_CTRL, reg::LTECOEX_READY, reg::LTECOEX_READY)?;
+    e.regs.e32(reg::LTECOEX_CTRL, 0x800f_0000 | direccion);
+    Ok(e.regs.l32(reg::LTECOEX_RDATA))
+}
+
+pub(crate) fn indirecto(e: &mut Equipo, direccion: u32, mascara: u32, valor: u32) -> Result<(), Fallo> {
     const PLAZO: u32 = 10_000;
     let que = "el registro de coexistencia";
     e.regs.esperar32(que, PLAZO, reg::LTECOEX_CTRL, reg::LTECOEX_READY, reg::LTECOEX_READY)?;

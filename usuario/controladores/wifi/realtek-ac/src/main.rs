@@ -34,6 +34,7 @@ mod reservadas;
 mod seguimiento;
 mod tramas;
 mod transporte;
+mod tx8822c;
 mod via_pcie;
 mod via_sdio;
 mod via_usb;
