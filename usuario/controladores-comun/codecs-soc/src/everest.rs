@@ -1,12 +1,13 @@
-//! Everest ES8316 y ES8336 (el mismo mapa de registros): códec por I²C de
 //! muchos portátiles Intel, con el enlace I²S como esclavo.
 
+use alloc::format;
+
 use controlador::familias::sonido::{Enlace, FormatoI2s, TipoPunto};
-use controlador::Fallo;
+use controlador::{Con, Fallo};
 
 use crate::acceso::Acceso;
 use crate::chip::{Admite, Clavija, DefPunto, Entorno, Escala, i2s, sin_reloj};
-use crate::tabla::{BASE, Camino, Paso, Tabla, Volumen};
+use crate::tabla::{BASE, Camino, Paso, Tabla, Volumen, correr};
 
 const REINICIO: u32 = 0x00;
 const RELOJES: u32 = 0x01;
@@ -161,5 +162,204 @@ pub static ES8316: Tabla = Tabla {
     ],
     apagado: &[Paso::C(ENERGIA, 0x3f, 0x3f), Paso::C(RELOJES, 0x1c, 0)],
     informe: &[("energía", ENERGIA), ("pines", ESTADO_PINES)],
+    ..BASE
+};
+
+// --- ES8326 --------------------------------------------------------------------------------------
+
+/// Calibración del desfase de los auriculares (revisiones B en adelante).
+fn es8326_calibrar(a: &Acceso) -> Result<(), Fallo> {
+    correr(a, &[
+        Paso::E(0x02, 0xc0),
+        Paso::E(0x04, 0x03),
+        Paso::E(0x06, 0x30),
+        Paso::E(0x07, 0xed),
+        Paso::E(0x09, 0x08),
+        Paso::E(0x0e, 0xc1),
+        Paso::E(0x14, 0x03),
+        Paso::E(0x1c, 0x7f),
+        Paso::E(0x22, 0x23),
+        Paso::E(0x25, 0x88),
+        Paso::Ms(15),
+        Paso::E(0x4a, 0x8c),
+        Paso::Ms(15),
+        Paso::E(0x00, 0xc0),
+        Paso::Ms(15),
+        Paso::E(0x4a, 0x00),
+    ])?;
+    if a.leer(0xfc)? & 0xf0 != 0x40 {
+        correr(a, &[Paso::Ms(200)])?;
+    }
+    correr(a, &[Paso::E(0x27, 0xd4), Paso::Ms(200), Paso::E(0x27, 0x4d), Paso::Ms(200), Paso::E(0x27, 0x00)])?;
+    let (izquierdo, derecho) = (a.leer(0x4b)?, a.leer(0x4c)?);
+    a.escribir(0x4a, 0x8c)?;
+    a.escribir(0x4b, izquierdo)?;
+    a.escribir(0x4c, derecho)?;
+    a.escribir(0x02, 0x00)
+}
+
+fn es8326_arranque(a: &Acceso, e: &mut Entorno) -> Result<(), Fallo> {
+    correr(a, &[
+        Paso::E(0x00, 0x1f),
+        Paso::E(0x18, 0x3e),
+        Paso::E(0x19, 0xf0),
+        Paso::Ms(15),
+        Paso::E(0x56, 0xd9),
+        Paso::E(0x1b, 0xd8),
+        Paso::E(0x57, 0x83),
+        Paso::E(0x03, 0x05),
+        Paso::E(0x0c, 0x89),
+        Paso::E(0x01, 0x7f),
+        Paso::E(0x00, 0x17),
+        Paso::E(0xf7, 0x3d),
+        Paso::E(0xf9, 0x00),
+        Paso::E(0x26, 0xc4),
+        Paso::E(0x24, 0xa7),
+        Paso::Ms(5),
+        Paso::E(0x28, 0x23),
+        Paso::E(0x28, 0x33),
+        Paso::E(0x24, 0xa1),
+        Paso::E(0x02, 0x00),
+        Paso::E(0x10, 0xc4),
+        Paso::E(0x11, 0x81),
+        Paso::E(0x12, 0x00),
+    ])?;
+    let revision = a.leer(0xff).con("leer la revisión del ES8326")?;
+    let b = revision >= 3;
+    e.diario.anotar(format!("ES8326 revisión {}", revision));
+    if b {
+        es8326_calibrar(a)?;
+    }
+    correr(a, &[
+        Paso::E(0x55, 0xaa),
+        Paso::E(0x4e, 0x00),
+        Paso::E(0x27, 0x00),
+        Paso::E(0x19, 0xf0),
+        Paso::E(0x1c, 0x7f),
+        Paso::E(0x22, 0x03),
+        Paso::E(0x4d, 0x08),
+        Paso::E(0x4f, 0x15),
+        // Detección de la clavija por la pata 9, con su tipo automático.
+        Paso::E(0x57, if b { 0x91 } else { 0x95 }),
+        Paso::Ms(80),
+        Paso::C(0x57, 0x03, 0x00),
+        Paso::E(0x59, 0x00),
+        Paso::E(0x5a, 0x00),
+        Paso::E(0x5b, 0x00),
+        Paso::E(0x16, 0x00),
+        Paso::E(0x00, 0x80),
+        Paso::C(0x23, 0x30, 0x10),
+        Paso::C(0x14, 0x03, 0x03),
+        Paso::E(0x15, 0x0f),
+        Paso::E(0x0f, 0xff),
+        Paso::E(0x2a, 0x44),
+        Paso::E(0x2b, 0x66),
+    ])?;
+    if b {
+        correr(a, &[Paso::C(0x1b, 0x73, 0x10), Paso::C(0x18, 0x40, 0x40)])?;
+    }
+    correr(a, &[Paso::C(0x34, 0x0f, 0x04), Paso::C(0x35, 0x0f, 0x04), Paso::Ms(200), Paso::E(0x58, 0x08)])
+}
+
+/// Los divisores de los relojes (registros 4 a 0x0b) para cada reloj maestro y
+/// frecuencia de la revisión 3.
+const ES8326_RELOJES: &[(u32, u32, [u32; 8])] = &[
+    (11_289_600, 44_100, [0xe0, 0x01, 0x01, 0x2d, 0x48, 0x08, 0x1f, 0x1f]),
+    (12_288_000, 48_000, [0x01, 0x00, 0x10, 0x2d, 0x2a, 0x2a, 0x1f, 0x1f]),
+    (19_200_000, 48_000, [0xe4, 0x04, 0x35, 0x6d, 0xca, 0x0a, 0x1f, 0x1f]),
+];
+
+fn es8326_formato(a: &Acceso, _punto: usize, enlace: &Enlace, _e: &mut Entorno) -> Result<(), Fallo> {
+    let x = i2s(enlace)?;
+    let f = enlace.formato.frecuencia;
+    let Some((_, _, divisores)) = ES8326_RELOJES.iter().find(|r| r.0 == x.reloj_maestro_hz && r.1 == f) else {
+        return Err(sin_reloj("ES8326", x, f));
+    };
+    let trama = match x.formato {
+        FormatoI2s::I2s => 0x00,
+        FormatoI2s::JustificadoIzquierda => 0x01,
+        FormatoI2s::DspA => 0x03,
+        FormatoI2s::DspB => 0x23,
+    };
+    let largo = match enlace.formato.bits {
+        16 => 0x0c,
+        24 => 0x00,
+        32 => 0x10,
+        _ => return Err(Fallo::no_soportado("esa profundidad en el ES8326")),
+    };
+    for (i, &v) in divisores.iter().enumerate() {
+        a.escribir(0x04 + i as u32, v)?;
+    }
+    a.cambiar(0x13, 0x3f, trama | largo)?;
+    if x.codec_amo {
+        a.cambiar(0x00, 0x40, 0x40)?;
+    }
+    Ok(())
+}
+
+fn es8326_clavija(a: &Acceso) -> Result<Clavija, Fallo> {
+    let puesta = a.leer(0xfb)? & 0x02 != 0;
+    Ok(Clavija { auriculares: puesta, microfono: puesta })
+}
+
+/// El volumen digital sube 0,5 dB por paso; 0 dB en 0xbf.
+const ES8326_DIGITAL: Escala = Escala { cero: 0xbf, minimo: 0, paso: 50 };
+
+pub static ES8326: Tabla = Tabla {
+    nombre: "ES8326",
+    admite: ADMITE,
+    carga: Some(es8326_arranque),
+    formato: Some(es8326_formato),
+    clavija: Some(es8326_clavija),
+    caminos: &[
+        Camino {
+            def: DefPunto::salida(TipoPunto::Auriculares, "Auriculares y altavoces", 2, 0),
+            encender: &[
+                // Los dos DAC con energía y hacia el mezclador de auriculares.
+                Paso::C(0x16, 0x03, 0x00),
+                Paso::C(0x25, 0x88, 0x88),
+                Paso::C(0x02, 0xc0, 0x00),
+                Paso::C(0x07, 0x80, 0x00),
+                Paso::C(0x4d, 0x01, 0x01),
+                Paso::Ms(2),
+                Paso::C(0x4d, 0x01, 0x00),
+                Paso::Ms(2),
+                Paso::C(0x28, 0x30, 0x20),
+                Paso::C(0x28, 0x30, 0x30),
+                Paso::E(0x24, 0xa1),
+                Paso::E(0x27, 0x77),
+                Paso::C(0x14, 0x03, 0x00),
+            ],
+            apagar: &[Paso::E(0x27, 0x00), Paso::C(0x14, 0x03, 0x03), Paso::C(0x28, 0x30, 0x00)],
+            volumen: Some(Volumen {
+                campos: &[(0x50, 0xff), (0xf4, 0xff)],
+                escala: ES8326_DIGITAL,
+                mudo: &[Paso::C(0x14, 0x03, 0x03)],
+                suena: &[Paso::C(0x14, 0x03, 0x00)],
+                escribir: None,
+            }),
+        },
+        Camino {
+            def: DefPunto::entrada(TipoPunto::Microfono, "Micrófono", 2, 0),
+            encender: &[
+                Paso::C(0x02, 0xc0, 0x00),
+                Paso::C(0x07, 0x80, 0x00),
+                Paso::Ms(300),
+                Paso::C(0x1b, 0x70, 0x70),
+                Paso::C(0x18, 0x40, 0x00),
+                Paso::C(0x15, 0x0f, 0x00),
+            ],
+            apagar: &[Paso::C(0x15, 0x0f, 0x0f), Paso::C(0x18, 0x40, 0x40), Paso::C(0x1b, 0x70, 0x30)],
+            volumen: Some(Volumen {
+                campos: &[(0x2c, 0xff), (0x2d, 0xff)],
+                escala: ES8326_DIGITAL,
+                mudo: &[],
+                suena: &[],
+                escribir: None,
+            }),
+        },
+    ],
+    apagado: &[Paso::E(0x07, 0x2d), Paso::E(0x25, 0x00), Paso::E(0x16, 0x3b), Paso::E(0x01, 0x00)],
+    informe: &[("revisión", 0xff), ("clavija", 0xfb)],
     ..BASE
 };

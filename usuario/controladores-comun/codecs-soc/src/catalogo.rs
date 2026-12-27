@@ -34,6 +34,7 @@ fn cs35l41() -> Reconocido {
 pub(crate) fn por_acpi(id: &str, _spi: bool, _direccion: u16) -> Option<Reconocido> {
     Some(match id {
         "ESSX8316" | "ESSX8336" => tabla(Forma::de(1, 1), &everest::ES8316),
+        "ESSX8326" => tabla(Forma::de(1, 1), &everest::ES8326),
         "MX98373" => chip(Forma::de(2, 1), Max98373::nuevo()),
         "CSC355C" => chip(CIRRUS, Cs35l56::nuevo(false)),
         "CSC356C" => chip(CIRRUS, Cs35l56::nuevo(true)),
