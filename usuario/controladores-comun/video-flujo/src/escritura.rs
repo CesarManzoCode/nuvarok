@@ -196,3 +196,66 @@ pub fn h265(f: &Forma) -> Vec<u8> {
     salida.extend(p.como_nal(&[0x44, 0x01]));
     salida
 }
+
+/// El delimitador temporal que abre cada cuadro AV1.
+pub const DELIMITADOR_AV1: [u8; 2] = [0x12, 0x00];
+
+/// Los bits con que se cuenta el orden de un cuadro AV1.
+pub const BITS_DE_ORDEN_AV1: u32 = 8;
+
+/// El OBU de cabecera de secuencia AV1, perfil Main 4:2:0: bloques de 64, sin
+/// las herramientas que el motor no usa, con orden de cuadros y CDEF. Las
+/// medidas son las codificadas (`ancho_codificado`, `alto_codificado`) y
+/// `nivel` es el `seq_level_idx`.
+pub fn av1_secuencia(f: &Forma) -> Vec<u8> {
+    let mut s = Escritor::nuevo();
+    // Perfil 0, sin imagen fija, sin datos de tiempo ni retardo de salida.
+    s.bits(3, 0);
+    s.bits(4, 0);
+    // Un punto de operación, el 0.
+    s.bits(5, 0);
+    s.bits(12, 0);
+    s.bits(5, f.nivel);
+    if f.nivel > 7 {
+        s.bit(0);
+    }
+    let ancho = f.ancho_codificado.saturating_sub(1);
+    let alto = f.alto_codificado.saturating_sub(1);
+    let (bits_ancho, bits_alto) = (bits_de(f.ancho_codificado), bits_de(f.alto_codificado));
+    s.bits(4, bits_ancho - 1);
+    s.bits(4, bits_alto - 1);
+    s.bits(bits_ancho, ancho);
+    s.bits(bits_alto, alto);
+    // Sin números de cuadro, bloques de 128, filtro de intra ni de bordes.
+    s.bits(4, 0);
+    // Sin predicciones mezcladas, movimiento deformado ni filtro doble.
+    s.bits(4, 0);
+    // Con orden de cuadros; sin usarlo para mezclar ni proyectar movimiento.
+    s.bit(1);
+    s.bits(2, 0);
+    // Sin herramientas de contenido de pantalla.
+    s.bits(2, 0);
+    s.bits(3, BITS_DE_ORDEN_AV1 - 1);
+    // Sin superresolución; con CDEF; sin restauración.
+    s.bits(3, 0b010);
+    s.si(f.diez);
+    // En color, sin descripción, rango reducido, posición de croma sin decir,
+    // sin cuantizador de croma aparte y sin grano.
+    s.bits(2, 0);
+    s.bit(0);
+    s.bits(2, 0);
+    s.bits(2, 0);
+    s.cerrar();
+
+    let cuerpo = s.bytes();
+    // Con su largo en dos bytes LEB128.
+    let largo = cuerpo.len();
+    let mut salida = alloc::vec![0x0a, (largo & 0x7f) as u8 | 0x80, (largo >> 7) as u8 & 0x7f];
+    salida.extend(cuerpo);
+    salida
+}
+
+/// Bits que hacen falta para escribir `v`.
+fn bits_de(v: u32) -> u32 {
+    (32 - v.leading_zeros()).max(1)
+}

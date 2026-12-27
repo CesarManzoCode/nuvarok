@@ -3,8 +3,9 @@
 //! generaciones son algunos identificadores y campos de más; el de UVD 7, que
 //! va en `uvd`, numera todo distinto.
 //!
-//! Codifica cuadros progresivos I y P con una referencia, H.264 (Main) y H.265
-//! (Main y Main 10), sin pre-codificación ni mapas de calidad.
+//! Codifica cuadros progresivos I y P con una referencia, H.264 (Main), H.265
+//! (Main y Main 10) y, en VCN 4, AV1 (Main de 8 y 10 bits), sin
+//! pre-codificación ni mapas de calidad.
 
 use alloc::vec::Vec;
 
@@ -12,6 +13,8 @@ use video_flujo::bits::Escritor;
 use video_flujo::escritura::BITS_DE_CUENTA;
 
 use super::generacion::Generacion;
+
+mod av1;
 
 /// Órdenes sin cuerpo.
 const INICIAR: u32 = 0x0100_0001;
@@ -92,8 +95,17 @@ const CUADROS_POR_SEGUNDO: u32 = 30;
 /// con datos de 40.
 pub const RESPUESTA: usize = 4096;
 
-/// El cuantizador de partida cuando no lo fija quien pide.
+/// El cuantizador de partida cuando no lo fija quien pide, en H.264 y H.265
+/// (de 0 a 51) y en AV1 (de 1 a 255).
 pub const CUANTIZADOR: u32 = 26;
+pub const CUANTIZADOR_AV1: u32 = 128;
+/// Lo que ocupa la tabla de probabilidades de partida de AV1.
+pub const PROBABILIDADES_AV1: usize = 81920;
+/// Lo que AV1 guarda junto a cada reconstruida (sus probabilidades y el estado
+/// de CDEF) y, antes de todas, su contexto intermedio.
+const PROBABILIDADES_DE_CUADRO: u64 = 22528;
+const CDEF_DE_CUADRO: u64 = 64 * 8 * 3;
+const INTERMEDIO_AV1: u64 = 947_200;
 
 /// Cuánto ocupa lo codificado.
 #[derive(Clone, Copy)]
@@ -112,8 +124,11 @@ impl Control {
 /// Lo que no cambia en una sesión.
 pub struct Ajustes {
     pub generacion: Generacion,
-    /// H.265; si no, H.264.
+    /// H.265; si no, H.264 (cuando no es AV1).
     pub h265: bool,
+    pub av1: bool,
+    /// El firmware de VCN 4.0.2, 4.0.5 y 4.0.6 pide que se le avise en AV1.
+    pub arreglo_av1: bool,
     /// La versión menor de la interfaz del codificador que trae el firmware.
     pub menor: u32,
     pub ancho: u32,
@@ -164,8 +179,8 @@ impl Ajustes {
     /// El paso de las imágenes reconstruidas y lo que ocupan su luz y su color.
     fn reconstruida(&self) -> (u32, u64, u64) {
         let paso = self.ancho_codificado.next_multiple_of(256);
-        // En H.265 las reconstruidas van en bloques de 64 filas.
-        let alto = if self.h265 { self.alto_codificado.next_multiple_of(64) } else { self.alto_codificado };
+        // En H.265 y AV1 las reconstruidas van en bloques de 64 filas.
+        let alto = if self.h265 || self.av1 { self.alto_codificado.next_multiple_of(64) } else { self.alto_codificado };
         let luz = (u64::from(paso) * u64::from(alto.max(256))).next_multiple_of(256);
         let color = (luz / 2).next_multiple_of(256);
         let por = if self.diez { 2 } else { 1 };
@@ -174,7 +189,8 @@ impl Ajustes {
 
     fn imagenes(&self) -> u64 {
         let (_, luz, color) = self.reconstruida();
-        u64::from(RECONSTRUIDAS) * (luz + color)
+        let (antes, junto) = if self.av1 { (INTERMEDIO_AV1, PROBABILIDADES_DE_CUADRO + CDEF_DE_CUADRO) } else { (0, 0) };
+        antes + u64::from(RECONSTRUIDAS) * (luz + color + junto)
     }
 
     /// Lo que ocupan las imágenes reconstruidas de una sesión; en VCN 5, con
@@ -196,6 +212,8 @@ impl Ajustes {
 pub struct Memoria {
     /// La del firmware (128 KiB).
     pub sesion: u64,
+    /// La tabla de probabilidades de AV1; cero en las demás normas.
+    pub probabilidades: u64,
     pub referencias: u64,
     pub salida: u64,
     pub largo_salida: u32,
@@ -279,8 +297,10 @@ fn tasa(o: &mut Ordenes, a: &Ajustes) {
 fn tasa_de_cuadro(o: &mut Ordenes, a: &Ajustes) {
     let qp = match a.control {
         Control::Fijo(q) => q,
+        _ if a.av1 => CUANTIZADOR_AV1,
         _ => CUANTIZADOR,
     };
+    let (menor, mayor) = if a.av1 { (1, 255) } else { (0, 51) };
     o.paquete(CAPA, &[0]);
     if a.desde(Generacion::V5) {
         // Los campos de la ampliada, con el identificador de siempre.
@@ -288,13 +308,13 @@ fn tasa_de_cuadro(o: &mut Ordenes, a: &Ajustes) {
     } else if a.tasa_ampliada() {
         // Por tipo (I, P, B): cuantizador, sus topes y sin tope de tamaño; sin
         // relleno, saltos ni HRD.
-        let mut v = alloc::vec![qp, qp, qp, 0, 51, 0, 51, 0, 51, 0, 0, 0, 0, 0, 0];
+        let mut v = alloc::vec![qp, qp, qp, menor, mayor, menor, mayor, menor, mayor, 0, 0, 0, 0, 0, 0];
         if a.desde(Generacion::V3) {
             v.push(0);
         }
         o.paquete(TASA_DE_CUADRO_AMPLIADA, &v);
     } else {
-        o.paquete(TASA_DE_CUADRO, &[qp, 0, 51, 0, 0, 0, 0]);
+        o.paquete(TASA_DE_CUADRO, &[qp, menor, mayor, 0, 0, 0, 0]);
     }
 }
 
@@ -306,8 +326,8 @@ pub fn iniciar(a: &Ajustes, m: &Memoria, numero: u32) -> Vec<u32> {
     let mut o = Ordenes::nuevas(a, m, numero, false);
     o.orden(INICIAR);
     let mut forma = alloc::vec![
-        // La norma: 0 H.265 y 1 H.264.
-        u32::from(!a.h265),
+        // La norma: 0 H.265, 1 H.264 y 2 AV1.
+        if a.av1 { 2 } else { u32::from(!a.h265) },
         a.ancho_codificado,
         a.alto_codificado,
         a.ancho_codificado - a.ancho,
@@ -325,7 +345,7 @@ pub fn iniciar(a: &Ajustes, m: &Memoria, numero: u32) -> Vec<u32> {
     if a.desde(Generacion::V5) {
         forma.push(0);
     } else if a.desde(Generacion::V4) {
-        forma.extend([0, 0]);
+        forma.extend([u32::from(a.av1 && a.arreglo_av1), 0]);
     }
     o.paquete(FORMA, &forma);
     o.paquete(CAPAS, &[1, 1]);
@@ -464,10 +484,17 @@ fn contexto(o: &mut Ordenes, a: &Ajustes, m: &Memoria) {
     let por_imagen = if desde_v4 { 4 } else { 2 };
     let primera = v.len();
     v.resize(primera + HUECOS * por_imagen, 0);
+    // En AV1 el contexto intermedio va primero, en el desplazamiento cero que
+    // ya dice la última palabra.
+    let (antes, junto) = if a.av1 { (INTERMEDIO_AV1, PROBABILIDADES_DE_CUADRO + CDEF_DE_CUADRO) } else { (0, 0) };
     for i in 0..RECONSTRUIDAS as usize {
-        let desde = i as u64 * (luz + color);
+        let desde = antes + i as u64 * (luz + color + junto);
         v[primera + i * por_imagen] = desde as u32;
         v[primera + i * por_imagen + 1] = (desde + luz) as u32;
+        if a.av1 {
+            v[primera + i * por_imagen + 2] = (desde + luz + color) as u32;
+            v[primera + i * por_imagen + 3] = (desde + luz + color + PROBABILIDADES_DE_CUADRO) as u32;
+        }
     }
     // Lo de la pre-codificación va en cero, con la forma de cada generación.
     let ceros = match a.generacion {
@@ -518,6 +545,9 @@ fn contexto5(o: &mut Ordenes, a: &Ajustes, m: &Memoria) {
 pub fn codificar(a: &Ajustes, m: &Memoria, c: &Cuadro, numero: u32) -> Vec<u32> {
     if a.generacion == Generacion::Uvd7 {
         return uvd::codificar(a, m, c, numero);
+    }
+    if a.av1 {
+        return av1::codificar(a, m, c, numero);
     }
     let v2 = a.desde(Generacion::V2);
     let v3 = a.desde(Generacion::V3);

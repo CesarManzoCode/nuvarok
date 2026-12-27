@@ -1,4 +1,4 @@
-//! Una sesión de codificación H.264 o H.265: sus búferes, la cuenta de sus
+//! Una sesión de codificación H.264, H.265 o AV1: sus búferes, la cuenta de sus
 //! cuadros y lo que sale de cada uno. El motor escribe la rebanada; las
 //! cabeceras de secuencia las antepone este módulo a los cuadros con los que se
 //! puede empezar a leer.
@@ -9,12 +9,14 @@ use alloc::vec::Vec;
 use controlador::familias::video::Codificado;
 use video_flujo::escritura::{self, Forma};
 
-use super::codificacion::{self, Ajustes, Control, Cuadro, Memoria, RESPUESTA};
+use super::codificacion::{self, Ajustes, Control, Cuadro, Memoria, PROBABILIDADES_AV1, RESPUESTA};
 use super::generacion::Generacion;
 use crate::base::memoria::{BuferVideo, Memorias};
-use crate::gpu::registros::{invalidar_hdp, limpiar, sacar32};
+use crate::gpu::registros::{invalidar_hdp, limpiar, poner_bytes, sacar32};
 use crate::interfaz::{Bufer, Falla, R, Registros};
 
+/// Las probabilidades de AV1 con que el codificador parte en cada cuadro.
+const PROBABILIDADES: &[u8] = include_bytes!("../../tablas/av1_cod.bin");
 /// Lo que el firmware guarda de la sesión.
 const DEL_FIRMWARE: usize = 128 << 10;
 /// Lo que ocupa un búfer de órdenes, como mucho.
@@ -25,6 +27,8 @@ pub const ALTO_MAXIMO: u32 = 2304;
 /// Lo que se pide al abrir.
 pub struct Pedido {
     pub h265: bool,
+    /// AV1; `h265` va entonces en falso.
+    pub av1: bool,
     pub ancho: u32,
     pub alto: u32,
     pub diez: bool,
@@ -77,6 +81,7 @@ pub struct Codificador {
     referencias: BuferVideo,
     salida: BuferVideo,
     respuesta: BuferVideo,
+    probabilidades: Option<BuferVideo>,
     cabeceras: Vec<u8>,
     /// Cuadros desde el último clave, cuántos claves van y cuántas tareas.
     cuenta: u32,
@@ -86,6 +91,18 @@ pub struct Codificador {
     pedir_clave: bool,
     /// El que está en el motor lo es.
     en_vuelo_clave: bool,
+}
+
+/// `seq_level_idx` de AV1 para una imagen de ese tamaño a 30 cuadros por
+/// segundo.
+fn nivel_av1(ancho: u32, alto: u32) -> u32 {
+    match u64::from(ancho) * u64::from(alto) {
+        // 3.0, 4.0, 5.0 y 6.0.
+        0..=665_856 => 4,
+        665_857..=2_359_296 => 8,
+        2_359_297..=8_912_896 => 12,
+        _ => 16,
+    }
 }
 
 /// `level_idc` para una imagen de ese tamaño a 30 cuadros por segundo.
@@ -116,10 +133,11 @@ impl Codificador {
         memorias: &Memorias,
         generacion: Generacion,
         menor: u32,
+        arreglo_av1: bool,
         cliente: u32,
         pedido: Pedido,
     ) -> R<Codificador> {
-        let Pedido { h265, ancho, alto, diez, control } = pedido;
+        let Pedido { h265, av1, ancho, alto, diez, control } = pedido;
         if generacion == Generacion::Uvd7 && (!h265 || diez) {
             return Err(Falla::nueva("video: UVD 7 solo codifica H.265 de 8 bits"));
         }
@@ -129,11 +147,17 @@ impl Codificador {
                 "video: no se codifica {ancho}×{alto}: lados pares, de {minimo}×128 a {ANCHO_MAXIMO}×{ALTO_MAXIMO}"
             )));
         }
-        let lado = if h265 { 64 } else { 16 };
-        let (ancho_codificado, alto_codificado) = (ancho.next_multiple_of(lado), alto.next_multiple_of(16));
+        let lado = if h265 || av1 { 64 } else { 16 };
+        let (ancho_codificado, mut alto_codificado) = (ancho.next_multiple_of(lado), alto.next_multiple_of(16));
+        // En AV1 el firmware no admite rellenar 8 filas (1080): se le pide 1082.
+        if av1 && alto % 16 == 8 {
+            alto_codificado = alto + 2;
+        }
         let ajustes = Ajustes {
             generacion,
             h265,
+            av1,
+            arreglo_av1,
             menor,
             ancho,
             alto,
@@ -141,7 +165,7 @@ impl Codificador {
             alto_codificado,
             diez,
             control,
-            nivel: nivel(h265, ancho_codificado, alto_codificado),
+            nivel: if av1 { nivel_av1(ancho_codificado, alto_codificado) } else { nivel(h265, ancho_codificado, alto_codificado) },
         };
         let forma = Forma {
             ancho,
@@ -154,7 +178,20 @@ impl Codificador {
             bits_de_cuadro: escritura::BITS_DE_CUENTA,
             control_de_filtro: true,
         };
-        let cabeceras = if h265 { escritura::h265(&forma) } else { escritura::h264(&forma) };
+        let cabeceras = if av1 {
+            escritura::av1_secuencia(&forma)
+        } else if h265 {
+            escritura::h265(&forma)
+        } else {
+            escritura::h264(&forma)
+        };
+        let probabilidades = if av1 {
+            let b = memorias.reservar_video(PROBABILIDADES_AV1, 4096)?;
+            poner_bytes(&b, 0, PROBABILIDADES);
+            Some(b)
+        } else {
+            None
+        };
         // Un cuadro codificado no pasa de lo que mide sin codificar.
         let bytes = u64::from(ancho_codificado) * u64::from(alto_codificado) * 3 / 2 * if diez { 2 } else { 1 };
         let largo_salida = (bytes.max(1 << 20) as usize).next_multiple_of(4096);
@@ -171,6 +208,7 @@ impl Codificador {
             referencias: memorias.reservar_video(ajustes.referencias().next_multiple_of(4096) as usize, 4096)?,
             salida: memorias.reservar_video(largo_salida, 4096)?,
             respuesta: memorias.reservar_video(RESPUESTA, 4096)?,
+            probabilidades,
             ajustes,
             cabeceras,
             cuenta: 0,
@@ -184,6 +222,7 @@ impl Codificador {
     fn memoria(&self) -> Memoria {
         Memoria {
             sesion: self.sesion.direccion(),
+            probabilidades: self.probabilidades.as_ref().map_or(0, |b| b.direccion()),
             referencias: self.referencias.direccion(),
             salida: self.salida.direccion(),
             largo_salida: u32::try_from(self.salida.largo()).unwrap_or(u32::MAX),
@@ -271,7 +310,10 @@ impl Sesion for Codificador {
             )));
         }
         let clave = self.en_vuelo_clave;
-        let mut datos = if clave { self.cabeceras.clone() } else { Vec::new() };
+        let mut datos = if self.ajustes.av1 { escritura::DELIMITADOR_AV1.to_vec() } else { Vec::new() };
+        if clave {
+            datos.extend_from_slice(&self.cabeceras);
+        }
         let previo = datos.len();
         datos.resize(previo + largo, 0);
         for (i, trozo) in datos[previo..].chunks_mut(4).enumerate() {

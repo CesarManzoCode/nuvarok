@@ -127,6 +127,8 @@ pub struct Video {
     /// La versión menor de la interfaz de codificar del firmware, si es la que
     /// se sabe hablar.
     interfaz: Option<u32>,
+    /// El firmware del codificador AV1 pide el aviso de su arreglo.
+    arreglo_av1: bool,
     /// Lo codificado que todavía no se recogió.
     codificados: BTreeMap<u64, (u32, Codificado)>,
     siguiente: u32,
@@ -164,12 +166,14 @@ pub fn capacidades(generacion: Generacion, version: Version) -> Vec<CapacidadCod
     if !(chico || generacion == Generacion::V2 || version == (3, 0, 33)) {
         normas.push(una(NormaVideo::Av1, 8192, 4352, 10));
     }
-    // Codifican el VCE de Vega y VCN 1 a 5; la 3.0.33 no trae codificador.
+    // Codifican el VCE de Vega y VCN 1 a 5; la 3.0.33 no trae codificador, y
+    // AV1 lo codifica VCN 4.
     let codifica: &[(NormaVideo, u32)] = match generacion {
         // H.264 en el VCE y H.265 en UVD.
         Generacion::Uvd7 => &[(NormaVideo::H264, 8), (NormaVideo::H265, 8)],
         Generacion::V1 => &[(NormaVideo::H264, 8), (NormaVideo::H265, 8)],
         _ if version == (3, 0, 33) => &[],
+        Generacion::V4 | Generacion::V405 => &[(NormaVideo::H264, 8), (NormaVideo::H265, 10), (NormaVideo::Av1, 10)],
         _ => &[(NormaVideo::H264, 8), (NormaVideo::H265, 10)],
     };
     for &(norma, bits) in codifica {
@@ -186,11 +190,12 @@ fn de_sesion(s: &Sesion) -> [(Clase, u64); 2] {
 
 impl Video {
     /// `firmware` es la versión que declara su archivo.
-    pub fn nuevo(motor: Motor, generacion: Generacion, firmware: u32, vce: Option<R<vce::Motor>>) -> Video {
+    pub fn nuevo(motor: Motor, generacion: Generacion, version: Version, firmware: u32, vce: Option<R<vce::Motor>>) -> Video {
         Video {
             motor,
             vce,
             generacion,
+            arreglo_av1: matches!(version, (4, 0, 2 | 5 | 6)),
             sesiones: BTreeMap::new(),
             codificadores: BTreeMap::new(),
             // Versión mayor 1; la menor va en los bits 12 a 19.
@@ -545,7 +550,7 @@ impl Video {
                 self.interfaz
                     .ok_or_else(|| Falla::nueva("video: el firmware no trae la interfaz de codificar que se sabe hablar"))?
             };
-            Box::new(Codificador::nuevo(memorias, self.generacion, menor, cliente, pedido)?)
+            Box::new(Codificador::nuevo(memorias, self.generacion, menor, self.arreglo_av1, cliente, pedido)?)
         };
         self.vaciar(regs);
         self.codificadores.insert(id, c);

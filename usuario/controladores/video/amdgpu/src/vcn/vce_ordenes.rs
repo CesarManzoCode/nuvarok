@@ -103,8 +103,8 @@ fn paso_reconstruido(ancho: u32) -> u32 {
 
 impl Codificador {
     pub fn nuevo(memorias: &Memorias, numero: u32, cliente: u32, pedido: Pedido) -> R<Codificador> {
-        let Pedido { h265, ancho, alto, diez, control } = pedido;
-        if h265 || diez {
+        let Pedido { h265, av1, ancho, alto, diez, control } = pedido;
+        if h265 || av1 || diez {
             return Err(Falla::nueva("video: el VCE solo codifica H.264 de 8 bits"));
         }
         if ancho < 128 || alto < 128 || ancho > ANCHO_MAXIMO || alto > ALTO_MAXIMO || ancho % 2 != 0 || alto % 2 != 0 {

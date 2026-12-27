@@ -41,7 +41,7 @@ use crate::interfaz::{Bloque, Bufer, Falla, FormatoPixel, MemoriaVideo, Modo, Mo
 use crate::arranque_general::DelVideo;
 use crate::smu::video::CorrienteVideo;
 use crate::vcn::carga;
-use crate::vcn::codificacion::{CUANTIZADOR, Control};
+use crate::vcn::codificacion::{CUANTIZADOR, CUANTIZADOR_AV1, Control};
 use crate::vcn::codificador::{Origen, Pedido as PedidoCodificar};
 use crate::vcn::generacion::{self, Generacion};
 use crate::vcn::jpeg::{self, Como, Destino, Jpeg};
@@ -374,7 +374,7 @@ impl Radeon {
             let archivo = self.firmware.leer(nombre).map_err(|f| Falla::nueva(format!("video: {f}")))?;
             vce::Motor::nuevo(&self.e.memorias, self.e.motores.as_ref(), nombre, &archivo, corriente)
         });
-        self.video = Some(Video::nuevo(motor, generacion, version_del_archivo, vce));
+        self.video = Some(Video::nuevo(motor, generacion, version, version_del_archivo, vce));
         Ok(())
     }
 
@@ -403,8 +403,9 @@ impl Radeon {
 
     fn abrir_codificador(&mut self, cliente: u32, pedido: &PedidoCodec) -> Result<u32, Fallo> {
         let h265 = pedido.norma == Norma::H265;
+        let av1 = pedido.norma == Norma::Av1;
         let diez = pedido.formato == Formato::P010;
-        if pedido.formato != Formato::Nv12 && !(diez && h265) {
+        if pedido.formato != Formato::Nv12 && !(diez && (h265 || av1)) {
             return Err(Fallo::no_soportado(&format!("codificar {:?} desde {:?}", pedido.norma, pedido.formato)));
         }
         self.preparar_video()?;
@@ -412,9 +413,11 @@ impl Radeon {
         if !self.codecs().iter().any(|c| c.codifica && c.norma == pedido.norma && c.bits >= bits) {
             return Err(Fallo::no_soportado(&format!("codificar {:?} de {} bits", pedido.norma, bits)));
         }
-        // El cuantizador de H.264 y H.265 va de 0 a 51.
+        // El cuantizador de H.264 y H.265 va de 0 a 51; el de AV1, de 1 a 255.
         let control = match pedido.tasa {
+            None if av1 => Control::Fijo(CUANTIZADOR_AV1),
             None => Control::Fijo(CUANTIZADOR),
+            Some(Tasa::Fija { cuantizador }) if av1 => Control::Fijo(u32::from(cuantizador).max(1)),
             Some(Tasa::Fija { cuantizador }) => Control::Fijo(u32::from(cuantizador).min(51)),
             Some(Tasa::Constante { bits_por_segundo: 0 }) | Some(Tasa::Variable { bits_por_segundo: 0, .. }) => {
                 return Err(argumento(String::from("codificar a 0 bits por segundo")));
@@ -422,7 +425,7 @@ impl Radeon {
             Some(Tasa::Constante { bits_por_segundo }) => Control::Constante(bits_por_segundo),
             Some(Tasa::Variable { bits_por_segundo, maximo }) => Control::Variable { media: bits_por_segundo, maximo },
         };
-        let pedido = PedidoCodificar { h265, ancho: pedido.ancho, alto: pedido.alto, diez, control };
+        let pedido = PedidoCodificar { h265, av1, ancho: pedido.ancho, alto: pedido.alto, diez, control };
         let v = self.video.as_mut().ok_or_else(|| Fallo::no_soportado("el video comprimido en esta gráfica"))?;
         Ok(v.abrir_codificador(&*self.e.regs, &self.e.memorias, cliente, pedido)?)
     }
