@@ -10,6 +10,7 @@
 
 mod anillo;
 mod contexto;
+mod dibujo;
 pub mod energia;
 mod operaciones;
 pub mod ordenes;
@@ -138,6 +139,11 @@ pub struct Motores {
     mapas: BTreeMap<(u32, u64), u32>,
     /// En G45 el reinicio va por la configuración PCI: lo hace el controlador.
     falta_reinicio_pci: bool,
+    /// Las hojas de estado de dibujo de cada contexto.
+    hojas: BTreeMap<u32, dibujo::Hojas>,
+    /// Lo mapeado en el espacio de dibujo del módulo: dirección → búfer y
+    /// largo.
+    internos: BTreeMap<u64, (u32, u64)>,
 }
 
 fn hardware(texto: String) -> Fallo {
@@ -191,6 +197,8 @@ impl Motores {
             notas,
             mapas: BTreeMap::new(),
             falta_reinicio_pci: false,
+            hojas: BTreeMap::new(),
+            internos: BTreeMap::new(),
         };
         m.preparar(regs)?;
         // El contexto del módulo: en gen 8 hace falta uno para cada motor, y
@@ -374,7 +382,7 @@ impl Motores {
         // El lote: se copia en el primer hueco libre de los del contexto.
         let hueco = self.hueco(contexto)?;
         if let Some(t) = hueco.ocupado {
-            self.esperar(regs, t, PLAZO_US)?;
+            self.esperar_hueco(regs, t)?;
         }
         let mut lote = Vec::with_capacity(ordenes_del_lote.len() + 2);
         lote.extend_from_slice(ordenes_del_lote);
@@ -406,6 +414,9 @@ impl Motores {
                 self.cambiar_contexto(regs, bufers, &mut r, i, contexto)?;
             }
         }
+        if clase == Clase::Dibujo && generacion >= 7 {
+            ordenes::preparar_3d(&mut r, self.chip.plataforma, borrador);
+        }
         ordenes::saltar(&mut r, generacion, haswell, direccion_lote, cliente);
         ordenes::marcar(&mut r, clase, generacion, borrador, estado + MARCA as u64, marca);
 
@@ -428,6 +439,15 @@ impl Motores {
         self.ocupar_hueco(contexto, hueco.indice, trabajo)?;
         self.energia.trabajando(regs, true);
         Ok(trabajo)
+    }
+
+    /// Espera al trabajo que ocupa un hueco de lote. Uno que se perdió por un
+    /// cuelgue ya no lo usa: su error no impide volver a mandar (E-371).
+    fn esperar_hueco(&mut self, regs: &Mmio, trabajo: u64) -> Result<(), Fallo> {
+        match self.esperar(regs, trabajo, PLAZO_US) {
+            Err(f) if self.pendiente(trabajo) => Err(f),
+            _ => Ok(()),
+        }
     }
 
     /// Espera a que quepan `palabras` en un anillo.
@@ -626,6 +646,7 @@ impl Motores {
         if let Some(c) = self.contextos.remove(&id) {
             c.soltar(regs, bufers);
         }
+        self.soltar_hojas(regs, bufers, id);
         self.mapas.retain(|&(cliente, _), _| cliente != id);
         Ok(())
     }
@@ -765,7 +786,8 @@ impl Motores {
                 m.reinicios
             ));
         }
-        s.push_str(&format!("\nclientes: {}", self.contextos.len().saturating_sub(1)));
+        let clientes = self.contextos.keys().filter(|&&c| c != DEL_MODULO && c != dibujo::INTERNO).count();
+        s.push_str(&format!("\nclientes: {}", clientes));
         for n in &self.notas {
             s.push_str(&format!("\nmotores: {}", n));
         }

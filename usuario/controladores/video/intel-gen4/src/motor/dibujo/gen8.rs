@@ -10,8 +10,6 @@ use super::Paquete;
 use super::estado::*;
 
 const PIPELINE_3D: u32 = 0x6904_0000;
-const INSTPM: u32 = 0x20c0;
-const CONSTANTES_ABSOLUTAS: u32 = 0x0040_0040;
 
 fn superficie(h: &mut Hoja, i: &Imagen) -> Result<u32, Fallo> {
     let mut s = [0u32; 16];
@@ -48,7 +46,6 @@ pub fn emitir(c: &mut Vec<u32>, h: &mut Hoja, paquete: &Paquete, t: &Trabajo) ->
     // hoja; lo demás en 0, con sus tamaños al máximo.
     c.extend_from_slice(&[0x6101_000e, 1, 0, 0, bajo | 1, alto, bajo | 1, alto, 1, 0, bajo | 1, alto]);
     c.extend_from_slice(&[0xffff_f001, 0xffff_f001, 0xffff_f001, 0xffff_f001]);
-    cargar(c, INSTPM, CONSTANTES_ABSOLUTAS);
     c.extend_from_slice(&[0x790a_0001, 0, 0, 0x7906_0000, 0]);
     c.extend_from_slice(&[0x791c_0007, 0, 0, 0, 0, 0xf1bf_173d, 0x53d9_7b95, 0xae2a_e662, 0x0088_44cc]);
     c.extend_from_slice(&[0x784c_0000, 0, 0x7852_0003, 0, 0, 0, 0]);

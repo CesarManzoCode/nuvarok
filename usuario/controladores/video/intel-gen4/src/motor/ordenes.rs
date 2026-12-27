@@ -5,6 +5,8 @@ use alloc::vec::Vec;
 
 use controlador::{Causa, Fallo};
 
+use crate::chip::Plataforma;
+
 pub const NADA: u32 = 0;
 const MI_FLUSH: u32 = 0x04 << 23;
 const VACIAR_INSTRUCCIONES: u32 = 1 << 1;
@@ -287,6 +289,29 @@ pub fn marcar(c: &mut Vec<u32>, clase: Clase, generacion: u8, borrador: u64, mar
 
 /// Salta a un lote. Los de cliente van en su espacio y sin privilegios; los
 /// del módulo, en la GGTT.
+/// Lo que el dibujo de gen 7 y 8 necesita puesto con privilegios, desde el
+/// anillo: el reparto de la L3 entre la URB, los datos y lo que se lee (los
+/// valores con los que Mesa dibuja en cada chip) y que las direcciones de las
+/// constantes empujadas sean absolutas (`INSTPM`, registro con máscara).
+pub fn preparar_3d(c: &mut Vec<u32>, plataforma: Plataforma, borrador: u64) {
+    const INSTPM: u32 = 0x20c0;
+    let (generacion, reparto): (u8, &[(u32, u32)]) = match plataforma {
+        Plataforma::IvyBridge => (7, &[(0xb010, 0x0073_0000), (0xb020, 0x0088_0038), (0xb024, 0)]),
+        Plataforma::Valleyview => (7, &[(0xb010, 0x00d3_0000), (0xb020, 0x0088_0038), (0xb024, 0)]),
+        Plataforma::Haswell => {
+            (7, &[(0xb010, 0x0061_0000), (0xb020, 0x0088_0038), (0xb024, 0), (0xb038, 0), (0xe49c, 0x0040_0000)])
+        }
+        Plataforma::Broadwell | Plataforma::Cherryview => (8, &[(0x7034, 0x6000_0060)]),
+        _ => return,
+    };
+    // La L3 solo se reparte con el motor vacío y sus datos escritos.
+    let vaciar = PC_PARAR | PC_VACIAR_RENDER | PC_VACIAR_DATOS | PC_VACIAR_PROFUNDIDAD;
+    pipe_control(c, generacion, vaciar | PC_EN_GGTT_IVB | PC_ESCRIBIR, borrador, 0);
+    for &(registro, valor) in reparto.iter().chain(&[(INSTPM, 0x0040_0040)]) {
+        c.extend_from_slice(&[CARGAR_REGISTRO | 1, registro, valor]);
+    }
+}
+
 pub fn saltar(c: &mut Vec<u32>, generacion: u8, haswell: bool, direccion: u64, cliente: bool) {
     if generacion >= 8 {
         let espacio = if cliente { LOTE_DE_CLIENTE } else { 0 };

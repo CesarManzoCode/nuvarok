@@ -1,6 +1,7 @@
 //! El estado 3D de Ivy Bridge, Valleyview y Haswell (gen 7 y 7.5). La matriz
 //! va como constantes empujadas: Ivy Bridge las toma por el búfer 0 y Haswell
-//! por el 3. La L3 se reparte antes, desde el anillo (`ordenes`).
+//! por el 3. La L3 se reparte y las direcciones de las constantes se ponen
+//! absolutas antes, desde el anillo (`ordenes::preparar_3d`).
 
 use alloc::vec::Vec;
 
@@ -11,9 +12,6 @@ use super::estado::*;
 use crate::chip::Plataforma;
 
 const PIPELINE_3D: u32 = 0x6904_0000;
-const INSTPM: u32 = 0x20c0;
-/// Las direcciones de las constantes empujadas son absolutas (con máscara).
-const CONSTANTES_ABSOLUTAS: u32 = 0x0040_0040;
 
 fn superficie(h: &mut Hoja, plataforma: Plataforma, i: &Imagen) -> Result<u32, Fallo> {
     let canales = if es_haswell(plataforma) { CANALES } else { 0 };
@@ -45,7 +43,6 @@ pub fn emitir(
     pipe_control(c, 7, 0x0010_1021, 0);
     pipe_control(c, 7, 0x0010_0c0e, 0);
     c.push(PIPELINE_3D);
-    cargar(c, INSTPM, CONSTANTES_ABSOLUTAS);
     c.extend_from_slice(&[0x790a_0001, 0, 0, 0x7906_0000, 0]);
     // El espacio de constantes: 3 KiB por etapa y 4 para los píxeles.
     c.extend_from_slice(&[0x7912_0000, 3, 0x7913_0000, 3 << 16 | 3, 0x7914_0000, 6 << 16 | 3]);
@@ -188,12 +185,8 @@ fn dibujo(
         p.ps,
         p.ps,
     ]);
-    let pitch = if plataforma == Plataforma::Valleyview || haswell || plataforma == Plataforma::IvyBridge {
-        1 << 14 | 40
-    } else {
-        40
-    };
-    c.extend_from_slice(&[0x7808_0003, pitch, vertices as u32, vertices.wrapping_add(largo).wrapping_sub(1) as u32, 0]);
+    // 40 bytes por vértice; el bit 14 hace valer la dirección.
+    c.extend_from_slice(&[0x7808_0003, 1 << 14 | 40, vertices as u32, vertices.wrapping_add(largo).wrapping_sub(1) as u32, 0]);
     c.extend_from_slice(&[0x7809_0005, 1 << 25, 0x1111_0000, 1 << 25 | 16, 0x1111_0000]);
     c.extend_from_slice(&[1 << 25 | R32G32_FLOAT << 16 | 32, 0x1123_0000]);
     let mut aleatorio = 0;

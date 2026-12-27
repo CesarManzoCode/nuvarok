@@ -276,11 +276,6 @@ pub const ESCRIBIR_AL_TERMINAR: u32 = 1 << 14;
 pub const PARAR_PROFUNDIDAD: u32 = 1 << 13;
 pub const VACIAR_PROFUNDIDAD: u32 = 1;
 
-/// `MI_LOAD_REGISTER_IMM` de un registro.
-pub fn cargar(c: &mut Vec<u32>, registro: u32, valor: u32) {
-    c.extend_from_slice(&[0x1100_0001, registro, valor]);
-}
-
 /// El rectángulo de dibujo: toda la superficie de destino.
 pub fn rectangulo(c: &mut Vec<u32>, destino: &Imagen) {
     let ultimo = destino.alto.saturating_sub(1) << 16 | destino.ancho.saturating_sub(1);

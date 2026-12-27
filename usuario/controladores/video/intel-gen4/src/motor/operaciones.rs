@@ -1,6 +1,6 @@
-//! Las operaciones 2D del servicio, con el motor de copia: llenar, copiar y
-//! convertir entre XRGB y ARGB. Mezclar y escalar piden las unidades de dibujo
-//! con sombreadores, que este módulo no tiene.
+//! Las operaciones 2D del servicio. Llenar, copiar y convertir entre XRGB y
+//! ARGB van por el motor de copia; mezclar, escalar y las demás conversiones
+//! (también de video YUV a RGB), por las unidades de dibujo (`dibujo`).
 
 use alloc::format;
 use alloc::string::String;
@@ -10,6 +10,7 @@ use controlador::familias::video::tipos::{Formato, Operacion2d, Que2d, Zona2d};
 use controlador::{Causa, Fallo};
 
 use super::ordenes::{self, ESCRIBIR_ALFA, ESCRIBIR_RGB, Plana};
+use super::dibujo::INTERNO;
 use super::{DEL_MODULO, Motores};
 use crate::memoria::Bufers;
 use crate::mmio::Mmio;
@@ -38,22 +39,42 @@ fn dentro(z: &Zona2d, ancho: u32, alto: u32) -> Result<(), Fallo> {
     }
 }
 
+/// Si la operación pide las unidades de dibujo: mezclar, escalar y convertir
+/// entre formatos que el motor de copia no traduce.
+fn necesita_dibujo(bufers: &Bufers, o: &Operacion2d) -> Result<bool, Fallo> {
+    Ok(match o.que {
+        Que2d::Mezclar { .. } | Que2d::Escalar { .. } => true,
+        Que2d::Convertir => {
+            let origen = bufers.forma(o.origen)?.0.formato;
+            let destino = bufers.forma(o.destino)?.0.formato;
+            let de_copia = matches!(
+                (origen, destino),
+                (Formato::Argb8888, Formato::Xrgb8888) | (Formato::Xrgb8888, Formato::Argb8888)
+            );
+            origen != destino && !de_copia
+        }
+        Que2d::Llenar { .. } | Que2d::Copiar => false,
+    })
+}
+
 impl Motores {
-    /// El búfer de paso, del tamaño pedido como mínimo.
-    fn de_paso(&mut self, regs: &Mmio, bufers: &mut Bufers, bytes: u64) -> Result<u64, Fallo> {
-        if let Some((_, direccion, tiene)) = self.paso
+    /// El búfer de paso, del tamaño pedido como mínimo: su número y su
+    /// dirección en la GGTT.
+    pub(super) fn bufer_de_paso(&mut self, regs: &Mmio, bufers: &mut Bufers, bytes: u64) -> Result<(u32, u64), Fallo> {
+        if let Some((id, direccion, tiene)) = self.paso
             && tiene >= bytes
         {
-            return Ok(direccion);
+            return Ok((id, direccion));
         }
         if let Some((id, ..)) = self.paso.take() {
             // Nada puede seguir leyendo el viejo.
             self.terminar(regs)?;
+            self.olvidar_bufer(regs, bufers, id)?;
             bufers.destruir(regs, id)?;
         }
         let (id, direccion) = bufers.interno(regs, bytes)?;
         self.paso = Some((id, direccion, bytes));
-        Ok(direccion)
+        Ok((id, direccion))
     }
 
     /// Llena un búfer con el motor de copia, lo copia a otro y mira con el
@@ -135,6 +156,11 @@ impl Motores {
     /// Manda una operación 2D y da su valla (el número del trabajo).
     pub fn operar(&mut self, regs: &Mmio, bufers: &mut Bufers, o: &Operacion2d) -> Result<u64, Fallo> {
         let gen8 = self.chip.generacion() >= 8;
+        if necesita_dibujo(bufers, o)? {
+            return self.operar_dibujo(regs, bufers, o);
+        }
+        // Lo que se haya dibujado sobre estos búferes termina antes.
+        self.esperar_motor(regs, ordenes::Clase::Dibujo, INTERNO)?;
         let (destino, formato_destino, ancho, alto) = superficie(bufers, o.destino)?;
         dentro(&o.hasta, ancho, alto)?;
         let h = (o.hasta.x, o.hasta.y, o.hasta.ancho, o.hasta.alto);
@@ -168,7 +194,7 @@ impl Motores {
                     if solapa {
                         // El motor no garantiza el orden: se pasa por otro búfer.
                         let paso = (tam.0 * origen.bytes).next_multiple_of(256);
-                        let direccion = self.de_paso(regs, bufers, u64::from(paso) * u64::from(tam.1))?;
+                        let (_, direccion) = self.bufer_de_paso(regs, bufers, u64::from(paso) * u64::from(tam.1))?;
                         let medio = Plana { direccion, paso, bytes: origen.bytes };
                         ordenes::copiar(&mut c, gen8, &medio, (0, 0), &origen, desde, tam, TODO)?;
                         ordenes::copiar(&mut c, gen8, &destino, hasta, &medio, (0, 0), tam, canales)?;
@@ -181,7 +207,7 @@ impl Motores {
                 }
             }
             Que2d::Mezclar { .. } | Que2d::Escalar { .. } => {
-                return Err(Fallo::no_soportado("mezclar y escalar: hacen falta las unidades de dibujo"));
+                return Err(Fallo::protocolo(String::from("mezclar y escalar van por las unidades de dibujo")));
             }
         }
         if c.is_empty() {
