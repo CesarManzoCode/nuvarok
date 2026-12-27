@@ -298,6 +298,11 @@ pub fn con_rs64(p: &Perfil, todos: &[Microcodigo]) -> R<bool> {
     Ok(p.con_mes() && cabecera(&Archivo::abrir(todos, "pfp")?)? == (2, 0))
 }
 
+/// Si el RLC trae sus listas para guardar y reponer registros (GCN 5).
+pub fn rlc_guarda(todos: &[Microcodigo]) -> R<bool> {
+    Ok(cabecera(&Archivo::abrir(todos, "rlc")?)? >= (2, 1))
+}
+
 /// La dirección donde empieza a correr un procesador RS64.
 pub fn inicio_rs64(todos: &[Microcodigo], papel: &str) -> R<u64> {
     let a = Archivo::abrir(todos, papel)?;
