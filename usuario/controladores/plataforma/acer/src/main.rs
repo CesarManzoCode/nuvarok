@@ -1,12 +1,14 @@
 //! Las Acer por WMI: teclas por sucesos; en Predator y Nitro, perfiles,
 //! ventiladores y temperaturas por el bloque «de juego»; y el límite de carga
-//! por el bloque de la batería. El mando de ventiladores, el sobrevoltaje, las
-//! luces y los radios no se ofrecen. Fuentes: I-116.
+//! por el bloque de la batería; en las anteriores, las radios (`antiguo`). El
+//! mando de ventiladores, el sobrevoltaje y las luces no se ofrecen. I-116.
 
 #![no_std]
 #![no_main]
 
 extern crate alloc;
+
+mod antiguo;
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -29,7 +31,18 @@ const BATERIA: &str = "79772EC5-04B1-4BFD-843C-61E7F77B6CC9";
 controlador::modulo! {
     nombre: "ctl-plataforma-acer",
     familia: Plataforma,
-    reglas: &[Regla::otro("wmi", JUEGO), Regla::otro("wmi", SUCESOS), Regla::otro("wmi", BATERIA)],
+    reglas: &[
+        Regla::otro("wmi", JUEGO),
+        Regla::otro("wmi", SUCESOS),
+        Regla::otro("wmi", BATERIA),
+        // Con la concesión, la identidad del aparato es solo esta.
+        Regla::otro("acpi-concedido", JUEGO),
+        Regla::otro("acpi-concedido", SUCESOS),
+        Regla::otro("acpi-concedido", BATERIA),
+        Regla::otro("acpi-concedido", antiguo::AMW0),
+        Regla::otro("acpi-concedido", antiguo::WMID),
+        Regla::otro("acpi-concedido", antiguo::WMID_3),
+    ],
     firmware: &[],
     iniciar: iniciar,
 }
@@ -71,12 +84,14 @@ enum Clave {
     Perfil,
     Sensor(u8, bool),
     Limite,
+    Radio(u8),
 }
 
 struct Acer {
     wmi: Wmi,
     partes: Partes<Clave>,
     tabla: Vec<(Perfil, u32)>,
+    radios: Option<antiguo::Radios>,
 }
 
 impl Acer {
@@ -140,6 +155,10 @@ impl Equipo for Acer {
     fn leer(&mut self, clave: Clave) -> Result<Lectura, Fallo> {
         Ok(match clave {
             Clave::Teclas => Lectura::Nada,
+            Clave::Radio(i) => {
+                let radios = self.radios.as_ref().ok_or_else(|| fuera("radio"))?;
+                Lectura::Interruptor(radios.leer(&self.wmi, i)?)
+            }
             Clave::Perfil => perfiles(&self.tabla, u32::from(self.ajuste(PERFIL_ACTUAL)?)),
             Clave::Sensor(id, es_giro) => {
                 let v = (self.juego(INFORMACION, LEER_SENSOR | (u64::from(id) << 8))? >> 8) & 0xffff;
@@ -154,6 +173,10 @@ impl Equipo for Acer {
 
     fn ordenar(&mut self, clave: Clave, orden: &Orden) -> Result<Respuesta, Fallo> {
         match (clave, orden) {
+            (Clave::Radio(i), Orden::Interruptor(si)) => {
+                let radios = self.radios.as_ref().ok_or_else(|| fuera("radio"))?;
+                radios.fijar(&self.wmi, i, *si)?;
+            }
             (Clave::Perfil, Orden::Perfil(p)) => {
                 let codigo = codigo_de(&self.tabla, *p)?;
                 self.juego(FIJAR_AJUSTE, u64::from(PERFIL_ACTUAL) | (u64::from(codigo) << 8))?;
@@ -198,7 +221,18 @@ impl Equipo for Acer {
 
 fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPlataforma>, Fallo> {
     let Contexto { aparato, avisos, mut diario, .. } = contexto;
-    let mut a = Acer { wmi: Wmi::nuevo(aparato.acpi()?)?, partes: Partes::default(), tabla: Vec::new() };
+    let concedido = marcas::concedido(aparato)?;
+    let mut a = Acer { wmi: Wmi::nuevo(concedido.aparato)?, partes: Partes::default(), tabla: Vec::new(), radios: None };
+    match antiguo::Radios::buscar(&a.wmi, concedido.concesion.as_ref()) {
+        Ok(Some(r)) => {
+            for (i, nombre) in r.hay() {
+                a.partes.agregar(Clase::Interruptor, nombre, Clave::Radio(i));
+            }
+            a.radios = Some(r);
+        }
+        Ok(None) => {}
+        Err(f) => diario.anotar(format!("radios: {}", f)),
+    }
     if a.wmi.tiene(SUCESOS) {
         match a.wmi.avisar(&avisos, AVISO) {
             Ok(()) => {
