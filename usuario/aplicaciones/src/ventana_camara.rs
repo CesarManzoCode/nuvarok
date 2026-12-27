@@ -143,7 +143,8 @@ impl<'a> Ventana<'a> {
         self.modos.clear();
         if let Some((_, info)) = self.camaras.get(self.camara) {
             for m in &info.modos {
-                if !self.modos.contains(&(m.ancho, m.alto)) {
+                // Un chorro sin cuadros (TS, DV) no tiene medidas ni se ve aquí.
+                if m.ancho != 0 && !self.modos.contains(&(m.ancho, m.alto)) {
                     self.modos.push((m.ancho, m.alto));
                 }
             }
