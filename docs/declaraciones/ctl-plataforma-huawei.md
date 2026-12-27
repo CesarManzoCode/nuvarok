@@ -27,6 +27,7 @@ El primer byte de la respuesta es el resultado.
 Ninguna: sin compilar ni probar en hardware (2026-12-26).
 
 ## Lo que falta
+- El bloqueo de Fn por `\GFRS`/`\SFRS` no se ha probado en un equipo. La concesión da esos dos métodos de la raíz y ningún otro.
 - El bloqueo de Fn de los modelos nuevos que lo llevan por métodos del ACPI (`GFRS` y `SFRS`) y no por «HWMI».
 - Luz de silencio del micrófono: no se ofrece.
 - Las rarezas por modelo (reinicio de la batería).

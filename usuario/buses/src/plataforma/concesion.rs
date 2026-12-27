@@ -53,6 +53,9 @@ const CON_EMBEBIDO: [&str; 8] = [
 /// Con qué identificadores se conceden solo los datos del equipo (SMBIOS): la
 /// interfaz de llamadas de las Dell.
 const SOLO_DATOS: [&str; 1] = ["A80593CE-A997-11DA-B012-B622A1EF5492"];
+/// Con qué identificador se conceden métodos sueltos de la raíz del ACPI y
+/// cuáles: el bloqueo de Fn de las Huawei.
+const CON_METODOS: [(&str, &[&str]); 1] = [("ABBC0F5B-8EA1-11D1-A000-C90629100000", &["GFRS", "SFRS"])];
 /// Fabricantes (principio de su nombre en SMBIOS) cuyo equipo los recibe.
 pub const EQUIPOS_CON_EMBEBIDO: [&str; 3] = ["Micro-Star", "MICRO-STAR", "Framework"];
 
@@ -73,6 +76,8 @@ pub struct DeAparato {
     embebido: Option<Recurso>,
     /// El recurso con que se lee el SMBIOS.
     datos: Option<Recurso>,
+    /// Los métodos de la raíz concedidos, y el recurso con que se evalúan.
+    metodos: &'static [&'static str],
 }
 
 /// Las páginas que cubren `base..base + largo`.
@@ -90,14 +95,17 @@ pub fn para(ids: &[&str], tablas: &[(String, Vec<u8>)], fuentes: Fuentes) -> DeA
     let equipo = ids.iter().any(|i| EQUIPOS_CON_EMBEBIDO.iter().any(|f| i.starts_with(f)));
     let conocido = equipo || ids.iter().any(|i| CON_EMBEBIDO.iter().any(|c| c.eq_ignore_ascii_case(i)));
     if ids.iter().any(|i| SOLO_DATOS.iter().any(|c| c.eq_ignore_ascii_case(i))) {
-        return DeAparato { memoria: None, permitidos: Vec::new(), puertos: None, rangos: &[], embebido: None, datos: acpi };
+        return DeAparato { memoria: None, permitidos: Vec::new(), puertos: None, rangos: &[], embebido: None, datos: acpi, metodos: &[] };
+    }
+    if let Some((_, metodos)) = CON_METODOS.iter().find(|(c, _)| ids.iter().any(|i| c.eq_ignore_ascii_case(i))) {
+        return DeAparato { memoria: None, permitidos: Vec::new(), puertos: None, rangos: &[], embebido: None, datos: acpi, metodos };
     }
     let embebido = acpi.filter(|_| conocido);
     let datos = embebido.as_ref().and_then(|r| r.duplicar_igual().ok()).map(Recurso::desde_manija);
     if conocido {
         // Ninguno de estos es un TPM: sin memoria.
         let rangos: &[(u16, u16)] = if framework { &PUERTOS_FRAMEWORK } else { &[] };
-        return DeAparato { memoria: None, permitidos: Vec::new(), puertos: puertos.filter(|_| framework), rangos, embebido, datos };
+        return DeAparato { memoria: None, permitidos: Vec::new(), puertos: puertos.filter(|_| framework), rangos, embebido, datos, metodos: &[] };
     }
     let mut permitidos = Vec::new();
     permitidos.push(VENTANA_TPM);
@@ -116,7 +124,7 @@ pub fn para(ids: &[&str], tablas: &[(String, Vec<u8>)], fuentes: Fuentes) -> DeA
             permitidos.extend(buferes(m, area, control));
         }
     }
-    DeAparato { memoria, permitidos, puertos: None, rangos: &[], embebido: None, datos: None }
+    DeAparato { memoria, permitidos, puertos: None, rangos: &[], embebido: None, datos: None, metodos: &[] }
 }
 
 /// Los búferes que declara el área de control.
@@ -155,6 +163,28 @@ impl Concesion for DeAparato {
         let recurso = self.embebido.as_ref().ok_or_else(|| Fallo::no_soportado("el controlador embebido no se concede a este aparato"))?;
         let copia = recurso.duplicar_igual().con("ManijaDuplicar del recurso ACPI")?;
         Ok(Box::new(PorNucleo(Recurso::desde_manija(copia))))
+    }
+
+    fn metodo_raiz(&self, nombre: &str, argumento: u64) -> Result<Vec<u8>, Fallo> {
+        let recurso = self.datos.as_ref().filter(|_| self.metodos.contains(&nombre));
+        let recurso = recurso.ok_or_else(|| Fallo::no_soportado("ese método de la raíz no se concede a este aparato"))?;
+        // Un argumento: la cuenta, el tipo entero y el valor.
+        let mut serie = Vec::with_capacity(16);
+        serie.extend_from_slice(&1u32.to_le_bytes());
+        serie.extend_from_slice(&1u32.to_le_bytes());
+        serie.extend_from_slice(&argumento.to_le_bytes());
+        let ruta = format!("\\{}", nombre);
+        let r = match recurso.acpi_evaluar(&ruta, Some(&serie)) {
+            Ok(r) => r,
+            Err(nv::Error::NoEncontrado) => return Err(Fallo::nuevo(Causa::Ausente, format!("el equipo no tiene {}", ruta))),
+            Err(e) => return Err(e).con(&ruta),
+        };
+        // Tipo búfer (3), largo y datos.
+        let largo = r.get(4..8).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes);
+        match (r.get(..4), largo.and_then(|n| r.get(8..8usize.checked_add(n as usize)?))) {
+            (Some([3, 0, 0, 0]), Some(datos)) => Ok(datos.to_vec()),
+            _ => Err(Fallo::protocolo(format!("{} no contestó un búfer", ruta))),
+        }
     }
 
     fn smbios(&self) -> Result<Vec<u8>, Fallo> {

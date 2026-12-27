@@ -18,7 +18,8 @@ use controlador::familias::plataforma::{
     Clase, ControladorPlataforma, Lectura, LimiteCarga, Novedad, Orden, Plataforma, Respuesta, Suceso, Tecla,
 };
 use controlador::modulo::Diario;
-use controlador::{Causa, Contexto, Fallo, Regla};
+use controlador::buses::concesion::Concesion;
+use controlador::{AparatoModulo, Causa, Contexto, Fallo, Regla};
 use marcas::{AVISO, Equipo, Partes, bytes, entero, fuera, niveles, no_admite, suceso};
 use wmi::Wmi;
 
@@ -30,7 +31,7 @@ const TECLA_VIEJA: &str = "39142400-C6A3-40FA-BADB-8A2652834100";
 controlador::modulo! {
     nombre: "ctl-plataforma-huawei",
     familia: Plataforma,
-    reglas: &[Regla::otro("wmi", METODO), Regla::otro("wmi", SUCESOS), Regla::otro("wmi", SUCESOS_VIEJOS)],
+    reglas: &[Regla::otro("acpi-concedido", METODO), Regla::otro("wmi", METODO), Regla::otro("wmi", SUCESOS), Regla::otro("wmi", SUCESOS_VIEJOS)],
     firmware: &[],
     iniciar: iniciar,
 }
@@ -44,6 +45,10 @@ const FIJAR_BLOQUEO_FN: u64 = 0x0704;
 /// El firmware guarda el nivel de la luz multiplicado por dos.
 const PASO: u8 = 2;
 const NIVEL_MAXIMO: u32 = 2;
+/// Los modelos nuevos traen el bloqueo de Fn en dos métodos de la raíz: 0 en
+/// el primer byte es que fue bien; el estado, 1 quitado y 2 puesto.
+const LEER_FN_ACPI: &str = "GFRS";
+const FIJAR_FN_ACPI: &str = "SFRS";
 
 #[derive(Clone, Copy)]
 enum Clave {
@@ -56,6 +61,9 @@ enum Clave {
 struct Huawei {
     wmi: Wmi,
     partes: Partes<Clave>,
+    concesion: Option<Box<dyn Concesion>>,
+    /// El bloqueo de Fn va por los métodos de la raíz.
+    fn_por_acpi: bool,
 }
 
 impl Huawei {
@@ -106,6 +114,13 @@ impl Huawei {
 
     /// 1 quitado y 2 puesto, en el primer byte distinto de cero.
     fn bloqueo_fn(&self) -> Result<bool, Fallo> {
+        if let Some(c) = self.concesion.as_ref().filter(|_| self.fn_por_acpi) {
+            return match c.metodo_raiz(LEER_FN_ACPI, 0)?.as_slice() {
+                [0, 1, ..] => Ok(false),
+                [0, 2, ..] => Ok(true),
+                otro => Err(Fallo::protocolo(format!("GFRS contestó {:?}", otro.get(..2)))),
+            };
+        }
         // Tampoco aquí se mira el resultado.
         let r = self.una_vez(LEER_BLOQUEO_FN)?;
         match r.iter().skip(1).find(|v| **v != 0) {
@@ -171,7 +186,15 @@ impl Equipo for Huawei {
     fn ordenar(&mut self, clave: Clave, orden: &Orden) -> Result<Respuesta, Fallo> {
         match (clave, orden) {
             (Clave::BloqueoFn, Orden::Interruptor(si)) => {
-                self.pedir(FIJAR_BLOQUEO_FN | ((u64::from(*si) + 1) << 16))?;
+                let estado = (u64::from(*si) + 1) << 16;
+                match self.concesion.as_ref().filter(|_| self.fn_por_acpi) {
+                    Some(c) => {
+                        if c.metodo_raiz(FIJAR_FN_ACPI, estado)?.first() != Some(&0) {
+                            return Err(Fallo::nuevo(Causa::Rechazado, "SFRS no aceptó el cambio"));
+                        }
+                    }
+                    None => drop(self.pedir(FIJAR_BLOQUEO_FN | estado)?),
+                }
             }
             (Clave::LuzTeclado, Orden::Brillo(n)) => {
                 if *n > NIVEL_MAXIMO {
@@ -230,7 +253,24 @@ impl Equipo for Huawei {
 
 fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPlataforma>, Fallo> {
     let Contexto { aparato, avisos, mut diario, .. } = contexto;
-    let mut h = Huawei { wmi: Wmi::nuevo(aparato.acpi()?)?, partes: Partes::default() };
+    let (acpi, concesion) = match aparato {
+        AparatoModulo::Otro { .. } => {
+            let c = marcas::concedido(aparato)?;
+            (c.aparato, Some(c.concesion))
+        }
+        otro => (otro.acpi()?, None),
+    };
+    let mut h = Huawei { wmi: Wmi::nuevo(acpi)?, partes: Partes::default(), concesion, fn_por_acpi: false };
+    // Si el equipo no tiene el método, se sigue por WMI.
+    h.fn_por_acpi = h.concesion.as_ref().is_some_and(|c| match c.metodo_raiz(LEER_FN_ACPI, 0) {
+        Ok(_) => true,
+        Err(f) => {
+            if f.causa != Causa::Ausente {
+                diario.avisar(format!("GFRS: {}", f));
+            }
+            false
+        }
+    });
     if h.wmi.tiene(SUCESOS) || h.wmi.tiene(SUCESOS_VIEJOS) {
         match h.wmi.avisar(&avisos, AVISO) {
             Ok(()) => {
