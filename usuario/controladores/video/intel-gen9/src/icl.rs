@@ -1,15 +1,16 @@
 //! Ice Lake a Raptor Lake: el PLL combo y el PHY combo de los puertos fijos
-//! (I-090). Los puertos USB-C/Thunderbolt (PHY MG y Dekel) conservan el reloj
-//! que dejó el firmware.
+//! (I-090); los USB-C/Thunderbolt van por `tc`.
 
 use alloc::format;
 
 use controlador::espera;
 use controlador::fallo::Fallo;
+use intel_graficas::plataforma::UsbC;
 use intel_graficas::{Familia, Mmio, Plataforma, indice_nivel};
 use pantalla::enlace::{Ajuste, Limites};
 
 use crate::tablas::*;
+use crate::tc::TipoC;
 
 const DSSM: u32 = 0x51004;
 const DPCLKA: u32 = 0x16_4280;
@@ -39,6 +40,7 @@ pub struct Combo {
     carriles: u8,
     /// El reloj que se puso en cada puerto, para la tabla de niveles.
     edp: [bool; 16],
+    tc: TipoC,
 }
 
 /// Los valores de un PLL combo: `DPLL_CFGCR0` y `CFGCR1` sin su último campo.
@@ -53,7 +55,7 @@ struct Divisores {
 
 impl Combo {
     pub fn nuevo(familia: Familia) -> Combo {
-        Combo { familia, carriles: 4, edp: [false; 16] }
+        Combo { familia, carriles: 4, edp: [false; 16], tc: TipoC::nuevo(familia) }
     }
 
     fn version12(&self) -> bool {
@@ -409,11 +411,19 @@ impl Combo {
 type Combo5 = [u8; 5];
 
 impl Plataforma for Combo {
+    fn usb_c(&mut self, m: &Mmio, puerto: u8, en_uso: bool) -> Option<Result<UsbC, Fallo>> {
+        let tc = self.tc.indice(puerto)?;
+        Some(self.tc.mirar(m, puerto, tc, en_uso))
+    }
+
     fn cambia_reloj(&self, puerto: u8) -> bool {
-        self.phy(puerto).is_some()
+        self.phy(puerto).is_some() || self.tc.indice(puerto).is_some()
     }
 
     fn reloj_tmds(&mut self, m: &Mmio, puerto: u8, khz: u32) -> Result<(), Fallo> {
+        if let Some(tc) = self.tc.indice(puerto) {
+            return self.tc.poner_reloj(m, puerto, tc, khz, false);
+        }
         let d = Self::divisores_tmds(khz, Self::referencia(m)?)?;
         self.carriles = 4;
         if let Some(e) = self.edp.get_mut(usize::from(puerto)) {
@@ -423,6 +433,9 @@ impl Plataforma for Combo {
     }
 
     fn niveles_tmds(&mut self, m: &Mmio, puerto: u8, khz: u32) -> Result<(), Fallo> {
+        if let Some(tc) = self.tc.indice(puerto) {
+            return self.tc.niveles(m, tc, khz, None);
+        }
         let phy = self.phy(puerto).ok_or_else(|| intel_graficas::plataforma::sin_reloj(puerto))?;
         // La última entrada es la de fábrica.
         let t = *ICL_COMBO_PHY_TRANS_HDMI.last().ok_or_else(|| Fallo::protocolo("tabla de niveles vacía"))?;
@@ -431,6 +444,9 @@ impl Plataforma for Combo {
     }
 
     fn reloj_dp(&mut self, m: &Mmio, puerto: u8, simbolo_khz: u32) -> Result<(), Fallo> {
+        if let Some(tc) = self.tc.indice(puerto) {
+            return self.tc.poner_reloj(m, puerto, tc, simbolo_khz, true);
+        }
         let d = Self::divisores_dp(simbolo_khz, Self::referencia(m)?)?;
         if let Some(e) = self.edp.get_mut(usize::from(puerto)) {
             *e = puerto == 0 && !matches!(self.familia, Familia::Dg1);
@@ -439,6 +455,9 @@ impl Plataforma for Combo {
     }
 
     fn niveles_dp(&mut self, m: &Mmio, puerto: u8, simbolo_khz: u32, ajustes: &[Ajuste]) -> Result<(), Fallo> {
+        if let Some(tc) = self.tc.indice(puerto) {
+            return self.tc.niveles(m, tc, simbolo_khz, Some(ajustes));
+        }
         let phy = self.phy(puerto).ok_or_else(|| intel_graficas::plataforma::sin_reloj(puerto))?;
         let tabla = self.tabla_dp(simbolo_khz, self.edp.get(usize::from(puerto)).copied().unwrap_or(false));
         let primero = ajustes.first().copied().unwrap_or(Ajuste { voltaje: 0, preenfasis: 0 });
@@ -452,6 +471,10 @@ impl Plataforma for Combo {
     }
 
     fn limites_dp(&self, puerto: u8) -> Limites {
+        if let Some(tc) = self.tc.indice(puerto) {
+            let carriles = self.tc.carriles(tc);
+            return Limites { carriles, simbolo_khz: 810_000, voltaje: 3, preenfasis: 3, patron3: true, patron4: self.version12() };
+        }
         // Ice Lake y Elkhart Lake llegan a HBR3 solo en el panel.
         let simbolo_khz = match self.familia {
             Familia::IceLake if puerto != 0 => 540_000,
@@ -461,9 +484,13 @@ impl Plataforma for Combo {
         Limites { carriles: 4, simbolo_khz, voltaje: 3, preenfasis: 3, patron3: true, patron4: self.version12() }
     }
 
-    fn alimentar_carriles(&mut self, m: &Mmio, puerto: u8, carriles: u8, girados: bool) {
+    fn alimentar_carriles(&mut self, m: &Mmio, puerto: u8, carriles: u8, girados: bool) -> Result<(), Fallo> {
         self.carriles = carriles;
-        let Some(phy) = self.phy(puerto) else { return };
+        if let Some(tc) = self.tc.indice(puerto) {
+            self.tc.alimentar_carriles(m, tc, carriles, girados);
+            return Ok(());
+        }
+        let Some(phy) = self.phy(puerto) else { return Ok(()) };
         let fuera: u32 = match (carriles, girados) {
             (1, false) => 0xe,
             (1, true) => 0x7,
@@ -473,9 +500,14 @@ impl Plataforma for Combo {
         };
         m.cambiar(Self::base(phy) + CL_DW10, 0xf << 4, fuera << 4);
         espera::pausa_us(10);
+        Ok(())
     }
 
     fn soltar_reloj(&mut self, m: &Mmio, puerto: u8) {
+        if let Some(tc) = self.tc.indice(puerto) {
+            self.tc.soltar_reloj(m, puerto, tc);
+            return;
+        }
         let Some(phy) = self.phy(puerto) else { return };
         let Some(pll) = self.pll_de(m, phy) else { return };
         let (mux, corte, _) = self.mux(phy);

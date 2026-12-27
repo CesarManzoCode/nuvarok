@@ -8,6 +8,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::cell::Cell;
 
 use biblioteca as nv;
 use controlador::fallo::{Causa, Con, Fallo};
@@ -17,15 +18,16 @@ use controlador::modulo::{Contexto, Diario};
 use controlador::pci::{Registros, dma};
 use nv::interfaz::{CLON_REBANADA, Paquete};
 use nv::Memoria;
-use pantalla::canal_aux;
 use pantalla::edid::Edid;
+use pantalla::{canal_aux, enlace, mst};
 
 use crate::chip::Chip;
 use crate::codec::Video;
 use crate::energia::{self, Motores, Relojes};
 use crate::enchufe::Enchufe;
-use crate::estado::{Pantalla, PlanoPuesto, Puntero, mismos_tiempos};
-use crate::marcas::Trozo;
+use crate::estado::{FlujoMst, Pantalla, PlanoPuesto, Puntero, mismos_tiempos};
+use crate::irq::Interrupciones;
+use crate::marcas::{self, PLANOS, Trozo};
 use crate::mmio::Mmio;
 use crate::motor::Copias;
 use crate::memoria::{Bufer, Gestor};
@@ -33,13 +35,17 @@ use crate::planos::{self, Plano};
 use crate::plataforma::{Plataforma, sin_reloj};
 use crate::trabajos::sin_copias;
 use crate::salidas::{self, Hw};
-use crate::{audio, conectores, dmc, firmware, panel, pozos, tiempos, uc};
+use crate::{audio, color, conectores, dmc, dp2, firmware, paquetes, panel, pozos, psr, tiempos, uc, vrr};
 
-/// Pantallas a la vez: el DBuf se parte en dos.
-const PANTALLAS: usize = 2;
+/// Pantallas a la vez, con sus tuberías.
+const PANTALLAS: u8 = 4;
 pub(crate) const LADO_MAXIMO: u32 = 8192;
 const PASO: u32 = 256;
 const DPCD_REVISION: u32 = 0;
+/// El monitor admite la colorimetría por el paquete VSC (bit 3).
+const DPCD_EXTENSIONES: u32 = 0x2210;
+/// Los conectores de las ramas MST se numeran desde aquí.
+const PRIMERA_RAMA: u32 = 64;
 /// Los anillos de dibujo y de copias, para el reposo de los motores.
 const ANILLOS: [u32; 2] = [0x2000, 0x22000];
 
@@ -47,6 +53,16 @@ pub(crate) struct Guardado {
     pub(crate) b: Bufer,
     pub(crate) forma: Option<Forma>,
     pub(crate) paso: u32,
+}
+
+/// Un monitor detrás de un concentrador MST, como conector propio.
+struct Rama {
+    id: u32,
+    /// El enchufe del que cuelga.
+    enchufe: usize,
+    camino: Vec<u8>,
+    conectado: bool,
+    edid: Option<Vec<u8>>,
 }
 
 pub struct Intel {
@@ -60,6 +76,12 @@ pub struct Intel {
     /// El conector `n` es `enchufes[n - 1]`.
     enchufes: Vec<Enchufe>,
     conectados: Vec<bool>,
+    /// Lo que cuelga de cada enchufe con MST, y sus monitores como conectores.
+    redes: Vec<Option<mst::Red>>,
+    /// Los enchufes cuyo monitor ya se sabe que no habla MST.
+    sin_mst: Vec<bool>,
+    ramas: Vec<Rama>,
+    siguiente_rama: u32,
     pantallas: Vec<Pantalla>,
     /// Lo que había al arrancar, para `restaurar`.
     firmware: Vec<Pantalla>,
@@ -70,6 +92,12 @@ pub struct Intel {
     relojes: Relojes,
     motores: Motores,
     dmc: Option<dmc::Programa>,
+    irq: Option<Interrupciones>,
+    /// Con el perfil de ahorro los monitores se refrescan solos.
+    ahorro: bool,
+    /// El búfer que el núcleo usa para escribir él mismo: mostrándolo no hay
+    /// autorrefresco.
+    nucleo: Cell<Option<u32>>,
 }
 
 /// El inicio de un módulo de Intel: cada uno trae su chip y su plataforma.
@@ -82,7 +110,7 @@ pub fn iniciar(
     plataforma: Box<dyn Plataforma>,
     nombres_dmc: &[&str],
 ) -> Result<Box<dyn ControladorVideo>, Fallo> {
-    let Contexto { aparato, mut diario, recursos, firmware: fuente, .. } = contexto;
+    let Contexto { aparato, mut diario, recursos, firmware: fuente, avisos, .. } = contexto;
     let aparato = aparato.pci()?;
     aparato.bus_maestro(true).con("AparatoBusMaestro(true)")?;
     let registros = Registros::bar(&aparato, 0, 16 << 20)?;
@@ -119,6 +147,9 @@ pub fn iniciar(
     let mut hw = Hw::nuevo(mmio, chip, plataforma);
     let mut enchufes = conectores::de_la_maquina(&aparato, &chip, &recursos, &mut diario);
     let pantallas = firmware::leer(&mut hw, &mut gestor, &mut enchufes, &mut diario);
+    for e in enchufes.iter().filter(|e| e.tipo == TipoConector::Edp) {
+        hw.plataforma.panel(e.puerto);
+    }
     let n = enchufes.len();
     let mut intel = Intel {
         aparato,
@@ -126,6 +157,10 @@ pub fn iniciar(
         gestor,
         enchufes,
         conectados: vec![false; n],
+        redes: Vec::new(),
+        sin_mst: Vec::new(),
+        ramas: Vec::new(),
+        siguiente_rama: PRIMERA_RAMA,
         firmware: pantallas.clone(),
         pantallas,
         bufers: BTreeMap::new(),
@@ -137,7 +172,17 @@ pub fn iniciar(
         dmc: programa,
         copias: None,
         video: None,
+        irq: None,
+        ahorro: false,
+        nucleo: Cell::new(None),
     };
+    match Interrupciones::nuevas(&intel.aparato, &avisos, &intel.hw.mmio, &intel.hw.chip) {
+        Ok(i) => {
+            intel.diario.anotar(format!("interrupciones de pantalla por {}", i.nombre()));
+            intel.irq = Some(i);
+        }
+        Err(f) => intel.diario.avisar(format!("sin interrupciones de pantalla (se sondea): {f}")),
+    }
     // Después de leer lo del firmware: sus sitios en la GGTT ya están apartados.
     match Copias::nuevo(&intel.hw.mmio, &chip, &mut intel.gestor, (numero as u16, revision as u8), archivos) {
         Ok(c) => {
@@ -170,6 +215,11 @@ pub fn iniciar(
 
 fn sin_video() -> Fallo {
     Fallo::no_soportado("video comprimido en esta gráfica: sus motores no arrancaron")
+}
+
+/// Un bit por tubería encendida del plan.
+fn activas(plan: &[Pantalla]) -> u8 {
+    plan.iter().fold(0, |m, p| m | 1 << p.tuberia)
 }
 
 fn argumento(texto: impl Into<String>) -> Fallo {
@@ -228,9 +278,14 @@ fn recortar(mut p: Plano, destino: Option<EnPantalla>, ancho: u32, alto: u32) ->
 }
 
 impl Intel {
+    /// El enchufe de un conector: el suyo, o el del que cuelga una rama.
     fn indice(&self, conector: u32) -> Result<usize, Fallo> {
         let i = (conector as usize).checked_sub(1).filter(|&i| i < self.enchufes.len());
-        i.ok_or_else(|| argumento(format!("no hay un conector {conector}")))
+        i.or_else(|| self.rama(conector).map(|r| r.enchufe)).ok_or_else(|| argumento(format!("no hay un conector {conector}")))
+    }
+
+    fn rama(&self, conector: u32) -> Option<&Rama> {
+        self.ramas.iter().find(|r| r.id == conector)
     }
 
     fn pantalla(&self, conector: u32) -> Result<&Pantalla, Fallo> {
@@ -244,7 +299,20 @@ impl Intel {
         for i in 0..self.enchufes.len() {
             let e = self.enchufes[i];
             let encendida = self.pantallas.iter().any(|p| p.conector == i as u32 + 1);
-            let hay = if e.tipo == TipoConector::Edp {
+            let usb_c = self.hw.plataforma.usb_c(&self.hw.mmio, e.puerto, encendida).map(|r| match r {
+                Ok(u) => {
+                    self.enchufes[i].tbt = u.tbt;
+                    u.hay
+                }
+                Err(f) => {
+                    self.diario.avisar(format!("conector {}: {f}", i + 1));
+                    false
+                }
+            });
+            let e = self.enchufes[i];
+            let hay = if let Some(hay) = usb_c {
+                hay
+            } else if e.tipo == TipoConector::Edp {
                 true
             } else {
                 panel::enchufado(&self.hw.mmio, &self.hw.chip, e.puerto).unwrap_or_else(|| {
@@ -257,6 +325,85 @@ impl Intel {
             }
             cambio |= hay != self.conectados[i];
             self.conectados[i] = hay;
+            cambio |= self.mirar_red(i);
+        }
+        cambio
+    }
+
+    /// Los monitores que cuelgan del enchufe `i` por MST. `true`: cambiaron.
+    fn mirar_red(&mut self, i: usize) -> bool {
+        let n = self.enchufes.len();
+        self.redes.resize_with(n.max(self.redes.len()), || None);
+        self.sin_mst.resize(n.max(self.sin_mst.len()), false);
+        let e = self.enchufes[i];
+        let hay = self.conectados[i] && e.es_dp() && e.tipo != TipoConector::Edp;
+        // Un flujo simple encendido (el del firmware) no se toca.
+        let simple = self.pantallas.iter().any(|p| p.puerto == e.puerto && p.mst.is_none());
+        if !hay {
+            self.redes[i] = None;
+            self.sin_mst[i] = false;
+        } else if self.redes[i].is_none() && !self.sin_mst[i] && !simple {
+            let abierta = e.con_aux(&self.hw.mmio, |a| -> Result<Option<mst::Red>, Fallo> {
+                if !enlace::Capacidades::leer(a, false)?.mst {
+                    return Ok(None);
+                }
+                mst::Red::abrir(a).map(Some)
+            });
+            match abierta {
+                Some(Ok(Some(red))) => {
+                    self.diario.anotar(format!("conector {}: {}", i + 1, red.describir()));
+                    self.redes[i] = Some(red);
+                }
+                Some(Ok(None)) | None => self.sin_mst[i] = true,
+                Some(Err(f)) => {
+                    self.diario.avisar(format!("conector {}: MST: {f}", i + 1));
+                    self.sin_mst[i] = true;
+                }
+            }
+        } else if let Some(red) = &mut self.redes[i]
+            && let Some(Err(f)) = e.con_aux(&self.hw.mmio, |a| red.atender(a))
+        {
+            self.diario.avisar(format!("conector {}: MST: {f}", i + 1));
+        }
+        self.ordenar_ramas(i)
+    }
+
+    /// Pone al día los conectores de las ramas del enchufe `i`. Las que se
+    /// fueron estando encendidas quedan, desenchufadas, hasta que se apaguen.
+    fn ordenar_ramas(&mut self, i: usize) -> bool {
+        let e = self.enchufes[i];
+        let caminos: Vec<Vec<u8>> = self.redes[i].as_ref().map(|r| r.monitores().map(|p| p.camino.clone()).collect()).unwrap_or_default();
+        let mut cambio = false;
+        for r in self.ramas.iter_mut().filter(|r| r.enchufe == i) {
+            let esta = caminos.contains(&r.camino);
+            cambio |= esta != r.conectado;
+            if !esta {
+                r.edid = None;
+            }
+            r.conectado = esta;
+        }
+        let pantallas = &self.pantallas;
+        self.ramas.retain(|r| r.enchufe != i || r.conectado || pantallas.iter().any(|p| p.conector == r.id));
+        for camino in caminos {
+            let j = match self.ramas.iter().position(|r| r.enchufe == i && r.camino == camino) {
+                Some(j) => j,
+                None => {
+                    let id = self.siguiente_rama;
+                    self.siguiente_rama = self.siguiente_rama.saturating_add(1);
+                    self.ramas.push(Rama { id, enchufe: i, camino: camino.clone(), conectado: true, edid: None });
+                    cambio = true;
+                    self.ramas.len() - 1
+                }
+            };
+            if self.ramas[j].edid.is_none()
+                && let Some(red) = &mut self.redes[i]
+            {
+                match e.con_aux(&self.hw.mmio, |a| red.edid(a, &camino)) {
+                    Some(Ok(bytes)) => self.ramas[j].edid = Some(bytes),
+                    Some(Err(f)) => self.diario.avisar(format!("conector {}: sin EDID: {f}", self.ramas[j].id)),
+                    None => {}
+                }
+            }
         }
         cambio
     }
@@ -266,15 +413,21 @@ impl Intel {
         e.con_ddc(&self.hw.mmio, |d| pantalla::ddc::leer_edid(d)).ok_or_else(|| Fallo::no_soportado("leer el EDID de este puerto"))?
     }
 
+    fn edid_de(&self, conector: u32) -> Result<Vec<u8>, Fallo> {
+        match self.rama(conector) {
+            Some(r) => r.edid.clone().ok_or_else(|| Fallo::no_soportado("el monitor detrás del concentrador no dio su EDID")),
+            None => self.leer_edid(self.indice(conector)?),
+        }
+    }
+
     fn del_firmware(&self, conector: u32) -> Option<&Pantalla> {
         self.firmware.iter().find(|p| p.conector == conector)
     }
 
     /// Que el modo lo declare el monitor (o sea el del firmware) y que la
     /// gráfica llegue a su reloj.
-    fn comprobar_modo(&self, i: usize, modo: &Modo, monitor: Option<&Edid>) -> Result<(), Fallo> {
+    fn comprobar_modo(&self, conector: u32, modo: &Modo, monitor: Option<&Edid>) -> Result<(), Fallo> {
         tiempos::valido(modo)?;
-        let conector = i as u32 + 1;
         let del_firmware = self.del_firmware(conector).is_some_and(|p| mismos_tiempos(&p.modo, modo));
         let declarado = monitor.is_some_and(|m| m.modos().iter().any(|x| mismos_tiempos(x, modo)));
         if !del_firmware && !declarado {
@@ -290,25 +443,23 @@ impl Intel {
     }
 
     /// La pantalla que resulta de encender el conector `i` en el plan.
-    fn planear_salida(&self, plan: &[Pantalla], i: usize, pedido: &Encender) -> Result<Pantalla, Fallo> {
-        let e = self.enchufes[i];
-        let conector = i as u32 + 1;
+    fn planear_salida(&self, plan: &[Pantalla], conector: u32, pedido: &Encender) -> Result<Pantalla, Fallo> {
+        let e = self.enchufes[self.indice(conector)?];
+        let camino = self.rama(conector).map(|r| r.camino.clone());
         if !matches!(pedido.codificacion, Codificacion::Automatica | Codificacion::Rgb) {
             return Err(Fallo::no_soportado("mandar la imagen en YCbCr"));
         }
-        if !matches!(pedido.bits, 0 | 8) {
-            return Err(Fallo::no_soportado(&format!("{} bits por color en el cable (solo 8)", pedido.bits)));
-        }
-        if pedido.hdr.is_some() || !matches!(pedido.colorimetria, Colorimetria::Normal) {
-            return Err(Fallo::no_soportado("HDR y otra colorimetría"));
+        if !matches!(pedido.bits, 0 | 8 | 10) {
+            return Err(Fallo::no_soportado(&format!("{} bits por color en el cable (8 o 10)", pedido.bits)));
         }
         let bytes = match &pedido.monitor {
             Some(b) => Some(b.clone()),
-            None => self.leer_edid(i).ok(),
+            None => self.edid_de(conector).ok(),
         };
         let monitor = bytes.as_deref().and_then(|b| Edid::leer(b).ok());
         let modo = pedido.modo;
         let senal = match e.tipo {
+            _ if camino.is_some() => TipoSenal::DisplayPort,
             TipoConector::Edp => TipoSenal::Panel,
             TipoConector::DisplayPort | TipoConector::UsbC => TipoSenal::DisplayPort,
             TipoConector::Dvi => TipoSenal::Dvi,
@@ -324,23 +475,22 @@ impl Intel {
                 n
             }
             _ => {
-                self.comprobar_modo(i, &modo, monitor.as_ref())?;
+                self.comprobar_modo(conector, &modo, monitor.as_ref())?;
                 modo
             }
         };
+        let bits = self.elegir_bits(e, senal, &cable, pedido, monitor.as_ref())?;
         if matches!(senal, TipoSenal::Hdmi | TipoSenal::Dvi) {
+            let khz = u64::from(cable.reloj_khz) * u64::from(bits) / 8;
             let tope = if self.hw.chip.pantalla == 9 { 300_000 } else { 594_000 };
-            if cable.reloj_khz > tope {
-                return Err(Fallo::no_soportado(&format!("{} kHz por HDMI o DVI (hasta {tope})", cable.reloj_khz)));
+            if khz > tope {
+                return Err(Fallo::no_soportado(&format!("{khz} kHz por HDMI o DVI (hasta {tope})")));
             }
         }
         let mut p = match puesta {
             Some(p) => p.clone(),
             None => {
-                if plan.iter().filter(|p| !p.en_negro).count() >= PANTALLAS {
-                    return Err(Fallo::no_soportado(&format!("más de {PANTALLAS} pantallas a la vez")));
-                }
-                let tuberia = (0..self.hw.chip.tuberias)
+                let tuberia = (0..self.hw.chip.tuberias.min(PANTALLAS))
                     .find(|t| plan.iter().all(|p| p.tuberia != *t))
                     .ok_or_else(|| Fallo::no_soportado("otra pantalla: no queda una tubería libre"))?;
                 // Antes de Tiger Lake el panel del puerto A va por su propio transcodificador.
@@ -354,33 +504,44 @@ impl Intel {
                     modo: cable,
                     origen: (modo.ancho, modo.alto),
                     primario: None,
-                    superpuesto: None,
+                    superpuestos: [None; PLANOS - 1],
                     puntero: None,
                     puntero_en: (0, 0),
                     gama: None,
+                    matriz: None,
+                    bits,
+                    colorimetria: Colorimetria::Normal,
+                    hdr: None,
+                    variable: None,
                     parte: Trozo::default(),
                     enlace: None,
+                    dsc: None,
+                    mst: camino.map(|camino| FlujoMst { camino, canal: tuberia + 1, ranuras: 0, desde: 1, pbn: 0, maestro: trans }),
+                    autorrefresco: None,
                     en_negro: false,
                 }
             }
         };
         let existe = puesta.is_some();
-        let cambia_cable = !existe || !mismos_tiempos(&p.modo, &cable) || p.senal != senal;
+        let cambia_cable = !existe || !mismos_tiempos(&p.modo, &cable) || p.senal != senal || p.bits != bits;
         if cambia_cable && !self.hw.plataforma.cambia_reloj(e.puerto) {
             // Sin programar el reloj solo se puede seguir con el enlace que ya hay.
             let cabe = matches!(senal, TipoSenal::DisplayPort | TipoSenal::Panel)
                 && existe
-                && p.enlace.is_some_and(|l| l.alcanza(cable.reloj_khz, 24 * 16));
+                && p.enlace.is_some_and(|l| dp2::alcanza(&l, cable.reloj_khz, u32::from(bits) * 3 * 16));
             if !cabe {
                 return Err(sin_reloj(e.puerto));
             }
         }
-        if !cambia_cable {
-            // El reloj que quedó medido del firmware se conserva.
-        } else {
+        if cambia_cable {
+            // Si no cambia, se conserva el reloj medido de lo del firmware.
             p.modo = cable;
+            p.variable = None;
         }
         p.senal = senal;
+        p.bits = bits;
+        p.hdr = pedido.hdr;
+        p.colorimetria = pedido.colorimetria;
         p.origen = (modo.ancho, modo.alto);
         p.en_negro = false;
         Ok(p)
@@ -402,7 +563,7 @@ impl Intel {
                             }
                             Some(plano)
                         }
-                        ClasePlano::Superpuesto(0) => {
+                        ClasePlano::Superpuesto(n) if usize::from(n) + 1 < self.hw.chip.planos(p.tuberia) => {
                             let forma = g.forma.ok_or_else(|| argumento("un plano de un búfer sin forma"))?;
                             let plano = plano_de(g, estado, forma.ancho, forma.alto)?;
                             recortar(plano, estado.destino, ancho, alto)?
@@ -414,8 +575,11 @@ impl Intel {
             };
             match cambio.plano {
                 ClasePlano::Primario => p.primario = puesto,
-                ClasePlano::Superpuesto(0) => p.superpuesto = puesto,
-                ClasePlano::Superpuesto(_) => {}
+                ClasePlano::Superpuesto(n) => {
+                    if let Some(hueco) = p.superpuestos.get_mut(usize::from(n)) {
+                        *hueco = puesto;
+                    }
+                }
             }
         }
         if let Some(primario) = p.primario
@@ -439,41 +603,97 @@ impl Intel {
         if let Some(gama) = &c.gama {
             p.gama = gama.clone();
         }
-        if c.matriz.is_some_and(|m| m.is_some()) {
-            return Err(Fallo::no_soportado("la matriz de color"));
+        if let Some(matriz) = c.matriz {
+            p.matriz = matriz;
         }
-        if c.variable == Some(true) {
-            return Err(Fallo::no_soportado("la frecuencia variable"));
+        match c.variable {
+            Some(true) => p.variable = Some(self.frecuencia_variable(p)?),
+            Some(false) => p.variable = None,
+            None => {}
         }
         Ok(())
     }
 
+    /// Bits por color en el cable: los pedidos si el monitor y el enlace
+    /// pueden; sin pedirlos, 10 con HDR si se puede y 8 si no.
+    fn elegir_bits(&self, e: Enchufe, senal: TipoSenal, modo: &Modo, pedido: &Encender, monitor: Option<&Edid>) -> Result<u8, Fallo> {
+        let chip = &self.hw.chip;
+        let dp = matches!(senal, TipoSenal::DisplayPort | TipoSenal::Panel);
+        let hdmi = senal == TipoSenal::Hdmi;
+        if let Some(h) = &pedido.hdr {
+            let curva = match h.transferencia {
+                Transferencia::Pq => 4,
+                Transferencia::Hlg => 8,
+            };
+            if !monitor.and_then(|m| m.cta.hdr).is_some_and(|x| x.curvas & curva != 0) {
+                return Err(Fallo::no_soportado("HDR: el monitor no declara esa curva"));
+            }
+            if !dp && !(hdmi && chip.pantalla >= 10) {
+                return Err(Fallo::no_soportado("HDR por esta salida (por HDMI desde Gemini Lake)"));
+            }
+        }
+        if paquetes::gama_amplia(pedido.colorimetria) && dp {
+            let admite = e.con_aux(&self.hw.mmio, |a| canal_aux::leer_uno(a, DPCD_EXTENSIONES)).and_then(Result::ok).is_some_and(|v| v & 1 << 3 != 0);
+            if !admite {
+                return Err(Fallo::no_soportado("esa colorimetría: el monitor no admite el paquete VSC"));
+            }
+        }
+        let cabe_10 = match senal {
+            TipoSenal::Hdmi => {
+                let khz = u64::from(modo.reloj_khz) * 10 / 8;
+                let tope = if chip.pantalla == 9 { 300_000 } else { 594_000 };
+                monitor.is_some_and(|m| m.cta.hdmi.is_some_and(|h| h.color_10_bits) && khz <= u64::from(m.reloj_tmds_maximo_khz()).min(tope))
+            }
+            TipoSenal::DisplayPort | TipoSenal::Panel => monitor.is_some_and(|m| m.bits_por_color >= 10),
+            _ => false,
+        };
+        match pedido.bits {
+            10 if cabe_10 => Ok(10),
+            10 => Err(Fallo::no_soportado("10 bits por color: el monitor o la salida no llegan")),
+            0 if cabe_10 && pedido.hdr.is_some() => Ok(10),
+            _ => Ok(8),
+        }
+    }
+
+    /// Los límites del cuadro si el monitor y el enlace admiten frecuencia
+    /// variable.
+    fn frecuencia_variable(&self, p: &Pantalla) -> Result<(u32, u32), Fallo> {
+        if p.mst.is_some() {
+            return Err(Fallo::no_soportado("la frecuencia variable con MST"));
+        }
+        if !vrr::hay(&self.hw.chip) {
+            return Err(Fallo::no_soportado("la frecuencia variable antes de Tiger Lake"));
+        }
+        if !matches!(p.senal, TipoSenal::DisplayPort | TipoSenal::Panel) {
+            return Err(Fallo::no_soportado("la frecuencia variable por HDMI o DVI"));
+        }
+        let i = self.indice(p.conector)?;
+        let e = self.enchufes[i];
+        let acepta = e
+            .con_aux(&self.hw.mmio, |a| pantalla::enlace::Capacidades::leer(a, p.senal == TipoSenal::Panel))
+            .and_then(Result::ok)
+            .is_some_and(|c| c.variable);
+        let bytes = self.edid_de(p.conector)?;
+        let rangos = Edid::leer(&bytes).ok().and_then(|m| m.rangos);
+        let limites = rangos.and_then(|r| vrr::limites(&p.modo, r.v_minimo_hz, r.v_maximo_hz));
+        match limites {
+            Some(l) if acepta => Ok(l),
+            _ => Err(Fallo::no_soportado("la frecuencia variable: el monitor no la declara")),
+        }
+    }
+
     /// Parte el búfer de pantalla entre las tuberías del plan.
     fn repartir_partes(&self, plan: &mut [Pantalla]) {
-        let total = self.hw.chip.bloques_dbuf();
-        if plan.len() == 1 {
-            if plan[0].parte.largo() == 0 {
-                let hasta = if total >= 2048 { total / 2 } else { total };
-                plan[0].parte = Trozo { desde: 0, hasta };
-            }
-            return;
-        }
-        if let [a, b] = plan {
-            let separadas = a.parte.largo() > 0 && b.parte.largo() > 0 && (a.parte.hasta <= b.parte.desde || b.parte.hasta <= a.parte.desde);
-            if separadas {
-                return;
-            }
-            let (baja, alta) = (Trozo { desde: 0, hasta: total / 2 }, Trozo { desde: total / 2, hasta: total });
-            // En Tiger Lake la tubería A va en la porción alta.
-            let a_abajo = (a.tuberia < b.tuberia) != (self.hw.chip.pantalla == 12);
-            (a.parte, b.parte) = if a_abajo { (baja, alta) } else { (alta, baja) };
+        let activas = activas(plan);
+        for p in plan {
+            p.parte = marcas::parte(&self.hw.chip, activas, p.tuberia);
         }
     }
 
     fn planear(&mut self, cambios: &[CambioPantalla]) -> Result<Vec<Pantalla>, Fallo> {
         let mut plan = self.pantallas.clone();
         for c in cambios {
-            let i = self.indice(c.conector)?;
+            self.indice(c.conector)?;
             let puesta = plan.iter().position(|p| p.conector == c.conector);
             let j = match &c.senal {
                 Some(Senal::Apagar) => {
@@ -482,13 +702,14 @@ impl Intel {
                             plan.remove(j);
                         } else {
                             let p = &mut plan[j];
-                            (p.en_negro, p.primario, p.superpuesto, p.puntero) = (true, None, None, None);
+                            (p.en_negro, p.primario, p.puntero, p.variable) = (true, None, None, None);
+                            p.superpuestos = [None; PLANOS - 1];
                         }
                     }
                     continue;
                 }
                 Some(Senal::Encender(pedido)) => {
-                    let p = self.planear_salida(&plan, i, pedido)?;
+                    let p = self.planear_salida(&plan, c.conector, pedido)?;
                     match puesta {
                         Some(j) => {
                             plan[j] = p;
@@ -505,25 +726,129 @@ impl Intel {
             self.planear_planos(&mut plan[j], c)?;
         }
         self.repartir_partes(&mut plan);
+        let mascara = activas(&plan);
         for p in &plan {
-            self.hw.caben(p)?;
+            self.hw.caben(p, mascara)?;
         }
+        self.caben_en_los_enlaces(&plan)?;
         Ok(plan)
+    }
+
+    /// Que los flujos MST de cada puerto entran en las 63 ranuras del mejor
+    /// enlace que la gráfica y el concentrador tienen en común.
+    fn caben_en_los_enlaces(&self, plan: &[Pantalla]) -> Result<(), Fallo> {
+        for (i, e) in self.enchufes.iter().enumerate() {
+            let flujos: Vec<&Pantalla> = plan.iter().filter(|p| p.puerto == e.puerto && p.mst.is_some()).collect();
+            if flujos.is_empty() {
+                continue;
+            }
+            let Some(c) = e.con_aux(&self.hw.mmio, |a| enlace::Capacidades::leer(a, false)) else { continue };
+            let c = c?;
+            let limites = self.hw.plataforma.limites_dp(e.puerto);
+            let mejor = enlace::candidatos(&c, &limites, 0, 24 * 16, false).into_iter().max_by_key(|x| x.capacidad_kbps());
+            let Some(mejor) = mejor else { return Err(Fallo::no_soportado(&format!("el conector {}: no hay un enlace en común para MST", i + 1))) };
+            let paso = 4 / mejor.carriles.clamp(1, 4);
+            let mut total = 0u32;
+            for p in flujos {
+                let pbn = mst::ancho(p.modo.reloj_khz, salidas::bpp_16(p));
+                total += u32::from(mst::ranuras(pbn, &mejor).map_or(64, |r| r.next_multiple_of(paso)));
+            }
+            if total > u32::from(mst::RANURAS) {
+                return Err(Fallo::nuevo(Causa::Lleno, format!("los monitores del conector {} piden {total} ranuras y el enlace tiene {}", i + 1, mst::RANURAS)));
+            }
+        }
+        Ok(())
+    }
+
+    /// Apaga la pantalla `j` y la saca de la lista.
+    fn apagar_una(&mut self, j: usize) -> Result<(), Fallo> {
+        let vieja = self.pantallas.remove(j);
+        let i = self.indice(vieja.conector)?;
+        let e = self.enchufes[i];
+        let ultimo = !self.pantallas.iter().any(|p| p.puerto == vieja.puerto && p.mst.is_some());
+        self.redes.resize_with(self.enchufes.len().max(self.redes.len()), || None);
+        self.hw.apagar(&vieja, &e, self.redes[i].as_mut(), ultimo)?;
+        // Al soltar sus ranuras, las que seguían se corren.
+        if let Some(ido) = &vieja.mst {
+            for p in self.pantallas.iter_mut().filter(|p| p.puerto == vieja.puerto) {
+                let Some(f) = &mut p.mst else { continue };
+                if f.desde > ido.desde {
+                    f.desde = f.desde.saturating_sub(ido.ranuras);
+                    let (canal, desde, ranuras) = (f.canal, f.desde, f.ranuras);
+                    if let Some(Err(falla)) = e.con_aux(&self.hw.mmio, |a| mst::repartir(a, canal, desde, ranuras)) {
+                        self.diario.avisar(format!("tubería {}: {falla}", p.tuberia));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Cuál apagar ahora de las de `fuera`: los flujos MST antes que su maestro.
+    fn siguiente_a_apagar(&self, fuera: &[u32]) -> Option<usize> {
+        let maestra = |p: &Pantalla| p.mst.as_ref().is_some_and(|f| f.maestro == p.trans);
+        let sale = |p: &Pantalla| fuera.contains(&p.conector);
+        self.pantallas.iter().position(|p| sale(p) && !maestra(p)).or_else(|| self.pantallas.iter().position(sale))
+    }
+
+    /// Enciende una pantalla del plan. Un flujo MST se suma al enlace que ya
+    /// esté en su puerto.
+    fn encender_una(&mut self, p: &Pantalla) -> Result<(), Fallo> {
+        let i = self.indice(p.conector)?;
+        let e = self.enchufes[i];
+        let mut nueva = p.clone();
+        let mut primero = true;
+        if let Some(f) = &mut nueva.mst {
+            // Maestro, ranuras y enlace de los flujos que ya van por el puerto.
+            let otros: Vec<(u32, u8, Option<enlace::Enlace>)> = self
+                .pantallas
+                .iter()
+                .filter(|x| x.puerto == p.puerto)
+                .filter_map(|x| x.mst.as_ref().map(|o| (o.maestro, o.ranuras, x.enlace)))
+                .collect();
+            f.maestro = otros.first().map_or(nueva.trans, |o| o.0);
+            f.desde = otros.iter().fold(1u8, |n, o| n.saturating_add(o.1));
+            nueva.enlace = otros.first().and_then(|o| o.2);
+            primero = otros.is_empty();
+        }
+        self.redes.resize_with(self.enchufes.len().max(self.redes.len()), || None);
+        if let Err(fallo) = self.hw.encender(&mut nueva, &e, self.redes[i].as_mut()) {
+            // Lo que quedó a medias de un flujo MST se deshace.
+            if nueva.mst.is_some() {
+                let _ = self.hw.apagar(&nueva, &e, self.redes[i].as_mut(), primero);
+            }
+            return Err(fallo);
+        }
+        self.pantallas.push(nueva);
+        Ok(())
     }
 
     /// Lleva el hardware de `self.pantallas` a `plan`. Al fallar, `pantallas`
     /// dice lo que quedó: la que falló se da por apagada.
     fn ejecutar(&mut self, plan: &[Pantalla]) -> Result<(), Fallo> {
         let misma = |a: &Pantalla, b: &Pantalla| a.conector == b.conector && a.tuberia == b.tuberia && a.puerto == b.puerto && a.trans == b.trans;
-        let mut i = 0;
-        while i < self.pantallas.len() {
-            if plan.iter().any(|p| misma(p, &self.pantallas[i])) {
-                i += 1;
-                continue;
+        self.hw.preparar(activas(plan))?;
+        // Se apaga lo que no sigue, los flujos MST que cambian de tiempos y,
+        // si se va el maestro de un enlace, todos los de ese enlace.
+        let mut fuera: Vec<u32> = self
+            .pantallas
+            .iter()
+            .filter(|v| plan.iter().find(|p| misma(p, v)).is_none_or(|p| v.mst.is_some() && !v.mismo_cable(p)))
+            .map(|v| v.conector)
+            .collect();
+        let sin_maestro: Vec<u8> = self
+            .pantallas
+            .iter()
+            .filter(|v| fuera.contains(&v.conector) && v.mst.as_ref().is_some_and(|f| f.maestro == v.trans))
+            .map(|v| v.puerto)
+            .collect();
+        for v in &self.pantallas {
+            if v.mst.is_some() && sin_maestro.contains(&v.puerto) && !fuera.contains(&v.conector) {
+                fuera.push(v.conector);
             }
-            let vieja = self.pantallas.remove(i);
-            let e = self.enchufes[self.indice(vieja.conector)?];
-            self.hw.apagar(&vieja, &e)?;
+        }
+        while let Some(j) = self.siguiente_a_apagar(&fuera) {
+            self.apagar_una(j)?;
         }
         // Primero las que ya estaban: así sueltan su parte del búfer de
         // pantalla antes de que la tome otra.
@@ -534,6 +859,10 @@ impl Intel {
             movidas |= vieja.parte != p.parte;
             let e = self.enchufes[self.indice(p.conector)?];
             let mut nueva = p.clone();
+            if nueva.mst.is_some() {
+                nueva.mst = vieja.mst.clone();
+                nueva.enlace = vieja.enlace;
+            }
             self.hw.cambiar(&vieja, &mut nueva, &e)?;
             self.pantallas.insert(i, nueva);
         }
@@ -543,22 +872,111 @@ impl Intel {
             }
         }
         for p in plan {
-            if self.pantallas.iter().any(|x| misma(x, p)) {
-                continue;
+            if !self.pantallas.iter().any(|x| misma(x, p)) {
+                self.encender_una(p)?;
             }
-            let e = self.enchufes[self.indice(p.conector)?];
-            let mut nueva = p.clone();
-            self.hw.encender(&mut nueva, &e)?;
-            self.pantallas.push(nueva);
+        }
+        self.hw.acabar(&self.pantallas)?;
+        if let Some(i) = &self.irq {
+            // Las máscaras de una tubería se pierden al apagarse su pozo.
+            i.tuberias_habilitadas(&self.hw.mmio);
         }
         Ok(())
+    }
+
+    /// Pone o quita el autorrefresco según el perfil.
+    fn autorrefrescar(&mut self) {
+        let nucleo = self.nucleo.get();
+        for i in 0..self.pantallas.len() {
+            let p = &self.pantallas[i];
+            let Ok(n) = self.indice(p.conector) else { continue };
+            let e = self.enchufes[n];
+            let del_nucleo = p.primario.is_some_and(|x| x.bufer.is_none() || x.bufer == nucleo);
+            let quiere = self.ahorro && !p.en_negro && !del_nucleo && p.variable.is_none() && p.mst.is_none() && psr::alcanza(&self.hw.chip, p.trans);
+            let (m, chip, trans, tuberia) = (&self.hw.mmio, &self.hw.chip, p.trans, p.tuberia);
+            match p.autorrefresco {
+                None if quiere && matches!(p.senal, TipoSenal::Panel | TipoSenal::DisplayPort) => {
+                    let (panel, ancho, alto) = (p.senal == TipoSenal::Panel, p.modo.ancho, p.modo.alto);
+                    let puesto = e.con_aux(m, |a| -> Result<Option<psr::Tipo>, Fallo> {
+                        let tipo = psr::admite(chip, a, panel, ancho, alto)?;
+                        if let Some(t) = tipo {
+                            psr::encender(m, chip, trans, t, a)?;
+                        }
+                        Ok(tipo)
+                    });
+                    match puesto {
+                        Some(Ok(tipo)) => {
+                            if let Some(t) = tipo {
+                                self.diario.anotar(format!("tubería {tuberia}: autorrefresco {}", psr::nombre(t)));
+                            }
+                            self.pantallas[i].autorrefresco = tipo;
+                        }
+                        Some(Err(f)) => self.diario.avisar(format!("tubería {tuberia}: sin autorrefresco: {f}")),
+                        None => {}
+                    }
+                }
+                Some(tipo) if !quiere => {
+                    let r = e.con_aux(m, |a| psr::apagar(m, trans, tipo, Some(a))).unwrap_or_else(|| psr::apagar(m, trans, tipo, None));
+                    match r {
+                        Ok(()) => self.pantallas[i].autorrefresco = None,
+                        Err(f) => self.diario.avisar(format!("tubería {tuberia}: {f}")),
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Los enlaces DisplayPort que el monitor soltó se vuelven a levantar.
+    fn sostener_enlaces(&mut self) -> Option<String> {
+        let mut fallos = None;
+        for i in 0..self.pantallas.len() {
+            let p = self.pantallas[i].clone();
+            let Some(enlace) = p.enlace.filter(|_| !p.en_negro && p.autorrefresco.is_none() && p.senal == TipoSenal::DisplayPort && p.mst.is_none()) else { continue };
+            let Ok(n) = self.indice(p.conector) else { continue };
+            let e = self.enchufes[n];
+            if !self.conectados[n] || e.con_aux(&self.hw.mmio, |a| dp2::sano(a, &enlace)).is_none_or(|r| r.is_ok()) {
+                continue;
+            }
+            let mut nueva = p.clone();
+            if let Err(f) = self.hw.cambiar(&p, &mut nueva, &e) {
+                fallos = Some(format!("FALLO al volver a levantar el enlace del conector {}: {f}", p.conector));
+            }
+            self.pantallas[i] = nueva;
+        }
+        self.sostener_enlaces_mst().or(fallos)
+    }
+
+    /// Un enlace MST caído se vuelve a levantar con todos sus flujos.
+    fn sostener_enlaces_mst(&mut self) -> Option<String> {
+        let caidos: Vec<u8> = self
+            .pantallas
+            .iter()
+            .filter(|p| p.mst.as_ref().is_some_and(|f| f.maestro == p.trans))
+            .filter(|p| {
+                let Some(enlace) = p.enlace else { return false };
+                let Ok(n) = self.indice(p.conector) else { return false };
+                self.conectados[n] && self.enchufes[n].con_aux(&self.hw.mmio, |a| dp2::sano(a, &enlace)).is_some_and(|r| r.is_err())
+            })
+            .map(|p| p.puerto)
+            .collect();
+        if caidos.is_empty() {
+            return None;
+        }
+        let antes = self.pantallas.clone();
+        let sin: Vec<Pantalla> = antes.iter().filter(|p| p.mst.is_none() || !caidos.contains(&p.puerto)).cloned().collect();
+        let r = self.ejecutar(&sin).and_then(|()| self.ejecutar(&antes));
+        r.err().map(|f| format!("FALLO al volver a levantar un enlace MST: {f}"))
     }
 
     /// `ejecutar`, volviendo a lo anterior si falla.
     fn llevar(&mut self, plan: &[Pantalla]) -> Result<(), Fallo> {
         dma::barrera();
         let antes = self.pantallas.clone();
-        let Err(mut fallo) = self.ejecutar(plan) else { return Ok(()) };
+        let Err(mut fallo) = self.ejecutar(plan) else {
+            self.autorrefrescar();
+            return Ok(());
+        };
         self.diario.avisar(format!("FALLO al cambiar la pantalla, se vuelve a lo anterior: {fallo}"));
         if let Err(vuelta) = self.ejecutar(&antes) {
             fallo.texto = format!("{}; y al volver a lo anterior: {}", fallo.texto, vuelta);
@@ -602,7 +1020,7 @@ impl Intel {
     }
 
     fn usa(p: &Pantalla, bufer: u32) -> bool {
-        [p.primario, p.superpuesto].iter().flatten().any(|x| x.bufer == Some(bufer)) || p.puntero.is_some_and(|c| c.bufer == bufer)
+        p.planos().filter_map(|(_, x)| x).any(|x| x.bufer == Some(bufer)) || p.puntero.is_some_and(|c| c.bufer == bufer)
     }
 }
 
@@ -613,8 +1031,12 @@ impl Drop for Intel {
         if self.ausente {
             return;
         }
+        self.ahorro = false;
         for f in self.restaurar() {
             nv::eprintln!("video: al soltar la gráfica de Intel: {}", f);
+        }
+        if let Some(i) = &self.irq {
+            i.apagar(&self.hw.mmio);
         }
         if let Some(c) = &mut self.copias
             && let Err(f) = c.parar(&self.hw.mmio)
@@ -675,11 +1097,18 @@ impl Comun for Intel {
         if let Err(f) = self.terminar() {
             notas.push(format!("FALLO al acabar las copias antes de dormir: {f}"));
         }
-        for p in self.pantallas.clone() {
-            let Ok(i) = self.indice(p.conector) else { continue };
-            if let Err(f) = self.hw.apagar(&p, &self.enchufes[i]) {
-                notas.push(format!("FALLO al apagar la tubería {}: {f}", p.tuberia));
+        let todas: Vec<u32> = self.pantallas.iter().map(|p| p.conector).collect();
+        while let Some(j) = self.siguiente_a_apagar(&todas) {
+            let tuberia = self.pantallas[j].tuberia;
+            if let Err(f) = self.apagar_una(j) {
+                notas.push(format!("FALLO al apagar la tubería {tuberia}: {f}"));
             }
+        }
+        // El concentrador pierde su estado al dormir: se vuelve a abrir.
+        self.redes.clear();
+        self.sin_mst.clear();
+        if let Some(i) = &self.irq {
+            i.apagar(&self.hw.mmio);
         }
         if let Err(f) = self.motores.sin_reposo(&self.hw.mmio, &self.hw.chip) {
             notas.push(format!("FALLO al sacar los motores del reposo: {f}"));
@@ -707,6 +1136,10 @@ impl Comun for Intel {
         }
         let mut notas = Vec::new();
         energia::sin_estados_dc(&self.hw.mmio);
+        self.hw.olvidar();
+        if let Some(i) = &self.irq {
+            i.programar(&self.hw.mmio);
+        }
         if let Err(f) = pozos::base(&self.hw.mmio, &self.hw.chip) {
             notas.push(format!("FALLO al encender la energía de la pantalla: {f}"));
         }
@@ -746,19 +1179,24 @@ impl ControladorVideo for Intel {
 
     fn capacidades(&self) -> Capacidades {
         Capacidades {
-            pantallas: PANTALLAS as u32,
-            superpuestos: 1,
+            pantallas: u32::from(self.hw.chip.tuberias.min(PANTALLAS)),
+            superpuestos: self.hw.chip.planos(2).saturating_sub(1) as u32,
             cursor: Some((256, 256)),
+            vsync: self.irq.is_some(),
             lado_maximo: LADO_MAXIMO,
             formatos: planos::FORMATOS.to_vec(),
-            gama: 256,
-            bits: 8,
+            gama: color::ENTRADAS,
+            matriz: true,
+            variable: vrr::hay(&self.hw.chip),
+            hdr: true,
+            bits: 10,
             sonido: true,
             // Una tarjeta solo muestra lo suyo: lo ajeno le sirve para copiarlo.
             importa: !self.hw.chip.discreta,
             operaciones: self.operaciones(),
             motores: self.copias.as_ref().map(Copias::motores).unwrap_or_default(),
             dibuja: self.copias.as_ref().is_some_and(Copias::calcula),
+            mst: true,
             arquitectura: if self.copias.is_some() {
                 format!("intel-gen{}.{:02}", self.hw.chip.graficos / 100, self.hw.chip.graficos % 100)
             } else {
@@ -771,29 +1209,32 @@ impl ControladorVideo for Intel {
 
     fn conectores(&mut self) -> Result<Vec<EstadoConector>, Fallo> {
         self.mirar_conectores();
-        Ok(self
-            .enchufes
-            .iter()
-            .enumerate()
-            .map(|(i, e)| EstadoConector {
-                id: i as u32 + 1,
-                tipo: e.tipo,
-                conectado: self.conectados[i],
-                rama: None,
-                brillo: e.tipo == TipoConector::Edp && panel::brillo(&self.hw.mmio, &self.hw.chip).is_some(),
-            })
-            .collect())
+        let enchufes = self.enchufes.iter().enumerate().map(|(i, e)| EstadoConector {
+            id: i as u32 + 1,
+            tipo: e.tipo,
+            // Con MST el enchufe en sí no muestra nada: lo hacen sus ramas.
+            conectado: self.conectados[i] && !self.redes.get(i).is_some_and(Option::is_some),
+            rama: None,
+            brillo: e.tipo == TipoConector::Edp && panel::brillo(&self.hw.mmio, &self.hw.chip).is_some(),
+        });
+        let ramas = self.ramas.iter().map(|r| EstadoConector {
+            id: r.id,
+            tipo: TipoConector::DisplayPort,
+            conectado: r.conectado,
+            rama: Some((r.enchufe as u32 + 1, r.camino.clone())),
+            brillo: false,
+        });
+        Ok(enchufes.chain(ramas).collect())
     }
 
     fn edid(&mut self, conector: u32) -> Result<Vec<u8>, Fallo> {
-        let i = self.indice(conector)?;
-        self.leer_edid(i)
+        self.edid_de(conector)
     }
 
     fn modos(&mut self, conector: u32) -> Result<Option<Vec<Modo>>, Fallo> {
         let i = self.indice(conector)?;
         let e = self.enchufes[i];
-        if e.canal_aux.is_some() || e.par_gmbus.is_some() {
+        if e.canal_aux.is_some() || e.par_gmbus.is_some() || self.rama(conector).is_some() {
             return Ok(None);
         }
         // Sin canal con el monitor solo se conoce el modo que dejó el firmware.
@@ -818,6 +1259,9 @@ impl ControladorVideo for Intel {
     }
 
     fn i2c_monitor(&mut self, conector: u32, direccion: u8, escribir: &[u8], leer: &mut [u8]) -> Result<(), Fallo> {
+        if self.rama(conector).is_some() {
+            return Err(Fallo::no_soportado("I²C con un monitor detrás de un concentrador MST"));
+        }
         let e = self.enchufes[self.indice(conector)?];
         e.con_ddc(&self.hw.mmio, |d| pantalla::ddc::hablar(d, direccion, escribir, leer))
             .ok_or_else(|| Fallo::no_soportado("hablar con el monitor por I²C en este puerto"))?
@@ -852,8 +1296,7 @@ impl ControladorVideo for Intel {
         for p in &mut plan {
             if Intel::usa(p, bufer) {
                 mostraba = true;
-                p.primario = p.primario.filter(|x| x.bufer != Some(bufer));
-                p.superpuesto = p.superpuesto.filter(|x| x.bufer != Some(bufer));
+                p.filtrar_planos(|x| x.bufer != Some(bufer));
                 p.puntero = p.puntero.filter(|c| c.bufer != bufer);
             }
         }
@@ -883,6 +1326,7 @@ impl ControladorVideo for Intel {
 
     fn imagen_nucleo(&self, bufer: u32) -> Option<(&Memoria, u64)> {
         let g = self.bufers.get(&bufer)?;
+        self.nucleo.set(Some(bufer));
         self.gestor.en_apertura(&g.b)
     }
 
@@ -926,8 +1370,16 @@ impl ControladorVideo for Intel {
         p.puntero_en = (x, y);
         if let Some(c) = p.puntero {
             planos::mover_cursor(&self.hw.mmio, p.tuberia, x.saturating_sub(c.punta.0 as i32), y.saturating_sub(c.punta.1 as i32));
+            self.hw.hay_imagen(p);
         }
         Ok(())
+    }
+
+    fn avisar_vsync(&mut self, conector: u32, si: bool) -> Result<bool, Fallo> {
+        let tuberia = self.pantalla(conector)?.tuberia;
+        let Some(i) = &mut self.irq else { return Ok(false) };
+        i.pedir_blanqueo(&self.hw.mmio, tuberia, si);
+        Ok(true)
     }
 
     fn esperar_vsync(&mut self, conector: u32) -> Result<i64, Fallo> {
@@ -959,13 +1411,15 @@ impl ControladorVideo for Intel {
         fallos
     }
 
-    fn encender_audio(&mut self, conector: u32, _monitor: &AudioMonitor) -> Result<(), Fallo> {
+    fn encender_audio(&mut self, conector: u32, monitor: &AudioMonitor) -> Result<(), Fallo> {
         let p = self.pantalla(conector)?;
         let n = salidas::numero(p.trans).ok_or_else(|| Fallo::no_soportado("sonido por el transcodificador del panel"))?;
         if !p.senal.lleva_sonido() {
             return Err(Fallo::no_soportado("sonido por una señal sin audio"));
         }
-        audio::encender(&self.hw.mmio, n, p.senal == TipoSenal::DisplayPort, p.modo.reloj_khz);
+        let dp = p.senal == TipoSenal::DisplayPort;
+        let eld = pantalla::edid::eld(monitor, !dp);
+        audio::encender(&self.hw.mmio, &self.hw.chip, n, dp, p.modo.reloj_khz, &eld);
         Ok(())
     }
 
@@ -998,6 +1452,8 @@ impl ControladorVideo for Intel {
     }
 
     fn fijar_perfil(&mut self, perfil: Perfil) -> Result<(), Fallo> {
+        self.ahorro = matches!(perfil, Perfil::Ahorro);
+        self.autorrefrescar();
         // Desde DG2 la frecuencia la lleva el GuC.
         match self.copias.as_mut().and_then(|c| c.fijar_perfil(&self.hw.mmio, perfil)) {
             Some(r) => r,
@@ -1006,8 +1462,30 @@ impl ControladorVideo for Intel {
     }
 
     fn atender(&mut self, _numero: u32, _paquete: &Paquete) -> Vec<Suceso> {
-        // No se piden interrupciones: la presencia y el vsync se sondean.
-        Vec::new()
+        let Some(i) = &self.irq else { return Vec::new() };
+        if self.ausente {
+            return Vec::new();
+        }
+        let eventos = i.atender(&self.hw.mmio);
+        let confirmado = i.confirmar();
+        let mut sucesos = Vec::new();
+        if let Err(f) = confirmado {
+            sucesos.push(Suceso::Aviso(format!("FALLO al confirmar la interrupción de pantalla: {f}")));
+        }
+        let instante = nv::tiempo::monotonico();
+        for p in &self.pantallas {
+            if eventos.blanqueos & 1 << p.tuberia != 0 {
+                sucesos.push(Suceso::Vsync { conector: p.conector, instante });
+            }
+        }
+        if eventos.conexion {
+            self.mirar_conectores();
+            if let Some(aviso) = self.sostener_enlaces() {
+                sucesos.push(Suceso::Aviso(aviso));
+            }
+            sucesos.push(Suceso::Conectores);
+        }
+        sucesos
     }
 
     fn vigilar(&mut self) -> Vec<Suceso> {
@@ -1018,7 +1496,8 @@ impl ControladorVideo for Intel {
             self.ausente = true;
             return vec![Suceso::Aviso(String::from("la gráfica de Intel ya no contesta"))];
         }
-        let mut sucesos = if self.mirar_conectores() { vec![Suceso::Conectores] } else { Vec::new() };
+        // Sin interrupciones, la presencia se sondea.
+        let mut sucesos = if self.irq.is_none() && self.mirar_conectores() { vec![Suceso::Conectores] } else { Vec::new() };
         if let Some(aviso) = self.copias.as_mut().and_then(|c| c.vigilar(&self.hw.mmio)) {
             sucesos.push(Suceso::Aviso(aviso));
             sucesos.push(Suceso::Recuperado { perdio_memoria: false });

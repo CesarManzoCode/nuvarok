@@ -18,20 +18,21 @@ No se ha probado en ninguna gráfica.
 
 ## Qué hace y qué promete
 
-| Familia | Cambiar el reloj de un puerto (otro modo o encender otro monitor) |
+| Familia | PLL, PHY y niveles |
 |---|---|
-| Skylake, Kaby, Coffee, Comet Lake | DPLL0-3 y niveles por tabla, puertos A a E |
-| Ice Lake a Raptor Lake, DG1 | PLL y PHY combo, puertos combo; los TC no |
-| Broxton, Apollo y Gemini Lake | no: su PHY y su PLL son otros; queda el reloj del firmware |
+| Skylake, Kaby, Coffee, Comet Lake | DPLL0-3 y niveles por tabla, puertos A a E (`skl.rs`) |
+| Broxton, Apollo y Gemini Lake | un PLL por puerto y PHY DDI (`bxt.rs`) |
+| Ice Lake a Raptor Lake, DG1 | PLL y PHY combo en los puertos fijos (`icl.rs`) |
+| Ice Lake, Tiger Lake, Alder Lake P | USB-C: PLL MG o Dekel y el de Thunderbolt, modo alterno o túnel según lo enchufado (`tc.rs`) |
 
-Donde no se cambia el reloj, se puede usar el enlace que dejó el firmware (otros tiempos que
-quepan en él, o el panel a su modo nativo). DMC de `/usr/lib/firmware/i915`; sin él funciona igual
-y lo avisa. Copias, dibujo, cómputo y órdenes: todas, sin
-firmware.
+Donde no se cambia el reloj, se usa el enlace que dejó el firmware (otros tiempos que quepan en él,
+o el panel a su modo nativo). DMC de `/usr/lib/firmware/i915`; sin él funciona igual y lo avisa.
+Copias, dibujo, cómputo, órdenes y video: sin firmware.
 
 ## Lo que falta
-Lo de [intel-graficas](intel-graficas.md), y además: PHY de Broxton y Gemini Lake; DSI; los ajustes
-eléctricos propios de cada máquina que trae el VBT (nivel de HDMI, iboost fuera de Skylake).
+Lo de [intel-graficas](intel-graficas.md), y además: la tabla de bajo voltaje del eDP de Broxton; DSI;
+los ajustes eléctricos propios de cada máquina que trae el VBT (nivel de HDMI, iboost fuera de
+Skylake).
 
 ## Se toca libremente
 Los nombres de las familias.
@@ -40,6 +41,7 @@ Los nombres de las familias.
 Nada señalado.
 
 ## Dónde tener más cuidado
+- `tc.rs` toma el PHY antes de tocarlo y lo suelta al apagar: sin eso el puerto USB-C queda tomado.
 - `tablas.rs` son valores eléctricos cotejados contra la fuente: un número mal puesto deja el
   monitor sin señal.
 - En Skylake el DPLL0 da también el reloj de la pantalla: el panel solo puede ir a las tasas que

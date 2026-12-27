@@ -9,7 +9,27 @@ use pantalla::enlace::{Ajuste, Limites};
 
 use crate::mmio::Mmio;
 
+/// Lo que hay en un puerto USB-C o Thunderbolt.
+#[derive(Clone, Copy, Debug)]
+pub struct UsbC {
+    pub hay: bool,
+    /// Por un túnel de Thunderbolt: el canal AUX va por él.
+    pub tbt: bool,
+}
+
 pub trait Plataforma: Send {
+    /// En un puerto USB-C o Thunderbolt: mira qué hay enchufado y toma o suelta
+    /// su PHY (con `en_uso` no lo suelta). `None` si el puerto no es de esos.
+    fn usb_c(&mut self, m: &Mmio, puerto: u8, en_uso: bool) -> Option<Result<UsbC, Fallo>> {
+        let _ = (m, puerto, en_uso);
+        None
+    }
+
+    /// El puerto lleva el panel de la máquina (eDP).
+    fn panel(&mut self, puerto: u8) {
+        let _ = puerto;
+    }
+
     /// Si en `puerto` se sabe programar un reloj y los niveles de la señal:
     /// sin eso, un puerto solo puede seguir con el reloj que ya tiene.
     fn cambia_reloj(&self, puerto: u8) -> bool;
@@ -46,14 +66,22 @@ pub trait Plataforma: Send {
     }
 
     /// Hasta dónde llega la gráfica en DisplayPort.
+    /// Las velocidades 128b/132b (DisplayPort 2) que alcanza el puerto, en
+    /// unidades de 10 kbit/s. Con una de ellas, `niveles_dp` recibe en el
+    /// voltaje de cada ajuste el preajuste del emisor (0 a 15).
+    fn velocidades_uhbr(&self, _puerto: u8) -> &'static [u32] {
+        &[]
+    }
+
     fn limites_dp(&self, puerto: u8) -> Limites {
         let _ = puerto;
         Limites { carriles: 4, simbolo_khz: 270_000, voltaje: 2, preenfasis: 2, patron3: false, patron4: false }
     }
 
     /// Los carriles que se usan quedan alimentados.
-    fn alimentar_carriles(&mut self, m: &Mmio, puerto: u8, carriles: u8, girados: bool) {
+    fn alimentar_carriles(&mut self, m: &Mmio, puerto: u8, carriles: u8, girados: bool) -> Result<(), Fallo> {
         let _ = (m, puerto, carriles, girados);
+        Ok(())
     }
 
     /// Suelta el reloj del puerto, ya apagado.

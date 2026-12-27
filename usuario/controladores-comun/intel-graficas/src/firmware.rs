@@ -4,7 +4,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use controlador::familias::video::{MezclaPlano, Modo, TipoConector, TipoSenal};
+use controlador::familias::video::{Colorimetria, MezclaPlano, Modo, TipoConector, TipoSenal};
 use controlador::fallo::Fallo;
 use controlador::modulo::Diario;
 use pantalla::canal_aux;
@@ -12,7 +12,7 @@ use pantalla::enlace::{Enlace, Velocidad};
 
 use crate::enchufe::Enchufe;
 use crate::estado::{Pantalla, PlanoPuesto};
-use crate::marcas;
+use crate::marcas::{self, PLANOS};
 use crate::memoria::Gestor;
 use crate::planos::{self, Plano};
 use crate::salida::{self, Senalizacion};
@@ -120,8 +120,8 @@ pub fn leer(hw: &mut Hw, gestor: &mut Gestor, enchufes: &mut Vec<Enchufe>, diari
                     _ if f.puerto == 0 && !chip.discreta => TipoConector::Edp,
                     _ => TipoConector::DisplayPort,
                 };
-                let aux = matches!(f.senal, Senalizacion::DisplayPort | Senalizacion::DisplayPortMst).then_some(f.puerto);
-                enchufes.push(Enchufe { puerto: f.puerto, tipo, canal_aux: aux, par_gmbus: None });
+                let aux = matches!(f.senal, Senalizacion::DisplayPort | Senalizacion::DisplayPortMst | Senalizacion::DisplayPortUhbr).then_some(f.puerto);
+                enchufes.push(Enchufe { puerto: f.puerto, tipo, canal_aux: aux, par_gmbus: None, tbt: false, pantalla: chip.pantalla });
                 enchufes.len() - 1
             }
         };
@@ -138,7 +138,11 @@ pub fn leer(hw: &mut Hw, gestor: &mut Gestor, enchufes: &mut Vec<Enchufe>, diari
             TipoSenal::Dvi if enchufes[conector].tipo == TipoConector::Dvi => TipoConector::Dvi,
             _ => TipoConector::Hdmi,
         };
-        let enlace = matches!(senal, TipoSenal::DisplayPort | TipoSenal::Panel).then(|| enlace_de(hw, trans, f.carriles, modo.reloj_khz)).flatten();
+        // De un enlace 128b/132b del firmware no se deduce cómo quedó: se vuelve
+        // a entrenar en el primer cambio.
+        let enlace = (matches!(senal, TipoSenal::DisplayPort | TipoSenal::Panel) && f.senal != Senalizacion::DisplayPortUhbr)
+            .then(|| enlace_de(hw, trans, f.carriles, modo.reloj_khz))
+            .flatten();
 
         if matches!(senal, TipoSenal::DisplayPort | TipoSenal::Panel) {
             match sin_autorrefresco(hw, trans, &enchufes[conector]) {
@@ -150,7 +154,7 @@ pub fn leer(hw: &mut Hw, gestor: &mut Gestor, enchufes: &mut Vec<Enchufe>, diari
 
         let m = &hw.mmio;
         let mut primario = None;
-        for n in 0..2 {
+        for n in 0..chip.planos(tuberia) as u8 {
             let Some((direccion, paso, ancho, alto, formato)) = planos::leer(m, tuberia, n) else { continue };
             gestor.reservar_encendida(m, direccion, u64::from(paso) * u64::from(alto));
             match formato {
@@ -165,7 +169,7 @@ pub fn leer(hw: &mut Hw, gestor: &mut Gestor, enchufes: &mut Vec<Enchufe>, diari
             gestor.reservar_encendida(m, u64::from(m.leer(CUR_BASE + tiempos::tub(tuberia)) & 0xffff_f000), 256 * 256 * 4);
         }
         let origen = tiempos::leer_origen(m, tuberia);
-        let parte = marcas::parte_de(m, tuberia);
+        let parte = marcas::parte_de(m, &chip, tuberia);
         diario.anotar(format!(
             "encendido por el firmware: tubería {tuberia}, puerto {}, {:?}, {}×{} a {} kHz, origen {}×{}",
             f.puerto, senal, modo.ancho, modo.alto, modo.reloj_khz, origen.0, origen.1
@@ -179,12 +183,20 @@ pub fn leer(hw: &mut Hw, gestor: &mut Gestor, enchufes: &mut Vec<Enchufe>, diari
             modo,
             origen,
             primario,
-            superpuesto: None,
+            superpuestos: [None; PLANOS - 1],
             puntero: None,
             puntero_en: (0, 0),
             gama: None,
+            matriz: None,
+            bits: if f.bits == 10 { 10 } else { 8 },
+            colorimetria: Colorimetria::Normal,
+            hdr: None,
+            variable: None,
             parte,
             enlace,
+            mst: None,
+            dsc: None,
+            autorrefresco: None,
             en_negro: false,
         });
     }

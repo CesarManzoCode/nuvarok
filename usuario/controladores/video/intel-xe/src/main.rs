@@ -1,13 +1,19 @@
 //! Módulo de las gráficas Intel de Arc Alchemist (DG2) a Panther Lake. Lo
 //! común está en `controladores-comun/intel-graficas`; aquí van los
-//! identificadores PCI y los datos de cada familia. Sus PHY (SNPS, C10 y C20)
-//! y sus PLL no se programan: cada puerto conserva el reloj del firmware.
+//! identificadores PCI, los datos de cada familia y sus PHY con sus PLL: los
+//! Synopsys de Arc Alchemist y los C10 y C20 de los demás.
 //! Declaración: `docs/declaraciones/ctl-video-intel-xe.md`.
 
 #![no_std]
 #![no_main]
 
 extern crate alloc;
+
+mod cx0;
+mod dg2;
+mod pll_hdmi;
+mod tablas_cx0;
+mod tablas_dg2;
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -16,7 +22,7 @@ use controlador::Regla;
 use controlador::fallo::Fallo;
 use controlador::familias::video::{ControladorVideo, Video};
 use controlador::modulo::Contexto;
-use intel_graficas::{Chip, Familia, RelojFijo};
+use intel_graficas::{Chip, Familia, Plataforma};
 
 const INTEL: u16 = 0x8086;
 
@@ -44,7 +50,11 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
         Familia::Battlemage => &["i915/bmg_dmc.bin"],
         _ => &["i915/xe3lpd_dmc.bin"],
     };
-    intel_graficas::iniciar(contexto, chip, Box::new(RelojFijo), dmc)
+    let plataforma: Box<dyn Plataforma> = match familia {
+        Familia::Dg2 => Box::new(dg2::Snps),
+        _ => Box::new(cx0::Cx0::nuevo(chip, contexto.identidad.valores[1] as u16)),
+    };
+    intel_graficas::iniciar(contexto, chip, plataforma, dmc)
 }
 
 controlador::modulo! {

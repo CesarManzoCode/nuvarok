@@ -35,6 +35,11 @@ fn general(m: &Mmio, chip: &Chip, n: u32, fusible: u32) -> Result<(), Fallo> {
     Ok(())
 }
 
+/// El pozo de los puertos desde Lunar Lake (el bloque PICA).
+const PICA: u32 = 0x16_fe04;
+const PICA_PEDIDO: u32 = 1 << 31;
+const PICA_ENCENDIDO: u32 = 1 << 30;
+
 /// El pozo general que necesita el puerto y todo lo que no es la tubería A.
 pub fn base(m: &Mmio, chip: &Chip) -> Result<(), Fallo> {
     match chip.pantalla {
@@ -42,7 +47,11 @@ pub fn base(m: &Mmio, chip: &Chip) -> Result<(), Fallo> {
             general(m, chip, 14, 1)?;
             general(m, chip, 15, 2)
         }
-        v if v >= 20 => Ok(()),
+        v if v >= 20 => {
+            pedir(m, CTL, 1)?;
+            m.escribir(PICA, PICA_PEDIDO);
+            m.esperar("el bloque de los puertos no encendió", PICA, PICA_ENCENDIDO, PICA_ENCENDIDO, 1_000).map(|_| ())
+        }
         _ => {
             general(m, chip, 0, 1)?;
             general(m, chip, 1, 2)
@@ -67,7 +76,7 @@ pub fn tuberia(m: &Mmio, chip: &Chip, tuberia: u8) -> Result<(), Fallo> {
             }
             Ok(())
         }
-        (13 | 14, 0..=3) => pedir(m, CTL, 5 + t),
+        (13.., 0..=3) => pedir(m, CTL, 5 + t),
         _ => Ok(()),
     }
 }
@@ -94,6 +103,14 @@ pub fn puerto(m: &Mmio, chip: &Chip, puerto: u8) -> Result<(), Fallo> {
         }
         _ => Ok(()),
     }
+}
+
+/// Los pozos de las señales y del canal AUX de un puerto USB-C (Ice Lake a
+/// Alder Lake P, con el general ya pedido).
+pub fn puerto_usb_c(m: &Mmio, puerto: u8) -> Result<(), Fallo> {
+    let n = u32::from(puerto.min(8));
+    pedir(m, CTL_DDI, n)?;
+    pedir(m, CTL_AUX, n)
 }
 
 /// Reloj de la pantalla (CDCLK) en kHz, si se puede leer: limita el reloj de
