@@ -19,6 +19,13 @@ Investigación: [I-084](../investigacion/externa/I-084.md).
 - Memoria prestada: cada segundo lee la meta y presta o recupera hasta 16 MiB.
 - Atiende los pedidos del anfitrión: apagar y reiniciar (los pide a quien decide la energía),
   y le dice que puede hacerlo.
+- Ofrece dos canales del anfitrión ([buses](buses.md)):
+  - `raton-vmware`: operación 1 activa el puntero absoluto (vmmouse) y 2 lo apaga. Suceso: `x`
+    y `y` (u16, 0 a 65535), botones, rueda, rueda horizontal y «los botones valen».
+  - `vmware`: operación 1 manda un pedido al anfitrión y devuelve su respuesta entera. Sucesos:
+    los pedidos del anfitrión que no atiende este controlador (`Resolution_Set`,
+    `DisplayTopology_Set`, `dnd.transport`, `copypaste.transport`, `Set_Option`, `f` y el aviso
+    `Capabilities_Register`), a los que ya se contestó que sí.
 
 ## Dónde tener más cuidado
 - Una página que VMware no devuelve sigue prestada: no se usa.
@@ -27,8 +34,9 @@ Investigación: [I-084](../investigacion/externa/I-084.md).
 ### Lo que falta
 - Sin el aparato VMCI no se carga, y no se usa para hablar (datagramas, vSockets).
 - Sin las órdenes del globo por lotes ni páginas de 2 MiB, ni metas de más de 32 bits.
-- Sin suspender a pedido del anfitrión, sin informar direcciones IP ni nombre del equipo, sin
-  copiar y pegar ni carpetas compartidas.
+- Sin suspender a pedido del anfitrión, sin informar direcciones IP ni nombre del equipo.
+- El puntero se pregunta cada 10 ms mientras se mueve y cada 50 quieto: su interrupción es la
+  del ratón PS/2, que tiene otro controlador.
 - Sin compilar ni probar.
 
 ## Se toca libremente

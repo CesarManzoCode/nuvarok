@@ -1,5 +1,5 @@
-//! Los servicios de VMware: hora, memoria prestada (globo) y apagado, por la
-//! puerta trasera. Se carga con el aparato VMCI, que toda máquina de VMware
+//! Los servicios de VMware: hora, memoria prestada (globo), apagado, puntero
+//! absoluto y mensajería, por la puerta trasera. Se carga con el aparato VMCI, que toda máquina de VMware
 //! tiene. Los datos, en I-084. Declaración:
 //! `docs/declaraciones/ctl-buses-vmware.md`.
 
@@ -8,13 +8,16 @@
 
 extern crate alloc;
 
+mod canales;
 mod globo;
 mod mensajes;
 mod puerta;
+mod puntero;
 
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use biblioteca as nv;
@@ -24,8 +27,10 @@ use controlador::modulo::Diario;
 use controlador::{Avisos, Con, Contexto, Fallo, Regla};
 use nv::interfaz::{Paquete, modo_espera, senales};
 use nv::manija::Temporizador;
+use nv::sinc::Mutex;
 use nv::tiempo::{Duracion, plazo_en};
 
+use canales::{AVISO_CAMBIO, Compartido};
 use globo::Prestada;
 use mensajes::{Canal, TCLO};
 
@@ -38,9 +43,17 @@ controlador::modulo! {
 }
 
 const AVISO_RELOJ: u32 = 0;
-const PERIODO_S: u64 = 1;
-/// Cada cuántas vueltas se ajusta la hora.
-const VUELTAS_POR_HORA: u32 = 60;
+const PERIODO_MS: u64 = 1000;
+/// Con alguien usando la mensajería: sus pedidos no esperan un segundo.
+const PERIODO_MENSAJES_MS: u64 = 100;
+/// Con el puntero en uso, moviéndose y quieto.
+const PERIODO_PUNTERO_MS: u64 = 10;
+const PERIODO_PUNTERO_QUIETO_MS: u64 = 50;
+/// Cada cuánto se ajusta la hora.
+const HORA_CADA_MS: u64 = 60_000;
+/// Los pedidos que se le pasan a quien usa la mensajería, contestando que sí.
+const DE_LA_MENSAJERIA: [&[u8]; 6] =
+    [b"Resolution_Set", b"DisplayTopology_Set", b"dnd.transport", b"copypaste.transport", b"Set_Option", b"f"];
 /// La diferencia desde la que se cambia la hora de pared.
 const UMBRAL_DE_HORA_NS: u64 = 1_000_000_000;
 /// Lo que se le dice al anfitrión al abrir: que la versión la maneja el propio
@@ -60,7 +73,12 @@ struct Modulo {
     /// La respuesta al último pedido, que va antes de recoger el siguiente.
     respuesta: Vec<u8>,
     globo: Option<Prestada>,
-    vueltas: u32,
+    compartido: Arc<Mutex<Compartido>>,
+    periodo_ms: u64,
+    /// Lo que falta para las tareas de cada segundo y de cada minuto.
+    sin_segundo: u64,
+    sin_hora: u64,
+    puntero_movido: bool,
     suspendido: bool,
     diario: Diario,
 }
@@ -88,7 +106,15 @@ fn cambiar_de_estado(reiniciar: bool) -> Result<(), Fallo> {
 
 impl Modulo {
     fn armar_reloj(&mut self) {
-        if let Err(e) = self.reloj.armar(plazo_en(Duracion::desde_s(PERIODO_S)), 100_000_000) {
+        let c = self.compartido.tomar();
+        self.periodo_ms = match (c.raton_activo, c.hay_quien()) {
+            (true, _) if self.puntero_movido => PERIODO_PUNTERO_MS,
+            (true, _) => PERIODO_PUNTERO_QUIETO_MS,
+            (false, true) => PERIODO_MENSAJES_MS,
+            _ => PERIODO_MS,
+        };
+        drop(c);
+        if let Err(e) = self.reloj.armar(plazo_en(Duracion::desde_ms(self.periodo_ms)), self.periodo_ms * 100_000) {
             self.diario.avisar(format!("TemporizadorArmar: {} ({:?})", e.nombre(), e));
         }
     }
@@ -101,6 +127,8 @@ impl Modulo {
             b"ping" => "OK ",
             b"Capabilities_Register" => {
                 presentarse(&mut self.diario);
+                // Quien usa la mensajería anuncia también lo suyo.
+                self.pasar(pedido);
                 "OK "
             }
             b"OS_Halt" | b"OS_Reboot" => match cambiar_de_estado(nombre == b"OS_Reboot") {
@@ -110,7 +138,17 @@ impl Modulo {
                     "ERROR "
                 }
             },
+            _ if DE_LA_MENSAJERIA.contains(&nombre) && self.compartido.tomar().hay_quien() => {
+                self.pasar(pedido);
+                "OK "
+            }
             _ => "ERROR Unknown command",
+        }
+    }
+
+    fn pasar(&mut self, pedido: &[u8]) {
+        if let Err(f) = self.compartido.tomar().entregar(pedido.to_vec()) {
+            self.diario.avisar(format!("mensajería: {}", f));
         }
     }
 
@@ -132,21 +170,37 @@ impl Modulo {
     }
 
     fn vuelta(&mut self) {
-        if let Err(f) = self.atender_pedidos() {
+        let movido = self.compartido.tomar().leer_raton();
+        match movido {
+            Ok(m) => self.puntero_movido = m,
+            Err(f) => self.diario.avisar(format!("puntero: {}", f)),
+        }
+        self.sin_segundo += self.periodo_ms;
+        self.sin_hora += self.periodo_ms;
+        let segundo = self.sin_segundo >= PERIODO_MS;
+        // Los pedidos del anfitrión, cada segundo o más seguido si alguien los usa.
+        // El candado se suelta aquí: contestar lo vuelve a tomar.
+        let hay_quien = self.compartido.tomar().hay_quien();
+        if (segundo || hay_quien && self.sin_segundo % PERIODO_MENSAJES_MS < self.periodo_ms)
+            && let Err(f) = self.atender_pedidos()
+        {
             // El canal se pierde al migrar o suspender la máquina: otro.
             self.pedidos = None;
             self.diario.anotar(format!("canal de pedidos: {}", f));
         }
-        if let Some(g) = &mut self.globo
-            && let Err(f) = g.vuelta()
-        {
-            self.diario.avisar(format!("globo: {}", f));
+        if segundo {
+            self.sin_segundo = 0;
+            if let Some(g) = &mut self.globo
+                && let Err(f) = g.vuelta()
+            {
+                self.diario.avisar(format!("globo: {}", f));
+            }
         }
-        self.vueltas = self.vueltas.wrapping_add(1);
-        if self.vueltas.is_multiple_of(VUELTAS_POR_HORA)
-            && let Err(f) = ajustar_hora()
-        {
-            self.diario.avisar(format!("hora: {}", f));
+        if self.sin_hora >= HORA_CADA_MS {
+            self.sin_hora = 0;
+            if let Err(f) = ajustar_hora() {
+                self.diario.avisar(format!("hora: {}", f));
+            }
         }
     }
 }
@@ -185,6 +239,9 @@ impl Comun for Modulo {
             notas.push(format!("hora: {}", f));
         }
         presentarse(&mut self.diario);
+        if let Err(f) = self.compartido.tomar().despertar() {
+            notas.push(format!("puntero: {}", f));
+        }
         self.armar_reloj();
         Ok(Reanudacion { retomado: true, perdidas: 0, notas })
     }
@@ -192,12 +249,16 @@ impl Comun for Modulo {
 
 impl ControladorBuses for Modulo {
     fn ofrecer(&mut self) -> Vec<(String, Ofrecido)> {
-        Vec::new()
+        let canales = canales::ofrecidos(&self.compartido);
+        canales.into_iter().map(|(lugar, c)| (String::from(lugar), Ofrecido::Anfitrion(c))).collect()
     }
 
     fn atender(&mut self, numero: u32, _paquete: &Paquete) -> Vec<CambioBus> {
         if numero == AVISO_RELOJ && !self.suspendido {
             self.vuelta();
+            self.armar_reloj();
+        } else if numero == AVISO_CAMBIO && !self.suspendido {
+            self.puntero_movido = false;
             self.armar_reloj();
         }
         Vec::new()
@@ -224,7 +285,21 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorBuses>, Fallo> {
         }
     };
     presentarse(&mut diario);
-    let mut modulo = Modulo { _avisos: avisos, reloj, pedidos: None, respuesta: Vec::new(), globo, vueltas: 0, suspendido: false, diario };
+    let compartido = Arc::new(Mutex::new(Compartido::nuevo(avisos.duplicar()?)));
+    let mut modulo = Modulo {
+        _avisos: avisos,
+        reloj,
+        pedidos: None,
+        respuesta: Vec::new(),
+        globo,
+        compartido,
+        periodo_ms: PERIODO_MS,
+        sin_segundo: 0,
+        sin_hora: 0,
+        puntero_movido: false,
+        suspendido: false,
+        diario,
+    };
     modulo.armar_reloj();
     Ok(Box::new(modulo))
 }

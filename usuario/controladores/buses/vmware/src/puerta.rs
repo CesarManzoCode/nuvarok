@@ -10,6 +10,9 @@ pub const VERSION: u32 = 10;
 pub const MENSAJE: u32 = 30;
 pub const HORA_COMPLETA: u32 = 46;
 pub const HORA_CON_ATRASO: u32 = 55;
+pub const PUNTERO_DATOS: u32 = 39;
+pub const PUNTERO_ESTADO: u32 = 40;
+pub const PUNTERO_ORDEN: u32 = 41;
 
 pub struct Registros {
     pub a: u32,
