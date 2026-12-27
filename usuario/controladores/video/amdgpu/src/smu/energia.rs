@@ -49,6 +49,8 @@ struct Ordenes {
     gfxoff: (u32, u32),
     /// Encender y apagar el motor de video.
     video: (u32, u32),
+    /// Encender y apagar el JPEG.
+    jpeg: (u32, u32),
 }
 
 /// Dónde está cada medida, en números de 16 bits. Los relojes van en MHz, las
@@ -106,16 +108,16 @@ impl Energia {
     /// Busca cómo medir según la versión del procesador de energía (MP1); la
     /// de gráficos distingue a las tarjetas que comparten la de MP1.
     pub fn nueva(regs: &dyn Registros, memorias: &Memorias, version: Version, gc: Version) -> R<(Energia, String)> {
-        const fn ordenes(gfxoff: (u32, u32), video: (u32, u32)) -> Ordenes {
-            Ordenes { interfaz: 0x03, alta: 0x0d, baja: 0x0e, traer: 0x0f, gfxoff, video }
+        const fn ordenes(gfxoff: (u32, u32), video: (u32, u32), jpeg: (u32, u32)) -> Ordenes {
+            Ordenes { interfaz: 0x03, alta: 0x0d, baja: 0x0e, traer: 0x0f, gfxoff, video, jpeg }
         }
         let (buzon, ordenes, lugares) = match version {
             (10, 0, _) => return Ok((Energia(Fuente::Raven), String::from("sensor y mensajes de Raven"))),
-            (11, 5, 0 | 2) => (buzon(0), Ordenes { alta: 0x10, baja: 0x11, traer: 0x12, ..ordenes((0x1d, 0x1e), (0x09, 0x08)) }, &VAN_GOGH),
-            (13, 0, 1 | 3 | 8) => (buzon(0), ordenes((0x19, 0x1a), (0x07, 0x06)), &REMBRANDT),
-            (13, 0, 4 | 11) => (buzon(1), ordenes((0x19, 0x1a), (0x07, 0x06)), &REMBRANDT),
-            (13, 0, 5) => (BUZON_13_0_5, Ordenes { interfaz: 25, alta: 11, baja: 12, traer: 13, gfxoff: (0x16, 0x17), video: (6, 5) }, &V13_0_5),
-            (14, 0, 0 | 1 | 4 | 5) => (buzon(0), ordenes((0x19, 0x1a), (0x07, 0x06)), &STRIX),
+            (11, 5, 0 | 2) => (buzon(0), Ordenes { alta: 0x10, baja: 0x11, traer: 0x12, ..ordenes((0x1d, 0x1e), (0x09, 0x08), (0x27, 0x26)) }, &VAN_GOGH),
+            (13, 0, 1 | 3 | 8) => (buzon(0), ordenes((0x19, 0x1a), (0x07, 0x06), (0x22, 0x21)), &REMBRANDT),
+            (13, 0, 4 | 11) => (buzon(1), ordenes((0x19, 0x1a), (0x07, 0x06), (0x22, 0x21)), &REMBRANDT),
+            (13, 0, 5) => (BUZON_13_0_5, Ordenes { interfaz: 25, alta: 11, baja: 12, traer: 13, gfxoff: (0x16, 0x17), video: (6, 5), jpeg: (19, 18) }, &V13_0_5),
+            (14, 0, 0 | 1 | 4 | 5) => (buzon(0), ordenes((0x19, 0x1a), (0x07, 0x06), (0x22, 0x21)), &STRIX),
             _ => {
                 let (t, detalle) = Tarjeta::nueva(regs, memorias, version, gc)?;
                 return Ok((Energia(Fuente::Tarjeta(t)), detalle));
@@ -137,6 +139,17 @@ impl Energia {
                 CorrienteVideo::Buzon { buzon: *buzon, encender: *encender, apagar: *apagar, argumento: 0 }
             }
             Fuente::Tarjeta(t) => t.video(),
+            Fuente::Raven => CorrienteVideo::Ninguna,
+        }
+    }
+
+    /// Cómo encender el JPEG en el arranque por descubrimiento.
+    pub fn jpeg(&self) -> CorrienteVideo {
+        match &self.0 {
+            Fuente::Tabla { buzon, ordenes: Ordenes { jpeg: (encender, apagar), .. }, .. } => {
+                CorrienteVideo::Buzon { buzon: *buzon, encender: *encender, apagar: *apagar, argumento: 0 }
+            }
+            Fuente::Tarjeta(t) => t.jpeg(),
             Fuente::Raven => CorrienteVideo::Ninguna,
         }
     }

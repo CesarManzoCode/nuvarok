@@ -44,7 +44,7 @@ use crate::vcn::carga;
 use crate::vcn::codificacion::{CUANTIZADOR, Control};
 use crate::vcn::codificador::{Origen, Pedido as PedidoCodificar};
 use crate::vcn::generacion::{self, Generacion};
-use crate::vcn::jpeg_v2::{self, Como, Destino, Jpeg};
+use crate::vcn::jpeg::{self, Como, Destino, Jpeg};
 use crate::vcn::motor::{Modelo, Motor as MotorVideo};
 use crate::vcn::tallas::Estandar;
 use crate::vcn::video::{self, Destino as DestinoVideo, Pedido as PedidoVideo, Video};
@@ -302,10 +302,23 @@ impl Radeon {
         self.bufers.get(&bufer).ok_or_else(|| argumento(format!("no existe el búfer {}", bufer)))
     }
 
-    /// Si tiene el decodificador JPEG que se sabe manejar: el de los chips de
-    /// `arranque`, con el motor gráfico en marcha (de él sale la GART).
+    /// Si tiene un decodificador JPEG que se sabe manejar.
     fn hay_jpeg(&self) -> bool {
-        self.e.motores.is_some() && self.e.memorias.hay_sistema() && self.e.regs.bases(Bloque::Vcn).len() > 1
+        self.jpeg_de().is_some()
+    }
+
+    /// Los registros del JPEG de este chip y quién le da energía, si el módulo
+    /// puede usarlo: no lleva microcódigo, así que no depende del PSP.
+    fn jpeg_de(&self) -> Option<(&'static jpeg::Lugares, CorrienteVideo)> {
+        let lugares = jpeg::lugares(self.del_video.motor?)?;
+        // Con `arranque` la energía la gobierna el motor gráfico de Cezanne.
+        let corriente = match (&self.e.motores, &self.e.energia) {
+            (Some(_), _) => CorrienteVideo::JpegV12,
+            (None, Some(e)) => e.jpeg(),
+            (None, None) => CorrienteVideo::Ninguna,
+        };
+        let hay = !matches!(corriente, CorrienteVideo::Ninguna) && self.e.regs.bases(Bloque::Vcn).len() > 1;
+        hay.then_some((lugares, corriente))
     }
 
     /// El motor de video del chip, si el módulo lo maneja y hay quien le
@@ -321,7 +334,7 @@ impl Radeon {
             _ => Vec::new(),
         };
         if self.hay_jpeg() {
-            let lado = jpeg_v2::LADO_MAXIMO;
+            let lado = jpeg::LADO_MAXIMO;
             codecs.push(CapacidadCodec { norma: Norma::Jpeg, codifica: false, ancho_maximo: lado, alto_maximo: lado, bits: 8 });
         }
         codecs
@@ -927,7 +940,7 @@ impl ControladorVideo for Radeon {
         let mut nv12 = None;
         let (ancho, alto, paso, formato, bytes) = match &pedido.forma {
             Some(f) if matches!(f.formato, Formato::Nv12 | Formato::P010) => {
-                let lado = jpeg_v2::LADO_MAXIMO;
+                let lado = jpeg::LADO_MAXIMO;
                 if f.ancho == 0 || f.alto == 0 || f.ancho > lado || f.alto > lado {
                     return Err(argumento(format!("cuadro de {}×{}: cada lado va de 1 a {}", f.ancho, f.alto, lado)));
                 }
@@ -1247,7 +1260,7 @@ impl ControladorVideo for Radeon {
 
     fn estado_trabajo(&mut self, trabajo: u64) -> Result<EstadoTrabajo, Fallo> {
         let desconocido = || argumento(format!("no se conoce el trabajo {:#x}", trabajo));
-        let como = if jpeg_v2::es_trabajo(trabajo) {
+        let como = if jpeg::es_trabajo(trabajo) {
             Some(self.jpeg.as_mut().ok_or_else(desconocido)?.como(&*self.e.regs, &self.e.memorias, trabajo)?)
         } else if video::es_trabajo(trabajo) {
             Some(self.video.as_mut().ok_or_else(desconocido)?.como(&*self.e.regs, trabajo)?)
@@ -1269,7 +1282,7 @@ impl ControladorVideo for Radeon {
     }
 
     fn esperar_trabajo(&mut self, trabajo: u64) -> Result<(), Fallo> {
-        if jpeg_v2::es_trabajo(trabajo) {
+        if jpeg::es_trabajo(trabajo) {
             let j = self.jpeg.as_mut().ok_or_else(|| argumento(format!("no se conoce el trabajo {:#x}", trabajo)))?;
             return Ok(j.esperar(&*self.e.regs, &self.e.memorias, trabajo)?);
         }
@@ -1306,13 +1319,17 @@ impl ControladorVideo for Radeon {
         if pedido.formato != Formato::Nv12 {
             return Err(Fallo::no_soportado(&format!("decodificar JPEG a {:?}", pedido.formato)));
         }
-        let lado = jpeg_v2::LADO_MAXIMO;
+        let lado = jpeg::LADO_MAXIMO;
         if pedido.ancho == 0 || pedido.alto == 0 || pedido.ancho > lado || pedido.alto > lado {
             return Err(argumento(format!("códec de {}×{}: cada lado va de 1 a {}", pedido.ancho, pedido.alto, lado)));
         }
         let j = match &mut self.jpeg {
             Some(j) => j,
-            vacio => vacio.insert(Jpeg::nuevo(&self.e.memorias).map_err(memoria)?),
+            vacio => {
+                let (lugares, corriente) = self.jpeg_de().ok_or_else(|| Fallo::no_soportado("el video comprimido en esta gráfica"))?;
+                let graficos9 = self.del_video.graficos.0 == 9;
+                vacio.insert(Jpeg::nuevo(&self.e.memorias, lugares, corriente, graficos9).map_err(memoria)?)
+            }
         };
         Ok(j.abrir(&*self.e.regs, cliente, pedido.ancho, pedido.alto)?)
     }

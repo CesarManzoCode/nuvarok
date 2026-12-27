@@ -1,4 +1,4 @@
-//! Video comprimido por el aparato (VCN): JPEG de VCN 2 (`jpeg_v2`) y la
+//! Video comprimido por el aparato (VCN): JPEG de VCN 2 a 4 (`jpeg`) y la
 //! decodificación de H.264, H.265, VP9 y AV1 de VCN 1 a 5 (`video`), con sus
 //! registros por generación, su motor y sus mensajes.
 
@@ -11,7 +11,7 @@ pub mod codificador;
 pub mod flujo_jpeg;
 pub mod generacion;
 pub mod hevc;
-pub mod jpeg_v2;
+pub mod jpeg;
 pub mod mensaje;
 pub mod motor;
 pub mod norma;

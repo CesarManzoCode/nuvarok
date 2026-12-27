@@ -146,6 +146,13 @@ impl Tarjeta {
         Ok(m)
     }
 
+    pub(super) fn jpeg(&self) -> CorrienteVideo {
+        match (&self.smu, self.familia.mensajes.jpeg) {
+            (Some(s), Some((encender, apagar))) => CorrienteVideo::Buzon { buzon: s.buzon, encender, apagar, argumento: 0 },
+            _ => CorrienteVideo::Ninguna,
+        }
+    }
+
     pub(super) fn video(&self) -> CorrienteVideo {
         match (&self.smu, self.familia.mensajes.video) {
             (Some(s), Some((encender, apagar, argumento))) => {

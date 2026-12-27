@@ -21,7 +21,7 @@ use super::avc::Avc;
 use super::codificador::{self, Codificador, Origen, Pedido as PedidoCodificar};
 use super::generacion::Generacion;
 use super::hevc::Hevc;
-use super::jpeg_v2::Como;
+use super::jpeg::Como;
 use super::mensaje;
 use super::motor::Motor;
 use super::norma::{Norma, Preparado};

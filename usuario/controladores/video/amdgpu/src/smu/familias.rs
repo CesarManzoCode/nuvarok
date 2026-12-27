@@ -33,6 +33,8 @@ pub struct Mensajes {
     pub descargar: u32,
     /// Encender y apagar el motor de video, y el argumento del encendido.
     pub video: Option<(u32, u32, u32)>,
+    /// Encender y apagar el JPEG.
+    pub jpeg: Option<(u32, u32)>,
 }
 
 impl Mensajes {
@@ -63,6 +65,7 @@ const VEGA10: Mensajes = Mensajes {
     salir_baco: None,
     descargar: 0x4b,
     video: None,
+    jpeg: None,
 };
 
 const VEGA12: Mensajes = Mensajes {
@@ -79,6 +82,7 @@ const VEGA12: Mensajes = Mensajes {
     salir_baco: None,
     descargar: 0x40,
     video: None,
+    jpeg: None,
 };
 
 const VEGA20: Mensajes = Mensajes { salir_baco: Some(0x58), ..VEGA12 };
@@ -98,6 +102,7 @@ const NAVI1: Mensajes = Mensajes {
     salir_baco: Some(0x19),
     descargar: 0x32,
     video: Some((0x2b, 0x2c, 1)),
+    jpeg: Some((0x2d, 0x2e)),
 };
 
 /// SMU 13 y 14 de tarjeta.
@@ -115,6 +120,7 @@ const MODERNOS: Mensajes = Mensajes {
     salir_baco: Some(0x16),
     descargar: 0x2e,
     video: Some((0x2a, 0x2b, 0)),
+    jpeg: Some((0x2c, 0x2d)),
 };
 
 /// Navi 2x (SMU 11.0.7): como los modernos, con otro número para la carga.
