@@ -401,6 +401,18 @@ pub trait ControladorEntrada: Comun {
         Cambios::default()
     }
 
+    /// Las zonas de color que tiene el aparato. Sus informes van por la
+    /// interfaz que este módulo ya atiende: nadie más la toma.
+    fn zonas_de_color(&self, _aparato: u16) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Pone de ese color una zona de `zonas_de_color`, sin guardarlo en el
+    /// aparato; se repone al despertar.
+    fn fijar_color(&mut self, _aparato: u16, _zona: u8, _color: [u8; 3]) -> Result<(), Fallo> {
+        Err(Fallo::no_soportado("las luces de color de este aparato"))
+    }
+
     /// Enciende las luces de `luz::*` que estén en `luces` y apaga las demás.
     fn fijar_luces(&mut self, _aparato: u16, _luces: u32) -> Result<(), Fallo> {
         Err(Fallo::no_soportado("las luces de este aparato"))

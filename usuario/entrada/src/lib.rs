@@ -32,6 +32,8 @@
 //! | `CONFIGURAR` | texto `clave=valor` | — |
 //! | `CONFIGURACION`, `INFORME` | — | texto |
 //! | `DESPERTAR` | `aparato`, `valor` = 0 o 1 | — |
+//! | `COLOR` | `aparato`, `valor` = zona, `extra` = `0x00RRGGBB` | — |
+//! | `ZONAS_DE_COLOR` | `aparato` | texto, una zona por línea |
 
 #![no_std]
 
@@ -84,6 +86,10 @@ pub mod operacion {
     pub const CONFIGURACION: u32 = 110;
     pub const INFORME: u32 = 111;
     pub const DESPERTAR: u32 = 112;
+    /// `valor` es la zona y `extra` el color, `0x00RRGGBB`.
+    pub const COLOR: u32 = 113;
+    /// Contesta los nombres de las zonas de color, una por línea.
+    pub const ZONAS_DE_COLOR: u32 = 114;
 }
 
 /// Qué pide un suscriptor de `SUCESOS`.

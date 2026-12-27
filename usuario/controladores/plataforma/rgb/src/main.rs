@@ -1,5 +1,7 @@
 //! Luces de colores: ASUS Aura (USB y SMBus/ENE), Gigabyte RGB Fusion 2, MSI
-//! Mystic Light, accesorios Razer, ratones y teclados Corsair y ratones Logitech.
+//! Mystic Light, accesorios Razer y ratones y teclados Corsair. Las luces de los
+//! ratones Logitech y de los teclados y ratones Razer las pone `entrada`, que
+//! tiene su interfaz (`hid::luces`).
 //!
 //! Las luces no se pueden leer: se recuerda lo último puesto, que se repone al
 //! despertar. Solo se toman interfaces que no sean de teclas ni de puntero.
@@ -30,16 +32,11 @@ const FUSION: u64 = 2;
 const MYSTIC: u64 = 3;
 const RAZER: u64 = 4;
 const CORSAIR: u64 = 5;
-const LOGITECH: u64 = 6;
 const ENE: u64 = 7;
 const CORSAIR_TECLADO: u64 = 8;
 
 const fn teclado(producto: u16) -> Regla {
     Regla::usb(0x1b1c, producto).numero_interfaz(1).dato(CORSAIR_TECLADO)
-}
-
-const fn logi(producto: u16) -> Regla {
-    Regla::usb(0x046d, producto).numero_interfaz(1).dato(LOGITECH)
 }
 
 const fn asus(producto: u16) -> Regla {
@@ -72,8 +69,6 @@ controlador::modulo! {
         teclado(0x1b13), teclado(0x1b33), teclado(0x1b38), teclado(0x1b17), teclado(0x1b37), teclado(0x1b39),
         teclado(0x1b11), teclado(0x1b20), teclado(0x1b44),
         Regla::usb(0x0db0, 0x0076).interfaz_usb(3, 0, 0).dato(MYSTIC),
-        logi(0xc084), logi(0xc092), logi(0xc09d), logi(0xc083), logi(0xc08f), logi(0xc332), logi(0xc08b), logi(0xc085),
-        logi(0xc08c),
         Regla::otro("i2c", "ene-rgb").dato(ENE),
     ],
     firmware: &[],
@@ -171,7 +166,6 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPlataforma>, Fallo> 
             MYSTIC => aparatos::mystic(usb, identidad.valores.get(4).map_or(0, |&n| n as u8))?,
             RAZER => aparatos::razer(usb)?,
             CORSAIR => aparatos::corsair(usb)?,
-            LOGITECH => aparatos::logitech(usb)?,
             CORSAIR_TECLADO => aparatos::corsair_teclado(usb)?,
             _ => return Err(Fallo::nuevo(Causa::Argumento, "regla sin aparato")),
         },

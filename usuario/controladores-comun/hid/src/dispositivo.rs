@@ -46,6 +46,14 @@ pub trait Protocolo: Send {
     }
     /// Antes de suspender: motores parados y lo que ahorre.
     fn apagar(&mut self, _t: &mut dyn Transporte) {}
+    /// Las zonas de color de un aparato (`ControladorEntrada::zonas_de_color`).
+    fn zonas_de_color(&self, _aparato: u16) -> Vec<String> {
+        Vec::new()
+    }
+    /// Pone un color. Reponerlo al despertar es del protocolo, en `preparar`.
+    fn color(&mut self, _t: &mut dyn Transporte, _aparato: u16, _zona: u8, _color: [u8; 3]) -> Result<(), Fallo> {
+        Err(Fallo::no_soportado("las luces de color de este aparato"))
+    }
     fn luces(&mut self, _t: &mut dyn Transporte, _aparato: u16, _luces: u32) -> Result<(), Fallo> {
         Err(Fallo::no_soportado("las luces de este aparato"))
     }
@@ -180,6 +188,14 @@ impl<P: Protocolo + 'static> ControladorEntrada for Dispositivo<P> {
             }
         }
         cambios
+    }
+
+    fn zonas_de_color(&self, aparato: u16) -> Vec<String> {
+        self.protocolo.zonas_de_color(aparato)
+    }
+
+    fn fijar_color(&mut self, aparato: u16, zona: u8, color: [u8; 3]) -> Result<(), Fallo> {
+        self.protocolo.color(&mut *self.transporte, aparato, zona, color)
     }
 
     fn fijar_luces(&mut self, aparato: u16, luces: u32) -> Result<(), Fallo> {

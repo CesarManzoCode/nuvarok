@@ -152,6 +152,19 @@ impl Servicio {
                 }
                 self.al_controlador(orden.aparato, |c, local| c.fijar_luces(local, luces))
             }
+            operacion::COLOR => {
+                let zona = u8::try_from(orden.valor).map_err(|_| seco(Error::ArgumentoInvalido))?;
+                let [_, rojo, verde, azul] = orden.extra.to_be_bytes();
+                self.al_controlador(orden.aparato, |c, local| c.fijar_color(local, zona, [rojo, verde, azul]))
+            }
+            operacion::ZONAS_DE_COLOR => {
+                let mut zonas = Vec::new();
+                self.al_controlador(orden.aparato, |c, local| {
+                    zonas = c.zonas_de_color(local);
+                    Ok(())
+                })?;
+                Ok(Contesta { total: zonas.len() as u32, cuerpo: zonas.join("\n").into_bytes(), ..Contesta::default() })
+            }
             operacion::AJUSTAR => {
                 let valor = orden.extra.min(u32::from(u16::MAX)) as u16;
                 let cual = match orden.valor {
