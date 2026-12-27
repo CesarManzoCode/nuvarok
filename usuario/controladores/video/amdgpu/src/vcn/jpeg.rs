@@ -1,7 +1,7 @@
-//! Decodificador JPEG de VCN 2.0 a 4.0.6. No lleva microcódigo: un anillo
-//! propio (JRBC) ejecuta escrituras de registros, iguales en todas esas
-//! versiones; cambia dónde están los registros del aparato y cómo se le da
-//! energía (`Lugares`). Se enciende con el primer códec y se apaga con el
+//! Decodificador JPEG de VCN 2.0 a 5.0. No lleva microcódigo: un anillo
+//! propio (JRBC) ejecuta escrituras de registros. Entre versiones cambian
+//! dónde están los registros del aparato y cómo se le da energía y reloj
+//! (`Lugares`), y en VCN 5 cómo nombra el anillo los suyos (`Numeros`). Se enciende con el primer códec y se apaga con el
 //! último. Va un cuadro a la vez; las órdenes las arma solo el módulo, en el
 //! espacio del manejador, y el tamaño de lo que escribe ya está comprobado
 //! (`flujo_jpeg`). Sus anillos van en memoria del sistema si la hay, y si no en
@@ -49,15 +49,16 @@ const PGFSM_ESTADO: Reg = vcn1(0x1);
 const PGFSM_ENCENDER: u32 = 1 << 22;
 const PGFSM_APAGAR: u32 = 2 << 22;
 const PGFSM_MASCARA: u32 = 3 << 22;
-/// En VCN 4.0.5 y 4.0.6 la energía la da su regulador (ONO1).
-const DLDO_CONFIG: Reg = vcn1(0x64);
-const DLDO_ESTADO: Reg = vcn1(0x65);
+/// Desde VCN 4.0.5 la energía la da su regulador (ONO1).
 const DLDO_ENCENDER: u32 = 1 << 4;
 const DLDO_APAGAR: u32 = 2 << 4;
 const DLDO_APAGADO: u32 = 1 << 2;
 const ENERGIA_APAGADA: u32 = 1;
 /// Reloj a la medida del trabajo, y las dos esperas antes de cortarlo.
 const RELOJ_AJUSTE: u32 = 1 | 1 << 1 | 4 << 5;
+/// En VCN 5, el reloj a la medida del decodificador y del codificador.
+const RELOJ5_DEC: u32 = 1 << 16;
+const RELOJ5_COD: u32 = 1 << 24;
 const JMI_REINICIO: u32 = 1;
 const AVISO_ANILLO: u32 = 2;
 const ANILLO_SIN_LEER: u32 = 1;
@@ -81,11 +82,16 @@ const REPARTO_GRAFICO: Reg = Reg(Bloque::Gc, 0, 0x63e);
 
 /// Dónde está cada registro del aparato en una generación.
 pub struct Lugares {
-    regulador: bool,
+    /// Configuración y estado del regulador, donde la energía es suya.
+    regulador: Option<(Reg, Reg)>,
     energia: Reg,
     reloj_control: Reg,
+    /// Máscara y valor del control de reloj al encender y al apagar.
+    reloj_andando: (u32, u32),
+    reloj_parado: (u32, u32),
     reloj_cortes: Reg,
     cortes: u32,
+    numeros: &'static Numeros,
     reparto: Reg,
     jmi: Reg,
     avisos: Reg,
@@ -102,11 +108,14 @@ pub struct Lugares {
 
 /// VCN 2.x y 3.x.
 const DE_VCN2: Lugares = Lugares {
-    regulador: false,
+    regulador: None,
     energia: vcn1(0xa),
     reloj_control: vcn(0x1e1),
+    reloj_andando: (RELOJ_AJUSTE, RELOJ_AJUSTE),
+    reloj_parado: (RELOJ_AJUSTE, RELOJ_AJUSTE),
     reloj_cortes: vcn(0x1e0),
     cortes: 0x1f,
+    numeros: &HASTA_VCN4,
     reparto: vcn(0xa6),
     jmi: vcn(0x192),
     avisos: vcn(0x1c1),
@@ -122,11 +131,14 @@ const DE_VCN2: Lugares = Lugares {
 };
 
 const DE_VCN4: Lugares = Lugares {
-    regulador: false,
+    regulador: None,
     energia: vcn1(0x3),
     reloj_control: vcn1(0x721),
+    reloj_andando: (RELOJ_AJUSTE, RELOJ_AJUSTE),
+    reloj_parado: (RELOJ_AJUSTE, RELOJ_AJUSTE),
     reloj_cortes: vcn1(0x720),
     cortes: 0x1b,
+    numeros: &HASTA_VCN4,
     reparto: vcn1(0x5e6),
     jmi: vcn1(0x6d2),
     avisos: vcn1(0x701),
@@ -141,15 +153,31 @@ const DE_VCN4: Lugares = Lugares {
     motor_estado: vcn1(0x5cb),
 };
 
-const DE_VCN405: Lugares = Lugares { regulador: true, ..DE_VCN4 };
+const DE_VCN405: Lugares = Lugares { regulador: Some((vcn1(0x64), vcn1(0x65))), ..DE_VCN4 };
+
+const DE_VCN5: Lugares = Lugares {
+    regulador: Some((vcn1(0x0), vcn1(0x1))),
+    reloj_andando: (RELOJ5_DEC | RELOJ5_COD, 0),
+    reloj_parado: (RELOJ5_DEC, RELOJ5_DEC),
+    cortes: 1 | 1 << 8 | 1 << 9 | 1 << 10,
+    reparto: vcn1(0x60a),
+    jmi: vcn1(0x6ce),
+    avisos: vcn1(0x701),
+    vmid: vcn1(0x665),
+    base_baja: vcn1(0x669),
+    base_alta: vcn1(0x66a),
+    numeros: &DE_VCN5_EN_ADELANTE,
+    ..DE_VCN4
+};
 
 /// Los de la versión del bloque de video, si su JPEG se maneja. VCN 1 tiene
-/// otro anillo y VCN 5 otras órdenes.
+/// otro anillo.
 pub fn lugares(version: Version) -> Option<&'static Lugares> {
     match version {
         (2, 0, _) | (2, 2, _) | (3, 0, _) | (3, 1, _) => Some(&DE_VCN2),
         (4, 0, 0 | 2 | 4) => Some(&DE_VCN4),
         (4, 0, 5 | 6) => Some(&DE_VCN405),
+        (5, 0, 0) => Some(&DE_VCN5),
         _ => None,
     }
 }
@@ -158,47 +186,129 @@ pub fn lugares(version: Version) -> Option<&'static Lugares> {
 
 const EXTERNO: u32 = 0x1_bfff;
 const EXTERNO_DATO: u32 = 0x1_8000;
-const VALLA_ORDEN: u32 = 0x4029;
-const VALLA_DATO0: u32 = 0x402a;
-const VALLA_DATO1: u32 = 0x402b;
-const VALLA_BAJA: u32 = 0x40ea;
-const VALLA_ALTA: u32 = 0x40eb;
-const IB_AVISO_VMID: u32 = 0x4149;
-const IB_VMID: u32 = 0x40cf;
-const MOTOR_VMID: u32 = 0x40d1;
-const IB_BAJA: u32 = 0x40e8;
-const IB_ALTA: u32 = 0x40e9;
+// Los del anillo iguales en todas las versiones.
 const IB_LARGO: u32 = 0x4082;
-const LEIDO_BAJA: u32 = 0x40ec;
-const LEIDO_ALTA: u32 = 0x40ed;
 const ESPERA_PLAZO: u32 = 0x4085;
 const ESPERA_VALOR: u32 = 0x4084;
 const ESTADO: u32 = 0x4089;
-
+// Los del decodificador iguales en todas.
 const MOTOR_CONTROL: u32 = 0x4000;
 const FLUJO_BASE: u32 = 0x4001;
 const FLUJO_ESCRITURA: u32 = 0x4002;
 const FLUJO_LECTURA: u32 = 0x4003;
 const FLUJO_LARGO: u32 = 0x4004;
 const MOTOR_AVISOS: u32 = 0x400a;
-const NIVELES: u32 = 0x400f;
-const SALIDA_CONTROL: u32 = 0x401c;
-const SALIDA_ESCRITURA: u32 = 0x401d;
-const SALIDA_LECTURA: u32 = 0x401e;
-const PASO_LUZ: u32 = 0x401f;
-const PASO_CROMA: u32 = 0x4020;
-const BALDOSAS_LUZ: u32 = 0x4024;
-const BALDOSAS_CROMA: u32 = 0x4025;
-const DIRECCIONES: u32 = 0x4027;
-const INDICE: u32 = 0x402c;
-const DATO: u32 = 0x402d;
-const REINICIO: u32 = 0x402f;
 const IB_ESPERA_PLAZO: u32 = 0x408e;
 const IB_ESPERA_VALOR: u32 = 0x408f;
-const FLUJO_BAJA: u32 = 0x40e0;
-const FLUJO_ALTA: u32 = 0x40e1;
-const SALIDA_BAJA: u32 = 0x40e2;
-const SALIDA_ALTA: u32 = 0x40e3;
+
+/// Cómo nombra el anillo los registros que cambian en VCN 5.
+struct Numeros {
+    valla_orden: u32,
+    valla_dato0: u32,
+    valla_dato1: u32,
+    valla_baja: u32,
+    valla_alta: u32,
+    ib_vmid: u32,
+    motor_vmid: u32,
+    ib_baja: u32,
+    ib_alta: u32,
+    leido_baja: u32,
+    leido_alta: u32,
+    reinicio: u32,
+    flujo_baja: u32,
+    flujo_alta: u32,
+    salida_baja: u32,
+    salida_alta: u32,
+    salida_control: u32,
+    salida_escritura: u32,
+    salida_lectura: u32,
+    paso_luz: u32,
+    paso_croma: u32,
+    baldosas_luz: u32,
+    baldosas_croma: u32,
+    direcciones: u32,
+    /// Registro lento de la memoria que se despierta mientras hay trabajo, y
+    /// los dos valores que se le ponen antes y después.
+    despertar: (u32, u32, u32),
+    /// VCN 5 dice dónde va cada plano en registros suyos; antes, con índice.
+    planos_propios: bool,
+}
+
+const HASTA_VCN4: Numeros = Numeros {
+    valla_orden: 0x4029,
+    valla_dato0: 0x402a,
+    valla_dato1: 0x402b,
+    valla_baja: 0x40ea,
+    valla_alta: 0x40eb,
+    ib_vmid: 0x40cf,
+    motor_vmid: 0x40d1,
+    ib_baja: 0x40e8,
+    ib_alta: 0x40e9,
+    leido_baja: 0x40ec,
+    leido_alta: 0x40ed,
+    reinicio: 0x402f,
+    flujo_baja: 0x40e0,
+    flujo_alta: 0x40e1,
+    salida_baja: 0x40e2,
+    salida_alta: 0x40e3,
+    salida_control: 0x401c,
+    salida_escritura: 0x401d,
+    salida_lectura: 0x401e,
+    paso_luz: 0x401f,
+    paso_croma: 0x4020,
+    baldosas_luz: 0x4024,
+    baldosas_croma: 0x4025,
+    direcciones: 0x4027,
+    despertar: (0x6_8e04, 0x8001_0000, 0x1_0000),
+    planos_propios: false,
+};
+
+const DE_VCN5_EN_ADELANTE: Numeros = Numeros {
+    valla_orden: 0x404d,
+    valla_dato0: 0x404e,
+    valla_dato1: 0x404f,
+    valla_baja: 0x40ab,
+    valla_alta: 0x40ac,
+    ib_vmid: 0x40a4,
+    motor_vmid: 0x40a6,
+    ib_baja: 0x40b6,
+    ib_alta: 0x40b7,
+    leido_baja: 0x42d4,
+    leido_alta: 0x42d5,
+    reinicio: 0x4051,
+    flujo_baja: 0x40b2,
+    flujo_alta: 0x40b3,
+    salida_baja: 0x40b4,
+    salida_alta: 0x40b5,
+    salida_control: 0x4040,
+    salida_escritura: 0x4041,
+    salida_lectura: 0x4042,
+    paso_luz: 0x4043,
+    paso_croma: 0x4044,
+    baldosas_luz: 0x4048,
+    baldosas_croma: 0x4049,
+    direcciones: 0x404b,
+    // MMHUB 4.1, el de las Navi 4x.
+    despertar: (0x6_9004, 0x8001_0000, 0x1_0000),
+    planos_propios: true,
+};
+
+/// En VCN 2 a 4: la orden de aviso de interrupción y el registro que la acompaña.
+const IB_AVISO_VMID: u32 = 0x4149;
+const AVISO_DE_VALLA: u32 = 0x3fbc;
+/// En VCN 2 a 4, el índice y el dato de los desplazamientos de cada plano.
+const INDICE: u32 = 0x402c;
+const DATO: u32 = 0x402d;
+const NIVELES: u32 = 0x400f;
+// En VCN 5.
+const NIVELES5: u32 = 0x400e;
+const RECORTE_INICIO: u32 = 0x401b;
+const RECORTE_PASO: u32 = 0x401c;
+const CONVERSION: u32 = 0x4052;
+const SIN_CONVERSION: u32 = 1 | 1 << 5 | 0xff << 8;
+const PLANO_LUZ: u32 = 0x41c0;
+const PLANO_CROMA: u32 = 0x41c1;
+const PLANO_CROMA_V: u32 = 0x41c2;
 
 const PLAZO_ESPERA: u32 = 0x0140_0200;
 /// El reinicio visto desde el reloj del sistema.
@@ -360,9 +470,9 @@ impl Jpeg {
     /// no se toca ninguno.
     fn dar_energia(&self, regs: &dyn Registros) -> R<()> {
         self.corriente.poner(regs, true)?;
-        if self.lugares.regulador {
-            DLDO_CONFIG.escribir(regs, DLDO_ENCENDER);
-            DLDO_ESTADO.esperar(regs, "encendido del JPEG", DLDO_APAGADO, 0, PLAZO_ENCENDIDO_US)?;
+        if let Some((config, estado)) = self.lugares.regulador {
+            config.escribir(regs, DLDO_ENCENDER);
+            estado.esperar(regs, "encendido del JPEG", DLDO_APAGADO, 0, PLAZO_ENCENDIDO_US)?;
         } else {
             PGFSM_CONFIG.escribir(regs, PGFSM_ENCENDER);
             PGFSM_ESTADO.esperar(regs, "encendido del JPEG", PGFSM_MASCARA, 0, PLAZO_ENCENDIDO_US)?;
@@ -373,7 +483,7 @@ impl Jpeg {
     fn iniciar(&mut self, regs: &dyn Registros) -> R<()> {
         let l = self.lugares;
         l.energia.cambiar(regs, ENERGIA_APAGADA, 0);
-        l.reloj_control.cambiar(regs, RELOJ_AJUSTE, RELOJ_AJUSTE);
+        l.reloj_control.cambiar(regs, l.reloj_andando.0, l.reloj_andando.1);
         l.reloj_cortes.cambiar(regs, l.cortes, 0);
         if self.graficos9 {
             l.reparto.escribir(regs, REPARTO_GRAFICO.leer(regs));
@@ -402,12 +512,12 @@ impl Jpeg {
     fn detener(&self, regs: &dyn Registros) -> R<()> {
         let l = self.lugares;
         l.jmi.cambiar(regs, JMI_REINICIO, JMI_REINICIO);
-        l.reloj_control.cambiar(regs, RELOJ_AJUSTE, RELOJ_AJUSTE);
+        l.reloj_control.cambiar(regs, l.reloj_parado.0, l.reloj_parado.1);
         l.reloj_cortes.cambiar(regs, l.cortes, l.cortes);
         l.energia.cambiar(regs, ENERGIA_APAGADA, ENERGIA_APAGADA);
-        if l.regulador {
-            DLDO_CONFIG.escribir(regs, DLDO_APAGAR);
-            DLDO_ESTADO.esperar(regs, "apagado del JPEG", DLDO_APAGADO, DLDO_APAGADO, PLAZO_ENCENDIDO_US)?;
+        if let Some((config, estado)) = l.regulador {
+            config.escribir(regs, DLDO_APAGAR);
+            estado.esperar(regs, "apagado del JPEG", DLDO_APAGADO, DLDO_APAGADO, PLAZO_ENCENDIDO_US)?;
         } else {
             PGFSM_CONFIG.escribir(regs, PGFSM_APAGAR);
             PGFSM_ESTADO.esperar(regs, "apagado del JPEG", PGFSM_MASCARA, PGFSM_APAGAR, PLAZO_ENCENDIDO_US)?;
@@ -494,14 +604,15 @@ impl Jpeg {
         let largo = cuadro.datos.len().next_multiple_of(128);
         let flujo = reservar(memorias, LUGAR_FLUJO + largo)?;
         poner_bytes(&*flujo, LUGAR_FLUJO, &cuadro.datos);
-        let ib = ordenes(flujo.direccion() + LUGAR_FLUJO as u64, largo as u32 / 4, destino);
+        let numeros = self.lugares.numeros;
+        let ib = ordenes(numeros, flujo.direccion() + LUGAR_FLUJO as u64, largo as u32 / 4, destino);
         for (i, p) in ib.iter().enumerate() {
             poner32(&*flujo, i * 4, *p);
         }
 
         self.numero = self.numero.wrapping_add(1).max(1);
         let valla = self.numero;
-        let vuelta = vuelta(self.anillo.direccion(), self.valla.direccion(), flujo.direccion(), ib.len() as u32, valla);
+        let vuelta = vuelta(numeros, self.anillo.direccion(), self.valla.direccion(), flujo.direccion(), ib.len() as u32, valla);
         for p in &vuelta {
             poner32(&*self.anillo, self.escritura as usize * 4, *p);
             self.escritura = (self.escritura + 1) % PALABRAS_ANILLO;
@@ -587,39 +698,50 @@ impl Jpeg {
 }
 
 /// Las órdenes de un cuadro. `palabras`: lo que mide el flujo.
-fn ordenes(flujo: u64, palabras: u32, destino: &Destino) -> Vec<u32> {
+fn ordenes(n: &Numeros, flujo: u64, palabras: u32, destino: &Destino) -> Vec<u32> {
     let mut o = Ordenes(Vec::with_capacity(96));
     // Reinicio del decodificador, comprobado al ponerlo y al quitarlo.
-    o.poner(REINICIO, 1);
+    o.poner(n.reinicio, 1);
     o.poner(IB_ESPERA_PLAZO, PLAZO_ESPERA);
     o.poner(IB_ESPERA_VALOR, REINICIO_HECHO);
-    o.paquete(REINICIO, IGUAL, ESPERAR, REINICIO_HECHO);
-    o.poner(REINICIO, 0);
+    o.paquete(n.reinicio, IGUAL, ESPERAR, REINICIO_HECHO);
+    o.poner(n.reinicio, 0);
     o.poner(IB_ESPERA_VALOR, 0);
-    o.paquete(REINICIO, IGUAL, ESPERAR, REINICIO_HECHO);
+    o.paquete(n.reinicio, IGUAL, ESPERAR, REINICIO_HECHO);
 
-    o.poner(FLUJO_ALTA, (flujo >> 32) as u32);
-    o.poner(FLUJO_BAJA, flujo as u32);
+    o.poner(n.flujo_alta, (flujo >> 32) as u32);
+    o.poner(n.flujo_baja, flujo as u32);
     o.poner(FLUJO_BASE, 0);
     o.poner(FLUJO_LARGO, 0xffff_fff0);
     o.poner(FLUJO_ESCRITURA, palabras);
 
     // Los dos planos tienen el mismo paso en bytes; va en unidades de 16.
-    o.poner(PASO_LUZ, destino.paso >> 4);
-    o.poner(PASO_CROMA, destino.paso >> 4);
-    o.poner(DIRECCIONES, 0);
-    o.poner(BALDOSAS_LUZ, 0);
-    o.poner(BALDOSAS_CROMA, 0);
+    o.poner(n.paso_luz, destino.paso >> 4);
+    o.poner(n.paso_croma, destino.paso >> 4);
+    o.poner(n.direcciones, 0);
+    o.poner(n.baldosas_luz, 0);
+    o.poner(n.baldosas_croma, 0);
     let salida = destino.bufer.direccion();
-    o.poner(SALIDA_ALTA, (salida >> 32) as u32);
-    o.poner(SALIDA_BAJA, salida as u32);
-    o.poner(INDICE, 0);
-    o.poner(DATO, 0);
-    o.poner(INDICE, 1);
-    o.poner(DATO, destino.croma);
-    o.poner(NIVELES, 0);
-    o.poner(SALIDA_LECTURA, 0);
-    o.poner(SALIDA_CONTROL, SALIDA_AJUSTE);
+    o.poner(n.salida_alta, (salida >> 32) as u32);
+    o.poner(n.salida_baja, salida as u32);
+    if n.planos_propios {
+        o.poner(PLANO_LUZ, 0);
+        o.poner(PLANO_CROMA, destino.croma);
+        o.poner(PLANO_CROMA_V, 0);
+        // Sin recorte ni conversión de color.
+        o.poner(RECORTE_INICIO, 0);
+        o.poner(RECORTE_PASO, 1 << 16 | 1);
+        o.poner(CONVERSION, SIN_CONVERSION);
+        o.poner(NIVELES5, 0);
+    } else {
+        o.poner(INDICE, 0);
+        o.poner(DATO, 0);
+        o.poner(INDICE, 1);
+        o.poner(DATO, destino.croma);
+        o.poner(NIVELES, 0);
+    }
+    o.poner(n.salida_lectura, 0);
+    o.poner(n.salida_control, SALIDA_AJUSTE);
     o.poner(MOTOR_AVISOS, 0xffff_fffe);
     o.poner(MOTOR_CONTROL, 6);
 
@@ -628,44 +750,52 @@ fn ordenes(flujo: u64, palabras: u32, destino: &Destino) -> Vec<u32> {
     o.poner(IB_ESPERA_PLAZO, PLAZO_ESPERA);
     o.paquete(FLUJO_LECTURA, IGUAL, ESPERAR, 0xffff_ffff);
     o.poner(IB_ESPERA_VALOR, 0xffff_ffff);
-    o.paquete(SALIDA_ESCRITURA, IGUAL, ESPERAR, 1);
+    o.paquete(n.salida_escritura, IGUAL, ESPERAR, 1);
     o.poner(MOTOR_CONTROL, 4);
     o.rellenar();
     o.0
 }
 
 /// Lo que va en el anillo por cada cuadro: el búfer de órdenes y su valla.
-fn vuelta(anillo: u64, donde_valla: u64, ib: u64, palabras: u32, valla: u32) -> Vec<u32> {
+fn vuelta(n: &Numeros, anillo: u64, donde_valla: u64, ib: u64, palabras: u32, valla: u32) -> Vec<u32> {
     let mut o = Ordenes(Vec::with_capacity(64));
-    o.poner(EXTERNO, 0x6_8e04);
-    o.poner(EXTERNO_DATO, 0x8001_0000);
+    let (despertar, antes, despues) = n.despertar;
+    o.poner(EXTERNO, despertar);
+    o.poner(EXTERNO_DATO, antes);
 
     // Todo en el espacio 0, el del manejador.
-    o.poner(IB_AVISO_VMID, 0);
-    o.poner(IB_VMID, 0);
-    o.poner(MOTOR_VMID, 0);
-    o.poner(IB_BAJA, ib as u32);
-    o.poner(IB_ALTA, (ib >> 32) as u32);
+    if !n.planos_propios {
+        o.poner(IB_AVISO_VMID, 0);
+    }
+    o.poner(n.ib_vmid, 0);
+    o.poner(n.motor_vmid, 0);
+    o.poner(n.ib_baja, ib as u32);
+    o.poner(n.ib_alta, (ib >> 32) as u32);
     o.poner(IB_LARGO, palabras);
-    o.poner(LEIDO_BAJA, anillo as u32);
-    o.poner(LEIDO_ALTA, (anillo >> 32) as u32);
+    o.poner(n.leido_baja, anillo as u32);
+    o.poner(n.leido_alta, (anillo >> 32) as u32);
     o.paquete(0, 0, ESPERAR_IB, 0);
     o.poner(ESPERA_PLAZO, PLAZO_ESPERA);
     o.poner(ESPERA_VALOR, 2);
     o.paquete(ESTADO, IGUAL, ESPERAR, 2);
 
-    o.poner(VALLA_DATO0, valla);
-    o.poner(VALLA_DATO1, valla);
-    o.poner(VALLA_BAJA, donde_valla as u32);
-    o.poner(VALLA_ALTA, (donde_valla >> 32) as u32);
-    o.poner(VALLA_ORDEN, 8);
-    o.paquete(VALLA_ORDEN, 0, ESPERAR_VALLA, 0);
-    o.poner(EXTERNO, 0x3fbc);
-    o.poner(EXTERNO_DATO, 1);
+    o.poner(n.valla_dato0, valla);
+    o.poner(n.valla_dato1, valla);
+    o.poner(n.valla_baja, donde_valla as u32);
+    o.poner(n.valla_alta, (donde_valla >> 32) as u32);
+    o.poner(n.valla_orden, 8);
+    o.paquete(n.valla_orden, 0, ESPERAR_VALLA, 0);
+    if n.planos_propios {
+        o.paquete(0, 0, NADA, 0);
+        o.paquete(0, 0, NADA, 0);
+    } else {
+        o.poner(EXTERNO, AVISO_DE_VALLA);
+        o.poner(EXTERNO_DATO, 1);
+    }
     o.paquete(0, 0, AVISAR, 0);
 
-    o.poner(EXTERNO, 0x6_8e04);
-    o.poner(EXTERNO_DATO, 0x1_0000);
+    o.poner(EXTERNO, despertar);
+    o.poner(EXTERNO_DATO, despues);
     o.rellenar();
     o.0
 }
