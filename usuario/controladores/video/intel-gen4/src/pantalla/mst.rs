@@ -353,7 +353,7 @@ impl Pantalla {
             regs.escribir(reg, valor | tiempos::PIPECONF_ENCENDER);
             regs.esperar("que arranque la tubería", reg, tiempos::PIPECONF_ENCENDIDA, tiempos::PIPECONF_ENCENDIDA, 100_000)
         })();
-        self.puestas[i] = Some(Puesta { tuberia: t, trans: t, modo, fuente, imagen: None, cursor: None, posicion: (0, 0), encima: None });
+        self.puestas[i] = Some(Puesta { tuberia: t, trans: t, modo, fuente, imagen: None, cursor: None, posicion: (0, 0), encima: None, matriz: None });
         if let Err(f) = r {
             let mut texto = format!("no se pudo encender {}×{} por MST: {}", modo.ancho, modo.alto, f.texto);
             if let Err(a) = self.apagar(regs, i) {

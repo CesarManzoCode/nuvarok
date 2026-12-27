@@ -2,6 +2,7 @@
 
 mod ahorros;
 pub mod audio;
+pub mod color;
 pub mod conectores;
 pub mod dp;
 pub mod dpio;
@@ -74,6 +75,8 @@ struct Puesta {
     cursor: Option<Puntero>,
     posicion: (i32, i32),
     encima: Option<Superpuesto>,
+    /// La matriz de color, en coma fija con 32 bits de fracción.
+    matriz: Option<[i64; 9]>,
 }
 
 struct Conector {
@@ -171,6 +174,7 @@ impl Pantalla {
                 cursor: None,
                 posicion: (0, 0),
                 encima: None,
+                matriz: None,
             });
             let mut nativo = None;
             let mut panel = None;
@@ -623,8 +627,8 @@ impl Pantalla {
             {
                 return Err(Fallo::no_soportado("una curva de gama que no sea de 256 entradas"));
             }
-            if matches!(c.matriz, Some(Some(_))) {
-                return Err(Fallo::no_soportado("la matriz de color"));
+            if matches!(c.matriz, Some(Some(_))) && !color::sirve(&self.chip) {
+                return Err(Fallo::no_soportado("la matriz de color en i965 y G4x"));
             }
             if c.variable == Some(true) {
                 return Err(Fallo::no_soportado("la frecuencia variable"));
@@ -806,7 +810,7 @@ impl Pantalla {
             match mando.encender(&e, par, codificador.as_mut()) {
                 Ok(()) => {
                     self.puestas[i] =
-                        Some(Puesta { tuberia: t, trans, modo, fuente, imagen: None, cursor: None, posicion: (0, 0), encima: None });
+                        Some(Puesta { tuberia: t, trans, modo, fuente, imagen: None, cursor: None, posicion: (0, 0), encima: None, matriz: None });
                     return Ok(());
                 }
                 Err(f) => {
@@ -843,12 +847,14 @@ impl Pantalla {
                 c.lado,
                 p.posicion.0.saturating_sub_unsigned(c.punta.0),
                 p.posicion.1.saturating_sub_unsigned(c.punta.1),
-            ),
-            None => {
-                planos::quitar_cursor(&self.chip, regs, p.tuberia);
-                Ok(())
-            }
+            )?,
+            None => planos::quitar_cursor(&self.chip, regs, p.tuberia),
         }
+        if p.matriz.is_some() && color::por_plano(&self.chip) {
+            planos::con_matriz(&self.chip, regs, p.tuberia);
+            superpuesto::con_matriz(&self.chip, regs, p.tuberia);
+        }
+        Ok(())
     }
 
     fn hacer(&mut self, regs: &Mmio, bufers: &Bufers, c: &CambioPantalla) -> Result<(), Fallo> {
@@ -937,6 +943,12 @@ impl Pantalla {
                 p.cursor = nuevo;
             }
         }
+        if let Some(matriz) = c.matriz
+            && let Some(p) = self.puestas[i].as_mut()
+        {
+            p.matriz = matriz;
+            color::cargar(&self.chip, regs, p.tuberia, matriz.as_ref());
+        }
         self.mostrar(regs, i)?;
         if let Some(g) = &c.gama {
             let t = self.puesta(i)?.tuberia;
@@ -973,6 +985,8 @@ impl Pantalla {
             p.cursor = a.cursor;
             p.posicion = a.posicion;
             p.encima = a.encima;
+            p.matriz = a.matriz;
+            color::cargar(&self.chip, regs, p.tuberia, p.matriz.as_ref());
         }
         if a.imagen.is_none()
             && let Some(o) = self.originales.iter().find(|o| o.conector == i)
@@ -1135,6 +1149,8 @@ impl Pantalla {
                 actual.imagen = None;
                 actual.cursor = None;
                 actual.encima = None;
+                actual.matriz = None;
+                color::cargar(&self.chip, regs, actual.tuberia, None);
                 planos::reponer_ajuste(&self.chip, regs, actual.tuberia, &o.ajuste);
                 tiempos::fijar_fuente(regs, &self.chip, actual.tuberia, p.fuente.0, p.fuente.1);
                 planos::reponer(&self.chip, regs, actual.tuberia, &o.plano);
@@ -1180,6 +1196,8 @@ impl Pantalla {
                 p.cursor = a.cursor;
                 p.posicion = a.posicion;
                 p.encima = a.encima;
+                p.matriz = a.matriz;
+                color::cargar(&self.chip, regs, p.tuberia, p.matriz.as_ref());
             }
             if let Err(f) = self.mostrar(regs, i) {
                 fallos.push(f);

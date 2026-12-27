@@ -17,6 +17,7 @@ use controlador::familias::video::tipos::{EnPantalla, Formato};
 
 use crate::chip::{Chip, Plataforma};
 use crate::mmio::Mmio;
+use crate::pantalla::color;
 
 const CONTROL: usize = 0x00;
 const LINEAL: usize = 0x04;
@@ -138,6 +139,17 @@ pub fn apagar(chip: &Chip, regs: &Mmio, t: usize) {
     }
     regs.escribir(b + SUPERFICIE, 0);
     regs.asentar(b + SUPERFICIE);
+}
+
+/// Desde Ironlake: hace que el plano superpuesto pase por la matriz de color.
+pub fn con_matriz(chip: &Chip, regs: &Mmio, t: usize) {
+    let b = base(chip, t);
+    let control = regs.leer(b + CONTROL);
+    if control & 1 << 31 != 0 {
+        regs.escribir(b + CONTROL, control | color::PLANO_CON_MATRIZ);
+        let superficie = regs.leer(b + SUPERFICIE);
+        regs.escribir(b + SUPERFICIE, superficie);
+    }
 }
 
 /// Lo pone en la tubería `t`, recortado contra la pantalla de `tam`. Entra en el

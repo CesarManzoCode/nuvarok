@@ -334,6 +334,7 @@ impl ControladorVideo for Intel {
             formatos: FORMATOS.to_vec(),
             vsync: false,
             gama: 256,
+            matriz: crate::pantalla::color::sirve(&self.chip),
             bits: 8,
             sonido: self.chip.plataforma != chip::Plataforma::I965,
             mst: self.pantalla.hay_mst(),
