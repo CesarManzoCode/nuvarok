@@ -1,6 +1,8 @@
-//! Los discos de la máquina, USB e internos:
+//! Los discos de la máquina, USB, internos y volúmenes armados con varios:
 //! escribirlos o montarlos pide la protección `discos`, y tocar lo que arranca
 //! una máquina pide además `arranque`.
+
+mod raid;
 
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -83,6 +85,11 @@ pub struct Discos {
     montados_leidos: bool,
     /// Lo escrito y sin vaciar, por (conexión, disco).
     pendientes: BTreeMap<(u64, u32), Vec<Tramo>>,
+    /// El servicio que arma volúmenes con varios discos.
+    capas: Option<capas::Cliente>,
+    /// Los discos internos que forman algún volumen y su nodo en `capas`: nadie
+    /// más escribe en ellos.
+    bases: BTreeMap<u32, u32>,
 }
 
 fn no_esta(id: u32) -> Fallo {
@@ -119,7 +126,7 @@ fn bloques_de_un_pedido(p: &Puesto, bytes: usize) -> R<u64> {
 }
 
 impl Discos {
-    pub fn nuevos(usb: Option<usb::Cliente>, internos: Option<disco::Cliente>, arranque: Option<Origen>) -> Discos {
+    pub fn nuevos(usb: Option<usb::Cliente>, internos: Option<disco::Cliente>, capas: Option<capas::Cliente>, arranque: Option<Origen>) -> Discos {
         let avisos = usb.as_ref().and_then(|u| match u.suscribir(mascara::CONEXION) {
             Ok(s) => Some(s),
             Err(e) => {
@@ -127,8 +134,15 @@ impl Discos {
                 None
             }
         });
+        let armados = capas.as_ref().and_then(|c| match c.como_disco(false) {
+            Ok(d) => Some(d),
+            Err(e) => {
+                eprintln!("ancla: los volúmenes armados no se verán: {}", e);
+                None
+            }
+        });
         let mut d = Discos {
-            aparatos: Aparatos { usb, internos },
+            aparatos: Aparatos { usb, internos, armados },
             arranque,
             avisos,
             puestos: Vec::new(),
@@ -136,6 +150,8 @@ impl Discos {
             montados: Vec::new(),
             montados_leidos: false,
             pendientes: BTreeMap::new(),
+            capas,
+            bases: BTreeMap::new(),
         };
         // Para reconocer el de arranque desde el principio.
         for t in d.repasar() {
@@ -184,6 +200,7 @@ impl Discos {
             let contesto = match p.aparato.origen {
                 Origen::Usb(_) => lista.usb,
                 Origen::Interno(_) => lista.internos,
+                Origen::Armado(_) => lista.armados,
             };
             contesto && !lista.discos.contains(&p.aparato)
         });
@@ -224,7 +241,7 @@ impl Discos {
             bloques: p.aparato.bloques,
             nombre: p.aparato.nombre.clone(),
             arranque: p.arranque,
-            interno: matches!(p.aparato.origen, Origen::Interno(_)),
+            interno: !matches!(p.aparato.origen, Origen::Usb(_)),
         };
         Ok(self.puestos.iter().map(ver).collect())
     }
@@ -299,6 +316,10 @@ impl Discos {
 
     /// Niega lo que caiga sobre un tramo montado.
     fn libre_de_montajes(&mut self, id: u32, t: Tramo, archivos: &Archivos) -> R<()> {
+        let origen = self.puestos.iter().find(|p| p.id == id).map(|p| p.aparato.origen);
+        if matches!(origen, Some(Origen::Interno(i)) if self.bases.contains_key(&i)) {
+            return Err(Fallo::nuevo(Error::Ocupado, format!("el disco {} es parte de un volumen armado: suéltelo antes (ver «raid»)", id)));
+        }
         let encima = |m: &Montado| m.disco == id && se_tocan(m.tramo, t);
         if self.montados_leidos && !self.montados.iter().any(encima) {
             return Ok(());

@@ -436,7 +436,13 @@ impl<D: AparatoBloques + ?Sized> Conjunto<D> {
         if let Err(e) = &r {
             self.ultimo_error = Some(e.clone());
         }
-        r
+        let mut a = r?;
+        if a.terminado {
+            // Un repuesto del firmware espera a que no quede otra cosa por hacer.
+            self.activar_repuestos();
+            a.terminado = !self.miembros.iter().flatten().any(|m| m.hasta.is_some());
+        }
+        Ok(a)
     }
 
     /// Empieza a comprobar que las copias o la paridad coinciden con los

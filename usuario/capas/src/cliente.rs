@@ -80,7 +80,8 @@ impl Cliente {
         self.llamar(operacion, nodo, opciones, cuerpo, None).map(|_| ())
     }
 
-    fn canal_nuevo(&self, solo_lectura: bool) -> R<Canal> {
+    /// Otra conexión, para entregársela a otro programa.
+    pub fn conectar_canal(&self, solo_lectura: bool) -> R<Canal> {
         let (nuestro, suyo) = Canal::crear()?;
         let peticion = Peticion {
             operacion: disco::operacion::CONECTAR,
@@ -99,13 +100,13 @@ impl Cliente {
     /// Otra conexión con el servicio para leer y escribir lo que ofrece, con el
     /// mismo cliente que el de `disco`.
     pub fn como_disco(&self, solo_lectura: bool) -> R<disco::Cliente> {
-        let canal = self.canal_nuevo(solo_lectura)?;
+        let canal = self.conectar_canal(solo_lectura)?;
         Ok(if solo_lectura { disco::Cliente::nuevo_solo_lectura(canal) } else { disco::Cliente::nuevo(canal) })
     }
 
     /// Otra conexión para las operaciones propias.
     pub fn conectar(&self, solo_lectura: bool) -> R<Cliente> {
-        Ok(Cliente::nuevo(self.canal_nuevo(solo_lectura)?))
+        Ok(Cliente::nuevo(self.conectar_canal(solo_lectura)?))
     }
 
     // --- Bases ----------------------------------------------------------------------------

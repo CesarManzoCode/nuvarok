@@ -49,6 +49,14 @@ pub static ORDENES: &[Ficha] = &[
     ficha!("formatear", [], "discos", "da formato a una partición (se pierde lo que tenga)", "formatear <ext4|ntfs> <disco> <número> [etiqueta]", ["super-sudo formatear ext4 1 3 RESPALDO"]),
     ficha!("montar", [], "discos", "monta una partición en un directorio", "montar <disco> <número> <punto> [formato] [-l]", ["super-sudo montar 1 3 /respaldo", "super-sudo montar 1 3 /respaldo ext4 -l"]),
     ficha!("desmontar", [], "discos", "desmonta", "desmontar <punto>", ["super-sudo desmontar /respaldo"]),
+    ficha!(
+        "raid",
+        [],
+        "discos",
+        "los volúmenes que el firmware hizo con varios discos (Intel RST, DDF, Promise)",
+        "raid [ver] | armar [volumen] [--leer] [--incompleto] [--forzar] | soltar <volumen>\n     raid agregar <volumen> <disco> | sacar <volumen> <miembro> | comprobar <volumen> [--reparar]\n     (armado, el volumen es un disco más: se monta con «montar»; «agregar» borra el disco que se da)",
+        ["raid", "super-sudo raid armar", "super-sudo raid agregar Volume0 4"]
+    ),
     ficha!("unidades", [], "discos", "las unidades de CD, DVD y Blu-ray, de cinta y los cambiadores", "unidades", ["unidades"]),
     ficha!("expulsar", ["eject"], "discos", "desmonta y saca el disco óptico, o cierra la bandeja", "expulsar [unidad] [--cerrar]\n     (el disco que se pone aparece solo en /discos)", ["expulsar", "expulsar 2 --cerrar"]),
     ficha!(

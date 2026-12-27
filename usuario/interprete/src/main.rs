@@ -18,6 +18,7 @@ mod impresora;
 mod linux;
 mod shell;
 mod modem_ordenes;
+mod raid_ordenes;
 mod unidades_ordenes;
 mod wifi_ordenes;
 mod camara_ordenes;

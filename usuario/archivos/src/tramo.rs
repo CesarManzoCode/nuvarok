@@ -136,6 +136,11 @@ impl TramoDisco {
                 c.espera = espera;
                 discos.internos = Some(c);
             }
+            Origen::Armado(_) => {
+                let mut c = disco::Cliente::nuevo(canal).conectar(solo_lectura).map_err(propia)?;
+                c.espera = espera;
+                discos.armados = Some(c);
+            }
         }
         let mut lista = discos.listar();
         let opticas = discos.opticas().unwrap_or_default();
