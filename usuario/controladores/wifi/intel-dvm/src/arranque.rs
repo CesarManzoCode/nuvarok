@@ -60,7 +60,7 @@ pub fn trato(pan: bool) -> Trato {
 }
 
 /// Lo que el firmware necesita encontrar en los registros antes de correr.
-fn preparar(t: &mut Transporte, m: &Modelo, radio: (u8, u8, u8), calibracion: u16) -> Result<(), Fallo> {
+fn preparar(t: &mut Transporte, m: &Modelo, radio: (u8, u8, u8), calibracion: u8) -> Result<(), Fallo> {
     let revision = t.id.revision;
     let r = t.registros();
     let mut quitar = IF_MAC_DASH | IF_MAC_STEP;

@@ -85,7 +85,7 @@ impl Chip {
         let activa = que.activa_ms.max(base).min((FUERA / 1024) as u16);
         let pasiva = que.pasiva_ms.max(if banda == Banda::G2 { 120 } else { 110 });
         let pasiva = self.acotar(pasiva).max(activa + 1);
-        let sonda = self.sonda(que, nombres.first().map_or(&[], |n| &n[..]), banda);
+        let sonda = self.sonda(que, nombres.first().map_or(&[][..], |n| &n[..]), banda);
         let bi = self.redes[BSS].datos.as_ref().map_or(0, |d| u32::from(d.intervalo));
         let sondas = if mas == 0 { 0 } else { (1u32 << mas) | ((1 << mas) - 2) };
         let canales: Vec<_> = esta.iter().filter_map(|(mhz, puede)| numero_de(*mhz).map(|n| (n, u32::from(*puede && !nombres.is_empty()) | sondas))).collect();

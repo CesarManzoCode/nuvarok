@@ -66,7 +66,6 @@ pub struct CanalFabrica {
     pub limites: u16,
     /// En medios dBm.
     pub medios: i16,
-    pub radar: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -267,7 +266,7 @@ impl Fabrica {
                 if marcas & RADAR != 0 {
                     limites |= limite::RADAR;
                 }
-                self.canales.push(CanalFabrica { banda, numero: *n, limites, medios: i16::from(dbm) * 2, radar: marcas & RADAR != 0 });
+                self.canales.push(CanalFabrica { banda, numero: *n, limites, medios: i16::from(dbm) * 2 });
             }
         }
         if !self.n {
