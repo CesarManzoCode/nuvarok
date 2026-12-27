@@ -166,7 +166,7 @@ impl Tema {
 }
 
 /// Lo que le pasa a una ventana. Las posiciones son dentro de ella.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Suceso {
     Tecla(Tecla),
     /// x, y, botones presionados (`usb::boton`), los que cambiaron.
@@ -188,6 +188,9 @@ pub enum Suceso {
     Estado(u32),
     /// Empezó o dejó de tener efecto lo pedido con `CAPTURAR`.
     Captura(bool),
+    /// Lo que un método de entrada lleva compuesto y todavía no escribe; vacío,
+    /// nada.
+    Preedicion(alloc::string::String),
 }
 
 impl Suceso {
@@ -228,6 +231,9 @@ impl Suceso {
             Suceso::Captura(si) => {
                 e.u32(11).u32(u32::from(*si));
             }
+            Suceso::Preedicion(t) => {
+                e.u32(12).texto(t);
+            }
         }
         e.0
     }
@@ -246,6 +252,7 @@ impl Suceso {
             9 => Suceso::Movimiento { dx: l.i32()?, dy: l.i32()? },
             10 => Suceso::Estado(l.u32()?),
             11 => Suceso::Captura(l.u32()? != 0),
+            12 => Suceso::Preedicion(l.texto()?),
             _ => return Err(Error::FormatoInvalido),
         })
     }

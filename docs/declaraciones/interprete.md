@@ -83,6 +83,8 @@ archivos van con una conexión propia con `archivos`, con la credencial de quien
 los pide. Las difusiones de audio (`difusiones`, `difusion difundir|escuchar|parar`)
 van al perfil `le-audio` con una dirección nula.
 
+`bloquear` pide a [sistema](sistema.md) que bloquee la sesión.
+
 ## Se toca libremente
 Órdenes, textos de ayuda y colores.
 

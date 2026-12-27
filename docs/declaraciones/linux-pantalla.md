@@ -37,13 +37,20 @@ cada menú una ventana hija; el marco lo pone el escritorio.
   compila el `xkeyboard-config` de la distribución de Linux. La repetición la
   hace el programa.
 - Lo que escriben los métodos de entrada y las cadenas llega como texto: a quien
-  activó `text-input`, con `commit_string`; a los demás (y a X11), poniendo cada
-  carácter en una de ocho teclas libres del mapa (`I248`–`I255`) y pulsándola. No
-  hay `preedit_string` ni XIM: lo que se compone lo pinta el escritorio.
+  activó `text-input`, con `commit_string`, y lo compuesto a medias con
+  `preedit_string`; a los de X11 que usan XIM, por el método de entrada propio
+  (`x11/xim.rs`); a los demás, poniendo cada carácter en una de ocho teclas
+  libres del mapa (`I248`–`I255`) y pulsándola.
+- XIM: el gestor de ventanas se anuncia como `@im=nuvarok` (`XMODIFIERS`),
+  transporte de X 0.0. No pide teclas al programa: solo le entrega lo escrito
+  (`XIM_COMMIT`, en «compound text») y lo compuesto, a quien pidió avisos de
+  preedición. No hay estilos con ventana propia ni sobre el cursor, ni se le
+  dice al escritorio dónde está el cursor: las candidatas van abajo. Sin probar
+  con ningún programa.
 - Las teclas de reproducción llegan a la ventana con el foco como teclas
   multimedia. No hay MPRIS: un reproductor sin foco no las recibe.
 - El escritorio no escala (escala 1). La inhibición de inactividad no hace nada
-  porque no hay inactividad. Sin táctil ni `dmabuf`.
+  porque el bloqueo por inactividad no la mira. Sin táctil ni `dmabuf`.
 - Los búferes compartidos se copian al `commit` leyendo la memoria (no se
   mapean) y se sueltan al momento. ARGB8888 y XRGB8888 se leen directamente a lo que guarda la superficie (de una
   sola vez si los renglones van seguidos).

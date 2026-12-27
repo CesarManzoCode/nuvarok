@@ -10,6 +10,7 @@ extern crate alloc;
 
 mod aplicar;
 mod base;
+mod bloqueo;
 mod estado;
 mod instalar;
 mod levantar;

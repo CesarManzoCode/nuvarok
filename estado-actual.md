@@ -596,8 +596,8 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] Mandos de Nintendo, Steam y genéricos ([nintendo](docs/declaraciones/ctl-entrada-nintendo.md), [steam](docs/declaraciones/ctl-entrada-steam.md), [mandos](docs/declaraciones/ctl-entrada-mandos.md))
   - [~] Volantes; falta la fuerza del T500RS ([volantes](docs/declaraciones/ctl-entrada-volantes.md))
   - [~] Receptores Logitech, con emparejar y desemparejar ([logitech](docs/declaraciones/ctl-entrada-logitech.md))
-  - [~] Distribuciones de teclado de todos los idiomas; falta XIM para programas de X11 ([teclado](docs/declaraciones/teclado.md))
-  - [~] Teclas especiales de portátiles y bloqueo de pantalla; falta que el bloqueo dure si cae el escritorio ([sistema](docs/declaraciones/sistema.md), [escritorio](docs/declaraciones/escritorio.md))
+  - [~] Distribuciones de teclado de todos los idiomas, también para Wayland y X11 ([teclado](docs/declaraciones/teclado.md))
+  - [~] Teclas especiales de portátiles, modo avión y bloqueo de la sesión ([sistema](docs/declaraciones/sistema.md), [escritorio](docs/declaraciones/escritorio.md))
 - [ ] 39. Cámaras, impresión y periféricos
   - [~] UVC; faltan la aplicación y el acceso desde Linux ([camara](docs/declaraciones/camara.md), [uvc](docs/declaraciones/ctl-camara-uvc.md))
   - [~] MIPI Intel IPU3, IPU6 y IPU7; faltan enfoque y dos sensores a la vez ([ipu3](docs/declaraciones/ctl-camara-ipu3.md), [ipu6](docs/declaraciones/ctl-camara-ipu6.md), [sensor](docs/declaraciones/ctl-camara-sensor.md), [int3472](docs/declaraciones/ctl-camara-int3472.md))

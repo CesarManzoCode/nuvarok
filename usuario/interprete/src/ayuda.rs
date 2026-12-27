@@ -102,6 +102,7 @@ pub static ORDENES: &[Ficha] = &[
     ficha!("suspender", [], "equipo", "suspende", "suspender", ["suspender"]),
     ficha!("salir", ["exit"], "equipo", "cierra la sesión; si entró con «nuvarok», vuelve a la terminal de Linux", "salir", ["salir"]),
     ficha!("escritorio", [], "equipo", "entra al escritorio", "escritorio", ["escritorio"]),
+    ficha!("bloquear", [], "equipo", "bloquea la sesión", "bloquear", ["bloquear"]),
     ficha!("instalar", [], "equipo", "vuelve a la pregunta de instalación", "instalar", ["instalar"]),
     ficha!("actualizar", [], "equipo", "pone otra versión de Nuvarok en el disco donde está instalado; lo suyo no cambia", "actualizar [imagen]\n     (sin imagen, la versión que está corriendo desde otro disco)", ["actualizar ~/nuvarok.img", "actualizar"]),
     ficha!("entrada", [], "equipo", "mandos, volantes y receptores: verlos, emparejar, giro, SmartShift y luces", "entrada [estado | emparejar N [segundos] | desemparejar N | giro N grados | embrague N 0..255 | color N zona rrggbb | poner clave=valor]", ["entrada", "entrada color 3 1 ff0000", "entrada emparejar 3 30", "entrada giro 5 900", "entrada poner volante.giro=540"]),

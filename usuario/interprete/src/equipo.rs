@@ -299,6 +299,7 @@ impl Shell {
                 return self.sistema.salir().map_err(|f| f.to_string());
             }
             "escritorio" => return self.sistema.escritorio().map_err(|f| f.to_string()),
+            "bloquear" => return self.sistema.bloquear().map_err(|f| f.to_string()),
             "limpiar" => self.consola.escribir("\x1b[2J"),
             otra => return Err(format!("«{}» está en la ayuda y no se atiende", otra)),
         }

@@ -95,6 +95,18 @@ impl Rejilla {
         self.espejo.as_mut().map_or_else(String::new, |e| core::mem::take(&mut e.salida))
     }
 
+    /// Todo lo que la consola del núcleo tiene que escribir para volver a verse
+    /// como la rejilla, después de que otro la usara.
+    pub fn repintar_espejo(&mut self) -> String {
+        if let Some(e) = &mut self.espejo {
+            e.salida = String::from("\x1b[0m");
+            e.pluma = (PROPIO, PROPIO, false);
+        }
+        self.rehacer();
+        self.terminar_espejo();
+        self.tomar_espejo()
+    }
+
     /// Para la consola del núcleo: pone `renglon` sobre el último (la ventana de
     /// candidatas) o, con `None`, lo repinta como estaba. El cursor queda donde
     /// estaba. Sin espejo no da nada.

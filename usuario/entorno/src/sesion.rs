@@ -60,6 +60,8 @@ pub const VIDEO: &str = "video";
 pub const USB: &str = "usb";
 /// `entrada`: se lee como `usb` (su vista básica); sin él se usa `USB`.
 pub const ENTRADA: &str = "entrada";
+/// Lo que `sistema` le dice al escritorio (`crate::bloqueo`).
+pub const BLOQUEO: &str = "bloqueo";
 
 /// Las conexiones de un programa de la sesión.
 #[derive(Debug)]

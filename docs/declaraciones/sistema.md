@@ -121,24 +121,48 @@ método de entrada.
 
 - Brillo: el de la gráfica si el panel lo tiene; si no, el de `plataforma`; si
   no, `pantalla.brillo` por programa.
-- Avión: apaga Wi-Fi, Bluetooth y los módems, y al salir repone las claves.
+- Avión (`radios.avion`): pone en `no` las claves de Wi-Fi, Bluetooth y
+  módems, y guarda en `radios.avion_antes` las que había para reponerlas. Al
+  reiniciar sigue puesto, porque son claves.
+- Apagar pantalla: brillo del panel a 0 (o el mínimo del firmware) hasta la
+  siguiente pulsación. Panel táctil: su superficie, por `entrada`. Cámara:
+  alterna `camara.permiso` entre `negar` y el anterior. Perfil: rota
+  `energia.perfil` y el del firmware.
 - Pantalla: rota qué monitores muestran, en `pantalla.monitores`.
 - LED de mayúsculas y números: siguen al estado de `teclado`.
 - `teclado.dat` se entrega como `PROGRAMA` a configuración, instalador,
   intérprete, escritorio y Linux.
 - `buses` se escucha en un hilo (`plataforma_teclas.rs`) que espera sin plazo a
-  que se lance; las teclas de ACPI y WMI entran como las de un teclado.
+  que se lance; las teclas de ACPI y WMI entran como las de un teclado (las sin
+  uso de HID, por la página propia `teclado::especiales::PLACA`). El escritorio
+  no las ve: las suyas (lanzador, abrir un programa) se le reenvían
+  (`entorno::bloqueo`).
 
-Lo que falta: las teclas de `plataforma` de acciones del escritorio (buscar y
-bloquear) no le llegan, porque él lee el teclado por su cuenta; apagar la
-pantalla y apagar o alternar el panel táctil, la cámara y el perfil desde esas
-teclas no se cumplen; en la consola no se bloquea; el modo avión no se recuerda
-al reiniciar y no apaga los LED de Bloq Despl. Sin compilar ni probar.
+**Bloqueo** (`bloqueo.rs`). La sesión bloqueada la guarda el anfitrión, no el
+escritorio. Se bloquea con la tecla o la acción `bloquear`, la orden
+`BLOQUEAR` (consola y menú del escritorio), el aviso de
+[politica-energia](politica-energia.md), tras `sistema.bloquear_tras` minutos
+sin teclado ni ratón (de fábrica 0, nunca) y al suspender
+(`sistema.bloquear_al_suspender`, de fábrica `si`). Mientras dura:
+- la contraseña la lee él, del teclado; el escritorio solo pinta lo que se le
+  dice y, sin escritorio, la pinta la consola;
+- a esa sesión no le da programas ni conexiones;
+- lo que escriba la consola se guarda sin mostrarse;
+- si el escritorio o el programa de la consola terminan, se atiende al abrir: no
+  vuelve la consola con la sesión abierta.
+Sin instalación o sin [usuarios](usuarios.md) no hay contraseña y no se bloquea.
+
+Lo que falta: la inactividad no cuenta táctil ni mandos, y un programa que
+reproduce no la detiene. Lo que los programas en marcha hacen por sus propias
+conexiones sigue mientras está bloqueada. El modo avión no enciende ningún LED.
+Sin compilar ni probar.
 
 ## Se toca libremente
 Textos de la consola y el orden en que se aplican los grupos de claves.
 
 ## No tocar sin revisar
+- Bloqueo: la contraseña no sale del anfitrión; nada de la sesión bloqueada se
+  muestra ni se abre antes de comprobarla.
 - `montar_disco`: solo particiones de tipo `sistema::TIPO_SISTEMA`, de cualquier
   disco; primero las del disco con que se arrancó, USB o interno (lo da `inicio`). Una
   sin terminar no se usa. Al terminar de instalar, solo la que tiene el GUID
