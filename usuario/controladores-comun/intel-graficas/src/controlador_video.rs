@@ -1534,6 +1534,16 @@ impl ControladorVideo for Intel {
         v.decodificar(&self.hw.mmio, &mut self.gestor, motores, codec, cuadro, &self.bufers)
     }
 
+    fn codificar(&mut self, codec: u32, cuadro: &Codificar) -> Result<u64, Fallo> {
+        let v = self.video.as_mut().ok_or_else(sin_video)?;
+        let motores = self.copias.as_mut().ok_or_else(sin_video)?;
+        v.codificar(&self.hw.mmio, &mut self.gestor, motores, codec, cuadro, &self.bufers)
+    }
+
+    fn tomar_codificado(&mut self, codec: u32, trabajo: u64) -> Result<Codificado, Fallo> {
+        self.video.as_mut().ok_or_else(sin_video)?.tomar(codec, trabajo)
+    }
+
     fn esperar_valla(&mut self, motor: Option<Motor>, valla: u64, plazo_us: u64) -> Result<(), Fallo> {
         if let Some(v) = self.video.as_ref().filter(|_| Video::es_suyo(valla)) {
             return v.estado(valla).map(|_| ());

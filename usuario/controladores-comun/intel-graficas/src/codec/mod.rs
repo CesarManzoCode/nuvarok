@@ -1,7 +1,8 @@
 //! Video comprimido en los motores de video de las gráficas de Intel: cada
 //! códec abierto lee las cabeceras de su flujo, arma las órdenes del VDBOX,
 //! escribe en cuadros propios en mosaico y la VEBOX deja el resultado lineal en
-//! el búfer de quien pide. Los contextos y el envío (execlists o GuC) son los
+//! el búfer de quien pide. Al codificar (H.264), la VEBOX pasa el origen a
+//! mosaico y VDEnc escribe el flujo. Los contextos y el envío (execlists o GuC) son los
 //! de `motor.rs`; los búferes van en el espacio del módulo, cada uno en su
 //! dirección de la GGTT. Cada trabajo se espera antes de volver. Declaración:
 //! `docs/declaraciones/intel-graficas.md`.
@@ -9,6 +10,7 @@
 mod almacen;
 mod bits;
 mod h264;
+mod h264_codificar;
 mod hcp;
 mod hevc;
 mod jpeg;
@@ -26,10 +28,11 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use controlador::fallo::{Causa, Con, Fallo};
-use controlador::familias::video::codec::{CapacidadCodec, Decodificar, Norma, PedidoCodec};
+use controlador::familias::video::codec::{CapacidadCodec, Codificado, Codificar, Decodificar, Norma, PedidoCodec, Tasa};
 use controlador::familias::video::EstadoTrabajo;
 use controlador::familias::video::tipos::Formato;
 
+use self::h264_codificar::Codificador;
 use self::lote::Lote;
 use self::superficie::{Forma, Lineal};
 use crate::chip::{Chip, Familia};
@@ -45,6 +48,8 @@ const TRABAJO: u64 = 1 << 62;
 const CODECS: usize = 32;
 /// Lo más que ocupa el flujo de un cuadro.
 const FLUJO_MAXIMO: usize = 64 << 20;
+/// Los cuadros codificados que un códec guarda sin que los tomen.
+const SIN_TOMAR: usize = 8;
 
 /// Cabe el peor cuadro: miles de porciones con sus listas y pesos.
 const LOTE: u64 = 1 << 20;
@@ -125,8 +130,30 @@ struct Abierto {
     motor: usize,
     norma: Norma,
     formato: Formato,
-    flujo: Option<Bufer>,
-    lector: Box<dyn Lector>,
+    tarea: Tarea,
+}
+
+enum Tarea {
+    Lee { flujo: Option<Bufer>, lector: Box<dyn Lector> },
+    Escribe { codificador: Box<Codificador>, ancho: u32, alto: u32, listos: BTreeMap<u64, Codificado> },
+}
+
+impl Abierto {
+    fn soltar(&mut self, mesa: &mut Mesa<'_>) {
+        match &mut self.tarea {
+            Tarea::Lee { flujo, lector } => {
+                lector.soltar(mesa);
+                if let Some(b) = flujo.take() {
+                    mesa.soltar(b);
+                }
+            }
+            Tarea::Escribe { codificador, .. } => codificador.soltar(mesa),
+        }
+    }
+}
+
+fn argumento(que: String) -> Fallo {
+    Fallo::nuevo(Causa::Argumento, que)
 }
 
 pub(crate) struct Video {
@@ -213,34 +240,100 @@ impl Video {
         if self.chip.graficos < 1200 || self.chip.graficos >= 1270 || self.chip.familia == Familia::TigerLake {
             v.push(lee(Norma::Vp8, 4096, 8));
         }
+        // Las órdenes de VDEnc escritas son las de gen 9.
+        if self.chip.graficos < 1100 {
+            let (ancho_maximo, alto_maximo) = (h264_codificar::ANCHO_MAXIMO, h264_codificar::ALTO_MAXIMO);
+            v.push(CapacidadCodec { norma: Norma::H264, codifica: true, ancho_maximo, alto_maximo, bits: 8 });
+        }
         v
     }
 
     pub fn abrir(&mut self, cliente: u32, p: &PedidoCodec) -> Result<u32, Fallo> {
-        if p.codifica {
-            return Err(Fallo::no_soportado("codificar video"));
-        }
+        let que = if p.codifica { "codificar" } else { "decodificar" };
         let c = self
             .capacidades()
             .into_iter()
-            .find(|c| c.norma == p.norma && c.bits == p.formato.bits())
-            .ok_or_else(|| Fallo::no_soportado(&format!("decodificar {:?} a {:?}", p.norma, p.formato)))?;
+            .find(|c| c.norma == p.norma && c.codifica == p.codifica && c.bits == p.formato.bits())
+            .ok_or_else(|| Fallo::no_soportado(&format!("{que} {:?} a {:?}", p.norma, p.formato)))?;
         if !matches!(p.formato, Formato::Nv12 | Formato::P010) {
-            return Err(Fallo::no_soportado(&format!("decodificar a {:?}", p.formato)));
+            return Err(Fallo::no_soportado(&format!("{que} en {:?}", p.formato)));
         }
         if p.ancho == 0 || p.alto == 0 || p.ancho > c.ancho_maximo || p.alto > c.alto_maximo {
-            return Err(Fallo::nuevo(Causa::Argumento, format!("un video de {}×{}: hasta {}×{}", p.ancho, p.alto, c.ancho_maximo, c.alto_maximo)));
+            return Err(argumento(format!("un video de {}×{}: hasta {}×{}", p.ancho, p.alto, c.ancho_maximo, c.alto_maximo)));
         }
         if self.codecs.len() >= CODECS {
             return Err(Fallo::nuevo(Causa::Lleno, format!("ya hay {CODECS} códecs abiertos")));
         }
-        let lector = lector(p.norma).ok_or_else(|| Fallo::no_soportado(&format!("decodificar {:?}", p.norma)))?;
-        // En gen 9 solo el primer VDBOX lleva HCP.
-        let motor = if matches!(p.norma, Norma::H265 | Norma::Vp9) { 0 } else { self.turno % self.vdbox.len().max(1) };
-        self.turno = self.turno.wrapping_add(1);
+        let (motor, tarea) = if p.codifica {
+            // VDEnc está en el primer VDBOX.
+            (0, self.escritor(p)?)
+        } else {
+            let lector = lector(p.norma).ok_or_else(|| Fallo::no_soportado(&format!("decodificar {:?}", p.norma)))?;
+            // En gen 9 solo el primer VDBOX lleva HCP.
+            let motor = if matches!(p.norma, Norma::H265 | Norma::Vp9) { 0 } else { self.turno % self.vdbox.len().max(1) };
+            self.turno = self.turno.wrapping_add(1);
+            (motor, Tarea::Lee { flujo: None, lector })
+        };
         self.ultimo_codec = self.ultimo_codec.checked_add(1).ok_or_else(|| Fallo::nuevo(Causa::Lleno, "se acabaron los números de códec"))?;
-        self.codecs.insert(self.ultimo_codec, Abierto { cliente, motor, norma: p.norma, formato: p.formato, flujo: None, lector });
+        self.codecs.insert(self.ultimo_codec, Abierto { cliente, motor, norma: p.norma, formato: p.formato, tarea });
         Ok(self.ultimo_codec)
+    }
+
+    fn escritor(&self, p: &PedidoCodec) -> Result<Tarea, Fallo> {
+        let (ancho_minimo, alto_minimo) = (h264_codificar::ANCHO_MINIMO, h264_codificar::ALTO_MINIMO);
+        if p.ancho < ancho_minimo || p.alto < alto_minimo || p.ancho % 2 != 0 || p.alto % 2 != 0 {
+            return Err(argumento(format!("codificar {}×{}: lados pares desde {ancho_minimo}×{alto_minimo}", p.ancho, p.alto)));
+        }
+        let qp = match p.tasa {
+            None => 26,
+            Some(Tasa::Fija { cuantizador }) => cuantizador,
+            Some(_) => return Err(Fallo::no_soportado("la tasa constante o variable: falta el programa de tasa del HuC")),
+        };
+        let codificador = Box::new(Codificador::nuevo(p.ancho, p.alto, qp));
+        Ok(Tarea::Escribe { codificador, ancho: p.ancho, alto: p.alto, listos: BTreeMap::new() })
+    }
+
+    pub fn codificar(
+        &mut self,
+        mmio: &Mmio,
+        gestor: &mut Gestor,
+        motores: &mut Copias,
+        id: u32,
+        c: &Codificar,
+        bufers: &BTreeMap<u32, Guardado>,
+    ) -> Result<u64, Fallo> {
+        let a = self.codecs.get_mut(&id).ok_or_else(|| argumento(format!("no hay un códec {id}")))?;
+        let Tarea::Escribe { codificador, ancho, alto, listos } = &mut a.tarea else {
+            return Err(argumento(format!("el códec {id} no es de codificar")));
+        };
+        let origen = bufers.get(&c.origen).ok_or_else(|| argumento(format!("no hay un búfer {}", c.origen)))?;
+        let forma = origen
+            .forma
+            .filter(|f| f.formato == a.formato && f.ancho >= *ancho && f.alto >= *alto)
+            .ok_or_else(|| argumento(format!("el búfer {} no tiene un cuadro {:?} de {ancho}×{alto}", c.origen, a.formato)))?;
+        let z = c.zona;
+        if (z.x, z.y, z.ancho, z.alto) != (0, 0, *ancho, *alto) {
+            return Err(Fallo::no_soportado("codificar una zona distinta de la del códec"));
+        }
+        if listos.len() >= SIN_TOMAR {
+            return Err(Fallo::nuevo(Causa::Lleno, format!("hay {SIN_TOMAR} cuadros codificados sin tomar")));
+        }
+        let lineal = Lineal { va: origen.b.ggtt, paso: origen.paso, ancho: *ancho, alto: *alto, filas: forma.alto };
+        let motor = *self.vdbox.get(a.motor).ok_or_else(|| Fallo::protocolo("el códec quedó sin motor"))?;
+        let mut mesa = Mesa { mmio, chip: &self.chip, gestor, motores, lote: (&self.lote, &self.vista_lote) };
+        let hecho = codificador.cuadro(&mut mesa, motor, self.vebox, &lineal, c.clave)?;
+        self.ultimo += 1;
+        listos.insert(TRABAJO | self.ultimo, hecho);
+        Ok(TRABAJO | self.ultimo)
+    }
+
+    /// El resultado de un `codificar`, una sola vez.
+    pub fn tomar(&mut self, id: u32, trabajo: u64) -> Result<Codificado, Fallo> {
+        let a = self.codecs.get_mut(&id).ok_or_else(|| argumento(format!("no hay un códec {id}")))?;
+        match &mut a.tarea {
+            Tarea::Escribe { listos, .. } => listos.remove(&trabajo).ok_or_else(|| argumento(format!("el trabajo {trabajo:#x} no tiene un cuadro por tomar"))),
+            Tarea::Lee { .. } => Err(argumento(format!("el códec {id} no es de codificar"))),
+        }
     }
 
     pub fn cerrar(&mut self, mmio: &Mmio, gestor: &mut Gestor, motores: &mut Copias, id: u32) {
@@ -248,10 +341,7 @@ impl Video {
             return;
         };
         let mut mesa = Mesa { mmio, chip: &self.chip, gestor, motores, lote: (&self.lote, &self.vista_lote) };
-        a.lector.soltar(&mut mesa);
-        if let Some(b) = a.flujo {
-            mesa.soltar(b);
-        }
+        a.soltar(&mut mesa);
     }
 
     pub fn cerrar_cliente(&mut self, mmio: &Mmio, gestor: &mut Gestor, motores: &mut Copias, cliente: u32) {
@@ -271,6 +361,9 @@ impl Video {
         bufers: &BTreeMap<u32, Guardado>,
     ) -> Result<u64, Fallo> {
         let a = self.codecs.get_mut(&id).ok_or_else(|| Fallo::nuevo(Causa::Argumento, format!("no hay un códec {id}")))?;
+        let Tarea::Lee { flujo: propio, lector } = &mut a.tarea else {
+            return Err(argumento(format!("el códec {id} no es de decodificar")));
+        };
         let destino = bufers.get(&c.destino).ok_or_else(|| Fallo::nuevo(Causa::Argumento, format!("no hay un búfer {}", c.destino)))?;
         let forma = destino
             .forma
@@ -283,14 +376,14 @@ impl Video {
 
         // El flujo, con ceros detrás: el motor lee un poco de más.
         let largo = c.datos.len() as u64;
-        let flujo = mesa.asegurar(&mut a.flujo, (largo + 4096).next_multiple_of(1 << 20))?;
-        if let Some(b) = &a.flujo {
+        let flujo = mesa.asegurar(propio, (largo + 4096).next_multiple_of(1 << 20))?;
+        if let Some(b) = propio {
             b.memoria.escribir(0, c.datos).con("escribir el flujo")?;
             b.memoria.escribir(largo, &[0; 256]).con("escribir el final del flujo")?;
         }
 
         let mut l = Lote::default();
-        let salida = a.lector.cuadro(&mut mesa, c, flujo, &mut l)?;
+        let salida = lector.cuadro(&mut mesa, c, flujo, &mut l)?;
         let motor = *self.vdbox.get(a.motor).ok_or_else(|| Fallo::protocolo("el códec quedó sin motor"))?;
         mesa.ejecutar(motor, &l.palabras, "decodificar un cuadro")?;
 
@@ -324,13 +417,20 @@ impl Video {
     /// memoria se perdieron; cada códec empieza de nuevo en su cuadro clave.
     pub fn reanudar(&mut self, mmio: &Mmio, gestor: &mut Gestor, motores: &mut Copias) {
         gestor.reponer(mmio, &self.lote);
+        for a in self.codecs.values_mut() {
+            if let Tarea::Escribe { codificador, .. } = &mut a.tarea {
+                codificador.olvidar();
+            }
+        }
         if !self.chip.discreta {
             return;
         }
         let mut mesa = Mesa { mmio, chip: &self.chip, gestor, motores, lote: (&self.lote, &self.vista_lote) };
         for a in self.codecs.values_mut() {
-            if let Some(nuevo) = lector(a.norma) {
-                let mut viejo = core::mem::replace(&mut a.lector, nuevo);
+            if let Tarea::Lee { lector: actual, .. } = &mut a.tarea
+                && let Some(nuevo) = lector(a.norma)
+            {
+                let mut viejo = core::mem::replace(actual, nuevo);
                 viejo.soltar(&mut mesa);
             }
         }
