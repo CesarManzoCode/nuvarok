@@ -2,7 +2,7 @@
 //! BMI120/160, MPU/ICM, LSM6DS y LIS3DH/LIS2DH12) y luz ambiente (CM32181,
 //! LTR, AL3010, AL3320A, TSL2583), proximidad (LTR501/559 y VCNL4000/4010/4020)
 //! y campo magnético (AK8963, AK8975, AK09911 y AK09912) por I²C, y el sensor de
-//! luz del ACPI (ACPI0008).
+//! luz del ACPI (ACPI0008), y el concentrador de sensores HID.
 //!
 //! Cada uno se pone en una escala fija, se lee cuando se pide y se apaga al
 //! suspender o soltar. Los ejes salen como los da el chip.
@@ -11,6 +11,8 @@
 #![no_main]
 
 extern crate alloc;
+
+mod concentrador;
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -25,7 +27,7 @@ use controlador::familias::plataforma::{
 use controlador::familias::{Comun, Reanudacion};
 use controlador::modulo::{AparatoModulo, Diario};
 use biblioteca::interfaz::Paquete;
-use controlador::{Causa, Contexto, Fallo, Regla, espera};
+use controlador::{Avisos, Causa, Contexto, Fallo, Regla, espera};
 
 const KXCJK: u64 = 1;
 const BMI160: u64 = 2;
@@ -74,10 +76,15 @@ controlador::modulo! {
         r("AK09912", AK09912), r("asahi-kasei,ak09912", AK09912),
         r("dynaimage,al3010", AL3010), r("dynaimage,al3320a", AL3320A), r("amstaos,tsl2583", TSL2583),
         r("ACPI0008", ALS_ACPI),
+        Regla::usb_hid_sensores().dato(CONCENTRADOR),
+        r("hid-pagina/0020", CONCENTRADOR),
     ],
     firmware: &[],
     iniciar: iniciar,
 }
+
+/// El concentrador de sensores HID.
+const CONCENTRADOR: u64 = 18;
 
 const PLAZO: u32 = 200;
 const AVISO: u32 = 1;
@@ -555,8 +562,28 @@ impl ControladorPlataforma for MovimientoLuz {
     }
 }
 
+/// El transporte HID según por dónde llegó.
+fn concentrador_de(aparato: AparatoModulo, avisos: Avisos, mut diario: Diario) -> Result<Box<dyn ControladorPlataforma>, Fallo> {
+    let (transporte, descriptor): (Box<dyn hid::Transporte>, Vec<u8>) = match aparato {
+        AparatoModulo::Usb(usb) => {
+            let t = hid::usb::Usb::abrir(usb, avisos)?;
+            let descriptor = t.descriptor_de_informes()?;
+            (Box::new(t), descriptor)
+        }
+        AparatoModulo::I2c(bus) => {
+            let (t, descriptor, _) = hid::i2c::arrancar(bus, avisos, &mut diario)?;
+            (Box::new(t), descriptor)
+        }
+        otro => return Err(Fallo::nuevo(Causa::Argumento, format!("un concentrador de sensores no llega por {}", otro.bus()))),
+    };
+    Ok(Box::new(concentrador::Concentrador::nuevo(transporte, &descriptor, diario)?))
+}
+
 fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPlataforma>, Fallo> {
     let Contexto { aparato, dato, avisos, mut diario, .. } = contexto;
+    if dato == CONCENTRADOR {
+        return concentrador_de(aparato, avisos, diario);
+    }
     let bus = match aparato {
         AparatoModulo::I2c(b) if dato != ALS_ACPI => Bus::I2c(b),
         AparatoModulo::Acpi(a) if dato == ALS_ACPI => {
