@@ -2,7 +2,7 @@
 //! el dedo, con la clave siempre a mano.
 
 use alloc::format;
-use alloc::string::String;
+use alloc::string::{String, ToString};
 
 use biblioteca as nv;
 use entorno::ancla::huella;
