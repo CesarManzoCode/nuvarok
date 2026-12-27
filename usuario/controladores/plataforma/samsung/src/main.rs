@@ -56,6 +56,10 @@ const FIJAR_MODO: u8 = 3;
 /// Dónde empieza lo que se pide o contesta en un búfer de modos.
 const DATOS_DE_MODO: usize = 23;
 const NIVEL_MAXIMO: u32 = 3;
+const LEER_CARGA_USB: u16 = 0x67;
+const FIJAR_CARGA_USB: u16 = 0x68;
+/// Bloquear cámara y micrófonos: 0 bloqueado y 1 libre.
+const GRABACION: u16 = 0x8a;
 
 /// Cada modo con su perfil; los de más abajo, si el equipo los tiene, sustituyen
 /// a los de arriba.
@@ -75,6 +79,9 @@ enum Clave {
     Perfil,
     Limite,
     LuzTeclado,
+    AlAbrir,
+    CargaPorUsb,
+    Bloqueo,
 }
 
 struct Galaxy {
@@ -144,6 +151,22 @@ impl Galaxy {
         Ok(if v == 0 { 100 } else { v.min(100) })
     }
 
+    fn byte(r: &[u8], en: usize) -> Result<u8, Fallo> {
+        r.get(en).copied().ok_or_else(|| Fallo::protocolo("respuesta corta"))
+    }
+
+    fn encender_al_abrir(&self) -> Result<bool, Fallo> {
+        Ok(Self::byte(&self.ajuste(ENERGIA, &[0x82, 0xa3, 0x81])?, 7)? != 0)
+    }
+
+    fn carga_por_usb(&self) -> Result<bool, Fallo> {
+        Ok(Self::byte(&self.ajuste(LEER_CARGA_USB, &[0x80])?, 5)? == 1)
+    }
+
+    fn grabacion_bloqueada(&self) -> Result<bool, Fallo> {
+        Ok(Self::byte(&self.ajuste(GRABACION, &[0x81])?, 5)? == 0)
+    }
+
     fn preparar_avisos(&self) -> Result<(), Fallo> {
         self.activar(AVISOS)?;
         self.ajuste(AVISOS, &[0x80, 0x02]).map(drop)
@@ -171,6 +194,9 @@ impl Equipo for Galaxy {
     fn leer(&mut self, clave: Clave) -> Result<Lectura, Fallo> {
         Ok(match clave {
             Clave::Teclas => Lectura::Nada,
+            Clave::AlAbrir => Lectura::Interruptor(self.encender_al_abrir()?),
+            Clave::CargaPorUsb => Lectura::Interruptor(self.carga_por_usb()?),
+            Clave::Bloqueo => Lectura::Interruptor(self.grabacion_bloqueada()?),
             Clave::Perfil => perfiles(&self.tabla, self.modo_actual()?),
             Clave::LuzTeclado => niveles(self.nivel()?, NIVEL_MAXIMO),
             Clave::Limite => {
@@ -181,6 +207,15 @@ impl Equipo for Galaxy {
 
     fn ordenar(&mut self, clave: Clave, orden: &Orden) -> Result<Respuesta, Fallo> {
         match (clave, orden) {
+            (Clave::AlAbrir, Orden::Interruptor(si)) => {
+                self.ajuste(ENERGIA, &[0x82, 0xa3, 0x80, u8::from(*si)])?;
+            }
+            (Clave::CargaPorUsb, Orden::Interruptor(si)) => {
+                self.ajuste(FIJAR_CARGA_USB, &[if *si { 0x81 } else { 0x80 }])?;
+            }
+            (Clave::Bloqueo, Orden::Interruptor(si)) => {
+                self.ajuste(GRABACION, &[0x82, u8::from(!*si)])?;
+            }
             (Clave::Perfil, Orden::Perfil(p)) => {
                 let codigo = codigo_de(&self.tabla, *p)?;
                 self.modo(FIJAR_MODO, codigo as u8)?;
@@ -231,6 +266,11 @@ impl Equipo for Galaxy {
         {
             diario.avisar(format!("luz del teclado: {}", f));
         }
+        if self.partes.primera(Clase::Interruptor).is_some()
+            && let Err(f) = self.activar(GRABACION)
+        {
+            diario.anotar(format!("bloqueo de grabación: {}", f));
+        }
         Ok(())
     }
 }
@@ -268,6 +308,15 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPlataforma>, Fallo> 
             g.partes.agregar(Clase::Teclas, "teclas especiales", Clave::Teclas);
         }
         Err(f) => diario.avisar(format!("sin teclas especiales: {}", f)),
+    }
+    if g.encender_al_abrir().is_ok() {
+        g.partes.agregar(Clase::Interruptor, "encender al abrir la tapa", Clave::AlAbrir);
+    }
+    if g.carga_por_usb().is_ok() {
+        g.partes.agregar(Clase::Interruptor, "carga por USB con el equipo apagado", Clave::CargaPorUsb);
+    }
+    if g.activar(GRABACION).and_then(|()| g.grabacion_bloqueada()).is_ok() {
+        g.partes.agregar(Clase::Interruptor, "bloquear cámara y micrófonos", Clave::Bloqueo);
     }
     marcas::controlador(g, diario)
 }
