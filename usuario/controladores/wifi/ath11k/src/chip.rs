@@ -2,8 +2,17 @@
 //! motores de copia, lo que se le dice al firmware y el formato de lo que
 //! recibe.
 
+use alloc::boxed::Box;
+
+use controlador::Fallo;
+use controlador::pci::Dma;
 use qualcomm_wifi::ce_srng::RegistrosCe;
-use qualcomm_wifi::wmi::Perfil;
+use qualcomm_wifi::radio_srng::{Datos, Equipo, Hardware};
+use qualcomm_wifi::srng::{Punteros, Ventana};
+use qualcomm_wifi::wmi::{Generacion, Perfil};
+
+use crate::dp::Dp;
+use crate::pci;
 
 pub const VENDEDOR: u16 = 0x17cb;
 pub const QCA6390: u16 = 0x1101;
@@ -53,40 +62,33 @@ pub struct Descriptor {
 }
 
 pub struct Chip {
-    pub nombre: &'static str,
-    pub carpeta: &'static str,
+    /// Lo que necesita la radio común.
+    pub equipo: Equipo,
     pub anillos: Anillos,
-    pub ce: [RegistrosCe; 6],
-    /// Entradas de `(salida, entrada)` de cada motor.
-    pub motores: [(u32, u32); 6],
-    pub perfil: Perfil,
     /// Quién devuelve los búferes de recepción.
     pub rbm_rx: u32,
     pub descriptor: Descriptor,
-    /// Lo que se le dice al firmware por QMI.
-    pub instancia: u32,
-    pub modo_memoria: u8,
-    pub plataforma: u8,
-    pub direccion_bdf: u64,
-    pub largo_placa: usize,
-    /// Canales, elementos y plazo del MHI.
-    pub mhi: (u32, usize, u32),
     /// Registros del PHY de PCIe que hay que ajustar al encender; 0 si ninguno.
     pub phy_reloj: u32,
     pub phy_deteccion: u32,
-    pub ventanas_fijas: bool,
     /// Los anillos de la recepción del MAC que solo mira el firmware.
     pub mac_propios: bool,
-    /// Radios que anuncia el equipo al firmware a la vez.
-    pub un_radio: bool,
-    /// El firmware lleva el ahorro completo del chip en reposo.
-    pub reposo: bool,
-    /// El firmware busca la base regulatoria en `regdb.bin`.
-    pub base_regulatoria: bool,
     /// Una estación busca al punto por el índice que da el alta del par.
     pub busqueda_por_indice: bool,
-    /// El firmware usa créditos en el extremo de WMI.
-    pub creditos: bool,
+}
+
+impl Hardware for Chip {
+    fn equipo(&'static self) -> &'static Equipo {
+        &self.equipo
+    }
+
+    fn reiniciar(&self, v: &mut Ventana, encender: bool) -> Result<(), Fallo> {
+        pci::reiniciar(v, self, encender)
+    }
+
+    fn datos(&'static self, dma: &Dma, v: &mut Ventana, p: &Punteros, msi: (u64, u32)) -> Result<Box<dyn Datos>, Fallo> {
+        Ok(Box::new(Dp::nuevo(dma, v, p, self, msi)?))
+    }
 }
 
 const fn ce(origen: u32, destino: u32) -> RegistrosCe {
@@ -104,7 +106,11 @@ const fn motores_desde(base: u32) -> [RegistrosCe; 6] {
     ]
 }
 
+const CE_6390: [RegistrosCe; 6] = motores_desde(0x00a0_0000);
+const CE_DEMAS: [RegistrosCe; 6] = motores_desde(0x01b8_0000);
+
 const MOTORES: [(u32, u32); 6] = [(16, 0), (0, 512), (0, 512), (32, 0), (512, 0), (0, 512)];
+const MOTORES_9074: [(u32, u32); 6] = [(16, 0), (0, 512), (0, 32), (32, 0), (512, 0), (0, 512)];
 
 const DESCRIPTOR_8074: Descriptor = Descriptor {
     largo: 384,
@@ -116,9 +122,45 @@ const DESCRIPTOR_8074: Descriptor = Descriptor {
     cifrado: (144, 0x3c),
 };
 
+/// Lo que es igual en todos los ath11k de este módulo.
+const fn equipo(nombre: &'static str, carpeta: &'static str) -> Equipo {
+    Equipo {
+        nombre,
+        carpeta,
+        marca_firmware: "QCOM-ATH11K-FW",
+        marca_placa: "QCA-ATH11K-BOARD",
+        generacion: Generacion::He,
+        perfil: Perfil::Portatil,
+        ce: &CE_DEMAS,
+        motores: &MOTORES,
+        ce_llegadas: &[1, 2, 5],
+        ce_wmi: 3,
+        ce_htt: 4,
+        ce_sin_aviso: &[4],
+        instancia: 0x01,
+        modo_memoria: 0,
+        plataforma: 0x1e,
+        funciones: 0,
+        direccion_bdf: 0x4b0c_0000,
+        largo_placa: 256 * 1024,
+        aviso_listo: &[0x21, 0x38],
+        ini: true,
+        motores_fw: MOTORES_FW,
+        servicios: SERVICIOS_PORTATIL,
+        preguntar_phy: false,
+        mhi: (128, 64, 2000),
+        ventanas_fijas: false,
+        un_radio: true,
+        dos_bandas: true,
+        reposo: true,
+        base_regulatoria: false,
+        pais_actual: true,
+        creditos: true,
+    }
+}
+
 pub static CHIP_QCA6390: Chip = Chip {
-    nombre: "QCA6390 hw2.0",
-    carpeta: "ath11k/QCA6390/hw2.0",
+    equipo: Equipo { ce: &CE_6390, ..equipo("QCA6390 hw2.0", "ath11k/QCA6390/hw2.0") },
     anillos: Anillos {
         tcl: (0x684, 0x2000),
         tcl_orden: (0x78c, 0x2018),
@@ -135,38 +177,17 @@ pub static CHIP_QCA6390: Chip = Chip {
         edad: 0x50c,
         fragmentos: 0,
     },
-    ce: motores_desde(0x00a0_0000),
-    motores: MOTORES,
-    perfil: Perfil::Portatil,
     rbm_rx: 4,
     descriptor: DESCRIPTOR_8074,
-    instancia: 0x01,
-    modo_memoria: 0,
-    plataforma: 0x1e,
-    direccion_bdf: 0x4b0c_0000,
-    largo_placa: 256 * 1024,
-    mhi: (128, 64, 2000),
     phy_reloj: 0x01e0_c0ac,
     phy_deteccion: 0x01e0_c628,
-    ventanas_fijas: false,
     mac_propios: true,
-    un_radio: true,
-    reposo: true,
-    base_regulatoria: false,
     busqueda_por_indice: false,
-    creditos: true,
 };
 
-pub static CHIP_WCN6855_20: Chip = Chip { carpeta: "ath11k/WCN6855/hw2.0", ..wcn6855("WCN6855 hw2.0") };
-pub static CHIP_WCN6855_21: Chip = Chip { carpeta: "ath11k/WCN6855/hw2.1", ..wcn6855("WCN6855 hw2.1") };
-/// Los mismos WCN6855 hw2.1 con su propio firmware.
-pub static CHIP_QCA2066: Chip = Chip { carpeta: "ath11k/QCA2066/hw2.1", ..wcn6855("QCA2066 hw2.1") };
-pub static CHIP_QCA6698AQ: Chip = Chip { carpeta: "ath11k/QCA6698AQ/hw2.1", ..wcn6855("QCA6698AQ hw2.1") };
-
-const fn wcn6855(nombre: &'static str) -> Chip {
+const fn wcn6855(nombre: &'static str, carpeta: &'static str) -> Chip {
     Chip {
-        nombre,
-        carpeta: "",
+        equipo: Equipo { base_regulatoria: true, ..equipo(nombre, carpeta) },
         anillos: Anillos {
             tcl: (0x690, 0x2000),
             tcl_orden: (0x798, 0x2018),
@@ -183,9 +204,6 @@ const fn wcn6855(nombre: &'static str) -> Chip {
             edad: 0x5bc,
             fragmentos: 0x630,
         },
-        ce: motores_desde(0x01b8_0000),
-        motores: MOTORES,
-        perfil: Perfil::Portatil,
         rbm_rx: 4,
         descriptor: Descriptor {
             largo: 392,
@@ -196,27 +214,38 @@ const fn wcn6855(nombre: &'static str) -> Chip {
             cifrado_vale: (188, 0x200),
             cifrado: (172, 0x3c),
         },
-        instancia: 0x01,
-        modo_memoria: 0,
-        plataforma: 0x1e,
-        direccion_bdf: 0x4b0c_0000,
-        largo_placa: 256 * 1024,
-        mhi: (128, 64, 2000),
         phy_reloj: 0,
         phy_deteccion: 0,
-        ventanas_fijas: false,
         mac_propios: true,
-        un_radio: true,
-        reposo: true,
-        base_regulatoria: true,
         busqueda_por_indice: false,
-        creditos: true,
     }
 }
 
+pub static CHIP_WCN6855_20: Chip = wcn6855("WCN6855 hw2.0", "ath11k/WCN6855/hw2.0");
+pub static CHIP_WCN6855_21: Chip = wcn6855("WCN6855 hw2.1", "ath11k/WCN6855/hw2.1");
+/// Los mismos WCN6855 hw2.1 con su propio firmware.
+pub static CHIP_QCA2066: Chip = wcn6855("QCA2066 hw2.1", "ath11k/QCA2066/hw2.1");
+pub static CHIP_QCA6698AQ: Chip = wcn6855("QCA6698AQ hw2.1", "ath11k/QCA6698AQ/hw2.1");
+
 pub static CHIP_QCN9074: Chip = Chip {
-    nombre: "QCN9074 hw1.0",
-    carpeta: "ath11k/QCN9074/hw1.0",
+    equipo: Equipo {
+        perfil: Perfil::Punto,
+        motores: &MOTORES_9074,
+        instancia: 0x07,
+        modo_memoria: 2,
+        plataforma: 0x10,
+        direccion_bdf: 0,
+        ini: false,
+        servicios: SERVICIOS_PUNTO,
+        mhi: (30, 32, 10000),
+        ventanas_fijas: true,
+        un_radio: false,
+        dos_bandas: false,
+        reposo: false,
+        pais_actual: false,
+        creditos: false,
+        ..equipo("QCN9074 hw1.0", "ath11k/QCN9074/hw1.0")
+    },
     anillos: Anillos {
         tcl: (0x4f0, 0x2000),
         tcl_orden: (0x5f8, 0x2018),
@@ -233,9 +262,6 @@ pub static CHIP_QCN9074: Chip = Chip {
         edad: 0x564,
         fragmentos: 0,
     },
-    ce: motores_desde(0x01b8_0000),
-    motores: [(16, 0), (0, 512), (0, 32), (32, 0), (512, 0), (0, 512)],
-    perfil: Perfil::Punto,
     rbm_rx: 6,
     descriptor: Descriptor {
         largo: 384,
@@ -247,21 +273,10 @@ pub static CHIP_QCN9074: Chip = Chip {
         cifrado_vale: (180, 0x200),
         cifrado: (164, 0x3c),
     },
-    instancia: 0x07,
-    modo_memoria: 2,
-    plataforma: 0x10,
-    direccion_bdf: 0,
-    largo_placa: 256 * 1024,
-    mhi: (30, 32, 10000),
     phy_reloj: 0x01e0_e0a8,
     phy_deteccion: 0x01e0_f45c,
-    ventanas_fijas: true,
     mac_propios: false,
-    un_radio: false,
-    reposo: false,
-    base_regulatoria: false,
     busqueda_por_indice: true,
-    creditos: false,
 };
 
 /// Lo que el firmware espera de sus motores de copia: `(motor, sentido,

@@ -16,6 +16,8 @@ pub mod wlfw;
 pub mod wmi;
 pub mod mac;
 pub mod mhi;
+pub mod pcie;
 pub mod qmi;
 pub mod qrtr;
+pub mod radio_srng;
 pub mod srng;

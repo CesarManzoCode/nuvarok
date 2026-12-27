@@ -1,6 +1,9 @@
-//! ath11k como radio de la familia `wifi`: el arranque del firmware (MHI, QMI,
-//! motores de copia, HTC, WMI y los anillos HTT), las órdenes y lo que llega.
+//! Los chips con anillos SRNG (ath11k y ath12k) como radio de la familia
+//! `wifi`: el arranque del firmware (MHI, QMI, motores de copia, HTC, WMI y los
+//! anillos HTT), las órdenes y lo que llega. Cada módulo pone los datos de sus
+//! chips (`Equipo`), su encendido (`Hardware`) y su camino de datos (`Datos`).
 
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -15,23 +18,140 @@ use controlador::familias::wifi::{
 use controlador::modulo::Diario;
 use controlador::pci::{Coherente, Dma, Vectores, dma};
 use controlador::{Causa, Con, Fallo, Firmware, espera};
-use qualcomm_wifi::archivos;
-use qualcomm_wifi::ce_srng::{Forma as FormaCe, Tubo};
-use qualcomm_wifi::htc::{Htc, SERVICIO_HTT, SERVICIO_WMI_CONTROL};
-use qualcomm_wifi::htt;
-use qualcomm_wifi::le::{Armado, o16, o32};
-use qualcomm_wifi::mac::{Asociacion, Instalacion, Radio, Suceso};
-use qualcomm_wifi::mhi::{Forma as FormaMhi, Mhi};
-use qualcomm_wifi::srng::{Punteros, Ventana};
-use qualcomm_wifi::wlfw::{Forma as FormaWlfw, Wlfw};
-use qualcomm_wifi::wmi::{
+use crate::archivos;
+use crate::ce_srng::{Forma as FormaCe, RegistrosCe, Tubo};
+use crate::htc::{Htc, SERVICIO_HTT, SERVICIO_WMI_CONTROL};
+use crate::htt;
+use crate::le::{Armado, o16, o32};
+use crate::mac::{Asociacion, Instalacion, Radio, Suceso};
+use crate::mhi::{Forma as FormaMhi, Mhi};
+use crate::pcie;
+use crate::srng::{Punteros, Ventana};
+use crate::wlfw::{Forma as FormaWlfw, Wlfw};
+use crate::wmi::{
     self, Arranque, Asociado, Aviso, Basico, Busqueda, CanalFw, Extendido, Generacion, Orden, Perfil, PorBanda, Recursos, Reparto, Sabe,
     canal_bandera, modo as modo_fisico, par_bandera, servicio, tasa_bandera,
 };
 
-use crate::chip::{Chip, MOTORES_FW, SERVICIOS_PORTATIL, SERVICIOS_PUNTO};
-use crate::dp::{Dp, Rumbo};
-use crate::pci;
+/// Lo que distingue a un chip.
+pub struct Equipo {
+    pub nombre: &'static str,
+    pub carpeta: &'static str,
+    /// Las marcas de `firmware-2.bin` y de `board-2.bin`.
+    pub marca_firmware: &'static str,
+    pub marca_placa: &'static str,
+    pub generacion: Generacion,
+    pub perfil: Perfil,
+    /// Motores de copia del equipo y entradas `(salida, entrada)` de cada uno.
+    pub ce: &'static [RegistrosCe],
+    pub motores: &'static [(u32, u32)],
+    /// Motores por los que llega algo, los de WMI y HTT y los que no avisan.
+    pub ce_llegadas: &'static [usize],
+    pub ce_wmi: usize,
+    pub ce_htt: usize,
+    pub ce_sin_aviso: &'static [usize],
+    /// Lo que se le dice al firmware por QMI.
+    pub instancia: u32,
+    pub modo_memoria: u8,
+    pub plataforma: u8,
+    pub funciones: u64,
+    pub direccion_bdf: u64,
+    pub largo_placa: usize,
+    pub aviso_listo: &'static [u16],
+    pub ini: bool,
+    pub motores_fw: &'static [[u32; 5]],
+    pub servicios: &'static [[u32; 3]],
+    pub preguntar_phy: bool,
+    /// Canales, elementos y plazo del MHI.
+    pub mhi: (u32, usize, u32),
+    pub ventanas_fijas: bool,
+    /// Una sola radio para todas las bandas.
+    pub un_radio: bool,
+    /// Sus dos MAC trabajan a la vez, una en cada banda.
+    pub dos_bandas: bool,
+    /// El firmware lleva el ahorro completo del chip en reposo.
+    pub reposo: bool,
+    /// El firmware busca la base regulatoria.
+    pub base_regulatoria: bool,
+    /// El país se cambia en marcha (si no, solo se dice al principio).
+    pub pais_actual: bool,
+    /// El firmware usa créditos en el extremo de WMI.
+    pub creditos: bool,
+}
+
+/// Lo que cada módulo sabe de sus chips.
+pub trait Hardware: Sync {
+    fn equipo(&'static self) -> &'static Equipo;
+    /// Reinicio global; `encender` además prepara el enlace.
+    fn reiniciar(&self, v: &mut Ventana, encender: bool) -> Result<(), Fallo>;
+    /// El camino de datos, con sus anillos ya puestos.
+    fn datos(&'static self, dma: &Dma, v: &mut Ventana, p: &Punteros, msi: (u64, u32)) -> Result<Box<dyn Datos>, Fallo>;
+}
+
+/// A quién va una trama que se envía.
+#[derive(Clone, Copy, Default)]
+pub struct Destino {
+    pub vdev: u8,
+    pub radio: u32,
+    /// La interfaz es una estación: todo va por su punto de acceso, cuyos datos
+    /// de búsqueda siguen.
+    pub estacion: bool,
+    pub indice: u16,
+    pub marca: u16,
+}
+
+#[derive(Default, Clone, Copy)]
+pub struct Cuentas {
+    pub rx_tramas: u64,
+    pub rx_bytes: u64,
+    pub rx_errores: u64,
+    pub rx_fragmentos: u64,
+    pub tx_tramas: u64,
+    pub tx_bytes: u64,
+    pub tx_sin_acuse: u64,
+}
+
+/// El camino de datos de una generación de chips.
+pub trait Datos: Send {
+    /// Los mensajes HTT con que se le presentan sus anillos al firmware.
+    fn mensajes_htt(&self, p: &Punteros, msi: (u64, u32)) -> Vec<Vec<u8>>;
+    /// Un vdev nuevo, o que se va (`None`).
+    fn vdev(&mut self, _v: &mut Ventana, _vdev: u8, _modo: Option<Modo>) {}
+    fn lugar(&self, p: &Punteros) -> bool;
+    /// Manda una trama «native wifi»; `false` si no hay lugar.
+    fn enviar(&mut self, v: &mut Ventana, p: &Punteros, trama: &[u8], tid: u8, destino: &Destino, marca: u32) -> bool;
+    /// Vacía los anillos de llegada; `mhz` es el canal actual.
+    fn atender(&mut self, v: &mut Ventana, p: &Punteros, mhz: u16, a: &mut Vec<Suceso>);
+    /// Las colas de reordenamiento de un par nuevo: (TID, dirección).
+    #[allow(clippy::too_many_arguments)]
+    fn crear_colas(
+        &mut self,
+        dma: &Dma,
+        v: &mut Ventana,
+        p: &Punteros,
+        vdev: u8,
+        mac: Mac,
+        par: u16,
+        diario: &mut Diario,
+    ) -> Result<Vec<(u8, u64)>, Fallo>;
+    /// Cambia la ventana de un TID y devuelve la dirección de su cola.
+    #[allow(clippy::too_many_arguments)]
+    fn ventana(
+        &mut self,
+        v: &mut Ventana,
+        p: &Punteros,
+        vdev: u8,
+        mac: Mac,
+        tid: u8,
+        ventana: u16,
+        secuencia: Option<u16>,
+    ) -> Result<u64, Fallo>;
+    /// Que se compruebe (o no) el número de paquete de lo dirigido.
+    fn numerar(&mut self, v: &mut Ventana, p: &Punteros, vdev: u8, mac: Mac, si: bool) -> Result<(), Fallo>;
+    fn borrar_colas(&mut self, v: &mut Ventana, p: &Punteros, vdev: u8, mac: Mac);
+    fn estado(&self, p: &Punteros) -> String;
+    fn cuentas(&self) -> Cuentas;
+}
 
 const PLAZO_US: u64 = 5_000_000;
 const PLAZO_ORDEN_US: u64 = 3_000_000;
@@ -41,11 +161,8 @@ const GESTIONES: usize = 16;
 const BUFFER_GESTION: usize = 2048;
 const MAX_BALIZA: usize = 1800;
 const CANALES_POR_ORDEN: usize = 40;
-/// Motores de copia: control HTC, WMI y HTT de salida, y los de llegada.
+/// El motor por el que sale el control del HTC.
 const CE_CONTROL: usize = 0;
-const CE_WMI: usize = 3;
-const CE_HTT: usize = 4;
-const CE_LLEGADAS: [usize; 3] = [1, 2, 5];
 /// Parámetros de la radio.
 mod de_radio {
     pub const CADENAS_TX: u32 = 0x1;
@@ -114,12 +231,13 @@ struct Esperado {
     borrado: Option<Mac>,
 }
 
-pub struct Ath11k {
+pub struct RadioSrng {
     aparato: Aparato,
     dma: Dma,
     v: Ventana,
     punteros: Punteros,
-    chip: &'static Chip,
+    hw: &'static dyn Hardware,
+    eq: &'static Equipo,
     firmware: Firmware,
     identidad: (u16, u16, u16, u16),
     diario: Diario,
@@ -134,7 +252,7 @@ pub struct Ath11k {
     htc: Htc,
     extremo_wmi: u8,
     extremo_htt: u8,
-    dp: Option<Dp>,
+    dp: Option<Box<dyn Datos>>,
     sabe: Sabe,
     basico: Basico,
     /// El identificador de la radio en las órdenes.
@@ -189,27 +307,28 @@ fn uapsd_firmware(uapsd: u8) -> u32 {
     m
 }
 
-impl Ath11k {
+impl RadioSrng {
     #[allow(clippy::too_many_arguments)]
     pub fn nuevo(
         aparato: Aparato,
         v: Ventana,
-        chip: &'static Chip,
+        hw: &'static dyn Hardware,
         vectores: Vectores,
         firmware: Firmware,
         identidad: (u16, u16, u16, u16),
         diario: Diario,
-    ) -> Result<Ath11k, Fallo> {
-        let msi = pci::aviso_msi(&aparato)?;
+    ) -> Result<RadioSrng, Fallo> {
+        let msi = pcie::aviso_msi(&aparato)?;
         // El firmware y los anillos viven en los primeros 4 GiB.
         let dma = Dma::nuevo(&aparato, 32)?;
         let punteros = Punteros::nuevos(&dma)?;
-        let mut a = Ath11k {
+        let mut a = RadioSrng {
             aparato,
             dma,
             v,
             punteros,
-            chip,
+            hw,
+            eq: hw.equipo(),
             firmware,
             identidad,
             diario,
@@ -276,13 +395,13 @@ impl Ath11k {
 
     /// Un archivo de la carpeta del chip.
     fn archivo(&self, nombre: &str) -> Result<Vec<u8>, Fallo> {
-        self.firmware.leer(&format!("{}/{}", self.chip.carpeta, nombre))
+        self.firmware.leer(&format!("{}/{}", self.eq.carpeta, nombre))
     }
 
     /// La imagen principal y la del M3, de `firmware-2.bin` o sueltas.
     fn imagenes(&mut self) -> Result<(Vec<u8>, Vec<u8>), Fallo> {
         if let Ok(d) = self.archivo("firmware-2.bin") {
-            let f = archivos::de_firmware2(&d, "QCOM-ATH11K-FW")?;
+            let f = archivos::de_firmware2(&d, self.eq.marca_firmware)?;
             if let (Some(amss), Some(m3)) = (f.amss, f.m3) {
                 self.diario.anotar("firmware de firmware-2.bin");
                 return Ok((amss.to_vec(), m3.to_vec()));
@@ -296,8 +415,9 @@ impl Ath11k {
     fn de_placa(&mut self, tipo: u32, suelto: &str) -> Result<Vec<u8>, Fallo> {
         let o = &self.wlfw.objetivo;
         let nombres = archivos::nombres_de_placa("pci", self.identidad, o.chip_id, o.placa_id);
+        let marca = self.eq.marca_placa;
         let de_conjunto = self.archivo("board-2.bin").and_then(|d| {
-            let (nombre, dato) = archivos::de_board2(&d, "QCA-ATH11K-BOARD", tipo, &nombres)?;
+            let (nombre, dato) = archivos::de_board2(&d, marca, tipo, &nombres)?;
             Ok((nombre, dato.to_vec()))
         });
         match de_conjunto {
@@ -318,20 +438,20 @@ impl Ath11k {
     fn arrancar_de_verdad(&mut self) -> Result<(), Fallo> {
         let (amss, m3) = self.imagenes()?;
         self.punteros.poner_cero();
-        pci::reiniciar(&mut self.v, self.chip, true)?;
-        pci::sin_ahorro(&self.aparato)?;
+        self.hw.reiniciar(&mut self.v, true)?;
+        pcie::sin_ahorro(&self.aparato)?;
         self.aparato.bus_maestro(true).con("bus maestro")?;
-        let (canales_max, elementos, espera_ms) = self.chip.mhi;
+        let (canales_max, elementos, espera_ms) = self.eq.mhi;
         let mut mhi = Mhi::nuevo(&self.dma, FormaMhi { canales_max, elementos, espera_ms })?;
         let encendido = mhi.encender(&mut self.v, &self.dma, &amss);
         self.mhi = Some(mhi);
         encendido?;
-        if self.chip.ventanas_fijas {
+        if self.eq.ventanas_fijas {
             self.v.con_ventanas_fijas();
         }
         self.cargar(&m3)?;
         self.motores()?;
-        self.dp = Some(Dp::nuevo(&self.dma, &mut self.v, &self.punteros, self.chip, self.msi)?);
+        self.dp = Some(self.hw.datos(&self.dma, &mut self.v, &self.punteros, self.msi)?);
         self.conectar_servicios()?;
         self.iniciar_wmi()?;
         self.iniciar_htt()?;
@@ -342,21 +462,20 @@ impl Ath11k {
 
     /// Lo que se le da al firmware por QMI hasta ponerlo en marcha.
     fn cargar(&mut self, m3: &[u8]) -> Result<(), Fallo> {
-        let chip = self.chip;
-        let portatil = chip.perfil == Perfil::Portatil;
+        let eq = self.eq;
         let forma = FormaWlfw {
-            instancia: chip.instancia,
-            aviso_listo: &[0x21, 0x38],
-            modo_memoria: chip.modo_memoria,
+            instancia: eq.instancia,
+            aviso_listo: eq.aviso_listo,
+            modo_memoria: eq.modo_memoria,
             con_m3: true,
-            plataforma: chip.plataforma,
-            funciones: 0,
-            direccion_bdf: chip.direccion_bdf,
-            largo_placa: chip.largo_placa,
-            ini: portatil,
-            motores: MOTORES_FW,
-            servicios: if portatil { SERVICIOS_PORTATIL } else { SERVICIOS_PUNTO },
-            preguntar_phy: false,
+            plataforma: eq.plataforma,
+            funciones: eq.funciones,
+            direccion_bdf: eq.direccion_bdf,
+            largo_placa: eq.largo_placa,
+            ini: eq.ini,
+            motores: eq.motores_fw,
+            servicios: eq.servicios,
+            preguntar_phy: eq.preguntar_phy,
         };
         let Some(mut mhi) = self.mhi.take() else { return Err(Fallo::protocolo("sin MHI")) };
         let r = self.cargar_con(&mut mhi, m3, &forma);
@@ -366,14 +485,14 @@ impl Ath11k {
 
     fn cargar_con(&mut self, mhi: &mut Mhi, m3: &[u8], forma: &FormaWlfw<'_>) -> Result<(), Fallo> {
         self.wlfw.conectar(mhi, &mut self.v, &self.dma, forma, &mut self.diario)?;
-        if self.chip.base_regulatoria {
+        if self.eq.base_regulatoria {
             match self.de_placa(1, "regdb.bin") {
                 Ok(d) => self.wlfw.bajar_placa(mhi, &mut self.v, &d, 4)?,
                 Err(f) => self.diario.avisar(format!("sin base regulatoria: {}", f)),
             }
         }
         let mut placa = self.de_placa(0, "board.bin")?;
-        placa.truncate(self.chip.largo_placa);
+        placa.truncate(self.eq.largo_placa);
         if placa.starts_with(b"\x7fELF") {
             self.wlfw.bajar_placa(mhi, &mut self.v, &placa, 1)?;
         } else {
@@ -383,7 +502,7 @@ impl Ath11k {
                 self.wlfw.bajar_placa(mhi, &mut self.v, &[0; 64], 3)?;
             } else {
                 let mut cal = self.archivo("caldata.bin")?;
-                cal.truncate(self.chip.largo_placa);
+                cal.truncate(self.eq.largo_placa);
                 self.wlfw.bajar_placa(mhi, &mut self.v, &cal, 2)?;
             }
         }
@@ -396,8 +515,8 @@ impl Ath11k {
     /// Los motores de copia del equipo.
     fn motores(&mut self) -> Result<(), Fallo> {
         self.tubos.clear();
-        for (i, (&registros, &(salidas, entradas))) in self.chip.ce.iter().zip(&self.chip.motores).enumerate() {
-            let forma = FormaCe { numero: i as u8, registros, salidas, entradas, sin_aviso: i == CE_HTT };
+        for (i, (&registros, &(salidas, entradas))) in self.eq.ce.iter().zip(self.eq.motores).enumerate() {
+            let forma = FormaCe { numero: i as u8, registros, salidas, entradas, sin_aviso: self.eq.ce_sin_aviso.contains(&i) };
             self.tubos.push(Tubo::nuevo(&self.dma, &mut self.v, &self.punteros, &forma, Some(self.msi))?);
         }
         Ok(())
@@ -426,9 +545,9 @@ impl Ath11k {
         self.esperado = Esperado::default();
         let listo = self.control("el «listo» del HTC")?;
         self.htc.leer_listo(&listo)?;
-        let creditos = if self.chip.creditos { self.htc.listo.creditos } else { 0 };
+        let creditos = if self.eq.creditos { self.htc.listo.creditos } else { 0 };
         self.extremo_htt = self.conectar(SERVICIO_HTT, 0, true)?;
-        self.extremo_wmi = self.conectar(SERVICIO_WMI_CONTROL, creditos, !self.chip.creditos)?;
+        self.extremo_wmi = self.conectar(SERVICIO_WMI_CONTROL, creditos, !self.eq.creditos)?;
         let m = self.htc.completar(true, 0)?;
         self.enviar_por(CE_CONTROL, &m, 0)
     }
@@ -443,7 +562,7 @@ impl Ath11k {
         self.basico = self.esperado.basico.take().unwrap_or_default();
         let extendido = self.esperado.extendido.take().unwrap_or_default();
         let reparto = self.elegir_radios(&extendido)?;
-        let recursos = Recursos::de(self.chip.perfil, Generacion::He, u32::from(self.cadenas_tx.max(self.cadenas_rx)));
+        let recursos = Recursos::de(self.eq.perfil, self.eq.generacion, u32::from(self.cadenas_tx.max(self.cadenas_rx)));
         self.esperado.listo = None;
         self.orden(wmi::iniciar(&recursos, reparto.as_ref()))?;
         if !espera::hasta(PLAZO_US, || {
@@ -457,8 +576,7 @@ impl Ath11k {
             return Err(Fallo::protocolo(format!("el firmware rechazó la configuración (estado {:#x})", estado)));
         }
         self.mac = mac;
-        // Los de una sola radio con dos MAC ponen las dos bandas a la vez.
-        if self.chip.un_radio {
+        if self.eq.dos_bandas {
             self.orden(wmi::modo_de_radio(1))?;
         }
         Ok(())
@@ -476,7 +594,7 @@ impl Ath11k {
         let mut radio = None;
         for r in x.radios.iter().filter(|r| r.modo == modo && r.phy < 32 && mapa & (1 << r.phy) != 0) {
             // Con varias radios separadas se usa la primera.
-            if !self.chip.un_radio && radio.is_some() {
+            if !self.eq.un_radio && radio.is_some() {
                 continue;
             }
             radio = Some(r.radio);
@@ -500,8 +618,8 @@ impl Ath11k {
         let cadenas = |mascara: u32| (if mascara == 0 { todas } else { mascara }).count_ones().min(8) as u8;
         self.cadenas_tx = cadenas(banda.cadenas_tx);
         self.cadenas_rx = cadenas(banda.cadenas_rx);
-        self.radio = if self.chip.un_radio { 0 } else { radio };
-        if self.chip.un_radio {
+        self.radio = if self.eq.un_radio { 0 } else { radio };
+        if self.eq.un_radio {
             return Ok(None);
         }
         let desde = if self.dos.is_some() { self.rango_2g.0 } else { self.rango_5g.0 };
@@ -520,12 +638,13 @@ impl Ath11k {
         }
         let (mayor, menor) = self.esperado.version.take().unwrap_or_default();
         self.diario.anotar(format!("HTT {}.{}", mayor, menor));
+        // La versión mayor que hablan los 802.11ax y 802.11be.
         if mayor != 3 {
             return Err(Fallo::no_soportado(&format!("el HTT {}.{} del firmware", mayor, menor)));
         }
         let Some(dp) = &self.dp else { return Err(Fallo::protocolo("sin camino de datos")) };
-        for a in dp.anillos_fw(&self.punteros, self.chip, self.msi) {
-            self.mensaje_htt(&htt::anillo(&a))?;
+        for m in dp.mensajes_htt(&self.punteros, self.msi) {
+            self.mensaje_htt(&m)?;
         }
         Ok(())
     }
@@ -541,7 +660,7 @@ impl Ath11k {
         for (que, valor) in ajustes {
             self.orden(wmi::ajuste_radio(self.radio, que, valor))?;
         }
-        if self.chip.reposo {
+        if self.eq.reposo {
             self.orden(wmi::ajuste_radio(self.radio, de_radio::REPOSO, 1))?;
         }
         self.orden(wmi::ajuste_radio(self.radio, de_radio::CADENAS_TX, (1 << self.cadenas_tx) - 1))?;
@@ -551,7 +670,7 @@ impl Ath11k {
     fn detener(&mut self) -> Result<(), Fallo> {
         self.corriendo = false;
         if let Some(mhi) = &mut self.mhi {
-            pci::despertar(&mut self.v);
+            pcie::despertar(&mut self.v);
             if self.en_marcha
                 && !mhi.caido()
                 && let Err(f) = self.wlfw.apagar(mhi, &mut self.v)
@@ -562,7 +681,7 @@ impl Ath11k {
         }
         // El reinicio global corta toda escritura del chip: después se puede
         // devolver su memoria.
-        let r = pci::reiniciar(&mut self.v, self.chip, false);
+        let r = self.hw.reiniciar(&mut self.v, false);
         let r = r.and(self.aparato.bus_maestro(false).con("apagar el bus maestro"));
         self.en_marcha = false;
         self.mhi = None;
@@ -619,14 +738,14 @@ impl Ath11k {
 
     fn mensaje_htt(&mut self, m: &[u8]) -> Result<(), Fallo> {
         let paquete = self.htc.armar(self.extremo_htt, m, true)?;
-        self.enviar_por(CE_HTT, &paquete, u16::from(self.extremo_htt))
+        self.enviar_por(self.eq.ce_htt, &paquete, u16::from(self.extremo_htt))
     }
 
     /// Manda una orden WMI, esperando créditos si no hay.
     fn orden(&mut self, o: Orden) -> Result<(), Fallo> {
         let mut m = Armado::default();
         m.u32(o.id).bytes(&o.datos);
-        let sin_creditos = !self.chip.creditos;
+        let sin_creditos = !self.eq.creditos;
         let mut paquete = None;
         let mut fallo = None;
         espera::hasta(PLAZO_ORDEN_US, || match self.htc.armar(self.extremo_wmi, &m.0, sin_creditos) {
@@ -649,7 +768,7 @@ impl Ath11k {
         let Some(paquete) = paquete else {
             return Err(Fallo::plazo(&format!("créditos para la orden WMI {:#x}", o.id)));
         };
-        self.enviar_por(CE_WMI, &paquete, u16::from(self.extremo_wmi)).map_err(|e| e.en(&format!("orden WMI {:#x}", o.id)))
+        self.enviar_por(self.eq.ce_wmi, &paquete, u16::from(self.extremo_wmi)).map_err(|e| e.en(&format!("orden WMI {:#x}", o.id)))
     }
 
     // --- Lo que llega -----------------------------------------------------------------------------
@@ -657,7 +776,7 @@ impl Ath11k {
     /// Recoge todo lo que haya llegado.
     fn bombear(&mut self) {
         let mut llegados = Vec::new();
-        for ce in CE_LLEGADAS {
+        for &ce in self.eq.ce_llegadas {
             if let Some(t) = self.tubos.get_mut(ce) {
                 llegados.append(&mut t.recibir(&mut self.v, &self.punteros, 64));
             }
@@ -682,7 +801,7 @@ impl Ath11k {
         }
         let mhz = self.vdevs.iter().map(|v| v.canal.primario).find(|&m| m != 0).unwrap_or(0);
         if let Some(dp) = &mut self.dp {
-            dp.atender(&mut self.v, &self.punteros, self.chip, mhz, &mut self.cola);
+            dp.atender(&mut self.v, &self.punteros, mhz, &mut self.cola);
         }
     }
 
@@ -856,7 +975,7 @@ impl Ath11k {
             return Err(Fallo::nuevo(Causa::Argumento, "la región no deja ningún canal"));
         }
         if self.pais != *b"00" {
-            let o = if self.chip.perfil == Perfil::Portatil {
+            let o = if self.eq.pais_actual {
                 wmi::pais_actual(self.radio, self.pais)
             } else {
                 wmi::pais_inicial(self.radio, self.pais)
@@ -1030,20 +1149,16 @@ impl Ath11k {
 
     // --- Pares ------------------------------------------------------------------------------------
 
-    /// Con qué se dirige el envío de una interfaz.
-    fn rumbo(&self, vdev: u8) -> Rumbo {
-        // Metadatos del vdev: su número y el de la radio.
-        let metadatos = 1 | u16::from(vdev) << 2 | ((self.radio & 3) as u16) << 10;
-        let v = self.vdevs.get(usize::from(vdev));
-        match v {
-            Some(v) if v.modo == Modo::Estacion => {
-                let punto = self.pares.iter().find(|p| p.vdev == vdev && p.mac == v.bssid);
-                let (indice, marca) = punto.map_or((0, 0), |p| (p.par_hw, p.marca));
-                let (direccion, tipo_busqueda) = if self.chip.busqueda_por_indice { (1, 1) } else { (2, 0) };
-                Rumbo { metadatos, direccion, tipo_busqueda, indice, marca }
+    /// A dónde van las tramas que envía una interfaz.
+    fn destino(&self, vdev: u8) -> Destino {
+        let mut d = Destino { vdev, radio: self.radio, ..Destino::default() };
+        if let Some(v) = self.vdevs.get(usize::from(vdev)).filter(|v| v.modo == Modo::Estacion) {
+            d.estacion = true;
+            if let Some(p) = self.pares.iter().find(|p| p.vdev == vdev && p.mac == v.bssid) {
+                (d.indice, d.marca) = (p.par_hw, p.marca);
             }
-            _ => Rumbo { metadatos, direccion: 1, tipo_busqueda: 0, indice: 0, marca: 0 },
         }
+        d
     }
 
     fn peticion_asociacion(&self, a: &Asociacion<'_>) -> Result<Asociado, Fallo> {
@@ -1232,12 +1347,12 @@ impl Ath11k {
     }
 }
 
-impl Radio for Ath11k {
+impl Radio for RadioSrng {
     fn describir(&self) -> String {
         let o = &self.wlfw.objetivo;
         format!(
             "{} por PCIe, firmware {}, placa {:#x}, {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
-            self.chip.nombre,
+            self.eq.nombre,
             if o.fw_texto.is_empty() { o.fw_version.to_string() } else { o.fw_texto.clone() },
             o.placa_id,
             self.mac[0],
@@ -1250,7 +1365,7 @@ impl Radio for Ath11k {
     }
 
     fn chip(&self) -> String {
-        String::from(self.chip.nombre)
+        String::from(self.eq.nombre)
     }
 
     fn diario(&self) -> Vec<String> {
@@ -1272,7 +1387,7 @@ impl Radio for Ath11k {
                 bandas.push(c);
             }
         }
-        let pares = if self.chip.perfil == Perfil::Portatil { 14 } else { 126 };
+        let pares = if self.eq.perfil == Perfil::Portatil { 14 } else { 126 };
         Capacidades {
             reparto: RepartoFamilia::Equipo,
             descarga: descarga::BUSQUEDA | descarga::TASA | descarga::NUMERA | descarga::REORDENA | descarga::AHORRO | descarga::DUPLICADAS,
@@ -1305,7 +1420,7 @@ impl Radio for Ath11k {
         let mut c = self.cuentas.clone();
         let mut otros = alloc::vec![(String::from("caídas del firmware"), u64::from(self.caidas))];
         if let Some(dp) = &self.dp {
-            let d = &dp.cuentas;
+            let d = dp.cuentas();
             c.rx_tramas += d.rx_tramas;
             c.rx_bytes += d.rx_bytes;
             c.rx_errores += d.rx_errores;
@@ -1367,11 +1482,14 @@ impl Radio for Ath11k {
         let tipo = match modo {
             Modo::Estacion => TIPO_ESTACION,
             Modo::PuntoAcceso => TIPO_AP,
-            Modo::Monitor => return Err(Fallo::no_soportado("el modo monitor en ath11k")),
+            Modo::Monitor => return Err(Fallo::no_soportado("el modo monitor en este chip")),
         };
         let v = u32::from(vdev);
         let flujos = (u32::from(self.cadenas_tx), u32::from(self.cadenas_rx));
-        self.orden(wmi::vdev_crear(Generacion::He, v, tipo, mac, self.radio, flujos))?;
+        self.orden(wmi::vdev_crear(self.eq.generacion, v, tipo, mac, self.radio, flujos))?;
+        if let Some(dp) = &mut self.dp {
+            dp.vdev(&mut self.v, vdev, Some(modo));
+        }
         if let Some(x) = self.vdevs.get_mut(usize::from(vdev)) {
             *x = Vdev { usado: true, modo, mac, ..Vdev::default() };
         }
@@ -1404,6 +1522,9 @@ impl Radio for Ath11k {
         if let Some(v) = self.vdevs.get_mut(usize::from(vdev)) {
             *v = Vdev::default();
         }
+        if let Some(dp) = &mut self.dp {
+            dp.vdev(&mut self.v, vdev, None);
+        }
         self.orden(wmi::vdev_borrar(u32::from(vdev)))
     }
 
@@ -1415,7 +1536,7 @@ impl Radio for Ath11k {
             v.bssid = enlace.bssid;
         }
         let o = wmi::vdev_arrancar(
-            Generacion::He,
+            self.eq.generacion,
             &Arranque {
                 vdev: u32::from(vdev),
                 canal: f,
@@ -1490,7 +1611,7 @@ impl Radio for Ath11k {
     fn crear_par(&mut self, vdev: u8, mac: Mac) -> Result<(), Fallo> {
         self.pares.retain(|p| !(p.vdev == vdev && p.mac == mac));
         self.pares.push(Par { vdev, mac, id: None, marca: 0, par_hw: 0 });
-        self.orden(wmi::par_crear(Generacion::He, u32::from(vdev), mac, 0))?;
+        self.orden(wmi::par_crear(self.eq.generacion, u32::from(vdev), mac, 0))?;
         if !espera::hasta(PLAZO_ORDEN_US, || {
             self.bombear();
             self.pares.iter().any(|p| p.vdev == vdev && p.mac == mac && p.id.is_some())
@@ -1499,8 +1620,9 @@ impl Radio for Ath11k {
             return Err(Fallo::plazo("el alta del par en el firmware"));
         }
         self.orden(wmi::par_ajuste(u32::from(vdev), mac, PAR_REPARTO, REPARTO_POR_DISPERSION))?;
+        let par = self.pares.iter().find(|p| p.vdev == vdev && p.mac == mac).and_then(|p| p.id).unwrap_or(0);
         let Some(dp) = &mut self.dp else { return Err(Fallo::protocolo("sin camino de datos")) };
-        for (tid, cola) in dp.crear_colas(&self.dma, vdev, mac, &mut self.diario)? {
+        for (tid, cola) in dp.crear_colas(&self.dma, &mut self.v, &self.punteros, vdev, mac, par, &mut self.diario)? {
             self.orden(wmi::reordenar(u32::from(vdev), mac, u32::from(tid), cola, 1))?;
         }
         Ok(())
@@ -1524,7 +1646,7 @@ impl Radio for Ath11k {
 
     fn asociar_par(&mut self, a: &Asociacion<'_>) -> Result<(), Fallo> {
         let p = self.peticion_asociacion(a)?;
-        self.orden(wmi::par_asociar(Generacion::He, &p))
+        self.orden(wmi::par_asociar(self.eq.generacion, &p))
     }
 
     fn agregacion(&mut self, vdev: u8, mac: Mac, tid: u8, que: AccionBa) -> Result<u16, Fallo> {
@@ -1692,9 +1814,9 @@ impl Radio for Ath11k {
             return Err(ErrorTx::Medida);
         }
         // El cifrado lo decide el chip por la clave puesta al destino.
-        let rumbo = self.rumbo(vdev);
+        let destino = self.destino(vdev);
         let Some(dp) = &mut self.dp else { return Err(ErrorTx::Suspendido) };
-        if dp.enviar(&mut self.v, &self.punteros, trama, tid, &rumbo, marca) {
+        if dp.enviar(&mut self.v, &self.punteros, trama, tid, &destino, marca) {
             Ok(())
         } else {
             self.lleno = true;
@@ -1717,6 +1839,6 @@ impl Radio for Ath11k {
 
     fn reanudar(&mut self) -> Result<Reanudacion, Fallo> {
         // El firmware se perdió con la suspensión: se toma el aparato de nuevo.
-        Err(Fallo::nuevo(Causa::Suspendido, "ath11k arranca su firmware de nuevo"))
+        Err(Fallo::nuevo(Causa::Suspendido, "el firmware se arranca de nuevo"))
     }
 }

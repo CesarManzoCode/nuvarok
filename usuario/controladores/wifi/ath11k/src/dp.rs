@@ -3,15 +3,17 @@
 //! reordenamiento de cada par.
 
 use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use controlador::familias::wifi::{Mac, Trama, recibida};
 use controlador::modulo::Diario;
 use controlador::pci::{Coherente, Dma, dma};
 use controlador::{Causa, Fallo};
-use qualcomm_wifi::htt::{AnilloFw, Clase, Via};
+use qualcomm_wifi::htt::{self, AnilloFw, Clase, Via};
 use qualcomm_wifi::le::o32;
 use qualcomm_wifi::mac::Suceso;
+use qualcomm_wifi::radio_srng::{Cuentas, Datos, Destino};
 use qualcomm_wifi::srng::{Anillo, ENLACES_LIBRES, Pedido, Punteros, Sentido, Ventana};
 
 use crate::chip::{Chip, UMAC_REO, UMAC_TCL, UMAC_WBM};
@@ -83,29 +85,8 @@ struct Colas {
     par: Option<(u8, Mac)>,
 }
 
-/// Cómo busca el chip al destinatario de una interfaz.
-#[derive(Clone, Copy, Default)]
-pub struct Rumbo {
-    /// Con el número de vdev y de radio, para el firmware.
-    pub metadatos: u16,
-    pub direccion: u8,
-    pub tipo_busqueda: u8,
-    pub indice: u16,
-    pub marca: u16,
-}
-
-#[derive(Default, Clone, Copy)]
-pub struct Cuentas {
-    pub rx_tramas: u64,
-    pub rx_bytes: u64,
-    pub rx_errores: u64,
-    pub rx_fragmentos: u64,
-    pub tx_tramas: u64,
-    pub tx_bytes: u64,
-    pub tx_sin_acuse: u64,
-}
-
 pub struct Dp {
+    chip: &'static Chip,
     bancos: Vec<Coherente>,
     _enlaces: Anillo,
     devolver: Anillo,
@@ -133,7 +114,7 @@ pub struct Dp {
     lleno: bool,
     colas: Vec<Colas>,
     numero_orden: u16,
-    pub cuentas: Cuentas,
+    cuentas: Cuentas,
 }
 
 fn fallo_de_banco() -> Fallo {
@@ -141,7 +122,7 @@ fn fallo_de_banco() -> Fallo {
 }
 
 impl Dp {
-    pub fn nuevo(dma: &Dma, v: &mut Ventana, p: &Punteros, chip: &Chip, msi: (u64, u32)) -> Result<Dp, Fallo> {
+    pub fn nuevo(dma: &Dma, v: &mut Ventana, p: &Punteros, chip: &'static Chip, msi: (u64, u32)) -> Result<Dp, Fallo> {
         let r = &chip.anillos;
         // Los descriptores de enlace y el anillo que los ofrece.
         let n_bancos = (ENLACES as usize).div_ceil(ENLACES_POR_BANCO);
@@ -252,6 +233,7 @@ impl Dp {
             en_vuelo: alloc::vec![None; ENVIO],
             libres_tx: (0..ENVIO as u16).rev().collect(),
             lleno: false,
+            chip,
             colas: Vec::new(),
             numero_orden: 0,
             cuentas: Cuentas::default(),
@@ -261,7 +243,8 @@ impl Dp {
     }
 
     /// Los anillos que hay que presentarle al firmware.
-    pub fn anillos_fw(&self, p: &Punteros, chip: &Chip, msi: (u64, u32)) -> Vec<AnilloFw> {
+    fn anillos_fw(&self, p: &Punteros, msi: (u64, u32)) -> Vec<AnilloFw> {
+        let chip = self.chip;
         let uno = |a: &Anillo, mac: u8, clase: Clase, via: Via, aviso: bool| {
             let (cabeza, cola) = a.direcciones_lmac(p);
             AnilloFw {
@@ -325,12 +308,20 @@ impl Dp {
 
     // --- Envío ------------------------------------------------------------------------------------
 
-    pub fn lugar(&self, p: &Punteros) -> bool {
+    fn hay_sitio(&self, p: &Punteros) -> bool {
         !self.libres_tx.is_empty() && self.tcl.libres(p) > 0
     }
 
     /// Manda una trama «native wifi»; `false` si no hay lugar.
-    pub fn enviar(&mut self, v: &mut Ventana, p: &Punteros, trama: &[u8], tid: u8, rumbo: &Rumbo, marca: u32) -> bool {
+    fn mandar(&mut self, v: &mut Ventana, p: &Punteros, trama: &[u8], tid: u8, d_: &Destino, marca: u32) -> bool {
+        // Metadatos del vdev: su número y el de la radio.
+        let metadatos = 1 | u16::from(d_.vdev) << 2 | ((d_.radio & 3) as u16) << 10;
+        // Cómo busca el chip al destinatario: (dirección, tipo de búsqueda).
+        let (direccion, tipo_busqueda): (u32, u32) = match (d_.estacion, self.chip.busqueda_por_indice) {
+            (false, _) => (1, 0),
+            (true, true) => (1, 1),
+            (true, false) => (2, 0),
+        };
         if trama.len() > BUFFER {
             return false;
         }
@@ -356,13 +347,13 @@ impl Dp {
         self.tcl.escribir(d, 2, ((bus >> 32) as u32 & 0xff) | RBM_ENVIO << 8 | galleta << 11);
         // Encapsulado «native wifi».
         let info0 = 1 << 2
-            | u32::from(rumbo.tipo_busqueda & 3) << 12
-            | u32::from(rumbo.direccion & 3) << 14
-            | u32::from(rumbo.metadatos) << 16;
+            | tipo_busqueda << 12
+            | direccion << 14
+            | u32::from(metadatos) << 16;
         self.tcl.escribir(d, 3, info0);
         self.tcl.escribir(d, 4, trama.len() as u32);
         self.tcl.escribir(d, 5, 1 << 21 | u32::from(tid & 0xf) << 22);
-        self.tcl.escribir(d, 6, u32::from(rumbo.indice) << 6 | u32::from(rumbo.marca & 0xf) << 26);
+        self.tcl.escribir(d, 6, u32::from(d_.indice) << 6 | u32::from(d_.marca & 0xf) << 26);
         self.tcl.publicar(v, p);
         self.cuentas.tx_tramas += 1;
         self.cuentas.tx_bytes += trama.len() as u64;
@@ -394,7 +385,7 @@ impl Dp {
         }
         if hubo {
             self.hechos.publicar(v, p);
-            if self.lleno && self.lugar(p) {
+            if self.lleno && self.hay_sitio(p) {
                 self.lleno = false;
                 a.push(Suceso::HayLugar);
             }
@@ -601,7 +592,8 @@ impl Dp {
     }
 
     /// Vacía todos los anillos de llegada. `mhz` es el canal actual.
-    pub fn atender(&mut self, v: &mut Ventana, p: &Punteros, chip: &Chip, mhz: u16, a: &mut Vec<Suceso>) {
+    fn vaciar_llegadas(&mut self, v: &mut Ventana, p: &Punteros, mhz: u16, a: &mut Vec<Suceso>) {
+        let chip = self.chip;
         self.atender_envios(v, p, a);
         self.atender_recepcion(v, p, chip, mhz, a);
         self.atender_errores(v, p);
@@ -616,7 +608,7 @@ impl Dp {
 
     /// Pone las colas de un par nuevo, con ventana de una trama, y devuelve la
     /// dirección de cada TID para contársela al firmware.
-    pub fn crear_colas(&mut self, dma_: &Dma, vdev: u8, mac: Mac, diario: &mut Diario) -> Result<Vec<(u8, u64)>, Fallo> {
+    fn poner_colas(&mut self, dma_: &Dma, vdev: u8, mac: Mac, diario: &mut Diario) -> Result<Vec<(u8, u64)>, Fallo> {
         let k = match self.cola_de(vdev, mac).or_else(|| self.colas.iter().position(|c| c.par.is_none())) {
             Some(k) => k,
             None => {
@@ -662,7 +654,8 @@ impl Dp {
 
     /// Cambia la ventana de un TID (bloques de acuse) y devuelve la dirección de
     /// su cola. `secuencia` es la primera que se espera.
-    pub fn ventana(&mut self, v: &mut Ventana, p: &Punteros, vdev: u8, mac: Mac, tid: u8, ventana: u16, secuencia: Option<u16>) -> Result<u64, Fallo> {
+    #[allow(clippy::too_many_arguments)]
+    fn cambiar_ventana(&mut self, v: &mut Ventana, p: &Punteros, vdev: u8, mac: Mac, tid: u8, ventana: u16, secuencia: Option<u16>) -> Result<u64, Fallo> {
         let k = self.cola_de(vdev, mac).filter(|_| usize::from(tid) < 16);
         let k = k.ok_or_else(|| Fallo::nuevo(Causa::Argumento, "ese par no tiene colas de recepción"))?;
         let bus = self.colas[k].memoria.bus_en(usize::from(tid) * LARGO_COLA);
@@ -680,7 +673,7 @@ impl Dp {
 
     /// Comprobación del número de paquete de las tramas dirigidas, que hace el
     /// reordenador desde que se instala la clave.
-    pub fn numerar(&mut self, v: &mut Ventana, p: &Punteros, vdev: u8, mac: Mac, si: bool) -> Result<(), Fallo> {
+    fn comprobar_numeros(&mut self, v: &mut Ventana, p: &Punteros, vdev: u8, mac: Mac, si: bool) -> Result<(), Fallo> {
         let Some(k) = self.cola_de(vdev, mac) else { return Ok(()) };
         // PN, su tamaño, que vale, si se comprueba y SVLD.
         let cambia = 1 << 30 | 1 << 23 | 1 << 29 | 1 << 19 | 1 << 25;
@@ -694,7 +687,7 @@ impl Dp {
     }
 
     /// Invalida las colas de un par y las saca de la memoria del chip.
-    pub fn borrar_colas(&mut self, v: &mut Ventana, p: &Punteros, vdev: u8, mac: Mac) {
+    fn quitar_colas(&mut self, v: &mut Ventana, p: &Punteros, vdev: u8, mac: Mac) {
         let Some(k) = self.cola_de(vdev, mac) else { return };
         for tid in 0..TIDS {
             let bus = self.colas[k].memoria.bus_en(tid * LARGO_COLA);
@@ -716,13 +709,74 @@ impl Dp {
     }
 
     /// Los descriptores de enlace que el chip tiene sin usar, para el volcado.
-    pub fn estado(&self, p: &Punteros) -> alloc::string::String {
+    fn resumen(&self, p: &Punteros) -> String {
         format!(
             "envíos en vuelo {}, sitio para enviar {}, búferes de recepción fuera del chip {}",
             self.en_vuelo.iter().filter(|x| x.is_some()).count(),
             self.tcl.libres(p),
             self.libres_rx.len()
         )
+    }
+}
+
+impl Datos for Dp {
+    fn mensajes_htt(&self, p: &Punteros, msi: (u64, u32)) -> Vec<Vec<u8>> {
+        self.anillos_fw(p, msi).iter().map(htt::anillo).collect()
+    }
+
+    fn lugar(&self, p: &Punteros) -> bool {
+        self.hay_sitio(p)
+    }
+
+    fn enviar(&mut self, v: &mut Ventana, p: &Punteros, trama: &[u8], tid: u8, destino: &Destino, marca: u32) -> bool {
+        self.mandar(v, p, trama, tid, destino, marca)
+    }
+
+    fn atender(&mut self, v: &mut Ventana, p: &Punteros, mhz: u16, a: &mut Vec<Suceso>) {
+        self.vaciar_llegadas(v, p, mhz, a);
+    }
+
+    fn crear_colas(
+        &mut self,
+        dma_: &Dma,
+        _v: &mut Ventana,
+        _p: &Punteros,
+        vdev: u8,
+        mac: Mac,
+        _par: u16,
+        diario: &mut Diario,
+    ) -> Result<Vec<(u8, u64)>, Fallo> {
+        // El firmware se entera de las colas por WMI.
+        self.poner_colas(dma_, vdev, mac, diario)
+    }
+
+    fn ventana(
+        &mut self,
+        v: &mut Ventana,
+        p: &Punteros,
+        vdev: u8,
+        mac: Mac,
+        tid: u8,
+        ventana: u16,
+        secuencia: Option<u16>,
+    ) -> Result<u64, Fallo> {
+        self.cambiar_ventana(v, p, vdev, mac, tid, ventana, secuencia)
+    }
+
+    fn numerar(&mut self, v: &mut Ventana, p: &Punteros, vdev: u8, mac: Mac, si: bool) -> Result<(), Fallo> {
+        self.comprobar_numeros(v, p, vdev, mac, si)
+    }
+
+    fn borrar_colas(&mut self, v: &mut Ventana, p: &Punteros, vdev: u8, mac: Mac) {
+        self.quitar_colas(v, p, vdev, mac);
+    }
+
+    fn estado(&self, p: &Punteros) -> String {
+        self.resumen(p)
+    }
+
+    fn cuentas(&self) -> Cuentas {
+        self.cuentas
     }
 }
 
