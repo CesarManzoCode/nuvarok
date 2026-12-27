@@ -11,6 +11,7 @@ mod archivos_ordenes;
 mod ayuda;
 mod consola;
 mod editor;
+mod entrada_ordenes;
 mod equipo;
 mod gestion;
 mod impresora;

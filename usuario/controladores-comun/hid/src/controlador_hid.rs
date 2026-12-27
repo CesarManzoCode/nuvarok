@@ -362,6 +362,7 @@ impl<T: Transporte + 'static> ControladorEntrada for ControladorHid<T> {
             Ajuste::Frecuencia(_) | Ajuste::Resolucion(_) => {
                 Err(Fallo::nuevo(Causa::NoSoportado, "HID no define cómo cambiar la frecuencia ni la resolución"))
             }
+            _ => Err(Fallo::no_soportado("ese ajuste en un aparato HID corriente")),
         }
     }
 
