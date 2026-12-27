@@ -15,7 +15,7 @@ use controlador::familias::wifi::{AccionBa, Acceso, Banda, EnlaceEstacion, Estac
 use intel_wifi::tasas::{Escala, Escrita, INTENTOS, Pareja, al_chip};
 use intel_wifi::{Arma, Reparto, en8, en16};
 
-use crate::chip::{Agregado, BSS, Chip, Esta, PAN};
+use crate::chip::{Agregado, Chip, Esta, PAN};
 use crate::envio::Cabeza;
 
 /// El lugar de la difusión de cada red.
