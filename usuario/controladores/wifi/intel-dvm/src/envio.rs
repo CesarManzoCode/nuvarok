@@ -15,7 +15,7 @@ use crate::chip::{Chip, PAN, SIN_TID, abrir, cerrar};
 use crate::estaciones::{COLA_GRUPO, COLAS, DIFUSION};
 
 /// Banderas de `TX_CMD`.
-mod bandera {
+pub mod bandera {
     pub const PROTEGE: u32 = 1 << 0;
     pub const ACUSE: u32 = 1 << 3;
     /// Las tasas salen de la tabla de la estación.

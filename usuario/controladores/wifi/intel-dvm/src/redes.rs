@@ -527,9 +527,6 @@ impl Chip {
         let antes = self.redes[r].asociada();
         self.redes[r].datos = Some(d.clone());
         let ahora = self.redes[r].asociada();
-        if !ahora {
-            self.redes[r].oida = None;
-        }
         // Otro paso entre balizas solo se le dice soltando la red.
         let red = &self.redes[r];
         let horario = ahora && red.puesto.is_some_and(|p| p.asociada()) && d.intervalo != 0 && intervalo_fw(d.intervalo) != red.intervalo;

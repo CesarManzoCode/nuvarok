@@ -71,8 +71,6 @@ pub struct Red {
     pub ahorro: Ahorro,
     /// La energía con que llegó la última baliza.
     pub senal: i8,
-    /// La última baliza oída: su hora y la del reloj del chip.
-    pub oida: Option<(u64, u32)>,
     /// El canal es de solo escuchar y todavía no se oye a su punto: el firmware no
     /// deja salir nada.
     pub callada: bool,
