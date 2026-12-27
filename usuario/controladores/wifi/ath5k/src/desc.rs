@@ -137,8 +137,6 @@ pub fn preparar_tx(ver: Gen, p: &PedidoTx) -> [u32; 6] {
 #[derive(Clone, Copy, Debug)]
 pub struct EstadoTx {
     pub ok: bool,
-    /// Reintentos de RTS.
-    pub cortos: u8,
     /// Reintentos de la trama en la última velocidad usada.
     pub largos: u8,
     /// La serie de velocidad con la que terminó.
@@ -157,7 +155,6 @@ pub fn estado_tx(ver: Gen, d: &[u32; PALABRAS]) -> Option<EstadoTx> {
     let ok = s0 & r::TX_STAT0_OK != 0;
     Some(EstadoTx {
         ok,
-        cortos: campo(s0, r::TX_STAT0_SHORT_RETRY) as u8,
         largos: campo(s0, r::TX_STAT0_LONG_RETRY) as u8,
         serie: if ver == Gen::Ar5212 { campo(s1, r::TX_STAT1_FINAL_IX) as u8 } else { 0 },
         senal: campo(s1, r::TX_STAT1_ACK_SIGNAL) as u8,
@@ -182,7 +179,6 @@ pub struct EstadoRx {
     pub sigue: bool,
     pub codigo: u8,
     pub senal: u8,
-    pub antena: u8,
     pub llave: Option<u8>,
     pub tsf: u16,
     pub crc: bool,
@@ -195,16 +191,16 @@ pub struct EstadoRx {
 /// `None` mientras el buffer siga vacío.
 pub fn estado_rx(ver: Gen, d: &[u32; PALABRAS]) -> Option<EstadoRx> {
     let (s0, s1) = (d[4], d[5]);
-    if s1 & r::RX_STAT1_DONE == 0 {
+    // DONE y OK están en el mismo sitio en las dos generaciones.
+    if s1 & r::RX5212_STAT1_DONE == 0 {
         return None;
     }
-    let ok = s1 & r::RX_STAT1_OK != 0;
+    let ok = s1 & r::RX5212_STAT1_OK != 0;
     let mut e = EstadoRx {
         largo: 0,
         sigue: false,
         codigo: 0,
         senal: 0,
-        antena: 0,
         llave: None,
         tsf: 0,
         crc: false,
@@ -218,7 +214,6 @@ pub fn estado_rx(ver: Gen, d: &[u32; PALABRAS]) -> Option<EstadoRx> {
         e.sigue = s0 & r::RX5212_STAT0_MORE != 0;
         e.senal = campo(s0, r::RX5212_STAT0_SIGNAL) as u8;
         e.codigo = campo(s0, r::RX5212_STAT0_RATE) as u8;
-        e.antena = campo(s0, r::RX5212_STAT0_ANTENNA) as u8;
         e.tsf = campo(s1, r::RX5212_STAT1_TSTAMP) as u16;
         if s1 & r::RX5212_STAT1_KEY_VALID != 0 {
             e.llave = Some(campo(s1, r::RX5212_STAT1_KEY_IDX) as u8);
@@ -236,13 +231,6 @@ pub fn estado_rx(ver: Gen, d: &[u32; PALABRAS]) -> Option<EstadoRx> {
         e.sigue = s0 & r::RX5210_STAT0_MORE != 0;
         e.senal = campo(s0, r::RX5210_STAT0_SIGNAL) as u8;
         e.codigo = campo(s0, r::RX5210_STAT0_RATE) as u8;
-        e.antena = if ver == Gen::Ar5211 {
-            campo(s0, r::RX5210_STAT0_ANT_5211) as u8
-        } else if s0 & r::RX5210_STAT0_ANT_5210 != 0 {
-            2
-        } else {
-            1
-        };
         e.tsf = campo(s1, r::RX5210_STAT1_TSTAMP) as u16;
         if s1 & r::RX5210_STAT1_KEY_VALID != 0 {
             e.llave = Some(campo(s1, r::RX5210_STAT1_KEY_IDX) as u8);
