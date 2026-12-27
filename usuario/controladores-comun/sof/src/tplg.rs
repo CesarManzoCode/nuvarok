@@ -235,7 +235,8 @@ pub struct Topologia {
     pub rutas: Vec<Ruta>,
     pub pcms: Vec<Pcm>,
     pub enlaces: Vec<Enlace>,
-    pub manifiesto: Datos,
+    /// Los datos privados del manifiesto, sin interpretar.
+    pub manifiesto: Vec<u8>,
     pub version_abi: u32,
 }
 
@@ -373,6 +374,24 @@ fn leer_enlace(l: &mut Lector<'_>) -> Result<Enlace, Fallo> {
     Ok(Enlace { id, nombre: nom, flujo, configs, por_defecto, datos })
 }
 
+    /// La tabla NHLT que trae la topología del IPC 4 en su manifiesto
+    /// (`sof_manifest`: tres versiones y la cuenta, y entradas tipo, largo,
+    /// datos; el tipo 1 es la NHLT).
+    pub fn nhlt(&self) -> Option<&[u8]> {
+        let mut l = Lector(&self.manifiesto);
+        l.saltar(6).ok()?;
+        let cuantos = l.u16().ok()?;
+        for _ in 0..cuantos {
+            let tipo = l.u32().ok()?;
+            let largo = l.u32().ok()? as usize;
+            let datos = l.tomar(largo).ok()?;
+            if tipo == 1 {
+                return Some(datos);
+            }
+        }
+        None
+    }
+
 impl Topologia {
     pub fn leer(archivo: &[u8]) -> Result<Topologia, Fallo> {
         let mut t = Topologia::default();
@@ -423,7 +442,7 @@ impl Topologia {
                 BLOQUE_MANIFIESTO => {
                     // largo, seis cuentas y veinte reservados.
                     b.saltar(4 + 6 * 4 + 20 * 4)?;
-                    t.manifiesto = Datos::leer(leer_privado(&mut b)?);
+                    t.manifiesto = leer_privado(&mut b)?.to_vec();
                 }
                 _ => {}
             }

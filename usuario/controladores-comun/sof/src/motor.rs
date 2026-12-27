@@ -80,7 +80,8 @@ pub trait Plataforma {
         Err(Fallo::no_soportado(&format!("el DAI {} en esta plataforma", dai.tipo)))
     }
 
-    /// IPC 4: el nodo de la pasarela del anfitrión para ese canal de DMA.
+    /// IPC 4: el índice de la pasarela del anfitrión para ese canal de DMA (el
+    /// tipo de nodo lo dice la topología).
     fn anfitrion4(&mut self, captura: bool, etiqueta: u32) -> u32 {
         let _ = (captura, etiqueta);
         0xffff_ffff
@@ -543,7 +544,7 @@ impl Motor {
             clase::AIF_ENTRADA | clase::AIF_SALIDA | clase::DAI_ENTRADA | clase::DAI_SALIDA => {
                 let tipo_nodo = d.numero_o(tk::COPIADOR_NODO_TIPO, 0);
                 let (nodo, datos, bufer) = if es_anfitrion(w) {
-                    let nodo = p.anfitrion4(a.captura, a.host.etiqueta);
+                    let nodo = p.anfitrion4(a.captura, a.host.etiqueta) | (tipo_nodo << 8);
                     let ms = d.numero_o(tk::COPIADOR_BUFER_HONDO_MS, if a.captura { 1 } else { 4 });
                     let lado = if a.captura { obs } else { ibs };
                     // Atributos de la pasarela, a cero.
