@@ -163,6 +163,7 @@ impl Pantalla {
                 self.conectores.push(Conector {
                     salida,
                     panel: None,
+                    dsi: None,
                     nativo: None,
                     rama: Some(Rama { padre, camino }),
                     mst: None,

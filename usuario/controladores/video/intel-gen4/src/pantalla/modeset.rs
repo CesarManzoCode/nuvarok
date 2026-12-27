@@ -10,6 +10,7 @@ use pantalla::enlace::{self, Capacidades, Enlace, Transmisor};
 
 use crate::chip::{Arquitectura, Chip, Plataforma};
 use crate::mmio::Mmio;
+use crate::pantalla::dsi::PanelDsi;
 use crate::pantalla::conectores::{ADPA, Clase, DP_A, LVDS, PCH_ADPA, PCH_LVDS, Salida};
 use crate::pantalla::dp::{DdiDp, PuertoDp, preparar_ddi};
 use crate::pantalla::dpio::{self, Divisores, Phy};
@@ -71,6 +72,7 @@ pub struct Mando<'a> {
     pub chip: &'a Chip,
     pub regs: &'a Mmio,
     pub panel: Option<&'a PanelFijo>,
+    pub dsi: Option<&'a PanelDsi>,
     /// La copia del registro de control del PHY de Cherryview.
     pub control_phy: &'a Cell<Option<u32>>,
 }
@@ -341,6 +343,9 @@ impl<'a> Mando<'a> {
         aux: Option<(&mut dyn Aux, &Capacidades)>,
         codificador: Option<&mut Sdvo<'_>>,
     ) -> Result<(), Fallo> {
+        if e.salida.clase == Clase::Dsi {
+            return self.encender_dsi(e);
+        }
         match self.chip.arquitectura() {
             Arquitectura::Gmch if e.salida.clase == Clase::Sdvo => self.encender_sdvo(e, codificador),
             Arquitectura::Gmch if self.chip.atom() => self.encender_atom(e, aux),
@@ -394,6 +399,31 @@ impl<'a> Mando<'a> {
         // Dos cuadros para que el codificador enganche.
         espera::pausa_ms(40);
         d.activar(salida)
+    }
+
+    /// Un panel DSI: el enlace entero se enciende antes que la tubería, que
+    /// no usa su PLL, y la luz al final.
+    fn encender_dsi(&self, e: &Encendido) -> Result<(), Fallo> {
+        let (chip, regs, s, t) = (self.chip, self.regs, e.salida, e.tuberia);
+        let Some(d) = self.dsi else {
+            return Err(Fallo::protocolo("un puerto DSI sin panel descrito"));
+        };
+        let base = chip.transcodificador(t);
+        tiempos::escribir(regs, base, &e.modo);
+        tiempos::corrimiento(regs, base, &e.modo, false);
+        tiempos::fijar_fuente(regs, chip, t, e.fuente.0, e.fuente.1);
+        planos::ajustar(chip, regs, t, e.fuente, (e.modo.ancho, e.modo.alto));
+        planos::apagar(chip, regs, t);
+        let reg = conf(chip, t);
+        let color = color_conf(chip, e.bpp);
+        regs.escribir(reg, color);
+        // La tubería necesita sus referencias, con el PLL parado.
+        self.phy().apagar_pll(t)?;
+        d.encender(chip, regs, t, &e.modo)?;
+        marcas(chip, regs, t, &e.modo, planos::lado_cursor(chip));
+        regs.escribir(reg, color | tiempos::PIPECONF_ENCENDER);
+        esperar_tuberia(regs, reg, true)?;
+        d.encender_luz(chip, regs)
     }
 
     pub fn phy(&self) -> Phy<'a> {
@@ -716,8 +746,32 @@ impl<'a> Mando<'a> {
 
     /// Apaga la salida y su tubería. `trans` es el transcodificador que la
     /// alimenta y `aux` el canal de un DisplayPort, para dormir el monitor.
+    /// El enlace DSI se calla antes de parar la tubería y se apaga después.
+    fn apagar_dsi(&self, t: usize) -> Result<(), Fallo> {
+        let (chip, regs) = (self.chip, self.regs);
+        let antes = match self.dsi {
+            Some(d) => d.apagar_antes(chip, regs),
+            None => Ok(()),
+        };
+        planos::apagar(chip, regs, t);
+        planos::quitar_cursor(chip, regs, t);
+        superpuesto::apagar(chip, regs, t);
+        let reg = conf(chip, t);
+        regs.cambiar(reg, tiempos::PIPECONF_ENCENDER, 0);
+        let parada = esperar_tuberia(regs, reg, false);
+        planos::ajustar(chip, regs, t, (0, 0), (0, 0));
+        let despues = match self.dsi {
+            Some(d) => d.apagar_despues(chip, regs),
+            None => Ok(()),
+        };
+        antes.and(parada).and(despues)
+    }
+
     pub fn apagar(&self, s: &Salida, t: usize, trans: usize, aux: Option<&mut dyn Aux>) -> Result<(), Fallo> {
         let (chip, regs) = (self.chip, self.regs);
+        if s.clase == Clase::Dsi {
+            return self.apagar_dsi(t);
+        }
         self.luz(s, false);
         if s.dp
             && let Some(aux) = aux

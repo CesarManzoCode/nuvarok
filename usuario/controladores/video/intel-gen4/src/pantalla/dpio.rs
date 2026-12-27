@@ -212,7 +212,7 @@ fn cmn_19(ch: usize) -> usize {
 }
 
 /// Una operación en el bus lateral.
-fn lateral(regs: &Mmio, puerto: u32, codigo: u32, direccion: u32, dato: u32) -> Result<u32, Fallo> {
+pub(crate) fn lateral(regs: &Mmio, puerto: u32, codigo: u32, direccion: u32, dato: u32) -> Result<u32, Fallo> {
     regs.esperar("que el bus lateral quede libre", TIMBRE, OCUPADO, 0, 5_000)?;
     regs.escribir(DIRECCION, direccion);
     regs.escribir(DATO, dato);

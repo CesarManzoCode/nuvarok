@@ -68,6 +68,9 @@ pub struct Configuracion {
     /// Ver `formato`.
     pub formato: u8,
     pub bta: bool,
+    /// La luz y la energía del panel van por pines del procesador; si no, por
+    /// el chip de energía de la placa (PMIC).
+    pub pines_del_procesador: bool,
     /// 0 un enlace; 1 dos, por mitades; 2 dos, por píxeles alternos.
     pub doble_enlace: u8,
     pub carriles: u8,
@@ -170,6 +173,7 @@ fn configuracion(d: &[u8], version: u16, puerto_c: bool) -> Configuracion {
         modo_video: (general >> 6 & 3) as u8,
         formato: (general >> 10 & 0xf) as u8,
         bta: general & 1 << 16 != 0,
+        pines_del_procesador: general & 1 << 9 != 0,
         doble_enlace,
         carriles: (puertos >> 2 & 3) as u8 + 1,
         solape: (puertos >> 4 & 7) as u8,
