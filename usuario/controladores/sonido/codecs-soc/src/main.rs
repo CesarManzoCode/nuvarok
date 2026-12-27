@@ -15,6 +15,7 @@ controlador::modulo! {
     nombre: "ctl-sonido-codecs",
     familia: Sonido,
     reglas: &[
+        Regla::acpi("DLGS7219"),
         Regla::acpi("ESSX8316"), Regla::acpi("ESSX8326"), Regla::acpi("ESSX8336"), Regla::acpi("MX98373"), Regla::acpi("CSC355C"),
         Regla::acpi("CSC356C"), Regla::acpi("CSC3541"), Regla::acpi("CLSA3541"),
     ],

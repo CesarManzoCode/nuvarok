@@ -6,6 +6,7 @@ use crate::Reconocido;
 use crate::acceso::Forma;
 use crate::chip::Chip;
 use crate::cirrus_amp::Cs35l56;
+use crate::dialog;
 use crate::everest;
 use crate::maxim::Max98373;
 use crate::realtek_sdca as sdca;
@@ -35,6 +36,7 @@ pub(crate) fn por_acpi(id: &str, _spi: bool, _direccion: u16) -> Option<Reconoci
     Some(match id {
         "ESSX8316" | "ESSX8336" => tabla(Forma::de(1, 1), &everest::ES8316),
         "ESSX8326" => tabla(Forma::de(1, 1), &everest::ES8326),
+        "DLGS7219" => tabla(Forma::de(1, 1), &dialog::DA7219),
         "MX98373" => chip(Forma::de(2, 1), Max98373::nuevo()),
         "CSC355C" => chip(CIRRUS, Cs35l56::nuevo(false)),
         "CSC356C" => chip(CIRRUS, Cs35l56::nuevo(true)),
