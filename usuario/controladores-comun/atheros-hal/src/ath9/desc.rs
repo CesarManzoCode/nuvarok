@@ -349,6 +349,8 @@ pub struct Recibida {
     pub entrada_clave: Option<u8>,
     pub agregada: bool,
     pub quedan_en_agregado: bool,
+    /// La antena de recepción que la oyó.
+    pub antena: u8,
 }
 
 const RX_HECHO: u32 = 0x0000_0001;
@@ -415,6 +417,7 @@ pub fn recibida_9002(d: &[u32; PALABRAS_RX_9002]) -> Option<Recibida> {
         tasa: (d[4] >> 24) as u8,
         gi_corto: d[7] & RX_GI_CORTO != 0,
         ht40: d[7] & RX_40 != 0,
+        antena: (d[7] >> 8 & 0x7) as u8,
         ..Recibida::default()
     };
     estado_rx(&mut r, fin);
@@ -438,6 +441,7 @@ pub fn recibida_9003(d: &[u32; PALABRAS_RX_9003]) -> Option<Recibida> {
         tasa: (d[1] >> 24) as u8,
         gi_corto: d[4] & RX_GI_CORTO != 0,
         ht40: d[4] & RX_40 != 0,
+        antena: (d[4] >> 8 & 0x7) as u8,
         ..Recibida::default()
     };
     estado_rx(&mut r, fin);

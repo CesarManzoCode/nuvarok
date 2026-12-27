@@ -17,6 +17,7 @@ pub mod calib;
 pub mod chip;
 pub mod comun;
 pub mod desc;
+pub mod diversidad;
 pub mod eeprom;
 mod espurias;
 pub mod gpio;
@@ -109,6 +110,7 @@ pub struct Ath9 {
     pub(crate) colas: mac::Colas,
     pub(crate) calibracion: calib::Estado,
     pub ani: ani::Estado,
+    pub(crate) diversidad: diversidad::Diversidad,
     pub notas: Vec<String>,
 }
 
@@ -159,6 +161,7 @@ impl Ath9 {
             colas: mac::Colas::default(),
             calibracion: calib::Estado::default(),
             ani: ani::Estado::default(),
+            diversidad: diversidad::Diversidad::default(),
             notas: Vec::new(),
         };
         ah.iniciar_hardware()?;

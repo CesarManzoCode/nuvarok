@@ -198,6 +198,23 @@ impl Eeprom {
         })
     }
 
+    /// Si la tarjeta describe diversidad de LNA combinada por programa.
+    pub(crate) fn combina_lnas(&self, es_9285: bool, es_suelta_9003: bool, es_9565: bool) -> bool {
+        use mapa::{ar9300, cuatro_k, extension_1, modal_4k};
+        match self.tipo {
+            Tipo::Cuatro if es_9285 => {
+                let modal = cuatro_k::MODAL_HEADER;
+                let control = self.u8(modal + modal_4k::ANTDIV_CTL1) >> 4;
+                self.u8(modal + modal_4k::VERSION) >= 3 && control & 0x9 == 0x9
+            }
+            // El QCA9565 no la lee de la memoria: siempre la describe.
+            Tipo::Ar9300 if es_suelta_9003 => {
+                es_9565 || self.u8(ar9300::BASE_EXT1 + extension_1::ANT_DIV_CONTROL) >> 6 == 0x3
+            }
+            _ => false,
+        }
+    }
+
     pub(crate) fn u8(&self, donde: usize) -> u8 {
         self.octetos.get(donde).copied().unwrap_or(0)
     }

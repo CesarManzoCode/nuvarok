@@ -135,6 +135,33 @@ struct Modulo {
     ultimo_problema: Option<String>,
 }
 
+/// Placas cuya antena se reparte con Bluetooth (o de una sola antena): no se
+/// combina por programa. Van como fabricante y modelo del subsistema.
+const SIN_DIVERSIDAD_9485: [u32; 18] = [
+    0x1a3b_2086, 0x1a3b_1237, 0x1a3b_2126, 0x1a3b_126a, 0x1a3b_2152, 0x105b_e075, 0x168c_3119, 0x168c_3122,
+    0x144d_4105, 0x144d_4106, 0x144d_410d, 0x144d_410e, 0x144d_410f, 0x144d_c706, 0x144d_c680, 0x144d_c708,
+    0x17aa_3218, 0x17aa_3219,
+];
+
+const SIN_DIVERSIDAD_9565: [u32; 39] = [
+    0x168c_3028, 0x1a3b_2176, 0x105b_e068, 0x1a3b_218a, 0x1a3b_2f8a, 0x168c_3025, 0x168c_3026, 0x168c_302b,
+    0x105b_e069, 0x1a3b_213a, 0x1a3b_213c, 0x103c_18e3, 0x103c_217f, 0x103c_2005, 0x1028_020c, 0x144d_411a,
+    0x144d_411b, 0x144d_411c, 0x144d_411d, 0x144d_411e, 0x144d_4129, 0x144d_412a, 0x168c_3027, 0x168c_302c,
+    0x1a3b_2130, 0x1a3b_213b, 0x1a3b_2182, 0x1a3b_218b, 0x1a3b_218c, 0x1a3b_2f82, 0x105b_e07f, 0x105b_e08f,
+    0x105b_e081, 0x105b_e091, 0x105b_e099, 0x17aa_3026, 0x17aa_4026, 0x1043_85f2, 0x1028_020e,
+];
+
+/// `subsistema` es el registro 0x2c: modelo en la parte alta.
+fn sin_diversidad(devid: u16, subsistema: u32) -> bool {
+    let par = subsistema.rotate_left(16);
+    match devid {
+        0x002b => par == 0x1a3b_2c37,
+        0x0032 => SIN_DIVERSIDAD_9485.contains(&par),
+        0x0036 => SIN_DIVERSIDAD_9565.contains(&par),
+        _ => false,
+    }
+}
+
 fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
     let Contexto { aparato, avisos, mut diario, .. } = contexto;
     let aparato = aparato.pci()?;
@@ -150,6 +177,8 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
     aparato.bus_maestro(true).con("ConfigBusMaestro")?;
     let mut ah = Ath9::nuevo(Regs::nuevo(Box::new(Pci(registros))), false, devid)?;
     ah.configurar_pcie();
+    let subsistema = aparato.config_leer(0x2c, 4).map_err(|e| Fallo::sistema("leer el subsistema del aparato", e))?;
+    ah.iniciar_diversidad(!sin_diversidad(devid, subsistema as u32));
     let ar9003 = ah.v.es_9003();
     let dma = Dma::nuevo(&aparato, 32)?;
     let tx = Envios::nuevo(&dma, ar9003)?;
@@ -446,6 +475,9 @@ impl Modulo {
             if r.crc_mal && !self.filtro.fcs_mal || r.descifrado_mal && self.modo_mac() != ModoMac::Monitor {
                 self.contadores.rx_errores = self.contadores.rx_errores.wrapping_add(1);
                 continue;
+            }
+            if r.bien {
+                self.ah.diversidad_rx(&r);
             }
             if let Some(t) = self.trama(datos, &r, canal, ruido, tsf) {
                 self.contadores.rx_tramas = self.contadores.rx_tramas.wrapping_add(1);

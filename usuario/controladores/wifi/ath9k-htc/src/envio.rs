@@ -272,6 +272,7 @@ pub fn estado_rx(carga: &[u8]) -> Option<(Recibida, u64, Vec<u8>)> {
         entrada_clave: (entrada != 0xff).then_some(entrada),
         agregada: e[23] != 0,
         quedan_en_agregado: e[24] != 0,
+        antena: 0,
     };
     Some((r, tsf, trama.to_vec()))
 }
