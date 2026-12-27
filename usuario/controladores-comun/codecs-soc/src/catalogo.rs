@@ -14,6 +14,7 @@ use crate::realtek_amp as amp;
 use crate::realtek_sdca as sdca;
 use crate::realtek_sdw as hda;
 use crate::rt5640;
+use crate::rt5645;
 use crate::rt5682;
 use crate::sin_placa::SinPlaca;
 use crate::tabla::{PorTabla, Tabla};
@@ -58,6 +59,8 @@ pub(crate) fn por_acpi(id: &str, _spi: bool, _direccion: u16) -> Option<Reconoci
         },
         "10EC5682" => tabla(Forma::de(2, 2), &rt5682::RT5682),
         "10EC5640" | "INT33CA" => tabla(Forma::de(1, 2), &rt5640::RT5640),
+        "10EC5645" => tabla(Forma::de(1, 2), &rt5645::RT5645),
+        "10EC5650" => tabla(Forma::de(1, 2), &rt5645::RT5650),
         "CSC355C" => chip(CIRRUS, Cs35l56::nuevo(false)),
         "CSC356C" => chip(CIRRUS, Cs35l56::nuevo(true)),
         "CSC3541" | "CLSA3541" => cs35l41(),

@@ -112,5 +112,6 @@ mod realtek_amp;
 mod realtek_sdca;
 mod realtek_sdw;
 mod rt5640;
+mod rt5645;
 mod rt5682;
 pub mod tabla;
