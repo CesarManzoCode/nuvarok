@@ -138,24 +138,21 @@ fn fec_de(t: &str) -> Result<Fec, String> {
 fn parametros(args: &mut Vec<&str>, frecuencia: &str) -> Result<Parametros, String> {
     let sistema = opcion(args, "--sistema")?.map_or(Ok(Sistema::DvbT), |t| sistema_de(&t))?;
     let satelite = matches!(sistema, Sistema::DvbS | Sistema::DvbS2);
-    let cable = matches!(sistema, Sistema::DvbC | Sistema::ClearQam);
-    let ancho = match opcion(args, "--ancho")? {
-        Some(t) => u32::try_from(hercios(&t)?).map_err(|_| format!("«{}» MHz no es un ancho de canal", t))?,
-        None if satelite => 0,
-        None if matches!(sistema, Sistema::Atsc | Sistema::IsdbT | Sistema::ClearQam) => 6_000_000,
-        None => 8_000_000,
-    };
-    let simbolos = match opcion(args, "--simbolos")? {
-        Some(t) => numero::<u32>(&t, "una velocidad en kBd")?.saturating_mul(1000),
-        None if satelite => 27_500_000,
-        None if cable => 6_900_000,
-        None => 0,
-    };
-    let modulacion = opcion(args, "--modulacion")?.map_or(Ok(Modulacion::Auto), |t| modulacion_de(&t))?;
-    let fec = opcion(args, "--fec")?.map_or(Ok(Fec::Auto), |t| fec_de(&t))?;
-    let flujo = opcion(args, "--flujo")?.map(|t| numero(&t, "un flujo de 0 a 255")).transpose()?;
-    let frecuencia_hz = hercios(frecuencia)?;
-    let lnb = if satelite {
+    let mut p = camara::canales::parametros(sistema, hercios(frecuencia)?);
+    if let Some(t) = opcion(args, "--ancho")? {
+        p.ancho_hz = u32::try_from(hercios(&t)?).map_err(|_| format!("«{}» MHz no es un ancho de canal", t))?;
+    }
+    if let Some(t) = opcion(args, "--simbolos")? {
+        p.simbolos = numero::<u32>(&t, "una velocidad en kBd")?.saturating_mul(1000);
+    }
+    if let Some(t) = opcion(args, "--modulacion")? {
+        p.modulacion = modulacion_de(&t)?;
+    }
+    if let Some(t) = opcion(args, "--fec")? {
+        p.fec = fec_de(&t)?;
+    }
+    p.flujo = opcion(args, "--flujo")?.map(|t| numero(&t, "un flujo de 0 a 255")).transpose()?;
+    if satelite {
         let voltios = match opcion(args, "--polarizacion")?.as_deref() {
             None | Some("h" | "horizontal") => 18,
             Some("v" | "vertical") => 13,
@@ -171,19 +168,17 @@ fn parametros(args: &mut Vec<&str>, frecuencia: &str) -> Result<Parametros, Stri
         };
         let puerto: Option<u8> = opcion(args, "--puerto")?.map(|t| numero(&t, "un puerto de 1 a 4")).transpose()?;
         let diseqc = match puerto {
-            Some(p @ 1..=4) => {
+            Some(n @ 1..=4) => {
                 // DiSEqC 1.0, orden 0x38 al conmutador: puerto, polarización y banda.
-                let dato = 0xf0 | (p - 1) << 2 | u8::from(voltios == 18) << 1 | u8::from(banda_alta);
+                let dato = 0xf0 | (n - 1) << 2 | u8::from(voltios == 18) << 1 | u8::from(banda_alta);
                 alloc::vec![alloc::vec![0xe0, 0x10, 0x38, dato]]
             }
-            Some(p) => return Err(format!("el puerto DiSEqC va de 1 a 4, no {}", p)),
+            Some(n) => return Err(format!("el puerto DiSEqC va de 1 a 4, no {}", n)),
             None => Vec::new(),
         };
-        Some(Lnb { voltios, tono: banda_alta, diseqc })
-    } else {
-        None
-    };
-    Ok(Parametros { sistema, frecuencia_hz, ancho_hz: ancho, simbolos, modulacion, fec, flujo, lnb })
+        p.lnb = Some(Lnb { voltios, tono: banda_alta, diseqc });
+    }
+    Ok(p)
 }
 
 impl Shell {

@@ -23,3 +23,7 @@ dibujo = { path = "../dibujo" }
 archivos = { path = "../archivos" }
 wifi = { path = "../wifi" }
 disco = { path = "../disco" }
+camara = { path = "../camara" }
+controlador = { path = "../controlador" }
+video = { path = "../video" }
+video-flujo = { path = "../controladores-comun/video-flujo" }
