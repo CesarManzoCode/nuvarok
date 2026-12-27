@@ -22,3 +22,4 @@ administrador = { path = "../administrador" }
 controlador = { path = "../controlador" }
 red = { path = "../red" }
 usb4 = { path = "../usb4" }
+wmi = { path = "../controladores-comun/wmi" }

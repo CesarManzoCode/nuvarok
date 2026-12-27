@@ -1,9 +1,8 @@
 //! Temperatura, ventilador y relojes, y poner en marcha una placa que no
 //! arrancó (tras dormir o en una secundaria). Registros y formatos: I-091.
 //!
-//! El ventilador sigue la curva que el VBIOS describe, si la describe; y pasada
-//! la temperatura de peligro va al máximo. Los relojes se cambian en
-//! `relojes`.
+//! El ventilador sigue la curva del VBIOS y pasado el umbral va al máximo
+//! (`Termico`). Los relojes se cambian en `relojes`.
 
 use alloc::format;
 use alloc::string::String;
@@ -18,9 +17,10 @@ use crate::bios::Bios;
 use crate::chip::{Chip, Familia};
 use crate::soporte::Soporte;
 
-/// Con esta temperatura el ventilador va al máximo, en milésimas de grado.
-const PELIGRO: i32 = 95_000;
-/// Y se suelta al bajar de esta.
+/// Los umbrales si el VBIOS no dice otros, en grados.
+const PLENO: u32 = 90;
+const CRITICO: u32 = 105;
+/// Pasado un umbral, se vuelve a la normalidad al bajar de esta (milésimas).
 const SEGURA: i32 = 80_000;
 
 /// La temperatura de la GPU en milésimas de grado.
@@ -39,20 +39,29 @@ pub fn revoluciones(regs: &Registros) -> Option<u32> {
     (regs.leer32(0x00_e720) & 1 != 0).then(|| (regs.leer32(0x00_e728) & 0xffff) * 30)
 }
 
+/// El PWM del sensor térmico que manejan los chips desde Maxwell 1.
+const DEL_TERMICO: u8 = 3;
+
 /// El ventilador, si la placa lo maneja con un PWM del chip.
 #[derive(Clone, Copy)]
 pub struct Ventilador {
     linea: u8,
-    /// 0 o 1 para los PWM generales; 2 el del sensor térmico.
+    /// 0 o 1 para los PWM generales; 2 el del sensor térmico hasta Kepler;
+    /// `DEL_TERMICO` desde Maxwell 1.
     generador: u8,
     invertido: bool,
 }
 
 impl Ventilador {
-    pub fn de(regs: &Registros, dcb: &Dcb) -> Option<Ventilador> {
+    pub fn de(regs: &Registros, chip: &Chip, dcb: &Dcb) -> Option<Ventilador> {
         let g: &Gpio = dcb.gpio(funcion::VENTILADOR)?;
         if g.linea >= 32 {
             return None;
+        }
+        let invertido = g.logica[0] & 1 != 0;
+        if chip.familia >= Familia::Maxwell1 {
+            // Va cableado: no hay que elegirlo en la línea.
+            return Some(Ventilador { linea: g.linea, generador: DEL_TERMICO, invertido });
         }
         let v = regs.leer32(0x00_d610 + usize::from(g.linea) * 4);
         if v & 0xc0 > 0x40 {
@@ -64,25 +73,38 @@ impl Ventilador {
             0x00 | 0x1e => 2,
             _ => return None,
         };
-        Some(Ventilador { linea: g.linea, generador, invertido: g.logica[0] & 1 != 0 })
-    }
-
-    fn registros(self) -> (usize, usize) {
-        match self.generador {
-            2 => (0x02_00d8, 0x02_00dc),
-            n => (0x00_e114 + usize::from(n) * 8, 0x00_e118 + usize::from(n) * 8),
-        }
+        Some(Ventilador { linea: g.linea, generador, invertido })
     }
 
     /// Divisor y ciclo en uso; (0, 0) si la línea no está sacando el PWM.
     fn leer(self, regs: &Registros) -> (u32, u32) {
-        let (d, c) = self.registros();
-        let mascara = match self.generador {
-            2 => 0x1fff,
-            _ if regs.leer32(0x00_d610 + usize::from(self.linea) * 4) & 0x40 == 0 => return (0, 0),
-            _ => 0x1fff_ffff,
+        let (d, c, mascara) = match self.generador {
+            DEL_TERMICO => (0x10_eb20, 0x10_eb24, 0x1fff),
+            2 => (0x02_00d8, 0x02_00dc, 0x1fff),
+            n => {
+                if regs.leer32(0x00_d610 + usize::from(self.linea) * 4) & 0x40 == 0 {
+                    return (0, 0);
+                }
+                (0x00_e114 + usize::from(n) * 8, 0x00_e118 + usize::from(n) * 8, 0x1fff_ffff)
+            }
         };
         (regs.leer32(d) & mascara, regs.leer32(c) & mascara)
+    }
+
+    /// El divisor con el que escribir: el que está puesto o, si el PWM está sin
+    /// configurar, el de la frecuencia que dice el VBIOS. 0 si no se sabe.
+    fn divisor(self, regs: &Registros, chip: &Chip, frecuencia: u32) -> u32 {
+        let (puesto, _) = self.leer(regs);
+        if puesto != 0 {
+            return puesto;
+        }
+        let reloj = u64::from(chip.cristal_khz) * 1000;
+        let (reloj, tope) = match self.generador {
+            DEL_TERMICO => (reloj, 0x1fff),
+            2 => (reloj / 10, 0x1fff),
+            _ => (reloj / 20, 0x1fff_ffff),
+        };
+        reloj.checked_div(u64::from(frecuencia)).map_or(0, |d| d.min(tope) as u32)
     }
 
     /// El porcentaje de ciclo, de 0 a 100.
@@ -97,15 +119,39 @@ impl Ventilador {
     }
 
     fn escribir(self, regs: &Registros, divisor: u32, ciclo: u32) {
-        let (d, c) = self.registros();
-        if self.generador == 2 {
-            regs.cambiar32(d, 0x1fff, divisor & 0x1fff);
-            regs.escribir32(c, ciclo & 0x1fff | 0x4000_0000);
-        } else {
-            regs.escribir32(d, divisor);
-            regs.escribir32(c, ciclo | 0x8000_0000);
-            regs.cambiar32(0x00_d610 + usize::from(self.linea) * 4, 0x0000_00c0, 0x40);
+        match self.generador {
+            DEL_TERMICO => {
+                regs.cambiar32(0x10_eb10, 0x1fff, divisor & 0x1fff);
+                regs.escribir32(0x10_eb14, ciclo & 0x1fff | 0x8000_0000);
+            }
+            2 => {
+                regs.cambiar32(0x02_00d8, 0x1fff, divisor & 0x1fff);
+                regs.escribir32(0x02_00dc, ciclo & 0x1fff | 0x4000_0000);
+            }
+            n => {
+                regs.escribir32(0x00_e114 + usize::from(n) * 8, divisor);
+                regs.escribir32(0x00_e118 + usize::from(n) * 8, ciclo | 0x8000_0000);
+                regs.cambiar32(0x00_d610 + usize::from(self.linea) * 4, 0x0000_00c0, 0x40);
+            }
         }
+    }
+
+    fn poner(self, regs: &Registros, divisor: u32, porcentaje: u32) {
+        let c = (u64::from(divisor) * u64::from(porcentaje.min(100)) / 100) as u32;
+        self.escribir(regs, divisor, if self.invertido { divisor - c } else { c });
+    }
+
+    /// Si el PWM toma lo que se le escribe. Lo deja al máximo o casi.
+    fn obedece(self, regs: &Registros, divisor: u32) -> bool {
+        if divisor < 2 {
+            return false;
+        }
+        let lleno = if self.invertido { 0 } else { divisor };
+        let (_, antes) = self.leer(regs);
+        // Algo distinto de lo que hay, para ver que cambia.
+        let prueba = if antes != lleno { lleno } else { lleno.abs_diff(1) };
+        self.escribir(regs, divisor, prueba);
+        espera::hasta(100_000, || self.leer(regs).1 == prueba)
     }
 }
 
@@ -129,7 +175,47 @@ fn puntero(bios: &Bios, version: u8, d: usize) -> Option<usize> {
     (t != 0 && t < bios.largo().saturating_mul(2)).then_some(t)
 }
 
+/// Las entradas de la tabla térmica: tipo y dónde está cada una.
+fn termicas(bios: &Bios) -> Vec<(u8, usize)> {
+    let Some(t) = puntero(bios, 2, 0x10).or_else(|| puntero(bios, 1, 0x0c)) else { return Vec::new() };
+    let (cabecera, largo, cuantas) =
+        (usize::from(bios.r8(t + 1)), usize::from(bios.r8(t + 2)), usize::from(bios.r8(t + 3)));
+    (0..cuantas).map(|i| t + cabecera + i * largo).map(|e| (bios.r8(e), e)).collect()
+}
+
+/// Los umbrales del sensor de la GPU: (ventilador al máximo, crítico), grados.
+fn umbrales(bios: &Bios) -> (u32, u32) {
+    let (mut pleno, mut critico) = (None, None);
+    for (tipo, e) in termicas(bios) {
+        let v = u32::from(bios.r16(e + 1));
+        let grados = (v & 0x0ff0) >> 4;
+        match tipo {
+            // Las secciones siguientes son del sensor de ambiente.
+            0x00 if bios.r16(e + 1) as i16 > 0 => break,
+            0x04 => critico = Some(grados),
+            0x08 => pleno = Some(grados),
+            _ => {}
+        }
+    }
+    let critico = critico.filter(|g| (80..=120).contains(g)).unwrap_or(CRITICO);
+    let pleno = pleno.filter(|g| (60..=95).contains(g)).unwrap_or(PLENO);
+    (pleno.min(critico - 5), critico)
+}
+
+/// La frecuencia del PWM que dice el VBIOS (0: no la dice).
+fn frecuencia_pwm(bios: &Bios) -> u32 {
+    if let Some(t) = puntero(bios, 2, 0x58).filter(|&t| bios.r8(t) == 0x10 && bios.r8(t + 3) > 0) {
+        return bios.r32(t + usize::from(bios.r8(t + 1)) + 0x0b) & 0x00ff_ffff;
+    }
+    termicas(bios).into_iter().find(|&(tipo, _)| tipo == 0x26).map_or(0, |(_, e)| u32::from(bios.r16(e + 1)))
+}
+
 impl Curva {
+    /// La que se usa si el VBIOS no trae y el módulo tiene que llevarlo.
+    fn prudente() -> Curva {
+        Curva { minimo: 40, maximo: 100, desde: 40, hasta: 85, escalones: Vec::new() }
+    }
+
     /// La tabla de ventiladores (BIT «P» + 0x58) o, si no la hay, la térmica.
     pub fn de(bios: &Bios) -> Option<Curva> {
         let mut c = Curva { minimo: 0, maximo: 100, desde: 40, hasta: 85, escalones: Vec::new() };
@@ -138,16 +224,12 @@ impl Curva {
             let e = t + usize::from(bios.r8(t + 1));
             (c.minimo, c.maximo) = (u32::from(bios.r8(e + 2)), u32::from(bios.r8(e + 3)));
         } else {
-            let t = puntero(bios, 2, 0x10).or_else(|| puntero(bios, 1, 0x0c))?;
-            let (cabecera, largo, cuantas) =
-                (usize::from(bios.r8(t + 1)), usize::from(bios.r8(t + 2)), usize::from(bios.r8(t + 3)));
             let mut hallada = false;
             // Ciclos de los cuatro bits altos de un escalón.
             const CICLOS: [u32; 16] = [0, 0, 25, 0, 40, 0, 50, 0, 75, 0, 85, 0, 100, 0, 100, 0];
-            for i in 0..cuantas {
-                let e = t + cabecera + i * largo;
+            for (tipo, e) in termicas(bios) {
                 let v = u32::from(bios.r16(e + 1));
-                match bios.r8(e) {
+                match tipo {
                     0x22 => {
                         (c.minimo, c.maximo) = (v & 0xff, v >> 8);
                         hallada = true;
@@ -203,72 +285,175 @@ impl Curva {
 /// Lo que se cambia el ciclo por vez.
 const PASO: u32 = 3;
 
-/// Lo que el módulo tocó del ventilador para volverlo a como estaba.
-#[derive(Default)]
-pub struct Guardia {
+/// El cuidado del calor: el ventilador y los umbrales.
+///
+/// Desde Maxwell 2 el ventilador lo lleva un programa del VBIOS en el PMU, y el
+/// arranque seguro del motor de gráficos le quita el PMU: desde antes de eso lo
+/// lleva el módulo (`tomar`). Antes de Maxwell 2 lo lleva el controlador.
+pub struct Termico {
+    ventilador: Option<Ventilador>,
+    /// La placa tiene línea de ventilador.
+    con_ventilador: bool,
+    curva: Option<Curva>,
+    frecuencia: u32,
+    pleno: i32,
+    critico_desde: i32,
+    /// Ningún programa del PMU cuida el ventilador.
+    propio: bool,
+    /// Divisor y ciclo de antes de tocarlo.
     antes: Option<(u32, u32)>,
     peligro: bool,
+    critico: bool,
+    ciego: bool,
     /// El ciclo que la curva pedía la vez anterior.
     pedido: u32,
 }
 
-impl Guardia {
-    /// Mira la temperatura y pone el ventilador. Devuelve un aviso si pasó algo
-    /// que contar.
-    pub fn mirar(
-        &mut self,
-        regs: &Registros,
-        chip: &Chip,
-        ventilador: Option<Ventilador>,
-        curva: Option<&Curva>,
-    ) -> Option<String> {
-        let t = temperatura(regs, chip)?;
-        let v = ventilador?;
-        let (divisor, ciclo) = v.leer(regs);
-        if divisor == 0 {
-            return None;
+/// Si en el PMU no hay ningún programa corriendo.
+fn pmu_parado(regs: &Registros) -> bool {
+    regs.leer32(0x00_0200) & 0x2000 == 0 || regs.leer32(0x10_a100) & 0x10 != 0
+}
+
+impl Termico {
+    pub fn nuevo(regs: &Registros, chip: &Chip, bios: &Bios, dcb: &Dcb) -> Termico {
+        let (pleno, critico) = umbrales(bios);
+        Termico {
+            ventilador: Ventilador::de(regs, chip, dcb),
+            con_ventilador: dcb.gpio(funcion::VENTILADOR).is_some(),
+            curva: Curva::de(bios),
+            frecuencia: frecuencia_pwm(bios),
+            pleno: pleno as i32 * 1000,
+            critico_desde: critico as i32 * 1000,
+            propio: chip.familia >= Familia::Maxwell2 && pmu_parado(regs),
+            antes: None,
+            peligro: false,
+            critico: false,
+            ciego: false,
+            pedido: 0,
         }
-        let poner = |porcentaje: u32| {
-            let c = (u64::from(divisor) * u64::from(porcentaje.min(100)) / 100) as u32;
-            v.escribir(regs, divisor, if v.invertido { divisor - c } else { c });
-        };
-        let mut aviso = None;
-        if t >= PELIGRO && !self.peligro {
-            self.peligro = true;
-            self.antes.get_or_insert((divisor, ciclo));
-            poner(100);
-            return Some(format!("la GPU llegó a {} °C: ventilador al máximo", t / 1000));
+    }
+
+    /// El porcentaje de ciclo que tiene puesto el ventilador.
+    pub fn ciclo(&self, regs: &Registros) -> Option<u32> {
+        self.ventilador?.ciclo(regs)
+    }
+
+    /// Si la GPU pasó el umbral crítico y todavía no bajó.
+    pub fn critico(&self) -> bool {
+        self.critico
+    }
+
+    /// Los arranques del VBIOS volvieron a correr: con su programa del
+    /// ventilador (`cuidado`) o sin él. `perdido`: el PMU se reinició.
+    pub fn arranco(&mut self, chip: &Chip, cuidado: Option<bool>, perdido: bool) {
+        if chip.familia >= Familia::Maxwell2 {
+            match cuidado {
+                Some(cuidado) => self.propio = !cuidado,
+                None => self.propio |= perdido,
+            }
         }
-        if self.peligro {
-            if t > SEGURA {
+        self.antes = None;
+        self.peligro = false;
+        self.critico = false;
+        self.ciego = false;
+        self.pedido = 0;
+    }
+
+    /// Toma el ventilador antes de que el PMU deje de cuidarlo. Falla si no se
+    /// puede llevar, y entonces el PMU no se toca.
+    pub fn tomar(&mut self, regs: &Registros, chip: &Chip) -> Result<(), Fallo> {
+        if temperatura(regs, chip).is_none() {
+            return Err(Fallo::no_soportado("cuidar el ventilador: no se puede leer la temperatura"));
+        }
+        if self.con_ventilador {
+            let v = self.ventilador.ok_or_else(|| {
+                Fallo::no_soportado("cuidar el ventilador: su línea no es un PWM que el módulo sepa manejar")
+            })?;
+            let divisor = v.divisor(regs, chip, self.frecuencia);
+            if divisor == 0 {
+                return Err(Fallo::no_soportado("cuidar el ventilador: no se sabe el periodo de su PWM"));
+            }
+            self.antes.get_or_insert(v.leer(regs));
+            if !v.obedece(regs, divisor) {
+                return Err(Fallo::no_soportado(
+                    "cuidar el ventilador: su PWM no obedece lo que se le escribe (lo protege el firmware)",
+                ));
+            }
+        }
+        self.propio = true;
+        Ok(())
+    }
+
+    fn poner(&mut self, regs: &Registros, chip: &Chip, porcentaje: u32) {
+        let Some(v) = self.ventilador else { return };
+        let divisor = v.divisor(regs, chip, self.frecuencia);
+        if divisor != 0 {
+            self.antes.get_or_insert(v.leer(regs));
+            v.poner(regs, divisor, porcentaje);
+        }
+    }
+
+    /// Mira la temperatura y pone el ventilador; se llama cada medio segundo.
+    /// Devuelve un aviso si pasó algo que contar.
+    pub fn mirar(&mut self, regs: &Registros, chip: &Chip) -> Option<String> {
+        let Some(t) = temperatura(regs, chip) else {
+            if !self.propio {
                 return None;
             }
-            self.peligro = false;
-            aviso = Some(format!("la GPU bajó a {} °C: el ventilador deja el máximo", t / 1000));
+            let primera = !self.ciego;
+            self.ciego = true;
+            self.poner(regs, chip, 100);
+            return primera.then(|| String::from("no se puede leer la temperatura: ventilador al máximo"));
+        };
+        self.ciego = false;
+        let grados = t / 1000;
+        let segura = SEGURA.min(self.pleno - 10_000);
+        let mut aviso = None;
+        if t >= self.critico_desde && !self.critico {
+            self.critico = true;
+            aviso = Some(format!("la GPU llegó a {grados} °C, su temperatura crítica"));
+        } else if self.critico && t <= segura {
+            self.critico = false;
+            aviso = Some(format!("la GPU bajó a {grados} °C: ya no está en crítico"));
         }
+        if t >= self.pleno && !self.peligro {
+            self.peligro = true;
+            aviso.get_or_insert_with(|| format!("la GPU llegó a {grados} °C: ventilador al máximo"));
+        } else if self.peligro && t <= segura {
+            self.peligro = false;
+            aviso.get_or_insert_with(|| format!("la GPU bajó a {grados} °C: el ventilador deja el máximo"));
+        }
+        if self.peligro {
+            self.poner(regs, chip, 100);
+            return aviso;
+        }
+        // Antes de Maxwell 2 no hay quien más siga la curva.
+        let curva = match (&self.curva, self.propio) {
+            (Some(c), true) => Some(c.clone()),
+            (Some(c), false) if chip.familia < Familia::Maxwell2 => Some(c.clone()),
+            (None, true) => Some(Curva::prudente()),
+            _ => None,
+        };
         let Some(curva) = curva else {
             // Sin curva, lo que había antes del peligro.
-            if let Some((d, c)) = self.antes.take() {
+            if let (Some((d, c)), Some(v)) = (self.antes.take(), self.ventilador)
+                && d != 0
+            {
                 v.escribir(regs, d, c);
             }
             return aviso;
         };
-        self.antes.get_or_insert((divisor, ciclo));
-        let ahora = v.ciclo(regs)?;
-        self.pedido = curva.ciclo(t / 1000, self.pedido);
+        self.pedido = curva.ciclo(grados, self.pedido);
+        let ahora = self.ciclo(regs).unwrap_or(100);
         if ahora.abs_diff(self.pedido) >= 2 {
-            poner(if self.pedido > ahora {
+            let siguiente = if self.pedido > ahora {
                 (ahora + PASO).min(self.pedido)
             } else {
                 ahora.saturating_sub(PASO).max(self.pedido)
-            });
+            };
+            self.poner(regs, chip, siguiente);
         }
         aviso
-    }
-
-    /// Después de dormir la placa vuelve a mandar en el ventilador.
-    pub fn olvidar(&mut self) {
-        *self = Guardia::default();
     }
 }
 
@@ -401,18 +586,18 @@ fn sin_arrancar(s: &mut Soporte<'_>) -> bool {
     vga(0x00) == 0 && vga(0x1a) == 0
 }
 
-/// Corre el arranque de la placa si hace falta. Dice si lo hizo.
-pub fn arrancar(s: &mut Soporte<'_>) -> Result<bool, Fallo> {
+/// Corre el arranque de la placa si hace falta. `None` si no hizo falta; si lo
+/// corrió, si quedó en el PMU el programa que cuida los ventiladores.
+pub fn arrancar(s: &mut Soporte<'_>) -> Result<Option<bool>, Fallo> {
     if !sin_arrancar(s) {
-        return Ok(false);
+        return Ok(None);
     }
     let (bios, dcb) = (s.bios, s.dcb);
     if s.chip.familia >= Familia::Maxwell2 {
-        arranque_pmu(s.regs, bios).map_err(|f| f.en("arranque por el PMU"))?;
-    } else {
-        guiones::arranque(s, bios, dcb).map_err(|f| f.en("guiones de arranque del VBIOS"))?;
+        return arranque_pmu(s.regs, bios).map(Some).map_err(|f| f.en("arranque por el PMU"));
     }
-    Ok(true)
+    guiones::arranque(s, bios, dcb).map_err(|f| f.en("guiones de arranque del VBIOS"))?;
+    Ok(Some(false))
 }
 
 /// Un programa del PMU en el VBIOS (tabla BIT «p»).
@@ -534,7 +719,7 @@ fn ejecutar(regs: &Registros, inicio: u32) {
 
 /// Desde Maxwell 2 los guiones de arranque los corre el programa DEVINIT del
 /// VBIOS en el PMU; después se carga el que cuida los ventiladores.
-fn arranque_pmu(regs: &Registros, bios: &Bios) -> Result<(), Fallo> {
+fn arranque_pmu(regs: &Registros, bios: &Bios) -> Result<bool, Fallo> {
     let i = bios.bit(b'I').filter(|i| i.version == 1 && i.largo >= 0x1c);
     let i = i.ok_or_else(|| Fallo::protocolo("VBIOS sin los datos de arranque del PMU (BIT I)"))?;
     let devinit = programa(bios, 0x04).ok_or_else(|| Fallo::protocolo("VBIOS sin el programa DEVINIT del PMU"))?;
@@ -549,9 +734,8 @@ fn arranque_pmu(regs: &Registros, bios: &Bios) -> Result<(), Fallo> {
     regs.escribir32(0x10_a040, 0x0000_5000);
     ejecutar(regs, devinit.inicio_pmu);
     espera::bits("el programa DEVINIT del PMU no termina", 2_000_000, 0x2000, 0x2000, || regs.leer32(0x10_a040))?;
-    if let Some(cuidador) = programa(bios, 0x01) {
-        cargar(regs, bios, &cuidador)?;
-        ejecutar(regs, cuidador.inicio_pmu);
-    }
-    Ok(())
+    let Some(cuidador) = programa(bios, 0x01) else { return Ok(false) };
+    cargar(regs, bios, &cuidador)?;
+    ejecutar(regs, cuidador.inicio_pmu);
+    Ok(true)
 }
