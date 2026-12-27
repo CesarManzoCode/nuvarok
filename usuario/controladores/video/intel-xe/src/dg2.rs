@@ -7,11 +7,14 @@ use controlador::fallo::Fallo;
 use intel_graficas::{Mmio, Plataforma, indice_nivel};
 use pantalla::enlace::{Ajuste, Limites};
 
+use crate::pll_hdmi;
 use crate::tablas_dg2::{DP, EDP, HDMI, Mpllb};
 
 const PHY: u32 = 0x16_8000;
 const PLL_ENCENDIDO: u32 = 1 << 31;
 const PLL_FIJO: u32 = 1 << 30;
+const PHY_MISC: u32 = 0x6_4c00;
+const PHY_CALIBRANDO: u32 = 0xf << 20;
 const FORZAR: u32 = 1 << 31;
 
 /// (amplitud, cursor anterior, cursor posterior) por nivel de 8b/10b.
@@ -22,12 +25,13 @@ const NIVEL_HDMI: [u8; 3] = [62, 0, 0];
 
 pub struct Snps;
 
-/// El PHY de un puerto: A, B y C; D (el séptimo) y el USB-C.
+/// El PHY de un puerto: A, B y C; D (el séptimo) y el primero de USB-C, que va
+/// en el sexto lugar.
 fn phy(puerto: u8) -> Option<u32> {
     match puerto {
         0..=2 => Some(u32::from(puerto)),
         7 => Some(3),
-        3 => Some(4),
+        3 => Some(5),
         _ => None,
     }
 }
@@ -40,6 +44,8 @@ fn programar(m: &Mmio, puerto: u8, valores: &Mpllb) -> Result<(), Fallo> {
     let phy = phy(puerto).ok_or_else(|| intel_graficas::plataforma::sin_reloj(puerto))?;
     let [_, cp, div, div2, fracn1, fracn2, sscen, sscstep] = valores.1;
     let base = PHY + phy * 0x1000;
+    // El PHY calibra solo al arrancar; hasta que termina no se le puede pedir nada.
+    m.esperar("el PHY no terminó de calibrarse", PHY_MISC + phy * 4, PHY_CALIBRANDO, 0, 25_000)?;
     apagar_pll(m, phy);
     m.escribir(base, cp);
     m.escribir(base + 0x04, div);
@@ -70,6 +76,26 @@ fn buscar(khz: u32) -> Result<&'static Mpllb, Fallo> {
         .ok_or_else(|| Fallo::no_soportado(&format!("un enlace a {khz} kHz en los PHY de Arc")))
 }
 
+/// Los registros del MPLLB para un reloj que no está en las tablas.
+fn calculado(khz: u32) -> Result<Mpllb, Fallo> {
+    let p = pll_hdmi::calcular(&pll_hdmi::DG2, khz, 100_000_000, 1)
+        .ok_or_else(|| Fallo::no_soportado(&format!("{khz} kHz por HDMI en Arc")))?;
+    let fraccionario = u32::from(p.fraccionario);
+    Ok((
+        khz,
+        [
+            3 << 27,
+            p.cp_int << 25 | 64 << 17 | p.cp_prop << 9 | 124 << 1,
+            1 << 29 | p.v2i << 26 | p.vco << 24 | fraccionario << 10 | p.tx_clk_div << 5,
+            1 << 15 | 1 << 12 | (p.multiplicador & 0xfff),
+            fraccionario << 31 | 1 << 30 | 0xffff,
+            p.fracn_rem << 16 | p.fracn_quot,
+            1 << 30,
+            0,
+        ],
+    ))
+}
+
 fn niveles(m: &Mmio, puerto: u8, n: &[[u8; 3]; 4]) -> Result<(), Fallo> {
     let phy = phy(puerto).ok_or_else(|| intel_graficas::plataforma::sin_reloj(puerto))?;
     for (ln, &[amplitud, antes, despues]) in (0u32..4).zip(n) {
@@ -85,11 +111,11 @@ impl Plataforma for Snps {
     }
 
     fn reloj_tmds(&mut self, m: &Mmio, puerto: u8, khz: u32) -> Result<(), Fallo> {
-        let valores = HDMI
-            .iter()
-            .find(|t| t.0 == khz)
-            .ok_or_else(|| Fallo::no_soportado(&format!("{khz} kHz por HDMI en Arc: solo los relojes con PLL tabulado")))?;
-        programar(m, puerto, valores)
+        let valores = match HDMI.iter().find(|t| t.0 == khz) {
+            Some(t) => *t,
+            None => calculado(khz)?,
+        };
+        programar(m, puerto, &valores)
     }
 
     fn niveles_tmds(&mut self, m: &Mmio, puerto: u8, _khz: u32) -> Result<(), Fallo> {

@@ -10,6 +10,7 @@
 extern crate alloc;
 
 mod dg2;
+mod pll_hdmi;
 mod tablas_dg2;
 
 use alloc::boxed::Box;
