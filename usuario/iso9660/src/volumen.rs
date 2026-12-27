@@ -262,6 +262,7 @@ impl<B: AparatoBloques> Volumen<B> {
             // El siguiente puede haber pasado al otro sector.
             r = match self.registro_en(posicion) {
                 Ok(s) => s,
+                Err(e @ ErrorArchivos::Bloques(_)) => return Err(e),
                 Err(_) => {
                     posicion = (posicion / SECTOR + 1) * SECTOR;
                     self.registro_en(posicion)?

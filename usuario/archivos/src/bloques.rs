@@ -56,6 +56,10 @@
 //! (`esperar_lecturas(false)`): lo que no está en la caché da `Pendiente` y se anota.
 //! `pedir_falta` se lo encarga al lector, y cuando `recoger_lecturas` dice que llegó
 //! la operación se repite.
+//!
+//! El lector de un disco óptico se puede cortar, y lo que no puede leer es la
+//! respuesta: con un disco dañado, repetirlo esperando detendría a todos. El fallo
+//! se recuerda un momento para quien lo repite; montando, hasta terminar.
 
 use alloc::boxed::Box;
 use alloc::rc::Rc;
@@ -71,6 +75,7 @@ use comun::bloques::{AparatoBloques, ErrorBloques, comprobar_pedido};
 
 use crate::escritor::{Envio, Escritor, Uso};
 use crate::lector::Lector;
+use crate::tramo::Corte;
 use crate::marcos::{Enlaces, Lista, Marcos};
 
 /// Código de `ErrorBloques::Aparato` cuando la caché ya se cerró.
@@ -97,6 +102,9 @@ const TARDANZA_NS: i64 = 15_000_000_000;
 const CALMA_NS: i64 = 3_000_000_000;
 /// Cuánto se espera tras un fallo para volver a escribir lo vencido.
 const TRAS_FALLO_NS: i64 = 5_000_000_000;
+/// Cuánto se recuerda que un bloque de un disco óptico no se pudo leer: lo que tarda
+/// en repetirse la operación que lo esperaba, y algo más.
+const MALO_NS: i64 = 10_000_000_000;
 
 /// Contadores de una caché de bloques.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -173,6 +181,15 @@ struct Leyendo {
     estropeada: bool,
 }
 
+/// Unos bloques que el lector no pudo leer.
+struct Malo {
+    bloque: u64,
+    fin: u64,
+    error: ErrorBloques,
+    /// Hasta cuándo vale (reloj monotónico, ns): después se vuelve a intentar.
+    hasta: i64,
+}
+
 struct Interno {
     aparato: Option<Box<dyn AparatoBloques>>,
     /// La identidad del aparato de debajo (`AparatoBloques::identidad`).
@@ -226,6 +243,11 @@ struct Interno {
     /// Lo que falte se anota en `falta` en vez de esperarlo.
     sin_esperar: bool,
     falta: Option<(u64, usize)>,
+    /// El lector se puede cortar y sus fallos no se repiten esperando.
+    aparte: bool,
+    /// Se está montando: ningún fallo se olvida.
+    montando: bool,
+    malos: Vec<Malo>,
     /// Donde se juntan los bloques de una escritura.
     trabajo: Vec<u8>,
 }
@@ -663,6 +685,11 @@ impl Interno {
             // Un tramo de bloques que faltan, de una sola lectura.
             let faltan = self.faltan(b, n - k);
             if faltan > 0 {
+                let faltan = match self.malo_entre(b, faltan) {
+                    Some((desde, e)) if desde <= b => return Err(e),
+                    Some((desde, _)) => (desde - b) as usize,
+                    None => faltan,
+                };
                 if self.sin_esperar {
                     self.falta.get_or_insert((b, faltan));
                     return Err(ErrorBloques::Pendiente);
@@ -710,6 +737,26 @@ impl Interno {
 
     // ---- Lecturas que no se esperan --------------------------------------
 
+    /// El primero de esos bloques que hace poco no se pudo leer, y por qué.
+    fn malo_entre(&self, bloque: u64, bloques: usize) -> Option<(u64, ErrorBloques)> {
+        if self.malos.is_empty() {
+            return None;
+        }
+        let (ahora, fin) = (monotonico(), bloque.saturating_add(bloques as u64));
+        self.malos
+            .iter()
+            .filter(|m| m.hasta > ahora && m.bloque < fin && bloque < m.fin)
+            .map(|m| (m.bloque.max(bloque), m.error))
+            .min_by_key(|m| m.0)
+    }
+
+    fn anotar_malo(&mut self, bloque: u64, bloques: u64, error: ErrorBloques) {
+        let ahora = monotonico();
+        self.malos.retain(|m| m.hasta > ahora);
+        let hasta = if self.montando { i64::MAX } else { ahora.saturating_add(MALO_NS) };
+        self.malos.push(Malo { bloque, fin: bloque.saturating_add(bloques.max(1)), error, hasta });
+    }
+
     /// Le encarga al lector lo último que faltó y da el número del pedido.
     fn pedir_falta(&mut self, urgente: bool) -> Option<u64> {
         let (bloque, bloques) = self.falta.take()?;
@@ -731,16 +778,20 @@ impl Interno {
     fn recoger_lecturas(&mut self) -> Vec<(u64, bool)> {
         let hechos = self.lector.as_ref().map(|l| l.hechos()).unwrap_or_default();
         let mut listos = Vec::with_capacity(hechos.len());
-        for (numero, datos) in hechos {
-            let Some(i) = self.leyendo.iter().position(|l| l.numero == numero) else { continue };
+        for h in hechos {
+            let Some(i) = self.leyendo.iter().position(|l| l.numero == h.numero) else { continue };
             let l = self.leyendo.swap_remove(i);
-            let guardado = match &datos {
-                // Lo estropeado se vuelve a pedir al repetir la operación.
-                Some(_) if l.estropeada => Ok(()),
-                Some(d) => self.guardar_lo_que_falta(l.bloque, d),
-                None => Err(error_cerrado()),
+            // Lo estropeado se vuelve a pedir al repetir la operación.
+            let guardado = l.estropeada || self.guardar_lo_que_falta(l.bloque, &h.datos).is_ok();
+            let sirvio = match h.fallo {
+                None => guardado,
+                Some((bloques, error)) if self.aparte => {
+                    self.anotar_malo(l.bloque.saturating_add((h.datos.len() / self.tamano) as u64), bloques, error);
+                    guardado
+                }
+                Some(_) => false,
             };
-            listos.push((numero, guardado.is_ok()));
+            listos.push((h.numero, sirvio));
         }
         listos
     }
@@ -816,6 +867,9 @@ impl CacheBloques {
             pedidas: 0,
             sin_esperar: false,
             falta: None,
+            aparte: false,
+            montando: false,
+            malos: Vec::new(),
             trabajo: Vec::new(),
         };
         interno.poner_maximo(maximo_bytes);
@@ -837,15 +891,64 @@ impl CacheBloques {
     }
 
     /// Desde ahora se puede leer sin esperar, por `aparato`: como `poner_escritor`.
+    /// Con `corte` (el de ese aparato) los fallos del lector son la respuesta, y no se
+    /// olvida ninguno hasta `montada`.
     pub(crate) fn poner_lector(
         &self,
         aparato: Box<dyn AparatoBloques + Send>,
+        corte: Option<Corte>,
         puerto: Arc<Puerto>,
         clave: u64,
     ) -> Result<(), Error> {
         let mut i = self.interno.borrow_mut();
-        i.lector = Some(Lector::nuevo(aparato, i.uso.clone(), puerto, clave)?);
+        let aparte = corte.is_some();
+        i.lector = Some(Lector::nuevo(aparato, corte, i.uso.clone(), puerto, clave)?);
+        (i.aparte, i.montando) = (aparte, aparte);
         Ok(())
+    }
+
+    /// Termina el lector: desde ahora se lee esperando.
+    pub(crate) fn quitar_lector(&self) {
+        let mut i = self.interno.borrow_mut();
+        i.lector = None;
+        i.leyendo.clear();
+        (i.sin_esperar, i.falta) = (false, None);
+        (i.aparte, i.montando) = (false, false);
+    }
+
+    /// Terminó de montarse.
+    pub(crate) fn montada(&self) {
+        let mut i = self.interno.borrow_mut();
+        i.montando = false;
+        i.malos.clear();
+    }
+
+    /// Los fallos de su lector son la respuesta: no se repite nada esperando.
+    pub(crate) fn lee_aparte(&self) -> bool {
+        self.interno.borrow().aparte
+    }
+
+    /// Si faltó algo desde `esperar_lecturas(false)`. Lo que haya contestado un
+    /// formato con eso no vale: pudo tomar lo que faltaba por un daño.
+    pub(crate) fn falto(&self) -> bool {
+        self.interno.borrow().falta.is_some()
+    }
+
+    /// El último bloque que el lector no pudo leer, y por qué.
+    pub(crate) fn ultimo_malo(&self) -> Option<(u64, ErrorBloques)> {
+        self.interno.borrow().malos.last().map(|m| (m.bloque, m.error))
+    }
+
+    /// Nadie espera ya ese pedido. Solo se deja el de un lector que se corta: el de un
+    /// disco termina enseguida y lo que traiga sirve.
+    pub(crate) fn dejar_pedido(&self, numero: u64) {
+        let mut i = self.interno.borrow_mut();
+        if i.aparte {
+            i.leyendo.retain(|l| l.numero != numero);
+            if let Some(l) = &i.lector {
+                l.dejar(numero);
+            }
+        }
     }
 
     pub(crate) fn tiene_lector(&self) -> bool {

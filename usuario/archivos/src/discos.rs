@@ -165,7 +165,7 @@ impl Discos {
     pub fn conectar_canal(&self, o: Origen) -> Result<Canal, Error> {
         match (o, &self.usb, &self.internos) {
             (Origen::Usb(_), Some(c), _) => c.conectar_canal(),
-            (Origen::Interno(_), _, Some(c)) => c.conectar_canal(false),
+            (Origen::Interno(_), _, Some(c)) => c.conectar_canal(c.es_solo_lectura()),
             _ => Err(Error::NoEncontrado),
         }
     }

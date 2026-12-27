@@ -239,14 +239,15 @@ pub fn formatos_del_sistema() -> Vec<Formato> {
                 .map_err(|f| FalloMontaje { error: f.error, motivo: f.detalle }),
             |v| Explicacion::de(v.motivo_solo_lectura(), &[])
         ),
-        Formato { cede: true, ..formato_de_crate!("udf", udf) },
-        Formato { cede: true, ..formato_de_crate!("iso9660", iso9660) },
+        Formato { cede: true, repetible: true, ..formato_de_crate!("udf", udf) },
+        Formato { cede: true, repetible: true, ..formato_de_crate!("iso9660", iso9660) },
     ]
 }
 
-/// De la lista, los que reconocen el aparato.
+/// De la lista, los que reconocen el aparato. Si a la caché le faltó algo
+/// (`CacheBloques::falto`) no vale lo que dé.
 pub fn reconocer_entre(formatos: &[Formato], cache: &CacheBloques) -> Vec<&'static str> {
-    let reconoce = |f: &&Formato| (f.reconocer)(&mut cache.clone());
+    let reconoce = |f: &&Formato| !cache.falto() && (f.reconocer)(&mut cache.clone());
     let nombres: Vec<&'static str> = formatos.iter().filter(|f| !f.cede).filter(reconoce).map(|f| f.nombre).collect();
     if !nombres.is_empty() {
         return nombres;
