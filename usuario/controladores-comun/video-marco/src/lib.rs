@@ -194,7 +194,7 @@ struct Repaso {
 
 impl Repaso {
     fn armar(&self) -> Result<(), Fallo> {
-        self.reloj.armar(Instante::ahora().mas(Duracion::desde_ms(REPASO_MS)), 1_000_000).con("TemporizadorArmar")?;
+        self.reloj.armar(Instante::ahora().mas(Duracion::desde_ms(REPASO_MS)).plazo(), 1_000_000).con("TemporizadorArmar")?;
         self.avisos.observar(AVISO_REPASO, self.reloj.manija(), senales::VENCIDO, modo_espera::UNA_VEZ)
     }
 

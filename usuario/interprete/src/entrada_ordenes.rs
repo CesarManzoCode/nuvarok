@@ -34,6 +34,22 @@ impl Shell {
                 self.linea(es, informe.trim_end());
                 Ok(())
             }
+            // Las zonas se cuentan desde 1, como se llaman.
+            Some("color") => {
+                let id = numero(1, "el número del aparato")?;
+                let zona = u8::try_from(numero(2, "la zona")?).ok().and_then(|z| z.checked_sub(1)).ok_or("las zonas se cuentan desde 1")?;
+                let texto = args.get(3).ok_or("falta el color (rrggbb)")?;
+                let rgb = u32::from_str_radix(texto, 16)
+                    .ok()
+                    .filter(|_| texto.len() == 6)
+                    .ok_or_else(|| format!("«{}» no es un color (rrggbb)", texto))?;
+                let [_, r, g, b] = rgb.to_be_bytes();
+                c.fijar_color(id, zona, [r, g, b]).map_err(|e| {
+                    let zonas = c.zonas_de_color(id).unwrap_or_default();
+                    let hay = if zonas.is_empty() { String::from("no declara ninguna") } else { zonas.join(", ") };
+                    format!("entrada: {} (zonas del aparato: {})", e.nombre(), hay)
+                })
+            }
             Some("poner") => c.configurar(args.get(1).ok_or("falta clave=valor")?).map_err(fallo),
             Some(orden) => {
                 let (ajuste, omision) = match orden {

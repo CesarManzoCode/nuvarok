@@ -20,7 +20,7 @@ use comun_buses::espera::Plazo;
 use comun_buses::fijo::{Chip, Cosa, ModuloFijo};
 use comun_buses::smbus::{Anfitrion, BLOQUE, BusSmbus, Operacion, Proteccion};
 use controlador::buses::acpi::PuertosEs;
-use controlador::buses::concesion::{Concesion, PciConcedido};
+use controlador::buses::concesion::{Concesion, Indexado, PciConcedido};
 use controlador::familias::buses::{Buses, ControladorBuses};
 use controlador::modulo::AparatoModulo;
 use controlador::pci::Registros;
@@ -92,27 +92,21 @@ const FCH_MEMORIA_PM: usize = 0x300;
 
 /// Cómo se llega a los registros de energía del FCH.
 enum Energia {
-    Puertos(Box<dyn PuertosEs>),
+    Puertos(Box<dyn Indexado>),
     Memoria(Registros),
 }
 
 impl Energia {
     fn leer(&self, registro: u8) -> Result<u8, Fallo> {
         match self {
-            Energia::Puertos(p) => {
-                p.escribir8(0, registro)?;
-                p.leer8(1)
-            }
+            Energia::Puertos(p) => p.leer(registro),
             Energia::Memoria(m) => Ok(m.leer8(FCH_MEMORIA_PM + usize::from(registro))),
         }
     }
 
     fn escribir(&self, registro: u8, valor: u8) -> Result<(), Fallo> {
         match self {
-            Energia::Puertos(p) => {
-                p.escribir8(0, registro)?;
-                p.escribir8(1, valor)
-            }
+            Energia::Puertos(p) => p.cambiar(registro, 0xff, valor).map(drop),
             Energia::Memoria(m) => {
                 m.escribir8(FCH_MEMORIA_PM + usize::from(registro), valor);
                 Ok(())
@@ -346,7 +340,7 @@ fn fch(
             let memoria = concesion.memoria(FCH_MEMORIA, 0x1000).con("registros de energía del FCH")?;
             Energia::Memoria(Registros::de(memoria, 0x1000)?)
         } else {
-            Energia::Puertos(concesion.puertos(FCH_INDICE, 2).con("puertos 0xCD6 del FCH")?)
+            Energia::Puertos(concesion.indexado(FCH_INDICE).con("puertos 0xCD6 del FCH")?)
         })
     };
     let e = energia()?;

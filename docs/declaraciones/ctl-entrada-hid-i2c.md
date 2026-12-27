@@ -17,6 +17,7 @@ aparato lo publica [buses](buses.md); lo usa [entrada](entrada.md).
 Investigación: [I-082](../investigacion/externa/I-082.md).
 
 ## Qué hace y qué promete
+- El transporte está en `hid::i2c` ([hid](hid.md)), que comparte con el concentrador de sensores.
 - El registro del descriptor sale del `_DSM` (o `hid-descr-addr`); comprueba el
   descriptor de 30 bytes (versión 1.00), enciende, reinicia y lee el descriptor
   de informes.

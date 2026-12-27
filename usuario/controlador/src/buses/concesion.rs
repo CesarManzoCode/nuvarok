@@ -17,7 +17,9 @@ use alloc::vec::Vec;
 use biblioteca::{Aparato, Memoria};
 
 use crate::buses::acpi::{AparatoAcpi, PuertosEs};
+use crate::buses::usb::AparatoUsb;
 use crate::fallo::Fallo;
+use crate::smbios::Equipo;
 
 /// Quien puede conceder puertos y memoria fija a un controlador.
 pub trait Concesion: Send {
@@ -29,6 +31,11 @@ pub trait Concesion: Send {
     /// configuran según el puente que tengan al lado.
     fn hay_pci(&self, _fabricante: u16, _aparato: u16) -> Result<bool, Fallo> {
         Err(Fallo::no_soportado("saber qué otras funciones PCI hay"))
+    }
+    /// Un par índice y dato de dos puertos que comparten varios controladores.
+    /// Quien concede hace cada operación entera bajo un cerrojo común.
+    fn indexado(&self, base: u16) -> Result<Box<dyn Indexado>, Fallo> {
+        Err(Fallo::no_soportado(&alloc::format!("conceder el par índice/dato de {:#x}", base)))
     }
     /// El controlador embebido del equipo, el mismo que usa el ACPI.
     fn embebido(&self) -> Result<Box<dyn Embebido>, Fallo> {
@@ -52,6 +59,13 @@ pub trait Concesion: Send {
     fn smbios(&self) -> Result<Vec<u8>, Fallo> {
         Err(Fallo::no_soportado("los datos del equipo no se conceden a este aparato"))
     }
+}
+
+/// Registros de 8 bits detrás de un par índice y dato compartido.
+pub trait Indexado: Send {
+    fn leer(&self, registro: u8) -> Result<u8, Fallo>;
+    /// Quita y pone bits sin que nadie se meta en medio; devuelve lo que había.
+    fn cambiar(&self, registro: u8, quitar: u8, poner: u8) -> Result<u8, Fallo>;
 }
 
 /// La memoria del controlador embebido, byte a byte. Cada operación entra entera
@@ -84,6 +98,22 @@ pub struct AcpiConcedido {
 pub trait Termometro: Send {
     /// Milésimas de °C.
     fn medir(&self) -> Result<i32, Fallo>;
+    /// La de cada CPU con sensor propio: (CPU, milésimas de °C).
+    fn nucleos(&self) -> Vec<(u32, i32)> {
+        Vec::new()
+    }
+    /// La energía gastada por cada dominio de RAPL del primer paquete, en µJ
+    /// (paquete, núcleos, gráficos, memoria, plataforma); `None` el que no hay.
+    fn energia_uj(&self) -> Result<[Option<u64>; 5], Fallo> {
+        Ok([None; 5])
+    }
+}
+
+/// Un aparato USB con lo que SMBIOS dice del equipo, para el módulo que cambia
+/// según la placa (las luces de MSI). `bus: "usb-con-equipo"`.
+pub struct UsbConEquipo {
+    pub usb: Box<dyn AparatoUsb>,
+    pub equipo: Equipo,
 }
 
 pub struct TemperaturaNucleo(pub Box<dyn Termometro>);

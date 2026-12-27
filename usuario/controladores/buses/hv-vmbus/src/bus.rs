@@ -211,7 +211,7 @@ impl Bus {
             espera::pausa_us(pausa);
             pausa = (pausa * 2).min(200_000);
         }
-        Err(Fallo::nuevo(Causa::Aparato, format!("Hyper-V no aceptó un mensaje: estado {:#x}", estado)))
+        Err(Fallo::nuevo(Causa::Rechazado, format!("Hyper-V no aceptó un mensaje: estado {:#x}", estado)))
     }
 
     /// Saca los mensajes que haya.
@@ -298,6 +298,7 @@ impl Bus {
             aviso: None,
         };
         let cambio = Cambio::Nueva { instancia, subindice };
+        let caben = self.canales.len() < MAX_CANALES;
         match self.canales.iter_mut().find(|c| c.instancia == instancia && c.subindice == subindice) {
             Some(c) => {
                 // Tras dormir vuelve con otro número: no es un aparato nuevo.
@@ -307,7 +308,7 @@ impl Bus {
                     self.cambios.push(cambio);
                 }
             }
-            None if self.canales.len() < MAX_CANALES => {
+            None if caben => {
                 self.canales.push(nuevo);
                 self.cambios.push(cambio);
             }
@@ -380,7 +381,7 @@ impl Bus {
                 entrada[..4].copy_from_slice(&c.conexion.to_le_bytes());
                 match nv::anfitrion::hyperv_llamar(SENALAR_SUCESO, &entrada).con("HvCallSignalEvent")? {
                     0 => Ok(()),
-                    e => Err(Fallo::nuevo(Causa::Aparato, format!("Hyper-V no tomó la señal de un canal: {:#x}", e))),
+                    e => Err(Fallo::nuevo(Causa::Rechazado, format!("Hyper-V no tomó la señal de un canal: {:#x}", e))),
                 }
             }
         }

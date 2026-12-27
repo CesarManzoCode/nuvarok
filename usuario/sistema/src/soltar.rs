@@ -16,22 +16,31 @@ use nv::interfaz::PLAZO_INFINITO;
 use nv::tiempo::{Duracion, plazo_en};
 use nv::{Canal, eprintln};
 
-use crate::base::Base;
+use crate::base::{self, Base};
+use crate::plataforma_teclas;
 
-/// Cuántas veces se pide la conexión mientras `buses` arranca, y cada cuánto.
-const INTENTOS_DE_CONEXION: u32 = 60;
-const PAUSA_DE_CONEXION_MS: u64 = 1000;
 /// Lo que se insiste en desmontar lo que un programa está por soltar.
 const INTENTOS_DE_DESMONTAR: u32 = 20;
 
 struct Soltador {
     archivos: archivos::Cliente,
     video: Option<video::cliente::Cliente>,
+    /// El disco desde el que arrancó Nuvarok.
+    arranque: Option<Origen>,
 }
 
-/// Empieza a escuchar, si `inicio` dio la conexión con `buses`.
-pub fn vigilar(base: &mut Base, archivos: &archivos::Cliente) {
-    let Some(canal) = base.buses.take() else { return };
+/// Empieza a escuchar, si `inicio` dio la conexión con `buses`: pide otra suya,
+/// con su propia suscripción. De los avisos solo atiende lo que se pide soltar;
+/// las teclas son de `plataforma_teclas`.
+pub fn vigilar(base: &Base, archivos: &archivos::Cliente) {
+    let Some(primera) = &base.buses else { return };
+    let canal = match base::conectar_sin_esperar(primera) {
+        Ok(c) => c,
+        Err(t) => {
+            eprintln!("sistema: no se soltará nada antes de separar una base o cambiar de gráfica: {}", t);
+            return;
+        }
+    };
     let propia = match crate::levantar::conexion_archivos(archivos) {
         Ok(c) => archivos::Cliente::nuevo(c),
         Err(t) => {
@@ -40,7 +49,7 @@ pub fn vigilar(base: &mut Base, archivos: &archivos::Cliente) {
         }
     };
     let video = base.video.as_ref().and_then(|v| v.conectar().ok());
-    let s = Soltador { archivos: propia, video };
+    let s = Soltador { archivos: propia, video, arranque: base.arranque };
     if let Err(e) = nv::hilo::lanzar("soltar equipo", move || {
         s.atender(canal);
         0
@@ -59,30 +68,20 @@ fn en_marcha(e: &Equipo, integrada: bool) -> Option<&Grafica> {
 }
 
 impl Soltador {
-    fn conectar(&self, canal: Canal) -> Option<(Plataforma, Canal)> {
-        let buses = buses::Cliente::nuevo(canal);
-        let mut ultimo = String::new();
-        for _ in 0..INTENTOS_DE_CONEXION {
-            match buses.conectar_familia("plataforma") {
-                Ok(c) => {
-                    let p = Plataforma::nuevo(c);
-                    match p.suscribir() {
-                        Ok(avisos) => return Some((p, avisos)),
-                        Err(f) => ultimo = format!("{}", f),
-                    }
-                }
-                // Sin servicio de buses no hay equipo que atender.
-                Err(nv::Error::ParCerrado) => return None,
-                Err(e) => ultimo = format!("{} ({:?})", e.nombre(), e),
-            }
-            let _ = nv::llamada::dormir(plazo_en(Duracion::desde_ms(PAUSA_DE_CONEXION_MS)));
-        }
-        eprintln!("sistema: sin avisos del equipo: {}", ultimo);
-        None
+    fn conectar(canal: &Canal) -> Result<(Plataforma, Canal), String> {
+        let plataforma = plataforma_teclas::familia(canal)?;
+        let avisos = plataforma.suscribir().map_err(|f| format!("{}", f))?;
+        Ok((plataforma, avisos))
     }
 
     fn atender(&self, canal: Canal) {
-        let Some((plataforma, avisos)) = self.conectar(canal) else { return };
+        let (plataforma, avisos) = match Self::conectar(&canal) {
+            Ok(x) => x,
+            Err(t) => {
+                eprintln!("sistema: sin avisos del equipo: {}", t);
+                return;
+            }
+        };
         loop {
             let m = match avisos.esperar_mensaje(PLAZO_INFINITO) {
                 Ok(m) => m,
@@ -102,8 +101,8 @@ impl Soltador {
                     }
                 }
                 Ok(Aviso::Parte(_, Novedad::Fallo(t))) => eprintln!("sistema: {}", t),
-                Ok(_) => {}
-                Err(f) => eprintln!("sistema: aviso del equipo: {}", f),
+                // Un aviso que no se entiende ya lo dice `plataforma_teclas`.
+                Ok(_) | Err(_) => {}
             }
         }
     }
@@ -150,7 +149,8 @@ impl Soltador {
     }
 
     /// Desmonta lo que está en discos USB (lo de una base lo está). Con
-    /// archivos abiertos en alguno no se toca ninguno.
+    /// archivos abiertos en alguno, o si alguno es el disco del que arrancó el
+    /// sistema, no se toca ninguno.
     fn desmontar_usb(&self) -> Vec<String> {
         if let Err(e) = self.archivos.vaciar_todo() {
             return vec![format!("llevar al disco lo pendiente: {}", e)];
@@ -160,6 +160,14 @@ impl Soltador {
             Err(e) => return vec![format!("listar lo montado: {}", e)],
         };
         montajes.retain(|m| m.disco.as_ref().is_some_and(|d| matches!(d.origen, Origen::Usb(_))));
+        let de_arranque: Vec<String> = montajes
+            .iter()
+            .filter(|m| m.disco.as_ref().is_some_and(|d| Some(d.origen) == self.arranque))
+            .map(|m| format!("{} está en el disco desde el que arrancó el sistema: se cancela, ese disco no se desmonta", m.punto))
+            .collect();
+        if !de_arranque.is_empty() {
+            return de_arranque;
+        }
         let abiertos: Vec<String> = montajes
             .iter()
             .filter(|m| m.abiertos > 0)

@@ -2380,7 +2380,8 @@ pub struct MedicionEnergia {
     pub frecuencia_mhz: u32,
     /// Temperatura en milésimas de °C (`i32::MIN` si no se sabe).
     pub temperatura_mc: i32,
-    pub _relleno: u32,
+    /// La de esa CPU, donde cada núcleo tiene su sensor (`i32::MIN` si no).
+    pub nucleo_mc: i32,
     /// Veces que la CPU se frenó por calor desde el arranque.
     pub frenadas: u64,
 }

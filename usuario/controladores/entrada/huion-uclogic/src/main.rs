@@ -16,7 +16,7 @@ use alloc::vec::Vec;
 use biblioteca::tiempo::{Duracion, Instante};
 use controlador::buses::usb::{AparatoUsb, Pedido, TipoPunto, tipo};
 use controlador::familias::entrada::{
-    Conexion, ControladorEntrada, Entrada, InfoAparato, InfoEje, Lapiz, PASOS_RUEDA, Salida, Suceso, boton, clase, eje,
+    Capacidades, Conexion, ControladorEntrada, Entrada, InfoAparato, InfoEje, Lapiz, PASOS_RUEDA, Salida, Suceso, boton, clase, eje,
 };
 use controlador::modulo::{AparatoModulo, Diario};
 use controlador::{Avisos, Contexto, Fallo, Regla};
@@ -30,12 +30,18 @@ const DECO01: u64 = 2;
 const UGEE: u64 = 3;
 const ARTIST_22R: u64 = 4;
 const ARTIST_24: u64 = 5;
+/// Las UC-Logic sin preguntas: informes fijos y las medidas por el modelo.
+const ANTIGUA: u64 = 6;
+/// Las teclas de la TWHA60, en su propia interfaz.
+const TECLAS_TWHA60: u64 = 7;
+const G5: u64 = 8;
+const EX07S: u64 = 9;
 
 /// La interfaz del lápiz según la forma de arrancar.
 const fn t(fabricante: u16, producto: u16, forma: u64) -> Regla {
     let interfaz = match forma {
-        HUION => 0,
-        SOLO_V1 | DECO01 => 1,
+        HUION | ANTIGUA => 0,
+        SOLO_V1 | DECO01 | TECLAS_TWHA60 | G5 | EX07S => 1,
         _ => 2,
     };
     Regla::usb(fabricante, producto).numero_interfaz(interfaz).dato(forma)
@@ -49,11 +55,16 @@ controlador::modulo! {
         t(0x256c, 0x006e, HUION), t(0x256c, 0x006d, HUION),
         // UC-Logic, Yiynova y Ugee antiguas.
         t(0x5543, 0x006e, HUION), t(0x5543, 0x004d, HUION), t(0x5543, 0x0081, HUION), t(0x5543, 0x0045, HUION),
-        t(0x5543, 0x0047, HUION), t(0x5543, 0x3031, HUION), t(0x5543, 0x0781, HUION),
+        t(0x5543, 0x0047, HUION), t(0x5543, 0x3031, HUION),
+        // Las UC-Logic de informes fijos: PF1209, WP4030U, WP5540U, WP8060U,
+        // WP1062, TWHL850 y TWHA60.
+        t(0x5543, 0x0042, ANTIGUA), t(0x5543, 0x0003, ANTIGUA), t(0x5543, 0x0004, ANTIGUA),
+        t(0x5543, 0x0005, ANTIGUA), t(0x5543, 0x0064, ANTIGUA), t(0x5543, 0x0522, ANTIGUA),
+        t(0x5543, 0x0781, ANTIGUA), t(0x5543, 0x0781, TECLAS_TWHA60),
         // UGTizer, XP-Pen, Trust y Ugee con el protocolo primero.
         t(0x2179, 0x0053, SOLO_V1), t(0x2179, 0x0077, SOLO_V1), t(0x28bd, 0x0075, SOLO_V1),
         t(0x28bd, 0x0094, SOLO_V1), t(0x28bd, 0x0078, SOLO_V1), t(0x28bd, 0x0055, SOLO_V1),
-        t(0x145f, 0x0212, SOLO_V1), t(0x28bd, 0x0074, SOLO_V1), t(0x28bd, 0x0071, SOLO_V1),
+        t(0x145f, 0x0212, SOLO_V1), t(0x28bd, 0x0074, G5), t(0x28bd, 0x0071, EX07S),
         t(0x28bd, 0x0042, DECO01),
         // XP-Pen y Parblo a las que hay que llamar primero.
         t(0x28bd, 0x1903, UGEE), t(0x28bd, 0x0905, UGEE), t(0x28bd, 0x0935, UGEE), t(0x28bd, 0x0934, UGEE),
@@ -79,6 +90,20 @@ const CON_ARO: [u8; 19] = [
     0x13, 0x03, 0x70, 0xc6, 0x00, 0x06, 0x7c, 0x00, 0xff, 0x1f, 0xd8, 0x13, 0x03, 0x0d, 0x10, 0x01, 0x04, 0x3c, 0x3e,
 ];
 const LAPIZ: u16 = 1;
+/// El ratón que traen algunas antiguas.
+const RATON: u16 = 2;
+
+/// Las de informes fijos: producto, máximos, milésimas de pulgada de cada lado,
+/// el bit de «en alcance» (0: no lo dice) y si traen ratón.
+const ANTIGUAS: [(u16, i32, i32, i32, i32, u8, bool); 7] = [
+    (0x0042, 32767, 32767, 12000, 9000, 0, true),
+    (0x0003, 32767, 32767, 4000, 3000, 0, false),
+    (0x0004, 32767, 32767, 5500, 4000, 0, true),
+    (0x0005, 32767, 32767, 8000, 6000, 0, true),
+    (0x0064, 20000, 13166, 10000, 6583, 0x80, false),
+    (0x0522, 32000, 20000, 8000, 5000, 0x40, false),
+    (0x0781, 39999, 24999, 10000, 6250, 0x80, false),
+];
 const TECLAS: [u16; 20] = {
     let mut t = [0u16; 20];
     let mut i = 0;
@@ -97,6 +122,10 @@ enum Protocolo {
     V2,
     /// Informe 2 de XP-Pen.
     Ugee,
+    /// Informe 9 de las UC-Logic antiguas.
+    Fijo,
+    /// Informe 5: veinticuatro teclas de función.
+    Teclas,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -122,6 +151,11 @@ struct Tableta {
     tira: (i32, i32),
     pluma: Lapiz,
     apretadas: u32,
+    /// Fijo: el bit de «en alcance» y los botones del ratón.
+    en_alcance: u8,
+    raton: Option<u8>,
+    /// G5: el estado de su rueda, en código Gray.
+    giro: u8,
     plazo: Option<Instante>,
 }
 
@@ -176,6 +210,24 @@ impl Tableta {
     /// Averigua el protocolo y las medidas.
     fn preguntar(&mut self, diario: &mut Diario) -> Result<(), Fallo> {
         match self.forma {
+            TECLAS_TWHA60 => self.protocolo = Protocolo::Teclas,
+            ANTIGUA => {
+                // La WP5540U de segunda versión sí contesta como las v1.
+                if self.aparato.producto() == 0x0004
+                    && let Ok(m) = self.medidas_v1()
+                {
+                    (self.protocolo, self.medidas) = (Protocolo::V1, m);
+                    return Ok(());
+                }
+                let producto = self.aparato.producto();
+                let Some(&(_, x, y, ancho, _, bit, raton)) = ANTIGUAS.iter().find(|a| a.0 == producto) else {
+                    return Err(Fallo::no_soportado("esta UC-Logic antigua"));
+                };
+                // Unidades por mil pulgadas a líneas por pulgada.
+                let resolucion = i32::try_from(i64::from(x) * 1000 / i64::from(ancho.max(1))).unwrap_or(0);
+                self.medidas = Parametros { x_max: x, y_max: y, presion: 1023, resolucion };
+                (self.protocolo, self.en_alcance, self.raton) = (Protocolo::Fijo, bit, raton.then_some(0));
+            }
             HUION => {
                 let version = self.palabra(201).unwrap_or_default();
                 diario.anotar(format!("firmware: {}", version));
@@ -190,10 +242,15 @@ impl Tableta {
                 // Leer este texto pasa las teclas a su modo corriente.
                 self.teclas = if self.palabra(123).is_some_and(|p| p.starts_with("HK On")) { 10 } else { 0 };
             }
-            SOLO_V1 | DECO01 => {
+            SOLO_V1 | DECO01 | G5 | EX07S => {
                 self.medidas = self.medidas_v1()?;
                 self.protocolo = Protocolo::V1;
-                self.teclas = if self.forma == DECO01 { 8 } else { 0 };
+                self.teclas = match self.forma {
+                    DECO01 => 8,
+                    G5 => 5,
+                    EX07S => 6,
+                    _ => 0,
+                };
             }
             _ => {
                 self.aparato.escribir(PUNTO_SALUDO, &SALUDO, PLAZO_MS).map_err(|f| f.en("el saludo a la tableta"))?;
@@ -262,11 +319,79 @@ impl Tableta {
         self.dar(salida);
     }
 
+    /// La rueda de la G5: cada cambio de su código Gray es un paso.
+    fn rueda_gris(&mut self, estado: u8, salida: &mut Salida) {
+        match (self.giro, estado) {
+            (1, 0) | (2, 3) => Tableta::girar(1, false, salida),
+            (2, 0) | (1, 3) => Tableta::girar(2, false, salida),
+            _ => {}
+        }
+        self.giro = estado;
+    }
+
     fn informe(&mut self, b: &[u8], salida: &mut Salida) {
+        if self.forma == TECLAS_TWHA60 {
+            if let Some(&[5, _, a, m, c]) = b.get(..5) {
+                let ahora = u32::from_le_bytes([a, m, c, 0]);
+                for i in 0..24u16 {
+                    if (ahora ^ self.apretadas) & 1 << i != 0 {
+                        // F1 a F12 y F13 a F24.
+                        let uso = if i < 12 { 0x3a + i } else { 0x68 + i - 12 };
+                        salida.push((LAPIZ, Suceso::Tecla { pagina: 7, uso, presionada: ahora & 1 << i != 0 }));
+                    }
+                }
+                self.apretadas = ahora;
+            }
+            return;
+        }
+        if b.len() < 5 {
+            return;
+        }
+        if self.forma == G5 && b[0] == 6 {
+            self.marcar(u32::from(b[1] & 0x1f), salida);
+            self.rueda_gris(b[4] >> 6, salida);
+            return;
+        }
+        if self.forma == EX07S && b[0] == 6 {
+            // Las teclas 3 a 6 en el primer byte; la 1 y la 2 en el último.
+            self.marcar(u32::from(b[4] >> 6) | u32::from(b[1] & 0x0f) << 2, salida);
+            return;
+        }
+        if let Some(antes) = self.raton
+            && b[0] == 8
+        {
+            for (i, codigo) in [boton::IZQUIERDO, boton::DERECHO, boton::MEDIO].into_iter().enumerate() {
+                if (antes ^ b[1]) & 1 << i != 0 {
+                    salida.push((RATON, Suceso::Boton { codigo, presionado: b[1] & 1 << i != 0 }));
+                }
+            }
+            self.raton = Some(b[1]);
+            let (dx, dy) = (i32::from(b[2] as i8), i32::from(b[3] as i8));
+            if dx != 0 || dy != 0 {
+                salida.push((RATON, Suceso::Movimiento { dx, dy }));
+            }
+            if b[4] as i8 != 0 {
+                let vertical = i32::from(b[4] as i8) * PASOS_RUEDA;
+                salida.push((RATON, Suceso::Rueda { vertical, horizontal: 0 }));
+            }
+            return;
+        }
         if b.len() < 8 {
             return;
         }
         match self.protocolo {
+            Protocolo::Teclas => {}
+            Protocolo::Fijo => {
+                if b[0] != 9 {
+                } else if self.en_alcance != 0 && b[1] & self.en_alcance == 0 {
+                    self.fuera(salida);
+                } else {
+                    self.lapiz(le(b, 2), le(b, 4), le(b, 6), b[1], salida);
+                    if self.en_alcance == 0 {
+                        self.plazo = Some(Instante::ahora().mas(Duracion::desde_ms(SILENCIO_MS)));
+                    }
+                }
+            }
             Protocolo::V1 => {
                 if self.forma == DECO01 && b[0] == 6 {
                     self.marcar(u32::from(b[1]), salida);
@@ -384,7 +509,24 @@ impl Tactil for Tableta {
             let maximo = self.tira.0 - 1;
             a.capacidades.ejes.push(InfoEje { eje: eje::DIAL, minimo: 0, maximo, zona_muerta: 0, resolucion: 0 });
         }
-        alloc::vec![a]
+        if self.protocolo == Protocolo::Teclas {
+            a.clase = clase::TECLADO;
+            a.capacidades = Capacidades::default();
+        }
+        let mut lista = alloc::vec![a];
+        if self.raton.is_some() {
+            let raton = Ficha {
+                id: RATON,
+                clase: clase::RATON,
+                nombre: "ratón de la tableta",
+                fabricante: self.aparato.fabricante(),
+                producto: self.aparato.producto(),
+                botones: &[boton::IZQUIERDO, boton::DERECHO, boton::MEDIO],
+                ..Ficha::default()
+            };
+            lista.push(tactil::aparato(&raton, Conexion::Usb, &self.aparato.ruta()));
+        }
+        lista
     }
 
     fn iniciar(&mut self, diario: &mut Diario) -> Result<(), Fallo> {
@@ -392,7 +534,7 @@ impl Tactil for Tableta {
         self.apretadas = 0;
         self.plazo = None;
         self.preguntar(diario)?;
-        if self.medidas.x_max <= 0 || self.medidas.y_max <= 0 {
+        if self.protocolo != Protocolo::Teclas && (self.medidas.x_max <= 0 || self.medidas.y_max <= 0) {
             return Err(Fallo::protocolo("la tableta dice que no tiene superficie"));
         }
         diario.anotar(self.describir());
@@ -467,6 +609,9 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorEntrada>, Fallo> {
         tira: (8, 0),
         pluma: Lapiz::default(),
         apretadas: 0,
+        en_alcance: 0,
+        raton: None,
+        giro: 0,
         plazo: None,
     };
     Montado::arrancar(tableta, avisos, diario)

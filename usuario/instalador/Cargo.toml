@@ -19,6 +19,7 @@ bench = false
 comun = { path = "../../comun" }
 biblioteca = { path = "../biblioteca" }
 entorno = { path = "../entorno" }
+teclado = { path = "../teclado" }
 archivos = { path = "../archivos" }
 disco = { path = "../disco" }
 ext4 = { path = "../ext4" }

@@ -38,7 +38,7 @@ pub fn anfitrion(marco: &mut MarcoInterrupcion) -> Resultado {
             if a > 1 {
                 return Err(Error::ArgumentoInvalido);
             }
-            crate::energia::eventos::anfitrion_pide(a == 1);
+            crate::energia::anfitrion_pide(a == 1);
             Ok(Salida::NADA)
         }
         operacion_anfitrion::HORA => {

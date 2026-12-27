@@ -37,8 +37,8 @@ pub struct Vivos<'a> {
     pub bluetooth: Option<&'a bluetooth::Cliente>,
     pub entrada: Option<&'a ::entrada::Cliente>,
     pub impresion: Option<&'a Canal>,
-    pub camara: Option<&'a Canal>,
     pub buses: Option<&'a Canal>,
+    pub camara: Option<&'a Canal>,
 }
 
 fn canal(c: Canal, nombre: &str) -> Entrega {

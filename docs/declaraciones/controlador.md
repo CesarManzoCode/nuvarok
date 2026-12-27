@@ -36,6 +36,10 @@ grupo de aislamiento de la IOMMU sigue con un solo dueño
 ([E-045](../errores/E-045.md)) y no hay un mensaje por cada trama.
 
 ## Qué hace y qué promete
+- `Concesion::indexado` da un par índice/dato compartido entre módulos, con cerrojo del servicio.
+- `Termometro` entrega además la temperatura de cada CPU y la energía de RAPL.
+- `ControladorEntrada::zonas_de_color` y `fijar_color`: las luces de un aparato de entrada las pone
+  el módulo que tiene su interfaz; quien no tiene, no contesta zonas.
 
 ### Partes
 | Parte | Para qué |
@@ -359,6 +363,13 @@ administrador. El módulo no nota la diferencia.
   `-alienware`, `-hp`, `-acer`, `-msi`, `-msi-ec`, `-samsung`, `-toshiba`, `-huawei`, `-framework`,
   `-surface`, `-surface-botones`, `-lg`, `-sony`, `-sony-spic`, `-fujitsu`, `-gigabyte`, `-apple` y
   `-apple-gmux`, y `ctl-entrada-hid-sam`: marcas de equipos: [plataforma](plataforma.md).
+- `ctl-video-nvidia-clasica`, `-nvidia-gsp`, `-displaylink`, `-virtio-gpu`, `-qxl`, `-bochs`, `-vmware-svga`, `-vbox` y
+  `-hyperv`: [video](video.md).
+- `ctl-camara-uvc`, `-int3472`, `-sensor`, `-ipu3`, `-ipu6` y `-tv-usb`: [camara](camara.md).
+- `ctl-buses-virtio-pci`, `-virtio-mmio`, `-virtio-balloon`, `-virtio-rng`, `-virtio-console`,
+  `-virtio-vsock`, `-hv-vmbus`, `-vmware`, `-vbox` y `-xen`, y `ctl-red-virtio-net`, `-vmxnet3`,
+  `-hv-netvsc` y `-xen-netfront`: máquinas virtuales: [virtio](virtio.md), [anfitriones](anfitriones.md).
+- `ctl-entrada-ithc` y `-ipts`: pantallas táctiles de Surface: [entrada](entrada.md).
 
 ## Se toca libremente
 Los módulos (menos lo protegido), los textos, y agregar reglas, ayudas o familias.
@@ -373,7 +384,7 @@ Las cuatro zonas protegidas. Tampoco el nombre `nuvarok_modulo` ni las opciones 
   comprueba antes que la familia de la ficha sea la suya.
 
 ### Lo que falta
-- Tienen trait `almacenamiento`, `bluetooth`, `entrada`, `impresion`, `modem`, `periferico`, `plataforma`, `red`, `wifi`, `sonido`, `video`, `buses`, `usbc`, `usb` y `thunderbolt`. Las demás
+- Tienen trait `almacenamiento`, `camara`, `bluetooth`, `entrada`, `impresion`, `modem`, `periferico`, `plataforma`, `red`, `wifi`, `sonido`, `video`, `buses`, `usbc`, `usb` y `thunderbolt`. Las demás
   familias son un archivo con su propósito: un módulo suyo no se puede escribir hasta ponerlo.
 - `remoto` no tiene HDA ni Bluetooth (de un aparato de Bluetooth publicado,
   `sonido` entrega a su módulo el canal tal cual); `remoto::usb` no deja elegir en qué trama empieza una isócrona.

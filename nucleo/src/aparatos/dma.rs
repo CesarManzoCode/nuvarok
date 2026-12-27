@@ -98,8 +98,10 @@ impl DominioDma {
         DominioDma::nuevo(Some(f))
     }
 
-    /// Dominio de un aparato al que ninguna IOMMU traduce: bus = físico.
-    pub(super) fn directo() -> Result<Arc<DominioDma>, Error> {
+    /// Dominio sin traducción: la dirección de bus es la física. Para un aparato
+    /// al que ninguna IOMMU traduce y para lo que el anfitrión de una máquina
+    /// virtual lee por dirección física (`anfitriones`).
+    pub(crate) fn directo() -> Result<Arc<DominioDma>, Error> {
         DominioDma::nuevo(None)
     }
 
@@ -127,22 +129,6 @@ impl DominioDma {
             id: nuevo_id(),
             senales: Senales::new(0),
             traduccion,
-            asignador: Candado::new(asignador),
-        }))
-    }
-
-    /// Un dominio sin traducción, que no es de ninguna función: la dirección de
-    /// bus es la física. Solo para lo que un anfitrión de máquina virtual lee por
-    /// dirección física, sin pasar por una IOMMU (`anfitriones`).
-    pub(crate) fn directo() -> Result<Arc<DominioDma>, Error> {
-        let mut asignador = Asignador { usados: Vec::new(), fin: LIMITE_32 };
-        for &(i, fin) in &RESERVADOS {
-            asignador.insertar(i, fin)?;
-        }
-        Ok(Arc::new(DominioDma {
-            id: nuevo_id(),
-            senales: Senales::new(0),
-            traduccion: None,
             asignador: Candado::new(asignador),
         }))
     }

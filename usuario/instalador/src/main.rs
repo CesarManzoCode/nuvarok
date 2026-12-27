@@ -34,6 +34,9 @@ nv::programa!(principal);
 const CORTADO: &str = "";
 
 fn principal(mut inicio: nv::Inicio) -> i64 {
+    if let Err(t) = teclado::cargar(inicio.programas_con_indice()) {
+        nv::eprintln!("{}", t);
+    }
     let sesion = match Sesion::tomar(&mut inicio) {
         Ok(s) => s,
         Err(cual) => return entorno::sesion::falta("instalador", cual),
@@ -52,6 +55,7 @@ fn principal(mut inicio: nv::Inicio) -> i64 {
         paquete: None,
         personalidad: entorno::linux::PERSONALIDAD,
         distribucion: None,
+        teclado: None,
     };
     match sesion.argumentos.split_first() {
         Some((orden, resto)) if orden == ACTUALIZAR => i.actualizar(resto),
@@ -71,7 +75,21 @@ struct Instalador<'a> {
     personalidad: &'static str,
     /// La distribución de Linux que se descargará al terminar.
     distribucion: Option<String>,
+    /// La distribución de teclado elegida; `None`: la que ya estaba.
+    teclado: Option<String>,
 }
+
+/// Las que se ofrecen a la vista; las demás se escriben por su nombre.
+const TECLADOS: [(&str, &str); 8] = [
+    ("latinoamericano", "Español latinoamericano"),
+    ("espanol", "Español de España"),
+    ("ingles", "Inglés de EE. UU."),
+    ("us(intl)", "Inglés de EE. UU. internacional, con teclas muertas"),
+    ("br", "Portugués de Brasil (ABNT2)"),
+    ("fr", "Francés"),
+    ("de", "Alemán"),
+    ("jp", "Japonés (JIS)"),
+];
 
 struct Datos {
     basico: Basico,
@@ -151,6 +169,16 @@ impl Instalador<'_> {
     }
 
     fn preguntar(&mut self) -> i64 {
+        // Primero el teclado: con él se escribe todo lo demás, contraseñas incluidas.
+        loop {
+            match self.elegir_teclado() {
+                Ok(t) => {
+                    self.teclado = t;
+                    break;
+                }
+                Err(e) => self.mal(&e),
+            }
+        }
         self.personalidad = loop {
             match self.personalidad() {
                 Ok(p) => break p,
@@ -270,6 +298,35 @@ impl Instalador<'_> {
         self.decir("  «escritorio» entra al escritorio.");
         self.decir("  «configuracion guia» explica cómo cambiarlo todo.");
         Ok(Some(0))
+    }
+
+    /// Qué distribución de teclado; rige en cuanto se elige. `None`: se queda.
+    fn elegir_teclado(&self) -> Result<Option<String>, String> {
+        self.decir("\n¿Qué teclado? Se cambia cuando quiera con «teclado poner …».");
+        for (i, (_, que)) in TECLADOS.iter().enumerate() {
+            self.decir(&format!("  {}  {}", i + 1, que));
+        }
+        loop {
+            let r = self.leer("Escriba el número, el nombre de cualquier otra («lista» las muestra) o nada para dejar el que está: ", false)?;
+            let r = r.trim();
+            if r.is_empty() {
+                return Ok(None);
+            }
+            if r == "lista" {
+                let nombres = teclado::distribuciones();
+                self.decir(&nombres.join("  "));
+                continue;
+            }
+            let nombre = r.parse::<usize>().ok().and_then(|n| TECLADOS.get(n.checked_sub(1)?)).map_or(r, |t| t.0);
+            if !teclado::existe(nombre) {
+                self.mal("no es ninguna distribución");
+                continue;
+            }
+            if let Err(f) = self.s.configuracion.fijar("teclado.distribucion", nombre, None) {
+                self.mal(&format!("no se pudo poner el teclado «{}»: {}", nombre, f));
+            }
+            return Ok(Some(String::from(nombre)));
+        }
     }
 
     /// Qué personalidad tendrá la máquina (P-13).
@@ -508,6 +565,7 @@ impl Instalador<'_> {
         // La elegida queda anotada aunque su descarga falle.
         let mut cambios = vec![(entorno::linux::CLAVE_PERSONALIDAD, self.personalidad)];
         cambios.extend(self.distribucion.iter().map(|d| ("linux.distribucion", d.as_str())));
+        cambios.extend(self.teclado.iter().map(|t| ("teclado.distribucion", t.as_str())));
         let texto = configuracion::texto_inicial(&cambios);
         fs.escribir_archivo(&ruta, texto.as_bytes(), 0o644).map_err(|e| format!("{}: {}", ruta, e))
     }

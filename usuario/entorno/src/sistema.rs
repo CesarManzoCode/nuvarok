@@ -32,6 +32,9 @@ pub mod recibe {
     pub const VIDEO: &str = "video";
     pub const RED: &str = "red";
     pub const WIFI: &str = "wifi";
+    /// Conexión con `buses`: de ella salen las de los módems y las teclas de la placa.
+    /// Arranca con el primer pedido.
+    pub const BUSES: &str = "buses";
     /// El servicio de cámaras y televisión: arranca cuando se le habla o hay un
     /// aparato.
     pub const CAMARA: &str = "camara";
@@ -53,8 +56,6 @@ pub mod recibe {
     /// Solo con la opción de arranque `medir`: una petición vacía por aquí hace
     /// que `inicio` guarde lo último que midió; contesta cuando está en la USB.
     pub const MEDICION: &str = "medicion";
-    /// Conexión con `buses`, para lo que el equipo pide soltar.
-    pub const BUSES: &str = "buses";
     // Además: papel::GRUPO_RAIZ, papel::RECURSO_RAIZ y cada archivo del
     // paquete de arranque con papel::PROGRAMA.
 }
@@ -81,7 +82,7 @@ pub mod orden {
     pub const INSTALADO: u32 = 8;
     /// Entra al escritorio; contesta en cuanto lo lanza.
     pub const ESCRITORIO: u32 = 9;
-    /// Texto nombre (`sesion::LINUX`, `sesion::DISTRIBUCIONES`, `sesion::WIFI` o `sesion::IMPRESION`) →
+    /// Texto nombre (`sesion::LINUX`, `sesion::DISTRIBUCIONES`, `sesion::WIFI`, `sesion::MODEM` o `sesion::IMPRESION`) →
     /// otra conexión, levantando el servicio si es de los de Linux y murió. Al instalador, una vez
     /// hecho `INSTALADO`, `sesion::ANCLA` y `sesion::DISTRIBUCIONES` de la
     /// sesión recién creada; desde que las pide se espera a que termine.

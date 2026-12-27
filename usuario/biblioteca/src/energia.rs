@@ -201,11 +201,17 @@ pub fn iniciar(recurso: Recurso) -> Result<(), Error> {
     Ok(())
 }
 
+/// Lo que el núcleo mide de la CPU `cpu` y su paquete. `NoEncontrado` sin
+/// recurso de energía.
+pub fn medicion(cpu: u32) -> Result<crate::interfaz::MedicionEnergia, Error> {
+    let guardado = estaticos().energia.recurso.tomar();
+    guardado.as_ref().ok_or(Error::NoEncontrado)?.medir_energia(cpu)
+}
+
 /// Temperatura del procesador en milésimas de °C, como la lee el núcleo.
 /// `NoEncontrado` sin recurso de energía, `NoSoportado` si el núcleo no la sabe.
 pub fn temperatura_mc() -> Result<i32, Error> {
-    let guardado = estaticos().energia.recurso.tomar();
-    let m = guardado.as_ref().ok_or(Error::NoEncontrado)?.medir_energia(0)?;
+    let m = medicion(0)?;
     if m.temperatura_mc == i32::MIN { Err(Error::NoSoportado) } else { Ok(m.temperatura_mc) }
 }
 

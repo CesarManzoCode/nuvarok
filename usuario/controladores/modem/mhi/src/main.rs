@@ -142,7 +142,7 @@ controlador::modulo! {
         Regla::pci(0x203e, 0x1000),
         Regla::pci(0x203e, 0x1001),
     ],
-    firmware: &[],
+    firmware: &["qcom/sdx55m/sbl1.mbn", "qcom/sdx65m/xbl.elf", "qcom/sdx75m/xbl.elf"],
     iniciar: iniciar,
 }
 
@@ -164,6 +164,20 @@ struct ModemMhi {
     recibidos: u64,
 }
 
+/// El cargador que esperan en la ROM los módems sin arranque propio; los demás
+/// lo traen grabado.
+fn cargador(ids: (u16, u16), sub: (u16, u16)) -> Option<&'static str> {
+    match (ids, sub) {
+        ((0x17cb, 0x0306), (0x17cb, 0x010c | 0x5002) | (0x18d7, 0x0200)) => None,
+        ((0x17cb, 0x0306), _) => Some("qcom/sdx55m/sbl1.mbn"),
+        ((0x17cb, 0x0308), (0x18d7, 0x0301) | (0x1c5d, 0x2010 | 0x2015) | (0x105b, _)) => None,
+        ((0x17cb, 0x0308), _) => Some("qcom/sdx65m/xbl.elf"),
+        ((0x17cb, 0x0309), (0x1c5d, 0x201a | 0x2025)) => None,
+        ((0x17cb, 0x0309), _) => Some("qcom/sdx75m/xbl.elf"),
+        _ => None,
+    }
+}
+
 fn pedidos(control: u8) -> Vec<Pedido> {
     let par = |numero, elementos, sale, entra, eventos, hardware| {
         [
@@ -180,7 +194,7 @@ fn pedidos(control: u8) -> Vec<Pedido> {
 }
 
 fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorModem>, Fallo> {
-    let Contexto { nombre, aparato, avisos, mut diario, .. } = contexto;
+    let Contexto { nombre, aparato, avisos, mut diario, firmware, .. } = contexto;
     let aparato = aparato.pci()?;
     let leer = |d| aparato.config_leer(d, 4).con("leer la configuración PCI");
     let id = leer(0)? as u32;
@@ -199,6 +213,9 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorModem>, Fallo> {
     let (modo, cuantas) = mhi.interrupciones();
     diario.anotar(format!("{} interrupciones por {}", cuantas, modo));
     let control = if datos == DATOS_MBIM { MBIM_SALE } else { QMI_SALE };
+    if let Some(nombre) = cargador(ids, sub) {
+        mhi.con_cargador(firmware, nombre);
+    }
     mhi.arrancar(&pedidos(control))?;
     diario.anotar(format!("MHI {:#x} en marcha, control por {}", mhi.version, if datos == DATOS_MBIM { "MBIM" } else { "QMI" }));
     let marco = if datos == DATOS_MBIM {

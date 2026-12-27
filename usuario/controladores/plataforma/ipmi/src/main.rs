@@ -41,6 +41,7 @@ controlador::modulo! {
         Regla::pci_clase(0x0c, 0x07, 0x01),
         Regla::pci_clase(0x0c, 0x07, 0x02),
         Regla::otro("acpi-concedido", "smbios-ipmi"),
+        Regla::otro("i2c", "ipmi-ssif"),
     ],
     firmware: &[],
     iniciar: iniciar,

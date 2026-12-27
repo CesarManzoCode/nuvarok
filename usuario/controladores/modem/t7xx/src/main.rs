@@ -7,6 +7,7 @@
 
 extern crate alloc;
 
+mod arranque;
 mod chip;
 mod cldma;
 mod dpmaif;
@@ -20,13 +21,15 @@ use alloc::vec::Vec;
 
 use biblioteca::Aparato;
 use biblioteca::interfaz::Paquete;
-use biblioteca::tiempo::monotonico;
+use biblioteca::hilo;
+use biblioteca::tiempo::{Duracion, monotonico};
 use controlador::familias::Comun;
 use controlador::familias::modem::{ControladorModem, Habla, Modem, Novedades, OfertaDatos, PuertoControl, Reanudacion};
 use controlador::modulo::Diario;
 use controlador::pci::{Dma, Registros, Vectores};
 use controlador::{Avisos, Causa, Con, Contexto, Fallo, Regla, espera};
 
+use crate::arranque::{Marcha, Paso};
 use crate::chip::{Chip, causa, d2h, h2d};
 use crate::cldma::Cldma;
 use crate::dpmaif::Dpmaif;
@@ -61,7 +64,7 @@ const SEQ_AT: usize = 3;
 const SALUDO1: u32 = 0;
 const SALUDO2: u32 = 1;
 const SALUDO3: u32 = 2;
-const EXCEPCION: u32 = 4;
+const EXCEPCION_CONTROL: u32 = 4;
 const PUERTOS: u32 = 9;
 
 const PATRON: u32 = 0x4943_4343;
@@ -108,8 +111,17 @@ impl Enlace {
     }
 
     fn mensaje(&mut self, chip: &Chip, ap: bool, id: u32, datos: &[u8]) -> Result<(), Fallo> {
+        self.control(chip, ap, id, 0, datos)
+    }
+
+    /// Los de excepción llevan su seña en la cabecera.
+    fn mensaje_de_excepcion(&mut self, chip: &Chip, ap: bool, id: u32, sena: u32) -> Result<(), Fallo> {
+        self.control(chip, ap, id, sena, &[])
+    }
+
+    fn control(&mut self, chip: &Chip, ap: bool, id: u32, sena: u32, datos: &[u8]) -> Result<(), Fallo> {
         let mut m = Vec::with_capacity(12 + datos.len());
-        for v in [id, 0, datos.len() as u32] {
+        for v in [id, sena, datos.len() as u32] {
             m.extend_from_slice(&v.to_le_bytes());
         }
         m.extend_from_slice(datos);
@@ -149,41 +161,36 @@ fn de_control(d: &[u8]) -> Option<(u32, &[u8])> {
     Some((id, d.get(12..12usize.checked_add(largo)?.min(d.len()))?))
 }
 
-/// El saludo con uno de los dos sistemas del módem.
-fn saludar(chip: &Chip, enlace: &mut Enlace, ap: bool) -> Result<(), Fallo> {
-    let (listo, canal, propia) = if ap { (d2h::SALUDO_AP, CONTROL_AP, 1usize) } else { (d2h::SALUDO_MD, CONTROL_MD, 0) };
-    espera::exigir("que el módem pida el saludo", 20_000_000, || chip.avisos() & listo != 0)?;
-    chip.acusar(listo);
-    // Lo que exigimos: enumerar los puertos.
+/// Lo que se le exige en el saludo: enumerar los puertos.
+fn exigidas(ap: bool) -> [u8; CARACTERISTICAS] {
     let mut nuestra = [0u8; CARACTERISTICAS];
-    if let Some(c) = nuestra.get_mut(propia) {
+    if let Some(c) = nuestra.get_mut(usize::from(ap)) {
         *c = OBLIGATORIA;
     }
+    nuestra
+}
+
+/// El primer paso del saludo con uno de los dos sistemas del módem, cuando lo
+/// pide.
+fn pedir_saludo(chip: &Chip, enlace: &mut Enlace, ap: bool) -> Result<(), Fallo> {
     let mut consulta = Vec::with_capacity(CONSULTA);
     consulta.extend_from_slice(&PATRON.to_le_bytes());
-    consulta.extend_from_slice(&nuestra);
+    consulta.extend_from_slice(&exigidas(ap));
     consulta.extend_from_slice(&PATRON.to_le_bytes());
-    enlace.mensaje(chip, ap, SALUDO1, &consulta)?;
-    let mut respuesta = None;
-    espera::exigir("la respuesta al saludo", 10_000_000, || {
-        for (c, d) in enlace.recibir(chip) {
-            if c == canal.entra
-                && let Some((SALUDO2, datos)) = de_control(&d)
-            {
-                respuesta = Some(datos.to_vec());
-            }
-        }
-        respuesta.is_some()
-    })?;
-    let datos = respuesta.unwrap_or_default();
-    if datos.len() < CONSULTA || palabra(&datos, 0) != Some(PATRON) || palabra(&datos, CONSULTA - 4) != Some(PATRON) {
+    enlace.mensaje(chip, ap, SALUDO1, &consulta)
+}
+
+/// El tercero: se revisa lo que contestó y se acepta.
+fn contestar_saludo(chip: &Chip, enlace: &mut Enlace, ap: bool, datos: &[u8]) -> Result<(), Fallo> {
+    let nuestra = exigidas(ap);
+    if datos.len() < CONSULTA || palabra(datos, 0) != Some(PATRON) || palabra(datos, CONSULTA - 4) != Some(PATRON) {
         return Err(Fallo::protocolo("el saludo del módem no trae sus características"));
     }
     let suya = datos.get(4..4 + CARACTERISTICAS).unwrap_or_default();
     // Las que acompañan: lo que exigimos tiene que venir como obligatorio.
     let mut en = CONSULTA;
     for exigida in nuestra {
-        let (Some(rasgo), Some(largo)) = (datos.get(en..en + 8), palabra(&datos, en.saturating_add(4))) else { break };
+        let (Some(rasgo), Some(largo)) = (datos.get(en..en + 8), palabra(datos, en.saturating_add(4))) else { break };
         let Some(sigue) = en.checked_add(8).and_then(|e| e.checked_add(largo as usize)).filter(|&s| s <= datos.len()) else { break };
         if exigida & 0xf == OBLIGATORIA && rasgo.get(1).is_none_or(|s| s & 0xf != OBLIGATORIA) {
             return Err(Fallo::no_soportado("el módem sin enumeración de puertos"));
@@ -211,6 +218,10 @@ struct ModemT7xx {
     bar2: u64,
     diario: Diario,
     nombre: String,
+    /// La puesta en marcha o la excepción, si hay una a medias.
+    marcha: Marcha,
+    /// El método de ACPI con que la familia debe reiniciar el aparato.
+    reinicio: Option<&'static str>,
     /// El camino de datos está en marcha.
     datos_listos: bool,
     activos: bool,
@@ -223,30 +234,6 @@ struct ModemT7xx {
     caido: bool,
     enviados: u64,
     recibidos: u64,
-}
-
-/// Deja el chip saludado y con el camino de datos en marcha.
-fn levantar(chip: &Chip, enlace: &mut Enlace, dpmaif: &mut Dpmaif, diario: &mut Diario) -> Result<bool, Fallo> {
-    chip.esperar_sistema()?;
-    chip.preparar_interrupciones();
-    chip.reiniciar_cldma();
-    enlace.secuencias = [0; 4];
-    for c in [&mut enlace.md, &mut enlace.ap] {
-        c.preparar(chip);
-        c.arrancar(chip);
-    }
-    saludar(chip, enlace, false)?;
-    // El procesador de aplicaciones solo ofrece diagnóstico: que falte no estorba.
-    if let Err(f) = saludar(chip, enlace, true) {
-        diario.anotar(format!("sin saludo del procesador de aplicaciones: {}", f));
-    }
-    match dpmaif.arrancar(chip) {
-        Ok(()) => Ok(true),
-        Err(f) => {
-            diario.avisar(format!("el camino de datos no arrancó: {}", f));
-            Ok(false)
-        }
-    }
 }
 
 fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorModem>, Fallo> {
@@ -268,7 +255,17 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorModem>, Fallo> {
         secuencias: [0; 4],
     };
     let mut dpmaif = Dpmaif::nuevo(&dma)?;
-    let datos_listos = levantar(&chip, &mut enlace, &mut dpmaif, &mut diario)?;
+    // En el hilo que carga el módulo sí se puede esperar.
+    let mut marcha = Marcha::quieta();
+    marcha.empezar();
+    let datos_listos = loop {
+        match marcha.avanzar(&chip, &mut enlace, &mut dpmaif, &mut diario) {
+            Paso::Arranco(datos) => break datos,
+            Paso::Perdido(f) => return Err(f),
+            Paso::Volcado => return Err(Fallo::protocolo("el módem arrancó en excepción")),
+            Paso::Sigue => hilo::dormir(Duracion::desde_ms(5)),
+        }
+    };
     diario.anotar(format!("saludo hecho, {} interrupciones por {}", vectores.cantidad(), vectores.nombre()));
     Ok(Box::new(ModemT7xx {
         chip,
@@ -279,6 +276,8 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorModem>, Fallo> {
         bar2,
         diario,
         nombre,
+        marcha,
+        reinicio: None,
         datos_listos,
         activos: false,
         puertos: [VecDeque::new(), VecDeque::new()],
@@ -323,6 +322,49 @@ impl ModemT7xx {
         completo
     }
 
+    /// Deja de usar las colas y los datos.
+    fn parar(&mut self) {
+        if self.datos_listos {
+            let _ = self.dpmaif.detener(&self.chip);
+        }
+        self.datos_listos = false;
+        self.activos = false;
+        self.parcial.clear();
+        self.llegados.clear();
+        for p in &mut self.puertos {
+            p.clear();
+        }
+    }
+
+    /// Un paso de lo que haya a medias.
+    fn seguir(&mut self) -> Novedades {
+        let mut n = Novedades::default();
+        match self.marcha.avanzar(&self.chip, &mut self.enlace, &mut self.dpmaif, &mut self.diario) {
+            Paso::Sigue => {
+                self.proximo = self.proximo.min(monotonico().saturating_add(arranque::MIRAR_PASO));
+            }
+            Paso::Arranco(datos) => {
+                self.datos_listos = datos;
+                n.reiniciado = true;
+            }
+            Paso::Perdido(f) => {
+                self.diario.avisar(format!("el módem no contesta: {}; se reinicia", f));
+                self.caer(self.chip.reinicio_pedido().unwrap_or("_RST"));
+            }
+            Paso::Volcado => {
+                self.diario.avisar("excepción volcada; se reinicia el módem");
+                self.caer(self.chip.reinicio_pedido().unwrap_or("_RST"));
+            }
+        }
+        n
+    }
+
+    /// Se da por caído para que la familia lo suelte y lo reinicie.
+    fn caer(&mut self, metodo: &'static str) {
+        self.reinicio = Some(metodo);
+        self.caido = true;
+    }
+
     fn mirar(&mut self) -> Novedades {
         let mut n = Novedades::default();
         if self.caido {
@@ -332,31 +374,20 @@ impl ModemT7xx {
             self.caido = true;
             return n;
         }
+        if self.marcha.en_curso() {
+            return self.seguir();
+        }
         let avisos = self.chip.avisos();
         if avisos & d2h::EXCEPCION != 0 {
-            self.chip.acusar(d2h::EXCEPCION);
-            self.diario.avisar("el módem avisó una excepción de su sistema: hay que reiniciar el equipo");
-            self.caido = true;
+            self.parar();
+            self.marcha.excepcion(&self.chip, &mut self.enlace, &mut self.diario);
             return n;
         }
         if avisos & d2h::SALUDO_MD != 0 {
             // Se reinició solo: saludar de nuevo.
-            self.parcial.clear();
-            for p in &mut self.puertos {
-                p.clear();
-            }
-            match levantar(&self.chip, &mut self.enlace, &mut self.dpmaif, &mut self.diario) {
-                Ok(datos) => {
-                    self.datos_listos = datos;
-                    self.activos = false;
-                    n.reiniciado = true;
-                }
-                Err(f) => {
-                    self.diario.avisar(format!("el módem se reinició y no contesta: {}", f));
-                    self.caido = true;
-                }
-            }
-            return n;
+            self.parar();
+            self.marcha.empezar();
+            return self.seguir();
         }
         for (canal, d) in self.enlace.recibir(&self.chip) {
             if canal == MBIM.entra {
@@ -374,7 +405,7 @@ impl ModemT7xx {
                             self.diario.anotar(f.texto);
                         }
                     }
-                    Some((EXCEPCION, _)) => self.diario.avisar("el módem informó una excepción"),
+                    Some((EXCEPCION_CONTROL, _)) => self.diario.avisar("el módem informó una excepción"),
                     _ => {}
                 }
             }
@@ -444,10 +475,11 @@ impl Comun for ModemT7xx {
         if despierto {
             return Ok(Reanudacion { retomado: false, perdidas: 0, notas: vec![String::from("el módem despertó")] });
         }
-        self.datos_listos = levantar(&self.chip, &mut self.enlace, &mut self.dpmaif, &mut self.diario)?;
-        self.activos = false;
+        self.parar();
         self.caido = false;
-        Ok(Reanudacion { retomado: true, perdidas: 0, notas: vec![String::from("el módem perdió su estado y se saludó de nuevo")] })
+        self.marcha.empezar();
+        self.proximo = monotonico();
+        Ok(Reanudacion { retomado: true, perdidas: 0, notas: vec![String::from("el módem perdió su estado: se saluda de nuevo")] })
     }
 }
 
@@ -512,6 +544,14 @@ impl ControladorModem for ModemT7xx {
             return Novedades::default();
         };
         self.chip.atendida(c);
+        if c == causa::REINICIO {
+            self.chip.apagar_aviso_reinicio();
+            if let Some(metodo) = self.chip.reinicio_pedido() {
+                self.diario.avisar("el módem pidió que se le reinicie");
+                self.parar();
+                self.caer(metodo);
+            }
+        }
         let n = self.mirar();
         self.chip.habilitar_causa(c);
         if let Err(f) = self.vectores.confirmar(c) {
@@ -522,6 +562,16 @@ impl ControladorModem for ModemT7xx {
 
     fn proximo_plazo(&self) -> i64 {
         self.proximo
+    }
+
+    fn reiniciar_aparato(&mut self) -> Result<(), Fallo> {
+        self.parar();
+        self.caer("_RST");
+        Ok(())
+    }
+
+    fn reinicio_fisico(&self) -> Option<&'static str> {
+        self.reinicio
     }
 
     fn vencer(&mut self) -> Novedades {
