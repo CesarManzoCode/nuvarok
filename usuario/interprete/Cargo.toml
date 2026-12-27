@@ -22,6 +22,8 @@ entorno = { path = "../entorno" }
 impresion = { path = "../impresion" }
 teclado = { path = "../teclado" }
 archivos = { path = "../archivos" }
+bluetooth = { path = "../bluetooth" }
+bluetooth-pila = { path = "../bluetooth-pila" }
 usuarios = { path = "../usuarios" }
 wifi = { path = "../wifi" }
 modem = { path = "../modem" }

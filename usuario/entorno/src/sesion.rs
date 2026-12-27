@@ -55,6 +55,8 @@ pub const MODEM: &str = "modem";
 /// sistema reciben la del dueño; los demás, una a su nombre, y la personalidad
 /// de Linux una desde la que abre las de sus programas.
 pub const CAMARA: &str = "camara";
+/// Se pide a `sistema` (`Sistema::canal`): conexión con `bluetooth`.
+pub const BLUETOOTH: &str = "bluetooth";
 /// Canal con un solo mensaje: los argumentos (`Escritor::textos`).
 pub const ARGUMENTOS: &str = "argumentos";
 /// Solo `escritorio.elf`: conexiones con `video` y con `usb`.

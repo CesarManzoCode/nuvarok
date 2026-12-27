@@ -13,6 +13,7 @@ mod controles;
 mod imprimir;
 mod linux;
 mod ventana_archivos;
+mod ventana_bluetooth;
 mod ventana_distribuciones;
 mod ventana_editor;
 mod ventana_impresion;
@@ -41,6 +42,7 @@ fn principal(mut inicio: nv::Inicio) -> i64 {
         Some(esc) => match cual.as_str() {
             "terminal" => ventana_terminal::correr(&s, esc),
             "archivos" => ventana_archivos::correr(&s, esc),
+            "bluetooth" => ventana_bluetooth::correr(&s, esc),
             "editor" => ventana_editor::correr(&s, esc),
             "monitor" => ventana_monitor::correr(&s, esc),
             "wifi" => ventana_wifi::correr(&s, esc),
@@ -49,7 +51,7 @@ fn principal(mut inicio: nv::Inicio) -> i64 {
             "impresoras" => ventana_impresion::correr(&s, esc),
             "distribuciones" => ventana_distribuciones::correr(&s, esc),
             "linux" => linux::correr_aparte(&s, &esc, s.argumentos.get(1..).unwrap_or_default()).map(|c| codigo = c),
-            _ => Err(format!("no hay un programa «{}»: terminal, archivos, editor, monitor, wifi, modem, pantallas, impresoras, distribuciones o linux", cual)),
+            _ => Err(format!("no hay un programa «{}»: terminal, archivos, editor, monitor, wifi, modem, pantallas, impresoras, distribuciones, bluetooth o linux", cual)),
         },
     };
     match resultado {

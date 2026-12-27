@@ -19,7 +19,7 @@ pub struct Respuesta {
 }
 
 impl Respuesta {
-    pub fn cabecera(&self, nombre: &str) -> Option<&str> {
+    pub fn cabecera<'a>(&'a self, nombre: &'a str) -> Option<&'a str> {
         self.cabeceras_de(nombre).next()
     }
 

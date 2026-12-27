@@ -354,6 +354,20 @@ pub fn levantar(base: &Base, archivos: &archivos::Cliente, para: Para) -> Maquin
     {
         avisos.push(format!("bluetooth: {}", t));
     }
+    // Lo que mande un teléfono por Bluetooth suena por `sonido`.
+    if para != Para::Prueba
+        && let (Some(b), Some(s)) = (&base.bluetooth, &base.sonido)
+        && let Err(t) = s.conectar().map_err(|e| e.texto).and_then(|c| b.sonido(&c.en_canal()).map_err(|f| f.texto))
+    {
+        avisos.push(format!("bluetooth: sin audio de un teléfono: {}", t));
+    }
+    // La red personal de Bluetooth es una interfaz más de `red`.
+    if para != Para::Prueba
+        && let (Some(b), Some(r)) = (&base.bluetooth, &base.red)
+        && let Err(t) = r.conectar_canal().map_err(|e| format!("{}", e)).and_then(|c| b.red(&c).map_err(|f| f.texto))
+    {
+        avisos.push(format!("bluetooth: sin red personal: {}", t));
+    }
     // Ya se sabe dónde está `/sistema`: ahí van las redes guardadas.
     if para != Para::Prueba
         && let Some(w) = &base.wifi

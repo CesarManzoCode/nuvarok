@@ -3,7 +3,7 @@ id: escritorio
 tipo: declaracion
 capa: pieza
 codigo: usuario/escritorio
-depende_de: [comun, biblioteca, entorno, dibujo, teclado, video, usb, entrada, linux, wifi, modem]
+depende_de: [comun, biblioteca, entorno, dibujo, teclado, video, usb, entrada, linux, wifi, modem, bluetooth, bluetooth-pila]
 decisiones: [D-012, D-015, D-019, D-029, D-035, D-044, D-059]
 errores: [E-235, E-236, E-272, E-288, E-307]
 zonas_protegidas:
@@ -121,6 +121,9 @@ las cumple [sistema](sistema.md).
 acciones y se abre con la contraseña de quien tiene la sesión, comprobada con
 [usuarios](usuarios.md). Falta: bloqueo por inactividad o al suspender, y que
 dure si el escritorio cae (vuelve la consola con la sesión abierta).
+La barra muestra «BT» (y la menor batería de lo conectado) con Bluetooth
+encendido (`indicador_bluetooth.rs`); pulsarlo abre la ventana de Bluetooth, que
+también está en «Programas».
 
 ## Se toca libremente
 Colores, medidas, rótulos y dibujo de la barra, los menús, los avisos y el

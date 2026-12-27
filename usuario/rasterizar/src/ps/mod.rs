@@ -275,7 +275,6 @@ impl<'a> Interprete<'a> {
     pub(crate) fn un_dicc(&mut self) -> Result<Dicc, Fallo> {
         match self.sacar()? {
             Obj::Dicc(d) => Ok(d),
-            Obj::Fuente(k) => Ok(self.fuentes.get(k).ok_or(Fallo::Error("invalidfont"))?.dicc.clone()),
             _ => Err(Fallo::Error("typecheck")),
         }
     }
