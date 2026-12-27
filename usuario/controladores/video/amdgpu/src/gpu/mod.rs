@@ -11,7 +11,7 @@ pub mod microcodigo;
 pub mod paquetes;
 mod prueba;
 pub mod registros;
-mod sucesos;
+pub mod sucesos;
 mod volcado;
 
 use crate::gfx::v9::{computo, foto, grafico};

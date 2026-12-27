@@ -4,7 +4,10 @@
 
 pub mod acceso;
 pub mod colas;
+pub mod conjunto;
 pub mod dorados;
+pub mod energia;
+pub mod generacion;
 pub mod gfx;
 pub mod hubs;
 pub mod limpio;
@@ -16,3 +19,4 @@ pub mod perfil;
 pub mod psp;
 pub mod sdma;
 pub mod tablas;
+pub mod tarjeta;
