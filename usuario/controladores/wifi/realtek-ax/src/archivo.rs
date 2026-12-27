@@ -18,7 +18,8 @@ const SECCION_SEGURIDAD: u8 = 9;
 /// Números de los elementos.
 pub const ELEMENTO_BB: u32 = 2;
 pub const ELEMENTO_BB_GANANCIA: u32 = 3;
-pub const ELEMENTO_RADIO_A: u32 = 4;
+const ELEMENTO_RADIO_A: u32 = 4;
+const ELEMENTO_RADIO_D: u32 = 7;
 pub const ELEMENTO_NCTL: u32 = 8;
 
 fn corto(que: &str) -> Fallo {
@@ -202,21 +203,36 @@ impl Archivo {
         Err(Fallo::nuevo(Causa::FaltaFirmware, format!("el archivo de firmware no trae imagen para el corte {}", corte)))
     }
 
-    /// El contenido del primer elemento de número `id`; para las tablas de
-    /// radio, `camino` elige la cadena.
-    pub fn elemento(&self, id: u32, camino: Option<u8>) -> Option<&[u8]> {
+    /// Los elementos de este chip: (número, cadena de las tablas de radio,
+    /// contenido).
+    fn elementos(&self) -> impl Iterator<Item = (u32, u8, &[u8])> {
         let mut i = self.elementos;
-        while let Some(cabecera) = self.datos.get(i..i.checked_add(32)?) {
-            let largo = u32_en(cabecera, 4)? as usize;
-            let contenido = self.datos.get(i + 32..(i + 32).checked_add(largo)?)?;
-            // Los de otra variante (`aid` distinto de cero) no son de este chip.
-            let aid = u16::from_le_bytes([cabecera[12], cabecera[13]]);
-            if u32_en(cabecera, 0)? == id && aid == 0 && camino.is_none_or(|c| cabecera[24] == c) {
-                return Some(contenido);
+        core::iter::from_fn(move || {
+            loop {
+                let cabecera = self.datos.get(i..i.checked_add(32)?)?;
+                let largo = u32_en(cabecera, 4)? as usize;
+                let contenido = self.datos.get(i + 32..(i + 32).checked_add(largo)?)?;
+                // Los de otra variante (`aid` distinto de cero) no son de este
+                // chip.
+                let aid = u16::from_le_bytes([cabecera[12], cabecera[13]]);
+                let visto = (u32_en(cabecera, 0)?, cabecera[24], contenido);
+                i = (i + 32 + largo + 15) & !15;
+                if aid == 0 {
+                    return Some(visto);
+                }
             }
-            i = (i + 32 + largo + 15) & !15;
-        }
-        None
+        })
+    }
+
+    /// El contenido del primer elemento de número `id`.
+    pub fn elemento(&self, id: u32) -> Option<&[u8]> {
+        self.elementos().find(|e| e.0 == id).map(|e| e.2)
+    }
+
+    /// La tabla de radio de una cadena. El número del elemento no la dice (en
+    /// el 8852C van cruzados): la dice su cabecera.
+    pub fn radio(&self, cadena: u8) -> Option<&[u8]> {
+        self.elementos().find(|e| (ELEMENTO_RADIO_A..=ELEMENTO_RADIO_D).contains(&e.0) && e.1 == cadena).map(|e| e.2)
     }
 }
 

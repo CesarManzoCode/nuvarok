@@ -10,12 +10,14 @@ extern crate alloc;
 
 mod adaptador;
 mod archivo;
+mod banda_base;
 mod chip;
 mod descarga;
 mod efuse;
 mod encendido;
 mod enlace;
 mod mac;
+mod ordenes;
 mod transporte;
 
 use controlador::Regla;

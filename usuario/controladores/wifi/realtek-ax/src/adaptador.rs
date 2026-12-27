@@ -1,7 +1,8 @@
 //! Toma el aparato. Hoy llega hasta aquí: enciende el chip, lee la memoria de
-//! fábrica, carga el firmware, prepara el MAC y lo vuelve a apagar. La banda
-//! base, la radio y el camino de datos no están escritos, así que no ofrece
-//! interfaz de red y dice hasta dónde llegó.
+//! fábrica, carga el firmware, prepara el MAC, carga las tablas de la banda base
+//! y la radio y lo vuelve a apagar. La sintonía de canales y el camino de datos
+//! no están escritos, así que no ofrece interfaz de red y dice hasta dónde
+//! llegó.
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -16,7 +17,8 @@ use realtek_wifi::{Regs, Via};
 use crate::archivo::Archivo;
 use crate::chip::{Chip, Parametros};
 use crate::transporte::{self, Bus};
-use crate::{descarga, efuse, encendido, mac};
+use crate::ordenes::Ordenes;
+use crate::{banda_base, descarga, efuse, encendido, mac};
 
 /// El archivo de firmware más nuevo que esté instalado.
 fn pedir_firmware(archivos: &Firmware, par: &Parametros) -> Result<Archivo, Fallo> {
@@ -61,6 +63,9 @@ fn reconocer(r: &mut Regs<Bus>, par: &Parametros, archivo: &Archivo) -> Result<V
         let fabrica = efuse::leer(r, par, corte)?;
         descarga::cargar(r, par, corte, &imagen).con("cargar el firmware")?;
         mac::iniciar(r, chip, corte).con("preparar el MAC")?;
+        let mut ordenes = Ordenes::default();
+        ordenes.ajustar_descarga(r, par)?;
+        banda_base::encender(r, par, archivo, &mut ordenes, fabrica.rfe, corte).con("encender la radio")?;
         Ok(Visto {
             version: imagen.version.clone(),
             mac: fabrica.mac,
@@ -98,7 +103,7 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
     let v = reconocer(&mut regs, par, &archivo)?;
     let m = v.mac;
     let resumen = format!(
-        "{} corte {} por {}, placa {:#04x}, país {}{}, MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}, arranque {}: el firmware {} arrancó y el MAC quedó preparado",
+        "{} corte {} por {}, placa {:#04x}, país {}{}, MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}, arranque {}: el firmware {} arrancó, el MAC quedó preparado y las tablas de radio cargadas",
         par.nombre,
         v.corte,
         if via == Via::Usb { "USB" } else { "PCIe" },
@@ -117,6 +122,6 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
     diario.anotar(resumen.clone());
     Err(Fallo::nuevo(
         Causa::NoSoportado,
-        format!("{resumen}; la banda base, la radio y el envío y la recepción de este chip no están escritos"),
+        format!("{resumen}; la sintonía de canales y el envío y la recepción de este chip no están escritos"),
     ))
 }

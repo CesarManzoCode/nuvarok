@@ -152,6 +152,13 @@ fn flujo(chip: Chip, via: Via) -> Option<Flujo> {
     })
 }
 
+/// Corta la alimentación de la banda base y la radio.
+pub fn apagar_radio(r: &mut Regs<Bus>) {
+    r.quitar8(0x0002, 0x3);
+    r.quitar32(0x02f0, 0x8000 | 0x200 | 0x80 | 0x2);
+    r.quitar8(0x8040, 0x8);
+}
+
 /// Alimenta la banda base y la radio.
 pub fn encender_radio(r: &mut Regs<Bus>) {
     r.poner8(0x0002, 0x3);

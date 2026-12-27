@@ -11,6 +11,7 @@ use realtek_wifi::{Regs, Via};
 
 use crate::archivo::{Imagen, PARTE_AX};
 use crate::chip::{Chip, Parametros, RepartoCarga};
+use crate::ordenes::con_descriptor;
 use crate::transporte::Bus;
 
 const FUNCIONES_PLATAFORMA: u32 = 0x0088;
@@ -20,36 +21,8 @@ const DATO_INDIRECTO: u32 = 0x4_0000;
 /// Memoria local del procesador del chip, donde está su perro guardián.
 const MEMORIA_PROCESADOR: u32 = 0x1800_3000;
 
-const TIPO_H2C: u32 = 13;
-const TIPO_FIRMWARE: u32 = 14;
-
 fn es_885xb(chip: Chip) -> bool {
     matches!(chip, Chip::R8852b | Chip::R8852bt | Chip::R8851b)
-}
-
-/// Pone delante el descriptor de la cola de órdenes.
-fn con_descriptor(r: &Regs<Bus>, par: &Parametros, carga: &[u8], es_firmware: bool) -> Vec<u8> {
-    let largo_desc = if par.orden_corta { 16 } else { 24 };
-    let mut largo = carga.len();
-    // Por USB, una transferencia múltiplo de 512 bytes no se termina sola.
-    let relleno = if r.via() == Via::Usb && (largo + largo_desc) % 512 == 0 { 4 } else { 0 };
-    largo += relleno;
-    let mut p = alloc::vec![0u8; largo_desc];
-    let palabras: [(usize, u32); 2] = if par.orden_corta {
-        let tipo = if es_firmware { TIPO_FIRMWARE } else { TIPO_H2C };
-        [(0, largo as u32 | tipo << 24), (4, 0)]
-    } else {
-        // Canal 12 y, para las partes de la imagen, la marca de carga.
-        [(0, 12 << 16 | u32::from(es_firmware) << 20), (8, largo as u32)]
-    };
-    for (i, v) in palabras {
-        if let Some(b) = p.get_mut(i..i + 4) {
-            b.copy_from_slice(&v.to_le_bytes());
-        }
-    }
-    p.extend_from_slice(carga);
-    p.resize(p.len() + relleno, 0);
-    p
 }
 
 /// La memoria de paquetes con el reparto de carga y el control de flujo solo
