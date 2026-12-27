@@ -179,6 +179,25 @@ impl Eeprom {
     }
 
     /// Un octeto; 0 fuera de la estructura.
+    /// Dónde está la lista de frecuencias espurias de la banda y cuánto ocupa
+    /// cada una.
+    pub(crate) fn sitio_de_espurias(&self, dos_ghz: bool) -> Option<(usize, usize)> {
+        use mapa::{ar9287, ar9300, cuatro_k, def, espurio, modal_4k, modal_9287, modal_9300, modal_def};
+        Some(match self.tipo {
+            Tipo::Def => {
+                let banda = if dos_ghz { modal_def::TAM } else { 0 };
+                (def::MODAL_HEADER + banda + modal_def::SPUR_CHANS, espurio::TAM)
+            }
+            Tipo::Cuatro => (cuatro_k::MODAL_HEADER + modal_4k::SPUR_CHANS, espurio::TAM),
+            Tipo::Ar9287 => (ar9287::MODAL_HEADER + modal_9287::SPUR_CHANS, espurio::TAM),
+            Tipo::Ar9300 => {
+                let modal = if dos_ghz { ar9300::MODAL_HEADER2_G } else { ar9300::MODAL_HEADER5_G };
+                (modal + modal_9300::SPUR_CHANS, 1)
+            }
+            Tipo::Ninguna => return None,
+        })
+    }
+
     pub(crate) fn u8(&self, donde: usize) -> u8 {
         self.octetos.get(donde).copied().unwrap_or(0)
     }

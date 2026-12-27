@@ -500,6 +500,7 @@ impl Ath9 {
         self.r.escribir(r::AR_RSSI_THR, r::INIT_RSSI_THR);
         self.fijar_modo(self.modo);
         self.sintonizar(canal)?;
+        self.mitigar_espurias(canal);
         self.iniciar_colas();
         self.iniciar_interrupciones();
         self.ani_leer_base();

@@ -18,6 +18,7 @@ pub mod chip;
 pub mod comun;
 pub mod desc;
 pub mod eeprom;
+mod espurias;
 pub mod gpio;
 pub mod ini;
 pub mod mac;
