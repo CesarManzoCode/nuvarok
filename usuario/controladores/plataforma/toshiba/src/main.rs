@@ -36,6 +36,13 @@ const ESCRIBIR: u64 = 0xff00;
 const AVISOS_DE_TECLAS: u64 = 0x1e;
 const GIRO: u64 = 0x45;
 const CARGA: u64 = 0xba;
+// La interfaz de configuración (SCI): se abre, se usa y se cierra.
+const SCI_ABRIR: u64 = 0xf100;
+const SCI_CERRAR: u64 = 0xf200;
+const SCI_LEER: u64 = 0xf300;
+const SCI_FIJAR: u64 = 0xf400;
+const ILUMINACION: u64 = 0x14e;
+const PANEL_TACTIL: u64 = 0x50e;
 // Códigos de respuesta.
 const BIEN: [u64; 2] = [0, 1];
 const NO_HAY: u64 = 0x8000;
@@ -48,6 +55,8 @@ enum Clave {
     Teclas,
     Giro,
     Limite,
+    /// Un registro de la SCI de sí o no.
+    Sci(u64),
 }
 
 struct Toshiba {
@@ -78,6 +87,16 @@ impl Toshiba {
         } else {
             Err(Fallo::nuevo(Causa::Rechazado, format!("{}: el equipo contestó {:#x}", que, codigo)))
         }
+    }
+
+    fn sci(&self, operacion: u64, registro: u64, valor: u64) -> Result<u64, Fallo> {
+        // Si ya estaba abierta o no hace falta abrirla, lo dirá la orden.
+        self.tci([SCI_ABRIR, 0, 0, 0, 0, 0])?;
+        let r = self.tci([operacion, registro, valor, 0, 0, 0]);
+        self.tci([SCI_CERRAR, 0, 0, 0, 0, 0])?;
+        let r = r?;
+        Self::comprobar(r[0], "registro de configuración")?;
+        Ok(r[2])
     }
 
     fn giro(&self) -> Result<u64, Fallo> {
@@ -139,6 +158,7 @@ impl Equipo for Toshiba {
     fn leer(&mut self, clave: Clave) -> Result<Lectura, Fallo> {
         Ok(match clave {
             Clave::Teclas => Lectura::Nada,
+            Clave::Sci(registro) => Lectura::Interruptor(self.sci(SCI_LEER, registro, 0)? != 0),
             Clave::Giro => giro(self.giro()?),
             Clave::Limite => {
                 let fin = Some(if self.en_cuidado()? { CUIDADO } else { 100 });
@@ -149,6 +169,10 @@ impl Equipo for Toshiba {
 
     fn ordenar(&mut self, clave: Clave, orden: &Orden) -> Result<Respuesta, Fallo> {
         match (clave, orden) {
+            (Clave::Sci(registro), Orden::Interruptor(si)) => {
+                self.sci(SCI_FIJAR, registro, u64::from(*si))?;
+                Ok(Respuesta::Hecho)
+            }
             (Clave::Limite, Orden::LimiteCarga { inicio: None, fin: Some(f) }) if *f == CUIDADO || *f == 100 => {
                 let r = self.tci([ESCRIBIR, CARGA, u64::from(*f == CUIDADO), 0, 0, 0])?;
                 Self::comprobar(r[0], "modo de carga")?;
@@ -210,6 +234,11 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPlataforma>, Fallo> 
             t.partes.agregar(Clase::LimiteCarga, "cuidado de la batería", Clave::Limite);
         }
         Err(f) => diario.anotar(format!("{}", f)),
+    }
+    for (registro, nombre) in [(ILUMINACION, "luces de adorno"), (PANEL_TACTIL, "panel táctil")] {
+        if t.sci(SCI_LEER, registro, 0).is_ok() {
+            t.partes.agregar(Clase::Interruptor, nombre, Clave::Sci(registro));
+        }
     }
     marcas::controlador(t, diario)
 }
