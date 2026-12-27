@@ -13,7 +13,7 @@
 //! Se le habla por las órdenes de texto de `buses` (`plataforma ayuda`) o por su
 //! protocolo (`protocolo`). Declaración: `docs/declaraciones/plataforma.md`.
 
-mod chipset;
+pub(crate) mod chipset;
 mod concesion;
 mod hallazgo;
 pub mod protocolo;

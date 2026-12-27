@@ -57,6 +57,13 @@ impl Concesionario {
     }
 }
 
+impl Concesionario {
+    /// Donde SMBIOS dice que hay un BMC en el SMBus.
+    pub fn bmc_ssif(&self) -> Option<u16> {
+        crate::plataforma::chipset::bmc_ssif(self.memoria.as_ref()?)
+    }
+}
+
 /// La puerta de un controlador al concesionario.
 pub(crate) struct Puerta(pub Arc<Concesionario>);
 

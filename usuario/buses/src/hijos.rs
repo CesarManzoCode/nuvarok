@@ -108,7 +108,7 @@ pub(crate) struct Hijos {
 }
 
 impl Hijos {
-    pub fn empezar(administrador: Administrador, esperados: Arc<Esperados>) -> Result<Hijos, Fallo> {
+    pub fn empezar(administrador: Administrador, esperados: Arc<Esperados>, ssif: Option<u16>) -> Result<Hijos, Fallo> {
         let puerto = Puerto::crear().con("PuertoCrear")?;
         let copia = Puerto::desde_manija(puerto.duplicar_igual().con("ManijaDuplicar del puerto")?);
         let cola = Arc::new(Mutex::new(VecDeque::new()));
@@ -119,6 +119,7 @@ impl Hijos {
             notas: Arc::clone(&notas),
             administrador,
             esperados,
+            ssif,
             padres: Vec::new(),
             aparatos: Vec::new(),
             publicadas: Vec::new(),
@@ -207,6 +208,8 @@ struct Hilo {
     notas: Arc<Mutex<VecDeque<String>>>,
     administrador: Administrador,
     esperados: Arc<Esperados>,
+    /// Dónde dice SMBIOS que está un BMC en el SMBus.
+    ssif: Option<u16>,
     padres: Vec<Padre>,
     aparatos: Vec<Tomado>,
     publicadas: Vec<Publicada>,
@@ -576,6 +579,9 @@ impl Hilo {
                 halladas.push((d, &["jc42"], "jc42"));
             }
             halladas.extend(memorias.into_iter().map(|(d, n)| (d, n, "spd")));
+            if let Some(d) = self.ssif.filter(|d| !ocupadas.contains(d)) {
+                halladas.push((d, &["ipmi-ssif"], "bmc"));
+            }
         }
         for d in sondeo::luces(bus, compuerta, &ocupadas) {
             halladas.push((d, &["ene-rgb"], "luces"));
