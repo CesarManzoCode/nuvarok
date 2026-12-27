@@ -20,7 +20,7 @@ use crate::regs as r;
 
 const AVISO_RX: u32 = 1;
 const AVISO_TX: u32 = 2;
-/// La trama la cifra el servicio: el chip no pone IV.
+/// El chip no pone IV: la trama va como está.
 const INFO_SIN_IV: u32 = 1 << 24;
 /// La cola del planificador: EDCA.
 const INFO_EDCA: u32 = 2 << 25;
@@ -53,8 +53,9 @@ pub trait Medio: Bus + Send + 'static {
     /// `rxwi` son los largos de esas cabeceras en este chip.
     fn abrir_datos(&mut self, txwi: usize, rxwi: usize) -> Result<(), Fallo>;
     fn detener_datos(&mut self);
-    /// `trama`: el TXWI y la trama ya rellenada.
-    fn transmitir(&mut self, trama: &[u8], acceso: Acceso) -> Result<(), ErrorTx>;
+    /// `trama`: el TXWI y la trama ya rellenada. Con `cifrar`, el chip pone el
+    /// IV y cifra con la clave de la fila del TXWI.
+    fn transmitir(&mut self, trama: &[u8], acceso: Acceso, cifrar: bool) -> Result<(), ErrorTx>;
     fn recoger(&mut self, numero: u32) -> Llegada;
     fn hay_pendientes(&self) -> bool;
     fn presente(&mut self) -> bool;
@@ -212,13 +213,14 @@ impl Medio for Tarjeta {
         self.callar_dma();
     }
 
-    fn transmitir(&mut self, trama: &[u8], acceso: Acceso) -> Result<(), ErrorTx> {
+    fn transmitir(&mut self, trama: &[u8], acceso: Acceso, cifrar: bool) -> Result<(), ErrorTx> {
         let n = cola_de(acceso);
         self.datos[n].recuperar(&mut self.pcie);
         if trama.len() > TAM {
             return Err(ErrorTx::Medida);
         }
-        if !self.datos[n].poner_partido(INFO_SIN_IV | INFO_EDCA, self.txwi, trama) {
+        let iv = if cifrar { 0 } else { INFO_SIN_IV };
+        if !self.datos[n].poner_partido(iv | INFO_EDCA, self.txwi, trama) {
             self.esperando |= 1 << acceso as u8;
             return Err(ErrorTx::ColaLlena);
         }
@@ -410,14 +412,15 @@ impl Medio for Llave {
         self.usb.cancelar_todo();
     }
 
-    fn transmitir(&mut self, trama: &[u8], acceso: Acceso) -> Result<(), ErrorTx> {
+    fn transmitir(&mut self, trama: &[u8], acceso: Acceso, cifrar: bool) -> Result<(), ErrorTx> {
         let largo = trama.len().next_multiple_of(4);
         if largo > 0xffff {
             return Err(ErrorTx::Medida);
         }
         // TXINFO, la trama rellenada a 4 y 4 bytes de cola.
         let mut p = Vec::with_capacity(largo + 8);
-        p.extend_from_slice(&(largo as u32 | INFO_SIN_IV | INFO_EDCA).to_le_bytes());
+        let iv = if cifrar { 0 } else { INFO_SIN_IV };
+        p.extend_from_slice(&(largo as u32 | iv | INFO_EDCA).to_le_bytes());
         p.extend_from_slice(trama);
         p.resize(largo + 8, 0);
         let salida = cola_de(acceso);

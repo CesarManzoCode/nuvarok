@@ -127,6 +127,8 @@ pub const GF20_PROT_CFG: u32 = 0x1374;
 pub const GF40_PROT_CFG: u32 = 0x1378;
 pub const EXP_ACK_TIME: u32 = 0x1380;
 pub const RX_FILTER_CFG: u32 = 0x1400;
+/// Tira lo dañado, lo repetido, lo ajeno y las tramas de control.
+pub const FILTRO_NORMAL: u32 = 0x1_bf97;
 pub const AUTO_RSP_CFG: u32 = 0x1404;
 pub const LEGACY_BASIC_RATE: u32 = 0x1408;
 pub const HT_BASIC_RATE: u32 = 0x140c;
@@ -160,6 +162,7 @@ pub const MCU_LED_AG_CONF: u8 = 0x52;
 pub const MCU_LED_ACT_CONF: u8 = 0x53;
 pub const MCU_LED_POLARITY: u8 = 0x54;
 pub const MCU_BOOT_SIGNAL: u8 = 0x72;
+pub const MCU_ANT_SELECT: u8 = 0x73;
 pub const MCU_FREQ_OFFSET: u8 = 0x74;
 pub const TOKEN_SLEEP: u8 = 1;
 pub const TOKEN_RADIO_OFF: u8 = 2;

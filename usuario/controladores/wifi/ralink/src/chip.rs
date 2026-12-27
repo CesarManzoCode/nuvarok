@@ -195,7 +195,7 @@ impl Chip {
             self.m.escribir(r::PWR_PIN_CFG, 2);
         }
         parar_dma(&mut *self.m);
-        let parte = if usb && self.m.firmware_propio()? { &[] } else { parte_del_firmware(datos, self.rt, usb)? };
+        let parte: &[u8] = if usb && self.m.firmware_propio()? { &[] } else { parte_del_firmware(datos, self.rt, usb)? };
         self.m.subir(parte)?;
         esperar(&mut *self.m, "que arranque el firmware", 1_000_000, r::PBF_SYS_CTRL, r::PBF_SYS_CTRL_READY, r::PBF_SYS_CTRL_READY)?;
         parar_dma(&mut *self.m);
@@ -243,7 +243,7 @@ impl Chip {
         m.escribir(r::HT_BASIC_RATE, 0x8003);
         m.escribir(r::MAC_SYS_CTRL, 0);
         m.cambiar(r::BCN_TIME_CFG, 0x001f_ffff, 1600);
-        m.escribir(r::RX_FILTER_CFG, 0x1_9f97 & !0x10 | 0x10);
+        m.escribir(r::RX_FILTER_CFG, r::FILTRO_NORMAL);
         m.cambiar(r::BKOFF_SLOT_CFG, 0xffff, 9 | 2 << 8);
 
         if conf1_3290 {
@@ -704,7 +704,7 @@ impl Chip {
         }
         if self.m.es_usb() {
             // Por USB el MCU hace la rampa solo.
-            let _ = mcu(&mut *self.m, r::MCU_FREQ_OFFSET, 0xff, fabrica, antes);
+            let _ = mcu(&mut *self.m, r::MCU_FREQ_OFFSET, 0xff, meta, antes);
             return;
         }
         while actual != meta {
