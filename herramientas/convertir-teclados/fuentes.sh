@@ -1,5 +1,5 @@
 #!/bin/sh
-# Descarga en DIRECTORIO las fuentes que lee `convertir.py` (I-122).
+# Descarga en DIRECTORIO las fuentes que lee el conversor (I-122).
 # Uso: fuentes.sh DIRECTORIO
 # Del anfitrión hacen falta además `xkeyboard-config`, `libxkbcommon` (xkbcli),
 # `xorgproto` (keysymdef.h) y `libx11` (Compose).
@@ -31,3 +31,6 @@ bajar https://raw.githubusercontent.com/mozillazg/phrase-pinyin-data/master/larg
 bajar https://raw.githubusercontent.com/mozillazg/phrase-pinyin-data/master/LICENSE phrase-LICENSE
 bajar https://raw.githubusercontent.com/fxsjy/jieba/master/jieba/dict.txt jieba-dict.txt
 bajar https://raw.githubusercontent.com/fxsjy/jieba/master/LICENSE jieba-LICENSE
+
+# Después, desde la raíz del repositorio:
+#   cargo run --release --manifest-path herramientas/convertir-teclados/Cargo.toml -- "$d"
