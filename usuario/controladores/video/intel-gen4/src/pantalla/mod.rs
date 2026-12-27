@@ -1,5 +1,6 @@
 //! La pantalla entera: qué conectores hay, qué está encendido y cómo se cambia.
 
+mod ahorros;
 pub mod audio;
 pub mod conectores;
 pub mod dp;
@@ -128,6 +129,7 @@ fn invalido(texto: impl Into<String>) -> Fallo {
 impl Pantalla {
     /// Mira lo que hay sin cambiar nada de lo que se ve.
     pub fn abrir(chip: Chip, regs: &Mmio, vbt: Option<Vbt>, notas: &mut Vec<String>) -> Pantalla {
+        ahorros::apagar(&chip, regs);
         let cables = Cables::nuevos(&chip, regs);
         let salidas = conectores::construir(&chip, regs, vbt.as_ref());
         let mut lista = Vec::new();
@@ -937,6 +939,7 @@ impl Pantalla {
 
     /// Vuelve a encender lo que había, tras dormir la máquina.
     pub fn reanudar(&mut self, regs: &Mmio) -> Vec<Fallo> {
+        ahorros::apagar(&self.chip, regs);
         self.cables = Cables::nuevos(&self.chip, regs);
         let mut fallos = Vec::new();
         let habia: Vec<Option<Puesta>> = self.puestas.clone();
