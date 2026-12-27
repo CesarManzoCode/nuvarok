@@ -6,6 +6,7 @@
 //! pantalla, así que un motor que no arranca deja la imagen como estaba.
 
 pub mod anillo;
+pub mod generacion;
 pub mod microcodigo;
 pub mod paquetes;
 mod prueba;
