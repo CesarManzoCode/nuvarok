@@ -14,6 +14,9 @@ use nv::interfaz::{TipoRecurso, papel};
 use nv::lanzar::{Archivo, Entrega, Lanzado, Opciones};
 use nv::{Canal, Grupo, Inicio, Manija, Recurso};
 
+/// Los programas que leen `teclado.dat`.
+const CON_TECLADO: [&str; 5] = ["configuracion.elf", "instalador.elf", "interprete.elf", "escritorio.elf", "linux.elf"];
+
 pub struct Base {
     pub grupo: Option<Grupo>,
     pub raiz: Option<Recurso>,
@@ -25,7 +28,7 @@ pub struct Base {
     pub video: Option<video::cliente::Cliente>,
     pub red: Option<red::Cliente>,
     pub wifi: Option<wifi::Cliente>,
-    /// La conexión con `buses`; de ella salen las de los módems.
+    /// La primera conexión con `buses`; de ella salen las de los módems y la de `plataforma`.
     pub buses: Option<Canal>,
     /// La primera conexión con `camara`, que arranca cuando se le habla.
     pub camara: Option<Canal>,
@@ -90,6 +93,14 @@ impl Base {
     }
 
     pub fn lanzar_con(&self, grupo: &Grupo, archivo: &str, entregas: Vec<Entrega>, opciones: &Opciones) -> Result<Lanzado, String> {
+        let mut entregas = entregas;
+        // Los datos del teclado: la misma memoria de solo lectura para todos.
+        if CON_TECLADO.iter().any(|n| archivo.eq_ignore_ascii_case(n))
+            && let Some(d) = self.programa(teclado::datos::ARCHIVO)
+        {
+            let manija = d.memoria.duplicar_igual().map_err(|e| format!("duplicar «{}»: {} ({:?})", d.nombre, e.nombre(), e))?;
+            entregas.push(Entrega { manija, papel: papel::PROGRAMA, indice: d.indice, nombre: d.nombre.clone() });
+        }
         let p = self.programa(archivo).ok_or_else(|| format!("el paquete de arranque no trae «{}»", archivo))?;
         let a = Archivo::entero(&p.nombre, &p.memoria).map_err(|e| format!("medir «{}»: {} ({:?})", archivo, e.nombre(), e))?;
         let nombre = archivo.strip_suffix(".elf").unwrap_or(archivo);

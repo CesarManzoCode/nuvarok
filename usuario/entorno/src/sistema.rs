@@ -32,7 +32,8 @@ pub mod recibe {
     pub const VIDEO: &str = "video";
     pub const RED: &str = "red";
     pub const WIFI: &str = "wifi";
-    /// Conexión con `buses`: de ella salen las de los módems.
+    /// Conexión con `buses`: de ella salen las de los módems y las teclas de la placa.
+    /// Arranca con el primer pedido.
     pub const BUSES: &str = "buses";
     /// El servicio de cámaras y televisión: arranca cuando se le habla o hay un
     /// aparato.

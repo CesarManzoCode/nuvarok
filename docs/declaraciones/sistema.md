@@ -111,6 +111,28 @@ conexión con `red` al intérprete al lanzarlo, para la
 descarga de perfiles eSIM. Al volver `red.direccion` a automática no toca las direcciones fijas de las
 redes Wi-Fi ni el punto de acceso compartido.
 
+**Teclado.** Las claves `teclado.*` llegan por el aplicador. Las teclas de la
+máquina las cumple un hilo aparte (`teclas.rs`), también con el escritorio
+abierto; suspender y apagar, el anfitrión. En la terminal, la ventana de
+candidatas es el último renglón. Al pedir nombre, contraseñas o disco no hay
+método de entrada.
+
+- Brillo: el de la gráfica si el panel lo tiene; si no, el de `plataforma`; si
+  no, `pantalla.brillo` por programa.
+- Avión: apaga Wi-Fi, Bluetooth y los módems, y al salir repone las claves.
+- Pantalla: rota qué monitores muestran, en `pantalla.monitores`.
+- LED de mayúsculas y números: siguen al estado de `teclado`.
+- `teclado.dat` se entrega como `PROGRAMA` a configuración, instalador,
+  intérprete, escritorio y Linux.
+- `buses` se escucha en un hilo (`plataforma_teclas.rs`) que espera sin plazo a
+  que se lance; las teclas de ACPI y WMI entran como las de un teclado.
+
+Lo que falta: las teclas de `plataforma` de acciones del escritorio (buscar y
+bloquear) no le llegan, porque él lee el teclado por su cuenta; apagar la
+pantalla y apagar o alternar el panel táctil, la cámara y el perfil desde esas
+teclas no se cumplen; en la consola no se bloquea; el modo avión no se recuerda
+al reiniciar y no apaga los LED de Bloq Despl. Sin compilar ni probar.
+
 ## Se toca libremente
 Textos de la consola y el orden en que se aplican los grupos de claves.
 

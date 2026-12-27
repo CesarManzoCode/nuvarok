@@ -18,6 +18,14 @@ pub enum Tipo {
     Opcion(&'static [&'static str]),
     /// Nombres separados por comas; con opciones, solo esos. Puede quedar vacía.
     Lista(&'static [&'static str]),
+    /// El nombre de una distribución de teclado.
+    Distribucion,
+    /// Varias, separadas por comas; puede quedar vacía.
+    Distribuciones,
+    /// `tecla=papel` separados por comas.
+    Reasignaciones,
+    /// `tecla=acción` separadas por comas.
+    Especiales,
     NombreMaquina,
     /// Nombre de una cuenta, o vacío.
     Persona,
@@ -44,6 +52,13 @@ impl Tipo {
             Tipo::Opcion(o) => return format!("una de: {}", o.join(", ")),
             Tipo::Lista([]) => "nombres de programas separados por comas (puede quedar vacía)",
             Tipo::Lista(o) => return format!("lista separada por comas, en el orden en que se muestran, de: {} (puede quedar vacía)", o.join(", ")),
+            Tipo::Distribucion => "el nombre de una distribución (la orden `teclado lista` las da todas)",
+            Tipo::Distribuciones => "nombres de distribuciones separados por comas (puede quedar vacía)",
+            Tipo::Reasignaciones => "cambios `tecla=papel` separados por comas: el papel es otra tecla, `altgr`, `nivel5`, `componer` o `nada` (puede quedar vacía)",
+            Tipo::Especiales => return format!(
+                "cambios `tecla=acción` separados por comas (puede quedar vacía). Teclas: {}. Acciones: nada, volumen_mas, volumen_menos, silencio, microfono, brillo_mas, brillo_menos, avion, suspender, apagar, lanzador, `abrir PROGRAMA`",
+                teclado::especiales::TECLAS.iter().map(|t| t.0).collect::<Vec<_>>().join(", ")
+            ),
             Tipo::NombreMaquina => "de 1 a 63 letras sin acentos, dígitos o guiones",
             Tipo::Persona => "nombre de una cuenta (minúsculas, dígitos, `.`, `-`, `_`), o vacío",
             Tipo::Texto => "texto libre de hasta 1024 bytes, sin comillas (puede quedar vacío)",
@@ -166,9 +181,51 @@ claves! {
         "Al escribir una orden que Nuvarok no tiene, se busca primero en esta distribución (arch, debian o fedora) y después en las demás instaladas. Vacío = la primera que se instaló.",
         ["distribucion = arch", "distribucion ="];
 
-    "teclado.distribucion" Opcion(&["latinoamericano", "espanol", "ingles"]), "latinoamericano", YA, "Distribución del teclado.",
-        "Dice qué carácter escribe cada tecla. Tiene que coincidir con lo impreso en las teclas: latinoamericano, español de España o inglés de EE. UU.",
-        ["distribucion = espanol"];
+    "teclado.distribucion" Distribucion, "latinoamericano", YA, "Distribución del teclado.",
+        "Dice qué carácter escribe cada tecla. Tiene que coincidir con lo impreso en las teclas. `latinoamericano`, `espanol` e `ingles` son las de siempre; hay además las de xkeyboard-config (`de(neo)`, `us(dvorak)`, `ru`…) y las de CLDR (`win:…`): `teclado lista` las da.",
+        ["distribucion = espanol", "distribucion = us(colemak)"];
+    "teclado.distribuciones" Distribuciones, "", YA, "Otras distribuciones entre las que se cambia con el atajo.",
+        "Se suman a `distribucion` en la vuelta del atajo de `cambiar_con`.",
+        ["distribuciones = ru, gr", "distribuciones ="];
+    "teclado.metodo" Lista(&["coreano_2", "coreano_3", "japones", "pinyin", "zhuyin"]), "", YA, "Métodos de entrada en la vuelta del atajo.",
+        "Coreano de dos o tres juegos, japonés por romaji con conversión a kanji, chino por pinyin (simplificado) o zhuyin (tradicional). Con candidatas: espacio pasa a la siguiente, 1 a 9 eligen, Entrar escribe lo puesto y Escape deshace.",
+        ["metodo = japones", "metodo ="];
+    "teclado.activa" Texto, "", YA, "La distribución o método puesto; lo escribe el atajo.",
+        "Vacío = `distribucion`. No hace falta tocarla.",
+        ["activa ="];
+    "teclado.cambiar_con" Opcion(&teclado::opciones::ATAJOS), "super+espacio", YA, "Atajo para pasar a la siguiente distribución o método.",
+        "Sin nada en `distribuciones` ni en `metodo` no intercepta ninguna tecla.",
+        ["cambiar_con = alt+mayus"];
+    "teclado.bloq_mayus" Opcion(&teclado::opciones::BLOQ_MAYUS), "bloq_mayus", YA, "Qué hace la tecla de bloqueo de mayúsculas.",
+        "Lo de fábrica es lo que diga la distribución.",
+        ["bloq_mayus = escape"];
+    "teclado.componer" Opcion(&teclado::opciones::COMPONER), "ninguna", YA, "Tecla de componer.",
+        "Tras ella, dos o más teclas dan un carácter: componer, o, c da ©.",
+        ["componer = alt_der"];
+    "teclado.reasignar" Reasignaciones, "", YA, "Teclas que hacen de otra.",
+        "Las teclas se dicen por nombre (`bloq_mayus`, `ctrl_der`, `menu`, `f13`, una letra o un dígito) o por su uso HID (`0x39`).",
+        ["reasignar = bloq_mayus=escape, menu=ctrl_der", "reasignar ="];
+    "teclado.especiales" Especiales, "", YA, "Qué hacen las teclas multimedia y demás especiales.",
+        "Solo se escribe lo que cambia respecto a fábrica.",
+        ["especiales = calculadora=abrir monitor, correo=nada", "especiales ="];
+    "teclado.fisico" Opcion(&teclado::opciones::FISICOS), "automatico", YA, "Forma del teclado físico.",
+        "Las teclas de cada forma (ISO, ANSI, ABNT, JIS) ya se reconocen; esta clave es la que se declara a los programas de Linux.",
+        ["fisico = iso"];
+    "teclado.repeticion_espera" Entero(100, 3000), "500", YA, "Milisegundos antes de que una tecla sostenida se repita.",
+        "Cuánto se espera con la tecla apretada antes de la primera repetición.",
+        ["repeticion_espera = 300"];
+    "teclado.repeticion_ritmo" Entero(0, 100), "30", YA, "Repeticiones por segundo (0 = no repetir).",
+        "Cuántas veces por segundo se repite después de la espera.",
+        ["repeticion_ritmo = 20"];
+    "teclado.pegajosas" SiNo, "no", YA, "Teclas pegajosas: los modificadores se quedan puestos.",
+        "Apretar y soltar un modificador lo deja puesto para la tecla siguiente; dos veces, fijo; tres, fuera.",
+        ["pegajosas = si"];
+    "teclado.lentas_ms" Entero(0, 5000), "0", YA, "Teclas lentas: cuánto hay que sostener una para que cuente (0 = nada).",
+        "Para quien roza teclas sin querer: solo escribe la que se sostiene ese tiempo.",
+        ["lentas_ms = 300"];
+    "teclado.rebote_ms" Entero(0, 5000), "0", YA, "Teclas de rebote: se ignora la misma tecla repetida tan pronto (0 = nada).",
+        "Para quien aprieta dos veces sin querer: dentro de ese tiempo la segunda no cuenta.",
+        ["rebote_ms = 100"];
 
     "raton.velocidad" Entero(10, 1000), "100", YA, "Velocidad del puntero, en centésimas (100 = normal).",
         "Cuánto avanza el puntero por cada movimiento del ratón: 50 es la mitad, 200 el doble.",
@@ -561,6 +618,13 @@ fn canonico(tipo: &Tipo, v: &str) -> Option<String> {
             });
             buena.then(|| l.join(","))
         }
+        Distribucion => igual(teclado::existe(v)),
+        Distribuciones => {
+            let l = elementos(v);
+            l.iter().all(|x| teclado::existe(x)).then(|| l.join(","))
+        }
+        Reasignaciones => igual(teclado::opciones::reasignaciones(v).1.is_empty()),
+        Especiales => igual(teclado::especiales::cambios(v).1.is_empty()),
         NombreMaquina => igual((1..=63).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')),
         Persona => igual(v.len() <= 32 && v.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b))),
         Texto => igual(v.len() <= 1024),

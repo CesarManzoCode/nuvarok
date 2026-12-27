@@ -32,6 +32,9 @@ nv::programa!(principal);
 fn principal(mut inicio: nv::Inicio) -> i64 {
     // La da `sistema` al lanzar el intérprete, para descargar perfiles eSIM.
     let red = entorno::sesion::tomar_canal(&mut inicio, entorno::sesion::RED).map(red::cliente::Cliente::nuevo);
+    if let Err(t) = teclado::cargar(inicio.programas_con_indice()) {
+        nv::eprintln!("{}", t);
+    }
     let sesion = match Sesion::tomar(&mut inicio) {
         Ok(s) => s,
         Err(cual) => return entorno::sesion::falta("interprete", cual),
