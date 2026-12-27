@@ -137,7 +137,11 @@ pub fn iniciar<S: Sensor>(
     crear: impl FnOnce(&Enlace, u64) -> Result<S, Fallo>,
 ) -> Result<Box<dyn ControladorPlataforma>, Fallo> {
     let Contexto { nombre, aparato, avisos, dato, mut diario, .. } = contexto;
-    let enlace = Arc::new(Enlace::nuevo(aparato.usb()?, avisos));
+    let enlace = Arc::new(if aparato.bus() == "Spi" {
+        Enlace::de_spi(aparato.spi()?, avisos)
+    } else {
+        Enlace::nuevo(aparato.usb()?, avisos)
+    });
     enlace.avisar_retiro();
     enlace.directo(true);
     let mut sensor = crear(&enlace, dato)?;

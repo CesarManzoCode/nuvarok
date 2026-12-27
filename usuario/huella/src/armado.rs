@@ -21,9 +21,15 @@ fn distancia(a: &[u8], b: &[u8], ancho: usize, alto: usize, dy: usize, dx: isize
 /// Junta tiras de `ancho`×`alto` tomadas mientras el dedo se desliza. Prueba los
 /// dos sentidos y se queda con el que mejor encaja.
 pub fn armar_tiras(tiras: &[Vec<u8>], ancho: usize, alto: usize) -> Imagen {
+    armar_tiras_medido(tiras, ancho, alto).0
+}
+
+/// Como `armar_tiras`, y además cuánto desencajan en promedio las tiras ya
+/// juntas: sirve para elegir entre dos maneras de leerlas.
+pub fn armar_tiras_medido(tiras: &[Vec<u8>], ancho: usize, alto: usize) -> (Imagen, u64) {
     let validas: Vec<&[u8]> = tiras.iter().map(Vec::as_slice).filter(|t| t.len() >= ancho * alto).collect();
     if validas.len() < 2 || ancho == 0 || alto < 4 {
-        return Imagen::nueva(ancho, alto, validas.first().map(|t| t.to_vec()).unwrap_or_default());
+        return (Imagen::nueva(ancho, alto, validas.first().map(|t| t.to_vec()).unwrap_or_default()), u64::MAX);
     }
     // Para cada par, el avance y el costo, en cada sentido.
     let mut sentidos = [(0u64, Vec::new()), (0u64, Vec::new())];
@@ -44,6 +50,7 @@ pub fn armar_tiras(tiras: &[Vec<u8>], ancho: usize, alto: usize) -> Imagen {
         }
     }
     let [adelante, atras] = sentidos;
+    let costo = adelante.0.min(atras.0) / (validas.len() as u64 - 1);
     let (pasos, orden): (_, Vec<&[u8]>) = if adelante.0 <= atras.0 {
         (adelante.1, validas)
     } else {
@@ -75,7 +82,7 @@ pub fn armar_tiras(tiras: &[Vec<u8>], ancho: usize, alto: usize) -> Imagen {
             }
         }
     }
-    Imagen::nueva(ancho, total, pixeles)
+    (Imagen::nueva(ancho, total, pixeles), costo)
 }
 
 /// Junta líneas sueltas: se guarda una solo cuando difiere lo bastante de la

@@ -1,4 +1,4 @@
-//! Lo común de los lectores de huella por USB: el enlace con el aparato, el
+//! Lo común de los lectores de huella, por USB o SPI: el enlace con el aparato, el
 //! trait que implementa cada lector (`Sensor`) y el controlador de la familia
 //! `plataforma` que lo envuelve (`Lector`).
 //!

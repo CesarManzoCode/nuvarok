@@ -11,6 +11,7 @@ use core::task::{Context, Poll, Waker};
 
 use biblioteca::sinc::Mutex;
 use biblioteca::tiempo::monotonico;
+use controlador::buses::spi::{AparatoSpi, Tramo};
 use controlador::buses::usb::{AparatoUsb, Pedido, TipoPunto, Transferencia, tipo};
 use controlador::familias::plataforma::SucesoHuella;
 use controlador::{Avisos, Causa, Fallo, espera};
@@ -25,8 +26,16 @@ const PLAZO_MS: u32 = 2000;
 const PLAZO_DIRECTO_MS: u32 = 5000;
 
 struct Bus {
-    usb: Box<dyn AparatoUsb>,
+    /// Uno de los dos: el lector es USB o cuelga de un bus SPI.
+    usb: Option<Box<dyn AparatoUsb>>,
+    spi: Option<Box<dyn AparatoSpi>>,
     avisos: Avisos,
+}
+
+impl Bus {
+    fn usb(&self) -> Result<&dyn AparatoUsb, Fallo> {
+        self.usb.as_deref().ok_or_else(|| Fallo::nuevo(Causa::Argumento, "este lector no es USB"))
+    }
 }
 
 #[derive(Default)]
@@ -51,34 +60,55 @@ fn cancelado() -> Fallo {
 
 impl Enlace {
     pub fn nuevo(usb: Box<dyn AparatoUsb>, avisos: Avisos) -> Enlace {
-        Enlace { bus: Mutex::new(Bus { usb, avisos }), estado: Mutex::new(Estado::default()) }
+        let bus = Bus { usb: Some(usb), spi: None, avisos };
+        Enlace { bus: Mutex::new(bus), estado: Mutex::new(Estado::default()) }
+    }
+
+    pub fn de_spi(spi: Box<dyn AparatoSpi>, avisos: Avisos) -> Enlace {
+        let bus = Bus { usb: None, spi: Some(spi), avisos };
+        Enlace { bus: Mutex::new(bus), estado: Mutex::new(Estado::default()) }
+    }
+
+    /// Una transacción SPI entera, con la selección activa de principio a fin.
+    pub fn spi(&self, tramos: &mut [Tramo<'_>]) -> Result<(), Fallo> {
+        if self.cancelado() {
+            return Err(cancelado());
+        }
+        let bus = self.bus.tomar();
+        let spi = bus.spi.as_deref().ok_or_else(|| Fallo::nuevo(Causa::Argumento, "este lector no es SPI"))?;
+        spi.transferir(tramos, PLAZO_MS)
+    }
+
+    /// Bytes que caben en una transacción SPI.
+    pub fn maximo_spi(&self) -> usize {
+        self.bus.tomar().spi.as_ref().map_or(0, |s| s.maximo())
     }
 
     // --- El aparato -----------------------------------------------------------------------------
 
     pub fn fabricante(&self) -> u16 {
-        self.bus.tomar().usb.fabricante()
+        self.bus.tomar().usb.as_ref().map_or(0, |u| u.fabricante())
     }
 
     pub fn producto(&self) -> u16 {
-        self.bus.tomar().usb.producto()
+        self.bus.tomar().usb.as_ref().map_or(0, |u| u.producto())
     }
 
     pub fn version(&self) -> u16 {
-        self.bus.tomar().usb.version()
+        self.bus.tomar().usb.as_ref().map_or(0, |u| u.version())
     }
 
     pub fn serie(&self) -> String {
-        self.bus.tomar().usb.textos().2
+        self.bus.tomar().usb.as_ref().map_or_else(String::new, |u| u.textos().2)
     }
 
     pub fn ausente(&self) -> bool {
-        self.bus.tomar().usb.ausente()
+        self.bus.tomar().usb.as_ref().is_some_and(|u| u.ausente())
     }
 
     /// La dirección del primer punto de ese tipo y sentido en la interfaz.
     pub fn punto(&self, tipo: TipoPunto, entrada: bool) -> Result<u8, Fallo> {
-        let interfaces = self.bus.tomar().usb.interfaces();
+        let interfaces = self.bus.tomar().usb()?.interfaces();
         interfaces
             .iter()
             .flat_map(|i| i.puntos.iter())
@@ -91,23 +121,25 @@ impl Enlace {
     pub fn avisar_retiro(&self) {
         let bus = self.bus.tomar();
         // Sin el aviso, el retiro se ve igual en la siguiente pasada del servicio.
-        let _ = bus.usb.avisar_retiro(&bus.avisos, AVISO_RETIRO);
+        if let Some(usb) = &bus.usb {
+            let _ = usb.avisar_retiro(&bus.avisos, AVISO_RETIRO);
+        }
     }
 
     pub fn reiniciar(&self) -> Result<(), Fallo> {
-        self.bus.tomar().usb.reiniciar()
+        self.bus.tomar().usb.as_ref().map_or(Ok(()), |u| u.reiniciar())
     }
 
     pub fn suspender(&self) -> Result<(), Fallo> {
-        self.bus.tomar().usb.suspender(false)
+        self.bus.tomar().usb.as_ref().map_or(Ok(()), |u| u.suspender(false))
     }
 
     pub fn reanudar(&self) -> Result<(), Fallo> {
-        self.bus.tomar().usb.reanudar()
+        self.bus.tomar().usb.as_ref().map_or(Ok(()), |u| u.reanudar())
     }
 
     pub fn despejar(&self, punto: u8) -> Result<(), Fallo> {
-        self.bus.tomar().usb.despejar(punto)
+        self.bus.tomar().usb()?.despejar(punto)
     }
 
     // --- Transferencias -------------------------------------------------------------------------
@@ -127,19 +159,19 @@ impl Enlace {
         if self.cancelado() {
             return Err(cancelado());
         }
-        self.bus.tomar().usb.escribir(punto, datos, PLAZO_MS)
+        self.bus.tomar().usb()?.escribir(punto, datos, PLAZO_MS)
     }
 
     /// Una escritura que se hace aunque se haya cancelado (la orden de cancelar).
     pub fn escribir_igual(&self, punto: u8, datos: &[u8]) -> Result<(), Fallo> {
-        self.bus.tomar().usb.escribir(punto, datos, PLAZO_MS)
+        self.bus.tomar().usb()?.escribir(punto, datos, PLAZO_MS)
     }
 
     /// Control de fabricante hacia el equipo, al aparato.
     pub fn control_entrada(&self, pedido: u8, valor: u16, indice: u16, max: usize) -> Result<Vec<u8>, Fallo> {
         let mut v = vec![0; max];
         let p = Pedido { tipo: tipo::FABRICANTE, pedido, valor, indice };
-        let n = self.bus.tomar().usb.control_entrada(p, &mut v, PLAZO_MS)?;
+        let n = self.bus.tomar().usb()?.control_entrada(p, &mut v, PLAZO_MS)?;
         v.truncate(n);
         Ok(v)
     }
@@ -149,7 +181,7 @@ impl Enlace {
     pub fn estado_del_aparato(&self) -> Result<Vec<u8>, Fallo> {
         let mut v = vec![0; 2];
         let p = Pedido { tipo: tipo::ESTANDAR, pedido: 0, valor: 0, indice: 0 };
-        let n = self.bus.tomar().usb.control_entrada(p, &mut v, PLAZO_MS)?;
+        let n = self.bus.tomar().usb()?.control_entrada(p, &mut v, PLAZO_MS)?;
         v.truncate(n);
         Ok(v)
     }
@@ -157,7 +189,7 @@ impl Enlace {
     /// Control de fabricante hacia el lector.
     pub fn control_salida(&self, pedido: u8, valor: u16, indice: u16, datos: &[u8]) -> Result<(), Fallo> {
         let p = Pedido { tipo: tipo::FABRICANTE, pedido, valor, indice };
-        self.bus.tomar().usb.control_salida(p, datos, PLAZO_MS)
+        self.bus.tomar().usb()?.control_salida(p, datos, PLAZO_MS)
     }
 
     // --- Lo que sale y lo que se espera ---------------------------------------------------------
@@ -226,16 +258,20 @@ impl Future for Lectura<'_> {
                 return Poll::Ready(Err(cancelado()));
             }
             let bus = e.bus.tomar();
+            let usb = match bus.usb() {
+                Ok(u) => u,
+                Err(f) => return Poll::Ready(Err(f)),
+            };
             if e.es_directo() {
                 let mut v = vec![0; esta.max];
                 let plazo = if esta.plazo_ms == 0 { PLAZO_DIRECTO_MS } else { esta.plazo_ms };
-                return Poll::Ready(bus.usb.leer(esta.punto, &mut v, plazo).map(|n| {
+                return Poll::Ready(usb.leer(esta.punto, &mut v, plazo).map(|n| {
                     v.truncate(n);
                     v
                 }));
             }
             let hasta = if esta.plazo_ms == 0 { i64::MAX } else { plazo_en(esta.plazo_ms) };
-            return match bus.usb.encolar(esta.punto, Transferencia::Leer(esta.max), &bus.avisos, AVISO_USB) {
+            return match usb.encolar(esta.punto, Transferencia::Leer(esta.max), &bus.avisos, AVISO_USB) {
                 Ok(id) => {
                     drop(bus);
                     esta.encolada = Some((id, hasta));
@@ -249,9 +285,13 @@ impl Future for Lectura<'_> {
         let vencida = monotonico() >= hasta;
         let cortar = vencida || e.cancelado();
         let bus = e.bus.tomar();
-        match bus.usb.recoger(id) {
+        let usb = match bus.usb() {
+            Ok(u) => u,
+            Err(f) => return Poll::Ready(Err(f)),
+        };
+        match usb.recoger(id) {
             Err(f) if f.causa == Causa::Lleno => {
-                if cortar && let Err(f) = bus.usb.cancelar(esta.punto) {
+                if cortar && let Err(f) = usb.cancelar(esta.punto) {
                     drop(bus);
                     esta.encolada = None;
                     e.esperar_hasta(0);

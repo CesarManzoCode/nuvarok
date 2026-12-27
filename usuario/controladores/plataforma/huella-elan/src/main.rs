@@ -1,5 +1,5 @@
 //! Lectores de huella de ELAN: los que comparan en el chip (`chip.rs`) y los de
-//! deslizamiento que dan la imagen (`imagen.rs`).
+//! deslizamiento que dan la imagen, por USB (`imagen.rs`) o por SPI (`spi.rs`).
 
 #![no_std]
 #![no_main]
@@ -8,6 +8,8 @@ extern crate alloc;
 
 mod chip;
 mod imagen;
+mod spi;
+mod tablas;
 
 use alloc::boxed::Box;
 
@@ -19,10 +21,13 @@ use lector_huella::{EnEquipo, iniciar as iniciar_lector};
 /// variante (imagen).
 const CHIP: u64 = 0;
 const IMAGEN: u64 = 1;
+const SPI: u64 = 2;
 
 fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPlataforma>, Fallo> {
     if contexto.dato & 0xff == CHIP {
         iniciar_lector(contexto, |_, dato| Ok(chip::Chip::nuevo((dato >> 8) as u8)))
+    } else if contexto.dato & 0xff == SPI {
+        iniciar_lector(contexto, |_, _| Ok(EnEquipo(spi::ElanSpi::default())))
     } else {
         iniciar_lector(contexto, |_, dato| Ok(EnEquipo(imagen::Imagenes::nuevo((dato >> 8) as u8))))
     }
@@ -52,6 +57,7 @@ controlador::modulo! {
         i(0x0c2d, 0), i(0x0c2e, 0), i(0x0c2f, 0), i(0x0c30, 0), i(0x0c31, 0), i(0x0c32, 0), i(0x0c33, 0), i(0x0c3d, 0),
         i(0x0c42, imagen::V0C42), i(0x0c4b, 0), i(0x0c4d, 0), i(0x0c4f, 0), i(0x0c58, imagen::V0C58), i(0x0c63, 0),
         i(0x0c6e, 0),
+        Regla::acpi("ELAN7001").dato(SPI), Regla::acpi("ELAN70A1").dato(SPI),
     ],
     firmware: &[],
     iniciar: iniciar,
