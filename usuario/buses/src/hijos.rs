@@ -485,7 +485,8 @@ impl Hilo {
             }
             Cosa::Sdio(f) => {
                 let f = f.tomar();
-                (BusAparato::Sdio, Identidad::sdio(f.fabricante(), f.aparato(), f.clase()), format!("sdio:{}", de), "sdio")
+                let identidad = Identidad::sdio(f.fabricante(), f.aparato(), f.clase()).en_funcion(f.funcion());
+                (BusAparato::Sdio, identidad, format!("sdio:{}", de), "sdio")
             }
             Cosa::Virtio(a) => {
                 (BusAparato::Virtio, Identidad::virtio(a.tomar().tipo(), u32::from(entrada.subsistema_fabricante)), format!("virtio:{}", de), "virtio")
