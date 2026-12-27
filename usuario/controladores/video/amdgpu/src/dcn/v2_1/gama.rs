@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 
 use super::calculo::{flotante, puntos_curva, PUNTOS_CURVA, REGION_INICIAL};
 use super::registros::*;
-use super::uno;
+use super::{doce, uno};
 use crate::interfaz::R;
 
 /// Una curva por color: valores de salida (65535 = máximo) para entradas
@@ -32,6 +32,9 @@ impl Curva {
 pub fn poner(p: Puerto, m: usize, curva: Option<&Curva>) -> R<()> {
     if uno::es(p) {
         return uno::curva(p, m, curva);
+    }
+    if doce::es(p) {
+        return doce::curva(p, m, curva);
     }
     if let Some(sitio) = p.g.propio(|x| x.ogam) {
         return poner3(p, sitio, m, curva);
@@ -80,16 +83,19 @@ pub(super) fn cargar(c: &Curva, registro: impl Fn(u32, u32), dato: impl Fn(u32),
             dato(flotante(puntos[n], 12));
         }
         for puntos in &colores {
-            let (a, b) = (puntos[n], puntos[siguiente]);
-            // El bit 18 es el signo: una curva puede bajar.
-            dato(flotante(a.abs_diff(b), 12) | u32::from(b < a) << 18);
+            dato(diferencia(puntos[n], puntos[siguiente]));
         }
     }
 }
 
+/// Lo que va de un punto al siguiente. El bit 18 es el signo: una curva puede bajar.
+pub(super) fn diferencia(a: u64, b: u64) -> u32 {
+    flotante(a.abs_diff(b), 12) | u32::from(b < a) << 18
+}
+
 /// La región `n` de la curva: dónde empieza en la memoria y sus pasos, como
 /// potencia de dos.
-fn region(n: u32) -> u32 {
+pub(super) fn region(n: u32) -> u32 {
     match n {
         0..=11 => n * 16 | 4 << 12,
         12 => 192 | 1 << 12,
@@ -153,6 +159,9 @@ pub fn coeficientes_matriz(m: &[i64; 9]) -> R<[u32; 6]> {
 
 /// La matriz de color de la tubería `i`, o ninguna. Va antes de la curva.
 pub fn matriz(p: Puerto, i: usize, coeficientes: Option<&[u32; 6]>) {
+    if doce::es(p) {
+        return doce::matriz(p, i, coeficientes);
+    }
     // La 4.1 la tiene en la mezcla y no en la tubería.
     let en_mezcla = p.g.propio(|x| x.matriz).filter(|_| p.g.version.0 == 4);
     let color = inst(COLOR_GAMUT, PASO_DPP, i);

@@ -7,6 +7,7 @@ mod calculo;
 mod comprimir;
 mod conector;
 mod cursor;
+mod doce;
 mod dp;
 pub mod firmware;
 mod flujo;
@@ -407,6 +408,16 @@ impl MotorPantalla {
         Puerto::nuevo(regs).tuberias().count()
     }
 
+    /// Los planos que puede haber encima del fondo, entre todas las salidas.
+    pub fn planos_maximos(&self, regs: &dyn Registros) -> usize {
+        if doce::es(Puerto::nuevo(regs)) { 0 } else { self.salidas_maximas(regs).saturating_sub(1) }
+    }
+
+    /// El lado del cursor más grande que dibuja la gráfica.
+    pub fn cursor_maximo(regs: &dyn Registros) -> u32 {
+        if doce::es(Puerto::nuevo(regs)) { doce::LADO_CURSOR } else { 256 }
+    }
+
     /// Lo que muestra el plano de fondo de una salida, si se puede describir.
     pub fn imagen_de(&self, salida: &SalidaActiva) -> Option<Superficie> {
         self.cabezas.iter().find(|c| c.activa() == *salida).and_then(Cabeza::superficie)
@@ -516,7 +527,7 @@ impl MotorPantalla {
         let mut nueva = match lugar {
             Some(i) => {
                 let c = &self.cabezas[i];
-                let tuberia = c.tuberias().first().copied().map_or_else(|| self.tuberia_libre(p), Ok)?;
+                let tuberia = c.tuberias().first().copied().map_or_else(|| self.tuberia_para(p, c.camino.otg), Ok)?;
                 if iguales(&c.camino.modo, modo) && c.camino.hdmi == hdmi && c.camino.dp == dp && c.camino.colores == colores && c.base.is_some() {
                     // Es la misma señal: no hay por qué apagar nada.
                     let salida = c.activa();
@@ -543,7 +554,9 @@ impl MotorPantalla {
         let relojes = self.preparar_relojes(p, &nueva, &t)?;
         let encaje = tuberia::encajar(&plano, (modo.ancho, modo.alto))?.ok_or_else(|| falla!("el plano de fondo no se ve"))?;
         let s = calculo::sincronia(&t, &relojes);
-        calculo::plazos(&encaje, &t, &relojes, &s, &self.marcas(p), 0)?;
+        if !doce::es(p) {
+            calculo::plazos(&encaje, &t, &relojes, &s, &self.marcas(p), 0)?;
+        }
 
         self.contar(p, self.cabezas.len() + usize::from(lugar.is_none()))?;
 
@@ -589,7 +602,7 @@ impl MotorPantalla {
         Ok(Cabeza {
             conector,
             camino: Camino { conexion, otg, opp: otg, fe, modo: *modo, hdmi: false, dp: false, enlace: None, mst: None, compresion: None, colores: Colores::default() },
-            base: Some((self.tuberia_libre(p)?, plano)),
+            base: Some((self.tuberia_para(p, otg)?, plano)),
             vista: None,
             otras: Vec::new(),
             encima: Vec::new(),
@@ -614,6 +627,11 @@ impl MotorPantalla {
     fn tuberia_libre(&self, p: Puerto) -> R<usize> {
         let usadas: Vec<usize> = self.cabezas.iter().flat_map(Cabeza::tuberias).collect();
         p.tuberias().find(|i| !usadas.contains(i)).ok_or_else(|| falla!("las {} tuberías están en uso", p.tuberias().count()))
+    }
+
+    /// La tubería del fondo de una salida: en DCE 12 cada una tiene la suya.
+    fn tuberia_para(&self, p: Puerto, otg: usize) -> R<usize> {
+        if doce::es(p) { Ok(otg) } else { self.tuberia_libre(p) }
     }
 
     /// Marcas para lo más que se puede llegar a mostrar; nunca por debajo de
@@ -688,6 +706,12 @@ impl MotorPantalla {
             self.panel.encender(p, atom, &c.camino.conexion)?;
         }
         let relojes = self.preparar_relojes(p, c, &t)?;
+        if doce::es(p) {
+            // Su reloj lo pone el BIOS de video, y si el fondo se reduce hace falta más.
+            let fondo = c.base.as_ref().and_then(|(_, b)| tuberia::encajar(b, c.pantalla()).ok().flatten());
+            let khz = self.pedido.get().0.max(fondo.map_or(0, |e| doce::carga(&e, t.pixel_khz)));
+            doce::relojes(p, atom, khz)?;
+        }
         let s = calculo::sincronia(&t, &relojes);
         salida::encender_tiempos(p, atom, &c.camino, &t, &s)?;
         salida::encender_senal(p, atom, &mut c.camino, &t, c.edid.as_ref())?;
@@ -797,7 +821,7 @@ impl MotorPantalla {
             tuberia::revisar_superficie(p, &plano.superficie)?;
             if let Some(e) = tuberia::encajar(plano, c.pantalla())? {
                 // Se calcula antes de bloquear: un plano imposible no toca nada.
-                calculo::plazos(&e, &t, &relojes, &s, destino.marcas, destino.cursor)?;
+                tuberia::revisar_plazos(p, &e, &destino)?;
                 puestos.push((*i, plano, e));
             }
         }
@@ -902,7 +926,7 @@ impl MotorPantalla {
     pub fn cambio_pendiente(&self, regs: &dyn Registros, salida: &SalidaActiva) -> R<bool> {
         let p = Puerto::nuevo(regs);
         let c = &self.cabezas[self.indice(salida)?];
-        Ok(c.tuberias().iter().any(|&t| p.l(inst(HUBP_CAMBIO, PASO_HUBP, t)) & CAMBIO_PENDIENTE != 0))
+        Ok(c.tuberias().iter().any(|&t| tuberia::cambio_pendiente(p, t)))
     }
 
     /// El plano de fondo muestra una superficie así, entera: otra igual entra
@@ -923,6 +947,9 @@ impl MotorPantalla {
         let p = Puerto::nuevo(regs);
         let i = self.indice(salida)?;
         let antes = self.cabezas[i].encima.iter().find(|e| e.0 == nivel).map(|e| e.1);
+        if plano.is_some() && doce::es(p) {
+            return Err(falla!("no soportado: un plano superpuesto; en esta generación cada salida lee una sola superficie"));
+        }
         let Some(plano) = plano else {
             let Some(tuberia) = antes else { return Ok(()) };
             self.cambiar(p, i, |c| c.encima.retain(|e| e.0 != nivel))?;
@@ -958,7 +985,7 @@ impl MotorPantalla {
         let p = Puerto::nuevo(regs);
         let i = self.indice(salida)?;
         if let Some(k) = imagen {
-            k.revisar()?;
+            k.revisar(p)?;
             // Se guarda como una superficie de 32 bits; el paso puede ser de 256 bytes o más.
             tuberia::revisar_superficie(
                 p,
@@ -1064,8 +1091,13 @@ impl MotorPantalla {
     /// Pide (o deja de pedir) una interrupción en cada blanqueo vertical.
     pub fn avisar_vsync(&self, regs: &dyn Registros, salida: &SalidaActiva, si: bool) -> R<()> {
         let otg = self.cabezas[self.indice(salida)?].camino.otg;
+        let p = Puerto::nuevo(regs);
+        if doce::es(p) {
+            doce::avisar_vsync(p, otg, si);
+            return Ok(());
+        }
         // Habilitada, por nivel, y borrando lo que hubiera pendiente.
-        Puerto::nuevo(regs).c(inst(OTG_SINC_GLOBAL, PASO_OTG, otg), 1 | 1 << 1 | 1 << 4, u32::from(si) | 1 << 4);
+        p.c(inst(OTG_SINC_GLOBAL, PASO_OTG, otg), 1 | 1 << 1 | 1 << 4, u32::from(si) | 1 << 4);
         Ok(())
     }
 
@@ -1075,6 +1107,12 @@ impl MotorPantalla {
         let p = Puerto::nuevo(regs);
         let mut llegaron = Vec::new();
         for c in &self.cabezas {
+            if doce::es(p) {
+                if doce::atender_vsync(p, c.camino.otg) {
+                    llegaron.push(c.activa());
+                }
+                continue;
+            }
             let r = inst(OTG_SINC_GLOBAL, PASO_OTG, c.camino.otg);
             let v = p.l(r);
             if v & 1 != 0 && v & 1 << 2 != 0 {
@@ -1167,7 +1205,7 @@ impl MotorPantalla {
                 let mut f = f;
                 if !f.otras.is_empty() {
                     // Las partes las armó el firmware: vuelve la misma imagen en una sola.
-                    if let Err(r) = self.tuberia_libre(p).and_then(|t| f.de_una_pieza(t)) {
+                    if let Err(r) = self.tuberia_para(p, f.camino.otg).and_then(|t| f.de_una_pieza(t)) {
                         anotar(Err(r));
                         continue;
                     }
@@ -1243,7 +1281,7 @@ impl MotorPantalla {
             }
             // Sus registros crudos se perdieron: se arma con lo que se sabe de ella.
             if c.cruda {
-                if let Err(f) = self.tuberia_libre(p).and_then(|t| c.de_una_pieza(t)) {
+                if let Err(f) = self.tuberia_para(p, c.camino.otg).and_then(|t| c.de_una_pieza(t)) {
                     fallos.push(f.texto);
                     continue;
                 }

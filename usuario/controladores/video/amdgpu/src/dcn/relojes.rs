@@ -147,6 +147,8 @@ pub fn pedir(regs: &dyn Registros, reloj: Reloj, khz: u32) -> R<u32> {
             // La tensión la sube con los demás.
             Reloj::Enlace => return Ok(khz),
         },
+        // Los pone `v2_1::doce` al encender, con las órdenes del BIOS de video.
+        FuenteRelojes::Atom => return Ok(khz),
         // La 2.1 tiene su propio camino (`smu::v12`).
         FuenteRelojes::Smu12 => return Err(Falla::nueva("los relojes de esta gráfica los pone la SMU 12")),
         FuenteRelojes::Buzon | FuenteRelojes::BuzonIndirecto => {
@@ -219,6 +221,7 @@ pub fn pantallas(regs: &dyn Registros, cuantas: u32) -> R<()> {
         FuenteRelojes::Smu10 => BUZON_GENERAL.mandar(regs, "cantidad de pantallas", 0x18, cuantas).map(drop),
         FuenteRelojes::Buzon => BUZON_BIOS.mandar(regs, "salir del reposo de pantalla", 0x12, 0).map(drop),
         FuenteRelojes::BuzonIndirecto => BUZON_315.mandar(regs, "salir del reposo de pantalla", 0x12, 0).map(drop),
+        FuenteRelojes::Atom => Ok(()),
         // Navi 1x cuenta las pantallas con otro mensaje de su SMU, que solo
         // sirve para ahorrar.
         FuenteRelojes::Divisor => Ok(()),

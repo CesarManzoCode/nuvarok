@@ -1,6 +1,7 @@
 //! El cursor por hardware: lo dibuja cada tubería sobre lo que lee, antes de escalar.
 
 use super::calculo::{Encaje, UNO};
+use super::doce;
 use super::registros::*;
 use crate::interfaz::R;
 
@@ -17,7 +18,7 @@ pub struct ImagenCursor {
 }
 
 impl ImagenCursor {
-    pub fn revisar(&self) -> R<()> {
+    pub fn revisar(&self, p: Puerto) -> R<()> {
         let bien = (1..=256).contains(&self.ancho)
             && (1..=256).contains(&self.alto)
             && matches!(self.paso, 64 | 128 | 256)
@@ -25,7 +26,10 @@ impl ImagenCursor {
             && self.punta.0 < self.ancho
             && self.punta.1 < self.alto
             && self.direccion % 256 == 0;
-        if bien { Ok(()) } else { Err(falla!("cursor que el aparato no admite (hasta 256x256, líneas de 64, 128 o 256): {:?}", self)) }
+        if !bien {
+            return Err(falla!("cursor que el aparato no admite (hasta 256x256, líneas de 64, 128 o 256): {:?}", self));
+        }
+        if doce::es(p) { doce::revisar_cursor(self) } else { Ok(()) }
     }
 }
 
@@ -35,6 +39,9 @@ pub fn retener(p: Puerto, opp: usize, si: bool) {
 }
 
 pub fn imagen(p: Puerto, i: usize, c: &ImagenCursor) {
+    if doce::es(p) {
+        return doce::imagen_cursor(p, i, c);
+    }
     let h = |r| inst(r, PASO_HUBP, i);
     p.e(h(CURSOR_DIR_ALTA), (c.direccion >> 32) as u32 & 0xffff);
     p.e(h(CURSOR_DIR_BAJA), c.direccion as u32);
@@ -69,6 +76,10 @@ pub fn mover(p: Puerto, i: usize, c: &ImagenCursor, e: &Encaje, x: i32, y: i32, 
         let partir = |pos: i64, punta: u32| if pos < 0 { (0, (i64::from(punta) - pos) as u32) } else { (pos as u32, punta) };
         let (cx, punta_x) = partir(px, c.punta.0);
         let (cy, punta_y) = partir(py, c.punta.1);
+        if doce::es(p) {
+            doce::mover_cursor(p, i, (cx + e.vista.x, punta_x), (cy + e.vista.y, punta_y));
+            return encender(p, i, true);
+        }
         p.e(h(CURSOR_POSICION), cy + e.vista.y | (cx + e.vista.x) << 16);
         p.e(h(CURSOR_PUNTA), punta_y & 0xff | (punta_x & 0xff) << 16);
         let ciclos = izquierda.max(0) as u64 * u64::from(p.g.ref_khz) / u64::from(pixel_khz) * u64::from(UNO) / u64::from(e.h.razon);
@@ -78,6 +89,9 @@ pub fn mover(p: Puerto, i: usize, c: &ImagenCursor, e: &Encaje, x: i32, y: i32, 
 }
 
 pub fn encender(p: Puerto, i: usize, si: bool) {
+    if doce::es(p) {
+        return doce::encender_cursor(p, i, si);
+    }
     p.c(inst(CURSOR_CONTROL, PASO_HUBP, i), 1, u32::from(si));
     p.c(inst(DPP_CURSOR, PASO_DPP, i), 1, u32::from(si));
 }

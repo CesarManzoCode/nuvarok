@@ -54,6 +54,10 @@ pub fn parecidos(a: u32, b: u32) -> bool {
 /// asegura el mínimo de memoria. `pixel_khz` cubre todo lo que está encendido:
 /// un reloj que no se puede leer se pide para eso, nunca para menos.
 pub fn asegurar(p: Puerto, pixel_khz: u32, dormido_khz: u32) -> R<()> {
+    if p.g.relojes == FuenteRelojes::Atom {
+        // Los sube `doce::relojes` al encender la salida.
+        return Ok(());
+    }
     let hace_falta = (u64::from(pixel_khz) * 101 / 100) as u32;
     let (disp, dpp) = actuales(p);
     let memoria = || -> R<()> {

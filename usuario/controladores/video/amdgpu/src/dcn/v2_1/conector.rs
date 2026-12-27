@@ -4,7 +4,7 @@
 use alloc::vec::Vec;
 
 use super::registros::*;
-use super::uno;
+use super::{doce, uno};
 use crate::atom::TipoConector;
 use crate::interfaz::R;
 
@@ -238,7 +238,7 @@ impl Conexion {
             p.espera("reiniciar AUX", a(AUX_CONTROL), 1 << 5, 1 << 5, 1_000)?;
             p.c(a(AUX_CONTROL), 1 << 4, 0);
             p.espera("reiniciar AUX", a(AUX_CONTROL), 1 << 5, 0, 1_000)?;
-            if uno::es(p) {
+            if uno::es(p) || doce::es(p) {
                 // Sus tiempos los deja el BIOS de video; solo la ventana de
                 // recepción, que ahí es la más ancha con 0.
                 p.c(a(AUX_RX), 7 << 8, 0);
@@ -265,8 +265,8 @@ impl Conexion {
     pub fn pares_usb_c(&self, p: Puerto) -> R<u8> {
         // Desde la 3.1.2 solo lo sabe el firmware de la pantalla: si el monitor
         // contesta por AUX hay modo alterno, y los pares los dice el entrenamiento.
-        // En la 1.0 tampoco se ve desde aquí.
-        if self.tipo != TipoConector::UsbC || p.g.desde((3, 1, 2)) || uno::es(p) {
+        // En la 1.0 y en DCE 12 tampoco se ve desde aquí.
+        if self.tipo != TipoConector::UsbC || p.g.desde((3, 1, 2)) || uno::es(p) || doce::es(p) {
             return Ok(4);
         }
         let v = p.l(inst(FISICO_CONTROL6, PASO_FISICO, self.fisico));

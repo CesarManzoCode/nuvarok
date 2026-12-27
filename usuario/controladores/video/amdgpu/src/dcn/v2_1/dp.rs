@@ -2,7 +2,7 @@
 
 use super::conector::Conexion;
 use super::registros::*;
-use super::{flujo, relojes};
+use super::{doce, flujo, relojes};
 use super::calculo::Tiempos;
 use super::salida::Colores;
 use crate::atom::{AccionTransmisor, Atom, ModoSenal, Transmisor};
@@ -357,6 +357,14 @@ pub fn mostrar(p: Puerto, fe: usize, pixel_khz: u32, e: &Enlace) -> R<()> {
     p.e(d(DP_N), N);
     p.e(d(DP_M), (u64::from(pixel_khz) * u64::from(N) / u64::from(e.simbolo_khz())) as u32);
     p.c(d(DP_MN), 1 << 8, 1 << 8);
+    if doce::es(p) {
+        // Ahí el bit con que las DCN reinician la cola la pone en marcha: se queda en 1.
+        p.c(d(DIG_FE), DIG_REINICIAR_FIFO, DIG_REINICIAR_FIFO);
+        p.c(d(DP_FIFO), 1, 0);
+        p.pausa(100);
+        p.c(d(DP_FLUJO), DP_FLUJO_ENCENDIDO, DP_FLUJO_ENCENDIDO);
+        return Ok(());
+    }
     p.c(d(DP_FLUJO), DP_FLUJO_ENCENDIDO, 0);
     p.espera("flujo DP detenido", d(DP_FLUJO), DP_FLUJO_ESTADO, 0, 110_000)?;
     p.c(d(DIG_FE), DIG_REINICIAR_FIFO, DIG_REINICIAR_FIFO);

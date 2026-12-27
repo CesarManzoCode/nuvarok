@@ -12,7 +12,7 @@ use super::flujo;
 use super::red::Flujo;
 use super::registros::*;
 use super::relojes;
-use super::uno;
+use super::{doce, uno};
 use crate::atom::{AccionCodificador, AccionTransmisor, Atom, Codificador, ModoSenal, RelojPixel, TipoConector, Transmisor};
 use pantalla::edid::Edid;
 use pantalla::infoframe;
@@ -124,6 +124,9 @@ pub fn encendida(p: Puerto, i: usize) -> bool {
 
 /// Los ajustes finales que una salida junta, de izquierda a derecha.
 pub fn partes(p: Puerto, i: usize) -> Vec<usize> {
+    if doce::es(p) {
+        return alloc::vec![i];
+    }
     let v = p.l(inst(OPTC_ORIGEN, PASO_ODM, i));
     // En la 3.0 caben cuatro, y en la 3.1.2 cambian de lugar.
     let (cuantas, desde, v) = match p.g.version {
@@ -153,6 +156,10 @@ pub fn iniciar_transmisor(p: Puerto, atom: &mut Atom, k: &Conexion) -> R<()> {
 
 /// Retiene los cambios de una salida para que entren juntos en un cuadro.
 pub fn bloquear(p: Puerto, i: usize) -> R<()> {
+    if doce::es(p) {
+        doce::bloquear(p, i);
+        return Ok(());
+    }
     match p.g.cerrojo_de_salida() {
         Some(cerrojo) => p.cx(cerrojo, 0, i, 7 << 25, (i as u32) << 25),
         None => p.c(otg(OTG_GLOBAL0, i), 7 << 25, (i as u32) << 25),
@@ -162,6 +169,9 @@ pub fn bloquear(p: Puerto, i: usize) -> R<()> {
 }
 
 pub fn soltar(p: Puerto, i: usize) {
+    if doce::es(p) {
+        return doce::soltar(p, i);
+    }
     p.e(otg(OTG_CERROJO, i), 0);
 }
 
@@ -260,6 +270,9 @@ pub fn sincronia(p: Puerto, i: usize, t: &Tiempos, s: &Sincronia) {
 /// Frecuencia variable: cada cuadro dura hasta que llega una imagen nueva, y
 /// como mucho `maximo` líneas. `None` vuelve a la del modo.
 pub fn variable(p: Puerto, i: usize, t: &Tiempos, maximo: Option<u32>) {
+    if doce::es(p) {
+        return doce::variable(p, i, t, maximo);
+    }
     let o = |r| otg(r, i);
     let tope = maximo.unwrap_or(t.v_total).max(t.v_total) - 1;
     p.e(o(OTG_V_TOTAL_MIN), t.v_total - 1);
@@ -279,6 +292,10 @@ pub fn variable(p: Puerto, i: usize, t: &Tiempos, maximo: Option<u32>) {
 
 /// Con frecuencia variable: la imagen nueva ya está puesta y puede entrar.
 pub fn disparar(p: Puerto, i: usize) {
+    if doce::es(p) {
+        // Ahí lo hace el propio cambio de superficie.
+        return;
+    }
     p.e(otg(OTG_DISPARO_A_MANO, i), 1);
 }
 
@@ -302,6 +319,9 @@ fn negro(p: Puerto, c: &Camino, si: bool) {
     let (opp, m) = (c.opp, &c.modo);
     if uno::es(p) {
         return uno::negro(p, c.otg, si);
+    }
+    if doce::es(p) {
+        return doce::negro(p, c.otg, si);
     }
     let o = |r| inst(r, PASO_OPP, opp);
     for r in [DPG_ROJO, DPG_VERDE, DPG_AZUL, DPG_DESPLAZAMIENTO] {
@@ -359,6 +379,9 @@ fn silenciar(p: Puerto, fe: usize, si: bool) {
 
 /// El codificador `fe` deja de mandar paquetes HDMI.
 fn sin_paquetes(p: Puerto, fe: usize) {
+    if doce::es(p) {
+        return doce::sin_paquetes(p, fe);
+    }
     p.e(inst(HDMI_GENERICOS, PASO_DIG, fe), 0);
     if uno::es(p) {
         (2..4).for_each(|n| uno::enviar_paquete(p, fe, n, false));
@@ -367,6 +390,9 @@ fn sin_paquetes(p: Puerto, fe: usize) {
 
 /// Pone el paquete `n` (0 a 3) en el codificador `fe`; `None` lo quita.
 fn paquete(p: Puerto, fe: usize, n: u32, bytes: Option<&[u8; 32]>) -> R<()> {
+    if doce::es(p) {
+        return doce::paquete(p, fe, n, bytes);
+    }
     let d = |r| inst(r, PASO_DIG, fe);
     let Some(b) = bytes else {
         if uno::es(p) {
@@ -447,6 +473,9 @@ pub fn encender_tiempos(p: Puerto, atom: &mut Atom, c: &Camino, t: &Tiempos, s: 
     let i = c.otg;
     for r in VGA_CONTROLES {
         p.cr(r, 1, 0);
+    }
+    if doce::es(p) {
+        return doce::encender_tiempos(p, atom, c, t);
     }
     let optc = |r| inst(r, PASO_ODM, i);
     p.c(optc(OPTC_RELOJ), 3, 3);
@@ -542,9 +571,11 @@ pub fn encender_senal(p: Puerto, atom: &mut Atom, c: &mut Camino, t: &Tiempos, e
     // modo: las dos cosas se repiten.
     conectar(p, c);
     preparar_flujo(p, atom, c)?;
-    p.c(fe_reg, DIG_REINICIAR_FIFO, DIG_REINICIAR_FIFO);
-    p.pausa(1);
-    p.c(fe_reg, DIG_REINICIAR_FIFO, 0);
+    if !doce::es(p) {
+        p.c(fe_reg, DIG_REINICIAR_FIFO, DIG_REINICIAR_FIFO);
+        p.pausa(1);
+        p.c(fe_reg, DIG_REINICIAR_FIFO, 0);
+    }
     // Con el reloj del transmisor ya andando.
     flujo::llenar(p, fe)
 }
@@ -590,9 +621,13 @@ pub fn apagar(p: Puerto, atom: &mut Atom, c: &Camino) -> R<()> {
     // Los tiempos se detienen con su reloj todavía vivo: en TMDS lo da el
     // transmisor, y sin él esta espera no terminaría.
     let i = c.otg;
-    p.c(otg(OTG_CONTROL, i), 3 << 8 | OTG_ENCENDIDO, 3 << 8);
-    p.c(inst(VTG_CONTROL, 1, i), VTG_ENCENDIDO, 0);
-    anotar(p.espera("detener los tiempos", otg(OTG_RELOJ, i), OTG_OCUPADO, 0, 100_000).map(drop));
+    if doce::es(p) {
+        anotar(doce::detener(p, atom, i));
+    } else {
+        p.c(otg(OTG_CONTROL, i), 3 << 8 | OTG_ENCENDIDO, 3 << 8);
+        p.c(inst(VTG_CONTROL, 1, i), VTG_ENCENDIDO, 0);
+        anotar(p.espera("detener los tiempos", otg(OTG_RELOJ, i), OTG_OCUPADO, 0, 100_000).map(drop));
+    }
     anotar(comprimir::soltar(p, c));
     let sigue = compartido(p, c);
     if sigue {
@@ -616,7 +651,9 @@ pub fn apagar(p: Puerto, atom: &mut Atom, c: &Camino) -> R<()> {
     if c.dp {
         p.cr(inst(RELOJ_PIXEL, PASO_RELOJ_OTG, i), DTO_HABILITADO, 0);
     }
-    negro(p, c, false);
+    if !doce::es(p) {
+        negro(p, c, false);
+    }
     p.c(inst(OPP_RELOJ, PASO_OPP, c.opp), 1, 0);
     fallo
 }

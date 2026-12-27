@@ -417,7 +417,7 @@ impl Radeon {
         if self.solo_firmware() {
             return 0;
         }
-        self.e.pantalla.as_ref().map_or(0, |p| p.salidas_maximas(&*self.e.regs).saturating_sub(1) as u32)
+        self.e.pantalla.as_ref().map_or(0, |p| p.planos_maximos(&*self.e.regs) as u32)
     }
 
     /// Alcanzan las tuberías: una por pantalla encendida y una por plano.
@@ -808,7 +808,7 @@ impl Radeon {
             let retomada = match e.pantalla.as_mut() {
                 // Sin saber poner un modo, la imagen vuelve solo si la dejó el firmware.
                 Some(p) if p.solo_firmware() => {
-                    Pantalla::tomar_del_firmware(&*e.regs, atom, p.lado_cursor().is_some()).map(|n| *p = n)
+                    Pantalla::tomar_del_firmware(&*e.regs, atom).map(|n| *p = n)
                 }
                 Some(p) => p.despertar(&*e.regs, atom),
                 None => Ok(()),

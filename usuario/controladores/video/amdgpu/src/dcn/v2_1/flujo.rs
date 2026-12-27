@@ -3,6 +3,7 @@
 //! reloj de píxel, la cola de entrada y la memoria de los paquetes. En una DCN
 //! 2.1 (y donde la versión no lo tiene) no hace nada.
 
+use super::doce;
 use super::registros::*;
 use super::salida::Camino;
 use crate::interfaz::R;
@@ -171,6 +172,10 @@ pub fn guardar_paquete(p: Puerto, fe: usize, n: u32, cabecera: [u8; 4], datos: &
     p.c(d(AFMT_VBI), 1 << 17 | 0xf << 28, 1 << 17 | n << 28);
     p.e(d(AFMT_CABECERA), u32::from_le_bytes(cabecera));
     palabras.enumerate().for_each(|(k, v)| p.e(d(AFMT_DATOS + k as u32), v));
+    if doce::es(p) {
+        doce::estrenar_generico(p, fe, n);
+        return Ok(());
+    }
     p.c(d(AFMT_ACTUALIZAR), 1 << (4 * n + 2), 1 << (4 * n + 2));
     Ok(())
 }

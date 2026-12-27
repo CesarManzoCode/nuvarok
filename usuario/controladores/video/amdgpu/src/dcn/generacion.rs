@@ -1,4 +1,4 @@
-//! En qué se distingue el motor de pantalla de cada versión de DCN, además de
+//! En qué se distingue el motor de pantalla de DCE 12 y de cada DCN, además de
 //! dónde están sus registros (`tabla`): cuántas partes tiene, sus relojes de
 //! referencia, su memoria intermedia y lo que tarda su memoria. `v2_1` pregunta
 //! aquí en lugar de suponer que habla con una DCN 2.1.
@@ -20,6 +20,8 @@ pub enum FuenteRelojes {
     Buzon,
     /// Rembrandt de escritorio (3.1.5): otro buzón, con la orden por el índice.
     BuzonIndirecto,
+    /// DCE 12: las órdenes del BIOS de video.
+    Atom,
     /// Navi 1x: la SMU sube el voltaje y el divisor se pone a mano.
     Divisor,
     /// Las demás tarjetas: el buzón de la pantalla. Los números son los de
@@ -88,8 +90,9 @@ const TROZO: u64 = 64 * 1024;
 impl Generacion {
     /// La de una versión que se conoce por su tabla, o `None`.
     pub fn de(version: Version, tabla: &'static Tabla) -> Option<Generacion> {
-        use FuenteRelojes::{Buzon, BuzonIndirecto, Divisor, Smu10, Tarjeta};
+        use FuenteRelojes::{Atom, Buzon, BuzonIndirecto, Divisor, Smu10, Tarjeta};
         let (tuberias, codificadores, compresores) = match version {
+            (12, ..) => (6, 6, 0),
             (1, 0, 0) => (4, 4, 0),
             (1, 0, 1) => (3, 3, 0),
             (2, 0, _) | (3, 0, 0) => (6, 6, 6),
@@ -102,6 +105,8 @@ impl Generacion {
             _ => return None,
         };
         let (relojes, ref_dp_khz, oscilador_khz) = match version {
+            (12, 0, _) => (Atom, 600_000, 3_600_000),
+            (12, ..) => (Atom, 625_000, 3_600_000),
             (1, ..) => (Smu10, 600_000, 3_600_000),
             (2, 0, _) => (Divisor, 700_000, 3_850_000),
             (3, 0, 1) => (Buzon, 600_000, 3_600_000),
@@ -113,13 +118,14 @@ impl Generacion {
         };
         // Las demoras son las mayores de las que AMD publica para cada una.
         let demoras = match version {
-            (1, ..) => Demoras { urgente: 4, salir: 17, entrar: 19, cambio: 17 },
+            // En DCE 12 no se usan: sus marcas son las más holgadas.
+            (1 | 12, ..) => Demoras { urgente: 4, salir: 17, entrar: 19, cambio: 17 },
             (2, 0, _) | (3, 0, 0 | 2 | 3) => Demoras { urgente: 4, salir: 36, entrar: 40, cambio: 404 },
             (3, 2, _) | (4, 1, _) => Demoras { urgente: 4, salir: 43, entrar: 50, cambio: 400 },
             _ => Demoras { urgente: 4, salir: 31, entrar: 33, cambio: 34 },
         };
         let intermedia = match version {
-            (1, ..) | (2, 0, _) => 164 * 1024,
+            (1 | 12, ..) | (2, 0, _) => 164 * 1024,
             (3, 0, _) => 184 * 1024,
             _ => u64::from(TROZOS_INTERMEDIA) * TROZO,
         };
@@ -140,8 +146,9 @@ impl Generacion {
         })
     }
 
+    /// Es esta DCN o una posterior. La DCE 12, pese a su número, es anterior a todas.
     pub fn desde(&self, version: Version) -> bool {
-        self.version >= version
+        self.version.0 != 12 && self.version >= version
     }
 
     /// La tubería (y sus tiempos) existe en este chip.
@@ -164,16 +171,11 @@ impl Generacion {
         self.propios.map(cual).filter(|s| s.1 != 0)
     }
 
-    /// Los paquetes de los codificadores van por el bloque VPG.
-    pub fn con_vpg(&self) -> bool {
-        self.propio(|p| p.vpg).is_some()
-    }
-
     /// `OTG_GLOBAL_CONTROL2`, donde desde la 3.0 se elige qué cerrojo obedece
     /// cada salida.
     pub fn cerrojo_de_salida(&self) -> Option<Sitio> {
         let r = match self.version {
-            v if v < (3, 0, 0) => return None,
+            v if v < (3, 0, 0) || v.0 == 12 => return None,
             (3, 1, 4) | (3, 2, _) => 0x1b91,
             v if v >= (3, 5, 0) => 0x1b90,
             _ => 0x1b92,
@@ -189,6 +191,7 @@ impl Generacion {
     /// `DCHUBP_CNTL`, por el bit de pedidos sin tope, que en la 2.1 no existe.
     pub fn control_de_tuberia(&self) -> Option<Sitio> {
         match self.version {
+            (12, ..) => None,
             (4, 1, _) => Some(Sitio(2, 0x5f4, 0xdc)),
             v if v >= (3, 1, 2) => Some(Sitio(2, 0x5f3, 0xdc)),
             _ => None,

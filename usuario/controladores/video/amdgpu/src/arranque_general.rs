@@ -84,7 +84,6 @@ pub fn arrancar(etapas: &mut Etapas, aparato: Aparato, memoria_fisica: Option<&R
             None => Err(Falla::nueva("este chip no tiene motor de pantalla")),
         },
     )?;
-    let entera = vista.entera();
     // Las tarjetas que no lo dicen llevan uno de 100 MHz.
     let cristal_khz = atom.pantalla().map(|i| i.referencia_pantalla_khz).ok().filter(|&k| k != 0).unwrap_or(100_000);
     regs.poner_vista(vista, cristal_khz);
@@ -105,7 +104,7 @@ pub fn arrancar(etapas: &mut Etapas, aparato: Aparato, memoria_fisica: Option<&R
 
     let pantalla = etapas.anotar(
         "pantalla",
-        Pantalla::tomar_general(&*regs, &mut atom, entera).and_then(|(p, motivo)| {
+        Pantalla::tomar_general(&*regs, &mut atom).and_then(|(p, motivo)| {
             let como = match motivo {
                 Some(f) => format!("; solo con la señal del firmware: {}", f),
                 None => String::new(),

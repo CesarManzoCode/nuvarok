@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 
 use super::calculo::Eje;
 use super::registros::*;
-use super::{gama, relojes, tuberia};
+use super::{doce, gama, relojes, tuberia};
 use crate::interfaz::R;
 
 /// Rangos (primero, último) de configuración de una tubería, por bloque. Las
@@ -69,6 +69,8 @@ pub struct FotoTuberia {
     direccion: u64,
     control: u32,
     modo_escala: u32,
+    /// En DCE 12, donde lo anterior no existe.
+    propia: Option<doce::Foto>,
 }
 
 impl FotoTuberia {
@@ -83,12 +85,16 @@ impl FotoTuberia {
             direccion: u64::from(h(HUBP_DIR_ALTA) & 0xffff) << 32 | u64::from(h(HUBP_DIR_BAJA)),
             control: h(HUBP_CONTROL),
             modo_escala: p.l(inst(ESC_MODO, PASO_DPP, i)),
+            propia: doce::es(p).then(|| doce::Foto::tomar(p, i)),
         }
     }
 
     /// Vuelve a dejar la tubería como estaba. Con la salida bloqueada.
     pub fn poner(&self, p: Puerto) -> R<()> {
         let i = self.cual;
+        if let Some(f) = &self.propia {
+            return f.poner(p, i);
+        }
         tuberia::energizar(p, i, None)?;
         reponer(p, &self.configuracion);
         let g = |r| p.l(inst(r, PASO_DPP, i));

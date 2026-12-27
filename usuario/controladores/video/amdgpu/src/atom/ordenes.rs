@@ -162,7 +162,7 @@ pub struct RelojPixel {
     pub color_profundo: u8,
 }
 
-/// Tiempos de un CRTC, como los pide la orden de la revisión 1.1.
+/// Tiempos de un CRTC, como los pide la orden en su contenido 3.
 #[derive(Clone, Copy, Debug)]
 pub struct TiemposCrtc {
     pub crtc: u8,
@@ -174,7 +174,7 @@ pub struct TiemposCrtc {
     pub h_sinc_ancho: u16,
     pub v_sinc_desde: u16,
     pub v_sinc_ancho: u16,
-    /// Polaridades y entrelazado.
+    /// 2, sincronía horizontal negativa; 4, vertical negativa.
     pub banderas: u16,
     pub senal: ModoSenal,
 }
@@ -259,9 +259,24 @@ impl Atom {
         Ok(p)
     }
 
+    /// La revisión que trae el BIOS de una orden cuyos parámetros dependen solo
+    /// de su contenido (el segundo número).
+    fn con_contenido(&self, orden: Orden, contenido: u8) -> R<(u8, u8)> {
+        let hay = self.revision_orden(orden);
+        hay.filter(|r| r.1 == contenido).ok_or_else(|| {
+            Falla::nueva(alloc::format!("no soportado: orden {} del BIOS de video en la revisión {:?}; se conoce la x.{}", orden.nombre(), hay, contenido))
+        })
+    }
+
     /// El BIOS trae las órdenes que hacen falta para encender una pantalla, en
-    /// revisiones conocidas.
-    pub fn enciende_pantallas(&self) -> R<()> {
+    /// revisiones conocidas. `tiempos`: también las de los tiempos y el reloj
+    /// de pantalla, que en DCE 12 no se ponen de otra forma.
+    pub fn enciende_pantallas(&self, tiempos: bool) -> R<()> {
+        if tiempos {
+            for (orden, contenido) in [(Orden::TiemposCrtc, 3), (Orden::EncenderCrtc, 1), (Orden::RelojPantalla, 1)] {
+                self.con_contenido(orden, contenido)?;
+            }
+        }
         for (orden, conocidas) in
             [(Orden::CodificadorDig, &[(1, 5)][..]), (Orden::Transmisor, &[(1, 6), (1, 7)]), (Orden::RelojPixel, &[(1, 7)])]
         {
@@ -313,13 +328,15 @@ impl Atom {
     }
 
     pub fn tiempos_crtc(&mut self, regs: &dyn Registros, t: &TiemposCrtc) -> R<()> {
-        self.enviar(regs, Orden::TiemposCrtc, (1, 1), t.palabras()).map(drop)
+        let revision = self.con_contenido(Orden::TiemposCrtc, 3)?;
+        self.enviar(regs, Orden::TiemposCrtc, revision, t.palabras()).map(drop)
     }
 
     pub fn encender_crtc(&mut self, regs: &dyn Registros, crtc: u8, encender: bool) -> R<()> {
         let mut p = [0; 8];
         p[0] = palabra([crtc, u8::from(encender), 0, 0]);
-        self.enviar(regs, Orden::EncenderCrtc, (1, 1), p).map(drop)
+        let revision = self.con_contenido(Orden::EncenderCrtc, 1)?;
+        self.enviar(regs, Orden::EncenderCrtc, revision, p).map(drop)
     }
 
     pub fn blanquear_crtc(&mut self, regs: &dyn Registros, crtc: u8, blanquear: bool) -> R<()> {
@@ -342,7 +359,8 @@ impl Atom {
         let mut p = [0; 8];
         p[0] = khz / 10;
         p[1] = palabra([tipo, fuente, 0, 0]);
-        let p = self.enviar(regs, Orden::RelojPantalla, (2, 2), p)?;
+        let revision = self.con_contenido(Orden::RelojPantalla, 1)?;
+        let p = self.enviar(regs, Orden::RelojPantalla, revision, p)?;
         Ok(p[0].saturating_mul(10))
     }
 

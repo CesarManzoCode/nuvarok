@@ -19,8 +19,6 @@ use crate::dcn::v2_1::{Colores, Cuadro as Recorte, Curva, ImagenCursor, MotorPan
 
 /// Lo más que se espera un cuadro: más que el período del modo más lento.
 const PLAZO_CUADRO_US: u64 = 100_000;
-/// Lado máximo del puntero con el motor de pantalla entero.
-const LADO_ENTERO: u32 = 256;
 
 fn tipo(t: TipoAtom) -> TipoConector {
     match t {
@@ -35,42 +33,37 @@ fn tipo(t: TipoAtom) -> TipoConector {
     }
 }
 
-/// El motor de pantalla y si solo se usa la señal que dejó el firmware (DCE 12
-/// y las que no se dejan tomar enteras). Lo último dice si con esa
-/// señal se puede usar el puntero por hardware.
-pub struct Pantalla(MotorPantalla, bool, bool);
+/// El motor de pantalla y si solo se usa la señal que dejó el firmware (cuando
+/// el BIOS no trae las órdenes que se conocen o la pantalla no se deja tomar
+/// entera). Lo último es el lado máximo del puntero, si lo dibuja la gráfica.
+pub struct Pantalla(MotorPantalla, bool, Option<u32>);
 
 impl Pantalla {
     pub fn tomar(regs: &dyn Registros, atom: &mut Atom) -> R<Pantalla> {
-        Ok(Pantalla(MotorPantalla::tomar(regs, atom)?, false, true))
+        Ok(Pantalla(MotorPantalla::tomar(regs, atom)?, false, Some(MotorPantalla::cursor_maximo(regs))))
     }
 
-    /// Para las generaciones que se ven por `dcn::vista`; `cursor` dice si esa
-    /// vista sabe manejar el puntero.
-    pub fn tomar_del_firmware(regs: &dyn Registros, atom: &mut Atom, cursor: bool) -> R<Pantalla> {
+    /// Con la señal que dejó el firmware, sin poder cambiarla.
+    pub fn tomar_del_firmware(regs: &dyn Registros, atom: &mut Atom) -> R<Pantalla> {
         let motor = MotorPantalla::tomar_del_firmware(regs, atom)?;
-        let cursor = cursor && motor.admite_cursor();
+        let cursor = motor.admite_cursor().then_some(LADO_FIRMWARE);
         Ok(Pantalla(motor, true, cursor))
     }
 
-    /// Para las demás gráficas: con el motor entero si esta generación
-    /// (`entera`) y su BIOS lo permiten; si no, con la señal del firmware, y
+    /// Para las demás gráficas: con el motor entero si su BIOS lo permite; si no, con la señal del firmware, y
     /// entonces dice por qué.
-    pub fn tomar_general(regs: &dyn Registros, atom: &mut Atom, entera: bool) -> R<(Pantalla, Option<Falla>)> {
-        let motivo = if entera {
-            match atom.enciende_pantallas().and_then(|()| Pantalla::tomar(regs, atom)) {
-                Ok(p) => return Ok((p, None)),
-                Err(f) => f,
-            }
-        } else {
-            Falla::nueva("no soportado: poner modos con el motor de pantalla de esta generación")
-        };
-        Ok((Pantalla::tomar_del_firmware(regs, atom, entera)?, Some(motivo)))
+    pub fn tomar_general(regs: &dyn Registros, atom: &mut Atom) -> R<(Pantalla, Option<Falla>)> {
+        // La DCE 12 no tiene otra forma de poner sus tiempos y su reloj.
+        let tiempos = regs.generacion().version.0 == 12;
+        match atom.enciende_pantallas(tiempos).and_then(|()| Pantalla::tomar(regs, atom)) {
+            Ok(p) => Ok((p, None)),
+            Err(motivo) => Ok((Pantalla::tomar_del_firmware(regs, atom)?, Some(motivo))),
+        }
     }
 
     /// Lado máximo del puntero, si lo dibuja la gráfica.
     pub fn lado_cursor(&self) -> Option<u32> {
-        self.2.then_some(if self.1 { LADO_FIRMWARE } else { LADO_ENTERO })
+        self.2
     }
 
     /// Solo se usa la señal del firmware: sin otros modos, planos, curva de
@@ -145,6 +138,10 @@ impl Pantalla {
 
     pub fn salidas_maximas(&self, regs: &dyn Registros) -> usize {
         self.0.salidas_maximas(regs)
+    }
+
+    pub fn planos_maximos(&self, regs: &dyn Registros) -> usize {
+        self.0.planos_maximos(regs)
     }
 
     pub fn imagen_de(&self, salida: &SalidaActiva) -> Option<Superficie> {
@@ -244,10 +241,10 @@ impl Pantalla {
     /// La imagen del cursor (ARGB, de 64, 128 o 256 puntos de paso) y el punto
     /// que señala; `None` lo quita.
     pub fn cursor(&mut self, regs: &dyn Registros, salida: &SalidaActiva, forma: Option<(&Superficie, &FormaCursor)>) -> R<()> {
-        if forma.is_none() && !self.2 {
+        if forma.is_none() && self.2.is_none() {
             return Ok(());
         }
-        if self.1 && !self.2 {
+        if self.1 && self.2.is_none() {
             self.entera("el puntero por hardware")?;
         }
         let imagen = forma

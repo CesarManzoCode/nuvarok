@@ -92,7 +92,7 @@ impl MotorPantalla {
         }
         for &t in &cuales {
             if s.paso != antes.paso {
-                p.c(inst(HUBP_PASO, PASO_HUBP, t), 0x3fff, s.paso / 4 - 1);
+                tuberia::paso(p, t, s.paso);
             }
             tuberia::direccion(p, t, s.direccion, !en_vsync && cuales.len() == 1);
         }
@@ -110,7 +110,7 @@ impl MotorPantalla {
         let p = Puerto::nuevo(regs);
         let i = self.indice(activa)?;
         if let Some(k) = imagen {
-            k.revisar()?;
+            k.revisar(p)?;
             if k.ancho > LADO_CURSOR || k.alto > LADO_CURSOR {
                 return Err(falla!("no soportado: un puntero de {}x{} en esta generación; hasta {}", k.ancho, k.alto, LADO_CURSOR));
             }

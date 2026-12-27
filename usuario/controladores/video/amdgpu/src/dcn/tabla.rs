@@ -1,4 +1,4 @@
-//! Dónde está en cada versión de DCN cada registro de DCN 2.1 que usa `v2_1`, y
+//! Dónde está en DCE 12 y en cada versión de DCN cada registro de DCN 2.1 que usa `v2_1`, y
 //! qué campos cambiaron de bits. Datos sacados de los encabezados públicos de
 //! AMD con un programa que compara nombre por nombre (I-087); aquí solo figura lo
 //! que se usa. Un registro que no figura no existe en esa versión.
@@ -600,11 +600,7 @@ const T_GENERAL_312: [Tramo; 23] = [
     (0x543, 0x544, 2, 0x516, 0x0, 1),
     (0x545, 0x546, 2, 0x51f, 0x0, 1),
 ];
-const C_GENERAL_312: [Campos; 5] = [
-    (0x80, 0xfffcb33, 0xfffcb33, &[]),
-    (0x84, 0xfffcb33, 0xfffcb33, &[]),
-    (0x88, 0xfffcb33, 0xfffcb33, &[]),
-    (0x8c, 0xfffcb33, 0xfffcb33, &[]),
+const C_GENERAL_312: [Campos; 1] = [
     (0x508, 0x333, 0x333, &[]),
 ];
 const C_HUBP_312: [Campos; 7] = [
@@ -687,13 +683,6 @@ const T_GENERAL_314: [Tramo; 23] = [
     (0x541, 0x542, 2, 0x50d, 0x0, 1),
     (0x543, 0x544, 2, 0x516, 0x0, 1),
     (0x545, 0x546, 2, 0x51f, 0x0, 1),
-];
-const C_GENERAL_314: [Campos; 5] = [
-    (0x80, 0xfffc333, 0xfffc333, &[]),
-    (0x84, 0xfffc333, 0xfffc333, &[]),
-    (0x88, 0xfffc333, 0xfffc333, &[]),
-    (0x8c, 0xfffc333, 0xfffc333, &[]),
-    (0x508, 0x333, 0x333, &[]),
 ];
 const T_DSCRM_314: [Tramo; 1] = [
     (0x1a64, 0x1a64, 2, 0x1a64, 0x1, 4),
@@ -792,11 +781,7 @@ const T_GENERAL_320: [Tramo; 20] = [
     (0x543, 0x544, 2, 0x517, 0x0, 1),
     (0x545, 0x546, 2, 0x520, 0x0, 1),
 ];
-const C_GENERAL_320: [Campos; 6] = [
-    (0x80, 0xfffc333, 0xfffc333, &[]),
-    (0x84, 0xfffc333, 0xfffc333, &[]),
-    (0x88, 0xfffc333, 0xfffc333, &[]),
-    (0x8c, 0xfffc333, 0xfffc333, &[]),
+const C_GENERAL_320: [Campos; 2] = [
     (0x505, 0x1ff, 0xfffff, &[(12, 10, 9)]),
     (0x508, 0x33, 0x33, &[]),
 ];
@@ -905,11 +890,7 @@ const T_GENERAL_350: [Tramo; 28] = [
     (0x543, 0x544, 2, 0x51d, 0x0, 1),
     (0x545, 0x546, 2, 0x528, 0x0, 1),
 ];
-const C_GENERAL_350: [Campos; 6] = [
-    (0x80, 0xfffc333, 0xfffc333, &[]),
-    (0x84, 0xfffc333, 0xfffc333, &[]),
-    (0x88, 0xfffc333, 0xfffc333, &[]),
-    (0x8c, 0xfffc333, 0xfffc333, &[]),
+const C_GENERAL_350: [Campos; 2] = [
     (0x505, 0x1ff, 0x7fc7fdff, &[(12, 10, 9), (23, 22, 9)]),
     (0x508, 0x33, 0x33, &[]),
 ];
@@ -1012,11 +993,7 @@ const T_GENERAL_410: [Tramo; 18] = [
     (0x53f, 0x540, 2, 0x50e, 0x0, 1),
     (0x541, 0x542, 2, 0x521, 0x0, 1),
 ];
-const C_GENERAL_410: [Campos; 6] = [
-    (0x80, 0xfffc333, 0xfffc333, &[]),
-    (0x84, 0xfffc333, 0xfffc333, &[]),
-    (0x88, 0xfffc333, 0xfffc333, &[]),
-    (0x8c, 0xfffc333, 0xfffc333, &[]),
+const C_GENERAL_410: [Campos; 2] = [
     (0x505, 0x1ff, 0x1ffbff, &[(12, 11, 9)]),
     (0x508, 0x33, 0x33, &[]),
 ];
@@ -1167,11 +1144,7 @@ const T_GENERAL_10: [Tramo; 7] = [
     (0x515, 0x518, 2, 0x515, 0x0, 1),
     (0x51a, 0x52e, 2, 0x51a, 0x0, 1),
 ];
-const C_GENERAL_10: [Campos; 26] = [
-    (0x80, 0x333, 0x333, &[]),
-    (0x84, 0x333, 0x333, &[]),
-    (0x88, 0x333, 0x333, &[]),
-    (0x8c, 0x333, 0x333, &[]),
+const C_GENERAL_10: [Campos; 22] = [
     (0x505, 0x1ff, 0x1ff01ff, &[(12, 16, 9)]),
     (0x508, 0x33, 0x33, &[]),
     (0x509, 0x3fff, 0x1fffff, &[]),
@@ -1276,6 +1249,81 @@ const T_PATAS_10: [Tramo; 1] = [
 ];
 const C_PATAS_10: [Campos; 1] = [
     (0x28ff, 0x38000ff, 0x3f060ff, &[(8, 13, 1), (9, 14, 1), (28, 20, 3)]),
+];
+const T_RELOJES_12: [Tramo; 3] = [
+    (0xc, 0x64, 1, 0xc, 0x0, 1),
+    (0x71, 0x97, 1, 0x71, 0x0, 1),
+    (0xab, 0xaf, 1, 0xab, 0x0, 1),
+];
+const C_RELOJES_12: [Campos; 6] = [
+    (0x64, 0xfff7f, 0xfff7f, &[]),
+    (0x74, 0x7c6e015b, 0x7c6e015b, &[]),
+    (0x80, 0xb33, 0xb33, &[]),
+    (0x84, 0xb33, 0xb33, &[]),
+    (0x88, 0xb33, 0xb33, &[]),
+    (0x8c, 0xb33, 0xb33, &[]),
+];
+const T_GENERAL_12: [Tramo; 2] = [
+    (0xb2, 0xb2, 2, 0xac, 0x0, 1),
+    (0x386, 0x40b, 2, 0x480, 0x0, 1),
+];
+const T_OPP_12: [Tramo; 2] = [
+    (0x183c, 0x1844, 2, 0x742, 0x200, 6),
+    (0x1845, 0x1845, 2, 0x74e, 0x200, 6),
+];
+const C_OPP_12: [Campos; 1] = [
+    (0x1840, 0x3f3f01, 0x3f3f01, &[]),
+];
+const T_OTG_12: [Tramo; 9] = [
+    (0x1b2a, 0x1b2d, 2, 0x6d3, 0x200, 6),
+    (0x1b2f, 0x1b31, 2, 0x6da, 0x200, 6),
+    (0x1b33, 0x1b38, 2, 0x6dd, 0x200, 6),
+    (0x1b39, 0x1b42, 2, 0x6e7, 0x200, 6),
+    (0x1b44, 0x1b4c, 2, 0x6f1, 0x200, 6),
+    (0x1b68, 0x1b68, 2, 0x723, 0x200, 6),
+    (0x1b6a, 0x1b6f, 2, 0x724, 0x200, 6),
+    (0x1b8b, 0x1b8b, 2, 0x70e, 0x200, 6),
+    (0x1b97, 0x1b97, 2, 0x73e, 0x200, 6),
+];
+const C_OTG_12: [Campos; 8] = [
+    (0x1b31, 0x3fff, 0x3fff, &[]),
+    (0x1b33, 0xffff0001, 0xffff8111, &[(1, 4, 1), (4, 8, 1), (7, 15, 1)]),
+    (0x1b34, 0x0, 0x0, &[]),
+    (0x1b39, 0x9f30001f, 0x9f333fff, &[(8, 5, 3), (11, 8, 1), (12, 9, 1), (13, 10, 1), (14, 11, 1), (16, 12, 2), (18, 16, 2)]),
+    (0x1b41, 0xc0017301, 0xc0017301, &[]),
+    (0x1b68, 0x7703311, 0x7713311, &[(19, 16, 1)]),
+    (0x1b8b, 0x0, 0x0, &[]),
+    (0x1b97, 0x0, 0xfffc000, &[(16, 14, 14)]),
+];
+const T_I2C_12: [Tramo; 1] = [
+    (0x1e98, 0x1eb2, 2, 0x1584, 0x0, 1),
+];
+const T_HPD_12: [Tramo; 1] = [
+    (0x1f14, 0x1f18, 2, 0x1600, 0x8, 6),
+];
+const T_AUX_12: [Tramo; 1] = [
+    (0x1f50, 0x1f5a, 2, 0x1766, 0x1c, 6),
+];
+const T_DIG_12: [Tramo; 4] = [
+    (0x2068, 0x207c, 2, 0x187e, 0x100, 6),
+    (0x208c, 0x20e6, 2, 0x18a2, 0x100, 6),
+    (0x2108, 0x210e, 2, 0x191e, 0x100, 6),
+    (0x2110, 0x213e, 2, 0x1926, 0x100, 6),
+];
+const C_DIG_12: [Campos; 9] = [
+    (0x2076, 0x330, 0x330, &[]),
+    (0x2077, 0x3f3f00, 0x3f3f00, &[]),
+    (0x2078, 0x33, 0x33, &[]),
+    (0x2095, 0x0, 0x0, &[]),
+    (0x20ab, 0x0, 0xc0000000, &[(28, 30, 2)]),
+    (0x2109, 0x7000007, 0x7000007, &[]),
+    (0x210a, 0x0, 0x0, &[]),
+    (0x2110, 0xff000110, 0xff000110, &[]),
+    (0x212b, 0x10f11111, 0x10f11111, &[]),
+];
+const T_PATAS_12: [Tramo; 2] = [
+    (0x2883, 0x28ff, 2, 0x2099, 0x0, 1),
+    (0x291d, 0x291d, 2, 0x2132, 0x0, 1),
 ];
 
 /// DCN 2.0.
@@ -1700,7 +1748,7 @@ pub static DCN_3_1_4: Tabla = Tabla {
     ],
     campos: [
         &C_RELOJES_314,
-        &C_GENERAL_314,
+        &C_GENERAL_312,
         &C_HUBP_312,
         &C_DPP_300,
         &C_MPCC_300,
@@ -2329,6 +2377,72 @@ pub static DCN_1_0: Tabla = Tabla {
         dppclk: Sitio(0, 0, 0),
         paro_v: Sitio(0, 0, 0),
         dominio: Sitio(2, 0x8a, 0x2),
+        dominio_dsc: Sitio(0, 0, 0),
+        panel: Sitio(0, 0, 0),
+        dsc_dto: Sitio(0, 0, 0),
+    },
+};
+/// DCE 12.
+pub static DCE_12_0: Tabla = Tabla {
+    tramos: [
+        &T_RELOJES_12,
+        &T_GENERAL_12,
+        &[],
+        &[],
+        &[],
+        &[],
+        &[],
+        &[],
+        &[],
+        &T_OPP_12,
+        &[],
+        &[],
+        &T_OTG_12,
+        &T_I2C_12,
+        &T_HPD_12,
+        &T_AUX_12,
+        &T_DIG_12,
+        &T_PATAS_12,
+        &[],
+        &[],
+    ],
+    campos: [
+        &C_RELOJES_12,
+        &[],
+        &[],
+        &[],
+        &[],
+        &[],
+        &[],
+        &[],
+        &[],
+        &C_OPP_12,
+        &[],
+        &[],
+        &C_OTG_12,
+        &[],
+        &[],
+        &C_AUX_10,
+        &C_DIG_12,
+        &C_PATAS_10,
+        &[],
+        &[],
+    ],
+    propios: Propios {
+        vpg: Sitio(0, 0, 0),
+        afmt_energia: Sitio(0, 0, 0),
+        ogam: Sitio(0, 0, 0),
+        matriz: Sitio(0, 0, 0),
+        det: Sitio(0, 0, 0),
+        compbuf: Sitio(0, 0, 0),
+        razon_pixel: Sitio(0, 0, 0),
+        fifo: Sitio(0, 0, 0),
+        fe_reloj: Sitio(0, 0, 0),
+        be_reloj: Sitio(0, 0, 0),
+        mapa: Sitio(0, 0, 0),
+        dppclk: Sitio(0, 0, 0),
+        paro_v: Sitio(0, 0, 0),
+        dominio: Sitio(0, 0, 0),
         dominio_dsc: Sitio(0, 0, 0),
         panel: Sitio(0, 0, 0),
         dsc_dto: Sitio(0, 0, 0),

@@ -191,7 +191,7 @@ impl Registros for Mmio {
     }
 
     fn generacion(&self) -> &Generacion {
-        self.vista.as_ref().and_then(Vista::generacion).unwrap_or(&generacion::CEZANNE)
+        self.vista.as_ref().map_or(&generacion::CEZANNE, Vista::generacion)
     }
 
     fn pausa_us(&self, us: u64) {

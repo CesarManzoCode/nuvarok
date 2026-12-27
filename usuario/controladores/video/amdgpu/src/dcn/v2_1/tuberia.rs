@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 use super::calculo::{self, Cuadro, Encaje, Marcas, Relojes, Sincronia, Tiempos, UNO};
 use super::flujo;
 use super::registros::*;
-use super::uno;
+use super::{doce, uno};
 use crate::interfaz::{FormatoPixel, Superficie, R};
 
 /// Un plano pedido: qué parte de qué superficie y dónde se ve.
@@ -45,9 +45,12 @@ pub struct Destino<'a> {
 
 /// La superficie cabe en la memoria de video y el lector la puede leer.
 pub fn revisar_superficie(p: Puerto, s: &Superficie) -> R<()> {
-    // En unidades de 16 MiB; el tope incluye su última unidad.
-    let base = u64::from(p.l(FB_BASE) & 0xff_ffff) << 24;
-    let tope = (u64::from(p.l(FB_TOPE) & 0xff_ffff) + 1) << 24;
+    // En unidades de 16 MiB; el tope incluye su última unidad. La DCE 12 no
+    // los tiene: ahí cuenta lo que cabe en su registro de dirección.
+    let (base, tope) = match doce::es(p) {
+        true => (0, 1 << 40),
+        false => (u64::from(p.l(FB_BASE) & 0xff_ffff) << 24, (u64::from(p.l(FB_TOPE) & 0xff_ffff) + 1) << 24),
+    };
     let largo = u64::from(s.paso) * u64::from(s.alto);
     let cabe = s.direccion >= base && s.direccion.checked_add(largo).is_some_and(|f| f <= tope);
     let forma = s.ancho > 0 && s.alto > 0 && s.paso % 256 == 0 && s.paso / 4 >= s.ancho && s.paso / 4 <= 0x4000 && s.direccion % 256 == 0;
@@ -108,6 +111,9 @@ impl Compartido {
 /// Da energía y reloj a la tubería `i`. Lo que comparte con las demás se toma
 /// de `modelo`.
 pub fn energizar(p: Puerto, i: usize, modelo: Option<&Compartido>) -> R<()> {
+    if doce::es(p) {
+        return doce::energizar(p, i);
+    }
     let permiso = p.l(PETICION_IP);
     // Desde la 3.1 hay uno por tubería; antes, dos.
     let uno = p.g.propio(|x| x.dominio).filter(|_| p.g.desde((3, 1, 2)));
@@ -158,8 +164,35 @@ pub fn energizar(p: Puerto, i: usize, modelo: Option<&Compartido>) -> R<()> {
     Ok(())
 }
 
+/// El último cambio de dirección todavía no entró.
+pub fn cambio_pendiente(p: Puerto, i: usize) -> bool {
+    if doce::es(p) {
+        return doce::cambio_pendiente(p, i);
+    }
+    p.l(inst(HUBP_CAMBIO, PASO_HUBP, i)) & CAMBIO_PENDIENTE != 0
+}
+
+/// Cambia solo los bytes de una línea a la siguiente.
+pub fn paso(p: Puerto, i: usize, bytes: u32) {
+    if doce::es(p) {
+        return doce::paso(p, i, bytes);
+    }
+    p.c(inst(HUBP_PASO, PASO_HUBP, i), 0x3fff, bytes / 4 - 1);
+}
+
+/// Si un plano ya encajado se puede leer a tiempo.
+pub fn revisar_plazos(p: Puerto, e: &Encaje, d: &Destino) -> R<()> {
+    if doce::es(p) {
+        return doce::revisar(p, e, d.tiempos);
+    }
+    calculo::plazos(e, d.tiempos, d.relojes, d.sincronia, d.marcas, d.cursor).map(drop)
+}
+
 /// Escribe la dirección: el cambio se toma con la escritura de la parte baja.
 pub fn direccion(p: Puerto, i: usize, dir: u64, inmediato: bool) {
+    if doce::es(p) {
+        return doce::direccion(p, i, dir, inmediato);
+    }
     let h = |r| inst(r, PASO_HUBP, i);
     p.c(h(HUBP_CAMBIO), CAMBIO_INMEDIATO, if inmediato { CAMBIO_INMEDIATO } else { 0 });
     p.e(h(HUBP_DIR_ALTA), (dir >> 32) as u32 & 0xffff);
@@ -176,6 +209,9 @@ fn formato(f: FormatoPixel) -> u32 {
 /// Programa toda la tubería `i` para `plano`, ya encajado. Con la salida
 /// bloqueada, para que entre entera en un solo cuadro.
 pub fn programar(p: Puerto, i: usize, plano: &Plano, e: &Encaje, d: &Destino) -> R<()> {
+    if doce::es(p) {
+        return doce::programar(p, i, plano, e, d);
+    }
     let plazos = calculo::plazos(e, d.tiempos, d.relojes, d.sincronia, d.marcas, d.cursor)?;
     let s = &plano.superficie;
     let h = |r| inst(r, PASO_HUBP, i);
@@ -303,6 +339,10 @@ pub fn cargar_filtro(p: Puerto, i: usize, tipo: u32, eje: &calculo::Eje) {
 
 /// Deja de leer memoria: borra la tubería y espera que terminen sus pedidos.
 pub fn vaciar(p: Puerto, i: usize) -> R<()> {
+    if doce::es(p) {
+        doce::vaciar(p, i);
+        return Ok(());
+    }
     let h = |r| inst(r, PASO_HUBP, i);
     if p.l(h(HUBP_RELOJ)) & 1 == 0 {
         return Ok(());
@@ -315,6 +355,10 @@ pub fn vaciar(p: Puerto, i: usize) -> R<()> {
 
 /// Quita el reloj a una tubería ya vaciada y fuera de la mezcla.
 pub fn apagar(p: Puerto, i: usize) {
+    if doce::es(p) {
+        // Devuelve su memoria cuando ya no corren sus tiempos (`doce::detener`).
+        return;
+    }
     p.c(inst(HUBP_CONTROL, PASO_HUBP, i), HUBP_APAGADO, HUBP_APAGADO);
     p.c(inst(HUBP_RELOJ, PASO_HUBP, i), 1, 0);
     p.c(inst(DPP_CONTROL, PASO_DPP, i), 1 << 4, 0);
@@ -370,6 +414,11 @@ pub fn sacar(p: Puerto, i: usize) {
 /// Las tuberías que alimentan una salida, de abajo hacia arriba, según el aparato.
 pub fn conectadas(p: Puerto, opp: usize) -> Vec<usize> {
     let mut orden = Vec::new();
+    if doce::es(p) {
+        // Cada salida tiene la suya.
+        orden.extend(doce::lee(p, opp).then_some(opp));
+        return orden;
+    }
     let mut m = p.l(inst(MPC_SALIDA, PASO_MPC_SALIDA, opp)) & 0xf;
     // Cada mezclador se mira una vez: el firmware deja en `MPCC_ABAJO` un 0
     // que no usa, y seguirlo daría vueltas sobre la misma tubería.
@@ -391,6 +440,9 @@ pub fn conectadas(p: Puerto, opp: usize) -> Vec<usize> {
 
 /// Borra el aviso de «se quedó sin datos»: cuenta lo que pase desde aquí.
 pub fn olvidar_agotada(p: Puerto, i: usize) {
+    if doce::es(p) {
+        return doce::olvidar_agotada(p, i);
+    }
     let control = inst(HUBP_CONTROL, PASO_HUBP, i);
     p.c(control, HUBP_AGOTADO_LIMPIAR, HUBP_AGOTADO_LIMPIAR);
     p.c(control, HUBP_AGOTADO_LIMPIAR, 0);
@@ -398,11 +450,17 @@ pub fn olvidar_agotada(p: Puerto, i: usize) {
 
 /// Los bits de «se quedó sin datos» de una tubería.
 pub fn agotada(p: Puerto, i: usize) -> bool {
+    if doce::es(p) {
+        return doce::agotada(p, i);
+    }
     p.l(inst(HUBP_CONTROL, PASO_HUBP, i)) & HUBP_AGOTADO != 0
 }
 
 /// Lo que esa tubería está leyendo, si es una superficie lineal de las conocidas.
 pub fn superficie(p: Puerto, i: usize) -> Option<Superficie> {
+    if doce::es(p) {
+        return doce::superficie(p, i);
+    }
     let h = |r| p.l(inst(r, PASO_HUBP, i));
     let tamano = h(HUBP_VISTA_TAMANO);
     let formato = match h(HUBP_FORMATO) & 0x7f {
