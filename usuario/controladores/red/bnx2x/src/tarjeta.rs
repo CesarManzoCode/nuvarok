@@ -196,6 +196,9 @@ impl Tarjeta {
 
     /// La toma y la deja moviendo tramas.
     pub fn levantar(&mut self) -> Result<(), Fallo> {
+        if self.no_esta() {
+            return Err(Fallo::ausente("levantar la tarjeta"));
+        }
         // Una avería de antes, de este controlador o de otro, se cura primero.
         if !carga::reinicio_pendiente(&self.chip) {
             let mut notas = Vec::new();
@@ -367,6 +370,9 @@ impl Tarjeta {
         if self.marcha != Marcha::Arriba {
             return;
         }
+        if self.no_esta() {
+            return self.irse();
+        }
         self.marcha = Marcha::Abajo;
         self.espera = 0;
         let mut notas = Vec::new();
@@ -511,6 +517,9 @@ impl Tarjeta {
     fn averiar(&mut self, a: Averia) {
         if self.marcha != Marcha::Arriba {
             return;
+        }
+        if self.no_esta() {
+            return self.irse();
         }
         self.reinicios = self.reinicios.wrapping_add(1);
         self.marcha = Marcha::Averiada;
@@ -693,7 +702,9 @@ impl Tarjeta {
         self.vaciar_notas();
         if vistas.ventilador {
             self.bajar(false);
-            self.perder(String::from("sin ventilador"));
+            if !self.ausente {
+                self.perder(String::from("sin ventilador"));
+            }
         } else if let Some(a) = vistas.averia {
             self.averiar(a);
         }
@@ -732,10 +743,7 @@ impl Tarjeta {
             return None;
         }
         if self.no_esta() {
-            self.ausente = true;
-            self.marcha = Marcha::Abajo;
-            self.vectores = None;
-            self.diario.avisar("la tarjeta ya no está");
+            self.irse();
             return self.cambio_de_enlace();
         }
         if self.marcha == Marcha::Arriba {
@@ -744,6 +752,15 @@ impl Tarjeta {
             self.volver();
         }
         self.cambio_de_enlace()
+    }
+
+    /// La quitaron: no hay a quién pedirle nada.
+    fn irse(&mut self) {
+        self.ausente = true;
+        self.marcha = Marcha::Abajo;
+        self.vectores = None;
+        self.lider = false;
+        self.diario.avisar("la tarjeta ya no está");
     }
 
     fn no_esta(&self) -> bool {
