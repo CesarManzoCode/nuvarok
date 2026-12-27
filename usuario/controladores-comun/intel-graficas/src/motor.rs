@@ -22,11 +22,11 @@ use crate::ppgtt::Espacio;
 
 const BCS: u32 = 0x22000;
 // Registros del motor, desde su base.
-const RING_TAIL: u32 = 0x30;
-const RING_HEAD: u32 = 0x34;
+pub(crate) const RING_TAIL: u32 = 0x30;
+pub(crate) const RING_HEAD: u32 = 0x34;
 const RING_HWS_PGA: u32 = 0x80;
 const RING_HWSTAM: u32 = 0x98;
-const RING_MI_MODE: u32 = 0x9c;
+pub(crate) const RING_MI_MODE: u32 = 0x9c;
 const RING_RESET_CTL: u32 = 0xd0;
 const RING_ELSP: u32 = 0x230;
 const RING_MODE: u32 = 0x29c;
@@ -34,7 +34,7 @@ const RING_SQ_CONTENIDO: u32 = 0x510;
 const RING_EXECLIST_CONTROL: u32 = 0x550;
 
 const STOP_RING: u32 = 1 << 8;
-const MODE_IDLE: u32 = 1 << 9;
+pub(crate) const MODE_IDLE: u32 = 1 << 9;
 const GFX_RUN_LIST_ENABLE: u32 = 1 << 15;
 const GFX_DISABLE_LEGACY_MODE: u32 = 1 << 3;
 const RESET_PEDIDO: u32 = 1 << 0;
@@ -47,14 +47,14 @@ const GRDOM_BLT_GEN11: u32 = 1 << 2;
 const PAT_GEN9: u32 = 0x40e0;
 const PAT_GEN12: u32 = 0x4800;
 
-const MI_NOOP: u32 = 0;
-const MI_BATCH_BUFFER_END: u32 = 0x0a << 23;
-const MI_FLUSH_DW: u32 = (0x26 << 23 | 1) + 1;
-const MI_FLUSH_DW_GUARDAR: u32 = 1 << 14;
-const MI_FLUSH_DW_EN_GGTT: u32 = 1 << 2;
-const MI_INVALIDAR_TLB: u32 = 1 << 18;
-const MI_BATCH_BUFFER_START: u32 = 0x31 << 23 | 1;
-const MI_LOTE_EN_PPGTT: u32 = 1 << 8;
+pub(crate) const MI_NOOP: u32 = 0;
+pub(crate) const MI_BATCH_BUFFER_END: u32 = 0x0a << 23;
+pub(crate) const MI_FLUSH_DW: u32 = (0x26 << 23 | 1) + 1;
+pub(crate) const MI_FLUSH_DW_GUARDAR: u32 = 1 << 14;
+pub(crate) const MI_FLUSH_DW_EN_GGTT: u32 = 1 << 2;
+pub(crate) const MI_INVALIDAR_TLB: u32 = 1 << 18;
+pub(crate) const MI_BATCH_BUFFER_START: u32 = 0x31 << 23 | 1;
+pub(crate) const MI_LOTE_EN_PPGTT: u32 = 1 << 8;
 const MI_LOAD_REGISTER_IMM: u32 = 0x22 << 23;
 const MI_LRI_FORZADO: u32 = 1 << 12;
 const MI_LRI_RELATIVO: u32 = 1 << 19;
@@ -167,51 +167,12 @@ impl Hilo {
         }
     }
 
-    fn poner(&self, indice: usize, v: u32) {
-        self.vista_estado.escribir32(ESTADO + indice * 4, v);
-    }
-
     /// La imagen de un contexto sin estrenar: el anillo vacío y el motor sin
     /// estado que restaurar.
     fn armar(&mut self, chip: &Chip) {
-        self.vista_estado.poner_cero();
         self.vista_anillo.poner_cero();
         self.cola = 0;
-        let (grupos, huecos): (&[&[u32]], &[usize]) = if chip.graficos >= 1200 {
-            (&OFFSETS_GEN12, &HUECOS_GEN12)
-        } else {
-            (&OFFSETS_GEN9, &HUECOS_GEN9)
-        };
-        let gen11 = chip.graficos >= 1100;
-        let mut i = 0;
-        for (registros, &hueco) in grupos.iter().zip(huecos) {
-            i += hueco;
-            let relativo = if gen11 { MI_LRI_RELATIVO } else { 0 };
-            self.poner(i, MI_LOAD_REGISTER_IMM | (2 * registros.len() as u32 - 1) | MI_LRI_FORZADO | relativo);
-            i += 1;
-            for &r in *registros {
-                self.poner(i, BCS + r);
-                i += 2;
-            }
-        }
-        self.poner(i, MI_BATCH_BUFFER_END | u32::from(gen11));
-
-        // Sin restaurar el estado del motor la primera vez; en gen9, además,
-        // que lo guarde y sin contexto del repartidor de recursos.
-        let mut control = con_mascara(1 << 3 | 1 << 0);
-        if !gen11 {
-            control |= sin_mascara(1 << 2 | 1 << 1);
-        }
-        self.poner(CTX_CONTROL, control);
-        self.poner(CTX_HEAD, 0);
-        self.poner(CTX_TAIL, 0);
-        self.poner(CTX_START, self.anillo.ggtt as u32);
-        self.poner(CTX_CTL, (ANILLO - PAGINA) as u32 | 1);
-        let raiz = self.espacio.raiz();
-        self.poner(CTX_PDP0_ALTO, (raiz >> 32) as u32);
-        self.poner(CTX_PDP0_BAJO, raiz as u32);
-        let modo = if chip.graficos >= 1200 { 0x61 } else { 0x55 };
-        self.poner(modo, sin_mascara(STOP_RING));
+        imagen_de_contexto(&self.vista_estado, chip, BCS, self.anillo.ggtt, ANILLO, self.espacio.raiz());
     }
 
     /// Las dos mitades de su descriptor.
@@ -244,7 +205,7 @@ impl Hilo {
             self.vista_anillo.escribir32((self.cola + i) * 4, ordenes.get(i).copied().unwrap_or(MI_NOOP));
         }
         self.cola = (self.cola + largo) % palabras;
-        self.poner(CTX_TAIL, (self.cola * 4) as u32);
+        poner_cola(&self.vista_estado, (self.cola * 4) as u32);
         Ok(())
     }
 
@@ -328,12 +289,7 @@ impl Copias {
                     }
                 }
             }
-            mmio.escribir(BCS + RING_HWSTAM, 0xffff_ffff);
-            let modo = if self.chip.graficos >= 1100 { GFX_DISABLE_LEGACY_MODE } else { GFX_RUN_LIST_ENABLE };
-            mmio.escribir(BCS + RING_MODE, con_mascara(modo));
-            mmio.escribir(BCS + RING_MI_MODE, sin_mascara(STOP_RING));
-            mmio.escribir(BCS + RING_HWS_PGA, self.estado.ggtt as u32);
-            mmio.asentar(BCS + RING_HWS_PGA);
+            habilitar_anillo(mmio, &self.chip, BCS, self.estado.ggtt);
             Ok(())
         })
     }
@@ -405,27 +361,7 @@ impl Copias {
         };
         hilo.anotar(&todas)?;
         let (bajo, alto) = hilo.descriptor(&chip);
-        // Las escrituras combinadas salen antes de avisar al motor.
-        dma::barrera();
-        mmio.despierto(|| {
-            // Que el contexto anterior haya salido; si tarda, el motor lo
-            // desaloja.
-            let _ = espera::hasta(10_000, || mmio.leer(BCS + RING_MI_MODE) & MODE_IDLE != 0);
-            if chip.graficos >= 1100 {
-                let sq = BCS + RING_SQ_CONTENIDO;
-                mmio.escribir(sq + 8, 0);
-                mmio.escribir(sq + 12, 0);
-                mmio.escribir(sq, bajo);
-                mmio.escribir(sq + 4, alto);
-                mmio.escribir(BCS + RING_EXECLIST_CONTROL, 1);
-            } else {
-                for v in [0, 0, alto, bajo] {
-                    mmio.escribir(BCS + RING_ELSP, v);
-                }
-            }
-            mmio.asentar(BCS + RING_MI_MODE);
-            Ok(())
-        })?;
+        lanzar_contexto(mmio, &chip, BCS, bajo, alto)?;
         self.ultimo = trabajo;
         self.en_vuelo = Some(EnVuelo { trabajo, cliente, desde: monotonico() });
         Ok(trabajo)
@@ -621,23 +557,7 @@ impl Copias {
     /// Para el motor: ni ejecuta ni toca memoria.
     pub fn parar(&mut self, mmio: &Mmio) -> Result<(), Fallo> {
         let grdom = if self.chip.graficos >= 1100 { GRDOM_BLT_GEN11 } else { GRDOM_BLT_GEN9 };
-        mmio.despierto(|| {
-            let ctl = BCS + RING_RESET_CTL;
-            let estado = mmio.leer(ctl);
-            // Ante un fallo catastrófico se salta el pedido de listo.
-            let (pedido, mascara, esperado) = if estado & RESET_CATASTROFE != 0 {
-                (RESET_CATASTROFE, RESET_CATASTROFE, 0)
-            } else {
-                (RESET_PEDIDO, RESET_LISTO, RESET_LISTO)
-            };
-            mmio.escribir(ctl, con_mascara(pedido));
-            // Si no contesta se reinicia igual.
-            let _ = mmio.esperar("el motor listo para reiniciarse", ctl, mascara, esperado, 700);
-            mmio.escribir(GDRST, grdom);
-            let fin = mmio.esperar("el reinicio del motor de copias", GDRST, grdom, 0, 100_000);
-            mmio.escribir(ctl, sin_mascara(RESET_PEDIDO));
-            fin.map(|_| ())
-        })
+        mmio.despierto(|| reiniciar_anillo(mmio, BCS, grdom, "de copias"))
     }
 
     /// Reinicia el motor y deja los contextos sin estrenar. Lo que estaba en
@@ -670,6 +590,108 @@ impl Copias {
         }
         self.reiniciar(mmio)
     }
+}
+
+/// Escribe en `estado` (las páginas de un contexto) la imagen sin estrenar del
+/// motor cuyos registros empiezan en `base`, con su anillo vacío de `largo`
+/// bytes. Vale para copias, video y mejora de video.
+pub(crate) fn imagen_de_contexto(estado: &Vista, chip: &Chip, base: u32, anillo_ggtt: u64, largo: u64, raiz: u64) {
+    let poner = |indice: usize, v: u32| estado.escribir32(ESTADO + indice * 4, v);
+    estado.poner_cero();
+    let (grupos, huecos): (&[&[u32]], &[usize]) = if chip.graficos >= 1200 {
+        (&OFFSETS_GEN12, &HUECOS_GEN12)
+    } else {
+        (&OFFSETS_GEN9, &HUECOS_GEN9)
+    };
+    let gen11 = chip.graficos >= 1100;
+    let mut i = 0;
+    for (registros, &hueco) in grupos.iter().zip(huecos) {
+        i += hueco;
+        let relativo = if gen11 { MI_LRI_RELATIVO } else { 0 };
+        poner(i, MI_LOAD_REGISTER_IMM | (2 * registros.len() as u32 - 1) | MI_LRI_FORZADO | relativo);
+        i += 1;
+        for &r in *registros {
+            poner(i, base + r);
+            i += 2;
+        }
+    }
+    poner(i, MI_BATCH_BUFFER_END | u32::from(gen11));
+
+    // Sin restaurar el estado del motor la primera vez; en gen9, además, que
+    // lo guarde y sin contexto del repartidor de recursos.
+    let mut control = con_mascara(1 << 3 | 1 << 0);
+    if !gen11 {
+        control |= sin_mascara(1 << 2 | 1 << 1);
+    }
+    poner(CTX_CONTROL, control);
+    poner(CTX_HEAD, 0);
+    poner(CTX_TAIL, 0);
+    poner(CTX_START, anillo_ggtt as u32);
+    poner(CTX_CTL, (largo - PAGINA) as u32 | 1);
+    poner(CTX_PDP0_ALTO, (raiz >> 32) as u32);
+    poner(CTX_PDP0_BAJO, raiz as u32);
+    let modo = if chip.graficos >= 1200 { 0x61 } else { 0x55 };
+    poner(modo, sin_mascara(STOP_RING));
+}
+
+/// Apunta en el contexto la cola nueva de su anillo, en bytes.
+pub(crate) fn poner_cola(estado: &Vista, cola: u32) {
+    estado.escribir32(ESTADO + CTX_TAIL * 4, cola);
+}
+
+/// El motor de `base` en modo execlists, con su página de estado.
+pub(crate) fn habilitar_anillo(mmio: &Mmio, chip: &Chip, base: u32, pagina_ggtt: u64) {
+    mmio.escribir(base + RING_HWSTAM, 0xffff_ffff);
+    let modo = if chip.graficos >= 1100 { GFX_DISABLE_LEGACY_MODE } else { GFX_RUN_LIST_ENABLE };
+    mmio.escribir(base + RING_MODE, con_mascara(modo));
+    mmio.escribir(base + RING_MI_MODE, sin_mascara(STOP_RING));
+    mmio.escribir(base + RING_HWS_PGA, pagina_ggtt as u32);
+    mmio.asentar(base + RING_HWS_PGA);
+}
+
+/// Manda al motor de `base` el contexto cuyo descriptor es (`bajo`, `alto`).
+/// Es el envío por execlists (hasta gen 12); desde DG2 lo hace el GuC.
+pub(crate) fn lanzar_contexto(mmio: &Mmio, chip: &Chip, base: u32, bajo: u32, alto: u32) -> Result<(), Fallo> {
+    // Las escrituras combinadas salen antes de avisar al motor.
+    dma::barrera();
+    mmio.despierto(|| {
+        // Que el contexto anterior haya salido; si tarda, el motor lo desaloja.
+        let _ = espera::hasta(10_000, || mmio.leer(base + RING_MI_MODE) & MODE_IDLE != 0);
+        if chip.graficos >= 1100 {
+            let sq = base + RING_SQ_CONTENIDO;
+            mmio.escribir(sq + 8, 0);
+            mmio.escribir(sq + 12, 0);
+            mmio.escribir(sq, bajo);
+            mmio.escribir(sq + 4, alto);
+            mmio.escribir(base + RING_EXECLIST_CONTROL, 1);
+        } else {
+            for v in [0, 0, alto, bajo] {
+                mmio.escribir(base + RING_ELSP, v);
+            }
+        }
+        mmio.asentar(base + RING_MI_MODE);
+        Ok(())
+    })
+}
+
+/// Reinicia el motor de `base` por su dominio `grdom`: deja de ejecutar y de
+/// tocar memoria. Con los motores despiertos.
+pub(crate) fn reiniciar_anillo(mmio: &Mmio, base: u32, grdom: u32, cual: &str) -> Result<(), Fallo> {
+    let ctl = base + RING_RESET_CTL;
+    let estado = mmio.leer(ctl);
+    // Ante un fallo catastrófico se salta el pedido de listo.
+    let (pedido, mascara, esperado) = if estado & RESET_CATASTROFE != 0 {
+        (RESET_CATASTROFE, RESET_CATASTROFE, 0)
+    } else {
+        (RESET_PEDIDO, RESET_LISTO, RESET_LISTO)
+    };
+    mmio.escribir(ctl, con_mascara(pedido));
+    // Si no contesta se reinicia igual.
+    let _ = mmio.esperar("el motor listo para reiniciarse", ctl, mascara, esperado, 700);
+    mmio.escribir(GDRST, grdom);
+    let fin = mmio.esperar(&format!("el reinicio del motor {cual}"), GDRST, grdom, 0, 100_000);
+    mmio.escribir(ctl, sin_mascara(RESET_PEDIDO));
+    fin.map(|_| ())
 }
 
 fn sin_cliente(id: u32) -> Fallo {
