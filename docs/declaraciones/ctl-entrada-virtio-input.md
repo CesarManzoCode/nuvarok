@@ -3,7 +3,7 @@ id: ctl-entrada-virtio-input
 tipo: declaracion
 capa: pieza
 codigo: usuario/controladores/entrada/virtio-input
-depende_de: [biblioteca, controlador, comun-virtio]
+depende_de: [biblioteca, controlador, comun-virtio, evdev]
 decisiones: [D-011, D-017, D-021, D-029, D-031, D-035, D-061]
 errores: []
 zonas_protegidas: []

@@ -8,7 +8,6 @@
 extern crate alloc;
 
 mod aparato;
-mod codigos;
 mod traductor;
 
 use alloc::boxed::Box;

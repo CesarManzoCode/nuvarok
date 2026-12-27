@@ -16,7 +16,7 @@ use controlador::modulo::Diario;
 use controlador::pci::{Coherente, Dma, dma};
 use controlador::{Avisos, Fallo};
 
-use crate::codigos::*;
+use evdev::*;
 use crate::traductor::{Descripcion, Eje, Traductor};
 
 const AVISO_SUCESOS: u32 = 0;

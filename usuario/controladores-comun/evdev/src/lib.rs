@@ -1,4 +1,9 @@
-//! Los códigos de evdev que usa virtio-input. Los valores, en I-084.
+//! Los códigos de evdev y su traducción a teclas por su uso de HID y a botones.
+//! Los valores, en I-084.
+
+#![no_std]
+
+use controlador::familias::entrada::boton;
 
 pub const EV_SYN: u16 = 0x00;
 pub const EV_KEY: u16 = 0x01;
@@ -73,3 +78,42 @@ pub fn uso_de(codigo: u16) -> Option<(u16, u16)> {
         _ => OTRAS.iter().find(|t| t.0 == codigo).map(|t| (t.1, t.2)),
     }
 }
+
+fn gamepad(codigo: u16) -> Option<u16> {
+    Some(match codigo {
+        0x130 => boton::SUR,
+        0x131 => boton::ESTE,
+        0x133 => boton::NORTE,
+        0x134 => boton::OESTE,
+        0x136 => boton::L1,
+        0x137 => boton::R1,
+        0x138 => boton::L2,
+        0x139 => boton::R2,
+        0x13a => boton::SELECCION,
+        0x13b => boton::INICIO,
+        0x13c => boton::GUIA,
+        0x13d => boton::L3,
+        0x13e => boton::R3,
+        _ => return None,
+    })
+}
+
+/// Los botones de ratón de evdev, desde `BTN_LEFT`.
+fn de_raton(codigo: u16) -> Option<u16> {
+    Some(match codigo {
+        0x110 => boton::IZQUIERDO,
+        0x111 => boton::DERECHO,
+        0x112 => boton::MEDIO,
+        0x113 | 0x116 => boton::ATRAS,
+        0x114 | 0x115 => boton::ADELANTE,
+        _ => return None,
+    })
+}
+
+pub fn de_boton(codigo: u16) -> Option<u16> {
+    if !(BTN_MISC..0x160).contains(&codigo) || (BTN_TOOL_PEN..0x150).contains(&codigo) {
+        return None;
+    }
+    de_raton(codigo).or_else(|| gamepad(codigo)).or(Some(boton::GENERICO + (codigo - BTN_MISC)))
+}
+
