@@ -7,6 +7,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use biblioteca as nv;
+use controlador::familias::entrada::luz;
 use entorno::Tecla;
 use entorno::llamar::{Fallo, borrar};
 use entorno::servidor::{Atender, Servidor};
@@ -29,6 +30,7 @@ use crate::sesion::{self, Pedido, Sesion};
 const CLAVE_TECLADO: u64 = 1;
 const CLAVE_APLICADOR: u64 = 2;
 const CLAVE_ENERGIA: u64 = 3;
+const CLAVE_PLATAFORMA: u64 = 4;
 const PRIMERA_CLAVE: u64 = 16;
 
 pub const INSTALADOR: &str = "instalador.elf";
@@ -126,6 +128,11 @@ pub struct Estado {
     conexiones: Vec<(u64, u32, u64)>,
     siguiente_clave: u64,
     teclado: Teclado,
+    /// Las teclas de ACPI y WMI, y lo que se le puede pedir a `plataforma`.
+    teclas_de_plataforma: Option<Canal>,
+    plataforma: crate::plataforma_teclas::Compartido,
+    /// Los LED que se pidieron por última vez.
+    luces: Option<u32>,
     /// Hay un renglón nuestro sobre el último de la terminal.
     encimado: bool,
     /// Quien cumple las teclas especiales, y la conexión con que se anota la
@@ -181,6 +188,9 @@ impl Estado {
             conexiones: Vec::new(),
             siguiente_clave: PRIMERA_CLAVE,
             teclado: Teclado::nueva("latinoamericano"),
+            teclas_de_plataforma: None,
+            plataforma: Default::default(),
+            luces: None,
             teclas: None,
             encimado: false,
             teclas: None,
@@ -256,7 +266,50 @@ impl Estado {
         if let Err(t) = self.lanzar_aplicador(s) {
             println!("sistema: la configuración de la máquina no se aplica: {}", t);
         }
+        self.escuchar_plataforma(s);
         self.teclas = self.lanzar_teclas().map_err(|t| println!("sistema: sin teclas especiales: {}", t)).ok();
+    }
+
+    /// Una sola vez: la conexión con `buses` se queda en su hilo.
+    fn escuchar_plataforma(&mut self, s: &mut Servidor) {
+        let Some(buses) = self.base.buses.take() else { return };
+        let hecho = base::par().and_then(|(nuestro, suyo)| {
+            s.observar(&nuestro, CLAVE_PLATAFORMA, senales::LEGIBLE | senales::PAR_CERRADO)
+                .map_err(|e| format!("observar: {}", e.nombre()))?;
+            crate::plataforma_teclas::lanzar(buses, suyo, self.plataforma.clone())?;
+            Ok(nuestro)
+        });
+        match hecho {
+            Ok(c) => self.teclas_de_plataforma = Some(c),
+            Err(t) => println!("sistema: sin las teclas de la máquina: {}", t),
+        }
+    }
+
+    /// Cada tecla de `plataforma` entra pulsada y soltada, como de un teclado.
+    fn de_plataforma(&mut self, s: &mut Servidor) {
+        for _ in 0..64 {
+            let Some(c) = &self.teclas_de_plataforma else { return };
+            match c.leer() {
+                Ok(m) => {
+                    let &[p0, p1, u0, u1] = m.datos.as_slice() else { continue };
+                    let mut e = EventoUsb {
+                        tipo: usb::tipo_evento::TECLA,
+                        pagina: u16::from_le_bytes([p0, p1]),
+                        codigo: u16::from_le_bytes([u0, u1]),
+                        estado: usb::estado_tecla::PRESIONADA,
+                        ..EventoUsb::default()
+                    };
+                    self.evento(s, &e);
+                    e.estado = usb::estado_tecla::SOLTADA;
+                    self.evento(s, &e);
+                }
+                Err(Error::DebeEsperar) => return,
+                Err(_) => {
+                    let _ = s.puerto.cancelar_espera(CLAVE_PLATAFORMA);
+                    self.teclas_de_plataforma = None;
+                }
+            }
+        }
     }
 
     fn lanzar_aplicador(&mut self, s: &mut Servidor) -> Result<(), String> {
@@ -287,7 +340,7 @@ impl Estado {
         let m = self.maquina.as_ref().ok_or_else(|| String::from("no hay servicios"))?;
         let c = m.configuracion.as_ref().ok_or_else(|| String::from("el servicio de configuración no corre"))?;
         let conectar = || c.conectar().map_err(|f| format!("otra conexión con configuracion: {}", f));
-        Ok((crate::teclas::Teclas::lanzar(&self.base, conectar()?)?, conectar()?))
+        Ok((crate::teclas::Teclas::lanzar(&self.base, conectar()?, self.plataforma.clone())?, conectar()?))
     }
 
     fn avisos_del_aplicador(&mut self, s: &mut Servidor) {
@@ -1014,6 +1067,14 @@ impl Estado {
         // Los nombres de cuenta y las contraseñas se escriben sin método.
         self.teclado.sin_metodo(!matches!(self.modo, Modo::Terminal));
         let salida = self.teclado.procesar(e);
+        let luces = u32::from(self.teclado.bloqueo_mayusculas()) * luz::BLOQ_MAYUS
+            + u32::from(self.teclado.bloqueo_numerico()) * luz::BLOQ_NUM;
+        if self.luces != Some(luces)
+            && let Some((t, _)) = &self.teclas
+        {
+            t.luces(luces);
+            self.luces = Some(luces);
+        }
         self.de_teclado(s, salida);
     }
 
@@ -1365,6 +1426,7 @@ impl Atender for Estado {
         match p.clave {
             CLAVE_TECLADO => self.teclas(s),
             CLAVE_APLICADOR => self.avisos_del_aplicador(s),
+            CLAVE_PLATAFORMA => self.de_plataforma(s),
             CLAVE_ENERGIA => {
                 let Some(a) = &self.avisos_energia else { return };
                 loop {

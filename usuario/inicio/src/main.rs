@@ -229,6 +229,13 @@ fn probar_y_entrar(mut inicio: Inicio) -> ! {
             .ok()
     });
 
+    let buses = _manejadores.as_ref().and_then(|m| {
+        m.tomar()
+            .conexion_de_buses()
+            .map_err(|f| println!("{}buses: {}{}", color::ROJO_VIVO, f, color::REINICIAR))
+            .ok()
+    });
+
     // Lo que quedó corriendo es lo que recibirá `sistema`.
     let vivos = entrar::Vivos {
         usb: usb.as_ref(),
@@ -241,6 +248,7 @@ fn probar_y_entrar(mut inicio: Inicio) -> ! {
         bluetooth: bluetooth.as_ref(),
         entrada: entrada.as_ref(),
         impresion: impresion.as_ref(),
+        buses: buses.as_ref(),
     };
     pruebas::sistema::ejecutar(&mut informe, &ctx, &inicio, &vivos);
 

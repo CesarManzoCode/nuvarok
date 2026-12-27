@@ -16,8 +16,14 @@ pub enum Accion {
     Silencio,
     Microfono,
     Brillo(i32),
+    /// Sube o baja un nivel; con 0, apaga o enciende.
     LuzTeclado(i32),
     Avion,
+    /// Cambia qué monitores muestran.
+    Pantalla,
+    /// Para el programa que reproduce: `multimedia::*`.
+    Multimedia(u16),
+    Bloquear,
     Suspender,
     Apagar,
     Lanzador,
@@ -25,15 +31,24 @@ pub enum Accion {
     Abrir(String),
 }
 
+/// Códigos de `Tecla` con los que las teclas de reproducción llegan a las
+/// ventanas: usos que la página de teclado deja sin asignar.
+pub mod multimedia {
+    pub const REPRODUCIR: u16 = 0xe8;
+    pub const DETENER: u16 = 0xe9;
+    pub const ANTERIOR: u16 = 0xea;
+    pub const SIGUIENTE: u16 = 0xeb;
+}
+
 impl Accion {
     /// Sostenida se repite.
     pub fn repetible(&self) -> bool {
-        matches!(self, Accion::Volumen(_) | Accion::Brillo(_) | Accion::LuzTeclado(_))
+        matches!(self, Accion::Volumen(_) | Accion::Brillo(_) | Accion::LuzTeclado(1 | -1))
     }
 
     /// La cumple el escritorio; las demás, `sistema`.
     pub fn del_escritorio(&self) -> bool {
-        matches!(self, Accion::Lanzador | Accion::Abrir(_))
+        matches!(self, Accion::Lanzador | Accion::Abrir(_) | Accion::Multimedia(_) | Accion::Bloquear)
     }
 
     pub fn leer(texto: &str) -> Option<Accion> {
@@ -52,6 +67,13 @@ impl Accion {
             "luz_teclado_mas" => Accion::LuzTeclado(1),
             "luz_teclado_menos" => Accion::LuzTeclado(-1),
             "avion" => Accion::Avion,
+            "luz_teclado" => Accion::LuzTeclado(0),
+            "pantalla" => Accion::Pantalla,
+            "reproducir" => Accion::Multimedia(multimedia::REPRODUCIR),
+            "siguiente" => Accion::Multimedia(multimedia::SIGUIENTE),
+            "anterior" => Accion::Multimedia(multimedia::ANTERIOR),
+            "detener" => Accion::Multimedia(multimedia::DETENER),
+            "bloquear" => Accion::Bloquear,
             "suspender" => Accion::Suspender,
             "apagar" => Accion::Apagar,
             "lanzador" => Accion::Lanzador,
@@ -66,24 +88,24 @@ pub const TECLAS: &[(&str, &str)] = &[
     ("volumen_menos", "volumen_menos"),
     ("silencio", "silencio"),
     ("microfono", "microfono"),
-    ("reproducir", "nada"),
-    ("siguiente", "nada"),
-    ("anterior", "nada"),
-    ("detener", "nada"),
+    ("reproducir", "reproducir"),
+    ("siguiente", "siguiente"),
+    ("anterior", "anterior"),
+    ("detener", "detener"),
     ("brillo_mas", "brillo_mas"),
     ("brillo_menos", "brillo_menos"),
     ("luz_teclado_mas", "luz_teclado_mas"),
     ("luz_teclado_menos", "luz_teclado_menos"),
-    ("luz_teclado", "nada"),
+    ("luz_teclado", "luz_teclado"),
     ("avion", "avion"),
-    ("pantalla", "nada"),
+    ("pantalla", "pantalla"),
     ("calculadora", "nada"),
     ("correo", "nada"),
     ("navegador", "nada"),
     ("archivos", "abrir archivos"),
     ("buscar", "lanzador"),
     ("suspender", "suspender"),
-    ("bloquear", "nada"),
+    ("bloquear", "bloquear"),
     ("copilot", "nada"),
 ];
 

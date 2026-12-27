@@ -37,6 +37,11 @@ const BLOQ_NUM: u32 = 69;
 
 fn evdev(uso: u16) -> Option<u32> {
     match uso {
+        // `teclado::especiales::multimedia`: reproducir, detener, anterior y siguiente.
+        0xe8 => Some(164),
+        0xe9 => Some(166),
+        0xea => Some(165),
+        0xeb => Some(163),
         0x04..=0x67 => EVDEV.get(usize::from(uso - 4)).map(|c| u32::from(*c)),
         0xe0..=0xe7 => MODIFICADORES.get(usize::from(uso - 0xe0)).map(|c| u32::from(*c)),
         _ => None,

@@ -56,6 +56,13 @@ fn unir_por_conectar(primera: &Canal, suyo: &Canal) -> Result<(), Falla> {
     primera.escribir_duplicando(&pedido, &[Adjunto::igual(suyo.manija())]).en("CanalEscribir: CONECTAR")
 }
 
+/// Como se abre otra conexión con `buses`: su operación `CONECTAR` con el extremo.
+fn unir_a_buses(primera: &Canal, suyo: &Canal) -> Result<(), Falla> {
+    while primera.leer().is_ok() {}
+    let pedido = buses::protocolo::operacion::CONECTAR.to_le_bytes();
+    primera.escribir_duplicando(&pedido, &[Adjunto::igual(suyo.manija())]).en("CanalEscribir: CONECTAR")
+}
+
 /// El reparto de los manejadores en procesos y lo que ya se lanzó.
 pub struct Manejadores {
     /// Conjuntos de manejadores por proceso (`anfitrion::planificar`).
@@ -330,6 +337,26 @@ impl Manejadores {
         fallas
     }
 
+    /// Una conexión con `buses` para quien la usa sin prisa: si no corre, sus
+    /// peticiones esperan a que aparezca un aparato suyo y se lance.
+    pub fn conexion_de_buses(&mut self) -> Result<Canal, Falla> {
+        let canal = self.enlazar(buses::protocolo::NOMBRE_CANAL)?;
+        self.unir_buses()?;
+        Ok(canal)
+    }
+
+    /// Con `buses` ya corriendo, le da las conexiones que lo esperan.
+    fn unir_buses(&mut self) -> Result<(), Falla> {
+        let nombre = buses::protocolo::NOMBRE_CANAL;
+        if !self.por_unir.iter().any(|(s, _)| *s == nombre) {
+            return Ok(());
+        }
+        let Some(i) = anfitrion::indice_de(nombre) else { return Ok(()) };
+        let Some(k) = self.canales.iter().position(|(j, _)| *j == i) else { return Ok(()) };
+        let (_, primera) = self.canales.remove(k);
+        self.ya_corre(nombre, Some(Box::new(move |suyo: &Canal| unir_a_buses(&primera, suyo))))
+    }
+
     /// Lanza el manejador `i` con la máquina ya encendida.
     fn lanzar_en_uso(&mut self, ctx: &Ctx, programas: &[ProgramaInicial], administrador: &ClienteAdministrador, i: usize) -> Result<(), Falla> {
         let m = &MANEJADORES[i];
@@ -348,7 +375,7 @@ impl Manejadores {
             self.lanzar_anfitrion(ctx, programas, Some(canal), i, conjunto)?
         };
         self.canales.push((i, entregado.canal));
-        if m.cuando == Cuando::ConAparatoOPedido { self.atender_pedido(i) } else { Ok(()) }
+        if m.cuando == Cuando::ConAparatoOPedido { self.atender_pedido(i) } else { self.unir_buses() }
     }
 
     /// Si el manejador a pedido `i` corre, su canal es desde ahora por donde se le

@@ -36,6 +36,7 @@ use crate::gestor::{Boton, Contenido, Gestor, Item, Medidas, Zona, lado};
 use crate::paneles::{self, Avisos, Barra, Clic, DatosBarra, Entrada, GolpeMenu, Menu, Senal};
 use crate::indicador_wifi::{Indicador, Novedad};
 use crate::pantalla::Pantalla;
+use crate::cerrojo::Cerrojo;
 use crate::plano;
 
 const CLAVE_USB: u64 = 1;
@@ -193,6 +194,8 @@ struct Escritorio {
     botones: u32,
     superior: bool,
     tragadas: Vec<u16>,
+    /// La pantalla bloqueada, si lo está.
+    cerrojo: Option<Cerrojo>,
     gesto: Gesto,
     /// Ventana bajo el puntero a la que se le está contando.
     sobre: Option<u32>,
@@ -921,6 +924,9 @@ impl Escritorio {
     // --- Teclado ---------------------------------------------------------------------
 
     fn tecla(&mut self, s: &mut Servidor, t: Tecla, estado: u8) {
+        if self.cerrojo.is_some() {
+            return self.tecla_del_cerrojo(t);
+        }
         if !t.presionada {
             if let Some(i) = self.tragadas.iter().position(|c| *c == t.codigo) {
                 self.tragadas.swap_remove(i);
@@ -977,6 +983,10 @@ impl Escritorio {
         // Las de la máquina (volumen, brillo, energía) las cumple `sistema`.
         for a in salida.acciones {
             match a {
+                // Bloqueada, ninguna acción hace nada.
+                _ if self.cerrojo.is_some() => {}
+                AccionDeTecla::Bloquear => self.bloquear(),
+                AccionDeTecla::Multimedia(codigo) => self.reproduccion(codigo),
                 AccionDeTecla::Lanzador => self.ejecutar(s, Accion::Lanzador),
                 AccionDeTecla::Abrir(n) => self.ejecutar(s, Accion::Abrir(n)),
                 _ => {}
@@ -995,6 +1005,50 @@ impl Escritorio {
         for (t, estado) in salida.teclas {
             self.tecla(s, t, estado);
         }
+    }
+
+    fn bloquear(&mut self) {
+        match Cerrojo::nuevo(&self.sesion.usuarios) {
+            Ok(c) => {
+                self.cerrojo = Some(c);
+                self.danos.todo();
+            }
+            Err(t) => self.aviso("Bloquear", &t),
+        }
+    }
+
+    /// Las teclas de reproducción van a la ventana con el foco, como una tecla más.
+    fn reproduccion(&mut self, codigo: u16) {
+        let Some(f) = self.gestor.foco() else { return };
+        for presionada in [true, false] {
+            let t = Tecla { codigo, caracter: None, ctrl: false, alt: false, mayus: false, superior: false, presionada };
+            self.enviar(f, Suceso::Tecla(t));
+        }
+    }
+
+    /// Lo que se teclea con la pantalla bloqueada.
+    fn tecla_del_cerrojo(&mut self, t: Tecla) {
+        let Some(c) = &mut self.cerrojo else { return };
+        if !t.presionada {
+            return;
+        }
+        match t.codigo {
+            tecla::ESCAPE => c.vaciar(),
+            tecla::RETROCESO => c.borrar(),
+            _ if t.es_entrar() => {
+                if c.abrir(&self.sesion.usuarios) {
+                    self.cerrojo = None;
+                }
+            }
+            _ => {
+                if let (Some(letra), false, false) = (t.caracter, t.ctrl, t.alt)
+                    && !letra.is_control()
+                {
+                    c.escribir(letra);
+                }
+            }
+        }
+        self.danos.todo();
     }
 
     fn tragar(&mut self, codigo: u16) {
@@ -1364,8 +1418,8 @@ impl Escritorio {
                             let salida = self.teclado.procesar(&e);
                             self.de_teclado(s, salida);
                         }
-                        tipo_evento::RATON => self.raton(s, &e),
-                        tipo_basico::ABSOLUTO => self.raton_absoluto(s, &e),
+                        tipo_evento::RATON if self.cerrojo.is_none() => self.raton(s, &e),
+                        tipo_basico::ABSOLUTO if self.cerrojo.is_none() => self.raton_absoluto(s, &e),
                         // Se perdieron avisos: el teclado olvida el acento a medias.
                         tipo_evento::RESINCRONIZADO => drop(self.teclado.procesar(&e)),
                         _ => {}
@@ -1643,6 +1697,8 @@ impl Escritorio {
             let puntero = aqui(self.puntero_dibujado);
             let sin_avisos = Avisos::default();
             let escena = Escena {
+                cerrojo: self.cerrojo.as_ref(),
+                candidatas: None,
                 hijas: &hijas,
                 estilo: &self.estilo,
                 gestor: &self.gestor,
@@ -1681,6 +1737,7 @@ impl Escritorio {
         let hijas: Vec<(Rect, &Contenido)> = lugares.into_iter().map(|(r, i)| (r, &self.hijas[i].contenido)).collect();
         let candidatas = self.teclado.panel();
         let escena = Escena {
+            cerrojo: self.cerrojo.as_ref(),
             candidatas: candidatas.as_ref(),
             hijas: &hijas,
             estilo: &self.estilo,
@@ -2300,6 +2357,7 @@ pub fn correr(sesion: Sesion, video: Canal, usb: Canal, unida: Option<Canal>) ->
         botones: 0,
         superior: false,
         tragadas: Vec::new(),
+        cerrojo: None,
         gesto: Gesto::Nada,
         sobre: None,
         foco_avisado: None,

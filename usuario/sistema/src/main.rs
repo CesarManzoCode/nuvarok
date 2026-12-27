@@ -14,6 +14,7 @@ mod estado;
 mod instalar;
 mod levantar;
 mod monitores;
+mod plataforma_teclas;
 mod pantalla;
 mod prueba;
 mod sesion;

@@ -8,6 +8,7 @@
 extern crate alloc;
 
 pub mod atajos;
+pub mod cerrojo;
 pub mod compositor;
 pub mod consola;
 pub mod cursor;

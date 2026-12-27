@@ -38,6 +38,8 @@ pub mod recibe {
     /// El servicio de impresión y escaneo: arranca con el primer pedido.
     pub const IMPRESION: &str = "impresion";
     pub const ENERGIA: &str = "politica-energia";
+    /// Puede no correr: las peticiones esperan a que aparezca un aparato suyo.
+    pub const BUSES: &str = "buses";
     /// Conexión con `disco` que puede escribir.
     pub const DISCO: &str = "disco";
     /// Canal con un solo mensaje: el disco de arranque, USB o interno, como lo
