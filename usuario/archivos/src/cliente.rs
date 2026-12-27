@@ -67,6 +67,8 @@ pub struct OpcionesMontar {
     /// raíz.
     pub permisos_archivos: u16,
     pub permisos_directorios: u16,
+    /// `montar_disco` de un disco óptico: el primer bloque de su última sesión.
+    pub sesion: u32,
 }
 
 impl OpcionesMontar {
@@ -647,7 +649,7 @@ impl Cliente {
         formato: &str,
         opciones: &OpcionesMontar,
     ) -> R<(u32, ResultadoMontaje)> {
-        let p = Cliente::peticion_montar(origen::DISCO, opciones, 0);
+        let p = Cliente::peticion_montar(origen::DISCO, opciones, u64::from(opciones.sesion));
         let mut cuerpo = Escritor::nuevo();
         cuerpo.trozo(punto.as_bytes());
         cuerpo.texto(formato);

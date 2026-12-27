@@ -6,6 +6,7 @@
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::format;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use biblioteca::canal::Adjunto;
@@ -13,13 +14,15 @@ use biblioteca::interfaz::TipoObjeto;
 use biblioteca::sinc::Mutex;
 use biblioteca::{Canal, Memoria};
 
+use biblioteca as nv;
+
 use super::{
-    Enlace, Escritor, Lector, Llegada, PLAZO_CORTO_MS, PRESENTAR, PRIMERA_ORDEN, Prestado, Salida, Servidor,
-    ceros, orden_desconocida,
+    Compuerta, Enlace, Escritor, Lector, Llegada, PLAZO_CORTO_MS, PRESENTAR, PRIMERA_ORDEN, Prestado, Salida, Servidor,
+    ceros, orden_desconocida, servir,
 };
 use crate::avisos::Avisos;
-use crate::buses::vmbus::{CanalVmbus, PaqueteVmbus, RangoVmbus};
-use crate::fallo::{Causa, Fallo};
+use crate::buses::vmbus::{CanalVmbus, PaqueteVmbus, RangoVmbus, TramoMmio};
+use crate::fallo::{Causa, Con, Fallo};
 
 const ABRIR: u32 = PRIMERA_ORDEN;
 const CERRAR: u32 = PRIMERA_ORDEN + 1;
@@ -31,6 +34,11 @@ const RECIBIR_GRANDE: u32 = PRIMERA_ORDEN + 6;
 const COMPARTIR: u32 = PRIMERA_ORDEN + 7;
 const DEJAR: u32 = PRIMERA_ORDEN + 8;
 const RETIRADO: u32 = PRIMERA_ORDEN + 9;
+const TRAMO_MMIO: u32 = PRIMERA_ORDEN + 10;
+const SUBCANAL: u32 = PRIMERA_ORDEN + 11;
+const ENVIAR_CARGA: u32 = PRIMERA_ORDEN + 12;
+/// La pila del hilo que atiende un subcanal.
+const PILA: usize = 128 * 1024;
 
 const PLAZO_LARGO_MS: u32 = 10_000;
 /// Bytes de paquetes por respuesta; los que pasan de esto van por la zona.
@@ -118,6 +126,12 @@ impl CanalVmbus for Cliente {
         self.enlace.escribir(ENVIAR_PAGINAS, &mut p, datos, PLAZO_CORTO_MS).map(drop)
     }
 
+    fn enviar_con_datos(&self, transaccion: u64, datos: &[u8], carga: &[u8]) -> Result<(), Fallo> {
+        let mut p = Escritor::nuevo();
+        p.u64(transaccion).bytes(datos);
+        self.enlace.escribir(ENVIAR_CARGA, &mut p, carga, PLAZO_CORTO_MS).map(drop)
+    }
+
     fn completar(&self, transaccion: u64, datos: &[u8]) -> Result<(), Fallo> {
         let mut p = Escritor::nuevo();
         p.u64(transaccion);
@@ -167,6 +181,26 @@ impl CanalVmbus for Cliente {
     fn retirado(&self) -> bool {
         let r = self.enlace.pedir(RETIRADO, &Escritor::nuevo(), PLAZO_CORTO_MS);
         r.and_then(|r| r.lector().logico()).unwrap_or(true)
+    }
+
+    fn pedir_tramo_mmio(&mut self, bytes: usize) -> Result<TramoMmio, Fallo> {
+        let mut p = Escritor::nuevo();
+        p.u64(bytes as u64);
+        let mut r = self.enlace.pedir(TRAMO_MMIO, &p, PLAZO_LARGO_MS)?;
+        let memoria = core::mem::take(&mut r.manijas).into_iter().find(|m| m.tipo == Some(TipoObjeto::Memoria));
+        let mut l = r.lector();
+        let (fisica, largo) = (l.u64()?, a_usize(l.u64()?)?);
+        let memoria = memoria.ok_or_else(|| Fallo::protocolo("el tramo de VMBus llegó sin su memoria"))?;
+        Ok(TramoMmio { memoria: Memoria::desde_manija(memoria.manija), fisica, largo })
+    }
+
+    fn subcanal(&mut self, indice: u16) -> Result<Box<dyn CanalVmbus>, Fallo> {
+        let mut p = Escritor::nuevo();
+        p.u16(indice);
+        let mut r = self.enlace.pedir(SUBCANAL, &p, PLAZO_LARGO_MS)?;
+        let canal = core::mem::take(&mut r.manijas).into_iter().find(|m| m.tipo == Some(TipoObjeto::Canal));
+        let canal = canal.ok_or_else(|| Fallo::protocolo("un subcanal de VMBus llegó sin su canal"))?;
+        Ok(Box::new(Cliente::nuevo(Canal::desde_manija(canal.manija))?))
     }
 }
 
@@ -241,6 +275,20 @@ impl Drop for Atendido {
     }
 }
 
+/// Atiende un subcanal en su hilo y devuelve el extremo de quien lo usa. El
+/// hilo termina cuando ese extremo se cierra.
+fn atender_aparte(sub: Box<dyn CanalVmbus>) -> Result<Canal, Fallo> {
+    let (nuestro, suyo) = Canal::crear().con("CanalCrear para un subcanal de VMBus")?;
+    let compuerta = Arc::new(Compuerta::default());
+    let cuerpo = move || -> i64 {
+        let mut atendido = Atendido::nuevo(Arc::new(Mutex::new(sub)));
+        servir(&nuestro, &mut atendido, &compuerta);
+        0
+    };
+    nv::hilo::crear("subcanal", PILA, Box::new(cuerpo)).map(nv::hilo::HiloUnido::desprender).con("HiloCrear de un subcanal")?;
+    Ok(suyo)
+}
+
 fn a_usize(v: u64) -> Result<usize, Fallo> {
     usize::try_from(v).map_err(|_| Fallo::protocolo("un largo imposible en un canal de VMBus"))
 }
@@ -295,6 +343,11 @@ impl Servidor for Atendido {
                 let rangos = leer_rangos(p)?;
                 self.canal.tomar().enviar_con_paginas(transaccion, &llega.datos(p)?, &rangos)?;
             }
+            ENVIAR_CARGA => {
+                let transaccion = p.u64()?;
+                let datos = p.bytes()?.to_vec();
+                self.canal.tomar().enviar_con_datos(transaccion, &datos, &llega.datos(p)?)?;
+            }
             COMPLETAR => {
                 let transaccion = p.u64()?;
                 self.canal.tomar().completar(transaccion, &llega.datos(p)?)?;
@@ -324,6 +377,16 @@ impl Servidor for Atendido {
             }
             RETIRADO => {
                 e.logico(self.canal.tomar().retirado());
+            }
+            TRAMO_MMIO => {
+                let bytes = a_usize(p.u64()?)?;
+                let tramo = self.canal.tomar().pedir_tramo_mmio(bytes)?;
+                e.u64(tramo.fisica).u64(tramo.largo as u64);
+                return Ok(Salida { datos: e, manijas: alloc::vec![tramo.memoria.en_manija()] });
+            }
+            SUBCANAL => {
+                let sub = self.canal.tomar().subcanal(p.u16()?)?;
+                return Ok(Salida { datos: e, manijas: alloc::vec![atender_aparte(sub)?.en_manija()] });
             }
             _ => return Err(orden_desconocida(orden)),
         }

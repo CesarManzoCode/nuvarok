@@ -54,6 +54,7 @@ pub mod spi;
 pub mod usb;
 pub mod virtio;
 pub mod vmbus;
+pub mod xen;
 // `usb` lo pone el servicio `usb`: `remoto/usb.rs`.
 
 /// Bytes de datos de una operación que van en el mensaje; más, por la `Zona`.
@@ -398,13 +399,18 @@ impl Enlace {
 
     /// Una operación que ata algo al aviso `numero`.
     pub fn con_aviso(&self, orden: u32, parametros: &mut Escritor, avisos: &Avisos, numero: u32) -> Result<(), Fallo> {
+        self.pedir_con_aviso(orden, parametros, avisos, numero).map(drop)
+    }
+
+    /// Lo mismo, con su respuesta.
+    pub fn pedir_con_aviso(&self, orden: u32, parametros: &mut Escritor, avisos: &Avisos, numero: u32) -> Result<Respuesta, Fallo> {
         parametros.u64(avisos.clave(numero)?);
         // Solo para encolar en él, y para que el otro lado se lo dé a quien avisa.
         let puerto = avisos
             .puerto()
             .duplicar(derechos::ESCRIBIR | derechos::DUPLICAR | derechos::TRANSFERIR)
             .con("ManijaDuplicar del puerto de los avisos")?;
-        self.pedir_con(orden, parametros, &[Adjunto::igual(&puerto)], PLAZO_CORTO_MS).map(drop)
+        self.pedir_con(orden, parametros, &[Adjunto::igual(&puerto)], PLAZO_CORTO_MS)
     }
 }
 

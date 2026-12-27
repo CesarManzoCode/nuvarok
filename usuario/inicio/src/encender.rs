@@ -11,6 +11,9 @@ use nv::consola::color;
 use nv::sinc::Mutex;
 use nv::{Inicio, println};
 
+use entorno::sistema::recibe;
+use nv::Canal;
+
 use crate::ctx::Ctx;
 use crate::en_caliente;
 use crate::entrar::Vivos;
@@ -34,6 +37,10 @@ pub struct Encendidos {
     sonido: Option<::sonido::Cliente>,
     bluetooth: Option<::bluetooth::Cliente>,
     entrada: Option<::entrada::Cliente>,
+    /// La conexión con `impresion`, que arranca cuando hace falta.
+    impresion: Option<Canal>,
+    /// La de `camara`, igual.
+    camara: Option<Canal>,
 }
 
 impl Encendidos {
@@ -48,6 +55,8 @@ impl Encendidos {
             sonido: self.sonido.as_ref(),
             bluetooth: self.bluetooth.as_ref(),
             entrada: self.entrada.as_ref(),
+            impresion: self.impresion.as_ref(),
+            camara: self.camara.as_ref(),
         }
     }
 }
@@ -99,6 +108,8 @@ pub fn encender(ctx: &Ctx, inicio: &Inicio) -> Encendidos {
         sonido: None,
         bluetooth: None,
         entrada: None,
+        impresion: None,
+        camara: None,
     };
     let Some(admin) = dado("administrador de aparatos", administrador::encender(ctx, programas)) else { return e };
     let cat = dado("catálogo de controladores", catalogo::encender(ctx, inicio));
@@ -125,7 +136,10 @@ pub fn encender(ctx: &Ctx, inicio: &Inicio) -> Encendidos {
         e.wifi = dado("wifi", wifi::encender(ctx, programas, Some(&admin), e.red.as_ref(), &mut m));
         e.video = dado("video", video::encender(ctx, programas, &admin, &mut m));
         e.sonido = dado("sonido", sonido::encender(ctx, programas, &admin, &mut m));
-        e._manejadores = Some(en_caliente::empezar(ctx, programas, &admin, m));
+        let m = en_caliente::empezar(ctx, programas, &admin, m);
+        e.impresion = dado("impresión", en_caliente::a_pedido(ctx, programas, &admin, &m, recibe::IMPRESION));
+        e.camara = dado("cámaras", en_caliente::a_pedido(ctx, programas, &admin, &m, recibe::CAMARA));
+        e._manejadores = Some(m);
     }
     e.bluetooth = dado("bluetooth", bluetooth::encender(ctx, programas, &admin, cat.as_ref()));
     e._catalogo = cat;

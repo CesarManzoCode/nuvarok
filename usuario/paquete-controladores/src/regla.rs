@@ -76,7 +76,7 @@ impl Bus {
 /// Campos numéricos de una identidad.
 pub const CAMPOS: usize = 8;
 /// Bytes del texto de una regla.
-pub const LARGO_TEXTO: usize = 48;
+pub const LARGO_TEXTO: usize = 56;
 
 /// Qué va en cada lugar de `Identidad::valores`, por bus.
 pub mod campo {
@@ -165,7 +165,7 @@ pub struct Regla {
 const _: () = assert!(size_of::<Regla>() == Regla::BYTES);
 
 impl Regla {
-    pub const BYTES: usize = 128;
+    pub const BYTES: usize = 136;
     /// Una que no elige a nadie, para llenar arreglos.
     pub const VACIA: Regla = Regla::de(Bus::Otro);
 
@@ -432,8 +432,9 @@ impl Regla {
             b[8 + 4 * c..12 + 4 * c].copy_from_slice(&self.valores[c].to_le_bytes());
             b[40 + 4 * c..44 + 4 * c].copy_from_slice(&self.mascaras[c].to_le_bytes());
         }
-        b[72..120].copy_from_slice(&self.texto);
-        b[120..128].copy_from_slice(&self.dato.to_le_bytes());
+        const DATO: usize = 72 + LARGO_TEXTO;
+        b[72..DATO].copy_from_slice(&self.texto);
+        b[DATO..].copy_from_slice(&self.dato.to_le_bytes());
         b
     }
 

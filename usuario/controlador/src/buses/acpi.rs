@@ -10,7 +10,7 @@ use biblioteca::manija::Interrupcion;
 use crate::avisos::Avisos;
 use crate::buses::gpio::{Disparo, LineaGpio, Tiro};
 use crate::fallo::{Causa, Fallo};
-use crate::pci::Registros;
+use crate::pci::{Dma, Registros};
 
 /// Un valor de un método del ACPI.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,6 +83,11 @@ pub trait AparatoAcpi: Send {
     fn interrupcion(&self, n: usize) -> Result<Interrupcion, Fallo>;
     /// La línea `linea` del recurso GPIO `n`.
     fn gpio(&self, n: usize, linea: usize) -> Result<Box<dyn LineaGpio>, Fallo>;
+
+    /// Su dominio de DMA, para un aparato que sabe dar `bits` de dirección.
+    fn dma(&self, _bits: u32) -> Result<Dma, Fallo> {
+        Err(Fallo::no_soportado(&alloc::format!("DMA de {}: quien lo entregó no da su dominio", self.ruta())))
+    }
 
     /// Si existe un método u objeto con ese nombre en este aparato.
     fn tiene(&self, metodo: &str) -> bool;

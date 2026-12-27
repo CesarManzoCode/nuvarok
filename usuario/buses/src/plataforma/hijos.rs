@@ -11,6 +11,7 @@ use administrador::{Apertura, AparatoPublicado, BusAparato, Cliente as Administr
 use controlador::familias::plataforma::Hijo;
 use controlador::remoto::hid::{FALLO, INFORME, PedidoHid, RESPUESTA};
 use controlador::{Fallo, Identidad};
+use biblioteca as nv;
 use nv::interfaz::{modo_espera, senales};
 use nv::{Canal, Error, Puerto};
 

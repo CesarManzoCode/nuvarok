@@ -574,6 +574,21 @@ pub fn azar_obtener(destino: &mut [u8]) -> Result<(), Error> {
     .nada()
 }
 
+/// `Anfitrion`: ver `interfaz::operacion_anfitrion`.
+///
+/// # Seguridad
+/// En las operaciones que toman un puntero, `a` o `b` apuntan a memoria viva del
+/// tamaño que esa operación usa, y escribible si la escribe.
+pub unsafe fn anfitrion(recurso: Bruta, operacion: u64, a: u64, b: u64, c: u64) -> Result<u64, Error> {
+    sys!(Llamada::Anfitrion, recurso as u64, operacion, a, b, c).valor()
+}
+
+/// `AnfitrionObjetos`: ver `interfaz::objetos_anfitrion`. Las manijas que da
+/// quedan en `manijas`.
+pub fn anfitrion_objetos(recurso: Bruta, operacion: u64, a: u64, manijas: &mut [u32; 4]) -> Result<u64, Error> {
+    sys!(Llamada::AnfitrionObjetos, recurso as u64, operacion, a, dir_mut(manijas)).valor()
+}
+
 /// Agrega entropía al generador del núcleo.
 pub fn azar_agregar(datos: &[u8]) -> Result<(), Error> {
     sys!(Llamada::AzarAgregar, dir_s(datos), datos.len() as u64).nada()

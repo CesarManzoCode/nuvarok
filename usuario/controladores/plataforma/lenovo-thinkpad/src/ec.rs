@@ -103,7 +103,7 @@ impl Ec {
         Ok(Lectura::Ventilador(Ventilador {
             rpm: Some(rpm),
             porciento: (estado & AUTO == 0).then_some(porciento),
-            encendido: Some(rpm > 0),
+            encendido: rpm > 0,
             manual: estado & AUTO == 0,
             ..Ventilador::default()
         }))

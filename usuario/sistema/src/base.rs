@@ -25,9 +25,13 @@ pub struct Base {
     pub video: Option<video::cliente::Cliente>,
     pub red: Option<red::Cliente>,
     pub wifi: Option<wifi::Cliente>,
+    /// La primera conexión con `camara`, que arranca cuando se le habla.
+    pub camara: Option<Canal>,
     pub hora: Option<hora::Cliente>,
     pub sonido: Option<sonido::Cliente>,
     pub bluetooth: Option<bluetooth::Cliente>,
+    /// La primera conexión con `impresion`, de la que salen las de los programas.
+    pub impresion: Option<Canal>,
     pub energia: Option<politica_energia::Cliente>,
     pub disco: Option<disco::Cliente>,
     /// El disco desde el que arrancó Nuvarok.
@@ -53,9 +57,11 @@ impl Base {
             video: tomar_canal(inicio, recibe::VIDEO).map(video::cliente::Cliente::nuevo),
             red: tomar_canal(inicio, recibe::RED).map(red::Cliente::nuevo),
             wifi: tomar_canal(inicio, recibe::WIFI).map(wifi::Cliente::nuevo),
+            camara: tomar_canal(inicio, recibe::CAMARA),
             hora: tomar_canal(inicio, recibe::HORA).map(hora::Cliente::nuevo),
             sonido: tomar_canal(inicio, recibe::SONIDO).map(sonido::Cliente::nuevo),
             bluetooth: tomar_canal(inicio, recibe::BLUETOOTH).map(bluetooth::Cliente::nuevo),
+            impresion: tomar_canal(inicio, recibe::IMPRESION),
             energia: tomar_canal(inicio, recibe::ENERGIA).map(politica_energia::Cliente::nuevo),
             disco: tomar_canal(inicio, recibe::DISCO).map(disco::Cliente::nuevo),
             prueba: tomar_canal(inicio, recibe::PRUEBA),

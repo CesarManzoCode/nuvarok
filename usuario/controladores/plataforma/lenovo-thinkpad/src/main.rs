@@ -379,11 +379,9 @@ impl Equipo for ThinkPad {
                 // Con la bandera de volver como estaba al despertar.
                 let v = if *si { RADIO_ENCENDIDA | RADIO_AL_DESPERTAR } else { 0 };
                 self.acpi.evaluar(fijar, &[entero(v)]).map(drop)?;
-                Ok(Respuesta::Hecho)
             }
             (Clave::Ventilador(_), Orden::Ventilador(mando)) => {
                 self.ec_mut()?.mandar(*mando)?;
-                Ok(Respuesta::Hecho)
             }
             (Clave::LuzTeclado, Orden::Brillo(n)) if *n <= 2 => {
                 self.llamar("MLCS", &[u64::from(*n)])?;

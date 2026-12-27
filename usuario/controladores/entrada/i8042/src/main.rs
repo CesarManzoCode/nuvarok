@@ -37,7 +37,18 @@ use control::{Control, DeAparato, Origen};
 
 /// Los protocolos propios de paneles, en el orden en que se prueban; si ninguno
 /// reconoce el aparato se usa el estándar.
-const PROPIOS: &[ps2::Detectar] = &[];
+const PROPIOS: &[ps2::Detectar] = &[
+    // FocalTech va antes que nada: las preguntas de los demás lo confunden.
+    ps2::focaltech::detectar,
+    ps2::lifebook::detectar,
+    ps2::synaptics::detectar,
+    ps2::cypress::detectar,
+    ps2::alps::detectar,
+    ps2::elantech::detectar,
+    // TrackPoint antes que Sentelic: leer sus registros lo confunde.
+    ps2::trackpoint::detectar,
+    ps2::sentelic::detectar,
+];
 
 controlador::modulo! {
     nombre: "ctl-entrada-i8042",
@@ -229,9 +240,10 @@ impl Principal {
     fn preparar_puntero(&mut self, n: u8) -> Result<Puntero, Fallo> {
         let origen = Origen::Aux(n);
         self.control.reiniciar(origen)?;
+        let identificadores = irq12::IDENTIFICADORES.tomar().clone();
         let mut propio = None;
         for detectar in PROPIOS {
-            match detectar(&mut DeAparato { control: &mut self.control, origen }) {
+            match detectar(&mut DeAparato { control: &mut self.control, origen, identificadores: &identificadores }) {
                 Ok(Some(p)) => {
                     propio = Some(p);
                     break;
@@ -245,7 +257,11 @@ impl Principal {
         }
         let protocolo = match propio {
             Some(p) => p,
-            None => ps2::raton::detectar(&mut DeAparato { control: &mut self.control, origen })?,
+            // Las preguntas pueden haberlo dejado a medias: se empieza limpio.
+            None => {
+                self.control.reiniciar(origen)?;
+                ps2::raton::detectar(&mut DeAparato { control: &mut self.control, origen, identificadores: &identificadores })?
+            }
         };
         Ok(Puntero { protocolo, ultimo: Instante::ahora(), saludo: 0 })
     }
@@ -450,6 +466,13 @@ impl ControladorEntrada for Principal {
 
     fn atender(&mut self, numero: u32, _paquete: &Paquete, salida: &mut Salida) -> Cambios {
         let mut cambios = Cambios::default();
+        // Un FocalTech que se tomó antes de saber que lo era.
+        if numero == irq12::AVISO_IDENTIFICADORES
+            && !self.dormido
+            && irq12::IDENTIFICADORES.tomar().iter().any(|i| i.starts_with("FLT"))
+        {
+            self.reiniciar_luego(Origen::Aux(0));
+        }
         self.drenar(salida);
         if numero == AVISO_TECLADO
             && let Some(irq) = &self.irq
@@ -509,7 +532,8 @@ impl ControladorEntrada for Principal {
         };
         let origen = Origen::Aux(n as u8);
         self.control.enviar(origen, orden::APAGAR)?;
-        let hecho = puntero.protocolo.ajustar(&mut DeAparato { control: &mut self.control, origen }, ajuste);
+        let identificadores = irq12::IDENTIFICADORES.tomar().clone();
+        let hecho = puntero.protocolo.ajustar(&mut DeAparato { control: &mut self.control, origen, identificadores: &identificadores }, ajuste);
         puntero.protocolo.cortar();
         self.control.enviar(origen, orden::ENCENDER)?;
         hecho

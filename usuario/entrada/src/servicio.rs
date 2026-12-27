@@ -13,7 +13,7 @@ use controlador::avisos::POR_APARATO;
 use controlador::cargador::{Cargado, Modulos};
 use controlador::catalogo;
 use controlador::familias::Comun;
-use controlador::familias::entrada::{Capacidades, Conexion, Entrada, InfoAparato, Salida, clase};
+use controlador::familias::entrada::{Ajuste, Capacidades, Conexion, Entrada, InfoAparato, Salida, clase, luz};
 use controlador::gestor::{Ajustes, Cambio, Entrega, Gestor, Politica};
 use controlador::remoto::acpi::{FuenteGpio, SinGpio};
 use controlador::remoto::gpio::PorAdministrador;
@@ -124,6 +124,9 @@ fn capacidades_de_usb(clase_aparato: u32) -> Capacidades {
     let mut c = Capacidades::default();
     if clase_aparato & clase::RATON != 0 {
         c.botones = alloc::vec![1, 2, 3];
+    }
+    if clase_aparato & clase::TECLADO != 0 {
+        c.luces = luz::BLOQ_NUM | luz::BLOQ_MAYUS | luz::BLOQ_DESPL;
     }
     c
 }
@@ -488,7 +491,8 @@ impl Servicio {
                     self.quitar(id);
                     self.agregar(origen, info);
                 }
-                Some(_) => {}
+                // Capacidades que se supieron después (batería, botones).
+                Some(i) => self.aparatos[i].info = info,
                 None => drop(self.agregar(origen, info)),
             }
         }
@@ -506,12 +510,36 @@ impl Servicio {
         self.siguiente = self.siguiente.wrapping_add(1).max(1);
         self.generacion += 1;
         let estado = Estado::nuevo(&info);
+        let volante = info.clase & clase::VOLANTE != 0;
         self.aparatos.push(Aparato { id, origen, info, estado, bateria: None, cargando: None });
+        if volante {
+            self.girar(id);
+        }
         if let Some(a) = self.aparatos.last() {
             let red = descripcion(a);
             self.completo(tipo::APARECIO, id, |_| {}, bytes_de(&red), mascara::APARATOS);
         }
         Some(id)
+    }
+
+    /// Pone a un volante el giro configurado, si hay uno.
+    fn girar(&mut self, id: u32) {
+        let grados = self.config.volante_giro;
+        if grados == 0 {
+            return;
+        }
+        if let Some((c, local)) = self.controlador_de(id)
+            && let Err(e) = c.ajustar(local, Ajuste::Giro(grados))
+        {
+            self.fallo(format!("el giro del volante {}: {}", id, e));
+        }
+    }
+
+    pub fn girar_volantes(&mut self) {
+        let volantes: Vec<u32> = self.aparatos.iter().filter(|a| a.info.clase & clase::VOLANTE != 0).map(|a| a.id).collect();
+        for id in volantes {
+            self.girar(id);
+        }
     }
 
     fn quitar(&mut self, id: u32) {
@@ -527,6 +555,19 @@ impl Servicio {
     pub fn controlador_de(&mut self, id: u32) -> Option<(&mut Cargado<Entrada>, u16)> {
         let Origen::Modulo { gid, local } = self.aparatos.iter().find(|a| a.id == id)?.origen else { return None };
         self.modulos.iter_mut().find(|m| m.gid == gid).map(|m| (&mut m.controlador, local))
+    }
+
+    /// El identificador en `usb` de un aparato suyo.
+    pub fn aparato_de_usb(&self, id: u32) -> Option<u32> {
+        match self.aparatos.iter().find(|a| a.id == id)?.origen {
+            Origen::Usb(u) => Some(u),
+            Origen::Modulo { .. } => None,
+        }
+    }
+
+    pub fn luces_de_usb(&mut self, aparato: u32, luces: u32) -> Result<(), Error> {
+        let Some(u) = &self.usb else { return Err(Error::NoEncontrado) };
+        u.cliente.luces(aparato, luces).inspect_err(|e| eprintln!("entrada: usb: LUCES: {} ({:?})", e.nombre(), e))
     }
 
     /// Enciende en los teclados de los módulos los bloqueos vigentes.

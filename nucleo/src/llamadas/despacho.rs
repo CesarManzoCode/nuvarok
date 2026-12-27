@@ -15,7 +15,7 @@ use comun::llamadas::{CANTIDAD_LLAMADAS, Error, Llamada, SalidaHuesped};
 
 use super::{Resultado, acotar_indice, dejar_resultado};
 use super::{
-    acpi, ancla, aparatos, avisos, comunicacion, depuracion, efi, energia, errores, estadisticas, medicion, memoria, objetos, procesador, respaldo, seguridad,
+    acpi, ancla, anfitrion, aparatos, avisos, comunicacion, depuracion, efi, energia, errores, estadisticas, medicion, memoria, objetos, procesador, respaldo, seguridad,
     tareas, tiempo, virtualizacion,
 };
 use crate::cpu::{LineaPropia, MAX_CPUS, MarcoInterrupcion, PorCpu};
@@ -257,6 +257,8 @@ tabla_de_llamadas! {
     AparatoRanura => aparatos::aparato_ranura,
     AparatoBarTamano => aparatos::aparato_bar_tamano,
     AparatoVirtuales => aparatos::aparato_virtuales,
+    Anfitrion => anfitrion::anfitrion,
+    AnfitrionObjetos => anfitrion::anfitrion_objetos,
 }
 
 /// Atiende una llamada al núcleo (la llama `cpu::llamada_sistema` con
@@ -303,6 +305,8 @@ const PRIVILEGIADAS: &[Llamada] = &[
     Llamada::DominioFijar,
     Llamada::InterrupcionPlataforma,
     Llamada::PuertosEs,
+    Llamada::Anfitrion,
+    Llamada::AnfitrionObjetos,
     Llamada::PantallaObtener,
     Llamada::AcpiEvaluar,
     Llamada::MemoriaFisica,

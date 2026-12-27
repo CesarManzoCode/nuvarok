@@ -95,11 +95,20 @@ impl DominioDma {
     /// Dominio nuevo para la función `f`: traducido si la IOMMU la cubre,
     /// con la memoria del firmware ya mapeada; directo si no.
     pub(super) fn para(f: &Funcion) -> Result<Arc<DominioDma>, Error> {
+        DominioDma::nuevo(Some(f))
+    }
+
+    /// Dominio de un aparato al que ninguna IOMMU traduce: bus = físico.
+    pub(super) fn directo() -> Result<Arc<DominioDma>, Error> {
+        DominioDma::nuevo(None)
+    }
+
+    fn nuevo(f: Option<&Funcion>) -> Result<Arc<DominioDma>, Error> {
         let mut asignador = Asignador { usados: Vec::new(), fin: LIMITE_32 };
         for &(i, fin) in &RESERVADOS {
             asignador.insertar(i, fin)?;
         }
-        let traduccion = if iommu::cubre(f) {
+        let traduccion = if let Some(f) = f.filter(|f| iommu::cubre(f)) {
             let d = iommu::Dominio::para(f)?;
             asignador.fin = 1 << d.bits_bus();
             for r in iommu::rangos_firmware(f) {
@@ -118,6 +127,22 @@ impl DominioDma {
             id: nuevo_id(),
             senales: Senales::new(0),
             traduccion,
+            asignador: Candado::new(asignador),
+        }))
+    }
+
+    /// Un dominio sin traducción, que no es de ninguna función: la dirección de
+    /// bus es la física. Solo para lo que un anfitrión de máquina virtual lee por
+    /// dirección física, sin pasar por una IOMMU (`anfitriones`).
+    pub(crate) fn directo() -> Result<Arc<DominioDma>, Error> {
+        let mut asignador = Asignador { usados: Vec::new(), fin: LIMITE_32 };
+        for &(i, fin) in &RESERVADOS {
+            asignador.insertar(i, fin)?;
+        }
+        Ok(Arc::new(DominioDma {
+            id: nuevo_id(),
+            senales: Senales::new(0),
+            traduccion: None,
             asignador: Candado::new(asignador),
         }))
     }

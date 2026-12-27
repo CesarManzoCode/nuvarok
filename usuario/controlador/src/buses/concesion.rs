@@ -65,6 +65,14 @@ pub struct AcpiConcedido {
     pub concesion: Box<dyn Concesion>,
 }
 
+/// La temperatura del procesador que lee el núcleo, para un módulo: va como
+/// `AparatoModulo::Otro { bus: "temperatura-nucleo", conexion }`.
+pub trait Termometro: Send {
+    /// Milésimas de °C.
+    fn medir(&self) -> Result<i32, Fallo>;
+}
+
+pub struct TemperaturaNucleo(pub Box<dyn Termometro>);
 /// El equipo mismo, sin un aparato del ACPI: para lo que se elige por el
 /// fabricante. `bus: "equipo"`, `conexion` un `Box<EquipoConcedido>`, elegido
 /// por `Regla::otro("equipo", "<principio del fabricante>*")`.

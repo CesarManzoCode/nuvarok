@@ -65,7 +65,7 @@ impl Canal {
         }
         let plazo = Instante::ahora().mas(Duracion::desde_s(PLAZO_S));
         loop {
-            let m = match self.canal.esperar_mensaje(plazo) {
+            let m = match self.canal.esperar_mensaje(plazo.plazo()) {
                 Ok(m) => m,
                 Err(nv::Error::ParCerrado) => {
                     self.ausente = true;

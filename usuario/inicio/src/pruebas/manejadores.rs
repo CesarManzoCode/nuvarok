@@ -1,5 +1,5 @@
 //! Cómo se lanzan los manejadores de aparatos (`disco`, `usb`, `red`,
-//! `sonido`, `video`, `buses`, `wifi`): los que manejan aparatos de un mismo grupo de aislamiento de la
+//! `sonido`, `video`, `buses`, `wifi`, `impresion`): los que manejan aparatos de un mismo grupo de aislamiento de la
 //! IOMMU corren juntos en un `anfitrion`, que es el único dueño del grupo; los
 //! demás corren como programa propio.
 //!
@@ -25,10 +25,11 @@ use anfitrion::{Asignador, Cuando, MANEJADORES, aparatos_de, planificar};
 use biblioteca as nv;
 use controlador::catalogo::{self, Cliente as Catalogo};
 use nv::entrada::ProgramaInicial;
+use nv::canal::Adjunto;
 use nv::interfaz::{TipoRecurso, papel};
 use nv::lanzar::{Archivo, Entrega, Lanzado, lanzar};
 use nv::tiempo::Instante;
-use nv::{Canal, Error};
+use nv::{Canal, Error, Manija};
 
 use super::administrador::Prueba as Administrador;
 use crate::ctx::Ctx;
@@ -44,6 +45,16 @@ struct Corriendo {
 /// Le da a un servicio que corre el extremo de una conexión que un cliente suyo ya
 /// tiene.
 pub type Unir = Box<dyn Fn(&Canal) -> Result<(), Falla> + Send>;
+
+/// Como se abre otra conexión con un servicio de `entorno`: un mensaje
+/// `CONECTAR` con el extremo que se le da.
+fn unir_por_conectar(primera: &Canal, suyo: &Canal) -> Result<(), Falla> {
+    // Las respuestas de las veces anteriores.
+    while primera.leer().is_ok() {}
+    let mut pedido = [0u8; 8];
+    pedido[4..].copy_from_slice(&entorno::llamar::CONECTAR.to_le_bytes());
+    primera.escribir_duplicando(&pedido, &[Adjunto::igual(suyo.manija())]).en("CanalEscribir: CONECTAR")
+}
 
 /// El reparto de los manejadores en procesos y lo que ya se lanzó.
 pub struct Manejadores {
@@ -293,9 +304,9 @@ impl Manejadores {
         Ok(())
     }
 
-    /// Lanza los manejadores `Cuando::ConAparato` que tienen algún aparato en
-    /// la lista y todavía no corren. Su canal queda para quien lo pida con
-    /// `tomar`. Devuelve lo que no se pudo.
+    /// Lanza los manejadores que esperan un aparato (no `Cuando::Siempre`), tienen
+    /// alguno en la lista y todavía no corren. Su canal queda para quien lo pida con
+    /// `tomar`, o para quienes ya le hablaban. Devuelve lo que no se pudo.
     pub fn lanzar_con_aparato(
         &mut self,
         ctx: &Ctx,
@@ -306,27 +317,78 @@ impl Manejadores {
         let mut fallas = Vec::new();
         self.asignador.aprender(administrador, lista);
         for (i, m) in MANEJADORES.iter().enumerate() {
-            if m.cuando != Cuando::ConAparato
+            if m.cuando == Cuando::Siempre
                 || self.lanzados.iter().any(|c| c.manejadores.contains(&i))
                 || aparatos_de(lista, i, &self.asignador).is_empty()
             {
                 continue;
             }
-            // El reparto es el del arranque: uno que entonces no tenía aparatos va solo.
-            let conjunto = self.plan.iter().find(|c| c.contains(&i)).cloned().unwrap_or_else(|| vec![i]);
-            let hecho = administrador.conectar_canal().en("administrador: CONECTAR").and_then(|canal| {
-                if conjunto.len() == 1 {
-                    self.lanzar_solo(ctx, programas, Some(canal), i, &mut || Ok(None))
-                } else {
-                    self.lanzar_anfitrion(ctx, programas, Some(canal), i, conjunto)
-                }
-            });
-            match hecho {
-                Ok(e) => self.canales.push((i, e.canal)),
-                Err(f) => fallas.push(Falla::texto(format!("lanzar «{}», que tiene un aparato: {}", m.nombre, f))),
+            if let Err(f) = self.lanzar_en_uso(ctx, programas, administrador, i) {
+                fallas.push(Falla::texto(format!("lanzar «{}», que tiene un aparato: {}", m.nombre, f)));
             }
         }
         fallas
+    }
+
+    /// Lanza el manejador `i` con la máquina ya encendida.
+    fn lanzar_en_uso(&mut self, ctx: &Ctx, programas: &[ProgramaInicial], administrador: &ClienteAdministrador, i: usize) -> Result<(), Falla> {
+        let m = &MANEJADORES[i];
+        // El reparto es el del arranque: uno que entonces no tenía aparatos va solo.
+        let conjunto = self.plan.iter().find(|c| c.contains(&i)).cloned().unwrap_or_else(|| vec![i]);
+        let canal = administrador.conectar_canal().en("administrador: CONECTAR")?;
+        let entregado = if conjunto.len() == 1 {
+            // Los que se lanzan a pedido necesitan además el servicio del que son
+            // clientes (`impresion` de `red`); los otros siguen como estaban.
+            let mut enlace = match m.cliente_de {
+                Some(s) if m.cuando == Cuando::ConAparatoOPedido => Some(self.enlazar(s)?),
+                _ => None,
+            };
+            self.lanzar_solo(ctx, programas, Some(canal), i, &mut || Ok(enlace.take()))?
+        } else {
+            self.lanzar_anfitrion(ctx, programas, Some(canal), i, conjunto)?
+        };
+        self.canales.push((i, entregado.canal));
+        if m.cuando == Cuando::ConAparatoOPedido { self.atender_pedido(i) } else { Ok(()) }
+    }
+
+    /// Si el manejador a pedido `i` corre, su canal es desde ahora por donde se le
+    /// dan las conexiones que otros ya tienen.
+    fn atender_pedido(&mut self, i: usize) -> Result<(), Falla> {
+        let Some(k) = self.canales.iter().position(|(j, _)| *j == i) else { return Ok(()) };
+        let (_, primera) = self.canales.remove(k);
+        self.ya_corre(MANEJADORES[i].nombre, Some(Box::new(move |suyo: &Canal| unir_por_conectar(&primera, suyo))))
+    }
+
+    /// La conexión con un manejador `ConAparatoOPedido` antes de saber si hará
+    /// falta, y una manija del otro extremo: es legible cuando el cliente pide algo.
+    pub fn a_pedido(&mut self, nombre: &'static str) -> Result<(Canal, Manija), Falla> {
+        let (nuestro, suyo) = Canal::crear().en("CanalCrear")?;
+        let aviso = suyo.manija().duplicar_igual().en("ManijaDuplicar")?;
+        match self.servicios.iter().find(|(s, _)| *s == nombre) {
+            Some((_, unir)) => unir(&suyo)?,
+            None => self.por_unir.push((nombre, suyo)),
+        }
+        Ok((nuestro, aviso))
+    }
+
+    /// Alguien le habló a `nombre`: lo lanza si no corre y le da las conexiones que
+    /// lo esperan. Si no se puede, los que esperaban ven su conexión cerrada.
+    pub fn lanzar_pedido(
+        &mut self,
+        ctx: &Ctx,
+        programas: &[ProgramaInicial],
+        administrador: &ClienteAdministrador,
+        nombre: &'static str,
+    ) -> Result<(), Falla> {
+        let indice = anfitrion::indice_de(nombre).ok_or_else(|| Falla::texto(format!("«{}» no es un manejador conocido", nombre)))?;
+        if self.lanzados.iter().any(|c| c.manejadores.contains(&indice)) {
+            return Ok(());
+        }
+        let hecho = self.lanzar_en_uso(ctx, programas, administrador, indice);
+        if hecho.is_err() {
+            self.por_unir.retain(|(s, _)| *s != nombre);
+        }
+        hecho
     }
 
     fn lanzar_solo(

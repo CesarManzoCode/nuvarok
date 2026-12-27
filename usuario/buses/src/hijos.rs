@@ -32,6 +32,7 @@ use controlador::buses::serie::{ModoSerie, Paridad, PuertoSerie};
 use controlador::buses::spi::{BusSpi, ModoSpi};
 use controlador::buses::virtio::AparatoVirtio;
 use controlador::buses::vmbus::CanalVmbus;
+use controlador::buses::xen::AparatoXen;
 use controlador::remoto::acpi::{Local, SinGpio, candidatas, normal};
 use controlador::remoto::{self, Compuerta, Lector, Llegada, Prestado, Salida, Servidor};
 use controlador::{Causa, Con, Fallo, Identidad};
@@ -67,6 +68,7 @@ pub(crate) enum Cosa {
     Sdio(Prestado<Box<dyn AparatoSdio>>),
     Virtio(Prestado<Box<dyn AparatoVirtio>>),
     Vmbus(Prestado<Box<dyn CanalVmbus>>),
+    Xen(Prestado<Box<dyn AparatoXen>>),
 }
 
 /// Un controlador en marcha, para el hilo.
@@ -463,8 +465,8 @@ impl Hilo {
         let (bus, identidad, ruta, nombre) = match cosa {
             Cosa::I2c(b) => {
                 // Solo la primera salida de un SMBus del chipset: ahí van los módulos.
-                if primera && entrada.es_pci() && (entrada.clase, entrada.subclase) == (0x0c, 0x05) {
-                    self.publicar_memorias(id, lugar, &entrada, &**b, b, &compuerta);
+                if entrada.es_pci() && (entrada.clase, entrada.subclase) == (0x0c, 0x05) {
+                    self.publicar_del_chipset(id, lugar, primera, &entrada, b, &compuerta);
                 }
                 return;
             }
@@ -491,6 +493,11 @@ impl Hilo {
                 (BusAparato::Virtio, Identidad::virtio(a.tomar().tipo(), u32::from(entrada.subsistema_fabricante)), format!("virtio:{}", de), "virtio")
             }
             Cosa::Vmbus(c) => (BusAparato::Vmbus, Identidad::vmbus(c.tomar().tipo()), format!("vmbus:{}", de), "vmbus"),
+            Cosa::Xen(a) => {
+                let tipo = a.tomar().tipo();
+                let id = Identidad::otro(controlador::buses::xen::BUS, &[tipo.as_str()]);
+                (BusAparato::Otro(controlador::buses::xen::BUS), id, format!("xen:{}", de), "xen")
+            }
         };
         let que = AparatoPublicado { padre: entrada.direccion, ..AparatoPublicado::nuevo(bus, identidad, &ruta, nombre) };
         let entregable = match cosa {
@@ -502,16 +509,45 @@ impl Hilo {
         }
     }
 
-    fn publicar_memorias(&mut self, id: u32, lugar: &str, entrada: &EntradaAparato, bus: &dyn BusI2c, comun: &Arc<dyn BusI2c>, compuerta: &Compuerta) {
-        let (halladas, fallo) = sondeo::memorias(bus, compuerta);
-        if let Some(f) = fallo {
-            self.anotar(format!("{}: se dejaron de buscar las memorias SPD: {}", bus.nombre(), f));
+    /// Las direcciones de ese bus que algún aparato del ACPI declara suyas.
+    fn reclamadas(&mut self, id: u32) -> Vec<u16> {
+        let Some(ruta) = self.padres.iter().find(|p| p.id == id).and_then(|p| p.ruta.clone()) else { return Vec::new() };
+        let Ok((lista, _)) = self.administrador.listar() else { return Vec::new() };
+        let mut ocupadas = Vec::new();
+        for e in lista.iter().filter(|e| e.bus == codigo_bus::ACPI) {
+            let Some(conexiones) = self.conexiones(e) else { continue };
+            for c in conexiones.iter().filter(|c| c.rutas.contains(&ruta)) {
+                if let BusSerie::I2c { direccion, .. } = c.bus {
+                    ocupadas.push(direccion);
+                }
+            }
         }
-        for (direccion, nombres) in halladas {
+        ocupadas
+    }
+
+    fn publicar_del_chipset(&mut self, id: u32, lugar: &str, primera: bool, entrada: &EntradaAparato, comun: &Arc<dyn BusI2c>, compuerta: &Compuerta) {
+        let ocupadas = self.reclamadas(id);
+        let bus = &**comun;
+        let mut halladas: Vec<(u16, &'static [&'static str], &'static str)> = Vec::new();
+        // Los módulos de memoria van en la primera salida.
+        if primera {
+            let (memorias, fallo) = sondeo::memorias(bus, compuerta, &ocupadas);
+            if let Some(f) = fallo {
+                self.anotar(format!("{}: se dejaron de buscar las memorias SPD: {}", bus.nombre(), f));
+            }
+            for d in sondeo::sensores(bus, compuerta, &memorias, &ocupadas) {
+                halladas.push((d, &["jc42"], "jc42"));
+            }
+            halladas.extend(memorias.into_iter().map(|(d, n)| (d, n, "spd")));
+        }
+        for d in sondeo::luces(bus, compuerta, &ocupadas) {
+            halladas.push((d, &["ene-rgb"], "luces"));
+        }
+        for (direccion, nombres, nombre) in halladas {
             let ruta = format!("i2c:{}/{}/{:02x}", entrada.ruta(), lugar, direccion);
             let que = AparatoPublicado {
                 padre: entrada.direccion,
-                ..AparatoPublicado::nuevo(BusAparato::I2c, Identidad::otro("i2c", nombres), &ruta, "spd")
+                ..AparatoPublicado::nuevo(BusAparato::I2c, Identidad::otro("i2c", nombres), &ruta, nombre)
             };
             let donde = remoto::i2c::Lugar { direccion, diez_bits: false, velocidad: bus.velocidad_maxima().min(100_000) };
             if let Err(f) = self.publicar(que, id, lugar, Entregable::I2c(Arc::clone(comun), donde), None) {
@@ -742,6 +778,7 @@ impl Hilo {
             Entregable::Otra(Cosa::Sdio(f)) => (String::from("sdio"), Box::new(remoto::sdio::Atendido::nuevo(Arc::clone(f)))),
             Entregable::Otra(Cosa::Virtio(a)) => (String::from("virtio"), Box::new(remoto::virtio::Atendido::nuevo(Arc::clone(a)))),
             Entregable::Otra(Cosa::Vmbus(c)) => (String::from("vmbus"), Box::new(remoto::vmbus::Atendido::nuevo(Arc::clone(c)))),
+            Entregable::Otra(Cosa::Xen(a)) => (String::from("xen"), Box::new(remoto::xen::Atendido::nuevo(Arc::clone(a)))),
             Entregable::Otra(_) => return Err(Fallo::protocolo("una publicación sin su aparato")),
         };
         let servidor = Box::new(Encendido { dentro, aparato: acpi_encender });

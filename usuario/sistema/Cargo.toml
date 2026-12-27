@@ -16,6 +16,7 @@ test = false
 bench = false
 
 [dependencies]
+camara = { path = "../camara" }
 comun = { path = "../../comun" }
 biblioteca = { path = "../biblioteca" }
 entorno = { path = "../entorno" }

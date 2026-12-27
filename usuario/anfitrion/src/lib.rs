@@ -10,7 +10,8 @@
 //! `usb`, `red`) corren aquí, en el mismo proceso, que es el único dueño del
 //! grupo. Cada manejador sigue siendo el mismo código (`disco::servir`,
 //! `usb::servir`, `red::servir_en_anfitrion`, `sonido::servir`,
-//! `video::servir`, `buses::servir`, `wifi::servir_en_anfitrion`, `entrada::servir`); el programa
+//! `video::servir`, `buses::servir`, `camara::servir`, `wifi::servir_en_anfitrion`, `entrada::servir`,
+//! `impresion::servir`); el programa
 //! propio de cada uno (`main.rs`) y este anfitrión solo cambian quién los
 //! llama.
 //!
@@ -31,7 +32,8 @@
 //!   con `CONECTAR_MISMO_DUENO`, una conexión para cada manejador: todas
 //!   cuentan como un solo dueño para la regla del grupo del administrador.
 //! - Un `papel::CANAL` por manejador, con el nombre del canal de servicio de
-//!   ese manejador (`disco`, `usb`, `red`, `sonido`, `video`, `buses`, `wifi`, `entrada`): por ahí
+//!   ese manejador (`disco`, `usb`, `red`, `sonido`, `video`, `buses`, `camara`, `wifi`, `entrada`,
+//!   `impresion`): por ahí
 //!   atiende a sus clientes. Solo corren los manejadores cuyo canal llega.
 //! - Un `papel::CANAL` llamado `cliente-` y el nombre de un manejador
 //!   (`enlace_de`): su conexión con el servicio del que es cliente
@@ -58,7 +60,9 @@ use controlador::Identidad;
 use controlador::catalogo::Cliente as Catalogo;
 use controlador::familias::almacenamiento::Almacenamiento;
 use controlador::familias::buses::Buses;
+use controlador::familias::camara::Camara;
 use controlador::familias::entrada::Entrada;
+use controlador::familias::impresion::Impresion;
 use controlador::familias::red::Red;
 use controlador::familias::sonido::Sonido;
 use controlador::familias::usb::Usb;
@@ -90,6 +94,9 @@ pub enum Cuando {
     Siempre,
     /// Solo si hay un aparato para él, al arrancar o cuando aparezca.
     ConAparato,
+    /// Si hay un aparato para él o cuando un cliente le habla: también sirve sin
+    /// aparatos propios (impresoras de la red).
+    ConAparatoOPedido,
 }
 
 /// Cuántas respuestas del catálogo se recuerdan.
@@ -229,7 +236,7 @@ pub struct Manejador {
 
 /// Los manejadores de aparatos. Para que un manejador nuevo comparta proceso
 /// con los demás, se agrega aquí, con su `usa` y sus `familias`.
-pub static MANEJADORES: [Manejador; 8] = [
+pub static MANEJADORES: [Manejador; 10] = [
     Manejador {
         nombre: disco::NOMBRE_CANAL,
         archivo: "disco.elf",
@@ -238,7 +245,7 @@ pub static MANEJADORES: [Manejador; 8] = [
         familias: &[Almacenamiento::NOMBRE],
         cuando: Cuando::Siempre,
         cliente_de: None,
-        recursos: &[],
+        recursos: &disco::RECURSOS,
         archivos: ningun_archivo,
         servir: servir_disco,
     },
@@ -295,12 +302,24 @@ pub static MANEJADORES: [Manejador; 8] = [
         archivo: "buses.elf",
         canal_administrador: buses::NOMBRE_CANAL_ADMINISTRADOR,
         usa: ninguno,
-        familias: &[Buses::NOMBRE, "usbc", "plataforma", "thunderbolt"],
+        familias: &[Buses::NOMBRE, "usbc", "plataforma", "thunderbolt", "modem", "periferico"],
         cuando: Cuando::ConAparato,
         cliente_de: Some(red::NOMBRE_CANAL),
         recursos: &buses::RECURSOS,
         archivos: ningun_archivo,
         servir: servir_buses,
+    },
+    Manejador {
+        nombre: camara::NOMBRE_CANAL,
+        archivo: "camara.elf",
+        canal_administrador: camara::NOMBRE_CANAL_ADMINISTRADOR,
+        usa: ninguno,
+        familias: &[Camara::NOMBRE],
+        cuando: Cuando::ConAparatoOPedido,
+        cliente_de: None,
+        recursos: &[],
+        archivos: ningun_archivo,
+        servir: servir_camara,
     },
     Manejador {
         nombre: wifi::NOMBRE_CANAL,
@@ -325,6 +344,18 @@ pub static MANEJADORES: [Manejador; 8] = [
         recursos: &[],
         archivos: ningun_archivo,
         servir: servir_entrada,
+    },
+    Manejador {
+        nombre: impresion::NOMBRE_CANAL,
+        archivo: "impresion.elf",
+        canal_administrador: impresion::NOMBRE_CANAL_ADMINISTRADOR,
+        usa: ninguno,
+        familias: &[Impresion::NOMBRE],
+        cuando: Cuando::ConAparatoOPedido,
+        cliente_de: Some(red::NOMBRE_CANAL),
+        recursos: &[],
+        archivos: ningun_archivo,
+        servir: servir_impresion,
     },
 ];
 
@@ -360,7 +391,10 @@ fn sin_administrador(nombre: &str) -> i64 {
 
 fn servir_disco(canal: Canal, administrador: Option<Canal>, _propios: Propios, enlaces: Enlaces) -> i64 {
     match administrador {
-        Some(a) => disco::servir(canal, a, enlaces.catalogo),
+        Some(a) => {
+            let puertos = enlaces.recursos.into_iter().find(|(n, _)| n == disco::RECURSO_PUERTOS).map(|(_, r)| r);
+            disco::servir(canal, a, enlaces.catalogo, puertos)
+        }
         None => sin_administrador("disco"),
     }
 }
@@ -404,12 +438,29 @@ fn servir_video(canal: Canal, administrador: Option<Canal>, _propios: Propios, e
 fn servir_buses(canal: Canal, administrador: Option<Canal>, propios: Propios, enlaces: Enlaces) -> i64 {
     match (administrador, enlaces.catalogo) {
         (Some(a), Some(c)) => {
+            if let Some(red) = &enlaces.servicio {
+                match red.duplicar_igual() {
+                    Ok(copia) => buses::modem::preparar(nv::Canal::desde_manija(copia)),
+                    Err(e) => eprintln!("buses: los módems quedan sin el servicio de red: {}", e.nombre()),
+                }
+            }
             buses::thunderbolt::preparar(buses::thunderbolt::Externas { red: enlaces.servicio, ..Default::default() });
             buses::servir(canal, a, c, enlaces.recursos, Some(propios))
         }
         (None, _) => sin_administrador("buses"),
         (_, None) => {
             eprintln!("buses: el anfitrión no tiene una conexión con el catálogo de controladores: el servicio no arranca");
+            -(nv::Error::NoEncontrado as i64)
+        }
+    }
+}
+
+fn servir_camara(canal: Canal, administrador: Option<Canal>, _propios: Propios, enlaces: Enlaces) -> i64 {
+    match (administrador, enlaces.catalogo) {
+        (Some(a), Some(c)) => camara::servir(canal, a, c),
+        (None, _) => sin_administrador("camara"),
+        (_, None) => {
+            eprintln!("camara: el anfitrión no tiene una conexión con el catálogo de controladores: el servicio no arranca");
             -(nv::Error::NoEncontrado as i64)
         }
     }
@@ -427,6 +478,10 @@ fn servir_red(canal: Canal, administrador: Option<Canal>, propios: Propios, enla
 fn servir_wifi(canal: Canal, administrador: Option<Canal>, propios: Propios, enlaces: Enlaces) -> i64 {
     let vecino: wifi::VecinoPropio = Box::new(move |e: &EntradaAparato| propios(e));
     wifi::servir_en_anfitrion(canal, administrador, enlaces.catalogo, enlaces.servicio, vecino)
+}
+
+fn servir_impresion(canal: Canal, administrador: Option<Canal>, _propios: Propios, enlaces: Enlaces) -> i64 {
+    impresion::servir(canal, administrador, enlaces.catalogo, enlaces.servicio)
 }
 
 /// Los aparatos de la lista que maneja el manejador `indice`.

@@ -17,6 +17,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use biblioteca as nv;
+use administrador::Cliente as Administrador;
 use controlador::cargador::{Cargado, Modulos, Pedido, arrancar};
 use controlador::catalogo::Cliente as Catalogo;
 use controlador::familias::Comun;
@@ -31,16 +32,20 @@ use nv::sinc::Mutex;
 use nv::tiempo::{Duracion, Instante};
 use nv::{Aparato, Error, Fijacion, Manija, Memoria, Puerto, eprintln, hilo};
 
+use crate::concesion::Concesionario;
 use crate::gpt;
+use crate::ofrecidos::Ofrecidos;
 
 /// Los módulos de controlador cargados en este proceso.
-static MODULOS: Modulos = Modulos::nuevos();
+pub static MODULOS: Modulos = Modulos::nuevos();
 
 const PILA_HILO: usize = 1 << 20;
 /// Claves en el puerto del hilo.
 const CLAVE_ENCARGO: u64 = 1;
 const CLAVE_RETIRO: u64 = 2;
 const BASE_AVISOS: u64 = 1 << 16;
+/// Las de las funciones SDIO que ofrece el controlador.
+const BASE_OFRECIDOS: u64 = 1 << 32;
 
 /// Búfer para los datos que viajan en mensajes: cabe el mayor, y lo que se
 /// redondee.
@@ -55,6 +60,8 @@ pub enum Encargo {
     Buscar,
     Suspender,
     Reanudar,
+    /// El aparato se fue: soltar el controlador, con ese motivo.
+    Terminar(&'static str),
 }
 
 pub struct Trabajo {
@@ -74,6 +81,8 @@ pub enum Hacer {
     Ceros(Rango),
     /// `datos`: los que van al aparato, o el lugar para los que vienen.
     Cruda { orden: Cruda, datos: Vec<u8>, plazo_ms: u32 },
+    /// La misma, con los datos en la memoria del cliente.
+    CrudaMemoria { orden: Cruda, largo: usize, plazo_ms: u32, fijada: Fijada },
     /// Medio o salud: una orden sin datos.
     Suelta(Que),
     /// Nada más que releer la tabla de particiones (`Trabajo::tabla`).
@@ -88,6 +97,26 @@ pub struct Fijada {
     /// Una dirección de bus por página.
     pub direcciones: Vec<u64>,
     pub memoria: Memoria,
+}
+
+impl Fijada {
+    /// Sus primeros `largo` bytes, con las páginas seguidas juntas.
+    fn tramos(&self, largo: usize) -> Vec<Tramo> {
+        let mut tramos: Vec<Tramo> = Vec::new();
+        let mut resto = largo;
+        for &bus in &self.direcciones {
+            if resto == 0 {
+                break;
+            }
+            let n = resto.min(PAGINA);
+            match tramos.last_mut() {
+                Some(t) if t.bus + t.largo as u64 == bus => t.largo += n,
+                _ => tramos.push(Tramo { bus, largo: n }),
+            }
+            resto -= n;
+        }
+        tramos
+    }
 }
 
 /// Lo que da un trabajo que salió bien.
@@ -112,6 +141,8 @@ pub struct Central {
     pub puerto: Arc<Puerto>,
     pub clave: u64,
     pub sucesos: Mutex<Vec<(usize, Suceso)>>,
+    /// Con quién se publica lo que ofrece un controlador.
+    pub administrador: Option<Administrador>,
 }
 
 impl Central {
@@ -144,8 +175,10 @@ pub struct Estado {
 
 /// Lo que comparten el servicio y el hilo de un controlador.
 pub struct Compartido {
-    /// El nombre del aparato en el administrador, y su dirección PCI.
+    /// El nombre del aparato en el administrador, su ruta y su dirección (PCI, o
+    /// la que tiene uno publicado).
     pub nombre: String,
+    pub ruta: String,
     pub direccion: u32,
     puerto: Puerto,
     /// `None`: el hilo terminó y ya no toma ninguno.
@@ -169,7 +202,7 @@ impl Compartido {
         for e in self.encargos.tomar().take().unwrap_or_default() {
             central.avisar(motor, match e {
                 Encargo::Trabajo(t) => sin_hacer(t.numero, motivo),
-                Encargo::Buscar => continue,
+                Encargo::Buscar | Encargo::Terminar(_) => continue,
                 Encargo::Suspender => Suceso::Suspendido,
                 Encargo::Reanudar => Suceso::Reanudado { retomado: false, fallidos: 1 },
             });
@@ -185,18 +218,46 @@ fn sin_hacer(numero: u64, motivo: &str) -> Suceso {
 pub struct Arranque {
     pub motor: usize,
     pub nombre: String,
+    pub ruta: String,
     pub direccion: u32,
-    pub candidato: Candidato,
-    pub identidad: Identidad,
-    pub aparato: Aparato,
+    pub origen: Origen,
+}
+
+/// De dónde sale el controlador.
+pub enum Origen {
+    /// Una función PCI: su módulo se carga en el hilo del controlador.
+    Pci {
+        candidato: Candidato,
+        identidad: Identidad,
+        aparato: Aparato,
+        /// Quien le concede los puertos que no están en sus BAR, si los necesita.
+        concesion: Option<Arc<Concesionario>>,
+    },
+    /// Uno que ya arrancó el gestor, con el puerto al que llegan sus avisos.
+    Listo {
+        controlador: Cargado<Almacenamiento>,
+        puerto: Puerto,
+        /// El sistema duerme: se usa cuando despierte.
+        dormido: bool,
+    },
+}
+
+/// Los avisos de un controlador que va a tener su hilo sobre `puerto`.
+pub fn avisos_en(puerto: &Puerto) -> Result<Avisos, Fallo> {
+    Avisos::nuevos(puerto, BASE_AVISOS)
 }
 
 /// Crea el hilo de un controlador. Lo que pase después llega por `central`.
 pub fn lanzar(central: Arc<Central>, catalogo: Arc<Catalogo>, a: Arranque) -> Result<Arc<Compartido>, Error> {
+    let puerto = match &a.origen {
+        Origen::Pci { .. } => Puerto::crear()?,
+        Origen::Listo { puerto, .. } => Puerto::desde_manija(puerto.duplicar_igual()?),
+    };
     let compartido = Arc::new(Compartido {
         nombre: a.nombre.clone(),
+        ruta: a.ruta.clone(),
         direccion: a.direccion,
-        puerto: Puerto::crear()?,
+        puerto,
         encargos: Mutex::new(Some(VecDeque::new())),
         estado: Mutex::new(Estado::default()),
     });
@@ -215,7 +276,11 @@ pub fn lanzar(central: Arc<Central>, catalogo: Arc<Catalogo>, a: Arranque) -> Re
 
 /// Todo lo del hilo; vuelve cuando el controlador ya no sirve, con el motivo.
 fn correr(central: &Arc<Central>, catalogo: Arc<Catalogo>, compartido: &Arc<Compartido>, a: Arranque) -> String {
-    let Arranque { motor, nombre, candidato, identidad, aparato, .. } = a;
+    let Arranque { motor, nombre, origen, .. } = a;
+    let (candidato, identidad, aparato, concesion) = match origen {
+        Origen::Pci { candidato, identidad, aparato, concesion } => (candidato, identidad, aparato, concesion),
+        Origen::Listo { controlador, dormido, .. } => return poner_en_marcha(central, compartido, motor, controlador, None, dormido),
+    };
     let vigia = match aparato.duplicar_igual() {
         Ok(v) => v,
         Err(e) => return format!("ManijaDuplicar del aparato: {} ({:?})", e.nombre(), e),
@@ -223,15 +288,31 @@ fn correr(central: &Arc<Central>, catalogo: Arc<Catalogo>, compartido: &Arc<Comp
     if let Err(e) = compartido.puerto.observar(&vigia, CLAVE_RETIRO, senales::RETIRADO, modo_espera::NIVEL) {
         eprintln!("disco: {}: no se podrá ver si se retira el aparato: {} ({:?})", nombre, e.nombre(), e);
     }
-    let avisos = match Avisos::nuevos(&compartido.puerto, BASE_AVISOS) {
+    let avisos = match avisos_en(&compartido.puerto) {
         Ok(v) => v,
         Err(f) => return format!("{}", f),
     };
-    let pedido = Pedido { nombre, candidato, identidad, aparato: AparatoModulo::Pci(aparato), avisos };
+    let aparato = match concesion {
+        Some(c) => c.unir(aparato),
+        None => AparatoModulo::Pci(aparato),
+    };
+    let pedido = Pedido { nombre, candidato, identidad, aparato, avisos };
     let c = match arrancar::<Almacenamiento>(catalogo, &MODULOS, pedido) {
         Ok(c) => c,
         Err(f) => return format!("no arrancó: {}", f),
     };
+    poner_en_marcha(central, compartido, motor, c, Some(vigia), false)
+}
+
+/// Trabaja con un controlador que ya arrancó, hasta que deje de servir.
+fn poner_en_marcha(
+    central: &Arc<Central>,
+    compartido: &Arc<Compartido>,
+    motor: usize,
+    c: Cargado<Almacenamiento>,
+    vigia: Option<Manija>,
+    dormido: bool,
+) -> String {
     let dma = c.dma();
     {
         let mut e = compartido.estado.tomar();
@@ -256,7 +337,8 @@ fn correr(central: &Arc<Central>, catalogo: Arc<Catalogo>, compartido: &Arc<Comp
         bufers: Vec::new(),
         creados: 0,
         propio: None,
-        sueno: Sueno::Despierto,
+        sueno: if dormido { Sueno::Dormido } else { Sueno::Despierto },
+        ofrecidos: None,
         revisar_en: Instante::ahora(),
         cambio: true,
         fin: None,
@@ -293,6 +375,8 @@ struct Operacion {
     respuesta: Respuesta,
     /// Vaciar al final, porque la unidad no sabe forzar al medio.
     vaciar: bool,
+    /// Lo que conteste el aparato va a quien pidió, también si es un fallo.
+    cruda: bool,
     /// Releer la tabla antes de darlo por hecho.
     tabla: bool,
     /// Bytes que se le devuelven a quien pidió: están en `bufer`, o en `bytes`
@@ -339,7 +423,9 @@ struct Motor {
     /// Cambió algo que el servicio tiene que ver.
     cambio: bool,
     fin: Option<String>,
-    _vigia: Manija,
+    /// Lo que cuelga del controlador, si ofreció algo.
+    ofrecidos: Option<Ofrecidos>,
+    _vigia: Option<Manija>,
 }
 
 fn ausente() -> FalloOrden {
@@ -408,11 +494,16 @@ fn leer_o_escribir(escribir: bool, lba: u64, sectores: u32, fua: bool) -> Que {
 impl Motor {
     /// El bucle del hilo. Vuelve con el motivo por el que terminó.
     fn trabajar(mut self) -> String {
-        self.recoger();
-        self.leer_tablas();
+        if self.sueno != Sueno::Dormido {
+            self.recoger();
+            self.leer_tablas();
+        }
         self.compartido.estado.tomar().listo = true;
         loop {
             self.tomar_encargos();
+            if self.sueno != Sueno::Dormido {
+                self.leer_tablas();
+            }
             self.empezar();
             // Mientras algo avance, sin esperar.
             while self.mandar() | self.recoger() {
@@ -433,7 +524,10 @@ impl Motor {
 
     /// Suelta el controlador, y recién después la memoria que él podía tocar.
     fn acabar(self, motivo: String) -> String {
-        let Motor { c, operaciones, esperan, esperan_tabla, central, motor, vivas, bufers, propio, sueno, .. } = self;
+        let Motor { c, operaciones, esperan, esperan_tabla, central, motor, vivas, bufers, propio, sueno, ofrecidos, compartido, .. } = self;
+        if let Some(o) = ofrecidos {
+            o.quitar(central.administrador.as_ref(), &compartido.puerto);
+        }
         drop(c);
         if sueno == Sueno::Pedido {
             central.avisar(motor, Suceso::Suspendido);
@@ -466,6 +560,10 @@ impl Motor {
                 Encargo::Trabajo(t) => self.esperan.push_back(t),
                 Encargo::Suspender => self.sueno = Sueno::Pedido,
                 Encargo::Reanudar => self.reanudar(),
+                Encargo::Terminar(motivo) => {
+                    self.fin = Some(String::from(motivo));
+                    return;
+                }
                 // Dormido no se lo toca, y al reanudar mira todo de nuevo.
                 Encargo::Buscar if self.sueno == Sueno::Dormido => {}
                 Encargo::Buscar => {
@@ -485,6 +583,12 @@ impl Motor {
             return;
         }
         let pedido = self.sueno == Sueno::Pedido;
+        if let Some(o) = &self.ofrecidos {
+            let sin_decir = o.dormir();
+            if sin_decir != 0 {
+                eprintln!("disco: {}: se durmió sin que {} de sus funciones SDIO dijeran que están quietas", self.compartido.nombre, sin_decir);
+            }
+        }
         self.c.suspender();
         self.sueno = Sueno::Dormido;
         self.recoger();
@@ -505,6 +609,9 @@ impl Motor {
         self.sueno = Sueno::Despierto;
         let r = self.c.reanudar();
         self.recoger();
+        if let Some(o) = &self.ofrecidos {
+            o.despertar();
+        }
         self.cambio = true;
         let nombre = &self.compartido.nombre;
         let (retomado, fallidos) = match r {
@@ -600,6 +707,7 @@ impl Motor {
             fallo: None,
             respuesta: Respuesta::Nada,
             vaciar: false,
+            cruda: false,
             tabla: t.tabla,
             devolver: 0,
             bytes: Vec::new(),
@@ -623,19 +731,7 @@ impl Motor {
             }
             Hacer::Memoria { escribir, lba, largo, fua, fijada } => {
                 o.nombre = if escribir { "escribir desde memoria" } else { "leer a memoria" };
-                let mut tramos: Vec<Tramo> = Vec::new();
-                let mut resto = largo;
-                for &bus in &fijada.direcciones {
-                    if resto == 0 {
-                        break;
-                    }
-                    let n = resto.min(PAGINA);
-                    match tramos.last_mut() {
-                        Some(t) if t.bus + t.largo as u64 == bus => t.largo += n,
-                        _ => tramos.push(Tramo { bus, largo: n }),
-                    }
-                    resto -= n;
-                }
+                let tramos = fijada.tramos(largo);
                 o._fijada = Some(fijada);
                 self.por_tramos(&mut o, info, escribir, lba, fua, &tramos)?;
             }
@@ -664,6 +760,7 @@ impl Motor {
             }
             Hacer::Cruda { orden, datos, plazo_ms: pedido } => {
                 o.nombre = "orden cruda";
+                o.cruda = true;
                 plazo_ms = pedido;
                 let largo = alineado(datos.len());
                 let sentido = orden.sentido();
@@ -683,6 +780,19 @@ impl Motor {
                     }
                 };
                 o.ordenes.push_back(PorMandar { que: Que::Cruda(orden), datos, desde: 0, plazo_ms: 0 });
+            }
+            Hacer::CrudaMemoria { orden, largo, plazo_ms: pedido, fijada } => {
+                o.nombre = "orden cruda";
+                o.cruda = true;
+                plazo_ms = pedido;
+                // Lo que se redondea sigue en la última página fijada.
+                let tramos = dma::partir(&fijada.tramos(alineado(largo)), info.limites.bytes_tramo as usize, info.limites.frontera);
+                if tramos.len() > info.limites.tramos as usize {
+                    let texto = format!("{} bytes en {} tramos; el controlador admite {}", largo, tramos.len(), info.limites.tramos);
+                    return Err(FalloOrden::nuevo(ClaseFallo::Argumento, texto));
+                }
+                o._fijada = Some(fijada);
+                o.ordenes.push_back(PorMandar { que: Que::Cruda(orden), datos: Datos::Dma(tramos), desde: 0, plazo_ms: 0 });
             }
             Hacer::Suelta(que) => {
                 o.nombre = que.nombre();
@@ -823,11 +933,16 @@ impl Motor {
                 }
             }
         }
-        for _ in n.ofrecidos {
-            // Una función SDIO: todavía no hay por dónde publicarla.
-            let texto = String::from("el lector ofrece un aparato de otro bus, que este servicio no publica");
-            eprintln!("disco: {}: {}", self.compartido.nombre, texto);
-            self.compartido.estado.tomar().diario.push(texto);
+        for cambio in n.ofrecidos {
+            let compartido = &self.compartido;
+            let ofrecidos = self.ofrecidos.get_or_insert_with(|| {
+                // Sus clientes pueden soltar una función después que el controlador.
+                self.c.conservar_modulo();
+                Ofrecidos::nuevos(BASE_OFRECIDOS, &compartido.ruta, compartido.direccion)
+            });
+            if let Err(f) = ofrecidos.cambio(cambio, self.central.administrador.as_ref(), &compartido.puerto) {
+                eprintln!("disco: {}: {}", compartido.nombre, f);
+            }
         }
         let mut i = 0;
         while i < self.operaciones.len() {
@@ -881,6 +996,13 @@ impl Motor {
                 }
             }
             Err(f) => {
+                // Una lectura de cinta que da con una marca trae datos.
+                if let Datos::Bytes(b) = t.datos
+                    && o.cruda
+                    && o.devolver != 0
+                {
+                    o.bytes = b;
+                }
                 // Lo que falta no se manda; lo que está en curso se espera.
                 o.ordenes.clear();
                 o.fallo.get_or_insert(f);
@@ -890,6 +1012,13 @@ impl Motor {
 
     /// Contesta un trabajo y devuelve lo que usaba.
     fn terminar(&mut self, mut o: Operacion) {
+        // Lo que contestó el aparato a una orden cruda lo interpreta quien la pidió.
+        if o.cruda
+            && let Some(respuesta) = o.fallo.as_mut().and_then(|f| f.respuesta.take())
+        {
+            o.fallo = None;
+            o.respuesta = Respuesta::Cruda { respuesta, movidos: 0 };
+        }
         let resultado = match o.fallo.take() {
             Some(f) => {
                 // Completo en pantalla lo que es una falla y no una respuesta.
@@ -1058,6 +1187,13 @@ impl Motor {
         match p.clave {
             CLAVE_ENCARGO => {}
             CLAVE_RETIRO => self.fin = Some(String::from("se retiró el aparato")),
+            clave if clave >= BASE_OFRECIDOS => {
+                if let Some(o) = &mut self.ofrecidos
+                    && let Err(f) = o.abrir(clave, &self.compartido.puerto)
+                {
+                    eprintln!("disco: {}: {}", self.compartido.nombre, f);
+                }
+            }
             clave if clave >= BASE_AVISOS => self.c.atender((clave - BASE_AVISOS) as u32, p),
             _ => {}
         }

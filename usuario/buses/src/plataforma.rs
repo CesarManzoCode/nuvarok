@@ -13,6 +13,7 @@
 //! Se le habla por las órdenes de texto de `buses` (`plataforma ayuda`) o por su
 //! protocolo (`protocolo`). Declaración: `docs/declaraciones/plataforma.md`.
 
+mod chipset;
 mod concesion;
 mod hallazgo;
 mod hijos;
@@ -115,7 +116,7 @@ pub struct Piezas {
     pub vecino_propio: Option<VecinoPropio>,
     /// Con la parte `Acpi`: sin él no hay brillo, zonas térmicas, WMI ni TPM.
     pub acpi: Option<Recurso>,
-    /// `MemoriaFisica`: la que se le concede al TPM.
+    /// `MemoriaFisica`: la que se le concede al TPM y a lo de la placa.
     pub memoria: Option<Recurso>,
     /// `PuertosEs`: los que se conceden a quien los tiene fuera de su `_CRS`.
     pub puertos: Option<Recurso>,
@@ -433,6 +434,15 @@ fn entregar(concedente: Arc<Concedente>, manijas: Manijas) -> Entregar {
     })
 }
 
+/// Si la lista del administrador ya trae un BMC, por el ACPI o por PCI.
+fn hay_bmc(administrador: &Administrador) -> bool {
+    let Ok((lista, _)) = administrador.listar() else { return false };
+    lista.iter().any(|e| {
+        (e.es_pci() && (e.clase, e.subclase) == (0x0c, 0x07))
+            || administrador.identidad(e).is_ok_and(|i| i.textos.iter().any(|t| t == "IPI0001"))
+    })
+}
+
 impl Estado {
     fn nuevo(piezas: Piezas, puerto: Puerto, cola: Arc<Cola>) -> Result<Estado, Fallo> {
         let manijas_gestor: Manijas = Arc::new(Mutex::new(Vec::new()));
@@ -668,6 +678,13 @@ impl Estado {
         let mut notas = Vec::new();
         let mut hallados = hallazgo::aparatos(acpi, &self.gpio, &mut notas);
         hallados.extend(hallazgo::zonas(acpi, &mut notas));
+        let placa = chipset::Placa {
+            acpi,
+            memoria: self.concedente.memoria.as_ref(),
+            puertos: self.concedente.puertos.as_ref(),
+            hay_bmc: self.gestor.administrador().is_some_and(hay_bmc),
+        };
+        hallados.extend(chipset::buscar(&placa, &mut notas));
         hallados.extend(self.concedente.equipo(&mut notas));
         for n in notas {
             self.avisar_fallo(n);
