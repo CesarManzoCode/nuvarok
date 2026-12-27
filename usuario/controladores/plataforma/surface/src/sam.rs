@@ -27,8 +27,10 @@ const ULTIMO_DE_SUCESOS: u16 = 38;
 const PLAZO_ACUSE_NS: i64 = 1_000_000_000;
 const PLAZO_RESPUESTA_NS: i64 = 3_000_000_000;
 const INTENTOS: u32 = 3;
+/// Para preguntar por lo que puede no estar.
+const PLAZO_SONDEO_NS: i64 = 500_000_000;
 const PLAZO_ESCRITURA_MS: u32 = 500;
-const SUCESOS_EN_COLA: usize = 32;
+const SUCESOS_EN_COLA: usize = 128;
 
 /// A quién se pide qué.
 #[derive(Clone, Copy)]
@@ -44,6 +46,9 @@ pub struct Destino {
 /// Lo que llegó con datos de orden.
 pub struct Mensaje {
     pub categoria: u8,
+    /// Quién lo manda (`sid`) y cuál de los suyos (`iid`).
+    pub quien: u8,
+    pub instancia: u8,
     pub orden: u8,
     pub pedido: u16,
     pub datos: Vec<u8>,
@@ -158,6 +163,8 @@ impl Sam {
         }
         Ok(Some(Mensaje {
             categoria: datos[1],
+            quien: datos[3],
+            instancia: datos[4],
             pedido: u16::from_le_bytes([datos[5], datos[6]]),
             orden: datos[7],
             datos: datos[LARGO_DE_ORDEN..].to_vec(),
@@ -188,6 +195,15 @@ impl Sam {
 
     /// Manda una orden, espera su acuse y, con `responde`, su respuesta.
     pub fn pedir(&mut self, a: Destino, carga: &[u8], responde: bool) -> Result<Vec<u8>, Fallo> {
+        self.pedir_en(a, carga, responde, PLAZO_RESPUESTA_NS)
+    }
+
+    /// Como `pedir`, con poca espera: para saber si algo está.
+    pub fn sondear(&mut self, a: Destino, carga: &[u8]) -> Result<Vec<u8>, Fallo> {
+        self.pedir_en(a, carga, true, PLAZO_SONDEO_NS)
+    }
+
+    fn pedir_en(&mut self, a: Destino, carga: &[u8], responde: bool, plazo_respuesta: i64) -> Result<Vec<u8>, Fallo> {
         self.secuencia = self.secuencia.wrapping_add(1);
         self.pedido = if self.pedido == u16::MAX { ULTIMO_DE_SUCESOS + 1 } else { self.pedido + 1 };
         let pedido = self.pedido;
@@ -203,7 +219,7 @@ impl Sam {
             if !acusado {
                 self.puerto.escribir(&salida, PLAZO_ESCRITURA_MS)?;
             }
-            let plazo = monotonico().saturating_add(if acusado { PLAZO_RESPUESTA_NS } else { PLAZO_ACUSE_NS });
+            let plazo = monotonico().saturating_add(if acusado { plazo_respuesta } else { PLAZO_ACUSE_NS });
             loop {
                 self.llenar()?;
                 while let Some(t) = self.sacar() {

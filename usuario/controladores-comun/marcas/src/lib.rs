@@ -22,6 +22,8 @@ use controlador::familias::plataforma::{
     Suceso,
 };
 use controlador::familias::{Comun, Reanudacion};
+use controlador::familias::plataforma::Hijo;
+use controlador::remoto::hid::PedidoHid;
 use controlador::modulo::Diario;
 use controlador::{Causa, Fallo};
 
@@ -109,6 +111,25 @@ pub trait Equipo: Send + 'static {
     fn rescate(&self) -> Vec<Rescate> {
         Vec::new()
     }
+
+    /// Los aparatos que publica para otros servicios.
+    fn hijos(&mut self) -> Vec<Hijo> {
+        Vec::new()
+    }
+
+    fn hijo_pedir(&mut self, _hijo: u16, _pedido: &PedidoHid) -> Result<Vec<u8>, Fallo> {
+        Err(no_admite())
+    }
+
+    fn hijo_informes(&mut self) -> Vec<(u16, Vec<u8>)> {
+        Vec::new()
+    }
+
+    /// Si lo fijado en esta parte se vuelve a mandar al despertar. Lo que es
+    /// una acción y no un estado, no.
+    fn se_repone(&self, _clave: Self::Clave) -> bool {
+        true
+    }
 }
 
 /// El aparato del ACPI con su concesión, para los módulos que se eligen por
@@ -148,8 +169,8 @@ pub struct Marca<E: Equipo> {
 }
 
 /// Arma el controlador. Sin ninguna parte no hay nada que manejar.
-pub fn controlador<E: Equipo>(equipo: E, mut diario: Diario) -> Result<Box<dyn ControladorPlataforma>, Fallo> {
-    if equipo.partes().vacia() {
+pub fn controlador<E: Equipo>(mut equipo: E, mut diario: Diario) -> Result<Box<dyn ControladorPlataforma>, Fallo> {
+    if equipo.partes().vacia() && equipo.hijos().is_empty() {
         let mut t = String::from("ninguna de sus funciones contestó");
         for l in diario.lineas() {
             t.push('\n');
@@ -213,7 +234,7 @@ impl<E: Equipo> ControladorPlataforma for Marca<E> {
     fn ordenar(&mut self, parte: IdParte, orden: Orden) -> Result<Respuesta, Fallo> {
         let clave = self.equipo.partes().clave(parte).ok_or_else(|| sin_parte(parte))?;
         let respuesta = self.equipo.ordenar(clave, &orden)?;
-        if se_repone(&orden) {
+        if se_repone(&orden) && self.equipo.se_repone(clave) {
             self.fijado.retain(|(p, o)| *p != parte || core::mem::discriminant(o) != core::mem::discriminant(&orden));
             self.fijado.push((parte, orden));
         }
@@ -241,6 +262,18 @@ impl<E: Equipo> ControladorPlataforma for Marca<E> {
 
     fn rescate(&self) -> Vec<Rescate> {
         self.equipo.rescate()
+    }
+
+    fn hijos(&mut self) -> Vec<Hijo> {
+        self.equipo.hijos()
+    }
+
+    fn hijo_pedir(&mut self, hijo: u16, pedido: &PedidoHid) -> Result<Vec<u8>, Fallo> {
+        self.equipo.hijo_pedir(hijo, pedido)
+    }
+
+    fn hijo_informes(&mut self) -> Vec<(u16, Vec<u8>)> {
+        self.equipo.hijo_informes()
     }
 }
 

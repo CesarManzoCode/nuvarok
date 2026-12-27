@@ -1,14 +1,16 @@
 //! Las Surface por el Surface Aggregator (`MSHW0084`), un controlador embebido
 //! que habla por puerto serie: baterías y corriente (en las de séptima
 //! generación en adelante no salen por el ACPI), perfil de rendimiento,
-//! temperaturas, ventilador y la funda en modo tableta. El teclado y el panel
-//! táctil que van por el SAM no se atienden. Fuentes: I-116.
+//! temperaturas, ventilador, el modo tableta por la funda o la postura, el
+//! desacople de la base de las Book y, publicados como aparatos HID, el teclado
+//! y el panel táctil que van por el SAM. Fuentes: I-116.
 
 #![no_std]
 #![no_main]
 
 extern crate alloc;
 
+mod aparatos;
 mod sam;
 
 use alloc::boxed::Box;
@@ -18,14 +20,16 @@ use alloc::vec::Vec;
 
 use biblioteca::interfaz::Paquete;
 use controlador::familias::plataforma::{
-    Bateria, Clase, ControladorPlataforma, EstadoCarga, Lectura, Novedad, Orden, Perfil, Plataforma, Respuesta, Suceso,
-    Tecla, UnidadCarga,
+    Bateria, Clase, ControladorPlataforma, EstadoCarga, Hijo, Lectura, Novedad, Orden, Perfil, Plataforma, Respuesta,
+    Suceso, Tecla, UnidadCarga,
 };
 use controlador::modulo::Diario;
+use controlador::remoto::hid::PedidoHid;
 use controlador::{Contexto, Fallo, Regla};
 use marcas::{AVISO, Equipo, Partes, codigo_de, giro, le16, le32, no_admite, perfiles, sensor, suceso};
 
-use sam::{Destino, Sam};
+use aparatos::Aparato;
+use sam::{Destino, Mensaje, Sam};
 
 controlador::modulo! {
     nombre: "ctl-plataforma-surface",
@@ -41,6 +45,11 @@ const BATERIA: u8 = 0x02;
 const TERMICA: u8 = 0x03;
 const VENTILADOR: u8 = 0x05;
 const FUNDA: u8 = 0x0e;
+const DESACOPLE: u8 = 0x11;
+const POSTURA: u8 = 0x26;
+/// El bus con que se publican el teclado y el panel.
+const BUS: &str = "sam-hid";
+const INFORMES_EN_COLA: usize = 128;
 const EL_SAM: u8 = 0x01;
 const EL_TECLADO: u8 = 0x02;
 
@@ -53,8 +62,6 @@ const PANTALLA_APAGADA: Destino = destino(SISTEMA, EL_SAM, 0, 0x15);
 const PANTALLA_ENCENDIDA: Destino = destino(SISTEMA, EL_SAM, 0, 0x16);
 const SALIR_DE_D0: Destino = destino(SISTEMA, EL_SAM, 0, 0x33);
 const ENTRAR_EN_D0: Destino = destino(SISTEMA, EL_SAM, 0, 0x34);
-const PEDIR_SUCESOS: Destino = destino(SISTEMA, EL_SAM, 0, 0x0b);
-const DEJAR_SUCESOS: Destino = destino(SISTEMA, EL_SAM, 0, 0x0c);
 const CORRIENTE: Destino = destino(BATERIA, EL_SAM, 1, 0x0d);
 const LEER_PERFIL: Destino = destino(TERMICA, EL_SAM, 0, 0x02);
 const FIJAR_PERFIL: Destino = destino(TERMICA, EL_SAM, 0, 0x03);
@@ -63,6 +70,18 @@ const GIRO: Destino = destino(VENTILADOR, EL_SAM, 1, 0x01);
 const PERFIL_DE_VENTILADOR: Destino = destino(VENTILADOR, EL_SAM, 1, 0x0e);
 const ESTADO_DE_FUNDA: Destino = destino(FUNDA, EL_SAM, 0, 0x1d);
 const CAMBIO_DE_FUNDA: u8 = 0x1d;
+const FUENTES_DE_POSTURA: Destino = destino(POSTURA, EL_SAM, 0, 0x01);
+const LEER_POSTURA: Destino = destino(POSTURA, EL_SAM, 0, 0x02);
+const CAMBIO_DE_POSTURA: u8 = 0x03;
+const CONFIRMAR_DESACOPLE: Destino = destino(DESACOPLE, EL_SAM, 0, 0x09);
+const PEDIR_DESACOPLE: Destino = destino(DESACOPLE, EL_SAM, 0, 0x08);
+const CANCELAR_DESACOPLE: Destino = destino(DESACOPLE, EL_SAM, 0, 0x0b);
+const ESTADO_DE_BASE: Destino = destino(DESACOPLE, EL_SAM, 0, 0x0c);
+const ESTADO_DEL_PESTILLO: Destino = destino(DESACOPLE, EL_SAM, 0, 0x11);
+const SUCESO_DE_CONEXION: u8 = 0x0c;
+const SUCESO_DE_PEDIDO: u8 = 0x0e;
+const SUCESO_DE_CANCELADO: u8 = 0x0f;
+const SUCESO_DEL_PESTILLO: u8 = 0x11;
 
 /// El perfil, su código térmico y el de su ventilador.
 const DE_PERFIL: [(Perfil, u32); 4] = [
@@ -90,6 +109,36 @@ fn como_tableta(estado: u8) -> Option<bool> {
     }
 }
 
+/// Por quién se piden los sucesos de algo.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Registro {
+    Sam,
+    /// El del controlador del teclado: la batería de la base.
+    Kip,
+    /// El extendido, el de los aparatos HID, según quién los lleva.
+    Extendido(u8),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Escucha {
+    registro: Registro,
+    categoria: u8,
+    instancia: u8,
+    /// 1: con acuse.
+    banderas: u8,
+}
+
+impl Escucha {
+    const fn del_sam(categoria: u8) -> Escucha {
+        Escucha { registro: Registro::Sam, categoria, instancia: 0, banderas: 1 }
+    }
+
+    fn de_aparato(a: &Aparato) -> Escucha {
+        let registro = if a.viejo { Registro::Sam } else { Registro::Extendido(a.quien) };
+        Escucha { registro, categoria: a.categoria(), instancia: a.instancia, banderas: 0 }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Clave {
     /// Quién la lleva.
@@ -99,14 +148,23 @@ enum Clave {
     Temperatura(u8),
     Giro,
     Teclas,
+    Desacople,
 }
 
 struct Surface {
     sam: Sam,
     partes: Partes<Clave>,
     con_ventilador: bool,
-    /// Las categorías cuyos sucesos se pidieron.
-    escuchadas: Vec<u8>,
+    /// Los sucesos pedidos.
+    escuchadas: Vec<Escucha>,
+    aparatos: Vec<Aparato>,
+    /// Informes de entrada por repartir, cada uno con su aparato.
+    informes: Vec<(u16, Vec<u8>)>,
+    /// La funda o la base cambiaron: hay que mirar qué aparatos quedan.
+    rebuscar: bool,
+    /// Si el equipo dice su postura; si no, vale la funda.
+    con_postura: bool,
+    funda_puesta: Option<bool>,
 }
 
 impl Surface {
@@ -162,15 +220,91 @@ impl Surface {
         })
     }
 
-    fn escuchar(&mut self, categoria: u8, si: bool) -> Result<(), Fallo> {
-        // Categoría, banderas (1: con acuse), número de sus sucesos (el de la
-        // categoría, en 16 bits) e instancia.
-        let carga = [categoria, 1, categoria, 0, 0];
-        let r = self.sam.pedir(if si { PEDIR_SUCESOS } else { DEJAR_SUCESOS }, &carga, true)?;
+    fn escuchar(&mut self, e: Escucha, si: bool) -> Result<(), Fallo> {
+        let (categoria, quien, pedir, dejar) = match e.registro {
+            Registro::Sam => (SISTEMA, EL_SAM, 0x0b, 0x0c),
+            Registro::Kip => (FUNDA, EL_TECLADO, 0x27, 0x28),
+            Registro::Extendido(quien) => (0x21, quien, 0x01, 0x02),
+        };
+        // Categoría, banderas, número de sus sucesos (el de la categoría, en 16
+        // bits) e instancia.
+        let carga = [e.categoria, e.banderas, e.categoria, 0, e.instancia];
+        let r = self.sam.pedir(destino(categoria, quien, 0, if si { pedir } else { dejar }), &carga, true)?;
         match r.first() {
             Some(0) => Ok(()),
             otro => Err(Fallo::protocolo(format!("el SAM contestó {:?} al pedir sus sucesos", otro))),
         }
+    }
+
+    /// Pide unos sucesos y los recuerda para volver a pedirlos al despertar.
+    fn atar(&mut self, e: Escucha) -> Result<(), Fallo> {
+        if !self.escuchadas.contains(&e) {
+            self.escuchar(e, true)?;
+            self.escuchadas.push(e);
+        }
+        Ok(())
+    }
+
+    /// El teclado y el panel que lleve `quien`.
+    fn buscar_aparatos(&mut self, quien: u8, diario: &mut Diario) {
+        for instancia in [1, 3] {
+            match Aparato::buscar(&mut self.sam, quien, instancia, false) {
+                Ok(a) => {
+                    diario.anotar(format!("{} por el SAM ({}/{})", a.nombre(), quien, instancia));
+                    self.aparatos.push(a);
+                }
+                Err(f) => diario.anotar(format!("aparato {}/{} del SAM: {}", quien, instancia, f)),
+            }
+        }
+    }
+
+    fn rebuscar(&mut self, diario: &mut Diario) {
+        let antes: Vec<Aparato> = core::mem::take(&mut self.aparatos);
+        let (de_la_base, resto): (Vec<_>, Vec<_>) = antes.into_iter().partition(|a| a.quien == EL_TECLADO && !a.viejo);
+        self.aparatos = resto;
+        self.buscar_aparatos(EL_TECLADO, diario);
+        for viejo in de_la_base {
+            let e = Escucha::de_aparato(&viejo);
+            self.escuchadas.retain(|x| *x != e);
+            // Sigue publicado y quien lo tomó no se entera: se vuelven a pedir.
+            if viejo.escuchado
+                && let Some(i) = self.aparatos.iter().position(|a| a.id() == viejo.id())
+            {
+                match self.atar(e) {
+                    Ok(()) => self.aparatos[i].escuchado = true,
+                    Err(f) => diario.avisar(format!("sucesos de {}: {}", viejo.nombre(), f)),
+                }
+            }
+        }
+    }
+
+    /// Saca de la cola los informes de entrada de los aparatos.
+    fn repartir(&mut self) {
+        let cola: Vec<Mensaje> = self.sam.sucesos.drain(..).collect();
+        for m in cola {
+            match self.aparatos.iter().find(|a| a.es_informe(&m)) {
+                Some(a) if self.informes.len() < INFORMES_EN_COLA => self.informes.push((a.id(), m.datos)),
+                Some(_) => {}
+                None => self.sam.sucesos.push_back(m),
+            }
+        }
+    }
+
+    fn en_tableta(&mut self) -> Result<bool, Fallo> {
+        let r = self.sam.pedir(FUENTES_DE_POSTURA, &[], true)?;
+        let fuente = le32(&r, 0).filter(|n| *n != 0).and(le32(&r, 4));
+        let fuente = fuente.ok_or_else(|| Fallo::no_soportado("sin fuentes de postura"))?;
+        let r = self.sam.pedir(LEER_POSTURA, &fuente.to_le_bytes(), true)?;
+        let postura = le32(&r, 0).ok_or_else(|| Fallo::protocolo("postura corta"))?;
+        match (fuente, postura) {
+            // La funda.
+            (0, p) => u8::try_from(p).ok().and_then(como_tableta),
+            // La bisagra de las Laptop Studio: cerrada, portátil, pizarra y tableta.
+            (3, 0 | 1) => Some(false),
+            (3, 2 | 3) => Some(true),
+            _ => None,
+        }
+        .ok_or_else(|| Fallo::protocolo(format!("postura {} de la fuente {} desconocida", postura, fuente)))
     }
 
     /// Avisa de que el equipo está en uso o deja de estarlo.
@@ -182,19 +316,57 @@ impl Surface {
         }
     }
 
-    fn contar(&mut self) -> Vec<Suceso> {
+    fn cambian(&self, v: &mut Vec<Suceso>, cuales: fn(&Clave) -> bool) {
+        for i in 0..self.partes.cuantas() {
+            if self.partes.clave(i).as_ref().is_some_and(cuales) {
+                v.push(suceso(i, Novedad::Cambio));
+            }
+        }
+    }
+
+    fn modo(&self, v: &mut Vec<Suceso>, tableta: bool) {
+        if let Some(p) = self.partes.primera(Clase::Teclas) {
+            v.push(suceso(p, Novedad::Tecla(Tecla::ModoTableta(tableta))));
+        }
+    }
+
+    fn contar(&mut self, diario: &mut Diario) -> Vec<Suceso> {
         let mut v = Vec::new();
+        self.repartir();
         while let Some(m) = self.sam.sucesos.pop_front() {
-            if m.categoria == FUNDA && m.orden == CAMBIO_DE_FUNDA {
-                let teclas = self.partes.primera(Clase::Teclas);
-                let tableta = m.datos.first().copied().and_then(como_tableta);
-                v.extend(teclas.zip(tableta).map(|(p, t)| suceso(p, Novedad::Tecla(Tecla::ModoTableta(t)))));
-            } else if m.categoria == BATERIA {
-                for i in 0..self.partes.cuantas() {
-                    if matches!(self.partes.clave(i), Some(Clave::Bateria(_) | Clave::Corriente)) {
-                        v.push(suceso(i, Novedad::Cambio));
+            match (m.categoria, m.orden) {
+                (FUNDA, CAMBIO_DE_FUNDA) => {
+                    let Some(estado) = m.datos.first().copied() else { continue };
+                    let puesta = estado != 0x01;
+                    if self.funda_puesta.replace(puesta) != Some(puesta) {
+                        self.rebuscar = true;
+                    }
+                    if !self.con_postura
+                        && let Some(t) = como_tableta(estado)
+                    {
+                        self.modo(&mut v, t);
                     }
                 }
+                (POSTURA, CAMBIO_DE_POSTURA) => match self.en_tableta() {
+                    Ok(t) => self.modo(&mut v, t),
+                    Err(f) => diario.avisar(format!("postura: {}", f)),
+                },
+                // Se pidió soltar la base (su botón o la orden): se confirma.
+                (DESACOPLE, SUCESO_DE_PEDIDO) => {
+                    if let Err(f) = self.sam.pedir(CONFIRMAR_DESACOPLE, &[], false) {
+                        diario.avisar(format!("confirmar el desacople: {}", f));
+                    }
+                }
+                (DESACOPLE, SUCESO_DE_CANCELADO) => {
+                    diario.avisar(format!("desacople cancelado, motivo {:?}", m.datos.first()));
+                }
+                (DESACOPLE, SUCESO_DEL_PESTILLO) => self.cambian(&mut v, |c| matches!(c, Clave::Desacople)),
+                (DESACOPLE, SUCESO_DE_CONEXION) => {
+                    self.rebuscar = true;
+                    self.cambian(&mut v, |c| matches!(c, Clave::Desacople | Clave::Bateria(EL_TECLADO)));
+                }
+                (BATERIA, _) => self.cambian(&mut v, |c| matches!(c, Clave::Bateria(_) | Clave::Corriente)),
+                _ => {}
             }
         }
         v
@@ -215,6 +387,11 @@ impl Equipo for Surface {
     fn leer(&mut self, clave: Clave) -> Result<Lectura, Fallo> {
         Ok(match clave {
             Clave::Teclas => Lectura::Nada,
+            Clave::Desacople => {
+                let r = self.sam.pedir(ESTADO_DEL_PESTILLO, &[], true)?;
+                let e = r.first().ok_or_else(|| Fallo::protocolo("estado del pestillo corto"))?;
+                Lectura::Interruptor(*e == 1)
+            }
             Clave::Bateria(quien) => Lectura::Bateria(self.bateria(quien)?),
             Clave::Corriente => Lectura::Fuente(self.entero(CORRIENTE)? != 0),
             Clave::Perfil => perfiles(&DE_PERFIL, self.entero(LEER_PERFIL)?),
@@ -233,6 +410,10 @@ impl Equipo for Surface {
 
     fn ordenar(&mut self, clave: Clave, orden: &Orden) -> Result<Respuesta, Fallo> {
         match (clave, orden) {
+            (Clave::Desacople, Orden::Interruptor(si)) => {
+                self.sam.pedir(if *si { PEDIR_DESACOPLE } else { CANCELAR_DESACOPLE }, &[], false)?;
+                Ok(Respuesta::Hecho)
+            }
             (Clave::Perfil, Orden::Perfil(p)) => {
                 let codigo = codigo_de(&DE_PERFIL, *p)?;
                 self.sam.pedir(FIJAR_PERFIL, &codigo.to_le_bytes(), false)?;
@@ -252,13 +433,42 @@ impl Equipo for Surface {
         if let Err(f) = self.sam.atender() {
             diario.avisar(format!("puerto serie: {}", f));
         }
-        self.contar()
+        let v = self.contar(diario);
+        if core::mem::take(&mut self.rebuscar) {
+            self.rebuscar(diario);
+        }
+        v
+    }
+
+    fn se_repone(&self, clave: Clave) -> bool {
+        // Soltar la base es una acción, no un estado.
+        !matches!(clave, Clave::Desacople)
+    }
+
+    fn hijos(&mut self) -> Vec<Hijo> {
+        self.aparatos.iter().map(|a| Hijo { id: a.id(), bus: BUS, nombre: a.nombre() }).collect()
+    }
+
+    fn hijo_pedir(&mut self, hijo: u16, pedido: &PedidoHid) -> Result<Vec<u8>, Fallo> {
+        let i = self.aparatos.iter().position(|a| a.id() == hijo).ok_or_else(|| Fallo::ausente("el aparato del SAM"))?;
+        if *pedido == PedidoHid::Empezar {
+            let e = Escucha::de_aparato(&self.aparatos[i]);
+            self.atar(e)?;
+            self.aparatos[i].escuchado = true;
+            return Ok(Vec::new());
+        }
+        self.aparatos[i].pedir(&mut self.sam, pedido)
+    }
+
+    fn hijo_informes(&mut self) -> Vec<(u16, Vec<u8>)> {
+        self.repartir();
+        core::mem::take(&mut self.informes)
     }
 
     fn dormir(&mut self, diario: &mut Diario) {
-        for c in self.escuchadas.clone() {
-            if let Err(f) = self.escuchar(c, false) {
-                diario.avisar(format!("sucesos {:#04x}: {}", c, f));
+        for e in self.escuchadas.clone() {
+            if let Err(f) = self.escuchar(e, false) {
+                diario.avisar(format!("sucesos {:#04x}: {}", e.categoria, f));
             }
         }
         self.avisar_energia([PANTALLA_APAGADA, SALIR_DE_D0], diario);
@@ -267,9 +477,9 @@ impl Equipo for Surface {
     fn despertar(&mut self, diario: &mut Diario) -> Result<(), Fallo> {
         self.sam.puerto().vaciar()?;
         self.avisar_energia([ENTRAR_EN_D0, PANTALLA_ENCENDIDA], diario);
-        for c in self.escuchadas.clone() {
-            if let Err(f) = self.escuchar(c, true) {
-                diario.avisar(format!("sucesos {:#04x}: {}", c, f));
+        for e in self.escuchadas.clone() {
+            if let Err(f) = self.escuchar(e, true) {
+                diario.avisar(format!("sucesos {:#04x}: {}", e.categoria, f));
             }
         }
         Ok(())
@@ -279,7 +489,17 @@ impl Equipo for Surface {
 fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPlataforma>, Fallo> {
     let Contexto { aparato, avisos, mut diario, .. } = contexto;
     let sam = Sam::nuevo(aparato.serie()?);
-    let mut s = Surface { sam, partes: Partes::default(), con_ventilador: false, escuchadas: Vec::new() };
+    let mut s = Surface {
+        sam,
+        partes: Partes::default(),
+        con_ventilador: false,
+        escuchadas: Vec::new(),
+        aparatos: Vec::new(),
+        informes: Vec::new(),
+        rebuscar: false,
+        con_postura: false,
+        funda_puesta: None,
+    };
     s.sam.puerto().avisar_lectura(&avisos, AVISO)?;
     s.sam.puerto().vaciar()?;
     let version = s.entero(VERSION)?;
@@ -324,19 +544,40 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPlataforma>, Fallo> 
         }
         Err(f) => diario.anotar(format!("temperaturas: {}", f)),
     }
-    let funda = s.sam.pedir(ESTADO_DE_FUNDA, &[], true).is_ok_and(|r| r.first().copied().and_then(como_tableta).is_some());
-    let mut categorias = Vec::new();
-    if funda {
-        s.partes.agregar(Clase::Teclas, "funda (modo tableta)", Clave::Teclas);
-        categorias.push(FUNDA);
+    let funda = s.sam.sondear(ESTADO_DE_FUNDA, &[]).ok().and_then(|r| r.first().copied());
+    s.funda_puesta = funda.map(|e| e != 0x01);
+    s.con_postura = s.sam.sondear(FUENTES_DE_POSTURA, &[]).is_ok() && s.en_tableta().is_ok();
+    let mut escuchas = Vec::new();
+    if s.con_postura || funda.and_then(como_tableta).is_some() {
+        s.partes.agregar(Clase::Teclas, "modo tableta", Clave::Teclas);
+    }
+    if funda.is_some() {
+        escuchas.push(Escucha::del_sam(FUNDA));
+    }
+    if s.con_postura {
+        escuchas.push(Escucha::del_sam(POSTURA));
+    }
+    if s.sam.sondear(ESTADO_DE_BASE, &[]).is_ok_and(|r| r.len() == 2) {
+        s.partes.agregar(Clase::Interruptor, "desacoplar la base", Clave::Desacople);
+        escuchas.push(Escucha::del_sam(DESACOPLE));
     }
     if s.partes.primera(Clase::Bateria).is_some() {
-        categorias.push(BATERIA);
+        escuchas.push(Escucha::del_sam(BATERIA));
     }
-    for c in categorias {
-        match s.escuchar(c, true) {
-            Ok(()) => s.escuchadas.push(c),
-            Err(f) => diario.avisar(format!("sin avisos de {:#04x}: {}", c, f)),
+    if (0..s.partes.cuantas()).any(|i| matches!(s.partes.clave(i), Some(Clave::Bateria(EL_TECLADO)))) {
+        escuchas.push(Escucha { registro: Registro::Kip, categoria: BATERIA, instancia: 0, banderas: 1 });
+    }
+    for e in escuchas {
+        if let Err(f) = s.atar(e) {
+            diario.avisar(format!("sin avisos de {:#04x}: {}", e.categoria, f));
+        }
+    }
+    s.buscar_aparatos(EL_SAM, &mut diario);
+    s.buscar_aparatos(EL_TECLADO, &mut diario);
+    if !s.aparatos.iter().any(|a| a.instancia == 1) {
+        match Aparato::buscar(&mut s.sam, EL_TECLADO, 0, true) {
+            Ok(a) => s.aparatos.push(a),
+            Err(f) => diario.anotar(format!("teclado de las Laptop 1 y 2: {}", f)),
         }
     }
     marcas::controlador(s, diario)
