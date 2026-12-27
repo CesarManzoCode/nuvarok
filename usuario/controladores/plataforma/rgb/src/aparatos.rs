@@ -24,6 +24,11 @@ pub trait Luz: Send {
     fn efectos(&self) -> usize;
     /// Pone una zona. `color` ya lleva el brillo aplicado.
     fn poner(&mut self, zona: usize, efecto: u8, color: [u8; 3]) -> Result<(), Fallo>;
+    /// Manda lo que `poner` dejó pendiente: quien pinta por cuadros enteros
+    /// los envía una vez por orden.
+    fn enviar(&mut self) -> Result<(), Fallo> {
+        Ok(())
+    }
     fn presente(&self) -> bool {
         true
     }
@@ -457,12 +462,102 @@ impl Luz for Corsair {
 
 // --- Teclados Corsair ----------------------------------------------------------------------------
 
+/// Los identificadores de tecla que tienen todos los teclados completos.
+#[rustfmt::skip]
+const TECLAS: &[u8] = &[
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 15, 17, 18, 20, 21, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 36, 37, 38,
+    39, 40, 42, 43, 44, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 60, 61, 62, 63, 64, 66, 67, 68, 69, 72, 73, 74, 75, 76,
+    78, 79, 80, 81, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 108, 109,
+    110, 111, 112, 113, 115, 116, 117, 120, 121, 122, 123, 124, 126, 127, 128, 129, 132, 133, 134, 135, 136, 137, 139,
+    140, 141, 16, 114,
+];
+/// Las que añaden el K70 LUX RGB y el MK.2, el K95 y el K95 Platinum.
+const EXTRA_K70: &[u8] = &[47, 59, 125];
+#[rustfmt::skip]
+const EXTRA_K95: &[u8] = &[10, 22, 34, 46, 58, 70, 82, 94, 106, 118, 59, 71, 83, 95, 107, 119, 131, 143, 11, 23, 35, 47];
+#[rustfmt::skip]
+const EXTRA_PLATINUM: &[u8] = &[
+    10, 22, 34, 46, 58, 70, 125, 144, 145, 146, 158, 160, 147, 148, 149, 150, 151, 152, 153, 154, 155, 159, 162, 161,
+    156, 157,
+];
+/// Identificadores que se saltan al repartir los de los modelos nuevos.
+const SALTADOS_ANSI: &[u8] = &[0x31, 0x3f, 0x41, 0x42, 0x51, 0x53, 0x55, 0x6f, 0x7e, 0x7f, 0x80, 0x81];
+const SALTADOS_ISO: &[u8] = &[0x3f, 0x41, 0x42, 0x50, 0x53, 0x55, 0x6f, 0x78, 0x7e, 0x7f, 0x80, 0x81];
+#[rustfmt::skip]
+const SALTADOS_ISO_K70: &[u8] = &[
+    0x3f, 0x41, 0x42, 0x50, 0x53, 0x55, 0x6f, 0x78, 0x79, 0x7a, 0x7b, 0x7c, 0x7d, 0x7e, 0x7f, 0x80, 0x81,
+];
+
+/// Un cuadro tiene un plano de 168 bytes por canal.
+const PLANO: usize = 168;
+
 struct CorsairTeclado {
     hid: Hid,
+    /// Las teclas, por su identificador; el K55 solo tiene tres franjas.
+    teclas: Vec<u8>,
+    planos: [[u8; PLANO]; 3],
 }
 
 pub fn corsair_teclado(usb: Box<dyn AparatoUsb>) -> Result<Box<dyn Luz>, Fallo> {
-    Ok(Box::new(CorsairTeclado { hid: Hid::nuevo(usb, 1)? }))
+    let producto = usb.producto();
+    let extra = match producto {
+        0x1b3d => None,
+        0x1b11 => Some(EXTRA_K95),
+        0x1b2d | 0x1b82 => Some(EXTRA_PLATINUM),
+        0x1b33 | 0x1b38 | 0x1b49 | 0x1b6b | 0x1b55 => Some(EXTRA_K70),
+        _ => Some(&[][..]),
+    };
+    let teclas = match extra {
+        Some(extra) => TECLAS.iter().chain(extra).copied().collect(),
+        None => alloc::vec![0, 1, 2],
+    };
+    Ok(Box::new(CorsairTeclado { hid: Hid::nuevo(usb, 1)?, teclas, planos: [[0; PLANO]; 3] }))
+}
+
+impl CorsairTeclado {
+    fn orden(&self, cabeza: &[u8]) -> Result<(), Fallo> {
+        let mut t = [0u8; 64];
+        t[..cabeza.len()].copy_from_slice(cabeza);
+        self.hid.mandar(SALIDA, 0, &t)
+    }
+
+    /// La distribución física, de la respuesta a la consulta del firmware.
+    fn iso(&self) -> bool {
+        let mut t = [0u8; 64];
+        let leida = self.orden(&[0x0e, 0x01]).and_then(|()| self.hid.entrada()).and_then(|p| self.hid.usb.leer(p, &mut t, PLAZO));
+        leida.is_ok_and(|n| n > 0x17 && t[0x17] == 1)
+    }
+
+    /// Las luces las manda el equipo; los modelos nuevos piden además las
+    /// teclas especiales y el reparto de identificadores.
+    fn tomar_luces(&self) -> Result<(), Fallo> {
+        let producto = self.hid.usb.producto();
+        let nuevo = matches!(producto, 0x1b2d | 0x1b82 | 0x1b3d | 0x1b38 | 0x1b49 | 0x1b6b | 0x1b55 | 0x1b4f);
+        if nuevo {
+            self.orden(&[0x07, 0x04, 0x02])?;
+        }
+        self.orden(&[0x07, 0x05, 0x02, 0x00, 0x03])?;
+        if !nuevo {
+            return Ok(());
+        }
+        self.orden(&[0x07, 0x05, 0x08, 0x00, 0x01])?;
+        let k70 = matches!(producto, 0x1b38 | 0x1b49 | 0x1b6b | 0x1b55);
+        let saltados = match (self.iso(), k70) {
+            (false, _) => SALTADOS_ANSI,
+            (true, true) => SALTADOS_ISO_K70,
+            (true, false) => SALTADOS_ISO,
+        };
+        let mut ids = (0..=u8::MAX).filter(|i| !saltados.contains(i));
+        for _ in 0..4 {
+            let mut t = [0u8; 64];
+            t[..3].copy_from_slice(&[0x07, 0x40, 0x1e]);
+            for par in t[4..].chunks_exact_mut(2) {
+                par.copy_from_slice(&[ids.next().unwrap_or(u8::MAX), 0xc0]);
+            }
+            self.hid.mandar(SALIDA, 0, &t)?;
+        }
+        Ok(())
+    }
 }
 
 impl Luz for CorsairTeclado {
@@ -471,32 +566,45 @@ impl Luz for CorsairTeclado {
     }
 
     fn zonas(&self) -> Vec<String> {
-        alloc::vec![String::from("teclado")]
+        if self.hid.usb.producto() == 0x1b3d {
+            return ["izquierda", "centro", "derecha"].map(String::from).to_vec();
+        }
+        self.teclas.iter().map(|t| format!("tecla {}", t)).collect()
     }
 
     fn efectos(&self) -> usize {
         2
     }
 
-    fn poner(&mut self, _zona: usize, efecto: u8, color: [u8; 3]) -> Result<(), Fallo> {
+    fn poner(&mut self, zona: usize, efecto: u8, color: [u8; 3]) -> Result<(), Fallo> {
+        let tecla = usize::from(*self.teclas.get(zona).ok_or_else(Fallo::ausente)?);
         let color = if efecto == 0 { [0; 3] } else { color };
-        // Las luces las manda el equipo (modo 3 en teclados).
-        let mut t = [0u8; 64];
-        t[..5].copy_from_slice(&[0x07, 0x05, 0x02, 0x00, 0x03]);
-        self.hid.mandar(SALIDA, 0, &t)?;
-        // Un plano por canal en tres trozos (60, 60 y el resto); el K95 tiene más teclas.
-        let resto: u8 = if self.hid.usb.producto() == 0x1b11 { 48 } else { 24 };
-        for (canal, valor) in (1u8..).zip(color) {
-            for (trozo, largo) in [(1u8, 60u8), (2, 60), (3, resto)] {
+        for (plano, valor) in self.planos.iter_mut().zip(color) {
+            if let Some(b) = plano.get_mut(tecla) {
+                *b = valor;
+            }
+        }
+        Ok(())
+    }
+
+    fn enviar(&mut self) -> Result<(), Fallo> {
+        self.tomar_luces()?;
+        let producto = self.hid.usb.producto();
+        if producto == 0x1b3d {
+            let [r, g, b] = &self.planos;
+            return self.orden(&[0x07, 0x25, 0, 0, r[0], g[0], b[0], r[1], g[1], b[1], r[2], g[2], b[2]]);
+        }
+        // Cada plano en tres trozos (60, 60 y el resto, mayor en los K95).
+        let resto = if matches!(producto, 0x1b11 | 0x1b2d | 0x1b82) { 48 } else { 24 };
+        for (canal, plano) in (1u8..).zip(&self.planos) {
+            for (trozo, desde, largo) in [(1u8, 0usize, 60usize), (2, 60, 60), (3, 120, resto)] {
                 let mut t = [0u8; 64];
-                t[..4].copy_from_slice(&[0x7f, trozo, largo, 0]);
-                t[4..4 + usize::from(largo)].fill(valor);
+                t[..4].copy_from_slice(&[0x7f, trozo, largo as u8, 0]);
+                t[4..4 + largo].copy_from_slice(&plano[desde..desde + largo]);
                 self.hid.mandar(SALIDA, 0, &t)?;
             }
             // El último canal aplica.
-            let mut t = [0u8; 64];
-            t[..5].copy_from_slice(&[0x07, 0x28, canal, 3, if canal == 3 { 2 } else { 1 }]);
-            self.hid.mandar(SALIDA, 0, &t)?;
+            self.orden(&[0x07, 0x28, canal, 3, if canal == 3 { 2 } else { 1 }])?;
         }
         Ok(())
     }

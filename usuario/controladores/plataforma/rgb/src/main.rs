@@ -68,6 +68,7 @@ controlador::modulo! {
         raton(0x1b5a), raton(0x1b5c), raton(0x1b1e), raton(0x1b3e), raton(0x1b8b), raton(0x1b2f), raton(0x1b32),
         teclado(0x1b13), teclado(0x1b33), teclado(0x1b38), teclado(0x1b17), teclado(0x1b37), teclado(0x1b39),
         teclado(0x1b11), teclado(0x1b20), teclado(0x1b44),
+        teclado(0x1b3d), teclado(0x1b4f), teclado(0x1b49), teclado(0x1b6b), teclado(0x1b55), teclado(0x1b2d), teclado(0x1b82),
         Regla::usb(0x0db0, 0x0076).interfaz_usb(3, 0, 0).dato(MYSTIC),
         Regla::otro("i2c", "ene-rgb").dato(ENE),
     ],
@@ -114,6 +115,9 @@ impl Comun for Rgb {
                 self.aplicar(zona, self.estado[zona])?;
             }
         }
+        if self.puestas.contains(&true) {
+            self.luz.enviar()?;
+        }
         Ok(Reanudacion { retomado: false, perdidas: 0, notas: Vec::new() })
     }
 }
@@ -151,6 +155,7 @@ impl ControladorPlataforma for Rgb {
             self.estado[z] = estado;
             self.puestas[z] = true;
         }
+        self.luz.enviar()?;
         Ok(Respuesta::Hecho)
     }
 }
