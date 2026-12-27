@@ -100,6 +100,7 @@ pub fn hay_acpi(id: &str) -> bool {
 }
 
 mod catalogo;
+mod cs42l42;
 mod cirrus_amp;
 mod dialog;
 mod everest;

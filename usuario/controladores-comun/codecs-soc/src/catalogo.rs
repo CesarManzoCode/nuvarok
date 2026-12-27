@@ -6,6 +6,7 @@ use crate::Reconocido;
 use crate::acceso::{Forma, Paginas};
 use crate::chip::Chip;
 use crate::cirrus_amp::Cs35l56;
+use crate::cs42l42;
 use crate::dialog;
 use crate::everest;
 use crate::maxim::{Max98373, Max98390};
@@ -25,6 +26,8 @@ use crate::wolfson;
 const CIRRUS: Forma = Forma { base_sdw: 0x8000, ..Forma::de(4, 4) };
 /// Texas Instruments: registros de un byte con páginas y libros.
 const TI: Forma = Forma { paginas: Paginas::LibroPagina, ..Forma::de(1, 1) };
+/// Registros de un byte en páginas de 256.
+const PAGINADO: Forma = Forma { paginas: Paginas::Pagina, ..Forma::de(1, 1) };
 /// Realtek SoundWire: dirección de 32 bits y valores de un byte.
 const REALTEK: Forma = Forma::de(4, 1);
 
@@ -61,6 +64,7 @@ pub(crate) fn por_acpi(id: &str, _spi: bool, _direccion: u16) -> Option<Reconoci
         "10EC5640" | "INT33CA" => tabla(Forma::de(1, 2), &rt5640::RT5640),
         "10EC5645" => tabla(Forma::de(1, 2), &rt5645::RT5645),
         "10EC5650" => tabla(Forma::de(1, 2), &rt5645::RT5650),
+        "10134242" => Reconocido::de(PAGINADO, Box::new(PorTabla::nuevo(&cs42l42::CS42L42))),
         "CSC355C" => chip(CIRRUS, Cs35l56::nuevo(false)),
         "CSC356C" => chip(CIRRUS, Cs35l56::nuevo(true)),
         "CSC3541" | "CLSA3541" => cs35l41(),
