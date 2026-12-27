@@ -18,11 +18,12 @@ use controlador::familias::camara::{Camara, Consulta, Control, Suceso};
 use controlador::gestor::{ANCHO, Ajustes, Cambio, Clave, Gestor, Politica};
 use controlador::remoto::gpio::PorAdministrador;
 use controlador::remoto::{Escritor, Lector, acpi::FuenteGpio, acpi::SinGpio};
+use controlador::smbios::Equipo as Placa;
 use nv::canal::{Buzon, ManijaRecibida};
 use nv::energia::{self, Oyente, REANUDADO, SUSPENDIENDO};
 use nv::interfaz::{Paquete, TipoObjeto, derechos, modo_espera, senales};
 use nv::tiempo::monotonico;
-use nv::{Canal, Error, Manija, Puerto, eprintln};
+use nv::{Canal, Error, Manija, Puerto, Recurso, eprintln};
 
 use crate::camaras::{Aviso, Camaras, Equipo, Negado};
 use crate::permisos::{self, Clase, Decision, Permisos};
@@ -133,7 +134,21 @@ struct Servicio {
 
 /// Corre el servicio en el hilo que lo llama. `canal` es la conexión del dueño.
 /// Solo vuelve si no puede seguir.
-pub fn servir(canal: Canal, administrador: Canal, catalogo: Arc<Catalogo>) -> i64 {
+/// La placa según SMBIOS; el recurso se suelta al leerla.
+fn leer_placa(recurso: Option<Recurso>) -> Placa {
+    let Some(recurso) = recurso else { return Placa::default() };
+    match recurso.smbios() {
+        Ok(tabla) => controlador::smbios::leer(&tabla),
+        // Sin SMBIOS 3 en este equipo.
+        Err(Error::NoEncontrado) => Placa::default(),
+        Err(e) => {
+            eprintln!("camara: no se pudo leer el SMBIOS: {} ({:?}); el cableado que depende de la placa no se aplica", e.nombre(), e);
+            Placa::default()
+        }
+    }
+}
+
+pub fn servir(canal: Canal, administrador: Canal, catalogo: Arc<Catalogo>, equipo: Option<Recurso>) -> i64 {
     let puerto = match Puerto::crear() {
         Ok(p) => p,
         Err(e) => {
@@ -172,7 +187,7 @@ pub fn servir(canal: Canal, administrador: Canal, catalogo: Arc<Catalogo>) -> i6
         energia,
         gestor,
         equipos: Vec::new(),
-        camaras: Camaras::default(),
+        camaras: Camaras { placa: leer_placa(equipo), ..Camaras::default() },
         tv: Television::default(),
         conexiones: Vec::new(),
         suscriptores: Vec::new(),
@@ -289,8 +304,11 @@ impl Servicio {
                     let cambios = self.gestor.adoptar(&n, &nombre);
                     self.aplicar(cambios);
                 }
-                Cambio::Arrancado { id, controlador, notas } => {
+                Cambio::Arrancado { id, mut controlador, notas } => {
                     let nombre = format!("camara{}", id);
+                    if let Some(p) = controlador.como_energia() {
+                        p.equipo(&self.camaras.placa);
+                    }
                     if !notas.is_empty() {
                         self.anotar(format!("{} arrancó mientras el sistema dormía: {}", nombre, notas.join("; ")));
                     }

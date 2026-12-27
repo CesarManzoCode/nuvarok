@@ -35,8 +35,13 @@ Investigación: [I-107](../investigacion/externa/I-107.md).
 | `permisos`, `protocolo`, `cliente` | reglas del dueño, mensajes y el lado del programa |
 
 ### Cuándo corre
-Solo si la lista tiene un aparato que el catálogo da a la familia `camara`
-(`Cuando::ConAparato` en [anfitrion](anfitrion.md)).
+Si la lista tiene un aparato que el catálogo da a la familia `camara`, o cuando un programa
+le habla (`Cuando::ConAparatoOPedido` en [anfitrion](anfitrion.md)).
+
+### La placa
+Lee una vez el SMBIOS con el recurso ACPI (`RECURSOS`) y lo pasa a quien da energía a un
+sensor. En los modelos con un sensor montado al revés que no lo dicen, declara 180°; a todo
+sensor crudo que declare 180° le gira la imagen convertida (la cruda sale como llega).
 
 ### Cámaras
 - Una es la que un controlador da entera (UVC) o la que se arma con un sensor, el receptor
@@ -60,7 +65,9 @@ Solo si la lista tiene un aparato que el catálogo da a la familia `camara`
   pide filtrar la unión. Sin nadie escuchando, se deja de emitir.
 
 ### Permisos
-El canal inicial es el del dueño. `CONECTAR` abre una conexión con nombre de programa;
+Lo que configura el sistema (`camara.*`, `television.*`) manda sobre lo guardado por el
+dueño; las decisiones tomadas en caliente se guardan por el almacén de `archivos`. El canal
+inicial es el del dueño. `CONECTAR` abre una conexión con nombre de programa;
 `FIJAR_PERMISO` da `Permitir`, `Negar` o `Preguntar` por programa y por clase (cámaras,
 televisión), o para los demás. Sin decisión: se permite. Con `Preguntar` el programa recibe
 `DebeEsperar` y el dueño un `PEDIDO_PERMISO`; si nadie está suscrito, se niega diciéndolo.
@@ -72,10 +79,8 @@ los mismos búferes. Lo que no vuelve se cierra con un suceso `FALLO`. Un aparat
 cierra lo suyo igual y el gestor lo reintenta.
 
 ## Lo que falta
-- Las reglas de permiso no se guardan: al reiniciar vuelve «se permite», salvo que quien tenga
-  la conexión del dueño las vuelva a fijar. Ningún programa del sistema lo hace todavía, ni
-  muestra la pregunta ni el aviso de cámara en uso, ni reparte conexiones por programa.
-- Ningún programa usa el servicio todavía (no hay visor ni reproductor de TV).
+- Ningún aviso fuera de la aplicación de cámara de que una cámara está en uso, y la pregunta
+  de permiso solo se ve en esa aplicación o con la orden `camara pedidos`.
 - MJPEG: solo JPEG base de 8 bits; uno progresivo o aritmético cuenta como cuadro defectuoso.
 - H.264 y H.265 no se decodifican.
 - Revelado sin reducción de ruido, sin corrección de lente ni matriz de color por sensor.

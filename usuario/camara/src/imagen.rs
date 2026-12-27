@@ -51,6 +51,14 @@ impl Planos {
         true
     }
 
+    /// Para un sensor montado al revés: invertir las muestras de cada plano es
+    /// girar la imagen 180°.
+    pub fn girar_media_vuelta(&mut self) {
+        self.y.reverse();
+        self.cb.reverse();
+        self.cr.reverse();
+    }
+
     #[inline]
     fn color(&self, x: usize, fila: usize) -> (u8, u8) {
         if self.color_ancho == 0 {

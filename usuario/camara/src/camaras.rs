@@ -15,6 +15,7 @@ use controlador::familias::camara::{
     InfoControl, Intervalos, Modo, ModoSensor, OrdenBayer, Pedido, TipoControl,
 };
 use controlador::remoto::acpi::normal;
+use controlador::smbios::Equipo as Placa;
 use nv::canal::Buzon;
 use nv::tiempo::monotonico;
 use nv::{Canal, Error, Memoria};
@@ -154,6 +155,34 @@ pub struct Camaras {
     planos: Planos,
     escalados: Planos,
     armado: Vec<u8>,
+    /// La placa según SMBIOS; vacía si no se pudo leer.
+    pub placa: Placa,
+}
+
+/// Equipos con un sensor montado al revés que no lo dicen ni en `SSDB` ni en
+/// `_PLD`: fabricante, modelo y `_HID` del sensor.
+const AL_REVES: &[(&str, &str, &str)] = &[
+    ("Dell Inc.", "XPS 13 9340", "OVTI02C1"),
+    ("Dell Inc.", "XPS 13 9350", "OVTI02C1"),
+    ("Dell Inc.", "XPS 14 (Dell 14 Premium) DA14250", "OVTI02C1"),
+    ("Dell Inc.", "XPS 14 9440", "OVTI02C1"),
+    ("Dell Inc.", "XPS 16 9640", "OVTI02C1"),
+    ("Dell Inc.", "XPS 16 (Dell 16 Premium) DA16250", "OVTI02C1"),
+    ("Dell Inc.", "Dell Pro 14 Premium PA14260", "OVTI08F4"),
+    ("Dell Inc.", "Dell 14 Premium DA14250", "OVTI02C1"),
+    ("Dell Inc.", "Dell 16 Premium DA16250", "OVTI02C1"),
+    ("Dell Inc.", "XPS 16 DA16260", "OVTI08F4"),
+    ("Microsoft Corporation", "Surface Pro for Business 11th Edition with Intel", "OVTID858"),
+    ("Microsoft Corporation", "Surface Pro 8", "INT33BE"),
+    ("Microsoft Corporation", "Surface Pro 8", "OVTID858"),
+    ("Microsoft Corporation", "Surface Pro 9", "OVTI5693"),
+    ("SAMSUNG ELECTRONICS CO., LTD.", "960QHA", "OVTI02E1"),
+    ("SAMSUNG ELECTRONICS CO., LTD.", "960XFH", "OVTI02C1"),
+    ("SAMSUNG ELECTRONICS CO., LTD.", "960XFG", "OVTI02C1"),
+];
+
+fn al_reves(placa: &Placa, hid: &str) -> bool {
+    AL_REVES.iter().any(|(f, p, h)| *f == placa.fabricante && *p == placa.producto && *h == hid)
 }
 
 fn convertible(f: Formato) -> bool {
@@ -264,10 +293,19 @@ impl Camaras {
                 e.controlador.como_receptor().filter(|r| r.puertos() > datos.puerto).map(|_| id)
             });
             let Some(receptor) = receptor else { continue };
-            let energia = equipos.iter_mut().find_map(|e| {
-                let id = e.id;
-                e.controlador.como_energia().filter(|p| datos.depende.contains(&normal(&p.ruta()))).map(|_| id)
-            });
+            let energia = equipos
+                .iter_mut()
+                .find_map(|e| {
+                    let id = e.id;
+                    e.controlador.como_energia().filter(|p| datos.depende.contains(&normal(&p.ruta()))).map(|_| id)
+                })
+                .or_else(|| {
+                    // Hay firmware cuyo `_DEP` apunta a otro lado: manda el cableado.
+                    equipos.iter_mut().find_map(|e| {
+                        let id = e.id;
+                        e.controlador.como_energia().filter(|p| p.alimenta(&datos.hid)).map(|_| id)
+                    })
+                });
             let mut modos = Vec::new();
             let mut del_sensor = Vec::new();
             if let Some(r) = equipo(equipos, receptor).and_then(|c| c.como_receptor()) {
@@ -298,7 +336,7 @@ impl Camaras {
                 disparador: false,
                 luz: energia.is_some(),
                 obturador: false,
-                rotacion: datos.rotacion,
+                rotacion: if al_reves(&self.placa, &datos.hid) { 180 } else { datos.rotacion },
             };
             let origen = Origen::Compuesta { sensor, receptor, energia, puerto: datos.puerto };
             nuevas.push(Logica { numero: 0, origen, info, propios: modos, sensor: del_sensor, reloj_hz: datos.reloj_hz, hid: datos.hid.clone() });
@@ -577,7 +615,7 @@ impl Camaras {
             Origen::Compuesta { sensor, receptor, energia, puerto } => {
                 let (indice, modo, _) = c.sensor.get(k.modo).copied().ok_or_else(|| no_hay("el modo del sensor"))?;
                 if let Err(f) = encender(equipos, sensor, receptor, energia, puerto, indice, &modo, (&c.hid, c.reloj_hz), k.buferes.clone()) {
-                    apagar(equipos, sensor, receptor, energia, puerto);
+                    apagar(equipos, sensor, receptor, energia, puerto, &c.hid);
                     return Err(f.into());
                 }
             }
@@ -593,13 +631,13 @@ impl Camaras {
         }
         k.activa = false;
         let numero = k.camara;
-        match self.lista.iter().find(|c| c.numero == numero).map(|c| c.origen) {
-            Some(Origen::Directa { equipo: id, local }) => {
+        match self.lista.iter().find(|c| c.numero == numero).map(|c| (c.origen, c.hid.as_str())) {
+            Some((Origen::Directa { equipo: id, local }, _)) => {
                 if let Some(e) = equipo(equipos, id) {
                     e.detener(local);
                 }
             }
-            Some(Origen::Compuesta { sensor, receptor, energia, puerto }) => apagar(equipos, sensor, receptor, energia, puerto),
+            Some((Origen::Compuesta { sensor, receptor, energia, puerto }, hid)) => apagar(equipos, sensor, receptor, energia, puerto, hid),
             None => {}
         }
     }
@@ -881,6 +919,9 @@ impl Camaras {
             match hecho {
                 Ok(medidas) => {
                     planos_listos = true;
+                    if self.lista.iter().any(|c| c.numero == numero && c.info.rotacion == 180) {
+                        self.planos.girar_media_vuelta();
+                    }
                     let sensor = self.lista.iter().find(|c| c.numero == numero).and_then(|c| match c.origen {
                         Origen::Compuesta { sensor, .. } => Some(sensor),
                         Origen::Directa { .. } => None,
@@ -1042,7 +1083,7 @@ fn encender(
 }
 
 /// Deshace `encender`, hasta donde se haya llegado.
-fn apagar(equipos: &mut [Equipo], sensor: u32, receptor: u32, energia: Option<u32>, puerto: u8) {
+fn apagar(equipos: &mut [Equipo], sensor: u32, receptor: u32, energia: Option<u32>, puerto: u8, hid: &str) {
     if let Some(s) = equipo(equipos, sensor).and_then(|c| c.como_sensor()) {
         let _ = s.transmitir(false);
     }
@@ -1054,7 +1095,7 @@ fn apagar(equipos: &mut [Equipo], sensor: u32, receptor: u32, energia: Option<u3
     }
     if let Some(p) = energia.and_then(|e| equipo(equipos, e)).and_then(|c| c.como_energia()) {
         p.luz(false);
-        p.apagar();
+        p.apagar(hid);
     }
 }
 

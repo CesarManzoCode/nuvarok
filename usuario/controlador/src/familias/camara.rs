@@ -31,6 +31,7 @@ use biblioteca::interfaz::{Paquete, mapeo};
 use crate::fallo::{Con, Fallo};
 use crate::familias::Comun;
 use crate::modulo::Familia;
+use crate::smbios::Equipo;
 
 /// La familia, para `modulo!`.
 pub struct Camara;
@@ -699,9 +700,17 @@ pub trait EnergiaSensor: Send {
     fn ruta(&self) -> String;
     /// Enciende reloj, alimentaciones y suelta el reinicio del sensor `hid`, en orden.
     fn encender(&mut self, hid: &str, reloj_hz: u32) -> Result<(), Fallo>;
-    fn apagar(&mut self);
+    /// Apaga lo del sensor `hid`; lo que otro sensor encendido comparte, queda.
+    fn apagar(&mut self, hid: &str);
     /// La luz indicadora de cámara en uso, si la tiene.
     fn luz(&mut self, si: bool);
+    /// La placa del equipo, antes del primer `encender`: de ella sale el cableado
+    /// que el ACPI no dice.
+    fn equipo(&mut self, _equipo: &Equipo) {}
+    /// Si por el cableado de la placa alimenta a `hid` aunque su `_DEP` no la nombre.
+    fn alimenta(&self, _hid: &str) -> bool {
+        false
+    }
 }
 
 // --- Sintonizadores de TV -------------------------------------------------------------------
