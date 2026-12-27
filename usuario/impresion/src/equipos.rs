@@ -627,6 +627,7 @@ impl Equipos {
             // Uno que no está a la vista se olvida.
             None if !recordado => return Err(format!("no hay ningún equipo «{}»", nombre)),
             Some(Origen::Usb) => return Err(format!("«{}» está enchufado por USB: se quita desenchufándolo", nombre)),
+            Some(Origen::Paralelo) => return Err(format!("«{}» es la del puerto paralelo: se quita desenchufándola", nombre)),
             _ => {}
         }
         self.impresoras.retain(|i| i.nombre != nombre);
