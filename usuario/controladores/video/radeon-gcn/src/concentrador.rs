@@ -281,6 +281,7 @@ impl Pantallas {
             }
             if !esta && !encendida {
                 r.retirada = true;
+                s.conectado = false;
                 cambio = true;
             }
         }
