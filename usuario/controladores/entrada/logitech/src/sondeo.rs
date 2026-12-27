@@ -172,6 +172,8 @@ impl Logitech {
             }
             // Sin batería que dar.
             Para::Estado10 => {}
+            Para::Emparejar => cambios.notas.push(format!("el receptor no quiso emparejar: error {:#04x}", codigo)),
+            Para::Desemparejar => cambios.notas.push(format!("el receptor no quiso olvidar el aparato: error {:#04x}", codigo)),
             _ => cambios.notas.push(format!("el puesto {} contestó el error {:#04x}", puesto, codigo)),
         }
     }
