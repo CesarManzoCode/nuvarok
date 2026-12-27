@@ -34,6 +34,20 @@ impl Ventana {
         self.escribir(d, self.leer(d) & !quitar | poner);
     }
 
+    pub fn leer16(&self, d: usize) -> u16 {
+        if d % 2 == 0 && self.cabe(d, 2) { self.0.leer16(d) } else { 0 }
+    }
+
+    pub fn escribir16(&self, d: usize, v: u16) {
+        if d % 2 == 0 && self.cabe(d, 2) {
+            self.0.escribir16(d, v);
+        }
+    }
+
+    pub fn cambiar16(&self, d: usize, quitar: u16, poner: u16) {
+        self.escribir16(d, self.leer16(d) & !quitar | poner);
+    }
+
     pub fn leer_bytes(&self, d: usize, n: usize) -> Vec<u8> {
         let mut v = alloc::vec![0u8; n.min(0x1_0000)];
         if d % 4 == 0 && self.cabe(d, v.len().div_ceil(4) * 4) {
