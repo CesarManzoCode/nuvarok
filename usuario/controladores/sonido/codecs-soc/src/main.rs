@@ -19,7 +19,7 @@ controlador::modulo! {
         Regla::acpi("ESSX8316"), Regla::acpi("ESSX8326"), Regla::acpi("ESSX8336"), Regla::acpi("MX98373"), Regla::acpi("MX98390"), Regla::acpi("TXNW2563"), Regla::acpi("TXNW2781"), Regla::acpi("TIAS2781"), Regla::acpi("10EC1011"), Regla::acpi("10EC1015"), Regla::acpi("10EC5682"), Regla::acpi("10EC5640"), Regla::acpi("INT33CA"), Regla::acpi("10EC5645"), Regla::acpi("10EC5650"), Regla::acpi("10134242"), Regla::acpi("AWDZ8399"), Regla::acpi("1AEC8960"), Regla::acpi("10138960"), Regla::acpi("CSC355C"),
         Regla::acpi("CSC356C"), Regla::acpi("CSC3541"), Regla::acpi("CLSA3541"),
     ],
-    firmware: &["dsm_param.bin", "tas2563RCA1.bin", "tas2781RCA1.bin", "aw88399_acf.bin"],
+    firmware: &["dsm_param.bin", "tas2563RCA1.bin", "tas2781RCA1.bin", "tas2563_coef.bin", "tas2781_coef.bin", "tas2563_cal_0x*.bin", "tas2781_cal_0x*.bin", "aw88399_acf.bin"],
     iniciar: iniciar,
 }
 

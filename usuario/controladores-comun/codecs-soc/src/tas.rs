@@ -1,6 +1,7 @@
 //! Texas Instruments TAS2563 y TAS2781: amplificadores por I²C. Lo que se
 //! escribe al encender y al apagar lo trae un archivo de la placa («RCA»): una
-//! lista de perfiles, cada uno con bloques de escrituras.
+//! lista de perfiles, cada uno con bloques de escrituras. El programa de su DSP
+//! y la calibración del altavoz vienen aparte y son opcionales.
 
 use alloc::format;
 use alloc::string::String;
@@ -13,6 +14,7 @@ use nv::tiempo::Duracion;
 
 use crate::acceso::Acceso;
 use crate::chip::{Chip, DefPunto, Entorno, Escala};
+use crate::tas_dsp::{Calibracion, Programa};
 
 const REINICIO: u32 = 0x01;
 /// Volumen digital del TAS2781: atenuación de 0,5 dB por paso.
@@ -108,14 +110,14 @@ fn perfiles(imagen: &[u8]) -> Result<Vec<Perfil>, Fallo> {
     Ok(salida)
 }
 
-fn registro(libro: u8, pagina: u8, reg: u8) -> u32 {
+pub(crate) fn registro(libro: u8, pagina: u8, reg: u8) -> u32 {
     u32::from(libro) << 16 | u32::from(pagina) << 8 | u32::from(reg)
 }
 
 /// Ejecuta las órdenes de un bloque.
-fn ejecutar(a: &Acceso, b: &Bloque) -> Result<(), Fallo> {
-    let mut d = b.datos.as_slice();
-    for _ in 0..b.ordenes {
+pub(crate) fn ejecutar(a: &Acceso, datos: &[u8], ordenes: u32) -> Result<(), Fallo> {
+    let mut d = datos;
+    for _ in 0..ordenes {
         let tipo = byte(d, 1)?;
         let cuantos = usize::from(u16::from_be_bytes([byte(d, 2)?, byte(d, 3)?]));
         let usado = match tipo {
@@ -169,10 +171,33 @@ impl Tas {
     fn aplicar(a: &Acceso, perfil: &Perfil, tipo: u8) -> Result<(), Fallo> {
         for b in &perfil.bloques {
             if b.tipo == tipo && b.aparato & 0x3f <= 1 {
-                ejecutar(a, b)?;
+                ejecutar(a, &b.datos, b.ordenes)?;
             }
         }
         Ok(())
+    }
+
+    /// El programa del DSP y la calibración, si están. Sin ellos el
+    /// amplificador suena solo con los perfiles.
+    fn dsp(&self, a: &Acceso, e: &mut Entorno) -> Result<(), Fallo> {
+        let base = if self.nuevo { "tas2781" } else { "tas2563" };
+        let nombre = format!("{base}_coef.bin");
+        let programa = match e.firmware.leer(&nombre).and_then(|i| Programa::leer(&i)) {
+            Ok(p) => p,
+            Err(f) => {
+                e.diario.anotar(&format!("{}: sin programa del DSP ({nombre}): {}", self.nombre(), f.texto));
+                return Ok(());
+            }
+        };
+        programa.cargar(a).con(&nombre)?;
+        let nombre = format!("{base}_cal_0x{:02x}.bin", e.indice);
+        match e.firmware.leer(&nombre).and_then(|i| Calibracion::leer(&i)) {
+            Ok(c) => c.aplicar(a, self.nuevo).con(&nombre),
+            Err(f) => {
+                e.diario.anotar(&format!("{}: sin calibración ({nombre}): {}", self.nombre(), f.texto));
+                Ok(())
+            }
+        }
     }
 
     fn en_uso(&self) -> Option<&Perfil> {
@@ -204,7 +229,7 @@ impl Chip for Tas {
         if let Some(p) = self.perfiles.iter().find(|p| p.inicio) {
             Self::aplicar(a, p, ANTES_DE_ENCENDER).con("perfil de inicio")?;
         }
-        Ok(())
+        self.dsp(a, e)
     }
 
     fn configurar(&mut self, _a: &Acceso, _punto: usize, _enlace: &Enlace, _e: &mut Entorno) -> Result<(), Fallo> {
