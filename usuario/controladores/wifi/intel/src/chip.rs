@@ -37,6 +37,22 @@ pub const TID_GESTION: usize = 8;
 
 const SEGUNDO: i64 = 1_000_000_000;
 
+/// Un contexto de canal del firmware. Lo comparten los del servicio que caben uno
+/// en otro (el del punto propio y el de la red a la que se está unido), porque
+/// dos en el mismo canal se turnarían el aire; vale el más ancho.
+#[derive(Clone, Debug, Default)]
+pub struct Radiado {
+    /// Los números del servicio y el canal que pidió cada uno.
+    pub usan: Vec<(u8, Canal)>,
+    pub puesto: Option<Canal>,
+}
+
+impl Radiado {
+    pub fn pedido(&self) -> Option<Canal> {
+        self.usan.iter().map(|(_, c)| *c).max_by_key(|c| c.ancho.mhz())
+    }
+}
+
 /// Una estación que solo existe para el firmware: la de difusión, la de grupo o
 /// la de monitor.
 #[derive(Clone, Copy, Debug)]
@@ -48,6 +64,7 @@ pub struct Interna {
 /// Un enlace de una interfaz, como está en el firmware.
 pub struct EnlacePuesto {
     pub fw: u8,
+    /// El contexto que usa, con el número del servicio.
     pub contexto: Option<u8>,
     pub activo: bool,
     pub datos: Enlace,
@@ -161,7 +178,7 @@ pub struct Chip {
     /// El país que rige en el firmware y quién lo dijo.
     pub pais: [u8; 2],
     pub fuente_pais: u8,
-    pub contextos: [Option<Canal>; CONTEXTOS],
+    pub contextos: [Radiado; CONTEXTOS],
     pub interfaces: Vec<Inter>,
     pub estaciones: Vec<Esta>,
     pub busca: Option<Busca>,
@@ -261,7 +278,12 @@ impl Chip {
 
     pub fn canal_de(&self, i: usize, e: usize) -> Option<Canal> {
         let c = self.interfaces.get(i)?.enlaces.get(e)?.contexto?;
-        self.contextos.get(usize::from(c)).copied().flatten()
+        self.contextos.iter().flat_map(|r| &r.usan).find(|u| u.0 == c).map(|u| u.1)
+    }
+
+    /// Cuál contexto del firmware lleva ese del servicio.
+    pub fn radiado(&self, contexto: u8) -> Option<usize> {
+        self.contextos.iter().position(|r| r.usan.iter().any(|u| u.0 == contexto))
     }
 
     /// El punto de acceso al que está unida una interfaz de estación.
@@ -291,7 +313,7 @@ impl Chip {
     /// Olvida todo lo puesto en el firmware, sin hablarle.
     pub fn olvidar(&mut self) {
         self.corre = false;
-        self.contextos = [None; CONTEXTOS];
+        self.contextos = Default::default();
         self.interfaces.clear();
         self.estaciones.clear();
         self.busca = None;
