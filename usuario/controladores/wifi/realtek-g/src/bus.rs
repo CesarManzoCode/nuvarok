@@ -60,6 +60,10 @@ pub enum Clase {
 
 pub trait Tarjeta: Send {
     fn es_pci(&self) -> bool;
+    /// Si el registro cae dentro de lo que el aparato deja ver.
+    fn alcanza(&self, _r: u16) -> bool {
+        true
+    }
 
     fn leer8(&self, r: u16) -> u8;
     fn leer16(&self, r: u16) -> u16;

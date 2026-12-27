@@ -62,6 +62,8 @@ pub struct Usb {
     lleno: bool,
     libre: bool,
     parado: bool,
+    /// Acuses recogidos al vaciar, que todavía no se entregaron.
+    pendientes: Vec<Acuse>,
     errores_rx: AtomicU64,
     errores_tx: AtomicU64,
 }
@@ -101,6 +103,7 @@ impl Usb {
             lleno: false,
             libre: false,
             parado: true,
+            pendientes: Vec::new(),
             errores_rx: AtomicU64::new(0),
             errores_tx: AtomicU64::new(0),
         })
@@ -393,6 +396,7 @@ impl Tarjeta for Usb {
             let _ = self.aparato.recoger(e.id);
         }
         self.sin_informe.clear();
+        self.pendientes.clear();
         self.lleno = false;
     }
 
@@ -468,6 +472,7 @@ impl Tarjeta for Usb {
     }
 
     fn atender(&mut self, numero: u32, paquete: &Paquete, rx: &mut Vec<Recibida>, acuses: &mut Vec<Acuse>) {
+        acuses.append(&mut self.pendientes);
         match numero {
             AVISO_RX => self.recoger_rx(paquete.datos[0], rx),
             AVISO_TX => self.recoger_tx(paquete.datos[0], acuses),
@@ -480,6 +485,7 @@ impl Tarjeta for Usb {
         if self.parado {
             return;
         }
+        acuses.append(&mut self.pendientes);
         // Un aviso perdido dejaría una lectura o un envío sin recoger.
         for id in self.lecturas.clone() {
             self.recoger_rx(id, rx);
@@ -513,11 +519,12 @@ impl Tarjeta for Usb {
     }
 
     fn en_vuelo(&mut self) -> bool {
-        let mut acuses = Vec::new();
+        let mut acuses = core::mem::take(&mut self.pendientes);
         let envios: Vec<u64> = self.envios.iter().map(|e| e.id).collect();
         for id in envios {
             self.recoger_tx(id, &mut acuses);
         }
+        self.pendientes = acuses;
         !self.envios.is_empty()
     }
 

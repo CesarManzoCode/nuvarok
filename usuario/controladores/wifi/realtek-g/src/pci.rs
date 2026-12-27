@@ -54,6 +54,8 @@ pub struct Pci {
     andando: bool,
     lleno: bool,
     libre: bool,
+    /// Acuses recogidos al vaciar, que todavía no se entregaron.
+    pendientes: Vec<Acuse>,
     errores_rx: u64,
     errores_tx: u64,
 }
@@ -87,6 +89,7 @@ impl Pci {
             andando: false,
             lleno: false,
             libre: false,
+            pendientes: Vec::new(),
             errores_rx: 0,
             errores_tx: 0,
         })
@@ -184,6 +187,10 @@ impl Tarjeta for Pci {
         true
     }
 
+    fn alcanza(&self, registro: u16) -> bool {
+        self.cabe(registro, 1).is_some()
+    }
+
     fn leer8(&self, registro: u16) -> u8 {
         self.cabe(registro, 1).map_or(0xff, |d| self.registros.leer8(d))
     }
@@ -269,6 +276,7 @@ impl Tarjeta for Pci {
         self.escribir16(r::INT_STATUS, 0xffff);
         self.andando = false;
         self.lleno = false;
+        self.pendientes.clear();
     }
 
     fn enviar(&mut self, p: &Pedido, trama: &[u8]) -> Result<(), ErrorTx> {
@@ -339,6 +347,7 @@ impl Tarjeta for Pci {
         if estado != 0 && estado != 0xffff {
             self.escribir16(r::INT_STATUS, estado);
         }
+        acuses.append(&mut self.pendientes);
         self.liberar(acuses);
         self.recoger_rx(rx);
         if let Some(v) = &self.vectores {
@@ -349,6 +358,7 @@ impl Tarjeta for Pci {
     fn revisar(&mut self, rx: &mut Vec<Recibida>, acuses: &mut Vec<Acuse>) {
         // Por si se perdió una interrupción.
         if self.andando {
+            acuses.append(&mut self.pendientes);
             self.liberar(acuses);
             self.recoger_rx(rx);
             if let Some(v) = &self.vectores {
@@ -362,8 +372,9 @@ impl Tarjeta for Pci {
     }
 
     fn en_vuelo(&mut self) -> bool {
-        let mut acuses = Vec::new();
+        let mut acuses = core::mem::take(&mut self.pendientes);
         self.liberar(&mut acuses);
+        self.pendientes = acuses;
         self.ocupadas > 0
     }
 

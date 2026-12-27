@@ -322,7 +322,15 @@ impl Rtl818x {
             t.escribir8(r::RATE_FALLBACK, 0);
             self.m8(r::GP_ENABLE, 1 << 6, 0);
             configurando(t, || self.m8(r::CONFIG3, 0, 1 << 2));
-            t.escribir8(0x1ff, 0x35);
+            // Según cuánto deje ver el BAR, directo o por la página 1.
+            if t.alcanza(0x1ff) {
+                t.escribir8(0x1ff, 0x35);
+            } else {
+                let pagina = t.leer8(r::PGSELECT) & !1;
+                t.escribir8(r::PGSELECT, pagina | 1);
+                t.escribir8(0xff, 0x35);
+                t.escribir8(r::PGSELECT, pagina);
+            }
         }
         t.escribir8(r::TX_DMA_POLLING, (1 << 1) | (1 << 2));
         self.radio.iniciar(self.t.as_ref(), &self.fabrica, &mut self.diario);
