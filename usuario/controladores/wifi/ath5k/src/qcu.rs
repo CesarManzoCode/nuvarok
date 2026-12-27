@@ -382,3 +382,10 @@ impl Chip {
         fin
     }
 }
+
+impl Chip {
+    /// El descriptor en que está trabajando la recepción.
+    pub fn rx_dma_actual(&mut self) -> u32 {
+        self.r.leer(r::RXDP)
+    }
+}
