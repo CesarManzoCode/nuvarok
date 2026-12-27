@@ -370,7 +370,7 @@ impl Radeon {
         let version_del_archivo = carga::version(&nombre, &archivo)?;
         // El codificador de Vega lleva su microcódigo; si falta, se decodifica
         // igual y codificar dice por qué no.
-        let vce = generacion::firmware_codificador(version, self.e.chip.nombre).map(|nombre| {
+        let vce = generacion::firmware_codificador(version, self.e.chip.nombre).map(|nombre| -> R<vce::Motor> {
             let archivo = self.firmware.leer(nombre).map_err(|f| Falla::nueva(format!("video: {f}")))?;
             vce::Motor::nuevo(&self.e.memorias, self.e.motores.as_ref(), nombre, &archivo, corriente)
         });
