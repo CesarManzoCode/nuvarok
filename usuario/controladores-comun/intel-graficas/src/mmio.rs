@@ -31,7 +31,13 @@ pub struct Mmio {
     ack_gt: usize,
     /// Cuántos usan el motor despierto ahora.
     despiertos: Cell<u32>,
+    /// Lo mismo del GT de video, donde lo hay aparte.
+    despiertos_medios: Cell<u32>,
 }
+
+/// Cuánto se corren los registros de los motores en el GT de video de Meteor
+/// Lake en adelante.
+pub const CORRE_MEDIOS: u32 = 0x38_0000;
 
 /// El valor de un registro con máscara: los bits altos dicen cuáles cambian.
 pub const fn con_mascara(bits: u32) -> u32 {
@@ -45,7 +51,7 @@ pub const fn sin_mascara(bits: u32) -> u32 {
 impl Mmio {
     pub fn nuevo(r: Registros, chip: &Chip) -> Mmio {
         let ack_gt = if chip.graficos >= 1270 { FW_GT_ACK_MTL } else { FW_GT_ACK };
-        Mmio { r, ack_gt, despiertos: Cell::new(0) }
+        Mmio { r, ack_gt, despiertos: Cell::new(0), despiertos_medios: Cell::new(0) }
     }
 
     /// Para lo que se maneja con sus propios accesos (GMBUS, AUX). Los de la
@@ -128,6 +134,25 @@ impl Mmio {
         let salida = f();
         self.dormir();
         salida
+    }
+
+    /// Lo mismo que `despertar`, con el GT de video. Va con `dormir_medios`.
+    pub fn despertar_medios(&self) -> Result<(), Fallo> {
+        let antes = self.despiertos_medios.get();
+        if antes == 0 {
+            self.escribir(CORRE_MEDIOS + FW_GT as u32, con_mascara(FW_KERNEL));
+            self.esperar("el GT de video no despertó", CORRE_MEDIOS + FW_GT_ACK_MTL as u32, FW_KERNEL, FW_KERNEL, 50_000)?;
+        }
+        self.despiertos_medios.set(antes.saturating_add(1));
+        Ok(())
+    }
+
+    pub fn dormir_medios(&self) {
+        let antes = self.despiertos_medios.get();
+        if antes == 1 {
+            self.escribir(CORRE_MEDIOS + FW_GT as u32, sin_mascara(FW_KERNEL));
+        }
+        self.despiertos_medios.set(antes.saturating_sub(1));
     }
 
     fn pcode(&self, orden: u32, dato: u32, dato1: u32) -> Result<u32, Fallo> {
