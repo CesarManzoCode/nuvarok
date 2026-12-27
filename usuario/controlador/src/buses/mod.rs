@@ -20,3 +20,4 @@ pub mod spi;
 pub mod usb;
 pub mod virtio;
 pub mod vmbus;
+pub mod xen;

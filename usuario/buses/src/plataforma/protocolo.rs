@@ -87,7 +87,7 @@ macro_rules! enumeracion {
 
 enumeracion!(codigo_clase clase_de Clase:
     Bateria = 1, Fuente = 2, Tapa = 3, Boton = 4, Teclas = 5, BrilloPantalla = 6, LuzTeclado = 7, Luces = 8, Sensor = 9,
-    Ventilador = 10, Zona = 11, Perfil = 12, LimiteCarga = 13, Vigilante = 14, Tpm = 15, Ipmi = 16, Huella = 17, Acelerador = 18,);
+    Ventilador = 10, Zona = 11, Perfil = 12, LimiteCarga = 13, Vigilante = 14, Tpm = 15, Ipmi = 16, Huella = 17, Acelerador = 18, Interruptor = 19,);
 enumeracion!(codigo_estado estado_de EstadoCarga: Desconocido = 0, Cargando = 1, Descargando = 2, Llena = 3, Quieta = 4,);
 enumeracion!(codigo_unidad unidad_de UnidadCarga: MiliVatioHora = 0, MiliAmperioHora = 1,);
 enumeracion!(codigo_magnitud magnitud_de Magnitud:
@@ -260,6 +260,9 @@ pub(crate) fn escribir_lectura(e: &mut Escritor, lectura: &Lectura) {
             e.u8(16).texto(&a.nombre).texto(&a.arquitectura).texto(&a.firmware);
             e.u64(a.memoria_total).u64(a.memoria_libre).u32(a.contextos_maximos).u32(a.colas_por_contexto);
         }
+        Lectura::Interruptor(si) => {
+            e.u8(17).logico(*si);
+        }
     }
 }
 
@@ -357,12 +360,22 @@ pub(crate) fn leer_lectura(l: &mut Lector<'_>) -> Result<Lectura, Fallo> {
             contextos_maximos: l.u32()?,
             colas_por_contexto: l.u32()?,
         }),
+        17 => Lectura::Interruptor(l.logico()?),
         n => return Err(desconocido("lectura", u32::from(n))),
     })
 }
 
 pub(crate) fn escribir_orden(e: &mut Escritor, orden: &Orden) {
     match orden {
+        Orden::Interruptor(si) => {
+            e.u8(12).logico(*si);
+        }
+        Orden::Soltado(en_uso) => {
+            e.u8(13).u32(en_uso.len() as u32);
+            for t in en_uso {
+                e.texto(t);
+            }
+        }
         Orden::Brillo(v) => {
             e.u8(1).u32(*v);
         }
@@ -427,6 +440,12 @@ pub(crate) fn escribir_orden(e: &mut Escritor, orden: &Orden) {
                 OrdenHuella::BorrarTodas => {
                     e.u8(7);
                 }
+                OrdenHuella::Exportar { id } => {
+                    e.u8(8).u32(*id);
+                }
+                OrdenHuella::Importar { nombre, datos } => {
+                    e.u8(9).texto(nombre).bytes(datos);
+                }
             }
         }
         Orden::Acelerador(o) => {
@@ -440,6 +459,14 @@ pub(crate) fn escribir_orden(e: &mut Escritor, orden: &Orden) {
                 }
                 OrdenAcelerador::Reservar { contexto, bytes } => {
                     e.u8(3).u32(contexto).u64(bytes);
+                }
+                OrdenAcelerador::ReservarEn { contexto, bytes, zona } => {
+                    e.u8(9).u32(contexto).u64(bytes).u8(match zona {
+                        ZonaAcelerador::General => 0,
+                        ZonaAcelerador::Baja => 1,
+                        ZonaAcelerador::Alta => 2,
+                        ZonaAcelerador::Programa => 3,
+                    });
                 }
                 OrdenAcelerador::Liberar { contexto, bufer } => {
                     e.u8(4).u32(contexto).u32(bufer);
@@ -455,6 +482,15 @@ pub(crate) fn escribir_orden(e: &mut Escritor, orden: &Orden) {
                 }
                 OrdenAcelerador::Cancelar { contexto, cola } => {
                     e.u8(8).u32(contexto).u32(cola);
+                }
+                OrdenAcelerador::CrearContextoColumnas { columnas } => {
+                    e.u8(10).u32(columnas);
+                }
+                OrdenAcelerador::ConfigurarUnidad { contexto, unidad, configuracion, funcion } => {
+                    e.u8(11).u32(contexto).u32(unidad).u64(configuracion).u8(funcion);
+                }
+                OrdenAcelerador::Ejecutar { contexto, cola, unidad, instrucciones, bytes, argumentos, palabras } => {
+                    e.u8(12).u32(contexto).u32(cola).u32(unidad).u64(instrucciones).u32(bytes).u32(argumentos).u32(palabras);
                 }
             }
         }
@@ -488,6 +524,8 @@ pub(crate) fn leer_orden(l: &mut Lector<'_>) -> Result<Orden, Fallo> {
             5 => OrdenHuella::Cancelar,
             6 => OrdenHuella::Borrar { id: l.u32()? },
             7 => OrdenHuella::BorrarTodas,
+            8 => OrdenHuella::Exportar { id: l.u32()? },
+            9 => OrdenHuella::Importar { nombre: l.texto()?, datos: l.bytes()?.to_vec() },
             n => return Err(desconocido("orden de huella", u32::from(n))),
         }),
         11 => Orden::Acelerador(match l.u8()? {
@@ -505,8 +543,37 @@ pub(crate) fn leer_orden(l: &mut Lector<'_>) -> Result<Orden, Fallo> {
                 largo: l.u64()?,
             },
             8 => OrdenAcelerador::Cancelar { contexto: l.u32()?, cola: l.u32()? },
+            9 => OrdenAcelerador::ReservarEn {
+                contexto: l.u32()?,
+                bytes: l.u64()?,
+                zona: match l.u8()? {
+                    0 => ZonaAcelerador::General,
+                    1 => ZonaAcelerador::Baja,
+                    2 => ZonaAcelerador::Alta,
+                    3 => ZonaAcelerador::Programa,
+                    n => return Err(desconocido("zona de memoria", u32::from(n))),
+                },
+            },
+            10 => OrdenAcelerador::CrearContextoColumnas { columnas: l.u32()? },
+            11 => OrdenAcelerador::ConfigurarUnidad {
+                contexto: l.u32()?,
+                unidad: l.u32()?,
+                configuracion: l.u64()?,
+                funcion: l.u8()?,
+            },
+            12 => OrdenAcelerador::Ejecutar {
+                contexto: l.u32()?,
+                cola: l.u32()?,
+                unidad: l.u32()?,
+                instrucciones: l.u64()?,
+                bytes: l.u32()?,
+                argumentos: l.u32()?,
+                palabras: l.u32()?,
+            },
             n => return Err(desconocido("orden del acelerador", u32::from(n))),
         }),
+        12 => Orden::Interruptor(l.logico()?),
+        13 => Orden::Soltado(leer_textos(l)?),
         n => return Err(desconocido("orden", u32::from(n))),
     })
 }
@@ -649,6 +716,14 @@ fn escribir_novedad(e: &mut Escritor, n: &Novedad) {
         Novedad::Fallo(t) => {
             e.u8(11).texto(t);
         }
+        Novedad::PideSoltar(que) => {
+            let (cual, integrada) = match que {
+                Soltar::Base => (0, false),
+                Soltar::Grafica { integrada } => (1, *integrada),
+                Soltar::Imagen { integrada } => (2, *integrada),
+            };
+            e.u8(12).u8(cual).logico(integrada);
+        }
     }
 }
 
@@ -712,6 +787,15 @@ fn leer_novedad(l: &mut Lector<'_>) -> Result<Novedad, Fallo> {
             Novedad::Acelerador(SucesoAcelerador { contexto, cola, secuencia, error: fallo.then_some(texto) })
         }
         11 => Novedad::Fallo(l.texto()?),
+        12 => {
+            let (cual, integrada) = (l.u8()?, l.logico()?);
+            Novedad::PideSoltar(match cual {
+                0 => Soltar::Base,
+                1 => Soltar::Grafica { integrada },
+                2 => Soltar::Imagen { integrada },
+                n => return Err(desconocido("cosa que soltar", u32::from(n))),
+            })
+        }
         n => return Err(desconocido("novedad", u32::from(n))),
     })
 }

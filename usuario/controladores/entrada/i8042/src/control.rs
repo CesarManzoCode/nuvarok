@@ -368,6 +368,10 @@ impl Control {
 pub struct DeAparato<'a> {
     pub control: &'a mut Control,
     pub origen: Origen,
+    /// Los del nodo ACPI del puntero.
+    pub identificadores: &'a [String],
+    /// El nombre del equipo, si se conoce.
+    pub equipo: Option<String>,
 }
 
 impl Puerto for DeAparato<'_> {
@@ -380,5 +384,18 @@ impl Puerto for DeAparato<'_> {
             *r = self.control.esperar(self.origen, RESPUESTA_US)?;
         }
         Ok(())
+    }
+
+    fn crudo(&mut self, byte: u8) -> Result<u8, Fallo> {
+        self.control.al_aparato(self.origen, byte)?;
+        self.control.esperar(self.origen, RESPUESTA_US)
+    }
+
+    fn equipo(&self) -> Option<String> {
+        self.equipo.clone()
+    }
+
+    fn identificadores(&self) -> Vec<String> {
+        self.identificadores.to_vec()
     }
 }

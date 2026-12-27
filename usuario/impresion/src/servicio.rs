@@ -24,14 +24,18 @@ use nv::sinc::Mutex;
 use nv::{Canal, Error, Puerto, eprintln};
 use red::cliente::Cliente as Red;
 
+use crate::autenticar::Credencial;
 use crate::buscar;
 use crate::documento::Documento;
-use crate::equipos::{Camino, Equipos, Lector, puerta_de_red, puerta_de_usb};
+use crate::equipos::{Camino, Equipos, Escaner, Lector, puerta_de_red, puerta_de_usb};
 use crate::escaner::{self, Ajustes, Fuente, Modo, escl, sane, wsd};
-use crate::flujo::{hexadecimal, huella_de};
+use crate::consulta;
+use crate::flujo::{Flujo, TcpFlujo, hexadecimal, huella_de};
+use crate::guardado::{Almacen, Guardado, TrabajoGuardado};
 use crate::ipp;
-use crate::local::Enlace;
+use crate::local::{self, Enlace};
 use crate::lpd;
+use crate::paralelo;
 use crate::protocolo::{MAX_CUERPO, armar, numero, operacion, partir};
 use crate::trabajos::{self, Cola, Encargo, Formato, Situacion};
 
@@ -57,6 +61,7 @@ quitar <nombre>
 predeterminada [nombre]
 ajustar <nombre> [papel=] [color=si|no] [duplex=no|largo|corto] [calidad=borrador|normal|alta]
         [copias=] [lenguaje=auto|pwg|urf|pdf|ps2|ps3|pclxl|pcl5c|pcl5e|escp|escpos|zpl|epl] [huella=<sha256>|no]
+        [usuario=] [clave=…]    (clave= va al final; vacíos, se quitan)
 estado [nombre]                 de un equipo o del servicio
 imprimir <impresora|-> [formato=auto|texto|crudo|pixeles|<tipo MIME>] [las opciones de ajustar]
          [ancho= alto= ppp= pixel=gris|rgb] [titulo=…]
@@ -107,6 +112,10 @@ struct Estado {
 struct Compartido {
     estado: Mutex<Estado>,
     red: Option<Arc<Red>>,
+    /// Dónde se guarda lo que se recuerda, cuando ya se sabe.
+    almacen: Mutex<Option<Arc<Almacen>>>,
+    /// Se toma mientras se escribe el estado, para que no se pisen dos escrituras.
+    escribiendo: Mutex<()>,
 }
 
 /// A quién contestarle desde otro hilo.
@@ -147,6 +156,187 @@ fn en_hilo(nombre: &str, f: impl FnOnce() + Send + 'static) -> Result<(), String
     .map_err(|e| format!("no se pudo crear un hilo: {} ({:?})", e.nombre(), e))
 }
 
+// --- Lo que se recuerda --------------------------------------------------------------------
+
+/// Escribe los equipos, lo ajustado y la cola. No se llama con el estado tomado.
+fn guardar(c: &Compartido) {
+    let Some(almacen) = c.almacen.tomar().clone() else { return };
+    let _orden = c.escribiendo.tomar();
+    let guardado = {
+        let e = c.estado.tomar();
+        Guardado {
+            recuerdos: e.equipos.recuerdos.clone(),
+            predeterminada: e.equipos.predeterminada.clone(),
+            siguiente: e.cola.siguiente(),
+            trabajos: e
+                .cola
+                .trabajos
+                .iter()
+                .filter(|t| t.guardado && !t.situacion.acabado())
+                .map(|t| TrabajoGuardado {
+                    id: t.id,
+                    impresora: t.impresora.clone(),
+                    titulo: t.titulo.clone(),
+                    formato: t.formato.clone(),
+                    opciones: t.opciones,
+                })
+                .collect(),
+        }
+    };
+    if let Err(m) = almacen.escribir(&guardado) {
+        eprintln!("impresion: no se pudo guardar: {}", m);
+    }
+}
+
+/// Borra los documentos de los trabajos que ya acabaron y guarda.
+fn limpiar_guardados(c: &Compartido) {
+    let acabados: Vec<u32> = {
+        let mut e = c.estado.tomar();
+        e.cola
+            .trabajos
+            .iter_mut()
+            .filter(|t| t.guardado && t.situacion.acabado())
+            .map(|t| {
+                t.guardado = false;
+                t.id
+            })
+            .collect()
+    };
+    if acabados.is_empty() {
+        return;
+    }
+    let Some(almacen) = c.almacen.tomar().clone() else { return };
+    guardar(c);
+    for id in acabados {
+        if let Err(m) = almacen.borrar_trabajo(id) {
+            eprintln!("impresion: {}", m);
+        }
+    }
+}
+
+/// Lleva al almacén el documento de un trabajo que espera.
+fn guardar_trabajo(c: &Compartido, id: u32, documento: Documento) {
+    let Some(almacen) = c.almacen.tomar().clone() else { return };
+    if let Err(m) = almacen.escribir_trabajo(id, &documento) {
+        eprintln!("impresion: el trabajo {} no sobrevivirá a un apagado: {}", id, m);
+        return;
+    }
+    let pendiente = {
+        let mut e = c.estado.tomar();
+        match e.cola.trabajo(id) {
+            Ok(t) if !t.situacion.acabado() => {
+                t.guardado = true;
+                let impresora = t.impresora.clone();
+                // Su impresora debe llamarse igual en el próximo arranque.
+                e.equipos.anotar(&impresora);
+                true
+            }
+            _ => false,
+        }
+    };
+    if pendiente {
+        guardar(c);
+    } else if let Err(m) = almacen.borrar_trabajo(id) {
+        eprintln!("impresion: {}", m);
+    }
+}
+
+/// Abre el almacén y recupera lo que había.
+fn vigilar_paralelos(c: &Arc<Compartido>, buses: Canal) {
+    let puesto = |puerto: paralelo::Puerto, hallada: paralelo::Hallada| {
+        c.estado.tomar().equipos.agregar_paralelo(puerto, hallada);
+    };
+    let quitado = |nombre: &str| {
+        let mut e = c.estado.tomar();
+        let e = &mut *e;
+        e.equipos.quitar_paralelo(nombre);
+        let equipos = &e.equipos;
+        e.cola.huerfanos(|n| equipos.impresoras.iter().any(|i| i.nombre == n));
+    };
+    if let Err(m) = paralelo::vigilar(buses, puesto, quitado) {
+        eprintln!("impresion: {}", m);
+    }
+}
+
+fn recuperar(c: &Arc<Compartido>, archivos: Canal) {
+    let (almacen, mut guardado) = match Almacen::abrir(archivos::Cliente::nuevo(archivos)) {
+        Ok(x) => x,
+        Err(m) => return eprintln!("impresion: no se recordará nada: {}", m),
+    };
+    let trabajos = core::mem::take(&mut guardado.trabajos);
+    let cambios = {
+        let mut e = c.estado.tomar();
+        e.cola.seguir_desde(guardado.siguiente);
+        let cambios = e.equipos.restaurar(core::mem::take(&mut guardado.recuerdos), guardado.predeterminada.take());
+        for t in &mut e.cola.trabajos {
+            if let Some((_, nuevo)) = cambios.iter().find(|(viejo, _)| *viejo == t.impresora) {
+                t.impresora = nuevo.clone();
+            }
+        }
+        cambios
+    };
+    for (viejo, nuevo) in cambios {
+        nv::println!("impresion: «{}» vuelve a llamarse «{}»", viejo, nuevo);
+    }
+    let almacen = Arc::new(almacen);
+    for g in trabajos {
+        let (antes, impresora) = (g.id, g.impresora.clone());
+        match almacen.leer_trabajo(antes) {
+            Ok(documento) => {
+                let puesto = c.estado.tomar().cola.recuperar(g, documento.clone());
+                match puesto {
+                    Ok(id) => {
+                        // Con otro número, otro archivo.
+                        if id != antes {
+                            if let Err(m) = almacen.escribir_trabajo(id, &documento) {
+                                eprintln!("impresion: {}", m);
+                            }
+                            let _ = almacen.borrar_trabajo(antes);
+                        }
+                        if let Ok(t) = c.estado.tomar().cola.trabajo(id) {
+                            t.guardado = true;
+                        }
+                        nv::println!("impresion: el trabajo {} sigue esperando a «{}»", id, impresora);
+                    }
+                    Err(m) => eprintln!("impresion: no se pudo recuperar el trabajo {}: {}", antes, m),
+                }
+            }
+            Err(m) => eprintln!("impresion: se perdió el trabajo {} de «{}»: {}", antes, impresora, m),
+        }
+    }
+    *c.almacen.tomar() = Some(almacen);
+    guardar(c);
+    despachar(c);
+}
+
+/// Pone a imprimir lo que espera a una impresora que ya está.
+fn despachar(c: &Arc<Compartido>) {
+    let mut e = c.estado.tomar();
+    let e = &mut *e;
+    let pendientes: Vec<String> = e
+        .cola
+        .trabajos
+        .iter()
+        .filter(|t| t.situacion == Situacion::EnCola && e.equipos.impresoras.iter().any(|i| i.nombre == t.impresora))
+        .map(|t| t.impresora.clone())
+        .collect();
+    for nombre in pendientes {
+        if let Err(m) = atender(c, e, &nombre) {
+            eprintln!("impresion: {}", m);
+        }
+    }
+}
+
+/// Un hilo para la cola de `impresora`, si no lo tiene.
+fn atender(c: &Arc<Compartido>, e: &mut Estado, impresora: &str) -> Result<(), String> {
+    if e.cola.atendidas.iter().any(|n| n == impresora) {
+        return Ok(());
+    }
+    e.cola.atendidas.push(String::from(impresora));
+    let (c, nombre) = (c.clone(), String::from(impresora));
+    en_hilo("imprimir", move || atender_cola(c, nombre)).inspect_err(|_| e.cola.atendidas.retain(|n| n != impresora))
+}
+
 // --- Trabajo en hilos ----------------------------------------------------------------------
 
 fn atender_cola(c: Arc<Compartido>, nombre: String) {
@@ -165,14 +355,22 @@ fn atender_cola(c: Arc<Compartido>, nombre: String) {
                 titulo: t.titulo.clone(),
                 formato: t.formato.clone(),
                 opciones: t.opciones,
-                documento: core::mem::take(&mut t.documento),
+                documento: t.documento.clone(),
                 cancelado: t.cancelado.clone(),
             };
             (t.id, impresora, encargo)
         };
         let mut avisar = |m: &str| {
             if let Ok(t) = c.estado.tomar().cola.trabajo(id) {
-                t.mensaje = String::from(m);
+                match m.strip_prefix("aviso: ") {
+                    Some(a) => {
+                        eprintln!("impresion: el trabajo {}: {}", id, a);
+                        if t.avisos.len() < 16 && !t.avisos.iter().any(|x| x == a) {
+                            t.avisos.push(String::from(a));
+                        }
+                    }
+                    None => t.mensaje = String::from(m),
+                }
             }
         };
         let resultado = trabajos::imprimir(&impresora, c.red.clone(), &encargo, &mut avisar);
@@ -182,19 +380,20 @@ fn atender_cola(c: Arc<Compartido>, nombre: String) {
         {
             eprintln!("impresion: el trabajo {} en «{}» falló: {}", id, nombre, m);
         }
-        let mut e = c.estado.tomar();
-        if let Ok(t) = e.cola.trabajo(id) {
+        if let Ok(t) = c.estado.tomar().cola.trabajo(id) {
             t.mensaje = String::new();
+            t.documento = Documento::default();
             t.situacion = match resultado {
                 Ok(()) => Situacion::Terminado,
                 Err(_) if cancelado => Situacion::Cancelado,
                 Err(m) => Situacion::Fallado(m),
             };
         }
+        limpiar_guardados(&c);
     }
 }
 
-fn buscar_en_la_red(c: &Compartido) -> Result<String, String> {
+fn buscar_en_la_red(c: &Arc<Compartido>) -> Result<String, String> {
     let red = c.red.as_deref().ok_or_else(|| String::from("el servicio no tiene conexión con la red"))?;
     {
         let mut e = c.estado.tomar();
@@ -204,11 +403,15 @@ fn buscar_en_la_red(c: &Compartido) -> Result<String, String> {
         e.buscando = true;
     }
     let (hallados, notas) = buscar::buscar(red);
-    // Los servidores SANE agregados a mano no se anuncian.
     let cuantos = hallados.len();
-    let mut e = c.estado.tomar();
-    e.buscando = false;
-    e.equipos.poner_hallados(hallados);
+    {
+        let mut e = c.estado.tomar();
+        e.buscando = false;
+        e.equipos.poner_hallados(hallados);
+    }
+    // Lo que esperaba a una impresora de la red.
+    despachar(c);
+    let e = c.estado.tomar();
     let mut texto = format!("{} servicios hallados\n", cuantos);
     for n in notas {
         texto.push_str(&n);
@@ -251,11 +454,16 @@ fn listar_escaneres(e: &Estado) -> String {
 }
 
 fn estado_de_impresora(c: &Compartido, nombre: &str) -> Result<String, String> {
-    let i = c.estado.tomar().equipos.impresora(nombre)?.clone();
+    let (i, ocupada) = {
+        let e = c.estado.tomar();
+        let i = e.equipos.impresora(nombre)?.clone();
+        let ocupada = e.cola.atendidas.contains(&i.nombre);
+        (i, ocupada)
+    };
     let mut s = format!("impresora={} camino={}\n", i.nombre, i.camino.texto());
     match &i.camino {
-        Camino::Ipp(uri) => s.push_str(&ipp::consultar(&puerta_de_red(c.red.clone(), uri, i.huella))?.texto),
-        Camino::Usb { http, .. } if !http.is_empty() => s.push_str(&ipp::consultar(&puerta_de_usb(http, "/ipp/print"))?.texto),
+        Camino::Ipp(uri) => s.push_str(&ipp::consultar(&puerta_de_red(c.red.clone(), uri, i.huella, i.clave.clone()))?.texto),
+        Camino::Usb { http, .. } if !http.is_empty() => s.push_str(&ipp::consultar(&puerta_de_usb(http, "/ipp/print", i.clave.clone()))?.texto),
         Camino::Usb { crudo, .. } => {
             let enlace = crudo.as_ref().ok_or_else(|| String::from("la impresora se desconectó"))?;
             s.push_str(&enlace.describir());
@@ -271,14 +479,52 @@ fn estado_de_impresora(c: &Compartido, nombre: &str) -> Result<String, String> {
             }
             let l: Vec<&str> = i.lenguajes.iter().map(|l| l.nombre()).collect();
             s.push_str(&format!("lenguajes: {}\n", l.join(" ")));
+            if enlace.informacion.bidireccional {
+                s.push_str(&por_su_lenguaje(&i.lenguajes, &enlace.informacion.lenguajes, ocupada, || {
+                    Ok(local::Charla::nueva(enlace))
+                }));
+            }
         }
         Camino::Lpd(uri) => {
             let red = c.red.as_deref().ok_or_else(|| String::from("el servicio no tiene conexión con la red"))?;
             s.push_str(&lpd::estado(red, uri)?);
         }
-        Camino::Tubo(_) => s.push_str("el puerto 9100 no informa del estado de la impresora\n"),
+        Camino::Paralelo(puerto) => {
+            if ocupada {
+                s.push_str("hay un trabajo imprimiendo: no se le pregunta para no estropearlo\n");
+            } else {
+                let abierto = puerto.abrir()?;
+                s.push_str(&paralelo::Puerto::describir(&abierto));
+                let l: Vec<&str> = i.lenguajes.iter().map(|l| l.nombre()).collect();
+                s.push_str(&format!("lenguajes: {}\n", l.join(" ")));
+                s.push_str(&por_su_lenguaje(&i.lenguajes, &[], false, || Ok(abierto)));
+            }
+        }
+        Camino::Tubo(uri) => {
+            let red = c.red.as_deref().ok_or_else(|| String::from("el servicio no tiene conexión con la red"))?;
+            s.push_str(&por_su_lenguaje(&i.lenguajes, &[], ocupada, || TcpFlujo::conectar(red, &uri.equipo, uri.puerto)));
+        }
     }
     Ok(s)
+}
+
+/// El estado preguntado en el lenguaje de la impresora, o por qué no se puede.
+fn por_su_lenguaje<F: Flujo>(
+    lenguajes: &[Lenguaje],
+    dichos: &[String],
+    ocupada: bool,
+    abrir: impl FnOnce() -> Result<F, String>,
+) -> String {
+    let Some(p) = consulta::protocolo(lenguajes, dichos) else {
+        return String::from("su lenguaje no tiene forma de preguntar el estado\n");
+    };
+    if ocupada {
+        return String::from("hay un trabajo imprimiendo: no se le pregunta para no estropearlo\n");
+    }
+    match abrir().and_then(|mut f| consulta::preguntar(&mut f, p)) {
+        Ok(t) => t,
+        Err(e) => format!("al preguntarle el estado: {}\n", e),
+    }
 }
 
 fn estado_de_escaner(c: &Compartido, nombre: &str) -> Result<String, String> {
@@ -290,19 +536,20 @@ fn estado_de_escaner(c: &Compartido, nombre: &str) -> Result<String, String> {
     };
     let mut s = format!("escáner={}\n", x.nombre);
     s.push_str(&match &x.lector {
-        Lector::Escl(u) => http(puerta_de_red(c.red.clone(), u, x.huella))?,
-        Lector::EsclUsb(canales) => http(puerta_de_usb(canales, "/eSCL"))?,
+        Lector::Escl(u) => http(puerta_de_red(c.red.clone(), u, x.huella, x.clave.clone()))?,
+        Lector::EsclUsb(canales) => http(puerta_de_usb(canales, "/eSCL", x.clave.clone()))?,
         Lector::Wsd(u) => {
-            let puerta = puerta_de_red(c.red.clone(), u, x.huella);
+            let puerta = puerta_de_red(c.red.clone(), u, x.huella, x.clave.clone());
             let k = wsd::capacidades(&puerta)?;
             format!("{}{}", wsd::estado(&puerta)?, escaner::describir_entradas(&k.entradas, 1000))
         }
-        Lector::Sane(u) => sane::describir(red()?, u)?,
+        Lector::Sane(u) => sane::describir(red()?, u, x.clave.as_ref())?,
     });
     Ok(s)
 }
 
-fn escanear(c: &Compartido, id: u32, lector: Lector, huella: Option<[u8; 32]>, ajustes: Ajustes, cancelado: &AtomicBool) {
+fn escanear(c: &Compartido, id: u32, escaner: Escaner, ajustes: Ajustes, cancelado: &AtomicBool) {
+    let Escaner { lector, huella, clave, .. } = escaner;
     let mut entregar = |tipo: &str, datos: Documento| -> Result<(), String> {
         let mut e = c.estado.tomar();
         let guardado: usize = e.escaneos.iter().flat_map(|x| &x.paginas).map(|p| p.datos.largo()).sum();
@@ -314,11 +561,11 @@ fn escanear(c: &Compartido, id: u32, lector: Lector, huella: Option<[u8; 32]>, a
         Ok(())
     };
     let resultado = match &lector {
-        Lector::Escl(u) => escl::escanear(&puerta_de_red(c.red.clone(), u, huella), &ajustes, cancelado, &mut entregar),
-        Lector::EsclUsb(canales) => escl::escanear(&puerta_de_usb(canales, "/eSCL"), &ajustes, cancelado, &mut entregar),
-        Lector::Wsd(u) => wsd::escanear(&puerta_de_red(c.red.clone(), u, huella), &ajustes, cancelado, &mut entregar),
+        Lector::Escl(u) => escl::escanear(&puerta_de_red(c.red.clone(), u, huella, clave), &ajustes, cancelado, &mut entregar),
+        Lector::EsclUsb(canales) => escl::escanear(&puerta_de_usb(canales, "/eSCL", clave), &ajustes, cancelado, &mut entregar),
+        Lector::Wsd(u) => wsd::escanear(&puerta_de_red(c.red.clone(), u, huella, clave), &ajustes, cancelado, &mut entregar),
         Lector::Sane(u) => match c.red.as_deref() {
-            Some(red) => sane::escanear(red, u, &ajustes, cancelado, &mut entregar),
+            Some(red) => sane::escanear(red, u, clave.as_ref(), &ajustes, cancelado, &mut entregar),
             None => Err(String::from("el servicio no tiene conexión con la red")),
         },
     };
@@ -334,7 +581,7 @@ fn escanear(c: &Compartido, id: u32, lector: Lector, huella: Option<[u8; 32]>, a
 
 /// Mira si el aparato USB de unos canales HTTP también escanea.
 fn probar_escaner_usb(c: &Compartido, aparato: &str, canales: Vec<Arc<Enlace>>) {
-    match escl::capacidades(&puerta_de_usb(&canales, "/eSCL")) {
+    match escl::capacidades(&puerta_de_usb(&canales, "/eSCL", None)) {
         Ok(k) => c.estado.tomar().equipos.poner_escaner_usb(aparato, &k.modelo, canales),
         // Lo normal en una impresora sin escáner: queda en el diario.
         Err(e) => nv::println!("impresion: {} no ofrece escáner eSCL: {}", aparato, e),
@@ -343,13 +590,19 @@ fn probar_escaner_usb(c: &Compartido, aparato: &str, canales: Vec<Arc<Enlace>>) 
 
 // --- Órdenes -------------------------------------------------------------------------------
 
-/// Las parejas `clave=valor` y las palabras sueltas; `titulo=` se lleva el resto.
+/// Las parejas `clave=valor` y las palabras sueltas; `titulo=` y `clave=` se llevan
+/// el resto.
 fn argumentos(resto: &str) -> (Vec<&str>, Vec<(&str, &str)>) {
     let (mut sueltas, mut pares) = (Vec::new(), Vec::new());
     let mut texto = resto.trim_start();
     while !texto.is_empty() {
         if let Some(t) = texto.strip_prefix("titulo=") {
             pares.push(("titulo", t.trim_end()));
+            break;
+        }
+        // Una clave puede llevar espacios: va al final.
+        if let Some(t) = texto.strip_prefix("clave=") {
+            pares.push(("clave", t));
             break;
         }
         let fin = texto.find(char::is_whitespace).unwrap_or(texto.len());
@@ -410,17 +663,33 @@ fn ajustar(e: &mut Estado, resto: &str) -> Result<String, String> {
             huella_de(v).map(Some).ok_or_else(|| String::from("la huella son 64 cifras hexadecimales (o «no»)"))
         }
     };
+    let credencial = |actual: &mut Option<Credencial>, k: &str, v: &str| {
+        let mut c = actual.clone().unwrap_or_default();
+        if k == "usuario" {
+            c.usuario = String::from(v);
+        } else {
+            c.clave = String::from(v);
+        }
+        *actual = Some(c).filter(|c| !c.usuario.is_empty() || !c.clave.is_empty());
+    };
     if let Some(x) = e.equipos.escaneres.iter_mut().find(|x| x.nombre == nombre) {
+        let mut nuevo = x.clone();
         for (k, v) in pares {
             match k {
-                "huella" => x.huella = huella(v)?,
+                "huella" => nuevo.huella = huella(v)?,
+                "usuario" | "clave" => credencial(&mut nuevo.clave, k, v),
                 _ => return Err(format!("un escáner no tiene la opción «{}»", k)),
             }
         }
-        return Ok(match x.huella {
-            Some(h) => format!("{}: huella={}", nombre, hexadecimal(&h)),
-            None => format!("{}: sin huella fijada", nombre),
-        });
+        let texto = format!(
+            "{}: huella={} usuario={}",
+            nombre,
+            nuevo.huella.map_or_else(|| String::from("no"), |h| hexadecimal(&h)),
+            nuevo.clave.as_ref().map_or("", |c| c.usuario.as_str())
+        );
+        *x = nuevo;
+        e.equipos.anotar(nombre);
+        return Ok(texto);
     }
     let i = e.equipos.impresoras.iter_mut().find(|i| i.nombre == nombre).ok_or_else(|| format!("no hay ningún equipo «{}»", nombre))?;
     // Se aplica todo o nada.
@@ -428,6 +697,7 @@ fn ajustar(e: &mut Estado, resto: &str) -> Result<String, String> {
     for (k, v) in pares {
         match k {
             "huella" => nueva.huella = huella(v)?,
+            "usuario" | "clave" => credencial(&mut nueva.clave, k, v),
             "lenguaje" => {
                 nueva.lenguaje = match v {
                     "auto" => None,
@@ -443,14 +713,16 @@ fn ajustar(e: &mut Estado, resto: &str) -> Result<String, String> {
     }
     *i = nueva;
     let o = i.defecto;
-    Ok(format!(
+    let texto = format!(
         "{}: papel={} color={} copias={} lenguaje={}",
         nombre,
         o.papel.nombre(),
         if o.color { "si" } else { "no" },
         o.copias(),
         i.lenguaje.map_or("auto", Lenguaje::nombre)
-    ))
+    );
+    e.equipos.anotar(nombre);
+    Ok(texto)
 }
 
 fn abrir_trabajo(e: &mut Estado, resto: &str, de: u64) -> Result<String, String> {
@@ -530,12 +802,12 @@ fn empezar_escaneo(c: &Arc<Compartido>, resto: &str) -> Result<String, String> {
     let (sueltas, pares) = argumentos(resto);
     let nombre = *sueltas.first().ok_or_else(|| String::from("escanear <escáner|-> opciones…"))?;
     let ajustes = ajustes_de_escaneo(&pares, &sueltas[1..])?;
-    let (id, lector, huella, cancelado) = {
+    let (id, escaner, cancelado) = {
         let mut e = c.estado.tomar();
         let x = e.equipos.escaner(nombre)?;
-        let (escaner, lector, huella) = (x.nombre.clone(), x.lector.clone(), x.huella);
-        if e.escaneos.iter().any(|s| s.escaner == escaner && s.resultado.is_none()) {
-            return Err(format!("«{}» ya está escaneando", escaner));
+        let escaner = x.clone();
+        if e.escaneos.iter().any(|s| s.escaner == escaner.nombre && s.resultado.is_none()) {
+            return Err(format!("«{}» ya está escaneando", escaner.nombre));
         }
         // Los acabados más viejos dejan sitio.
         while e.escaneos.len() >= ESCANEOS {
@@ -547,11 +819,12 @@ fn empezar_escaneo(c: &Arc<Compartido>, resto: &str) -> Result<String, String> {
         e.ultimo_escaneo = e.ultimo_escaneo.wrapping_add(1).max(1);
         let id = e.ultimo_escaneo;
         let cancelado = Arc::new(AtomicBool::new(false));
-        e.escaneos.push(Escaneo { id, escaner, resultado: None, paginas: Vec::new(), cancelado: cancelado.clone() });
-        (id, lector, huella, cancelado)
+        let nombre = escaner.nombre.clone();
+        e.escaneos.push(Escaneo { id, escaner: nombre, resultado: None, paginas: Vec::new(), cancelado: cancelado.clone() });
+        (id, escaner, cancelado)
     };
     let compartido = c.clone();
-    if let Err(m) = en_hilo("escaneo", move || escanear(&compartido, id, lector, huella, ajustes, &cancelado)) {
+    if let Err(m) = en_hilo("escaneo", move || escanear(&compartido, id, escaner, ajustes, &cancelado)) {
         c.estado.tomar().escaneos.retain(|s| s.id != id);
         return Err(m);
     }
@@ -576,6 +849,11 @@ struct Servicio {
     gestor: Gestor<Impresion>,
     enlaces: Vec<Arc<Enlace>>,
     conexiones: Vec<(u64, Canal)>,
+    /// La conexión con que arrancó y las que se abrieron desde ella: solo esas dan
+    /// el almacén.
+    duenas: Vec<u64>,
+    con_almacen: bool,
+    con_buses: bool,
     siguiente: u64,
     compartido: Arc<Compartido>,
 }
@@ -615,12 +893,29 @@ pub fn servir(canal: Canal, administrador: Option<Canal>, catalogo: Option<Arc<C
         })
         .inspect_err(|e| eprintln!("impresion: sin los eventos de energía: {} ({:?})", e.nombre(), e))
         .ok();
-    let compartido = Arc::new(Compartido { estado: Mutex::new(Estado::default()), red: red.map(|c| Arc::new(Red::nuevo(c))) });
-    let mut s = Servicio { puerto, energia, gestor, enlaces: Vec::new(), conexiones: Vec::new(), siguiente: CONEXIONES, compartido };
+    let compartido = Arc::new(Compartido {
+        estado: Mutex::new(Estado::default()),
+        red: red.map(|c| Arc::new(Red::nuevo(c))),
+        almacen: Mutex::new(None),
+        escribiendo: Mutex::new(()),
+    });
+    let mut s = Servicio {
+        puerto,
+        energia,
+        gestor,
+        enlaces: Vec::new(),
+        conexiones: Vec::new(),
+        duenas: Vec::new(),
+        con_almacen: false,
+        con_buses: false,
+        siguiente: CONEXIONES,
+        compartido,
+    };
     if let Err(e) = s.conectar(canal) {
         eprintln!("impresion: no se pudo observar su canal: {} ({:?})", e.nombre(), e);
         return -(e as i64);
     }
+    s.duenas.push(CONEXIONES);
     let cambios = s.gestor.descubrir();
     s.aplicar(cambios);
     if s.compartido.red.is_some() {
@@ -714,6 +1009,7 @@ impl Servicio {
         match puesta {
             Ok((nombre, canales)) => {
                 nv::println!("impresion: {} {} conectada como «{}»", info.fabricante, info.modelo, nombre);
+                despachar(&self.compartido);
                 if let Some(canales) = canales {
                     let c = self.compartido.clone();
                     if let Err(m) = en_hilo("escaner-usb", move || probar_escaner_usb(&c, &info.aparato, canales)) {
@@ -731,11 +1027,16 @@ impl Servicio {
         let enlace = self.enlaces.remove(k);
         // Soltarlo devuelve el aparato.
         drop(enlace.soltar());
-        let mut e = self.compartido.estado.tomar();
-        let e = &mut *e;
-        e.equipos.quitar_usb(id);
-        let equipos = &e.equipos;
-        e.cola.huerfanos(|n| equipos.impresoras.iter().any(|i| i.nombre == n));
+        {
+            let mut e = self.compartido.estado.tomar();
+            let e = &mut *e;
+            // Solo se dan por perdidos los trabajos de las que había.
+            let antes: Vec<String> = e.equipos.impresoras.iter().map(|i| i.nombre.clone()).collect();
+            e.equipos.quitar_usb(id);
+            let equipos = &e.equipos;
+            e.cola.huerfanos(|n| !antes.iter().any(|a| a == n) || equipos.impresoras.iter().any(|i| i.nombre == n));
+        }
+        limpiar_guardados(&self.compartido);
     }
 
     fn retirar(&mut self, id: u32) {
@@ -797,6 +1098,7 @@ impl Servicio {
     fn cerrar_conexion(&mut self, clave: u64) {
         let _ = self.puerto.cancelar_espera(clave);
         self.conexiones.retain(|(c, _)| *c != clave);
+        self.duenas.retain(|c| *c != clave);
         self.compartido.estado.tomar().cola.abandonar(clave);
     }
 
@@ -818,11 +1120,36 @@ impl Servicio {
             let id = p.id;
             let resultado: Option<Vec<u8>> = match partir(&p.datos) {
                 Some((operacion::CONECTAR, _)) => Some(respuesta(match p.manijas.pop() {
-                    Some(m) if m.tipo == Some(TipoObjeto::Canal) => self
-                        .conectar(Canal::desde_manija(m.manija))
-                        .map(|()| String::new())
-                        .map_err(|e| format!("no se pudo abrir otra conexión: {}", e.nombre())),
+                    Some(m) if m.tipo == Some(TipoObjeto::Canal) => {
+                        let nueva = self.siguiente;
+                        let hecha = self.conectar(Canal::desde_manija(m.manija));
+                        // La que une quien arrancó el servicio también manda.
+                        if hecha.is_ok() && clave == CONEXIONES {
+                            self.duenas.push(nueva);
+                        }
+                        hecha.map(|()| String::new()).map_err(|e| format!("no se pudo abrir otra conexión: {}", e.nombre()))
+                    }
                     _ => Err(String::from("CONECTAR pide un canal")),
+                })),
+                Some((operacion::ALMACEN, _)) => Some(respuesta(match p.manijas.pop() {
+                    _ if !self.duenas.contains(&clave) => Err(String::from("el almacén solo lo da quien arrancó el servicio")),
+                    _ if self.con_almacen => Ok(String::new()),
+                    Some(m) if m.tipo == Some(TipoObjeto::Canal) => {
+                        let (c, archivos) = (self.compartido.clone(), Canal::desde_manija(m.manija));
+                        self.con_almacen = true;
+                        en_hilo("almacen", move || recuperar(&c, archivos)).map(|()| String::new())
+                    }
+                    _ => Err(String::from("ALMACEN pide una conexión con archivos")),
+                })),
+                Some((operacion::BUSES, _)) => Some(respuesta(match p.manijas.pop() {
+                    _ if !self.duenas.contains(&clave) => Err(String::from("buses solo lo da quien arrancó el servicio")),
+                    _ if self.con_buses => Ok(String::new()),
+                    Some(m) if m.tipo == Some(TipoObjeto::Canal) => {
+                        let (c, buses) = (self.compartido.clone(), Canal::desde_manija(m.manija));
+                        self.con_buses = true;
+                        en_hilo("paralelo", move || vigilar_paralelos(&c, buses)).map(|()| String::new())
+                    }
+                    _ => Err(String::from("BUSES pide una conexión con buses")),
                 })),
                 Some((operacion::ORDEN, linea)) => {
                     let linea = String::from_utf8_lossy(linea).into_owned();
@@ -851,18 +1178,18 @@ impl Servicio {
     fn completar(&mut self, trabajo: u32, de: u64) -> Result<String, String> {
         let mut e = self.compartido.estado.tomar();
         let impresora = e.cola.completar(trabajo, de)?;
-        if !e.cola.atendidas.contains(&impresora) {
-            e.cola.atendidas.push(impresora.clone());
-            let c = self.compartido.clone();
-            let nombre = impresora.clone();
-            if let Err(m) = en_hilo("imprimir", move || atender_cola(c, nombre)) {
-                e.cola.atendidas.retain(|n| *n != impresora);
-                if let Ok(t) = e.cola.trabajo(trabajo) {
-                    t.situacion = Situacion::Fallado(m.clone());
-                    t.documento = Documento::default();
-                }
-                return Err(m);
+        let documento = e.cola.trabajo(trabajo)?.documento.clone();
+        if let Err(m) = atender(&self.compartido, &mut e, &impresora) {
+            if let Ok(t) = e.cola.trabajo(trabajo) {
+                t.situacion = Situacion::Fallado(m.clone());
+                t.documento = Documento::default();
             }
+            return Err(m);
+        }
+        drop(e);
+        let c = self.compartido.clone();
+        if let Err(m) = en_hilo("guardar-trabajo", move || guardar_trabajo(&c, trabajo, documento)) {
+            eprintln!("impresion: {}", m);
         }
         Ok(format!("trabajo={} en cola", trabajo))
     }
@@ -913,7 +1240,16 @@ impl Servicio {
             });
             return hilo.err().map(Err);
         }
-        Some(self.orden_corta(verbo, resto, clave))
+        let r = self.orden_corta(verbo, resto, clave);
+        let cambia = matches!(verbo, "agregar" | "quitar" | "ajustar" | "predeterminada") && !resto.is_empty();
+        if r.is_ok() && cambia {
+            guardar(&self.compartido);
+            despachar(&self.compartido);
+        }
+        if r.is_ok() && matches!(verbo, "quitar" | "cancelar") {
+            limpiar_guardados(&self.compartido);
+        }
+        Some(r)
     }
 
     fn orden_corta(&mut self, verbo: &str, resto: &str, clave: u64) -> Result<String, String> {
@@ -957,7 +1293,7 @@ impl Servicio {
                 e.equipos.quitar(resto)?;
                 let e = &mut *e;
                 let equipos = &e.equipos;
-                e.cola.huerfanos(|n| equipos.impresoras.iter().any(|i| i.nombre == n));
+                e.cola.huerfanos(|n| n != resto || equipos.impresoras.iter().any(|i| i.nombre == n));
                 Ok(format!("quitado «{}»", resto))
             }
             "predeterminada" => {
@@ -966,6 +1302,7 @@ impl Servicio {
                 }
                 let n = e.equipos.impresora(resto)?.nombre.clone();
                 e.equipos.predeterminada = Some(n.clone());
+                e.equipos.anotar(&n);
                 Ok(format!("predeterminada: {}", n))
             }
             "ajustar" => ajustar(&mut e, resto),

@@ -3,6 +3,7 @@
 
 use alloc::format;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 /// Lo más que se guarda de un documento.
@@ -14,9 +15,10 @@ pub trait Salida {
     fn poner(&mut self, datos: &[u8]) -> Result<(), String>;
 }
 
-#[derive(Default)]
+/// Clonarlo no copia los bytes: los trozos se comparten mientras nadie agregue.
+#[derive(Default, Clone)]
 pub struct Documento {
-    trozos: Vec<Vec<u8>>,
+    trozos: Vec<Arc<Vec<u8>>>,
     largo: usize,
 }
 
@@ -33,9 +35,10 @@ impl Documento {
                 let mut nuevo = Vec::new();
                 nuevo.try_reserve_exact(TROZO).map_err(|_| format!("sin memoria con {} bytes del documento", self.largo))?;
                 self.trozos.try_reserve(1).map_err(|_| format!("sin memoria con {} bytes del documento", self.largo))?;
-                self.trozos.push(nuevo);
+                self.trozos.push(Arc::new(nuevo));
             }
             let Some(ultimo) = self.trozos.last_mut() else { break };
+            let ultimo = Arc::make_mut(ultimo);
             let n = datos.len().min(TROZO.saturating_sub(ultimo.len()));
             let (ya, resto) = datos.split_at(n);
             ultimo.extend_from_slice(ya);
@@ -66,7 +69,7 @@ impl Documento {
     }
 
     pub fn trozos(&self) -> impl Iterator<Item = &[u8]> {
-        self.trozos.iter().map(Vec::as_slice)
+        self.trozos.iter().map(|t| t.as_slice())
     }
 
     /// Los primeros bytes, para reconocer el formato.

@@ -190,6 +190,23 @@ impl Cliente {
         Ok(Avisos(nuestro))
     }
 
+    /// Le da al servicio una conexión con `sonido`.
+    pub fn sonido(&self, sonido: &Canal) -> R<()> {
+        self.llamar(operacion::SONIDO, Escritor::default(), Some(sonido)).map(drop)
+    }
+
+    /// Le da la conexión con `red` por la que ofrecer interfaces.
+    pub fn red(&self, red: &Canal) -> R<()> {
+        self.llamar(operacion::RED, Escritor::default(), Some(red)).map(drop)
+    }
+
+    /// Los avisos sin contestar preguntas: para mostrar el estado.
+    pub fn observar(&self) -> R<Avisos> {
+        let (nuestro, suyo) = Canal::crear()?;
+        self.llamar(operacion::OBSERVAR, Escritor::default(), Some(&suyo))?;
+        Ok(Avisos(nuestro))
+    }
+
     /// Le da al servicio una conexión con `archivos` para sus vínculos.
     pub fn almacen(&self, archivos: &Canal) -> R<()> {
         self.llamar(operacion::ALMACEN, Escritor::default(), Some(archivos)).map(drop)
@@ -204,9 +221,15 @@ impl Cliente {
 
     /// Un pedido a un perfil.
     pub fn perfil(&self, perfil: &str, d: Direccion, datos: &[u8]) -> R<Vec<u8>> {
+        self.perfil_con(perfil, d, datos, None)
+    }
+
+    /// Como [`Cliente::perfil`], con un canal adjunto (p. ej. una conexión con
+    /// `archivos` propia, para que el servicio lea o escriba como quien pide).
+    pub fn perfil_con(&self, perfil: &str, d: Direccion, datos: &[u8], canal: Option<&Canal>) -> R<Vec<u8>> {
         let mut e = Escritor::default();
         e.texto(perfil).direccion(d).bytes(datos);
-        let r = self.llamar(operacion::PERFIL, e, None)?;
+        let r = self.llamar(operacion::PERFIL, e, canal)?;
         protocolo::bytes(&mut Lector::nuevo(&r)).map(<[u8]>::to_vec).ok_or_else(formato)
     }
 }

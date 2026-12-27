@@ -121,6 +121,9 @@ pub enum Entrega {
 /// el servicio se queda con una copia de su manija o le agrega algo.
 pub type Entregar = Arc<dyn Fn(u32, &EntradaAparato, Obtenido) -> Result<Entrega, Fallo> + Send + Sync>;
 
+/// Los avisos con que arranca el controlador de cada aparato, por su identificador.
+pub type FuenteAvisos = Arc<dyn Fn(u32) -> Result<Avisos, Fallo> + Send + Sync>;
+
 /// Un aparato de la familia que apareció.
 pub struct Nuevo {
     pub id: u32,
@@ -197,6 +200,7 @@ pub struct Gestor<F: Familia> {
     /// Cuándo volver a preguntarle al catálogo, si no contestó; 0 si contestó.
     proxima_revision: i64,
     durmiendo: bool,
+    fuente: Option<FuenteAvisos>,
 }
 
 /// `true` si es un aparato del ACPI que cuelga de un bus: no se toma así, sino
@@ -287,7 +291,16 @@ where
             siguiente: 1,
             proxima_revision: 0,
             durmiendo: false,
+            fuente: None,
         })
+    }
+
+    /// Los controladores reciben los avisos que da `fuente`, para un servicio que
+    /// atiende cada uno en su hilo: ninguno llega como `Clave::Aviso`. Va antes de
+    /// `descubrir`.
+    pub fn con_avisos(mut self, fuente: FuenteAvisos) -> Gestor<F> {
+        self.fuente = Some(fuente);
+        self
     }
 
     pub fn administrador(&self) -> Option<&Administrador> {
@@ -538,7 +551,10 @@ where
             }
             Obtenido::Acpi(..) => None,
         };
-        let avisos = self.avisos(a.id)?;
+        let avisos = match &self.fuente {
+            Some(f) => f(a.id)?,
+            None => self.avisos(a.id)?,
+        };
         let listo = self.avisos(0)?;
         let (id, nombre, candidato) = (a.id, a.nombre.clone(), a.candidato.clone());
         let (listos, gpio, servicio) = (Arc::clone(&self.listos), Arc::clone(&self.ajustes.gpio), self.ajustes.servicio);

@@ -10,6 +10,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use red::cliente::Cliente as Red;
 
 use super::{Ajustes, Entregar, Fuente, Modo, resolucion};
+use crate::autenticar::{Credencial, clave_sane};
 use crate::documento::Documento;
 use crate::flujo::{Flujo, PLAZO_LARGO, TcpFlujo};
 use crate::uri::Uri;
@@ -25,6 +26,7 @@ const OPCION: u32 = 5;
 const PARAMETROS: u32 = 6;
 const EMPEZAR: u32 = 7;
 const CANCELAR: u32 = 8;
+const AUTORIZAR: u32 = 9;
 const SALIR: u32 = 10;
 
 const BIEN: u32 = 0;
@@ -145,10 +147,24 @@ impl Conexion {
         self.flujo.escribir(&llamada.0)
     }
 
+    /// El servidor pide permiso para `recurso` en mitad de una respuesta: se le
+    /// manda y vuelve a contestar la llamada que estaba haciendo.
+    fn autorizar(&mut self, recurso: &str, clave: Option<&Credencial>) -> Result<(), String> {
+        let Some(c) = clave else {
+            return Err(String::from("el escáner pide usuario y clave: «ajustar <nombre> usuario=… clave=…»"));
+        };
+        let permiso = clave_sane(recurso, &c.clave);
+        self.llamar(
+            Llamada::nueva(AUTORIZAR).cadena(&latin1(recurso)).cadena(&latin1(&c.usuario)).cadena(&latin1(&permiso)),
+        )?;
+        self.palabra()?;
+        Ok(())
+    }
+
     /// Conecta y saluda.
-    fn abrir(red: &Red, uri: &Uri) -> Result<Conexion, String> {
+    fn abrir(red: &Red, uri: &Uri, usuario: &str) -> Result<Conexion, String> {
         let mut c = Conexion { flujo: TcpFlujo::conectar(red, &uri.equipo, uri.puerto)? };
-        c.llamar(Llamada::nueva(INIT).palabra(VERSION).cadena(b"usuario"))?;
+        c.llamar(Llamada::nueva(INIT).palabra(VERSION).cadena(&latin1(usuario)))?;
         let estado = c.palabra()?;
         c.palabra()?;
         comprobar(estado, "saludar al servidor SANE")?;
@@ -178,7 +194,7 @@ impl Conexion {
 
 /// Los escáneres que ofrece el servidor: `(nombre, marca y modelo)`.
 pub fn aparatos(red: &Red, uri: &Uri) -> Result<Vec<(String, String)>, String> {
-    let mut c = Conexion::abrir(red, uri)?;
+    let mut c = Conexion::abrir(red, uri, "usuario")?;
     let v = c.aparatos();
     let _ = c.llamar(Llamada::nueva(SALIR));
     v
@@ -207,28 +223,46 @@ impl Opcion {
     }
 }
 
+/// Las cadenas del protocolo van en ISO 8859-1.
+fn latin1(texto: &str) -> Vec<u8> {
+    texto.chars().map(|c| u8::try_from(u32::from(c)).unwrap_or(b'?')).collect()
+}
+
+/// Las veces que se manda el permiso antes de darlo por rechazado.
+const INTENTOS_DE_PERMISO: usize = 2;
+
 struct Sesion {
     c: Conexion,
     manejador: u32,
     opciones: Vec<Opcion>,
+    clave: Option<Credencial>,
 }
 
 impl Sesion {
-    fn abrir(red: &Red, uri: &Uri) -> Result<Sesion, String> {
-        let mut c = Conexion::abrir(red, uri)?;
+    fn abrir(red: &Red, uri: &Uri, clave: Option<&Credencial>) -> Result<Sesion, String> {
+        let usuario = clave.map(|c| c.usuario.as_str()).filter(|u| !u.is_empty()).unwrap_or("usuario");
+        let mut c = Conexion::abrir(red, uri, usuario)?;
         let mut aparato = String::from(uri.ruta.trim_start_matches('/'));
         if aparato.is_empty() {
             aparato = c.aparatos()?.into_iter().next().map(|a| a.0).ok_or_else(|| String::from("el servidor SANE no tiene escáneres"))?;
         }
         c.llamar(Llamada::nueva(ABRIR).cadena(aparato.as_bytes()))?;
-        let estado = c.palabra()?;
-        let manejador = c.palabra()?;
-        let pide = c.cadena()?;
-        if !pide.is_empty() {
-            return Err(format!("«{}» pide usuario y contraseña, que no se saben mandar", aparato));
-        }
+        let mut intentos = 0;
+        let (estado, manejador) = loop {
+            let estado = c.palabra()?;
+            let manejador = c.palabra()?;
+            let pide = c.cadena()?;
+            if pide.is_empty() {
+                break (estado, manejador);
+            }
+            if intentos >= INTENTOS_DE_PERMISO {
+                return Err(format!("«{}» rechazó el usuario o la clave", aparato));
+            }
+            intentos += 1;
+            c.autorizar(&pide, clave)?;
+        };
         comprobar(estado, "abrir el escáner")?;
-        let mut s = Sesion { c, manejador, opciones: Vec::new() };
+        let mut s = Sesion { c, manejador, opciones: Vec::new(), clave: clave.cloned() };
         s.leer_opciones()?;
         Ok(s)
     }
@@ -315,22 +349,33 @@ impl Sesion {
         }
         let c = &mut self.c;
         c.llamar(l)?;
-        let estado = c.palabra()?;
-        let cambios = c.palabra()?;
-        let tipo = c.palabra()?;
-        c.palabra()?;
-        let n = c.palabra()? as usize;
-        let bytes = match tipo {
-            TIPO_BOOL | TIPO_ENTERO | TIPO_FIJO => n.saturating_mul(4),
-            TIPO_TEXTO => n,
-            _ => 0,
+        let mut intentos = 0;
+        let (estado, cambios) = loop {
+            let estado = c.palabra()?;
+            let cambios = c.palabra()?;
+            let tipo = c.palabra()?;
+            c.palabra()?;
+            let n = c.palabra()? as usize;
+            let bytes = match tipo {
+                TIPO_BOOL | TIPO_ENTERO | TIPO_FIJO => n.saturating_mul(4),
+                TIPO_TEXTO => n,
+                _ => 0,
+            };
+            if bytes > MAX_CADENA * 4 {
+                return Err(String::from("el servidor SANE mandó un valor desmesurado"));
+            }
+            let mut valor = alloc::vec![0; bytes];
+            c.exacto(&mut valor)?;
+            let pide = c.cadena()?;
+            if pide.is_empty() {
+                break (estado, cambios);
+            }
+            if intentos >= INTENTOS_DE_PERMISO {
+                return Err(format!("fijar {}: el servidor rechazó el usuario o la clave", nombre));
+            }
+            intentos += 1;
+            c.autorizar(&pide, self.clave.as_ref())?;
         };
-        if bytes > MAX_CADENA * 4 {
-            return Err(String::from("el servidor SANE mandó un valor desmesurado"));
-        }
-        let mut valor = alloc::vec![0; bytes];
-        c.exacto(&mut valor)?;
-        c.cadena()?;
         comprobar(estado, &format!("fijar {}", nombre))?;
         // SANE_INFO_RELOAD_OPTIONS.
         if cambios & 2 != 0 {
@@ -432,13 +477,21 @@ impl Sesion {
     /// `None`: el alimentador se vació.
     fn marco(&mut self, red: &Red, uri: &Uri, cancelado: &AtomicBool) -> Result<Option<Marco>, String> {
         self.c.llamar(Llamada::nueva(EMPEZAR).palabra(self.manejador))?;
-        let estado = self.c.palabra()?;
-        let puerto = self.c.palabra()?;
-        let orden = self.c.palabra()?;
-        let pide = self.c.cadena()?;
-        if !pide.is_empty() {
-            return Err(String::from("el escáner pide usuario y contraseña, que no se saben mandar"));
-        }
+        let mut intentos = 0;
+        let (estado, puerto, orden) = loop {
+            let estado = self.c.palabra()?;
+            let puerto = self.c.palabra()?;
+            let orden = self.c.palabra()?;
+            let pide = self.c.cadena()?;
+            if pide.is_empty() {
+                break (estado, puerto, orden);
+            }
+            if intentos >= INTENTOS_DE_PERMISO {
+                return Err(String::from("el servidor SANE rechazó el usuario o la clave"));
+            }
+            intentos += 1;
+            self.c.autorizar(&pide, self.clave.as_ref())?;
+        };
         if estado == SIN_DOCUMENTOS {
             return Ok(None);
         }
@@ -554,13 +607,20 @@ fn a_pnm(marcos: &[Marco]) -> Result<Documento, String> {
 }
 
 /// Las opciones del escáner, en texto.
-pub fn describir(red: &Red, uri: &Uri) -> Result<String, String> {
-    let s = Sesion::abrir(red, uri)?;
+pub fn describir(red: &Red, uri: &Uri, clave: Option<&Credencial>) -> Result<String, String> {
+    let s = Sesion::abrir(red, uri, clave)?;
     Ok(s.describir())
 }
 
-pub fn escanear(red: &Red, uri: &Uri, ajustes: &Ajustes, cancelado: &AtomicBool, entregar: &mut Entregar<'_>) -> Result<(), String> {
-    let mut s = Sesion::abrir(red, uri)?;
+pub fn escanear(
+    red: &Red,
+    uri: &Uri,
+    clave: Option<&Credencial>,
+    ajustes: &Ajustes,
+    cancelado: &AtomicBool,
+    entregar: &mut Entregar<'_>,
+) -> Result<(), String> {
+    let mut s = Sesion::abrir(red, uri, clave)?;
     s.preparar(ajustes)?;
     let mut paginas = 0;
     while paginas < MAX_PAGINAS {

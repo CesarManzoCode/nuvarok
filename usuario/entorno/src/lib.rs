@@ -11,6 +11,7 @@
 extern crate alloc;
 
 pub mod ancla;
+pub mod bloqueo;
 pub mod codec;
 pub mod configuracion;
 pub mod distribuciones;

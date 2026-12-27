@@ -3,7 +3,7 @@ id: configuracion
 tipo: declaracion
 capa: pieza
 codigo: usuario/configuracion
-depende_de: [comun, biblioteca, entorno, archivos, usuarios]
+depende_de: [comun, biblioteca, entorno, archivos, usuarios, teclado]
 decisiones: [D-009, D-029, D-033, D-035]
 errores: [E-236, E-261, E-288]
 zonas_protegidas:
@@ -33,6 +33,8 @@ cada cambio se aplica sin reconstruir (D-033).
   varios monitores o gráficas; la lista de monitores se lee y se escribe con
   `entorno::pantallas`, que es también lo que usan el escritorio y la ventana de pantallas
   (2026-12-26, escrito, sin compilar ni probar).
+- `impresion.papel`, `impresion.color` e `impresion.duplex` son lo que propone el diálogo de
+  impresión; `impresora` (de fábrica) deja lo de cada impresora. La orden de texto no las usa.
 - `servicio`: crea el archivo si falta (dueño 0, grupo `configuracion` si
   existe, 0664), lo mira cada segundo y avisa de las claves que cambiaron. Una
   clave mala conserva su último valor bueno y el problema se dice con su línea.
@@ -51,6 +53,10 @@ Los avisos de cambios a un suscriptor lento se guardan en su buzón y salen cuan
 
 La sección `wifi` manda sobre la radio solo cuando una clave deja de valer `como_quedo` o
 de estar vacía; las redes y contraseñas no van en el archivo, que lo lee cualquiera.
+La sección `modem` (radio, itinerancia, operador y APN) sigue la misma regla, y el PIN no va.
+
+**Claves de teclado.** Los nombres de distribuciones, reasignaciones y teclas
+especiales se validan con [teclado](teclado.md).
 
 ## Se toca libremente
 Las explicaciones, recetas y claves del esquema.

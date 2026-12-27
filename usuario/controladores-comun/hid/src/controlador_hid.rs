@@ -17,9 +17,11 @@ use controlador::modulo::Diario;
 use controlador::{Causa, Fallo};
 
 use crate::descriptor::{Descriptor, TipoInforme};
+use crate::dispositivo::Dispositivo;
 use crate::fuerza::Fuerza;
 use crate::informe;
 use crate::interprete::{Datos, Interprete};
+use crate::mapacalor::MapaDeCalor;
 use crate::usos::dig;
 
 /// Lo que entregó el transporte al atender un aviso.
@@ -50,6 +52,10 @@ pub trait Transporte: Send {
         Llegada::default()
     }
     fn ausente(&self) -> bool;
+    /// El número de interfaz, donde el aparato las tiene (USB).
+    fn interfaz(&self) -> Option<u8> {
+        None
+    }
     fn suspender(&mut self, despertar: bool) -> Vec<String>;
     fn reanudar(&mut self) -> Result<Reanudacion, Fallo>;
 }
@@ -62,6 +68,11 @@ pub struct ControladorHid<T: Transporte> {
     despertar: bool,
     /// Las últimas luces pedidas, para volver a ponerlas.
     luces: Vec<(u16, u32)>,
+    /// Es la interfaz 0 de un Razer, la que admite su color.
+    razer: bool,
+    forma_razer: Option<(u8, bool)>,
+    /// El último color pedido y a qué aparato.
+    color: Option<(u16, [u8; 3])>,
 }
 
 impl<T: Transporte + 'static> ControladorHid<T> {
@@ -74,13 +85,20 @@ impl<T: Transporte + 'static> ControladorHid<T> {
         mut diario: Diario,
     ) -> Result<Box<dyn ControladorEntrada>, Fallo> {
         diario.anotar(format!("descriptor de informes de {} bytes", descriptor.len()));
-        let descriptor = Descriptor::analizar(descriptor)?;
+        let mut descriptor = Descriptor::analizar(descriptor)?;
+        crate::rarezas::corregir(datos.fabricante, &mut descriptor);
+        // Un panel de mapas de calor lo calcula todo aquí: otro camino.
+        if let Some(mapa) = MapaDeCalor::detectar(&descriptor, &datos) {
+            let mayor = descriptor.mayor(TipoInforme::Entrada);
+            return Dispositivo::arrancar(Box::new(transporte), mapa, mayor, diario);
+        }
+        let razer = datos.fabricante == 0x1532 && transporte.interfaz() == Some(0);
         let interprete = Interprete::nuevo(descriptor, datos);
         if !interprete.util() {
             return Err(Fallo::no_soportado("su descriptor no declara ningún aparato de entrada"));
         }
         let fuerza = Fuerza::detectar(&interprete.descriptor);
-        let mut c = ControladorHid { transporte, interprete, fuerza, diario, despertar: false, luces: Vec::new() };
+        let mut c = ControladorHid { transporte, interprete, fuerza, diario, despertar: false, luces: Vec::new(), razer, forma_razer: None, color: None };
         c.preparar();
         let mayor = c.interprete.descriptor.mayor(TipoInforme::Entrada);
         c.transporte.empezar(mayor)?;
@@ -187,6 +205,13 @@ impl<T: Transporte + 'static> ControladorHid<T> {
                 }
             }
         }
+        if self.interprete.datos().fabricante == crate::rarezas::WACOM {
+            let cambios: Vec<(usize, u32, i32)> =
+                self.caracteristicas_con(crate::rarezas::MODO_WACOM).iter().map(|&(n, i, _)| (n, i, 2)).collect();
+            if let Err(f) = self.escribir(&cambios) {
+                self.diario.avisar(format!("la Wacom no aceptó su modo de datos: {}", f));
+            }
+        }
         // La rueda fina.
         let finas: Vec<(usize, u32, i32)> = self
             .interprete
@@ -290,6 +315,11 @@ impl<T: Transporte + 'static> Comun for ControladorHid<T> {
         let mut nada = Salida::new();
         self.interprete.olvidar(&mut nada);
         self.preparar();
+        if let Some((_, color)) = self.color
+            && let Err(e) = crate::luces::color_razer(&mut self.transporte, &mut self.forma_razer, color)
+        {
+            self.diario.avisar(format!("no repuso el color: {}", e));
+        }
         Ok(r)
     }
 }
@@ -321,6 +351,21 @@ impl<T: Transporte + 'static> ControladorEntrada for ControladorHid<T> {
         let cambios = self.repartir(llegada, salida);
         self.interprete.vencer(ahora, salida);
         cambios
+    }
+
+    fn zonas_de_color(&self, aparato: u16) -> Vec<String> {
+        let tiene = self.razer
+            && self.interprete.aparatos().iter().any(|a| a.id == aparato && a.clase & (clase::TECLADO | clase::RATON) != 0);
+        if tiene { alloc::vec![String::from("aparato")] } else { Vec::new() }
+    }
+
+    fn fijar_color(&mut self, aparato: u16, zona: u8, color: [u8; 3]) -> Result<(), Fallo> {
+        if zona != 0 || self.zonas_de_color(aparato).is_empty() {
+            return Err(Fallo::no_soportado("esa zona de luz en este aparato"));
+        }
+        crate::luces::color_razer(&mut self.transporte, &mut self.forma_razer, color)?;
+        self.color = Some((aparato, color));
+        Ok(())
     }
 
     fn fijar_luces(&mut self, aparato: u16, luces: u32) -> Result<(), Fallo> {
@@ -362,6 +407,7 @@ impl<T: Transporte + 'static> ControladorEntrada for ControladorHid<T> {
             Ajuste::Frecuencia(_) | Ajuste::Resolucion(_) => {
                 Err(Fallo::nuevo(Causa::NoSoportado, "HID no define cómo cambiar la frecuencia ni la resolución"))
             }
+            _ => Err(Fallo::no_soportado("ese ajuste en un aparato HID corriente")),
         }
     }
 

@@ -1,0 +1,15 @@
+[package]
+name = "fido2"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+path = "src/lib.rs"
+test = false
+bench = false
+
+[dependencies]
+biblioteca = { path = "../biblioteca" }
+controlador = { path = "../controlador" }
+cripto = { path = "../cripto" }

@@ -354,6 +354,11 @@ impl Gestor {
         // Los clientes viejos no dicen propiedad.
         let propiedad = if propiedad == 0 { destino } else { propiedad };
         let a = self.atomos;
+        if seleccion == a.xim_servidor && dueno == self.propia {
+            let hay = self.xim_seleccion(pedidor, destino, propiedad);
+            self.avisar_seleccion(pedidor, seleccion, destino, if hay { propiedad } else { 0 }, hora);
+            return;
+        }
         let i = self.cual(seleccion).filter(|i| dueno == self.propia && self.selecciones.dos[*i].mia);
         let Some(i) = i else {
             self.avisar_seleccion(pedidor, seleccion, destino, 0, hora);

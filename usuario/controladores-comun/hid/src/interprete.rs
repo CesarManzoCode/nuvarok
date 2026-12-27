@@ -64,7 +64,7 @@ fn papel_de(uso: u32) -> Papel {
         escritorio::PALANCA | escritorio::MANDO | escritorio::MULTIEJE | simulacion::VUELO | simulacion::AUTO => Papel::Mando,
         dig::PANEL => Papel::Panel,
         dig::PANTALLA => Papel::Pantalla,
-        dig::LAPIZ | dig::DIGITALIZADOR_GENERICO => Papel::Lapiz,
+        dig::LAPIZ | dig::DIGITALIZADOR_GENERICO | dig::TECLAS_TABLETA => Papel::Lapiz,
         _ => Papel::Nada,
     }
 }
@@ -160,6 +160,8 @@ struct Pluma {
     y: Option<Elemento>,
     inclinacion_x: Option<Elemento>,
     inclinacion_y: Option<Elemento>,
+    azimut: Option<Elemento>,
+    altitud: Option<Elemento>,
     giro: Option<Elemento>,
     serie: Option<Elemento>,
     bateria: Option<Elemento>,
@@ -296,6 +298,10 @@ impl Interprete {
                 let de = Elemento { campo: n, i };
                 match papel {
                     Papel::Panel | Papel::Pantalla => self.preparar_dedo(f, n, de, uso),
+                    // El aro de las tabletas que lo describen como dial.
+                    Papel::Lapiz if uso == escritorio::DIAL => {
+                        self.ligados.push(Ligado { de, funcion: f, a: Destino::Eje(eje::DIAL) });
+                    }
                     Papel::Lapiz => self.preparar_pluma(f, n, de, uso),
                     _ => {
                         let c = &self.descriptor.campos[n];
@@ -420,6 +426,8 @@ impl Interprete {
             escritorio::Y => &mut p.y,
             dig::INCLINACION_X => &mut p.inclinacion_x,
             dig::INCLINACION_Y => &mut p.inclinacion_y,
+            dig::AZIMUT => &mut p.azimut,
+            dig::ALTITUD => &mut p.altitud,
             dig::GIRO => &mut p.giro,
             dig::SERIE => &mut p.serie,
             dig::BATERIA | usos::BATERIA => &mut p.bateria,
@@ -623,7 +631,10 @@ impl Interprete {
                 continue;
             }
             let Some(f) = self.funcion_de(c.coleccion) else { continue };
-            if matches!(self.funciones[f].papel, Papel::Panel | Papel::Pantalla | Papel::Lapiz) {
+            let papel = self.funciones[f].papel;
+            // En un lápiz solo cuentan las teclas de la tableta.
+            let de_boton = c.usos.iter().any(|&(desde, _)| usos::pagina(desde) == pag::BOTON);
+            if matches!(papel, Papel::Panel | Papel::Pantalla) || (papel == Papel::Lapiz && !de_boton) {
                 continue;
             }
             // En una lista lo dice cada valor; en uno variable, cada uso.
@@ -886,12 +897,21 @@ impl Interprete {
         let (Some(x), Some(y)) = (self.leer(pluma.x, cuerpo), self.leer(pluma.y, cuerpo)) else { return };
         let borrando = bit(pluma.borrador);
         let tocando = bit(pluma.punta) || borrando;
+        // Quien no da la inclinación puede dar acimut y altitud.
+        let (mut inclinacion_x, mut inclinacion_y) = (angulo(pluma.inclinacion_x), angulo(pluma.inclinacion_y));
+        if inclinacion_x.is_none()
+            && inclinacion_y.is_none()
+            && let (Some(a), Some(h)) = (angulo(pluma.azimut), angulo(pluma.altitud))
+        {
+            let (tx, ty) = inclinacion_de(a, h);
+            (inclinacion_x, inclinacion_y) = (Some(tx), Some(ty));
+        }
         let estado = Lapiz {
             x,
             y,
             presion: if tocando { self.fraccion(pluma.presion, cuerpo).unwrap_or(0) } else { 0 },
-            inclinacion_x: angulo(pluma.inclinacion_x).unwrap_or(0).clamp(-9000, 9000) as i16,
-            inclinacion_y: angulo(pluma.inclinacion_y).unwrap_or(0).clamp(-9000, 9000) as i16,
+            inclinacion_x: inclinacion_x.unwrap_or(0).clamp(-9000, 9000) as i16,
+            inclinacion_y: inclinacion_y.unwrap_or(0).clamp(-9000, 9000) as i16,
             giro: angulo(pluma.giro).map_or(0, |g| g.rem_euclid(36000) as u16),
             cerca: if pluma.alcance.is_some() { bit(pluma.alcance) } else { tocando },
             tocando,
@@ -1072,6 +1092,46 @@ fn centesimas_de_grado(c: &Campo, v: i32) -> i32 {
     let v = i128::from(fisico) * i128::from(por_cien);
     let v = if c.exponente < 0 { v / i128::from(potencia) } else { v * i128::from(potencia) };
     v.clamp(i128::from(i32::MIN), i128::from(i32::MAX)) as i32
+}
+
+/// La inclinación en X e Y, en centésimas de grado, a partir del acimut
+/// (antihorario desde arriba del digitalizador) y la altitud sobre la
+/// superficie. La especificación no dice dónde está el cero del acimut: se toma
+/// el eje Y, como hacen los paneles con la orientación de un contacto.
+fn inclinacion_de(acimut: i32, altitud: i32) -> (i32, i32) {
+    let (a, h) = (f64::from(acimut) / 100.0, (f64::from(altitud) / 100.0).clamp(-90.0, 90.0));
+    let (h, z) = (seno(90.0 - h.abs()), seno(h.abs()));
+    // X hacia la derecha; Y hacia quien dibuja.
+    let (dx, dy) = (-seno(a) * h, -seno(a + 90.0) * h);
+    let angulo = |d: f64| {
+        let (lado, signo) = if d < 0.0 { (-d, -1.0) } else { (d, 1.0) };
+        let g = if lado <= z { arco_tangente(if z > 0.0 { lado / z } else { 0.0 }) } else { 90.0 - arco_tangente(z / lado) };
+        (signo * g * 100.0) as i32
+    };
+    (angulo(dx), angulo(dy))
+}
+
+/// Seno de un ángulo en grados, por su serie (error menor que 0,001).
+pub(crate) fn seno(grados: f64) -> f64 {
+    let mut g = grados % 360.0;
+    if g > 180.0 {
+        g -= 360.0;
+    } else if g < -180.0 {
+        g += 360.0;
+    }
+    if g > 90.0 {
+        g = 180.0 - g;
+    } else if g < -90.0 {
+        g = -180.0 - g;
+    }
+    let x = g * core::f64::consts::PI / 180.0;
+    let q = x * x;
+    x * (1.0 - q / 6.0 * (1.0 - q / 20.0 * (1.0 - q / 42.0 * (1.0 - q / 72.0))))
+}
+
+/// Arco tangente en grados de un valor entre 0 y 1 (error menor que 0,1°).
+pub(crate) fn arco_tangente(t: f64) -> f64 {
+    45.0 * t + t * (1.0 - t) * (14.02 + 3.8 * t)
 }
 
 /// Un ancho o alto de contacto en las unidades de la posición, si los dos dicen

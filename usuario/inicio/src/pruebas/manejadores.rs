@@ -35,6 +35,9 @@ use super::administrador::Prueba as Administrador;
 use crate::ctx::Ctx;
 use crate::informe::{Con, Falla, Informe, dice, exigir};
 
+/// El que además de su aparato tiene clientes: `sistema`, para los módems.
+const BUSES: &str = entorno::sistema::recibe::BUSES;
+
 /// Un proceso lanzado y los manejadores (índices de `MANEJADORES`) que corren
 /// en él.
 struct Corriendo {
@@ -340,7 +343,7 @@ impl Manejadores {
             // Los que se lanzan a pedido necesitan además el servicio del que son
             // clientes (`impresion` de `red`); los otros siguen como estaban.
             let mut enlace = match m.cliente_de {
-                Some(s) if m.cuando == Cuando::ConAparatoOPedido => Some(self.enlazar(s)?),
+                Some(s) if m.cuando == Cuando::ConAparatoOPedido || m.nombre == BUSES => Some(self.enlazar(s)?),
                 _ => None,
             };
             self.lanzar_solo(ctx, programas, Some(canal), i, &mut || Ok(enlace.take()))?
@@ -348,7 +351,8 @@ impl Manejadores {
             self.lanzar_anfitrion(ctx, programas, Some(canal), i, conjunto)?
         };
         self.canales.push((i, entregado.canal));
-        if m.cuando == Cuando::ConAparatoOPedido { self.atender_pedido(i) } else { Ok(()) }
+        // Por el canal de `buses` se le dan conexiones: nadie lo toma.
+        if m.cuando == Cuando::ConAparatoOPedido || m.nombre == BUSES { self.atender_pedido(i) } else { Ok(()) }
     }
 
     /// Si el manejador a pedido `i` corre, su canal es desde ahora por donde se le
@@ -362,6 +366,12 @@ impl Manejadores {
     /// La conexión con un manejador `ConAparatoOPedido` antes de saber si hará
     /// falta, y una manija del otro extremo: es legible cuando el cliente pide algo.
     pub fn a_pedido(&mut self, nombre: &'static str) -> Result<(Canal, Manija), Falla> {
+        // Pudo lanzarse ya, sin que nadie tomara su canal.
+        if let Some(i) = anfitrion::indice_de(nombre)
+            && MANEJADORES[i].cuando == Cuando::ConAparato
+        {
+            self.atender_pedido(i)?;
+        }
         let (nuestro, suyo) = Canal::crear().en("CanalCrear")?;
         let aviso = suyo.manija().duplicar_igual().en("ManijaDuplicar")?;
         match self.servicios.iter().find(|(s, _)| *s == nombre) {

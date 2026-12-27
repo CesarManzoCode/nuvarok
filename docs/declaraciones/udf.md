@@ -15,7 +15,7 @@ zonas_protegidas: []
 Lee UDF hasta 2.60: particiones físicas, con reserva de paquetes, virtuales
 (VAT de 2.00 en adelante) y de metadatos, datos dentro de la ficha, enlaces y
 aparatos, con el contrato de sistema de archivos de `comun`. Solo lectura.
-Fuentes: I-104.
+La monta [archivos](archivos.md). Fuentes: I-104.
 
 ## Se toca libremente
 Textos.
@@ -33,5 +33,4 @@ No tiene. Nada de esta pieza se ha compilado ni probado con un aparato.
 - VAT de UDF 1.50, estrategia 4096, corrientes con nombre y atributos
   extendidos con nombre.
 - Bloque lógico distinto del sector del aparato.
-- Discos de varias sesiones con comienzo desplazado.
-- Ningún servicio la monta todavía.
+- Discos de varias sesiones con comienzo desplazado: no usa `OpcionesMontaje::sesion`.
