@@ -705,12 +705,6 @@ impl Chip {
         self.orden(3, 0x04, Arma::nueva().w(u32::from(mac)).w(AGREGAR).w(tsf).b(cuenta).b(0).b(u8::from(callar)).b(0)).map(drop)
     }
 
-    pub fn aviso_cambio(&mut self, p: &Paq) {
-        let Some((i, e)) = self.de_enlace(en8(&p.datos, 0)) else { return };
-        let (interfaz, enlace) = (self.interfaces[i].i.id, self.interfaces[i].enlaces[e].datos.id);
-        self.evento(Evento::CuentaCumplida { interfaz, enlace });
-    }
-
     // --- Potencia ---------------------------------------------------------------------------
 
     /// El límite de un enlace, en dBm.

@@ -273,8 +273,12 @@ impl Chip {
 
     /// Un número de estación libre en el firmware.
     pub fn sta_libre(&self) -> Result<u8, Fallo> {
+        self.sta_libre_desde(0)
+    }
+
+    pub fn sta_libre_desde(&self, desde: u8) -> Result<u8, Fallo> {
         let tope = if self.u.estaciones == 0 { 16 } else { self.u.estaciones.min(32) } as u8;
-        (0..tope)
+        (desde..tope)
             .find(|n| {
                 let interna = |i: &Option<Interna>| i.is_some_and(|i| i.sta == *n);
                 self.de_fw(*n).is_none()
