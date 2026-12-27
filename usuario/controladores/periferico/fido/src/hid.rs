@@ -203,6 +203,13 @@ impl Llave {
         self.cid.store(c.cid, Ordering::Release);
     }
 
+    /// La próxima transacción pide un canal nuevo. El cerrojo se toma una sola
+    /// vez: `fijar` lo vuelve a tomar y no puede ir con él puesto.
+    fn olvidar_canal(&self) {
+        self.canal.tomar().cid = 0;
+        self.cid.store(0, Ordering::Release);
+    }
+
     pub fn llego(&self, id: u64) {
         self.entrada.atender(&self.usb, &self.avisos, id, |_| {});
     }
@@ -220,7 +227,7 @@ impl Llave {
     pub fn suspender(&self) -> Vec<String> {
         self.entrada.parar(&self.usb);
         // Al volver se pide un canal nuevo.
-        self.fijar(Canal { cid: 0, ..*self.canal.tomar() });
+        self.olvidar_canal();
         match self.usb.aparato().suspender(false) {
             Ok(()) => Vec::new(),
             Err(f) => alloc::vec![format!("no se pudo suspender el puerto USB: {}", f)],
@@ -383,7 +390,7 @@ impl Llave {
                             break;
                         }
                         // El canal se pide de nuevo la próxima vez.
-                        self.fijar(Canal { cid: 0, ..*self.canal.tomar() });
+                        self.olvidar_canal();
                         return Err(Fallo::nuevo(Causa::Rechazado, format!("la llave contestó el error CTAPHID {:#04x}", e)));
                     }
                     c if c == orden => return Ok(r),
