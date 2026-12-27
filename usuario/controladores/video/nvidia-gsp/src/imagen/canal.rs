@@ -104,8 +104,9 @@ impl Canal {
         self.cual.numero()
     }
 
+    /// Por dónde va el motor, en palabras; el registro cuenta bytes.
     fn leido(&self) -> u32 {
-        self.cliente.rm.b.r.leer32(self.cual.registros() + 4)
+        self.cliente.rm.b.r.leer32(self.cual.registros() + 4) / 4
     }
 
     /// Lugar para `cuantas` palabras seguidas.
@@ -147,7 +148,7 @@ impl Canal {
 
     fn mandar_hasta(&mut self, donde: u32) {
         barrera();
-        self.cliente.rm.b.r.escribir32(self.cual.registros(), donde);
+        self.cliente.rm.b.r.escribir32(self.cual.registros(), donde * 4);
         self.mandado = donde;
     }
 

@@ -75,6 +75,16 @@ impl Tiempos {
     }
 }
 
+/// Los números de los bits prendidos.
+pub fn bits(m: u32) -> impl Iterator<Item = u32> {
+    (0..32).filter(move |n| m >> n & 1 != 0)
+}
+
+/// Las ventanas de unas cabezas, que van de a dos.
+pub fn ventanas_de(cabezas: u32) -> impl Iterator<Item = u32> {
+    bits(cabezas).flat_map(|h| h * VENTANAS..(h + 1) * VENTANAS)
+}
+
 fn par(p: (u32, u32)) -> u32 {
     p.1 << 16 | p.0 & 0xffff
 }
@@ -127,11 +137,12 @@ impl Nucleo {
     }
 
     /// Lo que vale para todo: qué puede tener cada ventana y de quién es.
+    /// `cabezas` es un bit por cada una que hay.
     pub fn preparar(&mut self, cabezas: u32) {
         if !self.directo {
             self.canal.poner(0x208, &[instancia::AVISOS]);
         }
-        for v in 0..cabezas * VENTANAS {
+        for v in ventanas_de(cabezas) {
             let g = 0x1000 + v * 0x80;
             self.canal.poner(g + 4, &[RGB, 0]);
             // 32767 puntos por línea, con curva de entrada y sin escalar.
@@ -140,7 +151,7 @@ impl Nucleo {
                 self.canal.poner(g + 0x14, &[1 << v]);
             }
         }
-        for h in 0..cabezas {
+        for h in bits(cabezas) {
             // Puntero de 256, curva de salida y dos líneas para escalar.
             self.cabeza(h, 0x30, &[4 | 1 << 4 | 1 << 12]);
             if self.directo {
@@ -153,7 +164,7 @@ impl Nucleo {
     /// Le da a cada cabeza sus dos ventanas. Va en una actualización sola: las
     /// ventanas no pueden entrar en la misma en que cambian de dueño.
     pub fn repartir(&mut self, cabezas: u32) {
-        for v in 0..cabezas * VENTANAS {
+        for v in ventanas_de(cabezas) {
             self.canal.poner(0x1000 + v * 0x80, &[v / VENTANAS]);
         }
     }
