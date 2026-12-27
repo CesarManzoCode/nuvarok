@@ -191,6 +191,7 @@ pub fn leer(hw: &mut Hw, gestor: &mut Gestor, enchufes: &mut Vec<Enchufe>, diari
             parte,
             enlace,
             mst: None,
+            dsc: None,
             autorrefresco: None,
             en_negro: false,
         });

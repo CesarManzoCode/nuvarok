@@ -43,6 +43,8 @@ const TP_MEJORADO: u32 = 1 << 18;
 const TP_SIN_SCRAMBLING: u32 = 1 << 7;
 const TP_PARADO: u32 = 1 << 25;
 const TP_MST: u32 = 1 << 27;
+const TP_FEC: u32 = 1 << 30;
+const TP_FEC_EN_MARCHA: u32 = 1 << 28;
 /// En el estado del transporte: el cambio de tabla (ACT) ya se mandó.
 const TP_ACT_MANDADO: u32 = 1 << 24;
 const FUNC_RANURAS: u32 = 1 << 8;
@@ -199,15 +201,20 @@ pub fn repartir_ranuras(m: &Mmio, chip: &Chip, puerto: u8, maestro: u32, trans: 
     m.esperar("el cambio de ranuras MST no salió", estado, TP_ACT_MANDADO, TP_ACT_MANDADO, 5_000).map(|_| ())
 }
 
-/// Los dos M/N y los atributos de un flujo DisplayPort de `bits` por color.
-/// `ranuras`: las del flujo en cada trama MST; 64 sin MST.
-pub fn escribir_mn(m: &Mmio, trans: u32, enlace: &Enlace, pixel_khz: u32, bits: u8, por_vsc: bool, ranuras: u8) -> Result<(), Fallo> {
+/// Los dos M/N y los atributos de un flujo DisplayPort de `bits` por color que
+/// viaja a `bpp_16` dieciseisavos por píxel. `ranuras`: las del flujo en cada
+/// trama MST; 64 sin MST.
+#[allow(clippy::too_many_arguments)]
+pub fn escribir_mn(m: &Mmio, trans: u32, enlace: &Enlace, pixel_khz: u32, bpp_16: u32, bits: u8, por_vsc: bool, ranuras: u8) -> Result<(), Fallo> {
     let capacidad = u64::from(enlace.velocidad.simbolo_khz) * u64::from(enlace.carriles) * 8;
     if capacidad == 0 {
         return Err(Fallo::protocolo("un enlace sin velocidad"));
     }
     const N_DATOS: u64 = 0x80_0000;
-    let datos_m = (N_DATOS * u64::from(pixel_khz) * u64::from(bits) * 3) / capacidad;
+    // La corrección de errores ocupa un 2,4 % más.
+    let sobra = if enlace.fec { 1_024_000 } else { 1_000_000 };
+    let datos_m = u128::from(N_DATOS) * u128::from(pixel_khz) * u128::from(bpp_16) * sobra / (16 * u128::from(capacidad) * 1_000_000);
+    let datos_m = u64::try_from(datos_m).unwrap_or(u64::MAX);
     if datos_m >= N_DATOS {
         return Err(Fallo::no_soportado(&format!("{} kHz en un enlace de {} carriles a {} kHz", pixel_khz, enlace.carriles, enlace.velocidad.simbolo_khz)));
     }
@@ -265,6 +272,16 @@ pub fn apagar_buffer(m: &Mmio, chip: &Chip, puerto: u8) -> Result<(), Fallo> {
 
 fn tp_ctl(chip: &Chip, puerto: u8, trans: u32) -> u32 {
     if chip.transcodificador_nuevo() { trans + 0x540 } else { 0x64040 + u32::from(puerto) * 0x100 }
+}
+
+/// Pone la corrección de errores en un enlace ya entrenado.
+pub fn encender_fec(m: &Mmio, chip: &Chip, puerto: u8, trans: u32) {
+    m.cambiar(tp_ctl(chip, puerto, trans), 0, TP_FEC);
+}
+
+pub fn esperar_fec(m: &Mmio, chip: &Chip, puerto: u8, trans: u32) -> Result<(), Fallo> {
+    let estado = tp_ctl(chip, puerto, trans) + 4;
+    m.esperar("la corrección de errores no arrancó", estado, TP_FEC_EN_MARCHA, TP_FEC_EN_MARCHA, 5_000).map(|_| ())
 }
 
 pub fn apagar_tp(m: &Mmio, chip: &Chip, puerto: u8, trans: u32) {

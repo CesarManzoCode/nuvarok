@@ -485,6 +485,7 @@ impl Intel {
                     variable: None,
                     parte: Trozo::default(),
                     enlace: None,
+                    dsc: None,
                     mst: camino.map(|camino| FlujoMst { camino, canal: tuberia + 1, ranuras: 0, desde: 1, pbn: 0, maestro: trans }),
                     autorrefresco: None,
                     en_negro: false,

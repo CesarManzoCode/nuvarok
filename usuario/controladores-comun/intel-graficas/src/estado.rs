@@ -68,6 +68,8 @@ pub struct Pantalla {
     pub enlace: Option<Enlace>,
     /// Si va por un concentrador MST.
     pub mst: Option<FlujoMst>,
+    /// Si viaja comprimido (DSC).
+    pub dsc: Option<crate::dsc::Compresion>,
     /// El autorrefresco puesto en el monitor.
     pub autorrefresco: Option<crate::psr::Tipo>,
     /// Apagada en negro: el puerto no sabe volver a arrancar si se apaga.
