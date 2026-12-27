@@ -46,7 +46,7 @@ const CON_EMBEBIDO: [&str; 6] = [
     FRAMEWORK,
 ];
 /// Fabricantes (principio de su nombre en SMBIOS) cuyo equipo los recibe.
-pub const EQUIPOS_CON_EMBEBIDO: [&str; 2] = ["Micro-Star", "Framework"];
+pub const EQUIPOS_CON_EMBEBIDO: [&str; 2] = ["Micro-Star", "MICRO-STAR", "Framework"];
 
 /// Los recursos de los que sale lo concedido.
 #[derive(Default)]
