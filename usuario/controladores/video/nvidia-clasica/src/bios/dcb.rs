@@ -70,7 +70,8 @@ pub struct Salida {
     /// Velocidad máxima de DP en unidades de 0,27 Gbit/s (0x06, 0x0a, 0x14, 0x1e).
     pub dp_velocidad: u8,
     pub dp_carriles: u8,
-    externo: u8,
+    /// El número del codificador externo (0 en el chip).
+    pub externo: u8,
 }
 
 impl Salida {
