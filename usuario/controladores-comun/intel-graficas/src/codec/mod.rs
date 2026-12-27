@@ -118,7 +118,7 @@ pub(crate) struct Salida {
 }
 
 /// Lo propio de cada norma.
-pub(crate) trait Lector {
+pub(crate) trait Lector: Send {
     /// Lee el cuadro de `c.datos` (copiado ya en `flujo`, en el espacio de los
     /// motores) y añade a `l` las órdenes del VDBOX.
     fn cuadro(&mut self, mesa: &mut Mesa<'_>, c: &Decodificar<'_>, flujo: u64, l: &mut Lote) -> Result<Salida, Fallo>;

@@ -2794,6 +2794,7 @@ name = "fido2"
 version = "0.1.0"
 dependencies = [
  "biblioteca",
+ "compresion",
  "controlador",
  "cripto",
 ]
@@ -2979,6 +2980,7 @@ dependencies = [
  "biblioteca",
  "bluetooth",
  "bluetooth-pila",
+ "buses",
  "camara",
  "cinta",
  "comun",
@@ -2988,12 +2990,15 @@ dependencies = [
  "entrada",
  "ext4",
  "fat",
+ "fido2",
  "impresion",
  "modem",
+ "nfc",
  "ntfs",
  "optica",
  "red",
  "scsi",
+ "tarjetas",
  "teclado",
  "usuarios",
  "wifi",
@@ -3327,7 +3332,9 @@ dependencies = [
 name = "tarjetas"
 version = "0.1.0"
 dependencies = [
+ "biblioteca",
  "controlador",
+ "cripto",
 ]
 
 [[package]]
