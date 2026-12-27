@@ -55,6 +55,7 @@ dependencies = [
  "dibujo",
  "disco",
  "entorno",
+ "modem",
  "wifi",
 ]
 
@@ -146,10 +147,13 @@ name = "buses"
 version = "0.1.0"
 dependencies = [
  "administrador",
+ "archivos",
  "biblioteca",
  "comun",
  "comun-superio",
  "controlador",
+ "cripto",
+ "entorno",
  "modem",
  "red",
  "usb4",
@@ -299,6 +303,7 @@ dependencies = [
  "biblioteca",
  "comun",
  "entorno",
+ "teclado",
  "usuarios",
 ]
 
@@ -979,6 +984,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-entrada-ipts"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "hid",
+]
+
+[[package]]
+name = "ctl-entrada-ithc"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "hid",
+]
+
+[[package]]
 name = "ctl-entrada-logitech"
 version = "0.1.0"
 dependencies = [
@@ -1467,6 +1490,7 @@ version = "0.1.0"
 dependencies = [
  "biblioteca",
  "controlador",
+ "hid",
 ]
 
 [[package]]
@@ -2259,6 +2283,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-video-nvidia-clasica"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "pantalla",
+]
+
+[[package]]
 name = "ctl-video-nvidia-gsp"
 version = "0.1.0"
 dependencies = [
@@ -2456,8 +2489,10 @@ dependencies = [
  "dibujo",
  "entorno",
  "entrada",
+ "modem",
  "teclado",
  "usb",
+ "usuarios",
  "video",
  "wifi",
 ]
@@ -2564,6 +2599,7 @@ dependencies = [
  "biblioteca",
  "bluetooth",
  "btrfs",
+ "buses",
  "capas",
  "cifrado",
  "comun",
@@ -2609,6 +2645,7 @@ dependencies = [
  "entorno",
  "ext4",
  "fat",
+ "teclado",
  "usuarios",
 ]
 
@@ -2653,9 +2690,12 @@ dependencies = [
  "ext4",
  "fat",
  "impresion",
+ "modem",
  "ntfs",
  "optica",
+ "red",
  "scsi",
+ "teclado",
  "usuarios",
  "wifi",
 ]
@@ -2677,6 +2717,7 @@ dependencies = [
  "entorno",
  "red",
  "sonido",
+ "teclado",
  "usuarios",
 ]
 
@@ -2712,6 +2753,8 @@ version = "0.1.0"
 dependencies = [
  "biblioteca",
  "cripto",
+ "entorno",
+ "paquetes",
  "red",
 ]
 
@@ -2916,12 +2959,16 @@ dependencies = [
  "archivos",
  "biblioteca",
  "bluetooth",
+ "buses",
  "camara",
  "comun",
+ "controlador",
  "dibujo",
  "disco",
  "entorno",
+ "entrada",
  "hora",
+ "modem",
  "politica-energia",
  "red",
  "respaldo",

@@ -140,7 +140,7 @@ pub struct Estado {
     encimado: bool,
     /// Quien cumple las teclas especiales, y la conexión con que se anota la
     /// distribución puesta con el atajo.
-    teclas: Option<(crate::teclas::Teclas, entorno::configuracion::Configuracion)>,
+    especiales: Option<(crate::teclas::Teclas, entorno::configuracion::Configuracion)>,
     teclas: Option<usb::Suscripcion>,
     avisos_energia: Option<politica_energia::Suscripcion>,
     aplicador: Option<Canal>,
@@ -195,7 +195,7 @@ impl Estado {
             teclas_de_plataforma: None,
             plataforma: Default::default(),
             luces: None,
-            teclas: None,
+            especiales: None,
             encimado: false,
             teclas: None,
             avisos_energia: None,
@@ -271,7 +271,7 @@ impl Estado {
             println!("sistema: la configuración de la máquina no se aplica: {}", t);
         }
         self.escuchar_plataforma(s);
-        self.teclas = self.lanzar_teclas().map_err(|t| println!("sistema: sin teclas especiales: {}", t)).ok();
+        self.especiales = self.lanzar_teclas().map_err(|t| println!("sistema: sin teclas especiales: {}", t)).ok();
     }
 
     /// Una sola vez: su conexión con `buses` se queda en su hilo.
@@ -1116,7 +1116,7 @@ impl Estado {
         let luces = u32::from(self.teclado.bloqueo_mayusculas()) * luz::BLOQ_MAYUS
             + u32::from(self.teclado.bloqueo_numerico()) * luz::BLOQ_NUM;
         if self.luces != Some(luces)
-            && let Some((t, _)) = &self.teclas
+            && let Some((t, _)) = &self.especiales
         {
             t.luces(luces);
             self.luces = Some(luces);
@@ -1136,7 +1136,7 @@ impl Estado {
                 }
                 Accion::Apagar => self.apagar(s, energia::APAGAR),
                 a if !a.del_escritorio() => {
-                    if let Some((t, _)) = &self.teclas {
+                    if let Some((t, _)) = &self.especiales {
                         t.hacer(a);
                     }
                 }
@@ -1147,7 +1147,7 @@ impl Estado {
             return;
         }
         if let Some(nombre) = &salida.cambio {
-            if let Some((_, c)) = &self.teclas
+            if let Some((_, c)) = &self.especiales
                 && let Err(f) = c.fijar("teclado.activa", nombre, None)
             {
                 println!("\nsistema: no se anotó la distribución puesta: {}", f);
