@@ -1,0 +1,28 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "dibujo.glsl"
+// Segunda pasada: por cada casilla, un bit por triángulo que la toca. Cada hilo hace una
+// palabra (32 triángulos) de una casilla.
+layout(local_size_x = 16) in;
+
+void main() {
+    uint palabra = gl_GlobalInvocationID.x;
+    if (palabra >= PALABRAS_CASILLA) return;
+    uvec2 casilla = gl_GlobalInvocationID.yz;
+    if (casilla.x >= d.casillas_por_linea) return;
+    uvec2 bajo = (d.recorte.xy / CASILLA + casilla) * CASILLA;
+    uvec2 alto = bajo + CASILLA;
+    uint m = 0;
+    uint primero = palabra * 32;
+    uint hasta = min(d.cuenta, primero + 32);
+    for (uint n = primero; n < hasta; n++) {
+        uvec4 k = Triangulos(d.triangulos).t[n].caja;
+        if (all(lessThan(k.xy, alto)) && all(greaterThan(k.zw, bajo))) {
+            // El rincón de la casilla más adentro de cada lado: si ahí es negativa, no la toca.
+            vec3 a = Triangulos(d.triangulos).t[n].a.xyz, b = Triangulos(d.triangulos).t[n].b.xyz, c = Triangulos(d.triangulos).t[n].c.xyz;
+            vec3 e = a * mix(vec3(bajo.x), vec3(alto.x), greaterThan(a, vec3(0.0))) + b * mix(vec3(bajo.y), vec3(alto.y), greaterThan(b, vec3(0.0))) + c;
+            if (all(greaterThanEqual(e, vec3(0.0)))) m |= 1u << (n - primero);
+        }
+    }
+    Mascaras(d.mascaras).m[(casilla.y * d.casillas_por_linea + casilla.x) * PALABRAS_CASILLA + palabra] = m;
+}
