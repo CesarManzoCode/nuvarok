@@ -15,4 +15,3 @@ bench = false
 biblioteca = { path = "../../../biblioteca" }
 controlador = { path = "../../../controlador" }
 hid = { path = "../../../controladores-comun/hid" }
-puente-bluetooth = { path = "../../../controladores-comun/puente-bluetooth" }

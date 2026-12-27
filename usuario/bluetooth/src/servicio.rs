@@ -78,6 +78,8 @@ struct Publicado {
     id: u32,
     proveedor: Canal,
     cliente: Option<(Buzon, Testigo)>,
+    /// Sus mensajes no llevan número de petición.
+    crudo: bool,
 }
 
 /// Lo que se averigua de cada conexión, una sola vez.
@@ -802,7 +804,7 @@ impl Servicio {
         while !self.puentes.acciones.is_empty() {
             for a in core::mem::take(&mut self.puentes.acciones) {
                 match a {
-                    Accion::Publicar { perfil, ficha, aparato } => self.publicar(perfil, ficha, aparato),
+                    Accion::Publicar { perfil, ficha, aparato, crudo } => self.publicar(perfil, ficha, aparato, crudo),
                     Accion::Retirar(ficha) => self.retirar(ficha),
                     Accion::Enviar(ficha, datos) => {
                         if let Some((buzon, _)) =
@@ -826,7 +828,7 @@ impl Servicio {
         }
     }
 
-    fn publicar(&mut self, perfil: &'static str, ficha: u32, aparato: administrador::AparatoPublicado) {
+    fn publicar(&mut self, perfil: &'static str, ficha: u32, aparato: administrador::AparatoPublicado, crudo: bool) {
         let hecho = (|| -> Result<Publicado, String> {
             let admin = self.publicador.as_ref().ok_or_else(|| String::from("sin administrador de aparatos"))?;
             let (nuestro, suyo) = Canal::crear().map_err(|e| format!("CanalCrear: {}", e.nombre()))?;
@@ -834,7 +836,7 @@ impl Servicio {
             self.puerto
                 .observar(&nuestro, BASE_PUENTES + u64::from(ficha) * 2, senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL)
                 .map_err(|e| format!("observar el proveedor: {}", e.nombre()))?;
-            Ok(Publicado { ficha, perfil, id, proveedor: nuestro, cliente: None })
+            Ok(Publicado { ficha, perfil, id, proveedor: nuestro, cliente: None, crudo })
         })();
         match hecho {
             Ok(p) => self.publicados.push(p),
@@ -868,7 +870,7 @@ impl Servicio {
     fn atender_puente(&mut self, resto: u64) {
         let (ficha, es_cliente) = ((resto / 2) as u32, resto % 2 == 1);
         let Some(i) = self.publicados.iter().position(|p| p.ficha == ficha) else { return };
-        let perfil = self.publicados[i].perfil;
+        let (perfil, crudo) = (self.publicados[i].perfil, self.publicados[i].crudo);
         if !es_cliente {
             match Apertura::leer(&self.publicados[i].proveedor) {
                 Ok(a) => {
@@ -896,8 +898,13 @@ impl Servicio {
                 else {
                     break;
                 };
-                match buzon.canal.leer_peticion() {
-                    Ok(p) => self.a_perfil(perfil, ficha, SucesoPuente::Mensaje { id: p.id, datos: p.datos }),
+                let leido = if crudo {
+                    buzon.canal.leer().map(|m| (0, m.datos))
+                } else {
+                    buzon.canal.leer_peticion().map(|p| (p.id, p.datos))
+                };
+                match leido {
+                    Ok((id, datos)) => self.a_perfil(perfil, ficha, SucesoPuente::Mensaje { id, datos }),
                     Err(Error::DebeEsperar) => break,
                     Err(Error::FormatoInvalido) => continue,
                     Err(_) => {
@@ -1173,6 +1180,7 @@ impl Servicio {
             None => return,
         };
         if mascara & SUSPENDIENDO != 0 {
+            self.energia_de_perfiles(true);
             self.adaptador.dormir();
             if let Some(c) = &mut self.adaptador.control {
                 for n in c.suspender() {
@@ -1187,7 +1195,17 @@ impl Servicio {
         if mascara & REANUDADO != 0 {
             self.adaptador.despertar();
             self.reanudar();
+            self.energia_de_perfiles(false);
         }
+    }
+
+    fn energia_de_perfiles(&mut self, dormir: bool) {
+        let mut ctx = contexto!(self, monotonico());
+        for p in &mut self.perfiles {
+            p.energia(&mut ctx, dormir);
+        }
+        self.despachar();
+        self.mandar();
     }
 
     fn reanudar(&mut self) {

@@ -36,7 +36,9 @@ pub struct Contexto<'a> {
 
 /// Lo que se le pide al servicio sobre un aparato publicado.
 pub enum Accion {
-    Publicar { perfil: &'static str, ficha: u32, aparato: AparatoPublicado },
+    /// `crudo`: los mensajes del módulo llegan tal cual, sin número de
+    /// petición (protocolos como el de `hid::bluetooth`).
+    Publicar { perfil: &'static str, ficha: u32, aparato: AparatoPublicado, crudo: bool },
     Retirar(u32),
     /// Algo que el módulo no pidió.
     Enviar(u32, Vec<u8>),
@@ -48,7 +50,8 @@ pub enum Accion {
 pub enum SucesoPuente {
     /// Alguien lo tomó: ya se le puede mandar.
     Abierto,
-    /// Un mensaje del módulo; con `id` distinto de 0 espera respuesta.
+    /// Un mensaje del módulo; con `id` distinto de 0 espera respuesta. En los
+    /// publicados en crudo `id` es siempre 0.
     Mensaje { id: u32, datos: Vec<u8> },
     /// El módulo lo soltó (puede volver a tomarse).
     Cerrado,
@@ -65,9 +68,18 @@ pub struct Puentes {
 impl Puentes {
     /// Publica un aparato y devuelve la ficha con que se lo nombra aquí.
     pub fn publicar(&mut self, perfil: &'static str, aparato: AparatoPublicado) -> u32 {
+        self.nuevo(perfil, aparato, false)
+    }
+
+    /// Como [`Puentes::publicar`], con los mensajes sin número de petición.
+    pub fn publicar_crudo(&mut self, perfil: &'static str, aparato: AparatoPublicado) -> u32 {
+        self.nuevo(perfil, aparato, true)
+    }
+
+    fn nuevo(&mut self, perfil: &'static str, aparato: AparatoPublicado, crudo: bool) -> u32 {
         self.siguiente = self.siguiente.saturating_add(1);
         let ficha = self.siguiente;
-        self.acciones.push(Accion::Publicar { perfil, ficha, aparato });
+        self.acciones.push(Accion::Publicar { perfil, ficha, aparato, crudo });
         ficha
     }
 
@@ -112,6 +124,9 @@ pub trait Perfil: Send {
     /// Una vez, al arrancar: publicar servicios (SDP, GATT), escuchar PSM y
     /// canales de RFCOMM. La pila los conserva aunque el chip se reinicie.
     fn instalar(&mut self, _ctx: &mut Contexto) {}
+
+    /// La máquina va a dormir (`true`) o acaba de volver.
+    fn energia(&mut self, _ctx: &mut Contexto, _dormir: bool) {}
 
     /// Una conexión con `sonido` para reproducir lo que llegue; quien la use se
     /// la queda.

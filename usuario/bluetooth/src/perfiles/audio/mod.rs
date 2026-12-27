@@ -20,12 +20,14 @@ use bluetooth_pila::datos::{Direccion, Lector, Uuid};
 use bluetooth_pila::sdp::{Elemento, Registro};
 use controlador::Identidad;
 use puente_bluetooth::sonido::{Punto, clase};
-use puente_bluetooth::{MAX_DATOS, Mensaje, hid, respuesta, sonido as puente};
+use hid::bluetooth::PRESENTAR;
+use puente_bluetooth::{MAX_DATOS, Mensaje, respuesta, sonido as puente};
 
 use self::a2dp::{A2dp, Novedad};
 use self::avrcp::{Avrcp, TECLAS};
 use self::oyente::Oyente;
 use crate::perfil::{Contexto, Perfil, SucesoPuente};
+use crate::perfiles::hid::{mensaje_de_entrada, presentacion, publicar_hid};
 use crate::perfiles::registros;
 
 const FUENTE_DE_AUDIO: u16 = 0x110a;
@@ -301,13 +303,7 @@ impl Aparato {
 
     fn mando(&mut self, ctx: &mut Contexto, d: Direccion) {
         if self.mando.ficha.is_none() {
-            let aparato = AparatoPublicado::nuevo(
-                BusAparato::Otro(hid::BUS),
-                Identidad::otro(hid::BUS, &["hid"]),
-                &format!("bluetooth:{d}/mando"),
-                "hid",
-            );
-            self.mando.ficha = Some(ctx.puentes.publicar("audio", aparato));
+            self.mando.ficha = Some(publicar_hid(ctx, "audio", &format!("bluetooth:{d}/mando"), 0, 0));
         }
     }
 
@@ -428,7 +424,7 @@ impl Perfil for Audio {
                             if let Some(f) = a.mando.ficha
                                 && a.mando.abierta
                             {
-                                ctx.puentes.enviar(f, Mensaje::nuevo(hid::aviso::INFORME).resto(&t.to_le_bytes()).0);
+                                ctx.puentes.enviar(f, mensaje_de_entrada(&t.to_le_bytes()));
                             }
                         }
                         Some(avrcp::Novedad::Volumen(v)) => {
@@ -467,16 +463,7 @@ impl Perfil for Audio {
         let Some((d, a)) = self.por_ficha(ficha) else { return };
         let es_mando = a.mando.ficha == Some(ficha);
         match s {
-            SucesoPuente::Abierto if es_mando => {
-                a.mando.abierta = true;
-                let m = Mensaje::nuevo(hid::aviso::DESCRIPTOR)
-                    .u16(0)
-                    .u16(0)
-                    .u16(0)
-                    .texto(&nombre_de(ctx, d))
-                    .bytes(&descriptor_mando());
-                ctx.puentes.enviar(ficha, m.0);
-            }
+            SucesoPuente::Abierto if es_mando => {}
             SucesoPuente::Abierto => {
                 a.abierta = true;
                 a.decir_puntos(ctx);
@@ -496,16 +483,19 @@ impl Perfil for Audio {
                     a.puntos.clear();
                 }
             }
+            SucesoPuente::Mensaje { datos, .. } if es_mando => match datos.first() {
+                Some(&PRESENTAR) => {
+                    a.mando.abierta = true;
+                    let nombre = nombre_de(ctx, d);
+                    ctx.puentes.enviar(ficha, presentacion(0, 0, 0, &nombre, &descriptor_mando()));
+                }
+                // Un mando no tiene informes que pedir ni que poner.
+                Some(&orden) => ctx.puentes.enviar(ficha, Vec::from([orden, 1])),
+                None => {}
+            },
             SucesoPuente::Mensaje { id, datos } => {
                 let mut l = Lector::nuevo(&datos);
                 let Some(op) = l.u32() else { return };
-                if es_mando {
-                    // Un mando no tiene nada que pedir ni que dormir.
-                    let vale = matches!(op, hid::pedido::SUSPENDER | hid::pedido::REANUDAR);
-                    let r = if vale { Ok(&[][..]) } else { Err("un mando de audio no tiene ese informe") };
-                    ctx.puentes.responder(ficha, id, respuesta(r));
-                    return;
-                }
                 let r = a.pedido(ctx, op, &mut l);
                 ctx.puentes.responder(ficha, id, respuesta(r.as_deref().map_err(|t| *t)));
             }

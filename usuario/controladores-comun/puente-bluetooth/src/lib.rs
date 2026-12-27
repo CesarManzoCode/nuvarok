@@ -16,7 +16,6 @@ use alloc::vec::Vec;
 
 pub use bluetooth_pila::datos::Lector;
 
-pub mod hid;
 pub mod red;
 pub mod sonido;
 

@@ -1,8 +1,9 @@
 //! HID: teclados, ratones, mandos y los demás aparatos de entrada, por el
 //! perfil clásico (HID 1.1.1: canales de control e interrupción sobre L2CAP) y
 //! por HID sobre GATT (HOGP 1.0). Cada aparato se publica en el administrador
-//! para la familia `entrada`; el módulo recibe el descriptor de informes y los
-//! informes enteros, y no sabe por cuál de los dos vino.
+//! para la familia `entrada` con el protocolo de `hid::bluetooth`: el módulo
+//! recibe el descriptor de informes y los informes enteros, y no sabe por cuál
+//! de los dos vino.
 
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::format;
@@ -17,7 +18,7 @@ use bluetooth_pila::gatt::{ServicioRemoto, propiedad};
 use bluetooth_pila::l2cap::{IdCanal, Modo, Nivel, Opciones};
 use bluetooth_pila::sdp::Registro;
 use controlador::Identidad;
-use puente_bluetooth::{Mensaje, hid as puente, respuesta};
+use hid::bluetooth::{ENTRADA as A_MODULO, PEDIR, PONER, PRESENTAR};
 
 use crate::perfil::{Contexto, Perfil, SucesoPuente};
 use crate::perfiles::registros;
@@ -62,7 +63,8 @@ const SALIDA: u8 = 2;
 /// Lo que se espera a que el aparato abra los canales antes de abrirlos aquí.
 const ESPERA_APERTURA: i64 = 1_500_000_000;
 /// Lo que se espera una respuesta de HIDP.
-const PLAZO_PEDIDO: i64 = 3_000_000_000;
+/// Menos que lo que espera el módulo, para que le llegue el error.
+const PLAZO_PEDIDO: i64 = 2_500_000_000;
 /// Informes que se guardan mientras el módulo no abrió.
 const MAX_GUARDADOS: usize = 32;
 /// Pedidos del módulo en cola como mucho.
@@ -105,14 +107,15 @@ enum Espera {
     Mapa(usize),
     Referencia { interfaz: usize, handle: u16, cccd: Option<u16>, propiedades: u8 },
     Pnp,
-    /// La petición de un módulo: interfaz, identificador y el byte de número que
-    /// se antepone a lo leído.
-    Modulo { interfaz: usize, id: u32, numero: u8 },
+    /// La petición de un módulo: interfaz, orden, el byte de número que se
+    /// antepone a lo leído y hasta cuándo la espera.
+    Modulo { interfaz: usize, orden: u8, numero: u8, vence: i64 },
 }
 
 /// Un pedido del módulo que va por el canal de control, uno a la vez.
 struct PedidoHidp {
-    id: u32,
+    /// `PEDIR` o `PONER`.
+    orden: u8,
     trama: Vec<u8>,
     plazo: i64,
 }
@@ -150,14 +153,39 @@ fn nombre_de(ctx: &Contexto, d: Direccion) -> String {
 }
 
 /// Publica la interfaz `i` del aparato para que la tome un módulo de entrada.
-fn publicar(ctx: &mut Contexto, d: Direccion, i: usize) -> u32 {
-    let aparato = AparatoPublicado::nuevo(
-        BusAparato::Otro(puente::BUS),
-        Identidad::otro(puente::BUS, &["hid"]),
-        &format!("bluetooth:{d}/hid{i}"),
-        "hid",
-    );
-    ctx.puentes.publicar("hid", aparato)
+fn publicar(ctx: &mut Contexto, d: Direccion, i: usize, ficha: &Ficha) -> u32 {
+    publicar_hid(ctx, "hid", &format!("bluetooth:{d}/hid{i}"), ficha.fabricante, ficha.producto)
+}
+
+/// Publica un aparato HID: su identidad lleva fabricante y producto.
+pub fn publicar_hid(ctx: &mut Contexto, perfil: &'static str, ruta: &str, fabricante: u16, producto: u16) -> u32 {
+    let propio = format!("hid:{fabricante:04x}:{producto:04x}");
+    let aparato =
+        AparatoPublicado::nuevo(BusAparato::Bluetooth, Identidad::otro("bluetooth", &[&propio, "hid"]), ruta, "hid");
+    ctx.puentes.publicar_crudo(perfil, aparato)
+}
+
+/// La respuesta a `PRESENTAR`.
+pub fn presentacion(fabricante: u16, producto: u16, version: u16, nombre: &str, descriptor: &[u8]) -> Vec<u8> {
+    let largo = (0..=nombre.len().min(255)).rev().find(|&n| nombre.is_char_boundary(n)).unwrap_or(0);
+    let cuanto = descriptor.len().min(usize::from(u16::MAX));
+    let mut v = Vec::from([PRESENTAR]);
+    for n in [fabricante, producto, version] {
+        v.extend_from_slice(&n.to_le_bytes());
+    }
+    v.push(largo as u8);
+    v.extend_from_slice(&nombre.as_bytes()[..largo]);
+    v.extend_from_slice(&(cuanto as u16).to_le_bytes());
+    v.extend_from_slice(&descriptor[..cuanto]);
+    v
+}
+
+/// Un informe de entrada hacia el módulo.
+pub fn mensaje_de_entrada(informe: &[u8]) -> Vec<u8> {
+    let mut v = Vec::with_capacity(informe.len().saturating_add(1));
+    v.push(A_MODULO);
+    v.extend_from_slice(informe);
+    v
 }
 
 impl Aparato {
@@ -178,7 +206,7 @@ impl Aparato {
         let Some(x) = self.interfaces.get_mut(i) else { return };
         match x.publicada {
             Some(f) if x.abierta => {
-                ctx.puentes.enviar(f, Mensaje::nuevo(puente::aviso::INFORME).resto(&informe).0);
+                ctx.puentes.enviar(f, mensaje_de_entrada(&informe));
             }
             _ => {
                 if x.guardados.len() >= MAX_GUARDADOS {
@@ -189,11 +217,25 @@ impl Aparato {
         }
     }
 
-    /// Contesta una petición del módulo de la interfaz `i`.
-    fn contestar(&self, ctx: &mut Contexto, i: usize, id: u32, r: Result<&[u8], &str>) {
-        if let Some(f) = self.interfaces.get(i).and_then(|x| x.publicada) {
-            ctx.puentes.responder(f, id, respuesta(r));
+    /// Contesta una petición del módulo de la interfaz `i`: la orden, el
+    /// estado y, si fue bien, el informe.
+    fn contestar(&self, ctx: &mut Contexto, i: usize, orden: u8, r: Result<&[u8], &str>) {
+        let Some(f) = self.interfaces.get(i).and_then(|x| x.publicada) else { return };
+        let mut m = Vec::from([orden]);
+        match r {
+            Ok(informe) => {
+                m.push(0);
+                if orden == PEDIR {
+                    m.extend_from_slice(informe);
+                }
+            }
+            Err(t) => {
+                // El protocolo solo lleva el estado: el motivo queda aquí.
+                biblioteca::eprintln!("bluetooth: HID: {t}");
+                m.push(1);
+            }
         }
+        ctx.puentes.enviar(f, m);
     }
 
     /// Manda el siguiente pedido HIDP en cola.
@@ -203,11 +245,11 @@ impl Aparato {
         }
         while let Some(mut p) = self.cola.pop_front() {
             let Some(c) = self.control else {
-                self.contestar(ctx, 0, p.id, Err("el canal de control está cerrado"));
+                self.contestar(ctx, 0, p.orden, Err("el canal de control está cerrado"));
                 continue;
             };
             if let Err(t) = ctx.pila.enviar(c, &p.trama, ctx.ahora) {
-                self.contestar(ctx, 0, p.id, Err(t));
+                self.contestar(ctx, 0, p.orden, Err(t));
                 continue;
             }
             p.plazo = ctx.ahora.saturating_add(PLAZO_PEDIDO);
@@ -216,12 +258,12 @@ impl Aparato {
         }
     }
 
-    fn encolar(&mut self, ctx: &mut Contexto, id: u32, trama: Vec<u8>) {
+    fn encolar(&mut self, ctx: &mut Contexto, orden: u8, trama: Vec<u8>) {
         if self.cola.len() >= MAX_COLA {
-            self.contestar(ctx, 0, id, Err("hay demasiados pedidos en espera"));
+            self.contestar(ctx, 0, orden, Err("hay demasiados pedidos en espera"));
             return;
         }
-        self.cola.push_back(PedidoHidp { id, trama, plazo: 0 });
+        self.cola.push_back(PedidoHidp { orden, trama, plazo: 0 });
         self.siguiente(ctx);
     }
 
@@ -233,7 +275,7 @@ impl Aparato {
         if self.interfaces.first().is_some_and(|i| i.publicada.is_some()) {
             return;
         }
-        let ficha = publicar(ctx, d, 0);
+        let ficha = publicar(ctx, d, 0, &self.ficha);
         match self.interfaces.first_mut() {
             Some(i) => i.publicada = Some(ficha),
             None => self.interfaces.push(Interfaz { publicada: Some(ficha), ..Interfaz::default() }),
@@ -252,7 +294,7 @@ impl Aparato {
             hidp::HANDSHAKE => {
                 let Some(p) = self.en_curso.take() else { return };
                 match cabeza & 0x0f {
-                    0 => self.contestar(ctx, 0, p.id, Ok(&[])),
+                    0 => self.contestar(ctx, 0, p.orden, Ok(&[])),
                     codigo => {
                         let t = match codigo {
                             1 => "el aparato no está listo",
@@ -261,104 +303,122 @@ impl Aparato {
                             4 => "parámetro inválido",
                             _ => "error del aparato",
                         };
-                        self.contestar(ctx, 0, p.id, Err(&format!("{t} (handshake {codigo})")));
+                        self.contestar(ctx, 0, p.orden, Err(&format!("{t} (handshake {codigo})")));
                     }
                 }
                 self.siguiente(ctx);
             }
             hidp::DATA => {
                 let Some(p) = self.en_curso.take() else { return };
-                self.contestar(ctx, 0, p.id, Ok(resto));
+                self.contestar(ctx, 0, p.orden, Ok(resto));
                 self.siguiente(ctx);
             }
             _ => {}
         }
     }
 
-    /// Un pedido del módulo en un aparato clásico.
-    fn pedido_clasico(&mut self, ctx: &mut Contexto, id: u32, op: u32, l: &mut Lector) {
-        match op {
-            puente::pedido::PEDIR => {
-                let (Some(tipo), Some(numero), Some(_)) = (l.u8(), l.u8(), l.u16()) else { return };
+    /// Un pedido del módulo en un aparato clásico. Los informes de salida no
+    /// llevan respuesta.
+    fn pedido_clasico(&mut self, ctx: &mut Contexto, orden: u8, cuerpo: &[u8]) {
+        match (orden, cuerpo) {
+            (PEDIR, &[tipo, numero, ..]) => {
                 let mut trama = Vec::from([hidp::GET_REPORT << 4 | (tipo & 3)]);
                 if numero != 0 {
                     trama.push(numero);
                 }
-                self.encolar(ctx, id, trama);
+                self.encolar(ctx, orden, trama);
             }
-            puente::pedido::PONER => {
-                let (Some(tipo), Some(_)) = (l.u8(), l.u8()) else { return };
-                let datos = l.resto();
-                // Los de salida van por el canal de interrupción, sin respuesta.
-                if tipo == SALIDA
-                    && let Some(c) = self.interrupcion
-                {
-                    let mut trama = Vec::from([hidp::DATA << 4 | SALIDA]);
-                    trama.extend_from_slice(datos);
-                    let r = ctx.pila.enviar(c, &trama, ctx.ahora);
-                    self.contestar(ctx, 0, id, r.map(|()| &[][..]));
-                    return;
+            // Los de salida van por el canal de interrupción.
+            (PONER, [SALIDA, _, datos @ ..]) => {
+                let Some(c) = self.interrupcion else { return };
+                let mut trama = Vec::from([hidp::DATA << 4 | SALIDA]);
+                trama.extend_from_slice(datos);
+                if let Err(t) = ctx.pila.enviar(c, &trama, ctx.ahora) {
+                    biblioteca::eprintln!("bluetooth: HID: no salió un informe: {t}");
                 }
+            }
+            (PONER, &[tipo, _, ref datos @ ..]) => {
                 let mut trama = Vec::from([hidp::SET_REPORT << 4 | (tipo & 3)]);
                 trama.extend_from_slice(datos);
-                self.encolar(ctx, id, trama);
+                self.encolar(ctx, orden, trama);
             }
-            puente::pedido::SUSPENDER | puente::pedido::REANUDAR => {
-                let parametro = if op == puente::pedido::SUSPENDER { hidp::SUSPEND } else { hidp::EXIT_SUSPEND };
-                let r = match self.control {
-                    Some(c) => ctx.pila.enviar(c, &[hidp::CONTROL << 4 | parametro], ctx.ahora),
-                    None => Err("el canal de control está cerrado"),
-                };
-                self.contestar(ctx, 0, id, r.map(|()| &[][..]));
-            }
-            _ => self.contestar(ctx, 0, id, Err("pedido desconocido")),
+            _ => {}
         }
     }
 
     /// Un pedido del módulo en un aparato LE: se traduce a GATT.
-    fn pedido_le(&mut self, ctx: &mut Contexto, d: Direccion, i: usize, id: u32, op: u32, l: &mut Lector) {
-        match op {
-            puente::pedido::PEDIR => {
-                let (Some(tipo), Some(numero), Some(_)) = (l.u8(), l.u8(), l.u16()) else { return };
+    fn pedido_le(&mut self, ctx: &mut Contexto, d: Direccion, i: usize, orden: u8, cuerpo: &[u8]) {
+        let vence = ctx.ahora.saturating_add(PLAZO_PEDIDO);
+        match (orden, cuerpo) {
+            (PEDIR, &[tipo, numero, ..]) => {
                 let Some(h) = self.informe(i, tipo, numero).map(|r| r.handle) else {
-                    self.contestar(ctx, i, id, Err("ese informe no existe"));
+                    self.contestar(ctx, i, orden, Err("ese informe no existe"));
                     return;
                 };
                 match ctx.pila.gatt_pedir(d, Pedido::Leer(h), ctx.ahora) {
                     Ok(g) => {
-                        self.esperas.insert(g, Espera::Modulo { interfaz: i, id, numero });
+                        self.esperas.insert(g, Espera::Modulo { interfaz: i, orden, numero, vence });
                     }
-                    Err(t) => self.contestar(ctx, i, id, Err(t)),
+                    Err(t) => self.contestar(ctx, i, orden, Err(t)),
                 }
             }
-            puente::pedido::PONER => {
-                let (Some(tipo), Some(numero)) = (l.u8(), l.u8()) else { return };
-                let datos = l.resto();
-                let cuerpo = if numero != 0 { datos.get(1..).unwrap_or(&[]) } else { datos };
+            (PONER, &[tipo, numero, ref datos @ ..]) => {
+                // En GATT el número no va en el valor.
+                let valor = if numero != 0 { datos.get(1..).unwrap_or(&[]) } else { datos };
                 let Some((h, props)) = self.informe(i, tipo, numero).map(|r| (r.handle, r.propiedades)) else {
-                    self.contestar(ctx, i, id, Err("ese informe no existe"));
+                    if tipo != SALIDA {
+                        self.contestar(ctx, i, orden, Err("ese informe no existe"));
+                    }
                     return;
                 };
-                if tipo == SALIDA && props & propiedad::ESCRIBIR_SIN_RESPUESTA != 0 {
-                    ctx.pila.gatt_escribir_sin_respuesta(d, h, cuerpo, ctx.ahora);
-                    self.contestar(ctx, i, id, Ok(&[]));
+                if tipo == SALIDA {
+                    if props & propiedad::ESCRIBIR_SIN_RESPUESTA != 0 {
+                        ctx.pila.gatt_escribir_sin_respuesta(d, h, valor, ctx.ahora);
+                    } else if let Err(t) = ctx.pila.gatt_pedir(d, Pedido::Escribir(h, valor.to_vec()), ctx.ahora) {
+                        biblioteca::eprintln!("bluetooth: HID: no salió un informe: {t}");
+                    }
                     return;
                 }
-                match ctx.pila.gatt_pedir(d, Pedido::Escribir(h, cuerpo.to_vec()), ctx.ahora) {
+                match ctx.pila.gatt_pedir(d, Pedido::Escribir(h, valor.to_vec()), ctx.ahora) {
                     Ok(g) => {
-                        self.esperas.insert(g, Espera::Modulo { interfaz: i, id, numero: 0 });
+                        self.esperas.insert(g, Espera::Modulo { interfaz: i, orden, numero: 0, vence });
                     }
-                    Err(t) => self.contestar(ctx, i, id, Err(t)),
+                    Err(t) => self.contestar(ctx, i, orden, Err(t)),
                 }
             }
-            puente::pedido::SUSPENDER | puente::pedido::REANUDAR => {
-                if let Some(h) = self.interfaces.get(i).map(|x| x.punto_control).filter(|&h| h != 0) {
-                    let v = u8::from(op == puente::pedido::REANUDAR);
-                    ctx.pila.gatt_escribir_sin_respuesta(d, h, &[v], ctx.ahora);
-                }
-                self.contestar(ctx, i, id, Ok(&[]));
+            _ => {}
+        }
+    }
+
+    /// Antes de dormir (`true`) y al volver: se le dice al aparato.
+    fn dormir(&mut self, ctx: &mut Contexto, d: Direccion, dormido: bool) {
+        if self.le {
+            let v = u8::from(!dormido);
+            for x in self.interfaces.iter().filter(|x| x.publicada.is_some() && x.punto_control != 0) {
+                ctx.pila.gatt_escribir_sin_respuesta(d, x.punto_control, &[v], ctx.ahora);
             }
-            _ => self.contestar(ctx, i, id, Err("pedido desconocido")),
+        } else if let Some(c) = self.control {
+            let parametro = if dormido { hidp::SUSPEND } else { hidp::EXIT_SUSPEND };
+            if let Err(t) = ctx.pila.enviar(c, &[hidp::CONTROL << 4 | parametro], ctx.ahora) {
+                biblioteca::eprintln!("bluetooth: HID: no se avisó al aparato: {t}");
+            }
+        }
+    }
+
+    /// Los pedidos LE de los que no llegó respuesta.
+    fn vencidos(&mut self, ctx: &mut Contexto) {
+        let ahora = ctx.ahora;
+        let lista: Vec<(u32, usize, u8)> = self
+            .esperas
+            .iter()
+            .filter_map(|(&g, e)| match e {
+                Espera::Modulo { interfaz, orden, vence, .. } if ahora >= *vence => Some((g, *interfaz, *orden)),
+                _ => None,
+            })
+            .collect();
+        for (g, i, orden) in lista {
+            self.esperas.remove(&g);
+            self.contestar(ctx, i, orden, Err("el aparato no contestó"));
         }
     }
 
@@ -377,7 +437,7 @@ impl Aparato {
                 let _ = ctx.pila.gatt_pedir(d, Pedido::Escribir(c, alloc::vec![1, 0]), ctx.ahora);
             }
         }
-        x.publicada = Some(publicar(ctx, d, i));
+        x.publicada = Some(publicar(ctx, d, i, &self.ficha));
     }
 
     /// El resultado de una lectura o escritura pedida por este perfil.
@@ -418,13 +478,13 @@ impl Aparato {
                     self.ficha.version = u16::from_le_bytes([*f, *g]);
                 }
             }
-            Espera::Modulo { interfaz, id, numero } => match valor {
+            Espera::Modulo { interfaz, orden, numero, .. } => match valor {
                 Ok(v) if numero != 0 && !v.is_empty() => {
                     let mut con_numero = Vec::from([numero]);
                     con_numero.extend_from_slice(v);
-                    self.contestar(ctx, interfaz, id, Ok(&con_numero));
+                    self.contestar(ctx, interfaz, orden, Ok(&con_numero));
                 }
-                otro => self.contestar(ctx, interfaz, id, otro),
+                otro => self.contestar(ctx, interfaz, orden, otro),
             },
         }
         true
@@ -477,24 +537,18 @@ impl Aparato {
         }
     }
 
-    /// El descriptor para el módulo que acaba de tomar la interfaz, y lo que
-    /// llegó mientras tanto.
-    fn abierta(&mut self, ctx: &mut Contexto, d: Direccion, ficha: u32) {
+    /// El módulo pide la presentación: el descriptor y, detrás, lo que llegó
+    /// mientras tanto.
+    fn presentar(&mut self, ctx: &mut Contexto, d: Direccion, ficha: u32) {
         let nombre = nombre_de(ctx, d);
         let general = self.ficha.descriptor.clone();
         let (fabricante, producto, version, le) = (self.ficha.fabricante, self.ficha.producto, self.ficha.version, self.le);
         let Some((_, x)) = self.interfaz_de(ficha) else { return };
         x.abierta = true;
         let descriptor = if le { &x.descriptor } else { &general };
-        let m = Mensaje::nuevo(puente::aviso::DESCRIPTOR)
-            .u16(fabricante)
-            .u16(producto)
-            .u16(version)
-            .texto(&nombre)
-            .bytes(descriptor);
-        ctx.puentes.enviar(ficha, m.0);
+        ctx.puentes.enviar(ficha, presentacion(fabricante, producto, version, &nombre, descriptor));
         for informe in x.guardados.drain(..) {
-            ctx.puentes.enviar(ficha, Mensaje::nuevo(puente::aviso::INFORME).resto(&informe).0);
+            ctx.puentes.enviar(ficha, mensaje_de_entrada(&informe));
         }
     }
 }
@@ -713,7 +767,8 @@ impl Perfil for Hid {
     fn puente(&mut self, ctx: &mut Contexto, ficha: u32, s: SucesoPuente) {
         let Some((d, a)) = self.por_ficha(ficha) else { return };
         match s {
-            SucesoPuente::Abierto => a.abierta(ctx, d, ficha),
+            // Se espera a que pida la presentación.
+            SucesoPuente::Abierto => {}
             SucesoPuente::Cerrado => {
                 if let Some((_, x)) = a.interfaz_de(ficha) {
                     x.abierta = false;
@@ -724,16 +779,23 @@ impl Perfil for Hid {
                     x.publicada = None;
                 }
             }
-            SucesoPuente::Mensaje { id, datos } => {
-                let mut l = Lector::nuevo(&datos);
-                let Some(op) = l.u32() else { return };
+            SucesoPuente::Mensaje { datos, .. } => {
+                let Some((&orden, cuerpo)) = datos.split_first() else { return };
                 let Some((i, _)) = a.interfaz_de(ficha) else { return };
-                if a.le {
-                    a.pedido_le(ctx, d, i, id, op, &mut l);
+                if orden == PRESENTAR {
+                    a.presentar(ctx, d, ficha);
+                } else if a.le {
+                    a.pedido_le(ctx, d, i, orden, cuerpo);
                 } else {
-                    a.pedido_clasico(ctx, id, op, &mut l);
+                    a.pedido_clasico(ctx, orden, cuerpo);
                 }
             }
+        }
+    }
+
+    fn energia(&mut self, ctx: &mut Contexto, dormido: bool) {
+        for (&d, a) in &mut self.aparatos {
+            a.dormir(ctx, d, dormido);
         }
     }
 
@@ -753,8 +815,13 @@ impl Perfil for Hid {
     fn plazo(&self) -> Option<i64> {
         self.aparatos
             .values()
-            .flat_map(|a| [a.abrir_en, a.en_curso.as_ref().map(|p| p.plazo)])
-            .flatten()
+            .flat_map(|a| {
+                let le = a.esperas.values().filter_map(|e| match e {
+                    Espera::Modulo { vence, .. } => Some(*vence),
+                    _ => None,
+                });
+                [a.abrir_en, a.en_curso.as_ref().map(|p| p.plazo)].into_iter().flatten().chain(le)
+            })
             .min()
     }
 
@@ -771,9 +838,10 @@ impl Perfil for Hid {
             if a.en_curso.as_ref().is_some_and(|p| ctx.ahora >= p.plazo)
                 && let Some(p) = a.en_curso.take()
             {
-                a.contestar(ctx, 0, p.id, Err("el aparato no contestó"));
+                a.contestar(ctx, 0, p.orden, Err("el aparato no contestó"));
                 a.siguiente(ctx);
             }
+            a.vencidos(ctx);
         }
     }
 }
