@@ -319,36 +319,59 @@ impl Luz for Mystic {
 
 const MSI_CONFIGURACION: usize = 290;
 const MSI_COLORES: usize = 727;
-/// Nombre, clase y número de cada conector (los que tienen todas las placas).
-const Z761: [(&str, u8, u8); 4] = [("JARGB 1", 0x04, 0), ("JARGB 2", 0x04, 1), ("JARGB 3", 0x04, 2), ("JAF", 0x08, 0)];
+/// Cada conector: nombre, clase y número en el informe de colores, cuántos LED
+/// se mandan, su fila en la configuración y su byte de opciones. Las cuatro
+/// primeras las tienen todas las placas; las otras, solo algunas.
+const Z761: [(&str, u8, u8, u8, usize, u8); 7] = [
+    ("JARGB 1", 0x04, 0, 240, 0, 0x15),
+    ("JARGB 2", 0x04, 1, 240, 1, 0x15),
+    ("JARGB 3", 0x04, 2, 240, 2, 0x15),
+    ("JAF", 0x08, 0, 240, 3, 0x15),
+    ("J_PIPE 1", 0x06, 0, 10, 4, 0x95),
+    ("J_PIPE 3", 0x03, 2, 2, 6, 0x15),
+    ("JRGB 1", 0x02, 0, 1, 9, 0x95),
+];
 
 struct Msi761 {
     hid: Hid,
+    configuracion: [u8; MSI_CONFIGURACION],
+    /// Las zonas cuya fila ya está puesta en modo directo.
+    activas: [bool; 7],
 }
 
-/// Fija la configuración de los conectores, sin guardarla en la placa.
+/// Fija la configuración de los conectores comunes, sin guardarla en la placa.
+/// Lo demás se deja como la placa lo tenga.
 fn msi761(hid: Hid) -> Result<Box<dyn Luz>, Fallo> {
     let mut c = [0u8; MSI_CONFIGURACION];
-    c[0] = 0x50;
-    // Diecisiete filas de 16 bytes; solo las cuatro primeras, encendidas.
-    for fila in 0..18usize {
-        let base = fila * 16 + 1;
-        let Some(f) = c.get_mut(base..base + 16) else { break };
-        let activa = fila < 4;
-        let (modo, leds): (u8, u8) = match fila {
-            0..4 => (0x15, 0x78),
-            4 | 6 | 9 | 17 => (0x95, 0x1e),
-            _ => (0x94, 0x1e),
-        };
-        if activa {
-            f.copy_from_slice(&[0x09, 0xff, 0, 0, 0, 0xff, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0x03, modo, leds]);
-        } else {
-            // Apagadas: queda solo la cuenta de LED.
-            f[15] = leds;
+    let leida = hid.pedir(0x50, &mut c);
+    if !leida.is_ok_and(|n| n == MSI_CONFIGURACION && c[0] == 0x50) {
+        // Sin poder leerla: las demás filas quedan apagadas, con su cuenta de LED.
+        c = [0; MSI_CONFIGURACION];
+        for fila in 4..18 {
+            c[fila * 16 + 16] = 0x1e;
         }
     }
-    hid.mandar(CARACTERISTICA, 0x50, &c)?;
-    Ok(Box::new(Msi761 { hid }))
+    c[0] = 0x50;
+    // El último byte pide guardarla.
+    c[MSI_CONFIGURACION - 1] = 0;
+    let mut m = Msi761 { hid, configuracion: c, activas: [false; 7] };
+    for zona in 0..4 {
+        m.activar(zona);
+    }
+    m.hid.mandar(CARACTERISTICA, 0x50, &m.configuracion)?;
+    Ok(Box::new(m))
+}
+
+impl Msi761 {
+    fn activar(&mut self, zona: usize) {
+        let Some(&(_, _, _, _, fila, modo)) = Z761.get(zona) else { return };
+        let leds = if fila < 4 { 0x78 } else { 0x1e };
+        let desde = fila * 16 + 1;
+        if let Some(f) = self.configuracion.get_mut(desde..desde + 16) {
+            f.copy_from_slice(&[0x09, 0xff, 0, 0, 0, 0xff, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0x03, modo, leds]);
+            self.activas[zona] = true;
+        }
+    }
 }
 
 impl Luz for Msi761 {
@@ -365,11 +388,15 @@ impl Luz for Msi761 {
     }
 
     fn poner(&mut self, zona: usize, efecto: u8, color: [u8; 3]) -> Result<(), Fallo> {
-        let &(_, clase, numero) = Z761.get(zona).ok_or_else(Fallo::ausente)?;
+        let &(_, clase, numero, cuantos, _, _) = Z761.get(zona).ok_or_else(Fallo::ausente)?;
+        if !self.activas[zona] {
+            self.activar(zona);
+            self.hid.mandar(CARACTERISTICA, 0x50, &self.configuracion)?;
+        }
         let mut t = [0u8; MSI_COLORES];
-        t[..7].copy_from_slice(&[0x51, 0x09, clase, numero, 0, 0, 240]);
+        t[..7].copy_from_slice(&[0x51, 0x09, clase, numero, 0, 0, cuantos]);
         let c = if efecto == 0 { [0; 3] } else { color };
-        for led in t[7..].chunks_exact_mut(3) {
+        for led in t[7..].chunks_exact_mut(3).take(usize::from(cuantos)) {
             led.copy_from_slice(&c);
         }
         self.hid.mandar(CARACTERISTICA, 0x51, &t)
