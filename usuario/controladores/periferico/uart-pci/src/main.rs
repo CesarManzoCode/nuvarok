@@ -20,7 +20,7 @@ use alloc::vec::Vec;
 
 use biblioteca as nv;
 use biblioteca::interfaz::Paquete;
-use comun_periferico::motor::{BancoPuertos, Puertos, Tipo, Uart, detectar};
+use comun_periferico::motor::{Banco, BancoMemoria, BancoPuertos, Puertos, Tipo, Uart, detectar};
 use comun_periferico::placa::{self, Forma, Linea, Placa};
 use controlador::buses::acpi::{AparatoAcpi, Recurso};
 use controlador::familias::periferico::{
@@ -149,6 +149,7 @@ const TARJETAS: &[Tarjeta] = &[
     tarjeta(Regla::pci(ADVANTECH, 0xf618).subfabricante(0x3618), seguidos(0, 0, 4), 921_600),
 ];
 
+const MOXA: u16 = 0x1393;
 const TITAN: u16 = 0x14d2;
 const SIIG: u16 = 0x131f;
 const ADVANTECH: u16 = 0x13fe;
@@ -198,11 +199,19 @@ const fn sunix(forma: &'static [(u32, u32)], modelos: &'static [u16]) -> Grupo {
     Grupo { fabricante: SUNIX, aparato: Some(0x1999), modelos, forma: Forma::Lugares(forma), base: 921_600, tipo: None }
 }
 
+/// Las Moxa Smartio e Industio: en el BAR 2, de a 8 registros.
+const fn moxa(cuantos: u8, modelos: &'static [u16]) -> Grupo {
+    Grupo { fabricante: MOXA, aparato: None, modelos, forma: seguidos(2, 0, cuantos), base: 921_600, tipo: None }
+}
+
 const fn brainboxes(bar: u32, cuantos: u8, modelos: &'static [u16]) -> Grupo {
     Grupo { fabricante: BRAINBOXES, aparato: None, modelos, forma: seguidos(bar, 0, cuantos), base: 115_200, tipo: None }
 }
 
 const GRUPOS: &[Grupo] = &[
+    moxa(2, &[0x1020, 0x1021, 0x1022, 0x1023, 0x1120, 0x1320, 0x1321]),
+    moxa(4, &[0x1040, 0x1041, 0x1042, 0x1043, 0x1044, 0x1140, 0x1141, 0x1142, 0x1143, 0x1340, 0x1341]),
+    moxa(8, &[0x0001, 0x1080, 0x1180, 0x1181, 0x1380, 0x1680, 0x1681, 0x1682]),
     // Timedia: las de solo serie (las que además traen paralelo son de
     // `ctl-periferico-paralelo`).
     timedia(TIMEDIA_1, &[0x4025, 0x4027, 0x4028, 0x5025, 0x5027]),
@@ -416,24 +425,31 @@ impl Drop for Controlador {
     }
 }
 
-/// Un puerto de la placa, con sus puertos de E/S en el `_CRS`.
+/// Un puerto de la placa, con sus puertos de E/S o su memoria en el `_CRS`.
 fn de_placa(aparato: &dyn AparatoAcpi, diario: &mut Diario) -> Result<Placa, Fallo> {
     let base = aparato.recursos()?.iter().find_map(|r| match r {
         Recurso::Puertos { base, .. } => Some(*base),
         _ => None,
     });
-    let puertos = comun_buses::acpi::puertos(aparato, 0)?;
-    if puertos.largo() < 8 {
-        return Err(Fallo::protocolo(format!("{}: su rango mide {} puertos", aparato.ruta(), puertos.largo())));
-    }
-    let banco = BancoPuertos { puertos: Arc::new(Mutex::new(puertos)), base: 0 };
+    let banco: Box<dyn Banco> = if base.is_some() {
+        let puertos = comun_buses::acpi::puertos(aparato, 0)?;
+        if puertos.largo() < 8 {
+            return Err(Fallo::protocolo(format!("{}: su rango mide {} puertos", aparato.ruta(), puertos.largo())));
+        }
+        Box::new(BancoPuertos { puertos: Arc::new(Mutex::new(puertos)), base: 0 })
+    } else {
+        // En memoria, con un byte por registro: si estuvieran más separados, la
+        // detección no la encontraría.
+        let registros = comun_buses::acpi::registros(aparato, 0, 16)?;
+        Box::new(BancoMemoria { registros: Arc::new(registros), base: 0 })
+    };
     let consola = base == Some(CONSOLA);
-    let tipo = detectar(&banco, consola)
-        .ok_or_else(|| Fallo::nuevo(Causa::Ausente, format!("{}: no hay una UART en sus puertos", aparato.ruta())))?;
+    let tipo = detectar(&*banco, consola)
+        .ok_or_else(|| Fallo::nuevo(Causa::Ausente, format!("{}: no hay una UART en su rango", aparato.ruta())))?;
     if consola {
         diario.anotar(String::from("es la consola del núcleo: al abrirlo se guarda su programación y al cerrarlo se repone"));
     }
-    let uart = Uart::nueva(Box::new(banco), tipo, 115_200, consola);
+    let uart = Uart::nueva(banco, tipo, 115_200, consola);
     let mut lista = Puertos::default();
     lista.lista.push((String::from("0"), Arc::new(uart)));
     Ok(Placa { puertos: lista, exar: None, habilitacion: None })
