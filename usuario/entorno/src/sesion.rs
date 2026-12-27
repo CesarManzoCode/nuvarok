@@ -38,7 +38,7 @@ pub const DISTRIBUCIONES: &str = "distribuciones";
 /// Conexión con el servicio de impresión (`impresion::Cliente`); se pide con
 /// `sistema.canal`.
 pub const IMPRESION: &str = "impresion";
-/// Solo `linux.elf` y `distribuciones.elf`: conexión con `red`; y solo
+/// Solo `linux.elf`, `distribuciones.elf` e `interprete.elf`: conexión con `red`; y solo
 /// `linux.elf`: conexión con `sonido`.
 pub const RED: &str = "red";
 pub const SONIDO: &str = "sonido";
