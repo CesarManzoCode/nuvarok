@@ -374,7 +374,8 @@ impl Termico {
                 return Err(Fallo::no_soportado("cuidar el ventilador: no se sabe el periodo de su PWM"));
             }
             self.antes.get_or_insert(v.leer(regs));
-            if !v.obedece(regs, divisor) {
+            // Varias veces: un programa del PMU todavía puede pisar la prueba.
+            if !(0..3).any(|_| v.obedece(regs, divisor)) {
                 return Err(Fallo::no_soportado(
                     "cuidar el ventilador: su PWM no obedece lo que se le escribe (lo protege el firmware)",
                 ));
@@ -396,8 +397,11 @@ impl Termico {
     /// Mira la temperatura y pone el ventilador; se llama cada medio segundo.
     /// Devuelve un aviso si pasó algo que contar.
     pub fn mirar(&mut self, regs: &Registros, chip: &Chip) -> Option<String> {
+        // Si el ventilador lo lleva el módulo: desde que el PMU no lo cuida, y
+        // antes de Maxwell 2 siempre que haya curva que seguir.
+        let lleva = self.propio || chip.familia < Familia::Maxwell2 && self.curva.is_some();
         let Some(t) = temperatura(regs, chip) else {
-            if !self.propio {
+            if !lleva {
                 return None;
             }
             let primera = !self.ciego;
@@ -427,15 +431,9 @@ impl Termico {
             self.poner(regs, chip, 100);
             return aviso;
         }
-        // Antes de Maxwell 2 no hay quien más siga la curva.
-        let curva = match (&self.curva, self.propio) {
-            (Some(c), true) => Some(c.clone()),
-            (Some(c), false) if chip.familia < Familia::Maxwell2 => Some(c.clone()),
-            (None, true) => Some(Curva::prudente()),
-            _ => None,
-        };
+        let curva = lleva.then(|| self.curva.clone().unwrap_or_else(Curva::prudente));
         let Some(curva) = curva else {
-            // Sin curva, lo que había antes del peligro.
+            // Lo que había antes del peligro.
             if let (Some((d, c)), Some(v)) = (self.antes.take(), self.ventilador)
                 && d != 0
             {
