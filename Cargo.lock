@@ -285,6 +285,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-almacenamiento-alcor"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "sdmmc",
+]
+
+[[package]]
 name = "ctl-almacenamiento-hpsa"
 version = "0.1.0"
 dependencies = [
@@ -372,6 +381,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-almacenamiento-rtsx-pci"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "sdmmc",
+]
+
+[[package]]
+name = "ctl-almacenamiento-rtsx-usb"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "sdmmc",
+]
+
+[[package]]
 name = "ctl-almacenamiento-sata-propia"
 version = "0.1.0"
 dependencies = [
@@ -380,6 +407,15 @@ dependencies = [
  "comun-buses",
  "controlador",
  "disco-ata",
+]
+
+[[package]]
+name = "ctl-almacenamiento-sdhci"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "sdmmc",
 ]
 
 [[package]]
@@ -656,7 +692,70 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-entrada-logitech"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "hid",
+]
+
+[[package]]
+name = "ctl-entrada-mandos"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "hid",
+]
+
+[[package]]
+name = "ctl-entrada-nintendo"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "hid",
+]
+
+[[package]]
+name = "ctl-entrada-playstation"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "hid",
+]
+
+[[package]]
 name = "ctl-entrada-precision"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "hid",
+]
+
+[[package]]
+name = "ctl-entrada-steam"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "hid",
+]
+
+[[package]]
+name = "ctl-entrada-volantes"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "hid",
+]
+
+[[package]]
+name = "ctl-entrada-xbox"
 version = "0.1.0"
 dependencies = [
  "biblioteca",
@@ -1755,6 +1854,14 @@ name = "scsi"
 version = "0.1.0"
 dependencies = [
  "ata",
+ "controlador",
+]
+
+[[package]]
+name = "sdmmc"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
  "controlador",
 ]
 

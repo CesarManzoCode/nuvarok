@@ -489,7 +489,7 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] Interfaz común y AHCI de cualquier fabricante; falta FBS ([disco](docs/declaraciones/disco.md), [ctl-almacenamiento-ahci](docs/declaraciones/ctl-almacenamiento-ahci.md))
   - [~] NVMe; faltan multipath, ZNS y CMB/PMR ([nvme](docs/declaraciones/nvme.md), [ctl-almacenamiento-nvme](docs/declaraciones/ctl-almacenamiento-nvme.md))
   - [~] IDE/PATA y SATA de otros fabricantes ([ide](docs/declaraciones/ctl-almacenamiento-ide.md), [sata-propia](docs/declaraciones/ctl-almacenamiento-sata-propia.md)); falta que `disco` les conceda sus puertos en modo compatible
-  - [ ] SDHCI: SD, SDIO y eMMC
+  - [~] SD, eMMC y SDIO por SDHCI y lectores Realtek y Alcor; falta UHS-II ([sdmmc](docs/declaraciones/sdmmc.md))
   - [ ] Lectores Realtek
   - [~] UFS por PCI ([ufs](docs/declaraciones/ctl-almacenamiento-ufs.md)); falta el que llega por ACPI
   - [~] USB con UAS y Bulk-Only ([uas](docs/declaraciones/ctl-almacenamiento-usb-uas.md), [masa](docs/declaraciones/ctl-almacenamiento-usb-masa.md)); falta que `disco` tome los aparatos USB publicados
@@ -591,11 +591,11 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [ ] ALPS
   - [ ] Pantallas táctiles y lápices
   - [ ] Wacom
-  - [ ] Mandos de Xbox
-  - [ ] Mandos de PlayStation
-  - [ ] Mandos de Nintendo y genéricos
-  - [ ] Volantes
-  - [ ] Receptores Logitech
+  - [~] Mandos de Xbox; falta el adaptador inalámbrico ([xbox](docs/declaraciones/ctl-entrada-xbox.md))
+  - [~] Mandos de PlayStation ([playstation](docs/declaraciones/ctl-entrada-playstation.md))
+  - [~] Mandos de Nintendo, Steam y genéricos ([nintendo](docs/declaraciones/ctl-entrada-nintendo.md), [steam](docs/declaraciones/ctl-entrada-steam.md), [mandos](docs/declaraciones/ctl-entrada-mandos.md))
+  - [~] Volantes; faltan G920/G923, T150, TMX y T500RS ([volantes](docs/declaraciones/ctl-entrada-volantes.md))
+  - [~] Receptores Logitech; falta emparejar ([logitech](docs/declaraciones/ctl-entrada-logitech.md))
   - [ ] Distribuciones de teclado de todos los idiomas
   - [ ] Teclas especiales de portátiles
 - [ ] 39. Cámaras, impresión y periféricos

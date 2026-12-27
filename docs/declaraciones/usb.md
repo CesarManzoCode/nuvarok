@@ -757,7 +757,7 @@ Sección «USB (servicio en modo usuario)» de `inicio` (declaración
    sangría: controladores, concentradores y aparatos con ids, clase,
    velocidad, versión USB, puerto raíz, ruta, producto, fabricante,
    interfaces (con `*` las atendidas) y manejador. Falla si no hay ningún
-   controlador o si hay una interfaz HID sin manejador.
+   controlador o si hay un teclado o ratón de arranque sin manejador.
 3. Lee el registro del servicio y muestra sus últimas 60 líneas; falla, con
    todas las líneas, si alguna empieza con `ERROR`.
 4. Se suscribe (`ENTRADA` y `CONEXION`) y durante 10 s muestra en pantalla,
