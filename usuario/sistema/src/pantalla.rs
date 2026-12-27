@@ -1,6 +1,7 @@
 //! La consola de texto: el renglón que se le pide a la persona antes de entrar
 //! y la terminal del programa que corre en primer plano.
 
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
@@ -137,6 +138,24 @@ impl Terminal {
         }
     }
 
+    /// El renglón de candidatas del método de entrada, sobre el último de la
+    /// pantalla; `None` devuelve lo que había.
+    pub fn candidatas(&self, renglon: Option<&str>) {
+        let rejilla = self.rejilla.borrow();
+        let (columnas, filas) = rejilla.tamano();
+        let ultima = filas.saturating_sub(1);
+        let texto = match renglon {
+            Some(t) => {
+                // Sin llenar el renglón: en la última celda la consola subiría.
+                let corto: String = t.chars().take(columnas.saturating_sub(1) as usize / 2).collect();
+                format!("\x1b7\x1b[{};1H\x1b[2K\x1b[7m{}\x1b[0m\x1b8", filas, corto)
+            }
+            None => format!("\x1b7\x1b[{};1H\x1b[2K{}\x1b8", filas, rejilla.texto(ultima, 0, columnas).trim_end()),
+        };
+        // Un error de la consola no se puede decir en la consola.
+        let _ = nv::consola::escribir(&texto);
+    }
+
     /// Escribe lo que haya; `false` si el otro lado se cerró.
     pub fn mostrar(&mut self) -> bool {
         // Con tope por vuelta: un programa que no para de escribir no puede
@@ -161,6 +180,11 @@ impl Terminal {
         }
         true
     }
+}
+
+/// Dice qué distribución o método quedó puesto.
+pub fn aviso_de_teclado(nombre: &str) {
+    let _ = nv::consola::escribir(&format!("\x1b7\x1b[1;1H\x1b[7m teclado: {} \x1b[0m\x1b8", nombre));
 }
 
 pub fn tamano() -> Entrada {

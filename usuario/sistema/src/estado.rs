@@ -17,7 +17,7 @@ use nv::interfaz::{PLAZO_INFINITO, Paquete, senales};
 use nv::tiempo::{Duracion, Instante, plazo_en};
 use nv::{Canal, Error, Manija, Proceso, print, println};
 use politica_energia::protocolo::{accion, aviso};
-use teclado::Teclado;
+use teclado::{Accion, Opciones, Teclado};
 use usb::EventoUsb;
 
 use crate::aplicar::{self, Aplicador};
@@ -124,6 +124,9 @@ pub struct Estado {
     conexiones: Vec<(u64, u32, u64)>,
     siguiente_clave: u64,
     teclado: Teclado,
+    /// Quien cumple las teclas especiales, y la conexión con que se anota la
+    /// distribución puesta con el atajo.
+    teclas: Option<(crate::teclas::Teclas, entorno::configuracion::Configuracion)>,
     teclas: Option<usb::Suscripcion>,
     avisos_energia: Option<politica_energia::Suscripcion>,
     aplicador: Option<Canal>,
@@ -174,6 +177,7 @@ impl Estado {
             conexiones: Vec::new(),
             siguiente_clave: PRIMERA_CLAVE,
             teclado: Teclado::nueva("latinoamericano"),
+            teclas: None,
             teclas: None,
             avisos_energia: None,
             aplicador: None,
@@ -247,6 +251,7 @@ impl Estado {
         if let Err(t) = self.lanzar_aplicador(s) {
             println!("sistema: la configuración de la máquina no se aplica: {}", t);
         }
+        self.teclas = self.lanzar_teclas().map_err(|t| println!("sistema: sin teclas especiales: {}", t)).ok();
     }
 
     fn lanzar_aplicador(&mut self, s: &mut Servidor) -> Result<(), String> {
@@ -273,6 +278,13 @@ impl Estado {
         Ok(())
     }
 
+    fn lanzar_teclas(&self) -> Result<(crate::teclas::Teclas, entorno::configuracion::Configuracion), String> {
+        let m = self.maquina.as_ref().ok_or_else(|| String::from("no hay servicios"))?;
+        let c = m.configuracion.as_ref().ok_or_else(|| String::from("el servicio de configuración no corre"))?;
+        let conectar = || c.conectar().map_err(|f| format!("otra conexión con configuracion: {}", f));
+        Ok((crate::teclas::Teclas::lanzar(&self.base, conectar()?)?, conectar()?))
+    }
+
     fn avisos_del_aplicador(&mut self, s: &mut Servidor) {
         loop {
             let Some(c) = &self.aplicador else { return };
@@ -289,7 +301,7 @@ impl Estado {
             let (Ok(que), Ok(valor)) = (l.texto(), l.texto()) else { continue };
             match que.as_str() {
                 aplicar::NOMBRE => self.nombre = valor,
-                aplicar::DISTRIBUCION => self.teclado = Teclado::nueva(&valor),
+                aplicar::TECLADO => self.teclado.configurar(Opciones::de(valor.lines().filter_map(|l| l.split_once('=')))),
                 _ => {
                     println!("\nsistema: {}", valor);
                     self.repintar();
@@ -989,11 +1001,52 @@ impl Estado {
                 let _ = x.actividad();
             }
         }
-        if let Some(t) = self.teclado.traducir(e)
-            && t.presionada
-            && self.escritorio.is_none()
-        {
-            self.tecla(s, t);
+        // Los nombres de cuenta y las contraseñas se escriben sin método.
+        self.teclado.sin_metodo(!matches!(self.modo, Modo::Terminal));
+        let salida = self.teclado.procesar(e);
+        self.de_teclado(s, salida);
+    }
+
+    fn de_teclado(&mut self, s: &mut Servidor, salida: teclado::Salida) {
+        // Las teclas de la máquina valen también con el escritorio abierto; lo
+        // de abrir programas es suyo.
+        for a in &salida.acciones {
+            match a {
+                Accion::Suspender => {
+                    if let Err(f) = self.suspender() {
+                        println!("\nsistema: {}", f);
+                    }
+                }
+                Accion::Apagar => self.apagar(s, energia::APAGAR),
+                a if !a.del_escritorio() => {
+                    if let Some((t, _)) = &self.teclas {
+                        t.hacer(a);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if self.escritorio.is_some() {
+            return;
+        }
+        if let Some(nombre) = &salida.cambio {
+            if let Some((_, c)) = &self.teclas
+                && let Err(f) = c.fijar("teclado.activa", nombre, None)
+            {
+                println!("\nsistema: no se anotó la distribución puesta: {}", f);
+            }
+            pantalla::aviso_de_teclado(nombre);
+        }
+        for (t, _) in salida.teclas {
+            if t.presionada {
+                self.tecla(s, t);
+            }
+        }
+        if salida.panel && matches!(self.modo, Modo::Terminal) {
+            let panel = self.teclado.panel().map(|p| p.renglon());
+            if let Some(t) = &self.terminal {
+                t.candidatas(panel.as_deref());
+            }
         }
     }
 
@@ -1322,7 +1375,8 @@ impl Atender for Estado {
         if self.terminal.as_ref().is_some_and(Terminal::hay_pendiente) {
             return plazo_en(Duracion::desde_ms(20));
         }
-        self.tras_instalar.as_ref().and_then(|x| x.1).map_or(PLAZO_INFINITO, Instante::plazo)
+        let propio = self.tras_instalar.as_ref().and_then(|x| x.1).map_or(PLAZO_INFINITO, Instante::plazo);
+        self.teclado.proximo_plazo().map_or(propio, |t| propio.min(t.plazo()))
     }
 
     fn vuelta(&mut self, s: &mut Servidor) {
@@ -1345,6 +1399,10 @@ impl Atender for Estado {
         }
         if let Some(t) = &mut self.terminal {
             t.vaciar();
+        }
+        if self.teclado.proximo_plazo().is_some_and(Instante::vencido) {
+            let salida = self.teclado.vencer();
+            self.de_teclado(s, salida);
         }
         if self.tras_instalar.as_ref().and_then(|x| x.1).is_some_and(Instante::vencido) {
             self.entrar_instalado(s);

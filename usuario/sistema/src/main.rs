@@ -16,6 +16,7 @@ mod levantar;
 mod pantalla;
 mod prueba;
 mod sesion;
+mod teclas;
 
 use alloc::vec::Vec;
 
