@@ -294,14 +294,15 @@ impl Aparato {
     /// El desbloqueo FCC, a pedido del usuario.
     pub fn desbloquear(&mut self) -> R<String> {
         let (v, p) = self.identificador();
-        let metodos = fcc::metodos(v, p);
+        let modelo = self.nucleo.borrow().modelo_smbios.clone();
+        let metodos = fcc::metodos(v, p, modelo.as_deref());
         if metodos.is_empty() {
             return Err(ErrorModem::no_soportado(&format!("desbloqueo FCC documentado para {:04x}:{:04x}", v, p)));
         }
         let mut ultimo = ErrorModem::no_soportado("desbloqueo FCC: falta el puerto que pide");
         for m in metodos {
             let r = match (m, &mut self.auxiliar, &mut self.principal) {
-                (Metodo::At(_), Some(a), _) => a.desbloquear(&m),
+                (Metodo::At(..), Some(a), _) => a.desbloquear(&m),
                 (_, _, Some(p)) => p.desbloquear(&m),
                 _ => continue,
             };

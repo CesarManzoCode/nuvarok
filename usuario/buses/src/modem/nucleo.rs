@@ -89,6 +89,8 @@ pub struct Nucleo {
     pub hay_pedidos: bool,
     /// Conexiones de programas con algo que leer.
     pub clientes_listos: Vec<u64>,
+    /// La cadena de modelo del SMBIOS, para el desbloqueo FCC.
+    pub modelo_smbios: Option<Vec<u8>>,
     /// Aparatos (por ubicación) con algo en sus puertos de control.
     pub avisados: BTreeSet<String>,
     pub reiniciados: BTreeSet<String>,
@@ -111,6 +113,7 @@ impl Nucleo {
             cambios: VecDeque::new(),
             hay_pedidos: false,
             clientes_listos: Vec::new(),
+            modelo_smbios: None,
             avisados: BTreeSet::new(),
             reiniciados: BTreeSet::new(),
             caidos: Vec::new(),

@@ -164,6 +164,7 @@ extern "C" fn arrancar_nucleo(info: &'static InfoArranque) -> ! {
 
     // Tablas ACPI, APIC local, pilas IST con guarda y relojes.
     exigir("acpi", acpi::iniciar(info.rsdp));
+    tolerar("smbios", acpi::smbios::iniciar(info.smbios));
     exigir("cpu", cpu::iniciar_bsp());
     // Antes de que otra CPU reserve: la memoria libre pasa a su nodo.
     memoria::nodos::iniciar();

@@ -350,6 +350,10 @@ pub fn iniciar(rsdp_fisica: u64) -> Result<(), Error> {
 
 /// La `indice`-ésima tabla con esa firma (completa, con su cabecera).
 pub fn tabla(firma: [u8; 4], indice: usize) -> Option<&'static [u8]> {
+    // No es de ACPI: las estructuras de SMBIOS, por el mismo camino.
+    if &firma == b"_SM3" {
+        return super::smbios::estructuras().filter(|_| indice == 0);
+    }
     let tabla_indice = INDICE.intentar_obtener()?;
     tabla_indice.entradas[..tabla_indice.cantidad]
         .iter()

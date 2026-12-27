@@ -45,26 +45,60 @@ pub enum Metodo {
     Quectel,
     /// Servicio MBIM de autenticación mutua de Intel.
     Intel { hash: [u8; 4] },
-    At(RetoAt),
+    /// Con el resumen del modelo que dio el SMBIOS de este equipo, si lo dio.
+    At(RetoAt, Option<[u8; 4]>),
     /// Intel XMM7360: el mismo reto que Intel, por sus llamadas XMMRPC.
     XmmRpc { hash: [u8; 4] },
 }
 
-/// Qué desbloqueo pide el módem con ese identificador USB o PCI.
-pub fn metodos(fabricante: u16, producto: u16) -> Vec<Metodo> {
+/// La cadena de modelo que el fabricante del equipo pone en SMBIOS: la primera
+/// de 14 caracteres en una estructura de tipo 133.
+pub fn modelo_de_smbios(mut tabla: &[u8]) -> Option<&[u8]> {
+    while let &[tipo, largo, ..] = tabla {
+        let cadenas = tabla.get(usize::from(largo).max(4)..)?;
+        // Las cadenas acaban con dos ceros.
+        let fin = cadenas.windows(2).position(|p| p == [0, 0])?;
+        if tipo == 133 {
+            let primera = cadenas.split(|&b| b == 0).next().unwrap_or_default();
+            if primera.len() == 14 {
+                return Some(primera);
+            }
+        }
+        if tipo == 127 {
+            break;
+        }
+        tabla = cadenas.get(fin + 2..)?;
+    }
+    None
+}
+
+/// Qué desbloqueo pide el módem con ese identificador USB o PCI. `modelo`: la
+/// cadena del SMBIOS de este equipo, que se prueba antes que las conocidas.
+pub fn metodos(fabricante: u16, producto: u16, modelo: Option<&[u8]>) -> Vec<Metodo> {
+    let equipo = modelo.map(hash_modelo);
     let m: &[Metodo] = match (fabricante, producto) {
         (0x105b, 0xe0ab | 0xe0c3) | (0x05c6, 0x90d5) => &[Metodo::Foxconn],
         (0x03f0, 0x4e1d) | (0x1199, 0x9079) | (0x413c, 0x81a3 | 0x81a8) => &[Metodo::Dms],
         (0x1eac, 0x1001 | 0x1004 | 0x1007 | 0x100d) | (0x2c7c, 0x030a | 0x0313 | 0x0314 | 0x0801 | 0x6008) => &[Metodo::Quectel],
         (0x8086, 0x7360) => &[Metodo::XmmRpc { hash: HASH_LENOVO }],
-        (0x14c3, 0x4d75) => &[Metodo::At(RetoAt::Fm350)],
-        (0x33f8, 0x01a4 | 0x01a8 | 0x01a9 | 0x0301 | 0x0302) => &[Metodo::At(RetoAt::Rw101)],
+        (0x14c3, 0x4d75) => &[Metodo::At(RetoAt::Fm350, equipo)],
+        (0x33f8, 0x01a4 | 0x01a8 | 0x01a9 | 0x0301 | 0x0302) => &[Metodo::At(RetoAt::Rw101, equipo)],
         // Lenovo por AT o Dell por MBIM: se prueba lo que el módem ofrezca.
-        (0x8086, 0x7560) => &[Metodo::At(RetoAt::Xmm7560), Metodo::Intel { hash: HASH_DW5823E }],
+        (0x8086, 0x7560) => &[Metodo::At(RetoAt::Xmm7560, equipo), Metodo::Intel { hash: HASH_DW5823E }],
         (0x14c0, 0x4d75) => &[Metodo::Intel { hash: HASH_DW5933E }],
         _ => &[],
     };
-    m.to_vec()
+    let mut todos = Vec::new();
+    for &m in m {
+        // Los que llevan un resumen fijo se prueban antes con el de este equipo.
+        match (m, equipo) {
+            (Metodo::Intel { .. }, Some(hash)) => todos.push(Metodo::Intel { hash }),
+            (Metodo::XmmRpc { .. }, Some(hash)) => todos.push(Metodo::XmmRpc { hash }),
+            _ => {}
+        }
+        todos.push(m);
+    }
+    todos
 }
 
 /// Las cadenas de modelo que puede pedir cada reto AT, en el orden a probar.
