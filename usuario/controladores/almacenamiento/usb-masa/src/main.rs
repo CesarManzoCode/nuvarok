@@ -2,8 +2,8 @@
 //! lectores de tarjetas, disqueteras y unidades ópticas. Las unidades, los
 //! puentes ATA y Bulk-Only están en `usb-almacen`.
 //!
-//! La interfaz SCSI por Bulk-Only (8/6/50) la toma antes la clase interna del
-//! servicio `usb`; aquí llegan las que ella no toma (I-104).
+//! De la interfaz SCSI por Bulk-Only (8/6/50), las memorias las toma antes la clase
+//! interna del servicio `usb`; aquí llega lo que ella deja (`clases/masa.rs`).
 
 #![no_std]
 #![no_main]
@@ -12,7 +12,6 @@ extern crate alloc;
 
 mod cbi;
 mod modo;
-mod modo_tabla;
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -23,6 +22,8 @@ use controlador::modulo::Diario;
 use controlador::{Contexto, Fallo, Regla};
 use scsi::Traslado;
 use usb_almacen::bot::Bot;
+use usb_almacen::modo::{Preparacion, preparacion};
+use usb_almacen::modo_tabla;
 use usb_almacen::{Almacen, Rarezas, Transporte};
 
 /// Clase, subclase y protocolo con que arrancan los que hay que cambiar de modo.
@@ -104,29 +105,11 @@ fn armar<T: Transporte + 'static>(
 /// Lo que algunos puentes piden antes de la primera orden.
 fn preparar(usb: &dyn AparatoUsb, interfaz: &Interfaz, diario: &mut Diario) {
     let (vid, pid, revision) = (usb.fabricante(), usb.producto(), usb.version());
-    // Puentes SCM/Shuttle eUSCSI: modo de varios objetivos.
-    let euscsi = matches!(
-        (vid, pid, revision),
-        (0x03f3, 0x0001, _)
-            | (0x04e6, 0x0002 | 0x000b | 0x000c, 0x0100)
-            | (0x04e6, 0x000f, _)
-            | (0x050d, 0x0115, 0x0133)
-            | (0x06ca, 0x2003, 0x0100)
-            | (0x07af, 0x0004, 0x0100..=0x0133)
-            | (0x07af, 0x0005, 0x0100)
-            | (0x084b, 0xa001, _)
-            | (0x085a, 0x0026 | 0x0028, 0x0100..=0x0133)
-            | (0x1645, 0x0007, 0x0100..=0x0133)
-            | (0x1822, 0x0001, _)
-            | (0x2027, 0xa001, _)
-    );
-    let pedido = if euscsi {
-        Some(Pedido { tipo: tipo::FABRICANTE | tipo::INTERFAZ, pedido: 0x0c, valor: 1, indice: 0 })
-    } else if vid == 0x12d1 && matches!(pid, 0x1001 | 0x1003 | 0x1004 | 0x1401..=0x143f) && revision == 0 {
-        // Huawei E220 y los suyos: varios puertos (SET_FEATURE del aparato).
-        Some(Pedido { tipo: tipo::ESTANDAR | tipo::APARATO, pedido: 3, valor: 1, indice: 0 })
-    } else {
-        None
+    let pedido = match preparacion(vid, pid, revision) {
+        Some(Preparacion::Euscsi) => Some(Pedido { tipo: tipo::FABRICANTE | tipo::INTERFAZ, pedido: 0x0c, valor: 1, indice: 0 }),
+        // SET_FEATURE del aparato.
+        Some(Preparacion::PuertosHuawei) => Some(Pedido { tipo: tipo::ESTANDAR | tipo::APARATO, pedido: 3, valor: 1, indice: 0 }),
+        _ => None,
     };
     if let Some(p) = pedido
         && let Err(f) = usb.control_salida(p, &[], 5000)
@@ -137,7 +120,7 @@ fn preparar(usb: &dyn AparatoUsb, interfaz: &Interfaz, diario: &mut Diario) {
 
 /// El lector UCR-61S2B enseña sus cuatro ranuras tras una orden propia.
 fn inicio_de_lector(t: &mut Bot, vid: u16, pid: u16, revision: u16, diario: &mut Diario) {
-    if vid == 0x1019 && pid == 0x0c55 && revision <= 0x0110 {
+    if preparacion(vid, pid, revision) == Some(Preparacion::LectorUcr) {
         let orden = b"\xec\x0a\x06\x00$PCCHIPS";
         if let Err(f) = t.ejecutar(0, orden, Traslado::Ninguno, 5000) {
             diario.avisar(format!("la orden de inicio del lector UCR-61S2B falló: {}", f));

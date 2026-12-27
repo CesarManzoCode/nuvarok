@@ -15,8 +15,9 @@ zonas_protegidas: []
 Lo común del almacenamiento USB: el trait `Transporte` (cómo viaja una orden
 SCSI), Bulk-Only, `Almacen` (el `ControladorAlmacenamiento` sobre cualquier
 transporte, una unidad por unidad lógica), las órdenes ATA a través de puentes
-(SAT, JMicron, Sunplus, Cypress, Prolific) con las que se lee SMART, y la tabla
-de rarezas. Vigila el cambio de medio, vacía la caché al suspender y da por
+(SAT, JMicron, Sunplus, Cypress, Prolific) con las que se lee SMART, la tabla
+de rarezas, y qué aparatos hay que cambiar de modo o preparar (`modo`,
+`modo_tabla`; `modo::es_propio` la usa también el servicio `usb` para dejárselos). Vigila el cambio de medio, vacía la caché al suspender y da por
 ausente lo desenchufado. Fuentes: I-104.
 
 ## Se toca libremente

@@ -281,6 +281,35 @@ impl Controlador {
         for (r, i) in vencidos {
             self.llamar_manejador(r, i, |obj, ctx| obj.tic(ctx, ahora));
         }
+        self.soltar_ajenos();
+    }
+
+    /// Quita los manejadores que dejan su aparato y publica sus interfaces.
+    fn soltar_ajenos(&mut self) {
+        let mut ajenos: Vec<(u8, usize, String)> = Vec::new();
+        for d in self.ranuras.iter().flatten() {
+            for (i, m) in d.manejadores.iter().enumerate() {
+                if let Some(motivo) = m.objeto.as_ref().and_then(|o| o.suelta()) {
+                    ajenos.push((d.ranura, i, motivo));
+                }
+            }
+        }
+        for (ranura, i, motivo) in ajenos {
+            let Ok(d) = self.en_ranura_mut(ranura) else { continue };
+            let Some(m) = d.manejadores.get_mut(i) else { continue };
+            m.objeto = None;
+            m.interfaces.clear();
+            let endpoints = core::mem::take(&mut m.endpoints);
+            // Los demás conservan su lugar, que va en la clave de lo que observan.
+            while d.manejadores.last().is_some_and(|m| m.objeto.is_none() && m.interfaces.is_empty()) {
+                d.manejadores.pop();
+            }
+            crate::nota!("{} ranura {}: se deja a un módulo: {}", self.nombre, ranura, motivo);
+            if let Err(e) = self.abrir(ranura, &endpoints, &[]) {
+                crate::error!("{} ranura {}: cerrar sus endpoints para dejarlo a un módulo: {}", self.nombre, ranura, e);
+            }
+            self.publicar_funciones(ranura);
+        }
     }
 
     /// El controlador no tiene interrupciones: hay que revisarlo seguido.
