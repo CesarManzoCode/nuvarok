@@ -4,6 +4,7 @@ mod ahorros;
 pub mod audio;
 pub mod conectores;
 pub mod dp;
+pub mod dpio;
 pub mod estado;
 pub mod modeset;
 mod mst;
@@ -19,6 +20,7 @@ use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::Cell;
 
 use controlador::familias::video::tipos::{
     CambioPantalla, ClasePlano, Encendida, EnPantalla, EstadoConector, EstadoPlano, Formato, FormatoPixel, FormaCursor, Gama,
@@ -107,6 +109,9 @@ pub struct Pantalla {
     cambiados: Vec<bool>,
     /// Lo último que falló sin poder contarse a quien pidió, para el informe.
     ultimo_fallo: Option<String>,
+    /// La copia del registro de control del PHY de Cherryview, que se lleva
+    /// en memoria.
+    control_phy: Cell<Option<u32>>,
 }
 
 /// Lo que hace falta calcular para encender un modo.
@@ -114,6 +119,7 @@ struct Plan {
     bpp: u32,
     lvds_doble: bool,
     dpll: Option<pll::Dpll>,
+    divisores: Option<dpio::Divisores>,
     wrpll: Option<u32>,
     /// Los enlaces DisplayPort que sirven, del preferido al último.
     enlaces: Vec<Enlace>,
@@ -184,7 +190,7 @@ impl Pantalla {
         }
         let n = lista.len();
         let cambiados = alloc::vec![false; n];
-        Pantalla { chip, cables, vbt, conectores: lista, puestas, originales, cambiados, ultimo_fallo: None }
+        Pantalla { chip, cables, vbt, conectores: lista, puestas, originales, cambiados, ultimo_fallo: None, control_phy: Cell::new(None) }
     }
 
     /// Cuántas pantallas a la vez.
@@ -357,7 +363,7 @@ impl Pantalla {
         let chip = &self.chip;
         let vbt_panel = self.vbt.as_ref().filter(|_| s.interna()).map(|v| v.panel(v.tipo_panel(None)));
         let mut plan =
-            Plan { bpp: 24, lvds_doble: false, dpll: None, wrpll: None, enlaces: Vec::new(), capacidades: None };
+            Plan { bpp: 24, lvds_doble: false, dpll: None, divisores: None, wrpll: None, enlaces: Vec::new(), capacidades: None };
         if s.clase == Clase::Sdvo {
             if chip.arquitectura() != Arquitectura::Gmch || chip.atom() {
                 return Err(Fallo::no_soportado("cambiar el modo de un SDVO detrás del PCH"));
@@ -408,12 +414,9 @@ impl Pantalla {
             plan.bpp = if firmware.is_some_and(|v| v & 3 << 6 == 0) { 18 } else { 24 };
             plan.lvds_doble = self.lvds_doble(regs, modo.reloj_khz);
         }
-        // Valleyview y Cherryview conservan el reloj del firmware.
+        // En Valleyview y Cherryview el PLL es del PHY.
         if chip.atom() {
-            let puesto = self.puestas[i].as_ref().map(|p| p.modo.reloj_khz);
-            if puesto.is_none_or(|r| r.abs_diff(modo.reloj_khz) > r / 200) {
-                return Err(Fallo::no_soportado("cambiar el reloj de píxel en Valleyview y Cherryview"));
-            }
+            plan.divisores = Some(dpio::buscar(chip, modo.reloj_khz)?);
             return Ok(plan);
         }
         match chip.arquitectura() {
@@ -613,6 +616,24 @@ impl Pantalla {
     fn tuberia_libre(&self, i: usize) -> Result<usize, Fallo> {
         let ocupada = |t: usize| self.puestas.iter().enumerate().any(|(j, p)| j != i && p.as_ref().is_some_and(|p| p.tuberia == t));
         let salida = &self.conectores[i].salida;
+        // En los Atom el panel tiene el secuenciador de una tubería, y en
+        // Cherryview el puerto D solo llega desde la C, que es la de su PHY.
+        if self.chip.atom() {
+            let permitidas: &[usize] = match (&self.conectores[i].panel, salida.letra) {
+                _ if self.chip.plataforma == Plataforma::Cherryview && salida.letra == 3 => &[2],
+                (Some(p), _) if salida.interna() => {
+                    if p.tuberia() == 0 { &[0] } else { &[1] }
+                }
+                _ if self.chip.plataforma == Plataforma::Cherryview => &[0, 1],
+                _ => &[0, 1, 2],
+            };
+            let preferida = self.puestas[i].as_ref().map(|p| p.tuberia);
+            return preferida
+                .into_iter()
+                .chain(0..self.chip.tuberias())
+                .find(|&t| permitidas.contains(&t) && !ocupada(t))
+                .ok_or_else(|| Fallo::no_soportado("no queda libre ninguna tubería que llegue a este puerto"));
+        }
         // Antes de Ironlake el LVDS solo funciona en la tubería B.
         if salida.clase == Clase::Lvds && self.chip.arquitectura() == Arquitectura::Gmch {
             return if ocupada(1) { Err(Fallo::no_soportado("el panel LVDS necesita la tubería B, que está en uso")) } else { Ok(1) };
@@ -632,7 +653,7 @@ impl Pantalla {
             return self.apagar_flujo(regs, i, &p);
         }
         let c = &self.conectores[i];
-        let mando = Mando { chip: &self.chip, regs, panel: c.panel.as_ref() };
+        let mando = Mando { chip: &self.chip, regs, panel: c.panel.as_ref(), control_phy: &self.control_phy };
         let mut aux = c.salida.aux.filter(|_| c.salida.dp).map(|a| self.cables.aux(regs, a));
         let mut codificador = self.cables.sdvo(regs, &c.salida);
         if let Some(d) = codificador.as_mut()
@@ -653,13 +674,19 @@ impl Pantalla {
         let t = self.tuberia_libre(i)?;
         self.cambiados[i] = true;
         let c = &self.conectores[i];
-        let mando = Mando { chip: &self.chip, regs, panel: c.panel.as_ref() };
+        let mando = Mando { chip: &self.chip, regs, panel: c.panel.as_ref(), control_phy: &self.control_phy };
         let trans = modeset::transcodificador(&self.chip, &c.salida, t);
         let intentos = plan.enlaces.len().max(1);
         let mut fallos = String::new();
         for n in 0..intentos {
             let enlace = plan.enlaces.get(n).copied();
             let mut dpll = plan.dpll;
+            let mut divisores = plan.divisores;
+            if let Some(e) = &enlace
+                && self.chip.atom()
+            {
+                divisores = Some(dpio::dp(&self.chip, e.velocidad.simbolo_khz)?);
+            }
             if let Some(e) = &enlace
                 && self.chip.arquitectura() != Arquitectura::Ddi
                 && !self.chip.atom()
@@ -676,6 +703,7 @@ impl Pantalla {
                 lvds_doble: plan.lvds_doble,
                 enlace,
                 dpll,
+                divisores,
                 wrpll: plan.wrpll,
             };
             let mut aux = c.salida.aux.filter(|_| c.salida.dp).map(|a| self.cables.aux(regs, a));
@@ -1024,6 +1052,12 @@ impl Pantalla {
         self.cables = Cables::nuevos(&self.chip, regs);
         let mut fallos = Vec::new();
         let habia: Vec<Option<Puesta>> = self.puestas.clone();
+        if self.chip.atom() {
+            let phy = dpio::Phy { chip: &self.chip, regs, control: &self.control_phy };
+            if let Err(f) = phy.reanudar() {
+                fallos.push(f);
+            }
+        }
         for c in &self.conectores {
             if let Some(p) = &c.panel {
                 p.reanudar(&self.chip, regs);
@@ -1036,10 +1070,7 @@ impl Pantalla {
         fallos.append(&mut self.reanudar_redes(regs));
         for (i, a) in habia.iter().enumerate() {
             let Some(a) = a.as_ref().filter(|_| !self.conectores[i].muerto) else { continue };
-            if self.chip.plataforma == Plataforma::Valleyview || self.chip.plataforma == Plataforma::Cherryview {
-                // Sin programar su PLL, se cuenta con que el firmware la encienda.
-                self.puestas[i] = Some(a.clone());
-            } else if let Err(f) = self.encender(regs, i, a.modo, a.fuente) {
+            if let Err(f) = self.encender(regs, i, a.modo, a.fuente) {
                 fallos.push(f);
                 continue;
             }
