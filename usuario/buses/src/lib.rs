@@ -22,6 +22,7 @@
 
 extern crate alloc;
 
+mod apple;
 mod concesion;
 mod enlace_usbc;
 mod equipo;

@@ -42,7 +42,7 @@ use nv::sinc::Mutex;
 use nv::tiempo::monotonico;
 use nv::{Canal, Error, Puerto, eprintln};
 
-use crate::{paneles, sondeo};
+use crate::{apple, paneles, sondeo};
 
 const PILA: usize = 512 * 1024;
 const COLA: u64 = 0;
@@ -125,6 +125,7 @@ impl Hijos {
             conexiones: Vec::new(),
             siguiente: PROVEEDORES,
             revisar: i64::MAX,
+            no_son_de_apple: Vec::new(),
         };
         nv::hilo::crear("buses hijos", PILA, Box::new(move || h.correr()))
             .map(nv::hilo::HiloUnido::desprender)
@@ -215,6 +216,8 @@ struct Hilo {
     siguiente: u64,
     /// Cuándo volver a mirar.
     revisar: i64,
+    /// Los hijos de un controlador SPI ya mirados y sin propiedades de Apple.
+    no_son_de_apple: Vec<String>,
 }
 
 // --- Los modos que dice el ACPI ----------------------------------------------------------------
@@ -615,6 +618,14 @@ impl Hilo {
                 falta = true;
                 continue;
             };
+            let conexiones = if conexiones.is_empty() {
+                match self.de_apple(e) {
+                    Some(c) => c,
+                    None => continue,
+                }
+            } else {
+                conexiones
+            };
             if conexiones.iter().all(|c| self.bus_de(c).is_none()) {
                 continue;
             }
@@ -634,6 +645,49 @@ impl Hilo {
         if falta {
             self.revisar = monotonico().saturating_add(REVISION);
         }
+    }
+
+    /// La conexión de un aparato sin `_CRS` que cuelga de un controlador SPI,
+    /// según las propiedades de Apple. Lo deja tomado si es de esos.
+    fn de_apple(&mut self, e: &EntradaAparato) -> Option<Arc<Vec<Conexion>>> {
+        let ruta = normal(e.ruta().strip_prefix("acpi:").unwrap_or(e.ruta()));
+        let (madre, _) = ruta.rsplit_once('.')?;
+        let es_spi = |p: &Padre| p.ruta.as_deref() == Some(madre) && p.cosas.iter().any(|(_, c)| matches!(c, Cosa::Spi(_)));
+        if !self.padres.iter().any(es_spi) || self.no_son_de_apple.iter().any(|n| n == e.nombre()) {
+            return None;
+        }
+        // Ocupado o tardando: otra vez será.
+        let Ok(Obtenido::Acpi(aparato, testigo)) = self.administrador.tomar_de_bus(e.nombre()) else { return None };
+        let copia = match aparato.duplicar() {
+            Ok(c) => Local::nuevo(c, None, Arc::new(SinGpio)),
+            Err(x) => {
+                self.anotar(format!("{}: ManijaDuplicar del aparato ACPI: {} ({:?})", ruta, x.nombre(), x));
+                return None;
+            }
+        };
+        let bus = match apple::conexion(&copia) {
+            Ok(Some(b)) => b,
+            otro => {
+                if let Err(f) = otro {
+                    self.avisar(format!("{}", f));
+                }
+                self.no_son_de_apple.push(String::from(e.nombre()));
+                return None;
+            }
+        };
+        let lista = Arc::new(alloc::vec![Conexion { rutas: alloc::vec![String::from(madre)], indice: 0, bus }]);
+        self.conexiones.retain(|(n, _)| n != e.nombre());
+        self.conexiones.push((String::from(e.nombre()), Arc::clone(&lista)));
+        let dependencias = dependencias(&aparato);
+        self.aparatos.push(Tomado {
+            nombre: String::from(e.nombre()),
+            aparato: Arc::new(aparato),
+            _testigo: testigo,
+            dependencias,
+            desde: monotonico(),
+            fallidas: Vec::new(),
+        });
+        Some(lista)
     }
 
     /// Toma uno y publica sus conexiones. `false` si todavía espera algo.
