@@ -66,6 +66,8 @@ controlador::modulo! {
         Regla::acpi("PNP0F19"), Regla::acpi("PNP0F1C"), Regla::acpi("SYN0801"),
         // Los paneles que `buses` halla también por SMBus.
         Regla::otro("i2c", "ps2-relevo-synaptics").dato(1), Regla::otro("i2c", "ps2-relevo-elan").dato(2),
+        // El nombre del equipo, que también publica `buses`.
+        Regla::otro("i2c", "equipo-ps2").dato(3),
     ],
     firmware: &[],
     iniciar: iniciar,
@@ -86,7 +88,10 @@ const PUNTEROS: usize = 4;
 const TECLA_PAUSA: u16 = 0x48;
 
 fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorEntrada>, Fallo> {
-    let Contexto { aparato, avisos, diario, dato, .. } = contexto;
+    let Contexto { aparato, avisos, diario, dato, identidad, .. } = contexto;
+    if dato == relevo::EQUIPO {
+        return relevo::iniciar_equipo(aparato.i2c()?, &identidad.textos);
+    }
     if dato != 0 {
         return relevo::iniciar(aparato.i2c()?, dato);
     }
@@ -259,9 +264,11 @@ impl Principal {
         let origen = Origen::Aux(n);
         self.control.reiniciar(origen)?;
         let identificadores = irq12::IDENTIFICADORES.tomar().clone();
+        let equipo = irq12::EQUIPO.tomar().as_ref().map(|(_, producto)| producto.clone());
         let mut propio = None;
         for detectar in PROPIOS {
-            match detectar(&mut DeAparato { control: &mut self.control, origen, identificadores: &identificadores }) {
+            let mut puerto = DeAparato { control: &mut self.control, origen, identificadores: &identificadores, equipo: equipo.clone() };
+            match detectar(&mut puerto) {
                 Ok(Some(p)) => {
                     propio = Some(p);
                     break;
@@ -278,7 +285,7 @@ impl Principal {
             // Las preguntas pueden haberlo dejado a medias: se empieza limpio.
             None => {
                 self.control.reiniciar(origen)?;
-                ps2::raton::detectar(&mut DeAparato { control: &mut self.control, origen, identificadores: &identificadores })?
+                ps2::raton::detectar(&mut DeAparato { control: &mut self.control, origen, identificadores: &identificadores, equipo })?
             }
         };
         Ok(Puntero { protocolo, ultimo: Instante::ahora(), saludo: 0 })
@@ -417,6 +424,12 @@ impl Principal {
     }
 }
 
+/// Si lo que ahora dice el firmware cambia cómo se maneja el puntero.
+fn cambia_el_puntero() -> bool {
+    irq12::IDENTIFICADORES.tomar().iter().any(|i| i.starts_with("FLT"))
+        || irq12::EQUIPO.tomar().as_ref().is_some_and(|(_, p)| ps2::lifebook::conocido(p) || ps2::alps::botones_aparte(p))
+}
+
 fn poner_luces(control: &mut Control, teclado: &mut Teclado, luces: u32) -> Result<(), Fallo> {
     let mut bits = 0u8;
     for (una, bit) in [(luz::BLOQ_DESPL, 1u8), (luz::BLOQ_NUM, 2), (luz::BLOQ_MAYUS, 4)] {
@@ -515,11 +528,8 @@ impl ControladorEntrada for Principal {
 
     fn atender(&mut self, numero: u32, _paquete: &Paquete, salida: &mut Salida) -> Cambios {
         let mut cambios = Cambios::default();
-        // Un FocalTech que se tomó antes de saber que lo era.
-        if numero == irq12::AVISO_IDENTIFICADORES
-            && !self.dormido
-            && irq12::IDENTIFICADORES.tomar().iter().any(|i| i.starts_with("FLT"))
-        {
+        // Un panel que se tomó antes de saber qué era o en qué equipo está.
+        if numero == irq12::AVISO_IDENTIFICADORES && !self.dormido && cambia_el_puntero() {
             self.reiniciar_luego(Origen::Aux(0));
         }
         self.drenar(salida);
@@ -582,7 +592,7 @@ impl ControladorEntrada for Principal {
         let origen = Origen::Aux(n as u8);
         self.control.enviar(origen, orden::APAGAR)?;
         let identificadores = irq12::IDENTIFICADORES.tomar().clone();
-        let hecho = puntero.protocolo.ajustar(&mut DeAparato { control: &mut self.control, origen, identificadores: &identificadores }, ajuste);
+        let hecho = puntero.protocolo.ajustar(&mut DeAparato { control: &mut self.control, origen, identificadores: &identificadores, equipo: None }, ajuste);
         puntero.protocolo.cortar();
         self.control.enviar(origen, orden::ENCENDER)?;
         hecho

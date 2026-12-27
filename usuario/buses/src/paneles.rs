@@ -6,8 +6,10 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use biblioteca::Recurso;
 use controlador::buses::i2c::{BusI2c, Tramo};
 use controlador::remoto::Compuerta;
+use controlador::{Causa, Fallo};
 
 const PLAZO_MS: u32 = 100;
 const VELOCIDAD: u32 = 100_000;
@@ -32,6 +34,41 @@ pub(crate) struct Panel {
     pub direccion: u16,
     pub nombre: &'static str,
     pub relevo: &'static str,
+}
+
+/// El fabricante y el nombre del equipo según su SMBIOS, para las
+/// particularidades de cada modelo. Los Lifebook B-2130 solo se nombran por su
+/// placa.
+pub(crate) fn equipo(recursos: &[(String, Recurso)]) -> Option<(String, String)> {
+    let recurso = &recursos.iter().find(|(n, _)| n == crate::thunderbolt::RECURSO_ACPI)?.1;
+    let e = controlador::smbios::leer(&recurso.smbios().ok()?);
+    let producto = if e.placa == "ZEPHYR" { e.placa } else { e.producto };
+    (!producto.is_empty()).then_some((e.fabricante, producto))
+}
+
+/// Con lo que se publica el nombre del equipo: no lleva a ningún aparato.
+pub(crate) struct SinBus;
+
+impl BusI2c for SinBus {
+    fn nombre(&self) -> String {
+        String::from("equipo")
+    }
+
+    fn velocidad_maxima(&self) -> u32 {
+        VELOCIDAD
+    }
+
+    fn tramo_maximo(&self) -> usize {
+        0
+    }
+
+    fn transferir(&self, _: u16, _: bool, _: u32, _: &mut [Tramo<'_>], _: u32) -> Result<(), Fallo> {
+        Err(Fallo::nuevo(Causa::NoSoportado, "el nombre del equipo no tiene aparato detrás"))
+    }
+
+    fn recuperar(&self) -> Result<(), Fallo> {
+        Ok(())
+    }
 }
 
 fn leer(bus: &dyn BusI2c, compuerta: &Compuerta, direccion: u16, registro: u8, destino: &mut [u8]) -> bool {

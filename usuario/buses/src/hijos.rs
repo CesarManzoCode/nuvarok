@@ -108,7 +108,7 @@ pub(crate) struct Hijos {
 }
 
 impl Hijos {
-    pub fn empezar(administrador: Administrador, esperados: Arc<Esperados>) -> Result<Hijos, Fallo> {
+    pub fn empezar(administrador: Administrador, esperados: Arc<Esperados>, equipo: Option<(String, String)>) -> Result<Hijos, Fallo> {
         let puerto = Puerto::crear().con("PuertoCrear")?;
         let copia = Puerto::desde_manija(puerto.duplicar_igual().con("ManijaDuplicar del puerto")?);
         let cola = Arc::new(Mutex::new(VecDeque::new()));
@@ -126,6 +126,7 @@ impl Hijos {
             siguiente: PROVEEDORES,
             revisar: i64::MAX,
             no_son_de_apple: Vec::new(),
+            equipo,
         };
         nv::hilo::crear("buses hijos", PILA, Box::new(move || h.correr()))
             .map(nv::hilo::HiloUnido::desprender)
@@ -218,6 +219,8 @@ struct Hilo {
     revisar: i64,
     /// Los hijos de un controlador SPI ya mirados y sin propiedades de Apple.
     no_son_de_apple: Vec<String>,
+    /// Fabricante y nombre del equipo, para el controlador del 8042.
+    equipo: Option<(String, String)>,
 }
 
 // --- Los modos que dice el ACPI ----------------------------------------------------------------
@@ -555,8 +558,9 @@ impl Hilo {
         }
     }
 
-    /// El panel del puntero PS/2 que además contesta en este SMBus. Se publica
-    /// primero su relevo, con el que el 8042 calla el puerto, y después él.
+    /// Lo del puntero PS/2 que sale por el SMBus del chipset: el nombre del
+    /// equipo y el panel que además contesta ahí. El panel se publica primero
+    /// como relevo, con el que el 8042 calla su puerto, y después como panel.
     fn publicar_panel(&mut self, id: u32, lugar: &str, entrada: &EntradaAparato, comun: &Arc<dyn BusI2c>, compuerta: &Compuerta) {
         let lista = match self.administrador.listar() {
             Ok((l, _)) => l,
@@ -565,32 +569,35 @@ impl Hilo {
                 return;
             }
         };
-        let ruta = self.padres.iter().find(|p| p.id == id).and_then(|p| p.ruta.clone());
         let mut punteros = Vec::new();
-        let mut ocupadas = Vec::new();
         for e in lista.iter().filter(|e| e.bus == codigo_bus::ACPI) {
             match self.administrador.identidad(e) {
                 Ok(i) if paneles::es_puntero(&i.textos) => punteros.push(i.textos),
                 Ok(_) => {}
                 Err(x) => self.anotar(format!("{}: sin su identidad: {} ({:?})", e.ruta(), x.nombre(), x)),
             }
-            let Some(conexiones) = self.conexiones(e) else { continue };
-            for c in conexiones.iter().filter(|c| ruta.as_ref().is_some_and(|r| c.rutas.contains(r))) {
-                if let BusSerie::I2c { direccion, .. } = c.bus {
-                    ocupadas.push(direccion);
-                }
+        }
+        if punteros.is_empty() {
+            return;
+        }
+        let ocupadas = self.reclamadas(id);
+        let velocidad = comun.velocidad_maxima().min(100_000);
+        let mut publicar = Vec::new();
+        if let Some((fabricante, producto)) = &self.equipo {
+            let ids = Identidad::otro("i2c", &["equipo-ps2", fabricante, producto]);
+            let sin_bus: Arc<dyn BusI2c> = Arc::new(paneles::SinBus);
+            publicar.push((ids, sin_bus, 0, "equipo"));
+        }
+        if let Some(panel) = paneles::hallar(&**comun, compuerta, &punteros, &ocupadas) {
+            for (nombre, corto) in [(panel.relevo, "relevo"), (panel.nombre, "panel")] {
+                publicar.push((Identidad::otro("i2c", &[nombre]), Arc::clone(comun), panel.direccion, corto));
             }
         }
-        let Some(panel) = paneles::hallar(&**comun, compuerta, &punteros, &ocupadas) else { return };
-        let velocidad = comun.velocidad_maxima().min(100_000);
-        for (nombre, corto) in [(panel.relevo, "relevo"), (panel.nombre, "panel")] {
-            let publicada = format!("i2c:{}/{}/{:02x}/{}", entrada.ruta(), lugar, panel.direccion, corto);
-            let que = AparatoPublicado {
-                padre: entrada.direccion,
-                ..AparatoPublicado::nuevo(BusAparato::I2c, Identidad::otro("i2c", &[nombre]), &publicada, corto)
-            };
-            let donde = remoto::i2c::Lugar { direccion: panel.direccion, diez_bits: false, velocidad };
-            if let Err(f) = self.publicar(que, id, lugar, Entregable::I2c(Arc::clone(comun), donde), None) {
+        for (identidad, bus, direccion, corto) in publicar {
+            let ruta = format!("i2c:{}/{}/{:02x}/{}", entrada.ruta(), lugar, direccion, corto);
+            let que = AparatoPublicado { padre: entrada.direccion, ..AparatoPublicado::nuevo(BusAparato::I2c, identidad, &ruta, corto) };
+            let donde = remoto::i2c::Lugar { direccion, diez_bits: false, velocidad };
+            if let Err(f) = self.publicar(que, id, lugar, Entregable::I2c(bus, donde), None) {
                 self.avisar(format!("{}", f));
             }
         }

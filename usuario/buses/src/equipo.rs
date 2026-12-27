@@ -129,7 +129,8 @@ pub(crate) fn crear(e: &mut Entorno<'_>) -> Result<Box<dyn Hospedada>, Fallo> {
     let gestor = Gestor::nuevo(ajustes, e.puerto, Some(e.conectar()?), Some(Arc::clone(&e.catalogo)), &MODULOS)
         .con("ManijaDuplicar del puerto")?;
     let esperados = Arc::new(Esperados::default());
-    let hijos = Hijos::empezar(e.conectar()?, Arc::clone(&esperados))?;
+    let marca = crate::paneles::equipo(e.recursos);
+    let hijos = Hijos::empezar(e.conectar()?, Arc::clone(&esperados), marca)?;
     let mut equipo = Equipo {
         gestor,
         conocidos: Vec::new(),

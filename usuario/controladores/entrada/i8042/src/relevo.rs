@@ -23,6 +23,8 @@ pub const AVISO_RELEVO: u32 = 4;
 /// Los números de las reglas, que son también los bits de `MARCAS`.
 pub const SYNAPTICS: usize = 1;
 pub const ELAN: usize = 2;
+/// El de la regla por la que llega el nombre del equipo.
+pub const EQUIPO: u64 = 3;
 
 /// Qué paneles están tomados por el SMBus.
 pub static MARCAS: AtomicUsize = AtomicUsize::new(0);
@@ -71,9 +73,24 @@ pub fn iniciar(aparato: Box<dyn AparatoI2c>, marca: u64) -> Result<Box<dyn Contr
     Ok(Box::new(Relevo { aparato, marca }))
 }
 
+/// `textos`: los de su identidad, que tras el primero llevan fabricante y nombre.
+pub fn iniciar_equipo(aparato: Box<dyn AparatoI2c>, textos: &[String]) -> Result<Box<dyn ControladorEntrada>, Fallo> {
+    let texto = |n: usize| textos.get(n).and_then(|t| t.strip_prefix("i2c/")).map(String::from).unwrap_or_default();
+    *irq12::EQUIPO.tomar() = Some((texto(1), texto(2)));
+    if let Some(principal) = irq12::PRINCIPAL.tomar().as_ref()
+        && let Err(f) = principal.avisar(irq12::AVISO_IDENTIFICADORES, [0; 4])
+    {
+        return Err(f);
+    }
+    Ok(Box::new(Relevo { aparato, marca: 0 }))
+}
+
 impl Comun for Relevo {
     fn describir(&self) -> String {
-        format!("relevo de PS/2 a SMBus del panel en {:#04x}", self.aparato.direccion())
+        match irq12::EQUIPO.tomar().as_ref() {
+            Some((fabricante, producto)) if self.marca == 0 => format!("equipo del 8042: {} {}", fabricante, producto),
+            _ => format!("relevo de PS/2 a SMBus del panel en {:#04x}", self.aparato.direccion()),
+        }
     }
 
     fn diario(&self) -> Vec<String> {
@@ -105,7 +122,9 @@ impl ControladorEntrada for Relevo {
 
 impl Drop for Relevo {
     fn drop(&mut self) {
-        MARCAS.fetch_and(!self.marca, Ordering::Relaxed);
-        avisar();
+        if self.marca != 0 {
+            MARCAS.fetch_and(!self.marca, Ordering::Relaxed);
+            avisar();
+        }
     }
 }
