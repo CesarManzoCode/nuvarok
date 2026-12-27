@@ -41,7 +41,7 @@ pub struct Enlace {
     pub hz: u64,
 }
 
-pub struct Receptor2 {
+pub struct ReceptorCsi {
     pub phy: Phy,
     /// Errores que puede avisar este chip.
     pub mascara: u32,
@@ -57,9 +57,9 @@ fn temporizador(a: i64, b: i64, hz: u64) -> u32 {
     (8 * a + 8 * b * (500_000_000 >> 8) / f).clamp(0, i64::from(u32::MAX)) as u32
 }
 
-impl Receptor2 {
-    pub fn nuevo(phy: Phy, mascara: u32, acceso_firmware: usize) -> Receptor2 {
-        Receptor2 { phy, mascara, acceso_firmware, calibracion: 0 }
+impl ReceptorCsi {
+    pub fn nuevo(phy: Phy, mascara: u32, acceso_firmware: usize) -> ReceptorCsi {
+        ReceptorCsi { phy, mascara, acceso_firmware, calibracion: 0 }
     }
 
     pub fn encender(&mut self, r: &Registros, e: Enlace, puertos: u8) -> Result<(), Fallo> {
@@ -238,15 +238,12 @@ const J_BASE: usize = 0x1_0000;
 
 fn jasper_encender(r: &Registros, e: Enlace) -> Result<(), Fallo> {
     let puerto = usize::from(e.puerto);
-    // (configuración de la pareja de puertos, bits de la banda para este).
-    let (config, afe) = match (e.carriles, e.puerto) {
-        (1, 0 | 2) => (0x16, 0x15),
-        (2, 0 | 2) => (0x18, 0x15),
-        (1, _) => (0x16, 0),
-        (2, _) => (0x18, 0),
-        (4, 0 | 2) => (0x10, 0x15),
-        (4, _) => (0x10, 0),
-        (c, p) => return Err(Fallo::no_soportado(&format!("{c} carriles en el puerto CSI-2 {p}"))),
+    // Configuración de la pareja de puertos según los carriles.
+    let config = match e.carriles {
+        1 => 0x16,
+        2 => 0x18,
+        4 => 0x10,
+        c => return Err(Fallo::no_soportado(&format!("{c} carriles en el puerto CSI-2 {puerto}"))),
     };
     for i in 0..4 {
         let banda = J_BASE + 0x100 * i;
@@ -271,7 +268,6 @@ fn jasper_encender(r: &Registros, e: Enlace) -> Result<(), Fallo> {
             r.cambiar32(J_BASE + 0x174 + 0x100 * banda, 0, *valor);
         }
     }
-    let _ = afe;
     // Incremento del temporizador D-PHY.
     r.escribir32(0x23_8040, 0x28);
     let sip = puerto / 2;

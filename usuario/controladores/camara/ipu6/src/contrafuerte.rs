@@ -85,8 +85,14 @@ pub fn guardian(r: &Registros) -> u32 {
     r.leer32(GUARDIAN)
 }
 
-pub fn apagar_interrupciones(r: &Registros) {
-    r.escribir32(ENCENDER_IRQ, 0);
+/// Deja que interrumpa solo el subsistema de entrada, o nada.
+pub fn avisar_entrada(r: &Registros, si: bool) {
+    r.escribir32(BORRAR_IRQ, IRQ_TODAS);
+    r.escribir32(ENCENDER_IRQ, if si { IRQ_ENTRADA } else { 0 });
+}
+
+pub fn ausente(r: &Registros) -> bool {
+    r.ausente(ENERGIA)
 }
 
 pub fn energia(r: &Registros, cual: Subsistema, encender: bool) -> Result<(), Fallo> {
