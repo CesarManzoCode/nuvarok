@@ -34,16 +34,16 @@ const MAXIMO_BUFER: u64 = 64 * 1024;
 
 /// Los puertos del controlador embebido de las Framework (I-116).
 const PUERTOS_FRAMEWORK: [(u16, u16); 3] = [(0x200, 8), (0x800, 0x100), (0xe00, 0xff)];
-const FRAMEWORK: &str = "FRMWC004";
+/// El fabricante que además recibe los puertos de arriba.
+const FRAMEWORK: &str = "Framework";
 /// Con qué identificadores se concede el controlador embebido y el SMBIOS.
-const CON_EMBEBIDO: [&str; 9] = [
+const CON_EMBEBIDO: [&str; 8] = [
     "LEN0268",
     "LEN0068",
     "IBM0068",
     // Los dos bloques WMI de la BIOS de HP.
     "5FB7F034-2C63-45E9-BE91-3D44E2C707E4",
     "95F24279-4D7B-4334-9387-ACCDC67EF61C",
-    FRAMEWORK,
     // Los bloques WMI de las Acer de antes (radios).
     "67C3371D-95A3-4C37-BB61-DD47B491DAAB",
     "6AF4F258-B401-42FD-BE91-3D4AC2D7C0D3",
@@ -80,7 +80,7 @@ fn paginas(base: u64, largo: u64) -> Option<(u64, u64)> {
 /// los de la identidad sin el bus.
 pub fn para(ids: &[&str], tablas: &[(String, Vec<u8>)], fuentes: Fuentes) -> DeAparato {
     let Fuentes { memoria, puertos, acpi } = fuentes;
-    let framework = ids.contains(&FRAMEWORK);
+    let framework = ids.iter().any(|i| i.starts_with(FRAMEWORK));
     let equipo = ids.iter().any(|i| EQUIPOS_CON_EMBEBIDO.iter().any(|f| i.starts_with(f)));
     let conocido = equipo || ids.iter().any(|i| CON_EMBEBIDO.iter().any(|c| c.eq_ignore_ascii_case(i)));
     let embebido = acpi.filter(|_| conocido);

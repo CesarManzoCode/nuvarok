@@ -116,16 +116,16 @@ impl Equipo for Intel {
     }
 }
 
-pub fn iniciar(concesion: &dyn Concesion, diario: Diario) -> Result<Box<dyn ControladorPlataforma>, Fallo> {
-    let equipo = marcas::equipo_smbios(concesion)?;
-    if equipo.fabricante != "Framework" || !PRODUCTOS.contains(&equipo.producto.as_str()) {
-        return Err(Fallo::no_soportado(&format!("«{} {}» por este camino", equipo.fabricante, equipo.producto)));
-    }
+pub fn es_suya(producto: &str) -> bool {
+    PRODUCTOS.contains(&producto)
+}
+
+pub fn iniciar(concesion: &dyn Concesion, producto: String, diario: Diario) -> Result<Box<dyn ControladorPlataforma>, Fallo> {
     let ec = concesion.embebido()?;
     if (ec.leer(IDENTIDAD)?, ec.leer(IDENTIDAD + 1)?) != (b'E', b'C') || ec.leer(VERSION)? < 2 {
         return Err(Fallo::protocolo("el controlador embebido no enseña su mapa de memoria"));
     }
-    let mut f = Intel { ec, producto: equipo.producto, partes: Partes::default() };
+    let mut f = Intel { ec, producto, partes: Partes::default() };
     for i in 0..16u8 {
         if f.ec.leer(TEMPERATURAS + i)? < SIN_DATO {
             f.partes.agregar(Clase::Sensor, format!("temperatura {}", i + 1), Clave::Temperatura(i));
