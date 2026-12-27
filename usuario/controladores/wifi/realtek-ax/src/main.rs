@@ -1,7 +1,7 @@
 //! Módulo del wifi Realtek 802.11ax y 802.11be (familia `rtw89` de su
-//! firmware). Los 8852B y 8852BT envían y reciben. Los demás 802.11ax llegan
-//! hasta preparar el MAC y cargar las tablas de radio, y los 802.11be solo se
-//! reconocen.
+//! firmware). Los 8852B y 8852BT son estación y punto de acceso. Los demás
+//! 802.11ax llegan hasta preparar el MAC y cargar las tablas de radio, y los
+//! 802.11be solo se reconocen.
 
 #![no_std]
 #![no_main]
@@ -13,7 +13,9 @@ mod anillos;
 mod archivo;
 mod banda_base;
 mod calibracion;
+mod capacidades;
 mod chip;
+mod conexion;
 mod descarga;
 mod descriptor;
 mod efuse;
@@ -22,8 +24,10 @@ mod enlace;
 mod envio;
 mod mac;
 mod ordenes;
+mod puerto;
 mod radio;
 mod recepcion;
+mod red;
 mod sintonia;
 mod transporte;
 
