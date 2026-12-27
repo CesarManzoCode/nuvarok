@@ -129,6 +129,8 @@ pub fn ficha(nombre: &str) -> Option<Ficha> {
 pub struct Tabla {
     teclas: Vec<(u8, Posicion)>,
     pub banderas: u8,
+    /// Viene de CLDR (no tiene nombre en xkeyboard-config).
+    pub cldr: bool,
     /// Composiciones propias: primera, segunda, resultado.
     pub componer: Vec<(u32, u32, u32)>,
 }
@@ -165,7 +167,7 @@ impl Tabla {
         for _ in 0..n {
             componer.push((e.u24()?, e.u24()?, e.u24()?));
         }
-        Some(Tabla { teclas, banderas: f.banderas, componer })
+        Some(Tabla { teclas, banderas: f.banderas, cldr: f.xkb.is_empty(), componer })
     }
 
     pub fn posicion(&self, codigo: u16) -> Option<Posicion> {

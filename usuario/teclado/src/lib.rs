@@ -549,18 +549,21 @@ impl Teclado {
                 return Some(t);
             }
             self.secuencia.clear();
-            let mut letras = texto.chars();
-            t.caracter = letras.next();
-            s.teclas.push((t, e.estado));
-            escribir_texto(letras.as_str(), s);
+            // Como texto entero: ningún mapa de teclado sabe escribir varios.
+            escribir_texto(texto, s);
             return None;
         }
+        // Lo que sale de componer en una de CLDR va como texto: los programas de
+        // Linux no tienen sus reglas.
+        let cldr = matches!(&self.base, Base::Datos(x) if x.cldr);
+        let componiendo = !self.secuencia.is_empty();
         if valor & MUERTA != 0 && valor & FUNCION == 0 {
             if atajo {
                 t.caracter = caracter(valor);
                 return Some(t);
             }
-            return self.muerta(t, valor, nueva);
+            let t = self.muerta(t, valor, nueva)?;
+            return self.compuesta(t, cldr && componiendo, s);
         }
         match caracter(valor) {
             Some(c) if !atajo => {
@@ -591,6 +594,16 @@ impl Teclado {
                     return None;
                 }
             }
+        }
+        let texto = cldr && componiendo && !atajo;
+        self.compuesta(t, texto, s)
+    }
+
+    /// Entrega la tecla; con `como_texto`, lo que compuso sale sin código.
+    fn compuesta(&mut self, t: Tecla, como_texto: bool, s: &mut Salida) -> Option<Tecla> {
+        if como_texto && let Some(c) = t.caracter {
+            escribir_texto(c.encode_utf8(&mut [0; 4]), s);
+            return None;
         }
         Some(t)
     }

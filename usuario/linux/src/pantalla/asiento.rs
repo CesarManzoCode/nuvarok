@@ -57,6 +57,12 @@ pub struct Asiento {
     configuracion: Option<Configuracion>,
     distribucion: String,
     fisico: String,
+    /// Los caracteres puestos en las teclas libres del mapa, para quien no
+    /// atiende `text-input`, y la siguiente que se pisa.
+    extras: Vec<char>,
+    siguiente_extra: usize,
+    /// Cambiaron las teclas libres: hay que armar el mapa de nuevo.
+    rehacer: bool,
     /// La alt derecha es AltGr en la distribución puesta.
     altgr: bool,
     mapa: Option<(Arc<Abierto>, u32)>,
@@ -105,10 +111,10 @@ impl Asiento {
             }
             None => (String::from("latinoamericano"), String::new()),
         };
-        if self.mapa.is_some() && distribucion == self.distribucion && fisico == self.fisico {
+        if self.mapa.is_some() && !self.rehacer && distribucion == self.distribucion && fisico == self.fisico {
             return false;
         }
-        let mut texto = teclado::xkb::mapa(&distribucion, &fisico);
+        let mut texto = teclado::xkb::mapa(&distribucion, &fisico, &self.extras);
         texto.push('\0');
         match Fijo::nuevo(texto.as_bytes()) {
             Ok(f) => {
@@ -116,6 +122,7 @@ impl Asiento {
                 self.altgr = teclado::tiene_altgr(&distribucion);
                 self.distribucion = distribucion;
                 self.fisico = fisico;
+                self.rehacer = false;
                 true
             }
             Err(e) => {
@@ -308,6 +315,15 @@ impl Servidor {
             let destino = self.destino_del_teclado(c, s);
             self.mover_teclado(c, Some(destino));
         }
+        // Texto sin tecla: lo de un método de entrada o compuesto por el sistema.
+        if t.codigo == 0 {
+            if t.presionada
+                && let Some(letra) = t.caracter
+            {
+                self.escribir_letra(c, letra);
+            }
+            return;
+        }
         let Some(codigo) = evdev(t.codigo) else { return };
         // Un modificador que se soltó o apretó sin que llegara su aviso.
         if !(0xe0..=0xe7).contains(&t.codigo) {
@@ -326,6 +342,51 @@ impl Servidor {
             }
         }
         self.pulsar(c, codigo, t.presionada);
+    }
+
+    /// A quien tiene un campo de texto abierto se le entrega por `text-input`;
+    /// a los demás (X11 incluido), por una tecla libre del mapa que la escriba.
+    fn escribir_letra(&mut self, c: &mut Cliente, letra: char) {
+        let campos: Vec<(u32, u32)> = c
+            .objetos
+            .iter()
+            .filter_map(|(id, o)| match o.1 {
+                Que::Texto(x) if x.activo => Some((*id, x.serie)),
+                _ => None,
+            })
+            .collect();
+        if !campos.is_empty() {
+            let mut b = [0; 4];
+            let texto = letra.encode_utf8(&mut b);
+            for (id, serie) in campos {
+                c.enviar(Mensaje::nuevo(id, 3).texto(texto));
+                c.enviar(Mensaje::nuevo(id, 5).u32(serie));
+            }
+            return;
+        }
+        let i = match self.asiento.extras.iter().position(|x| *x == letra) {
+            Some(i) => i,
+            None => {
+                let i = self.asiento.siguiente_extra % teclado::xkb::EXTRAS;
+                match self.asiento.extras.get_mut(i) {
+                    Some(x) => *x = letra,
+                    None => self.asiento.extras.push(letra),
+                }
+                self.asiento.siguiente_extra = i + 1;
+                self.asiento.rehacer = true;
+                self.releer_teclado(c);
+                // El mapa nuevo empieza sin modificadores.
+                let serie = self.serie();
+                let (bits, bloqueos) = self.asiento.modificadores();
+                for (t, _) in c.los_que(|q| matches!(q, Que::Teclado)) {
+                    c.enviar(Mensaje::nuevo(t, 4).u32(serie).u32(bits).u32(0).u32(bloqueos).u32(0));
+                }
+                i
+            }
+        };
+        let codigo = teclado::xkb::PRIMERA_EXTRA + i as u32;
+        self.enviar_tecla(c, codigo, true);
+        self.enviar_tecla(c, codigo, false);
     }
 
     fn punteros(c: &Cliente) -> Vec<(u32, u32)> {

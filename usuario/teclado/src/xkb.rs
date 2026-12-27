@@ -19,8 +19,13 @@ const TECLAS: &[(u16, &str)] = &[
     (0x89, "AE13"), (0x2c, "SPCE"),
 ];
 
-fn simbolo(v: u32) -> String {
+/// `cldr`: sus muertas las compone el sistema y el texto llega aparte, así que
+/// el programa no ve nada en ellas.
+fn simbolo(v: u32, cldr: bool) -> String {
     if v & MUERTA != 0 {
+        if cldr {
+            return String::from("NoSymbol");
+        }
         let nombre = match char::from_u32(v & !MUERTA) {
             Some('`') => "dead_grave",
             Some('´') => "dead_acute",
@@ -57,8 +62,14 @@ fn de_fabrica(nombre: &str) -> Option<&str> {
     }
 }
 
-/// El texto del mapa, sin el cero final. `fisico` es `teclado.fisico`.
-pub fn mapa(nombre: &str, fisico: &str) -> String {
+/// Teclas libres del mapa para escribir lo que no sale de ninguna: cuántas hay
+/// y el código evdev de la primera (`<I248>` a `<I255>`).
+pub const EXTRAS: usize = 8;
+pub const PRIMERA_EXTRA: u32 = 240;
+
+/// El texto del mapa, sin el cero final. `fisico` es `teclado.fisico`; `extras`,
+/// los caracteres que se ponen en las teclas libres (hasta `EXTRAS`).
+pub fn mapa(nombre: &str, fisico: &str, extras: &[char]) -> String {
     let geometria = if fisico == "ansi" { "pc104" } else { "pc105" };
     let mut propias = String::new();
     let simbolos = match de_fabrica(nombre) {
@@ -73,10 +84,10 @@ pub fn mapa(nombre: &str, fisico: &str) -> String {
                         propias,
                         "replace key <{}> {{ type[Group1]=\"FOUR_LEVEL\", [ {}, {}, {}, {} ] }};",
                         x.1,
-                        simbolo(v[0]),
-                        simbolo(v[1]),
-                        simbolo(v[2]),
-                        simbolo(v[3])
+                        simbolo(v[0], t.cldr),
+                        simbolo(v[1], t.cldr),
+                        simbolo(v[2], t.cldr),
+                        simbolo(v[3], t.cldr)
                     );
                 }
                 if t.banderas & datos::CON_ALTGR != 0 {
@@ -87,6 +98,9 @@ pub fn mapa(nombre: &str, fisico: &str) -> String {
             None => String::from("pc+latam+inet(evdev)"),
         },
     };
+    for (i, c) in extras.iter().take(EXTRAS).enumerate() {
+        let _ = writeln!(propias, "replace key <I{}> {{ type[Group1]=\"ONE_LEVEL\", [ U{:04X} ] }};", PRIMERA_EXTRA + 8 + i as u32, u32::from(*c));
+    }
     format!(
         "xkb_keymap {{\n\
          xkb_keycodes {{ include \"evdev+aliases(qwerty)\" }};\n\
