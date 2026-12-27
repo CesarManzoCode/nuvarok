@@ -22,8 +22,18 @@ tipo propio.
 
 Manejados:
 - SoundWire: RT700, RT711, RT711-SDCA, RT712/713/716/717, RT714/715 (las dos
-  generaciones), RT722, RT1308, RT1316, RT1318, MAX98373, CS35L56 y CS35L63.
-- I²C o SPI: ES8316/ES8336, ES8326, DA7219, NAU8825, MAX98373, CS35L56/L63.
+  generaciones), RT722, RT1308, RT1316, RT1318, RT5682, CS42L42, CS42L43,
+  MAX98373, CS35L56 y CS35L63.
+- I²C o SPI: ES8316/ES8336, ES8326, DA7219, NAU8825, RT5640, RT5645, RT5650,
+  RT5682, CS42L42, WM8960, MAX98373, MAX98390, RT1011, RT1015, TAS2563,
+  TAS2781, AW88399, CS35L56/L63.
+
+Firmware y calibración que se leen: `dsm_param.bin` (MAX98390);
+`tas25xxRCA1.bin` (necesario), `tas25xx_coef.bin` y `tas25xx_cal_0xDD.bin`
+(programa del DSP y calibración, opcionales); `aw88399_acf.bin` (necesario; la
+calibración de tensión sale del propio chip); `cs42l43.bin` (si el códec no
+trae ya su programa; tras cargarlo puede tener que aparecer otra vez en el
+bus).
 
 El volumen nunca pasa de 0 dB. Al despertar se arranca el chip otra vez.
 Fuentes: [I-111](../investigacion/externa/I-111.md).
@@ -39,25 +49,39 @@ Los valores de arranque de los amplificadores y todo tope de volumen: un error
 puede dañar altavoces u oídos.
 
 ## Lo que falta
-Chips sin controlador (`codec_i2c` y `codec_soundwire` contestan `NoSoportado`
-con su nombre):
-- RT5640, RT5645, RT5682 (I²C y SoundWire), CS42L42, CS42L43.
-- MAX98390, RT1011, RT1015, TAS2563, TAS2781, AW88xxx.
-- WM8960: no tiene identificador ACPI en las fuentes; nada lo elige.
+Chips sin controlador (`codec_i2c` y `codec_soundwire` contestan `NoSoportado`):
+- AW88261 y AW88395: solo se describen por árbol de dispositivos, no por ACPI.
+- CS42L43B.
 - CS35L41: se reconoce y no se enciende, porque faltan los datos del elevador de
-  tensión de la placa.
+  tensión de la placa, que están en sus propiedades ACPI.
 - MAX98357A y MAX98360A no tienen registros: no hay nada que manejar aquí; su
   pata de encendido queda como la deja el firmware.
 
 De los manejados:
-- Sin interrupciones propias de clavija ni botones.
-- CS35L56: no se carga firmware ni calibración (suena con el ajuste de su ROM).
-- RT1308, RT1316, RT1318: sin los coeficientes de protección de la máquina.
-- ES8326 y NAU8825: no distinguen auriculares de diadema; se ofrece el micrófono.
+- Sin interrupciones propias de clavija ni botones; la clavija se mira donde el
+  chip la da, y los RT5640 y RT5645 no la detectan.
+- RT5640, RT5645 y RT5682: el camino de micrófono es fijo, sin DMIC.
+- CS42L43: sin medida de carga, botones, salida óptica, entrada de línea ni
+  SPDIF; DMIC solo en su segunda entrada PDM.
+- CS42L42, ES8326 y NAU8825: no distinguen auriculares de diadema; se ofrece el
+  micrófono.
 - ES8326 solo con los relojes maestros 11,2896, 12,288 y 19,2 MHz.
+- WM8960: sin PLL (pide un reloj maestro múltiplo) ni clavija.
+- TAS2563 y TAS2781: solo el primer amplificador de un aparato con varios; solo
+  el primer programa y ajuste; sin la comprobación de la suma de la memoria de
+  coeficientes. La calibración que un portátil guarda en variables UEFI no se
+  lee.
+- CS35L56: no se carga firmware ni calibración (suena con el ajuste de su ROM).
+  Sus archivos se nombran por el identificador de la máquina y la calibración
+  está en variables UEFI; ninguno de los dos llega al módulo.
+- MAX98390 sin `dsm_param.bin` suena sin la protección de la placa. RT1011 y
+  RT1015 sin calibración del altavoz, y el RT1011 sin volumen. AW88399 sin
+  calibrar la impedancia del altavoz.
+- El archivo del AW88399 se busca por dirección I²C, sin número de bus.
+- RT1308, RT1316, RT1318: sin los coeficientes de protección de la máquina.
 - RT712/RT722: sin repetir la calibración si la primera no termina.
-- Módulos y tablas que dependen de propiedades ACPI de la placa (polaridad de la
-  clavija, tensión de micrófono) usan el valor por defecto.
+- Lo que depende de propiedades ACPI de la placa (polaridad de la clavija,
+  tensión de micrófono) usa el valor por defecto.
 
 ## Pruebas
 No tiene. Sin compilar ni probar.
