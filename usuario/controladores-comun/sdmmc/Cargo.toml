@@ -1,0 +1,16 @@
+[package]
+name = "sdmmc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Tarjetas SD, eMMC y SDIO sobre un anfitrión cualquiera: lo usan los módulos de
+# SDHCI y de los lectores de tarjetas.
+[lib]
+path = "src/lib.rs"
+test = false
+bench = false
+
+[dependencies]
+biblioteca = { path = "../../biblioteca" }
+controlador = { path = "../../controlador" }

@@ -326,6 +326,14 @@ impl Servicio {
             self.actividad();
             self.avisar(aviso::REANUDADO, origen::PEDIDO, 0);
         }
+        // Lo que pide el anfitrión de una máquina virtual: no es un botón, así
+        // que no lo detiene una inhibición de los botones.
+        if mascara & evento_energia::APAGADO_PEDIDO != 0 {
+            let _ = self.ejecutar(accion::APAGAR, origen::ANFITRION, true);
+        }
+        if mascara & evento_energia::REINICIO_PEDIDO != 0 {
+            let _ = self.ejecutar(accion::REINICIAR, origen::ANFITRION, true);
+        }
         let botones_inhibidos = self.inhibido(inhibe::BOTONES);
         if botones_inhibidos {
             return mascara;

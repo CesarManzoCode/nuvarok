@@ -59,6 +59,8 @@ pub mod operacion {
     pub const RAID_AGREGAR: u32 = 124;
     pub const RAID_COMPROBAR: u32 = 125;
     pub const RAID_CRECER: u32 = 126;
+    /// Arma todos los volúmenes que hizo el firmware en unos discos.
+    pub const RAID_FIRMWARE: u32 = 127;
     pub const GRUPO_CREAR: u32 = 130;
     pub const GRUPO_ABRIR: u32 = 131;
     pub const GRUPO_AGREGAR_FISICO: u32 = 132;
@@ -115,6 +117,8 @@ pub mod contenido {
     pub const CIFRADO: u32 = 1;
     pub const MIEMBRO_RAID: u32 = 2;
     pub const FISICO_LVM: u32 = 3;
+    /// Un disco de un RAID hecho por el firmware.
+    pub const RAID_FIRMWARE: u32 = 4;
 }
 
 /// Nivel de un conjunto (`OpcionesConjunto::nivel`).

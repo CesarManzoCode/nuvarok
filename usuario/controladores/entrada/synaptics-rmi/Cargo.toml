@@ -1,0 +1,19 @@
+[package]
+name = "ctl-entrada-synaptics-rmi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "../../enlace.rs"
+
+[[bin]]
+name = "ctl-entrada-synaptics-rmi"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+biblioteca = { path = "../../../biblioteca" }
+controlador = { path = "../../../controlador" }
+tactil = { path = "../../../controladores-comun/tactil" }
+hid = { path = "../../../controladores-comun/hid" }
+ps2 = { path = "../../../controladores-comun/ps2" }

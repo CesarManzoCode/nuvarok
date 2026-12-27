@@ -266,8 +266,11 @@ nominal y el tiempo mínimo entre órdenes.
 - `suspender()` después de `_PTS` y `reanudar()` después de `_WAK`: no se
   empieza ningún evento en medio. En el reposo activo sigue funcionando.
 - Sus puertos son del núcleo (`usa_puerto`) y su aparato no se entrega.
+- Desde fuera se lee y se escribe solo con `operar` (la llamada `AcpiEc`): toma el intérprete
+  como cualquier transacción y contesta `Ocupado` suspendido.
 
 ### Lo que falta
+- `AcpiPuertosConEc` hace hasta 256 accesos a puertos con un mutex del controlador embebido libre; no toma el mutex, solo impide que el AML entre mientras dura la llamada.
 - `OperationRegion` FFixedHW: sin definición pública para x86; `SinManejador`.
 - PRM (plataforma por UEFI) y PCC tipos 4 y 5: `SinManejador` o error de
   subespacio que nombra el tipo.

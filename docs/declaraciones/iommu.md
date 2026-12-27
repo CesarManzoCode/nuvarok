@@ -63,6 +63,12 @@ que está encendido.
 - `reponer_antes_de_ioapics()`: Intel, al despertar de S3 y de S4 (`None` en
   AMD). `reencender()`: AMD, solo al restaurar una imagen.
   `apagar_para_salir()`: Intel, antes de apagar, reiniciar o entrar a S4.
+- `funcion_acpi(info)`: cómo ve la IOMMU a un aparato que solo existe en ACPI
+  (una `Funcion` sin configuración, solo con su identificador y su unidad); con
+  ella valen `cubre`, `Dominio::para`, `poner_dominio` y `rangos_firmware`. En
+  AMD lo nombra la entrada 0xF0 de la IVRS (`_HID` y `_UID`); en Intel, el ANDD
+  de la DMAR (su ruta) y el alcance de tipo 5 con su número. Fuentes en
+  [I-129](../investigacion/externa/I-129.md).
 - Fallos: de cada aparato se registran 8 por segundo; con 256 en un segundo
   se le apaga el bus maestro.
 
@@ -144,8 +150,6 @@ Los textos del registro, los límites de fallos y el periodo de sondeo.
   rechazan y se informan como fallo. El modo escalable se usa solo con el PASID 0.
 - **Primer nivel de 5 niveles**: se usan 4 (47 bits de bus).
 - **Mensajes directos del HPET**: cerrados con el remapeo; el núcleo no los usa.
-- **Aparatos que solo existen en ACPI** (ANDD): se leen y se cuentan; su DMA
-  queda bloqueado salvo su RMRR, porque nada los entrega.
 - **Funciones virtuales (SR-IOV)**: el núcleo no las enciende.
 - **Nodo de memoria** de cada unidad (RHSA): se muestra; las tablas no se piden
   en ese nodo.

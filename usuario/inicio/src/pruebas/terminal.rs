@@ -66,7 +66,13 @@ fn distribuciones() -> R {
     igual(&s, ";\"@`?", "ingles")?;
     let der = i.traducir(&evento(0x04, estado_tecla::PRESIONADA, ALTGR));
     exigir(der.is_some_and(|k| k.alt), || String::from("en inglés la tecla alt derecha es alt"))?;
-    exigir(teclado::distribuciones().len() == 3, || format!("distribuciones: {:?}", teclado::distribuciones()))?;
+    exigir(teclado::distribuciones().len() > 3 && teclado::existe("us(dvorak)") && teclado::existe("ru"), || format!("hay {} distribuciones, sin us(dvorak) o ru", teclado::distribuciones().len()))?;
+    let mut d = Teclado::nueva("us(dvorak)");
+    let s = teclear(&mut d, &[(0x16, 0), (0x07, 0), (0x09, 0)]);
+    igual(&s, "oeu", "dvorak")?;
+    let mut r = Teclado::nueva("ru");
+    let s = teclear(&mut r, &[(0x14, 0), (0x1a, 0), (0x14, MAYUS)]);
+    igual(&s, "йцЙ", "ruso")?;
     Ok(String::from("latinoamericano, espanol e ingles: símbolos, AltGr y teclas muertas"))
 }
 

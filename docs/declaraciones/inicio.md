@@ -3,7 +3,7 @@ id: inicio
 tipo: declaracion
 capa: usuario
 codigo: usuario/inicio
-depende_de: [comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, btrfs, usuarios, politica-energia, administrador, controlador, catalogo, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, paquetes, linux, prueba-linux, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red, hora, cripto, cifrado, volumenes, video-pantalla, video-dibujo, raid, maquinas, capas, respaldo, virtio, video, video-edid, nucleo-ancla, entorno, configuracion, aplicaciones, teclado, interprete, instalador, ancla, sistema, escritorio, dibujo]
+depende_de: [entrada, comun, biblioteca, nucleo, fat, archivos, ntfs, ext4, btrfs, usuarios, politica-energia, administrador, controlador, catalogo, cargador-dinamico, prueba-dinamica, estadisticas, disco, hibernar, sonido, red, usb, paquetes, linux, prueba-linux, aspm, hibernacion, anfitrion, seguridad, pila-sombra, volcado, depuracion-red, hora, cripto, cifrado, volumenes, video-pantalla, video-dibujo, raid, maquinas, capas, respaldo, virtio, video, video-edid, nucleo-ancla, entorno, configuracion, aplicaciones, teclado, interprete, instalador, ancla, sistema, escritorio, dibujo, bluetooth, wifi]
 decisiones: [D-029, D-035, D-038, D-045, D-056, D-059]
 errores: [E-075, E-005, E-045, E-047, E-048, E-041, E-044, E-058, E-070, E-071, E-080, E-081, E-082, E-065, E-066, E-067, E-085, E-086, E-087, E-089, E-115, E-117, E-118, E-119, E-126, E-127, E-128, E-130, E-131, E-132, E-095, E-097, E-100, E-111, E-133, E-134, E-135, E-140, E-141, E-142, E-143, E-144, E-196, E-202, E-203, E-211, E-212, E-217, E-237, E-269]
 zonas_protegidas:
@@ -67,7 +67,7 @@ cuenta total**: cuántas bien, con fallo y no soportadas).
 **Entrada a Nuvarok (`entrar.rs`).** Tras las pruebas espera 15 segundos con el
 resumen a la vista; sin ellas no espera. Lanza [sistema](sistema.md) en un grupo propio, con conexiones a los
 servicios que quedaron corriendo (usb, video, red, un `hora.elf` nuevo, sonido,
-política de energía y disco **de solo lectura**), el disco de arranque (USB o interno),
+bluetooth, política de energía y disco **de solo lectura**), el disco de arranque (USB o interno),
 el recurso raíz y los programas del paquete. Lo que falte se dice y no lo
 impide; un fallo en las pruebas tampoco. Mientras `sistema` vive, `inicio` no
 escribe en la consola y conserva vivos los servicios. Si `sistema` termina, dice
@@ -454,13 +454,18 @@ por el código de salida del hijo.
   ([E-048](../errores/E-048.md)). `Manejadores::lanzado_de(nombre)` da el
   proceso que de verdad corre un manejador y `con_quien_corre(nombre)` los
   manejadores que comparten ese proceso. `lanzar_con_aparato` lanza los que solo corren
-  con un aparato suyo (`buses`), al arrancar y cuando aparece uno.
+  con un aparato suyo (`buses`), al arrancar y cuando aparece uno. Al que es cliente de otro
+  manejador (`usb`, `wifi` e `impresion`, de `red`) le da la conexión: directa si corre como programa
+  propio, o `cliente-<nombre>` si va en un anfitrión sin el otro. Si aún no hay servidor
+  y luego arranca, `ya_corre` se la une entonces.
 - `disco`: pide su canal a `manejadores` (programa propio `disco.elf` o dentro
   del anfitrión; la conexión con el administrador la abre `inicio` con
-  `conectar_canal`, de donde el servicio toma los controladores SATA) y abre
+  `conectar_canal`, de donde el servicio toma los controladores; la del
+  catálogo, de donde salen sus módulos) y abre
   por el servicio una conexión **de solo lectura**: todas las pruebas usan
-  esa. Comprueba que el administrador entregó los controladores AHCI; lista
-  los discos; muestra el IDENTIFY de cada uno (modelo, serie, firmware,
+  esa. Comprueba que el administrador entregó los controladores AHCI y NVMe;
+  lista los discos; muestra el IDENTIFY de cada uno (de uno que no es ATA, su
+  `DETALLE`) (modelo, serie, firmware,
   capacidad, sector lógico y físico, NCQ, TRIM, velocidad del enlace, modo de
   interrupción) y lo compara con su propia interpretación de los 512 bytes;
   muestra las particiones de la GPT con sus comprobaciones (en el área
@@ -598,6 +603,10 @@ por el código de salida del hijo.
   tono de un segundo en cada salida conectada y en cada HDMI/DP, hace sonar dos
   flujos a la vez mezclados y captura 0,3 s de una entrada midiendo sus niveles
   sin guardar nada. Detalle en la declaración [sonido](sonido.md).
+- `bluetooth`: después de los manejadores, lanza `bluetooth.elf` con su canal,
+  una conexión con el administrador, otra con el catálogo y el recurso de
+  energía, y no le pide nada: arranca aunque no haya adaptador. Su conexión pasa
+  a `sistema`. Detalle en la declaración [bluetooth](bluetooth.md).
 - `usb`: pide su canal a `manejadores` (programa propio `usb.elf`, o dentro del
   anfitrión: en la máquina de César ya corre desde la sección `disco`, porque
   comparte grupo de aislamiento con el SATA y la Ethernet). Su conexión con el
@@ -620,6 +629,15 @@ por el código de salida del hijo.
   controladores xHCI ya se pidieron antes y esa comprobación cuenta sus avisos
   del núcleo (por eso lee hasta 32 avisos, no 16). El
   servicio queda corriendo hasta el final. Nunca toca un disco.
+- `entrada`: justo después de `usb`, lanza el servicio [entrada](entrada.md)
+  (programa propio `entrada.elf` o dentro de un anfitrión), con una conexión al
+  administrador, el catálogo y una conexión con `usb`; pide su `INFORME` y su
+  `LISTAR`. Queda corriendo y `sistema` recibe una conexión con él (`entrada`).
+  En el arranque normal se lanza en el mismo orden.
+- `wifi`: lanza [wifi](wifi.md) con su conexión con `red`, aunque no haya tarjeta; lista
+  las tarjetas con su detalle, guarda y olvida una red de mentira, comprueba tres rechazos
+  y, con tarjeta, busca redes. No se conecta a ninguna. Al entrar al sistema, `sistema`
+  recibe una conexión (`recibe::WIFI`).
 - `rndis`: justo después de `usb`, la red por el celular Samsung
   (`04e8:6864`, «conexión compartida por USB»), que es el internet de César
   (detalle en las declaraciones [usb](usb.md) y [red](red.md)). Mira el árbol
@@ -761,13 +779,15 @@ escritura, físico faltante y metadatos dañados; en la zona `Volumenes` de la
 partición de pruebas de la USB borra el principio de sus dos partes y arma un
 grupo con FAT e instantánea, lo cierra y lo vuelve a abrir.
 
-### Manejadores que solo corren con un aparato
-`en_caliente`: un hilo lanza los de `Cuando::ConAparato` que tengan un aparato, al
-encender y cuando aparezca uno. Hoy ninguno es así y el hilo no se crea. **Falta** darle a
-`sistema` el canal de uno lanzado después de él: se queda en `Manejadores`.
+### Manejadores que no corren siempre
+`en_caliente`: un hilo lanza los de `Cuando` distinto de `Siempre` que tengan un aparato, al
+encender y cuando aparezca uno. Los `ConAparatoOPedido` (`impresion`, `camara`) y `buses` se lanzan además con
+el primer pedido: `a_pedido` entrega a `sistema` un extremo de canal antes de que el servicio
+exista, un hilo espera a que llegue algo y, al lanzarlo, le pasa el otro extremo con
+`CONECTAR`. Si no se puede lanzar, el que pidió ve la conexión cerrada.
 
 `sistema` no recibe los archivos de controladores ni los de las pruebas: un mensaje lleva
-64 manijas.
+128 manijas.
 
 ## Se toca libremente
 

@@ -36,6 +36,7 @@ pub static ORDENES: &[Ficha] = &[
     ficha!("contar", ["wc"], "archivos", "cuenta líneas, palabras y bytes", "contar [archivo…]", ["contar notas.txt", "listar | contar"]),
     ficha!("editar", [], "archivos", "editor de pantalla completa", "editar archivo\n     ctrl+s guardar, ctrl+q salir, ctrl+f buscar, ctrl+g siguiente, ctrl+l ir a renglón, ctrl+k cortar renglón, ctrl+u pegar", ["editar notas.txt", "super-sudo editar /sistema/configuracion.txt"]),
     ficha!("espacio", ["df"], "archivos", "cuánto queda en cada volumen montado", "espacio", ["espacio"]),
+    ficha!("teclado", [], "sistema", "las distribuciones de teclado que hay y cuál está puesta", "teclado [lista [texto]] | poner <nombre>\n     (otras distribuciones, métodos de entrada y teclas: sección «teclado» de la configuración)", ["teclado lista español", "teclado poner us(colemak)"]),
     ficha!("configuracion", ["configuración"], "sistema", "todo lo que se puede decidir de la máquina", "configuracion leer <clave> | todo [sección] | fijar <clave> <valor> | quitar <clave>\n     | aplicar | problemas | guia [tema] | editar", ["configuracion guia", "configuracion fijar teclado.distribucion espanol", "configuracion todo escritorio"]),
     ficha!("super-sudo", [], "seguridad", "la llave del dueño: levanta las protecciones", "super-sudo estado | definir | cambiar | levantar [todo|nombres…] [minutos] | bajar\n     super-sudo <orden…>   (levanta, corre la orden y baja)", ["super-sudo borrar /sistema/viejo", "super-sudo levantar discos 10", "super-sudo bajar"]),
     ficha!("sudo", [], "seguridad", "corre una orden de Linux como root de su distribución, con su contraseña", "sudo <orden de Linux…>\n     sudo linux <distribucion> <orden…>\n     (manda solo dentro de la distribución; lo protegido de Nuvarok es de «super-sudo»)", ["sudo apt install htop", "sudo linux arch pacman -S htop"]),
@@ -49,13 +50,51 @@ pub static ORDENES: &[Ficha] = &[
     ficha!("formatear", [], "discos", "da formato a una partición (se pierde lo que tenga)", "formatear <ext4|ntfs> <disco> <número> [etiqueta]", ["super-sudo formatear ext4 1 3 RESPALDO"]),
     ficha!("montar", [], "discos", "monta una partición en un directorio", "montar <disco> <número> <punto> [formato] [-l]", ["super-sudo montar 1 3 /respaldo", "super-sudo montar 1 3 /respaldo ext4 -l"]),
     ficha!("desmontar", [], "discos", "desmonta", "desmontar <punto>", ["super-sudo desmontar /respaldo"]),
+    ficha!("unidades", [], "discos", "las unidades de CD, DVD y Blu-ray, de cinta y los cambiadores", "unidades", ["unidades"]),
+    ficha!("expulsar", ["eject"], "discos", "desmonta y saca el disco óptico, o cierra la bandeja", "expulsar [unidad] [--cerrar]\n     (el disco que se pone aparece solo en /discos)", ["expulsar", "expulsar 2 --cerrar"]),
+    ficha!(
+        "optica",
+        [],
+        "discos",
+        "mira, copia y extrae el audio de un disco óptico",
+        "optica ver | copiar <imagen> | audio <carpeta> [pista] | bloquear | soltar | velocidad <kB/s>   [--unidad n]",
+        ["super-sudo optica ver", "optica copiar disco.iso", "super-sudo optica audio musica"]
+    ),
+    ficha!(
+        "grabar",
+        [],
+        "discos",
+        "graba un CD, DVD o Blu-ray",
+        "grabar datos <imagen> | audio <pista.wav…> | borrar [--completo] | formatos | formatear <número>\n     [--unidad n] [--simular] [--seguir] [--verificar] [--dentro] [--velocidad kB/s]\n     (--seguir deja el disco abierto a otra sesión; --dentro no lo expulsa al terminar)",
+        ["super-sudo grabar datos disco.iso --verificar", "super-sudo grabar audio 1.wav 2.wav", "super-sudo grabar borrar"]
+    ),
+    ficha!(
+        "cinta",
+        [],
+        "discos",
+        "maneja una unidad de cinta",
+        "cinta ver | alertas | rebobinar | cargar | expulsar | bloquear | soltar | final | ir <bloque> [partición]\n     cinta saltar bloques|marcas <n> | marcas <n> | borrar [--completo] | comprimir si|no\n     cinta leer <archivo> | escribir <archivo>   [--bloque bytes]\n     cinta cifrar <algoritmo> [nombre] | descifrar <algoritmo> | sin-cifrar <algoritmo>   [--unidad n]",
+        ["super-sudo cinta ver", "super-sudo cinta escribir respaldo.tar", "super-sudo cinta saltar marcas -1"]
+    ),
+    ficha!(
+        "cambiador",
+        [],
+        "discos",
+        "mueve cartuchos en una biblioteca o un cargador",
+        "cambiador ver | inventariar | mover <de> <a> | intercambiar <de> <a> <lo que había a>   [--unidad n]",
+        ["super-sudo cambiador ver", "super-sudo cambiador mover 1000 1"]
+    ),
     ficha!("programas", [], "programas", "los programas que se pueden lanzar", "programas", ["programas"]),
     ficha!("lanzar", [], "programas", "corre un programa (--aparte: sin esperarlo)", "lanzar [--aparte] programa [argumentos…]", ["lanzar aplicaciones"]),
     ficha!("procesos", ["ps"], "programas", "lo que corre en esta sesión", "procesos", ["procesos"]),
     ficha!("terminar", ["kill"], "programas", "termina un proceso", "terminar <id>", ["terminar 12"]),
     ficha!("linux", [], "programas", "corre una orden de una distribución de Linux concreta", "linux <distribucion> <orden…>\n     (sin «linux», una orden que Nuvarok no tiene se busca en las distribuciones instaladas)", ["linux arch pacman -S htop", "sudo linux debian apt install htop"]),
     ficha!("distribuciones", [], "programas", "las distribuciones de Linux y sus gestores de paquetes", "distribuciones [lista] | instalar <id> | quitar <id>\n     (la primera es libre; otra más y quitar piden el super sudo)", ["distribuciones", "distribuciones instalar arch", "super-sudo distribuciones instalar debian"]),
+    ficha!("impresora", [], "impresión", "impresoras, escáneres y trabajos; «impresora ayuda» dice todo", "impresora <orden…>", ["impresora buscar", "impresora impresoras", "impresora agregar ipp://impresora.local/ipp/print", "impresora trabajos"]),
+    ficha!("imprimir", ["lp"], "impresión", "imprime archivos", "imprimir [impresora=] [copias=] [papel=] [color=si|no] [duplex=no|largo|corto] archivo…", ["imprimir carta.txt", "imprimir impresora=oficina copias=2 plano.pdf"]),
+    ficha!("escanear", [], "impresión", "escanea a un archivo (una página por archivo si son varias)", "escanear destino [escaner=] [fuente=plana|alimentador|doble] [color=color|gris|bn] [ppp=] [vista_previa]", ["escanear foto", "escanear acta.pdf fuente=alimentador"]),
     ficha!("estado", [], "equipo", "memoria, procesador y tiempo encendido", "estado", ["estado"]),
+    ficha!("pantallas", ["monitores"], "equipo", "las gráficas y los monitores, con sus modos", "pantallas [monitor]\n     (cómo va cada uno se decide con «configuracion fijar pantalla.monitores …»)", ["pantallas", "pantallas HDMI-1"]),
     ficha!("fecha", ["date"], "equipo", "fecha y hora en su zona", "fecha", ["fecha"]),
     ficha!("apagar", ["poweroff"], "equipo", "apaga la máquina", "apagar", ["apagar"]),
     ficha!("reiniciar", ["reboot"], "equipo", "reinicia", "reiniciar", ["reiniciar"]),
@@ -64,6 +103,39 @@ pub static ORDENES: &[Ficha] = &[
     ficha!("escritorio", [], "equipo", "entra al escritorio", "escritorio", ["escritorio"]),
     ficha!("instalar", [], "equipo", "vuelve a la pregunta de instalación", "instalar", ["instalar"]),
     ficha!("actualizar", [], "equipo", "pone otra versión de Nuvarok en el disco donde está instalado; lo suyo no cambia", "actualizar [imagen]\n     (sin imagen, la versión que está corriendo desde otro disco)", ["actualizar ~/nuvarok.img", "actualizar"]),
+    ficha!("entrada", [], "equipo", "mandos, volantes y receptores: verlos, emparejar, giro, SmartShift y luces", "entrada [estado | emparejar N [segundos] | desemparejar N | giro N grados | embrague N 0..255 | color N zona rrggbb | poner clave=valor]", ["entrada", "entrada color 3 1 ff0000", "entrada emparejar 3 30", "entrada giro 5 900", "entrada poner volante.giro=540"]),
+    ficha!(
+        "wifi",
+        [],
+        "equipo",
+        "redes Wi-Fi: verlas, conectarse, guardarlas y compartir la conexión",
+        "wifi [estado|detalles|tarjetas|encender|apagar|buscar|redes|desconectar|guardadas] [--tarjeta wifi0]\n     wifi conectar <red> [--oculta] [--mostrar] [--no-guardar] [--preguntar] [--abierta|--wep] [--banda 2|5|6] [--bssid mac]\n       802.1X: --usuario u [--anonima u] [--metodo auto|tls|ttls|peap] [--interno mschapv2|pap|gtc|md5]\n       [--certificado archivo.pem] [--raices archivo.pem] [--servidor nombre] [--huella sha256]\n     wifi olvidar <red> | prioridad <red> <n> | auto <red> si|no | medida <red> si|no | mac <red> aleatoria|fabrica\n     wifi ip <red> auto | <dirección/bits> [puerta]      wifi dns <red> auto | <dirección…>\n     wifi punto iniciar <nombre> [--mostrar] [--abierta] [--oculta] [--aislar] [--banda b] [--canal MHz] [--ancho MHz] [--seguridad wpa2+wpa3|wpa2|wpa3]\n     wifi punto parar | estaciones | expulsar <mac>\n     wifi pais [XX|auto]      wifi ahorro apagado|normal|maximo",
+        ["wifi buscar", "wifi conectar casa", "wifi conectar oficina --usuario ana --huella …", "wifi punto iniciar mired"]
+    ),
+    ficha!(
+        "modem",
+        [],
+        "equipo",
+        "módems celulares: SIM y PIN, red, señal, conexión de datos, SMS y eSIM",
+        "modem [modemN] [estado|senal|bandas|operadores|usado|fcc|reiniciar]\n     modem pin [PIN [recordar]] | puk | pin-cambiar VIEJO NUEVO | pin-exigir si|no PIN | pin-olvidar\n     modem radio si|no | operador auto|MCCMNC | itinerancia si|no | despertar si|no\n     modem conectar [apn A] [usuario U] [clave C] [auth pap|chap] [tipo v4|v6|v4v6] | desconectar\n     modem sms listar | enviar NUMERO TEXTO | borrar INDICE…\n     modem esim eid|perfiles|habilitar ICCID|deshabilitar ICCID|borrar ICCID|apodar ICCID TEXTO\n     modem esim descargar 'LPA:1$servidor$codigo' [--confirmacion C] [--raices archivo.pem]",
+        ["modem", "modem conectar apn internet", "modem sms listar"]
+    ),
+    ficha!(
+        "camara",
+        ["cámara", "camaras"],
+        "equipo",
+        "cámaras: verlas, tomar fotos, ajustar controles y decidir qué programa las usa",
+        "camara [lista] | informe | controles [n] | control <n> <nombre> <valor> | foto [n] [archivo.bmp]\n     camara permisos | pedidos | permitir|negar|preguntar|olvidar <programa>|--todos [camara|tv]",
+        ["camara", "camara foto ~/yo.bmp", "camara control 1 brillo 140", "camara negar linux:zoom"]
+    ),
+    ficha!(
+        "tv",
+        [],
+        "equipo",
+        "sintonizadores de televisión: sintonizar, ver sus programas y grabar",
+        "tv [frontales] | sintonizar <MHz> [--sistema dvbt|dvbt2|dvbc|qam|dvbs|dvbs2|atsc|isdbt] [--ancho MHz] [--simbolos kBd]\n       [--modulacion m] [--fec 2/3] [--flujo n] [--polarizacion h|v] [--banda-alta] [--puerto 1-4] [--frontal n]\n     tv senal | programas | grabar <programa|todo> <archivo.ts> [segundos]      (para verlos: la aplicación «Cámara y TV»)",
+        ["tv sintonizar 514", "tv programas", "tv grabar 1 ~/noticias.ts 1800"]
+    ),
     ficha!("limpiar", ["clear"], "equipo", "limpia la pantalla", "limpiar", ["limpiar"]),
     ficha!("ayuda", ["help"], "equipo", "esta ayuda", "ayuda [orden]", ["ayuda", "ayuda buscar"]),
 ];

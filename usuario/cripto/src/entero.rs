@@ -222,4 +222,72 @@ impl<const N: usize> Modulo<N> {
         restar(&mut e, &dos);
         self.potencia(a, &e)
     }
+    /// Un número en orden de red de hasta `16·N` bytes, reducido (sin
+    /// Montgomery); `None` si es más largo.
+    pub fn reducir(&self, bytes: &[u8]) -> Option<[u64; N]> {
+        let corte = bytes.len().saturating_sub(8 * N);
+        let (mut alto, mut bajo) = ([0u64; N], [0u64; N]);
+        if !de_bytes(&bytes[..corte], &mut alto) || !de_bytes(&bytes[corte..], &mut bajo) {
+            return None;
+        }
+        // Entrar a Montgomery multiplica por 2^(64·N), que es lo que vale la
+        // parte alta; el resultado se lee como un número normal.
+        Some(self.suma(&self.entrar(&alto), &self.salir(&self.entrar(&bajo))))
+    }
+
+    /// `m >> n` más `suma`, para exponentes públicos como (p + 1) / 4.
+    pub fn exponente(&self, n: u32, suma: u64) -> [u64; N] {
+        let mut e = [0u64; N];
+        for i in 0..N {
+            let alto = self.m.get(i + 1).copied().unwrap_or(0);
+            e[i] = (self.m[i] >> n) | (alto << (64 - n));
+        }
+        let mut s = [0u64; N];
+        s[0] = suma;
+        sumar(&mut e, &s);
+        e
+    }
+}
+
+/// `base^exponente mod m` sin que el tiempo delate el exponente: ventanas de 4
+/// bits y la tabla entera leída en cada una. Todo del largo de `m`, impar;
+/// `base < m`.
+pub(crate) fn potencia_secreta(base: &[u64], exponente: &[u64], m: &[u64]) -> alloc::vec::Vec<u64> {
+    use alloc::vec;
+    let l = m.len();
+    let n0 = inverso_negado(m[0]);
+    let mut r2 = vec![0u64; l];
+    cuadrado_de_r(&mut r2, m);
+    let mut uno = vec![0u64; l];
+    uno[0] = 1;
+    let mut tabla = vec![vec![0u64; l]; 16];
+    montgomery(&mut tabla[0], &uno, &r2, m, n0);
+    let mut b = vec![0u64; l];
+    montgomery(&mut b, base, &r2, m, n0);
+    for i in 1..16 {
+        let mut t = vec![0u64; l];
+        montgomery(&mut t, &tabla[i - 1], &b, m, n0);
+        tabla[i] = t;
+    }
+    let mut r = tabla[0].clone();
+    let mut t = vec![0u64; l];
+    for i in (0..16 * exponente.len()).rev() {
+        for _ in 0..4 {
+            montgomery(&mut t, &r, &r, m, n0);
+            r.copy_from_slice(&t);
+        }
+        let cual = (exponente[i / 16] >> (4 * (i % 16))) & 15;
+        let mut f = vec![0u64; l];
+        for (j, q) in tabla.iter().enumerate() {
+            elegir(&mut f, q, u64::from(core::hint::black_box(j as u64 ^ cual) == 0));
+        }
+        montgomery(&mut t, &r, &f, m, n0);
+        r.copy_from_slice(&t);
+    }
+    montgomery(&mut t, &r, &uno, m, n0);
+    for x in tabla.iter_mut() {
+        crate::borrar_todo(x);
+    }
+    crate::borrar_todo(&mut r);
+    t
 }
