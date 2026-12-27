@@ -35,6 +35,8 @@ pub struct Radio {
     pub filtro_cck: [u32; 3],
     /// Umbrales que el 8814A cambia en el canal 140 y luego repone.
     pub umbrales: [u32; 2],
+    /// Lo que midió la última calibración I/Q de los 8723D y 8703B.
+    pub iq: Option<[u32; 8]>,
 }
 
 impl Radio {
@@ -96,6 +98,7 @@ impl Radio {
             btg,
             filtro_cck: [0; 3],
             umbrales: [0; 2],
+            iq: None,
         })
     }
 

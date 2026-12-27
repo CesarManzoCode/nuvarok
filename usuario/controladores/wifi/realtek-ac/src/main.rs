@@ -17,6 +17,7 @@ mod efuse;
 mod encendido;
 mod equipo;
 mod firmware;
+mod iqk8723;
 mod mac;
 mod ordenes;
 mod phy;
