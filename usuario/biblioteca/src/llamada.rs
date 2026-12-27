@@ -1877,6 +1877,21 @@ pub fn acpi_ec(recurso: Bruta, operacion: u32, direccion: u8, valor: u8, mascara
         .map(|v| v as u8)
 }
 
+/// Puertos seguidos sin que el AML entre en medio (`operacion_puerto`).
+pub fn acpi_puertos_con_ec(recurso: Bruta, puertos: Bruta, mutex: &str, operaciones: &mut [u8]) -> Result<(), Error> {
+    let cantidad = operaciones.len() / comun::aparatos_acpi::operacion_puerto::BYTES;
+    sys!(
+        Llamada::AcpiPuertosConEc,
+        recurso as u64,
+        puertos as u64,
+        dir_s(mutex.as_bytes()),
+        mutex.len() as u64,
+        dir_s_mut(operaciones),
+        cantidad as u64
+    )
+    .nada()
+}
+
 /// Las estructuras SMBIOS 3. Si no caben, el error trae en `extra` el tamaño.
 pub fn equipo_smbios(recurso: Bruta, destino: &mut [u8]) -> Result<usize, ErrorBufer> {
     let r = sys!(Llamada::EquipoSmbios, recurso as u64, dir_s_mut(destino), destino.len() as u64);

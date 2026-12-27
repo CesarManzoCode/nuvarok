@@ -93,7 +93,7 @@ mientras su aparato siga. La clase `Interruptor` es lo que se pone o se quita (`
 Textos, órdenes de texto, plazos y niveles de aviso.
 
 ## No tocar sin revisar
-- La concesión: memoria solo para lo del TPM (la ventana fija y lo que nombra `TPM2`). El controlador embebido y el SMBIOS, solo a los identificadores de `CON_EMBEBIDO` y a los equipos de `EQUIPOS_CON_EMBEBIDO`, sin memoria; con él un módulo escribe cualquier registro del controlador. Puertos, solo los tres rangos de `FRMWC004` a ese aparato.
+- La concesión: memoria solo para lo del TPM (la ventana fija y lo que nombra `TPM2`). El controlador embebido y el SMBIOS, solo a los identificadores de `CON_EMBEBIDO` y a los equipos de `EQUIPOS_CON_EMBEBIDO`, sin memoria; con él un módulo escribe cualquier registro del controlador. Puertos, solo los tres rangos de las Framework a ese equipo.
 - La decisión de los ventiladores: una zona ilegible que ya había pedido enfriar pide el
   máximo; una curva sin sensor no manda nada.
 - El rescate: huecos fijos, sin reservar memoria.
@@ -106,6 +106,7 @@ Textos, órdenes de texto, plazos y niveles de aviso.
 Ninguna: nada se compiló ni se probó.
 
 ## Lo que falta
+- `PideSoltar` / `Soltado` lo atiende un solo cliente (`sistema`); si otro suscriptor contestara primero, valdría su respuesta.
 - Módulos: luces y RGB, sensores sueltos, sensores de movimiento, luz y proximidad, perfiles,
   límites de carga, teclas especiales, vigilantes, IPMI, huella, aceleradores y los de cada
   marca. El trait y el protocolo ya tienen sus clases y órdenes; hoy no hay quien las

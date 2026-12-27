@@ -52,6 +52,17 @@ const HAY_PERFILES: u32 = 43;
 const FIJAR_PERFIL: u32 = 44;
 const LEER_PERFIL: u32 = 45;
 // Métodos de `Other Mode`: leer y fijar un atributo.
+// La gráfica y la pantalla de las Legion, también en la zona de juego (I-116).
+const HAY_SOLO_DEDICADA: u32 = 40;
+const LEER_SOLO_DEDICADA: u32 = 41;
+const FIJAR_SOLO_DEDICADA: u32 = 42;
+const HAY_SOBREMARCHA: u32 = 49;
+const LEER_SOBREMARCHA: u32 = 50;
+const FIJAR_SOBREMARCHA: u32 = 51;
+const HAY_MODO_INTEGRADA: u32 = 63;
+const LEER_MODO_INTEGRADA: u32 = 64;
+const FIJAR_MODO_INTEGRADA: u32 = 65;
+const SOLO_INTEGRADA: u8 = 1;
 const LEER_ATRIBUTO: u32 = 17;
 const FIJAR_ATRIBUTO: u32 = 18;
 /// Un atributo: aparato << 24 | función << 16 | modo << 8 | tipo.
@@ -72,6 +83,9 @@ const DE_PERFIL: [(Perfil, u32); 3] = [(Perfil::Silencioso, 1), (Perfil::Equilib
 
 #[derive(Clone, Copy)]
 enum Clave {
+    Sobremarcha,
+    SoloDedicada,
+    DedicadaApagada,
     Teclas,
     Perfil,
     Giro(u32),
@@ -87,6 +101,16 @@ impl Lenovo {
     fn llamar(&self, guia: &str, metodo: u32, datos: &[u32]) -> Result<u32, Fallo> {
         let v = self.wmi.llamar(guia, 0, metodo, &palabras(datos))?;
         Ok(marcas::entero(&v)? as u32)
+    }
+
+    /// Las órdenes de la gráfica y la pantalla llevan un solo byte.
+    fn de_un_byte(&self, metodo: u32, valor: u8) -> Result<(), Fallo> {
+        self.wmi.llamar(ZONA_DE_JUEGO, 0, metodo, &[valor])?;
+        Ok(())
+    }
+
+    fn modo_integrada(&self) -> Option<u32> {
+        self.llamar(ZONA_DE_JUEGO, LEER_MODO_INTEGRADA, &[]).ok()
     }
 
     /// La postura de una Yoga: si está como tableta (tableta, caballete o tienda).
@@ -158,6 +182,11 @@ impl Equipo for Lenovo {
     fn leer(&mut self, clave: Clave) -> Result<Lectura, Fallo> {
         Ok(match clave {
             Clave::Teclas => Lectura::Nada,
+            Clave::Sobremarcha => Lectura::Interruptor(self.llamar(ZONA_DE_JUEGO, LEER_SOBREMARCHA, &[])? != 0),
+            Clave::SoloDedicada => Lectura::Interruptor(self.llamar(ZONA_DE_JUEGO, LEER_SOLO_DEDICADA, &[])? != 0),
+            Clave::DedicadaApagada => {
+                Lectura::Interruptor(self.llamar(ZONA_DE_JUEGO, LEER_MODO_INTEGRADA, &[])? == u32::from(SOLO_INTEGRADA))
+            }
             Clave::Perfil => perfiles(&DE_PERFIL, self.llamar(ZONA_DE_JUEGO, LEER_PERFIL, &[])?),
             Clave::Giro(n) => giro(u64::from(self.llamar(OTRO_MODO, LEER_ATRIBUTO, &[giro_de(n)])?)),
             Clave::Limite => {
@@ -173,6 +202,20 @@ impl Equipo for Lenovo {
             (Clave::Perfil, Orden::Perfil(p)) => {
                 let codigo = codigo_de(&DE_PERFIL, *p)?;
                 self.wmi.llamar(ZONA_DE_JUEGO, 0, FIJAR_PERFIL, &palabras(&[codigo]))?;
+            }
+            (Clave::Sobremarcha, Orden::Interruptor(si)) => self.de_un_byte(FIJAR_SOBREMARCHA, u8::from(*si))?,
+            (Clave::SoloDedicada, Orden::Interruptor(si)) => {
+                // Sin la integrada no se puede tener también apagada la dedicada.
+                if *si && self.modo_integrada() == Some(u32::from(SOLO_INTEGRADA)) {
+                    return Err(Fallo::no_soportado("la pantalla solo en la dedicada estando la dedicada apagada"));
+                }
+                self.de_un_byte(FIJAR_SOLO_DEDICADA, u8::from(*si))?;
+            }
+            (Clave::DedicadaApagada, Orden::Interruptor(si)) => {
+                if *si && self.llamar(ZONA_DE_JUEGO, LEER_SOLO_DEDICADA, &[]).is_ok_and(|v| v != 0) {
+                    return Err(Fallo::no_soportado("apagar la gráfica dedicada mientras ella sola lleva la pantalla"));
+                }
+                self.de_un_byte(FIJAR_MODO_INTEGRADA, if *si { SOLO_INTEGRADA } else { 0 })?;
             }
             (Clave::Limite, Orden::LimiteCarga { inicio: None, fin: Some(f) }) if *f == LARGA_VIDA || *f == 100 => {
                 self.wmi.llamar(OTRO_MODO, 0, FIJAR_ATRIBUTO, &palabras(&[TIPO_DE_CARGA, u32::from(*f == LARGA_VIDA)]))?;
@@ -228,6 +271,16 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPlataforma>, Fallo> 
             }
             Ok(_) => diario.anotar("el firmware dice no tener perfiles"),
             Err(f) => diario.avisar(format!("perfiles: {}", f)),
+        }
+        // Un equipo sin la función contesta 0 o falla: entonces no se ofrece.
+        for (hay, clave, nombre) in [
+            (HAY_SOBREMARCHA, Clave::Sobremarcha, "sobremarcha del panel"),
+            (HAY_SOLO_DEDICADA, Clave::SoloDedicada, "pantalla solo en la gráfica dedicada (rige al reiniciar)"),
+            (HAY_MODO_INTEGRADA, Clave::DedicadaApagada, "gráfica dedicada apagada"),
+        ] {
+            if l.llamar(ZONA_DE_JUEGO, hay, &[]).is_ok_and(|v| v != 0) {
+                l.partes.agregar(Clase::Interruptor, nombre, clave);
+            }
         }
     }
     if l.wmi.tiene(OTRO_MODO) {

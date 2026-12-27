@@ -42,7 +42,8 @@ fn como_teclado(t: Tecla) -> Option<(u16, u16)> {
     })
 }
 
-fn conectar(canal: Canal, compartido: &Compartido) -> Result<Canal, String> {
+/// La familia `plataforma` por una conexión con `buses` recién pedida.
+pub fn familia(canal: &Canal) -> Result<Cliente, String> {
     let (nuestro, suyo) = base::par()?;
     let mut pedido = buses::protocolo::operacion::CONECTAR_FAMILIA.to_le_bytes().to_vec();
     pedido.extend_from_slice(b"plataforma");
@@ -54,7 +55,11 @@ fn conectar(canal: Canal, compartido: &Compartido) -> Result<Canal, String> {
     if estado != Some(0) {
         return Err(alloc::format!("buses no dio la familia plataforma ({:?})", estado));
     }
-    let plataforma = Cliente::nuevo(nuestro);
+    Ok(Cliente::nuevo(nuestro))
+}
+
+fn conectar(canal: Canal, compartido: &Compartido) -> Result<Canal, String> {
+    let plataforma = familia(&canal)?;
     let avisos = plataforma.suscribir().map_err(|f| alloc::format!("avisos de plataforma: {}", f))?;
     *compartido.tomar() = Some(Arc::new(Equipo { plataforma, buses: buses::Cliente::nuevo(canal) }));
     Ok(avisos)

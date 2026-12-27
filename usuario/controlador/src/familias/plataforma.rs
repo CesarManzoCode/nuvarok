@@ -534,6 +534,9 @@ pub enum Orden {
     Acelerador(OrdenAcelerador),
     /// Encender o apagar un `Interruptor`.
     Interruptor(bool),
+    /// La respuesta a `Novedad::PideSoltar`: lo que sigue en uso, o nada si ya
+    /// está todo suelto.
+    Soltado(Vec<String>),
 }
 
 pub enum Respuesta {
@@ -553,8 +556,25 @@ pub struct Suceso {
     pub que: Novedad,
 }
 
+/// Qué hay que soltar o comprobar en el resto del sistema antes de que una
+/// parte haga algo. Quien pueda (`sistema`) contesta con `Orden::Soltado`; sin
+/// respuesta, no se hace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Soltar {
+    /// Lo que vive en la base que se va a separar: discos y monitores de su
+    /// gráfica.
+    Base,
+    /// La pantalla va a quedar en la gráfica integrada o en la dedicada: que
+    /// esa esté en marcha y la otra no lleve monitores.
+    Grafica { integrada: bool },
+    /// Tras el cambio: que la pantalla interna tenga imagen en esa gráfica.
+    Imagen { integrada: bool },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Novedad {
+    /// Pide soltar o comprobar algo (ver `Soltar`).
+    PideSoltar(Soltar),
     /// Cambió lo que se lee de ella: hay que volver a leerla.
     Cambio,
     Tapa {

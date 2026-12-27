@@ -27,5 +27,6 @@ Un método de seis registros; el primero de la respuesta es el resultado. La int
 Ninguna: sin compilar ni probar en hardware (2026-12-26).
 
 ## Lo que falta
+- Toshiba no publica por ninguna fuente hallada cómo se manda su wifi: no se ofrece. El Bluetooth (`TOS6205`) no se ha probado en un equipo.
 - Luz del teclado, método de enfriamiento, el wifi y el bluetooth, y carga por USB: no se ofrecen.
 - El bloque WMI de Toshiba y su Bluetooth: no se manejan.

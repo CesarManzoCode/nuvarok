@@ -3,7 +3,8 @@
 //!
 //! - **TPM**: la ventana fija de la interfaz TIS/CRB (TCG PTP) y, si la tabla
 //!   `TPM2` dice que habla por CRB, su área de control y los búferes que nombra.
-//! - **Framework** (`FRMWC004`): los tres rangos de puertos de su controlador.
+//! - **Framework** (`equipo/Framework`): los tres rangos de puertos de su
+//!   controlador.
 //! - **Controlador embebido y SMBIOS**: ThinkPad (su `HKEY`), los bloques WMI de
 //!   la BIOS de HP y los equipos de MSI y Framework (`equipo/<fabricante>`).
 
@@ -13,12 +14,13 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use biblioteca as nv;
+use biblioteca::tiempo::monotonico;
 use controlador::buses::acpi::PuertosEs;
 use controlador::buses::concesion::{Concesion, Embebido};
 use controlador::pci::Registros;
 use controlador::remoto::acpi::Puertos;
-use controlador::{Causa, Con, Fallo};
-use nv::acpi::operacion_ec;
+use controlador::{Causa, Con, Fallo, espera};
+use nv::acpi::{operacion_ec, operacion_puerto};
 use nv::{Memoria, Recurso};
 
 const PAGINA: u64 = 4096;
@@ -34,23 +36,33 @@ const MAXIMO_BUFER: u64 = 64 * 1024;
 
 /// Los puertos del controlador embebido de las Framework (I-116).
 const PUERTOS_FRAMEWORK: [(u16, u16); 3] = [(0x200, 8), (0x800, 0x100), (0xe00, 0xff)];
-const FRAMEWORK: &str = "FRMWC004";
+/// El fabricante que además recibe los puertos de arriba.
+const FRAMEWORK: &str = "Framework";
 /// Con qué identificadores se concede el controlador embebido y el SMBIOS.
 const CON_EMBEBIDO: [&str; 9] = [
+    // El SPIC de las VAIO anteriores (su ventilador).
+    "SNY6001",
     "LEN0268",
     "LEN0068",
     "IBM0068",
     // Los dos bloques WMI de la BIOS de HP.
     "5FB7F034-2C63-45E9-BE91-3D44E2C707E4",
     "95F24279-4D7B-4334-9387-ACCDC67EF61C",
-    FRAMEWORK,
     // Los bloques WMI de las Acer de antes (radios).
     "67C3371D-95A3-4C37-BB61-DD47B491DAAB",
     "6AF4F258-B401-42FD-BE91-3D4AC2D7C0D3",
     "61EF69EA-865C-4BC3-A502-A0DEBA0CB531",
 ];
+/// Con qué identificadores se conceden solo los datos del equipo (SMBIOS): la
+/// interfaz de llamadas de las Dell.
+const SOLO_DATOS: [&str; 1] = ["A80593CE-A997-11DA-B012-B622A1EF5492"];
+/// Con qué identificador se conceden métodos sueltos de la raíz del ACPI y
+/// cuáles: el bloqueo de Fn de las Huawei.
+const CON_METODOS: [(&str, &[&str]); 1] = [("ABBC0F5B-8EA1-11D1-A000-C90629100000", &["GFRS", "SFRS"])];
 /// Fabricantes (principio de su nombre en SMBIOS) cuyo equipo los recibe.
 pub const EQUIPOS_CON_EMBEBIDO: [&str; 3] = ["Micro-Star", "MICRO-STAR", "Framework"];
+
+const PLAZO_MUTEX_NS: i64 = 500_000_000;
 
 /// Los recursos de los que sale lo concedido.
 #[derive(Default)]
@@ -67,6 +79,10 @@ pub struct DeAparato {
     rangos: &'static [(u16, u16)],
     /// Solo si se concede el controlador embebido.
     embebido: Option<Recurso>,
+    /// El recurso con que se lee el SMBIOS.
+    datos: Option<Recurso>,
+    /// Los métodos de la raíz concedidos, y el recurso con que se evalúan.
+    metodos: &'static [&'static str],
 }
 
 /// Las páginas que cubren `base..base + largo`.
@@ -80,14 +96,21 @@ fn paginas(base: u64, largo: u64) -> Option<(u64, u64)> {
 /// los de la identidad sin el bus.
 pub fn para(ids: &[&str], tablas: &[(String, Vec<u8>)], fuentes: Fuentes) -> DeAparato {
     let Fuentes { memoria, puertos, acpi } = fuentes;
-    let framework = ids.contains(&FRAMEWORK);
+    let framework = ids.iter().any(|i| i.starts_with(FRAMEWORK));
     let equipo = ids.iter().any(|i| EQUIPOS_CON_EMBEBIDO.iter().any(|f| i.starts_with(f)));
     let conocido = equipo || ids.iter().any(|i| CON_EMBEBIDO.iter().any(|c| c.eq_ignore_ascii_case(i)));
+    if ids.iter().any(|i| SOLO_DATOS.iter().any(|c| c.eq_ignore_ascii_case(i))) {
+        return DeAparato { memoria: None, permitidos: Vec::new(), puertos: None, rangos: &[], embebido: None, datos: acpi, metodos: &[] };
+    }
+    if let Some((_, metodos)) = CON_METODOS.iter().find(|(c, _)| ids.iter().any(|i| c.eq_ignore_ascii_case(i))) {
+        return DeAparato { memoria: None, permitidos: Vec::new(), puertos: None, rangos: &[], embebido: None, datos: acpi, metodos };
+    }
     let embebido = acpi.filter(|_| conocido);
+    let datos = embebido.as_ref().and_then(|r| r.duplicar_igual().ok()).map(Recurso::desde_manija);
     if conocido {
         // Ninguno de estos es un TPM: sin memoria.
         let rangos: &[(u16, u16)] = if framework { &PUERTOS_FRAMEWORK } else { &[] };
-        return DeAparato { memoria: None, permitidos: Vec::new(), puertos: puertos.filter(|_| framework), rangos, embebido };
+        return DeAparato { memoria: None, permitidos: Vec::new(), puertos: puertos.filter(|_| framework), rangos, embebido, datos, metodos: &[] };
     }
     let mut permitidos = Vec::new();
     permitidos.push(VENTANA_TPM);
@@ -106,7 +129,7 @@ pub fn para(ids: &[&str], tablas: &[(String, Vec<u8>)], fuentes: Fuentes) -> DeA
             permitidos.extend(buferes(m, area, control));
         }
     }
-    DeAparato { memoria, permitidos, puertos: None, rangos: &[], embebido: None }
+    DeAparato { memoria, permitidos, puertos: None, rangos: &[], embebido: None, datos: None, metodos: &[] }
 }
 
 /// Los búferes que declara el área de control.
@@ -147,8 +170,63 @@ impl Concesion for DeAparato {
         Ok(Box::new(PorNucleo(Recurso::desde_manija(copia))))
     }
 
+    fn metodo_raiz(&self, nombre: &str, argumento: u64) -> Result<Vec<u8>, Fallo> {
+        let recurso = self.datos.as_ref().filter(|_| self.metodos.contains(&nombre));
+        let recurso = recurso.ok_or_else(|| Fallo::no_soportado("ese método de la raíz no se concede a este aparato"))?;
+        // Un argumento: la cuenta, el tipo entero y el valor.
+        let mut serie = Vec::with_capacity(16);
+        serie.extend_from_slice(&1u32.to_le_bytes());
+        serie.extend_from_slice(&1u32.to_le_bytes());
+        serie.extend_from_slice(&argumento.to_le_bytes());
+        let ruta = format!("\\{}", nombre);
+        let r = match recurso.acpi_evaluar(&ruta, Some(&serie)) {
+            Ok(r) => r,
+            Err(nv::Error::NoEncontrado) => return Err(Fallo::nuevo(Causa::Ausente, format!("el equipo no tiene {}", ruta))),
+            Err(e) => return Err(e).con(&ruta),
+        };
+        // Tipo búfer (3), largo y datos.
+        let largo = r.get(4..8).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes);
+        match (r.get(..4), largo.and_then(|n| r.get(8..8usize.checked_add(n as usize)?))) {
+            (Some([3, 0, 0, 0]), Some(datos)) => Ok(datos.to_vec()),
+            _ => Err(Fallo::protocolo(format!("{} no contestó un búfer", ruta))),
+        }
+    }
+
+    fn puertos_con_ec(&self, mutex: &str, operaciones: &[(u16, Option<u8>)]) -> Result<Vec<u8>, Fallo> {
+        let dentro = |p: u16| self.rangos.iter().any(|(b, n)| p >= *b && p - *b < *n);
+        if !operaciones.iter().all(|(p, _)| dentro(*p)) {
+            return Err(Fallo::nuevo(Causa::Rechazado, "puertos que no son de este aparato"));
+        }
+        let (Some(acpi), Some(puertos)) = (self.embebido.as_ref(), self.puertos.as_ref()) else {
+            return Err(Fallo::no_soportado("los puertos en exclusiva no se conceden a este aparato"));
+        };
+        let mut lista: Vec<u8> = operaciones
+            .iter()
+            .flat_map(|(p, v)| {
+                let [bajo, alto] = p.to_le_bytes();
+                let clase = if v.is_some() { operacion_puerto::ESCRIBIR } else { operacion_puerto::LEER };
+                [bajo, alto, clase, v.unwrap_or(0)]
+            })
+            .collect();
+        // El firmware lo tiene a ratos cortos.
+        let plazo = monotonico().saturating_add(PLAZO_MUTEX_NS);
+        loop {
+            match acpi.acpi_puertos_con_ec(puertos, mutex, &mut lista) {
+                Ok(()) => break,
+                Err(nv::Error::Ocupado) if monotonico() < plazo => espera::pausa_us(200),
+                Err(e) => return Err(e).con("AcpiPuertosConEc"),
+            }
+        }
+        Ok(operaciones
+            .iter()
+            .zip(lista.chunks_exact(operacion_puerto::BYTES))
+            .filter(|((_, v), _)| v.is_none())
+            .filter_map(|(_, o)| o.get(3).copied())
+            .collect())
+    }
+
     fn smbios(&self) -> Result<Vec<u8>, Fallo> {
-        let recurso = self.embebido.as_ref().ok_or_else(|| Fallo::no_soportado("los datos del equipo no se conceden a este aparato"))?;
+        let recurso = self.datos.as_ref().ok_or_else(|| Fallo::no_soportado("los datos del equipo no se conceden a este aparato"))?;
         recurso.smbios().con("EquipoSmbios")
     }
 

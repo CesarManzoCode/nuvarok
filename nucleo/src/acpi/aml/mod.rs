@@ -253,6 +253,27 @@ pub fn en_exclusiva<R>(con_candado_global: bool, f: impl FnOnce() -> R) -> Resul
     })
 }
 
+/// Corre `f` sin ninguna evaluación de AML en curso, y solo si ninguna de las
+/// que esperan algo tiene tomado el mutex `ruta`: `None` si está tomado.
+pub fn con_mutex_libre<R>(ruta: &str, f: impl FnOnce() -> R) -> Result<Option<R>, ErrorAml> {
+    con_interprete(|i| {
+        let id = i.buscar_texto(ruta)?;
+        let global = match i.espacio.objeto(id) {
+            Some(objetos::Objeto::Mutex(m)) if m.cuenta == 0 => m.global,
+            Some(objetos::Objeto::Mutex(_)) => return Ok(None),
+            _ => return Err(fallo!(TipoInvalido, "{} no es un mutex", ruta)),
+        };
+        if global && !i.adquirir_global(0xFFFF)? {
+            return Err(fallo!(TiempoAgotado, "el firmware no soltó el candado global"));
+        }
+        let resultado = f();
+        if global {
+            i.liberar_global();
+        }
+        Ok(Some(resultado))
+    })
+}
+
 /// `true` si el objeto existe en el espacio de nombres.
 pub fn existe(ruta: &str) -> bool {
     con_interprete(|i| Ok(i.buscar_texto(ruta).is_ok())).unwrap_or(false)
