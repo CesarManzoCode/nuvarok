@@ -387,6 +387,13 @@ pub enum OrdenHuella {
     Cancelar,
     Borrar { id: u32 },
     BorrarTodas,
+    /// Contesta `Bytes`: la huella en la forma en que se guarda fuera del
+    /// controlador (lo que identifica a la del lector, o la plantilla si se
+    /// compara en el equipo).
+    Exportar { id: u32 },
+    /// Vuelve a dar a conocer una huella exportada y contesta `Id`. Falla si el
+    /// lector ya no la tiene.
+    Importar { nombre: String, datos: Vec<u8> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

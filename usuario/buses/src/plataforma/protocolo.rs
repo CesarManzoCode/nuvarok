@@ -427,6 +427,12 @@ pub(crate) fn escribir_orden(e: &mut Escritor, orden: &Orden) {
                 OrdenHuella::BorrarTodas => {
                     e.u8(7);
                 }
+                OrdenHuella::Exportar { id } => {
+                    e.u8(8).u32(*id);
+                }
+                OrdenHuella::Importar { nombre, datos } => {
+                    e.u8(9).texto(nombre).bytes(datos);
+                }
             }
         }
         Orden::Acelerador(o) => {
@@ -505,6 +511,8 @@ pub(crate) fn leer_orden(l: &mut Lector<'_>) -> Result<Orden, Fallo> {
             5 => OrdenHuella::Cancelar,
             6 => OrdenHuella::Borrar { id: l.u32()? },
             7 => OrdenHuella::BorrarTodas,
+            8 => OrdenHuella::Exportar { id: l.u32()? },
+            9 => OrdenHuella::Importar { nombre: l.texto()?, datos: l.bytes()?.to_vec() },
             n => return Err(desconocido("orden de huella", u32::from(n))),
         }),
         11 => Orden::Acelerador(match l.u8()? {
