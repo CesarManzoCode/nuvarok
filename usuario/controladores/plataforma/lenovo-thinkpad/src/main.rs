@@ -58,6 +58,11 @@ const fn dytc_fijar(funcion: u64, modo: u64, encender: bool) -> u64 {
     1 | (funcion << 12) | (modo << 16) | ((encender as u64) << 20)
 }
 
+const RADIOS: [(&str, &str, &str); 2] = [("GBDC", "SBDC", "bluetooth"), ("GWAN", "SWAN", "red móvil")];
+const RADIO_HAY: u64 = 0x01;
+const RADIO_ENCENDIDA: u64 = 0x02;
+const RADIO_AL_DESPERTAR: u64 = 0x04;
+
 #[derive(Clone, Copy)]
 enum Clave {
     Teclas,
@@ -66,6 +71,8 @@ enum Clave {
     /// La batería 1 o 2.
     Limite(u64),
     Perfil,
+    /// Una radio: sus métodos de preguntar y de fijar.
+    Radio(&'static str, &'static str),
     /// Un sensor de temperatura del controlador embebido.
     Temperatura(u8),
     /// El ventilador 0 o 1.
@@ -346,6 +353,7 @@ impl Equipo for ThinkPad {
         Ok(match clave {
             Clave::Teclas => Lectura::Nada,
             Clave::Tapa => Lectura::Tapa(self.abierta),
+            Clave::Radio(preguntar, _) => Lectura::Interruptor(self.llamar(preguntar, &[])? & RADIO_ENCENDIDA != 0),
             Clave::Temperatura(i) => self.ec()?.temperatura(i)?,
             Clave::Ventilador(i) => self.ec()?.ventilador(i)?,
             Clave::LuzTeclado => niveles(self.nivel()?, 2),
@@ -367,6 +375,12 @@ impl Equipo for ThinkPad {
 
     fn ordenar(&mut self, clave: Clave, orden: &Orden) -> Result<Respuesta, Fallo> {
         match (clave, orden) {
+            (Clave::Radio(_, fijar), Orden::Interruptor(si)) => {
+                // Con la bandera de volver como estaba al despertar.
+                let v = if *si { RADIO_ENCENDIDA | RADIO_AL_DESPERTAR } else { 0 };
+                self.acpi.evaluar(fijar, &[entero(v)]).map(drop)?;
+                Ok(Respuesta::Hecho)
+            }
             (Clave::Ventilador(_), Orden::Ventilador(mando)) => {
                 self.ec_mut()?.mandar(*mando)?;
                 Ok(Respuesta::Hecho)
@@ -481,6 +495,11 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPlataforma>, Fallo> 
             t.ec = Some(e);
         }
         Err(f) => diario.anotar(format!("sin ventiladores ni temperaturas: {}", f)),
+    }
+    for (preguntar, fijar, nombre) in RADIOS {
+        if t.acpi.tiene(preguntar) && t.llamar(preguntar, &[]).is_ok_and(|v| v & RADIO_HAY != 0) {
+            t.partes.agregar(Clase::Interruptor, nombre, Clave::Radio(preguntar, fijar));
+        }
     }
     marcas::controlador(t, diario)
 }
