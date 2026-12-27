@@ -10,10 +10,12 @@ extern crate alloc;
 
 mod base;
 mod controles;
+mod imprimir;
 mod linux;
 mod ventana_archivos;
 mod ventana_distribuciones;
 mod ventana_editor;
+mod ventana_impresion;
 mod ventana_modem;
 mod ventana_monitor;
 mod ventana_pantallas;
@@ -44,9 +46,10 @@ fn principal(mut inicio: nv::Inicio) -> i64 {
             "wifi" => ventana_wifi::correr(&s, esc),
             "modem" => ventana_modem::correr(&s, esc),
             "pantallas" => ventana_pantallas::correr(&s, esc),
+            "impresoras" => ventana_impresion::correr(&s, esc),
             "distribuciones" => ventana_distribuciones::correr(&s, esc),
             "linux" => linux::correr_aparte(&s, &esc, s.argumentos.get(1..).unwrap_or_default()).map(|c| codigo = c),
-            _ => Err(format!("no hay un programa «{}»: terminal, archivos, editor, monitor, wifi, modem, pantallas, distribuciones o linux", cual)),
+            _ => Err(format!("no hay un programa «{}»: terminal, archivos, editor, monitor, wifi, modem, pantallas, impresoras, distribuciones o linux", cual)),
         },
     };
     match resultado {

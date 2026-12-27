@@ -71,6 +71,7 @@ members = [
     "usuario/compresion",
     "usuario/impresion-formatos",
     "usuario/impresion",
+    "usuario/rasterizar",
     "usuario/paquetes",
     "usuario/cifrado",
     "usuario/raid",

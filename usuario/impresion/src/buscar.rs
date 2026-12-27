@@ -13,6 +13,7 @@ use red::cliente::{Cliente as Red, DirSocket, SocketIp};
 use red::protocolo::{familia, tipo_interfaz};
 use red::trama::DirIp;
 
+use crate::escaner::sane;
 use crate::flujo::{Flujo, TcpFlujo, ipv4, texto_de};
 use crate::http;
 use crate::uri::{Esquema, Uri};
@@ -44,11 +45,13 @@ pub enum Servicio {
     Escl,
     Escls,
     Wsd,
+    /// Un `saned`; ofrece los escáneres de su máquina.
+    Sane,
 }
 
 impl Servicio {
     pub fn escanea(self) -> bool {
-        matches!(self, Servicio::Escl | Servicio::Escls | Servicio::Wsd)
+        matches!(self, Servicio::Escl | Servicio::Escls | Servicio::Wsd | Servicio::Sane)
     }
 }
 
@@ -63,13 +66,14 @@ pub struct Hallado {
     pub formatos: String,
 }
 
-const TIPOS: [(&str, Servicio); 6] = [
+const TIPOS: [(&str, Servicio); 7] = [
     ("_ipp", Servicio::Ipp),
     ("_ipps", Servicio::Ipps),
     ("_pdl-datastream", Servicio::Tubo),
     ("_printer", Servicio::Lpd),
     ("_uscan", Servicio::Escl),
     ("_uscans", Servicio::Escls),
+    ("_sane-port", Servicio::Sane),
 ];
 
 type Nombre = Vec<Vec<u8>>;
@@ -398,6 +402,7 @@ fn por_mdns(sondas: &Sondas) -> Vec<Hallado> {
                 let esquema = if servicio == Servicio::Escls { Esquema::Https } else { Esquema::Http };
                 (esquema, if rs.is_empty() { String::from("eSCL") } else { rs.to_string() })
             }
+            Servicio::Sane => (Esquema::Sane, String::new()),
             Servicio::Wsd => continue,
         };
         hallados.push(Hallado {
@@ -489,6 +494,7 @@ fn alojados(red: &Red, uri: &Uri, punto: &str) -> Result<Vec<(String, String)>, 
         tipo: Some("application/soap+xml; charset=utf-8"),
         cerrar: true,
         tope: MAX_METADATOS,
+        autorizacion: None,
     };
     let mut escribir = |s: &mut dyn crate::documento::Salida| s.poner(cuerpo.as_bytes());
     let r = http::pedir(&mut flujo, &pedido, Some(&mut escribir))?;
@@ -558,6 +564,30 @@ fn por_wsd(red: &Red, sondas: &Sondas, notas: &mut Vec<String>) -> Vec<Hallado> 
     hallados
 }
 
+/// Cada servidor SANE anunciado se cambia por los escáneres que dice tener.
+fn de_servidores_sane(red: &Red, hallados: &mut Vec<Hallado>, notas: &mut Vec<String>) {
+    let (servidores, resto): (Vec<Hallado>, Vec<Hallado>) =
+        core::mem::take(hallados).into_iter().partition(|h| h.servicio == Servicio::Sane);
+    *hallados = resto;
+    for s in servidores.into_iter().take(8) {
+        match sane::aparatos(red, &s.uri) {
+            Ok(aparatos) => {
+                for (aparato, modelo) in aparatos.into_iter().take(16) {
+                    hallados.push(Hallado {
+                        servicio: Servicio::Sane,
+                        nombre: modelo.trim().to_string(),
+                        modelo: modelo.trim().to_string(),
+                        uri: Uri::nueva(Esquema::Sane, &s.uri.equipo, s.uri.puerto, &aparato),
+                        equipo: format!("{}#{}", s.equipo, aparato),
+                        formatos: String::new(),
+                    });
+                }
+            }
+            Err(e) => notas.push(format!("el servidor SANE «{}» no dio sus escáneres: {}", s.nombre, e)),
+        }
+    }
+}
+
 /// Busca durante unos segundos. Devuelve lo hallado y lo que no salió bien.
 pub fn buscar(red: &Red) -> (Vec<Hallado>, Vec<String>) {
     let mut notas = Vec::new();
@@ -566,6 +596,7 @@ pub fn buscar(red: &Red) -> (Vec<Hallado>, Vec<String>) {
         Err(e) => return (Vec::new(), alloc::vec![e]),
     };
     let mut hallados = por_mdns(&sondas);
+    de_servidores_sane(red, &mut hallados, &mut notas);
     let wsd = por_wsd(red, &sondas, &mut notas);
     // Un escáner que ya se anunció por eSCL no se repite por WSD.
     for w in wsd {

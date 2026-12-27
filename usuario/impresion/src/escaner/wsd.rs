@@ -84,18 +84,9 @@ fn mensaje(puerta: &Puerta, accion: &str, cuerpo: &str) -> String {
 /// Un pedido; una falla SOAP sale como `Err` con su código.
 fn pedir(puerta: &Puerta, accion: &str, cuerpo: &str, tope: usize) -> Result<Contestado, String> {
     let texto = mensaje(puerta, accion, cuerpo);
-    let mut flujo = (puerta.abrir)()?;
-    flujo.plazo(PLAZO_LARGO);
-    let pedido = http::Pedido {
-        metodo: "POST",
-        equipo: &puerta.equipo,
-        ruta: &puerta.ruta,
-        tipo: Some("application/soap+xml; charset=utf-8"),
-        cerrar: puerta.cerrar,
-        tope,
-    };
     let mut escribir = |s: &mut dyn Salida| s.poner(texto.as_bytes());
-    let r = http::pedir(flujo.as_mut(), &pedido, Some(&mut escribir))?;
+    let tipo = Some("application/soap+xml; charset=utf-8");
+    let r = puerta.pedir_http("POST", &puerta.ruta, tipo, tope, Some(PLAZO_LARGO), Some(&mut escribir))?;
     let tipo = r.cabecera("Content-Type").unwrap_or("").to_string();
     let entero = r.cuerpo.junto(tope)?;
     let (xml_crudo, adjunto) = if tipo.to_ascii_lowercase().starts_with("multipart/") {

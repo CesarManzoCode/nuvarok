@@ -20,6 +20,7 @@ use nv::interfaz::PLAZO_INFINITO;
 use nv::tiempo::{Duracion, Instante};
 
 use crate::base::{App, Escena};
+use crate::imprimir::{self, Impresion, MAX_DOCUMENTO};
 use crate::controles::{Campo, DeMenu, Dialogo, IZQUIERDO, Lista, Menu, Raton, boton, botonera, pide_menu};
 
 const F2: u16 = tecla::F1 + 1;
@@ -37,6 +38,7 @@ const OCULTOS: u32 = 8;
 const DISCOS: u32 = 9;
 const ABRIR: u32 = 10;
 const ACTUALIZAR: u32 = 11;
+const IMPRIMIR: u32 = 12;
 /// Desde aquí, lo que se hace con cada unidad óptica: `ACCIONES` por unidad.
 const DE_UNIDAD: u32 = 1000;
 const ACCIONES: u32 = 3;
@@ -78,6 +80,7 @@ struct Explorador<'s> {
     /// Las unidades ópticas del menú abierto.
     unidades: Vec<Unidad>,
     dialogo: Option<(Dialogo, Para)>,
+    impresion: Option<Impresion>,
     estado: String,
     zona: i64,
 }
@@ -182,6 +185,28 @@ impl Explorador<'_> {
         }
     }
 
+    /// Abre el diálogo de impresión con el archivo elegido.
+    fn imprimir(&mut self) {
+        let Some(e) = self.entradas.get(self.lista.elegido) else { return };
+        if e.directorio {
+            return self.fallo("No se puede imprimir", String::from("una carpeta no se imprime: elija un archivo"));
+        }
+        let ruta = rutas::unir(&self.ruta, &e.nombre);
+        let leido = (|| -> Result<Vec<u8>, String> {
+            let a = self.disco.abrir_lectura(&ruta).map_err(|e| dicho(&ruta, e))?;
+            if a.atributos.tamano > MAX_DOCUMENTO {
+                return Err(format!("{} pasa de {}", ruta, rutas::tamano(MAX_DOCUMENTO)));
+            }
+            let datos = a.leer_todo().map_err(|e| format!("{}: {}", ruta, e))?;
+            imprimir::imprimible(&datos)?;
+            Ok(datos)
+        })();
+        match leido.and_then(|d| Impresion::abrir(self.s, rutas::nombre(&ruta), d, "auto")) {
+            Ok(x) => self.impresion = Some(x),
+            Err(texto) => self.fallo("No se puede imprimir", texto),
+        }
+    }
+
     fn elegida(&self) -> Option<String> {
         self.entradas.get(self.lista.elegido).map(|e| rutas::unir(&self.ruta, &e.nombre))
     }
@@ -253,6 +278,7 @@ impl Explorador<'_> {
                 self.estado = String::from(if self.ocultos { "Se ven los ocultos" } else { "Sin los ocultos" });
             }
             ABRIR => self.abrir(app),
+            IMPRIMIR => self.imprimir(),
             ACTUALIZAR => self.refrescar(),
             DISCOS => {
                 let boton = zonas(&app.escena()).botones.get(DISCOS as usize).copied();
@@ -555,6 +581,7 @@ impl Explorador<'_> {
     fn menu_en(&mut self, x: i32, y: i32) {
         let opciones = vec![
             ("Abrir", ABRIR),
+            ("Imprimir", IMPRIMIR),
             ("Renombrar", RENOMBRAR),
             ("Copiar", COPIAR),
             ("Cortar", CORTAR),
@@ -611,6 +638,8 @@ impl Explorador<'_> {
             PEGAR
         } else if t.es_ctrl('h') {
             OCULTOS
+        } else if t.es_ctrl('p') {
+            IMPRIMIR
         } else if t.es_ctrl('n') {
             CARPETA
         } else {
@@ -622,6 +651,17 @@ impl Explorador<'_> {
     fn suceso(&mut self, s: &Suceso, app: &mut App) {
         let escena = app.escena();
         let z = zonas(&escena);
+        if let Some(i) = &mut self.impresion {
+            match i.suceso(&escena, s, &app.esc) {
+                imprimir::Fin::Sigue => {}
+                imprimir::Fin::Cerrar => self.impresion = None,
+                imprimir::Fin::Enviado(m) => {
+                    self.impresion = None;
+                    self.estado = m;
+                }
+            }
+            return;
+        }
         if let Some((d, _)) = &mut self.dialogo {
             if let Some(b) = d.suceso(&escena, s, &app.esc) {
                 self.contestar(app, b);
@@ -705,6 +745,9 @@ impl Explorador<'_> {
         if let Some((d, _)) = &mut self.dialogo {
             d.dibujar(&mut escena);
         }
+        if let Some(i) = &mut self.impresion {
+            i.dibujar(&mut escena);
+        }
         app.mostrar(escena);
     }
 }
@@ -727,6 +770,7 @@ pub fn correr(s: &Sesion, esc: Escritorio) -> Result<(), String> {
         menu: None,
         unidades: Vec::new(),
         dialogo: None,
+        impresion: None,
         estado: String::new(),
         zona: *zona.as_ref().unwrap_or(&0),
     };

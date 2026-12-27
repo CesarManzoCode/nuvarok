@@ -61,7 +61,9 @@ máquina se apaga. El contrato con los programas está en `entorno::sistema`.
   siguiente, sin cerrar la sesión; `CANAL` da la conexión nueva.
 - **Impresión**: `base.impresion` es la primera conexión con [impresion](impresion.md), que da
   `inicio`; `CANAL` `impresion` saca de ella otra sin esperar respuesta, y ese primer mensaje
-  es lo que lo hace arrancar.
+  es lo que lo hace arrancar. Antes le entrega por esa primera conexión, una vez cada una, una
+  conexión con `archivos` para lo que recuerda (al arrancar, si ya había algo guardado) y una con
+  `buses` limitada a los puertos paralelo.
 - **Programas**: cada uno recibe su `entorno::sesion` en el grupo de la sesión,
   con conexiones que ya llevan la identidad de la persona; si no se pudo
   identificar la de `ancla` o la de `configuracion`, la recibe muerta. Los
