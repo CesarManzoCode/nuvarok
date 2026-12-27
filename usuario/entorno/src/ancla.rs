@@ -118,6 +118,12 @@ pub mod orden {
     /// Texto id de una distribución → conexión con `archivos` con todos los
     /// permisos solo dentro de ella; fuera, los de la persona. Pide `SUDO`.
     pub const DISTRIBUCION: u32 = 22;
+    /// → `u32` cuántas y cada `Unidad`.
+    pub const UNIDADES: u32 = 23;
+    /// `u32` unidad, `u32` entera, `u32` desmontar antes lo que tenga → canal con
+    /// `disco` que solo alcanza esa unidad. Entera (`DISCOS`) recibe cualquier
+    /// orden; si no, solo mira y mueve el disco de una óptica.
+    pub const UNIDAD: u32 = 24;
 }
 
 /// Cómo está el ancla para esta conexión.
@@ -196,6 +202,38 @@ impl Disco {
 
     pub fn bytes(&self) -> u64 {
         self.bloques * u64::from(self.tamano_bloque)
+    }
+}
+
+/// Qué es una `Unidad`.
+pub mod clase_unidad {
+    pub const OPTICA: u32 = 1;
+    /// Una cinta, un cambiador u otra que solo entiende órdenes propias.
+    pub const OTRA: u32 = 2;
+}
+
+/// Una unidad de discos ópticos, de cinta o un cambiador.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Unidad {
+    /// No se repite: si la unidad se va, deja de valer.
+    pub id: u32,
+    /// `clase_unidad::*`.
+    pub clase: u32,
+    pub nombre: String,
+    pub con_medio: bool,
+    /// Bytes de datos del disco puesto.
+    pub bytes: u64,
+    /// Dónde está montado, o vacío.
+    pub punto: String,
+}
+
+impl Unidad {
+    pub fn escribir(&self, e: &mut Escritor) {
+        e.u32(self.id).u32(self.clase).texto(&self.nombre).u32(u32::from(self.con_medio)).u64(self.bytes).texto(&self.punto);
+    }
+
+    pub fn leer(l: &mut Lector<'_>) -> Result<Unidad, Error> {
+        Ok(Unidad { id: l.u32()?, clase: l.u32()?, nombre: l.texto()?, con_medio: l.u32()? != 0, bytes: l.u64()?, punto: l.texto()? })
     }
 }
 
@@ -343,6 +381,24 @@ impl Ancla {
 
     pub fn desmontar(&self, punto: &str) -> R<()> {
         self.0.pedir(orden::DESMONTAR, Escritor::default().texto(punto), &[]).map(drop)
+    }
+
+    pub fn unidades(&self) -> R<Vec<Unidad>> {
+        let v = self.0.orden(orden::UNIDADES)?;
+        let mut l = v.lector();
+        let n = l.u32()?;
+        let mut unidades = Vec::new();
+        for _ in 0..n {
+            unidades.push(Unidad::leer(&mut l)?);
+        }
+        Ok(unidades)
+    }
+
+    /// Un canal para `disco::Cliente` que solo alcanza esa unidad.
+    pub fn unidad(&self, id: u32, entera: bool, desmontar: bool) -> R<Canal> {
+        let mut e = Escritor::default();
+        e.u32(id).u32(u32::from(entera)).u32(u32::from(desmontar));
+        self.0.pedir(orden::UNIDAD, &e, &[])?.canal()
     }
 
     pub fn conectar(&self) -> R<Ancla> {

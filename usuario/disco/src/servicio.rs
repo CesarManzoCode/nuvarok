@@ -75,6 +75,12 @@ struct Conexion {
     clave: u64,
     canal: Canal,
     solo_lectura: bool,
+    /// La única unidad que alcanza (`opciones::UNA_UNIDAD`).
+    unidad: Option<u32>,
+    /// Puede mover el medio aunque sea de solo lectura.
+    mueve: bool,
+    /// Mientras viva su otro extremo, la conexión sirve.
+    vida: Option<Canal>,
     /// Los pedidos sin terminar, en orden de llegada.
     pendientes: Vec<Pendiente>,
 }
@@ -836,7 +842,7 @@ impl Servicio {
         let clave = self.siguiente_clave;
         self.puerto.observar(&canal, clave, senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL)?;
         self.siguiente_clave += 1;
-        self.conexiones.push(Conexion { clave, canal, solo_lectura, pendientes: Vec::new() });
+        self.conexiones.push(Conexion { clave, canal, solo_lectura, unidad: None, mueve: !solo_lectura, vida: None, pendientes: Vec::new() });
         Ok(())
     }
 
@@ -886,6 +892,9 @@ impl Servicio {
             Err(e) => return self.responder_error(posicion, id, e),
         };
         let datos = &p.datos[size_of::<Peticion>()..];
+        if let Err(e) = self.alcanza(posicion, &c) {
+            return self.responder_error(posicion, id, e);
+        }
         let resultado = match c.operacion {
             operacion::LISTAR => self.listar(posicion, id),
             operacion::IDENTIFICAR => self.identificar(posicion, id, c.disco),
@@ -903,6 +912,24 @@ impl Servicio {
         };
         if let Err(e) = resultado {
             self.responder_error(posicion, id, e);
+        }
+    }
+
+    /// Si una conexión de una sola unidad puede pedir eso: nada de las demás, ni
+    /// otras conexiones que duren más que ella.
+    fn alcanza(&self, posicion: usize, c: &Peticion) -> Result<(), Error> {
+        let quien = &self.conexiones[posicion];
+        if quien.vida.as_ref().is_some_and(|v| v.leer().err() == Some(Error::ParCerrado)) {
+            return Err(Error::SinDerechos);
+        }
+        match quien.unidad {
+            None => Ok(()),
+            Some(_) if c.operacion == operacion::LISTAR => Ok(()),
+            Some(_) if matches!(c.operacion, operacion::CONECTAR | operacion::SUSCRIBIR | operacion::BUSCAR | operacion::ENERGIA) => {
+                Err(Error::SinDerechos)
+            }
+            Some(u) if u == c.disco => Ok(()),
+            Some(_) => Err(Error::NoEncontrado),
         }
     }
 
@@ -971,7 +998,8 @@ impl Servicio {
     fn listar(&self, posicion: usize, id: u32) -> Result<(), Error> {
         let mut cuerpo = Vec::new();
         let mut cantidad = 0;
-        for d in &self.discos {
+        let unidad = self.conexiones[posicion].unidad;
+        for d in self.discos.iter().filter(|d| unidad.is_none_or(|u| u == d.indice)) {
             // Uno que se fue recién y del que todavía no llegó el aviso, se omite.
             if let Ok(info) = self.con_unidad(d.indice, |c, u| Ok(info_de(d.indice, c.direccion, u))) {
                 cuerpo.extend_from_slice(bytes_de(&info));
@@ -1046,13 +1074,24 @@ impl Servicio {
     }
 
     fn conectar(&mut self, posicion: usize, id: u32, c: &Peticion, manijas: Vec<ManijaRecibida>) -> Result<(), Error> {
+        let mut manijas = manijas;
+        let vida = if manijas.len() > 1 { Some(canal_de(manijas.split_off(1))?) } else { None };
         let canal = canal_de(manijas)?;
         let solo_lectura = c.opciones & opciones::SOLO_LECTURA != 0;
         // Una conexión de solo lectura no puede abrir una que escriba.
         if self.conexiones[posicion].solo_lectura && !solo_lectura {
             return Err(Error::SinDerechos);
         }
+        let unidad = (c.opciones & opciones::UNA_UNIDAD != 0).then_some(c.disco);
+        if let Some(u) = unidad {
+            self.disco(u)?;
+        }
         self.agregar_conexion(canal, solo_lectura)?;
+        if let Some(nueva) = self.conexiones.last_mut() {
+            nueva.unidad = unidad;
+            nueva.mueve |= c.opciones & opciones::MOVER_MEDIO != 0;
+            nueva.vida = vida;
+        }
         self.responder(posicion, id, &Respuesta::default(), &[]);
         Ok(())
     }
@@ -1070,7 +1109,8 @@ impl Servicio {
     fn apartar(&mut self, posicion: usize, id: u32, c: &Peticion, datos: &[u8], manijas: Vec<ManijaRecibida>) -> Result<(), Error> {
         let escribe = matches!(c.operacion, operacion::ESCRIBIR | operacion::ESCRIBIR_MEMORIA | operacion::DESCARTAR | operacion::CEROS | operacion::CRUDA);
         let manda = escribe || matches!(c.operacion, operacion::VACIAR | operacion::MEDIO | operacion::AHORRAR | operacion::REINICIAR);
-        if manda && self.conexiones[posicion].solo_lectura {
+        let mueve = c.operacion == operacion::MEDIO && self.conexiones[posicion].mueve;
+        if manda && !mueve && self.conexiones[posicion].solo_lectura {
             return Err(Error::SinDerechos);
         }
         if self.conexiones[posicion].pendientes.len() >= MAX_PENDIENTES {
@@ -1223,6 +1263,7 @@ impl Servicio {
             }
             operacion::PARTICIONES => Hacer::Nada,
             operacion::SALUD => Hacer::Suelta(Que::Salud),
+            operacion::MEDIO if self.conexiones[posicion].mueve => Hacer::Suelta(Que::Medio(medio_de(c.particion)?)),
             _ => self.escribir_sectores(posicion, c, material)?,
         };
         // Lo que se escribe en el disco entero puede haber tocado la tabla.
@@ -1281,13 +1322,6 @@ impl Servicio {
                 }
             }
             (operacion::VACIAR, _) => Hacer::Vaciar,
-            (operacion::MEDIO, _) => Hacer::Suelta(Que::Medio(match c.particion {
-                medio::EXPULSAR => Medio::Expulsar,
-                medio::CARGAR => Medio::Cargar,
-                medio::BLOQUEAR => Medio::Bloquear(true),
-                medio::PERMITIR => Medio::Bloquear(false),
-                _ => return Err(Error::ArgumentoInvalido),
-            })),
             (operacion::AHORRAR, _) => Hacer::Ahorrar(match c.particion {
                 ahorro::COMO_ESTABA => Ahorro::ComoEstaba,
                 ahorro::NINGUNO => Ahorro::Ninguno,
@@ -1433,6 +1467,17 @@ fn error_de(clase: ClaseFallo) -> Error {
         | ClaseFallo::Aparato
         | ClaseFallo::Secuencial => Error::Hardware,
     }
+}
+
+/// Lo que dice `MEDIO` que se haga.
+fn medio_de(cual: u32) -> Result<Medio, Error> {
+    Ok(match cual {
+        medio::EXPULSAR => Medio::Expulsar,
+        medio::CARGAR => Medio::Cargar,
+        medio::BLOQUEAR => Medio::Bloquear(true),
+        medio::PERMITIR => Medio::Bloquear(false),
+        _ => return Err(Error::ArgumentoInvalido),
+    })
 }
 
 fn canal_de(manijas: Vec<ManijaRecibida>) -> Result<Canal, Error> {

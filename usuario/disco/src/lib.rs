@@ -166,6 +166,12 @@ pub mod opciones {
     /// `ESCRIBIR`, `ESCRIBIR_MEMORIA`: no vuelve hasta que lo escrito está en
     /// el medio (FUA).
     pub const FUA: u32 = 1 << 1;
+    /// `CONECTAR`: la conexión solo ve y usa la unidad `disco`. La segunda manija,
+    /// si viene, es un canal: cuando se cierre su otro extremo, la conexión deja
+    /// de servir.
+    pub const UNA_UNIDAD: u32 = 1 << 2;
+    /// `CONECTAR` con `SOLO_LECTURA`: puede además expulsar, cargar y bloquear.
+    pub const MOVER_MEDIO: u32 = 1 << 3;
 }
 
 /// `Peticion::particion` cuando el pedido es sobre el disco entero.
@@ -855,6 +861,20 @@ impl Cliente {
         };
         self.llamar(&peticion, &[], Some(&suyo), 1024)?;
         Ok(nuestro)
+    }
+
+    /// Una conexión que solo alcanza la unidad `disco`, para dársela a otro
+    /// programa: entera, o solo para mirar y mover el medio. Al cerrarse el canal
+    /// que vuelve segundo, deja de servir.
+    pub fn conectar_unidad(&self, disco: u32, entera: bool) -> Result<(Canal, Canal), Error> {
+        let (nuestro, suyo) = Canal::crear()?;
+        let (vida, testigo) = Canal::crear()?;
+        let limites = if entera { 0 } else { opciones::SOLO_LECTURA | opciones::MOVER_MEDIO };
+        let peticion = Peticion { operacion: operacion::CONECTAR, disco, opciones: opciones::UNA_UNIDAD | limites, ..Peticion::default() };
+        let plazo = nv::tiempo::plazo_en(self.espera);
+        let m = self.canal.llamar_con_capacidad(bytes_de(&peticion), &[Adjunto::igual(&suyo), Adjunto::igual(&testigo)], 1024, 4, plazo)?;
+        estado_a_resultado(leer::<Respuesta>(&m.datos)?.estado)?;
+        Ok((nuestro, vida))
     }
 
     /// Abre otra conexión con el servicio. Una conexión de solo lectura solo
