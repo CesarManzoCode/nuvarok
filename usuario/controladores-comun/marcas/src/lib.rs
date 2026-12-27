@@ -257,7 +257,14 @@ impl<E: Equipo> ControladorPlataforma for Marca<E> {
     }
 
     fn vencer(&mut self) -> Vec<Suceso> {
-        self.equipo.vencer(&mut self.diario)
+        let sucesos = self.equipo.vencer(&mut self.diario);
+        // Lo que se deshizo solo ya no se repone.
+        for s in &sucesos {
+            if s.que == Novedad::Cambio {
+                self.fijado.retain(|(p, _)| *p != s.parte);
+            }
+        }
+        sucesos
     }
 
     fn rescate(&self) -> Vec<Rescate> {

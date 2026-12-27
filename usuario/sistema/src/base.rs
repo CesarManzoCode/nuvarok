@@ -40,6 +40,8 @@ pub struct Base {
     pub prueba: Option<Canal>,
     /// Con quien se guarda lo medido antes de apagar.
     pub medicion: Option<Canal>,
+    /// La conexión con `buses`, que se lleva quien suelta el equipo.
+    pub buses: Option<Canal>,
 }
 
 impl Base {
@@ -66,6 +68,7 @@ impl Base {
             disco: tomar_canal(inicio, recibe::DISCO).map(disco::Cliente::nuevo),
             prueba: tomar_canal(inicio, recibe::PRUEBA),
             medicion: tomar_canal(inicio, recibe::MEDICION),
+            buses: tomar_canal(inicio, recibe::BUSES),
             grupo: inicio.tomar_grupo_raiz(),
             raiz: inicio.tomar_recurso_raiz(),
             paquete: inicio.tomar_programas(),

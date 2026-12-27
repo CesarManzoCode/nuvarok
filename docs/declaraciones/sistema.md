@@ -123,6 +123,8 @@ Textos de la consola y el orden en que se aplican los grupos de claves.
   está; `levantar` la termina de poner si se cortó ahí.
 
 ## Dónde tener más cuidado
+- Lo que el equipo pide soltar (`soltar.rs`): se suscribe a la familia `plataforma` por la conexión `buses` que le da `inicio` y contesta lo que sigue en uso. Con archivos abiertos en un disco USB no se desmonta ninguno. Sin ese hilo, ni la base de una Surface Book se separa ni se cambia de gráfica en un MacBook.
+
 - La pantalla se limpia antes de levantar: lo que pueda tardar por el medio dice
   antes qué se espera ([E-282](../errores/E-282.md)).
 - `sistema` atiende en un solo hilo: las conexiones con `linux` y

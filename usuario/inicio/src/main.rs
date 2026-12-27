@@ -230,6 +230,12 @@ fn probar_y_entrar(mut inicio: Inicio) -> ! {
     });
 
     // Lo que quedó corriendo es lo que recibirá `sistema`.
+    let buses = administrador.as_ref().zip(_manejadores.as_ref()).and_then(|(a, m)| {
+        en_caliente::a_pedido(&ctx, inicio.programas_con_indice(), a, m, ::buses::NOMBRE_CANAL)
+            .map_err(|f| println!("{}buses: {}{}", color::ROJO_VIVO, f, color::REINICIAR))
+            .ok()
+    });
+
     let vivos = entrar::Vivos {
         usb: usb.as_ref(),
         wifi: wifi.as_ref(),
@@ -242,6 +248,7 @@ fn probar_y_entrar(mut inicio: Inicio) -> ! {
         entrada: entrada.as_ref(),
         impresion: impresion.as_ref(),
         camara: camara.as_ref(),
+        buses: buses.as_ref(),
     };
     pruebas::sistema::ejecutar(&mut informe, &ctx, &inicio, &vivos);
 

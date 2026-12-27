@@ -17,6 +17,7 @@ mod monitores;
 mod pantalla;
 mod prueba;
 mod sesion;
+mod soltar;
 
 use alloc::vec::Vec;
 
@@ -54,7 +55,7 @@ fn lanzar_archivos(base: &Base) -> Result<(archivos::Cliente, Proceso), alloc::s
 }
 
 fn principal(mut inicio: Inicio) -> i64 {
-    let base = Base::tomar(&mut inicio);
+    let mut base = Base::tomar(&mut inicio);
     let (archivos, _proceso) = match lanzar_archivos(&base) {
         Ok(x) => x,
         Err(t) => {
@@ -65,6 +66,7 @@ fn principal(mut inicio: Inicio) -> i64 {
     if let Some(canal) = &base.prueba {
         return prueba::correr(&base, &archivos, canal);
     }
+    soltar::vigilar(&mut base, &archivos);
     let mut servidor = match Servidor::nuevo("sistema") {
         Ok(s) => s,
         Err(e) => {

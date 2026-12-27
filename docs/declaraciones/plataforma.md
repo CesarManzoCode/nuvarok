@@ -106,6 +106,7 @@ Textos, órdenes de texto, plazos y niveles de aviso.
 Ninguna: nada se compiló ni se probó.
 
 ## Lo que falta
+- `PideSoltar` / `Soltado` lo atiende un solo cliente (`sistema`); si otro suscriptor contestara primero, valdría su respuesta.
 - Módulos: luces y RGB, sensores sueltos, sensores de movimiento, luz y proximidad, perfiles,
   límites de carga, teclas especiales, vigilantes, IPMI, huella, aceleradores y los de cada
   marca. El trait y el protocolo ya tienen sus clases y órdenes; hoy no hay quien las

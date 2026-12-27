@@ -53,6 +53,8 @@ pub mod recibe {
     /// Solo con la opción de arranque `medir`: una petición vacía por aquí hace
     /// que `inicio` guarde lo último que midió; contesta cuando está en la USB.
     pub const MEDICION: &str = "medicion";
+    /// Conexión con `buses`, para lo que el equipo pide soltar.
+    pub const BUSES: &str = "buses";
     // Además: papel::GRUPO_RAIZ, papel::RECURSO_RAIZ y cada archivo del
     // paquete de arranque con papel::PROGRAMA.
 }
