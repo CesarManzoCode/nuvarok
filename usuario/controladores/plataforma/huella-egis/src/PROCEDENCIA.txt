@@ -1,0 +1,15 @@
+Lo que hay en las órdenes y registros fijos de estos archivos sale de libfprint (https://gitlab.freedesktop.org/libfprint/libfprint)
+y sigue bajo su licencia, GNU LGPL 2.1 o posterior (entera en `LGPL-2.1.txt`,
+aquí al lado), no bajo la MIT del resto del repositorio. Los datos se sacaron de
+los arreglos de cada archivo, sin cambiar los bytes.
+
+es603.rs   libfprint/drivers/etes603.c
+imagen.rs  libfprint/drivers/egis0570.h
+chip.rs    libfprint/drivers/egismoc/egismoc.c
+
+Derechos de autor, como los declaran esos archivos:
+
+  2012 Patrick Marlier
+  2021 Maxim Kolesnikov <kolesnikov@svyazcom.ru>
+  2021 Saeed/Ali Rk <saeed.ali.rahimi@gmail.com>
+  y los que nombra egismoc.c

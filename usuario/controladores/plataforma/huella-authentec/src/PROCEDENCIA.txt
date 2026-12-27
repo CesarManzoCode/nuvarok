@@ -1,0 +1,19 @@
+Lo que hay en `tablas.rs` (y las órdenes fijas de `a1610.rs` y `x660.rs`) sale de libfprint (https://gitlab.freedesktop.org/libfprint/libfprint)
+y sigue bajo su licencia, GNU LGPL 2.1 o posterior (entera en `LGPL-2.1.txt`,
+aquí al lado), no bajo la MIT del resto del repositorio. Los datos se sacaron de
+los arreglos de cada archivo, sin cambiar los bytes.
+
+AES1610_*                libfprint/drivers/aes1610.c
+AES2501_*                libfprint/drivers/aes2501.c
+AES2550_*                libfprint/drivers/aes2550.h
+AES3500_*                libfprint/drivers/aes3500.c
+AES4000_*                libfprint/drivers/aes4000.c
+DESTELLO, LUZ (x660.rs)  libfprint/drivers/aesx660.h
+
+Derechos de autor, como los declaran esos archivos:
+
+  2007-2008 Daniel Drake <dsd@gentoo.org>
+  2007 Cyrille Bagard
+  2007-2012 Vasily Khoruzhick <anarsoul@gmail.com>
+  2009 Guido Grazioli <guido.grazioli@gmail.com>
+  2011-2013 Juvenn Woo <machese@gmail.com>

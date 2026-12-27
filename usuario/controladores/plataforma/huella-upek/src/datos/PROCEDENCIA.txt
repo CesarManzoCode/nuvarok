@@ -1,0 +1,14 @@
+Lo que hay en esta carpeta sale de libfprint (https://gitlab.freedesktop.org/libfprint/libfprint)
+y sigue bajo su licencia, GNU LGPL 2.1 o posterior (entera en `LGPL-2.1.txt`,
+aquí al lado), no bajo la MIT del resto del repositorio. Los datos se sacaron de
+los arreglos de cada archivo, sin cambiar los bytes.
+
+upek2020_*.bin       libfprint/drivers/upektc_img.h
+upektc_inicio.bin    libfprint/drivers/upektc.h (upektc_setup_commands)
+upeket_inicio.bin    libfprint/drivers/upektc.h (upeket_setup_commands)
+upektc_escanear.bin  libfprint/drivers/upektc.h (scan_cmd)
+
+Derechos de autor, como los declaran esos archivos:
+
+  2012-2013 Vasily Khoruzhick <anarsoul@gmail.com>
+  2012 Moganeshwaran Rajasegaran <moganeshwaran@gmail.com>

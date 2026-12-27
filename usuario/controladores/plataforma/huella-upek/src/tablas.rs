@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+// Datos de libfprint: ver PROCEDENCIA.txt y LGPL-2.1.txt junto a este archivo.
+
 //! Tablas de registros del sensor de deslizar (`solo.rs`), sacadas de las fuentes (I-118).
 
 pub const AWFSM_2016_WRITEV_1: &[(u8, u8)] = &[

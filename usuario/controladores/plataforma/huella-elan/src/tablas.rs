@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+// Datos de libfprint: ver PROCEDENCIA.txt y LGPL-2.1.txt junto a este archivo.
+
 //! Registros de calibración del sensor SPI (`spi.rs`), sacados de la fuente (I-118).
 
 pub const CALIBRACION_DEFAULT: &[(u8, u8)] = &[

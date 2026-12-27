@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+// Datos de libfprint: ver PROCEDENCIA.txt y LGPL-2.1.txt junto a este archivo.
+
 //! Tablas de registros de cada sensor, sacadas de las fuentes (I-118).
 
 pub const AES1610_FINGER_DET_REQS: &[(u8, u8)] = &[
