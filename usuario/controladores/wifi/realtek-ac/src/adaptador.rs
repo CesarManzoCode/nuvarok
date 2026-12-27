@@ -26,7 +26,7 @@ use crate::potencia::norma_de;
 use crate::seguimiento::Seguimiento;
 use crate::tramas::{self, Destino, Perfil};
 use crate::transporte::{AVISO_IRQ, AVISO_USB_RX, AVISO_USB_TX, Transporte};
-use crate::{coex, descriptor, encendido, firmware, mac, r8723x, r8821c, r8822b, r8822c, r88xxa, reg, reservadas};
+use crate::{coex, descriptor, encendido, firmware, mac, r8723x, r8814a, r8821c, r8822b, r8822c, r88xxa, reg, reservadas};
 
 /// Identificadores que el chip distingue; el 0 es el de la interfaz.
 const MACIDS: u8 = 32;
@@ -91,12 +91,6 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
     let Contexto { aparato, dato, avisos, firmware: archivos, mut diario, .. } = contexto;
     let chip = chip::de_dato(dato).ok_or_else(|| Fallo::nuevo(Causa::Argumento, "regla sin chip"))?;
     let par: &'static Parametros = chip.parametros();
-    if !chip.radio_escrita() {
-        return Err(Fallo::nuevo(Causa::NoSoportado, format!(
-            "{}: el aparato se reconoce, pero la programación de su banda base y radio no está escrita",
-            par.nombre
-        )));
-    }
     let micro = archivos.leer(par.firmware)?;
     let bus: Box<dyn Transporte> = match aparato {
         AparatoModulo::Pci(a) => {
@@ -131,7 +125,8 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
         regs,
         par,
         corte: ((version >> 12) & 0x0f) as u8,
-        dos_cadenas: version & (1 << 27) != 0,
+        // El 8814A no lo dice aquí: siempre tiene al menos dos.
+        dos_cadenas: chip == Chip::R8814a || version & (1 << 27) != 0,
         memoria: Memoria::default(),
         ordenes: Ordenes::default(),
         diario: Vec::new(),
@@ -239,7 +234,7 @@ impl Modulo {
             Chip::R8822c => r8822c::preparar(e, &mut self.radio)?,
             Chip::R8723d | Chip::R8703b => r8723x::preparar(e, &mut self.radio)?,
             Chip::R8812a | Chip::R8821a => r88xxa::preparar(e, &mut self.radio)?,
-            _ => return Err(Fallo::no_soportado("la radio de este chip")),
+            Chip::R8814a => r8814a::preparar(e, &mut self.radio)?,
         }
         mac::despues(e)?;
         e.regs.bus.arrancar()?;
@@ -289,7 +284,11 @@ impl Modulo {
             Chip::R8821c => r8821c::poner_potencias(&mut self.e, 0, &a),
             Chip::R8723d | Chip::R8703b => r8723x::poner_potencias(&mut self.e, &a),
             Chip::R8812a | Chip::R8821a => r88xxa::poner_potencias(&mut self.e, r, [&a, &b], self.sintonia.g5)?,
-            _ => {}
+            Chip::R8814a => {
+                let c = r.potencias.de_cadena(&r.efuse.potencias[2], &em, 2);
+                let d = r.potencias.de_cadena(&r.efuse.potencias[3], &em, 3);
+                r8814a::poner_potencias(&mut self.e, [&a, &b, &c, &d], self.sintonia.g5);
+            }
         }
         self.e.regs.comprobar("poner las potencias")
     }
@@ -304,7 +303,7 @@ impl Modulo {
             Chip::R8822c => r8822c::sintonizar(&mut self.e, &self.radio, &s)?,
             Chip::R8723d | Chip::R8703b => r8723x::sintonizar(&mut self.e, &s)?,
             Chip::R8812a | Chip::R8821a => r88xxa::sintonizar(&mut self.e, &self.radio, &s)?,
-            _ => return Err(Fallo::no_soportado("la radio de este chip")),
+            Chip::R8814a => r8814a::sintonizar(&mut self.e, &mut self.radio, &s)?,
         }
         self.sintonia = s;
         self.mhz = canal.primario;
@@ -331,6 +330,7 @@ impl Modulo {
             Chip::R8822b => r8822b::calibrar(&mut self.e, asociado),
             Chip::R8821c => r8821c::calibrar(&mut self.e, asociado),
             Chip::R8822c => r8822c::calibrar(&mut self.e),
+            Chip::R8814a => r8814a::calibrar(&mut self.e, &self.sintonia),
             _ => Ok(()),
         };
         self.anotar_fallo("calibrar el canal", r);

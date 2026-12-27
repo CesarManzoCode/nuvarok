@@ -1,6 +1,6 @@
 //! Módulo del wifi Realtek 802.11ac (familia `rtw88` de su firmware): PCIe, USB
-//! y SDIO. La programación de la radio está para el RTL8822B, el RTL8822C y el
-//! RTL8821C, el RTL8723D, el RTL8703B, el RTL8812A y el RTL8821A; los demás chips de la lista se reconocen y se dice que les falta.
+//! y SDIO. La programación de la radio cubre el RTL8822B, el RTL8822C, el
+//! RTL8821C, el RTL8723D, el RTL8703B, el RTL8812A, el RTL8821A y el RTL8814A.
 
 #![no_std]
 #![no_main]
@@ -22,6 +22,7 @@ mod ordenes;
 mod phy;
 mod potencia;
 mod r8723x;
+mod r8814a;
 mod r8821c;
 mod r8822b;
 mod r8822c;
@@ -199,6 +200,7 @@ controlador::modulo! {
         "rtw88/rtw8703b_fw.bin",
         "rtw88/rtw8812a_fw.bin",
         "rtw88/rtw8821a_fw.bin",
+        "rtw88/rtw8814a_fw.bin",
     ],
     iniciar: iniciar,
 }

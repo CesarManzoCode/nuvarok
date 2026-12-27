@@ -252,12 +252,6 @@ impl Chip {
     pub fn parametros(self) -> &'static Parametros {
         TABLA.iter().find(|p| p.chip == self).unwrap_or(&TABLA[0])
     }
-
-    /// Los chips de los que este controlador sabe programar la radio. De los
-    /// demás solo se reconoce el aparato.
-    pub fn radio_escrita(self) -> bool {
-        self != Chip::R8814a
-    }
 }
 
 impl Parametros {

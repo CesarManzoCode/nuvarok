@@ -10,9 +10,10 @@ use controlador::espera;
 use controlador::fallo::{Causa, Fallo};
 use realtek_wifi::Via;
 
-use crate::r88xxa;
 use crate::chip::Chip;
 use crate::equipo::Equipo;
+use crate::r8814a;
+use crate::r88xxa;
 use crate::reg;
 
 /// Bytes de potencias de cada cadena de radio.
@@ -195,6 +196,10 @@ fn interpretar(e: &mut Equipo, logica: &[u8]) -> Result<Efuse, Fallo> {
     let placa = limpio(en(0xc1));
     let (cristal, termico) = match chip {
         Chip::R8822c => (limpio(en(0xb9)) & 0x7f, [en(0xd0), en(0xd1)]),
+        // Sin grabar, el cristal de estos es el del medio.
+        Chip::R8812a | Chip::R8821a | Chip::R8814a => {
+            (if en(0xb9) == 0xff { 0x20 } else { en(0xb9) & 0x3f }, [en(0xba), en(0xba)])
+        }
         _ => (limpio(en(0xb9)), [en(0xba), en(0xba)]),
     };
     let pais = [en(0xcb), en(0xcc)];
@@ -236,6 +241,8 @@ pub fn leer(e: &mut Equipo) -> Result<Efuse, Fallo> {
     let mut ef = interpretar(e, &logica)?;
     if matches!(e.chip(), Chip::R8812a | Chip::R8821a) {
         r88xxa::interpretar_fabrica(e, &mut ef);
+    } else if e.chip() == Chip::R8814a {
+        r8814a::interpretar_fabrica(e, &mut ef);
     }
     // Los chips con firmware 3081 y los 8723 dejan su informe en la casilla C2H.
     if !matches!(e.chip(), Chip::R8812a | Chip::R8821a | Chip::R8814a) {

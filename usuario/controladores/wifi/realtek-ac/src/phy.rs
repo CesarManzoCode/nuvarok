@@ -11,6 +11,7 @@ use crate::chip::Chip;
 use crate::efuse::Efuse;
 use crate::equipo::Equipo;
 use crate::potencia::Potencias;
+use crate::r8814a;
 use crate::r88xxa;
 
 pub const RF_TODO: u32 = 0x000f_ffff;
@@ -32,6 +33,8 @@ pub struct Radio {
     pub btg: bool,
     /// Valores de la banda base de 2,4 GHz que el 8821C guarda para volver a ellos.
     pub filtro_cck: [u32; 3],
+    /// Umbrales que el 8814A cambia en el canal 140 y luego repone.
+    pub umbrales: [u32; 2],
 }
 
 impl Radio {
@@ -62,15 +65,6 @@ impl Radio {
             realtek_wifi::Via::Usb => 2,
             realtek_wifi::Via::Sdio => 4,
         };
-        let cond = Condicion {
-            corte: if corte != 0 { corte } else { 15 },
-            paquete,
-            intf,
-            rfe: placa,
-            tipos,
-            por_bits,
-        };
-        let caminos = if e.dos_cadenas { usize::from(e.par.cadenas.min(2)) } else { 1 };
         // Los 88xxA comparan la placa como un juego de bits y los tipos de sus
         // amplificadores; el 8812A numera sus cortes desde uno.
         let (corte, placa, tipos, por_bits) = if r88xxa::es(e.chip()) {
@@ -79,6 +73,16 @@ impl Radio {
         } else {
             (e.corte, efuse.rfe, [0; 4], false)
         };
+        let cond = Condicion {
+            corte: if corte != 0 { corte } else { 15 },
+            paquete,
+            intf,
+            rfe: placa,
+            tipos,
+            por_bits,
+        };
+        // El 8814A tiene cuatro radios pero aquí se usa con dos flujos.
+        let caminos = if e.dos_cadenas || e.chip() == Chip::R8814a { usize::from(e.par.cadenas.min(2)) } else { 1 };
         let antenas = if caminos >= 2 { 3 } else { 1 };
         Ok(Radio {
             efuse,
@@ -91,6 +95,7 @@ impl Radio {
             caminos,
             btg,
             filtro_cck: [0; 3],
+            umbrales: [0; 2],
         })
     }
 
@@ -241,7 +246,9 @@ pub fn tablas_de_radio(e: &mut Equipo, r: &Radio) -> Result<(), Fallo> {
         e.regs.quitar32(0x1cd0, 1 << 31);
         r.cond.recorrer(rfk, |dir, dato| e.regs.e32(dir, dato));
     }
-    for camino in 0..r.caminos {
+    // El 8814A carga sus cuatro radios aunque use dos flujos.
+    let radios = if e.chip() == Chip::R8814a { r8814a::CADENAS_RF } else { r.caminos };
+    for camino in 0..radios {
         let t = bloque(e, 4 + camino as u16).ok_or_else(|| falta("radio"))?;
         r.cond.recorrer(t, |dir, dato| match dir {
             0xffe => pausa_ms(50),

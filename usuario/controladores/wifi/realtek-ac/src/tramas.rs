@@ -8,6 +8,7 @@ use realtek_wifi::Cola;
 use crate::chip::Chip;
 use crate::descriptor::{InfoTx, QSEL_ALTA, QSEL_GESTION, Recibido};
 use crate::ordenes::Tasas;
+use crate::r8814a;
 
 /// Lo que hace falta saber de una estación para enviarle.
 #[derive(Clone, Copy, Default)]
@@ -292,6 +293,27 @@ fn senales(phy: &[u8], chip: Chip, cck: bool) -> [i8; 4] {
                 }
             }
         }
+        Chip::R8814a => {
+            if cck {
+                let (lna, vga) = (cabeza[5] >> 5, i16::from(cabeza[5] & 0x1f));
+                let base: Option<i16> = match lna {
+                    7 => Some(-38),
+                    5 => Some(-28),
+                    3 => Some(-8),
+                    2 => Some(-1),
+                    _ => None,
+                };
+                s[0] = base.map_or(0, |b| (b - 2 * vga).clamp(-127, 0) as i8);
+            } else {
+                // Las ganancias de C y D van más adentro del informe.
+                s[0] = dbm(cabeza[0] & 0x7f);
+                s[1] = dbm(cabeza[1] & 0x7f);
+                if let (Some(&c), Some(&d)) = (phy.get(23), phy.get(24)) {
+                    s[2] = dbm(c & 0x7f);
+                    s[3] = dbm(d & 0x7f);
+                }
+            }
+        }
         // 802.11n: una cadena.
         Chip::R8723d | Chip::R8703b => s[0] = menos(cabeza[1], if cabeza[0] & 0x0f == 0 { 97 } else { 110 }),
         _ => {
@@ -325,10 +347,13 @@ pub fn recibir(r: &Recibido<'_>, mhz: u16, chip: Chip, cadenas: usize) -> Option
     }
     if let Some(phy) = r.phy {
         t.senal_antena = senales(phy, chip, r.tasa <= 3);
-        if cadenas < 2 {
+        if cadenas < 2 && chip != Chip::R8814a {
             t.senal_antena[1] = 0;
         }
         t.senal = t.senal_antena.iter().copied().filter(|&v| v != 0).max().unwrap_or(0);
+        if chip == Chip::R8814a && r.tasa > 3 {
+            t.senal = r8814a::senal(senales(phy, chip, false));
+        }
     }
     Some(t)
 }
