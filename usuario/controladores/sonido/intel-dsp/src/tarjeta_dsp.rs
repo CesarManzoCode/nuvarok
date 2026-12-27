@@ -24,9 +24,7 @@ use core::fmt::Write as _;
 
 use biblioteca as nv;
 use biblioteca::interfaz::Paquete;
-use codec_hda::verbos::{
-    GRUPO_AUDIO, INTENTOS, NODO_RAIZ, P_NODOS, P_REVISION, P_TIPO_GRUPO, P_VENDEDOR, V_LEER_SUBSISTEMA, formato_hda,
-};
+use codec_hda::verbos::formato_hda;
 use codec_hda::{CodecGenerico, hardware};
 use codecs_soc::Medios;
 use controlador::familias::Comun;
@@ -39,7 +37,6 @@ use controlador::fallo::Causa;
 use controlador::modulo::Diario;
 use controlador::{AparatoModulo, Avisos, Fallo, Firmware, Identidad};
 use nv::sinc::Mutex;
-use nv::tiempo::Duracion;
 use soundwire::bus::PedidoSdw;
 use sof::bytes::u32_en;
 use sof::firmware::{Imagen3, Imagen4, Tabla4};
@@ -48,6 +45,7 @@ use sof::tplg::{ConfigHw, Topologia};
 use sof::{ipc3, ipc4};
 
 use crate::arranque::{self, Capacidades};
+use crate::codecs::{self, DIRECCIONES, identificar};
 use crate::controlador_hda::{AVISO_IRQ, Controlador};
 use crate::dai::Enlaces;
 use crate::enlace;
@@ -61,7 +59,6 @@ use crate::registros::{CORBCTL, GCTL, INTCTL, RIRBCTL};
 use crate::sdw::Sdw;
 use crate::topologias::{self, Equipo};
 
-const DIRECCIONES: u8 = 15;
 const PUERTO_SDW: u32 = 0x100;
 const PUERTO_I2S: u32 = 0x200;
 const PUERTO_AMPLIFICADOR: u32 = 0x201;
@@ -152,33 +149,6 @@ pub struct TarjetaDsp {
     diario: Diario,
 }
 
-fn identificar(ctl: &mut Controlador, direccion: u8) -> (u32, u32, u32) {
-    let mut vendedor = 0;
-    for _ in 0..INTENTOS * 2 {
-        match ctl.parametro(direccion, NODO_RAIZ, P_VENDEDOR) {
-            Ok(v) if v != 0 && v != 0xffff_ffff => {
-                vendedor = v;
-                break;
-            }
-            _ => nv::hilo::dormir(Duracion::desde_ms(10)),
-        }
-    }
-    if vendedor == 0 {
-        return (0, 0, 0);
-    }
-    let revision = ctl.parametro(direccion, NODO_RAIZ, P_REVISION).unwrap_or(0);
-    let nodos = ctl.parametro(direccion, NODO_RAIZ, P_NODOS).unwrap_or(0);
-    let (primero, cantidad) = (((nodos >> 16) & 0xff) as u16, (nodos & 0xff) as u16);
-    let mut subsistema = 0;
-    for grupo in primero..primero.saturating_add(cantidad) {
-        if ctl.parametro(direccion, grupo, P_TIPO_GRUPO).is_ok_and(|t| (t & 0xff) as u8 == GRUPO_AUDIO) {
-            subsistema = ctl.v12(direccion, grupo, V_LEER_SUBSISTEMA, 0).unwrap_or(0);
-            break;
-        }
-    }
-    (vendedor, revision, subsistema)
-}
-
 /// Lee del `FW_READY` dónde quedan los buzones.
 fn ventanas(puerta: &mut Puerta, m: &[u8]) {
     let mut en = LARGO_FW_LISTO;
@@ -254,25 +224,32 @@ fn enlace_i2s(c: &ConfigHw, captura: bool) -> EnlaceI2s {
 impl TarjetaDsp {
     pub fn nueva(piezas: Piezas) -> Result<TarjetaDsp, Fallo> {
         let Piezas { ctl, nombre, subsistema, plat, ventana, ipc, firmware, imagen, nhlt, motivo } = piezas;
-        // Sin la capacidad de proceso no hay DSP: queda el DMA directo.
+        // Sin la capacidad de proceso o sin un firmware que se entienda no hay
+        // DSP, pero el HD Audio sigue por DMA directo: fallar aquí dejaría la
+        // máquina muda.
+        let mut fallos = Vec::new();
         let (caps, imagen) = match Capacidades::leer(&ctl) {
             Ok(c) => (c, imagen),
-            Err(f) if imagen.is_none() => {
-                nv::eprintln!("intel-dsp: {}", f);
+            Err(f) => {
+                fallos.push(format!("sin DSP (HD Audio sigue por DMA directo): {f}"));
                 (Capacidades::default(), None)
             }
-            Err(f) => return Err(f),
         };
-        let (cuerpo, tabla, version) = match &imagen {
-            None => (Vec::new(), None, String::new()),
-            Some(imagen) if ipc == 3 => (Imagen3::leer(imagen)?.cuerpo.to_vec(), None, String::new()),
+        let leida: Result<_, Fallo> = match &imagen {
+            None => Ok((Vec::new(), None, String::new())),
+            Some(imagen) if ipc == 3 => Imagen3::leer(imagen).map(|i| (i.cuerpo.to_vec(), None, String::new())),
             Some(imagen) => {
                 let cabecera = if plat.gen_ == Gen::Cavs15 { 0x284 } else { 0x2000 };
-                let i = Imagen4::leer(imagen, cabecera)?;
-                let (a, b, c, d) = i.version;
-                (i.cuerpo.to_vec(), Some(i.tabla.clone()), format!("{} {a}.{b}.{c}.{d}", i.nombre))
+                Imagen4::leer(imagen, cabecera).map(|i| {
+                    let (a, b, c, d) = i.version;
+                    (i.cuerpo.to_vec(), Some(i.tabla.clone()), format!("{} {a}.{b}.{c}.{d}", i.nombre))
+                })
             }
         };
+        let (cuerpo, tabla, version) = leida.unwrap_or_else(|f| {
+            fallos.push(format!("el firmware del DSP no se entiende (HD Audio sigue por DMA directo): {f}"));
+            (Vec::new(), None, String::new())
+        });
         let diario = Diario::nuevo(&nombre);
         let mut t = TarjetaDsp {
             ctl: Arc::new(Mutex::new(ctl)),
@@ -299,7 +276,7 @@ impl TarjetaDsp {
             ahorro: false,
             en_d0i3: false,
             reinicios: 0,
-            fallos: Vec::new(),
+            fallos,
             diario,
         };
         t.diario.anotar(motivo);
@@ -979,6 +956,12 @@ impl TarjetaSonido for TarjetaDsp {
     }
 
     fn puerto_para(&self, identidad: &Identidad) -> Option<u32> {
+        // Los amplificadores del códec de HD Audio, con DSP o sin él.
+        if codecs::es_amplificador(identidad)
+            && let Some(d) = codecs::analogico(&mut self.ctl.tomar())
+        {
+            return Some(u32::from(d));
+        }
         let id = identidad.textos.iter().find(|i| {
             codecs_soc::hay_acpi(i) || AMPLIFICADORES.iter().any(|a| a.eq_ignore_ascii_case(i))
         })?;

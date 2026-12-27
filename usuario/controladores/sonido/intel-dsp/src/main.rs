@@ -31,7 +31,7 @@ use codec_hda::verbos::{NODO_RAIZ, P_VENDEDOR};
 use controlador::familias::sonido::{Componente, Sonido};
 use controlador::pci::Registros;
 use controlador::{Contexto, Fallo, Regla};
-use hda_comun::{controlador_hda, enlace, flujo, memoria_dma, registros};
+use hda_comun::{codecs, controlador_hda, enlace, flujo, memoria_dma, registros};
 
 /// El BAR de los registros y la memoria del DSP.
 const BAR_DSP: u32 = 4;
@@ -103,7 +103,17 @@ fn iniciar(contexto: Contexto) -> Result<Componente, Fallo> {
             controlador::modulo::Diario::nuevo(&nombre).avisar(motivo.clone());
         }
     }
-    let ventana = puerta::Ventana(Arc::new(Registros::bar(&ctl.aparato, BAR_DSP, BAR_DSP_MINIMO)?));
+    // Con el DSP apagado en los ajustes de la máquina no hay BAR del DSP.
+    let ventana = match Registros::bar(&ctl.aparato, BAR_DSP, BAR_DSP_MINIMO) {
+        Ok(r) => puerta::Ventana(Some(Arc::new(r))),
+        Err(f) => {
+            if imagen.take().is_some() {
+                motivo = format!("{motivo}. Sin la memoria del DSP ({f}): queda HD Audio simple");
+                controlador::modulo::Diario::nuevo(&nombre).avisar(motivo.clone());
+            }
+            puerta::Ventana(None)
+        }
+    };
     let piezas = tarjeta_dsp::Piezas {
         ctl,
         nombre,

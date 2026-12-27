@@ -6,6 +6,7 @@
 
 extern crate alloc;
 
+pub mod codecs;
 pub mod controlador_hda;
 pub mod enlace;
 pub mod flujo;

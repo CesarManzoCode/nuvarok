@@ -13,20 +13,28 @@ use crate::plataforma::Gen;
 /// Los registros del DSP, con todo acceso comprobado: un desplazamiento que
 /// venga del firmware y no quepa se lee como 0 y no se escribe.
 #[derive(Clone)]
-pub struct Ventana(pub Arc<Registros>);
+/// `None` si la máquina no expone la memoria del DSP: todo se lee en cero y lo
+/// que se escriba se pierde.
+pub struct Ventana(pub Option<Arc<Registros>>);
 
 impl Ventana {
     fn cabe(&self, d: usize, n: usize) -> bool {
-        d.checked_add(n).is_some_and(|fin| fin <= self.0.largo())
+        d.checked_add(n).is_some_and(|fin| self.0.as_ref().is_some_and(|r| fin <= r.largo()))
     }
 
     pub fn leer(&self, d: usize) -> u32 {
-        if d % 4 == 0 && self.cabe(d, 4) { self.0.leer32(d) } else { 0 }
+        match &self.0 {
+            Some(r) if d % 4 == 0 && self.cabe(d, 4) => r.leer32(d),
+            _ => 0,
+        }
     }
 
     pub fn escribir(&self, d: usize, v: u32) {
-        if d % 4 == 0 && self.cabe(d, 4) {
-            self.0.escribir32(d, v);
+        if let Some(r) = &self.0
+            && d % 4 == 0
+            && self.cabe(d, 4)
+        {
+            r.escribir32(d, v);
         }
     }
 
@@ -35,12 +43,18 @@ impl Ventana {
     }
 
     pub fn leer16(&self, d: usize) -> u16 {
-        if d % 2 == 0 && self.cabe(d, 2) { self.0.leer16(d) } else { 0 }
+        match &self.0 {
+            Some(r) if d % 2 == 0 && self.cabe(d, 2) => r.leer16(d),
+            _ => 0,
+        }
     }
 
     pub fn escribir16(&self, d: usize, v: u16) {
-        if d % 2 == 0 && self.cabe(d, 2) {
-            self.0.escribir16(d, v);
+        if let Some(r) = &self.0
+            && d % 2 == 0
+            && self.cabe(d, 2)
+        {
+            r.escribir16(d, v);
         }
     }
 
@@ -50,15 +64,21 @@ impl Ventana {
 
     pub fn leer_bytes(&self, d: usize, n: usize) -> Vec<u8> {
         let mut v = alloc::vec![0u8; n.min(0x1_0000)];
-        if d % 4 == 0 && self.cabe(d, v.len().div_ceil(4) * 4) {
-            self.0.copiar_de(d, &mut v);
+        if let Some(r) = &self.0
+            && d % 4 == 0
+            && self.cabe(d, v.len().div_ceil(4) * 4)
+        {
+            r.copiar_de(d, &mut v);
         }
         v
     }
 
     pub fn escribir_bytes(&self, d: usize, datos: &[u8]) {
-        if d % 4 == 0 && self.cabe(d, datos.len().div_ceil(4) * 4) {
-            self.0.copiar_a(d, datos);
+        if let Some(r) = &self.0
+            && d % 4 == 0
+            && self.cabe(d, datos.len().div_ceil(4) * 4)
+        {
+            r.copiar_a(d, datos);
         }
     }
 }
