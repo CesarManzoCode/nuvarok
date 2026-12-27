@@ -9,7 +9,7 @@ use biblioteca as nv;
 use controlador::fallo::{Causa, Fallo};
 use controlador::familias::video::{EnPantalla, TipoSenal};
 use pantalla::enlace::Transmisor;
-use pantalla::{canal_aux, edid, enlace, mst};
+use pantalla::{edid, enlace, mst};
 
 use crate::chip::Chip;
 use crate::enchufe::Enchufe;
@@ -431,7 +431,12 @@ impl Hw {
                     if !dp2::candidatos(&rapidas, carriles, modo.reloj_khz, bpp).is_empty() {
                         t.mst = true;
                         match dp2::entrenar(aux, &mut t, &rapidas, carriles, modo.reloj_khz, bpp) {
-                            Ok(e) => return Ok((e, None)),
+                            Ok(e) => {
+                                if capacidades.variable {
+                                    enlace::variable(aux, variable)?;
+                                }
+                                return Ok((e, None));
+                            }
                             Err(_) if dsc::hay(chip, trans, tuberia) && capacidades.fec => t.mst = false,
                             Err(f) => return Err(f),
                         }
