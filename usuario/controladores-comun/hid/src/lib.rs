@@ -22,6 +22,7 @@ pub mod controlador_hid;
 pub mod descriptor;
 pub mod dispositivo;
 pub mod fuerza;
+pub mod i2c;
 pub mod informe;
 pub mod interprete;
 pub mod luces;

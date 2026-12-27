@@ -78,6 +78,54 @@ pub const CAMPOS: usize = 8;
 /// Bytes del texto de una regla.
 pub const LARGO_TEXTO: usize = 48;
 
+/// El texto que lleva la identidad de un aparato HID cuyas colecciones de primer
+/// nivel son todas de la página de sensores (0x20): un concentrador de sensores.
+pub const HID_SENSORES: &str = "hid-pagina/0020";
+
+/// La página de uso que comparten todas las colecciones de primer nivel de un
+/// descriptor de informes HID, si la comparten.
+pub fn pagina_hid(descriptor: &[u8]) -> Option<u16> {
+    let (mut i, mut nivel, mut pagina, mut uso) = (0usize, 0u32, 0u32, None::<u32>);
+    let mut comun = None;
+    while let Some(&prefijo) = descriptor.get(i) {
+        // Un elemento largo: su largo va en el byte que sigue.
+        if prefijo == 0xfe {
+            i = i.saturating_add(3 + usize::from(*descriptor.get(i + 1)?));
+            continue;
+        }
+        let largo = match prefijo & 3 {
+            3 => 4,
+            n => usize::from(n),
+        };
+        let dato = descriptor.get(i + 1..i + 1 + largo)?.iter().rev().fold(0u32, |v, &b| v << 8 | u32::from(b));
+        match prefijo & 0xfc {
+            0x04 => pagina = dato,
+            // El primer uso antes de una colección; de 4 bytes trae su página.
+            0x08 if uso.is_none() => uso = Some(if largo == 4 { dato >> 16 } else { pagina }),
+            0xa0 => {
+                if nivel == 0 {
+                    let esta = u16::try_from(uso.unwrap_or(pagina)).ok()?;
+                    if comun.is_some_and(|c| c != esta) {
+                        return None;
+                    }
+                    comun = Some(esta);
+                }
+                nivel = nivel.saturating_add(1);
+                uso = None;
+            }
+            0xc0 => {
+                nivel = nivel.saturating_sub(1);
+                uso = None;
+            }
+            // Cualquier elemento principal consume los usos.
+            0x80 | 0x90 | 0xb0 => uso = None,
+            _ => {}
+        }
+        i += 1 + largo;
+    }
+    comun
+}
+
 /// Qué va en cada lugar de `Identidad::valores`, por bus.
 pub mod campo {
     pub mod pci {
@@ -280,6 +328,14 @@ impl Regla {
     pub const fn numero_interfaz(self, numero: u8) -> Regla {
         self.exigir(Bus::Usb);
         self.con(campo::usb::INTERFAZ, numero as u32, 0xff)
+    }
+
+    /// Un concentrador de sensores HID por USB. Se elige por el uso de sus
+    /// colecciones (`HID_SENSORES`), sea de quien sea.
+    pub const fn usb_hid_sensores() -> Regla {
+        let mut r = Regla::usb_clase(3);
+        r.texto = fijo(HID_SENSORES);
+        r
     }
 
     // --- Los demás ---
@@ -519,6 +575,14 @@ impl Identidad {
     /// Un aparato de otro bus, por los nombres con que se lo conoce ahí.
     pub fn otro(bus: &str, ids: &[&str]) -> Identidad {
         Identidad { textos: ids.iter().map(|i| alloc::format!("{}/{}", bus, i)).collect(), ..Identidad::de(Bus::Otro, &[], 0) }
+    }
+
+    /// Con el descriptor de informes de un aparato HID, anota delante lo que se
+    /// elige por sus usos: pesa más que sus nombres genéricos.
+    pub fn anotar_hid(&mut self, descriptor: &[u8]) {
+        if pagina_hid(descriptor) == Some(0x20) {
+            self.textos.insert(0, String::from(HID_SENSORES));
+        }
     }
 
     /// Cómo se lo nombra en los mensajes.
