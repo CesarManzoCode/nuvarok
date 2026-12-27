@@ -12,7 +12,8 @@ zonas_protegidas: []
 # ctl-video-intel-gen9
 
 Módulo de las gráficas Intel de Skylake a Raptor Lake y DG1 (190 identificadores PCI). Lo común
-está en [intel-graficas](intel-graficas.md). Fuentes en [I-090](../investigacion/externa/I-090.md).
+está en [intel-graficas](intel-graficas.md). Fuentes en [I-090](../investigacion/externa/I-090.md)
+e [I-125](../investigacion/externa/I-125.md).
 No se ha probado en ninguna gráfica.
 
 ## Qué hace y qué promete
@@ -25,7 +26,8 @@ No se ha probado en ninguna gráfica.
 
 Donde no se cambia el reloj, se puede usar el enlace que dejó el firmware (otros tiempos que
 quepan en él, o el panel a su modo nativo). DMC de `/usr/lib/firmware/i915`; sin él funciona igual
-y lo avisa. Copias y órdenes: todas.
+y lo avisa. Copias, dibujo, cómputo y órdenes: todas, sin
+firmware.
 
 ## Lo que falta
 Lo de [intel-graficas](intel-graficas.md), y además: PHY de Broxton y Gemini Lake; DSI; los ajustes
