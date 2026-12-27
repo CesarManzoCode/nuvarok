@@ -44,6 +44,19 @@ pub fn xtal<T: Camino + ?Sized>(r: &mut Regs<T>, numero: u8, valor: u8, mascara:
     }
 }
 
+/// Lee un registro del oscilador.
+pub fn xtal_leer<T: Camino + ?Sized>(r: &mut Regs<T>, numero: u8) -> Result<u8, Fallo> {
+    r.e32(0x0270, u32::from(numero) | 1 << 24 | 1 << 31);
+    let libre = espera::hasta(50_000, || r.l32(0x0270) & (1 << 31) == 0);
+    let v = r.l32(0x0270);
+    r.comprobar("leer del oscilador")?;
+    if libre {
+        Ok((v >> 8) as u8)
+    } else {
+        Err(Fallo::nuevo(Causa::PlazoVencido, format!("el oscilador no respondió el registro {:#04x}", numero)))
+    }
+}
+
 pub fn ejecutar<T: Camino + ?Sized>(r: &mut Regs<T>, pasos: &[Paso], fase: &str) -> Result<(), Fallo> {
     for paso in pasos {
         match *paso {

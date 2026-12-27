@@ -1,0 +1,121 @@
+//! Toma el aparato. Hoy llega hasta aquí: enciende el MAC, carga el firmware,
+//! lee la memoria de fábrica y lo vuelve a apagar. La banda base, la radio y el
+//! camino de datos no están escritos, así que no ofrece interfaz de red y dice
+//! hasta dónde llegó.
+
+use alloc::boxed::Box;
+use alloc::format;
+use alloc::string::String;
+
+use controlador::familias::wifi::ControladorWifi;
+use controlador::fallo::{Causa, Con, Fallo};
+use controlador::modulo::AparatoModulo;
+use controlador::{Contexto, Firmware};
+use realtek_wifi::{Regs, Via};
+
+use crate::archivo::Archivo;
+use crate::chip::{Chip, Parametros};
+use crate::transporte::{self, Bus};
+use crate::{descarga, efuse, encendido};
+
+/// El archivo de firmware más nuevo que esté instalado.
+fn pedir_firmware(archivos: &Firmware, par: &Parametros) -> Result<Archivo, Fallo> {
+    let mut ultimo = Fallo::nuevo(Causa::Ausente, "el chip no tiene firmware");
+    for nombre in par.firmware {
+        match archivos.leer(nombre) {
+            Ok(datos) => return Archivo::nuevo(datos),
+            Err(f) => ultimo = f,
+        }
+    }
+    Err(ultimo)
+}
+
+struct Visto {
+    version: String,
+    mac: [u8; 6],
+    rfe: u8,
+    pais: [u8; 2],
+    corte: u8,
+    arranque_seguro: bool,
+}
+
+/// Enciende, carga y lee. Deja el chip apagado salga como salga.
+fn reconocer(r: &mut Regs<Bus>, par: &Parametros, archivo: &Archivo) -> Result<Visto, Fallo> {
+    let chip = par.chip;
+    let version = r.l32(0x00f0);
+    r.comprobar("leer la versión del chip")?;
+    if version == u32::MAX {
+        return Err(Fallo::nuevo(Causa::Ausente, "el chip no responde"));
+    }
+    let mut corte = ((version >> 12) & 0x0f) as u8;
+    // En el 8852A los primeros cortes se distinguen por un registro que el
+    // primero no tiene.
+    if chip == Chip::R8852a && corte <= 1 {
+        corte = if r.l32(0x02d0) == 0xdead_beef { 0 } else { 1 };
+    }
+    let imagen = archivo.elegir(corte, matches!(chip, Chip::R8852b | Chip::R8852bt | Chip::R8851b))?;
+
+    let resultado = (|| -> Result<Visto, Fallo> {
+        encendido::encender(r, chip, corte, None).con("encender el MAC")?;
+        // La memoria de fábrica se lee antes de cargar: no necesita firmware.
+        let fabrica = efuse::leer(r, par, corte)?;
+        descarga::cargar(r, par, &imagen).con("cargar el firmware")?;
+        Ok(Visto {
+            version: imagen.version.clone(),
+            mac: fabrica.mac,
+            rfe: fabrica.rfe,
+            pais: fabrica.pais,
+            corte,
+            arranque_seguro: fabrica.arranque_seguro,
+        })
+    })();
+    Bus::parar(r, chip);
+    let apagado = encendido::apagar(r, chip, corte);
+    let visto = resultado?;
+    apagado?;
+    Ok(visto)
+}
+
+pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
+    let Contexto { aparato, dato, avisos, firmware: archivos, mut diario, .. } = contexto;
+    let chip = Chip::de_dato(dato).ok_or_else(|| Fallo::nuevo(Causa::Argumento, "regla sin chip"))?;
+    let par = chip.parametros();
+    if chip.es_be() {
+        return Err(Fallo::nuevo(
+            Causa::NoSoportado,
+            format!("{}: el aparato se reconoce, pero el encendido y la carga de los chips 802.11be no están escritos", par.nombre),
+        ));
+    }
+    let archivo = pedir_firmware(&archivos, par)?;
+    let bus = match aparato {
+        AparatoModulo::Pci(a) => transporte::pcie(a, chip)?,
+        AparatoModulo::Usb(a) => transporte::usb(a, avisos)?,
+        otro => return Err(Fallo::nuevo(Causa::Argumento, format!("{} no llega por el bus {}", par.nombre, otro.bus()))),
+    };
+    let via = bus.via();
+    let mut regs = Regs::nuevo(Box::new(bus));
+    let v = reconocer(&mut regs, par, &archivo)?;
+    let m = v.mac;
+    let resumen = format!(
+        "{} corte {} por {}, placa {:#04x}, país {}{}, MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}, arranque {}: el firmware {} cargó y arrancó",
+        par.nombre,
+        v.corte,
+        if via == Via::Usb { "USB" } else { "PCIe" },
+        v.rfe,
+        char::from(v.pais[0]).escape_default(),
+        char::from(v.pais[1]).escape_default(),
+        m[0],
+        m[1],
+        m[2],
+        m[3],
+        m[4],
+        m[5],
+        if v.arranque_seguro { "seguro" } else { "normal" },
+        v.version,
+    );
+    diario.anotar(resumen.clone());
+    Err(Fallo::nuevo(
+        Causa::NoSoportado,
+        format!("{resumen}; la banda base, la radio y el envío y la recepción de este chip no están escritos"),
+    ))
+}
