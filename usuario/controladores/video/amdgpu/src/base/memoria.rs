@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 
 use biblioteca as nv;
-use nv::interfaz::{FIJAR_CONTIGUO, mapeo};
+use nv::interfaz::{CLON_REBANADA, FIJAR_CONTIGUO, mapeo};
 use nv::manija::Fijacion;
 use nv::{DominioDma, Memoria};
 
@@ -433,6 +433,42 @@ impl Memorias {
             direccion_gart,
             paginas,
             bus: contigua.then(|| bus[0]),
+        })
+    }
+
+    /// Pone al alcance de la gráfica memoria que ya existe: la de otra gráfica
+    /// o la de un programa. `desde` y `largo` van en páginas enteras.
+    pub fn importar(&self, ajena: &Memoria, desde: u64, largo: u64) -> R<BuferSistema> {
+        let sistema = self.sistema.borrow();
+        let s = sistema.as_ref().ok_or_else(|| Falla::nueva("usar memoria ajena: la GART no está encendida"))?;
+        if largo == 0 || desde % PAGINA != 0 || largo % PAGINA != 0 {
+            return Err(Falla::nueva(format!("memoria ajena desde {desde:#x} con {largo:#x} bytes: no son páginas enteras")));
+        }
+        let memoria = ajena.clonar(CLON_REBANADA, desde, largo).con("MemoriaClonar(memoria ajena)")?;
+        let paginas = (largo / PAGINA) as usize;
+        let mut bus = alloc::vec![0u64; paginas];
+        let permisos = mapeo::LEER | mapeo::ESCRIBIR;
+        let fijacion = s.dominio.fijar(&memoria, 0, largo, permisos, 0, &mut bus).con("DominioFijar(memoria ajena)")?;
+        let mapa = nv::memoria::mapear(&memoria, 0, largo as usize, permisos).con("EspacioMapear(memoria ajena)")?;
+        let direccion_gart = match s.gart.mapear(&bus) {
+            Ok(d) => d,
+            Err(e) => {
+                // SEGURIDAD: el mapeo es nuevo y nadie más lo conoce.
+                let _ = unsafe { nv::memoria::desmapear(mapa, largo as usize) };
+                return Err(e);
+            }
+        };
+        Ok(BuferSistema {
+            memoria,
+            _fijacion: fijacion,
+            gart: s.gart.clone(),
+            mapa,
+            mapeado: largo as usize,
+            salto: 0,
+            largo: largo as usize,
+            direccion_gart,
+            paginas,
+            bus: None,
         })
     }
 

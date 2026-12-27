@@ -16,7 +16,7 @@ use controlador::familias::video::cuadro::Cuadro;
 use controlador::familias::video::{
     AudioMonitor, BuferCreado, CambioPantalla, Capacidades, CapacidadCodec, ClasePlano, Codificacion, Colorimetria, Comprobacion, ControladorVideo, Cuando,
     Decodificar, Donde, Encendida, Encender, EnPantalla, EstadoConector, EstadoMemoria, EstadoPlano, EstadoTrabajo, Formato, FormaCursor, Gama, Giro,
-    Medidas, MezclaPlano, Norma, Operacion2d, Parte, PedidoBufer, PedidoCodec, Que2d, Reanudacion, Senal, Suceso, TipoSenal, Zona2d, operaciones,
+    Medidas, MezclaPlano, Norma, Operacion2d, Parte, PedidoBufer, PedidoCodec, PedidoImportar, Que2d, Reanudacion, Senal, Suceso, TipoSenal, Zona2d, operaciones,
 };
 use controlador::modulo::Diario;
 use controlador::{Causa, Contexto, Fallo};
@@ -765,6 +765,7 @@ impl ControladorVideo for Radeon {
             gama: if entera { ENTRADAS_GAMA } else { 0 },
             bits: 8,
             sonido: entera,
+            importa: self.e.memorias.hay_sistema() && self.e.aceleracion.is_some(),
             operaciones: if self.e.aceleracion.is_some() {
                 operaciones::LLENAR | operaciones::COPIAR | operaciones::MEZCLAR | operaciones::ESCALAR | operaciones::CONVERTIR
             } else {
@@ -872,6 +873,36 @@ impl ControladorVideo for Radeon {
         self.siguiente_bufer = id.checked_add(1).ok_or_else(|| Fallo::nuevo(Causa::Lleno, "se acabaron los números de búfer"))?;
         self.bufers.insert(id, Reservado { superficie: Superficie { direccion, ancho, alto, paso, formato }, almacen, nv12 });
         Ok(BuferCreado { id, paso: if pedido.forma.is_some() { paso } else { 0 }, bytes: largo as u64, direccion, memoria: rebanada })
+    }
+
+    /// La pantalla no lee la memoria del sistema: lo importado se copia a un
+    /// búfer de video para mostrarlo.
+    fn importar(&mut self, pedido: &PedidoImportar<'_>) -> Result<BuferCreado, Fallo> {
+        let f = &pedido.forma;
+        let formato = f.formato.pixel().ok_or_else(|| Fallo::no_soportado(&format!("importar una superficie {:?}", f.formato)))?;
+        if f.ancho == 0 || f.alto == 0 || f.ancho > LADO_MAXIMO || f.alto > LADO_MAXIMO {
+            return Err(argumento(format!("superficie de {}×{}: cada lado va de 1 a {}", f.ancho, f.alto, LADO_MAXIMO)));
+        }
+        let (paso, fila) = (pedido.paso, f.ancho * 4);
+        if paso % PASO != 0 || paso < fila {
+            return Err(argumento(format!("paso de {paso} bytes: debe ser múltiplo de {PASO} y de al menos {fila}")));
+        }
+        let precisos = u64::from(paso) * u64::from(f.alto - 1) + u64::from(fila);
+        if pedido.bytes < precisos {
+            return Err(argumento(format!("la superficie ocupa {precisos} bytes y se dieron {}", pedido.bytes)));
+        }
+        let largo = precisos.next_multiple_of(4096);
+        if pedido.desde % 4096 != 0 {
+            return Err(argumento(format!("la superficie empieza en {:#x}, que no es el principio de una página", pedido.desde)));
+        }
+        let b = self.e.memorias.importar(pedido.memoria, pedido.desde, largo)?;
+        let suya = b.memoria().0.clonar(CLON_REBANADA, 0, largo).map_err(|e| Fallo::sistema("MemoriaClonar", e))?;
+        let direccion = b.direccion();
+        let id = self.siguiente_bufer;
+        self.siguiente_bufer = id.checked_add(1).ok_or_else(|| Fallo::nuevo(Causa::Lleno, "se acabaron los números de búfer"))?;
+        let superficie = Superficie { direccion, ancho: f.ancho, alto: f.alto, paso, formato };
+        self.bufers.insert(id, Reservado { superficie, almacen: Almacen::Sistema(Rc::new(b)), nv12: None });
+        Ok(BuferCreado { id, paso, bytes: largo, direccion, memoria: suya })
     }
 
     fn destruir_bufer(&mut self, bufer: u32) -> Result<(), Fallo> {
