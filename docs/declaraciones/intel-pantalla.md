@@ -38,6 +38,8 @@ Nada señalado.
 - Las tablas de `vbt::Pines` son de datos: cambiarlas deja puertos sin EDID.
 - El canal AUX no apaga ningún ahorro de reloj: en los PCH que lo exigen para GMBUS
   o AUX (Sunrise, Cannon Point, Broxton) lo hace el módulo antes de usarlos.
+- Desde Meteor Lake el registro de control del canal AUX lleva el pedido de energía del canal (bit
+  19): `aux` lo conserva; quién lo pide es el módulo.
 - Encender la alimentación del panel (VDD) antes de hablar con un eDP es del módulo.
 
 ### Lo que falta

@@ -370,6 +370,12 @@ pub(crate) fn escribir_orden(e: &mut Escritor, orden: &Orden) {
         Orden::Interruptor(si) => {
             e.u8(12).logico(*si);
         }
+        Orden::Soltado(en_uso) => {
+            e.u8(13).u32(en_uso.len() as u32);
+            for t in en_uso {
+                e.texto(t);
+            }
+        }
         Orden::Brillo(v) => {
             e.u8(1).u32(*v);
         }
@@ -567,6 +573,7 @@ pub(crate) fn leer_orden(l: &mut Lector<'_>) -> Result<Orden, Fallo> {
             n => return Err(desconocido("orden del acelerador", u32::from(n))),
         }),
         12 => Orden::Interruptor(l.logico()?),
+        13 => Orden::Soltado(leer_textos(l)?),
         n => return Err(desconocido("orden", u32::from(n))),
     })
 }
@@ -709,6 +716,14 @@ fn escribir_novedad(e: &mut Escritor, n: &Novedad) {
         Novedad::Fallo(t) => {
             e.u8(11).texto(t);
         }
+        Novedad::PideSoltar(que) => {
+            let (cual, integrada) = match que {
+                Soltar::Base => (0, false),
+                Soltar::Grafica { integrada } => (1, *integrada),
+                Soltar::Imagen { integrada } => (2, *integrada),
+            };
+            e.u8(12).u8(cual).logico(integrada);
+        }
     }
 }
 
@@ -772,6 +787,15 @@ fn leer_novedad(l: &mut Lector<'_>) -> Result<Novedad, Fallo> {
             Novedad::Acelerador(SucesoAcelerador { contexto, cola, secuencia, error: fallo.then_some(texto) })
         }
         11 => Novedad::Fallo(l.texto()?),
+        12 => {
+            let (cual, integrada) = (l.u8()?, l.logico()?);
+            Novedad::PideSoltar(match cual {
+                0 => Soltar::Base,
+                1 => Soltar::Grafica { integrada },
+                2 => Soltar::Imagen { integrada },
+                n => return Err(desconocido("cosa que soltar", u32::from(n))),
+            })
+        }
         n => return Err(desconocido("novedad", u32::from(n))),
     })
 }

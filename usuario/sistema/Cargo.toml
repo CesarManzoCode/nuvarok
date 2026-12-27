@@ -30,6 +30,7 @@ entrada = { path = "../entrada" }
 video = { path = "../video" }
 red = { path = "../red" }
 wifi = { path = "../wifi" }
+impresion = { path = "../impresion" }
 modem = { path = "../modem" }
 hora = { path = "../hora" }
 sonido = { path = "../sonido" }

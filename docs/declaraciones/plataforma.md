@@ -127,7 +127,7 @@ mientras su aparato siga. La clase `Interruptor` es lo que se pone o se quita (`
 Textos, órdenes de texto, plazos y niveles de aviso.
 
 ## No tocar sin revisar
-- La concesión: memoria solo para lo del TPM (la ventana fija y lo que nombra `TPM2`). El controlador embebido y el SMBIOS, solo a los identificadores de `CON_EMBEBIDO` y a los equipos de `EQUIPOS_CON_EMBEBIDO`, sin memoria; con él un módulo escribe cualquier registro del controlador. Puertos, solo los tres rangos de `FRMWC004` a ese aparato.
+- La concesión: memoria solo para lo del TPM (la ventana fija y lo que nombra `TPM2`). El controlador embebido y el SMBIOS, solo a los identificadores de `CON_EMBEBIDO` y a los equipos de `EQUIPOS_CON_EMBEBIDO`, sin memoria; con él un módulo escribe cualquier registro del controlador. Puertos, solo los tres rangos de las Framework a ese equipo.
 - La decisión de los ventiladores: una zona ilegible que ya había pedido enfriar pide el
   máximo; una curva sin sensor no manda nada.
 - El rescate: huecos fijos, sin reservar memoria.
@@ -143,6 +143,7 @@ Las huellas (`#peticion`, `buses/src/servicio.rs#atender_conexion` y quién pide
 Ninguna: nada se compiló ni se probó.
 
 ## Lo que falta
+- `PideSoltar` / `Soltado` lo atiende un solo cliente (`sistema`); si otro suscriptor contestara primero, valdría su respuesta.
 - Las salidas de vídeo, las zonas térmicas y los WMI solo se buscan si `buses` ya arrancó por
   otro aparato suyo.
 - Los aparatos hallados aparte no se reintentan si no arrancan.

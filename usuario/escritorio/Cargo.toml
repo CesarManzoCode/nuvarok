@@ -24,6 +24,8 @@ teclado = { path = "../teclado" }
 usuarios = { path = "../usuarios" }
 usb = { path = "../usb" }
 entrada = { path = "../entrada" }
+bluetooth = { path = "../bluetooth" }
+bluetooth-pila = { path = "../bluetooth-pila" }
 video = { path = "../video" }
 wifi = { path = "../wifi" }
 modem = { path = "../modem" }

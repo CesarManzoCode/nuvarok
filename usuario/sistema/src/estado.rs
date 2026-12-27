@@ -149,7 +149,7 @@ pub struct Estado {
     encimado: bool,
     /// Quien cumple las teclas especiales, y la conexión con que se anota la
     /// distribución puesta con el atajo.
-    teclas: Option<(crate::teclas::Teclas, entorno::configuracion::Configuracion)>,
+    especiales: Option<(crate::teclas::Teclas, entorno::configuracion::Configuracion)>,
     teclas: Option<usb::Suscripcion>,
     avisos_energia: Option<politica_energia::Suscripcion>,
     aplicador: Option<Canal>,
@@ -176,6 +176,10 @@ pub struct Estado {
     /// La conexión con `ancla` con que la consola prueba el super sudo del
     /// dueño: siempre la misma, para que las claves malas hagan esperar.
     llave_consola: Option<entorno::ancla::Ancla>,
+    /// Si `impresion` ya sabe dónde guardar lo que recuerda.
+    impresion_con_almacen: bool,
+    /// Si ya tiene su conexión con `buses` para los puertos paralelo.
+    impresion_con_buses: bool,
 }
 
 fn fallo(texto: impl Into<String>) -> Fallo {
@@ -206,7 +210,7 @@ impl Estado {
             teclas_de_plataforma: None,
             plataforma: Default::default(),
             luces: None,
-            teclas: None,
+            especiales: None,
             encimado: false,
             teclas: None,
             avisos_energia: None,
@@ -226,6 +230,8 @@ impl Estado {
             cpu_antes: (0, 0),
             llave_consola: None,
             huella_entrada: None,
+            impresion_con_almacen: false,
+            impresion_con_buses: false,
         }
     }
 
@@ -283,7 +289,7 @@ impl Estado {
             println!("sistema: la configuración de la máquina no se aplica: {}", t);
         }
         self.escuchar_plataforma(s);
-        self.teclas = self.lanzar_teclas().map_err(|t| println!("sistema: sin teclas especiales: {}", t)).ok();
+        self.especiales = self.lanzar_teclas().map_err(|t| println!("sistema: sin teclas especiales: {}", t)).ok();
     }
 
     /// Una sola vez: su conexión con `buses` se queda en su hilo.
@@ -555,6 +561,9 @@ impl Estado {
                 self.canal_linux(s, nueva.unwrap_or(sesion))
             }
             entorno::sesion::DISTRIBUCIONES => self.canal_distribuciones(s),
+            entorno::sesion::BLUETOOTH => {
+                self.base.bluetooth.as_ref().and_then(|b| b.conectar_otro().ok()).map(|c| c.en_canal())
+            }
             entorno::sesion::WIFI => self.base.wifi.as_ref().and_then(|w| w.conectar_canal().ok()),
             entorno::sesion::CAMARA => self.canal_camara(programa),
             entorno::sesion::VIDEO => self.base.video.as_ref().and_then(|v| v.conectar().ok()).map(|c| c.en_canal()),
@@ -565,6 +574,19 @@ impl Estado {
                     .ok()
             }),
             entorno::sesion::IMPRESION => self.base.impresion.as_ref().and_then(|c| {
+                // Para los puertos paralelo, una conexión limitada a ellos.
+                if !self.impresion_con_buses && let Some(b) = &self.base.buses {
+                    match levantar::dar_buses_impresion(c, b) {
+                        Ok(()) => self.impresion_con_buses = true,
+                        Err(t) => println!("sistema: la impresión no tendrá los puertos paralelo: {}", t),
+                    }
+                }
+                if !self.impresion_con_almacen {
+                    match levantar::dar_almacen_impresion(c, &self.archivos) {
+                        Ok(()) => self.impresion_con_almacen = true,
+                        Err(t) => println!("sistema: la impresión no recordará nada: {}", t),
+                    }
+                }
                 base::conectar_sin_esperar(c).map_err(|t| println!("sistema: otra conexión con impresion: {}", t)).ok()
             }),
             entorno::sesion::ANCLA if instalado => {
@@ -1201,7 +1223,7 @@ impl Estado {
         let luces = u32::from(self.teclado.bloqueo_mayusculas()) * luz::BLOQ_MAYUS
             + u32::from(self.teclado.bloqueo_numerico()) * luz::BLOQ_NUM;
         if self.luces != Some(luces)
-            && let Some((t, _)) = &self.teclas
+            && let Some((t, _)) = &self.especiales
         {
             t.luces(luces);
             self.luces = Some(luces);
@@ -1221,7 +1243,7 @@ impl Estado {
                 }
                 Accion::Apagar => self.apagar(s, energia::APAGAR),
                 a if !a.del_escritorio() => {
-                    if let Some((t, _)) = &self.teclas {
+                    if let Some((t, _)) = &self.especiales {
                         t.hacer(a);
                     }
                 }
@@ -1232,7 +1254,7 @@ impl Estado {
             return;
         }
         if let Some(nombre) = &salida.cambio {
-            if let Some((_, c)) = &self.teclas
+            if let Some((_, c)) = &self.especiales
                 && let Err(f) = c.fijar("teclado.activa", nombre, None)
             {
                 println!("\nsistema: no se anotó la distribución puesta: {}", f);

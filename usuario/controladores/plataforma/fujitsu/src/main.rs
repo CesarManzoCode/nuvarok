@@ -45,12 +45,15 @@ const TECLAS_BLANDAS: u64 = TECLA_RADIOS | TECLA_PANEL | TECLA_MICROFONO;
 /// El mínimo límite de carga que admite.
 const MINIMO: u8 = 50;
 const COLA: usize = 100;
+/// El interruptor físico de las radios: solo se lee.
+const RADIOS_ENCENDIDAS: u64 = 1 << 5;
 
 #[derive(Clone, Copy)]
 enum Clave {
     Teclas,
     LuzTeclado,
     Limite,
+    Radios,
 }
 
 struct Fujitsu {
@@ -117,6 +120,7 @@ impl Equipo for Fujitsu {
     fn leer(&mut self, clave: Clave) -> Result<Lectura, Fallo> {
         Ok(match clave {
             Clave::Teclas => Lectura::Nada,
+            Clave::Radios => Lectura::Interruptor(self.func(BANDERAS, 4, 0, 0)? & RADIOS_ENCENDIDAS != 0),
             Clave::LuzTeclado => niveles(u32::from(self.func(LUCES, 2, LAMPARAS_DE_TECLADO, 0)? == ENCENDIDA), 1),
             Clave::Limite => {
                 Lectura::LimiteCarga(LimiteCarga { inicio: None, fin: Some(self.limite()?), finales: Vec::new() })
@@ -137,6 +141,7 @@ impl Equipo for Fujitsu {
                 }
             }
             (Clave::Limite, Orden::LimiteCarga { .. }) => return Err(fuera("límite de carga (de 50 a 100)")),
+            (Clave::Radios, _) => return Err(Fallo::no_soportado("el interruptor de las radios es físico: solo se lee")),
             _ => return Err(no_admite()),
         }
         Ok(Respuesta::Hecho)
@@ -180,6 +185,9 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPlataforma>, Fallo> 
     let luces = f.func(LUCES, 0, 0, 0)?;
     if luces != NO_HAY && luces & LAMPARAS_DE_TECLADO != 0 && f.func(BOTONES, 0, 0, 0)? == 0 {
         f.partes.agregar(Clase::LuzTeclado, "lámparas del teclado", Clave::LuzTeclado);
+    }
+    if f.banderas & RADIOS_ENCENDIDAS != 0 {
+        f.partes.agregar(Clase::Interruptor, "interruptor físico de las radios", Clave::Radios);
     }
     match f.limite() {
         Ok(_) => {

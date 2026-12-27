@@ -398,6 +398,8 @@ impl Aplicador {
             }
         }
         Ok(())
+    }
+
     /// Las claves `camara.*` y `television.*`: las reglas de permiso que mandan
     /// sobre lo decidido a mano.
     fn camaras(&mut self) -> Result<(), String> {

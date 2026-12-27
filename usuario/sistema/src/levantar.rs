@@ -361,12 +361,35 @@ pub fn levantar(base: &Base, archivos: &archivos::Cliente, para: Para) -> Maquin
     {
         avisos.push(format!("bluetooth: {}", t));
     }
+    // Lo que mande un teléfono por Bluetooth suena por `sonido`.
+    if para != Para::Prueba
+        && let (Some(b), Some(s)) = (&base.bluetooth, &base.sonido)
+        && let Err(t) = s.conectar().map_err(|e| e.texto).and_then(|c| b.sonido(&c.en_canal()).map_err(|f| f.texto))
+    {
+        avisos.push(format!("bluetooth: sin audio de un teléfono: {}", t));
+    }
+    // La red personal de Bluetooth es una interfaz más de `red`.
+    if para != Para::Prueba
+        && let (Some(b), Some(r)) = (&base.bluetooth, &base.red)
+        && let Err(t) = r.conectar_canal().map_err(|e| format!("{}", e)).and_then(|c| b.red(&c).map_err(|f| f.texto))
+    {
+        avisos.push(format!("bluetooth: sin red personal: {}", t));
+    }
     // Ya se sabe dónde está `/sistema`: ahí van las redes guardadas.
     if para != Para::Prueba
         && let Some(w) = &base.wifi
         && let Err(t) = conexion_archivos(archivos).and_then(|c| w.almacen(&c).map_err(|f| format!("{}", f)))
     {
         avisos.push(format!("darle al wifi dónde guardar sus redes: {}", t));
+    }
+    // La impresión se arranca aquí solo si tiene algo que recordar (equipos o
+    // trabajos sin imprimir); si no, cuando un programa la pida.
+    if para != Para::Prueba
+        && let Some(i) = &base.impresion
+        && archivos.atributos(impresion::ARCHIVO_GUARDADO).is_ok()
+        && let Err(t) = dar_almacen_impresion(i, archivos)
+    {
+        avisos.push(format!("darle a la impresión lo que tenía guardado: {}", t));
     }
     // Y los APN y PIN de los módems celulares.
     if montado
@@ -433,6 +456,25 @@ pub fn levantar(base: &Base, archivos: &archivos::Cliente, para: Para) -> Maquin
     }
     m.grupo = Some(grupo);
     m
+}
+
+pub fn dar_almacen_impresion(primera: &Canal, archivos: &archivos::Cliente) -> Result<(), String> {
+    impresion::dar_almacen(primera, conexion_archivos(archivos)?)
+}
+
+/// Una conexión con `buses` que solo lista y abre puertos paralelo, para la
+/// impresión.
+pub fn dar_buses_impresion(primera: &Canal, buses: &Canal) -> Result<(), String> {
+    // Las respuestas de las veces anteriores.
+    while buses.leer().is_ok() {}
+    let (nuestro, suyo) = base::par()?;
+    let mut pedido = alloc::vec![0u8; 4];
+    pedido.extend_from_slice(&entorno::llamar::CONECTAR.to_le_bytes());
+    pedido.extend_from_slice(b"paralelo");
+    buses
+        .escribir_moviendo(&pedido, alloc::vec![suyo.en_manija()])
+        .map_err(|e| format!("CanalEscribir: {} ({:?})", e.error.nombre(), e.error))?;
+    impresion::dar_buses(primera, nuestro)
 }
 
 fn dar_almacen_bluetooth(b: &bluetooth::Cliente, archivos: &archivos::Cliente) -> Result<(), String> {

@@ -186,6 +186,12 @@ impl Sesion {
         self.control(MSC, es_orden, &[direccion(true, dlci), v24 | 1]);
     }
 
+    /// El bit de dirección de los DLCI que abre el otro (canales propios); el
+    /// de los que se abren desde aquí es el contrario.
+    pub fn bit_entrante(&self) -> u8 {
+        u8::from(self.iniciador)
+    }
+
     /// Abre un canal de servidor del otro; devuelve su DLCI.
     pub fn abrir(&mut self, canal: u8, ahora: i64) -> Option<u8> {
         if !(1..=30).contains(&canal) || self.dlcs.len() >= MAX_DLC {

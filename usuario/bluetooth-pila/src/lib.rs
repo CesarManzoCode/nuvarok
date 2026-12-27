@@ -36,7 +36,7 @@ use controlador::familias::bluetooth::{PaqueteHci, TipoHci};
 use crate::arranque::{Arranque, Avance, Info};
 use crate::att::{Att, EventoAtt, Pedido, Resultado, Salida, Seguridad};
 use crate::datos::{Direccion, Lector, TipoDireccion, Uuid, u16_en};
-use crate::gap::{Conexion, EventoGap, Gap, Hallazgo};
+use crate::gap::{Conexion, Difusion, EventoGap, Gap, Hallazgo};
 use crate::gatt::{Base, Caracteristica, Servicio as ServicioGatt, propiedad};
 use crate::hci::{Hci, evento, orden, texto_error};
 use crate::iso::{EventoIso, Iso};
@@ -62,6 +62,8 @@ pub enum Suceso {
     /// El controlador no responde o se averió: hay que recuperarlo.
     Averia(String),
     Hallado(Hallazgo),
+    /// Un anuncio de una difusión de audio (llega repetido mientras se busca).
+    Difusion(Difusion),
     Nombre(Direccion, String),
     Conectado(Direccion),
     FalloConexion(Direccion, String),
@@ -75,7 +77,8 @@ pub enum Suceso {
     CanalAbierto { de: Direccion, id: IdCanal, psm: u16, entrante: bool },
     CanalDatos { id: IdCanal, datos: Vec<u8> },
     CanalCerrado { id: IdCanal, psm: u16, motivo: String },
-    RfcommAbierto { de: Direccion, canal: u8, dlci: u8 },
+    /// `entrante`: lo abrió el otro, sobre un canal propio ofrecido.
+    RfcommAbierto { de: Direccion, canal: u8, dlci: u8, entrante: bool },
     RfcommDatos { de: Direccion, dlci: u8, datos: Vec<u8> },
     RfcommCerrado { de: Direccion, dlci: u8 },
     /// Lo que respondió SDP.
@@ -591,6 +594,13 @@ impl Pila {
         (&mut self.iso, &mut self.hci)
     }
 
+    /// Corta un canal isócrono (establecido o pedido).
+    pub fn iso_cortar(&mut self, enlace: u16) {
+        let [a, b] = enlace.to_le_bytes();
+        // Motivo 0x13: lo cortó quien usaba el equipo.
+        self.hci.mandar(orden::DISCONNECT, &[a, b, 0x13]);
+    }
+
     pub fn iso_enviar(&mut self, enlace: u16, secuencia: u16, sdu: &[u8]) -> bool {
         self.iso.es(enlace) && self.hci.enviar_iso(enlace, secuencia, sdu)
     }
@@ -901,6 +911,7 @@ impl Pila {
     fn de_gap(&mut self, e: EventoGap, ahora: i64) {
         match e {
             EventoGap::Hallado(h) => self.contar(Suceso::Hallado(h)),
+            EventoGap::Difusion(d) => self.contar(Suceso::Difusion(d)),
             EventoGap::Nombre(d, n) => {
                 if let Some(v) = self.vinculos.buscar_mut(d)
                     && v.nombre != n
@@ -1113,11 +1124,12 @@ impl Pila {
                 let _ = self.l2cap.enviar(&mut self.hci, id, &t, ahora);
             }
             let eventos: Vec<EventoRfcomm> = s.eventos.drain(..).collect();
+            let bit = s.bit_entrante();
             let vacia = s.salida.is_empty();
             for e in eventos {
                 match e {
                     EventoRfcomm::Abierto(dlci) => {
-                        self.contar(Suceso::RfcommAbierto { de, canal: dlci >> 1, dlci });
+                        self.contar(Suceso::RfcommAbierto { de, canal: dlci >> 1, dlci, entrante: dlci & 1 == bit });
                     }
                     EventoRfcomm::Datos(dlci, datos) => self.contar(Suceso::RfcommDatos { de, dlci, datos }),
                     EventoRfcomm::Cerrado(dlci) => self.contar(Suceso::RfcommCerrado { de, dlci }),

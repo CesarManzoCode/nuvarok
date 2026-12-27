@@ -107,6 +107,7 @@ pub const SECCIONES: &[(&str, &str)] = &[
     ("teclado", "El teclado."),
     ("raton", "El ratón y el panel táctil."),
     ("pantalla", "El monitor."),
+    ("impresion", "Lo que el diálogo de impresión trae puesto."),
     ("energia", "Consumo, suspensión y el botón de encendido."),
     ("hora", "Zona horaria y sincronización del reloj."),
     ("red", "La conexión de red."),
@@ -239,6 +240,16 @@ claves! {
     "raton.foco_sigue_al_raton" SiNo, "no", ESCRITORIO, "La ventana bajo el puntero recibe el teclado.",
         "Con `si`, basta pasar el puntero sobre una ventana para escribir en ella; con `no` hay que hacerle clic.",
         ["foco_sigue_al_raton = si"];
+
+    "impresion.papel" Opcion(&["impresora", "a4", "carta", "oficio", "a3", "a5", "a6", "ejecutivo", "tabloide", "10x15"]), "impresora", YA, "Papel que propone el diálogo de impresión.",
+        "`impresora` deja el que tenga cada impresora (se le pone con su «ajustar»). Se puede cambiar en cada impresión.",
+        ["papel = carta"];
+    "impresion.color" Opcion(&["impresora", "color", "gris"]), "impresora", YA, "Color que propone el diálogo de impresión.",
+        "`impresora` deja lo que tenga cada impresora. Se puede cambiar en cada impresión.",
+        ["color = gris"];
+    "impresion.duplex" Opcion(&["impresora", "no", "largo", "corto"]), "impresora", YA, "Caras que propone el diálogo de impresión.",
+        "`no` imprime por una cara; `largo` y `corto`, por las dos girando por ese borde; `impresora`, lo que tenga cada una.",
+        ["duplex = largo"];
 
     "pantalla.modo" Modo, "automatico", YA, "Resolución y frecuencia del monitor.",
         "`automatico` usa lo que el monitor prefiere. Un modo que el monitor no admite no se pone y queda el anterior.",
