@@ -19,7 +19,7 @@ mod camaras;
 pub mod cliente;
 mod crudo;
 mod imagen;
-mod mjpeg;
+pub mod mjpeg;
 pub mod permisos;
 pub mod protocolo;
 mod servicio;

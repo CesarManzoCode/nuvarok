@@ -294,8 +294,11 @@ impl Shell {
     }
 
     fn camara_foto(&mut self, c: &Cliente, n: u32, destino: &str, es: &mut Es) -> Hecho {
-        // La más grande que dé, ya convertida.
-        let pedido = Pedido { formato: Formato::Bgrx32, ancho: 0, alto: 0, intervalo: 0 };
+        // La más grande que dé: tal cual en JPEG si se pide un .jpg, y si no
+        // convertida para guardarla como BMP.
+        let jpeg = destino.ends_with(".jpg") || destino.ends_with(".jpeg");
+        let formato = if jpeg { Formato::Mjpeg } else { Formato::Bgrx32 };
+        let pedido = Pedido { formato, ancho: 0, alto: 0, intervalo: 0 };
         let sucesos = c.foto(n, &pedido).map_err(mal)?;
         let plazo = plazo_en(PLAZO_FOTO);
         loop {
@@ -303,9 +306,13 @@ impl Shell {
                 Suceso::Foto { abierto, datos, .. } => {
                     let mut pixeles = alloc::vec![0; datos.largo()];
                     datos.leer(&mut pixeles);
-                    let bmp = camara::bmp::de_bgrx(abierto.ancho, abierto.alto, abierto.linea, &pixeles)
-                        .ok_or_else(|| String::from("la foto llegó más corta que sus medidas"))?;
-                    self.fs().escribir_archivo(destino, &bmp, 0o644).map_err(|e| format!("escribir {}: {}", destino, e))?;
+                    let archivo = if abierto.formato == Formato::Mjpeg {
+                        camara::mjpeg::con_tablas(&pixeles)
+                    } else {
+                        camara::bmp::de_bgrx(abierto.ancho, abierto.alto, abierto.linea, &pixeles)
+                            .ok_or_else(|| String::from("la foto llegó más corta que sus medidas"))?
+                    };
+                    self.fs().escribir_archivo(destino, &archivo, 0o644).map_err(|e| format!("escribir {}: {}", destino, e))?;
                     self.linea(es, &format!("{}: {}×{}", destino, abierto.ancho, abierto.alto));
                     return Ok(());
                 }
