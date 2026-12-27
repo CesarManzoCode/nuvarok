@@ -136,6 +136,7 @@ impl Pvscsi {
             parado: false,
             _avisos: avisos,
         };
+        p.aparato.bus_maestro(true).con("encender el bus maestro")?;
         p.armar()?;
         Ok(p)
     }
@@ -488,6 +489,7 @@ impl Adaptador for Pvscsi {
 
     fn reanudar(&mut self) -> Result<bool, Fallo> {
         Capacidades::de(&self.aparato).despertar()?;
+        self.aparato.bus_maestro(true).con("encender el bus maestro")?;
         self.armar()?;
         Ok(true)
     }
@@ -495,6 +497,9 @@ impl Adaptador for Pvscsi {
     fn apagar(&mut self) {
         if !self.parado {
             self.suspender();
+        }
+        if let Err(e) = self.aparato.bus_maestro(false) {
+            biblioteca::eprintln!("pvscsi: no se apagó el bus maestro: {}", e.nombre());
         }
     }
 
