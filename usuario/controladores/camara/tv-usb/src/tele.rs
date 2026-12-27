@@ -18,6 +18,8 @@ const AVISO_RETIRO: u32 = 1;
 const AVISO_TS: u32 = 16;
 /// Errores seguidos de lectura con que se da un flujo por perdido.
 const ERRORES_SEGUIDOS: u32 = 8;
+/// Paquetes de cada lectura isócrona.
+pub const PAQUETES_ISO: usize = 64;
 
 #[derive(Clone, Copy)]
 pub enum Forma {
