@@ -138,22 +138,42 @@ impl Espacio {
             1 | bandera(p.privilegio, 1) | bandera(!p.escribir, 2) | bandera(p.sistema, 32) | bandera(p.sistema, 34)
         };
         let corrido = if self.version2 { 4 } else { 8 };
-        for d in (0..largo).step_by(PAGINA as usize) {
+        let mut d = 0;
+        let mut entradas: Vec<u8> = Vec::new();
+        while d < largo {
             let (tabla, i) = self.hoja(regs, vram, va + d)?;
-            escribir64(regs, tabla + i * 8, (fisica + d) >> corrido | atributos);
+            // Las que quedan en esta tabla, de una vez por el BAR1.
+            let n = (self.por_hoja() - i).min((largo - d) / PAGINA);
+            entradas.clear();
+            for k in 0..n {
+                entradas.extend_from_slice(&((fisica + d + k * PAGINA) >> corrido | atributos).to_le_bytes());
+            }
+            volcar(vram, tabla + i * 8, &entradas)?;
+            d += n * PAGINA;
         }
         Ok(())
     }
 
+    /// Entradas de una tabla de páginas.
+    fn por_hoja(&self) -> u64 {
+        if self.version2 { 0x200 } else { 0x8000 }
+    }
+
     /// Quita lo que haya en `va`. Falta `invalidar`.
-    pub fn quitar(&self, regs: &Registros, va: u64, largo: u64) {
-        for d in (0..largo).step_by(PAGINA as usize) {
+    pub fn quitar(&self, vram: &Vram, va: u64, largo: u64) -> Result<(), Fallo> {
+        let largo = largo.next_multiple_of(PAGINA);
+        let mut d = 0;
+        while d < largo {
             let v = va + d;
-            let (clave, i) = if self.version2 { ((4, v >> 21), (v >> 12) & 0x1ff) } else { ((1, v >> CUBRE_1), (v >> 12) & 0x7fff) };
+            let i = (v >> 12) % self.por_hoja();
+            let n = (self.por_hoja() - i).min((largo - d) / PAGINA);
+            let clave = if self.version2 { (4, v >> 21) } else { (1, v >> CUBRE_1) };
             if let Some(&t) = self.tablas.get(&clave) {
-                escribir64(regs, t + i * 8, 0);
+                limpiar(vram, t + i * 8, n * 8)?;
             }
+            d += n * PAGINA;
         }
+        Ok(())
     }
 
     /// Hace que la gráfica olvide lo que recordaba de este espacio.

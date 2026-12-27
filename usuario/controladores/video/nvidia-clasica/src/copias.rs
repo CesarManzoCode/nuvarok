@@ -22,14 +22,19 @@ const SUBCANAL: u32 = 4;
 
 /// Desplazamientos dentro del bloque de VRAM del canal.
 const INSTANCIA: u64 = 0x0_0000;
-const USERD: u64 = 0x0_1000;
 const LISTA: u64 = 0x0_2000;
 const SEMAFORO: u64 = 0x0_3000;
 const GPFIFO: u64 = 0x0_4000;
 const EMPUJE: u64 = 0x0_8000;
 const PAGINAS: u64 = 0x1_0000;
+/// Donde los canales dejan hasta dónde mandaron: `POR_CANAL` bytes para cada
+/// uno, también para los del motor de gráficos.
+const USERD: u64 = 0x6_0000;
+pub const POR_CANAL: u64 = 0x200;
+/// Canales que caben.
+pub const CANALES: u32 = 64;
 /// Lo que ocupa el bloque entero.
-const BLOQUE: u64 = 0x6_0000;
+const BLOQUE: u64 = USERD + POR_CANAL * CANALES as u64;
 /// Dirección virtual donde el canal ve el bloque.
 const VIRTUAL: u64 = 0x10_0000;
 
@@ -62,6 +67,62 @@ pub struct Rectangulo {
     /// En píxeles y líneas.
     pub ancho: u32,
     pub alto: u32,
+}
+
+/// Un canal en una lista de PFIFO.
+#[derive(Clone, Copy, Debug)]
+pub struct Miembro {
+    pub canal: u32,
+    /// Su bloque de instancia y su USERD.
+    pub instancia: u64,
+    pub userd: u64,
+}
+
+impl Miembro {
+    /// Su entrada en la lista, y cuántas palabras ocupa.
+    fn entrada(&self, familia: Familia) -> ([u32; 4], usize) {
+        match familia {
+            Familia::Kepler => ([self.canal, 0, 0, 0], 2),
+            Familia::Volta => (
+                [self.userd as u32, (self.userd >> 32) as u32, self.instancia as u32 | self.canal, (self.instancia >> 32) as u32],
+                4,
+            ),
+            _ => ([self.canal, (self.instancia >> 12) as u32, 0, 0], 2),
+        }
+    }
+}
+
+/// Escribe en `donde` una lista con esos canales y hace que PFIFO la tome. Con
+/// `grupos`, cada canal va en un grupo propio con su mismo número, que es lo que
+/// pide el motor de gráficos desde Pascal.
+pub fn poner_lista(regs: &Registros, familia: Familia, donde: u64, lista: u32, canales: &[Miembro], grupos: bool) -> Result<(), Fallo> {
+    let mut d = donde;
+    let mut cuantas = 0;
+    let mut poner = |e: [u32; 4], n: usize| {
+        for v in &e[..n] {
+            mem::escribir32(regs, d, *v);
+            d += 4;
+        }
+        cuantas += 1;
+    };
+    for m in canales {
+        if grupos {
+            if familia == Familia::Volta {
+                poner([128 << 24 | 3 << 16 | 1, 1, m.canal, 0], 4);
+            } else {
+                poner([1 << 26 | 128 << 18 | 3 << 14 | 0x2000 | m.canal, 0, 0, 0], 2);
+            }
+        }
+        let (e, n) = m.entrada(familia);
+        poner(e, n);
+    }
+    mem::asentar(regs)?;
+    // La lista no queda bloqueada.
+    regs.cambiar32(0x00_2630, 1 << lista, 0);
+    regs.escribir32(0x00_2270, (donde >> 12) as u32);
+    regs.escribir32(0x00_2274, lista << 20 | cuantas);
+    espera::bits("PFIFO no toma la lista de canales", PLAZO_US, 0x0010_0000, 0, || regs.leer32(0x00_2284 + lista as usize * 8))?;
+    Ok(())
 }
 
 /// El motor de copia que se eligió de la tabla del chip.
@@ -134,6 +195,12 @@ pub struct Copias {
     /// El bloque del canal en la VRAM.
     bloque: u64,
     encendido: bool,
+    /// PFIFO ya se reinició y está en marcha.
+    pfifo: bool,
+    /// El motor de gráficos también usa PFIFO: ya no se puede reiniciar entero.
+    compartido: bool,
+    /// Los canales de gráficos, cuando este motor está en su misma lista.
+    pub vecinos: Vec<Miembro>,
     /// Próxima entrada del anillo.
     puesto: u32,
     /// Vallas: la última mandada, la última cumplida y el tramo
@@ -155,6 +222,9 @@ impl Copias {
             familia: chip.familia,
             bloque,
             encendido: false,
+            pfifo: false,
+            compartido: false,
+            vecinos: Vec::new(),
             puesto: 0,
             mandada: 0,
             cumplida: 0,
@@ -177,12 +247,44 @@ impl Copias {
         )
     }
 
-    /// Reinicia PFIFO y el motor, arma el canal y lo pone a andar.
-    fn encender(&mut self, regs: &Registros, bar1: &Memoria) -> Result<(), Fallo> {
-        if self.encendido {
-            return Ok(());
+    /// Pone PFIFO en marcha para que lo use también el motor de gráficos, y da
+    /// dónde van los USERD de los canales.
+    pub fn compartir(&mut self, regs: &Registros) -> Result<u64, Fallo> {
+        if !self.pfifo {
+            self.encender_pfifo(regs)?;
         }
-        let bloque = self.bloque;
+        self.compartido = true;
+        Ok(self.bloque + USERD)
+    }
+
+    /// Todo lo de PFIFO se va a perder: al dormir o al reiniciar la gráfica.
+    pub fn apagar(&mut self, regs: &Registros) {
+        self.perder(regs);
+        self.pfifo = false;
+        self.compartido = false;
+        self.vecinos.clear();
+    }
+
+    /// Su canal, si está en marcha en esa lista.
+    pub fn miembro_en(&self, lista: u32) -> Option<Miembro> {
+        (self.encendido && self.motor.lista == lista).then(|| self.miembro())
+    }
+
+    /// La lista donde está este motor.
+    pub fn lista(&self) -> u32 {
+        self.motor.lista
+    }
+
+    fn miembro(&self) -> Miembro {
+        Miembro { canal: CANAL, instancia: self.bloque + INSTANCIA, userd: self.userd() }
+    }
+
+    fn userd(&self) -> u64 {
+        self.bloque + USERD + u64::from(CANAL) * POR_CANAL
+    }
+
+    /// Reinicia PFIFO y el motor de copia.
+    fn encender_pfifo(&mut self, regs: &Registros) -> Result<(), Fallo> {
         // PFIFO es el bit 8 de `NV_PMC_ENABLE`.
         let motores = 0x100 | self.motor.reinicio.map_or(0, |b| 1u32 << b);
         regs.cambiar32(0x00_0200, motores, 0);
@@ -210,16 +312,40 @@ impl Copias {
         }
         regs.escribir32(0x00_2100, u32::MAX);
         regs.escribir32(0x00_2140, 0);
-        mem::rellenar(regs, bloque, PAGINAS, 0);
-        mem::rellenar(regs, bloque + PAGINAS, BLOQUE - PAGINAS, 0);
+        mem::rellenar(regs, self.bloque + USERD, BLOQUE - USERD, 0);
+        mem::asentar(regs)?;
+        if self.familia < Familia::Volta {
+            // Dónde ve PFIFO los USERD por el BAR1.
+            regs.escribir32(0x00_2254, 0x1000_0000 | ((self.bloque + USERD) >> 12) as u32);
+        }
+        self.pfifo = true;
+        Ok(())
+    }
+
+    /// Arma el canal y lo pone a andar, con PFIFO en marcha.
+    fn encender(&mut self, regs: &Registros, bar1: &Memoria) -> Result<(), Fallo> {
+        if self.encendido {
+            return Ok(());
+        }
+        let bloque = self.bloque;
+        if !self.pfifo {
+            self.encender_pfifo(regs)?;
+        } else if let (Some(b), false) = (self.motor.reinicio, self.motor.con_graficos) {
+            // Tras un fallo se reinicia solo este motor: PFIFO lo usan otros.
+            regs.cambiar32(0x00_0200, 1u32 << b, 0);
+            regs.asentar(0x00_0200);
+            regs.cambiar32(0x00_0200, 1u32 << b, 1u32 << b);
+            regs.asentar(0x00_0200);
+            if self.familia < Familia::Volta {
+                regs.escribir32(0x00_262c, 1 << self.motor.lista);
+            }
+        }
+        mem::rellenar(regs, bloque, USERD, 0);
+        mem::rellenar(regs, self.userd(), POR_CANAL, 0);
         self.paginas(regs);
         self.ramfc(regs);
         mem::asentar(regs)?;
         self.invalidar_tlb(regs)?;
-        if self.familia < Familia::Volta {
-            // Dónde ve PFIFO los USERD por el BAR1.
-            regs.escribir32(0x00_2254, 0x1000_0000 | ((bloque + USERD) >> 12) as u32);
-        }
         let canal = CANAL as usize * 8;
         let instancia = bloque + INSTANCIA;
         if self.familia == Familia::Kepler {
@@ -274,7 +400,7 @@ impl Copias {
         let b = self.bloque;
         let inst = b + INSTANCIA;
         let w = |d: u64, v: u32| mem::escribir32(regs, inst + d, v);
-        let userd = b + USERD;
+        let userd = self.userd();
         let gpfifo = VIRTUAL + GPFIFO;
         let volta = self.familia == Familia::Volta;
         w(0x08, userd as u32);
@@ -338,37 +464,11 @@ impl Copias {
     }
 
     fn entrar_en_lista(&self, regs: &Registros) -> Result<(), Fallo> {
-        let b = self.bloque;
-        let lista = b + LISTA;
-        let w = |d: u64, v: u32| mem::escribir32(regs, lista + d, v);
-        let instancia = b + INSTANCIA;
-        match self.familia {
-            Familia::Kepler => {
-                w(0, CANAL);
-                w(4, 0);
-            }
-            Familia::Maxwell1 | Familia::Maxwell2 | Familia::Pascal => {
-                w(0, CANAL);
-                w(4, (instancia >> 12) as u32);
-            }
-            Familia::Volta => {
-                let userd = b + USERD;
-                w(0, userd as u32);
-                w(4, (userd >> 32) as u32);
-                w(8, instancia as u32 | CANAL);
-                w(12, (instancia >> 32) as u32);
-            }
-        }
-        mem::asentar(regs)?;
-        let l = self.motor.lista;
-        // La lista no queda bloqueada.
-        regs.cambiar32(0x00_2630, 1 << l, 0);
-        regs.escribir32(0x00_2270, (lista >> 12) as u32);
-        regs.escribir32(0x00_2274, l << 20 | 1);
-        espera::bits("PFIFO no toma la lista de canales", PLAZO_US, 0x0010_0000, 0, || {
-            regs.leer32(0x00_2284 + l as usize * 8)
-        })?;
-        Ok(())
+        let mut canales = alloc::vec![self.miembro()];
+        canales.extend_from_slice(&self.vecinos);
+        // Con gráficos en la lista van en grupos, como los pone su motor.
+        let grupos = !self.vecinos.is_empty() && self.familia >= Familia::Pascal;
+        poner_lista(regs, self.familia, self.bloque + LISTA, self.motor.lista, &canales, grupos)
     }
 
     /// La valla que el motor ya escribió.
@@ -411,7 +511,7 @@ impl Copias {
         mem::asentar(regs)?;
         self.puesto = self.puesto.wrapping_add(1);
         let put = self.puesto % ENTRADAS;
-        let userd = self.bloque + USERD;
+        let userd = self.userd();
         if self.familia < Familia::Volta {
             // `GP_PUT` por el BAR1, que PFIFO vigila.
             bar1.escribir(userd + 0x8c, &put.to_le_bytes()).map_err(|e| Fallo::sistema("MemoriaEscribir", e))?;
@@ -545,6 +645,10 @@ impl Copias {
             regs.escribir32(0x80_0000 + canal, 0);
         }
         self.encendido = false;
+        // Si nadie más lo usa, el próximo encendido reinicia PFIFO entero.
+        if !self.compartido {
+            self.pfifo = false;
+        }
         if self.mandada > self.cumplida {
             (self.desde, self.perdida) = (self.cumplida, self.mandada);
             self.cumplida = self.mandada;
