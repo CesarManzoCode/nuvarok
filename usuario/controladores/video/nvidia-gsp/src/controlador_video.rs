@@ -600,7 +600,7 @@ impl Nvidia {
             Err(f) => return alloc::vec![una("abrir un cliente", Err(f))],
         };
         let lista = match self.preparar_prueba(cliente, &mut bufers) {
-            Ok(()) => ["color y recorte", "textura", "profundidad"].map(|n| una(n, self.probar_cuadro(cliente, &bufers, n))).into(),
+            Ok(()) => Vec::from(["color y recorte", "textura", "profundidad"].map(|n| una(n, self.probar_cuadro(cliente, &bufers, n)))),
             Err(f) => alloc::vec![una("preparar la prueba", Err(f))],
         };
         let _ = self.cerrar_cliente(cliente);
