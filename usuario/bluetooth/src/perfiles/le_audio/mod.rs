@@ -59,8 +59,7 @@ struct Handles {
 
 #[derive(Clone, Copy)]
 enum Que {
-    PacOye,
-    PacHabla,
+    Pac(u16),
     LugarOye,
     LugarHabla,
     Contextos,
@@ -81,6 +80,10 @@ struct Miembro {
     handles: Handles,
     /// Lo que se está leyendo.
     pendientes: BTreeMap<u32, Que>,
+    /// Lo que puede cambiar y avisa: capacidades, lugares y contextos.
+    vigilados: BTreeMap<u16, Que>,
+    /// Los registros de cada característica PAC.
+    pacs: BTreeMap<u16, Vec<Capacidad>>,
     /// Escrituras al punto de control: su operación.
     operando: BTreeMap<u32, u8>,
     capacidades_oye: Vec<Capacidad>,
@@ -120,8 +123,14 @@ impl Miembro {
 
     fn leido(&mut self, ctx: &Contexto, que: Que, v: &[u8]) {
         match que {
-            Que::PacOye => self.capacidades_oye.extend(bap::leer_pac(v)),
-            Que::PacHabla => self.capacidades_habla.extend(bap::leer_pac(v)),
+            Que::Pac(h) => {
+                self.pacs.insert(h, bap::leer_pac(v));
+                let juntar = |de: &[u16]| -> Vec<Capacidad> {
+                    de.iter().filter_map(|h| self.pacs.get(h)).flatten().copied().collect()
+                };
+                self.capacidades_oye = juntar(&self.handles.pac_oye);
+                self.capacidades_habla = juntar(&self.handles.pac_habla);
+            }
             Que::LugarOye => self.lugar_oye = bap::le32(v),
             Que::LugarHabla => self.lugar_habla = bap::le32(v),
             Que::Contextos => {
@@ -324,6 +333,20 @@ impl LeAudio {
                 }
             }
             return true;
+        } else if let Some(&que) = m.vigilados.get(&handle) {
+            match que {
+                // Los registros pueden no caber en el aviso: se leen enteros.
+                Que::Pac(_) => m.pedir(ctx, handle, que),
+                _ => {
+                    m.leido(ctx, que, valor);
+                    if m.listo
+                        && let Some(c) = self.grupo_de(d)
+                    {
+                        self.revisar(ctx, c);
+                    }
+                }
+            }
+            return true;
         } else if m.handles.volumen.is_some_and(|(estado, _)| estado == handle) {
             m.leido(ctx, Que::Volumen, valor);
             if let Some(c) = self.grupo_de(d)
@@ -357,7 +380,11 @@ impl LeAudio {
                 Resultado::Fallo(t) => biblioteca::eprintln!("bluetooth: {d}: LE Audio: {t}"),
                 _ => {}
             }
-            self.agrupar(ctx, d);
+            if !m.listo {
+                self.agrupar(ctx, d);
+            } else if let Some(c) = self.grupo_de(d) {
+                self.revisar(ctx, c);
+            }
             return true;
         }
         if let Some(op) = m.operando.remove(&id) {
@@ -451,11 +478,11 @@ impl Perfil for LeAudio {
             let que = match c.uuid {
                 u if u == Uuid::de16(0x2bc9) => {
                     h.pac_oye.push(c.valor);
-                    Que::PacOye
+                    Que::Pac(c.valor)
                 }
                 u if u == Uuid::de16(0x2bcb) => {
                     h.pac_habla.push(c.valor);
-                    Que::PacHabla
+                    Que::Pac(c.valor)
                 }
                 u if u == Uuid::de16(0x2bca) => Que::LugarOye,
                 u if u == Uuid::de16(0x2bcc) => Que::LugarHabla,
@@ -465,6 +492,7 @@ impl Perfil for LeAudio {
             leer.push((c.valor, que));
             avisos.extend(c.cccd);
         }
+        let vigilados: BTreeMap<u16, Que> = leer.iter().copied().collect();
         for c in caracteristicas(servicios, ASCS) {
             if c.uuid == Uuid::de16(0x2bc4) {
                 h.oye.push(c.valor);
@@ -499,6 +527,8 @@ impl Perfil for LeAudio {
             d,
             handles: h,
             pendientes: BTreeMap::new(),
+            vigilados,
+            pacs: BTreeMap::new(),
             operando: BTreeMap::new(),
             capacidades_oye: Vec::new(),
             capacidades_habla: Vec::new(),
