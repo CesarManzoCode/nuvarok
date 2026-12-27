@@ -9,8 +9,8 @@ use alloc::vec::Vec;
 
 use biblioteca as nv;
 use controlador::familias::video::{
-    CambioPantalla, CambioPlano, ClasePlano, Cuando, Donde, EnPantalla, Encendida, Encender, EstadoConector, EstadoPlano, Forma,
-    FormaCursor, Gama, PedidoBufer, Senal, TipoConector, TipoSenal,
+    BuferCreado, CambioPantalla, CambioPlano, ClasePlano, Cuando, Donde, EnPantalla, Encendida, Encender, EstadoConector, EstadoPlano, Forma,
+    FormaCursor, Formato, Gama, PedidoBufer, Senal, TipoConector, TipoSenal,
 };
 use nv::interfaz::InfoPantalla;
 use nv::tiempo::Instante;
@@ -19,11 +19,12 @@ use nv::{Error, Memoria};
 use super::Servicio;
 use super::peticiones::Fallo;
 use crate::edid::Edid;
-use crate::interfaz::{FormatoPixel, Modo};
+use crate::interfaz::Modo;
 use crate::protocolo::{
     ConectorRed, CuerpoModo, CuerpoPlano, CuerpoSuperficie, ENTRADAS_GAMA, EstadoRed, ModoRed, SuperficieRed, evento, formato,
     tipo_conector,
 };
+use crate::protocolo::varias::HEREDADA;
 
 /// Lado máximo de una superficie.
 const LADO_MAXIMO: u32 = 16384;
@@ -33,9 +34,12 @@ pub struct Superficie {
     /// Clave de la conexión que la creó.
     pub duena: u64,
     pub datos: SuperficieRed,
-    pub formato: FormatoPixel,
-    /// Su número en el módulo.
+    pub formato: Formato,
+    /// La gráfica que la tiene y su número en el módulo.
+    pub grafica: u32,
     pub bufer: u32,
+    /// Otra manija de su memoria, para que la use otra gráfica (`IMPORTAR`).
+    pub memoria: Option<Memoria>,
 }
 
 /// Lo fijado por una dueña.
@@ -91,7 +95,7 @@ impl Salida {
 }
 
 /// Cómo viaja un tipo de conector.
-fn tipo_red(t: TipoConector) -> u32 {
+pub fn tipo_red(t: TipoConector) -> u32 {
     match t {
         TipoConector::Hdmi => tipo_conector::HDMI,
         TipoConector::DisplayPort | TipoConector::UsbC => tipo_conector::DISPLAYPORT,
@@ -102,34 +106,27 @@ fn tipo_red(t: TipoConector) -> u32 {
     }
 }
 
-fn formato_de(f: u32) -> Option<FormatoPixel> {
-    match f {
-        formato::XRGB8888 => Some(FormatoPixel::Xrgb8888),
-        formato::ARGB8888 => Some(FormatoPixel::Argb8888),
-        formato::XRGB2101010 => Some(FormatoPixel::Xrgb2101010),
-        _ => None,
-    }
-}
-
-/// Cómo describe el núcleo una superficie que se ve con `modo`.
-fn info_nucleo(s: &Superficie, modo: &Modo) -> InfoPantalla {
+/// Cómo describe el núcleo una superficie que se ve con `modo`; `None` si no
+/// sabe dibujar en ese formato.
+fn info_nucleo(s: &Superficie, modo: &Modo) -> Option<InfoPantalla> {
     let (formato, mascaras) = match s.formato {
         // En memoria, azul primero.
-        FormatoPixel::Xrgb8888 | FormatoPixel::Argb8888 => (1, [0; 4]),
-        FormatoPixel::Xrgb2101010 => (2, [0x3ff0_0000, 0x000f_fc00, 0x0000_03ff, 0xc000_0000]),
+        Formato::Xrgb8888 | Formato::Argb8888 => (1, [0; 4]),
+        Formato::Xrgb2101010 | Formato::Argb2101010 => (2, [0x3ff0_0000, 0x000f_fc00, 0x0000_03ff, 0xc000_0000]),
+        _ => return None,
     };
-    InfoPantalla {
+    Some(InfoPantalla {
         ancho: modo.ancho,
         alto: modo.alto,
         pixeles_por_linea: s.datos.paso / 4,
         formato,
         mascaras,
         tamano: u64::from(s.datos.paso) * u64::from(modo.alto),
-    }
+    })
 }
 
 /// Dos modos que se programan igual.
-fn mismo_modo(a: &Modo, b: &Modo) -> bool {
+pub fn mismo_modo(a: &Modo, b: &Modo) -> bool {
     (a.ancho, a.alto, a.reloj_khz, a.h_total, a.v_total, a.entrelazado)
         == (b.ancho, b.alto, b.reloj_khz, b.h_total, b.v_total, b.entrelazado)
 }
@@ -137,21 +134,22 @@ fn mismo_modo(a: &Modo, b: &Modo) -> bool {
 impl Servicio {
     // --- Superficies ---------------------------------------------------------------------
 
-    pub fn crear_superficie(&mut self, clave: u64, c: CuerpoSuperficie) -> Result<(u32, Memoria), Fallo> {
-        let formato = formato_de(c.formato).ok_or_else(|| Fallo::argumento(format!("formato {} desconocido", c.formato)))?;
+    /// `en`: en qué gráfica.
+    pub fn crear_superficie(&mut self, clave: u64, en: u32, c: CuerpoSuperficie) -> Result<(u32, Memoria), Fallo> {
+        let formato = formato::de(c.formato).ok_or_else(|| Fallo::argumento(format!("formato {} desconocido", c.formato)))?;
         if c.ancho == 0 || c.alto == 0 || c.ancho > LADO_MAXIMO || c.alto > LADO_MAXIMO {
             return Err(Fallo::argumento(format!("superficie de {}×{}: cada lado va de 1 a {}", c.ancho, c.alto, LADO_MAXIMO)));
         }
-        let forma = Forma { ancho: c.ancho, alto: c.alto, formato: formato.into() };
-        self.reservar(clave, 0, c.sistema != 0, Some(forma), formato)
+        let forma = Forma { ancho: c.ancho, alto: c.alto, formato };
+        self.reservar(clave, en, 0, c.sistema != 0, Some(forma))
     }
 
     /// Un búfer sin forma, para órdenes, sombreadores y datos.
-    pub fn crear_bufer(&mut self, clave: u64, bytes: u64, sistema: bool) -> Result<(u32, Memoria), Fallo> {
+    pub fn crear_bufer(&mut self, clave: u64, en: u32, bytes: u64, sistema: bool) -> Result<(u32, Memoria), Fallo> {
         if bytes == 0 || bytes > 1 << 30 {
             return Err(Fallo::argumento(format!("búfer de {} bytes: va de 1 byte a 1 GiB", bytes)));
         }
-        self.reservar(clave, bytes, sistema, None, FormatoPixel::Xrgb8888)
+        self.reservar(clave, en, bytes, sistema, None)
     }
 
     /// Reserva en la gráfica; devuelve también la memoria para mandársela a su
@@ -159,13 +157,27 @@ impl Servicio {
     fn reservar(
         &mut self,
         clave: u64,
+        en: u32,
         bytes: u64,
         sistema: bool,
         forma: Option<Forma>,
-        formato: FormatoPixel,
     ) -> Result<(u32, Memoria), Fallo> {
         let donde = if sistema { Donde::Sistema } else { Donde::Video };
-        let creado = self.controlador()?.crear_bufer(&PedidoBufer { donde, forma, bytes })?;
+        let creado = self.controlador_de(en)?.crear_bufer(&PedidoBufer { donde, forma, bytes })?;
+        Ok(self.anotar_superficie(clave, en, bytes, sistema, forma, creado))
+    }
+
+    /// Le da número a un búfer que ya existe en el módulo de la gráfica `en`.
+    pub fn anotar_superficie(
+        &mut self,
+        clave: u64,
+        en: u32,
+        bytes: u64,
+        sistema: bool,
+        forma: Option<Forma>,
+        creado: BuferCreado,
+    ) -> (u32, Memoria) {
+        let formato = forma.map_or(Formato::Xrgb8888, |f| f.formato);
         let (ancho, alto, paso) = match forma {
             Some(f) => (f.ancho, f.alto, creado.paso),
             None => {
@@ -180,24 +192,22 @@ impl Servicio {
             ancho,
             alto,
             paso,
-            formato: match formato {
-                FormatoPixel::Xrgb8888 => formato::XRGB8888,
-                FormatoPixel::Argb8888 => formato::ARGB8888,
-                FormatoPixel::Xrgb2101010 => formato::XRGB2101010,
-            },
+            formato: formato::numero(formato),
             sistema: u32::from(sistema),
             bytes: creado.bytes,
             desplazamiento: 0,
             direccion: creado.direccion,
         };
-        self.superficies.insert(id, Superficie { duena: clave, datos, formato, bufer: creado.id });
-        Ok((id, creado.memoria))
+        // Sin la otra manija solo falta poder pasarla a otra gráfica.
+        let memoria = creado.memoria.duplicar_igual().ok().map(Memoria::desde_manija);
+        self.superficies.insert(id, Superficie { duena: clave, datos, formato, grafica: en, bufer: creado.id, memoria });
+        (id, creado.memoria)
     }
 
     /// Suelta una superficie que ya nadie usa.
     pub fn quitar_superficie(&mut self, id: u32) -> Result<(), Fallo> {
         match self.superficies.remove(&id) {
-            Some(s) => Ok(self.controlador()?.destruir_bufer(s.bufer)?),
+            Some(s) => Ok(self.controlador_de(s.grafica)?.destruir_bufer(s.bufer)?),
             None => Ok(()),
         }
     }
@@ -211,14 +221,17 @@ impl Servicio {
     }
 
     pub fn destruir(&mut self, clave: u64, id: u32) -> Result<(), Fallo> {
-        self.superficie(clave, id)?;
-        if self.salida.usa(id) {
+        let grafica = self.superficie(clave, id)?.grafica;
+        if self.salida.usa(id) || self.en_pantalla(id) {
             return Err(Fallo::nuevo(Error::Ocupado, format!("la superficie {} se está mostrando", id)));
         }
         // Lo mandado a la gráfica puede seguir usándola, y la pantalla puede
         // no haber pasado todavía a la siguiente.
-        self.terminar_aceleracion();
-        self.terminar_cambio()?;
+        if self.es_principal(grafica) {
+            self.terminar_aceleracion();
+            self.terminar_cambio()?;
+        }
+        self.terminar_en(grafica)?;
         self.quitar_superficie(id)?;
         self.adoptar();
         Ok(())
@@ -251,7 +264,7 @@ impl Servicio {
     /// Avisa lo que se conectó o desconectó; si volvió el monitor del modo
     /// fijado, se le vuelve a programar.
     pub fn revisar_conectores(&mut self) {
-        if !self.suscritos(evento::CONEXION) && self.salida.duena.is_none() {
+        if !self.suscritos(evento::CONEXION | evento::PANTALLAS) && self.salida.duena.is_none() {
             return;
         }
         let Ok(c) = self.conectores_actuales() else { return };
@@ -260,14 +273,18 @@ impl Servicio {
         // Los de una rama de DisplayPort se van enteros.
         for (id, _) in antes.iter().filter(|(id, con)| *con && !ahora.iter().any(|a| a.0 == *id)) {
             self.avisar(evento::CONEXION, *id, 0);
+            self.avisar_conexion(None, *id, false);
         }
         for &(id, conectado) in &ahora {
             if antes.contains(&(id, conectado)) {
                 continue;
             }
             self.avisar(evento::CONEXION, id, u64::from(conectado));
+            self.avisar_conexion(None, id, conectado);
             if conectado && self.salida.fijado.as_ref().is_some_and(|f| f.salida.conector == id) {
                 self.reponer_pantalla();
+            } else if conectado && let Some(principal) = self.id_principal() {
+                self.reponer_puesta(principal, id);
             }
         }
     }
@@ -361,7 +378,12 @@ impl Servicio {
             .ok_or_else(|| Fallo::nuevo(Error::NoEncontrado, String::from("el proceso no recibió el recurso de pantalla")))?;
         // Desde aquí la consola del núcleo no dibuja.
         let (consola, info) = recurso.pantalla().map_err(|e| Fallo::nucleo("PantallaObtener", e))?;
-        self.controlador()?.tomar_pantalla(&consola, &info)?;
+        // Una gráfica que eligió la persona y no tiene la imagen del firmware no
+        // tiene nada que tomar.
+        let ajena = self.preferida.is_some() && self.controlador()?.encendidas().is_empty();
+        if !ajena {
+            self.controlador()?.tomar_pantalla(&consola, &info)?;
+        }
         self.salida.duena = Some((clave, consola));
         Ok(())
     }
@@ -381,6 +403,7 @@ impl Servicio {
         }
         self.apagar_audio();
         self.rearmar_vsync();
+        self.soltar_puestas();
         if let Ok(c) = self.controlador() {
             for f in c.restaurar() {
                 self.anotar(format!("FALLO al {}", f));
@@ -439,7 +462,7 @@ impl Servicio {
             return;
         };
         let Some((memoria, desde)) = p.ver().imagen_nucleo(s.bufer) else { return };
-        let info = info_nucleo(s, modo);
+        let Some(info) = info_nucleo(s, modo) else { return };
         if let Err(error) = recurso.cambiar_pantalla(Some((memoria, desde, &info))) {
             let texto = format!(
                 "FALLO PantallaCambiar({}×{}, {:#x}): {:?} ({}); si el núcleo cae, no se verá",
@@ -455,7 +478,11 @@ impl Servicio {
 
     /// Comprueba que una superficie se puede mostrar con `modo`.
     fn para_mostrar(&mut self, clave: u64, id: u32, modo: &Modo) -> Result<u32, Fallo> {
-        let sistema = self.superficie(clave, id)?.datos.sistema != 0;
+        let s = self.superficie(clave, id)?;
+        let (sistema, grafica) = (s.datos.sistema != 0, s.grafica);
+        if !self.es_principal(grafica) {
+            return Err(Fallo::argumento(format!("la superficie {} es de la gráfica {}: a la principal se pasa con IMPORTAR", id, grafica)));
+        }
         if sistema && !self.controlador()?.capacidades().muestra_sistema {
             return Err(Fallo::argumento(format!("la superficie {} está en memoria del sistema: no se puede mostrar", id)));
         }
@@ -472,7 +499,7 @@ impl Servicio {
     /// Pone `modo` en un conector mostrando `bufer` y anota cómo quedó.
     fn encender(&mut self, conector: u32, modo: Modo, bufer: u32, monitor: Option<Vec<u8>>) -> Result<(), Fallo> {
         let cambio = CambioPantalla {
-            senal: Some(Senal::Encender(Box::new(Encender { modo, monitor, ..Encender::default() }))),
+            senal: Some(Senal::Encender(Box::new(Encender { modo, monitor, ..self.senal_pedida(conector, &modo) }))),
             planos: alloc::vec![CambioPlano::imagen(bufer)],
             ..CambioPantalla::de(conector)
         };
@@ -492,6 +519,7 @@ impl Servicio {
     pub fn fijar_modo(&mut self, clave: u64, conector: u32, c: CuerpoModo) -> Result<u32, Fallo> {
         self.exigir_duena(clave)?;
         let modo = Modo::from(&c.modo);
+        let principal = self.id_principal().unwrap_or(HEREDADA);
         let monitor = self.monitor(conector);
         let controlador = self.controlador()?;
         let propios = controlador.modos(conector)?;
@@ -512,7 +540,7 @@ impl Servicio {
         let id = match c.superficie {
             0 => {
                 let negra = CuerpoSuperficie { ancho: modo.ancho, alto: modo.alto, formato: formato::XRGB8888, sistema: 0 };
-                self.crear_superficie(clave, negra)?.0
+                self.crear_superficie(clave, principal, negra)?.0
             }
             id => id,
         };
@@ -527,6 +555,7 @@ impl Servicio {
             Ok(()) => {
                 self.salida.visible = Some(id);
                 self.salida.apagada = false;
+                self.anotar_imagen(principal, conector, bufer);
                 self.informar_nucleo(id, &modo);
                 let vista = self.exigir_imagen(conector, bufer);
                 // El monitor ya se leyó: leerlo por I2C cuesta decenas de ms.
@@ -561,6 +590,9 @@ impl Servicio {
         let bufer = self.para_mostrar(clave, id, &modo)?;
         self.cambiar(CambioPantalla::mostrar(conector, bufer), if en_vsync { Cuando::EnVsync } else { Cuando::Ahora })?;
         self.salida.visible = Some(id);
+        if let Some(principal) = self.id_principal() {
+            self.anotar_imagen(principal, conector, bufer);
+        }
         let instante = Instante::ahora().como_ns();
         self.informar_nucleo(id, &modo);
         Ok(instante)
@@ -665,11 +697,52 @@ impl Servicio {
         for f in fallos {
             self.anotar(format!("FALLO al reponer la pantalla: {}", f));
         }
-        if let (Some((_, modo)), Some(id)) = (puesto, self.salida.visible) {
+        if let (Some((conector, modo)), Some(id)) = (puesto, self.salida.visible) {
             self.informar_nucleo(id, &modo);
+            self.reponer_extras(conector);
         }
         self.encender_audio();
         bien
+    }
+
+    // --- Lo que cambia por `CAMBIAR` (`varias`) ------------------------------------------
+
+    /// La pantalla que sigue el núcleo: la primera que se encendió en la principal.
+    pub fn sigue_el_nucleo(&self, grafica: u32, conector: u32) -> bool {
+        self.es_principal(grafica) && self.salida.fijado.as_ref().is_some_and(|f| f.salida.conector == conector)
+    }
+
+    pub fn hay_fijado(&self) -> bool {
+        self.salida.fijado.is_some()
+    }
+
+    /// Entró un cambio en la pantalla que sigue el núcleo, o la primera de la
+    /// principal. `imagen` es la superficie que pasó a mostrar.
+    pub fn tras_cambio(&mut self, conector: u32, cambio: &CambioPantalla, imagen: Option<u32>) {
+        if imagen.is_some() {
+            self.salida.visible = imagen;
+        }
+        match &cambio.senal {
+            Some(Senal::Encender(e)) => {
+                let modo = e.modo;
+                let salida = self.principal.as_ref().and_then(|p| p.ver().encendidas().into_iter().find(|e| e.conector == conector));
+                let salida = salida.unwrap_or(Encendida {
+                    conector,
+                    modo,
+                    senal: TipoSenal::Virtual,
+                    reloj_khz: modo.reloj_khz,
+                    superficie: None,
+                });
+                self.salida.fijado = Some(Fijado { modo, salida });
+                self.salida.apagada = false;
+            }
+            Some(Senal::Apagar) => self.salida.apagada = true,
+            None => {}
+        }
+        let modo = self.salida.fijado.as_ref().map(|f| f.modo);
+        if let (Some(modo), Some(id), false) = (modo, imagen, self.salida.apagada) {
+            self.informar_nucleo(id, &modo);
+        }
     }
 
     pub fn salida_apagada(&self) -> bool {
@@ -682,6 +755,9 @@ impl Servicio {
         self.salida.plano = None;
         self.salida.cursor = None;
         self.reponer_pantalla();
+        if let Some(principal) = self.id_principal() {
+            self.reponer_puestas(principal);
+        }
     }
 
     // --- Audio de la salida --------------------------------------------------------------

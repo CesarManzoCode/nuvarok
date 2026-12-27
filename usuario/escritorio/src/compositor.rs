@@ -30,6 +30,10 @@ pub struct Escena<'a> {
     /// Ventanas hijas a la vista, de atrás hacia delante, con su lugar.
     pub hijas: &'a [(Rect, &'a Contenido)],
     pub avisos: &'a Avisos,
+    /// La ventana de candidatas del método de entrada.
+    pub candidatas: Option<&'a teclado::Panel>,
+    /// Con la pantalla bloqueada, lo que la tapa todo.
+    pub cerrojo: Option<&'a crate::cerrojo::Cerrojo>,
     /// Puntero dibujado por programa: dónde va su esquina y su imagen.
     pub puntero: Option<(i32, i32, &'a [u32])>,
 }
@@ -375,6 +379,14 @@ impl Taller<'_> {
                 }
             }
             escena.avisos.pintar(l, escena.estilo, area);
+        }
+        if let Some(panel) = escena.candidatas {
+            let area = escena.gestor.medidas.area();
+            paneles::pintar_candidatas(l, escena.estilo, area, panel);
+        }
+        if let Some(c) = escena.cerrojo {
+            c.pintar(l, escena.estilo, escena.gestor.medidas.area());
+            return;
         }
         if let Some((x, y, imagen)) = escena.puntero {
             let visto = Rect::nuevo(x, y, LADO as i32, LADO as i32).cruzar(&l.recorte());

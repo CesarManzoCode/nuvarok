@@ -9,12 +9,17 @@ use administrador::{Plano, bytes_de, leer, texto};
 use biblioteca as nv;
 use nv::canal::{Adjunto, Mensaje};
 use nv::interfaz::{Instante, mapeo, resultado};
+use nv::manija::Manija;
 use nv::tiempo::Duracion;
 use nv::{Canal, Error, Memoria};
 
 use crate::dibujo::Cuadro;
 use crate::interfaz::{AudioMonitor, Modo};
 use crate::protocolo::*;
+
+mod varias;
+
+pub use varias::{Medidas, Puente};
 
 /// Un error del servicio: el del núcleo y la causa completa.
 #[derive(Debug)]
@@ -39,7 +44,7 @@ impl From<Error> for ErrorVideo {
     }
 }
 
-type Res<T> = Result<T, ErrorVideo>;
+pub type Res<T> = Result<T, ErrorVideo>;
 
 /// Una superficie o un búfer creado en el servicio, mapeado en este proceso.
 /// Se destruye con `Cliente::destruir` (o al cerrarse la conexión).
@@ -100,6 +105,27 @@ impl Superficie {
         }
     }
 
+    /// Copia con el procesador una zona (recortada) a la misma de otra
+    /// superficie de 32 bits por píxel.
+    pub fn copiar_a(&self, destino: &Superficie, zona: Rectangulo) {
+        let ancho = self.datos.ancho.min(destino.datos.ancho);
+        let alto = self.datos.alto.min(destino.datos.alto);
+        let x_fin = zona.x.saturating_add(zona.ancho).min(ancho);
+        let y_fin = zona.y.saturating_add(zona.alto).min(alto);
+        if zona.x >= x_fin {
+            return;
+        }
+        let (x, largo) = (zona.x as usize * 4, (x_fin - zona.x) as usize * 4);
+        for y in zona.y as usize..y_fin as usize {
+            let de = self.en(y * self.datos.paso as usize + x, largo);
+            let a = destino.en(y * destino.datos.paso as usize + x, largo);
+            // SEGURIDAD: `en` comprueba los dos rangos, y son memorias distintas.
+            unsafe { core::ptr::copy_nonoverlapping(de, a, largo) };
+        }
+        // SEGURIDAD: solo ordena escrituras.
+        unsafe { core::arch::asm!("sfence", options(nostack, preserves_flags)) };
+    }
+
     /// Copia `bytes` al búfer desde `desplazamiento` (programas y datos).
     pub fn escribir(&self, desplazamiento: usize, bytes: &[u8]) {
         // SEGURIDAD: `en` comprueba el rango; `bytes` no está en la superficie.
@@ -140,8 +166,20 @@ pub struct Suscripcion {
 }
 
 impl Suscripcion {
+    /// El siguiente evento de los que no son de `evento::DE_PANTALLA`.
     pub fn esperar(&self, plazo: Instante) -> Result<EventoVideo, Error> {
         leer::<EventoVideo>(&self.canal.esperar_mensaje(plazo)?.datos)
+    }
+
+    /// El siguiente, con todos sus datos si es de `evento::DE_PANTALLA`; en los
+    /// demás, `grafica` y `conector` son `u32::MAX` y `dato` es su `b`.
+    pub fn esperar_todo(&self, plazo: Instante) -> Result<varias::EventoPantalla, Error> {
+        varias::evento(&self.canal.esperar_mensaje(plazo)?.datos)
+    }
+
+    /// Para esperarla en un puerto junto a otras cosas.
+    pub fn canal(&self) -> &Canal {
+        &self.canal
     }
 }
 
@@ -167,7 +205,7 @@ impl Cliente {
         self.canal
     }
 
-    fn llamar(&self, operacion: u32, id: u32, a: u64, b: u64, cuerpo: &[u8], adjunta: Option<&Canal>) -> Res<Contestado> {
+    fn llamar(&self, operacion: u32, id: u32, a: u64, b: u64, cuerpo: &[u8], adjunta: Option<&Manija>) -> Res<Contestado> {
         self.llamar_en(self.espera, operacion, id, a, b, cuerpo, adjunta)
     }
 
@@ -180,7 +218,7 @@ impl Cliente {
         a: u64,
         b: u64,
         cuerpo: &[u8],
-        adjunta: Option<&Canal>,
+        adjunta: Option<&Manija>,
     ) -> Res<Contestado> {
         let peticion = Peticion { operacion, id, a, b };
         let mut bytes = Vec::with_capacity(size_of::<Peticion>() + cuerpo.len());
@@ -284,8 +322,12 @@ impl Cliente {
     /// Una superficie en memoria de video (se puede mostrar) o, si `sistema`,
     /// en memoria del sistema (para copias y dibujo).
     pub fn crear_superficie(&self, ancho: u32, alto: u32, formato: u32, sistema: bool) -> Res<Superficie> {
+        self.crear_superficie_con(0, ancho, alto, formato, sistema)
+    }
+
+    fn crear_superficie_con(&self, id: u32, ancho: u32, alto: u32, formato: u32, sistema: bool) -> Res<Superficie> {
         let cuerpo = CuerpoSuperficie { ancho, alto, formato, sistema: u32::from(sistema) };
-        let c = self.llamar(operacion::CREAR_SUPERFICIE, 0, 0, 0, bytes_de(&cuerpo), None)?;
+        let c = self.llamar(operacion::CREAR_SUPERFICIE, id, 0, 0, bytes_de(&cuerpo), None)?;
         self.recibir_superficie(c)
     }
 

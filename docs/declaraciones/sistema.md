@@ -3,7 +3,7 @@ id: sistema
 tipo: declaracion
 capa: pieza
 codigo: usuario/sistema
-depende_de: [comun, biblioteca, nucleo, entorno, teclado, archivos, usuarios, ancla, configuracion, instalador, interprete, usb, disco, video, red, hora, sonido, politica-energia, respaldo, dibujo, distribuciones, linux]
+depende_de: [comun, biblioteca, nucleo, entorno, teclado, archivos, usuarios, ancla, configuracion, instalador, interprete, usb, entrada, disco, video, red, hora, sonido, bluetooth, politica-energia, respaldo, dibujo, distribuciones, linux, wifi, impresion, modem]
 decisiones: [D-012, D-025, D-028, D-029, D-032, D-033, D-034, D-035, D-044, D-055, D-057, D-059]
 errores: [E-270, E-275, E-282, E-288]
 zonas_protegidas:
@@ -28,9 +28,14 @@ máquina se apaga. El contrato con los programas está en `entorno::sistema`.
 - **Servicios** (`levantar.rs`): su propio `archivos` (raíz en memoria, una sola
   vez), la partición de sistema del disco de la instalación en `/disco` con
   `/sistema` y `/personas` enlazados a ella, y `usuarios`, `ancla` y
-  `configuracion`. Sin partición, todo queda en memoria. Al volver a levantar
+  `configuracion`. Sin partición, todo queda en memoria. Con la partición
+  montada entrega a `bluetooth` su conexión con los archivos, donde guarda los
+  vínculos (no en las pruebas). Al volver a levantar
   lleva lo sucio al medio, termina todos los servicios a la vez ([E-275](../errores/E-275.md)) y desmonta
   todo lo que haya sobre el aparato USB, también lo montado por `ancla`.
+- **Wi-Fi**: `base.wifi` es la conexión que da `inicio`. Al levantar, y con los directorios
+  puestos, le pasa a [wifi](wifi.md) una conexión con `archivos` para guardar las redes;
+  en modo de prueba, no.
 - **Disco que no sirve**: partición dañada, sin terminar de instalar o que no
   monta: se dice por qué y se elige seguir en memoria, reinstalar o reiniciar.
   Nunca se queda sin terminal.
@@ -42,6 +47,10 @@ máquina se apaga. El contrato con los programas está en `entorno::sistema`.
   de `sistema.entrada_automatica`. Después corre `sistema.al_entrar` con
   `interprete.elf -c`, y el escritorio si lo dice
   `sistema.escritorio_al_entrar`.
+- **Huella** (2026-12-27, escrito, sin compilar ni probar): al lanzar `usuarios` le pasa la
+  conexión con [plataforma](plataforma.md) que maneja huellas, pedida a `buses` sin esperar.
+  En la consola, tras el nombre, si la cuenta activó entrar con huella se lee el dedo mientras
+  se pide la contraseña, que sigue valiendo; si el dedo falla queda la contraseña.
 - **Personalidad** (P-13, D-055): la elige el usuario en `sistema.personalidad`.
   Con «ninguna» no se lanzan `linux.elf` ni `distribuciones.elf` ni se dan
   conexiones con ellas. El instalador las pide él, ya elegida la personalidad.
@@ -54,17 +63,26 @@ máquina se apaga. El contrato con los programas está en `entorno::sistema`.
   programa recibe conexiones con las dos (el instalador, solo con
   `distribuciones`). Si una muere se dice y se vuelve a levantar para lo
   siguiente, sin cerrar la sesión; `CANAL` da la conexión nueva.
+- **Impresión**: `base.impresion` es la primera conexión con [impresion](impresion.md), que da
+  `inicio`; `CANAL` `impresion` saca de ella otra sin esperar respuesta, y ese primer mensaje
+  es lo que lo hace arrancar. Antes le entrega por esa primera conexión, una vez cada una, una
+  conexión con `archivos` para lo que recuerda (al arrancar, si ya había algo guardado) y una con
+  `buses` limitada a los puertos paralelo.
 - **Programas**: cada uno recibe su `entorno::sesion` en el grupo de la sesión,
   con conexiones que ya llevan la identidad de la persona; si no se pudo
   identificar la de `ancla` o la de `configuracion`, la recibe muerta. Los
   servicios del paquete no se lanzan.
-- **Consola**: es el anfitrión de `entorno::terminal`. El teclado llega de `usb`
-  y lo traduce [teclado](teclado.md). Con el escritorio a la vista no toma
+- **Consola**: es el anfitrión de `entorno::terminal`. El teclado llega de
+  [entrada](entrada.md) y, si no está, no da los avisos o se corta, de `usb`;
+  lo traduce [teclado](teclado.md). El escritorio recibe además `entrada`. Con el escritorio a la vista no toma
   teclas; si el escritorio cae, dice el código y vuelve. Ctrl+Alt+Supr ofrece
   reiniciar. Cada entrada avisa actividad a `politica-energia`, como mucho una
   vez por segundo. Lo que escribe el programa pasa por `dibujo::rejilla`, que
   le contesta sus consultas y deja en la consola del núcleo lo que ella sabe
   mostrar.
+- **Pantallas** (`monitores.rs`, orden `PANTALLAS`): las gráficas y los monitores, preguntados
+  al servicio de video en el momento. Lee cada monitor: tarda decenas de milisegundos
+  (2026-12-26, escrito, sin compilar ni probar).
 - **Energía**: apagan, reinician y suspenden el dueño o quien tenga
   `maquina.apagar`. Antes se cierran las sesiones y se vacía y desmonta; si
   `politica-energia` no puede, se usa el recurso raíz.
@@ -79,9 +97,12 @@ máquina se apaga. El contrato con los programas está en `entorno::sistema`.
   su `linux.elf`, que estrena la distribución) y se espera a
   que termine antes de entrar.
 - **Configuración** (`aplicar.rs`): en su propio hilo aplica al arrancar y en
-  cada cambio `energia.*`, `hora.*`, `red.*`, `sonido.*`, `memoria.respaldo`
+  cada cambio `energia.*`, `hora.*`, `red.*`, `sonido.*`, `bluetooth.*`, `memoria.respaldo`
   (solo memoria comprimida, sin disco), `cuentas.*`, `sistema.nombre` y
   `teclado.distribucion`; lo que no se puede aplicar se dice completo.
+  Si el [sonido](sonido.md) todavía no tiene ninguna salida que se pueda usar,
+  antes de aplicarle el volumen le pide `REVISAR`, que contesta cuando terminan
+  sus cargas.
   `energia.boton_encendido = hibernar` no se aplica. `hora.zona` la aplica quien
   muestra la hora; lo del escritorio, `escritorio.elf`.
 
@@ -89,10 +110,63 @@ máquina se apaga. El contrato con los programas está en `entorno::sistema`.
 
 Las respuestas y el primer tamaño de la consola van por la misma cola que las teclas. El aplicador espera a que el principal tenga lugar. ([E-288](../errores/E-288.md); 2026-12-23, escrito, sin probar en la máquina real).
 
+Da a los programas la conexión con [entrada](entrada.md) (`CANAL` con `sesion::ENTRADA`).
+Da a los programas la conexión con [wifi](wifi.md) (`CANAL` con `sesion::WIFI`) y aplica las
+claves `wifi.*`. Lo mismo con los [módems](modem.md) (`sesion::MODEM` y `modem.*`), y da la
+conexión con `red` al intérprete al lanzarlo, para la
+descarga de perfiles eSIM. Al volver `red.direccion` a automática no toca las direcciones fijas de las
+redes Wi-Fi ni el punto de acceso compartido.
+
+**Teclado.** Las claves `teclado.*` llegan por el aplicador. Las teclas de la
+máquina las cumple un hilo aparte (`teclas.rs`), también con el escritorio
+abierto; suspender y apagar, el anfitrión. En la terminal, la ventana de
+candidatas es el último renglón. Al pedir nombre, contraseñas o disco no hay
+método de entrada.
+
+- Brillo: el de la gráfica si el panel lo tiene; si no, el de `plataforma`; si
+  no, `pantalla.brillo` por programa.
+- Avión (`radios.avion`): pone en `no` las claves de Wi-Fi, Bluetooth y
+  módems, y guarda en `radios.avion_antes` las que había para reponerlas. Al
+  reiniciar sigue puesto, porque son claves.
+- Apagar pantalla: brillo del panel a 0 (o el mínimo del firmware) hasta la
+  siguiente pulsación. Panel táctil: su superficie, por `entrada`. Cámara:
+  alterna `camara.permiso` entre `negar` y el anterior. Perfil: rota
+  `energia.perfil` y el del firmware.
+- Pantalla: rota qué monitores muestran, en `pantalla.monitores`.
+- LED de mayúsculas y números: siguen al estado de `teclado`.
+- `teclado.dat` se entrega como `PROGRAMA` a configuración, instalador,
+  intérprete, escritorio y Linux.
+- `buses` se escucha en un hilo (`plataforma_teclas.rs`) que espera sin plazo a
+  que se lance; las teclas de ACPI y WMI entran como las de un teclado (las sin
+  uso de HID, por la página propia `teclado::especiales::PLACA`). El escritorio
+  no las ve: las suyas (lanzador, abrir un programa) se le reenvían
+  (`entorno::bloqueo`).
+
+**Bloqueo** (`bloqueo.rs`). La sesión bloqueada la guarda el anfitrión, no el
+escritorio. Se bloquea con la tecla o la acción `bloquear`, la orden
+`BLOQUEAR` (consola y menú del escritorio), el aviso de
+[politica-energia](politica-energia.md), tras `sistema.bloquear_tras` minutos
+sin teclado ni ratón (de fábrica 0, nunca) y al suspender
+(`sistema.bloquear_al_suspender`, de fábrica `si`). Mientras dura:
+- la contraseña la lee él, del teclado; el escritorio solo pinta lo que se le
+  dice y, sin escritorio, la pinta la consola;
+- a esa sesión no le da programas ni conexiones;
+- lo que escriba la consola se guarda sin mostrarse;
+- si el escritorio o el programa de la consola terminan, se atiende al abrir: no
+  vuelve la consola con la sesión abierta.
+Sin instalación o sin [usuarios](usuarios.md) no hay contraseña y no se bloquea.
+
+Lo que falta: la inactividad no cuenta táctil ni mandos, y un programa que
+reproduce no la detiene. Lo que los programas en marcha hacen por sus propias
+conexiones sigue mientras está bloqueada. El modo avión no enciende ningún LED.
+Sin compilar ni probar.
+
 ## Se toca libremente
 Textos de la consola y el orden en que se aplican los grupos de claves.
 
 ## No tocar sin revisar
+- Bloqueo: la contraseña no sale del anfitrión; nada de la sesión bloqueada se
+  muestra ni se abre antes de comprobarla.
 - `montar_disco`: solo particiones de tipo `sistema::TIPO_SISTEMA`, de cualquier
   disco; primero las del disco con que se arrancó, USB o interno (lo da `inicio`). Una
   sin terminar no se usa. Al terminar de instalar, solo la que tiene el GUID
@@ -103,6 +177,8 @@ Textos de la consola y el orden en que se aplican los grupos de claves.
   está; `levantar` la termina de poner si se cortó ahí.
 
 ## Dónde tener más cuidado
+- Lo que el equipo pide soltar (`soltar.rs`): pide por la conexión `buses` que `sistema` ya tiene otra propia, se suscribe a la familia `plataforma` (aparte de la suscripción de las teclas, de la que no toma nada) y contesta lo que sigue en uso. Con archivos abiertos en un disco USB no se desmonta ninguno; y si alguno de los que habría que desmontar es el disco desde el que arrancó el sistema, se cancela y se dice. Sin ese hilo, ni la base de una Surface Book se separa ni se cambia de gráfica en un MacBook.
+
 - La pantalla se limpia antes de levantar: lo que pueda tardar por el medio dice
   antes qué se espera ([E-282](../errores/E-282.md)).
 - `sistema` atiende en un solo hilo: las conexiones con `linux` y

@@ -1,18 +1,17 @@
-//! Controlador xHCI (USB 2 y USB 3) en modo usuario.
+//! Controlador xHCI (USB 2 y USB 3) en modo usuario: el `AnfitrionUsb` que el
+//! servicio trae dentro, porque de él depende arrancar desde una USB.
 //!
-//! Un `Controlador` es una función PCI xHCI entregada por el administrador de
-//! aparatos. Arma por DMA (con la IOMMU) el DCBAA, los scratchpads, el anillo
-//! de órdenes y el anillo de eventos del interruptor 0 (interrupción MSI-X, MSI
-//! o INTx; sin ninguna, se sondea), atiende los puertos raíz, enumera lo que se
-//! conecta y entrega cada aparato a las clases (`clases`).
+//! Arma por DMA (con la IOMMU) el DCBAA, los scratchpads, el anillo de órdenes y
+//! el anillo de eventos del interruptor 0 (interrupción MSI-X, MSI o INTx; sin
+//! ninguna, se sondea). Los puntos isócronos usan el interruptor 1, si hay
+//! vectores: así su caudal no retrasa a los demás.
 //!
-//! Todo corre en el hilo del servicio. Las órdenes y las transferencias de
-//! control de la enumeración son bloqueantes: mientras esperan sondean el
-//! anillo de eventos (`procesar_eventos`), que solo anota resultados; nada de
-//! lo que llega se entrega a las clases dentro de una espera, sino después,
-//! desde `servir`.
+//! Aquí solo está el chip: ranuras, puntos, transferencias y puertos raíz. Qué
+//! hay enchufado y quién lo atiende es de `crate::nucleo`.
+//!
+//! Las órdenes esperan su resultado sondeando el anillo de eventos
+//! (`procesar_eventos`), que solo anota: lo que pasó sale por `tomar`.
 
-use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::string::String;
@@ -20,31 +19,39 @@ use alloc::vec::Vec;
 use core::sync::atomic::{Ordering, fence};
 
 use biblioteca as nv;
+use controlador::familias::usb::{Suceso, Velocidad, VelocidadEnlace};
+use controlador::pci::Dma;
+use controlador::{Avisos, Firmware};
 use nv::interfaz::{ModoInterrupcion, mapeo};
 use nv::manija::Interrupcion;
 use nv::tiempo::{Duracion, Instante};
-use nv::{Aparato, Memoria, Puerto};
-use usb::EventoUsb;
+use nv::{Aparato, Memoria};
 
-use crate::clases::{Clase, Completada, InfoDispositivo, Manejador};
-use crate::descriptores::{ConfiguracionUsb, DescAparato, EndpointUsb, TipoTransferencia};
 use crate::dma::{Bloque, PAGINA, PoolDma};
 use crate::error::{Causa, ConLugar, ErrorUsb, R};
-use crate::hub::Hub;
 
+pub mod anfitrion;
 pub mod anillo;
-mod ctxclase;
-pub mod enumeracion;
+mod aparatos;
+pub mod chip;
 mod puertos;
+mod rarezas;
+mod reanudar;
 pub mod regs;
-pub mod reanudar;
 mod transferencias;
 
 use anillo::{Anillo, AnilloEventos, Trb};
+use aparatos::AparatoXhci;
+use rarezas::{Rareza, Rarezas};
 use regs::{cmd, crcr, hcc1, iman, portsc, sts, trb};
 
 /// TRB de cada anillo de órdenes y de eventos.
 const TRB_ANILLO_GRANDE: usize = 256;
+/// Los del anillo de eventos de los puntos isócronos.
+const TRB_EVENTOS_ISOCRONOS: usize = 1024;
+/// Los avisos de sus dos interrupciones.
+const AVISO_CERO: u32 = 0;
+const AVISO_UNO: u32 = 1;
 /// Cada cuánto se leen los registros de estado aunque no haya eventos ni
 /// interrupción: así se nota un controlador que dejó de responder.
 const REVISION_ESTADO: Duracion = Duracion::desde_ms(10);
@@ -110,102 +117,25 @@ pub struct Protocolo {
     pub primer_puerto: u8,
     pub cantidad: u8,
     pub tipo_ranura: u8,
+    /// Los bits 16..=27 que cada protocolo define a su manera.
+    pub propios: u32,
     /// Velocidades definidas: (identificador, bits por segundo).
     pub velocidades: Vec<(u8, u64)>,
 }
 
 /// Un puerto raíz.
-#[derive(Clone, Debug)]
-pub struct PuertoRaiz {
+#[derive(Clone, Copy, Debug)]
+pub struct Puerto {
     pub numero: u8,
     pub usb3: bool,
     pub protocolo: usize,
-    /// Ranura del aparato conectado.
-    pub dispositivo: Option<u8>,
 }
 
-/// Una transferencia en vuelo.
-pub struct Td {
-    /// Número propio del controlador.
-    pub id: u64,
-    /// Lo que se entrega como `Completada::id`.
-    pub etiqueta: u64,
-    pub primero: usize,
-    pub cantidad: usize,
-    pub ultimo: usize,
-    pub datos: Option<Bloque>,
-    pub largo: usize,
-    pub entrada: bool,
-    pub residuo: Option<u32>,
-    pub periodica: bool,
-}
-
-/// Las transferencias periódicas armadas en un endpoint, una por búfer.
-pub struct Periodica {
-    pub buferes: Vec<Bloque>,
-    pub largo: usize,
-}
-
-/// Un endpoint con anillo.
-pub struct Endpoint {
-    pub dci: u8,
-    /// `bEndpointAddress` (0x00 para el endpoint 0 de control).
-    pub direccion: u8,
-    pub tipo: TipoTransferencia,
-    pub entrada: bool,
-    pub mps: u16,
-    /// Con qué se configuró (`None` en el endpoint 0).
-    pub descriptor: Option<EndpointUsb>,
-    pub anillo: Anillo,
-    pub tds: VecDeque<Td>,
-    pub periodica: Option<Periodica>,
-    pub errores: u8,
-    pub detenido: bool,
-}
-
-/// Un manejador de clase con lo que atiende.
-pub struct ManejadorActivo {
-    /// `None` mientras se lo está llamando.
-    pub objeto: Option<Box<dyn Manejador>>,
-    pub nombre: String,
-    /// Endpoints (DCI) que usa.
-    pub endpoints: Vec<u8>,
-    /// Interfaces que atiende.
-    pub interfaces: Vec<u8>,
-}
-
-/// Un aparato USB direccionado por una ranura.
-pub struct Dispositivo {
-    pub ranura: u8,
-    pub info: InfoDispositivo,
-    pub desc: DescAparato,
-    /// Velocidad como la dice el puerto (identificador de velocidad de xHCI).
-    pub velocidad_raw: u8,
-    pub ruta: u32,
-    pub puerto_raiz: u8,
-    /// 1 si cuelga de un puerto raíz, 2 si de un concentrador de ese puerto…
-    pub nivel: u8,
-    pub padre: Option<u8>,
-    /// Puerto del concentrador (o puerto raíz) donde está.
-    pub puerto_padre: u8,
-    /// Concentrador de alta velocidad con el traductor de transacciones y su
-    /// puerto, para aparatos de baja y plena velocidad.
-    pub tt: Option<(u8, u8)>,
-    pub ctx_salida: Bloque,
-    pub ctx_entrada: Bloque,
-    pub eps: Vec<Option<Endpoint>>,
-    pub config: Option<ConfiguracionUsb>,
-    pub direccionado: bool,
-    pub configurado: bool,
-    pub manejadores: Vec<ManejadorActivo>,
-    pub hub: Option<Hub>,
-}
-
-/// Una transferencia terminada, a la espera de entregarse.
-pub struct CompletadaRanura {
-    pub ranura: u8,
-    pub dci: u8,
-    pub completada: Completada,
+/// El interruptor de los puntos isócronos.
+struct Segundo {
+    eventos: AnilloEventos,
+    /// `None` si no se pudo volver a pedir: se revisa con el otro.
+    interrupcion: Option<Interrupcion>,
 }
 
 /// Resultado de una orden.
@@ -217,56 +147,48 @@ pub struct ResultadoCmd {
 }
 
 /// Un controlador xHCI.
-pub struct Controlador {
-    pub indice: usize,
+pub struct Xhci {
     /// Nombre en el administrador de aparatos (`usb0`).
-    pub nombre: String,
-    pub pci_fabricante: u16,
-    pub pci_aparato: u16,
-    pub pci_direccion: u32,
-    pub aparato: Aparato,
-    pub mmio: Mmio,
+    nombre: String,
+    aparato: Aparato,
+    firmware: Firmware,
+    avisos: Avisos,
+    rarezas: Rarezas,
+    mmio: Mmio,
     mapa_bar: (usize, usize),
     _bar: Memoria,
-    pub pool: PoolDma,
-    pub op: usize,
+    pool: PoolDma,
+    /// El mismo dominio, para la memoria que fija quien encola.
+    dma: Dma,
+    op: usize,
     rt: usize,
     db: usize,
-    pub max_ranuras: u8,
-    pub max_puertos: u8,
-    pub ctx64: bool,
-    pub tam_pagina: usize,
-    pub version: u16,
-    pub protocolos: Vec<Protocolo>,
-    pub puertos: Vec<PuertoRaiz>,
+    max_ranuras: u8,
+    max_puertos: u8,
+    max_interruptores: u32,
+    hcc1: u32,
+    hcc2: u32,
+    ctx64: bool,
+    version: u16,
+    protocolos: Vec<Protocolo>,
+    puertos: Vec<Puerto>,
     dcbaa: Bloque,
     scratch: Vec<Bloque>,
     cmd: Anillo,
     eventos: AnilloEventos,
     interrupcion: Option<Interrupcion>,
-    pub modo_interrupcion: &'static str,
-    pub ranuras: Vec<Option<Dispositivo>>,
+    modo_interrupcion: &'static str,
+    segundo: Option<Segundo>,
+    ranuras: Vec<Option<AparatoXhci>>,
     cmd_bus: u64,
     resultado_cmd: Option<ResultadoCmd>,
-    pub cambios_puertos: VecDeque<u8>,
-    pub completadas: VecDeque<CompletadaRanura>,
-    /// Endpoints detenidos por un error que esperan su recuperación.
-    pub recuperar: Vec<(u8, u8)>,
-    /// Eventos para los suscriptores.
-    pub salida: Vec<EventoUsb>,
-    pub clases: Vec<Box<dyn Clase>>,
-    /// Sube con cada conexión o desconexión.
-    pub generacion: u64,
-    pub muerto: bool,
-    pub en_marcha: bool,
-    pub siguiente_td: u64,
-    /// Una interrupción llegó desde la última vez que se sirvió.
-    pub interrupcion_pendiente: bool,
+    sucesos: VecDeque<Suceso>,
+    muerto: bool,
+    en_marcha: bool,
+    /// Una interrupción llegó desde la última vez que se atendió.
+    interrupcion_pendiente: bool,
     /// Cuándo toca leer los registros de estado (`REVISION_ESTADO`).
-    pub revisar_en: Instante,
-    /// Otra manija del puerto del servicio: los manejadores de clase observan
-    /// por ella sus canales (`ContextoClase::observar`).
-    pub puerto_servicio: Puerto,
+    revisar_en: Instante,
 }
 
 /// Duerme `us` microsegundos.
@@ -279,17 +201,13 @@ pub fn pausa_ms(ms: u64) {
     nv::hilo::dormir(Duracion::desde_ms(ms));
 }
 
-impl Controlador {
-    /// Arma el controlador y lo deja corriendo, con los puertos conectados
-    /// anotados para atenderlos.
-    pub fn iniciar(
-        indice: usize,
-        nombre: String,
-        pci: (u16, u16, u32),
-        aparato: Aparato,
-        puerto: &Puerto,
-        clave: u64,
-    ) -> R<Controlador> {
+impl Xhci {
+    /// Arma el controlador y lo deja corriendo, con un `Suceso::Puerto` por cada
+    /// puerto conectado. `pci`: fabricante y aparato.
+    pub fn iniciar(nombre: String, pci: (u16, u16), aparato: Aparato, avisos: Avisos, firmware: Firmware) -> R<Xhci> {
+        // Antes que nada: un Renesas sin firmware ni siquiera contesta sus registros.
+        let rarezas = Rarezas::de(pci.0, pci.1, 0x100);
+        preparar_chip(&nombre, &aparato, &rarezas, &firmware)?;
         let (bar, tamano) = aparato.bar(0).en("AparatoBar(0)")?;
         let bar = bar.ok_or_else(|| ErrorUsb::nuevo("el BAR 0 no es de memoria", Causa::NoSoportado))?;
         let largo = (tamano as usize).next_multiple_of(PAGINA).clamp(PAGINA, 16 << 20);
@@ -301,13 +219,19 @@ impl Controlador {
         let hcs1 = mmio.leer32(regs::CAP_HCS1);
         let hcs2 = mmio.leer32(regs::CAP_HCS2);
         let hcc = mmio.leer32(regs::CAP_HCC1);
+        let hcc2 = if longitud > regs::CAP_HCC2 { mmio.leer32(regs::CAP_HCC2) } else { 0 };
         if longitud < 0x10 || version == 0xffff || hcs1 == u32::MAX {
             return Err(ErrorUsb::nuevo(
                 format!("registros de capacidad ilegibles (largo {:#x}, versión {:#06x}, HCSPARAMS1 {:#x})", longitud, version, hcs1),
                 Causa::Muerto,
             ));
         }
+        let rarezas = Rarezas::de(pci.0, pci.1, version);
+        for causa in &rarezas.causas {
+            crate::nota!("{}: particularidad: {}", nombre, causa);
+        }
         let max_ranuras = (hcs1 & 0xff) as u8;
+        let max_interruptores = (hcs1 >> 8) & 0x7ff;
         let max_puertos = (hcs1 >> 24) as u8;
         let scratchpads = (((hcs2 >> 21) & 0x1f) << 5 | ((hcs2 >> 27) & 0x1f)) as usize;
         let ctx64 = hcc & hcc1::CSZ != 0;
@@ -322,13 +246,13 @@ impl Controlador {
             for k in 0..proto.cantidad {
                 let numero = proto.primer_puerto.saturating_add(k);
                 if numero >= 1 && numero <= max_puertos {
-                    puertos.push(PuertoRaiz { numero, usb3: proto.mayor >= 3, protocolo: p, dispositivo: None });
+                    puertos.push(Puerto { numero, usb3: proto.mayor >= 3, protocolo: p });
                 }
             }
         }
         if puertos.is_empty() {
             for numero in 1..=max_puertos {
-                puertos.push(PuertoRaiz { numero, usb3: false, protocolo: usize::MAX, dispositivo: None });
+                puertos.push(Puerto { numero, usb3: false, protocolo: usize::MAX });
             }
         }
         puertos.sort_by_key(|p| p.numero);
@@ -360,7 +284,12 @@ impl Controlador {
         }
 
         let dominio = aparato.dominio_dma().en("AparatoDominioDma")?;
-        let mut pool = PoolDma::nuevo(dominio)?;
+        let bits = rarezas.bits_dma(if hcc & hcc1::AC64 != 0 { 64 } else { 32 });
+        let mut pool = PoolDma::nuevo(dominio, bits)?;
+        if rarezas.tiene(Rareza::LeeDeMas) {
+            pool.apartar_final();
+        }
+        let dma = Dma::nuevo(&aparato, bits).map_err(|f| ErrorUsb::nuevo("dominio DMA", Causa::Anfitrion(f)))?;
         let dcbaa = pool.reservar(PAGINA, PAGINA).map_err(|e| e.en("DCBAA"))?;
         let mut scratch = Vec::new();
         if scratchpads > 0 {
@@ -376,25 +305,26 @@ impl Controlador {
         let cmd_anillo = Anillo::nuevo(&mut pool, TRB_ANILLO_GRANDE).map_err(|e| e.en("anillo de órdenes"))?;
         let eventos = AnilloEventos::nuevo(&mut pool, TRB_ANILLO_GRANDE).map_err(|e| e.en("anillo de eventos"))?;
 
-        let puerto_servicio = Puerto::desde_manija(puerto.duplicar_igual().en("ObjetoDuplicar (puerto del servicio)")?);
-        let mut c = Controlador {
-            indice,
+        let mut c = Xhci {
             nombre,
-            pci_fabricante: pci.0,
-            pci_aparato: pci.1,
-            pci_direccion: pci.2,
             aparato,
+            firmware,
+            avisos,
+            rarezas,
             mmio,
             mapa_bar: (base, largo),
             _bar: bar,
             pool,
+            dma,
             op,
             rt,
             db,
             max_ranuras,
             max_puertos,
+            max_interruptores,
+            hcc1: hcc,
+            hcc2,
             ctx64,
-            tam_pagina,
             version,
             protocolos,
             puertos,
@@ -404,24 +334,18 @@ impl Controlador {
             eventos,
             interrupcion: None,
             modo_interrupcion: "sin interrupciones (se sondea)",
+            segundo: None,
             ranuras: (0..=usize::from(max_ranuras)).map(|_| None).collect(),
             cmd_bus: 0,
             resultado_cmd: None,
-            cambios_puertos: VecDeque::new(),
-            completadas: VecDeque::new(),
-            recuperar: Vec::new(),
-            salida: Vec::new(),
-            clases: crate::clases::registro(),
-            generacion: 0,
+            sucesos: VecDeque::new(),
             muerto: false,
             en_marcha: false,
-            siguiente_td: 1,
             interrupcion_pendiente: false,
             revisar_en: Instante::desde_ns(0),
-            puerto_servicio,
         };
         c.reiniciar()?;
-        c.programar(puerto, clave)?;
+        c.programar();
         c.arrancar()?;
         Ok(c)
     }
@@ -436,20 +360,21 @@ impl Controlador {
         self.mmio.escribir32(self.op + registro, valor);
     }
 
-    pub fn leer_puerto(&self, numero: u8) -> u32 {
-        self.mmio.leer32(self.op + regs::OP_PUERTOS + usize::from(numero - 1) * regs::PUERTO_TAMANO)
+    /// Dónde están los registros de un puerto (desde 1).
+    fn registros_puerto(&self, numero: u8) -> usize {
+        self.op + regs::OP_PUERTOS + usize::from(numero.saturating_sub(1)) * regs::PUERTO_TAMANO
     }
 
-    pub fn escribir_puerto(&self, numero: u8, valor: u32) {
-        self.mmio.escribir32(self.op + regs::OP_PUERTOS + usize::from(numero - 1) * regs::PUERTO_TAMANO, valor);
+    fn leer_puerto(&self, numero: u8) -> u32 {
+        self.mmio.leer32(self.registros_puerto(numero))
     }
 
-    fn registro_interruptor(&self, registro: usize) -> usize {
-        self.rt + regs::interruptor(0) + registro
+    fn escribir_puerto(&self, numero: u8, valor: u32) {
+        self.mmio.escribir32(self.registros_puerto(numero), valor);
     }
 
     /// Toca el timbre de la ranura (0 = órdenes) con el destino.
-    pub fn timbre(&self, ranura: u8, destino: u32) {
+    fn timbre(&self, ranura: u8, destino: u32) {
         fence(Ordering::SeqCst);
         self.mmio.escribir32(self.db + 4 * usize::from(ranura), destino);
     }
@@ -482,14 +407,44 @@ impl Controlador {
             self.escribir_op(regs::OP_CMD, orden & !(cmd::EJECUTAR | cmd::INTE | cmd::HSEE));
         }
         self.esperar_bits(regs::OP_STS, sts::DETENIDO, sts::DETENIDO, 500, "esperar que se detenga")?;
+        if self.rarezas.tiene(Rareza::BorrarDirecciones) {
+            self.borrar_direcciones();
+        }
         self.escribir_op(regs::OP_CMD, cmd::REINICIO);
+        if self.rarezas.tiene(Rareza::PausaTrasReinicio) {
+            pausa_ms(1);
+        }
         self.esperar_bits(regs::OP_CMD, cmd::REINICIO, 0, 2000, "reinicio del controlador (HCRST)")?;
         self.esperar_bits(regs::OP_STS, sts::NO_LISTO, 0, 2000, "esperar que esté listo tras el reinicio")?;
         Ok(())
     }
 
+    /// Pone en cero las direcciones que dejó el firmware en la mitad alta. El chip
+    /// las usa aunque esté detenido: se espera su error, que el reinicio borra.
+    fn borrar_direcciones(&self) {
+        let orden = self.leer_op(regs::OP_CMD);
+        self.escribir_op(regs::OP_CMD, orden & !cmd::HSEE);
+        self.escribir_op(regs::OP_STS, sts::ERROR_SISTEMA);
+        let mut registros = Vec::from([self.op + regs::OP_DCBAAP, self.op + regs::OP_CRCR]);
+        for n in 0..self.max_interruptores.min(1024) as usize {
+            let i = self.rt + regs::interruptor(n);
+            registros.extend([i + regs::INT_ERSTBA, i + regs::INT_ERDP]);
+        }
+        let mut borrados = 0;
+        for r in registros {
+            if self.mmio.leer64(r) >> 32 != 0 {
+                self.mmio.escribir64(r, 0);
+                borrados += 1;
+            }
+        }
+        if borrados > 0 {
+            let fallo = self.esperar_bits(regs::OP_STS, sts::ERROR_SISTEMA, sts::ERROR_SISTEMA, 32, "el error que provoca borrar las direcciones");
+            crate::nota!("{}: {} direcciones del firmware borradas ({})", self.nombre, borrados, if fallo.is_ok() { "con el error esperado" } else { "sin error" });
+        }
+    }
+
     /// Escribe los registros con lo que se armó.
-    fn programar(&mut self, puerto: &Puerto, clave: u64) -> R<()> {
+    fn programar(&mut self) {
         let ranuras = u32::from(self.max_ranuras.min(255));
         self.escribir_op(regs::OP_CONFIG, ranuras);
         self.mmio.escribir64(self.op + regs::OP_DCBAAP, self.dcbaa.bus);
@@ -500,18 +455,20 @@ impl Controlador {
         self.mmio.escribir64(i + regs::INT_ERDP, self.eventos.segmento.bus);
         self.mmio.escribir64(i + regs::INT_ERSTBA, self.eventos.tabla.bus);
 
-        self.pedir_interrupcion(puerto, clave);
-        Ok(())
+        self.pedir_interrupcion();
     }
 
     /// Pide la mejor interrupción que dé el aparato (MSI-X, MSI o INTx) y la
-    /// vincula al puerto con `clave`; sin ninguna, el controlador se sondea.
-    /// Suelta antes la que tuviera (el aparato la pierde al dormir o hibernar).
-    fn pedir_interrupcion(&mut self, puerto: &Puerto, clave: u64) {
+    /// ata a su aviso 0; sin ninguna, el controlador se sondea. Suelta antes la
+    /// que tuviera (el aparato la pierde al dormir o hibernar).
+    fn pedir_interrupcion(&mut self) {
         self.interrupcion = None;
         self.modo_interrupcion = "sin interrupciones (se sondea)";
         let mut errores: Vec<String> = Vec::new();
         for (modo, nombre) in [(ModoInterrupcion::MsiX, "MSI-X"), (ModoInterrupcion::Msi, "MSI"), (ModoInterrupcion::Linea, "INTx")] {
+            if modo != ModoInterrupcion::Linea && self.rarezas.tiene(Rareza::SinMensajes) {
+                continue;
+            }
             let vectores = match self.aparato.capacidad_interrupciones(modo) {
                 Ok(n) => n,
                 Err(e) => {
@@ -523,13 +480,13 @@ impl Controlador {
                 continue;
             }
             match self.aparato.interrupcion(modo, 0) {
-                Ok(interrupcion) => match interrupcion.vincular(puerto, clave) {
+                Ok(interrupcion) => match self.avisos.vincular(AVISO_CERO, &interrupcion) {
                     Ok(()) => {
                         self.interrupcion = Some(interrupcion);
                         self.modo_interrupcion = nombre;
                         break;
                     }
-                    Err(e) => errores.push(format!("{}: vincular {} ({:?})", nombre, e.nombre(), e)),
+                    Err(e) => errores.push(format!("{}: {}", nombre, e)),
                 },
                 Err(e) => errores.push(format!("{}: AparatoInterrupcion {} ({:?})", nombre, e.nombre(), e)),
             }
@@ -538,6 +495,54 @@ impl Controlador {
             crate::nota!("{}: interrupción no disponible: {}", self.nombre, e);
         }
         crate::nota!("{}: interrupciones por {}", self.nombre, self.modo_interrupcion);
+    }
+
+    /// El segundo vector MSI-X, atado a su aviso.
+    fn segunda_interrupcion(&self) -> Option<Interrupcion> {
+        let modo = ModoInterrupcion::MsiX;
+        if self.modo_interrupcion != "MSI-X" || self.aparato.capacidad_interrupciones(modo).unwrap_or(0) < 2 {
+            return None;
+        }
+        let interrupcion = match self.aparato.interrupcion(modo, 1) {
+            Ok(i) => i,
+            Err(e) => {
+                crate::nota!("{}: sin segunda interrupción: {} ({:?})", self.nombre, e.nombre(), e);
+                return None;
+            }
+        };
+        match self.avisos.vincular(AVISO_UNO, &interrupcion) {
+            Ok(()) => Some(interrupcion),
+            Err(f) => {
+                crate::nota!("{}: sin segunda interrupción: {}", self.nombre, f);
+                None
+            }
+        }
+    }
+
+    /// El interruptor de los puntos isócronos, si se puede; si no, 0.
+    fn interruptor_isocrono(&mut self) -> u32 {
+        if self.segundo.is_some() {
+            return 1;
+        }
+        if self.max_interruptores < 2 {
+            return 0;
+        }
+        let Some(interrupcion) = self.segunda_interrupcion() else { return 0 };
+        let eventos = match AnilloEventos::nuevo(&mut self.pool, TRB_EVENTOS_ISOCRONOS) {
+            Ok(e) => e,
+            Err(e) => {
+                crate::nota!("{}: sin segundo anillo de eventos: {}", self.nombre, e);
+                return 0;
+            }
+        };
+        let i = self.rt + regs::interruptor(1);
+        self.mmio.escribir32(i + regs::INT_IMOD, 0);
+        self.mmio.escribir32(i + regs::INT_ERSTSZ, 1);
+        self.mmio.escribir64(i + regs::INT_ERDP, eventos.segmento.bus);
+        self.mmio.escribir64(i + regs::INT_ERSTBA, eventos.tabla.bus);
+        self.mmio.escribir32(i + regs::INT_IMAN, iman::PENDIENTE | iman::HABILITADA);
+        self.segundo = Some(Segundo { eventos, interrupcion: Some(interrupcion) });
+        1
     }
 
     /// Enciende el bus maestro y pone a correr el controlador.
@@ -570,8 +575,8 @@ impl Controlador {
         for k in 0..self.puertos.len() {
             let numero = self.puertos[k].numero;
             let valor = self.leer_puerto(numero);
-            if valor & (portsc::CONECTADO | portsc::CAMBIO_CONEXION) != 0 && !self.cambios_puertos.contains(&numero) {
-                self.cambios_puertos.push_back(numero);
+            if valor & (portsc::CONECTADO | portsc::CAMBIO_CONEXION) != 0 {
+                self.avisar_puerto(numero);
             }
         }
         self.procesar_eventos();
@@ -580,6 +585,20 @@ impl Controlador {
 
     // --- Eventos -----------------------------------------------------------------------
 
+    fn avisar_puerto(&mut self, numero: u8) {
+        if !self.sucesos.iter().any(|s| matches!(s, Suceso::Puerto(n) if *n == numero)) {
+            self.sucesos.push_back(Suceso::Puerto(numero));
+        }
+    }
+
+    /// Se da por perdido, y se avisa una vez.
+    fn morir(&mut self, motivo: String) {
+        if !self.muerto {
+            self.muerto = true;
+            self.sucesos.push_back(Suceso::Muerto(motivo));
+        }
+    }
+
     /// El controlador dejó de responder o avisó un error del sistema.
     fn revisar_estado(&mut self, estado: u32) {
         // Un controlador que se detuvo sin que se le pidiera (`en_marcha` sigue
@@ -587,18 +606,14 @@ impl Controlador {
         // servicio recibe `REANUDADO`, `reanudar` lo vuelve a tomar.
         let detenido = estado != u32::MAX && estado & sts::DETENIDO != 0;
         if estado == u32::MAX || detenido || estado & (sts::ERROR_SISTEMA | sts::ERROR_CONTROLADOR) != 0 {
-            if !self.muerto {
-                crate::error!(
-                    "{}: el controlador falló (USBSTS {:#010x}: {}{}{}{}); se deja de atender hasta reanudarlo",
-                    self.nombre,
-                    estado,
-                    if estado == u32::MAX { "lee todo unos, ya no está " } else { "" },
-                    if detenido { "detenido sin que se le pidiera (¿se reinició al dormir o hibernar?) " } else { "" },
-                    if estado & sts::ERROR_SISTEMA != 0 { "error del sistema " } else { "" },
-                    if estado & sts::ERROR_CONTROLADOR != 0 { "error del controlador" } else { "" }
-                );
-            }
-            self.muerto = true;
+            self.morir(format!(
+                "USBSTS {:#010x}: {}{}{}{}",
+                estado,
+                if estado == u32::MAX { "lee todo unos, ya no está " } else { "" },
+                if detenido { "detenido sin que se le pidiera (¿se reinició al dormir o hibernar?) " } else { "" },
+                if estado & sts::ERROR_SISTEMA != 0 { "error del sistema " } else { "" },
+                if estado & sts::ERROR_CONTROLADOR != 0 { "error del controlador" } else { "" }
+            ));
         }
     }
 
@@ -606,12 +621,13 @@ impl Controlador {
     /// Los eventos se ven en memoria: los registros, que cuestan cerca de un
     /// microsegundo cada uno, solo se tocan si hay alguno, si llegó una
     /// interrupción o cada `REVISION_ESTADO`.
-    pub fn procesar_eventos(&mut self) -> usize {
+    fn procesar_eventos(&mut self) -> usize {
         if !self.en_marcha || self.muerto {
             return 0;
         }
         let ahora = Instante::ahora();
-        if !self.interrupcion_pendiente && ahora < self.revisar_en && !self.eventos.hay() {
+        let hay = self.eventos.hay() || self.segundo.as_ref().is_some_and(|s| s.eventos.hay());
+        if !self.interrupcion_pendiente && ahora < self.revisar_en && !hay {
             return 0;
         }
         self.revisar_en = ahora.mas(REVISION_ESTADO);
@@ -623,13 +639,22 @@ impl Controlador {
         if estado & sts::EINT != 0 {
             self.escribir_op(regs::OP_STS, sts::EINT);
         }
-        let registro_iman = self.registro_interruptor(regs::INT_IMAN);
-        let valor = self.mmio.leer32(registro_iman);
+        let mut cuantos = self.sacar_eventos(0);
+        if self.segundo.is_some() {
+            cuantos += self.sacar_eventos(1);
+        }
+        cuantos
+    }
+
+    /// Saca los eventos del interruptor `n` (0 o 1).
+    fn sacar_eventos(&mut self, n: usize) -> usize {
+        let base = self.rt + regs::interruptor(n);
+        let valor = self.mmio.leer32(base + regs::INT_IMAN);
         if valor & iman::PENDIENTE != 0 {
-            self.mmio.escribir32(registro_iman, valor);
+            self.mmio.escribir32(base + regs::INT_IMAN, valor);
         }
         let mut cuantos = 0;
-        while let Some(t) = self.eventos.siguiente() {
+        while let Some(t) = self.siguiente_evento(n) {
             cuantos += 1;
             self.evento(t);
             if cuantos > 4096 {
@@ -637,10 +662,37 @@ impl Controlador {
             }
         }
         if cuantos > 0 {
-            let erdp = self.eventos.deq_bus() | regs::ERDP_EHB;
-            self.mmio.escribir64(self.registro_interruptor(regs::INT_ERDP), erdp);
+            let deq = match (n, &self.segundo) {
+                (1, Some(s)) => s.eventos.deq_bus(),
+                _ => self.eventos.deq_bus(),
+            };
+            self.mmio.escribir64(base + regs::INT_ERDP, deq | regs::ERDP_EHB);
         }
         cuantos
+    }
+
+    fn siguiente_evento(&mut self, n: usize) -> Option<Trb> {
+        match n {
+            0 => self.eventos.siguiente(),
+            _ => self.segundo.as_mut()?.eventos.siguiente(),
+        }
+    }
+
+    /// Junta lo que haya y confirma la interrupción. Confirmar solo reabre una
+    /// INTx, que se cierra con cada disparo: se hace con cada una que llegó y,
+    /// por si su aviso se perdió, con cada revisión de los registros.
+    fn juntar(&mut self) {
+        let confirmar = self.interrupcion_pendiente || self.revisar_en.vencido();
+        self.procesar_eventos();
+        if confirmar {
+            if let Some(i) = &self.interrupcion {
+                let _ = i.confirmar();
+            }
+            if let Some(i) = self.segundo.as_ref().and_then(|s| s.interrupcion.as_ref()) {
+                let _ = i.confirmar();
+            }
+        }
+        self.interrupcion_pendiente = false;
     }
 
     fn evento(&mut self, t: Trb) {
@@ -663,13 +715,17 @@ impl Controlador {
             }
             regs::trb::EVENTO_PUERTO => {
                 let numero = (t.parametro >> 24) as u8;
-                if numero >= 1 && numero <= self.max_puertos && !self.cambios_puertos.contains(&numero) {
-                    self.cambios_puertos.push_back(numero);
+                if numero >= 1 && numero <= self.max_puertos {
+                    self.avisar_puerto(numero);
                 }
             }
             regs::trb::EVENTO_TRANSFERENCIA => self.evento_transferencia(t),
             regs::trb::EVENTO_ANFITRION => {
                 crate::nota!("{}: evento del anfitrión, código {} ({})", self.nombre, t.codigo(), regs::nombre_codigo(t.codigo()));
+            }
+            // El aparato pidió despertar una función: su interfaz va en los bits 8..=15.
+            regs::trb::EVENTO_NOTIFICACION if (t.parametro >> 4) & 0xf == 1 => {
+                self.sucesos.push_back(Suceso::Despertar { ranura: t.ranura(), interfaz: (t.parametro >> 8) as u8 });
             }
             _ => {}
         }
@@ -678,7 +734,7 @@ impl Controlador {
     // --- Órdenes -----------------------------------------------------------------------
 
     /// Manda una orden y espera su resultado (3 s como mucho).
-    pub fn comando(&mut self, que: &str, tipo: u32, parametro: u64, estado: u32, extra: u32) -> R<ResultadoCmd> {
+    fn comando(&mut self, que: &str, tipo: u32, parametro: u64, estado: u32, extra: u32) -> R<ResultadoCmd> {
         if self.muerto {
             return Err(ErrorUsb::nuevo(que, Causa::Muerto));
         }
@@ -705,7 +761,7 @@ impl Controlador {
     }
 
     /// Como `comando`, y un código que no sea éxito es un error.
-    pub fn comando_ok(&mut self, que: &str, tipo: u32, parametro: u64, estado: u32, extra: u32) -> R<ResultadoCmd> {
+    fn comando_ok(&mut self, que: &str, tipo: u32, parametro: u64, estado: u32, extra: u32) -> R<ResultadoCmd> {
         let r = self.comando(que, tipo, parametro, estado, extra)?;
         if r.codigo != regs::codigo::EXITO {
             return Err(ErrorUsb::codigo(que, r.codigo));
@@ -726,80 +782,88 @@ impl Controlador {
         if self.mmio.leer64(registro) & crcr::CORRIENDO == 0 {
             self.mmio.escribir64(registro, self.cmd.deq_actual());
         } else {
-            crate::error!("{}: el anillo de órdenes no se detuvo tras abortar; el controlador se da por perdido", self.nombre);
-            self.muerto = true;
+            self.morir(String::from("el anillo de órdenes no se detuvo tras abortar una"));
         }
     }
 
     // --- Utilidades --------------------------------------------------------------------
 
-    /// Identificador de aparato del árbol (`EntradaUsb::id`).
-    pub fn id_de(&self, ranura: u8) -> u32 {
-        ((self.indice as u32) << 8) | u32::from(ranura)
-    }
-
-    /// Identificador del controlador en el árbol.
-    pub fn id_controlador(&self) -> u32 {
-        0x8000_0000 | self.indice as u32
-    }
-
-    /// Número que el controlador entrega a cada transferencia armada.
-    pub fn nuevo_td(&mut self) -> u64 {
-        let id = self.siguiente_td;
-        self.siguiente_td += 1;
-        id
-    }
-
-    /// Velocidad (`usb::velocidad`) de un puerto según su identificador.
-    pub fn velocidad_de(&self, puerto: u8, identificador: u8) -> u8 {
-        let proto = self
+    /// La velocidad de un puerto según el identificador que da su registro.
+    fn velocidad_de(&self, puerto: u8, identificador: u8) -> Option<VelocidadEnlace> {
+        let carriles = if matches!(identificador, 6 | 7) { 2 } else { 1 };
+        let propia = self
             .puertos
             .iter()
             .find(|p| p.numero == puerto)
-            .and_then(|p| self.protocolos.get(p.protocolo));
-        if let Some(p) = proto
-            && let Some(&(_, bps)) = p.velocidades.iter().find(|(id, _)| *id == identificador)
-        {
-            return match bps {
-                0..=2_000_000 => usb::velocidad::BAJA,
-                2_000_001..=13_000_000 => usb::velocidad::PLENA,
-                13_000_001..=500_000_000 => usb::velocidad::ALTA,
-                500_000_001..=6_000_000_000 => usb::velocidad::SUPER,
-                _ => usb::velocidad::SUPER_PLUS,
+            .and_then(|p| self.protocolos.get(p.protocolo))
+            .and_then(|p| p.velocidades.iter().find(|(id, _)| *id == identificador))
+            .map(|&(_, bps)| bps);
+        if let Some(bps) = propia {
+            let velocidad = match bps {
+                0..=2_000_000 => Velocidad::Baja,
+                2_000_001..=13_000_000 => Velocidad::Completa,
+                13_000_001..=500_000_000 => Velocidad::Alta,
+                500_000_001..=6_000_000_000 => Velocidad::Super,
+                _ => Velocidad::SuperPlus,
             };
+            return Some(VelocidadEnlace { velocidad, mbps: (bps / 1_000_000) as u32, carriles, identificador });
         }
-        match identificador {
-            1 => usb::velocidad::PLENA,
-            2 => usb::velocidad::BAJA,
-            3 => usb::velocidad::ALTA,
-            4 => usb::velocidad::SUPER,
-            0 => usb::velocidad::DESCONOCIDA,
-            _ => usb::velocidad::SUPER_PLUS,
-        }
+        let (velocidad, mbps) = match identificador {
+            0 => return None,
+            1 => (Velocidad::Completa, 12),
+            2 => (Velocidad::Baja, 1),
+            3 => (Velocidad::Alta, 480),
+            4 => (Velocidad::Super, 5_000),
+            7 => (Velocidad::SuperPlus, 20_000),
+            _ => (Velocidad::SuperPlus, 10_000),
+        };
+        Some(VelocidadEnlace { velocidad, mbps, carriles, identificador })
     }
 
     /// Apaga el controlador: lo detiene y le quita el bus maestro, para que
     /// no siga con DMA cuando se suelte su memoria.
-    pub fn detener(&mut self) {
+    fn apagar(&mut self) {
         if !self.en_marcha {
             return;
         }
+        self.en_marcha = false;
         let orden = self.leer_op(regs::OP_CMD);
+        if orden == u32::MAX {
+            // Ya no está: no hay a quién detener.
+            return;
+        }
         self.escribir_op(regs::OP_CMD, orden & !(cmd::EJECUTAR | cmd::INTE | cmd::HSEE));
         let _ = self.esperar_bits(regs::OP_STS, sts::DETENIDO, sts::DETENIDO, 500, "detener el controlador");
         let _ = self.aparato.bus_maestro(false);
-        self.en_marcha = false;
     }
 }
 
-impl Drop for Controlador {
+impl Drop for Xhci {
     fn drop(&mut self) {
-        self.detener();
+        self.apagar();
         // SEGURIDAD: es el mapeo del BAR de este valor; el controlador ya está
         // detenido y nada vivo apunta a sus registros.
         let _ = unsafe { nv::memoria::desmapear(self.mapa_bar.0, self.mapa_bar.1) };
         let _ = (&self.dcbaa, &self.scratch);
     }
+}
+
+/// Lo que el chip pide por su espacio de configuración antes de tocarlo.
+fn preparar_chip(nombre: &str, aparato: &Aparato, rarezas: &Rarezas, firmware: &Firmware) -> R<()> {
+    if rarezas.tiene(Rareza::FirmwareRenesas) {
+        let hecho = chip::firmware_renesas(aparato, firmware).map_err(|f| ErrorUsb::nuevo("firmware", Causa::Anfitrion(f)))?;
+        crate::nota!("{}: {}", nombre, hecho);
+    }
+    // Sin esto el controlador anda igual, con menos puertos o más lento.
+    for (rareza, arreglar) in [(Rareza::RepartoIntel, chip::reparto_intel as fn(&Aparato) -> _), (Rareza::FlujoAsmedia, chip::flujo_asmedia)] {
+        if rarezas.tiene(rareza) {
+            match arreglar(aparato) {
+                Ok(hecho) => crate::nota!("{}: {}", nombre, hecho),
+                Err(f) => crate::error!("{}: {}", nombre, f),
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Recorre las capacidades extendidas y junta los protocolos soportados.
@@ -823,6 +887,7 @@ fn leer_protocolos(mmio: &Mmio, inicio_dwords: usize) -> Vec<Protocolo> {
                 primer_puerto: (tercero & 0xff) as u8,
                 cantidad: ((tercero >> 8) & 0xff) as u8,
                 tipo_ranura: (cuarto & 0x1f) as u8,
+                propios: tercero & 0x0fff_0000,
                 velocidades: Vec::new(),
             };
             let definiciones = (tercero >> 28) & 0xf;

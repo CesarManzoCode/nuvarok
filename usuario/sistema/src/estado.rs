@@ -7,7 +7,9 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use biblioteca as nv;
+use controlador::familias::entrada::luz;
 use entorno::Tecla;
+use entorno::bloqueo::Aviso as AvisoDeBloqueo;
 use entorno::llamar::{Fallo, borrar};
 use entorno::servidor::{Atender, Servidor};
 use entorno::sistema::{self, energia};
@@ -17,11 +19,13 @@ use nv::interfaz::{PLAZO_INFINITO, Paquete, senales};
 use nv::tiempo::{Duracion, Instante, plazo_en};
 use nv::{Canal, Error, Manija, Proceso, print, println};
 use politica_energia::protocolo::{accion, aviso};
-use teclado::Teclado;
+use teclado::{Accion, Opciones, Teclado};
 use usb::EventoUsb;
+use usuarios::PasoHuella;
 
 use crate::aplicar::{self, Aplicador};
 use crate::base::{self, Base};
+use crate::bloqueo::Bloqueo;
 use crate::levantar::{self, DUENO, Disco, Maquina, Para};
 use crate::pantalla::{self, Hecho, LIMPIAR, Renglon, Terminal};
 use crate::sesion::{self, Pedido, Sesion};
@@ -29,23 +33,28 @@ use crate::sesion::{self, Pedido, Sesion};
 const CLAVE_TECLADO: u64 = 1;
 const CLAVE_APLICADOR: u64 = 2;
 const CLAVE_ENERGIA: u64 = 3;
+const CLAVE_PLATAFORMA: u64 = 4;
 const PRIMERA_CLAVE: u64 = 16;
 
 pub const INSTALADOR: &str = "instalador.elf";
 pub const INTERPRETE: &str = "interprete.elf";
 pub const ESCRITORIO: &str = "escritorio.elf";
+const APLICACIONES: &str = "aplicaciones.elf";
 /// Los programas del paquete que no se lanzan en una sesión.
-const SERVICIOS: [&str; 24] = [
+const SERVICIOS: &[&str] = &[
     "administrador.elf",
     "anfitrion.elf",
     "ancla.elf",
     "archivos.elf",
+    "bluetooth.elf",
     "capas.elf",
     "configuracion.elf",
     "depuracion-red.elf",
     "disco.elf",
+    "entrada.elf",
     "hibernar.elf",
     "hora.elf",
+    "impresion.elf",
     "inicio.elf",
     "politica-energia.elf",
     "red.elf",
@@ -55,6 +64,7 @@ const SERVICIOS: [&str; 24] = [
     "usb.elf",
     "usuarios.elf",
     "video.elf",
+    "wifi.elf",
     "cargador.elf",
     "cargador-dinamico.elf",
     "prueba-dinamica.elf",
@@ -100,6 +110,14 @@ enum Modo {
     Disco(Renglon),
 }
 
+/// Entrar con huella desde la consola: la conexión que lee, cuándo volver a
+/// preguntarle y lo último que se dijo.
+struct HuellaEntrada {
+    usuarios: usuarios::Cliente,
+    proxima: Instante,
+    dicho: String,
+}
+
 enum Pendiente {
     Salir(u32),
     Energia(u32),
@@ -110,6 +128,8 @@ enum Pendiente {
 
 pub struct Estado {
     base: Base,
+    /// Si `camara` ya tiene dónde guardar los permisos.
+    camara_con_almacen: bool,
     archivos: archivos::Cliente,
     maquina: Option<Maquina>,
     /// Claves con las que se observan los servicios de la sesión.
@@ -122,6 +142,25 @@ pub struct Estado {
     conexiones: Vec<(u64, u32, u64)>,
     siguiente_clave: u64,
     teclado: Teclado,
+    /// Las teclas de ACPI y WMI, y lo que se le puede pedir a `plataforma`.
+    teclas_de_plataforma: Option<Canal>,
+    plataforma: crate::plataforma_teclas::Compartido,
+    /// Los LED que se pidieron por última vez.
+    luces: Option<u32>,
+    /// La sesión bloqueada, si la hay.
+    bloqueo: Option<Bloqueo>,
+    /// Por donde el escritorio sabe del bloqueo y de las teclas de la máquina.
+    al_escritorio: Option<Canal>,
+    /// El instante de la última tecla procesada.
+    instante_tecla: u64,
+    proxima_inactividad: Instante,
+    /// La tecla de apagar la pantalla la dejó apagada.
+    pantalla_apagada: bool,
+    /// Hay un renglón nuestro sobre el último de la terminal.
+    encimado: bool,
+    /// Quien cumple las teclas especiales, y la conexión con que se anota la
+    /// distribución puesta con el atajo.
+    especiales: Option<(crate::teclas::Teclas, entorno::configuracion::Configuracion)>,
     teclas: Option<usb::Suscripcion>,
     avisos_energia: Option<politica_energia::Suscripcion>,
     aplicador: Option<Canal>,
@@ -143,9 +182,15 @@ pub struct Estado {
     /// Sesiones que ya abrieron su intérprete.
     con_interprete: Vec<u32>,
     cpu_antes: (u64, u64),
+    /// La lectura de huella que corre mientras se pide la contraseña.
+    huella_entrada: Option<HuellaEntrada>,
     /// La conexión con `ancla` con que la consola prueba el super sudo del
     /// dueño: siempre la misma, para que las claves malas hagan esperar.
     llave_consola: Option<entorno::ancla::Ancla>,
+    /// Si `impresion` ya sabe dónde guardar lo que recuerda.
+    impresion_con_almacen: bool,
+    /// Si ya tiene su conexión con `buses` para los puertos paralelo.
+    impresion_con_buses: bool,
 }
 
 fn fallo(texto: impl Into<String>) -> Fallo {
@@ -161,6 +206,7 @@ fn decir(avisos: &[String]) {
 impl Estado {
     pub fn nuevo(base: Base, archivos: archivos::Cliente) -> Estado {
         Estado {
+            camara_con_almacen: false,
             base,
             archivos,
             maquina: None,
@@ -172,6 +218,16 @@ impl Estado {
             conexiones: Vec::new(),
             siguiente_clave: PRIMERA_CLAVE,
             teclado: Teclado::nueva("latinoamericano"),
+            teclas_de_plataforma: None,
+            plataforma: Default::default(),
+            luces: None,
+            especiales: None,
+            encimado: false,
+            bloqueo: None,
+            al_escritorio: None,
+            instante_tecla: 0,
+            proxima_inactividad: Instante::desde_ns(0),
+            pantalla_apagada: false,
             teclas: None,
             avisos_energia: None,
             aplicador: None,
@@ -189,6 +245,9 @@ impl Estado {
             con_interprete: Vec::new(),
             cpu_antes: (0, 0),
             llave_consola: None,
+            huella_entrada: None,
+            impresion_con_almacen: false,
+            impresion_con_buses: false,
         }
     }
 
@@ -199,14 +258,7 @@ impl Estado {
 
     fn arrancar(&mut self, s: &mut Servidor) {
         print!("{}", LIMPIAR);
-        match self.base.usb.as_ref().map(|u| u.suscribir(usb::mascara::ENTRADA)) {
-            Some(Ok(t)) => match s.observar(t.canal(), CLAVE_TECLADO, senales::LEGIBLE | senales::PAR_CERRADO) {
-                Ok(()) => self.teclas = Some(t),
-                Err(e) => println!("sistema: no se pudo observar el teclado: {} ({:?})", e.nombre(), e),
-            },
-            Some(Err(e)) => println!("sistema: no hay teclado, usb no dio los avisos: {} ({:?})", e.nombre(), e),
-            None => println!("sistema: no hay teclado: inicio no dio la conexión con usb"),
-        }
+        self.escuchar_teclado(s);
         match self.base.energia.as_ref().map(|e| e.suscribir()) {
             Some(Ok(a)) => {
                 if s.observar(a.canal(), CLAVE_ENERGIA, senales::LEGIBLE | senales::PAR_CERRADO).is_ok() {
@@ -252,6 +304,79 @@ impl Estado {
         if let Err(t) = self.lanzar_aplicador(s) {
             println!("sistema: la configuración de la máquina no se aplica: {}", t);
         }
+        self.escuchar_plataforma(s);
+        self.especiales = self.lanzar_teclas().map_err(|t| println!("sistema: sin teclas especiales: {}", t)).ok();
+    }
+
+    /// Una sola vez: su conexión con `buses` se queda en su hilo.
+    fn escuchar_plataforma(&mut self, s: &mut Servidor) {
+        if self.teclas_de_plataforma.is_some() {
+            return;
+        }
+        let Some(primera) = &self.base.buses else { return };
+        let hecho = base::conectar_sin_esperar(primera).and_then(|buses| {
+            let (nuestro, suyo) = base::par()?;
+            s.observar(&nuestro, CLAVE_PLATAFORMA, senales::LEGIBLE | senales::PAR_CERRADO)
+                .map_err(|e| format!("observar: {}", e.nombre()))?;
+            crate::plataforma_teclas::lanzar(buses, suyo, self.plataforma.clone())?;
+            Ok(nuestro)
+        });
+        match hecho {
+            Ok(c) => self.teclas_de_plataforma = Some(c),
+            Err(t) => println!("sistema: sin las teclas de la máquina: {}", t),
+        }
+    }
+
+    /// Cada tecla de `plataforma` entra pulsada y soltada, como de un teclado.
+    fn de_plataforma(&mut self, s: &mut Servidor) {
+        for _ in 0..64 {
+            let Some(c) = &self.teclas_de_plataforma else { return };
+            match c.leer() {
+                Ok(m) => {
+                    let &[p0, p1, u0, u1] = m.datos.as_slice() else { continue };
+                    let mut e = EventoUsb {
+                        tipo: usb::tipo_evento::TECLA,
+                        pagina: u16::from_le_bytes([p0, p1]),
+                        codigo: u16::from_le_bytes([u0, u1]),
+                        estado: usb::estado_tecla::PRESIONADA,
+                        ..EventoUsb::default()
+                    };
+                    self.evento(s, &e);
+                    e.estado = usb::estado_tecla::SOLTADA;
+                    self.evento(s, &e);
+                    self.al_escritorio_de_plataforma(e.pagina, e.codigo);
+                }
+                Err(Error::DebeEsperar) => return,
+                Err(_) => {
+                    let _ = s.puerto.cancelar_espera(CLAVE_PLATAFORMA);
+                    self.teclas_de_plataforma = None;
+                }
+            }
+        }
+    }
+
+    /// El escritorio lee el teclado por su cuenta y no ve estas teclas: lo que
+    /// le toca a él se le pide.
+    fn al_escritorio_de_plataforma(&mut self, pagina: u16, uso: u16) {
+        if self.bloqueo.is_some() || self.escritorio.is_none() {
+            return;
+        }
+        let Some(nombre) = teclado::especiales::nombre(pagina, uso) else { return };
+        let texto = self.configuracion("teclado.especiales").unwrap_or_default();
+        let (cambios, _) = teclado::especiales::cambios(&texto);
+        let accion = cambios
+            .into_iter()
+            .find(|c| c.0 == nombre)
+            .map(|c| c.1)
+            .or_else(|| teclado::especiales::TECLAS.iter().find(|t| t.0 == nombre).and_then(|t| Accion::leer(t.1)));
+        let pedido = match accion {
+            Some(Accion::Lanzador) => String::from("lanzador"),
+            Some(Accion::Abrir(n)) => format!("abrir {n}"),
+            _ => return,
+        };
+        if let Some(c) = &self.al_escritorio {
+            drop(c.escribir(&AvisoDeBloqueo::Accion(pedido).bytes()));
+        }
     }
 
     fn lanzar_aplicador(&mut self, s: &mut Servidor) -> Result<(), String> {
@@ -278,6 +403,13 @@ impl Estado {
         Ok(())
     }
 
+    fn lanzar_teclas(&self) -> Result<(crate::teclas::Teclas, entorno::configuracion::Configuracion), String> {
+        let m = self.maquina.as_ref().ok_or_else(|| String::from("no hay servicios"))?;
+        let c = m.configuracion.as_ref().ok_or_else(|| String::from("el servicio de configuración no corre"))?;
+        let conectar = || c.conectar().map_err(|f| format!("otra conexión con configuracion: {}", f));
+        Ok((crate::teclas::Teclas::lanzar(&self.base, conectar()?, self.plataforma.clone())?, conectar()?))
+    }
+
     fn avisos_del_aplicador(&mut self, s: &mut Servidor) {
         loop {
             let Some(c) = &self.aplicador else { return };
@@ -294,7 +426,7 @@ impl Estado {
             let (Ok(que), Ok(valor)) = (l.texto(), l.texto()) else { continue };
             match que.as_str() {
                 aplicar::NOMBRE => self.nombre = valor,
-                aplicar::DISTRIBUCION => self.teclado = Teclado::nueva(&valor),
+                aplicar::TECLADO => self.teclado.configurar(Opciones::de(valor.lines().filter_map(|l| l.split_once('=')))),
                 _ => {
                     println!("\nsistema: {}", valor);
                     self.repintar();
@@ -429,6 +561,30 @@ impl Estado {
         Ok((sesion, nuestro, clave))
     }
 
+    /// Una conexión con `camara` para quien la pide: del dueño para los programas
+    /// del sistema, delegada para la personalidad de Linux y a su nombre para los
+    /// demás.
+    fn canal_camara(&mut self, programa: u64) -> Option<Canal> {
+        let nombre = self.programas.iter().find(|p| p.clave == programa).map(|p| p.nombre.clone())?;
+        let primera = camara::Cliente::nuevo(Canal::desde_manija(self.base.camara.as_ref()?.duplicar_igual().ok()?));
+        // Donde guarda las reglas se le da antes que la primera conexión.
+        if !self.camara_con_almacen {
+            match levantar::conexion_archivos(&self.archivos) {
+                Ok(c) => match primera.encargar_almacen(c) {
+                    Ok(()) => self.camara_con_almacen = true,
+                    Err(f) => println!("sistema: darle a camara dónde guardar los permisos: {}", f.texto),
+                },
+                Err(t) => println!("sistema: darle a camara dónde guardar los permisos: {}", t),
+            }
+        }
+        let canal = match nombre.as_str() {
+            INTERPRETE | APLICACIONES => primera.encargar_conexion(""),
+            entorno::linux::NOMBRE_ARCHIVO => primera.encargar_delegada("linux"),
+            otro => primera.encargar_conexion(otro.strip_suffix(".elf").unwrap_or(otro)),
+        };
+        canal.map_err(|f| println!("sistema: otra conexión con camara: {}", f.texto)).ok()
+    }
+
     /// La conexión que pide un programa: la suya o, si es el instalador que ya
     /// terminó de instalar, la de la sesión recién creada.
     fn canal_pedido(&mut self, s: &mut Servidor, sesion: u32, programa: u64, nombre: &str) -> Result<Canal, Fallo> {
@@ -446,6 +602,34 @@ impl Estado {
                 self.canal_linux(s, nueva.unwrap_or(sesion))
             }
             entorno::sesion::DISTRIBUCIONES => self.canal_distribuciones(s),
+            entorno::sesion::BLUETOOTH => {
+                self.base.bluetooth.as_ref().and_then(|b| b.conectar_otro().ok()).map(|c| c.en_canal())
+            }
+            entorno::sesion::WIFI => self.base.wifi.as_ref().and_then(|w| w.conectar_canal().ok()),
+            entorno::sesion::CAMARA => self.canal_camara(programa),
+            entorno::sesion::VIDEO => self.base.video.as_ref().and_then(|v| v.conectar().ok()).map(|c| c.en_canal()),
+            entorno::sesion::ENTRADA => self.base.entrada.as_ref().and_then(|e| e.conectar_canal().ok()),
+            entorno::sesion::MODEM => self.base.buses.as_ref().and_then(|b| {
+                modem::mando::desde_buses(b)
+                    .map_err(|e| println!("sistema: otra conexión con los módems: {} ({:?})", e.nombre(), e))
+                    .ok()
+            }),
+            entorno::sesion::IMPRESION => self.base.impresion.as_ref().and_then(|c| {
+                // Para los puertos paralelo, una conexión limitada a ellos.
+                if !self.impresion_con_buses && let Some(b) = &self.base.buses {
+                    match levantar::dar_buses_impresion(c, b) {
+                        Ok(()) => self.impresion_con_buses = true,
+                        Err(t) => println!("sistema: la impresión no tendrá los puertos paralelo: {}", t),
+                    }
+                }
+                if !self.impresion_con_almacen {
+                    match levantar::dar_almacen_impresion(c, &self.archivos) {
+                        Ok(()) => self.impresion_con_almacen = true,
+                        Err(t) => println!("sistema: la impresión no recordará nada: {}", t),
+                    }
+                }
+                base::conectar_sin_esperar(c).map_err(|t| println!("sistema: otra conexión con impresion: {}", t)).ok()
+            }),
             entorno::sesion::ANCLA if instalado => {
                 let ancla = self.tras_instalar.as_ref().and_then(|x| x.0.ancla.as_ref());
                 Some(ancla.ok_or_else(|| fallo("la sesión nueva quedó sin ancla"))?.conectar()?.0.en_canal())
@@ -572,6 +756,79 @@ impl Estado {
         Ok(())
     }
 
+    /// Si la cuenta activó entrar con huella, empieza a leer; la contraseña
+    /// sigue valiendo.
+    fn ofrecer_huella(&mut self, nombre: &str) -> bool {
+        let Some(primera) = self.maquina.as_ref().and_then(|m| m.usuarios.as_ref()) else { return false };
+        let empezada = primera.abrir_conexion().and_then(|c| {
+            let c = c.con_origen("consola");
+            c.huella_entrar(nombre).map(|()| c)
+        });
+        match empezada {
+            Ok(usuarios) => {
+                let proxima = Instante::ahora();
+                self.huella_entrada = Some(HuellaEntrada { usuarios, proxima, dicho: String::new() });
+                true
+            }
+            Err(e) => {
+                // Sin haberla activado no hay nada que decir.
+                if !e.es(usuarios::ErrorUsuarios::NoExiste) {
+                    println!("sin huella: {}", e);
+                }
+                false
+            }
+        }
+    }
+
+    fn soltar_huella(&mut self) {
+        if let Some(h) = self.huella_entrada.take() {
+            // Si ya terminó, no hay nada que cancelar.
+            let _ = h.usuarios.huella_cancelar();
+        }
+    }
+
+    fn mirar_huella(&mut self, s: &mut Servidor) {
+        let Some(mut h) = self.huella_entrada.take() else { return };
+        let (estado, entrada) = match h.usuarios.huella_estado() {
+            Ok(x) => x,
+            Err(e) => {
+                println!("\nsin huella: {}", e);
+                self.repintar();
+                return;
+            }
+        };
+        if let Some(entrada) = entrada {
+            println!();
+            self.modo = Modo::Terminal;
+            match self.armar_sesion(h.usuarios, entrada) {
+                Ok(sesion) => {
+                    self.reintentos = 0;
+                    self.iniciar(s, sesion, true);
+                }
+                Err(t) => {
+                    println!("no se pudo entrar: {}", t);
+                    self.pedir_nombre();
+                }
+            }
+            return;
+        }
+        let (texto, sigue) = match estado.paso {
+            PasoHuella::Repetir => (estado.texto, true),
+            PasoHuella::NoCoincide => (String::from("el dedo no coincide: escriba la contraseña"), false),
+            PasoHuella::Fallo => (format!("sin huella: {}", estado.texto), false),
+            _ => (String::new(), true),
+        };
+        if !texto.is_empty() && texto != h.dicho {
+            println!("\n{}", texto);
+            self.repintar();
+            h.dicho = texto;
+        }
+        if sigue {
+            h.proxima = Instante::ahora().mas(Duracion::desde_ms(200));
+            self.huella_entrada = Some(h);
+        }
+    }
+
     fn intentar(&mut self, s: &mut Servidor, nombre: &str, clave: &[u8]) {
         match self.autenticar(nombre, clave) {
             Ok(sesion) => {
@@ -586,6 +843,12 @@ impl Estado {
     }
 
     fn autenticar(&mut self, nombre: &str, clave: &[u8]) -> Result<Sesion, String> {
+        let (usuarios, entrada) = self.identificar(nombre, clave)?;
+        self.armar_sesion(usuarios, entrada)
+    }
+
+    /// Comprueba quién es: la conexión con la sesión que se abrió para ello.
+    fn identificar(&mut self, nombre: &str, clave: &[u8]) -> Result<(usuarios::Cliente, usuarios::cliente::Entrada), String> {
         let m = self.maquina.as_ref().ok_or_else(|| String::from("no hay servicios"))?;
         let primera = m.usuarios.as_ref().ok_or_else(|| String::from("usuarios no corre"))?;
         let c = primera.abrir_conexion().map_err(|e| format!("{}", e))?.con_origen("consola");
@@ -610,7 +873,7 @@ impl Estado {
             }
             Err(e) => return Err(format!("{}", e)),
         };
-        self.armar_sesion(usuarios, entrada)
+        Ok((usuarios, entrada))
     }
 
     /// Lo que ve quien acaba de entrar: primero `sistema.al_entrar`.
@@ -618,6 +881,7 @@ impl Estado {
         nv::medir::hito("entra una persona");
         let id = sesion.id;
         self.sesiones.push(sesion);
+        self.ultima_actividad = Instante::ahora();
         if limpiar {
             print!("{}", LIMPIAR);
         }
@@ -688,6 +952,13 @@ impl Estado {
         {
             adjuntos.push((String::from(entorno::sesion::DISTRIBUCIONES), c.en_manija()));
         }
+        // El intérprete descarga los perfiles eSIM y recibe la red al lanzarse.
+        if nombre.eq_ignore_ascii_case(INTERPRETE)
+            && !trae(&adjuntos, entorno::sesion::RED)
+            && let Some(Ok(c)) = self.base.red.as_ref().map(|r| r.conectar_canal())
+        {
+            adjuntos.push((String::from(entorno::sesion::RED), c.en_manija()));
+        }
         let (nuestro, suyo) = base::par()?;
         let conexion = s.agregar(nuestro).map_err(|e| format!("observar el canal del programa: {}", e.nombre()))?;
         let lanzado = (|| {
@@ -751,7 +1022,7 @@ impl Estado {
 
     fn cerrar_terminal(&mut self, s: &mut Servidor) {
         if let Some(mut t) = self.terminal.take() {
-            t.mostrar();
+            t.mostrar(self.bloqueo.is_none());
             let _ = s.puerto.cancelar_espera(t.clave);
         }
     }
@@ -765,15 +1036,35 @@ impl Estado {
         let video = video.conectar().map_err(|e| format!("no hay video: {}", e.texto))?.en_canal();
         let usb = self.base.usb.as_ref().ok_or_else(|| String::from("no hay servicio usb para el escritorio"))?;
         let usb = usb.conectar_canal().map_err(|e| format!("otra conexión con usb: {}", e.nombre()))?;
-        let adjuntos = vec![
+        let mut adjuntos = vec![
             (String::from(entorno::sesion::VIDEO), video.en_manija()),
             (String::from(entorno::sesion::USB), usb.en_manija()),
         ];
+        if let Some(entrada) = &self.base.entrada {
+            match entrada.conectar_canal() {
+                Ok(c) => adjuntos.push((String::from(entorno::sesion::ENTRADA), c.en_manija())),
+                Err(e) => println!("sistema: el escritorio va sin entrada, con usb: {} ({:?})", e.nombre(), e),
+            }
+        }
+        let (nuestro, suyo) = base::par()?;
+        adjuntos.push((String::from(entorno::sesion::BLOQUEO), suyo.en_manija()));
         self.escritorio = Some(self.lanzar(s, sesion, ESCRITORIO, &[], adjuntos, 0, Rol::Escritorio)?);
+        self.al_escritorio = Some(nuestro);
         Ok(())
     }
 
     fn programa_terminado(&mut self, s: &mut Servidor, clave: u64) {
+        // Bloqueada no se vuelve a la consola ni se abre nada: se atiende al abrir.
+        let a_la_vista = self.escritorio == Some(clave) || self.frente == Some(clave);
+        if a_la_vista && let Some(b) = &mut self.bloqueo {
+            let suyo = self.programas.iter().any(|p| p.clave == clave && p.sesion == b.sesion);
+            if suyo && !b.aplazados.contains(&clave) {
+                let _ = s.puerto.cancelar_espera(clave);
+                b.aplazados.push(clave);
+                self.mostrar_bloqueo();
+                return;
+            }
+        }
         let Some(i) = self.programas.iter().position(|p| p.clave == clave) else { return };
         let p = self.programas.remove(i);
         let _ = s.puerto.cancelar_espera(clave);
@@ -795,7 +1086,7 @@ impl Estado {
             if self.frente.is_some() {
                 if let Some(t) = &mut self.terminal {
                     t.enviar(pantalla::tamano());
-                    t.mostrar();
+                    t.mostrar(true);
                 }
             } else if self.con_interprete.contains(&p.sesion) {
                 self.cerrar_sesion(s, p.sesion);
@@ -849,6 +1140,10 @@ impl Estado {
             era_escritorio |= self.escritorio == Some(p.clave);
         }
         ses.cerrar();
+        // Sin la sesión no queda nada que proteger.
+        if self.bloqueo.as_ref().is_some_and(|b| b.sesion == sesion) {
+            self.bloqueo = None;
+        }
         self.programas.retain(|p| p.sesion != sesion);
         self.linux.retain(|l| l.0 != sesion);
         self.con_interprete.retain(|x| *x != sesion);
@@ -923,13 +1218,141 @@ impl Estado {
         self.entrada(s);
     }
 
+    // ---- Bloqueo ------------------------------------------------------------
+
+    /// La sesión de lo que se ve: el escritorio o el programa de la consola.
+    fn sesion_a_la_vista(&self) -> Option<u32> {
+        let clave = self.escritorio.or(self.frente)?;
+        self.programas.iter().find(|p| p.clave == clave).map(|p| p.sesion)
+    }
+
+    fn bloquear(&mut self) -> Result<(), String> {
+        if self.bloqueo.is_some() {
+            return Ok(());
+        }
+        if !self.instalada() || self.maquina.as_ref().is_none_or(|m| m.usuarios.is_none()) {
+            return Err(String::from("sin instalación o sin usuarios no hay contraseña con que abrir"));
+        }
+        if self.tras_instalar.is_some() {
+            return Err(String::from("mientras se termina de instalar no se bloquea"));
+        }
+        let sesion = self.sesion_a_la_vista().ok_or_else(|| String::from("no hay ninguna sesión a la vista"))?;
+        let persona = self.sesion(sesion).map(|x| x.persona.clone()).ok_or_else(|| String::from("la sesión ya no está"))?;
+        self.bloqueo = Some(Bloqueo::nuevo(sesion, persona));
+        self.confirmar_reinicio = false;
+        self.mostrar_bloqueo();
+        Ok(())
+    }
+
+    /// Lo pinta quien esté a la vista: el escritorio o, sin él, la consola.
+    fn mostrar_bloqueo(&mut self) {
+        let Some(b) = &self.bloqueo else { return };
+        let con_escritorio = self.escritorio.is_some_and(|c| !b.aplazados.contains(&c));
+        match (&self.al_escritorio, con_escritorio) {
+            // Si no lee, ya está sin atender a nadie.
+            (Some(c), true) => drop(c.escribir(&b.aviso().bytes())),
+            _ => b.pintar(),
+        }
+    }
+
+    fn tecla_bloqueada(&mut self, s: &mut Servidor, t: Tecla) {
+        let Some(b) = &mut self.bloqueo else { return };
+        let Some(mut clave) = b.tecla(&t) else {
+            self.mostrar_bloqueo();
+            return;
+        };
+        let persona = b.persona.clone();
+        let hecho = self.identificar(&persona, &clave);
+        borrar(&mut clave);
+        match hecho {
+            Ok((usuarios, _)) => {
+                // Esa sesión solo sirvió para comprobar.
+                let _ = usuarios.salir();
+                self.desbloquear(s);
+            }
+            Err(t) => {
+                if let Some(b) = &mut self.bloqueo {
+                    b.mensaje = t;
+                }
+                self.mostrar_bloqueo();
+            }
+        }
+    }
+
+    fn desbloquear(&mut self, s: &mut Servidor) {
+        let Some(b) = self.bloqueo.take() else { return };
+        self.ultima_actividad = Instante::ahora();
+        if let Some(c) = &self.al_escritorio {
+            drop(c.escribir(&AvisoDeBloqueo::Abierta { instante_ns: self.instante_tecla }.bytes()));
+        }
+        if self.escritorio.is_none_or(|c| b.aplazados.contains(&c)) {
+            print!("{}", LIMPIAR);
+            if let Some(t) = &self.terminal {
+                t.repintar();
+            }
+        }
+        for clave in b.aplazados {
+            self.programa_terminado(s, clave);
+        }
+    }
+
+    /// Bloquea si pasaron los minutos de `sistema.bloquear_tras` sin usarla.
+    fn revisar_inactividad(&mut self) {
+        self.proxima_inactividad = Instante::ahora().mas(Duracion::desde_s(15));
+        if self.bloqueo.is_some() || self.sesion_a_la_vista().is_none() {
+            return;
+        }
+        let minutos = self.configuracion("sistema.bloquear_tras").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+        if minutos > 0
+            && self.ultima_actividad.mas(Duracion::desde_s(minutos.saturating_mul(60))).vencido()
+            && let Err(t) = self.bloquear()
+        {
+            println!("sistema: no se bloqueó: {}", t);
+        }
+    }
+
+    fn bloquear_al_suspender(&mut self) {
+        if self.configuracion("sistema.bloquear_al_suspender").as_deref() != Some("no")
+            && self.sesion_a_la_vista().is_some()
+            && let Err(t) = self.bloquear()
+        {
+            println!("sistema: no se bloqueó: {}", t);
+        }
+    }
+
     fn suspender(&mut self) -> Result<(), Fallo> {
+        self.bloquear_al_suspender();
         self.vaciar();
         let e = self.base.energia.as_ref().ok_or_else(|| fallo("no hay servicio de política de energía"))?;
         e.accion(accion::SUSPENDER, false).map_err(|x| Fallo::nuevo(x, format!("suspender: {}", x.nombre())))
     }
 
     // ---- Teclado ------------------------------------------------------------
+
+    /// Se suscribe en `entrada` y, si no está o no los da, en `usb`.
+    fn escuchar_teclado(&mut self, s: &mut Servidor) {
+        if let Some(entrada) = &self.base.entrada {
+            match entrada.suscribir(usb::mascara::ENTRADA) {
+                Ok(t) => match s.observar(t.canal(), CLAVE_TECLADO, senales::LEGIBLE | senales::PAR_CERRADO) {
+                    Ok(()) => {
+                        self.teclas = Some(t);
+                        return;
+                    }
+                    Err(e) => println!("sistema: no se pudo observar a entrada: {} ({:?}); se usa usb", e.nombre(), e),
+                },
+                Err(e) => println!("sistema: entrada no dio los avisos: {} ({:?}); se usa usb", e.nombre(), e),
+            }
+            self.base.entrada = None;
+        }
+        match self.base.usb.as_ref().map(|u| u.suscribir(usb::mascara::ENTRADA)) {
+            Some(Ok(t)) => match s.observar(t.canal(), CLAVE_TECLADO, senales::LEGIBLE | senales::PAR_CERRADO) {
+                Ok(()) => self.teclas = Some(t),
+                Err(e) => println!("sistema: no se pudo observar el teclado: {} ({:?})", e.nombre(), e),
+            },
+            Some(Err(e)) => println!("sistema: no hay teclado, usb no dio los avisos: {} ({:?})", e.nombre(), e),
+            None => println!("sistema: no hay teclado: inicio no dio la conexión con usb"),
+        }
+    }
 
     fn teclas(&mut self, s: &mut Servidor) {
         for _ in 0..256 {
@@ -945,6 +1368,10 @@ impl Estado {
                     println!("sistema: se cortaron los avisos del teclado: {} ({:?})", e.nombre(), e);
                     let _ = s.puerto.cancelar_espera(CLAVE_TECLADO);
                     self.teclas = None;
+                    // Si eran los de `entrada`, quedan los de `usb`.
+                    if self.base.entrada.take().is_some() {
+                        self.escuchar_teclado(s);
+                    }
                     return;
                 }
             }
@@ -959,11 +1386,98 @@ impl Estado {
                 let _ = x.actividad();
             }
         }
-        if let Some(t) = self.teclado.traducir(e)
-            && t.presionada
-            && self.escritorio.is_none()
+        // Los nombres de cuenta y las contraseñas se escriben sin método.
+        self.teclado.sin_metodo(self.bloqueo.is_some() || !matches!(self.modo, Modo::Terminal));
+        self.instante_tecla = e.instante_ns;
+        // La pantalla apagada vuelve con cualquier pulsación.
+        if self.pantalla_apagada
+            && e.tipo == usb::tipo_evento::TECLA
+            && e.estado == usb::estado_tecla::PRESIONADA
+            && e.pagina != teclado::especiales::PLACA
+            && let Some((t, _)) = &self.especiales
         {
-            self.tecla(s, t);
+            t.hacer(&Accion::ApagarPantalla);
+            self.pantalla_apagada = false;
+        }
+        let salida = self.teclado.procesar(e);
+        let luces = u32::from(self.teclado.bloqueo_mayusculas()) * luz::BLOQ_MAYUS
+            + u32::from(self.teclado.bloqueo_numerico()) * luz::BLOQ_NUM;
+        if self.luces != Some(luces)
+            && let Some((t, _)) = &self.especiales
+        {
+            t.luces(luces);
+            self.luces = Some(luces);
+        }
+        self.de_teclado(s, salida);
+    }
+
+    fn de_teclado(&mut self, s: &mut Servidor, salida: teclado::Salida) {
+        // Las teclas de la máquina valen también con el escritorio abierto; lo
+        // de abrir programas es suyo.
+        for a in &salida.acciones {
+            match a {
+                Accion::Suspender => {
+                    if let Err(f) = self.suspender() {
+                        println!("\nsistema: {}", f);
+                    }
+                }
+                Accion::Apagar => self.apagar(s, energia::APAGAR),
+                Accion::Bloquear => {
+                    if let Err(f) = self.bloquear() {
+                        println!("\nsistema: {}", f);
+                    }
+                }
+                a if !a.del_escritorio() => {
+                    if let Some((t, _)) = &self.especiales {
+                        if *a == Accion::ApagarPantalla {
+                            self.pantalla_apagada = !self.pantalla_apagada;
+                        }
+                        t.hacer(a);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if self.bloqueo.is_some() {
+            for (t, _) in &salida.teclas {
+                if t.presionada {
+                    self.tecla(s, *t);
+                }
+            }
+            return;
+        }
+        if self.escritorio.is_some() {
+            return;
+        }
+        if let Some(nombre) = &salida.cambio {
+            if let Some((_, c)) = &self.especiales
+                && let Err(f) = c.fijar("teclado.activa", nombre, None)
+            {
+                println!("\nsistema: no se anotó la distribución puesta: {}", f);
+            }
+            match &self.terminal {
+                Some(t) if matches!(self.modo, Modo::Terminal) => {
+                    t.candidatas(Some(&format!("teclado: {}", nombre)));
+                    self.encimado = true;
+                }
+                _ => {
+                    println!("\nteclado: {}", nombre);
+                    self.repintar();
+                }
+            }
+        } else if (salida.panel || (self.encimado && !salida.teclas.is_empty()))
+            && matches!(self.modo, Modo::Terminal)
+            && let Some(t) = &self.terminal
+        {
+            let panel = self.teclado.panel().map(|p| p.renglon());
+            t.candidatas(panel.as_deref());
+            self.encimado = panel.is_some();
+        }
+        for (t, _) in &salida.teclas {
+            let t = *t;
+            if t.presionada {
+                self.tecla(s, t);
+            }
         }
     }
 
@@ -984,6 +1498,10 @@ impl Estado {
                 println!("no");
                 self.repintar();
             }
+            return;
+        }
+        if self.bloqueo.is_some() && !(t.ctrl && t.alt && t.codigo == tecla::SUPRIMIR) {
+            self.tecla_bloqueada(s, t);
             return;
         }
         if t.ctrl && t.alt && t.codigo == tecla::SUPRIMIR {
@@ -1007,14 +1525,20 @@ impl Estado {
         };
         match (core::mem::replace(&mut self.modo, Modo::Terminal), texto) {
             (Modo::Nombre(_), Some(nombre)) if !nombre.trim().is_empty() => {
-                self.modo = Modo::Clave(String::from(nombre.trim()), Renglon::pedir(String::from("contraseña: "), true));
+                let nombre = String::from(nombre.trim());
+                let pregunta = if self.ofrecer_huella(&nombre) { "contraseña (o ponga el dedo): " } else { "contraseña: " };
+                self.modo = Modo::Clave(nombre, Renglon::pedir(String::from(pregunta), true));
             }
             (Modo::Clave(nombre, _), Some(clave)) => {
+                self.soltar_huella();
                 let mut clave = clave.into_bytes();
                 self.intentar(s, &nombre, &clave);
                 borrar(&mut clave);
             }
-            (Modo::Nombre(_) | Modo::Clave(..), _) => self.pedir_nombre(),
+            (Modo::Nombre(_) | Modo::Clave(..), _) => {
+                self.soltar_huella();
+                self.pedir_nombre();
+            }
             (Modo::Reabrir(_), _) => {
                 if self.instalada() {
                     self.pedir_nombre();
@@ -1162,6 +1686,12 @@ impl Atender for Estado {
         use entorno::codec::Escritor;
         use sistema::orden;
         let (sesion, programa) = self.quien(conexion)?;
+        // Bloqueada, a esa sesión no se le da ningún programa ni conexión.
+        if self.bloqueo.as_ref().is_some_and(|b| b.sesion == sesion)
+            && [orden::LANZAR, orden::ESCRITORIO, orden::CANAL, orden::INSTALADO].contains(&operacion)
+        {
+            return Err(Fallo::nuevo(Error::SinDerechos, "la sesión está bloqueada"));
+        }
         let mut e = Escritor::default();
         match operacion {
             orden::PROGRAMAS => {
@@ -1187,6 +1717,10 @@ impl Atender for Estado {
                 return Ok(entorno::servidor::Contestacion { cuerpo: e, manijas: vec![copia] });
             }
             orden::ESTADO => self.estado(sesion).escribir(&mut e),
+            orden::PANTALLAS => {
+                let video = self.base.video.as_ref().ok_or_else(|| Fallo::nuevo(Error::NoEncontrado, "no hay servicio de video"))?;
+                crate::monitores::equipo(video)?.escribir(&mut e);
+            }
             orden::ENERGIA => {
                 let que = cuerpo.u32()?;
                 if !self.sesiones.iter().any(|x| x.id == sesion && x.puede_apagar()) {
@@ -1227,6 +1761,7 @@ impl Atender for Estado {
                 hecho?;
             }
             orden::ESCRITORIO => self.lanzar_escritorio(s, sesion).map_err(fallo)?,
+            orden::BLOQUEAR => self.bloquear().map_err(fallo)?,
             orden::CANAL => {
                 let nombre = cuerpo.texto()?;
                 let canal = self.canal_pedido(s, sesion, programa, &nombre)?;
@@ -1257,11 +1792,24 @@ impl Atender for Estado {
         match p.clave {
             CLAVE_TECLADO => self.teclas(s),
             CLAVE_APLICADOR => self.avisos_del_aplicador(s),
+            CLAVE_PLATAFORMA => self.de_plataforma(s),
             CLAVE_ENERGIA => {
-                let Some(a) = &self.avisos_energia else { return };
                 loop {
-                    match a.leer() {
-                        Ok(x) if x.tipo == aviso::ACCION => self.vaciar(),
+                    let Some(leido) = self.avisos_energia.as_ref().map(|a| a.leer()) else { return };
+                    match leido {
+                        Ok(x) if x.tipo == aviso::ACCION => {
+                            if x.dato == accion::SUSPENDER {
+                                self.bloquear_al_suspender();
+                            }
+                            self.vaciar();
+                        }
+                        Ok(x) if x.tipo == aviso::BLOQUEAR => {
+                            if let Err(t) = self.bloquear() {
+                                println!("sistema: no se bloqueó: {}", t);
+                            }
+                        }
+                        // Lo que se escribiera en la consola al reanudar tapó el pedido.
+                        Ok(x) if x.tipo == aviso::REANUDADO => self.mostrar_bloqueo(),
                         Ok(_) => {}
                         Err(Error::DebeEsperar) => return,
                         Err(_) => break,
@@ -1274,7 +1822,7 @@ impl Atender for Estado {
                 if let Some(t) = &mut self.terminal
                     && t.clave == clave
                 {
-                    if !t.mostrar() {
+                    if !t.mostrar(self.bloqueo.is_none()) {
                         let _ = s.puerto.cancelar_espera(clave);
                     }
                 } else if self.clave_distribuciones == Some(clave) {
@@ -1292,7 +1840,12 @@ impl Atender for Estado {
         if self.terminal.as_ref().is_some_and(Terminal::hay_pendiente) {
             return plazo_en(Duracion::desde_ms(20));
         }
-        self.tras_instalar.as_ref().and_then(|x| x.1).map_or(PLAZO_INFINITO, Instante::plazo)
+        let mut propio = self.tras_instalar.as_ref().and_then(|x| x.1).map_or(PLAZO_INFINITO, Instante::plazo);
+        if self.bloqueo.is_none() && !self.sesiones.is_empty() {
+            propio = propio.min(self.proxima_inactividad.plazo());
+        }
+        let propio = self.huella_entrada.as_ref().map_or(propio, |h| propio.min(h.proxima.plazo()));
+        self.teclado.proximo_plazo().map_or(propio, |t| propio.min(t.plazo()))
     }
 
     fn vuelta(&mut self, s: &mut Servidor) {
@@ -1316,8 +1869,23 @@ impl Atender for Estado {
         if let Some(t) = &mut self.terminal {
             t.vaciar();
         }
+        if !self.sesiones.is_empty() && self.proxima_inactividad.vencido() {
+            self.revisar_inactividad();
+        }
+        if self.teclado.proximo_plazo().is_some_and(Instante::vencido) {
+            let salida = self.teclado.vencer();
+            self.de_teclado(s, salida);
+        }
         if self.tras_instalar.as_ref().and_then(|x| x.1).is_some_and(Instante::vencido) {
             self.entrar_instalado(s);
+        }
+        if self.huella_entrada.as_ref().is_some_and(|h| h.proxima.vencido()) {
+            // Si ya no se está pidiendo la contraseña, sobra.
+            if matches!(self.modo, Modo::Clave(..)) {
+                self.mirar_huella(s);
+            } else {
+                self.soltar_huella();
+            }
         }
     }
 }

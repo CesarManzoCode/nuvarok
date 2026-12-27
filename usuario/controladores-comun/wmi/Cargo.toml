@@ -1,0 +1,16 @@
+# El mapeador WMI del ACPI (PNP0C14): bloques, métodos, sucesos y el esquema
+# MOF binario. Lo usan el módulo genérico y los de cada marca.
+[package]
+name = "wmi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+path = "src/lib.rs"
+test = false
+bench = false
+
+[dependencies]
+biblioteca = { path = "../../biblioteca" }
+controlador = { path = "../../controlador" }

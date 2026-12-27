@@ -95,6 +95,47 @@ impl Rejilla {
         self.espejo.as_mut().map_or_else(String::new, |e| core::mem::take(&mut e.salida))
     }
 
+    /// Todo lo que la consola del núcleo tiene que escribir para volver a verse
+    /// como la rejilla, después de que otro la usara.
+    pub fn repintar_espejo(&mut self) -> String {
+        if let Some(e) = &mut self.espejo {
+            e.salida = String::from("\x1b[0m");
+            e.pluma = (PROPIO, PROPIO, false);
+        }
+        self.rehacer();
+        self.terminar_espejo();
+        self.tomar_espejo()
+    }
+
+    /// Para la consola del núcleo: pone `renglon` sobre el último (la ventana de
+    /// candidatas) o, con `None`, lo repinta como estaba. El cursor queda donde
+    /// estaba. Sin espejo no da nada.
+    pub fn encimar(&mut self, renglon: Option<&str>) -> String {
+        let (fila, columna) = (self.fila + 1, self.columna.min(self.columnas - 1) + 1);
+        let (columnas, filas) = (self.columnas as usize, self.pantalla.len());
+        let Some(e) = &mut self.espejo else { return String::new() };
+        let antes = core::mem::take(&mut e.salida);
+        e.pluma = (PROPIO, PROPIO, false);
+        let _ = write!(e.salida, "\x1b[0m\x1b[{};1H\x1b[K", filas);
+        match renglon {
+            Some(t) => {
+                // Sin llenar el renglón: en la última celda la consola subiría.
+                e.salida.push_str("\x1b[7m");
+                e.salida.extend(t.chars().filter(|c| !c.is_control()).take(columnas.saturating_sub(1) / 2));
+                e.salida.push_str("\x1b[0m");
+            }
+            None => {
+                if let Some(r) = self.pantalla.back() {
+                    r.celdas.iter().take(columnas.saturating_sub(1)).for_each(|g| e.celda(g));
+                }
+                // Lo que sigue se escribe con la pluma por defecto.
+                e.poner_pluma(&Pluma::default());
+            }
+        }
+        let _ = write!(e.salida, "\x1b[{};{}H", fila, columna);
+        core::mem::replace(&mut e.salida, antes)
+    }
+
     pub(super) fn eco(&mut self, s: &str) {
         let pluma = self.pluma;
         if let Some(e) = &mut self.espejo

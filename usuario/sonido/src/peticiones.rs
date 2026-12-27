@@ -1,5 +1,4 @@
-//! Lo que el servicio hace con cada petición de un cliente, con cada
-//! interrupción de un controlador y con cada aviso de un pin, y el avance de
+//! Lo que el servicio hace con cada petición de un cliente, y el avance de
 //! las mezclas y capturas.
 
 use alloc::format;
@@ -11,13 +10,18 @@ use administrador::{bytes_de, leer};
 use biblioteca as nv;
 use nv::canal::{ManijaRecibida, Peticion as PeticionCanal};
 use nv::interfaz::TipoObjeto;
+use nv::tiempo::{Duracion, Instante};
 use nv::{Canal, Error, eprintln};
 use sonido::{FormatoPcm, MAX_BYTES_ESCRITURA, MAX_TEXTO_RESPUESTA, Peticion, Respuesta, flujo_estado, operacion};
 
 use crate::fallo::Fallo;
-use crate::registros::*;
-use crate::ruta;
-use crate::servicio::Servicio;
+use crate::servicio::{Revision, Servicio};
+
+/// Lo que un `REVISAR` espera como mucho a las cargas en curso: menos de lo que
+/// espera su cliente.
+const PLAZO_REVISION_MS: u64 = 4_000;
+/// `REVISAR` esperando a la vez; los que pasen se contestan enseguida.
+const MAX_REVISIONES: usize = 32;
 
 impl Servicio {
     // --- Conexiones -----------------------------------------------------------------------------
@@ -69,6 +73,8 @@ impl Servicio {
                 | operacion::ABRIR_CAPTURA
                 | operacion::LEER
                 | operacion::VOLUMEN_ENTRADA
+                | operacion::MIDI_ABRIR
+                | operacion::MIDI_ESCRIBIR
         );
         let resultado = if self.en_reposo && usa_hardware { Err(self.error_en_reposo()) } else { match cabecera.operacion {
             operacion::LISTAR => self.listar(posicion, id),
@@ -89,6 +95,10 @@ impl Servicio {
             operacion::LEER => self.op_leer(posicion, id, clave, &cabecera),
             operacion::VOLUMEN_FLUJO => self.op_volumen_flujo(posicion, id, clave, &cabecera),
             operacion::VOLUMEN_ENTRADA => self.op_volumen_entrada(posicion, id, &cabecera),
+            operacion::MIDI_PUERTOS => self.op_midi_puertos(posicion, id),
+            operacion::MIDI_ABRIR => self.op_midi_abrir(posicion, id, clave, &cabecera),
+            operacion::MIDI_ESCRIBIR => self.op_midi_escribir(posicion, id, clave, &cabecera, cuerpo),
+            operacion::MIDI_LEER => self.op_midi_leer(posicion, id, clave, &cabecera),
             otra => Err(Fallo::nuevo(Error::NoSoportado, format!("la operación {} no existe", otra))),
         } };
         if let Err(f) = resultado {
@@ -123,20 +133,50 @@ impl Servicio {
 
     fn listar(&self, posicion: usize, id: u32) -> Result<(), Fallo> {
         let mut bytes = Vec::new();
-        for s in &self.salidas {
+        let mut cuantas = 0;
+        for s in self.salidas.iter().filter(|s| !s.retirada) {
             bytes.extend_from_slice(bytes_de(&self.salida_info(s)));
+            cuantas += 1;
         }
-        let r = Respuesta { cantidad: self.salidas.len() as u32, total: self.salidas.len() as u32, ..Respuesta::default() };
+        let r = Respuesta { cantidad: cuantas, total: cuantas, ..Respuesta::default() };
         self.responder(posicion, id, r, "", &bytes)
     }
 
     fn op_entradas(&self, posicion: usize, id: u32) -> Result<(), Fallo> {
         let mut bytes = Vec::new();
-        for i in 0..self.entradas.len() {
-            bytes.extend_from_slice(bytes_de(&self.entrada_info(i)));
+        let mut cuantas = 0;
+        for e in self.entradas.iter().filter(|e| !e.retirada) {
+            bytes.extend_from_slice(bytes_de(&self.entrada_info(e)));
+            cuantas += 1;
         }
-        let r = Respuesta { cantidad: self.entradas.len() as u32, total: self.entradas.len() as u32, ..Respuesta::default() };
+        let r = Respuesta { cantidad: cuantas, total: cuantas, ..Respuesta::default() };
         self.responder(posicion, id, r, "", &bytes)
+    }
+
+    fn op_midi_puertos(&self, posicion: usize, id: u32) -> Result<(), Fallo> {
+        let mut bytes = Vec::new();
+        let puertos = self.info_midi();
+        for p in &puertos {
+            bytes.extend_from_slice(bytes_de(p));
+        }
+        let cuantos = puertos.len() as u32;
+        let r = Respuesta { cantidad: cuantos, total: cuantos, ..Respuesta::default() };
+        self.responder(posicion, id, r, "", &bytes)
+    }
+
+    fn op_midi_abrir(&mut self, posicion: usize, id: u32, dueno: u64, p: &Peticion) -> Result<(), Fallo> {
+        let abierto = self.abrir_midi(p.id, dueno)?;
+        self.responder(posicion, id, Respuesta { valor: abierto, ..Respuesta::default() }, "", &[])
+    }
+
+    fn op_midi_escribir(&mut self, posicion: usize, id: u32, dueno: u64, p: &Peticion, datos: &[u8]) -> Result<(), Fallo> {
+        let n = self.escribir_midi(p.id, dueno, datos)?;
+        self.responder(posicion, id, Respuesta { valor: n as u32, ..Respuesta::default() }, "", &[])
+    }
+
+    fn op_midi_leer(&mut self, posicion: usize, id: u32, dueno: u64, p: &Peticion) -> Result<(), Fallo> {
+        let bytes = self.leer_midi(p.id, dueno, p.valor as usize)?;
+        self.responder(posicion, id, Respuesta { valor: bytes.len() as u32, ..Respuesta::default() }, "", &bytes)
     }
 
     fn op_informe(&self, posicion: usize, id: u32, p: &Peticion) -> Result<(), Fallo> {
@@ -160,26 +200,54 @@ impl Servicio {
         self.responder(posicion, id, Respuesta::default(), "", &[])
     }
 
+    /// Con módulos cargándose, contesta cuando terminen, sin detener a los demás.
     fn op_revisar(&mut self, posicion: usize, id: u32) -> Result<(), Fallo> {
+        if self.hay_cargas() && self.revisiones.len() < MAX_REVISIONES {
+            let clave = self.conexiones[posicion].clave;
+            let hasta = Instante::ahora().mas(Duracion::desde_ms(PLAZO_REVISION_MS));
+            self.revisiones.push(Revision { clave, id, hasta });
+            return Ok(());
+        }
+        self.revisar_y_contestar(posicion, id)
+    }
+
+    /// Los `REVISAR` que ya no tienen que esperar.
+    pub fn contestar_revisiones(&mut self) {
+        if self.revisiones.is_empty() {
+            return;
+        }
+        let cargando = self.hay_cargas();
+        let (listas, faltan): (Vec<_>, Vec<_>) =
+            core::mem::take(&mut self.revisiones).into_iter().partition(|r| !cargando || r.hasta.vencido());
+        self.revisiones = faltan;
+        for r in listas {
+            let Some(posicion) = self.conexiones.iter().position(|c| c.clave == r.clave) else { continue };
+            let resultado = if self.en_reposo { Err(self.error_en_reposo()) } else { self.revisar_y_contestar(posicion, r.id) };
+            if let Err(f) = resultado {
+                self.responder_fallo(posicion, r.id, &f);
+            }
+        }
+    }
+
+    fn revisar_y_contestar(&mut self, posicion: usize, id: u32) -> Result<(), Fallo> {
         let cambios = self.revisar()?;
         let r = Respuesta { cantidad: cambios, ..Respuesta::default() };
         self.responder(posicion, id, r, "", &[])
     }
 
-    fn op_volumen(&mut self, posicion: usize, id: u32, p: &Peticion) -> Result<(), Fallo> {
-        let si = p.id as usize;
-        let volumen = p.valor.min(100);
-        let (ci, cd) = {
-            let s = self.salidas.get_mut(si).ok_or_else(|| Fallo::nuevo(Error::NoEncontrado, format!("no hay salida {}", si)))?;
-            s.volumen = volumen;
-            (s.ctl, s.codec)
-        };
-        if self.salidas[si].preparada {
-            let (codec, ctl) = (&self.codecs[cd].codec, &mut self.controladores[ci]);
-            let s = &self.salidas[si];
-            let db = ruta::aplicar_volumen(ctl, codec, &s.ruta, volumen, s.silencio).map_err(|f| f.en("aplicar el volumen"))?;
-            self.salidas[si].decimas_db = db;
+    fn salida_viva(&self, id: u32) -> Result<usize, Fallo> {
+        let si = id as usize;
+        if self.salidas.get(si).is_none_or(|s| s.retirada) {
+            return Err(Fallo::nuevo(Error::NoEncontrado, format!("no hay salida {}", si)));
         }
+        Ok(si)
+    }
+
+    fn op_volumen(&mut self, posicion: usize, id: u32, p: &Peticion) -> Result<(), Fallo> {
+        let si = self.salida_viva(p.id)?;
+        let volumen = p.valor.min(100);
+        self.salidas[si].volumen = volumen;
+        self.aplicar_volumen_salida(si).map_err(|f| Fallo::from(f).en("aplicar el volumen"))?;
         let r = Respuesta { valor: volumen, ..Respuesta::default() };
         let texto = decibelios(self.salidas[si].decimas_db);
         self.responder(posicion, id, r, &texto, &[])
@@ -188,29 +256,24 @@ impl Servicio {
     fn op_volumen_entrada(&mut self, posicion: usize, id: u32, p: &Peticion) -> Result<(), Fallo> {
         let ei = p.id as usize;
         let volumen = p.valor.min(100);
-        let (ci, cd) = {
-            let e = self.entradas.get_mut(ei).ok_or_else(|| Fallo::nuevo(Error::NoEncontrado, format!("no hay entrada {}", ei)))?;
-            e.volumen = volumen;
-            (e.ctl, e.codec)
-        };
-        let (codec, ctl) = (&self.codecs[cd].codec, &mut self.controladores[ci]);
-        let db = ruta::aplicar_volumen_captura(ctl, codec, &self.entradas[ei].ruta, volumen).map_err(|f| f.en("aplicar el volumen de captura"))?;
+        let e = self
+            .entradas
+            .get_mut(ei)
+            .filter(|e| !e.retirada)
+            .ok_or_else(|| Fallo::nuevo(Error::NoEncontrado, format!("no hay entrada {}", ei)))?;
+        e.volumen = volumen;
+        let (ci, codec, punto) = (e.tarjeta, e.codec, e.punto.id);
+        let db = self
+            .volumen_punto(ci, codec, punto, volumen, false)
+            .map_err(|f| Fallo::from(f).en("aplicar el volumen de captura"))?;
         let r = Respuesta { valor: volumen, ..Respuesta::default() };
         self.responder(posicion, id, r, &decibelios(db), &[])
     }
 
     fn op_silencio(&mut self, posicion: usize, id: u32, p: &Peticion) -> Result<(), Fallo> {
-        let si = p.id as usize;
-        let (ci, cd) = {
-            let s = self.salidas.get_mut(si).ok_or_else(|| Fallo::nuevo(Error::NoEncontrado, format!("no hay salida {}", si)))?;
-            s.silencio = p.valor != 0;
-            (s.ctl, s.codec)
-        };
-        if self.salidas[si].preparada {
-            let (codec, ctl) = (&self.codecs[cd].codec, &mut self.controladores[ci]);
-            let s = &self.salidas[si];
-            ruta::aplicar_volumen(ctl, codec, &s.ruta, s.volumen, s.silencio).map_err(|f| f.en("aplicar el silencio"))?;
-        }
+        let si = self.salida_viva(p.id)?;
+        self.salidas[si].silencio = p.valor != 0;
+        self.aplicar_volumen_salida(si).map_err(|f| Fallo::from(f).en("aplicar el silencio"))?;
         self.responder(posicion, id, Respuesta::default(), "", &[])
     }
 
@@ -287,7 +350,7 @@ impl Servicio {
         }
         self.avanzar(i);
         self.averia_de_flujo(i)?;
-        let corriendo = self.mezcla_de(self.flujos[i].salida).is_some_and(|m| self.mezclas[m].hw.corriendo);
+        let corriendo = self.mezcla_de(self.flujos[i].salida).is_some_and(|m| self.mezclas[m].corriendo);
         let f = &self.flujos[i];
         let terminado = f.terminado();
         let mut estado = 0;
@@ -341,130 +404,42 @@ impl Servicio {
                 self.flujos.remove(i);
                 self.soltar_mezclas_vacias()?;
             }
-            Err(_) => {
-                let i = self.posicion_lector(p.id, dueno)?;
-                self.lectores.remove(i);
-                self.soltar_capturas_vacias()?;
-            }
+            Err(_) => match self.posicion_lector(p.id, dueno) {
+                Ok(i) => {
+                    self.lectores.remove(i);
+                    self.soltar_capturas_vacias()?;
+                }
+                // Ni de salida ni de captura: un puerto MIDI, o nada de eso.
+                Err(_) if self.abiertos_midi.iter().any(|a| a.id == p.id) => self.cerrar_midi(p.id, dueno)?,
+                Err(f) => return Err(f),
+            },
         }
         self.responder(posicion, id, Respuesta::default(), "", &[])
     }
 
-    /// Completa la avería de una mezcla con lo que dice del pin y del conversor.
-    pub fn averia_con_contexto(&mut self, mi: usize, a: Fallo) -> Fallo {
-        let (si, ci, etiqueta) = (self.mezclas[mi].salida, self.mezclas[mi].ctl, self.mezclas[mi].hw.etiqueta);
-        let hdmi = self.es_hdmi(si);
-        let salida = &self.salidas[si];
-        let mut texto = format!("{} (salida «{}»", a.texto, salida.nombre);
-        if let Some(s) = &salida.sensor {
-            texto.push_str(&format!(", sensor del pin {:#010x}", s.crudo));
-        }
-        texto.push(')');
-        let presente = salida.sensor.as_ref().is_some_and(|s| s.presente);
-        let d = self.codecs[salida.codec].codec.direccion;
-        let conv = salida.ruta.conversor;
-        let ctl = &mut self.controladores[ci];
-        let lf = ctl.v12(d, conv, V_LEER_FLUJO_CANAL, 0).map(|v| format!("{:#x}", v)).unwrap_or_else(|f| format!("sin respuesta ({})", f.texto));
-        let ff = ctl.v4(d, conv, V4_LEER_FORMATO, 0).map(|v| format!("{:#x}", v)).unwrap_or_else(|f| format!("sin respuesta ({})", f.texto));
-        texto.push_str(&format!(". Conversor {:#04x}: flujo y canal {} (se pidió etiqueta {}), formato {}", conv, lf, etiqueta, ff));
-        if hdmi {
-            texto.push_str(". El reloj de muestras de un puerto HDMI/DP lo da el bloque de audio de la gráfica y lo programa el servicio de video con el módulo de esa gráfica");
-            if !presente {
-                texto.push_str(". ");
-                texto.push_str(crate::servicio::SIN_PRESENCIA);
-                return Fallo::nuevo(Error::NoSoportado, texto);
-            }
-        }
-        Fallo::nuevo(a.error, texto)
-    }
-
-    // --- Avance, interrupciones y avisos ----------------------------------------------------------
+    // --- Avance ------------------------------------------------------------------------------------
 
     /// Avanza cada mezcla y cada captura.
     pub fn servir_flujos(&mut self) {
         if self.en_reposo {
             return;
         }
-        // De atrás para adelante: una avería quita la suya de la lista.
+        // De atrás para adelante: una avería quita la suya de la lista (y una
+        // tarjeta que se fue, todas las suyas).
         for i in (0..self.mezclas.len()).rev() {
-            self.mezclar(i);
+            if i < self.mezclas.len() {
+                self.mezclar(i);
+            }
         }
         for i in (0..self.capturas.len()).rev() {
-            self.capturar(i);
+            if i < self.capturas.len() {
+                self.capturar(i);
+            }
         }
     }
 
     pub fn hay_flujos_corriendo(&self) -> bool {
-        self.mezclas.iter().any(|m| m.hw.corriendo) || self.capturas.iter().any(|c| c.hw.corriendo)
-    }
-
-    pub fn hay_controlador_sin_interrupcion(&self) -> bool {
-        self.controladores.iter().any(|c| c.irq.is_none())
-    }
-
-    /// Atiende un controlador por su interrupción (o por sondeo si `confirmar` es falso).
-    pub fn atender_controlador(&mut self, i: usize, confirmar: bool) {
-        if self.en_reposo {
-            // Entre SUSPENDIENDO y REANUDADO no se toca el hardware; la
-            // interrupción se vuelve a pedir al reanudar.
-            return;
-        }
-        let Some(ctl) = self.controladores.get_mut(i) else { return };
-        let a = ctl.atender();
-        ctl.interrupciones += u64::from(confirmar);
-        // Los códecs que aparezcan se recorren en `REVISAR`.
-        ctl.codecs |= a.codecs;
-        if confirmar && let Some(irq) = &mut ctl.irq {
-            irq.disparos += 1;
-            if let Err(e) = irq.interrupcion.confirmar() {
-                let t = format!("{}: InterrupcionConfirmar falló: {:?} ({})", ctl.nombre, e, e.nombre());
-                eprintln!("sonido: {}", t);
-                self.fallos.push(t);
-            }
-        }
-        for e in &a.errores {
-            let t = format!("{}: {}", self.controladores[i].nombre, e);
-            eprintln!("sonido: {}", t);
-            self.fallos.push(t);
-        }
-        if a.flujos_con_error != 0 {
-            let marcados = a.flujos_con_error;
-            let causa = a.errores.join("; ");
-            let de_salida = self.mezclas.iter_mut().map(|m| (m.ctl, &mut m.hw));
-            let de_entrada = self.capturas.iter_mut().map(|c| (c.ctl, &mut c.hw));
-            for (_, hw) in de_salida.chain(de_entrada).filter(|(ci, hw)| *ci == i && marcados & (1 << hw.sd) != 0) {
-                if hw.averia.is_none() {
-                    hw.averia = Some(Fallo::hardware(format!("el controlador marcó error en el flujo {}: {}", hw.sd, causa)));
-                }
-            }
-        }
-        self.atender_no_solicitadas(i);
-    }
-
-    /// Un pin avisó (respuesta no solicitada): se vuelven a medir los de su
-    /// códec y se avisa a los suscriptores si cambió algo.
-    pub(crate) fn atender_no_solicitadas(&mut self, i: usize) {
-        let pendientes = core::mem::take(&mut self.controladores[i].no_solicitadas);
-        if pendientes.is_empty() {
-            return;
-        }
-        let avisaron = |s: &Servicio, codec: usize, con_aviso: bool| {
-            con_aviso && s.codecs[codec].ctl == i && pendientes.iter().any(|p| p.0 == s.codecs[codec].codec.direccion)
-        };
-        let mut eventos = Vec::new();
-        for si in 0..self.salidas.len() {
-            if avisaron(self, self.salidas[si].codec, self.salidas[si].etiqueta_aviso.is_some())
-                && let Some(anterior) = self.medir_salida(si)
-            {
-                eventos.push((si, anterior));
-            }
-        }
-        for ei in 0..self.entradas.len() {
-            if avisaron(self, self.entradas[ei].codec, self.entradas[ei].etiqueta_aviso.is_some()) {
-                self.medir_entrada(ei);
-            }
-        }
-        self.avisar_cambios(eventos);
+        self.mezclas.iter().any(|m| m.corriendo) || self.capturas.iter().any(|c| c.corriendo)
     }
 }
 
