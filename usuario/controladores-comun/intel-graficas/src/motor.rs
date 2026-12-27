@@ -241,9 +241,14 @@ impl Copias {
             pegas,
             dormida: Vec::new(),
         };
-        c.arrancar(mmio)?;
-        c.estrenar(mmio, gestor)?;
-        Ok(c)
+        match c.arrancar(mmio).and_then(|()| c.estrenar(mmio, gestor)) {
+            Ok(()) => Ok(c),
+            Err(f) => {
+                // Lo reservado se suelta: nada puede quedar usándolo.
+                let _ = c.parar(mmio);
+                Err(f)
+            }
+        }
     }
 
     /// Un contexto del módulo en cada motor, con un trabajo vacío: comprueba que
@@ -279,7 +284,8 @@ impl Copias {
         };
         // Su estado está completo cuando el motor lo suelta.
         let base = h.unidad.base;
-        if mmio.despierto(|| Ok(espera::hasta(50_000, || mmio.leer(base + RING_MI_MODE) & MODE_IDLE != 0)))? {
+        let suelto = || h.guardado() && mmio.leer(base + RING_MI_MODE) & MODE_IDLE != 0;
+        if mmio.despierto(|| Ok(espera::hasta(50_000, suelto)))? {
             dma::recoger();
             let molde = h.copiar_estado(&self.chip);
             if let Envio::Guc(g) = &self.envio {

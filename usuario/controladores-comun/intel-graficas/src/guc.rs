@@ -500,7 +500,12 @@ impl Guc {
         self.mandar(m, ct::PEDIDO_RAPIDO, &[A_MODO, contexto, 0])?;
         self.esperar_aviso("que el GuC quitara un contexto", Aviso::Modo { contexto, activo: false }, 2_000_000)?;
         self.mandar(m, ct::PEDIDO_RAPIDO, &[A_DAR_DE_BAJA, contexto])?;
-        self.esperar_aviso("que el GuC olvidara un contexto", Aviso::Baja { contexto }, 1_000_000)
+        self.esperar_aviso("que el GuC olvidara un contexto", Aviso::Baja { contexto }, 1_000_000)?;
+        // Su número lo va a usar otro: lo que se contó de este ya no vale.
+        self.avisos.retain(|a| {
+            !matches!(a, Aviso::Modo { contexto: c, .. } | Aviso::Reiniciado { contexto: c } | Aviso::SinMemoria { contexto: c } if *c == contexto)
+        });
+        Ok(())
     }
 
     /// Con qué estado repone los contextos de una clase cuando los reinicia.

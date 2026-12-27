@@ -310,6 +310,11 @@ impl Hilo {
         self.poner(modo, sin_mascara(STOP_RING));
     }
 
+    /// El motor ya guardó aquí el contexto con todo su anillo hecho.
+    pub fn guardado(&self) -> bool {
+        self.cola != 0 && self.vista_estado.leer32(ESTADO + CTX_HEAD * 4) & 0x1f_fffc == (self.cola * 4) as u32
+    }
+
     /// El estado que guardó el motor, para estrenar otros con él.
     pub fn copiar_estado(&self, chip: &Chip) -> Vec<u32> {
         let palabras = (bytes(chip, self.unidad.clase) as usize - ESTADO) / 4;
