@@ -298,6 +298,10 @@ impl Interprete {
                 let de = Elemento { campo: n, i };
                 match papel {
                     Papel::Panel | Papel::Pantalla => self.preparar_dedo(f, n, de, uso),
+                    // El aro de las tabletas que lo describen como dial.
+                    Papel::Lapiz if uso == escritorio::DIAL => {
+                        self.ligados.push(Ligado { de, funcion: f, a: Destino::Eje(eje::DIAL) });
+                    }
                     Papel::Lapiz => self.preparar_pluma(f, n, de, uso),
                     _ => {
                         let c = &self.descriptor.campos[n];
