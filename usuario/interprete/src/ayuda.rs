@@ -49,6 +49,40 @@ pub static ORDENES: &[Ficha] = &[
     ficha!("formatear", [], "discos", "da formato a una partición (se pierde lo que tenga)", "formatear <ext4|ntfs> <disco> <número> [etiqueta]", ["super-sudo formatear ext4 1 3 RESPALDO"]),
     ficha!("montar", [], "discos", "monta una partición en un directorio", "montar <disco> <número> <punto> [formato] [-l]", ["super-sudo montar 1 3 /respaldo", "super-sudo montar 1 3 /respaldo ext4 -l"]),
     ficha!("desmontar", [], "discos", "desmonta", "desmontar <punto>", ["super-sudo desmontar /respaldo"]),
+    ficha!("unidades", [], "discos", "las unidades de CD, DVD y Blu-ray, de cinta y los cambiadores", "unidades", ["unidades"]),
+    ficha!("expulsar", ["eject"], "discos", "desmonta y saca el disco óptico, o cierra la bandeja", "expulsar [unidad] [--cerrar]\n     (el disco que se pone aparece solo en /discos)", ["expulsar", "expulsar 2 --cerrar"]),
+    ficha!(
+        "optica",
+        [],
+        "discos",
+        "mira, copia y extrae el audio de un disco óptico",
+        "optica ver | copiar <imagen> | audio <carpeta> [pista] | bloquear | soltar | velocidad <kB/s>   [--unidad n]",
+        ["super-sudo optica ver", "optica copiar disco.iso", "super-sudo optica audio musica"]
+    ),
+    ficha!(
+        "grabar",
+        [],
+        "discos",
+        "graba un CD, DVD o Blu-ray",
+        "grabar datos <imagen> | audio <pista.wav…> | borrar [--completo] | formatos | formatear <número>\n     [--unidad n] [--simular] [--seguir] [--verificar] [--dentro] [--velocidad kB/s]\n     (--seguir deja el disco abierto a otra sesión; --dentro no lo expulsa al terminar)",
+        ["super-sudo grabar datos disco.iso --verificar", "super-sudo grabar audio 1.wav 2.wav", "super-sudo grabar borrar"]
+    ),
+    ficha!(
+        "cinta",
+        [],
+        "discos",
+        "maneja una unidad de cinta",
+        "cinta ver | alertas | rebobinar | cargar | expulsar | bloquear | soltar | final | ir <bloque> [partición]\n     cinta saltar bloques|marcas <n> | marcas <n> | borrar [--completo] | comprimir si|no\n     cinta leer <archivo> | escribir <archivo>   [--bloque bytes]\n     cinta cifrar <algoritmo> [nombre] | descifrar <algoritmo> | sin-cifrar <algoritmo>   [--unidad n]",
+        ["super-sudo cinta ver", "super-sudo cinta escribir respaldo.tar", "super-sudo cinta saltar marcas -1"]
+    ),
+    ficha!(
+        "cambiador",
+        [],
+        "discos",
+        "mueve cartuchos en una biblioteca o un cargador",
+        "cambiador ver | inventariar | mover <de> <a> | intercambiar <de> <a> <lo que había a>   [--unidad n]",
+        ["super-sudo cambiador ver", "super-sudo cambiador mover 1000 1"]
+    ),
     ficha!("programas", [], "programas", "los programas que se pueden lanzar", "programas", ["programas"]),
     ficha!("lanzar", [], "programas", "corre un programa (--aparte: sin esperarlo)", "lanzar [--aparte] programa [argumentos…]", ["lanzar aplicaciones"]),
     ficha!("procesos", ["ps"], "programas", "lo que corre en esta sesión", "procesos", ["procesos"]),

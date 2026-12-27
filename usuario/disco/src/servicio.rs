@@ -9,21 +9,28 @@
 //! mande una orden que cambie el medio es que la pida una conexión que no sea de
 //! solo lectura (zona protegida `servicio.rs#escribir_sectores`).
 
+use alloc::boxed::Box;
+use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::mem::size_of;
 
+use administrador::publicado::{BIT_PUBLICADO, codigo_bus};
 use administrador::{Cliente as Administrador, EntradaAparato, EventoAparato, RESINCRONIZADO, Suscripcion};
 use biblioteca as nv;
+use controlador::cargador::Cargado;
 use controlador::catalogo::Cliente as Catalogo;
 use controlador::familias::almacenamiento::{
-    Ahorro, Almacenamiento, Aviso, ClaseFallo, FalloOrden, IdUnidad, InfoUnidad, Medio, Que, Rango, Respuesta as Resultado, TipoUnidad, estado, sabe,
+    Ahorro, Almacenamiento, Aviso, ClaseFallo, FalloOrden, IdUnidad, InfoUnidad, Medio, Que, Rango, Respuesta as Resultado, Sentido, TipoUnidad, estado, sabe,
 };
+use controlador::gestor::{Ajustes, Cambio, Clave, Gestor, Politica};
 use controlador::modulo::Familia;
+use controlador::remoto::acpi::SinGpio;
+use controlador::{Avisos, Con, Fallo};
 use disco::{
-    EventoDisco, InfoDisco, MAX_BYTES_DATOS, Peticion, RangoSectores, Respuesta, SIN_PARTICION, ahorro, ata, bandera, bytes_de, evento_disco,
+    EventoDisco, InfoDisco, MAX_BYTES_CRUDA, MAX_BYTES_DATOS, Peticion, RangoSectores, Respuesta, SIN_PARTICION, ahorro, ata, bandera, bytes_de, evento_disco,
     fijar_texto, interrupcion, leer, medio, opciones, operacion, tipo_disco,
 };
 use nv::canal::{Buzon, ManijaRecibida, Peticion as PeticionCanal};
@@ -31,11 +38,12 @@ use nv::energia::{self, Oyente, REANUDADO, SUSPENDIENDO};
 use nv::interfaz::{PLAZO_INFINITO, TipoObjeto, evento_aparato, mapeo, modo_espera, senales};
 use nv::sinc::Mutex;
 use nv::tiempo::{Duracion, Instante};
-use nv::{Canal, DominioDma, Error, Memoria, Puerto, eprintln};
+use nv::{Canal, DominioDma, Error, Memoria, Puerto, Recurso, eprintln};
 
+use crate::concesion::Concesionario;
 use crate::fijacion::{Fijadores, Hecho, Tarea, Trabajo as Fijar};
 use crate::mensajes::{self, Escritor, Lector};
-use crate::motor::{self, Arranque, Central, Compartido, Encargo, Fijada, Fruto, Hacer, Suceso, Trabajo, Unidad};
+use crate::motor::{self, Arranque, Central, Compartido, Encargo, Fijada, Fruto, Hacer, Origen, Suceso, Trabajo, Unidad};
 
 /// Claves en el puerto del servicio.
 const CLAVE_ENERGIA: u64 = 1;
@@ -45,6 +53,8 @@ const CLAVE_APARATOS: u64 = 4;
 const CLAVE_SALIDA: u64 = 5;
 /// Las conexiones usan claves desde aquí.
 const PRIMERA_CLAVE: u64 = 16;
+/// Las del gestor, donde no llegan las de las conexiones.
+const BASE_GESTOR: u64 = 1 << 48;
 
 /// Pedidos sin terminar que se guardan por conexión; el siguiente da `Ocupado`.
 const MAX_PENDIENTES: usize = 256;
@@ -65,6 +75,12 @@ struct Conexion {
     clave: u64,
     canal: Canal,
     solo_lectura: bool,
+    /// La única unidad que alcanza (`opciones::UNA_UNIDAD`).
+    unidad: Option<u32>,
+    /// Puede mover el medio aunque sea de solo lectura.
+    mueve: bool,
+    /// Mientras viva su otro extremo, la conexión sirve.
+    vida: Option<Canal>,
     /// Los pedidos sin terminar, en orden de llegada.
     pendientes: Vec<Pendiente>,
 }
@@ -77,6 +93,10 @@ struct Pendiente {
     cabecera: Peticion,
     acceso: Acceso,
     etapa: Etapa,
+    /// La orden cruda que lleva sus datos en memoria del cliente.
+    crudo: Vec<u8>,
+    /// Qué contestar cuando lo leído esté en la memoria del cliente.
+    contesta: Option<(Respuesta, Vec<u8>)>,
 }
 
 enum Etapa {
@@ -99,6 +119,8 @@ enum Material {
     Fijada(Fijada),
     /// La memoria del cliente, para copiarle lo leído.
     Destino(Memoria),
+    /// Una orden cruda y sus datos, que no venían en el mensaje.
+    Cruda(Vec<u8>, Box<Material>),
 }
 
 /// Qué parte del disco toca un pedido, para saber con cuáles se pisa.
@@ -152,7 +174,30 @@ struct Manejado {
     /// Veces seguidas que no llegó a arrancar.
     intentos: u32,
     reintentar: Option<Instante>,
+    /// Si lo toma el gestor: los que no son PCI.
+    gestion: Option<Gestion>,
 }
+
+/// Lo que se sabe de un aparato que toma el gestor.
+struct Gestion {
+    id: u32,
+    ruta: String,
+    direccion: u32,
+    /// Se fue para siempre: su lugar en la lista lo puede usar otro.
+    quitado: bool,
+    /// Se lo espera antes de atender a los clientes, como a los PCI.
+    del_arranque: bool,
+}
+
+impl Manejado {
+    fn libre(&self) -> bool {
+        self.motor.is_none() && self.gestion.as_ref().is_some_and(|g| g.quitado)
+    }
+}
+
+/// Los puertos de los controladores que arranca el gestor, hasta que empieza su
+/// hilo: los avisos que lleguen mientras tanto esperan ahí.
+type Puertos = Arc<Mutex<Vec<(u32, Puerto)>>>;
 
 /// Lo que falta de una suspensión o de un despertar.
 #[derive(Default)]
@@ -189,6 +234,11 @@ pub struct Servicio {
     discos: Vec<Disco>,
     siguiente_disco: u32,
     suscriptores: Vec<Buzon>,
+    concesionario: Option<Arc<Concesionario>>,
+    /// Toma lo que no es PCI: lo que publican otros servicios (USB, SDIO, virtio,
+    /// VMBus) y lo del ACPI.
+    gestor: Option<Gestor<Almacenamiento>>,
+    puertos: Puertos,
 }
 
 /// Un pedido de lectura o escritura ya comprobado.
@@ -202,17 +252,32 @@ impl Servicio {
     /// Pide al administrador los aparatos que el catálogo asigna a la familia y
     /// pone en marcha un hilo para cada uno. Los clientes se atienden cuando
     /// terminaron de arrancar.
-    pub fn iniciar(canal: Canal, administrador: Canal, catalogo: Option<Arc<Catalogo>>) -> Result<Servicio, (&'static str, Error)> {
+    ///
+    /// `puertos`: el recurso con que se conceden los de un IDE en modo compatible.
+    pub fn iniciar(
+        canal: Canal,
+        administrador: Canal,
+        catalogo: Option<Arc<Catalogo>>,
+        puertos: Option<Recurso>,
+    ) -> Result<Servicio, (&'static str, Error)> {
         let puerto = Puerto::crear().map_err(|e| ("PuertoCrear", e))?;
         let energia = Self::oyente_de_energia(&puerto);
         let puerto = Arc::new(puerto);
         if catalogo.is_none() {
             eprintln!("disco: no recibió la conexión con el catálogo de controladores: no puede manejar ningún disco");
         }
+        let administrador = Administrador::nuevo(administrador);
+        let otra = |para: &str| {
+            let r = administrador.conectar();
+            r.inspect_err(|e| eprintln!("disco: sin otra conexión con el administrador para {}: {} ({:?})", para, e.nombre(), e)).ok()
+        };
+        let concesionario = puertos.and_then(|p| Some(Concesionario::nuevo(p, otra("los puertos de los IDE")?)));
+        let del_gestor = otra("lo que no es PCI");
+        let publicador = otra("publicar funciones SDIO");
         let mut servicio = Servicio {
             fijadores: Fijadores::nuevos(puerto.clone(), CLAVE_FIJACION),
-            central: Arc::new(Central { puerto: puerto.clone(), clave: CLAVE_CENTRAL, sucesos: Mutex::new(Vec::new()) }),
-            administrador: Administrador::nuevo(administrador),
+            central: Arc::new(Central { puerto: puerto.clone(), clave: CLAVE_CENTRAL, sucesos: Mutex::new(Vec::new()), administrador: publicador }),
+            administrador,
             catalogo,
             aparatos: None,
             energia,
@@ -227,10 +292,157 @@ impl Servicio {
             discos: Vec::new(),
             siguiente_disco: 0,
             suscriptores: Vec::new(),
+            concesionario,
+            gestor: None,
+            puertos: Arc::new(Mutex::new(Vec::new())),
         };
         servicio.suscribir_aparatos();
         servicio.revisar_aparatos();
+        // Después: los PCI ya están arrancando en sus hilos.
+        if let Some(a) = del_gestor {
+            servicio.empezar_gestor(a);
+        }
         Ok(servicio)
+    }
+
+    // --- Lo que no es PCI ------------------------------------------------------------------
+
+    fn empezar_gestor(&mut self, administrador: Administrador) {
+        let ajustes = Ajustes {
+            servicio: "disco",
+            que: "almacenamiento",
+            base: BASE_GESTOR,
+            politica: Politica::CRECIENTE,
+            gpio: Arc::new(SinGpio),
+            vecino_propio: None,
+            entregar: None,
+        };
+        let gestor = match Gestor::nuevo(ajustes, &self.puerto, Some(administrador), self.catalogo.clone(), &motor::MODULOS) {
+            Ok(g) => g,
+            Err(e) => {
+                eprintln!("disco: sin discos que no sean PCI: ManijaDuplicar del puerto: {} ({:?})", e.nombre(), e);
+                return;
+            }
+        };
+        // Cada controlador tiene su hilo, y sus avisos llegan al puerto de él.
+        let puertos = Arc::clone(&self.puertos);
+        let fuente = move |id: u32| -> Result<Avisos, Fallo> {
+            let puerto = Puerto::crear().con("PuertoCrear")?;
+            let avisos = motor::avisos_en(&puerto)?;
+            let mut puertos = puertos.tomar();
+            puertos.retain(|(otro, _)| *otro != id);
+            puertos.push((id, puerto));
+            Ok(avisos)
+        };
+        let mut gestor = gestor.con_avisos(Arc::new(fuente));
+        let cambios = gestor.descubrir();
+        self.gestor = Some(gestor);
+        self.aplicar(cambios);
+    }
+
+    fn del_gestor(&self, id: u32) -> Option<usize> {
+        self.manejados.iter().position(|m| m.gestion.as_ref().is_some_and(|g| g.id == id))
+    }
+
+    /// Hace lo que pide el gestor.
+    fn aplicar(&mut self, cambios: Vec<Cambio<Almacenamiento>>) {
+        let mut cola = VecDeque::from(cambios);
+        while let Some(c) = cola.pop_front() {
+            match c {
+                Cambio::Nuevo(n) => {
+                    let Some(gestor) = &mut self.gestor else { return };
+                    // Los PCI los toma `revisar_aparatos`.
+                    if n.entrada.es_pci() {
+                        gestor.descartar(n.id);
+                        continue;
+                    }
+                    let nuevo = Manejado {
+                        nombre: String::from(n.entrada.nombre()),
+                        motor: None,
+                        resuelto: false,
+                        intentos: 0,
+                        reintentar: None,
+                        gestion: Some(Gestion {
+                            id: n.id,
+                            ruta: String::from(n.entrada.ruta()),
+                            direccion: n.entrada.direccion,
+                            quitado: false,
+                            del_arranque: matches!(n.entrada.bus, codigo_bus::ACPI | codigo_bus::VIRTIO | codigo_bus::VMBUS),
+                        }),
+                    };
+                    match self.manejados.iter().position(Manejado::libre) {
+                        Some(k) => self.manejados[k] = nuevo,
+                        None => self.manejados.push(nuevo),
+                    }
+                    cola.extend(gestor.adoptar(&n, n.entrada.nombre()));
+                }
+                Cambio::Arrancado { id, controlador, .. } => {
+                    if !self.empezar_motor(id, controlador) {
+                        cola.extend(self.gestor.as_mut().and_then(|g| g.soltado(id)));
+                    }
+                }
+                Cambio::Soltar { id } => self.terminar_motor(id, "se retiró el aparato"),
+                Cambio::Quitado { id } => {
+                    self.terminar_motor(id, "se desconectó el aparato");
+                    self.puertos.tomar().retain(|(otro, _)| *otro != id);
+                    if let Some(k) = self.del_gestor(id)
+                        && let Some(g) = &mut self.manejados[k].gestion
+                    {
+                        g.quitado = true;
+                    }
+                }
+                // La primera vez que algo falla, el gestor ya lo escribió.
+                Cambio::Nota { .. } => {}
+            }
+        }
+    }
+
+    /// Le da su hilo a un controlador que arrancó el gestor. `false`: no se pudo y
+    /// se soltó.
+    fn empezar_motor(&mut self, id: u32, controlador: Cargado<Almacenamiento>) -> bool {
+        let puerto = {
+            let mut puertos = self.puertos.tomar();
+            puertos.iter().position(|(otro, _)| *otro == id).map(|i| puertos.swap_remove(i).1)
+        };
+        let (Some(k), Some(puerto), Some(catalogo)) = (self.del_gestor(id), puerto, &self.catalogo) else { return false };
+        let m = &self.manejados[k];
+        let Some(g) = &m.gestion else { return false };
+        let arranque = Arranque {
+            motor: k,
+            nombre: m.nombre.clone(),
+            ruta: g.ruta.clone(),
+            direccion: g.direccion,
+            origen: Origen::Listo { controlador, puerto, dormido: self.sueno.dormido },
+        };
+        match motor::lanzar(Arc::clone(&self.central), Arc::clone(catalogo), arranque) {
+            Ok(c) => {
+                self.manejados[k].motor = Some(c);
+                true
+            }
+            Err(e) => {
+                eprintln!("disco: no se pudo crear el hilo de {}: {} ({:?})", self.manejados[k].nombre, e.nombre(), e);
+                false
+            }
+        }
+    }
+
+    /// Le dice al hilo de un controlador que termine. Su `Suceso::Fin` hace el resto.
+    fn terminar_motor(&self, id: u32, motivo: &'static str) {
+        if let Some(k) = self.del_gestor(id)
+            && let Some(c) = &self.manejados[k].motor
+            && let Err(e) = c.encargar(Encargo::Terminar(motivo))
+            && e != Error::NoEncontrado
+        {
+            eprintln!("disco: no se pudo avisar al hilo de {}: {} ({:?})", self.manejados[k].nombre, e.nombre(), e);
+        }
+    }
+
+    /// Ya se sabe qué unidades tiene, no arrancó, o no hay que esperarlo.
+    fn resuelto(&self, m: &Manejado) -> bool {
+        m.resuelto
+            || m.gestion.as_ref().is_some_and(|g| {
+                g.quitado || !g.del_arranque || (m.motor.is_none() && !self.gestor.as_ref().is_some_and(|x| x.arrancando(g.id)))
+            })
     }
 
     /// Se suscribe a los eventos de energía y los observa en el puerto. Sin
@@ -279,7 +491,7 @@ impl Servicio {
             }
         };
         for e in &lista {
-            if e.desconocido() || e.retirado() || e.nombre().is_empty() || self.manejados.iter().any(|m| m.nombre == e.nombre()) {
+            if !e.es_pci() || e.desconocido() || e.retirado() || e.nombre().is_empty() || self.manejados.iter().any(|m| m.nombre == e.nombre()) {
                 continue;
             }
             if let Some(motor) = self.arrancar(self.manejados.len(), e) {
@@ -289,6 +501,7 @@ impl Servicio {
                     reintentar: motor.is_none().then(|| Instante::ahora().mas(ENTRE_INTENTOS)),
                     motor,
                     intentos: 1,
+                    gestion: None,
                 });
             }
         }
@@ -320,7 +533,20 @@ impl Servicio {
                 return Some(None);
             }
         };
-        let pedido = Arranque { motor, nombre: String::from(e.nombre()), direccion: e.direccion, candidato, identidad, aparato };
+        let concesion = match Concesionario::toca(catalogo, e) {
+            Ok(toca) => self.concesionario.clone().filter(|_| toca),
+            Err(f) => {
+                eprintln!("disco: {}: no se sabe si necesita puertos fuera de sus BAR: {}", e.nombre(), f);
+                None
+            }
+        };
+        let pedido = Arranque {
+            motor,
+            nombre: String::from(e.nombre()),
+            ruta: String::from(e.ruta()),
+            direccion: e.direccion,
+            origen: Origen::Pci { candidato, identidad, aparato, concesion },
+        };
         Some(
             motor::lanzar(Arc::clone(&self.central), Arc::clone(catalogo), pedido)
                 .inspect_err(|err| eprintln!("disco: no se pudo crear el hilo de {}: {} ({:?})", e.nombre(), err.nombre(), err))
@@ -372,7 +598,9 @@ impl Servicio {
                 continue;
             }
             match self.manejados.iter_mut().find(|m| m.nombre == e.aparato.nombre()) {
-                None => revisar = true,
+                None => revisar |= e.aparato.es_pci(),
+                // Los demás los sigue el gestor.
+                Some(m) if m.gestion.is_some() => {}
                 Some(m) if e.evento == evento_aparato::REGRESO && m.motor.is_none() => {
                     m.intentos = 0;
                     m.reintentar = Some(Instante::ahora());
@@ -391,7 +619,9 @@ impl Servicio {
     pub fn atender(&mut self) -> i64 {
         loop {
             self.reintentar();
-            if self.primera.is_some() && (self.arranque.vencido() || self.manejados.iter().all(|m| m.resuelto)) {
+            let cambios = self.gestor.as_mut().map(Gestor::vencer).unwrap_or_default();
+            self.aplicar(cambios);
+            if self.primera.is_some() && (self.arranque.vencido() || self.manejados.iter().all(|m| self.resuelto(m))) {
                 self.abrir_al_publico();
             }
             nv::canal::vaciar_buzones(&self.puerto, CLAVE_SALIDA, self.suscriptores.iter_mut());
@@ -401,7 +631,8 @@ impl Servicio {
                 .filter_map(|m| m.reintentar.filter(|_| !self.sueno.dormido))
                 .chain(self.primera.is_some().then_some(self.arranque))
                 .min()
-                .map_or(PLAZO_INFINITO, |t| t.plazo());
+                .map_or(PLAZO_INFINITO, |t| t.plazo())
+                .min(self.gestor.as_ref().map_or(PLAZO_INFINITO, Gestor::proximo_plazo));
             let paquetes = match self.puerto.esperar_varios(64, plazo) {
                 Ok(p) => p,
                 Err(Error::Interrumpido | Error::PlazoVencido) => continue,
@@ -416,6 +647,12 @@ impl Servicio {
                     CLAVE_FIJACION => self.atender_fijaciones(),
                     CLAVE_CENTRAL => self.atender_sucesos(),
                     CLAVE_APARATOS => self.atender_aparatos(),
+                    clave if clave >= BASE_GESTOR => {
+                        if let Some(g) = self.gestor.as_mut().filter(|g| g.clave(clave) == Clave::Propia) {
+                            let cambios = g.atender(clave);
+                            self.aplicar(cambios);
+                        }
+                    }
                     clave if clave >= PRIMERA_CLAVE => self.atender_conexion(clave),
                     // `CLAVE_SALIDA`: ya se vacía en cada vuelta.
                     _ => {}
@@ -427,7 +664,7 @@ impl Servicio {
     /// Numera los discos del arranque, en el orden de la lista del administrador,
     /// y empieza a atender.
     fn abrir_al_publico(&mut self) {
-        for m in self.manejados.iter().filter(|m| !m.resuelto) {
+        for m in self.manejados.iter().filter(|m| !self.resuelto(m)) {
             eprintln!("disco: {} todavía no termina de arrancar: sus discos aparecerán después", m.nombre);
         }
         for k in 0..self.manejados.len() {
@@ -505,11 +742,16 @@ impl Servicio {
                     eprintln!("disco: {}: {}", m.nombre, motivo);
                     m.motor = None;
                     m.resuelto = true;
-                    if m.intentos < MAX_INTENTOS {
+                    let del_gestor = m.gestion.as_ref().map(|g| (g.id, g.quitado));
+                    if del_gestor.is_none() && m.intentos < MAX_INTENTOS {
                         m.reintentar = Some(Instante::ahora().mas(ENTRE_INTENTOS));
                     }
                     if self.primera.is_none() {
                         self.poner_al_dia(k);
+                    }
+                    if let Some((id, false)) = del_gestor {
+                        let nota = self.gestor.as_mut().and_then(|g| g.soltado(id));
+                        self.aplicar(nota.into_iter().collect());
                     }
                 }
             }
@@ -547,11 +789,17 @@ impl Servicio {
         };
         if mascara & SUSPENDIENDO != 0 {
             self.sueno.dormido = true;
+            if let Some(g) = &mut self.gestor {
+                g.dormir();
+            }
             self.sueno.por_dormir = Some(self.a_todos(|| Encargo::Suspender));
             self.confirmar_si_toca();
         }
         if mascara & REANUDADO != 0 {
             self.sueno.dormido = false;
+            if let Some(g) = &mut self.gestor {
+                g.despertar();
+            }
             (self.sueno.retomados, self.sueno.fallidos) = (0, 0);
             self.sueno.por_despertar = Some(self.a_todos(|| Encargo::Reanudar));
             self.anotar_si_toca();
@@ -561,6 +809,10 @@ impl Servicio {
     fn confirmar_si_toca(&mut self) {
         if self.sueno.por_dormir == Some(0) {
             self.sueno.por_dormir = None;
+            // Todos están quietos: se lo dice a los buses de los que cuelgan.
+            if let Some(g) = &self.gestor {
+                g.dormidos();
+            }
             if let Some(o) = &self.energia {
                 o.confirmar();
             }
@@ -590,7 +842,7 @@ impl Servicio {
         let clave = self.siguiente_clave;
         self.puerto.observar(&canal, clave, senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL)?;
         self.siguiente_clave += 1;
-        self.conexiones.push(Conexion { clave, canal, solo_lectura, pendientes: Vec::new() });
+        self.conexiones.push(Conexion { clave, canal, solo_lectura, unidad: None, mueve: !solo_lectura, vida: None, pendientes: Vec::new() });
         Ok(())
     }
 
@@ -640,6 +892,9 @@ impl Servicio {
             Err(e) => return self.responder_error(posicion, id, e),
         };
         let datos = &p.datos[size_of::<Peticion>()..];
+        if let Err(e) = self.alcanza(posicion, &c) {
+            return self.responder_error(posicion, id, e);
+        }
         let resultado = match c.operacion {
             operacion::LISTAR => self.listar(posicion, id),
             operacion::IDENTIFICAR => self.identificar(posicion, id, c.disco),
@@ -657,6 +912,24 @@ impl Servicio {
         };
         if let Err(e) = resultado {
             self.responder_error(posicion, id, e);
+        }
+    }
+
+    /// Si una conexión de una sola unidad puede pedir eso: nada de las demás, ni
+    /// otras conexiones que duren más que ella.
+    fn alcanza(&self, posicion: usize, c: &Peticion) -> Result<(), Error> {
+        let quien = &self.conexiones[posicion];
+        if quien.vida.as_ref().is_some_and(|v| v.leer().err() == Some(Error::ParCerrado)) {
+            return Err(Error::SinDerechos);
+        }
+        match quien.unidad {
+            None => Ok(()),
+            Some(_) if c.operacion == operacion::LISTAR => Ok(()),
+            Some(_) if matches!(c.operacion, operacion::CONECTAR | operacion::SUSCRIBIR | operacion::BUSCAR | operacion::ENERGIA) => {
+                Err(Error::SinDerechos)
+            }
+            Some(u) if u == c.disco => Ok(()),
+            Some(_) => Err(Error::NoEncontrado),
         }
     }
 
@@ -725,7 +998,8 @@ impl Servicio {
     fn listar(&self, posicion: usize, id: u32) -> Result<(), Error> {
         let mut cuerpo = Vec::new();
         let mut cantidad = 0;
-        for d in &self.discos {
+        let unidad = self.conexiones[posicion].unidad;
+        for d in self.discos.iter().filter(|d| unidad.is_none_or(|u| u == d.indice)) {
             // Uno que se fue recién y del que todavía no llegó el aviso, se omite.
             if let Ok(info) = self.con_unidad(d.indice, |c, u| Ok(info_de(d.indice, c.direccion, u))) {
                 cuerpo.extend_from_slice(bytes_de(&info));
@@ -759,7 +1033,7 @@ impl Servicio {
 
     fn errores(&self, posicion: usize, id: u32, disco: u32) -> Result<(), Error> {
         let (motor, unidad) = self.disco(disco)?;
-        let mut texto = format!("{} ({}): ", motor.nombre, direccion(motor.direccion));
+        let mut texto = format!("{} ({}): ", motor.nombre, direccion(motor.direccion, &motor.ruta));
         {
             let e = motor.estado.tomar();
             let u = e.unidades.iter().find(|u| u.id == unidad).ok_or(Error::NoEncontrado)?;
@@ -800,13 +1074,29 @@ impl Servicio {
     }
 
     fn conectar(&mut self, posicion: usize, id: u32, c: &Peticion, manijas: Vec<ManijaRecibida>) -> Result<(), Error> {
+        let mut manijas = manijas;
+        let vida = if manijas.len() > 1 { Some(canal_de(manijas.split_off(1))?) } else { None };
         let canal = canal_de(manijas)?;
         let solo_lectura = c.opciones & opciones::SOLO_LECTURA != 0;
         // Una conexión de solo lectura no puede abrir una que escriba.
         if self.conexiones[posicion].solo_lectura && !solo_lectura {
             return Err(Error::SinDerechos);
         }
+        // Ni una que mueva el medio si ella no puede.
+        let mueve = c.opciones & opciones::MOVER_MEDIO != 0;
+        if mueve && !self.conexiones[posicion].mueve {
+            return Err(Error::SinDerechos);
+        }
+        let unidad = (c.opciones & opciones::UNA_UNIDAD != 0).then_some(c.disco);
+        if let Some(u) = unidad {
+            self.disco(u)?;
+        }
         self.agregar_conexion(canal, solo_lectura)?;
+        if let Some(nueva) = self.conexiones.last_mut() {
+            nueva.unidad = unidad;
+            nueva.mueve |= mueve;
+            nueva.vida = vida;
+        }
         self.responder(posicion, id, &Respuesta::default(), &[]);
         Ok(())
     }
@@ -824,7 +1114,8 @@ impl Servicio {
     fn apartar(&mut self, posicion: usize, id: u32, c: &Peticion, datos: &[u8], manijas: Vec<ManijaRecibida>) -> Result<(), Error> {
         let escribe = matches!(c.operacion, operacion::ESCRIBIR | operacion::ESCRIBIR_MEMORIA | operacion::DESCARTAR | operacion::CEROS | operacion::CRUDA);
         let manda = escribe || matches!(c.operacion, operacion::VACIAR | operacion::MEDIO | operacion::AHORRAR | operacion::REINICIAR);
-        if manda && self.conexiones[posicion].solo_lectura {
+        let mueve = c.operacion == operacion::MEDIO && self.conexiones[posicion].mueve;
+        if manda && !mueve && self.conexiones[posicion].solo_lectura {
             return Err(Error::SinDerechos);
         }
         if self.conexiones[posicion].pendientes.len() >= MAX_PENDIENTES {
@@ -834,6 +1125,7 @@ impl Servicio {
         let sobre = |r: Absoluto| Acceso { disco: c.disco, desde: r.lba, hasta: r.lba + r.sectores, escribe, vaciar: false, relativo };
         let entero = Acceso { hasta: u64::MAX, escribe, ..Acceso::ninguno(c.disco) };
         let mut tarea = None;
+        let mut crudo = Vec::new();
         let (acceso, etapa) = match c.operacion {
             operacion::LEER => {
                 if c.largo as usize > MAX_BYTES_DATOS {
@@ -871,6 +1163,14 @@ impl Servicio {
                 }
                 (acceso, Etapa::Lista(Material::Rangos(rangos)))
             }
+            operacion::CRUDA if !manijas.is_empty() => {
+                let orden = mensajes::sacar_cruda(&mut Lector(datos)).ok_or(Error::FormatoInvalido)?;
+                let largo = u32::try_from(c.lba).ok().filter(|l| (1..=MAX_BYTES_CRUDA).contains(l)).ok_or(Error::ArgumentoInvalido)?;
+                let (t, material) = self.por_memoria(&Peticion { largo, ..*c }, manijas, orden.sentido() == Sentido::AlAparato)?;
+                tarea = t;
+                crudo = datos.to_vec();
+                (entero, material.map_or(Etapa::Memoria, Etapa::Lista))
+            }
             // Una orden cruda puede hacer cualquier cosa con el disco.
             operacion::CRUDA => (entero, Etapa::Lista(Material::Bytes(datos.to_vec()))),
             operacion::PARTICIONES => {
@@ -888,7 +1188,7 @@ impl Servicio {
         if let Some(que) = tarea {
             self.fijadores.pedir(Fijar { numero, que })?;
         }
-        self.conexiones[posicion].pendientes.push(Pendiente { numero, id, cabecera: *c, acceso, etapa });
+        self.conexiones[posicion].pendientes.push(Pendiente { numero, id, cabecera: *c, acceso, etapa, crudo, contesta: None });
         self.avanzar(posicion);
         Ok(())
     }
@@ -945,6 +1245,8 @@ impl Servicio {
                 }
                 otro => otro,
             };
+            let crudo = core::mem::take(&mut p.crudo);
+            let material = if crudo.is_empty() { material } else { Material::Cruda(crudo, Box::new(material)) };
             if let Err(e) = self.mandar(posicion, numero, &c, material) {
                 self.conexiones[posicion].pendientes.remove(i);
                 self.responder_error(posicion, id, e);
@@ -966,6 +1268,7 @@ impl Servicio {
             }
             operacion::PARTICIONES => Hacer::Nada,
             operacion::SALUD => Hacer::Suelta(Que::Salud),
+            operacion::MEDIO if self.conexiones[posicion].mueve => Hacer::Suelta(Que::Medio(medio_de(c.particion)?)),
             _ => self.escribir_sectores(posicion, c, material)?,
         };
         // Lo que se escribe en el disco entero puede haber tocado la tabla.
@@ -1013,14 +1316,17 @@ impl Servicio {
                 }
                 Hacer::Cruda { orden, datos, plazo_ms: c.largo }
             }
+            (operacion::CRUDA, Material::Cruda(cuerpo, con)) => {
+                let orden = mensajes::sacar_cruda(&mut Lector(&cuerpo)).ok_or(Error::FormatoInvalido)?;
+                // `apartar` ya comprobó que cabe.
+                let largo = c.lba as usize;
+                match *con {
+                    Material::Fijada(fijada) => Hacer::CrudaMemoria { orden, largo, plazo_ms: c.largo, fijada },
+                    Material::Bytes(datos) => Hacer::Cruda { orden, datos, plazo_ms: c.largo },
+                    _ => Hacer::Cruda { orden, datos: alloc::vec![0; largo], plazo_ms: c.largo },
+                }
+            }
             (operacion::VACIAR, _) => Hacer::Vaciar,
-            (operacion::MEDIO, _) => Hacer::Suelta(Que::Medio(match c.particion {
-                medio::EXPULSAR => Medio::Expulsar,
-                medio::CARGAR => Medio::Cargar,
-                medio::BLOQUEAR => Medio::Bloquear(true),
-                medio::PERMITIR => Medio::Bloquear(false),
-                _ => return Err(Error::ArgumentoInvalido),
-            })),
             (operacion::AHORRAR, _) => Hacer::Ahorrar(match c.particion {
                 ahorro::COMO_ESTABA => Ahorro::ComoEstaba,
                 ahorro::NINGUNO => Ahorro::Ninguno,
@@ -1054,7 +1360,8 @@ impl Servicio {
                 Ok(Hecho::Llevada) => {
                     let p = self.conexiones[posicion].pendientes.remove(i);
                     let r = Respuesta { valor: u64::from(p.cabecera.largo), ..Respuesta::default() };
-                    self.responder(posicion, p.id, &r, &[]);
+                    let (r, cuerpo) = p.contesta.unwrap_or((r, Vec::new()));
+                    self.responder(posicion, p.id, &r, &cuerpo);
                 }
                 Err(e) => {
                     let p = self.conexiones[posicion].pendientes.remove(i);
@@ -1086,6 +1393,12 @@ impl Servicio {
             && let Some(memoria) = destino.take()
         {
             p.etapa = Etapa::Llevando;
+            if let Resultado::Cruda { respuesta, movidos } = respuesta {
+                let mut e = Escritor::default();
+                mensajes::poner_respuesta(&mut e, &respuesta);
+                e.bytes(&[]);
+                p.contesta = Some((Respuesta { valor: movidos, ..Respuesta::default() }, e.0));
+            }
             let que = Tarea::Llevar { memoria, desplazamiento: p.cabecera.desplazamiento, datos };
             if let Err(e) = self.fijadores.pedir(Fijar { numero, que }) {
                 let p = self.conexiones[posicion].pendientes.remove(i);
@@ -1161,6 +1474,17 @@ fn error_de(clase: ClaseFallo) -> Error {
     }
 }
 
+/// Lo que dice `MEDIO` que se haga.
+fn medio_de(cual: u32) -> Result<Medio, Error> {
+    Ok(match cual {
+        medio::EXPULSAR => Medio::Expulsar,
+        medio::CARGAR => Medio::Cargar,
+        medio::BLOQUEAR => Medio::Bloquear(true),
+        medio::PERMITIR => Medio::Bloquear(false),
+        _ => return Err(Error::ArgumentoInvalido),
+    })
+}
+
 fn canal_de(manijas: Vec<ManijaRecibida>) -> Result<Canal, Error> {
     let recibida = manijas.into_iter().next().ok_or(Error::ArgumentoInvalido)?;
     if recibida.tipo != Some(TipoObjeto::Canal) {
@@ -1169,7 +1493,11 @@ fn canal_de(manijas: Vec<ManijaRecibida>) -> Result<Canal, Error> {
     Ok(Canal::desde_manija(recibida.manija))
 }
 
-fn direccion(d: u32) -> String {
+/// La dirección PCI de un controlador, o dónde cuelga el que no lo es.
+fn direccion(d: u32, ruta: &str) -> String {
+    if d & BIT_PUBLICADO != 0 {
+        return String::from(ruta);
+    }
     format!("{:04x}:{:02x}:{:02x}.{}", d >> 16, (d >> 8) & 0xFF, (d >> 3) & 0x1F, d & 7)
 }
 

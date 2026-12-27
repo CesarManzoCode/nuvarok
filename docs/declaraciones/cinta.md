@@ -18,9 +18,10 @@ saltar, marcas, borrar y particiones al ir; lectura que distingue marca, fin de
 datos y bloque largo; escritura que avisa del fin del medio; cifrado de la
 unidad; cambiadores SMC (inventario, etiquetas, mover, intercambiar, colocar); y
 TapeAlert con la petición de limpieza. La clave se borra del búfer de la orden.
-Fuentes: I-104.
+La usan [disco](disco.md) (`Cliente::cinta`, `Cliente::cambiador`) y las órdenes
+`cinta` y `cambiador` del [interprete](interprete.md). Fuentes: I-104.
 
-El servicio tiene que llamar `fijar_bloque` al empezar: la pieza supone bloques
+Quien la use tiene que llamar `fijar_bloque` antes de leer o escribir: la pieza supone bloques
 variables hasta entonces, sin preguntar a la unidad.
 
 ## Se toca libremente
@@ -43,4 +44,3 @@ No tiene. Nada de esta pieza se ha compilado ni probado con un aparato.
 - Volver a posicionar tras una suspensión o un reinicio: la pieza no guarda la
   posición; quien la use la pide antes y vuelve con `ir`.
 - Un cambiador cuyo inventario no quepa en 16 MiB de respuesta.
-- No hay módulo ni servicio que la use todavía.

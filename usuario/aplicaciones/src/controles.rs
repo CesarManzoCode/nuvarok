@@ -1,6 +1,7 @@
 //! Los pocos controles propios: botón, barra de desplazamiento, lista, campo
 //! de texto, menú contextual y diálogo. Todos con ratón y con teclado.
 
+use alloc::borrow::Cow;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -356,7 +357,7 @@ impl Campo {
 pub struct Menu {
     x: i32,
     y: i32,
-    opciones: Vec<(&'static str, u32)>,
+    opciones: Vec<(Cow<'static, str>, u32)>,
     elegido: usize,
 }
 
@@ -367,7 +368,8 @@ pub enum DeMenu {
 }
 
 impl Menu {
-    pub fn nuevo(x: i32, y: i32, opciones: Vec<(&'static str, u32)>) -> Menu {
+    pub fn nuevo<T: Into<Cow<'static, str>>>(x: i32, y: i32, opciones: Vec<(T, u32)>) -> Menu {
+        let opciones = opciones.into_iter().map(|(texto, que)| (texto.into(), que)).collect();
         Menu { x, y, opciones, elegido: 0 }
     }
 
@@ -386,7 +388,7 @@ impl Menu {
             if i == self.elegido {
                 escena.redondo(f, t.realce);
             }
-            escena.texto(Rect::nuevo(f.x + escena.em() / 2, f.y, f.ancho - escena.em() / 2, f.alto), *texto, t.texto);
+            escena.texto(Rect::nuevo(f.x + escena.em() / 2, f.y, f.ancho - escena.em() / 2, f.alto), &**texto, t.texto);
         }
     }
 

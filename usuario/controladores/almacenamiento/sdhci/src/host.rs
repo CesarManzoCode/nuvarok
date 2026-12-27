@@ -130,6 +130,17 @@ pub struct Ranura {
     afinado: bool,
 }
 
+impl Drop for Ranura {
+    /// A un aparato ACPI nadie le corta el bus al soltarlo, como a los de PCI:
+    /// se reinicia aquí, antes de que su memoria sea de otro.
+    fn drop(&mut self) {
+        if self.acpi.is_some() && self.dma.is_some() {
+            self.r.escribir8(reg::REINICIO, reinicio::TODO);
+            let _ = espera::hasta(100_000, || self.r.leer8(reg::REINICIO) & reinicio::TODO == 0);
+        }
+    }
+}
+
 impl Ranura {
     /// Lee las capacidades, reinicia y deja la ranura apagada.
     pub fn nueva(a: Armado) -> Result<Ranura, Fallo> {

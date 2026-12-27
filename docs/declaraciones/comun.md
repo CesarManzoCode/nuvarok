@@ -129,7 +129,7 @@ llamadas al núcleo. El contrato completo está en el comentario del módulo
   usuario, fijar grupo y pegajoso), `Tiempo` (segundos con signo y
   nanosegundos desde 1970-01-01 UTC), `Atributos`, `Cambios` (todo opcional),
   `EntradaDirectorio`, `InfoVolumen` con `Etiqueta` (sin memoria dinámica),
-  `OpcionesMontaje` (solo lectura, no actualizar acceso) y `Capacidades`
+  `OpcionesMontaje` (solo lectura, no actualizar acceso, comienzo de la última sesión) y `Capacidades`
   (banderas: enlaces duros y simbólicos, permisos, dueños, mayúsculas,
   creación, acceso, tiempos finos, aparatos, tuberías, enchufes, borrar
   abiertos, huecos, renombrar atómico, bits especiales, registro, revivir
