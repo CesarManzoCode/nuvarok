@@ -11,6 +11,7 @@ mod h264;
 mod jpeg;
 mod lote;
 mod mfx;
+mod mpeg2;
 mod superficie;
 
 use alloc::boxed::Box;
@@ -178,7 +179,7 @@ impl Video {
 
     pub fn capacidades(&self) -> Vec<CapacidadCodec> {
         let lee = |norma, lado, bits| CapacidadCodec { norma, codifica: false, ancho_maximo: lado, alto_maximo: lado, bits };
-        Vec::from([lee(Norma::H264, 4096, 8), lee(Norma::Jpeg, 8192, 8)])
+        Vec::from([lee(Norma::H264, 4096, 8), lee(Norma::Jpeg, 8192, 8), lee(Norma::Mpeg2, 2048, 8)])
     }
 
     pub fn abrir(&mut self, cliente: u32, p: &PedidoCodec) -> Result<u32, Fallo> {
@@ -202,6 +203,7 @@ impl Video {
         let lector: Box<dyn Lector> = match p.norma {
             Norma::H264 => Box::new(h264::H264::default()),
             Norma::Jpeg => Box::new(jpeg::Jpeg::nuevo()),
+            Norma::Mpeg2 => Box::new(mpeg2::Mpeg2::nuevo()),
             _ => return Err(Fallo::no_soportado(&format!("decodificar {:?}", p.norma))),
         };
         let motor = self.turno % self.vdbox.len().max(1);
