@@ -1577,6 +1577,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-wifi-realtek-g"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-wifi-realtek-n-pcie"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "realtek-wifi-n",
+]
+
+[[package]]
+name = "ctl-wifi-realtek-n-sdio"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "realtek-wifi-n",
+]
+
+[[package]]
+name = "ctl-wifi-realtek-n-usb"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "realtek-wifi-n",
+]
+
+[[package]]
 name = "depuracion-red"
 version = "0.1.0"
 dependencies = [
@@ -2002,6 +2037,14 @@ dependencies = [
 
 [[package]]
 name = "realtek"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "realtek-wifi-n"
 version = "0.1.0"
 dependencies = [
  "biblioteca",

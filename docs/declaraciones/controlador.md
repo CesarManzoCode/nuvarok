@@ -341,6 +341,8 @@ administrador. El módulo no nota la diferencia.
   `-synaptics-rmi`, `-apple-usb`, `-apple-spi`, `-wacom`, `-huion-uclogic` y `-hid-spi`: paneles,
   pantallas táctiles, lápices y tabletas, sobre [tactil](tactil.md) y [hid](hid.md).
 - `ctl-modem-usb-mbim`, `-usb-qmi`, `-usb-serie`, `-mhi`, `-t7xx` y `-iosm`: [modem](modem.md).
+- `ctl-wifi-realtek-n-usb`, `-n-pcie`, `-n-sdio` y `-realtek-g`: wifi Realtek a/b/g/n, sobre
+  [realtek-wifi-n](realtek-wifi-n.md).
 
 ## Se toca libremente
 Los módulos (menos lo protegido), los textos, y agregar reglas, ayudas o familias.

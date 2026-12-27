@@ -102,6 +102,7 @@ members = [
     "usuario/controladores-comun/broadcom-bus",
     "usuario/controladores-comun/sdmmc",
     "usuario/controladores-comun/tactil",
+    "usuario/controladores-comun/realtek-wifi-n",
 ]
 
 [workspace.package]
