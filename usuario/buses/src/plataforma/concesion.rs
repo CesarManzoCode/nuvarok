@@ -38,7 +38,9 @@ const PUERTOS_FRAMEWORK: [(u16, u16); 3] = [(0x200, 8), (0x800, 0x100), (0xe00, 
 /// El fabricante que además recibe los puertos de arriba.
 const FRAMEWORK: &str = "Framework";
 /// Con qué identificadores se concede el controlador embebido y el SMBIOS.
-const CON_EMBEBIDO: [&str; 8] = [
+const CON_EMBEBIDO: [&str; 9] = [
+    // El SPIC de las VAIO anteriores (su ventilador).
+    "SNY6001",
     "LEN0268",
     "LEN0068",
     "IBM0068",
