@@ -16,6 +16,9 @@ a cada aparato y entrega los módulos y su firmware. Investigación:
 [I-057](../investigacion/externa/I-057.md).
 
 ## Qué hace y qué promete
+Además de fabricante, producto y clase, una regla puede pedir el uso de las colecciones HID
+(`Regla::usb_hid_sensores`), que el bus anota en la identidad al publicar.
+
 
 ### De dónde lee
 - `ARRANQUE.PAQ`: se lo da `inicio` en su mensaje inicial. Trae el índice de todos los

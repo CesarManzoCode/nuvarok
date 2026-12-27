@@ -281,6 +281,35 @@ impl Controlador {
         for (r, i) in vencidos {
             self.llamar_manejador(r, i, |obj, ctx| obj.tic(ctx, ahora));
         }
+        self.soltar_ajenos();
+    }
+
+    /// Quita los manejadores que dejan su aparato y publica sus interfaces.
+    fn soltar_ajenos(&mut self) {
+        let mut ajenos: Vec<(u8, usize, String)> = Vec::new();
+        for d in self.ranuras.iter().flatten() {
+            for (i, m) in d.manejadores.iter().enumerate() {
+                if let Some(motivo) = m.objeto.as_ref().and_then(|o| o.suelta()) {
+                    ajenos.push((d.ranura, i, motivo));
+                }
+            }
+        }
+        for (ranura, i, motivo) in ajenos {
+            let Ok(d) = self.en_ranura_mut(ranura) else { continue };
+            let Some(m) = d.manejadores.get_mut(i) else { continue };
+            m.objeto = None;
+            m.interfaces.clear();
+            let endpoints = core::mem::take(&mut m.endpoints);
+            // Los demás conservan su lugar, que va en la clave de lo que observan.
+            while d.manejadores.last().is_some_and(|m| m.objeto.is_none() && m.interfaces.is_empty()) {
+                d.manejadores.pop();
+            }
+            crate::nota!("{} ranura {}: se deja a un módulo: {}", self.nombre, ranura, motivo);
+            if let Err(e) = self.abrir(ranura, &endpoints, &[]) {
+                crate::error!("{} ranura {}: cerrar sus endpoints para dejarlo a un módulo: {}", self.nombre, ranura, e);
+            }
+            self.publicar_funciones(ranura);
+        }
     }
 
     /// El controlador no tiene interrupciones: hay que revisarlo seguido.
@@ -311,6 +340,29 @@ impl Controlador {
             }
         }
         texto
+    }
+
+    /// Fija las luces de los teclados (`aparato` 0, todos). Devuelve cuántos
+    /// manejadores las tienen y el primer fallo.
+    pub fn luces(&mut self, aparato: u32, luces: u8) -> (u32, Option<crate::error::ErrorUsb>) {
+        let mut destinos = Vec::new();
+        for d in self.ranuras.iter().flatten() {
+            if aparato == 0 || d.info.id == aparato {
+                destinos.extend((0..d.manejadores.len()).map(|i| (d.ranura, i)));
+            }
+        }
+        let (mut cuantos, mut fallo) = (0u32, None);
+        for (ranura, indice) in destinos {
+            self.llamar_manejador(ranura, indice, |m, ctx| match m.luces(ctx, luces) {
+                Some(Ok(())) => cuantos = cuantos.saturating_add(1),
+                Some(Err(e)) => {
+                    crate::error!("las luces de un teclado: {}", e);
+                    fallo.get_or_insert(e);
+                }
+                None => {}
+            });
+        }
+        (cuantos, fallo)
     }
 
     /// Los aparatos de almacenamiento masivo que hay: ranura, fabricante,

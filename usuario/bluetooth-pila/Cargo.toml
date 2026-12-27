@@ -1,0 +1,13 @@
+[package]
+name = "bluetooth-pila"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+test = false
+bench = false
+
+[dependencies]
+controlador = { path = "../controlador" }
+cripto = { path = "../cripto" }

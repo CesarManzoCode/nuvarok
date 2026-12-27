@@ -2,7 +2,6 @@
 //! puntero, su imagen y la captura del ratón. Todo llega de las ventanas del
 //! escritorio, que ya puso el foco y se quedó con sus atajos.
 
-use alloc::format;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -38,6 +37,11 @@ const BLOQ_NUM: u32 = 69;
 
 fn evdev(uso: u16) -> Option<u32> {
     match uso {
+        // `teclado::especiales::multimedia`: reproducir, detener, anterior y siguiente.
+        0xe8 => Some(164),
+        0xe9 => Some(166),
+        0xea => Some(165),
+        0xeb => Some(163),
         0x04..=0x67 => EVDEV.get(usize::from(uso - 4)).map(|c| u32::from(*c)),
         0xe0..=0xe7 => MODIFICADORES.get(usize::from(uso - 0xe0)).map(|c| u32::from(*c)),
         _ => None,
@@ -57,6 +61,15 @@ pub struct Restriccion {
 pub struct Asiento {
     configuracion: Option<Configuracion>,
     distribucion: String,
+    fisico: String,
+    /// Los caracteres puestos en las teclas libres del mapa, para quien no
+    /// atiende `text-input`, y la siguiente que se pisa.
+    extras: Vec<char>,
+    siguiente_extra: usize,
+    /// Cambiaron las teclas libres: hay que armar el mapa de nuevo.
+    rehacer: bool,
+    /// La alt derecha es AltGr en la distribución puesta.
+    altgr: bool,
     mapa: Option<(Arc<Abierto>, u32)>,
     /// Teclas apretadas, en códigos de evdev.
     apretadas: Vec<u32>,
@@ -77,23 +90,12 @@ fn milisegundos() -> u32 {
     (Instante::ahora().como_ns() / 1_000_000) as u32
 }
 
-/// El mapa de XKB de una distribución: incluye el de la propia distribución de
-/// Linux (`xkeyboard-config`).
-fn texto_del_mapa(distribucion: &str) -> String {
-    let simbolos = match distribucion {
-        "espanol" => "es",
-        "ingles" => "us",
-        _ => "latam",
-    };
-    format!(
-        "xkb_keymap {{\n\
-         xkb_keycodes {{ include \"evdev+aliases(qwerty)\" }};\n\
-         xkb_types {{ include \"complete\" }};\n\
-         xkb_compat {{ include \"complete\" }};\n\
-         xkb_symbols {{ include \"pc+{simbolos}+inet(evdev)\" }};\n\
-         xkb_geometry {{ include \"pc(pc105)\" }};\n\
-         }};\n\0"
-    )
+/// La distribución puesta: la que se cambió con el atajo, si es una
+/// distribución (un método de entrada no cambia las letras), o la elegida.
+fn puesta(c: &Configuracion) -> Result<(String, String), entorno::Fallo> {
+    let activa = c.leer("teclado.activa")?;
+    let distribucion = if teclado::existe(&activa) { activa } else { c.leer("teclado.distribucion")? };
+    Ok((distribucion, c.leer("teclado.fisico")?))
 }
 
 impl Asiento {
@@ -106,22 +108,26 @@ impl Asiento {
 
     /// `true` si la distribución cambió.
     fn cargar_mapa(&mut self) -> bool {
-        let distribucion = match self.configuracion.as_ref().map(|c| c.leer("teclado.distribucion")) {
+        let (distribucion, fisico) = match self.configuracion.as_ref().map(puesta) {
             Some(Ok(d)) => d,
             Some(Err(f)) => {
                 eprintln!("linux: wayland: no se pudo leer la distribución del teclado: {}", f);
-                String::new()
+                (String::from("latinoamericano"), String::new())
             }
-            None => String::new(),
+            None => (String::from("latinoamericano"), String::new()),
         };
-        if self.mapa.is_some() && distribucion == self.distribucion {
+        if self.mapa.is_some() && !self.rehacer && distribucion == self.distribucion && fisico == self.fisico {
             return false;
         }
-        let texto = texto_del_mapa(&distribucion);
+        let mut texto = teclado::xkb::mapa(&distribucion, &fisico, &self.extras);
+        texto.push('\0');
         match Fijo::nuevo(texto.as_bytes()) {
             Ok(f) => {
                 self.mapa = Some((Abierto::nuevo(Arc::new(f), o::SOLO_LEER, None), texto.len() as u32));
+                self.altgr = teclado::tiene_altgr(&distribucion);
                 self.distribucion = distribucion;
+                self.fisico = fisico;
+                self.rehacer = false;
                 true
             }
             Err(e) => {
@@ -133,7 +139,7 @@ impl Asiento {
 
     /// Los modificadores apretados y los bloqueos, en los bits del núcleo de XKB.
     fn modificadores(&self) -> (u32, u32) {
-        let ingles = self.distribucion == "ingles";
+        let ingles = !self.altgr;
         let bits = self.apretadas.iter().fold(0, |m, &t| {
             m | match t {
                 42 | 54 => 1,
@@ -314,6 +320,15 @@ impl Servidor {
             let destino = self.destino_del_teclado(c, s);
             self.mover_teclado(c, Some(destino));
         }
+        // Texto sin tecla: lo de un método de entrada o compuesto por el sistema.
+        if t.codigo == 0 {
+            if t.presionada
+                && let Some(letra) = t.caracter
+            {
+                self.escribir_letra(c, letra);
+            }
+            return;
+        }
         let Some(codigo) = evdev(t.codigo) else { return };
         // Un modificador que se soltó o apretó sin que llegara su aviso.
         if !(0xe0..=0xe7).contains(&t.codigo) {
@@ -332,6 +347,51 @@ impl Servidor {
             }
         }
         self.pulsar(c, codigo, t.presionada);
+    }
+
+    /// A quien tiene un campo de texto abierto se le entrega por `text-input`;
+    /// a los demás (X11 incluido), por una tecla libre del mapa que la escriba.
+    fn escribir_letra(&mut self, c: &mut Cliente, letra: char) {
+        let campos: Vec<(u32, u32)> = c
+            .objetos
+            .iter()
+            .filter_map(|(id, o)| match o.1 {
+                Que::Texto(x) if x.activo => Some((*id, x.serie)),
+                _ => None,
+            })
+            .collect();
+        if !campos.is_empty() {
+            let mut b = [0; 4];
+            let texto = letra.encode_utf8(&mut b);
+            for (id, serie) in campos {
+                c.enviar(Mensaje::nuevo(id, 3).texto(texto));
+                c.enviar(Mensaje::nuevo(id, 5).u32(serie));
+            }
+            return;
+        }
+        let i = match self.asiento.extras.iter().position(|x| *x == letra) {
+            Some(i) => i,
+            None => {
+                let i = self.asiento.siguiente_extra % teclado::xkb::EXTRAS;
+                match self.asiento.extras.get_mut(i) {
+                    Some(x) => *x = letra,
+                    None => self.asiento.extras.push(letra),
+                }
+                self.asiento.siguiente_extra = i + 1;
+                self.asiento.rehacer = true;
+                self.releer_teclado(c);
+                // El mapa nuevo empieza sin modificadores.
+                let serie = self.serie();
+                let (bits, bloqueos) = self.asiento.modificadores();
+                for (t, _) in c.los_que(|q| matches!(q, Que::Teclado)) {
+                    c.enviar(Mensaje::nuevo(t, 4).u32(serie).u32(bits).u32(0).u32(bloqueos).u32(0));
+                }
+                i
+            }
+        };
+        let codigo = teclado::xkb::PRIMERA_EXTRA + i as u32;
+        self.enviar_tecla(c, codigo, true);
+        self.enviar_tecla(c, codigo, false);
     }
 
     fn punteros(c: &Cliente) -> Vec<(u32, u32)> {

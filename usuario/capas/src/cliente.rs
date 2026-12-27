@@ -259,6 +259,16 @@ impl Cliente {
         self.id(operacion::RAID_ARMAR, 0, o, c, None)
     }
 
+    /// Arma los volúmenes que hizo el firmware (Intel RST, DDF, Promise) en unos
+    /// discos enteros. Los que tienen redundancia quedan de solo lectura.
+    pub fn raid_firmware(&self, discos: &[u32], incompleto: bool, solo_lectura: bool) -> R<Vec<u32>> {
+        let mut c = Escritor::default();
+        c.lista(discos);
+        let o = if incompleto { opciones::INCOMPLETO } else { 0 } | if solo_lectura { opciones::SOLO_LECTURA } else { 0 };
+        let r = self.llamar(operacion::RAID_FIRMWARE, 0, o, c, None)?;
+        Ok(Lector(&r).lista()?)
+    }
+
     pub fn raid_marcar_fallido(&self, conjunto: u32, miembro: u32) -> R<()> {
         let mut c = Escritor::default();
         c.u32(miembro);

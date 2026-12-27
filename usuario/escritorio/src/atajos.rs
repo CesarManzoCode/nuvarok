@@ -33,6 +33,10 @@ pub enum Accion {
     Espacio(usize),
     Llevar(usize),
     Siguiente,
+    /// El foco pasa a la pantalla que sigue.
+    OtraPantalla,
+    /// Y la ventana con él.
+    LlevarAOtraPantalla,
     /// El menú de salir.
     Menu,
     SalirDelEscritorio,
@@ -136,6 +140,8 @@ pub fn accion(texto: &str) -> Option<Accion> {
         "espacio" => Accion::Espacio(numero()?),
         "llevar" => Accion::Llevar(numero()?),
         "siguiente" => Accion::Siguiente,
+        "otra_pantalla" => Accion::OtraPantalla,
+        "llevar_a_otra_pantalla" => Accion::LlevarAOtraPantalla,
         "salir" => Accion::SalirDelEscritorio,
         _ => return None,
     })
@@ -143,7 +149,7 @@ pub fn accion(texto: &str) -> Option<Accion> {
 
 /// Los de fábrica (los de `configuracion`); `flechas` y `1..9` valen por las
 /// cuatro y las nueve teclas.
-const FABRICA: [(&str, &str); 13] = [
+const FABRICA: [(&str, &str); 15] = [
     ("super+enter", "abrir terminal"),
     ("super+e", "abrir archivos"),
     ("super+d", "lanzador"),
@@ -156,6 +162,8 @@ const FABRICA: [(&str, &str); 13] = [
     ("super+1..9", "espacio"),
     ("super+mayus+1..9", "llevar"),
     ("super+tab", "siguiente"),
+    ("super+o", "otra_pantalla"),
+    ("super+mayus+o", "llevar_a_otra_pantalla"),
     ("super+mayus+e", "salir"),
 ];
 

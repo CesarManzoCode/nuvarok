@@ -10,8 +10,11 @@
 //! - `argon2` (RFC 9106) y `blake2b` (RFC 7693).
 //! - `hash` (el resumen elegido en el momento, por partes) y `hkdf` (RFC 5869).
 //! - `gcm` (AES-GCM) y `chacha` (ChaCha20-Poly1305, RFC 8439).
-//! - Claves públicas: `rsa` (solo verificar), `ed25519` (solo verificar),
-//!   `ec` (P-256 y P-384: ECDSA y ECDH) y `x25519`.
+//! - `cmac` (SP 800-38B), `ccm` (SP 800-38C) y `envoltura` (RFC 3394).
+//! - `bluetooth`: las funciones del emparejamiento Bluetooth, en el orden del aire.
+//! - Claves públicas: `rsa`, `ed25519` (solo verificar), `ec` (P-256 y P-384:
+//!   ECDSA, ECDH y las operaciones de grupo sueltas) y `x25519`.
+//! - Rotos, solo para lo que todavía los pide: `md` (MD4 y MD5), `rc4` y `des`.
 //! - `igual_constante` y `borrar`: comparar sin delatar y borrar secretos.
 
 #![no_std]
@@ -22,16 +25,23 @@ pub mod aes;
 mod aes_x86;
 pub mod argon2;
 pub mod blake2b;
+pub mod bluetooth;
+pub mod ccm;
 pub mod chacha;
+pub mod cmac;
 mod curva25519;
+pub mod des;
 pub mod ec;
 pub mod ed25519;
 mod entero;
+pub mod envoltura;
 pub mod gcm;
 pub mod hash;
 pub mod hkdf;
 pub mod hmac;
+pub mod md;
 pub mod pbkdf2;
+pub mod rc4;
 pub mod resumen;
 pub mod rsa;
 pub mod sha1;

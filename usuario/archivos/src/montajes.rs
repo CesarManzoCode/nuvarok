@@ -454,7 +454,8 @@ impl Servicio {
             return Err(ErrorArchivos::NoEsDirectorio.into());
         }
         let solo_lectura = p.opciones & montar::SOLO_LECTURA != 0;
-        let opciones = OpcionesMontaje { solo_lectura, no_actualizar_acceso: p.opciones & montar::SIN_ACCESO != 0 };
+        let sesion = if p.permisos == origen::DISCO { u32::try_from(p.a).map_err(|_| biblioteca::Error::ArgumentoInvalido)? } else { 0 };
+        let opciones = OpcionesMontaje { solo_lectura, no_actualizar_acceso: p.opciones & montar::SIN_ACCESO != 0, sesion };
         let propiedad = Propiedad {
             dueno: (p.b & 0xffff_ffff) as u32,
             grupo: (p.b >> 32) as u32,

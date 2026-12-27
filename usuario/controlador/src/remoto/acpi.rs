@@ -24,6 +24,7 @@ use crate::avisos::Avisos;
 use crate::buses::acpi::{AparatoAcpi, PuertosEs, Recurso, Valor};
 use crate::buses::gpio::{Disparo, LineaGpio, Tiro};
 use crate::fallo::{Causa, Con, Fallo};
+use crate::pci::Dma;
 
 /// Las propiedades de `_DSD` (Device Properties UUID).
 const PROPIEDADES: Option<[u8; 16]> = uuid("daffd814-6eba-4d8c-8a91-bc9bbf4aa301");
@@ -313,6 +314,10 @@ impl AparatoAcpi for Local {
         String::from(self.aparato.ruta())
     }
 
+    fn asignar(&self, plantilla: &[u8]) -> Result<(), Fallo> {
+        self.aparato.asignar(plantilla).con("AcpiAparatoOperar (_SRS)")
+    }
+
     fn recursos(&self) -> Result<Vec<Recurso>, Fallo> {
         Ok(self.lista()?.into_iter().map(|(r, _)| r).collect())
     }
@@ -341,6 +346,10 @@ impl AparatoAcpi for Local {
             Abrir::Pin(i) => self.aparato.interrupcion_pin(i).con("AcpiAparatoRecurso (pin de interrupción)"),
             _ => Err(self.no_es(n, "una interrupción")),
         }
+    }
+
+    fn dma(&self, bits: u32) -> Result<Dma, Fallo> {
+        Ok(Dma::de(self.aparato.dominio_dma().con("AparatoDominioDma")?, bits))
     }
 
     fn gpio(&self, n: usize, linea: usize) -> Result<Box<dyn LineaGpio>, Fallo> {

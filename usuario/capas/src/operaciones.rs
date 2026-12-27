@@ -131,6 +131,25 @@ impl Servicio {
                 let nombre = format!("conjunto de {:?}", miembros);
                 s.u32(self.poner(clase::CONJUNTO, nombre, miembros, capa));
             }
+            operacion::RAID_FIRMWARE => {
+                let discos = l.lista().map_err(corto)?;
+                self.libres(&discos)?;
+                let mut series = Vec::new();
+                let mut aparatos = Vec::new();
+                for &n in &discos {
+                    let capa = &self.tabla.nodo(n).map_err(corto)?.capa;
+                    let Capa::Base { aparato, .. } = capa else {
+                        return Err(mal(Error::TipoIncorrecto, format!("el nodo {} no es un disco", n)));
+                    };
+                    series.push(aparato.borrow().serie().map_err(|e| mal(e, format!("preguntar la serie del nodo {}", n)))?);
+                    aparatos.push(capa.aparato().ok_or_else(|| mal(Error::Interno, "sin aparato"))?);
+                }
+                let prestar = |i: usize| Prestado::nuevo(aparatos[i].clone(), discos[i]);
+                let (incompleto, ro) = (c.opciones & opciones::INCOMPLETO != 0, c.opciones & opciones::SOLO_LECTURA != 0);
+                let hechos = de_capa(adaptadores::armar_firmware(series, prestar, incompleto, ro))?;
+                let ids: Vec<u32> = hechos.into_iter().map(|(nombre, capa)| self.poner(clase::CONJUNTO, nombre, discos.clone(), capa)).collect();
+                s.lista(&ids);
+            }
             operacion::RAID_MARCAR_FALLIDO => {
                 let i = l.u32().map_err(corto)?;
                 self.sobre_conjunto(c.nodo, |x| adaptadores::marcar_fallido(x, i))?;

@@ -482,6 +482,21 @@ pub(crate) fn verificar_cadena(
     nombre_pedido: &str,
     ahora: u64,
 ) -> Result<ClavePublica, ErrorCert> {
+    comprobar_cadena(cadena, raices, Some(nombre_pedido), ahora)
+}
+
+/// Como `verificar_cadena` para un servidor del que no se sabe el nombre
+/// (802.1X con solo la autoridad): basta con que lo avale una de las raíces.
+pub(crate) fn verificar_sin_nombre(cadena: &[Certificado], raices: &Raices, ahora: u64) -> Result<ClavePublica, ErrorCert> {
+    comprobar_cadena(cadena, raices, None, ahora)
+}
+
+fn comprobar_cadena(
+    cadena: &[Certificado],
+    raices: &Raices,
+    nombre_pedido: Option<&str>,
+    ahora: u64,
+) -> Result<ClavePublica, ErrorCert> {
     let (hoja, intermedios) = cadena.split_first().ok_or(ErrorCert::Formato)?;
     if !hoja.en_fecha(ahora) {
         return Err(ErrorCert::Fecha);
@@ -492,7 +507,7 @@ pub(crate) fn verificar_cadena(
     if hoja.para_servidor == Some(false) || hoja.uso.is_some_and(|u| u & USO_FIRMAR == 0) {
         return Err(ErrorCert::Uso);
     }
-    if !nombre::coincide(hoja, nombre_pedido) {
+    if nombre_pedido.is_some_and(|n| !nombre::coincide(hoja, n)) {
         return Err(ErrorCert::Nombre);
     }
     let mut b = Busqueda { raices, intermedios, hoja, ahora, intentos: INTENTOS };

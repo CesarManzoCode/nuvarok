@@ -16,6 +16,20 @@ pub enum Clic {
     Espacio(usize),
     Lanzador,
     Menu,
+    Bluetooth,
+    Wifi,
+    Movil,
+}
+
+/// Cómo está el Wi-Fi.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Senal {
+    SinTarjeta,
+    Apagada,
+    /// Conectada con 1 a 4 barras; 0 sin conexión.
+    Barras(u8),
+    /// La tarjeta no arranca o no hay dirección.
+    Problema,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +45,7 @@ enum Icono {
     Ninguno,
     Programas,
     Apagar,
+    Wifi(Senal),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,6 +68,12 @@ pub struct DatosBarra<'a> {
     pub hora: Option<(u8, u8)>,
     /// La sesión tiene el super sudo levantado y hay que decirlo.
     pub levantado: bool,
+    /// `None`: no se sabe nada del servicio y no se muestra.
+    pub wifi: Option<Senal>,
+    /// Lo que se dice del módem celular, si hay uno.
+    pub movil: Option<&'a str>,
+    /// El rótulo de Bluetooth; `None` si no hay o está apagado.
+    pub bluetooth: Option<&'a str>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -110,9 +131,18 @@ pub fn armar_barra(estilo: &Estilo, rect: Rect, datos: &DatosBarra<'_>) -> Barra
     if datos.levantado {
         derecha.push(rotulo(String::from("super"), None, Clase::Activo, Icono::Ninguno));
     }
+    if let Some(t) = datos.bluetooth {
+        derecha.push(rotulo(String::from(t), Some(Clic::Bluetooth), Clase::Texto, Icono::Ninguno));
+    }
     for (i, p) in estilo.partes.iter().enumerate() {
         let va_izquierda = corte.map_or(*p == Parte::Espacios, |c| i < c);
         parte(*p, if va_izquierda { &mut izquierda } else { &mut derecha });
+    }
+    if let Some(w) = datos.wifi {
+        derecha.push(rotulo(String::new(), Some(Clic::Wifi), Clase::Texto, Icono::Wifi(w)));
+    }
+    if let Some(m) = datos.movil {
+        derecha.push(rotulo(String::from(m), Some(Clic::Movil), Clase::Texto, Icono::Ninguno));
     }
     derecha.push(rotulo(String::new(), Some(Clic::Menu), Clase::Texto, Icono::Apagar));
 
@@ -177,6 +207,28 @@ impl Barra {
                     let (cx, cy) = (r.rect.x + r.rect.ancho / 2, r.rect.y + r.rect.alto / 2);
                     for i in -1..=1 {
                         l.redondo(Rect::nuevo(cx - 7 * e, cy + i * 5 * e - e, 14 * e, 2 * e), e, estilo.acento());
+                    }
+                }
+                Icono::Wifi(senal) => {
+                    let (cx, base) = (r.rect.x + r.rect.ancho / 2, r.rect.y + r.rect.alto / 2 + 7 * e);
+                    let llenas = match senal {
+                        Senal::Barras(n) => i32::from(n),
+                        Senal::Problema => 4,
+                        _ => 0,
+                    };
+                    for i in 0..4 {
+                        let alto = (i + 1) * 3 * e + 2 * e;
+                        let color = if i >= llenas {
+                            estilo.tenue()
+                        } else if senal == Senal::Problema {
+                            estilo.error()
+                        } else {
+                            estilo.acento()
+                        };
+                        l.redondo(Rect::nuevo(cx - 8 * e + i * 4 * e, base - alto, 3 * e, alto), e, color);
+                    }
+                    if senal == Senal::SinTarjeta {
+                        l.redondo(Rect::nuevo(cx - 9 * e, base - 7 * e, 18 * e, 2 * e), e, estilo.error());
                     }
                 }
                 Icono::Apagar => {
@@ -430,5 +482,29 @@ impl Avisos {
                 l.renglon_de_texto(renglon(i as i32 + 1), linea, e, estilo.texto());
             }
         }
+    }
+}
+
+/// La ventana de candidatas: abajo y al centro, lo que se compone y una
+/// candidata por renglón, numeradas como se eligen.
+pub fn pintar_candidatas(l: &mut Lienzo<'_>, estilo: &Estilo, area: Rect, panel: &teclado::Panel) {
+    let e = estilo.escala;
+    let paso = alto_texto(e) + 4;
+    let titulo = format!("{}  {}", panel.metodo, panel.preedicion);
+    let renglones: Vec<String> = panel.candidatas.iter().enumerate().map(|(i, c)| format!("{}. {}", i + 1, c)).collect();
+    let ancho = renglones.iter().chain([&titulo]).map(|t| ancho_texto(t, e)).max().unwrap_or(0) + 28;
+    let ancho = ancho.max(160 * e).min(area.ancho);
+    let alto = paso * (renglones.len() as i32 + 1) + 16;
+    let r = Rect::nuevo(area.x + (area.ancho - ancho) / 2, (area.abajo() - alto - 16).max(area.y), ancho, alto);
+    l.redondo(r, estilo.radio, estilo.fondo() & 0x00ff_ffff | 0xf800_0000);
+    l.marco(r, estilo.radio, estilo.borde.max(1), estilo.acento());
+    let renglon = |i: i32| Rect::nuevo(r.x + 14, r.y + 8 + i * paso, r.ancho - 28, alto_texto(e));
+    l.renglon_de_texto(renglon(0), &titulo, e, estilo.acento());
+    for (i, texto) in renglones.iter().enumerate() {
+        let caja = renglon(i as i32 + 1);
+        if i == panel.elegida {
+            l.marco(Rect::nuevo(caja.x - 4, caja.y - 2, caja.ancho + 8, paso), 0, 1, estilo.acento());
+        }
+        l.renglon_de_texto(caja, texto, e, estilo.texto());
     }
 }

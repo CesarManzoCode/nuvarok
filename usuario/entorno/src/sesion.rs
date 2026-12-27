@@ -35,15 +35,31 @@ pub const ESCRITORIO: &str = "escritorio";
 pub const LINUX: &str = "linux";
 /// Conexión con el servicio de distribuciones (`distribuciones::Distribuciones`).
 pub const DISTRIBUCIONES: &str = "distribuciones";
-/// Solo `linux.elf` y `distribuciones.elf`: conexión con `red`; y solo
+/// Conexión con el servicio de impresión (`impresion::Cliente`); se pide con
+/// `sistema.canal`.
+pub const IMPRESION: &str = "impresion";
+/// Solo `linux.elf`, `distribuciones.elf` e `interprete.elf`: conexión con `red`; y solo
 /// `linux.elf`: conexión con `sonido`.
 pub const RED: &str = "red";
 pub const SONIDO: &str = "sonido";
+/// Se pide al `sistema` (`CANAL`): conexión con `wifi`.
+pub const WIFI: &str = "wifi";
+/// Se pide al `sistema` (`CANAL`): conexión con la familia de módems celulares
+/// (`modem::mando`).
+pub const MODEM: &str = "modem";
+/// Se pide al `sistema` (`CANAL`): conexión con `camara`. Los programas del
+/// sistema reciben la del dueño; los demás, una a su nombre, y la personalidad
+/// de Linux una desde la que abre las de sus programas.
+pub const CAMARA: &str = "camara";
+/// Se pide a `sistema` (`Sistema::canal`): conexión con `bluetooth`.
+pub const BLUETOOTH: &str = "bluetooth";
 /// Canal con un solo mensaje: los argumentos (`Escritor::textos`).
 pub const ARGUMENTOS: &str = "argumentos";
 /// Solo `escritorio.elf`: conexiones con `video` y con `usb`.
 pub const VIDEO: &str = "video";
 pub const USB: &str = "usb";
+/// `entrada`: se lee como `usb` (su vista básica); sin él se usa `USB`.
+pub const ENTRADA: &str = "entrada";
 
 /// Las conexiones de un programa de la sesión.
 #[derive(Debug)]

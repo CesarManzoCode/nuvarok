@@ -5,6 +5,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use entorno::configuracion::color;
+use entorno::pantallas::{self, Preferencia};
 use entorno::ventanas::Tema;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,6 +25,23 @@ pub enum Parte {
 
 /// Espacios de trabajo como mucho.
 pub const MAX_ESPACIOS: usize = 20;
+
+/// Qué quiere la persona de sus monitores y sus gráficas.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Pantallas {
+    /// El monitor principal; `None`, el que ya esté.
+    pub principal: Option<String>,
+    /// El aparato de la gráfica principal; `None`, la que ya lo sea.
+    pub grafica: Option<String>,
+    /// Las gráficas que no muestran nada quedan sin corriente.
+    pub sin_dedicada: bool,
+    pub monitores: Vec<Preferencia>,
+}
+
+/// `automatico` o `automatica` es no elegir.
+fn elegido(texto: Option<&str>) -> Option<String> {
+    texto.map(str::trim).filter(|t| !matches!(*t, "" | "automatico" | "automatica")).map(String::from)
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Estilo {
@@ -59,7 +77,9 @@ pub struct Estilo {
     pub raton_invertir: bool,
     pub foco_sigue: bool,
     pub distribucion: String,
+    pub teclado: teclado::Opciones,
     pub modo: String,
+    pub pantallas: Pantallas,
     pub brillo: u32,
     pub gama: u32,
     /// Minutos respecto a UTC.
@@ -147,7 +167,14 @@ impl Estilo {
             raton_invertir: si("raton.invertir_rueda", false),
             foco_sigue: si("raton.foco_sigue_al_raton", false),
             distribucion: texto("teclado.distribucion", "latinoamericano"),
+            teclado: teclado::Opciones::de(teclado::opciones::CLAVES.iter().filter_map(|c| Some((*c, buscar(c)?)))),
             modo: texto("pantalla.modo", "automatico"),
+            pantallas: Pantallas {
+                principal: elegido(buscar(pantallas::CLAVE_PRINCIPAL)),
+                grafica: elegido(buscar(pantallas::CLAVE_GRAFICA)),
+                sin_dedicada: buscar(pantallas::CLAVE_DEDICADA).map(str::trim) == Some("apagada"),
+                monitores: buscar(pantallas::CLAVE_MONITORES).and_then(|t| pantallas::leer(t).ok()).unwrap_or_default(),
+            },
             brillo: numero("pantalla.brillo", 100, 5, 100) as u32,
             gama: numero("pantalla.gama", 100, 30, 300) as u32,
             zona: zona(buscar("hora.zona").unwrap_or("-06:00")).unwrap_or(-360),

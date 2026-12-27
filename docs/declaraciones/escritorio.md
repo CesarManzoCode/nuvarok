@@ -3,7 +3,7 @@ id: escritorio
 tipo: declaracion
 capa: pieza
 codigo: usuario/escritorio
-depende_de: [comun, biblioteca, entorno, dibujo, teclado, video, usb, linux]
+depende_de: [comun, biblioteca, entorno, dibujo, teclado, video, usb, entrada, linux, wifi, modem, bluetooth, bluetooth-pila]
 decisiones: [D-012, D-015, D-019, D-029, D-035, D-044, D-059]
 errores: [E-235, E-236, E-272, E-288, E-307]
 zonas_protegidas:
@@ -24,6 +24,11 @@ zonas_protegidas:
 `escritorio.elf`: el escritorio gráfico (D-015, D-019). `sistema.elf` lo lanza
 con la sesión y los canales `video` y `usb`; al salir vuelve la consola.
 
+- Teclado y puntero llegan de [entrada](entrada.md) (canal `entrada`, con el
+  mismo protocolo de `usb`); sin él, o si se corta, de `usb`. Un puntero
+  absoluto (pantalla táctil, lápiz) lleva el cursor al punto, sin aplicar la
+  velocidad del ratón.
+
 - Toma la pantalla, usa el modo de `pantalla.modo` (automático: el puesto),
   compone en memoria normal y copia solo lo dañado a la superficie oculta, que
   muestra en vsync. Cursor de la gráfica y, si falla, dibujado por programa.
@@ -35,7 +40,20 @@ con la sesión y los canales `video` y `usb`; al salir vuelve la consola.
   Todo se hace con los atajos de `atajos.*` y también solo con el ratón: barra
   con «Programas» y «Salir», botones de cada ventana, arrastrar el título y los
   bordes, clic derecho en el fondo.
-- Lanzador que filtra al escribir (los cuatro programas con ventana y los del
+- **Varias pantallas** (`extras.rs`, `plano.rs`, `tono.rs`; 2026-12-26, escrito, sin compilar ni
+  probar): todo monitor conectado se enciende en su modo preferido, a la derecha del anterior,
+  salvo lo que diga `pantalla.monitores` (modo, lugar, escala, giro, bits, HDR, frecuencia
+  variable, apagado). Cada uno muestra un espacio y lleva su ritmo; la barra, los avisos y el
+  origen del plano son de la principal. Las ventanas pasan arrastrándolas, con `mover` y `foco`
+  hacia ese lado, o con `otra_pantalla` y `llevar_a_otra_pantalla`.
+- Al desconectar una, su espacio y sus ventanas quedan donde se llega con `espacio`, y vuelven
+  a ella cuando regresa. Si se va la última de la gráfica principal, sigue en otra gráfica.
+- Lo compuesto llega a las demás pantallas con el procesador, estén en la gráfica que estén. La
+  principal sin escala, giro ni color pedidos usa el mismo camino de siempre; con un solo
+  monitor no cambia nada.
+- `pantalla.grafica` y `pantalla.principal` eligen gráfica y monitor principales;
+  `pantalla.dedicada = apagada` baja la corriente de las que no muestran nada.
+- Lanzador que filtra al escribir (los programas con ventana y los del
   sistema; estos últimos en una terminal propia del escritorio) y menú de salir,
   suspender, reiniciar y apagar.
 - Con la personalidad de Linux elegida, el lanzador lista además sus aplicaciones con su distribución y
@@ -86,6 +104,27 @@ con la sesión y los canales `video` y `usb`; al salir vuelve la consola.
 
 **Mediciones** ([medicion](medicion.md), opción de arranque `medir`): cada cuadro (componer y mostrar, hasta que queda a la vista), cada programa que se lanza, cada ventana y la primera vez que muestra algo.
 
+**Wi-Fi** (`indicador_wifi.rs`): la barra muestra las barras de señal, apagado, sin tarjeta
+o que algo falla, preguntando a [wifi](wifi.md) cada 2 s sin esperar; al pulsarlo abre la
+ventana de redes, y un aviso dice cuando se conecta o falla.
+
+**Datos móviles** (`indicador_modem.rs`): si hay un módem, la barra dice operador, señal y
+si hay datos, o qué falta (SIM, PIN, red), preguntando cada 5 s sin esperar; al pulsarlo abre
+su ventana, y un aviso dice cuando la SIM pide el PIN o el PUK. Ver [modem](modem.md).
+**Teclado.** Las claves `teclado.*` valen al guardarse. El escritorio pinta la
+ventana de candidatas abajo y al centro, avisa al cambiar de distribución,
+anota `teclado.activa` y abre lo que pidan las teclas especiales (lanzador y
+programas); las de reproducción van a la ventana con el foco y las de la máquina
+las cumple [sistema](sistema.md).
+
+**Bloquear** (`cerrojo.rs`): tapa todas las pantallas, no atiende ratón ni
+acciones y se abre con la contraseña de quien tiene la sesión, comprobada con
+[usuarios](usuarios.md). Falta: bloqueo por inactividad o al suspender, y que
+dure si el escritorio cae (vuelve la consola con la sesión abierta).
+La barra muestra «BT» (y la menor batería de lo conectado) con Bluetooth
+encendido (`indicador_bluetooth.rs`); pulsarlo abre la ventana de Bluetooth, que
+también está en «Programas».
+
 ## Se toca libremente
 Colores, medidas, rótulos y dibujo de la barra, los menús, los avisos y el
 puntero.
@@ -112,10 +151,27 @@ puntero.
   y se recoge después: las aplicaciones de Linux se agregan al menú, ya abierto, cuando llegan
   ([E-307](../errores/E-307.md); 2026-12-23, sin probar en la máquina real con una lista que tarde).
 
+- Los daños de las demás pantallas, `Pantalla::extras` y las vistas del gestor van en el mismo
+  orden: tras cualquier cambio de la principal va `revisar_otras`, que los rehace juntos.
+- `MOSTRAR` en vsync detiene al servicio: con más de una pantalla se pide con aviso, y las demás
+  se atienden antes que la principal.
+
+### Lo que falta
+- Lo del 2026-12-26: sin compilar ni probar.
+- Escala por el punto más cercano y giro por procesador: a escalas no enteras las letras se ven
+  disparejas. Los planos superpuestos de la gráfica no se usan.
+- Una gráfica sin aviso de cambio: las demás pantallas esperan un cuadro por tiempo y pueden
+  mostrar cortes, y la principal en vsync las frena.
+- HDR solo lleva lo normal a 203 cd/m²: los programas no pueden dar contenido HDR, y ahí la gama
+  no se aplica.
+- Con 10 bits o HDR en la principal no se comprueba que la imagen no salga negra (E-272), ni se
+  ha visto la pantalla de fallo del núcleo en ese formato.
+- Barra y avisos solo en la principal.
+
 ## Pruebas
 Sección `escritorio` de `inicio`, sin tomar la pantalla: mosaico, daño, rejilla,
 dibujo, atajos, lectura de opciones, manejo de ventanas, píxeles exactos de un
 cuadro sin efectos, y el tiempo de componer 1920×1080 con tres ventanas
 y todos los efectos (comprueba además que repintar por zonas deja los mismos
-píxeles que el cuadro entero). Con la pantalla y la entrada reales no hay
+píxeles que el cuadro entero). Varias pantallas no tiene prueba. Con la pantalla y la entrada reales no hay
 prueba automática: se prueba abriendo `escritorio`.

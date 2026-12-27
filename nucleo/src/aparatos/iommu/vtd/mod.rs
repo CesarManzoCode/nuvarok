@@ -107,7 +107,7 @@ fn elegir<'a>(
     let nombra = |u: &Drhd, d: Direccion, rama: bool| {
         u.alcances.iter().any(|a| match a.tipo {
             TipoAlcance::Rama => a.direccion == d,
-            TipoAlcance::Funcion => !rama && a.direccion == d,
+            TipoAlcance::Funcion | TipoAlcance::Acpi => !rama && a.direccion == d,
             _ => false,
         })
     };
@@ -602,6 +602,25 @@ pub(super) fn agregar_funcion(f: &mut Funcion, ancestros: &[&Funcion]) -> Result
     // El identificador del puente puede ser de otras que ya están en uso.
     let reposo = u.reposo_de(&c, id);
     u.dirigir(&mut c, id, destino_de(reposo.as_ref()), false, None)
+}
+
+/// Anota la unidad de un aparato que solo existe en ACPI. Su contexto ya está
+/// como en el arranque.
+pub(super) fn anotar_acpi(f: &mut Funcion) {
+    if let Some(e) = ESTADO.intentar_obtener() {
+        f.unidad_iommu = elegir(&e.dmar, &e.de_drhd, f.direccion, core::iter::empty());
+    }
+}
+
+/// Con qué identificador ve la IOMMU a un aparato que solo existe en ACPI: el
+/// del alcance con el número que la DMAR le da a su ruta. Evalúa AML.
+pub(super) fn direccion_acpi(ruta: &str) -> Option<Direccion> {
+    let dmar = &ESTADO.intentar_obtener()?.dmar;
+    let es = |nombre: &str| nombre == ruta || crate::acpi::aml::ruta_aparato(nombre).is_ok_and(|r| r == ruta);
+    let numero = dmar.nombres.iter().find(|(_, n)| es(n))?.0;
+    let en_unidades = dmar.unidades.iter().flat_map(|u| &u.alcances);
+    let en_memorias = dmar.memorias.iter().flat_map(|m| &m.alcances);
+    en_unidades.chain(en_memorias).find(|a| matches!(a.tipo, TipoAlcance::Acpi) && a.numero == numero).map(|a| a.direccion)
 }
 
 /// Bloquea el identificador de una función que se fue. El del puente no se

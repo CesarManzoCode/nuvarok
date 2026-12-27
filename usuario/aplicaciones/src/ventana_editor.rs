@@ -22,6 +22,7 @@ use nv::Canal;
 use nv::interfaz::PLAZO_INFINITO;
 
 use crate::base::{App, Escena, Pieza};
+use crate::imprimir::{self, Impresion};
 use crate::controles::{
     Barra, Campo, DERECHO, DeMenu, Dialogo, IZQUIERDO, Menu, Raton, ancho_barra, boton, botonera, pide_menu,
 };
@@ -39,6 +40,7 @@ const PEGAR: u32 = 5;
 const BUSCAR: u32 = 6;
 const GUARDAR_COMO: u32 = 7;
 const TODO: u32 = 8;
+const IMPRIMIR: u32 = 10;
 
 const BOTONES: [&str; 7] = ["Guardar", "Deshacer", "Rehacer", "Copiar", "Cortar", "Pegar", "Buscar"];
 /// Con la configuración abierta hay además este: es donde se cambian los
@@ -72,6 +74,7 @@ struct Editor<'s> {
     buscando: Option<Campo>,
     menu: Option<Menu>,
     dialogo: Option<(Dialogo, Para)>,
+    impresion: Option<Impresion>,
     estado: String,
     salir: bool,
 }
@@ -99,6 +102,15 @@ impl Editor<'_> {
         let barra = Rect::nuevo(escena.ancho - ancho_barra(escena.e), y, ancho_barra(escena.e), numeros.alto);
         let texto = Rect::nuevo(numeros.derecha(), y, barra.x - numeros.derecha(), numeros.alto);
         Zonas { botones, buscar, numeros, texto, barra, estado }
+    }
+
+    /// Abre el diálogo de impresión con lo que se está editando, guardado o no.
+    fn imprimir(&mut self) {
+        let nombre = self.ruta.as_deref().map_or("sin nombre", rutas::nombre);
+        match Impresion::abrir(self.s, nombre, self.texto.texto().into_bytes(), "texto") {
+            Ok(x) => self.impresion = Some(x),
+            Err(texto) => self.fallo("No se puede imprimir", texto),
+        }
     }
 
     fn fallo(&mut self, que: &str, texto: String) {
@@ -346,6 +358,7 @@ impl Editor<'_> {
         match que {
             DISTRIBUCIONES => self.abrir_distribuciones(app),
             GUARDAR => self.guardar(false),
+            IMPRIMIR => self.imprimir(),
             GUARDAR_COMO => self.pedir_ruta(false),
             DESHACER | REHACER => {
                 let p = if que == DESHACER { self.texto.deshacer() } else { self.texto.rehacer() };
@@ -451,6 +464,8 @@ impl Editor<'_> {
             self.hacer(CORTAR, app);
         } else if t.es_ctrl('v') {
             self.hacer(PEGAR, app);
+        } else if t.es_ctrl('p') {
+            self.hacer(IMPRIMIR, app);
         } else if t.es_ctrl('f') {
             self.hacer(BUSCAR, app);
         } else if t.es_ctrl('a') {
@@ -476,6 +491,7 @@ impl Editor<'_> {
             ("Buscar", BUSCAR),
             ("Guardar", GUARDAR),
             ("Guardar como", GUARDAR_COMO),
+            ("Imprimir", IMPRIMIR),
         ];
         self.menu = Some(Menu::nuevo(x, y, opciones));
     }
@@ -517,6 +533,17 @@ impl Editor<'_> {
 
     fn suceso(&mut self, s: &Suceso, app: &App) {
         let escena = app.escena();
+        if let Some(i) = &mut self.impresion {
+            match i.suceso(&escena, s, &app.esc) {
+                imprimir::Fin::Sigue => {}
+                imprimir::Fin::Cerrar => self.impresion = None,
+                imprimir::Fin::Enviado(m) => {
+                    self.impresion = None;
+                    self.estado = m;
+                }
+            }
+            return;
+        }
         if let Some((d, _)) = &mut self.dialogo {
             if let Some(b) = d.suceso(&escena, s, &app.esc) {
                 self.contestar(b);
@@ -631,6 +658,9 @@ impl Editor<'_> {
         if let Some((d, _)) = &mut self.dialogo {
             d.dibujar(&mut escena);
         }
+        if let Some(i) = &mut self.impresion {
+            i.dibujar(&mut escena);
+        }
         app.mostrar(escena);
     }
 }
@@ -653,6 +683,7 @@ pub fn correr(s: &Sesion, esc: Escritorio) -> Result<(), String> {
         buscando: None,
         menu: None,
         dialogo: None,
+        impresion: None,
         estado: String::new(),
         salir: false,
     };
