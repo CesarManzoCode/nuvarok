@@ -14,6 +14,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use biblioteca::interfaz::Paquete;
+use controlador::AparatoModulo;
+use controlador::buses::concesion::{AcpiConcedido, Concesion, EquipoConcedido};
 use controlador::buses::acpi::{AparatoAcpi, Valor};
 use controlador::familias::plataforma::{
     Brillo, Clase, ControladorPlataforma, IdParte, Lectura, Magnitud, Novedad, Orden, Parte, Perfil, Perfiles, Rescate, Respuesta, Sensor,
@@ -107,6 +109,34 @@ pub trait Equipo: Send + 'static {
     fn rescate(&self) -> Vec<Rescate> {
         Vec::new()
     }
+}
+
+/// El aparato del ACPI con su concesión, para los módulos que se eligen por
+/// `acpi-concedido`.
+pub fn concedido(aparato: AparatoModulo) -> Result<AcpiConcedido, Fallo> {
+    match aparato {
+        AparatoModulo::Otro { bus, conexion } if bus == "acpi-concedido" => conexion
+            .downcast::<AcpiConcedido>()
+            .map(|c| *c)
+            .map_err(|_| Fallo::nuevo(Causa::Argumento, "«acpi-concedido» sin el aparato concedido")),
+        _ => Err(Fallo::nuevo(Causa::Argumento, "se esperaba el aparato del ACPI con concesión")),
+    }
+}
+
+/// La concesión del equipo mismo, para los que se eligen por su fabricante.
+pub fn del_equipo(aparato: AparatoModulo) -> Result<EquipoConcedido, Fallo> {
+    match aparato {
+        AparatoModulo::Otro { bus, conexion } if bus == "equipo" => conexion
+            .downcast::<EquipoConcedido>()
+            .map(|c| *c)
+            .map_err(|_| Fallo::nuevo(Causa::Argumento, "«equipo» sin su concesión")),
+        _ => Err(Fallo::nuevo(Causa::Argumento, "se esperaba el equipo con su concesión")),
+    }
+}
+
+/// Lo que dice el SMBIOS de un equipo con concesión.
+pub fn equipo_smbios(concesion: &dyn Concesion) -> Result<controlador::smbios::Equipo, Fallo> {
+    Ok(controlador::smbios::leer(&concesion.smbios()?))
 }
 
 /// El controlador de la familia para un `Equipo`.

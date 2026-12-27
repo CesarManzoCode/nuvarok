@@ -746,10 +746,10 @@ impl Estado {
             let listo = match origen {
                 Origen::Gestor(id) => {
                     let m = self.manijas_gestor.tomar();
-                    rescate::registrar(numero, &rescates, m.iter().find(|(n, _)| *n == id).map(|(_, a)| a))
+                    rescate::registrar(numero, &rescates, m.iter().find(|(n, _)| *n == id).map(|(_, a)| a), self.acpi.as_ref())
                 }
                 Origen::Propio(n) => {
-                    rescate::registrar(numero, &rescates, self.manijas_propias.iter().find(|(x, _)| *x == n).map(|(_, a)| a))
+                    rescate::registrar(numero, &rescates, self.manijas_propias.iter().find(|(x, _)| *x == n).map(|(_, a)| a), self.acpi.as_ref())
                 }
             };
             if !listo {

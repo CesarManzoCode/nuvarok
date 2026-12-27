@@ -1,12 +1,14 @@
 //! Las ThinkPad (e IBM) por el aparato `HKEY` del ACPI: teclas especiales,
 //! tapa, modo tableta, luz del teclado, umbrales de carga, perfiles (`DYTC`) y
-//! las luces de silencio. Todo por métodos del firmware: el controlador embebido
-//! no se toca. Fuentes: I-116.
+//! las luces de silencio por métodos del firmware; temperaturas y ventiladores por
+//! el controlador embebido. Fuentes: I-116.
 
 #![no_std]
 #![no_main]
 
 extern crate alloc;
+
+mod ec;
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -16,7 +18,8 @@ use alloc::vec::Vec;
 use biblioteca::interfaz::Paquete;
 use controlador::buses::acpi::AparatoAcpi;
 use controlador::familias::plataforma::{
-    Clase, ControladorPlataforma, EstadoZona, Lectura, LimiteCarga, Luces, Novedad, Orden, Perfil, Plataforma, Respuesta, Suceso, Tecla,
+    Clase, ControladorPlataforma, EstadoZona, Lectura, LimiteCarga, Luces, Novedad, Orden, Perfil, Plataforma, Rescate, Respuesta, Suceso,
+    Tecla,
 };
 use controlador::modulo::Diario;
 use controlador::{Contexto, Fallo, Regla};
@@ -25,7 +28,7 @@ use marcas::{AVISO, Equipo, Partes, codigo_de, fuera, metodo, niveles, no_admite
 controlador::modulo! {
     nombre: "ctl-plataforma-lenovo-thinkpad",
     familia: Plataforma,
-    reglas: &[Regla::acpi("LEN0268"), Regla::acpi("LEN0068"), Regla::acpi("IBM0068")],
+    reglas: &[Regla::otro("acpi-concedido", "LEN0268"), Regla::otro("acpi-concedido", "LEN0068"), Regla::otro("acpi-concedido", "IBM0068")],
     firmware: &[],
     iniciar: iniciar,
 }
@@ -63,6 +66,10 @@ enum Clave {
     /// La batería 1 o 2.
     Limite(u64),
     Perfil,
+    /// Un sensor de temperatura del controlador embebido.
+    Temperatura(u8),
+    /// El ventilador 0 o 1.
+    Ventilador(u8),
     /// Luz de silencio: su método y el valor con que enciende.
     Luz(&'static str, u64),
 }
@@ -74,6 +81,8 @@ struct ThinkPad {
     perfiles: Option<(u64, [(Perfil, u32); 3])>,
     perfil: Perfil,
     luces: Vec<(&'static str, bool)>,
+    /// Ventiladores y temperaturas, por el controlador embebido.
+    ec: Option<ec::Ec>,
     /// La última tapa que se avisó.
     abierta: bool,
     /// Se pregunta el modo tableta con `GMMS`; si no, con `MHKG`.
@@ -300,6 +309,16 @@ impl Drop for ThinkPad {
     }
 }
 
+impl ThinkPad {
+    fn ec(&self) -> Result<&ec::Ec, Fallo> {
+        self.ec.as_ref().ok_or_else(|| Fallo::no_soportado("el controlador embebido de este equipo"))
+    }
+
+    fn ec_mut(&mut self) -> Result<&mut ec::Ec, Fallo> {
+        self.ec.as_mut().ok_or_else(|| Fallo::no_soportado("el controlador embebido de este equipo"))
+    }
+}
+
 impl Equipo for ThinkPad {
     type Clave = Clave;
 
@@ -327,6 +346,8 @@ impl Equipo for ThinkPad {
         Ok(match clave {
             Clave::Teclas => Lectura::Nada,
             Clave::Tapa => Lectura::Tapa(self.abierta),
+            Clave::Temperatura(i) => self.ec()?.temperatura(i)?,
+            Clave::Ventilador(i) => self.ec()?.ventilador(i)?,
             Clave::LuzTeclado => niveles(self.nivel()?, 2),
             Clave::Limite(b) => Lectura::LimiteCarga(self.limite(b)?),
             Clave::Perfil => {
@@ -346,6 +367,10 @@ impl Equipo for ThinkPad {
 
     fn ordenar(&mut self, clave: Clave, orden: &Orden) -> Result<Respuesta, Fallo> {
         match (clave, orden) {
+            (Clave::Ventilador(_), Orden::Ventilador(mando)) => {
+                self.ec_mut()?.mandar(*mando)?;
+                Ok(Respuesta::Hecho)
+            }
             (Clave::LuzTeclado, Orden::Brillo(n)) if *n <= 2 => {
                 self.llamar("MLCS", &[u64::from(*n)])?;
             }
@@ -384,12 +409,18 @@ impl Equipo for ThinkPad {
     fn despertar(&mut self, diario: &mut Diario) -> Result<(), Fallo> {
         self.activar_teclas(diario)
     }
+
+    fn rescate(&self) -> Vec<Rescate> {
+        self.ec.as_ref().map_or_else(Vec::new, ec::Ec::rescate)
+    }
 }
 
 fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPlataforma>, Fallo> {
     let Contexto { aparato, avisos, mut diario, .. } = contexto;
+    let concedido = marcas::concedido(aparato)?;
     let mut t = ThinkPad {
-        acpi: aparato.acpi()?,
+        acpi: concedido.aparato,
+        ec: None,
         partes: Partes::default(),
         perfiles: None,
         perfil: Perfil::Equilibrado,
@@ -437,6 +468,19 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPlataforma>, Fallo> 
         if t.acpi.tiene(metodo) {
             t.partes.agregar(Clase::Luces, nombre, Clave::Luz(metodo, encendida));
         }
+    }
+    match ec::Ec::nuevo(concedido.concesion.as_ref()) {
+        Ok(e) => {
+            for i in e.sensores() {
+                t.partes.agregar(Clase::Sensor, format!("temperatura {}", i + 1), Clave::Temperatura(i));
+            }
+            for i in 0..e.ventiladores() {
+                let clase = if e.manda() { Clase::Ventilador } else { Clase::Sensor };
+                t.partes.agregar(clase, format!("ventilador {}", i + 1), Clave::Ventilador(i));
+            }
+            t.ec = Some(e);
+        }
+        Err(f) => diario.anotar(format!("sin ventiladores ni temperaturas: {}", f)),
     }
     marcas::controlador(t, diario)
 }

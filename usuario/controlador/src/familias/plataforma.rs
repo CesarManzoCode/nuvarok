@@ -585,6 +585,8 @@ pub enum Rescate {
     Acpi { metodo: String, argumentos: Vec<Valor> },
     /// Un byte en un puerto que el controlador tiene habilitado.
     Puerto { puerto: u16, valor: u8 },
+    /// Un byte del controlador embebido, para el que lo tiene concedido.
+    Embebido { direccion: u8, valor: u8 },
 }
 
 /// Un aparato que un controlador de plataforma publica para que lo tome otro
