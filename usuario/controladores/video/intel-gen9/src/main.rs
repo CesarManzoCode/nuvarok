@@ -12,6 +12,7 @@ mod bxt;
 mod icl;
 mod skl;
 mod tablas;
+mod tc;
 
 use alloc::boxed::Box;
 use alloc::format;

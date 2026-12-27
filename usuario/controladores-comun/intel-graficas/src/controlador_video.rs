@@ -239,7 +239,20 @@ impl Intel {
         for i in 0..self.enchufes.len() {
             let e = self.enchufes[i];
             let encendida = self.pantallas.iter().any(|p| p.conector == i as u32 + 1);
-            let hay = if e.tipo == TipoConector::Edp {
+            let usb_c = self.hw.plataforma.usb_c(&self.hw.mmio, e.puerto, encendida).map(|r| match r {
+                Ok(u) => {
+                    self.enchufes[i].tbt = u.tbt;
+                    u.hay
+                }
+                Err(f) => {
+                    self.diario.avisar(format!("conector {}: {f}", i + 1));
+                    false
+                }
+            });
+            let e = self.enchufes[i];
+            let hay = if let Some(hay) = usb_c {
+                hay
+            } else if e.tipo == TipoConector::Edp {
                 true
             } else {
                 panel::enchufado(&self.hw.mmio, &self.hw.chip, e.puerto).unwrap_or_else(|| {

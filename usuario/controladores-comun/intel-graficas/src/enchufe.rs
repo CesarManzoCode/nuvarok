@@ -18,6 +18,8 @@ pub struct Enchufe {
     pub canal_aux: Option<u8>,
     /// El par de pines del GMBUS, en HDMI y DVI.
     pub par_gmbus: Option<u8>,
+    /// Lo enchufado llega por un túnel de Thunderbolt.
+    pub tbt: bool,
 }
 
 impl Enchufe {
@@ -28,7 +30,7 @@ impl Enchufe {
     /// Hace `f` con el canal AUX del conector, si tiene.
     pub fn con_aux<T>(&self, m: &Mmio, f: impl FnOnce(&mut dyn Aux) -> T) -> Option<T> {
         let canal = self.canal_aux?;
-        let mut c = CanalAux { regs: m.registros(), ctl: aux::ctl_ddi(canal), reloj: RelojAux::Sincronia { tbt: false } };
+        let mut c = CanalAux { regs: m.registros(), ctl: aux::ctl_ddi(canal), reloj: RelojAux::Sincronia { tbt: self.tbt } };
         Some(f(&mut c))
     }
 

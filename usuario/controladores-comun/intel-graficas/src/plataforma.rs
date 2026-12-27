@@ -9,7 +9,22 @@ use pantalla::enlace::{Ajuste, Limites};
 
 use crate::mmio::Mmio;
 
+/// Lo que hay en un puerto USB-C o Thunderbolt.
+#[derive(Clone, Copy, Debug)]
+pub struct UsbC {
+    pub hay: bool,
+    /// Por un túnel de Thunderbolt: el canal AUX va por él.
+    pub tbt: bool,
+}
+
 pub trait Plataforma: Send {
+    /// En un puerto USB-C o Thunderbolt: mira qué hay enchufado y toma o suelta
+    /// su PHY (con `en_uso` no lo suelta). `None` si el puerto no es de esos.
+    fn usb_c(&mut self, m: &Mmio, puerto: u8, en_uso: bool) -> Option<Result<UsbC, Fallo>> {
+        let _ = (m, puerto, en_uso);
+        None
+    }
+
     /// Si en `puerto` se sabe programar un reloj y los niveles de la señal:
     /// sin eso, un puerto solo puede seguir con el reloj que ya tiene.
     fn cambia_reloj(&self, puerto: u8) -> bool;

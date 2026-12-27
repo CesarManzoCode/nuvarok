@@ -96,6 +96,14 @@ pub fn puerto(m: &Mmio, chip: &Chip, puerto: u8) -> Result<(), Fallo> {
     }
 }
 
+/// Los pozos de las señales y del canal AUX de un puerto USB-C (Ice Lake a
+/// Alder Lake P, con el general ya pedido).
+pub fn puerto_usb_c(m: &Mmio, puerto: u8) -> Result<(), Fallo> {
+    let n = u32::from(puerto.min(8));
+    pedir(m, CTL_DDI, n)?;
+    pedir(m, CTL_AUX, n)
+}
+
 /// Reloj de la pantalla (CDCLK) en kHz, si se puede leer: limita el reloj de
 /// píxel que una tubería aguanta.
 pub fn reloj_pantalla_khz(m: &Mmio, chip: &Chip) -> Option<u32> {

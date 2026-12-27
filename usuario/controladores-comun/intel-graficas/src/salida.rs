@@ -16,6 +16,7 @@ const DDI_BUF_CTL: u32 = 0x64000;
 const BUF_ENCENDIDO: u32 = 1 << 31;
 const BUF_QUIETO: u32 = 1 << 7;
 const BUF_GIRADO: u32 = 1 << 16;
+const BUF_PHY_TOMADO: u32 = 1 << 6;
 const BUF_A_4_CARRILES: u32 = 1 << 4;
 const FUNC: u32 = 0x400;
 const FUNC2: u32 = 0x404;
@@ -187,8 +188,9 @@ pub fn puerto_girado(m: &Mmio, puerto: u8) -> bool {
 /// Skylake) y los carriles dados.
 pub fn encender_buffer(m: &Mmio, chip: &Chip, puerto: u8, nivel: u32, carriles: u8) -> Result<(), Fallo> {
     let r = buf(puerto);
-    // Lo que el firmware sabe del cableado (carriles al revés, A de 4) se conserva.
-    let fijos = m.leer(r) & (BUF_GIRADO | BUF_A_4_CARRILES);
+    // Lo que el firmware sabe del cableado (carriles al revés, A de 4) y la
+    // propiedad de un PHY USB-C se conservan.
+    let fijos = m.leer(r) & (BUF_GIRADO | BUF_A_4_CARRILES | BUF_PHY_TOMADO);
     m.escribir(r, BUF_ENCENDIDO | fijos | nivel << 24 | u32::from(carriles.saturating_sub(1)) << 1);
     m.asentar(r);
     if chip.pantalla >= 10 {
