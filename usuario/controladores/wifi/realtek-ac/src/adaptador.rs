@@ -254,6 +254,8 @@ impl Modulo {
         // El chip arranca en 2,4 GHz: la próxima sintonía tiene que ver el
         // cambio de banda.
         self.sintonia.g5 = false;
+        // Lo que la predistorsión dejó en el chip se perdió al apagarlo.
+        self.radio.correcciones = Default::default();
         self.claves = Claves::default();
         self.dormido = false;
         e.regs.comprobar("encender la radio")
