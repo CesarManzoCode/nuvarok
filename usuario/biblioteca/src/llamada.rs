@@ -1683,6 +1683,12 @@ pub fn aparato_dominio_dma(aparato: Bruta) -> Result<Bruta, Error> {
     sys!(Llamada::AparatoDominioDma, aparato as u64).manija()
 }
 
+/// Dirección física de una memoria contigua, para lo que el aparato lee por
+/// fuera de la IOMMU.
+pub fn aparato_direccion_fisica(aparato: Bruta, memoria: Bruta, desplazamiento: u64, largo: u64) -> Result<u64, Error> {
+    sys!(Llamada::AparatoDireccionFisica, aparato as u64, memoria as u64, desplazamiento, largo).valor()
+}
+
 /// Habilita o quita el acceso del aparato al bus (bus master).
 pub fn aparato_bus_maestro(aparato: Bruta, habilitar: bool) -> Result<(), Error> {
     sys!(Llamada::AparatoBusMaestro, aparato as u64, habilitar as u64).nada()
@@ -1875,6 +1881,21 @@ pub fn acpi_ec(recurso: Bruta, operacion: u32, direccion: u8, valor: u8, mascara
     sys!(Llamada::AcpiEc, recurso as u64, u64::from(operacion), u64::from(direccion), u64::from(valor), u64::from(mascara))
         .tamano()
         .map(|v| v as u8)
+}
+
+/// Puertos seguidos sin que el AML entre en medio (`operacion_puerto`).
+pub fn acpi_puertos_con_ec(recurso: Bruta, puertos: Bruta, mutex: &str, operaciones: &mut [u8]) -> Result<(), Error> {
+    let cantidad = operaciones.len() / comun::aparatos_acpi::operacion_puerto::BYTES;
+    sys!(
+        Llamada::AcpiPuertosConEc,
+        recurso as u64,
+        puertos as u64,
+        dir_s(mutex.as_bytes()),
+        mutex.len() as u64,
+        dir_s_mut(operaciones),
+        cantidad as u64
+    )
+    .nada()
 }
 
 /// Las estructuras SMBIOS 3. Si no caben, el error trae en `extra` el tamaño.

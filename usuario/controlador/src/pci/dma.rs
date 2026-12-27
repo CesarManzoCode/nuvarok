@@ -210,6 +210,12 @@ impl Coherente {
         assert!(d <= self.largo, "{:#x} se sale de un bloque DMA de {:#x} bytes", d, self.largo);
         self.bus + d as u64
     }
+
+    /// Dirección física de los `largo` bytes desde `d` (página entera), para lo
+    /// que `aparato` lee sin pasar por la IOMMU.
+    pub fn fisica_en(&self, aparato: &Aparato, d: usize, largo: usize) -> Result<u64, Fallo> {
+        aparato.direccion_fisica(&self._memoria, d as u64, largo as u64).con("AparatoDireccionFisica")
+    }
 }
 
 impl Tramos {

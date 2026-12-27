@@ -123,6 +123,18 @@ impl Aparato {
         funcion(self.indice).expect("aparatos: un Aparato apunta a una función que no existe")
     }
 
+    /// `AparatoDireccionFisica`: dónde empieza en la memoria física el rango de
+    /// una memoria contigua.
+    pub fn direccion_fisica(&self, memoria: &ObjetoMemoria, desplazamiento: u64, largo: u64) -> Result<u64, Error> {
+        self.funcion().estado.lock().vigente(self.id)?;
+        if largo == 0 || desplazamiento % PAGINA != 0 {
+            return Err(Error::ArgumentoInvalido);
+        }
+        // Solo las memorias cuyas páginas nunca se mueven: físicas y contiguas.
+        let paginas = memoria.paginas_fisicas(desplazamiento, largo)?;
+        paginas.first().map(|p| p.0).ok_or(Error::ArgumentoInvalido)
+    }
+
     /// `AparatoConfigLeer`.
     pub fn config_leer(&self, desplazamiento: u64, ancho: u64) -> Result<u32, Error> {
         let (registro, ancho) = validar_acceso(desplazamiento, ancho)?;

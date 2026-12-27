@@ -6,7 +6,8 @@
 use alloc::sync::Arc;
 
 use comun::aparatos_acpi::{
-    MAX_RESULTADO, MAX_RUTA, PLAZO_EVALUAR_MAXIMO_NS, PLAZO_EVALUAR_NS, PedidoEvaluar, clase_recurso, orden,
+    MAX_RESULTADO, MAX_RUTA, PLAZO_EVALUAR_MAXIMO_NS, PLAZO_EVALUAR_NS, PedidoEvaluar, clase_recurso, operacion_puerto,
+    orden,
 };
 use comun::llamadas::{Error, TipoRecurso, derechos};
 
@@ -17,6 +18,7 @@ use super::{Resultado, Salida, a_largo, a_u32, argumentos};
 use crate::aparatos::AparatoAcpi;
 use crate::aparatos::acpi::{self, energia, gpio};
 use crate::cpu::MarcoInterrupcion;
+use crate::cpu::registros::{entrada_puerto_8, salida_puerto_8};
 use crate::objetos::{Objeto, Puerto, recurso};
 
 /// Largo máximo del nombre de un método relativo a su aparato.
@@ -189,6 +191,47 @@ pub fn acpi_ec(marco: &mut MarcoInterrupcion) -> Resultado {
     let byte = |v: u64| u8::try_from(v).map_err(|_| Error::ArgumentoInvalido);
     let antes = crate::acpi::embebido::operar(a_u32(operacion)?, byte(direccion)?, byte(valor)?, byte(mascara)?)?;
     Ok(Salida::uno(u64::from(antes)))
+}
+
+/// `AcpiPuertosConEc(recurso, puertos, *nombre, largo, *operaciones, cantidad)`.
+pub fn acpi_puertos_con_ec(marco: &mut MarcoInterrupcion) -> Resultado {
+    let [r, p, nombre, largo, operaciones, cantidad] = argumentos(marco);
+    recurso::exigir(manija(r)?, TipoRecurso::Acpi)?;
+    recurso::exigir(manija(p)?, TipoRecurso::PuertosEs)?;
+    let largo = a_largo(largo)?;
+    let cantidad = a_largo(cantidad)?;
+    // Un nombre del ACPI: hasta cuatro letras, sin salir del aparato.
+    if largo == 0 || largo > 4 || cantidad > operacion_puerto::MAXIMO {
+        return Err(Error::ArgumentoInvalido);
+    }
+    let nombre = usuario::leer_texto(nombre, largo)?;
+    if !nombre.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_') {
+        return Err(Error::ArgumentoInvalido);
+    }
+    let mut lista = usuario::leer_bytes(operaciones, cantidad * operacion_puerto::BYTES)?;
+    if lista.chunks_exact(operacion_puerto::BYTES).any(|o| o[2] > operacion_puerto::ESCRIBIR) {
+        return Err(Error::ArgumentoInvalido);
+    }
+    let aparato = crate::acpi::embebido::ruta().ok_or(Error::NoEncontrado)?;
+    let ruta = alloc::format!("{}.{}", aparato, nombre);
+    let hecho = crate::acpi::aml::con_mutex_libre(&ruta, || {
+        for o in lista.chunks_exact_mut(operacion_puerto::BYTES) {
+            let puerto = u16::from_le_bytes([o[0], o[1]]);
+            if o[2] == operacion_puerto::ESCRIBIR {
+                // SEGURIDAD: quien llama tiene el recurso de los puertos.
+                unsafe { salida_puerto_8(puerto, o[3]) };
+            } else {
+                // SEGURIDAD: igual.
+                o[3] = unsafe { entrada_puerto_8(puerto) };
+            }
+        }
+    })
+    .map_err(Error::from)?;
+    if hecho.is_none() {
+        return Err(Error::Ocupado);
+    }
+    usuario::escribir_bytes(operaciones, &lista)?;
+    Ok(Salida::NADA)
 }
 
 /// `EquipoSmbios(recurso, *buf, largo) -> bytes`.

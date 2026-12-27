@@ -2,12 +2,14 @@
 //! enciende, la apaga y fija sus relojes.
 //!
 //! El PSP lee el firmware por su dirección física: no pasa por la IOMMU de la
-//! NPU.
+//! NPU, así que el núcleo la dice aunque la IOMMU esté traduciendo.
 
 use alloc::format;
 
 use controlador::pci::dma::{Coherente, Dma};
+use biblioteca as nv;
 use controlador::{Causa, Fallo, espera};
+use nv::Aparato;
 
 use crate::barras::Barras;
 use crate::chips::{Chip, RegistrosPsp, RegistrosSmu};
@@ -22,26 +24,26 @@ const PLAZO: u64 = 1_000_000;
 
 /// El firmware en memoria baja para el PSP, alineado a 64 KiB.
 pub struct Imagen {
-    mem: Coherente,
-    en: usize,
+    /// Se conserva mientras el PSP pueda leerla.
+    _mem: Coherente,
     largo: usize,
+    fisica: u64,
 }
 
 impl Imagen {
-    pub fn nueva(dma: &Dma, firmware: &[u8]) -> Result<Imagen, Fallo> {
+    pub fn nueva(aparato: &Aparato, dma: &Dma, firmware: &[u8]) -> Result<Imagen, Fallo> {
         if firmware.is_empty() || firmware.len() > 64 << 20 {
             return Err(Fallo::protocolo(format!("un firmware de {} bytes", firmware.len())));
         }
         let largo = firmware.len().next_multiple_of(ALINEACION);
         let mem = dma.coherente(largo + ALINEACION)?;
-        let en = (mem.bus().next_multiple_of(ALINEACION as u64) - mem.bus()) as usize;
+        // La alineación que pide el PSP es la de la dirección física.
+        let base = mem.fisica_en(aparato, 0, largo + ALINEACION)?;
+        let fisica = base.next_multiple_of(ALINEACION as u64);
+        let en = (fisica - base) as usize;
         mem.copiar_a(en, firmware);
         mem.vaciar_cache(en, largo);
-        Ok(Imagen { mem, en, largo })
-    }
-
-    fn bus(&self) -> u64 {
-        self.mem.bus_en(self.en)
+        Ok(Imagen { _mem: mem, largo, fisica })
     }
 }
 
@@ -68,14 +70,9 @@ fn pedir(b: &Barras, r: &RegistrosPsp, orden: u32, argumentos: [u32; 3]) -> Resu
 
 /// Valida la imagen y arranca el procesador de la NPU con ella.
 pub fn arrancar(b: &Barras, chip: &Chip, imagen: &Imagen) -> Result<(), Fallo> {
-    let bus = imagen.bus();
-    pedir(b, &chip.psp, VALIDAR, [bus as u32, (bus >> 32) as u32, imagen.largo as u32]).map_err(|f| {
-        // Con la IOMMU puesta, `bus` no es la dirección física que el PSP lee.
-        f.en(&format!(
-            "validar el firmware en {:#x} (el PSP lee direcciones físicas: con la IOMMU traduciendo no lo encuentra)",
-            bus
-        ))
-    })?;
+    let en = imagen.fisica;
+    pedir(b, &chip.psp, VALIDAR, [en as u32, (en >> 32) as u32, imagen.largo as u32])
+        .map_err(|f| f.en(&format!("validar el firmware en la dirección física {:#x}", en)))?;
     pedir(b, &chip.psp, ARRANCAR, [COPIAR_AL_ARRANCAR, 0, 0]).map_err(|f| f.en("arrancar el firmware"))
 }
 

@@ -229,7 +229,7 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPlataforma>, Fallo> 
                 continue;
             }
         };
-        npu.imagen = Some(psp::Imagen::nueva(&npu.dma, &bytes)?);
+        npu.imagen = Some(psp::Imagen::nueva(&npu.aparato, &npu.dma, &bytes)?);
         npu.archivo = archivo;
         match npu.encender() {
             Ok(()) => return Ok(Box::new(npu)),
