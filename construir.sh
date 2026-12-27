@@ -98,7 +98,7 @@ RUSTFLAGS="$banderas_comunes -C code-model=kernel -Z stack-protector=strong --cf
 
 echo "== programas"
 RUSTFLAGS="$banderas_comunes" \
-    cargo build --keep-going --profile "$perfil" -p inicio -p politica-energia -p administrador -p disco -p hibernar -p sonido -p bluetooth -p red -p wifi -p impresion -p archivos -p usuarios -p usb -p entrada -p anfitrion -p buses -p catalogo -p depuracion-red -p capas -p respaldo -p hora -p video -p configuracion -p ancla -p sistema -p interprete -p instalador -p escritorio -p aplicaciones -p linux -p distribuciones -p cargador-dinamico --target x86_64-unknown-none \
+    cargo build --keep-going --profile "$perfil" -p inicio -p politica-energia -p administrador -p disco -p hibernar -p sonido -p bluetooth -p red -p wifi -p impresion -p archivos -p usuarios -p usb -p entrada -p anfitrion -p buses -p camara -p catalogo -p depuracion-red -p capas -p respaldo -p hora -p video -p configuracion -p ancla -p sistema -p interprete -p instalador -p escritorio -p aplicaciones -p linux -p distribuciones -p cargador-dinamico --target x86_64-unknown-none \
     --target-dir target/usuario
 
 usuario="target/usuario/x86_64-unknown-none/$perfil"
@@ -463,7 +463,7 @@ for f in ext4 ext3 ext4j ext4l ext4f ext4x diario; do
 done
 poner "$btrfs_dir/btrfs.img" /NUVAROK/PRUEBAS/BTRFS.IMG
 for p in politica-energia administrador disco hibernar sonido bluetooth red wifi impresion archivos usuarios usb entrada anfitrion \
-    buses catalogo depuracion-red capas respaldo configuracion ancla sistema interprete instalador \
+    buses camara catalogo depuracion-red capas respaldo configuracion ancla sistema interprete instalador \
     escritorio aplicaciones linux distribuciones hora video; do
     poner "$usuario/$p" "/NUVAROK/PROGRAMAS/${p^^}.ELF"
 done
