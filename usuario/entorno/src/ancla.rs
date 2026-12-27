@@ -208,8 +208,10 @@ impl Disco {
 /// Qué es una `Unidad`.
 pub mod clase_unidad {
     pub const OPTICA: u32 = 1;
-    /// Una cinta, un cambiador u otra que solo entiende órdenes propias.
-    pub const OTRA: u32 = 2;
+    pub const CINTA: u32 = 2;
+    /// El brazo de una biblioteca o un cargador de cintas o discos.
+    pub const CAMBIADOR: u32 = 3;
+    pub const OTRA: u32 = 4;
 }
 
 /// Una unidad de discos ópticos, de cinta o un cambiador.

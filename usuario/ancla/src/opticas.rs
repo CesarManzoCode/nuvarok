@@ -14,7 +14,7 @@ use archivos::{Cliente as Archivos, OpcionesMontar};
 use biblioteca::interfaz::{PLAZO_INFINITO, senales};
 use biblioteca::{Canal, Error, eprintln, hilo};
 use comun::archivos::Credencial;
-use disco::{InfoDisco, tipo_disco};
+use disco::{InfoDisco, TipoUnidad, tipo_disco};
 use entorno::ancla::{Unidad, clase_unidad};
 use entorno::llamar::{Fallo, R};
 
@@ -24,6 +24,8 @@ use crate::llave::de_archivos;
 const RAIZ: &str = "/discos";
 const PILA: usize = 128 * 1024;
 const LARGO_NOMBRE: usize = 64;
+/// El tipo de aparato SCSI de un cambiador.
+const CAMBIADOR: u8 = 0x08;
 
 fn sin_servicio() -> Fallo {
     Fallo::nuevo(Error::NoEncontrado, "no hay conexión con el servicio de discos")
@@ -46,7 +48,11 @@ pub fn unidades(internos: Option<&disco::Cliente>, archivos: &Archivos) -> R<Vec
     for d in c.listar().map_err(|e| de_disco(e, "listar las unidades"))? {
         let clase = match d.tipo {
             tipo_disco::ATAPI => clase_unidad::OPTICA,
-            tipo_disco::OTRO => clase_unidad::OTRA,
+            tipo_disco::OTRO => match c.detalle(d.indice).map(|i| i.tipo) {
+                Ok(TipoUnidad::Cinta) => clase_unidad::CINTA,
+                Ok(TipoUnidad::Otra(CAMBIADOR)) => clase_unidad::CAMBIADOR,
+                _ => clase_unidad::OTRA,
+            },
             _ => continue,
         };
         lista.push(Unidad {

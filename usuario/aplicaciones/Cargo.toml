@@ -22,3 +22,4 @@ entorno = { path = "../entorno" }
 dibujo = { path = "../dibujo" }
 archivos = { path = "../archivos" }
 wifi = { path = "../wifi" }
+disco = { path = "../disco" }

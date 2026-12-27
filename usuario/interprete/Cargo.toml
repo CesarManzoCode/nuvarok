@@ -24,6 +24,10 @@ archivos = { path = "../archivos" }
 usuarios = { path = "../usuarios" }
 wifi = { path = "../wifi" }
 disco = { path = "../disco" }
+optica = { path = "../optica" }
+cinta = { path = "../cinta" }
+scsi = { path = "../controladores-comun/scsi" }
+controlador = { path = "../controlador" }
 ext4 = { path = "../ext4" }
 fat = { path = "../fat" }
 ntfs = { path = "../ntfs" }
