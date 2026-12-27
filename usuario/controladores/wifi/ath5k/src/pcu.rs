@@ -159,19 +159,19 @@ impl Chip {
         self.r.leer(reg)
     }
 
-    /// Escribe el filtro. `errores_fisicos` pide las señales que no se
-    /// decodifican y `radar` los pulsos.
-    pub fn escribir_filtro(&mut self, mut bits: u32, radar: bool) {
+    /// Escribe el filtro. `errores` pide las detecciones falsas y `radar` los
+    /// pulsos.
+    pub fn escribir_filtro(&mut self, mut bits: u32, errores: bool, radar: bool) {
         let mut fisicos = 0;
         if radar {
             match self.ver {
-                Gen::Ar5212 => {
-                    fisicos = r::PHY_ERR_FIL_RADAR;
-                    bits |= r::RX_FILTER_RADARERR_5212;
-                }
+                Gen::Ar5212 => fisicos |= r::PHY_ERR_FIL_RADAR,
                 Gen::Ar5211 => bits |= r::RX_FILTER_RADARERR_5211,
                 Gen::Ar5210 => bits |= r::RX_FILTER_PROM,
             }
+        }
+        if errores && self.ver == Gen::Ar5212 {
+            fisicos |= r::PHY_ERR_FIL_OFDM | r::PHY_ERR_FIL_CCK;
         }
         if fisicos != 0 {
             self.r.poner(r::RXCFG, r::RXCFG_ZLFDMA);
@@ -179,7 +179,7 @@ impl Chip {
             self.r.quitar(r::RXCFG, r::RXCFG_ZLFDMA);
         }
         let reg = self.por_gen(r::RX_FILTER_5210, r::RX_FILTER_5211);
-        self.r.escribir(reg, bits & if self.ver == Gen::Ar5212 { 0x3ff } else { 0xff });
+        self.r.escribir(reg, bits & 0xff);
         if self.ver == Gen::Ar5212 {
             self.r.escribir(r::PHY_ERR_FIL, fisicos);
         }
