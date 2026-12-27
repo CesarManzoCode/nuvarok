@@ -390,7 +390,7 @@ impl Servicio {
         // El mismo mensaje si la cuenta no existe o no la activó.
         if guardadas.is_empty() {
             let que = if abrir { "entrada con huella" } else { "super sudo con huella" };
-            return Err(mal(format!("no hay {} para «{}»", que, nombre)));
+            return Err(fallo(ErrorUsuarios::NoExiste, format!("no hay {} para «{}»", que, nombre)).into());
         }
         self.lector_libre()?;
         let lectora = self.lectora()?;

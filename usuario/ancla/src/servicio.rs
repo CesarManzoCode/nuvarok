@@ -1,5 +1,7 @@
 //! El servicio: quién pide, qué protege cada orden y cómo se atiende.
 
+mod huella;
+
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
@@ -65,6 +67,8 @@ struct Ancla {
     primera: Option<u64>,
     /// La llave guardada ya leída (`ESTADO` se pide seguido).
     llave_vista: Option<llave::Marca>,
+    /// El dedo que se está comprobando para levantar.
+    huella: Option<huella::Pedida>,
 }
 
 /// Qué protege cada una y qué se puede romper con ella.
@@ -390,6 +394,7 @@ impl Ancla {
             return Err(self.negar(conexion, f));
         }
         llave::guardar(&self.archivos, clave)?;
+        self.huella_olvidar_todas();
         self.anotar(conexion, "definió el super sudo");
         Ok(Contestacion::default())
     }
@@ -539,10 +544,16 @@ impl Ancla {
                 llave::validar(nueva)?;
                 self.comprobar_llave(conexion, vieja)?;
                 llave::guardar(&self.archivos, nueva)?;
+                // Lo que se permitió con la llave vieja no vale con la nueva.
+                self.huella_olvidar_todas();
                 self.anotar(conexion, "cambió el super sudo");
             }
             orden::LEVANTAR => return self.levantar(conexion, l, 60),
             orden::LEVANTAR_SEGUNDOS => return self.levantar(conexion, l, 1),
+            orden::HUELLA_SUPER_SUDO => return self.huella_marcar(conexion, l),
+            orden::HUELLA_LEVANTAR => return self.huella_levantar(conexion, l),
+            orden::HUELLA_ESTADO => return self.huella_estado(conexion),
+            orden::HUELLA_CANCELAR => self.huella_cancelar(conexion),
             orden::SUDO => return self.sudo(conexion, l.trozo()?),
             orden::DISTRIBUCION => return self.distribucion(conexion, &l.texto()?),
             orden::BAJAR => {
@@ -687,6 +698,7 @@ impl Atender for Ancla {
 
     fn cerrada(&mut self, _s: &mut Servidor, conexion: u64) {
         self.discos.cerrada(conexion);
+        self.huella_cancelar(conexion);
         if let Some(claves) = self.con_sudo.remove(&conexion) {
             let persona = self.persona(conexion);
             self.revocar(claves, &persona);
@@ -777,6 +789,7 @@ pub fn servir(e: Entregas) -> i64 {
         registro: Registro::default(),
         primera: None,
         llave_vista: None,
+        huella: None,
     };
     opticas::vigilar(ancla.discos.internos(), &ancla.archivos);
     let codigo = servidor.atender(e.canal, &mut ancla);
