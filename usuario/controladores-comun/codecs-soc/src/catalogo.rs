@@ -10,6 +10,7 @@ use crate::dialog;
 use crate::everest;
 use crate::maxim::{Max98373, Max98390};
 use crate::nuvoton;
+use crate::realtek_amp as amp;
 use crate::realtek_sdca as sdca;
 use crate::realtek_sdw as hda;
 use crate::sin_placa::SinPlaca;
@@ -46,6 +47,8 @@ pub(crate) fn por_acpi(id: &str, _spi: bool, _direccion: u16) -> Option<Reconoci
         "MX98390" => chip(Forma::de(2, 1), Max98390::nuevo()),
         "TXNW2563" => chip(TI, Tas::nuevo(false)),
         "TXNW2781" | "TIAS2781" => chip(TI, Tas::nuevo(true)),
+        "10EC1011" => tabla(Forma::de(2, 2), &amp::RT1011),
+        "10EC1015" => tabla(Forma::de(2, 2), &amp::RT1015),
         "CSC355C" => chip(CIRRUS, Cs35l56::nuevo(false)),
         "CSC356C" => chip(CIRRUS, Cs35l56::nuevo(true)),
         "CSC3541" | "CLSA3541" => cs35l41(),
