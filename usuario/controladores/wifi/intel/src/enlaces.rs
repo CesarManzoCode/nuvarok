@@ -216,6 +216,7 @@ impl Chip {
             tim: Vec::new(),
             integridad: None,
             claves: Vec::new(),
+            llaves: Vec::new(),
             senal: 0,
         });
         Ok(self.interfaces[i].enlaces.len() - 1)
@@ -291,8 +292,11 @@ impl Chip {
         if self.interfaces[i].enlaces[e].activo {
             return Ok(());
         }
-        if self.interfaces[i].i.modo == Modo::PuntoAcceso {
+        let punto = self.interfaces[i].i.modo == Modo::PuntoAcceso;
+        if punto {
             self.mandar_mac(i, CAMBIAR)?;
+            // Al punto se le dice antes de encenderlo y a la estación, después.
+            self.limitar_6ghz(i, e)?;
         }
         self.mandar_enlace(i, e, CAMBIAR, parte::TASAS)?;
         self.interfaces[i].enlaces[e].activo = true;
@@ -300,7 +304,9 @@ impl Chip {
             self.interfaces[i].enlaces[e].activo = false;
             return Err(f);
         }
-        self.limitar_6ghz(i, e)?;
+        if !punto {
+            self.limitar_6ghz(i, e)?;
+        }
         self.energia_mac(i)?;
         if self.interfaces[i].i.modo == Modo::Monitor {
             self.poner_monitor(i, e)?;
@@ -316,7 +322,7 @@ impl Chip {
         self.interfaces[i].enlaces[e].activo = false;
         self.mandar_enlace(i, e, CAMBIAR, parte::ACTIVO)?;
         if let Some(m) = self.interfaces[i].enlaces[e].monitor.take() {
-            self.sacar_interna(m, i, e)?;
+            self.sacar_monitor(m)?;
         }
         self.energia_mac(i)
     }
@@ -596,14 +602,21 @@ impl Chip {
         if quedan.is_empty() {
             return Err(Fallo::nuevo(Causa::Argumento, format!("ninguno de los enlaces {:#x} tiene canal", cuales)));
         }
-        for e in quedan.iter().copied() {
-            self.activar(i, e)?;
-        }
+        // El firmware pide la estación puesta en el enlace antes de encenderlo, y no
+        // quiere más de dos encendidos ni un momento.
+        let mut todos: Vec<usize> = (0..n).filter(|e| self.interfaces[i].enlaces[*e].activo).collect();
+        todos.extend(quedan.iter().copied().filter(|e| !self.interfaces[i].enlaces[*e].activo));
+        self.repartir_estaciones(i, &todos)?;
         self.repartir_estaciones(i, &quedan)?;
         for e in 0..n {
             if !quedan.contains(&e) {
+                self.quitar_claves_grupo(i, e)?;
                 self.desactivar(i, e)?;
             }
+        }
+        for e in quedan {
+            self.activar(i, e)?;
+            self.poner_claves_grupo(i, e)?;
         }
         self.mandar_mac(i, CAMBIAR)
     }
@@ -635,11 +648,12 @@ impl Chip {
             return Err(Fallo::no_soportado("reservar el canal si no es para conectarse"));
         }
         if !self.interfaces[i].enlaces[e].activo {
-            // Había quedado encendido otro: se empieza por el que dice el servicio.
-            for o in 0..self.interfaces[i].enlaces.len() {
-                self.desactivar(i, o)?;
+            if self.interfaces[i].i.multienlace {
+                // Había quedado encendido otro: se empieza por el que dice el servicio.
+                self.elegir_enlaces(interfaz, 1u16.checked_shl(u32::from(enlace)).unwrap_or(0))?;
+            } else {
+                self.activar(i, e)?;
             }
-            self.activar(i, e)?;
         }
         let tu = (u32::from(ms) * 1000).div_ceil(1024);
         if self.nuevo() || self.u.capa(54) {

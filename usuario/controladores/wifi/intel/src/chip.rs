@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 use biblioteca::tiempo::monotonico;
 use controlador::fallo::Causa;
 use controlador::familias::wifi::{
-    Ahorro, Baliza, Canal, Capacidades, Contadores, Enlace, Enviada, EstadoEstacion, Estacion, Evento, Filtro, Interfaz, MedidasEstacion, Modo, Novedades,
+    Ahorro, Baliza, Canal, Capacidades, Cifrado, Clave, Contadores, Enlace, Enviada, EstadoEstacion, Estacion, Evento, Filtro, Interfaz, MedidasEstacion, Modo, Novedades,
     Ocupacion, Region,
 };
 use controlador::{Diario, Fallo, Firmware};
@@ -80,6 +80,9 @@ pub struct EnlacePuesto {
     pub integridad: Option<u8>,
     /// Las claves de grupo puestas: índice, estaciones y banderas.
     pub claves: Vec<(u8, u32, u32)>,
+    /// Las de grupo que dio el servicio, para ponerlas cuando el enlace se
+    /// encienda o el punto empiece.
+    pub llaves: Vec<Clave>,
     /// La energía con que llegó la última baliza.
     pub senal: i8,
 }
@@ -116,8 +119,9 @@ pub struct Esta {
     pub dormida: bool,
     pub m: MedidasEstacion,
     pub ultima: i64,
-    /// Las claves puestas: índice, banderas.
+    /// Las claves puestas (índice y banderas) y la que se usa para enviar.
     pub claves: Vec<(u8, u32)>,
+    pub envia_con: Option<Cifrado>,
     /// La tabla de tasas, donde no las lleva el firmware.
     pub escala: Option<Escala>,
     /// Los TID que ya agregan al enviar y la ventana (solo en el trato viejo).
