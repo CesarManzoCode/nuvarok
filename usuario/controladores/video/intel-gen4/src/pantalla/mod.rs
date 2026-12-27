@@ -12,6 +12,7 @@ pub mod pch;
 pub mod planos;
 pub mod pll;
 pub mod sdvo;
+mod superpuesto;
 pub mod tiempos;
 
 use alloc::boxed::Box;
@@ -20,8 +21,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use controlador::familias::video::tipos::{
-    CambioPantalla, ClasePlano, Encendida, EstadoConector, EstadoPlano, Formato, FormatoPixel, FormaCursor, Gama, Giro, Modo,
-    Senal, Superficie, TipoSenal,
+    CambioPantalla, ClasePlano, Encendida, EnPantalla, EstadoConector, EstadoPlano, Formato, FormatoPixel, FormaCursor, Gama,
+    Giro, MezclaPlano, Modo, Senal, Superficie, TipoSenal,
 };
 use controlador::{Causa, Fallo};
 use intel_pantalla::vbt::Vbt;
@@ -36,6 +37,7 @@ use crate::mmio::Mmio;
 use conectores::{Cables, Clase, Salida};
 use modeset::{Encendido, Mando};
 use mst::{Mst, Rama};
+use superpuesto::Superpuesto;
 use panel::PanelFijo;
 
 /// Lo que muestra el plano principal.
@@ -68,6 +70,7 @@ struct Puesta {
     imagen: Option<Imagen>,
     cursor: Option<Puntero>,
     posicion: (i32, i32),
+    encima: Option<Superpuesto>,
 }
 
 struct Conector {
@@ -154,6 +157,7 @@ impl Pantalla {
                 imagen: None,
                 cursor: None,
                 posicion: (0, 0),
+                encima: None,
             });
             let mut nativo = None;
             let mut panel = None;
@@ -497,6 +501,31 @@ impl Pantalla {
         Ok(self.puestas[i].as_ref().map_or(pantalla, |p| p.fuente))
     }
 
+    /// El plano superpuesto que pide un cambio.
+    fn superpuesto(&self, bufers: &Bufers, e: &EstadoPlano, pantalla: (u32, u32)) -> Result<Superpuesto, Fallo> {
+        let (forma, direccion, paso) = bufers.forma(e.bufer)?;
+        if e.giro != Giro::Ninguno || e.alfa != 255 || (forma.formato == Formato::Argb8888 && e.mezcla != MezclaPlano::Ignorar) {
+            return Err(Fallo::no_soportado("girar o mezclar el plano superpuesto"));
+        }
+        let (origen, fuente) = match e.origen {
+            Some(z) => ((z.x, z.y), (z.ancho, z.alto)),
+            None => ((0, 0), (forma.ancho, forma.alto)),
+        };
+        let cabe = origen.0.checked_add(fuente.0).is_some_and(|x| x <= forma.ancho)
+            && origen.1.checked_add(fuente.1).is_some_and(|y| y <= forma.alto);
+        if !cabe {
+            return Err(invalido(format!("el origen {:?} {:?} se sale de la imagen {}×{}", origen, fuente, forma.ancho, forma.alto)));
+        }
+        let destino = e.destino.unwrap_or(EnPantalla { x: 0, y: 0, ancho: pantalla.0, alto: pantalla.1 });
+        let s = Superpuesto { bufer: e.bufer, direccion, paso, formato: forma.formato, origen, fuente, destino };
+        superpuesto::comprobar(&self.chip, &s)?;
+        Ok(s)
+    }
+
+    pub fn superpuestos(&self) -> u32 {
+        u32::from(superpuesto::hay(&self.chip))
+    }
+
     pub fn comprobar(&self, regs: &Mmio, bufers: &Bufers, cambios: &[CambioPantalla]) -> Result<(), Fallo> {
         let mut encendidas: Vec<bool> = self.puestas.iter().map(Option::is_some).collect();
         for c in cambios {
@@ -544,10 +573,15 @@ impl Pantalla {
                 None => {}
             }
             let primario = c.planos.iter().any(|p| p.plano == ClasePlano::Primario && p.estado.is_some());
-            if c.planos.iter().any(|p| p.plano != ClasePlano::Primario && p.estado.is_some()) {
-                return Err(Fallo::no_soportado("los planos superpuestos"));
+            if c.planos.iter().any(|p| !matches!(p.plano, ClasePlano::Primario | ClasePlano::Superpuesto(0)) && p.estado.is_some()) {
+                return Err(Fallo::no_soportado("más de un plano superpuesto"));
             }
             if let Some(pantalla) = pantalla {
+                for p in c.planos.iter().filter(|p| p.plano == ClasePlano::Superpuesto(0)) {
+                    if let Some(e) = &p.estado {
+                        self.superpuesto(bufers, e, pantalla)?;
+                    }
+                }
                 if primario {
                     self.fuente_pedida(bufers, c, i, pantalla)?;
                 }
@@ -653,7 +687,7 @@ impl Pantalla {
             match mando.encender(&e, par, codificador.as_mut()) {
                 Ok(()) => {
                     self.puestas[i] =
-                        Some(Puesta { tuberia: t, trans, modo, fuente, imagen: None, cursor: None, posicion: (0, 0) });
+                        Some(Puesta { tuberia: t, trans, modo, fuente, imagen: None, cursor: None, posicion: (0, 0), encima: None });
                     return Ok(());
                 }
                 Err(f) => {
@@ -676,6 +710,10 @@ impl Pantalla {
         let p = self.puesta(i)?;
         if let Some(m) = &p.imagen {
             planos::mostrar(&self.chip, regs, p.tuberia, m.direccion, m.paso, m.formato, m.origen, p.fuente)?;
+        }
+        match &p.encima {
+            Some(s) => superpuesto::mostrar(&self.chip, regs, p.tuberia, s, (p.modo.ancho, p.modo.alto))?,
+            None => superpuesto::apagar(&self.chip, regs, p.tuberia),
         }
         match &p.cursor {
             Some(c) => planos::poner_cursor(
@@ -724,6 +762,7 @@ impl Pantalla {
                         p.imagen = a.imagen.filter(|m| m.tam.0 >= m.origen.0 + fuente.0 && m.tam.1 >= m.origen.1 + fuente.1);
                         p.cursor = a.cursor;
                         p.posicion = a.posicion;
+                        p.encima = a.encima;
                     }
                 }
             }
@@ -758,6 +797,16 @@ impl Pantalla {
                         p.imagen = None;
                     }
                 }
+            }
+        }
+        for plano in c.planos.iter().filter(|p| p.plano == ClasePlano::Superpuesto(0)) {
+            let modo = self.puesta(i)?.modo;
+            let nuevo = match &plano.estado {
+                Some(e) => Some(self.superpuesto(bufers, e, (modo.ancho, modo.alto))?),
+                None => None,
+            };
+            if let Some(p) = self.puestas[i].as_mut() {
+                p.encima = nuevo;
             }
         }
         if let Some(cursor) = &c.cursor {
@@ -803,6 +852,7 @@ impl Pantalla {
             p.imagen = a.imagen;
             p.cursor = a.cursor;
             p.posicion = a.posicion;
+            p.encima = a.encima;
         }
         if a.imagen.is_none()
             && let Some(o) = self.originales.iter().find(|o| o.conector == i)
@@ -818,6 +868,7 @@ impl Pantalla {
         for p in self.puestas.iter_mut().flatten() {
             p.imagen = p.imagen.filter(|m| m.bufer != bufer);
             p.cursor = p.cursor.filter(|c| c.bufer != bufer);
+            p.encima = p.encima.filter(|s| s.bufer != bufer);
         }
     }
 
@@ -934,6 +985,7 @@ impl Pantalla {
             let original = self.originales.iter().any(|o| o.conector == i);
             if let Some(p) = &self.puestas[i] {
                 planos::quitar_cursor(&self.chip, regs, p.tuberia);
+                superpuesto::apagar(&self.chip, regs, p.tuberia);
                 let _ = planos::gama(&self.chip, regs, p.tuberia, None);
             }
             if (!original || self.cambiados[i])
@@ -955,6 +1007,7 @@ impl Pantalla {
             if let Some(actual) = self.puestas[i].as_mut() {
                 actual.imagen = None;
                 actual.cursor = None;
+                actual.encima = None;
                 planos::reponer_ajuste(&self.chip, regs, actual.tuberia, &o.ajuste);
                 tiempos::fijar_fuente(regs, &self.chip, actual.tuberia, p.fuente.0, p.fuente.1);
                 planos::reponer(&self.chip, regs, actual.tuberia, &o.plano);
@@ -994,6 +1047,7 @@ impl Pantalla {
                 p.imagen = a.imagen;
                 p.cursor = a.cursor;
                 p.posicion = a.posicion;
+                p.encima = a.encima;
             }
             if let Err(f) = self.mostrar(regs, i) {
                 fallos.push(f);

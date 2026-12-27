@@ -13,7 +13,7 @@ use crate::pantalla::dp::{DdiDp, PuertoDp, preparar_ddi};
 use crate::pantalla::panel::PanelFijo;
 use crate::pantalla::pll::Dpll;
 use crate::pantalla::sdvo::{self, Sdvo};
-use crate::pantalla::{pch, planos, tiempos};
+use crate::pantalla::{pch, planos, superpuesto, tiempos};
 
 /// El transcodificador del eDP de Haswell y Broadwell.
 pub const TRANSCODIFICADOR_EDP: usize = 3;
@@ -633,6 +633,7 @@ impl Mando<'_> {
         }
         planos::apagar(chip, regs, t);
         planos::quitar_cursor(chip, regs, t);
+        superpuesto::apagar(chip, regs, t);
         let reg = conf(chip, trans);
         regs.cambiar(reg, tiempos::PIPECONF_ENCENDER, 0);
         let parada = esperar_tuberia(regs, reg, false);

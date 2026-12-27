@@ -318,7 +318,7 @@ impl ControladorVideo for Intel {
         let lado = planos::lado_cursor(&self.chip);
         let mut c = Capacidades {
             pantallas: self.pantalla.salidas_maximas(),
-            superpuestos: 0,
+            superpuestos: self.pantalla.superpuestos(),
             cursor: Some((lado, lado)),
             lado_maximo: LADO_MAXIMO,
             formatos: FORMATOS.to_vec(),

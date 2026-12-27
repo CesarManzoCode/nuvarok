@@ -19,7 +19,7 @@ use pantalla::enlace::{self, Capacidades, Enlace};
 use pantalla::mst::{self, Red};
 
 use super::dp::{DdiDp, preparar_ddi};
-use super::{Conector, Pantalla, Puesta, modeset, planos, tiempos};
+use super::{Conector, Pantalla, Puesta, modeset, planos, superpuesto, tiempos};
 use crate::chip::Plataforma;
 use crate::mmio::Mmio;
 
@@ -353,7 +353,7 @@ impl Pantalla {
             regs.escribir(reg, valor | tiempos::PIPECONF_ENCENDER);
             regs.esperar("que arranque la tubería", reg, tiempos::PIPECONF_ENCENDIDA, tiempos::PIPECONF_ENCENDIDA, 100_000)
         })();
-        self.puestas[i] = Some(Puesta { tuberia: t, trans: t, modo, fuente, imagen: None, cursor: None, posicion: (0, 0) });
+        self.puestas[i] = Some(Puesta { tuberia: t, trans: t, modo, fuente, imagen: None, cursor: None, posicion: (0, 0), encima: None });
         if let Err(f) = r {
             let mut texto = format!("no se pudo encender {}×{} por MST: {}", modo.ancho, modo.alto, f.texto);
             if let Err(a) = self.apagar(regs, i) {
@@ -377,6 +377,7 @@ impl Pantalla {
 
         planos::apagar(&chip, regs, t);
         planos::quitar_cursor(&chip, regs, t);
+        superpuesto::apagar(&chip, regs, t);
         let reg = modeset::conf(&chip, t);
         regs.cambiar(reg, tiempos::PIPECONF_ENCENDER, 0);
         let parada = regs.esperar("que se detenga la tubería", reg, tiempos::PIPECONF_ENCENDIDA, 0, 100_000);
