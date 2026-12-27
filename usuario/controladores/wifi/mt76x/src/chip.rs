@@ -1,17 +1,18 @@
 //! El estado del controlador: arranque, firmware, búsqueda (hecha por el
 //! equipo), recepción, estados de envío y lo periódico.
 
-use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use controlador::familias::wifi::{
-    Baliza, Banda, Buscar, Canal, Capacidades, CapacidadesBanda, Cifrado, Combinacion, Contadores, Enlace, Enviada, Estacion, Evento, Mac, Modo,
+    Baliza, Banda, Canal, Capacidades, CapacidadesBanda, Cifrado, Combinacion, Contadores, Enlace, Enviada, Estacion, Evento, Mac, Modo,
     Novedades, Region, Reparto, limite, recibida, sabe,
 };
 use controlador::{Avisos, Diario, Fallo, Firmware};
+use mediatek_wifi::recorrido::Recorrido;
 use mediatek_wifi::registros::{Bus, esperar, hubo};
+use mediatek_wifi::tablas::direccion;
 use mediatek_wifi::trama::Cabecera;
 use mediatek_wifi::{aire, trama};
 
@@ -61,15 +62,6 @@ pub struct Par {
     pub secuencia: [u16; 8],
     /// Ventana de agregación por TID (0: sin agregar).
     pub ventanas: [u8; 8],
-}
-
-/// Una búsqueda recorriendo canales.
-pub struct Recorrido {
-    pub que: Buscar,
-    pub canales: VecDeque<(u16, bool)>,
-    /// El número de secuencia de las sondas.
-    pub secuencia: u16,
-    pub plazo: i64,
 }
 
 pub struct Chip<M: Medio> {
@@ -267,13 +259,7 @@ impl<M: Medio + LeerEeprom> Chip<M> {
 
     /// La dirección propia del chip y el modo de varios BSS.
     pub fn poner_direccion(&mut self, mac: Mac) {
-        let bajo = u32::from_le_bytes([mac[0], mac[1], mac[2], mac[3]]);
-        let alto = u32::from(u16::from_le_bytes([mac[4], mac[5]]));
-        self.m.escribir(r::MAC_ADDR_DW0, bajo);
-        self.m.escribir(r::MAC_ADDR_DW1, alto | 0xff << 16);
-        self.m.escribir(r::MAC_BSSID_DW0, bajo);
-        // 8 puntos de acceso y 8 estaciones; 7 balizas más.
-        self.m.escribir(r::MAC_BSSID_DW1, alto | 3 << 16 | 7 << 18 | 1 << 21);
+        direccion(&mut self.m, &mac);
     }
 
     /// Carga el firmware y deja la radio configurada y apagada.
@@ -420,40 +406,6 @@ impl<M: Medio + LeerEeprom> Chip<M> {
 
     // --- Búsqueda -----------------------------------------------------------------
 
-    /// La petición de sonda de un canal, para la red pedida.
-    fn sonda(&self, que: &Buscar, nombre: &[u8], banda: Banda, secuencia: u16) -> Vec<u8> {
-        let mac = if que.mac == [0; 6] { self.mac } else { que.mac };
-        let destino = if que.bssid == [0; 6] { [0xff; 6] } else { que.bssid };
-        let mut t = Vec::with_capacity(128);
-        t.extend_from_slice(&[0x40, 0, 0, 0]);
-        t.extend_from_slice(&destino);
-        t.extend_from_slice(&mac);
-        t.extend_from_slice(&destino);
-        t.extend_from_slice(&(secuencia << 4).to_le_bytes());
-        let n = nombre.len().min(32);
-        t.extend_from_slice(&[0, n as u8]);
-        t.extend_from_slice(&nombre[..n]);
-        if banda == Banda::G2 {
-            t.extend_from_slice(&[1, 8, 0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24, 50, 4, 0x30, 0x48, 0x60, 0x6c]);
-        } else {
-            t.extend_from_slice(&[1, 8, 0x8c, 0x12, 0x98, 0x24, 0xb0, 0x48, 0x60, 0x6c]);
-        }
-        let b = self.banda(banda);
-        if let Some(ht) = b.ht {
-            t.extend_from_slice(&[45, 26]);
-            t.extend_from_slice(&ht);
-        }
-        if let Some(vht) = b.vht {
-            t.extend_from_slice(&[191, 12]);
-            t.extend_from_slice(&vht);
-        }
-        let i = Banda::TODAS.iter().position(|x| *x == banda).unwrap_or(0);
-        if let Some(extra) = que.extra.get(i) {
-            t.extend_from_slice(extra);
-        }
-        t
-    }
-
     /// El siguiente canal de la búsqueda, o su fin.
     pub fn seguir_recorrido(&mut self) {
         let Some(mut rec) = self.recorrido.take() else { return };
@@ -472,9 +424,9 @@ impl<M: Medio + LeerEeprom> Chip<M> {
         }
         let activa = sondable && !rec.que.nombres.is_empty() && !self.solo_escuchar(&canal);
         if activa {
+            let banda = self.banda(canal.banda);
             for nombre in rec.que.nombres.clone().iter().take(4) {
-                rec.secuencia = (rec.secuencia + 1) & 0xfff;
-                let t = self.sonda(&rec.que, nombre, canal.banda, rec.secuencia);
+                let t = rec.sonda(self.mac, nombre, &banda);
                 let tasa = controlador::familias::wifi::Tasa::Legado { x100k: if canal.banda == Banda::G2 { 10 } else { 60 }, preambulo_corto: false };
                 let e = mac::Envio {
                     fila: mac::SIN_FILA,

@@ -2,7 +2,7 @@
 //! MT76x2): estaciones, claves por estación y claves compartidas por BSS.
 //! Cada familia las tiene en otras direcciones; la forma es la misma.
 
-use controlador::familias::wifi::{Cifrado, Mac};
+use controlador::familias::wifi::{Cifrado, Edca, Mac};
 
 use crate::registros::Bus;
 
@@ -186,4 +186,53 @@ pub fn proteccion(bus: &mut dyn Bus, erp: bool, modo_ht: u16) {
     for (i, v) in [cck, ofdm].into_iter().chain(ht).enumerate() {
         bus.escribir(0x1364 + i as u32 * 4, v);
     }
+}
+
+/// La dirección propia del MAC y el modo de 8 puntos de acceso y 8 estaciones.
+pub fn direccion(bus: &mut dyn Bus, mac: &Mac) {
+    let bajo = u32::from_le_bytes([mac[0], mac[1], mac[2], mac[3]]);
+    let alto = u32::from(u16::from_le_bytes([mac[4], mac[5]]));
+    bus.escribir(0x1008, bajo);
+    bus.escribir(0x100c, alto | 0xff << 16);
+    bus.escribir(0x1010, bajo);
+    // Modo 3 de varios BSS, 8 balizas y la dirección «local» propia.
+    bus.escribir(0x1014, alto | 3 << 16 | 7 << 18 | 1 << 21);
+}
+
+/// El BSSID que atiende la interfaz de índice `n`.
+pub fn bssid(bus: &mut dyn Bus, n: u8, bssid: &Mac) {
+    let registro = 0x1090 + u32::from(n & 7) * 8;
+    bus.escribir(registro, u32::from_le_bytes([bssid[0], bssid[1], bssid[2], bssid[3]]));
+    bus.cambiar(registro + 4, 0xffff, u32::from(u16::from_le_bytes([bssid[4], bssid[5]])));
+}
+
+/// Los parámetros de acceso de la cola `q` del chip.
+pub fn edca(bus: &mut dyn Bus, q: u32, e: &Edca) {
+    // El chip quiere el exponente de la ventana (cw = 2^n - 1).
+    let exponente = |v: u16| (16 - v.leading_zeros()).min(15);
+    let (min, max) = (exponente(e.cw_min), exponente(e.cw_max));
+    let aifs = u32::from(e.aifsn.min(15));
+    let q = q & 3;
+    bus.escribir(0x1300 + q * 4, u32::from(e.txop.min(0xff)) | aifs << 8 | min << 12 | max << 16);
+    let mitad = (q & 1) * 16;
+    bus.cambiar(0x0220 + (q / 2) * 4, 0xffff << mitad, u32::from(e.txop) << mitad);
+    bus.cambiar(0x0214, 0xf << (q * 4), aifs << (q * 4));
+    bus.cambiar(0x0218, 0xf << (q * 4), min << (q * 4));
+    bus.cambiar(0x021c, 0xf << (q * 4), max << (q * 4));
+}
+
+/// El largo a partir del cual se pide RTS (`None`: nunca).
+pub fn umbral_rts(bus: &mut dyn Bus, rts: Option<u16>) {
+    bus.cambiar(0x1344, 0x00ff_ff00, u32::from(rts.unwrap_or(0xffff)) << 8);
+    let marca = if rts.is_some() { 1 << 16 | 1 << 26 } else { 0 };
+    // CCK y OFDM.
+    for registro in [0x1364, 0x1368] {
+        bus.cambiar(registro, 3 << 16 | 1 << 26, marca);
+    }
+}
+
+/// La ranura y el preámbulo de la red.
+pub fn ranura_y_preambulo(bus: &mut dyn Bus, ranura_corta: bool, preambulo_corto: bool) {
+    bus.cambiar(0x1104, 0xff, if ranura_corta { 9 } else { 20 });
+    bus.cambiar(0x1404, 1 << 4, u32::from(preambulo_corto) << 4);
 }

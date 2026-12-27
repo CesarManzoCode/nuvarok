@@ -6,16 +6,17 @@ use alloc::vec::Vec;
 
 use biblioteca::interfaz::Paquete;
 use controlador::familias::wifi::{
-    AccionBa, Baliza, Banda, Buscar, Canal, Capacidades, Cifrado, Clave, Contadores, ControladorWifi, Enlace, Envio, ErrorTx, Estacion,
+    AccionBa, Acceso, Baliza, Banda, Buscar, Canal, Capacidades, Cifrado, Clave, Contadores, ControladorWifi, Enlace, Envio, ErrorTx, Estacion,
     EstadoEstacion, Evento, Filtro, Formato, Interfaz, Mac, MedidasEstacion, Modo, Novedades, Region, TASAS_LEGADAS, Tasa, UsoClave, cambio,
 };
 use controlador::familias::{Comun, Reanudacion};
 use controlador::{Causa, Fallo};
+use mediatek_wifi::recorrido::{Recorrido, baliza_con_tim};
 use mediatek_wifi::registros::Bus;
-use mediatek_wifi::tablas::{MEDIATEK, proteccion};
+use mediatek_wifi::tablas::{MEDIATEK, bssid, edca, proteccion, ranura_y_preambulo, umbral_rts};
 use mediatek_wifi::{tasas, trama};
 
-use crate::chip::{Chip, ESTACIONES, FILTRO, Par, Recorrido, Vif, ahora};
+use crate::chip::{Chip, ESTACIONES, FILTRO, Par, Vif, ahora};
 use crate::eeprom::LeerEeprom;
 use crate::mac;
 use crate::medio::{INFO_80211, INFO_EDCA, INFO_SIN_IV, Medio, cola_de};
@@ -53,19 +54,8 @@ impl<M: Medio + LeerEeprom> Chip<M> {
     }
 
     fn poner_edca(&mut self, enlace: &Enlace) {
-        let logaritmo = |v: u16| u32::from(16 - v.leading_zeros() as u16).min(15);
-        for acceso in controlador::familias::wifi::Acceso::TODOS {
-            let e = enlace.edca[acceso as usize];
-            let q = cola_de(acceso) as u32;
-            let (min, max) = (logaritmo(e.cw_min), logaritmo(e.cw_max));
-            let txop = u32::from(e.txop.min(0xff));
-            let aifs = u32::from(e.aifsn.min(15));
-            self.m.escribir(r::EDCA_CFG_BASE + q * 4, txop | aifs << 8 | min << 12 | max << 16);
-            let registro = r::WMM_TXOP_BASE + (q / 2) * 4;
-            self.m.cambiar(registro, 0xffff << ((q & 1) * 16), u32::from(e.txop) << ((q & 1) * 16));
-            self.m.cambiar(r::WMM_AIFSN, 0xf << (q * 4), aifs << (q * 4));
-            self.m.cambiar(r::WMM_CWMIN, 0xf << (q * 4), min << (q * 4));
-            self.m.cambiar(r::WMM_CWMAX, 0xf << (q * 4), max << (q * 4));
+        for acceso in Acceso::TODOS {
+            edca(&mut self.m, cola_de(acceso) as u32, &enlace.edca[acceso as usize]);
         }
     }
 
@@ -122,13 +112,7 @@ impl<M: Medio + LeerEeprom> Chip<M> {
     fn mandar_baliza(&mut self, n: usize) -> Result<(), Fallo> {
         let Some(v) = self.vifs.get(n) else { return Ok(()) };
         let Some(b) = &v.baliza else { return Ok(()) };
-        let mut t = b.cabeza.clone();
-        let primero = v.tim.iter().position(|x| *x != 0).map(|p| p & !1).unwrap_or(0);
-        let ultimo = v.tim.iter().rposition(|x| *x != 0).unwrap_or(primero).max(primero);
-        let mapa = v.tim.get(primero..=ultimo).unwrap_or(&[0]);
-        t.extend_from_slice(&[5, (mapa.len() + 3) as u8, 0, b.dtim.max(1), primero as u8]);
-        t.extend_from_slice(mapa);
-        t.extend_from_slice(&b.cola);
+        let t = baliza_con_tim(b, &v.tim);
         let cinco = self.canal.is_some_and(|c| c.banda != Banda::G2);
         let baja = tasas::mas_baja(v.enlace.tasas_basicas, cinco);
         let tasa = Tasa::Legado { x100k: TASAS_LEGADAS.get(baja).copied().unwrap_or(10), preambulo_corto: false };
@@ -431,7 +415,7 @@ impl<M: Medio + LeerEeprom> ControladorWifi for Chip<M> {
         }
         self.vif(que.interfaz)?;
         self.permanencia = None;
-        self.recorrido = Some(Recorrido { que: que.clone(), canales: que.canales.iter().copied().collect(), secuencia: 0, plazo: 0 });
+        self.recorrido = Some(Recorrido::nuevo(que));
         self.seguir_recorrido();
         self.avisarse();
         Ok(())
@@ -450,19 +434,11 @@ impl<M: Medio + LeerEeprom> ControladorWifi for Chip<M> {
         self.listo()?;
         let n = self.vif(interfaz)?;
         self.vifs[n].enlace = enlace.clone();
-        let bss = u32::from(self.vifs[n].bss & 7);
         if cambios & cambio::BSSID != 0 {
-            let b = enlace.bssid;
-            self.m.escribir(r::MAC_APC_BSSID_BASE + bss * 8, u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
-            self.m.cambiar(r::MAC_APC_BSSID_BASE + bss * 8 + 4, 0xffff, u32::from(u16::from_le_bytes([b[4], b[5]])));
+            bssid(&mut self.m, self.vifs[n].bss, &enlace.bssid);
         }
         if cambios & (cambio::ERP | cambio::ASOCIADO) != 0 {
-            self.m.cambiar(r::BKOFF_SLOT_CFG, 0xff, if enlace.ranura_corta { 9 } else { 20 });
-            if enlace.preambulo_corto {
-                self.m.poner(r::AUTO_RSP_CFG, r::AUTO_RSP_PREAMB_SHORT);
-            } else {
-                self.m.quitar(r::AUTO_RSP_CFG, r::AUTO_RSP_PREAMB_SHORT);
-            }
+            ranura_y_preambulo(&mut self.m, enlace.ranura_corta, enlace.preambulo_corto);
         }
         if cambios & (cambio::ERP | cambio::HT | cambio::ASOCIADO) != 0 {
             proteccion(&mut self.m, enlace.proteger_erp, enlace.modo_ht);
@@ -602,12 +578,7 @@ impl<M: Medio + LeerEeprom> ControladorWifi for Chip<M> {
         if fragmentar.is_some() {
             return Err(Fallo::no_soportado("fragmentar en el chip"));
         }
-        let umbral = u32::from(rts.unwrap_or(0xffff));
-        self.m.cambiar(r::TX_RTS_CFG, 0x00ff_ff00, umbral << 8);
-        let marca = if rts.is_some() { 1 << 16 | 1 << 26 } else { 0 };
-        for registro in [r::CCK_PROT_CFG, r::OFDM_PROT_CFG] {
-            self.m.cambiar(registro, 3 << 16 | 1 << 26, marca);
-        }
+        umbral_rts(&mut self.m, rts);
         Ok(())
     }
 

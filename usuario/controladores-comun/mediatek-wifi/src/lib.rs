@@ -20,6 +20,7 @@ pub mod bytes;
 pub mod connac;
 pub mod mcu;
 pub mod pcie;
+pub mod recorrido;
 pub mod registros;
 pub mod tablas;
 pub mod tasas;
