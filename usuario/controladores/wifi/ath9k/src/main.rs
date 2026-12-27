@@ -359,8 +359,10 @@ impl Modulo {
     /// El canal del contexto que usa alguna interfaz; el del punto de acceso
     /// manda.
     fn canal_pedido(&self) -> Option<CanalAth> {
-        let de = |ctx: u8| self.contextos.iter().find(|c| c.0 == ctx).map(|c| c.1);
-        self.ligadas.last().and_then(|l| de(l.1))
+        let es_punto =
+            |l: &&(u8, u8)| self.interfaces.iter().any(|i| i.id == l.0 && i.modo == Modo::PuntoAcceso);
+        let ligada = self.ligadas.iter().find(es_punto).or_else(|| self.ligadas.last())?;
+        self.contextos.iter().find(|c| c.0 == ligada.1).map(|c| c.1)
     }
 
     fn seguir_contexto(&mut self) -> Result<(), Fallo> {
