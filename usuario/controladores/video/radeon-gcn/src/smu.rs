@@ -83,6 +83,10 @@ const TRABAJOS: usize = 32;
 pub enum Motor {
     Sdma0,
     Sdma1,
+    Ce,
+    Pfp,
+    Me,
+    Rlc,
 }
 
 impl Motor {
@@ -91,6 +95,10 @@ impl Motor {
         match self {
             Motor::Sdma0 => 1,
             Motor::Sdma1 => 2,
+            Motor::Ce => 3,
+            Motor::Pfp => 4,
+            Motor::Me => 5,
+            Motor::Rlc => 10,
         }
     }
 
@@ -99,6 +107,10 @@ impl Motor {
         match self {
             Motor::Sdma0 => 0,
             Motor::Sdma1 => 1,
+            Motor::Ce => 2,
+            Motor::Pfp => 3,
+            Motor::Me => 4,
+            Motor::Rlc => 8,
         }
     }
 
@@ -106,14 +118,30 @@ impl Motor {
         match self {
             Motor::Sdma0 => "sdma",
             Motor::Sdma1 => "sdma1",
+            Motor::Ce => "ce",
+            Motor::Pfp => "pfp",
+            Motor::Me => "me",
+            Motor::Rlc => "rlc",
         }
+    }
+
+    /// Polaris tiene una segunda versión del microcódigo del procesador de
+    /// órdenes, que se prefiere.
+    fn leer(self, firmware: &Firmware, chip: Chip) -> Result<Microcodigo, Fallo> {
+        let polaris = matches!(chip, Chip::Polaris10 | Chip::Polaris11 | Chip::Polaris12);
+        if polaris && matches!(self, Motor::Ce | Motor::Pfp | Motor::Me) {
+            if let Ok(m) = Microcodigo::leer(firmware, chip, &format!("{}_2", self.archivo())) {
+                return Ok(m);
+            }
+        }
+        Microcodigo::leer(firmware, chip, self.archivo())
     }
 }
 
-/// Lo que se carga en cada chip.
+/// Lo que se carga en cada chip. Stoney tiene un solo motor SDMA.
 fn motores(chip: Chip) -> &'static [Motor] {
-    // Stoney tiene un solo motor SDMA.
-    if chip == Chip::Stoney { &[Motor::Sdma0] } else { &[Motor::Sdma0, Motor::Sdma1] }
+    use Motor::{Ce, Me, Pfp, Rlc, Sdma0, Sdma1};
+    if chip == Chip::Stoney { &[Sdma0, Ce, Pfp, Me, Rlc] } else { &[Sdma0, Sdma1, Ce, Pfp, Me, Rlc] }
 }
 
 struct Parte {
@@ -216,7 +244,7 @@ impl Smu {
         let mut partes = Vec::new();
         let mut total = 0u32;
         for &motor in motores(chip) {
-            let ucode = Microcodigo::leer(firmware, chip, motor.archivo())?;
+            let ucode = motor.leer(firmware, chip)?;
             let largo = u32::try_from(ucode.cantidad())
                 .ok()
                 .and_then(|n| n.checked_mul(4))
@@ -414,7 +442,7 @@ impl Smu {
                 0,
                 0,
                 parte.ucode.cantidad() as u32 * 4,
-                0,
+                u32::from(parte.motor == Motor::Rlc),
             ]);
         }
         self.escribir_indice(gmc, &indice)?;

@@ -1,10 +1,10 @@
-//! Los espacios de los programas y sus órdenes para el motor de copias. Cada
-//! espacio es un contexto de traducción de la gráfica (del 1 al 15), con su
+//! Los espacios de los programas y sus órdenes para las colas. Cada espacio es un contexto de traducción de la gráfica (del 1 al 15), con su
 //! directorio y sus tablas de páginas en memoria de video: lo que un programa
 //! manda solo alcanza lo que se le mapeó.
 //!
 //! Las órdenes se copian a una zona que el programa no puede escribir y antes se
-//! revisa que sean solo de copiar, rellenar y escribir en memoria.
+//! revisa que no toquen nada de los demás: las de copias aquí y las de la cola
+//! gráfica en `gfx`.
 
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -15,11 +15,12 @@ use controlador::pci::dma;
 use controlador::{Causa, Fallo};
 
 use crate::chip::{Chip, Familia};
-use crate::copias::Copias;
+use crate::gfx;
 use crate::memoria::{
     Almacen, Bloque, Gmc, PTE_COHERENTE, PTE_EJECUTABLE, PTE_ESCRIBIR, PTE_LEER, PTE_SISTEMA, PTE_VALIDA, VM_CONTEXTOS,
     VM_PAGINAS, VM_POR_TABLA,
 };
+use crate::motores::{Cola, Motores};
 
 const PAGINA: u64 = 4096;
 /// Dónde quedan las órdenes dentro del espacio: debajo de lo del programa.
@@ -31,7 +32,6 @@ const DIRECTORIO_BYTES: u64 = VM_PAGINAS / VM_POR_TABLA * 8;
 const TABLA_BYTES: u64 = VM_POR_TABLA * 8;
 /// Cuántos trabajos terminados se recuerdan.
 const RECORDADOS: usize = 1024;
-const PLAZO_US: u64 = 2_000_000;
 /// `CHUB_CONTROL` de Kaveri: que no se salte la traducción.
 const CHUB_CONTROL: u32 = 0x0619;
 
@@ -74,14 +74,15 @@ struct Espacio {
     ordenes: Bloque,
     /// Palabras ya usadas de la zona de órdenes.
     usado: u64,
-    /// La tanda del último trabajo.
-    ultima: Option<u32>,
+    /// La tanda del último trabajo en cada cola.
+    ultima: [Option<u32>; 2],
     /// Un fallo de traducción todavía sin atribuir a un trabajo.
     fallo: Option<Fallo>,
 }
 
 struct Trabajo {
     cliente: u32,
+    cola: Cola,
     tanda: u32,
     /// `None`: en curso. `Some(None)`: hecho. `Some(Some(_))`: falló.
     fin: Option<Option<Fallo>>,
@@ -95,9 +96,9 @@ pub struct Clientes {
     ultimo_trabajo: u64,
 }
 
-/// Revisa las órdenes de un programa: solo nada, copia, relleno y escritura en
+/// Revisa las órdenes de copia de un programa: solo nada, copia, relleno y escritura en
 /// memoria, cada paquete entero. Ninguna toca registros ni lanza otras órdenes.
-fn revisar(sdma: bool, palabras: &[u32]) -> Result<(), Fallo> {
+fn revisar_copias(sdma: bool, palabras: &[u32]) -> Result<(), Fallo> {
     let mut i = 0usize;
     while let Some(&cabecera) = palabras.get(i) {
         let largo = if sdma {
@@ -212,7 +213,7 @@ impl Clientes {
             mapas: BTreeMap::new(),
             ordenes,
             usado: 0,
-            ultima: None,
+            ultima: [None; 2],
             fallo: None,
         };
         if let Err(f) = Clientes::poner_ordenes(gmc, &mut e) {
@@ -226,9 +227,9 @@ impl Clientes {
         Ok(cliente)
     }
 
-    /// La tanda que hay que esperar antes de tocar el espacio.
-    pub fn pendiente(&self, cliente: u32) -> Option<u32> {
-        self.espacios.get(&cliente).and_then(|e| e.ultima)
+    /// La tanda que hay que esperar en cada cola antes de tocar el espacio.
+    pub fn pendiente(&self, cliente: u32) -> [Option<u32>; 2] {
+        self.espacios.get(&cliente).map_or([None; 2], |e| e.ultima)
     }
 
     /// Cierra el espacio y da los búferes que tenía mapeados.
@@ -307,10 +308,19 @@ impl Clientes {
     }
 
     /// Revisa las órdenes, las copia a la zona del espacio y las lanza.
-    pub fn ordenar(&mut self, gmc: &mut Gmc, copias: &mut Copias, cliente: u32, palabras: &[u32]) -> Result<u64, Fallo> {
+    pub fn ordenar(
+        &mut self,
+        gmc: &mut Gmc,
+        motores: &mut Motores,
+        cliente: u32,
+        cola: Cola,
+        palabras: &[u32],
+    ) -> Result<u64, Fallo> {
         self.espacio(cliente)?;
-        let sdma = self.chip.familia() != Familia::Si;
-        revisar(sdma, palabras)?;
+        match cola {
+            Cola::Copias => revisar_copias(self.chip.familia() != Familia::Si, palabras)?,
+            Cola::Grafica => gfx::revisar(self.chip.familia(), palabras)?,
+        }
         // La longitud de una tanda de órdenes es múltiplo de 8.
         let largo = (palabras.len().max(1) as u64).next_multiple_of(8);
         if largo > ORDENES_PALABRAS {
@@ -319,36 +329,42 @@ impl Clientes {
         let trabajo = self.ultimo_trabajo + 1;
         let e = self.espacios.get_mut(&cliente).ok_or_else(|| argumento(format!("no existe el cliente {cliente}")))?;
         if e.usado + largo > ORDENES_PALABRAS {
-            if let Some(tanda) = e.ultima {
-                copias.esperar(gmc, tanda, PLAZO_US)?;
+            for c in Cola::TODAS {
+                if let Some(tanda) = e.ultima[c.numero()] {
+                    motores.esperar(gmc, c, tanda, c.plazo_us())?;
+                }
             }
             e.usado = 0;
         }
         let Some(t) = e.ordenes.tramos() else {
             return Err(Fallo::protocolo("las órdenes no están en memoria del sistema"));
         };
-        let nada = if sdma { 0 } else { 0xf000_0000 };
+        let nada = motores.nada(cola);
         for n in 0..largo {
             let palabra = palabras.get(n as usize).copied().unwrap_or(nada);
             t.escribir32(((e.usado + n) * 4) as usize, palabra);
         }
         dma::publicar();
         gmc.vaciar_hdp();
-        let tanda = copias.ordenar(gmc, ORDENES_EN + e.usado * 4, largo as u32, e.vmid)?;
+        let tanda = motores.lanzar(gmc, cola, ORDENES_EN + e.usado * 4, largo as u32, e.vmid)?;
         e.usado += largo;
-        e.ultima = Some(tanda);
+        e.ultima[cola.numero()] = Some(tanda);
         self.ultimo_trabajo = trabajo;
-        self.trabajos.insert(trabajo, Trabajo { cliente, tanda, fin: None });
+        self.trabajos.insert(trabajo, Trabajo { cliente, cola, tanda, fin: None });
         Ok(trabajo)
     }
 
     /// Anota los trabajos que terminaron y los fallos de traducción. Da los
     /// avisos para el diario.
-    pub fn recoger(&mut self, gmc: &Gmc, copias: &Copias) -> Vec<alloc::string::String> {
+    pub fn recoger(&mut self, gmc: &Gmc, motores: &Motores) -> Vec<alloc::string::String> {
         // Primero qué terminó y después el fallo: así el de un trabajo ya
         // terminado está a la vista.
-        let hechos: Vec<u64> =
-            self.trabajos.iter().filter(|(_, t)| t.fin.is_none() && copias.hecha(t.tanda)).map(|(&n, _)| n).collect();
+        let hechos: Vec<u64> = self
+            .trabajos
+            .iter()
+            .filter(|(_, t)| t.fin.is_none() && motores.hecha(t.cola, t.tanda))
+            .map(|(&n, _)| n)
+            .collect();
         let mut avisos = Vec::new();
         if let Some((vmid, direccion, estado)) = gmc.fallo_de_programa() {
             let texto = format!("fallo de memoria del programa en {direccion:#x} (contexto {vmid}, estado {estado:#010x})");
@@ -374,17 +390,16 @@ impl Clientes {
         avisos
     }
 
-    /// El motor se va a reiniciar: lo que no terminó se pierde. Hay que llamar
-    /// antes a `recoger`, porque los números de tanda vuelven a empezar.
-    pub fn motor_reiniciado(&mut self) {
+    /// Una cola se va a reiniciar: lo que no terminó en ella se pierde. Hay que
+    /// llamar antes a `recoger`, porque los números de tanda vuelven a empezar.
+    pub fn cola_reiniciada(&mut self, cola: Cola) {
         for t in self.trabajos.values_mut() {
-            if t.fin.is_none() {
-                t.fin = Some(Some(Fallo::nuevo(Causa::PlazoVencido, "el motor se reinició: el trabajo pudo no hacerse")));
+            if t.cola == cola && t.fin.is_none() {
+                t.fin = Some(Some(Fallo::nuevo(Causa::PlazoVencido, "la cola se reinició: el trabajo pudo no hacerse")));
             }
         }
         for e in self.espacios.values_mut() {
-            e.usado = 0;
-            e.ultima = None;
+            e.ultima[cola.numero()] = None;
         }
     }
 
@@ -401,9 +416,9 @@ impl Clientes {
         }
     }
 
-    /// La tanda de un trabajo que todavía no terminó.
-    pub fn tanda_de(&self, trabajo: u64) -> Option<u32> {
-        self.trabajos.get(&trabajo).filter(|t| t.fin.is_none()).map(|t| t.tanda)
+    /// La cola y la tanda de un trabajo que todavía no terminó.
+    pub fn tanda_de(&self, trabajo: u64) -> Option<(Cola, u32)> {
+        self.trabajos.get(&trabajo).filter(|t| t.fin.is_none()).map(|t| (t.cola, t.tanda))
     }
 
     /// Vuelve a escribir los directorios, las tablas y los registros: al volver

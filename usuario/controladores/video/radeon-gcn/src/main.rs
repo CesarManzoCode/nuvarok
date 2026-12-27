@@ -14,8 +14,8 @@
 //! | `pantallas` | qué muestra cada salida y cómo cambia |
 //! | `ih` | interrupciones |
 //! | `energia` | temperatura y ventilador |
-//! | `copias` | el motor de copias |
-//! | `clientes` | los espacios de los programas y sus órdenes de copia |
+//! | `motores`, `copias`, `gfx` | las colas: la de copias y la gráfica |
+//! | `clientes` | los espacios de los programas y sus órdenes |
 //! | `smu` | la carga de microcódigo en Volcanic Islands y Polaris |
 //! | `controlador_video` | lo que ve el servicio |
 
@@ -31,11 +31,13 @@ mod clientes;
 mod controlador_video;
 mod copias;
 mod energia;
+mod gfx;
 mod ih;
 mod memoria;
 mod microcodigo;
 mod mmio;
 mod modo;
+mod motores;
 mod ordenes;
 mod pantallas;
 mod planos;

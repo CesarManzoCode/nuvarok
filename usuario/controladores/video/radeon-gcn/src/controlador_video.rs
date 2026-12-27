@@ -24,12 +24,14 @@ use crate::audio;
 use crate::bios;
 use crate::chip::{Chip, Dce, Familia};
 use crate::clientes::Clientes;
-use crate::copias::{Copias, Tarea};
+use crate::copias::Tarea;
 use crate::energia;
+use crate::gfx;
 use crate::ih::Ih;
 use crate::memoria::{Almacen, Bloque, Gmc};
 use crate::mmio::Mmio;
 use crate::modo;
+use crate::motores::{Cola, Motores};
 use crate::ordenes::{Ordenes, modo_senal};
 use crate::pantallas::{Activa, Cursor, Pantallas, Placa, mismos_tiempos, no_hay, tipo_de_senal};
 use crate::planos;
@@ -43,8 +45,6 @@ const BIOS_SCRATCH_7: u32 = 0x05d0;
 const EN_MARCHA: u32 = 1 << 9;
 /// Las revisiones con que el identificador 67FF es un Polaris 10.
 const REVISIONES_67FF_POLARIS10: [u64; 4] = [0xe3, 0xe7, 0xf3, 0xf7];
-/// Lo que se espera a un motor de copias.
-const PLAZO_COPIAS_US: u64 = 2_000_000;
 const LADO_MAXIMO: u32 = 16384;
 
 struct Bufer {
@@ -82,13 +82,13 @@ struct Radeon {
     clientes: Clientes,
     ih: Option<Ih>,
     vectores: Option<Vectores>,
-    copias: Option<Copias>,
+    motores: Motores,
     pendientes: Vec<Suceso>,
     /// Sube cada vez que se reinicia el motor de copias: las vallas de antes
     /// ya no dicen nada.
     epoca: u64,
-    /// La tanda de copias que no avanza y desde cuándo (ns).
-    atascada: Option<(u32, i64)>,
+    /// En cada cola, la tanda que no avanza y desde cuándo (ns).
+    atascada: [Option<(u32, i64)>; 2],
     ausente: bool,
     /// La tabla del GART guardada al dormir.
     dormida: Option<Vec<u8>>,
@@ -218,18 +218,17 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
             (None, None)
         }
     };
-    let copias = Copias::nueva(&mut gmc, &firmware, chip, identificador as u32, revision as u32)
-        .and_then(|mut c| c.encender(&gmc).map(|()| c));
-    let copias = match copias {
-        Ok(c) => {
-            diario.anotar(format!("copias por {}", c.nombre()));
-            Some(c)
-        }
-        Err(f) => {
-            diario.anotar(format!("sin motor de copias: {f}"));
-            None
-        }
-    };
+    let (mut motores, avisos_de_motores) =
+        Motores::nuevos(&mut gmc, &firmware, chip, identificador as u32, revision as u32);
+    for texto in avisos_de_motores.into_iter().chain(motores.encender(&gmc)) {
+        diario.anotar(texto);
+    }
+    if let Some(c) = &motores.copias {
+        diario.anotar(format!("copias por {}", c.nombre()));
+    }
+    if motores.hay(Cola::Grafica) {
+        diario.anotar(String::from("cola gráfica encendida"));
+    }
 
     Ok(Box::new(Radeon {
         chip,
@@ -247,10 +246,10 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
         clientes,
         ih,
         vectores,
-        copias,
+        motores,
         pendientes: Vec::new(),
         epoca: 0,
-        atascada: None,
+        atascada: [None; 2],
         ausente: false,
         dormida: None,
     }))
@@ -723,36 +722,32 @@ impl Radeon {
 
     // --- Vida ------------------------------------------------------------------------------
 
-    /// Reinicia el motor de copias colgado y dice cómo quedó.
-    fn recuperar_copias(&mut self) -> String {
+    /// Reinicia la cola colgada y dice cómo quedó.
+    fn recuperar(&mut self, cola: Cola) -> String {
         self.recoger_trabajos();
-        self.clientes.motor_reiniciado();
-        let Some(c) = self.copias.as_mut() else { return String::from("no hay motor de copias") };
-        self.epoca += 1;
-        match c.reiniciar(&self.gmc) {
-            Ok(()) => format!("el motor {} no avanzaba: reiniciado", c.nombre()),
-            Err(f) => {
-                let texto = format!("FALLO: el motor de copias no volvió tras reiniciarlo: {f}");
-                self.copias = None;
-                texto
-            }
+        self.clientes.cola_reiniciada(cola);
+        if cola == Cola::Copias {
+            self.epoca += 1;
         }
+        self.motores.reiniciar(&self.gmc, cola)
     }
 
     /// Anota los trabajos de los programas que terminaron.
     fn recoger_trabajos(&mut self) {
-        let Some(c) = self.copias.as_ref() else { return };
-        for aviso in self.clientes.recoger(&self.gmc, c) {
+        for aviso in self.clientes.recoger(&self.gmc, &self.motores) {
             self.diario.anotar(aviso);
         }
     }
 
-    /// Espera lo que un programa tenga en el motor antes de tocar su espacio.
+    /// Espera lo que un programa tenga en las colas antes de tocar su espacio.
     fn esperar_cliente(&mut self, cliente: u32) {
-        let (Some(tanda), Some(c)) = (self.clientes.pendiente(cliente), self.copias.as_ref()) else { return };
-        if c.esperar(&self.gmc, tanda, PLAZO_COPIAS_US).is_err() {
-            let hecho = self.recuperar_copias();
-            self.pendientes.push(Suceso::Aviso(hecho));
+        let pendiente = self.clientes.pendiente(cliente);
+        for cola in Cola::TODAS {
+            let Some(tanda) = pendiente[cola.numero()] else { continue };
+            if self.motores.hay(cola) && self.motores.esperar(&self.gmc, cola, tanda, cola.plazo_us()).is_err() {
+                let hecho = self.recuperar(cola);
+                self.pendientes.push(Suceso::Aviso(hecho));
+            }
         }
         self.recoger_trabajos();
     }
@@ -794,7 +789,7 @@ impl Radeon {
     fn probar_copias(&mut self) -> Result<String, Fallo> {
         const LARGO: u64 = 64 << 10;
         const DIBUJO: u32 = 0x1234_abcd;
-        if self.copias.is_none() {
+        if !self.motores.hay(Cola::Copias) {
             return Err(Fallo::no_soportado("no hay motor de copias en este chip"));
         }
         let video = self.gmc.reservar_video(LARGO, 4096)?;
@@ -806,7 +801,7 @@ impl Radeon {
             }
         };
         let resultado = (|| -> Result<String, Fallo> {
-            let c = self.copias.as_mut().ok_or_else(|| Fallo::protocolo("sin motor de copias"))?;
+            let c = self.motores.copias.as_mut().ok_or_else(|| Fallo::protocolo("sin motor de copias"))?;
             self.gmc.vaciar_hdp();
             let numero = c.hacer(
                 &self.gmc,
@@ -815,7 +810,7 @@ impl Radeon {
                     Tarea::Copiar { origen: video.direccion, destino: sistema.direccion, bytes: LARGO },
                 ],
             )?;
-            c.esperar(&self.gmc, numero, PLAZO_COPIAS_US)?;
+            c.esperar(&self.gmc, numero, Cola::Copias.plazo_us())?;
             let t = sistema.tramos().ok_or_else(|| Fallo::protocolo("el bloque no es del sistema"))?;
             for n in 0..LARGO as usize / 4 {
                 let leido = t.leer32(n * 4);
@@ -830,11 +825,14 @@ impl Radeon {
         resultado
     }
 
-    /// Un relleno mandado como lo haría un programa: a través de su espacio de
-    /// direcciones.
-    fn probar_espacio(&mut self) -> Result<String, Fallo> {
+    /// Una escritura mandada como lo haría un programa: a través de su espacio
+    /// de direcciones.
+    fn probar_espacio(&mut self, cola: Cola) -> Result<String, Fallo> {
         const LARGO: u64 = 16 << 10;
         const DIBUJO: u32 = 0x5a5a_1234;
+        if !self.motores.hay(cola) {
+            return Err(Fallo::no_soportado("esta cola no está en marcha"));
+        }
         let cliente = self.abrir_cliente()?;
         let bufer = self.crear_bufer(&PedidoBufer { bytes: LARGO, forma: None, donde: Donde::Sistema });
         let bufer = match bufer {
@@ -847,25 +845,33 @@ impl Radeon {
         let resultado = (|| -> Result<String, Fallo> {
             self.mapear(cliente, bufer.id, INICIO_CLIENTE, true, false)?;
             let (baja, alta) = (INICIO_CLIENTE as u32, (INICIO_CLIENTE >> 32) as u32);
-            let ordenes = if self.chip.familia() == Familia::Si {
-                alloc::vec![0xd << 28 | (LARGO / 4) as u32, baja, DIBUJO, alta << 16]
-            } else {
-                alloc::vec![11, baja, alta, DIBUJO, LARGO as u32]
+            // El motor de copias rellena todo; la cola gráfica escribe dos
+            // palabras (`WRITE_DATA` a memoria, con confirmación).
+            let (ordenes, motor, palabras) = match (cola, self.chip.familia()) {
+                (Cola::Copias, Familia::Si) => {
+                    let o = alloc::vec![0xd << 28 | (LARGO / 4) as u32, baja, DIBUJO, alta << 16];
+                    (o, Motor::Copias, LARGO as usize / 4)
+                }
+                (Cola::Copias, _) => (alloc::vec![11, baja, alta, DIBUJO, LARGO as u32], Motor::Copias, LARGO as usize / 4),
+                (Cola::Grafica, _) => {
+                    let o = alloc::vec![gfx::paquete(0x37, 5), 5 << 8 | 1 << 20, baja, alta, DIBUJO, DIBUJO];
+                    (o, Motor::Graficos, 2)
+                }
             };
-            let trabajo = self.ordenar(cliente, Motor::Copias, &ordenes)?;
+            let trabajo = self.ordenar(cliente, motor, &ordenes)?;
             self.esperar_trabajo(trabajo)?;
             let t = self
                 .bufer(bufer.id)?
                 .bloque
                 .tramos()
                 .ok_or_else(|| Fallo::protocolo("el bloque no es del sistema"))?;
-            for n in 0..LARGO as usize / 4 {
+            for n in 0..palabras {
                 let leido = t.leer32(n * 4);
                 if leido != DIBUJO {
                     return Err(Fallo::protocolo(format!("en el byte {:#x} llegó {leido:#010x}", n * 4)));
                 }
             }
-            Ok(format!("{} KiB rellenados desde el espacio de un programa", LARGO >> 10))
+            Ok(format!("{} bytes escritos desde el espacio de un programa", palabras * 4))
         })();
         self.cerrar_cliente(cliente)?;
         self.destruir_bufer(bufer.id)?;
@@ -897,9 +903,13 @@ impl Comun for Radeon {
             }
             t.push('\n');
         }
-        match &self.copias {
+        match &self.motores.copias {
             Some(c) => t.push_str(&format!("copias: {} (tanda {})\n", c.nombre(), c.ultima())),
             None => t.push_str("sin motor de copias\n"),
+        }
+        match &self.motores.grafica {
+            Some(g) => t.push_str(&format!("gráficos y cómputo: cola gráfica (tanda {})\n", g.ultima())),
+            None => t.push_str("sin cola gráfica\n"),
         }
         match &self.ih {
             Some(ih) => t.push_str(&format!("interrupciones: anillo lleno {} veces\n", ih.perdidas)),
@@ -930,16 +940,18 @@ impl Comun for Radeon {
             }
         }
         notas.push(String::from("pantallas apagadas"));
-        if let Some(c) = self.copias.as_mut() {
-            if let Err(f) = c.esperar(&self.gmc, c.ultima(), PLAZO_COPIAS_US) {
-                notas.push(format!("FALLO: {f}"));
+        for cola in Cola::TODAS {
+            if let Some(tanda) = self.motores.atrasada(cola) {
+                if let Err(f) = self.motores.esperar(&self.gmc, cola, tanda, cola.plazo_us()) {
+                    notas.push(format!("FALLO: {f}"));
+                }
             }
         }
         self.recoger_trabajos();
-        self.clientes.motor_reiniciado();
-        if let Some(c) = self.copias.as_mut() {
-            c.detener(&self.gmc);
+        for cola in Cola::TODAS {
+            self.clientes.cola_reiniciada(cola);
         }
+        self.motores.detener(&self.gmc);
         if let Some(ih) = self.ih.as_mut() {
             ih.apagar(&self.mmio);
         }
@@ -981,13 +993,9 @@ impl Comun for Radeon {
                 notas.push(format!("FALLO: interrupciones: {f}"));
             }
         }
-        if let Some(c) = self.copias.as_mut() {
-            self.epoca += 1;
-            if let Err(f) = c.encender(&self.gmc) {
-                notas.push(format!("FALLO: motor de copias: {f}"));
-                self.copias = None;
-            }
-        }
+        self.epoca += 1;
+        self.atascada = [None; 2];
+        notas.extend(self.motores.encender(&self.gmc));
         for s in &self.pantallas.salidas {
             if retomado {
                 if let Err(f) = self.pantallas.placa.consola().iniciar_transmisor(&s.camino) {
@@ -1023,10 +1031,19 @@ impl ControladorVideo for Radeon {
             variable: salidas && self.pantallas.placa.dce >= Dce::V8,
             bits: 8,
             sonido: salidas,
-            operaciones: if self.copias.is_some() { operaciones::LLENAR | operaciones::COPIAR } else { 0 },
-            motores: if self.copias.is_some() { alloc::vec![Motor::Copias] } else { Vec::new() },
+            operaciones: if self.motores.hay(Cola::Copias) { operaciones::LLENAR | operaciones::COPIAR } else { 0 },
+            motores: {
+                let mut m = Vec::new();
+                if self.motores.hay(Cola::Grafica) {
+                    m.extend([Motor::Graficos, Motor::Computo]);
+                }
+                if self.motores.hay(Cola::Copias) {
+                    m.push(Motor::Copias);
+                }
+                m
+            },
             arquitectura: String::from(match self.chip.familia() {
-                _ if self.copias.is_none() => "",
+                _ if !Cola::TODAS.iter().any(|&c| self.motores.hay(c)) => "",
                 Familia::Si => "gfx6",
                 Familia::Ci => "gfx7",
                 Familia::Vi => "gfx8",
@@ -1356,8 +1373,8 @@ impl ControladorVideo for Radeon {
     }
 
     fn abrir_cliente(&mut self) -> Result<u32, Fallo> {
-        if self.copias.is_none() {
-            return Err(Fallo::no_soportado("los trabajos de los programas sin motor de copias"));
+        if !Cola::TODAS.iter().any(|&c| self.motores.hay(c)) {
+            return Err(Fallo::no_soportado("los trabajos de los programas sin colas en marcha"));
         }
         self.clientes.abrir(&mut self.gmc)
     }
@@ -1384,11 +1401,15 @@ impl ControladorVideo for Radeon {
     }
 
     fn ordenar(&mut self, cliente: u32, motor: Motor, palabras: &[u32]) -> Result<u64, Fallo> {
-        if motor != Motor::Copias {
-            return Err(Fallo::no_soportado("las órdenes para los motores de gráficos y cómputo"));
+        // El cómputo va por la cola gráfica.
+        let cola = match motor {
+            Motor::Copias => Cola::Copias,
+            Motor::Graficos | Motor::Computo => Cola::Grafica,
+        };
+        if !self.motores.hay(cola) {
+            return Err(Fallo::no_soportado("ese motor en este chip"));
         }
-        let c = self.copias.as_mut().ok_or_else(|| Fallo::no_soportado("los trabajos sin motor de copias"))?;
-        self.clientes.ordenar(&mut self.gmc, c, cliente, palabras)
+        self.clientes.ordenar(&mut self.gmc, &mut self.motores, cliente, cola, palabras)
     }
 
     fn estado_trabajo(&mut self, trabajo: u64) -> Result<EstadoTrabajo, Fallo> {
@@ -1397,9 +1418,9 @@ impl ControladorVideo for Radeon {
     }
 
     fn esperar_trabajo(&mut self, trabajo: u64) -> Result<(), Fallo> {
-        if let (Some(tanda), Some(c)) = (self.clientes.tanda_de(trabajo), self.copias.as_ref()) {
-            if let Err(f) = c.esperar(&self.gmc, tanda, PLAZO_COPIAS_US) {
-                let hecho = self.recuperar_copias();
+        if let Some((cola, tanda)) = self.clientes.tanda_de(trabajo) {
+            if let Err(f) = self.motores.esperar(&self.gmc, cola, tanda, cola.plazo_us()) {
+                let hecho = self.recuperar(cola);
                 return Err(Fallo::nuevo(f.causa, format!("{}; {hecho}", f.texto)));
             }
         }
@@ -1452,11 +1473,11 @@ impl ControladorVideo for Radeon {
             }
         }
         self.gmc.vaciar_hdp();
-        let c = self.copias.as_mut().ok_or_else(|| Fallo::no_soportado("las operaciones 2D sin motor de copias"))?;
+        let c = self.motores.copias.as_mut().ok_or_else(|| Fallo::no_soportado("las operaciones 2D sin motor de copias"))?;
         match c.hacer(&self.gmc, tareas) {
             Ok(numero) => Ok(self.valla(numero)),
             Err(f) => {
-                let hecho = self.recuperar_copias();
+                let hecho = self.recuperar(Cola::Copias);
                 Err(Fallo::nuevo(f.causa, format!("{}; {hecho}", f.texto)))
             }
         }
@@ -1464,24 +1485,23 @@ impl ControladorVideo for Radeon {
 
     fn esperar_valla(&mut self, motor: Option<Motor>, valla: u64, plazo_us: u64) -> Result<(), Fallo> {
         if motor.is_some_and(|m| m != Motor::Copias) {
-            return Err(Fallo::no_soportado("las órdenes para los motores de gráficos y cómputo"));
+            return Err(Fallo::no_soportado("las vallas de órdenes 2D en los motores de gráficos y cómputo"));
         }
         if valla >> 32 != self.epoca {
             return Err(Fallo::protocolo("la valla es de antes de reiniciar el motor: la operación pudo no hacerse"));
         }
-        let c = self.copias.as_ref().ok_or_else(|| Fallo::no_soportado("las operaciones 2D sin motor de copias"))?;
-        if let Err(f) = c.esperar(&self.gmc, valla as u32, plazo_us) {
-            let hecho = self.recuperar_copias();
+        if let Err(f) = self.motores.esperar(&self.gmc, Cola::Copias, valla as u32, plazo_us) {
+            let hecho = self.recuperar(Cola::Copias);
             return Err(Fallo::nuevo(f.causa, format!("{}; {hecho}", f.texto)));
         }
         Ok(())
     }
 
     fn terminar(&mut self) -> Result<(), Fallo> {
-        match &self.copias {
+        match &self.motores.copias {
             Some(c) => {
                 let valla = self.valla(c.ultima());
-                self.esperar_valla(None, valla, PLAZO_COPIAS_US)
+                self.esperar_valla(None, valla, Cola::Copias.plazo_us())
             }
             None => Ok(()),
         }
@@ -1539,17 +1559,19 @@ impl ControladorVideo for Radeon {
         self.recoger_trabajos();
         let mut sucesos = core::mem::take(&mut self.pendientes);
         let ahora = biblioteca::tiempo::monotonico();
-        let parada = self.copias.as_ref().filter(|c| !c.hecha(c.ultima())).map(|c| c.ultima());
-        match (parada, self.atascada) {
-            (Some(n), Some((antes, desde))) if n == antes => {
-                if ahora.saturating_sub(desde) > PLAZO_COPIAS_US as i64 * 1000 {
-                    self.atascada = None;
-                    sucesos.push(Suceso::Aviso(self.recuperar_copias()));
-                    sucesos.push(Suceso::Recuperado { perdio_memoria: false });
+        for cola in Cola::TODAS {
+            let n = cola.numero();
+            match (self.motores.atrasada(cola), self.atascada[n]) {
+                (Some(tanda), Some((antes, desde))) if tanda == antes => {
+                    if ahora.saturating_sub(desde) > cola.plazo_us() as i64 * 1000 {
+                        self.atascada[n] = None;
+                        sucesos.push(Suceso::Aviso(self.recuperar(cola)));
+                        sucesos.push(Suceso::Recuperado { perdio_memoria: false });
+                    }
                 }
+                (Some(tanda), _) => self.atascada[n] = Some((tanda, ahora)),
+                (None, _) => self.atascada[n] = None,
             }
-            (Some(n), _) => self.atascada = Some((n, ahora)),
-            (None, _) => self.atascada = None,
         }
         // Sin interrupciones, el enchufe se sondea.
         if self.ih.is_none() {
@@ -1564,8 +1586,10 @@ impl ControladorVideo for Radeon {
 
     fn reiniciar(&mut self) -> Result<Vec<Suceso>, Fallo> {
         let mut hecho = Vec::new();
-        if self.copias.is_some() {
-            hecho.push(self.recuperar_copias());
+        for cola in Cola::TODAS {
+            if self.motores.hay(cola) {
+                hecho.push(self.recuperar(cola));
+            }
         }
         if let (Some(ih), Some(v)) = (self.ih.as_mut(), &self.vectores) {
             ih.encender(&self.mmio, self.gmc.perdida_bus(), !v.es_linea())?;
@@ -1620,10 +1644,11 @@ impl ControladorVideo for Radeon {
                 ("gráfica", alloc::vec![(String::from("temperatura"), r)])
             }
             Parte::Aceleracion => (
-                "copias",
+                "colas",
                 alloc::vec![
                     ("relleno y copia".to_string(), self.probar_copias()),
-                    ("espacio de un programa".to_string(), self.probar_espacio()),
+                    ("espacio de un programa, copias".to_string(), self.probar_espacio(Cola::Copias)),
+                    ("espacio de un programa, gráficos".to_string(), self.probar_espacio(Cola::Grafica)),
                 ],
             ),
             Parte::Dibujo => (

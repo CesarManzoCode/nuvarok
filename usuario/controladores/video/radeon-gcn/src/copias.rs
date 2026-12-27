@@ -13,7 +13,6 @@ use crate::chip::{Chip, Familia};
 use crate::memoria::{Bloque, Gmc};
 use crate::microcodigo::Microcodigo;
 use crate::reg;
-use crate::smu::Smu;
 
 /// Palabras del anillo (potencia de dos).
 const ANILLO: u32 = 4096;
@@ -96,8 +95,8 @@ pub struct Copias {
     /// El microcódigo de SDMA, leído una vez: al volver de dormir el disco
     /// puede no estar todavía.
     ucode: Option<Microcodigo>,
-    /// En Volcanic Islands y Polaris lo carga el SMU.
-    smu: Option<Smu>,
+    /// En Volcanic Islands y Polaris lo carga antes el SMU.
+    vi: bool,
     /// Próxima palabra del anillo.
     escritura: u32,
     /// Palabras puestas desde la última vez que el motor quedó sin nada.
@@ -107,18 +106,14 @@ pub struct Copias {
 }
 
 impl Copias {
-    /// `identificador` y `revision` son los del aparato PCI: con ellos se elige
-    /// el firmware del SMU.
-    pub fn nueva(gmc: &mut Gmc, firmware: &Firmware, chip: Chip, identificador: u32, revision: u32) -> Result<Copias, Fallo> {
+    pub fn nueva(gmc: &mut Gmc, firmware: &Firmware, chip: Chip) -> Result<Copias, Fallo> {
         let sdma = chip.familia() != Familia::Si;
         let ucode = if chip.familia() == Familia::Ci { Some(Microcodigo::leer(firmware, chip, "sdma")?) } else { None };
-        let smu =
-            if chip.familia() == Familia::Vi { Some(Smu::nuevo(gmc, firmware, chip, identificador, revision)?) } else { None };
         Ok(Copias {
             bloque: gmc.reservar_sistema(u64::from(ANILLO) * 4 + 4096)?,
             sdma,
             ucode,
-            smu,
+            vi: chip.familia() == Familia::Vi,
             escritura: 0,
             ocupadas: 0,
             emitida: 0,
@@ -140,8 +135,8 @@ impl Copias {
         }
     }
 
-    /// Carga el microcódigo si lo pide, pone el anillo y comprueba que el motor
-    /// conteste.
+    /// Carga el microcódigo si se carga por registros, pone el anillo y
+    /// comprueba que el motor conteste.
     pub fn encender(&mut self, gmc: &Gmc) -> Result<(), Fallo> {
         self.detener(gmc);
         let m = &gmc.mmio;
@@ -151,9 +146,6 @@ impl Copias {
                 m.escribir(SDMA0_UCODE_DATA, palabra);
             }
             m.escribir(SDMA0_UCODE_ADDR, ucode.version);
-        }
-        if let Some(smu) = &mut self.smu {
-            smu.cargar(gmc)?;
         }
         let Some(t) = self.bloque.tramos() else {
             return Err(Fallo::protocolo("el anillo de copias no está en memoria del sistema"));
@@ -167,7 +159,7 @@ impl Copias {
         let base = self.bloque.direccion;
         if self.sdma {
             m.escribir(SDMA0_SEM_WAIT_FAIL_TIMER_CNTL, 0);
-            if self.smu.is_some() {
+            if self.vi {
                 m.escribir(SDMA0_GFX_DOORBELL, 0);
                 m.escribir(SDMA0_GFX_RB_WPTR_POLL_CNTL, 0);
             }
@@ -278,8 +270,7 @@ impl Copias {
     pub fn ordenar(&mut self, gmc: &Gmc, direccion: u64, palabras: u32, vmid: u32) -> Result<u32, Fallo> {
         // El paquete tiene que terminar en un múltiplo de 8 del anillo: empieza
         // en la palabra `en` de cada ocho.
-        let vi = self.smu.is_some();
-        let en = match (self.sdma, vi) {
+        let en = match (self.sdma, self.vi) {
             (false, _) => 5,
             (true, false) => 4,
             (true, true) => 2,
@@ -291,7 +282,7 @@ impl Copias {
         } else {
             paquete.extend_from_slice(&[4 << 28 | vmid << 20, baja, palabras << 12 | alta & 0xff]);
         }
-        if vi {
+        if self.vi {
             // La zona de guardado del contexto, sin usar.
             paquete.extend_from_slice(&[0, 0]);
         }
