@@ -12,7 +12,7 @@ use comun::llamadas::Error;
 use super::Tipo;
 use crate::aparatos::InterrupcionUsuario;
 use crate::cpu::{MarcoInterrupcion, interrupciones, msr, registros};
-use crate::memoria::{self, DirFisica, PAGINA, fisica::Zona};
+use crate::memoria::{self, DirFisica, Fijacion, PAGINA, fisica::Zona};
 use crate::sinc::{Candado, Una};
 
 const DOMINIO_PROPIO: u16 = 0x7FF0;
@@ -381,4 +381,92 @@ pub fn desenchufar_emulados() {
         registros::salida_puerto_16(PUERTO_MAGIA, EMULADOS);
     }
     crate::info!("anfitrión: aparatos emulados de Xen desenchufados (discos y redes)");
+}
+
+// --- El globo ---------------------------------------------------------------------
+
+const MEM_REDUCIR: u64 = 1;
+const MEM_POBLAR: u64 = 6;
+/// Lo más que se presta, en bloques (cada uno, de hasta 256 páginas).
+const MAX_PRESTADOS: usize = 1 << 16;
+const MAX_PAGINAS_DE_BLOQUE: usize = 256;
+
+/// `struct xen_memory_reservation`.
+#[repr(C)]
+struct Reserva {
+    inicio: *mut u64,
+    cantidad: u64,
+    orden: u32,
+    banderas: u32,
+    dominio: u16,
+    relleno: [u16; 3],
+}
+
+/// Las páginas que Xen tiene: fijadas mientras no vuelvan, para que el núcleo no
+/// las reparta aunque muera quien las prestó.
+static PRESTADAS: Candado<Vec<Option<Fijacion>>> = Candado::new(Vec::new());
+
+/// Hace la operación de memoria sobre esas páginas; devuelve cuántas hizo.
+fn reservar(operacion: u64, marcos: &mut [u64]) -> usize {
+    let reserva = Reserva {
+        inicio: marcos.as_mut_ptr(),
+        cantidad: marcos.len() as u64,
+        orden: 0,
+        banderas: 0,
+        dominio: DOMINIO_PROPIO,
+        relleno: [0; 3],
+    };
+    // SEGURIDAD: la página de hiperllamadas está puesta (lo comprueba quien
+    // llama); la estructura y la lista viven durante la llamada.
+    let hechas = unsafe { memoria_op(operacion, &reserva as *const Reserva as u64) };
+    usize::try_from(hechas).unwrap_or(0).min(marcos.len())
+}
+
+fn marcos_de(fijacion: &Fijacion) -> Result<Vec<u64>, Error> {
+    let mut marcos = Vec::new();
+    marcos.try_reserve_exact(fijacion.paginas().len()).map_err(|_| Error::SinMemoria)?;
+    marcos.extend(fijacion.paginas().iter().map(|d| d.0 / PAGINA));
+    Ok(marcos)
+}
+
+/// Le entrega a Xen las páginas fijadas y devuelve con qué pedirlas de vuelta.
+pub fn prestar(fijacion: Fijacion) -> Result<u64, Error> {
+    if COMPARTIDA.load(Ordering::Acquire) == 0 {
+        return Err(Error::EstadoIncorrecto);
+    }
+    if fijacion.paginas().len() > MAX_PAGINAS_DE_BLOQUE {
+        return Err(Error::FueraDeRango);
+    }
+    let mut marcos = marcos_de(&fijacion)?;
+    // El candado se tiene durante todo el préstamo: el lugar es de quien lo busca.
+    let mut prestadas = PRESTADAS.lock();
+    let lugar = match prestadas.iter().position(Option::is_none) {
+        Some(i) => i,
+        None if prestadas.len() < MAX_PRESTADOS => {
+            prestadas.try_reserve(1).map_err(|_| Error::SinMemoria)?;
+            prestadas.push(None);
+            prestadas.len() - 1
+        }
+        None => return Err(Error::SinMemoria),
+    };
+    let hechas = reservar(MEM_REDUCIR, &mut marcos);
+    let todas = hechas == marcos.len();
+    if !todas && reservar(MEM_POBLAR, &mut marcos[..hechas]) == hechas {
+        return Err(Error::NoSoportado);
+    }
+    // Si algo quedó en manos de Xen, el bloque entero se conserva.
+    prestadas[lugar] = Some(fijacion);
+    if todas { Ok(lugar as u64) } else { Err(Error::Interno) }
+}
+
+/// Pide de vuelta un bloque prestado.
+pub fn recuperar(id: u64) -> Result<(), Error> {
+    let lugar = usize::try_from(id).map_err(|_| Error::ArgumentoInvalido)?;
+    let fijacion = PRESTADAS.lock().get_mut(lugar).and_then(Option::take).ok_or(Error::ArgumentoInvalido)?;
+    if marcos_de(&fijacion).is_ok_and(|mut m| reservar(MEM_POBLAR, &mut m) == m.len()) {
+        // Se suelta aquí, sin el candado.
+        return Ok(());
+    }
+    PRESTADAS.lock()[lugar] = Some(fijacion);
+    Err(Error::SinMemoria)
 }

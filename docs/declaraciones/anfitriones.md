@@ -19,7 +19,7 @@ Lo de dentro de una máquina virtual que solo puede hacer el núcleo. Sin el bit
 - **Reloj** (`reloj.rs`): sin TSC invariante, el monotónico sale de `kvmclock`, del `pvclock` de Xen o de la página (o el contador) de referencia de Hyper-V, antes que del HPET.
 - **KVM**: `PV EOI` (`apic::eoi` se salta la escritura cuando el anfitrión lo dice).
 - **Hyper-V**: identidad del huésped, página de hiperllamadas, SynIC y SINT2 en la CPU 0, `HvCallPostMessage`, `HvCallSignalEvent`, fin de mensaje.
-- **Xen (HVM)**: página de hiperllamadas, `shared_info`, sucesos por vector, puertos sin conectar, anillo de XenStore, marcos de la tabla de permisos. Desenchufa los discos y las redes emulados antes de enumerar el PCI y al volver de S3.
+- **Xen (HVM)**: página de hiperllamadas, `shared_info`, sucesos por vector, puertos sin conectar, anillo de XenStore, marcos de la tabla de permisos. Desenchufa los discos y las redes emulados antes de enumerar el PCI y al volver de S3. Presta y recupera páginas para el globo (quedan fijadas en el núcleo aunque muera quien las prestó).
 - **VMware**: la puerta trasera, solo con las órdenes de sus servicios.
 
 ## Llamadas
