@@ -75,6 +75,11 @@ y `cambiador`. Sin `--unidad` usan la única que haya. Lo que destruye exige «s
 grabar; una copia no pisa un archivo que ya existe. Menos `unidades`, `expulsar`, `optica
 copiar`, `bloquear` y `soltar`, piden `super-sudo`.
 
+**`huella`** (`huella_ordenes.rs`, 2026-12-27, escrito, sin compilar ni probar): `listar`,
+`registrar <nombre>`, `borrar <número>` (con una cuenta al final, las de otra, con
+`super-sudo` delante), `entrar si|no` y `super-sudo si|no`. `super-sudo orden…` y
+`super-sudo levantar` leen el dedo si la persona lo permitió; Enter pasa a la clave.
+
 **`teclado`.** Dice la distribución puesta, las lista (`lista [texto]`) y pone
 una (`poner <nombre>`).
 

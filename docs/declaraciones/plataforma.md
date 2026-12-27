@@ -19,6 +19,12 @@ zonas_protegidas:
   - ruta: usuario/buses/src/plataforma/rescate.rs#rescatar
     huella: ""
     motivo: "Devuelve los ventiladores cuando el proceso muere. Corre en el manejador de pánico: no puede reservar memoria ni tomar candados."
+  - ruta: usuario/buses/src/plataforma.rs#peticion
+    huella: ""
+    motivo: "Las órdenes de huella solo de la conexión de usuarios. Abrirlas deja que cualquier programa exporte, borre o registre huellas."
+  - ruta: usuario/buses/src/servicio.rs#atender_conexion
+    huella: ""
+    motivo: "Da la conexión que maneja huellas solo por la primera conexión, la de sistema."
 ---
 
 # plataforma
@@ -73,6 +79,13 @@ irse se destruye. La NPU que no entiende una orden contesta `NoSoportado`.
 `Exportar` e `Importar`; lo que pasa llega como sucesos. El servicio
 [usuarios](usuarios.md) las guarda cifradas y entra con ellas.
 
+Las huellas son solo de `usuarios`: las órdenes `Huella` y sus avisos van únicamente por las
+conexiones que `buses` da con `CONECTAR_HUELLA`, y eso solo lo acepta por su primera
+conexión, la de `sistema`, que se la pasa a `usuarios` al lanzarlo. Las demás conexiones con
+la familia (escritorio, consola, programas) reciben `Rechazado` y ningún aviso de huella; la
+orden de texto `huella` contesta lo mismo. Al cerrarse una conexión con huella se cancela la
+lectura en curso.
+
 ### Lo que se busca aparte
 Las salidas de vídeo con `_BCL` (`acpi-ambito/salida-de-video`), las zonas térmicas de DSDT y
 SSDT (`acpi-ambito/zona-termica`) y los aparatos WMI, que se eligen por sus GUID (`wmi/…`).
@@ -119,6 +132,9 @@ Textos, órdenes de texto, plazos y niveles de aviso.
   máximo; una curva sin sensor no manda nada.
 - El rescate: huecos fijos, sin reservar memoria.
 
+Las huellas (`#peticion`, `buses/src/servicio.rs#atender_conexion` y quién pide
+`CONECTAR_HUELLA`): abrirlas a otra conexión deja exportar y borrar las huellas de todos.
+
 ## Dónde tener más cuidado
 - Un controlador con una orden larga está `ocupado`: no preguntarle desde el hilo.
 - Los números de parte no se repiten mientras el proceso vive.
@@ -127,9 +143,6 @@ Textos, órdenes de texto, plazos y niveles de aviso.
 Ninguna: nada se compiló ni se probó.
 
 ## Lo que falta
-- Las órdenes de huella no distinguen de quién es cada una: cualquier cliente de la familia
-  puede listar, exportar y borrar las de todos. Falta que el servicio lo limite a quien tenga
-  derecho.
 - Las salidas de vídeo, las zonas térmicas y los WMI solo se buscan si `buses` ya arrancó por
   otro aparato suyo.
 - Los aparatos hallados aparte no se reintentan si no arrancan.

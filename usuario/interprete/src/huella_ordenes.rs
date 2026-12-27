@@ -123,7 +123,7 @@ impl Shell {
         // El dueño no tiene que dar contraseña.
         let dueno = c.yo().map_err(|e| e.to_string())?.dueno;
         let clave = if dueno { None } else { Some(self.consola.clave("su contraseña: ")?) };
-        let contrasena = clave.as_ref().map_or(&[][..], |k| &k.0);
+        let contrasena = clave.as_ref().map_or(&[][..], |k| k.0.as_slice());
         c.huella_inscribir(cuenta, etiqueta, contrasena).map_err(|e| e.to_string())?;
         let mut dicho = String::new();
         loop {

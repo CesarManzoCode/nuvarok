@@ -28,13 +28,13 @@ Textos y plazos.
 
 ## Dónde tener más cuidado
 - Sin PASID los contextos no están aislados entre sí en la memoria.
-- El PSP lee el firmware por dirección física: no pasa por la IOMMU.
+- El PSP lee el firmware por dirección física: no pasa por la IOMMU. Se pide al núcleo
+  (`AparatoDireccionFisica`) y la alineación se hace sobre ella.
 
 ## Pruebas
 Ninguna: nada se compiló ni se probó, ni con el aparato.
 
 ## Lo que falta
-- Con la IOMMU traduciendo, el firmware no valida y el arranque falla diciéndolo: falta que el núcleo dé la dirección física o una traducción idéntica para ese búfer.
 - Aislamiento entre contextos (PASID).
 - La NPU siguiente (AIE4) no tiene regla.
 - Probarlo con la NPU.

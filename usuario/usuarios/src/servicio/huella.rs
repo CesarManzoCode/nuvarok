@@ -380,7 +380,8 @@ impl Servicio {
     fn comparar_con(&mut self, clave: u64, nombre: String, origen: String, abrir: bool) -> RS<Salida> {
         self.sin_espera(&nombre, &origen)?;
         let uid = self.base.usuario(&nombre).map(|u| u.uid);
-        let registro = uid.and_then(|u| self.deposito().ok().and_then(|d| d.de(u)));
+        let deposito = self.deposito().ok();
+        let registro = uid.and_then(|u| deposito.and_then(|d| d.de(u)));
         let uid = registro.map_or(0, |r| r.uid);
         let guardadas: Vec<HuellaGuardada> = match registro {
             Some(r) if abrir && r.activa => r.huellas.clone(),

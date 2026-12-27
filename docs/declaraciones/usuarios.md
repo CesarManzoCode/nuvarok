@@ -40,6 +40,12 @@ zonas_protegidas:
   - ruta: usuario/usuarios/src/protocolo.rs#formas
     huella: ""
     motivo: "La forma en bytes de peticiones y respuestas, números de operación y de error: la comparten el servicio, su cliente y cualquier servicio que le hable. Cambiar un campo o un número rompe a todos sin que el compilador lo note."
+  - ruta: usuario/usuarios/src/servicio/huella.rs#cuenta_de
+    huella: ""
+    motivo: "De quién son las huellas que una sesión toca. Aflojarla deja a cualquiera registrar su dedo en la cuenta de otro."
+  - ruta: usuario/usuarios/src/servicio/huella.rs#super_sudo_con_huella
+    huella: ""
+    motivo: "Qué huellas levantan el super sudo. Si las marca quien no sabe la llave, la contraseña de una cuenta basta para tenerlo."
 ---
 
 # usuarios
@@ -202,10 +208,16 @@ los de ese momento); los derechos con nombre se consultan en vivo.
   nombre y contraseña son **el mismo** para no decir cuál falló.
 
 **Huella** (`huella.rs` y `servicio/huella.rs`), otra forma de entrar que vale solo en la
-cuenta cuyo usuario la activa. El programa recibe, si se le da, un tercer canal `plataforma`;
-sin él las operaciones de huella contestan que no hay lector. Operaciones: inscribir (40, pide
-la contraseña), estado (41), listar (42), borrar (43), activar (44, pide la contraseña), entrar
-(45, sin sesión) y cancelar (46); el error es el 21 (`Huella`). Hay una lectura a la vez, con
+cuenta cuyo usuario la activa. `sistema` le da al lanzarlo un tercer canal, `plataforma`, que
+es la única conexión que maneja huellas ([plataforma](plataforma.md)); sin él las operaciones
+de huella contestan que no hay lector. Operaciones: inscribir (40, pide la contraseña), estado
+(41), listar (42), borrar (43), activar (44, pide la contraseña), entrar (45, sin sesión),
+cancelar (46), marcar o desmarcar para el super sudo (47) y comprobar el dedo sin abrir sesión
+(48); el error es el 21 (`Huella`). Cada sesión maneja solo las huellas de su cuenta; las de
+otra, solo el dueño de la máquina (o el super sudo, que entra como él). Poner la marca de
+super sudo y comprobar es solo del dueño (lo hace [ancla](ancla.md) tras ver la llave); la
+propia se puede quitar. Las huellas nuevas nacen sin la marca. El dueño no escribe contraseña
+para registrar ni activar. Hay una lectura a la vez, con
 plazo (30 s para entrar, 120 s para inscribir), y quien la pide pregunta cómo va; al coincidir,
 `estado` entrega la sesión y el canal con `archivos`. Un dedo que no coincide cuenta como un
 intento fallido del origen, y la cuenta bloqueada o vencida no entra. Hasta 10 huellas por
@@ -233,11 +245,10 @@ Errores (`ErrorUsuarios`, con texto): `Credenciales`, `Esperar(ms)`,
 `Invalido`, `Almacen`, `Derivacion`, `Archivos`, `Huella`.
 
 ## Lo que falta
-- Nadie arranca el servicio todavía: quien lo lance le tiene que dar el canal `plataforma`
-  (`conectar_familia("plataforma")`) para que haya huella.
 - La llave de las huellas está junto al archivo: solo protege si el volumen va cifrado.
-- El servicio `plataforma` deja exportar y borrar huellas a cualquier cliente suyo.
-- Ninguna pantalla de entrada usa todavía estas operaciones.
+- La huella no se compiló ni se probó, ni con un lector.
+- La entrada con huella está en la consola ([sistema](sistema.md)); el escritorio no tiene
+  pantalla de bloqueo propia.
 
 ## Se toca libremente
 - Los textos de los avisos, de los errores y de la pantalla.
@@ -257,6 +268,8 @@ Cada zona protegida de arriba:
   quién se frena y por qué origen, quién puede cambiar a quién, quién recibe
   qué credencial, cuándo se le retira y cómo se reconoce a un programa. Una
   regla omitida entrega identidades o deja fuera a quien no debe.
+- **`servicio/huella.rs#cuenta_de` y `#super_sudo_con_huella`**: de quién son las huellas
+  que se tocan y cuáles abren el super sudo.
 - **`formato.rs#base`** y **`protocolo.rs#formas`**: lo guardado y lo que se
   dicen el servicio y sus clientes.
 

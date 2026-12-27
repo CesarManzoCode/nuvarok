@@ -18,11 +18,16 @@ zonas_protegidas:
 
 `aplicaciones.elf`, los programas con ventana del escritorio. El primer
 argumento de la sesión dice cuál: `terminal`, `archivos` (con carpeta
-opcional), `editor` (con ruta opcional), `monitor` o `pantallas`. Hablan con el escritorio
+opcional), `editor` (con ruta opcional), `monitor`, `pantallas` o `huellas`. Hablan con el escritorio
 por `entorno::ventanas`, se dibujan con `dibujo` con los colores, la escala y
 el radio del tema, y corren en la sesión de la persona: un permiso negado se
 muestra entero y el programa sigue.
 
+- **huellas** (2026-12-27, escrito, sin compilar ni probar): las de la propia cuenta:
+  registrar (avisa cada toque), listar, borrar, y si con ellas se entra o se levanta el super
+  sudo. Las de otra cuenta, por el intérprete con `super-sudo`.
+- Los diálogos de super sudo del editor y de distribuciones aceptan además el dedo, si la
+  persona lo permitió (`dedo.rs`).
 - **terminal:** lanza `interprete.elf` con un canal de terminal y la muestra
   con `dibujo::rejilla`. Rueda y Mayús+RePág para lo pasado, selección con el
   ratón, Ctrl+Mayús+C y V. Si el programa pide el ratón, es suyo. El título que
