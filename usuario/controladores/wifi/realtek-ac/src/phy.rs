@@ -11,6 +11,7 @@ use crate::chip::Chip;
 use crate::efuse::Efuse;
 use crate::equipo::Equipo;
 use crate::potencia::Potencias;
+use crate::r88xxa;
 
 pub const RF_TODO: u32 = 0x000f_ffff;
 
@@ -62,14 +63,22 @@ impl Radio {
             realtek_wifi::Via::Sdio => 4,
         };
         let cond = Condicion {
-            corte: if e.corte != 0 { e.corte } else { 15 },
+            corte: if corte != 0 { corte } else { 15 },
             paquete,
             intf,
-            rfe: efuse.rfe,
-            tipos: [0; 4],
-            por_bits: false,
+            rfe: placa,
+            tipos,
+            por_bits,
         };
         let caminos = if e.dos_cadenas { usize::from(e.par.cadenas.min(2)) } else { 1 };
+        // Los 88xxA comparan la placa como un juego de bits y los tipos de sus
+        // amplificadores; el 8812A numera sus cortes desde uno.
+        let (corte, placa, tipos, por_bits) = if r88xxa::es(e.chip()) {
+            let corte = e.corte + u8::from(e.chip() == Chip::R8812a);
+            (corte, efuse.placa_bits, efuse.tipos, true)
+        } else {
+            (e.corte, efuse.rfe, [0; 4], false)
+        };
         let antenas = if caminos >= 2 { 3 } else { 1 };
         Ok(Radio {
             efuse,
@@ -141,7 +150,8 @@ fn leer_rf_serie(e: &mut Equipo, camino: usize, dir: u32, mascara: u32) -> u32 {
 /// La de los 8812A y 8821A.
 fn leer_rf_xxa(e: &mut Equipo, camino: usize, dir: u32, mascara: u32) -> u32 {
     let es_8812a = e.chip() == Chip::R8812a;
-    let corte_c = e.corte == 2;
+    // El corte del 8812A se cuenta desde uno.
+    let corte_c = e.corte + u8::from(es_8812a) == 2;
     // En el 8812A hay que quitar la escucha del canal mientras se lee.
     let sin_escucha = dir != 0 && es_8812a && !corte_c;
     if sin_escucha {
@@ -191,11 +201,24 @@ fn bloque(e: &Equipo, n: u16) -> Option<&'static [u8]> {
     e.par.contenedor().and_then(|c| c.bloque(n))
 }
 
+fn falta(que: &str) -> Fallo {
+    Fallo::protocolo(format!("falta la tabla de {}", que))
+}
+
 /// Carga las tablas de MAC, banda base, ganancia y radio.
 pub fn tablas(e: &mut Equipo, r: &Radio) -> Result<(), Fallo> {
-    let falta = |n: &str| Fallo::protocolo(format!("falta la tabla de {}", n));
+    tabla_mac(e, r)?;
+    tablas_de_radio(e, r)
+}
+
+pub fn tabla_mac(e: &mut Equipo, r: &Radio) -> Result<(), Fallo> {
     let mac = bloque(e, 1).ok_or_else(|| falta("MAC"))?;
     r.cond.recorrer(mac, |dir, dato| e.regs.e8(dir, dato as u8));
+    e.regs.comprobar("cargar la tabla del MAC")
+}
+
+/// Las de banda base, ganancia y radio.
+pub fn tablas_de_radio(e: &mut Equipo, r: &Radio) -> Result<(), Fallo> {
     let bb = bloque(e, 2).ok_or_else(|| falta("banda base"))?;
     r.cond.recorrer(bb, |dir, dato| match dir {
         0xfe => pausa_ms(50),

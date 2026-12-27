@@ -80,7 +80,7 @@ fn mapa_de_colas(e: &mut Equipo) -> Result<(), Fallo> {
 }
 
 /// Cómo se parte el búfer de envío.
-fn memoria(e: &Equipo) -> Result<Memoria, Fallo> {
+pub fn memoria(e: &Equipo) -> Result<Memoria, Fallo> {
     let total = u16::try_from(e.par.txff / e.par.pagina).unwrap_or(u16::MAX);
     let propias = e.par.paginas_reservadas;
     let reservadas = if e.es_3081() {
@@ -173,7 +173,7 @@ fn cola_de_ordenes(e: &mut Equipo) -> Result<(), Fallo> {
     Ok(())
 }
 
-fn informe_de_recepcion(e: &mut Equipo) -> Result<(), Fallo> {
+pub fn informe_de_recepcion(e: &mut Equipo) -> Result<(), Fallo> {
     let es_3081 = e.es_3081();
     let r = &mut e.regs;
     // El estado PHY ocupa 32 bytes delante de cada trama.
@@ -187,7 +187,7 @@ fn informe_de_recepcion(e: &mut Equipo) -> Result<(), Fallo> {
     r.comprobar("el informe de recepción")
 }
 
-fn propio_de_la_via(e: &mut Equipo) -> Result<(), Fallo> {
+pub fn propio_de_la_via(e: &mut Equipo) -> Result<(), Fallo> {
     let chip = e.chip();
     match e.regs.via() {
         Via::Pcie => {

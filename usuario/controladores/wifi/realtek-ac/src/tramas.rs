@@ -5,6 +5,7 @@
 use controlador::familias::wifi::{Ancho, Envio, Estacion, Tasa, Trama, recibida};
 use realtek_wifi::Cola;
 
+use crate::chip::Chip;
 use crate::descriptor::{InfoTx, QSEL_ALTA, QSEL_GESTION, Recibido};
 use crate::ordenes::Tasas;
 
@@ -246,30 +247,70 @@ pub fn tasa_de(codigo: u32, ancho: u32, gi_corto: bool) -> Option<Tasa> {
     })
 }
 
-/// La señal por cadena, en dBm, del informe de la capa física.
-fn senales(phy: &[u8], es_8822c: bool) -> [i8; 4] {
-    let dbm = |v: u8| (i16::from(v) - 110).clamp(-127, 0) as i8;
+/// La señal por cadena, en dBm, del informe de la capa física. Cada familia de
+/// banda base lo escribe a su manera; `cck` dice si la trama llegó en CCK.
+fn senales(phy: &[u8], chip: Chip, cck: bool) -> [i8; 4] {
+    let menos = |v: u8, piso: i16| (i16::from(v) - piso).clamp(-127, 0) as i8;
+    let dbm = |v: u8| menos(v, 110);
     let mut s = [0i8; 4];
     let Some(cabeza) = phy.get(..8) else {
         return s;
     };
-    match cabeza[0] & 0x0f {
-        0 => {
-            s[0] = dbm(cabeza[1]);
-            if es_8822c {
-                s[1] = dbm(cabeza[4]);
+    match chip {
+        // 802.11ac de primera generación: no hay páginas.
+        Chip::R8812a | Chip::R8821a => {
+            if cck {
+                let (lna, vga) = (cabeza[5] >> 5, i16::from(cabeza[5] & 0x1f));
+                let v: i16 = if chip == Chip::R8812a {
+                    match lna {
+                        7 if vga <= 27 => -94 + 2 * (27 - vga),
+                        7 => -94,
+                        6 => -42 + 2 * (2 - vga),
+                        5 => -36 + 2 * (7 - vga),
+                        4 => -30 + 2 * (7 - vga),
+                        3 => -18 + 2 * (7 - vga),
+                        2 => 2 * (5 - vga),
+                        1 => 14 - 2 * vga,
+                        0 => 20 - 2 * vga,
+                        _ => 0,
+                    }
+                } else {
+                    match lna {
+                        0 => 15 - 2 * vga,
+                        1 => -1 - 2 * vga,
+                        2 => -17 - 2 * vga,
+                        4 => -30 - 2 * vga,
+                        5 => -38 - 2 * vga,
+                        _ => 0,
+                    }
+                };
+                s[0] = v.clamp(-127, 0) as i8;
+            } else {
+                s[0] = dbm(cabeza[0] & 0x7f);
+                if chip == Chip::R8812a {
+                    s[1] = dbm(cabeza[1] & 0x7f);
+                }
             }
         }
+        // 802.11n: una cadena.
+        Chip::R8723d | Chip::R8703b => s[0] = menos(cabeza[1], if cabeza[0] & 0x0f == 0 { 97 } else { 110 }),
         _ => {
-            s[0] = dbm(cabeza[1]);
-            s[1] = dbm(cabeza[2]);
+            if cabeza[0] & 0x0f == 0 {
+                s[0] = dbm(cabeza[1]);
+                if chip == Chip::R8822c {
+                    s[1] = dbm(cabeza[4]);
+                }
+            } else {
+                s[0] = dbm(cabeza[1]);
+                s[1] = dbm(cabeza[2]);
+            }
         }
     }
     s
 }
 
 /// Lo recibido como lo quiere el servicio; `None` si no es una trama entera.
-pub fn recibir(r: &Recibido<'_>, mhz: u16, es_8822c: bool, cadenas: usize) -> Option<Trama> {
+pub fn recibir(r: &Recibido<'_>, mhz: u16, chip: Chip, cadenas: usize) -> Option<Trama> {
     // El chip entrega las tramas con su FCS.
     let datos = r.trama.get(..r.trama.len().checked_sub(4)?)?;
     if datos.len() < 10 {
@@ -283,7 +324,7 @@ pub fn recibir(r: &Recibido<'_>, mhz: u16, es_8822c: bool, cadenas: usize) -> Op
         t.marcas |= recibida::DESCIFRADA;
     }
     if let Some(phy) = r.phy {
-        t.senal_antena = senales(phy, es_8822c);
+        t.senal_antena = senales(phy, chip, r.tasa <= 3);
         if cadenas < 2 {
             t.senal_antena[1] = 0;
         }

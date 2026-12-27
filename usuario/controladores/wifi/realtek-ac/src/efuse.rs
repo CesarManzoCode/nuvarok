@@ -10,6 +10,7 @@ use controlador::espera;
 use controlador::fallo::{Causa, Fallo};
 use realtek_wifi::Via;
 
+use crate::r88xxa;
 use crate::chip::Chip;
 use crate::equipo::Equipo;
 use crate::reg;
@@ -30,6 +31,15 @@ pub struct Efuse {
     pub placa: u8,
     /// Tipo de frente analógico; solo lo usa el 8723D.
     pub afe: u8,
+    /// Los bytes de amplificadores (PA, LNA de 2,4 y de 5 GHz) y de escala de
+    /// salida tal como están: los 8812A y 8821A los interpretan a su manera.
+    pub amplificadores: [u8; 3],
+    pub escala_cruda: [u8; 2],
+    /// Los tipos de amplificador (LNA y PA de 2,4; LNA y PA de 5) que eligen
+    /// filas en las tablas del 8812A.
+    pub tipos: [u8; 4],
+    /// El juego de bits de placa con el que se leen las tablas de 8812A/8821A.
+    pub placa_bits: u8,
     pub cristal: u8,
     pub plan_canales: u8,
     pub pais: Option<[u8; 2]>,
@@ -194,6 +204,10 @@ fn interpretar(e: &mut Equipo, logica: &[u8]) -> Result<Efuse, Fallo> {
         rfe: en(0xca),
         placa,
         afe: en(0x04),
+        amplificadores: [en(0xbc), en(0xbd), en(0xbf)],
+        escala_cruda: [en(0xc6), en(0xc7)],
+        tipos: [0; 4],
+        placa_bits: 0,
         cristal,
         plan_canales: if en(0xb8) == 0xff { 0x7f } else { en(0xb8) },
         pais: pais.iter().all(u8::is_ascii_uppercase).then_some(pais),
@@ -220,6 +234,9 @@ pub fn leer(e: &mut Equipo) -> Result<Efuse, Fallo> {
     let fisica = leer_fisica(e)?;
     let logica = decodificar(&fisica, e.par.efuse_protegido, e.par.efuse_logico)?;
     let mut ef = interpretar(e, &logica)?;
+    if matches!(e.chip(), Chip::R8812a | Chip::R8821a) {
+        r88xxa::interpretar_fabrica(e, &mut ef);
+    }
     // Los chips con firmware 3081 y los 8723 dejan su informe en la casilla C2H.
     if !matches!(e.chip(), Chip::R8812a | Chip::R8821a | Chip::R8814a) {
         let id = e.regs.l8(reg::C2HEVT);

@@ -256,7 +256,7 @@ impl Chip {
     /// Los chips de los que este controlador sabe programar la radio. De los
     /// demás solo se reconoce el aparato.
     pub fn radio_escrita(self) -> bool {
-        matches!(self, Chip::R8822b | Chip::R8822c | Chip::R8821c | Chip::R8723d | Chip::R8703b)
+        self != Chip::R8814a
     }
 }
 

@@ -9,6 +9,7 @@ use realtek_wifi::{Via, secuencia};
 
 use crate::chip::Chip;
 use crate::equipo::Equipo;
+use crate::r88xxa;
 use crate::reg;
 
 const SDIO_HSUS: u32 = 0x1025_0086;
@@ -122,6 +123,9 @@ fn cfg_sistema(e: &mut Equipo) -> Result<(), Fallo> {
 /// Deja el MAC encendido y listo para cargar el firmware. Si estaba encendido
 /// (de un arranque anterior) lo apaga antes.
 pub fn encender(e: &mut Equipo) -> Result<(), Fallo> {
+    if r88xxa::es(e.chip()) {
+        return r88xxa::encender(e);
+    }
     pre_sistema(e)?;
     if conmutar(e, true)? {
         e.anotar(alloc::string::String::from("el chip ya estaba encendido: se apaga y se vuelve a encender"));
@@ -135,5 +139,8 @@ pub fn encender(e: &mut Equipo) -> Result<(), Fallo> {
 }
 
 pub fn apagar(e: &mut Equipo) -> Result<(), Fallo> {
+    if r88xxa::es(e.chip()) {
+        return r88xxa::apagar(e);
+    }
     conmutar(e, false).map(|_| ())
 }
