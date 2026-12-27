@@ -484,13 +484,13 @@ impl Plataforma for Combo {
         Limites { carriles: 4, simbolo_khz, voltaje: 3, preenfasis: 3, patron3: true, patron4: self.version12() }
     }
 
-    fn alimentar_carriles(&mut self, m: &Mmio, puerto: u8, carriles: u8, girados: bool) {
+    fn alimentar_carriles(&mut self, m: &Mmio, puerto: u8, carriles: u8, girados: bool) -> Result<(), Fallo> {
         self.carriles = carriles;
         if let Some(tc) = self.tc.indice(puerto) {
             self.tc.alimentar_carriles(m, tc, carriles, girados);
-            return;
+            return Ok(());
         }
-        let Some(phy) = self.phy(puerto) else { return };
+        let Some(phy) = self.phy(puerto) else { return Ok(()) };
         let fuera: u32 = match (carriles, girados) {
             (1, false) => 0xe,
             (1, true) => 0x7,
@@ -500,6 +500,7 @@ impl Plataforma for Combo {
         };
         m.cambiar(Self::base(phy) + CL_DW10, 0xf << 4, fuera << 4);
         espera::pausa_us(10);
+        Ok(())
     }
 
     fn soltar_reloj(&mut self, m: &Mmio, puerto: u8) {

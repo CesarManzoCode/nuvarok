@@ -272,7 +272,7 @@ impl Transmisor for Enlazador<'_> {
         apagar_buffer(self.mmio, self.chip, self.puerto)?;
         self.plataforma.reloj_dp(self.mmio, self.puerto, enlace.velocidad.simbolo_khz)?;
         let girado = puerto_girado(self.mmio, self.puerto);
-        self.plataforma.alimentar_carriles(self.mmio, self.puerto, enlace.carriles, girado);
+        self.plataforma.alimentar_carriles(self.mmio, self.puerto, enlace.carriles, girado)?;
         let cero = [Ajuste { voltaje: 0, preenfasis: 0 }; 4];
         let n = usize::from(enlace.carriles.clamp(1, 4));
         self.plataforma.niveles_dp(self.mmio, self.puerto, enlace.velocidad.simbolo_khz, &cero[..n])?;

@@ -297,7 +297,7 @@ impl Plataforma for Bxt {
         Limites { carriles: 4, simbolo_khz: 540_000, voltaje: 3, preenfasis: 3, patron3: true, patron4: false }
     }
 
-    fn alimentar_carriles(&mut self, m: &Mmio, puerto: u8, carriles: u8, _girados: bool) {
+    fn alimentar_carriles(&mut self, m: &Mmio, puerto: u8, carriles: u8, _girados: bool) -> Result<(), Fallo> {
         // Qué carriles van con la latencia afinada según cuántos se usan.
         let afinados: u32 = match carriles {
             4 => 0b1101,
@@ -307,6 +307,7 @@ impl Plataforma for Bxt {
         for carril in 0..4u32 {
             m.cambiar(self.de_carril(puerto, carril, 0x6_c538, 0x6_c938), 1 << 30, (afinados >> carril & 1) << 30);
         }
+        Ok(())
     }
 
     fn soltar_reloj(&mut self, m: &Mmio, puerto: u8) {

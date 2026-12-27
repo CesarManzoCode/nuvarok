@@ -277,7 +277,7 @@ impl Hw {
         paquetes::poner(&self.mmio, &self.chip, p);
         tiempos::encender(&self.mmio, p.trans)?;
         let girado = salida::puerto_girado(&self.mmio, p.puerto);
-        self.plataforma.alimentar_carriles(&self.mmio, p.puerto, 4, girado);
+        self.plataforma.alimentar_carriles(&self.mmio, p.puerto, 4, girado)?;
         salida::encender_buffer(&self.mmio, &self.chip, p.puerto, 0, 4)
     }
 

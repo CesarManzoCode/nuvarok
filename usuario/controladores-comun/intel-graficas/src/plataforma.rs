@@ -72,8 +72,9 @@ pub trait Plataforma: Send {
     }
 
     /// Los carriles que se usan quedan alimentados.
-    fn alimentar_carriles(&mut self, m: &Mmio, puerto: u8, carriles: u8, girados: bool) {
+    fn alimentar_carriles(&mut self, m: &Mmio, puerto: u8, carriles: u8, girados: bool) -> Result<(), Fallo> {
         let _ = (m, puerto, carriles, girados);
+        Ok(())
     }
 
     /// Suelta el reloj del puerto, ya apagado.
