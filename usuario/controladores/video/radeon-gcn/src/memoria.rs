@@ -28,6 +28,19 @@ const GART_BYTES: u64 = 256 << 20;
 /// Al final de la memoria de video quedan cosas del firmware.
 const RESERVA_ALTA: u64 = 32 << 20;
 
+/// Páginas que abarca el espacio de un programa (1 TiB).
+pub const VM_PAGINAS: u64 = 1 << 28;
+/// Entradas de una tabla de páginas de un programa (bloques de 2¹³).
+pub const VM_POR_TABLA: u64 = 1 << 13;
+/// Contextos de traducción, contando el 0, que es el del módulo.
+pub const VM_CONTEXTOS: u32 = 16;
+/// `VM_CONTEXT1_CNTL`: encendido, dos niveles, bloques de 2¹³ (9 + 4) y todo
+/// fallo (rango, página de relleno, directorio, inválida, lectura, escritura)
+/// desviado a la página perdida.
+const CONTEXTO1: u32 = 1 | 1 << 1 | 1 << 4 | 1 << 7 | 1 << 10 | 1 << 13 | 1 << 16 | 1 << 19 | 4 << 24;
+/// Dónde empieza la memoria de video de una gráfica integrada en la del sistema.
+const MC_VM_FB_OFFSET: u32 = 0x081a;
+
 /// Banderas de una entrada de página: válida, del sistema, coherente,
 /// ejecutable, legible y escribible.
 pub const PTE_VALIDA: u64 = 1;
@@ -288,7 +301,53 @@ impl Gmc {
         m.escribir(reg::VM_CONTEXT0_CNTL2, 0);
         // Contexto 0 con tabla de un nivel; un fallo va a la página perdida.
         m.escribir(reg::VM_CONTEXT0_CNTL, 1 | 1 << 4);
+        // Los contextos 1 a 15 son de los programas. Hasta que uno tenga dueño
+        // su directorio es la tabla del GART.
+        m.escribir(reg::VM_CONTEXT1_PAGE_TABLE_START_ADDR, 0);
+        m.escribir(reg::VM_CONTEXT1_PAGE_TABLE_END_ADDR, (VM_PAGINAS - 1) as u32);
+        for vmid in 1..VM_CONTEXTOS {
+            self.directorio_de(vmid, self.sin_directorio());
+        }
+        m.escribir(reg::VM_CONTEXT1_PROTECTION_FAULT_DEFAULT_ADDR, paginas(self.perdida.bus()));
+        m.escribir(reg::VM_CONTEXT1_CNTL2, 4);
+        m.escribir(reg::VM_CONTEXT1_CNTL, CONTEXTO1);
         self.actualizar_tablas()
+    }
+
+    /// Pone el directorio de páginas de un contexto de programa.
+    pub fn directorio_de(&self, vmid: u32, direccion: u64) {
+        if !(1..VM_CONTEXTOS).contains(&vmid) {
+            return;
+        }
+        let registro = if vmid < 8 {
+            reg::VM_CONTEXT0_PAGE_TABLE_BASE_ADDR + vmid
+        } else {
+            reg::VM_CONTEXT8_PAGE_TABLE_BASE_ADDR + vmid - 8
+        };
+        self.mmio.escribir(registro, (direccion >> 12) as u32);
+    }
+
+    /// Lo que tiene de directorio un contexto sin dueño.
+    pub fn sin_directorio(&self) -> u64 {
+        self.base_video + self.gart.tabla
+    }
+
+    /// La dirección que va en una entrada de página para el principio de la
+    /// memoria de video.
+    pub fn fisica_video(&self, integrada: bool) -> u64 {
+        if integrada { u64::from(self.mmio.leer(MC_VM_FB_OFFSET)) << 22 } else { 0 }
+    }
+
+    /// El último fallo de traducción de un programa (contexto, dirección y
+    /// estado), que queda borrado.
+    pub fn fallo_de_programa(&self) -> Option<(u32, u64, u32)> {
+        let estado = self.mmio.leer(reg::VM_CONTEXT1_PROTECTION_FAULT_STATUS);
+        if estado == 0 || estado == u32::MAX {
+            return None;
+        }
+        let direccion = u64::from(self.mmio.leer(reg::VM_CONTEXT1_PROTECTION_FAULT_ADDR)) << 12;
+        self.mmio.cambiar(reg::VM_CONTEXT1_CNTL2, 0, 1);
+        Some((estado >> 25 & 0xf, direccion, estado))
     }
 
     /// Hace que la gráfica vea lo último escrito en las tablas.
@@ -322,7 +381,7 @@ impl Gmc {
         if desde.saturating_add(4) <= self.visible { self.mapa.leer32(desde as usize) } else { 0 }
     }
 
-    fn poner64(&self, desde: u64, valor: u64) {
+    pub fn poner64(&self, desde: u64, valor: u64) {
         self.escribir32(desde, valor as u32);
         self.escribir32(desde.wrapping_add(4), (valor >> 32) as u32);
     }

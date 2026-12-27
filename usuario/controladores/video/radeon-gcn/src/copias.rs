@@ -273,6 +273,31 @@ impl Copias {
         Ok(numero)
     }
 
+    /// Lanza las órdenes de un programa: `palabras` palabras (múltiplo de 8) en
+    /// `direccion` (múltiplo de 32) del espacio del contexto `vmid`.
+    pub fn ordenar(&mut self, gmc: &Gmc, direccion: u64, palabras: u32, vmid: u32) -> Result<u32, Fallo> {
+        // El paquete tiene que terminar en un múltiplo de 8 del anillo: empieza
+        // en la palabra `en` de cada ocho.
+        let vi = self.smu.is_some();
+        let en = match (self.sdma, vi) {
+            (false, _) => 5,
+            (true, false) => 4,
+            (true, true) => 2,
+        };
+        let mut paquete = alloc::vec![nop(self.sdma); ((en + 8 - self.escritura % 8) % 8) as usize];
+        let (baja, alta) = (direccion as u32 & !31, (direccion >> 32) as u32);
+        if self.sdma {
+            paquete.extend_from_slice(&[4 | vmid << 16, baja, alta, palabras]);
+        } else {
+            paquete.extend_from_slice(&[4 << 28 | vmid << 20, baja, palabras << 12 | alta & 0xff]);
+        }
+        if vi {
+            // La zona de guardado del contexto, sin usar.
+            paquete.extend_from_slice(&[0, 0]);
+        }
+        self.mandar(gmc, &paquete)
+    }
+
     /// Hace las tareas en orden y da el número de la última tanda.
     pub fn hacer(&mut self, gmc: &Gmc, tareas: impl IntoIterator<Item = Tarea>) -> Result<u32, Fallo> {
         let tope = tope(self.sdma);

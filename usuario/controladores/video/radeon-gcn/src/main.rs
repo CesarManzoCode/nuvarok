@@ -15,6 +15,7 @@
 //! | `ih` | interrupciones |
 //! | `energia` | temperatura y ventilador |
 //! | `copias` | el motor de copias |
+//! | `clientes` | los espacios de los programas y sus órdenes de copia |
 //! | `smu` | la carga de microcódigo en Volcanic Islands y Polaris |
 //! | `controlador_video` | lo que ve el servicio |
 
@@ -26,6 +27,7 @@ extern crate alloc;
 mod audio;
 mod bios;
 mod chip;
+mod clientes;
 mod controlador_video;
 mod copias;
 mod energia;

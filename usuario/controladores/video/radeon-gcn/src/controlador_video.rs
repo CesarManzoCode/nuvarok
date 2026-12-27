@@ -23,6 +23,7 @@ use pantalla::enlace::{self, Capacidades as CapacidadesDp};
 use crate::audio;
 use crate::bios;
 use crate::chip::{Chip, Dce, Familia};
+use crate::clientes::Clientes;
 use crate::copias::{Copias, Tarea};
 use crate::energia;
 use crate::ih::Ih;
@@ -50,6 +51,8 @@ struct Bufer {
     bloque: Bloque,
     forma: Option<Forma>,
     paso: u32,
+    /// En cuántos mapas de programas está.
+    usos: u32,
 }
 
 /// Lo que un cambio le hace a una salida.
@@ -73,7 +76,10 @@ struct Radeon {
     diario: Diario,
     origen_del_bios: String,
     bufers: BTreeMap<u32, Bufer>,
+    /// Destruidos que todavía tiene mapeados algún programa.
+    huerfanos: BTreeMap<u32, Bufer>,
     siguiente_bufer: u32,
+    clientes: Clientes,
     ih: Option<Ih>,
     vectores: Option<Vectores>,
     copias: Option<Copias>,
@@ -193,6 +199,9 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
     let de_firmware =
         pantallas.salidas.iter().enumerate().filter_map(|(i, s)| s.activa.clone().map(|a| (i, a))).collect();
 
+    let mut clientes = Clientes::nuevos(chip);
+    clientes.reponer(&mut gmc)?;
+
     let interrupciones = (|| -> Result<(Ih, Vectores), Fallo> {
         let vectores = Vectores::pedir(&aparato, &avisos, 0, 1, 1)?;
         let mut ih = Ih::nuevo(&mut gmc, chip.familia())?;
@@ -233,7 +242,9 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
         diario,
         origen_del_bios,
         bufers: BTreeMap::new(),
+        huerfanos: BTreeMap::new(),
         siguiente_bufer: 1,
+        clientes,
         ih,
         vectores,
         copias,
@@ -714,6 +725,8 @@ impl Radeon {
 
     /// Reinicia el motor de copias colgado y dice cómo quedó.
     fn recuperar_copias(&mut self) -> String {
+        self.recoger_trabajos();
+        self.clientes.motor_reiniciado();
         let Some(c) = self.copias.as_mut() else { return String::from("no hay motor de copias") };
         self.epoca += 1;
         match c.reiniciar(&self.gmc) {
@@ -724,6 +737,39 @@ impl Radeon {
                 texto
             }
         }
+    }
+
+    /// Anota los trabajos de los programas que terminaron.
+    fn recoger_trabajos(&mut self) {
+        let Some(c) = self.copias.as_ref() else { return };
+        for aviso in self.clientes.recoger(&self.gmc, c) {
+            self.diario.anotar(aviso);
+        }
+    }
+
+    /// Espera lo que un programa tenga en el motor antes de tocar su espacio.
+    fn esperar_cliente(&mut self, cliente: u32) {
+        let (Some(tanda), Some(c)) = (self.clientes.pendiente(cliente), self.copias.as_ref()) else { return };
+        if c.esperar(&self.gmc, tanda, PLAZO_COPIAS_US).is_err() {
+            let hecho = self.recuperar_copias();
+            self.pendientes.push(Suceso::Aviso(hecho));
+        }
+        self.recoger_trabajos();
+    }
+
+    /// Un espacio dejó de usar un búfer.
+    fn soltar_uso(&mut self, id: u32) -> Result<(), Fallo> {
+        if let Some(b) = self.bufers.get_mut(&id) {
+            b.usos = b.usos.saturating_sub(1);
+        } else if let Some(b) = self.huerfanos.get_mut(&id) {
+            b.usos = b.usos.saturating_sub(1);
+            if b.usos == 0 {
+                if let Some(b) = self.huerfanos.remove(&id) {
+                    self.gmc.soltar(b.bloque)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// La valla que se da hacia afuera para una tanda de copias.
@@ -846,6 +892,10 @@ impl Comun for Radeon {
             if let Err(f) = c.esperar(&self.gmc, c.ultima(), PLAZO_COPIAS_US) {
                 notas.push(format!("FALLO: {f}"));
             }
+        }
+        self.recoger_trabajos();
+        self.clientes.motor_reiniciado();
+        if let Some(c) = self.copias.as_mut() {
             c.detener(&self.gmc);
         }
         if let Some(ih) = self.ih.as_mut() {
@@ -878,6 +928,9 @@ impl Comun for Radeon {
             self.gmc.reponer_tabla(t);
         }
         self.gmc.encender(false)?;
+        if let Err(f) = self.clientes.reponer(&mut self.gmc) {
+            notas.push(format!("FALLO: espacios de los programas: {f}"));
+        }
         if retomado {
             self.pantallas.olvidar_cursores();
         }
@@ -929,6 +982,13 @@ impl ControladorVideo for Radeon {
             bits: 8,
             sonido: salidas,
             operaciones: if self.copias.is_some() { operaciones::LLENAR | operaciones::COPIAR } else { 0 },
+            motores: if self.copias.is_some() { alloc::vec![Motor::Copias] } else { Vec::new() },
+            arquitectura: String::from(match self.chip.familia() {
+                _ if self.copias.is_none() => "",
+                Familia::Si => "gfx6",
+                Familia::Ci => "gfx7",
+                Familia::Vi => "gfx8",
+            }),
             ..Capacidades::default()
         }
     }
@@ -1032,7 +1092,7 @@ impl ControladorVideo for Radeon {
         self.siguiente_bufer =
             id.checked_add(1).ok_or_else(|| Fallo::nuevo(Causa::Lleno, "se acabaron los números de búfer"))?;
         let creado = BuferCreado { id, paso, bytes: bloque.largo, direccion: bloque.direccion, memoria };
-        self.bufers.insert(id, Bufer { bloque, forma: pedido.forma, paso });
+        self.bufers.insert(id, Bufer { bloque, forma: pedido.forma, paso, usos: 0 });
         Ok(creado)
     }
 
@@ -1041,6 +1101,11 @@ impl ControladorVideo for Radeon {
             return Err(argumento(format!("el búfer {bufer} se está mostrando")));
         }
         let b = self.bufers.remove(&bufer).ok_or_else(|| argumento(format!("no existe el búfer {bufer}")))?;
+        if b.usos > 0 {
+            // Se suelta cuando el último programa lo desmapee.
+            self.huerfanos.insert(bufer, b);
+            return Ok(());
+        }
         self.gmc.soltar(b.bloque)
     }
 
@@ -1248,6 +1313,64 @@ impl ControladorVideo for Radeon {
         }
     }
 
+    fn abrir_cliente(&mut self) -> Result<u32, Fallo> {
+        if self.copias.is_none() {
+            return Err(Fallo::no_soportado("los trabajos de los programas sin motor de copias"));
+        }
+        self.clientes.abrir(&mut self.gmc)
+    }
+
+    fn cerrar_cliente(&mut self, cliente: u32) -> Result<(), Fallo> {
+        self.esperar_cliente(cliente);
+        for bufer in self.clientes.cerrar(&mut self.gmc, cliente)? {
+            self.soltar_uso(bufer)?;
+        }
+        Ok(())
+    }
+
+    fn mapear(&mut self, cliente: u32, bufer: u32, direccion: u64, escribir: bool, ejecutar: bool) -> Result<(), Fallo> {
+        let b = self.bufers.get_mut(&bufer).ok_or_else(|| argumento(format!("no existe el búfer {bufer}")))?;
+        self.clientes.mapear(&mut self.gmc, cliente, bufer, &b.bloque, direccion, escribir, ejecutar)?;
+        b.usos = b.usos.saturating_add(1);
+        Ok(())
+    }
+
+    fn desmapear(&mut self, cliente: u32, direccion: u64) -> Result<(), Fallo> {
+        self.esperar_cliente(cliente);
+        let bufer = self.clientes.desmapear(&mut self.gmc, cliente, direccion)?;
+        self.soltar_uso(bufer)
+    }
+
+    fn ordenar(&mut self, cliente: u32, motor: Motor, palabras: &[u32]) -> Result<u64, Fallo> {
+        if motor != Motor::Copias {
+            return Err(Fallo::no_soportado("las órdenes para los motores de gráficos y cómputo"));
+        }
+        let c = self.copias.as_mut().ok_or_else(|| Fallo::no_soportado("los trabajos sin motor de copias"))?;
+        self.clientes.ordenar(&mut self.gmc, c, cliente, palabras)
+    }
+
+    fn estado_trabajo(&mut self, trabajo: u64) -> Result<EstadoTrabajo, Fallo> {
+        self.recoger_trabajos();
+        self.clientes.estado(trabajo)
+    }
+
+    fn esperar_trabajo(&mut self, trabajo: u64) -> Result<(), Fallo> {
+        if let (Some(tanda), Some(c)) = (self.clientes.tanda_de(trabajo), self.copias.as_ref()) {
+            if let Err(f) = c.esperar(&self.gmc, tanda, PLAZO_COPIAS_US) {
+                let hecho = self.recuperar_copias();
+                return Err(Fallo::nuevo(f.causa, format!("{}; {hecho}", f.texto)));
+            }
+        }
+        self.recoger_trabajos();
+        match self.clientes.estado(trabajo)? {
+            EstadoTrabajo::Terminado => Ok(()),
+            EstadoTrabajo::Fallido(f) => Err(f),
+            EstadoTrabajo::EnCurso => {
+                Err(Fallo::nuevo(Causa::PlazoVencido, format!("el trabajo {trabajo} no tiene motor que lo termine")))
+            }
+        }
+    }
+
     fn operar(&mut self, o: &Operacion2d) -> Result<u64, Fallo> {
         let (destino, paso_destino) = self.zona(o.destino, &o.hasta)?;
         let mut tareas = Vec::new();
@@ -1371,6 +1494,7 @@ impl ControladorVideo for Radeon {
             self.ausente = true;
             return Vec::new();
         }
+        self.recoger_trabajos();
         let mut sucesos = core::mem::take(&mut self.pendientes);
         let ahora = biblioteca::tiempo::monotonico();
         let parada = self.copias.as_ref().filter(|c| !c.hecha(c.ultima())).map(|c| c.ultima());
