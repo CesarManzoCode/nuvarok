@@ -12,6 +12,7 @@ use crate::pantalla::conectores::{ADPA, Clase, DP_A, LVDS, PCH_ADPA, PCH_LVDS, S
 use crate::pantalla::dp::{DdiDp, PuertoDp, preparar_ddi};
 use crate::pantalla::panel::PanelFijo;
 use crate::pantalla::pll::Dpll;
+use crate::pantalla::sdvo::{self, Sdvo};
 use crate::pantalla::{pch, planos, tiempos};
 
 /// El transcodificador del eDP de Haswell y Broadwell.
@@ -312,8 +313,14 @@ impl Mando<'_> {
     }
 
     /// Enciende la salida. La tubería queda sin planos.
-    pub fn encender(&self, e: &Encendido, aux: Option<(&mut dyn Aux, &Capacidades)>) -> Result<(), Fallo> {
+    pub fn encender(
+        &self,
+        e: &Encendido,
+        aux: Option<(&mut dyn Aux, &Capacidades)>,
+        codificador: Option<&mut Sdvo<'_>>,
+    ) -> Result<(), Fallo> {
         match self.chip.arquitectura() {
+            _ if e.salida.clase == Clase::Sdvo => self.encender_sdvo(e, codificador),
             Arquitectura::Gmch => self.encender_gmch(e, aux),
             Arquitectura::Pch => self.encender_pch(e, aux),
             Arquitectura::Ddi => self.encender_ddi(e, aux),
@@ -329,11 +336,45 @@ impl Mando<'_> {
         enlace::entrenar_uno(aux, t, caps, enl)
     }
 
+    /// La tubería va al codificador SDVO, que saca la señal.
+    fn encender_sdvo(&self, e: &Encendido, codificador: Option<&mut Sdvo<'_>>) -> Result<(), Fallo> {
+        let (chip, regs, s, t) = (self.chip, self.regs, e.salida, e.tuberia);
+        if chip.arquitectura() != Arquitectura::Gmch || chip.atom() {
+            return Err(Fallo::no_soportado("cambiar el modo de un SDVO detrás del PCH"));
+        }
+        let (Some(d), Some(salida), Some(dpll)) = (codificador, sdvo::elegir(s.sdvo_salidas), e.dpll.as_ref()) else {
+            return Err(Fallo::protocolo("un SDVO sin codificador, sin salida o sin reloj"));
+        };
+        let base = chip.transcodificador(t);
+        tiempos::escribir(regs, base, &e.modo);
+        tiempos::sin_corrimiento(regs, base);
+        tiempos::fijar_fuente(regs, chip, t, e.fuente.0, e.fuente.1);
+        planos::ajustar(chip, regs, t, e.fuente, (e.modo.ancho, e.modo.alto));
+        planos::apagar(chip, regs, t);
+        let reg = conf(chip, t);
+        let color = color_conf(chip, e.bpp);
+        regs.escribir(reg, color);
+        encender_dpll(regs, t, dpll);
+        // Los píxeles repetidos que el codificador descarta.
+        regs.escribir(DPLL_MD + 4 * t.min(1), (sdvo::multiplicador(e.modo.reloj_khz) - 1) << 8);
+        d.preparar(salida, &e.modo)?;
+        // Las polaridades van en los tiempos del codificador: en el puerto, positivas.
+        // Con el borde: en gen 4 el codificador lo pide.
+        let v = SINCRONIA_V | SINCRONIA_H | bits_tuberia(chip, t, false) | 1 << 7;
+        regs.escribir(s.registro, v);
+        regs.asentar(s.registro);
+        marcas(chip, regs, t, &e.modo, planos::lado_cursor(chip));
+        regs.escribir(reg, color | tiempos::PIPECONF_ENCENDER);
+        esperar_tuberia(regs, reg, true)?;
+        regs.escribir(s.registro, v | PUERTO_ENCENDIDO);
+        regs.asentar(s.registro);
+        // Dos cuadros para que el codificador enganche.
+        espera::pausa_ms(40);
+        d.activar(salida)
+    }
+
     fn encender_gmch(&self, e: &Encendido, aux: Option<(&mut dyn Aux, &Capacidades)>) -> Result<(), Fallo> {
         let (chip, regs, s, t) = (self.chip, self.regs, e.salida, e.tuberia);
-        if s.clase == Clase::Sdvo {
-            return Err(Fallo::no_soportado("cambiar el modo de una salida SDVO (falta su protocolo de mando)"));
-        }
         // En Valleyview y Cherryview el PLL lo arrancó el firmware y no se toca.
         if chip.atom() && regs.leer(DPLL[t.min(2)]) & VCO_ENCENDIDO == 0 {
             return Err(Fallo::no_soportado("encender una tubería de Atom que el firmware dejó sin reloj"));
@@ -380,9 +421,6 @@ impl Mando<'_> {
 
     fn encender_pch(&self, e: &Encendido, aux: Option<(&mut dyn Aux, &Capacidades)>) -> Result<(), Fallo> {
         let (chip, regs, s, t) = (self.chip, self.regs, e.salida, e.tuberia);
-        if s.clase == Clase::Sdvo {
-            return Err(Fallo::no_soportado("cambiar el modo de una salida SDVO (falta su protocolo de mando)"));
-        }
         let remoto = por_pch(chip, s);
         let base = chip.transcodificador(t);
         tiempos::escribir(regs, base, &e.modo);

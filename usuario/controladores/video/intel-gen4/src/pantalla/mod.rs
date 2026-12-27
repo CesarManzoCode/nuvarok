@@ -11,6 +11,7 @@ pub mod panel;
 pub mod pch;
 pub mod planos;
 pub mod pll;
+pub mod sdvo;
 pub mod tiempos;
 
 use alloc::boxed::Box;
@@ -101,8 +102,8 @@ pub struct Pantalla {
     originales: Vec<Original>,
     /// Ya se cambió algún modo: restaurar tiene que volver a encender.
     cambiados: Vec<bool>,
-    /// Lo último que falló con un concentrador MST, para el informe.
-    fallo_mst: Option<String>,
+    /// Lo último que falló sin poder contarse a quien pidió, para el informe.
+    ultimo_fallo: Option<String>,
 }
 
 /// Lo que hace falta calcular para encender un modo.
@@ -131,7 +132,14 @@ impl Pantalla {
     pub fn abrir(chip: Chip, regs: &Mmio, vbt: Option<Vbt>, notas: &mut Vec<String>) -> Pantalla {
         ahorros::apagar(&chip, regs);
         let cables = Cables::nuevos(&chip, regs);
-        let salidas = conectores::construir(&chip, regs, vbt.as_ref());
+        let mut salidas = conectores::construir(&chip, regs, vbt.as_ref());
+        for s in salidas.iter_mut().filter(|s| s.clase == Clase::Sdvo) {
+            match cables.sdvo(regs, s).map(|mut d| d.salidas()) {
+                Some(Ok(v)) => s.sdvo_salidas = v,
+                Some(Err(f)) => notas.push(format!("SDVO del puerto {}: {}", s.letra, f.texto)),
+                None => notas.push(format!("SDVO del puerto {}: el VBT no dice sus pines", s.letra)),
+            }
+        }
         let mut lista = Vec::new();
         let mut puestas = Vec::new();
         let mut originales = Vec::new();
@@ -172,7 +180,7 @@ impl Pantalla {
         }
         let n = lista.len();
         let cambiados = alloc::vec![false; n];
-        Pantalla { chip, cables, vbt, conectores: lista, puestas, originales, cambiados, fallo_mst: None }
+        Pantalla { chip, cables, vbt, conectores: lista, puestas, originales, cambiados, ultimo_fallo: None }
     }
 
     /// Cuántas pantallas a la vez.
@@ -202,7 +210,7 @@ impl Pantalla {
                 s.push('\n');
             }
         }
-        if let Some(f) = &self.fallo_mst {
+        if let Some(f) = &self.ultimo_fallo {
             s.push_str(f);
             s.push('\n');
         }
@@ -327,6 +335,7 @@ impl Pantalla {
             Clase::Digital if !s.dp && s.hdmi => 225_000,
             Clase::Digital if !s.dp => 165_000,
             Clase::Lvds => 224_000,
+            Clase::Sdvo => 200_000,
             _ => 675_000,
         }
     }
@@ -346,7 +355,16 @@ impl Pantalla {
         let mut plan =
             Plan { bpp: 24, lvds_doble: false, dpll: None, wrpll: None, enlaces: Vec::new(), capacidades: None };
         if s.clase == Clase::Sdvo {
-            return Err(Fallo::no_soportado("cambiar el modo de una salida SDVO (falta su protocolo de mando)"));
+            if chip.arquitectura() != Arquitectura::Gmch || chip.atom() {
+                return Err(Fallo::no_soportado("cambiar el modo de un SDVO detrás del PCH"));
+            }
+            if sdvo::elegir(s.sdvo_salidas).is_none() {
+                return Err(Fallo::no_soportado(&format!("un SDVO con salidas {:#06x} (ni DVI, ni VGA, ni LVDS)", s.sdvo_salidas)));
+            }
+            // El enlace con el codificador va a un múltiplo del reloj de píxel.
+            let khz = modo.reloj_khz.saturating_mul(sdvo::multiplicador(modo.reloj_khz));
+            plan.dpll = Some(pll::dpll(chip, pll::Uso::Hdmi, khz, 0)?);
+            return Ok(plan);
         }
         if s.dp {
             let Some(canal) = s.aux else {
@@ -582,6 +600,12 @@ impl Pantalla {
         let c = &self.conectores[i];
         let mando = Mando { chip: &self.chip, regs, panel: c.panel.as_ref() };
         let mut aux = c.salida.aux.filter(|_| c.salida.dp).map(|a| self.cables.aux(regs, a));
+        let mut codificador = self.cables.sdvo(regs, &c.salida);
+        if let Some(d) = codificador.as_mut()
+            && let Err(f) = d.desactivar()
+        {
+            self.ultimo_fallo = Some(format!("SDVO: al apagar: {}", f.texto));
+        }
         mando.apagar(&c.salida, p.tuberia, p.trans, aux.as_mut().map(|a| a as &mut dyn Aux))
     }
 
@@ -625,7 +649,8 @@ impl Pantalla {
                 (Some(a), Some(caps)) => Some((a as &mut dyn Aux, caps)),
                 _ => None,
             };
-            match mando.encender(&e, par) {
+            let mut codificador = self.cables.sdvo(regs, &c.salida);
+            match mando.encender(&e, par, codificador.as_mut()) {
                 Ok(()) => {
                     self.puestas[i] =
                         Some(Puesta { tuberia: t, trans, modo, fuente, imagen: None, cursor: None, posicion: (0, 0) });
@@ -844,6 +869,9 @@ impl Pantalla {
         let c = &self.conectores[self.conector(id)?];
         if c.rama.is_some() {
             return Err(Fallo::no_soportado("hablar por I²C con un monitor detrás de un concentrador MST"));
+        }
+        if let Some(mut d) = self.cables.sdvo(regs, &c.salida) {
+            return d.hablar(direccion, escribir, leer);
         }
         if c.salida.dp
             && let Some(canal) = c.salida.aux

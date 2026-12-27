@@ -108,7 +108,7 @@ impl Pantalla {
             if !self.conectores[i].mirado {
                 self.conectores[i].mirado = true;
                 if let Err(f) = self.abrir_red(regs, i) {
-                    self.fallo_mst = Some(format!("MST en el conector {}: {}", i, f.texto));
+                    self.ultimo_fallo = Some(format!("MST en el conector {}: {}", i, f.texto));
                 }
                 continue;
             }
@@ -118,7 +118,7 @@ impl Pantalla {
             match m.red.atender(&mut aux) {
                 Ok(true) => self.repasar_ramas(regs, i),
                 Ok(false) => {}
-                Err(f) => self.fallo_mst = Some(format!("MST en el conector {}: {}", i, f.texto)),
+                Err(f) => self.ultimo_fallo = Some(format!("MST en el conector {}: {}", i, f.texto)),
             }
         }
     }
@@ -148,7 +148,7 @@ impl Pantalla {
                 && self.conectores[i].rama.as_ref().is_some_and(|r| r.padre == padre && !caminos.contains(&r.camino));
             if se_fue {
                 if let Err(f) = self.apagar(regs, i) {
-                    self.fallo_mst = Some(format!("MST: al quitar el conector {}: {}", i, f.texto));
+                    self.ultimo_fallo = Some(format!("MST: al quitar el conector {}: {}", i, f.texto));
                 }
                 self.conectores[i].muerto = true;
             }
@@ -180,7 +180,7 @@ impl Pantalla {
         for i in 0..self.conectores.len() {
             if !self.conectores[i].muerto && self.conectores[i].rama.as_ref().is_some_and(|r| r.padre == padre) {
                 if let Err(f) = self.apagar(regs, i) {
-                    self.fallo_mst = Some(format!("MST: al quitar el conector {}: {}", i, f.texto));
+                    self.ultimo_fallo = Some(format!("MST: al quitar el conector {}: {}", i, f.texto));
                 }
                 self.conectores[i].muerto = true;
             }
