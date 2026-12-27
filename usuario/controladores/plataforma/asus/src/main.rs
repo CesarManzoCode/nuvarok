@@ -70,12 +70,12 @@ const GIRADA: u32 = 0x0006_0062;
 const GIRADA_ROG: u32 = 0x0006_0077;
 const BASE_TECLADO: u32 = 0x0012_0063;
 
-/// Lo que solo se muestra: la familia no tiene una parte para conmutadores.
-const SOLO_SE_MUESTRAN: [(u32, &str); 6] = [
+/// Lo que se enciende y se apaga, si el equipo dice tenerlo.
+const CONMUTADORES: [(u32, &str); 6] = [
     (SOBREMARCHA, "sobremarcha del panel"),
     (CAMARA, "cámara"),
-    (GRAFICA_MUX, "conmutador de gráfica (0: la dedicada)"),
-    (GRAFICA_MUX_VIVO, "conmutador de gráfica (0: la dedicada)"),
+    (GRAFICA_MUX, "gráfica híbrida (rige al reiniciar)"),
+    (GRAFICA_MUX_VIVO, "gráfica híbrida (rige al reiniciar)"),
     (GRAFICA_APAGADA, "gráfica dedicada apagada"),
     (GRAFICA_EXTERNA, "gráfica externa"),
 ];
@@ -102,6 +102,8 @@ enum Clave {
     Giro(u32),
     Perfil,
     Limite,
+    Conmutador(u32),
+    BloqueoFn,
 }
 
 struct Asus {
@@ -162,6 +164,25 @@ impl Asus {
         self.fijar(funcion, codigo)?;
         self.perfil_actual = codigo;
         Ok(())
+    }
+
+    /// Las gráficas tienen combinaciones que dejan el equipo sin imagen.
+    fn conmutar(&self, funcion: u32, si: bool) -> Result<(), Fallo> {
+        let puesto = |f: u32| self.estado(f).is_ok_and(|v| v & PRESENTE != 0 && v & ENCENDIDO != 0);
+        let solo_dedicada =
+            [GRAFICA_MUX, GRAFICA_MUX_VIVO].into_iter().any(|f| self.estado(f).is_ok_and(|v| v & PRESENTE != 0 && v & ENCENDIDO == 0));
+        let choca = match funcion {
+            GRAFICA_APAGADA | GRAFICA_EXTERNA => si && solo_dedicada,
+            GRAFICA_MUX | GRAFICA_MUX_VIVO => !si && (puesto(GRAFICA_APAGADA) || puesto(GRAFICA_EXTERNA)),
+            _ => false,
+        };
+        if choca {
+            return Err(Fallo::no_soportado("con la pantalla en la gráfica dedicada no se la apaga ni se usa otra externa"));
+        }
+        match self.metodo(DEVS, funcion, u32::from(si))? {
+            0 | 1 => Ok(()),
+            r => Err(Fallo::protocolo(format!("el firmware contestó {:#x} al fijar {:#010x}", r, funcion))),
+        }
     }
 
     fn siguiente_perfil(&mut self) -> Result<(), Fallo> {
@@ -281,19 +302,14 @@ impl Equipo for Asus {
         if let Ok(si) = self.leer_tableta() {
             t.push_str(&format!("modo tableta: {}\n", if si { "sí" } else { "no" }));
         }
-        for (funcion, nombre) in SOLO_SE_MUESTRAN {
-            if let Ok(v) = self.estado(funcion)
-                && v & PRESENTE != 0
-            {
-                t.push_str(&format!("{}: {}\n", nombre, v & 0xffff));
-            }
-        }
         t
     }
 
     fn leer(&mut self, clave: Clave) -> Result<Lectura, Fallo> {
         Ok(match clave {
             Clave::Teclas => Lectura::Nada,
+            Clave::Conmutador(funcion) => Lectura::Interruptor(self.estado(funcion)? & ENCENDIDO != 0),
+            Clave::BloqueoFn => Lectura::Interruptor(self.fijar_fn),
             Clave::LuzTeclado => niveles(self.nivel()?, NIVEL_MAXIMO),
             // El firmware no dice lo que muestra: lo último mandado.
             Clave::Rgb(_) => Lectura::Luces(Luces {
@@ -335,6 +351,11 @@ impl Equipo for Asus {
                 self.luces.push((funcion, si));
             }
             (Clave::Perfil, Orden::Perfil(p)) => self.fijar_perfil(*p)?,
+            (Clave::Conmutador(funcion), Orden::Interruptor(si)) => self.conmutar(funcion, *si)?,
+            (Clave::BloqueoFn, Orden::Interruptor(si)) => {
+                self.fijar(FIJAR_FN, u32::from(*si))?;
+                self.fijar_fn = *si;
+            }
             (Clave::Limite, Orden::LimiteCarga { inicio: None, fin: Some(f) }) if (20..=100).contains(f) => {
                 self.fijar_seguro(LIMITE_CARGA, u32::from(*f))?;
                 self.limite = Some(*f);
@@ -453,6 +474,14 @@ fn partes_de_gestion(a: &mut Asus, diario: &mut Diario) {
         if let Err(f) = a.fijar_perfil(Perfil::Equilibrado) {
             diario.avisar(format!("no se pudo fijar el perfil equilibrado: {}", f));
         }
+    }
+    for (funcion, nombre) in CONMUTADORES {
+        if a.hay(funcion) {
+            a.partes.agregar(Clase::Interruptor, nombre, Clave::Conmutador(funcion));
+        }
+    }
+    if a.hay(FIJAR_FN) {
+        a.partes.agregar(Clase::Interruptor, "bloqueo de Fn", Clave::BloqueoFn);
     }
     if a.hay(LIMITE_CARGA) {
         a.partes.agregar(Clase::LimiteCarga, "límite de carga", Clave::Limite);
