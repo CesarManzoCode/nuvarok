@@ -1,0 +1,15 @@
+Lo que hay en `tablas.rs` (y los bloques fijos de `ts.rs`) sale de libfprint (https://gitlab.freedesktop.org/libfprint/libfprint)
+y sigue bajo su licencia, GNU LGPL 2.1 o posterior (entera en `LGPL-2.1.txt`,
+aquí al lado), no bajo la MIT del resto del repositorio. Los datos se sacaron de
+los arreglos de cada archivo, sin cambiar los bytes.
+
+AWFSM_*, CAPSM_*, DEINITSM_*, INITSM_*  libfprint/drivers/upeksonly.h
+INICIO_*, CABECERA_VERIFICAR (ts.rs)    libfprint/drivers/upekts.c
+
+Derechos de autor, como los declaran esos archivos:
+
+  2007-2008 Daniel Drake <dsd@gentoo.org>
+  2006-2007 Timo Hoenig <thoenig@suse.de>
+  2006 Pavel Machek <pavel@suse.cz>
+  2010 Hugo Grostabussiat <dw23.devel@gmail.com>
+  2014 Vasily Khoruzhick <anarsoul@gmail.com>

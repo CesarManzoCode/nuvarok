@@ -1,0 +1,11 @@
+Lo que hay en `tablas.rs` (y la lista de sensores de `spi.rs`) sale de libfprint (https://gitlab.freedesktop.org/libfprint/libfprint)
+y sigue bajo su licencia, GNU LGPL 2.1 o posterior (entera en `LGPL-2.1.txt`,
+aquí al lado), no bajo la MIT del resto del repositorio. Los datos se sacaron de
+los arreglos de cada archivo, sin cambiar los bytes.
+
+CALIBRACION_*      libfprint/drivers/elanspi.h
+SENSORES (spi.rs)  libfprint/drivers/elanspi.h
+
+Derechos de autor, como los declaran esos archivos:
+
+  2021 Matthew Mirvish <matthew@mm12.xyz>

@@ -26,15 +26,21 @@ use controlador::{Con, Fallo};
 use nv::interfaz::Paquete;
 use nv::sinc::{Condvar, Mutex};
 use nv::tiempo::{Duracion, monotonico, plazo_en};
-use nv::{Canal, Puerto, eprintln, hilo};
+use nv::{Canal, Puerto, Recurso, eprintln, hilo};
 
 use crate::familias::{AlDespertar, Entorno, Hospedada, Responder};
 
 mod aparato;
+mod clientes;
+mod guardado;
 mod nucleo;
 mod ordenes;
+mod recuerdo;
+mod reinicio;
 
 use aparato::Aparato;
+use clientes::Clientes;
+use guardado::Guardado;
 use nucleo::{CLAVE_COLA, Nucleo, Parte};
 
 const APAGADO: &str = "los módems no están en marcha: la consola dice por qué";
@@ -59,6 +65,10 @@ enum Pedido {
     Despertar(Arc<Espera<AlDespertar>>),
     Describir(Arc<Espera<String>>),
     Orden(String, Responder),
+    /// El canal, si va limitado y la marca con que se le quita.
+    Conectar(Canal, bool, Option<u32>),
+    Revocar(u32),
+    Almacen(Canal),
 }
 
 impl Pedido {
@@ -68,6 +78,8 @@ impl Pedido {
             Pedido::Despertar(e) => e.dar(AlDespertar::default()),
             Pedido::Describir(e) => e.dar(String::from(APAGADO)),
             Pedido::Orden(_, r) => r.dar(APAGADO),
+            // El programa ve su canal cerrado.
+            Pedido::Conectar(..) | Pedido::Revocar(_) | Pedido::Almacen(_) => {}
         }
     }
 }
@@ -160,6 +172,23 @@ impl Hospedada for Servicio {
     fn orden(&mut self, linea: &str, responder: Responder) {
         self.pedir(Pedido::Orden(String::from(linea), responder));
     }
+
+    fn conectar(&mut self, canal: Canal) {
+        self.pedir(Pedido::Conectar(canal, false, None));
+    }
+
+    fn conectar_con(&mut self, canal: Canal, limitada: bool, marca: Option<u32>) -> bool {
+        self.pedir(Pedido::Conectar(canal, limitada, marca));
+        true
+    }
+
+    fn revocar(&mut self, marca: u32) {
+        self.pedir(Pedido::Revocar(marca));
+    }
+
+    fn almacen(&mut self, archivos: Canal) {
+        self.pedir(Pedido::Almacen(archivos));
+    }
 }
 
 pub(crate) fn crear(e: &mut Entorno<'_>) -> Result<Box<dyn Hospedada>, Fallo> {
@@ -179,11 +208,25 @@ pub(crate) fn crear(e: &mut Entorno<'_>) -> Result<Box<dyn Hospedada>, Fallo> {
     let administrador = e.conectar()?;
     let catalogo = Arc::clone(&e.catalogo);
     let red = RED.tomar().take();
+    let acpi = e
+        .recursos
+        .iter()
+        .find(|(n, _)| n == crate::thunderbolt::RECURSO_ACPI)
+        .and_then(|(_, r)| r.duplicar_igual().ok())
+        .map(Recurso::desde_manija);
     hilo::lanzar("modem", move || {
         let codigo = match Gestor::nuevo(ajustes, &suyo, Some(administrador), Some(catalogo), &MODULOS) {
-            Ok(gestor) => Hilo::nuevo(Nucleo::nuevo(suyo, gestor, red), Arc::clone(&de_el)).bucle(),
+            Ok(gestor) => {
+                let mut h = Hilo::nuevo(Nucleo::nuevo(suyo, gestor, red), Arc::clone(&de_el));
+                h.nucleo.borrow_mut().modelo_smbios = acpi
+                    .as_ref()
+                    .and_then(|a| a.smbios().ok())
+                    .and_then(|t| modem::fcc::modelo_de_smbios(&t).map(<[u8]>::to_vec));
+                h.acpi = acpi;
+                h.bucle()
+            }
             Err(f) => {
-                eprintln!("modem: no arrancó: al crear el gestor de aparatos: {}", f);
+                eprintln!("modem: no arrancó: al crear el gestor de aparatos: {}", f.nombre());
                 -1
             }
         };
@@ -204,11 +247,25 @@ struct Hilo {
     cola: Arc<Cola>,
     /// El número del próximo «modemN».
     siguiente: u32,
+    clientes: Clientes,
+    guardado: Rc<RefCell<Guardado>>,
+    /// Para `_RST`: el recurso del ACPI y la función PCI de cada aparato PCI.
+    acpi: Option<Recurso>,
+    funciones: Vec<(u32, u64)>,
 }
 
 impl Hilo {
     fn nuevo(nucleo: Nucleo, cola: Arc<Cola>) -> Hilo {
-        Hilo { nucleo: Rc::new(RefCell::new(nucleo)), aparatos: Vec::new(), cola, siguiente: 0 }
+        Hilo {
+            nucleo: Rc::new(RefCell::new(nucleo)),
+            aparatos: Vec::new(),
+            cola,
+            siguiente: 0,
+            clientes: Clientes::default(),
+            guardado: Rc::default(),
+            acpi: None,
+            funciones: Vec::new(),
+        }
     }
 
     fn bucle(&mut self) -> i64 {
@@ -222,12 +279,16 @@ impl Hilo {
             let plazo = self.aparatos.iter().filter(|a| self.presente(&a.ubicacion)).map(Aparato::proximo_plazo).min();
             let pendiente = {
                 let n = self.nucleo.borrow();
-                n.hay_pedidos || !n.cambios.is_empty() || !n.avisados.is_empty() || !n.reiniciados.is_empty() || !n.caidos.is_empty()
+                n.hay_pedidos || !n.clientes_listos.is_empty() || !n.cambios.is_empty() || !n.avisados.is_empty() || !n.reiniciados.is_empty() || !n.caidos.is_empty()
             };
             self.nucleo.borrow_mut().girar(if pendiente { 0 } else { plazo.unwrap_or(i64::MAX) });
             self.cambios();
             self.novedades();
             self.pedidos();
+            let listos = core::mem::take(&mut self.nucleo.borrow_mut().clientes_listos);
+            for clave in listos {
+                self.clientes.atender(clave, &mut self.aparatos, &self.nucleo);
+            }
             let ahora = monotonico();
             for i in 0..self.aparatos.len() {
                 if self.presente(&self.aparatos[i].ubicacion) && self.aparatos[i].proximo_plazo() <= ahora {
@@ -252,6 +313,10 @@ impl Hilo {
     fn cambio(&mut self, c: Cambio<Modem>) {
         match c {
             Cambio::Nuevo(n) => {
+                if n.entrada.es_pci() {
+                    self.funciones.retain(|f| f.0 != n.id);
+                    self.funciones.push((n.id, u64::from(n.entrada.direccion)));
+                }
                 let nombre = format!("modem-funcion{}", n.id);
                 let mut nucleo = self.nucleo.borrow_mut();
                 let c = nucleo.gestor.adoptar(&n, &nombre);
@@ -269,7 +334,7 @@ impl Hilo {
                     None => {
                         let nombre = format!("modem{}", self.siguiente);
                         self.siguiente = self.siguiente.saturating_add(1);
-                        self.aparatos.push(Aparato::nuevo(ubicacion, nombre, Rc::clone(&self.nucleo)));
+                        self.aparatos.push(Aparato::nuevo(ubicacion, nombre, Rc::clone(&self.nucleo), Rc::clone(&self.guardado)));
                         self.aparatos.len() - 1
                     }
                 };
@@ -322,7 +387,12 @@ impl Hilo {
             (ausentes, core::mem::take(&mut n.reiniciados), core::mem::take(&mut n.avisados), core::mem::take(&mut n.caidos))
         };
         for id in ausentes {
+            let metodo = self.nucleo.borrow_mut().parte(id).and_then(|p| p.ctl.reinicio_fisico());
             self.soltar(id);
+            // Ya sin dueño, y antes de que el gestor lo vuelva a pedir.
+            if let Some(metodo) = metodo {
+                self.reiniciar_fisico(id, metodo);
+            }
             let mut n = self.nucleo.borrow_mut();
             let c = n.gestor.soltado(id);
             n.cambios.extend(c);
@@ -343,6 +413,19 @@ impl Hilo {
         }
     }
 
+    fn reiniciar_fisico(&mut self, id: u32, metodo: &str) {
+        let funcion = self.funciones.iter().find(|f| f.0 == id).map(|f| f.1);
+        let r = match (&self.acpi, funcion) {
+            (None, _) => Err(String::from("el servicio no tiene el recurso del ACPI")),
+            (_, None) => Err(String::from("no es un aparato PCI")),
+            (Some(a), Some(f)) => reinicio::evaluar(a, f, metodo),
+        };
+        match r {
+            Ok(()) => eprintln!("modem: función {}: reiniciada con {}", id, metodo),
+            Err(t) => eprintln!("modem: función {}: no se pudo reiniciar con {}: {}", id, metodo, t),
+        }
+    }
+
     fn pedidos(&mut self) {
         self.nucleo.borrow_mut().hay_pedidos = false;
         loop {
@@ -356,6 +439,19 @@ impl Hilo {
                 Pedido::Despertar(e) => e.dar(self.despertar()),
                 Pedido::Describir(e) => e.dar(ordenes::describir(&mut self.aparatos, &self.nucleo)),
                 Pedido::Orden(linea, r) => r.dar(&ordenes::ejecutar(&mut self.aparatos, &self.nucleo, &linea)),
+                Pedido::Conectar(c, limitada, marca) => self.clientes.agregar(&self.nucleo.borrow().puerto, c, limitada, marca),
+                Pedido::Revocar(marca) => self.clientes.revocar(&self.nucleo.borrow().puerto, marca),
+                Pedido::Almacen(c) => {
+                    let r = self.guardado.borrow_mut().abrir(archivos::Cliente::nuevo(c));
+                    match r {
+                        Ok(()) => {
+                            for a in &mut self.aparatos {
+                                a.aplicar_guardado();
+                            }
+                        }
+                        Err(t) => eprintln!("modem: lo guardado no se usa: {}", t),
+                    }
+                }
             }
         }
     }

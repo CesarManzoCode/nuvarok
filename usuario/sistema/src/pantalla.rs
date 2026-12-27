@@ -137,8 +137,23 @@ impl Terminal {
         }
     }
 
-    /// Escribe lo que haya; `false` si el otro lado se cerró.
-    pub fn mostrar(&mut self) -> bool {
+    /// El renglón de candidatas del método de entrada, sobre el último de la
+    /// pantalla; `None` devuelve lo que había.
+    pub fn candidatas(&self, renglon: Option<&str>) {
+        let texto = self.rejilla.borrow_mut().encimar(renglon);
+        // Un error de la consola no se puede decir en la consola.
+        let _ = nv::consola::escribir(&texto);
+    }
+
+    /// Vuelve a dejar en la consola lo que el programa tiene a la vista.
+    pub fn repintar(&self) {
+        let texto = self.rejilla.borrow_mut().repintar_espejo();
+        let _ = nv::consola::escribir(&texto);
+    }
+
+    /// Escribe lo que haya; `false` si el otro lado se cerró. Con `a_la_vista`
+    /// en `false` se guarda sin mostrarlo.
+    pub fn mostrar(&mut self, a_la_vista: bool) -> bool {
         // Con tope por vuelta: un programa que no para de escribir no puede
         // dejar sin atender el teclado.
         for _ in 0..64 {
@@ -147,7 +162,10 @@ impl Terminal {
                     let mut rejilla = self.rejilla.borrow_mut();
                     rejilla.escribir(&String::from_utf8_lossy(&m.datos));
                     // Un error de la consola no se puede decir en la consola.
-                    let _ = nv::consola::escribir(&rejilla.tomar_espejo());
+                    let texto = rejilla.tomar_espejo();
+                    if a_la_vista {
+                        let _ = nv::consola::escribir(&texto);
+                    }
                     // Uno que pregunta sin leer no hace crecer la cola sin fin.
                     if self.pendiente.len() < 4096 {
                         self.pendiente.extend(rejilla.respuestas());

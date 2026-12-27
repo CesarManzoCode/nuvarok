@@ -17,6 +17,12 @@ pub mod operacion {
     /// Un trozo de una página escaneada: `[u32 escaneo][u32 página][u64 desde]`.
     /// Una respuesta vacía dice que no hay más bytes.
     pub const LEER: u32 = 4;
+    /// Dónde guardar lo que se recuerda: una conexión con `archivos` como manija.
+    /// Solo lo da quien arrancó el servicio o quien él une; cuenta la primera vez.
+    pub const ALMACEN: u32 = 5;
+    /// Una conexión con `buses` como manija, para las impresoras de puerto
+    /// paralelo. Mismas reglas que `ALMACEN`.
+    pub const BUSES: u32 = 6;
 }
 
 /// Lo más que lleva una petición o una respuesta, sin su cabecera.

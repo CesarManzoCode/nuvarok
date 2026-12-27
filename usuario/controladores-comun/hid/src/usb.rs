@@ -206,6 +206,10 @@ impl Usb {
 }
 
 impl Transporte for Usb {
+    fn interfaz(&self) -> Option<u8> {
+        Some(self.interfaz)
+    }
+
     fn describir(&self) -> String {
         format!(
             "por USB en {}: {:04x}:{:04x}, interfaz {}, entrada {:#04x} de {} bytes{}",

@@ -111,6 +111,10 @@ pub struct Formato {
     /// (`ErrorBloques::Pendiente`) y repetir entero: el error sale tal cual, sin
     /// tomarse por un daño ni probar con otra copia, y no queda nada a medias.
     pub repetible: bool,
+    /// Solo se prueba si ningún otro lo reconoce, y gana el primero de la lista:
+    /// los discos que traen ISO 9660 y UDF a la vez, o lo que quedó de una
+    /// imagen bajo un formato nuevo.
+    pub cede: bool,
 }
 
 /// Un volumen de un formato concreto `V`, con la manera de desmontarlo.
@@ -195,6 +199,7 @@ macro_rules! formato_de_crate {
                 )) as ::alloc::boxed::Box<dyn $crate::formatos::VolumenMontado>)
             },
             repetible: false,
+            cede: false,
         }
     };
 }
@@ -234,17 +239,17 @@ pub fn formatos_del_sistema() -> Vec<Formato> {
                 .map_err(|f| FalloMontaje { error: f.error, motivo: f.detalle }),
             |v| Explicacion::de(v.motivo_solo_lectura(), &[])
         ),
+        Formato { cede: true, ..formato_de_crate!("udf", udf) },
+        Formato { cede: true, ..formato_de_crate!("iso9660", iso9660) },
     ]
 }
 
 /// De la lista, los que reconocen el aparato.
 pub fn reconocer_entre(formatos: &[Formato], cache: &CacheBloques) -> Vec<&'static str> {
-    let mut nombres = Vec::new();
-    for f in formatos {
-        let mut copia = cache.clone();
-        if (f.reconocer)(&mut copia) {
-            nombres.push(f.nombre);
-        }
+    let reconoce = |f: &&Formato| (f.reconocer)(&mut cache.clone());
+    let nombres: Vec<&'static str> = formatos.iter().filter(|f| !f.cede).filter(reconoce).map(|f| f.nombre).collect();
+    if !nombres.is_empty() {
+        return nombres;
     }
-    nombres
+    formatos.iter().filter(|f| f.cede).find(reconoce).map(|f| f.nombre).into_iter().collect()
 }

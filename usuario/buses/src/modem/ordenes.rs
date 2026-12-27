@@ -7,8 +7,8 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 
 use modem::esim::{Cambio, Euicc};
-use modem::sms;
-use modem::{Apn, Autenticacion, Clase, ErrorModem, OpPin, Preferencia, R, Tecnologia, TipoIp};
+use modem::mando::{cambia_pin_o_esim, pin};
+use modem::{Apn, Autenticacion, Clase, ErrorModem, Preferencia, Protocolo, R, Tecnologia, TipoIp};
 
 use super::aparato::Aparato;
 use super::nucleo::Nucleo;
@@ -16,6 +16,8 @@ use super::nucleo::Nucleo;
 const AYUDA: &str = "modem [modemN] <orden>:
   estado                        todo lo que se sabe
   pin P | puk PUK NUEVO | pin-cambiar VIEJO NUEVO | pin-exigir si|no P
+                                (con «recordar» al final se guarda cifrado)
+  pin-olvidar
   radio si|no
   operadores                    buscar redes (tarda minutos)
   operador auto|MCCMNC
@@ -151,6 +153,36 @@ fn apn(v: &[&str]) -> R<(u8, Apn)> {
     Ok((sesion, a))
 }
 
+pub(crate) fn preferir_tecnologias(p: &mut dyn Protocolo, v: &[&str]) -> R<()> {
+    let tecnologias = v.iter().map(|t| tecnologia(t)).collect::<R<Vec<_>>>()?;
+    p.preferir(&Preferencia { tecnologias, ..Preferencia::default() })
+}
+
+pub(crate) fn preferir_bandas(p: &mut dyn Protocolo, v: &[&str]) -> R<()> {
+    let mut pref = Preferencia::default();
+    for par in v.chunks(2) {
+        let lista = dar(par, 1, "las bandas separadas por comas")?
+            .split(',')
+            .map(|b| b.parse::<u16>().map_err(|_| falta("números de banda")))
+            .collect::<R<Vec<_>>>()?;
+        match par[0] {
+            "lte" => pref.bandas_lte = lista,
+            "nr" => pref.bandas_nr = lista,
+            _ => return Err(falta("lte o nr")),
+        }
+    }
+    p.preferir(&pref)
+}
+
+/// Si la línea cambia el PIN o la eSIM (lo que una conexión limitada no puede).
+pub(crate) fn pide_derecho(aparatos: &[Aparato], linea: &str) -> bool {
+    let mut v: Vec<&str> = linea.split_whitespace().collect();
+    if v.first().is_some_and(|n| aparatos.iter().any(|a| a.nombre == *n)) {
+        v.remove(0);
+    }
+    cambia_pin_o_esim(&v)
+}
+
 pub(crate) fn ejecutar(aparatos: &mut [Aparato], nucleo: &Rc<RefCell<Nucleo>>, linea: &str) -> String {
     let mut v: Vec<&str> = linea.split_whitespace().collect();
     let elegido = v.first().and_then(|n| aparatos.iter().position(|a| a.nombre == *n));
@@ -179,18 +211,27 @@ fn una(a: &mut Aparato, nucleo: &Rc<RefCell<Nucleo>>, orden: &str, v: &[&str]) -
     match orden {
         "estado" => Ok(estado(a, nucleo)),
         "pin" | "puk" | "pin-cambiar" | "pin-exigir" => {
-            let op = match orden {
-                "pin" => OpPin::Ingresar(dar(v, 0, "el PIN")?.to_string()),
-                "puk" => OpPin::Desbloquear { puk: dar(v, 0, "el PUK")?.to_string(), nuevo: dar(v, 1, "el PIN nuevo")?.to_string() },
-                "pin-cambiar" => OpPin::Cambiar { viejo: dar(v, 0, "el PIN")?.to_string(), nuevo: dar(v, 1, "el PIN nuevo")?.to_string() },
-                _ => OpPin::Exigir { exigir: leer_si_no(v.first())?, pin: dar(v, 1, "el PIN")?.to_string() },
+            let mut v = v.to_vec();
+            let recordar = v.last() == Some(&"recordar");
+            if recordar {
+                v.pop();
+            }
+            let (que, uno, otro) = match orden {
+                "pin" => (pin::INGRESAR, dar(&v, 0, "el PIN")?, ""),
+                "puk" => (pin::DESBLOQUEAR, dar(&v, 0, "el PUK")?, dar(&v, 1, "el PIN nuevo")?),
+                "pin-cambiar" => (pin::CAMBIAR, dar(&v, 0, "el PIN")?, dar(&v, 1, "el PIN nuevo")?),
+                _ => {
+                    let que = if leer_si_no(v.first())? { pin::EXIGIR } else { pin::NO_EXIGIR };
+                    (que, dar(&v, 1, "el PIN")?, "")
+                }
             };
-            a.protocolo()?.pin(&op)?;
-            hecho()
+            a.pin(que, uno, otro, recordar)
         }
+        "pin-olvidar" => a.pin(pin::OLVIDAR, "", "", false),
         "radio" => {
             let encender = leer_si_no(v.first())?;
             let (f, e) = a.protocolo()?.radio(Some(encender))?;
+            a.recordar(|g| g.radio_apagada = !encender);
             Ok(format!("interruptor {}, radio {}", si_no(f), if e { "encendida" } else { "apagada" }))
         }
         "operadores" => {
@@ -207,46 +248,46 @@ fn una(a: &mut Aparato, nucleo: &Rc<RefCell<Nucleo>>, orden: &str, v: &[&str]) -
         "operador" => {
             let o = dar(v, 0, "«auto» o el MCCMNC")?;
             a.protocolo()?.registrar((o != "auto").then_some(o))?;
+            a.recordar(|g| g.operador = if o == "auto" { String::new() } else { o.to_string() });
             hecho()
         }
         "senal" => Ok(a.protocolo()?.senal()?.texto()),
         "bandas" => a.protocolo()?.bandas(),
         "red" => {
-            let tecnologias = v.iter().map(|t| tecnologia(t)).collect::<R<Vec<_>>>()?;
-            a.protocolo()?.preferir(&Preferencia { tecnologias, ..Preferencia::default() })?;
+            preferir_tecnologias(a.protocolo()?, v)?;
+            a.recordar(|g| g.red = v.join(" "));
             hecho()
         }
         "red-bandas" => {
-            let mut p = Preferencia::default();
-            for par in v.chunks(2) {
-                let lista = dar(par, 1, "las bandas separadas por comas")?
-                    .split(',')
-                    .map(|b| b.parse::<u16>().map_err(|_| falta("números de banda")))
-                    .collect::<R<Vec<_>>>()?;
-                match par[0] {
-                    "lte" => p.bandas_lte = lista,
-                    "nr" => p.bandas_nr = lista,
-                    _ => return Err(falta("lte o nr")),
-                }
-            }
-            a.protocolo()?.preferir(&p)?;
+            preferir_bandas(a.protocolo()?, v)?;
+            a.recordar(|g| g.bandas = v.join(" "));
             hecho()
         }
         "conectar" => {
-            let (sesion, apn) = apn(v)?;
-            a.conectar(sesion, apn)
+            let (sesion, mut pedido) = apn(v)?;
+            // Sin decir nada, la que se guardó.
+            if v.iter().step_by(2).all(|o| *o == "sesion")
+                && let Some(g) = a.apn_guardado(sesion)
+            {
+                pedido = g;
+            }
+            a.querer(sesion, pedido)
         }
         "desconectar" => {
             let sesion = v.first().map_or(Ok(0), |n| n.parse().map_err(|_| falta("un número de sesión")))?;
-            a.desconectar(sesion);
+            a.dejar(sesion);
             hecho()
         }
         "itinerancia" => {
             a.itinerancia = leer_si_no(v.first())?;
+            let si = a.itinerancia;
+            a.recordar(|g| g.itinerancia = si);
             hecho()
         }
         "despertar" => {
             a.despertar = leer_si_no(v.first())?;
+            let si = a.despertar;
+            a.recordar(|g| g.despertar = si);
             hecho()
         }
         "usado" => {
@@ -272,30 +313,13 @@ fn una(a: &mut Aparato, nucleo: &Rc<RefCell<Nucleo>>, orden: &str, v: &[&str]) -
 fn sms(a: &mut Aparato, v: &[&str]) -> R<String> {
     match dar(v, 0, "listar, enviar o borrar")? {
         "listar" => {
-            let guardados = a.protocolo()?.sms_listar()?;
-            let mut sueltos = Vec::new();
-            let mut t = String::new();
-            for g in guardados {
-                match sms::leer(&g.pdu) {
-                    Ok(m) => sueltos.push((g.indice, m)),
-                    Err(e) => t += &format!("[{}] no se entiende: {}\n", g.indice, e),
-                }
-            }
-            for (indices, m) in sms::unir(sueltos) {
-                t += &format!("{:?} {} {}: {}\n", indices, m.numero, m.fecha, m.texto);
-            }
+            let t: String = a.mensajes()?.into_iter().map(|(i, m)| format!("{:?} {} {}: {}\n", i, m.numero, m.fecha, m.texto)).collect();
             Ok(if t.is_empty() { String::from("no hay mensajes") } else { t })
         }
         "enviar" => {
             let numero = dar(v, 1, "el número")?;
             dar(v, 2, "el texto")?;
-            let texto = v[2..].join(" ");
-            let partes = sms::armar(numero, &texto, (nv_reloj() & 0xff) as u8)?;
-            let n = partes.len();
-            for p in partes {
-                a.protocolo()?.sms_enviar(&p)?;
-            }
-            Ok(format!("enviado en {} mensaje(s)", n))
+            a.sms_mandar(numero, &v[2..].join(" "))
         }
         "borrar" => {
             dar(v, 1, "el índice")?;
@@ -307,11 +331,6 @@ fn sms(a: &mut Aparato, v: &[&str]) -> R<String> {
         }
         _ => Err(falta("listar, enviar o borrar")),
     }
-}
-
-/// Para que dos mensajes largos seguidos no compartan referencia.
-fn nv_reloj() -> u64 {
-    (biblioteca::tiempo::monotonico() / 1_000_000) as u64
 }
 
 fn esim(a: &mut Aparato, v: &[&str]) -> R<String> {

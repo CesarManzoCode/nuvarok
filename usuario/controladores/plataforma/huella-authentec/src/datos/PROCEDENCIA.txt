@@ -1,0 +1,11 @@
+Lo que hay en esta carpeta sale de libfprint (https://gitlab.freedesktop.org/libfprint/libfprint)
+y sigue bajo su licencia, GNU LGPL 2.1 o posterior (entera en `LGPL-2.1.txt`,
+aquí al lado), no bajo la MIT del resto del repositorio. Los datos se sacaron de
+los arreglos de cada archivo, sin cambiar los bytes.
+
+aes1660_inicio_1.bin, aes1660_inicio_2.bin  libfprint/drivers/aes1660.h
+aes2660_inicio_1.bin, aes2660_inicio_2.bin  libfprint/drivers/aes2660.h
+
+Derechos de autor, como los declaran esos archivos:
+
+  2012 Vasily Khoruzhick <anarsoul@gmail.com>

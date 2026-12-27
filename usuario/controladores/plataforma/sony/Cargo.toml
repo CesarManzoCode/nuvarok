@@ -1,0 +1,18 @@
+# Sony VAIO, por su aparato SNY5001 del ACPI.
+[package]
+name = "ctl-plataforma-sony"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "../../enlace.rs"
+
+[[bin]]
+name = "ctl-plataforma-sony"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+biblioteca = { path = "../../../biblioteca" }
+controlador = { path = "../../../controlador" }
+marcas = { path = "../../../controladores-comun/marcas" }

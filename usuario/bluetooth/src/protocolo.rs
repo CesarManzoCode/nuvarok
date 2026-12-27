@@ -18,6 +18,8 @@ pub const NOMBRE_ADMINISTRADOR: &str = "administrador";
 
 /// Aparatos por respuesta, para que quepa en un mensaje.
 pub const APARATOS_POR_RESPUESTA: usize = 32;
+/// `Aparato::bateria` cuando no se sabe.
+pub const SIN_BATERIA: u8 = 0xff;
 
 pub mod operacion {
     /// Otra conexión con el servicio (llega como manija).
@@ -45,6 +47,13 @@ pub mod operacion {
     pub const DETALLE: u32 = 16;
     /// Texto perfil, dirección y bytes → lo que conteste el perfil.
     pub const PERFIL: u32 = 17;
+    /// Un canal adjunto: avisos para quien solo mira (no contesta preguntas ni
+    /// cuenta como alguien a quien preguntar).
+    pub const OBSERVAR: u32 = 18;
+    /// Un canal con `sonido` adjunto: para oír lo que mande un teléfono.
+    pub const SONIDO: u32 = 19;
+    /// Un canal con `red` adjunto: para las interfaces de red personal.
+    pub const RED: u32 = 20;
 }
 
 #[derive(Default)]
@@ -161,6 +170,8 @@ pub struct Aparato {
     pub emparejado: bool,
     pub confiado: bool,
     pub conectado: bool,
+    /// 0 a 100, o [`SIN_BATERIA`].
+    pub bateria: u8,
 }
 
 impl Aparato {
@@ -171,13 +182,14 @@ impl Aparato {
             .u32(self.clase)
             .u16(self.apariencia)
             .u8(self.rssi as u8)
-            .u8(banderas);
+            .u8(banderas)
+            .u8(self.bateria);
     }
 
     pub fn leer(l: &mut Lector) -> Option<Aparato> {
         let direccion = direccion(l)?;
         let nombre = texto(l)?;
-        let (clase, apariencia, rssi, b) = (l.u32()?, l.u16()?, l.u8()? as i8, l.u8()?);
+        let (clase, apariencia, rssi, b, bateria) = (l.u32()?, l.u16()?, l.u8()? as i8, l.u8()?, l.u8()?);
         Some(Aparato {
             direccion,
             nombre,
@@ -187,6 +199,7 @@ impl Aparato {
             emparejado: b & 1 != 0,
             confiado: b & 2 != 0,
             conectado: b & 4 != 0,
+            bateria,
         })
     }
 }

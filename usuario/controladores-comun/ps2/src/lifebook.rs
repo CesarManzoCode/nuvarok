@@ -35,6 +35,11 @@ struct Lifebook {
     tocando: bool,
 }
 
+/// Si el equipo con ese nombre lleva esta pantalla.
+pub fn conocido(equipo: &str) -> bool {
+    TRES.contains(&equipo) || SEIS.contains(&equipo)
+}
+
 pub fn detectar(puerto: &mut dyn Puerto) -> Result<Option<Box<dyn Protocolo>>, Fallo> {
     let Some(equipo) = puerto.equipo() else { return Ok(None) };
     let seis = SEIS.contains(&equipo.as_str());

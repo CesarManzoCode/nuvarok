@@ -283,7 +283,10 @@ energía; al despertar, en orden inverso.
   más hondo de la LPIT. Un contador quieto se avisa: algo no dejó dormir.
 - Los procesadores sin `_CST` usan los estados propios de su `_LPI`.
 
-### Lo que falta
+#La medición de cada CPU trae también `nucleo_mc`, la temperatura de su núcleo donde hay sensor
+por núcleo (Intel, MSR 0x19C).
+
+## Lo que falta
 - GPE de un bloque propio (ACPI0006): sus `_PRW` se avisan y no se atienden.
 - AMD: el aviso al controlador de energía del procesador (AMDI000x) que
   permite el estado más hondo es de un controlador que no existe; sin él se

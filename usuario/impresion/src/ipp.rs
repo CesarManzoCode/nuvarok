@@ -8,8 +8,12 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+use biblioteca as nv;
 use impresion_formatos::{Calidad, Duplex, Opciones, Reverso};
+use nv::sinc::Mutex;
+use nv::tiempo::Duracion;
 
+use crate::autenticar::{Credencial, Reto, leer_reto};
 use crate::documento::Salida;
 use crate::flujo::{Flujo, PLAZO_LARGO};
 use crate::http;
@@ -244,15 +248,72 @@ pub struct Puerta {
     pub uri: String,
     /// Si la conexión se cierra al terminar cada pedido.
     pub cerrar: bool,
+    pub clave: Option<Credencial>,
+    /// Lo que el equipo pidió la última vez, para mandarlo de antemano.
+    pub reto: Mutex<Option<Reto>>,
 }
 
 impl Puerta {
-    fn enviar(&self, peticion: Peticion, documento: Option<&mut http::Escritor<'_>>) -> Result<Respuesta, String> {
-        let mut flujo = (self.abrir)()?;
-        if documento.is_some() {
-            // Una impresora sin papel deja de aceptar datos hasta que se le pone.
-            flujo.plazo(PLAZO_LARGO);
+    /// El usuario con que se presenta un trabajo.
+    pub fn usuario(&self) -> &[u8] {
+        self.clave.as_ref().map(|c| c.usuario.as_bytes()).filter(|u| !u.is_empty()).unwrap_or(b"usuario")
+    }
+
+    /// Un pedido HTTP a este equipo. Si contesta 401 y hay usuario y clave, se
+    /// repite con ellos (el cuerpo se vuelve a generar).
+    #[allow(clippy::too_many_arguments)]
+    pub fn pedir_http(
+        &self,
+        metodo: &str,
+        ruta: &str,
+        tipo: Option<&str>,
+        tope: usize,
+        plazo: Option<Duracion>,
+        mut cuerpo: Option<&mut http::Escritor<'_>>,
+    ) -> Result<http::Respuesta, String> {
+        // La primera vez, el reto; otra si solo había caducado.
+        for _ in 0..3 {
+            let mut flujo = (self.abrir)()?;
+            if let Some(p) = plazo {
+                flujo.plazo(p);
+            }
+            let autorizacion = match (&self.clave, self.reto.tomar().as_mut()) {
+                (Some(c), Some(r)) => Some(r.autorizacion(c, metodo, ruta)?),
+                _ => None,
+            };
+            let pedido = http::Pedido {
+                metodo,
+                equipo: &self.equipo,
+                ruta,
+                tipo,
+                cerrar: self.cerrar,
+                tope,
+                autorizacion: autorizacion.as_deref(),
+            };
+            let r = match cuerpo.as_mut() {
+                Some(c) => http::pedir(flujo.as_mut(), &pedido, Some(&mut **c))?,
+                None => http::pedir(flujo.as_mut(), &pedido, None)?,
+            };
+            if r.codigo != 401 {
+                return Ok(r);
+            }
+            let Some((reto, caducado)) = leer_reto(r.cabeceras_de("WWW-Authenticate")) else {
+                return Err(String::from("el equipo pide una autorización que no se sabe dar (HTTP 401)"));
+            };
+            if self.clave.is_none() {
+                return Err(String::from("el equipo pide usuario y clave: «ajustar <nombre> usuario=… clave=…»"));
+            }
+            if autorizacion.is_some() && !caducado {
+                return Err(String::from("el equipo rechazó el usuario o la clave (HTTP 401)"));
+            }
+            *self.reto.tomar() = Some(reto);
         }
+        Err(String::from("el equipo sigue pidiendo autorización (HTTP 401)"))
+    }
+
+    fn enviar(&self, peticion: Peticion, documento: Option<&mut http::Escritor<'_>>) -> Result<Respuesta, String> {
+        // Una impresora sin papel deja de aceptar datos hasta que se le pone.
+        let plazo = documento.is_some().then_some(PLAZO_LARGO);
         let cabeza = peticion.0;
         let mut documento = documento;
         let mut escribir = |salida: &mut dyn Salida| -> Result<(), String> {
@@ -262,18 +323,9 @@ impl Puerta {
                 None => Ok(()),
             }
         };
-        let pedido = http::Pedido {
-            metodo: "POST",
-            equipo: &self.equipo,
-            ruta: &self.ruta,
-            tipo: Some("application/ipp"),
-            cerrar: self.cerrar,
-            tope: TOPE_RESPUESTA,
-        };
-        let r = http::pedir(flujo.as_mut(), &pedido, Some(&mut escribir))?;
+        let r = self.pedir_http("POST", &self.ruta, Some("application/ipp"), TOPE_RESPUESTA, plazo, Some(&mut escribir))?;
         if r.codigo != 200 {
             return Err(match r.codigo {
-                401 => String::from("la impresora pide usuario y contraseña (HTTP 401), que no se sabe mandar"),
                 404 => format!("la impresora no tiene la ruta «{}» (HTTP 404)", self.ruta),
                 426 => String::from("la impresora exige conexión cifrada (HTTP 426): use ipps://"),
                 c => format!("la impresora contestó HTTP {}", c),
@@ -432,7 +484,7 @@ pub fn consultar(puerta: &Puerta) -> Result<Estado, String> {
     let mut version = (2, 0);
     let r = loop {
         let mut p = puerta.pedir(version, OP_IMPRESORA);
-        p.atributo(NOMBRE, "requesting-user-name", b"usuario");
+        p.atributo(NOMBRE, "requesting-user-name", puerta.usuario());
         p.atributo(CLAVE, "requested-attributes", b"all");
         p.0.push(FIN);
         let r = puerta.enviar(p, None)?;
@@ -489,7 +541,7 @@ pub fn imprimir(
     documento: &mut http::Escritor<'_>,
 ) -> Result<i32, String> {
     let mut p = puerta.pedir(c.version, OP_IMPRIMIR);
-    p.atributo(NOMBRE, "requesting-user-name", b"usuario");
+    p.atributo(NOMBRE, "requesting-user-name", puerta.usuario());
     p.atributo(NOMBRE, "job-name", titulo.as_bytes());
     p.atributo(TIPO, "document-format", tipo.as_bytes());
     p.grupo(GRUPO_TRABAJO);
@@ -532,7 +584,7 @@ pub enum Progreso {
 pub fn progreso(puerta: &Puerta, c: &Capacidades, trabajo: i32) -> Result<Progreso, String> {
     let mut p = puerta.pedir(c.version, OP_TRABAJO);
     p.atributo(ENTERO, "job-id", &trabajo.to_be_bytes());
-    p.atributo(NOMBRE, "requesting-user-name", b"usuario");
+    p.atributo(NOMBRE, "requesting-user-name", puerta.usuario());
     p.0.push(FIN);
     let r = puerta.enviar(p, None)?;
     // Muchas olvidan un trabajo en cuanto lo terminan.
@@ -554,7 +606,7 @@ pub fn progreso(puerta: &Puerta, c: &Capacidades, trabajo: i32) -> Result<Progre
 pub fn cancelar(puerta: &Puerta, c: &Capacidades, trabajo: i32) -> Result<(), String> {
     let mut p = puerta.pedir(c.version, OP_CANCELAR);
     p.atributo(ENTERO, "job-id", &trabajo.to_be_bytes());
-    p.atributo(NOMBRE, "requesting-user-name", b"usuario");
+    p.atributo(NOMBRE, "requesting-user-name", puerta.usuario());
     p.0.push(FIN);
     puerta.enviar(p, None)?.comprobar().map(|_| ())
 }

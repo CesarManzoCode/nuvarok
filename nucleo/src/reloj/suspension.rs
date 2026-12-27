@@ -145,6 +145,7 @@ pub fn reanudar() -> Result<(), Error> {
     // 5. Página de tiempo y temporizadores de esta CPU.
     republicar();
     super::relevo::reanudar();
+    crate::anfitriones::iniciar_cpu();
     temporizadores::iniciar_cpu()?;
     super::respaldo::vigilar();
     ANOTADO.store(false, Ordering::Release);
@@ -186,6 +187,7 @@ pub fn reanudar_cpu() -> Result<(), Error> {
         return Err(e);
     }
     CPUS_VERIFICADAS.fetch_add(1, Ordering::Relaxed);
+    crate::anfitriones::iniciar_cpu();
     let resultado = temporizadores::iniciar_cpu();
     recalcular_confianza();
     republicar();

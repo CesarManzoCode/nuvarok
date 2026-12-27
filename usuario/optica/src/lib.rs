@@ -33,8 +33,9 @@ pub use grabar::{Formato, Grabacion, TipoPista};
 /// Bytes de datos de un sector y de uno de audio.
 pub const SECTOR: usize = 2048;
 pub const SECTOR_AUDIO: usize = 2352;
-/// Sectores que se piden de una vez.
-const TANDA: u32 = 16;
+/// Lo que se pide de una vez: 16 sectores de datos o 13 de audio, que caben en
+/// una orden cruda del servicio de discos.
+const TANDA: usize = 32 * 1024;
 
 /// El disco que está puesto.
 #[derive(Clone, Debug, Default)]
@@ -202,7 +203,7 @@ impl<E: Ejecutor> Optica<E> {
 
     /// El texto del disco (CD-TEXT), tal cual: paquetes de 18 bytes.
     pub fn texto_cd(&mut self) -> Result<Vec<u8>, FalloOrden> {
-        let b = self.preguntar("READ TOC (CD-TEXT)", &mmc::leer_indice(5, 0, 0xfffe), 0xfffe)?;
+        let b = self.preguntar("READ TOC (CD-TEXT)", &mmc::leer_indice(5, 0, 0x7ffe), 0x7ffe)?;
         Ok(b.get(4..).unwrap_or(&[]).to_vec())
     }
 
@@ -233,7 +234,7 @@ impl<E: Ejecutor> Optica<E> {
             return Err(FalloOrden::nuevo(ClaseFallo::Argumento, format!("{}: el búfer no es de sectores de {} bytes", que, sector)));
         }
         let mut lba = lba;
-        for tanda in destino.chunks_mut(sector * TANDA as usize) {
+        for tanda in destino.chunks_mut(TANDA / sector * sector) {
             let n = (tanda.len() / sector) as u32;
             let mut intento = 0;
             loop {

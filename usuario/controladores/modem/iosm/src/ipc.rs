@@ -194,7 +194,7 @@ impl Ipc {
             return Err(Fallo::no_soportado(if etapa == ETAPA_CAIDA {
                 "un módem caído: hay que apagar y encender el equipo"
             } else {
-                "un módem sin su firmware cargado (arranca desde el equipo, y eso no está)"
+                "un módem sin firmware en su memoria: hay que grabárselo (no es un arranque desde el equipo, y grabarlo no está)"
             }));
         }
         // La ficha del chip mide siempre lo mismo.

@@ -19,7 +19,8 @@ zonas_protegidas:
 
 ## Qué hace y qué promete
 El MediaTek T700 (FM350, `14c3:4d75`): saludo con los dos sistemas del módem, MBIM y AT por
-CLDMA y paquetes por DPMAIF. Suspende y reanuda avisando al módem. Fuentes en
+CLDMA y paquetes por DPMAIF. El arranque va por pasos, sin detener a los demás módems;
+lee el volcado de una excepción, y si el módem no vuelve se le reinicia por el `_RST`. Suspende y reanuda avisando al módem. Fuentes en
 [I-106](../investigacion/externa/I-106.md).
 
 ## Se toca libremente
@@ -33,8 +34,7 @@ El canal, el largo y el búfer de cada aviso PIT vienen del aparato.
 
 ## Lo que falta
 - Que no se ha compilado ni probado.
-- Reiniciar el módem (usa los métodos `_RST` del ACPI) y atender el vector de reinicio.
-- El diálogo de excepción y el volcado; el puerto de diagnóstico y el de firmware.
+- El puerto de diagnóstico y el de firmware.
 - Solo se usa la primera cola de subida.
 
 ## Pruebas

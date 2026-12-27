@@ -15,6 +15,7 @@ use nv::interfaz::{PLAZO_INFINITO, modo_espera, senales};
 use nv::tiempo::Instante;
 use nv::{Error, Puerto};
 
+use crate::dedo::{self, Dedo, Mirada};
 use crate::base::{App, Escena};
 use crate::controles::{Campo, Dialogo, IZQUIERDO, Lista, Raton, boton, botonera};
 
@@ -37,6 +38,8 @@ struct Vista {
     parte: (u64, u64),
     error: String,
     dialogo: Option<(Dialogo, Para)>,
+    /// La lectura que acompaña al diálogo del super sudo.
+    dedo: Option<Dedo>,
 }
 
 struct Zonas {
@@ -89,7 +92,13 @@ impl Vista {
             Err(f) if f.error == Error::SinDerechos => {
                 let mut campo = Campo::nuevo("");
                 campo.oculto = true;
-                let d = Dialogo::nuevo("Super sudo", format!("{}", f), Some(campo), &["Seguir", "Cancelar"]);
+                let que = if quitar { proteccion::SISTEMA } else { proteccion::GESTORES };
+                self.dedo = Dedo::pedir(&s.ancla, que, 1);
+                let mut texto = format!("{}", f);
+                if self.dedo.is_some() {
+                    texto = format!("{}\n{}", texto, dedo::AVISO);
+                }
+                let d = Dialogo::nuevo("Super sudo", texto, Some(campo), &["Seguir", "Cancelar"]);
                 self.dialogo = Some((d, Para::ConSuperSudo(id, quitar)));
             }
             Err(f) => self.error = format!("{}", f),
@@ -98,6 +107,9 @@ impl Vista {
 
     fn contestar(&mut self, s: &Sesion, boton: usize) {
         let Some((d, para)) = self.dialogo.take() else { return };
+        if let Some(dedo) = self.dedo.take() {
+            dedo.soltar(&s.ancla);
+        }
         if boton != 0 {
             return;
         }
@@ -110,9 +122,32 @@ impl Vista {
                     self.error = format!("el super sudo no se levantó: {}", f);
                     return;
                 }
-                self.pedir(s, id, quitar);
-                if let Err(f) = s.ancla.bajar() {
-                    self.error = format!("el super sudo no se pudo bajar: {}", f);
+                self.pedir_y_bajar(s, id, quitar);
+            }
+        }
+    }
+
+    fn pedir_y_bajar(&mut self, s: &Sesion, id: String, quitar: bool) {
+        self.pedir(s, id, quitar);
+        if let Err(f) = s.ancla.bajar() {
+            self.error = format!("el super sudo no se pudo bajar: {}", f);
+        }
+    }
+
+    /// Si el dedo levantó, sigue lo que el diálogo abierto pedía.
+    fn mirar_dedo(&mut self, s: &Sesion) {
+        let Some(dedo) = &mut self.dedo else { return };
+        match dedo.mirar(&s.ancla) {
+            Mirada::Sigue => {}
+            Mirada::No(texto) => {
+                self.dedo = None;
+                self.error = format!("el dedo no sirvió ({}): escriba la clave", texto);
+            }
+            Mirada::Levantado => {
+                self.dedo = None;
+                match self.dialogo.take() {
+                    Some((_, Para::ConSuperSudo(id, quitar))) => self.pedir_y_bajar(s, id, quitar),
+                    otro => self.dialogo = otro,
                 }
             }
         }
@@ -272,10 +307,11 @@ pub fn correr(s: &Sesion, esc: Escritorio) -> Result<(), String> {
             observando = true;
         }
         x.dibujar(&mut app);
-        match puerto.esperar_uno(PLAZO_INFINITO) {
-            Ok(_) => {}
+        match puerto.esperar_uno(x.dedo.as_ref().map_or(PLAZO_INFINITO, Dedo::plazo)) {
+            Ok(_) | Err(Error::PlazoVencido) => {}
             Err(e) => return Err(falla(e)),
         }
+        x.mirar_dedo(s);
         if x.seguir(s) && observando {
             let _ = puerto.cancelar_espera(PROGRESO);
             observando = false;

@@ -1,16 +1,18 @@
 //! Módulo de las Wi-Fi de Broadcom y Cypress con el MAC en su firmware
-//! (FullMAC): por PCIe con anillos de mensajes y por USB con BCDC.
+//! (FullMAC): por PCIe con anillos de mensajes y por USB y SDIO con BCDC.
 
 #![no_std]
 #![no_main]
 
 extern crate alloc;
 
+mod capacidades;
 mod eventos;
 mod firmware;
 mod fmac;
 mod msgbuf;
 mod pcie;
+mod sdio;
 mod transporte;
 mod usb;
 mod wl;
@@ -75,31 +77,31 @@ controlador::modulo! {
         Regla::usb(0x13b1, 0x0039).dato(WCC),
         Regla::usb(0x043e, 0x3101).dato(WCC),
         Regla::usb(0x04b4, 0xbd29).dato(WCC),
-        // Los de SDIO, para decir por qué no se toman.
-        Regla::sdio(0x02d0, 0x4324),
-        Regla::sdio(0x02d0, 0x4329),
-        Regla::sdio(0x02d0, 0x4330),
-        Regla::sdio(0x02d0, 0x4334),
-        Regla::sdio(0x02d0, 0x4335),
-        Regla::sdio(0x02d0, 0x4339),
-        Regla::sdio(0x02d0, 0x4345),
-        Regla::sdio(0x02d0, 0x4354),
-        Regla::sdio(0x02d0, 0x4355),
-        Regla::sdio(0x02d0, 0x4356),
-        Regla::sdio(0x02d0, 0x4359),
-        Regla::sdio(0x02d0, 0x4373),
-        Regla::sdio(0x02d0, 0xa804),
-        Regla::sdio(0x02d0, 0xa887),
-        Regla::sdio(0x02d0, 0xa94c),
-        Regla::sdio(0x02d0, 0xa94d),
-        Regla::sdio(0x02d0, 0xa962),
-        Regla::sdio(0x02d0, 0xa9a4),
-        Regla::sdio(0x02d0, 0xa9a6),
-        Regla::sdio(0x02d0, 0xa9af),
-        Regla::sdio(0x02d0, 0xa9bf),
-        Regla::sdio(0x02d0, 0xaae7),
-        Regla::sdio(0x02d0, 0xaae8),
-        Regla::sdio(0x04b4, 0xbd3d),
+        // Los de SDIO, por su función 1; la 2 se le pide a la misma tarjeta.
+        Regla::sdio(0x02d0, 0xa887).revision(1, 1).dato(WCC),
+        Regla::sdio(0x02d0, 0x4324).revision(1, 1).dato(WCC),
+        Regla::sdio(0x02d0, 0x4329).revision(1, 1).dato(WCC),
+        Regla::sdio(0x02d0, 0x4330).revision(1, 1).dato(WCC),
+        Regla::sdio(0x02d0, 0x4334).revision(1, 1).dato(WCC),
+        Regla::sdio(0x02d0, 0xa94c).revision(1, 1).dato(WCC),
+        Regla::sdio(0x02d0, 0xa94d).revision(1, 1).dato(WCC),
+        Regla::sdio(0x02d0, 0xa962).revision(1, 1).dato(WCC),
+        Regla::sdio(0x02d0, 0xa9a4).revision(1, 1).dato(WCC),
+        Regla::sdio(0x02d0, 0x4335).revision(1, 1).dato(WCC),
+        Regla::sdio(0x02d0, 0x4339).revision(1, 1).dato(WCC),
+        Regla::sdio(0x02d0, 0xa9a6).revision(1, 1).dato(CYW),
+        Regla::sdio(0x02d0, 0xa9af).revision(1, 1).dato(WCC),
+        Regla::sdio(0x02d0, 0x4345).revision(1, 1).dato(CYW),
+        Regla::sdio(0x02d0, 0xa9bf).revision(1, 1).dato(CYW),
+        Regla::sdio(0x02d0, 0x4354).revision(1, 1).dato(WCC),
+        Regla::sdio(0x02d0, 0x4356).revision(1, 1).dato(WCC),
+        Regla::sdio(0x02d0, 0x4359).revision(1, 1).dato(WCC),
+        Regla::sdio(0x02d0, 0xaae7).revision(1, 1).dato(WCC),
+        Regla::sdio(0x02d0, 0xaae8).revision(1, 1).dato(WCC),
+        Regla::sdio(0x02d0, 0x4373).revision(1, 1).dato(CYW),
+        Regla::sdio(0x02d0, 0xa804).revision(1, 1).dato(CYW),
+        Regla::sdio(0x02d0, 0x4355).revision(1, 1).dato(CYW),
+        Regla::sdio(0x04b4, 0xbd3d).revision(1, 1).dato(CYW),
     ],
     firmware: &["brcm/brcmfmac*.bin", "brcm/brcmfmac*.txt", "brcm/brcmfmac*.clm_blob"],
     iniciar: iniciar,
@@ -113,14 +115,7 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
             Box::new(pcie::Pcie::nuevo(aparato, dato & SEMILLA != 0, avisos, firmware, &mut diario)?)
         }
         AparatoModulo::Usb(aparato) => Box::new(usb::Usb::nuevo(aparato, avisos, firmware, &mut diario)?),
-        AparatoModulo::Sdio(aparato) => {
-            return Err(Fallo::no_soportado(&format!(
-                "Broadcom por SDIO ({:04x}:{:04x}): usa la función 1 para el plano de fondo y la 2 para los datos, \
-                 y la interfaz SDIO entrega una sola",
-                aparato.fabricante(),
-                aparato.aparato()
-            )));
-        }
+        AparatoModulo::Sdio(aparato) => Box::new(sdio::Sdio::nuevo(aparato, avisos, firmware, &mut diario)?),
         otro => return Err(Fallo::no_soportado(&format!("Broadcom FullMAC no va por {}", otro.bus()))),
     };
     let tarjeta = fmac::Fmac::nuevo(transporte, fabricante == CYW, fabricante == WCC, diario)?;

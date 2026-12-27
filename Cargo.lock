@@ -32,6 +32,7 @@ dependencies = [
  "administrador",
  "biblioteca",
  "buses",
+ "camara",
  "comun",
  "controlador",
  "disco",
@@ -50,9 +51,15 @@ version = "0.1.0"
 dependencies = [
  "archivos",
  "biblioteca",
+ "bluetooth",
+ "bluetooth-pila",
  "comun",
  "dibujo",
+ "disco",
  "entorno",
+ "impresion",
+ "modem",
+ "usuarios",
  "wifi",
 ]
 
@@ -66,7 +73,9 @@ dependencies = [
  "disco",
  "ext4",
  "fat",
+ "iso9660",
  "ntfs",
+ "udf",
  "usb",
 ]
 
@@ -81,6 +90,14 @@ dependencies = [
 name = "ata"
 version = "0.1.0"
 dependencies = [
+ "controlador",
+]
+
+[[package]]
+name = "atheros-hal"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
  "controlador",
 ]
 
@@ -102,6 +119,10 @@ dependencies = [
  "comun",
  "controlador",
  "cripto",
+ "hid",
+ "puente-bluetooth",
+ "red",
+ "sonido",
 ]
 
 [[package]]
@@ -142,12 +163,28 @@ name = "buses"
 version = "0.1.0"
 dependencies = [
  "administrador",
+ "archivos",
  "biblioteca",
  "comun",
+ "comun-superio",
  "controlador",
+ "cripto",
+ "entorno",
+ "modem",
  "red",
  "usb4",
  "wmi",
+]
+
+[[package]]
+name = "camara"
+version = "0.1.0"
+dependencies = [
+ "administrador",
+ "archivos",
+ "biblioteca",
+ "comun",
+ "controlador",
 ]
 
 [[package]]
@@ -235,6 +272,46 @@ dependencies = [
 ]
 
 [[package]]
+name = "comun-globo"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "comun-periferico"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+]
+
+[[package]]
+name = "comun-sensores-camara"
+version = "0.1.0"
+dependencies = [
+ "controlador",
+]
+
+[[package]]
+name = "comun-superio"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "comun-virtio"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
 name = "configuracion"
 version = "0.1.0"
 dependencies = [
@@ -242,6 +319,7 @@ dependencies = [
  "biblioteca",
  "comun",
  "entorno",
+ "teclado",
  "usuarios",
 ]
 
@@ -281,6 +359,7 @@ dependencies = [
  "ata",
  "biblioteca",
  "controlador",
+ "nvme-oculto",
  "scsi",
 ]
 
@@ -530,6 +609,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-buses-hv-vmbus"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-globo",
+ "controlador",
+]
+
+[[package]]
 name = "ctl-buses-i2c-amd-mp2"
 version = "0.1.0"
 dependencies = [
@@ -665,6 +753,136 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-buses-vbox"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-globo",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-virtio-balloon"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-globo",
+ "comun-virtio",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-virtio-console"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-virtio",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-virtio-mmio"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-virtio-pci"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-virtio-rng"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-virtio",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-virtio-vsock"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-virtio",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-vmware"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-globo",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-buses-xen"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-camara-int3472"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-camara-ipu3"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-camara-ipu6"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-camara-sensor"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-sensores-camara",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-camara-tv-usb"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-camara-uvc"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
 name = "ctl-entrada-apple-spi"
 version = "0.1.0"
 dependencies = [
@@ -689,6 +907,15 @@ dependencies = [
  "biblioteca",
  "controlador",
  "tactil",
+]
+
+[[package]]
+name = "ctl-entrada-bluetooth"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "hid",
 ]
 
 [[package]]
@@ -737,6 +964,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-entrada-hid-sam"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "hid",
+]
+
+[[package]]
 name = "ctl-entrada-hid-spi"
 version = "0.1.0"
 dependencies = [
@@ -770,6 +1006,24 @@ dependencies = [
  "biblioteca",
  "controlador",
  "ps2",
+]
+
+[[package]]
+name = "ctl-entrada-ipts"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "hid",
+]
+
+[[package]]
+name = "ctl-entrada-ithc"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "hid",
 ]
 
 [[package]]
@@ -902,6 +1156,213 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-modem-iosm"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "modem",
+]
+
+[[package]]
+name = "ctl-modem-mhi"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "modem",
+]
+
+[[package]]
+name = "ctl-modem-t7xx"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "modem",
+]
+
+[[package]]
+name = "ctl-modem-usb-mbim"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "modem",
+ "modem-usb",
+]
+
+[[package]]
+name = "ctl-modem-usb-qmi"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "modem",
+ "modem-usb",
+]
+
+[[package]]
+name = "ctl-modem-usb-serie"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "modem",
+ "modem-usb",
+]
+
+[[package]]
+name = "ctl-periferico-ccid"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-periferico",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-periferico-cdc-acm"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-periferico",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-periferico-ch34x"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-periferico",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-periferico-cp210x"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-periferico",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-periferico-fido"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-periferico",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-periferico-ftdi"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-periferico",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-periferico-nfc"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-periferico",
+ "controlador",
+ "nfc",
+]
+
+[[package]]
+name = "ctl-periferico-paralelo"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "comun-periferico",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-periferico-pl2303"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-periferico",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-periferico-serie-varios"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-periferico",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-periferico-uart-pci"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "comun-periferico",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-plataforma-acer"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "marcas",
+ "wmi",
+]
+
+[[package]]
+name = "ctl-plataforma-alienware"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "marcas",
+ "wmi",
+]
+
+[[package]]
+name = "ctl-plataforma-apple"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "marcas",
+]
+
+[[package]]
+name = "ctl-plataforma-apple-gmux"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "marcas",
+]
+
+[[package]]
+name = "ctl-plataforma-asus"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "marcas",
+ "wmi",
+]
+
+[[package]]
 name = "ctl-plataforma-bateria-acpi"
 version = "0.1.0"
 dependencies = [
@@ -915,6 +1376,405 @@ version = "0.1.0"
 dependencies = [
  "biblioteca",
  "controlador",
+]
+
+[[package]]
+name = "ctl-plataforma-dell"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "marcas",
+ "wmi",
+]
+
+[[package]]
+name = "ctl-plataforma-dell-ddv"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "marcas",
+ "wmi",
+]
+
+[[package]]
+name = "ctl-plataforma-fintek"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-superio",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-plataforma-framework"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "marcas",
+]
+
+[[package]]
+name = "ctl-plataforma-fujitsu"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "marcas",
+]
+
+[[package]]
+name = "ctl-plataforma-gigabyte"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "marcas",
+ "wmi",
+]
+
+[[package]]
+name = "ctl-plataforma-hp"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "marcas",
+ "wmi",
+]
+
+[[package]]
+name = "ctl-plataforma-huawei"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "marcas",
+ "wmi",
+]
+
+[[package]]
+name = "ctl-plataforma-huella-authentec"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "huella",
+ "lector-huella",
+]
+
+[[package]]
+name = "ctl-plataforma-huella-egis"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "huella",
+ "lector-huella",
+]
+
+[[package]]
+name = "ctl-plataforma-huella-elan"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "huella",
+ "lector-huella",
+]
+
+[[package]]
+name = "ctl-plataforma-huella-focaltech"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "lector-huella",
+]
+
+[[package]]
+name = "ctl-plataforma-huella-fpc"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "lector-huella",
+]
+
+[[package]]
+name = "ctl-plataforma-huella-goodix"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "lector-huella",
+]
+
+[[package]]
+name = "ctl-plataforma-huella-mafp"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "lector-huella",
+]
+
+[[package]]
+name = "ctl-plataforma-huella-nextbiometrics"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "huella",
+ "lector-huella",
+]
+
+[[package]]
+name = "ctl-plataforma-huella-realtek"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "lector-huella",
+]
+
+[[package]]
+name = "ctl-plataforma-huella-secugen"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "huella",
+ "lector-huella",
+]
+
+[[package]]
+name = "ctl-plataforma-huella-synaptics"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "lector-huella",
+]
+
+[[package]]
+name = "ctl-plataforma-huella-uareu"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "cripto",
+ "huella",
+ "lector-huella",
+]
+
+[[package]]
+name = "ctl-plataforma-huella-upek"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "huella",
+ "lector-huella",
+]
+
+[[package]]
+name = "ctl-plataforma-huella-validity"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "huella",
+ "lector-huella",
+]
+
+[[package]]
+name = "ctl-plataforma-huella-veridicom"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "huella",
+ "lector-huella",
+]
+
+[[package]]
+name = "ctl-plataforma-ipmi"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-plataforma-ite"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-superio",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-plataforma-lenovo-ideapad"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "marcas",
+]
+
+[[package]]
+name = "ctl-plataforma-lenovo-thinkpad"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "marcas",
+]
+
+[[package]]
+name = "ctl-plataforma-lenovo-wmi"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "marcas",
+ "wmi",
+]
+
+[[package]]
+name = "ctl-plataforma-lg"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "marcas",
+]
+
+[[package]]
+name = "ctl-plataforma-movimiento-luz"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "hid",
+]
+
+[[package]]
+name = "ctl-plataforma-msi"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "marcas",
+ "wmi",
+]
+
+[[package]]
+name = "ctl-plataforma-msi-ec"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "marcas",
+]
+
+[[package]]
+name = "ctl-plataforma-npu-amd"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-plataforma-npu-intel"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-plataforma-nuvoton"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-superio",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-plataforma-rgb"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-plataforma-samsung"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "marcas",
+]
+
+[[package]]
+name = "ctl-plataforma-sensores-cpu"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-plataforma-sensores-i2c"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-plataforma-sony"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "marcas",
+]
+
+[[package]]
+name = "ctl-plataforma-sony-spic"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "marcas",
+]
+
+[[package]]
+name = "ctl-plataforma-surface"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "hid",
+ "marcas",
+]
+
+[[package]]
+name = "ctl-plataforma-surface-botones"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "marcas",
 ]
 
 [[package]]
@@ -934,7 +1794,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-plataforma-toshiba"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "marcas",
+]
+
+[[package]]
 name = "ctl-plataforma-tpm"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-plataforma-vigilantes"
 version = "0.1.0"
 dependencies = [
  "biblioteca",
@@ -1048,6 +1925,14 @@ dependencies = [
  "biblioteca",
  "controlador",
  "rednube",
+]
+
+[[package]]
+name = "ctl-red-hv-netvsc"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
 ]
 
 [[package]]
@@ -1233,12 +2118,46 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-red-virtio-net"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-virtio",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-red-vmxnet3"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-red-xen-netfront"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
 name = "ctl-sonido-analog"
 version = "0.1.0"
 dependencies = [
  "biblioteca",
  "codec-hda",
  "controlador",
+]
+
+[[package]]
+name = "ctl-sonido-bluetooth"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "puente-bluetooth",
 ]
 
 [[package]]
@@ -1493,6 +2412,182 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-video-aspeed"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+ "pantalla",
+ "video-marco",
+]
+
+[[package]]
+name = "ctl-video-bochs"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+ "pantalla",
+ "video-marco",
+]
+
+[[package]]
+name = "ctl-video-displaylink"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+ "pantalla",
+ "video-marco",
+]
+
+[[package]]
+name = "ctl-video-hyperv"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+ "pantalla",
+ "video-marco",
+]
+
+[[package]]
+name = "ctl-video-intel-gen4"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "intel-pantalla",
+ "pantalla",
+ "video-flujo",
+]
+
+[[package]]
+name = "ctl-video-intel-gen9"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "intel-graficas",
+ "pantalla",
+]
+
+[[package]]
+name = "ctl-video-intel-xe"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "intel-graficas",
+ "pantalla",
+]
+
+[[package]]
+name = "ctl-video-matrox-g200"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+ "pantalla",
+ "video-marco",
+]
+
+[[package]]
+name = "ctl-video-nvidia-clasica"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "pantalla",
+]
+
+[[package]]
+name = "ctl-video-nvidia-gsp"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "pantalla",
+]
+
+[[package]]
+name = "ctl-video-qxl"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+ "pantalla",
+ "video-marco",
+]
+
+[[package]]
+name = "ctl-video-vbox"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+ "pantalla",
+ "video-marco",
+]
+
+[[package]]
+name = "ctl-video-virtio-gpu"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "comun-virtio",
+ "controlador",
+ "pantalla",
+ "video-marco",
+]
+
+[[package]]
+name = "ctl-video-vmware-svga"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-buses",
+ "controlador",
+ "pantalla",
+ "video-marco",
+]
+
+[[package]]
+name = "ctl-wifi-ath5k"
+version = "0.1.0"
+dependencies = [
+ "atheros-hal",
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-wifi-ath9k"
+version = "0.1.0"
+dependencies = [
+ "atheros-hal",
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-wifi-ath9k-htc"
+version = "0.1.0"
+dependencies = [
+ "atheros-hal",
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
 name = "ctl-wifi-broadcom-fmac"
 version = "0.1.0"
 dependencies = [
@@ -1511,11 +2606,73 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-wifi-carl9170"
+version = "0.1.0"
+dependencies = [
+ "atheros-hal",
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-wifi-intel"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "intel-wifi",
+]
+
+[[package]]
+name = "ctl-wifi-intel-dvm"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "intel-wifi",
+]
+
+[[package]]
 name = "ctl-wifi-marvell"
 version = "0.1.0"
 dependencies = [
  "biblioteca",
  "controlador",
+]
+
+[[package]]
+name = "ctl-wifi-realtek-g"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-wifi-realtek-n-pcie"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "realtek-wifi-n",
+]
+
+[[package]]
+name = "ctl-wifi-realtek-n-sdio"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "realtek-wifi-n",
+]
+
+[[package]]
+name = "ctl-wifi-realtek-n-usb"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "realtek-wifi-n",
 ]
 
 [[package]]
@@ -1543,8 +2700,11 @@ dependencies = [
  "administrador",
  "ata",
  "biblioteca",
+ "cinta",
  "comun",
  "controlador",
+ "optica",
+ "scsi",
 ]
 
 [[package]]
@@ -1594,10 +2754,13 @@ name = "escritorio"
 version = "0.1.0"
 dependencies = [
  "biblioteca",
+ "bluetooth",
+ "bluetooth-pila",
  "comun",
  "dibujo",
  "entorno",
  "entrada",
+ "modem",
  "teclado",
  "usb",
  "video",
@@ -1624,6 +2787,15 @@ name = "fat"
 version = "0.1.0"
 dependencies = [
  "comun",
+]
+
+[[package]]
+name = "fido2"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "cripto",
 ]
 
 [[package]]
@@ -1662,15 +2834,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "huella"
+version = "0.1.0"
+
+[[package]]
 name = "impresion"
 version = "0.1.0"
 dependencies = [
  "administrador",
+ "archivos",
  "biblioteca",
+ "buses",
+ "comun",
  "controlador",
  "cripto",
+ "entorno",
  "impresion-formatos",
  "paquetes",
+ "rasterizar",
  "red",
 ]
 
@@ -1697,6 +2878,7 @@ dependencies = [
  "biblioteca",
  "bluetooth",
  "btrfs",
+ "buses",
  "capas",
  "cifrado",
  "comun",
@@ -1742,6 +2924,7 @@ dependencies = [
  "entorno",
  "ext4",
  "fat",
+ "teclado",
  "usuarios",
 ]
 
@@ -1762,18 +2945,56 @@ dependencies = [
 ]
 
 [[package]]
+name = "intel-graficas"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "intel-pantalla",
+ "pantalla",
+]
+
+[[package]]
+name = "intel-pantalla"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "pantalla",
+]
+
+[[package]]
+name = "intel-wifi"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
 name = "interprete"
 version = "0.1.0"
 dependencies = [
  "archivos",
  "biblioteca",
+ "bluetooth",
+ "bluetooth-pila",
+ "camara",
+ "cinta",
  "comun",
+ "controlador",
  "disco",
  "entorno",
+ "entrada",
  "ext4",
  "fat",
  "impresion",
+ "modem",
  "ntfs",
+ "optica",
+ "red",
+ "scsi",
+ "teclado",
  "usuarios",
  "wifi",
 ]
@@ -1786,6 +3007,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "lector-huella"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "huella",
+]
+
+[[package]]
 name = "linux"
 version = "0.1.0"
 dependencies = [
@@ -1795,6 +3025,7 @@ dependencies = [
  "entorno",
  "red",
  "sonido",
+ "teclado",
  "usuarios",
 ]
 
@@ -1814,6 +3045,42 @@ dependencies = [
  "biblioteca",
  "comun",
  "red",
+]
+
+[[package]]
+name = "marcas"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "modem"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "cripto",
+ "entorno",
+ "paquetes",
+ "red",
+]
+
+[[package]]
+name = "modem-usb"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "modem",
+]
+
+[[package]]
+name = "nfc"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
 ]
 
 [[package]]
@@ -1917,6 +3184,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "puente-bluetooth"
+version = "0.1.0"
+dependencies = [
+ "bluetooth-pila",
+]
+
+[[package]]
 name = "raid"
 version = "0.1.0"
 dependencies = [
@@ -1925,7 +3199,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "rasterizar"
+version = "0.1.0"
+dependencies = [
+ "compresion",
+ "comun",
+ "cripto",
+]
+
+[[package]]
 name = "realtek"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "realtek-wifi-n"
 version = "0.1.0"
 dependencies = [
  "biblioteca",
@@ -1992,11 +3283,17 @@ dependencies = [
  "archivos",
  "biblioteca",
  "bluetooth",
+ "buses",
+ "camara",
  "comun",
+ "controlador",
  "dibujo",
  "disco",
  "entorno",
+ "entrada",
  "hora",
+ "impresion",
+ "modem",
  "politica-energia",
  "red",
  "respaldo",
@@ -2023,6 +3320,13 @@ name = "tactil"
 version = "0.1.0"
 dependencies = [
  "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "tarjetas"
+version = "0.1.0"
+dependencies = [
  "controlador",
 ]
 
@@ -2069,6 +3373,7 @@ dependencies = [
  "comun",
  "controlador",
  "red",
+ "usb-almacen",
 ]
 
 [[package]]
@@ -2116,7 +3421,9 @@ version = "0.1.0"
 dependencies = [
  "archivos",
  "biblioteca",
+ "buses",
  "comun",
+ "controlador",
  "cripto",
 ]
 
@@ -2127,6 +3434,19 @@ dependencies = [
  "administrador",
  "biblioteca",
  "comun",
+ "controlador",
+ "pantalla",
+]
+
+[[package]]
+name = "video-flujo"
+version = "0.1.0"
+
+[[package]]
+name = "video-marco"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
  "controlador",
  "pantalla",
 ]

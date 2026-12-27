@@ -3,7 +3,7 @@ id: anfitrion
 tipo: declaracion
 capa: pieza
 codigo: usuario/anfitrion
-depende_de: [comun, biblioteca, administrador, controlador, catalogo, disco, usb, red, sonido, video, buses, entrada, aparatos, programas, llamadas, wifi, impresion]
+depende_de: [comun, biblioteca, administrador, controlador, catalogo, disco, usb, red, sonido, video, buses, camara, entrada, aparatos, programas, llamadas, wifi, impresion]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045, D-059, D-061]
 errores: [E-045, E-046, E-047, E-048]
 zonas_protegidas:
@@ -43,14 +43,15 @@ controlador y los otros recibían `Ocupado` ([E-045](../errores/E-045.md)).
 ### Biblioteca (`lib.rs`)
 - `MANEJADORES`: la tabla de manejadores que el anfitrión sabe correr. Cada
   entrada trae el nombre de su canal de servicio (`disco`, `usb`, `red`,
-  `sonido`, `video`, `buses`, `wifi`, `entrada`, `impresion`), su archivo propio en el paquete de arranque, cómo llama su
+  `sonido`, `video`, `buses`, `camara`, `wifi`, `entrada`, `impresion`), su archivo propio en el paquete de arranque, cómo llama su
   programa propio a la conexión con el administrador, `usa` (qué aparatos de
   la lista del administrador maneja; cada manejador la define junto a sus
   constantes: `usb::usa`, `sonido::usa`, `video::usa`), `familias` (de qué familias de
-  módulos es: maneja además los aparatos que el catálogo les asigna; `red`, `disco`, `usb`, `sonido`, `video`, `wifi`
+  módulos es: maneja además los aparatos que el catálogo les asigna; `red`, `disco`, `usb`, `sonido`, `video`, `wifi`, `camara`
   y `buses`, `usbc` y `thunderbolt` del servicio [buses](buses.md), `impresion` la suya), `cuando` (si se lanza siempre,
-  solo con un aparato suyo, como `buses`, o además cuando un cliente le habla, como `impresion`),
-  los `recursos` de más que pide (el video: `pantalla`, `memoria-fisica` y `puertos-video`; `buses`: `puertos` y
+  solo con un aparato suyo, como [camara](camara.md), o además cuando un cliente le habla, como `impresion` y
+  `buses`),
+  los `recursos` de más que pide (el video: `pantalla`, `memoria-fisica` y `puertos-video`; `disco`: `puertos-disco`; `buses`: `puertos` y
   `memoria-chipset`; en un mismo proceso se reparten por su nombre, que no se repite), qué
   `archivos` usa (el video: su microcódigo `gpu-*.bin`), `cliente_de` (el
   nombre del canal de servicio de otro manejador del que este es cliente:

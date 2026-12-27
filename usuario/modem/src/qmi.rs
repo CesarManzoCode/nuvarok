@@ -117,34 +117,29 @@ fn armar(servicio: u8, cliente: u8, transaccion: u16, id: u16, campos: &[u8]) ->
 
 /// El canal QMI de un módem MBIM: cada mensaje va en una orden y su respuesta
 /// vuelve en la contestación.
-pub struct PorMbim<M> {
-    mbim: M,
+pub struct PorMbim<'a, C> {
+    mbim: &'a mut Mbim<C>,
     cola: VecDeque<Vec<u8>>,
 }
 
-impl<M> PorMbim<M> {
-    pub fn nuevo(mbim: M) -> PorMbim<M> {
+impl<'a, C> PorMbim<'a, C> {
+    pub fn nuevo(mbim: &'a mut Mbim<C>) -> PorMbim<'a, C> {
         PorMbim { mbim, cola: VecDeque::new() }
     }
 }
 
-impl<M, C> Canal for PorMbim<M>
-where
-    M: core::borrow::BorrowMut<Mbim<C>>,
-    C: Canal,
-{
+impl<C: Canal> Canal for PorMbim<'_, C> {
     fn enviar(&mut self, datos: &[u8]) -> R<()> {
-        let r = self.mbim.borrow_mut().qmi(datos)?;
+        let r = self.mbim.qmi(datos)?;
         self.cola.push_back(r);
         Ok(())
     }
 
     fn recibir(&mut self, _plazo_ms: u32) -> R<Option<Vec<u8>>> {
         if self.cola.is_empty() {
-            let m = self.mbim.borrow_mut();
             // Recoge lo que el canal de MBIM tenga sin leer.
-            m.sondear();
-            self.cola.extend(m.indicaciones_qmi());
+            self.mbim.sondear();
+            self.cola.extend(self.mbim.indicaciones_qmi());
         }
         Ok(self.cola.pop_front())
     }
@@ -153,7 +148,7 @@ where
 /// Las respuestas de MBIM no caben en el mismo trait: el desbloqueo abre su
 /// propio cliente QMI sobre la sesión y lo suelta.
 pub fn desbloquear_por_mbim<C: Canal>(mbim: &mut Mbim<C>, metodo: &Metodo) -> R<()> {
-    let mut q = Qmi::nuevo(PorMbim::<&mut Mbim<C>>::nuevo(mbim));
+    let mut q = Qmi::nuevo(PorMbim::nuevo(mbim));
     let r = q.desbloquear(metodo);
     q.soltar_clientes();
     r
@@ -531,10 +526,24 @@ impl<C: Canal> Protocolo for Qmi<C> {
         if f.qmap != 0 {
             campos = campos.u32(0x15, f.max_datagramas).u32(0x16, f.max_descarga);
         }
-        let r = self.orden("formato de los datos", servicio::WDA, 0x0020, campos, PLAZO_MS)?;
+        // Los de antes no tienen WDA, o no aceptan IP desnuda: por USB siguen
+        // con tramas 802.3.
+        let viejo = FormatoDatos { qmap: 0, ethernet: true, ..*f };
+        let r = match self.orden("formato de los datos", servicio::WDA, 0x0020, campos, PLAZO_MS) {
+            Ok(r) => r,
+            Err(e) if f.enlace == 2 && matches!(e.clase, Clase::Rechazado | Clase::NoSoportado) => {
+                self.formato = viejo;
+                return Ok(viejo);
+            }
+            Err(e) => return Err(e),
+        };
         let leido = |t: u8| campo(&r, t).and_then(|v| u32_le(v, 0));
         if leido(0x11).is_some_and(|c| c != 2) {
-            return Err(ErrorModem::rechazado("el módem no acepta la capa de enlace de IP desnuda"));
+            if f.enlace != 2 {
+                return Err(ErrorModem::rechazado("el módem no acepta la capa de enlace de IP desnuda"));
+            }
+            self.formato = viejo;
+            return Ok(viejo);
         }
         let mut dado = *f;
         if leido(0x13).is_some_and(|p| p != protocolo) {

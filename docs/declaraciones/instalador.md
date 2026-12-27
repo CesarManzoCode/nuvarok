@@ -3,7 +3,7 @@ id: instalador
 tipo: declaracion
 capa: pieza
 codigo: usuario/instalador
-depende_de: [comun, biblioteca, entorno, archivos, disco, ext4, fat, usuarios, configuracion, distribuciones]
+depende_de: [comun, biblioteca, entorno, archivos, disco, ext4, fat, usuarios, configuracion, distribuciones, teclado]
 decisiones: [D-012, D-020, D-025, D-032, D-034, D-035, D-055, D-057]
 errores: []
 zonas_protegidas:
@@ -60,6 +60,10 @@ zonas_protegidas:
   vieja se queda donde estaba. La versión nueva se escribe y se relee en `\NUVAROK.NUE`; después
   la vieja pasa a `\NUVAROK.ANT`, la nueva a `\NUVAROK` y la vieja se borra. Si se
   corta entre los dos cambios, el [cargador](arranque.md) usa `\NUVAROK.ANT`.
+
+**Teclado.** Es lo primero que se pregunta, antes de cualquier contraseña: ocho
+a la vista, cualquier otra por su nombre, o nada para dejar la puesta. Rige al
+elegirla y se anota en el disco.
 
 ## Se toca libremente
 Los textos.

@@ -9,14 +9,21 @@ extern crate alloc;
 
 mod archivos_ordenes;
 mod ayuda;
+mod orden_bluetooth;
 mod consola;
 mod editor;
+mod entrada_ordenes;
 mod equipo;
 mod gestion;
+mod huella_ordenes;
 mod impresora;
 mod linux;
+mod perifericos_ordenes;
 mod shell;
+mod modem_ordenes;
+mod unidades_ordenes;
 mod wifi_ordenes;
+mod camara_ordenes;
 
 use biblioteca as nv;
 use entorno::Sesion;
@@ -26,6 +33,9 @@ use shell::Shell;
 nv::programa!(principal);
 
 fn principal(mut inicio: nv::Inicio) -> i64 {
+    if let Err(t) = teclado::cargar(inicio.programas_con_indice()) {
+        nv::eprintln!("{}", t);
+    }
     let sesion = match Sesion::tomar(&mut inicio) {
         Ok(s) => s,
         Err(cual) => return entorno::sesion::falta("interprete", cual),

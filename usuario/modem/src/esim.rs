@@ -1,6 +1,6 @@
 //! eSIM: la parte local del LPA (GSMA SGP.22, funciones ES10c) sobre un canal
-//! lógico a la eUICC: identidad, perfiles y avisos pendientes. Descargar un
-//! perfil pide hablar por HTTPS con el servidor del operador y no está.
+//! lógico a la eUICC: identidad, perfiles, avisos pendientes y lo que la
+//! descarga de un perfil (`descarga`) le pide.
 
 use alloc::format;
 use alloc::string::String;
@@ -113,14 +113,57 @@ pub enum Cambio {
     Borrar,
 }
 
+/// Lo que hace falta de quien lleva la tarjeta: el módem, o `mando` desde un
+/// programa.
+pub trait Tarjeta {
+    fn canal_abrir(&mut self, aid: &[u8]) -> R<u8>;
+    fn apdu(&mut self, canal: u8, apdu: &[u8]) -> R<Vec<u8>>;
+    fn canal_cerrar(&mut self, canal: u8) -> R<()>;
+}
+
+impl<P: Protocolo + ?Sized> Tarjeta for P {
+    fn canal_abrir(&mut self, aid: &[u8]) -> R<u8> {
+        Protocolo::canal_abrir(self, aid)
+    }
+
+    fn apdu(&mut self, canal: u8, apdu: &[u8]) -> R<Vec<u8>> {
+        Protocolo::apdu(self, canal, apdu)
+    }
+
+    fn canal_cerrar(&mut self, canal: u8) -> R<()> {
+        Protocolo::canal_cerrar(self, canal)
+    }
+}
+
+/// Cómo acabó la instalación de un perfil.
+pub struct Instalado {
+    /// El aviso para el servidor y su número en la eUICC.
+    pub aviso: Vec<u8>,
+    pub numero: u32,
+    pub iccid: String,
+    pub resultado: R<()>,
+}
+
+/// El elemento entero (con etiqueta y largo) que lleva `etiqueta`.
+fn entero(d: &[u8], etiqueta: u32) -> R<&[u8]> {
+    let mut resto = d;
+    while let Some((e, _, sigue)) = elemento(resto) {
+        if e == etiqueta {
+            return Ok(&resto[..resto.len() - sigue.len()]);
+        }
+        resto = sigue;
+    }
+    Err(ErrorModem::formato(format!("falta el elemento {:X}", etiqueta)))
+}
+
 /// Un canal abierto a la eUICC.
-pub struct Euicc<'a> {
-    modem: &'a mut dyn Protocolo,
+pub struct Euicc<'a, T: Tarjeta + ?Sized> {
+    modem: &'a mut T,
     canal: u8,
 }
 
-impl<'a> Euicc<'a> {
-    pub fn abrir(modem: &'a mut dyn Protocolo) -> R<Euicc<'a>> {
+impl<'a, T: Tarjeta + ?Sized> Euicc<'a, T> {
+    pub fn abrir(modem: &'a mut T) -> R<Euicc<'a, T>> {
         let canal = modem.canal_abrir(&ISD_R).map_err(|e| e.en("abrir la eUICC (¿la tarjeta es eSIM?)"))?;
         Ok(Euicc { modem, canal })
     }
@@ -248,6 +291,125 @@ impl<'a> Euicc<'a> {
             .collect())
     }
 
+    /// El reto de la eUICC para el servidor.
+    pub fn reto(&mut self) -> R<Vec<u8>> {
+        let r = self.pedir(0xbf2e, &[])?;
+        hijo(&r, 0x80).map(<[u8]>::to_vec).ok_or_else(|| ErrorModem::formato("la eUICC no dio su reto"))
+    }
+
+    /// `EUICCInfo1`, entera.
+    pub fn info(&mut self) -> R<Vec<u8>> {
+        let r = self.orden(&tlv(0xbf20, &[]))?;
+        entero(&r, 0xbf20).map(<[u8]>::to_vec)
+    }
+
+    /// AuthenticateServer: lo firmado por el servidor, su firma, la raíz que
+    /// usar y su certificado. Devuelve la respuesta entera para el servidor.
+    pub fn autenticar(&mut self, servidor: [&[u8]; 4], identificador: &str, tac: [u8; 4]) -> R<Vec<u8>> {
+        let [firmado, firma, raiz, certificado] = servidor;
+        let mut c = entero(firmado, 0x30)?.to_vec();
+        c.extend_from_slice(entero(firma, 0x5f37)?);
+        c.extend_from_slice(entero(raiz, 0x04)?);
+        c.extend_from_slice(entero(certificado, 0x30)?);
+        let mut equipo = tlv(0x80, &tac);
+        equipo.extend(tlv(0xa1, &[]));
+        let mut contexto = Vec::new();
+        if !identificador.is_empty() {
+            contexto.extend(tlv(0x80, identificador.as_bytes()));
+        }
+        contexto.extend(tlv(0xa1, &equipo));
+        c.extend(tlv(0xa0, &contexto));
+        let r = self.orden(&tlv(0xbf38, &c))?;
+        // A1: la eUICC no se fio del servidor.
+        if let Some(e) = hijo(&r, 0xbf38).and_then(|v| hijo(v, 0xa1)) {
+            return Err(ErrorModem::rechazado(format!("la eUICC no acepta al servidor: {}", a_hex(e))));
+        }
+        entero(&r, 0xbf38).map(<[u8]>::to_vec)
+    }
+
+    /// Si lo firmado para preparar la descarga pide código de confirmación,
+    /// devuelve el identificador de la transacción, que entra en su resumen.
+    pub fn pide_codigo(firmado: &[u8]) -> R<Option<Vec<u8>>> {
+        let v = hijo(firmado, 0x30).ok_or_else(|| ErrorModem::formato("smdpSigned2 roto"))?;
+        if hijo(v, 0x01).is_none_or(|f| f.iter().all(|&b| b == 0)) {
+            return Ok(None);
+        }
+        hijo(v, 0x80).map(|i| Some(i.to_vec())).ok_or_else(|| ErrorModem::formato("sin identificador de transacción"))
+    }
+
+    /// PrepareDownload.
+    pub fn preparar(&mut self, firmado: &[u8], firma: &[u8], hash: Option<&[u8]>, certificado: &[u8]) -> R<Vec<u8>> {
+        let mut c = entero(firmado, 0x30)?.to_vec();
+        c.extend_from_slice(entero(firma, 0x5f37)?);
+        if let Some(h) = hash {
+            c.extend(tlv(0x04, h));
+        }
+        c.extend_from_slice(entero(certificado, 0x30)?);
+        let r = self.orden(&tlv(0xbf21, &c))?;
+        if let Some(e) = hijo(&r, 0xbf21).and_then(|v| hijo(v, 0xa1)) {
+            return Err(ErrorModem::rechazado(format!("la eUICC no prepara la descarga: {}", a_hex(e))));
+        }
+        entero(&r, 0xbf21).map(<[u8]>::to_vec)
+    }
+
+    /// LoadBoundProfilePackage: el paquete va en los trozos que marca SGP.22
+    /// (§5.7.6), cada uno como una orden aparte.
+    pub fn cargar(&mut self, paquete: &[u8]) -> R<Instalado> {
+        let roto = || ErrorModem::formato("el paquete del perfil está roto");
+        let todo = entero(paquete, 0xbf36)?;
+        let dentro = hijo(todo, 0xbf36).ok_or_else(roto)?;
+        let canal = entero(dentro, 0xbf23)?;
+        // La cabecera del conjunto y la orden del canal seguro, juntas.
+        let cabecera = todo.len().checked_sub(dentro.len()).ok_or_else(roto)?;
+        let mut trozos: Vec<&[u8]> = Vec::new();
+        let desde = dentro.windows(canal.len()).position(|w| w == canal).ok_or_else(roto)?;
+        trozos.push(todo.get(..cabecera + desde + canal.len()).ok_or_else(roto)?);
+        trozos.push(entero(dentro, 0xa0)?);
+        // De A1 y A3, primero la cabecera y después cada hijo; A2, entero.
+        for etiqueta in [0xa1, 0xa2, 0xa3] {
+            let Ok(e) = entero(dentro, etiqueta) else {
+                if etiqueta == 0xa2 {
+                    continue;
+                }
+                return Err(roto());
+            };
+            if etiqueta == 0xa2 {
+                trozos.push(e);
+                continue;
+            }
+            let v = hijo(e, etiqueta).ok_or_else(roto)?;
+            trozos.push(e.get(..e.len() - v.len()).ok_or_else(roto)?);
+            let mut resto = v;
+            while let Some((_, _, sigue)) = elemento(resto) {
+                trozos.push(&resto[..resto.len() - sigue.len()]);
+                resto = sigue;
+            }
+        }
+        for t in trozos {
+            let r = self.orden(t)?;
+            if r.is_empty() {
+                continue;
+            }
+            // ProfileInstallationResult: llega al acabar, bien o mal.
+            let aviso = entero(&r, 0xbf37)?.to_vec();
+            let datos = hijo(&aviso, 0xbf37).and_then(|v| hijo(v, 0xbf27)).ok_or_else(roto)?;
+            let meta = hijo(datos, 0xbf2f).ok_or_else(roto)?;
+            let numero = hijo(meta, 0x80).map_or(0, |n| n.iter().take(4).fold(0, |a, b| a << 8 | u32::from(*b)));
+            let iccid = hijo(meta, 0x5a).map(bcd_invertido).unwrap_or_default();
+            let final_ = hijo(datos, 0xa2).ok_or_else(roto)?;
+            let resultado = match hijo(final_, 0xa1) {
+                None => Ok(()),
+                Some(e) => Err(ErrorModem::rechazado(format!(
+                    "la eUICC no instaló el perfil: orden {}, motivo {}",
+                    a_hex(hijo(e, 0x80).unwrap_or_default()),
+                    a_hex(hijo(e, 0x81).unwrap_or_default())
+                ))),
+            };
+            return Ok(Instalado { aviso, numero, iccid, resultado });
+        }
+        Err(ErrorModem::formato("la eUICC no dio el resultado de la instalación"))
+    }
+
     /// Quita un aviso que ya no se vaya a mandar.
     pub fn quitar_aviso(&mut self, numero: u32) -> R<()> {
         let n: Vec<u8> = numero.to_be_bytes().into_iter().skip_while(|b| *b == 0).collect();
@@ -259,7 +421,7 @@ impl<'a> Euicc<'a> {
     }
 }
 
-impl Drop for Euicc<'_> {
+impl<T: Tarjeta + ?Sized> Drop for Euicc<'_, T> {
     fn drop(&mut self) {
         let _ = self.modem.canal_cerrar(self.canal);
     }

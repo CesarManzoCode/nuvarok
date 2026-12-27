@@ -16,13 +16,15 @@ Módulo de la familia `entrada` ([entrada](entrada.md)): HID sobre SPI 3.0 (`PNP
 ## Qué hace y qué promete
 - Direcciones y códigos por el `_DSM`; reinicio, descriptores, informes,
   características y salidas; duerme y despierta. El resto es [hid](hid.md).
+- `surface.rs`: la versión anterior del protocolo, la de Surface Pro X y Laptop 3
+  (`MSHW0134`, `MSHW0162`, `MSHW0235`).
 
 ## Lo que falta
-- Las versiones anteriores del protocolo (Surface Pro X, Laptop 3:
-  `MSHW0134`, `MSHW0162`, `MSHW0235`).
+- Los mapas de calor del Surface Pro X (informes 0x0A y 0x3C) tienen otro formato
+  que el que procesa [hid](hid.md): su toque de dedos no sale.
 - Habla en un hilo: un aparato que exija dos o cuatro no contesta.
-- ITHC e IPTS (toque de Surface Pro y Laptop de Intel): entregan mapas de calor
-  que hay que procesar; no hay módulo.
+- El toque de los Surface de Intel no pasa por aquí: lo llevan
+  [ctl-entrada-ipts](ctl-entrada-ipts.md) e [ctl-entrada-ithc](ctl-entrada-ithc.md).
 
 ## Pruebas
 Sin pruebas automáticas; no se ha probado con el aparato.

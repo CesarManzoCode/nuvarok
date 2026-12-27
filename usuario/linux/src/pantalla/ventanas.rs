@@ -783,7 +783,9 @@ impl Servidor {
     fn suceso(&mut self, c: &mut Cliente, ventana: u32, suceso: Suceso) {
         let Some(i) = self.ventanas.iter().position(|v| v.v.id == ventana) else { return };
         let (s, popup) = (self.ventanas[i].superficie, self.ventanas[i].popup);
-        self.suceso_x11(c, i, &suceso);
+        if self.suceso_x11(c, i, &suceso) {
+            return;
+        }
         match suceso {
             Suceso::Tamano { ancho, alto } => {
                 let v = &mut self.ventanas[i];
@@ -829,6 +831,7 @@ impl Servidor {
             Suceso::Movimiento { dx, dy } => self.movimiento(c, dx, dy),
             Suceso::Captura(si) => self.captura(c, s, si),
             Suceso::Tema => self.releer_teclado(c),
+            Suceso::Preedicion(t) => self.preedicion(c, &t),
         }
     }
 

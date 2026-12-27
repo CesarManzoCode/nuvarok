@@ -77,6 +77,7 @@ pub struct Estilo {
     pub raton_invertir: bool,
     pub foco_sigue: bool,
     pub distribucion: String,
+    pub teclado: teclado::Opciones,
     pub modo: String,
     pub pantallas: Pantallas,
     pub brillo: u32,
@@ -166,6 +167,7 @@ impl Estilo {
             raton_invertir: si("raton.invertir_rueda", false),
             foco_sigue: si("raton.foco_sigue_al_raton", false),
             distribucion: texto("teclado.distribucion", "latinoamericano"),
+            teclado: teclado::Opciones::de(teclado::opciones::CLAVES.iter().filter_map(|c| Some((*c, buscar(c)?)))),
             modo: texto("pantalla.modo", "automatico"),
             pantallas: Pantallas {
                 principal: elegido(buscar(pantallas::CLAVE_PRINCIPAL)),

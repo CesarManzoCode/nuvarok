@@ -16,6 +16,9 @@ Biblioteca de los módulos HID de la familia `entrada`
 [I-082](../investigacion/externa/I-082.md).
 
 ## Qué hace y qué promete
+- `luces`: el color por HID++ 2.0 (0x8070, 0x8071) y por el informe de 90 bytes de Razer, para el
+  módulo que ya tiene la interfaz. `Transporte::interfaz` y las zonas de color de `Protocolo`.
+- `i2c`: el transporte de HID por I²C, que usan el módulo de entrada y los sensores.
 - `descriptor.rs`: el descriptor de informes entero (HID 1.11, caps. 5 y 6), con
   topes de campos, colecciones, pila y usos. `informe.rs`: leer y armar campos.
 - `interprete.rs`: cada colección de aplicación que se entiende es un aparato
@@ -38,6 +41,10 @@ Biblioteca de los módulos HID de la familia `entrada`
 - `rarezas.rs`: pantallas que marcan el contacto con otro bit, y las Wacom, que
   describen en páginas propias (0xFF0D, 0xFF00): se traducen a las normales y se
   les pide su modo de datos.
+- `mapacalor/`: paneles que no calculan nada (IPTS y THC). `ControladorHid` los
+  reconoce por su descriptor; de los mapas salen los dedos (`contactos`) y de las
+  fichas o la señal de las antenas, el lápiz (`dft`). Coordenadas de 9600 por
+  7200.
 - El lápiz que da acimut y altitud sale con inclinación (el cero del acimut se
   toma en el eje Y; la especificación no lo dice). Las teclas de una tableta
   salen como botones.
@@ -56,6 +63,7 @@ característica y solo entonces escuchar.
 El análisis del descriptor: un descriptor mal armado no puede causar pánico.
 
 ## Lo que falta
+- En los mapas de calor no hay calibrado por aparato ni rechazo de palma fino.
 - Nada publica todavía aparatos de Bluetooth con el protocolo de `bluetooth.rs`.
 - Correcciones del descriptor para aparatos que lo declaran mal (solo están las
   de `rarezas`).

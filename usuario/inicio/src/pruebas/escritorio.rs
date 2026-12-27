@@ -254,7 +254,7 @@ fn exacta() -> R {
     let mut items = Vec::new();
     g.escena(0, &mut items);
     let avisos = Avisos::default();
-    let escena = Escena { estilo: &estilo, gestor: &g, items: &items, barra: None, menu: None, hijas: &[], avisos: &avisos, puntero: None };
+    let escena = Escena { cerrojo: None, candidatas: None, estilo: &estilo, gestor: &g, items: &items, barra: None, menu: None, hijas: &[], avisos: &avisos, puntero: None };
     let mut c = Compositor::nuevo(640, 480, &estilo).ok_or_else(|| Falla::texto("sin memoria"))?;
     let mut d = Danos::nuevos(640, 480);
     d.todo();
@@ -287,12 +287,14 @@ fn medir(detalle: &mut Vec<String>) -> R {
     }
     let mut items = Vec::new();
     g.escena(0, &mut items);
-    let datos = DatosBarra { actual: 0, ocupados: 1, titulo: "Diálogo", uso: Some((12, 3)), hora: Some((12, 34)), levantado: false, wifi: None };
+    let datos = DatosBarra { actual: 0, ocupados: 1, titulo: "Diálogo", uso: Some((12, 3)), hora: Some((12, 34)), levantado: false, wifi: None, movil: None, bluetooth: None };
     let barra = armar_barra(&estilo, g.medidas.barra_rect(), &datos);
     let mut avisos = Avisos::default();
     avisos.poner("Aviso", "un aviso a la vista mientras se mide", 0);
     let (imagen, _) = cursor::imagen(Forma::Flecha, 1);
     let escena = Escena {
+        cerrojo: None,
+        candidatas: None,
         hijas: &[],
         estilo: &estilo,
         gestor: &g,

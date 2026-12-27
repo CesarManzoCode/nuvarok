@@ -32,4 +32,3 @@ No tiene. Nada de esta pieza se ha compilado ni probado con un lector.
 - SDR104 y DDR50 no se anuncian; SDIO y Memory Stick no se manejan.
 - Sin aviso de tarjeta: la inserción se ve al sondear.
 - El ahorro de energía propio del chip (suspensión selectiva) no se usa.
-- El servicio de discos solo carga aparatos PCI: hoy este módulo no arranca.

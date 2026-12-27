@@ -1,6 +1,8 @@
 //! Una función de una tarjeta SDIO cuyo anfitrión maneja otro servicio.
 
 use alloc::boxed::Box;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
 
 use biblioteca::Canal;
 
@@ -26,13 +28,19 @@ const CONFIRMAR: u32 = PRIMERA_ORDEN + 10;
 const MANTENER: u32 = PRIMERA_ORDEN + 11;
 const REINICIAR: u32 = PRIMERA_ORDEN + 12;
 const AUSENTE: u32 = PRIMERA_ORDEN + 13;
+/// Pide otra función de la tarjeta: después sus órdenes llevan su número en los
+/// bits altos.
+const HERMANA: u32 = PRIMERA_ORDEN + 14;
+const DE_FUNCION: u32 = 8;
 
 /// Lo que puede tardar una transferencia o volver a identificar la tarjeta.
 const PLAZO_LARGO_MS: u32 = 10_000;
 
 /// La función, del lado de su controlador.
 pub struct Cliente {
-    enlace: Enlace,
+    enlace: Arc<Enlace>,
+    /// El número que se suma a cada orden: 0 para la función entregada.
+    otra: u32,
     fabricante: u16,
     aparato: u16,
     clase: u8,
@@ -46,7 +54,7 @@ impl Cliente {
         let r = enlace.pedir(PRESENTAR, &Escritor::nuevo(), PLAZO_CORTO_MS)?;
         let mut l = r.lector();
         let (fabricante, aparato, clase, funcion, bloque_maximo) = (l.u16()?, l.u16()?, l.u8()?, l.u8()?, l.u16()?);
-        Ok(Cliente { enlace, fabricante, aparato, clase, funcion, bloque_maximo })
+        Ok(Cliente { enlace: Arc::new(enlace), otra: 0, fabricante, aparato, clase, funcion, bloque_maximo })
     }
 
     fn con(&self, orden: u32, valores: &[u32], plazo_ms: u32) -> Result<super::Respuesta, Fallo> {
@@ -54,7 +62,11 @@ impl Cliente {
         for v in valores {
             p.u32(*v);
         }
-        self.enlace.pedir(orden, &p, plazo_ms)
+        self.enlace.pedir(self.de(orden), &p, plazo_ms)
+    }
+
+    fn de(&self, orden: u32) -> u32 {
+        orden | self.otra << DE_FUNCION
     }
 
     /// Los trozos en que va una transferencia más grande que la zona.
@@ -85,12 +97,22 @@ impl AparatoSdio for Cliente {
         self.funcion
     }
 
+    fn hermana(&self, numero: u8) -> Result<Box<dyn AparatoSdio>, Fallo> {
+        let mut p = Escritor::nuevo();
+        p.u8(numero);
+        let r = self.enlace.pedir(HERMANA, &p, PLAZO_CORTO_MS)?;
+        let mut l = r.lector();
+        let (fabricante, aparato, clase, funcion, bloque_maximo) = (l.u16()?, l.u16()?, l.u8()?, l.u8()?, l.u16()?);
+        let otra = u32::from(numero);
+        Ok(Box::new(Cliente { enlace: Arc::clone(&self.enlace), otra, fabricante, aparato, clase, funcion, bloque_maximo }))
+    }
+
     fn habilitar(&self, plazo_ms: u32) -> Result<(), Fallo> {
         self.con(HABILITAR, &[plazo_ms], plazo_ms).map(drop)
     }
 
     fn deshabilitar(&self) -> Result<(), Fallo> {
-        self.enlace.mandar(DESHABILITAR)
+        self.con(DESHABILITAR, &[], PLAZO_CORTO_MS).map(drop)
     }
 
     fn bloque_maximo(&self) -> u16 {
@@ -122,7 +144,7 @@ impl AparatoSdio for Cliente {
         for parte in destino.chunks_mut(MAX_ZONA) {
             let mut p = Escritor::nuevo();
             p.u32(Cliente::parte(direccion, hecho, fija)?).logico(fija);
-            let n = self.enlace.leer(LEER, &mut p, parte, PLAZO_LARGO_MS)?;
+            let n = self.enlace.leer(self.de(LEER), &mut p, parte, PLAZO_LARGO_MS)?;
             if n != parte.len() {
                 return Err(Fallo::protocolo("la lectura SDIO vino incompleta"));
             }
@@ -136,18 +158,18 @@ impl AparatoSdio for Cliente {
         for parte in datos.chunks(MAX_ZONA) {
             let mut p = Escritor::nuevo();
             p.u32(Cliente::parte(direccion, hecho, fija)?).logico(fija);
-            self.enlace.escribir(ESCRIBIR, &mut p, parte, PLAZO_LARGO_MS)?;
+            self.enlace.escribir(self.de(ESCRIBIR), &mut p, parte, PLAZO_LARGO_MS)?;
             hecho = hecho.saturating_add(parte.len());
         }
         Ok(())
     }
 
     fn vincular_interrupcion(&self, avisos: &Avisos, aviso: u32) -> Result<(), Fallo> {
-        self.enlace.con_aviso(VINCULAR, &mut Escritor::nuevo(), avisos, aviso)
+        self.enlace.con_aviso(self.de(VINCULAR), &mut Escritor::nuevo(), avisos, aviso)
     }
 
     fn confirmar_interrupcion(&self) -> Result<(), Fallo> {
-        self.enlace.mandar(CONFIRMAR)
+        self.con(CONFIRMAR, &[], PLAZO_CORTO_MS).map(drop)
     }
 
     fn mantener_encendida(&self, si: bool) -> Result<(), Fallo> {
@@ -167,18 +189,44 @@ impl AparatoSdio for Cliente {
 /// Atiende al controlador de una función local.
 pub struct Atendido {
     funcion: Prestado<Box<dyn AparatoSdio>>,
+    /// Las otras funciones de la tarjeta que ha pedido.
+    otras: Vec<(u8, Box<dyn AparatoSdio>)>,
 }
 
 impl Atendido {
     pub fn nuevo(funcion: Prestado<Box<dyn AparatoSdio>>) -> Atendido {
-        Atendido { funcion }
+        Atendido { funcion, otras: Vec::new() }
     }
 }
 
 impl Servidor for Atendido {
     fn atender(&mut self, orden: u32, p: &mut Lector<'_>, llega: &mut Llegada<'_>) -> Result<Salida, Fallo> {
-        let f = self.funcion.tomar();
+        let propia = self.funcion.tomar();
         let mut e = Escritor::nuevo();
+        if orden == HERMANA {
+            let numero = p.u8()?;
+            if !self.otras.iter().any(|(n, _)| *n == numero) {
+                if self.otras.len() >= 7 {
+                    return Err(Fallo::nuevo(Causa::Argumento, "una tarjeta SDIO no tiene más de 7 funciones"));
+                }
+                let otra = propia.hermana(numero)?;
+                self.otras.push((numero, otra));
+            }
+            let Some((_, o)) = self.otras.iter().find(|(n, _)| *n == numero) else {
+                return Err(Fallo::ausente("la otra función SDIO"));
+            };
+            e.u16(o.fabricante()).u16(o.aparato()).u8(o.clase()).u8(o.funcion()).u16(o.bloque_maximo());
+            return Ok(e.into());
+        }
+        let (orden, de) = (orden & ((1 << DE_FUNCION) - 1), orden >> DE_FUNCION);
+        let f: &dyn AparatoSdio = if de == 0 {
+            propia.as_ref()
+        } else {
+            match self.otras.iter().find(|(n, _)| u32::from(*n) == de) {
+                Some((_, o)) => o.as_ref(),
+                None => return Err(Fallo::nuevo(Causa::Argumento, "esa función SDIO no se ha pedido")),
+            }
+        };
         match orden {
             PRESENTAR => {
                 e.u16(f.fabricante()).u16(f.aparato()).u8(f.clase()).u8(f.funcion()).u16(f.bloque_maximo());

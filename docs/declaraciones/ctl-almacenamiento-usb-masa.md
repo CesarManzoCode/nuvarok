@@ -17,13 +17,14 @@ unidades lógicas y lectores de varias ranuras; preparaciones propias de algunos
 puentes; y el cambio de modo de los aparatos que arrancan como disco de
 instalación (tabla generada de usb-modeswitch-data, I-104).
 
-La interfaz 8/6/50 la toma antes la clase interna del servicio `usb`
-(`usuario/usb/src/clases/masa.rs`), que atiende la memoria de arranque y no se
-cambió. A este módulo llegan las demás subclases y protocolos. Los dos no
-pelean porque el servicio `usb` no publica una interfaz que su clase ya tomó.
+De 8/6/50, las memorias las toma antes la clase interna del servicio `usb`
+(`usuario/usb/src/clases/masa.rs`): de una puede haber arrancado el sistema. Lo
+demás lo deja ella (declaración [usb](usb.md)) y llega aquí. No pelean: el servicio
+`usb` no publica una interfaz mientras su clase la tiene.
 
 ## Se toca libremente
-La tabla de modos (se vuelve a generar, no se edita a mano).
+La tabla de modos (`usb-almacen`, `modo_tabla.rs`; se vuelve a generar, no se edita a
+mano).
 
 ## No tocar sin revisar
 Ninguna zona protegida todavía.
@@ -36,10 +37,8 @@ fila equivocada toca un disco de verdad.
 No tiene. Nada de esta pieza se ha compilado ni probado con un aparato.
 
 ## Lo que falta
-- Mientras la clase interna tome 8/6/50, no llegan aquí los cambios de modo, los
-  lectores ni los puentes que se presentan así; el servicio `usb` tendría que
-  soltarlos.
-- El servicio de discos tiene que aceptar aparatos USB publicados.
+- Un lector de varias ranuras cuyo nombre no lo dice, con tarjeta en la primera, lo
+  sigue tomando la clase interna y solo se ve esa ranura.
 - El cambio de modo compara los filtros de texto por contención, y cubre lo que
   la tabla trae; los demás mecanismos propios de usb_modeswitch, no.
 - Protocolos propios de fabricante (0x80 en adelante, ISD200 y demás): contesta

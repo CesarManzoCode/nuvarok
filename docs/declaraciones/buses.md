@@ -3,16 +3,16 @@ id: buses
 tipo: declaracion
 capa: pieza
 codigo: usuario/buses
-depende_de: [comun, biblioteca, administrador, controlador, catalogo, anfitrion, aparatos, usbc, wmi, modem]
+depende_de: [comun, biblioteca, administrador, controlador, catalogo, anfitrion, aparatos, usbc, wmi, modem, comun-periferico]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-031, D-035, D-061]
-errores: [E-045, E-314]
+errores: [E-045, E-314, E-420]
 zonas_protegidas:
   - ruta: usuario/buses/src/concesion.rs#puertos
     huella: ""
     motivo: "Qué puertos y memoria del chipset, fuera de los BAR, se conceden a un controlador. Conceder de más deja que un módulo escriba en registros que apagan o dañan la máquina."
   - ruta: usuario/buses/src/sondeo.rs#memorias
     huella: ""
-    motivo: "Lee direcciones de un SMBus sin saber qué hay. Solo lecturas y solo 0x50 a 0x57: tocar otras puede cambiar voltajes, proteger memorias o dejar una SPD inservible."
+    motivo: "Lee direcciones de un SMBus sin saber qué hay. Solo lecturas y solo las listadas (0x50 a 0x57, sensores de 0x18 a 0x1F y controladores ENE): tocar otras puede cambiar voltajes, proteger memorias o dejar una SPD inservible."
 ---
 
 # buses
@@ -20,8 +20,10 @@ zonas_protegidas:
 Servicio de los buses del equipo que no son PCI ni USB (`buses.elf`): I²C, SMBus, SPI,
 GPIO, serie, SDIO, virtio y VMBus. Carga sus módulos (familia `buses` de
 [controlador](controlador.md)), publica lo que cuelga de cada uno en el
-[administrador](administrador.md) y atiende por ellos al AML. Investigación:
-[I-064](../investigacion/externa/I-064.md).
+[administrador](administrador.md) y atiende por ellos al AML. Aloja además la familia
+`periferico`: puertos serie y paralelo, lectores de tarjetas y de NFC, llaves FIDO y aparatos
+sueltos. Investigación: [I-064](../investigacion/externa/I-064.md) y
+[I-109](../investigacion/externa/I-109.md).
 
 ## Qué hace y qué promete
 
@@ -35,11 +37,14 @@ GPIO, serie, SDIO, virtio y VMBus. Carga sus módulos (familia `buses` de
 | `pines` | un controlador GPIO como fuente de interrupciones del núcleo |
 | `espacios` | los espacios GeneralPurposeIo y GenericSerialBus del AML |
 | `lineas` | las líneas GPIO, para el ACPI, el AML y las interrupciones |
-| `sondeo` | las memorias SPD de los SMBus |
+| `sondeo` | memorias SPD, sus sensores y los controladores de luces de los SMBus |
+| `paneles` | los paneles que además de PS/2 están en el SMBus, y el nombre del equipo para el 8042 |
+| `apple` | los aparatos SPI que Apple describe por `_DSM` |
 | `concesion` | los registros del chipset que no están en un BAR |
 | `enlace_usbc` | da a `usbc` ([usbc](usbc.md)) sus aparatos |
 | `plataforma` | la familia [plataforma](plataforma.md), en su propio hilo |
 | `modem` | la familia [modem](modem.md): los módems celulares, en su propio hilo |
+| `periferico` | la familia `periferico`: servicio (`mod`, `atender`), protocolo (`codigo`) y cliente (`cliente`, `remoto`) |
 
 ### Cuándo corre
 Solo si la lista del administrador tiene un aparato que el catálogo da a una de sus
@@ -52,9 +57,15 @@ familias (`Cuando::ConAparato` en [anfitrion](anfitrion.md)). Pide los recursos 
 | aparato del ACPI en I²C, SPI o serie | `i2c:`, `spi:`, `serie:` y su ruta del ACPI (`#1`… las demás conexiones) | `_HID`, `_CID` y `compatible` de su `_DSD` |
 | controlador GPIO | `gpio:` y su ruta del ACPI, o la suya | `gpio/controlador` |
 | puerto serie sin nada | `serie:<controlador>/<lugar>` | `serie/puerto` |
-| función SDIO, virtio, VMBus | `sdio:`, `virtio:`, `vmbus:` | sus identificadores |
+| función SDIO, virtio, VMBus | `sdio:`, `virtio:`, `vmbus:` | sus identificadores (en SDIO, con el número de función) |
 | memoria SPD | `i2c:<controlador>/<lugar>/<dirección>` | `i2c/spd5118`, `i2c/ee1004`, `i2c/spd` |
+| sensor de una DDR3 o DDR4, y luces ENE, del SMBus del chipset | igual | `i2c/jc42`, `i2c/ene-rgb` |
 
+- A un HID por I²C se le lee el descriptor de informes antes de publicarlo, para elegir su módulo
+  también por el uso de sus colecciones.
+- De los paneles y del equipo publica además lo que necesita el 8042: el relevo del
+  panel que halla en el SMBus (solo lee; el paso de PS/2 a SMBus lo hace
+  [ctl-entrada-i8042](ctl-entrada-i8042.md)) y el nombre del equipo según su SMBIOS.
 - La dirección, la velocidad, la selección y el modo salen del `_CRS`; un cliente solo
   habla con su aparato. Su manija del ACPI va con él, y se enciende (D0) al abrirlo.
 - Se esperan los controladores que nombra `_DEP`, si todavía pueden llegar, hasta 30 s.
@@ -73,7 +84,15 @@ suelta y se vuelve a pedir.
 ### Concesión
 Un controlador PCI que en el catálogo figura también como `pci-puertos/vvvv:dddd` recibe
 `AparatoModulo::Otro` con un `PciConcedido`. Se conceden: 0xCD6 (2 puertos), un bloque
-de 9 puertos desde 0x400 fuera de la configuración PCI, y 4 KiB en 0xFED80000.
+de 9 puertos desde 0x400 fuera de la configuración PCI, y 4 KiB en 0xFED80000. El par 0xCD6 no se
+entrega en crudo: se usa por `Concesion::indexado`, con un cerrojo común del servicio (lo comparten
+el SMBus y el vigilante). El recurso de
+puertos se copia: cada puerto se habilita una vez y se cuenta quién lo usa.
+
+La familia `plataforma` publica además lo que no declara ningún bus: Super I/O, WDAT, el TCO
+de AMD o de Intel, el BMC que solo dice SMBIOS (el de SSIF, como aparato del SMBus) y la
+temperatura y energía de Intel, cada uno con solo sus
+puertos y páginas. El sondeo no toca las direcciones que el ACPI ya reclama en ese bus.
 
 ### Órdenes
 `Cliente::estado()` y `Cliente::orden("<familia> <orden>")`: `buses lista`,
@@ -83,9 +102,42 @@ de 9 puertos desde 0x400 fuera de la configuración PCI, y 4 KiB en 0xFED80000.
 `Cliente::conectar_familia(nombre)` da una conexión propia con una familia que tenga
 protocolo (hoy `plataforma`).
 
+### Periféricos
+- Sus controladores son módulos `ctl-periferico-*`; cada uno ofrece funciones de una clase
+  (trait en `controlador::familias::periferico`). Una función se llama por su clase y un número
+  (`serie0`, `tarjetas0`, `nfc0`, `fido0`), el mismo para el mismo lugar mientras dure el
+  servicio.
+- `periferico::Cliente` lista, abre y avisa apariciones y retiros. Lo abierto implementa el
+  mismo trait que en el módulo, así que `tarjetas`, `nfc` y `fido2` sirven sobre él.
+- Cada función la tiene un programa a la vez, con su hilo en el servicio; al cerrarse el canal
+  queda libre. El canal atiende una operación a la vez: las esperas van por tramos.
+- Permisos del usuario: `periferico negar <clase|nombre|aparato>` impide abrir. Lo negado se
+  guarda en `/sistema/periferico/negados` (una función se anota por su sitio, la ruta del
+  aparato y su lugar, que no cambia entre arranques): se escribe entero aparte, se lleva al
+  medio y se renombra. La conexión con `archivos` la da `sistema` con la operación `ALMACEN`
+  y el nombre `periferico`, al levantar con el disco montado; sin ella vale hasta apagar, y se
+  dice.
+- Una conexión limitada (`Cliente::limitada`) solo lista, abre, cancela y se suscribe a sus
+  clases; no usa órdenes ni `ALMACEN`. La primera conexión, sin límite, la tiene `sistema`:
+  `CANAL` `sesion::BUSES` la da limitada a cualquier programa, y `sesion::BUSES_ENTERO`
+  entera solo con el super sudo de la sesión ([E-420](../errores/E-420.md)).
+- Una conexión puede llevar una marca (`=N` en `CONECTAR`), que heredan las que salen de
+  ella. `REVOCAR` cierra las de una marca, también las de las familias; no lo pide una
+  limitada ni una marcada, y una marcada no usa `ALMACEN`. `CONECTAR_FAMILIA` marcada o con
+  `limitada` solo vale para la familia que lo sabe hacer (`conectar_con`: hoy `modem`); las
+  demás contestan `NoSoportado`.
+- Las llaves FIDO avisan sus KEEPALIVE; `cancelar` va por otra conexión.
+
+### Órdenes de los periféricos
+`periferico lista`, `negar`, `permitir`, `cancelar <nombre>`, `diario <nombre>`. Desde el
+intérprete, `negar`, `permitir` y `diario` piden el super sudo; `lista` y `cancelar` no.
+
 ### Cómo se agrega una familia
 Un archivo con un tipo que implemente `Hospedada` (y `conectar` si tiene protocolo), su línea
 en `FAMILIAS` y su nombre en `familias` del manejador `buses` de `anfitrion`. Thunderbolt va en `thunderbolt.rs`.
+
+`CONECTAR_HUELLA` (solo por la primera conexión) da la conexión con `plataforma` que maneja
+huellas ([plataforma](plataforma.md)).
 
 ## Se toca libremente
 Textos, órdenes, plazos y las familias alojadas.
@@ -100,6 +152,9 @@ Las dos zonas protegidas.
 - La copia de la manija del ACPI de un controlador que no arrancó se suelta enseguida: si
   no, el intento siguiente recibe `Ocupado`.
 
+### Lo concedido a puertos
+El aparato PCI que se entrega con `pci-puertos` lleva además su recurso de puertos.
+
 ### Lo que falta
 - Nada se compiló ni se probó.
 - Un aparato del ACPI que aparece después del arranque no se ve: el administrador los
@@ -113,6 +168,9 @@ Las dos zonas protegidas.
   tiempos de perfil.
 - Al cerrar un aparato no se apaga: queda en D0.
 - PEC por un aparato publicado: `NoSoportado`.
+- Periféricos: negar no quita la función a quien ya la tiene abierta.
+- Periféricos: con el super sudo levantado, cualquier programa de la sesión puede pedir la
+  conexión entera, como con lo demás que abre el super sudo.
 
 ## Pruebas
 Ninguna propia. Al arrancar, `inicio` lo lanza si hay un aparato para él.

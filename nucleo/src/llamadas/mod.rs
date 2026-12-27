@@ -8,6 +8,7 @@
 
 pub mod acpi;
 pub mod ancla;
+pub mod anfitrion;
 pub mod aparatos;
 pub mod avisos;
 pub mod comunicacion;

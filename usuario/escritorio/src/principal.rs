@@ -14,6 +14,7 @@ use entorno::linux::{Aplicacion, Linux};
 use entorno::llamar::{Fallo, MAX_RESPUESTA, Pendiente, R};
 use entorno::servidor::{Atender, Contestacion, Servidor, canal_adjunto};
 use entorno::sistema::energia;
+use entorno::bloqueo::Aviso as AvisoDeSistema;
 use entorno::terminal::{Tecla, tecla};
 use entorno::ventanas::{NOMBRE_APLICACIONES, NOMBRE_ARCHIVO, Suceso, cambio, captura, cursor as puntero_de, estado, opcion, orden};
 use entorno::{Sesion, sesion};
@@ -22,6 +23,7 @@ use nv::interfaz::{Instante, Paquete, TipoObjeto, modo_espera, senales};
 use nv::tiempo::{Duracion, FechaHora, plazo_en};
 use nv::{Canal, Error, Memoria, Proceso};
 use teclado::Teclado;
+use teclado::Accion as AccionDeTecla;
 use entrada::tipo_basico;
 use usb::{EventoUsb, boton, estado_tecla, mascara, modificador, pagina, tipo_evento};
 
@@ -32,9 +34,12 @@ use crate::cursor::{self, Forma, LADO};
 use crate::dano::{Danos, DanosDelPlano};
 use crate::estilo::{Estilo, Parte};
 use crate::gestor::{Boton, Contenido, Gestor, Item, Medidas, Zona, lado};
+use crate::indicador_bluetooth::Indicador as IndicadorBluetooth;
 use crate::paneles::{self, Avisos, Barra, Clic, DatosBarra, Entrada, GolpeMenu, Menu, Senal};
+use crate::indicador_modem::IndicadorModem;
 use crate::indicador_wifi::{Indicador, Novedad};
 use crate::pantalla::Pantalla;
+use crate::cerrojo::Cerrojo;
 use crate::plano;
 
 const CLAVE_USB: u64 = 1;
@@ -49,6 +54,11 @@ const CLAVE_LINUX: u64 = 7;
 const CLAVE_WIFI: u64 = 8;
 /// Lo que avisa el servicio de video.
 const CLAVE_PANTALLAS: u64 = 9;
+const CLAVE_MODEM: u64 = 10;
+/// El socio de Bluetooth.
+const CLAVE_BLUETOOTH: u64 = 11;
+/// Lo que dice `sistema` del bloqueo.
+const CLAVE_BLOQUEO: u64 = 12;
 const CLAVE_CONSOLA: u64 = 0x1_0000;
 /// Lugar en una terminal con algo pendiente: solo despierta.
 const CLAVE_ESCRIBIR: u64 = 0x80_0000;
@@ -180,9 +190,11 @@ struct Escritorio {
     items: Vec<Item>,
     barra: Barra,
     /// Con qué se armó la barra, para no rehacerla en cada cuadro.
-    barra_de: Option<(usize, u32, String, Option<(u32, u32)>, Option<(u8, u8)>, Rect, bool, Option<Senal>)>,
+    barra_de: Option<(usize, u32, String, Option<(u32, u32)>, Option<(u8, u8)>, Rect, bool, Option<Senal>, Option<String>, Option<String>)>,
     wifi: Indicador,
+    modem: IndicadorModem,
     menu: Option<(CualMenu, Menu)>,
+    bluetooth: IndicadorBluetooth,
     avisos: Avisos,
     puntero: (i32, i32),
     resto: (i32, i32),
@@ -192,6 +204,13 @@ struct Escritorio {
     botones: u32,
     superior: bool,
     tragadas: Vec<u16>,
+    /// Lo compuesto que se le dijo por última vez a la ventana con el foco.
+    preedicion: String,
+    /// La pantalla bloqueada, si `sistema` dice que lo está.
+    cerrojo: Option<Cerrojo>,
+    /// Cuándo se abrió: las teclas de antes eran de la contraseña.
+    abierta_ns: u64,
+    de_sistema: Option<Canal>,
     gesto: Gesto,
     /// Ventana bajo el puntero a la que se le está contando.
     sobre: Option<u32>,
@@ -257,8 +276,8 @@ impl Escritorio {
             return;
         }
         let antes = core::mem::replace(&mut self.estilo, estilo);
-        if antes.distribucion != self.estilo.distribucion {
-            self.teclado = Teclado::nueva(&self.estilo.distribucion);
+        if antes.teclado != self.estilo.teclado {
+            self.teclado.configurar(self.estilo.teclado.clone());
         }
         if antes.modo != self.estilo.modo || antes.pantallas != self.estilo.pantallas {
             match self.pantalla.cambiar_modo(&self.estilo) {
@@ -361,7 +380,7 @@ impl Escritorio {
     }
 
     fn lanzar(&mut self, s: &mut Servidor, nombre: &str) -> R<()> {
-        let de_ventana = matches!(nombre, "terminal" | "archivos" | "editor" | "monitor" | "pantallas" | "distribuciones" | "wifi");
+        let de_ventana = matches!(nombre, "terminal" | "archivos" | "editor" | "monitor" | "pantallas" | "distribuciones" | "wifi" | "modem" | "impresoras" | "bluetooth" | "huellas");
         let con_punto = format!("{}.elf", nombre);
         let (archivo, argumentos): (&str, &[&str]) = if de_ventana {
             (NOMBRE_APLICACIONES, &[nombre])
@@ -792,7 +811,7 @@ impl Escritorio {
         let entrada = |texto: &str, accion| Entrada { texto: String::from(texto), accion };
         let (titulo, entradas, filtrable) = match cual {
             CualMenu::Lanzador => {
-                let mut lista: Vec<Entrada> = [("Terminal", "terminal"), ("Archivos", "archivos"), ("Editor", "editor"), ("Monitor del sistema", "monitor"), ("Redes Wi-Fi", "wifi"), ("Pantallas", "pantallas")]
+                let mut lista: Vec<Entrada> = [("Terminal", "terminal"), ("Archivos", "archivos"), ("Editor", "editor"), ("Monitor del sistema", "monitor"), ("Redes Wi-Fi", "wifi"), ("Datos móviles", "modem"), ("Pantallas", "pantallas"), ("Impresoras y escáneres", "impresoras"), ("Bluetooth", "bluetooth"), ("Huellas", "huellas")]
                     .iter()
                     .map(|(t, n)| entrada(t, Accion::Abrir(String::from(*n))))
                     .collect();
@@ -824,6 +843,7 @@ impl Escritorio {
             CualMenu::Salida => {
                 let lista = alloc::vec![
                     entrada("Salir del escritorio", Accion::SalirDelEscritorio),
+                    entrada("Bloquear", Accion::Bloquear),
                     entrada("Suspender", Accion::Suspender),
                     entrada("Reiniciar", Accion::Reiniciar),
                     entrada("Apagar", Accion::Apagar),
@@ -905,6 +925,11 @@ impl Escritorio {
             Accion::SalirDelEscritorio => self.fin = Some(None),
             Accion::Apagar => self.energia(energia::APAGAR),
             Accion::Reiniciar => self.energia(energia::REINICIAR),
+            Accion::Bloquear => {
+                if let Err(f) = self.sesion.sistema.bloquear() {
+                    self.aviso("Bloquear", &format!("{}", f));
+                }
+            }
             Accion::Suspender => self.energia(energia::SUSPENDER),
             Accion::Nada => {}
         }
@@ -920,6 +945,10 @@ impl Escritorio {
     // --- Teclado ---------------------------------------------------------------------
 
     fn tecla(&mut self, s: &mut Servidor, t: Tecla, estado: u8) {
+        // Bloqueada, las teclas las lee `sistema`.
+        if self.cerrojo.is_some() {
+            return;
+        }
         if !t.presionada {
             if let Some(i) = self.tragadas.iter().position(|c| *c == t.codigo) {
                 self.tragadas.swap_remove(i);
@@ -968,6 +997,98 @@ impl Escritorio {
             return;
         }
         if let Some(f) = self.gestor.foco() {
+            self.enviar(f, Suceso::Tecla(t));
+        }
+    }
+
+    fn de_teclado(&mut self, s: &mut Servidor, salida: teclado::Salida) {
+        // Las de la máquina (volumen, brillo, energía) las cumple `sistema`.
+        for a in salida.acciones {
+            match a {
+                // Bloqueada, ninguna acción hace nada.
+                _ if self.cerrojo.is_some() => {}
+                AccionDeTecla::Multimedia(codigo) => self.reproduccion(codigo),
+                AccionDeTecla::Lanzador => self.ejecutar(s, Accion::Lanzador),
+                AccionDeTecla::Abrir(n) => self.ejecutar(s, Accion::Abrir(n)),
+                _ => {}
+            }
+        }
+        if let Some(nombre) = &salida.cambio {
+            // Se anota para que `sistema` y `linux` sigan con la misma.
+            if let Err(f) = self.sesion.configuracion.fijar("teclado.activa", nombre, None) {
+                self.aviso("Teclado", &format!("no se anotó la distribución puesta: {}", f));
+            }
+            self.aviso("Teclado", nombre);
+        }
+        if salida.panel {
+            self.danos.todo();
+        }
+        let escrito = salida.teclas.iter().any(|(t, _)| t.codigo == 0);
+        for (t, estado) in salida.teclas {
+            self.tecla(s, t, estado);
+        }
+        // Lo escrito borra en el programa lo compuesto: se le vuelve a decir.
+        if escrito {
+            self.preedicion.clear();
+        }
+        self.decir_preedicion();
+    }
+
+    /// Le cuenta a la ventana con el foco lo que el método lleva compuesto.
+    fn decir_preedicion(&mut self) {
+        let texto = self.teclado.panel().map(|p| p.preedicion).unwrap_or_default();
+        if texto == self.preedicion {
+            return;
+        }
+        let Some(f) = self.gestor.foco() else { return };
+        self.preedicion = texto.clone();
+        if self.consola_de(f).is_none() {
+            self.enviar(f, Suceso::Preedicion(texto));
+        }
+    }
+
+    /// Lo que dice `sistema`: el bloqueo y las teclas de la máquina que le tocan.
+    fn oir_a_sistema(&mut self, s: &mut Servidor) {
+        for _ in 0..64 {
+            let Some(c) = &self.de_sistema else { return };
+            let m = match c.leer() {
+                Ok(m) => m,
+                Err(Error::DebeEsperar) => return,
+                Err(_) => {
+                    // Sin `sistema` no hay quien abra: la pantalla queda como esté.
+                    let _ = s.puerto.cancelar_espera(CLAVE_BLOQUEO);
+                    self.de_sistema = None;
+                    return;
+                }
+            };
+            match AvisoDeSistema::leer(&m.datos) {
+                Ok(AvisoDeSistema::Bloqueada { persona, puntos, mensaje }) => {
+                    self.cerrojo = Some(Cerrojo { persona, puntos, mensaje });
+                    self.teclado.sin_metodo(true);
+                    self.cerrar_menu();
+                    self.danos.todo();
+                }
+                Ok(AvisoDeSistema::Abierta { instante_ns }) => {
+                    self.cerrojo = None;
+                    self.abierta_ns = instante_ns;
+                    self.teclado.sin_metodo(false);
+                    self.danos.todo();
+                }
+                Ok(AvisoDeSistema::Accion(a)) => match teclado::Accion::leer(&a) {
+                    Some(AccionDeTecla::Lanzador) if self.cerrojo.is_none() => self.ejecutar(s, Accion::Lanzador),
+                    Some(AccionDeTecla::Abrir(n)) if self.cerrojo.is_none() => self.ejecutar(s, Accion::Abrir(n)),
+                    _ => {}
+                },
+                Err(e) => nv::eprintln!("escritorio: aviso de sistema: {}", e.nombre()),
+            }
+        }
+    }
+
+    /// Las teclas de reproducción van a la ventana con el foco, como una tecla más.
+    fn reproduccion(&mut self, codigo: u16) {
+        let Some(f) = self.gestor.foco() else { return };
+        for presionada in [true, false] {
+            let t = Tecla { codigo, caracter: None, ctrl: false, alt: false, mayus: false, superior: false, presionada };
             self.enviar(f, Suceso::Tecla(t));
         }
     }
@@ -1203,7 +1324,9 @@ impl Escritorio {
                 Some(Clic::Espacio(n)) => self.ejecutar(s, Accion::Espacio(n)),
                 Some(Clic::Lanzador) => self.abrir_menu(CualMenu::Lanzador),
                 Some(Clic::Menu) => self.abrir_menu(CualMenu::Salida),
+                Some(Clic::Bluetooth) => self.ejecutar(s, Accion::Abrir(String::from("bluetooth"))),
                 Some(Clic::Wifi) => self.abrir(s, "wifi"),
+                Some(Clic::Movil) => self.abrir(s, "modem"),
                 None => {}
             }
             return;
@@ -1332,18 +1455,18 @@ impl Escritorio {
                 Ok(m) => {
                     let Ok(e) = usb::leer::<EventoUsb>(&m.datos) else { continue };
                     match e.tipo {
+                        tipo_evento::TECLA if e.instante_ns != 0 && e.instante_ns <= self.abierta_ns => {}
                         tipo_evento::TECLA => {
                             if e.pagina == pagina::TECLADO {
                                 self.superior = e.modificadores & (modificador::META_IZQ | modificador::META_DER) != 0;
                             }
-                            if let Some(t) = self.teclado.traducir(&e) {
-                                self.tecla(s, t, e.estado);
-                            }
+                            let salida = self.teclado.procesar(&e);
+                            self.de_teclado(s, salida);
                         }
-                        tipo_evento::RATON => self.raton(s, &e),
-                        tipo_basico::ABSOLUTO => self.raton_absoluto(s, &e),
+                        tipo_evento::RATON if self.cerrojo.is_none() => self.raton(s, &e),
+                        tipo_basico::ABSOLUTO if self.cerrojo.is_none() => self.raton_absoluto(s, &e),
                         // Se perdieron avisos: el teclado olvida el acento a medias.
-                        tipo_evento::RESINCRONIZADO => drop(self.teclado.traducir(&e)),
+                        tipo_evento::RESINCRONIZADO => drop(self.teclado.procesar(&e)),
                         _ => {}
                     }
                 }
@@ -1436,14 +1559,16 @@ impl Escritorio {
             .barra_de
             .as_ref()
             .is_some_and(|b| {
-                (b.0, b.1, b.3, b.4, b.5, b.6, b.7) == (actual, ocupados, uso, hora, rect, self.levantado, self.wifi.senal()) && b.2 == titulo
+                (b.0, b.1, b.3, b.4, b.5, b.6, b.7) == (actual, ocupados, uso, hora, rect, self.levantado, self.wifi.senal()) && b.2 == titulo && b.8.as_deref() == self.modem.texto() && b.9 == self.bluetooth.texto()
             })
         {
             return;
         }
         let wifi = self.wifi.senal();
-        let nueva = paneles::armar_barra(&self.estilo, rect, &DatosBarra { actual, ocupados, titulo, uso, hora, levantado: self.levantado, wifi });
-        self.barra_de = Some((actual, ocupados, String::from(titulo), uso, hora, rect, self.levantado, wifi));
+        let bluetooth = self.bluetooth.texto();
+        let datos = DatosBarra { actual, ocupados, titulo, uso, hora, levantado: self.levantado, wifi, movil: self.modem.texto(), bluetooth: bluetooth.as_deref() };
+        let nueva = paneles::armar_barra(&self.estilo, rect, &datos);
+        self.barra_de = Some((actual, ocupados, String::from(titulo), uso, hora, rect, self.levantado, wifi, self.modem.texto().map(String::from), bluetooth));
         if nueva != self.barra {
             self.danos.agregar(self.barra.rect);
             self.danos.agregar(nueva.rect);
@@ -1539,6 +1664,21 @@ impl Escritorio {
         }
     }
 
+    fn mirar_modem(&mut self, s: &mut Servidor, momento: u64) {
+        if self.barra.rect.vacio() {
+            return;
+        }
+        match self.modem.mirar(&self.sesion, momento) {
+            Novedad::Nada => {}
+            Novedad::Esperar => {
+                if let Some(c) = self.modem.canal() {
+                    despertar_con(s, c, CLAVE_MODEM);
+                }
+            }
+            Novedad::Avisar(texto) => self.aviso("Datos móviles", &texto),
+        }
+    }
+
     /// El puntero dibujado por programa ensucia donde estaba y donde está.
     fn mover_puntero(&mut self) {
         // El de la gráfica solo sale en la principal.
@@ -1619,6 +1759,8 @@ impl Escritorio {
             let puntero = aqui(self.puntero_dibujado);
             let sin_avisos = Avisos::default();
             let escena = Escena {
+                cerrojo: self.cerrojo.as_ref(),
+                candidatas: None,
                 hijas: &hijas,
                 estilo: &self.estilo,
                 gestor: &self.gestor,
@@ -1655,7 +1797,10 @@ impl Escritorio {
         let lugares: Vec<(Rect, usize)> =
             self.hijas.iter().enumerate().filter_map(|(i, h)| self.rect_hija(h.id).map(|r| (r, i))).collect();
         let hijas: Vec<(Rect, &Contenido)> = lugares.into_iter().map(|(r, i)| (r, &self.hijas[i].contenido)).collect();
+        let candidatas = self.teclado.panel();
         let escena = Escena {
+            cerrojo: self.cerrojo.as_ref(),
+            candidatas: candidatas.as_ref(),
             hijas: &hijas,
             estilo: &self.estilo,
             gestor: &self.gestor,
@@ -2117,8 +2262,11 @@ impl Atender for Escritorio {
         if !self.pantalla.mostrando() && (self.animando || !self.danos.principal.vacio()) {
             return plazo_en(Duracion::CERO);
         }
+        // El teclado puede pedir antes (teclas lentas, repetición propia).
+        let teclado = self.teclado.proximo_plazo();
+        let antes = |plazo: Instante| teclado.map_or(plazo, |t| plazo.min(t.plazo()));
         if self.pantalla.extras.is_empty() || self.pantalla.ocupado() {
-            return plazo_en(CADA_VISTAZO);
+            return antes(plazo_en(CADA_VISTAZO));
         }
         // Con algo por dibujar se espera a que la pantalla quede libre: si nadie avisa que
         // entró el cuadro, hasta su plazo.
@@ -2135,7 +2283,7 @@ impl Atender for Escritorio {
                 plazo = plazo.min(resta(e.hasta()));
             }
         }
-        plazo_en(plazo)
+        antes(plazo_en(plazo))
     }
 
     fn vuelta(&mut self, s: &mut Servidor) {
@@ -2143,6 +2291,11 @@ impl Atender for Escritorio {
             self.a_la_vista(hecho);
         }
         self.atender_entrada(s);
+        if self.teclado.proximo_plazo().is_some_and(|t| t.vencido()) {
+            let salida = self.teclado.vencer();
+            self.de_teclado(s, salida);
+        }
+        self.oir_a_sistema(s);
         let mut cambio = false;
         while let Some(c) = &self.cambios {
             match c.leer() {
@@ -2172,7 +2325,16 @@ impl Atender for Escritorio {
         self.pedir_estado(s, momento);
         self.mirar_ancla(s, momento);
         self.mirar_wifi(s, momento);
+        self.mirar_modem(s, momento);
         self.recibir_aplicaciones(s);
+        let (cambio_bt, perdido_bt) = self.bluetooth.atender();
+        if perdido_bt {
+            let _ = s.puerto.cancelar_espera(CLAVE_BLUETOOTH);
+        }
+        if cambio_bt {
+            // La barra se vuelve a armar aunque lo demás no cambie.
+            self.barra_de = None;
+        }
         self.rehacer_barra();
         self.mover_puntero();
         if self.fin.is_none() {
@@ -2196,7 +2358,13 @@ impl Atender for Escritorio {
 
 /// Toma la pantalla, atiende hasta que se pida salir y la devuelve. `Err` dice
 /// completo por qué no se pudo o por qué se cortó.
-pub fn correr(sesion: Sesion, video: Canal, usb: Canal, unida: Option<Canal>) -> Result<(), String> {
+pub fn correr(
+    sesion: Sesion,
+    video: Canal,
+    usb: Canal,
+    unida: Option<Canal>,
+    bloqueo: Option<Canal>,
+) -> Result<(), String> {
     let (estilo, atajos, problemas, avisar_ancla) = Escritorio::leer_configuracion(&sesion);
     let mut s = Servidor::nuevo("escritorio").map_err(|e| format!("no se pudo crear el puerto: {}", e.nombre()))?;
     let mut usb = usb::Cliente::nuevo(usb);
@@ -2233,7 +2401,7 @@ pub fn correr(sesion: Sesion, video: Canal, usb: Canal, unida: Option<Canal>) ->
         usb,
         reserva,
         entrada,
-        teclado: Teclado::nueva(&estilo.distribucion),
+        teclado: Teclado::con(estilo.teclado.clone()),
         pantalla,
         compositor,
         atajos,
@@ -2257,7 +2425,9 @@ pub fn correr(sesion: Sesion, video: Canal, usb: Canal, unida: Option<Canal>) ->
         barra: Barra::default(),
         barra_de: None,
         wifi: Indicador::default(),
+        modem: IndicadorModem::default(),
         menu: None,
+        bluetooth: IndicadorBluetooth::default(),
         avisos: Avisos::default(),
         puntero: (ancho / 2, alto / 2),
         resto: (0, 0),
@@ -2267,6 +2437,10 @@ pub fn correr(sesion: Sesion, video: Canal, usb: Canal, unida: Option<Canal>) ->
         botones: 0,
         superior: false,
         tragadas: Vec::new(),
+        preedicion: String::new(),
+        cerrojo: None,
+        abierta_ns: 0,
+        de_sistema: None,
         gesto: Gesto::Nada,
         sobre: None,
         foco_avisado: None,
@@ -2297,6 +2471,18 @@ pub fn correr(sesion: Sesion, video: Canal, usb: Canal, unida: Option<Canal>) ->
             Err(f) => e.aviso("Configuración", &format!("los cambios no se aplicarán solos: {}", f.nombre())),
         },
         Err(f) => e.aviso("Configuración", &format!("los cambios no se aplicarán solos: {}", f)),
+    }
+    e.bluetooth = IndicadorBluetooth::nuevo(&e.sesion.sistema);
+    if let Some(c) = e.bluetooth.canal()
+        && let Err(f) = s.observar(c, CLAVE_BLUETOOTH, senales::LEGIBLE | senales::PAR_CERRADO)
+    {
+        e.aviso("Bluetooth", &format!("la barra no seguirá sus cambios: {}", f.nombre()));
+    }
+    if let Some(c) = bloqueo {
+        match s.observar(&c, CLAVE_BLOQUEO, senales::LEGIBLE | senales::PAR_CERRADO) {
+            Ok(()) => e.de_sistema = Some(c),
+            Err(f) => e.aviso("Bloqueo", &format!("no se podrá mostrar: {}", f.nombre())),
+        }
     }
     // El primer cuadro fija el modo; después ya se puede poner el cursor.
     e.rehacer_barra();

@@ -19,8 +19,12 @@ familia `almacenamiento` (`Tarjetas`) sobre una o varias ranuras.
 - eMMC 4.x y 5.x: HS200, HS400 con y sin estrobo, cola de órdenes (CQHCI),
   particiones de arranque, propósito general y RPMB, caché, descarte, saneado,
   BKOPS, sueño y aviso de apagado.
-- SDIO: cada función se publica como aparato (`Ofrecido::Sdio`), con
-  interrupciones.
+- SDIO: cada función se ofrece como aparato (`Ofrecido::Sdio`), con
+  interrupciones; [disco](disco.md) las publica en el administrador. Un
+  controlador puede pedir otra función de la misma tarjeta
+  (`AparatoSdio::hermana`), para los chips que reparten su trabajo en varias;
+  quien publica la función anota su número en la identidad
+  (`Identidad::en_funcion`).
 - Inserción y retiro, seguro contra escritura, reintentos; tras errores de señal
   seguidos se baja la velocidad. Al volver del sueño se comprueba que sea la
   misma tarjeta.
@@ -49,5 +53,3 @@ No tiene. Nada de esta pieza se ha compilado ni probado con una tarjeta.
 - De las órdenes crudas solo SANITIZE (borrar bloques) y SECURITY PROTOCOL a la
   RPMB; lo demás contesta «no está soportado».
 - Contraseña de tarjeta (CMD42): no se maneja.
-- Falta que el servicio de discos publique las funciones SDIO que llegan en las
-  novedades; hoy no las usa.
