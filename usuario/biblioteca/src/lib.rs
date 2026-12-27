@@ -47,6 +47,7 @@ pub use comun::llamadas as interfaz;
 pub use comun::volcado;
 
 pub mod acpi;
+pub mod anfitrion;
 pub mod avisos;
 pub mod canal;
 pub mod compartido;

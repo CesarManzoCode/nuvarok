@@ -100,7 +100,7 @@ pub fn reconocer<B: AparatoBloques>(aparato: &mut B) -> bool {
 }
 
 pub fn montar<B: AparatoBloques>(aparato: B, opciones: OpcionesMontaje) -> R<Volumen<B>> {
-    montar_sesion(aparato, opciones, 0)
+    montar_sesion(aparato, opciones, u64::from(opciones.sesion))
 }
 
 /// En un disco multisesión el volumen vigente es el de la última: `sesion` es su

@@ -176,7 +176,7 @@ impl Cpu {
         // Todo unos: el aparato no contesta.
         if v == u32::MAX {
             self.ausente = true;
-            return Err(Fallo::ausente());
+            return Err(Fallo::ausente("sensores del procesador"));
         }
         let mut t = i64::from(v >> 21) * 125;
         if self.zen && (v & RANGO != 0 || v & TJ == TJ) {
@@ -290,7 +290,7 @@ impl Nucleo {
     }
 
     fn uj(&self, dominio: usize) -> Result<u64, Fallo> {
-        self.termometro.energia_uj()?.get(dominio).copied().flatten().ok_or_else(Fallo::ausente)
+        self.termometro.energia_uj()?.get(dominio).copied().flatten().ok_or_else(|| Fallo::ausente("energía del procesador"))
     }
 
     fn medir(&mut self, canal: DelNucleo) -> Result<Sensor, Fallo> {

@@ -15,12 +15,15 @@ Módulo de la familia `entrada` ([entrada](entrada.md)) sobre [hid](hid.md). Inv
 [I-121](../investigacion/externa/I-121.md).
 
 ## Qué hace y qué promete
-- Logitech (MOMO, DFP, DFGT, G25, G27, G29): los que se anuncian como volante corriente pasan a su
-  modo propio; giro de 900 grados; fuerza constante, rampas y periódicos sumados aquí; luces de
-  G27 y G29.
-- Fanatec: lo mismo, y resorte, amortiguador, inercia y fricción en la base.
-- Thrustmaster T300RS, T248, TX y TS-XW: cambio de modo, giro y fuerza sumada aquí. El informe del
-  T300RS se lee a mano.
+- Logitech clásicos (MOMO, DFP, DFGT, G25, G27, G29, G923 de PlayStation): pasan a su modo
+  propio; fuerza constante, rampas y periódicos sumados aquí; resorte y amortiguador en la base,
+  y fricción donde la tienen; luces de G27, G29 y del `c266`.
+- Logitech G920 y G923 de Xbox: fuerza por HID++ (`0x8123`), con resorte, amortiguador,
+  inercia y fricción.
+- Fanatec: lo mismo, con resorte, amortiguador, inercia y fricción en la base.
+- Thrustmaster T300RS (también su modo avanzado), T248, TX, TS-XW, T150 y TMX: cambio de modo,
+  fuerza sumada aquí y condiciones en la base.
+- El giro se ajusta (`Ajuste::Giro`), dentro de lo que admite cada modelo.
 
 ## Se toca libremente
 El paso de la mezcla y los grados de giro.
@@ -32,9 +35,9 @@ Las órdenes de fuerza: un byte equivocado mueve el volante con toda su fuerza.
 Al soltar o suspender hay que parar la fuerza.
 
 ## Lo que falta
-- G920 y G923 (fuerza por HID++), T150, TMX, T500RS y el modo avanzado del T300RS.
-- Resorte y amortiguador en Logitech y Thrustmaster; el centrado de fábrica queda quitado.
-- El giro no se puede ajustar: `Ajuste` no tiene esa operación.
+- Fuerza del T500RS: no hay fuente de su protocolo; su entrada la lee el HID genérico.
+- El TMX que se presenta como `b65d` no se cambia de modo: no está su código de modelo.
+- Inercia y fricción en los HID++ de firmware antiguo y fricción en los Logitech que no la tienen.
 - La lectura de T248, TX y TS-XW usa su descriptor tal cual, sin confirmar que lo declaren bien.
 
 ## Pruebas

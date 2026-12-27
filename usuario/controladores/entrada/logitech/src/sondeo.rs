@@ -52,7 +52,8 @@ impl Logitech {
         let mut luego = Vec::new();
         let Some(estado) = self.puesto(puesto) else { return };
         match p.para {
-            Para::Nada => {}
+            // Emparejar y olvidar solo se acusan: lo que pasa después llega como aviso.
+            Para::Nada | Para::Emparejar | Para::Desemparejar => {}
             Para::Version => {
                 for (n, f) in FUNCIONES.iter().enumerate() {
                     let [a, b] = f.to_be_bytes();
@@ -172,6 +173,8 @@ impl Logitech {
             }
             // Sin batería que dar.
             Para::Estado10 => {}
+            Para::Emparejar => cambios.notas.push(format!("el receptor no quiso emparejar: error {:#04x}", codigo)),
+            Para::Desemparejar => cambios.notas.push(format!("el receptor no quiso olvidar el aparato: error {:#04x}", codigo)),
             _ => cambios.notas.push(format!("el puesto {} contestó el error {:#04x}", puesto, codigo)),
         }
     }

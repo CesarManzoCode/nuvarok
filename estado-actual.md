@@ -492,14 +492,14 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] SD, eMMC y SDIO por SDHCI y lectores Realtek y Alcor; falta UHS-II ([sdmmc](docs/declaraciones/sdmmc.md))
   - [~] Lectores Realtek por PCI y USB ([rtsx-pci](docs/declaraciones/ctl-almacenamiento-rtsx-pci.md), [rtsx-usb](docs/declaraciones/ctl-almacenamiento-rtsx-usb.md))
   - [~] UFS por PCI ([ufs](docs/declaraciones/ctl-almacenamiento-ufs.md)); falta el que llega por ACPI
-  - [~] USB con UAS y Bulk-Only ([uas](docs/declaraciones/ctl-almacenamiento-usb-uas.md), [masa](docs/declaraciones/ctl-almacenamiento-usb-masa.md)); falta que `disco` tome los aparatos USB publicados
+  - [~] USB con UAS y Bulk-Only ([uas](docs/declaraciones/ctl-almacenamiento-usb-uas.md), [masa](docs/declaraciones/ctl-almacenamiento-usb-masa.md))
   - [~] Broadcom/LSI MPT y MPI3 ([lsi](docs/declaraciones/lsi.md))
   - [~] Broadcom/LSI MegaRAID; falta la vía rápida y administrar volúmenes ([ctl-almacenamiento-megaraid](docs/declaraciones/ctl-almacenamiento-megaraid.md))
   - [~] Microchip/Adaptec ([aacraid](docs/declaraciones/ctl-almacenamiento-aacraid.md), [smartpqi](docs/declaraciones/ctl-almacenamiento-smartpqi.md), [pm80xx](docs/declaraciones/ctl-almacenamiento-pm80xx.md))
   - [~] HPE Smart Array ([hpsa](docs/declaraciones/ctl-almacenamiento-hpsa.md), [smartpqi](docs/declaraciones/ctl-almacenamiento-smartpqi.md))
-  - [~] Intel VMD ([intel-vmd](docs/declaraciones/ctl-almacenamiento-intel-vmd.md)); faltan los NVMe de RST en AHCI y los volúmenes RST
-  - [~] Unidades ópticas con ISO 9660 y UDF ([optica](docs/declaraciones/optica.md)); falta el servicio que las use
-  - [~] Cintas y cambiadores ([cinta](docs/declaraciones/cinta.md)); falta el servicio que las use
+  - [~] Intel VMD ([intel-vmd](docs/declaraciones/ctl-almacenamiento-intel-vmd.md)), NVMe de RST en AHCI y RAID del firmware IMSM, DDF y Promise; los que tienen redundancia van de solo lectura
+  - [~] Unidades ópticas con ISO 9660 y UDF ([optica](docs/declaraciones/optica.md)), en la consola y el escritorio; faltan SAO y CD-TEXT
+  - [~] Cintas y cambiadores ([cinta](docs/declaraciones/cinta.md)), con sus órdenes de consola
 - [ ] 33. Red por cable
   - [~] Interfaz común y Realtek 8168 ([controlador](docs/declaraciones/controlador.md))
   - [~] Intel e1000, e1000e, I219; falta CE4100 y el ahorro ULP al suspender ([intel-gbe](docs/declaraciones/intel-gbe.md))
@@ -510,7 +510,7 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] Realtek 8125, 8126 y 8127; faltan las de fibra ([ctl-red-rtl8125](docs/declaraciones/ctl-red-rtl8125.md))
   - [~] Broadcom tg3; faltan varias colas y TSO en los chips antiguos ([ctl-red-tg3](docs/declaraciones/ctl-red-tg3.md))
   - [~] Broadcom bnx2 ([ctl-red-bnx2](docs/declaraciones/ctl-red-bnx2.md))
-  - [ ] Broadcom bnx2x
+  - [~] Broadcom bnx2x; faltan puerto partido, funciones virtuales, LRO y DCBX ([ctl-red-bnx2x](docs/declaraciones/ctl-red-bnx2x.md))
   - [~] Broadcom bnxt; faltan LRO y las funciones virtuales desde la física ([ctl-red-bnxt](docs/declaraciones/ctl-red-bnxt.md))
   - [~] Qualcomm Atheros; falta leer la MAC de la flash en L1, L2 y L1E, y VLAN y RSS en alx ([ctl-red-atl1](docs/declaraciones/ctl-red-atl1.md), [ctl-red-atl1c](docs/declaraciones/ctl-red-atl1c.md), [ctl-red-alx](docs/declaraciones/ctl-red-alx.md))
   - [~] Marvell y Aquantia; faltan las Genesis, el segundo puerto de las dobles y el despertar por red con firmware 1.x ([ctl-red-skge](docs/declaraciones/ctl-red-skge.md), [ctl-red-sky2](docs/declaraciones/ctl-red-sky2.md), [ctl-red-atlantic](docs/declaraciones/ctl-red-atlantic.md))
@@ -527,9 +527,9 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] Seguridad WEP, WPA, WPA2, WPA3 y 802.1X ([wifi-seguridad](docs/declaraciones/wifi-seguridad.md))
   - [~] Punto de acceso con DHCP y NAT IPv4, y monitor ([wifi](docs/declaraciones/wifi.md))
   - [ ] Intel
-  - [ ] Realtek PCIe
-  - [ ] Realtek USB
-  - [ ] Realtek SDIO
+  - [~] Realtek PCIe a/b/g/n; faltan ac, ax y be ([realtek-n-pcie](docs/declaraciones/ctl-wifi-realtek-n-pcie.md), [realtek-g](docs/declaraciones/ctl-wifi-realtek-g.md))
+  - [~] Realtek USB a/b/g/n; faltan ac, ax y be ([realtek-n-usb](docs/declaraciones/ctl-wifi-realtek-n-usb.md), [realtek-g](docs/declaraciones/ctl-wifi-realtek-g.md))
+  - [~] Realtek SDIO, 8723BS; faltan los demás ([realtek-n-sdio](docs/declaraciones/ctl-wifi-realtek-n-sdio.md))
   - [ ] Qualcomm Atheros
   - [ ] MediaTek
   - [ ] Ralink
@@ -555,7 +555,7 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [ ] AMD GCN
   - [ ] AMD Vega
   - [ ] AMD RDNA
-  - [ ] Intel generaciones 4 a 8
+  - [~] Intel generaciones 4 a 8; en curso el dibujo, la codificación y parte de la decodificación ([ctl-video-intel-gen4](docs/declaraciones/ctl-video-intel-gen4.md))
   - [ ] Intel generaciones 9 a 12
   - [ ] Intel Xe, Arc y Xe2
   - [ ] NVIDIA Kepler, Maxwell y Pascal
@@ -591,11 +591,11 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] ALPS v1 a v8 ([ps2](docs/declaraciones/ps2.md))
   - [~] Pantallas táctiles y lápices; faltan las de Surface ([tactil](docs/declaraciones/tactil.md))
   - [~] Wacom, Huion y UC-Logic; faltan las inalámbricas ([wacom](docs/declaraciones/ctl-entrada-wacom.md), [huion-uclogic](docs/declaraciones/ctl-entrada-huion-uclogic.md))
-  - [~] Mandos de Xbox; falta el adaptador inalámbrico ([xbox](docs/declaraciones/ctl-entrada-xbox.md))
+  - [~] Mandos de Xbox y su adaptador inalámbrico, que pide `xow_dongle.bin`; faltan audio y cifrado de GIP ([xbox](docs/declaraciones/ctl-entrada-xbox.md))
   - [~] Mandos de PlayStation ([playstation](docs/declaraciones/ctl-entrada-playstation.md))
   - [~] Mandos de Nintendo, Steam y genéricos ([nintendo](docs/declaraciones/ctl-entrada-nintendo.md), [steam](docs/declaraciones/ctl-entrada-steam.md), [mandos](docs/declaraciones/ctl-entrada-mandos.md))
-  - [~] Volantes; faltan G920/G923, T150, TMX y T500RS ([volantes](docs/declaraciones/ctl-entrada-volantes.md))
-  - [~] Receptores Logitech; falta emparejar ([logitech](docs/declaraciones/ctl-entrada-logitech.md))
+  - [~] Volantes; falta la fuerza del T500RS ([volantes](docs/declaraciones/ctl-entrada-volantes.md))
+  - [~] Receptores Logitech, con emparejar y desemparejar ([logitech](docs/declaraciones/ctl-entrada-logitech.md))
   - [ ] Distribuciones de teclado de todos los idiomas
   - [ ] Teclas especiales de portátiles
 - [ ] 39. Cámaras, impresión y periféricos
@@ -604,38 +604,39 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [ ] MIPI AMD
   - [~] Impresoras USB y de red (IPP, PCL, PostScript, ESC/POS); faltan el puerto paralelo, guardar las agregadas y dibujar PDF ([impresion](docs/declaraciones/impresion.md))
   - [~] Escáneres eSCL, WSD y SANE ([impresion](docs/declaraciones/impresion.md))
-  - [ ] FTDI
-  - [ ] CP210x
-  - [ ] CH34x
-  - [ ] PL2303
-  - [ ] CDC-ACM
-  - [ ] Puerto paralelo
-  - [ ] Tarjetas inteligentes
-  - [ ] NFC
-  - [ ] FIDO2
+  - [~] FTDI ([ftdi](docs/declaraciones/ctl-periferico-ftdi.md))
+  - [~] CP210x ([cp210x](docs/declaraciones/ctl-periferico-cp210x.md))
+  - [~] CH34x ([ch34x](docs/declaraciones/ctl-periferico-ch34x.md))
+  - [~] PL2303 ([pl2303](docs/declaraciones/ctl-periferico-pl2303.md))
+  - [~] CDC-ACM, puentes USB varios y tarjetas serie PCI ([cdc-acm](docs/declaraciones/ctl-periferico-cdc-acm.md), [serie-varios](docs/declaraciones/ctl-periferico-serie-varios.md), [uart-pci](docs/declaraciones/ctl-periferico-uart-pci.md))
+  - [~] Puerto paralelo ([paralelo](docs/declaraciones/ctl-periferico-paralelo.md))
+  - [~] Tarjetas inteligentes: lectores, PIV y OpenPGP ([ccid](docs/declaraciones/ctl-periferico-ccid.md))
+  - [~] NFC; falta emular tarjetas por NCI ([nfc](docs/declaraciones/ctl-periferico-nfc.md))
+  - [~] FIDO2; solo reconoce las llaves de su lista ([fido](docs/declaraciones/ctl-periferico-fido.md))
   - [ ] Sintonizadores de TV
 - [ ] 40. Portátiles, sensores y aceleradores
   - [~] Interfaz común, batería, cargador, tapa, brillo, temperatura y ventiladores por ACPI; faltan retroiluminación y perfiles ([plataforma](docs/declaraciones/plataforma.md), [wmi](docs/declaraciones/wmi.md))
-  - [ ] ASUS
-  - [ ] Lenovo
-  - [ ] Dell
-  - [ ] HP
-  - [ ] Acer
-  - [ ] MSI
-  - [ ] Samsung
-  - [ ] Toshiba
-  - [ ] Huawei
-  - [ ] Framework
-  - [ ] Microsoft Surface
-  - [ ] Sensores Nuvoton
-  - [ ] Sensores ITE
-  - [ ] Sensores Fintek
-  - [ ] Sensores de movimiento y de luz
+  - [~] ASUS ([asus](docs/declaraciones/ctl-plataforma-asus.md))
+  - [~] Lenovo; faltan interruptores de Legion ([lenovo-ideapad](docs/declaraciones/ctl-plataforma-lenovo-ideapad.md), [lenovo-thinkpad](docs/declaraciones/ctl-plataforma-lenovo-thinkpad.md), [lenovo-wmi](docs/declaraciones/ctl-plataforma-lenovo-wmi.md))
+  - [~] Dell y Alienware; faltan interruptores de radio ([dell](docs/declaraciones/ctl-plataforma-dell.md), [dell-ddv](docs/declaraciones/ctl-plataforma-dell-ddv.md), [alienware](docs/declaraciones/ctl-plataforma-alienware.md))
+  - [~] HP ([hp](docs/declaraciones/ctl-plataforma-hp.md))
+  - [~] Acer ([acer](docs/declaraciones/ctl-plataforma-acer.md))
+  - [~] MSI ([msi](docs/declaraciones/ctl-plataforma-msi.md), [msi-ec](docs/declaraciones/ctl-plataforma-msi-ec.md))
+  - [~] Samsung ([samsung](docs/declaraciones/ctl-plataforma-samsung.md))
+  - [~] Toshiba; faltan interruptores de wifi y bluetooth ([toshiba](docs/declaraciones/ctl-plataforma-toshiba.md))
+  - [~] Huawei ([huawei](docs/declaraciones/ctl-plataforma-huawei.md))
+  - [~] Framework ([framework](docs/declaraciones/ctl-plataforma-framework.md))
+  - [~] Microsoft Surface; faltan portalápiz, sensores y línea de despertar ([surface](docs/declaraciones/ctl-plataforma-surface.md), [surface-botones](docs/declaraciones/ctl-plataforma-surface-botones.md))
+  - [~] Otras marcas: LG, Sony, Fujitsu, Gigabyte y Apple ([lg](docs/declaraciones/ctl-plataforma-lg.md), [sony](docs/declaraciones/ctl-plataforma-sony.md), [sony-spic](docs/declaraciones/ctl-plataforma-sony-spic.md), [fujitsu](docs/declaraciones/ctl-plataforma-fujitsu.md), [gigabyte](docs/declaraciones/ctl-plataforma-gigabyte.md), [apple](docs/declaraciones/ctl-plataforma-apple.md), [apple-gmux](docs/declaraciones/ctl-plataforma-apple-gmux.md))
+  - [~] Sensores Nuvoton ([nuvoton](docs/declaraciones/ctl-plataforma-nuvoton.md))
+  - [~] Sensores ITE ([ite](docs/declaraciones/ctl-plataforma-ite.md))
+  - [~] Sensores Fintek ([fintek](docs/declaraciones/ctl-plataforma-fintek.md))
+  - [~] Sensores de movimiento y de luz; falta el concentrador de sensores HID ([movimiento-luz](docs/declaraciones/ctl-plataforma-movimiento-luz.md))
   - [ ] Lectores de huella
   - [~] TPM 1.2 y 2.0; falta repartirlo entre clientes ([ctl-plataforma-tpm](docs/declaraciones/ctl-plataforma-tpm.md))
-  - [ ] Vigilantes de hardware
-  - [ ] IPMI
-  - [ ] Iluminación RGB
+  - [~] Vigilantes de hardware; faltan los TCO de Intel 4 y 5 ([vigilantes](docs/declaraciones/ctl-plataforma-vigilantes.md))
+  - [~] IPMI; falta por SMBIOS en equipos solo UEFI y por SSIF ([ipmi](docs/declaraciones/ctl-plataforma-ipmi.md))
+  - [~] Iluminación RGB; faltan teclados Razer y Logitech ([rgb](docs/declaraciones/ctl-plataforma-rgb.md))
   - [ ] NPU de Intel
   - [ ] NPU de AMD
 - [ ] 41. Máquinas virtuales como anfitrión de Nuvarok

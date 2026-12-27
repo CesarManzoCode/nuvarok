@@ -160,7 +160,7 @@ impl Luz for Aura {
 
     fn poner(&mut self, zona: usize, efecto: u8, color: [u8; 3]) -> Result<(), Fallo> {
         if zona >= usize::from(self.fijos) + usize::from(self.direccionables) {
-            return Err(Fallo::ausente());
+            return Err(Fallo::ausente("luces"));
         }
         // Una tira direccionable, apagada o fija, va en modo directo (0xFF): se
         // pinta LED por LED y vale para cualquier posición.
@@ -298,7 +298,7 @@ impl Luz for Mystic {
     }
 
     fn poner(&mut self, zona: usize, efecto: u8, color: [u8; 3]) -> Result<(), Fallo> {
-        let &(nombre, i) = self.zonas.get(zona).ok_or_else(Fallo::ausente)?;
+        let &(nombre, i) = self.zonas.get(zona).ok_or_else(|| Fallo::nuevo(controlador::Causa::Argumento, "esa zona de luces no existe"))?;
         let z = self.informe.get_mut(i..i + 9).ok_or_else(|| Fallo::protocolo("zona fuera del informe"))?;
         z[0] = efecto;
         z[1..4].copy_from_slice(&color);
@@ -388,7 +388,7 @@ impl Luz for Msi761 {
     }
 
     fn poner(&mut self, zona: usize, efecto: u8, color: [u8; 3]) -> Result<(), Fallo> {
-        let &(_, clase, numero, cuantos, _, _) = Z761.get(zona).ok_or_else(Fallo::ausente)?;
+        let &(_, clase, numero, cuantos, _, _) = Z761.get(zona).ok_or_else(|| Fallo::nuevo(controlador::Causa::Argumento, "esa zona de luces no existe"))?;
         if !self.activas[zona] {
             self.activar(zona);
             self.hid.mandar(CARACTERISTICA, 0x50, &self.configuracion)?;
@@ -636,7 +636,7 @@ impl Luz for CorsairTeclado {
     }
 
     fn poner(&mut self, zona: usize, efecto: u8, color: [u8; 3]) -> Result<(), Fallo> {
-        let tecla = usize::from(*self.teclas.get(zona).ok_or_else(Fallo::ausente)?);
+        let tecla = usize::from(*self.teclas.get(zona).ok_or_else(|| Fallo::nuevo(controlador::Causa::Argumento, "esa zona de luces no existe"))?);
         let color = if efecto == 0 { [0; 3] } else { color };
         for (plano, valor) in self.planos.iter_mut().zip(color) {
             if let Some(b) = plano.get_mut(tecla) {

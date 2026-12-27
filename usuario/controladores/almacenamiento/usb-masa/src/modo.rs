@@ -8,55 +8,10 @@ use controlador::buses::usb::{AparatoUsb, Interfaz, Pedido, TipoPunto, tipo};
 use controlador::modulo::Diario;
 use controlador::{Causa, Fallo, espera};
 use scsi::datos::Inquiry;
-
-use crate::modo_tabla::TABLA;
+use usb_almacen::modo::{Cambio, Filtro, hex};
+use usb_almacen::modo_tabla::TABLA;
 
 const PLAZO_MS: u32 = 3000;
-
-/// Qué texto tiene que llevar el aparato para que la fila sea la suya: varios
-/// comparten identificador.
-#[derive(Clone, Copy, Debug)]
-pub enum Filtro {
-    Ninguno,
-    UsbFabricante(&'static str),
-    UsbProducto(&'static str),
-    ScsiFabricante(&'static str),
-    ScsiModelo(&'static str),
-    ScsiRevision(&'static str),
-}
-
-#[derive(Clone, Copy, Debug)]
-pub enum Cambio {
-    /// La expulsión de la norma a las unidades 0 y 1, y lo que se agregue.
-    Expulsar(&'static [&'static [u8; 31]]),
-    /// CBW propios, en orden.
-    Mensajes(&'static [&'static [u8; 31]]),
-    Huawei,
-    HuaweiAlterno,
-    HuaweiAntiguo,
-    Option,
-    Sierra,
-}
-
-const fn cifra(c: u8) -> u8 {
-    match c {
-        b'0'..=b'9' => c - b'0',
-        b'a'..=b'f' => c - b'a' + 10,
-        _ => panic!("cifra que no es hexadecimal"),
-    }
-}
-
-/// Los 31 bytes de un CBW escrito en 62 cifras (se evalúa al compilar).
-pub const fn hex(texto: &[u8]) -> [u8; 31] {
-    assert!(texto.len() == 62, "un CBW son 31 bytes");
-    let mut b = [0u8; 31];
-    let mut i = 0;
-    while i < 31 {
-        b[i] = cifra(texto[2 * i]) << 4 | cifra(texto[2 * i + 1]);
-        i += 1;
-    }
-    b
-}
 
 const fn cbw(texto: &str) -> [u8; 31] {
     hex(texto.as_bytes())

@@ -150,7 +150,7 @@ fn desde_acpi(
     nombre: String,
     acpi: Box<dyn AparatoAcpi>,
     avisos: Avisos,
-    diario: Diario,
+    mut diario: Diario,
 ) -> Result<Box<dyn ControladorAlmacenamiento>, Fallo> {
     let hid = acpi.hid();
     let uid = acpi.uid();
@@ -159,6 +159,11 @@ fn desde_acpi(
     let registros = acpi.registros(0)?;
     let interrupcion = acpi.interrupcion(0)?;
     avisos.vincular(0, &interrupcion)?;
+    // Sin dominio se mueve por el registro de datos.
+    let dma = acpi
+        .dma(Ranura::bits_dma(&registros, rarezas))
+        .inspect_err(|f| diario.avisar(format!("sin DMA, los datos van por el registro: {}", f)))
+        .ok();
     let armado = Armado {
         nombre: format!("SDHCI ACPI {} {}", hid, uid),
         registros,
@@ -168,8 +173,7 @@ fn desde_acpi(
         pci: None,
         acpi: Some(acpi),
         origen: Origen::Acpi(Arc::new(interrupcion)),
-        // El bus ACPI no entrega un dominio DMA: se mueve por el registro.
-        dma: None,
+        dma,
     };
     let ranura: Box<dyn Anfitrion> = Box::new(Ranura::nueva(armado)?);
     Ok(Box::new(Tarjetas::nuevo(nombre, alloc::vec![ranura], Aviso::Linea, diario)?))

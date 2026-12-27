@@ -111,6 +111,12 @@ pub mod ajuste {
     pub const RESOLUCION: u32 = 2;
     pub const SUPERFICIE: u32 = 3;
     pub const BOTONES: u32 = 4;
+    /// `extra` son segundos.
+    pub const EMPAREJAR: u32 = 5;
+    pub const DESEMPAREJAR: u32 = 6;
+    /// `extra` son grados.
+    pub const GIRO: u32 = 7;
+    pub const EMBRAGUE: u32 = 8;
 }
 
 /// `Orden::valor` de `CARGAR_EFECTO` para uno nuevo.

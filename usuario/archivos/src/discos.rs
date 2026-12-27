@@ -117,6 +117,14 @@ pub struct Discos {
 }
 
 impl Discos {
+    /// Las unidades ópticas que tienen un disco con datos. No van en `listar`: ni
+    /// se escriben por bloques ni llevan particiones.
+    pub fn opticas(&self) -> Result<Vec<Disco>, Error> {
+        let Some(c) = &self.internos else { return Ok(Vec::new()) };
+        let puestas = |d: &&disco::InfoDisco| d.tipo == tipo_disco::ATAPI && d.sectores != 0;
+        Ok(c.listar()?.iter().filter(puestas).map(Disco::de_interno).collect())
+    }
+
     pub fn listar(&self) -> Lista {
         let mut l = Lista::default();
         if let Some(c) = &self.usb {

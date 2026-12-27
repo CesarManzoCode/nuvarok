@@ -26,6 +26,7 @@ members = [
     "usuario/anfitrion",
     "usuario/buses",
     "usuario/modem",
+    "usuario/camara",
     "usuario/paquete-controladores",
     "usuario/controlador",
     "usuario/catalogo",
@@ -38,7 +39,12 @@ members = [
     "usuario/usb4",
     "usuario/controladores-comun/impresion-usb",
     "usuario/controladores-comun/nhi",
+    "usuario/controladores-comun/sensores-camara",
     "usuario/controladores-comun/buses",
+    "usuario/controladores-comun/periferico",
+    "usuario/tarjetas",
+    "usuario/nfc",
+    "usuario/fido2",
     "usuario/controladores-comun/intel-gbe",
     "usuario/controladores-comun/usb-anfitrion",
     "usuario/controladores-comun/hid",
@@ -104,6 +110,9 @@ members = [
     "usuario/controladores-comun/sdmmc",
     "usuario/controladores-comun/tactil",
     "usuario/controladores-comun/realtek-wifi-n",
+    "usuario/controladores-comun/intel-pantalla",
+    "usuario/controladores-comun/video-flujo",
+    "usuario/controladores-comun/marcas",
 ]
 
 [workspace.package]

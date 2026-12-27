@@ -12,6 +12,8 @@ use crate::{ordenar, preguntar};
 
 const PLAZO_MOVER_MS: u32 = 10 * 60 * 1000;
 const PLAZO_INVENTARIO_MS: u32 = 60 * 60 * 1000;
+/// Elementos que se piden de una vez.
+const TANDA: u16 = 300;
 /// Página de modo con la asignación de direcciones de los elementos.
 const DIRECCIONES: u8 = 0x1d;
 
@@ -69,15 +71,22 @@ impl<E: Ejecutor> Cambiador<E> {
         if cuantos == 0 {
             return Ok(Vec::new());
         }
-        // Cabeceras y, por elemento, 16 bytes más 36 de etiqueta y margen.
-        let largo = 16 + usize::from(cuantos) * 100;
-        let l = (largo as u32).to_be_bytes();
-        let [a, b] = primero.to_be_bytes();
-        let [c, d] = cuantos.to_be_bytes();
-        // Con 0x10, las etiquetas de barras.
-        let orden = [0xb8, 0x10 | tipo as u8, a, b, c, d, 0, l[1], l[2], l[3], 0, 0];
-        let datos = preguntar(&mut self.ej, "READ ELEMENT STATUS", &orden, largo)?;
-        Ok(leer_elementos(&datos, tipo))
+        let mut lista = Vec::new();
+        let mut hechos = 0;
+        while hechos < cuantos {
+            let tanda = (cuantos - hechos).min(TANDA);
+            // Cabeceras y, por elemento, 16 bytes más 36 de etiqueta y margen.
+            let largo = 16 + usize::from(tanda) * 100;
+            let l = (largo as u32).to_be_bytes();
+            let [a, b] = primero.wrapping_add(hechos).to_be_bytes();
+            let [c, d] = tanda.to_be_bytes();
+            // Con 0x10, las etiquetas de barras.
+            let orden = [0xb8, 0x10 | tipo as u8, a, b, c, d, 0, l[1], l[2], l[3], 0, 0];
+            let datos = preguntar(&mut self.ej, "READ ELEMENT STATUS", &orden, largo)?;
+            lista.extend(leer_elementos(&datos, tipo));
+            hechos += tanda;
+        }
+        Ok(lista)
     }
 
     /// Lleva lo que hay en `desde` a `hasta` con el primer brazo.

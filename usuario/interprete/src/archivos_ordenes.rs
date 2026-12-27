@@ -112,12 +112,16 @@ impl Shell {
             "sudo" => self.sudo(args, es),
             "linux" => self.orden_linux(args, es),
             "wifi" => self.orden_wifi(args, es),
+            "camara" => self.orden_camara(args, es),
+            "tv" => self.orden_tv(args, es),
+            "entrada" => self.orden_entrada(args, es),
             "impresora" => self.orden_impresora(args, es),
             "imprimir" => self.orden_imprimir(args, es),
             "escanear" => self.orden_escanear(args, es),
             "distribuciones" => self.orden_distribuciones(args, es),
             "yo" | "contraseña" | "usuarios" | "grupos" | "derechos" => self.personas(ficha.nombre, args, es),
             "discos" | "particiones" | "formatear" | "montar" | "desmontar" => self.discos(ficha.nombre, args, es),
+            "unidades" | "expulsar" | "optica" | "grabar" | "cinta" | "cambiador" => self.orden_unidades(ficha.nombre, args, es),
             otra => self.equipo(otra, args, es),
         }
     }

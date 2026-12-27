@@ -32,6 +32,9 @@ pub mod recibe {
     pub const VIDEO: &str = "video";
     pub const RED: &str = "red";
     pub const WIFI: &str = "wifi";
+    /// El servicio de cámaras y televisión: arranca cuando se le habla o hay un
+    /// aparato.
+    pub const CAMARA: &str = "camara";
     pub const HORA: &str = "hora";
     pub const SONIDO: &str = "sonido";
     pub const BLUETOOTH: &str = "bluetooth";

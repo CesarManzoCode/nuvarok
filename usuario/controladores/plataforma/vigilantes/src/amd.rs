@@ -202,7 +202,7 @@ impl Perro for Fch {
     fn estado(&self) -> Result<(bool, Option<u32>), Fallo> {
         let v = self.leer();
         if v == u32::MAX {
-            return Err(Fallo::ausente());
+            return Err(Fallo::ausente("vigilante"));
         }
         Ok((v & CORRE != 0, Some(self.perro.leer32(self.base + 4) & 0xffff)))
     }

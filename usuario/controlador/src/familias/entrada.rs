@@ -52,6 +52,8 @@ pub mod clase {
     pub const MULTIMEDIA: u32 = 1 << 9;
     /// Tapa, modo tableta y otros interruptores.
     pub const INTERRUPTORES: u32 = 1 << 10;
+    /// Un receptor inalámbrico: no da sucesos, pero se le empareja.
+    pub const RECEPTOR: u32 = 1 << 11;
 }
 
 /// Por dónde está conectado.
@@ -165,7 +167,8 @@ pub struct InfoEje {
     pub maximo: i32,
     /// Alrededor del centro, lo que se toma como quieto.
     pub zona_muerta: i32,
-    /// Unidades por milímetro en una posición; 0 si no se sabe.
+    /// Unidades por milímetro en una posición, por g en una aceleración y por
+    /// grado/s en un giro; 0 si no se sabe.
     pub resolucion: i32,
 }
 
@@ -380,6 +383,16 @@ pub enum Ajuste {
     Superficie(bool),
     /// Apagar o encender los botones de un panel.
     Botones(bool),
+    /// En un receptor: esperar un aparato nuevo estos segundos (0, dejar de
+    /// esperar). Lo que pase sale en las notas.
+    Emparejar(u16),
+    /// Olvidar este aparato del receptor que lo tiene.
+    Desemparejar,
+    /// Grados que gira un volante de tope a tope.
+    Giro(u16),
+    /// Rueda que se suelta sola (SmartShift): 0 siempre libre, 255 siempre con
+    /// muescas y entre medias, la velocidad a la que se suelta.
+    Embrague(u16),
 }
 
 pub trait ControladorEntrada: Comun {
