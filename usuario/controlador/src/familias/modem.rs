@@ -40,6 +40,8 @@ pub enum Habla {
     Qmi,
     /// Un puerto serie: bytes sueltos (órdenes AT y PPP).
     At,
+    /// Un mensaje XMMRPC entero por `escribir` y por `leer`; va con un puerto AT.
+    XmmRpc,
 }
 
 #[derive(Clone, Debug)]
@@ -109,6 +111,11 @@ pub trait ControladorModem: Comun {
     fn activar_datos(&mut self, _qmap: u8, _max_descarga: u32) -> Result<(), Fallo> {
         Err(Fallo::no_soportado("datos por el módem"))
     }
+    /// Los paquetes van en tramas 802.3 (QMI sin IP desnuda). Después de
+    /// `activar_datos`.
+    fn tramas_ethernet(&mut self) -> Result<(), Fallo> {
+        Err(Fallo::no_soportado("tramas 802.3"))
+    }
     fn desactivar_datos(&mut self) {}
     /// Las sesiones se cuentan desde 0; con QMAP, el «mux id» es la sesión más 1.
     ///
@@ -125,6 +132,11 @@ pub trait ControladorModem: Comun {
     /// Reinicia el módem entero.
     fn reiniciar_aparato(&mut self) -> Result<(), Fallo> {
         Err(Fallo::no_soportado("reiniciar el módem"))
+    }
+    /// El método de ACPI que reinicia el aparato, cuando solo así vuelve: quien
+    /// lo aloja lo suelta (`ausente`), lo evalúa y lo toma de nuevo.
+    fn reinicio_fisico(&self) -> Option<&'static str> {
+        None
     }
     /// Si puede despertar al equipo mientras duerme (se pide antes de
     /// `suspender`).

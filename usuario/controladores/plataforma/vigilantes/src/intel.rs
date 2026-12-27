@@ -1,6 +1,7 @@
-//! El TCO de Intel. La versión 6 (Sunrise Point en adelante) tiene todo en sus
+//! El TCO de Intel. La versión 6 (Cannon Lake en adelante) tiene todo en sus
 //! puertos; las anteriores guardan el bit que impide reiniciar en la
-//! configuración (1), en GCS (2) o en el controlador de energía (3).
+//! configuración (1), en GCS (2), en el controlador de energía (3 y 5) o en la
+//! banda lateral (4, Sunrise Point).
 
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -27,7 +28,7 @@ const NMI_YA: u16 = 0x0100;
 pub struct Tco {
     version: u8,
     puertos: Box<dyn PuertosEs>,
-    /// Registros, dónde y qué bit impide reiniciar (versiones 1 a 3).
+    /// Registros, dónde y qué bit impide reiniciar (versiones 1 a 5).
     impide: Option<(Registros, usize, u32)>,
 }
 
@@ -39,11 +40,11 @@ impl Tco {
         let puertos = c.concesion.puertos(base, 0x20)?;
         let impide = match version {
             6 => None,
-            1..=3 => {
+            1..=5 => {
                 let d = dato_de(textos, "noreinicio").ok_or_else(falta)?;
                 let pagina = Registros::de(c.concesion.memoria(d & !0xfff, 0x1000)?, 0x1000)?;
                 let bit = match version {
-                    1 => 0x02,
+                    1 | 4 => 0x02,
                     2 => 0x20,
                     _ => 0x10,
                 };

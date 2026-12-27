@@ -137,6 +137,14 @@ impl Terminal {
         }
     }
 
+    /// El renglón de candidatas del método de entrada, sobre el último de la
+    /// pantalla; `None` devuelve lo que había.
+    pub fn candidatas(&self, renglon: Option<&str>) {
+        let texto = self.rejilla.borrow_mut().encimar(renglon);
+        // Un error de la consola no se puede decir en la consola.
+        let _ = nv::consola::escribir(&texto);
+    }
+
     /// Escribe lo que haya; `false` si el otro lado se cerró.
     pub fn mostrar(&mut self) -> bool {
         // Con tope por vuelta: un programa que no para de escribir no puede

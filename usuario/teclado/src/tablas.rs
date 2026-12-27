@@ -1,5 +1,5 @@
 //! Qué escribe cada posición HID en cada distribución, y las composiciones de
-//! las teclas muertas.
+//! las teclas muertas, de las tres de siempre (las demás están en `datos`).
 
 /// Lo que da una posición en un nivel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -9,7 +9,7 @@ extern crate alloc;
 use alloc::boxed::Box;
 use alloc::format;
 
-use controlador::buses::usb::{Interfaz, TipoPunto};
+use controlador::buses::usb::{AparatoUsb, Interfaz, Pedido, TipoPunto};
 use controlador::familias::modem::{ControladorModem, Habla, Modem};
 use controlador::{Contexto, Fallo, Regla};
 use modem_usb::modem_usb::{Armado, bulk, preparar_ntb};
@@ -44,11 +44,44 @@ fn interfaz_de_datos(i: &Interfaz) -> Option<u8> {
     i.descriptores().find(|d| d.get(1) == Some(&0x24) && d.get(2) == Some(&0x06)).and_then(|d| d.get(4).copied())
 }
 
+/// Busca MBIM en las otras configuraciones del aparato y la pone. Solo se puede
+/// cuando el aparato entero es de este controlador.
+fn cambiar_de_configuracion(ap: &mut dyn AparatoUsb) -> Result<bool, Fallo> {
+    let (aparato, actual) = ap.descriptores();
+    let cuantas = aparato.get(17).copied().unwrap_or(1).min(8);
+    for indice in 0..cuantas {
+        // GET_DESCRIPTOR de configuración (USB 2.0, 9.4.3).
+        let pedido = Pedido { tipo: 0, pedido: 6, valor: 0x0200 | u16::from(indice), indice: 0 };
+        let mut d = [0u8; 4096];
+        let n = ap.control_entrada(pedido, &mut d, 2000)?.min(d.len());
+        let Some(&valor) = d.get(5) else { continue };
+        if actual.get(5) == Some(&valor) {
+            continue;
+        }
+        let mut resto = &d[..n];
+        while let Some(&largo) = resto.first() {
+            let Some((uno, sigue)) = resto.split_at_checked(usize::from(largo).max(2)) else { break };
+            // Descriptor de interfaz (4) de comunicaciones, subclase MBIM.
+            if uno.get(1) == Some(&4) && uno.get(5) == Some(&0x02) && uno.get(6) == Some(&0x0e) {
+                ap.configurar(valor)?;
+                return Ok(true);
+            }
+            resto = sigue;
+        }
+    }
+    Ok(false)
+}
+
 fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorModem>, Fallo> {
     let Contexto { aparato, avisos, mut diario, .. } = contexto;
     let mut ap = aparato.usb()?;
-    let todas = ap.interfaces();
-    let primera = todas.first().map(|i| i.numero);
+    let mut todas = ap.interfaces();
+    let mut primera = todas.first().map(|i| i.numero);
+    if !todas.iter().any(|i| Some(i.numero) == primera && es_mbim(i)) && cambiar_de_configuracion(ap.as_mut())? {
+        diario.anotar(alloc::string::String::from("MBIM estaba en otra configuración USB"));
+        todas = ap.interfaces();
+        primera = todas.iter().find(|i| es_mbim(i)).map(|i| i.numero);
+    }
     let control = todas
         .iter()
         .find(|i| Some(i.numero) == primera && es_mbim(i))

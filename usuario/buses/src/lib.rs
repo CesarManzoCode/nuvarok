@@ -22,6 +22,7 @@
 
 extern crate alloc;
 
+mod apple;
 mod concesion;
 mod enlace_usbc;
 mod equipo;
@@ -31,6 +32,7 @@ mod hijos;
 mod lineas;
 pub mod modem;
 pub mod periferico;
+mod paneles;
 mod pines;
 pub mod plataforma;
 pub mod protocolo;
@@ -50,7 +52,15 @@ pub const RECURSO_PUERTOS: &str = "puertos";
 /// recursos se reparten por su nombre.
 pub const RECURSO_MEMORIA: &str = "memoria-chipset";
 
+/// El de dentro de una máquina virtual (`biblioteca::anfitrion`): lo usan los
+/// controladores de sus buses.
+pub const RECURSO_ANFITRION: &str = "anfitrion";
+
 /// Lo que hace falta para los controladores del chipset cuyos registros no están
-/// en un BAR (`concesion`).
-pub const RECURSOS: [(TipoRecurso, &str); 3] =
-    [(TipoRecurso::PuertosEs, RECURSO_PUERTOS), (TipoRecurso::MemoriaFisica, RECURSO_MEMORIA), (TipoRecurso::Acpi, thunderbolt::RECURSO_ACPI)];
+/// en un BAR (`concesion`) y para los de una máquina virtual.
+pub const RECURSOS: [(TipoRecurso, &str); 4] = [
+    (TipoRecurso::PuertosEs, RECURSO_PUERTOS),
+    (TipoRecurso::MemoriaFisica, RECURSO_MEMORIA),
+    (TipoRecurso::Acpi, thunderbolt::RECURSO_ACPI),
+    (TipoRecurso::Anfitrion, RECURSO_ANFITRION),
+];

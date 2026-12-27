@@ -526,10 +526,24 @@ impl<C: Canal> Protocolo for Qmi<C> {
         if f.qmap != 0 {
             campos = campos.u32(0x15, f.max_datagramas).u32(0x16, f.max_descarga);
         }
-        let r = self.orden("formato de los datos", servicio::WDA, 0x0020, campos, PLAZO_MS)?;
+        // Los de antes no tienen WDA, o no aceptan IP desnuda: por USB siguen
+        // con tramas 802.3.
+        let viejo = FormatoDatos { qmap: 0, ethernet: true, ..*f };
+        let r = match self.orden("formato de los datos", servicio::WDA, 0x0020, campos, PLAZO_MS) {
+            Ok(r) => r,
+            Err(e) if f.enlace == 2 && matches!(e.clase, Clase::Rechazado | Clase::NoSoportado) => {
+                self.formato = viejo;
+                return Ok(viejo);
+            }
+            Err(e) => return Err(e),
+        };
         let leido = |t: u8| campo(&r, t).and_then(|v| u32_le(v, 0));
         if leido(0x11).is_some_and(|c| c != 2) {
-            return Err(ErrorModem::rechazado("el módem no acepta la capa de enlace de IP desnuda"));
+            if f.enlace != 2 {
+                return Err(ErrorModem::rechazado("el módem no acepta la capa de enlace de IP desnuda"));
+            }
+            self.formato = viejo;
+            return Ok(viejo);
         }
         let mut dado = *f;
         if leido(0x13).is_some_and(|p| p != protocolo) {

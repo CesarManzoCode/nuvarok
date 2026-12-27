@@ -16,7 +16,8 @@ zonas_protegidas:
 
 ## Qué hace y qué promete
 Módems USB con QMI: por fabricante, producto e interfaz. Control encapsulado, `SET DTR`
-donde se pide, y datos IP desnudos o QMAP. Lo común, en `controladores-comun/modem-usb`
+donde se pide, y datos IP desnudos, QMAP o, en los antiguos,
+tramas 802.3. Lo común, en `controladores-comun/modem-usb`
 ([modem](modem.md)). Fuentes en [I-106](../investigacion/externa/I-106.md).
 
 ## Se toca libremente
@@ -30,7 +31,6 @@ Los bloques QMAP traen largos del aparato.
 
 ## Lo que falta
 - Que no se ha compilado ni probado.
-- Los antiguos que solo dan tramas 802.3.
 
 ## Pruebas
 No tiene.

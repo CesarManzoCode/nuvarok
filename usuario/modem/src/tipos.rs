@@ -381,4 +381,7 @@ pub struct FormatoDatos {
     /// Tipo de enlace de QMI (2 USB, 3 PCIe) y su número de interfaz.
     pub enlace: u32,
     pub interfaz: u32,
+    /// Lo contesta el módem que no sabe de IP desnuda: los datos van en tramas
+    /// 802.3.
+    pub ethernet: bool,
 }

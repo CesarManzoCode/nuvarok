@@ -16,6 +16,9 @@ nv::programa!(principal);
 const PAUSA_DEL_FALLO: u64 = 15;
 
 fn principal(mut inicio: nv::Inicio) -> i64 {
+    if let Err(t) = teclado::cargar(inicio.programas_con_indice()) {
+        nv::eprintln!("{}", t);
+    }
     let video = sesion::tomar_canal(&mut inicio, sesion::VIDEO);
     let usb = sesion::tomar_canal(&mut inicio, sesion::USB);
     let entrada = sesion::tomar_canal(&mut inicio, sesion::ENTRADA);

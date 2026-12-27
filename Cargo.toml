@@ -112,6 +112,9 @@ members = [
     "usuario/controladores-comun/realtek-wifi-n",
     "usuario/controladores-comun/intel-pantalla",
     "usuario/controladores-comun/video-flujo",
+    "usuario/controladores-comun/marcas",
+    "usuario/controladores-comun/virtio",
+    "usuario/controladores-comun/globo",
 ]
 
 [workspace.package]

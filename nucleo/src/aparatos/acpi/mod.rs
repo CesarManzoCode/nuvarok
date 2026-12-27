@@ -176,7 +176,17 @@ impl AparatoAcpi {
     /// `AcpiAparatoEvaluar`: evalúa un nombre del aparato.
     pub fn evaluar(&self, nombre: &str, argumentos: &[u8], plazo_ns: u64) -> Result<Vec<u8>, Error> {
         self.vigente()?;
+        // `_RST` reinicia la función PCI que el aparato describe: su
+        // configuración se guarda y se repone, como en los reinicios propios.
+        let funcion = if nombre == "_RST" || nombre.ends_with("._RST") {
+            super::aparato::antes_de_reiniciar(&self.ruta, self.proceso)?
+        } else {
+            None
+        };
         let resultado = aml::evaluar_en(&self.ruta, nombre, argumentos, plazo_ns);
+        if let Some((f, guardada)) = &funcion {
+            super::aparato::despues_de_reiniciar(f, guardada)?;
+        }
         crate::energia::revisar_notificaciones();
         Ok(resultado?)
     }

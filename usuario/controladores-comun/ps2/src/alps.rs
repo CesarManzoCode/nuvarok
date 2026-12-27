@@ -225,6 +225,8 @@ struct Alps {
     esquina: Option<usize>,
     /// V3: la palanca manda sus botones en sus propios paquetes.
     botones_en_palanca: bool,
+    /// V2: este equipo manda los botones de la palanca en el primer byte.
+    botones_aparte: bool,
 }
 
 /// Geometría de V3 «Rushmore» y V7: cuentas por milímetro según el paso y el
@@ -552,7 +554,8 @@ impl Alps {
             return;
         }
         let (gesto, dedo) = (b[2] & 1 != 0, b[2] & 2 != 0);
-        self.botones.tres(aparato, izq, der, medio_, salida);
+        let aparte = if self.botones_aparte && self.modelo.version == Version::V2 { b[0] } else { 0 };
+        self.botones.tres(aparato, izq || aparte & 1 != 0, der || aparte & 2 != 0, medio_ || aparte & 4 != 0, salida);
         let z = if gesto && !dedo { 40 } else { z };
         if banderas & (ADELANTE_ATRAS_1 | ADELANTE_ATRAS_2) != 0 {
             self.botones.poner(aparato, 3, boton::ADELANTE, adelante, salida);
@@ -1009,12 +1012,18 @@ fn identificar(p: &mut dyn Puerto) -> Result<Option<(Modelo, [u8; 3], [u8; 3])>,
     Ok(Some((m, e7, ec)))
 }
 
+/// Si en ese equipo los botones de la palanca llegan aparte de los del panel.
+pub fn botones_aparte(equipo: &str) -> bool {
+    ["Latitude D420", "Latitude D430", "Latitude D620", "Latitude D630"].contains(&equipo)
+}
+
 pub fn detectar(puerto: &mut dyn Puerto) -> Result<Option<Box<dyn Protocolo>>, Fallo> {
     mandar(puerto, POR_DEFECTO)?;
     if identificar(puerto)?.is_none() {
         return Ok(None);
     }
     let mut a = Alps::default();
+    a.botones_aparte = puerto.equipo().is_some_and(|e| botones_aparte(&e));
     a.reiniciar(puerto)?;
     Ok(Some(Box::new(a)))
 }

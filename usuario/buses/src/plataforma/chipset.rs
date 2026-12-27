@@ -7,16 +7,19 @@
 //! Cada hallazgo lleva la concesión de sus puertos y páginas y de nada más.
 
 use alloc::boxed::Box;
+use alloc::sync::Arc;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use biblioteca as nv;
-use controlador::buses::acpi::PuertosEs;
-use controlador::buses::concesion::{AcpiConcedido, Concesion, TemperaturaNucleo, Termometro};
+use controlador::buses::acpi::{AparatoAcpi, PuertosEs, Recurso as RecursoDe};
+use controlador::buses::concesion::{AcpiConcedido, Concesion, Indexado, TemperaturaNucleo, Termometro};
 use controlador::modulo::AparatoModulo;
 use controlador::pci::Registros;
+use controlador::remoto::acpi::{Local, SinGpio};
 use controlador::{Causa, Con, Fallo, Identidad};
+use nv::acpi::AparatoAcpi as AparatoNucleo;
 use nv::{Memoria, Recurso};
 
 use super::hallazgo::{Hallado, por_ruta};
@@ -43,11 +46,20 @@ struct DeRangos {
 
 impl Concesion for DeRangos {
     fn puertos(&self, base: u16, cantidad: u16) -> Result<Box<dyn PuertosEs>, Fallo> {
-        if !self.rangos.contains(&(base, cantidad)) {
+        // El par del FCH se comparte: solo con cerrojo (`indexado`).
+        if base == FCH_INDICE || !self.rangos.contains(&(base, cantidad)) {
             return Err(Fallo::nuevo(Causa::Rechazado, format!("{} puertos desde {:#x}: no son de este aparato", cantidad, base)));
         }
         let recurso = self.puertos.as_ref().ok_or_else(|| Fallo::no_soportado("conceder puertos sin su recurso"))?;
         crate::concesion::habilitar(recurso, base, cantidad)
+    }
+
+    fn indexado(&self, base: u16) -> Result<Box<dyn Indexado>, Fallo> {
+        if base != FCH_INDICE || !self.rangos.contains(&(base, 2)) {
+            return Err(Fallo::nuevo(Causa::Rechazado, format!("el par índice/dato de {:#x} no es de este aparato", base)));
+        }
+        let recurso = self.puertos.as_ref().ok_or_else(|| Fallo::no_soportado("conceder puertos sin su recurso"))?;
+        crate::concesion::indexado(recurso, base)
     }
 
     fn memoria(&self, base: u64, largo: u64) -> Result<Memoria, Fallo> {
@@ -146,7 +158,7 @@ fn wdat(placa: &Placa<'_>, hallados: &mut Vec<Hallado>, notas: &mut Vec<String>)
     for e in t.get(68..).unwrap_or(&[]).chunks_exact(24).take(cuantas) {
         // Registro: espacio, ancho en bits, desplazamiento, ancho de acceso y dirección.
         let (espacio, acceso) = (e[4], e[7]);
-        let Some(direccion) = campo(e, 8, 8) else { continue };
+        let Some(direccion) = campo(&e, 8, 8) else { continue };
         if !(1..=3).contains(&acceso) {
             continue;
         }
@@ -171,18 +183,13 @@ const FCH_INDICE: u16 = 0xcd6;
 const FCH_MEMORIA: u64 = 0xfed8_0000;
 const PERRO_EFCH: u64 = 0xfeb0_0000;
 
-/// Cuatro registros seguidos de energía del FCH, leídos hasta que dos pasadas
-/// coincidan: el índice lo usa también quien maneja el SMBus.
-fn leer_pm(puertos: &dyn PuertosEs, desde: u8) -> Option<u32> {
-    let una = || -> Option<u32> {
-        let mut v = 0u32;
-        for i in 0..4u8 {
-            puertos.escribir8(0, desde.wrapping_add(i)).ok()?;
-            v |= u32::from(puertos.leer8(1).ok()?) << (8 * i);
-        }
-        Some(v)
-    };
-    (0..4).find_map(|_| una().filter(|a| una() == Some(*a)))
+/// Cuatro registros seguidos de energía del FCH.
+fn leer_pm(par: &dyn Indexado, desde: u8) -> Option<u32> {
+    let mut v = 0u32;
+    for i in 0..4u8 {
+        v |= u32::from(par.leer(desde.wrapping_add(i)).ok()?) << (8 * i);
+    }
+    Some(v)
 }
 
 fn tco_amd(placa: &Placa<'_>, hallados: &mut Vec<Hallado>, notas: &mut Vec<String>) {
@@ -207,7 +214,7 @@ fn tco_amd(placa: &Placa<'_>, hallados: &mut Vec<Hallado>, notas: &mut Vec<Strin
         paginas.push(PERRO_EFCH);
     } else {
         let Some(recurso) = placa.puertos else { return };
-        let indice = match crate::concesion::habilitar(recurso, FCH_INDICE, 2) {
+        let indice = match crate::concesion::indexado(recurso, FCH_INDICE) {
             Ok(p) => p,
             Err(f) => {
                 notas.push(format!("vigilante del FCH: {}", f));
@@ -249,10 +256,12 @@ fn tco_amd(placa: &Placa<'_>, hallados: &mut Vec<Hallado>, notas: &mut Vec<Strin
 // --- Intel ----------------------------------------------------------------------------------------
 
 /// Los SMBus cuyo TCO es el de la versión 6 (Sunrise Point en adelante).
-const TCO6: [u16; 32] = [
-    0xa123, 0x9d23, 0x18df, 0x19df, 0x1bc9, 0xa1a3, 0xa223, 0xa2a3, 0xa323, 0x9da3, 0x34a3, 0x38a3, 0x02a3, 0x06a3, 0xa3a3,
-    0x4b23, 0xa0a3, 0x43a3, 0x4da3, 0x7aa3, 0x51a3, 0x54a3, 0x7a23, 0x7e22, 0xae22, 0x7f23, 0x7722, 0xe322, 0xe422, 0x4d22,
-    0x6e23, 0xd323,
+/// Los SMBus desde Sunrise Point: el TCO de unos es el 4 y el de otros el 6.
+const TCO4: [u16; 7] = [
+    0xa123, 0x9d23, 0x19df, 0xa1a3, 0xa223, 0xa2a3, 0xa3a3,
+];
+const TCO6: [u16; 25] = [
+    0x18df, 0x1bc9, 0xa323, 0x9da3, 0x34a3, 0x38a3, 0x02a3, 0x06a3, 0x4b23, 0xa0a3, 0x43a3, 0x4da3, 0x7aa3, 0x51a3, 0x54a3, 0x7a23, 0x7e22, 0xae22, 0x7f23, 0x7722, 0xe322, 0xe422, 0x4d22, 0x6e23, 0xd323,
 ];
 
 /// La versión del TCO de un puente LPC, anterior a la 6.
@@ -306,15 +315,101 @@ fn version_lpc(aparato: u16) -> Option<u8> {
     })
 }
 
+/// La base de la banda lateral (`SBREG_BAR`) del puente P2SB (00:1f.1). El
+/// firmware lo esconde: se muestra un momento y se vuelve a esconder.
+fn banda_lateral(placa: &Placa<'_>) -> Option<u64> {
+    let base = base_config(placa.acpi)?.checked_add((0x1f << 15) | (1 << 12))?;
+    let memoria = Memoria::fisica(placa.memoria?, base, PAGINA).ok()?;
+    let r = Registros::desde(memoria, 0, PAGINA as usize).ok()?;
+    // P2SBC: el bit 8 lo esconde.
+    let escondido = r.leer32(0) == u32::MAX;
+    if escondido {
+        r.escribir32(0xe0, 0);
+    }
+    let (bajo, alto) = (r.leer32(0x10), r.leer32(0x14));
+    if escondido {
+        r.escribir32(0xe0, 0x100);
+    }
+    let bar = u64::from(alto) << 32 | u64::from(bajo & !0xf);
+    (bajo != u32::MAX && bar != 0).then_some(bar)
+}
+
+/// El TCO de Apollo Lake: cuelga del controlador de energía que el ACPI llama
+/// INT34D2, con los puertos en su base del ACPI y NO_REBOOT en su GCR.
+fn tco_apollo(placa: &Placa<'_>, hallados: &mut Vec<Hallado>, notas: &mut Vec<String>) -> bool {
+    let Ok(lista) = AparatoNucleo::enumerar(placa.acpi) else { return false };
+    let Some(info) = lista.iter().find(|i| i.hid() == "INT34D2") else { return false };
+    let Ok(aparato) = AparatoNucleo::abrir(placa.acpi, info) else { return false };
+    let local = Local::nuevo(aparato, None, Arc::new(SinGpio));
+    let Ok(recursos) = local.recursos() else { return false };
+    let puertos = recursos.iter().find_map(|r| match *r {
+        RecursoDe::Puertos { base, .. } => Some(base),
+        _ => None,
+    });
+    let memoria = recursos.iter().find_map(|r| match *r {
+        RecursoDe::Memoria { base, .. } => Some(base),
+        _ => None,
+    });
+    let (Some(pm), Some(ipc)) = (puertos, memoria) else {
+        notas.push(String::from("vigilante TCO: INT34D2 sin sus puertos o su memoria"));
+        return true;
+    };
+    // El GCR está 4 KiB detrás del IPC; NO_REBOOT en su registro 0x08.
+    let no_reinicio = ipc.saturating_add(0x1008);
+    let base = pm.saturating_add(0x60);
+    publicar_tco(placa, 5, base, pm.saturating_add(0x40), no_reinicio, hallados, notas);
+    true
+}
+
+/// Uno de las versiones 1 a 5.
+fn publicar_tco(
+    placa: &Placa<'_>,
+    version: u8,
+    base: u16,
+    smi: u16,
+    no_reinicio: u64,
+    hallados: &mut Vec<Hallado>,
+    notas: &mut Vec<String>,
+) {
+    let mut puertos = alloc::vec![(base, 0x20)];
+    if version == 1 {
+        // El SMI del TCO (SMI_EN), que en la primera versión hay que apagar.
+        puertos.push((smi, 4));
+    }
+    let textos = [
+        String::from("itco"),
+        format!("version={}", version),
+        format!("tcobase=0x{:x}", base),
+        format!("noreinicio=0x{:x}", no_reinicio),
+        format!("smi=0x{:x}", smi),
+    ];
+    let textos: Vec<&str> = textos.iter().map(String::as_str).collect();
+    let concesion = rangos(placa, puertos, alloc::vec![no_reinicio & !(PAGINA - 1)]);
+    publicar(placa, "vigilante-tco", &textos, Vec::new(), concesion, hallados, notas);
+}
+
 fn tco_intel(placa: &Placa<'_>, hallados: &mut Vec<Hallado>, notas: &mut Vec<String>) {
+    if tco_apollo(placa, hallados, notas) {
+        return;
+    }
     // Desde Sunrise Point: la base está en la configuración del SMBus (00:1f.4).
     if let Some(s) = Funcion::de(placa, 0x1f, 4)
         && s.fabricante() == 0x8086
-        && TCO6.contains(&s.aparato())
+        && (TCO4.contains(&s.aparato()) || TCO6.contains(&s.aparato()))
     {
         let base = (s.leer(0x50) & 0xffe0) as u16;
         if s.leer(0x54) & 0x100 == 0 || base == 0 {
             notas.push(String::from("vigilante TCO: el firmware no puso su base"));
+            return;
+        }
+        if TCO4.contains(&s.aparato()) {
+            let Some(banda) = banda_lateral(placa) else {
+                notas.push(String::from("vigilante TCO: no se halló la banda lateral (P2SB)"));
+                return;
+            };
+            // SMBCTRL, que en Denverton está en otro puerto de la banda.
+            let en = if s.aparato() == 0x19df { 0xcf_000c } else { 0xc6_000c };
+            publicar_tco(placa, 4, base, 0, banda.saturating_add(en), hallados, notas);
             return;
         }
         let textos = [String::from("itco-v6"), format!("tcobase=0x{:x}", base)];
@@ -345,22 +440,7 @@ fn tco_intel(placa: &Placa<'_>, hallados: &mut Vec<Hallado>, notas: &mut Vec<Str
             _ => return,
         },
     };
-    let base = pm.saturating_add(0x60);
-    let mut puertos = alloc::vec![(base, 0x20)];
-    if version == 1 {
-        // El SMI del TCO (SMI_EN), que en la primera versión hay que apagar.
-        puertos.push((pm.saturating_add(0x30), 4));
-    }
-    let textos = [
-        String::from("itco"),
-        format!("version={}", version),
-        format!("tcobase=0x{:x}", base),
-        format!("noreinicio=0x{:x}", no_reinicio),
-        format!("smi=0x{:x}", pm.saturating_add(0x30)),
-    ];
-    let textos: Vec<&str> = textos.iter().map(String::as_str).collect();
-    let concesion = rangos(placa, puertos, alloc::vec![no_reinicio & !(PAGINA - 1)]);
-    publicar(placa, "vigilante-tco", &textos, Vec::new(), concesion, hallados, notas);
+    publicar_tco(placa, version, pm.saturating_add(0x60), pm.saturating_add(0x30), no_reinicio, hallados, notas);
 }
 
 // --- BMC por SMBIOS -------------------------------------------------------------------------------
@@ -409,20 +489,41 @@ fn tipo38(tabla: &[u8]) -> Option<&[u8]> {
     None
 }
 
-fn bmc(placa: &Placa<'_>, hallados: &mut Vec<Hallado>, notas: &mut Vec<String>) {
-    let Some(memoria) = placa.memoria else { return };
-    let Some((donde, largo)) = entrada_smbios(memoria) else { return };
+/// Las estructuras SMBIOS: las que guardó el núcleo (`EquipoSmbios`), que es lo
+/// único que hay en un equipo solo UEFI; si no las da, las de la zona de la BIOS.
+fn estructuras(acpi: Option<&Recurso>, memoria: Option<&Recurso>) -> Option<Vec<u8>> {
+    if let Some(Ok(t)) = acpi.map(Recurso::smbios) {
+        return Some(t);
+    }
+    let memoria = memoria?;
+    let (donde, largo) = entrada_smbios(memoria)?;
     let largo = largo.min(0x1_0000);
     let desde = donde & !(PAGINA - 1);
-    let Some(cuanto) = (donde - desde).checked_add(largo).and_then(|n| n.checked_next_multiple_of(PAGINA)) else { return };
-    let tabla = Memoria::fisica(memoria, desde, cuanto).ok().and_then(|m| Registros::desde(m, (donde - desde) as usize, largo as usize).ok());
-    let Some(r) = tabla else { return };
-    let tabla: Vec<u8> = (0..largo as usize).map(|i| r.leer8(i)).collect();
-    let Some(e) = tipo38(&tabla).filter(|e| e.len() >= 0x10) else { return };
+    let cuanto = (donde - desde).checked_add(largo)?.checked_next_multiple_of(PAGINA)?;
+    let r = Memoria::fisica(memoria, desde, cuanto).ok().and_then(|m| Registros::desde(m, (donde - desde) as usize, largo as usize).ok())?;
+    Some((0..largo as usize).map(|i| r.leer8(i)).collect())
+}
+
+/// La tabla del tipo 38, si el equipo la tiene.
+fn interfaz_ipmi(acpi: Option<&Recurso>, memoria: Option<&Recurso>) -> Option<Vec<u8>> {
+    let tabla = estructuras(acpi, memoria)?;
+    tipo38(&tabla).filter(|e| e.len() >= 0x10).map(Vec::from)
+}
+
+/// La dirección en el SMBus de un BMC por SSIF que SMBIOS declare.
+pub(crate) fn bmc_ssif(acpi: Option<&Recurso>, memoria: Option<&Recurso>) -> Option<u16> {
+    let e = interfaz_ipmi(acpi, memoria).filter(|e| e[4] == 4)?;
+    // En el byte de la base; hay equipos que la ponen en el de la dirección esclava.
+    let direccion = if e[8] >> 1 != 0 { e[8] >> 1 } else { e[6] >> 1 };
+    (direccion != 0).then_some(u16::from(direccion))
+}
+
+fn bmc(placa: &Placa<'_>, hallados: &mut Vec<Hallado>, notas: &mut Vec<String>) {
+    let Some(e) = interfaz_ipmi(Some(placa.acpi), placa.memoria) else { return };
     let interfaz = e[4];
-    let Some(mut base) = campo(e, 8, 8).filter(|b| *b != 0) else { return };
+    let Some(mut base) = campo(&e, 8, 8).filter(|b| *b != 0) else { return };
+    // La 4 (SSIF) la publica el servicio en el SMBus (`hijos`).
     if !(1..=3).contains(&interfaz) {
-        notas.push(format!("SMBIOS declara un BMC de interfaz {} (SSIF): hace falta saber su bus I²C", interfaz));
         return;
     }
     // El bit 0 de la dirección dice si son puertos; el bit 4 del modificador, su
@@ -466,6 +567,23 @@ struct DelNucleo;
 impl Termometro for DelNucleo {
     fn medir(&self) -> Result<i32, Fallo> {
         nv::energia::temperatura_mc().con("temperatura del procesador (EnergiaMediciones)")
+    }
+
+    fn nucleos(&self) -> Vec<(u32, i32)> {
+        // La primera CPU que no está termina la lista.
+        (0..256)
+            .map_while(|cpu| nv::energia::medicion(cpu).ok().map(|m| (cpu, m.nucleo_mc)))
+            .filter(|&(_, mc)| mc != i32::MIN)
+            .collect()
+    }
+
+    fn energia_uj(&self) -> Result<[Option<u64>; 5], Fallo> {
+        let m = nv::energia::medicion(0).con("energía del procesador (EnergiaMediciones)")?;
+        let mut v = [None; 5];
+        for (n, (destino, uj)) in v.iter_mut().zip(m.energia_uj).enumerate() {
+            *destino = (m.dominios & 1 << n != 0).then_some(uj);
+        }
+        Ok(v)
     }
 }
 

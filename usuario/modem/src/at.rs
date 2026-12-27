@@ -623,12 +623,12 @@ impl<C: Canal> Protocolo for At<C> {
     }
 
     fn desbloquear(&mut self, metodo: &Metodo) -> R<()> {
-        let Metodo::At(tipo) = metodo else {
+        let Metodo::At(tipo, equipo) = metodo else {
             return Err(ErrorModem::no_soportado("ese desbloqueo FCC con órdenes AT"));
         };
         let _ = self.orden("ate0", PLAZO_MS);
         let mut ultimo = ErrorModem::no_soportado("desbloqueo FCC sin claves conocidas");
-        for hash in crate::fcc::hashes(*tipo) {
+        for hash in equipo.iter().chain(crate::fcc::hashes(*tipo)) {
             match self.reto_fcc(*tipo, *hash) {
                 Ok(()) => return Ok(()),
                 Err(e) => ultimo = e,

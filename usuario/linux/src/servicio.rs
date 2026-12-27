@@ -42,6 +42,9 @@ pub fn correr(mut inicio: nv::Inicio) -> i64 {
         nv::eprintln!("linux: no arrancó el reactor: {} ({:?})", e.nombre(), e);
         return -(e as i64);
     }
+    if let Err(t) = teclado::cargar(inicio.programas_con_indice()) {
+        nv::eprintln!("linux: {}", t);
+    }
     // Antes que la sesión: el canal de quien atiende se llama como el que
     // ella tomaría como cliente.
     let Some(primera) = sesion::tomar_canal(&mut inicio, entorno::linux::NOMBRE_CANAL) else {

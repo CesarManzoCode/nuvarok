@@ -25,6 +25,7 @@ use crate::buses::serie::PuertoSerie;
 use crate::buses::spi::BusSpi;
 use crate::buses::virtio::AparatoVirtio;
 use crate::buses::vmbus::CanalVmbus;
+use crate::buses::xen::AparatoXen;
 use crate::fallo::Fallo;
 use crate::familias::Comun;
 use crate::modulo::Familia;
@@ -46,6 +47,8 @@ pub enum Ofrecido {
     Sdio(Box<dyn AparatoSdio>),
     Virtio(Box<dyn AparatoVirtio>),
     Vmbus(Box<dyn CanalVmbus>),
+    /// Un aparato paravirtual de Xen (`Identidad::otro("xen", [tipo])`).
+    Xen(Box<dyn AparatoXen>),
 }
 
 /// Algo que apareció o se fue de un controlador.
