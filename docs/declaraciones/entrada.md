@@ -60,7 +60,15 @@ izquierdo y sus botones, derecho y medio.
 Líneas `clave=valor`: `raton.aceleracion`, `raton.velocidad` (100 a 5000),
 `panel.aceleracion`, `panel.velocidad`, `panel.toque`, `panel.arrastre`,
 `panel.dos_dedos`, `panel.natural`, `panel.inercia`, `panel.palma`,
-`panel.escribiendo`, `panel.clic=zonas|dedos`.
+`panel.escribiendo`, `panel.clic=zonas|dedos`, `volante.giro` (`no`, o de 40 a 2530 grados: se
+pone a cada volante al llegar y al cambiarlo).
+
+### Ajustes de un aparato y la orden `entrada`
+`AJUSTAR` lleva resolución, emparejar (segundos; 0 lo corta), desemparejar, giro de un volante y
+embrague de una rueda SmartShift. Un receptor que empareja se ve como un aparato de clase
+`RECEPTOR`. El [interprete](interprete.md) tiene la orden `entrada`: lista aparatos y
+configuración, empareja, desempareja, ajusta giro y embrague y cambia la configuración. El canal
+del servicio se lo da [sistema](sistema.md) con `sesion::ENTRADA`.
 
 ### Fallos y energía
 Un controlador que deja de contestar o no vuelve tras dormir se suelta y se
@@ -111,7 +119,6 @@ Los umbrales de gestos, la curva de aceleración, los textos y el informe.
 - Ningún perfil HID de Bluetooth publica aparatos todavía; los módulos los esperan como
   `AparatoModulo::Otro` con `bus` `bluetooth` y el protocolo de `hid::bluetooth`.
 - Ningún módulo de SPI ni SMBus.
-- Ninguna operación de la familia pide emparejar en un receptor ni fija el giro de un volante.
 - Protocolos propios de Synaptics, Elan y ALPS: la lista `PROPIOS` está vacía y
   esos paneles funcionan como ratón PS/2.
 
