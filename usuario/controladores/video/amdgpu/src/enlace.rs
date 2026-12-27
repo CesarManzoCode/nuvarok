@@ -10,12 +10,12 @@ use crate::gfx::v9::aceleracion::Anillos;
 use controlador::familias::video::{EnPantalla, EstadoConector, FormaCursor, TipoConector, Zona2d};
 
 use crate::atom::{Atom, TipoConector as TipoAtom};
-use crate::gfx::v9::dibujo::Grafica;
+use crate::gfx::v9::dibujo::{Forma, Grafica};
 use pantalla::edid::Edid;
-use crate::gpu::Gpu;
 use crate::interfaz::{Anillo, EspacioGpu, Falla, MemoriaVideo, Modo, Motor, R, Registros, Superficie};
 use crate::dcn::v2_1::firmware::LADO_CURSOR as LADO_FIRMWARE;
 use crate::dcn::v2_1::{Cuadro as Recorte, Curva, ImagenCursor, MotorPantalla, Plano, SalidaActiva};
+use crate::motor::motores::Motores;
 
 /// Lo más que se espera un cuadro: más que el período del modo más lento.
 const PLAZO_CUADRO_US: u64 = 100_000;
@@ -254,7 +254,7 @@ impl Pantalla {
 /// La gráfica como la ve `dibujo`, anotando si recuperó un motor: lo que la
 /// aceleración tuviera pendiente en él se perdió.
 pub struct Vigilada<'a> {
-    pub gpu: &'a Gpu,
+    pub gpu: &'a Motores,
     pub recuperado: &'a Cell<bool>,
 }
 
@@ -275,11 +275,9 @@ impl Grafica for Vigilada<'_> {
         self.recuperado.set(true);
         self.gpu.recuperar(motor)
     }
-}
 
-impl Anillos for Gpu {
-    fn anillo(&self, motor: Motor) -> Option<&dyn Anillo> {
-        Gpu::anillo(self, motor)
+    fn forma(&self) -> Option<Forma> {
+        self.gpu.forma()
     }
 }
 

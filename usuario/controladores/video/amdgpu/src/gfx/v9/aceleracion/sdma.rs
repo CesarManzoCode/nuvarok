@@ -80,11 +80,13 @@ pub(crate) fn codificar(o: &mut Ordenes, gen_: Option<Gen>, tarea: &Tarea) {
             }
             // Las direcciones ya apuntan a la esquina, así que la ventana
             // empieza en (0, 0); pasos en píxeles y tamaños, menos uno.
+            // RDNA 4 corrió el paso, para medidas mayores.
+            let corrimiento = if gen_ == Some(Gen::G12) { 16 } else { 13 };
             o.poner(&[OP_COPIA | SUBOP_VENTANA | ELEMENTO_4_BYTES]);
             for plano in [origen, destino] {
                 let paso = plano.paso / 4;
                 direccion(o, plano.gpu);
-                o.poner(&[0, (paso - 1) << 13, paso * alto - 1]);
+                o.poner(&[0, (paso - 1) << corrimiento, paso * alto - 1]);
             }
             o.poner(&[(ancho - 1) | (alto - 1) << 16, 0]);
             o.fin_de_grupo();

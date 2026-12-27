@@ -1,27 +1,39 @@
 //! El arranque de las gráficas que no son Renoir ni Cezanne: se reconocen por
 //! sus bloques, se toma la imagen que dejó el firmware y se preparan los
-//! búferes y las medidas. No carga microcódigo ni enciende el motor gráfico:
-//! las operaciones 2D van por el procesador y el dibujo contesta que no está.
+//! búferes y las medidas. Los motores arrancan aparte (`encender`), cuando su
+//! microcódigo se puede leer: suele estar en un disco que todavía no abre, y la
+//! imagen no lo espera. Mientras tanto, las operaciones 2D van por el procesador.
 //!
 //! Hasta tener reconocido el chip no se escribe nada en el aparato, así que
 //! con uno desconocido la imagen básica del firmware sigue.
 
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use biblioteca as nv;
-use nv::{Aparato, Recurso};
+use controlador::{Avisos, Causa, Firmware};
+use nv::{Aparato, Error, Recurso};
 
-use crate::arranque::{Equipo, Etapas, apartar};
+use crate::arranque::{AVISO_INTERRUPCION, Equipo, Etapas, apartar};
+use crate::base::descubrimiento::Tabla;
 use crate::base::memoria::{Memorias, Vram};
 use crate::base::registros::Mmio;
 use crate::base::{Mapa, aparato, bios, chips};
 use crate::dcn::vista::Vista;
 use crate::enlace::{Pantalla, SinMotores};
 use crate::gfx::v9::aceleracion::Aceleracion;
-use crate::interfaz::{Bloque, Falla};
+use crate::gfx::v9::dibujo::Dibujo;
+use crate::gmc::v9::gart::Gart;
+use crate::interfaz::{Bloque, Falla, Microcodigo, R, Registros};
+use crate::motor::conjunto::Conjunto;
+use crate::motor::generacion;
+use crate::motor::mes::Bases;
+use crate::motor::microcodigo;
+use crate::motor::motores::Motores;
+use crate::motor::perfil::Perfil;
 use crate::motor::hubs;
 use crate::smu::energia::Energia;
 
@@ -34,7 +46,13 @@ const FINAL_DEL_FIRMWARE: u64 = 64 << 20;
 
 /// Toma la gráfica y lo que se pueda usar de ella. `None` si no se reconoce o
 /// si no hay forma de mostrar nada: entonces la imagen queda como estaba.
-pub fn arrancar(etapas: &mut Etapas, aparato: Aparato, memoria_fisica: Option<&Recurso>) -> Option<Equipo> {
+pub fn arrancar(
+    etapas: &mut Etapas,
+    aparato: Aparato,
+    memoria_fisica: Option<&Recurso>,
+    firmware: &Firmware,
+    avisos: &Avisos,
+) -> Option<Equipo> {
     let aparato::Abierto { aparato, identidad, bar0, registros, campanas } = etapas.anotar(
         "aparato",
         aparato::abrir(aparato).map(|abierto| {
@@ -133,11 +151,16 @@ pub fn arrancar(etapas: &mut Etapas, aparato: Aparato, memoria_fisica: Option<&R
         "aceleración",
         Aceleracion::nueva(&SinMotores, &memorias).map(|a| (a, String::from("por el procesador"))),
     );
-    etapas.resultado(
-        "motor gráfico",
-        Err(Falla::nueva(format!("no soportado en {}: sin colas de copia, dibujo ni video por la gráfica", chip.nombre))),
+    let general = etapas.anotar("versiones de los motores", General::nuevo(&regs, &chip, &identidad, &tabla, firmware));
+    let interrupcion = etapas.anotar(
+        "interrupción",
+        avisos
+            .clave(AVISO_INTERRUPCION)
+            .map_err(Falla::from)
+            .and_then(|clave| aparato::interrupcion(&aparato, avisos.puerto(), clave))
+            .map(|i| (i, String::from("MSI"))),
     );
-    Some(Equipo {
+    let mut equipo = Equipo {
         regs,
         memorias,
         bios: rom,
@@ -146,11 +169,126 @@ pub fn arrancar(etapas: &mut Etapas, aparato: Aparato, memoria_fisica: Option<&R
         motores: None,
         aceleracion,
         dibujo: None,
-        interrupcion: None,
+        interrupcion,
         microcodigo: Vec::new(),
         testigo,
         aparato,
         chip,
+        general,
         energia,
-    })
+    };
+    if encender(&mut equipo, etapas).is_none() && equipo.general.is_some() {
+        etapas.resultado("motor gráfico", Ok(String::from("espera su microcódigo, en un paquete que todavía no se abrió")));
+    }
+    Some(equipo)
+}
+
+/// Lo que hace falta para encender los motores, y si ya se intentó.
+pub struct General {
+    generacion: Rc<generacion::General>,
+    bases: Bases,
+    firmware: Firmware,
+    intentado: bool,
+}
+
+impl General {
+    fn nuevo(regs: &Mmio, chip: &chips::Chip, identidad: &aparato::Identidad, tabla: &Tabla, firmware: &Firmware) -> R<(General, String)> {
+        let perfil = Perfil::de(chip, identidad, tabla)?;
+        let cinco = |bloque| {
+            let mut v = [0; 5];
+            v.iter_mut().zip(regs.bases(bloque)).for_each(|(a, b)| *a = *b);
+            v
+        };
+        let general = General {
+            generacion: Rc::new(generacion::General::nueva(perfil)?),
+            bases: Bases { graficos: cinco(Bloque::Gc), memoria: cinco(Bloque::Mmhub), avisos: cinco(Bloque::Osssys) },
+            firmware: firmware.clone(),
+            intentado: false,
+        };
+        Ok((general, perfil.texto()))
+    }
+
+    /// Reserva y arranca los motores sobre la GART ya encendida.
+    pub fn motores(&self, regs: &Rc<Mmio>, gart: Rc<Gart>, memorias: &Memorias, microcodigo: &[Microcodigo]) -> R<Motores> {
+        let compartidos: Rc<dyn Registros> = regs.clone();
+        // Tras perder la corriente, el motor gráfico no contesta hasta el reparto.
+        self.generacion.abrir_grafico(false);
+        let conjunto = Conjunto::iniciar(compartidos, gart, self.generacion.clone(), self.bases, memorias, microcodigo)?;
+        Ok(Motores::General(Box::new(conjunto)))
+    }
+
+    /// El microcódigo del chip. `None`: el paquete que lo trae no se abrió.
+    fn leer_microcodigo(&self) -> R<Option<(Vec<Microcodigo>, String)>> {
+        let mut lista = Vec::new();
+        let mut faltan = String::new();
+        for pedido in microcodigo::archivos(&self.generacion.perfil)? {
+            let mut causas: Vec<String> = Vec::new();
+            for archivo in &pedido.archivos {
+                match self.firmware.leer_ya(&format!("amdgpu/{archivo}.bin")) {
+                    Ok(datos) => {
+                        lista.push(Microcodigo { nombre: String::from(pedido.papel), datos });
+                        causas.clear();
+                        break;
+                    }
+                    Err(f) if f.causa == Causa::Sistema(Error::DebeEsperar) => return Ok(None),
+                    Err(f) => causas.push(f.texto),
+                }
+            }
+            if causas.is_empty() {
+                continue;
+            }
+            let texto = causas.join("; ");
+            if pedido.preciso {
+                return Err(Falla::nueva(format!("falta el microcódigo «{}»: {texto}", pedido.papel)));
+            }
+            faltan += &format!("; sin «{}»: {texto}", pedido.papel);
+        }
+        let detalle = format!("{} archivos{}", lista.len(), faltan);
+        Ok(Some((lista, detalle)))
+    }
+}
+
+/// Enciende los motores si su microcódigo ya se puede leer. `None` si todavía
+/// no, o si ya se intentó. Un fallo no toca la imagen: lo que hacían los
+/// motores sigue por el procesador.
+pub fn encender(e: &mut Equipo, etapas: &mut Etapas) -> Option<R<()>> {
+    let general = e.general.as_mut().filter(|g| !g.intentado)?;
+    let leido = match general.leer_microcodigo() {
+        Ok(None) => return None,
+        Ok(Some(l)) => Ok(l),
+        Err(f) => Err(f),
+    };
+    general.intentado = true;
+    Some(encender_con(e, etapas, leido))
+}
+
+fn encender_con(e: &mut Equipo, etapas: &mut Etapas, leido: R<(Vec<Microcodigo>, String)>) -> R<()> {
+    let no = || Falla::nueva("los motores no arrancaron (ver el informe)");
+    let microcodigo = etapas.anotar("microcódigo", leido).ok_or_else(no)?;
+    let general = e.general.as_ref().ok_or_else(no)?;
+    let dominio = aparato::habilitar_dma(&e.aparato).map(|d| (d, String::from("dominio de DMA propio")));
+    let dominio = etapas.anotar("DMA y bus maestro", dominio).ok_or_else(no)?;
+    let gart = e.memorias.iniciar_gart_con(dominio, general.generacion.clone());
+    let gart = gart.map(|g| (g, String::from("memoria del sistema al alcance de la gráfica")));
+    let gart = etapas.anotar("GART", gart).ok_or_else(no)?;
+    e.microcodigo = microcodigo;
+    let motores = general.motores(&e.regs, gart, &e.memorias, &e.microcodigo);
+    let motores = motores.map(|m| (m, String::from("memoria reservada; sus etapas siguen")));
+    let motores = etapas.anotar("motor gráfico", motores).ok_or_else(no)?;
+    let mut malas = 0u32;
+    for (nombre, r) in motores.etapas() {
+        malas += u32::from(r.is_err());
+        etapas.resultado(&format!("motor gráfico, {nombre}"), r);
+    }
+    // La anterior solo usaba el procesador: no deja nada pendiente.
+    let aceleracion = Aceleracion::nueva(&motores, &e.memorias).map(|a| (a, String::from("con la gráfica")));
+    if let Some(a) = etapas.anotar("aceleración con la gráfica", aceleracion) {
+        e.aceleracion = Some(a);
+    }
+    if motores.arquitectura().is_some() {
+        let dibujo = Dibujo::nuevo(&motores, &e.memorias).map(|d| (d, String::from("sombreadores cargados")));
+        e.dibujo = etapas.anotar("dibujo", dibujo);
+    }
+    e.motores = Some(motores);
+    if malas == 0 { Ok(()) } else { Err(Falla::nueva(format!("{malas} etapas de los motores fallaron (ver el informe)"))) }
 }

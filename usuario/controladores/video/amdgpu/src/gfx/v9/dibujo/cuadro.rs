@@ -132,9 +132,9 @@ pub fn usos(cuadro: &Cuadro) -> R<Vec<Uso>> {
 
 /// Traduce el cuadro. `incluidos` es la dirección de los sombreadores incluidos y
 /// `tablas`, la de la memoria donde se va a copiar `Compuesto::tablas`.
-pub fn componer(cuadro: &Cuadro, incluidos: u64, tablas: u64) -> R<Compuesto> {
+pub fn componer(cuadro: &Cuadro, forma: estado::Forma, incluidos: u64, tablas: u64) -> R<Compuesto> {
     let mut c = Compositor { ordenes: Ordenes::nueva(), tablas: Vec::new(), base: tablas, incluidos, cuadro };
-    estado::limpiar_graficos(&mut c.ordenes);
+    estado::limpiar_graficos(&mut c.ordenes, forma);
     estado::destino(&mut c.ordenes, &cuadro.destino);
     if let Some(p) = &cuadro.profundidad {
         let zona = Zona::nueva(p.direccion, 0);

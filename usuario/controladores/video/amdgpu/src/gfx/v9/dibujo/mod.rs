@@ -12,7 +12,6 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::gpu::Gpu;
 use crate::interfaz::{Anillo, Bufer, EspacioGpu, Falla, Motor, R};
 
 pub mod cuadro;
@@ -29,11 +28,12 @@ pub use cuadro::{
     AnchoIndice, Comparacion, Cuadro, Descarte, Llamada, Mezcla, Profundidad, Propios, Rectangulo, Recurso, Sombreado, ValorRecurso, Ventana, Vertice,
 };
 pub use pruebas::probar;
+pub use estado::Forma;
 pub use recursos::{Borde, Filtro, Textura, Zona};
 pub use sombreadores::Programa;
 pub use trabajos::{Dibujo, Estado, FIN_CLIENTE, INICIO_CLIENTE, PALABRAS_MAXIMAS};
 
-/// Lo que el dibujo pide al motor de la gráfica (`gpu::Gpu`).
+/// Lo que el dibujo pide al motor de la gráfica (`motor::motores`).
 pub trait Grafica {
     fn anillo(&self, motor: Motor) -> Option<&dyn Anillo>;
     fn espacio_nuevo(&self) -> R<Box<dyn EspacioGpu>>;
@@ -45,24 +45,8 @@ pub trait Grafica {
     /// los motores que cayeron con él, queda perdido: sus vallas cuentan como
     /// terminadas y `Anillo::esperar` da error con ellas.
     fn recuperar(&self, motor: Motor) -> R<String>;
-}
-
-impl Grafica for Gpu {
-    fn anillo(&self, motor: Motor) -> Option<&dyn Anillo> {
-        Gpu::anillo(self, motor)
-    }
-
-    fn espacio_nuevo(&self) -> R<Box<dyn EspacioGpu>> {
-        Gpu::espacio_nuevo(self)
-    }
-
-    fn fallos_de(&self, vmid: u32) -> Vec<String> {
-        self.tomar_fallos(vmid).iter().map(|f| f.texto()).collect()
-    }
-
-    fn recuperar(&self, motor: Motor) -> R<String> {
-        Gpu::recuperar(self, motor)
-    }
+    /// `None` si la tubería gráfica no es la de GFX9.
+    fn forma(&self) -> Option<Forma>;
 }
 
 /// Copia palabras a un búfer que ve la gráfica.

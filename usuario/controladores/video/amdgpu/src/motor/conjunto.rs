@@ -4,25 +4,27 @@
 
 use super::acceso::Acceso;
 use super::colas::{self, Cola, Uso};
+use super::dorados;
 use super::energia;
 use super::generacion::General;
 use super::gfx;
 use super::mes::{Bases, Mes};
 use super::microcodigo;
+use super::paquetes;
 use super::perfil::{Gen, Perfil};
 use super::psp::Psp;
 use super::sdma;
 use super::tablas::gc;
-use super::dorados;
 use crate::gfx::v9::computo::{self, Lugar};
+use crate::gfx::v9::dibujo::Forma;
 use crate::gfx::v9::grafico;
 use crate::gmc::v9::espacios::{self, Espacios};
 use crate::gmc::v9::gart::Gart;
-use crate::gpu::anillo::{AnilloMotor, CAMPANA_COMPUTO, CAMPANA_GRAFICOS};
+use crate::gpu::anillo::AnilloMotor;
 use crate::gpu::generacion::Generacion;
 use crate::gpu::registros::vaciar_hdp;
 use crate::gpu::sucesos::Sucesos;
-use crate::gpu::{Evento, FalloMemoria};
+use crate::gpu::{Evento, FalloMemoria, Probada};
 use crate::ih::v4::Interrupciones;
 use crate::interfaz::{Anillo, Bufer, Clase, EspacioGpu, Falla, MemoriaVideo, Microcodigo, Motor, R, Registros, Valla};
 use alloc::boxed::Box;
@@ -284,10 +286,11 @@ impl Conjunto {
     fn cola(&self, motor: Motor) -> Cola {
         let fijo = self.fijo.direccion();
         let eop = fijo + EOP_COMPUTO as u64;
+        let campana = self.generacion.campana(motor);
         if motor == Motor::Graficos {
-            Cola::de(&self.graficos, CAMPANA_GRAFICOS, fijo + MQD_GRAFICO as u64, eop)
+            Cola::de(&self.graficos, campana, fijo + MQD_GRAFICO as u64, eop)
         } else {
-            Cola::de(&self.computo, CAMPANA_COMPUTO, fijo + MQD_COMPUTO as u64, eop)
+            Cola::de(&self.computo, campana, fijo + MQD_COMPUTO as u64, eop)
         }
     }
 
@@ -357,6 +360,13 @@ impl Conjunto {
         &self.generacion
     }
 
+    /// Lo que el dibujo de GFX9 necesita saber del chip.
+    pub fn forma(&self) -> Option<Forma> {
+        let p = self.perfil();
+        let c = self.acceso().leer(gc::GB_ADDR_CONFIG);
+        (p.gen_ == Gen::G9).then_some(Forma { motores: 1 << (c >> 19 & 3), tuberias: 1 << (c & 7) })
+    }
+
     /// Resultado de cada etapa del último arranque.
     pub fn etapas(&self) -> Vec<(String, R<String>)> {
         self.etapas.borrow().iter().map(|(n, r)| (String::from(*n), r.clone())).collect()
@@ -371,12 +381,6 @@ impl Conjunto {
     pub fn tomar_fallos(&self, vmid: u32) -> Vec<FalloMemoria> {
         self.sucesos.apartar();
         self.sucesos.tomar_fallos(vmid)
-    }
-
-    /// Avisos de fin de trabajo que dio un motor.
-    pub fn avisos(&self, motor: Motor) -> u64 {
-        self.sucesos.apartar();
-        self.sucesos.avisos(motor)
     }
 
     /// Busca anillos colgados y los recupera, uno por llamada; devuelve lo que
@@ -669,6 +673,62 @@ fn nombre_etapa(motor: Motor) -> &'static str {
         Motor::Graficos => GRAFICOS,
         Motor::Computo => COMPUTO,
         Motor::Copias => COPIAS,
+    }
+}
+
+impl Probada for Conjunto {
+    fn anillo(&self, m: Motor) -> Option<&dyn Anillo> {
+        Conjunto::anillo(self, m)
+    }
+
+    fn propio(&self, m: Motor) -> &AnilloMotor {
+        self.motor(m)
+    }
+
+    fn falla_de(&self, m: Motor) -> Option<Falla> {
+        Conjunto::falla_de(self, m)
+    }
+
+    fn espacio_nuevo(&self) -> R<Box<dyn EspacioGpu>> {
+        Conjunto::espacio_nuevo(self)
+    }
+
+    fn tomar_fallos(&self, vmid: u32) -> Vec<FalloMemoria> {
+        Conjunto::tomar_fallos(self, vmid)
+    }
+
+    fn regs(&self) -> &dyn Registros {
+        &*self.regs
+    }
+
+    fn sucesos(&self) -> &Sucesos {
+        &self.sucesos
+    }
+
+    fn etapas(&self) -> Vec<(String, R<String>)> {
+        Conjunto::etapas(self)
+    }
+
+    fn recuperar_si_quedo(&self, m: Motor) -> Option<String> {
+        Conjunto::recuperar_si_quedo(self, m)
+    }
+
+    fn reiniciar(&self) -> String {
+        self.reiniciar_grafico()
+    }
+
+    fn copiar(&self, v: &mut Vec<u32>, origen: u64, destino: u64, largo: u32) {
+        paquetes::copiar(v, self.perfil().gen_, origen, destino, largo);
+    }
+
+    /// `s_endpgm`, que RDNA 3 cambió de número.
+    fn terminar(&self) -> u32 {
+        if self.perfil().gen_ >= Gen::G11 { 0xbfb0_0000 } else { 0xbf81_0000 }
+    }
+
+    /// Miden por `smu::energia`, no por aquí.
+    fn medidas(&self) -> Option<R<String>> {
+        None
     }
 }
 

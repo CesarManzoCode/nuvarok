@@ -23,8 +23,24 @@ fn tomar_memoria(o: &mut Ordenes, computo: bool) {
 /// Todas las unidades de cómputo y todas las ondas para una etapa.
 const TODAS_LAS_UNIDADES: u32 = 0xFFFF | 0x3F << 16;
 
+/// Lo que el estado depende de cuánto trae el chip.
+#[derive(Clone, Copy, Debug)]
+pub struct Forma {
+    /// Motores de sombreado.
+    pub motores: u32,
+    /// Tuberías de la memoria de video.
+    pub tuberias: u32,
+}
+
+impl Default for Forma {
+    /// Renoir y Cezanne.
+    fn default() -> Forma {
+        Forma { motores: 1, tuberias: 4 }
+    }
+}
+
 /// Estado limpio de gráficos y de cómputo en el anillo de gráficos.
-pub fn limpiar_graficos(o: &mut Ordenes) {
+pub fn limpiar_graficos(o: &mut Ordenes, forma: Forma) {
     // Sin cargar ni guardar registros en memoria de sombra.
     o.paquete(pm4::CONTROL_CONTEXTO, &[1 << 31, 1 << 31]);
     tomar_memoria(o, false);
@@ -45,8 +61,10 @@ pub fn limpiar_graficos(o: &mut Ordenes) {
     // Triángulos vacíos de píxeles fuera: el borde derecho y el de abajo no entran.
     o.contexto(SU_FILTRO_PRIMITIVAS, &[3 << 30, 1]);
     // Ventana con recorte propio, y los RB alternados por casilla. El segundo
-    // es el recorrido de casillas para cuatro tuberías.
-    o.contexto(SC_MODO0, &[1 << 1 | 1 << 5, 0x0602_01B8]);
+    // es el recorrido de casillas para cuatro tuberías o más; con dos, la
+    // cerca es menor.
+    let casillas = if forma.tuberias == 2 { 0x0602_01A8 } else { 0x0602_01B8 };
+    o.contexto(SC_MODO0, &[1 << 1 | 1 << 5, casillas]);
     o.contexto(VGT_REPETIDAS0, &[1]);
     o.contexto(VGT_ELEMENTO_ANILLO, &[1]);
     // Solo vértices y píxeles, con dos grupos de primitivas por onda.
@@ -59,9 +77,10 @@ pub fn limpiar_graficos(o: &mut Ordenes) {
     o.usuario(SU_PUNTEADO, &[0, 0]);
     o.usuario_indice(VGT_PRIMITIVA, 1, LISTA_TRIANGULOS);
     o.usuario_indice(VGT_TIPO_INDICE, 2, 0);
-    // Grupos de 128 primitivas; cambio al fin del paquete, que exige una
-    // gráfica de un solo motor de sombreado.
-    o.usuario_indice(IA_GRUPOS, 4, 127 | 1 << 20 | 1 << 21 | 1 << 22);
+    // Grupos de 128 primitivas; cambio al fin del paquete. Con cuatro motores
+    // de sombreado se reparte sin ese cambio y se corta al fin de la repetición.
+    let cambio = if forma.motores > 2 { 1 << 19 } else { 1 << 20 };
+    o.usuario_indice(IA_GRUPOS, 4, 127 | cambio | 1 << 21 | 1 << 22);
 
     const CEROS: [u32; DATOS_POR_ETAPA as usize] = [0; DATOS_POR_ETAPA as usize];
     o.sombreado(PIXELES_RECURSOS3, &[TODAS_LAS_UNIDADES]);

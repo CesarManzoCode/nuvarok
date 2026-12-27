@@ -2,6 +2,7 @@
 //! arrastra a los que no dependen de él. Si el motor gráfico no arranca, la
 //! pantalla funciona igual, y al revés.
 
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -23,9 +24,11 @@ use crate::base::memoria::{BuferVideo, Memorias, Vram};
 use crate::base::registros::{Mmio, TODOS};
 use crate::base::{Con, Mapa, bios, chips};
 use crate::gfx::v9::dibujo::Dibujo;
+use crate::arranque_general::General;
 use crate::gpu::Gpu;
 use crate::gmc::v9::gart::Gart;
 use crate::interfaz::{Falla, Microcodigo, R, Registros};
+use crate::motor::motores::Motores;
 use crate::smu::energia::Energia;
 
 /// Lo que el firmware tiene al principio de la memoria de video aunque no
@@ -40,7 +43,7 @@ const RESERVA_FINAL: u64 = 16 << 20;
 /// Los archivos de Cezanne y Renoir: `amdgpu/<chip>_<nombre>.bin`.
 const MICROCODIGO: [&str; 9] = ["asd", "ce", "dmcub", "me", "mec", "pfp", "rlc", "sdma", "ta"];
 /// El único aviso que usa el módulo.
-const AVISO_INTERRUPCION: u32 = 0;
+pub const AVISO_INTERRUPCION: u32 = 0;
 
 /// Los resultados de cada etapa, en el orden en que se hicieron.
 #[derive(Default)]
@@ -84,7 +87,7 @@ pub struct Equipo {
     pub bios: Vec<u8>,
     pub atom: Option<Atom>,
     pub pantalla: Option<Pantalla>,
-    pub motores: Option<Gpu>,
+    pub motores: Option<Motores>,
     pub aceleracion: Option<Aceleracion>,
     pub dibujo: Option<Dibujo>,
     pub interrupcion: Option<Interrupcion>,
@@ -94,7 +97,9 @@ pub struct Equipo {
     pub testigo: Option<BuferVideo>,
     pub aparato: Aparato,
     pub chip: Chip,
-    /// Lo que mide sin motor gráfico; con él, lo mide el motor.
+    /// Lo de los motores que no son los de Renoir y Cezanne.
+    pub general: Option<General>,
+    /// Lo que mide sin los motores de Renoir y Cezanne; con ellos, miden ellos.
     pub energia: Option<Energia>,
 }
 
@@ -255,7 +260,9 @@ pub fn arrancar(
         "motor gráfico",
         match gart {
             Some(gart) if !microcodigo.is_empty() => {
-                motor_grafico(&regs, gart, &memorias, &microcodigo).map(|m| (m, String::from("memoria reservada; sus etapas siguen")))
+                motor_grafico(&regs, gart, &memorias, &microcodigo).map(|m| {
+                    (Motores::Renoir(Box::new(m)), String::from("memoria reservada; sus etapas siguen"))
+                })
             }
             Some(_) => Err(Falla::nueva("sin microcódigo no arranca")),
             None => Err(Falla::nueva("sin la GART no arranca")),
@@ -298,6 +305,7 @@ pub fn arrancar(
         testigo,
         aparato,
         chip: Chip { nombre: "", integrada: true },
+        general: None,
         energia: None,
     })
 }

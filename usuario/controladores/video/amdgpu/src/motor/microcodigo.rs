@@ -93,7 +93,8 @@ pub fn archivos(p: &Perfil) -> R<Vec<Pedido>> {
         pedir("sos", true, uno(format!("{psp}_sos{aparte}")));
         pedir("smc", true, uno(archivo_smc(p, &gc) + aparte));
     }
-    if p.mp0.0 >= 13 && !matches!(p.mp0, (13, 0, 1 | 3)) {
+    let en_ta = matches!(p.mp0, (11, 0, 7 | 11 | 12 | 13)) || p.mp0.0 >= 13 && !matches!(p.mp0, (13, 0, 1 | 3));
+    if en_ta {
         pedir("ta", false, uno(format!("{psp}_ta{aparte}")));
     } else {
         pedir("asd", false, uno(format!("{psp}_asd")));
@@ -387,8 +388,8 @@ pub fn sistema(todos: &[Microcodigo]) -> R<Sistema<'_>> {
     Ok(s)
 }
 
-/// El sistema de confianza (ASD): su archivo o, desde el PSP 13, el de las
-/// aplicaciones de confianza.
+/// El sistema de confianza (ASD): su archivo o, en las tarjetas RDNA 2 y desde
+/// el PSP 13, el de las aplicaciones de confianza.
 pub fn asd(todos: &[Microcodigo]) -> R<Option<&[u8]>> {
     if hay(todos, "asd") {
         return Archivo::abrir(todos, "asd")?.entero().map(Some);

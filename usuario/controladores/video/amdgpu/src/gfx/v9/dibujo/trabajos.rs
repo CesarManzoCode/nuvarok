@@ -112,6 +112,7 @@ pub struct Dibujo {
     /// su memoria, así que no se suelta hasta que el motor vuelva.
     retenidos: Vec<Cliente>,
     incluidos: Rc<dyn Bufer>,
+    forma: estado::Forma,
     siguiente_trabajo: u64,
     siguiente_cliente: u32,
 }
@@ -147,6 +148,9 @@ impl Dibujo {
         if gpu.anillo(Motor::Graficos).is_none() {
             return Err(Falla::nueva("dibujo: el anillo de gráficos no está en marcha"));
         }
+        let Some(forma) = gpu.forma() else {
+            return Err(Falla::nueva("dibujo: no soportado en RDNA; sus triángulos y sus clientes usan otra tubería"));
+        };
         let servicio = Cliente { espacio: None, mapas: Vec::new(), ranuras: ranuras(mem, RANURAS_SERVICIO)?, perdido: None };
         Ok(Dibujo {
             clientes: BTreeMap::from([(SERVICIO, servicio)]),
@@ -155,6 +159,7 @@ impl Dibujo {
             caidos: Vec::new(),
             retenidos: Vec::new(),
             incluidos: Rc::from(sombreadores::cargar(mem)?),
+            forma,
             siguiente_trabajo: 1,
             siguiente_cliente: SERVICIO + 1,
         })
@@ -279,7 +284,7 @@ impl Dibujo {
         let mut o = Ordenes::nueva();
         match motor {
             Motor::Graficos => {
-                estado::limpiar_graficos(&mut o);
+                estado::limpiar_graficos(&mut o, self.forma);
                 o.palabras.extend_from_slice(&palabras);
                 estado::cerrar_graficos(&mut o);
             }
@@ -301,7 +306,7 @@ impl Dibujo {
     fn mandar_cuadro(&mut self, gpu: &dyn Grafica, mem: &dyn MemoriaVideo, id: u32, cuadro: &Cuadro, incluidos: u64) -> R<u64> {
         let n = self.apartar(gpu, id)?;
         let tablas = self.clientes[&id].ranuras[n].direccion + LARGO_ORDENES as u64;
-        let c = cuadro::componer(cuadro, incluidos, tablas)?;
+        let c = cuadro::componer(cuadro, self.forma, incluidos, tablas)?;
         self.mandar(gpu, mem, id, n, Motor::Graficos, &c.ordenes, &c.tablas)
     }
 

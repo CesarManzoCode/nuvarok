@@ -24,7 +24,7 @@ use crate::smu::v12 as smu;
 pub use concentrador::FalloMemoria;
 pub use grafico::Configuracion;
 pub use interrupciones::Entrada;
-pub use prueba::probar;
+pub use prueba::{Probada, probar};
 pub use sucesos::Evento;
 
 use crate::interfaz::{Anillo, Bufer, Clase, EspacioGpu, Falla, MemoriaVideo, Microcodigo, Motor, R, Registros};

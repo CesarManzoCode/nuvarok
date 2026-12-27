@@ -13,6 +13,7 @@ pub mod hubs;
 pub mod limpio;
 pub mod mes;
 pub mod microcodigo;
+pub mod motores;
 pub mod nbio;
 pub mod paquetes;
 pub mod perfil;
