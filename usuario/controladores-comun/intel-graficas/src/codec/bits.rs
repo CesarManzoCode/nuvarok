@@ -21,27 +21,30 @@ pub(crate) struct Bits<'a> {
     ceros: u32,
     /// Se saltan los 03 que van tras dos ceros (NAL).
     nal: bool,
+    /// Bits leídos, sin contar los bytes saltados.
+    leidos: u32,
 }
 
 impl<'a> Bits<'a> {
     pub fn nuevo(datos: &'a [u8]) -> Bits<'a> {
-        Bits { datos, byte: 0, bit: 0, ceros: 0, nal: false }
+        Bits { datos, byte: 0, bit: 0, ceros: 0, nal: false, leidos: 0 }
     }
 
     /// Para el contenido de una NAL, con su cabecera.
     pub fn de_nal(datos: &'a [u8]) -> Bits<'a> {
-        Bits { datos, byte: 0, bit: 0, ceros: 0, nal: true }
+        Bits { datos, byte: 0, bit: 0, ceros: 0, nal: true, leidos: 0 }
     }
 
-    /// Dónde va: el byte del flujo tal como está y el bit dentro de él.
-    pub fn posicion(&self) -> (usize, u32) {
-        (self.byte, self.bit)
+    /// Los bits leídos, sin los bytes de prevención.
+    pub fn leidos(&self) -> u32 {
+        self.leidos
     }
 
     pub fn u1(&mut self) -> Result<u32, Fallo> {
         let b = *self.datos.get(self.byte).ok_or_else(|| mal("se corta antes de tiempo"))?;
         let v = u32::from(b >> (7 - self.bit) & 1);
         self.bit += 1;
+        self.leidos = self.leidos.saturating_add(1);
         if self.bit == 8 {
             self.bit = 0;
             self.byte += 1;
