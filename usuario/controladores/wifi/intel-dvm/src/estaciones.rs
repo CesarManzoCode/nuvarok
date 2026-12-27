@@ -245,7 +245,7 @@ impl Chip {
         };
         let mut a = Arma::nueva();
         a.b(sta).b(0).h(0).b(u8::from(rts)).b(varios).b(self.antena_sola()).b(dobles).w(0);
-        a.h(if self.bt.estorba() { DURACION_BT } else { DURACION }).b(3).b(lote).w(0);
+        a.h(if self.m.bluetooth() { DURACION_BT } else { DURACION }).b(3).b(lote).w(0);
         for t in tasas {
             a.w(*t);
         }
