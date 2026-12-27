@@ -21,6 +21,9 @@ const PUERTO: usize = RESPUESTA + h::MEDIDA_stats_counter;
 const FUNCION: usize = PUERTO + h::MEDIDA_per_port_stats;
 const COLAS: usize = FUNCION + h::MEDIDA_per_pf_stats;
 
+/// Repasos sin respuesta tras los que se da por trabado al microcódigo.
+const MUDO: u32 = 5;
+
 /// Lo que se saca del MAC.
 #[derive(Clone, Copy, Default)]
 struct DelMac {
@@ -88,6 +91,8 @@ pub struct Cuentas {
     /// La petición en curso, y cuántas respuestas había al hacerla.
     pedida: Option<u32>,
     turno: u16,
+    /// Repasos que lleva sin contestar.
+    atraso: u32,
 }
 
 fn sumar(total: &mut u64, antes: &mut u32, ahora: u32) {
@@ -109,6 +114,7 @@ impl Cuentas {
         self.mac_antes = DelMac::default();
         self.pedida = None;
         self.turno = 0;
+        self.atraso = 0;
         lenta.mem.poner_cero(CUENTAS, 2 * 4096);
         lenta.mem.escribir(CUENTAS + h::stats_query_header__cmd_num, (2 + colas.len()) as u8);
         direccion(lenta, CUENTAS + h::stats_query_header__stats_counters_addrs, lenta.mem.bus_en(RESPUESTA));
@@ -133,6 +139,11 @@ impl Cuentas {
     /// si esta función lleva el puerto.
     pub fn repasar(&mut self, c: &mut Chip, mc: &Microcodigo, lenta: &mut Lenta, mac: Option<Mac>) -> Result<(), Fallo> {
         self.recoger(lenta, mac.is_some());
+        self.atraso = if self.pedida.is_some() { self.atraso + 1 } else { 0 };
+        if self.atraso >= MUDO {
+            lenta.trabada = true;
+            return Err(Fallo::plazo("que el microcódigo entregara los contadores"));
+        }
         if self.pedida.is_none() && !lenta.trabada {
             lenta.mem.escribir(CUENTAS + h::stats_query_header__drv_stats_counter, self.turno);
             self.pedida = Some(lenta.cuentas);

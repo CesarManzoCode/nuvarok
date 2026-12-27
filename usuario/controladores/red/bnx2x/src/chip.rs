@@ -90,6 +90,10 @@ impl Chip {
         };
         // La ventana indirecta queda apuntando a un sitio inofensivo.
         c.configurar(r::PCICFG_GRC_ADDRESS, r::PCICFG_VENDOR_ID_OFFSET)?;
+        if !c.e1x() {
+            // Puede venir de un reinicio de la función, que cierra las lecturas.
+            c.escribir(r::PGLUE_B_REG_INTERNAL_PFID_ENABLE_TARGET_READ, 1);
+        }
         let numero = c.leer(r::MISC_REG_CHIP_NUM);
         if numero == u32::MAX {
             return Err(Fallo::ausente("leer el número de chip"));
@@ -124,9 +128,25 @@ impl Chip {
             c.pfid = if c.cuatro_puertos { c.pf >> 1 } else { c.pf & 0x6 };
         }
 
+        for registro in [
+            r::PXP2_REG_PGL_ADDR_88_F0,
+            r::PXP2_REG_PGL_ADDR_8C_F0,
+            r::PXP2_REG_PGL_ADDR_90_F0,
+            r::PXP2_REG_PGL_ADDR_94_F0,
+        ] {
+            c.escribir(registro, 0);
+        }
+        if c.e1x() {
+            for registro in [
+                r::PXP2_REG_PGL_ADDR_88_F1,
+                r::PXP2_REG_PGL_ADDR_8C_F1,
+                r::PXP2_REG_PGL_ADDR_90_F1,
+                r::PXP2_REG_PGL_ADDR_94_F1,
+            ] {
+                c.escribir(registro, 0);
+            }
+        }
         c.iniciar_memoria_compartida()?;
-        c.shmem2 = c.leer(if c.camino() == 0 { r::MISC_REG_GENERIC_CR_0 } else { r::MISC_REG_GENERIC_CR_1 });
-        c.releer_secuencia();
         Ok(c)
     }
 
@@ -263,7 +283,8 @@ impl Chip {
         }
     }
 
-    fn iniciar_memoria_compartida(&mut self) -> Result<(), Fallo> {
+    /// Espera al firmware de gestión y busca su memoria y su buzón.
+    pub fn iniciar_memoria_compartida(&mut self) -> Result<(), Fallo> {
         let validez = h::shmem_region__validity_map as u32 + 4 * self.puerto();
         let mut base = 0;
         let lista = espera::hasta(5_000_000, || {
@@ -274,6 +295,8 @@ impl Chip {
             return Err(Fallo::protocolo(format!("no hay firmware de gestión en marcha (memoria compartida en {:#x})", base)));
         }
         self.shmem = base;
+        self.shmem2 = self.leer(if self.camino() == 0 { r::MISC_REG_GENERIC_CR_0 } else { r::MISC_REG_GENERIC_CR_1 });
+        self.releer_secuencia();
         Ok(())
     }
 
@@ -359,6 +382,14 @@ impl Chip {
             self.leer(registro) & bit != 0
         });
         if tomado { Ok(()) } else { Err(Fallo::plazo(&format!("tomar el cerrojo de hardware {}", recurso))) }
+    }
+
+    /// Lo toma solo si está libre ahora mismo.
+    pub fn probar(&self, recurso: u32) -> bool {
+        let registro = self.registro_de_cerrojos();
+        let bit = 1u32 << (recurso & 31);
+        self.escribir(registro + 4, bit);
+        self.leer(registro) & bit != 0
     }
 
     pub fn soltar(&self, recurso: u32) {

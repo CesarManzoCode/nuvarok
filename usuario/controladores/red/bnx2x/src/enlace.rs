@@ -1092,30 +1092,36 @@ impl Enlace {
         self.pedidos = self.fabrica;
     }
 
-    /// Pide una sola velocidad, negociada o fija. No toca nada si no se puede.
-    pub fn pedir(&mut self, velocidad: u32, fija: Option<bool>) -> Result<(), Fallo> {
-        let bits = Self::capacidad(velocidad);
-        if !self.velocidades().contains(&velocidad) {
-            return Err(Fallo::no_soportado(&format!("{} Mbit/s en este puerto", velocidad)));
+    /// Pide negociar solo estas velocidades, o fijar una. No toca nada si no se
+    /// puede.
+    pub fn pedir(&mut self, velocidades: &[u32], fija: Option<bool>) -> Result<(), Fallo> {
+        let hay = self.velocidades();
+        if let Some(v) = velocidades.iter().find(|v| !hay.contains(*v)) {
+            return Err(Fallo::no_soportado(&format!("{} Mbit/s en este puerto", v)));
         }
-        if fija == Some(false) && velocidad > 100 {
-            return Err(Fallo::no_soportado(&format!("medio dúplex a {} Mbit/s", velocidad)));
+        let Some(mayor) = velocidades.iter().copied().max() else {
+            return Err(Fallo::no_soportado("un enlace sin ninguna velocidad"));
+        };
+        if fija == Some(false) && mayor > 100 {
+            return Err(Fallo::no_soportado(&format!("medio dúplex a {} Mbit/s", mayor)));
         }
         let cobre = self.presentes().last().is_some_and(|p| p.medio == medio::COBRE);
-        if fija.is_some() && cobre && velocidad >= 1000 {
+        if fija.is_some() && cobre && mayor >= 1000 {
             return Err(Fallo::no_soportado("fijar 1 Gbit/s o más por cobre: ahí hay que negociar"));
         }
+        let bits = velocidades.iter().fold(0, |b, v| b | Self::capacidad(*v));
         for n in 0..2 {
             if !self.fabrica[n].anuncia(bits) {
                 continue;
             }
             let mut p = self.fabrica[n];
             match fija {
-                Some(completo) => (p.velocidad, p.completo) = (velocidad, completo),
+                Some(completo) => (p.velocidad, p.completo) = (mayor, completo),
                 None => {
                     p.capacidades &= bits;
+                    // La placa la trae fija: queda la mayor de las pedidas.
                     if p.velocidad != 0 {
-                        p.velocidad = velocidad;
+                        p.velocidad = mayor;
                     }
                 }
             }

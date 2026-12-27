@@ -80,18 +80,31 @@ pub fn reinicio_pendiente(c: &Chip) -> bool {
     c.leer(CARGADOS) & (reinicio_en_marcha(c.camino()) | REINICIO_ENTERO) != 0
 }
 
+/// El reinicio pendiente alcanza a los dos caminos y al firmware de gestión.
+pub fn reinicio_entero(c: &Chip) -> bool {
+    c.leer(CARGADOS) & REINICIO_ENTERO != 0
+}
+
+/// Dónde guarda el firmware de gestión cómo está partido el puerto.
+pub fn base_particion(c: &Chip) -> Option<u32> {
+    if c.e1() {
+        return None;
+    }
+    let base = match c.compartida2(h::shmem2_region__mf_cfg_addr) {
+        Some(en) => c.leer(en),
+        None => c.shmem.wrapping_add((h::shmem_region__func_mb + r::E1H_FUNC_MAX as usize * h::MEDIDA_drv_func_mb) as u32),
+    };
+    (base != r::SHMEM_MF_CFG_ADDR_NONE).then_some(base)
+}
+
 /// Mira si el puerto está partido en varias funciones, que este controlador no
 /// maneja. Devuelve si las tramas de este camino llevan etiqueta exterior.
 pub fn revisar_particion(c: &Chip) -> Result<bool, Fallo> {
     if c.e1() {
         return Ok(false);
     }
-    let base = match c.compartida2(h::shmem2_region__mf_cfg_addr) {
-        Some(en) => c.leer(en),
-        None => c.shmem.wrapping_add((h::shmem_region__func_mb + r::E1H_FUNC_MAX as usize * h::MEDIDA_drv_func_mb) as u32),
-    };
     let mut etiqueta = false;
-    if base != r::SHMEM_MF_CFG_ADDR_NONE {
+    if let Some(base) = base_particion(c) {
         let campo = |f: u32, campo: usize| c.leer(base.wrapping_add((campo + f as usize * h::MEDIDA_func_mf_cfg) as u32));
         let exterior = |f: u32| campo(f, h::mf_cfg__func_mf_config__e1hov_tag) & r::FUNC_MF_CFG_E1HOV_TAG_MASK;
         let con_mac = campo(c.pf, h::mf_cfg__func_mf_config__mac_upper) != 0xffff;
@@ -153,7 +166,7 @@ pub fn programa_sirve(c: &Chip) -> bool {
 }
 
 /// Cierra lo que hubiera dejado abierto un controlador anterior.
-pub fn descargar_anterior(c: &mut Chip, caps: &Capacidades) -> Result<(), Fallo> {
+pub fn descargar_anterior(c: &mut Chip) -> Result<(), Fallo> {
     inicio::limpiar_errores_pglue(c);
     c.soltar_todo();
     if c.leer(r::MCP_REG_MCPR_ACCESS_LOCK) & r::MCPR_ACCESS_LOCK_LOCK != 0 {
@@ -170,7 +183,7 @@ pub fn descargar_anterior(c: &mut Chip, caps: &Capacidades) -> Result<(), Fallo>
         if hay_otras(c) && programa_sirve(c) {
             return terminar(c);
         }
-        if !hubo_arranque_por_red(c) && programa_sirve(c) && reiniciar_funcion(c, caps)? {
+        if !hubo_arranque_por_red(c) && programa_sirve(c) && reiniciar_funcion(c)? {
             return Ok(());
         }
         terminar(c)?;
@@ -185,13 +198,13 @@ fn terminar(c: &mut Chip) -> Result<(), Fallo> {
 
 /// Pide el reinicio de esta función; el firmware de gestión ya da por hecha la
 /// descarga. `false` si este chip no sabe.
-fn reiniciar_funcion(c: &mut Chip, caps: &Capacidades) -> Result<bool, Fallo> {
+fn reiniciar_funcion(c: &mut Chip) -> Result<bool, Fallo> {
     let version = c.compartida(h::shmem_region__dev_info__bc_rev) >> 8;
     if c.e1x() || version < r::REQ_BC_VER_4_INITIATE_FLR {
         return Ok(false);
     }
     // Aunque algo siga en curso, el reinicio lo corta.
-    let _ = caps.esperar_quieto(1_000_000);
+    let _ = Capacidades::de(&c.aparato).esperar_quieto(1_000_000);
     c.gestion(r::DRV_MSG_CODE_INITIATE_FLR, 0)?;
     Ok(true)
 }

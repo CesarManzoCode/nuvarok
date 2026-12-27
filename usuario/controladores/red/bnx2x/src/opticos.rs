@@ -662,7 +662,7 @@ fn comun_8727(c: &Chip, sitios: &[Sitio; 2], cual: usize) -> Result<(), Fallo> {
 
 /// Lo que se hace una sola vez tras encender el chip: arrancar los PHY externos
 /// de todos los puertos, que comparten memoria y reinicio. `caminos` son las
-/// memorias compartidas de cada camino.
+/// memorias compartidas de este camino y del otro.
 pub fn iniciar_comunes(c: &Chip, caminos: &[(u32, u32); 2]) -> Result<(), Fallo> {
     reloj_mdio(c, r::GRCBASE_EMAC0);
     reloj_mdio(c, r::GRCBASE_EMAC1);
