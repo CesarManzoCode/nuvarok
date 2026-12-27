@@ -124,7 +124,7 @@ fn esperar(mmio: &Mmio, que: &str, estado: u32, listo: u32) -> Result<(), Fallo>
     if espera::hasta(PLAZO_US, || mmio.leer_smc(estado) & listo != 0) {
         Ok(())
     } else {
-        Err(Fallo::plazo(format!("el reloj {que} no quedó estable (estado {:#x})", mmio.leer_smc(estado))))
+        Err(Fallo::plazo(&format!("el reloj {que} no quedó estable (estado {:#x})", mmio.leer_smc(estado))))
     }
 }
 

@@ -16,3 +16,4 @@ biblioteca = { path = "../../../biblioteca" }
 controlador = { path = "../../../controlador" }
 atom = { path = "../../../controladores-comun/atom" }
 pantalla = { path = "../../../controladores-comun/pantalla" }
+video-flujo = { path = "../../../controladores-comun/video-flujo" }

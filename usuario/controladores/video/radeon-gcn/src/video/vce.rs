@@ -238,7 +238,7 @@ impl Vce {
         let dialecto = match mayor {
             50 => Dialecto::V50,
             52 | 53 => Dialecto::V52,
-            _ => return Err(Fallo::no_soportado(format!("el microcódigo de VCE {mayor} no se conoce"))),
+            _ => return Err(Fallo::no_soportado(&format!("el microcódigo de VCE {mayor} no se conoce"))),
         };
         let en = micro.u32_en(24)? as usize;
         let codigo: Vec<u8> = micro.tramo(en, usize::MAX).flat_map(|p| p.to_le_bytes()).collect();
@@ -429,7 +429,7 @@ impl Vce {
             mmio.cambiar(SOFT_RESET, RESET_ECPU, 0);
             espera::pausa_us(10_000);
         }
-        Err(Fallo::plazo(format!("VCE no responde: STATUS = {:#x}", mmio.leer(STATUS))))
+        Err(Fallo::plazo(&format!("VCE no responde: STATUS = {:#x}", mmio.leer(STATUS))))
     }
 
     fn arrancar_1(&mut self, mmio: &Mmio) -> Result<(), Fallo> {
@@ -541,7 +541,7 @@ impl Vce {
         if avanzo {
             Ok(())
         } else {
-            Err(Fallo::plazo(format!("el anillo de VCE no avanza (leído {leido}, escrito {wptr})")))
+            Err(Fallo::plazo(&format!("el anillo de VCE no avanza (leído {leido}, escrito {wptr})")))
         }
     }
 

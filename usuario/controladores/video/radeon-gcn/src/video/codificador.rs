@@ -173,7 +173,7 @@ impl Codificador {
         tasa: Option<Tasa>,
     ) -> Result<Codificador, Fallo> {
         if ancho < 128 || alto < 96 || ancho % 2 != 0 || alto % 2 != 0 {
-            return Err(Fallo::no_soportado(format!("VCE no codifica {ancho}×{alto}: al menos 128×96 y pares")));
+            return Err(Fallo::no_soportado(&format!("VCE no codifica {ancho}×{alto}: al menos 128×96 y pares")));
         }
         let macrobloques = u64::from(ancho.div_ceil(16)) * u64::from(alto.div_ceil(16));
         let nivel = nivel(macrobloques).ok_or_else(|| Fallo::no_soportado("ese tamaño pasa de los niveles de H.264"))?;

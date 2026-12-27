@@ -280,10 +280,10 @@ impl Uvd {
         }
         let fin = direccion.saturating_add(largo.max(1) - 1);
         if direccion / SEGMENTO != fin / SEGMENTO {
-            return Err(Fallo::no_soportado(format!("UVD: {que} cruza un límite de 256 MiB ({direccion:#x})")));
+            return Err(Fallo::no_soportado(&format!("UVD: {que} cruza un límite de 256 MiB ({direccion:#x})")));
         }
         if con_el_codigo && direccion / SEGMENTO != self.vcpu.direccion() / SEGMENTO {
-            return Err(Fallo::no_soportado(format!(
+            return Err(Fallo::no_soportado(&format!(
                 "UVD: {que} ({direccion:#x}) no está en el segmento de 256 MiB del microcódigo"
             )));
         }
@@ -376,7 +376,7 @@ impl Uvd {
             mmio.cambiar(SOFT_RESET, RESET_VCPU, 0);
             espera::pausa_us(10_000);
         }
-        Err(Fallo::plazo(format!("el procesador de UVD no respondió (estado {:#x})", mmio.leer(STATUS))))
+        Err(Fallo::plazo(&format!("el procesador de UVD no respondió (estado {:#x})", mmio.leer(STATUS))))
     }
 
     fn mezclas(mmio: &Mmio) {

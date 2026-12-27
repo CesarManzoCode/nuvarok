@@ -39,6 +39,7 @@ use crate::pll::{self, EnUso};
 use crate::reg;
 use crate::salidas;
 use crate::tablas::{self, Relojes};
+use crate::video::{self, decodificador::Destino};
 
 /// `BIOS_SCRATCH_7`: el BIOS marca aquí que la gráfica ya está en marcha.
 const BIOS_SCRATCH_7: u32 = 0x05d0;
@@ -92,6 +93,13 @@ struct Radeon {
     ausente: bool,
     /// La tabla del GART guardada al dormir.
     dormida: Option<Vec<u8>>,
+    /// Decodificación y codificación de video comprimido.
+    video: video::Video,
+}
+
+/// Lo que el video usa del resto del módulo.
+fn medio<'a>(gmc: &'a mut Gmc, firmware: &'a Firmware, placa: &'a Placa) -> video::Medio<'a> {
+    video::Medio { gmc, firmware, ordenes: &placa.ordenes, referencia_khz: placa.relojes.referencia_khz }
 }
 
 // SEGURIDAD: lo que no es `Send` son el `Rc` de los registros y las celdas, y
@@ -255,6 +263,7 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
         atascada: [None; 2],
         ausente: false,
         dormida: None,
+        video: video::Video::nuevo(chip),
     }))
 }
 
@@ -775,6 +784,17 @@ impl Radeon {
         self.epoca << 32 | u64::from(numero)
     }
 
+    /// El video no toca una gráfica quitada ni dormida.
+    fn despierta(&self) -> Result<(), Fallo> {
+        if self.ausente {
+            return Err(Fallo::ausente("la gráfica"));
+        }
+        if self.dormida.is_some() {
+            return Err(Fallo::nuevo(Causa::Suspendido, "la gráfica está suspendida"));
+        }
+        Ok(())
+    }
+
     fn zona(&self, id: u32, z: &Zona2d) -> Result<(u64, u64), Fallo> {
         let b = self.bufer(id)?;
         let forma = b.forma.ok_or_else(|| argumento(format!("el búfer {id} no tiene forma de imagen")))?;
@@ -921,6 +941,7 @@ impl Comun for Radeon {
         if let Some(mc) = energia::temperatura(&self.mmio, self.chip) {
             t.push_str(&format!("temperatura: {} °C\n", mc / 1000));
         }
+        t.push_str(&self.video.describir());
         t
     }
 
@@ -954,6 +975,7 @@ impl Comun for Radeon {
         for cola in Cola::TODAS {
             self.clientes.cola_reiniciada(cola);
         }
+        notas.extend(self.video.suspender(&mut medio(&mut self.gmc, &self.firmware, &self.pantallas.placa)));
         self.motores.detener(&self.gmc);
         if let Some(ih) = self.ih.as_mut() {
             ih.apagar(&self.mmio);
@@ -999,6 +1021,7 @@ impl Comun for Radeon {
         self.epoca += 1;
         self.atascada = [None; 2];
         notas.extend(self.motores.encender(&self.gmc));
+        notas.extend(self.video.reanudar(&mut medio(&mut self.gmc, &self.firmware, &self.pantallas.placa)));
         for s in &self.pantallas.salidas {
             if retomado {
                 if let Err(f) = self.pantallas.placa.consola().iniciar_transmisor(&s.camino) {
@@ -1051,6 +1074,7 @@ impl ControladorVideo for Radeon {
                 Familia::Ci => "gfx7",
                 Familia::Vi => "gfx8",
             }),
+            codecs: video::capacidades(self.chip),
             ..Capacidades::default()
         }
     }
@@ -1384,10 +1408,69 @@ impl ControladorVideo for Radeon {
 
     fn cerrar_cliente(&mut self, cliente: u32) -> Result<(), Fallo> {
         self.esperar_cliente(cliente);
+        let codecs = if self.ausente || self.dormida.is_some() {
+            Ok(())
+        } else {
+            self.video.cerrar_cliente(&mut medio(&mut self.gmc, &self.firmware, &self.pantallas.placa), cliente)
+        };
         for bufer in self.clientes.cerrar(&mut self.gmc, cliente)? {
             self.soltar_uso(bufer)?;
         }
-        Ok(())
+        codecs
+    }
+
+    fn abrir_codec(&mut self, cliente: u32, pedido: &PedidoCodec) -> Result<u32, Fallo> {
+        self.despierta()?;
+        let mut medio = medio(&mut self.gmc, &self.firmware, &self.pantallas.placa);
+        self.video.abrir(&mut medio, cliente, pedido)
+    }
+
+    fn cerrar_codec(&mut self, codec: u32) -> Result<(), Fallo> {
+        self.despierta()?;
+        self.video.cerrar(&mut medio(&mut self.gmc, &self.firmware, &self.pantallas.placa), codec)
+    }
+
+    fn decodificar(&mut self, codec: u32, cuadro: &Decodificar<'_>) -> Result<u64, Fallo> {
+        self.despierta()?;
+        let b = self.bufer(cuadro.destino)?;
+        let forma =
+            b.forma.ok_or_else(|| argumento(format!("el búfer {} no tiene forma de imagen", cuadro.destino)))?;
+        let diez_bits = match forma.formato {
+            Formato::Nv12 => false,
+            Formato::P010 => true,
+            _ => return Err(argumento("se decodifica hacia NV12 o P010")),
+        };
+        let destino = Destino {
+            bufer: cuadro.destino,
+            direccion: b.bloque.direccion,
+            bytes: b.bloque.largo,
+            paso: b.paso,
+            ancho: forma.ancho,
+            alto: forma.alto,
+            diez_bits,
+        };
+        let mut medio = medio(&mut self.gmc, &self.firmware, &self.pantallas.placa);
+        self.video.decodificar(&mut medio, codec, cuadro.datos, destino, cuadro.referencias)
+    }
+
+    fn codificar(&mut self, codec: u32, cuadro: &Codificar) -> Result<u64, Fallo> {
+        self.despierta()?;
+        let b = self.bufer(cuadro.origen)?;
+        let forma =
+            b.forma.ok_or_else(|| argumento(format!("el búfer {} no tiene forma de imagen", cuadro.origen)))?;
+        let imagen = video::Imagen {
+            direccion: b.bloque.direccion,
+            paso: b.paso,
+            ancho: forma.ancho,
+            alto: forma.alto,
+            formato: forma.formato,
+        };
+        let mut medio = medio(&mut self.gmc, &self.firmware, &self.pantallas.placa);
+        self.video.codificar(&mut medio, codec, cuadro, &imagen)
+    }
+
+    fn tomar_codificado(&mut self, codec: u32, trabajo: u64) -> Result<Codificado, Fallo> {
+        self.video.tomar(codec, trabajo)
     }
 
     fn mapear(&mut self, cliente: u32, bufer: u32, direccion: u64, escribir: bool, ejecutar: bool) -> Result<(), Fallo> {
@@ -1416,11 +1499,18 @@ impl ControladorVideo for Radeon {
     }
 
     fn estado_trabajo(&mut self, trabajo: u64) -> Result<EstadoTrabajo, Fallo> {
+        if let Some(estado) = self.video.estado(trabajo) {
+            return estado;
+        }
         self.recoger_trabajos();
         self.clientes.estado(trabajo)
     }
 
     fn esperar_trabajo(&mut self, trabajo: u64) -> Result<(), Fallo> {
+        // Los de video se esperan al entregarlos.
+        if let Some(estado) = self.video.estado(trabajo) {
+            return estado.map(|_| ());
+        }
         if let Some((cola, tanda)) = self.clientes.tanda_de(trabajo) {
             if let Err(f) = self.motores.esperar(&self.gmc, cola, tanda, cola.plazo_us()) {
                 let hecho = self.recuperar(cola);
@@ -1594,6 +1684,7 @@ impl ControladorVideo for Radeon {
                 hecho.push(self.recuperar(cola));
             }
         }
+        hecho.extend(self.video.reiniciar(&mut medio(&mut self.gmc, &self.firmware, &self.pantallas.placa)));
         if let (Some(ih), Some(v)) = (self.ih.as_mut(), &self.vectores) {
             ih.encender(&self.mmio, self.gmc.perdida_bus(), !v.es_linea())?;
             hecho.push(String::from("anillo de interrupciones encendido de nuevo"));
@@ -1644,7 +1735,13 @@ impl ControladorVideo for Radeon {
                 let r = energia::temperatura(&self.mmio, self.chip)
                     .map(|t| format!("{} °C", t / 1000))
                     .ok_or_else(|| Fallo::protocolo("el sensor no da una temperatura creíble"));
-                ("gráfica", alloc::vec![(String::from("temperatura"), r)])
+                let mut pruebas = alloc::vec![(String::from("temperatura"), r)];
+                if self.despierta().is_ok() {
+                    pruebas.extend(
+                        self.video.probar(&mut medio(&mut self.gmc, &self.firmware, &self.pantallas.placa)),
+                    );
+                }
+                ("gráfica", pruebas)
             }
             Parte::Aceleracion => (
                 "colas",

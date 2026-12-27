@@ -307,7 +307,7 @@ pub struct CodificadorH265 {
 impl CodificadorH265 {
     pub fn abrir(gmc: &mut Gmc, ancho: u32, alto: u32, tasa: Option<Tasa>) -> Result<CodificadorH265, Fallo> {
         if ancho < 128 || alto < 128 || ancho % 2 != 0 || alto % 2 != 0 {
-            return Err(Fallo::no_soportado(format!("UVD no codifica {ancho}×{alto}: al menos 128×128 y pares")));
+            return Err(Fallo::no_soportado(&format!("UVD no codifica {ancho}×{alto}: al menos 128×128 y pares")));
         }
         let nivel = nivel(u64::from(ancho) * u64::from(alto))
             .ok_or_else(|| Fallo::no_soportado("ese tamaño pasa de los niveles de H.265"))?;

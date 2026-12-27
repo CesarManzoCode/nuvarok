@@ -17,6 +17,7 @@
 //! | `motores`, `copias`, `gfx` | las colas: la de copias y la gráfica |
 //! | `clientes` | los espacios de los programas y sus órdenes |
 //! | `smu` | la carga de microcódigo en Volcanic Islands y Polaris |
+//! | `video` | decodificación (UVD) y codificación (VCE y UVD) |
 //! | `controlador_video` | lo que ve el servicio |
 
 #![no_std]
@@ -46,6 +47,7 @@ mod reg;
 mod salidas;
 mod smu;
 mod tablas;
+mod video;
 
 use chip::Chip;
 use controlador::Regla;
@@ -151,6 +153,7 @@ controlador::modulo! {
         "amdgpu/oland_*.bin",
         "amdgpu/hainan_*.bin",
         "amdgpu/si58_mc.bin",
+        "amdgpu/vce_1_0_0.bin",
         "amdgpu/bonaire_*.bin",
         "amdgpu/hawaii_*.bin",
         "amdgpu/kaveri_*.bin",

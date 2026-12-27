@@ -197,7 +197,7 @@ impl Video {
                 && bits <= c.bits
         });
         if !cabe || !matches!(pedido.formato, Formato::Nv12 | Formato::P010) {
-            return Err(Fallo::no_soportado(format!(
+            return Err(Fallo::no_soportado(&format!(
                 "{} no {} {:?} de {}×{} en {:?}",
                 chip.nombre(),
                 if pedido.codifica { "codifica" } else { "decodifica" },
@@ -505,7 +505,7 @@ fn recortar(cuadro: &Codificar, imagen: &Imagen, ancho: u32, alto: u32) -> Resul
         return Err(Fallo::nuevo(Causa::Argumento, "se codifica desde NV12"));
     }
     if z.ancho != ancho || z.alto != alto {
-        return Err(Fallo::no_soportado(format!(
+        return Err(Fallo::no_soportado(&format!(
             "la zona mide {}×{} y el códec {ancho}×{alto}: no se escala",
             z.ancho, z.alto
         )));
@@ -515,6 +515,7 @@ fn recortar(cuadro: &Codificar, imagen: &Imagen, ancho: u32, alto: u32) -> Resul
     }
     let filas = alto.next_multiple_of(16);
     let cabe = z.y.checked_add(filas).is_some_and(|f| f <= imagen.alto)
+        && z.x.checked_add(ancho).is_some_and(|f| f <= imagen.ancho)
         && z.x.checked_add(ancho.next_multiple_of(64)).is_some_and(|f| f <= imagen.paso);
     if !cabe {
         return Err(Fallo::nuevo(

@@ -179,7 +179,7 @@ impl Valla {
         if espera::hasta(plazo_us, llego) {
             Ok(())
         } else {
-            Err(Fallo::plazo(format!(
+            Err(Fallo::plazo(&format!(
                 "{motor} no terminó la entrega {} (llegó a la {})",
                 self.ultima,
                 self.zona.leer32(gmc, 0)
