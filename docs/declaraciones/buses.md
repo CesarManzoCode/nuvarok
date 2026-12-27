@@ -36,6 +36,8 @@ GPIO, serie, SDIO, virtio y VMBus. Carga sus módulos (familia `buses` de
 | `espacios` | los espacios GeneralPurposeIo y GenericSerialBus del AML |
 | `lineas` | las líneas GPIO, para el ACPI, el AML y las interrupciones |
 | `sondeo` | memorias SPD, sus sensores y los controladores de luces de los SMBus |
+| `paneles` | los paneles que además de PS/2 están en el SMBus, y el nombre del equipo para el 8042 |
+| `apple` | los aparatos SPI que Apple describe por `_DSM` |
 | `concesion` | los registros del chipset que no están en un BAR |
 | `enlace_usbc` | da a `usbc` ([usbc](usbc.md)) sus aparatos |
 | `plataforma` | la familia [plataforma](plataforma.md), en su propio hilo |
@@ -56,6 +58,9 @@ familias (`Cuando::ConAparato` en [anfitrion](anfitrion.md)). Pide los recursos 
 | memoria SPD | `i2c:<controlador>/<lugar>/<dirección>` | `i2c/spd5118`, `i2c/ee1004`, `i2c/spd` |
 | sensor de una DDR3 o DDR4, y luces ENE, del SMBus del chipset | igual | `i2c/jc42`, `i2c/ene-rgb` |
 
+- De los paneles y del equipo publica además lo que necesita el 8042: el relevo del
+  panel que halla en el SMBus (solo lee; el paso de PS/2 a SMBus lo hace
+  [ctl-entrada-i8042](ctl-entrada-i8042.md)) y el nombre del equipo según su SMBIOS.
 - La dirección, la velocidad, la selección y el modo salen del `_CRS`; un cliente solo
   habla con su aparato. Su manija del ACPI va con él, y se enciende (D0) al abrirlo.
 - Se esperan los controladores que nombra `_DEP`, si todavía pueden llegar, hasta 30 s.
