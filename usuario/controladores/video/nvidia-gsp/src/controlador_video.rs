@@ -16,7 +16,7 @@ use controlador::familias::video::cuadro::{AnchoIndice, Borde, Comparacion, Cuad
 use controlador::familias::video::{
     AudioMonitor, BuferCreado, CambioPantalla, CambioPlano, Capacidades, CapacidadCodec, ClasePlano, Codificado, Codificar, Colorimetria,
     Comprobacion, ControladorVideo, Cuando, Decodificar, Donde, EnPantalla, Encendida, EstadoConector, EstadoMemoria, EstadoTrabajo, Forma,
-    Formato, FormatoPixel, Giro, INICIO_CLIENTE, Medidas, Modo, Motor, Operacion2d, Parte, PedidoBufer, PedidoCodec, PedidoImportar, Perfil, Que2d, Reanudacion, Senal,
+    Formato, FormatoPixel, Giro, INICIO_CLIENTE, Medidas, Modo, Motor, Norma, Operacion2d, Parte, PedidoBufer, PedidoCodec, PedidoImportar, Perfil, Que2d, Reanudacion, Senal,
     Suceso, Superficie, Zona2d,
 };
 use controlador::modulo::Diario;
@@ -29,6 +29,7 @@ use nv::tiempo::Instante;
 use crate::arranque::{Arranque, Informe, atender_gsp, habilitar_aviso};
 use crate::base::Base;
 use crate::clientes::{Almacen, Clientes, Equipo};
+use crate::codec::{self, Salida, prueba};
 use crate::cola::{Compartido, Motores, PLAZO_US, Tipo};
 use crate::copia::{Hoja, Lugares, Operador, VIDEO, espacio_propio};
 use crate::dibujo::CASILLA;
@@ -546,6 +547,14 @@ impl Nvidia {
         Ok(Hoja { va: r.va, largo: r.almacen.largo(), paso, ancho: forma.ancho, alto: forma.alto, formato: forma.formato })
     }
 
+    /// Solo se lee H.264 de 8 bits; escribir video no tiene fuente pública.
+    fn codecs(&self) -> Vec<CapacidadCodec> {
+        let motores = self.partes.motores.as_ref();
+        let hay = codec::sabe(&self.rm.b.chip) && motores.is_some_and(|m| m.primero(Tipo::Decodificador).is_some() && m.copia_suelta().is_some());
+        let lee = CapacidadCodec { norma: Norma::H264, codifica: false, ancho_maximo: codec::LADO, alto_maximo: codec::LADO, bits: 8 };
+        if hay { Vec::from([lee]) } else { Vec::new() }
+    }
+
     /// Lo que hace falta para los canales de un cliente, junto con los clientes.
     fn con_clientes<T>(&mut self, hacer: impl FnOnce(&mut Clientes, &mut Equipo) -> Result<T, Fallo>) -> Result<T, Fallo> {
         if let Some(f) = &self.caida {
@@ -589,6 +598,39 @@ impl Nvidia {
             let _ = self.destruir_bufer(id);
         }
         lista
+    }
+
+    /// Lee un cuadro que va sin comprimir y compara todos sus puntos.
+    fn probar_codec(&mut self) -> Result<String, Fallo> {
+        const LADO: u32 = prueba::LADO;
+        let forma = Forma { ancho: LADO, alto: LADO, formato: Formato::Nv12 };
+        let destino = self.crear_bufer(&PedidoBufer { donde: Donde::Sistema, forma: Some(forma), bytes: 0 })?;
+        let cliente = self.abrir_cliente();
+        let resultado = (|| -> Result<String, Fallo> {
+            let cliente = cliente.clone()?;
+            let pedido = PedidoCodec { norma: Norma::H264, codifica: false, ancho: LADO, alto: LADO, formato: Formato::Nv12, referencias: 1, tasa: None };
+            let codec = self.abrir_codec(cliente, &pedido)?;
+            let trabajo = self.decodificar(codec, &Decodificar { datos: &prueba::flujo(), destino: destino.id, referencias: &[] })?;
+            self.esperar_trabajo(trabajo)?;
+            let Almacen::Sistema(t) = &self.bufer(destino.id)?.almacen else { return Err(argumento(String::from("no está en memoria del sistema"))) };
+            let mut fila = [0u8; LADO as usize];
+            for y in 0..LADO * 3 / 2 {
+                t.copiar_de(y as usize * destino.paso as usize, &mut fila);
+                for (x, v) in fila.iter().enumerate() {
+                    let x = x as u32;
+                    let espera = if y < LADO { prueba::luma(x, y) } else { prueba::croma(x / 2, y - LADO)[x as usize % 2] };
+                    if *v != espera {
+                        return Err(Fallo::protocolo(format!("el punto {} de la fila {} vale {:#04x} y tocaba {:#04x}", x, y, v, espera)));
+                    }
+                }
+            }
+            Ok(String::from("el cuadro sale igual"))
+        })();
+        if let Ok(c) = cliente {
+            let _ = self.cerrar_cliente(c);
+        }
+        let _ = self.destruir_bufer(destino.id);
+        resultado
     }
 
     /// Dibuja con un cliente propio y mira los puntos que quedan.
@@ -828,7 +870,7 @@ impl ControladorVideo for Nvidia {
             arquitectura: if motores.is_empty() { String::new() } else { format!("nvidia-{:04x}", self.rm.b.chip.clases.tres_d) },
             motores,
             dibuja: p.graficos.is_some(),
-            codecs: Vec::<CapacidadCodec>::new(),
+            codecs: self.codecs(),
         }
     }
 
@@ -1093,12 +1135,31 @@ impl ControladorVideo for Nvidia {
         self.clientes.esperar(trabajo)
     }
 
-    fn abrir_codec(&mut self, _cliente: u32, _pedido: &PedidoCodec) -> Result<u32, Fallo> {
-        Err(Fallo::no_soportado("el video comprimido"))
+    fn abrir_codec(&mut self, cliente: u32, pedido: &PedidoCodec) -> Result<u32, Fallo> {
+        if pedido.codifica {
+            return Err(Fallo::no_soportado("escribir video: no hay especificación pública de cómo se le ordena al codificador"));
+        }
+        let hay = self.codecs().into_iter().find(|c| c.norma == pedido.norma);
+        let c = hay.ok_or_else(|| Fallo::no_soportado(&format!("leer {:?} con esta gráfica", pedido.norma)))?;
+        if pedido.formato != Formato::Nv12 {
+            return Err(Fallo::no_soportado(&format!("dejar el video en {:?}: solo en Nv12", pedido.formato)));
+        }
+        if pedido.ancho > c.ancho_maximo || pedido.alto > c.alto_maximo {
+            return Err(Fallo::no_soportado(&format!("un video de {}×{}: el lado máximo es {}", pedido.ancho, pedido.alto, codec::LADO)));
+        }
+        self.con_clientes(|c, e| c.abrir_codec(e, cliente))
     }
 
-    fn decodificar(&mut self, _codec: u32, _cuadro: &Decodificar<'_>) -> Result<u64, Fallo> {
-        Err(Fallo::no_soportado("decodificar video"))
+    fn cerrar_codec(&mut self, codec: u32) -> Result<(), Fallo> {
+        self.clientes.cerrar_codec(codec)
+    }
+
+    /// Las referencias las guarda el códec aparte: las que se nombran no se usan.
+    fn decodificar(&mut self, codec: u32, cuadro: &Decodificar<'_>) -> Result<u64, Fallo> {
+        let r = self.bufer(cuadro.destino)?;
+        let (forma, paso) = r.forma.ok_or_else(|| argumento(format!("el búfer {} no es una imagen", cuadro.destino)))?;
+        let salida = Salida { almacen: r.almacen.clone(), formato: forma.formato, ancho: forma.ancho, alto: forma.alto, paso };
+        self.con_clientes(|c, _| c.decodificar(codec, cuadro.datos, salida))
     }
 
     fn codificar(&mut self, _codec: u32, _cuadro: &Codificar) -> Result<u64, Fallo> {
@@ -1231,7 +1292,14 @@ impl ControladorVideo for Nvidia {
                 let r = self.partes.motores.as_ref().map(|m| m.describir()).ok_or_else(|| falta("la lista de motores"));
                 alloc::vec![una("motores", "lista", r)]
             }
-            Parte::Aceleracion => self.probar_operaciones(),
+            Parte::Aceleracion => {
+                let mut lista = self.probar_operaciones();
+                if !self.codecs().is_empty() {
+                    let nombre = String::from("leer H.264");
+                    lista.push(Comprobacion { parte: String::from("video"), nombre, resultado: self.probar_codec() });
+                }
+                lista
+            }
             Parte::Dibujo => self.probar_dibujo(),
         }
     }

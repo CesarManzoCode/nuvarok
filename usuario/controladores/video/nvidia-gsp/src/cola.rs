@@ -45,6 +45,8 @@ pub struct Motor {
     /// Cómo lo llama el RM en los objetos (`NV2080_ENGINE_TYPE`).
     pub nombre: u32,
     pub lista: u32,
+    /// Cómo lo llama el RM por dentro.
+    interno: u32,
 }
 
 pub struct Motores {
@@ -77,7 +79,7 @@ impl Motores {
                     0x28 => (Tipo::Codificador, 3, 0x3f),
                     _ => continue,
                 };
-                todos.push(Motor { tipo, numero, nombre, lista });
+                todos.push(Motor { tipo, numero, nombre, lista, interno: d.n32(e) });
             }
             desde += cuantas;
             if d.n8(8) == 0 || cuantas == 0 {
@@ -97,6 +99,24 @@ impl Motores {
 
     pub fn primero(&self, tipo: Tipo) -> Option<Motor> {
         self.todos.iter().copied().find(|m| m.tipo == tipo)
+    }
+
+    /// El de turno entre los de un tipo.
+    pub fn por_turno(&self, tipo: Tipo, turno: u32) -> Option<Motor> {
+        let cuantos = self.todos.iter().filter(|m| m.tipo == tipo).count();
+        self.todos.iter().copied().filter(|m| m.tipo == tipo).nth(turno as usize % cuantos.max(1))
+    }
+
+    /// Lo que un motor de video guarda por canal al cambiar de uno a otro.
+    pub fn guardado(&self, rm: &Rm, motor: &Motor) -> Result<u64, Fallo> {
+        const CUANTOS: usize = 0x40;
+        let d = rm.interno(0x2080_01b0, &Datos::nuevos(4 + CUANTOS * 0x14)).map_err(|f| f.en("lo que guardan los motores de video"))?;
+        let cuantos = (d.n32(0) as usize).min(CUANTOS);
+        let suyo = (0..cuantos).map(|n| 4 + n * 0x14).find(|e| d.n32(*e) == motor.interno).map(|e| u64::from(d.n32(e + 8)));
+        match suyo {
+            Some(n) if n != 0 && n <= 16 << 20 => Ok(n),
+            n => Err(Fallo::protocolo(format!("el RM no dice bien cuánto guarda el motor {:?} {}: {:?}", motor.tipo, motor.numero, n))),
+        }
     }
 
     /// El motor de copia que atiende dentro de la lista de los gráficos.
@@ -414,6 +434,14 @@ impl Canal {
             return Ok(());
         }
         Err(self.caido().unwrap_or_else(|| Fallo::plazo(&format!("la marca {} del canal {} ({})", marca, self.numero.n, self.describir()))))
+    }
+
+    /// Para la tanda de otro canal del mismo espacio: no sigue hasta que este
+    /// llegue a la marca.
+    pub fn aguardar(&self, t: &mut Tanda, marca: u64) {
+        let en = self.va + MARCAS as u64;
+        // Que lo escrito sea igual o mayor, de 64 bits; mientras, pasa otro.
+        t.poner(0, 0x5c, &[en as u32, (en >> 32) as u32, marca as u32, (marca >> 32) as u32, 2 | 1 << 12 | 1 << 24]);
     }
 
     pub fn describir(&self) -> String {

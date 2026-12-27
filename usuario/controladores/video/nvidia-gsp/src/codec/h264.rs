@@ -2,7 +2,6 @@
 //! hoja de cada cuadro que lee el decodificador. Solo cuadros enteros: los
 //! campos sueltos no.
 
-use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::vec::Vec;
@@ -369,15 +368,13 @@ pub struct Lector {
 
 /// Un cuadro leído y listo para el motor.
 pub struct Cuadro {
-    pub hoja: Box<Datos>,
+    pub hoja: Datos,
     /// Los trozos con su comienzo, y el final.
     pub flujo: Vec<u8>,
     pub lugares: Vec<u32>,
     pub secuencia: Secuencia,
     /// Dónde se guarda: cuál de las fotos.
     pub foto: usize,
-    /// Cambió la secuencia: la memoria se arma de nuevo.
-    pub nueva: bool,
     pub numero: u32,
     /// Lo que queda para cuando se haya mandado.
     despues: Despues,
@@ -407,6 +404,12 @@ impl Secuencia {
             bloques: u64::from(self.ancho * 104).next_multiple_of(0x100),
             historia: (self.ancho * 0x300).next_multiple_of(0x200),
         }
+    }
+
+    /// Cuántas fotos se guardan: las referencias, la que se escribe y otra para
+    /// no esperar a la copia de la anterior.
+    pub fn cupo(&self) -> usize {
+        (self.referencias.max(1) as usize + 2).min(CUADROS)
     }
 
     /// Bytes de una fila de las fotos, que van en bloques de 64.
@@ -576,12 +579,12 @@ impl Lector {
         }
     }
 
-    fn libre(&self, menos: Option<usize>) -> Result<usize, Fallo> {
-        // Una que se acaba de soltar puede estarse copiando todavía: quien
-        // manda espera a esa copia antes de volver a escribirla.
-        (0..CUADROS)
-            .map(|n| (n + self.cuadros as usize) % CUADROS)
-            .find(|n| !self.fotos[*n].usada && Some(*n) != menos)
+    fn libre(&self, s: &Secuencia) -> Result<usize, Fallo> {
+        // Van por turno: la que se acaba de soltar puede estarse copiando.
+        let cupo = s.cupo();
+        (0..cupo)
+            .map(|n| (n + self.cuadros as usize) % cupo)
+            .find(|n| !self.fotos[*n].usada)
             .ok_or_else(|| mal("no queda dónde poner un cuadro"))
     }
 
@@ -601,7 +604,7 @@ impl Lector {
         for k in desde..faltan {
             let n = (antes + 1 + k) % maximo;
             self.correr(n);
-            let foto = self.libre(None)?;
+            let foto = self.libre(s)?;
             self.fotos[foto] = Foto { usada: true, numero: n, falta: true, ..Foto::default() };
         }
         self.ultimo_referencia = (cuadro + maximo - 1) % maximo;
@@ -655,8 +658,7 @@ impl Lector {
         flujo.extend_from_slice(&FINAL);
         let p = self.parametros.get(&t.parametros).cloned().ok_or_else(|| mal("faltan los parámetros del cuadro"))?;
         let s = self.secuencias.get(&p.secuencia).cloned().ok_or_else(|| mal("falta la secuencia del cuadro"))?;
-        let nueva = self.activa.as_ref() != Some(&s);
-        if nueva {
+        if self.activa.as_ref() != Some(&s) {
             if !t.inmediato && self.activa.is_some() {
                 return Err(mal("la secuencia cambia en un cuadro que no es clave"));
             }
@@ -669,16 +671,15 @@ impl Lector {
             self.llenar_huecos(&s, t.cuadro)?;
         }
         let orden = self.orden(&s, &t, referencia)?;
-        let foto = self.libre(None)?;
+        let foto = self.libre(&s)?;
         let hoja = self.hoja(&s, &p, &t, foto, orden, referencia, trozos, flujo.len() as u32)?;
         let numero = self.cuadros;
         Ok(Some(Cuadro {
-            hoja: Box::new(hoja),
+            hoja,
             flujo,
             lugares,
             secuencia: s,
             foto,
-            nueva,
             numero,
             despues: Despues { marcas: t.marcas, referencia, inmediato: t.inmediato, larga: t.larga, cuadro: t.cuadro, orden },
         }))

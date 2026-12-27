@@ -14,6 +14,7 @@
 //! | `imagen` | la pantalla: canales, modos, enlaces, planos y puntero |
 //! | `cola`, `graficos` | los canales de los motores y el estado de gráficos |
 //! | `dibujo` | los cuadros: sombreadores, texturas y profundidad |
+//! | `codec` | el video comprimido: la lectura del flujo y el decodificador |
 //! | `copia` | las operaciones 2D del servicio |
 //! | `clientes` | los espacios y los trabajos de los programas |
 //! | `energia` | lo que se mide y se elige del consumo |
@@ -30,6 +31,7 @@ mod arranque;
 mod base;
 mod chip;
 mod clientes;
+mod codec;
 mod cola;
 mod controlador_video;
 mod copia;

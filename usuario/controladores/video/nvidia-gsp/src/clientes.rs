@@ -14,7 +14,8 @@ use controlador::familias::video::{EstadoTrabajo, FIN_CLIENTE, INICIO_CLIENTE, M
 use controlador::pci::dma::{Fijada, Tramos};
 use controlador::{Causa, Fallo};
 
-use crate::cola::{Canal, Compartido, Motores, PLAZO_US, Pedido, Tanda};
+use crate::codec::{Codec, Salida};
+use crate::cola::{Canal, Compartido, Motores, PLAZO_US, Pedido, Tanda, Tipo};
 use crate::dibujo::{LIENZO, Lienzo, Mapas};
 use crate::graficos::{COPIA, Contexto, FIN_ESTADO, Graficos};
 use crate::memoria::{BuferVideo, Video};
@@ -24,8 +25,6 @@ use crate::rm::Rm;
 /// Los anillos de un cliente, debajo de lo que puede usar él.
 const ANILLO_GRAFICOS: u64 = 0x20_0000;
 const ANILLO_COPIAS: u64 = 0x40_0000;
-/// Los de sus códecs, uno cada 2 MiB.
-pub const ANILLO_CODECS: u64 = 0x60_0000;
 
 /// Los trabajos terminados que se recuerdan.
 const RECORDADOS: usize = 4096;
@@ -86,7 +85,7 @@ pub struct Programa {
     pub espacio: Compartido,
     graficos: Option<Contexto>,
     copias: Option<Canal>,
-    pub codecs: BTreeMap<u32, Canal>,
+    pub codecs: BTreeMap<u32, Codec>,
     /// Lo que usa el dibujo; se suelta después de los canales.
     dibujo: Option<Lienzo>,
     mapas: Mapas,
@@ -97,14 +96,16 @@ impl Programa {
         match donde {
             Donde::Graficos => self.graficos.as_ref().map(|c| &c.canal),
             Donde::Copias => self.copias.as_ref(),
-            Donde::Codec(n) => self.codecs.get(&n),
+            // Un cuadro está cuando terminó su copia.
+            Donde::Codec(n) => self.codecs.get(&n).map(|c| &c.copia),
         }
     }
 
     fn canales(&self) -> impl Iterator<Item = (Donde, &Canal)> {
         let g = self.graficos.as_ref().map(|c| (Donde::Graficos, &c.canal));
         let c = self.copias.as_ref().map(|c| (Donde::Copias, c));
-        g.into_iter().chain(c).chain(self.codecs.iter().map(|(n, c)| (Donde::Codec(*n), c)))
+        let v = self.codecs.iter().flat_map(|(n, c)| c.canales().map(|c| (Donde::Codec(*n), c)));
+        g.into_iter().chain(c).chain(v)
     }
 
     /// Si `va` cae en algo mapeado, cuánto queda desde ahí.
@@ -117,6 +118,7 @@ impl Programa {
 pub struct Clientes {
     pub todos: BTreeMap<u32, Programa>,
     siguiente: u32,
+    siguiente_codec: u32,
     trabajos: BTreeMap<u64, Trabajo>,
     ultimo: u64,
     /// Por canal, hasta dónde iba y desde cuándo no avanza.
@@ -240,6 +242,38 @@ impl Clientes {
         Ok(self.anotar(cliente, donde, marca))
     }
 
+    /// Abre un lector de video; se reparten entre los motores que haya.
+    pub fn abrir_codec(&mut self, e: &Equipo, cliente: u32) -> Result<u32, Fallo> {
+        self.programa(cliente)?;
+        let id = self.siguiente_codec.checked_add(1).ok_or_else(|| Fallo::nuevo(Causa::Lleno, "se acabaron los números de códec"))?;
+        let motor = e.motores.por_turno(Tipo::Decodificador, id).ok_or_else(|| Fallo::no_soportado("esta gráfica no tiene un decodificador de video"))?;
+        let c = Codec::nuevo(e, motor)?;
+        self.siguiente_codec = id;
+        self.programa(cliente)?.codecs.insert(id, c);
+        Ok(id)
+    }
+
+    fn de_quien(&self, codec: u32) -> Result<u32, Fallo> {
+        let suyo = self.todos.iter().find(|(_, p)| p.codecs.contains_key(&codec)).map(|(n, _)| *n);
+        suyo.ok_or_else(|| argumento(format!("no existe el códec {}", codec)))
+    }
+
+    pub fn cerrar_codec(&mut self, codec: u32) -> Result<(), Fallo> {
+        let cliente = self.de_quien(codec)?;
+        self.anotar_terminados();
+        let f = Fallo::nuevo(Causa::Ausente, "el códec se cerró");
+        self.terminar_todos(|t| t.cliente == cliente && t.donde == Donde::Codec(codec), &f);
+        self.programa(cliente)?.codecs.remove(&codec);
+        Ok(())
+    }
+
+    pub fn decodificar(&mut self, codec: u32, datos: &[u8], salida: Salida) -> Result<u64, Fallo> {
+        let cliente = self.de_quien(codec)?;
+        let c = self.programa(cliente)?.codecs.get_mut(&codec).ok_or_else(|| argumento(format!("no existe el códec {}", codec)))?;
+        let marca = c.decodificar(datos, salida)?;
+        Ok(self.anotar(cliente, Donde::Codec(codec), marca))
+    }
+
     pub fn ordenar(&mut self, e: &mut Equipo, cliente: u32, motor: Motor, palabras: &[u32]) -> Result<u64, Fallo> {
         revisar(palabras)?;
         let donde = self.canal(e, cliente, motor)?;
@@ -316,7 +350,7 @@ impl Clientes {
             // El códec sigue abierto: lo próximo que se le mande dirá qué pasó.
             Donde::Codec(n) => {
                 if let Some(c) = p.codecs.get(&n) {
-                    c.caer(f.clone());
+                    c.canales().into_iter().for_each(|c| c.caer(f.clone()));
                 }
             }
         }
@@ -366,6 +400,9 @@ impl Clientes {
             }
         }
         let mut notas = Vec::new();
+        for (n, c) in self.todos.values_mut().flat_map(|p| p.codecs.iter_mut()) {
+            notas.extend(c.repasar().into_iter().map(|x| format!("el códec {}: {}", n, x)));
+        }
         for (cliente, donde, f) in trabados {
             self.avance.retain(|k, _| k.0 != cliente);
             self.quitar(cliente, donde, &f);
