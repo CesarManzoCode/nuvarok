@@ -509,6 +509,11 @@ impl Transporte for Sdio {
         self.archivo
     }
 
+    fn autentica_el_equipo(&self) -> bool {
+        // De los que lleva este módulo, solo el firmware del 8997 por SDIO.
+        self.chip == 8997
+    }
+
     fn reiniciar(&mut self, diario: &mut Diario) -> Result<(), Fallo> {
         self.retenido = Recogido::default();
         self.aparato.reiniciar().map_err(|f| f.en("reiniciar la tarjeta"))?;
