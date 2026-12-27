@@ -3,7 +3,7 @@ id: interprete
 tipo: declaracion
 capa: pieza
 codigo: usuario/interprete
-depende_de: [comun, biblioteca, entorno, archivos, usuarios, disco, ext4, ntfs, fat, linux, distribuciones, wifi, impresion]
+depende_de: [comun, biblioteca, entorno, archivos, usuarios, disco, ext4, ntfs, fat, linux, distribuciones, wifi, impresion, optica, cinta, scsi, controlador]
 decisiones: [D-025, D-026, D-028, D-032, D-033, D-035, D-044, D-058, D-060]
 errores: [E-288]
 zonas_protegidas: []
@@ -59,6 +59,14 @@ La orden `wifi` (`wifi_ordenes.rs`) hace todo lo de [wifi](wifi.md): ver, buscar
 (también redes ocultas y 802.1X, con certificados por ruta), guardadas y sus ajustes,
 detalles, punto de acceso, país y ahorro. La contraseña no se ve al teclearla salvo con
 `--mostrar`. Sin tarjeta, lo dice. No hay completado de sus subórdenes.
+
+Las unidades ópticas y de cinta (`unidades_ordenes.rs`, 2026-12-27, escrito, sin compilar
+ni probar): `unidades`, `expulsar`, `optica` (ver, copiar a imagen, extraer audio a WAV),
+`grabar` (imagen de datos, WAV, borrar, formatear; simular, dejar abierto, verificar),
+`cinta` (posición, marcas, borrar, leer y escribir un archivo, compresión, cifrado, alertas)
+y `cambiador`. Sin `--unidad` usan la única que haya. Lo que destruye exige «si», también
+grabar; una copia no pisa un archivo que ya existe. Menos `unidades`, `expulsar`, `optica
+copiar`, `bloquear` y `soltar`, piden `super-sudo`.
 
 ## Se toca libremente
 Órdenes, textos de ayuda y colores.
