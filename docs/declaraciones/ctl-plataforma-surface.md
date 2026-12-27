@@ -12,7 +12,7 @@ zonas_protegidas: []
 # ctl-plataforma-surface
 
 ## Qué hace y qué promete
-Surface por el SAM sobre puerto serie: baterías, corriente, perfil, temperaturas, giro y la funda en modo tableta. Fuentes en [I-116](../investigacion/externa/I-116.md).
+Surface por el SAM sobre puerto serie: baterías (también la de la base de la Book 3), corriente, perfil, temperaturas, giro, modo tableta por la postura o la funda y desacople de la base de las Book. Publica en el bus `sam-hid` el teclado y el panel táctil que van por el SAM (y el teclado de las Laptop 1 y 2), que interpreta [hid-sam](ctl-entrada-hid-sam.md). Fuentes en [I-116](../investigacion/externa/I-116.md).
 
 ## Se toca libremente
 Textos.
@@ -22,11 +22,15 @@ Los identificadores, números de función y bits: son del firmware del fabricant
 
 ## Dónde tener más cuidado
 Cada trama con secuencia se acusa; las órdenes tienen plazo y tres intentos.
+El desacople pedido (por el botón o por la orden) se confirma solo, sin que nadie desmonte antes lo que la base tenga puesto (USB, tarjeta): puede perderse lo que no se haya escrito.
+Soltar la base es una acción: no se repite al despertar.
+Qué aparatos HID hay se averigua preguntando a cada lugar; uno que no está cuesta medio segundo al arrancar.
 
 ## Pruebas
 Ninguna: sin compilar ni probar en hardware (2026-12-26).
 
 ## Lo que falta
-- Teclado y panel táctil que van por el SAM, desacople de la Book 2 y 3, modo tableta por postura (POS) y avisos de la batería de la base de la Book 3 (otro registro de sucesos): no se hacen.
 - La línea de despertar del SAM no se arma.
 - Si el SAM pierde el hilo, no hay reinicio del puerto más allá de vaciarlo al reanudar.
+- El portalápiz, los sensores y los demás aparatos HID del SAM que no son teclado ni panel no se publican.
+- No se puede bloquear el desacople.

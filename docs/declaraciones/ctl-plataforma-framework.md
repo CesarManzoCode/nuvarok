@@ -12,7 +12,7 @@ zonas_protegidas: []
 # ctl-plataforma-framework
 
 ## Qué hace y qué promete
-Framework con AMD o Core Ultra: temperaturas y giro (solo lectura), tapa, luz del teclado y límite de carga. Fuentes en [I-116](../investigacion/externa/I-116.md).
+Framework. Con AMD o Core Ultra, por los puertos del controlador: temperaturas y giro (solo lectura), tapa, luz del teclado y límite de carga. Con Intel de 11.ª a 13.ª, por el controlador embebido del ACPI: temperaturas, giros, tapa, luz del teclado y ventilador. Fuentes en [I-116](../investigacion/externa/I-116.md).
 
 ## Se toca libremente
 Textos.
@@ -21,12 +21,13 @@ Textos.
 Los identificadores, números de función y bits: son del firmware del fabricante y están cotejados en I-116.
 
 ## Dónde tener más cuidado
-Los puertos son fijos (0x200, 0x800, 0xE00) y el firmware no los pone en `_CRS`: se piden a la concesión.
+Los puertos son fijos (0x200, 0x800, 0xE00) y el firmware no los pone en `_CRS`: se piden a la concesión, que solo los da a `FRMWC004`.
+En Intel el ventilador se manda escribiendo en el controlador; el rescate lo devuelve al firmware.
+La regla por equipo (`Framework*`) alcanza también a las AMD y Core Ultra: ahí esa segunda instancia se niega diciendo por qué y queda anotada como fallo.
 
 ## Pruebas
 Ninguna: sin compilar ni probar en hardware (2026-12-26).
 
 ## Lo que falta
-- El servicio de plataforma hoy solo concede la memoria del TPM y niega los puertos: hasta que conceda los tres rangos a `FRMWC004`, el módulo contesta con ese error y no hace nada.
-- Framework con Intel anteriores (MEC, anunciadas como `PNP0C09`): no se manejan.
-- Mando del ventilador y avisos de la tapa: no se hacen.
+- Con AMD o Core Ultra: mando del ventilador y avisos de la tapa.
+- Con Intel de 11.ª a 13.ª: límite de carga (no está en el espacio del controlador que da el ACPI).

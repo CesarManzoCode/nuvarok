@@ -35,7 +35,8 @@ Investigación: [I-083](../investigacion/externa/I-083.md).
 | `plataforma/protocolo.rs` | el protocolo y el `Cliente` |
 | `plataforma/ventiladores.rs` | curvas, zonas térmicas y protección |
 | `plataforma/hallazgo.rs` | lo que no sale de la lista del administrador |
-| `plataforma/concesion.rs` | la memoria del TPM |
+| `plataforma/concesion.rs` | lo concedido: la memoria del TPM, el controlador embebido, el SMBIOS y puertos |
+| `plataforma/hijos.rs` | los aparatos que un controlador publica para otro servicio |
 | `plataforma/rescate.rs` | lo que se devuelve al firmware si el proceso muere |
 
 ### Controladores
@@ -66,7 +67,7 @@ crítica (núcleo).
 ### Quien la usa
 `buses::Cliente::conectar_familia("plataforma")` y `plataforma::Cliente`: `listar`, `leer`,
 `ordenar`, `suscribir` (avisos) y `curva`. Una parte es un número de 32 bits que vale
-mientras su aparato siga. Las órdenes de TPM e IPMI van en un hilo aparte. En texto:
+mientras su aparato siga. La clase `Interruptor` es lo que se pone o se quita (`interruptor E.P si|no`). Las órdenes de TPM e IPMI van en un hilo aparte. En texto:
 `plataforma ayuda`.
 
 ### Cómo se agrega un aparato de plataforma
@@ -79,13 +80,15 @@ mientras su aparato siga. Las órdenes de TPM e IPMI van en un hilo aparte. En t
 3. Sus partes usan las clases que hay: entonces no cambian ni el trait ni el servicio. Una
    clase nueva toca el trait, `protocolo.rs` y, si tiene política, `plataforma.rs`.
 4. Si toma algo del firmware (un ventilador en manual), `rescate` dice cómo devolverlo.
-5. Uno de una marca por WMI usa [wmi](wmi.md) y declara los GUID de sus bloques.
+5. `Regla::otro("equipo", "<Fabricante>*")` elige por el SMBIOS. Lo que un controlador
+   publique (`hijos`) sale en el administrador y quien lo toma habla por `controlador::remoto::hid`.
+6. Uno de una marca por WMI usa [wmi](wmi.md) y declara los GUID de sus bloques.
 
 ## Se toca libremente
 Textos, órdenes de texto, plazos y niveles de aviso.
 
 ## No tocar sin revisar
-- La concesión: solo la ventana fija del TPM y lo que nombra `TPM2`.
+- La concesión: memoria solo para lo del TPM (la ventana fija y lo que nombra `TPM2`). El controlador embebido y el SMBIOS, solo a los identificadores de `CON_EMBEBIDO` y a los equipos de `EQUIPOS_CON_EMBEBIDO`, sin memoria; con él un módulo escribe cualquier registro del controlador. Puertos, solo los tres rangos de `FRMWC004` a ese aparato.
 - La decisión de los ventiladores: una zona ilegible que ya había pedido enfriar pide el
   máximo; una curva sin sensor no manda nada.
 - El rescate: huecos fijos, sin reservar memoria.

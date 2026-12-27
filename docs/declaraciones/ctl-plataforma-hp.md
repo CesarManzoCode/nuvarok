@@ -12,7 +12,7 @@ zonas_protegidas: []
 # ctl-plataforma-hp
 
 ## Qué hace y qué promete
-HP por los bloques de su BIOS: teclas, tapa de cámara, modo tableta, perfil térmico y ventiladores de Omen y Victus. Fuentes en [I-116](../investigacion/externa/I-116.md).
+HP por los bloques de su BIOS: teclas, tapa de cámara, modo tableta, radios, perfil térmico (también el de Omen y Victus, según la placa) y ventiladores de Omen y Victus. Fuentes en [I-116](../investigacion/externa/I-116.md).
 
 ## Se toca libremente
 Textos.
@@ -27,5 +27,5 @@ El único mando del ventilador es «al máximo» (`Mando::Fijo(100)`) o el firmw
 Ninguna: sin compilar ni probar en hardware (2026-12-26).
 
 ## Lo que falta
-- Perfiles propios de Omen y Victus: sus números dependen de la placa, que sale del DMI.
+- Perfiles de las placas Omen y Victus que no están en las listas de la fuente.
 - Límite de carga y luces RGB del teclado: no se ofrecen.

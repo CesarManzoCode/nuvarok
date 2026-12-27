@@ -12,7 +12,7 @@ zonas_protegidas: []
 # ctl-plataforma-samsung
 
 ## Qué hace y qué promete
-Galaxy Book por `SAM04xx`: perfiles, límite de carga, luz del teclado y teclas. Fuentes en [I-116](../investigacion/externa/I-116.md).
+Galaxy Book por `SAM04xx`: perfiles, límite de carga, luz del teclado, teclas, encender al abrir la tapa, carga por USB y bloqueo de cámara y micrófonos. Fuentes en [I-116](../investigacion/externa/I-116.md).
 
 ## Se toca libremente
 Textos.
@@ -27,5 +27,5 @@ Las respuestas se comprueban antes de leerlas.
 Ninguna: sin compilar ni probar en hardware (2026-12-26).
 
 ## Lo que falta
-- Bloqueo de grabación (cámara y micrófono), teclas que llegan como códigos del teclado PS/2 y carga por USB: no se manejan.
-- Portátiles anteriores (interfaz SABI, por firma en memoria): no se manejan.
+- Teclas que llegan como códigos del teclado PS/2.
+- Portátiles anteriores (interfaz SABI, por firma en memoria): no se hacen. Su única fuente la desactiva al arrancar por UEFI porque daña equipos, y Nuvarok solo arranca así.

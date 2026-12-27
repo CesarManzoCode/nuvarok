@@ -12,7 +12,7 @@ zonas_protegidas: []
 # ctl-plataforma-huawei
 
 ## Qué hace y qué promete
-MateBook y MagicBook por «HWMI»: límite de carga, luz del teclado (0 a 2) y teclas. Fuentes en [I-116](../investigacion/externa/I-116.md).
+MateBook y MagicBook por «HWMI»: límite de carga, luz del teclado (0 a 2), bloqueo de Fn y teclas. Fuentes en [I-116](../investigacion/externa/I-116.md).
 
 ## Se toca libremente
 Textos.
@@ -27,5 +27,6 @@ El primer byte de la respuesta es el resultado.
 Ninguna: sin compilar ni probar en hardware (2026-12-26).
 
 ## Lo que falta
-- Bloqueo de Fn y luz de silencio del micrófono: no se ofrecen.
-- Las rarezas por modelo (reinicio de la batería) necesitan DMI.
+- El bloqueo de Fn de los modelos nuevos que lo llevan por métodos del ACPI (`GFRS` y `SFRS`) y no por «HWMI».
+- Luz de silencio del micrófono: no se ofrece.
+- Las rarezas por modelo (reinicio de la batería).

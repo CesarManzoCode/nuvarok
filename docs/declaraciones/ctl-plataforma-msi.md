@@ -27,5 +27,5 @@ El bloque de plataforma debe decir versión 2; giro = 480000 / periodo.
 Ninguna: sin compilar ni probar en hardware (2026-12-26).
 
 ## Lo que falta
-- Perfiles, límite de carga y luces: viven en la memoria del controlador embebido y necesitan reconocer el modelo por DMI.
+- Perfiles, límite de carga y luces los da [msi-ec](ctl-plataforma-msi-ec.md).
 - Retroiluminación por el bloque viejo de la BIOS: no se maneja.

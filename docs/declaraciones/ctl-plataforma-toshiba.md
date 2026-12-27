@@ -12,7 +12,7 @@ zonas_protegidas: []
 # ctl-plataforma-toshiba
 
 ## Qué hace y qué promete
-Toshiba y dynabook por `TOS*`: teclas, giro y límite de carga al 80 %. Fuentes en [I-116](../investigacion/externa/I-116.md).
+Toshiba y dynabook por `TOS*`: teclas, giro, límite de carga al 80 %, luces de adorno y panel táctil. Fuentes en [I-116](../investigacion/externa/I-116.md).
 
 ## Se toca libremente
 Textos.
@@ -21,11 +21,11 @@ Textos.
 Los identificadores, números de función y bits: son del firmware del fabricante y están cotejados en I-116.
 
 ## Dónde tener más cuidado
-Un método de seis registros; el primero de la respuesta es el resultado.
+Un método de seis registros; el primero de la respuesta es el resultado. La interfaz SCI se abre y se cierra en cada uso.
 
 ## Pruebas
 Ninguna: sin compilar ni probar en hardware (2026-12-26).
 
 ## Lo que falta
-- Luz del teclado, interfaz SCI, método de enfriamiento, radios y carga por USB: no se ofrecen.
+- Luz del teclado, método de enfriamiento, radios y carga por USB: no se ofrecen.
 - El bloque WMI de Toshiba y su Bluetooth: no se manejan.

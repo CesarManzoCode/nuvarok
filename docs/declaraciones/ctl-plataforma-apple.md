@@ -27,4 +27,5 @@ En un ventilador solo se sube el mínimo, nunca bajo el de fábrica; se repone a
 Ninguna: sin compilar ni probar en hardware (2026-12-26).
 
 ## Lo que falta
-- Mac con chip T2 (SMC en memoria) y conmutador de gráfica (gmux): no se manejan.
+- Mac con chip T2 (SMC en memoria): no se manejan.
+- El conmutador de gráfica lo lleva [apple-gmux](ctl-plataforma-apple-gmux.md).
