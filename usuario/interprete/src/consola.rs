@@ -89,6 +89,23 @@ impl Consola {
         if self.cortado.get() { Err(String::from(CORTADO)) } else { Ok(()) }
     }
 
+    /// La tecla que ya esté esperando, sin esperar ninguna. ctrl+C llega como
+    /// cualquier otra: es para lo que se la pasa a quien está al otro lado.
+    pub fn tecla_ya(&self) -> Option<Tecla> {
+        if let Some(t) = self.pendientes.borrow_mut().pop_front() {
+            return Some(t);
+        }
+        let terminal = self.terminal.as_ref()?;
+        while let Ok(e) = terminal.leer(plazo_en(Duracion::desde_ns(0))) {
+            if let Entrada::Tecla(k) = e
+                && k.presionada
+            {
+                return Some(k);
+            }
+        }
+        None
+    }
+
     /// Si entre lo tecleado mientras se esperaba está Enter (hay que haber
     /// llamado antes a `seguir`).
     pub fn entrar_pulsado(&self) -> bool {

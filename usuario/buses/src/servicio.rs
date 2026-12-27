@@ -17,7 +17,7 @@ use nv::{Canal, Error, Puerto, Recurso, eprintln};
 
 use crate::familias::{ANCHO, Entorno, Hospedada, Responder, crear_todas};
 use crate::lineas::Lineas;
-use crate::protocolo::{armar, operacion, partir};
+use crate::protocolo::{armar, operacion, partir, sin_marca};
 
 /// Dice si una función PCI la maneja este mismo proceso.
 pub type Vecino = Arc<dyn Fn(&EntradaAparato) -> bool + Send + Sync>;
@@ -30,10 +30,18 @@ const PRIMERA_FAMILIA: u64 = ANCHO;
 /// Las clases de periférico que una conexión limitada puede tocar.
 type Limite = Option<Vec<Clase>>;
 
+struct Conexion {
+    clave: u64,
+    canal: Canal,
+    limite: Limite,
+    /// Con ella se le quita a quien la recibió (`REVOCAR`).
+    marca: Option<u32>,
+}
+
 struct Servicio {
     puerto: Puerto,
     energia: Option<Oyente>,
-    conexiones: Vec<(u64, Canal, Limite)>,
+    conexiones: Vec<Conexion>,
     siguiente: u64,
     familias: Vec<(&'static str, u64, Box<dyn Hospedada>)>,
 }
@@ -77,7 +85,7 @@ pub fn servir(
         return -(Error::EstadoIncorrecto as i64);
     }
     let mut s = Servicio { puerto, energia, conexiones: Vec::new(), siguiente: CONEXIONES, familias };
-    if let Err(e) = s.conectar(canal, None) {
+    if let Err(e) = s.conectar(canal, None, None) {
         eprintln!("buses: no se pudo observar su canal: {} ({:?})", e.nombre(), e);
     }
     s.bucle()
@@ -108,12 +116,12 @@ fn oyente(puerto: &Puerto) -> Option<Oyente> {
 }
 
 impl Servicio {
-    fn conectar(&mut self, canal: Canal, limite: Limite) -> Result<(), Error> {
+    fn conectar(&mut self, canal: Canal, limite: Limite, marca: Option<u32>) -> Result<(), Error> {
         let clave = self.siguiente;
         self.puerto.observar(&canal, clave, senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL)?;
         // Las conexiones no llegan a las claves de las familias.
         self.siguiente += 1;
-        self.conexiones.push((clave, canal, limite));
+        self.conexiones.push(Conexion { clave, canal, limite, marca });
         Ok(())
     }
 
@@ -179,9 +187,10 @@ impl Servicio {
     }
 
     fn atender_conexion(&mut self, clave: u64) {
-        let Some(i) = self.conexiones.iter().position(|(c, _, _)| *c == clave) else { return };
         loop {
-            let mut p = match self.conexiones[i].1.leer_peticion() {
+            // `REVOCAR` quita otras de la lista: su lugar se busca cada vez.
+            let Some(i) = self.conexiones.iter().position(|c| c.clave == clave) else { return };
+            let mut p = match self.conexiones[i].canal.leer_peticion() {
                 Ok(p) => p,
                 Err(Error::DebeEsperar) => return,
                 Err(Error::FormatoInvalido | Error::Interrumpido) => continue,
@@ -194,9 +203,14 @@ impl Servicio {
                     return;
                 }
             };
-            let limitada = self.conexiones[i].2.is_some();
+            let limitada = self.conexiones[i].limite.is_some();
+            let marca = self.conexiones[i].marca;
             let resultado = match partir(&p.datos) {
-                Some((operacion::ESTADO | operacion::ORDEN | operacion::CONECTAR_FAMILIA | operacion::ALMACEN, _)) if limitada => Err(Error::SinDerechos),
+                Some((operacion::ESTADO | operacion::ORDEN | operacion::CONECTAR_FAMILIA | operacion::ALMACEN | operacion::REVOCAR, _)) if limitada => {
+                    Err(Error::SinDerechos)
+                }
+                // Lo que se da por un rato no guarda nada ni quita lo de otros.
+                Some((operacion::ALMACEN | operacion::REVOCAR, _)) if marca.is_some() => Err(Error::SinDerechos),
                 // Las huellas, solo por la primera conexión (la de `sistema`, que
                 // se la da a `usuarios`): sus copias no la heredan.
                 Some((operacion::CONECTAR_HUELLA, _)) if clave != CONEXIONES => Err(Error::SinDerechos),
@@ -217,23 +231,24 @@ impl Servicio {
                 // La de `entorno::llamar` sirve a quien une conexiones ya repartidas
                 // (`inicio`).
                 Some((operacion::CONECTAR | entorno::llamar::CONECTAR, texto)) => match p.manijas.pop() {
-                    Some(m) if m.tipo == Some(TipoObjeto::Canal) => limitar(&self.conexiones[i].2, texto)
-                        .and_then(|l| self.conectar(Canal::desde_manija(m.manija), l))
+                    Some(m) if m.tipo == Some(TipoObjeto::Canal) => sin_marca(texto)
+                        .and_then(|(clases, pedida)| {
+                            let limite = limitar(&self.conexiones[i].limite, &clases)?;
+                            self.conectar(Canal::desde_manija(m.manija), limite, marca.or(pedida))
+                        })
                         .map(|()| Some(String::new())),
                     _ => Err(Error::TipoIncorrecto),
                 },
-                Some((que @ (operacion::CONECTAR_FAMILIA | operacion::ALMACEN), nombre)) => match p.manijas.pop() {
-                    Some(m) if m.tipo == Some(TipoObjeto::Canal) => {
-                        match self.familias.iter_mut().find(|(n, _, _)| *n == nombre) {
-                            Some((_, _, f)) => {
-                                let c = Canal::desde_manija(m.manija);
-                                if que == operacion::ALMACEN { f.almacen(c) } else { f.conectar(c) }
-                                Ok(Some(String::new()))
-                            }
-                            None => Err(Error::NoEncontrado),
-                        }
-                    }
+                Some((que @ (operacion::CONECTAR_FAMILIA | operacion::ALMACEN), texto)) => match p.manijas.pop() {
+                    Some(m) if m.tipo == Some(TipoObjeto::Canal) => self.a_familia(que, texto, marca, Canal::desde_manija(m.manija)),
                     _ => Err(Error::TipoIncorrecto),
+                },
+                Some((operacion::REVOCAR, texto)) => match texto.trim().parse() {
+                    Ok(n) => {
+                        self.revocar(n);
+                        Ok(Some(String::new()))
+                    }
+                    Err(_) => Err(Error::ArgumentoInvalido),
                 },
                 Some((n @ (operacion::PERIFERICOS | operacion::ABRIR | operacion::SUSCRIBIR | operacion::CANCELAR), texto)) => {
                     let canal = match p.manijas.pop() {
@@ -250,14 +265,48 @@ impl Servicio {
                 Ok(None) => continue,
                 Err(e) => armar(-(e as i64) as i32, ""),
             };
-            // Si ya cerró, la próxima lectura lo dice.
-            let _ = self.conexiones[i].1.responder(p.id, &respuesta);
+            // Si ya cerró, la próxima lectura lo dice. Puede haberse quitado a sí misma.
+            if let Some(c) = self.conexiones.iter().find(|c| c.clave == clave) {
+                let _ = c.canal.responder(p.id, &respuesta);
+            }
+        }
+    }
+
+    /// `CONECTAR_FAMILIA` o `ALMACEN`: el canal va a la familia que nombra el texto.
+    fn a_familia(&mut self, que: u32, texto: &str, marca: Option<u32>, canal: Canal) -> Result<Option<String>, Error> {
+        let (resto, pedida) = sin_marca(texto)?;
+        let mut palabras = resto.split_whitespace();
+        let nombre = palabras.next().unwrap_or_default();
+        let limitada = palabras.any(|p| p == "limitada");
+        let marca = marca.or(pedida);
+        let (_, _, f) = self.familias.iter_mut().find(|(n, _, _)| *n == nombre).ok_or(Error::NoEncontrado)?;
+        if que == operacion::ALMACEN {
+            f.almacen(canal);
+        } else if !limitada && marca.is_none() {
+            f.conectar(canal);
+        } else if !f.conectar_con(canal, limitada, marca) {
+            return Err(Error::NoSoportado);
+        }
+        Ok(Some(String::new()))
+    }
+
+    fn revocar(&mut self, marca: u32) {
+        let puerto = &self.puerto;
+        self.conexiones.retain(|c| {
+            let va = c.marca == Some(marca);
+            if va {
+                let _ = puerto.cancelar_espera(c.clave);
+            }
+            !va
+        });
+        for (_, _, f) in &mut self.familias {
+            f.revocar(marca);
         }
     }
 
     /// Le pasa una orden a su familia, que contesta cuando la termine.
     fn orden(&mut self, conexion: usize, id: u32, linea: &str) -> Result<(), Error> {
-        let canal = Canal::desde_manija(self.conexiones[conexion].1.duplicar_igual()?);
+        let canal = Canal::desde_manija(self.conexiones[conexion].canal.duplicar_igual()?);
         let responder = Responder { canal, id };
         let linea = linea.trim();
         let (nombre, resto) = linea.split_once(char::is_whitespace).unwrap_or((linea, ""));
@@ -273,8 +322,8 @@ impl Servicio {
 
     /// Una operación que atiende la familia que la reconozca.
     fn de_familia(&mut self, conexion: usize, id: u32, operacion: u32, texto: &str, canal: Option<Canal>) -> Result<(), Error> {
-        let copia = Canal::desde_manija(self.conexiones[conexion].1.duplicar_igual()?);
-        let limite = self.conexiones[conexion].2.clone();
+        let copia = Canal::desde_manija(self.conexiones[conexion].canal.duplicar_igual()?);
+        let limite = self.conexiones[conexion].limite.clone();
         let mut queda = (canal, Responder { canal: copia, id });
         for (_, _, f) in &mut self.familias {
             match f.pedido(operacion, texto, queda.0, limite.as_deref(), queda.1) {

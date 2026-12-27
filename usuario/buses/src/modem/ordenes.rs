@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 
 use modem::esim::{Cambio, Euicc};
-use modem::mando::pin;
+use modem::mando::{cambia_pin_o_esim, pin};
 use modem::{Apn, Autenticacion, Clase, ErrorModem, Preferencia, Protocolo, R, Tecnologia, TipoIp};
 
 use super::aparato::Aparato;
@@ -172,6 +172,15 @@ pub(crate) fn preferir_bandas(p: &mut dyn Protocolo, v: &[&str]) -> R<()> {
         }
     }
     p.preferir(&pref)
+}
+
+/// Si la línea cambia el PIN o la eSIM (lo que una conexión limitada no puede).
+pub(crate) fn pide_derecho(aparatos: &[Aparato], linea: &str) -> bool {
+    let mut v: Vec<&str> = linea.split_whitespace().collect();
+    if v.first().is_some_and(|n| aparatos.iter().any(|a| a.nombre == *n)) {
+        v.remove(0);
+    }
+    cambia_pin_o_esim(&v)
 }
 
 pub(crate) fn ejecutar(aparatos: &mut [Aparato], nucleo: &Rc<RefCell<Nucleo>>, linea: &str) -> String {
