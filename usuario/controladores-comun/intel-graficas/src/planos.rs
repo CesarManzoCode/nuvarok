@@ -1,9 +1,9 @@
-//! Los planos universales de una tubería, el puntero, la tabla de gama y el
-//! escalador de la tubería. Un cambio de plano entra en el blanqueo en que se
+//! Los planos universales de una tubería, el puntero y el escalador de la
+//! tubería. Un cambio de plano entra en el blanqueo en que se
 //! escribe su dirección, que por eso va al final.
 
 use controlador::fallo::Fallo;
-use controlador::familias::video::{EnPantalla, Formato, Gama, MezclaPlano};
+use controlador::familias::video::{EnPantalla, Formato, MezclaPlano};
 
 use crate::chip::Chip;
 use crate::mmio::Mmio;
@@ -24,10 +24,12 @@ const COLOR_CTL: u32 = 0x701cc;
 const CTL_ENCENDIDO: u32 = 1 << 31;
 const CTL_GAMA_TUBERIA: u32 = 1 << 30;
 const CTL_SIN_GAMA_PLANO: u32 = 1 << 13;
+const CTL_CSC_TUBERIA: u32 = 1 << 23;
 const CTL_ORDEN_RGBX: u32 = 1 << 20;
 const CTL_GIRO_180: u32 = 2;
 const COLOR_GAMA_TUBERIA: u32 = 1 << 30;
 const COLOR_SIN_GAMA_PLANO: u32 = 1 << 13;
+const COLOR_CSC_TUBERIA: u32 = 1 << 23;
 /// La dirección de una superficie lineal, en unidades de 64 bytes por línea.
 const UNIDAD_PASO: u32 = 64;
 
@@ -36,11 +38,6 @@ const CUR_BASE: u32 = 0x70084;
 const CUR_POS: u32 = 0x70088;
 const CUR_GAMA_TUBERIA: u32 = 1 << 26;
 
-const GAMMA_MODE: u32 = 0x4a480;
-const PALETA: u32 = 0x4a000;
-const FONDO: u32 = 0x70034;
-const FONDO_GAMA: u32 = 1 << 31;
-const GAMMA_DESPUES_DE_CSC: u32 = 1 << 30;
 
 // El escalador de la tubería (panel fijo mostrando un modo menor).
 const PS_VENTANA_POS: u32 = 0x68170;
@@ -101,10 +98,10 @@ pub fn escribir(m: &Mmio, chip: &Chip, tuberia: u8, plano: u8, p: &Plano) -> Res
     let mut ctl = CTL_ENCENDIDO | formato_de(p.formato)? | if p.girado { CTL_GIRO_180 } else { 0 };
     let b = base(tuberia, plano);
     if chip.pantalla >= 10 {
-        let gama = if chip.pantalla == 10 { COLOR_GAMA_TUBERIA } else { 0 };
+        let gama = if chip.pantalla == 10 { COLOR_GAMA_TUBERIA | COLOR_CSC_TUBERIA } else { 0 };
         m.escribir(COLOR_CTL + b, gama | COLOR_SIN_GAMA_PLANO | alfa << 4);
     } else {
-        ctl |= CTL_GAMA_TUBERIA | CTL_SIN_GAMA_PLANO | alfa << 4;
+        ctl |= CTL_GAMA_TUBERIA | CTL_CSC_TUBERIA | CTL_SIN_GAMA_PLANO | alfa << 4;
     }
     // La opacidad de todo el plano solo cabe en el byte de `KEYMAX`.
     let opacidad = if p.alfa == 255 { 0 } else { u32::from(p.alfa) << 24 };
@@ -177,36 +174,6 @@ pub fn mover_cursor(m: &Mmio, tuberia: u8, x: i32, y: i32) {
     m.escribir(CUR_POS + tub(tuberia), campo(y, 1 << 15, 0x7fff) << 16 | campo(x, 1 << 15, 0x7fff));
     let b = m.leer(CUR_BASE + tub(tuberia));
     m.escribir(CUR_BASE + tub(tuberia), b);
-}
-
-/// Tabla de gama de 8 bits de la tubería. `None`: identidad (se apaga).
-pub fn gama(m: &Mmio, chip: &Chip, tuberia: u8, gama: Option<&Gama>) -> Result<(), Fallo> {
-    let modo = GAMMA_MODE + u32::from(tuberia) * 0x800;
-    let fondo = FONDO + tub(tuberia);
-    let Some(g) = gama else {
-        if chip.pantalla >= 11 {
-            m.cambiar(modo, GAMMA_DESPUES_DE_CSC, 0);
-        } else {
-            m.cambiar(fondo, FONDO_GAMA, 0);
-        }
-        return Ok(());
-    };
-    let n = g.rojo.len();
-    if n < 2 || g.verde.len() != n || g.azul.len() != n {
-        return Err(Fallo::no_soportado("una gama con menos de 2 entradas o de distinto largo por color"));
-    }
-    for i in 0..256usize {
-        let pos = i * (n - 1) / 255;
-        let octeto = |v: &[u16]| v.get(pos).map_or(0, |&x| u32::from(x >> 8));
-        m.escribir(PALETA + u32::from(tuberia) * 0x800 + i as u32 * 4, octeto(&g.rojo) << 16 | octeto(&g.verde) << 8 | octeto(&g.azul));
-    }
-    if chip.pantalla >= 11 {
-        m.escribir(modo, GAMMA_DESPUES_DE_CSC);
-    } else {
-        m.escribir(modo, 0);
-        m.cambiar(fondo, 0, FONDO_GAMA);
-    }
-    Ok(())
 }
 
 /// Escala la imagen de la tubería a la ventana dada; `None`, sin escalar.

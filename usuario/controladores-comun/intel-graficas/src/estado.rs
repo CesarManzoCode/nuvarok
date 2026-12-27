@@ -1,12 +1,10 @@
 //! Lo que hay encendido, como datos: el plan de un cambio es otra lista igual,
 //! y llevar el hardware de una lista a la otra es lo que hace `salidas`.
 
-use alloc::vec::Vec;
-
-use controlador::familias::video::{Gama, Modo, TipoSenal};
+use controlador::familias::video::{Colorimetria, Gama, MetadatosHdr, Modo, TipoSenal};
 use pantalla::enlace::Enlace;
 
-use crate::marcas::Trozo;
+use crate::marcas::{PLANOS, Trozo};
 use crate::planos::Plano;
 
 #[derive(Clone, Copy, Debug)]
@@ -37,13 +35,24 @@ pub struct Pantalla {
     /// Lo que entra en la tubería; menor que el modo, se escala (panel fijo).
     pub origen: (u32, u32),
     pub primario: Option<PlanoPuesto>,
-    pub superpuesto: Option<PlanoPuesto>,
+    /// Planos encima del principal, de abajo arriba.
+    pub superpuestos: [Option<PlanoPuesto>; PLANOS - 1],
     pub puntero: Option<Puntero>,
     pub puntero_en: (i32, i32),
     pub gama: Option<Gama>,
+    pub matriz: Option<[i64; 9]>,
+    /// Bits por color en el cable: 8 o 10.
+    pub bits: u8,
+    pub colorimetria: Colorimetria,
+    pub hdr: Option<MetadatosHdr>,
+    /// Frecuencia variable: el blanqueo vertical se estira hasta que llega otra
+    /// imagen. Entre estas líneas totales; `None`, fija.
+    pub variable: Option<(u32, u32)>,
     /// Su parte del búfer de datos de la pantalla.
     pub parte: Trozo,
     pub enlace: Option<Enlace>,
+    /// El autorrefresco puesto en el monitor.
+    pub autorrefresco: Option<crate::psr::Tipo>,
     /// Apagada en negro: el puerto no sabe volver a arrancar si se apaga.
     pub en_negro: bool,
 }
@@ -56,10 +65,23 @@ impl Pantalla {
             && self.trans == otra.trans
             && self.senal == otra.senal
             && mismos_tiempos(&self.modo, &otra.modo)
+            && self.bits == otra.bits
     }
 
-    pub fn planos(&self) -> Vec<(u8, Option<PlanoPuesto>)> {
-        alloc::vec![(0, self.primario), (1, self.superpuesto)]
+    /// Si cambia algo de lo que se le dice al monitor de cómo leer la imagen.
+    pub fn mismo_color(&self, otra: &Pantalla) -> bool {
+        self.colorimetria == otra.colorimetria && self.hdr == otra.hdr
+    }
+
+    /// Cada plano con su número, el principal primero.
+    pub fn planos(&self) -> impl Iterator<Item = (u8, Option<PlanoPuesto>)> {
+        core::iter::once(self.primario).chain(self.superpuestos).zip(0..).map(|(p, n)| (n, p))
+    }
+
+    /// Quita de todos los planos lo que no cumpla `queda`.
+    pub fn filtrar_planos(&mut self, queda: impl Fn(&PlanoPuesto) -> bool) {
+        self.primario = self.primario.filter(|x| queda(x));
+        self.superpuestos = self.superpuestos.map(|p| p.filter(|x| queda(x)));
     }
 }
 

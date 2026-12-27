@@ -55,6 +55,21 @@ impl Chip {
         }
     }
 
+    /// Planos universales de una tubería, el principal incluido (sin el del
+    /// puntero).
+    pub fn planos(&self, tuberia: u8) -> usize {
+        match self.familia {
+            Familia::Skylake | Familia::KabyLake | Familia::CoffeeLake | Familia::CometLake => 2,
+            Familia::Broxton => {
+                if tuberia >= 2 { 2 } else { 3 }
+            }
+            Familia::GeminiLake => 4,
+            Familia::RocketLake | Familia::AlderLakeS | Familia::RaptorLakeS => 5,
+            _ if self.pantalla >= 13 => 5,
+            _ => 7,
+        }
+    }
+
     /// Píxeles por ciclo del reloj de pantalla (CDCLK).
     pub fn pixeles_por_ciclo(&self) -> u32 {
         if self.pantalla >= 10 { 2 } else { 1 }

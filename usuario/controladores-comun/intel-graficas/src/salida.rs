@@ -28,7 +28,9 @@ const FUNC_SCRAMBLER_REINICIO: u32 = 1 << 6;
 const FUNC_SCRAMBLING: u32 = 1 << 0;
 const CLK_SEL: u32 = 0x46140;
 const MSA: u32 = 0x410;
-const MSA_SINCRONO_8BPC: u32 = 1 | 1 << 5;
+const MSA_SINCRONO: u32 = 1;
+/// La colorimetría va en el paquete VSC.
+const MSA_COLOR_POR_VSC: u32 = 1 << 14;
 const DATOS_M: u32 = 0x30;
 const DATOS_N: u32 = 0x34;
 const ENLACE_M: u32 = 0x40;
@@ -112,7 +114,10 @@ pub struct PedidoFuncion {
     pub h_positivo: bool,
     pub v_positivo: bool,
     pub carriles: u8,
+    /// El reloj del puerto en TMDS; el de píxel en DisplayPort.
     pub reloj_khz: u32,
+    /// Bits por color: 8 o 10.
+    pub bits: u8,
     /// Tubería, cuando el transcodificador es el de eDP.
     pub tuberia_edp: Option<u8>,
 }
@@ -126,6 +131,7 @@ pub fn encender_funcion(m: &Mmio, chip: &Chip, trans: u32, p: &PedidoFuncion) {
         Senalizacion::DisplayPortMst => 3,
     };
     let mut v = FUNC_ENCENDIDA | puerto | modo << 24 | u32::from(p.carriles.saturating_sub(1)) << 1;
+    v |= u32::from(p.bits == 10) << 20;
     v |= if p.h_positivo { FUNC_H_POSITIVO } else { 0 } | if p.v_positivo { FUNC_V_POSITIVO } else { 0 };
     if let Some(t) = p.tuberia_edp {
         v |= match t {
@@ -147,14 +153,14 @@ pub fn apagar_funcion(m: &Mmio, trans: u32) {
     m.cambiar(trans + FUNC, FUNC_ENCENDIDA | 0xf << 27 | 7 << 24, 0);
 }
 
-/// Los dos M/N de un flujo DisplayPort de 24 bits por píxel.
-pub fn escribir_mn(m: &Mmio, trans: u32, enlace: &Enlace, pixel_khz: u32) -> Result<(), Fallo> {
+/// Los dos M/N y los atributos de un flujo DisplayPort de `bits` por color.
+pub fn escribir_mn(m: &Mmio, trans: u32, enlace: &Enlace, pixel_khz: u32, bits: u8, por_vsc: bool) -> Result<(), Fallo> {
     let capacidad = u64::from(enlace.velocidad.simbolo_khz) * u64::from(enlace.carriles) * 8;
     if capacidad == 0 {
         return Err(Fallo::protocolo("un enlace sin velocidad"));
     }
     const N_DATOS: u64 = 0x80_0000;
-    let datos_m = (N_DATOS * u64::from(pixel_khz) * 24) / capacidad;
+    let datos_m = (N_DATOS * u64::from(pixel_khz) * u64::from(bits) * 3) / capacidad;
     if datos_m >= N_DATOS {
         return Err(Fallo::no_soportado(&format!("{} kHz en un enlace de {} carriles a {} kHz", pixel_khz, enlace.carriles, enlace.velocidad.simbolo_khz)));
     }
@@ -164,7 +170,8 @@ pub fn escribir_mn(m: &Mmio, trans: u32, enlace: &Enlace, pixel_khz: u32) -> Res
     m.escribir(trans + DATOS_N, N_DATOS as u32);
     m.escribir(trans + ENLACE_M, m_enlace);
     m.escribir(trans + ENLACE_N, n_enlace);
-    m.escribir(trans + MSA, MSA_SINCRONO_8BPC);
+    let profundidad = if bits == 10 { 2 } else { 1 };
+    m.escribir(trans + MSA, MSA_SINCRONO | profundidad << 5 | if por_vsc { MSA_COLOR_POR_VSC } else { 0 });
     Ok(())
 }
 

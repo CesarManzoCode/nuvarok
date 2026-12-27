@@ -9,8 +9,10 @@ extern crate alloc;
 
 pub mod audio;
 pub mod chip;
+pub mod color;
 pub mod conectores;
 pub mod controlador_video;
+pub mod demanda;
 pub mod dmc;
 pub mod energia;
 pub mod enchufe;
@@ -22,14 +24,17 @@ pub mod memoria;
 pub mod mmio;
 pub mod motor;
 pub mod panel;
+pub mod paquetes;
 pub mod planos;
 pub mod plataforma;
+pub mod psr;
 pub mod ppgtt;
 pub mod pozos;
 pub mod salida;
 pub mod salidas;
 pub mod tiempos;
 mod trabajos;
+pub mod vrr;
 
 pub use chip::{Chip, Familia};
 pub use controlador_video::iniciar;

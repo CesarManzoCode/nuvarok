@@ -6,32 +6,27 @@ use alloc::format;
 
 use controlador::fallo::Fallo;
 use controlador::familias::video::{EnPantalla, TipoSenal};
-use pantalla::{edid, enlace, infoframe};
+use pantalla::{edid, enlace};
 
 use crate::chip::Chip;
 use crate::enchufe::Enchufe;
-use crate::estado::Pantalla;
-use crate::marcas::{self, Pedido, Trozo};
+use crate::estado::{Pantalla, PlanoPuesto};
+use crate::marcas::{self, Latencias, PLANOS, Pedido, Reparto, Salto, Superficie};
 use crate::mmio::Mmio;
 use crate::plataforma::{Plataforma, sin_reloj};
 use crate::salida::{self, Enlazador, PedidoFuncion, Senalizacion};
-use crate::{audio, panel, planos, pozos, tiempos};
-
-/// 24 bits por píxel en dieciseisavos.
-const BPP_16: u32 = 24 * 16;
-
-// Los paquetes que van con la imagen HDMI.
-const DIP_CTL: u32 = 0x200;
-const DIP_AVI: u32 = 0x220;
-const DIP_CON_AVI: u32 = 1 << 12;
+use crate::{audio, color, demanda, panel, paquetes, planos, pozos, psr, tiempos, vrr};
 
 pub struct Hw {
     pub mmio: Mmio,
     pub chip: Chip,
     pub plataforma: Box<dyn Plataforma>,
-    /// Latencia de memoria del nivel 0, en us.
-    pub latencia: u32,
-    sagv_quitado: bool,
+    latencias: Option<Latencias>,
+    salto: Salto,
+    /// Las tuberías que quedan encendidas con el cambio en curso (un bit cada una).
+    activas: u8,
+    /// Qué tuberías dejan que la memoria cambie de frecuencia.
+    salto_ok: u8,
 }
 
 /// El número del transcodificador (A = 0); `None` es el de eDP.
@@ -39,47 +34,109 @@ pub fn numero(trans: u32) -> Option<u8> {
     (trans != tiempos::TRANS_EDP).then(|| ((trans - tiempos::TRANS_A) >> 12) as u8)
 }
 
+/// Bits por píxel en dieciseisavos, tres colores de `bits`.
+pub fn bpp_16(p: &Pantalla) -> u32 {
+    u32::from(p.bits) * 3 * 16
+}
+
+/// El reloj del puerto TMDS: el de píxel, más si va con más de 8 bits.
+pub fn reloj_tmds_khz(p: &Pantalla) -> u32 {
+    (u64::from(p.modo.reloj_khz) * u64::from(p.bits) / 8) as u32
+}
+
 impl Hw {
     pub fn nuevo(mmio: Mmio, chip: Chip, plataforma: Box<dyn Plataforma>) -> Hw {
-        Hw { mmio, chip, plataforma, latencia: 0, sagv_quitado: false }
+        let salto = Salto::nuevo(&mmio, &chip);
+        Hw { mmio, chip, plataforma, latencias: None, salto, activas: 0, salto_ok: 0 }
     }
 
-    fn latencia_us(&mut self) -> Result<u32, Fallo> {
-        if self.latencia == 0 {
-            self.latencia = marcas::latencia(&self.mmio, &self.chip)?;
+    fn latencias(&mut self) -> Result<Latencias, Fallo> {
+        match self.latencias {
+            Some(l) => Ok(l),
+            None => {
+                let l = marcas::latencias(&self.mmio, &self.chip)?;
+                self.latencias = Some(l);
+                Ok(l)
+            }
         }
-        Ok(self.latencia)
     }
 
-    /// Las marcas que piden los planos de `p`.
-    fn pedido(&mut self, p: &Pantalla) -> Result<Pedido, Fallo> {
-        let l = self.latencia_us()?;
+    /// Cómo queda el búfer de pantalla de `p` entre sus planos.
+    fn reparto(&mut self, p: &Pantalla) -> Result<Reparto, Fallo> {
+        let l = self.latencias()?;
         let chip = self.chip;
-        let de = |ancho: u32, cpp: u32| marcas::calcular(&chip, l, ancho, cpp, p.modo.h_total, p.modo.reloj_khz);
-        let plano = |x: Option<crate::estado::PlanoPuesto>| x.map(|x| de(x.plano.ancho, x.plano.formato.bytes())).transpose();
-        Ok(Pedido { primario: plano(p.primario)?, superpuesto: plano(p.superpuesto)?, cursor: p.puntero.map(|c| de(c.lado, 4)).transpose()? })
+        let de = |ancho: u32, alto: u32, cpp: u32| marcas::calcular(&chip, &l, Superficie { ancho, alto, cpp }, p.modo.h_total, p.modo.reloj_khz);
+        let plano = |x: Option<PlanoPuesto>| x.map(|x| de(x.plano.ancho, x.plano.alto, x.plano.formato.bytes())).transpose();
+        let mut pedido = Pedido::default();
+        let disponibles = chip.planos(p.tuberia);
+        for (n, puesto) in p.planos() {
+            if puesto.is_some() && usize::from(n) >= disponibles {
+                return Err(Fallo::no_soportado(&format!("el plano superpuesto {} (la tubería {} tiene {disponibles} planos)", n - 1, p.tuberia)));
+            }
+            if let Some(hueco) = pedido.planos.get_mut(usize::from(n)) {
+                *hueco = plano(puesto)?;
+            }
+        }
+        pedido.cursor = p.puntero.map(|c| de(c.lado, c.lado, 4)).transpose()?;
+        let sola = self.activas.count_ones() <= 1;
+        marcas::repartir(&chip, p.parte, &pedido, sola)
     }
 
-    /// Que los planos de `p` entran en su parte del búfer de pantalla, sin tocar nada.
-    pub fn caben(&mut self, p: &Pantalla) -> Result<(), Fallo> {
-        let pedido = self.pedido(p)?;
-        marcas::repartir(p.parte, &pedido).map(|_| ())
+    /// Antes de cambiar qué pantallas hay: la memoria queda quieta y el búfer
+    /// de pantalla sin unir. `activas`: las tuberías que quedarán encendidas.
+    pub fn preparar(&mut self, activas: u8) -> Result<(), Fallo> {
+        if activas != self.activas {
+            self.salto.permitir(&self.mmio, &self.chip, false)?;
+            self.salto_ok = 0;
+        }
+        self.activas = activas;
+        Ok(())
     }
 
-    /// Pone los planos, el puntero, la gama y el escalador de `p`. Entran juntos
+    /// Después de un cambio: lo que se le pide al controlador de energía y, si
+    /// todas las tuberías lo aguantan, que la memoria vuelva a ahorrar.
+    pub fn acabar(&mut self, pantallas: &[Pantalla]) -> Result<(), Fallo> {
+        let cdclk_mhz = pozos::reloj_pantalla_khz(&self.mmio, &self.chip).map_or(0, |k| k / 1000);
+        let ddi_mhz = pantallas.iter().map(|p| p.enlace.map_or_else(|| reloj_tmds_khz(p), |l| l.velocidad.simbolo_khz) / 1000).max().unwrap_or(0);
+        let porciones_dbuf = if pantallas.len() > 1 { 2 } else { 1 };
+        let uso = demanda::Uso { tuberias: pantallas.len() as u32, porciones_dbuf, puertos: pantallas.len() as u32, ddi_mhz, cdclk_mhz };
+        demanda::pedir(&self.mmio, &self.chip, &uso)?;
+        let permitir = !pantallas.is_empty() && pantallas.iter().all(|p| self.salto_ok & 1 << p.tuberia != 0);
+        self.salto.permitir(&self.mmio, &self.chip, permitir)
+    }
+
+    /// Al despertar no queda nada de la memoria ni del búfer.
+    pub fn olvidar(&mut self) {
+        self.salto.olvidar();
+        self.latencias = None;
+        self.salto_ok = 0;
+        self.activas = 0;
+    }
+
+    /// Que los planos de `p` entran en su parte del búfer de pantalla, sin tocar
+    /// nada; `activas`, las tuberías del plan.
+    pub fn caben(&mut self, p: &Pantalla, activas: u8) -> Result<(), Fallo> {
+        let antes = self.activas;
+        self.activas = activas;
+        let r = self.reparto(p).map(|_| ());
+        self.activas = antes;
+        r
+    }
+
+    /// Pone los planos, el puntero, el color y el escalador de `p`. Entran juntos
     /// en el próximo blanqueo.
     pub fn planos(&mut self, p: &Pantalla) -> Result<(), Fallo> {
-        let pedido = self.pedido(p)?;
-        if !self.sagv_quitado {
-            marcas::quitar_sagv(&self.mmio, &self.chip)?;
-            self.sagv_quitado = true;
-        }
-        let (m, t) = (&self.mmio, p.tuberia);
-        for porcion in porciones(&self.chip, p.parte) {
-            marcas::encender_porcion(m, porcion)?;
-        }
-        marcas::programar(m, t, p.parte, &pedido)?;
-        planos::gama(m, &self.chip, t, p.gama.as_ref())?;
+        self.activas |= 1 << p.tuberia;
+        let reparto = self.reparto(p)?;
+        self.salto_ok = self.salto_ok & !(1 << p.tuberia) | u8::from(reparto.salto) << p.tuberia;
+        let (m, chip, t) = (&self.mmio, &self.chip, p.tuberia);
+        marcas::encender_porciones(m, chip, p.parte)?;
+        marcas::bus(m, chip, self.activas);
+        marcas::tiempo_de_linea(m, t, p.modo.h_total, p.modo.reloj_khz);
+        let con_salto = reparto.salto && self.activas & !self.salto_ok == 0;
+        marcas::programar(m, chip, t, p.parte, &reparto, con_salto, chip.planos(t));
+        color::programar(m, chip, t, p.matriz.as_ref(), p.gama.as_ref());
+        color::profundidad(m, chip, t, p.bits, p.hdr.is_some());
         let escala = p.origen != (p.modo.ancho, p.modo.alto);
         planos::escalar(m, t, escala.then_some(EnPantalla { x: 0, y: 0, ancho: p.modo.ancho, alto: p.modo.alto }));
         match p.puntero {
@@ -90,25 +147,58 @@ impl Hw {
             None => planos::quitar_cursor(m, t),
         }
         for (n, puesto) in p.planos() {
+            if usize::from(n) >= chip.planos(t).min(PLANOS) {
+                break;
+            }
             match puesto {
-                Some(x) if !p.en_negro => planos::escribir(m, &self.chip, t, n, &x.plano)?,
+                Some(x) if !p.en_negro => planos::escribir(m, chip, t, n, &x.plano)?,
                 _ => planos::apagar(m, t, n),
             }
         }
+        self.hay_imagen(p);
         Ok(())
+    }
+
+    /// Algo cambió en lo que se ve: el panel vuelve a recibirlo y, con
+    /// frecuencia variable, el cuadro en curso termina.
+    pub fn hay_imagen(&self, p: &Pantalla) {
+        if p.autorrefresco.is_some() {
+            psr::despertar(&self.mmio, p.tuberia);
+        }
+        if p.variable.is_some() {
+            vrr::empujar(&self.mmio, &self.chip, p.trans);
+        }
     }
 
     fn quitar_planos(&self, p: &Pantalla) {
         planos::quitar_cursor(&self.mmio, p.tuberia);
-        planos::apagar(&self.mmio, p.tuberia, 0);
-        planos::apagar(&self.mmio, p.tuberia, 1);
+        for n in 0..self.chip.planos(p.tuberia) as u8 {
+            planos::apagar(&self.mmio, p.tuberia, n);
+        }
         // Con la tubería parada no hay blanqueo que esperar.
         let _ = tiempos::esperar_cuadro(&self.mmio, p.tuberia);
+    }
+
+    /// Apaga el autorrefresco y la frecuencia variable, que van antes que la
+    /// tubería.
+    pub fn quietar(&self, p: &Pantalla, e: &Enchufe) -> Result<(), Fallo> {
+        let m = &self.mmio;
+        if let Some(tipo) = p.autorrefresco {
+            match e.con_aux(m, |a| psr::apagar(m, p.trans, tipo, Some(a))) {
+                Some(r) => r?,
+                None => psr::apagar(m, p.trans, tipo, None)?,
+            }
+        }
+        if p.variable.is_some() {
+            vrr::apagar(m, &self.chip, p.trans, &p.modo)?;
+        }
+        Ok(())
     }
 
     /// Deja la pantalla sin imagen. Un puerto que no se sabe volver a arrancar
     /// queda en negro con su señal puesta.
     pub fn apagar(&mut self, p: &Pantalla, e: &Enchufe) -> Result<(), Fallo> {
+        self.quietar(p, e)?;
         self.quitar_planos(p);
         if let Some(n) = numero(p.trans) {
             audio::apagar(&self.mmio, n);
@@ -126,6 +216,7 @@ impl Hw {
         }
         let m = &self.mmio;
         tiempos::apagar(m, p.trans)?;
+        paquetes::quitar(m, p.trans);
         salida::apagar_funcion(m, p.trans);
         if let Some(n) = numero(p.trans) {
             salida::elegir_reloj(m, &self.chip, n, None);
@@ -146,6 +237,7 @@ impl Hw {
             return Err(sin_reloj(p.puerto));
         }
         p.en_negro = false;
+        p.autorrefresco = None;
         match p.senal {
             TipoSenal::Hdmi | TipoSenal::Dvi => self.encender_tmds(p, e),
             TipoSenal::DisplayPort | TipoSenal::Panel => self.encender_dp(p, e),
@@ -153,21 +245,22 @@ impl Hw {
         }
     }
 
-    fn funcion(&self, p: &Pantalla, senal: Senalizacion, carriles: u8) {
+    fn funcion(&self, p: &Pantalla, senal: Senalizacion, carriles: u8, reloj_khz: u32) {
         let pedido = PedidoFuncion {
             puerto: p.puerto,
             senal,
             h_positivo: p.modo.h_positivo,
             v_positivo: p.modo.v_positivo,
             carriles,
-            reloj_khz: p.modo.reloj_khz,
+            reloj_khz,
+            bits: p.bits,
             tuberia_edp: numero(p.trans).is_none().then_some(p.tuberia),
         };
         salida::encender_funcion(&self.mmio, &self.chip, p.trans, &pedido);
     }
 
     fn encender_tmds(&mut self, p: &mut Pantalla, e: &Enchufe) -> Result<(), Fallo> {
-        let khz = p.modo.reloj_khz;
+        let khz = reloj_tmds_khz(p);
         if p.senal == TipoSenal::Hdmi && khz > 340_000 {
             e.con_ddc(&self.mmio, |d| pantalla::ddc::aleatorizar(d, true, true)).ok_or_else(|| Fallo::no_soportado("HDMI sobre 340 MHz sin I²C con el monitor"))??;
         }
@@ -180,29 +273,12 @@ impl Hw {
         self.planos(p)?;
         self.plataforma.niveles_tmds(&self.mmio, p.puerto, khz)?;
         let senal = if p.senal == TipoSenal::Hdmi { Senalizacion::Hdmi } else { Senalizacion::Dvi };
-        self.funcion(p, senal, 4);
+        self.funcion(p, senal, 4, khz);
+        paquetes::poner(&self.mmio, &self.chip, p);
         tiempos::encender(&self.mmio, p.trans)?;
         let girado = salida::puerto_girado(&self.mmio, p.puerto);
         self.plataforma.alimentar_carriles(&self.mmio, p.puerto, 4, girado);
-        salida::encender_buffer(&self.mmio, &self.chip, p.puerto, 0, 4)?;
-        if p.senal == TipoSenal::Hdmi {
-            self.avi(p);
-        }
-        Ok(())
-    }
-
-    /// El paquete AVI: sin él, un monitor HDMI no sabe qué le llega.
-    fn avi(&self, p: &Pantalla) {
-        let paquete = infoframe::avi(&p.modo, None);
-        // En el registro va un hueco (el ECC) entre la cabecera y la suma.
-        let mut datos = [0u8; 32];
-        datos[..3].copy_from_slice(&paquete[..3]);
-        datos[4..].copy_from_slice(&paquete[3..31]);
-        let (octetos, _) = datos.as_chunks::<4>();
-        for (i, c) in octetos.iter().enumerate() {
-            self.mmio.escribir(p.trans + DIP_AVI + i as u32 * 4, u32::from_le_bytes(*c));
-        }
-        self.mmio.cambiar(p.trans + DIP_CTL, 0, DIP_CON_AVI);
+        salida::encender_buffer(&self.mmio, &self.chip, p.puerto, 0, 4)
     }
 
     fn encender_dp(&mut self, p: &mut Pantalla, e: &Enchufe) -> Result<(), Fallo> {
@@ -213,19 +289,25 @@ impl Hw {
         if let Some(n) = numero(p.trans) {
             salida::elegir_reloj(&self.mmio, &self.chip, n, Some(p.puerto));
         }
+        let (khz, bpp, variable) = (p.modo.reloj_khz, bpp_16(p), p.variable.is_some());
         let (mmio, chip, plataforma, puerto, trans) = (&self.mmio, &self.chip, &mut *self.plataforma, p.puerto, p.trans);
-        let khz = p.modo.reloj_khz;
         let entrenado = e
             .con_aux(mmio, |aux| -> Result<enlace::Enlace, Fallo> {
                 let capacidades = enlace::Capacidades::leer(aux, interno)?;
                 let mut t = Enlazador { mmio, chip, plataforma, puerto, trans, mejorado: capacidades.mejorado };
-                enlace::entrenar(aux, &mut t, &capacidades, khz, BPP_16, false)
+                let entrenado = enlace::entrenar(aux, &mut t, &capacidades, khz, bpp, false)?;
+                if capacidades.variable {
+                    enlace::variable(aux, variable)?;
+                }
+                Ok(entrenado)
             })
             .ok_or_else(|| Fallo::no_soportado(&format!("DisplayPort en un puerto sin canal AUX ({})", p.puerto)))??;
         p.enlace = Some(entrenado);
         self.flujo_dp(p)?;
         self.planos(p)?;
+        paquetes::poner(&self.mmio, &self.chip, p);
         tiempos::encender(&self.mmio, p.trans)?;
+        self.variar(p);
         if interno {
             tiempos::esperar_cuadro(&self.mmio, p.tuberia)?;
             panel::luz(&self.mmio, true);
@@ -233,16 +315,44 @@ impl Hw {
         Ok(())
     }
 
+    fn variar(&self, p: &Pantalla) {
+        if let Some(limites) = p.variable {
+            vrr::encender(&self.mmio, &self.chip, p.trans, &p.modo, limites);
+        }
+    }
+
     /// Los tiempos y el M/N sobre un enlace ya entrenado.
     fn flujo_dp(&mut self, p: &Pantalla) -> Result<(), Fallo> {
         let enlace = p.enlace.ok_or_else(|| Fallo::no_soportado("cambiar el modo sin saber cómo quedó entrenado el enlace"))?;
-        if !enlace.alcanza(p.modo.reloj_khz, BPP_16) {
+        if !enlace.alcanza(p.modo.reloj_khz, bpp_16(p)) {
             return Err(Fallo::no_soportado(&format!("{} kHz en un enlace de {} carriles a {} kHz", p.modo.reloj_khz, enlace.carriles, enlace.velocidad.simbolo_khz)));
         }
-        salida::escribir_mn(&self.mmio, p.trans, &enlace, p.modo.reloj_khz)?;
+        salida::escribir_mn(&self.mmio, p.trans, &enlace, p.modo.reloj_khz, p.bits, paquetes::gama_amplia(p.colorimetria))?;
         tiempos::escribir(&self.mmio, p.trans, &p.modo);
         tiempos::origen(&self.mmio, p.tuberia, p.origen.0, p.origen.1);
-        self.funcion(p, Senalizacion::DisplayPort, enlace.carriles);
+        self.funcion(p, Senalizacion::DisplayPort, enlace.carriles, p.modo.reloj_khz);
+        Ok(())
+    }
+
+    /// Lo que cambia sin tocar el enlace ni los tiempos: color y frecuencia
+    /// variable.
+    fn retocar(&mut self, de: &Pantalla, a: &Pantalla, e: &Enchufe) -> Result<(), Fallo> {
+        let dp = matches!(a.senal, TipoSenal::DisplayPort | TipoSenal::Panel);
+        if !de.mismo_color(a) {
+            if dp && let Some(enlace) = a.enlace {
+                salida::escribir_mn(&self.mmio, a.trans, &enlace, a.modo.reloj_khz, a.bits, paquetes::gama_amplia(a.colorimetria))?;
+            }
+            paquetes::poner(&self.mmio, &self.chip, a);
+        }
+        if de.variable != a.variable && dp {
+            if de.variable.is_some() {
+                vrr::apagar(&self.mmio, &self.chip, de.trans, &de.modo)?;
+            }
+            if let Some(r) = e.con_aux(&self.mmio, |x| enlace::variable(x, a.variable.is_some())) {
+                r?;
+            }
+            self.variar(a);
+        }
         Ok(())
     }
 
@@ -259,20 +369,30 @@ impl Hw {
                 return self.encender(a, e);
             }
             self.planos(a)?;
+            self.retocar(de, a, e)?;
             if a.senal == TipoSenal::Panel && de.en_negro != a.en_negro {
                 panel::luz(&self.mmio, !a.en_negro);
             }
             return Ok(());
         }
+        let bpp = bpp_16(a);
         match a.senal {
             // El enlace se conserva: solo cambia lo que viaja por él.
-            TipoSenal::DisplayPort | TipoSenal::Panel if a.enlace.is_some_and(|l| l.alcanza(a.modo.reloj_khz, BPP_16)) => {
+            TipoSenal::DisplayPort | TipoSenal::Panel if a.enlace.is_some_and(|l| l.alcanza(a.modo.reloj_khz, bpp)) => {
+                self.quietar(de, e)?;
+                a.autorrefresco = None;
                 self.quitar_planos(de);
                 tiempos::apagar(&self.mmio, de.trans)?;
                 salida::apagar_funcion(&self.mmio, de.trans);
                 self.flujo_dp(a)?;
                 self.planos(a)?;
-                tiempos::encender(&self.mmio, a.trans)
+                paquetes::poner(&self.mmio, &self.chip, a);
+                tiempos::encender(&self.mmio, a.trans)?;
+                if let Some(r) = e.con_aux(&self.mmio, |x| enlace::variable(x, a.variable.is_some())) {
+                    r?;
+                }
+                self.variar(a);
+                Ok(())
             }
             _ => {
                 if !self.plataforma.cambia_reloj(a.puerto) {
@@ -283,16 +403,6 @@ impl Hw {
             }
         }
     }
-}
-
-/// Las porciones del DBuf que toca `parte`.
-fn porciones(chip: &Chip, parte: Trozo) -> impl Iterator<Item = usize> {
-    let tam = match chip.bloques_dbuf() {
-        4096 | 2048 => 1024,
-        total => total,
-    };
-    let (desde, hasta) = (parte.desde / tam, parte.hasta.saturating_sub(1) / tam);
-    (desde..=hasta).map(|x| x as usize)
 }
 
 /// Si el monitor declara HDMI (lleva paquetes y sonido) o es DVI.
