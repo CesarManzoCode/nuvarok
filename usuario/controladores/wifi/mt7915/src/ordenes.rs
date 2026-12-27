@@ -250,7 +250,7 @@ fn tabla(r: &mut Registros, p: &Propia, fila: u16, otra: Option<&Otra>) {
             n += 1;
         }
         if let Some(h) = ht {
-            // Ahorro de antenas dinámico (bits 2 y 3 en 1).
+            // Ahorro de antenas dinámico: los bits 2 y 3 valen 1.
             let dinamico = (h[0] >> 2) & 3 == 1;
             t.tlv(13, |e| {
                 e.u8(u8::from(dinamico)).ceros(3);
