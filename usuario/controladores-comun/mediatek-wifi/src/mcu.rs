@@ -22,10 +22,8 @@ pub mod cmd {
     pub const FW_SCATTER: u8 = 0xee;
 }
 
-/// La cabecera de un evento: 24 bytes de descriptor y 12 propios.
+/// La cabecera de un evento de connac2: 24 bytes de descriptor y 12 propios.
 pub const CABECERA_EVENTO: usize = 36;
-/// En las respuestas del semáforo y del fin del parche, el byte de estado.
-const ESTADO_PARCHE: usize = 32;
 /// La dirección de parche con la que se usa `PATCH_START_REQ` (además de 0x900000).
 const DIRECCION_PARCHE: u32 = 0x20_0000;
 
@@ -54,6 +52,17 @@ pub enum Orden {
 pub enum Generacion {
     Connac2,
     Connac3,
+}
+
+impl Generacion {
+    /// Los bytes de un evento antes de su cuerpo: el descriptor (24 u 32) y los
+    /// 12 propios.
+    pub fn cabecera_evento(self) -> usize {
+        match self {
+            Generacion::Connac2 => CABECERA_EVENTO,
+            Generacion::Connac3 => CABECERA_EVENTO + 8,
+        }
+    }
 }
 
 /// Arma el mensaje completo de una orden.
@@ -126,12 +135,13 @@ pub struct Evento {
     pub ext: u8,
 }
 
-pub fn leer_evento(paquete: &[u8]) -> Option<Evento> {
+pub fn leer_evento(generacion: Generacion, paquete: &[u8]) -> Option<Evento> {
+    let cuerpo = generacion.cabecera_evento();
     Some(Evento {
-        eid: bytes::byte(paquete, 28)?,
-        secuencia: bytes::byte(paquete, 29)?,
-        opcion: bytes::byte(paquete, 30)?,
-        ext: bytes::byte(paquete, 32).unwrap_or(0),
+        eid: bytes::byte(paquete, cuerpo - 8)?,
+        secuencia: bytes::byte(paquete, cuerpo - 7)?,
+        opcion: bytes::byte(paquete, cuerpo - 6)?,
+        ext: bytes::byte(paquete, cuerpo - 4).unwrap_or(0),
     })
 }
 
@@ -192,7 +202,7 @@ impl Mcu {
                 break;
             }
             let Some(paquete) = t.evento_mcu(plazo_us - pasado)? else { break };
-            match leer_evento(&paquete) {
+            match leer_evento(self.generacion, &paquete) {
                 Some(e) if e.secuencia == s && !es_suelto(&e) => return Ok(paquete),
                 Some(e) if es_suelto(&e) => self.guardar(paquete),
                 // Una respuesta atrasada de otra orden se descarta.
@@ -207,7 +217,8 @@ impl Mcu {
     /// no es 0. Las que contestan otra cosa se dan por buenas.
     pub fn uni(&mut self, t: &mut dyn Mensajero, id: u16, cuerpo: &[u8]) -> Result<(), Fallo> {
         let r = self.pedir(t, Orden::Uni(id), cuerpo, PLAZO)?;
-        let (cid, estado) = (bytes::byte(&r, CABECERA_EVENTO), bytes::le32(&r, CABECERA_EVENTO + 4));
+        let cuerpo = self.generacion.cabecera_evento();
+        let (cid, estado) = (bytes::byte(&r, cuerpo), bytes::le32(&r, cuerpo + 4));
         match (cid, estado) {
             (Some(c), Some(e)) if u16::from(c) == id && e != 0 => Err(Fallo::nuevo(
                 Causa::Rechazado,
@@ -217,11 +228,16 @@ impl Mcu {
         }
     }
 
+    /// En las respuestas del semáforo y del fin del parche, el byte de estado.
+    fn estado_parche(&self, respuesta: &[u8]) -> Option<u8> {
+        bytes::byte(respuesta, self.generacion.cabecera_evento() - 4)
+    }
+
     // --- Firmware ---
 
     fn semaforo(&mut self, t: &mut dyn Mensajero, tomar: bool) -> Result<u8, Fallo> {
         let r = self.pedir(t, Orden::Simple(cmd::PATCH_SEM_CONTROL), &u32::from(tomar).to_le_bytes(), PLAZO_ARRANQUE)?;
-        bytes::byte(&r, ESTADO_PARCHE).ok_or_else(|| Fallo::protocolo("respuesta corta del semáforo del parche"))
+        self.estado_parche(&r).ok_or_else(|| Fallo::protocolo("respuesta corta del semáforo del parche"))
     }
 
     fn preparar(&mut self, t: &mut dyn Mensajero, direccion: u32, largo: u32, modo: u32) -> Result<(), Fallo> {
@@ -292,7 +308,7 @@ impl Mcu {
             self.repartir(t, datos, trozo)?;
         }
         let r = self.pedir(t, Orden::Simple(cmd::PATCH_FINISH_REQ), &[0; 4], PLAZO_ARRANQUE)?;
-        match bytes::byte(&r, ESTADO_PARCHE) {
+        match self.estado_parche(&r) {
             Some(0) => {}
             otro => return Err(mal(&alloc::format!("el fin del parche contestó {:?}", otro))),
         }

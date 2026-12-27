@@ -556,7 +556,7 @@ impl<T: Transporte> Chip<T> {
     }
 
     fn evento(&mut self, p: &[u8]) {
-        let Some(e) = leer_evento(p) else { return };
+        let Some(e) = leer_evento(Generacion::Connac2, p) else { return };
         let dato = |o: usize| bytes::byte(p, o);
         if e.opcion & 4 != 0 {
             match e.eid {

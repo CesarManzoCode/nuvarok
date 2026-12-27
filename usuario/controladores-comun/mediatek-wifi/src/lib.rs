@@ -18,6 +18,7 @@ pub mod aire;
 pub mod anillos;
 pub mod bytes;
 pub mod connac;
+pub mod connac3;
 pub mod mcu;
 pub mod pcie;
 pub mod recorrido;

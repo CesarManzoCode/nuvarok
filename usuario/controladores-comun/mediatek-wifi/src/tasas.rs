@@ -13,6 +13,7 @@ pub const MODO_HE_EXT: u8 = 9;
 pub const MODO_HE_TB: u8 = 10;
 pub const MODO_HE_MU: u8 = 11;
 pub const MODO_EHT_SU: u8 = 13;
+pub const MODO_EHT_TRIG: u8 = 14;
 pub const MODO_EHT_MU: u8 = 15;
 
 /// El índice de hardware de cada tasa OFDM, de 6 a 54 Mbit/s.
@@ -46,7 +47,7 @@ pub fn de_chip(modo: u8, indice: u8, flujos: u8, ancho: Ancho, gi: u8, dcm: bool
         MODO_HT | MODO_HT_GF => Tasa::Ht { mcs: indice & 31, ancho, gi_corto: gi != 0 },
         MODO_VHT => Tasa::Vht { mcs: indice & 15, flujos, ancho, gi_corto: gi != 0 },
         MODO_HE_SU | MODO_HE_EXT | MODO_HE_TB | MODO_HE_MU => Tasa::He { mcs: indice & 15, flujos, ancho, gi, dcm },
-        MODO_EHT_SU | MODO_EHT_MU => Tasa::Eht { mcs: indice & 15, flujos, ancho, gi },
+        MODO_EHT_SU | MODO_EHT_TRIG | MODO_EHT_MU => Tasa::Eht { mcs: indice & 15, flujos, ancho, gi },
         _ => return None,
     })
 }
