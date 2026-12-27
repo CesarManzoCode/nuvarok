@@ -115,12 +115,13 @@ su ventana, y un aviso dice cuando la SIM pide el PIN o el PUK. Ver [modem](mode
 ventana de candidatas abajo y al centro, avisa al cambiar de distribución,
 anota `teclado.activa` y abre lo que pidan las teclas especiales (lanzador y
 programas); las de reproducción van a la ventana con el foco y las de la máquina
-las cumple [sistema](sistema.md).
+las cumple [sistema](sistema.md). Lo que un método de entrada lleva compuesto se
+le cuenta a la ventana con el foco (`Suceso::Preedicion`).
 
-**Bloquear** (`cerrojo.rs`): tapa todas las pantallas, no atiende ratón ni
-acciones y se abre con la contraseña de quien tiene la sesión, comprobada con
-[usuarios](usuarios.md). Falta: bloqueo por inactividad o al suspender, y que
-dure si el escritorio cae (vuelve la consola con la sesión abierta).
+**Bloqueo** (`cerrojo.rs`): lo guarda [sistema](sistema.md). El escritorio pinta
+encima de todas las pantallas lo que él le dice, no atiende teclado, ratón ni
+acciones, y descarta las teclas anteriores a la apertura. Se pide también desde
+el menú de salida.
 
 ## Se toca libremente
 Colores, medidas, rótulos y dibujo de la barra, los menús, los avisos y el

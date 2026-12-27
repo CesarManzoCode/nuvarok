@@ -63,8 +63,9 @@ Nada.
 - Lo del 2026-12-27: sin compilar ni probar; el conversor en Rust no se ha
   ejecutado.
 - **Tecla Copilot**: la combinación no está comprobada en un aparato.
-- **Programas de Linux**: XIM no está; reciben el texto por `text-input` o por
-  teclas libres del mapa XKB ([linux-pantalla](linux-pantalla.md)).
+- **Programas de Linux** que no usan `text-input` ni XIM: reciben el texto por
+  teclas libres del mapa XKB y no ven lo compuesto en su sitio
+  ([linux-pantalla](linux-pantalla.md)).
 - **CLDR**: no se convierten el formato 3.0 ni los teclados de Android y macOS.
   Las transformaciones de los de Windows son todas de una muerta, una tecla y un
   carácter; el conversor falla ante otra cosa. Una muerta seguida de una tecla

@@ -78,6 +78,8 @@ copiar`, `bloquear` y `soltar`, piden `super-sudo`.
 **`teclado`.** Dice la distribución puesta, las lista (`lista [texto]`) y pone
 una (`poner <nombre>`).
 
+`bloquear` pide a [sistema](sistema.md) que bloquee la sesión.
+
 ## Se toca libremente
 Órdenes, textos de ayuda y colores.
 
