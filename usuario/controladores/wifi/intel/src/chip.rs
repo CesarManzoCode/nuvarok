@@ -66,6 +66,8 @@ pub struct EnlacePuesto {
     pub fw: u8,
     /// El contexto que usa, con el número del servicio.
     pub contexto: Option<u8>,
+    /// Ya está en el firmware.
+    pub puesto: bool,
     pub activo: bool,
     pub datos: Enlace,
     pub grupo: Option<Interna>,
