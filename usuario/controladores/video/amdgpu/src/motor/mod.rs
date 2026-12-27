@@ -3,5 +3,7 @@
 //! tablas; no una copia por chip. Datos: `docs/investigacion/externa/I-123.md`.
 
 pub mod hubs;
+pub mod microcodigo;
 pub mod nbio;
 pub mod perfil;
+pub mod psp;
