@@ -245,6 +245,7 @@ impl Aparato {
         } else {
             i.registro = String::from("ningún puerto de control contesta");
         }
+        i.imei = self.identidad.imei.clone();
         let iccid = self.identidad.iccid.clone();
         i.pin_guardado = self.guardado.borrow().pin(&iccid).is_some();
         for d in &self.deseadas {

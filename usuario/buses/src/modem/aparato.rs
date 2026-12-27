@@ -81,6 +81,8 @@ pub struct Aparato {
     /// Lo que se recuerda entre arranques, común a todos los módems.
     pub guardado: Rc<RefCell<Guardado>>,
     /// La última foto del estado y cuándo se sacó (0: hay que sacarla).
+    /// El canal de la eUICC que un programa tiene abierto.
+    pub canal_esim: Option<u8>,
     pub info: InfoModem,
     pub info_en: i64,
 }
@@ -104,6 +106,7 @@ impl Aparato {
             datos_activos: false,
             qmap: 0,
             guardado,
+            canal_esim: None,
             info: InfoModem::default(),
             info_en: 0,
         }
@@ -215,6 +218,7 @@ impl Aparato {
         }
         self.auxiliar = None;
         self.principal_en = None;
+        self.canal_esim = None;
         for d in &mut self.deseadas {
             d.conectada = false;
         }

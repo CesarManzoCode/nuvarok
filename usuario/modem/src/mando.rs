@@ -15,7 +15,8 @@ use nv::canal::Adjunto;
 use nv::tiempo::Duracion;
 use nv::{Canal, Error};
 
-use crate::{Apn, Autenticacion, TipoIp};
+use crate::esim::Tarjeta;
+use crate::{Apn, Autenticacion, ErrorModem, R as Resultado, TipoIp};
 
 /// El canal de servicio de `buses`, donde está la familia.
 pub const SERVICIO: &str = "buses";
@@ -41,6 +42,13 @@ pub mod operacion {
     pub const SMS_ENVIAR: u32 = 7;
     /// Módem, `u32` cuántos y cada índice.
     pub const SMS_BORRAR: u32 = 8;
+    /// Módem → `u32` canal lógico hacia la eUICC.
+    pub const ESIM_ABRIR: u32 = 9;
+    /// Módem, `u32` canal y la APDU → la respuesta. Solo STORE DATA y GET
+    /// RESPONSE.
+    pub const ESIM_APDU: u32 = 10;
+    /// Módem y `u32` canal.
+    pub const ESIM_CERRAR: u32 = 11;
 }
 
 /// Qué se hace con el PIN (`operacion::PIN`); entre paréntesis, los textos.
@@ -99,6 +107,7 @@ pub struct InfoModem {
     pub itinerancia: bool,
     pub despertar: bool,
     pub pin_guardado: bool,
+    pub imei: String,
     pub conexiones: Vec<Conectada>,
 }
 
@@ -130,6 +139,7 @@ impl InfoModem {
         for b in [self.radio_fisica, self.radio, self.itinerancia, self.despertar, self.pin_guardado] {
             e.u32(u32::from(b));
         }
+        e.texto(&self.imei);
         e.u32(self.conexiones.len() as u32);
         for c in &self.conexiones {
             e.u32(u32::from(c.sesion)).texto(&c.apn).u32(u32::from(c.conectada)).texto(&c.config);
@@ -154,6 +164,7 @@ impl InfoModem {
             itinerancia: si(l)?,
             despertar: si(l)?,
             pin_guardado: si(l)?,
+            imei: l.texto()?,
             conexiones: Vec::new(),
         };
         for _ in 0..cuantos(l)? {
@@ -313,8 +324,47 @@ impl Cliente {
         self.0.pedir(operacion::SMS_BORRAR, &e, &[]).map(drop)
     }
 
+    /// La eUICC del módem `modem`, para `esim` y `descarga`.
+    pub fn tarjeta<'a>(&'a self, modem: &'a str) -> TarjetaRemota<'a> {
+        TarjetaRemota { cliente: self, modem }
+    }
+
     /// El fallo que se da cuando la familia no contesta nada.
     pub fn sin_modem() -> Fallo {
         Fallo::nuevo(Error::NoEncontrado, "no hay módems celulares")
+    }
+}
+
+pub struct TarjetaRemota<'a> {
+    cliente: &'a Cliente,
+    modem: &'a str,
+}
+
+fn fallo(f: Fallo) -> ErrorModem {
+    ErrorModem::rechazado(f.texto)
+}
+
+impl Tarjeta for TarjetaRemota<'_> {
+    /// Siempre a la eUICC: el servicio no abre otra aplicación.
+    fn canal_abrir(&mut self, _aid: &[u8]) -> Resultado<u8> {
+        let mut e = Escritor::default();
+        e.texto(self.modem);
+        let v = self.cliente.0.pedir(operacion::ESIM_ABRIR, &e, &[]).map_err(fallo)?;
+        let canal = v.lector().u32().map_err(|_| ErrorModem::formato("respuesta rota"))?;
+        Ok(canal as u8)
+    }
+
+    fn apdu(&mut self, canal: u8, apdu: &[u8]) -> Resultado<Vec<u8>> {
+        let mut e = Escritor::default();
+        e.texto(self.modem).u32(u32::from(canal)).trozo(apdu);
+        let v = self.cliente.0.pedir(operacion::ESIM_APDU, &e, &[]).map_err(fallo)?;
+        let r = v.lector().trozo().map(<[u8]>::to_vec).map_err(|_| ErrorModem::formato("respuesta rota"))?;
+        Ok(r)
+    }
+
+    fn canal_cerrar(&mut self, canal: u8) -> Resultado<()> {
+        let mut e = Escritor::default();
+        e.texto(self.modem).u32(u32::from(canal));
+        self.cliente.0.pedir(operacion::ESIM_CERRAR, &e, &[]).map(drop).map_err(fallo)
     }
 }

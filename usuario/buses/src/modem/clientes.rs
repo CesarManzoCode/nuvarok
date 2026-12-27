@@ -10,6 +10,7 @@ use core::cell::RefCell;
 use biblioteca as nv;
 use entorno::codec::{Escritor, Lector};
 use entorno::llamar::{CONECTAR, borrar};
+use modem::esim::ISD_R;
 use modem::mando::{leer_apn, operacion};
 use modem::{Clase, ErrorModem};
 use nv::canal::ManijaRecibida;
@@ -194,6 +195,39 @@ fn contestar(aparatos: &mut [Aparato], nucleo: &Rc<RefCell<Nucleo>>, op: u32, l:
             for _ in 0..l.u32().map_err(mal)?.min(256) {
                 let i = l.u32().map_err(mal)?;
                 a.protocolo().map_err(de_modem)?.sms_borrar(i).map_err(de_modem)?;
+            }
+        }
+        operacion::ESIM_ABRIR => {
+            let a = cual(aparatos, l)?;
+            if let Some(c) = a.canal_esim.take() {
+                let _ = a.protocolo().map_err(de_modem)?.canal_cerrar(c);
+            }
+            let c = a.protocolo().map_err(de_modem)?.canal_abrir(&ISD_R).map_err(de_modem)?;
+            a.canal_esim = Some(c);
+            e.u32(u32::from(c));
+        }
+        operacion::ESIM_APDU => {
+            let a = cual(aparatos, l)?;
+            let canal = sesion(l)?;
+            let mut apdu = l.trozo().map_err(mal)?.to_vec();
+            if a.canal_esim != Some(canal) {
+                return Err((Error::SinDerechos, String::from("ese canal de la tarjeta no está abierto")));
+            }
+            // Solo lo que ES10 usa, y siempre por el canal de la eUICC.
+            let base = if canal < 4 { 0x80 | canal } else { 0xc0 | ((canal - 4) & 0x0f) };
+            match apdu.get_mut(..2) {
+                Some([clase, 0xe2 | 0xc0]) => *clase = base,
+                _ => return Err((Error::SinDerechos, String::from("esa orden a la tarjeta no se admite"))),
+            }
+            let r = a.protocolo().map_err(de_modem)?.apdu(canal, &apdu).map_err(de_modem)?;
+            e.trozo(&r);
+        }
+        operacion::ESIM_CERRAR => {
+            let a = cual(aparatos, l)?;
+            let canal = sesion(l)?;
+            if a.canal_esim == Some(canal) {
+                a.canal_esim = None;
+                a.protocolo().map_err(de_modem)?.canal_cerrar(canal).map_err(de_modem)?;
             }
         }
         _ => return Err((Error::NoSoportado, format!("`modem` no tiene la operación {}", op))),
