@@ -1,8 +1,10 @@
 //! El arranque de las gráficas que no son Renoir ni Cezanne: se reconocen por
 //! sus bloques, se toma la imagen que dejó el firmware y se preparan los
-//! búferes y las medidas. Los motores arrancan aparte (`encender`), cuando su
+//! búferes y las medidas. Los motores arrancan aparte (`avanzar`), cuando su
 //! microcódigo se puede leer: suele estar en un disco que todavía no abre, y la
 //! imagen no lo espera. Mientras tanto, las operaciones 2D van por el procesador.
+//! Lo lee un hilo, y después cada parte del arranque es un aviso que el módulo
+//! se manda a sí mismo: entre una y otra, el servicio atiende a sus clientes.
 //!
 //! Hasta tener reconocido el chip no se escribe nada en el aparato, así que
 //! con uno desconocido la imagen básica del firmware sigue.
@@ -11,17 +13,20 @@ use alloc::boxed::Box;
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use biblioteca as nv;
 use controlador::{Avisos, Causa, Firmware};
+use nv::sinc::Mutex;
+use nv::tiempo::Duracion;
 use nv::{Aparato, Error, Recurso};
 
 use crate::arranque::{AVISO_INTERRUPCION, Equipo, Etapas, apartar};
 use crate::base::descubrimiento::Tabla;
 use crate::base::memoria::{Memorias, Vram};
 use crate::base::registros::Mmio;
-use crate::base::{Mapa, aparato, bios, chips, descubrimiento};
+use crate::base::{Con, Mapa, aparato, bios, chips, descubrimiento};
 use crate::dcn::vista::Vista;
 use crate::enlace::{Pantalla, SinMotores};
 use crate::gfx::v9::aceleracion::Aceleracion;
@@ -173,7 +178,7 @@ pub fn arrancar(
         "aceleración",
         Aceleracion::nueva(&SinMotores, &memorias).map(|a| (a, String::from("por el procesador"))),
     );
-    let general = etapas.anotar("versiones de los motores", General::nuevo(&regs, &chip, &identidad, &tabla, firmware));
+    let general = etapas.anotar("versiones de los motores", General::nuevo(&regs, &chip, &identidad, &tabla, avisos));
     let interrupcion = etapas.anotar(
         "interrupción",
         avisos
@@ -199,22 +204,68 @@ pub fn arrancar(
         general,
         energia,
     };
-    if encender(&mut equipo, etapas).is_none() && equipo.general.is_some() {
-        etapas.resultado("motor gráfico", Ok(String::from("espera su microcódigo, en un paquete que todavía no se abrió")));
+    if let Some(g) = equipo.general.as_mut() {
+        match leer_microcodigo(&g.generacion.perfil, firmware) {
+            // Aquí todavía no hay a quién hacer esperar: se arranca entero.
+            Ok(Some(l)) => {
+                g.fase = Fase::Leido(Ok(l));
+                while matches!(avanzar(&mut equipo, etapas), Avance::Sigue) {}
+            }
+            Ok(None) => match g.leer_aparte(firmware) {
+                Ok(()) => {
+                    let espera = String::from("espera su microcódigo, en un paquete que todavía no se abrió");
+                    etapas.resultado("motor gráfico", Ok(espera));
+                }
+                Err(f) => etapas.resultado("motor gráfico", Err(f)),
+            },
+            Err(f) => etapas.resultado("microcódigo", Err(f)),
+        }
     }
     Some(equipo)
 }
 
-/// Lo que hace falta para encender los motores, y si ya se intentó.
+/// El aviso con que el módulo sigue con el arranque de los motores.
+pub const AVISO_PASO: u32 = 1;
+/// Cada cuánto se vuelve a mirar si se abrió el paquete del microcódigo.
+const ESPERA_PAQUETE: Duracion = Duracion::desde_ms(500);
+const PILA_LECTOR: usize = 256 << 10;
+
+/// Los archivos y lo que se anota de ellos.
+type Leido = (Vec<Microcodigo>, String);
+
+/// Por dónde va el arranque de los motores.
+enum Fase {
+    /// Lo lee un hilo, que lo deja aquí y avisa.
+    Leyendo(Arc<Mutex<Option<R<Leido>>>>),
+    Leido(R<Leido>),
+    Arrancando(Box<Conjunto>),
+    /// Arrancaron o no se pudo: no se vuelve a intentar.
+    Terminada,
+}
+
+/// Lo que dejó una parte del arranque.
+pub enum Avance {
+    /// Quedan más: hay que llamar otra vez.
+    Sigue,
+    /// Nada que hacer ahora.
+    Nada,
+    /// Fue la última. Un fallo no toca la imagen: lo que harían los motores
+    /// sigue por el procesador.
+    Termino(R<()>),
+}
+
+/// Lo que hace falta para encender los motores, y por dónde va.
 pub struct General {
     generacion: Rc<generacion::General>,
     bases: Bases,
-    firmware: Firmware,
-    intentado: bool,
+    avisos: Avisos,
+    fase: Fase,
+    /// La máquina duerme: no se arranca nada.
+    dormida: bool,
 }
 
 impl General {
-    fn nuevo(regs: &Mmio, chip: &chips::Chip, identidad: &aparato::Identidad, tabla: &Tabla, firmware: &Firmware) -> R<(General, String)> {
+    fn nuevo(regs: &Mmio, chip: &chips::Chip, identidad: &aparato::Identidad, tabla: &Tabla, avisos: &Avisos) -> R<(General, String)> {
         let perfil = Perfil::de(chip, identidad, tabla)?;
         let cinco = |bloque| {
             let mut v = [0; 5];
@@ -224,79 +275,159 @@ impl General {
         let general = General {
             generacion: Rc::new(generacion::General::nueva(perfil)?),
             bases: Bases { graficos: cinco(Bloque::Gc), memoria: cinco(Bloque::Mmhub), avisos: cinco(Bloque::Osssys) },
-            firmware: firmware.clone(),
-            intentado: false,
+            avisos: avisos.duplicar().map_err(Falla::from)?,
+            fase: Fase::Terminada,
+            dormida: false,
         };
         Ok((general, perfil.texto()))
     }
 
-    /// Reserva y arranca los motores sobre la GART ya encendida.
-    pub fn motores(&self, regs: &Rc<Mmio>, gart: Rc<Gart>, memorias: &Memorias, microcodigo: &[Microcodigo]) -> R<Motores> {
+    fn reservar(&self, regs: &Rc<Mmio>, gart: Rc<Gart>, memorias: &Memorias, microcodigo: &[Microcodigo]) -> R<Box<Conjunto>> {
         let compartidos: Rc<dyn Registros> = regs.clone();
         // Tras perder la corriente, el motor gráfico no contesta hasta el reparto.
         self.generacion.abrir_grafico(false);
-        let conjunto = Conjunto::iniciar(compartidos, gart, self.generacion.clone(), self.bases, memorias, microcodigo)?;
-        Ok(Motores::General(Box::new(conjunto)))
+        Ok(Box::new(Conjunto::nuevo(compartidos, gart, self.generacion.clone(), self.bases, memorias, microcodigo)?))
     }
 
-    /// El microcódigo del chip. `None`: el paquete que lo trae no se abrió.
-    fn leer_microcodigo(&self) -> R<Option<(Vec<Microcodigo>, String)>> {
-        let mut lista = Vec::new();
-        let mut faltan = String::new();
-        for pedido in microcodigo::archivos(&self.generacion.perfil)? {
-            let mut causas: Vec<String> = Vec::new();
-            for archivo in &pedido.archivos {
-                match self.firmware.leer_ya(&format!("amdgpu/{archivo}.bin")) {
-                    Ok(datos) => {
-                        lista.push(Microcodigo { nombre: String::from(pedido.papel), datos });
-                        causas.clear();
-                        break;
-                    }
-                    Err(f) if f.causa == Causa::Sistema(Error::DebeEsperar) => return Ok(None),
-                    Err(f) => causas.push(f.texto),
-                }
-            }
-            if causas.is_empty() {
-                continue;
-            }
-            let texto = causas.join("; ");
-            if pedido.preciso {
-                return Err(Falla::nueva(format!("falta el microcódigo «{}»: {texto}", pedido.papel)));
-            }
-            faltan += &format!("; sin «{}»: {texto}", pedido.papel);
+    /// Reserva y arranca los motores, enteros, sobre la GART ya encendida.
+    pub fn motores(&self, regs: &Rc<Mmio>, gart: Rc<Gart>, memorias: &Memorias, microcodigo: &[Microcodigo]) -> R<Motores> {
+        let conjunto = self.reservar(regs, gart, memorias, microcodigo)?;
+        conjunto.arrancar(Some(memorias));
+        Ok(Motores::General(conjunto))
+    }
+
+    /// Los motores que todavía arrancan: sus avisos también hay que recogerlos.
+    pub fn arrancando(&self) -> Option<&Conjunto> {
+        match &self.fase {
+            Fase::Arrancando(c) => Some(c),
+            _ => None,
         }
-        let detalle = format!("{} archivos{}", lista.len(), faltan);
-        Ok(Some((lista, detalle)))
+    }
+
+    /// Un hilo deja aquí el microcódigo, y su aviso pudo no llegar.
+    pub fn leyendo(&self) -> bool {
+        matches!(self.fase, Fase::Leyendo(_))
+    }
+
+    /// Pide otra llamada a `avanzar`.
+    pub fn pedir_paso(&self) -> R<()> {
+        Ok(self.avisos.avisar(AVISO_PASO, [0; 4])?)
+    }
+
+    /// Espera en un hilo a que se abra el paquete del microcódigo.
+    fn leer_aparte(&mut self, firmware: &Firmware) -> R<()> {
+        let caja = Arc::new(Mutex::new(None));
+        let (suya, firmware, perfil) = (caja.clone(), firmware.clone(), self.generacion.perfil);
+        let avisos = self.avisos.duplicar()?;
+        let cuerpo = move || {
+            // Sola aquí, la gráfica ya se soltó.
+            while Arc::strong_count(&suya) > 1 {
+                let leido = match leer_microcodigo(&perfil, &firmware) {
+                    Ok(None) => {
+                        nv::hilo::dormir(ESPERA_PAQUETE);
+                        continue;
+                    }
+                    Ok(Some(l)) => Ok(l),
+                    Err(f) => Err(f),
+                };
+                *suya.tomar() = Some(leido);
+                if let Err(f) = avisos.avisar(AVISO_PASO, [0; 4]) {
+                    nv::eprintln!("video: no se pudo avisar que ya hay microcódigo: {}", f);
+                }
+                break;
+            }
+            0
+        };
+        let nombre = format!("microcódigo {}", self.generacion.perfil.nombre);
+        nv::hilo::crear(&nombre, PILA_LECTOR, Box::new(cuerpo)).map(drop).con("crear el hilo que lee el microcódigo")?;
+        self.fase = Fase::Leyendo(caja);
+        Ok(())
     }
 }
 
-/// Enciende los motores si su microcódigo ya se puede leer. `None` si todavía
-/// no, o si ya se intentó. Un fallo no toca la imagen: lo que hacían los
-/// motores sigue por el procesador.
-pub fn encender(e: &mut Equipo, etapas: &mut Etapas) -> Option<R<()>> {
-    let general = e.general.as_mut().filter(|g| !g.intentado)?;
-    let leido = match general.leer_microcodigo() {
-        Ok(None) => return None,
-        Ok(Some(l)) => Ok(l),
-        Err(f) => Err(f),
-    };
-    general.intentado = true;
-    Some(encender_con(e, etapas, leido))
+/// El microcódigo del chip. `None`: el paquete que lo trae no se abrió.
+fn leer_microcodigo(perfil: &Perfil, firmware: &Firmware) -> R<Option<Leido>> {
+    let mut lista = Vec::new();
+    let mut faltan = String::new();
+    for pedido in microcodigo::archivos(perfil)? {
+        let mut causas: Vec<String> = Vec::new();
+        for archivo in &pedido.archivos {
+            match firmware.leer_ya(&format!("amdgpu/{archivo}.bin")) {
+                Ok(datos) => {
+                    lista.push(Microcodigo { nombre: String::from(pedido.papel), datos });
+                    causas.clear();
+                    break;
+                }
+                Err(f) if f.causa == Causa::Sistema(Error::DebeEsperar) => return Ok(None),
+                Err(f) => causas.push(f.texto),
+            }
+        }
+        if causas.is_empty() {
+            continue;
+        }
+        let texto = causas.join("; ");
+        if pedido.preciso {
+            return Err(Falla::nueva(format!("falta el microcódigo «{}»: {texto}", pedido.papel)));
+        }
+        faltan += &format!("; sin «{}»: {texto}", pedido.papel);
+    }
+    let detalle = format!("{} archivos{}", lista.len(), faltan);
+    Ok(Some((lista, detalle)))
 }
 
-fn encender_con(e: &mut Equipo, etapas: &mut Etapas, leido: R<(Vec<Microcodigo>, String)>) -> R<()> {
-    let no = || Falla::nueva("los motores no arrancaron (ver el informe)");
-    let microcodigo = etapas.anotar("microcódigo", leido).ok_or_else(no)?;
-    let general = e.general.as_ref().ok_or_else(no)?;
-    let dominio = aparato::habilitar_dma(&e.aparato).map(|d| (d, String::from("dominio de DMA propio")));
-    let dominio = etapas.anotar("DMA y bus maestro", dominio).ok_or_else(no)?;
-    let gart = e.memorias.iniciar_gart_con(dominio, general.generacion.clone());
+/// Hace una parte del arranque de los motores, si toca.
+pub fn avanzar(e: &mut Equipo, etapas: &mut Etapas) -> Avance {
+    let Some(general) = e.general.as_mut().filter(|g| !g.dormida) else { return Avance::Nada };
+    match core::mem::replace(&mut general.fase, Fase::Terminada) {
+        Fase::Terminada => Avance::Nada,
+        Fase::Leyendo(caja) => {
+            let leido = caja.tomar().take();
+            let Some(leido) = leido else {
+                general.fase = Fase::Leyendo(caja);
+                return Avance::Nada;
+            };
+            general.fase = Fase::Leido(leido);
+            Avance::Sigue
+        }
+        Fase::Leido(leido) => match reservar(e, etapas, leido) {
+            Some(c) => {
+                if let Some(g) = e.general.as_mut() {
+                    g.fase = Fase::Arrancando(c);
+                }
+                Avance::Sigue
+            }
+            None => Avance::Termino(Err(Falla::nueva("los motores no arrancaron (ver el informe)"))),
+        },
+        Fase::Arrancando(c) if c.avanzar(Some(&e.memorias)) => {
+            general.fase = Fase::Arrancando(c);
+            Avance::Sigue
+        }
+        Fase::Arrancando(c) => Avance::Termino(rematar(e, etapas, Motores::General(c))),
+    }
+}
+
+/// La GART y la memoria de los motores.
+fn reservar(e: &mut Equipo, etapas: &mut Etapas, leido: R<Leido>) -> Option<Box<Conjunto>> {
+    let microcodigo = etapas.anotar("microcódigo", leido)?;
+    let general = e.general.as_ref()?;
+    // Ya está si la máquina se durmió con el arranque a medias.
+    let gart = match e.memorias.gart() {
+        Some(g) => g.reanudar().map(|()| g),
+        None => {
+            let dominio = aparato::habilitar_dma(&e.aparato).map(|d| (d, String::from("dominio de DMA propio")));
+            let dominio = etapas.anotar("DMA y bus maestro", dominio)?;
+            e.memorias.iniciar_gart_con(dominio, general.generacion.clone())
+        }
+    };
     let gart = gart.map(|g| (g, String::from("memoria del sistema al alcance de la gráfica")));
-    let gart = etapas.anotar("GART", gart).ok_or_else(no)?;
+    let gart = etapas.anotar("GART", gart)?;
     e.microcodigo = microcodigo;
-    let motores = general.motores(&e.regs, gart, &e.memorias, &e.microcodigo);
-    let motores = motores.map(|m| (m, String::from("memoria reservada; sus etapas siguen")));
-    let motores = etapas.anotar("motor gráfico", motores).ok_or_else(no)?;
+    let conjunto = general.reservar(&e.regs, gart, &e.memorias, &e.microcodigo);
+    etapas.anotar("motor gráfico", conjunto.map(|c| (c, String::from("memoria reservada; sus etapas siguen"))))
+}
+
+/// Con los motores ya arrancados, lo que trabaja con ellos.
+fn rematar(e: &mut Equipo, etapas: &mut Etapas, motores: Motores) -> R<()> {
     let mut malas = 0u32;
     for (nombre, r) in motores.etapas() {
         malas += u32::from(r.is_err());
@@ -313,4 +444,23 @@ fn encender_con(e: &mut Equipo, etapas: &mut Etapas, leido: R<(Vec<Microcodigo>,
     }
     e.motores = Some(motores);
     if malas == 0 { Ok(()) } else { Err(Falla::nueva(format!("{malas} etapas de los motores fallaron (ver el informe)"))) }
+}
+
+/// Antes de dormir: lo que estuviera a medias se detiene y al despertar empieza
+/// otra vez.
+pub fn dormir(e: &mut Equipo) {
+    let Some(g) = e.general.as_mut() else { return };
+    g.dormida = true;
+    if matches!(g.fase, Fase::Arrancando(_)) {
+        let leido = (core::mem::take(&mut e.microcodigo), String::from("el que ya se había leído"));
+        // Al soltarlo devuelve al PSP lo suyo.
+        g.fase = Fase::Leido(Ok(leido));
+    }
+}
+
+/// Al despertar: sigue con lo que `dormir` dejó pendiente.
+pub fn despertar(e: &mut Equipo) -> R<()> {
+    let Some(g) = e.general.as_mut() else { return Ok(()) };
+    g.dormida = false;
+    if matches!(g.fase, Fase::Terminada) { Ok(()) } else { g.pedir_paso() }
 }

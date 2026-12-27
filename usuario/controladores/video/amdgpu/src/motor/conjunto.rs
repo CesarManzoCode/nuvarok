@@ -60,6 +60,26 @@ const GRAFICOS: &str = "gráficos";
 const COMPUTO: &str = "cómputo";
 const COPIAS: &str = "SDMA";
 
+/// Las partes del arranque, en su orden. Ninguna espera más que a un motor.
+#[derive(Clone, Copy)]
+enum Paso {
+    Avisos,
+    EnergiaIntegrada,
+    /// Una parte del sistema del PSP.
+    Sistema(usize),
+    /// Una pieza del microcódigo de los motores.
+    Carga(usize),
+    Asd,
+    EnergiaCargada,
+    Reparto,
+    Memoria,
+    Rlc,
+    Planificador,
+    Computo,
+    Graficos,
+    Copias,
+}
+
 pub struct Conjunto {
     regs: Rc<dyn Registros>,
     gart: Rc<Gart>,
@@ -80,13 +100,17 @@ pub struct Conjunto {
     /// Recuperaciones seguidas de cada motor y la última valla cumplida al
     /// hacer la más reciente.
     intentos: [Cell<(u32, u64)>; 3],
+    /// Lo que sigue del arranque, y lo que lleva escrito su etapa a medias.
+    siguiente: Cell<Option<Paso>>,
+    escrito: RefCell<String>,
 }
 
 impl Conjunto {
-    /// Reserva la memoria y arranca los motores. Solo es error que falte la
-    /// memoria o que el chip no se conozca; un motor que no arranca se ve en
-    /// `etapas` y su anillo es `None`. `gart` se inició con `generacion`.
-    pub fn iniciar(
+    /// Reserva la memoria; los motores arrancan con `arrancar` o por partes con
+    /// `avanzar`. Solo es error que falte la memoria o que el chip no se
+    /// conozca; un motor que no arranca se ve en `etapas` y su anillo es `None`.
+    /// `gart` se inició con `generacion`.
+    pub fn nuevo(
         regs: Rc<dyn Registros>,
         gart: Rc<Gart>,
         generacion: Rc<General>,
@@ -104,7 +128,7 @@ impl Conjunto {
         let anillo = |motor| AnilloMotor::nuevo(motor, regs.clone(), espacios.clone(), sucesos.clone(), control.clone(), mem);
         // Ninguna pieza es mayor que el archivo del que sale.
         let mayor = microcodigo.iter().map(|m| m.datos.len()).max().unwrap_or(0);
-        let conjunto = Conjunto {
+        Ok(Conjunto {
             limpio: mem.reservar(Clase::Video, ESTADO_LIMPIO, 4096)?,
             fijo: mem.reservar(Clase::Video, FIJO.max(computo::LARGO_FIJO), 4096)?,
             psp: Psp::nuevo(regs.clone(), generacion.clone(), p, mem, gart.video(), mayor)?,
@@ -122,9 +146,9 @@ impl Conjunto {
             generacion,
             gart,
             regs,
-        };
-        conjunto.arrancar(Some(mem));
-        Ok(conjunto)
+            siguiente: Cell::new(Some(Paso::Avisos)),
+            escrito: RefCell::new(String::new()),
+        })
     }
 
     fn perfil(&self) -> Perfil {
@@ -157,64 +181,155 @@ impl Conjunto {
 
     /// Todo desde el principio. `mem` hace falta la primera vez, cuando se sabe
     /// cuánta memoria protegida pide el PSP.
-    fn arrancar(&self, mem: Option<&dyn MemoriaVideo>) {
+    pub fn arrancar(&self, mem: Option<&dyn MemoriaVideo>) {
+        self.siguiente.set(Some(Paso::Avisos));
+        while self.avanzar(mem) {}
+    }
+
+    /// Lo del motor gráfico, con su microcódigo ya cargado.
+    fn arrancar_grafico(&self) {
+        let mut paso = Paso::Reparto;
+        loop {
+            match self.dar(paso, None) {
+                None | Some(Paso::Copias) => return,
+                Some(p) => paso = p,
+            }
+        }
+    }
+
+    /// Hace una parte del arranque; falso cuando ya no queda ninguna.
+    pub fn avanzar(&self, mem: Option<&dyn MemoriaVideo>) -> bool {
+        let Some(paso) = self.siguiente.take() else { return false };
+        self.siguiente.set(self.dar(paso, mem));
+        self.siguiente.get().is_some()
+    }
+
+    /// Hace `paso` y dice cuál sigue.
+    fn dar(&self, paso: Paso, mem: Option<&dyn MemoriaVideo>) -> Option<Paso> {
         let (regs, p) = (&*self.regs, self.perfil());
-        self.etapa("interrupciones", &[], || {
-            self.sucesos.interrupciones.encender().map(|()| String::from("anillo encendido"))
-        });
-        // Un motor apagado no recibe microcódigo: en las integradas se pide
-        // antes; en las tarjetas, la SMU todavía no tiene el suyo.
-        if p.integrada {
-            self.etapa(ENERGIA, &[], || energia::encender(regs, &p));
-        }
-        self.etapa(PSP, &[], || {
-            let hecho = self.psp.abrir(mem, &self.microcodigo)?;
-            Ok(format!("{hecho}; {}", self.psp.informe()))
-        });
-        self.etapa(CARGA, &[PSP], || self.psp.cargar_motores(&self.microcodigo));
-        self.etapa("ASD", &[PSP], || self.psp.cargar_asd(&self.microcodigo));
-        if !p.integrada {
-            self.etapa(ENERGIA, &[CARGA], || energia::encender(regs, &p));
-        } else if p.gen_ >= Gen::G11 {
-            self.etapa(ENERGIA, &[CARGA], || energia::encender_por_imu(regs, &p));
-        }
-        self.repartir();
-        self.arrancar_grafico();
-        self.arrancar_copias();
+        Some(match paso {
+            Paso::Avisos => {
+                self.etapa("interrupciones", &[], || {
+                    self.sucesos.interrupciones.encender().map(|()| String::from("anillo encendido"))
+                });
+                Paso::EnergiaIntegrada
+            }
+            // Un motor apagado no recibe microcódigo: en las integradas se pide
+            // antes; en las tarjetas, la SMU todavía no tiene el suyo.
+            Paso::EnergiaIntegrada => {
+                if p.integrada {
+                    self.etapa(ENERGIA, &[], || energia::encender(regs, &p));
+                }
+                Paso::Sistema(0)
+            }
+            Paso::Sistema(n) => match self.psp.levantar(&self.microcodigo, n) {
+                Ok(None) => Paso::Sistema(n + 1),
+                levantado => {
+                    self.etapa(PSP, &[], || {
+                        let hecho = self.psp.abrir(mem, &self.microcodigo, levantado?.unwrap_or_default())?;
+                        Ok(format!("{hecho}; {}", self.psp.informe()))
+                    });
+                    self.escrito.borrow_mut().clear();
+                    Paso::Carga(0)
+                }
+            },
+            Paso::Carga(n) => {
+                if self.etapa_bien(PSP) {
+                    let r = self.psp.cargar_motores(&self.microcodigo, n, &mut self.escrito.borrow_mut());
+                    if matches!(r, Ok(true)) {
+                        return Some(Paso::Carga(n + 1));
+                    }
+                    self.etapa(CARGA, &[], || r.map(|_| self.escrito.take()));
+                } else {
+                    self.etapa(CARGA, &[PSP], || Ok(String::new()));
+                }
+                Paso::Asd
+            }
+            Paso::Asd => {
+                self.etapa("ASD", &[PSP], || self.psp.cargar_asd(&self.microcodigo));
+                Paso::EnergiaCargada
+            }
+            Paso::EnergiaCargada => {
+                if !p.integrada {
+                    self.etapa(ENERGIA, &[CARGA], || energia::encender(regs, &p));
+                } else if p.gen_ >= Gen::G11 {
+                    self.etapa(ENERGIA, &[CARGA], || energia::encender_por_imu(regs, &p));
+                }
+                Paso::Reparto
+            }
+            Paso::Reparto => {
+                self.etapa(REPARTO, &[CARGA, ENERGIA], || self.repartir());
+                self.generacion.abrir_grafico(self.etapa_bien(REPARTO));
+                Paso::Memoria
+            }
+            Paso::Memoria => {
+                self.etapa(MEMORIA, &[REPARTO], || {
+                    self.gart.encender_grafico()?;
+                    self.espacios.reponer()?;
+                    Ok(String::from("GFXHUB en marcha"))
+                });
+                self.graficos.poner_vivo(false);
+                self.computo.poner_vivo(false);
+                Paso::Rlc
+            }
+            Paso::Rlc => {
+                self.etapa(RLC, &[MEMORIA], || self.preparar_grafico());
+                Paso::Planificador
+            }
+            Paso::Planificador => {
+                if let Some(mes) = &self.mes {
+                    self.etapa(PLANIFICADOR, &[RLC], || mes.arrancar(&self.acceso(), &p, &self.microcodigo));
+                }
+                Paso::Computo
+            }
+            // Primero el cómputo: abre la entrada de las campanas del CP (E-199).
+            Paso::Computo => {
+                self.etapa(COMPUTO, self.antes_de_las_colas(), || self.levantar_computo());
+                self.computo.poner_vivo(self.etapa_bien(COMPUTO));
+                Paso::Graficos
+            }
+            Paso::Graficos => {
+                self.etapa(GRAFICOS, self.antes_de_las_colas(), || self.levantar_graficos());
+                self.graficos.poner_vivo(self.etapa_bien(GRAFICOS));
+                if self.computo.vivo() || self.graficos.vivo() {
+                    gfx::encender_avisos(&self.acceso());
+                }
+                Paso::Copias
+            }
+            Paso::Copias => {
+                self.arrancar_copias();
+                return None;
+            }
+        })
+    }
+
+    fn antes_de_las_colas(&self) -> &'static [&'static str] {
+        if self.mes.is_some() { &[RLC, PLANIFICADOR] } else { &[RLC] }
     }
 
     /// El microcódigo en sus procesadores. En GCN 5 lo pone el PSP; en RDNA lo
     /// reparte el RLC, que ya corre.
-    fn repartir(&self) {
+    fn repartir(&self) -> R<String> {
         let (a, p) = (self.acceso(), self.perfil());
-        self.etapa(REPARTO, &[CARGA, ENERGIA], || {
-            if a.leer(gc::GRBM_STATUS) == u32::MAX {
-                return Err(Falla::nueva("GRBM_STATUS=0xffffffff: el motor gráfico no contesta"));
-            }
-            if p.gen_ == Gen::G9 {
-                return Ok(String::from("puesto por el PSP"));
-            }
-            gfx::esperar_autocarga(&a, &p)?;
-            if p.gen_ >= Gen::G11 && a.leer(gc::GB_ADDR_CONFIG) == 0 {
-                return Err(Falla::nueva("GB_ADDR_CONFIG=0: el motor gráfico quedó sin configurar"));
-            }
-            let mut s = String::from("repartido por el RLC");
-            if p.gen_ == Gen::G12 {
-                dorados::graficos(&a, &p)?;
-            }
-            if self.rs64()? {
-                gfx::preparar_rs64(&a, &self.microcodigo)?;
-                s += ", procesadores RS64";
-            }
-            Ok(s)
-        });
-        let listo = self.etapa_bien(REPARTO);
-        self.generacion.abrir_grafico(listo);
-        self.etapa(MEMORIA, &[REPARTO], || {
-            self.gart.encender_grafico()?;
-            self.espacios.reponer()?;
-            Ok(String::from("GFXHUB en marcha"))
-        });
+        if a.leer(gc::GRBM_STATUS) == u32::MAX {
+            return Err(Falla::nueva("GRBM_STATUS=0xffffffff: el motor gráfico no contesta"));
+        }
+        if p.gen_ == Gen::G9 {
+            return Ok(String::from("puesto por el PSP"));
+        }
+        gfx::esperar_autocarga(&a, &p)?;
+        if p.gen_ >= Gen::G11 && a.leer(gc::GB_ADDR_CONFIG) == 0 {
+            return Err(Falla::nueva("GB_ADDR_CONFIG=0: el motor gráfico quedó sin configurar"));
+        }
+        let mut s = String::from("repartido por el RLC");
+        if p.gen_ == Gen::G12 {
+            dorados::graficos(&a, &p)?;
+        }
+        if self.rs64()? {
+            gfx::preparar_rs64(&a, &self.microcodigo)?;
+            s += ", procesadores RS64";
+        }
+        Ok(s)
     }
 
     fn arrancar_copias(&self) {
@@ -223,24 +338,6 @@ impl Conjunto {
             sdma::arrancar(&self.acceso(), &self.perfil(), &self.generacion.puente, &self.copias)
         });
         self.copias.poner_vivo(self.etapa_bien(COPIAS));
-    }
-
-    fn arrancar_grafico(&self) {
-        self.graficos.poner_vivo(false);
-        self.computo.poner_vivo(false);
-        self.etapa(RLC, &[MEMORIA], || self.preparar_grafico());
-        if let Some(mes) = &self.mes {
-            self.etapa(PLANIFICADOR, &[RLC], || mes.arrancar(&self.acceso(), &self.perfil(), &self.microcodigo));
-        }
-        let antes: &[&'static str] = if self.mes.is_some() { &[RLC, PLANIFICADOR] } else { &[RLC] };
-        // Primero el cómputo: abre la entrada de las campanas del CP (E-199).
-        self.etapa(COMPUTO, antes, || self.levantar_computo());
-        self.computo.poner_vivo(self.etapa_bien(COMPUTO));
-        self.etapa(GRAFICOS, antes, || self.levantar_graficos());
-        self.graficos.poner_vivo(self.etapa_bien(GRAFICOS));
-        if self.computo.vivo() || self.graficos.vivo() {
-            gfx::encender_avisos(&self.acceso());
-        }
     }
 
     /// Lo que va entre el microcódigo y las colas.
@@ -545,7 +642,6 @@ impl Conjunto {
             // El reinicio se lleva lo que el PSP cargó en los procesadores (E-209).
             self.etapa(CARGA, &[PSP], || self.cargar_grafico());
         }
-        self.repartir();
         self.arrancar_grafico();
         s
     }
