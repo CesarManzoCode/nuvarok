@@ -104,6 +104,7 @@ mod cirrus_amp;
 mod dialog;
 mod everest;
 mod maxim;
+mod nuvoton;
 mod sin_placa;
 mod realtek_sdca;
 mod realtek_sdw;
