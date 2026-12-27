@@ -528,7 +528,7 @@ impl Chip {
     /// Las guardadas de un enlace que acaba de encenderse.
     pub fn poner_claves_grupo(&mut self, i: usize, e: usize) -> Result<(), Fallo> {
         if !self.nuevo() {
-            return Ok(());
+            return self.poner_grupo_viejo(i, e);
         }
         for c in self.interfaces[i].enlaces[e].llaves.clone() {
             if !self.interfaces[i].enlaces[e].claves.iter().any(|v| v.0 == c.indice) {
@@ -545,7 +545,7 @@ impl Chip {
         Ok(())
     }
 
-    fn quitar_puesta(&mut self, i: usize, e: usize, v: (u8, u32, u32)) -> Result<(), Fallo> {
+    pub fn quitar_puesta(&mut self, i: usize, e: usize, v: (u8, u32, u32)) -> Result<(), Fallo> {
         if self.nuevo() {
             self.orden(5, 0x18, Arma::nueva().w(QUITAR).w(v.1).w(u32::from(v.0)).w(v.2).hasta(LARGO_CLAVE))?;
         } else {
@@ -578,7 +578,7 @@ impl Chip {
         r
     }
 
-    fn sacar_clave_de(&mut self, k: usize, indice: u8) -> Result<(), Fallo> {
+    pub fn sacar_clave_de(&mut self, k: usize, indice: u8) -> Result<(), Fallo> {
         let Some(n) = self.estaciones[k].claves.iter().position(|v| v.0 == indice) else { return Ok(()) };
         let (_, banderas) = self.estaciones[k].claves.remove(n);
         if self.estaciones[k].claves.is_empty() {
