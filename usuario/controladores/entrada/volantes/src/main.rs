@@ -1,5 +1,5 @@
-//! Volantes con fuerza propia: los de Logitech (G25 a G29 y sus antecesores),
-//! las bases de Fanatec y los T300RS y afines de Thrustmaster. Los volantes
+//! Volantes con fuerza propia: los de Logitech (hasta el G29, G920 y G923), las
+//! bases de Fanatec y los de Thrustmaster (T150, TMX, T300RS y afines). Los volantes
 //! con fuerza PID no necesitan módulo propio: los toma `ctl-entrada-hid-usb`.
 //! Formatos en la hoja I-121.
 
@@ -8,6 +8,8 @@
 
 extern crate alloc;
 
+mod condiciones;
+mod hidpp;
 mod mezcla;
 mod volante;
 
@@ -29,6 +31,8 @@ const MAYOR: usize = 64;
 
 /// El Thrustmaster recién enchufado, antes de pasar a su modo completo.
 const THRUSTMASTER_SIN_MODO: u16 = 0xb65d;
+/// El G923 de PlayStation antes de pasar a su modo propio.
+const G923_PLAYSTATION: u16 = 0xc267;
 
 controlador::modulo! {
     nombre: "ctl-entrada-volantes",
@@ -44,6 +48,11 @@ controlador::modulo! {
         Regla::usb(0x046d, 0xc29b).interfaz_usb(3, 0, 0),
         Regla::usb(0x046d, 0xc24f).interfaz_usb(3, 0, 0),
         Regla::usb(0x046d, 0xca03).interfaz_usb(3, 0, 0),
+        // G920 y G923: el de Xbox, el de PlayStation y ya en su modo propio.
+        Regla::usb(0x046d, 0xc262).interfaz_usb(3, 0, 0),
+        Regla::usb(0x046d, 0xc26e).interfaz_usb(3, 0, 0),
+        Regla::usb(0x046d, 0xc266).interfaz_usb(3, 0, 0),
+        Regla::usb(0x046d, G923_PLAYSTATION).interfaz_usb(3, 0, 0),
         // Fanatec.
         Regla::usb(0x0eb7, 0x0001).interfaz_usb(3, 0, 0),
         Regla::usb(0x0eb7, 0x0004).interfaz_usb(3, 0, 0),
@@ -60,6 +69,10 @@ controlador::modulo! {
         Regla::usb(0x044f, 0xb696).interfaz_usb(3, 0, 0),
         Regla::usb(0x044f, 0xb669).interfaz_usb(3, 0, 0),
         Regla::usb(0x044f, 0xb692).interfaz_usb(3, 0, 0),
+        // T300RS en modo avanzado, T150 y TMX.
+        Regla::usb(0x044f, 0xb66f).interfaz_usb(3, 0, 0),
+        Regla::usb(0x044f, 0xb677).interfaz_usb(3, 0, 0),
+        Regla::usb(0x044f, 0xb67f).interfaz_usb(3, 0, 0),
     ],
     firmware: &[],
     iniciar: iniciar,
@@ -72,11 +85,14 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorEntrada>, Fallo> {
     if fabricante == 0x044f && producto == THRUSTMASTER_SIN_MODO {
         return cambiar_de_modo(aparato, diario);
     }
+    if fabricante == 0x046d && producto == G923_PLAYSTATION {
+        return pedir_modo_propio(aparato, diario);
+    }
     let usb = hid::usb::Usb::abrir(aparato, avisos)?;
-    let marca = Marca::de(fabricante);
+    let marca = Marca::de(fabricante, producto);
     let datos = usb.datos();
     // El T300RS en modo PS3 declara mal sus pedales: su informe se lee aquí.
-    let descriptor = if fabricante == 0x044f && producto == 0xb66e {
+    let descriptor = if fabricante == 0x044f && matches!(producto, 0xb66e | 0xb66f) {
         None
     } else {
         Some(Descriptor::analizar(&usb.descriptor_de_informes()?)?)
@@ -106,6 +122,19 @@ fn cambiar_de_modo(aparato: Box<dyn AparatoUsb>, mut diario: Diario) -> Result<B
     // Se reinicia antes de contestar: el fallo del pedido no dice nada.
     let respuesta = aparato.control_salida(cambiar, &[], 1000);
     diario.anotar(alloc::format!("volante modelo {:#04x}: pedido el modo {:#06x} ({:?})", r[7], modo, respuesta.err()));
+    Ok(Box::new(Cambiando { aparato, diario }))
+}
+
+/// El G923 en modo PlayStation: con el informe de salida 0x30 se desconecta y
+/// vuelve como 0xc266.
+fn pedir_modo_propio(aparato: Box<dyn AparatoUsb>, mut diario: Diario) -> Result<Box<dyn ControladorEntrada>, Fallo> {
+    // SET_REPORT de HID: informe de salida (2) número 0x30.
+    let interfaz = aparato.interfaces().first().map_or(0, |i| u16::from(i.numero));
+    let poner = Pedido { tipo: tipo::CLASE | tipo::INTERFAZ, pedido: 0x09, valor: 0x0230, indice: interfaz };
+    aparato
+        .control_salida(poner, &[0x30, 0xf8, 0x09, 0x07, 0x01, 0x01, 0, 0], 1000)
+        .map_err(|e| e.en("pedir al G923 su modo propio"))?;
+    diario.anotar(String::from("G923 en modo PlayStation: pedido su modo propio"));
     Ok(Box::new(Cambiando { aparato, diario }))
 }
 
