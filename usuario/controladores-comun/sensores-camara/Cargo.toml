@@ -1,0 +1,12 @@
+[package]
+name = "comun-sensores-camara"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+test = false
+bench = false
+
+[dependencies]
+controlador = { path = "../../controlador" }

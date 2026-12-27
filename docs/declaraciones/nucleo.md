@@ -88,6 +88,8 @@ el estado de cada parte está en `estado-actual.md`.
 | `cpu/pila_sombra.rs`, `tareas/pila_sombra.rs` | `pila-sombra` | pila sombra del procesador (CET) del núcleo y de usuario |
 | `fallos/volcado.rs` | `volcado` | volcado de memoria de un fallo del núcleo |
 
+`smbios.rs` copia al arrancar las estructuras SMBIOS 3 (marca, modelo y placa) para la llamada `EquipoSmbios`.
+
 ## Reglas del código
 
 - Rust estable 1.98, edición 2024, `#![no_std]`. Ninguna dependencia externa:

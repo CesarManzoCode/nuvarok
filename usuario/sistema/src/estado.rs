@@ -36,6 +36,7 @@ const PRIMERA_CLAVE: u64 = 16;
 pub const INSTALADOR: &str = "instalador.elf";
 pub const INTERPRETE: &str = "interprete.elf";
 pub const ESCRITORIO: &str = "escritorio.elf";
+const APLICACIONES: &str = "aplicaciones.elf";
 /// Los programas del paquete que no se lanzan en una sesión.
 const SERVICIOS: &[&str] = &[
     "administrador.elf",
@@ -116,6 +117,8 @@ enum Pendiente {
 
 pub struct Estado {
     base: Base,
+    /// Si `camara` ya tiene dónde guardar los permisos.
+    camara_con_almacen: bool,
     archivos: archivos::Cliente,
     maquina: Option<Maquina>,
     /// Claves con las que se observan los servicios de la sesión.
@@ -177,6 +180,7 @@ fn decir(avisos: &[String]) {
 impl Estado {
     pub fn nuevo(base: Base, archivos: archivos::Cliente) -> Estado {
         Estado {
+            camara_con_almacen: false,
             base,
             archivos,
             maquina: None,
@@ -494,6 +498,30 @@ impl Estado {
         Ok((sesion, nuestro, clave))
     }
 
+    /// Una conexión con `camara` para quien la pide: del dueño para los programas
+    /// del sistema, delegada para la personalidad de Linux y a su nombre para los
+    /// demás.
+    fn canal_camara(&mut self, programa: u64) -> Option<Canal> {
+        let nombre = self.programas.iter().find(|p| p.clave == programa).map(|p| p.nombre.clone())?;
+        let primera = camara::Cliente::nuevo(Canal::desde_manija(self.base.camara.as_ref()?.duplicar_igual().ok()?));
+        // Donde guarda las reglas se le da antes que la primera conexión.
+        if !self.camara_con_almacen {
+            match levantar::conexion_archivos(&self.archivos) {
+                Ok(c) => match primera.encargar_almacen(c) {
+                    Ok(()) => self.camara_con_almacen = true,
+                    Err(f) => println!("sistema: darle a camara dónde guardar los permisos: {}", f.texto),
+                },
+                Err(t) => println!("sistema: darle a camara dónde guardar los permisos: {}", t),
+            }
+        }
+        let canal = match nombre.as_str() {
+            INTERPRETE | APLICACIONES => primera.encargar_conexion(""),
+            entorno::linux::NOMBRE_ARCHIVO => primera.encargar_delegada("linux"),
+            otro => primera.encargar_conexion(otro.strip_suffix(".elf").unwrap_or(otro)),
+        };
+        canal.map_err(|f| println!("sistema: otra conexión con camara: {}", f.texto)).ok()
+    }
+
     /// La conexión que pide un programa: la suya o, si es el instalador que ya
     /// terminó de instalar, la de la sesión recién creada.
     fn canal_pedido(&mut self, s: &mut Servidor, sesion: u32, programa: u64, nombre: &str) -> Result<Canal, Fallo> {
@@ -512,6 +540,8 @@ impl Estado {
             }
             entorno::sesion::DISTRIBUCIONES => self.canal_distribuciones(s),
             entorno::sesion::WIFI => self.base.wifi.as_ref().and_then(|w| w.conectar_canal().ok()),
+            entorno::sesion::CAMARA => self.canal_camara(programa),
+            entorno::sesion::VIDEO => self.base.video.as_ref().and_then(|v| v.conectar().ok()).map(|c| c.en_canal()),
             entorno::sesion::ENTRADA => self.base.entrada.as_ref().and_then(|e| e.conectar_canal().ok()),
             entorno::sesion::IMPRESION => self.base.impresion.as_ref().and_then(|c| {
                 base::conectar_sin_esperar(c).map_err(|t| println!("sistema: otra conexión con impresion: {}", t)).ok()

@@ -24,6 +24,7 @@ teclado = { path = "../teclado" }
 archivos = { path = "../archivos" }
 usuarios = { path = "../usuarios" }
 wifi = { path = "../wifi" }
+camara = { path = "../camara" }
 entrada = { path = "../entrada" }
 disco = { path = "../disco" }
 optica = { path = "../optica" }

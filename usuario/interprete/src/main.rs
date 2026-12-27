@@ -19,6 +19,7 @@ mod linux;
 mod shell;
 mod unidades_ordenes;
 mod wifi_ordenes;
+mod camara_ordenes;
 
 use biblioteca as nv;
 use entorno::Sesion;

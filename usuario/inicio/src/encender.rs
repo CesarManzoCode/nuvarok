@@ -39,6 +39,8 @@ pub struct Encendidos {
     entrada: Option<::entrada::Cliente>,
     /// La conexión con `impresion`, que arranca cuando hace falta.
     impresion: Option<Canal>,
+    /// La de `camara`, igual.
+    camara: Option<Canal>,
     buses: Option<Canal>,
 }
 
@@ -55,6 +57,7 @@ impl Encendidos {
             bluetooth: self.bluetooth.as_ref(),
             entrada: self.entrada.as_ref(),
             impresion: self.impresion.as_ref(),
+            camara: self.camara.as_ref(),
             buses: self.buses.as_ref(),
         }
     }
@@ -108,6 +111,7 @@ pub fn encender(ctx: &Ctx, inicio: &Inicio) -> Encendidos {
         bluetooth: None,
         entrada: None,
         impresion: None,
+        camara: None,
         buses: None,
     };
     let Some(admin) = dado("administrador de aparatos", administrador::encender(ctx, programas)) else { return e };
@@ -137,6 +141,7 @@ pub fn encender(ctx: &Ctx, inicio: &Inicio) -> Encendidos {
         e.sonido = dado("sonido", sonido::encender(ctx, programas, &admin, &mut m));
         let m = en_caliente::empezar(ctx, programas, &admin, m);
         e.impresion = dado("impresión", en_caliente::a_pedido(ctx, programas, &admin, &m, recibe::IMPRESION));
+        e.camara = dado("cámaras", en_caliente::a_pedido(ctx, programas, &admin, &m, recibe::CAMARA));
         e.buses = dado("buses", m.tomar().conexion_de_buses());
         e._manejadores = Some(m);
     }

@@ -22,9 +22,10 @@
 
 use core::sync::atomic::{AtomicPtr, Ordering};
 
-use crate::{avisos, dinamico, energia, hilo, medir, memoria, panico, tiempo};
+use crate::{anfitrion, avisos, dinamico, energia, hilo, medir, memoria, panico, tiempo};
 
 pub(crate) struct Estaticos {
+    pub(crate) anfitrion: anfitrion::Propios,
     pub(crate) avisos: avisos::Propios,
     pub(crate) dinamico: dinamico::Propios,
     pub(crate) energia: energia::Propios,
@@ -36,6 +37,7 @@ pub(crate) struct Estaticos {
 }
 
 static PROPIOS: Estaticos = Estaticos {
+    anfitrion: anfitrion::Propios::nuevos(),
     avisos: avisos::Propios::nuevos(),
     dinamico: dinamico::Propios::nuevos(),
     energia: energia::Propios::nuevos(),
