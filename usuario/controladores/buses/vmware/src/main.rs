@@ -1,6 +1,6 @@
 //! Los servicios de VMware: hora, memoria prestada (globo), apagado, puntero
-//! absoluto y mensajería, por la puerta trasera. Se carga con el aparato VMCI, que toda máquina de VMware
-//! tiene. Los datos, en I-084. Declaración:
+//! absoluto y mensajería, por la puerta trasera, y el socket por VMCI, el
+//! aparato que toda máquina de VMware tiene y con el que se carga. Los datos, en I-084. Declaración:
 //! `docs/declaraciones/ctl-buses-vmware.md`.
 
 #![no_std]
@@ -13,6 +13,8 @@ mod globo;
 mod mensajes;
 mod puerta;
 mod puntero;
+mod vmci;
+mod vsock;
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -24,6 +26,7 @@ use biblioteca as nv;
 use controlador::familias::buses::{Buses, CambioBus, ControladorBuses, Ofrecido};
 use controlador::familias::{Comun, Reanudacion};
 use controlador::modulo::Diario;
+use controlador::pci::{Dma, Vectores};
 use controlador::{Avisos, Con, Contexto, Fallo, Regla};
 use nv::interfaz::{Paquete, modo_espera, senales};
 use nv::manija::Temporizador;
@@ -33,6 +36,7 @@ use nv::tiempo::{Duracion, plazo_en};
 use canales::{AVISO_CAMBIO, Compartido};
 use globo::Prestada;
 use mensajes::{Canal, TCLO};
+use vsock::{Enchufe, PUERTO, Puerto};
 
 controlador::modulo! {
     nombre: "ctl-buses-vmware",
@@ -43,6 +47,8 @@ controlador::modulo! {
 }
 
 const AVISO_RELOJ: u32 = 0;
+/// La interrupción de VMCI (el 1 es `AVISO_CAMBIO`).
+const AVISO_VMCI: u32 = 2;
 const PERIODO_MS: u64 = 1000;
 /// Con alguien usando la mensajería: sus pedidos no esperan un segundo.
 const PERIODO_MENSAJES_MS: u64 = 100;
@@ -74,6 +80,7 @@ struct Modulo {
     respuesta: Vec<u8>,
     globo: Option<Prestada>,
     compartido: Arc<Mutex<Compartido>>,
+    socket: Option<Socket>,
     periodo_ms: u64,
     /// Lo que falta para las tareas de cada segundo y de cada minuto.
     sin_segundo: u64,
@@ -81,6 +88,27 @@ struct Modulo {
     puntero_movido: bool,
     suspendido: bool,
     diario: Diario,
+}
+
+/// El socket sobre VMCI, que necesita el aparato.
+struct Socket {
+    enchufe: Arc<Mutex<Enchufe>>,
+    vectores: Vectores,
+    ofrecido: bool,
+    /// Mientras viva, los puertos y la memoria del aparato siguen siendo de aquí.
+    _aparato: nv::Aparato,
+}
+
+impl Socket {
+    fn abrir(aparato: nv::Aparato, avisos: &Avisos) -> Result<Socket, Fallo> {
+        aparato.bus_maestro(true).con("AparatoBusMaestro")?;
+        // Con páginas de 32 bits, VMCI direcciona 44.
+        let dma = Dma::nuevo(&aparato, 44)?;
+        let registros = vmci::Vmci::nuevo(&aparato)?;
+        let vectores = Vectores::pedir(&aparato, avisos, AVISO_VMCI, 1, 1)?;
+        let enchufe = Arc::new(Mutex::new(Enchufe::nuevo(registros, dma)?));
+        Ok(Socket { enchufe, vectores, ofrecido: false, _aparato: aparato })
+    }
 }
 
 fn presentarse(diario: &mut Diario) {
@@ -211,7 +239,7 @@ impl Comun for Modulo {
             "servicios de VMware: {} páginas prestadas, pedidos del anfitrión {}",
             self.globo.as_ref().map_or(0, Prestada::paginas),
             if self.pedidos.is_some() { "abiertos" } else { "cerrados" },
-        )
+        ) + &self.socket.as_ref().map_or_else(String::new, |s| format!("; {}", s.enchufe.tomar().describir()))
     }
 
     fn diario(&self) -> Vec<String> {
@@ -226,6 +254,11 @@ impl Comun for Modulo {
         self.suspendido = true;
         self.reloj.cancelar().ok();
         self.pedidos = None;
+        if let Some(s) = &self.socket
+            && let Err(f) = s.enchufe.tomar().detener()
+        {
+            self.diario.avisar(format!("socket: {}", f));
+        }
         alloc::vec![String::from("servicios de VMware quietos")]
     }
 
@@ -239,6 +272,11 @@ impl Comun for Modulo {
             notas.push(format!("hora: {}", f));
         }
         presentarse(&mut self.diario);
+        if let Some(s) = &self.socket
+            && let Err(f) = s.enchufe.tomar().arrancar()
+        {
+            notas.push(format!("socket: {}", f));
+        }
         if let Err(f) = self.compartido.tomar().despertar() {
             notas.push(format!("puntero: {}", f));
         }
@@ -250,13 +288,30 @@ impl Comun for Modulo {
 impl ControladorBuses for Modulo {
     fn ofrecer(&mut self) -> Vec<(String, Ofrecido)> {
         let canales = canales::ofrecidos(&self.compartido);
-        canales.into_iter().map(|(lugar, c)| (String::from(lugar), Ofrecido::Anfitrion(c))).collect()
+        let mut ofrecidos: Vec<_> =
+            canales.into_iter().map(|(lugar, c)| (String::from(lugar), Ofrecido::Anfitrion(c))).collect();
+        if let Some(s) = &mut self.socket
+            && !s.ofrecido
+        {
+            s.ofrecido = true;
+            ofrecidos.push((format!("vsock{}", PUERTO), Ofrecido::Serie(Puerto::caja(&s.enchufe))));
+        }
+        ofrecidos
     }
 
     fn atender(&mut self, numero: u32, _paquete: &Paquete) -> Vec<CambioBus> {
         if numero == AVISO_RELOJ && !self.suspendido {
             self.vuelta();
             self.armar_reloj();
+        } else if numero == AVISO_VMCI && !self.suspendido {
+            if let Some(s) = &self.socket {
+                if let Err(f) = s.enchufe.tomar().interrupcion(s.vectores.es_linea()) {
+                    self.diario.avisar(format!("socket: {}", f));
+                }
+                if let Err(f) = s.vectores.confirmar(0) {
+                    self.diario.avisar(format!("socket: {}", f));
+                }
+            }
         } else if numero == AVISO_CAMBIO && !self.suspendido {
             self.puntero_movido = false;
             self.armar_reloj();
@@ -267,8 +322,7 @@ impl ControladorBuses for Modulo {
 
 fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorBuses>, Fallo> {
     let Contexto { aparato, avisos, mut diario, .. } = contexto;
-    // El aparato VMCI solo dice que es VMware: no se toca.
-    aparato.pci()?;
+    let aparato = aparato.pci()?;
     if puerta::orden(puerta::VERSION)?.b != puerta::MAGIA {
         return Err(Fallo::no_soportado("la puerta trasera de VMware no contesta"));
     }
@@ -286,6 +340,13 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorBuses>, Fallo> {
     };
     presentarse(&mut diario);
     let compartido = Arc::new(Mutex::new(Compartido::nuevo(avisos.duplicar()?)));
+    let socket = match Socket::abrir(aparato, &avisos) {
+        Ok(s) => Some(s),
+        Err(f) => {
+            diario.avisar(format!("sin socket de VMware: {}", f));
+            None
+        }
+    };
     let mut modulo = Modulo {
         _avisos: avisos,
         reloj,
@@ -293,6 +354,7 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorBuses>, Fallo> {
         respuesta: Vec::new(),
         globo,
         compartido,
+        socket,
         periodo_ms: PERIODO_MS,
         sin_segundo: 0,
         sin_hora: 0,
