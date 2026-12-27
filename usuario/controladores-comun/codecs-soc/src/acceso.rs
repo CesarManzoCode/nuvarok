@@ -35,6 +35,17 @@ pub enum Paginas {
     LibroPagina,
 }
 
+/// Cómo se llega a los registros de un chip por SoundWire.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModoSdw {
+    /// Cada byte del valor en su dirección.
+    Directo,
+    /// La lectura puede llegar tarde y hay que preguntar (Cirrus CS42L42).
+    Diferido,
+    /// Por una ventana de registros: orden, dirección y dato (Realtek RT5682).
+    Ventana,
+}
+
 /// La forma de los registros de un chip.
 #[derive(Clone, Copy, Debug)]
 pub struct Forma {
@@ -45,11 +56,57 @@ pub struct Forma {
     pub paginas: Paginas,
     /// En SoundWire, lo que se suma a la dirección.
     pub base_sdw: u32,
+    pub sdw: ModoSdw,
 }
 
 impl Forma {
     pub const fn de(direccion: u8, valor: u8) -> Forma {
-        Forma { direccion, valor, paginas: Paginas::No, base_sdw: 0 }
+        Forma { direccion, valor, paginas: Paginas::No, base_sdw: 0, sdw: ModoSdw::Directo }
+    }
+}
+
+/// Espera a que el estado de acceso (registro 0xd0) diga `mascara == valor`.
+fn diferido_libre(a: &dyn AparatoSoundWire, mascara: u8, valor: u8) -> Result<u8, Fallo> {
+    let mut ultimo = Ok(0);
+    let listo = espera::hasta(1_000, || {
+        ultimo = a.leer(0xd0);
+        matches!(ultimo, Ok(v) if v & mascara == valor)
+    });
+    match (listo, ultimo) {
+        (true, Ok(v)) => Ok(v),
+        (_, Err(f)) => Err(f),
+        (false, Ok(_)) => Err(Fallo::plazo("el acceso a registros del códec no termina")),
+    }
+}
+
+/// Una lectura que puede tardar: si llegó tarde, el dato queda en 0xd8.
+fn leer_diferido(a: &dyn AparatoSoundWire, registro: u32) -> Result<u8, Fallo> {
+    diferido_libre(a, 0x04, 0)?;
+    let directo = a.leer(registro)?;
+    if a.leer(0xd0)? & 0x08 == 0 {
+        return Ok(directo);
+    }
+    diferido_libre(a, 0x01, 0x01)?;
+    a.leer(0xd8)
+}
+
+/// Un registro de 16 bits por la ventana: la orden en 0x3008, la dirección en
+/// 0x3001/0x3000 y el dato en 0x3005/0x3004, con la parte alta primero.
+fn ventana(a: &dyn AparatoSoundWire, registro: u32, escribe: Option<&[u8]>, destino: &mut [u8]) -> Result<(), Fallo> {
+    a.escribir(0x3008, u8::from(escribe.is_some()))?;
+    a.escribir(0x3001, (registro >> 8) as u8)?;
+    a.escribir(0x3000, registro as u8)?;
+    match escribe {
+        Some(d) => {
+            a.escribir(0x3005, d.first().copied().unwrap_or(0))?;
+            a.escribir(0x3004, d.get(1).copied().unwrap_or(0))
+        }
+        None => {
+            for (x, r) in destino.iter_mut().zip([0x3005, 0x3004]) {
+                *x = a.leer(r)?;
+            }
+            Ok(())
+        }
     }
 }
 
@@ -141,12 +198,18 @@ impl Acceso {
                 b.extend_from_slice(datos);
                 a.transferir(&mut [TramoSpi::Escribir(&b)], PLAZO_MS)
             }
-            Via::Sdw(a) => {
-                for (i, &d) in datos.iter().enumerate() {
-                    a.escribir(self.forma.base_sdw.wrapping_add(registro).wrapping_add(i as u32), d)?;
+            Via::Sdw(a) => match self.forma.sdw {
+                ModoSdw::Ventana => ventana(a.as_ref(), registro, Some(datos), &mut []),
+                modo => {
+                    for (i, &d) in datos.iter().enumerate() {
+                        if modo == ModoSdw::Diferido {
+                            diferido_libre(a.as_ref(), 0x04, 0)?;
+                        }
+                        a.escribir(self.forma.base_sdw.wrapping_add(registro).wrapping_add(i as u32), d)?;
+                    }
+                    Ok(())
                 }
-                Ok(())
-            }
+            },
         }
     }
 
@@ -168,12 +231,16 @@ impl Acceso {
                 }
                 a.transferir(&mut [TramoSpi::Escribir(&b), TramoSpi::Leer(destino)], PLAZO_MS)
             }
-            Via::Sdw(a) => {
-                for (i, d) in destino.iter_mut().enumerate() {
-                    *d = a.leer(self.forma.base_sdw.wrapping_add(registro).wrapping_add(i as u32))?;
+            Via::Sdw(a) => match self.forma.sdw {
+                ModoSdw::Ventana => ventana(a.as_ref(), registro, None, destino),
+                modo => {
+                    for (i, d) in destino.iter_mut().enumerate() {
+                        let r = self.forma.base_sdw.wrapping_add(registro).wrapping_add(i as u32);
+                        *d = if modo == ModoSdw::Diferido { leer_diferido(a.as_ref(), r)? } else { a.leer(r)? };
+                    }
+                    Ok(())
                 }
-                Ok(())
-            }
+            },
         }
     }
 
@@ -199,7 +266,7 @@ impl Acceso {
         let n = usize::from(self.forma.valor).clamp(1, 4);
         match &self.via {
             // En SoundWire los registros de 32 bits van de menor a mayor.
-            Via::Sdw(_) => valor.to_le_bytes()[..n].to_vec(),
+            Via::Sdw(_) if self.forma.sdw != ModoSdw::Ventana => valor.to_le_bytes()[..n].to_vec(),
             _ => valor.to_be_bytes()[4 - n..].to_vec(),
         }
     }
@@ -215,7 +282,7 @@ impl Acceso {
         let mut b = [0u8; 4];
         self.cruda_leer(dir, &mut b[..n]).con(&format!("leer {:#010x}", registro))?;
         Ok(match &self.via {
-            Via::Sdw(_) => u32::from_le_bytes(b),
+            Via::Sdw(_) if self.forma.sdw != ModoSdw::Ventana => u32::from_le_bytes(b),
             _ => u32::from_be_bytes(b) >> (8 * (4 - n)),
         })
     }

@@ -3,7 +3,7 @@
 use alloc::boxed::Box;
 
 use crate::Reconocido;
-use crate::acceso::{Forma, Paginas};
+use crate::acceso::{Forma, ModoSdw, Paginas};
 use crate::aw88399::Aw88399;
 use crate::chip::Chip;
 use crate::cirrus_amp::Cs35l56;
@@ -30,6 +30,8 @@ const CIRRUS: Forma = Forma { base_sdw: 0x8000, ..Forma::de(4, 4) };
 const TI: Forma = Forma { paginas: Paginas::LibroPagina, ..Forma::de(1, 1) };
 /// Registros de un byte en páginas de 256.
 const PAGINADO: Forma = Forma { paginas: Paginas::Pagina, ..Forma::de(1, 1) };
+/// CS42L42 por SoundWire: la dirección entera, 0x8000 más arriba.
+const CS42L42_SDW: Forma = Forma { base_sdw: 0x8000, sdw: ModoSdw::Diferido, ..Forma::de(4, 1) };
 /// Realtek SoundWire: dirección de 32 bits y valores de un byte.
 const REALTEK: Forma = Forma::de(4, 1);
 
@@ -91,6 +93,7 @@ pub(crate) fn por_soundwire(fabricante: u16, pieza: u16, clase: u8) -> Option<Re
         (0x025d, 0x1316) => tabla(REALTEK, &hda::RT1316),
         (0x025d, 0x1318) => tabla(REALTEK, &hda::RT1318),
         (0x019f, 0x8373) => chip(Forma::de(4, 1), Max98373::nuevo()),
+        (0x01fa, 0x4242) => tabla(CS42L42_SDW, &cs42l42::CS42L42_SDW),
         (0x01fa, 0x4243) => chip(Forma::de(4, 4), Cs42l43::nuevo()),
         (0x01fa, 0x3556 | 0x3557) => chip(CIRRUS, Cs35l56::nuevo(false)),
         (0x01fa, 0x3562 | 0x3563) => chip(CIRRUS, Cs35l56::nuevo(true)),

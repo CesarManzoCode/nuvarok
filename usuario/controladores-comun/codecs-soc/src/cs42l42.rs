@@ -1,9 +1,9 @@
-//! Cirrus Logic CS42L42 por I²C (registros de 8 bits en páginas): auriculares y
-//! micrófono. Su reloj sale de una PLL que toma el reloj de bit del enlace, y
-//! las entradas de su tabla son las de la hoja de datos.
+//! Cirrus Logic CS42L42 (registros de 8 bits en páginas), por I²C o por
+//! SoundWire: auriculares y micrófono. Su reloj sale de una PLL que toma el
+//! reloj de bit del enlace I²S o el del bus SoundWire.
 
 
-use controlador::familias::sonido::{Enlace, FormatoI2s, TipoPunto};
+use controlador::familias::sonido::{Enlace, EnlaceDigital, FormatoI2s, TipoPunto};
 use controlador::{Con, Fallo};
 
 use crate::acceso::Acceso;
@@ -32,7 +32,7 @@ const fn ajuste(bclk: u32, predivisor: u32, entera: u32, fraccion: u32, interno:
     Ajuste { bclk, predivisor, entera, fraccion, divisor: 0x10, interno, calibracion, n }
 }
 
-const AJUSTES: [Ajuste; 7] = [
+const AJUSTES: [Ajuste; 12] = [
     ajuste(1_411_200, 0, 0x80, 0x000000, 11_289_600, 128, 2),
     ajuste(1_536_000, 0, 0x7d, 0x000000, 12_000_000, 125, 2),
     ajuste(2_822_400, 0, 0x40, 0x000000, 11_289_600, 128, 1),
@@ -40,6 +40,12 @@ const AJUSTES: [Ajuste; 7] = [
     ajuste(5_644_800, 1, 0x40, 0x000000, 11_289_600, 128, 1),
     ajuste(6_144_000, 1, 0x3e, 0x800000, 12_000_000, 125, 1),
     ajuste(6_144_000, 1, 0x40, 0x000000, 12_288_000, 128, 1),
+    // Relojes de bus SoundWire.
+    ajuste(2_400_000, 0, 0x50, 0x000000, 12_000_000, 80, 2),
+    ajuste(3_000_000, 0, 0x40, 0x000000, 12_000_000, 128, 1),
+    ajuste(4_800_000, 1, 0x50, 0x000000, 12_000_000, 80, 2),
+    ajuste(6_000_000, 1, 0x40, 0x000000, 12_000_000, 128, 1),
+    ajuste(9_600_000, 2, 0x50, 0x000000, 12_000_000, 80, 2),
 ];
 
 fn arranque(a: &Acceso, _e: &mut Entorno) -> Result<(), Fallo> {
@@ -97,6 +103,7 @@ fn formato(a: &Acceso, _punto: usize, enlace: &Enlace, _e: &mut Entorno) -> Resu
         return Err(sin_reloj("CS42L42", x, frecuencia));
     }
     reloj(a, ajuste).con("reloj del CS42L42")?;
+    conversores(a).con("conversores de frecuencia del CS42L42")?;
     // La trama, con la sincronía a la mitad.
     let (periodo, ancho) = (trama - 1, trama / 2 - 1);
     a.escribir(0x1205, periodo & 0xff)?;
@@ -116,6 +123,37 @@ fn formato(a: &Acceso, _punto: usize, enlace: &Enlace, _e: &mut Entorno) -> Resu
     a.cambiar(0x2501, 0x0c, 0x04)?;
     a.cambiar(0x2a01, 0x3c, 0x0c)?;
     a.cambiar(0x2903, 0x4f, 0x40 | resolucion << 2 | resolucion)
+}
+
+/// Los conversores de frecuencia, para 48 kHz o menos.
+fn conversores(a: &Acceso) -> Result<(), Fallo> {
+    a.cambiar(0x1209, 0x0f, 0x03)?;
+    a.cambiar(0x120a, 0x01, 0)?;
+    a.cambiar(0x120b, 0x01, 0)
+}
+
+fn arranque_sdw(a: &Acceso, e: &mut Entorno) -> Result<(), Fallo> {
+    arranque(a, e)?;
+    // Que parar el reloj del bus no dependa de su lógica interna.
+    a.cambiar(0x1103, 0x60, 0)
+}
+
+/// Por SoundWire la PLL toma el reloj del bus, y el bloque de cada sentido se
+/// enciende antes de preparar su puerto.
+fn formato_sdw(a: &Acceso, punto: usize, enlace: &Enlace, _e: &mut Entorno) -> Result<(), Fallo> {
+    let EnlaceDigital::SoundWire(p) = &enlace.digital else {
+        return Err(Fallo::no_soportado("el CS42L42 SoundWire fuera de su bus"));
+    };
+    let frecuencia = enlace.formato.frecuencia;
+    let bus = u32::from(p.intervalo_muestra).saturating_mul(frecuencia) / 2;
+    let ajuste = AJUSTES
+        .iter()
+        .find(|j| j.bclk == bus && j.interno % frecuencia.max(1) == 0)
+        .ok_or_else(|| Fallo::no_soportado(&alloc::format!("un reloj de bus de {bus} Hz a {frecuencia} Hz en el CS42L42")))?;
+    reloj(a, ajuste).con("reloj del CS42L42")?;
+    conversores(a).con("conversores de frecuencia del CS42L42")?;
+    a.cambiar(0x1101, if punto == 0 { 0x08 } else { 0x04 }, 0)?;
+    correr(a, &[Paso::Ms(20)])
 }
 
 /// El sensor de punta: 3 es puesta y 0 quitada.
@@ -150,6 +188,59 @@ pub static CS42L42: Tabla = Tabla {
         },
         Camino {
             def: DefPunto::entrada(TipoPunto::Microfono, "Micrófono de la diadema", 2, 0),
+            encender: &[
+                Paso::C(0x1207, 0x20, 0x20),
+                Paso::C(0x1101, 0x84, 0x00),
+                Paso::Ms(20),
+                Paso::C(0x2902, 0x03, 0x03),
+                Paso::C(0x2901, 0x01, 0x01),
+            ],
+            apagar: &[
+                Paso::C(0x2901, 0x01, 0x00),
+                Paso::C(0x2902, 0x03, 0x00),
+                Paso::C(0x1101, 0x84, 0x84),
+            ],
+            volumen: None,
+        },
+    ],
+    apagado: &[
+        Paso::E(0x1107, 0x00),
+        Paso::Ms(1),
+        Paso::C(0x1201, 0x01, 0x00),
+        Paso::C(0x1501, 0x01, 0x00),
+        Paso::C(0x1101, 0xfd, 0xfd),
+    ],
+    informe: &[("identidad", 0x1001), ("PLL", 0x130e), ("clavija", 0x130f)],
+    ..BASE
+};
+
+/// Los mismos caminos, por sus puertos SoundWire 2 (ida) y 1 (vuelta).
+pub static CS42L42_SDW: Tabla = Tabla {
+    nombre: "CS42L42",
+    admite: ADMITE,
+    carga: Some(arranque_sdw),
+    formato: Some(formato_sdw),
+    clavija: Some(clavija),
+    caminos: &[
+        Camino {
+            def: DefPunto::salida(TipoPunto::Auriculares, "Auriculares", 2, 2),
+            encender: &[
+                Paso::C(0x1207, 0x20, 0x20),
+                Paso::C(0x1101, 0x68, 0x00),
+                Paso::Ms(20),
+                Paso::C(0x2001, 0x0c, 0x00),
+            ],
+            apagar: &[Paso::C(0x2001, 0x0c, 0x0c), Paso::C(0x1101, 0x68, 0x68)],
+            volumen: Some(Volumen {
+                campos: &[(0x2301, 0x3f), (0x2303, 0x3f)],
+                escala: VOLUMEN,
+                mudo: &[Paso::C(0x2301, 0x3f, 0x3f), Paso::C(0x2303, 0x3f, 0x3f)],
+                suena: &[],
+                escribir: None,
+            }),
+        },
+        Camino {
+            def: DefPunto::entrada(TipoPunto::Microfono, "Micrófono de la diadema", 1, 1),
             encender: &[
                 Paso::C(0x1207, 0x20, 0x20),
                 Paso::C(0x1101, 0x84, 0x00),
