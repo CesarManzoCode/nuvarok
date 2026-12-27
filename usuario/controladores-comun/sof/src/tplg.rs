@@ -374,6 +374,7 @@ fn leer_enlace(l: &mut Lector<'_>) -> Result<Enlace, Fallo> {
     Ok(Enlace { id, nombre: nom, flujo, configs, por_defecto, datos })
 }
 
+impl Topologia {
     /// La tabla NHLT que trae la topología del IPC 4 en su manifiesto
     /// (`sof_manifest`: tres versiones y la cuenta, y entradas tipo, largo,
     /// datos; el tipo 1 es la NHLT).
@@ -392,7 +393,6 @@ fn leer_enlace(l: &mut Lector<'_>) -> Result<Enlace, Fallo> {
         None
     }
 
-impl Topologia {
     pub fn leer(archivo: &[u8]) -> Result<Topologia, Fallo> {
         let mut t = Topologia::default();
         let mut l = Lector(archivo);
