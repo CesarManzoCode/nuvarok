@@ -112,6 +112,8 @@ impl Shell {
             "sudo" => self.sudo(args, es),
             "linux" => self.orden_linux(args, es),
             "wifi" => self.orden_wifi(args, es),
+            "camara" => self.orden_camara(args, es),
+            "tv" => self.orden_tv(args, es),
             "entrada" => self.orden_entrada(args, es),
             "impresora" => self.orden_impresora(args, es),
             "imprimir" => self.orden_imprimir(args, es),

@@ -14,6 +14,7 @@
 
 extern crate alloc;
 
+pub mod bmp;
 mod camaras;
 pub mod cliente;
 mod crudo;
