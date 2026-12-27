@@ -1,18 +1,16 @@
-//! Servicio de sonido (modo usuario): manejador de controladores Intel HD
-//! Audio.
+//! Servicio de sonido (modo usuario).
 //!
-//! Lo arranca `inicio` con `biblioteca::lanzar`, con dos canales en su
+//! Lo arranca `inicio` con `biblioteca::lanzar`, con tres canales en su
 //! mensaje inicial (`papel::CANAL`): `aparatos`, una conexión con el
-//! administrador de aparatos, y `sonido`, su primera conexión con un cliente.
-//! Pide al administrador cada controlador de audio (clase 0x04, subclase
-//! 0x03), mapea sus registros, lo reinicia, arma CORB y RIRB por DMA con la
-//! IOMMU, usa MSI o INTx, recorre cada códec, arma las rutas de salida y de
-//! entrada con detección de conexión, mezcla y reproduce PCM por flujos de
-//! salida y captura por flujos de entrada.
+//! administrador de aparatos; `catalogo`, de donde salen los módulos de los
+//! controladores, y `sonido`, su primera conexión con un cliente. Atiende desde
+//! el principio; carga el módulo de cada controlador de audio y de cada códec,
+//! arma sus salidas y entradas con detección de conexión, mezcla y reproduce
+//! PCM y captura.
 //!
 //! # Lo que decide este servicio
 //! - No toca nada que no sea un controlador de audio que el administrador le
-//!   entregue.
+//!   entregue: los de clase HD Audio y los que el catálogo tenga como `sonido`.
 //! - El volumen de cada salida arranca a la mitad del recorrido hasta 0 dB y
 //!   nunca pasa de 0 dB.
 //! - El bloque de audio de la gráfica lo enciende el servicio de video (D-052);
@@ -32,7 +30,10 @@
 
 extern crate alloc;
 
+use alloc::sync::Arc;
+
 use biblioteca as nv;
+use controlador::catalogo;
 use nv::interfaz::{TipoObjeto, papel};
 use nv::{Canal, Error, Inicio, eprintln};
 use sonido::{NOMBRE_CANAL, NOMBRE_CANAL_APARATOS, servir};
@@ -57,5 +58,10 @@ fn principal(mut inicio: Inicio) -> i64 {
             return -(Error::NoEncontrado as i64);
         }
     };
-    servir(canal, aparatos)
+    // Sin él no hay controladores, y el informe lo dice.
+    let catalogo = match inicio.tomar_papel(papel::CANAL, Some(catalogo::NOMBRE_CANAL)) {
+        Some(m) if m.tipo == Some(TipoObjeto::Canal) => Some(Arc::new(catalogo::Cliente::nuevo(Canal::desde_manija(m.manija)))),
+        _ => None,
+    };
+    servir(canal, aparatos, catalogo, None)
 }

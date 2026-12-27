@@ -19,4 +19,6 @@ bench = false
 comun = { path = "../../comun" }
 biblioteca = { path = "../biblioteca" }
 administrador = { path = "../administrador" }
+controlador = { path = "../controlador" }
 red = { path = "../red" }
+usb-almacen = { path = "../controladores-comun/usb-almacen" }

@@ -86,10 +86,11 @@ use red::cliente::texto_mac;
 use red::trama::Mac;
 use red::{Cliente, ErrorRed, InterfazExterna};
 
+use controlador::familias::usb::Fin;
+
 use super::{Clase, Completada, ContextoClase, InfoDispositivo, Manejador, Reclamo};
 use crate::descriptores::{ConfiguracionUsb, InterfazUsb, SolicitudControl, TipoTransferencia, solicitud, tipo_solicitud};
 use crate::error::{ErrorUsb, R};
-use crate::xhci::regs::{codigo, nombre_codigo};
 
 // --- Lo que dice la especificación ---------------------------------------------------------------
 
@@ -775,7 +776,7 @@ impl Rndis {
             Ok(bytes) if bytes.len() >= 8 => self.mensaje_de_control(ctx, &bytes),
             // «No hay respuesta»: un byte en cero (la especificación) o un STALL (Android).
             Ok(_) => self.cuentas.sin_respuesta += 1,
-            Err(e) if e.codigo_xhci() == Some(codigo::STALL) => self.cuentas.sin_respuesta += 1,
+            Err(e) if e.es_rechazo() => self.cuentas.sin_respuesta += 1,
             Err(e) => {
                 if !e.es_desconexion() {
                     self.bitacora(format!("GET_ENCAPSULATED_RESPONSE falló: {}", e));
@@ -1452,7 +1453,7 @@ impl Rndis {
         if !c.bien() {
             self.cuentas.rx_errores += 1;
             if self.cuentas.rx_errores <= MAX_ERRORES_ANOTADOS {
-                Rndis::nota(ctx, format!("la notificación terminó con el código {} ({})", c.codigo, nombre_codigo(c.codigo)));
+                Rndis::nota(ctx, format!("la notificación terminó con {}", c.texto()));
             }
             return;
         }
@@ -1521,11 +1522,11 @@ impl Manejador for Rndis {
                 self.cuentas.rx_errores += 1;
                 self.errores_rx_seguidos += 1;
                 if self.cuentas.rx_errores <= MAX_ERRORES_ANOTADOS {
-                    let texto = format!("recepción con el código {} ({})", c.codigo, nombre_codigo(c.codigo));
+                    let texto = format!("recepción con {}", c.texto());
                     self.bitacora(texto.clone());
                     Rndis::nota(ctx, texto);
                 }
-                if c.codigo == codigo::STALL {
+                if c.fin == Fin::Rechazo {
                     self.destrabar(ctx, self.ep_entrada);
                 }
                 if self.errores_rx_seguidos >= MAX_ERRORES_RX_SEGUIDOS && self.paso == Paso::Activo {
@@ -1540,14 +1541,14 @@ impl Manejador for Rndis {
             if !c.bien() {
                 self.cuentas.tx_errores += 1;
                 if self.cuentas.tx_errores <= MAX_ERRORES_ANOTADOS {
-                    let texto = format!("envío con el código {} ({})", c.codigo, nombre_codigo(c.codigo));
+                    let texto = format!("envío con {}", c.texto());
                     self.bitacora(texto.clone());
                     Rndis::nota(ctx, texto);
                 }
                 // Al recuperar el endpoint el controlador descarta todo lo que había en él, sin avisar de
                 // cada envío: ya no queda ninguno en vuelo (E-168).
                 self.en_vuelo = 0;
-                if c.codigo == codigo::STALL {
+                if c.fin == Fin::Rechazo {
                     self.destrabar(ctx, self.ep_salida);
                 }
             }

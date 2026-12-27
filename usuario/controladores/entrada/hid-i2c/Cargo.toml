@@ -1,0 +1,17 @@
+[package]
+name = "ctl-entrada-hid-i2c"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "../../enlace.rs"
+
+[[bin]]
+name = "ctl-entrada-hid-i2c"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+biblioteca = { path = "../../../biblioteca" }
+controlador = { path = "../../../controlador" }
+hid = { path = "../../../controladores-comun/hid" }

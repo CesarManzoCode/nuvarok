@@ -3,8 +3,8 @@ id: usb
 tipo: declaracion
 capa: pieza
 codigo: usuario/usb
-depende_de: [comun, biblioteca, aparatos, administrador, red, programas, llamadas]
-decisiones: [D-011, D-012, D-017, D-021, D-029, D-031, D-035, D-045, D-059]
+depende_de: [comun, biblioteca, aparatos, administrador, controlador, catalogo, red, programas, llamadas, usb-almacen]
+decisiones: [D-011, D-012, D-017, D-021, D-029, D-031, D-035, D-045, D-059, D-061]
 errores: [E-009, E-023, E-042, E-043, E-045, E-046, E-143, E-167, E-168, E-169, E-170, E-171, E-195, E-215, E-285, E-288]
 zonas_protegidas:
   - ruta: usuario/usb/src/xhci/puertos.rs#portsc
@@ -36,11 +36,13 @@ zonas_protegidas:
 # usb
 
 Servicio USB de modo usuario (`usuario/usb`, crate `usb`, programa `usb.elf`
-del paquete de arranque). Maneja los controladores xHCI de la máquina (USB 2
-y USB 3), enumera lo que cuelga de sus puertos (también detrás de
-concentradores), atiende teclados y ratones HID y la red del celular por RNDIS
-(que entrega al servicio [red](red.md)) y sirve el árbol y los eventos por un
-canal. Es una pieza de modo usuario encima de los mecanismos
+del paquete de arranque). Maneja los controladores USB de la máquina: el xHCI
+por dentro y los demás (EHCI, OHCI, UHCI) con el módulo que dé el
+[catálogo](catalogo.md). Enumera lo que cuelga de sus puertos (también detrás de
+concentradores), atiende teclados y ratones HID, almacenamiento masivo y la red del
+celular por RNDIS (que entrega al servicio [red](red.md)), publica las demás
+interfaces en el administrador para que las maneje otro servicio, y sirve el
+árbol y los eventos por un canal. Es una pieza de modo usuario encima de los mecanismos
 que el núcleo ya da (BAR, interrupciones MSI/MSI-X/INTx, dominios DMA con la
 IOMMU; ver [aparatos](aparatos.md)): el núcleo solo reparte aparatos y esta
 pieza pone la política y el protocolo ([D-021](../decisiones/D-021.md),
@@ -48,38 +50,58 @@ pieza pone la política y el protocolo ([D-021](../decisiones/D-021.md),
 [administrador](administrador.md). Código propio, escrito contra las
 especificaciones y sin copiar código de otro sistema
 ([D-011](../decisiones/D-011.md)). Investigación: [I-027](../investigacion/externa/I-027.md)
-(xHCI, concentradores y HID) e [I-031](../investigacion/externa/I-031.md) (RNDIS).
+(xHCI, concentradores y HID), [I-031](../investigacion/externa/I-031.md) (RNDIS) e
+[I-065](../investigacion/externa/I-065.md) (particularidades de controladores y
+aparatos, y funciones por canal).
+
+| Parte | Para qué |
+|---|---|
+| `manejador.rs` | el servicio: controladores, avisos, conexiones, energía |
+| `nucleo/` | lo que no depende del anfitrión: `enumeracion`, `hub`, `funciones` (publicar, configuraciones, ahorro, suspender), `remoto` (clientes de otros procesos), `ctxclase`, `particulares` (aparatos que incumplen la norma) |
+| `xhci/` | el anfitrión xHCI: `anfitrion` (el trait), `aparatos`, `transferencias`, `puertos`, `reanudar`, `rarezas` y `chip` (particularidades por controlador) |
+| `clases/` | HID, almacenamiento y RNDIS |
+
+El trait del anfitrión, `AnfitrionUsb`, es la familia `usb` de
+[controlador](controlador.md): sirve igual para los cuatro tipos.
 
 ## Qué hace y qué promete
 
 ### Arranque
 Todo el servicio es la función de biblioteca `usb::servir(canal,
-administrador, red) -> i64` (`manejador.rs`; antes vivía en `main.rs`,
+administrador, red, catalogo) -> i64` (`manejador.rs`; antes vivía en `main.rs`,
 [E-046](../errores/E-046.md)): no vuelve mientras el servicio viva y devuelve
 `-(Error)` si no puede arrancar. `red` es `Option<Canal>`: una conexión con el
 servicio [red](red.md), donde se registran las interfaces RNDIS del celular
 (`usb::NOMBRE_CANAL_RED`); sin ella, lo anota en el registro y sigue, y las
 interfaces RNDIS se listan (con su manejador, y su MAC, su MTU y su enlace en
-el registro) y no se registran en ninguna red. La llama `main.rs` (el
+el registro) y no se registran en ninguna red. `catalogo`, también opcional, es la
+conexión con el [catálogo](catalogo.md). La llama `main.rs` (el
 programa `usb.elf`) o, si los controladores xHCI comparten grupo de
 aislamiento con los aparatos de otro manejador (en la máquina de César, el
 `01:00.0` con el SATA y la Ethernet del chipset), el [anfitrion](anfitrion.md),
 que lo corre en un hilo ([E-045](../errores/E-045.md)). `usb::usa` dice qué
-aparatos maneja (xHCI); la usa el anfitrión para saber qué grupos toca.
+aparatos maneja (clase `0C/03`, interfaces `00`, `10`, `20` y `30`); la usa el anfitrión para saber qué grupos toca.
 
 Como programa propio lo lanza `inicio` con `biblioteca::lanzar`. Su mensaje
-inicial trae tres canales (`papel::CANAL`): `administrador` (una conexión con
+inicial trae estos canales (`papel::CANAL`): `administrador` (una conexión con
 el administrador de aparatos, de donde salen los controladores), `usb` (el
-canal del servicio) y, **opcional**, `red`. Si falta alguno de los dos
+canal del servicio) y, **opcionales**, `red` y `catalogo`. Si falta alguno de los dos
 primeros, `main.rs` escribe cuál y termina con `-(NoEncontrado)`; si falta
 `red`, sigue sin ella. `inicio` lanza `red` antes que `usb`. En el anfitrión
 recibe `usb` y `administrador` de él, y `red` es el extremo de un par de
 canales cuyo otro extremo atiende el hilo de `red` como una conexión más
 (solo si `red` corre en ese mismo anfitrión).
 
-Pide la lista al administrador y toma cada aparato de clase `0x0C`, subclase
-`0x03`, interfaz `0x30` (xHCI) que no sea desconocido ni retirado. Los
-discos SATA son del servicio [disco](disco.md). De almacenamiento atiende las
+Pide la lista al administrador y toma cada controlador USB que no sea desconocido
+ni retirado:
+- Los **xHCI**, primero y en el momento, sin catálogo ni módulo: de ellos puede
+  colgar la memoria de la que se arrancó.
+- Los **demás**, en el hilo «carga usb»: los EHCI antes que sus compañeros, y
+  de cada uno los módulos que ofrezca el catálogo hasta que uno arranque. Al
+  terminar entran al servicio como los otros. Su módulo y su firmware salen del
+  paquete de arranque (`leer_ya`). Sin catálogo quedan sin manejar, y se anota.
+
+Los discos SATA son del servicio [disco](disco.md). De almacenamiento atiende las
 memorias y discos USB de almacenamiento masivo que cuelgan de sus puertos (ver «Almacenamiento masivo»). El núcleo ya quitó cada controlador al firmware antes de encender la
 IOMMU ([E-009](../errores/E-009.md)); el servicio lo recibe detenido.
 
@@ -95,13 +117,15 @@ siguiente. El servicio atiende aunque no tenga ningún controlador.
    contiguo): DCBAA, tabla de scratchpads y scratchpads (los que pida el
    controlador, del tamaño de página que diga), anillo de órdenes y de
    eventos de 256 TRB, contextos de cada ranura, anillos de transferencia
-   (64 TRB; 16 los de interrupción) y búferes. Se reparte en unidades de 256
+   (64 TRB el de control, 16 los de interrupción, 256 los bulk, 1024 los isócronos)
+   y búferes. Un bloque que quede fuera de los bits de dirección del chip se rechaza. Se reparte en unidades de 256
    bytes con la alineación relativa a la dirección de bus. Lo que se reserva
    sale en ceros, salvo los búferes de `enviar` y `recibir`
    (`reservar_sin_limpiar`), de los que solo se usa lo que se escribió.
 3. **Registros.** Número de ranuras, DCBAA, anillo de órdenes, interruptor 0
    (una tabla de un segmento, ERDP, ERSTBA al final).
-4. **Interrupción.** Un solo interruptor (el 0). Prueba MSI-X, después MSI y
+4. **Interrupción.** El interruptor 0 y, con MSI-X de dos vectores o más, otro con
+   su anillo solo para los puntos isócronos, que se arma al abrir el primero. Prueba MSI-X, después MSI y
    después INTx; la primera que se pueda vincular a un puerto gana. Si
    ninguna, se sondea. La interrupción solo despierta al servicio: el anillo
    de eventos se lee también por sondeo, y el servicio vuelve a revisar a lo
@@ -114,7 +138,17 @@ siguiente. El servicio atiende aunque no tenga ningún controlador.
    tienen algo conectado se anotan para atenderse.
 
 Si el controlador deja de responder (lee todo unos, error del sistema o del
-anfitrión), se marca muerto, se anota completo y no se vuelve a tocar.
+anfitrión), se marca muerto, se anota completo, se reinicia y sus aparatos se
+enumeran otra vez. A la cuarta muerte en 10 minutos, o si el reinicio falla, se
+deja sin tocar.
+
+**Particularidades** (`xhci/rarezas.rs`): una tabla por fabricante y modelo (Intel,
+AMD, ASMedia, Renesas, NEC, Fresco Logic, Etron, VIA, Texas Instruments, Phytium y
+Zhaoxin), cada fila con su causa, que sale en el registro. `chip.rs` hace lo que va por
+el espacio de configuración: el firmware de los Renesas uPD720201 y uPD720202
+(`renesas_usb_fw.mem`, a la memoria interna; nunca se graba la externa), el
+reparto de puertos entre EHCI y xHCI de Intel y el control de flujo del ASM1042A.
+Los tres xHCI de la máquina de César no están en la tabla: siguen la norma.
 
 ### Puertos raíz y protocolos
 Las capacidades «Supported Protocol» dicen qué puertos son USB 2 y cuáles USB
@@ -127,40 +161,57 @@ velocidad sale de la tabla de velocidades del protocolo.
   ese tiempo no llega, o el enlace queda inactivo o en cumplimiento,
   reinicio en caliente (`WPR`, hasta 1,5 s); si aún no está en `U0`
   habilitado, un reinicio normal.
-- Hasta 3 intentos por puerto; cada fallo se anota con su causa.
+- Cada fallo se anota con su causa.
 - Conexión y desconexión en caliente: un cambio de conexión en un puerto
   con aparato lo quita (y a todo lo que cuelgue de él) y, si sigue
-  conectado, lo enumera de nuevo.
+  conectado, lo enumera de nuevo. Lo mismo si el bus deshabilitó el puerto o cayó
+  el enlace de SuperSpeed.
+- **Sobrecorriente:** se anota; al terminar se devuelve la corriente al puerto.
+- **Suspender** un puerto (U3 en USB 3), con o sin despertar remoto, y reanudarlo.
+- **Ahorro del enlace:** U1 y U2, y L1 en USB 2.
+- **Velocidades:** las de la tabla de identificadores del protocolo; también
+  SuperSpeedPlus, con sus carriles.
+- **Modos de prueba** (conformidad) en puertos USB 2; se sale con un reinicio.
 
-### Enumeración
-Para cada aparato nuevo (de un puerto raíz o de un concentrador):
-1. «Habilitar ranura» (con el tipo del protocolo), contexto de salida, de
-   entrada, anillo del endpoint 0, DCBAA, «Direccionar aparato» (con
-   `BSR = 0`; tamaño de paquete inicial 8 en baja velocidad, 64 en plena y
-   alta, 512 en SuperSpeed).
-2. Los primeros 8 bytes del descriptor de aparato dan el tamaño de paquete
-   real del endpoint 0 (en SuperSpeed, 2^`bMaxPacketSize0`); si difiere, «Evaluar
-   contexto».
-3. Descriptor de aparato completo, hasta 4 configuraciones completas (hasta
-   4096 bytes cada una), cadenas de producto y fabricante (idioma 0x0409 o el
-   primero que declare). Una cadena o una configuración que no se lee se anota
-   y se sigue; un plazo agotado o una desconexión abortan.
+### Enumeración (`nucleo/enumeracion.rs`)
+Para cada aparato nuevo (de un puerto raíz o de un concentrador), hasta 4 intentos:
+1. `agregar` le da su ranura con el punto 0 abierto (paquete inicial de 8 en baja
+   velocidad, 64 en plena y alta, 512 en SuperSpeed) y `direccionar`, su dirección:
+   el xHCI la pone el chip; con los demás la elige el servicio y manda
+   `SET_ADDRESS`. Desde el tercer intento se lee antes el descriptor en la
+   dirección 0 y se reinicia otra vez el puerto, que es lo que esperan algunos aparatos.
+2. Los primeros 8 bytes del descriptor de aparato (hasta 3 lecturas) dan el
+   paquete real del punto 0.
+3. Descriptor de aparato completo, hasta 8 configuraciones completas, cadenas de
+   producto y fabricante (idioma el primero que declare, o 0x0409). Todo se valida
+   al leerlo: largos, puntos repetidos y paquetes imposibles se corrigen o descartan.
+   Una cadena o una configuración que no se lee se anota y se sigue; un plazo agotado
+   o una desconexión abortan el intento.
 4. **Ruta (route string):** 4 bits por nivel de concentrador, el puerto del
    primero en los bits bajos (puertos mayores de 15 se anotan como 15).
    **TT:** un aparato de baja o plena velocidad detrás de uno de alta lleva
    la ranura y el puerto de ese concentrador; detrás de uno de plena
    velocidad hereda el del concentrador.
-5. Clases: se ofrece la configuración a cada clase en el orden de
-   `clases::registro()`; la primera configuración en la que alguna clase
-   reclama algo es la que se usa. Los endpoints de las interfaces
-   reclamadas se agregan con «Configurar endpoint» **antes** de
-   `SET_CONFIGURATION`; después `SET_INTERFACE` si la alterna no es 0 y
-   `Manejador::iniciar`. Un aparato que ninguna clase reclama queda
-   direccionado y sin configurar; se anota y se muestra en el árbol.
-6. Si falla algo de la enumeración, la ranura se deshabilita y se libera
-   todo; el servicio sigue.
+5. **Clases de dentro:** se ofrece cada configuración a las clases en el orden de
+   `clases::registro()`; la primera en la que alguna reclama algo es la que se usa.
+   Sus endpoints se abren **antes** de `SET_CONFIGURATION`; después,
+   `SET_INTERFACE` si la alterna no es 0 y `Manejador::iniciar`. Las interfaces de una
+   clase que no arrancó quedan libres.
+6. **Si nadie reclama:** de las configuraciones que caben en la corriente del puerto
+   (100 mA tras un concentrador sin fuente; si no, 500, o 900 en SuperSpeed), la
+   primera que empieza por una clase de la norma; si no hay, la primera.
+7. Lo que quedó libre se publica (ver «Funciones publicadas»).
+8. Si falla algo, la ranura se libera entera; el servicio sigue.
 
-### Concentradores (`hub.rs`)
+**Aparatos defectuosos** (`nucleo/particulares.rs`): por identificador, los que
+necesitan tiempo, los que se cuelgan con el BOS, con `SET_INTERFACE` o con el ahorro
+del enlace, y los que solo contestan pedidos de 255 bytes.
+
+**Reiniciar un aparato** (`reiniciar_aparato`) lo deja con su configuración,
+alternativas y endpoints. Si sus descriptores cambiaron, porque tomó un firmware
+nuevo, se quita y se enumera como otro. Si no vuelve, se quita.
+
+### Concentradores (`nucleo/hub.rs`)
 Clase 9, USB 2 y USB 3. «Configurar endpoint» del endpoint de interrupción,
 `SET_CONFIGURATION`, en SuperSpeed `SET_HUB_DEPTH` (nivel − 1), descriptor de
 concentrador (`0x29` o `0x2A`), `SET_INTERFACE(1)` si es de alta velocidad
@@ -175,39 +226,70 @@ específicos de SuperSpeed `C_BH_PORT_RESET`, `C_PORT_LINK_STATE` y
 `C_PORT_CONFIG_ERROR`) y: si el aparato se fue, se quita junto con lo que
 cuelgue de él; si hay uno nuevo, debounce de 100 ms, `PORT_RESET`, espera de
 `C_PORT_RESET` (1 s), velocidad por los bits del estado del puerto, y se
-enumera con su ruta y su TT. Hasta 3 intentos. Profundidad máxima: 5
-concentradores.
+enumera con su ruta y su TT. Profundidad máxima: 5 concentradores. Un puerto USB 3
+con el enlace caído recibe un reinicio en caliente. Al terminar una sobrecorriente, del
+puerto o del concentrador entero, se vuelve a dar corriente.
+
+- En los concentradores USB 3.1 la velocidad exacta sale del estado extendido y del BOS.
+- Un aparato se puede suspender y reanudar solo (suspensión selectiva).
+- Tras un error de una transferencia de control o bulk de baja o plena velocidad
+  se limpia el búfer del TT (`CLEAR_TT_BUFFER`).
 
 ### Transferencias
-- **Control** (endpoint 0): etapa de configuración con datos inmediatos,
-  datos, estado; el evento se espera hasta 3 s sondeando el anillo de eventos.
-  Un STALL u otro error recupera el endpoint («Reiniciar endpoint» y «Fijar
-  puntero de desencolado») y devuelve el código exacto del controlador. Una que
-  vence sin evento se saca del anillo («Detener endpoint»): si se quedara, todas
-  las siguientes del aparato vencerían detrás (E-170).
+- **Control** (endpoint 0): espera su fin hasta 3 s juntando los sucesos del
+  anfitrión. Un STALL u otro error recupera el endpoint y devuelve el código exacto
+  del controlador. Una que vence se saca del anillo: si se quedara, todas las
+  siguientes del aparato vencerían detrás (E-170).
 - **Interrupción y bulk:** `armar_periodica` (entrada que se rearma sola al
-  terminar), `recibir` (una entrada), `enviar` (una salida), `cancelar`. Los
-  búferes son del bloque DMA. Un error de una transferencia periódica
-  detiene el endpoint, se recupera y se rearma; tras 5 errores seguidos se
-  deja de leer y se anota, y volver a armarla empieza la cuenta (E-171). La
-  recuperación descarta los demás trabajos del endpoint sin terminarlos: quien
-  cuente lo que tiene en vuelo lo pone en cero ante el error (E-168).
-  `armar_periodicas` deja varias a la vez, que se rearman cada una con su búfer;
-  las que pasan de una solo se arman si queda libre más de la mitad del bloque
-  DMA. `cancelar` sirve también en un endpoint que un error ya detuvo, y suelta
-  los búferes después de detenerlo. `reiniciar_secuencia` pone en DATA0 un endpoint
-  cancelado (lo quita y lo agrega con «Configurar endpoint»)
-  ([E-285](../errores/E-285.md)).
+  terminar), `recibir` (una entrada), `enviar` (una salida), `cancelar`. Un error de una
+  transferencia periódica detiene el endpoint, se recupera y se rearma; tras 5
+  errores seguidos se deja de leer y se anota, y volver a armarla empieza la cuenta
+  (E-171). La recuperación descarta los demás trabajos del endpoint sin terminarlos:
+  quien cuente lo que tiene en vuelo lo pone en cero ante el error (E-168).
+  `armar_periodicas` deja varias a la vez, que se rearman cada una con su búfer; las
+  que pasan de una solo se arman mientras no sumen más de 1 MiB en el controlador.
+  `cancelar` sirve también en un endpoint que un error ya detuvo, y suelta los
+  búferes después de detenerlo. `reiniciar_secuencia` pone en DATA0 un endpoint
+  cancelado ([E-285](../errores/E-285.md)).
+- **Isócronas y corrientes de bulk:** las usan los controladores de otros procesos.
+  Hasta 256 paquetes por transferencia isócrona, cada uno con su resultado; hasta 31
+  corrientes por punto.
+- Hasta 256 KiB por transferencia. Los datos salen de búferes del anfitrión o, sin
+  copia, de memoria ya fijada (`Datos::Fijados`).
 - Un evento que no corresponde a ningún trabajo pendiente se anota y se
   ignora (algunos controladores AMD mandan un «éxito» espurio).
-- **Todo corre en un solo hilo.** Una orden o una transferencia de control es
-  bloqueante: mientras espera solo se anotan los resultados de lo demás
-  (`procesar_eventos`); nada se entrega a una clase dentro de una espera.
-  Las completadas se entregan después, desde `servir`.
+- **Todo corre en un solo hilo.** Mientras se espera una orden o una transferencia de
+  control, el núcleo solo anota lo que llega (`juntar`); nada se entrega a una clase
+  dentro de una espera. Se hace después, en `servir`.
+
+### Funciones publicadas (`nucleo/funciones.rs`, `nucleo/remoto.rs`)
+Cada interfaz que ninguna clase de dentro atiende se publica en el
+[administrador](administrador.md) como un aparato del bus USB, con las que forman
+una función con ella (las que junta un descriptor de asociación o la unión de CDC):
+- Su identidad (fabricante, producto, versión, clase del aparato y de la interfaz,
+  número) es la que comparan las reglas de los módulos. Su ruta es
+  `usb:<ruta PCI>/<puertos>:<configuración>.<interfaz>`. Todo se arma en un solo
+  lugar, `para_publicar`.
+- Quien la toma habla con el servicio por un canal, con el protocolo de
+  `controlador::remoto::usb` (declaración [controlador](controlador.md)). Un cliente
+  por función.
+- Un cliente puede tomar otra función libre del mismo aparato (`tomar_interfaz`): deja
+  de estar publicada hasta que él se vaya. Con `configurar` se queda con el aparato
+  entero, si nadie más lo usa.
+- Límites por cliente: 256 transferencias a la vez, 32 MiB de memoria en 16 zonas.
+  Todo lo que manda se comprueba; quien rompe el protocolo pierde el canal.
+- **Suspender:** un aparato se duerme cuando todos sus clientes lo piden, y despierta
+  cuando uno lo pide o cuando el aparato lo hace.
+- **Al irse el aparato** sus funciones se retiran, las transferencias terminan con
+  `Ausente` y los clientes ven cerrarse su canal. Al irse un cliente, lo suyo se cancela,
+  las interfaces vuelven a su alterna 0 y la función queda libre.
+- **Ahorro del enlace:** U1, U2 y L1 se encienden solo en aparatos que cuelgan
+  directamente de un puerto raíz, sin manejador de dentro ni puntos periódicos, y que
+  no estén en la lista de los que fallan.
 
 ### Capa de clases (`clases/`) — interfaz para clases nuevas
-Cada clase vive en su módulo de `clases/` y no sabe nada de xHCI. Hoy hay dos,
-en este orden: HID y RNDIS. Para agregar otra se escribe un tipo que
+Cada clase vive en su módulo de `clases/` y no sabe nada del anfitrión. Hoy hay tres,
+en este orden: HID, RNDIS y almacenamiento. Para agregar otra se escribe un tipo que
 implemente `Clase` y otro que implemente `Manejador`, y se agrega una línea en
 `clases::registro()`. Nada más cambia.
 
@@ -227,6 +309,7 @@ trait Manejador {
     fn tic(&mut self, ctx, ahora: Instante);                           // venció el plazo (opcional)
     fn desconectado(&mut self, ctx);                                   // el aparato se fue (opcional)
     fn senal(&mut self, ctx, clave: u64);                              // pasó algo en el canal observado (opcional)
+    fn suelta(&self) -> Option<String>;                                // deja el aparato a un módulo, y por qué (opcional)
 }
 trait ContextoClase {   // lo que el controlador da al manejador
     fn aparato(&self) -> &InfoDispositivo;                             // ids, clase, velocidad, cadenas
@@ -247,7 +330,8 @@ trait ContextoClase {   // lo que el controlador da al manejador
   atender varias interfaces (RNDIS usa dos: control y datos). El controlador
   agrega los endpoints de todas, pone la configuración y llama `iniciar`.
 - `Completada { endpoint (bEndpointAddress), id (la que se dio; 0 en las
-  periódicas), codigo (código del controlador), datos, transferidos }`;
+  periódicas), fin (cómo terminó, igual en todos los anfitriones), codigo (el del
+  controlador, para los mensajes), datos, transferidos }`;
   `bien()` es éxito o paquete corto.
 - El manejador **no debe esperar**: solo `control` bloquea (con plazo); lo
   demás es asíncrono y termina en `completada`. Todo corre en el hilo del
@@ -269,7 +353,9 @@ trait ContextoClase {   // lo que el controlador da al manejador
   dejar de observar en `desconectado`.
 
 ### HID (`clases/hid.rs`, `clases/hid_reporte.rs`)
-Por cada interfaz de clase 3 con endpoint de interrupción de entrada:
+Solo las interfaces de teclado y ratón de arranque (clase 3, subclase 1, protocolo 1 o 2) con
+endpoint de interrupción de entrada. Las demás HID quedan libres: se publican y las toman los
+módulos de `entrada`. `LUCES` enciende los LED de un teclado con `SET_REPORT`. Por cada una:
 1. Lee el descriptor de reporte y lo interpreta (variables y matrices,
    identificadores de reporte, valores con signo, páginas de teclado,
    escritorio —ratón, rueda— y consumidor). Sirve cualquier forma de reporte,
@@ -387,8 +473,22 @@ tanto.
 ### Almacenamiento masivo (`clases/masa.rs`, `almacen.rs`)
 Clase para memorias y discos USB con el protocolo solo-bulk (BOT) y órdenes
 SCSI (clase 8, subclase 6, protocolo 0x50, con un bulk de entrada y otro de
-salida; si el aparato ofrece también UAS como alterna de la misma interfaz, se
-toma la BOT). Todo asíncrono, una orden a la vez:
+salida). Todo asíncrono, una orden a la vez.
+
+Atiende las memorias (medio extraíble de bloques): de una puede haber arrancado el
+sistema, y no depende de ningún módulo. El resto lo deja, se publica y lo toma
+[disco](disco.md) con sus módulos (2026-12-26, I-129):
+- Al reconocer: lo que ofrece UAS en una alterna, y los aparatos de
+  `usb_almacen::modo::es_propio` (cambio de modo, puentes y lectores que hay que
+  preparar).
+- Tras INQUIRY: lo que no es un disco de bloques, los discos fijos (bit RMB en cero) y
+  lo que dice ser un lector en su nombre.
+- Después: lo que sigue sin medio al agotar los intentos, pasa de 2 TiB o tiene un
+  tamaño de bloque que la clase no sabe usar.
+
+A una memoria se le manda exactamente lo mismo que antes. La clase lo dice con
+`Manejador::suelta` y `ctxclase#soltar_ajenos` cierra sus endpoints y publica.
+La Kingston de César no ofrece UAS, se declara extraíble y no está en las listas.
 - **Arranque:** INQUIRY, TEST UNIT READY cada 250 ms hasta 40 veces (el medio
   tarda en estar listo) y READ CAPACITY(10). Si algo falla, el aparato queda
   `FALLIDO` con el motivo completo, que sale en `ALMACENES`, en el registro y
@@ -459,6 +559,9 @@ páginas hasta tener `total`), `suscribir(mascara)` → `Suscripcion`
 `usb::nombre_tecla`, `nombre_velocidad` y `nombre_clase` dan texto.
 
 ### Energía: dormir, hibernar y volver (`xhci/reanudar.rs`, `manejador.rs`)
+Lo que sigue describe el xHCI; un anfitrión con módulo recibe `suspender` y
+`reanudar` en los mismos momentos.
+
 El servicio se suscribe a los eventos de energía con `biblioteca::energia`
 (un oyente `usb`; el proceso tiene una sola suscripción, que en el
 [anfitrion](anfitrion.md) se reparte entre sus manejadores) y el programa la
@@ -467,9 +570,11 @@ pone en marcha con el recurso de energía de su mensaje inicial
 conexiones y las interrupciones (clave `1 << 31`). Sin el recurso el servicio
 corre igual y lo escribe completo: no sabrá cuándo reanudar. Lo que atiende:
 - **`SUSPENDIENDO`**: atiende lo que ya llegó (eventos y transferencias
-  terminadas), queda *quieto* (no sirve controladores: ni interrupciones, ni
+  terminadas), espera hasta 2 s a que los clientes de funciones publicadas digan que
+  sus aparatos están quietos, termina las órdenes de almacenamiento, queda *quieto* (no sirve controladores: ni interrupciones, ni
   cambios de puerto, ni los canales de las clases, que tocan el hardware; las
-  conexiones de clientes se siguen atendiendo porque no tocan el hardware) y
+  conexiones de clientes se siguen atendiendo porque no tocan el hardware; los avisos de
+  los anfitriones se guardan para después) y
   da su conformidad. **No detiene el controlador**: así, si la suspensión se
   cancela, los aparatos siguen como estaban; si durmió de verdad,
   `REANUDADO` lo ve en los registros.
@@ -517,6 +622,7 @@ Los avisos a un suscriptor lento se guardan en su buzón y salen cuando hay luga
 - Los tiempos y los límites del RNDIS (sondeo de 300 ms, plazo de 5 s, período
   del `KEEPALIVE`, reinicios, tramas en espera y en vuelo, tamaño de los
   búferes) mientras se cumpla lo prometido arriba.
+- `particulares.rs` y `rarezas.rs`: agregar filas, cada una con su causa y su fuente en I-065.
 - Agregar campos a `ContextoClase` con valor por omisión o métodos nuevos.
 - Los nombres de teclas de `nombre_tecla`.
 - El tamaño del bloque DMA y de los anillos mientras sigan siendo potencias de
@@ -564,11 +670,15 @@ Los avisos a un suscriptor lento se guardan en su buzón y salen cuando hay luga
   despierta al manejador una y otra vez; por eso se lee hasta vaciarlo (con
   un tope por aviso, que el nivel vuelve a despertar) y se deja de observar
   si el canal falla.
-- **Todavía no se ha corrido en la máquina real.** El código está escrito
-  contra las especificaciones y compila, pero lo que cada controlador de la
-  máquina hace de más o de menos (el 1022:43bc del chipset, los dos
-  1022:1639 del procesador) solo se sabe al arrancar desde USB. Lo primero
-  que se mira es el registro del servicio que muestra `inicio`.
+- **El reparto en anfitrión y núcleo (2026-12-25) no se ha compilado ni corrido.** El
+  xHCI conserva sus registros, anillos y orden de arranque, pero por él se arranca en
+  la máquina de César: es lo primero que hay que probar, con teclado, memoria USB y celular
+  en el `1022:43bc` y en los dos `1022:1639`. Lo primero que se mira es el registro
+  del servicio que muestra `inicio`.
+- **Las particularidades de otros controladores no se han probado en ninguno.** Salen
+  de fuentes publicadas (I-065).
+- **La memoria de un cliente queda fijada para el controlador** mientras exista su
+  zona: se suelta después de cancelar todo lo suyo, nunca antes.
 - **Un solo hilo.** Una enumeración larga (concentradores, aparatos lentos)
   deja sin responder el canal mientras dura; el cliente tiene su propio
   plazo (5 s por omisión). Un aparato que no responde cuesta hasta 3 s por
@@ -576,7 +686,7 @@ Los avisos a un suscriptor lento se guardan en su buzón y salen cuando hay luga
 - **Orden de «Configurar endpoint» y `SET_CONFIGURATION`.** Los endpoints se
   configuran antes; algunos controladores exigen lo contrario y otros no
   toleran el cambio. Si una máquina lo pide, se cambia en `asignar_clases` y
-  en `configurar_hub`.
+  en `configurar_hub` (`nucleo/`).
 - **«Configurar endpoint» de solo el contexto de ranura** (para marcar un
   concentrador) es lo que hacen los demás sistemas; si el controlador
   rechaza esa orden, el concentrador no queda listo.
@@ -620,7 +730,38 @@ Los avisos a un suscriptor lento se guardan en su buzón y salen cuando hay luga
   «Informe en la USB») y el ancla decide por los demás ([ancla](ancla.md)).
 - **Almacenamiento masivo probado solo con una memoria.** Escrito contra la
   especificación BOT y SCSI; en la máquina real guardó el informe de `inicio` en
-  la Kingston DataTraveler 2.0 (2026-12-21). No hay UAS, ni READ CAPACITY(16) (más de 2 TiB), ni varios LUN.
+  la Kingston DataTraveler 2.0 (2026-12-21). UAS, READ CAPACITY(16) y varios LUN los dan los módulos, a los que esta clase deja esos aparatos; eso no se ha compilado ni probado.
+
+### Lo que falta
+Lo que un controlador o un aparato no puede hacer contesta `NoSoportado` con su texto.
+
+**Anfitriones**
+- EHCI, OHCI y UHCI son módulos aparte (`usuario/controladores/usb/`): sin el suyo
+  quedan sin manejar.
+- Un controlador USB que aparece con el sistema en marcha no se toma: solo los que hay
+  al arrancar.
+- Intel: no se reparte por programa el ancho de banda de Panther Point, ni se devuelven
+  los puertos al EHCI al apagar, ni se corrigen los que no salen de D3, los que
+  pierden la conexión al despertar ni los puertos SSIC sin usar.
+- AMD: no se tocan los bits de despertar de Promontory ni el arreglo del PLL.
+- Renesas: no se graba su memoria externa; una vacía o dañada recibe el firmware en la
+  interna en cada arranque.
+- Modos de prueba en puertos USB 3: `NoSoportado`.
+
+**Núcleo**
+- Los concentradores no se suspenden ellos mismos, solo lo que cuelga de ellos.
+- U1, U2 y L1 no se usan detrás de un concentrador ni con puntos periódicos. La latencia
+  de salida es la máxima de la norma, no la del chip. L1 solo en puertos fijos.
+- No hay arreglo para los aparatos que declaran su intervalo en milisegundos siendo de
+  alta velocidad, los que declaran puntos que no existen, ni los que hay que reiniciar
+  siempre al reanudar.
+
+**Funciones publicadas**
+- Un aparato que también usa una clase de dentro no se puede reiniciar, suspender ni
+  reconfigurar desde fuera: `NoSoportado`.
+- Tras `configurar`, el aparato queda como una sola función aunque el cliente se vaya.
+- Al vencer una transferencia que se espera se cancela todo lo encolado en ese punto.
+- No se puede elegir en qué trama empieza una isócrona: van seguidas.
 
 ## Pruebas
 Sección «USB (servicio en modo usuario)» de `inicio` (declaración
@@ -631,7 +772,7 @@ Sección «USB (servicio en modo usuario)» de `inicio` (declaración
    sangría: controladores, concentradores y aparatos con ids, clase,
    velocidad, versión USB, puerto raíz, ruta, producto, fabricante,
    interfaces (con `*` las atendidas) y manejador. Falla si no hay ningún
-   controlador o si hay una interfaz HID sin manejador.
+   controlador o si hay un teclado o ratón de arranque sin manejador.
 3. Lee el registro del servicio y muestra sus últimas 60 líneas; falla, con
    todas las líneas, si alguna empieza con `ERROR`.
 4. Se suscribe (`ENTRADA` y `CONEXION`) y durante 10 s muestra en pantalla,

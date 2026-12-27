@@ -1,0 +1,19 @@
+[package]
+name = "ctl-video-intel-gen4"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "../../enlace.rs"
+
+[[bin]]
+name = "ctl-video-intel-gen4"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+biblioteca = { path = "../../../biblioteca" }
+controlador = { path = "../../../controlador" }
+pantalla = { path = "../../../controladores-comun/pantalla" }
+intel-pantalla = { path = "../../../controladores-comun/intel-pantalla" }
+video-flujo = { path = "../../../controladores-comun/video-flujo" }

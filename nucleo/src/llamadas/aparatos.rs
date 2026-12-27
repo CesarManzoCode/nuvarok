@@ -17,7 +17,7 @@ use super::usuario::{self, MAX_BLOQUE, MAX_TEXTO};
 use super::{Resultado, Salida, a_largo, a_u32, argumentos};
 use crate::aparatos::iommu;
 use crate::aparatos::pci::Direccion;
-use crate::aparatos::{self, Aparato, DominioDma, InterrupcionUsuario, pantalla, puertos};
+use crate::aparatos::{self, Aparato, AparatoAcpi, DominioDma, InterrupcionUsuario, pantalla, puertos};
 use crate::cpu::{MAX_CPUS, MarcoInterrupcion};
 use crate::memoria::{ObjetoMemoria, PAGINA, alinear_arriba};
 use crate::objetos::recurso;
@@ -189,8 +189,13 @@ pub fn aparato_interrupcion(marco: &mut MarcoInterrupcion) -> Resultado {
 /// `AparatoDominioDma(aparato) -> manija dominio`.
 pub fn aparato_dominio_dma(marco: &mut MarcoInterrupcion) -> Resultado {
     let [a, ..] = argumentos(marco);
-    let a = aparato(a, derechos::ESCRIBIR)?;
-    let d: Arc<dyn Objeto> = a.dominio_dma()?;
+    let manijas = proceso_actual()?;
+    let m = manija(a)?;
+    let d: Arc<dyn Objeto> = match manijas.manijas().obtener_como::<AparatoAcpi>(m, derechos::ESCRIBIR) {
+        Ok(a) => a.dominio_dma()?,
+        Err(Error::TipoIncorrecto) => aparato(u64::from(m), derechos::ESCRIBIR)?.dominio_dma()?,
+        Err(e) => return Err(e),
+    };
     Ok(Salida::uno(u64::from(agregar_manija(d)?)))
 }
 

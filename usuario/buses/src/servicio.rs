@@ -10,6 +10,7 @@ use alloc::vec::Vec;
 use administrador::{Cliente as Administrador, EntradaAparato};
 use biblioteca as nv;
 use controlador::catalogo::Cliente as Catalogo;
+use controlador::familias::periferico::Clase;
 use nv::energia::{self, Oyente, REANUDADO, SUSPENDIENDO};
 use nv::interfaz::{Paquete, TipoObjeto, modo_espera, senales};
 use nv::{Canal, Error, Puerto, Recurso, eprintln};
@@ -26,10 +27,13 @@ const CONEXIONES: u64 = 1 << 16;
 /// Las de la primera familia; cada una tiene `ANCHO`.
 const PRIMERA_FAMILIA: u64 = ANCHO;
 
+/// Las clases de periférico que una conexión limitada puede tocar.
+type Limite = Option<Vec<Clase>>;
+
 struct Servicio {
     puerto: Puerto,
     energia: Option<Oyente>,
-    conexiones: Vec<(u64, Canal)>,
+    conexiones: Vec<(u64, Canal, Limite)>,
     siguiente: u64,
     familias: Vec<(&'static str, u64, Box<dyn Hospedada>)>,
 }
@@ -73,10 +77,26 @@ pub fn servir(
         return -(Error::EstadoIncorrecto as i64);
     }
     let mut s = Servicio { puerto, energia, conexiones: Vec::new(), siguiente: CONEXIONES, familias };
-    if let Err(e) = s.conectar(canal) {
+    if let Err(e) = s.conectar(canal, None) {
         eprintln!("buses: no se pudo observar su canal: {} ({:?})", e.nombre(), e);
     }
     s.bucle()
+}
+
+/// El límite de una conexión nueva: el de quien la pide, recortado a las clases
+/// que nombre `texto`.
+fn limitar(de: &Limite, texto: &str) -> Result<Limite, Error> {
+    if texto.trim().is_empty() {
+        return Ok(de.clone());
+    }
+    let mut clases = Vec::new();
+    for n in texto.split_whitespace() {
+        let c = Clase::de_nombre(n).ok_or(Error::ArgumentoInvalido)?;
+        if de.as_ref().is_none_or(|d| d.contains(&c)) {
+            clases.push(c);
+        }
+    }
+    Ok(Some(clases))
 }
 
 fn oyente(puerto: &Puerto) -> Option<Oyente> {
@@ -88,12 +108,12 @@ fn oyente(puerto: &Puerto) -> Option<Oyente> {
 }
 
 impl Servicio {
-    fn conectar(&mut self, canal: Canal) -> Result<(), Error> {
+    fn conectar(&mut self, canal: Canal, limite: Limite) -> Result<(), Error> {
         let clave = self.siguiente;
         self.puerto.observar(&canal, clave, senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL)?;
         // Las conexiones no llegan a las claves de las familias.
         self.siguiente += 1;
-        self.conexiones.push((clave, canal));
+        self.conexiones.push((clave, canal, limite));
         Ok(())
     }
 
@@ -159,7 +179,7 @@ impl Servicio {
     }
 
     fn atender_conexion(&mut self, clave: u64) {
-        let Some(i) = self.conexiones.iter().position(|(c, _)| *c == clave) else { return };
+        let Some(i) = self.conexiones.iter().position(|(c, _, _)| *c == clave) else { return };
         loop {
             let mut p = match self.conexiones[i].1.leer_peticion() {
                 Ok(p) => p,
@@ -174,15 +194,36 @@ impl Servicio {
                     return;
                 }
             };
+            let limitada = self.conexiones[i].2.is_some();
             let resultado = match partir(&p.datos) {
+                Some((operacion::ESTADO | operacion::ORDEN | operacion::CONECTAR_FAMILIA, _)) if limitada => Err(Error::SinDerechos),
                 Some((operacion::ESTADO, _)) => Ok(Some(self.describir())),
                 Some((operacion::ORDEN, linea)) => self.orden(i, p.id, linea).map(|()| None),
-                Some((operacion::CONECTAR, _)) => match p.manijas.pop() {
+                Some((operacion::CONECTAR, texto)) => match p.manijas.pop() {
+                    Some(m) if m.tipo == Some(TipoObjeto::Canal) => limitar(&self.conexiones[i].2, texto)
+                        .and_then(|l| self.conectar(Canal::desde_manija(m.manija), l))
+                        .map(|()| Some(String::new())),
+                    _ => Err(Error::TipoIncorrecto),
+                },
+                Some((operacion::CONECTAR_FAMILIA, nombre)) => match p.manijas.pop() {
                     Some(m) if m.tipo == Some(TipoObjeto::Canal) => {
-                        self.conectar(Canal::desde_manija(m.manija)).map(|()| Some(String::new()))
+                        match self.familias.iter_mut().find(|(n, _, _)| *n == nombre) {
+                            Some((_, _, f)) => {
+                                f.conectar(Canal::desde_manija(m.manija));
+                                Ok(Some(String::new()))
+                            }
+                            None => Err(Error::NoEncontrado),
+                        }
                     }
                     _ => Err(Error::TipoIncorrecto),
                 },
+                Some((n @ (operacion::PERIFERICOS | operacion::ABRIR | operacion::SUSCRIBIR | operacion::CANCELAR), texto)) => {
+                    let canal = match p.manijas.pop() {
+                        Some(m) if m.tipo == Some(TipoObjeto::Canal) => Some(Canal::desde_manija(m.manija)),
+                        _ => None,
+                    };
+                    self.de_familia(i, p.id, n, texto, canal).map(|()| None)
+                }
                 Some(_) => Err(Error::NoSoportado),
                 None => Err(Error::FormatoInvalido),
             };
@@ -209,6 +250,21 @@ impl Servicio {
                 responder.dar(&format!("no hay una familia «{}»; están: {}", nombre, nombres.join(", ")));
             }
         }
+        Ok(())
+    }
+
+    /// Una operación que atiende la familia que la reconozca.
+    fn de_familia(&mut self, conexion: usize, id: u32, operacion: u32, texto: &str, canal: Option<Canal>) -> Result<(), Error> {
+        let copia = Canal::desde_manija(self.conexiones[conexion].1.duplicar_igual()?);
+        let limite = self.conexiones[conexion].2.clone();
+        let mut queda = (canal, Responder { canal: copia, id });
+        for (_, _, f) in &mut self.familias {
+            match f.pedido(operacion, texto, queda.0, limite.as_deref(), queda.1) {
+                Some(x) => queda = x,
+                None => return Ok(()),
+            }
+        }
+        queda.1.fallar(Error::NoSoportado, "ninguna familia atiende esa operación");
         Ok(())
     }
 

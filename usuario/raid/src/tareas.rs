@@ -497,6 +497,9 @@ impl<D: AparatoBloques + ?Sized> Conjunto<D> {
         if self.solo_lectura {
             return Err(ErrorRaid::SoloLectura);
         }
+        if self.externo {
+            return Err(ErrorRaid::NoSoportado(String::from("cambiar un volumen que hizo el firmware")));
+        }
         let nivel = self.geo.nivel;
         if self.pendiente.is_some() || self.comprobacion.is_some() || self.degradado() {
             return Err(ErrorRaid::Argumento(String::from("solo se agranda un conjunto completo y sin trabajo pendiente")));

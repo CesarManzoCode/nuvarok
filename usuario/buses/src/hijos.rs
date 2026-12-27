@@ -465,8 +465,8 @@ impl Hilo {
         let (bus, identidad, ruta, nombre) = match cosa {
             Cosa::I2c(b) => {
                 // Solo la primera salida de un SMBus del chipset: ahí van los módulos.
-                if primera && entrada.es_pci() && (entrada.clase, entrada.subclase) == (0x0c, 0x05) {
-                    self.publicar_memorias(id, lugar, &entrada, &**b, b, &compuerta);
+                if entrada.es_pci() && (entrada.clase, entrada.subclase) == (0x0c, 0x05) {
+                    self.publicar_del_chipset(id, lugar, primera, &entrada, b, &compuerta);
                 }
                 return;
             }
@@ -509,16 +509,45 @@ impl Hilo {
         }
     }
 
-    fn publicar_memorias(&mut self, id: u32, lugar: &str, entrada: &EntradaAparato, bus: &dyn BusI2c, comun: &Arc<dyn BusI2c>, compuerta: &Compuerta) {
-        let (halladas, fallo) = sondeo::memorias(bus, compuerta);
-        if let Some(f) = fallo {
-            self.anotar(format!("{}: se dejaron de buscar las memorias SPD: {}", bus.nombre(), f));
+    /// Las direcciones de ese bus que algún aparato del ACPI declara suyas.
+    fn reclamadas(&mut self, id: u32) -> Vec<u16> {
+        let Some(ruta) = self.padres.iter().find(|p| p.id == id).and_then(|p| p.ruta.clone()) else { return Vec::new() };
+        let Ok((lista, _)) = self.administrador.listar() else { return Vec::new() };
+        let mut ocupadas = Vec::new();
+        for e in lista.iter().filter(|e| e.bus == codigo_bus::ACPI) {
+            let Some(conexiones) = self.conexiones(e) else { continue };
+            for c in conexiones.iter().filter(|c| c.rutas.contains(&ruta)) {
+                if let BusSerie::I2c { direccion, .. } = c.bus {
+                    ocupadas.push(direccion);
+                }
+            }
         }
-        for (direccion, nombres) in halladas {
+        ocupadas
+    }
+
+    fn publicar_del_chipset(&mut self, id: u32, lugar: &str, primera: bool, entrada: &EntradaAparato, comun: &Arc<dyn BusI2c>, compuerta: &Compuerta) {
+        let ocupadas = self.reclamadas(id);
+        let bus = &**comun;
+        let mut halladas: Vec<(u16, &'static [&'static str], &'static str)> = Vec::new();
+        // Los módulos de memoria van en la primera salida.
+        if primera {
+            let (memorias, fallo) = sondeo::memorias(bus, compuerta, &ocupadas);
+            if let Some(f) = fallo {
+                self.anotar(format!("{}: se dejaron de buscar las memorias SPD: {}", bus.nombre(), f));
+            }
+            for d in sondeo::sensores(bus, compuerta, &memorias, &ocupadas) {
+                halladas.push((d, &["jc42"], "jc42"));
+            }
+            halladas.extend(memorias.into_iter().map(|(d, n)| (d, n, "spd")));
+        }
+        for d in sondeo::luces(bus, compuerta, &ocupadas) {
+            halladas.push((d, &["ene-rgb"], "luces"));
+        }
+        for (direccion, nombres, nombre) in halladas {
             let ruta = format!("i2c:{}/{}/{:02x}", entrada.ruta(), lugar, direccion);
             let que = AparatoPublicado {
                 padre: entrada.direccion,
-                ..AparatoPublicado::nuevo(BusAparato::I2c, Identidad::otro("i2c", nombres), &ruta, "spd")
+                ..AparatoPublicado::nuevo(BusAparato::I2c, Identidad::otro("i2c", nombres), &ruta, nombre)
             };
             let donde = remoto::i2c::Lugar { direccion, diez_bits: false, velocidad: bus.velocidad_maxima().min(100_000) };
             if let Err(f) = self.publicar(que, id, lugar, Entregable::I2c(Arc::clone(comun), donde), None) {

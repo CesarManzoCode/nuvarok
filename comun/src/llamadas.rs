@@ -593,7 +593,7 @@ pub enum Llamada {
     AparatoBar = 164,
     /// (aparato, modo, indice) -> manija interrupción. `modo`: `ModoInterrupcion`.
     AparatoInterrupcion = 165,
-    /// (aparato) -> manija dominio DMA (aislado por la IOMMU).
+    /// (aparato o aparato ACPI) -> manija dominio DMA (aislado por la IOMMU).
     AparatoDominioDma = 166,
     /// (aparato, habilitar) -> 0. Habilita o quita el acceso del aparato al bus (bus master).
     AparatoBusMaestro = 167,
@@ -2064,7 +2064,7 @@ pub struct LlamadaCanal {
 /// Máximo de bytes por mensaje de canal.
 pub const MAX_BYTES_MENSAJE: usize = 64 * 1024;
 /// Máximo de manijas por mensaje de canal.
-pub const MAX_MANIJAS_MENSAJE: usize = 64;
+pub const MAX_MANIJAS_MENSAJE: usize = 128;
 
 /// Información de una manija (`ManijaInfo`).
 #[repr(C)]

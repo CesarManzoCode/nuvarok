@@ -118,6 +118,14 @@ impl Base {
         if self.solo_lectura { Err(ErrorBloques::SoloLectura) } else { Ok(()) }
     }
 
+    /// El número de serie del disco entero; vacío si no es uno.
+    pub fn serie(&self) -> Result<String, Error> {
+        let Origen::Disco { cliente, objetivo } = &self.origen else { return Ok(String::new()) };
+        let lista = cliente.listar()?;
+        let info = lista.iter().find(|d| d.indice == objetivo.disco && objetivo.particion.is_none());
+        Ok(info.map(|d| String::from(d.serie())).unwrap_or_default())
+    }
+
     fn anotar(&self, que: String) {
         nv::eprintln!("capas: {}", que);
         *self.ultimo_fallo.borrow_mut() = que;

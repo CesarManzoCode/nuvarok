@@ -12,6 +12,7 @@ use archivos::{Cliente, ErrorServicio};
 use biblioteca as nv;
 use comun::archivos::{Cambios, ErrorArchivos, Permisos, TipoNodo};
 use dibujo::Rect;
+use entorno::ancla::{Unidad, clase_unidad};
 use entorno::sesion::{self, Sesion};
 use entorno::terminal::{Tecla, tecla};
 use entorno::ventanas::{Escritorio, NOMBRE_APLICACIONES, Suceso};
@@ -33,11 +34,18 @@ const CORTAR: u32 = 5;
 const PEGAR: u32 = 6;
 const BORRAR: u32 = 7;
 const OCULTOS: u32 = 8;
-const ABRIR: u32 = 9;
-const ACTUALIZAR: u32 = 10;
+const DISCOS: u32 = 9;
+const ABRIR: u32 = 10;
+const ACTUALIZAR: u32 = 11;
+/// Desde aquí, lo que se hace con cada unidad óptica: `ACCIONES` por unidad.
+const DE_UNIDAD: u32 = 1000;
+const ACCIONES: u32 = 3;
+const VER_DISCO: u32 = 0;
+const EXPULSAR: u32 = 1;
+const CERRAR: u32 = 2;
 
-const BOTONES: [&str; 9] =
-    ["Volver", "Subir", "Nueva carpeta", "Renombrar", "Copiar", "Cortar", "Pegar", "Borrar", "Ocultos"];
+const BOTONES: [&str; 10] =
+    ["Volver", "Subir", "Nueva carpeta", "Renombrar", "Copiar", "Cortar", "Pegar", "Borrar", "Ocultos", "Discos"];
 
 struct Entrada {
     nombre: String,
@@ -67,6 +75,8 @@ struct Explorador<'s> {
     /// La ruta copiada o cortada aquí.
     llevado: Option<(String, bool)>,
     menu: Option<Menu>,
+    /// Las unidades ópticas del menú abierto.
+    unidades: Vec<Unidad>,
     dialogo: Option<(Dialogo, Para)>,
     estado: String,
     zona: i64,
@@ -244,6 +254,11 @@ impl Explorador<'_> {
             }
             ABRIR => self.abrir(app),
             ACTUALIZAR => self.refrescar(),
+            DISCOS => {
+                let boton = zonas(&app.escena()).botones.get(DISCOS as usize).copied();
+                self.menu_discos(boton);
+            }
+            _ if que >= DE_UNIDAD => self.con_unidad(que - DE_UNIDAD),
             _ => {}
         }
     }
@@ -490,6 +505,53 @@ impl Explorador<'_> {
         }
     }
 
+    /// Los discos ópticos: abrir el que hay, expulsarlo o mover la bandeja.
+    fn menu_discos(&mut self, boton: Option<Rect>) {
+        self.unidades = match self.s.ancla.unidades() {
+            Ok(v) => v.into_iter().filter(|u| u.clase == clase_unidad::OPTICA).collect(),
+            Err(f) => return self.fallo("No se pudieron ver las unidades", format!("{}", f)),
+        };
+        if self.unidades.is_empty() {
+            return self.estado = String::from("No hay unidades de CD, DVD ni Blu-ray");
+        }
+        let mut opciones = Vec::new();
+        for (i, u) in self.unidades.iter().enumerate() {
+            let base = DE_UNIDAD + i as u32 * ACCIONES;
+            if u.con_medio {
+                let nombre: &str = if u.punto.is_empty() { &u.nombre } else { rutas::nombre(&u.punto) };
+                if !u.punto.is_empty() {
+                    opciones.push((format!("Ver «{}»", nombre), base + VER_DISCO));
+                }
+                opciones.push((format!("Expulsar «{}»", nombre), base + EXPULSAR));
+            } else {
+                opciones.push((format!("Abrir la bandeja de «{}»", u.nombre), base + EXPULSAR));
+                opciones.push((format!("Cerrar la bandeja de «{}»", u.nombre), base + CERRAR));
+            }
+        }
+        let (x, y) = boton.map_or((0, 0), |r| (r.x, r.abajo()));
+        self.menu = Some(Menu::nuevo(x, y, opciones));
+    }
+
+    fn con_unidad(&mut self, que: u32) {
+        let Some(u) = self.unidades.get((que / ACCIONES) as usize).cloned() else { return };
+        let expulsa = que % ACCIONES == EXPULSAR;
+        if que % ACCIONES == VER_DISCO {
+            return self.ir(u.punto, true);
+        }
+        let hecho = self.s.ancla.unidad(u.id, false, expulsa).map_err(|f| format!("{}", f)).and_then(|canal| {
+            let medio = if expulsa { disco::Medio::Expulsar } else { disco::Medio::Cargar };
+            disco::Cliente::nuevo(canal).medio(u.id, medio).map_err(|e| format!("la unidad no obedeció: {} ({:?})", e.nombre(), e))
+        });
+        // Lo que se estaba viendo del disco ya no está.
+        if expulsa && !u.punto.is_empty() && rutas::dentro(&self.ruta, &u.punto) && self.disco.atributos(&self.ruta).is_err() {
+            self.ir(String::from("/"), false);
+        }
+        match hecho {
+            Ok(()) => self.estado = format!("{}: {}", u.nombre, if expulsa { "expulsado" } else { "bandeja cerrada" }),
+            Err(texto) => self.fallo("No se pudo mover el disco", texto),
+        }
+    }
+
     fn menu_en(&mut self, x: i32, y: i32) {
         let opciones = vec![
             ("Abrir", ABRIR),
@@ -663,6 +725,7 @@ pub fn correr(s: &Sesion, esc: Escritorio) -> Result<(), String> {
         editando: false,
         llevado: None,
         menu: None,
+        unidades: Vec::new(),
         dialogo: None,
         estado: String::new(),
         zona: *zona.as_ref().unwrap_or(&0),
