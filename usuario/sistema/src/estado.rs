@@ -152,6 +152,8 @@ pub struct Estado {
     llave_consola: Option<entorno::ancla::Ancla>,
     /// Si `impresion` ya sabe dónde guardar lo que recuerda.
     impresion_con_almacen: bool,
+    /// Si ya tiene su conexión con `buses` para los puertos paralelo.
+    impresion_con_buses: bool,
 }
 
 fn fallo(texto: impl Into<String>) -> Fallo {
@@ -196,6 +198,7 @@ impl Estado {
             cpu_antes: (0, 0),
             llave_consola: None,
             impresion_con_almacen: false,
+            impresion_con_buses: false,
         }
     }
 
@@ -447,7 +450,16 @@ impl Estado {
             }
             entorno::sesion::DISTRIBUCIONES => self.canal_distribuciones(s),
             entorno::sesion::WIFI => self.base.wifi.as_ref().and_then(|w| w.conectar_canal().ok()),
-            entorno::sesion::IMPRESION => self.base.impresion.as_ref().and_then(|c| {
+            entorno::sesion::IMPRESION => {
+                // Para los puertos paralelo, limitada a los periféricos.
+                let buses = if self.impresion_con_buses || self.base.impresion.is_none() { None } else { self.canal_buses(false) };
+                self.base.impresion.as_ref().and_then(|c| {
+                if let Some(b) = buses {
+                    match impresion::dar_buses(c, b) {
+                        Ok(()) => self.impresion_con_buses = true,
+                        Err(t) => println!("sistema: la impresión no tendrá los puertos paralelo: {}", t),
+                    }
+                }
                 if !self.impresion_con_almacen {
                     match levantar::dar_almacen_impresion(c, &self.archivos) {
                         Ok(()) => self.impresion_con_almacen = true,
@@ -455,7 +467,8 @@ impl Estado {
                     }
                 }
                 base::conectar_sin_esperar(c).map_err(|t| println!("sistema: otra conexión con impresion: {}", t)).ok()
-            }),
+                })
+            }
             entorno::sesion::ANCLA if instalado => {
                 let ancla = self.tras_instalar.as_ref().and_then(|x| x.0.ancla.as_ref());
                 Some(ancla.ok_or_else(|| fallo("la sesión nueva quedó sin ancla"))?.conectar()?.0.en_canal())
