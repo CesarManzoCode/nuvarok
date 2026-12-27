@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/controladores/video/nvidia-clasica
 depende_de: [biblioteca, controlador, pantalla, video]
 decisiones: [D-011, D-017, D-021, D-029, D-031, D-035, D-052]
-errores: []
+errores: [E-373]
 zonas_protegidas:
   - ruta: usuario/controladores/video/nvidia-clasica/src/mem.rs#Vram
     huella: ""
@@ -153,6 +153,8 @@ se cotejan antes de cambiarlos. Los de `motores` vienen de
 editan a mano.
 
 ## Dónde tener más cuidado
+- Cada registro se coteja para cada generación que lo usa: el ventilador se escribía con
+  los de Kepler en todas ([E-373](../errores/E-373.md)).
 - Nada se ha compilado ni probado, ni hay máquina de prueba con NVIDIA: todo lo que dice
   esta hoja es lo que el código pretende.
 - La VRAM por debajo de 64 MiB no se reparte: ahí suele estar la imagen del firmware.
