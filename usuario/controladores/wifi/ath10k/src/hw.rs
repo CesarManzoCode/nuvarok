@@ -1,4 +1,4 @@
-//! Los chips de ath10k por PCIe y lo que cambia entre ellos: el mapa de
+//! Los chips de ath10k y lo que cambia entre ellos: el mapa de
 //! registros, el motor de copia, la placa y el firmware.
 
 use crate::ce::Formato;
@@ -170,6 +170,11 @@ pub fn elegir(dispositivo: u16, revision: u32, version: u32) -> Option<Hw> {
         (0x0056, 0x0100_0000) => Hw { flujos: 2, rtc_encendido: 3, ..base("QCA9888 2.0", Familia::Ar99x0, "ath10k/QCA9888/hw2.0") },
         _ => return None,
     })
+}
+
+/// El QCA9377 por USB o SDIO: una sola antena y la pata de la UART de cada bus.
+pub fn mensajes_9377(pata_uart: u32) -> Hw {
+    Hw { pata_uart, flujos: 1, cadenas: 1, ..base("QCA9377 1.1", Familia::Ar6174, "ath10k/QCA9377/hw1.0") }
 }
 
 /// La familia por el identificador PCI, para poder tocar el chip antes de

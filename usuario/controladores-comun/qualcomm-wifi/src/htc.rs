@@ -129,6 +129,13 @@ impl Htc {
         }
     }
 
+    /// Los créditos que el firmware retira.
+    pub fn quitar(&mut self, extremo: u8, creditos: u16) {
+        if let Some(e) = self.extremos.get_mut(usize::from(extremo)) {
+            e.creditos = e.creditos.saturating_sub(creditos);
+        }
+    }
+
     /// Lee la cabecera y la cola de un mensaje recibido; suma los créditos que
     /// devuelva. `None` si no queda ningún dato.
     pub fn recibir<'a>(&mut self, m: &'a [u8]) -> Result<Option<Recibido<'a>>, Fallo> {

@@ -70,6 +70,8 @@ pub enum AvisoHtt {
     Version { mayor: u8, menor: u8 },
     /// (marca, se confirmó) de las tramas que pidieron aviso.
     Enviadas(Vec<(u32, bool)>),
+    /// Créditos que el firmware da (o quita) al HTT, por USB y SDIO.
+    Creditos(i32),
     Nada,
 }
 

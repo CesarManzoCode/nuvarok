@@ -1,5 +1,5 @@
-//! ath10k por PCIe como radio de la familia `wifi`: el arranque del firmware,
-//! las órdenes por WMI y lo que llega por sus tubos.
+//! ath10k como radio de la familia `wifi`, por PCIe, USB o SDIO: el arranque
+//! del firmware, las órdenes por WMI y lo que llega del chip.
 
 use alloc::format;
 use alloc::string::String;
@@ -18,16 +18,20 @@ use qualcomm_wifi::htc::{Htc, SERVICIO_HTT, SERVICIO_WMI_CONTROL};
 use qualcomm_wifi::le::{Armado, o16, o32};
 use qualcomm_wifi::mac::{Asociacion, Instalacion, Radio, Suceso};
 
+use crate::bus::{Cola, Enlace};
 use crate::fw::{self, Arrancado, Imagen, WMI_10_2_4, WMI_10_4, WMI_TLV, rasgo};
 use crate::htt::{AvisoHtt, Htt, TRAMA_GESTION, TRAMA_NATIVA};
+use crate::htt_alta::Alta;
 use crate::hw::{Familia, Hw};
-use crate::pci::{HI, Pci, TUBO_HTC_ENTRA, TUBO_HTC_SALE, TUBO_HTT_ENTRA, TUBO_HTT_SALE, TUBO_WMI_ENTRA, TUBO_WMI_SALE};
+use crate::pci::HI;
 use crate::wmi::{
     Asociado, Aviso, Busqueda, CanalFw, Dialecto, Orden, Recursos, Servicio, TIPO_AP, TIPO_ESTACION, TIPO_MONITOR, canal_bandera, modo_fisico,
     par_ajuste, par_bandera, radio_ajuste, vdev_ajuste,
 };
 
 const PLAZO_US: u64 = 5_000_000;
+/// El identificador PCI del QCA9377, que el firmware espera también fuera de PCIe.
+const DISPOSITIVO_9377: u16 = 0x0042;
 const PLAZO_ORDEN_US: u64 = 3_000_000;
 /// Búferes para las tramas de gestión que van por WMI.
 const GESTIONES: usize = 16;
@@ -67,9 +71,50 @@ struct Esperado {
     htt: Option<(u8, u8)>,
 }
 
+/// Las ROM de los QCA9377 que se atienden por USB y SDIO.
+const ROM_DE_MENSAJES: [u32; 2] = [0x0502_0000, 0x0502_0001];
+
+/// El camino de datos: con anillos en la memoria del equipo (PCIe) o dentro de
+/// los mensajes.
+enum Camino {
+    Anillo(Htt),
+    Mensajes(Alta),
+}
+
+impl Camino {
+    fn hay_lugar(&self) -> bool {
+        match self {
+            Camino::Anillo(h) => h.hay_lugar(),
+            Camino::Mensajes(a) => a.hay_lugar(),
+        }
+    }
+
+    fn soltar(&mut self, id: usize) {
+        match self {
+            Camino::Anillo(h) => h.soltar(id),
+            Camino::Mensajes(a) => a.soltar(id),
+        }
+    }
+
+    fn descartadas(&self) -> u64 {
+        match self {
+            Camino::Anillo(h) => h.descartadas,
+            Camino::Mensajes(a) => a.descartadas,
+        }
+    }
+
+    fn recibir(&mut self, m: &[u8], mhz: u16, tramas: &mut Vec<Trama>) -> AvisoHtt {
+        match self {
+            Camino::Anillo(h) => h.recibir(m, mhz, tramas),
+            Camino::Mensajes(a) => a.recibir(m, mhz, tramas),
+        }
+    }
+}
+
 pub struct Ath10k {
-    pci: Pci,
-    dma: Dma,
+    bus: Enlace,
+    /// Solo por PCIe: los buses de mensajes no leen la memoria del equipo.
+    dma: Option<Dma>,
     hw: Hw,
     firmware: Firmware,
     identidad: (u16, u16, u16, u16),
@@ -79,7 +124,7 @@ pub struct Ath10k {
     htc: Htc,
     extremo_wmi: u8,
     extremo_htt: u8,
-    htt: Option<Htt>,
+    htt: Option<Camino>,
     htt_mayor: u8,
     servicio: Servicio,
     mac: Mac,
@@ -98,6 +143,8 @@ pub struct Ath10k {
     corriendo: bool,
     caidas: u32,
     cuentas: Contadores,
+    /// Avisos repetidos de un bus que falla: se anota el primero.
+    fallos_de_bus: u32,
 }
 
 fn dbm_de_snr(snr: u32) -> i8 {
@@ -105,16 +152,19 @@ fn dbm_de_snr(snr: u32) -> i8 {
 }
 
 impl Ath10k {
-    pub fn nuevo(pci: Pci, hw: Hw, imagen: Imagen, firmware: Firmware, identidad: (u16, u16, u16, u16), diario: Diario) -> Result<Ath10k, Fallo> {
+    pub fn nuevo(bus: Enlace, hw: Hw, imagen: Imagen, firmware: Firmware, identidad: (u16, u16, u16, u16), diario: Diario) -> Result<Ath10k, Fallo> {
         let dialecto = match imagen.wmi {
             WMI_TLV => Dialecto::Tlv,
             WMI_10_2_4 => Dialecto::DiezDos,
             WMI_10_4 => Dialecto::DiezCuatro,
             v => return Err(Fallo::no_soportado(&format!("la versión {} del WMI de «{}»", v, imagen.archivo))),
         };
-        let dma = Dma::nuevo(&pci.aparato, 32)?;
+        let dma = match &bus {
+            Enlace::Pci(pci) => Some(Dma::nuevo(&pci.aparato, 32)?),
+            Enlace::Mensajes(_) => None,
+        };
         let mut a = Ath10k {
-            pci,
+            bus,
             dma,
             hw,
             firmware,
@@ -143,6 +193,7 @@ impl Ath10k {
             corriendo: false,
             caidas: 0,
             cuentas: Contadores::default(),
+            fallos_de_bus: 0,
         };
         a.arrancar()?;
         Ok(a)
@@ -150,7 +201,7 @@ impl Ath10k {
 
     fn detener(&mut self) -> Result<(), Fallo> {
         self.corriendo = false;
-        let r = self.pci.detener();
+        let r = self.bus.detener();
         // Con el chip reiniciado ya no escribe en nada de esto.
         self.htt = None;
         self.prestada.clear();
@@ -165,19 +216,13 @@ impl Ath10k {
     fn arrancar(&mut self) -> Result<(), Fallo> {
         let r = self.arrancar_de_verdad();
         if let Err(f) = &r {
-            self.diario.avisar(format!("no arrancó: {} (indicador del firmware {:#010x})", f, self.pci.indicador_fw()));
+            self.diario.avisar(format!("no arrancó: {} ({})", f, self.bus.estado()));
             let _ = self.detener();
         }
         r
     }
 
     fn arrancar_de_verdad(&mut self) -> Result<(), Fallo> {
-        self.pci.reiniciar()?;
-        self.pci.iniciar_motores()?;
-        self.pci.configurar_objetivo(self.hw.bancos)?;
-        self.pci.despertar_cpu();
-        let info = bmi::info(&mut self.pci)?;
-        self.diario.anotar(format!("ROM versión {:#010x}, tipo {}", info.version, info.tipo));
         let chip = fw::Chip {
             carga: self.hw.carga,
             pata_uart: self.hw.pata_uart,
@@ -185,24 +230,53 @@ impl Ath10k {
             largo_placa: self.hw.largo_placa,
             largo_placa_ext: self.hw.largo_placa_ext,
         };
-        let placa = fw::Placa { bus: "pci", pci: self.identidad };
-        let Arrancado { intercambio, placa } =
-            fw::arrancar(&mut self.pci, Some(&self.dma), &self.firmware, self.hw.carpeta, &self.imagen, &chip, &placa, HI, &mut self.diario)?;
+        let arrancado = match &mut self.bus {
+            Enlace::Pci(pci) => {
+                pci.reiniciar()?;
+                pci.iniciar_motores()?;
+                pci.configurar_objetivo(self.hw.bancos)?;
+                pci.despertar_cpu();
+                let info = bmi::info(pci)?;
+                self.diario.anotar(format!("ROM versión {:#010x}, tipo {}", info.version, info.tipo));
+                let placa = fw::Placa { bus: "pci", pci: self.identidad, chip: self.identidad.1 };
+                fw::arrancar(pci, self.dma.as_ref(), &self.firmware, self.hw.carpeta, &self.imagen, &chip, &placa, HI, &mut self.diario)?
+            }
+            Enlace::Mensajes(m) => {
+                m.preparar()?;
+                let info = bmi::info(&mut **m)?;
+                self.diario.anotar(format!("ROM versión {:#010x}, tipo {}", info.version, info.tipo));
+                if !ROM_DE_MENSAJES.contains(&info.version) {
+                    return Err(Fallo::no_soportado(&format!("la ROM {:#010x} por {}", info.version, m.nombre())));
+                }
+                m.configurar().map_err(|e| e.en("al configurar el bus"))?;
+                let bus = if m.nombre() == "USB" { "usb" } else { "sdio" };
+                let placa = fw::Placa { bus, pci: self.identidad, chip: DISPOSITIVO_9377 };
+                fw::arrancar(&mut **m, None, &self.firmware, self.hw.carpeta, &self.imagen, &chip, &placa, HI, &mut self.diario)?
+            }
+        };
+        let Arrancado { intercambio, placa } = arrancado;
         self.codigo = intercambio;
         self.diario.anotar(format!("firmware {} ({}), placa {}", self.imagen.version, self.imagen.archivo, placa));
-        self.pci.arrancado();
-
         self.htc = Htc::nuevo(false);
         self.esperado = Esperado::default();
-        self.pci.alimentar();
-        self.pci.habilitar_interrupciones();
+        match &mut self.bus {
+            Enlace::Pci(pci) => {
+                pci.arrancado();
+                pci.alimentar();
+                pci.habilitar_interrupciones();
+            }
+            Enlace::Mensajes(m) => m.arrancado()?,
+        }
         let listo = self.control("el «listo» del HTC")?;
         self.htc.leer_listo(&listo)?;
+        if let Enlace::Mensajes(m) = &mut self.bus {
+            m.tras_listo()?;
+        }
         let creditos = self.htc.listo.creditos;
         self.extremo_wmi = self.conectar(SERVICIO_WMI_CONTROL, creditos, false)?;
         self.extremo_htt = self.conectar(SERVICIO_HTT, 0, true)?;
         let m = self.htc.completar(true, 0)?;
-        self.pci.enviar(TUBO_HTC_SALE, &[&m], 0)?;
+        self.bus.enviar(Cola::Control, &[&m], 0)?;
 
         self.iniciar_wmi()?;
         self.iniciar_htt()?;
@@ -210,19 +284,24 @@ impl Ath10k {
         Ok(())
     }
 
+    /// Si el firmware da por enviado lo escrito, el HTT también gasta créditos.
+    fn htt_con_creditos(&self) -> bool {
+        matches!(&self.bus, Enlace::Mensajes(m) if m.confirma_al_escribir())
+    }
+
     fn control(&mut self, que: &str) -> Result<Vec<u8>, Fallo> {
         if !espera::hasta(PLAZO_US, || {
             self.bombear();
             !self.esperado.control.is_empty()
         }) {
-            return Err(Fallo::plazo(&format!("{} (indicador {:#010x})", que, self.pci.indicador_fw())));
+            return Err(Fallo::plazo(&format!("{} ({})", que, self.bus.estado())));
         }
         Ok(self.esperado.control.remove(0))
     }
 
     fn conectar(&mut self, servicio: u16, creditos: u16, sin_flujo: bool) -> Result<u8, Fallo> {
         let m = self.htc.pedir_servicio(servicio, creditos, sin_flujo)?;
-        self.pci.enviar(TUBO_HTC_SALE, &[&m], 0)?;
+        self.bus.enviar(Cola::Control, &[&m], 0)?;
         let r = self.control("la conexión de un servicio HTC")?;
         self.htc.leer_conectado(&r, servicio, creditos)
     }
@@ -236,10 +315,24 @@ impl Ath10k {
         }
         let servicio = self.esperado.servicio.take().unwrap_or_default();
         let diez_cuatro = self.dialecto == Dialecto::DiezCuatro;
+        // Por SDIO el firmware tiene menos memoria.
+        let sdio = self.bus.nombre() == "SDIO";
         let recursos = Recursos {
-            pares: if diez_cuatro { 48 } else { 33 },
-            tids: if diez_cuatro { 0x60 } else { 0x42 },
-            msdus: if diez_cuatro { 0x590 } else { 0x420 },
+            pares: match () {
+                () if diez_cuatro => 48,
+                () if sdio => 15,
+                () => 33,
+            },
+            tids: match () {
+                () if diez_cuatro => 0x60,
+                () if sdio => 30,
+                () => 0x42,
+            },
+            msdus: match () {
+                () if diez_cuatro => 0x590,
+                () if sdio => 0x400,
+                () => 0x420,
+            },
             saltos: 0x10,
             wds: 0x20,
             cadenas: (1 << self.hw.cadenas) - 1,
@@ -281,7 +374,10 @@ impl Ath10k {
             if largo == 0 || total > MAX_MEMORIA {
                 return Err(Fallo::protocolo(format!("el firmware pide {} unidades de {} bytes (petición {})", n, unidad, peticion)));
             }
-            let memoria = self.dma.coherente(largo)?;
+            let Some(dma) = &self.dma else {
+                return Err(Fallo::protocolo(format!("el firmware pide memoria del equipo por {}", self.bus.nombre())));
+            };
+            let memoria = dma.coherente(largo)?;
             memoria.poner_cero(0, largo);
             trozos.push((peticion, memoria.bus() as u32, largo as u32));
             self.prestada.push(memoria);
@@ -291,9 +387,15 @@ impl Ath10k {
 
     fn iniciar_htt(&mut self) -> Result<(), Fallo> {
         let continuos = self.hw.familia == Familia::Ar99x0;
-        let htt = Htt::nuevo(&self.dma, self.imagen.htt, continuos, continuos)?;
-        let pedir = htt.pedir_version();
-        self.htt = Some(htt);
+        let (camino, pedir) = match &self.dma {
+            Some(dma) => {
+                let htt = Htt::nuevo(dma, self.imagen.htt, continuos, continuos)?;
+                let pedir = htt.pedir_version();
+                (Camino::Anillo(htt), pedir)
+            }
+            None => (Camino::Mensajes(Alta::default()), Alta::pedir_version()),
+        };
+        self.htt = Some(camino);
         self.esperado.htt = None;
         self.mensaje_htt(&pedir)?;
         if !espera::hasta(PLAZO_US, || {
@@ -308,38 +410,38 @@ impl Ath10k {
             return Err(Fallo::no_soportado(&format!("el HTT {}.{} del firmware", mayor, menor)));
         }
         self.htt_mayor = mayor;
-        if let Some(m) = self.htt.as_ref().and_then(Htt::banco) {
+        let mensajes = match &mut self.htt {
+            Some(Camino::Anillo(htt)) => {
+                let mut v: Vec<Vec<u8>> = htt.banco().into_iter().collect();
+                v.push(htt.configurar_anillo());
+                v.push(htt.configurar_agregacion());
+                v
+            }
+            Some(Camino::Mensajes(_)) => alloc::vec![Alta::configurar_anillo(), Alta::configurar_agregacion()],
+            None => return Err(Fallo::protocolo("sin camino de datos")),
+        };
+        for m in mensajes {
             self.mensaje_htt(&m)?;
         }
-        let Some(htt) = &mut self.htt else { return Err(Fallo::protocolo("sin camino de datos")) };
-        let anillo = htt.configurar_anillo();
-        let agregacion = htt.configurar_agregacion();
-        self.mensaje_htt(&anillo)?;
-        self.mensaje_htt(&agregacion)
+        Ok(())
     }
 
-    /// Un mensaje HTT de control (por el tubo de envío de datos).
+    /// Un mensaje HTT de control (por donde van los datos).
     fn mensaje_htt(&mut self, m: &[u8]) -> Result<(), Fallo> {
-        let paquete = self.htc.armar(self.extremo_htt, m, true)?;
-        self.esperar_lugar(TUBO_HTT_SALE, 1)?;
-        self.pci.enviar(TUBO_HTT_SALE, &[&paquete], u16::from(self.extremo_htt))
-    }
-
-    fn esperar_lugar(&mut self, tubo: usize, n: usize) -> Result<(), Fallo> {
-        if espera::hasta(PLAZO_ORDEN_US, || self.pci.lugar(tubo) >= n) {
-            Ok(())
+        let paquete = if self.htt_con_creditos() {
+            self.armar_con_creditos(self.extremo_htt, m, "créditos del camino de datos")?
         } else {
-            Err(Fallo::plazo(&format!("lugar en el tubo {} (el chip no consume lo enviado)", tubo)))
-        }
+            self.htc.armar(self.extremo_htt, m, true)?
+        };
+        self.esperar_lugar(Cola::Htt, 1)?;
+        self.bus.enviar(Cola::Htt, &[&paquete], u16::from(self.extremo_htt))
     }
 
-    /// Manda una orden WMI, esperando créditos si no hay.
-    fn orden(&mut self, o: Orden) -> Result<(), Fallo> {
-        let mut m = Armado::default();
-        m.u32(o.id).bytes(&o.datos);
+    /// Arma un mensaje, atendiendo lo que llegue hasta que haya créditos.
+    fn armar_con_creditos(&mut self, extremo: u8, m: &[u8], que: &str) -> Result<Vec<u8>, Fallo> {
         let mut paquete = None;
         let mut fallo = None;
-        espera::hasta(PLAZO_ORDEN_US, || match self.htc.armar(self.extremo_wmi, &m.0, false) {
+        espera::hasta(PLAZO_ORDEN_US, || match self.htc.armar(extremo, m, false) {
             Ok(p) => {
                 paquete = Some(p);
                 true
@@ -356,40 +458,61 @@ impl Ath10k {
         if let Some(f) = fallo {
             return Err(f);
         }
-        let Some(paquete) = paquete else {
-            return Err(Fallo::plazo(&format!("créditos para la orden WMI {:#x}", o.id)));
-        };
-        self.esperar_lugar(TUBO_WMI_SALE, 1)?;
-        self.pci.enviar(TUBO_WMI_SALE, &[&paquete], u16::from(self.extremo_wmi)).map_err(|e| e.en(&format!("orden WMI {:#x}", o.id)))
+        paquete.ok_or_else(|| Fallo::plazo(que))
+    }
+
+    fn esperar_lugar(&mut self, cola: Cola, n: usize) -> Result<(), Fallo> {
+        if espera::hasta(PLAZO_ORDEN_US, || self.bus.lugar(cola) >= n) {
+            Ok(())
+        } else {
+            Err(Fallo::plazo(&format!("lugar en la cola {:?} (el chip no consume lo enviado)", cola)))
+        }
+    }
+
+    /// Manda una orden WMI, esperando créditos si no hay.
+    fn orden(&mut self, o: Orden) -> Result<(), Fallo> {
+        let mut m = Armado::default();
+        m.u32(o.id).bytes(&o.datos);
+        let paquete = self.armar_con_creditos(self.extremo_wmi, &m.0, &format!("créditos para la orden WMI {:#x}", o.id))?;
+        self.esperar_lugar(Cola::Wmi, 1)?;
+        self.bus.enviar(Cola::Wmi, &[&paquete], u16::from(self.extremo_wmi)).map_err(|e| e.en(&format!("orden WMI {:#x}", o.id)))
     }
 
     /// Recoge todo lo que haya llegado.
     fn bombear(&mut self) {
-        for tubo in [TUBO_HTC_ENTRA, TUBO_WMI_ENTRA, TUBO_HTT_ENTRA] {
-            for m in self.pci.recibir(tubo, 64) {
-                if tubo == TUBO_HTT_ENTRA {
-                    // Solo HTT, con su cabecera HTC sin créditos.
-                    if let Some(d) = m.get(8..) {
-                        self.de_htt(d);
-                    }
+        let llegados = match self.bus.recibir() {
+            Ok(v) => v,
+            Err(f) => {
+                if self.fallos_de_bus == 0 {
+                    self.diario.avisar(format!("al recibir: {}", f));
+                }
+                self.fallos_de_bus = self.fallos_de_bus.saturating_add(1);
+                return;
+            }
+        };
+        for (directo, m) in llegados {
+            if directo {
+                // Solo HTT, con su cabecera HTC sin créditos.
+                if let Some(d) = m.get(8..) {
+                    self.de_htt(d);
+                }
+                continue;
+            }
+            let (extremo, datos) = match self.htc.recibir(&m) {
+                Ok(Some(r)) => (r.extremo, r.datos),
+                Ok(None) => continue,
+                Err(f) => {
+                    self.cuentas.rx_errores += 1;
+                    self.diario.anotar(format!("{}", f));
                     continue;
                 }
-                let (extremo, datos) = match self.htc.recibir(&m) {
-                    Ok(Some(r)) => (r.extremo, r.datos),
-                    Ok(None) => continue,
-                    Err(f) => {
-                        self.cuentas.rx_errores += 1;
-                        self.diario.anotar(format!("{}", f));
-                        continue;
-                    }
-                };
-                if extremo == 0 {
-                    self.esperado.control.push(datos.to_vec());
-                } else if extremo == self.extremo_wmi {
-                    self.de_wmi(datos);
-                } else if extremo == self.extremo_htt {
-                    self.de_htt(datos);
-                }
+            };
+            if extremo == 0 {
+                self.esperado.control.push(datos.to_vec());
+            } else if extremo == self.extremo_wmi {
+                self.de_wmi(datos);
+            } else if extremo == self.extremo_htt {
+                self.de_htt(datos);
             }
         }
     }
@@ -398,13 +521,26 @@ impl Ath10k {
         let mhz = self.vdevs.iter().map(|v| v.canal.primario).find(|&m| m != 0).unwrap_or(0);
         let Some(htt) = &mut self.htt else { return };
         let mut tramas = Vec::new();
-        match htt.recibir(m, mhz, &mut tramas) {
+        let aviso = htt.recibir(m, mhz, &mut tramas);
+        match aviso {
             AvisoHtt::Version { mayor, menor } => self.esperado.htt = Some((mayor, menor)),
+            AvisoHtt::Creditos(n) => {
+                let cuantos = u16::try_from(n.unsigned_abs()).unwrap_or(u16::MAX);
+                if n < 0 {
+                    self.htc.quitar(self.extremo_htt, cuantos);
+                } else {
+                    self.htc.devolver(self.extremo_htt, cuantos);
+                }
+            }
             AvisoHtt::Enviadas(v) => {
+                // Una de gestión confirmada devuelve su crédito.
+                if m.first() == Some(&0xe) && matches!(&self.bus, Enlace::Mensajes(b) if b.confirma_al_escribir()) {
+                    self.htc.devolver(self.extremo_htt, 1);
+                }
                 for (marca, acusada) in v {
                     self.cola.push(Suceso::Enviada { marca, acusada });
                 }
-                if self.lleno && htt.hay_lugar() {
+                if self.lleno && self.htt.as_ref().is_some_and(Camino::hay_lugar) {
                     self.lleno = false;
                     self.cola.push(Suceso::HayLugar);
                 }
@@ -498,7 +634,7 @@ impl Ath10k {
             b.extend_from_slice(&tim);
             b.extend_from_slice(&p.cola);
             let Some(memoria) = &self.balizas else { continue };
-            if b.len() > BUFFER_BALIZA || self.pci.lugar(TUBO_WMI_SALE) == 0 {
+            if b.len() > BUFFER_BALIZA || self.bus.lugar(Cola::Wmi) == 0 {
                 continue;
             }
             memoria.copiar_a(n * BUFFER_BALIZA, &b);
@@ -509,7 +645,7 @@ impl Ath10k {
             m.u32(o.id).bytes(&o.datos);
             // Sin esperar créditos: la baliza siguiente la vuelve a pedir.
             if let Ok(paquete) = self.htc.armar(self.extremo_wmi, &m.0, false)
-                && let Err(f) = self.pci.enviar(TUBO_WMI_SALE, &[&paquete], u16::from(self.extremo_wmi))
+                && let Err(f) = self.bus.enviar(Cola::Wmi, &[&paquete], u16::from(self.extremo_wmi))
             {
                 self.diario.anotar(format!("baliza: {}", f));
             }
@@ -682,12 +818,12 @@ impl Ath10k {
     /// Los registros que el firmware deja al caer.
     fn volcar(&mut self) {
         // hi_failure_state apunta a 60 palabras con el estado de la CPU.
-        let Ok(estado) = self.pci.leer_diag(HI + 0x28) else {
+        let Ok(estado) = self.bus.leer_diag(HI + 0x28) else {
             self.diario.avisar("no se pudo leer el estado de la caída");
             return;
         };
         let mut datos = [0u8; 240];
-        if self.pci.leer_diag_en(estado, &mut datos).is_err() {
+        if self.bus.leer_diag_en(estado, &mut datos).is_err() {
             self.diario.avisar(format!("no se pudo leer el volcado en {:#010x}", estado));
             return;
         }
@@ -707,17 +843,56 @@ impl Ath10k {
         if !self.corriendo {
             return Err(ErrorTx::Suspendido);
         }
-        let Some(htt) = &mut self.htt else { return Err(ErrorTx::Suspendido) };
-        if self.pci.lugar(TUBO_HTT_SALE) < 2 || !htt.hay_lugar() {
-            self.lleno = true;
-            return Err(ErrorTx::ColaLlena);
-        }
-        let Some((id, cabecera, adelanto)) = htt.enviar(self.extremo_htt, trama, vdev, tid, tipo, cifrar, marca) else {
-            return Err(ErrorTx::Medida);
-        };
-        if self.pci.enviar(TUBO_HTT_SALE, &[&cabecera, adelanto], 0).is_err() {
-            htt.soltar(id);
-            return Err(ErrorTx::Ausente);
+        let con_creditos = self.htt_con_creditos();
+        let al_escribir = con_creditos;
+        let lugar = self.bus.lugar(Cola::Htt);
+        match &mut self.htt {
+            None => return Err(ErrorTx::Suspendido),
+            Some(Camino::Anillo(htt)) => {
+                if lugar < 2 || !htt.hay_lugar() {
+                    self.lleno = true;
+                    return Err(ErrorTx::ColaLlena);
+                }
+                let Some((id, cabecera, adelanto)) = htt.enviar(self.extremo_htt, trama, vdev, tid, tipo, cifrar, marca) else {
+                    return Err(ErrorTx::Medida);
+                };
+                if self.bus.enviar(Cola::Htt, &[&cabecera, adelanto], 0).is_err() {
+                    htt.soltar(id);
+                    return Err(ErrorTx::Ausente);
+                }
+            }
+            Some(Camino::Mensajes(alta)) => {
+                if lugar == 0 || !alta.hay_lugar() {
+                    self.lleno = true;
+                    return Err(ErrorTx::ColaLlena);
+                }
+                let Some((id, m)) = alta.enviar(trama, vdev, tid, tipo, cifrar, marca, al_escribir) else {
+                    return Err(ErrorTx::Medida);
+                };
+                let paquete = match self.htc.armar(self.extremo_htt, &m, !con_creditos) {
+                    Ok(p) => p,
+                    Err(f) => {
+                        if let Some(id) = id {
+                            alta.soltar(id);
+                        }
+                        if f.causa == Causa::Lleno {
+                            self.lleno = true;
+                            return Err(ErrorTx::ColaLlena);
+                        }
+                        return Err(ErrorTx::Medida);
+                    }
+                };
+                if self.bus.enviar(Cola::Htt, &[&paquete], 0).is_err() {
+                    if let Some(id) = id {
+                        alta.soltar(id);
+                    }
+                    return Err(ErrorTx::Ausente);
+                }
+                // Sin confirmación aparte: enviada al escribirla.
+                if id.is_none() && marca != 0 {
+                    self.cola.push(Suceso::Enviada { marca, acusada: true });
+                }
+            }
         }
         self.cuentas.tx_tramas += 1;
         self.cuentas.tx_bytes += trama.len() as u64;
@@ -742,8 +917,9 @@ fn elemento_tim(bits: &[u8; 32], cuenta: u8, periodo: u8) -> Vec<u8> {
 impl Radio for Ath10k {
     fn describir(&self) -> String {
         format!(
-            "{} por PCIe, firmware {} (WMI {}, HTT {}), {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+            "{} por {}, firmware {} (WMI {}, HTT {}), {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
             self.hw.nombre,
+            self.bus.nombre(),
             self.imagen.version,
             self.imagen.wmi,
             self.imagen.htt,
@@ -765,7 +941,7 @@ impl Radio for Ath10k {
     }
 
     fn ausente(&self) -> bool {
-        self.pci.ausente()
+        self.bus.ausente()
     }
 
     fn mac(&self) -> Mac {
@@ -777,17 +953,26 @@ impl Radio for Ath10k {
         // Los 802.11ac de primera tanda solo hacen CCMP de 128 bits.
         let cuantos = if self.hw.cifrados >= 11 { todos.len() } else { 4 };
         let cadenas = (1u8 << self.hw.cadenas) - 1;
+        // Por USB y SDIO las repetidas las mira la pila y no hay monitor.
+        let de_mensajes = matches!(self.bus, Enlace::Mensajes(_));
+        let sin = |v: u64, bit: u64| if de_mensajes { v & !bit } else { v };
         Capacidades {
             reparto: Reparto::Equipo,
-            descarga: descarga::BUSQUEDA
-                | descarga::TASA
-                | descarga::NUMERA
-                | descarga::REORDENA
-                | descarga::NEGOCIA_BA
-                | descarga::AHORRO
-                | descarga::REPETIDAS
-                | descarga::DUPLICADAS,
-            sabe: sabe::PUNTO_ACCESO | sabe::MONITOR | sabe::GESTION_PROTEGIDA | sabe::UAPSD | sabe::OCUPACION | sabe::AMSDU_EN_AMPDU | sabe::OWE,
+            descarga: sin(
+                descarga::BUSQUEDA
+                    | descarga::TASA
+                    | descarga::NUMERA
+                    | descarga::REORDENA
+                    | descarga::NEGOCIA_BA
+                    | descarga::AHORRO
+                    | descarga::REPETIDAS
+                    | descarga::DUPLICADAS,
+                descarga::REPETIDAS,
+            ),
+            sabe: sin(
+                sabe::PUNTO_ACCESO | sabe::MONITOR | sabe::GESTION_PROTEGIDA | sabe::UAPSD | sabe::OCUPACION | sabe::AMSDU_EN_AMPDU | sabe::OWE,
+                sabe::MONITOR,
+            ),
             bandas: alloc::vec![self.capacidades_de_banda(Banda::G2), self.capacidades_de_banda(Banda::G5)],
             cifrados: todos[..cuantos].to_vec(),
             combinaciones: alloc::vec![Combinacion { estaciones: 1, puntos: 2, total: 3, canales: 1 }],
@@ -806,7 +991,7 @@ impl Radio for Ath10k {
 
     fn contadores(&self) -> Contadores {
         let mut c = self.cuentas.clone();
-        c.rx_perdidas = self.htt.as_ref().map_or(0, |h| h.descartadas);
+        c.rx_perdidas = self.htt.as_ref().map_or(0, Camino::descartadas);
         c.otros = alloc::vec![(String::from("caídas del firmware"), u64::from(self.caidas))];
         c
     }
@@ -827,16 +1012,22 @@ impl Radio for Ath10k {
     }
 
     fn atender(&mut self, _numero: u32, _paquete: &Paquete, a: &mut Vec<Suceso>) {
-        if self.corriendo {
-            let errores = self.pci.atender_interrupcion();
-            if errores != 0 {
-                self.diario.anotar(format!("error en los motores de copia: {:#x}", errores));
+        if self.corriendo && !self.bus.ausente() {
+            if let Enlace::Pci(pci) = &mut self.bus {
+                let errores = pci.atender_interrupcion();
+                if errores != 0 {
+                    self.diario.anotar(format!("error en los motores de copia: {:#x}", errores));
+                }
             }
             self.bombear();
-            if let Err(f) = self.pci.confirmar() {
+            let confirmada = match &mut self.bus {
+                Enlace::Pci(pci) => pci.confirmar(),
+                Enlace::Mensajes(m) => m.confirmar_interrupcion(),
+            };
+            if let Err(f) = confirmada {
                 self.diario.avisar(format!("interrupción: {}", f));
             }
-            if self.pci.firmware_caido() {
+            if self.bus.caido() {
                 self.recuperar(String::from("el firmware se cayó"));
             }
         }
@@ -844,13 +1035,13 @@ impl Radio for Ath10k {
     }
 
     fn revisar(&mut self, a: &mut Vec<Suceso>) {
-        if self.corriendo && !self.pci.ausente() {
+        if self.corriendo && !self.bus.ausente() {
             self.bombear();
-            if self.pci.firmware_caido() {
+            if self.bus.caido() {
                 self.recuperar(String::from("el firmware se cayó"));
             }
         }
-        if self.lleno && self.htt.as_ref().is_some_and(Htt::hay_lugar) && self.pci.lugar(TUBO_HTT_SALE) >= 2 {
+        if self.lleno && self.htt.as_ref().is_some_and(Camino::hay_lugar) && self.bus.lugar(Cola::Htt) >= 2 {
             self.lleno = false;
             self.cola.push(Suceso::HayLugar);
         }
@@ -1211,7 +1402,8 @@ impl Radio for Ath10k {
             let o = self.dialecto.plantilla_baliza(u32::from(vdev), b.cabeza.len() as u32, &trama);
             self.orden(o)?;
         } else if self.balizas.is_none() {
-            self.balizas = Some(self.dma.coherente(MAX_VDEVS * BUFFER_BALIZA)?);
+            let Some(dma) = &self.dma else { return Err(Fallo::no_soportado("balizas sin plantilla por este bus")) };
+            self.balizas = Some(dma.coherente(MAX_VDEVS * BUFFER_BALIZA)?);
         }
         if let Some(v) = self.vdevs.get_mut(n) {
             v.baliza = Some(Plantilla { cabeza: b.cabeza.clone(), cola: b.cola.clone(), periodo: b.dtim.max(1), cuenta: 0 });
@@ -1239,7 +1431,7 @@ impl Radio for Ath10k {
         }
         let cifrar = trama.get(1).is_some_and(|f| f & 0x40 != 0);
         // Por WMI si el firmware lo ofrece; si no, por el camino de datos.
-        if self.dialecto == Dialecto::Tlv && self.servicio.sabe(0x4c) {
+        if self.dialecto == Dialecto::Tlv && self.servicio.sabe(0x4c) && self.dma.is_some() {
             if trama.len() > BUFFER_GESTION {
                 return Err(ErrorTx::Medida);
             }
@@ -1248,7 +1440,8 @@ impl Radio for Ath10k {
                 return Err(ErrorTx::ColaLlena);
             };
             if self.gestiones.is_none() {
-                self.gestiones = Some(self.dma.coherente(GESTIONES * BUFFER_GESTION).map_err(|_| ErrorTx::ColaLlena)?);
+                let Some(dma) = &self.dma else { return Err(ErrorTx::NoSoportado) };
+                self.gestiones = Some(dma.coherente(GESTIONES * BUFFER_GESTION).map_err(|_| ErrorTx::ColaLlena)?);
             }
             let Some(memoria) = &self.gestiones else { return Err(ErrorTx::ColaLlena) };
             memoria.copiar_a(i * BUFFER_GESTION, trama);
@@ -1267,8 +1460,14 @@ impl Radio for Ath10k {
         if self.htt_mayor >= 3 {
             return self.enviar_datos_htt(vdev, trama, 17, TRAMA_GESTION, cifrar, marca);
         }
-        let Some(htt) = &mut self.htt else { return Err(ErrorTx::Suspendido) };
-        if self.pci.lugar(TUBO_HTT_SALE) == 0 {
+        // El envío aparte del HTT 2 lee la trama de la memoria del equipo.
+        let lugar = self.bus.lugar(Cola::Htt);
+        let htt = match &mut self.htt {
+            Some(Camino::Anillo(htt)) => htt,
+            Some(Camino::Mensajes(_)) => return Err(ErrorTx::NoSoportado),
+            None => return Err(ErrorTx::Suspendido),
+        };
+        if lugar == 0 {
             self.lleno = true;
             return Err(ErrorTx::ColaLlena);
         }

@@ -1,18 +1,22 @@
-//! Módulo de los Wi-Fi Qualcomm Atheros de ath10k por PCIe: QCA988x, QCA9887,
-//! QCA6174, QCA9377, QCA99x0, QCA9984 y QCA9888. El servicio hace la
-//! asociación; el firmware agrega, elige tasas y busca.
+//! Módulo de los Wi-Fi Qualcomm Atheros de ath10k: por PCIe, QCA988x, QCA9887,
+//! QCA6174, QCA9377, QCA99x0, QCA9984 y QCA9888; por USB y SDIO, el QCA9377.
+//! El servicio hace la asociación; el firmware agrega, elige tasas y busca.
 
 #![no_std]
 #![no_main]
 
 extern crate alloc;
 
+mod bus;
 mod ce;
 mod fw;
 mod htt;
+mod htt_alta;
 mod hw;
 mod pci;
 mod radio;
+mod sdio;
+mod usb;
 mod wmi;
 
 use alloc::boxed::Box;
@@ -39,6 +43,8 @@ controlador::modulo! {
         Regla::pci(0x168c, 0x0042),
         Regla::pci(0x168c, 0x0050),
         Regla::pci(0x0777, 0x11ac),
+        Regla::usb(0x13b1, 0x0042),
+        Regla::sdio(0x0271, 0x0701),
     ],
     firmware: &["ath10k/*/*/*"],
     iniciar: iniciar,
@@ -46,8 +52,24 @@ controlador::modulo! {
 
 fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
     let Contexto { aparato, identidad, avisos, firmware, mut diario, .. } = contexto;
-    let AparatoModulo::Pci(aparato) = aparato else {
-        return Err(Fallo::no_soportado("un ath10k que no sea PCIe"));
+    let aparato = match aparato {
+        AparatoModulo::Pci(aparato) => aparato,
+        // El WUSB6100M de Linksys.
+        AparatoModulo::Usb(u) => {
+            let (vendedor, producto) = (u.fabricante(), u.producto());
+            let enlace = usb::Usb::nuevo(u, avisos.duplicar()?)?;
+            let imagen = fw::Imagen::cargar(&firmware, hw::mensajes_9377(6).carpeta, "usb-")?;
+            let radio = radio::Ath10k::nuevo(bus::Enlace::Mensajes(Box::new(enlace)), hw::mensajes_9377(6), imagen, firmware, (vendedor, producto, 0, 0), diario)?;
+            return Ok(Box::new(Mac::nuevo(radio)));
+        }
+        AparatoModulo::Sdio(s) => {
+            let (vendedor, dispositivo) = (s.fabricante(), s.aparato());
+            let enlace = sdio::Sdio::nuevo(s, avisos.duplicar()?, AVISO);
+            let imagen = fw::Imagen::cargar(&firmware, hw::mensajes_9377(19).carpeta, "sdio-")?;
+            let radio = radio::Ath10k::nuevo(bus::Enlace::Mensajes(Box::new(enlace)), hw::mensajes_9377(19), imagen, firmware, (vendedor, dispositivo, 0, 0), diario)?;
+            return Ok(Box::new(Mac::nuevo(radio)));
+        }
+        otro => return Err(Fallo::no_soportado(&format!("un ath10k por {}", otro.bus()))),
     };
     let v = identidad.valores.map(|v| v as u16);
     let (vendedor, dispositivo) = (v[0], v[1]);
@@ -78,7 +100,7 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
         )));
     };
     diario.anotar(format!("{} (revisión {}, ROM {:#010x})", chip.nombre, revision, info.version));
-    let imagen = fw::Imagen::cargar(&firmware, chip.carpeta)?;
-    let radio = radio::Ath10k::nuevo(pci, chip, imagen, firmware, (v[0], v[1], v[2], v[3]), diario)?;
+    let imagen = fw::Imagen::cargar(&firmware, chip.carpeta, "")?;
+    let radio = radio::Ath10k::nuevo(bus::Enlace::Pci(pci), chip, imagen, firmware, (v[0], v[1], v[2], v[3]), diario)?;
     Ok(Box::new(Mac::nuevo(radio)))
 }

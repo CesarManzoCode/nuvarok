@@ -52,16 +52,17 @@ impl Imagen {
         self.rasgos & (1 << rasgo) != 0
     }
 
-    pub fn cargar(fw: &Firmware, carpeta: &str) -> Result<Imagen, Fallo> {
+    /// `bus` es vacío por PCIe, «sdio-» o «usb-» por los demás.
+    pub fn cargar(fw: &Firmware, carpeta: &str, bus: &str) -> Result<Imagen, Fallo> {
         for n in (2..=6).rev() {
-            let nombre = format!("{}/firmware-{}.bin", carpeta, n);
+            let nombre = format!("{}/firmware-{}{}.bin", carpeta, bus, n);
             match fw.leer(&nombre) {
                 Ok(d) => return Imagen::leer(&d, nombre),
                 Err(f) if f.causa == Causa::FaltaFirmware => {}
                 Err(f) => return Err(f),
             }
         }
-        Err(Fallo::nuevo(Causa::FaltaFirmware, format!("no está {}/firmware-6.bin ni uno anterior", carpeta)))
+        Err(Fallo::nuevo(Causa::FaltaFirmware, format!("no está {}/firmware-{}6.bin ni uno anterior", carpeta, bus)))
     }
 
     fn leer(d: &[u8], archivo: String) -> Result<Imagen, Fallo> {
@@ -119,6 +120,8 @@ impl Imagen {
 pub struct Placa {
     pub bus: &'static str,
     pub pci: (u16, u16, u16, u16),
+    /// El identificador PCI del chip, que algunos firmware exigen encontrar.
+    pub chip: u16,
 }
 
 fn buscar_placa(fw: &Firmware, carpeta: &str, nombres: &[String], tipo: u32, sueltos: &str) -> Result<(String, Vec<u8>), Fallo> {
@@ -252,7 +255,7 @@ pub fn arrancar(
     a.escribir_hi(HI_BIG_ENDIAN, 0)?;
     a.escribir_hi(HI_INTERCAMBIO, 0)?;
     // Algunos chips exigen encontrar aquí su identificador PCI.
-    a.escribir_hi(HI_PARAMS_UART_HCI, u32::from(placa.pci.1))?;
+    a.escribir_hi(HI_PARAMS_UART_HCI, u32::from(placa.chip))?;
 
     let vendedor = format!(
         "bus={},vendor={:04x},device={:04x},subsystem-vendor={:04x},subsystem-device={:04x}",
