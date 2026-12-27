@@ -16,6 +16,7 @@ use crate::realtek_sdw as hda;
 use crate::sin_placa::SinPlaca;
 use crate::tabla::{PorTabla, Tabla};
 use crate::tas::Tas;
+use crate::wolfson;
 
 /// Registros de 32 bits de Cirrus; en SoundWire están 0x8000 más arriba.
 const CIRRUS: Forma = Forma { base_sdw: 0x8000, ..Forma::de(4, 4) };
@@ -49,6 +50,10 @@ pub(crate) fn por_acpi(id: &str, _spi: bool, _direccion: u16) -> Option<Reconoci
         "TXNW2781" | "TIAS2781" => chip(TI, Tas::nuevo(true)),
         "10EC1011" => tabla(Forma::de(2, 2), &amp::RT1011),
         "10EC1015" => tabla(Forma::de(2, 2), &amp::RT1015),
+        "1AEC8960" | "10138960" => Reconocido {
+            nueve_bits: Some(wolfson::REINICIO),
+            ..tabla(Forma::de(1, 2), &wolfson::WM8960)
+        },
         "CSC355C" => chip(CIRRUS, Cs35l56::nuevo(false)),
         "CSC356C" => chip(CIRRUS, Cs35l56::nuevo(true)),
         "CSC3541" | "CLSA3541" => cs35l41(),

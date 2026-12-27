@@ -16,7 +16,7 @@ controlador::modulo! {
     familia: Sonido,
     reglas: &[
         Regla::acpi("10508825"), Regla::acpi("DLGS7219"),
-        Regla::acpi("ESSX8316"), Regla::acpi("ESSX8326"), Regla::acpi("ESSX8336"), Regla::acpi("MX98373"), Regla::acpi("MX98390"), Regla::acpi("TXNW2563"), Regla::acpi("TXNW2781"), Regla::acpi("TIAS2781"), Regla::acpi("10EC1011"), Regla::acpi("10EC1015"), Regla::acpi("CSC355C"),
+        Regla::acpi("ESSX8316"), Regla::acpi("ESSX8326"), Regla::acpi("ESSX8336"), Regla::acpi("MX98373"), Regla::acpi("MX98390"), Regla::acpi("TXNW2563"), Regla::acpi("TXNW2781"), Regla::acpi("TIAS2781"), Regla::acpi("10EC1011"), Regla::acpi("10EC1015"), Regla::acpi("1AEC8960"), Regla::acpi("10138960"), Regla::acpi("CSC355C"),
         Regla::acpi("CSC356C"), Regla::acpi("CSC3541"), Regla::acpi("CLSA3541"),
     ],
     firmware: &["dsm_param.bin", "tas2563RCA1.bin", "tas2781RCA1.bin"],

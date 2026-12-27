@@ -107,6 +107,7 @@ mod maxim;
 mod nuvoton;
 mod sin_placa;
 mod tas;
+mod wolfson;
 mod realtek_amp;
 mod realtek_sdca;
 mod realtek_sdw;

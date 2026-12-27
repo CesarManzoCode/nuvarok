@@ -100,7 +100,14 @@ impl Acceso {
         }
     }
 
-    /// Olvida la página elegida y la copia (el chip se reinició o perdió la energía).
+    /// Devuelve la copia a los valores de reinicio, tras reiniciar el chip.
+    pub fn copia_de_reinicio(&self, reinicio: &[(u32, u32)]) {
+        if let Some(s) = &self.sombra {
+            *s.borrow_mut() = reinicio.iter().copied().collect();
+        }
+    }
+
+    /// Olvida la página elegida (el chip se reinició o perdió la energía).
     pub fn olvidar(&self) {
         self.pagina.set(SIN_PAGINA);
     }
