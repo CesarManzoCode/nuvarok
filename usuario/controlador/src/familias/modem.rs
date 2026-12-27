@@ -40,6 +40,8 @@ pub enum Habla {
     Qmi,
     /// Un puerto serie: bytes sueltos (órdenes AT y PPP).
     At,
+    /// Un mensaje XMMRPC entero por `escribir` y por `leer`; va con un puerto AT.
+    XmmRpc,
 }
 
 #[derive(Clone, Debug)]

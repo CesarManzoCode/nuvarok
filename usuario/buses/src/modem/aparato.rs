@@ -17,6 +17,7 @@ use modem::mando::InfoModem;
 use modem::mbim::Mbim;
 use modem::ppp::{Fase, Ppp};
 use modem::qmi::Qmi;
+use modem::xmmrpc::XmmRpc;
 use modem::{Apn, Clase, ConfigIp, ErrorModem, EstadoSim, Evento, FormatoDatos, Identidad, Protocolo, R, Registro};
 use nv::eprintln;
 use nv::tiempo::monotonico;
@@ -155,13 +156,17 @@ impl Aparato {
     pub fn abrir(&mut self) {
         self.cerrar();
         let puertos = self.puertos();
-        for habla in [Habla::Mbim, Habla::Qmi, Habla::At] {
+        for habla in [Habla::Mbim, Habla::Qmi, Habla::XmmRpc, Habla::At] {
             for &(parte, puerto, _, maximo) in puertos.iter().filter(|p| p.2 == habla) {
                 let canal = self.canal(parte, puerto, maximo);
                 let mut p: Box<dyn Protocolo> = match habla {
                     Habla::Mbim => Box::new(Mbim::nuevo(canal)),
                     Habla::Qmi => Box::new(Qmi::nuevo(canal)),
                     Habla::At => Box::new(At::nuevo(canal)),
+                    Habla::XmmRpc => {
+                        let Some(&(p_at, i_at, _, m_at)) = puertos.iter().find(|p| p.2 == Habla::At) else { continue };
+                        Box::new(XmmRpc::nuevo(canal, At::nuevo(self.canal(p_at, i_at, m_at))))
+                    }
                 };
                 match p.iniciar() {
                     Ok(()) => {
@@ -179,7 +184,8 @@ impl Aparato {
         let Some(nombre) = self.principal.as_ref().map(|p| p.nombre()) else {
             return self.anotar(String::from("ningún puerto de control contesta"));
         };
-        if nombre != "AT" {
+        // XMMRPC ya lleva el puerto AT dentro.
+        if nombre != "AT" && !puertos.iter().any(|p| p.2 == Habla::XmmRpc) {
             for &(parte, puerto, _, maximo) in puertos.iter().filter(|p| p.2 == Habla::At) {
                 let mut a = At::nuevo(self.canal(parte, puerto, maximo));
                 if a.iniciar().is_ok() {

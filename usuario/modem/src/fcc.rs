@@ -1,6 +1,6 @@
 //! El desbloqueo FCC: los módems que vienen con la radio bloqueada hasta que el
-//! equipo lo pide. Solo lo que ModemManager publica en sus guiones de
-//! desbloqueo (CC0): qué módem, por dónde y con qué cuenta.
+//! equipo lo pide. Solo lo publicado (los guiones de ModemManager, CC0, y
+//! `xmm7360-pci`, BSD): qué módem, por dónde y con qué cuenta.
 
 use alloc::format;
 use alloc::string::String;
@@ -46,6 +46,8 @@ pub enum Metodo {
     /// Servicio MBIM de autenticación mutua de Intel.
     Intel { hash: [u8; 4] },
     At(RetoAt),
+    /// Intel XMM7360: el mismo reto que Intel, por sus llamadas XMMRPC.
+    XmmRpc { hash: [u8; 4] },
 }
 
 /// Qué desbloqueo pide el módem con ese identificador USB o PCI.
@@ -54,6 +56,7 @@ pub fn metodos(fabricante: u16, producto: u16) -> Vec<Metodo> {
         (0x105b, 0xe0ab | 0xe0c3) | (0x05c6, 0x90d5) => &[Metodo::Foxconn],
         (0x03f0, 0x4e1d) | (0x1199, 0x9079) | (0x413c, 0x81a3 | 0x81a8) => &[Metodo::Dms],
         (0x1eac, 0x1001 | 0x1004 | 0x1007 | 0x100d) | (0x2c7c, 0x030a | 0x0313 | 0x0314 | 0x0801 | 0x6008) => &[Metodo::Quectel],
+        (0x8086, 0x7360) => &[Metodo::XmmRpc { hash: HASH_LENOVO }],
         (0x14c3, 0x4d75) => &[Metodo::At(RetoAt::Fm350)],
         (0x33f8, 0x01a4 | 0x01a8 | 0x01a9 | 0x0301 | 0x0302) => &[Metodo::At(RetoAt::Rw101)],
         // Lenovo por AT o Dell por MBIM: se prueba lo que el módem ofrezca.
