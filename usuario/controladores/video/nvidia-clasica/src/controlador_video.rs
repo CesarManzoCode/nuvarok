@@ -17,7 +17,7 @@ use controlador::familias::video::{
 };
 use controlador::modulo::Diario;
 use controlador::pci::mmio::Registros;
-use controlador::{Causa, Contexto, Fallo};
+use controlador::{Causa, Contexto, Fallo, Firmware};
 use pantalla::edid::Edid;
 
 use crate::bios::Bios;
@@ -67,9 +67,67 @@ struct Reservado {
     _memoria: Option<Memoria>,
 }
 
+/// Lo que no cambia al reiniciar el chip.
+struct Base<'a> {
+    pci: &'a Aparato,
+    regs: &'a Registros,
+    chip: &'a Chip,
+    bios: &'a Bios,
+    dcb: &'a Dcb,
+    firmware: &'a Firmware,
+}
+
+/// Lo que se arma sobre el chip encendido, y se pierde al reiniciarlo.
+struct Armada {
+    vram: Vram,
+    copias: Option<Copias>,
+    vista: Vista,
+}
+
+/// Deja la placa en marcha y arma memoria, copia y pantalla.
+fn levantar(b: &Base<'_>, diario: &mut Diario, avisos: &mut Vec<String>) -> Result<Armada, Fallo> {
+    let Base { pci, regs, chip, bios, dcb, firmware } = *b;
+    {
+        let mut s = Soporte { regs, chip, bios, dcb, avisos: &mut *avisos };
+        if energia::arrancar(&mut s)? {
+            diario.anotar("la placa no estaba en marcha: se corrieron los guiones del VBIOS");
+        }
+    }
+    // Antes de usar la VRAM. Sin abrirla, lo que caiga en la parte cerrada
+    // falla: se dice y se sigue.
+    match vpr::abrir(regs, chip, firmware) {
+        Ok(true) => diario.anotar("la memoria protegida (VPR) se abrió"),
+        Ok(false) => {}
+        Err(f) => diario.avisar(format!("parte de la VRAM sigue cerrada: {}", f.texto)),
+    }
+    let (bar1, largo) = pci.bar(1).map_err(|e| Fallo::sistema("AparatoBar(1)", e))?;
+    let bar1 = bar1.ok_or_else(|| Fallo::protocolo("el BAR1 no es de memoria"))?;
+    let mut vram = Vram::nueva(regs, chip, bar1, largo)?;
+    diario.anotar(format!("VRAM: {} MiB, BAR1 de {} MiB", vram.total >> 20, largo >> 20));
+    let generacion = Generacion::de(chip);
+    let recursos = Recursos::leer(regs, generacion);
+    let copias = match Copias::nuevas(regs, chip, &mut vram) {
+        Ok(c) => Some(c),
+        Err(f) => {
+            diario.avisar(format!("sin motor de copia: {}", f.texto));
+            None
+        }
+    };
+    let canales = Canales::nuevo(regs, &mut vram, generacion, recursos)?;
+    let total = vram.total;
+    let vista = {
+        let mut s = Soporte { regs, chip, bios, dcb, avisos };
+        Vista::nueva(&mut s, canales, total)
+    };
+    Ok(Armada { vram, copias, vista })
+}
+
 struct Nvidia {
-    /// Se conserva: el bus maestro es suyo.
-    _aparato: Aparato,
+    /// El bus maestro es suyo.
+    aparato: Aparato,
+    firmware: Firmware,
+    /// El chip se reinició y no se pudo volver a armar.
+    caido: bool,
     /// Para fijar memoria del sistema.
     dominio: Option<DominioDma>,
     /// `None` si el chip no dio un motor de copia.
@@ -114,44 +172,14 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
     let dcb = Dcb::leer(&bios)?;
     diario.anotar(format!("DCB {:#04x}: {} salidas", dcb.version, dcb.salidas.len()));
     let mut avisos = Vec::new();
-    {
-        let mut s = Soporte { regs: &regs, chip: &chip, bios: &bios, dcb: &dcb, avisos: &mut avisos };
-        if energia::arrancar(&mut s)? {
-            diario.anotar("la placa no estaba en marcha: se corrieron los guiones del VBIOS");
-        }
-    }
-    // Antes de usar la VRAM. Sin abrirla, lo que caiga en la parte cerrada
-    // falla: se dice y se sigue.
-    match vpr::abrir(&regs, &chip, &firmware) {
-        Ok(true) => diario.anotar("la memoria protegida (VPR) se abrió"),
-        Ok(false) => {}
-        Err(f) => diario.avisar(format!("parte de la VRAM sigue cerrada: {}", f.texto)),
-    }
-    let (bar1, largo) = pci.bar(1).map_err(|e| Fallo::sistema("AparatoBar(1)", e))?;
-    let bar1 = bar1.ok_or_else(|| Fallo::protocolo("el BAR1 no es de memoria"))?;
-    let mut vram = Vram::nueva(&regs, &chip, bar1, largo)?;
-    diario.anotar(format!("VRAM: {} MiB, BAR1 de {} MiB", vram.total >> 20, largo >> 20));
-    let generacion = Generacion::de(&chip);
-    let recursos = Recursos::leer(&regs, generacion);
+    let base = Base { pci: &pci, regs: &regs, chip: &chip, bios: &bios, dcb: &dcb, firmware: &firmware };
+    let Armada { vram, copias, vista } = levantar(&base, &mut diario, &mut avisos)?;
     let dominio = match pci.dominio_dma() {
         Ok(d) => Some(d),
         Err(e) => {
             diario.avisar(format!("sin dominio DMA: las superficies del sistema no se copian ({})", e.nombre()));
             None
         }
-    };
-    let copias = match Copias::nuevas(&regs, &chip, &mut vram) {
-        Ok(c) => Some(c),
-        Err(f) => {
-            diario.avisar(format!("sin motor de copia: {}", f.texto));
-            None
-        }
-    };
-    let canales = Canales::nuevo(&regs, &mut vram, generacion, recursos)?;
-    let total = vram.total;
-    let vista = {
-        let mut s = Soporte { regs: &regs, chip: &chip, bios: &bios, dcb: &dcb, avisos: &mut avisos };
-        Vista::nueva(&mut s, canales, total)
     };
     for c in &vista.conectores {
         diario.anotar(c.describir());
@@ -164,7 +192,9 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
     }
     let ventilador = Ventilador::de(&regs, &dcb);
     Ok(Box::new(Nvidia {
-        _aparato: pci,
+        aparato: pci,
+        firmware,
+        caido: false,
         dominio,
         copias,
         ventilador,
@@ -191,6 +221,9 @@ impl Nvidia {
         }
         if self.dormido {
             return Err(Fallo::nuevo(Causa::Suspendido, "la gráfica está dormida"));
+        }
+        if self.caido {
+            return Err(Fallo::protocolo("la gráfica se reinició y no volvió a armarse: reiníciela otra vez"));
         }
         Ok(())
     }
@@ -704,7 +737,7 @@ impl ControladorVideo for Nvidia {
     }
 
     fn vigilar(&mut self) -> Vec<Suceso> {
-        if self.dormido {
+        if self.dormido || self.caido {
             return Vec::new();
         }
         if self.regs.ausente(0) {
@@ -745,15 +778,49 @@ impl ControladorVideo for Nvidia {
     }
 
     fn reiniciar(&mut self) -> Result<Vec<Suceso>, Fallo> {
-        self.comprobar_presente()?;
+        // Reiniciar es también la salida de `caido`.
+        if self.perdido || self.regs.ausente(0) {
+            return Err(Fallo::ausente("la gráfica ya no está en el bus"));
+        }
+        if self.dormido {
+            return Err(Fallo::nuevo(Causa::Suspendido, "la gráfica está dormida"));
+        }
         if let Some(c) = self.copias.as_mut() {
             c.perder(&self.regs);
         }
         let mut s = soporte!(self);
-        let notas = self.vista.suspender(&mut s);
-        self.vista.reanudar(&mut s);
+        let mut notas = self.vista.suspender(&mut s);
+        if let Err(e) = self.aparato.reiniciar() {
+            // Sin reinicio del chip: se rearman la pantalla y el motor de copia.
+            self.vista.reanudar(&mut s);
+            notas.push(format!("el chip no se reinició entero ({}): solo pantalla y motor de copia", e.nombre()));
+            let mut sucesos: Vec<Suceso> = notas.into_iter().map(Suceso::Aviso).collect();
+            sucesos.push(Suceso::Recuperado { perdio_memoria: false });
+            return Ok(sucesos);
+        }
+        // Desde aquí no queda nada de lo que había en la gráfica.
+        self.caido = true;
+        self.bufers.clear();
+        self.aparato.bus_maestro(true).map_err(|e| Fallo::sistema("AparatoBusMaestro", e))?;
+        let base = Base {
+            pci: &self.aparato,
+            regs: &self.regs,
+            chip: &self.chip,
+            bios: &self.bios,
+            dcb: &self.dcb,
+            firmware: &self.firmware,
+        };
+        let armada = levantar(&base, &mut self.diario, &mut self.avisos)
+            .map_err(|f| f.en("volver a armar la gráfica reiniciada"))?;
+        self.vram = armada.vram;
+        self.copias = armada.copias;
+        self.vista = armada.vista;
+        self.ventilador = Ventilador::de(&self.regs, &self.dcb);
+        self.guardia = Guardia::default();
+        self.caido = false;
         let mut sucesos: Vec<Suceso> = notas.into_iter().map(Suceso::Aviso).collect();
-        sucesos.push(Suceso::Recuperado { perdio_memoria: false });
+        sucesos.push(Suceso::Recuperado { perdio_memoria: true });
+        sucesos.push(Suceso::Conectores);
         Ok(sucesos)
     }
 
