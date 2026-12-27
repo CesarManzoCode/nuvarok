@@ -245,11 +245,13 @@ pub fn dp_reparto(regs: &Registros, volta: bool, h: u8, marca: u8, h_simbolos: u
     regs.cambiar32(c.marca, mascara, 0x0800_0000 | u32::from(marca & 0x3f));
 }
 
-/// Las ranuras de MST de la cabeza (solo EVO).
-pub fn dp_ranuras(regs: &Registros, h: u8, primera: u8, cuantas: u8, pbn: u16, alineado: u16) {
+/// Las ranuras de MST de la cabeza, con su ancho pedido y el de esas ranuras.
+/// El ACT sale solo en el cuadro siguiente.
+pub fn dp_ranuras(regs: &Registros, volta: bool, h: u8, primera: u8, cuantas: u8, pbn: u16, alineado: u16) {
     let d = usize::from(h) * 0x800;
-    regs.cambiar32(0x61_6588 + d, 0x0000_3f3f, u32::from(cuantas) << 8 | u32::from(primera));
-    regs.escribir32(0x61_658c + d, u32::from(alineado) << 16 | u32::from(pbn));
+    let control = if volta { 0x61_6578 } else { 0x61_6588 } + d;
+    regs.cambiar32(control, 0x0000_3f3f, u32::from(cuantas) << 8 | u32::from(primera));
+    regs.escribir32(control + 4, u32::from(alineado) << 16 | u32::from(pbn));
 }
 
 /// El sonido por DisplayPort.

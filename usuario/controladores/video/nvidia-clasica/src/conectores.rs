@@ -17,6 +17,7 @@ use crate::bus::{self, CanalAux, I2c, ModoPad};
 use crate::chip::Chip;
 use crate::sor;
 
+#[derive(Clone)]
 pub struct Conector {
     /// El número con el que lo nombra el servicio (desde 1).
     pub id: u32,

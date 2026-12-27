@@ -32,6 +32,7 @@ use crate::canal::Generacion;
 use crate::chip::Familia;
 use crate::conectores::{self, Conector};
 use crate::dp;
+use crate::ramas::Ramas;
 use crate::mem;
 use crate::modo::{Canales, Capa, Color, Imagen, PUNTERO_MAXIMO, Tiempos, formato};
 use crate::motor;
@@ -103,6 +104,8 @@ struct Obra {
 
 pub struct Vista {
     pub conectores: Vec<Conector>,
+    /// Los concentradores MST y sus monitores.
+    ramas: Ramas,
     pub canales: Canales,
     activas: [Option<Activa>; 4],
     heredadas: [Option<Heredada>; 4],
@@ -240,8 +243,10 @@ impl Vista {
             let Ok(tiempos) = Tiempos::de(&modo) else { continue };
             heredadas[usize::from(h)] = Some(Heredada { conector: conector.id, conexion, modo, tiempos, imagen });
         }
+        let ramas = Ramas::nuevas(conectores.iter().map(|c| c.id).max().unwrap_or(0).saturating_add(1));
         Vista {
             conectores,
+            ramas,
             canales,
             activas: [const { None }; 4],
             heredadas,
@@ -254,6 +259,12 @@ impl Vista {
 
     pub fn conector(&self, id: u32) -> Result<&Conector, Fallo> {
         self.conectores.iter().find(|c| c.id == id).ok_or_else(|| argumento(format!("no hay conector {id}")))
+    }
+
+    /// El conector de la placa por el que se llega a `id`: el mismo, o el del
+    /// concentrador si es un monitor MST.
+    fn fisico(&self, id: u32) -> Result<&Conector, Fallo> {
+        self.conector(self.ramas.rama(id).map_or(id, |r| r.padre))
     }
 
     /// La cabeza que hoy alimenta al conector.
@@ -277,10 +288,15 @@ impl Vista {
                 rama: None,
                 brillo: c.panel(),
             })
+            .chain(self.ramas.estados())
             .collect()
     }
 
     pub fn edid(&mut self, s: &mut Soporte<'_>, id: u32) -> Result<Vec<u8>, Fallo> {
+        if let Some(padre) = self.ramas.rama(id).map(|r| r.padre) {
+            let c = self.conector(padre)?.clone();
+            return self.ramas.edid(s, &c, id);
+        }
         let c = self.conector(id)?;
         if !c.panel() {
             return c.edid(s.regs, s.chip);
@@ -297,6 +313,9 @@ impl Vista {
         escribir: &[u8],
         leer: &mut [u8],
     ) -> Result<(), Fallo> {
+        if self.ramas.rama(id).is_some() {
+            return Err(Fallo::no_soportado("el I²C de un monitor detrás de un concentrador MST"));
+        }
         let c = self.conector(id)?;
         if c.es_displayport(s.regs, s.chip)
             && let Some(mut aux) = c.aux(s.regs, s.chip)
@@ -692,15 +711,28 @@ impl Vista {
 
     /// Enciende (en `nuevas`) el conector `id` con `modo`.
     #[allow(clippy::too_many_arguments)]
-    fn planear(&self, s: &mut Soporte<'_>, obra: &mut Obra, id: u32, pedido: &Encender) -> Result<u8, Fallo> {
+    fn planear(&mut self, s: &mut Soporte<'_>, obra: &mut Obra, id: u32, pedido: &Encender) -> Result<u8, Fallo> {
         let (modo, monitor) = (pedido.modo, pedido.monitor.clone());
-        let c = self.conector(id)?;
+        let padre = self.ramas.rama(id).map(|r| r.padre);
+        if padre.is_none() && self.ramas.hay_red(id) {
+            return Err(argumento(format!(
+                "el conector {id} tiene un concentrador MST: sus monitores son conectores aparte"
+            )));
+        }
+        let c = self.conector(padre.unwrap_or(id))?.clone();
         if !c.conectado(s.regs, s.chip) {
             return Err(argumento(format!("el conector {id} no tiene nada enchufado")));
         }
-        let monitor = monitor.or_else(|| c.edid(s.regs, s.chip).ok());
+        let monitor = match (monitor, padre) {
+            (Some(m), _) => Some(m),
+            (None, Some(_)) => self.ramas.edid(s, &c, id).ok(),
+            (None, None) => c.edid(s.regs, s.chip).ok(),
+        };
         let leido = monitor.as_deref().and_then(|b| Edid::leer(b).ok());
-        let salida = self.elegir_salida(s, c, leido.as_ref())?;
+        let salida = match padre {
+            Some(_) => c.salida(TipoSalida::Dp).copied().ok_or_else(|| Fallo::protocolo("MST sin salida DisplayPort"))?,
+            None => self.elegir_salida(s, &c, leido.as_ref())?,
+        };
         let h = match self.cabeza_de(id) {
             Some(h) => h,
             None => {
@@ -736,8 +768,28 @@ impl Vista {
                 modo.ancho, modo.alto, modo.reloj_khz
             )));
         }
-        self.limitar(s, c, &salida, &modo, senal, leido.as_ref())?;
-        let mut codificador = self.elegir_sor(s, &salida, h, &obra.nuevas)?;
+        self.limitar(s, &c, &salida, &modo, senal, leido.as_ref())?;
+        // Los monitores de una red comparten el SOR y el enlace.
+        let mut compartido = None;
+        if let Some(padre) = padre {
+            let mut pedidos = Vec::from([(id, modo.reloj_khz)]);
+            compartido = self.ramas.tronco(padre).map(|t| t.sor);
+            for (j, a) in obra.nuevas.iter().enumerate() {
+                if let Some(a) = a
+                    && j != i
+                    && a.conector != id
+                    && self.ramas.rama(a.conector).is_some_and(|r| r.padre == padre)
+                {
+                    pedidos.push((a.conector, a.modo.reloj_khz));
+                    compartido = compartido.or(Some(a.conexion.codificador));
+                }
+            }
+            self.ramas.comprobar(s.chip, &c, &pedidos)?;
+        }
+        let mut codificador = match compartido {
+            Some(sor) => sor,
+            None => self.elegir_sor(s, &salida, h, &obra.nuevas)?,
+        };
         let protocolo = match salida.tipo {
             TipoSalida::Tmds if salida.enlaces == 3 && senal != TipoSenal::Hdmi && modo.reloj_khz > 165_000 => {
                 codificador.enlace = 3;
@@ -760,7 +812,11 @@ impl Vista {
                 return Err(argumento("esas dos salidas comparten cables: no pueden ir a la vez"));
             }
         }
-        let bits = self.bits_para(c, &salida, pedido.bits, leido.as_ref(), modo.reloj_khz);
+        // Las ranuras de MST se piden con 8 bits por color.
+        let bits = match padre {
+            Some(_) => 8,
+            None => self.bits_para(&c, &salida, pedido.bits, leido.as_ref(), modo.reloj_khz),
+        };
         let color = self.color_para(pedido, senal, leido.as_ref(), bits)?;
         let previa = obra.nuevas[i].take().filter(|a| a.conector == id);
         // Los planos se miden en la pantalla: con otro tamaño no valen.
@@ -792,7 +848,7 @@ impl Vista {
     }
 
     /// Lo que habría que hacer, comprobado, sin tocar la pantalla.
-    fn armar(&self, s: &mut Soporte<'_>, cambios: &[CambioPantalla], bufers: Bufers<'_>) -> Result<Obra, Fallo> {
+    fn armar(&mut self, s: &mut Soporte<'_>, cambios: &[CambioPantalla], bufers: Bufers<'_>) -> Result<Obra, Fallo> {
         let mut obra = Obra {
             nuevas: self.activas.clone(),
             soltar: 0,
@@ -804,7 +860,7 @@ impl Vista {
         };
         for cambio in cambios {
             let id = cambio.conector;
-            self.conector(id)?;
+            self.fisico(id)?;
             if matches!(cambio.matriz, Some(Some(_))) {
                 return Err(Fallo::no_soportado("una matriz de color"));
             }
@@ -931,6 +987,9 @@ impl Vista {
                 .or_else(|| self.heredadas[i].map(|x| x.conexion));
             cambio.antes[i] = conexion;
             let Some(c) = conexion else { continue };
+            if let Some((rama, x)) = self.rama_de(h) {
+                self.ramas.soltar_antes(s, &x, rama);
+            }
             if self.activas[i].as_ref().is_some_and(|a| a.sonido) {
                 sor::hda_pantalla(s.regs, generacion == Generacion::NvDisplay, c.codificador.id, h, None);
             }
@@ -946,7 +1005,10 @@ impl Vista {
             if c.salida.tipo == TipoSalida::Analogica {
                 self.canales.salida_analogica(s.regs, c.codificador.id, 0)?;
             } else {
-                self.canales.salida(s.regs, c.codificador.id, 0, 0)?;
+                // Las cabezas que siguen en ese SOR (MST) se quedan.
+                let quedan = self.duenos(c.codificador.id, soltar);
+                let protocolo = if quedan == 0 { 0 } else { u32::from(c.protocolo) };
+                self.canales.salida(s.regs, c.codificador.id, quedan, protocolo)?;
             }
         }
         let recursos = self.canales.recursos;
@@ -958,7 +1020,14 @@ impl Vista {
                 continue;
             }
             let Some(c) = cambio.antes[i] else { continue };
+            let rama = self.rama_de(h);
+            let volta = generacion == Generacion::NvDisplay;
             match c.salida.tipo {
+                TipoSalida::Dp if rama.is_some() => {
+                    if let Some((rama, x)) = &rama {
+                        self.ramas.soltar_despues(s, volta, x, *rama);
+                    }
+                }
                 TipoSalida::Dp => {
                     let conector = self.conectores.iter().find(|x| x.salidas.iter().any(|o| o.indice == c.salida.indice));
                     if let Some(x) = conector {
@@ -974,13 +1043,35 @@ impl Vista {
             }
             if c.salida.tipo == TipoSalida::Analogica {
                 sor::dac_energia(s.regs, c.codificador.id, false)?;
-            } else {
+            } else if self.duenos(c.codificador.id, soltar) == 0 {
                 sor::rutear(s.regs, s.chip, c.salida.salidas_or, c.salida.enlaces, None);
             }
             self.activas[i] = None;
             self.tocadas |= 1 << h;
         }
         Ok(())
+    }
+
+    /// Si la cabeza `h` muestra un monitor MST: su conector y el de la placa.
+    fn rama_de(&self, h: u8) -> Option<(u32, Conector)> {
+        let id = self.activas[usize::from(h)].as_ref()?.conector;
+        let padre = self.ramas.rama(id)?.padre;
+        Some((id, self.conector(padre).ok()?.clone()))
+    }
+
+    /// Las cabezas, fuera de `menos`, que alimenta el SOR `sor`.
+    fn duenos(&self, sor: u8, menos: u8) -> u8 {
+        (0..4u8)
+            .filter(|&h| menos & (1 << h) == 0)
+            .filter(|&h| {
+                let i = usize::from(h);
+                let conexion = match &self.activas[i] {
+                    Some(a) => Some(a.conexion),
+                    None => self.heredadas[i].filter(|_| self.tocadas & (1 << h) == 0).map(|x| x.conexion),
+                };
+                conexion.is_some_and(|c| c.salida.tipo != TipoSalida::Analogica && c.codificador.id == sor)
+            })
+            .fold(0, |m, h| m | 1 << h)
     }
 
     /// Deja la salida lista: cruce, energía y, en DisplayPort, el enlace entrenado.
@@ -994,6 +1085,11 @@ impl Vista {
         if c.salida.tipo != TipoSalida::Dp {
             return Ok(());
         }
+        if let Some(padre) = self.ramas.rama(a.conector).map(|r| r.padre) {
+            let x = self.conector(padre)?.clone();
+            let volta = self.canales.generacion == Generacion::NvDisplay;
+            return self.ramas.encender(s, volta, &x, a.conector, c.codificador, h, a.modo.reloj_khz);
+        }
         self.encender_panel(s, a.conector)?;
         let conector = self
             .conectores
@@ -1006,7 +1102,7 @@ impl Vista {
             if bits > a.bits {
                 continue;
             }
-            match dp::encender(s, conector, &c.salida, c.codificador, h, a.modo.reloj_khz, bits) {
+            match dp::encender(s, conector, &c.salida, c.codificador, h, a.modo.reloj_khz, bits, false) {
                 Ok(e) => {
                     a.bits = bits;
                     a.dp = Some(e);
@@ -1063,6 +1159,10 @@ impl Vista {
                 }
             }
         }
+        if let Some(padre) = self.ramas.rama(a.conector).map(|r| r.padre) {
+            let x = self.conector(padre)?.clone();
+            return self.ramas.confirmar(s, &x, a.conector);
+        }
         if self.conector(a.conector)?.panel() {
             self.luz(s, true);
         }
@@ -1090,7 +1190,16 @@ impl Vista {
             if c.salida.tipo == TipoSalida::Analogica {
                 self.canales.salida_analogica(s.regs, c.codificador.id, 1 << h)?;
             } else {
-                self.canales.salida(s.regs, c.codificador.id, 1 << h, u32::from(c.protocolo))?;
+                // Con MST, varias cabezas van al mismo SOR.
+                let duenos = (0..4u8)
+                    .filter(|&o| obra.encender & (1 << o) != 0)
+                    .filter(|&o| {
+                        obra.nuevas[usize::from(o)].as_ref().is_some_and(|x| {
+                            x.conexion.salida.tipo != TipoSalida::Analogica && x.conexion.codificador.id == c.codificador.id
+                        })
+                    })
+                    .fold(self.duenos(c.codificador.id, obra.encender), |m, o| m | 1 << o);
+                self.canales.salida(s.regs, c.codificador.id, duenos, u32::from(c.protocolo))?;
             }
             cambio.despues[i] = Some(Plan { conexion: c, tiempos: a.tiempos, bits: a.bits, dp: a.dp });
             obra.nuevas[i] = Some(a);
@@ -1365,6 +1474,17 @@ impl Vista {
     /// Quita punteros y color propio y vuelve a lo que dejó el firmware.
     pub fn restaurar(&mut self, s: &mut Soporte<'_>) -> Vec<Fallo> {
         let mut fallos = Vec::new();
+        // Los concentradores vuelven a un solo flujo antes que nada.
+        for padre in self.ramas.redes() {
+            let ramas: Vec<u32> = self.ramas.lista.iter().filter(|r| r.padre == padre).map(|r| r.id).collect();
+            let mut avisos = Vec::new();
+            self.soltar_ramas(s, &ramas, &mut avisos);
+            fallos.extend(avisos.into_iter().map(Fallo::protocolo));
+            let cerrada = self.conector(padre).map(Conector::clone).and_then(|c| self.ramas.cerrar(s, &c));
+            if let Err(f) = cerrada {
+                fallos.push(f.en("volver el concentrador a un solo flujo"));
+            }
+        }
         let tocadas = self.tocadas;
         if tocadas == 0 {
             return fallos;
@@ -1490,7 +1610,7 @@ impl Vista {
     }
 
     pub fn brillo(&mut self, s: &mut Soporte<'_>, id: u32) -> Result<u16, Fallo> {
-        if !self.conector(id)?.panel() {
+        if !self.fisico(id)?.panel() {
             return Err(Fallo::no_soportado("el brillo de un monitor externo"));
         }
         if let Some(b) = self.brillo_aux(s, id) {
@@ -1504,7 +1624,7 @@ impl Vista {
     }
 
     pub fn fijar_brillo(&mut self, s: &mut Soporte<'_>, id: u32, brillo: u16) -> Result<(), Fallo> {
-        if !self.conector(id)?.panel() {
+        if !self.fisico(id)?.panel() {
             return Err(Fallo::no_soportado("el brillo de un monitor externo"));
         }
         if let Some(b) = self.brillo_aux(s, id) {
@@ -1521,9 +1641,91 @@ impl Vista {
 
     // --- Vida -----------------------------------------------------------------------------
 
-    /// Los enlaces DisplayPort caídos, vueltos a entrenar.
-    pub fn vigilar(&mut self, s: &mut Soporte<'_>) -> Vec<String> {
+    /// Apaga las cabezas que muestran alguno de estos monitores.
+    fn soltar_ramas(&mut self, s: &mut Soporte<'_>, ramas: &[u32], avisos: &mut Vec<String>) {
+        let mascara = (0..4u8)
+            .filter(|&h| self.activas[usize::from(h)].as_ref().is_some_and(|a| ramas.contains(&a.conector)))
+            .fold(0u8, |m, h| m | 1 << h);
+        if mascara != 0
+            && let Err(f) = self.soltar(s, mascara)
+        {
+            avisos.push(format!("MST: al apagar un monitor que se fue: {}", f.texto));
+        }
+    }
+
+    /// Si el conector tiene un concentrador MST, lo abre: antes apaga lo que
+    /// muestre en un solo flujo.
+    fn abrir_red(&mut self, s: &mut Soporte<'_>, c: &Conector) -> Result<bool, Fallo> {
+        if !c.es_displayport(s.regs, s.chip) {
+            return Ok(false);
+        }
+        let Some(mut aux) = c.aux(s.regs, s.chip) else { return Ok(false) };
+        let caps = Capacidades::leer(&mut aux, false)?;
+        if !caps.mst {
+            return Ok(false);
+        }
+        if let Some(h) = self.cabeza_de(c.id) {
+            self.abrir(s)?;
+            self.soltar(s, 1 << h)?;
+        }
+        self.ramas.abrir(s, c, caps)?;
+        Ok(true)
+    }
+
+    /// Mira los concentradores: los abre al enchufarlos, los quita al sacarlos y
+    /// sigue sus avisos. `true` si cambiaron los conectores.
+    fn vigilar_redes(&mut self, s: &mut Soporte<'_>, avisos: &mut Vec<String>) -> bool {
+        let volta = self.canales.generacion == Generacion::NvDisplay;
+        let externos: Vec<Conector> = self
+            .conectores
+            .iter()
+            .filter(|c| !c.panel() && c.salida(TipoSalida::Dp).is_some())
+            .cloned()
+            .collect();
+        let mut cambio = false;
+        for c in externos {
+            let tiene = self.ramas.hay_red(c.id) || self.ramas.lista.iter().any(|r| r.padre == c.id);
+            if !c.conectado(s.regs, s.chip) {
+                self.ramas.olvidar(c.id);
+                if tiene {
+                    let ramas: Vec<u32> = self.ramas.lista.iter().filter(|r| r.padre == c.id).map(|r| r.id).collect();
+                    self.soltar_ramas(s, &ramas, avisos);
+                    self.ramas.quitar(c.id);
+                    cambio = true;
+                }
+                continue;
+            }
+            if self.ramas.hay_red(c.id) {
+                match self.ramas.atender(s, &c) {
+                    Ok(true) => {
+                        let idas = self.ramas.idas(c.id);
+                        self.soltar_ramas(s, &idas, avisos);
+                        self.ramas.repasar(c.id);
+                        cambio = true;
+                    }
+                    Ok(false) => {}
+                    Err(f) => avisos.push(format!("MST en el conector {}: {}", c.id, f.texto)),
+                }
+                match self.ramas.reentrenar(s, volta, &c) {
+                    Ok(true) => avisos.push(format!("el enlace MST del conector {} se había caído: vuelto a entrenar", c.id)),
+                    Ok(false) => {}
+                    Err(f) => avisos.push(format!("el enlace MST del conector {} se cayó y no vuelve: {}", c.id, f.texto)),
+                }
+            } else if self.ramas.mirar(c.id) {
+                match self.abrir_red(s, &c) {
+                    Ok(abierta) => cambio |= abierta,
+                    Err(f) => avisos.push(format!("MST en el conector {}: {}", c.id, f.texto)),
+                }
+            }
+        }
+        cambio
+    }
+
+    /// Los concentradores, y los enlaces DisplayPort caídos vueltos a entrenar.
+    /// Da además si cambiaron los conectores.
+    pub fn vigilar(&mut self, s: &mut Soporte<'_>) -> (Vec<String>, bool) {
         let mut avisos = Vec::new();
+        let cambio = self.vigilar_redes(s, &mut avisos);
         for h in 0..4u8 {
             let i = usize::from(h);
             let Some(mut a) = self.activas[i].clone() else { continue };
@@ -1538,7 +1740,7 @@ impl Vista {
             }
             self.activas[i] = Some(a);
         }
-        avisos
+        (avisos, cambio)
     }
 
     /// Antes de dormir: apaga todo.
@@ -1570,6 +1772,7 @@ impl Vista {
     pub fn reanudar(&mut self, s: &mut Soporte<'_>) {
         self.canales.rehacer(s.regs);
         self.brillos.clear();
+        self.ramas.olvidar_todo();
     }
 
     pub fn describir_estado(&self, regs: &controlador::pci::mmio::Registros) -> Vec<String> {
@@ -1597,6 +1800,7 @@ impl Vista {
                 ));
             }
         }
+        lineas.extend(self.ramas.describir());
         if self.canales.abiertos() {
             lineas.push(self.canales.describir(regs));
         }

@@ -31,6 +31,7 @@ mod energia;
 mod mem;
 mod modo;
 mod motor;
+mod ramas;
 mod sor;
 mod soporte;
 mod supervisor;

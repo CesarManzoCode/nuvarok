@@ -436,7 +436,7 @@ impl ControladorVideo for Nvidia {
             hdr: true,
             bits: 10,
             sonido: true,
-            mst: false,
+            mst: true,
             operaciones: if self.copias.is_some() { operaciones::LLENAR | operaciones::COPIAR } else { 0 },
             ..Capacidades::default()
         }
@@ -705,7 +705,11 @@ impl ControladorVideo for Nvidia {
         }
         let aviso = self.guardia.mirar(&self.regs, &self.chip, self.ventilador);
         let mut s = soporte!(self);
-        let mut sucesos: Vec<Suceso> = self.vista.vigilar(&mut s).into_iter().map(Suceso::Aviso).collect();
+        let (avisos, cambio) = self.vista.vigilar(&mut s);
+        let mut sucesos: Vec<Suceso> = avisos.into_iter().map(Suceso::Aviso).collect();
+        if cambio {
+            sucesos.push(Suceso::Conectores);
+        }
         sucesos.extend(aviso.map(Suceso::Aviso));
         sucesos
     }

@@ -12,7 +12,7 @@ use pantalla::enlace::{self, Ajuste, Capacidades, Enlace, Limites, Patron, Trans
 use crate::bios::dcb::Salida;
 use crate::bios::guiones::Senas;
 use crate::bios::salidas::Dp;
-use crate::chip::Familia;
+use crate::chip::{Chip, Familia};
 use crate::conectores::Conector;
 use crate::sor::Sor;
 use crate::soporte::{self, Soporte};
@@ -29,6 +29,8 @@ struct Lado<'a, 's> {
     sor: Sor,
     salida: Salida,
     cabeza: u8,
+    /// Lleva varios flujos (MST).
+    mst: bool,
     tabla: Option<Dp>,
 }
 
@@ -46,17 +48,7 @@ impl Lado<'_, '_> {
 
 impl Transmisor for Lado<'_, '_> {
     fn limites(&self) -> Limites {
-        let carriles = self.salida.dp_carriles.clamp(1, 4);
-        // La DCB dice la velocidad máxima como código de 0,27 GHz.
-        let simbolo_khz = u32::from(self.salida.dp_velocidad.max(0x06)) * 27_000;
-        Limites {
-            carriles,
-            simbolo_khz,
-            voltaje: 3,
-            preenfasis: 3,
-            patron3: true,
-            patron4: self.s.chip.familia > Familia::Kepler,
-        }
+        limites(self.s.chip, &self.salida)
     }
 
     fn encender(&mut self, enlace: &Enlace) -> Result<(), Fallo> {
@@ -68,7 +60,7 @@ impl Transmisor for Lado<'_, '_> {
         }
         // El enlace va con entramado mejorado: lo anuncia el que entrena según
         // lo que admita el monitor.
-        self.sor.dp_enlace(self.s.regs, enlace.carriles, velocidad, false, true);
+        self.sor.dp_enlace(self.s.regs, enlace.carriles, velocidad, self.mst, true);
         self.sor.dp_energia(self.s.regs, self.s.chip, enlace.carriles)
     }
 
@@ -102,9 +94,22 @@ impl Transmisor for Lado<'_, '_> {
     }
 }
 
-fn lado<'a, 's>(s: &'a mut Soporte<'s>, sor: Sor, salida: Salida, cabeza: u8) -> Lado<'a, 's> {
+fn lado<'a, 's>(s: &'a mut Soporte<'s>, sor: Sor, salida: Salida, cabeza: u8, mst: bool) -> Lado<'a, 's> {
     let tabla = Dp::buscar(s.bios, salida.hasht(), salida.hashm());
-    Lado { s, sor, salida, cabeza, tabla }
+    Lado { s, sor, salida, cabeza, mst, tabla }
+}
+
+/// Lo más que la salida puede.
+pub fn limites(chip: &Chip, salida: &Salida) -> Limites {
+    Limites {
+        carriles: salida.dp_carriles.clamp(1, 4),
+        // La DCB dice la velocidad máxima como código de 0,27 GHz.
+        simbolo_khz: u32::from(salida.dp_velocidad.max(0x06)) * 27_000,
+        voltaje: 3,
+        preenfasis: 3,
+        patron3: true,
+        patron4: chip.familia > Familia::Kepler,
+    }
 }
 
 /// Entrena el enlace de la salida para un modo de `pixel_khz` a `bits` por
@@ -117,13 +122,14 @@ pub fn encender(
     cabeza: u8,
     pixel_khz: u32,
     bits: u8,
+    mst: bool,
 ) -> Result<(Enlace, bool), Fallo> {
     let (regs, chip) = (s.regs, s.chip);
     let mut aux = conector
         .aux(regs, chip)
         .ok_or_else(|| Fallo::no_soportado(&format!("el conector {} no tiene canal AUX", conector.id)))?;
     let caps = Capacidades::leer(&mut aux, conector.panel())?;
-    let mut t = lado(s, sor, *salida, cabeza);
+    let mut t = lado(s, sor, *salida, cabeza, mst);
     let dispersion = caps.ensanchado;
     t.guion(if dispersion { CON_DISPERSION } else { SIN_DISPERSION }, "DisplayPort, dispersión");
     t.guion(ANTES, "DisplayPort, antes de entrenar");
@@ -148,7 +154,7 @@ pub fn apagar(s: &mut Soporte<'_>, conector: &Conector, salida: &Salida, sor: So
             avisos.push(format!("el monitor no se durmió: {}", f.texto));
         }
     }
-    let mut t = lado(s, sor, *salida, cabeza);
+    let mut t = lado(s, sor, *salida, cabeza, false);
     t.guion(APAGAR, "DisplayPort, apagar");
     if let Err(f) = t.apagar() {
         avisos.push(f.texto);
