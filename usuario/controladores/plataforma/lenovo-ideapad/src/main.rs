@@ -38,6 +38,18 @@ const R_RADIOS: u64 = 0x23;
 const R_PANEL_TACTIL: u64 = 0x1b;
 const R_CAMARA: u64 = 0x1d;
 const W_VENTILADOR: u64 = 0x22;
+const W_WIFI: u64 = 0x15;
+const W_BLUETOOTH: u64 = 0x17;
+const W_PANEL_TACTIL: u64 = 0x1c;
+const W_CAMARA: u64 = 0x1e;
+const W_3G: u64 = 0x20;
+/// Cada radio con su bit de `_CFG` y sus órdenes de leer y fijar.
+const RADIOS: [(u32, u64, u64, &str); 3] =
+    [(18, 0x14, W_WIFI, "wifi"), (16, 0x16, W_BLUETOOTH, "bluetooth"), (17, 0x1f, W_3G, "red móvil")];
+const CFG_CAMARA: u32 = 19;
+// Bits de `HALS` y órdenes de `SALS`: hay, está puesto, poner y quitar.
+const USB_APAGADO: (u32, u32, u64, u64) = (6, 7, 0xa, 0xb);
+const BLOQUEO_FN: (u32, u32, u64, u64) = (9, 10, 0xe, 0xf);
 const R_VENTILADOR: u64 = 0x2b;
 const R_ESPECIALES: u64 = 0x31;
 /// Plazo de una orden del buzón.
@@ -94,6 +106,10 @@ enum Clave {
     LuzTeclado,
     Limite,
     Perfil,
+    /// Lo que el buzón lee y fija.
+    Buzon(u64, u64),
+    /// Lo que `HALS` dice y `SALS` fija.
+    Hals((u32, u32, u64, u64)),
 }
 
 struct IdeaPad {
@@ -265,9 +281,7 @@ impl Equipo for IdeaPad {
         if let Ok(v) = self.llamar("_CFG", &[]) {
             t.push_str(&format!("_CFG {:#010x}\n", v));
         }
-        for (orden, nombre) in
-            [(R_CAMARA, "cámara"), (R_PANEL_TACTIL, "panel táctil"), (R_RADIOS, "radios"), (R_VENTILADOR, "modo de ventilador")]
-        {
+        for (orden, nombre) in [(R_RADIOS, "radios"), (R_VENTILADOR, "modo de ventilador")] {
             if let Ok(v) = self.leer_ce(orden) {
                 t.push_str(&format!("{}: {}\n", nombre, v));
             }
@@ -283,6 +297,8 @@ impl Equipo for IdeaPad {
     fn leer(&mut self, clave: Clave) -> Result<Lectura, Fallo> {
         Ok(match clave {
             Clave::Teclas => Lectura::Nada,
+            Clave::Buzon(leer, _) => Lectura::Interruptor(self.leer_ce(leer)? != 0),
+            Clave::Hals((_, puesto, ..)) => Lectura::Interruptor(self.llamar("HALS", &[])? & (1 << puesto) != 0),
             Clave::LuzTeclado => niveles(self.nivel()?, self.maximo()),
             Clave::Limite => {
                 let conservando = self.llamar("GBMD", &[])? & CONSERVANDO != 0;
@@ -309,6 +325,10 @@ impl Equipo for IdeaPad {
             }
             (Clave::Limite, Orden::LimiteCarga { .. }) => return Err(fuera("límite de carga (conservación o 100)")),
             (Clave::Perfil, Orden::Perfil(p)) => self.fijar_perfil(*p)?,
+            (Clave::Buzon(_, fijar), Orden::Interruptor(si)) => self.fijar_ce(fijar, u64::from(*si))?,
+            (Clave::Hals((_, _, poner, quitar)), Orden::Interruptor(si)) => {
+                self.llamar("SALS", &[if *si { poner } else { quitar }])?;
+            }
             _ => return Err(no_admite()),
         }
         Ok(Respuesta::Hecho)
@@ -326,6 +346,22 @@ impl Equipo for IdeaPad {
                 Vec::new()
             }
         }
+    }
+}
+
+/// Cámara y radios, las que el firmware dice tener (`_CFG`), y el panel táctil.
+fn partes_del_buzon(p: &mut IdeaPad) {
+    let cfg = p.llamar("_CFG", &[]).unwrap_or(0);
+    if cfg & (1 << CFG_CAMARA) != 0 {
+        p.partes.agregar(Clase::Interruptor, "cámara", Clave::Buzon(R_CAMARA, W_CAMARA));
+    }
+    for (bit, leer, fijar, nombre) in RADIOS {
+        if cfg & (1 << bit) != 0 {
+            p.partes.agregar(Clase::Interruptor, nombre, Clave::Buzon(leer, fijar));
+        }
+    }
+    if p.leer_ce(R_PANEL_TACTIL).is_ok() {
+        p.partes.agregar(Clase::Interruptor, "panel táctil", Clave::Buzon(R_PANEL_TACTIL, W_PANEL_TACTIL));
     }
 }
 
@@ -355,6 +391,17 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPlataforma>, Fallo> 
                 p.partes.agregar(Clase::Perfil, "perfil de energía", Clave::Perfil);
             }
             Err(f) => diario.avisar(format!("sin perfiles: {}", f)),
+        }
+    }
+    if p.acpi.tiene("VPCR") && p.acpi.tiene("VPCW") {
+        partes_del_buzon(&mut p);
+    }
+    if p.acpi.tiene("HALS") && p.acpi.tiene("SALS") {
+        let hals = p.llamar("HALS", &[]).unwrap_or(0);
+        for (cual, nombre) in [(BLOQUEO_FN, "bloqueo de Fn"), (USB_APAGADO, "carga por USB con el equipo apagado")] {
+            if hals & (1 << cual.0) != 0 {
+                p.partes.agregar(Clase::Interruptor, nombre, Clave::Hals(cual));
+            }
         }
     }
     marcas::controlador(p, diario)
