@@ -352,7 +352,9 @@ trait ContextoClase {   // lo que el controlador da al manejador
   dejar de observar en `desconectado`.
 
 ### HID (`clases/hid.rs`, `clases/hid_reporte.rs`)
-Por cada interfaz de clase 3 con endpoint de interrupción de entrada:
+Solo las interfaces de teclado y ratón de arranque (clase 3, subclase 1, protocolo 1 o 2) con
+endpoint de interrupción de entrada. Las demás HID quedan libres: se publican y las toman los
+módulos de `entrada`. `LUCES` enciende los LED de un teclado con `SET_REPORT`. Por cada una:
 1. Lee el descriptor de reporte y lo interpreta (variables y matrices,
    identificadores de reporte, valores con signo, páginas de teclado,
    escritorio —ratón, rueda— y consumidor). Sirve cualquier forma de reporte,
@@ -755,7 +757,7 @@ Sección «USB (servicio en modo usuario)» de `inicio` (declaración
    sangría: controladores, concentradores y aparatos con ids, clase,
    velocidad, versión USB, puerto raíz, ruta, producto, fabricante,
    interfaces (con `*` las atendidas) y manejador. Falla si no hay ningún
-   controlador o si hay una interfaz HID sin manejador.
+   controlador o si hay un teclado o ratón de arranque sin manejador.
 3. Lee el registro del servicio y muestra sus últimas 60 líneas; falla, con
    todas las líneas, si alguna empieza con `ERROR`.
 4. Se suscribe (`ENTRADA` y `CONEXION`) y durante 10 s muestra en pantalla,

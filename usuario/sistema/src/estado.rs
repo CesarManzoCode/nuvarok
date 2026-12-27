@@ -35,7 +35,7 @@ pub const INSTALADOR: &str = "instalador.elf";
 pub const INTERPRETE: &str = "interprete.elf";
 pub const ESCRITORIO: &str = "escritorio.elf";
 /// Los programas del paquete que no se lanzan en una sesión.
-const SERVICIOS: [&str; 26] = [
+const SERVICIOS: &[&str] = &[
     "administrador.elf",
     "anfitrion.elf",
     "ancla.elf",
@@ -48,6 +48,7 @@ const SERVICIOS: [&str; 26] = [
     "entrada.elf",
     "hibernar.elf",
     "hora.elf",
+    "impresion.elf",
     "inicio.elf",
     "politica-energia.elf",
     "red.elf",
@@ -57,6 +58,7 @@ const SERVICIOS: [&str; 26] = [
     "usb.elf",
     "usuarios.elf",
     "video.elf",
+    "wifi.elf",
     "cargador.elf",
     "cargador-dinamico.elf",
     "prueba-dinamica.elf",
@@ -441,6 +443,11 @@ impl Estado {
                 self.canal_linux(s, nueva.unwrap_or(sesion))
             }
             entorno::sesion::DISTRIBUCIONES => self.canal_distribuciones(s),
+            entorno::sesion::WIFI => self.base.wifi.as_ref().and_then(|w| w.conectar_canal().ok()),
+            entorno::sesion::ENTRADA => self.base.entrada.as_ref().and_then(|e| e.conectar_canal().ok()),
+            entorno::sesion::IMPRESION => self.base.impresion.as_ref().and_then(|c| {
+                base::conectar_sin_esperar(c).map_err(|t| println!("sistema: otra conexión con impresion: {}", t)).ok()
+            }),
             entorno::sesion::ANCLA if instalado => {
                 let ancla = self.tras_instalar.as_ref().and_then(|x| x.0.ancla.as_ref());
                 Some(ancla.ok_or_else(|| fallo("la sesión nueva quedó sin ancla"))?.conectar()?.0.en_canal())
@@ -1217,6 +1224,10 @@ impl Atender for Estado {
                 return Ok(entorno::servidor::Contestacion { cuerpo: e, manijas: vec![copia] });
             }
             orden::ESTADO => self.estado(sesion).escribir(&mut e),
+            orden::PANTALLAS => {
+                let video = self.base.video.as_ref().ok_or_else(|| Fallo::nuevo(Error::NoEncontrado, "no hay servicio de video"))?;
+                crate::monitores::equipo(video)?.escribir(&mut e);
+            }
             orden::ENERGIA => {
                 let que = cuerpo.u32()?;
                 if !self.sesiones.iter().any(|x| x.id == sesion && x.puede_apagar()) {

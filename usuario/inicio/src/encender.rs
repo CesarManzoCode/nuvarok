@@ -11,11 +11,14 @@ use nv::consola::color;
 use nv::sinc::Mutex;
 use nv::{Inicio, println};
 
+use entorno::sistema::recibe;
+use nv::Canal;
+
 use crate::ctx::Ctx;
 use crate::en_caliente;
 use crate::entrar::Vivos;
 use crate::informe::Falla;
-use crate::pruebas::{self, administrador, bluetooth, catalogo, depuracion_red, disco, entrada, hibernar, manejadores, politica_energia, red, sonido, usb, video};
+use crate::pruebas::{self, administrador, bluetooth, catalogo, depuracion_red, disco, entrada, hibernar, manejadores, politica_energia, red, sonido, usb, video, wifi};
 
 /// Los servicios encendidos. Los que no se usan después se guardan para que
 /// sigan vivos.
@@ -29,16 +32,20 @@ pub struct Encendidos {
     red: Option<red::Prueba>,
     _depuracion_red: Option<depuracion_red::Prueba>,
     usb: Option<usb::Prueba>,
+    wifi: Option<wifi::Prueba>,
     video: Option<video::Prueba>,
     sonido: Option<::sonido::Cliente>,
     bluetooth: Option<::bluetooth::Cliente>,
     entrada: Option<::entrada::Cliente>,
+    /// La conexión con `impresion`, que arranca cuando hace falta.
+    impresion: Option<Canal>,
 }
 
 impl Encendidos {
     pub fn vivos(&self) -> Vivos<'_> {
         Vivos {
             usb: self.usb.as_ref(),
+            wifi: self.wifi.as_ref(),
             video: self.video.as_ref(),
             red: self.red.as_ref(),
             energia: self.politica.as_ref(),
@@ -46,6 +53,7 @@ impl Encendidos {
             sonido: self.sonido.as_ref(),
             bluetooth: self.bluetooth.as_ref(),
             entrada: self.entrada.as_ref(),
+            impresion: self.impresion.as_ref(),
         }
     }
 }
@@ -77,8 +85,8 @@ fn contar_volcado(inicio: &Inicio) {
 
 /// Enciende todo en el orden que piden las dependencias: el administrador
 /// reparte los aparatos, el catálogo dice qué controlador le toca a cada uno (y
-/// lee de los discos y del USB en cuanto los hay), `hibernar` escribe por el disco, `usb` registra en
-/// `red` las interfaces que lleguen por él y `entrada` recibe de `usb` teclas y ratón.
+/// lee de los discos y del USB en cuanto los hay), `hibernar` escribe por el disco y `usb` y `wifi` ponen
+/// sus interfaces en `red`, y `entrada` recibe de `usb` teclas y ratón.
 pub fn encender(ctx: &Ctx, inicio: &Inicio) -> Encendidos {
     contar_volcado(inicio);
     let programas = inicio.programas_con_indice();
@@ -92,10 +100,12 @@ pub fn encender(ctx: &Ctx, inicio: &Inicio) -> Encendidos {
         red: None,
         _depuracion_red: None,
         usb: None,
+        wifi: None,
         video: None,
         sonido: None,
         bluetooth: None,
         entrada: None,
+        impresion: None,
     };
     let Some(admin) = dado("administrador de aparatos", administrador::encender(ctx, programas)) else { return e };
     let cat = dado("catálogo de controladores", catalogo::encender(ctx, inicio));
@@ -108,6 +118,7 @@ pub fn encender(ctx: &Ctx, inicio: &Inicio) -> Encendidos {
             e._hibernar = dado("hibernar", hibernar::encender(ctx, programas, d, &m, e.politica.as_ref()));
         }
         e.red = dado("red", red::encender(ctx, programas, Some(&admin), &mut m));
+        dado("la red para los demás manejadores", red::para_los_demas(e.red.as_ref(), &mut m));
         if let Some(r) = e.red.as_ref().filter(|_| inicio.con_depuracion_red()) {
             e._depuracion_red = dado("depuración por red", depuracion_red::encender(ctx, programas, r));
         }
@@ -117,9 +128,13 @@ pub fn encender(ctx: &Ctx, inicio: &Inicio) -> Encendidos {
         }
         // Después de `usb`, de quien es cliente: junta todo teclado y puntero.
         e.entrada = dado("entrada", entrada::encender(ctx, programas, Some(&admin), e.usb.as_ref(), &mut m));
+        // Con el USB el catálogo ya tiene todos los sitios donde puede estar su módulo.
+        e.wifi = dado("wifi", wifi::encender(ctx, programas, Some(&admin), e.red.as_ref(), &mut m));
         e.video = dado("video", video::encender(ctx, programas, &admin, &mut m));
         e.sonido = dado("sonido", sonido::encender(ctx, programas, &admin, &mut m));
-        e._manejadores = Some(en_caliente::empezar(ctx, programas, &admin, m));
+        let m = en_caliente::empezar(ctx, programas, &admin, m);
+        e.impresion = dado("impresión", en_caliente::a_pedido(ctx, programas, &admin, &m, recibe::IMPRESION));
+        e._manejadores = Some(m);
     }
     e.bluetooth = dado("bluetooth", bluetooth::encender(ctx, programas, &admin, cat.as_ref()));
     e._catalogo = cat;

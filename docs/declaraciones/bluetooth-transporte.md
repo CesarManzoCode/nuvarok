@@ -28,6 +28,11 @@ recuperar y reanudar), voz, suspender y reanudar y retiro.
   paridad par y sin él. La velocidad la dice el módulo.
 - **SDIO**: la función estándar Type-A o Type-B.
 
+Para la preparación de los chips: ayudas para mandar órdenes y esperar sucesos,
+`vigilado` (un enlace que aparta los sucesos de fabricante y los volcados y los
+convierte en avería), `energia` (las líneas GPIO que da el ACPI) y, en USB, el
+modo de cargador de arranque (una orden por bulk y sucesos también por bulk).
+
 ## Se toca libremente
 - Cuántas transferencias van en vuelo y sus tamaños.
 
@@ -40,7 +45,7 @@ recuperar y reanudar), voz, suspender y reanudar y retiro.
 ## Lo que falta
 | Falta | Lo que contesta el código |
 |---|---|
-| Transporte PCIe | lo implementa el módulo del chip sobre `Enlace` |
+| Transporte PCIe común | cada fabricante usa uno propio: lo implementa su módulo sobre `Enlace` |
 | Cambiar la paridad en H5 para un chip que no la use | siempre par |
 | Canales propios de fabricante de BCSP | se descartan |
 | Ritmo de la voz por USB | manda según llega; con 8 en vuelo contesta `Lleno` |

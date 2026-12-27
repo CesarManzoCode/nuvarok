@@ -1,0 +1,10 @@
+[package]
+name = "modem-usb"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+biblioteca = { path = "../../biblioteca" }
+controlador = { path = "../../controlador" }
+modem = { path = "../../modem" }

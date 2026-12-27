@@ -5,6 +5,9 @@
 //! - `h4`: UART de cuatro hilos.
 //! - `tres_hilos`: H5 y BCSP.
 //! - `sdio`: las funciones SDIO estándar Type-A y Type-B.
+//! - `energia`: las líneas GPIO que el ACPI le da a un chip por serie.
+//! - `vigilado`: cualquiera de ellos mirando lo que llega, para los sucesos de
+//!   fabricante y los volcados.
 //!
 //! Un módulo abre su enlace y se lo da a `Adaptador` con su **preparación**: lo
 //! que hay que hacerle al chip antes de que hable HCI (identificarlo, subirle el
@@ -16,10 +19,12 @@
 
 extern crate alloc;
 
+pub mod energia;
 pub mod h4;
 pub mod sdio;
 pub mod tres_hilos;
 pub mod usb;
+pub mod vigilado;
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -137,6 +142,53 @@ pub fn orden<E: Enlace + ?Sized>(enlace: &mut E, codigo: u16, parametros: &[u8],
             };
         }
     }
+}
+
+/// Manda una orden sin esperar respuesta, para las que el chip no contesta o
+/// contesta con un suceso de fabricante (`esperar_paquete`).
+pub fn mandar<E: Enlace + ?Sized>(enlace: &mut E, codigo: u16, parametros: &[u8]) -> Result<(), Fallo> {
+    let bytes = armar_orden(codigo, parametros)
+        .ok_or_else(|| Fallo::nuevo(Causa::Argumento, format!("la orden {codigo:#06x} no cabe en un paquete")))?;
+    enlace
+        .enviar(TipoHci::Orden, &bytes)
+        .map_err(|e| Fallo::nuevo(Causa::Protocolo, format!("mandar la orden {codigo:#06x}: {}", e.texto())))
+}
+
+/// Con el enlace parado, espera el primer paquete que `elegir` reconozca; los
+/// demás se descartan.
+pub fn esperar_paquete<E: Enlace + ?Sized, T>(
+    enlace: &mut E,
+    que: &str,
+    plazo_ms: u32,
+    mut elegir: impl FnMut(&PaqueteHci) -> Option<T>,
+) -> Result<T, Fallo> {
+    let plazo = monotonico().saturating_add(i64::from(plazo_ms).saturating_mul(1_000_000));
+    loop {
+        let queda = plazo.saturating_sub(monotonico());
+        if queda <= 0 {
+            return Err(Fallo::plazo(que));
+        }
+        let queda_ms = u32::try_from(queda / 1_000_000).unwrap_or(plazo_ms).max(1);
+        let Some(p) = enlace.esperar(queda_ms)? else { continue };
+        if let Some(t) = elegir(&p) {
+            return Ok(t);
+        }
+    }
+}
+
+/// `Read_BD_ADDR` con el enlace parado: la dirección como va por HCI (el byte
+/// menos significativo primero).
+pub fn leer_direccion<E: Enlace + ?Sized>(enlace: &mut E) -> Result<[u8; 6], Fallo> {
+    let d = orden(enlace, 0x1009, &[], 2000).map_err(|e| e.en("Read_BD_ADDR"))?;
+    d.get(..6)
+        .and_then(|d| <[u8; 6]>::try_from(d).ok())
+        .ok_or_else(|| Fallo::protocolo(format!("la dirección del chip llegó con {} bytes", d.len())))
+}
+
+/// Una dirección como se escribe: el byte más significativo primero.
+pub fn texto_direccion(d: [u8; 6]) -> String {
+    let [a, b, c, e, f, g] = d;
+    format!("{g:02X}:{f:02X}:{e:02X}:{c:02X}:{b:02X}:{a:02X}")
 }
 
 /// `HCI_Reset` y `Read_Local_Version_Information` con el enlace parado.

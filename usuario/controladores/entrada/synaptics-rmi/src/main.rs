@@ -285,7 +285,7 @@ impl Tactil for Synaptics {
     fn leer(&mut self, salida: &mut Salida) -> Result<(), Fallo> {
         if let Bus::Usb(u) = &mut self.bus {
             if !u.atencion()? {
-                return if u.ausente() { Err(Fallo::ausente()) } else { Ok(()) };
+                return if u.ausente() { Err(Fallo::ausente("USB")) } else { Ok(()) };
             }
         }
         let Some(f01) = self.tabla.f01 else { return Ok(()) };

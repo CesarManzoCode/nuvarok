@@ -1,0 +1,14 @@
+[package]
+name = "udf"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# UDF (OSTA, hasta 2.60) de solo lectura.
+[lib]
+path = "src/lib.rs"
+test = false
+bench = false
+
+[dependencies]
+comun = { path = "../../comun" }

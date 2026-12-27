@@ -107,8 +107,13 @@ impl Consola {
     }
 
     pub fn clave(&self, pregunta: &str) -> Result<Clave, String> {
+        self.secreto(pregunta, true)
+    }
+
+    /// Como `clave`, pero se puede pedir que se vea lo que se teclea.
+    pub fn secreto(&self, pregunta: &str, oculto: bool) -> Result<Clave, String> {
         self.pendientes.borrow_mut().clear();
-        match self.la_terminal()?.leer_linea(pregunta, true) {
+        match self.la_terminal()?.leer_linea(pregunta, oculto) {
             Ok(Some(t)) => Ok(Clave(t.into_bytes())),
             Ok(None) => Err(String::from(CORTADO)),
             Err(e) => Err(format!("la terminal no contesta: {}", e.nombre())),

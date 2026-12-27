@@ -145,6 +145,11 @@ impl Servicio {
             }
             operacion::LUCES => {
                 let luces = orden.valor;
+                // Los teclados que maneja `usb` se encienden por ella.
+                if let Some(id) = self.aparato_de_usb(orden.aparato) {
+                    self.luces_de_usb(id, luces).map_err(|e| (e, String::from("usb no encendió las luces")))?;
+                    return Ok(Contesta::default());
+                }
                 self.al_controlador(orden.aparato, |c, local| c.fijar_luces(local, luces))
             }
             operacion::AJUSTAR => {
@@ -154,6 +159,10 @@ impl Servicio {
                     ajuste::RESOLUCION => Ajuste::Resolucion(valor),
                     ajuste::SUPERFICIE => Ajuste::Superficie(valor != 0),
                     ajuste::BOTONES => Ajuste::Botones(valor != 0),
+                    ajuste::EMPAREJAR => Ajuste::Emparejar(valor),
+                    ajuste::DESEMPAREJAR => Ajuste::Desemparejar,
+                    ajuste::GIRO => Ajuste::Giro(valor),
+                    ajuste::EMBRAGUE => Ajuste::Embrague(valor),
                     _ => return Err(seco(Error::ArgumentoInvalido)),
                 };
                 self.al_controlador(orden.aparato, |c, local| c.ajustar(local, cual))
@@ -165,6 +174,9 @@ impl Servicio {
             operacion::CONFIGURAR => {
                 let texto = core::str::from_utf8(cuerpo).map_err(|_| seco(Error::FormatoInvalido))?;
                 self.config.fijar(texto).map_err(|t| (Error::ArgumentoInvalido, t))?;
+                if texto.trim_start().starts_with("volante.") {
+                    self.girar_volantes();
+                }
                 Ok(Contesta::default())
             }
             operacion::CONFIGURACION => Ok(Contesta { cuerpo: self.config.texto().into_bytes(), ..Contesta::default() }),

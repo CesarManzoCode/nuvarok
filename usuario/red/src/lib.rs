@@ -20,6 +20,7 @@
 //!   `EscuchaTcp` y `ConexionTcp`, `InterfazExterna`, `Suscripcion` y `ErrorRed`.
 //! - `dns`: el cliente DNS (A, AAAA, CNAME; UDP con TCP si se trunca) con su
 //!   caché; vive en la biblioteca del cliente, sobre los sockets del servicio.
+//! - `ofrecida`: los anillos de una interfaz que maneja otro servicio.
 //! - `trama`: Ethernet, ARP, IPv4, ICMP, UDP, TCP y DHCP como funciones puras
 //!   sobre bytes.
 //! - `trama6`: IPv6 con sus cabeceras de extensión, ICMPv6, opciones de NDP,
@@ -35,10 +36,12 @@ extern crate self as red;
 
 pub mod cliente;
 pub mod dns;
+pub mod ofrecida;
 pub mod protocolo;
 pub mod trama;
 pub mod trama6;
 
+mod compartir;
 mod dhcp6_cliente;
 mod fragmentos;
 mod manejador;
@@ -55,7 +58,7 @@ pub use manejador::{servir, servir_en_anfitrion};
 pub use servicio::VecinoPropio;
 
 pub use cliente::{
-    Candidata, Cliente, ConexionTcp, ConfigFija, Contestada, Datagrama, Diferidas, DatagramaIp, DirSocket, ErrorRed, EscuchaTcp, InterfazExterna, OpcionesPing,
+    Candidata, Cliente, ConexionTcp, ConfigFija, Contestada, Datagrama, Diferidas, DatagramaIp, DirSocket, ErrorRed, EscuchaTcp, InterfazExterna, InterfazOfrecida, Oferta, OpcionesPing,
     RespuestaPing, RespuestaPingIp, Socket, SocketIp, Suscripcion,
 };
 pub use protocolo::{

@@ -30,6 +30,11 @@ Biblioteca de los módulos HID de la familia `entrada`
   envolvente, ganancia) y vibración con ellos.
 - `usb.rs`: transporte USB (descriptor por control, informes por interrupción,
   `SET_IDLE`, `SET_PROTOCOL` en los de arranque, suspensión del puerto, retiro).
+- `dispositivo.rs`: `Dispositivo` corre un `Protocolo` (formato propio de un aparato) sobre un
+  `Transporte` y lo presenta como controlador: para solo la vibración al vencer (5 s si no se dice,
+  30 como mucho), repone luces y vuelve a preparar tras reanudar.
+- `bluetooth.rs`: transporte sobre el canal de un aparato de Bluetooth y el protocolo de sus
+  mensajes, que el perfil HID de Bluetooth tiene que hablar. `abrir` elige USB o Bluetooth.
 - `rarezas.rs`: pantallas que marcan el contacto con otro bit, y las Wacom, que
   describen en páginas propias (0xFF0D, 0xFF00): se traducen a las normales y se
   les pide su modo de datos.
@@ -51,6 +56,7 @@ característica y solo entonces escuchar.
 El análisis del descriptor: un descriptor mal armado no puede causar pánico.
 
 ## Lo que falta
+- Nada publica todavía aparatos de Bluetooth con el protocolo de `bluetooth.rs`.
 - Correcciones del descriptor para aparatos que lo declaran mal (solo están las
   de `rarezas`).
 - Los extras de fabricante de digitalizadores (háptica, gestos en el aparato,

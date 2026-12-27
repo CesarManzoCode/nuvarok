@@ -30,6 +30,7 @@ mod espacios;
 pub mod familias;
 mod hijos;
 mod lineas;
+pub mod modem;
 mod paneles;
 mod pines;
 pub mod plataforma;

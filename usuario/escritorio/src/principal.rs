@@ -29,11 +29,13 @@ use crate::atajos::{Accion, Atajos};
 use crate::compositor::{Compositor, Escena};
 use crate::consola::Consola;
 use crate::cursor::{self, Forma, LADO};
-use crate::dano::Danos;
+use crate::dano::{Danos, DanosDelPlano};
 use crate::estilo::{Estilo, Parte};
 use crate::gestor::{Boton, Contenido, Gestor, Item, Medidas, Zona, lado};
-use crate::paneles::{self, Avisos, Barra, Clic, DatosBarra, Entrada, GolpeMenu, Menu};
+use crate::paneles::{self, Avisos, Barra, Clic, DatosBarra, Entrada, GolpeMenu, Menu, Senal};
+use crate::indicador_wifi::{Indicador, Novedad};
 use crate::pantalla::Pantalla;
+use crate::plano;
 
 const CLAVE_USB: u64 = 1;
 const CLAVE_CONFIGURACION: u64 = 2;
@@ -44,6 +46,9 @@ const CLAVE_ANCLA: u64 = 5;
 /// Lugar en el canal de una ventana con sucesos pendientes: solo despierta.
 const CLAVE_SUCESOS: u64 = 6;
 const CLAVE_LINUX: u64 = 7;
+const CLAVE_WIFI: u64 = 8;
+/// Lo que avisa el servicio de video.
+const CLAVE_PANTALLAS: u64 = 9;
 const CLAVE_CONSOLA: u64 = 0x1_0000;
 /// Lugar en una terminal con algo pendiente: solo despierta.
 const CLAVE_ESCRIBIR: u64 = 0x80_0000;
@@ -167,11 +172,16 @@ struct Escritorio {
     por_cancelar: Vec<u64>,
     siguiente_programa: u32,
     cambios: Option<Cambios>,
-    danos: Danos,
+    danos: DanosDelPlano,
+    /// El puerto despierta con lo que avisa el servicio de video.
+    oye_pantallas: bool,
+    /// Hay que mirar las demás pantallas cuando la principal tenga su modo.
+    por_revisar: bool,
     items: Vec<Item>,
     barra: Barra,
     /// Con qué se armó la barra, para no rehacerla en cada cuadro.
-    barra_de: Option<(usize, u32, String, Option<(u32, u32)>, Option<(u8, u8)>, Rect, bool)>,
+    barra_de: Option<(usize, u32, String, Option<(u32, u32)>, Option<(u8, u8)>, Rect, bool, Option<Senal>)>,
+    wifi: Indicador,
     menu: Option<(CualMenu, Menu)>,
     avisos: Avisos,
     puntero: (i32, i32),
@@ -250,18 +260,22 @@ impl Escritorio {
         if antes.distribucion != self.estilo.distribucion {
             self.teclado = Teclado::nueva(&self.estilo.distribucion);
         }
-        if antes.modo != self.estilo.modo {
-            match self.pantalla.cambiar_modo(&self.estilo.modo) {
+        if antes.modo != self.estilo.modo || antes.pantallas != self.estilo.pantallas {
+            match self.pantalla.cambiar_modo(&self.estilo) {
                 Ok(true) => self.reajustar(),
                 Ok(false) => {}
                 Err(e) => self.aviso("Pantalla", &e),
             }
+            self.revisar_otras(true);
         }
         self.compositor.vestir(&self.estilo);
+        for e in &mut self.pantalla.extras {
+            e.compositor.vestir(&self.estilo);
+        }
         let (ancho, alto) = self.pantalla.tamano();
         self.gestor.medir(Medidas::de(&self.estilo, ancho, alto), ahora());
         self.poner_forma(self.forma, true);
-        self.pantalla.gama(self.estilo.brillo, self.estilo.gama);
+        self.matizar();
         self.menu = None;
         self.barra_de = None;
         let ventanas: Vec<u32> = self.enlaces.iter().map(|e| e.ventana).collect();
@@ -282,13 +296,60 @@ impl Escritorio {
                 return;
             }
         }
-        self.danos = Danos::nuevos(ancho, alto);
+        self.danos.principal = Danos::nuevos(ancho, alto);
         self.danos.todo();
-        self.puntero = (self.puntero.0.min(ancho - 1), self.puntero.1.min(alto - 1));
         self.gestor.medir(Medidas::de(&self.estilo, ancho, alto), ahora());
+        self.ajustar_puntero();
         self.menu = None;
         self.barra_de = None;
         self.gesto = Gesto::Nada;
+    }
+
+    /// Las demás pantallas: cuáles hay y dónde está cada una. Va después de todo cambio
+    /// de la principal.
+    fn revisar_otras(&mut self, de_nuevo: bool) {
+        // Hasta el primer cuadro no se sabe qué monitor queda para la principal.
+        self.por_revisar = !self.pantalla.fijado();
+        if self.por_revisar {
+            return;
+        }
+        let lugares = self.pantalla.revisar_otras(&self.estilo, de_nuevo);
+        let rects: Vec<Rect> = lugares.iter().map(|l| l.1).collect();
+        if rects.is_empty() && self.danos.otras.is_empty() {
+            return;
+        }
+        self.gestor.poner_otras(&lugares, ahora());
+        self.danos.poner_otras(&rects);
+        self.pantalla.extras.iter_mut().for_each(|e| e.repintar());
+        // Lo que se dibujaba en una que se fue no puede quedar fuera de la vista.
+        self.puntero_dibujado = Rect::default();
+        self.gesto = Gesto::Nada;
+        self.menu = None;
+        self.barra_de = None;
+        self.ajustar_puntero();
+        self.danos.todo();
+    }
+
+    fn ajustar_puntero(&mut self) {
+        self.puntero = plano::llevar(&self.lugares(), self.puntero.0, self.puntero.1);
+    }
+
+    /// Dónde está cada pantalla, la principal primero.
+    fn lugares(&self) -> Vec<Rect> {
+        (0..self.gestor.vistas()).map(|i| self.gestor.pantalla_de(i)).collect()
+    }
+
+    /// Pone el brillo y la gama en todas.
+    fn matizar(&mut self) {
+        let (brillo, gama) = (self.estilo.brillo, self.estilo.gama);
+        if self.pantalla.gama(brillo, gama) {
+            self.danos.principal.todo();
+        }
+        for (e, (_, danos)) in self.pantalla.extras.iter_mut().zip(&mut self.danos.otras) {
+            if e.matizar(brillo, gama) {
+                danos.todo();
+            }
+        }
     }
 
     // --- Programas -------------------------------------------------------------------
@@ -300,7 +361,7 @@ impl Escritorio {
     }
 
     fn lanzar(&mut self, s: &mut Servidor, nombre: &str) -> R<()> {
-        let de_ventana = matches!(nombre, "terminal" | "archivos" | "editor" | "monitor" | "distribuciones");
+        let de_ventana = matches!(nombre, "terminal" | "archivos" | "editor" | "monitor" | "pantallas" | "distribuciones" | "wifi");
         let con_punto = format!("{}.elf", nombre);
         let (archivo, argumentos): (&str, &[&str]) = if de_ventana {
             (NOMBRE_APLICACIONES, &[nombre])
@@ -390,11 +451,12 @@ impl Escritorio {
         match llegaron {
             Ok(aplicaciones) => {
                 let nuevas: Vec<Entrada> = aplicaciones.into_iter().map(entrada_de_linux).collect();
+                let pantalla = self.pantalla_del_menu();
                 if let Some((CualMenu::Lanzador, m)) = &mut self.menu
                     && !nuevas.is_empty()
                 {
                     let distribuciones = |e: &Entrada| e.accion == Accion::Abrir(String::from("distribuciones"));
-                    m.agregar(&self.estilo, self.compositor.pantalla(), nuevas, distribuciones);
+                    m.agregar(&self.estilo, pantalla, nuevas, distribuciones);
                     self.danos.todo();
                 }
             }
@@ -714,18 +776,23 @@ impl Escritorio {
     // --- Menús y acciones ------------------------------------------------------------
 
     fn cerrar_menu(&mut self) {
-        if let Some((_, m)) = self.menu.take() {
-            let r = self.compositor.pantalla();
+        if self.menu.take().is_some() {
             // La sombra pasa del marco: es más simple repintar todo.
-            self.danos.agregar(m.rect.unir(&r));
+            self.danos.todo();
         }
+    }
+
+    /// La pantalla donde está el menú; sin él, donde se abriría: la del foco.
+    fn pantalla_del_menu(&self) -> Rect {
+        let suya = self.menu.as_ref().and_then(|(_, m)| self.gestor.vista_en(m.rect.x + m.rect.ancho / 2, m.rect.y + m.rect.alto / 2));
+        self.gestor.pantalla_de(suya.unwrap_or(self.gestor.vista_activa()))
     }
 
     fn abrir_menu(&mut self, cual: CualMenu) {
         let entrada = |texto: &str, accion| Entrada { texto: String::from(texto), accion };
         let (titulo, entradas, filtrable) = match cual {
             CualMenu::Lanzador => {
-                let mut lista: Vec<Entrada> = [("Terminal", "terminal"), ("Archivos", "archivos"), ("Editor", "editor"), ("Monitor del sistema", "monitor")]
+                let mut lista: Vec<Entrada> = [("Terminal", "terminal"), ("Archivos", "archivos"), ("Editor", "editor"), ("Monitor del sistema", "monitor"), ("Redes Wi-Fi", "wifi"), ("Pantallas", "pantallas")]
                     .iter()
                     .map(|(t, n)| entrada(t, Accion::Abrir(String::from(*n))))
                     .collect();
@@ -765,7 +832,7 @@ impl Escritorio {
                 ("Salir", lista, false)
             }
         };
-        let menu = Menu::nuevo(&self.estilo, self.compositor.pantalla(), titulo, entradas, filtrable);
+        let menu = Menu::nuevo(&self.estilo, self.pantalla_del_menu(), titulo, entradas, filtrable);
         self.menu = Some((cual, menu));
         self.gesto = Gesto::Nada;
         self.danos.todo();
@@ -833,6 +900,8 @@ impl Escritorio {
                 }
             }
             Accion::Siguiente => self.gestor.siguiente(momento),
+            Accion::OtraPantalla => self.gestor.otra_pantalla(false, momento),
+            Accion::LlevarAOtraPantalla => self.gestor.otra_pantalla(true, momento),
             Accion::SalirDelEscritorio => self.fin = Some(None),
             Accion::Apagar => self.energia(energia::APAGAR),
             Accion::Reiniciar => self.energia(energia::REINICIAR),
@@ -934,7 +1003,6 @@ impl Escritorio {
     }
 
     fn raton(&mut self, s: &mut Servidor, e: &EventoUsb) {
-        let (ancho, alto) = self.pantalla.tamano();
         let v = self.estilo.raton_velocidad;
         // Con la tecla del logotipo el ratón vuelve a ser del escritorio.
         let captada = self.captada.filter(|_| !self.superior);
@@ -962,13 +1030,14 @@ impl Escritorio {
             }
             return;
         }
-        let mover = |p: i32, resto: i32, d: i32, tope: i32| {
+        let mover = |p: i32, resto: i32, d: i32| {
             let total = resto.saturating_add(d.clamp(-4096, 4096) * v);
-            ((p + total / 100).clamp(0, tope - 1), total % 100)
+            (p + total / 100, total % 100)
         };
         let antes = self.puntero;
-        (self.puntero.0, self.resto.0) = mover(self.puntero.0, self.resto.0, e.dx, ancho);
-        (self.puntero.1, self.resto.1) = mover(self.puntero.1, self.resto.1, e.dy, alto);
+        (self.puntero.0, self.resto.0) = mover(self.puntero.0, self.resto.0, e.dx);
+        (self.puntero.1, self.resto.1) = mover(self.puntero.1, self.resto.1, e.dy);
+        self.ajustar_puntero();
         if let Some(id) = captada
             && modo & 3 == captura::CONFINAR
             && let Some(w) = self.gestor.ventana(id)
@@ -1134,6 +1203,7 @@ impl Escritorio {
                 Some(Clic::Espacio(n)) => self.ejecutar(s, Accion::Espacio(n)),
                 Some(Clic::Lanzador) => self.abrir_menu(CualMenu::Lanzador),
                 Some(Clic::Menu) => self.abrir_menu(CualMenu::Salida),
+                Some(Clic::Wifi) => self.abrir(s, "wifi"),
                 None => {}
             }
             return;
@@ -1307,15 +1377,15 @@ impl Escritorio {
     // --- Cada vuelta -----------------------------------------------------------------
 
     fn mirar_pantalla(&mut self) {
-        let (conexion, recuperado) = self.pantalla.sucesos();
-        if recuperado {
+        let sucesos = self.pantalla.sucesos();
+        if sucesos.recuperado {
             self.pantalla.recuperar();
             self.poner_forma(self.forma, true);
-            self.pantalla.gama(self.estilo.brillo, self.estilo.gama);
+            self.matizar();
             self.danos.todo();
         }
-        if conexion {
-            match self.pantalla.cambiar_modo(&self.estilo.modo) {
+        if sucesos.conexion {
+            match self.pantalla.cambiar_modo(&self.estilo) {
                 Ok(true) => self.reajustar(),
                 Ok(false) => {
                     self.pantalla.repintar();
@@ -1325,11 +1395,33 @@ impl Escritorio {
                 Err(e) => nv::eprintln!("escritorio: {}", e),
             }
         }
+        if sucesos.conexion || sucesos.otras {
+            self.revisar_otras(true);
+        }
+    }
+
+    /// Con otras pantallas, el puerto despierta cuando entra un cuadro.
+    fn oir_pantallas(&mut self, s: &mut Servidor) {
+        let canal = self.pantalla.avisa_por().filter(|_| !self.pantalla.extras.is_empty());
+        match canal {
+            Some(c) if !self.oye_pantallas => {
+                self.oye_pantallas = s.observar(c, CLAVE_PANTALLAS, senales::LEGIBLE | senales::PAR_CERRADO).is_ok();
+            }
+            None if self.oye_pantallas => {
+                let _ = s.puerto.cancelar_espera(CLAVE_PANTALLAS);
+                self.oye_pantallas = false;
+            }
+            _ => {}
+        }
     }
 
     fn rehacer_barra(&mut self) {
         let medidas = self.gestor.medidas;
-        let completa = self.gestor.foco().and_then(|f| self.gestor.ventana(f)).is_some_and(|v| v.completa);
+        let completa = if self.gestor.vistas() > 1 {
+            self.gestor.completa_en(0)
+        } else {
+            self.gestor.foco().and_then(|f| self.gestor.ventana(f)).is_some_and(|v| v.completa)
+        };
         let rect = if completa { Rect::default() } else { medidas.barra_rect() };
         let ocupados = (0..self.estilo.espacios).filter(|n| self.gestor.ocupado(*n)).fold(0u32, |a, n| a | 1 << n);
         let titulo = self.gestor.foco().and_then(|f| self.gestor.ventana(f)).map_or("", |v| v.titulo.as_str());
@@ -1343,12 +1435,15 @@ impl Escritorio {
         if self
             .barra_de
             .as_ref()
-            .is_some_and(|b| b.0 == actual && b.1 == ocupados && b.2 == titulo && b.3 == uso && b.4 == hora && b.5 == rect && b.6 == self.levantado)
+            .is_some_and(|b| {
+                (b.0, b.1, b.3, b.4, b.5, b.6, b.7) == (actual, ocupados, uso, hora, rect, self.levantado, self.wifi.senal()) && b.2 == titulo
+            })
         {
             return;
         }
-        let nueva = paneles::armar_barra(&self.estilo, rect, &DatosBarra { actual, ocupados, titulo, uso, hora, levantado: self.levantado });
-        self.barra_de = Some((actual, ocupados, String::from(titulo), uso, hora, rect, self.levantado));
+        let wifi = self.wifi.senal();
+        let nueva = paneles::armar_barra(&self.estilo, rect, &DatosBarra { actual, ocupados, titulo, uso, hora, levantado: self.levantado, wifi });
+        self.barra_de = Some((actual, ocupados, String::from(titulo), uso, hora, rect, self.levantado, wifi));
         if nueva != self.barra {
             self.danos.agregar(self.barra.rect);
             self.danos.agregar(nueva.rect);
@@ -1429,11 +1524,32 @@ impl Escritorio {
         }
     }
 
+    fn mirar_wifi(&mut self, s: &mut Servidor, momento: u64) {
+        if self.barra.rect.vacio() {
+            return;
+        }
+        match self.wifi.mirar(&self.sesion, momento) {
+            Novedad::Nada => {}
+            Novedad::Esperar => {
+                if let Some(c) = self.wifi.canal() {
+                    despertar_con(s, c, CLAVE_WIFI);
+                }
+            }
+            Novedad::Avisar(texto) => self.aviso("Wi-Fi", &texto),
+        }
+    }
+
     /// El puntero dibujado por programa ensucia donde estaba y donde está.
     fn mover_puntero(&mut self) {
-        self.pantalla.mover_cursor(self.puntero.0, self.puntero.1);
+        // El de la gráfica solo sale en la principal.
+        let en_la_principal = self.gestor.pantalla_de(0).contiene(self.puntero.0, self.puntero.1);
+        if en_la_principal {
+            self.pantalla.mover_cursor(self.puntero.0, self.puntero.1);
+        } else {
+            self.pantalla.esconder_cursor();
+        }
         let punta = self.cursor.1;
-        let nuevo = if self.pantalla.cursor_hw {
+        let nuevo = if en_la_principal && self.pantalla.puntero_de_la_grafica() {
             Rect::default()
         } else {
             Rect::nuevo(self.puntero.0 - punta.0 as i32, self.puntero.1 - punta.1 as i32, LADO as i32, LADO as i32)
@@ -1448,7 +1564,8 @@ impl Escritorio {
     fn cuadro(&mut self) {
         // Con un cuadro por mostrarse no se compone otro: lo que cambie se
         // junta mientras tanto y el escritorio sigue atendiendo.
-        if self.pantalla.mostrando() {
+        let mostrando = self.pantalla.mostrando();
+        if mostrando && (self.pantalla.ocupado() || self.pantalla.extras.is_empty()) {
             return;
         }
         let momento = ahora();
@@ -1460,6 +1577,80 @@ impl Escritorio {
         if self.danos.vacio() {
             return;
         }
+        // Antes que la principal: si esa espera el vsync, el servicio no las atendería.
+        self.otros_cuadros(momento);
+        if !mostrando && !self.danos.principal.vacio() {
+            self.cuadro_principal(momento);
+            if self.por_revisar && self.pantalla.fijado() {
+                self.revisar_otras(true);
+            }
+        }
+        for a in core::mem::take(&mut self.pantalla.avisos) {
+            self.aviso("Pantalla", &a);
+        }
+    }
+
+    /// Compone y muestra lo que cambió en las demás pantallas que ya pueden con otro
+    /// cuadro: cada una lleva su ritmo.
+    fn otros_cuadros(&mut self, momento: u64) {
+        if !self.pantalla.fijado() {
+            return;
+        }
+        let mut se_fue = false;
+        // Del último al primero: la que falla se quita de la lista.
+        for i in (0..self.pantalla.extras.len().min(self.danos.otras.len())).rev() {
+            if self.danos.otras[i].1.vacio() || !self.pantalla.extras[i].libre() {
+                continue;
+            }
+            let lugar = self.danos.otras[i].0;
+            let aqui = |r: Rect| Rect::nuevo(r.x - lugar.x, r.y - lugar.y, r.ancho, r.alto);
+            self.gestor.escena_de(i + 1, momento, &mut self.items);
+            self.items.iter_mut().for_each(|x| x.rect = aqui(x.rect));
+            let hijas: Vec<(Rect, &Contenido)> = self
+                .hijas
+                .iter()
+                .filter_map(|h| self.rect_hija(h.id).filter(|r| !r.cruzar(&lugar).vacio()).map(|r| (aqui(r), &h.contenido)))
+                .collect();
+            let menu = self.menu.as_ref().filter(|m| !m.1.rect.cruzar(&lugar).vacio()).map(|m| {
+                let mut copia = m.1.clone();
+                copia.rect = aqui(copia.rect);
+                copia
+            });
+            let puntero = aqui(self.puntero_dibujado);
+            let sin_avisos = Avisos::default();
+            let escena = Escena {
+                hijas: &hijas,
+                estilo: &self.estilo,
+                gestor: &self.gestor,
+                items: &self.items,
+                barra: None,
+                menu: menu.as_ref(),
+                avisos: &sin_avisos,
+                puntero: (!self.puntero_dibujado.vacio()).then(|| (puntero.x, puntero.y, self.cursor.0.as_slice())),
+            };
+            let danos = &mut self.danos.otras[i].1;
+            let compositor = &mut self.pantalla.extras[i].compositor;
+            compositor.preparar(&escena, danos);
+            compositor.pintar(&escena, danos);
+            let hecho = self.pantalla.presentar_en(i, danos);
+            danos.limpiar();
+            if let Err((causa, quitada)) = hecho {
+                nv::eprintln!("escritorio: {}", causa);
+                if quitada {
+                    self.pantalla.avisos.push(format!("{}; se deja de usar", causa));
+                    self.danos.otras.remove(i);
+                    se_fue = true;
+                } else {
+                    danos.todo();
+                }
+            }
+        }
+        if se_fue {
+            self.revisar_otras(false);
+        }
+    }
+
+    fn cuadro_principal(&mut self, momento: u64) {
         self.gestor.escena(momento, &mut self.items);
         let lugares: Vec<(Rect, usize)> =
             self.hijas.iter().enumerate().filter_map(|(i, h)| self.rect_hija(h.id).map(|r| (r, i))).collect();
@@ -1476,24 +1667,21 @@ impl Escritorio {
                 .then(|| (self.puntero_dibujado.x, self.puntero_dibujado.y, self.cursor.0.as_slice())),
         };
         let desde = nv::medir::ahora();
-        self.compositor.preparar(&escena, &mut self.danos);
-        self.compositor.pintar(&escena, &self.danos);
+        self.compositor.preparar(&escena, &mut self.danos.principal);
+        self.compositor.pintar(&escena, &self.danos.principal);
         let compuesto = nv::medir::desde(desde);
-        let presentado = self.pantalla.presentar(self.compositor.pixeles(), &self.danos);
+        let presentado = self.pantalla.presentar(self.compositor.pixeles(), &self.danos.principal);
         self.midiendo = compuesto.map(|c| (desde, c));
-        self.danos.limpiar();
+        self.danos.principal.limpiar();
         match presentado {
             Ok(a_la_vista) => {
                 // El cursor y la gama se pueden poner desde que hay modo fijado.
-                self.pantalla.gama(self.estilo.brillo, self.estilo.gama);
+                self.matizar();
                 if a_la_vista {
                     self.a_la_vista(Ok(()));
                 }
             }
             Err(e) => self.a_la_vista(Err(e)),
-        }
-        for a in core::mem::take(&mut self.pantalla.avisos) {
-            self.aviso("Pantalla", &a);
         }
     }
 
@@ -1518,6 +1706,7 @@ impl Escritorio {
                     let (ancho, alto) = self.pantalla.tamano();
                     if (ancho, alto) != (self.compositor.ancho, self.compositor.alto) {
                         self.reajustar();
+                        self.revisar_otras(true);
                     }
                     self.pantalla.repintar();
                     self.danos.todo();
@@ -1825,7 +2014,8 @@ impl Atender for Escritorio {
             orden::PANTALLA => {
                 let m = self.pantalla.modo();
                 let mut r = Escritor::default();
-                r.u32(m.ancho).u32(m.alto).u32(u32::try_from(m.milihertz()).unwrap_or(60_000));
+                let (ancho, alto) = self.pantalla.tamano();
+                r.u32(ancho as u32).u32(alto as u32).u32(u32::try_from(m.milihertz()).unwrap_or(60_000));
                 Ok(r.into())
             }
             orden::LUGAR => {
@@ -1924,10 +2114,28 @@ impl Atender for Escritorio {
 
     fn plazo(&self) -> Instante {
         // Mostrando, despierta la respuesta: no hay nada que hacer antes.
-        if !self.pantalla.mostrando() && (self.animando || !self.danos.vacio()) {
+        if !self.pantalla.mostrando() && (self.animando || !self.danos.principal.vacio()) {
             return plazo_en(Duracion::CERO);
         }
-        plazo_en(CADA_VISTAZO)
+        if self.pantalla.extras.is_empty() || self.pantalla.ocupado() {
+            return plazo_en(CADA_VISTAZO);
+        }
+        // Con algo por dibujar se espera a que la pantalla quede libre: si nadie avisa que
+        // entró el cuadro, hasta su plazo.
+        let momento = ahora();
+        let resta = |h: Option<nv::tiempo::Instante>| {
+            h.map_or(Duracion::CERO, |h| Duracion::desde_ns((h.como_ns().max(0) as u64).saturating_sub(momento)))
+        };
+        let mut plazo = CADA_VISTAZO;
+        if self.pantalla.mostrando() {
+            plazo = plazo.min(resta(self.pantalla.hasta()));
+        }
+        for (e, (_, d)) in self.pantalla.extras.iter().zip(&self.danos.otras) {
+            if self.animando || !d.vacio() {
+                plazo = plazo.min(resta(e.hasta()));
+            }
+        }
+        plazo_en(plazo)
     }
 
     fn vuelta(&mut self, s: &mut Servidor) {
@@ -1955,6 +2163,7 @@ impl Atender for Escritorio {
         }
         self.atender_consolas(s);
         self.mirar_pantalla();
+        self.oir_pantallas(s);
         let momento = ahora();
         if self.avisos.caducar(momento) {
             self.danos.todo();
@@ -1962,6 +2171,7 @@ impl Atender for Escritorio {
         self.contar_cambios();
         self.pedir_estado(s, momento);
         self.mirar_ancla(s, momento);
+        self.mirar_wifi(s, momento);
         self.recibir_aplicaciones(s);
         self.rehacer_barra();
         self.mover_puntero();
@@ -2009,14 +2219,14 @@ pub fn correr(sesion: Sesion, video: Canal, usb: Canal, unida: Option<Canal>) ->
     s.observar(entrada.canal(), CLAVE_USB, senales::LEGIBLE | senales::PAR_CERRADO)
         .map_err(|e| format!("no se pudo observar la entrada: {}", e.nombre()))?;
 
-    let pantalla = Pantalla::tomar(video, &estilo.modo)?;
+    let pantalla = Pantalla::tomar(video, &estilo)?;
     let (ancho, alto) = pantalla.tamano();
     let compositor =
         Compositor::nuevo(ancho, alto, &estilo).ok_or_else(|| format!("no hay memoria para componer {}×{}", ancho, alto))?;
 
     let cambios = sesion.configuracion.suscribir();
     let medidas = Medidas::de(&estilo, ancho, alto);
-    let mut danos = Danos::nuevos(ancho, alto);
+    let mut danos = DanosDelPlano::nuevos(ancho, alto);
     danos.todo();
     let mut e = Escritorio {
         sesion,
@@ -2041,9 +2251,12 @@ pub fn correr(sesion: Sesion, video: Canal, usb: Canal, unida: Option<Canal>) ->
         siguiente_programa: 1,
         cambios: None,
         danos,
+        oye_pantallas: false,
+        por_revisar: false,
         items: Vec::with_capacity(MAXIMO_VENTANAS),
         barra: Barra::default(),
         barra_de: None,
+        wifi: Indicador::default(),
         menu: None,
         avisos: Avisos::default(),
         puntero: (ancho / 2, alto / 2),
@@ -2089,6 +2302,7 @@ pub fn correr(sesion: Sesion, video: Canal, usb: Canal, unida: Option<Canal>) ->
     e.rehacer_barra();
     e.cuadro();
     e.poner_forma(Forma::Flecha, true);
+    e.revisar_otras(true);
     for nombre in e.estilo.al_iniciar.clone() {
         e.abrir(&mut s, &nombre);
     }

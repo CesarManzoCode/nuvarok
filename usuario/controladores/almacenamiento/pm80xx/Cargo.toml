@@ -1,0 +1,19 @@
+[package]
+name = "ctl-almacenamiento-pm80xx"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "../../enlace.rs"
+
+[[bin]]
+name = "ctl-almacenamiento-pm80xx"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+biblioteca = { path = "../../../biblioteca" }
+controlador = { path = "../../../controlador" }
+scsi = { path = "../../../controladores-comun/scsi" }
+hba = { path = "../../../controladores-comun/hba" }
+ata = { path = "../../../controladores-comun/ata" }

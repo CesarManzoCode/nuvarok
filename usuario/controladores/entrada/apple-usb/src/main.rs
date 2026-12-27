@@ -282,7 +282,7 @@ impl Tactil for Apple {
 
     fn leer(&mut self, salida: &mut Salida) -> Result<(), Fallo> {
         if self.aparato.ausente() {
-            return Err(Fallo::ausente());
+            return Err(Fallo::ausente("USB"));
         }
         // El aviso es común: la que no terminó se queda pedida.
         for n in 0..2 {

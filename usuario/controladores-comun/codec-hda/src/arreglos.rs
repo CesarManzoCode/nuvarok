@@ -35,6 +35,11 @@ pub struct Coeficiente {
     pub valor: u16,
 }
 
+/// Un coeficiente para las tablas; con máscara 0xffff se escribe sin leer.
+pub const fn co(nid: u16, indice: u16, mascara: u16, valor: u16) -> Coeficiente {
+    Coeficiente { nid, indice, mascara, valor }
+}
+
 /// Las líneas de propósito general del grupo de audio (suelen encender un
 /// amplificador o un LED).
 #[derive(Clone, Copy, Debug)]
@@ -53,6 +58,9 @@ pub struct Arreglo {
     pub equipo: Equipo,
     /// Configuración por defecto que se usa en lugar de la del pin (nid, valor).
     pub pines: &'static [(u16, u32)],
+    /// Conversor que conviene a un pin (pin, conversor), cuando el primero que
+    /// alcanza no es el que suena.
+    pub conversores: &'static [(u16, u16)],
     /// Verbos de 12 bits (nid, verbo, dato), en orden.
     pub verbos: &'static [(u16, u16, u8)],
     pub coeficientes: &'static [Coeficiente],
@@ -62,7 +70,7 @@ pub struct Arreglo {
 impl Arreglo {
     /// Uno que no cambia nada, para escribir solo lo que haga falta.
     pub const NINGUNO: Arreglo =
-        Arreglo { codec: 0, mascara: 0, equipo: Equipo::Cualquiera, pines: &[], verbos: &[], coeficientes: &[], gpio: None };
+        Arreglo { codec: 0, mascara: 0, equipo: Equipo::Cualquiera, pines: &[], conversores: &[], verbos: &[], coeficientes: &[], gpio: None };
 
     pub fn le_toca(&self, hda: &dyn CodecHda) -> bool {
         if hda.identificador() & self.mascara != self.codec & self.mascara {
@@ -88,6 +96,11 @@ pub(crate) fn aplicar_pines(arreglos: &[Arreglo], hda: &dyn CodecHda, codec: &mu
     }
 }
 
+/// Los conversores preferidos de los arreglos que le tocan.
+pub(crate) fn conversores_preferidos(arreglos: &[Arreglo], hda: &dyn CodecHda) -> Vec<(u16, u16)> {
+    arreglos.iter().filter(|a| a.le_toca(hda)).flat_map(|a| a.conversores.iter().copied()).collect()
+}
+
 /// Manda los verbos, coeficientes y líneas de los arreglos; devuelve lo que
 /// falló.
 pub(crate) fn aplicar_verbos(arreglos: &[Arreglo], bus: &Bus, codec: &Codec) -> Vec<String> {
@@ -100,6 +113,10 @@ pub(crate) fn aplicar_verbos(arreglos: &[Arreglo], bus: &Bus, codec: &Codec) -> 
         }
         for c in a.coeficientes {
             let cambiar = || -> Result<u32, Fallo> {
+                if c.mascara == u16::MAX {
+                    bus.v4(c.nid, V4_FIJAR_INDICE_COEFICIENTE, u32::from(c.indice))?;
+                    return bus.v4(c.nid, V4_FIJAR_COEFICIENTE, u32::from(c.valor));
+                }
                 bus.v4(c.nid, V4_FIJAR_INDICE_COEFICIENTE, u32::from(c.indice))?;
                 let antes = bus.v4(c.nid, V4_LEER_COEFICIENTE, 0)? as u16;
                 bus.v4(c.nid, V4_FIJAR_INDICE_COEFICIENTE, u32::from(c.indice))?;

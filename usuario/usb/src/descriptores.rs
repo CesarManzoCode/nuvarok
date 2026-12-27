@@ -40,6 +40,7 @@ pub mod solicitud {
     /// Concentradores: fijar la profundidad (USB 3).
     pub const FIJAR_PROFUNDIDAD: u8 = 12;
     /// HID.
+    pub const HID_FIJAR_REPORTE: u8 = 0x09;
     pub const HID_FIJAR_REPOSO: u8 = 0x0a;
     pub const HID_FIJAR_PROTOCOLO: u8 = 0x0b;
 }

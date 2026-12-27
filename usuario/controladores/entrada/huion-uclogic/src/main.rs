@@ -401,7 +401,7 @@ impl Tactil for Tableta {
 
     fn leer(&mut self, salida: &mut Salida) -> Result<(), Fallo> {
         if self.aparato.ausente() {
-            return Err(Fallo::ausente());
+            return Err(Fallo::ausente("USB"));
         }
         if let Some(b) = self.entrada.recoger(self.aparato.as_ref())? {
             self.informe(&b, salida);

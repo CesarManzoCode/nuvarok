@@ -202,7 +202,7 @@ impl Tactil for Wacom {
 
     fn leer(&mut self, salida: &mut Salida) -> Result<(), Fallo> {
         if self.aparato.ausente() {
-            return Err(Fallo::ausente());
+            return Err(Fallo::ausente("USB"));
         }
         if let Some(b) = self.entrada.recoger(self.aparato.as_ref())? {
             let antes = (self.estado.hay_lapiz, self.estado.hay_tacto);
