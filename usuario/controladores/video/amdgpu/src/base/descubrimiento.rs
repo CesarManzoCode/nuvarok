@@ -17,7 +17,7 @@ const DESDE_EL_FINAL: u64 = 64 << 10;
 pub const LARGO: usize = 10 << 10;
 /// Palabra absoluta con la memoria de video en MiB (RCC_CONFIG_MEMSIZE). Es la
 /// única dirección que se usa antes de tener la tabla.
-const TAMANO_VIDEO: u32 = 0xde3;
+pub const TAMANO_VIDEO: u32 = 0xde3;
 const FIRMA_BINARIO: u32 = 0x2821_1407;
 const FIRMA_TABLA_IP: u32 = 0x5344_5049;
 /// «HARV»: la tabla de bloques que vienen apagados de fábrica.

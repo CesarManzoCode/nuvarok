@@ -197,7 +197,8 @@ pub fn sin_tabla(regs: &Mmio, aparato: u16) -> Option<&'static [Fija]> {
     }
 }
 
-/// La tabla de bloques de la gráfica: la que trae o, si es anterior, la fija.
+/// La tabla de bloques de la gráfica: la que trae o, si es anterior, la fija,
+/// con `video` en 0 si a la tarjeta nadie la encendió.
 pub fn tabla(regs: &Mmio, bar0: &super::Mapa, aparato: u16) -> R<Tabla> {
     let Some(fijas) = sin_tabla(regs, aparato) else { return Tabla::leer_general(regs, bar0) };
     let vega20 = core::ptr::eq(fijas, &VEGA20[..]);
@@ -205,7 +206,9 @@ pub fn tabla(regs: &Mmio, bar0: &super::Mapa, aparato: u16) -> R<Tabla> {
         .iter()
         .map(|&(identificador, version)| Ip { identificador, instancia: 0, version, bases: bases(identificador, vega20).to_vec() })
         .collect();
-    let video = super::descubrimiento::memoria_de_video(regs)?;
+    // Una tarjeta que nadie encendió todavía no tiene memoria: se mira después.
+    let sin_encender = regs.leer_absoluto(super::descubrimiento::TAMANO_VIDEO) == 0;
+    let video = if sin_encender { 0 } else { super::descubrimiento::memoria_de_video(regs)? };
     Ok(Tabla { ips, crudo: Vec::new(), video, origen: String::from("los datos fijos de su generación (no trae tabla)") })
 }
 

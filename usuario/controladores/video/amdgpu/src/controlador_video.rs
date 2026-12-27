@@ -585,12 +585,9 @@ impl Radeon {
         e.dibujo = None;
         // Una tarjeta que se quedó sin corriente no tiene ni su memoria de
         // video hasta que el BIOS la inicia.
-        if e.general.is_some() && !e.chip.integrada && tarjeta::sin_encender(&*e.regs) {
-            let hecho = match e.atom.as_mut() {
-                Some(atom) => tarjeta::encender(&*e.regs, atom),
-                None => Err(falta("el BIOS de video")),
-            };
-            match hecho {
+        let apagada = e.atom.as_mut().filter(|a| e.general.is_some() && !e.chip.integrada && tarjeta::sin_encender(&*e.regs, a));
+        if let Some(atom) = apagada {
+            match tarjeta::encender(&*e.regs, atom) {
                 Ok(t) => self.diario.anotar(format!("la gráfica volvió sin iniciar: {}", t)),
                 Err(f) => {
                     fallos.push(format!("la tarjeta: {}", f));
@@ -787,6 +784,10 @@ impl ControladorVideo for Radeon {
     // --- Monitores ------------------------------------------------------------------------
 
     fn conectores(&mut self) -> Result<Vec<EstadoConector>, Fallo> {
+        // La que entró sin pantalla no tiene dónde mostrar, y no es un fallo.
+        if self.e.pantalla.is_none() && !self.e.chip.nombre.is_empty() {
+            return Ok(Vec::new());
+        }
         Ok(self.pantalla()?.conectores(&*self.e.regs))
     }
 

@@ -21,7 +21,7 @@ use crate::arranque::{AVISO_INTERRUPCION, Equipo, Etapas, apartar};
 use crate::base::descubrimiento::Tabla;
 use crate::base::memoria::{Memorias, Vram};
 use crate::base::registros::Mmio;
-use crate::base::{Mapa, aparato, bios, chips};
+use crate::base::{Mapa, aparato, bios, chips, descubrimiento};
 use crate::dcn::vista::Vista;
 use crate::enlace::{Pantalla, SinMotores};
 use crate::gfx::v9::aceleracion::Aceleracion;
@@ -34,6 +34,7 @@ use crate::motor::mes::Bases;
 use crate::motor::microcodigo;
 use crate::motor::motores::Motores;
 use crate::motor::perfil::Perfil;
+use crate::motor::tarjeta;
 use crate::motor::hubs;
 use crate::smu::energia::Energia;
 
@@ -44,8 +45,9 @@ const PANTALLA: u16 = 271;
 /// la medida exacta no se le pregunta al microcódigo.
 const FINAL_DEL_FIRMWARE: u64 = 64 << 20;
 
-/// Toma la gráfica y lo que se pueda usar de ella. `None` si no se reconoce o
-/// si no hay forma de mostrar nada: entonces la imagen queda como estaba.
+/// Toma la gráfica y lo que se pueda usar de ella. La que no muestra nada entra
+/// sin pantalla: dibuja, calcula y copia. `None` si no se reconoce o si muestra
+/// algo que no se entiende: entonces la imagen queda como estaba.
 pub fn arrancar(
     etapas: &mut Etapas,
     aparato: Aparato,
@@ -66,7 +68,7 @@ pub fn arrancar(
         }),
     )?;
     let mut regs = Mmio::nuevo(registros, campanas);
-    let tabla = etapas.anotar(
+    let mut tabla = etapas.anotar(
         "bloques del chip",
         chips::tabla(&regs, &bar0, identidad.aparato).map(|t| {
             let detalle = format!("por {}; {} bloques", t.origen, t.ips.len());
@@ -90,6 +92,15 @@ pub fn arrancar(
     )?;
     etapas.resultado("BIOS de video, origen", Ok(format!("«{}» de la {}", atom.nombre(), origen)));
 
+    // Con otra gráfica en marcha el firmware no enciende esta: lo hace su BIOS.
+    if !chip.integrada && tarjeta::sin_encender(&regs, &atom) {
+        etapas.anotar("encendido de la tarjeta", tarjeta::encender(&regs, &mut atom).map(|d| ((), d)))?;
+    }
+    if tabla.video == 0 {
+        let tamano = descubrimiento::memoria_de_video(&regs);
+        tabla.video = etapas.anotar("tamaño de la memoria de video", tamano.map(|v| (v, format!("{} MiB", v >> 20))))?;
+    }
+
     let dmu = tabla.version(Bloque::Dmu).filter(|_| !tabla.cosechado(PANTALLA, 0));
     let vista = etapas.anotar(
         "motor de pantalla",
@@ -97,14 +108,17 @@ pub fn arrancar(
             Some(v) => Vista::de(v)
                 .map(|x| {
                     let detalle = x.describir();
-                    (x, detalle)
+                    (Some(x), detalle)
                 })
                 .ok_or_else(|| Falla::nueva(format!("no soportado: un motor de pantalla {:?}", v))),
-            None => Err(Falla::nueva("este chip no tiene motor de pantalla")),
+            None => Ok((None, String::from("este chip no tiene"))),
         },
     )?;
-    let con_cursor = vista.con_cursor();
-    regs.poner_vista(vista);
+    let con_pantalla = vista.is_some();
+    let con_cursor = vista.as_ref().is_some_and(Vista::con_cursor);
+    if let Some(vista) = vista {
+        regs.poner_vista(vista);
+    }
     let regs = Rc::new(regs);
 
     let bar0: Rc<Mapa> = Rc::new(bar0);
@@ -120,18 +134,26 @@ pub fn arrancar(
         },
     )?;
 
-    let pantalla = etapas.anotar(
-        "pantalla",
-        Pantalla::tomar_del_firmware(&*regs, &mut atom, con_cursor).and_then(|p| match p.estado_actual() {
-            Some((m, s)) => {
-                let detalle = format!("el firmware muestra {}×{} desde {:#x}; se usa ese modo", m.ancho, m.alto, s.direccion);
-                Ok((p, detalle))
-            }
-            // Encender una salida apagada pide poner un modo, que aquí no se puede.
-            None => Err(Falla::nueva("el firmware no dejó ninguna salida encendida, y en esta generación no se sabe encender otra")),
-        }),
-    )?;
-    let detalle = apartar(&vram, Some(&atom), Some(&pantalla));
+    let pantalla = if con_pantalla {
+        etapas.anotar(
+            "pantalla",
+            Pantalla::tomar_del_firmware(&*regs, &mut atom, con_cursor).and_then(|p| match (p.estado_actual(), p.modo_actual()) {
+                (Some((m, s)), _) => {
+                    let detalle = format!("el firmware muestra {}×{} desde {:#x}; se usa ese modo", m.ancho, m.alto, s.direccion);
+                    Ok((Some(p), detalle))
+                }
+                // Encender una salida pide poner un modo, que aquí no se puede.
+                (None, None) => Ok((None, String::from("ninguna salida encendida: se usa sin pantalla"))),
+                (None, Some(m)) => Err(Falla::nueva(format!(
+                    "el firmware muestra {}×{} con una imagen que no se sabe describir: se le deja",
+                    m.ancho, m.alto
+                ))),
+            }),
+        )?
+    } else {
+        None
+    };
+    let detalle = apartar(&vram, Some(&atom), pantalla.as_ref());
     vram.apartar(vram.total.saturating_sub(FINAL_DEL_FIRMWARE), FINAL_DEL_FIRMWARE, "lo del firmware al final de la memoria");
     etapas.resultado("reservas de la memoria de video", Ok(detalle));
     let memorias = Memorias::nueva(vram, regs.clone());
@@ -165,7 +187,7 @@ pub fn arrancar(
         memorias,
         bios: rom,
         atom: Some(atom),
-        pantalla: Some(pantalla),
+        pantalla,
         motores: None,
         aceleracion,
         dibujo: None,

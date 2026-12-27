@@ -45,9 +45,25 @@ const AISLAR_ANALOGICO: u32 = 1 << 9;
 const CERCA: u32 = 1 << 30;
 const OCIOSO: u32 = 1 << 31;
 
-/// Verdadero si la tarjeta está sin encender, como al volver de una suspensión
-/// que le quitó la corriente.
-pub fn sin_encender(regs: &dyn Registros) -> bool {
+/// Verdadero si nadie corrió el encendido del BIOS de la tarjeta: es la segunda
+/// de la máquina, o volvió de una suspensión que le quitó la corriente. Lo dice
+/// un marcador que el propio BIOS deja; en las nuevas la memoria ya tiene tamaño
+/// antes de eso.
+pub fn sin_encender(regs: &dyn Registros, atom: &Atom) -> bool {
+    /// Marcador 7: el encendido terminó.
+    const TERMINADO: u32 = 1 << 9;
+    if sin_memoria(regs) {
+        return true;
+    }
+    match atom.firmware() {
+        Ok(f) if f.registro_marcadores != 0 => {
+            regs.leer_absoluto(f.registro_marcadores.saturating_add(7)) & TERMINADO == 0
+        }
+        _ => false,
+    }
+}
+
+fn sin_memoria(regs: &dyn Registros) -> bool {
     matches!(regs.leer_absoluto(MEMORIA_EN_MIB), 0 | u32::MAX)
 }
 
@@ -66,7 +82,7 @@ pub fn encender(regs: &dyn Registros, atom: &mut Atom) -> R<String> {
     parametros[0] = reloj(info.reloj_motor_khz);
     parametros[1] = reloj(info.reloj_memoria_khz) | MEMORIA_DE_CERO << 24;
     atom.ejecutar(regs, Orden::IniciarAsic, &mut parametros)?;
-    if sin_encender(regs) {
+    if sin_memoria(regs) {
         return Err(Falla::nueva("el BIOS de la tarjeta corrió, pero la memoria de video sigue sin tamaño"));
     }
     Ok(format!("encendida por su BIOS, {} MiB", regs.leer_absoluto(MEMORIA_EN_MIB)))
