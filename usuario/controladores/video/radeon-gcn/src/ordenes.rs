@@ -27,6 +27,7 @@ const FUENTE_CRTC: u8 = 42;
 const DOBLE_BUFER_CRTC: u8 = 44;
 const TIEMPOS_DTD: u8 = 49;
 const DAC1_SALIDA: u8 = 68;
+const RELOJ_MOTORES: u8 = 60;
 const TRANSMISOR: u8 = 76;
 const TRANSACCION_AUX: u8 = 78;
 
@@ -192,6 +193,22 @@ impl Ordenes {
         p[0] = que;
         p[1] = valor;
         self.ejecutar(regs, indice, &mut p)
+    }
+
+    /// El divisor que da a un motor de video (Sea y Volcanic Islands) el reloj
+    /// pedido, en decenas de kHz (`ComputeMemoryEnginePLL`, formatos 1.4 y 1.6).
+    pub fn divisor_de_motor(&mut self, regs: &Mmio, khz10: u32) -> Result<u32, Fallo> {
+        let (formato, revision) = self.revision(RELOJ_MOTORES, "reloj de los motores")?;
+        if !matches!(revision, 4 | 6) {
+            return Err(Fallo::nuevo(
+                Causa::NoSoportado,
+                format!("el BIOS de video trae «reloj de los motores» en el formato {formato}.{revision}, sin soporte"),
+            ));
+        }
+        let mut p = [0u8; 32];
+        p[..4].copy_from_slice(&(khz10 & 0x00ff_ffff).to_le_bytes());
+        self.ejecutar(regs, RELOJ_MOTORES, &mut p)?;
+        Ok(u32::from(p[3]))
     }
 
     pub fn encender_crtc(&mut self, regs: &Mmio, crtc: u8, si: bool) -> Result<(), Fallo> {
