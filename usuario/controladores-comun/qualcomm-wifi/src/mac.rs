@@ -6,10 +6,10 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use biblioteca::interfaz::Paquete;
-use controlador::Fallo;
+use controlador::{Causa, Fallo};
 use controlador::familias::Comun;
 use controlador::familias::wifi::{
-    Acceso, Ahorro, Baliza, Buscar, CabeceraClave, Canal, Capacidades, Cifrado, Clave, Contadores, ControladorWifi, Despertar, Edca, Enlace,
+    AccionBa, Acceso, Ahorro, Baliza, Buscar, CabeceraClave, Canal, Capacidades, Cifrado, Clave, Contadores, ControladorWifi, Despertar, Edca, Enlace,
     Envio, ErrorTx, EstadoEstacion, Estacion, Evento, Formato, Interfaz, Mac, Modo, Novedades, Ocupacion, Reanudacion, Region, Trama, UsoClave,
     cambio,
 };
@@ -89,6 +89,12 @@ pub trait Radio: Send {
     fn crear_par(&mut self, vdev: u8, mac: Mac) -> Result<(), Fallo>;
     fn borrar_par(&mut self, vdev: u8, mac: Mac) -> Result<(), Fallo>;
     fn asociar_par(&mut self, a: &Asociacion<'_>) -> Result<(), Fallo>;
+    /// Acuse por bloques de un par y un TID; contesta la secuencia inicial en
+    /// `PrepararEnvio`. Los que no lo necesitan (el firmware lo lleva solo) lo
+    /// dejan sin hacer.
+    fn agregacion(&mut self, _vdev: u8, _mac: Mac, _tid: u8, _que: AccionBa) -> Result<u16, Fallo> {
+        Err(Fallo::no_soportado("agregar tramas"))
+    }
     fn autorizar_par(&mut self, vdev: u8, mac: Mac, si: bool) -> Result<(), Fallo>;
     fn instalar_clave(&mut self, k: &Instalacion<'_>) -> Result<(), Fallo>;
     fn vaciar(&mut self, vdev: u8, mac: Mac) -> Result<(), Fallo>;
@@ -564,6 +570,14 @@ impl<R: Radio> ControladorWifi for Wifi<R> {
             self.radio.autorizar_par(n, estacion.mac, false)?;
         }
         Ok(())
+    }
+
+    fn agregacion(&mut self, estacion: u16, tid: u8, que: AccionBa) -> Result<u16, Fallo> {
+        let Some(p) = self.pares.iter().find(|p| p.estacion.id == estacion) else {
+            return Err(Fallo::nuevo(Causa::Argumento, "no hay esa estación"));
+        };
+        let (vdev, mac) = (p.vdev, p.estacion.mac);
+        self.radio.agregacion(vdev, mac, tid, que)
     }
 
     fn quitar_estacion(&mut self, id: u16) -> Result<(), Fallo> {

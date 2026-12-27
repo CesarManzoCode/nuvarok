@@ -30,6 +30,7 @@ mod orden {
     pub const BUSCAR: u32 = 0x3001;
     pub const PARAR_BUSQUEDA: u32 = 0x3002;
     pub const CANALES: u32 = 0x3003;
+    pub const MODO_DE_RADIO: u32 = 0x401e;
     pub const RADIO_AJUSTE: u32 = 0x4003;
     pub const VDEV_CREAR: u32 = 0x5001;
     pub const VDEV_BORRAR: u32 = 0x5002;
@@ -361,6 +362,9 @@ pub mod par_bandera {
     pub const FALTA_2_VIAS: u32 = 0x10;
     pub const HE: u32 = 0x400;
     pub const APSD: u32 = 0x800;
+    pub const MIMO_PS_DINAMICO: u32 = 0x2_0000;
+    pub const MIMO_PS_FIJO: u32 = 0x4_0000;
+    pub const MIMO_PS_NO: u32 = 0x20_0000;
     pub const HT: u32 = 0x1000;
     pub const ANCHO_40: u32 = 0x2000;
     pub const STBC: u32 = 0x8000;
@@ -387,6 +391,8 @@ pub mod tasa_bandera {
 #[derive(Default)]
 pub struct Asociado {
     pub vdev: u32,
+    /// Con 160 MHz, los flujos que se reciben a ese ancho; 0 si no.
+    pub anchos_flujos: u32,
     pub mac: Mac,
     pub aid: u32,
     pub banderas: u32,
@@ -610,7 +616,7 @@ pub fn par_asociar(g: Generacion, p: &Asociado) -> Orden {
         // Información HT sin usar y cuántas tasas de cada clase.
         a.u32(0).u32(0).u32(p.legadas.len() as u32).u32(p.mcs.len() as u32);
         // Sin corrección de flujos por ancho ni umbrales de PPE.
-        a.u32(0).ceros(40);
+        a.u32(p.anchos_flujos).ceros(40);
         a.u32(p.he_mac[0]).u32(p.he_ops);
         for w in p.he_phy {
             a.u32(w);
@@ -738,6 +744,14 @@ pub fn canales(radio: u32, lista: &[CanalFw], anexa: bool) -> Orden {
 
 fn alfa2(a: [u8; 2]) -> u32 {
     u32::from_le_bytes([a[0], a[1], 0, 0])
+}
+
+/// Cambia cómo se reparten las radios entre las bandas (1: las dos a la vez).
+pub fn modo_de_radio(modo: u32) -> Orden {
+    plana(orden::MODO_DE_RADIO, e::MODO_FISICO, |a| {
+        // Para todo el chip, sin reparto de bandas.
+        a.u32(0).u32(modo).u32(0);
+    })
 }
 
 pub fn pais_inicial(radio: u32, pais: [u8; 2]) -> Orden {
