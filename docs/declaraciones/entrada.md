@@ -73,7 +73,8 @@ al diario, que sale entero en `INFORME` (D-035).
    del transporte I²C).
 3. Si es un panel PS/2 con protocolo propio: una función `ps2::Detectar` y su
    `ps2::Protocolo`, puesta en la lista `PROPIOS` de
-   [ctl-entrada-i8042](ctl-entrada-i8042.md) (biblioteca [ps2](ps2.md)).
+   [ctl-entrada-i8042](ctl-entrada-i8042.md) (biblioteca [ps2](ps2.md)). Un panel
+   o pantalla que no sea HID usa la biblioteca [tactil](tactil.md).
 4. Si habla otra cosa (SPI, SMBus, serie, un protocolo de fabricante, Bluetooth):
    un módulo nuevo en `usuario/controladores/entrada/<nombre>` con
    `controlador::modulo!{ familia: Entrada, reglas, … }`, que implementa `Comun`
@@ -108,10 +109,9 @@ Los umbrales de gestos, la curva de aceleración, los textos y el informe.
 - Los LED de un teclado USB: `usb` no tiene operación para encenderlos; `LUCES`,
   vibración y efectos sobre un aparato de `usb` contestan `NoSoportado`.
 - La configuración no se guarda: dura lo que el servicio.
-- Ningún módulo de Bluetooth, SPI ni SMBus; el canal de un aparato Bluetooth se
+- Ningún módulo de Bluetooth; los de SMBus no reciben aparatos porque `buses` no
+  los publica; el canal de un aparato Bluetooth se
   entrega como `AparatoModulo::Otro` con `bus` `bluetooth`.
-- Protocolos propios de Synaptics, Elan y ALPS: la lista `PROPIOS` está vacía y
-  esos paneles funcionan como ratón PS/2.
 
 ## Pruebas
 `inicio`, sección «entrada»: lanza el servicio y pide `INFORME` y `LISTAR`. No

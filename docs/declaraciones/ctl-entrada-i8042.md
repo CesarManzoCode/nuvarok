@@ -38,7 +38,7 @@ teclados y punteros. Lo usa [entrada](entrada.md). Investigación:
 - El núcleo usa el puerto 0x64 solo para reiniciar la máquina.
 
 ## Lo que falta
-- Sin protocolos propios de paneles (ver [ps2](ps2.md)).
+- Lo que falta de los protocolos de paneles está en [ps2](ps2.md).
 - Sin ACPI que describa el controlador no se busca a ciegas.
 
 ## Pruebas

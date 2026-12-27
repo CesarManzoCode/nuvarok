@@ -30,7 +30,12 @@ Biblioteca de los módulos HID de la familia `entrada`
   envolvente, ganancia) y vibración con ellos.
 - `usb.rs`: transporte USB (descriptor por control, informes por interrupción,
   `SET_IDLE`, `SET_PROTOCOL` en los de arranque, suspensión del puerto, retiro).
-- `rarezas.rs`: pantallas que marcan el contacto con otro bit.
+- `rarezas.rs`: pantallas que marcan el contacto con otro bit, y las Wacom, que
+  describen en páginas propias (0xFF0D, 0xFF00): se traducen a las normales y se
+  les pide su modo de datos.
+- El lápiz que da acimut y altitud sale con inclinación (el cero del acimut se
+  toma en el eje Y; la especificación no lo dice). Las teclas de una tableta
+  salen como botones.
 
 Lo que llega del aparato es dato sin confianza: largos y posiciones se
 comprueban.
@@ -48,7 +53,6 @@ El análisis del descriptor: un descriptor mal armado no puede causar pánico.
 ## Lo que falta
 - Correcciones del descriptor para aparatos que lo declaran mal (solo están las
   de `rarezas`).
-- Acimut y altitud de un lápiz no se convierten a inclinación.
 - Los extras de fabricante de digitalizadores (háptica, gestos en el aparato,
   escalas propias) no se manejan; no hay autocentrado de volantes.
 
