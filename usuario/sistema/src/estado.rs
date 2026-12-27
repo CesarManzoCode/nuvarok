@@ -444,6 +444,8 @@ impl Estado {
             }
             entorno::sesion::DISTRIBUCIONES => self.canal_distribuciones(s),
             entorno::sesion::WIFI => self.base.wifi.as_ref().and_then(|w| w.conectar_canal().ok()),
+            // Para lo que un programa hace él mismo por la red (la descarga de eSIM).
+            entorno::sesion::RED => self.base.red.as_ref().and_then(|r| r.conectar_canal().ok()),
             entorno::sesion::MODEM => self.base.buses.as_ref().and_then(|b| {
                 modem::mando::desde_buses(b)
                     .map_err(|e| println!("sistema: otra conexión con los módems: {} ({:?})", e.nombre(), e))
