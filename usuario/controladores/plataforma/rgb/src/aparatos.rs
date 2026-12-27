@@ -121,6 +121,29 @@ pub fn aura(usb: Box<dyn AparatoUsb>) -> Result<Box<dyn Luz>, Fallo> {
     Ok(Box::new(Aura { hid, fijos, direccionables }))
 }
 
+/// Los LED que se pintan en una tira: no dice cuántos tiene, y los que sobran
+/// no van a ninguna parte.
+const LED_DE_TIRA: u8 = 120;
+
+impl Aura {
+    fn directo(&self, tira: u8, color: [u8; 3]) -> Result<(), Fallo> {
+        let mut desde = 0u8;
+        while desde < LED_DE_TIRA {
+            let cuantos = (LED_DE_TIRA - desde).min(20);
+            // El último paquete aplica.
+            let aplica = if desde + cuantos == LED_DE_TIRA { 0x80 } else { 0 };
+            let mut t = [0u8; 64];
+            t[..4].copy_from_slice(&[0x40, tira | aplica, desde, cuantos]);
+            for led in t[4..].chunks_exact_mut(3).take(usize::from(cuantos)) {
+                led.copy_from_slice(&color);
+            }
+            aura_trama(&self.hid, &t)?;
+            desde += cuantos;
+        }
+        Ok(())
+    }
+}
+
 impl Luz for Aura {
     fn nombre(&self) -> &'static str {
         "ASUS Aura"
@@ -138,6 +161,15 @@ impl Luz for Aura {
     fn poner(&mut self, zona: usize, efecto: u8, color: [u8; 3]) -> Result<(), Fallo> {
         if zona >= usize::from(self.fijos) + usize::from(self.direccionables) {
             return Err(Fallo::ausente());
+        }
+        // Una tira direccionable, apagada o fija, va en modo directo (0xFF): se
+        // pinta LED por LED y vale para cualquier posición.
+        if let Some(tira) = zona.checked_sub(usize::from(self.fijos))
+            && efecto <= 1
+        {
+            let canal = tira + usize::from(self.fijos != 0);
+            aura_trama(&self.hid, &[0x35, canal as u8, 0, 0, 0xff])?;
+            return self.directo(tira as u8, if efecto == 0 { [0; 3] } else { color });
         }
         // El efecto es de todo el canal; los códigos coinciden con `EFECTOS`.
         let canal = match zona.checked_sub(usize::from(self.fijos)) {
