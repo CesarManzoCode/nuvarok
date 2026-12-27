@@ -294,3 +294,38 @@ const PROCESADORES: [(u32, usize, usize); 4] = [
     (r::BAR_TSTRORM_INTMEM, 108, 107),
     (r::BAR_USTRORM_INTMEM, 183, 182),
 ];
+
+/// Lo que hace falta para mandar una orden que contesta con un suceso.
+pub struct Ordenes<'a> {
+    pub c: &'a Chip,
+    pub mc: &'a Microcodigo,
+    pub b: &'a Bloques,
+    pub lenta: &'a mut Lenta,
+}
+
+impl Ordenes<'_> {
+    /// Los datos de la orden ya están en `DATOS`.
+    pub fn mandar(&mut self, orden: u32, conexion: u32, suceso: u32) -> Result<(), Fallo> {
+        let datos = self.lenta.bus_datos();
+        let respuesta = Respuesta::Suceso(suceso);
+        self.lenta.mandar(self.c, self.mc, self.b, orden, 0, conexion, datos, respuesta, &mut || false)
+    }
+
+    /// La función empieza a trabajar.
+    pub fn empezar(&mut self) -> Result<(), Fallo> {
+        let m = self.lenta.datos(h::MEDIDA_function_start_data);
+        m.escribir(DATOS + h::function_start_data__function_mode, r::SINGLE_FUNCTION as u8);
+        m.escribir(DATOS + h::function_start_data__path_id, self.c.camino() as u8);
+        let cos = if self.c.e1x() { r::FW_WRR } else { r::STATIC_COS };
+        m.escribir(DATOS + h::function_start_data__network_cos_mode, cos as u8);
+        m.escribir(DATOS + h::function_start_data__dmae_cmd_id, r::BNX2X_FW_DMAE_C as u8);
+        m.escribir(DATOS + h::function_start_data__inner_rss, 1u8);
+        m.escribir(DATOS + h::function_start_data__sd_vlan_eth_type, 0x8100u16);
+        self.mandar(r::RAMROD_CMD_ID_COMMON_FUNCTION_START, r::NONE_CONNECTION_TYPE, r::EVENT_RING_OPCODE_FUNCTION_START)
+    }
+
+    pub fn terminar(&mut self) -> Result<(), Fallo> {
+        self.lenta.datos(8);
+        self.mandar(r::RAMROD_CMD_ID_COMMON_FUNCTION_STOP, r::NONE_CONNECTION_TYPE, r::EVENT_RING_OPCODE_FUNCTION_STOP)
+    }
+}
