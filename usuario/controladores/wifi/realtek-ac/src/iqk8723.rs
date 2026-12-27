@@ -411,7 +411,7 @@ fn pasada_8703b(e: &mut Equipo, antes: &Antes, m: &mut Medida) {
 }
 
 /// La corrección de la entrada S0 del 8723D, que tiene sus propios registros.
-fn aplicar_s0(e: &mut Equipo, m: &Medida) {
+pub(crate) fn aplicar_s0(e: &mut Equipo, m: &Medida) {
     let [_, _, _, _, x, y, i, q] = *m;
     if x == 0 {
         return;

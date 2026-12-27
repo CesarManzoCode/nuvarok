@@ -75,7 +75,7 @@ fn propios_del_8703b(e: &mut Equipo) {
 }
 
 /// Recalibra el lazo del sintetizador: sin transmitir mientras dura.
-fn calibrar_lazo(e: &mut Equipo) -> Result<(), Fallo> {
+pub(crate) fn calibrar_lazo(e: &mut Equipo) -> Result<(), Fallo> {
     let contexto = e.regs.l8(0x0d03);
     if contexto & 0x70 != 0 {
         e.regs.e8(0x0d03, contexto & !0x70);

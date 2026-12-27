@@ -54,6 +54,14 @@ pub fn antenas(e: &mut Equipo, r: &Radio) {
     sacudir_ganancia(e);
 }
 
+/// Con las dos cadenas en marcha, por cuál sale un solo flujo.
+pub fn un_flujo_por(e: &mut Equipo, la_b: bool) {
+    campo(e, 0x1a04, 0xf000_0000, if la_b { 4 } else { 8 });
+    reiniciar_banda_base(e);
+    aplicar(e, &[(0x0820, 0xff, if la_b { 0x32 } else { 0x31 }), (0x1e2c, 0xffff, 0x0400)]);
+    reiniciar_banda_base(e);
+}
+
 fn inicio_de_tablas(e: &mut Equipo, antes: bool) {
     for registro in [0x180c, 0x410c] {
         e.regs.poner32(registro, 0x03);

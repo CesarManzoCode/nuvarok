@@ -13,6 +13,7 @@ mod chip;
 mod claves;
 mod coex;
 mod descriptor;
+mod dinamico;
 mod efuse;
 mod encendido;
 mod equipo;
