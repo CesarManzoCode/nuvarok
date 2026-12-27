@@ -18,6 +18,7 @@ mod encendido;
 mod equipo;
 mod firmware;
 mod iqk8723;
+mod iqk88xxa;
 mod mac;
 mod ordenes;
 mod phy;

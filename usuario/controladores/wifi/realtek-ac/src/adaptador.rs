@@ -26,7 +26,7 @@ use crate::potencia::norma_de;
 use crate::seguimiento::Seguimiento;
 use crate::tramas::{self, Destino, Perfil};
 use crate::transporte::{AVISO_IRQ, AVISO_USB_RX, AVISO_USB_TX, Transporte};
-use crate::{coex, descriptor, encendido, firmware, iqk8723, mac, r8723x, r8814a, r8821c, r8822b, r8822c, r88xxa, reg, reservadas};
+use crate::{coex, descriptor, encendido, firmware, iqk8723, iqk88xxa, mac, r8723x, r8814a, r8821c, r8822b, r8822c, r88xxa, reg, reservadas};
 
 /// Identificadores que el chip distingue; el 0 es el de la interfaz.
 const MACIDS: u8 = 32;
@@ -332,7 +332,7 @@ impl Modulo {
             Chip::R8822c => r8822c::calibrar(&mut self.e),
             Chip::R8814a => r8814a::calibrar(&mut self.e, &self.sintonia),
             Chip::R8723d | Chip::R8703b => iqk8723::calibrar(&mut self.e).map(|m| self.radio.iq = Some(m)),
-            Chip::R8812a | Chip::R8821a => Ok(()),
+            Chip::R8812a | Chip::R8821a => iqk88xxa::calibrar(&mut self.e, &self.radio, &self.sintonia),
         };
         self.anotar_fallo("calibrar el canal", r);
     }
