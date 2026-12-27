@@ -89,6 +89,12 @@ impl Consola {
         if self.cortado.get() { Err(String::from(CORTADO)) } else { Ok(()) }
     }
 
+    /// Si entre lo tecleado mientras se esperaba está Enter (hay que haber
+    /// llamado antes a `seguir`).
+    pub fn entrar_pulsado(&self) -> bool {
+        self.pendientes.borrow().iter().any(|t| t.es_entrar())
+    }
+
     pub fn tecla(&self) -> Result<Tecla, String> {
         if let Some(t) = self.pendientes.borrow_mut().pop_front() {
             return Ok(t);

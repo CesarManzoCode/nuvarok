@@ -14,6 +14,7 @@ mod editor;
 mod entrada_ordenes;
 mod equipo;
 mod gestion;
+mod huella_ordenes;
 mod impresora;
 mod linux;
 mod shell;

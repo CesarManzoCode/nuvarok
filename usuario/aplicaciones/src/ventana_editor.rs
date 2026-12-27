@@ -22,6 +22,7 @@ use nv::Canal;
 use nv::interfaz::PLAZO_INFINITO;
 
 use crate::base::{App, Escena, Pieza};
+use crate::dedo::{self, Dedo, Mirada};
 use crate::controles::{
     Barra, Campo, DERECHO, DeMenu, Dialogo, IZQUIERDO, Menu, Raton, ancho_barra, boton, botonera, pide_menu,
 };
@@ -72,6 +73,8 @@ struct Editor<'s> {
     buscando: Option<Campo>,
     menu: Option<Menu>,
     dialogo: Option<(Dialogo, Para)>,
+    /// La lectura que acompaña al diálogo del super sudo.
+    dedo: Option<Dedo>,
     estado: String,
     salir: bool,
 }
@@ -173,6 +176,8 @@ impl Editor<'_> {
                 let texto = format!("{}: {}\nCon el super sudo se puede guardar.", ruta, e);
                 let mut campo = Campo::nuevo("");
                 campo.oculto = true;
+                self.dedo = Dedo::pedir(&self.s.ancla, proteccion::SISTEMA, 1);
+                let texto = if self.dedo.is_some() { format!("{}\n{}", texto, dedo::AVISO) } else { texto };
                 let d = Dialogo::nuevo("Sin permiso: super sudo", texto, Some(campo), &["Guardar", "Cancelar"]);
                 self.dialogo = Some((d, Para::ConSuperSudo(cerrar)));
             }
@@ -180,11 +185,14 @@ impl Editor<'_> {
         }
     }
 
-    fn guardar_con_super_sudo(&mut self, clave: &[u8], cerrar: bool) {
+    /// Sin clave: ya lo levantó el dedo.
+    fn guardar_con_super_sudo(&mut self, clave: Option<&[u8]>, cerrar: bool) {
         let Some(ruta) = self.ruta.clone() else { return };
         let ancla = &self.s.ancla;
         let hecho = (|| {
-            ancla.levantar(proteccion::SISTEMA, 1, clave).map_err(|f| format!("{}", f))?;
+            if let Some(clave) = clave {
+                ancla.levantar(proteccion::SISTEMA, 1, clave).map_err(|f| format!("{}", f))?;
+            }
             let escrito = ancla.archivos().map_err(|f| format!("{}", f)).and_then(|c| {
                 Editor::escribir_en(&Cliente::nuevo(c), &ruta, self.texto.texto().as_bytes())
                     .map_err(|e| format!("{}: {}", ruta, e))
@@ -246,10 +254,42 @@ impl Editor<'_> {
             );
             let mut campo = Campo::nuevo("");
             campo.oculto = true;
-            let d = Dialogo::nuevo("Super sudo", texto.trim_start(), Some(campo), &["Aplicar", "Dejar pendiente"]);
+            self.dedo = Dedo::pedir(&self.s.ancla, proteccion::SISTEMA, 1);
+            let mut texto = String::from(texto.trim_start());
+            if self.dedo.is_some() {
+                texto = format!("{}\n{}", texto, dedo::AVISO);
+            }
+            let d = Dialogo::nuevo("Super sudo", texto, Some(campo), &["Aplicar", "Dejar pendiente"]);
             self.dialogo = Some((d, Para::SuperSudo));
         } else if !problemas.is_empty() {
             self.fallo("La configuración tiene problemas", problemas.join("\n"));
+        }
+    }
+
+    fn aplicar_y_bajar(&mut self) {
+        self.aplicar_protegidas();
+        if let Err(f) = self.s.ancla.bajar() {
+            self.fallo("El super sudo no se pudo bajar", format!("{}", f));
+        }
+    }
+
+    /// Si el dedo levantó, hace lo que el diálogo abierto iba a hacer.
+    fn mirar_dedo(&mut self) {
+        let Some(dedo) = &mut self.dedo else { return };
+        match dedo.mirar(&self.s.ancla) {
+            Mirada::Sigue => {}
+            Mirada::No(texto) => {
+                self.dedo = None;
+                self.estado = format!("el dedo no sirvió ({}): escriba la clave", texto);
+            }
+            Mirada::Levantado => {
+                self.dedo = None;
+                match self.dialogo.take() {
+                    Some((_, Para::ConSuperSudo(cerrar))) => self.guardar_con_super_sudo(None, cerrar),
+                    Some((_, Para::SuperSudo)) => self.aplicar_y_bajar(),
+                    otro => self.dialogo = otro,
+                }
+            }
         }
     }
 
@@ -272,6 +312,9 @@ impl Editor<'_> {
 
     fn contestar(&mut self, boton: usize) {
         let Some((d, para)) = self.dialogo.take() else { return };
+        if let Some(dedo) = self.dedo.take() {
+            dedo.soltar(&self.s.ancla);
+        }
         let valor = d.campo.as_ref().map(Campo::valor).unwrap_or_default();
         match para {
             Para::Cerrar => match boton {
@@ -287,15 +330,12 @@ impl Editor<'_> {
                 self.ruta = Some(rutas::normalizar("/", &valor));
                 self.guardar(cerrar);
             }
-            Para::ConSuperSudo(cerrar) => self.guardar_con_super_sudo(valor.as_bytes(), cerrar),
+            Para::ConSuperSudo(cerrar) => self.guardar_con_super_sudo(Some(valor.as_bytes()), cerrar),
             Para::SuperSudo => {
                 if let Err(f) = self.s.ancla.levantar(proteccion::SISTEMA, 1, valor.as_bytes()) {
                     return self.fallo("El super sudo no se levantó", format!("{}", f));
                 }
-                self.aplicar_protegidas();
-                if let Err(f) = self.s.ancla.bajar() {
-                    self.fallo("El super sudo no se pudo bajar", format!("{}", f));
-                }
+                self.aplicar_y_bajar();
             }
             Para::Nada => {}
         }
@@ -653,6 +693,7 @@ pub fn correr(s: &Sesion, esc: Escritorio) -> Result<(), String> {
         buscando: None,
         menu: None,
         dialogo: None,
+        dedo: None,
         estado: String::new(),
         salir: false,
     };
@@ -663,7 +704,13 @@ pub fn correr(s: &Sesion, esc: Escritorio) -> Result<(), String> {
         let nombre = x.ruta.as_deref().map_or("sin nombre", rutas::nombre);
         app.titular(format!("{}{} — Editor", if x.texto.modificado() { "• " } else { "" }, nombre));
         x.dibujar(&mut app);
-        let sucesos = app.esperar(PLAZO_INFINITO).map_err(|e| format!("se perdió la ventana: {}", e.nombre()))?;
+        let plazo = x.dedo.as_ref().map_or(PLAZO_INFINITO, Dedo::plazo);
+        let sucesos = app.esperar(plazo).map_err(|e| format!("se perdió la ventana: {}", e.nombre()))?;
+        x.mirar_dedo();
+        if x.salir {
+            app.cerrar();
+            return Ok(());
+        }
         for suceso in &sucesos {
             if *suceso == Suceso::Cerrar {
                 // Con otro diálogo a la vista, primero se contesta ese.

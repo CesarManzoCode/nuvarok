@@ -73,7 +73,14 @@ impl Ancla {
             );
             return Err(self.negar(conexion, f));
         }
-        self.usuarios.huella_comprobar(&persona).map_err(|e| de_usuarios("no se puede comprobar el dedo", e))?;
+        // `NoEncontrado`: no lo permitió, y quien pide pasa a la clave sin decir nada.
+        self.usuarios.huella_comprobar(&persona).map_err(|e| {
+            if e.es(usuarios::ErrorUsuarios::NoExiste) {
+                Fallo::nuevo(Error::NoEncontrado, format!("«{}» no permitió el super sudo con huella", persona))
+            } else {
+                de_usuarios("no se puede comprobar el dedo", e)
+            }
+        })?;
         self.huella = Some(Pedida { conexion, sesion, protecciones: p, segundos: u64::from(minutos).saturating_mul(60) });
         Ok(Contestacion::default())
     }
