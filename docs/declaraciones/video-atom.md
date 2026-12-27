@@ -2,18 +2,18 @@
 id: video-atom
 tipo: declaracion
 capa: pieza
-codigo: usuario/video/src/atom
+codigo: usuario/controladores/video/amdgpu/src/atom
 depende_de: [biblioteca]
 decisiones: [D-011, D-017, D-029, D-035, D-045]
 errores: []
 zonas_protegidas:
-  - ruta: usuario/video/src/atom/interprete.rs#tabla
+  - ruta: usuario/controladores/video/amdgpu/src/atom/interprete.rs#tabla
     huella: ""
     motivo: "Los topes (instrucciones, tiempo, anidamiento) y el rastro. Sin ellos una tabla que espera un registro que no cambia cuelga el servicio de video sin decir por qué."
-  - ruta: usuario/video/src/atom/instruccion.rs#instruccion
+  - ruta: usuario/controladores/video/amdgpu/src/atom/instruccion.rs#instruccion
     huella: ""
     motivo: "El largo de cada instrucción. Un byte de más o de menos hace ejecutar datos como órdenes, y esas órdenes escriben registros de la pantalla."
-  - ruta: usuario/video/src/atom/ordenes.rs#enviar
+  - ruta: usuario/controladores/video/amdgpu/src/atom/ordenes.rs#enviar
     huella: ""
     motivo: "Solo se envían parámetros a la revisión de tabla para la que están escritos; con otra, los mismos bytes piden otra cosa al transmisor o al reloj."
 ---

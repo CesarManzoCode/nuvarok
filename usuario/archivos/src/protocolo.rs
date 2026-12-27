@@ -323,7 +323,7 @@ pub mod montar {
 /// `DISCO` adjunta un canal con el servicio que atiende el disco y su cuerpo
 /// sigue con el origen (`discos::Origen::numeros`: clase y número, u32 cada
 /// uno), el tamaño de bloque (u32), el primer bloque (u64) y la cantidad de
-/// bloques (u64).
+/// bloques (u64); `a` = primer bloque de la última sesión de un disco óptico.
 pub mod origen {
     /// Una imagen de volumen: se adjunta un objeto de memoria con los bytes
     /// del aparato; el servicio reconoce el formato y lo monta. Todo lo que

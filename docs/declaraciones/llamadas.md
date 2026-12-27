@@ -160,6 +160,9 @@ su código ([D-035](../decisiones/D-035.md)).
   filas de la región de texto, sin la barra. `ConsolaEscribir` deja en el
   registro el texto sin sus secuencias.
 
+- `acpi.rs`: `AcpiEc` (294; operación de `operacion_ec`, dirección, valor y máscara → byte que había;
+  toma el intérprete) y `EquipoSmbios` (295; copia la tabla SMBIOS, `BuferChico` con el largo), ambas
+  con el recurso `Acpi`.
 - `acpi.rs`: `AcpiAparatoInfo` (278; `rdx` = cantidad), `AcpiAparatoAbrir`
   (279), con el recurso `Acpi`; `AcpiAparatoEvaluar` (280, `ESCRIBIR`; con
   `BuferChico` el método ya corrió), `AcpiAparatoRecurso` (281, `MAPEAR`; la

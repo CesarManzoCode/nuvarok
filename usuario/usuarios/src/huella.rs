@@ -37,6 +37,8 @@ pub struct HuellaGuardada {
     pub nombre: String,
     /// Lo que exportó el lector (la plantilla, o lo que señala a la suya).
     pub datos: Vec<u8>,
+    /// Vale para el super sudo: lo puso quien sabía la llave.
+    pub sudo: bool,
 }
 
 #[derive(Clone)]
@@ -88,6 +90,7 @@ impl Deposito {
                 e.u32(h.id);
                 e.texto(&h.nombre);
                 e.trozo(&h.datos);
+                e.booleano(h.sudo);
             }
         }
         e.en_bytes()
@@ -101,7 +104,7 @@ impl Deposito {
             let activa = l.booleano()?;
             let mut huellas = Vec::new();
             for _ in 0..l.u32()? {
-                huellas.push(HuellaGuardada { id: l.u32()?, nombre: l.cadena()?, datos: l.trozo()?.to_vec() });
+                huellas.push(HuellaGuardada { id: l.u32()?, nombre: l.cadena()?, datos: l.trozo()?.to_vec(), sudo: l.booleano()? });
             }
             registros.push(Registro { uid, activa, huellas });
         }

@@ -21,6 +21,7 @@ use nv::{Canal, Error, Proceso, Recurso, eprintln};
 use crate::ajustes::{self, Ajustes};
 use crate::discos::Discos;
 use crate::llave::{self, de_archivos};
+use crate::opticas;
 use crate::registro::Registro;
 use crate::sesiones::{SISTEMA, Sesion, Sesiones};
 
@@ -112,7 +113,7 @@ fn nombres(p: u32) -> String {
 
 fn tipo_recurso(n: u32) -> R<TipoRecurso> {
     use TipoRecurso as T;
-    const TIPOS: [T; 20] = [
+    const TIPOS: [T; 21] = [
         T::Raiz,
         T::Aparatos,
         T::PuertosEs,
@@ -133,6 +134,7 @@ fn tipo_recurso(n: u32) -> R<TipoRecurso> {
         T::Depuracion,
         T::RespaldoMemoria,
         T::Ancla,
+        T::Anfitrion,
     ];
     TIPOS
         .iter()
@@ -614,6 +616,28 @@ impl Ancla {
                 self.discos.desmontar(&self.archivos, &punto)?;
                 self.anotar(conexion, &format!("desmontó «{}»", punto));
             }
+            orden::UNIDADES => {
+                let unidades = opticas::unidades(self.discos.internos(), &self.archivos)?;
+                e.u32(unidades.len() as u32);
+                for u in &unidades {
+                    u.escribir(&mut e);
+                }
+            }
+            orden::UNIDAD => {
+                let (id, entera, desmontar) = (l.u32()?, l.u32()? != 0, l.u32()? != 0);
+                if entera {
+                    self.exigir(conexion, proteccion::DISCOS, "mandarle cualquier orden a una unidad")?;
+                }
+                let (canal, vida) = opticas::entregar(self.discos.internos(), &self.archivos, id, entera, desmontar)?;
+                let sesion = self.sesiones.de(conexion);
+                let dadas = &mut self.sesiones.sesion(sesion).dado.unidades;
+                dadas.retain(|v| v.leer().err() != Some(Error::ParCerrado));
+                dadas.push(vida);
+                if entera {
+                    self.anotar(conexion, &format!("tomó la unidad {}", id));
+                }
+                return Ok(canal.into());
+            }
             orden::CONFIGURACION => {
                 if self.primera != Some(conexion) {
                     let f = Fallo::nuevo(Error::SinDerechos, "la configuración del ancla solo se le da por la primera conexión");
@@ -754,6 +778,7 @@ pub fn servir(e: Entregas) -> i64 {
         primera: None,
         llave_vista: None,
     };
+    opticas::vigilar(ancla.discos.internos(), &ancla.archivos);
     let codigo = servidor.atender(e.canal, &mut ancla);
     // Nada de lo entregado sobrevive al ancla.
     for claves in core::mem::take(&mut ancla.con_sudo).into_values() {

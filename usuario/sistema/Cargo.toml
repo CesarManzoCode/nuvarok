@@ -16,6 +16,7 @@ test = false
 bench = false
 
 [dependencies]
+camara = { path = "../camara" }
 comun = { path = "../../comun" }
 biblioteca = { path = "../biblioteca" }
 entorno = { path = "../entorno" }
@@ -23,10 +24,16 @@ teclado = { path = "../teclado" }
 archivos = { path = "../archivos" }
 usuarios = { path = "../usuarios" }
 usb = { path = "../usb" }
+controlador = { path = "../controlador" }
+buses = { path = "../buses" }
+entrada = { path = "../entrada" }
 video = { path = "../video" }
 red = { path = "../red" }
+wifi = { path = "../wifi" }
+modem = { path = "../modem" }
 hora = { path = "../hora" }
 sonido = { path = "../sonido" }
+bluetooth = { path = "../bluetooth" }
 politica-energia = { path = "../politica-energia" }
 disco = { path = "../disco" }
 dibujo = { path = "../dibujo" }

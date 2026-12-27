@@ -21,6 +21,7 @@ use alloc::vec::Vec;
 use biblioteca::Memoria;
 use biblioteca::interfaz::Paquete;
 
+use crate::remoto::hid::PedidoHid;
 use crate::buses::acpi::Valor;
 use crate::fallo::Fallo;
 use crate::familias::Comun;
@@ -61,6 +62,9 @@ pub enum Clase {
     Ipmi,
     Huella,
     Acelerador,
+    /// Algo que se enciende y se apaga (cámara, sobremarcha del panel,
+    /// conmutador de gráfica, un radio, bloqueo de Fn). Qué es lo dice su nombre.
+    Interruptor,
 }
 
 /// Una parte de un controlador.
@@ -540,6 +544,8 @@ pub enum Lectura {
     Ipmi(InfoIpmi),
     Huella(InfoHuella),
     Acelerador(InfoAcelerador),
+    /// Si está encendido.
+    Interruptor(bool),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -560,6 +566,8 @@ pub enum Orden {
     Ipmi { funcion: u8, orden: u8, datos: Vec<u8> },
     Huella(OrdenHuella),
     Acelerador(OrdenAcelerador),
+    /// Encender o apagar un `Interruptor`.
+    Interruptor(bool),
 }
 
 pub enum Respuesta {
@@ -611,6 +619,20 @@ pub enum Rescate {
     Acpi { metodo: String, argumentos: Vec<Valor> },
     /// Un byte en un puerto que el controlador tiene habilitado.
     Puerto { puerto: u16, valor: u8 },
+    /// Un byte del controlador embebido, para el que lo tiene concedido.
+    Embebido { direccion: u8, valor: u8 },
+}
+
+/// Un aparato que un controlador de plataforma publica para que lo tome otro
+/// servicio por un canal (hoy, HID para `entrada`: ver `remoto::hid`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hijo {
+    /// Con qué lo distingue su controlador; no cambia mientras exista.
+    pub id: u16,
+    /// El bus con que se publica.
+    pub bus: &'static str,
+    /// Con qué lo elige el catálogo en ese bus, y su nombre.
+    pub nombre: &'static str,
 }
 
 /// Un controlador de plataforma. Lo llama un solo hilo, el suyo.
@@ -635,6 +657,22 @@ pub trait ControladorPlataforma: Comun {
     }
 
     fn vencer(&mut self) -> Vec<Suceso> {
+        Vec::new()
+    }
+
+    /// Los aparatos que este publica para otros servicios. Se vuelve a preguntar
+    /// tras cada aviso: lo que ya no está se retira.
+    fn hijos(&mut self) -> Vec<Hijo> {
+        Vec::new()
+    }
+
+    /// Un pedido de quien tomó el hijo `hijo`.
+    fn hijo_pedir(&mut self, _hijo: u16, _pedido: &PedidoHid) -> Result<Vec<u8>, Fallo> {
+        Err(Fallo::no_soportado("este aparato no publica otros"))
+    }
+
+    /// Los informes de entrada llegados a los hijos, cada uno con el suyo.
+    fn hijo_informes(&mut self) -> Vec<(u16, Vec<u8>)> {
         Vec::new()
     }
 

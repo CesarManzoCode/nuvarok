@@ -5,7 +5,7 @@
 //! # Qué hace
 //! - Reclama la interfaz de clase 8, subclase 6, protocolo 0x50 con un endpoint
 //!   bulk de entrada y otro de salida (si el aparato también ofrece UAS, que
-//!   es otra configuración alterna de la misma interfaz, se queda con la BOT).
+//!   es otra configuración alterna de la misma interfaz, se la deja al módulo).
 //! - Al arrancar pregunta INQUIRY, espera con TEST UNIT READY a que el medio
 //!   esté listo (hasta 10 s) y lee READ CAPACITY(10). Todo es asíncrono: el
 //!   manejador nunca espera, avanza cuando termina cada transferencia
@@ -30,10 +30,18 @@
 //! endpoints, `Bulk-Only Mass Storage Reset` y `CLEAR_FEATURE` en los dos; el
 //! resultado dice qué pasó, completo (D-035).
 //!
+//! # Lo que deja a los módulos
+//! Atiende memorias: medio extraíble de bloques. Al reconocer, deja lo que ofrece
+//! UAS y lo que `usb_almacen::modo` trata aparte (cambio de modo, puentes y
+//! lectores con preparación propia). Tras INQUIRY, lo que no es un disco de
+//! bloques, los discos fijos (cajas y puentes) y los que dicen ser lectores; y
+//! después, lo que no tiene medio o tiene uno que no sabe leer. A una memoria no
+//! se le manda nada de más para saberlo.
+//!
 //! # Lo que no hace
 //! No escribe nada por su cuenta: solo las órdenes de `inicio` por el servicio
-//! llegan hasta una escritura. No usa READ CAPACITY(16) (un aparato de más de
-//! 2 TiB queda fallido con el motivo), ni varios LUN (usa el 0), ni UAS.
+//! llegan hasta una escritura. No usa READ CAPACITY(16), ni varios LUN (usa el
+//! 0), ni UAS.
 
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
@@ -45,14 +53,21 @@ use core::fmt;
 
 use biblioteca::tiempo::{Duracion, Instante};
 
+use controlador::familias::usb::Fin;
+
 use super::{Clase, Completada, ContextoClase, InfoDispositivo, Manejador, Reclamo};
 use crate::descriptores::{ConfiguracionUsb, SolicitudControl, TipoTransferencia, solicitud, tipo_solicitud};
 use crate::error::{ErrorUsb, R};
-use crate::xhci::regs::{codigo, nombre_codigo};
 
 const CLASE_ALMACENAMIENTO: u8 = 0x08;
 const SUBCLASE_SCSI: u8 = 0x06;
 const PROTOCOLO_BOT: u8 = 0x50;
+const PROTOCOLO_UAS: u8 = 0x62;
+/// Lo que llevan en el nombre los lectores de tarjetas.
+const DE_LECTOR: [&str; 3] = ["reader", "card", "crw"];
+/// Sin medio: clave «no está listo» y ASC 0x3A (SPC).
+const CLAVE_NO_LISTO: u8 = 2;
+const ASC_SIN_MEDIO: u8 = 0x3a;
 /// `dCBWSignature`: «USBC».
 const FIRMA_CBW: u32 = 0x4342_5355;
 /// `dCSWSignature`: «USBS».
@@ -260,15 +275,24 @@ fn es_bot(i: &crate::descriptores::InterfazUsb) -> bool {
     i.clase == CLASE_ALMACENAMIENTO && i.subclase == SUBCLASE_SCSI && i.protocolo == PROTOCOLO_BOT
 }
 
+/// La misma interfaz ofrece UAS en otra alterna.
+fn con_uas(configuracion: &ConfiguracionUsb, numero: u8) -> bool {
+    let i = &configuracion.interfaces;
+    i.iter().any(|i| (i.numero, i.clase, i.subclase, i.protocolo) == (numero, CLASE_ALMACENAMIENTO, SUBCLASE_SCSI, PROTOCOLO_UAS))
+}
+
 impl Clase for ClaseMasa {
     fn nombre(&self) -> &'static str {
         "masa"
     }
 
-    fn reconocer(&self, _aparato: &InfoDispositivo, configuracion: &ConfiguracionUsb) -> Vec<Reclamo> {
+    fn reconocer(&self, aparato: &InfoDispositivo, configuracion: &ConfiguracionUsb) -> Vec<Reclamo> {
+        if usb_almacen::modo::es_propio(aparato.fabricante, aparato.producto, aparato.bcd_dispositivo) {
+            return Vec::new();
+        }
         let mut reclamos: Vec<Reclamo> = Vec::new();
         for i in &configuracion.interfaces {
-            if !es_bot(i) || reclamos.iter().any(|r| r.interfaces.iter().any(|&(n, _)| n == i.numero)) {
+            if !es_bot(i) || con_uas(configuracion, i.numero) || reclamos.iter().any(|r| r.interfaces.iter().any(|&(n, _)| n == i.numero)) {
                 continue;
             }
             if let (Some(_), Some(_)) = bulk(i) {
@@ -339,6 +363,8 @@ enum Estado {
     Iniciando,
     Lista,
     Fallida(String),
+    /// Es de un módulo: el servicio se lo quita a esta clase.
+    Ajena(String),
 }
 
 pub struct Masa {
@@ -370,7 +396,7 @@ fn texto_ascii(b: &[u8]) -> String {
 }
 
 fn describir(c: &Completada) -> String {
-    format!("código de finalización {} ({}), {} bytes transferidos", c.codigo, nombre_codigo(c.codigo), c.transferidos)
+    format!("terminó con {}, {} bytes transferidos", c.texto(), c.transferidos)
 }
 
 impl Masa {
@@ -398,12 +424,17 @@ impl Masa {
         }
     }
 
+    fn es_lector(&self) -> bool {
+        let nombre = format!("{} {}", self.vendedor, self.producto).to_ascii_lowercase();
+        DE_LECTOR.iter().any(|p| nombre.contains(p))
+    }
+
     /// Lo que se sabe del aparato.
     pub fn info(&self) -> InfoMasa {
         InfoMasa {
             listo: matches!(self.estado, Estado::Lista),
             fallo: match &self.estado {
-                Estado::Fallida(t) => Some(t.clone()),
+                Estado::Fallida(t) | Estado::Ajena(t) => Some(t.clone()),
                 _ => None,
             },
             bloques: self.bloques,
@@ -420,7 +451,7 @@ impl Masa {
         match &self.estado {
             Estado::Lista => {}
             Estado::Iniciando => return Err(String::from("el aparato de almacenamiento todavía se está preparando")),
-            Estado::Fallida(t) => return Err(format!("el aparato de almacenamiento no quedó listo: {}", t)),
+            Estado::Fallida(t) | Estado::Ajena(t) => return Err(format!("el aparato de almacenamiento no quedó listo: {}", t)),
         }
         if self.cliente_ocupado {
             return Err(String::from("ya hay una orden de un cliente en curso"));
@@ -577,6 +608,10 @@ impl Masa {
         self.estado = Estado::Fallida(texto);
     }
 
+    fn dejar(&mut self, texto: String) {
+        self.estado = Estado::Ajena(texto);
+    }
+
     /// Lo que se hace con el resultado de una orden según para qué era.
     fn terminar(&mut self, ctx: &mut dyn ContextoClase, proposito: Proposito, termino: Termino, datos: Vec<u8>) {
         match proposito {
@@ -600,7 +635,11 @@ impl Masa {
                     self.revision = texto_ascii(&datos[32..36]);
                     let tipo = datos[0] & 0x1f;
                     if tipo != 0x00 && tipo != 0x0e {
-                        self.fallar(format!("INQUIRY dice tipo de periférico {:#04x}: no es un disco de bloques", tipo));
+                        self.dejar(format!("INQUIRY dice tipo de periférico {:#04x}: no es un disco de bloques", tipo));
+                    } else if datos[1] & 0x80 == 0 {
+                        self.dejar(format!("«{} {}» es un disco fijo", self.vendedor, self.producto));
+                    } else if self.es_lector() {
+                        self.dejar(format!("«{} {}» es un lector de tarjetas", self.vendedor, self.producto));
                     } else {
                         self.lanzar(ctx, Orden::preparado(), Proposito::Preparar);
                     }
@@ -612,7 +651,10 @@ impl Masa {
                 Termino::Bien => self.lanzar(ctx, Orden::capacidad(), Proposito::Capacidad),
                 otro => {
                     self.intentos_preparar += 1;
-                    if self.intentos_preparar >= MAX_PREPARAR {
+                    let sin_medio = matches!(&otro, Termino::Fallo(Some(s)) if s.clave == CLAVE_NO_LISTO && s.asc == ASC_SIN_MEDIO);
+                    if self.intentos_preparar >= MAX_PREPARAR && sin_medio {
+                        self.dejar(format!("no tiene medio: {}", otro));
+                    } else if self.intentos_preparar >= MAX_PREPARAR {
                         self.fallar(format!("TEST UNIT READY: el medio no quedó listo tras {} intentos; el último: {}", self.intentos_preparar, otro));
                     } else {
                         self.reintento_en = Some(Instante::ahora().mas(ESPERA_PREPARAR));
@@ -624,9 +666,9 @@ impl Masa {
                     let ultimo = u32::from_be_bytes([datos[0], datos[1], datos[2], datos[3]]);
                     let tamano = u32::from_be_bytes([datos[4], datos[5], datos[6], datos[7]]);
                     if ultimo == u32::MAX {
-                        self.fallar(String::from("READ CAPACITY(10) dice que el aparato pasa de 2 TiB: READ CAPACITY(16) no está implementado"));
+                        self.dejar(String::from("READ CAPACITY(10) dice que pasa de 2 TiB"));
                     } else if tamano < 512 || !tamano.is_power_of_two() {
-                        self.fallar(format!("READ CAPACITY(10) dice bloques de {} bytes", tamano));
+                        self.dejar(format!("READ CAPACITY(10) dice bloques de {} bytes", tamano));
                     } else {
                         self.bloques = u64::from(ultimo) + 1;
                         self.tamano_bloque = tamano;
@@ -677,7 +719,7 @@ impl Masa {
                     self.actual = Some(ev);
                     return;
                 }
-                if c.codigo != codigo::STALL {
+                if c.fin != Fin::Rechazo {
                     ev.fase = Fase::Datos;
                     self.roto(ctx, ev, format!("la etapa de datos falló: {}", describir(&c)));
                     return;
@@ -699,7 +741,7 @@ impl Masa {
                 self.actual = Some(ev);
             }
             Fase::Csw => {
-                if c.codigo == codigo::STALL && !ev.csw_repetido {
+                if c.fin == Fin::Rechazo && !ev.csw_repetido {
                     ev.csw_repetido = true;
                     if let Err(e) = self.limpiar_halt(ctx, self.entrada) {
                         self.roto(ctx, ev, format!("STALL al leer el CSW y no se pudo limpiar: {}", e));
@@ -784,7 +826,17 @@ impl Manejador for Masa {
         }
     }
 
+    fn suelta(&self) -> Option<String> {
+        match &self.estado {
+            Estado::Ajena(t) => Some(t.clone()),
+            _ => None,
+        }
+    }
+
     fn plazo(&self) -> Option<Instante> {
+        if matches!(self.estado, Estado::Ajena(_)) {
+            return Some(Instante::ahora());
+        }
         let a = self.actual.as_ref().map(|e| e.limite);
         match (a, self.reintento_en) {
             (Some(x), Some(y)) => Some(x.min(y)),

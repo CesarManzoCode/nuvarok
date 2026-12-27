@@ -242,12 +242,14 @@ impl Cliente {
 
     // ---- Huella ----------------------------------------------------------
 
-    /// Empieza a registrar una huella propia; se sigue con `huella_estado`.
-    pub fn huella_inscribir(&self, nombre: &str, contrasena: &[u8]) -> R<()> {
+    /// Empieza a registrar una huella de `cuenta` (vacía: la propia); se sigue
+    /// con `huella_estado`. El dueño no necesita contraseña.
+    pub fn huella_inscribir(&self, cuenta: &str, etiqueta: &str, contrasena: &[u8]) -> R<()> {
         let mut e = Escritor::nuevo();
-        e.texto(nombre);
+        e.texto(etiqueta);
         e.trozo(contrasena);
         e.texto(&self.origen);
+        e.texto(cuenta);
         self.simple(operacion::HUELLA_INSCRIBIR, &e.en_bytes())?;
         Ok(())
     }
@@ -280,24 +282,49 @@ impl Cliente {
         Ok(())
     }
 
-    /// Si está permitido entrar con huella, y las registradas (número, nombre).
-    pub fn huella_listar(&self) -> R<(bool, Vec<(u32, String)>)> {
-        let r = self.simple(operacion::HUELLA_LISTAR, &[])?;
+    /// Si `cuenta` (vacía: la propia) puede entrar con huella, y las suyas:
+    /// número, nombre y si valen para el super sudo.
+    pub fn huella_listar(&self, cuenta: &str) -> R<(bool, Vec<(u32, String, bool)>)> {
+        let mut e = Escritor::nuevo();
+        e.texto(cuenta);
+        let r = self.simple(operacion::HUELLA_LISTAR, &e.en_bytes())?;
         let mut l = Lector::nuevo(&r.cuerpo);
         let activa = l.booleano()?;
         let mut huellas = Vec::new();
         for _ in 0..l.u32()? {
-            huellas.push((l.u32()?, l.cadena()?));
+            huellas.push((l.u32()?, l.cadena()?, l.booleano()?));
         }
         Ok((activa, huellas))
     }
 
-    /// Borra una huella propia; el texto no vacío avisa que quedó en el lector.
-    pub fn huella_borrar(&self, id: u32) -> R<String> {
+    /// Borra una huella de `cuenta` (vacía: la propia); el texto no vacío avisa
+    /// que quedó en el lector.
+    pub fn huella_borrar(&self, cuenta: &str, id: u32) -> R<String> {
         let mut e = Escritor::nuevo();
         e.u32(id);
+        e.texto(cuenta);
         let r = self.simple(operacion::HUELLA_BORRAR, &e.en_bytes())?;
         Ok(Lector::nuevo(&r.cuerpo).cadena()?)
+    }
+
+    /// Que las huellas de ahora de `cuenta` valgan o no para el super sudo
+    /// (vacía y `false`: las de todas).
+    pub fn huella_super_sudo(&self, cuenta: &str, si: bool) -> R<()> {
+        let mut e = Escritor::nuevo();
+        e.texto(cuenta);
+        e.booleano(si);
+        self.simple(operacion::HUELLA_SUPER_SUDO, &e.en_bytes())?;
+        Ok(())
+    }
+
+    /// Empieza a comprobar un dedo contra las de `cuenta` que valen para super
+    /// sudo, sin abrir sesión; se sigue con `huella_estado`.
+    pub fn huella_comprobar(&self, cuenta: &str) -> R<()> {
+        let mut e = Escritor::nuevo();
+        e.texto(cuenta);
+        e.texto(&self.origen);
+        self.simple(operacion::HUELLA_COMPROBAR, &e.en_bytes())?;
+        Ok(())
     }
 
     /// Permite o no entrar con huella a la cuenta de la sesión.

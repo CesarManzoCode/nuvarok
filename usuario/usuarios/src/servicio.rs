@@ -986,7 +986,7 @@ impl Servicio {
                 est.escribir(&mut e);
                 Ok(Salida::con(e))
             }
-            operacion::HUELLA_INSCRIBIR..=operacion::HUELLA_CANCELAR => self.op_huella(clave, op, &mut l),
+            operacion::HUELLA_INSCRIBIR..=operacion::HUELLA_COMPROBAR => self.op_huella(clave, op, &mut l),
             _ => Err(Mal::Sistema(Error::NoSoportado, format!("la operación {} no existe", op))),
         }
     }

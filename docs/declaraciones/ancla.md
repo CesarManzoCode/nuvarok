@@ -89,6 +89,16 @@ Límites que hay que saber:
 
 El hilo que sigue la configuración espera lugar en vez de dejar de seguirla con el canal lleno. ([E-288](../errores/E-288.md); 2026-12-23, escrito, sin probar en la máquina real).
 
+- **Ópticas, cintas y cambiadores** (`opticas.rs`, 2026-12-27): un hilo con sus propias
+  conexiones monta de solo lectura en `/discos/<nombre del volumen>` el disco óptico que se
+  pone, y lo desmonta y quita el directorio cuando sale. Uno que la persona desmontó no
+  vuelve a montarse hasta que lo cambien; uno de audio o en blanco no se monta y se dice.
+  `UNIDADES` las lista con su clase. `UNIDAD` entrega una conexión con `disco` que solo
+  alcanza esa unidad: para mirar y mover el disco de una óptica no pide nada; entera
+  (grabar, cintas) pide `discos`. Dura lo que la sesión, aunque se baje la protección:
+  cortar una grabación arruina el disco. Un disco común nunca se da así. Escrito, sin
+  compilar ni probar.
+
 ## Se toca libremente
 
 Los textos de las negativas y del registro, el tamaño del registro y la

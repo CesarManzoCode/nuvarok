@@ -276,10 +276,17 @@ pub fn sesion_dueno(
 
 fn lanzar_usuarios(base: &Base, grupo: &Grupo, archivos: &archivos::Cliente) -> Result<(usuarios::Cliente, Proceso), String> {
     let (nuestro, suyo) = base::par()?;
-    let entregas = vec![
+    let mut entregas = vec![
         base::entrega(suyo, usuarios::NOMBRE_CANAL),
         base::entrega(conexion_archivos(archivos)?, usuarios::NOMBRE_ARCHIVOS),
     ];
+    // Sin ella `usuarios` corre igual, sin huella.
+    if let Some(b) = &base.buses {
+        match base::conectar_huellas(b) {
+            Ok(c) => entregas.push(base::entrega(c, usuarios::NOMBRE_PLATAFORMA)),
+            Err(t) => nv::println!("sistema: usuarios corre sin huella: {}", t),
+        }
+    }
     let l = base.lanzar(grupo, "usuarios.elf", entregas)?;
     Ok((usuarios::Cliente::nuevo(nuestro).con_plazo(ESPERA), l.proceso))
 }
@@ -346,6 +353,30 @@ pub fn levantar(base: &Base, archivos: &archivos::Cliente, para: Para) -> Maquin
     let disco = if para == Para::Prueba { Disco::Memoria } else { montar_disco(base, archivos, para, &mut avisos) };
     let montado = matches!(disco, Disco::Montado);
     preparar_directorios(archivos, montado, &mut avisos);
+    // Los vínculos de Bluetooth se guardan en el disco del sistema.
+    if montado
+        && para != Para::Prueba
+        && let Some(b) = &base.bluetooth
+        && let Err(t) = dar_almacen_bluetooth(b, archivos)
+    {
+        avisos.push(format!("bluetooth: {}", t));
+    }
+    // Ya se sabe dónde está `/sistema`: ahí van las redes guardadas.
+    if para != Para::Prueba
+        && let Some(w) = &base.wifi
+        && let Err(t) = conexion_archivos(archivos).and_then(|c| w.almacen(&c).map_err(|f| format!("{}", f)))
+    {
+        avisos.push(format!("darle al wifi dónde guardar sus redes: {}", t));
+    }
+    // Y los APN y PIN de los módems celulares.
+    if montado
+        && para != Para::Prueba
+        && let Some(b) = &base.buses
+        && let Err(t) = conexion_archivos(archivos)
+            .and_then(|c| modem::mando::dar_almacen(b, &c).map_err(|e| format!("{} ({:?})", e.nombre(), e)))
+    {
+        avisos.push(format!("darle a los módems dónde guardar lo suyo: {}", t));
+    }
     let mut m = Maquina {
         grupo: None,
         procesos: Vec::new(),
@@ -402,6 +433,10 @@ pub fn levantar(base: &Base, archivos: &archivos::Cliente, para: Para) -> Maquin
     }
     m.grupo = Some(grupo);
     m
+}
+
+fn dar_almacen_bluetooth(b: &bluetooth::Cliente, archivos: &archivos::Cliente) -> Result<(), String> {
+    b.almacen(&conexion_archivos(archivos)?).map_err(|f| f.texto)
 }
 
 /// El servicio de distribuciones, con los archivos del dueño y la red. Lo que

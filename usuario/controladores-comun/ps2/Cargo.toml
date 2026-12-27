@@ -1,0 +1,15 @@
+[package]
+name = "ps2"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Lo que hablan los aparatos PS/2: códigos de teclado, paquetes de ratón y la
+# interfaz de los protocolos propios de los paneles.
+[lib]
+path = "src/lib.rs"
+test = false
+bench = false
+
+[dependencies]
+controlador = { path = "../../controlador" }

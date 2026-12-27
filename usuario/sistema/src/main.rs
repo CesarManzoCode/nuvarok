@@ -13,9 +13,12 @@ mod base;
 mod estado;
 mod instalar;
 mod levantar;
+mod monitores;
+mod plataforma_teclas;
 mod pantalla;
 mod prueba;
 mod sesion;
+mod teclas;
 
 use alloc::vec::Vec;
 
@@ -54,6 +57,9 @@ fn lanzar_archivos(base: &Base) -> Result<(archivos::Cliente, Proceso), alloc::s
 
 fn principal(mut inicio: Inicio) -> i64 {
     let base = Base::tomar(&mut inicio);
+    if let Err(t) = teclado::cargar(&base.paquete) {
+        eprintln!("sistema: {}", t);
+    }
     let (archivos, _proceso) = match lanzar_archivos(&base) {
         Ok(x) => x,
         Err(t) => {

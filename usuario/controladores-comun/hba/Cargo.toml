@@ -1,0 +1,17 @@
+[package]
+name = "hba"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Lo común de los controladores con firmware que presentan unidades SCSI
+# (RAID y SAS): aacraid, smartpqi, hpsa y pm80xx.
+[lib]
+path = "src/lib.rs"
+test = false
+bench = false
+
+[dependencies]
+biblioteca = { path = "../../biblioteca" }
+controlador = { path = "../../controlador" }
+scsi = { path = "../scsi" }

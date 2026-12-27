@@ -87,7 +87,7 @@ macro_rules! enumeracion {
 
 enumeracion!(codigo_clase clase_de Clase:
     Bateria = 1, Fuente = 2, Tapa = 3, Boton = 4, Teclas = 5, BrilloPantalla = 6, LuzTeclado = 7, Luces = 8, Sensor = 9,
-    Ventilador = 10, Zona = 11, Perfil = 12, LimiteCarga = 13, Vigilante = 14, Tpm = 15, Ipmi = 16, Huella = 17, Acelerador = 18,);
+    Ventilador = 10, Zona = 11, Perfil = 12, LimiteCarga = 13, Vigilante = 14, Tpm = 15, Ipmi = 16, Huella = 17, Acelerador = 18, Interruptor = 19,);
 enumeracion!(codigo_estado estado_de EstadoCarga: Desconocido = 0, Cargando = 1, Descargando = 2, Llena = 3, Quieta = 4,);
 enumeracion!(codigo_unidad unidad_de UnidadCarga: MiliVatioHora = 0, MiliAmperioHora = 1,);
 enumeracion!(codigo_magnitud magnitud_de Magnitud:
@@ -260,6 +260,9 @@ pub(crate) fn escribir_lectura(e: &mut Escritor, lectura: &Lectura) {
             e.u8(16).texto(&a.nombre).texto(&a.arquitectura).texto(&a.firmware);
             e.u64(a.memoria_total).u64(a.memoria_libre).u32(a.contextos_maximos).u32(a.colas_por_contexto);
         }
+        Lectura::Interruptor(si) => {
+            e.u8(17).logico(*si);
+        }
     }
 }
 
@@ -357,12 +360,16 @@ pub(crate) fn leer_lectura(l: &mut Lector<'_>) -> Result<Lectura, Fallo> {
             contextos_maximos: l.u32()?,
             colas_por_contexto: l.u32()?,
         }),
+        17 => Lectura::Interruptor(l.logico()?),
         n => return Err(desconocido("lectura", u32::from(n))),
     })
 }
 
 pub(crate) fn escribir_orden(e: &mut Escritor, orden: &Orden) {
     match orden {
+        Orden::Interruptor(si) => {
+            e.u8(12).logico(*si);
+        }
         Orden::Brillo(v) => {
             e.u8(1).u32(*v);
         }
@@ -559,6 +566,7 @@ pub(crate) fn leer_orden(l: &mut Lector<'_>) -> Result<Orden, Fallo> {
             },
             n => return Err(desconocido("orden del acelerador", u32::from(n))),
         }),
+        12 => Orden::Interruptor(l.logico()?),
         n => return Err(desconocido("orden", u32::from(n))),
     })
 }

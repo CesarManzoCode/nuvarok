@@ -186,6 +186,14 @@ pub mod orden {
     pub const EXISTE: u32 = 10;
 }
 
+/// Operaciones de `AcpiEc` sobre un byte del controlador embebido.
+pub mod operacion_ec {
+    pub const LEER: u32 = 0;
+    pub const ESCRIBIR: u32 = 1;
+    /// Cambia solo los bits de la máscara, sin que nada entre en medio.
+    pub const CAMBIAR: u32 = 2;
+}
+
 /// Estados de energía de un aparato.
 pub mod energia {
     pub const D0: u32 = 0;

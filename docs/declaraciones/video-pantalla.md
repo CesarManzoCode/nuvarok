@@ -2,24 +2,24 @@
 id: video-pantalla
 tipo: declaracion
 capa: pieza
-codigo: usuario/video/src/pantalla
+codigo: usuario/controladores/video/amdgpu/src/dcn
 depende_de: [video-atom, video-edid, video-gpu]
 decisiones: [D-011, D-017, D-029, D-035]
 errores: [E-192, E-193, E-197, E-198, E-204]
 zonas_protegidas:
-  - ruta: usuario/video/src/pantalla/mod.rs#encender_cabeza
+  - ruta: usuario/controladores/video/amdgpu/src/dcn/v2_1/mod.rs#encender_cabeza
     huella: ""
     motivo: "El orden de encendido: tiempos en negro, señal, planos, destapar y comprobar. Cambiarlo puede dejar la pantalla negra sin forma de ver el error."
-  - ruta: usuario/video/src/pantalla/mod.rs#apagar_cabeza
+  - ruta: usuario/controladores/video/amdgpu/src/dcn/v2_1/mod.rs#apagar_cabeza
     huella: ""
     motivo: "El orden de apagado, y que siga aunque un paso falle: una salida a medio apagar no vuelve a encender, y entonces tampoco vuelve el modo anterior."
-  - ruta: usuario/video/src/pantalla/mod.rs#poner_modo
+  - ruta: usuario/controladores/video/amdgpu/src/dcn/v2_1/mod.rs#poner_modo
     huella: ""
     motivo: "Todo se rechaza antes de tocar la pantalla y todo fallo vuelve al modo anterior. Sin eso, un modo malo deja la máquina sin imagen."
-  - ruta: usuario/video/src/pantalla/salida.rs#encender_senal
+  - ruta: usuario/controladores/video/amdgpu/src/dcn/v2_1/salida.rs#encender_senal
     huella: ""
     motivo: "Atributos de HDMI antes del transmisor y codificador repetido después: al revés la señal sale como DVI, sin sonido ni paquetes. La unión con el codificador va también después del transmisor: su tabla la borra y el monitor queda sin señal."
-  - ruta: usuario/video/src/pantalla/salida.rs#apagar
+  - ruta: usuario/controladores/video/amdgpu/src/dcn/v2_1/salida.rs#apagar
     huella: ""
     motivo: "Los tiempos se detienen antes que el transmisor, que es quien les da el reloj en HDMI."
 ---

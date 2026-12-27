@@ -17,7 +17,7 @@ use biblioteca::{Canal, Error, eprintln};
 use buses::plataforma::{Aviso, leer_aviso};
 use controlador::familias::plataforma::{Novedad, OrdenHuella, SucesoHuella};
 
-use super::{Mal, RS, Salida, Servicio, ahora_ms};
+use super::{Mal, RS, Salida, Servicio, Sesion, ahora_ms};
 use crate::errores::{ErrorUsuarios, R, fallo};
 use crate::huella::{Deposito, HuellaGuardada, Lectora, MAX_HUELLAS, esencia};
 use crate::protocolo::{EstadoHuella, PasoHuella, operacion};
@@ -38,6 +38,8 @@ enum Que {
         origen: String,
         /// Número en el lector y lo que se guardó de cada huella de la cuenta.
         candidatas: Vec<(u32, Vec<u8>)>,
+        /// Con `false` solo se comprueba el dedo (super sudo): sin sesión.
+        abrir: bool,
     },
 }
 
@@ -67,6 +69,11 @@ impl Huellas {
 
 fn mal(texto: String) -> Mal {
     Mal::Usuarios(fallo(ErrorUsuarios::Huella, texto))
+}
+
+/// La cuenta que nombra la petición, si la nombra.
+fn cuenta_pedida(l: &mut Lector<'_>) -> RS<String> {
+    Ok(if l.quedan() >= 4 { l.cadena()? } else { String::new() })
 }
 
 fn dentro_de(segundos: i64) -> i64 {
@@ -238,7 +245,7 @@ impl Servicio {
         let guardado = self.modificar_huellas(|d| {
             let r = d.de_mut(uid);
             let id = r.huellas.iter().map(|h| h.id).max().unwrap_or(0).saturating_add(1);
-            r.huellas.push(HuellaGuardada { id, nombre: etiqueta, datos: datos.clone() });
+            r.huellas.push(HuellaGuardada { id, nombre: etiqueta, datos: datos.clone(), sudo: false });
         });
         match guardado {
             Ok(()) => self.resultado(PasoHuella::Inscrita, String::new()),
@@ -300,15 +307,32 @@ impl Servicio {
         Ok(())
     }
 
+    /// La cuenta de la que tratan las huellas: la de la sesión o, solo para el
+    /// dueño de la máquina (o el super sudo, que entra como él), otra.
+    fn cuenta_de(&self, s: &Sesion, cuenta: &str) -> RS<(u32, String)> {
+        if cuenta.is_empty() || cuenta == s.nombre {
+            return Ok((s.uid, s.nombre.clone()));
+        }
+        self.exigir_dueno(s, "manejar las huellas de otra cuenta")?;
+        let u = self.base.usuario(cuenta).ok_or_else(|| fallo(ErrorUsuarios::NoExiste, format!("no hay una cuenta «{}»", cuenta)))?;
+        Ok((u.uid, String::from(cuenta)))
+    }
+
     fn inscribir_huella(&mut self, clave: u64, l: &mut Lector<'_>) -> RS<Salida> {
         let s = self.sesion_de(clave)?;
         let etiqueta = l.cadena()?;
         let contrasena = l.trozo()?;
         let origen = self.leer_origen(clave, l)?;
+        let cuenta = cuenta_pedida(l)?;
         if etiqueta.is_empty() || etiqueta.len() > MAX_ETIQUETA || etiqueta.chars().any(|c| c.is_control() || c == '#') {
             return Err(fallo(ErrorUsuarios::Invalido, format!("el nombre de la huella tiene de 1 a {} bytes, sin «#»", MAX_ETIQUETA)).into());
         }
-        let uid = self.autenticar(&s.nombre, contrasena, false, &origen)?;
+        let (uid, _) = self.cuenta_de(&s, &cuenta)?;
+        // El dueño ya probó quién es al abrir su sesión, y no tiene una
+        // contraseña que la persona sepa.
+        if !s.dueno {
+            self.autenticar(&s.nombre, contrasena, false, &origen)?;
+        }
         if self.deposito()?.de(uid).is_some_and(|r| r.huellas.len() >= MAX_HUELLAS) {
             return Err(mal(format!("la cuenta ya tiene {} huellas", MAX_HUELLAS)));
         }
@@ -340,18 +364,39 @@ impl Servicio {
         }
         let nombre = l.cadena()?;
         let origen = self.leer_origen(clave, l)?;
+        self.comparar_con(clave, nombre, origen, true)
+    }
+
+    fn comprobar_huella(&mut self, clave: u64, l: &mut Lector<'_>) -> RS<Salida> {
+        let s = self.sesion_de(clave)?;
+        self.exigir_dueno(&s, "comprobar el dedo de una cuenta")?;
+        let nombre = l.cadena()?;
+        let origen = self.leer_origen(clave, l)?;
+        self.comparar_con(clave, nombre, origen, false)
+    }
+
+    /// Empieza a comparar un dedo con las huellas de `nombre`: para entrar, las
+    /// de una cuenta que lo activó; para el super sudo, las marcadas para él.
+    fn comparar_con(&mut self, clave: u64, nombre: String, origen: String, abrir: bool) -> RS<Salida> {
         self.sin_espera(&nombre, &origen)?;
         let uid = self.base.usuario(&nombre).map(|u| u.uid);
         let registro = uid.and_then(|u| self.deposito().ok().and_then(|d| d.de(u)));
-        // El mismo mensaje si la cuenta no existe o no la activó.
-        let Some(registro) = registro.filter(|r| r.activa && !r.huellas.is_empty()).cloned() else {
-            return Err(mal(format!("no hay entrada con huella para «{}»", nombre)));
+        let uid = registro.map_or(0, |r| r.uid);
+        let guardadas: Vec<HuellaGuardada> = match registro {
+            Some(r) if abrir && r.activa => r.huellas.clone(),
+            Some(r) if !abrir => r.huellas.iter().filter(|h| h.sudo).cloned().collect(),
+            _ => Vec::new(),
         };
+        // El mismo mensaje si la cuenta no existe o no la activó.
+        if guardadas.is_empty() {
+            let que = if abrir { "entrada con huella" } else { "super sudo con huella" };
+            return Err(mal(format!("no hay {} para «{}»", que, nombre)));
+        }
         self.lector_libre()?;
         let lectora = self.lectora()?;
         let parte = lectora.parte().map_err(mal)?;
         let mut candidatas = Vec::new();
-        for h in &registro.huellas {
+        for h in &guardadas {
             match lectora.importar(parte, &h.datos) {
                 Ok(id) => candidatas.push((id, h.datos.clone())),
                 Err(e) => eprintln!("usuarios: la huella «{}» de «{}» no sirve en este lector: {}", h.nombre, nombre, e),
@@ -362,7 +407,30 @@ impl Servicio {
             [una] => OrdenHuella::Verificar { id: una.0 },
             _ => OrdenHuella::Identificar,
         };
-        self.empezar(clave, parte, Que::Entrar { uid: registro.uid, nombre, origen, candidatas }, orden, PLAZO_ENTRAR_S)?;
+        self.empezar(clave, parte, Que::Entrar { uid, nombre, origen, candidatas, abrir }, orden, PLAZO_ENTRAR_S)?;
+        Ok(Salida::vacia())
+    }
+
+    fn super_sudo_con_huella(&mut self, clave: u64, l: &mut Lector<'_>) -> RS<Salida> {
+        let s = self.sesion_de(clave)?;
+        let cuenta = l.cadena()?;
+        let si = l.booleano()?;
+        // Quitarlo de la propia cuenta solo resta; lo demás es del dueño.
+        if si || cuenta != s.nombre {
+            self.exigir_dueno(&s, "cambiar qué huellas valen para el super sudo")?;
+        }
+        if cuenta.is_empty() {
+            if si {
+                return Err(fallo(ErrorUsuarios::Invalido, String::from("falta la cuenta")).into());
+            }
+            self.modificar_huellas(|d| d.registros.iter_mut().flat_map(|r| &mut r.huellas).for_each(|h| h.sudo = false))?;
+            return Ok(Salida::vacia());
+        }
+        let (uid, nombre) = self.cuenta_de(&s, &cuenta)?;
+        if si && self.deposito()?.de(uid).is_none_or(|r| r.huellas.is_empty()) {
+            return Err(mal(format!("«{}» no tiene ninguna huella registrada", nombre)));
+        }
+        self.modificar_huellas(|d| d.de_mut(uid).huellas.iter_mut().for_each(|h| h.sudo = si))?;
         Ok(Salida::vacia())
     }
 
@@ -375,7 +443,7 @@ impl Servicio {
         };
         let mut estado = o.estado.clone();
         let entrar = match (&o.que, estado.paso) {
-            (Que::Entrar { uid, nombre, origen, .. }, PasoHuella::Coincide) => Some((*uid, nombre.clone(), origen.clone())),
+            (Que::Entrar { uid, nombre, origen, abrir: true, .. }, PasoHuella::Coincide) => Some((*uid, nombre.clone(), origen.clone())),
             _ => None,
         };
         if o.avisos.is_none() {
@@ -411,9 +479,10 @@ impl Servicio {
         Ok(Salida { cuerpo: e.en_bytes(), manijas: alloc::vec![archivos.en_manija()] })
     }
 
-    fn listar_huellas(&mut self, clave: u64) -> RS<Salida> {
+    fn listar_huellas(&mut self, clave: u64, l: &mut Lector<'_>) -> RS<Salida> {
         let s = self.sesion_de(clave)?;
-        let r = self.deposito()?.de(s.uid);
+        let (uid, _) = self.cuenta_de(&s, &cuenta_pedida(l)?)?;
+        let r = self.deposito()?.de(uid);
         let mut e = Escritor::nuevo();
         e.booleano(r.is_some_and(|r| r.activa));
         let huellas = r.map(|r| r.huellas.as_slice()).unwrap_or_default();
@@ -421,6 +490,7 @@ impl Servicio {
         for h in huellas {
             e.u32(h.id);
             e.texto(&h.nombre);
+            e.booleano(h.sudo);
         }
         Ok(Salida::con(e))
     }
@@ -429,11 +499,12 @@ impl Servicio {
     fn borrar_huella(&mut self, clave: u64, l: &mut Lector<'_>) -> RS<Salida> {
         let s = self.sesion_de(clave)?;
         let id = l.u32()?;
+        let (uid, _) = self.cuenta_de(&s, &cuenta_pedida(l)?)?;
         self.lector_libre()?;
-        let h = self.deposito()?.de(s.uid).and_then(|r| r.huellas.iter().find(|h| h.id == id)).cloned();
+        let h = self.deposito()?.de(uid).and_then(|r| r.huellas.iter().find(|h| h.id == id)).cloned();
         let h = h.ok_or_else(|| fallo(ErrorUsuarios::NoExiste, format!("no hay una huella número {}", id)))?;
         self.modificar_huellas(|d| {
-            let r = d.de_mut(s.uid);
+            let r = d.de_mut(uid);
             r.huellas.retain(|x| x.id != id);
             r.activa &= !r.huellas.is_empty();
         })?;
@@ -453,11 +524,13 @@ impl Servicio {
         let activa = l.booleano()?;
         let contrasena = l.trozo()?;
         let origen = self.leer_origen(clave, l)?;
-        let uid = self.autenticar(&s.nombre, contrasena, false, &origen)?;
-        if activa && self.deposito()?.de(uid).is_none_or(|r| r.huellas.is_empty()) {
+        if !s.dueno {
+            self.autenticar(&s.nombre, contrasena, false, &origen)?;
+        }
+        if activa && self.deposito()?.de(s.uid).is_none_or(|r| r.huellas.is_empty()) {
             return Err(mal(String::from("primero hay que registrar una huella")));
         }
-        self.modificar_huellas(|d| d.de_mut(uid).activa = activa)?;
+        self.modificar_huellas(|d| d.de_mut(s.uid).activa = activa)?;
         Ok(Salida::vacia())
     }
 
@@ -465,10 +538,12 @@ impl Servicio {
         match op {
             operacion::HUELLA_INSCRIBIR => self.inscribir_huella(clave, l),
             operacion::HUELLA_ESTADO => self.estado_huella(clave),
-            operacion::HUELLA_LISTAR => self.listar_huellas(clave),
+            operacion::HUELLA_LISTAR => self.listar_huellas(clave, l),
             operacion::HUELLA_BORRAR => self.borrar_huella(clave, l),
             operacion::HUELLA_ACTIVAR => self.activar_huella(clave, l),
             operacion::HUELLA_ENTRAR => self.entrar_con_huella(clave, l),
+            operacion::HUELLA_SUPER_SUDO => self.super_sudo_con_huella(clave, l),
+            operacion::HUELLA_COMPROBAR => self.comprobar_huella(clave, l),
             _ => {
                 self.olvidar_huella_de(clave);
                 Ok(Salida::vacia())

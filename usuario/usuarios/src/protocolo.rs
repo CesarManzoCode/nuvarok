@@ -118,15 +118,16 @@ pub mod operacion {
     pub const POLITICA: u32 = 34;
     pub const CONFIGURAR_POLITICA: u32 = 35;
     pub const ESTADISTICAS: u32 = 36;
-    // Huella. Los seis primeros son seguidos: el servicio los toma como rango.
-    /// Registrar una huella propia: `nombre`, `contraseña`, [`origen`].
+    // Huella. Van seguidas: el servicio las toma como rango. `cuenta` vacía o
+    // ausente es la de la sesión; otra, solo el dueño de la máquina.
+    /// Registrar una huella: `etiqueta`, `contraseña`, [`origen`, `cuenta`].
     pub const HUELLA_INSCRIBIR: u32 = 40;
     /// Cómo va la lectura de esta conexión → `EstadoHuella`; si dice
     /// `Entrado`, además `InfoSesion` y la conexión con `archivos`.
     pub const HUELLA_ESTADO: u32 = 41;
-    /// Las propias → `activa`, y número y nombre de cada una.
+    /// [`cuenta`] → `activa`, y número, nombre y si vale para super sudo de cada una.
     pub const HUELLA_LISTAR: u32 = 42;
-    /// `número` → aviso (vacío si salió también del lector).
+    /// `número`, [`cuenta`] → aviso (vacío si salió también del lector).
     pub const HUELLA_BORRAR: u32 = 43;
     /// Permitir o no entrar con huella: `activa`, `contraseña`, [`origen`].
     pub const HUELLA_ACTIVAR: u32 = 44;
@@ -134,6 +135,13 @@ pub mod operacion {
     pub const HUELLA_ENTRAR: u32 = 45;
     /// Abandonar la lectura de esta conexión.
     pub const HUELLA_CANCELAR: u32 = 46;
+    /// `cuenta`, `si`: que sus huellas de ahora valgan o dejen de valer para
+    /// el super sudo. Ponerlo, solo el dueño (lo pide `ancla` tras comprobar la
+    /// llave); quitarlo, también la propia. Sin cuenta y con «no», todas.
+    pub const HUELLA_SUPER_SUDO: u32 = 47;
+    /// `cuenta`, [`origen`]: solo el dueño. Comprueba un dedo contra las que
+    /// valen para super sudo, sin abrir sesión; se sigue con `HUELLA_ESTADO`.
+    pub const HUELLA_COMPROBAR: u32 = 48;
 }
 
 /// Opciones al final del cuerpo de `CAMBIAR_CONTRASENA`,

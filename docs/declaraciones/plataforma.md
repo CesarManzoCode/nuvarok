@@ -39,7 +39,9 @@ Investigación: [I-083](../investigacion/externa/I-083.md) y, para huella y acel
 | `plataforma/protocolo.rs` | el protocolo y el `Cliente` |
 | `plataforma/ventiladores.rs` | curvas, zonas térmicas y protección |
 | `plataforma/hallazgo.rs` | lo que no sale de la lista del administrador |
-| `plataforma/concesion.rs` | la memoria del TPM |
+| `plataforma/chipset.rs` | Super I/O, vigilantes, BMC de SMBIOS y temperatura de Intel, con sus concesiones |
+| `plataforma/concesion.rs` | lo concedido: la memoria del TPM, el controlador embebido, el SMBIOS y puertos |
+| `plataforma/hijos.rs` | los aparatos que un controlador publica para otro servicio |
 | `plataforma/rescate.rs` | lo que se devuelve al firmware si el proceso muere |
 
 ### Controladores
@@ -47,18 +49,17 @@ Cada uno (`ControladorPlataforma`) tiene partes de una clase (`Clase`); cada par
 (`leer`) y, si admite órdenes, las recibe (`ordenar`); lo que pasa solo llega como `Suceso`.
 Módulos escritos: [batería y adaptador](ctl-plataforma-bateria-acpi.md),
 [tapa y botones](ctl-plataforma-tapa-botones.md), [brillo](ctl-plataforma-brillo-acpi.md),
-[térmica](ctl-plataforma-termica-acpi.md), [WMI](ctl-plataforma-wmi.md) y
-[TPM](ctl-plataforma-tpm.md); de NPU, [Intel](ctl-plataforma-npu-intel.md) y
-[AMD](ctl-plataforma-npu-amd.md); de huella,
-[Goodix](ctl-plataforma-huella-goodix.md), [Synaptics](ctl-plataforma-huella-synaptics.md),
-[ELAN](ctl-plataforma-huella-elan.md), [Egis](ctl-plataforma-huella-egis.md),
-[FPC](ctl-plataforma-huella-fpc.md), [FocalTech](ctl-plataforma-huella-focaltech.md),
-[Realtek](ctl-plataforma-huella-realtek.md), [MicroarrayTech](ctl-plataforma-huella-mafp.md),
-[Validity](ctl-plataforma-huella-validity.md), [AuthenTec](ctl-plataforma-huella-authentec.md),
-[UPEK](ctl-plataforma-huella-upek.md), [NextBiometrics](ctl-plataforma-huella-nextbiometrics.md),
-[Veridicom](ctl-plataforma-huella-veridicom.md), [U.are.U](ctl-plataforma-huella-uareu.md) y
-[SecuGen](ctl-plataforma-huella-secugen.md). Los de huella comparten
-[lector-huella](lector-huella.md).
+[térmica](ctl-plataforma-termica-acpi.md), [WMI](ctl-plataforma-wmi.md),
+[TPM](ctl-plataforma-tpm.md), [Nuvoton](ctl-plataforma-nuvoton.md), [ITE](ctl-plataforma-ite.md),
+[Fintek](ctl-plataforma-fintek.md), [sensores I²C](ctl-plataforma-sensores-i2c.md),
+[procesador](ctl-plataforma-sensores-cpu.md), [movimiento y luz](ctl-plataforma-movimiento-luz.md),
+[vigilantes](ctl-plataforma-vigilantes.md), [IPMI](ctl-plataforma-ipmi.md) y
+[luces](ctl-plataforma-rgb.md).
+
+Por marca de equipo: [acer](ctl-plataforma-acer.md), [alienware](ctl-plataforma-alienware.md), [apple](ctl-plataforma-apple.md), [apple-gmux](ctl-plataforma-apple-gmux.md), [asus](ctl-plataforma-asus.md), [dell](ctl-plataforma-dell.md), [dell-ddv](ctl-plataforma-dell-ddv.md), [framework](ctl-plataforma-framework.md), [fujitsu](ctl-plataforma-fujitsu.md), [gigabyte](ctl-plataforma-gigabyte.md), [hp](ctl-plataforma-hp.md), [huawei](ctl-plataforma-huawei.md), [lenovo-ideapad](ctl-plataforma-lenovo-ideapad.md), [lenovo-thinkpad](ctl-plataforma-lenovo-thinkpad.md), [lenovo-wmi](ctl-plataforma-lenovo-wmi.md), [lg](ctl-plataforma-lg.md), [msi](ctl-plataforma-msi.md), [msi-ec](ctl-plataforma-msi-ec.md), [samsung](ctl-plataforma-samsung.md), [sony](ctl-plataforma-sony.md), [sony-spic](ctl-plataforma-sony-spic.md), [surface](ctl-plataforma-surface.md), [surface-botones](ctl-plataforma-surface-botones.md), [toshiba](ctl-plataforma-toshiba.md).
+
+De NPU: [Intel](ctl-plataforma-npu-intel.md) y [AMD](ctl-plataforma-npu-amd.md). De huella
+(comparten [lector-huella](lector-huella.md)): [Goodix](ctl-plataforma-huella-goodix.md), [Synaptics](ctl-plataforma-huella-synaptics.md), [ELAN](ctl-plataforma-huella-elan.md), [Egis](ctl-plataforma-huella-egis.md), [FPC](ctl-plataforma-huella-fpc.md), [FocalTech](ctl-plataforma-huella-focaltech.md), [Realtek](ctl-plataforma-huella-realtek.md), [MicroarrayTech](ctl-plataforma-huella-mafp.md), [Validity](ctl-plataforma-huella-validity.md), [AuthenTec](ctl-plataforma-huella-authentec.md), [UPEK](ctl-plataforma-huella-upek.md), [NextBiometrics](ctl-plataforma-huella-nextbiometrics.md), [Veridicom](ctl-plataforma-huella-veridicom.md), [U.are.U](ctl-plataforma-huella-uareu.md), [SecuGen](ctl-plataforma-huella-secugen.md).
 
 ### Aceleradores
 El cliente crea un contexto (`CrearContexto` o `CrearContextoColumnas`), reserva memoria en él
@@ -92,7 +93,7 @@ crítica (núcleo).
 ### Quien la usa
 `buses::Cliente::conectar_familia("plataforma")` y `plataforma::Cliente`: `listar`, `leer`,
 `ordenar`, `suscribir` (avisos) y `curva`. Una parte es un número de 32 bits que vale
-mientras su aparato siga. Las órdenes de TPM e IPMI van en un hilo aparte. En texto:
+mientras su aparato siga. La clase `Interruptor` es lo que se pone o se quita (`interruptor E.P si|no`). Las órdenes de TPM e IPMI van en un hilo aparte. En texto:
 `plataforma ayuda`.
 
 ### Cómo se agrega un aparato de plataforma
@@ -105,13 +106,15 @@ mientras su aparato siga. Las órdenes de TPM e IPMI van en un hilo aparte. En t
 3. Sus partes usan las clases que hay: entonces no cambian ni el trait ni el servicio. Una
    clase nueva toca el trait, `protocolo.rs` y, si tiene política, `plataforma.rs`.
 4. Si toma algo del firmware (un ventilador en manual), `rescate` dice cómo devolverlo.
-5. Uno de una marca por WMI usa [wmi](wmi.md) y declara los GUID de sus bloques.
+5. `Regla::otro("equipo", "<Fabricante>*")` elige por el SMBIOS. Lo que un controlador
+   publique (`hijos`) sale en el administrador y quien lo toma habla por `controlador::remoto::hid`.
+6. Uno de una marca por WMI usa [wmi](wmi.md) y declara los GUID de sus bloques.
 
 ## Se toca libremente
 Textos, órdenes de texto, plazos y niveles de aviso.
 
 ## No tocar sin revisar
-- La concesión: solo la ventana fija del TPM y lo que nombra `TPM2`.
+- La concesión: memoria solo para lo del TPM (la ventana fija y lo que nombra `TPM2`). El controlador embebido y el SMBIOS, solo a los identificadores de `CON_EMBEBIDO` y a los equipos de `EQUIPOS_CON_EMBEBIDO`, sin memoria; con él un módulo escribe cualquier registro del controlador. Puertos, solo los tres rangos de `FRMWC004` a ese aparato.
 - La decisión de los ventiladores: una zona ilegible que ya había pedido enfriar pide el
   máximo; una curva sin sensor no manda nada.
 - El rescate: huecos fijos, sin reservar memoria.
@@ -124,9 +127,6 @@ Textos, órdenes de texto, plazos y niveles de aviso.
 Ninguna: nada se compiló ni se probó.
 
 ## Lo que falta
-- Módulos: luces y RGB, sensores sueltos, sensores de movimiento, luz y proximidad, perfiles,
-  límites de carga, teclas especiales, vigilantes, IPMI y los de cada marca. El trait y el
-  protocolo ya tienen sus clases y órdenes; hoy no hay quien las conteste.
 - Las órdenes de huella no distinguen de quién es cada una: cualquier cliente de la familia
   puede listar, exportar y borrar las de todos. Falta que el servicio lo limite a quien tenga
   derecho.

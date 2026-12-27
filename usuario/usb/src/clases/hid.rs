@@ -1,8 +1,9 @@
-//! Clase HID: teclados y ratones (también los combinados, como los
-//! receptores inalámbricos que muestran teclado, ratón y teclas multimedia
-//! en una misma interfaz o en varias).
+//! Clase HID: los teclados y ratones de arranque (subclase 1, protocolo 1 o 2),
+//! también los combinados. Las demás interfaces HID (paneles, táctiles, mandos,
+//! tabletas, controles de consumo sueltos, las de fabricante) no se toman: se
+//! publican en el administrador para los módulos de la familia `entrada`.
 //!
-//! Por cada interfaz HID con un endpoint de interrupción de entrada:
+//! Por cada interfaz de arranque con un endpoint de interrupción de entrada:
 //! 1. Lee su descriptor de reporte y lo interpreta (`hid_reporte`); sirve
 //!    cualquier forma de reporte, con o sin identificadores.
 //! 2. Si no se puede leer o no trae ni teclas ni ratón y la interfaz es de
@@ -33,6 +34,10 @@ use crate::error::{Causa, ErrorUsb, R};
 const CLASE_HID: u8 = 3;
 /// Subclase de arranque.
 const SUBCLASE_ARRANQUE: u8 = 1;
+const PROTOCOLO_TECLADO: u8 = 1;
+const PROTOCOLO_RATON: u8 = 2;
+/// `wValue` de `SET_REPORT` para un informe de salida (HID 1.11, 7.2.2).
+const INFORME_SALIDA: u16 = 0x0200;
 /// Espera antes de empezar a repetir una tecla.
 const ESPERA_REPETICION: Duracion = Duracion::desde_ms(500);
 /// Intervalo entre repeticiones.
@@ -50,7 +55,12 @@ impl Clase for ClaseHid {
     fn reconocer(&self, _aparato: &InfoDispositivo, configuracion: &ConfiguracionUsb) -> Vec<Reclamo> {
         configuracion
             .principales()
-            .filter(|i| i.clase == CLASE_HID && i.interrupcion_entrada().is_some())
+            .filter(|i| {
+                i.clase == CLASE_HID
+                    && i.subclase == SUBCLASE_ARRANQUE
+                    && matches!(i.protocolo, PROTOCOLO_TECLADO | PROTOCOLO_RATON)
+                    && i.interrupcion_entrada().is_some()
+            })
             .map(|i| Reclamo::de_una(i.numero))
             .collect()
     }
@@ -87,6 +97,7 @@ impl Clase for ClaseHid {
             repeticion: None,
             usa: String::new(),
             errores: 0,
+            arranque: false,
         }))
     }
 }
@@ -111,6 +122,8 @@ pub struct Hid {
     repeticion: Option<Repeticion>,
     usa: String,
     errores: u32,
+    /// Quedó en el protocolo de arranque.
+    arranque: bool,
 }
 
 impl Hid {
@@ -238,6 +251,7 @@ impl Manejador for Hid {
                 }
             };
             descriptor = hid_reporte::parsear(bytes);
+            self.arranque = true;
             ctx.anotar(format!("hid interfaz {}: protocolo de arranque ({})", self.interfaz, if self.protocolo == 1 { "teclado" } else { "ratón" }));
         }
         let descriptor = descriptor.ok_or_else(|| ErrorUsb::descriptor("descriptor de arranque ilegible"))?;
@@ -271,12 +285,7 @@ impl Manejador for Hid {
         if !c.bien() {
             self.errores += 1;
             if self.errores <= MAX_ERRORES_ANOTADOS {
-                ctx.anotar(format!(
-                    "hid interfaz {}: transferencia con código {} ({})",
-                    self.interfaz,
-                    c.codigo,
-                    crate::xhci::regs::nombre_codigo(c.codigo)
-                ));
+                ctx.anotar(format!("hid interfaz {}: la transferencia terminó con {}", self.interfaz, c.texto()));
             }
             return;
         }
@@ -307,6 +316,25 @@ impl Manejador for Hid {
             .filter(|(p, c)| *p == usb::pagina::TECLADO && (0xe0..=0xe7).contains(c))
             .fold(0u8, |m, (_, c)| m | (1 << (c - 0xe0)));
         Hid::tecla(ctx, pagina, codigo, estado_tecla::REPETIDA, modificadores);
+    }
+
+    /// Enciende las luces del teclado que estén en `luces` (bit 0 Bloq Num,
+    /// 1 Bloq Mayús, 2 Bloq Despl, 3 Composición, 4 Kana: los usos 1 a 5 de la
+    /// página de LED) y apaga las demás.
+    fn luces(&mut self, ctx: &mut dyn ContextoClase, luces: u8) -> Option<R<()>> {
+        let d = self.descriptor.as_ref()?;
+        if !d.tiene_teclado() {
+            return None;
+        }
+        // En el protocolo de arranque el informe es siempre un byte sin número.
+        let (id, informe) = if self.arranque { (0, alloc::vec![luces & 0x1f]) } else { d.informe_de_luces(luces)? };
+        let pedido = SolicitudControl::nueva(
+            tipo_solicitud::SALIDA | tipo_solicitud::CLASE | tipo_solicitud::INTERFAZ,
+            solicitud::HID_FIJAR_REPORTE,
+            INFORME_SALIDA | u16::from(id),
+            u16::from(self.interfaz),
+        );
+        Some(ctx.control(pedido, &informe, 0).map(drop))
     }
 
     fn desconectado(&mut self, ctx: &mut dyn ContextoClase) {

@@ -2,21 +2,20 @@
 id: video-edid
 tipo: declaracion
 capa: pieza
-codigo: usuario/video/src/edid.rs, usuario/video/src/edid/, usuario/video/src/tiempos.rs, usuario/video/src/tiempos/, usuario/video/src/infoframe.rs
-depende_de: []
+codigo: usuario/controladores-comun/pantalla/src/edid.rs, usuario/controladores-comun/pantalla/src/edid/, usuario/controladores-comun/pantalla/src/tiempos.rs, usuario/controladores-comun/pantalla/src/tiempos/, usuario/controladores-comun/pantalla/src/infoframe.rs
+depende_de: [controlador]
 decisiones: [D-011, D-017, D-029, D-035]
 errores: []
 zonas_protegidas:
-  - ruta: usuario/video/src/tiempos/tablas.rs
+  - ruta: usuario/controladores-comun/pantalla/src/tiempos/tablas.rs
     huella: ""
     motivo: "Tablas normalizadas DMT y VIC: un número cambiado deja un monitor sin imagen sin que nada falle a la vista."
 ---
 
 # video-edid
 
-Datos del monitor para el manejador de video: EDID, tiempos y paquetes de
-información. Es cálculo puro: no toca ningún aparato. Usa solo los tipos de
-`usuario/video/src/interfaz.rs`. Investigación: [I-050](../investigacion/externa/I-050.md).
+Datos del monitor, parte de la biblioteca [pantalla](pantalla.md): EDID, tiempos y paquetes de
+información. Es cálculo puro: no toca ningún aparato. Investigación: [I-050](../investigacion/externa/I-050.md).
 
 ## Qué hace y qué promete
 
@@ -35,7 +34,8 @@ información. Es cálculo puro: no toca ningún aparato. Usa solo los tipos de
   `gtf_con_curva`. Con datos imposibles las fórmulas devuelven un modo en cero.
   En un modo entrelazado los campos verticales son del cuadro completo.
 - `infoframe`: `avi(modo, edid)`, `vendor_hdmi(modo)`, `audio(canales, ca)`,
-  `spd(fabricante, producto)`, `vic_hdmi(modo)`. Cada paquete son 32 bytes:
+  `spd(fabricante, producto)`, `vic_hdmi(modo)`; `avi_con` (codificación y
+  colorimetría elegidas), `hdr`, y `hdr_dp` y `audio_dp` para DisplayPort. Cada paquete son 32 bytes:
   tipo, versión, largo, suma y datos desde el byte 4.
 
 ## Se toca libremente

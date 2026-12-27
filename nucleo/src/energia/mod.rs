@@ -33,6 +33,7 @@ use comun::llamadas::{Error, InfoEnergia, MedicionEnergia};
 
 pub use apagado::{apagar, reiniciar};
 pub use eventos::{
+    anfitrion_pide,
     EVENTO_SUSPENDIENDO, PAQUETE_NOTIFICACION_ACPI, PLAZO_CONFORMIDAD_NS, armar_despertador, desarmar_despertador,
     leer_eventos, paquete_de_notificacion, rearmar_gpe, reclamar_gpe,
     registrar_puerto_notificaciones, revisar_notificaciones, soltar_gpe, suscribir,
@@ -104,7 +105,12 @@ pub fn info() -> InfoEnergia {
 /// Lo que gasta el paquete de la CPU `cpu`, su temperatura y sus frenadas. Lo
 /// que este procesador no sabe medir queda en 0 (`dominios` lo dice). Desde un hilo.
 pub fn medir(cpu: usize) -> Result<MedicionEnergia, Error> {
-    let mut m = MedicionEnergia { temperatura_mc: i32::MIN, frenadas: termico::frenadas(cpu), ..Default::default() };
+    let mut m = MedicionEnergia {
+        temperatura_mc: i32::MIN,
+        nucleo_mc: temperatura::del_nucleo_mc(cpu).unwrap_or(i32::MIN),
+        frenadas: termico::frenadas(cpu),
+        ..Default::default()
+    };
     if let Ok(mc) = temperatura::temperatura_mc() {
         m.temperatura_mc = mc;
     }

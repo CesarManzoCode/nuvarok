@@ -266,6 +266,8 @@ nominal y el tiempo mínimo entre órdenes.
 - `suspender()` después de `_PTS` y `reanudar()` después de `_WAK`: no se
   empieza ningún evento en medio. En el reposo activo sigue funcionando.
 - Sus puertos son del núcleo (`usa_puerto`) y su aparato no se entrega.
+- Desde fuera se lee y se escribe solo con `operar` (la llamada `AcpiEc`): toma el intérprete
+  como cualquier transacción y contesta `Ocupado` suspendido.
 
 ### Lo que falta
 - `OperationRegion` FFixedHW: sin definición pública para x86; `SinManejador`.

@@ -3,7 +3,7 @@ id: anfitrion
 tipo: declaracion
 capa: pieza
 codigo: usuario/anfitrion
-depende_de: [comun, biblioteca, administrador, controlador, catalogo, disco, usb, red, sonido, video, buses, aparatos, programas, llamadas]
+depende_de: [comun, biblioteca, administrador, controlador, catalogo, disco, usb, red, sonido, video, buses, camara, entrada, aparatos, programas, llamadas, wifi, impresion]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045, D-059, D-061]
 errores: [E-045, E-046, E-047, E-048]
 zonas_protegidas:
@@ -43,18 +43,19 @@ controlador y los otros recibían `Ocupado` ([E-045](../errores/E-045.md)).
 ### Biblioteca (`lib.rs`)
 - `MANEJADORES`: la tabla de manejadores que el anfitrión sabe correr. Cada
   entrada trae el nombre de su canal de servicio (`disco`, `usb`, `red`,
-  `sonido`, `video`, `buses`), su archivo propio en el paquete de arranque, cómo llama su
+  `sonido`, `video`, `buses`, `camara`, `wifi`, `entrada`, `impresion`), su archivo propio en el paquete de arranque, cómo llama su
   programa propio a la conexión con el administrador, `usa` (qué aparatos de
   la lista del administrador maneja; cada manejador la define junto a sus
-  constantes: `disco::usa`, `usb::usa`, `sonido::usa`, `video::usa`), `familias` (de qué familias de
-  módulos es: maneja además los aparatos que el catálogo les asigna; `red`, y `buses` y
-  `usbc` del servicio [buses](buses.md)), `cuando` (si se lanza siempre o solo con un
-  aparato suyo; `buses`, solo con uno),
-  los `recursos` de más que pide (el video: `pantalla` y `memoria-fisica`; `buses`: `puertos` y
+  constantes: `usb::usa`, `sonido::usa`, `video::usa`), `familias` (de qué familias de
+  módulos es: maneja además los aparatos que el catálogo les asigna; `red`, `disco`, `usb`, `sonido`, `video`, `wifi`, `camara`
+  y `buses`, `usbc` y `thunderbolt` del servicio [buses](buses.md), `impresion` la suya), `cuando` (si se lanza siempre,
+  solo con un aparato suyo, como `buses` y [camara](camara.md), o además cuando un cliente le habla, como `impresion`),
+  los `recursos` de más que pide (el video: `pantalla`, `memoria-fisica` y `puertos-video`; `disco`: `puertos-disco`; `buses`: `puertos` y
   `memoria-chipset`; en un mismo proceso se reparten por su nombre, que no se repite), qué
   `archivos` usa (el video: su microcódigo `gpu-*.bin`), `cliente_de` (el
   nombre del canal de servicio de otro manejador del que este es cliente:
-  `usb` lo es de `red`, para registrar las interfaces RNDIS) y `servir`, que
+  `usb` lo es de `red`, para registrar las interfaces RNDIS, y `wifi` también, para ofrecer
+  las suyas, e `impresion`, para sus equipos de red; `entrada` lo es de `usb`, para sus teclas y ratones) y `servir`, que
   además de su canal, su conexión con el administrador y los aparatos del
   proceso recibe sus `Enlaces`.
   Un manejador nuevo se agrega aquí y queda cubierto por el reparto.
@@ -84,6 +85,8 @@ Lo lanza `inicio` con `biblioteca::lanzar`. Su mensaje inicial trae un
 - `administrador`: una conexión con el administrador. Opcional: sin ella los
   manejadores que necesitan al administrador (todos menos `red`) no arrancan y
   lo dicen completo.
+- `cliente-<nombre>` (`PREFIJO_ENLACE`): para un manejador con `cliente_de` cuyo servidor
+  corre en otro proceso, su conexión con él.
 - `catalogo`: una conexión con el catálogo, si alguno tiene `familias`; la comparten.
 - una por manejador, con el nombre de su canal de servicio: el extremo donde
   atiende a sus clientes. Solo corren los manejadores cuyo canal llega. Un
@@ -105,8 +108,8 @@ de aparatos que maneja el proceso entero. Si un manejador con `cliente_de`
 (`usb`) corre junto con el servidor que nombra (`red`), crea un par de canales
 y da un extremo al cliente (como su conexión con ese servicio) y el otro al
 servidor, que lo atiende como una conexión más; si el servidor no está en el
-proceso, el cliente no recibe conexión y sigue sin ella (`inicio` se la pasa
-solo cuando el cliente corre como programa propio). El hilo principal espera a todos: el
+proceso, usa la que `inicio` le haya pasado como `cliente-<nombre>`, y sin ella corre
+igual. El hilo principal espera a todos: el
 proceso vive mientras viva algún manejador y termina con el primer código
 distinto de 0 (o 0). Cada manejador escribe sus propios fallos; el anfitrión
 escribe cuál terminó y con qué código.
@@ -115,16 +118,25 @@ escribe cuál terminó y con qué código.
 - Todos: cada uno se registra como oyente de energía en su `servir` (el mismo
   código que como programa propio, que también recibe el recurso de energía
   de `inicio`); el anfitrión no sabe de qué trata cada reanudación.
-- `disco`, `sonido`: nada más. Es el mismo `servir`.
+- `disco`: recibe la conexión con el catálogo, de donde salen sus módulos.
+- `entrada`: recibe la conexión con el catálogo y, por programa propio, la de
+  `usb`. No se enlaza dentro de un anfitrión con `usb` ([entrada](entrada.md)).
+- `sonido`: es el mismo `servir`, con `VecinoPropio`, que dice si un aparato del
+  mismo grupo lo maneja este proceso (las funciones de audio de una gráfica).
 - `usb`: recibe, si `red` corre en el mismo anfitrión, su conexión con `red`
-  (`usb::servir(canal, administrador, Some(red))`); con ella registra las
-  interfaces RNDIS del celular. Sin `red` en el proceso, `servir(.., None)`.
+  (`usb::servir(canal, administrador, Some(red), catalogo)`); con ella registra las
+  interfaces RNDIS del celular. Sin `red` en el proceso, usa la conexión que mande `inicio`. Con el catálogo
+  carga los anfitriones USB que no son xHCI.
 - `red`: recibe `VecinoPropio` (`red::servir_en_anfitrion`), que dice si una
   función del grupo de la Ethernet la maneja este proceso (`servir_red`), y
   los extremos de las conexiones de `usb` (`Enlaces::clientes`), que atiende
   como cualquier otro cliente.
   Su regla de `grupo_seguro` no cuenta esas funciones; las demás de
   almacenamiento, pantalla o USB siguen impidiéndole tomar la Ethernet.
+- `wifi`: el mismo `servir` ([wifi](wifi.md)), con su conexión con `red` por el mismo
+  camino que `usb`.
+- `impresion`: el mismo `servir` ([impresion](impresion.md)). No toma aparatos PCI, así que no
+  comparte grupo y en la práctica corre siempre como programa propio.
 - Las secciones de prueba de cada manejador en `inicio` siguen hablándole por
   su canal de servicio.
 

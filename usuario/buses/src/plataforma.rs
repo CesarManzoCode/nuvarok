@@ -13,8 +13,10 @@
 //! Se le habla por las órdenes de texto de `buses` (`plataforma ayuda`) o por su
 //! protocolo (`protocolo`). Declaración: `docs/declaraciones/plataforma.md`.
 
+pub(crate) mod chipset;
 mod concesion;
 mod hallazgo;
+mod hijos;
 pub mod protocolo;
 mod rescate;
 pub mod ventiladores;
@@ -27,10 +29,13 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
+use administrador::publicado::codigo_bus;
 use administrador::{Cliente as Administrador, EntradaAparato, Obtenido};
 use biblioteca as nv;
 use controlador::avisos::{Avisos, POR_APARATO};
-use controlador::buses::concesion::AcpiConcedido;
+use controlador::buses::acpi::AparatoAcpi;
+use controlador::buses::concesion::{AcpiConcedido, EquipoConcedido, UsbConEquipo};
+use controlador::buses::usb::AparatoUsb;
 use controlador::cargador::{Cargado, Modulos, Pedido, arrancar_aparte_con};
 use controlador::catalogo::Cliente as Catalogo;
 use controlador::familias::Comun;
@@ -38,7 +43,7 @@ use controlador::familias::plataforma::*;
 use controlador::gestor::{ANCHO, Ajustes, Cambio, Clave, Entrega, Entregar, Gestor, Politica, VecinoPropio};
 use controlador::modulo::{AparatoModulo, Familia};
 use controlador::remoto::acpi::{FuenteGpio, Local, normal};
-use controlador::remoto::{Escritor, Lector};
+use controlador::remoto::{self, Escritor, Lector};
 use controlador::{Causa, Con, Fallo, Identidad};
 use nv::acpi::AparatoAcpi as AparatoNucleo;
 use nv::canal::Buzon;
@@ -57,6 +62,8 @@ use ventiladores::{Control, Pedido as PedidoVentilador, Temperatura};
 const CLAVE_COLA: u64 = ANCHO;
 const CLAVE_LISTOS: u64 = ANCHO + 1;
 const CLAVE_BUZONES: u64 = ANCHO + 2;
+/// Las de los aparatos que publican los controladores; hasta `CLAVE_CLIENTES`.
+const CLAVE_HIJOS: u64 = ANCHO + 1024;
 const CLAVE_CLIENTES: u64 = 2 * ANCHO;
 /// Las de los avisos de los que no vienen del gestor.
 const CLAVE_PROPIOS: u64 = 3 * ANCHO;
@@ -72,6 +79,8 @@ const BAJA: u8 = 20;
 const CRITICA: u8 = 5;
 /// El bus con que un módulo pide el aparato del ACPI con concesión.
 const BUS_CONCEDIDO: &str = "acpi-concedido";
+/// El del equipo mismo (`EquipoConcedido`).
+const BUS_EQUIPO: &str = "equipo";
 /// Las tablas del ACPI que completan a un aparato.
 const TABLAS: [&[u8; 4]; 1] = [b"TPM2"];
 const PLAZO_ENERGIA_MS: u64 = 20_000;
@@ -86,6 +95,7 @@ pub(crate) fn crear(e: &mut Entorno<'_>) -> Result<Box<dyn Hospedada>, Fallo> {
         e.recursos.iter().find(|(n, _)| n == nombre).and_then(|(_, r)| r.duplicar_igual().ok()).map(Recurso::desde_manija)
     };
     let (acpi, memoria) = (copia(crate::thunderbolt::RECURSO_ACPI), copia(crate::RECURSO_MEMORIA));
+    let puertos = copia(crate::RECURSO_PUERTOS);
     let piezas = Piezas {
         administrador: e.conectar()?,
         catalogo: Arc::clone(&e.catalogo),
@@ -93,6 +103,9 @@ pub(crate) fn crear(e: &mut Entorno<'_>) -> Result<Box<dyn Hospedada>, Fallo> {
         vecino_propio: e.vecino_propio(),
         acpi,
         memoria,
+        puertos,
+        // Otra conexión: la primera es del gestor.
+        publicador: e.conectar().ok(),
     };
     Ok(Box::new(iniciar(piezas)?))
 }
@@ -105,8 +118,12 @@ pub struct Piezas {
     pub vecino_propio: Option<VecinoPropio>,
     /// Con la parte `Acpi`: sin él no hay brillo, zonas térmicas, WMI ni TPM.
     pub acpi: Option<Recurso>,
-    /// `MemoriaFisica`: la que se le concede al TPM.
+    /// `MemoriaFisica`: la que se le concede al TPM y a lo de la placa.
     pub memoria: Option<Recurso>,
+    /// `PuertosEs`: los que se conceden a quien los tiene fuera de su `_CRS`.
+    pub puertos: Option<Recurso>,
+    /// Con qué se publican los aparatos que ofrece un controlador.
+    pub publicador: Option<Administrador>,
 }
 
 /// Arranca la familia en su hilo.
@@ -137,7 +154,8 @@ enum DeServicio {
     Despertar(Arc<Espera<AlDespertar>>),
     Describir(Arc<Espera<String>>),
     Orden(String, Responder),
-    Conectar(Canal),
+    /// Una conexión; con `true`, puede manejar las huellas.
+    Conectar(Canal, bool),
 }
 
 /// `None` cuando el hilo terminó: ya nadie contesta.
@@ -157,7 +175,7 @@ impl DeServicio {
             DeServicio::Despertar(e) => e.dar(AlDespertar::default()),
             DeServicio::Describir(e) => e.dar(String::from(APAGADO)),
             DeServicio::Orden(_, r) => r.dar(APAGADO),
-            DeServicio::Conectar(_) => {}
+            DeServicio::Conectar(..) => {}
         }
     }
 }
@@ -249,7 +267,11 @@ impl Hospedada for Servicio {
     }
 
     fn conectar(&mut self, canal: Canal) {
-        self.pedir(DeServicio::Conectar(canal));
+        self.pedir(DeServicio::Conectar(canal, false));
+    }
+
+    fn conectar_con_huella(&mut self, canal: Canal) {
+        self.pedir(DeServicio::Conectar(canal, true));
     }
 }
 
@@ -295,6 +317,8 @@ struct Estado {
     catalogo: Arc<Catalogo>,
     gpio: Arc<dyn FuenteGpio>,
     acpi: Option<Recurso>,
+    concedente: Arc<Concedente>,
+    hijos: hijos::Hijos,
     /// El nombre en el administrador de cada aparato del gestor.
     nombres: Vec<(u32, String)>,
     equipos: Vec<Equipo>,
@@ -305,12 +329,14 @@ struct Estado {
     manijas_gestor: Manijas,
     manijas_propias: Vec<(u32, AparatoNucleo)>,
     control: Control,
-    clientes: Vec<(u64, Canal)>,
+    /// Las conexiones: clave, canal y si puede manejar huellas.
+    clientes: Vec<(u64, Canal, bool)>,
     siguiente_cliente: u64,
     /// Los contextos de acelerador abiertos: la conexión que lo creó, la parte
     /// y el contexto. Solo ella lo usa, y se destruye cuando se va.
     contextos: Vec<(u64, u32, u32)>,
-    suscriptores: Vec<Buzon>,
+    /// Quien recibe los avisos; con `true`, también los de las huellas.
+    suscriptores: Vec<(bool, Buzon)>,
     /// El último brillo visto de cada parte.
     brillos: Vec<(u32, u32)>,
     /// El aviso ya dado de cada batería y el punto puesto en ella.
@@ -322,34 +348,128 @@ struct Estado {
     notas: VecDeque<String>,
 }
 
-/// Envuelve el aparato del ACPI con lo que sus tablas piden, si su módulo lo pide
-/// así.
-fn entregar(catalogo: Arc<Catalogo>, gpio: Arc<dyn FuenteGpio>, acpi: Option<Recurso>, memoria: Option<Recurso>, manijas: Manijas) -> Entregar {
-    Arc::new(move |id: u32, _: &EntradaAparato, obtenido: Obtenido| -> Result<Entrega, Fallo> {
-        let Obtenido::Acpi(aparato, testigo) = obtenido else { return Ok(Entrega::Igual(obtenido)) };
+/// Quien arma lo que se concede.
+struct Concedente {
+    catalogo: Arc<Catalogo>,
+    gpio: Arc<dyn FuenteGpio>,
+    acpi: Option<Recurso>,
+    memoria: Option<Recurso>,
+    puertos: Option<Recurso>,
+}
+
+impl Concedente {
+    /// El equipo como aparato, si su fabricante es de los que reciben algo.
+    fn equipo(&self, notas: &mut Vec<String>) -> Option<hallazgo::Hallado> {
+        let tabla = match self.acpi.as_ref()?.smbios() {
+            Ok(t) => t,
+            Err(Error::NoEncontrado) => return None,
+            Err(e) => {
+                notas.push(format!("no se pudo leer el SMBIOS: {} ({:?})", e.nombre(), e));
+                return None;
+            }
+        };
+        let fabricante = controlador::smbios::leer(&tabla).fabricante;
+        if !concesion::EQUIPOS_CON_EMBEBIDO.iter().any(|f| fabricante.starts_with(f)) {
+            return None;
+        }
+        let ids = [fabricante.as_str()];
+        let conexion = EquipoConcedido { concesion: self.concesion(&ids, &[]) };
+        Some(hallazgo::Hallado {
+            nombre: String::from("equipo"),
+            identidad: Identidad::otro(BUS_EQUIPO, &ids),
+            aparato: AparatoModulo::Otro { bus: String::from(BUS_EQUIPO), conexion: Box::new(conexion) },
+            manija: None,
+        })
+    }
+
+    /// Los USB de MSI van con el modelo del equipo: sus luces cambian según la
+    /// placa.
+    fn usb(&self, usb: Box<remoto::usb::Cliente>) -> AparatoModulo {
+        if !matches!(usb.fabricante(), 0x1462 | 0x0db0) {
+            return AparatoModulo::Usb(usb);
+        }
+        let equipo = self.acpi.as_ref().and_then(|a| a.smbios().ok()).map(|t| controlador::smbios::leer(&t)).unwrap_or_default();
+        let conexion = UsbConEquipo { usb, equipo };
+        AparatoModulo::Otro { bus: String::from("usb-con-equipo"), conexion: Box::new(conexion) }
+    }
+
+    /// Un aparato WMI cuyo módulo pide la concesión, envuelto con ella.
+    fn wmi(&self, mut h: hallazgo::Hallado) -> hallazgo::Hallado {
+        let guias: Vec<String> =
+            h.identidad.textos.iter().filter_map(|t| t.strip_prefix("wmi/")).map(String::from).collect();
+        let ids: Vec<&str> = guias.iter().map(String::as_str).collect();
+        if ids.is_empty() || !self.pide(&ids) {
+            return h;
+        }
+        h.aparato = match h.aparato {
+            AparatoModulo::Acpi(a) => self.conceder(a, &ids),
+            otro => otro,
+        };
+        h.identidad = Identidad::otro(BUS_CONCEDIDO, &ids);
+        h
+    }
+
+    /// Si el módulo elegido para alguno de estos nombres pide la concesión.
+    fn pide(&self, ids: &[&str]) -> bool {
+        let identidad = Identidad::otro(BUS_CONCEDIDO, ids);
+        self.catalogo.candidatos(&identidad).is_ok_and(|c| c.first().is_some_and(|c| c.familia == Plataforma::NOMBRE))
+    }
+
+    fn concesion(&self, ids: &[&str], tablas: &[(String, Vec<u8>)]) -> Box<concesion::DeAparato> {
+        let copia = |r: &Option<Recurso>| r.as_ref().and_then(|r| r.duplicar_igual().ok()).map(Recurso::desde_manija);
+        let fuentes = concesion::Fuentes { memoria: copia(&self.memoria), puertos: copia(&self.puertos), acpi: copia(&self.acpi) };
+        Box::new(concesion::para(ids, tablas, fuentes))
+    }
+
+    fn conceder(&self, aparato: Box<dyn AparatoAcpi>, ids: &[&str]) -> AparatoModulo {
+        let mut tablas = Vec::new();
+        for firma in TABLAS {
+            if let Some(Ok(t)) = self.acpi.as_ref().map(|a| a.acpi_tabla(firma, 0)) {
+                tablas.push((String::from_utf8_lossy(firma).into_owned(), t));
+            }
+        }
+        let concesion = self.concesion(ids, &tablas);
+        let conexion = AcpiConcedido { aparato, tablas, concesion };
+        AparatoModulo::Otro { bus: String::from(BUS_CONCEDIDO), conexion: Box::new(conexion) }
+    }
+}
+
+/// Envuelve el aparato del ACPI con lo que su módulo pide, si lo pide así.
+fn entregar(concedente: Arc<Concedente>, manijas: Manijas) -> Entregar {
+    Arc::new(move |id: u32, entrada: &EntradaAparato, obtenido: Obtenido| -> Result<Entrega, Fallo> {
+        let (aparato, testigo) = match obtenido {
+            Obtenido::Acpi(a, t) => (a, t),
+            Obtenido::Remoto(canal) if entrada.bus == codigo_bus::USB => {
+                let usb = Box::new(remoto::usb::Cliente::nuevo(canal)?);
+                return Ok(Entrega::Modulo(concedente.usb(usb)));
+            }
+            otro => return Ok(Entrega::Igual(otro)),
+        };
         if let Ok(copia) = aparato.duplicar() {
             let mut m = manijas.tomar();
             m.retain(|(n, _)| *n != id);
             m.push((id, copia));
         }
-        let identidad = {
-            let ids: Vec<&str> = core::iter::once(aparato.hid()).chain(aparato.info().compatibles()).filter(|i| !i.is_empty()).collect();
-            Identidad::otro(BUS_CONCEDIDO, &ids)
-        };
-        let concedido = catalogo.candidatos(&identidad).is_ok_and(|c| c.first().is_some_and(|c| c.familia == Plataforma::NOMBRE));
-        if !concedido {
+        let nombres: Vec<String> = core::iter::once(aparato.hid())
+            .chain(aparato.info().compatibles())
+            .filter(|i| !i.is_empty())
+            .map(String::from)
+            .collect();
+        let ids: Vec<&str> = nombres.iter().map(String::as_str).collect();
+        if !concedente.pide(&ids) {
             return Ok(Entrega::Igual(Obtenido::Acpi(aparato, testigo)));
         }
-        let mut tablas = Vec::new();
-        for firma in TABLAS {
-            if let Some(Ok(t)) = acpi.as_ref().map(|a| a.acpi_tabla(firma, 0)) {
-                tablas.push((String::from_utf8_lossy(firma).into_owned(), t));
-            }
-        }
-        let memoria = memoria.as_ref().and_then(|m| m.duplicar_igual().ok()).map(Recurso::desde_manija);
-        let concesion = Box::new(concesion::para(&tablas, memoria));
-        let conexion = AcpiConcedido { aparato: Box::new(Local::nuevo(aparato, Some(testigo), Arc::clone(&gpio))), tablas, concesion };
-        Ok(Entrega::Modulo(AparatoModulo::Otro { bus: String::from(BUS_CONCEDIDO), conexion: Box::new(conexion) }))
+        let local = Box::new(Local::nuevo(aparato, Some(testigo), Arc::clone(&concedente.gpio)));
+        Ok(Entrega::Modulo(concedente.conceder(local, &ids)))
+    })
+}
+
+/// Si la lista del administrador ya trae un BMC, por el ACPI o por PCI.
+fn hay_bmc(administrador: &Administrador) -> bool {
+    let Ok((lista, _)) = administrador.listar() else { return false };
+    lista.iter().any(|e| {
+        (e.es_pci() && (e.clase, e.subclase) == (0x0c, 0x07))
+            || administrador.identidad(e).is_ok_and(|i| i.textos.iter().any(|t| t == "IPI0001"))
     })
 }
 
@@ -357,6 +477,13 @@ impl Estado {
     fn nuevo(piezas: Piezas, puerto: Puerto, cola: Arc<Cola>) -> Result<Estado, Fallo> {
         let manijas_gestor: Manijas = Arc::new(Mutex::new(Vec::new()));
         let para_entregar = piezas.acpi.as_ref().and_then(|a| a.duplicar_igual().ok()).map(Recurso::desde_manija);
+        let concedente = Arc::new(Concedente {
+            catalogo: Arc::clone(&piezas.catalogo),
+            gpio: Arc::clone(&piezas.gpio),
+            acpi: para_entregar,
+            memoria: piezas.memoria,
+            puertos: piezas.puertos,
+        });
         let ajustes = Ajustes {
             servicio: "plataforma",
             que: "la plataforma",
@@ -364,13 +491,7 @@ impl Estado {
             politica: Politica::CRECIENTE,
             gpio: Arc::clone(&piezas.gpio),
             vecino_propio: piezas.vecino_propio,
-            entregar: Some(entregar(
-                Arc::clone(&piezas.catalogo),
-                Arc::clone(&piezas.gpio),
-                para_entregar,
-                piezas.memoria,
-                Arc::clone(&manijas_gestor),
-            )),
+            entregar: Some(entregar(Arc::clone(&concedente), Arc::clone(&manijas_gestor))),
         };
         let gestor = Gestor::nuevo(ajustes, &puerto, Some(piezas.administrador), Some(Arc::clone(&piezas.catalogo)), &MODULOS)
             .con("al crear el gestor de aparatos")?;
@@ -381,6 +502,8 @@ impl Estado {
             catalogo: piezas.catalogo,
             gpio: piezas.gpio,
             acpi: piezas.acpi,
+            concedente,
+            hijos: hijos::Hijos::nuevos(piezas.publicador, CLAVE_HIJOS),
             nombres: Vec::new(),
             equipos: Vec::new(),
             siguiente_equipo: 1,
@@ -416,7 +539,9 @@ impl Estado {
 
     fn difundir(&mut self, aviso: &Aviso) {
         let datos = protocolo::armar_aviso(aviso);
-        self.suscriptores.retain_mut(|b| b.enviar(&datos) != Err(Error::ParCerrado));
+        // Lo que pasa en un lector de huella solo lo oye quien las maneja.
+        let de_huella = matches!(aviso, Aviso::Parte(_, Novedad::Huella(_)));
+        self.suscriptores.retain_mut(|(huellas, b)| (de_huella && !*huellas) || b.enviar(&datos) != Err(Error::ParCerrado));
     }
 
     // --- Bucle ----------------------------------------------------------------------------------
@@ -426,7 +551,7 @@ impl Estado {
         self.cambios(cambios);
         self.buscar_propios();
         loop {
-            nv::canal::vaciar_buzones(&self.puerto, CLAVE_BUZONES, self.suscriptores.iter_mut());
+            nv::canal::vaciar_buzones(&self.puerto, CLAVE_BUZONES, self.suscriptores.iter_mut().map(|s| &mut s.1));
             match self.puerto.esperar_varios(64, self.plazo()) {
                 Ok(paquetes) => {
                     for p in &paquetes {
@@ -494,6 +619,7 @@ impl Estado {
             CLAVE_LISTOS => return self.atender_listos(),
             // `vaciar_buzones` se encarga antes de la próxima espera.
             CLAVE_BUZONES => return,
+            c if self.hijos.es_suya(c) => return self.atender_hijo(c),
             c if (CLAVE_CLIENTES..CLAVE_PROPIOS).contains(&c) => return self.atender_cliente(c),
             c if c >= CLAVE_PROPIOS => {
                 let n = c - CLAVE_PROPIOS;
@@ -516,6 +642,27 @@ impl Estado {
         let Some(i) = self.equipos.iter().position(|e| e.origen == origen) else { return };
         if let Ok(s) = self.equipos[i].usar(|c| Ok(c.atender(numero, p))) {
             self.procesar(i, s);
+        }
+        self.publicar_hijos(i);
+    }
+
+    /// Publica y retira lo que el equipo ofrece ahora y entrega sus informes.
+    fn publicar_hijos(&mut self, i: usize) {
+        let Some(e) = self.equipos.get(i) else { return };
+        let numero = e.numero;
+        let Ok((hay, informes)) = e.usar(|c| Ok((c.hijos(), c.hijo_informes()))) else { return };
+        for t in self.hijos.poner_al_dia(&self.puerto, numero, &hay) {
+            self.avisar_fallo(t);
+        }
+        self.hijos.informar(numero, informes);
+    }
+
+    fn atender_hijo(&mut self, clave: u64) {
+        for p in self.hijos.atender(&self.puerto, clave) {
+            let Some(i) = self.equipos.iter().position(|e| e.numero == p.equipo) else { continue };
+            let resultado = self.equipos[i].usar(|c| c.hijo_pedir(p.hijo, &p.pedido));
+            self.hijos.responder(p.equipo, p.hijo, &p.pedido, resultado);
+            self.publicar_hijos(i);
         }
     }
 
@@ -564,11 +711,20 @@ impl Estado {
         let mut notas = Vec::new();
         let mut hallados = hallazgo::aparatos(acpi, &self.gpio, &mut notas);
         hallados.extend(hallazgo::zonas(acpi, &mut notas));
+        let placa = chipset::Placa {
+            acpi,
+            memoria: self.concedente.memoria.as_ref(),
+            puertos: self.concedente.puertos.as_ref(),
+            hay_bmc: self.gestor.administrador().is_some_and(hay_bmc),
+        };
+        hallados.extend(chipset::buscar(&placa, &mut notas));
+        hallados.extend(self.concedente.equipo(&mut notas));
         for n in notas {
             self.avisar_fallo(n);
         }
-        for (numero, h) in hallados.into_iter().enumerate() {
+        for (numero, mut h) in hallados.into_iter().enumerate() {
             let numero = numero as u32;
+            h = self.concedente.wmi(h);
             let candidato = match self.catalogo.candidatos(&h.identidad) {
                 Ok(c) => c.into_iter().next().filter(|c| c.familia == Plataforma::NOMBRE),
                 Err(f) => {
@@ -640,10 +796,10 @@ impl Estado {
             let listo = match origen {
                 Origen::Gestor(id) => {
                     let m = self.manijas_gestor.tomar();
-                    rescate::registrar(numero, &rescates, m.iter().find(|(n, _)| *n == id).map(|(_, a)| a))
+                    rescate::registrar(numero, &rescates, m.iter().find(|(n, _)| *n == id).map(|(_, a)| a), self.acpi.as_ref())
                 }
                 Origen::Propio(n) => {
-                    rescate::registrar(numero, &rescates, self.manijas_propias.iter().find(|(x, _)| *x == n).map(|(_, a)| a))
+                    rescate::registrar(numero, &rescates, self.manijas_propias.iter().find(|(x, _)| *x == n).map(|(_, a)| a), self.acpi.as_ref())
                 }
             };
             if !listo {
@@ -677,6 +833,7 @@ impl Estado {
             }
             self.difundir(&Aviso::Aparecio(id));
         }
+        self.publicar_hijos(self.equipos.len() - 1);
         self.proxima_vuelta = 0;
     }
 
@@ -684,6 +841,7 @@ impl Estado {
         let Some(i) = self.equipos.iter().position(|e| e.origen == origen) else { return };
         let equipo = self.equipos.remove(i);
         let numero = equipo.numero;
+        self.hijos.retirar_equipo(&self.puerto, numero);
         rescate::quitar(numero);
         self.control.quitar(|id| id >> 16 == numero);
         self.contextos.retain(|c| c.1 >> 16 != numero);
@@ -988,12 +1146,12 @@ impl Estado {
                 }
                 Some(DeServicio::Describir(e)) => e.dar(self.describir()),
                 Some(DeServicio::Orden(linea, r)) => self.orden_texto(&linea, r),
-                Some(DeServicio::Conectar(canal)) => {
+                Some(DeServicio::Conectar(canal, huellas)) => {
                     let clave = self.siguiente_cliente;
                     match self.puerto.observar(&canal, clave, senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL) {
                         Ok(()) => {
                             self.siguiente_cliente += 1;
-                            self.clientes.push((clave, canal));
+                            self.clientes.push((clave, canal, huellas));
                         }
                         Err(e) => self.avisar_fallo(format!("no se pudo observar una conexión: {} ({:?})", e.nombre(), e)),
                     }
@@ -1021,8 +1179,11 @@ impl Estado {
                 Err(Error::FormatoInvalido | Error::Interrumpido) => continue,
                 Err(_) => {
                     let _ = self.puerto.cancelar_espera(clave);
-                    self.clientes.remove(i);
+                    let (_, _, huellas) = self.clientes.remove(i);
                     self.soltar_contextos(clave);
+                    if huellas {
+                        self.cortar_huellas();
+                    }
                     return;
                 }
             };
@@ -1035,7 +1196,9 @@ impl Estado {
             };
             let (id, datos, mut manijas) = (p.id, p.datos, p.manijas);
             let mut l = Lector::nuevo(&datos);
-            let resultado = self.peticion(clave, &mut l, manijas.pop().filter(|m| m.tipo == Some(TipoObjeto::Canal)).map(|m| m.manija), &canal, id);
+            let huellas = self.clientes[i].2;
+            let adjunto = manijas.pop().filter(|m| m.tipo == Some(TipoObjeto::Canal)).map(|m| m.manija);
+            let resultado = self.peticion((clave, huellas), &mut l, adjunto, &canal, id);
             if let Some(r) = resultado {
                 contestar(&canal, id, r);
             }
@@ -1043,7 +1206,14 @@ impl Estado {
     }
 
     /// `None`: la contesta otro hilo.
-    fn peticion(&mut self, clave: u64, l: &mut Lector<'_>, adjunto: Option<Manija>, canal: &Canal, id: u32) -> Option<Result<Contenido, Fallo>> {
+    fn peticion(
+        &mut self,
+        (clave, huellas): (u64, bool),
+        l: &mut Lector<'_>,
+        adjunto: Option<Manija>,
+        canal: &Canal,
+        id: u32,
+    ) -> Option<Result<Contenido, Fallo>> {
         Some(match l.u32() {
             Ok(protocolo::operacion::LISTAR) => {
                 let mut e = Escritor::nuevo();
@@ -1061,13 +1231,14 @@ impl Estado {
                 match pedido {
                     Ok((parte, orden @ (Orden::Tpm(_) | Orden::Ipmi { .. }))) => return self.orden_larga(parte, orden, canal, id).err().map(Err),
                     Ok((parte, Orden::Acelerador(o))) => self.acelerador(clave, parte, o).map(respuesta),
+                    Ok((_, Orden::Huella(_))) if !huellas => Err(sin_huellas()),
                     Ok((parte, orden)) => self.ordenar(parte, orden).map(respuesta),
                     Err(f) => Err(f),
                 }
             }
             Ok(protocolo::operacion::SUSCRIBIR) => match adjunto {
                 Some(m) => {
-                    self.suscriptores.push(Buzon::nuevo(Canal::desde_manija(m)));
+                    self.suscriptores.push((huellas, Buzon::nuevo(Canal::desde_manija(m))));
                     Ok((Vec::new(), None))
                 }
                 None => Err(Fallo::nuevo(Causa::Argumento, "para suscribirse va un canal adjunto")),
@@ -1107,6 +1278,15 @@ impl Estado {
             _ => {}
         }
         Ok(r)
+    }
+
+    /// Quien manejaba las huellas se fue: los lectores dejan de esperar dedos.
+    fn cortar_huellas(&mut self) {
+        for id in self.de_clase(Clase::Huella) {
+            if let Err(f) = self.ordenar(id, Orden::Huella(OrdenHuella::Cancelar)) {
+                self.avisar_fallo(format!("no se canceló la lectura de huella de {}.{}: {}", id >> 16, id & 0xffff, f));
+            }
+        }
     }
 
     /// Destruye los contextos de una conexión que se fue.
@@ -1329,22 +1509,22 @@ impl Estado {
                 }
                 Ok(String::from("hecho"))
             }
-            ("huella", [p, que, mas @ ..]) => {
-                let o = match (*que, mas) {
-                    ("listar", []) => OrdenHuella::Listar,
-                    ("inscribir", [n]) => OrdenHuella::Inscribir { nombre: String::from(*n) },
-                    ("verificar", [n]) => OrdenHuella::Verificar { id: numero(n)? },
-                    ("identificar", []) => OrdenHuella::Identificar,
-                    ("cancelar", []) => OrdenHuella::Cancelar,
-                    ("borrar", [n]) => OrdenHuella::Borrar { id: numero(n)? },
-                    ("borrar-todas", []) => OrdenHuella::BorrarTodas,
+            ("interruptor", [p, v]) => {
+                let v = match *v {
+                    "si" => true,
+                    "no" => false,
                     _ => return Err(mal()),
                 };
-                self.ordenar(parte(p)?, Orden::Huella(o)).map(hecho)
+                self.ordenar(parte(p)?, Orden::Interruptor(v)).map(hecho)
             }
+            ("huella", _) => Err(sin_huellas()),
             _ => Err(mal()),
         }
     }
+}
+
+fn sin_huellas() -> Fallo {
+    Fallo::nuevo(Causa::Rechazado, "las huellas solo las maneja el servicio de usuarios: orden «huella»")
 }
 
 const AYUDA: &str = "lista · diario · leer E.P
@@ -1352,8 +1532,8 @@ brillo N|+|- · teclado N|+|-
 ventilador E.P N|firmware · curva E.P SENSOR 40:30,60:60,75:100
 perfil ahorro|fresco|silencio|equilibrado|equilibrado-rendimiento|rendimiento|personalizado
 limite N
-vigilante E.P armar S|cuidar S|latir|parar
-huella E.P listar|inscribir NOMBRE|verificar N|identificar|cancelar|borrar N|borrar-todas";
+interruptor E.P si|no
+vigilante E.P armar S|cuidar S|latir|parar";
 
 /// Los datos de una respuesta y la memoria que la acompaña.
 type Contenido = (Vec<u8>, Option<nv::Memoria>);
