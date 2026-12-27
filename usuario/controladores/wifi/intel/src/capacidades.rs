@@ -220,7 +220,7 @@ impl Chip {
                 ht: (!seis && self.nvm.n).then(|| hay.ht(self.m.ldpc)),
                 vht: (banda == Banda::G5 && self.nvm.ac).then(|| hay.vht(self.m.ldpc, self.m.mu_mimo)),
                 he: ax.then(|| hay.he(eht)),
-                he_6ghz: (seis && ax).then_some(5 | 7 << 3 | 2 << 6 | patrones),
+                he_6ghz: (seis && ax).then_some(5 | 7 << 3 | 2 << 6 | 3 << 9 | patrones),
                 eht: eht.then(|| hay.eht()),
             });
         }
