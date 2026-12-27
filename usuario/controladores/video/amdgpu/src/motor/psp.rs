@@ -25,7 +25,8 @@ const DESVIAR_AVISOS: u32 = 8 << 16;
 const PLAZO_ANILLO_US: u64 = 1_000_000;
 /// El cargador verifica firmas de cientos de KiB.
 const PLAZO_CARGADOR_US: u64 = 2_000_000;
-const PLAZO_ORDEN_US: u64 = 20_000_000;
+/// La referencia espera entre 3 y 6 s.
+const PLAZO_ORDEN_US: u64 = 6_000_000;
 
 const PAGINA: usize = 4096;
 const MEGA: usize = 1 << 20;
@@ -146,11 +147,13 @@ impl Psp {
         !matches!(self.buzon(81).leer(&*self.regs), 0 | u32::MAX)
     }
 
-    /// Carga el sistema del PSP si no está ya en marcha.
-    fn levantar(&self, s: &Sistema) -> R<String> {
+    /// Carga la parte `n` del sistema del PSP, si no está ya en marcha. `None`:
+    /// faltan más partes.
+    pub fn levantar(&self, todos: &[Microcodigo], n: usize) -> R<Option<String>> {
         let regs = &*self.regs;
+        let s: Sistema = microcodigo::sistema(todos)?;
         if self.vivo() {
-            return Ok(String::from("su sistema ya estaba en marcha"));
+            return Ok(Some(String::from("su sistema ya estaba en marcha")));
         }
         let Some(sos) = s.sos else {
             return Err(Falla::nueva(format!(
@@ -170,9 +173,9 @@ impl Psp {
             ("gestor de claves", 0xf_0000, s.ipkeymgr),
             ("controlador SPDM", 0x2000_0000, s.spdm),
         ];
-        for (nombre, orden, datos) in piezas {
+        if let Some(&(nombre, orden, datos)) = piezas.get(n) {
             // El PSP 3.1 solo conoce el controlador del sistema.
-            let Some(datos) = datos.filter(|_| !antiguo || orden == 0x1_0000) else { continue };
+            let Some(datos) = datos.filter(|_| !antiguo || orden == 0x1_0000) else { return Ok(None) };
             self.esperar_cargador(&format!("cargador del PSP listo para «{nombre}»"))?;
             let d = self.preparar(datos)?;
             self.buzon(36).escribir(regs, (d >> 20) as u32);
@@ -181,6 +184,7 @@ impl Psp {
                 regs.pausa_us(20_000);
             }
             self.esperar_cargador(&format!("cargador del PSP con «{nombre}»"))?;
+            return Ok(None);
         }
         self.esperar_cargador("cargador del PSP listo para su sistema")?;
         let d = self.preparar(sos)?;
@@ -199,7 +203,7 @@ impl Psp {
             regs.pausa_us(1000);
             pasado += 1000;
         }
-        Ok(format!("sistema cargado ({:#x})", self.buzon(81).leer(regs)))
+        Ok(Some(format!("sistema cargado ({:#x})", self.buzon(81).leer(regs))))
     }
 
     // --- Anillo ---
@@ -310,12 +314,11 @@ impl Psp {
         Ok(r)
     }
 
-    /// Pone en marcha el PSP, su anillo y la TMR. `mem` hace falta la primera
-    /// vez, que es cuando se sabe cuánto mide la TMR.
-    pub fn abrir(&self, mem: Option<&dyn MemoriaVideo>, todos: &[Microcodigo]) -> R<String> {
+    /// Con su sistema en marcha (`hecho` dice cómo), abre su anillo y le da la
+    /// TMR. `mem` hace falta la primera vez, que es cuando se sabe cuánto mide.
+    pub fn abrir(&self, mem: Option<&dyn MemoriaVideo>, todos: &[Microcodigo], mut hecho: String) -> R<String> {
         self.avisos.borrow_mut().clear();
         let sistema = microcodigo::sistema(todos)?;
-        let mut hecho = self.levantar(&sistema)?;
         if self.abrir_anillo().is_err() {
             // Pudo quedar abierto el de quien usó antes la gráfica.
             self.cerrar_anillo()?;
@@ -382,25 +385,26 @@ impl Psp {
         Ok((u64::from(r[3]) << 32 | u64::from(r[2]), r[0]))
     }
 
-    /// Carga todo lo del motor gráfico y de copias. Donde el RLC reparte, le da
-    /// la salida al final.
-    pub fn cargar_motores(&self, todos: &[Microcodigo]) -> R<String> {
-        let mut s = String::new();
+    /// Carga la parte `n` de lo del motor gráfico y de copias, y anota en `s` lo
+    /// que hizo. Donde el RLC reparte, le da la salida al final. Falso cuando ya
+    /// no quedan más.
+    pub fn cargar_motores(&self, todos: &[Microcodigo], n: usize, s: &mut String) -> R<bool> {
         let aparte = !self.energia_primero();
-        if aparte && self.autocarga() {
-            s += &self.cargar_energia(todos)?;
+        if n == 0 && aparte && self.autocarga() {
+            *s += &self.cargar_energia(todos)?;
         }
-        for pieza in microcodigo::piezas(&self.perfil, todos)? {
-            let (lugar, estado) = self.cargar(&pieza)?;
-            s += &format!("{} {:#x} bytes en {lugar:#x} (estado {estado:#x}); ", pieza.nombre, pieza.datos.len());
+        if let Some(pieza) = microcodigo::piezas(&self.perfil, todos)?.get(n) {
+            let (lugar, estado) = self.cargar(pieza)?;
+            *s += &format!("{} {:#x} bytes en {lugar:#x} (estado {estado:#x}); ", pieza.nombre, pieza.datos.len());
+            return Ok(true);
         }
         if self.autocarga() {
             self.mandar("repartir el microcódigo", ORDEN_AUTOCARGA, &[])?;
-            s += "reparto en marcha";
+            *s += "reparto en marcha";
         } else if aparte {
-            s += &self.cargar_energia(todos)?;
+            *s += &self.cargar_energia(todos)?;
         }
-        Ok(s)
+        Ok(false)
     }
 
     /// El sistema de confianza. Los motores no lo necesitan: que falte solo se dice.

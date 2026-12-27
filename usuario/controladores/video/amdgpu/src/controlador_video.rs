@@ -28,7 +28,7 @@ use nv::{Error, Memoria};
 use pantalla::edid::Edid;
 
 use crate::arranque::{self, Equipo, Etapas};
-use crate::arranque_general;
+use crate::arranque_general::{self, AVISO_PASO, Avance, General};
 use crate::base::chips;
 use crate::base::descubrimiento::contesta;
 use crate::base::memoria::{BuferSistema, BuferVideo, Memorias};
@@ -692,17 +692,27 @@ impl Radeon {
         Ok(r?)
     }
 
-    /// Los motores que esperaban su microcódigo, si ya se puede leer. Con ellos
-    /// cambian las capacidades, y eso se dice con `Recuperado`.
-    fn encender_motores(&mut self) -> Option<Vec<Suceso>> {
-        let hecho = arranque_general::encender(&mut self.e, &mut self.etapas)?;
-        // La aceleración es otra: sus vallas empiezan de nuevo.
-        self.ultima_valla = 0;
-        let texto = match hecho {
-            Ok(()) => String::from("los motores de la gráfica ya están en marcha"),
-            Err(f) => format!("FALLO al encender los motores de la gráfica: {}", f),
-        };
-        Some(alloc::vec![Suceso::Aviso(texto), Suceso::Recuperado { perdio_memoria: false }])
+    /// Hace una parte del arranque de los motores y pide la que sigue. Con ellos
+    /// en marcha cambian las capacidades, y eso se dice con `Recuperado`.
+    fn seguir_arranque(&mut self) -> Vec<Suceso> {
+        loop {
+            let hecho = match arranque_general::avanzar(&mut self.e, &mut self.etapas) {
+                Avance::Nada => return Vec::new(),
+                Avance::Sigue => match self.e.general.as_ref().map(General::pedir_paso) {
+                    Some(Ok(())) => return Vec::new(),
+                    // Sin el aviso nadie volvería a llamar: se sigue aquí.
+                    _ => continue,
+                },
+                Avance::Termino(hecho) => hecho,
+            };
+            // La aceleración es otra: sus vallas empiezan de nuevo.
+            self.ultima_valla = 0;
+            let texto = match hecho {
+                Ok(()) => String::from("los motores de la gráfica ya están en marcha"),
+                Err(f) => format!("FALLO al encender los motores de la gráfica: {}", f),
+            };
+            return alloc::vec![Suceso::Aviso(texto), Suceso::Recuperado { perdio_memoria: false }];
+        }
     }
 
     /// Si la memoria de video conserva lo de antes de dormir.
@@ -822,6 +832,7 @@ impl Drop for Radeon {
         self.e.dibujo = None;
         self.e.aceleracion = None;
         self.e.motores = None;
+        self.e.general = None;
         if let Err(e) = self.e.aparato.bus_maestro(false) {
             nv::eprintln!("video: AparatoBusMaestro(false): {:?} ({})", e, e.nombre());
         }
@@ -866,6 +877,7 @@ impl Comun for Radeon {
 
     fn suspender(&mut self) -> Vec<String> {
         let mut notas = Vec::new();
+        arranque_general::dormir(&mut self.e);
         // La tarjeta pierde la corriente: el ventilador vuelve a su automático.
         if let Some(energia) = self.e.energia.as_mut() {
             energia.restaurar(&*self.e.regs);
@@ -902,6 +914,9 @@ impl Comun for Radeon {
             if let Err(f) = a.reanudar(&self.e.memorias) {
                 fallos.push(format!("la aceleración: {}", f));
             }
+        }
+        if let Err(f) = arranque_general::despertar(&mut self.e) {
+            fallos.push(format!("el arranque de los motores: {}", f));
         }
         let notas = fallos.into_iter().map(|f| format!("FALLO al reanudar {}", f)).collect();
         Ok(Reanudacion { retomado: !conservado, perdidas: 0, notas })
@@ -1490,7 +1505,10 @@ impl ControladorVideo for Radeon {
 
     // --- Vida de la gráfica ---------------------------------------------------------------
 
-    fn atender(&mut self, _numero: u32, _paquete: &Paquete) -> Vec<Suceso> {
+    fn atender(&mut self, numero: u32, _paquete: &Paquete) -> Vec<Suceso> {
+        if numero == AVISO_PASO {
+            return self.seguir_arranque();
+        }
         let mut sucesos = Vec::new();
         let mut de_pantalla = false;
         if let Some(m) = &self.e.motores {
@@ -1505,6 +1523,9 @@ impl ControladorVideo for Radeon {
             if let Some(d) = self.e.dibujo.as_mut() {
                 d.atender(&Vigilada { gpu: m, recuperado: &self.motor_recuperado });
             }
+        } else if let Some(c) = self.e.general.as_ref().and_then(General::arrancando) {
+            // Todavía no hay trabajos de nadie: lo único que importa es la pantalla.
+            de_pantalla = c.interrupcion().iter().any(|e| matches!(e, Evento::Pantalla(_)));
         }
         if let Some(i) = &self.e.interrupcion {
             if let Err(e) = i.confirmar() {
@@ -1536,8 +1557,8 @@ impl ControladorVideo for Radeon {
         if let Some(v) = self.video.as_mut() {
             v.recoger(&*self.e.regs);
         }
-        if let Some(sucesos) = self.encender_motores() {
-            return sucesos;
+        if self.e.general.as_ref().is_some_and(General::leyendo) {
+            return self.seguir_arranque();
         }
         let Some(m) = &self.e.motores else { return Vec::new() };
         let ahora = Instante::ahora().como_ns() as u64 / 1000;
