@@ -218,6 +218,7 @@ impl Chip {
             claves: Vec::new(),
             llaves: Vec::new(),
             senal: 0,
+            oida: None,
         });
         Ok(self.interfaces[i].enlaces.len() - 1)
     }
@@ -531,7 +532,11 @@ impl Chip {
         };
         let antes = self.interfaces[i].asociada();
         let estacion = self.interfaces[i].i.modo == Modo::Estacion;
-        self.interfaces[i].enlaces[e].datos = d.clone();
+        let l = &mut self.interfaces[i].enlaces[e];
+        if l.datos.bssid != d.bssid {
+            l.oida = None;
+        }
+        l.datos = d.clone();
         self.dar_enlace(i, e)?;
         self.activar_si_toca(i, e)?;
         let ahora = self.interfaces[i].asociada();
@@ -712,7 +717,7 @@ impl Chip {
         let version = self.v(0, 0x9f, 3);
         let x = &self.interfaces[i];
         let l = &x.enlaces[e];
-        if !l.puesto {
+        if !l.puesto || !self.mac_puesta(i) {
             return Ok(());
         }
         // En octavos de dBm; de lo más que da en adelante, sin límite.

@@ -70,7 +70,7 @@ impl Chip {
         let vive = (3 * dtim * intervalo * 1024).div_ceil(1_000_000).max(25);
         let a = x.ahorro;
         let version = self.v(0, 0xa9, 1);
-        let duerme = a.activo && x.asociada();
+        let duerme = a.activo && self.unida(i);
 
         let mut marcas = bandera::AHORRA;
         let (mut espera, mut salta, mut tid, mut acs, mut uapsd) = (0, 0u8, 0u8, 0u8, false);
@@ -128,7 +128,7 @@ impl Chip {
     /// en cuanto ve que no trae nada para esta máquina.
     fn filtrar_balizas(&mut self, i: usize, corta: bool) -> Result<(), Fallo> {
         let x = &self.interfaces[i];
-        let si = x.asociada() && x.enlaces.iter().any(|e| e.activo && e.datos.dtim != 0);
+        let si = self.unida(i) && x.enlaces.iter().any(|e| e.activo && e.datos.dtim != 0);
         let mut c = Arma::nueva();
         if si {
             c.w(5).w(1).w(72).w(112).w(1).w(5).w(1).w(0).w(0).w(6).w(u32::from(corta || self.siete()));
@@ -193,6 +193,15 @@ impl Chip {
         if self.bluetooth != activo {
             self.bluetooth = activo;
             self.diario.anotar(if activo { "el Bluetooth usa el aire de 2.4 GHz" } else { "el Bluetooth dejó el aire de 2.4 GHz" });
+            if self.nuevo() {
+                return;
+            }
+            // Las tasas que lleva este módulo también cambian de antena.
+            for k in 0..self.estaciones.len() {
+                if let Err(f) = self.rehacer_escala(k) {
+                    self.diario.avisar(format!("cambiar las tasas por el Bluetooth: {}", f));
+                }
+            }
         }
     }
 

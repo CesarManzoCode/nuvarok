@@ -85,6 +85,17 @@ pub struct EnlacePuesto {
     pub llaves: Vec<Clave>,
     /// La energía con que llegó la última baliza.
     pub senal: i8,
+    pub oida: Option<Oida>,
+}
+
+/// La última baliza del punto: con ella el trato viejo sabe cuándo le toca el DTIM.
+#[derive(Clone, Copy, Debug)]
+pub struct Oida {
+    pub tsf: u64,
+    /// El reloj del chip al llegar, en µs.
+    pub reloj: u32,
+    /// Balizas que faltaban para el DTIM.
+    pub faltan: u8,
 }
 
 pub struct Inter {
@@ -128,8 +139,8 @@ pub struct Esta {
     pub agrega: [Option<u16>; 8],
     /// La próxima secuencia de cada TID (trato viejo).
     pub secuencias: [u16; 9],
-    /// El número de paquete de cada clave propia (trato viejo).
-    pub cifra: Option<crate::viejo::claves::Cifra>,
+    /// Las claves con que se cifra cada trama (trato viejo).
+    pub cifra: Vec<crate::viejo::claves::Cifra>,
     pub fallos_seguidos: u32,
 }
 
@@ -291,6 +302,13 @@ impl Chip {
     pub fn canal_de(&self, i: usize, e: usize) -> Option<Canal> {
         let c = self.interfaces.get(i)?.enlaces.get(e)?.contexto?;
         self.contextos.iter().flat_map(|r| &r.usan).find(|u| u.0 == c).map(|u| u.1)
+    }
+
+    /// Está asociada y el firmware lo sabe: a los viejos no se les dice hasta oír
+    /// una baliza.
+    pub fn unida(&self, i: usize) -> bool {
+        let x = &self.interfaces[i];
+        x.asociada() && (self.nuevo() || x.enlaces.iter().any(|e| e.oida.is_some()))
     }
 
     /// Cuál contexto del firmware lleva ese del servicio.

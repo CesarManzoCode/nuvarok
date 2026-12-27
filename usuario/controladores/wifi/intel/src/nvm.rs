@@ -30,7 +30,7 @@ pub struct Nvm {
     pub canales: Vec<u32>,
 }
 
-fn sirve(m: &Mac) -> bool {
+pub fn sirve(m: &Mac) -> bool {
     m[0] & 1 == 0 && *m != [0; 6]
 }
 

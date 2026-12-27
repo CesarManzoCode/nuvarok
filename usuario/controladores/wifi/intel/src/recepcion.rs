@@ -49,6 +49,8 @@ pub struct Llegada<'a> {
     pub energia: [u8; 2],
     pub tasa: Option<Tasa>,
     pub tsf: u64,
+    /// El reloj del chip al empezar a llegar.
+    pub reloj: u32,
     pub ampdu: bool,
     /// Es parte de un A-MSDU que separó el chip, y si es la última.
     pub parte: Option<bool>,
@@ -160,6 +162,7 @@ impl Chip {
             energia: if tercera { [en8(d, 40), en8(d, 41)] } else { [en8(d, 32), en8(d, 33)] },
             tasa: del_chip(en32(d, if tercera { 36 } else { 28 }), self.escrita),
             tsf: if info & 0x100 != 0 { 0 } else { en64(d, if tercera { 48 } else { 40 }) },
+            reloj: en32(d, if tercera { 44 } else { 36 }),
             ampdu: en_grupo,
             parte: (m2 & 0x40 != 0).then_some(en8(d, 4) & 0x80 != 0),
         };
@@ -302,6 +305,13 @@ impl Chip {
                 && let Ok((i, e)) = self.donde(i, e)
             {
                 self.interfaces[i].enlaces[e].senal = senal;
+            }
+        }
+        if buena && !self.nuevo() {
+            if c.gestion() && c.subtipo() == 8 {
+                self.oir_baliza(&datos, l.reloj);
+            } else if let Some(k) = k {
+                self.mirar_sueno(k, c);
             }
         }
         if self.busca.is_some() {

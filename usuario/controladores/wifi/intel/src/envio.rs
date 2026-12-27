@@ -118,7 +118,7 @@ impl Chip {
         }
         if estacion.is_none() || !e.tasas.is_empty() || !corriente && !self.siete() {
             banderas |= bandera::CON_TASA;
-            tasa = self.tasa_de(e, c);
+            tasa = self.tasa_de(e);
         } else if !corriente {
             banderas |= bandera::URGENTE;
         }
@@ -175,14 +175,15 @@ impl Chip {
     }
 
     /// La cola y, si va por la suya, la estación.
-    fn elegir_cola(&mut self, e: &Envio<'_>, c: Cabeza) -> Result<(usize, Option<usize>), ErrorTx> {
+    pub fn elegir_cola(&mut self, e: &Envio<'_>, c: Cabeza) -> Result<(usize, Option<usize>), ErrorTx> {
         let i = self.inter(e.interfaz).map_err(|_| ErrorTx::Desconocida)?;
         let modo = self.interfaces[i].i.modo;
         if let Some(id) = e.estacion
             && (modo != Modo::PuntoAcceso || c.datos() || c.guardable())
         {
             let k = self.esta(id).map_err(|_| ErrorTx::Desconocida)?;
-            let tid = if c.datos() { usize::from(c.tid.unwrap_or(0)) } else { TID_GESTION };
+            // Las nulas van con la gestión: no gastan el número de secuencia de su TID.
+            let tid = if c.datos() && !c.nula() { usize::from(c.tid.unwrap_or(0)) } else { TID_GESTION };
             let cola = match self.cola_de(k, tid.min(TID_GESTION)) {
                 Ok(cola) => cola,
                 Err(f) => {
@@ -210,7 +211,7 @@ impl Chip {
     }
 
     /// La tasa que se pidió o la más baja de la red, y la antena que toca.
-    fn tasa_de(&self, e: &Envio<'_>, _c: Cabeza) -> u32 {
+    pub fn tasa_de(&self, e: &Envio<'_>) -> u32 {
         let puesto = self.inter(e.interfaz).ok().and_then(|i| {
             let x = &self.interfaces[i];
             let n = x.enlaces.iter().position(|l| e.enlace.map_or(l.activo, |id| l.datos.id == id))?;
@@ -325,7 +326,7 @@ impl Chip {
 
     /// `BA_NOTIF`: un lote agregado.
     pub fn aviso_lote(&mut self, p: &Paq) {
-        if !self.nuevo() && !self.m.mac.umac() {
+        if !self.nuevo() {
             return self.aviso_lote_viejo(p);
         }
         let d = &p.datos;
@@ -336,9 +337,6 @@ impl Chip {
         }
         let (sta, enviadas, acusadas) = (en8(d, 4), en16(d, 14), en16(d, 16));
         let tasa = del_chip(en32(d, 24), self.escrita);
-        if !self.nuevo() {
-            self.lote_de_9000(sta, d, enviadas, acusadas);
-        }
         for i in 0..n {
             let (cola, hasta) = (usize::from(en16(d, 32 + 8 * i)), en16(d, 34 + 8 * i));
             let fichas = self.t.reclamar(cola, u32::from(hasta));

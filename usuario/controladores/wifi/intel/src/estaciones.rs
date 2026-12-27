@@ -35,7 +35,7 @@ mod llave {
     pub const GRUPO: u32 = 0x40;
 }
 
-fn bit(n: u8) -> u32 {
+pub fn bit(n: u8) -> u32 {
     1u32.checked_shl(u32::from(n)).unwrap_or(0)
 }
 
@@ -71,7 +71,7 @@ impl Chip {
                     escala: None,
                     agrega: [None; 8],
                     secuencias: [0; 9],
-                    cifra: None,
+                    cifra: Vec::new(),
                     fallos_seguidos: 0,
                 });
                 (self.estaciones.len() - 1, None)
@@ -178,7 +178,8 @@ impl Chip {
     /// Saca de las colas del chip lo de una estación.
     pub fn tirar_de(&mut self, sta: u8) -> Result<(), Fallo> {
         if !self.nuevo() {
-            return self.tirar_viejo(sta);
+            let colas = self.de_fw(sta).map_or(0, |k| self.estaciones[k].colas_fw());
+            return self.tirar_viejo(sta, colas);
         }
         let r = self.orden(0, 0x1e, Arma::nueva().w(u32::from(sta)).h(0xffff).h(0))?;
         for n in 0..usize::from(en16(&r, 2)).min(16) {
@@ -315,7 +316,11 @@ impl Chip {
 
     /// `tid`: 0 la de grupo, 15 la de difusión.
     pub fn borrar_interna(&mut self, n: Interna, tid: u8) -> Result<(), Fallo> {
-        self.tirar_de(n.sta)?;
+        if self.nuevo() {
+            self.tirar_de(n.sta)?;
+        } else {
+            self.tirar_viejo(n.sta, n.cola.map_or(0, |c| bit(c as u8)))?;
+        }
         if let Some(cola) = n.cola {
             if self.nuevo() {
                 self.cerrar_cola(cola, bit(n.sta), tid)?;

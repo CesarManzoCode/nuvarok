@@ -236,17 +236,18 @@ impl Chip {
         }
         let mfp = nuevo || self.u.banderas & 1 << 2 != 0;
         let varios = self.siete() && self.m.eht;
-        let mut cifrados = Vec::from([Cifrado::Ccmp128, Cifrado::Tkip]);
+        // TKIP y WEP los hace el servicio donde el equipo prepara cada trama.
+        let mut cifrados = Vec::from([Cifrado::Ccmp128]);
         if nuevo || self.m.mac.familia >= Familia::S9000 {
             cifrados.extend([Cifrado::Gcmp128, Cifrado::Gcmp256]);
         }
-        if !nuevo {
-            cifrados.extend([Cifrado::Wep40, Cifrado::Wep104]);
+        if nuevo {
+            cifrados.push(Cifrado::Tkip);
         }
         if mfp {
             cifrados.push(Cifrado::BipCmac128);
         }
-        if nuevo {
+        if nuevo || mfp && self.m.mac.familia >= Familia::S9000 {
             cifrados.extend([Cifrado::BipGmac128, Cifrado::BipGmac256]);
         }
         let mut hace = descarga::BUSQUEDA | descarga::TASA | descarga::AHORRO | descarga::BALIZA | descarga::VIGILA_BALIZAS;
