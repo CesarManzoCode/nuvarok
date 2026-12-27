@@ -36,10 +36,11 @@ Las secuencias de detección de rueda (frecuencias 200, 100, 80 y 200, 200, 80):
 son las que hacen cambiar de identificador al aparato.
 
 ## Lo que falta
-- ALPS v9. Lifebook no se activa: hace falta el nombre del equipo (SMBIOS) y el
-  i8042 no lo da.
-- Las tablas de rarezas por máquina (Synaptics por PnP, palanca de ALPS por DMI).
-- Elan v4 con palanca; paso de un panel a SMBus o RMI4.
+- ALPS v9 (contesta E7 con 73 03 c8): no hay fuente de su formato; se rechaza
+  diciéndolo.
+- Lifebook y lo que depende del modelo esperan al nombre del equipo, que da
+  [ctl-entrada-i8042](ctl-entrada-i8042.md); sin SMBIOS no se activan.
+- Elan v4 con palanca.
 - En los paneles que solo dan el recuadro de dos dedos, los demás se duplican.
 
 ## Pruebas

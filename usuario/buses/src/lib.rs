@@ -22,6 +22,7 @@
 
 extern crate alloc;
 
+mod apple;
 mod concesion;
 mod enlace_usbc;
 mod equipo;
@@ -31,6 +32,7 @@ mod hijos;
 mod lineas;
 pub mod modem;
 pub mod periferico;
+mod paneles;
 mod pines;
 pub mod plataforma;
 pub mod protocolo;

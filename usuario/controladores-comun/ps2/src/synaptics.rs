@@ -44,7 +44,21 @@ struct Datos {
     ampliadas_0c: u32,
     ampliadas_10: u32,
     limites: Limites,
+    /// El número de placa; 0 en los anteriores a la 7.5.
+    placa: u32,
 }
+
+/// Paneles que no dicen bien sus límites: nombres del firmware, el intervalo de
+/// números de placa al que vale y los límites (x mínimo y máximo, y lo mismo).
+const LIMITES_POR_MODELO: &[(&[&str], u32, u32, [i32; 4])] = &[
+    (&["LEN0033"], 0, u32::MAX, [1024, 5052, 2258, 4832]),
+    (&["LEN0042"], 0, u32::MAX, [1232, 5710, 1156, 4696]),
+    (&["LEN0034", "LEN0036", "LEN0037", "LEN0039", "LEN2002", "LEN2004"], 0, 2961, [1024, 5112, 2024, 4832]),
+    (&["LEN2000"], 0, u32::MAX, [1024, 5113, 2021, 4832]),
+    (&["LEN2001"], 0, u32::MAX, [1024, 5022, 2508, 4832]),
+    (&["LEN2006"], 2691, 2691, [1024, 5045, 2457, 4832]),
+    (&["LEN2006"], 0, u32::MAX, [1264, 5675, 1171, 4688]),
+];
 
 impl Datos {
     fn extendido(&self) -> bool {
@@ -103,8 +117,12 @@ fn interrogar(puerto: &mut dyn Puerto) -> Result<Datos, Fallo> {
     let mut d = Datos { identidad: numero(puerto, IDENTIDAD)?, ..Datos::default() };
     d.modelo = numero(puerto, MODELO)?;
     // Desde la 7.5 la pregunta de modos dice si hay más preguntas.
-    if d.version() >= 0x705 && preguntar(puerto, MODOS)?[0] & 0x02 != 0 {
-        d.ampliadas_10 = numero(puerto, AMPLIADAS_10)?;
+    if d.version() >= 0x705 {
+        let modos = preguntar(puerto, MODOS)?;
+        d.placa = u32::from(modos[0] & 0xfc) << 6 | u32::from(modos[1]);
+        if modos[0] & 0x02 != 0 {
+            d.ampliadas_10 = numero(puerto, AMPLIADAS_10)?;
+        }
     }
     let caps = numero(puerto, CAPACIDADES)?;
     if d.version() < 0x705 && (caps >> 8 & 0xff) != 0x47 {
@@ -137,6 +155,13 @@ fn interrogar(puerto: &mut dyn Puerto) -> Result<Datos, Fallo> {
                 (l.x_min, l.y_min) = (x, y);
             }
         }
+    }
+    let ids = puerto.identificadores();
+    let propios = LIMITES_POR_MODELO.iter().find(|(nombres, desde, hasta, _)| {
+        (*desde..=*hasta).contains(&d.placa) && ids.iter().any(|i| nombres.contains(&i.as_str()))
+    });
+    if let Some(&(.., [x_min, x_max, y_min, y_max])) = propios {
+        (l.x_min, l.x_max, l.y_min, l.y_max) = (x_min, x_max, y_min, y_max);
     }
     d.limites = l;
     Ok(d)

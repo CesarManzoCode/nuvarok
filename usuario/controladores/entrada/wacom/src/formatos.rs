@@ -10,6 +10,10 @@ use crate::modelos::{self, Formato, Modelo, Pad};
 
 pub const LAPIZ: u16 = 1;
 pub const TACTO: u16 = 2;
+/// El ratón o la lente que se usan sobre la tableta.
+pub const RATON: u16 = 3;
+
+pub const BOTONES_RATON: [u16; 5] = [boton::IZQUIERDO, boton::DERECHO, boton::MEDIO, boton::ATRAS, boton::ADELANTE];
 
 /// Espacios de contactos que se recuerdan.
 const ESPACIOS: usize = 16;
@@ -22,8 +26,12 @@ pub struct Estado {
     pluma: Lapiz,
     /// El número de la herramienta presente.
     herramienta: u32,
-    /// La herramienta es un ratón o una lente, que no se atienden.
+    /// La herramienta es un ratón o una lente.
     raton: bool,
+    /// Ya se vio uno: se anuncia como un aparato más.
+    pub hay_raton: bool,
+    /// Sus botones apretados, en el orden de `BOTONES_RATON`.
+    del_raton: u8,
     teclas: u32,
     ejes: [i32; 2],
     dedos: Dedos,
@@ -51,6 +59,8 @@ impl Estado {
             pluma: Lapiz::default(),
             herramienta: 0,
             raton: false,
+            hay_raton: false,
+            del_raton: 0,
             teclas: 0,
             ejes: [0; 2],
             dedos: Dedos::default(),
@@ -63,6 +73,7 @@ impl Estado {
     pub fn olvidar(&mut self) {
         self.pluma = Lapiz::default();
         self.raton = false;
+        self.del_raton = 0;
         self.teclas = 0;
         self.ejes = [0; 2];
         self.dedos.olvidar();
@@ -378,15 +389,22 @@ impl Estado {
             return;
         }
         if b[1] & 0xfe == 0x80 {
+            if self.raton {
+                self.botones_del_raton(0, salida);
+                return;
+            }
             return self.fuera(salida);
         }
-        if !matches!(b[0], 2 | 16) || self.raton || (m.marca(modelos::LISTO) && b[1] & 0x40 == 0) {
+        if !matches!(b[0], 2 | 6 | 16) || (m.marca(modelos::LISTO) && b[1] & 0x40 == 0) {
             return;
         }
         let mut x = be(b, 2) << 1 | i32::from((b[9] >> 1) & 1);
         let mut y = be(b, 4) << 1 | i32::from(b[9] & 1);
         if m.marca(modelos::VIEJA) {
             (x, y) = (x >> 1, y >> 1);
+        }
+        if self.raton {
+            return self.del_raton_en(m, b, x, y, salida);
         }
         match (b[1] >> 1) & 0x0f {
             0..=3 => {
@@ -412,6 +430,39 @@ impl Estado {
                 self.pluma.giro = (giro * 20).rem_euclid(36000) as u16;
             }
             _ => {}
+        }
+    }
+
+    fn botones_del_raton(&mut self, ahora: u8, salida: &mut Salida) {
+        for (i, codigo) in BOTONES_RATON.into_iter().enumerate() {
+            if (ahora ^ self.del_raton) & 1 << i != 0 {
+                salida.push((RATON, Suceso::Boton { codigo, presionado: ahora & 1 << i != 0 }));
+            }
+        }
+        self.del_raton = ahora;
+    }
+
+    /// Los paquetes del ratón y la lente: el tipo dice dónde van sus botones.
+    fn del_raton_en(&mut self, m: &Modelo, b: &[u8], x: i32, y: i32, salida: &mut Salida) {
+        let lente = matches!(self.herramienta, 0x096 | 0x097 | 0x006);
+        // Bit de `v` que corresponde a cada botón de `BOTONES_RATON`.
+        let poner = |v: u8, bits: [u8; 5]| bits.iter().enumerate().fold(0u8, |a, (i, &bit)| a | u8::from(v & bit != 0) << i);
+        let (botones, rueda) = match (b[1] >> 1) & 0x0f {
+            // Ratón de cinco botones de las primeras Intuos.
+            0x04 => (poner(b[8], [0x01, 0x04, 0x02, 0x20, 0x10]), 0),
+            // Ratón de la Intuos4.
+            0x06 => (poner(b[6], [0x01, 0x04, 0x02, 0x08, 0x10]), i32::from(b[7] >> 7) - i32::from(b[7] >> 6 & 1)),
+            0x08 if lente => (poner(b[8], [0x01, 0x04, 0x02, 0x10, 0x08]), 0),
+            0x08 => (poner(b[8], [0x04, 0x10, 0x08, 0x40, 0x20]), i32::from(b[8] & 1) - i32::from(b[8] >> 1 & 1)),
+            _ => return,
+        };
+        self.hay_raton = true;
+        let (izquierda, arriba, ..) = m.margen;
+        salida.push((RATON, Suceso::Posicion { x: x.saturating_sub(izquierda).max(0), y: y.saturating_sub(arriba).max(0) }));
+        self.botones_del_raton(botones, salida);
+        if rueda != 0 {
+            let vertical = rueda * controlador::familias::entrada::PASOS_RUEDA;
+            salida.push((RATON, Suceso::Rueda { vertical, horizontal: 0 }));
         }
     }
 

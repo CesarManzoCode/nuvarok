@@ -16,17 +16,19 @@ Módulo de la familia `entrada` ([entrada](entrada.md)): tabletas y pantallas Wa
 ## Qué hace y qué promete
 - Penpartner, PL, PTU, DTU, Graphire, Bamboo, Intuos 1 a 5, Intuos Pro, Cintiq y
   digitalizadores de portátil: lápiz con presión, inclinación, giro, goma y
-  serie; teclas, aros y tiras; toque de dos o muchos dedos.
+  serie; teclas, aros y tiras; toque de dos o muchos dedos; ratón y lente.
+- El receptor inalámbrico (con batería), el mando ExpressKey Remote, el Bamboo
+  Pad y el digitalizador EMR por I²C sin HID (`WAC_I2C_EMR`).
 - Las modernas (Wacom One de pantalla, Pro de 2017 y posteriores, CTL-4100) y las de I²C son HID y
-  las llevan `hid-usb` y `hid-i2c`, con las correcciones de [hid](hid.md).
+  las llevan `hid-usb` y `hid-i2c`, con las correcciones de [hid](hid.md), aro
+  incluido.
 
 ## Lo que falta
-- El ratón y la lente de las tabletas, el aerógrafo (rueda), el receptor
-  inalámbrico, el mando ExpressKey Remote y el Bamboo Pad.
-- Bluetooth. La I²C no HID (`wacom_i2c`), sin identificador de ACPI.
-- En las modernas, el aro y las teclas salen solo si su descriptor las declara
-  como botones; el aro no sale.
-- No se avisa la batería ni se dan las luces de modo ni las pantallas OLED.
+- La rueda del aerógrafo. Bluetooth.
+- En las modernas, las teclas salen solo si su descriptor las declara como
+  botones.
+- La batería solo del receptor y del mando; no se dan las luces de modo ni las
+  pantallas OLED.
 
 ## Pruebas
 Sin pruebas automáticas; no se ha probado con el aparato.

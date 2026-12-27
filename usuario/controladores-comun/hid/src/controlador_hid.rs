@@ -17,9 +17,11 @@ use controlador::modulo::Diario;
 use controlador::{Causa, Fallo};
 
 use crate::descriptor::{Descriptor, TipoInforme};
+use crate::dispositivo::Dispositivo;
 use crate::fuerza::Fuerza;
 use crate::informe;
 use crate::interprete::{Datos, Interprete};
+use crate::mapacalor::MapaDeCalor;
 use crate::usos::dig;
 
 /// Lo que entregó el transporte al atender un aviso.
@@ -85,6 +87,11 @@ impl<T: Transporte + 'static> ControladorHid<T> {
         diario.anotar(format!("descriptor de informes de {} bytes", descriptor.len()));
         let mut descriptor = Descriptor::analizar(descriptor)?;
         crate::rarezas::corregir(datos.fabricante, &mut descriptor);
+        // Un panel de mapas de calor lo calcula todo aquí: otro camino.
+        if let Some(mapa) = MapaDeCalor::detectar(&descriptor, &datos) {
+            let mayor = descriptor.mayor(TipoInforme::Entrada);
+            return Dispositivo::arrancar(Box::new(transporte), mapa, mayor, diario);
+        }
         let razer = datos.fabricante == 0x1532 && transporte.interfaz() == Some(0);
         let interprete = Interprete::nuevo(descriptor, datos);
         if !interprete.util() {

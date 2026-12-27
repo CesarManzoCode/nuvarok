@@ -26,6 +26,7 @@ pub mod i2c;
 pub mod informe;
 pub mod interprete;
 pub mod luces;
+pub mod mapacalor;
 pub mod rarezas;
 pub mod usb;
 pub mod usos;

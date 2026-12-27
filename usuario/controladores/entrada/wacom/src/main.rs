@@ -8,7 +8,11 @@
 
 extern crate alloc;
 
+mod bamboo_pad;
 mod formatos;
+mod i2c;
+mod inalambrico;
+mod mando;
 mod modelos;
 
 use alloc::boxed::Box;
@@ -26,7 +30,7 @@ use hid::{Descriptor, TipoInforme};
 use tactil::usb::Tuberia;
 use tactil::{Ficha, Linea, Medida, Montado, Tactil};
 
-use formatos::{Estado, LAPIZ, TACTO};
+use formatos::{BOTONES_RATON, Estado, LAPIZ, RATON, TACTO};
 use modelos::{Formato, Modelo};
 
 const fn wacom(producto: u16, fila: u64) -> Regla {
@@ -64,10 +68,21 @@ controlador::modulo! {
         wacom(0x309, 132), wacom(0x30a, 133), wacom(0x30c, 134), wacom(0x325, 135), wacom(0x323, 136),
         wacom(0x33b, 137), wacom(0x33c, 138), wacom(0x33d, 139), wacom(0x33e, 140), wacom(0x343, 141),
         wacom(0x37a, 142), wacom(0x37b, 143),
+        // El receptor inalámbrico (su primera interfaz), el mando ExpressKey, el
+        // Bamboo Pad y los digitalizadores de I²C sin HID.
+        Regla::usb(0x056a, 0x84).numero_interfaz(0).dato(RECEPTOR),
+        wacom(0x331, MANDO), wacom(0x318, BAMBOO_PAD), wacom(0x319, BAMBOO_PAD),
+        Regla::acpi("WAC_I2C_EMR").dato(I2C),
     ],
     firmware: &[],
     iniciar: iniciar,
 }
+
+/// Los `dato` de los que no salen de `MODELOS`.
+const RECEPTOR: u64 = 1000;
+const MANDO: u64 = 1001;
+const BAMBOO_PAD: u64 = 1002;
+const I2C: u64 = 1003;
 
 const PLAZO_MS: u32 = 500;
 const PEDIR_DESCRIPTOR: u8 = 0x06;
@@ -83,82 +98,153 @@ const TECLAS: [u16; 21] = {
     t
 };
 
-struct Wacom {
-    aparato: Box<dyn AparatoUsb>,
-    modelo: &'static Modelo,
+/// Una interfaz que manda informes de la tableta.
+struct Canal {
     interfaz: u8,
-    entrada: Tuberia,
     estado: Estado,
     /// El informe de modo: (número, valor, largo).
     modo: Option<(u8, u8, usize)>,
+}
+
+struct Wacom {
+    aparato: Box<dyn AparatoUsb>,
+    modelo: &'static Modelo,
+    entrada: Tuberia,
+    canal: Canal,
     nuevo: bool,
 }
 
-impl Wacom {
-    fn poner_modo(&self) -> Result<(), Fallo> {
-        let Some((id, valor, largo)) = self.modo else { return Ok(()) };
-        let mut datos = alloc::vec![0u8; largo.clamp(2, 64)];
-        datos[0] = id;
-        datos[1] = valor;
-        let p = Pedido {
-            tipo: tipo::CLASE | tipo::INTERFAZ,
-            pedido: PONER_INFORME,
-            valor: 0x0300 | u16::from(id),
-            indice: u16::from(self.interfaz),
-        };
-        self.aparato.control_salida(p, &datos, PLAZO_MS)
-    }
+/// Pone un informe de característica.
+fn poner(aparato: &dyn AparatoUsb, interfaz: u8, id: u8, datos: &[u8]) -> Result<(), Fallo> {
+    let p = Pedido {
+        tipo: tipo::CLASE | tipo::INTERFAZ,
+        pedido: PONER_INFORME,
+        valor: 0x0300 | u16::from(id),
+        indice: u16::from(interfaz),
+    };
+    aparato.control_salida(p, datos, PLAZO_MS)
+}
 
-    fn ficha_lapiz(&self) -> InfoAparato {
-        let m = self.modelo;
-        let (izquierda, arriba, derecha, abajo) = m.margen;
-        let teclas = usize::from(m.teclas).saturating_add(m.pad.teclas_aparte()).min(TECLAS.len());
+/// El descriptor HID de una interfaz.
+fn descriptor_de(aparato: &dyn AparatoUsb, interfaz: u8) -> Result<Descriptor, Fallo> {
+    let mut bytes = alloc::vec![0u8; 4096];
+    let p = Pedido {
+        tipo: tipo::ESTANDAR | tipo::INTERFAZ,
+        pedido: PEDIR_DESCRIPTOR,
+        valor: 0x2200,
+        indice: u16::from(interfaz),
+    };
+    let leidos = aparato.control_entrada(p, &mut bytes, PLAZO_MS).map_err(|f| f.en("el descriptor de la Wacom"))?;
+    bytes.truncate(leidos);
+    Descriptor::analizar(&bytes)
+}
+
+fn poner_modo(aparato: &dyn AparatoUsb, canal: &Canal) -> Result<(), Fallo> {
+    let Some((id, valor, largo)) = canal.modo else { return Ok(()) };
+    let mut datos = alloc::vec![0u8; largo.clamp(2, 64)];
+    datos[0] = id;
+    datos[1] = valor;
+    poner(aparato, canal.interfaz, id, &datos)
+}
+
+/// Lo que esa interfaz da de una tableta de ese modelo, según su descriptor.
+fn canal(modelo: &Modelo, interfaz: u8, descriptor: &Descriptor) -> Canal {
+    let mayor = descriptor.mayor(TipoInforme::Entrada);
+    // La interfaz de los dedos es la de los informes largos.
+    let solo_tacto = matches!(modelo.formato, Formato::Toque24 | Formato::Toque27);
+    let tacto = solo_tacto || (modelo.dedos > 0 && mayor >= 14);
+    let bamboo = modelo.formato == Formato::Bamboo;
+    let escala = (
+        extension(descriptor, 0x0001_0030).unwrap_or(if bamboo { 4095 } else { modelo.x_max }),
+        extension(descriptor, 0x0001_0031).unwrap_or(if bamboo { 4095 } else { modelo.y_max }),
+    );
+    let pedido = match modelo.formato {
+        Formato::Toque24 => Some((18u8, 2u8)),
+        Formato::Toque27 => Some((131, 2)),
+        Formato::Tpc => (tacto && modelo.marca(modelos::MODO_TPC)).then_some((3, 4)),
+        _ => (!tacto).then_some((2, 2)),
+    };
+    let modo = pedido.and_then(|(id, v)| {
+        let largo = descriptor.largo(TipoInforme::Caracteristica, id)?;
+        Some((id, v, largo + 1))
+    });
+    Canal { interfaz, estado: Estado::nuevo(!tacto, tacto, escala), modo }
+}
+
+fn ficha_lapiz(aparato: &dyn AparatoUsb, m: &Modelo) -> InfoAparato {
+    let (izquierda, arriba, derecha, abajo) = m.margen;
+    let teclas = usize::from(m.teclas).saturating_add(m.pad.teclas_aparte()).min(TECLAS.len());
+    let ficha = Ficha {
+        id: LAPIZ,
+        clase: if m.marca(modelos::EN_PANTALLA) { clase::LAPIZ } else { clase::TABLETA | clase::LAPIZ },
+        nombre: m.nombre,
+        fabricante: aparato.fabricante(),
+        producto: aparato.producto(),
+        version: aparato.version(),
+        medida: Medida {
+            x_max: (m.x_max - izquierda - derecha).max(1),
+            y_max: (m.y_max - arriba - abajo).max(1),
+            x_res: m.resolucion,
+            y_res: m.resolucion,
+        },
+        presion: true,
+        botones: &TECLAS[..teclas],
+        ..Ficha::default()
+    };
+    let mut a = tactil::aparato(&ficha, Conexion::Usb, &aparato.ruta());
+    a.capacidades.inclinacion = m.formato == Formato::Intuos && !m.marca(modelos::SIN_INCLINACION);
+    // El aro da su posición; las tiras, la del dedo.
+    let (ejes, maximo) = m.pad.ejes();
+    for &e in ejes {
+        a.capacidades.ejes.push(InfoEje { eje: e, minimo: 0, maximo, zona_muerta: 0, resolucion: 0 });
+    }
+    a
+}
+
+fn ficha_tacto(aparato: &dyn AparatoUsb, m: &Modelo, (x_max, y_max): (i32, i32)) -> InfoAparato {
+    let pantalla = m.marca(modelos::EN_PANTALLA);
+    let ficha = Ficha {
+        id: TACTO,
+        clase: if pantalla { clase::PANTALLA } else { clase::PANEL },
+        nombre: m.nombre,
+        fabricante: aparato.fabricante(),
+        producto: aparato.producto(),
+        version: aparato.version(),
+        medida: Medida { x_max, y_max, x_res: 0, y_res: 0 },
+        contactos: m.dedos.max(1),
+        tamano: !m.marca(modelos::SIN_TAMANO),
+        botones: if pantalla { &[] } else { &[boton::IZQUIERDO, boton::DERECHO, boton::ATRAS, boton::ADELANTE] },
+        ..Ficha::default()
+    };
+    tactil::aparato(&ficha, Conexion::Usb, &aparato.ruta())
+}
+
+/// Los aparatos de entrada que da esa interfaz.
+fn fichas(aparato: &dyn AparatoUsb, m: &Modelo, estado: &Estado, lista: &mut Vec<InfoAparato>) {
+    if estado.hay_lapiz {
+        lista.push(ficha_lapiz(aparato, m));
+    }
+    if estado.hay_tacto {
+        lista.push(ficha_tacto(aparato, m, estado.tacto));
+    }
+    if estado.hay_raton {
         let ficha = Ficha {
-            id: LAPIZ,
-            clase: if m.marca(modelos::EN_PANTALLA) { clase::LAPIZ } else { clase::TABLETA | clase::LAPIZ },
-            nombre: m.nombre,
-            fabricante: self.aparato.fabricante(),
-            producto: self.aparato.producto(),
-            version: self.aparato.version(),
-            medida: Medida {
-                x_max: (m.x_max - izquierda - derecha).max(1),
-                y_max: (m.y_max - arriba - abajo).max(1),
-                x_res: m.resolucion,
-                y_res: m.resolucion,
-            },
-            presion: true,
-            botones: &TECLAS[..teclas],
+            id: RATON,
+            clase: clase::RATON,
+            nombre: "ratón de tableta Wacom",
+            fabricante: aparato.fabricante(),
+            producto: aparato.producto(),
+            medida: Medida { x_max: m.x_max, y_max: m.y_max, x_res: m.resolucion, y_res: m.resolucion },
+            botones: &BOTONES_RATON,
             ..Ficha::default()
         };
-        let mut a = tactil::aparato(&ficha, Conexion::Usb, &self.aparato.ruta());
-        a.capacidades.inclinacion = m.formato == Formato::Intuos && !m.marca(modelos::SIN_INCLINACION);
-        // El aro da su posición; las tiras, la del dedo.
-        let (ejes, maximo) = m.pad.ejes();
-        for &e in ejes {
-            a.capacidades.ejes.push(InfoEje { eje: e, minimo: 0, maximo, zona_muerta: 0, resolucion: 0 });
-        }
-        a
+        lista.push(tactil::aparato(&ficha, Conexion::Usb, &aparato.ruta()));
     }
+}
 
-    fn ficha_tacto(&self) -> InfoAparato {
-        let m = self.modelo;
-        let (x_max, y_max) = self.estado.tacto;
-        let pantalla = m.marca(modelos::EN_PANTALLA);
-        let ficha = Ficha {
-            id: TACTO,
-            clase: if pantalla { clase::PANTALLA } else { clase::PANEL },
-            nombre: m.nombre,
-            fabricante: self.aparato.fabricante(),
-            producto: self.aparato.producto(),
-            version: self.aparato.version(),
-            medida: Medida { x_max, y_max, x_res: 0, y_res: 0 },
-            contactos: m.dedos.max(1),
-            tamano: !m.marca(modelos::SIN_TAMANO),
-            botones: if pantalla { &[] } else { &[boton::IZQUIERDO, boton::DERECHO, boton::ATRAS, boton::ADELANTE] },
-            ..Ficha::default()
-        };
-        tactil::aparato(&ficha, Conexion::Usb, &self.aparato.ruta())
-    }
+/// Qué aparatos se han visto: cambia cuando aparece uno.
+fn vistos(e: &Estado) -> (bool, bool, bool) {
+    (e.hay_lapiz, e.hay_tacto, e.hay_raton)
 }
 
 impl Linea for Wacom {
@@ -182,18 +268,13 @@ impl Tactil for Wacom {
 
     fn aparatos(&self) -> Vec<InfoAparato> {
         let mut a = Vec::new();
-        if self.estado.hay_lapiz {
-            a.push(self.ficha_lapiz());
-        }
-        if self.estado.hay_tacto {
-            a.push(self.ficha_tacto());
-        }
+        fichas(self.aparato.as_ref(), self.modelo, &self.canal.estado, &mut a);
         a
     }
 
     fn iniciar(&mut self, diario: &mut Diario) -> Result<(), Fallo> {
-        self.estado.olvidar();
-        if let Err(f) = self.poner_modo() {
+        self.canal.estado.olvidar();
+        if let Err(f) = poner_modo(self.aparato.as_ref(), &self.canal) {
             diario.avisar(format!("la tableta no aceptó su modo de datos: {}", f));
         }
         diario.anotar(self.describir());
@@ -205,9 +286,9 @@ impl Tactil for Wacom {
             return Err(Fallo::ausente("USB"));
         }
         if let Some(b) = self.entrada.recoger(self.aparato.as_ref())? {
-            let antes = (self.estado.hay_lapiz, self.estado.hay_tacto);
-            self.estado.informe(self.modelo, &b, salida);
-            self.nuevo |= antes != (self.estado.hay_lapiz, self.estado.hay_tacto);
+            let antes = vistos(&self.canal.estado);
+            self.canal.estado.informe(self.modelo, &b, salida);
+            self.nuevo |= antes != vistos(&self.canal.estado);
         }
         Ok(())
     }
@@ -232,7 +313,7 @@ impl Tactil for Wacom {
             self.modelo.nombre,
             self.aparato.fabricante(),
             self.aparato.producto(),
-            self.interfaz,
+            self.canal.interfaz,
             self.entrada.punto
         )
     }
@@ -245,12 +326,36 @@ fn extension(d: &Descriptor, uso: u32) -> Option<i32> {
 
 fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorEntrada>, Fallo> {
     let Contexto { aparato, avisos, diario, dato, .. } = contexto;
+    if dato == I2C {
+        return i2c::iniciar(aparato.i2c()?, avisos, diario);
+    }
     let mut aparato = match aparato {
         AparatoModulo::Usb(u) => u,
         otro => otro.usb()?,
     };
+    match dato {
+        RECEPTOR => return inalambrico::iniciar(aparato, avisos, diario),
+        MANDO => return mando::iniciar(aparato, avisos, diario),
+        BAMBOO_PAD => return bamboo_pad::iniciar(aparato, avisos, diario),
+        _ => {}
+    }
     let modelo = usize::try_from(dato).ok().and_then(|i| modelos::MODELOS.get(i));
     let Some(modelo) = modelo else { return Err(Fallo::no_soportado("una Wacom fuera de la tabla")) };
+    let (interfaz, punto) = entrada_hid(aparato.as_mut())?;
+    let descriptor = descriptor_de(aparato.as_ref(), interfaz)?;
+    let mayor = descriptor.mayor(TipoInforme::Entrada);
+    let wacom = Wacom {
+        entrada: Tuberia::nueva(punto, mayor.saturating_add(1).clamp(64, 512)),
+        canal: canal(modelo, interfaz, &descriptor),
+        aparato,
+        modelo,
+        nuevo: false,
+    };
+    Montado::arrancar(wacom, avisos, diario)
+}
+
+/// Toma la interfaz HID que eligió la regla y da su número y su entrada.
+fn entrada_hid(aparato: &mut dyn AparatoUsb) -> Result<(u8, u8), Fallo> {
     let interfaces = aparato.interfaces();
     let Some(i) = interfaces.first().filter(|i| i.clase == 3) else {
         return Err(Fallo::no_soportado("la interfaz de la Wacom no es HID"));
@@ -260,45 +365,5 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorEntrada>, Fallo> {
     };
     let interfaz = i.numero;
     aparato.tomar_interfaz(interfaz)?;
-
-    let mut bytes = alloc::vec![0u8; 4096];
-    let p = Pedido {
-        tipo: tipo::ESTANDAR | tipo::INTERFAZ,
-        pedido: PEDIR_DESCRIPTOR,
-        valor: 0x2200,
-        indice: u16::from(interfaz),
-    };
-    let leidos = aparato.control_entrada(p, &mut bytes, PLAZO_MS).map_err(|f| f.en("el descriptor de la Wacom"))?;
-    bytes.truncate(leidos);
-    let descriptor = Descriptor::analizar(&bytes)?;
-    let mayor = descriptor.mayor(TipoInforme::Entrada);
-
-    // La interfaz de los dedos es la de los informes largos.
-    let solo_tacto = matches!(modelo.formato, Formato::Toque24 | Formato::Toque27);
-    let tacto = solo_tacto || (modelo.dedos > 0 && mayor >= 14);
-    let por_omision = if modelo.formato == Formato::Bamboo { 4095 } else { modelo.x_max };
-    let escala = (
-        extension(&descriptor, 0x0001_0030).unwrap_or(por_omision),
-        extension(&descriptor, 0x0001_0031).unwrap_or(if modelo.formato == Formato::Bamboo { 4095 } else { modelo.y_max }),
-    );
-    let pedido = match modelo.formato {
-        Formato::Toque24 => Some((18u8, 2u8)),
-        Formato::Toque27 => Some((131, 2)),
-        Formato::Tpc => (tacto && modelo.marca(modelos::MODO_TPC)).then_some((3, 4)),
-        _ => (!tacto).then_some((2, 2)),
-    };
-    let modo = pedido.and_then(|(id, v)| {
-        let largo = descriptor.largo(TipoInforme::Caracteristica, id)?;
-        Some((id, v, largo + 1))
-    });
-    let wacom = Wacom {
-        entrada: Tuberia::nueva(punto, mayor.saturating_add(1).clamp(64, 512)),
-        estado: Estado::nuevo(!tacto, tacto, escala),
-        aparato,
-        modelo,
-        interfaz,
-        modo,
-        nuevo: false,
-    };
-    Montado::arrancar(wacom, avisos, diario)
+    Ok((interfaz, punto))
 }

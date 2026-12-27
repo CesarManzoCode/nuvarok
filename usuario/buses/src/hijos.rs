@@ -43,7 +43,7 @@ use nv::sinc::Mutex;
 use nv::tiempo::monotonico;
 use nv::{Canal, Error, Puerto, eprintln};
 
-use crate::sondeo;
+use crate::{apple, paneles, sondeo};
 
 const PILA: usize = 512 * 1024;
 const COLA: u64 = 0;
@@ -110,7 +110,12 @@ pub(crate) struct Hijos {
 }
 
 impl Hijos {
-    pub fn empezar(administrador: Administrador, esperados: Arc<Esperados>, ssif: Option<u16>) -> Result<Hijos, Fallo> {
+    pub fn empezar(
+        administrador: Administrador,
+        esperados: Arc<Esperados>,
+        ssif: Option<u16>,
+        equipo: Option<(String, String)>,
+    ) -> Result<Hijos, Fallo> {
         let puerto = Puerto::crear().con("PuertoCrear")?;
         let copia = Puerto::desde_manija(puerto.duplicar_igual().con("ManijaDuplicar del puerto")?);
         let cola = Arc::new(Mutex::new(VecDeque::new()));
@@ -128,6 +133,8 @@ impl Hijos {
             conexiones: Vec::new(),
             siguiente: PROVEEDORES,
             revisar: i64::MAX,
+            no_son_de_apple: Vec::new(),
+            equipo,
         };
         nv::hilo::crear("buses hijos", PILA, Box::new(move || h.correr()))
             .map(nv::hilo::HiloUnido::desprender)
@@ -220,6 +227,10 @@ struct Hilo {
     siguiente: u64,
     /// Cuándo volver a mirar.
     revisar: i64,
+    /// Los hijos de un controlador SPI ya mirados y sin propiedades de Apple.
+    no_son_de_apple: Vec<String>,
+    /// Fabricante y nombre del equipo, para el controlador del 8042.
+    equipo: Option<(String, String)>,
 }
 
 // --- Los modos que dice el ACPI ----------------------------------------------------------------
@@ -511,6 +522,9 @@ impl Hilo {
         let de = format!("{}/{}", entrada.ruta(), lugar);
         let (bus, identidad, ruta, nombre) = match cosa {
             Cosa::I2c(b) => {
+                if primera && entrada.es_pci() && (entrada.clase, entrada.subclase) == (0x0c, 0x05) {
+                    self.publicar_panel(id, lugar, &entrada, b, &compuerta);
+                }
                 // Solo la primera salida de un SMBus del chipset: ahí van los módulos.
                 if entrada.es_pci() && (entrada.clase, entrada.subclase) == (0x0c, 0x05) {
                     self.publicar_del_chipset(id, lugar, primera, &entrada, b, &compuerta);
@@ -606,6 +620,51 @@ impl Hilo {
         }
     }
 
+    /// Lo del puntero PS/2 que sale por el SMBus del chipset: el nombre del
+    /// equipo y el panel que además contesta ahí. El panel se publica primero
+    /// como relevo, con el que el 8042 calla su puerto, y después como panel.
+    fn publicar_panel(&mut self, id: u32, lugar: &str, entrada: &EntradaAparato, comun: &Arc<dyn BusI2c>, compuerta: &Compuerta) {
+        let lista = match self.administrador.listar() {
+            Ok((l, _)) => l,
+            Err(e) => {
+                self.avisar(format!("no se buscó el panel por SMBus: la lista de aparatos: {} ({:?})", e.nombre(), e));
+                return;
+            }
+        };
+        let mut punteros = Vec::new();
+        for e in lista.iter().filter(|e| e.bus == codigo_bus::ACPI) {
+            match self.administrador.identidad(e) {
+                Ok(i) if paneles::es_puntero(&i.textos) => punteros.push(i.textos),
+                Ok(_) => {}
+                Err(x) => self.anotar(format!("{}: sin su identidad: {} ({:?})", e.ruta(), x.nombre(), x)),
+            }
+        }
+        if punteros.is_empty() {
+            return;
+        }
+        let ocupadas = self.reclamadas(id);
+        let velocidad = comun.velocidad_maxima().min(100_000);
+        let mut publicar = Vec::new();
+        if let Some((fabricante, producto)) = &self.equipo {
+            let ids = Identidad::otro("i2c", &["equipo-ps2", fabricante, producto]);
+            let sin_bus: Arc<dyn BusI2c> = Arc::new(paneles::SinBus);
+            publicar.push((ids, sin_bus, 0, "equipo"));
+        }
+        if let Some(panel) = paneles::hallar(&**comun, compuerta, &punteros, &ocupadas) {
+            for (nombre, corto) in [(panel.relevo, "relevo"), (panel.nombre, "panel")] {
+                publicar.push((Identidad::otro("i2c", &[nombre]), Arc::clone(comun), panel.direccion, corto));
+            }
+        }
+        for (identidad, bus, direccion, corto) in publicar {
+            let ruta = format!("i2c:{}/{}/{:02x}/{}", entrada.ruta(), lugar, direccion, corto);
+            let que = AparatoPublicado { padre: entrada.direccion, ..AparatoPublicado::nuevo(BusAparato::I2c, identidad, &ruta, corto) };
+            let donde = remoto::i2c::Lugar { direccion, diez_bits: false, velocidad };
+            if let Err(f) = self.publicar(que, id, lugar, Entregable::I2c(bus, donde), None) {
+                self.avisar(format!("{}", f));
+            }
+        }
+    }
+
     // --- Los del ACPI ----------------------------------------------------------------------------
 
     fn conexiones(&mut self, e: &EntradaAparato) -> Option<Arc<Vec<Conexion>>> {
@@ -657,6 +716,14 @@ impl Hilo {
                 falta = true;
                 continue;
             };
+            let conexiones = if conexiones.is_empty() {
+                match self.de_apple(e) {
+                    Some(c) => c,
+                    None => continue,
+                }
+            } else {
+                conexiones
+            };
             if conexiones.iter().all(|c| self.bus_de(c).is_none()) {
                 continue;
             }
@@ -676,6 +743,49 @@ impl Hilo {
         if falta {
             self.revisar = monotonico().saturating_add(REVISION);
         }
+    }
+
+    /// La conexión de un aparato sin `_CRS` que cuelga de un controlador SPI,
+    /// según las propiedades de Apple. Lo deja tomado si es de esos.
+    fn de_apple(&mut self, e: &EntradaAparato) -> Option<Arc<Vec<Conexion>>> {
+        let ruta = normal(e.ruta().strip_prefix("acpi:").unwrap_or(e.ruta()));
+        let (madre, _) = ruta.rsplit_once('.')?;
+        let es_spi = |p: &Padre| p.ruta.as_deref() == Some(madre) && p.cosas.iter().any(|(_, c)| matches!(c, Cosa::Spi(_)));
+        if !self.padres.iter().any(es_spi) || self.no_son_de_apple.iter().any(|n| n == e.nombre()) {
+            return None;
+        }
+        // Ocupado o tardando: otra vez será.
+        let Ok(Obtenido::Acpi(aparato, testigo)) = self.administrador.tomar_de_bus(e.nombre()) else { return None };
+        let copia = match aparato.duplicar() {
+            Ok(c) => Local::nuevo(c, None, Arc::new(SinGpio)),
+            Err(x) => {
+                self.anotar(format!("{}: ManijaDuplicar del aparato ACPI: {} ({:?})", ruta, x.nombre(), x));
+                return None;
+            }
+        };
+        let bus = match apple::conexion(&copia) {
+            Ok(Some(b)) => b,
+            otro => {
+                if let Err(f) = otro {
+                    self.avisar(format!("{}", f));
+                }
+                self.no_son_de_apple.push(String::from(e.nombre()));
+                return None;
+            }
+        };
+        let lista = Arc::new(alloc::vec![Conexion { rutas: alloc::vec![String::from(madre)], indice: 0, bus }]);
+        self.conexiones.retain(|(n, _)| n != e.nombre());
+        self.conexiones.push((String::from(e.nombre()), Arc::clone(&lista)));
+        let dependencias = dependencias(&aparato);
+        self.aparatos.push(Tomado {
+            nombre: String::from(e.nombre()),
+            aparato: Arc::new(aparato),
+            _testigo: testigo,
+            dependencias,
+            desde: monotonico(),
+            fallidas: Vec::new(),
+        });
+        Some(lista)
     }
 
     /// Toma uno y publica sus conexiones. `false` si todavía espera algo.
