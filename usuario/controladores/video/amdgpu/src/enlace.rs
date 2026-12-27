@@ -50,8 +50,8 @@ impl Pantalla {
         Ok(Pantalla(motor, true, cursor))
     }
 
-    /// Para las demás gráficas: con el motor entero si su BIOS lo permite; si no, con la señal del firmware, y
-    /// entonces dice por qué.
+    /// Para las demás gráficas: con el motor entero si su BIOS lo permite; si
+    /// no, con la señal del firmware, y entonces dice por qué.
     pub fn tomar_general(regs: &dyn Registros, atom: &mut Atom) -> R<(Pantalla, Option<Falla>)> {
         // La DCE 12 no tiene otra forma de poner sus tiempos y su reloj.
         let tiempos = regs.generacion().version.0 == 12;
