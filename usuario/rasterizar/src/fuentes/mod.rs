@@ -91,7 +91,7 @@ pub fn del_sistema(c: char, ancho: f64, estilo: Estilo, m: &Matriz, camino: &mut
     let columnas = f64::from(ultima - primera + 1);
     // Una fila del glifo: las mayúsculas (10 filas) miden 0,7 cuadratines.
     let alto = 0.07;
-    let ancho = ancho.abs().max(0.05);
+    let ancho = crate::numeros::absoluto(ancho).max(0.05);
     let paso = (ancho * 0.86 / columnas).min(0.1);
     let izquierda = (ancho - paso * columnas) / 2.0;
     let grosor = if estilo.negrita { paso.max(alto) * 0.7 } else { paso.max(alto) * 0.2 };
