@@ -20,3 +20,5 @@ comun = { path = "../../comun" }
 biblioteca = { path = "../biblioteca" }
 archivos = { path = "../archivos" }
 cripto = { path = "../cripto" }
+controlador = { path = "../controlador" }
+buses = { path = "../buses" }

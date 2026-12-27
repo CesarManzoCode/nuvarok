@@ -26,7 +26,7 @@ use biblioteca::{Canal, Error};
 use crate::errores::ErrorUsuarios;
 use crate::modelo::{CambiosUsuario, NuevoUsuario, Politica, Sujeto};
 use crate::protocolo::{
-    CABECERA_RESPUESTA, Estadisticas, InfoGrupo, InfoSesion, InfoUsuario, escribir_cambios_usuario, escribir_nuevo_usuario,
+    CABECERA_RESPUESTA, EstadoHuella, PasoHuella, Estadisticas, InfoGrupo, InfoSesion, InfoUsuario, escribir_cambios_usuario, escribir_nuevo_usuario,
     contrasena, escribir_politica, escribir_sujeto, leer_politica, operacion, peticion,
 };
 
@@ -238,6 +238,103 @@ impl Cliente {
     pub fn yo(&self) -> R<InfoSesion> {
         let r = self.simple(operacion::YO, &[])?;
         Ok(InfoSesion::leer(&mut Lector::nuevo(&r.cuerpo))?)
+    }
+
+    // ---- Huella ----------------------------------------------------------
+
+    /// Empieza a registrar una huella de `cuenta` (vacía: la propia); se sigue
+    /// con `huella_estado`. El dueño no necesita contraseña.
+    pub fn huella_inscribir(&self, cuenta: &str, etiqueta: &str, contrasena: &[u8]) -> R<()> {
+        let mut e = Escritor::nuevo();
+        e.texto(etiqueta);
+        e.trozo(contrasena);
+        e.texto(&self.origen);
+        e.texto(cuenta);
+        self.simple(operacion::HUELLA_INSCRIBIR, &e.en_bytes())?;
+        Ok(())
+    }
+
+    /// Empieza a entrar con huella como `nombre`; se sigue con `huella_estado`.
+    pub fn huella_entrar(&self, nombre: &str) -> R<()> {
+        let mut e = Escritor::nuevo();
+        e.texto(nombre);
+        e.texto(&self.origen);
+        self.simple(operacion::HUELLA_ENTRAR, &e.en_bytes())?;
+        Ok(())
+    }
+
+    /// Cómo va la lectura; con `Entrado` viene además la entrada. Conviene
+    /// preguntar unas cuantas veces por segundo.
+    pub fn huella_estado(&self) -> R<(EstadoHuella, Option<Entrada>)> {
+        let mut r = self.simple(operacion::HUELLA_ESTADO, &[])?;
+        let mut l = Lector::nuevo(&r.cuerpo);
+        let estado = EstadoHuella::leer(&mut l)?;
+        if estado.paso != PasoHuella::Entrado {
+            return Ok((estado, None));
+        }
+        let info = InfoSesion::leer(&mut l)?;
+        let archivos = ClienteArchivos::nuevo(Cliente::una_manija(&mut r)?);
+        Ok((estado, Some(Entrada { info, archivos })))
+    }
+
+    pub fn huella_cancelar(&self) -> R<()> {
+        self.simple(operacion::HUELLA_CANCELAR, &[])?;
+        Ok(())
+    }
+
+    /// Si `cuenta` (vacía: la propia) puede entrar con huella, y las suyas:
+    /// número, nombre y si valen para el super sudo.
+    pub fn huella_listar(&self, cuenta: &str) -> R<(bool, Vec<(u32, String, bool)>)> {
+        let mut e = Escritor::nuevo();
+        e.texto(cuenta);
+        let r = self.simple(operacion::HUELLA_LISTAR, &e.en_bytes())?;
+        let mut l = Lector::nuevo(&r.cuerpo);
+        let activa = l.booleano()?;
+        let mut huellas = Vec::new();
+        for _ in 0..l.u32()? {
+            huellas.push((l.u32()?, l.cadena()?, l.booleano()?));
+        }
+        Ok((activa, huellas))
+    }
+
+    /// Borra una huella de `cuenta` (vacía: la propia); el texto no vacío avisa
+    /// que quedó en el lector.
+    pub fn huella_borrar(&self, cuenta: &str, id: u32) -> R<String> {
+        let mut e = Escritor::nuevo();
+        e.u32(id);
+        e.texto(cuenta);
+        let r = self.simple(operacion::HUELLA_BORRAR, &e.en_bytes())?;
+        Ok(Lector::nuevo(&r.cuerpo).cadena()?)
+    }
+
+    /// Que las huellas de ahora de `cuenta` valgan o no para el super sudo
+    /// (vacía y `false`: las de todas).
+    pub fn huella_super_sudo(&self, cuenta: &str, si: bool) -> R<()> {
+        let mut e = Escritor::nuevo();
+        e.texto(cuenta);
+        e.booleano(si);
+        self.simple(operacion::HUELLA_SUPER_SUDO, &e.en_bytes())?;
+        Ok(())
+    }
+
+    /// Empieza a comprobar un dedo contra las de `cuenta` que valen para super
+    /// sudo, sin abrir sesión; se sigue con `huella_estado`.
+    pub fn huella_comprobar(&self, cuenta: &str) -> R<()> {
+        let mut e = Escritor::nuevo();
+        e.texto(cuenta);
+        e.texto(&self.origen);
+        self.simple(operacion::HUELLA_COMPROBAR, &e.en_bytes())?;
+        Ok(())
+    }
+
+    /// Permite o no entrar con huella a la cuenta de la sesión.
+    pub fn huella_activar(&self, activa: bool, contrasena: &[u8]) -> R<()> {
+        let mut e = Escritor::nuevo();
+        e.booleano(activa);
+        e.trozo(contrasena);
+        e.texto(&self.origen);
+        self.simple(operacion::HUELLA_ACTIVAR, &e.en_bytes())?;
+        Ok(())
     }
 
     // ---- Derechos y testigos --------------------------------------------

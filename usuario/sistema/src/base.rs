@@ -155,6 +155,20 @@ pub fn conectar_sin_esperar(primera: &Canal) -> Result<Canal, String> {
     Ok(nuestro)
 }
 
+/// La conexión con `plataforma` que puede manejar las huellas, para
+/// `usuarios`. `buses` solo la da por la primera conexión, la de `sistema`, y
+/// como `conectar_sin_esperar` no espera a que la atienda.
+pub fn conectar_huellas(primera: &Canal) -> Result<Canal, String> {
+    while primera.leer().is_ok() {}
+    let (nuestro, suyo) = par()?;
+    let mut pedido = [0u8; 8];
+    pedido[4..].copy_from_slice(&buses::protocolo::operacion::CONECTAR_HUELLA.to_le_bytes());
+    primera
+        .escribir_moviendo(&pedido, alloc::vec![suyo.en_manija()])
+        .map_err(|e| format!("CanalEscribir: {} ({:?})", e.error.nombre(), e.error))?;
+    Ok(nuestro)
+}
+
 /// Un canal con un solo mensaje ya escrito.
 pub fn mensaje(datos: &[u8]) -> Result<Canal, String> {
     let (lectura, escritura) = par()?;

@@ -440,6 +440,12 @@ pub(crate) fn escribir_orden(e: &mut Escritor, orden: &Orden) {
                 OrdenHuella::BorrarTodas => {
                     e.u8(7);
                 }
+                OrdenHuella::Exportar { id } => {
+                    e.u8(8).u32(*id);
+                }
+                OrdenHuella::Importar { nombre, datos } => {
+                    e.u8(9).texto(nombre).bytes(datos);
+                }
             }
         }
         Orden::Acelerador(o) => {
@@ -453,6 +459,14 @@ pub(crate) fn escribir_orden(e: &mut Escritor, orden: &Orden) {
                 }
                 OrdenAcelerador::Reservar { contexto, bytes } => {
                     e.u8(3).u32(contexto).u64(bytes);
+                }
+                OrdenAcelerador::ReservarEn { contexto, bytes, zona } => {
+                    e.u8(9).u32(contexto).u64(bytes).u8(match zona {
+                        ZonaAcelerador::General => 0,
+                        ZonaAcelerador::Baja => 1,
+                        ZonaAcelerador::Alta => 2,
+                        ZonaAcelerador::Programa => 3,
+                    });
                 }
                 OrdenAcelerador::Liberar { contexto, bufer } => {
                     e.u8(4).u32(contexto).u32(bufer);
@@ -468,6 +482,15 @@ pub(crate) fn escribir_orden(e: &mut Escritor, orden: &Orden) {
                 }
                 OrdenAcelerador::Cancelar { contexto, cola } => {
                     e.u8(8).u32(contexto).u32(cola);
+                }
+                OrdenAcelerador::CrearContextoColumnas { columnas } => {
+                    e.u8(10).u32(columnas);
+                }
+                OrdenAcelerador::ConfigurarUnidad { contexto, unidad, configuracion, funcion } => {
+                    e.u8(11).u32(contexto).u32(unidad).u64(configuracion).u8(funcion);
+                }
+                OrdenAcelerador::Ejecutar { contexto, cola, unidad, instrucciones, bytes, argumentos, palabras } => {
+                    e.u8(12).u32(contexto).u32(cola).u32(unidad).u64(instrucciones).u32(bytes).u32(argumentos).u32(palabras);
                 }
             }
         }
@@ -501,6 +524,8 @@ pub(crate) fn leer_orden(l: &mut Lector<'_>) -> Result<Orden, Fallo> {
             5 => OrdenHuella::Cancelar,
             6 => OrdenHuella::Borrar { id: l.u32()? },
             7 => OrdenHuella::BorrarTodas,
+            8 => OrdenHuella::Exportar { id: l.u32()? },
+            9 => OrdenHuella::Importar { nombre: l.texto()?, datos: l.bytes()?.to_vec() },
             n => return Err(desconocido("orden de huella", u32::from(n))),
         }),
         11 => Orden::Acelerador(match l.u8()? {
@@ -518,6 +543,33 @@ pub(crate) fn leer_orden(l: &mut Lector<'_>) -> Result<Orden, Fallo> {
                 largo: l.u64()?,
             },
             8 => OrdenAcelerador::Cancelar { contexto: l.u32()?, cola: l.u32()? },
+            9 => OrdenAcelerador::ReservarEn {
+                contexto: l.u32()?,
+                bytes: l.u64()?,
+                zona: match l.u8()? {
+                    0 => ZonaAcelerador::General,
+                    1 => ZonaAcelerador::Baja,
+                    2 => ZonaAcelerador::Alta,
+                    3 => ZonaAcelerador::Programa,
+                    n => return Err(desconocido("zona de memoria", u32::from(n))),
+                },
+            },
+            10 => OrdenAcelerador::CrearContextoColumnas { columnas: l.u32()? },
+            11 => OrdenAcelerador::ConfigurarUnidad {
+                contexto: l.u32()?,
+                unidad: l.u32()?,
+                configuracion: l.u64()?,
+                funcion: l.u8()?,
+            },
+            12 => OrdenAcelerador::Ejecutar {
+                contexto: l.u32()?,
+                cola: l.u32()?,
+                unidad: l.u32()?,
+                instrucciones: l.u64()?,
+                bytes: l.u32()?,
+                argumentos: l.u32()?,
+                palabras: l.u32()?,
+            },
             n => return Err(desconocido("orden del acelerador", u32::from(n))),
         }),
         12 => Orden::Interruptor(l.logico()?),

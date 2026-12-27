@@ -83,6 +83,11 @@ OpenPGP, ver [tarjetas](tarjetas.md)), `nfc` (leer, escribir y emular NDEF, ver
 [nfc](nfc.md)) y `fido` (datos, PIN, credenciales, borrar, huellas, guiño y restablecer,
 ver [fido2](fido2.md)). Cada una abre la función en `buses`, la usa y la suelta.
 
+**`huella`** (`huella_ordenes.rs`, 2026-12-27, escrito, sin compilar ni probar): `listar`,
+`registrar <nombre>`, `borrar <número>` (con una cuenta al final, las de otra, con
+`super-sudo` delante), `entrar si|no` y `super-sudo si|no`. `super-sudo orden…` y
+`super-sudo levantar` leen el dedo si la persona lo permitió; Enter pasa a la clave.
+
 **`teclado`.** Dice la distribución puesta, las lista (`lista [texto]`) y pone
 una (`poner <nombre>`).
 La orden `bluetooth` (`orden_bluetooth.rs`) usa el servicio con una conexión que
@@ -90,6 +95,8 @@ pide a `sistema`; encender, visible y nombre los guarda en la configuración; lo
 archivos van con una conexión propia con `archivos`, con la credencial de quien
 los pide. Las difusiones de audio (`difusiones`, `difusion difundir|escuchar|parar`)
 van al perfil `le-audio` con una dirección nula.
+
+`bloquear` pide a [sistema](sistema.md) que bloquee la sesión.
 
 ## Se toca libremente
 Órdenes, textos de ayuda y colores.

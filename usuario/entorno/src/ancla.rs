@@ -124,11 +124,31 @@ pub mod orden {
     /// `disco` que solo alcanza esa unidad. Entera (`DISCOS`) recibe cualquier
     /// orden; si no, solo mira y mueve el disco de una óptica.
     pub const UNIDAD: u32 = 24;
+    /// `u32` sí o no, trozo clave (vacío al quitar): que las huellas de ahora de
+    /// la persona de esta conexión sirvan para el super sudo. Ponerlo pide la
+    /// llave.
+    pub const HUELLA_SUPER_SUDO: u32 = 25;
+    /// `u32` protecciones, `u32` minutos: como `LEVANTAR`, con el dedo en vez de
+    /// la clave. Falla si la persona no lo permitió; si no, empieza a leer.
+    pub const HUELLA_LEVANTAR: u32 = 26;
+    /// → `u32` `huella::*` y texto de lo que pide el lector.
+    pub const HUELLA_ESTADO: u32 = 27;
+    pub const HUELLA_CANCELAR: u32 = 28;
     /// `u32` protecciones → canal que el ancla cierra en cuanto dejan de estar
     /// abiertas para la sesión (se bajan, vencen o la sesión se va). Falla si
     /// no lo están. Quien entrega algo que solo vale mientras tanto (`sistema`)
     /// lo vigila y lo retira al cerrarse.
-    pub const VIGIA: u32 = 25;
+    pub const VIGIA: u32 = 29;
+}
+
+/// Cómo va una comprobación de dedo.
+pub mod huella {
+    /// Sigue: hay que volver a preguntar.
+    pub const ESPERA: u32 = 0;
+    /// Coincidió y ya está levantado.
+    pub const LEVANTADO: u32 = 1;
+    /// No coincidió o falló: queda la clave.
+    pub const NO: u32 = 2;
 }
 
 /// Cómo está el ancla para esta conexión.
@@ -284,6 +304,30 @@ impl Ancla {
         let mut e = Escritor(Vec::with_capacity(8 + vieja.len() + nueva.len()));
         e.trozo(vieja).trozo(nueva);
         self.0.pedir_secreto(orden::CAMBIAR, e)
+    }
+
+    /// Permite o quita el super sudo con las huellas de la persona.
+    pub fn huella_super_sudo(&self, si: bool, clave: &[u8]) -> R<()> {
+        let mut e = Escritor(Vec::with_capacity(8 + clave.len()));
+        e.u32(u32::from(si)).trozo(clave);
+        self.0.pedir_secreto(orden::HUELLA_SUPER_SUDO, e)
+    }
+
+    /// Empieza a levantar con el dedo; se sigue con `huella_estado`.
+    pub fn huella_levantar(&self, protecciones: u32, minutos: u32) -> R<()> {
+        self.0.pedir(orden::HUELLA_LEVANTAR, Escritor::default().u32(protecciones).u32(minutos), &[]).map(drop)
+    }
+
+    /// `huella::*` y lo que pide el lector. Conviene preguntar unas cuantas
+    /// veces por segundo.
+    pub fn huella_estado(&self) -> R<(u32, String)> {
+        let v = self.0.orden(orden::HUELLA_ESTADO)?;
+        let mut l = v.lector();
+        Ok((l.u32()?, l.texto()?))
+    }
+
+    pub fn huella_cancelar(&self) -> R<()> {
+        self.0.orden(orden::HUELLA_CANCELAR).map(drop)
     }
 
     pub fn levantar(&self, protecciones: u32, minutos: u32, clave: &[u8]) -> R<()> {

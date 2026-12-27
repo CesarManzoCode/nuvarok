@@ -1180,6 +1180,11 @@ impl Aparato {
         )?)))
     }
 
+    /// Dónde empieza en la memoria física un rango de una memoria contigua.
+    pub fn direccion_fisica(&self, memoria: &Memoria, desplazamiento: u64, largo: u64) -> Result<u64, Error> {
+        llamada::aparato_direccion_fisica(self.en_bruto(), memoria.en_bruto(), desplazamiento, largo)
+    }
+
     /// Habilita o quita el acceso del aparato al bus (bus master).
     pub fn bus_maestro(&self, habilitar: bool) -> Result<(), Error> {
         llamada::aparato_bus_maestro(self.en_bruto(), habilitar)

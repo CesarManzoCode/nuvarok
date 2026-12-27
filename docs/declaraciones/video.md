@@ -20,7 +20,9 @@ programas. No conoce ninguna gráfica: cada una es un módulo de la familia `vid
 [pantalla](pantalla.md). Módulos: [ctl-video-amdgpu](ctl-video-amdgpu.md),
 [ctl-video-nvidia-clasica](ctl-video-nvidia-clasica.md),
 [ctl-video-nvidia-gsp](ctl-video-nvidia-gsp.md),
-[ctl-video-intel-gen4](ctl-video-intel-gen4.md).
+[ctl-video-intel-gen4](ctl-video-intel-gen4.md),
+[ctl-video-intel-gen9](ctl-video-intel-gen9.md),
+[ctl-video-intel-xe](ctl-video-intel-xe.md).
 Investigación: [I-048](../investigacion/propia/I-048.md),
 [I-073](../investigacion/externa/I-073.md),
 [I-085](../investigacion/externa/I-085.md).

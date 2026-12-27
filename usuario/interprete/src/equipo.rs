@@ -162,8 +162,7 @@ impl Shell {
                     mascara = proteccion::TODAS;
                 }
                 let minutos = minutos.unwrap_or_else(|| self.configuracion.entero("ancla.minutos").map_or(15, |m| m.clamp(0, i64::from(u32::MAX)) as u32));
-                let clave = self.consola.clave("clave del super sudo: ")?;
-                self.ancla.levantar(mascara, minutos, &clave.0).map_err(|f| f.to_string())?;
+                self.levantar_llave(mascara, minutos)?;
                 self.refrescar_llave();
                 let cuanto = if minutos == 0 { String::from("hasta «super-sudo bajar»") } else { format!("por {} min", minutos) };
                 self.linea(es, &format!("levantado {}: {}", cuanto, nombres(mascara)));
@@ -299,6 +298,7 @@ impl Shell {
                 return self.sistema.salir().map_err(|f| f.to_string());
             }
             "escritorio" => return self.sistema.escritorio().map_err(|f| f.to_string()),
+            "bloquear" => return self.sistema.bloquear().map_err(|f| f.to_string()),
             "limpiar" => self.consola.escribir("\x1b[2J"),
             otra => return Err(format!("«{}» está en la ayuda y no se atiende", otra)),
         }

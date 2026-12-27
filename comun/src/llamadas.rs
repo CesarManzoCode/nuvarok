@@ -1042,10 +1042,17 @@ pub enum Llamada {
     /// para las operaciones que entregan manijas: las escribe en el arreglo, con 0
     /// en las que no usa.
     AnfitrionObjetos = 293,
+    // --- Memoria que un aparato lee sin pasar por la IOMMU ----------------------------
+    /// (aparato, memoria contigua, desplazamiento, largo) -> dirección física del
+    /// comienzo. Para lo que un coprocesador del propio aparato lee por fuera de
+    /// la IOMMU (el PSP de la NPU de AMD). Pide la manija del aparato (derecho
+    /// `ESCRIBIR`) y la de una memoria contigua (derecho `LEER`): solo dice dónde
+    /// está lo que quien llama ya tiene. `NoSoportado` si no es contigua.
+    AparatoDireccionFisica = 297,
 }
 
 /// Cantidad de entradas de la tabla de llamadas (mayor número + 1).
-pub const CANTIDAD_LLAMADAS: usize = 297;
+pub const CANTIDAD_LLAMADAS: usize = 298;
 
 /// Bytes que se toman o se entregan como mucho en un `DepuracionIntercambiar`.
 pub const MAX_INTERCAMBIO_DEPURACION: usize = 8192;

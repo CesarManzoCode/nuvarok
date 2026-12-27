@@ -41,6 +41,8 @@
 //! misma conexión que se la creó: aunque el programa conserve el canal, toda
 //! operación por él falla con `Revocada`.
 
+mod huella;
+
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
@@ -49,7 +51,7 @@ use alloc::vec::Vec;
 use archivos::Cliente as ClienteArchivos;
 use archivos::codec::{Escritor, Lector};
 use biblioteca::canal::Peticion as PeticionCanal;
-use biblioteca::interfaz::{PLAZO_INFINITO, TipoObjeto, modo_espera, senales};
+use biblioteca::interfaz::{TipoObjeto, modo_espera, senales};
 use biblioteca::tiempo::pared;
 use biblioteca::{Canal, Error, Manija, Puerto, eprintln, println};
 use comun::archivos::{Cambios, Credencial, ErrorArchivos};
@@ -200,6 +202,8 @@ pub struct Servicio {
     dueno: ClienteArchivos,
     config: Configuracion,
     est: Estadisticas,
+    /// La huella como otra forma de entrar (`huella.rs`).
+    huellas: huella::Huellas,
 }
 
 fn ahora_ms() -> i64 {
@@ -243,6 +247,7 @@ impl Servicio {
             dueno,
             config,
             est: Estadisticas::default(),
+            huellas: huella::Huellas::nuevas(),
         };
         match s.almacen.cargar()? {
             Some(mut base) => {
@@ -286,6 +291,10 @@ impl Servicio {
                 s.base = base;
             }
         }
+        s.huellas.deposito = crate::huella::Deposito::cargar(&s.almacen);
+        if let Err(e) = &s.huellas.deposito {
+            eprintln!("usuarios: no se pudieron cargar las huellas: {}", e);
+        }
         crear_directorios(&s.dueno, &s.config.ruta_inicios, 0o755)?;
         if let Some(d) = s.base.dueno().cloned() {
             if let Err(e) = s.crear_inicio(&d) {
@@ -308,15 +317,17 @@ impl Servicio {
     /// devuelve `-(Error)`.
     pub fn atender(&mut self) -> i64 {
         loop {
-            match self.puerto.esperar_varios(64, PLAZO_INFINITO) {
+            match self.puerto.esperar_varios(64, self.plazo_huella()) {
                 Ok(paquetes) => {
                     for p in paquetes {
                         if p.clave >= BASE_CONEXION {
                             self.atender_conexion(p.clave);
                         }
                     }
+                    self.atender_huella();
                 }
-                Err(Error::PlazoVencido) | Err(Error::Interrumpido) => {}
+                Err(Error::PlazoVencido) => self.atender_huella(),
+                Err(Error::Interrumpido) => {}
                 Err(e) => {
                     eprintln!("usuarios: PuertoEsperar falló: {} ({:?}); el servicio termina", e.nombre(), e);
                     return -(e as i64);
@@ -342,6 +353,7 @@ impl Servicio {
     fn cerrar_conexion(&mut self, clave: u64) {
         let _ = self.puerto.cancelar_espera(clave);
         let Some(c) = self.conexiones.remove(&clave) else { return };
+        self.olvidar_huella_de(clave);
         self.por_extremo.remove(&c.extremo);
         if c.tipo == Tipo::Normal {
             if let Some(s) = c.sesion {
@@ -859,6 +871,7 @@ impl Servicio {
                 let uid = self.modificar(|b| b.baja_usuario(nombre))?;
                 self.olvidar_fallos_de(nombre);
                 self.cerrar_sesiones_de(uid);
+                self.baja_huellas(uid);
                 Ok(Salida::vacia())
             }
             operacion::CAMBIAR_USUARIO => self.op_cambiar_usuario(clave, &mut l),
@@ -973,6 +986,7 @@ impl Servicio {
                 est.escribir(&mut e);
                 Ok(Salida::con(e))
             }
+            operacion::HUELLA_INSCRIBIR..=operacion::HUELLA_COMPROBAR => self.op_huella(clave, op, &mut l),
             _ => Err(Mal::Sistema(Error::NoSoportado, format!("la operación {} no existe", op))),
         }
     }

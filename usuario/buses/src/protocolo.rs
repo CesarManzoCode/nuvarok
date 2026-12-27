@@ -39,9 +39,13 @@ pub mod operacion {
     /// Dónde guarda lo suyo una familia: su nombre y un canal con `archivos`
     /// adjunto.
     pub const ALMACEN: u32 = 9;
+    /// Una conexión con `plataforma` que puede manejar las huellas, con el canal
+    /// adjunto. Solo se atiende por la primera conexión con el servicio: es para
+    /// `usuarios`.
+    pub const CONECTAR_HUELLA: u32 = 10;
     /// Cierra las conexiones con la marca que dice el texto, también las de las
     /// familias. No la puede pedir una conexión limitada ni marcada.
-    pub const REVOCAR: u32 = 10;
+    pub const REVOCAR: u32 = 11;
 }
 
 /// Saca de las palabras de `texto` la marca (`=N`): lo demás y ella.

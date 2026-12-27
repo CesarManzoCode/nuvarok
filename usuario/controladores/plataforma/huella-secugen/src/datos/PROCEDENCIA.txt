@@ -1,0 +1,14 @@
+Lo que hay en esta carpeta sale de libfprint (https://gitlab.freedesktop.org/libfprint/libfprint)
+y sigue bajo su licencia, GNU LGPL 2.1 o posterior (entera en `LGPL-2.1.txt`,
+aquí al lado), no bajo la MIT del resto del repositorio. Los datos se sacaron de
+los arreglos de cada archivo, sin cambiar los bytes.
+
+sido020a_init_regs.bin   libfprint/drivers/secugen.c (sido020a_init_regs)
+late_init_regs.bin       libfprint/drivers/secugen.c (late_init_regs)
+capture_window_regs.bin  libfprint/drivers/secugen.c (capture_window_regs)
+frame_window_regs.bin    libfprint/drivers/secugen.c (frame_window_regs)
+curva.bin                libfprint/drivers/secugen.c (SECUGEN_BLEND_CURVE)
+
+Derechos de autor, como los declaran esos archivos:
+
+  2026 (secugen.c no nombra a nadie más)

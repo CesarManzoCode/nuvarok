@@ -129,6 +129,9 @@ protocolo (hoy `plataforma`).
 Un archivo con un tipo que implemente `Hospedada` (y `conectar` si tiene protocolo), su línea
 en `FAMILIAS` y su nombre en `familias` del manejador `buses` de `anfitrion`. Thunderbolt va en `thunderbolt.rs`.
 
+`CONECTAR_HUELLA` (solo por la primera conexión) da la conexión con `plataforma` que maneja
+huellas ([plataforma](plataforma.md)).
+
 ## Se toca libremente
 Textos, órdenes, plazos y las familias alojadas.
 
