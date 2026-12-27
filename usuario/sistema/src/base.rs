@@ -25,6 +25,8 @@ pub struct Base {
     pub video: Option<video::cliente::Cliente>,
     pub red: Option<red::Cliente>,
     pub wifi: Option<wifi::Cliente>,
+    /// La conexión con `buses`; de ella salen las de los módems.
+    pub buses: Option<Canal>,
     /// La primera conexión con `camara`, que arranca cuando se le habla.
     pub camara: Option<Canal>,
     pub hora: Option<hora::Cliente>,
@@ -57,6 +59,7 @@ impl Base {
             video: tomar_canal(inicio, recibe::VIDEO).map(video::cliente::Cliente::nuevo),
             red: tomar_canal(inicio, recibe::RED).map(red::Cliente::nuevo),
             wifi: tomar_canal(inicio, recibe::WIFI).map(wifi::Cliente::nuevo),
+            buses: tomar_canal(inicio, recibe::BUSES),
             camara: tomar_canal(inicio, recibe::CAMARA),
             hora: tomar_canal(inicio, recibe::HORA).map(hora::Cliente::nuevo),
             sonido: tomar_canal(inicio, recibe::SONIDO).map(sonido::Cliente::nuevo),

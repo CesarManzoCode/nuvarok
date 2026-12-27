@@ -51,6 +51,7 @@ Los avisos de cambios a un suscriptor lento se guardan en su buzón y salen cuan
 
 La sección `wifi` manda sobre la radio solo cuando una clave deja de valer `como_quedo` o
 de estar vacía; las redes y contraseñas no van en el archivo, que lo lee cualquiera.
+La sección `modem` (radio, itinerancia, operador y APN) sigue la misma regla, y el PIN no va.
 
 ## Se toca libremente
 Las explicaciones, recetas y claves del esquema.

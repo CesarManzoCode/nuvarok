@@ -35,10 +35,11 @@ enum Grupos {
     Memoria,
     Cuentas,
     Wifi,
+    Modem,
     Camaras,
 }
 
-const TODOS: [Grupos; 11] = [
+const TODOS: [Grupos; 12] = [
     Grupos::Nombre,
     Grupos::Teclado,
     Grupos::Energia,
@@ -49,6 +50,7 @@ const TODOS: [Grupos; 11] = [
     Grupos::Memoria,
     Grupos::Cuentas,
     Grupos::Wifi,
+    Grupos::Modem,
     Grupos::Camaras,
 ];
 
@@ -64,6 +66,7 @@ fn grupo_de(clave: &str) -> Option<Grupos> {
         "memoria" => Grupos::Memoria,
         "cuentas" => Grupos::Cuentas,
         "wifi" => Grupos::Wifi,
+        "modem" => Grupos::Modem,
         "camara" | "television" => Grupos::Camaras,
         _ => return None,
     })
@@ -85,6 +88,7 @@ pub struct Aplicador {
     /// La interfaz a la que `red.direccion` le puso una fija.
     fijada: Option<u32>,
     wifi: Option<wifi::Cliente>,
+    modem: Option<modem::mando::Cliente>,
     /// La primera conexión con `camara`: la propia se pide solo si hay algo que
     /// decirle, porque pedirla lo arranca.
     camara: Option<camara::Cliente>,
@@ -117,6 +121,7 @@ impl Aplicador {
             red: base.red.as_ref().and_then(|c| c.conectar_canal().ok()).map(red::Cliente::nuevo),
             fijada: None,
             wifi: base.wifi.as_ref().and_then(|c| c.conectar_canal().ok()).map(wifi::Cliente::nuevo),
+            modem: base.buses.as_ref().and_then(|b| modem::mando::desde_buses(b).ok()).map(modem::mando::Cliente::nuevo),
             camara: base.camara.as_ref().and_then(|c| c.duplicar_igual().ok()).map(|m| camara::Cliente::nuevo(Canal::desde_manija(m))),
             camara_propia: None,
             sonido: base.sonido.as_ref().and_then(|c| c.conectar().ok()),
@@ -183,6 +188,7 @@ impl Aplicador {
             Grupos::Memoria => self.memoria(),
             Grupos::Cuentas => self.cuentas(),
             Grupos::Wifi => self.wifi(),
+            modem: base.buses.as_ref().and_then(|b| modem::mando::desde_buses(b).ok()).map(modem::mando::Cliente::nuevo),
             Grupos::Camaras => self.camaras(),
         };
         if let Err(t) = hecho {
@@ -343,6 +349,44 @@ impl Aplicador {
         Ok(())
     }
 
+    /// Las claves `modem.*`, como las de `wifi.*`.
+    fn modem(&mut self) -> Result<(), String> {
+        let encendido = self.leer("modem.encendido")?;
+        let itinerancia = self.leer("modem.itinerancia")?;
+        let operador = self.leer("modem.operador")?;
+        let apn = self.leer("modem.apn")?;
+        let mut ordenes = Vec::new();
+        if encendido != "como_quedo" {
+            ordenes.push(("modem.encendido", format!("radio {}", encendido)));
+        }
+        if itinerancia != "como_quedo" {
+            ordenes.push(("modem.itinerancia", format!("itinerancia {}", itinerancia)));
+        }
+        if !operador.trim().is_empty() {
+            ordenes.push(("modem.operador", format!("operador {}", operador.trim())));
+        }
+        if !apn.trim().is_empty() {
+            ordenes.push(("modem.apn", format!("conectar apn {}", apn.trim())));
+        }
+        if ordenes.is_empty() {
+            return Ok(());
+        }
+        let m = self.modem.as_ref().ok_or_else(|| String::from("modem.*: los módems no se alcanzan"))?;
+        let mut modems = m.estado().map_err(|f| format!("modem.*: {}", f.texto))?;
+        // Al arrancar pueden estar todavía cargando.
+        for _ in 0..20 {
+            if !modems.is_empty() {
+                break;
+            }
+            nv::hilo::dormir_ns(500_000_000);
+            modems = m.estado().map_err(|f| format!("modem.*: {}", f.texto))?;
+        }
+        for x in &modems {
+            for (clave, orden) in &ordenes {
+                m.orden(&format!("{} {}", x.nombre, orden)).map_err(|f| format!("{}: {}", clave, f.texto))?;
+            }
+        }
+        Ok(())
     /// Las claves `camara.*` y `television.*`: las reglas de permiso que mandan
     /// sobre lo decidido a mano.
     fn camaras(&mut self) -> Result<(), String> {

@@ -112,6 +112,14 @@ pub static ORDENES: &[Ficha] = &[
         ["wifi buscar", "wifi conectar casa", "wifi conectar oficina --usuario ana --huella …", "wifi punto iniciar mired"]
     ),
     ficha!(
+        "modem",
+        [],
+        "equipo",
+        "módems celulares: SIM y PIN, red, señal, conexión de datos, SMS y eSIM",
+        "modem [modemN] [estado|senal|bandas|operadores|usado|fcc|reiniciar]\n     modem pin [PIN [recordar]] | puk | pin-cambiar VIEJO NUEVO | pin-exigir si|no PIN | pin-olvidar\n     modem radio si|no | operador auto|MCCMNC | itinerancia si|no | despertar si|no\n     modem conectar [apn A] [usuario U] [clave C] [auth pap|chap] [tipo v4|v6|v4v6] | desconectar\n     modem sms listar | enviar NUMERO TEXTO | borrar INDICE…\n     modem esim eid|perfiles|habilitar ICCID|deshabilitar ICCID|borrar ICCID|apodar ICCID TEXTO\n     modem esim descargar 'LPA:1$servidor$codigo' [--confirmacion C] [--raices archivo.pem]",
+        ["modem", "modem conectar apn internet", "modem sms listar"]
+    ),
+    ficha!(
         "camara",
         ["cámara", "camaras"],
         "equipo",

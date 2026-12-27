@@ -475,6 +475,11 @@ impl Estado {
             entorno::sesion::CAMARA => self.canal_camara(programa),
             entorno::sesion::VIDEO => self.base.video.as_ref().and_then(|v| v.conectar().ok()).map(|c| c.en_canal()),
             entorno::sesion::ENTRADA => self.base.entrada.as_ref().and_then(|e| e.conectar_canal().ok()),
+            entorno::sesion::MODEM => self.base.buses.as_ref().and_then(|b| {
+                modem::mando::desde_buses(b)
+                    .map_err(|e| println!("sistema: otra conexión con los módems: {} ({:?})", e.nombre(), e))
+                    .ok()
+            }),
             entorno::sesion::IMPRESION => self.base.impresion.as_ref().and_then(|c| {
                 base::conectar_sin_esperar(c).map_err(|t| println!("sistema: otra conexión con impresion: {}", t)).ok()
             }),
@@ -719,6 +724,13 @@ impl Estado {
             && let Some(c) = self.canal_distribuciones(s)
         {
             adjuntos.push((String::from(entorno::sesion::DISTRIBUCIONES), c.en_manija()));
+        }
+        // El intérprete descarga los perfiles eSIM y recibe la red al lanzarse.
+        if nombre.eq_ignore_ascii_case(INTERPRETE)
+            && !trae(&adjuntos, entorno::sesion::RED)
+            && let Some(Ok(c)) = self.base.red.as_ref().map(|r| r.conectar_canal())
+        {
+            adjuntos.push((String::from(entorno::sesion::RED), c.en_manija()));
         }
         let (nuestro, suyo) = base::par()?;
         let conexion = s.agregar(nuestro).map_err(|e| format!("observar el canal del programa: {}", e.nombre()))?;

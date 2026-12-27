@@ -40,9 +40,15 @@ pub mod d2h {
     pub const SALUDO_AP: u32 = 1 << 15;
     pub const SALUDO_MD: u32 = 1 << 16;
     pub const EXCEPCION: u32 = 1 << 1;
+    /// Los tres pasos del saludo de excepción.
+    pub const EX_INICIADA: u32 = 1 << 2;
+    pub const EX_COLAS: u32 = 1 << 3;
+    pub const EX_TODO: u32 = 1 << 4;
 }
 
 pub mod h2d {
+    pub const EX_RECIBIDA: u32 = 1;
+    pub const EX_COLAS_LIMPIAS: u32 = 2;
     pub const DORMIR: u32 = 9;
     pub const DESPERTAR: u32 = 10;
     pub const DORMIR_AP: u32 = 11;
@@ -55,6 +61,8 @@ pub mod causa {
     pub const CLDMA_AP: u32 = 1;
     pub const CLDMA_MD: u32 = 2;
     pub const MHCCIF: u32 = 4;
+    /// El módem pide que se reinicie el aparato.
+    pub const REINICIO: u32 = 6;
     pub const VECTORES: u32 = 8;
     const PRIMERA: u32 = 24;
     pub fn bit(c: u32) -> u32 {
@@ -64,6 +72,11 @@ pub mod causa {
 
 /// Etapa en la que corre el sistema del módem.
 const ETAPA_SISTEMA: u32 = 4;
+/// Qué reinicio pide el módem, en el registro de estado del equipo.
+const REINICIO_ENTERO: u32 = 1 << 26;
+const REINICIO_FUNCION: u32 = 1 << 27;
+/// El aviso de reinicio pendiente, que se apaga reescribiéndolo.
+const AVISO_REINICIO: u32 = 0x1000_790c;
 
 pub struct Chip {
     mac: Registros,
@@ -142,10 +155,27 @@ impl Chip {
         self.mac.leer32(ESTADO_EQUIPO)
     }
 
-    pub fn esperar_sistema(&self) -> Result<(), Fallo> {
-        espera::exigir("que arranque el sistema del módem", 20_000_000, || {
-            !self.ausente() && self.estado_equipo() & 7 == ETAPA_SISTEMA
-        })
+    pub fn sistema_listo(&self) -> bool {
+        !self.ausente() && self.estado_equipo() & 7 == ETAPA_SISTEMA
+    }
+
+    /// El método de ACPI que hace el reinicio pedido por el módem, si pide uno.
+    pub fn reinicio_pedido(&self) -> Option<&'static str> {
+        let v = self.estado_equipo();
+        if v == u32::MAX {
+            None
+        } else if v & REINICIO_ENTERO != 0 {
+            Some("MRST._RST")
+        } else if v & REINICIO_FUNCION != 0 {
+            Some("_RST")
+        } else {
+            None
+        }
+    }
+
+    pub fn apagar_aviso_reinicio(&self) {
+        let v = self.leer(AVISO_REINICIO);
+        self.escribir(AVISO_REINICIO, v);
     }
 
     pub fn preparar_interrupciones(&self) {
@@ -155,7 +185,7 @@ impl Chip {
         self.mac.escribir32(MSIX_CFG, causa::VECTORES.trailing_zeros() * 2 + 1);
         let v = self.mac.leer32(ISTAT_CTRL);
         self.mac.escribir32(ISTAT_CTRL, v & !1);
-        for c in [causa::DATOS, causa::CLDMA_AP, causa::CLDMA_MD, causa::MHCCIF] {
+        for c in [causa::DATOS, causa::CLDMA_AP, causa::CLDMA_MD, causa::MHCCIF, causa::REINICIO] {
             self.habilitar_causa(c);
         }
         self.escribir(MHCCIF + D2H_MASCARA_QUITAR as u32, 0x1_f83f);

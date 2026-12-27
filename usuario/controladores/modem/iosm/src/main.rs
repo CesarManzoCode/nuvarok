@@ -1,5 +1,6 @@
 //! Módulo de los módems Intel XMM7360 y XMM7560 por PCIe. El 7560 se maneja por
-//! MBIM; el 7360 solo ofrece aquí órdenes AT (su control de datos es XMMRPC).
+//! MBIM; el 7360, por XMMRPC y órdenes AT. Los dos llevan los datos por el
+//! mismo multiplexor.
 
 #![no_std]
 #![no_main]
@@ -35,6 +36,7 @@ const XMM7360: u16 = 0x7360;
 
 const AT_BUFER: usize = 2048;
 const MBIM_BUFER: usize = 32 * 1024;
+const RPC_BUFER: usize = 32 * 1024;
 const COLA_PUERTO: usize = 256;
 const MIRAR_NS: i64 = 500_000_000;
 /// Con bloques agrupados o ligeros: (descriptores de subida, de bajada, búfer).
@@ -66,8 +68,7 @@ struct Datos {
 struct ModemIosm {
     ipc: Ipc,
     puertos: Vec<Puerto>,
-    /// Solo en el 7560.
-    datos: Option<Datos>,
+    datos: Datos,
     vectores: Vectores,
     aparato: Aparato,
     diario: Diario,
@@ -112,20 +113,18 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorModem>, Fallo> {
     let mut puertos = Vec::new();
     if id == XMM7560 {
         puertos.push(puerto(Habla::Mbim, 12, 13, 4, MBIM_BUFER)?);
+    } else {
+        puertos.push(puerto(Habla::XmmRpc, 2, 3, 4, RPC_BUFER)?);
     }
     puertos.push(puerto(Habla::At, 4, 5, 4, AT_BUFER)?);
     abrir_puertos(&mut ipc, &mut puertos)?;
-    let datos = if id == XMM7560 {
-        let (agrupa, por_creditos) = ipc.capacidades();
-        let (s, e, medida) = if agrupa { DATOS_AGRUPADOS } else { DATOS_LIGEROS };
-        Some(Datos {
-            sale: Tubo::nuevo(&dma, 0, s, medida, false)?,
-            entra: Tubo::nuevo(&dma, 1, e, medida, true)?,
-            mux: Mux::nuevo(agrupa, por_creditos),
-            abierto: false,
-        })
-    } else {
-        None
+    let (agrupa, por_creditos) = ipc.capacidades();
+    let (s, e, medida) = if agrupa { DATOS_AGRUPADOS } else { DATOS_LIGEROS };
+    let datos = Datos {
+        sale: Tubo::nuevo(&dma, 0, s, medida, false)?,
+        entra: Tubo::nuevo(&dma, 1, e, medida, true)?,
+        mux: Mux::nuevo(agrupa, por_creditos),
+        abierto: false,
     };
     diario.anotar(format!("IPC en marcha, versión {:#x}, interrupciones por {}", ipc.version(), vectores.nombre()));
     Ok(Box::new(ModemIosm {
@@ -171,9 +170,8 @@ impl ModemIosm {
                 n.control = true;
             });
         }
-        if let Some(d) = &mut self.datos
-            && d.abierto
-        {
+        let d = &mut self.datos;
+        if d.abierto {
             let mut paquetes = Vec::new();
             let mux = &mut d.mux;
             self.ipc.recibir(&mut d.entra, |b| mux.leer(&b, &mut paquetes));
@@ -196,13 +194,12 @@ impl ModemIosm {
     }
 
     fn vaciar_ordenes(&mut self) -> Result<(), Fallo> {
-        if let Some(d) = &mut self.datos {
-            while let Some(orden) = d.mux.salida.front() {
-                if !self.ipc.enviar(&mut d.sale, orden)? {
-                    break;
-                }
-                d.mux.salida.pop_front();
+        let d = &mut self.datos;
+        while let Some(orden) = d.mux.salida.front() {
+            if !self.ipc.enviar(&mut d.sale, orden)? {
+                break;
             }
+            d.mux.salida.pop_front();
         }
         Ok(())
     }
@@ -210,10 +207,8 @@ impl ModemIosm {
     /// Arranca de nuevo el IPC y vuelve a abrir los tubos de control.
     fn rearrancar(&mut self) -> Result<(), Fallo> {
         self.llegados.clear();
-        if let Some(d) = &mut self.datos {
-            d.abierto = false;
-            d.mux.cerrar();
-        }
+        self.datos.abierto = false;
+        self.datos.mux.cerrar();
         self.ipc.arrancar()?;
         abrir_puertos(&mut self.ipc, &mut self.puertos)
     }
@@ -260,11 +255,9 @@ impl Comun for ModemIosm {
 impl Drop for ModemIosm {
     fn drop(&mut self) {
         // Antes de soltar la memoria, que el aparato deje de usarla.
-        if let Some(d) = &self.datos
-            && d.abierto
-        {
-            let _ = self.ipc.cerrar(&d.entra);
-            let _ = self.ipc.cerrar(&d.sale);
+        if self.datos.abierto {
+            let _ = self.ipc.cerrar(&self.datos.entra);
+            let _ = self.ipc.cerrar(&self.datos.sale);
         }
         for p in &self.puertos {
             let _ = self.ipc.cerrar(&p.entra);
@@ -335,19 +328,20 @@ impl ControladorModem for ModemIosm {
     }
 
     fn datos(&self) -> Option<OfertaDatos> {
-        self.datos.as_ref().map(|_| OfertaDatos {
+        Some(OfertaDatos {
             qmap: 0,
             max_descarga: DATOS_AGRUPADOS.2 as u32,
             max_datagramas: 32,
             enlace: 3,
             interfaz: 0,
-            sesiones: mux::SESIONES as u8,
+            // Por XMMRPC solo se abre el primer canal.
+            sesiones: if self.id == XMM7560 { mux::SESIONES as u8 } else { 1 },
             mtu: 1500,
         })
     }
 
     fn activar_datos(&mut self, _qmap: u8, _max_descarga: u32) -> Result<(), Fallo> {
-        let Some(d) = &mut self.datos else { return Err(Fallo::no_soportado("datos en el XMM7360 (requieren XMMRPC)")) };
+        let d = &mut self.datos;
         if !d.abierto {
             self.ipc.abrir(&mut d.sale, 0)?;
             self.ipc.abrir(&mut d.entra, 1000)?;
@@ -359,9 +353,8 @@ impl ControladorModem for ModemIosm {
 
     fn desactivar_datos(&mut self) {
         self.llegados.clear();
-        if let Some(d) = &mut self.datos
-            && d.abierto
-        {
+        let d = &mut self.datos;
+        if d.abierto {
             d.abierto = false;
             d.mux.cerrar();
             for t in [&d.entra, &d.sale] {
@@ -374,9 +367,8 @@ impl ControladorModem for ModemIosm {
 
     fn enviar_ip(&mut self, sesion: u8, paquetes: &[&[u8]]) -> Result<usize, Fallo> {
         let mut hechos = 0;
-        if let Some(d) = &mut self.datos
-            && d.abierto
-        {
+        let d = &mut self.datos;
+        if d.abierto {
             d.mux.abierta(sesion);
             while let Some(resto) = paquetes.get(hechos..).filter(|r| !r.is_empty()) {
                 if resto.first().is_some_and(|p| p.is_empty() || p.len() > 1500) {
