@@ -1,0 +1,34 @@
+//! Los códecs y amplificadores que el ACPI describe en I²C o SPI y que un DSP
+//! de audio alimenta por I²S o TDM. Los periféricos SoundWire no pasan por aquí:
+//! los maneja la tarjeta con la misma biblioteca.
+
+#![no_std]
+#![no_main]
+
+extern crate alloc;
+
+use codecs_soc::Medios;
+use controlador::familias::sonido::{Componente, Sonido};
+use controlador::{AparatoModulo, Contexto, Fallo, Regla};
+
+controlador::modulo! {
+    nombre: "ctl-sonido-codecs",
+    familia: Sonido,
+    reglas: &[
+        Regla::acpi("ESSX8316"), Regla::acpi("ESSX8336"), Regla::acpi("MX98373"), Regla::acpi("CSC355C"),
+        Regla::acpi("CSC356C"), Regla::acpi("CSC3541"), Regla::acpi("CLSA3541"),
+    ],
+    firmware: &[],
+    iniciar: iniciar,
+}
+
+fn iniciar(contexto: Contexto) -> Result<Componente, Fallo> {
+    let Contexto { aparato, identidad, avisos, firmware, diario, .. } = contexto;
+    let medios = Medios { avisos, firmware, diario };
+    let codec = match aparato {
+        AparatoModulo::I2c(a) => codecs_soc::codec_i2c(a, &identidad, medios)?,
+        AparatoModulo::Spi(a) => codecs_soc::codec_spi(a, &identidad, medios)?,
+        _ => return Err(Fallo::no_soportado("un códec de sonido que no esté en I²C ni en SPI")),
+    };
+    Ok(Componente::Codec(codec))
+}
