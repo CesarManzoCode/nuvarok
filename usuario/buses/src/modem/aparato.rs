@@ -404,6 +404,7 @@ impl Aparato {
                         max_datagramas: oferta.max_datagramas,
                         enlace: oferta.enlace,
                         interfaz: oferta.interfaz,
+                        ethernet: false,
                     };
                     let acordado = match self.protocolo()?.preparar_datos(&pedido) {
                         Ok(f) => f,
@@ -415,7 +416,9 @@ impl Aparato {
                     let activado = {
                         let mut n = self.nucleo.borrow_mut();
                         let p = n.parte(parte).ok_or_else(|| ErrorModem::nuevo(Clase::Ausente, "el módem ya no está"))?;
-                        p.ctl.activar_datos(acordado.qmap, acordado.max_descarga)
+                        p.ctl.activar_datos(acordado.qmap, acordado.max_descarga).and_then(|()| {
+                            if acordado.ethernet { p.ctl.tramas_ethernet() } else { Ok(()) }
+                        })
                     };
                     activado.map_err(|f| ErrorModem::rechazado(format!("preparar los datos: {}", f)))?;
                     self.datos_activos = true;

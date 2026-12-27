@@ -111,6 +111,11 @@ pub trait ControladorModem: Comun {
     fn activar_datos(&mut self, _qmap: u8, _max_descarga: u32) -> Result<(), Fallo> {
         Err(Fallo::no_soportado("datos por el módem"))
     }
+    /// Los paquetes van en tramas 802.3 (QMI sin IP desnuda). Después de
+    /// `activar_datos`.
+    fn tramas_ethernet(&mut self) -> Result<(), Fallo> {
+        Err(Fallo::no_soportado("tramas 802.3"))
+    }
     fn desactivar_datos(&mut self) {}
     /// Las sesiones se cuentan desde 0; con QMAP, el «mux id» es la sesión más 1.
     ///
