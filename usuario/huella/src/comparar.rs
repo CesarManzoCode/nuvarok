@@ -22,8 +22,9 @@ const GIRO_DEDO: u8 = 32;
 /// tiene en la zona común.
 pub fn puntuar(guardada: &[Minucia], toma: &[Minucia]) -> u32 {
     let mut mejor = 0;
-    let mut movidas: Vec<(i32, i32, u8, bool)> = Vec::with_capacity(toma.len());
+    let mut movidas: Vec<(i32, i32, u8)> = Vec::with_capacity(toma.len());
     let mut usadas = vec![false; guardada.len()];
+    let Some(zona) = caja(guardada.iter().map(|m| (i32::from(m.x), i32::from(m.y)))) else { return 0 };
     for a in toma {
         for b in guardada {
             let giro = b.angulo.wrapping_sub(a.angulo);
@@ -38,13 +39,12 @@ pub fn puntuar(guardada: &[Minucia], toma: &[Minucia]) -> u32 {
                 let (dx, dy) = (i32::from(m.x) - i32::from(a.x), i32::from(m.y) - i32::from(a.y));
                 let x = i32::from(b.x) + (dx * c - dy * s) / 256;
                 let y = i32::from(b.y) + (dx * s + dy * c) / 256;
-                let dentro = en_zona(guardada, x, y);
-                en_toma += u32::from(dentro);
-                movidas.push((x, y, m.angulo.wrapping_add(giro), dentro));
+                en_toma += u32::from(dentro(zona, x, y));
+                movidas.push((x, y, m.angulo.wrapping_add(giro)));
             }
             usadas.fill(false);
             let mut parejas = 0;
-            for &(x, y, angulo, _) in &movidas {
+            for &(x, y, angulo) in &movidas {
                 let pareja = guardada
                     .iter()
                     .enumerate()
@@ -60,7 +60,8 @@ pub fn puntuar(guardada: &[Minucia], toma: &[Minucia]) -> u32 {
             if parejas < MINIMO_PAREJAS {
                 continue;
             }
-            let en_guardada = guardada.iter().filter(|g| movidas_cubren(&movidas, g)).count() as u32;
+            let Some(cubre) = caja(movidas.iter().map(|m| (m.0, m.1))) else { continue };
+            let en_guardada = guardada.iter().filter(|g| dentro(cubre, i32::from(g.x), i32::from(g.y))).count() as u32;
             let nota = 1000 * parejas * parejas / (en_toma.max(parejas) * en_guardada.max(parejas));
             mejor = mejor.max(nota);
         }
@@ -68,15 +69,7 @@ pub fn puntuar(guardada: &[Minucia], toma: &[Minucia]) -> u32 {
     mejor
 }
 
-/// Si el punto cae en el rectángulo que ocupan las guardadas.
-fn en_zona(g: &[Minucia], x: i32, y: i32) -> bool {
-    caja(g.iter().map(|m| (i32::from(m.x), i32::from(m.y)))).is_some_and(|c| dentro(c, x, y))
-}
-
-fn movidas_cubren(movidas: &[(i32, i32, u8, bool)], g: &Minucia) -> bool {
-    caja(movidas.iter().map(|m| (m.0, m.1))).is_some_and(|c| dentro(c, i32::from(g.x), i32::from(g.y)))
-}
-
+/// El rectángulo que ocupan unos puntos.
 fn caja(puntos: impl Iterator<Item = (i32, i32)>) -> Option<(i32, i32, i32, i32)> {
     puntos.fold(None, |c, (x, y)| {
         Some(match c {
@@ -86,6 +79,7 @@ fn caja(puntos: impl Iterator<Item = (i32, i32)>) -> Option<(i32, i32, i32, i32)
     })
 }
 
+/// Si el punto cae en el rectángulo, con la tolerancia de una minucia.
 fn dentro((a, b, c, d): (i32, i32, i32, i32), x: i32, y: i32) -> bool {
     x >= a - DISTANCIA && x <= c + DISTANCIA && y >= b - DISTANCIA && y <= d + DISTANCIA
 }
