@@ -200,7 +200,7 @@ fn cargar_radio(
 }
 
 /// Suelta y repone el reinicio de la banda base con sus puertos serie parados.
-fn pulso_con_puertos(r: &mut Regs<Bus>, puertos: &[u32]) {
+pub fn pulso_con_puertos(r: &mut Regs<Bus>, puertos: &[u32]) {
     for &p in puertos {
         poner_campo(r, p, 0x7000_0000, 0x7);
     }

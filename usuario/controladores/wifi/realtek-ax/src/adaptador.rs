@@ -1,14 +1,14 @@
 //! Toma el aparato. Hoy llega hasta aquí: enciende el chip, lee la memoria de
 //! fábrica, carga el firmware, prepara el MAC, carga las tablas de la banda base
-//! y la radio y lo vuelve a apagar. La sintonía de canales y el camino de datos
-//! no están escritos, así que no ofrece interfaz de red y dice hasta dónde
-//! llegó.
+//! y la radio, sintoniza un canal (8852B y 8852BT) y lo vuelve a apagar. El
+//! camino de datos no está escrito, así que no ofrece interfaz de red y dice
+//! hasta dónde llegó.
 
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 
-use controlador::familias::wifi::ControladorWifi;
+use controlador::familias::wifi::{Ancho, Banda, Canal, ControladorWifi};
 use controlador::fallo::{Causa, Con, Fallo};
 use controlador::modulo::AparatoModulo;
 use controlador::{Contexto, Firmware};
@@ -18,6 +18,7 @@ use crate::archivo::Archivo;
 use crate::chip::{Chip, Parametros};
 use crate::transporte::{self, Bus};
 use crate::ordenes::Ordenes;
+use crate::sintonia::{Ajuste, Sintonia, Sintonizador};
 use crate::{banda_base, descarga, efuse, encendido, mac};
 
 /// El archivo de firmware más nuevo que esté instalado.
@@ -39,6 +40,7 @@ struct Visto {
     pais: [u8; 2],
     corte: u8,
     arranque_seguro: bool,
+    sintonizado: bool,
 }
 
 /// Enciende, lee, carga y prepara. Deja el chip apagado salga como salga.
@@ -66,7 +68,19 @@ fn reconocer(r: &mut Regs<Bus>, par: &Parametros, archivo: &Archivo) -> Result<V
         let mut ordenes = Ordenes::default();
         ordenes.ajustar_descarga(r, par)?;
         banda_base::encender(r, par, archivo, &mut ordenes, fabrica.rfe, corte).con("encender la radio")?;
+        let sintonizado = matches!(chip, Chip::R8852b | Chip::R8852bt);
+        if sintonizado {
+            let capacidades = |d: u32| {
+                let i = (d as usize).checked_sub(par.phycap_dir);
+                i.and_then(|i| fabrica.capacidades.get(i)).copied().unwrap_or(0xff)
+            };
+            let ajuste = Ajuste::nuevo(fabrica.ganancia_rx, capacidades);
+            let sintonizador = Sintonizador::nuevo(r, archivo, ajuste, fabrica.rfe, corte)?;
+            let primero = Canal { banda: Banda::G2, primario: 2412, ancho: Ancho::M20, centro: 2412, ..Canal::default() };
+            sintonizador.sintonizar(r, chip, &Sintonia::de(&primero)?, &mut ordenes, false).con("sintonizar el canal 1")?;
+        }
         Ok(Visto {
+            sintonizado,
             version: imagen.version.clone(),
             mac: fabrica.mac,
             rfe: fabrica.rfe,
@@ -120,8 +134,10 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
         v.version,
     );
     diario.anotar(resumen.clone());
-    Err(Fallo::nuevo(
-        Causa::NoSoportado,
-        format!("{resumen}; la sintonía de canales y el envío y la recepción de este chip no están escritos"),
-    ))
+    let falta = if v.sintonizado {
+        "se sintonizó el canal 1; las calibraciones de la radio y el envío y la recepción de este chip no están escritos"
+    } else {
+        "la sintonía de canales y el envío y la recepción de este chip no están escritos"
+    };
+    Err(Fallo::nuevo(Causa::NoSoportado, format!("{resumen}; {falta}")))
 }

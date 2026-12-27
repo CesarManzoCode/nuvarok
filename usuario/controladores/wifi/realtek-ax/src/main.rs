@@ -18,6 +18,7 @@ mod encendido;
 mod enlace;
 mod mac;
 mod ordenes;
+mod sintonia;
 mod transporte;
 
 use controlador::Regla;

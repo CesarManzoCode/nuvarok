@@ -19,6 +19,11 @@ pub struct Fabrica {
     pub cristal: u8,
     /// Los bytes de arranque seguro están escritos.
     pub arranque_seguro: bool,
+    /// El ajuste de ganancia de recepción de la memoria lógica: CCK, OFDM de
+    /// 2,4 GHz y los tres tramos de 5 GHz.
+    pub ganancia_rx: [u8; 5],
+    /// La zona de capacidades de la memoria física, desde `phycap_dir`.
+    pub capacidades: Vec<u8>,
 }
 
 /// Enciende o apaga la alimentación de la memoria (no hace falta en 8852A).
@@ -103,8 +108,9 @@ pub fn leer(r: &mut Regs<Bus>, par: &Parametros, corte: u8) -> Result<Fabrica, F
     alimentar(r, par.chip, corte, true);
     let fisica = leer_fisica(r, 0, par.efuse_fisico);
     let arranque = leer_fisica(r, 0x5ec, 2);
+    let capacidades = leer_fisica(r, par.phycap_dir as u32, par.phycap_largo);
     alimentar(r, par.chip, corte, false);
-    let (fisica, arranque) = (fisica?, arranque?);
+    let (fisica, arranque, capacidades) = (fisica?, arranque?, capacidades?);
     let logica = expandir(&fisica, par.efuse_seguro, par.efuse_logico)?;
 
     // La MAC por USB va detrás de 0x88 bytes de la zona propia del bus.
@@ -124,5 +130,7 @@ pub fn leer(r: &mut Regs<Bus>, par: &Parametros, corte: u8) -> Result<Fabrica, F
         rfe: byte(0x2ca),
         pais: [byte(0x2cb), byte(0x2cc)],
         arranque_seguro: arranque != [0xff, 0xff],
+        ganancia_rx: [0x2d6, 0x2d4, 0x2d8, 0x2da, 0x2dc].map(byte),
+        capacidades,
     })
 }
