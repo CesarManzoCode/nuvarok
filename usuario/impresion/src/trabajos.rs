@@ -20,6 +20,7 @@ use crate::equipos::{Camino, Impresora, puerta_de_red, puerta_de_usb};
 use crate::flujo::{Flujo, PLAZO_LARGO, PLAZO_NORMAL, TcpFlujo};
 use crate::ipp::{self, Capacidades, Progreso, Puerta};
 use crate::lpd;
+use crate::paralelo::Envio;
 
 /// Trabajos acabados que se recuerdan.
 const RECORDADOS: usize = 100;
@@ -659,6 +660,23 @@ pub fn imprimir(i: &Impresora, red: Option<Arc<Red>>, e: &Encargo, avisar: &mut 
                 conversion.escribir(e, opciones, &mut salida, &mut avisos)?;
                 contar(&avisos, avisar);
                 enlace.vaciar(&e.cancelado, avisar)?;
+            }
+            Ok(())
+        }
+        Camino::Paralelo(puerto) => {
+            let conversion = plan_directo(i, e)?;
+            let veces = conversion.repeticiones(e.opciones.copias());
+            let mut opciones = e.opciones;
+            if veces > 1 {
+                opciones.copias = 1;
+            }
+            let abierto = puerto.abrir()?;
+            for _ in 0..veces {
+                avisar("enviando");
+                let mut avisos = Vec::new();
+                let mut salida = Envio { abierto: &abierto, cancelado: &e.cancelado, avisar: &mut *avisar };
+                conversion.escribir(e, opciones, &mut salida, &mut avisos)?;
+                contar(&avisos, avisar);
             }
             Ok(())
         }

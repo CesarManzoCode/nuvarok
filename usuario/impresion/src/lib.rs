@@ -23,6 +23,7 @@ mod http;
 mod ipp;
 mod local;
 mod lpd;
+mod paralelo;
 mod servicio;
 mod trabajos;
 mod uri;
@@ -59,6 +60,17 @@ pub fn dar_almacen(primera: &Canal, archivos: Canal) -> Result<(), String> {
     pedido[4..].copy_from_slice(&operacion::ALMACEN.to_le_bytes());
     primera
         .escribir_moviendo(&pedido, alloc::vec![archivos.en_manija()])
+        .map_err(|e| format!("CanalEscribir: {} ({:?})", e.error.nombre(), e.error))
+}
+
+/// Le da al servicio su conexión con `buses` para los puertos paralelo, sin esperar
+/// respuesta; `primera`, como en [`dar_almacen`].
+pub fn dar_buses(primera: &Canal, buses: Canal) -> Result<(), String> {
+    while primera.leer().is_ok() {}
+    let mut pedido = [0u8; 8];
+    pedido[4..].copy_from_slice(&operacion::BUSES.to_le_bytes());
+    primera
+        .escribir_moviendo(&pedido, alloc::vec![buses.en_manija()])
         .map_err(|e| format!("CanalEscribir: {} ({:?})", e.error.nombre(), e.error))
 }
 

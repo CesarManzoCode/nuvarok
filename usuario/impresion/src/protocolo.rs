@@ -20,6 +20,9 @@ pub mod operacion {
     /// Dónde guardar lo que se recuerda: una conexión con `archivos` como manija.
     /// Solo lo da quien arrancó el servicio o quien él une; cuenta la primera vez.
     pub const ALMACEN: u32 = 5;
+    /// Una conexión con `buses` como manija, para las impresoras de puerto
+    /// paralelo. Mismas reglas que `ALMACEN`.
+    pub const BUSES: u32 = 6;
 }
 
 /// Lo más que lleva una petición o una respuesta, sin su cabecera.

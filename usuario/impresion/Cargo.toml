@@ -22,6 +22,7 @@ archivos = { path = "../archivos" }
 entorno = { path = "../entorno" }
 administrador = { path = "../administrador" }
 controlador = { path = "../controlador" }
+buses = { path = "../buses" }
 red = { path = "../red" }
 cripto = { path = "../cripto" }
 paquetes = { path = "../paquetes" }

@@ -19,6 +19,7 @@ use crate::guardado::Recuerdo;
 use crate::flujo::{self, Flujo};
 use crate::ipp::Puerta;
 use crate::local::{Enlace, UsbFlujo};
+use crate::paralelo::{Hallada, Puerto};
 use crate::uri::{Esquema, Uri};
 
 pub const MAX_EQUIPOS: usize = 64;
@@ -29,6 +30,7 @@ pub enum Origen {
     Usb,
     Red,
     Mano,
+    Paralelo,
 }
 
 impl Origen {
@@ -37,6 +39,7 @@ impl Origen {
             Origen::Usb => "usb",
             Origen::Red => "red",
             Origen::Mano => "agregado",
+            Origen::Paralelo => "paralelo",
         }
     }
 }
@@ -48,6 +51,8 @@ pub enum Camino {
     Tubo(Uri),
     /// Un aparato USB: su canal de impresora y sus canales HTTP (IPP sobre USB).
     Usb { crudo: Option<Arc<Enlace>>, http: Vec<Arc<Enlace>> },
+    /// Un puerto paralelo prestado por `buses`.
+    Paralelo(Arc<Puerto>),
 }
 
 impl Camino {
@@ -56,6 +61,7 @@ impl Camino {
             Camino::Ipp(u) | Camino::Lpd(u) | Camino::Tubo(u) => u.texto(),
             Camino::Usb { http, .. } if !http.is_empty() => format!("IPP sobre USB ({} canales)", http.len()),
             Camino::Usb { .. } => String::from("USB"),
+            Camino::Paralelo(p) => format!("puerto paralelo {}", p.nombre),
         }
     }
 }
@@ -385,6 +391,46 @@ impl Equipos {
         }
         let canales = http.then(|| canales.clone());
         Ok((impresora.nombre.clone(), canales))
+    }
+
+    /// Una impresora hallada en un puerto paralelo.
+    pub fn agregar_paralelo(&mut self, puerto: Puerto, hallada: Hallada) {
+        let aparato = format!("paralelo:{}", puerto.nombre);
+        if self.impresoras.len() >= MAX_EQUIPOS || self.impresoras.iter().any(|i| i.aparato == aparato) {
+            return;
+        }
+        let campo = |claves: &[&str]| {
+            hallada.identificacion.split(';').find_map(|par| {
+                let (k, v) = par.split_once(':')?;
+                claves.iter().any(|c| k.trim().eq_ignore_ascii_case(c)).then(|| v.trim())
+            })
+        };
+        let modelo = campo(&["MODEL", "MDL"]).unwrap_or("");
+        let fabricante = campo(&["MANUFACTURER", "MFG"]).unwrap_or("");
+        let juegos: Vec<String> = campo(&["COMMAND SET", "CMD"]).map_or_else(Vec::new, |v| v.split(',').map(String::from).collect());
+        let identidad = format!("{}:{}", aparato, modelo);
+        let nombre = self.nombre_guardado(&identidad, false).unwrap_or_else(|| self.libre_numerado("lpt"));
+        let mut nueva = Impresora {
+            nombre,
+            modelo: format!("{} {}", fabricante, modelo).trim().chars().filter(|c| !c.is_control()).collect(),
+            camino: Camino::Paralelo(Arc::new(puerto)),
+            aparato,
+            origen: Origen::Paralelo,
+            huella: None,
+            clave: None,
+            identidad,
+            lenguaje: None,
+            lenguajes: de_identificacion(&juegos),
+            defecto: opciones_de_siempre(),
+        };
+        self.vestir_impresora(&mut nueva);
+        self.impresoras.push(nueva);
+    }
+
+    /// El puerto paralelo `nombre` se fue.
+    pub fn quitar_paralelo(&mut self, nombre: &str) {
+        let aparato = format!("paralelo:{}", nombre);
+        self.impresoras.retain(|i| i.aparato != aparato);
     }
 
     /// El aparato de `gestion` se fue: se quita su canal y, si era el último, sus

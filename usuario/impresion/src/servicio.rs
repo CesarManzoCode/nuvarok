@@ -35,6 +35,7 @@ use crate::guardado::{Almacen, Guardado, TrabajoGuardado};
 use crate::ipp;
 use crate::local::{self, Enlace};
 use crate::lpd;
+use crate::paralelo;
 use crate::protocolo::{MAX_CUERPO, armar, numero, operacion, partir};
 use crate::trabajos::{self, Cola, Encargo, Formato, Situacion};
 
@@ -241,6 +242,22 @@ fn guardar_trabajo(c: &Compartido, id: u32, documento: Documento) {
 }
 
 /// Abre el almacén y recupera lo que había.
+fn vigilar_paralelos(c: &Arc<Compartido>, buses: Canal) {
+    let puesto = |puerto: paralelo::Puerto, hallada: paralelo::Hallada| {
+        c.estado.tomar().equipos.agregar_paralelo(puerto, hallada);
+    };
+    let quitado = |nombre: &str| {
+        let mut e = c.estado.tomar();
+        let e = &mut *e;
+        e.equipos.quitar_paralelo(nombre);
+        let equipos = &e.equipos;
+        e.cola.huerfanos(|n| equipos.impresoras.iter().any(|i| i.nombre == n));
+    };
+    if let Err(m) = paralelo::vigilar(buses, puesto, quitado) {
+        eprintln!("impresion: {}", m);
+    }
+}
+
 fn recuperar(c: &Arc<Compartido>, archivos: Canal) {
     let (almacen, mut guardado) = match Almacen::abrir(archivos::Cliente::nuevo(archivos)) {
         Ok(x) => x,
@@ -471,6 +488,17 @@ fn estado_de_impresora(c: &Compartido, nombre: &str) -> Result<String, String> {
         Camino::Lpd(uri) => {
             let red = c.red.as_deref().ok_or_else(|| String::from("el servicio no tiene conexión con la red"))?;
             s.push_str(&lpd::estado(red, uri)?);
+        }
+        Camino::Paralelo(puerto) => {
+            if ocupada {
+                s.push_str("hay un trabajo imprimiendo: no se le pregunta para no estropearlo\n");
+            } else {
+                let abierto = puerto.abrir()?;
+                s.push_str(&paralelo::Puerto::describir(&abierto));
+                let l: Vec<&str> = i.lenguajes.iter().map(|l| l.nombre()).collect();
+                s.push_str(&format!("lenguajes: {}\n", l.join(" ")));
+                s.push_str(&por_su_lenguaje(&i.lenguajes, &[], false, || Ok(abierto)));
+            }
         }
         Camino::Tubo(uri) => {
             let red = c.red.as_deref().ok_or_else(|| String::from("el servicio no tiene conexión con la red"))?;
@@ -825,6 +853,7 @@ struct Servicio {
     /// el almacén.
     duenas: Vec<u64>,
     con_almacen: bool,
+    con_buses: bool,
     siguiente: u64,
     compartido: Arc<Compartido>,
 }
@@ -878,6 +907,7 @@ pub fn servir(canal: Canal, administrador: Option<Canal>, catalogo: Option<Arc<C
         conexiones: Vec::new(),
         duenas: Vec::new(),
         con_almacen: false,
+        con_buses: false,
         siguiente: CONEXIONES,
         compartido,
     };
@@ -1110,6 +1140,16 @@ impl Servicio {
                         en_hilo("almacen", move || recuperar(&c, archivos)).map(|()| String::new())
                     }
                     _ => Err(String::from("ALMACEN pide una conexión con archivos")),
+                })),
+                Some((operacion::BUSES, _)) => Some(respuesta(match p.manijas.pop() {
+                    _ if !self.duenas.contains(&clave) => Err(String::from("buses solo lo da quien arrancó el servicio")),
+                    _ if self.con_buses => Ok(String::new()),
+                    Some(m) if m.tipo == Some(TipoObjeto::Canal) => {
+                        let (c, buses) = (self.compartido.clone(), Canal::desde_manija(m.manija));
+                        self.con_buses = true;
+                        en_hilo("paralelo", move || vigilar_paralelos(&c, buses)).map(|()| String::new())
+                    }
+                    _ => Err(String::from("BUSES pide una conexión con buses")),
                 })),
                 Some((operacion::ORDEN, linea)) => {
                     let linea = String::from_utf8_lossy(linea).into_owned();
