@@ -591,11 +591,11 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] ALPS v1 a v8 ([ps2](docs/declaraciones/ps2.md))
   - [~] Pantallas táctiles y lápices; faltan las de Surface ([tactil](docs/declaraciones/tactil.md))
   - [~] Wacom, Huion y UC-Logic; faltan las inalámbricas ([wacom](docs/declaraciones/ctl-entrada-wacom.md), [huion-uclogic](docs/declaraciones/ctl-entrada-huion-uclogic.md))
-  - [~] Mandos de Xbox; falta el adaptador inalámbrico ([xbox](docs/declaraciones/ctl-entrada-xbox.md))
+  - [~] Mandos de Xbox y su adaptador inalámbrico, que pide `xow_dongle.bin`; faltan audio y cifrado de GIP ([xbox](docs/declaraciones/ctl-entrada-xbox.md))
   - [~] Mandos de PlayStation ([playstation](docs/declaraciones/ctl-entrada-playstation.md))
   - [~] Mandos de Nintendo, Steam y genéricos ([nintendo](docs/declaraciones/ctl-entrada-nintendo.md), [steam](docs/declaraciones/ctl-entrada-steam.md), [mandos](docs/declaraciones/ctl-entrada-mandos.md))
-  - [~] Volantes; faltan G920/G923, T150, TMX y T500RS ([volantes](docs/declaraciones/ctl-entrada-volantes.md))
-  - [~] Receptores Logitech; falta emparejar ([logitech](docs/declaraciones/ctl-entrada-logitech.md))
+  - [~] Volantes; falta la fuerza del T500RS ([volantes](docs/declaraciones/ctl-entrada-volantes.md))
+  - [~] Receptores Logitech, con emparejar y desemparejar ([logitech](docs/declaraciones/ctl-entrada-logitech.md))
   - [ ] Distribuciones de teclado de todos los idiomas
   - [ ] Teclas especiales de portátiles
 - [ ] 39. Cámaras, impresión y periféricos

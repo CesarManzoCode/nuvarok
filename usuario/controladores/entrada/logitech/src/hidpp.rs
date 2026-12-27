@@ -16,6 +16,10 @@ use hid::dispositivo::aparato;
 use hid::interprete::Interprete;
 use hid::{Datos, Previo, Protocolo, TipoInforme, Transporte};
 
+use crate::emparejar::{
+    AVISO_CERRADURA, AVISO_CLAVE, AVISO_DESCUBRIMIENTO, AVISO_EMPAREJADO, AVISO_HALLADO, Hallazgo, ID_RECEPTOR, Receptor,
+};
+
 pub const CORTO: u8 = 0x10;
 pub const LARGO: u8 = 0x11;
 
@@ -24,7 +28,7 @@ pub const PROPIO: u8 = 0xff;
 /// Nuestro número de programa en los pedidos HID++ 2.0.
 const PROGRAMA: u8 = 0x0a;
 
-const PONER_REGISTRO: u8 = 0x80;
+pub const PONER_REGISTRO: u8 = 0x80;
 pub const LEER_REGISTRO: u8 = 0x81;
 const ERROR_1: u8 = 0x8f;
 const ERROR_2: u8 = 0xff;
@@ -43,7 +47,7 @@ const MAX_COLA: usize = 256;
 pub const MAX_PUESTOS: u8 = 6;
 
 /// Las funciones que se buscan en cada aparato, en este orden.
-pub const FUNCIONES: [u16; 7] = [0x0005, 0x1000, 0x1001, 0x1004, 0x2121, 0x2201, 0x1b04];
+pub const FUNCIONES: [u16; 9] = [0x0005, 0x1000, 0x1001, 0x1004, 0x2121, 0x2201, 0x1b04, 0x2110, 0x2111];
 pub const F_NOMBRE: usize = 0;
 pub const F_NIVEL: usize = 1;
 pub const F_VOLTAJE: usize = 2;
@@ -51,6 +55,8 @@ pub const F_UNIFICADA: usize = 3;
 pub const F_RUEDA: usize = 4;
 pub const F_RESOLUCION: usize = 5;
 pub const F_BOTONES: usize = 6;
+pub const F_EMBRAGUE: usize = 7;
+pub const F_EMBRAGUE_2: usize = 8;
 
 /// Para qué se hizo un pedido.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -66,6 +72,8 @@ pub enum Para {
     CapRueda,
     CuentaBotones,
     Boton(u8),
+    Emparejar,
+    Desemparejar,
 }
 
 #[derive(Clone, Copy)]
@@ -79,7 +87,7 @@ pub struct Pedido {
 }
 
 impl Pedido {
-    fn armar(puesto: u8, para: Para, informe: u8, sub: u8, direccion: u8, p: &[u8]) -> Pedido {
+    pub fn armar(puesto: u8, para: Para, informe: u8, sub: u8, direccion: u8, p: &[u8]) -> Pedido {
         let mut params = [0; 16];
         for (d, o) in params.iter_mut().zip(p) {
             *d = *o;
@@ -104,7 +112,7 @@ pub struct Puesto {
     pub clase: u32,
     pub nombre: Vec<u8>,
     pub largo_nombre: usize,
-    pub indices: [Option<u8>; 7],
+    pub indices: [Option<u8>; 9],
     pub bateria: bool,
     /// Muescas de la rueda por diente, si se desvió a HID++.
     pub rueda: Option<u8>,
@@ -120,11 +128,12 @@ pub struct Logitech {
     pub puestos: [Puesto; 7],
     pub cola: VecDeque<Pedido>,
     en_vuelo: Option<(Pedido, Instante)>,
+    pub hallazgo: Hallazgo,
 }
 
 impl Logitech {
     pub fn nuevo(datos: Datos, interprete: Option<Interprete>) -> Logitech {
-        Logitech { datos, interprete, puestos: Default::default(), cola: VecDeque::new(), en_vuelo: None }
+        Logitech { datos, interprete, puestos: Default::default(), cola: VecDeque::new(), en_vuelo: None, hallazgo: Hallazgo::default() }
     }
 
     pub fn directo(&self) -> bool {
@@ -135,6 +144,16 @@ impl Logitech {
     pub fn puesto(&mut self, indice: u8) -> Option<&mut Puesto> {
         let n = if indice == PROPIO { self.directo().then_some(0) } else { (indice <= MAX_PUESTOS).then_some(indice) };
         n.filter(|_| indice != 0).and_then(|n| self.puestos.get_mut(usize::from(n)))
+    }
+
+    /// Manda lo encolado y devuelve el fallo si no se pudo.
+    pub fn despachar(&mut self, t: &mut dyn Transporte) -> Result<(), Fallo> {
+        let mut cambios = Cambios::default();
+        self.avanzar(t, &mut cambios);
+        match cambios.notas.pop() {
+            Some(n) => Err(Fallo::protocolo(n)),
+            None => Ok(()),
+        }
     }
 
     /// El `id` de aparato de entrada de un puesto.
@@ -247,6 +266,11 @@ impl Logitech {
         }
         match sub {
             AVISO_ENLACE | AVISO_DESENLACE if !self.directo() => self.enlace(indice, d, salida, cambios),
+            AVISO_CERRADURA | AVISO_CLAVE | AVISO_HALLADO | AVISO_DESCUBRIMIENTO | AVISO_EMPAREJADO
+                if !self.directo() =>
+            {
+                self.aviso_de_receptor(d, cambios)
+            }
             // Los avisos de HID++ 2.0 llevan el número de programa en cero.
             0x00..0x40 if direccion & 0x0f == 0 => self.evento(indice, d, salida),
             _ => {}
@@ -319,6 +343,12 @@ impl Protocolo for Logitech {
         if let Some(i) = &self.interprete {
             let mut aparatos = i.aparatos();
             let p = &self.puestos[0];
+            // Por cable, la interfaz de HID++ puede no dar ninguna entrada propia.
+            if aparatos.is_empty() {
+                let raton = p.indices[F_RESOLUCION].is_some() || p.indices[F_RUEDA].is_some();
+                let que = if raton { clase::RATON } else { clase::TECLADO };
+                aparatos.push(aparato(&self.datos, 0, que, Capacidades::default()));
+            }
             if let Some(a) = aparatos.first_mut() {
                 a.capacidades.bateria |= p.bateria;
                 let desviados = (0..p.botones.len()).map(|n| boton::GENERICO + 1 + n as u16);
@@ -327,7 +357,10 @@ impl Protocolo for Logitech {
             return aparatos;
         }
         let puestos = self.puestos.iter().enumerate().skip(1).filter(|p| p.1.conectado);
-        puestos
+        let receptor = Receptor::de(self.datos.producto);
+        let mut propio = aparato(&self.datos, ID_RECEPTOR, clase::RECEPTOR, Capacidades::default());
+        propio.nombre = String::from(receptor.nombre());
+        let puestos = puestos
             .map(|(n, p)| {
                 let capacidades = Capacidades {
                     botones: (0..p.botones.len()).map(|n| boton::GENERICO + 1 + n as u16).collect(),
@@ -341,8 +374,8 @@ impl Protocolo for Logitech {
                     String::from_utf8_lossy(&p.nombre).into_owned()
                 };
                 a
-            })
-            .collect()
+            });
+        core::iter::once(propio).chain(puestos).collect()
     }
 
     fn informe(&mut self, t: &mut dyn Transporte, d: &[u8], ahora: Instante, salida: &mut Salida, cambios: &mut Cambios) {
@@ -404,7 +437,7 @@ impl Protocolo for Logitech {
 
     fn ajustar(&mut self, t: &mut dyn Transporte, aparato: u16, ajuste: Ajuste) -> Result<(), Fallo> {
         let Ajuste::Resolucion(cpp) = ajuste else {
-            return Err(Fallo::no_soportado("ese ajuste en este aparato"));
+            return self.ajuste_propio(t, aparato, ajuste);
         };
         let indice = if self.directo() { PROPIO } else { u8::try_from(aparato).unwrap_or(0) };
         let funcion = self.puesto(indice).and_then(|p| p.indices[F_RESOLUCION]);
@@ -417,11 +450,6 @@ impl Protocolo for Logitech {
         let [a, b] = cpp.to_be_bytes();
         // Sensor 0. Si no la admite, el aparato contesta un error que se anota.
         self.pedir(Pedido::funcion(indice, Para::Nada, funcion, 3, &[0, a, b]));
-        let mut cambios = Cambios::default();
-        self.avanzar(t, &mut cambios);
-        match cambios.notas.pop() {
-            Some(n) => Err(Fallo::protocolo(n)),
-            None => Ok(()),
-        }
+        self.despachar(t)
     }
 }

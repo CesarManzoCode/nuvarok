@@ -68,6 +68,7 @@ pub static ORDENES: &[Ficha] = &[
     ficha!("escritorio", [], "equipo", "entra al escritorio", "escritorio", ["escritorio"]),
     ficha!("instalar", [], "equipo", "vuelve a la pregunta de instalación", "instalar", ["instalar"]),
     ficha!("actualizar", [], "equipo", "pone otra versión de Nuvarok en el disco donde está instalado; lo suyo no cambia", "actualizar [imagen]\n     (sin imagen, la versión que está corriendo desde otro disco)", ["actualizar ~/nuvarok.img", "actualizar"]),
+    ficha!("entrada", [], "equipo", "mandos, volantes y receptores: verlos, emparejar, giro y SmartShift", "entrada [estado | emparejar N [segundos] | desemparejar N | giro N grados | embrague N 0..255 | poner clave=valor]", ["entrada", "entrada emparejar 3 30", "entrada giro 5 900", "entrada poner volante.giro=540"]),
     ficha!(
         "wifi",
         [],

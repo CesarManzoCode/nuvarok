@@ -13,7 +13,7 @@ use controlador::avisos::POR_APARATO;
 use controlador::cargador::{Cargado, Modulos};
 use controlador::catalogo;
 use controlador::familias::Comun;
-use controlador::familias::entrada::{Capacidades, Conexion, Entrada, InfoAparato, Salida, clase, luz};
+use controlador::familias::entrada::{Ajuste, Capacidades, Conexion, Entrada, InfoAparato, Salida, clase, luz};
 use controlador::gestor::{Ajustes, Cambio, Entrega, Gestor, Politica};
 use controlador::remoto::acpi::{FuenteGpio, SinGpio};
 use controlador::remoto::gpio::PorAdministrador;
@@ -491,7 +491,8 @@ impl Servicio {
                     self.quitar(id);
                     self.agregar(origen, info);
                 }
-                Some(_) => {}
+                // Capacidades que se supieron después (batería, botones).
+                Some(i) => self.aparatos[i].info = info,
                 None => drop(self.agregar(origen, info)),
             }
         }
@@ -509,12 +510,36 @@ impl Servicio {
         self.siguiente = self.siguiente.wrapping_add(1).max(1);
         self.generacion += 1;
         let estado = Estado::nuevo(&info);
+        let volante = info.clase & clase::VOLANTE != 0;
         self.aparatos.push(Aparato { id, origen, info, estado, bateria: None, cargando: None });
+        if volante {
+            self.girar(id);
+        }
         if let Some(a) = self.aparatos.last() {
             let red = descripcion(a);
             self.completo(tipo::APARECIO, id, |_| {}, bytes_de(&red), mascara::APARATOS);
         }
         Some(id)
+    }
+
+    /// Pone a un volante el giro configurado, si hay uno.
+    fn girar(&mut self, id: u32) {
+        let grados = self.config.volante_giro;
+        if grados == 0 {
+            return;
+        }
+        if let Some((c, local)) = self.controlador_de(id)
+            && let Err(e) = c.ajustar(local, Ajuste::Giro(grados))
+        {
+            self.fallo(format!("el giro del volante {}: {}", id, e));
+        }
+    }
+
+    pub fn girar_volantes(&mut self) {
+        let volantes: Vec<u32> = self.aparatos.iter().filter(|a| a.info.clase & clase::VOLANTE != 0).map(|a| a.id).collect();
+        for id in volantes {
+            self.girar(id);
+        }
     }
 
     fn quitar(&mut self, id: u32) {
