@@ -20,7 +20,8 @@ use controlador::familias::plataforma::{
     Clase, ControladorPlataforma, Lectura, Novedad, Orden, Perfil, Plataforma, Respuesta, Suceso, Tecla,
 };
 use controlador::modulo::Diario;
-use controlador::{Causa, Contexto, Fallo, Regla};
+use controlador::buses::concesion::Concesion;
+use controlador::{AparatoModulo, Causa, Contexto, Fallo, Regla};
 use marcas::{AVISO, Equipo, Partes, bytes, codigo_de, fuera, le16, le32, niveles, no_admite, perfiles, suceso};
 use wmi::Wmi;
 
@@ -31,7 +32,7 @@ const DESCRIPTOR: &str = "8D9DDCBC-A997-11DA-B012-B622A1EF5492";
 controlador::modulo! {
     nombre: "ctl-plataforma-dell",
     familia: Plataforma,
-    reglas: &[Regla::otro("wmi", LLAMADAS), Regla::otro("wmi", SUCESOS)],
+    reglas: &[Regla::otro("acpi-concedido", LLAMADAS), Regla::otro("wmi", LLAMADAS), Regla::otro("wmi", SUCESOS)],
     firmware: &[],
     iniciar: iniciar,
 }
@@ -39,6 +40,15 @@ controlador::modulo! {
 // Clase y selección de las llamadas.
 const INFORMACION: u16 = 17;
 const PERFIL_TERMICO: u16 = 19;
+/// Las radios, en la clase de información.
+const RADIOS: u16 = 11;
+/// El bit del estado que dice que hay interruptor físico, y el que dice que
+/// está encendido.
+const HAY_INTERRUPTOR: u32 = 1;
+const INTERRUPTOR_ENCENDIDO: u32 = 1 << 16;
+/// Número de cada radio, su nombre y los dos bits que dicen que está.
+const DE_RADIO: [(u32, &str, u32); 3] =
+    [(1, "wifi", 1 << 2 | 1 << 8), (2, "bluetooth", 1 << 3 | 1 << 9), (3, "red móvil", 1 << 4 | 1 << 10)];
 const LUZ: u16 = 4;
 const LUZ_SELECCION: u16 = 11;
 /// Lo que ocupa la parte fija de la llamada: clase, selección, 4 entradas, 4 salidas.
@@ -71,6 +81,8 @@ enum Clave {
     Teclas,
     Perfil,
     LuzTeclado,
+    /// Con el número de la radio.
+    Radio(u32),
 }
 
 struct Dell {
@@ -81,6 +93,8 @@ struct Dell {
     nivel_maximo: u32,
     /// El último modo encendido de la luz del teclado, para volver de apagada.
     modo_de_luz: u32,
+    /// Lo último que se mandó a cada radio: no se puede leer.
+    radios: [Option<bool>; 3],
 }
 
 impl Dell {
@@ -139,6 +153,47 @@ impl Dell {
         uno = (uno & 0xffff_0000) | nuevo;
         let dos = (dos & 0xff00_ffff) | (nivel << 16);
         self.llamada(LUZ, LUZ_SELECCION, [2, uno, dos, 0]).map(drop)
+    }
+
+    /// Si el interruptor físico gobierna esta radio y está apagado.
+    fn apagada_a_mano(&self, radio: u32) -> Result<bool, Fallo> {
+        let estado = self.llamada(INFORMACION, RADIOS, [0; 4])?[1];
+        let gobierna = self.llamada(INFORMACION, RADIOS, [2, 0, 0, 0])?[1] & (1 << (radio - 1)) != 0;
+        Ok(gobierna && estado & HAY_INTERRUPTOR != 0 && estado & INTERRUPTOR_ENCENDIDO == 0)
+    }
+
+    fn fijar_radio(&mut self, radio: u32, si: bool) -> Result<(), Fallo> {
+        if si && self.apagada_a_mano(radio)? {
+            return Err(Fallo::nuevo(Causa::Rechazado, "el interruptor físico de las radios está apagado"));
+        }
+        self.llamada(INFORMACION, RADIOS, [1 | radio << 8 | u32::from(!si) << 16, 0, 0, 0])?;
+        if let Some(r) = self.radios.get_mut((radio - 1) as usize) {
+            *r = Some(si);
+        }
+        Ok(())
+    }
+
+    /// Las radios se ofrecen en Latitude y Precision, que es donde se sabe que
+    /// la llamada se porta bien, y con interruptor físico.
+    fn radios_del_equipo(&mut self, concesion: &dyn Concesion, diario: &mut Diario) {
+        let equipo = match marcas::equipo_smbios(concesion) {
+            Ok(e) => e,
+            Err(f) => return diario.anotar(format!("radios: {}", f)),
+        };
+        if !["Latitude", "Precision"].iter().any(|p| equipo.producto.starts_with(p)) {
+            return;
+        }
+        match self.llamada(INFORMACION, RADIOS, [0; 4]) {
+            Ok(s) if s[1] & HAY_INTERRUPTOR != 0 => {
+                for (radio, nombre, bits) in DE_RADIO {
+                    if s[1] & bits == bits {
+                        self.partes.agregar(Clase::Interruptor, nombre, Clave::Radio(radio));
+                    }
+                }
+            }
+            Ok(_) => diario.anotar("radios: sin interruptor físico, no se ofrecen"),
+            Err(f) => diario.anotar(format!("radios: {}", f)),
+        }
     }
 
     fn tecla(&self, tipo: u16, codigo: u16, siguiente: Option<u16>) -> Option<Suceso> {
@@ -217,6 +272,14 @@ impl Equipo for Dell {
     fn leer(&mut self, clave: Clave) -> Result<Lectura, Fallo> {
         Ok(match clave {
             Clave::Teclas => Lectura::Nada,
+            Clave::Radio(radio) => {
+                let fijada = self.radios.get((radio - 1) as usize).copied().flatten();
+                if self.apagada_a_mano(radio)? {
+                    Lectura::Interruptor(false)
+                } else {
+                    Lectura::Interruptor(fijada.ok_or_else(|| Fallo::no_soportado("la radio no se puede leer antes de fijarla"))?)
+                }
+            }
             Clave::Perfil => {
                 let actual = self.llamada(INFORMACION, PERFIL_TERMICO, [0; 4])?[2] & 0xf;
                 let tabla: Vec<(Perfil, u32)> = DE_TERMICO.iter().copied().filter(|p| self.modos & p.1 != 0).collect();
@@ -234,6 +297,7 @@ impl Equipo for Dell {
         match (clave, orden) {
             (Clave::Perfil, Orden::Perfil(p)) => self.fijar_perfil(*p)?,
             (Clave::LuzTeclado, Orden::Brillo(n)) => self.fijar_luz(*n)?,
+            (Clave::Radio(radio), Orden::Interruptor(si)) => self.fijar_radio(radio, *si)?,
             _ => return Err(no_admite()),
         }
         Ok(Respuesta::Hecho)
@@ -273,13 +337,20 @@ impl Equipo for Dell {
 
 fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPlataforma>, Fallo> {
     let Contexto { aparato, avisos, mut diario, .. } = contexto;
-    let wmi = Wmi::nuevo(aparato.acpi()?)?;
+    let (acpi, concesion) = match aparato {
+        AparatoModulo::Otro { .. } => {
+            let c = marcas::concedido(aparato)?;
+            (c.aparato, Some(c.concesion))
+        }
+        otro => (otro.acpi()?, None),
+    };
+    let wmi = Wmi::nuevo(acpi)?;
     let descriptor = if wmi.tiene(DESCRIPTOR) {
         leer_descriptor(&wmi).inspect_err(|f| diario.avisar(format!("descriptor: {}", f))).ok()
     } else {
         None
     };
-    let mut d = Dell { wmi, partes: Partes::default(), descriptor, modos: 0, nivel_maximo: 0, modo_de_luz: 2 };
+    let mut d = Dell { wmi, partes: Partes::default(), descriptor, modos: 0, nivel_maximo: 0, modo_de_luz: 2, radios: [None; 3] };
     if d.wmi.tiene(SUCESOS) {
         match d.wmi.avisar(&avisos, AVISO) {
             Ok(()) => {
@@ -306,6 +377,12 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPlataforma>, Fallo> 
             Ok(_) => diario.anotar("la luz del teclado no se gradúa por niveles"),
             Err(f) => diario.anotar(format!("luz del teclado: {}", f)),
         }
+    }
+    if let Some(c) = concesion
+        && d.wmi.tiene(LLAMADAS)
+        && d.descriptor.is_some()
+    {
+        d.radios_del_equipo(c.as_ref(), &mut diario);
     }
     marcas::controlador(d, diario)
 }

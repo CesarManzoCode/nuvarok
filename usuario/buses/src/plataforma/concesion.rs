@@ -50,6 +50,9 @@ const CON_EMBEBIDO: [&str; 8] = [
     "6AF4F258-B401-42FD-BE91-3D4AC2D7C0D3",
     "61EF69EA-865C-4BC3-A502-A0DEBA0CB531",
 ];
+/// Con qué identificadores se conceden solo los datos del equipo (SMBIOS): la
+/// interfaz de llamadas de las Dell.
+const SOLO_DATOS: [&str; 1] = ["A80593CE-A997-11DA-B012-B622A1EF5492"];
 /// Fabricantes (principio de su nombre en SMBIOS) cuyo equipo los recibe.
 pub const EQUIPOS_CON_EMBEBIDO: [&str; 3] = ["Micro-Star", "MICRO-STAR", "Framework"];
 
@@ -68,6 +71,8 @@ pub struct DeAparato {
     rangos: &'static [(u16, u16)],
     /// Solo si se concede el controlador embebido.
     embebido: Option<Recurso>,
+    /// El recurso con que se lee el SMBIOS.
+    datos: Option<Recurso>,
 }
 
 /// Las páginas que cubren `base..base + largo`.
@@ -84,11 +89,15 @@ pub fn para(ids: &[&str], tablas: &[(String, Vec<u8>)], fuentes: Fuentes) -> DeA
     let framework = ids.iter().any(|i| i.starts_with(FRAMEWORK));
     let equipo = ids.iter().any(|i| EQUIPOS_CON_EMBEBIDO.iter().any(|f| i.starts_with(f)));
     let conocido = equipo || ids.iter().any(|i| CON_EMBEBIDO.iter().any(|c| c.eq_ignore_ascii_case(i)));
+    if ids.iter().any(|i| SOLO_DATOS.iter().any(|c| c.eq_ignore_ascii_case(i))) {
+        return DeAparato { memoria: None, permitidos: Vec::new(), puertos: None, rangos: &[], embebido: None, datos: acpi };
+    }
     let embebido = acpi.filter(|_| conocido);
+    let datos = embebido.as_ref().and_then(|r| r.duplicar_igual().ok()).map(Recurso::desde_manija);
     if conocido {
         // Ninguno de estos es un TPM: sin memoria.
         let rangos: &[(u16, u16)] = if framework { &PUERTOS_FRAMEWORK } else { &[] };
-        return DeAparato { memoria: None, permitidos: Vec::new(), puertos: puertos.filter(|_| framework), rangos, embebido };
+        return DeAparato { memoria: None, permitidos: Vec::new(), puertos: puertos.filter(|_| framework), rangos, embebido, datos };
     }
     let mut permitidos = Vec::new();
     permitidos.push(VENTANA_TPM);
@@ -107,7 +116,7 @@ pub fn para(ids: &[&str], tablas: &[(String, Vec<u8>)], fuentes: Fuentes) -> DeA
             permitidos.extend(buferes(m, area, control));
         }
     }
-    DeAparato { memoria, permitidos, puertos: None, rangos: &[], embebido: None }
+    DeAparato { memoria, permitidos, puertos: None, rangos: &[], embebido: None, datos: None }
 }
 
 /// Los búferes que declara el área de control.
@@ -149,7 +158,7 @@ impl Concesion for DeAparato {
     }
 
     fn smbios(&self) -> Result<Vec<u8>, Fallo> {
-        let recurso = self.embebido.as_ref().ok_or_else(|| Fallo::no_soportado("los datos del equipo no se conceden a este aparato"))?;
+        let recurso = self.datos.as_ref().ok_or_else(|| Fallo::no_soportado("los datos del equipo no se conceden a este aparato"))?;
         recurso.smbios().con("EquipoSmbios")
     }
 
