@@ -98,7 +98,7 @@ pub fn respaldo(x100k: u16) -> u16 {
 }
 
 /// Los 6 bytes del PLCP de una trama de `bytes` (con su FCS).
-fn plcp(bytes: usize, x100k: u16) -> [u8; 6] {
+pub fn plcp(bytes: usize, x100k: u16) -> [u8; 6] {
     let mut p = [0u8; 6];
     let bytes = bytes as u32;
     if es_ofdm(x100k) {

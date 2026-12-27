@@ -30,10 +30,10 @@ pub const SB_TPSFLAG: u32 = 0xF18;
 const SB_INTVEC: u32 = 0xF94;
 pub const SB_TMSLOW: u32 = 0xF98;
 pub const SB_TMSHIGH: u32 = 0xF9C;
-const SB_IMCFGLO: u32 = 0xFA8;
+pub const SB_IMCFGLO: u32 = 0xFA8;
 
 // Puentes.
-const PCI: u16 = 0x804;
+pub const PCI: u16 = 0x804;
 const SBTOPCI2: u32 = 0x108;
 const SBTOPCI2_ADELANTAR: u32 = 0x04;
 const SBTOPCI2_RAFAGA: u32 = 0x08;
@@ -143,6 +143,12 @@ impl Tarjeta {
 
     fn configurar(&self, d: u32, valor: u32) -> Result<(), Fallo> {
         self.aparato.config_escribir(d, 4, u64::from(valor)).map_err(|e| Fallo::sistema("escribir la configuración PCI", e))
+    }
+
+    /// Tras dormir, el puente perdió su ventana: se vuelve a poner.
+    pub fn olvidar_ventana(&self) -> Result<(), Fallo> {
+        self.base.set(u32::MAX);
+        self.volver()
     }
 
     /// Enciende o apaga el cristal y el PLL de la tarjeta.

@@ -57,7 +57,7 @@ const RETARDO_ENCENDIDO: usize = 0x6A8;
 pub const MAC_HABILITADA: u32 = 0x0000_0001;
 pub const MAC_PSM_CORRE: u32 = 0x0000_0002;
 pub const MAC_PSM_A_CERO: u32 = 0x0000_0004;
-const MAC_SHM: u32 = 0x0000_0100;
+pub const MAC_SHM: u32 = 0x0000_0100;
 pub const MAC_IHR: u32 = 0x0000_0400;
 const MAC_GPOUT: u32 = 0x0000_C000;
 pub const MAC_BIG_ENDIAN: u32 = 0x0001_0000;
@@ -562,7 +562,9 @@ impl D11 {
 
     /// Reinicia el núcleo con la capa física en reset y la saca de él.
     pub fn reiniciar_nucleo(&self, modo_g: bool) -> Result<(), Fallo> {
-        self.detenida.set(0);
+        // Tras un reinicio la MAC está detenida: detenerla no espera a nadie
+        // hasta que quien la puso en marcha la suelte.
+        self.detenida.set(1);
         self.apagar_nucleo()?;
         let marcas = TMS_RELOJ_FISICA | TMS_RESET_FISICA | if modo_g { TMS_MODO_G } else { 0 };
         self.poner_tmslow(TMS_RESET | TMS_RELOJ | TMS_FORZAR | marcas)?;

@@ -65,6 +65,7 @@ const PLACA_BCM4309G: u16 = 0x0421;
 const CANALES: [u16; 14] = [12, 17, 22, 27, 32, 37, 42, 47, 52, 57, 62, 67, 72, 84];
 
 /// Lo que la placa dice de sí misma y cambia la calibración.
+#[derive(Clone)]
 pub struct PlacaG {
     pub fabricante: u16,
     pub modelo: u16,
