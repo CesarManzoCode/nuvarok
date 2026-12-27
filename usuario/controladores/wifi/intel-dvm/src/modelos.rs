@@ -253,11 +253,6 @@ impl Modelo {
         matches!(self.serie, Serie::K105 | Serie::K2030 | Serie::K6030)
     }
 
-    /// El firmware cambia de canal solo, a la hora que se le diga.
-    pub fn cambia_solo(&self) -> bool {
-        matches!(self.serie, Serie::K5000 | Serie::K5150 | Serie::K6000)
-    }
-
     /// Las agregadas van precedidas de RTS y no de un CTS propio.
     pub fn rts_al_agregar(&self) -> bool {
         !matches!(self.serie, Serie::K5000 | Serie::K5150)
