@@ -34,5 +34,4 @@ Las secuencias de entrada y salida: un Super I/O dejado abierto responde a lo qu
 Ninguna: sin compilar ni probar en hardware.
 
 ## Lo que falta
-- Nadie llama `buscar` todavía: hasta que el servicio publique los hallazgos, los tres módulos no arrancan.
 - Las regiones cuya base calcula el AML al ejecutar no se ven.

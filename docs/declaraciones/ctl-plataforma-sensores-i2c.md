@@ -31,5 +31,5 @@ La página de la memoria SPD5118 la comparte con el firmware.
 Ninguna: sin compilar ni probar en hardware.
 
 ## Lo que falta
-- El sensor JC-42.4 (0x18 a 0x1F) no lo publica nadie todavía.
+- El sensor JC-42.4 solo se busca junto a memorias DDR3 y DDR4.
 - Alarmas, límites y páginas múltiples de PMBus.

@@ -30,6 +30,6 @@ Un pin mal elegido cambia otra función de la placa.
 Ninguna: sin compilar ni probar en hardware.
 
 ## Lo que falta
-- El vigilante del F71862 (hay que saber qué pin usa la placa) y de los modelos sin pin conocido: contesta «no soportado».
+- El vigilante de los modelos sin pin conocido: contesta «no soportado».
 - Curvas automáticas, límites y alarmas: no se programan.
 - Las tensiones salen sin el divisor de la placa.
