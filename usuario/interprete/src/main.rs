@@ -16,6 +16,7 @@ mod gestion;
 mod impresora;
 mod linux;
 mod shell;
+mod modem_ordenes;
 mod wifi_ordenes;
 
 use biblioteca as nv;

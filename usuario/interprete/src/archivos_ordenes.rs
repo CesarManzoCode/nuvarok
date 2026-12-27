@@ -112,6 +112,7 @@ impl Shell {
             "sudo" => self.sudo(args, es),
             "linux" => self.orden_linux(args, es),
             "wifi" => self.orden_wifi(args, es),
+            "modem" => self.orden_modem(args, es),
             "impresora" => self.orden_impresora(args, es),
             "imprimir" => self.orden_imprimir(args, es),
             "escanear" => self.orden_escanear(args, es),

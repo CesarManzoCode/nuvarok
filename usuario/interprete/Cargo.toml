@@ -23,6 +23,8 @@ impresion = { path = "../impresion" }
 archivos = { path = "../archivos" }
 usuarios = { path = "../usuarios" }
 wifi = { path = "../wifi" }
+modem = { path = "../modem" }
+red = { path = "../red" }
 disco = { path = "../disco" }
 ext4 = { path = "../ext4" }
 fat = { path = "../fat" }
