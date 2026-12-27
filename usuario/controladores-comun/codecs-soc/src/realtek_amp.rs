@@ -12,19 +12,27 @@ const ADMITE: Admite = Admite { frecuencias: &[44_100, 48_000, 96_000], profundi
 /// Volumen del RT1015: 0,75 dB por paso; 127 es 0 dB.
 const VOLUMEN_1015: Escala = Escala { cero: 127, minimo: 0, paso: 75 };
 
-/// Los códigos de la PLL: la salida es `entrada * (n + 2) / ((m + 2) * (k + 2))`,
+/// Los divisores de una PLL Realtek.
+#[derive(Clone, Copy)]
+pub(crate) struct Pll {
+    /// `None` si el divisor de entrada va anulado.
+    pub m: Option<u32>,
+    pub n: u32,
+    pub k: u32,
+}
+
+/// Busca los divisores: la salida es `entrada * (n + 2) / ((m + 2) * (k + 2))`,
 /// con `m` anulable y el oscilador (`salida * (k + 2)`) entre 80 y 150 MHz.
-fn pll(entrada: u64, salida: u64) -> Option<(u32, u32)> {
+pub(crate) fn pll(entrada: u64, salida: u64) -> Option<Pll> {
     if !(256_000..=50_000_000).contains(&entrada) || salida == 0 {
         return None;
     }
-    let mut mejor: Option<(u64, u32, u32)> = None;
+    let mut mejor: Option<(u64, Pll)> = None;
     for k in 0..=0x1fu64 {
         let oscilador = salida * (k + 2);
         if !(80_000_000..=150_000_000).contains(&oscilador) {
             continue;
         }
-        // `None` es el divisor de entrada anulado.
         for m in core::iter::once(None).chain((0..=0xfu64).map(Some)) {
             let divisor = m.map_or(1, |m| m + 2);
             let multiplicador = (oscilador * divisor + entrada / 2) / entrada;
@@ -34,16 +42,12 @@ fn pll(entrada: u64, salida: u64) -> Option<(u32, u32)> {
             let obtenida = entrada * multiplicador / (divisor * (k + 2));
             let error = obtenida.abs_diff(salida);
             if mejor.is_none_or(|x| error < x.0) {
-                let n = (multiplicador - 2) as u32;
-                let primero = match m {
-                    Some(m) => (m as u32) << 12 | n,
-                    None => 1 << 11 | n,
-                };
-                mejor = Some((error, primero, k as u32));
+                let p = Pll { m: m.map(|m| m as u32), n: (multiplicador - 2) as u32, k: k as u32 };
+                mejor = Some((error, p));
             }
         }
     }
-    mejor.map(|(_, primero, segundo)| (primero, segundo))
+    mejor.map(|(_, p)| p)
 }
 
 /// Programa la PLL a 256 veces la frecuencia desde el reloj de bit.
@@ -53,10 +57,13 @@ fn reloj(a: &Acceso, chip: &str, enlace: &Enlace) -> Result<(), Fallo> {
     if x.codec_amo {
         return Err(Fallo::no_soportado("un amplificador Realtek dando el reloj del enlace"));
     }
-    let (primero, segundo) = pll(u64::from(x.reloj_bit_hz), 256 * u64::from(frecuencia))
-        .ok_or_else(|| sin_reloj(chip, x, frecuencia))?;
+    let p = pll(u64::from(x.reloj_bit_hz), 256 * u64::from(frecuencia)).ok_or_else(|| sin_reloj(chip, x, frecuencia))?;
+    let primero = match p.m {
+        Some(m) => m << 12 | p.n,
+        None => 1 << 11 | p.n,
+    };
     a.escribir(0x0a, primero)?;
-    a.escribir(0x0c, segundo)
+    a.escribir(0x0c, p.k)
 }
 
 /// El código de la forma de la trama.
