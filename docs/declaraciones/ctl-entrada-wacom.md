@@ -17,7 +17,7 @@ Módulo de la familia `entrada` ([entrada](entrada.md)): tabletas y pantallas Wa
 - Penpartner, PL, PTU, DTU, Graphire, Bamboo, Intuos 1 a 5, Intuos Pro, Cintiq y
   digitalizadores de portátil: lápiz con presión, inclinación, giro, goma y
   serie; teclas, aros y tiras; toque de dos o muchos dedos.
-- Las modernas (One, Pro de 2017 y posteriores, CTL-4100) y las de I²C son HID y
+- Las modernas (Wacom One de pantalla, Pro de 2017 y posteriores, CTL-4100) y las de I²C son HID y
   las llevan `hid-usb` y `hid-i2c`, con las correcciones de [hid](hid.md).
 
 ## Lo que falta

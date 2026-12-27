@@ -18,7 +18,7 @@ use alloc::vec::Vec;
 
 use controlador::buses::usb::{AparatoUsb, Pedido, TipoPunto, tipo};
 use controlador::familias::entrada::{
-    Conexion, ControladorEntrada, Entrada, InfoAparato, InfoEje, Salida, boton, clase, eje,
+    Conexion, ControladorEntrada, Entrada, InfoAparato, InfoEje, Salida, boton, clase,
 };
 use controlador::modulo::{AparatoModulo, Diario};
 use controlador::{Avisos, Contexto, Fallo, Regla};
