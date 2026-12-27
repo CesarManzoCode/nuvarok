@@ -26,7 +26,7 @@ use controlador::{Con, Fallo};
 use nv::interfaz::Paquete;
 use nv::sinc::{Condvar, Mutex};
 use nv::tiempo::{Duracion, monotonico, plazo_en};
-use nv::{Canal, Puerto, eprintln, hilo};
+use nv::{Canal, Puerto, Recurso, eprintln, hilo};
 
 use crate::familias::{AlDespertar, Entorno, Hospedada, Responder};
 
@@ -36,6 +36,7 @@ mod guardado;
 mod nucleo;
 mod ordenes;
 mod recuerdo;
+mod reinicio;
 
 use aparato::Aparato;
 use clientes::Clientes;
@@ -196,9 +197,19 @@ pub(crate) fn crear(e: &mut Entorno<'_>) -> Result<Box<dyn Hospedada>, Fallo> {
     let administrador = e.conectar()?;
     let catalogo = Arc::clone(&e.catalogo);
     let red = RED.tomar().take();
+    let acpi = e
+        .recursos
+        .iter()
+        .find(|(n, _)| n == crate::thunderbolt::RECURSO_ACPI)
+        .and_then(|(_, r)| r.duplicar_igual().ok())
+        .map(Recurso::desde_manija);
     hilo::lanzar("modem", move || {
         let codigo = match Gestor::nuevo(ajustes, &suyo, Some(administrador), Some(catalogo), &MODULOS) {
-            Ok(gestor) => Hilo::nuevo(Nucleo::nuevo(suyo, gestor, red), Arc::clone(&de_el)).bucle(),
+            Ok(gestor) => {
+                let mut h = Hilo::nuevo(Nucleo::nuevo(suyo, gestor, red), Arc::clone(&de_el));
+                h.acpi = acpi;
+                h.bucle()
+            }
             Err(f) => {
                 eprintln!("modem: no arrancó: al crear el gestor de aparatos: {}", f);
                 -1
@@ -223,6 +234,9 @@ struct Hilo {
     siguiente: u32,
     clientes: Clientes,
     guardado: Rc<RefCell<Guardado>>,
+    /// Para `_RST`: el recurso del ACPI y la función PCI de cada aparato PCI.
+    acpi: Option<Recurso>,
+    funciones: Vec<(u32, u64)>,
 }
 
 impl Hilo {
@@ -234,6 +248,8 @@ impl Hilo {
             siguiente: 0,
             clientes: Clientes::default(),
             guardado: Rc::default(),
+            acpi: None,
+            funciones: Vec::new(),
         }
     }
 
@@ -282,6 +298,10 @@ impl Hilo {
     fn cambio(&mut self, c: Cambio<Modem>) {
         match c {
             Cambio::Nuevo(n) => {
+                if n.entrada.es_pci() {
+                    self.funciones.retain(|f| f.0 != n.id);
+                    self.funciones.push((n.id, u64::from(n.entrada.direccion)));
+                }
                 let nombre = format!("modem-funcion{}", n.id);
                 let mut nucleo = self.nucleo.borrow_mut();
                 let c = nucleo.gestor.adoptar(&n, &nombre);
@@ -352,7 +372,12 @@ impl Hilo {
             (ausentes, core::mem::take(&mut n.reiniciados), core::mem::take(&mut n.avisados), core::mem::take(&mut n.caidos))
         };
         for id in ausentes {
+            let metodo = self.nucleo.borrow_mut().parte(id).and_then(|p| p.ctl.reinicio_fisico());
             self.soltar(id);
+            // Ya sin dueño, y antes de que el gestor lo vuelva a pedir.
+            if let Some(metodo) = metodo {
+                self.reiniciar_fisico(id, metodo);
+            }
             let mut n = self.nucleo.borrow_mut();
             let c = n.gestor.soltado(id);
             n.cambios.extend(c);
@@ -370,6 +395,19 @@ impl Hilo {
             if let Some(a) = self.aparatos.iter_mut().find(|a| a.ubicacion == ubicacion) {
                 a.caida(sesion);
             }
+        }
+    }
+
+    fn reiniciar_fisico(&mut self, id: u32, metodo: &str) {
+        let funcion = self.funciones.iter().find(|f| f.0 == id).map(|f| f.1);
+        let r = match (&self.acpi, funcion) {
+            (None, _) => Err(String::from("el servicio no tiene el recurso del ACPI")),
+            (_, None) => Err(String::from("no es un aparato PCI")),
+            (Some(a), Some(f)) => reinicio::evaluar(a, f, metodo),
+        };
+        match r {
+            Ok(()) => eprintln!("modem: función {}: reiniciada con {}", id, metodo),
+            Err(t) => eprintln!("modem: función {}: no se pudo reiniciar con {}: {}", id, metodo, t),
         }
     }
 

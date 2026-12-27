@@ -126,6 +126,11 @@ pub trait ControladorModem: Comun {
     fn reiniciar_aparato(&mut self) -> Result<(), Fallo> {
         Err(Fallo::no_soportado("reiniciar el módem"))
     }
+    /// El método de ACPI que reinicia el aparato, cuando solo así vuelve: quien
+    /// lo aloja lo suelta (`ausente`), lo evalúa y lo toma de nuevo.
+    fn reinicio_fisico(&self) -> Option<&'static str> {
+        None
+    }
     /// Si puede despertar al equipo mientras duerme (se pide antes de
     /// `suspender`).
     fn despertar_remoto(&mut self, _activar: bool) -> Result<(), Fallo> {

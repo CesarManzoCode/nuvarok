@@ -109,8 +109,9 @@ pub static FAMILIAS: &[Alojada] = &[
     Alojada { nombre: "usbc", crear: crate::enlace_usbc::crear },
     // Antes que thunderbolt, que se queda con el recurso del ACPI.
     Alojada { nombre: "plataforma", crear: crate::plataforma::crear },
-    Alojada { nombre: "thunderbolt", crear: crate::thunderbolt::crear },
+    // `modem` también: reinicia sus módems por el ACPI.
     Alojada { nombre: "modem", crear: crate::modem::crear },
+    Alojada { nombre: "thunderbolt", crear: crate::thunderbolt::crear },
 ];
 
 /// Crea las que se puedan: una que falla no detiene a las otras.

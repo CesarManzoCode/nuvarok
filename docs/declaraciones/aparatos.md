@@ -298,6 +298,10 @@ Investigación: [I-023](../investigacion/externa/I-023.md).
 - Al cerrar la última manija (sin dormir): bus maestro apagado,
   interrupciones revocadas, entrada de la IOMMU al estado de arranque (o al
   dominio de su alias entregado), puertos quitados.
+- `_RST` de ACPI (`AcpiAparatoEvaluar`) sobre el aparato que describe una
+  función PCI: el núcleo guarda su configuración antes y la repone después;
+  con otro dueño de la función, `Ocupado`. Es el reinicio de los módems PCIe
+  que no vuelven con FLR (ficha I-106).
 - `AparatoConfigEscribir` conserva los bits del núcleo (ver zona protegida)
   y deja el resto; con `CONFIGURACION` levantada
   ([nucleo-ancla](nucleo-ancla.md)) escribe todo. Pasar de D3 a D0 con reinicio suave revoca sus
