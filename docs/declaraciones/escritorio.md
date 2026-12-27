@@ -3,7 +3,7 @@ id: escritorio
 tipo: declaracion
 capa: pieza
 codigo: usuario/escritorio
-depende_de: [comun, biblioteca, entorno, dibujo, teclado, video, usb, entrada, linux, wifi]
+depende_de: [comun, biblioteca, entorno, dibujo, teclado, video, usb, entrada, linux, wifi, bluetooth, bluetooth-pila]
 decisiones: [D-012, D-015, D-019, D-029, D-035, D-044, D-059]
 errores: [E-235, E-236, E-272, E-288, E-307]
 zonas_protegidas:

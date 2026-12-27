@@ -3,7 +3,7 @@ id: ctl-entrada-bluetooth
 tipo: declaracion
 capa: pieza
 codigo: usuario/controladores/entrada/bluetooth
-depende_de: [controlador, hid, puente-bluetooth, bluetooth]
+depende_de: [controlador, hid, bluetooth]
 decisiones: [D-011, D-021, D-061]
 errores: []
 zonas_protegidas: []
@@ -14,11 +14,11 @@ zonas_protegidas: []
 ## Qué hace y qué promete
 
 Teclados, ratones, mandos y demás aparatos HID por Bluetooth, clásicos o LE.
-[bluetooth](bluetooth.md) habla con el aparato (HIDP o GATT) y lo publica con el
-bus `bluetooth-hid`; el módulo recibe el descriptor de informes y le pone el
+[bluetooth](bluetooth.md) habla con el aparato (HIDP o GATT) y lo publica; el
+módulo pide la presentación (identidad y descriptor de informes) y le pone el
 controlador HID común (`controladores-comun/hid`), que entiende cualquiera por
-su descriptor. Lo que se pide (informes, luces, vibración, dormir) viaja por el
-canal de [puente-bluetooth](puente-bluetooth.md).
+su descriptor. Lo que se pide (informes, luces, vibración) viaja por el canal
+con el protocolo de `hid::bluetooth`.
 
 Si el canal se cierra (el aparato se desconectó), el controlador se da por
 ausente y la interfaz se retira.
@@ -30,8 +30,8 @@ ausente y la interfaz se retira.
 Nada.
 
 ## Dónde tener más cuidado
-- El primer mensaje del servicio es siempre el descriptor: si cambia el orden,
-  el módulo no arranca.
+- Los mensajes van sin número de petición: el servicio publica el aparato «en
+  crudo» (`Puentes::publicar_crudo`).
 
 ## Lo que falta
 | Falta | Lo que contesta el código |

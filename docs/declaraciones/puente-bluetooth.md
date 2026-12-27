@@ -16,8 +16,9 @@ zonas_protegidas:
 
 ## Qué hace y qué promete
 
-Los mensajes entre el servicio `bluetooth` y los módulos de `entrada`, `sonido`
-y `red` que manejan los aparatos que él publica: HID, audio y PAN. Van por el
+Los mensajes entre el servicio `bluetooth` y el módulo de `sonido` que maneja
+las tarjetas de audio que él publica (A2DP, HFP y LE Audio). Los de entrada usan
+`hid::bluetooth` y la red personal va por las interfaces de `red`. Van por el
 canal que abre el administrador: el módulo pide con `llamar` o manda sin
 respuesta con `responder(0, …)`, y el servicio avisa con `escribir`.
 

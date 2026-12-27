@@ -3,7 +3,7 @@ id: interprete
 tipo: declaracion
 capa: pieza
 codigo: usuario/interprete
-depende_de: [comun, biblioteca, entorno, archivos, usuarios, disco, ext4, ntfs, fat, linux, distribuciones, wifi, impresion]
+depende_de: [comun, biblioteca, entorno, archivos, usuarios, disco, ext4, ntfs, fat, linux, distribuciones, wifi, impresion, bluetooth, bluetooth-pila]
 decisiones: [D-025, D-026, D-028, D-032, D-033, D-035, D-044, D-058, D-060]
 errores: [E-288]
 zonas_protegidas: []
@@ -63,7 +63,8 @@ detalles, punto de acceso, país y ahorro. La contraseña no se ve al teclearla 
 La orden `bluetooth` (`orden_bluetooth.rs`) usa el servicio con una conexión que
 pide a `sistema`; encender, visible y nombre los guarda en la configuración; los
 archivos van con una conexión propia con `archivos`, con la credencial de quien
-los pide.
+los pide. Las difusiones de audio (`difusiones`, `difusion difundir|escuchar|parar`)
+van al perfil `le-audio` con una dirección nula.
 
 ## Se toca libremente
 Órdenes, textos de ayuda y colores.
