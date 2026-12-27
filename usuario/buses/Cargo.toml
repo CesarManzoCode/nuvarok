@@ -19,6 +19,7 @@ bench = false
 comun = { path = "../../comun" }
 biblioteca = { path = "../biblioteca" }
 administrador = { path = "../administrador" }
+archivos = { path = "../archivos" }
 controlador = { path = "../controlador" }
 red = { path = "../red" }
 modem = { path = "../modem" }

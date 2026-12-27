@@ -150,6 +150,8 @@ pub struct Estado {
     /// La conexión con `ancla` con que la consola prueba el super sudo del
     /// dueño: siempre la misma, para que las claves malas hagan esperar.
     llave_consola: Option<entorno::ancla::Ancla>,
+    /// `buses` ya sabe dónde guardar lo que el usuario niega.
+    buses_con_almacen: bool,
 }
 
 fn fallo(texto: impl Into<String>) -> Fallo {
@@ -193,6 +195,7 @@ impl Estado {
             con_interprete: Vec::new(),
             cpu_antes: (0, 0),
             llave_consola: None,
+            buses_con_almacen: false,
         }
     }
 
@@ -426,6 +429,37 @@ impl Estado {
         Ok((sesion, nuestro, clave))
     }
 
+    /// Otra conexión con `buses`: el intérprete, que es con lo que el usuario
+    /// decide, la recibe entera; los demás programas, limitada a abrir y usar
+    /// periféricos (lo que el usuario negó lo niega el propio servicio). La
+    /// primera vez se le dice además dónde guardar esas decisiones.
+    fn canal_buses(&mut self, entero: bool) -> Option<Canal> {
+        let primera = self.base.buses.as_ref()?;
+        if !self.buses_con_almacen && self.maquina.as_ref().is_some_and(|m| matches!(m.disco, Disco::Montado)) {
+            let mandado = levantar::conexion_archivos(&self.archivos).and_then(|c| {
+                // Las respuestas de las veces anteriores.
+                while primera.leer().is_ok() {}
+                let pedido = buses::protocolo::sin_esperar(buses::protocolo::operacion::ALMACEN, "");
+                primera
+                    .escribir_moviendo(&pedido, vec![c.en_manija()])
+                    .map_err(|e| format!("CanalEscribir: {} ({:?})", e.error.nombre(), e.error))
+            });
+            match mandado {
+                Ok(()) => self.buses_con_almacen = true,
+                Err(t) => println!("sistema: darle a buses dónde guardar lo negado: {}", t),
+            }
+        }
+        let clases = if entero { "" } else { "serie paralelo tarjetas nfc fido otro" };
+        let (nuestro, suyo) = base::par().map_err(|t| println!("sistema: {}", t)).ok()?;
+        while primera.leer().is_ok() {}
+        let pedido = buses::protocolo::sin_esperar(buses::protocolo::operacion::CONECTAR, clases);
+        primera
+            .escribir_moviendo(&pedido, vec![suyo.en_manija()])
+            .map_err(|e| println!("sistema: otra conexión con buses: {} ({:?})", e.error.nombre(), e.error))
+            .ok()?;
+        Some(nuestro)
+    }
+
     /// La conexión que pide un programa: la suya o, si es el instalador que ya
     /// terminó de instalar, la de la sesión recién creada.
     fn canal_pedido(&mut self, s: &mut Servidor, sesion: u32, programa: u64, nombre: &str) -> Result<Canal, Fallo> {
@@ -444,6 +478,10 @@ impl Estado {
             }
             entorno::sesion::DISTRIBUCIONES => self.canal_distribuciones(s),
             entorno::sesion::WIFI => self.base.wifi.as_ref().and_then(|w| w.conectar_canal().ok()),
+            entorno::sesion::BUSES => {
+                let entero = self.programas.iter().any(|p| p.clave == programa && p.nombre.starts_with("interprete"));
+                self.canal_buses(entero)
+            }
             entorno::sesion::ENTRADA => self.base.entrada.as_ref().and_then(|e| e.conectar_canal().ok()),
             entorno::sesion::IMPRESION => self.base.impresion.as_ref().and_then(|c| {
                 base::conectar_sin_esperar(c).map_err(|t| println!("sistema: otra conexión con impresion: {}", t)).ok()

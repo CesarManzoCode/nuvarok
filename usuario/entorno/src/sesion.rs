@@ -44,6 +44,10 @@ pub const RED: &str = "red";
 pub const SONIDO: &str = "sonido";
 /// Se pide al `sistema` (`CANAL`): conexión con `wifi`.
 pub const WIFI: &str = "wifi";
+/// Se pide al `sistema` (`CANAL`): conexión con `buses`, para los periféricos.
+/// Solo el intérprete la recibe entera; los demás programas, limitada a abrir y
+/// usar lo que el usuario no haya negado.
+pub const BUSES: &str = "buses";
 /// Canal con un solo mensaje: los argumentos (`Escritor::textos`).
 pub const ARGUMENTOS: &str = "argumentos";
 /// Solo `escritorio.elf`: conexiones con `video` y con `usb`.

@@ -223,6 +223,13 @@ fn probar_y_entrar(mut inicio: Inicio) -> ! {
             .ok()
     });
 
+    // Igual `buses`, que además arranca solo si hay un aparato suyo.
+    let buses = administrador.as_ref().zip(_manejadores.as_ref()).and_then(|(a, m)| {
+        en_caliente::a_pedido(&ctx, inicio.programas_con_indice(), a, m, entorno::sistema::recibe::BUSES)
+            .map_err(|f| println!("{}buses: {}{}", color::ROJO_VIVO, f, color::REINICIAR))
+            .ok()
+    });
+
     // Lo que quedó corriendo es lo que recibirá `sistema`.
     let vivos = entrar::Vivos {
         usb: usb.as_ref(),
@@ -235,6 +242,7 @@ fn probar_y_entrar(mut inicio: Inicio) -> ! {
         bluetooth: bluetooth.as_ref(),
         entrada: entrada.as_ref(),
         impresion: impresion.as_ref(),
+        buses: buses.as_ref(),
     };
     pruebas::sistema::ejecutar(&mut informe, &ctx, &inicio, &vivos);
 

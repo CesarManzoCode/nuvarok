@@ -23,7 +23,9 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use administrador::EntradaAparato;
+use archivos::Cliente as Archivos;
 use biblioteca as nv;
+use comun::archivos::ErrorArchivos;
 use controlador::cargador::{Cargado, Modulos};
 use controlador::familias::Comun;
 use controlador::familias::periferico::{CambioPeriferico, Clase, ControladorPeriferico as _, Funcion, Periferico};
@@ -42,6 +44,10 @@ static MODULOS: Modulos = Modulos::nuevos();
 const PILA: usize = 128 * 1024;
 const MAX_DIARIO: usize = 128;
 const MAX_SUSCRIPTORES: usize = 16;
+/// Lo que el usuario negó, una decisión por renglón.
+const DIRECTORIO: &str = "/sistema/periferico";
+const NEGADOS: &str = "/sistema/periferico/negados";
+const NEGADOS_NUEVO: &str = "/sistema/periferico/negados.nuevo";
 
 struct Conocido {
     id: u32,
@@ -60,6 +66,9 @@ struct Publicada {
     id: u32,
     lugar: String,
     funcion: Funcion,
+    /// Dónde está enchufada: la ruta de su aparato y su lugar en él. Es la
+    /// misma entre arranques, así que es lo que se guarda al negarla.
+    sitio: String,
     aparato: String,
     descripcion: String,
     ocupada: Arc<AtomicBool>,
@@ -77,8 +86,10 @@ struct Familia {
     publicadas: Vec<Publicada>,
     /// Qué número le tocó a cada lugar, para que vuelva con el mismo nombre.
     numeros: Vec<(Clase, String, u32)>,
-    /// Clases, nombres o aparatos que el usuario negó.
+    /// Clases, sitios o aparatos que el usuario negó.
     negados: Vec<String>,
+    /// Donde se guarda `negados`; hasta que llega, solo en memoria.
+    almacen: Option<Archivos>,
     suscriptores: Vec<Suscriptor>,
     diario: VecDeque<String>,
 }
@@ -103,6 +114,7 @@ pub(crate) fn crear(e: &mut Entorno<'_>) -> Result<Box<dyn Hospedada>, Fallo> {
         publicadas: Vec::new(),
         numeros: Vec::new(),
         negados: Vec::new(),
+        almacen: None,
         suscriptores: Vec::new(),
         diario: VecDeque::new(),
     };
@@ -206,10 +218,11 @@ impl Familia {
         let Some(c) = self.conocidos.iter().find(|c| c.id == id) else { return };
         let (aparato, ruta) = (String::from(c.entrada.nombre()), String::from(c.entrada.ruta()));
         let clase = funcion.clase();
-        let nombre = self.nombrar(clase, format!("{}#{}", ruta, lugar));
+        let sitio = format!("{}#{}", ruta, lugar);
+        let nombre = self.nombrar(clase, sitio.clone());
         let descripcion = descripcion(&funcion);
         self.avisar_cambio('+', &nombre, clase);
-        self.publicadas.push(Publicada { nombre, id, lugar, funcion, aparato, descripcion, ocupada: Arc::new(AtomicBool::new(false)) });
+        self.publicadas.push(Publicada { nombre, id, lugar, funcion, sitio, aparato, descripcion, ocupada: Arc::new(AtomicBool::new(false)) });
     }
 
     fn avisar_cambio(&mut self, signo: char, nombre: &str, clase: Clase) {
@@ -271,7 +284,7 @@ impl Familia {
     }
 
     fn negada(&self, p: &Publicada) -> bool {
-        self.negados.iter().any(|n| *n == p.nombre || *n == p.aparato || n == p.funcion.clase().nombre())
+        self.negados.iter().any(|n| *n == p.sitio || *n == p.aparato || n == p.funcion.clase().nombre())
     }
 
     fn lista(&self, limite: Option<&[Clase]>) -> String {
@@ -325,12 +338,67 @@ impl Familia {
         }
     }
 
+    /// `que`: una clase, el nombre de una función (se guarda su sitio, que no
+    /// cambia entre arranques) o un aparato.
     fn negar(&mut self, que: &str, negar: bool) -> String {
-        self.negados.retain(|n| n != que);
-        if negar && !que.is_empty() {
-            self.negados.push(String::from(que));
+        let publicada = self.publicadas.iter().find(|p| p.nombre == que);
+        let clave = publicada.map_or_else(|| String::from(que), |p| p.sitio.clone());
+        let existe = publicada.is_some()
+            || Clase::de_nombre(que).is_some()
+            || self.conocidos.iter().any(|c| c.entrada.nombre() == que)
+            || self.negados.iter().any(|n| n == que);
+        let mut texto = String::new();
+        if !que.is_empty() && !existe {
+            texto.push_str(&format!("no hay un periférico, una clase ni un aparato «{}»\n", que));
+        } else if !que.is_empty() {
+            self.negados.retain(|n| *n != clave);
+            if negar {
+                self.negados.push(clave);
+            }
+            if let Err(t) = self.guardar_negados() {
+                texto.push_str(&format!("vale hasta apagar, porque no se pudo guardar: {}\n", t));
+                self.anotar(t);
+            }
         }
-        format!("negados: {}", if self.negados.is_empty() { String::from("ninguno") } else { self.negados.join(", ") })
+        let todos = if self.negados.is_empty() { String::from("ninguno") } else { self.negados.join(", ") };
+        texto.push_str(&format!("negados: {}", todos));
+        if self.almacen.is_none() {
+            texto.push_str("\n(sin disco donde guardarlo: vale hasta apagar)");
+        }
+        texto
+    }
+
+    /// Lee lo negado y desde ahora lo escribe ahí. Lo negado antes se conserva.
+    fn abrir_almacen(&mut self, a: Archivos) -> Result<(), String> {
+        for d in ["/sistema", DIRECTORIO] {
+            match a.crear_directorio(d, 0o700) {
+                Err(e) if !e.es(ErrorArchivos::YaExiste) => return Err(format!("crear {}: {}", d, e)),
+                _ => {}
+            }
+        }
+        let antes = !self.negados.is_empty();
+        match a.leer_todo(NEGADOS) {
+            Ok(b) => {
+                for l in String::from_utf8_lossy(&b).lines().filter(|l| !l.is_empty()) {
+                    if !self.negados.iter().any(|n| n == l) {
+                        self.negados.push(String::from(l));
+                    }
+                }
+            }
+            Err(e) if e.es(ErrorArchivos::NoExiste) => {}
+            Err(e) => return Err(format!("leer {}: {}", NEGADOS, e)),
+        }
+        self.almacen = Some(a);
+        if antes { self.guardar_negados() } else { Ok(()) }
+    }
+
+    /// Primero el nuevo entero y luego el cambio de nombre.
+    fn guardar_negados(&self) -> Result<(), String> {
+        let Some(a) = &self.almacen else { return Ok(()) };
+        let texto: String = self.negados.iter().flat_map(|n| [n.as_str(), "\n"]).collect();
+        a.escribir_archivo(NEGADOS_NUEVO, texto.as_bytes(), 0o600).map_err(|e| format!("escribir {}: {}", NEGADOS_NUEVO, e))?;
+        a.vaciar_todo().map_err(|e| format!("llevar {} al medio: {}", NEGADOS_NUEVO, e))?;
+        a.renombrar(NEGADOS_NUEVO, NEGADOS).map_err(|e| format!("poner {}: {}", NEGADOS, e))
     }
 
     /// Manda CANCEL a la llave `nombre`, si quien lo pide puede con ella.
@@ -477,6 +545,14 @@ impl Hospedada for Familia {
     ) -> Option<(Option<Canal>, Responder)> {
         match (operacion, canal) {
             (operacion::PERIFERICOS, _) => responder.dar(&self.lista(limite)),
+            (operacion::ALMACEN, Some(canal)) => match self.abrir_almacen(Archivos::nuevo(canal)) {
+                Ok(()) => responder.dar(""),
+                Err(t) => {
+                    eprintln!("buses: periferico: {}", t);
+                    self.anotar(t.clone());
+                    responder.fallar(Error::EstadoIncorrecto, &t);
+                }
+            },
             (operacion::ABRIR, Some(canal)) => self.abrir(texto, canal, limite, responder),
             (operacion::SUSCRIBIR, Some(canal)) => {
                 if self.suscriptores.len() >= MAX_SUSCRIPTORES {

@@ -16,6 +16,7 @@ mod equipo;
 mod gestion;
 mod impresora;
 mod linux;
+mod perifericos_ordenes;
 mod shell;
 mod unidades_ordenes;
 mod wifi_ordenes;

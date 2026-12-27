@@ -33,10 +33,26 @@ pub mod operacion {
     /// Cancelar lo que hace la llave FIDO que dice el texto. Va por otra conexión
     /// que la del intercambio, y la pueden pedir las limitadas a `fido`.
     pub const CANCELAR: u32 = 8;
+    /// Va adjunta una conexión con `archivos`: desde ahí se leen y se guardan
+    /// las decisiones del usuario (lo que negó de los periféricos).
+    pub const ALMACEN: u32 = 9;
+    /// Otra conexión igual que esta: la operación que en todos los servicios usa
+    /// quien los une a sus clientes (`entorno::llamar::CONECTAR`).
+    pub const UNIR: u32 = 0xffff_0001;
 }
 
 /// Bytes de texto de una respuesta como mucho.
 pub const MAX_TEXTO: usize = 32 * 1024;
+
+/// Una petición escrita sin esperar respuesta, para quien guarda la primera
+/// conexión y no puede quedarse esperando (`sistema`): sin número de
+/// transacción, la operación y su texto.
+pub fn sin_esperar(operacion: u32, texto: &str) -> Vec<u8> {
+    let mut b = 0u32.to_le_bytes().to_vec();
+    b.extend_from_slice(&operacion.to_le_bytes());
+    b.extend_from_slice(texto.as_bytes());
+    b
+}
 
 /// Las órdenes esperan al aparato.
 const PLAZO: Duracion = Duracion::desde_s(20);
