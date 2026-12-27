@@ -1,0 +1,132 @@
+//! El audio de los procesadores de Intel que llevan DSP, de Bay Trail y
+//! Broadwell a Panther Lake: el controlador HD Audio con su DSP y el firmware
+//! SOF. Elige solo entre HD Audio simple y DSP, así que toma el aparato entero
+//! y no compite con `ctl-sonido-hda`, que sirve a los demás controladores.
+
+#![no_std]
+#![no_main]
+
+extern crate alloc;
+
+#[path = "../../hda/src/controlador_hda.rs"]
+mod controlador_hda;
+#[path = "../../hda/src/enlace.rs"]
+mod enlace;
+#[path = "../../hda/src/flujo.rs"]
+mod flujo;
+#[path = "../../hda/src/memoria_dma.rs"]
+mod memoria_dma;
+#[path = "../../hda/src/rarezas.rs"]
+mod rarezas;
+#[path = "../../hda/src/registros.rs"]
+mod registros;
+
+mod arranque;
+mod dai;
+mod eleccion;
+mod enlace_dma;
+mod ipc;
+mod maquinas;
+mod nhlt;
+mod plataforma;
+mod puerta;
+mod sdw;
+mod tarjeta_dsp;
+mod topologias;
+
+use alloc::boxed::Box;
+use alloc::format;
+use alloc::string::String;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+
+use codec_hda::verbos::{NODO_RAIZ, P_VENDEDOR};
+use controlador::familias::sonido::{Componente, Sonido};
+use controlador::pci::Registros;
+use controlador::{Contexto, Fallo, Regla};
+
+/// El BAR de los registros y la memoria del DSP.
+const BAR_DSP: u32 = 4;
+const BAR_DSP_MINIMO: usize = 0x9_0000;
+
+const fn pci(aparato: u16) -> Regla {
+    Regla::pci(0x8086, aparato)
+}
+
+controlador::modulo! {
+    nombre: "ctl-sonido-intel-dsp",
+    familia: Sonido,
+    reglas: &[
+        pci(0x5a98), pci(0x3198), pci(0x9dc8), pci(0xa348), pci(0x02c8), pci(0x06c8), pci(0xa3f0),
+        pci(0x34c8), pci(0x3dc8), pci(0x38c8), pci(0x4dc8), pci(0xa0c8), pci(0x43c8), pci(0x4b55),
+        pci(0x4b58), pci(0x7ad0), pci(0x7a50), pci(0x51c8), pci(0x51c9), pci(0x51cc), pci(0x51cd),
+        pci(0x51ca), pci(0x51cb), pci(0x51ce), pci(0x51cf), pci(0x54c8), pci(0x7e28), pci(0x7728),
+        pci(0x7f50), pci(0xa828), pci(0xe428), pci(0xe328), pci(0x4d28),
+        Regla::acpi("80860F28"), Regla::acpi("808622A8"), Regla::acpi("INT3438"),
+    ],
+    firmware: plataforma::FIRMWARE,
+    iniciar: iniciar,
+}
+
+fn iniciar(contexto: Contexto) -> Result<Componente, Fallo> {
+    let Contexto { nombre, aparato, identidad, avisos, firmware, recursos, .. } = contexto;
+    if plataforma::Plataforma::de_acpi(&identidad.textos).is_some() {
+        // Sin dominio de DMA para un aparato ACPI no hay de dónde sacar el audio.
+        return Err(Fallo::no_soportado(
+            "el DSP de Bay Trail, Cherry Trail y Broadwell: es un aparato ACPI y el sistema no le da un dominio de DMA",
+        ));
+    }
+    let v = identidad.valores;
+    let plat = plataforma::Plataforma::de_pci(v[1] as u16)
+        .ok_or_else(|| Fallo::no_soportado(&format!("el controlador de audio 8086:{:04x}", v[1])))?;
+    let mut ctl = controlador_hda::Controlador::abrir(aparato.pci()?, &nombre, (v[0] as u16, v[1] as u16), avisos)?;
+    ctl.probar_comandos();
+
+    let mut analogico = false;
+    for d in 0..15u8 {
+        if ctl.codecs & (1 << d) != 0 {
+            let vendedor = ctl.parametro(d, NODO_RAIZ, P_VENDEDOR).unwrap_or(0) >> 16;
+            analogico |= vendedor != 0 && vendedor != 0x8086;
+        }
+    }
+    let tabla = recursos.iter().find(|(n, _)| n == "acpi").and_then(|(_, r)| r.acpi_tabla(b"NHLT", 0).ok());
+    let eleccion = eleccion::decidir(v[4], tabla.as_deref().map(nhlt::Nhlt::leer).as_ref(), analogico);
+    let mut motivo = eleccion.motivo;
+
+    let mut imagen = None;
+    let mut ipc = 3;
+    if eleccion.dsp {
+        let mut faltan: Vec<String> = Vec::new();
+        for (version, nombre) in plat.firmwares() {
+            match firmware.leer(&nombre) {
+                Ok(bytes) => {
+                    imagen = Some(bytes);
+                    ipc = version;
+                    break;
+                }
+                Err(f) => faltan.push(format!("{nombre}: {f}")),
+            }
+        }
+        if imagen.is_none() {
+            motivo = format!(
+                "{motivo}. Falta el firmware SOF de Intel (paquete sof-firmware): {}. Queda HD Audio simple, sin micrófonos digitales ni códecs I²S o SoundWire",
+                faltan.join("; ")
+            );
+            controlador::modulo::Diario::nuevo(&nombre).avisar(motivo.clone());
+        }
+    }
+    let ventana = puerta::Ventana(Arc::new(Registros::bar(&ctl.aparato, BAR_DSP, BAR_DSP_MINIMO)?));
+    let piezas = tarjeta_dsp::Piezas {
+        ctl,
+        nombre,
+        subsistema: (v[2] as u16, v[3] as u16),
+        plat,
+        ventana,
+        ipc,
+        firmware,
+        imagen,
+        nhlt: tabla,
+        motivo,
+    };
+    Ok(Componente::Tarjeta(Box::new(tarjeta_dsp::TarjetaDsp::nueva(piezas)?)))
+}

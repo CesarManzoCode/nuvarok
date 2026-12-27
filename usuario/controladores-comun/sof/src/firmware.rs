@@ -117,7 +117,7 @@ pub struct Imagen4<'a> {
 }
 
 /// La tabla de módulos del firmware, que sigue haciendo falta con él ya cargado.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Tabla4 {
     pub modulos: Vec<Modulo4>,
     configs: Vec<Config4>,

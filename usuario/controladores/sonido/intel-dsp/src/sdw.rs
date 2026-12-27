@@ -123,7 +123,7 @@ impl Sdw {
     pub fn nuevo(dsp: Ventana, plat: &Plataforma, aparato: &Aparato, ml: Option<usize>) -> Result<Sdw, Fallo> {
         let tipo = match plat.gen_ {
             Gen::Ace2 => {
-                let bar0 = Ventana(Arc::new(Registros::bar(aparato, 0, VS2 + PASO_ACE2 * ENLACES_MAXIMOS)?));
+                let bar0 = Ventana(Arc::new(Registros::bar(aparato, 0, IP2)?));
                 let ml = ml.ok_or_else(|| Fallo::no_soportado("el controlador no tiene capacidad multienlace"))?;
                 Tipo::Ace2 { bar0, ml }
             }

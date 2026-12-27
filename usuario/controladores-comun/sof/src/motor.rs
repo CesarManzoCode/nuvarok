@@ -17,7 +17,7 @@ use crate::firmware::Tabla4;
 use crate::ipc3::{self, Comp, ConfigComp, Disparo};
 use crate::ipc4::{self, Estado, Extremo};
 use crate::tokens as tk;
-use crate::tplg::{Enlace, Topologia, Widget, clase};
+use crate::tplg::{ConfigHw, Enlace, Topologia, Widget, clase};
 
 /// El formato de un flujo del anfitrión.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,6 +101,10 @@ pub struct Punto {
     pub canales_max: u32,
     pub formatos: u64,
     pub frecuencias: u32,
+    /// El formato de muestra que la topología pone al DAI («s32le»).
+    pub dai_formato: String,
+    /// Cómo va el enlace, si la topología lo dice.
+    pub dai_config: Option<ConfigHw>,
 }
 
 #[derive(Clone)]
@@ -247,6 +251,8 @@ impl Motor {
                     canales_max: caps.canales_max,
                     formatos: caps.formatos,
                     frecuencias: caps.frecuencias,
+                    dai_formato: String::from(w.datos.texto(tk::COMP_FORMATO).unwrap_or("")),
+                    dai_config: extremo.and_then(|&x| t.enlace_de(x)).and_then(|e| e.config()).copied(),
                 });
             }
         }
