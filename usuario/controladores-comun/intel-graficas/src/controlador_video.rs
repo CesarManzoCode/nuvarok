@@ -21,6 +21,7 @@ use pantalla::canal_aux;
 use pantalla::edid::Edid;
 
 use crate::chip::Chip;
+use crate::codec::Video;
 use crate::energia::{self, Motores, Relojes};
 use crate::enchufe::Enchufe;
 use crate::estado::{Pantalla, PlanoPuesto, Puntero, mismos_tiempos};
@@ -54,6 +55,8 @@ pub struct Intel {
     pub(crate) gestor: Gestor,
     /// El motor de copias, donde se sabe usar.
     pub(crate) copias: Option<Copias>,
+    /// Los motores de video, donde se saben usar.
+    video: Option<Video>,
     /// El conector `n` es `enchufes[n - 1]`.
     enchufes: Vec<Enchufe>,
     conectados: Vec<bool>,
@@ -125,6 +128,7 @@ pub fn iniciar(
         motores,
         dmc: programa,
         copias: None,
+        video: None,
     };
     // Después de leer lo del firmware: sus sitios en la GGTT ya están apartados.
     if motor::hay(&chip) {
@@ -135,11 +139,33 @@ pub fn iniciar(
     } else {
         intel.diario.anotar(String::from("sin copias ni órdenes: en esta gráfica los trabajos van por el GuC, que no está hecho"));
     }
+    // Van por el mismo camino que las copias y con su tabla PAT.
+    if intel.copias.is_some() {
+        let armado = intel
+            .aparato
+            .config_leer(0x02, 2)
+            .con("leer el número de aparato de la configuración PCI")
+            .and_then(|d| Video::nuevo(&intel.hw.mmio, &intel.hw.chip, &mut intel.gestor, d as u16));
+        match armado {
+            Ok(v) => {
+                intel.diario.anotar(v.describir());
+                for a in &v.avisos {
+                    intel.diario.avisar(a.clone());
+                }
+                intel.video = Some(v);
+            }
+            Err(f) => intel.diario.avisar(format!("sin video comprimido: {f}")),
+        }
+    }
     if let Err(f) = intel.motores.reposar(&intel.hw.mmio, &intel.hw.chip, &ANILLOS) {
         intel.diario.avisar(format!("los motores no quedan en reposo: {f}"));
     }
     intel.mirar_conectores();
     Ok(Box::new(intel))
+}
+
+fn sin_video() -> Fallo {
+    Fallo::no_soportado("video comprimido en esta gráfica (sus trabajos van por el GuC, o no arrancaron sus motores)")
 }
 
 fn argumento(texto: impl Into<String>) -> Fallo {
@@ -560,6 +586,11 @@ impl Drop for Intel {
         {
             nv::eprintln!("video: al parar el motor de copias: {}", f);
         }
+        if let Some(v) = &self.video
+            && let Err(f) = v.parar(&self.hw.mmio)
+        {
+            nv::eprintln!("video: al parar los motores de video: {}", f);
+        }
         if let Err(e) = self.aparato.bus_maestro(false) {
             nv::eprintln!("video: AparatoBusMaestro(false): {:?}", e);
         }
@@ -654,6 +685,11 @@ impl Comun for Intel {
         {
             notas.push(format!("FALLO al volver a poner en marcha el motor de copias: {f}"));
         }
+        if let Some(v) = &mut self.video
+            && let Err(f) = v.reanudar(&self.hw.mmio, &mut self.gestor)
+        {
+            notas.push(format!("FALLO al volver a poner en marcha los motores de video: {f}"));
+        }
         // Lo encendido es lo que diga el hardware ahora; lo demás lo vuelve a
         // pedir el servicio.
         let ahora = firmware::leer(&mut self.hw, &mut self.gestor, &mut self.enchufes, &mut self.diario);
@@ -685,6 +721,7 @@ impl ControladorVideo for Intel {
             } else {
                 String::new()
             },
+            codecs: self.video.as_ref().map(Video::capacidades).unwrap_or_default(),
             ..Capacidades::default()
         }
     }
@@ -806,6 +843,9 @@ impl ControladorVideo for Intel {
             self.diario.avisar(format!("al soltar el búfer {bufer}: {f}"));
         }
         if let Some(g) = self.bufers.remove(&bufer) {
+            if let Some(v) = &mut self.video {
+                v.olvidar(&mut self.gestor, bufer);
+            }
             if let Some(c) = &mut self.copias {
                 c.olvidar(&mut self.gestor, bufer, g.b.ggtt, g.b.bytes);
             }
@@ -958,6 +998,9 @@ impl ControladorVideo for Intel {
     fn reiniciar(&mut self) -> Result<Vec<Suceso>, Fallo> {
         let (copias, mmio) = self.motor()?;
         copias.reiniciar(mmio)?;
+        if let Some(v) = &mut self.video {
+            v.reiniciar(&self.hw.mmio)?;
+        }
         Ok(vec![Suceso::Recuperado { perdio_memoria: false }])
     }
 
@@ -965,7 +1008,26 @@ impl ControladorVideo for Intel {
         self.operacion(op)
     }
 
+    fn abrir_codec(&mut self, cliente: u32, pedido: &PedidoCodec) -> Result<u32, Fallo> {
+        self.video.as_mut().ok_or_else(sin_video)?.abrir(cliente, pedido)
+    }
+
+    fn cerrar_codec(&mut self, codec: u32) -> Result<(), Fallo> {
+        if let Some(v) = &mut self.video {
+            v.cerrar(&self.hw.mmio, &mut self.gestor, codec);
+        }
+        Ok(())
+    }
+
+    fn decodificar(&mut self, codec: u32, cuadro: &Decodificar<'_>) -> Result<u64, Fallo> {
+        let v = self.video.as_mut().ok_or_else(sin_video)?;
+        v.decodificar(&self.hw.mmio, &mut self.gestor, codec, cuadro, &self.bufers)
+    }
+
     fn esperar_valla(&mut self, motor: Option<Motor>, valla: u64, plazo_us: u64) -> Result<(), Fallo> {
+        if let Some(v) = self.video.as_ref().filter(|_| Video::es_suyo(valla)) {
+            return v.estado(valla).map(|_| ());
+        }
         if motor.is_some_and(|m| m != Motor::Copias) {
             return Err(Fallo::no_soportado("otro motor que el de copias"));
         }
@@ -989,6 +1051,9 @@ impl ControladorVideo for Intel {
     fn cerrar_cliente(&mut self, cliente: u32) -> Result<(), Fallo> {
         let mmio = &self.hw.mmio;
         let gestor = &mut self.gestor;
+        if let Some(v) = &mut self.video {
+            v.cerrar_cliente(mmio, gestor, cliente);
+        }
         self.copias.as_mut().ok_or_else(sin_copias)?.cerrar_cliente(mmio, gestor, cliente)
     }
 
@@ -1015,10 +1080,16 @@ impl ControladorVideo for Intel {
     }
 
     fn estado_trabajo(&mut self, trabajo: u64) -> Result<EstadoTrabajo, Fallo> {
+        if let Some(v) = self.video.as_ref().filter(|_| Video::es_suyo(trabajo)) {
+            return v.estado(trabajo);
+        }
         self.motor()?.0.estado(trabajo)
     }
 
     fn esperar_trabajo(&mut self, trabajo: u64) -> Result<(), Fallo> {
+        if let Some(v) = self.video.as_ref().filter(|_| Video::es_suyo(trabajo)) {
+            return v.estado(trabajo).map(|_| ());
+        }
         let (copias, mmio) = self.motor()?;
         copias.esperar(mmio, trabajo, 2_000_000)
     }

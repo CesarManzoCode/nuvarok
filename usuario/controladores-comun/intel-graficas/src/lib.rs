@@ -9,6 +9,7 @@ extern crate alloc;
 
 pub mod audio;
 pub mod chip;
+mod codec;
 pub mod conectores;
 pub mod controlador_video;
 pub mod dmc;
