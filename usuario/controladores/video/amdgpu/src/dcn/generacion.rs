@@ -13,6 +13,9 @@ use crate::base::chips::Version;
 pub enum FuenteRelojes {
     /// Renoir y Cezanne: el buzón de la SMU 12.
     Smu12,
+    /// Raven y Picasso: DISPCLK por el buzón del BIOS de video, y el resto por
+    /// el general de la SMU 10. DPPCLK es el mismo DISPCLK.
+    Smu10,
     /// Las demás integradas: el buzón del BIOS de video, con sus mensajes.
     Buzon,
     /// Rembrandt de escritorio (3.1.5): otro buzón, con la orden por el índice.
@@ -85,8 +88,10 @@ const TROZO: u64 = 64 * 1024;
 impl Generacion {
     /// La de una versión que se conoce por su tabla, o `None`.
     pub fn de(version: Version, tabla: &'static Tabla) -> Option<Generacion> {
-        use FuenteRelojes::{Buzon, BuzonIndirecto, Divisor, Tarjeta};
+        use FuenteRelojes::{Buzon, BuzonIndirecto, Divisor, Smu10, Tarjeta};
         let (tuberias, codificadores, compresores) = match version {
+            (1, 0, 0) => (4, 4, 0),
+            (1, 0, 1) => (3, 3, 0),
             (2, 0, _) | (3, 0, 0) => (6, 6, 6),
             (3, 0, 1) => (4, 4, 3),
             (3, 0, 2) => (5, 5, 5),
@@ -97,6 +102,7 @@ impl Generacion {
             _ => return None,
         };
         let (relojes, ref_dp_khz, oscilador_khz) = match version {
+            (1, ..) => (Smu10, 600_000, 3_600_000),
             (2, 0, _) => (Divisor, 700_000, 3_850_000),
             (3, 0, 1) => (Buzon, 600_000, 3_600_000),
             (3, 0, _) => (Tarjeta(9, 10, 8), 730_000, 3_650_000),
@@ -107,12 +113,13 @@ impl Generacion {
         };
         // Las demoras son las mayores de las que AMD publica para cada una.
         let demoras = match version {
+            (1, ..) => Demoras { urgente: 4, salir: 17, entrar: 19, cambio: 17 },
             (2, 0, _) | (3, 0, 0 | 2 | 3) => Demoras { urgente: 4, salir: 36, entrar: 40, cambio: 404 },
             (3, 2, _) | (4, 1, _) => Demoras { urgente: 4, salir: 43, entrar: 50, cambio: 400 },
             _ => Demoras { urgente: 4, salir: 31, entrar: 33, cambio: 34 },
         };
         let intermedia = match version {
-            (2, 0, _) => 164 * 1024,
+            (1, ..) | (2, 0, _) => 164 * 1024,
             (3, 0, _) => 184 * 1024,
             _ => u64::from(TROZOS_INTERMEDIA) * TROZO,
         };

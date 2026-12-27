@@ -39,8 +39,11 @@ enum Buzon {
 
 const BUZON_BIOS: Buzon = Buzon::Mp1 { orden: 0x283, dato: 0x293, respuesta: 0x29b, orden_indirecta: None };
 const BUZON_315: Buzon = Buzon::Mp1 { orden: 0, dato: 0x265, respuesta: 0x266, orden_indirecta: Some(0x3b1_050c / 4) };
-/// El general de Navi 1x: el de la pantalla no existe en ella.
+/// El general de Raven y de Navi 1x: el de la pantalla no existe en ellas.
 const BUZON_GENERAL: Buzon = Buzon::Mp1 { orden: 0x282, dato: 0x292, respuesta: 0x29a, orden_indirecta: None };
+
+/// Lo que aguantan las tuberías de Raven.
+const DPPCLK_MAXIMO_MHZ: u32 = 720;
 
 const DAL_ORDEN: u32 = 0x1628a;
 const DAL_DATO: u32 = 0x16273;
@@ -111,6 +114,39 @@ pub fn pedir(regs: &dyn Registros, reloj: Reloj, khz: u32) -> R<u32> {
     let g = regs.generacion();
     let mhz = khz.div_ceil(1000);
     let quedo = match g.relojes {
+        FuenteRelojes::Smu10 => match reloj {
+            Reloj::Composicion | Reloj::Tuberias => {
+                if mhz > DPPCLK_MAXIMO_MHZ {
+                    return Err(Falla::nueva(format!(
+                        "no soportado: {mhz} MHz de reloj de tuberías; esta generación llega a {DPPCLK_MAXIMO_MHZ} con una por pantalla"
+                    )));
+                }
+                // Son uno solo: nunca por debajo del mayor de los dos, ni de
+                // los 100 MHz con que la SMU se cuelga.
+                let (disp, dpp) = g.concedidos();
+                let mhz = mhz.max(disp.max(dpp).div_ceil(1000)).max(100);
+                let quedo = match BUZON_BIOS.mandar(regs, "reloj de pantalla", 4, mhz)? {
+                    0 => mhz,
+                    v => v,
+                }
+                .saturating_mul(1000);
+                g.anotar_concedido(0, quedo);
+                g.anotar_concedido(1, quedo);
+                return Ok(quedo);
+            }
+            Reloj::Lectura => {
+                // La memoria y la lectura, a la par.
+                BUZON_GENERAL.mandar(regs, "reloj mínimo de la memoria", 0x12, mhz)?;
+                BUZON_GENERAL.mandar(regs, "reloj mínimo de lectura", 0x20, mhz)?;
+                khz
+            }
+            Reloj::Reposo => {
+                BUZON_GENERAL.mandar(regs, "reloj de reposo", 0x24, mhz)?;
+                khz
+            }
+            // La tensión la sube con los demás.
+            Reloj::Enlace => return Ok(khz),
+        },
         // La 2.1 tiene su propio camino (`smu::v12`).
         FuenteRelojes::Smu12 => return Err(Falla::nueva("los relojes de esta gráfica los pone la SMU 12")),
         FuenteRelojes::Buzon | FuenteRelojes::BuzonIndirecto => {
@@ -180,6 +216,7 @@ pub fn pedir(regs: &dyn Registros, reloj: Reloj, khz: u32) -> R<u32> {
 pub fn pantallas(regs: &dyn Registros, cuantas: u32) -> R<()> {
     match regs.generacion().relojes {
         FuenteRelojes::Smu12 => crate::smu::v12::pantallas_encendidas(regs, cuantas),
+        FuenteRelojes::Smu10 => BUZON_GENERAL.mandar(regs, "cantidad de pantallas", 0x18, cuantas).map(drop),
         FuenteRelojes::Buzon => BUZON_BIOS.mandar(regs, "salir del reposo de pantalla", 0x12, 0).map(drop),
         FuenteRelojes::BuzonIndirecto => BUZON_315.mandar(regs, "salir del reposo de pantalla", 0x12, 0).map(drop),
         // Navi 1x cuenta las pantallas con otro mensaje de su SMU, que solo

@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 use super::calculo::{self, Cuadro, Encaje, Marcas, Relojes, Sincronia, Tiempos, UNO};
 use super::flujo;
 use super::registros::*;
+use super::uno;
 use crate::interfaz::{FormatoPixel, Superficie, R};
 
 /// Un plano pedido: qué parte de qué superficie y dónde se ve.
@@ -66,6 +67,8 @@ pub struct Compartido {
     /// La tubería de la que se copió, que ya lo tiene.
     de: Option<usize>,
     registros: [(u32, u32); 5],
+    /// La apertura en la DCN 1.0, que la guarda en otros registros.
+    apertura: Option<uno::Apertura>,
     pedir: u32,
 }
 
@@ -77,6 +80,7 @@ impl Compartido {
         Compartido {
             de: Some(i),
             registros: COMPARTIDOS.map(|r| (r, p.l(inst(r, PASO_HUBP, i)))),
+            apertura: uno::es(p).then(|| uno::Apertura::tomar(p, i)),
             pedir: p.l(inst(HUBP_CONTROL, PASO_HUBP, i)) & 7 << 13,
         }
     }
@@ -87,7 +91,12 @@ impl Compartido {
         let baja = (p.l(FB_BASE) & 0xff_ffff) << 6;
         let alta = (p.l(FB_TOPE) & 0xff_ffff) << 6 | 0x3f;
         let valores = [0, baja, alta, 1 | 3 << 3, 0];
-        Compartido { de: None, registros: core::array::from_fn(|k| (COMPARTIDOS[k], valores[k])), pedir: 0 }
+        Compartido {
+            de: None,
+            registros: core::array::from_fn(|k| (COMPARTIDOS[k], valores[k])),
+            apertura: uno::es(p).then(|| uno::Apertura::propia(p.l(FB_BASE) & 0xff_ffff, p.l(FB_TOPE) & 0xff_ffff)),
+            pedir: 0,
+        }
     }
 
     /// Ninguna tubería lo conserva: se perdió la energía.
@@ -131,11 +140,18 @@ pub fn energizar(p: Puerto, i: usize, modelo: Option<&Compartido>) -> R<()> {
     let h = |r| inst(r, PASO_HUBP, i);
     p.c(h(HUBP_RELOJ), 1, 1);
     p.c(inst(DPP_CONTROL, PASO_DPP, i), 1 << 4, 1 << 4);
-    p.e(h(HUBP_AJUSTE_DB), 1 << 8);
-    p.e(h(HUBP_AJUSTE), 1 << 26);
+    if uno::es(p) {
+        uno::reloj_entero(p, i);
+    } else {
+        p.e(h(HUBP_AJUSTE_DB), 1 << 8);
+        p.e(h(HUBP_AJUSTE), 1 << 26);
+    }
     if let Some(m) = modelo.filter(|m| m.de != Some(i)) {
         for (r, v) in m.registros {
             p.e(h(r), v);
+        }
+        if let Some(a) = &m.apertura {
+            a.poner(p, i);
         }
         p.c(h(HUBP_CONTROL), 7 << 13, m.pedir);
     }
@@ -194,7 +210,9 @@ pub fn programar(p: Puerto, i: usize, plano: &Plano, e: &Encaje, d: &Destino) ->
 
     direccion(p, i, s.direccion, false);
     let mut control = (d.otg as u32) << 4;
-    if d.sincronia.tras_sinc {
+    if uno::es(p) {
+        uno::tras_sincronia(p, i, d.sincronia, d.tiempos.h_total, d.tiempos.v_activo);
+    } else if d.sincronia.tras_sinc {
         control |= HUBP_VREADY_TRAS_SINC;
     }
     p.c(h(HUBP_CONTROL), HUBP_BORRAR | HUBP_APAGADO | 0xf << 4 | HUBP_VREADY_TRAS_SINC | HUBP_TTU_APAGADO | HUBP_AGOTADO_LIMPIAR, control);
@@ -227,6 +245,10 @@ fn programar_dpp(p: Puerto, i: usize, plano: &Plano, e: &Encaje, d: &Destino) {
         }
         let control = if p.g.version.0 == 4 { Sitio(2, 0xd67, PASO_DPP) } else { Sitio(2, 0xd20, PASO_DPP) };
         p.ex(control, 0, i, 0);
+    }
+
+    if uno::es(p) {
+        uno::colores(p, i);
     }
 
     p.e(g(ESC_AUTO), 0);

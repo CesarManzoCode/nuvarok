@@ -12,6 +12,7 @@ use super::flujo;
 use super::red::Flujo;
 use super::registros::*;
 use super::relojes;
+use super::uno;
 use crate::atom::{AccionCodificador, AccionTransmisor, Atom, Codificador, ModoSenal, RelojPixel, TipoConector, Transmisor};
 use pantalla::edid::Edid;
 use pantalla::infoframe;
@@ -297,7 +298,11 @@ pub fn anunciar_variable(p: Puerto, fe: usize, rango: Option<(u32, u32)>) -> R<(
 }
 
 /// Tapa la imagen con negro (o la destapa) sin tocar lo que hay detrás.
-pub fn negro(p: Puerto, opp: usize, si: bool, m: &Modo) {
+fn negro(p: Puerto, c: &Camino, si: bool) {
+    let (opp, m) = (c.opp, &c.modo);
+    if uno::es(p) {
+        return uno::negro(p, c.otg, si);
+    }
     let o = |r| inst(r, PASO_OPP, opp);
     for r in [DPG_ROJO, DPG_VERDE, DPG_AZUL, DPG_DESPLAZAMIENTO] {
         p.e(o(r), 0);
@@ -352,10 +357,21 @@ fn silenciar(p: Puerto, fe: usize, si: bool) {
     p.c(inst(HDMI_GC, PASO_DIG, fe), 1 | 1 << 2, u32::from(si));
 }
 
+/// El codificador `fe` deja de mandar paquetes HDMI.
+fn sin_paquetes(p: Puerto, fe: usize) {
+    p.e(inst(HDMI_GENERICOS, PASO_DIG, fe), 0);
+    if uno::es(p) {
+        (2..4).for_each(|n| uno::enviar_paquete(p, fe, n, false));
+    }
+}
+
 /// Pone el paquete `n` (0 a 3) en el codificador `fe`; `None` lo quita.
 fn paquete(p: Puerto, fe: usize, n: u32, bytes: Option<&[u8; 32]>) -> R<()> {
     let d = |r| inst(r, PASO_DIG, fe);
     let Some(b) = bytes else {
+        if uno::es(p) {
+            uno::enviar_paquete(p, fe, n, false);
+        }
         p.c(d(HDMI_GENERICOS), 0xf << (4 * n), 0);
         return Ok(());
     };
@@ -363,6 +379,10 @@ fn paquete(p: Puerto, fe: usize, n: u32, bytes: Option<&[u8; 32]>) -> R<()> {
     let mut datos = [0; 32];
     datos[..29].copy_from_slice(&b[3..]);
     flujo::guardar_paquete(p, fe, n, [b[0], b[1], b[2], 0], &datos)?;
+    if uno::es(p) {
+        uno::enviar_paquete(p, fe, n, true);
+        return Ok(());
+    }
     let lineas = if n < 2 { HDMI_LINEA_01 } else { HDMI_LINEA_23 };
     let lado = 16 * (n % 2);
     p.c(d(lineas), 0xffff << lado, 2 << lado);
@@ -465,7 +485,7 @@ pub fn encender_tiempos(p: Puerto, atom: &mut Atom, c: &Camino, t: &Tiempos, s: 
     p.e(optc(OPTC_MEMORIA), 0);
     p.c(inst(OPP_RELOJ, PASO_OPP, c.opp), 1, 1);
     p.c(inst(OPPBUF, PASO_OPP, c.opp), 0x3fff, c.modo.ancho);
-    negro(p, c.opp, true, &c.modo);
+    negro(p, c, true);
     ajuste_final(p, c.opp, c.colores.bits);
     p.c(inst(VTG_CONTROL, 1, i), VTG_ENCENDIDO, VTG_ENCENDIDO);
     p.c(otg(OTG_CONTROL, i), 3 << 8 | OTG_ENCENDIDO, 3 << 8 | OTG_ENCENDIDO);
@@ -507,7 +527,7 @@ pub fn encender_senal(p: Puerto, atom: &mut Atom, c: &mut Camino, t: &Tiempos, e
         silenciar(p, fe, true);
     } else {
         p.c(inst(HDMI_VBI, PASO_DIG, fe), 1 | HDMI_GC_ENVIAR | 1 << 5, 0);
-        p.e(inst(HDMI_GENERICOS, PASO_DIG, fe), 0);
+        sin_paquetes(p, fe);
         p.c(inst(HDMI_CONTROL, PASO_DIG, fe), 1 << 1 | 1 << 2, 0);
     }
     p.c(inst(TMDS_BITS, PASO_DIG, fe), 1, 1);
@@ -534,7 +554,7 @@ pub fn destapar(p: Puerto, c: &Camino) -> R<()> {
     if let Some(e) = &c.enlace {
         dp::mostrar(p, c.fe, c.modo.reloj_khz, e)?;
     }
-    negro(p, c.opp, false, &c.modo);
+    negro(p, c, false);
     if c.hdmi {
         silenciar(p, c.fe, false);
     }
@@ -547,7 +567,7 @@ pub fn tapar(p: Puerto, c: &Camino) {
         p.c(inst(HDMI_VBI, PASO_DIG, c.fe), HDMI_GC_ENVIAR | 1 << 5, HDMI_GC_ENVIAR | 1 << 5);
         silenciar(p, c.fe, true);
     }
-    negro(p, c.opp, true, &c.modo);
+    negro(p, c, true);
     // Dos cuadros para que el aviso llegue; si ya no avanza no hay nada que esperar.
     let _ = esperar_cuadros(p, c.otg, 2, PLAZO_CUADRO_US);
 }
@@ -590,13 +610,13 @@ pub fn apagar(p: Puerto, atom: &mut Atom, c: &Camino) -> R<()> {
     }
     p.c(inst(DIG_BE, PASO_DIG, c.conexion.fisico), if sigue { 1 << (8 + c.fe) } else { 0x7f << 8 }, 0);
     flujo::cerrar(p, c);
-    p.e(inst(HDMI_GENERICOS, PASO_DIG, c.fe), 0);
+    sin_paquetes(p, c.fe);
     p.c(otg(OTG_RELOJ, i), 1, 0);
     p.c(inst(OPTC_RELOJ, PASO_ODM, i), 2, 0);
     if c.dp {
         p.cr(inst(RELOJ_PIXEL, PASO_RELOJ_OTG, i), DTO_HABILITADO, 0);
     }
-    negro(p, c.opp, false, &c.modo);
+    negro(p, c, false);
     p.c(inst(OPP_RELOJ, PASO_OPP, c.opp), 1, 0);
     fallo
 }

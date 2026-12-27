@@ -35,8 +35,8 @@ fn tipo(t: TipoAtom) -> TipoConector {
     }
 }
 
-/// El motor de pantalla y si solo se usa la señal que dejó el firmware (DCE 12,
-/// DCN 1.0 y las que no se dejan tomar enteras). Lo último dice si con esa
+/// El motor de pantalla y si solo se usa la señal que dejó el firmware (DCE 12
+/// y las que no se dejan tomar enteras). Lo último dice si con esa
 /// señal se puede usar el puntero por hardware.
 pub struct Pantalla(MotorPantalla, bool, bool);
 

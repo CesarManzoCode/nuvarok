@@ -19,6 +19,7 @@ mod registros;
 mod relojes;
 mod salida;
 mod tuberia;
+mod uno;
 pub mod vista;
 
 use alloc::string::String;
@@ -662,6 +663,9 @@ impl MotorPantalla {
                 p.c(r(reg), 0xffff, v);
             }
         }
+        if uno::es(p) {
+            uno::estrenar_marcas(p);
+        }
         // Si el cambio de velocidad de la memoria no cabe en el blanqueo de
         // alguna salida, no se permite (en Renoir y Cezanne siempre cupo).
         if p.g.demoras.is_some() {
@@ -815,7 +819,8 @@ impl MotorPantalla {
             tuberia::mezclar(p, c.camino.opp, &capas);
             // La curva va en la mezcla de más arriba, que es la que sale.
             for (n, (i, ..)) in capas.iter().enumerate() {
-                gama::poner(p, *i, c.gama.as_ref().filter(|_| n + 1 == capas.len()))?;
+                // En la 1.0 va antes de mezclar: la llevan todas.
+                gama::poner(p, *i, c.gama.as_ref().filter(|_| n + 1 == capas.len() || uno::es(p)))?;
             }
             Ok(())
         })();

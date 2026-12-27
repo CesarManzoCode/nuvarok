@@ -3,11 +3,11 @@
 //! `v2_1`. AMD conserva los mismos registros de una versión a otra y los cambia
 //! de lugar, así que basta con saber dónde quedó cada uno.
 //!
-//! De DCN 2.0 a 4.1 se ve todo lo que usa `v2_1`, por las tablas de `tabla`, y
-//! con eso se maneja el motor entero. DCN 1.0 y DCE 12 tienen otra forma: de
-//! ellas solo se ve lo que hace falta para leer lo que el firmware muestra,
-//! hablar con los monitores y cambiar la superficie. Lo que una versión no
-//! tiene se lee 0 y no se escribe (I-087).
+//! De DCN 1.0 a 4.1 se ve todo lo que usa `v2_1`, por las tablas de `tabla`, y
+//! con eso se maneja el motor entero. DCE 12 tiene otra forma: de él solo se ve
+//! lo que hace falta para leer lo que el firmware muestra, hablar con los
+//! monitores y cambiar la superficie. Lo que una versión no tiene se lee 0 y no
+//! se escribe (I-087).
 
 use alloc::format;
 use alloc::string::String;
@@ -19,28 +19,6 @@ use super::v2_1::vista as d21;
 use crate::base::chips::Version;
 use crate::base::registros::Mmio;
 use crate::interfaz::{Bloque, Registros};
-
-/// Dónde está en DCN 1.0 cada grupo de registros que se mira.
-struct Lugares {
-    /// HUBP, en el orden de `d21::HUBP`, y su paso.
-    hubp: [u32; 11],
-    paso_hubp: u32,
-    /// Mezclador: `TOP_SEL` y `BOT_SEL` van seguidos y `CONTROL` tres después.
-    mezcla: u32,
-    mezcla_salida: u32,
-    /// Cuántas tuberías y salidas, y cuántos codificadores y conectores.
-    tuberias: u32,
-    codificadores: u32,
-}
-
-const DCN_1_0: Lugares = Lugares {
-    hubp: [0x559, 0x55b, 0x55c, 0x55d, 0x566, 0x57b, 0x57d, 0x57e, 0x58d, 0x58e, 0x5e0],
-    paso_hubp: 0xc4,
-    mezcla: 0x1630,
-    mezcla_salida: 0x172f,
-    tuberias: 4,
-    codificadores: 5,
-};
 
 /// DCE 12, el motor anterior a DCN: una tubería fija por salida.
 mod dce {
@@ -71,7 +49,6 @@ mod dce {
 enum Motor {
     /// Se ve entera: con esto se manejan modos, planos y todo lo demás.
     Entera(&'static Tabla, Generacion),
-    Dcn1(&'static Lugares),
     Dce,
 }
 
@@ -93,7 +70,7 @@ impl Vista {
     pub fn de(version: Version) -> Option<Vista> {
         let tabla = match version {
             (12, 0, 0 | 1) | (12, 1, 0) => return Some(Vista { motor: Motor::Dce, version }),
-            (1, 0, 0 | 1) => return Some(Vista { motor: Motor::Dcn1(&DCN_1_0), version }),
+            (1, 0, 0 | 1) => &tabla::DCN_1_0,
             (2, 0, 0 | 2) => &tabla::DCN_2_0_0,
             (3, 0, 0) => &tabla::DCN_3_0_0,
             (3, 0, 1) => &tabla::DCN_3_0_1,
@@ -179,7 +156,6 @@ impl Vista {
                 // La base de tiempo del cristal, en el mismo lugar en todas.
                 _ if segmento == 1 && registro == d21::BASE_MICROSEGUNDO => regs.leer_directo(Bloque::Dmu, 1, registro),
                 _ if segmento != 2 => 0,
-                Motor::Dcn1(l) => leer_dcn1(l, regs, registro),
                 Motor::Dce => leer_dce(regs, registro),
             },
             _ => 0,
@@ -196,7 +172,6 @@ impl Vista {
         match &self.motor {
             Motor::Entera(t, _) => escribir_entera(t, self.version, regs, segmento, registro, valor),
             _ if segmento != 2 => {}
-            Motor::Dcn1(l) => escribir_dcn1(l, regs, registro, valor),
             Motor::Dce => escribir_dce(regs, registro, valor),
         }
     }
@@ -334,47 +309,6 @@ fn cual(registro: u32, tuberias: u32, codificadores: u32) -> Option<Cual> {
         return Some(Cual::I2c);
     }
     en_fila(registro, d21::PINES_DDC, d21::PASO_PINES_DDC, codificadores).filter(|d| d.1 == 0).map(|_| Cual::Pines)
-}
-
-/// Dónde está en DCN 1.0 un registro de la vista. Los tiempos, los
-/// codificadores y los conectores no cambiaron de lugar.
-fn lugar_dcn1(l: &Lugares, registro: u32) -> Option<u32> {
-    Some(match cual(registro, l.tuberias, l.codificadores)? {
-        Cual::Hubp(k, i) => l.hubp[k] + l.paso_hubp * i,
-        Cual::Mezcla(d, i) => l.mezcla + d + d21::PASO_MEZCLA * i,
-        Cual::MezclaSalida(i) => l.mezcla_salida + i,
-        _ => registro,
-    })
-}
-
-fn leer_dcn1(l: &Lugares, regs: &Mmio, registro: u32) -> u32 {
-    let Some(r) = lugar_dcn1(l, registro) else { return 0 };
-    let v = regs.leer_directo(Bloque::Dmu, 2, r);
-    match cual(registro, l.tuberias, l.codificadores) {
-        // Avisa el cambio pendiente en el bit 31, no en el 8.
-        Some(Cual::Hubp(d21::CAMBIO, _)) => v & !(1 << 8) | (v >> 31) << 8,
-        // No junta partes: esos bits no son eso.
-        Some(Cual::Salida(1, _)) => v & 7 << 8,
-        _ => v,
-    }
-}
-
-/// Lo único que se escribe: la dirección, el paso y la forma de cambiar de
-/// superficie, y lo de hablar con los monitores.
-fn escribir_dcn1(l: &Lugares, regs: &Mmio, registro: u32, valor: u32) {
-    let Some(c) = cual(registro, l.tuberias, l.codificadores) else { return };
-    let Some(r) = lugar_dcn1(l, registro) else { return };
-    let valor = match c {
-        // Del registro del cambio solo importa si es inmediato (bit 1).
-        Cual::Hubp(d21::CAMBIO, _) => regs.leer_directo(Bloque::Dmu, 2, r) & !2 | valor & 2,
-        Cual::Hubp(d21::PASO_LINEA | d21::DIR_BAJA | d21::DIR_ALTA, _) => valor,
-        // Los tiempos eléctricos del AUX tienen otros campos: quedan los del
-        // firmware.
-        Cual::Aux(9 | 10, _) => return,
-        Cual::Hpd(..) | Cual::Aux(..) | Cual::I2c | Cual::Pines => valor,
-        _ => return,
-    };
-    regs.escribir_directo(Bloque::Dmu, 2, r, valor);
 }
 
 /// Dónde está en DCE 12 un registro de la vista que solo cambia de lugar.

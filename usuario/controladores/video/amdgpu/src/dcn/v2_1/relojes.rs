@@ -56,18 +56,29 @@ pub fn parecidos(a: u32, b: u32) -> bool {
 pub fn asegurar(p: Puerto, pixel_khz: u32, dormido_khz: u32) -> R<()> {
     let hace_falta = (u64::from(pixel_khz) * 101 / 100) as u32;
     let (disp, dpp) = actuales(p);
+    let memoria = || -> R<()> {
+        if de_smu12(p) {
+            smu::reloj_pantalla(p.regs, RelojPantalla::LecturaMinimo, DATOS_MINIMO_KHZ)?;
+            smu::reloj_pantalla(p.regs, RelojPantalla::LecturaReposo, dormido_khz)?;
+        } else {
+            generales::pedir(p.regs, Reloj::Lectura, DATOS_MINIMO_KHZ.max(dormido_khz.saturating_mul(3) / 2))?;
+            generales::pedir(p.regs, Reloj::Reposo, dormido_khz)?;
+        }
+        Ok(())
+    };
+    // En Raven es la lectura la que trae la tensión para los otros dos.
+    let primero = p.g.relojes == FuenteRelojes::Smu10;
+    if primero {
+        memoria()?;
+    }
     if disp < hace_falta {
         poner_disp(p, hace_falta)?;
     }
     if dpp < hace_falta {
         poner_dpp(p, hace_falta)?;
     }
-    if de_smu12(p) {
-        smu::reloj_pantalla(p.regs, RelojPantalla::LecturaMinimo, DATOS_MINIMO_KHZ)?;
-        smu::reloj_pantalla(p.regs, RelojPantalla::LecturaReposo, dormido_khz)?;
-    } else {
-        generales::pedir(p.regs, Reloj::Lectura, DATOS_MINIMO_KHZ.max(dormido_khz.saturating_mul(3) / 2))?;
-        generales::pedir(p.regs, Reloj::Reposo, dormido_khz)?;
+    if !primero {
+        memoria()?;
     }
     let mut pasado = 0;
     loop {

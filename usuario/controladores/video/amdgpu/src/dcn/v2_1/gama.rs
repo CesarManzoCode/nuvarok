@@ -5,6 +5,7 @@ use alloc::vec::Vec;
 
 use super::calculo::{flotante, puntos_curva, PUNTOS_CURVA, REGION_INICIAL};
 use super::registros::*;
+use super::uno;
 use crate::interfaz::R;
 
 /// Una curva por color: valores de salida (65535 = máximo) para entradas
@@ -29,6 +30,9 @@ impl Curva {
 /// Carga `curva` en la mezcla `m`, o la quita con `None`. El aparato tiene dos
 /// memorias: se llena la que no se usa y se cambia de una vez.
 pub fn poner(p: Puerto, m: usize, curva: Option<&Curva>) -> R<()> {
+    if uno::es(p) {
+        return uno::curva(p, m, curva);
+    }
     if let Some(sitio) = p.g.propio(|x| x.ogam) {
         return poner3(p, sitio, m, curva);
     }
@@ -47,35 +51,40 @@ pub fn poner(p: Puerto, m: usize, curva: Option<&Curva>) -> R<()> {
     p.c(o(OGAM_RAM), 7 | 1 << 3, 7 | u32::from(usa_b) << 3);
     let r = |n: u32| o(OGAM_REGIONES + n + if usa_b { OGAM_RAM_B } else { 0 });
 
+    cargar(c, |n, v| p.e(r(n), v), |v| p.e(o(OGAM_DATO), v), || p.e(o(OGAM_INDICE), 0));
+    p.e(o(OGAM_MODO), if usa_b { 2 } else { 1 });
+    Ok(())
+}
+
+/// Escribe una curva en una memoria: `registro` recibe el lugar desde el primer
+/// registro de regiones, `empezar` pone el índice en cero y `dato` avanza solo.
+pub(super) fn cargar(c: &Curva, registro: impl Fn(u32, u32), dato: impl Fn(u32), empezar: impl Fn()) {
     let colores = [puntos_curva(&c.rojo), puntos_curva(&c.verde), puntos_curva(&c.azul)];
     // Los registros van azul, verde, rojo.
     for (k, puntos) in colores.iter().rev().enumerate() {
         let k = k as u32;
-        p.e(r(k), flotante(1 << (32 - REGION_INICIAL), 12));
+        registro(k, flotante(1 << (32 - REGION_INICIAL), 12));
         // Antes de la primera región, una recta desde el cero.
-        p.e(r(3 + k), flotante(puntos[0] << REGION_INICIAL, 12));
+        registro(3 + k, flotante(puntos[0] << REGION_INICIAL, 12));
         // Después del 1 se queda en el último valor.
-        p.e(r(6 + 2 * k), flotante(1 << 32, 10));
-        p.e(r(7 + 2 * k), flotante(puntos[PUNTOS_CURVA - 1], 10) << 16);
+        registro(6 + 2 * k, flotante(1 << 32, 10));
+        registro(7 + 2 * k, flotante(puntos[PUNTOS_CURVA - 1], 10) << 16);
     }
     for par in 0..17u32 {
-        p.e(r(12 + par), region(2 * par) | region(2 * par + 1) << 16);
+        registro(12 + par, region(2 * par) | region(2 * par + 1) << 16);
     }
-
-    p.e(o(OGAM_INDICE), 0);
+    empezar();
     for n in 0..PUNTOS_CURVA {
         let siguiente = (n + 1).min(PUNTOS_CURVA - 1);
         for puntos in &colores {
-            p.e(o(OGAM_DATO), flotante(puntos[n], 12));
+            dato(flotante(puntos[n], 12));
         }
         for puntos in &colores {
             let (a, b) = (puntos[n], puntos[siguiente]);
             // El bit 18 es el signo: una curva puede bajar.
-            p.e(o(OGAM_DATO), flotante(a.abs_diff(b), 12) | u32::from(b < a) << 18);
+            dato(flotante(a.abs_diff(b), 12) | u32::from(b < a) << 18);
         }
     }
-    p.e(o(OGAM_MODO), if usa_b { 2 } else { 1 });
-    Ok(())
 }
 
 /// La región `n` de la curva: dónde empieza en la memoria y sus pasos, como
