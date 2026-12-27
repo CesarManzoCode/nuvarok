@@ -3,7 +3,7 @@ id: sistema
 tipo: declaracion
 capa: pieza
 codigo: usuario/sistema
-depende_de: [comun, biblioteca, nucleo, entorno, teclado, archivos, usuarios, ancla, configuracion, instalador, interprete, usb, disco, video, red, hora, sonido, bluetooth, politica-energia, respaldo, dibujo, distribuciones, linux]
+depende_de: [comun, biblioteca, nucleo, entorno, teclado, archivos, usuarios, ancla, configuracion, instalador, interprete, usb, entrada, disco, video, red, hora, sonido, bluetooth, politica-energia, respaldo, dibujo, distribuciones, linux, wifi, impresion]
 decisiones: [D-012, D-025, D-028, D-029, D-032, D-033, D-034, D-035, D-044, D-055, D-057, D-059]
 errores: [E-270, E-275, E-282, E-288]
 zonas_protegidas:
@@ -33,6 +33,9 @@ máquina se apaga. El contrato con los programas está en `entorno::sistema`.
   vínculos (no en las pruebas). Al volver a levantar
   lleva lo sucio al medio, termina todos los servicios a la vez ([E-275](../errores/E-275.md)) y desmonta
   todo lo que haya sobre el aparato USB, también lo montado por `ancla`.
+- **Wi-Fi**: `base.wifi` es la conexión que da `inicio`. Al levantar, y con los directorios
+  puestos, le pasa a [wifi](wifi.md) una conexión con `archivos` para guardar las redes;
+  en modo de prueba, no.
 - **Disco que no sirve**: partición dañada, sin terminar de instalar o que no
   monta: se dice por qué y se elige seguir en memoria, reinstalar o reiniciar.
   Nunca se queda sin terminal.
@@ -56,17 +59,24 @@ máquina se apaga. El contrato con los programas está en `entorno::sistema`.
   programa recibe conexiones con las dos (el instalador, solo con
   `distribuciones`). Si una muere se dice y se vuelve a levantar para lo
   siguiente, sin cerrar la sesión; `CANAL` da la conexión nueva.
+- **Impresión**: `base.impresion` es la primera conexión con [impresion](impresion.md), que da
+  `inicio`; `CANAL` `impresion` saca de ella otra sin esperar respuesta, y ese primer mensaje
+  es lo que lo hace arrancar.
 - **Programas**: cada uno recibe su `entorno::sesion` en el grupo de la sesión,
   con conexiones que ya llevan la identidad de la persona; si no se pudo
   identificar la de `ancla` o la de `configuracion`, la recibe muerta. Los
   servicios del paquete no se lanzan.
-- **Consola**: es el anfitrión de `entorno::terminal`. El teclado llega de `usb`
-  y lo traduce [teclado](teclado.md). Con el escritorio a la vista no toma
+- **Consola**: es el anfitrión de `entorno::terminal`. El teclado llega de
+  [entrada](entrada.md) y, si no está, no da los avisos o se corta, de `usb`;
+  lo traduce [teclado](teclado.md). El escritorio recibe además `entrada`. Con el escritorio a la vista no toma
   teclas; si el escritorio cae, dice el código y vuelve. Ctrl+Alt+Supr ofrece
   reiniciar. Cada entrada avisa actividad a `politica-energia`, como mucho una
   vez por segundo. Lo que escribe el programa pasa por `dibujo::rejilla`, que
   le contesta sus consultas y deja en la consola del núcleo lo que ella sabe
   mostrar.
+- **Pantallas** (`monitores.rs`, orden `PANTALLAS`): las gráficas y los monitores, preguntados
+  al servicio de video en el momento. Lee cada monitor: tarda decenas de milisegundos
+  (2026-12-26, escrito, sin compilar ni probar).
 - **Energía**: apagan, reinician y suspenden el dueño o quien tenga
   `maquina.apagar`. Antes se cierran las sesiones y se vacía y desmonta; si
   `politica-energia` no puede, se usa el recurso raíz.
@@ -84,12 +94,19 @@ máquina se apaga. El contrato con los programas está en `entorno::sistema`.
   cada cambio `energia.*`, `hora.*`, `red.*`, `sonido.*`, `bluetooth.*`, `memoria.respaldo`
   (solo memoria comprimida, sin disco), `cuentas.*`, `sistema.nombre` y
   `teclado.distribucion`; lo que no se puede aplicar se dice completo.
+  Si el [sonido](sonido.md) todavía no tiene ninguna salida que se pueda usar,
+  antes de aplicarle el volumen le pide `REVISAR`, que contesta cuando terminan
+  sus cargas.
   `energia.boton_encendido = hibernar` no se aplica. `hora.zona` la aplica quien
   muestra la hora; lo del escritorio, `escritorio.elf`.
 
 **Mediciones** ([medicion](medicion.md), opción de arranque `medir`): anota los momentos de la entrada y, al apagar o reiniciar, ya desmontado todo, le pide a `inicio` por el canal `medicion` que guarde lo último; espera 90 s como mucho.
 
 Las respuestas y el primer tamaño de la consola van por la misma cola que las teclas. El aplicador espera a que el principal tenga lugar. ([E-288](../errores/E-288.md); 2026-12-23, escrito, sin probar en la máquina real).
+
+Da a los programas la conexión con [wifi](wifi.md) (`CANAL` con `sesion::WIFI`) y aplica las
+claves `wifi.*`. Al volver `red.direccion` a automática no toca las direcciones fijas de las
+redes Wi-Fi ni el punto de acceso compartido.
 
 ## Se toca libremente
 Textos de la consola y el orden en que se aplican los grupos de claves.

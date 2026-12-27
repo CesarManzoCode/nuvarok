@@ -300,7 +300,7 @@ En el arranque en la máquina de César:
   núcleo si el rango entero está en el mapa directo, sin fijar, contar ni
   liberar sus marcos y solo con caché normal; `nueva_fisica_nucleo` para marcos que
   el núcleo garantiza, como la página de tiempo), **contigua**
-  (`nueva_contigua(largo)`, en cero, para DMA, cargada entera al crearla) y
+  (`nueva_contigua(largo, Zona)`, en cero, para DMA, cargada entera al crearla) y
   **rebanada** (vista de un rango de otra, comparte sus páginas).
 - Páginas por número en un árbol radix propio (`ArbolPaginas`): nodos de una
   página física (512 entradas, hasta 4 niveles, 2^32 páginas por objeto)

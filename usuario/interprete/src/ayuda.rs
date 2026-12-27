@@ -55,8 +55,12 @@ pub static ORDENES: &[Ficha] = &[
     ficha!("terminar", ["kill"], "programas", "termina un proceso", "terminar <id>", ["terminar 12"]),
     ficha!("linux", [], "programas", "corre una orden de una distribución de Linux concreta", "linux <distribucion> <orden…>\n     (sin «linux», una orden que Nuvarok no tiene se busca en las distribuciones instaladas)", ["linux arch pacman -S htop", "sudo linux debian apt install htop"]),
     ficha!("distribuciones", [], "programas", "las distribuciones de Linux y sus gestores de paquetes", "distribuciones [lista] | instalar <id> | quitar <id>\n     (la primera es libre; otra más y quitar piden el super sudo)", ["distribuciones", "distribuciones instalar arch", "super-sudo distribuciones instalar debian"]),
+    ficha!("impresora", [], "impresión", "impresoras, escáneres y trabajos; «impresora ayuda» dice todo", "impresora <orden…>", ["impresora buscar", "impresora impresoras", "impresora agregar ipp://impresora.local/ipp/print", "impresora trabajos"]),
+    ficha!("imprimir", ["lp"], "impresión", "imprime archivos", "imprimir [impresora=] [copias=] [papel=] [color=si|no] [duplex=no|largo|corto] archivo…", ["imprimir carta.txt", "imprimir impresora=oficina copias=2 plano.pdf"]),
+    ficha!("escanear", [], "impresión", "escanea a un archivo (una página por archivo si son varias)", "escanear destino [escaner=] [fuente=plana|alimentador|doble] [color=color|gris|bn] [ppp=] [vista_previa]", ["escanear foto", "escanear acta.pdf fuente=alimentador"]),
     ficha!("bluetooth", ["bt"], "equipo", "buscar, emparejar, conectar y olvidar aparatos Bluetooth, ver su batería y pasarles archivos", "bluetooth [estado] | encender | apagar | visible si|no | nombre <nombre>\n     | buscar [segundos] | aparatos | bateria | esperar\n     | emparejar|conectar|desconectar|olvidar|confiar|desconfiar|ver <aparato>\n     | enviar <aparato> <archivo…> | recibir <aparato> [carpeta]\n     | explorar <aparato> [carpeta] | bajar <aparato> <remoto> [carpeta] | subir <aparato> <archivo> [carpeta]\n     | quitar-remoto <aparato> <remoto> | carpeta-remota <aparato> <nombre>\n     | agenda <aparato> <archivo> | mensajes <aparato> [carpeta] | mensaje <aparato> <id> <archivo>\n     (<aparato>: su número en la lista, su dirección o el comienzo de su nombre)", ["bluetooth buscar", "bluetooth emparejar 1", "bluetooth enviar teléfono foto.jpg"]),
     ficha!("estado", [], "equipo", "memoria, procesador y tiempo encendido", "estado", ["estado"]),
+    ficha!("pantallas", ["monitores"], "equipo", "las gráficas y los monitores, con sus modos", "pantallas [monitor]\n     (cómo va cada uno se decide con «configuracion fijar pantalla.monitores …»)", ["pantallas", "pantallas HDMI-1"]),
     ficha!("fecha", ["date"], "equipo", "fecha y hora en su zona", "fecha", ["fecha"]),
     ficha!("apagar", ["poweroff"], "equipo", "apaga la máquina", "apagar", ["apagar"]),
     ficha!("reiniciar", ["reboot"], "equipo", "reinicia", "reiniciar", ["reiniciar"]),
@@ -65,6 +69,14 @@ pub static ORDENES: &[Ficha] = &[
     ficha!("escritorio", [], "equipo", "entra al escritorio", "escritorio", ["escritorio"]),
     ficha!("instalar", [], "equipo", "vuelve a la pregunta de instalación", "instalar", ["instalar"]),
     ficha!("actualizar", [], "equipo", "pone otra versión de Nuvarok en el disco donde está instalado; lo suyo no cambia", "actualizar [imagen]\n     (sin imagen, la versión que está corriendo desde otro disco)", ["actualizar ~/nuvarok.img", "actualizar"]),
+    ficha!(
+        "wifi",
+        [],
+        "equipo",
+        "redes Wi-Fi: verlas, conectarse, guardarlas y compartir la conexión",
+        "wifi [estado|detalles|tarjetas|encender|apagar|buscar|redes|desconectar|guardadas] [--tarjeta wifi0]\n     wifi conectar <red> [--oculta] [--mostrar] [--no-guardar] [--preguntar] [--abierta|--wep] [--banda 2|5|6] [--bssid mac]\n       802.1X: --usuario u [--anonima u] [--metodo auto|tls|ttls|peap] [--interno mschapv2|pap|gtc|md5]\n       [--certificado archivo.pem] [--raices archivo.pem] [--servidor nombre] [--huella sha256]\n     wifi olvidar <red> | prioridad <red> <n> | auto <red> si|no | medida <red> si|no | mac <red> aleatoria|fabrica\n     wifi ip <red> auto | <dirección/bits> [puerta]      wifi dns <red> auto | <dirección…>\n     wifi punto iniciar <nombre> [--mostrar] [--abierta] [--oculta] [--aislar] [--banda b] [--canal MHz] [--ancho MHz] [--seguridad wpa2+wpa3|wpa2|wpa3]\n     wifi punto parar | estaciones | expulsar <mac>\n     wifi pais [XX|auto]      wifi ahorro apagado|normal|maximo",
+        ["wifi buscar", "wifi conectar casa", "wifi conectar oficina --usuario ana --huella …", "wifi punto iniciar mired"]
+    ),
     ficha!("limpiar", ["clear"], "equipo", "limpia la pantalla", "limpiar", ["limpiar"]),
     ficha!("ayuda", ["help"], "equipo", "esta ayuda", "ayuda [orden]", ["ayuda", "ayuda buscar"]),
 ];

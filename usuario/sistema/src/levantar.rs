@@ -361,6 +361,13 @@ pub fn levantar(base: &Base, archivos: &archivos::Cliente, para: Para) -> Maquin
     {
         avisos.push(format!("bluetooth: sin audio de un teléfono: {}", t));
     }
+    // Ya se sabe dónde está `/sistema`: ahí van las redes guardadas.
+    if para != Para::Prueba
+        && let Some(w) = &base.wifi
+        && let Err(t) = conexion_archivos(archivos).and_then(|c| w.almacen(&c).map_err(|f| format!("{}", f)))
+    {
+        avisos.push(format!("darle al wifi dónde guardar sus redes: {}", t));
+    }
     let mut m = Maquina {
         grupo: None,
         procesos: Vec::new(),

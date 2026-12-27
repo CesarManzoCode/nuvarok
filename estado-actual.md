@@ -466,7 +466,7 @@ Marcado `[ ]` pendiente, `[~]` escrito sin probar en la máquina real, `[x]` hec
 
 César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por separado; se marca al cerrar cada parte.
 
-- [ ] 30. Base para cualquier máquina
+- [~] 30. Base para cualquier máquina
   - [~] Elección automática por identificador, clase o ACPI, y carga bajo demanda con firmware comprimido ([controlador](docs/declaraciones/controlador.md), [catalogo](docs/declaraciones/catalogo.md)); el RTL8168 ya es módulo
   - [~] Conexión en caliente: ranuras PCIe, expulsión y funciones nuevas que se entregan; con Resizable BAR y SR-IOV; falta EDR ([aparatos](docs/declaraciones/aparatos.md))
   - [~] IOMMU Intel VT-d con remapeo de interrupciones ([iommu](docs/declaraciones/iommu.md))
@@ -474,57 +474,58 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] Procesadores Intel y AMD de todas las generaciones: detección, mitigaciones, microcódigo, machine check; falta retpoline, Safe RET e ITS, AMX, ERST y EINJ, y más de 256 procesadores ([cpu](docs/declaraciones/cpu.md))
   - [~] Reposo y frecuencia (HWP, CPPC, estados P), contadores, núcleos híbridos, varios zócalos y NUMA; falta PEBS, IBS, LBR y desborde de contadores, estados P de K8, y procesadores y memoria en caliente ([energia](docs/declaraciones/energia.md), [medicion](docs/declaraciones/medicion.md))
   - [~] Controlador embebido, aparatos ACPI, GPIO y suspensión moderna (S0ix)
-- [ ] 31. Buses
-  - [ ] USB: EHCI
-  - [ ] USB: OHCI
-  - [ ] USB: UHCI
-  - [ ] USB: particularidades de xHCI por fabricante
-  - [ ] USB-C: UCSI y Power Delivery
-  - [ ] USB4 y Thunderbolt 3, 4 y 5 con túneles
-  - [ ] I2C y SMBus de Intel y AMD
-  - [ ] SPI de Intel y AMD
-  - [ ] GPIO de Intel y AMD
-  - [ ] I3C
+- [~] 31. Buses
+  - [~] USB: EHCI; falta el arreglo del PLL de AMD y el de SB700 ([ctl-usb-ehci](docs/declaraciones/ctl-usb-ehci.md))
+  - [~] USB: OHCI; faltan los arreglos de SB700/SB800, NSC, OPTi ([ctl-usb-ohci](docs/declaraciones/ctl-usb-ohci.md))
+  - [~] USB: UHCI ([ctl-usb-uhci](docs/declaraciones/ctl-usb-uhci.md))
+  - [~] USB: particularidades de xHCI por fabricante; faltan algunas de Intel, AMD y Renesas ([usb](docs/declaraciones/usb.md))
+  - [~] USB-C: UCSI, Power Delivery y controladores de puerto; falta ANX74xx (sin documentación de sus registros) ([usbc](docs/declaraciones/usbc.md))
+  - [~] USB4 y Thunderbolt 3, 4 y 5 con túneles; falta guardar los permisos al apagar ([usb4](docs/declaraciones/usb4.md))
+  - [~] I2C y SMBus de Intel y AMD, y SMBus de NVIDIA, SiS y VIA; falta AMD ASF ([controladores-i2c](docs/declaraciones/controladores-i2c.md))
+  - [~] SPI de Intel y AMD ([controladores-spi](docs/declaraciones/controladores-spi.md))
+  - [~] GPIO de Intel y AMD ([controladores-gpio](docs/declaraciones/controladores-gpio.md))
+  - [~] I3C ([controladores-i3c](docs/declaraciones/controladores-i3c.md))
 - [ ] 32. Almacenamiento
-  - [ ] Interfaz común y AHCI de cualquier fabricante
-  - [ ] NVMe
-  - [ ] IDE/PATA
+  - [~] Interfaz común y AHCI de cualquier fabricante; falta FBS ([disco](docs/declaraciones/disco.md), [ctl-almacenamiento-ahci](docs/declaraciones/ctl-almacenamiento-ahci.md))
+  - [~] NVMe; faltan multipath, ZNS y CMB/PMR ([nvme](docs/declaraciones/nvme.md), [ctl-almacenamiento-nvme](docs/declaraciones/ctl-almacenamiento-nvme.md))
+  - [~] IDE/PATA y SATA de otros fabricantes ([ide](docs/declaraciones/ctl-almacenamiento-ide.md), [sata-propia](docs/declaraciones/ctl-almacenamiento-sata-propia.md)); falta que `disco` les conceda sus puertos en modo compatible
   - [ ] SDHCI: SD, SDIO y eMMC
   - [ ] Lectores Realtek
-  - [ ] UFS
-  - [ ] USB con UAS
-  - [ ] Broadcom/LSI MPT
-  - [ ] Broadcom/LSI MegaRAID
-  - [ ] Microchip/Adaptec
-  - [ ] HPE Smart Array
-  - [ ] Intel VMD y RST
-  - [ ] Unidades ópticas
-  - [ ] Cintas
+  - [~] UFS por PCI ([ufs](docs/declaraciones/ctl-almacenamiento-ufs.md)); falta el que llega por ACPI
+  - [~] USB con UAS y Bulk-Only ([uas](docs/declaraciones/ctl-almacenamiento-usb-uas.md), [masa](docs/declaraciones/ctl-almacenamiento-usb-masa.md)); falta que `disco` tome los aparatos USB publicados
+  - [~] Broadcom/LSI MPT y MPI3 ([lsi](docs/declaraciones/lsi.md))
+  - [~] Broadcom/LSI MegaRAID; falta la vía rápida y administrar volúmenes ([ctl-almacenamiento-megaraid](docs/declaraciones/ctl-almacenamiento-megaraid.md))
+  - [~] Microchip/Adaptec ([aacraid](docs/declaraciones/ctl-almacenamiento-aacraid.md), [smartpqi](docs/declaraciones/ctl-almacenamiento-smartpqi.md), [pm80xx](docs/declaraciones/ctl-almacenamiento-pm80xx.md))
+  - [~] HPE Smart Array ([hpsa](docs/declaraciones/ctl-almacenamiento-hpsa.md), [smartpqi](docs/declaraciones/ctl-almacenamiento-smartpqi.md))
+  - [~] Intel VMD ([intel-vmd](docs/declaraciones/ctl-almacenamiento-intel-vmd.md)); faltan los NVMe de RST en AHCI y los volúmenes RST
+  - [~] Unidades ópticas con ISO 9660 y UDF ([optica](docs/declaraciones/optica.md)); falta el servicio que las use
+  - [~] Cintas y cambiadores ([cinta](docs/declaraciones/cinta.md)); falta el servicio que las use
 - [ ] 33. Red por cable
-  - [ ] Interfaz común y Realtek 8168
-  - [ ] Intel e1000, e1000e, I219
-  - [ ] Intel igb, igc (I210, I225, I226)
-  - [ ] Intel ixgbe
-  - [ ] Intel i40e e ice (E810)
-  - [ ] Realtek 8139
-  - [ ] Realtek 8125, 8126 y 8127
-  - [ ] Broadcom tg3
-  - [ ] Broadcom bnx2
-  - [ ] Broadcom bnxt
-  - [ ] Qualcomm Atheros
-  - [ ] Marvell y Aquantia
-  - [ ] NVIDIA Mellanox ConnectX
-  - [ ] Amazon ENA
-  - [ ] Google gVNIC
-  - [ ] USB: Realtek RTL815x
-  - [ ] USB: ASIX
-  - [ ] USB: CDC-ECM, CDC-NCM y MBIM
-  - [ ] Anclaje de Android y de iPhone
+  - [~] Interfaz común y Realtek 8168 ([controlador](docs/declaraciones/controlador.md))
+  - [~] Intel e1000, e1000e, I219; falta CE4100 y el ahorro ULP al suspender ([intel-gbe](docs/declaraciones/intel-gbe.md))
+  - [~] Intel igb, igc (I210, I225, I226); falta PTP y SR-IOV ([intel-gbe](docs/declaraciones/intel-gbe.md))
+  - [~] Intel ixgbe y sus funciones virtuales; faltan los QSFP y la fibra integrada del X553 y ajustar el PHY externo de X552/X553 ([ctl-red-ixgbe](docs/declaraciones/ctl-red-ixgbe.md), [ctl-red-ixgbevf](docs/declaraciones/ctl-red-ixgbevf.md))
+  - [~] Intel i40e e ice (E810) y sus funciones virtuales; falta elegir FEC y pausas ([ctl-red-i40e](docs/declaraciones/ctl-red-i40e.md), [ctl-red-ice](docs/declaraciones/ctl-red-ice.md), [ctl-red-iavf](docs/declaraciones/ctl-red-iavf.md))
+  - [~] Realtek 8139 ([ctl-red-rtl8139](docs/declaraciones/ctl-red-rtl8139.md))
+  - [~] Realtek 8125, 8126 y 8127; faltan las de fibra ([ctl-red-rtl8125](docs/declaraciones/ctl-red-rtl8125.md))
+  - [~] Broadcom tg3; faltan varias colas y TSO en los chips antiguos ([ctl-red-tg3](docs/declaraciones/ctl-red-tg3.md))
+  - [~] Broadcom bnx2 ([ctl-red-bnx2](docs/declaraciones/ctl-red-bnx2.md))
+  - [ ] Broadcom bnx2x
+  - [~] Broadcom bnxt; faltan LRO y las funciones virtuales desde la física ([ctl-red-bnxt](docs/declaraciones/ctl-red-bnxt.md))
+  - [~] Qualcomm Atheros; falta leer la MAC de la flash en L1, L2 y L1E, y VLAN y RSS en alx ([ctl-red-atl1](docs/declaraciones/ctl-red-atl1.md), [ctl-red-atl1c](docs/declaraciones/ctl-red-atl1c.md), [ctl-red-alx](docs/declaraciones/ctl-red-alx.md))
+  - [~] Marvell y Aquantia; faltan las Genesis, el segundo puerto de las dobles y el despertar por red con firmware 1.x ([ctl-red-skge](docs/declaraciones/ctl-red-skge.md), [ctl-red-sky2](docs/declaraciones/ctl-red-sky2.md), [ctl-red-atlantic](docs/declaraciones/ctl-red-atlantic.md))
+  - [~] NVIDIA Mellanox ConnectX-2 a 8 y BlueField; faltan los puertos InfiniBand ([mlx4](docs/declaraciones/ctl-red-mlx4.md), [mlx5](docs/declaraciones/ctl-red-mlx5.md))
+  - [~] Amazon ENA ([ctl-red-ena](docs/declaraciones/ctl-red-ena.md))
+  - [~] Google gVNIC; falta el formato DQO-QPL ([ctl-red-gve](docs/declaraciones/ctl-red-gve.md))
+  - [~] USB: Realtek RTL815x ([usb-realtek](docs/declaraciones/ctl-red-usb-realtek.md))
+  - [~] USB: ASIX, SMSC, Davicom, MosChip y Aquantia ([usb-asix](docs/declaraciones/ctl-red-usb-asix.md), [usb-otros](docs/declaraciones/ctl-red-usb-otros.md))
+  - [~] USB: CDC-ECM, CDC-NCM, EEM y RNDIS ([usb-cdc](docs/declaraciones/ctl-red-usb-cdc.md)); MBIM va con los módems
+  - [~] Anclaje de Android ([usb](docs/declaraciones/usb.md)) y de iPhone ([usb-iphone](docs/declaraciones/ctl-red-usb-iphone.md)); el iPhone pide «Confiar» en cada arranque
   - [ ] Módems 4G y 5G
 - [ ] 34. Wifi
-  - [ ] Pila 802.11
-  - [ ] Seguridad WEP, WPA, WPA2, WPA3 y 802.1X
-  - [ ] Punto de acceso y monitor
+  - [~] Pila 802.11 y servicio; faltan WPS, Wi-Fi Direct y Passpoint ([wifi](docs/declaraciones/wifi.md), [wifi-80211](docs/declaraciones/wifi-80211.md))
+  - [~] Seguridad WEP, WPA, WPA2, WPA3 y 802.1X ([wifi-seguridad](docs/declaraciones/wifi-seguridad.md))
+  - [~] Punto de acceso con DHCP y NAT IPv4, y monitor ([wifi](docs/declaraciones/wifi.md))
   - [ ] Intel
   - [ ] Realtek PCIe
   - [ ] Realtek USB
@@ -532,17 +533,17 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [ ] Qualcomm Atheros
   - [ ] MediaTek
   - [ ] Ralink
-  - [ ] Broadcom
-  - [ ] Conectar, guardar y olvidar desde configuración, consola y escritorio
+  - [~] Broadcom FullMAC y Marvell; en curso las SoftMAC y SDIO ([fmac](docs/declaraciones/ctl-wifi-broadcom-fmac.md), [marvell](docs/declaraciones/ctl-wifi-marvell.md))
+  - [~] Conectar, guardar y olvidar desde configuración, consola y escritorio ([wifi](docs/declaraciones/wifi.md))
 - [ ] 35. Bluetooth
-  - [ ] Transportes USB, UART y PCIe
-  - [ ] Firmware Intel
-  - [ ] Firmware Realtek
-  - [ ] Firmware MediaTek
-  - [ ] Firmware Qualcomm
-  - [ ] Firmware Broadcom
-  - [ ] L2CAP, SDP y SMP
-  - [ ] GATT
+  - [~] Transportes USB, UART, SDIO y PCIe de Intel ([bluetooth-transporte](docs/declaraciones/bluetooth-transporte.md), [ctl-bluetooth-usb](docs/declaraciones/ctl-bluetooth-usb.md))
+  - [~] Firmware Intel ([ctl-bluetooth-intel](docs/declaraciones/ctl-bluetooth-intel.md))
+  - [~] Firmware Realtek ([ctl-bluetooth-realtek](docs/declaraciones/ctl-bluetooth-realtek.md))
+  - [~] Firmware MediaTek ([ctl-bluetooth-mediatek](docs/declaraciones/ctl-bluetooth-mediatek.md))
+  - [~] Firmware Qualcomm ([ctl-bluetooth-qualcomm](docs/declaraciones/ctl-bluetooth-qualcomm.md))
+  - [~] Firmware Broadcom ([ctl-bluetooth-broadcom](docs/declaraciones/ctl-bluetooth-broadcom.md))
+  - [~] L2CAP, SDP y SMP, con RFCOMM; faltan EATT y OOB ([bluetooth-pila](docs/declaraciones/bluetooth-pila.md), [bluetooth](docs/declaraciones/bluetooth.md))
+  - [~] GATT; falta la caché ([bluetooth-pila](docs/declaraciones/bluetooth-pila.md))
   - [ ] HID
   - [ ] A2DP
   - [ ] HFP
@@ -550,7 +551,7 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [ ] Transferencia de archivos
   - [ ] Red
 - [ ] 36. Video
-  - [ ] Interfaz común y Cezanne
+  - [~] Interfaz común y Cezanne ([video](docs/declaraciones/video.md), [ctl-video-amdgpu](docs/declaraciones/ctl-video-amdgpu.md))
   - [ ] AMD GCN
   - [ ] AMD Vega
   - [ ] AMD RDNA
@@ -563,26 +564,26 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [ ] Decodificación y codificación AMD
   - [ ] Decodificación y codificación Intel
   - [ ] Decodificación y codificación NVIDIA
-  - [ ] Equipos con dos gráficas
+  - [~] Varias pantallas y equipos con dos gráficas; falta encender y apagar la dedicada por ACPI ([video](docs/declaraciones/video.md))
   - [ ] DisplayLink
   - [ ] virtio-gpu, QXL, Bochs y VMware
 - [ ] 37. Sonido
-  - [ ] Interfaz común y HD Audio genérico
-  - [ ] Realtek
-  - [ ] Conexant
-  - [ ] Cirrus Logic
-  - [ ] IDT
-  - [ ] VIA
-  - [ ] Analog Devices
-  - [ ] Arreglos por modelo de equipo
+  - [~] Interfaz común y HD Audio genérico ([sonido](docs/declaraciones/sonido.md), [codec-hda](docs/declaraciones/codec-hda.md), [ctl-sonido-hda](docs/declaraciones/ctl-sonido-hda.md))
+  - [~] Realtek ([ctl-sonido-realtek](docs/declaraciones/ctl-sonido-realtek.md))
+  - [~] Conexant ([ctl-sonido-conexant](docs/declaraciones/ctl-sonido-conexant.md))
+  - [~] Cirrus Logic ([ctl-sonido-cirrus](docs/declaraciones/ctl-sonido-cirrus.md))
+  - [~] IDT ([ctl-sonido-idt](docs/declaraciones/ctl-sonido-idt.md))
+  - [~] VIA ([ctl-sonido-via](docs/declaraciones/ctl-sonido-via.md))
+  - [~] Analog Devices ([ctl-sonido-analog](docs/declaraciones/ctl-sonido-analog.md))
+  - [~] Arreglos por modelo de equipo ([codec-hda](docs/declaraciones/codec-hda.md))
   - [ ] DSP de Intel (SOF)
   - [ ] DSP de AMD (ACP)
   - [ ] SoundWire, micrófonos digitales y amplificadores
-  - [ ] USB Audio 1, 2 y 3
-  - [ ] MIDI
-  - [ ] HDMI y DisplayPort de Intel y NVIDIA
+  - [~] USB Audio 1, 2, 3 y 4 ([ctl-sonido-usb-audio](docs/declaraciones/ctl-sonido-usb-audio.md))
+  - [~] MIDI por USB y serie ([usb-midi](docs/declaraciones/ctl-sonido-usb-midi.md), [midi-serie](docs/declaraciones/ctl-sonido-midi-serie.md))
+  - [~] HDMI y DisplayPort de Intel y NVIDIA; falta el aviso entre gráfica y sonido ([hdmi-intel](docs/declaraciones/ctl-sonido-hdmi-intel.md), [hdmi-nvidia](docs/declaraciones/ctl-sonido-hdmi-nvidia.md))
 - [ ] 38. Entrada
-  - [ ] Interfaz común, PS/2 y HID
+  - [~] Interfaz común, PS/2, HID, gestos y servicio ([entrada](docs/declaraciones/entrada.md))
   - [ ] HID por I2C y Bluetooth
   - [ ] Touchpads de precisión con gestos
   - [ ] Synaptics
@@ -601,8 +602,8 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [ ] UVC
   - [ ] MIPI Intel
   - [ ] MIPI AMD
-  - [ ] Impresoras USB y de red (IPP, PCL, PostScript, ESC/POS)
-  - [ ] Escáneres eSCL y WSD
+  - [~] Impresoras USB y de red (IPP, PCL, PostScript, ESC/POS); faltan el puerto paralelo, guardar las agregadas y dibujar PDF ([impresion](docs/declaraciones/impresion.md))
+  - [~] Escáneres eSCL, WSD y SANE ([impresion](docs/declaraciones/impresion.md))
   - [ ] FTDI
   - [ ] CP210x
   - [ ] CH34x
@@ -614,7 +615,7 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [ ] FIDO2
   - [ ] Sintonizadores de TV
 - [ ] 40. Portátiles, sensores y aceleradores
-  - [ ] Batería, cargador, tapa, brillo, retroiluminación, temperatura, ventiladores y perfiles
+  - [~] Interfaz común, batería, cargador, tapa, brillo, temperatura y ventiladores por ACPI; faltan retroiluminación y perfiles ([plataforma](docs/declaraciones/plataforma.md), [wmi](docs/declaraciones/wmi.md))
   - [ ] ASUS
   - [ ] Lenovo
   - [ ] Dell
@@ -631,7 +632,7 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [ ] Sensores Fintek
   - [ ] Sensores de movimiento y de luz
   - [ ] Lectores de huella
-  - [ ] TPM 1.2 y 2.0
+  - [~] TPM 1.2 y 2.0; falta repartirlo entre clientes ([ctl-plataforma-tpm](docs/declaraciones/ctl-plataforma-tpm.md))
   - [ ] Vigilantes de hardware
   - [ ] IPMI
   - [ ] Iluminación RGB

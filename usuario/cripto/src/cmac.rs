@@ -1,58 +1,69 @@
-//! AES-CMAC (RFC 4493 y NIST SP 800-38B) con claves de 128 bits.
+//! AES-CMAC (NIST SP 800-38B, RFC 4493).
 
-use crate::aes::{Aes, BLOQUE};
 use crate::ErrorCripto;
+use crate::aes::Aes;
 
-/// `x · 2` en GF(2^128), sin saltos que dependan del valor.
-fn doblar(b: &[u8; BLOQUE]) -> [u8; BLOQUE] {
-    let v = u128::from_be_bytes(*b);
-    let acarreo = 0u128.wrapping_sub(v >> 127);
-    ((v << 1) ^ (acarreo & 0x87)).to_be_bytes()
+/// Una clave AES-CMAC de 16, 24 o 32 bytes.
+pub struct Cmac {
+    aes: Aes,
+    k1: [u8; 16],
+    k2: [u8; 16],
 }
 
-/// El código de autenticación de `partes` puestas una detrás de otra, con los
-/// bytes en el orden del RFC (el más significativo primero).
-pub fn cmac(clave: &[u8; 16], partes: &[&[u8]]) -> Result<[u8; 16], ErrorCripto> {
-    let aes = Aes::nuevo(clave)?;
-    let mut l = [0u8; BLOQUE];
-    aes.cifrar_bloque(&mut l);
-    let mut k1 = doblar(&l);
-    let mut k2 = doblar(&k1);
-    let mut x = [0u8; BLOQUE];
-    // El último bloque se guarda hasta saber que es el último.
-    let mut pendiente = [0u8; BLOQUE];
-    let mut hay = 0usize;
-    for parte in partes {
-        let mut resto = *parte;
-        while !resto.is_empty() {
-            if hay == BLOQUE {
-                for (x, p) in x.iter_mut().zip(&pendiente) {
-                    *x ^= p;
+fn doblar(b: [u8; 16]) -> [u8; 16] {
+    let n = u128::from_be_bytes(b);
+    ((n << 1) ^ (0x87 * (n >> 127))).to_be_bytes()
+}
+
+impl Cmac {
+    pub fn nuevo(clave: &[u8]) -> Result<Cmac, ErrorCripto> {
+        let aes = Aes::nuevo(clave)?;
+        let mut l = [0u8; 16];
+        aes.cifrar_bloque(&mut l);
+        let k1 = doblar(l);
+        Ok(Cmac { aes, k1, k2: doblar(k1) })
+    }
+
+    /// La etiqueta de la unión de las `partes`.
+    pub fn etiqueta(&self, partes: &[&[u8]]) -> [u8; 16] {
+        let mut x = [0u8; 16];
+        // El último bloque se guarda: solo él lleva subclave.
+        let mut b = [0u8; 16];
+        let mut n = 0;
+        for &byte in partes.iter().copied().flatten() {
+            if n == 16 {
+                for (x, b) in x.iter_mut().zip(b) {
+                    *x ^= b;
                 }
-                aes.cifrar_bloque(&mut x);
-                hay = 0;
+                self.aes.cifrar_bloque(&mut x);
+                n = 0;
             }
-            let n = (BLOQUE - hay).min(resto.len());
-            let (este, sigue) = resto.split_at(n);
-            pendiente[hay..hay + n].copy_from_slice(este);
-            hay += n;
-            resto = sigue;
+            b[n] = byte;
+            n += 1;
         }
+        let k = if n == 16 {
+            &self.k1
+        } else {
+            b[n] = 0x80;
+            b[n + 1..].fill(0);
+            &self.k2
+        };
+        for ((x, b), k) in x.iter_mut().zip(b).zip(k) {
+            *x ^= b ^ k;
+        }
+        self.aes.cifrar_bloque(&mut x);
+        x
     }
-    let subclave = if hay == BLOQUE {
-        &k1
-    } else {
-        pendiente[hay..].fill(0);
-        pendiente[hay] = 0x80;
-        &k2
-    };
-    for ((x, p), k) in x.iter_mut().zip(&pendiente).zip(subclave) {
-        *x ^= p ^ k;
+}
+
+impl Drop for Cmac {
+    fn drop(&mut self) {
+        crate::borrar(&mut self.k1);
+        crate::borrar(&mut self.k2);
     }
-    aes.cifrar_bloque(&mut x);
-    crate::borrar(&mut l);
-    crate::borrar(&mut k1);
-    crate::borrar(&mut k2);
-    crate::borrar(&mut pendiente);
-    Ok(x)
+}
+
+/// La etiqueta de `partes` con `clave`, de una vez.
+pub fn cmac(clave: &[u8], partes: &[&[u8]]) -> Result<[u8; 16], ErrorCripto> {
+    Ok(Cmac::nuevo(clave)?.etiqueta(partes))
 }

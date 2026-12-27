@@ -13,6 +13,9 @@ zonas_protegidas:
   - ruta: usuario/controlador/build.rs#huella
     huella: ""
     motivo: "Todo código cuya forma cruza entre servicio y módulo tiene que entrar en la suma. Dejar fuera una pieza hace que se acepten módulos incompatibles."
+  - ruta: usuario/controlador/src/gestor.rs#grupo_seguro
+    huella: ""
+    motivo: "Decide si un servicio se atreve a tomar una función PCI: la rechaza si alguna de su grupo de aislamiento es de almacenamiento, pantalla o USB que no maneja este mismo proceso. El núcleo ve un solo dueño, así que esta regla solo la cumple el servicio; aflojarla deja que un DMA suyo alcance los discos."
   - ruta: usuario/controladores/red/rtl8168/src/rtl8168.rs#anillos
     huella: ""
     motivo: "El orden de las escrituras en los descriptores (dirección y largo antes que el bit de dueño `OWN`, barreras antes de avisar al chip) y la dirección de bus de cada búfer, que sale de `DominioFijar`. Un orden distinto hace que el chip lea un descriptor a medias o escriba por DMA donde la IOMMU no lo permite."
@@ -23,7 +26,7 @@ zonas_protegidas:
 La interfaz de los controladores de aparatos (`usuario/controlador`), la forma de
 sus paquetes (`usuario/paquete-controladores`) y los módulos
 (`usuario/controladores/<familia>/<nombre>`). Investigación:
-[I-057](../investigacion/externa/I-057.md).
+[I-057](../investigacion/externa/I-057.md); USB, [I-065](../investigacion/externa/I-065.md).
 
 Un **módulo** es un controlador en un objeto compartido propio. El
 [catálogo](catalogo.md) lo elige por los identificadores del aparato; el servicio
@@ -43,11 +46,14 @@ grupo de aislamiento de la IOMMU sigue con un solo dueño
 | `firmware` | `Firmware::leer` (espera al paquete), `leer_ya` (no espera), `primero` |
 | `pci` | `Registros`, `Dma`, `Coherente`, `Tramos`, `Anillo`, `Vectores`, `Capacidades` |
 | `buses` | los traits de lo que no es PCI: USB, I²C, SPI, GPIO, SDIO, serie, ACPI, HDA, virtio, VMBus |
+| `remoto::usb` | una función USB por un canal: el cliente y lo que comparte con el servicio `usb` |
 | `espera` | esperar al hardware, siempre con plazo |
 | `fallo` | `Fallo`: causa y texto completo; `.con("qué se hacía")` |
 | `reglas`, `ficha`, `indice` | con qué aparatos trabaja un módulo y cómo va en los paquetes |
 | `cargador` | `Modulo`, `Modulos`, `Cargado`, `arrancar_aparte`: para el servicio |
 | `catalogo` | el cliente del catálogo: para el servicio |
+| `gestor` | `Gestor<F>`: el ciclo de los aparatos de una familia, para todo servicio |
+| `remoto` | los traits de `buses` por un canal: el cliente y quien los atiende |
 
 ### Cómo se elige
 Cada regla nombra un bus y los campos que compara. Gana la que compara cosas más
@@ -67,6 +73,31 @@ un número de la regla que el módulo recibe en `Contexto::dato`.
   desmapea, salvo que haya creado hilos o dejado destructores: entonces se queda.
 - `arrancar_aparte` lo hace en otro hilo: el módulo o su firmware pueden estar en
   un disco que todavía no arranca.
+
+### El gestor (`gestor.rs`)
+Lo usa todo servicio que carga módulos (`red`, [buses](buses.md)). Mira la lista del
+administrador, pregunta al catálogo, toma el aparato de cualquier bus, arranca su módulo
+en otro hilo y devuelve `Cambio`s que el servicio aplica: `Nuevo` (se `adopta` o se
+`descarta`), `Arrancado`, `Soltar` (después, `soltado`), `Quitado` y `Nota`.
+- Claves: `ANCHO` desde `Ajustes::base`; `clave()` dice de quién es cada paquete.
+- `Politica`: reintento con espera creciente (de 0.5 a 60 s, 16 veces) o fija.
+- Suspensión: `dormir`, suspender los controladores, `dormidos`; al volver, `despertar`.
+- `grupo_seguro`: no toma una función PCI cuyo grupo tenga almacenamiento, pantalla o USB
+  de otro dueño.
+- `Ajustes::entregar`: lo que el servicio agrega antes de dárselo al módulo.
+- Uno del ACPI que cuelga de un bus no se toma directo (`cuelga`), sino como lo publique
+  quien maneja el bus.
+
+### Aparatos por un canal (`remoto/`)
+- Cada archivo tiene su `Cliente` (implementa el trait de `buses`) y su `Atendido`
+  (lo sirve con cualquier implementación local): I²C, SPI, GPIO, SDIO, serie, virtio, VMBus.
+- `mod.rs`, común a todos: `Escritor`, `Lector`, `Enlace`, la `Zona` de memoria compartida
+  para lo que no cabe en el mensaje, y los avisos, que van directo al puerto del cliente.
+- ACPI va sin intermediario: `acpi::Local` usa la manija del núcleo. `FuenteGpio` dice de
+  dónde salen sus líneas.
+- `Compuerta`: el bus duerme después de que sus clientes digan que están quietos
+  (`avisar_quieto`); mientras duerme, sus operaciones esperan.
+- `Cargado::conservar_modulo`: para los módulos cuyos objetos viven en otros hilos.
 
 ### Cómo se escribe un módulo
 1. **Carpeta** `usuario/controladores/<familia>/<nombre>/`. No hay que anotarla en
@@ -227,19 +258,88 @@ impl ControladorRed for Ejemplo {
    - En la familia `almacenamiento`, y en los anfitriones USB, el firmware se pide con
      `leer_ya`: esperar al paquete sería esperar algo que depende de ellos.
    - Lo que no sabe hacer contesta `no_soportado` y se anota en «Lo que falta».
+   - Lo que comparten varios módulos va en una biblioteca de
+     `usuario/controladores-comun/<nombre>`, que se agrega a `members` del `Cargo.toml`
+     raíz: [scsi](scsi.md), [ata](ata.md), [nvme](nvme.md).
 5. **Una familia nueva**, o su trait si todavía no lo tiene, se escribe en su archivo
    de `usuario/controlador/src/familias/`. Cambiarla cambia la huella: se reconstruye
    todo.
 
+### La familia `usb`: los anfitriones
+`familias/usb.rs`, trait `AnfitrionUsb`, el mismo para xHCI, EHCI, OHCI y UHCI. Lo usa
+el servicio [usb](usb.md) desde un solo hilo.
+- El anfitrión pone sus puertos raíz, los aparatos que el servicio le agrega y las
+  transferencias; todo lo demás (enumerar, concentradores, configuraciones) es del servicio.
+- Lo que pasa sale por `tomar`, como sucesos: `Puerto`, `Terminada`, `Muerto`… `encolar`
+  no espera. Cada transferencia termina una vez, o sale en lo que devuelve `cancelar`.
+- Un error detiene el punto hasta `cancelar`; los isócronos no se detienen.
+- `Capacidades::asigna_direccion` dice si la dirección la pone el chip (xHCI) o el servicio.
+- `Tt` lleva el concentrador que traduce; `Conexion::Cedida`, que el puerto pasó al
+  compañero.
+- Lo opcional (corrientes, suspender, ahorro del enlace, modos de prueba, detener sin
+  vaciar) contesta `no_soportado` si el módulo no lo escribe.
+- `tiempo_bus` da lo que ocupa cada transacción, para quienes reparten el tiempo.
+
+El xHCI va dentro del servicio: de él puede colgar la memoria de arranque.
+
+### Una función USB desde otro proceso (`remoto/usb.rs`)
+`Cliente::nuevo(canal)` da un `buses::usb::AparatoUsb` completo sobre el canal que entrega el
+administrador. El módulo no nota la diferencia.
+- Las transferencias van por el **tablero**, dos anillos de 256 lugares en memoria
+  compartida, y los datos por **zonas**, memoria que el servicio tiene fijada para el
+  controlador. `leer`, `escribir` y las de control también van por ahí.
+- El timbre es un mensaje sin respuesta, y solo si el servicio se había dormido. Cada fin
+  llega como un aviso al puerto del cliente.
+- Por el canal van las órdenes que cambian algo: tomar otra interfaz, alternar,
+  configurar, cancelar, despejar, corrientes, reiniciar, suspender y reanudar.
+- Ningún lado se fía del otro: se copia de la memoria compartida y se comprueba después.
+- Un `leer` o `escribir` que vence cancela todo lo encolado en ese punto.
+
 ### Módulos que hay
+- `ctl-almacenamiento-ahci`: [SATA con AHCI](ctl-almacenamiento-ahci.md).
+- `ctl-almacenamiento-nvme`: [NVMe](ctl-almacenamiento-nvme.md).
 - `ctl-red-rtl8168`: Realtek RTL8168/8111 (`10ec:8168`), el Ethernet de la máquina de
   César. Lo que hace: [red](red.md) e [I-028](../investigacion/externa/I-028.md).
+  También las demás versiones: [ctl-red-rtl8168](ctl-red-rtl8168.md).
+- [ctl-red-rtl8125](ctl-red-rtl8125.md) y [ctl-red-rtl8139](ctl-red-rtl8139.md).
+- `ctl-red-e1000`, `-e1000e`, `-igb` e `-igc`: Ethernet Intel de 1 y 2.5 Gbit/s, sobre
+  [intel-gbe](intel-gbe.md).
+- `ctl-usbc-ucsi-acpi`, `-ccgx`, `-tcpci`, `-rt1711h`, `-fusb302` y `-tps6598x`: los
+  puertos USB-C. Lo que hacen: [usbc](usbc.md).
+- `ctl-thunderbolt-intel-discreto`, `ctl-thunderbolt-intel-integrado` y
+  `ctl-thunderbolt-generico` (clase 0C0340: AMD, ASMedia y los que vengan), sobre
+  `usuario/controladores-comun/nhi`. Lo que hacen: [usb4](usb4.md).
+- `ctl-video-amdgpu`: la Radeon Cezanne (`1002:1638`): [ctl-video-amdgpu](ctl-video-amdgpu.md).
+- `ctl-red-tg3`, `-bnx2`, `-bnx2x` y `-bnxt`: Ethernet Broadcom, sobre [comun-broadcom](comun-broadcom.md).
+- `ctl-plataforma-bateria-acpi`, `-tapa-botones`, `-brillo-acpi`, `-termica-acpi`, `-wmi` y `-tpm`:
+  [plataforma](plataforma.md).
+- `ctl-bluetooth-usb`: adaptadores Bluetooth USB genéricos: [ctl-bluetooth-usb](ctl-bluetooth-usb.md).
+- `ctl-sonido-hda`: cualquier controlador HD Audio. Lo que hace:
+  [ctl-sonido-hda](ctl-sonido-hda.md).
+- `ctl-almacenamiento-ide`, `-sata-propia`, `-ufs`, `-intel-vmd`, `-usb-masa` y `-usb-uas`: discos
+  por [IDE](ctl-almacenamiento-ide.md), [SATA de otros fabricantes](ctl-almacenamiento-sata-propia.md),
+  [UFS](ctl-almacenamiento-ufs.md), [VMD](ctl-almacenamiento-intel-vmd.md) y [USB](usb-almacen.md).
+- `ctl-red-usb-cdc`, `-usb-asix`, `-usb-realtek`, `-usb-otros` y `-usb-iphone`: red por USB, sobre
+  [red-usb](red-usb.md).
+- `ctl-entrada-i8042`, `-hid-i2c`, `-hid-usb` y `-precision`: [entrada](entrada.md).
+- `ctl-almacenamiento-mpt`, `-mpt-sas`, `-mpi3` y `-megaraid`: SAS y RAID de Broadcom/LSI, sobre [lsi](lsi.md).
+- `ctl-sonido-realtek`, `-conexant`, `-cirrus`, `-idt`, `-via`, `-analog`, `-creative`, `-cmedia`,
+  `-senarytech`, `-hdmi-intel`, `-hdmi-nvidia` y `-cs35l`: códecs y amplificadores, sobre [codec-hda](codec-hda.md).
+- `ctl-red-mlx4`, `-mlx5`, `-ena` y `-gve`: Mellanox, Amazon y Google, sobre [rednube](rednube.md).
+- `ctl-bluetooth-intel`, `-realtek`, `-mediatek`, `-qualcomm` y `-broadcom`: chips Bluetooth que piden
+  firmware, sobre [bluetooth-transporte](bluetooth-transporte.md).
+- `ctl-sonido-usb-audio`, `-usb-midi` y `-midi-serie`: [USB Audio](ctl-sonido-usb-audio.md) y
+  [MIDI](ctl-sonido-usb-midi.md).
+- `ctl-impresion-usb` y `-ipp-usb`: impresoras y escáneres por USB: [impresion](impresion.md).
+- `ctl-almacenamiento-hpsa`, `-aacraid`, `-smartpqi` y `-pm80xx`: RAID y SAS de HPE y Adaptec, sobre [hba](hba.md).
+- `ctl-wifi-broadcom-fmac`, `-broadcom-smac` y `-marvell`: [broadcom-bus](broadcom-bus.md) y
+  [ctl-wifi-marvell](ctl-wifi-marvell.md).
 
 ## Se toca libremente
 Los módulos (menos lo protegido), los textos, y agregar reglas, ayudas o familias.
 
 ## No tocar sin revisar
-Las tres zonas protegidas. Tampoco el nombre `nuvarok_modulo` ni las opciones de
+Las cuatro zonas protegidas. Tampoco el nombre `nuvarok_modulo` ni las opciones de
 `usuario/controladores/enlace.rs`: el cargador cuenta con ellas.
 
 ## Dónde tener más cuidado
@@ -248,11 +348,11 @@ Las tres zonas protegidas. Tampoco el nombre `nuvarok_modulo` ni las opciones de
   comprueba antes que la familia de la ficha sea la suya.
 
 ### Lo que falta
-- Solo la familia `red` tiene trait. Las demás son un archivo con su propósito: un
-  módulo suyo no se puede escribir hasta ponerlo.
-- Ningún servicio entrega todavía aparatos que no sean PCI: los traits de `buses`
-  están y nadie los implementa.
-- `disco`, `usb`, `sonido` y `video` no cargan módulos: usan sus controladores de siempre.
+- Tienen trait `almacenamiento`, `bluetooth`, `entrada`, `impresion`, `plataforma`, `red`, `wifi`, `sonido`, `video`, `buses`, `usbc`, `usb` y `thunderbolt`. Las demás
+  familias son un archivo con su propósito: un módulo suyo no se puede escribir hasta ponerlo.
+- `remoto` no tiene HDA ni Bluetooth (de un aparato de Bluetooth publicado,
+  `sonido` entrega a su módulo el canal tal cual); `remoto::usb` no deja elegir en qué trama empieza una isócrona.
+- Nada de la familia `usb` ni de `remoto::usb` se ha probado.
 
 ## Pruebas
 Sección «catálogo de controladores» y «red por la Ethernet de la máquina» de

@@ -105,7 +105,7 @@ fn consultar(p: &Prueba, administrador: Option<&Administrador>, detalle: &mut Ve
     let (lista, _) = admin.listar_actual()?;
     let mut con_modulo = 0;
     for e in &lista {
-        let id: Identidad = e.identidad();
+        let id: Identidad = admin.identidad(e)?;
         let candidatos = p.cliente.candidatos(&id).map_err(|f| falla("catálogo: CONSULTAR", f))?;
         if let Some(c) = candidatos.first() {
             con_modulo += 1;
@@ -136,7 +136,7 @@ fn modulos(p: &Prueba, administrador: Option<&Administrador>, detalle: &mut Vec<
     let (lista, _) = admin.listar_actual()?;
     let mut hechos: Vec<String> = Vec::new();
     for e in &lista {
-        for c in p.cliente.candidatos(&e.identidad()).map_err(|f| falla("catálogo: CONSULTAR", f))? {
+        for c in p.cliente.candidatos(&admin.identidad(e)?).map_err(|f| falla("catálogo: CONSULTAR", f))? {
             if hechos.contains(&c.modulo) {
                 continue;
             }

@@ -299,17 +299,17 @@ impl Clasico {
             evento::SIMPLE_PAIRING_COMPLETE => {
                 let (Some(estado), Some(bytes)) = (l.u8(), l.arreglo::<6>()) else { return true };
                 let de = Direccion::nueva(bytes, TipoDireccion::Bredr);
-                if let Some((_, e)) = self.de(de) {
+                let resultado = self.de(de).and_then(|(_, e)| {
                     e.pendiente = None;
-                    if estado == 0 && !e.iniciado {
-                        // Lo pidió el otro: con esto está hecho.
-                        self.eventos.push_back(EventoSeg::Emparejado(de, Ok(())));
-                    }
                     if estado != 0 {
                         e.iniciado = false;
-                        let texto = format!("{} ({estado:#04x})", texto_error(estado));
-                        self.eventos.push_back(EventoSeg::Emparejado(de, Err(texto)));
+                        return Some(Err(format!("{} ({estado:#04x})", texto_error(estado))));
                     }
+                    // Si lo pidió el otro, con esto está hecho.
+                    (!e.iniciado).then_some(Ok(()))
+                });
+                if let Some(r) = resultado {
+                    self.eventos.push_back(EventoSeg::Emparejado(de, r));
                 }
             }
             evento::AUTHENTICATION_COMPLETE => {

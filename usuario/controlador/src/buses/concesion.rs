@@ -1,0 +1,48 @@
+//! Lo que un controlador antiguo necesita fuera de sus BAR: puertos o registros
+//! en direcciones fijas del chipset. Los concede quien tiene el recurso (el
+//! servicio `buses`); un módulo no puede pedirlos por su cuenta.
+//!
+//! El servicio entrega el aparato como `AparatoModulo::Otro { bus: "pci-puertos",
+//! conexion }`, con `conexion` un `Box<PciConcedido>`, y lo elige por
+//! `Regla::otro("pci-puertos", "vvvv:dddd")`.
+//!
+//! Lo mismo con un aparato del ACPI cuya descripción sigue en una tabla (un TPM
+//! y su TPM2): `bus: "acpi-concedido"`, `conexion` un `Box<AcpiConcedido>`,
+//! elegido por `Regla::otro("acpi-concedido", "<_HID o _CID>")`.
+
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use biblioteca::{Aparato, Memoria};
+
+use crate::buses::acpi::{AparatoAcpi, PuertosEs};
+use crate::fallo::Fallo;
+
+/// Quien puede conceder puertos y memoria fija a un controlador.
+pub trait Concesion: Send {
+    /// Los puertos `base..base + cuantos`, con desplazamientos desde 0.
+    fn puertos(&self, base: u16, cantidad: u16) -> Result<Box<dyn PuertosEs>, Fallo>;
+    /// Los registros que están en la dirección física `base`.
+    fn memoria(&self, base: u64, largo: u64) -> Result<Memoria, Fallo>;
+    /// Si el equipo tiene la función PCI `fabricante:aparato`, para los que se
+    /// configuran según el puente que tengan al lado.
+    fn hay_pci(&self, _fabricante: u16, _aparato: u16) -> Result<bool, Fallo> {
+        Err(Fallo::no_soportado("saber qué otras funciones PCI hay"))
+    }
+}
+
+/// La función PCI junto con lo que se le puede conceder.
+pub struct PciConcedido {
+    pub aparato: Aparato,
+    pub concesion: Box<dyn Concesion>,
+}
+
+/// Un aparato del ACPI con las tablas que lo completan y quien le concede lo que
+/// esas tablas dicen y su `_CRS` no.
+pub struct AcpiConcedido {
+    pub aparato: Box<dyn AparatoAcpi>,
+    /// Cada una por su firma (`TPM2`), entera.
+    pub tablas: Vec<(String, Vec<u8>)>,
+    pub concesion: Box<dyn Concesion>,
+}

@@ -21,5 +21,6 @@ biblioteca = { path = "../biblioteca" }
 entorno = { path = "../entorno" }
 dibujo = { path = "../dibujo" }
 archivos = { path = "../archivos" }
+wifi = { path = "../wifi" }
 bluetooth = { path = "../bluetooth" }
 bluetooth-pila = { path = "../bluetooth-pila" }

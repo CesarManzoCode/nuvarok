@@ -1088,6 +1088,10 @@ pub const MEMORIA_REDIMENSIONABLE: u32 = 1 << 0;
 pub const CLON_COPIA_AL_ESCRIBIR: u32 = 1 << 0;
 pub const CLON_REBANADA: u32 = 1 << 1;
 
+/// Opciones de `MemoriaContigua`: por debajo de 4 GiB, para aparatos que solo
+/// direccionan 32 bits (sin IOMMU, la dirección de bus es la física).
+pub const CONTIGUA_BAJA: u32 = 1 << 0;
+
 /// Opciones de `DominioFijar`.
 pub const FIJAR_CONTIGUO: u32 = 1 << 0;
 
@@ -2048,7 +2052,7 @@ pub struct LlamadaCanal {
 /// Máximo de bytes por mensaje de canal.
 pub const MAX_BYTES_MENSAJE: usize = 64 * 1024;
 /// Máximo de manijas por mensaje de canal.
-pub const MAX_MANIJAS_MENSAJE: usize = 64;
+pub const MAX_MANIJAS_MENSAJE: usize = 128;
 
 /// Información de una manija (`ManijaInfo`).
 #[repr(C)]

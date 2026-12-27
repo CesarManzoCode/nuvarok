@@ -13,12 +13,16 @@ pub mod consola;
 pub mod cursor;
 pub mod dano;
 pub mod estilo;
+pub mod extras;
 pub mod gestor;
 pub mod indicador_bluetooth;
 pub mod mosaico;
 pub mod paneles;
 pub mod pantalla;
+pub mod plano;
 pub mod principal;
+pub mod indicador_wifi;
+pub mod tono;
 
 pub use dibujo;
 pub use entorno;

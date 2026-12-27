@@ -56,6 +56,7 @@ use biblioteca as nv;
 use nv::interfaz::PLAZO_INFINITO;
 use nv::tiempo::monotonico;
 
+use red::ofrecida::FalloAnillo;
 use red::protocolo::{
     CabeceraTrama, EntradaDns, EntradaRuta, MAX_CARGA_UDP_FRAGMENTADA, configuracion, estado_dhcp, evento, motivo, tipo_interfaz,
     tipo_trama,
@@ -150,8 +151,9 @@ impl Servicio {
         let mut lista: Vec<EntradaDns> = Vec::new();
         for id in orden {
             let Some(idx) = self.indice_de(id) else { continue };
-            if let Some(c) = &self.interfaces[idx].config {
-                for d in &c.dns {
+            let i = &self.interfaces[idx];
+            if let Some(c) = &i.config {
+                for d in if i.dns_propios.is_empty() { &c.dns } else { &i.dns_propios } {
                     if !lista.iter().any(|e| e.direccion == *d) {
                         lista.push(EntradaDns { direccion: *d, interfaz: id });
                     }
@@ -368,6 +370,7 @@ impl Servicio {
                 bytes.extend_from_slice(&trama);
                 canal.escribir(&bytes).map_err(|e| if e == nv::Error::ParCerrado { motivo::FALLO_DE_ENVIO } else { motivo::COLA_LLENA })
             }
+            Medio::Ofrecida(e) => e.poner(&trama).map_err(|f| if f == FalloAnillo::Lleno { motivo::COLA_LLENA } else { motivo::FALLO_DE_ENVIO }),
             Medio::Ausente => Err(motivo::SIN_ENLACE),
             Medio::Bucle => Err(motivo::FALLO_DE_ENVIO),
         };
@@ -743,7 +746,9 @@ impl Servicio {
             }
         };
         if !mio {
-            if self.reenvio4 {
+            if self.es_compartida(idx) {
+                self.traducir_salida(idx, carga, &ip);
+            } else if self.reenvio4 {
                 self.reenviar4(idx, carga, &ip);
             } else {
                 self.interfaces[idx].est.descartadas += 1;
@@ -772,7 +777,11 @@ impl Servicio {
     }
 
     /// Entrega un paquete IPv4 completo al protocolo que lleva.
-    fn despachar_ip(&mut self, idx: usize, mac_origen: Mac, ip: &Ipv4<'_>) {
+    pub(crate) fn despachar_ip(&mut self, idx: usize, mac_origen: Mac, ip: &Ipv4<'_>) {
+        // Lo que vuelve de una conexión traducida es de un vecino de una interfaz compartida.
+        if self.traducir_entrada(idx, ip) {
+            return;
+        }
         match ip.protocolo {
             protocolo_ip::ICMP => self.icmp_recibido(idx, mac_origen, ip),
             protocolo_ip::UDP => self.udp_recibido(idx, ip),
@@ -967,6 +976,10 @@ impl Servicio {
             let i = &self.interfaces[idx];
             i.configuracion != configuracion::FIJA && i.dhcp.estado >= estado_dhcp::BUSCANDO
         };
+        if u.puerto_destino == dhcp::PUERTO_SERVIDOR && self.es_compartida(idx) {
+            self.servir_dhcp(idx, &u);
+            return;
+        }
         if u.puerto_destino == dhcp::PUERTO_CLIENTE && cliente_dhcp {
             self.dhcp_recibido(idx, ip, &u);
             return;
@@ -1314,9 +1327,6 @@ impl Servicio {
             for e in &i.espera_arp {
                 m = m.min(e.proximo);
             }
-            if i.reintentar {
-                m = m.min(i.proximo_reintento);
-            }
         }
         for p in &self.pings {
             m = m.min(p.limite);
@@ -1330,13 +1340,14 @@ impl Servicio {
         if let Some(t) = self.tcp_proximo_plazo() {
             m = m.min(t);
         }
+        if let Some(t) = self.compartidos.proximo_plazo() {
+            m = m.min(t);
+        }
         m = m.min(self.proximo_plazo6());
         if self.interfaces.iter().any(|i| matches!(i.medio, Medio::Integrada(_))) {
             m = m.min(self.proximo_sondeo);
         }
-        if self.proxima_revision != 0 {
-            m = m.min(self.proxima_revision);
-        }
+        m = m.min(self.gestor.proximo_plazo());
         if m == i64::MAX { PLAZO_INFINITO } else { m }
     }
 
@@ -1346,6 +1357,7 @@ impl Servicio {
         self.procesar_bucle();
         let ahora = monotonico();
         self.reensamblador.vencer(ahora);
+        self.compartidos.vencer(ahora);
         self.tcp_tareas(ahora);
         self.tareas6(ahora);
         for idx in 0..self.interfaces.len() {
@@ -1354,17 +1366,14 @@ impl Servicio {
             if p != 0 && ahora >= p {
                 self.dhcp_tareas(idx, ahora);
             }
-            let i = &self.interfaces[idx];
-            if i.reintentar && ahora >= i.proximo_reintento {
-                self.reintentar_integrada(idx, ahora);
-            }
         }
         let vencidos: Vec<u32> = self.pings.iter().filter(|p| p.limite <= ahora).map(|p| p.id).collect();
         for id in vencidos {
             self.terminar_ping_ip(id, Err(motivo::SIN_RESPUESTA), None);
         }
-        if self.proxima_revision != 0 && ahora >= self.proxima_revision {
-            self.revisar_aparatos();
+        let cambios = self.gestor.vencer();
+        if !cambios.is_empty() {
+            self.aplicar(cambios);
         }
         if ahora >= self.proximo_sondeo {
             self.proximo_sondeo = ahora + PERIODO_SONDEO;
@@ -1379,22 +1388,5 @@ impl Servicio {
                 self.revisar_ausencia(idx);
             }
         }
-    }
-
-    fn reintentar_integrada(&mut self, idx: usize, ahora: i64) {
-        let i = &mut self.interfaces[idx];
-        if i.arrancando {
-            // El módulo o su firmware todavía no se pueden leer: no es un intento fallido.
-            i.proximo_reintento = ahora + 2 * SEGUNDO;
-            return;
-        }
-        i.intentos += 1;
-        if i.intentos > 30 {
-            i.reintentar = false;
-            i.anotar(String::from("se dejó de intentar tomar el aparato (30 intentos)"));
-            return;
-        }
-        i.proximo_reintento = ahora + 2 * SEGUNDO;
-        self.tomar_integrada(idx);
     }
 }

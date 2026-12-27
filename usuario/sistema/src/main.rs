@@ -13,6 +13,7 @@ mod base;
 mod estado;
 mod instalar;
 mod levantar;
+mod monitores;
 mod pantalla;
 mod prueba;
 mod sesion;

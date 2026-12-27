@@ -17,6 +17,18 @@ pub enum Clic {
     Lanzador,
     Menu,
     Bluetooth,
+    Wifi,
+}
+
+/// Cómo está el Wi-Fi.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Senal {
+    SinTarjeta,
+    Apagada,
+    /// Conectada con 1 a 4 barras; 0 sin conexión.
+    Barras(u8),
+    /// La tarjeta no arranca o no hay dirección.
+    Problema,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,6 +44,7 @@ enum Icono {
     Ninguno,
     Programas,
     Apagar,
+    Wifi(Senal),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,6 +67,8 @@ pub struct DatosBarra<'a> {
     pub hora: Option<(u8, u8)>,
     /// La sesión tiene el super sudo levantado y hay que decirlo.
     pub levantado: bool,
+    /// `None`: no se sabe nada del servicio y no se muestra.
+    pub wifi: Option<Senal>,
     /// El rótulo de Bluetooth; `None` si no hay o está apagado.
     pub bluetooth: Option<&'a str>,
 }
@@ -120,6 +135,9 @@ pub fn armar_barra(estilo: &Estilo, rect: Rect, datos: &DatosBarra<'_>) -> Barra
         let va_izquierda = corte.map_or(*p == Parte::Espacios, |c| i < c);
         parte(*p, if va_izquierda { &mut izquierda } else { &mut derecha });
     }
+    if let Some(w) = datos.wifi {
+        derecha.push(rotulo(String::new(), Some(Clic::Wifi), Clase::Texto, Icono::Wifi(w)));
+    }
     derecha.push(rotulo(String::new(), Some(Clic::Menu), Clase::Texto, Icono::Apagar));
 
     let mut x = rect.x + HUECO / 2;
@@ -183,6 +201,28 @@ impl Barra {
                     let (cx, cy) = (r.rect.x + r.rect.ancho / 2, r.rect.y + r.rect.alto / 2);
                     for i in -1..=1 {
                         l.redondo(Rect::nuevo(cx - 7 * e, cy + i * 5 * e - e, 14 * e, 2 * e), e, estilo.acento());
+                    }
+                }
+                Icono::Wifi(senal) => {
+                    let (cx, base) = (r.rect.x + r.rect.ancho / 2, r.rect.y + r.rect.alto / 2 + 7 * e);
+                    let llenas = match senal {
+                        Senal::Barras(n) => i32::from(n),
+                        Senal::Problema => 4,
+                        _ => 0,
+                    };
+                    for i in 0..4 {
+                        let alto = (i + 1) * 3 * e + 2 * e;
+                        let color = if i >= llenas {
+                            estilo.tenue()
+                        } else if senal == Senal::Problema {
+                            estilo.error()
+                        } else {
+                            estilo.acento()
+                        };
+                        l.redondo(Rect::nuevo(cx - 8 * e + i * 4 * e, base - alto, 3 * e, alto), e, color);
+                    }
+                    if senal == Senal::SinTarjeta {
+                        l.redondo(Rect::nuevo(cx - 9 * e, base - 7 * e, 18 * e, 2 * e), e, estilo.error());
                     }
                 }
                 Icono::Apagar => {

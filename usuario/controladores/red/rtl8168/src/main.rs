@@ -1,12 +1,20 @@
-//! Módulo del Ethernet Realtek RTL8168/8111 Gigabit. El chip lo maneja
-//! `rtl8168.rs`; aquí está lo que lo une con la familia `red`.
+//! Módulo de los Ethernet Realtek 8169/8110, 8168/8111, 8411 y 810x. Aquí se
+//! elige quién maneja el chip y se une con la familia `red`:
+//!
+//! - El RTL8168h/8111h (`10ec:8168`, XID 540 y 541) lo maneja `rtl8168.rs`, el
+//!   camino probado en máquina real.
+//! - Las demás versiones las maneja el crate `realtek`, con su tabla
+//!   (`versiones.rs`), sus ajustes del MAC (`mac.rs`) y del PHY (`phys.rs`).
 
 #![no_std]
 #![no_main]
 
 extern crate alloc;
 
+mod mac;
+mod phys;
 mod rtl8168;
+mod versiones;
 
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -17,6 +25,8 @@ use controlador::familias::Comun;
 use controlador::familias::red::{
     Contadores, ControladorRed, Envio, ErrorTx, EstadoEnlace, Novedades, Reanudacion, Red, Trama,
 };
+use controlador::modulo::AparatoModulo;
+use controlador::pci::Registros;
 use controlador::{Avisos, Contexto, Fallo, Regla};
 
 use rtl8168::Rtl8168;
@@ -24,8 +34,43 @@ use rtl8168::Rtl8168;
 controlador::modulo! {
     nombre: "ctl-red-rtl8168",
     familia: Red,
-    reglas: &[Regla::pci(rtl8168::FABRICANTE, rtl8168::DISPOSITIVO)],
-    firmware: &[],
+    reglas: &[
+        Regla::pci(rtl8168::FABRICANTE, rtl8168::DISPOSITIVO),
+        Regla::pci(0x10ec, 0x8169),
+        Regla::pci(0x10ec, 0x8167),
+        Regla::pci(0x10ec, 0x8161),
+        Regla::pci(0x10ec, 0x8136),
+        Regla::pci(0x10ec, 0x8129),
+        Regla::pci(0x10ec, 0x2502),
+        Regla::pci(0x10ec, 0x2600),
+        Regla::pci(0x0001, 0x8168),
+        Regla::pci(0x10ff, 0x8168),
+        Regla::pci(0x1186, 0x4300),
+        Regla::pci(0x1186, 0x4302),
+        Regla::pci(0x1259, 0xc107),
+        Regla::pci(0x16ec, 0x0116),
+        Regla::pci(0x1737, 0x1032),
+    ],
+    firmware: &[
+        "rtl_nic/rtl8105e-1.fw",
+        "rtl_nic/rtl8106e-1.fw",
+        "rtl_nic/rtl8106e-2.fw",
+        "rtl_nic/rtl8107e-2.fw",
+        "rtl_nic/rtl8168d-1.fw",
+        "rtl_nic/rtl8168d-2.fw",
+        "rtl_nic/rtl8168e-1.fw",
+        "rtl_nic/rtl8168e-2.fw",
+        "rtl_nic/rtl8168e-3.fw",
+        "rtl_nic/rtl8168f-1.fw",
+        "rtl_nic/rtl8168f-2.fw",
+        "rtl_nic/rtl8168fp-3.fw",
+        "rtl_nic/rtl8168g-2.fw",
+        "rtl_nic/rtl8168g-3.fw",
+        "rtl_nic/rtl8168h-2.fw",
+        "rtl_nic/rtl8402-1.fw",
+        "rtl_nic/rtl8411-1.fw",
+        "rtl_nic/rtl8411-2.fw",
+    ],
     iniciar: iniciar,
 }
 
@@ -37,10 +82,46 @@ struct Modulo {
     avisos: Avisos,
 }
 
+/// El 8116AF, con fibra, se presenta como un 8168fp y usa un serdes que este
+/// módulo no maneja.
+fn es_8116_de_fibra(aparato: &biblioteca::Aparato) -> bool {
+    let Ok((_, r)) = Registros::primero(aparato, 0x100) else { return false };
+    let v = r.leer32(realtek::hw::TX_CONFIG);
+    if v == u32::MAX || !matches!(realtek::version::xid(v) & 0x7cf, 0x54a | 0x54b) {
+        return false;
+    }
+    let hw = realtek::Hw::nuevo(r, versiones::FP, 0);
+    hw.mac_leer(0xdc00) & 0x78 == 0x30 && hw.mac_leer(0xd006) & 0xff == 0
+}
+
+/// Los bits de versión, leyendo `TxConfig` sin tocar nada.
+fn leer_xid(aparato: &biblioteca::Aparato) -> Option<u32> {
+    let (_, r) = Registros::primero(aparato, 0x100).ok()?;
+    let v = r.leer32(realtek::hw::TX_CONFIG);
+    (v != u32::MAX).then(|| realtek::version::xid(v))
+}
+
 fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorRed>, Fallo> {
-    let Contexto { aparato, avisos, .. } = contexto;
-    let chip = Rtl8168::iniciar(aparato.pci()?, avisos.puerto(), avisos.clave(AVISO_IRQ)?)?;
-    Ok(Box::new(Modulo { chip, avisos }))
+    let Contexto { nombre, aparato, identidad, dato, avisos, firmware, diario, recursos } = contexto;
+    let aparato = aparato.pci()?;
+    let ids = aparato.config_leer(0, 4).map_err(|e| Fallo::sistema("leer los identificadores del aparato", e))? as u32;
+    let (fabricante, dispositivo) = (ids as u16, (ids >> 16) as u16);
+    // Ese par de identificadores lo comparten otros aparatos de Linksys.
+    if fabricante == 0x1737 && aparato.config_leer(0x2e, 2).ok() != Some(0x0024) {
+        return Err(Fallo::no_soportado("este aparato de Linksys, que no es su tarjeta Realtek"));
+    }
+    let probado = (fabricante, dispositivo) == (rtl8168::FABRICANTE, rtl8168::DISPOSITIVO)
+        && leer_xid(&aparato).is_none_or(|x| matches!(x & 0x7cf, 0x540 | 0x541));
+    if probado {
+        let chip = Rtl8168::iniciar(aparato, avisos.puerto(), avisos.clave(AVISO_IRQ)?)?;
+        return Ok(Box::new(Modulo { chip, avisos }));
+    }
+    if es_8116_de_fibra(&aparato) {
+        return Err(Fallo::no_soportado("el RTL8116AF (con fibra SFP): su serdes no está manejado"));
+    }
+    let tabla = if dispositivo == 0x8136 { versiones::CIEN_MEGAS } else { versiones::GIGABIT };
+    let contexto = Contexto { nombre, aparato: AparatoModulo::Pci(aparato), identidad, dato, avisos, firmware, diario, recursos };
+    realtek::iniciar(contexto, tabla, &[])
 }
 
 impl Comun for Modulo {

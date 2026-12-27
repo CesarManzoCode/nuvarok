@@ -21,7 +21,7 @@ use core::ptr;
 use core::sync::atomic::{Ordering, fence};
 
 use biblioteca as nv;
-use nv::interfaz::{FIJAR_CONTIGUO, mapeo};
+use nv::interfaz::{CONTIGUA_BAJA, FIJAR_CONTIGUO, mapeo};
 use nv::{Aparato, DominioDma, Fijacion, Memoria};
 
 use crate::fallo::{Causa, Con, Fallo};
@@ -52,8 +52,23 @@ impl Dma {
         Ok(Dma { dominio: Arc::new(aparato.dominio_dma().con("AparatoDominioDma")?), bits })
     }
 
+    /// Sobre un dominio que otro servicio entregó (`remoto::virtio`).
+    pub fn de(dominio: DominioDma, bits: u32) -> Dma {
+        Dma { dominio: Arc::new(dominio), bits }
+    }
+
+    pub fn bits(&self) -> u32 {
+        self.bits
+    }
+
     pub fn dominio(&self) -> &DominioDma {
         &self.dominio
+    }
+
+    /// Sin IOMMU la dirección de bus es la física: al aparato que no llega a toda
+    /// la memoria se le pide por debajo de 4 GiB.
+    fn zona(&self) -> u32 {
+        if self.bits < 40 { CONTIGUA_BAJA } else { 0 }
     }
 
     fn alcanza(&self, bus: u64, largo: u64) -> Result<(), Fallo> {
@@ -70,7 +85,7 @@ impl Dma {
     /// Un bloque contiguo en cero de al menos `largo` bytes, alineado a página.
     pub fn coherente(&self, largo: usize) -> Result<Coherente, Fallo> {
         let largo = a_paginas(largo)?;
-        let memoria = Memoria::contigua(&self.dominio, largo as u64, 0).con(&format!("MemoriaContigua({} bytes)", largo))?;
+        let memoria = Memoria::contigua(&self.dominio, largo as u64, self.zona()).con(&format!("MemoriaContigua({} bytes)", largo))?;
         let mut bus = [0u64; 1];
         let fijacion = self
             .dominio
@@ -107,10 +122,15 @@ impl Dma {
         Ok(Fijada { tramos, _fijacion: fijacion })
     }
 
-    /// Memoria nueva en cero, sin exigir que sea contigua.
+    /// Memoria nueva en cero, sin exigir que sea contigua (a un aparato de
+    /// menos de 40 bits se le da contigua, que es la que se puede pedir baja).
     pub fn tramos(&self, largo: usize) -> Result<Tramos, Fallo> {
         let largo = a_paginas(largo)?;
-        let memoria = Memoria::crear(largo as u64).con(&format!("MemoriaCrear({} bytes)", largo))?;
+        let memoria = if self.zona() == 0 {
+            Memoria::crear(largo as u64).con(&format!("MemoriaCrear({} bytes)", largo))?
+        } else {
+            Memoria::contigua(&self.dominio, largo as u64, self.zona()).con(&format!("MemoriaContigua({} bytes bajo 4 GiB)", largo))?
+        };
         let fijada = self.fijar(&memoria, 0, largo, mapeo::LEER | mapeo::ESCRIBIR)?;
         let direccion = nv::memoria::mapear(&memoria, 0, largo, mapeo::LEER | mapeo::ESCRIBIR).con("EspacioMapear de la memoria DMA")?;
         Ok(Tramos { direccion, largo, fijada, memoria })

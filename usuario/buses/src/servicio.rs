@@ -1,0 +1,230 @@
+//! El bucle del servicio: reparte lo que llega entre las familias y contesta a sus
+//! clientes.
+
+use alloc::boxed::Box;
+use alloc::format;
+use alloc::string::String;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+
+use administrador::{Cliente as Administrador, EntradaAparato};
+use biblioteca as nv;
+use controlador::catalogo::Cliente as Catalogo;
+use nv::energia::{self, Oyente, REANUDADO, SUSPENDIENDO};
+use nv::interfaz::{Paquete, TipoObjeto, modo_espera, senales};
+use nv::{Canal, Error, Puerto, Recurso, eprintln};
+
+use crate::familias::{ANCHO, Entorno, Hospedada, Responder, crear_todas};
+use crate::lineas::Lineas;
+use crate::protocolo::{armar, operacion, partir};
+
+/// Dice si una función PCI la maneja este mismo proceso.
+pub type Vecino = Arc<dyn Fn(&EntradaAparato) -> bool + Send + Sync>;
+
+const CLAVE_ENERGIA: u64 = 1;
+const CONEXIONES: u64 = 1 << 16;
+/// Las de la primera familia; cada una tiene `ANCHO`.
+const PRIMERA_FAMILIA: u64 = ANCHO;
+
+struct Servicio {
+    puerto: Puerto,
+    energia: Option<Oyente>,
+    conexiones: Vec<(u64, Canal)>,
+    siguiente: u64,
+    familias: Vec<(&'static str, u64, Box<dyn Hospedada>)>,
+}
+
+/// Corre el servicio en el hilo que lo llama. `administrador` es una conexión con el
+/// administrador de aparatos; `recursos`, los de `RECURSOS` que haya. Solo vuelve si
+/// no puede seguir.
+pub fn servir(
+    canal: Canal,
+    administrador: Canal,
+    catalogo: Arc<Catalogo>,
+    mut recursos: Vec<(String, Recurso)>,
+    vecino: Option<Vecino>,
+) -> i64 {
+    let puerto = match Puerto::crear() {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("buses: PuertoCrear: {} ({:?})", e.nombre(), e);
+            return -(e as i64);
+        }
+    };
+    let administrador = Administrador::nuevo(administrador);
+    let energia = oyente(&puerto);
+    let mut entorno = Entorno {
+        puerto: &puerto,
+        base: PRIMERA_FAMILIA,
+        administrador: &administrador,
+        catalogo,
+        lineas: Arc::new(Lineas::default()),
+        recursos: &mut recursos,
+        vecino,
+    };
+    let familias = crear_todas(&mut entorno, PRIMERA_FAMILIA);
+    drop(entorno);
+    if familias.is_empty() {
+        eprintln!("buses: ninguna familia arrancó: el servicio termina");
+        return -(Error::EstadoIncorrecto as i64);
+    }
+    let mut s = Servicio { puerto, energia, conexiones: Vec::new(), siguiente: CONEXIONES, familias };
+    if let Err(e) = s.conectar(canal) {
+        eprintln!("buses: no se pudo observar su canal: {} ({:?})", e.nombre(), e);
+    }
+    s.bucle()
+}
+
+fn oyente(puerto: &Puerto) -> Option<Oyente> {
+    let o = energia::oyente("buses").and_then(|o| {
+        puerto.observar(o.evento(), CLAVE_ENERGIA, senales::SENALADO, modo_espera::NIVEL)?;
+        Ok(o)
+    });
+    o.inspect_err(|e| eprintln!("buses: sin los eventos de energía: {} ({:?}); no sabrá cuándo dormir ni reanudar", e.nombre(), e)).ok()
+}
+
+impl Servicio {
+    fn conectar(&mut self, canal: Canal) -> Result<(), Error> {
+        let clave = self.siguiente;
+        self.puerto.observar(&canal, clave, senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL)?;
+        // Las conexiones no llegan a las claves de las familias.
+        self.siguiente += 1;
+        self.conexiones.push((clave, canal));
+        Ok(())
+    }
+
+    fn bucle(&mut self) -> i64 {
+        loop {
+            let plazo = self.familias.iter().map(|(_, _, f)| f.proximo_plazo()).min().unwrap_or(i64::MAX);
+            match self.puerto.esperar_varios(64, plazo) {
+                Ok(paquetes) => {
+                    for p in &paquetes {
+                        self.atender(p);
+                    }
+                }
+                Err(Error::Interrumpido | Error::PlazoVencido) => {}
+                Err(e) => {
+                    eprintln!("buses: PuertoEsperar falló: {} ({:?}); el servicio termina", e.nombre(), e);
+                    return -(e as i64);
+                }
+            }
+            let ahora = nv::tiempo::monotonico();
+            for (_, _, f) in &mut self.familias {
+                if f.proximo_plazo() <= ahora {
+                    f.vencer();
+                }
+            }
+        }
+    }
+
+    fn atender(&mut self, p: &Paquete) {
+        if p.clave == CLAVE_ENERGIA {
+            return self.atender_energia();
+        }
+        if p.clave < PRIMERA_FAMILIA {
+            return self.atender_conexion(p.clave);
+        }
+        if let Some((_, _, f)) = self.familias.iter_mut().find(|(_, base, _)| p.clave.checked_sub(*base).is_some_and(|n| n < ANCHO)) {
+            f.atender(p);
+        }
+    }
+
+    fn atender_energia(&mut self) {
+        let Some(o) = &self.energia else { return };
+        let mascara = o.leer();
+        if mascara & SUSPENDIENDO != 0 {
+            for (_, _, f) in self.familias.iter_mut().rev() {
+                f.suspender();
+            }
+            o.confirmar();
+        }
+        if mascara & REANUDADO != 0 {
+            let (mut retomados, mut fallidos) = (0u32, 0u32);
+            for (_, _, f) in &mut self.familias {
+                let r = f.reanudar();
+                retomados = retomados.saturating_add(r.retomados);
+                fallidos = fallidos.saturating_add(r.fallidos);
+            }
+            for _ in 0..retomados {
+                o.anotar_reanudado(true, false);
+            }
+            for _ in 0..fallidos {
+                o.anotar_reanudado(false, true);
+            }
+        }
+    }
+
+    fn atender_conexion(&mut self, clave: u64) {
+        let Some(i) = self.conexiones.iter().position(|(c, _)| *c == clave) else { return };
+        loop {
+            let mut p = match self.conexiones[i].1.leer_peticion() {
+                Ok(p) => p,
+                Err(Error::DebeEsperar) => return,
+                Err(Error::FormatoInvalido | Error::Interrumpido) => continue,
+                Err(e) => {
+                    if e != Error::ParCerrado {
+                        eprintln!("buses: no se pudo leer una petición: {} ({:?}); se cierra esa conexión", e.nombre(), e);
+                    }
+                    let _ = self.puerto.cancelar_espera(clave);
+                    self.conexiones.remove(i);
+                    return;
+                }
+            };
+            let resultado = match partir(&p.datos) {
+                Some((operacion::ESTADO, _)) => Ok(Some(self.describir())),
+                Some((operacion::ORDEN, linea)) => self.orden(i, p.id, linea).map(|()| None),
+                Some((operacion::CONECTAR, _)) => match p.manijas.pop() {
+                    Some(m) if m.tipo == Some(TipoObjeto::Canal) => {
+                        self.conectar(Canal::desde_manija(m.manija)).map(|()| Some(String::new()))
+                    }
+                    _ => Err(Error::TipoIncorrecto),
+                },
+                Some((operacion::CONECTAR_FAMILIA, nombre)) => match p.manijas.pop() {
+                    Some(m) if m.tipo == Some(TipoObjeto::Canal) => {
+                        match self.familias.iter_mut().find(|(n, _, _)| *n == nombre) {
+                            Some((_, _, f)) => {
+                                f.conectar(Canal::desde_manija(m.manija));
+                                Ok(Some(String::new()))
+                            }
+                            None => Err(Error::NoEncontrado),
+                        }
+                    }
+                    _ => Err(Error::TipoIncorrecto),
+                },
+                Some(_) => Err(Error::NoSoportado),
+                None => Err(Error::FormatoInvalido),
+            };
+            let respuesta = match resultado {
+                Ok(Some(texto)) => armar(0, &texto),
+                Ok(None) => continue,
+                Err(e) => armar(-(e as i64) as i32, ""),
+            };
+            // Si ya cerró, la próxima lectura lo dice.
+            let _ = self.conexiones[i].1.responder(p.id, &respuesta);
+        }
+    }
+
+    /// Le pasa una orden a su familia, que contesta cuando la termine.
+    fn orden(&mut self, conexion: usize, id: u32, linea: &str) -> Result<(), Error> {
+        let canal = Canal::desde_manija(self.conexiones[conexion].1.duplicar_igual()?);
+        let responder = Responder { canal, id };
+        let linea = linea.trim();
+        let (nombre, resto) = linea.split_once(char::is_whitespace).unwrap_or((linea, ""));
+        match self.familias.iter_mut().find(|(n, _, _)| *n == nombre) {
+            Some((_, _, f)) => f.orden(resto.trim(), responder),
+            None => {
+                let nombres: Vec<&str> = self.familias.iter().map(|(n, _, _)| *n).collect();
+                responder.dar(&format!("no hay una familia «{}»; están: {}", nombre, nombres.join(", ")));
+            }
+        }
+        Ok(())
+    }
+
+    fn describir(&self) -> String {
+        let mut texto = String::new();
+        for (nombre, _, f) in &self.familias {
+            texto.push_str(&format!("== {}\n{}\n", nombre, f.describir()));
+        }
+        texto
+    }
+}
