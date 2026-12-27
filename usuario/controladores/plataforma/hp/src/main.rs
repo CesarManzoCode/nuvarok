@@ -45,6 +45,9 @@ const DE_JUEGO: u32 = 0x20008;
 const HARDWARE: u32 = 0x04;
 const TECLA_PULSADA: u32 = 0x0c;
 const PERFIL_TERMICO: u32 = 0x4c;
+const RADIOS: u32 = 0x05;
+/// Cada radio con su número.
+const DE_RADIO: [(u32, &str); 3] = [(0, "wifi"), (1, "bluetooth"), (2, "red móvil")];
 const CUANTOS_VENTILADORES: u32 = 0x10;
 const GIRO: u32 = 0x11;
 const GIRO_POSTERIOR: u32 = 0x2d;
@@ -61,6 +64,7 @@ enum Clave {
     Perfil,
     Giro(u8),
     Maximo,
+    Radio(u32),
 }
 
 struct Hp {
@@ -178,6 +182,7 @@ impl Equipo for Hp {
     fn leer(&mut self, clave: Clave) -> Result<Lectura, Fallo> {
         Ok(match clave {
             Clave::Teclas => Lectura::Nada,
+            Clave::Radio(n) => Lectura::Interruptor(self.leer_entero(RADIOS)? & (0x200 << (n * 8)) != 0),
             // Los bits de arriba traen banderas.
             Clave::Perfil => match &self.juego {
                 Some(j) => j.leer(self)?,
@@ -210,6 +215,10 @@ impl Equipo for Hp {
 
     fn ordenar(&mut self, clave: Clave, orden: &Orden) -> Result<Respuesta, Fallo> {
         match (clave, orden) {
+            (Clave::Radio(n), Orden::Interruptor(si)) => {
+                let pedido: u32 = (1 << (n + 8)) | (u32::from(*si) << n);
+                self.consulta(ESCRIBIR, RADIOS, &pedido.to_le_bytes(), 0)?;
+            }
             (Clave::Perfil, Orden::Perfil(p)) if self.juego.is_some() => {
                 let Some(mut j) = self.juego.take() else { return Err(no_admite()) };
                 let r = j.fijar(self, *p);
@@ -289,6 +298,16 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPlataforma>, Fallo> 
                 Err(f) => diario.avisar(format!("perfiles de la placa {}: {}", e.placa, f)),
             },
             Err(f) => diario.anotar(format!("no se sabe qué placa es: {}", f)),
+        }
+        match h.leer_entero(RADIOS) {
+            Ok(hay) => {
+                for (n, nombre) in DE_RADIO {
+                    if hay & (1 << n) != 0 {
+                        h.partes.agregar(Clase::Interruptor, nombre, Clave::Radio(n));
+                    }
+                }
+            }
+            Err(f) => diario.anotar(format!("radios: {}", f)),
         }
         match h.leer_entero(PERFIL_TERMICO) {
             _ if h.juego.is_some() => {
