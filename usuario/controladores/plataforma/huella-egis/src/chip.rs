@@ -26,6 +26,7 @@ const INICIO_LISTA: usize = 14;
 const INICIO_HALLADA: usize = 46;
 const HUELLAS_MAXIMAS: usize = 10;
 const INTENTOS: u8 = 24;
+const HUELLAS_ETU905: usize = 12;
 
 const VERSION: &[u8] = &[0x00, 0x00, 0x00, 0x07, 0x50, 0x7f, 0x00, 0x00, 0x00, 0x00, 0x0c];
 const LISTAR: &[u8] = &[0x00, 0x00, 0x00, 0x07, 0x50, 0x19, 0x04, 0x00, 0x00, 0x01, 0x40];
@@ -38,6 +39,21 @@ const CAPTURAR: &[u8] = &[0x00, 0x00, 0x00, 0x04, 0x50, 0x16, 0x02, 0x01];
 const LEER_CAPTURA: &[u8] = &[0x00, 0x00, 0x00, 0x07, 0x50, 0x16, 0x02, 0x02, 0x00, 0x00, 0x02];
 const GUARDAR_EMPEZAR: &[u8] = &[0x00, 0x00, 0x00, 0x07, 0x50, 0x16, 0x05, 0x00, 0x00, 0x00, 0x20];
 const GUARDAR: &[u8] = &[0x00, 0x00, 0x00, 0x27, 0x50, 0x16, 0x03, 0x00, 0x00, 0x00, 0x20];
+
+// Las propias del ETU905.
+const ABRIR_SESION: &[u8] = &[
+    0x00, 0x00, 0x00, 0x29, 0x50, 0x81, 0x80, 0x00, 0x00, 0x00, 0x22, 0x00, 0x00, 0x00, 0x00, 0x00, 0x20, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x12, 0x00, b'E', b'g', b'i', b's', b'F', b'P', b'S', b'e', b's',
+    b's', b'i', b'o', b'n', 0x00, 0x51, 0xc6, 0xbd, 0x71,
+];
+const DUPLICADA: &[u8] = &[0x00, 0x00, 0x00, 0x04, 0x50, 0x16, 0x05, 0x00];
+const DEJAR_DE_IDENTIFICAR: &[u8] = &[0x00, 0x00, 0x00, 0x04, 0x50, 0x04, 0x01, 0x00];
+const RESULTADO_DE_DEJAR: &[u8] = &[0x00, 0x00, 0x00, 0x04, 0x50, 0x04, 0x02, 0x00];
+const GUARDAR_905: &[u8] = &[0x00, 0x00, 0x00, 0x50, 0x50, 0x16, 0x03, 0x00, 0x00, 0x00, 0x49];
+/// Lo que sigue al prefijo al guardar: tres parámetros y 68 bytes que empiezan
+/// con el identificador.
+const PARAMETROS_905: [u8; 5] = [0, 0, 0, 32, 0];
+const DATOS_905: usize = 68;
 
 /// Finales de respuesta.
 const BIEN: [u8; 2] = [0x90, 0x00];
@@ -71,14 +87,27 @@ fn guardada(id: &[u8]) -> Guardada {
 
 pub struct Chip {
     dato: u64,
+    /// Si quedó una identificación empezada (el ETU905 la quiere cerrada).
+    identificando: bool,
 }
 
 impl Chip {
     pub fn nuevo(dato: u64) -> Chip {
-        Chip { dato }
+        Chip { dato, identificando: false }
+    }
+
+    fn es_905(&self) -> bool {
+        self.dato & crate::ETU905 != 0
+    }
+
+    fn lugares(&self) -> usize {
+        if self.es_905() { HUELLAS_ETU905 } else { HUELLAS_MAXIMAS }
     }
 
     fn tomas(&self) -> u8 {
+        if self.es_905() {
+            return 12;
+        }
         if self.dato & crate::VEINTE_TOMAS != 0 { 20 } else { 10 }
     }
 
@@ -102,7 +131,7 @@ impl Chip {
     async fn ids(&mut self, e: &Enlace) -> Result<Vec<Vec<u8>>, Fallo> {
         let r = self.pedir(e, LISTAR).await?;
         let cuerpo = r.get(INICIO_LISTA..).unwrap_or_default();
-        Ok(cuerpo.chunks_exact(LARGO_ID).take(HUELLAS_MAXIMAS).map(<[u8]>::to_vec).collect())
+        Ok(cuerpo.chunks_exact(LARGO_ID).take(self.lugares()).map(<[u8]>::to_vec).collect())
     }
 
     /// La orden que compara la última lectura contra los identificadores dados.
@@ -148,17 +177,22 @@ impl Sensor for Chip {
         {
             return Err(f);
         }
-        // Los pedidos de control que hace el controlador de fábrica al abrir.
-        e.control_entrada(32, 0x0000, 4, 16)?;
-        e.control_entrada(32, 0x0000, 4, 40)?;
-        e.estado_del_aparato()?;
-        e.estado_del_aparato()?;
-        e.control_entrada(82, 0x0000, 0, 8)?;
+        if !self.es_905() {
+            // Los pedidos de control que hace el controlador de fábrica al abrir.
+            e.control_entrada(32, 0x0000, 4, 16)?;
+            e.control_entrada(32, 0x0000, 4, 40)?;
+            e.estado_del_aparato()?;
+            e.estado_del_aparato()?;
+            e.control_entrada(82, 0x0000, 0, 8)?;
+        }
         let r = self.pedir(e, VERSION).await?;
         let version = r.get(14..r.len().saturating_sub(2)).unwrap_or_default();
+        if self.es_905() && !self.pedir(e, ABRIR_SESION).await?.ends_with(&BIEN) {
+            return Err(mal("la apertura de sesión"));
+        }
         Ok(Ficha {
             nombre: String::from("lector de huella Egis"),
-            capacidad: HUELLAS_MAXIMAS as u16,
+            capacidad: self.lugares() as u16,
             detalle: format!("firmware {}", String::from_utf8_lossy(version)),
         })
     }
@@ -169,7 +203,7 @@ impl Sensor for Chip {
 
     async fn inscribir(&mut self, e: &Enlace, nombre: &str) -> Result<Guardada, Fallo> {
         let ids = self.ids(e).await?;
-        if ids.len() >= HUELLAS_MAXIMAS {
+        if ids.len() >= self.lugares() {
             return Err(Fallo::nuevo(Causa::Lleno, "el lector no tiene lugar para otra huella"));
         }
         let mut azar = [0u8; 4];
@@ -180,12 +214,16 @@ impl Sensor for Chip {
         }
         let mut id = format!("{}#{:08x}", limpio, u32::from_le_bytes(azar)).into_bytes();
         id.resize(LARGO_ID, 0);
-        self.pedir(e, REINICIAR_SENSOR).await?;
-        self.pedir(e, INSCRIBIR).await?;
-        self.esperar_dedo(e).await?;
-        self.pedir(e, COMPROBAR_SENSOR).await?;
-        if !self.comprobar(e, &ids).await?.ends_with(&NO_ESTA) {
-            return Err(Fallo::nuevo(Causa::Rechazado, "ese dedo ya está inscrito"));
+        // El ETU905 pregunta si el dedo ya está después de las tomas; los
+        // demás, antes, con una pasada aparte.
+        if !self.es_905() {
+            self.pedir(e, REINICIAR_SENSOR).await?;
+            self.pedir(e, INSCRIBIR).await?;
+            self.esperar_dedo(e).await?;
+            self.pedir(e, COMPROBAR_SENSOR).await?;
+            if !self.comprobar(e, &ids).await?.ends_with(&NO_ESTA) {
+                return Err(Fallo::nuevo(Causa::Rechazado, "ese dedo ya está inscrito"));
+            }
         }
         self.pedir(e, EMPEZAR).await?;
         let total = self.tomas();
@@ -213,9 +251,15 @@ impl Sensor for Chip {
             };
             e.suceso(SucesoHuella::Repetir(String::from(consejo)));
         }
+        if self.es_905() && !self.pedir(e, DUPLICADA).await?.ends_with(&NO_ESTA) {
+            return Err(Fallo::nuevo(Causa::Rechazado, "ese dedo ya está inscrito"));
+        }
         self.pedir(e, GUARDAR_EMPEZAR).await?;
-        let mut orden = GUARDAR.to_vec();
+        let mut orden = if self.es_905() { [GUARDAR_905, &PARAMETROS_905[..]].concat() } else { GUARDAR.to_vec() };
         orden.extend_from_slice(&id);
+        if self.es_905() {
+            orden.resize(orden.len() + DATOS_905 - LARGO_ID, 0);
+        }
         self.pedir(e, &orden).await?;
         self.pedir(e, REINICIAR_SENSOR).await?;
         // La respuesta al guardado no dice nada útil: se mira la lista.
@@ -229,6 +273,7 @@ impl Sensor for Chip {
         let ids = self.ids(e).await?;
         self.pedir(e, REINICIAR_SENSOR).await?;
         self.pedir(e, IDENTIFICAR).await?;
+        self.identificando = true;
         self.esperar_dedo(e).await?;
         self.pedir(e, COMPROBAR_SENSOR).await?;
         let r = self.comprobar(e, &ids).await?;
@@ -241,6 +286,7 @@ impl Sensor for Chip {
             return Err(mal("una identificación"));
         };
         self.pedir(e, REINICIAR_SENSOR).await?;
+        self.identificando = false;
         Ok(hallada)
     }
 
@@ -262,6 +308,12 @@ impl Sensor for Chip {
     async fn reposar(&mut self, e: &Enlace) -> Result<(), Fallo> {
         // La respuesta de lo cortado puede estar en camino.
         let _ = e.leer(RESPUESTAS, LARGO_RESPUESTA, 20).await;
-        self.pedir(e, REINICIAR_SENSOR).await.map(drop)
+        self.pedir(e, REINICIAR_SENSOR).await?;
+        if self.es_905() && self.identificando {
+            self.pedir(e, DEJAR_DE_IDENTIFICAR).await?;
+            self.pedir(e, RESULTADO_DE_DEJAR).await?;
+        }
+        self.identificando = false;
+        Ok(())
     }
 }

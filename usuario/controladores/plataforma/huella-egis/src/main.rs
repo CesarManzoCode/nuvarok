@@ -1,5 +1,5 @@
 //! Lectores de huella de Egis (LighTuning): los que comparan en el chip
-//! (`chip.rs`) y los de deslizamiento 0570 y 0571, que dan la imagen
+//! (`chip.rs`, con el ETU905) y los de deslizamiento 0570 y 0571, que dan la imagen
 //! (`imagen.rs`), y el ES603 (`es603.rs`).
 
 #![no_std]
@@ -23,6 +23,8 @@ pub const IMAGEN: u64 = 1;
 pub const COMPROBACION_2: u64 = 2;
 pub const VEINTE_TOMAS: u64 = 4;
 const ES603: u64 = 8;
+/// El ETU905: compara en el chip con la misma trama y otro registro.
+pub const ETU905: u64 = 16;
 
 fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPlataforma>, Fallo> {
     if contexto.dato & ES603 != 0 {
@@ -45,6 +47,7 @@ controlador::modulo! {
         r(0x0570, IMAGEN), r(0x0571, IMAGEN),
         r(0x0582, 0), r(0x0583, 0), r(0x0584, VEINTE_TOMAS), r(0x0586, VEINTE_TOMAS), r(0x0587, VEINTE_TOMAS),
         r(0x0588, VEINTE_TOMAS), r(0x05a1, COMPROBACION_2), r(0x0603, ES603),
+        r(0x05ae, ETU905), r(0x9201, ETU905),
     ],
     firmware: &[],
     iniciar: iniciar,
