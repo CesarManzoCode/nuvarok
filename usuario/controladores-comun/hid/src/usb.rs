@@ -65,35 +65,10 @@ pub fn arrancar(
     let Some(i) = interfaces.first().filter(|i| i.clase == CLASE) else {
         return Err(Fallo::no_soportado("la interfaz que se entregó no es HID"));
     };
-    let Some(entrada) = i.punto(TipoPunto::Interrupcion, true) else {
-        return Err(Fallo::protocolo(format!("la interfaz HID {} no tiene punto de interrupción de entrada", i.numero)));
-    };
     let (subclase, protocolo) = (i.subclase, i.protocolo);
     let largo_descriptor = largo_del_descriptor(i)?;
-    let usb = Usb {
-        interfaz: i.numero,
-        entrada: entrada.direccion,
-        paquete: usize::from(entrada.paquete_maximo).max(1),
-        salida: i.punto(TipoPunto::Interrupcion, false).map(|p| p.direccion),
-        largo: 0,
-        en_vuelo: None,
-        errores: 0,
-        reintento: None,
-        suspendido: false,
-        ausente: false,
-        aparato,
-        avisos,
-    };
-
-    let mut descriptor = alloc::vec![0u8; largo_descriptor];
-    let pedido = Pedido {
-        tipo: tipo::ESTANDAR | tipo::INTERFAZ,
-        pedido: PEDIR_DESCRIPTOR,
-        valor: u16::from(DESCRIPTOR_INFORMES) << 8,
-        indice: u16::from(usb.interfaz),
-    };
-    let leidos = usb.aparato.control_entrada(pedido, &mut descriptor, PLAZO_MS).map_err(|f| f.en("el descriptor de informes"))?;
-    descriptor.truncate(leidos);
+    let usb = Usb::abrir(aparato, avisos)?;
+    let descriptor = usb.descriptor(largo_descriptor)?;
 
     // Que no repita informes iguales; muchos lo rechazan y no importa.
     let _ = usb.clase(SET_IDLE, 0, &[]);
@@ -104,10 +79,7 @@ pub fn arrancar(
         return Err(f.en(&format!("pasar al protocolo de informes (protocolo de arranque {})", protocolo)));
     }
 
-    let (fabricante, producto, version) = (usb.aparato.fabricante(), usb.aparato.producto(), usb.aparato.version());
-    let textos = usb.aparato.textos();
-    let nombre = if textos.1.is_empty() { format!("aparato HID {:04x}:{:04x}", fabricante, producto) } else { textos.1 };
-    let datos = Datos { nombre, fabricante, producto, version, conexion: Conexion::Usb, ruta: usb.aparato.ruta(), validez };
+    let datos = Datos { validez, ..usb.datos() };
     ControladorHid::arrancar(usb, &descriptor, datos, diario)
 }
 
@@ -134,6 +106,77 @@ fn largo_del_descriptor(i: &Interfaz) -> Result<usize, Fallo> {
 }
 
 impl Usb {
+    /// La primera interfaz del aparato como transporte, sea o no HID: sus dos
+    /// puntos de interrupción. Es la de los mandos con protocolo propio (GIP,
+    /// XInput, adaptadores) y la de los módulos que hablan HID sin descriptor.
+    pub fn abrir(aparato: Box<dyn AparatoUsb>, avisos: Avisos) -> Result<Usb, Fallo> {
+        let interfaces = aparato.interfaces();
+        let Some(i) = interfaces.first() else {
+            return Err(Fallo::no_soportado("no se entregó ninguna interfaz"));
+        };
+        let Some(entrada) = i.punto(TipoPunto::Interrupcion, true) else {
+            return Err(Fallo::protocolo(format!("la interfaz {} no tiene punto de interrupción de entrada", i.numero)));
+        };
+        Ok(Usb {
+            interfaz: i.numero,
+            entrada: entrada.direccion,
+            paquete: usize::from(entrada.paquete_maximo).max(1),
+            salida: i.punto(TipoPunto::Interrupcion, false).map(|p| p.direccion),
+            largo: 0,
+            en_vuelo: None,
+            errores: 0,
+            reintento: None,
+            suspendido: false,
+            ausente: false,
+            aparato,
+            avisos,
+        })
+    }
+
+    /// Las salidas van por `SET_REPORT` aunque haya punto de salida.
+    pub fn solo_por_control(&mut self) {
+        self.salida = None;
+    }
+
+    /// El aparato de debajo, para lo que no es un informe.
+    pub fn aparato(&self) -> &dyn AparatoUsb {
+        &*self.aparato
+    }
+
+    pub fn interfaz(&self) -> u8 {
+        self.interfaz
+    }
+
+    /// Quién es, para sus `InfoAparato`.
+    pub fn datos(&self) -> Datos {
+        let (fabricante, producto, version) = (self.aparato.fabricante(), self.aparato.producto(), self.aparato.version());
+        let textos = self.aparato.textos();
+        let nombre = if textos.1.is_empty() { format!("aparato {:04x}:{:04x}", fabricante, producto) } else { textos.1 };
+        Datos { nombre, fabricante, producto, version, conexion: Conexion::Usb, ruta: self.aparato.ruta(), ..Datos::default() }
+    }
+
+    /// El descriptor de informes, de `largo` bytes.
+    fn descriptor(&self, largo: usize) -> Result<Vec<u8>, Fallo> {
+        let mut descriptor = alloc::vec![0u8; largo];
+        let pedido = Pedido {
+            tipo: tipo::ESTANDAR | tipo::INTERFAZ,
+            pedido: PEDIR_DESCRIPTOR,
+            valor: u16::from(DESCRIPTOR_INFORMES) << 8,
+            indice: u16::from(self.interfaz),
+        };
+        let leidos = self.aparato.control_entrada(pedido, &mut descriptor, PLAZO_MS).map_err(|f| f.en("el descriptor de informes"))?;
+        descriptor.truncate(leidos);
+        Ok(descriptor)
+    }
+
+    /// El descriptor de informes de la interfaz, si es HID.
+    pub fn descriptor_de_informes(&self) -> Result<Vec<u8>, Fallo> {
+        let interfaces = self.aparato.interfaces();
+        let i = interfaces.iter().find(|i| i.numero == self.interfaz && i.clase == CLASE);
+        let i = i.ok_or_else(|| Fallo::no_soportado("la interfaz no es HID"))?;
+        self.descriptor(largo_del_descriptor(i)?)
+    }
+
     /// Un pedido de clase hacia el aparato.
     fn clase(&self, pedido: u8, valor: u16, datos: &[u8]) -> Result<(), Fallo> {
         let p = Pedido { tipo: tipo::CLASE | tipo::INTERFAZ, pedido, valor, indice: u16::from(self.interfaz) };
@@ -163,9 +206,13 @@ impl Usb {
 }
 
 impl Transporte for Usb {
+    fn interfaz(&self) -> Option<u8> {
+        Some(self.interfaz)
+    }
+
     fn describir(&self) -> String {
         format!(
-            "HID por USB en {}: {:04x}:{:04x}, interfaz {}, entrada {:#04x} de {} bytes{}",
+            "por USB en {}: {:04x}:{:04x}, interfaz {}, entrada {:#04x} de {} bytes{}",
             self.aparato.ruta(),
             self.aparato.fabricante(),
             self.aparato.producto(),

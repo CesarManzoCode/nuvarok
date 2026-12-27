@@ -233,7 +233,7 @@ impl Transporte for Bot {
 
     fn reanudar(&mut self) -> Result<Vec<String>, Fallo> {
         if self.usb.ausente() {
-            return Err(Fallo::ausente("el aparato USB"));
+            return Err(Fallo::ausente("USB"));
         }
         self.usb.reanudar()?;
         Ok(Vec::new())

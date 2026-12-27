@@ -11,12 +11,11 @@ use controlador::familias::almacenamiento::{ClaseFallo, FalloOrden};
 use scsi::unidad::{PLAZO_LARGO_MS, fallo_de};
 use scsi::{Ejecutor, Traslado, cdb, estado, mmc};
 
-use crate::{Medio, Optica, SECTOR, SECTOR_AUDIO};
+use crate::{Medio, Optica, SECTOR, SECTOR_AUDIO, TANDA};
 
 /// Formatear o borrar un disco entero puede tardar más de una hora.
 const PLAZO_FORMATO_MS: u64 = 4 * 3600 * 1000;
 const PLAZO_CIERRE_MS: u64 = 30 * 60 * 1000;
-const TANDA: usize = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TipoPista {
@@ -178,7 +177,7 @@ impl<E: Ejecutor> Optica<E> {
             (0, 0)
         };
         let sector = if tipo == TipoPista::Audio { SECTOR_AUDIO } else { SECTOR };
-        let mut b = vec![0u8; sector * TANDA];
+        let mut b = vec![0u8; TANDA / sector * sector];
         let mut lba = comienzo;
         loop {
             let mut lleno = 0;
@@ -253,8 +252,8 @@ impl<E: Ejecutor> Optica<E> {
     /// (la misma que se grabó, desde el principio). Devuelve los bytes iguales;
     /// falla en el primer sector distinto.
     pub fn verificar(&mut self, lba: u32, fuente: &mut dyn FnMut(&mut [u8]) -> Result<usize, FalloOrden>) -> Result<u64, FalloOrden> {
-        let mut esperado = vec![0u8; SECTOR * TANDA];
-        let mut leido = vec![0u8; SECTOR * TANDA];
+        let mut esperado = vec![0u8; TANDA];
+        let mut leido = vec![0u8; TANDA];
         let (mut lba, mut total) = (lba, 0u64);
         loop {
             let mut lleno = 0;

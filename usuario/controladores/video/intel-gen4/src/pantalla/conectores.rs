@@ -14,6 +14,7 @@ use pantalla::ddc;
 
 use crate::chip::{Arquitectura, Chip, Plataforma};
 use crate::mmio::Mmio;
+use crate::pantalla::sdvo::{self, Sdvo};
 
 // Registros de los puertos (sin la base de pantalla).
 pub const ADPA: usize = 0x6_1100;
@@ -71,6 +72,9 @@ pub struct Salida {
     pub carriles_invertidos: bool,
     /// Índice de la tabla de ajuste del adaptador HDMI (VBT).
     pub nivel_hdmi: u8,
+    /// La dirección I²C de 7 bits de un codificador SDVO y las salidas que dice tener.
+    pub sdvo_dir: u8,
+    pub sdvo_salidas: u16,
 }
 
 impl Salida {
@@ -79,7 +83,12 @@ impl Salida {
             Clase::Crt => TipoConector::Vga,
             Clase::Lvds => TipoConector::Lvds,
             Clase::Edp => TipoConector::Edp,
-            Clase::Sdvo => TipoConector::Otro,
+            Clase::Sdvo => match sdvo::elegir(self.sdvo_salidas) {
+                Some(s) if s & sdvo::TMDS != 0 => TipoConector::Dvi,
+                Some(s) if s & sdvo::RGB != 0 => TipoConector::Vga,
+                Some(_) => TipoConector::Lvds,
+                None => TipoConector::Otro,
+            },
             Clase::Digital if self.dp => TipoConector::DisplayPort,
             Clase::Digital if self.hdmi => TipoConector::Hdmi,
             Clase::Digital => TipoConector::Dvi,
@@ -103,6 +112,8 @@ impl Salida {
             hdmi: false,
             carriles_invertidos: false,
             nivel_hdmi: 0,
+            sdvo_dir: 0,
+            sdvo_salidas: 0,
         }
     }
 }
@@ -159,6 +170,7 @@ fn de_hijo(chip: &Chip, h: &Hijo) -> Option<Salida> {
     if h.es_sdvo() && chip.arquitectura() != Arquitectura::Ddi {
         let mut s = Salida::nueva(Clase::Sdvo, letra, if chip.arquitectura() == Arquitectura::Pch { PCH_HDMIB } else if letra == 1 { SDVOB } else { SDVOC });
         s.par = pines.gmbus(h.pin_i2c).or(pines.gmbus(h.pin_ddc));
+        s.sdvo_dir = h.esclavo >> 1;
         return Some(s);
     }
     let (registro, registro_dp) = if letra == 0 {
@@ -290,6 +302,12 @@ impl Cables {
         Gmbus { regs: regs.crudos(), base: self.gmbus, par, gpio: gpio_gen4(self.gmbus, par) }
     }
 
+    /// El codificador SDVO de una salida.
+    pub fn sdvo<'a>(&self, regs: &'a Mmio, s: &Salida) -> Option<Sdvo<'a>> {
+        let par = s.par.filter(|_| s.clase == Clase::Sdvo)?;
+        Some(Sdvo { bus: self.gmbus(regs, par), direccion: s.sdvo_dir })
+    }
+
     pub fn aux<'a>(&self, regs: &'a Mmio, canal: u8) -> CanalAux<'a> {
         let ctl = match self.arquitectura {
             Arquitectura::Gmch if self.atom => aux::ctl_vlv(canal),
@@ -322,7 +340,7 @@ impl Cables {
                 let mut byte = [0u8; 1];
                 ddc::hablar(&mut self.gmbus(regs, par), 0x50, &[0], &mut byte).is_ok()
             }
-            Clase::Sdvo => false,
+            Clase::Sdvo => self.sdvo(regs, s).and_then(|mut d| d.conectadas().ok()).is_some_and(|c| c & s.sdvo_salidas != 0),
             Clase::Digital => {
                 let bit = match self.arquitectura {
                     Arquitectura::Gmch => match s.letra {
@@ -356,6 +374,10 @@ impl Cables {
     /// contesta (un adaptador a HDMI o DVI) o no lo es, por I²C. Da también si
     /// fue por AUX.
     pub fn edid(&self, regs: &Mmio, s: &Salida) -> Result<(Vec<u8>, bool), Fallo> {
+        if s.clase == Clase::Sdvo {
+            let mut d = self.sdvo(regs, s).ok_or_else(|| Fallo::nuevo(Causa::Ausente, "el VBT no dice por dónde se manda al SDVO"))?;
+            return Ok((d.edid()?, false));
+        }
         let mut fallo = None;
         if s.dp
             && let Some(canal) = s.aux

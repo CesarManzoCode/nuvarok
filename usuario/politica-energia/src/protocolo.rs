@@ -179,6 +179,8 @@ pub mod origen {
     pub const BOTON_REPOSO: u32 = 2;
     pub const TAPA: u32 = 3;
     pub const INACTIVIDAD: u32 = 4;
+    /// Lo pidió el anfitrión de una máquina virtual.
+    pub const ANFITRION: u32 = 5;
 
     pub const fn nombre(origen: u32) -> &'static str {
         match origen {
@@ -187,6 +189,7 @@ pub mod origen {
             BOTON_REPOSO => "botón de reposo",
             TAPA => "tapa",
             INACTIVIDAD => "inactividad",
+            ANFITRION => "anfitrión",
             _ => "desconocido",
         }
     }

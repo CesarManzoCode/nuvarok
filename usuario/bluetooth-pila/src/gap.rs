@@ -57,6 +57,45 @@ impl Hallazgo {
     }
 }
 
+/// El anuncio extendido de una difusión de audio (Broadcast Audio
+/// Announcement, servicio 0x1852), con anuncios periódicos detrás.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Difusion {
+    /// La dirección y su tipo tal como viajan (lo que pide la sincronía).
+    pub direccion: [u8; 6],
+    pub tipo: u8,
+    /// El conjunto de anuncios.
+    pub serie: u8,
+    /// El identificador de la difusión.
+    pub id: [u8; 3],
+    /// Su nombre (Broadcast_Name) o el del aparato.
+    pub nombre: Option<String>,
+    pub rssi: i8,
+    /// Lo dice el anuncio público (PBP): va cifrada.
+    pub cifrada: bool,
+}
+
+/// Lo que un anuncio dice de una difusión.
+fn difusion(datos: &[u8]) -> Option<([u8; 3], Option<String>, bool)> {
+    let (mut id, mut nombre, mut propio, mut cifrada) = (None, None, None, false);
+    let mut resto = datos;
+    while let [largo, cola @ ..] = resto
+        && *largo > 0
+        && let Some((campo, sigue)) = cola.split_at_checked(usize::from(*largo))
+    {
+        resto = sigue;
+        match campo {
+            // Service Data de 16 bits.
+            [0x16, 0x52, 0x18, a, b, c, ..] => id = Some([*a, *b, *c]),
+            [0x16, 0x56, 0x18, banderas, ..] => cifrada = banderas & 1 != 0,
+            [0x30, t @ ..] => nombre = Some(String::from_utf8_lossy(t).into_owned()),
+            [0x08 | 0x09, t @ ..] => propio = Some(String::from_utf8_lossy(t).into_owned()),
+            _ => {}
+        }
+    }
+    Some((id?, nombre.or(propio), cifrada))
+}
+
 /// Un enlace ACL abierto.
 #[derive(Clone, Debug)]
 pub struct Conexion {
@@ -103,6 +142,7 @@ impl Conexion {
 #[derive(Debug)]
 pub enum EventoGap {
     Hallado(Hallazgo),
+    Difusion(Difusion),
     Nombre(Direccion, String),
     Conectado(u16),
     FalloConexion(Direccion, String),
@@ -687,12 +727,19 @@ impl Gap {
                                 break;
                             };
                             // PHY primaria, secundaria, serie y potencia.
-                            let _ = l.bytes(4);
+                            let Some(&[_, _, serie, _]) = l.bytes(4) else { break };
                             let Some(rssi) = l.u8() else { break };
-                            // Periodo y dirección a la que va dirigido.
-                            let _ = l.bytes(9);
+                            let Some(periodo) = l.u16() else { break };
+                            // La dirección a la que va dirigido.
+                            let _ = l.bytes(7);
                             let Some(largo) = l.u8() else { break };
                             let Some(datos) = l.bytes(usize::from(largo)) else { break };
+                            if periodo != 0
+                                && let Some((id, nombre, cifrada)) = difusion(datos)
+                            {
+                                let d = Difusion { direccion: bytes, tipo, serie, id, nombre, rssi: rssi as i8, cifrada };
+                                self.eventos.push_back(EventoGap::Difusion(d));
+                            }
                             if tipo != 0xff {
                                 self.anuncio_le(vinculos, tipo, bytes, clase & 1 != 0, rssi as i8, datos);
                             }

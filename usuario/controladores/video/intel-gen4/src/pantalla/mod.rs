@@ -1,26 +1,33 @@
 //! La pantalla entera: qué conectores hay, qué está encendido y cómo se cambia.
 
+mod ahorros;
+pub mod audio;
 pub mod conectores;
 pub mod dp;
 pub mod estado;
 pub mod modeset;
+mod mst;
 pub mod panel;
 pub mod pch;
 pub mod planos;
 pub mod pll;
+pub mod sdvo;
+mod superpuesto;
 pub mod tiempos;
 
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use controlador::familias::video::tipos::{
-    CambioPantalla, ClasePlano, Encendida, EstadoConector, EstadoPlano, Formato, FormatoPixel, FormaCursor, Gama, Giro, Modo,
-    Senal, Superficie, TipoSenal,
+    CambioPantalla, ClasePlano, Encendida, EnPantalla, EstadoConector, EstadoPlano, Formato, FormatoPixel, FormaCursor, Gama,
+    Giro, MezclaPlano, Modo, Senal, Superficie, TipoSenal,
 };
 use controlador::{Causa, Fallo};
 use intel_pantalla::vbt::Vbt;
-use pantalla::canal_aux::Aux;
+use pantalla::canal_aux::{Aux, DdcPorAux};
+use pantalla::ddc;
 use pantalla::edid::Edid;
 use pantalla::enlace::{self, Capacidades, Enlace, Limites};
 
@@ -29,6 +36,8 @@ use crate::memoria::Bufers;
 use crate::mmio::Mmio;
 use conectores::{Cables, Clase, Salida};
 use modeset::{Encendido, Mando};
+use mst::{Mst, Rama};
+use superpuesto::Superpuesto;
 use panel::PanelFijo;
 
 /// Lo que muestra el plano principal.
@@ -61,6 +70,7 @@ struct Puesta {
     imagen: Option<Imagen>,
     cursor: Option<Puntero>,
     posicion: (i32, i32),
+    encima: Option<Superpuesto>,
 }
 
 struct Conector {
@@ -68,6 +78,14 @@ struct Conector {
     panel: Option<PanelFijo>,
     /// El modo propio de un panel interno.
     nativo: Option<Modo>,
+    /// Un monitor detrás de un concentrador MST.
+    rama: Option<Rama>,
+    /// El concentrador que cuelga de este puerto.
+    mst: Option<Box<Mst>>,
+    /// Ya se miró si lo enchufado es un concentrador.
+    mirado: bool,
+    /// Una rama que se fue: su número no se usa más.
+    muerto: bool,
 }
 
 /// Cómo estaba una salida cuando se tomó.
@@ -87,6 +105,8 @@ pub struct Pantalla {
     originales: Vec<Original>,
     /// Ya se cambió algún modo: restaurar tiene que volver a encender.
     cambiados: Vec<bool>,
+    /// Lo último que falló sin poder contarse a quien pidió, para el informe.
+    ultimo_fallo: Option<String>,
 }
 
 /// Lo que hace falta calcular para encender un modo.
@@ -113,8 +133,16 @@ fn invalido(texto: impl Into<String>) -> Fallo {
 impl Pantalla {
     /// Mira lo que hay sin cambiar nada de lo que se ve.
     pub fn abrir(chip: Chip, regs: &Mmio, vbt: Option<Vbt>, notas: &mut Vec<String>) -> Pantalla {
+        ahorros::apagar(&chip, regs);
         let cables = Cables::nuevos(&chip, regs);
-        let salidas = conectores::construir(&chip, regs, vbt.as_ref());
+        let mut salidas = conectores::construir(&chip, regs, vbt.as_ref());
+        for s in salidas.iter_mut().filter(|s| s.clase == Clase::Sdvo) {
+            match cables.sdvo(regs, s).map(|mut d| d.salidas()) {
+                Some(Ok(v)) => s.sdvo_salidas = v,
+                Some(Err(f)) => notas.push(format!("SDVO del puerto {}: {}", s.letra, f.texto)),
+                None => notas.push(format!("SDVO del puerto {}: el VBT no dice sus pines", s.letra)),
+            }
+        }
         let mut lista = Vec::new();
         let mut puestas = Vec::new();
         let mut originales = Vec::new();
@@ -129,6 +157,7 @@ impl Pantalla {
                 imagen: None,
                 cursor: None,
                 posicion: (0, 0),
+                encima: None,
             });
             let mut nativo = None;
             let mut panel = None;
@@ -151,10 +180,11 @@ impl Pantalla {
                 ));
             }
             puestas.push(puesta);
-            lista.push(Conector { salida, panel, nativo });
+            lista.push(Conector { salida, panel, nativo, rama: None, mst: None, mirado: false, muerto: false });
         }
         let n = lista.len();
-        Pantalla { chip, cables, vbt, conectores: lista, puestas, originales, cambiados: alloc::vec![false; n] }
+        let cambiados = alloc::vec![false; n];
+        Pantalla { chip, cables, vbt, conectores: lista, puestas, originales, cambiados, ultimo_fallo: None }
     }
 
     /// Cuántas pantallas a la vez.
@@ -164,7 +194,7 @@ impl Pantalla {
 
     pub fn informe(&self, regs: &Mmio) -> String {
         let mut s = String::new();
-        for (i, c) in self.conectores.iter().enumerate() {
+        for (i, c) in self.conectores.iter().enumerate().filter(|(_, c)| !c.muerto) {
             s.push_str(&format!(
                 "conector {}: {:?} puerto {}, {}",
                 i,
@@ -175,6 +205,17 @@ impl Pantalla {
             if let Some(p) = &self.puestas[i] {
                 s.push_str(&format!(", tubería {} a {}×{} ({} kHz)", p.tuberia, p.modo.ancho, p.modo.alto, p.modo.reloj_khz));
             }
+            if let Some(r) = &c.rama {
+                s.push_str(&format!(" (MST tras el conector {}, camino {:?})", r.padre, r.camino));
+            }
+            s.push('\n');
+            if let Some(red) = self.describir_red(i) {
+                s.push_str(&red);
+                s.push('\n');
+            }
+        }
+        if let Some(f) = &self.ultimo_fallo {
+            s.push_str(f);
             s.push('\n');
         }
         match &self.vbt {
@@ -186,7 +227,7 @@ impl Pantalla {
 
     fn conector(&self, id: u32) -> Result<usize, Fallo> {
         let i = id as usize;
-        if i >= self.conectores.len() {
+        if self.conectores.get(i).is_none_or(|c| c.muerto) {
             return Err(invalido(format!("no hay conector {}", id)));
         }
         Ok(i)
@@ -197,21 +238,28 @@ impl Pantalla {
     }
 
     pub fn estados(&mut self, regs: &Mmio) -> Vec<EstadoConector> {
+        self.vigilar_redes(regs);
         self.conectores
             .iter()
             .enumerate()
+            .filter(|(_, c)| !c.muerto)
             .map(|(i, c)| EstadoConector {
                 id: i as u32,
                 tipo: c.salida.tipo(),
-                conectado: self.cables.conectada(regs, &c.salida),
-                rama: None,
+                // Con un concentrador, los monitores son sus ramas.
+                conectado: c.rama.is_some() || (c.mst.is_none() && self.cables.conectada(regs, &c.salida)),
+                rama: c.rama.as_ref().map(|r| (r.padre as u32, r.camino.clone())),
                 brillo: c.salida.interna() && c.panel.is_some(),
             })
             .collect()
     }
 
-    pub fn edid(&self, regs: &Mmio, id: u32) -> Result<Vec<u8>, Fallo> {
-        let c = &self.conectores[self.conector(id)?];
+    pub fn edid(&mut self, regs: &Mmio, id: u32) -> Result<Vec<u8>, Fallo> {
+        let i = self.conector(id)?;
+        if self.conectores[i].rama.is_some() {
+            return self.edid_de_rama(regs, i);
+        }
+        let c = &self.conectores[i];
         // Un eDP solo contesta con su alimentación puesta.
         let forzado = c.salida.clase == Clase::Edp && c.panel.as_ref().is_some_and(|p| p.forzar_vdd(regs));
         let r = self.cables.edid(regs, &c.salida);
@@ -228,7 +276,7 @@ impl Pantalla {
     }
 
     /// Los modos de un panel sin EDID.
-    pub fn modos(&self, regs: &Mmio, id: u32) -> Result<Option<Vec<Modo>>, Fallo> {
+    pub fn modos(&mut self, regs: &Mmio, id: u32) -> Result<Option<Vec<Modo>>, Fallo> {
         let c = &self.conectores[self.conector(id)?];
         let Some(nativo) = c.nativo else { return Ok(None) };
         if self.edid(regs, id).is_ok() {
@@ -291,6 +339,7 @@ impl Pantalla {
             Clase::Digital if !s.dp && s.hdmi => 225_000,
             Clase::Digital if !s.dp => 165_000,
             Clase::Lvds => 224_000,
+            Clase::Sdvo => 200_000,
             _ => 675_000,
         }
     }
@@ -310,7 +359,16 @@ impl Pantalla {
         let mut plan =
             Plan { bpp: 24, lvds_doble: false, dpll: None, wrpll: None, enlaces: Vec::new(), capacidades: None };
         if s.clase == Clase::Sdvo {
-            return Err(Fallo::no_soportado("cambiar el modo de una salida SDVO (falta su protocolo de mando)"));
+            if chip.arquitectura() != Arquitectura::Gmch || chip.atom() {
+                return Err(Fallo::no_soportado("cambiar el modo de un SDVO detrás del PCH"));
+            }
+            if sdvo::elegir(s.sdvo_salidas).is_none() {
+                return Err(Fallo::no_soportado(&format!("un SDVO con salidas {:#06x} (ni DVI, ni VGA, ni LVDS)", s.sdvo_salidas)));
+            }
+            // El enlace con el codificador va a un múltiplo del reloj de píxel.
+            let khz = modo.reloj_khz.saturating_mul(sdvo::multiplicador(modo.reloj_khz));
+            plan.dpll = Some(pll::dpll(chip, pll::Uso::Hdmi, khz, 0)?);
+            return Ok(plan);
         }
         if s.dp {
             let Some(canal) = s.aux else {
@@ -443,6 +501,31 @@ impl Pantalla {
         Ok(self.puestas[i].as_ref().map_or(pantalla, |p| p.fuente))
     }
 
+    /// El plano superpuesto que pide un cambio.
+    fn superpuesto(&self, bufers: &Bufers, e: &EstadoPlano, pantalla: (u32, u32)) -> Result<Superpuesto, Fallo> {
+        let (forma, direccion, paso) = bufers.forma(e.bufer)?;
+        if e.giro != Giro::Ninguno || e.alfa != 255 || (forma.formato == Formato::Argb8888 && e.mezcla != MezclaPlano::Ignorar) {
+            return Err(Fallo::no_soportado("girar o mezclar el plano superpuesto"));
+        }
+        let (origen, fuente) = match e.origen {
+            Some(z) => ((z.x, z.y), (z.ancho, z.alto)),
+            None => ((0, 0), (forma.ancho, forma.alto)),
+        };
+        let cabe = origen.0.checked_add(fuente.0).is_some_and(|x| x <= forma.ancho)
+            && origen.1.checked_add(fuente.1).is_some_and(|y| y <= forma.alto);
+        if !cabe {
+            return Err(invalido(format!("el origen {:?} {:?} se sale de la imagen {}×{}", origen, fuente, forma.ancho, forma.alto)));
+        }
+        let destino = e.destino.unwrap_or(EnPantalla { x: 0, y: 0, ancho: pantalla.0, alto: pantalla.1 });
+        let s = Superpuesto { bufer: e.bufer, direccion, paso, formato: forma.formato, origen, fuente, destino };
+        superpuesto::comprobar(&self.chip, &s)?;
+        Ok(s)
+    }
+
+    pub fn superpuestos(&self) -> u32 {
+        u32::from(superpuesto::hay(&self.chip))
+    }
+
     pub fn comprobar(&self, regs: &Mmio, bufers: &Bufers, cambios: &[CambioPantalla]) -> Result<(), Fallo> {
         let mut encendidas: Vec<bool> = self.puestas.iter().map(Option::is_some).collect();
         for c in cambios {
@@ -453,7 +536,7 @@ impl Pantalla {
                 Some(Senal::Apagar) => encendidas[i] = false,
                 Some(Senal::Encender(e)) => {
                     encendidas[i] = true;
-                    if !self.cables.conectada(regs, salida) {
+                    if self.conectores[i].rama.is_none() && !self.cables.conectada(regs, salida) {
                         return Err(invalido(format!("el conector {} no tiene nada enchufado", i)));
                     }
                     let m = &e.modo;
@@ -464,6 +547,11 @@ impl Pantalla {
                         return Err(Fallo::no_soportado(&format!("un modo de {}×{}", m.ancho, m.alto)));
                     }
                     pantalla = Some((m.ancho, m.alto));
+                    if self.conectores[i].rama.is_some() {
+                        self.comprobar_flujo(regs, i, m)?;
+                    } else if self.conectores[i].mst.is_some() {
+                        return Err(invalido(format!("el conector {} tiene un concentrador: se encienden sus ramas", i)));
+                    }
                     let cable = match self.conectores[i].nativo {
                         Some(n) if m.ancho <= n.ancho && m.alto <= n.alto => n,
                         Some(n) => {
@@ -478,17 +566,22 @@ impl Pantalla {
                             self.tope_khz(salida)
                         )));
                     }
-                    if !self.puestas[i].as_ref().is_some_and(|p| iguales(&p.modo, &cable)) {
+                    if self.conectores[i].rama.is_none() && !self.puestas[i].as_ref().is_some_and(|p| iguales(&p.modo, &cable)) {
                         self.plan(regs, i, &cable)?;
                     }
                 }
                 None => {}
             }
             let primario = c.planos.iter().any(|p| p.plano == ClasePlano::Primario && p.estado.is_some());
-            if c.planos.iter().any(|p| p.plano != ClasePlano::Primario && p.estado.is_some()) {
-                return Err(Fallo::no_soportado("los planos superpuestos"));
+            if c.planos.iter().any(|p| !matches!(p.plano, ClasePlano::Primario | ClasePlano::Superpuesto(0)) && p.estado.is_some()) {
+                return Err(Fallo::no_soportado("más de un plano superpuesto"));
             }
             if let Some(pantalla) = pantalla {
+                for p in c.planos.iter().filter(|p| p.plano == ClasePlano::Superpuesto(0)) {
+                    if let Some(e) = &p.estado {
+                        self.superpuesto(bufers, e, pantalla)?;
+                    }
+                }
                 if primario {
                     self.fuente_pedida(bufers, c, i, pantalla)?;
                 }
@@ -535,14 +628,26 @@ impl Pantalla {
     fn apagar(&mut self, regs: &Mmio, i: usize) -> Result<(), Fallo> {
         let Some(p) = self.puestas[i].take() else { return Ok(()) };
         self.cambiados[i] = true;
+        if self.conectores[i].rama.is_some() {
+            return self.apagar_flujo(regs, i, &p);
+        }
         let c = &self.conectores[i];
         let mando = Mando { chip: &self.chip, regs, panel: c.panel.as_ref() };
         let mut aux = c.salida.aux.filter(|_| c.salida.dp).map(|a| self.cables.aux(regs, a));
+        let mut codificador = self.cables.sdvo(regs, &c.salida);
+        if let Some(d) = codificador.as_mut()
+            && let Err(f) = d.desactivar()
+        {
+            self.ultimo_fallo = Some(format!("SDVO: al apagar: {}", f.texto));
+        }
         mando.apagar(&c.salida, p.tuberia, p.trans, aux.as_mut().map(|a| a as &mut dyn Aux))
     }
 
     /// Enciende el modo en el conector, probando los enlaces que sirvan.
     fn encender(&mut self, regs: &Mmio, i: usize, modo: Modo, fuente: (u32, u32)) -> Result<(), Fallo> {
+        if self.conectores[i].rama.is_some() {
+            return self.encender_flujo(regs, i, modo, fuente);
+        }
         let plan = self.plan(regs, i, &modo)?;
         self.apagar(regs, i)?;
         let t = self.tuberia_libre(i)?;
@@ -578,10 +683,11 @@ impl Pantalla {
                 (Some(a), Some(caps)) => Some((a as &mut dyn Aux, caps)),
                 _ => None,
             };
-            match mando.encender(&e, par) {
+            let mut codificador = self.cables.sdvo(regs, &c.salida);
+            match mando.encender(&e, par, codificador.as_mut()) {
                 Ok(()) => {
                     self.puestas[i] =
-                        Some(Puesta { tuberia: t, trans, modo, fuente, imagen: None, cursor: None, posicion: (0, 0) });
+                        Some(Puesta { tuberia: t, trans, modo, fuente, imagen: None, cursor: None, posicion: (0, 0), encima: None });
                     return Ok(());
                 }
                 Err(f) => {
@@ -604,6 +710,10 @@ impl Pantalla {
         let p = self.puesta(i)?;
         if let Some(m) = &p.imagen {
             planos::mostrar(&self.chip, regs, p.tuberia, m.direccion, m.paso, m.formato, m.origen, p.fuente)?;
+        }
+        match &p.encima {
+            Some(s) => superpuesto::mostrar(&self.chip, regs, p.tuberia, s, (p.modo.ancho, p.modo.alto))?,
+            None => superpuesto::apagar(&self.chip, regs, p.tuberia),
         }
         match &p.cursor {
             Some(c) => planos::poner_cursor(
@@ -652,6 +762,7 @@ impl Pantalla {
                         p.imagen = a.imagen.filter(|m| m.tam.0 >= m.origen.0 + fuente.0 && m.tam.1 >= m.origen.1 + fuente.1);
                         p.cursor = a.cursor;
                         p.posicion = a.posicion;
+                        p.encima = a.encima;
                     }
                 }
             }
@@ -686,6 +797,16 @@ impl Pantalla {
                         p.imagen = None;
                     }
                 }
+            }
+        }
+        for plano in c.planos.iter().filter(|p| p.plano == ClasePlano::Superpuesto(0)) {
+            let modo = self.puesta(i)?.modo;
+            let nuevo = match &plano.estado {
+                Some(e) => Some(self.superpuesto(bufers, e, (modo.ancho, modo.alto))?),
+                None => None,
+            };
+            if let Some(p) = self.puestas[i].as_mut() {
+                p.encima = nuevo;
             }
         }
         if let Some(cursor) = &c.cursor {
@@ -731,6 +852,7 @@ impl Pantalla {
             p.imagen = a.imagen;
             p.cursor = a.cursor;
             p.posicion = a.posicion;
+            p.encima = a.encima;
         }
         if a.imagen.is_none()
             && let Some(o) = self.originales.iter().find(|o| o.conector == i)
@@ -746,6 +868,7 @@ impl Pantalla {
         for p in self.puestas.iter_mut().flatten() {
             p.imagen = p.imagen.filter(|m| m.bufer != bufer);
             p.cursor = p.cursor.filter(|c| c.bufer != bufer);
+            p.encima = p.encima.filter(|s| s.bufer != bufer);
         }
     }
 
@@ -791,6 +914,48 @@ impl Pantalla {
         p.fijar_brillo(&self.chip, regs, brillo)
     }
 
+    /// Habla con el monitor por su I²C: por AUX en DisplayPort, por los pines
+    /// de DDC en lo demás.
+    pub fn i2c(&self, regs: &Mmio, id: u32, direccion: u8, escribir: &[u8], leer: &mut [u8]) -> Result<(), Fallo> {
+        let c = &self.conectores[self.conector(id)?];
+        if c.rama.is_some() {
+            return Err(Fallo::no_soportado("hablar por I²C con un monitor detrás de un concentrador MST"));
+        }
+        if let Some(mut d) = self.cables.sdvo(regs, &c.salida) {
+            return d.hablar(direccion, escribir, leer);
+        }
+        if c.salida.dp
+            && let Some(canal) = c.salida.aux
+        {
+            let mut aux = self.cables.aux(regs, canal);
+            return ddc::hablar(&mut DdcPorAux(&mut aux), direccion, escribir, leer);
+        }
+        let par = c.salida.par.ok_or_else(|| Fallo::no_soportado("hablar por I²C con este conector: el VBT no dice sus pines"))?;
+        ddc::hablar(&mut self.cables.gmbus(regs, par), direccion, escribir, leer)
+    }
+
+    /// Prepara el sonido por el cable de una pantalla encendida.
+    pub fn encender_audio(&self, regs: &Mmio, id: u32, eld: &[u8]) -> Result<(), Fallo> {
+        let i = self.conector(id)?;
+        let p = self.puesta(i)?;
+        audio::encender(&self.chip, regs, &self.conectores[i].salida, p.tuberia, p.trans, p.modo.reloj_khz, eld)
+    }
+
+    pub fn apagar_audio(&self, regs: &Mmio, id: u32) {
+        let Ok(i) = self.conector(id) else { return };
+        if let Some(p) = &self.puestas[i] {
+            audio::apagar(&self.chip, regs, &self.conectores[i].salida, p.tuberia, p.trans);
+        }
+    }
+
+    /// Manda el paquete AVI por una salida HDMI encendida; en las demás no hace nada.
+    pub fn enviar_avi(&self, regs: &Mmio, id: u32, paquete: &[u8; 32]) {
+        let Ok(i) = self.conector(id) else { return };
+        if let Some(p) = &self.puestas[i] {
+            audio::avi(&self.chip, regs, &self.conectores[i].salida, p.tuberia, p.trans, paquete);
+        }
+    }
+
     /// El primer panel, para los pedidos de brillo del firmware.
     pub fn panel_interno(&self) -> Option<u32> {
         self.conectores.iter().position(|c| c.panel.is_some()).map(|i| i as u32)
@@ -813,11 +978,14 @@ impl Pantalla {
     /// Vuelve a lo que dejó el firmware.
     pub fn restaurar(&mut self, regs: &Mmio) -> Vec<Fallo> {
         let mut fallos = Vec::new();
+        // Los concentradores vuelven a un solo flujo.
+        fallos.append(&mut self.cerrar_redes(regs));
         // Se apaga lo que se cambió o no estaba.
         for i in 0..self.conectores.len() {
             let original = self.originales.iter().any(|o| o.conector == i);
             if let Some(p) = &self.puestas[i] {
                 planos::quitar_cursor(&self.chip, regs, p.tuberia);
+                superpuesto::apagar(&self.chip, regs, p.tuberia);
                 let _ = planos::gama(&self.chip, regs, p.tuberia, None);
             }
             if (!original || self.cambiados[i])
@@ -839,6 +1007,7 @@ impl Pantalla {
             if let Some(actual) = self.puestas[i].as_mut() {
                 actual.imagen = None;
                 actual.cursor = None;
+                actual.encima = None;
                 planos::reponer_ajuste(&self.chip, regs, actual.tuberia, &o.ajuste);
                 tiempos::fijar_fuente(regs, &self.chip, actual.tuberia, p.fuente.0, p.fuente.1);
                 planos::reponer(&self.chip, regs, actual.tuberia, &o.plano);
@@ -851,6 +1020,7 @@ impl Pantalla {
 
     /// Vuelve a encender lo que había, tras dormir la máquina.
     pub fn reanudar(&mut self, regs: &Mmio) -> Vec<Fallo> {
+        ahorros::apagar(&self.chip, regs);
         self.cables = Cables::nuevos(&self.chip, regs);
         let mut fallos = Vec::new();
         let habia: Vec<Option<Puesta>> = self.puestas.clone();
@@ -859,10 +1029,13 @@ impl Pantalla {
                 p.reanudar(&self.chip, regs);
             }
         }
-        for (i, a) in habia.iter().enumerate() {
-            let Some(a) = a else { continue };
+        for i in 0..habia.len() {
             // Los registros se perdieron: no hay nada que apagar.
             self.puestas[i] = None;
+        }
+        fallos.append(&mut self.reanudar_redes(regs));
+        for (i, a) in habia.iter().enumerate() {
+            let Some(a) = a.as_ref().filter(|_| !self.conectores[i].muerto) else { continue };
             if self.chip.plataforma == Plataforma::Valleyview || self.chip.plataforma == Plataforma::Cherryview {
                 // Sin programar su PLL, se cuenta con que el firmware la encienda.
                 self.puestas[i] = Some(a.clone());
@@ -874,6 +1047,7 @@ impl Pantalla {
                 p.imagen = a.imagen;
                 p.cursor = a.cursor;
                 p.posicion = a.posicion;
+                p.encima = a.encima;
             }
             if let Err(f) = self.mostrar(regs, i) {
                 fallos.push(f);

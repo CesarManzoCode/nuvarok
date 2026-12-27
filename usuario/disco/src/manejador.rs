@@ -9,17 +9,19 @@ use alloc::sync::Arc;
 
 use biblioteca as nv;
 use controlador::catalogo::Cliente as Catalogo;
-use nv::{Canal, eprintln};
+use nv::{Canal, Recurso, eprintln};
 
 use crate::servicio::Servicio;
 
 /// Corre el servicio de discos en el hilo que lo llama: toma del administrador
 /// los controladores de almacenamiento por la conexión `administrador`, sus
 /// módulos del `catalogo`, atiende a los clientes por `canal` (su primera
-/// conexión, la que puede escribir) y no vuelve mientras el servicio viva. Si no puede arrancar o el puerto falla,
-/// lo escribe completo en pantalla y devuelve `-(Error)`.
-pub fn servir(canal: Canal, administrador: Canal, catalogo: Option<Arc<Catalogo>>) -> i64 {
-    match Servicio::iniciar(canal, administrador, catalogo) {
+/// conexión, la que puede escribir) y no vuelve mientras el servicio viva. Con
+/// `puertos` (`RECURSO_PUERTOS`) le concede los suyos a un IDE en modo compatible.
+/// Si no puede arrancar o el puerto falla, lo escribe completo en pantalla y
+/// devuelve `-(Error)`.
+pub fn servir(canal: Canal, administrador: Canal, catalogo: Option<Arc<Catalogo>>, puertos: Option<Recurso>) -> i64 {
+    match Servicio::iniciar(canal, administrador, catalogo, puertos) {
         Ok(mut servicio) => servicio.atender(),
         Err((que, e)) => {
             eprintln!("disco: {}: {} ({:?})", que, e.nombre(), e);

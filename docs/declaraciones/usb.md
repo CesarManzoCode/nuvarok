@@ -3,7 +3,7 @@ id: usb
 tipo: declaracion
 capa: pieza
 codigo: usuario/usb
-depende_de: [comun, biblioteca, aparatos, administrador, controlador, catalogo, red, programas, llamadas]
+depende_de: [comun, biblioteca, aparatos, administrador, controlador, catalogo, red, programas, llamadas, usb-almacen]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-031, D-035, D-045, D-059, D-061]
 errores: [E-009, E-023, E-042, E-043, E-045, E-046, E-143, E-167, E-168, E-169, E-170, E-171, E-195, E-215, E-285, E-288]
 zonas_protegidas:
@@ -263,6 +263,8 @@ puerto o del concentrador entero, se vuelve a dar corriente.
   dentro de una espera. Se hace después, en `servir`.
 
 ### Funciones publicadas (`nucleo/funciones.rs`, `nucleo/remoto.rs`)
+De cada interfaz HID se lee el descriptor de informes antes de publicar: si todas sus colecciones
+son de una página, la identidad la lleva (`hid-pagina/0020`: sensores).
 Cada interfaz que ninguna clase de dentro atiende se publica en el
 [administrador](administrador.md) como un aparato del bus USB, con las que forman
 una función con ella (las que junta un descriptor de asociación o la unión de CDC):
@@ -309,6 +311,7 @@ trait Manejador {
     fn tic(&mut self, ctx, ahora: Instante);                           // venció el plazo (opcional)
     fn desconectado(&mut self, ctx);                                   // el aparato se fue (opcional)
     fn senal(&mut self, ctx, clave: u64);                              // pasó algo en el canal observado (opcional)
+    fn suelta(&self) -> Option<String>;                                // deja el aparato a un módulo, y por qué (opcional)
 }
 trait ContextoClase {   // lo que el controlador da al manejador
     fn aparato(&self) -> &InfoDispositivo;                             // ids, clase, velocidad, cadenas
@@ -352,7 +355,9 @@ trait ContextoClase {   // lo que el controlador da al manejador
   dejar de observar en `desconectado`.
 
 ### HID (`clases/hid.rs`, `clases/hid_reporte.rs`)
-Por cada interfaz de clase 3 con endpoint de interrupción de entrada:
+Solo las interfaces de teclado y ratón de arranque (clase 3, subclase 1, protocolo 1 o 2) con
+endpoint de interrupción de entrada. Las demás HID quedan libres: se publican y las toman los
+módulos de `entrada`. `LUCES` enciende los LED de un teclado con `SET_REPORT`. Por cada una:
 1. Lee el descriptor de reporte y lo interpreta (variables y matrices,
    identificadores de reporte, valores con signo, páginas de teclado,
    escritorio —ratón, rueda— y consumidor). Sirve cualquier forma de reporte,
@@ -470,8 +475,22 @@ tanto.
 ### Almacenamiento masivo (`clases/masa.rs`, `almacen.rs`)
 Clase para memorias y discos USB con el protocolo solo-bulk (BOT) y órdenes
 SCSI (clase 8, subclase 6, protocolo 0x50, con un bulk de entrada y otro de
-salida; si el aparato ofrece también UAS como alterna de la misma interfaz, se
-toma la BOT). Todo asíncrono, una orden a la vez:
+salida). Todo asíncrono, una orden a la vez.
+
+Atiende las memorias (medio extraíble de bloques): de una puede haber arrancado el
+sistema, y no depende de ningún módulo. El resto lo deja, se publica y lo toma
+[disco](disco.md) con sus módulos (2026-12-26, I-129):
+- Al reconocer: lo que ofrece UAS en una alterna, y los aparatos de
+  `usb_almacen::modo::es_propio` (cambio de modo, puentes y lectores que hay que
+  preparar).
+- Tras INQUIRY: lo que no es un disco de bloques, los discos fijos (bit RMB en cero) y
+  lo que dice ser un lector en su nombre.
+- Después: lo que sigue sin medio al agotar los intentos, pasa de 2 TiB o tiene un
+  tamaño de bloque que la clase no sabe usar.
+
+A una memoria se le manda exactamente lo mismo que antes. La clase lo dice con
+`Manejador::suelta` y `ctxclase#soltar_ajenos` cierra sus endpoints y publica.
+La Kingston de César no ofrece UAS, se declara extraíble y no está en las listas.
 - **Arranque:** INQUIRY, TEST UNIT READY cada 250 ms hasta 40 veces (el medio
   tarda en estar listo) y READ CAPACITY(10). Si algo falla, el aparato queda
   `FALLIDO` con el motivo completo, que sale en `ALMACENES`, en el registro y
@@ -713,7 +732,7 @@ Los avisos a un suscriptor lento se guardan en su buzón y salen cuando hay luga
   «Informe en la USB») y el ancla decide por los demás ([ancla](ancla.md)).
 - **Almacenamiento masivo probado solo con una memoria.** Escrito contra la
   especificación BOT y SCSI; en la máquina real guardó el informe de `inicio` en
-  la Kingston DataTraveler 2.0 (2026-12-21). No hay UAS, ni READ CAPACITY(16) (más de 2 TiB), ni varios LUN.
+  la Kingston DataTraveler 2.0 (2026-12-21). UAS, READ CAPACITY(16) y varios LUN los dan los módulos, a los que esta clase deja esos aparatos; eso no se ha compilado ni probado.
 
 ### Lo que falta
 Lo que un controlador o un aparato no puede hacer contesta `NoSoportado` con su texto.
@@ -755,7 +774,7 @@ Sección «USB (servicio en modo usuario)» de `inicio` (declaración
    sangría: controladores, concentradores y aparatos con ids, clase,
    velocidad, versión USB, puerto raíz, ruta, producto, fabricante,
    interfaces (con `*` las atendidas) y manejador. Falla si no hay ningún
-   controlador o si hay una interfaz HID sin manejador.
+   controlador o si hay un teclado o ratón de arranque sin manejador.
 3. Lee el registro del servicio y muestra sus últimas 60 líneas; falla, con
    todas las líneas, si alguna empieza con `ERROR`.
 4. Se suscribe (`ENTRADA` y `CONEXION`) y durante 10 s muestra en pantalla,

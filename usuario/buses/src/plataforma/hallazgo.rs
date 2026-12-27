@@ -275,6 +275,11 @@ struct PorRuta {
     ruta: String,
 }
 
+/// El objeto de esa ruta, para quien se publica sin un aparato propio.
+pub(super) fn por_ruta(acpi: Recurso, ruta: &str) -> Box<dyn AparatoAcpi> {
+    Box::new(PorRuta { acpi, ruta: String::from(ruta) })
+}
+
 impl PorRuta {
     fn sin(&self, que: &str) -> Fallo {
         Fallo::no_soportado(&format!("{}: {} en un objeto que no es un aparato", self.ruta, que))

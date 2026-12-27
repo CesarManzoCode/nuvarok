@@ -400,13 +400,16 @@ pub struct PuertoMidiInfo {
     pub entrada: u8,
     /// 1 si a él se le mandan.
     pub salida: u8,
-    pub _relleno: u16,
+    /// 1 si por él pasan paquetes UMP (MIDI 2.0, palabras de 32 bits con el
+    /// byte bajo primero) y no bytes MIDI 1.0.
+    pub ump: u8,
+    pub _relleno: u8,
     pub nombre: [u8; LARGO_NOMBRE],
 }
 
 impl Default for PuertoMidiInfo {
     fn default() -> PuertoMidiInfo {
-        PuertoMidiInfo { id: 0, entrada: 0, salida: 0, _relleno: 0, nombre: [0; LARGO_NOMBRE] }
+        PuertoMidiInfo { id: 0, entrada: 0, salida: 0, ump: 0, _relleno: 0, nombre: [0; LARGO_NOMBRE] }
     }
 }
 
@@ -709,6 +712,25 @@ impl Cliente {
         let peticion = Peticion { operacion: operacion::MIDI_ESCRIBIR, id: abierto, ..Peticion::default() };
         let largo = datos.len().min(MAX_BYTES_ESCRITURA);
         Ok(self.llamar(&peticion, &datos[..largo], None)?.respuesta.valor as usize)
+    }
+
+    /// Manda todo: el aparato toma a su paso (un puerto serie va a 31250
+    /// baudios), así que reintenta mientras acepte menos. Falla si en dos
+    /// segundos seguidos no acepta nada.
+    pub fn escribir_midi_todo(&self, abierto: u32, mut datos: &[u8]) -> Result<(), ErrorSonido> {
+        let mut limite = nv::tiempo::Instante::ahora().mas(Duracion::desde_s(2));
+        while !datos.is_empty() {
+            let n = self.escribir_midi(abierto, datos)?.min(datos.len());
+            if n > 0 {
+                datos = &datos[n..];
+                limite = nv::tiempo::Instante::ahora().mas(Duracion::desde_s(2));
+            } else if limite.vencido() {
+                return Err(ErrorSonido { error: Error::PlazoVencido, texto: String::from("el aparato MIDI no toma más bytes") });
+            } else {
+                nv::hilo::dormir(Duracion::desde_ms(1));
+            }
+        }
+        Ok(())
     }
 
     /// Lo que haya llegado hasta ahora (puede venir vacío).

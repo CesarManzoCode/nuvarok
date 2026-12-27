@@ -17,6 +17,8 @@ use controlador::{Avisos, Fallo};
 
 /// Con este número llega al controlador principal.
 pub const AVISO_RATON: u32 = 2;
+/// Con este, que ya se conocen los identificadores del puntero.
+pub const AVISO_IDENTIFICADORES: u32 = 3;
 /// Con este, la interrupción a esta parte.
 const AVISO_PROPIO: u32 = 1;
 
@@ -24,6 +26,13 @@ const AVISO_PROPIO: u32 = 1;
 pub static PRINCIPAL: Mutex<Option<Avisos>> = Mutex::new(None);
 /// Cuántos de estos hay: sin ninguno, el principal consulta el puerto auxiliar.
 pub static FUENTES: AtomicUsize = AtomicUsize::new(0);
+/// Los identificadores del puntero según el firmware: solo los ve esta parte, y
+/// algunos paneles no se reconocen de otra manera.
+pub static IDENTIFICADORES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// El fabricante y el nombre del equipo según su SMBIOS, cuando `buses` los
+/// publica.
+pub static EQUIPO: Mutex<Option<(String, String)>> = Mutex::new(None);
 
 pub struct Irq12 {
     _aparato: alloc::boxed::Box<dyn AparatoAcpi>,
@@ -38,6 +47,18 @@ impl Irq12 {
         };
         let interrupcion = aparato.interrupcion(n)?;
         avisos.vincular(AVISO_PROPIO, &interrupcion)?;
+        {
+            let mut ids = IDENTIFICADORES.tomar();
+            for id in core::iter::once(aparato.hid()).chain(aparato.cid()) {
+                if !id.is_empty() && !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+        }
+        // Si el principal ya arrancó, que vuelva a mirar el puntero con ellos.
+        if let Some(principal) = PRINCIPAL.tomar().as_ref() {
+            let _ = principal.avisar(AVISO_IDENTIFICADORES, [0; 4]);
+        }
         FUENTES.fetch_add(1, Ordering::Relaxed);
         Ok(Irq12 { _aparato: aparato, interrupcion })
     }

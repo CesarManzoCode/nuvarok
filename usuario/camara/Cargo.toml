@@ -1,0 +1,23 @@
+[package]
+name = "camara"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+path = "src/lib.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "camara"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+comun = { path = "../../comun" }
+biblioteca = { path = "../biblioteca" }
+administrador = { path = "../administrador" }
+controlador = { path = "../controlador" }
+archivos = { path = "../archivos" }

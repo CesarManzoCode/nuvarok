@@ -1,0 +1,102 @@
+---
+id: camara
+tipo: declaracion
+capa: pieza
+codigo: usuario/camara
+depende_de: [comun, biblioteca, administrador, controlador, catalogo, anfitrion, aparatos, energia]
+decisiones: [D-011, D-012, D-017, D-021, D-029, D-031, D-035, D-061]
+errores: [E-314]
+zonas_protegidas:
+  - ruta: usuario/camara/src/servicio.rs#permitir
+    huella: ""
+    motivo: "Aplica los permisos del dueño. Saltarlo en una operación que abre, fotografía, mueve controles o sintoniza deja que un programa use la cámara sin que el dueño pueda impedirlo."
+  - ruta: usuario/camara/src/camaras.rs#encender
+    huella: ""
+    motivo: "Orden de encendido de una cámara de portátil: energía, sensor, modo, receptor, transmisión, luz; `apagar` lo deshace al revés. Cambiarlo puede dejar un sensor sin reloj cuando se le habla o un receptor que se arma con datos ya en el enlace."
+---
+
+# camara
+
+Servicio de cámaras, capturadoras y sintonizadores de TV (`camara.elf`, crate `camara`).
+Carga sus módulos (familia `camara` de [controlador](controlador.md)) con el gestor común.
+Investigación: [I-107](../investigacion/externa/I-107.md).
+
+## Qué hace y qué promete
+
+### Partes
+| Archivo | Para qué |
+|---|---|
+| `servicio` | el bucle: aparatos, clientes, permisos, energía |
+| `camaras` | las cámaras de los programas, sus capturas, flujos y fotos |
+| `tv` | sintonizadores, tablas del múltiplex y reparto del transporte |
+| `imagen`, `mjpeg` | conversión de formatos y decodificador JPEG propio |
+| `crudo` | revelado de sensores Bayer y sus automáticos |
+| `ts` | paquetes de 188 bytes, PAT, PMT, SDT y VCT |
+| `permisos`, `protocolo`, `cliente` | reglas del dueño, mensajes y el lado del programa |
+
+### Cuándo corre
+Solo si la lista tiene un aparato que el catálogo da a la familia `camara`
+(`Cuando::ConAparato` en [anfitrion](anfitrion.md)).
+
+### Cámaras
+- Una es la que un controlador da entera (UVC) o la que se arma con un sensor, el receptor
+  que tiene su puerto y quien da energía a lo que el sensor nombra en `_DEP`. Su número se
+  conserva mientras exista.
+- Formatos: la cámara da los suyos y, además, YUY2, NV12, I420, BGRX, RGB24 y gris de todo
+  lo que se sabe leer (YUY2, UYVY, NV12, NV21, I420, YV12, RGB, BGR, grises, MJPEG, Bayer).
+  H.264 y H.265 se entregan como llegan. La salida se reduce, nunca se agranda.
+- Varios programas comparten una captura; cada uno recibe su conversión y su tamaño en sus
+  propios búferes, de solo lectura. El que no devuelve a tiempo pierde cuadros, no detiene a
+  los demás. La captura la fija el primero: a otro que pida lo que no sale de ella, `Ocupado`.
+- Foto: la del aparato si la cámara tiene `fotos` en ese formato; si no, un cuadro del flujo
+  tras dejar pasar unos cuantos (más en un sensor crudo, para que asienten sus automáticos).
+- Sensor crudo: nivel de negro, balance por mundo gris, gamma, exposición y ganancia
+  automáticas y enfoque por contraste si hay motor. Fijar a mano un control apaga su automático.
+
+### Televisión
+- Quien está escuchando un sintonizador lo conserva: otro que pida otro canal recibe `Ocupado`.
+- `PROGRAMAS` contesta `DebeEsperar` mientras juntan las tablas (hasta 10 s).
+- Cada programa recibe un programa del múltiplex, una lista de PID o todo; al aparato se le
+  pide filtrar la unión. Sin nadie escuchando, se deja de emitir.
+
+### Permisos
+El canal inicial es el del dueño. `CONECTAR` abre una conexión con nombre de programa;
+`FIJAR_PERMISO` da `Permitir`, `Negar` o `Preguntar` por programa y por clase (cámaras,
+televisión), o para los demás. Sin decisión: se permite. Con `Preguntar` el programa recibe
+`DebeEsperar` y el dueño un `PEDIDO_PERMISO`; si nadie está suscrito, se niega diciéndolo.
+`Negar` corta lo que ese programa tenga abierto. El dueño suscrito recibe `EN_USO`.
+
+### Energía y retiro
+Al dormir se paran capturas y emisión, y después cada controlador; al despertar al revés, con
+los mismos búferes. Lo que no vuelve se cierra con un suceso `FALLO`. Un aparato que se va
+cierra lo suyo igual y el gestor lo reintenta.
+
+## Lo que falta
+- Las reglas de permiso no se guardan: al reiniciar vuelve «se permite», salvo que quien tenga
+  la conexión del dueño las vuelva a fijar. Ningún programa del sistema lo hace todavía, ni
+  muestra la pregunta ni el aviso de cámara en uso, ni reparte conexiones por programa.
+- Ningún programa usa el servicio todavía (no hay visor ni reproductor de TV).
+- MJPEG: solo JPEG base de 8 bits; uno progresivo o aritmético cuenta como cuadro defectuoso.
+- H.264 y H.265 no se decodifican.
+- Revelado sin reducción de ruido, sin corrección de lente ni matriz de color por sensor.
+  Va en el procesador; a resoluciones grandes puede no alcanzar los cuadros del modo.
+- Televisión: se leen programas y nombres; no la guía (EIT), ni teletexto, subtítulos o
+  descifrado. Quien quiera esos datos pide sus PID.
+- La cámara de los portátiles AMD con ISP4 no tiene módulo: ese procesador de imagen no es
+  un aparato PCI aparte sino parte de la gráfica, que le da la memoria, le carga el firmware
+  por el procesador de seguridad y lo enciende. Hace falta que el controlador de video de AMD
+  lo ofrezca como aparato.
+- Nombres DVB en otras tablas de caracteres que Latin-1 y UTF-8 salen aproximados.
+
+## Se toca libremente
+La conversión, el revelado, los automáticos y el protocolo (cambiando a la vez `cliente`).
+
+## No tocar sin revisar
+`servicio.rs#permitir` y `camaras.rs#encender` (arriba).
+
+## Dónde tener más cuidado
+Todo lo que llega de un aparato o de la antena es dato no confiable: largos, desplazamientos
+e índices se comprueban (`mjpeg`, `ts`, `imagen`, `crudo`).
+
+## Pruebas
+Ninguna: sin compilar ni probar en hardware.

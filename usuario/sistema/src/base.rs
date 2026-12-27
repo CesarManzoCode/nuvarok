@@ -14,6 +14,9 @@ use nv::interfaz::{TipoRecurso, papel};
 use nv::lanzar::{Archivo, Entrega, Lanzado, Opciones};
 use nv::{Canal, Grupo, Inicio, Manija, Recurso};
 
+/// Los programas que leen `teclado.dat`.
+const CON_TECLADO: [&str; 5] = ["configuracion.elf", "instalador.elf", "interprete.elf", "escritorio.elf", "linux.elf"];
+
 pub struct Base {
     pub grupo: Option<Grupo>,
     pub raiz: Option<Recurso>,
@@ -25,9 +28,15 @@ pub struct Base {
     pub video: Option<video::cliente::Cliente>,
     pub red: Option<red::Cliente>,
     pub wifi: Option<wifi::Cliente>,
+    /// La primera conexión con `buses`; de ella salen las de los módems y la de `plataforma`.
+    pub buses: Option<Canal>,
+    /// La primera conexión con `camara`, que arranca cuando se le habla.
+    pub camara: Option<Canal>,
     pub hora: Option<hora::Cliente>,
     pub sonido: Option<sonido::Cliente>,
     pub bluetooth: Option<bluetooth::Cliente>,
+    /// La primera conexión con `impresion`, de la que salen las de los programas.
+    pub impresion: Option<Canal>,
     pub energia: Option<politica_energia::Cliente>,
     pub disco: Option<disco::Cliente>,
     /// El disco desde el que arrancó Nuvarok.
@@ -53,9 +62,12 @@ impl Base {
             video: tomar_canal(inicio, recibe::VIDEO).map(video::cliente::Cliente::nuevo),
             red: tomar_canal(inicio, recibe::RED).map(red::Cliente::nuevo),
             wifi: tomar_canal(inicio, recibe::WIFI).map(wifi::Cliente::nuevo),
+            buses: tomar_canal(inicio, recibe::BUSES),
+            camara: tomar_canal(inicio, recibe::CAMARA),
             hora: tomar_canal(inicio, recibe::HORA).map(hora::Cliente::nuevo),
             sonido: tomar_canal(inicio, recibe::SONIDO).map(sonido::Cliente::nuevo),
             bluetooth: tomar_canal(inicio, recibe::BLUETOOTH).map(bluetooth::Cliente::nuevo),
+            impresion: tomar_canal(inicio, recibe::IMPRESION),
             energia: tomar_canal(inicio, recibe::ENERGIA).map(politica_energia::Cliente::nuevo),
             disco: tomar_canal(inicio, recibe::DISCO).map(disco::Cliente::nuevo),
             prueba: tomar_canal(inicio, recibe::PRUEBA),
@@ -81,6 +93,14 @@ impl Base {
     }
 
     pub fn lanzar_con(&self, grupo: &Grupo, archivo: &str, entregas: Vec<Entrega>, opciones: &Opciones) -> Result<Lanzado, String> {
+        let mut entregas = entregas;
+        // Los datos del teclado: la misma memoria de solo lectura para todos.
+        if CON_TECLADO.iter().any(|n| archivo.eq_ignore_ascii_case(n))
+            && let Some(d) = self.programa(teclado::datos::ARCHIVO)
+        {
+            let manija = d.memoria.duplicar_igual().map_err(|e| format!("duplicar «{}»: {} ({:?})", d.nombre, e.nombre(), e))?;
+            entregas.push(Entrega { manija, papel: papel::PROGRAMA, indice: d.indice, nombre: d.nombre.clone() });
+        }
         let p = self.programa(archivo).ok_or_else(|| format!("el paquete de arranque no trae «{}»", archivo))?;
         let a = Archivo::entero(&p.nombre, &p.memoria).map_err(|e| format!("medir «{}»: {} ({:?})", archivo, e.nombre(), e))?;
         let nombre = archivo.strip_suffix(".elf").unwrap_or(archivo);
@@ -128,6 +148,20 @@ pub fn conectar_sin_esperar(primera: &Canal) -> Result<Canal, String> {
     let (nuestro, suyo) = par()?;
     let mut pedido = [0u8; 8];
     pedido[4..].copy_from_slice(&entorno::llamar::CONECTAR.to_le_bytes());
+    primera
+        .escribir_moviendo(&pedido, alloc::vec![suyo.en_manija()])
+        .map_err(|e| format!("CanalEscribir: {} ({:?})", e.error.nombre(), e.error))?;
+    Ok(nuestro)
+}
+
+/// La conexión con `plataforma` que puede manejar las huellas, para
+/// `usuarios`. `buses` solo la da por la primera conexión, la de `sistema`, y
+/// como `conectar_sin_esperar` no espera a que la atienda.
+pub fn conectar_huellas(primera: &Canal) -> Result<Canal, String> {
+    while primera.leer().is_ok() {}
+    let (nuestro, suyo) = par()?;
+    let mut pedido = [0u8; 8];
+    pedido[4..].copy_from_slice(&buses::protocolo::operacion::CONECTAR_HUELLA.to_le_bytes());
     primera
         .escribir_moviendo(&pedido, alloc::vec![suyo.en_manija()])
         .map_err(|e| format!("CanalEscribir: {} ({:?})", e.error.nombre(), e.error))?;

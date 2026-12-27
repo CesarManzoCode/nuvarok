@@ -7,6 +7,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use biblioteca::interfaz::Paquete;
+use controlador::buses::acpi::AparatoAcpi;
 use controlador::espera;
 use controlador::familias::Comun;
 use controlador::familias::almacenamiento::{
@@ -169,15 +170,34 @@ pub struct Ufs {
     descripcion: String,
     firmware_ahit: u32,
     ida: bool,
+    /// Si vino del ACPI: se devuelve después de soltar el anfitrión.
+    _acpi: Option<Box<dyn AparatoAcpi>>,
+}
+
+impl Drop for Ufs {
+    /// A un aparato ACPI nadie le corta el bus al soltarlo, como a los de PCI:
+    /// se detiene aquí, antes de que su memoria sea de otro.
+    fn drop(&mut self) {
+        if self._acpi.is_some() {
+            self.motor.anf.detener();
+        }
+    }
 }
 
 impl Ufs {
-    pub fn nuevo(r: Registros, dma: Dma, intel: bool, sin_ahit: bool, diario: Diario) -> Result<Ufs, Fallo> {
+    pub fn nuevo(
+        r: Registros,
+        dma: Dma,
+        intel: bool,
+        sin_ahit: bool,
+        diario: Diario,
+        acpi: Option<Box<dyn AparatoAcpi>>,
+    ) -> Result<Ufs, Fallo> {
         let firmware_ahit = r.leer32(reg::AHIT);
         let anf = Anfitrion::nuevo(r, sin_ahit, intel);
         let cola = Cola::nueva(&dma)?;
         let motor = Motor { anf, cola, dma, intel, modo: Modo::default(), recuperaciones: 0, hibernado: false };
-        let mut u = Ufs { motor, unidades: Vec::new(), novedades: Novedades::default(), diario, descripcion: String::new(), firmware_ahit, ida: false };
+        let mut u = Ufs { motor, unidades: Vec::new(), novedades: Novedades::default(), diario, descripcion: String::new(), firmware_ahit, ida: false, _acpi: acpi };
         u.motor.iniciar(&mut u.diario)?;
         u.reconocer()?;
         Ok(u)

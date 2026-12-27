@@ -3,7 +3,7 @@ id: anfitrion
 tipo: declaracion
 capa: pieza
 codigo: usuario/anfitrion
-depende_de: [comun, biblioteca, administrador, controlador, catalogo, disco, usb, red, sonido, video, buses, entrada, aparatos, programas, llamadas, wifi]
+depende_de: [comun, biblioteca, administrador, controlador, catalogo, disco, usb, red, sonido, video, buses, camara, entrada, aparatos, programas, llamadas, wifi, impresion]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045, D-059, D-061]
 errores: [E-045, E-046, E-047, E-048]
 zonas_protegidas:
@@ -43,19 +43,19 @@ controlador y los otros recibían `Ocupado` ([E-045](../errores/E-045.md)).
 ### Biblioteca (`lib.rs`)
 - `MANEJADORES`: la tabla de manejadores que el anfitrión sabe correr. Cada
   entrada trae el nombre de su canal de servicio (`disco`, `usb`, `red`,
-  `sonido`, `video`, `buses`, `wifi`, `entrada`), su archivo propio en el paquete de arranque, cómo llama su
+  `sonido`, `video`, `buses`, `camara`, `wifi`, `entrada`, `impresion`), su archivo propio en el paquete de arranque, cómo llama su
   programa propio a la conexión con el administrador, `usa` (qué aparatos de
   la lista del administrador maneja; cada manejador la define junto a sus
   constantes: `usb::usa`, `sonido::usa`, `video::usa`), `familias` (de qué familias de
-  módulos es: maneja además los aparatos que el catálogo les asigna; `red`, `disco`, `usb`, `sonido`, `video`, `wifi`
-  y `buses`, `usbc` y `thunderbolt` del servicio [buses](buses.md)), `cuando` (si se lanza siempre
-  o solo con un aparato suyo; `buses`, solo con uno),
-  los `recursos` de más que pide (el video: `pantalla` y `memoria-fisica`; `buses`: `puertos` y
+  módulos es: maneja además los aparatos que el catálogo les asigna; `red`, `disco`, `usb`, `sonido`, `video`, `wifi`, `camara`
+  y `buses`, `usbc` y `thunderbolt` del servicio [buses](buses.md), `impresion` la suya), `cuando` (si se lanza siempre,
+  solo con un aparato suyo, como `buses` y [camara](camara.md), o además cuando un cliente le habla, como `impresion`),
+  los `recursos` de más que pide (el video: `pantalla`, `memoria-fisica` y `puertos-video`; `disco`: `puertos-disco`; `buses`: `puertos` y
   `memoria-chipset`; en un mismo proceso se reparten por su nombre, que no se repite), qué
   `archivos` usa (el video: su microcódigo `gpu-*.bin`), `cliente_de` (el
   nombre del canal de servicio de otro manejador del que este es cliente:
   `usb` lo es de `red`, para registrar las interfaces RNDIS, y `wifi` también, para ofrecer
-  las suyas; `entrada` lo es de `usb`, para sus teclas y ratones) y `servir`, que
+  las suyas, e `impresion`, para sus equipos de red; `entrada` lo es de `usb`, para sus teclas y ratones) y `servir`, que
   además de su canal, su conexión con el administrador y los aparatos del
   proceso recibe sus `Enlaces`.
   Un manejador nuevo se agrega aquí y queda cubierto por el reparto.
@@ -135,6 +135,8 @@ escribe cuál terminó y con qué código.
   almacenamiento, pantalla o USB siguen impidiéndole tomar la Ethernet.
 - `wifi`: el mismo `servir` ([wifi](wifi.md)), con su conexión con `red` por el mismo
   camino que `usb`.
+- `impresion`: el mismo `servir` ([impresion](impresion.md)). No toma aparatos PCI, así que no
+  comparte grupo y en la práctica corre siempre como programa propio.
 - Las secciones de prueba de cada manejador en `inicio` siguen hablándole por
   su canal de servicio.
 

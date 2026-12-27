@@ -26,9 +26,14 @@ el servicio y quien lo usa los toman de este crate.
 - `servidor`: el servicio general, de un solo hilo, con `CONECTAR`. Las claves desde
   `BASE_APARTE` (2^40) van enteras a `paquete`: son de quien tenga un gestor de aparatos en
   el mismo puerto.
-- `sesion`: lo que recibe todo programa de una sesión.
+- `sesion`: lo que recibe todo programa de una sesión. `sesion::IMPRESION` no llega de
+  entrada: se pide con `sistema.canal`.
 - `ancla`, `configuracion`, `sistema`, `ventanas`, `linux`, `distribuciones`:
   contrato y cliente de cada uno.
+- `pantallas`: las preferencias de cada monitor (`pantalla.monitores`) y lo que `sistema` cuenta
+  de los que hay (`orden::PANTALLAS`); 2026-12-26, escrito, sin compilar ni probar.
+- `bloqueo`: lo que `sistema` dice al escritorio (sesión bloqueada o abierta, y
+  las acciones de las teclas que él no ve).
 - `terminal`: el canal entre una terminal y su programa (texto con secuencias de
   xterm hacia la terminal; teclas, tamaño, ratón, foco, pegado y respuestas
   hacia el programa, los últimos solo si los pidió).

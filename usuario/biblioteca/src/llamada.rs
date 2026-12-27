@@ -574,6 +574,21 @@ pub fn azar_obtener(destino: &mut [u8]) -> Result<(), Error> {
     .nada()
 }
 
+/// `Anfitrion`: ver `interfaz::operacion_anfitrion`.
+///
+/// # Seguridad
+/// En las operaciones que toman un puntero, `a` o `b` apuntan a memoria viva del
+/// tamaño que esa operación usa, y escribible si la escribe.
+pub unsafe fn anfitrion(recurso: Bruta, operacion: u64, a: u64, b: u64, c: u64) -> Result<u64, Error> {
+    sys!(Llamada::Anfitrion, recurso as u64, operacion, a, b, c).valor()
+}
+
+/// `AnfitrionObjetos`: ver `interfaz::objetos_anfitrion`. Las manijas que da
+/// quedan en `manijas`.
+pub fn anfitrion_objetos(recurso: Bruta, operacion: u64, a: u64, manijas: &mut [u32; 4]) -> Result<u64, Error> {
+    sys!(Llamada::AnfitrionObjetos, recurso as u64, operacion, a, dir_mut(manijas)).valor()
+}
+
 /// Agrega entropía al generador del núcleo.
 pub fn azar_agregar(datos: &[u8]) -> Result<(), Error> {
     sys!(Llamada::AzarAgregar, dir_s(datos), datos.len() as u64).nada()
@@ -1668,6 +1683,12 @@ pub fn aparato_dominio_dma(aparato: Bruta) -> Result<Bruta, Error> {
     sys!(Llamada::AparatoDominioDma, aparato as u64).manija()
 }
 
+/// Dirección física de una memoria contigua, para lo que el aparato lee por
+/// fuera de la IOMMU.
+pub fn aparato_direccion_fisica(aparato: Bruta, memoria: Bruta, desplazamiento: u64, largo: u64) -> Result<u64, Error> {
+    sys!(Llamada::AparatoDireccionFisica, aparato as u64, memoria as u64, desplazamiento, largo).valor()
+}
+
 /// Habilita o quita el acceso del aparato al bus (bus master).
 pub fn aparato_bus_maestro(aparato: Bruta, habilitar: bool) -> Result<(), Error> {
     sys!(Llamada::AparatoBusMaestro, aparato as u64, habilitar as u64).nada()
@@ -1848,6 +1869,38 @@ pub fn acpi_evaluar(
         dir_s_mut(resultado),
         resultado.len() as u64
     );
+    match r.tamano() {
+        Ok(n) => Ok(n),
+        Err(e) => Err(ErrorBufer::desde(e, r.rdx)),
+    }
+}
+
+/// Una operación (`operacion_ec`) sobre un byte del controlador embebido.
+/// Devuelve el que había. El recurso es `Acpi`.
+pub fn acpi_ec(recurso: Bruta, operacion: u32, direccion: u8, valor: u8, mascara: u8) -> Result<u8, Error> {
+    sys!(Llamada::AcpiEc, recurso as u64, u64::from(operacion), u64::from(direccion), u64::from(valor), u64::from(mascara))
+        .tamano()
+        .map(|v| v as u8)
+}
+
+/// Puertos seguidos sin que el AML entre en medio (`operacion_puerto`).
+pub fn acpi_puertos_con_ec(recurso: Bruta, puertos: Bruta, mutex: &str, operaciones: &mut [u8]) -> Result<(), Error> {
+    let cantidad = operaciones.len() / comun::aparatos_acpi::operacion_puerto::BYTES;
+    sys!(
+        Llamada::AcpiPuertosConEc,
+        recurso as u64,
+        puertos as u64,
+        dir_s(mutex.as_bytes()),
+        mutex.len() as u64,
+        dir_s_mut(operaciones),
+        cantidad as u64
+    )
+    .nada()
+}
+
+/// Las estructuras SMBIOS 3. Si no caben, el error trae en `extra` el tamaño.
+pub fn equipo_smbios(recurso: Bruta, destino: &mut [u8]) -> Result<usize, ErrorBufer> {
+    let r = sys!(Llamada::EquipoSmbios, recurso as u64, dir_s_mut(destino), destino.len() as u64);
     match r.tamano() {
         Ok(n) => Ok(n),
         Err(e) => Err(ErrorBufer::desde(e, r.rdx)),

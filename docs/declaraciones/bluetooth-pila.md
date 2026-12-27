@@ -40,7 +40,8 @@ espera nunca y no guarda nada por sí sola: los vínculos salen con
 - **Seguridad**: SMP heredado y Secure Connections, todos los métodos menos
   fuera de banda, claves cruzadas entre transportes; SSP y PIN en BR/EDR.
   Se exige una clave de 7 bytes o más. Las claves de depuración se rechazan.
-- **GAP**: visibilidad, búsqueda, conexión, reconexión a los de confianza.
+- **GAP**: visibilidad, búsqueda, conexión, reconexión a los de confianza; los
+  anuncios de difusiones de audio llegan aparte (`Suceso::Difusion`).
 - **Voz**: abre y acepta enlaces síncronos CVSD o transparentes (mSBC); no
   codifica audio.
 
@@ -62,9 +63,8 @@ espera nunca y no guarda nada por sí sola: los vínculos salen con
 |---|---|
 | EATT | no se ofrece; ATT por el canal fijo |
 | Emparejamiento fuera de banda | se contesta que no hay datos |
-| Caché de GATT y huella de la base | se descubre en cada conexión |
-| Registro SDP de identificación del aparato | no se publica |
-| Anuncios periódicos para BIG (emitir o sincronizar) | lo arma el perfil con `Pila::orden` |
+| Huella de la base en el servidor GATT | no se ofrece (la caché del cliente la lleva el servicio) |
+| Órdenes de anuncios periódicos (emitir o sincronizar) | las arma el perfil con `Pila::orden` |
 | Fin y pérdida de un BIG | llegan como `Suceso::EventoLe` |
 | Abrir L2CAP en modo mejorado con créditos | se abre con créditos LE |
 | Códecs de voz | el perfil entrega y recibe las muestras o tramas |

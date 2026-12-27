@@ -1,7 +1,7 @@
 //! Anfitrión de manejadores de aparatos (modo usuario).
 //!
 //! Lo arranca `inicio` con `biblioteca::lanzar` cuando dos o más manejadores
-//! (`disco`, `usb`, `red`, `sonido`, `video`, `wifi`) manejan aparatos de un mismo grupo de
+//! (`disco`, `usb`, `red`, `sonido`, `video`, `buses`, `camara`, `wifi`) manejan aparatos de un mismo grupo de
 //! aislamiento de la IOMMU: el grupo tiene un solo dueño, así que todos corren
 //! en este proceso, cada uno en su hilo, sobre el mismo código que corre cada
 //! uno como programa propio. Qué recibe en su mensaje inicial y qué promete,
