@@ -260,7 +260,7 @@ const Z185: &[(&str, usize)] = &[("JRGB 1", 1), ("JRAINBOW 1", 31), ("JRAINBOW 2
 const Z162: &[(&str, usize)] = &[("JRGB 1", 1), ("JRAINBOW 1", 11), ("JCORSAIR", 21), ("placa", 41), ("JRGB 2", 151)];
 const Z112: &[(&str, usize)] = &[("JRGB 1", 1), ("JRAINBOW 1", 11), ("JCORSAIR", 21), ("placa", 41)];
 
-pub fn mystic(usb: Box<dyn AparatoUsb>, interfaz: u8) -> Result<Box<dyn Luz>, Fallo> {
+pub fn mystic(usb: Box<dyn AparatoUsb>, interfaz: u8, placa: &str) -> Result<Box<dyn Luz>, Fallo> {
     let hid = Hid::nuevo(usb, interfaz)?;
     let mut informe = [0u8; 185];
     let respuesta = hid.pedir(0x52, &mut informe);
@@ -272,7 +272,7 @@ pub fn mystic(usb: Box<dyn AparatoUsb>, interfaz: u8) -> Result<Box<dyn Luz>, Fa
         otra => {
             let mut c = [0u8; MSI_CONFIGURACION];
             return match hid.pedir(0x50, &mut c) {
-                Ok(MSI_CONFIGURACION) => msi761(hid),
+                Ok(MSI_CONFIGURACION) => msi761(hid, placa),
                 _ => Err(match otra {
                     Ok(n) => Fallo::no_soportado(&format!("un MSI cuyo informe de luces mide {} bytes", n)),
                     Err(f) => f,
@@ -319,29 +319,39 @@ impl Luz for Mystic {
 
 const MSI_CONFIGURACION: usize = 290;
 const MSI_COLORES: usize = 727;
-/// Cada conector: nombre, clase y número en el informe de colores, cuántos LED
-/// se mandan, su fila en la configuración y su byte de opciones. Las cuatro
-/// primeras las tienen todas las placas; las otras, solo algunas.
-const Z761: [(&str, u8, u8, u8, usize, u8); 7] = [
+/// Un conector: nombre, clase y número en el informe de colores, cuántos LED se
+/// mandan, su fila en la configuración y su byte de opciones.
+type Conector = (&'static str, u8, u8, u8, usize, u8);
+
+/// Los que tienen todas las placas.
+const Z761: [Conector; 4] = [
     ("JARGB 1", 0x04, 0, 240, 0, 0x15),
     ("JARGB 2", 0x04, 1, 240, 1, 0x15),
     ("JARGB 3", 0x04, 2, 240, 2, 0x15),
     ("JAF", 0x08, 0, 240, 3, 0x15),
-    ("J_PIPE 1", 0x06, 0, 10, 4, 0x95),
-    ("J_PIPE 3", 0x03, 2, 2, 6, 0x15),
-    ("JRGB 1", 0x02, 0, 1, 9, 0x95),
 ];
+
+/// Los demás, según la placa que diga SMBIOS.
+fn propios(placa: &str) -> &'static [Conector] {
+    match placa {
+        "MPG X870E EDGE TI WIFI (MS-7E59)" | "MPG B850 EDGE TI WIFI (MS-7E62)" => &[("J_PIPE 1", 0x06, 0, 10, 4, 0x95)],
+        "MEG X870E ACE MAX (MS-7E85)" => &[("J_PIPE 1", 0x06, 0, 6, 4, 0x95), ("J_PIPE 3", 0x03, 2, 2, 6, 0x15)],
+        "B850MPOWER (MS-7E83)" => &[("JRGB 1", 0x02, 0, 1, 9, 0x95)],
+        _ => &[],
+    }
+}
 
 struct Msi761 {
     hid: Hid,
     configuracion: [u8; MSI_CONFIGURACION],
-    /// Las zonas cuya fila ya está puesta en modo directo.
-    activas: [bool; 7],
+    conectores: Vec<Conector>,
+    /// Los que ya tienen su fila puesta en modo directo.
+    activas: Vec<bool>,
 }
 
 /// Fija la configuración de los conectores comunes, sin guardarla en la placa.
 /// Lo demás se deja como la placa lo tenga.
-fn msi761(hid: Hid) -> Result<Box<dyn Luz>, Fallo> {
+fn msi761(hid: Hid, placa: &str) -> Result<Box<dyn Luz>, Fallo> {
     let mut c = [0u8; MSI_CONFIGURACION];
     let leida = hid.pedir(0x50, &mut c);
     if !leida.is_ok_and(|n| n == MSI_CONFIGURACION && c[0] == 0x50) {
@@ -354,7 +364,9 @@ fn msi761(hid: Hid) -> Result<Box<dyn Luz>, Fallo> {
     c[0] = 0x50;
     // El último byte pide guardarla.
     c[MSI_CONFIGURACION - 1] = 0;
-    let mut m = Msi761 { hid, configuracion: c, activas: [false; 7] };
+    let conectores: Vec<Conector> = Z761.iter().chain(propios(placa)).copied().collect();
+    let activas = alloc::vec![false; conectores.len()];
+    let mut m = Msi761 { hid, configuracion: c, conectores, activas };
     for zona in 0..4 {
         m.activar(zona);
     }
@@ -364,7 +376,7 @@ fn msi761(hid: Hid) -> Result<Box<dyn Luz>, Fallo> {
 
 impl Msi761 {
     fn activar(&mut self, zona: usize) {
-        let Some(&(_, _, _, _, fila, modo)) = Z761.get(zona) else { return };
+        let Some(&(_, _, _, _, fila, modo)) = self.conectores.get(zona) else { return };
         let leds = if fila < 4 { 0x78 } else { 0x1e };
         let desde = fila * 16 + 1;
         if let Some(f) = self.configuracion.get_mut(desde..desde + 16) {
@@ -380,7 +392,7 @@ impl Luz for Msi761 {
     }
 
     fn zonas(&self) -> Vec<String> {
-        Z761.iter().map(|z| String::from(z.0)).collect()
+        self.conectores.iter().map(|z| String::from(z.0)).collect()
     }
 
     fn efectos(&self) -> usize {
@@ -388,7 +400,7 @@ impl Luz for Msi761 {
     }
 
     fn poner(&mut self, zona: usize, efecto: u8, color: [u8; 3]) -> Result<(), Fallo> {
-        let &(_, clase, numero, cuantos, _, _) = Z761.get(zona).ok_or_else(|| Fallo::nuevo(controlador::Causa::Argumento, "esa zona de luces no existe"))?;
+        let &(_, clase, numero, cuantos, _, _) = self.conectores.get(zona).ok_or_else(|| Fallo::nuevo(controlador::Causa::Argumento, "esa zona de luces no existe"))?;
         if !self.activas[zona] {
             self.activar(zona);
             self.hid.mandar(CARACTERISTICA, 0x50, &self.configuracion)?;

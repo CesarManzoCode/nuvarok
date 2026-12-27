@@ -29,11 +29,13 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
+use administrador::publicado::codigo_bus;
 use administrador::{Cliente as Administrador, EntradaAparato, Obtenido};
 use biblioteca as nv;
 use controlador::avisos::{Avisos, POR_APARATO};
 use controlador::buses::acpi::AparatoAcpi;
-use controlador::buses::concesion::{AcpiConcedido, EquipoConcedido};
+use controlador::buses::concesion::{AcpiConcedido, EquipoConcedido, UsbConEquipo};
+use controlador::buses::usb::AparatoUsb;
 use controlador::cargador::{Cargado, Modulos, Pedido, arrancar_aparte_con};
 use controlador::catalogo::Cliente as Catalogo;
 use controlador::familias::Comun;
@@ -41,7 +43,7 @@ use controlador::familias::plataforma::*;
 use controlador::gestor::{ANCHO, Ajustes, Cambio, Clave, Entrega, Entregar, Gestor, Politica, VecinoPropio};
 use controlador::modulo::{AparatoModulo, Familia};
 use controlador::remoto::acpi::{FuenteGpio, Local, normal};
-use controlador::remoto::{Escritor, Lector};
+use controlador::remoto::{self, Escritor, Lector};
 use controlador::{Causa, Con, Fallo, Identidad};
 use nv::acpi::AparatoAcpi as AparatoNucleo;
 use nv::canal::Buzon;
@@ -370,6 +372,17 @@ impl Concedente {
         })
     }
 
+    /// Los USB de MSI van con el modelo del equipo: sus luces cambian según la
+    /// placa.
+    fn usb(&self, usb: Box<remoto::usb::Cliente>) -> AparatoModulo {
+        if !matches!(usb.fabricante(), 0x1462 | 0x0db0) {
+            return AparatoModulo::Usb(usb);
+        }
+        let equipo = self.acpi.as_ref().and_then(|a| a.smbios().ok()).map(|t| controlador::smbios::leer(&t)).unwrap_or_default();
+        let conexion = UsbConEquipo { usb, equipo };
+        AparatoModulo::Otro { bus: String::from("usb-con-equipo"), conexion: Box::new(conexion) }
+    }
+
     /// Un aparato WMI cuyo módulo pide la concesión, envuelto con ella.
     fn wmi(&self, mut h: hallazgo::Hallado) -> hallazgo::Hallado {
         let guias: Vec<String> =
@@ -413,8 +426,15 @@ impl Concedente {
 
 /// Envuelve el aparato del ACPI con lo que su módulo pide, si lo pide así.
 fn entregar(concedente: Arc<Concedente>, manijas: Manijas) -> Entregar {
-    Arc::new(move |id: u32, _: &EntradaAparato, obtenido: Obtenido| -> Result<Entrega, Fallo> {
-        let Obtenido::Acpi(aparato, testigo) = obtenido else { return Ok(Entrega::Igual(obtenido)) };
+    Arc::new(move |id: u32, entrada: &EntradaAparato, obtenido: Obtenido| -> Result<Entrega, Fallo> {
+        let (aparato, testigo) = match obtenido {
+            Obtenido::Acpi(a, t) => (a, t),
+            Obtenido::Remoto(canal) if entrada.bus == codigo_bus::USB => {
+                let usb = Box::new(remoto::usb::Cliente::nuevo(canal)?);
+                return Ok(Entrega::Modulo(concedente.usb(usb)));
+            }
+            otro => return Ok(Entrega::Igual(otro)),
+        };
         if let Ok(copia) = aparato.duplicar() {
             let mut m = manijas.tomar();
             m.retain(|(n, _)| *n != id);

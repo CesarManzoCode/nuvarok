@@ -115,7 +115,9 @@ fn conceder(catalogo: &Catalogo, concesionario: &Arc<Concesionario>, e: &Entrada
 pub(crate) fn crear(e: &mut Entorno<'_>) -> Result<Box<dyn Hospedada>, Fallo> {
     let manijas: Manijas = Arc::new(Mutex::new(Vec::new()));
     let concesionario = Concesionario::nuevo(e.recursos, e.conectar()?);
-    let ssif = concesionario.bmc_ssif();
+    // El del ACPI sigue aquí: `buses` es la primera familia y solo lo mira.
+    let acpi = e.recursos.iter().find(|(n, _)| n == crate::thunderbolt::RECURSO_ACPI);
+    let ssif = concesionario.bmc_ssif(acpi.map(|(_, r)| r));
     let entregar = al_entregar(e.conectar()?, Arc::clone(&e.catalogo), concesionario, Arc::clone(&manijas));
     let gpio: Arc<dyn FuenteGpio> = Arc::clone(&e.lineas) as Arc<dyn FuenteGpio>;
     let ajustes = Ajustes {

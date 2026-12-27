@@ -489,28 +489,37 @@ fn tipo38(tabla: &[u8]) -> Option<&[u8]> {
     None
 }
 
-/// La tabla del tipo 38, si el equipo la tiene.
-fn interfaz_ipmi(memoria: &Recurso) -> Option<Vec<u8>> {
+/// Las estructuras SMBIOS: las que guardó el núcleo (`EquipoSmbios`), que es lo
+/// único que hay en un equipo solo UEFI; si no las da, las de la zona de la BIOS.
+fn estructuras(acpi: Option<&Recurso>, memoria: Option<&Recurso>) -> Option<Vec<u8>> {
+    if let Some(Ok(t)) = acpi.map(Recurso::smbios) {
+        return Some(t);
+    }
+    let memoria = memoria?;
     let (donde, largo) = entrada_smbios(memoria)?;
     let largo = largo.min(0x1_0000);
     let desde = donde & !(PAGINA - 1);
     let cuanto = (donde - desde).checked_add(largo)?.checked_next_multiple_of(PAGINA)?;
     let r = Memoria::fisica(memoria, desde, cuanto).ok().and_then(|m| Registros::desde(m, (donde - desde) as usize, largo as usize).ok())?;
-    let tabla: Vec<u8> = (0..largo as usize).map(|i| r.leer8(i)).collect();
+    Some((0..largo as usize).map(|i| r.leer8(i)).collect())
+}
+
+/// La tabla del tipo 38, si el equipo la tiene.
+fn interfaz_ipmi(acpi: Option<&Recurso>, memoria: Option<&Recurso>) -> Option<Vec<u8>> {
+    let tabla = estructuras(acpi, memoria)?;
     tipo38(&tabla).filter(|e| e.len() >= 0x10).map(Vec::from)
 }
 
 /// La dirección en el SMBus de un BMC por SSIF que SMBIOS declare.
-pub(crate) fn bmc_ssif(memoria: &Recurso) -> Option<u16> {
-    let e = interfaz_ipmi(memoria).filter(|e| e[4] == 4)?;
+pub(crate) fn bmc_ssif(acpi: Option<&Recurso>, memoria: Option<&Recurso>) -> Option<u16> {
+    let e = interfaz_ipmi(acpi, memoria).filter(|e| e[4] == 4)?;
     // En el byte de la base; hay equipos que la ponen en el de la dirección esclava.
     let direccion = if e[8] >> 1 != 0 { e[8] >> 1 } else { e[6] >> 1 };
     (direccion != 0).then_some(u16::from(direccion))
 }
 
 fn bmc(placa: &Placa<'_>, hallados: &mut Vec<Hallado>, notas: &mut Vec<String>) {
-    let Some(memoria) = placa.memoria else { return };
-    let Some(e) = interfaz_ipmi(memoria) else { return };
+    let Some(e) = interfaz_ipmi(Some(placa.acpi), placa.memoria) else { return };
     let interfaz = e[4];
     let Some(mut base) = campo(&e, 8, 8).filter(|b| *b != 0) else { return };
     // La 4 (SSIF) la publica el servicio en el SMBus (`hijos`).

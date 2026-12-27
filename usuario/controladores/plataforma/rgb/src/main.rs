@@ -22,6 +22,7 @@ use controlador::familias::plataforma::{
     Clase, ControladorPlataforma, EstadoZona, IdParte, Lectura, Luces, Orden, OrdenLuces, Parte, Plataforma, Respuesta,
 };
 use controlador::familias::{Comun, Reanudacion};
+use controlador::buses::concesion::UsbConEquipo;
 use controlador::modulo::{AparatoModulo, Diario};
 use controlador::{Causa, Contexto, Fallo, Regla};
 
@@ -162,13 +163,21 @@ impl ControladorPlataforma for Rgb {
 
 fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPlataforma>, Fallo> {
     let Contexto { aparato, dato, identidad, diario, .. } = contexto;
+    // A los de MSI el servicio les agrega el modelo de la placa.
+    let (aparato, placa) = match aparato {
+        AparatoModulo::Otro { bus, conexion } if dato == MYSTIC => {
+            let c = conexion.downcast::<UsbConEquipo>().map_err(|_| Fallo::nuevo(Causa::Argumento, format!("unas luces no llegan por {}", bus)))?;
+            (AparatoModulo::Usb(c.usb), c.equipo.placa)
+        }
+        a => (a, String::new()),
+    };
     let luz = match aparato {
         AparatoModulo::I2c(bus) if dato == ENE => aparatos::ene(bus)?,
         AparatoModulo::Usb(usb) => match dato {
             AURA => aparatos::aura(usb)?,
             FUSION => aparatos::fusion(usb)?,
             // El número de interfaz va en el quinto campo de la identidad.
-            MYSTIC => aparatos::mystic(usb, identidad.valores.get(4).map_or(0, |&n| n as u8))?,
+            MYSTIC => aparatos::mystic(usb, identidad.valores.get(4).map_or(0, |&n| n as u8), &placa)?,
             RAZER => aparatos::razer(usb)?,
             CORSAIR => aparatos::corsair(usb)?,
             CORSAIR_TECLADO => aparatos::corsair_teclado(usb)?,

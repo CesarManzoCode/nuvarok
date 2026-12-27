@@ -17,7 +17,9 @@ use alloc::vec::Vec;
 use biblioteca::{Aparato, Memoria};
 
 use crate::buses::acpi::{AparatoAcpi, PuertosEs};
+use crate::buses::usb::AparatoUsb;
 use crate::fallo::Fallo;
+use crate::smbios::Equipo;
 
 /// Quien puede conceder puertos y memoria fija a un controlador.
 pub trait Concesion: Send {
@@ -91,6 +93,13 @@ pub trait Termometro: Send {
     fn energia_uj(&self) -> Result<[Option<u64>; 5], Fallo> {
         Ok([None; 5])
     }
+}
+
+/// Un aparato USB con lo que SMBIOS dice del equipo, para el módulo que cambia
+/// según la placa (las luces de MSI). `bus: "usb-con-equipo"`.
+pub struct UsbConEquipo {
+    pub usb: Box<dyn AparatoUsb>,
+    pub equipo: Equipo,
 }
 
 pub struct TemperaturaNucleo(pub Box<dyn Termometro>);
