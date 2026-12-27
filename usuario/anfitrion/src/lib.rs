@@ -244,7 +244,7 @@ pub static MANEJADORES: [Manejador; 9] = [
         familias: &[Almacenamiento::NOMBRE],
         cuando: Cuando::Siempre,
         cliente_de: None,
-        recursos: &[],
+        recursos: &disco::RECURSOS,
         archivos: ningun_archivo,
         servir: servir_disco,
     },
@@ -378,7 +378,10 @@ fn sin_administrador(nombre: &str) -> i64 {
 
 fn servir_disco(canal: Canal, administrador: Option<Canal>, _propios: Propios, enlaces: Enlaces) -> i64 {
     match administrador {
-        Some(a) => disco::servir(canal, a, enlaces.catalogo),
+        Some(a) => {
+            let puertos = enlaces.recursos.into_iter().find(|(n, _)| n == disco::RECURSO_PUERTOS).map(|(_, r)| r);
+            disco::servir(canal, a, enlaces.catalogo, puertos)
+        }
         None => sin_administrador("disco"),
     }
 }

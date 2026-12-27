@@ -64,10 +64,12 @@ extern crate self as disco;
 pub use ::ata;
 pub mod gpt;
 
+mod concesion;
 mod fijacion;
 mod manejador;
 mod mensajes;
 mod motor;
+mod ofrecidos;
 mod servicio;
 
 /// Los tipos de la familia que cruzan tal cual por el protocolo.
@@ -96,6 +98,11 @@ pub const NOMBRE_CANAL: &str = "disco";
 pub const NOMBRE_CANAL_ADMINISTRADOR: &str = "administrador";
 /// Nombre del canal con el catálogo de controladores.
 pub const NOMBRE_CANAL_CATALOGO: &str = "catalogo";
+/// El recurso con que se le conceden sus puertos fijos a un IDE en modo
+/// compatible.
+pub const RECURSO_PUERTOS: &str = "puertos-disco";
+/// Los recursos que pide el servicio (`papel::RECURSO`).
+pub const RECURSOS: [(nv::interfaz::TipoRecurso, &str); 1] = [(nv::interfaz::TipoRecurso::PuertosEs, RECURSO_PUERTOS)];
 
 /// Operaciones.
 pub mod operacion {
