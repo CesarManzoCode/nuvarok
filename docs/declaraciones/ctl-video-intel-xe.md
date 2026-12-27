@@ -16,16 +16,21 @@ identificadores PCI). Lo común está en [intel-graficas](intel-graficas.md). Fu
 [I-090](../investigacion/externa/I-090.md). No se ha probado en ninguna gráfica.
 
 ## Qué hace y qué promete
-Toma la imagen que dejó el firmware y la maneja: búferes, planos, cursor, gama, cambio de imagen,
-otros tiempos que quepan en el enlace ya entrenado, EDID, brillo, sonido, energía y suspender. Carga
-el DMC de `/usr/lib/firmware/i915` o `xe`.
+
+| Familia | PLL, PHY y niveles |
+|---|---|
+| Arc Alchemist (DG2) | PHY Synopsys con MPLLB, cualquier reloj TMDS (`dg2.rs`, `pll_hdmi.rs`) |
+| Meteor Lake, Arrow Lake, Lunar Lake, Battlemage, Panther Lake | PHY C10 y C20 por su bus de mensajes, puertos USB-C según lo enchufado (`cx0.rs`) |
+
+Modos, hasta 4 pantallas y todo lo demás de [intel-graficas](intel-graficas.md), con 128b/132b en
+los PHY que lo dan. Carga el DMC de `/usr/lib/firmware/i915` o `xe`.
 
 ## Lo que falta
 Lo de [intel-graficas](intel-graficas.md), y además:
-- PLL y PHY C10, C20 y SNPS: no se cambia el reloj de ningún puerto (`NoSoportado`), así que no se
-  enciende un monitor que el firmware no dejó encendido.
 - Todo trabajo de los motores (copias, dibujo, video): necesita el GuC.
 - Activar la memoria y la pantalla de una tarjeta que el firmware no encendió.
+- Sin cotejar en hardware: la base del PHY del puerto USB-C de DG2 y el divisor HDMI calculado de
+  C20 (se trunca a 8 bits).
 
 ## Se toca libremente
 Los nombres de las familias.
@@ -34,6 +39,7 @@ Los nombres de las familias.
 Nada señalado.
 
 ## Dónde tener más cuidado
+`tablas_dg2.rs` y `tablas_cx0.rs` son valores de PLL y de ecualización cotejados contra la fuente.
 Las versiones de pantalla y motores de cada familia deciden qué registros se tocan.
 
 ## Pruebas
