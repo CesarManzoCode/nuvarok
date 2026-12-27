@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 
 use controlador::buses::usb::{AparatoUsb, Pedido, TipoPunto, Transferencia, tipo};
 use controlador::fallo::Causa;
-use controlador::{Avisos, Fallo};
+use controlador::{Avisos, Fallo, espera};
 use qualcomm_wifi::bmi::CanalBmi;
 use qualcomm_wifi::le::Armado;
 
@@ -183,6 +183,11 @@ impl Mensajes for Usb {
     fn detener(&mut self) {
         for punto in [ENTRADA_CONTROL, ENTRADA_DATOS, SALIDA_CONTROL, SALIDA_DATOS] {
             let _ = self.usb.cancelar(punto);
+        }
+        // Las canceladas también hay que recogerlas.
+        let pendientes: Vec<u64> = self.lecturas.iter().flatten().copied().chain(self.escrituras.iter().map(|e| e.0)).collect();
+        for id in pendientes {
+            espera::hasta(100_000, || !matches!(self.usb.recoger(id), Err(f) if f.causa == Causa::Lleno));
         }
         self.lecturas = [None; LECTURAS];
         self.escrituras.clear();

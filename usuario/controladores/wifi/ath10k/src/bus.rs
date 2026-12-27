@@ -66,53 +66,53 @@ pub trait Mensajes: CanalBmi + Send {
     fn ausente(&self) -> bool;
 }
 
-pub enum Enlace {
+pub enum Medio {
     Pci(Pci),
     Mensajes(Box<dyn Mensajes>),
 }
 
-impl Enlace {
+impl Medio {
     pub fn nombre(&self) -> &'static str {
         match self {
-            Enlace::Pci(_) => "PCIe",
-            Enlace::Mensajes(m) => m.nombre(),
+            Medio::Pci(_) => "PCIe",
+            Medio::Mensajes(m) => m.nombre(),
         }
     }
 
     pub fn ausente(&self) -> bool {
         match self {
-            Enlace::Pci(p) => p.ausente(),
-            Enlace::Mensajes(m) => m.ausente(),
+            Medio::Pci(p) => p.ausente(),
+            Medio::Mensajes(m) => m.ausente(),
         }
     }
 
     /// Lo que se sabe del firmware, para los fallos.
     pub fn estado(&self) -> String {
         match self {
-            Enlace::Pci(p) => format!("indicador del firmware {:#010x}", p.indicador_fw()),
-            Enlace::Mensajes(m) => format!("por {}{}", m.nombre(), if m.caido() { ", el chip avisó que se cayó" } else { "" }),
+            Medio::Pci(p) => format!("indicador del firmware {:#010x}", p.indicador_fw()),
+            Medio::Mensajes(m) => format!("por {}{}", m.nombre(), if m.caido() { ", el chip avisó que se cayó" } else { "" }),
         }
     }
 
     pub fn caido(&self) -> bool {
         match self {
-            Enlace::Pci(p) => p.firmware_caido(),
-            Enlace::Mensajes(m) => m.caido(),
+            Medio::Pci(p) => p.firmware_caido(),
+            Medio::Mensajes(m) => m.caido(),
         }
     }
 
     /// Envía las partes seguidas como un mensaje.
     pub fn enviar(&mut self, cola: Cola, partes: &[&[u8]], meta: u16) -> Result<(), Fallo> {
         match self {
-            Enlace::Pci(p) => p.enviar(cola.tubo(), partes, meta),
-            Enlace::Mensajes(m) => m.enviar(cola, &partes.concat()),
+            Medio::Pci(p) => p.enviar(cola.tubo(), partes, meta),
+            Medio::Mensajes(m) => m.enviar(cola, &partes.concat()),
         }
     }
 
     pub fn lugar(&mut self, cola: Cola) -> usize {
         match self {
-            Enlace::Pci(p) => p.lugar(cola.tubo()),
-            Enlace::Mensajes(m) => m.lugar(),
+            Medio::Pci(p) => p.lugar(cola.tubo()),
+            Medio::Mensajes(m) => m.lugar(),
         }
     }
 
@@ -120,22 +120,22 @@ impl Enlace {
     /// datos, sin contar créditos.
     pub fn recibir(&mut self) -> Result<Vec<(bool, Vec<u8>)>, Fallo> {
         match self {
-            Enlace::Pci(p) => {
+            Medio::Pci(p) => {
                 let mut v = Vec::new();
                 for tubo in [TUBO_HTC_ENTRA, TUBO_WMI_ENTRA, TUBO_HTT_ENTRA] {
                     v.extend(p.recibir(tubo, 64).into_iter().map(|m| (tubo == TUBO_HTT_ENTRA, m)));
                 }
                 Ok(v)
             }
-            Enlace::Mensajes(m) => Ok(m.recibir()?.into_iter().map(|m| (false, m)).collect()),
+            Medio::Mensajes(m) => Ok(m.recibir()?.into_iter().map(|m| (false, m)).collect()),
         }
     }
 
     /// Lee memoria del chip; el largo debe ser múltiplo de 4.
     pub fn leer_diag_en(&mut self, direccion: u32, destino: &mut [u8]) -> Result<(), Fallo> {
         match self {
-            Enlace::Pci(p) => p.leer_diag_en(direccion, destino),
-            Enlace::Mensajes(m) => {
+            Medio::Pci(p) => p.leer_diag_en(direccion, destino),
+            Medio::Mensajes(m) => {
                 for (i, palabra) in destino.chunks_exact_mut(4).enumerate() {
                     let d = direccion.wrapping_add(4 * i as u32);
                     palabra.copy_from_slice(&m.leer_diag(d)?.to_le_bytes());
@@ -153,8 +153,8 @@ impl Enlace {
 
     pub fn detener(&mut self) -> Result<(), Fallo> {
         match self {
-            Enlace::Pci(p) => p.detener(),
-            Enlace::Mensajes(m) => {
+            Medio::Pci(p) => p.detener(),
+            Medio::Mensajes(m) => {
                 m.detener();
                 Ok(())
             }

@@ -18,7 +18,7 @@ use qualcomm_wifi::htc::{Htc, SERVICIO_HTT, SERVICIO_WMI_CONTROL};
 use qualcomm_wifi::le::{Armado, o16, o32};
 use qualcomm_wifi::mac::{Asociacion, Instalacion, Radio, Suceso};
 
-use crate::bus::{Cola, Enlace};
+use crate::bus::{Cola, Medio};
 use crate::fw::{self, Arrancado, Imagen, WMI_10_2_4, WMI_10_4, WMI_TLV, rasgo};
 use crate::htt::{AvisoHtt, Htt, TRAMA_GESTION, TRAMA_NATIVA};
 use crate::htt_alta::Alta;
@@ -112,7 +112,7 @@ impl Camino {
 }
 
 pub struct Ath10k {
-    bus: Enlace,
+    bus: Medio,
     /// Solo por PCIe: los buses de mensajes no leen la memoria del equipo.
     dma: Option<Dma>,
     hw: Hw,
@@ -152,7 +152,7 @@ fn dbm_de_snr(snr: u32) -> i8 {
 }
 
 impl Ath10k {
-    pub fn nuevo(bus: Enlace, hw: Hw, imagen: Imagen, firmware: Firmware, identidad: (u16, u16, u16, u16), diario: Diario) -> Result<Ath10k, Fallo> {
+    pub fn nuevo(bus: Medio, hw: Hw, imagen: Imagen, firmware: Firmware, identidad: (u16, u16, u16, u16), diario: Diario) -> Result<Ath10k, Fallo> {
         let dialecto = match imagen.wmi {
             WMI_TLV => Dialecto::Tlv,
             WMI_10_2_4 => Dialecto::DiezDos,
@@ -160,8 +160,8 @@ impl Ath10k {
             v => return Err(Fallo::no_soportado(&format!("la versión {} del WMI de «{}»", v, imagen.archivo))),
         };
         let dma = match &bus {
-            Enlace::Pci(pci) => Some(Dma::nuevo(&pci.aparato, 32)?),
-            Enlace::Mensajes(_) => None,
+            Medio::Pci(pci) => Some(Dma::nuevo(&pci.aparato, 32)?),
+            Medio::Mensajes(_) => None,
         };
         let mut a = Ath10k {
             bus,
@@ -231,7 +231,7 @@ impl Ath10k {
             largo_placa_ext: self.hw.largo_placa_ext,
         };
         let arrancado = match &mut self.bus {
-            Enlace::Pci(pci) => {
+            Medio::Pci(pci) => {
                 pci.reiniciar()?;
                 pci.iniciar_motores()?;
                 pci.configurar_objetivo(self.hw.bancos)?;
@@ -241,9 +241,16 @@ impl Ath10k {
                 let placa = fw::Placa { bus: "pci", pci: self.identidad, chip: self.identidad.1 };
                 fw::arrancar(pci, self.dma.as_ref(), &self.firmware, self.hw.carpeta, &self.imagen, &chip, &placa, HI, &mut self.diario)?
             }
-            Enlace::Mensajes(m) => {
+            Medio::Mensajes(m) => {
                 m.preparar()?;
-                let info = bmi::info(&mut **m)?;
+                // Si no contesta, quedó con firmware: se reinicia y se repite.
+                let info = match bmi::info(&mut **m) {
+                    Ok(info) => info,
+                    Err(_) => {
+                        m.preparar()?;
+                        bmi::info(&mut **m)?
+                    }
+                };
                 self.diario.anotar(format!("ROM versión {:#010x}, tipo {}", info.version, info.tipo));
                 if !ROM_DE_MENSAJES.contains(&info.version) {
                     return Err(Fallo::no_soportado(&format!("la ROM {:#010x} por {}", info.version, m.nombre())));
@@ -260,16 +267,16 @@ impl Ath10k {
         self.htc = Htc::nuevo(false);
         self.esperado = Esperado::default();
         match &mut self.bus {
-            Enlace::Pci(pci) => {
+            Medio::Pci(pci) => {
                 pci.arrancado();
                 pci.alimentar();
                 pci.habilitar_interrupciones();
             }
-            Enlace::Mensajes(m) => m.arrancado()?,
+            Medio::Mensajes(m) => m.arrancado()?,
         }
         let listo = self.control("el «listo» del HTC")?;
         self.htc.leer_listo(&listo)?;
-        if let Enlace::Mensajes(m) = &mut self.bus {
+        if let Medio::Mensajes(m) = &mut self.bus {
             m.tras_listo()?;
         }
         let creditos = self.htc.listo.creditos;
@@ -286,7 +293,7 @@ impl Ath10k {
 
     /// Si el firmware da por enviado lo escrito, el HTT también gasta créditos.
     fn htt_con_creditos(&self) -> bool {
-        matches!(&self.bus, Enlace::Mensajes(m) if m.confirma_al_escribir())
+        matches!(&self.bus, Medio::Mensajes(m) if m.confirma_al_escribir())
     }
 
     fn control(&mut self, que: &str) -> Result<Vec<u8>, Fallo> {
@@ -534,7 +541,7 @@ impl Ath10k {
             }
             AvisoHtt::Enviadas(v) => {
                 // Una de gestión confirmada devuelve su crédito.
-                if m.first() == Some(&0xe) && matches!(&self.bus, Enlace::Mensajes(b) if b.confirma_al_escribir()) {
+                if m.first() == Some(&0xe) && matches!(&self.bus, Medio::Mensajes(b) if b.confirma_al_escribir()) {
                     self.htc.devolver(self.extremo_htt, 1);
                 }
                 for (marca, acusada) in v {
@@ -954,7 +961,7 @@ impl Radio for Ath10k {
         let cuantos = if self.hw.cifrados >= 11 { todos.len() } else { 4 };
         let cadenas = (1u8 << self.hw.cadenas) - 1;
         // Por USB y SDIO las repetidas las mira la pila y no hay monitor.
-        let de_mensajes = matches!(self.bus, Enlace::Mensajes(_));
+        let de_mensajes = matches!(self.bus, Medio::Mensajes(_));
         let sin = |v: u64, bit: u64| if de_mensajes { v & !bit } else { v };
         Capacidades {
             reparto: Reparto::Equipo,
@@ -1013,7 +1020,7 @@ impl Radio for Ath10k {
 
     fn atender(&mut self, _numero: u32, _paquete: &Paquete, a: &mut Vec<Suceso>) {
         if self.corriendo && !self.bus.ausente() {
-            if let Enlace::Pci(pci) = &mut self.bus {
+            if let Medio::Pci(pci) = &mut self.bus {
                 let errores = pci.atender_interrupcion();
                 if errores != 0 {
                     self.diario.anotar(format!("error en los motores de copia: {:#x}", errores));
@@ -1021,8 +1028,8 @@ impl Radio for Ath10k {
             }
             self.bombear();
             let confirmada = match &mut self.bus {
-                Enlace::Pci(pci) => pci.confirmar(),
-                Enlace::Mensajes(m) => m.confirmar_interrupcion(),
+                Medio::Pci(pci) => pci.confirmar(),
+                Medio::Mensajes(m) => m.confirmar_interrupcion(),
             };
             if let Err(f) = confirmada {
                 self.diario.avisar(format!("interrupción: {}", f));

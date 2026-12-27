@@ -59,14 +59,14 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
             let (vendedor, producto) = (u.fabricante(), u.producto());
             let enlace = usb::Usb::nuevo(u, avisos.duplicar()?)?;
             let imagen = fw::Imagen::cargar(&firmware, hw::mensajes_9377(6).carpeta, "usb-")?;
-            let radio = radio::Ath10k::nuevo(bus::Enlace::Mensajes(Box::new(enlace)), hw::mensajes_9377(6), imagen, firmware, (vendedor, producto, 0, 0), diario)?;
+            let radio = radio::Ath10k::nuevo(bus::Medio::Mensajes(Box::new(enlace)), hw::mensajes_9377(6), imagen, firmware, (vendedor, producto, 0, 0), diario)?;
             return Ok(Box::new(Mac::nuevo(radio)));
         }
         AparatoModulo::Sdio(s) => {
             let (vendedor, dispositivo) = (s.fabricante(), s.aparato());
             let enlace = sdio::Sdio::nuevo(s, avisos.duplicar()?, AVISO);
             let imagen = fw::Imagen::cargar(&firmware, hw::mensajes_9377(19).carpeta, "sdio-")?;
-            let radio = radio::Ath10k::nuevo(bus::Enlace::Mensajes(Box::new(enlace)), hw::mensajes_9377(19), imagen, firmware, (vendedor, dispositivo, 0, 0), diario)?;
+            let radio = radio::Ath10k::nuevo(bus::Medio::Mensajes(Box::new(enlace)), hw::mensajes_9377(19), imagen, firmware, (vendedor, dispositivo, 0, 0), diario)?;
             return Ok(Box::new(Mac::nuevo(radio)));
         }
         otro => return Err(Fallo::no_soportado(&format!("un ath10k por {}", otro.bus()))),
@@ -101,6 +101,6 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
     };
     diario.anotar(format!("{} (revisión {}, ROM {:#010x})", chip.nombre, revision, info.version));
     let imagen = fw::Imagen::cargar(&firmware, chip.carpeta, "")?;
-    let radio = radio::Ath10k::nuevo(bus::Enlace::Pci(pci), chip, imagen, firmware, (v[0], v[1], v[2], v[3]), diario)?;
+    let radio = radio::Ath10k::nuevo(bus::Medio::Pci(pci), chip, imagen, firmware, (v[0], v[1], v[2], v[3]), diario)?;
     Ok(Box::new(Mac::nuevo(radio)))
 }
