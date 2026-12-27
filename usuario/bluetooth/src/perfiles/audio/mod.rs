@@ -7,7 +7,7 @@ mod a2dp;
 mod avdtp;
 mod avrcp;
 mod hfp;
-mod oyente;
+pub mod oyente;
 
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -518,7 +518,10 @@ impl Perfil for Audio {
         if self.oyente.is_none()
             && let Some(c) = canal.take()
         {
-            match Oyente::nuevo(c) {
+            // Se deja otra conexión para los perfiles que vienen después.
+            let cliente = sonido::Cliente::nuevo(c);
+            *canal = cliente.conectar().ok().map(|c| c.en_canal());
+            match Oyente::nuevo(cliente.en_canal()) {
                 Ok(o) => self.oyente = Some(o),
                 Err(t) => biblioteca::eprintln!("bluetooth: el audio de un teléfono no sonará: {t}"),
             }
