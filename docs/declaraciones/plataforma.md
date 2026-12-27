@@ -36,6 +36,7 @@ Investigación: [I-083](../investigacion/externa/I-083.md).
 | `plataforma/ventiladores.rs` | curvas, zonas térmicas y protección |
 | `plataforma/hallazgo.rs` | lo que no sale de la lista del administrador |
 | `plataforma/concesion.rs` | la memoria del TPM |
+| `plataforma/chipset.rs` | Super I/O, vigilantes, BMC de SMBIOS y temperatura de Intel, con sus concesiones |
 | `plataforma/rescate.rs` | lo que se devuelve al firmware si el proceso muere |
 
 ### Controladores
@@ -43,8 +44,12 @@ Cada uno (`ControladorPlataforma`) tiene partes de una clase (`Clase`); cada par
 (`leer`) y, si admite órdenes, las recibe (`ordenar`); lo que pasa solo llega como `Suceso`.
 Módulos escritos: [batería y adaptador](ctl-plataforma-bateria-acpi.md),
 [tapa y botones](ctl-plataforma-tapa-botones.md), [brillo](ctl-plataforma-brillo-acpi.md),
-[térmica](ctl-plataforma-termica-acpi.md), [WMI](ctl-plataforma-wmi.md) y
-[TPM](ctl-plataforma-tpm.md).
+[térmica](ctl-plataforma-termica-acpi.md), [WMI](ctl-plataforma-wmi.md),
+[TPM](ctl-plataforma-tpm.md), [Nuvoton](ctl-plataforma-nuvoton.md), [ITE](ctl-plataforma-ite.md),
+[Fintek](ctl-plataforma-fintek.md), [sensores I²C](ctl-plataforma-sensores-i2c.md),
+[procesador](ctl-plataforma-sensores-cpu.md), [movimiento y luz](ctl-plataforma-movimiento-luz.md),
+[vigilantes](ctl-plataforma-vigilantes.md), [IPMI](ctl-plataforma-ipmi.md) y
+[luces](ctl-plataforma-rgb.md).
 
 ### Lo que se busca aparte
 Las salidas de vídeo con `_BCL` (`acpi-ambito/salida-de-video`), las zonas térmicas de DSDT y

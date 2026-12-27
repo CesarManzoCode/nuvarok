@@ -245,6 +245,8 @@ en el mensaje no hay central y `oyente` da `NoEncontrado`.
   lo hizo lo nombra en pantalla y **no** lee otra vez, para que el núcleo
   cancele la suspensión a los 5 s.
 - Un oyente que se suelta deja de contar para la conformidad.
+- `energia::temperatura_mc()` pide con ese recurso la temperatura del procesador que el núcleo
+  ya lee, en milésimas de °C; `NoSoportado` si no la tiene.
 
 ### `hilo`
 - El bloque del hilo principal va en `dinamico::tp_principal()` si el
