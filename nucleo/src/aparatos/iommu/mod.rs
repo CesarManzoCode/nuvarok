@@ -15,10 +15,12 @@
 pub mod amd;
 pub mod vtd;
 
+use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 
+use comun::aparatos_acpi::InfoAparatoAcpi;
 use comun::llamadas::Error;
 
 pub use self::amd::tablas::{ESCRIBIR, LEER};
@@ -273,6 +275,26 @@ pub fn agregar_funcion(f: &mut Funcion, ancestros: &[&Funcion]) -> Result<(), Er
 /// estar: no se toca su configuración.
 pub fn quitar_funcion(f: &Funcion) -> Result<(), Error> {
     if vtd::activa() { vtd::quitar_funcion(f) } else { amd::quitar_funcion(f) }
+}
+
+/// Cómo ve la IOMMU a un aparato que solo existe en ACPI: una función sin
+/// configuración, con su identificador y su unidad, que sirve para `cubre`,
+/// `poner_dominio`, `rangos_firmware` y `Dominio::para`, y nada más. `None`: no
+/// hay IOMMU o ninguna tabla lo nombra. Puede evaluar AML.
+pub fn funcion_acpi(info: &InfoAparatoAcpi) -> Option<Box<Funcion>> {
+    let direccion = if vtd::activa() { vtd::direccion_acpi(info.ruta()) } else { amd::direccion_acpi(info) }?;
+    let mut f = Box::new(Funcion::nueva(direccion));
+    if vtd::activa() {
+        vtd::anotar_acpi(&mut f);
+    } else {
+        amd::agregar_funcion(&mut f, &[]).ok()?;
+    }
+    Some(f)
+}
+
+/// Hay una IOMMU encendida.
+pub fn activa() -> bool {
+    vtd::activa() || amd::activa()
 }
 
 // --- Identificadores ------------------------------------------------------------------------

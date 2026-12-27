@@ -1,0 +1,740 @@
+//! Los motores de una gráfica en marcha: arranque por etapas, cuelgues,
+//! suspensión y reanudación. Ofrece al servicio lo mismo que `gpu::Gpu`, que es
+//! solo de Renoir y Cezanne.
+
+use super::acceso::Acceso;
+use super::colas::{self, Cola, Uso};
+use super::dorados;
+use super::energia;
+use super::generacion::General;
+use super::gfx;
+use super::mes::{Bases, Mes};
+use super::microcodigo;
+use super::paquetes;
+use super::perfil::{Gen, Perfil};
+use super::psp::Psp;
+use super::sdma;
+use super::tablas::gc;
+use crate::gfx::v9::computo::{self, Lugar};
+use crate::gfx::v9::dibujo::Forma;
+use crate::gfx::v9::grafico;
+use crate::gmc::v9::espacios::{self, Espacios};
+use crate::gmc::v9::gart::Gart;
+use crate::gpu::anillo::AnilloMotor;
+use crate::gpu::generacion::Generacion;
+use crate::gpu::registros::vaciar_hdp;
+use crate::gpu::sucesos::Sucesos;
+use crate::gpu::{Evento, FalloMemoria, Probada};
+use crate::ih::v4::Interrupciones;
+use crate::interfaz::{Anillo, Bufer, Clase, EspacioGpu, Falla, MemoriaVideo, Microcodigo, Motor, R, Registros, Valla};
+use alloc::boxed::Box;
+use alloc::format;
+use alloc::rc::Rc;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::cell::{Cell, RefCell};
+
+/// Un anillo con trabajo que no avanza en este tiempo está colgado.
+const LIMITE_COLGADO_US: u64 = 10_000_000;
+/// Trabajos cumplidos tras los que una recuperación deja de contar.
+const TRABAJOS_DE_CONFIANZA: u64 = 8;
+const PLAZO_VACIAR_US: u64 = 1_000_000;
+const PLAZO_PRUEBA_US: u64 = 1_000_000;
+
+/// Memoria fija: descriptor gráfico, el de cómputo y sus fines de trabajo.
+const MQD_GRAFICO: usize = 0;
+const MQD_COMPUTO: usize = colas::LARGO_MQD;
+const EOP_COMPUTO: usize = 2 * colas::LARGO_MQD;
+const FIJO: usize = 3 * colas::LARGO_MQD;
+const ESTADO_LIMPIO: usize = 8192;
+
+// Las etapas de las que dependen otras.
+const ENERGIA: &str = "energía";
+const PSP: &str = "PSP";
+const CARGA: &str = "microcódigo";
+const REPARTO: &str = "reparto del microcódigo";
+const MEMORIA: &str = "memoria del motor gráfico";
+const RLC: &str = "RLC";
+const PLANIFICADOR: &str = "planificador de colas";
+const GRAFICOS: &str = "gráficos";
+const COMPUTO: &str = "cómputo";
+const COPIAS: &str = "SDMA";
+
+pub struct Conjunto {
+    regs: Rc<dyn Registros>,
+    gart: Rc<Gart>,
+    generacion: Rc<General>,
+    espacios: Rc<Espacios>,
+    microcodigo: Vec<Microcodigo>,
+    bases: Bases,
+    limpio: Box<dyn Bufer>,
+    fijo: Box<dyn Bufer>,
+    sucesos: Rc<Sucesos>,
+    psp: Psp,
+    mes: Option<Mes>,
+    graficos: AnilloMotor,
+    computo: AnilloMotor,
+    copias: AnilloMotor,
+    configuracion: RefCell<String>,
+    etapas: RefCell<Vec<(&'static str, R<String>)>>,
+    /// Recuperaciones seguidas de cada motor y la última valla cumplida al
+    /// hacer la más reciente.
+    intentos: [Cell<(u32, u64)>; 3],
+}
+
+impl Conjunto {
+    /// Reserva la memoria y arranca los motores. Solo es error que falte la
+    /// memoria o que el chip no se conozca; un motor que no arranca se ve en
+    /// `etapas` y su anillo es `None`. `gart` se inició con `generacion`.
+    pub fn iniciar(
+        regs: Rc<dyn Registros>,
+        gart: Rc<Gart>,
+        generacion: Rc<General>,
+        bases: Bases,
+        mem: &dyn MemoriaVideo,
+        microcodigo: &[Microcodigo],
+    ) -> R<Conjunto> {
+        let p = generacion.perfil;
+        let reserva = mem.reservar(Clase::Video, espacios::RESERVA_TABLAS, 4096)?;
+        let espacios = Espacios::nuevo(regs.clone(), gart.clone(), reserva);
+        let control: Rc<dyn Bufer> = Rc::from(mem.reservar(Clase::Sistema, 4096, 4096)?);
+        let ajustes = generacion.puente.interrupciones(p.osssys)?;
+        let interrupciones = Interrupciones::con(regs.clone(), mem, Some(ajustes))?;
+        let sucesos = Rc::new(Sucesos::nuevo(regs.clone(), interrupciones, espacios.clone()));
+        let anillo = |motor| AnilloMotor::nuevo(motor, regs.clone(), espacios.clone(), sucesos.clone(), control.clone(), mem);
+        // Ninguna pieza es mayor que el archivo del que sale.
+        let mayor = microcodigo.iter().map(|m| m.datos.len()).max().unwrap_or(0);
+        let conjunto = Conjunto {
+            limpio: mem.reservar(Clase::Video, ESTADO_LIMPIO, 4096)?,
+            fijo: mem.reservar(Clase::Video, FIJO.max(computo::LARGO_FIJO), 4096)?,
+            psp: Psp::nuevo(regs.clone(), generacion.clone(), p, mem, gart.video(), mayor)?,
+            mes: if p.con_mes() { Some(Mes::nuevo(&p, bases, mem)?) } else { None },
+            graficos: anillo(Motor::Graficos)?,
+            computo: anillo(Motor::Computo)?,
+            copias: anillo(Motor::Copias)?,
+            configuracion: RefCell::new(String::new()),
+            etapas: RefCell::new(Vec::new()),
+            intentos: Default::default(),
+            microcodigo: microcodigo.to_vec(),
+            sucesos,
+            bases,
+            espacios,
+            generacion,
+            gart,
+            regs,
+        };
+        conjunto.arrancar(Some(mem));
+        Ok(conjunto)
+    }
+
+    fn perfil(&self) -> Perfil {
+        self.generacion.perfil
+    }
+
+    fn acceso(&self) -> Acceso<'_> {
+        self.generacion.acceso(&*self.regs)
+    }
+
+    fn rs64(&self) -> R<bool> {
+        Ok(self.perfil().gen_ == Gen::G12 || microcodigo::con_rs64(&self.perfil(), &self.microcodigo)?)
+    }
+
+    /// Corre una etapa si las que necesita salieron bien, y guarda el resultado.
+    fn etapa(&self, nombre: &'static str, necesita: &[&'static str], hacer: impl FnOnce() -> R<String>) {
+        let falta = necesita.iter().find(|n| !self.etapa_bien(n));
+        let r = match falta {
+            Some(n) => Err(Falla::nueva(format!("no se intentó: antes falló «{n}»"))),
+            None => hacer(),
+        };
+        let mut etapas = self.etapas.borrow_mut();
+        etapas.retain(|(n, _)| *n != nombre);
+        etapas.push((nombre, r));
+    }
+
+    fn etapa_bien(&self, nombre: &str) -> bool {
+        self.etapas.borrow().iter().any(|(n, r)| *n == nombre && r.is_ok())
+    }
+
+    /// Todo desde el principio. `mem` hace falta la primera vez, cuando se sabe
+    /// cuánta memoria protegida pide el PSP.
+    fn arrancar(&self, mem: Option<&dyn MemoriaVideo>) {
+        let (regs, p) = (&*self.regs, self.perfil());
+        self.etapa("interrupciones", &[], || {
+            self.sucesos.interrupciones.encender().map(|()| String::from("anillo encendido"))
+        });
+        // Un motor apagado no recibe microcódigo: en las integradas se pide
+        // antes; en las tarjetas, la SMU todavía no tiene el suyo.
+        if p.integrada {
+            self.etapa(ENERGIA, &[], || energia::encender(regs, &p));
+        }
+        self.etapa(PSP, &[], || {
+            let hecho = self.psp.abrir(mem, &self.microcodigo)?;
+            Ok(format!("{hecho}; {}", self.psp.informe()))
+        });
+        self.etapa(CARGA, &[PSP], || self.psp.cargar_motores(&self.microcodigo));
+        self.etapa("ASD", &[PSP], || self.psp.cargar_asd(&self.microcodigo));
+        if !p.integrada {
+            self.etapa(ENERGIA, &[CARGA], || energia::encender(regs, &p));
+        } else if p.gen_ >= Gen::G11 {
+            self.etapa(ENERGIA, &[CARGA], || energia::encender_por_imu(regs, &p));
+        }
+        self.repartir();
+        self.arrancar_grafico();
+        self.arrancar_copias();
+    }
+
+    /// El microcódigo en sus procesadores. En GCN 5 lo pone el PSP; en RDNA lo
+    /// reparte el RLC, que ya corre.
+    fn repartir(&self) {
+        let (a, p) = (self.acceso(), self.perfil());
+        self.etapa(REPARTO, &[CARGA, ENERGIA], || {
+            if a.leer(gc::GRBM_STATUS) == u32::MAX {
+                return Err(Falla::nueva("GRBM_STATUS=0xffffffff: el motor gráfico no contesta"));
+            }
+            if p.gen_ == Gen::G9 {
+                return Ok(String::from("puesto por el PSP"));
+            }
+            gfx::esperar_autocarga(&a, &p)?;
+            if p.gen_ >= Gen::G11 && a.leer(gc::GB_ADDR_CONFIG) == 0 {
+                return Err(Falla::nueva("GB_ADDR_CONFIG=0: el motor gráfico quedó sin configurar"));
+            }
+            let mut s = String::from("repartido por el RLC");
+            if p.gen_ == Gen::G12 {
+                dorados::graficos(&a, &p)?;
+            }
+            if self.rs64()? {
+                gfx::preparar_rs64(&a, &self.microcodigo)?;
+                s += ", procesadores RS64";
+            }
+            Ok(s)
+        });
+        let listo = self.etapa_bien(REPARTO);
+        self.generacion.abrir_grafico(listo);
+        self.etapa(MEMORIA, &[REPARTO], || {
+            self.gart.encender_grafico()?;
+            self.espacios.reponer()?;
+            Ok(String::from("GFXHUB en marcha"))
+        });
+    }
+
+    fn arrancar_copias(&self) {
+        self.copias.poner_vivo(false);
+        self.etapa(COPIAS, &[REPARTO], || {
+            sdma::arrancar(&self.acceso(), &self.perfil(), &self.generacion.puente, &self.copias)
+        });
+        self.copias.poner_vivo(self.etapa_bien(COPIAS));
+    }
+
+    fn arrancar_grafico(&self) {
+        self.graficos.poner_vivo(false);
+        self.computo.poner_vivo(false);
+        self.etapa(RLC, &[MEMORIA], || self.preparar_grafico());
+        if let Some(mes) = &self.mes {
+            self.etapa(PLANIFICADOR, &[RLC], || mes.arrancar(&self.acceso(), &self.perfil(), &self.microcodigo));
+        }
+        let antes: &[&'static str] = if self.mes.is_some() { &[RLC, PLANIFICADOR] } else { &[RLC] };
+        // Primero el cómputo: abre la entrada de las campanas del CP (E-199).
+        self.etapa(COMPUTO, antes, || self.levantar_computo());
+        self.computo.poner_vivo(self.etapa_bien(COMPUTO));
+        self.etapa(GRAFICOS, antes, || self.levantar_graficos());
+        self.graficos.poner_vivo(self.etapa_bien(GRAFICOS));
+        if self.computo.vivo() || self.graficos.vivo() {
+            gfx::encender_avisos(&self.acceso());
+        }
+    }
+
+    /// Lo que va entre el microcódigo y las colas.
+    fn preparar_grafico(&self) -> R<String> {
+        let (a, p, memoria) = (self.acceso(), self.perfil(), &*self.limpio);
+        let mut notas = String::new();
+        let mut anotar = |f: Option<Falla>| {
+            if let Some(f) = f {
+                notas = format!("{notas}; aviso: {f}");
+            }
+        };
+        match p.gen_ {
+            Gen::G9 => {
+                grafico::detener_cp(a.regs);
+                dorados::graficos(&a, &p)?;
+                gfx::constantes(&a, &p);
+                anotar(gfx::arrancar_rlc_gcn(&a, &p, &self.microcodigo, memoria)?);
+            }
+            Gen::G10 | Gen::G103 => {
+                gfx::detener(&a, false);
+                dorados::graficos(&a, &p)?;
+                gfx::redirigir(&a, &p, &self.bases.graficos)?;
+                gfx::constantes(&a, &p);
+                gfx::configurar_rlc(&a, &p, memoria)?;
+                anotar(gfx::quitar_apagadas(&a, &p));
+                gfx::soltar(&a, &p, false)?;
+            }
+            Gen::G11 | Gen::G12 => {
+                if p.gen_ == Gen::G11 {
+                    dorados::graficos(&a, &p)?;
+                }
+                gfx::constantes(&a, &p);
+                gfx::abrir_puente(&a, &self.generacion.puente);
+                gfx::configurar_rlc(&a, &p, memoria)?;
+                gfx::soltar(&a, &p, self.rs64()?)?;
+            }
+        }
+        let c = gfx::configuracion(&a, &p);
+        *self.configuracion.borrow_mut() = c.clone();
+        Ok(c + &notas)
+    }
+
+    fn cola(&self, motor: Motor) -> Cola {
+        let fijo = self.fijo.direccion();
+        let eop = fijo + EOP_COMPUTO as u64;
+        let campana = self.generacion.campana(motor);
+        if motor == Motor::Graficos {
+            Cola::de(&self.graficos, campana, fijo + MQD_GRAFICO as u64, eop)
+        } else {
+            Cola::de(&self.computo, campana, fijo + MQD_COMPUTO as u64, eop)
+        }
+    }
+
+    fn levantar_computo(&self) -> R<String> {
+        let (a, g) = (self.acceso(), self.perfil().gen_);
+        if g == Gen::G9 {
+            return computo::arrancar(a.regs, &self.computo, &*self.fijo, Lugar::default(), false);
+        }
+        self.computo.vaciar();
+        let cola = self.cola(Motor::Computo);
+        colas::escribir_mqd_computo(&*self.fijo, MQD_COMPUTO, &cola, g, Uso::Trabajos);
+        vaciar_hdp(a.regs);
+        match &self.mes {
+            Some(mes) => mes.conectar_motor(&a, Motor::Computo, &cola)?,
+            None => colas::conectar_trabajos(&a, &cola)?,
+        }
+        let valla = self.computo.enviar_directo(Vec::new())?;
+        self.computo.esperar(valla, PLAZO_PRUEBA_US)?;
+        Ok(format!("cola conectada y su valla {} cumplida", valla.0))
+    }
+
+    fn levantar_graficos(&self) -> R<String> {
+        let (a, p) = (self.acceso(), self.perfil());
+        if p.gen_ == Gen::G9 {
+            return grafico::arrancar_cp(a.regs, &self.graficos);
+        }
+        match &self.mes {
+            Some(mes) => {
+                self.graficos.vaciar();
+                let cola = self.cola(Motor::Graficos);
+                colas::escribir_mqd_grafico(&*self.fijo, MQD_GRAFICO, &cola, p.gen_);
+                vaciar_hdp(a.regs);
+                mes.conectar_motor(&a, Motor::Graficos, &cola)?;
+            }
+            None => gfx::poner_anillo(&a, &self.graficos),
+        }
+        let r = gfx::iniciar_graficos(&a, &p, &self.graficos)?;
+        gfx::rematar(&a, &p);
+        Ok(r)
+    }
+
+    fn motor(&self, motor: Motor) -> &AnilloMotor {
+        match motor {
+            Motor::Graficos => &self.graficos,
+            Motor::Computo => &self.computo,
+            Motor::Copias => &self.copias,
+        }
+    }
+
+    fn motores(&self) -> [&AnilloMotor; 3] {
+        [&self.graficos, &self.computo, &self.copias]
+    }
+
+    /// El anillo de un motor, si está en marcha.
+    pub fn anillo(&self, motor: Motor) -> Option<&dyn Anillo> {
+        let a = self.motor(motor);
+        a.vivo().then_some(a as &dyn Anillo)
+    }
+
+    /// Un espacio de direcciones nuevo y vacío. Se devuelve al soltarlo.
+    pub fn espacio_nuevo(&self) -> R<Box<dyn EspacioGpu>> {
+        let ocupado = |vmid| self.motores().iter().any(|a| a.ocupa(vmid));
+        Ok(Box::new(self.espacios.crear(ocupado)?))
+    }
+
+    pub fn generacion(&self) -> &General {
+        &self.generacion
+    }
+
+    /// Lo que el dibujo de GFX9 necesita saber del chip.
+    pub fn forma(&self) -> Option<Forma> {
+        let p = self.perfil();
+        let c = self.acceso().leer(gc::GB_ADDR_CONFIG);
+        (p.gen_ == Gen::G9).then_some(Forma { motores: 1 << (c >> 19 & 3), tuberias: 1 << (c & 7) })
+    }
+
+    /// Resultado de cada etapa del último arranque.
+    pub fn etapas(&self) -> Vec<(String, R<String>)> {
+        self.etapas.borrow().iter().map(|(n, r)| (String::from(*n), r.clone())).collect()
+    }
+
+    /// Atiende el aviso de la gráfica; llamarla de más no hace daño.
+    pub fn interrupcion(&self) -> Vec<Evento> {
+        self.sucesos.entregar()
+    }
+
+    /// Entrega y olvida los fallos de memoria de un VMID.
+    pub fn tomar_fallos(&self, vmid: u32) -> Vec<FalloMemoria> {
+        self.sucesos.apartar();
+        self.sucesos.tomar_fallos(vmid)
+    }
+
+    /// Busca anillos colgados y los recupera, uno por llamada; devuelve lo que
+    /// hubo que hacer.
+    pub fn vigilar(&self, ahora_us: u64) -> Option<String> {
+        let colgados = self.motores().map(|a| a.detenido(ahora_us, LIMITE_COLGADO_US));
+        let a = self.motores().into_iter().zip(colgados).find_map(|(a, colgado)| (colgado || self.a_medias(a)).then_some(a))?;
+        Some(self.recuperar(a.motor()).unwrap_or_else(|e| e.texto))
+    }
+
+    /// Un motor que no volvió con el primer intento y al que le falta el segundo.
+    fn a_medias(&self, a: &AnilloMotor) -> bool {
+        !a.vivo() && self.intentos[a.motor() as usize].get().0 == 1
+    }
+
+    /// Para las pruebas: si `motor` quedó con trabajo sin terminar, lo recupera.
+    pub fn recuperar_si_quedo(&self, motor: Motor) -> Option<String> {
+        let a = self.motor(motor);
+        let quedo = a.vivo() && !a.ocioso() || self.a_medias(a);
+        quedo.then(|| self.recuperar(motor).unwrap_or_else(|e| e.texto))
+    }
+
+    /// Recupera un motor colgado con un solo paso, de lo que menos rompe a lo
+    /// que más: matar el trabajo, reiniciar el motor, repetirlo desde más abajo
+    /// (modo 2, en las integradas) y retirarlo. Nunca reinicia la tarjeta
+    /// entera: eso apagaría la pantalla (`motor::tarjeta`).
+    pub fn recuperar(&self, motor: Motor) -> R<String> {
+        let cuenta = &self.intentos[motor as usize];
+        let paso = self.seguidas(motor);
+        let antes = format!("{motor:?} colgado. {}", self.generacion.volcado(&*self.regs, self.motor(motor)));
+        if motor != Motor::Copias && self.matar(motor) {
+            return Ok(format!("{antes}\nRecuperado: trabajos matados en los sombreadores; el motor siguió"));
+        }
+        let hecho = if paso >= 2 {
+            self.retirar(motor);
+            String::from("se retiró: se colgó otra vez después de reiniciarlo")
+        } else if paso == 1 && self.perfil().integrada {
+            self.reiniciar_todo()
+        } else if motor == Motor::Copias {
+            sdma::reiniciar(&self.acceso());
+            self.arrancar_copias();
+            String::from("motor de copias reiniciado")
+        } else {
+            self.reiniciar_grafico()
+        };
+        cuenta.set((paso.saturating_add(1), self.motor(motor).completada()));
+        let hermanos = self.revisar_hermanos(motor);
+        match self.falla_de(motor) {
+            Some(e) => Err(Falla::nueva(format!("{antes}\nNo se recuperó ({hecho}): {e}{hermanos}"))),
+            None => Ok(format!("{antes}\nRecuperado: {hecho}{hermanos}")),
+        }
+    }
+
+    /// Recuperaciones seguidas de un motor sin que haya vuelto a trabajar bien.
+    fn seguidas(&self, motor: Motor) -> u32 {
+        let (seguidas, marca) = self.intentos[motor as usize].get();
+        let desde = self.motor(motor).completada().saturating_sub(marca);
+        if desde >= TRABAJOS_DE_CONFIANZA { 0 } else { seguidas }
+    }
+
+    /// Por qué no está en marcha un motor, según su etapa.
+    pub fn falla_de(&self, motor: Motor) -> Option<Falla> {
+        let etapa = nombre_etapa(motor);
+        self.etapas.borrow().iter().find(|(n, _)| *n == etapa).and_then(|(_, r)| r.as_ref().err().cloned())
+    }
+
+    /// Un reinicio alcanza a otros motores: los que no volvieron se dicen y
+    /// quedan a medias, para que se intente una vez más.
+    fn revisar_hermanos(&self, motor: Motor) -> String {
+        let mut s = String::new();
+        for otro in [Motor::Graficos, Motor::Computo, Motor::Copias] {
+            let Some(e) = self.falla_de(otro).filter(|_| otro != motor) else { continue };
+            if self.seguidas(otro) == 0 {
+                self.intentos[otro as usize].set((1, self.motor(otro).completada()));
+            }
+            s += &format!("\nPero {otro:?} no está en marcha: {e}");
+        }
+        s
+    }
+
+    /// Deja fuera de uso un motor que se cuelga siempre: lo suyo pasa al
+    /// procesador.
+    fn retirar(&self, motor: Motor) {
+        if motor == Motor::Copias {
+            sdma::parar(&self.acceso());
+            self.copias.vaciar();
+        } else {
+            // Lo atorado se suelta con el reinicio; el otro motor vuelve.
+            self.reiniciar_grafico();
+            if self.motor(motor).vivo() {
+                // Ya no recibirá nada: que la cola no salga no cambia el resultado.
+                let _ = self.sacar_cola(motor);
+            }
+        }
+        self.motor(motor).poner_vivo(false);
+        self.etapa(nombre_etapa(motor), &[], || Err(Falla::nueva("retirado: se colgaba una y otra vez")));
+    }
+
+    /// Mata en los sombreadores lo pendiente de un anillo; verdadero si con eso
+    /// el anillo terminó.
+    fn matar(&self, motor: Motor) -> bool {
+        let anillo = self.motor(motor);
+        if !anillo.vivo() {
+            return false;
+        }
+        let a = self.acceso();
+        let hecha = anillo.completada();
+        for vmid in (0..16).filter(|&v| anillo.ocupa(v)) {
+            let r = if a.gen_ == Gen::G9 { grafico::matar_trabajo(a.regs, vmid) } else { gfx::matar_trabajo(&a, vmid) };
+            if r.is_err() {
+                return false;
+            }
+        }
+        for _ in 0..200 {
+            if anillo.ocioso() {
+                anillo.perder(hecha);
+                return true;
+            }
+            self.regs.pausa_us(1000);
+        }
+        false
+    }
+
+    /// Saca la cola de un motor de donde esté conectada.
+    fn sacar_cola(&self, motor: Motor) -> R<()> {
+        let a = self.acceso();
+        match (&self.mes, motor) {
+            (Some(mes), _) => mes.desconectar_motor(&a, motor, self.generacion.campana(motor)),
+            (None, Motor::Computo) if a.gen_ == Gen::G9 => computo::parar(a.regs, Lugar::default()).map(|_| ()),
+            (None, Motor::Computo) => colas::retirar_trabajos(&a).map(|_| ()),
+            // El anillo gráfico no es una cola: se detiene con su procesador.
+            _ => Ok(()),
+        }
+    }
+
+    /// Reinicia gráficos y cómputo y los vuelve a arrancar.
+    fn reiniciar_grafico(&self) -> String {
+        let a = self.acceso();
+        self.graficos.poner_vivo(false);
+        self.computo.poner_vivo(false);
+        let mut s = String::new();
+        if self.mes.is_none() && self.etapa_bien(RLC) {
+            if let Err(e) = self.sacar_cola(Motor::Computo) {
+                s += &format!("la cola de cómputo no salió ({e}); ");
+            }
+        }
+        let rs64 = self.rs64().unwrap_or(false);
+        match gfx::reiniciar(&a, rs64) {
+            Ok(t) => s += &t,
+            Err(e) => {
+                // Sin haber reiniciado, repetir el arranque encima lo empeora.
+                for etapa in [GRAFICOS, COMPUTO] {
+                    self.etapa(etapa, &[], || Err(e.clone()));
+                }
+                return s + &format!("no se pudo reiniciar: {e}");
+            }
+        }
+        if let Some(mes) = &self.mes {
+            mes.apagar(&a);
+        }
+        if a.gen_ == Gen::G9 {
+            // El reinicio se lleva lo que el PSP cargó en los procesadores (E-209).
+            self.etapa(CARGA, &[PSP], || self.cargar_grafico());
+        }
+        self.repartir();
+        self.arrancar_grafico();
+        s
+    }
+
+    /// El microcódigo del motor gráfico, sin tocar el del SDMA, que sigue.
+    fn cargar_grafico(&self) -> R<String> {
+        let mut n = 0u32;
+        for pieza in microcodigo::piezas(&self.perfil(), &self.microcodigo)? {
+            if !pieza.nombre.starts_with("SDMA") {
+                self.psp.cargar(&pieza)?;
+                n += 1;
+            }
+        }
+        Ok(format!("{n} piezas cargadas otra vez"))
+    }
+
+    /// Reinicio de modo 2 y arranque entero. La pantalla y la memoria siguen.
+    fn reiniciar_todo(&self) -> String {
+        let mut s = String::from("reinicio de modo 2 y arranque entero");
+        for a in self.motores() {
+            a.poner_vivo(false);
+        }
+        if let Err(e) = self.psp.cerrar() {
+            s += &format!(" (el PSP no cerró: {e})");
+        }
+        if let Err(e) = energia::modo2(&*self.regs, &self.perfil()) {
+            s += &format!(" (la SMU no reinició: {e})");
+        }
+        self.psp.olvidar();
+        self.generacion.abrir_grafico(false);
+        self.arrancar(None);
+        s
+    }
+
+    /// Detiene los motores y devuelve al PSP lo suyo. Sigue aunque algo falle:
+    /// el error junta todo lo que no salió.
+    pub fn suspender(&self) -> R<()> {
+        let (a, p) = (self.acceso(), self.perfil());
+        let mut fallas = Vec::new();
+        for m in self.motores() {
+            if m.vivo() {
+                fallas.extend(m.esperar(Valla(m.emitida()), PLAZO_VACIAR_US).err());
+            }
+        }
+        // Sin el motor encendido, sus registros no contestan.
+        if self.etapa_bien(REPARTO) {
+            gfx::apagar_avisos(&a);
+            for m in [Motor::Graficos, Motor::Computo] {
+                if self.motor(m).vivo() {
+                    fallas.extend(self.sacar_cola(m).err());
+                }
+            }
+            if let Some(mes) = &self.mes {
+                if self.etapa_bien(PLANIFICADOR) {
+                    fallas.extend(mes.parar(&a).err());
+                } else {
+                    mes.apagar(&a);
+                }
+            }
+            sdma::parar(&a);
+            gfx::detener(&a, self.rs64().unwrap_or(false));
+            if p.gen_ == Gen::G9 && self.etapa_bien(RLC) {
+                fallas.extend(grafico::detener_rlc(a.regs).err());
+            }
+        }
+        for m in self.motores() {
+            m.poner_vivo(false);
+        }
+        fallas.extend(self.psp.cerrar().err());
+        self.sucesos.interrupciones.apagar();
+        if self.etapa_bien(ENERGIA) {
+            fallas.extend(energia::permitir_apagado(a.regs, &p).err());
+        }
+        self.generacion.abrir_grafico(false);
+        self.etapas.borrow_mut().clear();
+        if fallas.is_empty() {
+            return Ok(());
+        }
+        let textos: Vec<String> = fallas.into_iter().map(|f| f.texto).collect();
+        Err(Falla::nueva(format!("al suspender la gráfica: {}", textos.join("; "))))
+    }
+
+    /// Arranca todo otra vez tras `suspender`, con los mismos espacios de
+    /// clientes. Es error si un motor no volvió.
+    pub fn reanudar(&self) -> R<()> {
+        // Si la máquina estuvo sin corriente, el PSP no recuerda nada.
+        self.psp.olvidar();
+        self.gart.reanudar()?;
+        self.espacios.reponer()?;
+        self.intentos.iter().for_each(|i| i.set((0, 0)));
+        self.arrancar(None);
+        let malas: Vec<String> =
+            self.etapas.borrow().iter().filter_map(|(n, r)| r.as_ref().err().map(|e| format!("{n}: {e}"))).collect();
+        if malas.is_empty() { Ok(()) } else { Err(Falla::nueva(format!("al reanudar la gráfica: {}", malas.join("; ")))) }
+    }
+
+    pub fn informe(&self) -> String {
+        let mut s = format!("Motores de la gráfica: {}\n", self.perfil().texto());
+        for (nombre, r) in &*self.etapas.borrow() {
+            s += &match r {
+                Ok(t) => format!("  bien   {nombre}: {t}\n"),
+                Err(e) => format!("  FALLA  {nombre}: {e}\n"),
+            };
+        }
+        s += &format!("{}\n{}\n", self.configuracion.borrow(), self.gart.informe());
+        let (espacios, tablas) = self.espacios.en_uso();
+        s += &format!("espacios de clientes: {espacios} de 15, {tablas} tablas de páginas\n");
+        s += &format!("{}\n{}\n", self.sucesos.interrupciones.informe(), self.psp.informe());
+        if let Some(mes) = self.mes.as_ref().filter(|_| self.etapa_bien(RLC)) {
+            s += &format!("MES: {}\n", mes.estado(&self.acceso()));
+        }
+        for a in self.motores() {
+            s += &format!("{}\n", a.informe());
+        }
+        s += &format!("órdenes rechazadas: {}\n", self.sucesos.rechazos());
+        for f in &self.sucesos.fallos() {
+            s += &format!("{}\n", f.texto());
+        }
+        s
+    }
+}
+
+fn nombre_etapa(motor: Motor) -> &'static str {
+    match motor {
+        Motor::Graficos => GRAFICOS,
+        Motor::Computo => COMPUTO,
+        Motor::Copias => COPIAS,
+    }
+}
+
+impl Probada for Conjunto {
+    fn anillo(&self, m: Motor) -> Option<&dyn Anillo> {
+        Conjunto::anillo(self, m)
+    }
+
+    fn propio(&self, m: Motor) -> &AnilloMotor {
+        self.motor(m)
+    }
+
+    fn falla_de(&self, m: Motor) -> Option<Falla> {
+        Conjunto::falla_de(self, m)
+    }
+
+    fn espacio_nuevo(&self) -> R<Box<dyn EspacioGpu>> {
+        Conjunto::espacio_nuevo(self)
+    }
+
+    fn tomar_fallos(&self, vmid: u32) -> Vec<FalloMemoria> {
+        Conjunto::tomar_fallos(self, vmid)
+    }
+
+    fn regs(&self) -> &dyn Registros {
+        &*self.regs
+    }
+
+    fn sucesos(&self) -> &Sucesos {
+        &self.sucesos
+    }
+
+    fn etapas(&self) -> Vec<(String, R<String>)> {
+        Conjunto::etapas(self)
+    }
+
+    fn recuperar_si_quedo(&self, m: Motor) -> Option<String> {
+        Conjunto::recuperar_si_quedo(self, m)
+    }
+
+    fn reiniciar(&self) -> String {
+        self.reiniciar_grafico()
+    }
+
+    fn copiar(&self, v: &mut Vec<u32>, origen: u64, destino: u64, largo: u32) {
+        paquetes::copiar(v, self.perfil().gen_, origen, destino, largo);
+    }
+
+    /// `s_endpgm`, que RDNA 3 cambió de número.
+    fn terminar(&self) -> u32 {
+        if self.perfil().gen_ >= Gen::G11 { 0xbfb0_0000 } else { 0xbf81_0000 }
+    }
+
+    /// Miden por `smu::energia`, no por aquí.
+    fn medidas(&self) -> Option<R<String>> {
+        None
+    }
+}
+
+impl Drop for Conjunto {
+    fn drop(&mut self) {
+        // Los motores deben soltar la memoria antes de que se devuelva.
+        let _ = self.suspender();
+    }
+}

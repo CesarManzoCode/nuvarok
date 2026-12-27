@@ -121,6 +121,11 @@ pub fn reconocer(ap: &mut dyn AparatoBloques) -> (u32, String) {
         Ok(None) => {}
         Err(e) => fallos = format!("{} [raid: {}]", fallos, e),
     }
+    match raid::firmware::reconocer(ap) {
+        Ok(Some(f)) => return (contenido::RAID_FIRMWARE, format!("{:?}", f)),
+        Ok(None) => {}
+        Err(e) => fallos = format!("{} [raid por firmware: {}]", fallos, e),
+    }
     match volumenes::reconocer(ap) {
         Ok(Some(i)) => return (contenido::FISICO_LVM, format!("{:?}", i)),
         Ok(None) => {}
@@ -215,6 +220,29 @@ pub fn armar_conjunto(miembros: Vec<Box<dyn AparatoBloques>>, degradado: bool, s
     o.degradado = degradado;
     o.solo_lectura = solo_lectura;
     raid::armar(miembros, &o).map(|c| conjunto_nuevo(c, !solo_lectura)).map_err(|e| format!("armar el conjunto: {}", e))
+}
+
+/// Los volúmenes que hizo el firmware en unos discos, con su nombre. `prestar` da
+/// el aparato de un disco: cada volumen recibe el suyo, y no se pisan.
+pub fn armar_firmware(
+    series: Vec<String>,
+    prestar: impl Fn(usize) -> Box<dyn AparatoBloques>,
+    degradado: bool,
+    solo_lectura: bool,
+) -> Result<Vec<(String, Capa)>, String> {
+    let mut discos: Vec<raid::firmware::Disco<dyn AparatoBloques>> =
+        series.into_iter().enumerate().map(|(i, serie)| raid::firmware::Disco { ap: prestar(i), serie }).collect();
+    let hay = raid::firmware::volumenes(&mut discos).map_err(|e| format!("leer los metadatos del firmware: {}", e))?;
+    if hay.is_empty() {
+        return Err(String::from("los discos son del RAID del firmware y no tienen ningún volumen"));
+    }
+    let o = raid::OpcionesArmar { degradado, solo_lectura, ..Default::default() };
+    hay.iter()
+        .map(|v| {
+            let c = raid::firmware::armar(v, |i| Ok(prestar(i)), &o).map_err(|e| format!("armar «{}»: {}", v.nombre, e))?;
+            Ok((v.nombre.clone(), conjunto_nuevo(c, false)))
+        })
+        .collect()
 }
 
 pub fn marcar_fallido(c: &mut raid::Conjunto, i: u32) -> Result<(), String> {

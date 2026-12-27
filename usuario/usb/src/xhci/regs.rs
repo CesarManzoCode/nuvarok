@@ -10,6 +10,7 @@ pub const CAP_HCS2: usize = 0x08;
 pub const CAP_HCC1: usize = 0x10;
 pub const CAP_DBOFF: usize = 0x14;
 pub const CAP_RTSOFF: usize = 0x18;
+pub const CAP_HCC2: usize = 0x1c;
 
 /// `HCCPARAMS1`.
 pub mod hcc1 {
@@ -19,7 +20,21 @@ pub mod hcc1 {
     pub const CSZ: u32 = 1 << 2;
     /// Los puertos tienen control de energía.
     pub const PPC: u32 = 1 << 3;
+    /// Exponente (menos uno) de la mayor tabla de corrientes.
+    pub const CORRIENTES_DESPLAZAMIENTO: u32 = 12;
     pub const XECP_DESPLAZAMIENTO: u32 = 16;
+}
+
+/// `HCCPARAMS2`.
+pub mod hcc2 {
+    /// Con este bit, el `Mult` del contexto de un punto va en cero.
+    pub const LEC: u32 = 1 << 4;
+}
+
+/// Bits de la capacidad «Supported Protocol» de USB 2.
+pub mod protocolo2 {
+    /// El chip pasa solo a L1.
+    pub const HLC: u32 = 1 << 19;
 }
 
 // --- Registros operativos (desde la base + `CAP_LONGITUD`) --------------------------------
@@ -27,12 +42,18 @@ pub mod hcc1 {
 pub const OP_CMD: usize = 0x00;
 pub const OP_STS: usize = 0x04;
 pub const OP_PAGINA: usize = 0x08;
+pub const OP_DNCTRL: usize = 0x14;
 pub const OP_CRCR: usize = 0x18;
 pub const OP_DCBAAP: usize = 0x30;
 pub const OP_CONFIG: usize = 0x38;
 pub const OP_PUERTOS: usize = 0x400;
 /// Tamaño del bloque de registros de cada puerto.
 pub const PUERTO_TAMANO: usize = 0x10;
+/// Desde el `PORTSC` de cada puerto.
+pub const PUERTO_PMSC: usize = 0x04;
+pub const PUERTO_HLPMC: usize = 0x0c;
+/// Aviso `FUNCTION_WAKE` en `DNCTRL`.
+pub const DNCTRL_DESPERTAR: u32 = 1 << 1;
 
 /// `USBCMD`.
 pub mod cmd {
@@ -61,6 +82,10 @@ pub mod crcr {
 }
 
 // --- Registros de ejecución (desde `RTSOFF`) -----------------------------------------------
+
+/// Cuenta de microtramas (14 bits), desde la base de ejecución.
+pub const MFINDEX: usize = 0x00;
+pub const VUELTA_MFINDEX: u32 = 1 << 14;
 
 /// Registros del interruptor `n`, desde la base de ejecución.
 pub const fn interruptor(n: usize) -> usize {
@@ -106,7 +131,7 @@ pub mod portsc {
     pub const CAMBIO_REINICIO: u32 = 1 << 21;
     pub const CAMBIO_ENLACE: u32 = 1 << 22;
     pub const CAMBIO_CONFIGURACION: u32 = 1 << 23;
-    /// Aparato removible: 0 si no lo es.
+    /// El aparato no se puede quitar.
     pub const NO_REMOVIBLE: u32 = 1 << 30;
     /// Reinicio en caliente (solo USB 3).
     pub const REINICIO_CALIENTE: u32 = 1 << 31;
@@ -132,12 +157,29 @@ pub mod portsc {
 
     /// Estados del enlace (`PLS`).
     pub const ENLACE_U0: u32 = 0;
+    pub const ENLACE_U1: u32 = 1;
+    pub const ENLACE_U2: u32 = 2;
+    pub const ENLACE_U3: u32 = 3;
     pub const ENLACE_DESHABILITADO: u32 = 4;
     pub const ENLACE_RX_DETECT: u32 = 5;
     pub const ENLACE_INACTIVO: u32 = 6;
     pub const ENLACE_SONDEO: u32 = 7;
     pub const ENLACE_RECUPERACION: u32 = 8;
+    pub const ENLACE_REINICIO: u32 = 9;
     pub const ENLACE_CUMPLIMIENTO: u32 = 10;
+    pub const ENLACE_REANUDANDO: u32 = 15;
+}
+
+/// `PORTPMSC` y `PORTHLPMC` de un puerto USB 2.
+pub mod pmsc2 {
+    pub const DESPERTAR: u32 = 1 << 3;
+    pub const BESL_SHIFT: u32 = 4;
+    pub const RANURA_SHIFT: u32 = 8;
+    /// El chip pasa solo a L1 (`HLE`).
+    pub const AUTOMATICO: u32 = 1 << 16;
+    /// `PORTHLPMC`: espera hasta L1, en unidades de 256 µs.
+    pub const ESPERA_L1_SHIFT: u32 = 2;
+    pub const BESLD_SHIFT: u32 = 10;
 }
 
 /// Nombre del estado del enlace de un puerto.
@@ -168,6 +210,7 @@ pub mod trb {
     pub const CONFIGURACION: u32 = 2;
     pub const DATOS: u32 = 3;
     pub const ESTADO: u32 = 4;
+    pub const ISOCRONO: u32 = 5;
     pub const ENLACE: u32 = 6;
     pub const NADA: u32 = 8;
     pub const HABILITAR_RANURA: u32 = 9;
@@ -178,6 +221,8 @@ pub mod trb {
     pub const REINICIAR_ENDPOINT: u32 = 14;
     pub const DETENER_ENDPOINT: u32 = 15;
     pub const FIJAR_DEQUE: u32 = 16;
+    pub const REINICIAR_APARATO: u32 = 17;
+    pub const ANCHO_DE_PUERTO: u32 = 21;
     pub const COMANDO_NADA: u32 = 23;
     pub const EVENTO_TRANSFERENCIA: u32 = 32;
     pub const EVENTO_COMANDO: u32 = 33;
@@ -197,6 +242,18 @@ pub mod trb {
     pub const IOC: u32 = 1 << 5;
     /// Datos inmediatos en el parámetro (etapa de configuración).
     pub const IDT: u32 = 1 << 6;
+    /// No interrumpir por el evento de este TRB.
+    pub const BEI: u32 = 1 << 9;
+    /// Isócrono: en el primer intervalo que se pueda.
+    pub const SIA: u32 = 1 << 31;
+    pub const TRAMA_SHIFT: u32 = 20;
+    /// Isócrono: ráfagas del paquete menos una, y paquetes de la última menos uno.
+    pub const RAFAGAS_SHIFT: u32 = 7;
+    pub const ULTIMA_RAFAGA_SHIFT: u32 = 16;
+    /// En una transferencia, lo que queda detrás de este TRB (dentro de `estado`).
+    pub const QUEDA_SHIFT: u32 = 17;
+    /// En una transferencia, a qué interruptor va su evento (dentro de `estado`).
+    pub const INTERRUPTOR_SHIFT: u32 = 22;
     /// Dirección de entrada (etapas de datos y de estado).
     pub const ENTRADA: u32 = 1 << 16;
     /// En órdenes de direccionar: no mandar `SET_ADDRESS`.
@@ -223,13 +280,19 @@ pub mod codigo {
     pub const RANURA_NO_HABILITADA: u8 = 11;
     pub const ENDPOINT_NO_HABILITADO: u8 = 12;
     pub const PAQUETE_CORTO: u8 = 13;
+    pub const ANILLO_VACIO: u8 = 14;
+    pub const ANILLO_SIN_LUGAR: u8 = 15;
     pub const ERROR_PARAMETRO: u8 = 17;
     pub const ERROR_ESTADO_CONTEXTO: u8 = 19;
+    pub const SERVICIO_PERDIDO: u8 = 23;
     pub const COMANDO_DETENIDO: u8 = 24;
     pub const COMANDO_ABORTADO: u8 = 25;
     pub const DETENIDO: u8 = 26;
     pub const DETENIDO_LARGO_INVALIDO: u8 = 27;
     pub const DETENIDO_PAQUETE_CORTO: u8 = 28;
+    pub const DESBORDE_ISOCRONO: u8 = 31;
+    pub const ANCHO_BANDA_SECUNDARIO: u8 = 35;
+    pub const TRANSACCION_PARTIDA: u8 = 36;
 }
 
 /// Nombre de un código de finalización.
@@ -280,6 +343,8 @@ pub fn nombre_codigo(codigo: u8) -> &'static str {
 
 /// Tipos de endpoint del contexto.
 pub mod tipo_ep {
+    pub const ISOCRONO_SALIDA: u32 = 1;
+    pub const ISOCRONO_ENTRADA: u32 = 5;
     pub const BULK_SALIDA: u32 = 2;
     pub const INTERRUPCION_SALIDA: u32 = 3;
     pub const CONTROL: u32 = 4;

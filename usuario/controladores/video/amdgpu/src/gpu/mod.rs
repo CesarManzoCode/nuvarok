@@ -6,11 +6,12 @@
 //! pantalla, así que un motor que no arranca deja la imagen como estaba.
 
 pub mod anillo;
+pub mod generacion;
 pub mod microcodigo;
 pub mod paquetes;
 mod prueba;
 pub mod registros;
-mod sucesos;
+pub mod sucesos;
 mod volcado;
 
 use crate::gfx::v9::{computo, foto, grafico};
@@ -23,7 +24,7 @@ use crate::smu::v12 as smu;
 pub use concentrador::FalloMemoria;
 pub use grafico::Configuracion;
 pub use interrupciones::Entrada;
-pub use prueba::probar;
+pub use prueba::{Probada, probar};
 pub use sucesos::Evento;
 
 use crate::interfaz::{Anillo, Bufer, Clase, EspacioGpu, Falla, MemoriaVideo, Microcodigo, Motor, R, Registros};

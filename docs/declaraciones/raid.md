@@ -51,7 +51,18 @@ simétrica y asimétrica), de uno a 1920 miembros, con repuestos. Superbloque
   `comprobar(reparar)`, `crecer(nuevos)`, `detener`, `tomar_avisos`,
   `ultimo_error`. El índice `i` es el orden en que se dieron los aparatos.
 
+- `firmware`: los volúmenes que hizo el firmware de la máquina, en Intel RST
+  (IMSM), DDF de SNIA y Promise (el de los chips AMD y ATI anteriores a
+  RAIDXpert2), según [I-129](../investigacion/externa/I-129.md). `reconocer(ap)`
+  → `Formato`; `volumenes(&mut discos)` → los volúmenes que hay en ellos;
+  `armar(volumen, tomar, &OpcionesArmar)` → `Conjunto`. IMSM reconoce cada disco
+  por su número de serie, que da quien llama.
+
 **Promesas**:
+- Los metadatos del firmware no se escriben nunca. Un volumen suyo con
+  redundancia queda de solo lectura; uno en franjas o lineal se puede escribir.
+  No se usan los discos que el firmware dio por fallidos, atrasados o a medio
+  reconstruir.
 - Un miembro que falla una escritura sale del conjunto y queda anotado en los
   demás antes de que la escritura se dé por buena. El que tiene la última copia
   de algo no sale: el error va a quien pidió la operación.
@@ -89,6 +100,19 @@ disposiciones de paridad que no son las cuatro de arriba. No arma superbloques
 - Que mdadm arme un conjunto hecho aquí, y al revés, sale del formato
   documentado; no se ha comprobado con mdadm.
 
+## Lo que falta
+
+- Escribir en los volúmenes de firmware con redundancia: exige marcarlos en uso y
+  anotar fallos y bloques malos en sus metadatos. Hoy, `SoloLectura`.
+- RAIDXpert2 (AMD Ryzen): no hay descripción pública de su formato; sus discos no
+  se reconocen.
+- De IMSM: volúmenes a medio cambiar de forma, con caché en NVM, partidos entre
+  controladoras o RAID 1E. De DDF: discos de 4 KiB por bloque, RAID 6, 1E de copia
+  corrida, RAID 50 y demás anidados que no sean espejos en franja. Todo eso da
+  `NoSoportado`, salvo los discos DDF de 4 KiB, que no se reconocen.
+- Los formatos de otros fabricantes de RAID por software (Silicon Image, JMicron,
+  VIA, NVIDIA): no se reconocen.
+
 ## Se toca libremente
 
 - Los tamaños elegidos al crear (tramo del mapa, alineación de los datos) y
@@ -116,7 +140,8 @@ disposiciones de paridad que no son las cuatro de arriba. No arma superbloques
 
 ## Pruebas
 
-En [inicio](inicio.md) (`pruebas/raid.rs`), con discos en memoria que fallan a
+`firmware` no tiene ninguna: no se ha compilado ni probado con un disco. Lo demás,
+en [inicio](inicio.md) (`pruebas/raid.rs`), con discos en memoria que fallan a
 pedido y con partes de la zona `Uso::Raid` de la USB:
 - cada nivel y disposición (y los tres superbloques) escribe, relee, comprueba
   la paridad o las copias, se detiene y se arma en otro orden;

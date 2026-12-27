@@ -64,8 +64,11 @@ Investigación: [I-054](../investigacion/externa/I-054.md).
   `motores_repuestos`.
 - El servicio no acepta sombreadores propios en su espacio, porque ese espacio
   alcanza toda la memoria de la gráfica.
-- **Lo que pide al motor** está en el rasgo `Grafica`, que cumple `gpu::Gpu`:
-  anillos, espacios, los fallos de memoria de un VMID y recuperar un motor.
+- **Lo que pide al motor** está en el rasgo `Grafica`, que cumple `motor::motores::Motores`: anillos, espacios, los fallos de memoria
+  de un VMID, recuperar un motor y `forma`.
+- **Qué gráficas:** toda la GFX9. `Forma` (motores de sombreado y tuberías) ajusta en `estado` el recorrido de casillas y el corte de los
+  grupos; en Renoir y Cezanne da las mismas palabras de siempre. En RDNA, `forma` es `None` y `nuevo` falla con «no soportado».
+  Escrito el 2026-12-27, sin compilar ni probar.
 
 ## Se toca libremente
 

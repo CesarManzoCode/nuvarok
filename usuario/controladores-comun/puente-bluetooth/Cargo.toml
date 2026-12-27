@@ -1,0 +1,15 @@
+[package]
+name = "puente-bluetooth"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Lo que hablan el servicio de Bluetooth y los módulos de otras familias por los
+# aparatos que él publica.
+[lib]
+path = "src/lib.rs"
+test = false
+bench = false
+
+[dependencies]
+bluetooth-pila = { path = "../../bluetooth-pila" }

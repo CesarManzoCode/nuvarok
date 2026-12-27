@@ -12,7 +12,7 @@ use super::generacion::Generacion;
 use super::registros::Registros as Mapa;
 use crate::base::chips::Version;
 use crate::base::memoria::{BuferVideo, Memorias};
-use crate::gpu::Gpu;
+use crate::motor::motores::Motores;
 use crate::gpu::registros::{Reg, invalidar_hdp, limpiar, poner32, sacar32};
 use crate::interfaz::{Bloque, Bufer, Falla, R, Registros};
 use crate::smu::video::CorrienteVideo;
@@ -117,7 +117,7 @@ impl Motor {
     pub fn nuevo(
         base: Option<u32>,
         memorias: &Memorias,
-        motores: Option<&Gpu>,
+        motores: Option<&Motores>,
         modelo: &Modelo<'_>,
         corriente: CorrienteVideo,
     ) -> R<Motor> {

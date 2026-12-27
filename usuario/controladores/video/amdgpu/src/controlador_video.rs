@@ -17,7 +17,7 @@ use controlador::familias::video::{
     AudioMonitor, BuferCreado, CambioPantalla, Capacidades, CapacidadCodec, ClasePlano, Codificacion, Codificado, Codificar, Colorimetria, Comprobacion,
     ControladorVideo, Cuando,
     Decodificar, Donde, Encendida, Encender, EnPantalla, EstadoConector, EstadoMemoria, EstadoPlano, EstadoTrabajo, Formato, FormaCursor, Gama, Giro,
-    Medidas, MezclaPlano, Norma, Operacion2d, Parte, PedidoBufer, PedidoCodec, Perfil, Que2d, Reanudacion, Senal, Suceso, Tasa, TipoSenal, Zona2d,
+    Medidas, MezclaPlano, Norma, Operacion2d, Parte, PedidoBufer, PedidoCodec, PedidoImportar, Perfil, Que2d, Reanudacion, Senal, Suceso, Tasa, TipoSenal, Zona2d,
     operaciones,
 };
 use controlador::modulo::Diario;
@@ -36,7 +36,9 @@ use crate::dcn::v2_1::{Curva, SalidaActiva, audio};
 use crate::enlace::{Pantalla, SinMotores, Vigilada, falta};
 use crate::gfx::v9::aceleracion::{self, Anillos, Equipo as EquipoAcel, Filtro, Imagen, Rect};
 use crate::gfx::v9::dibujo::{self, Dibujo, Estado};
-use crate::gpu::{self, Evento};
+use crate::gpu::Evento;
+use crate::motor::motores::Motores;
+use crate::motor::tarjeta;
 use crate::interfaz::{Bloque, Bufer, Falla, FormatoPixel, MemoriaVideo, Modo, Motor, R, Superficie, Valla};
 use crate::arranque_general::DelVideo;
 use crate::smu::video::CorrienteVideo;
@@ -163,7 +165,7 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
         let video = DelVideo { motor: Some(generacion::DE_CEZANNE), graficos: (9, 3, 0) };
         arranque::arrancar(&mut etapas, aparato, memoria_fisica, &firmware, &avisos).map(|e| (e, video))
     } else {
-        arranque_general::arrancar(&mut etapas, aparato, memoria_fisica)
+        arranque_general::arrancar(&mut etapas, aparato, memoria_fisica, &firmware, &avisos)
     };
     let Some((e, del_video)) = arrancada else {
         let mut texto = String::from("la gráfica no arrancó:\n");
@@ -210,7 +212,7 @@ fn rect(z: &Zona2d) -> Rect {
     Rect { x: z.x.min(i32::MAX as u32) as i32, y: z.y.min(i32::MAX as u32) as i32, ancho: z.ancho, alto: z.alto }
 }
 
-fn anillos(motores: &Option<gpu::Gpu>) -> &dyn Anillos {
+fn anillos(motores: &Option<Motores>) -> &dyn Anillos {
     match motores {
         Some(m) => m,
         None => &SinMotores,
@@ -303,6 +305,11 @@ impl Radeon {
         self.bufers.get(&bufer).ok_or_else(|| argumento(format!("no existe el búfer {}", bufer)))
     }
 
+    /// Los motores de Cezanne y sus parientes en marcha.
+    fn de_cezanne(&self) -> bool {
+        self.e.motores.as_ref().is_some_and(|m| m.renoir().is_some())
+    }
+
     /// Si tiene un decodificador JPEG que se sabe manejar.
     fn hay_jpeg(&self) -> bool {
         self.jpeg_de().is_some()
@@ -312,13 +319,15 @@ impl Radeon {
     /// puede usarlo: no lleva microcódigo, así que no depende del PSP.
     fn jpeg_de(&self) -> Option<(&'static jpeg::Lugares, CorrienteVideo)> {
         let lugares = jpeg::lugares(self.del_video.motor?)?;
-        // Con `arranque` la energía la gobierna el motor gráfico de Cezanne.
-        let corriente = match (&self.e.motores, &self.e.energia) {
-            (Some(_), _) => CorrienteVideo::JpegV12,
-            (None, Some(e)) => e.jpeg(),
-            (None, None) => CorrienteVideo::Ninguna,
+        // Con `arranque` la energía la gobierna la SMU 12 de Cezanne, y el
+        // motor pide la GART.
+        let corriente = match &self.e.energia {
+            _ if self.de_cezanne() => CorrienteVideo::JpegV12,
+            Some(e) => e.jpeg(),
+            None => CorrienteVideo::Ninguna,
         };
-        let hay = !matches!(corriente, CorrienteVideo::Ninguna) && self.e.regs.bases(Bloque::Vcn).len() > 1;
+        let cabe = !self.de_cezanne() || self.e.memorias.hay_sistema();
+        let hay = cabe && !matches!(corriente, CorrienteVideo::Ninguna) && self.e.regs.bases(Bloque::Vcn).len() > 1;
         hay.then_some((lugares, corriente))
     }
 
@@ -351,11 +360,11 @@ impl Radeon {
         let version = self.del_video.motor.ok_or_else(sin)?;
         let nombre = generacion::firmware(version, self.e.chip.nombre, self.numero_pci);
         let archivo = self.firmware.leer(&nombre)?;
-        // Con `arranque` la energía la gobierna el motor gráfico de Cezanne.
-        let corriente = match (&self.e.motores, &self.e.energia) {
-            (Some(_), _) => CorrienteVideo::V12,
-            (None, Some(e)) => e.video(),
-            (None, None) => CorrienteVideo::Ninguna,
+        // Con `arranque` la energía la gobierna la SMU 12 de Cezanne.
+        let corriente = match &self.e.energia {
+            _ if self.de_cezanne() => CorrienteVideo::V12,
+            Some(e) => e.video(),
+            None => CorrienteVideo::Ninguna,
         };
         let modelo = Modelo {
             version,
@@ -683,6 +692,19 @@ impl Radeon {
         Ok(r?)
     }
 
+    /// Los motores que esperaban su microcódigo, si ya se puede leer. Con ellos
+    /// cambian las capacidades, y eso se dice con `Recuperado`.
+    fn encender_motores(&mut self) -> Option<Vec<Suceso>> {
+        let hecho = arranque_general::encender(&mut self.e, &mut self.etapas)?;
+        // La aceleración es otra: sus vallas empiezan de nuevo.
+        self.ultima_valla = 0;
+        let texto = match hecho {
+            Ok(()) => String::from("los motores de la gráfica ya están en marcha"),
+            Err(f) => format!("FALLO al encender los motores de la gráfica: {}", f),
+        };
+        Some(alloc::vec![Suceso::Aviso(texto), Suceso::Recuperado { perdio_memoria: false }])
+    }
+
     /// Si la memoria de video conserva lo de antes de dormir.
     fn video_conservado(&self) -> bool {
         let Some(t) = &self.e.testigo else { return true };
@@ -713,6 +735,19 @@ impl Radeon {
         // Antes de armar lo nuevo se suelta lo viejo: al soltarse, el motor
         // viejo apaga los anillos de interrupciones.
         e.dibujo = None;
+        // Una tarjeta que se quedó sin corriente no tiene ni su memoria de
+        // video hasta que el BIOS la inicia.
+        let apagada = e.atom.as_mut().filter(|a| e.general.is_some() && !e.chip.integrada && tarjeta::sin_encender(&*e.regs, a));
+        if let Some(atom) = apagada {
+            match tarjeta::encender(&*e.regs, atom) {
+                Ok(t) => self.diario.anotar(format!("la gráfica volvió sin iniciar: {}", t)),
+                Err(f) => {
+                    fallos.push(format!("la tarjeta: {}", f));
+                    e.motores = None;
+                    return fallos;
+                }
+            }
+        }
         if let Some(copia) = &self.tabla_gart {
             if let Err(f) = e.memorias.reponer_gart(copia) {
                 fallos.push(format!("la GART: {}", f));
@@ -731,16 +766,22 @@ impl Radeon {
             }
         }
         let Some(gart) = e.memorias.gart().filter(|_| habia_motor) else { return fallos };
-        match arranque::motor_grafico(&e.regs, gart, &e.memorias, &e.microcodigo) {
+        let hechos = match &e.general {
+            Some(g) => g.motores(&e.regs, gart, &e.memorias, &e.microcodigo),
+            None => arranque::motor_grafico(&e.regs, gart, &e.memorias, &e.microcodigo).map(|m| Motores::Renoir(Box::new(m))),
+        };
+        match hechos {
             Ok(m) => {
                 for (nombre, r) in m.etapas() {
                     if let Err(f) = r {
                         fallos.push(format!("el motor gráfico, {}: {}", nombre, f));
                     }
                 }
-                match Dibujo::nuevo(&m, &e.memorias) {
-                    Ok(d) => e.dibujo = Some(d),
-                    Err(f) => fallos.push(format!("el dibujo: {}", f)),
+                if m.arquitectura().is_some() {
+                    match Dibujo::nuevo(&m, &e.memorias) {
+                        Ok(d) => e.dibujo = Some(d),
+                        Err(f) => fallos.push(format!("el dibujo: {}", f)),
+                    }
                 }
                 e.motores = Some(m);
             }
@@ -892,10 +933,11 @@ impl ControladorVideo for Radeon {
             cursor: self.lado_cursor().map(|l| (l, l)),
             lado_maximo: LADO_MAXIMO,
             formatos,
-            vsync: con_motor && self.e.interrupcion.is_some(),
+            vsync: con_motor && entera && self.e.interrupcion.is_some(),
             gama: if entera { ENTRADAS_GAMA } else { 0 },
             bits: 8,
             sonido: entera,
+            importa: self.e.memorias.hay_sistema() && self.e.aceleracion.is_some(),
             operaciones: if self.e.aceleracion.is_some() {
                 operaciones::LLENAR | operaciones::COPIAR | operaciones::MEZCLAR | operaciones::ESCALAR | operaciones::CONVERTIR
             } else {
@@ -903,7 +945,7 @@ impl ControladorVideo for Radeon {
             },
             motores: if con_dibujo { alloc::vec![Motor::Graficos, Motor::Computo, Motor::Copias] } else { Vec::new() },
             dibuja: con_dibujo,
-            arquitectura: String::from(if con_dibujo { "gfx90c" } else { "" }),
+            arquitectura: String::from(self.e.motores.as_ref().filter(|_| con_dibujo).and_then(Motores::arquitectura).unwrap_or("")),
             codecs: self.codecs(),
             ..Capacidades::default()
         }
@@ -912,6 +954,10 @@ impl ControladorVideo for Radeon {
     // --- Monitores ------------------------------------------------------------------------
 
     fn conectores(&mut self) -> Result<Vec<EstadoConector>, Fallo> {
+        // La que entró sin pantalla no tiene dónde mostrar, y no es un fallo.
+        if self.e.pantalla.is_none() && !self.e.chip.nombre.is_empty() {
+            return Ok(Vec::new());
+        }
         Ok(self.pantalla()?.conectores(&*self.e.regs))
     }
 
@@ -999,6 +1045,36 @@ impl ControladorVideo for Radeon {
         self.siguiente_bufer = id.checked_add(1).ok_or_else(|| Fallo::nuevo(Causa::Lleno, "se acabaron los números de búfer"))?;
         self.bufers.insert(id, Reservado { superficie: Superficie { direccion, ancho, alto, paso, formato }, almacen, nv12 });
         Ok(BuferCreado { id, paso: if pedido.forma.is_some() { paso } else { 0 }, bytes: largo as u64, direccion, memoria: rebanada })
+    }
+
+    /// La pantalla no lee la memoria del sistema: lo importado se copia a un
+    /// búfer de video para mostrarlo.
+    fn importar(&mut self, pedido: &PedidoImportar<'_>) -> Result<BuferCreado, Fallo> {
+        let f = &pedido.forma;
+        let formato = f.formato.pixel().ok_or_else(|| Fallo::no_soportado(&format!("importar una superficie {:?}", f.formato)))?;
+        if f.ancho == 0 || f.alto == 0 || f.ancho > LADO_MAXIMO || f.alto > LADO_MAXIMO {
+            return Err(argumento(format!("superficie de {}×{}: cada lado va de 1 a {}", f.ancho, f.alto, LADO_MAXIMO)));
+        }
+        let (paso, fila) = (pedido.paso, f.ancho * 4);
+        if paso % PASO != 0 || paso < fila {
+            return Err(argumento(format!("paso de {paso} bytes: debe ser múltiplo de {PASO} y de al menos {fila}")));
+        }
+        let precisos = u64::from(paso) * u64::from(f.alto - 1) + u64::from(fila);
+        if pedido.bytes < precisos {
+            return Err(argumento(format!("la superficie ocupa {precisos} bytes y se dieron {}", pedido.bytes)));
+        }
+        let largo = precisos.next_multiple_of(4096);
+        if pedido.desde % 4096 != 0 {
+            return Err(argumento(format!("la superficie empieza en {:#x}, que no es el principio de una página", pedido.desde)));
+        }
+        let b = self.e.memorias.importar(pedido.memoria, pedido.desde, largo)?;
+        let suya = b.memoria().0.clonar(CLON_REBANADA, 0, largo).map_err(|e| Fallo::sistema("MemoriaClonar", e))?;
+        let direccion = b.direccion();
+        let id = self.siguiente_bufer;
+        self.siguiente_bufer = id.checked_add(1).ok_or_else(|| Fallo::nuevo(Causa::Lleno, "se acabaron los números de búfer"))?;
+        let superficie = Superficie { direccion, ancho: f.ancho, alto: f.alto, paso, formato };
+        self.bufers.insert(id, Reservado { superficie, almacen: Almacen::Sistema(Rc::new(b)), nv12: None });
+        Ok(BuferCreado { id, paso, bytes: largo, direccion, memoria: suya })
     }
 
     fn destruir_bufer(&mut self, bufer: u32) -> Result<(), Fallo> {
@@ -1101,7 +1177,7 @@ impl ControladorVideo for Radeon {
 
     fn avisar_vsync(&mut self, conector: u32, si: bool) -> Result<bool, Fallo> {
         let salida = self.salida(conector)?;
-        let si = si && self.e.motores.is_some() && self.e.interrupcion.is_some();
+        let si = si && !self.solo_firmware() && self.e.motores.is_some() && self.e.interrupcion.is_some();
         self.pantalla()?.avisar_vsync(&*self.e.regs, &salida, si)?;
         Ok(si)
     }
@@ -1460,6 +1536,9 @@ impl ControladorVideo for Radeon {
         if let Some(v) = self.video.as_mut() {
             v.recoger(&*self.e.regs);
         }
+        if let Some(sucesos) = self.encender_motores() {
+            return sucesos;
+        }
         let Some(m) = &self.e.motores else { return Vec::new() };
         let ahora = Instante::ahora().como_ns() as u64 / 1000;
         let Some(hecho) = m.vigilar(ahora) else { return Vec::new() };
@@ -1480,7 +1559,7 @@ impl ControladorVideo for Radeon {
     }
 
     fn medidas(&mut self) -> Medidas {
-        let Some(m) = &self.e.motores else {
+        let Some(m) = self.e.motores.as_ref().and_then(Motores::renoir) else {
             let Some(energia) = &self.e.energia else { return Medidas::default() };
             return energia.medir(&*self.e.regs, &self.e.memorias).unwrap_or_else(|f| {
                 self.diario.anotar(format!("no se pudo medir la gráfica: {}", f));
@@ -1512,7 +1591,7 @@ impl ControladorVideo for Radeon {
             Parte::Bios => comprobaciones("atom", crate::atom::probar(&self.e.bios)),
             Parte::Pantalla => self.probar_pantalla(),
             Parte::Motores => match &self.e.motores {
-                Some(m) => comprobaciones("gpu", gpu::probar(m, &self.e.memorias, &self.motor_recuperado)),
+                Some(m) => comprobaciones("gpu", m.probar(&self.e.memorias, &self.motor_recuperado)),
                 None => sin("gpu", "el motor gráfico"),
             },
             Parte::Aceleracion => match &self.e.motores {

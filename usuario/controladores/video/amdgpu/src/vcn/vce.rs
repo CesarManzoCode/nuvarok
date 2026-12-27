@@ -8,7 +8,7 @@ use alloc::format;
 use super::anillo::{Anillo, BYTES};
 use super::carga::{self, Pieza};
 use crate::base::memoria::{BuferVideo, Memorias};
-use crate::gpu::Gpu;
+use crate::motor::motores::Motores;
 use crate::gpu::registros::{Reg, invalidar_hdp, poner32};
 use crate::interfaz::{Bloque, Bufer, Falla, R, Registros};
 use crate::smu::video::CorrienteVideo;
@@ -66,7 +66,7 @@ pub struct Motor {
 impl Motor {
     pub fn nuevo(
         memorias: &Memorias,
-        motores: Option<&Gpu>,
+        motores: Option<&Motores>,
         nombre: &str,
         archivo: &[u8],
         corriente: CorrienteVideo,

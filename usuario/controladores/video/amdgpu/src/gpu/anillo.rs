@@ -3,10 +3,10 @@
 //! memoria que el motor sube al terminar cada trabajo.
 
 use super::espacios::Espacios;
-use super::paquetes::*;
-use super::registros::*;
+use super::generacion::{Generacion, Trabajo};
+use super::paquetes::PM4_NADA;
+use super::registros::{poner32, poner64, sacar32, sacar64};
 use super::sucesos::Sucesos;
-use super::volcado;
 use crate::interfaz::{Anillo, Bufer, Clase, Falla, MemoriaVideo, Motor, R, Registros, Valla};
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
@@ -107,12 +107,12 @@ impl AnilloMotor {
         self.control.direccion() + self.ranura(VALLA) as u64
     }
 
+    fn generacion(&self) -> &dyn Generacion {
+        &**self.espacios.generacion()
+    }
+
     fn campana(&self) -> u32 {
-        match self.motor {
-            Motor::Graficos => CAMPANA_GRAFICOS,
-            Motor::Computo => CAMPANA_COMPUTO,
-            Motor::Copias => CAMPANA_SDMA0,
-        }
+        self.generacion().campana(self.motor)
     }
 
     /// Deja el anillo vacío para un motor detenido. Lo que estaba en vuelo se
@@ -199,7 +199,7 @@ impl AnilloMotor {
                 return Err(Falla::nueva(format!(
                     "anillo de {:?} lleno durante {PLAZO_LUGAR_US} us. {}",
                     self.motor,
-                    volcado::motor(&*self.regs, self)
+                    self.generacion().volcado(&*self.regs, self)
                 )));
             }
             self.sucesos.apartar();
@@ -215,17 +215,13 @@ impl AnilloMotor {
         // El SDMA cuenta en bytes; el CP, en palabras.
         let puntero = if self.motor == Motor::Copias { hasta * 4 } else { hasta };
         poner64(&*self.control, self.ranura(ESCRITURA), puntero);
-        vaciar_hdp(&*self.regs);
+        self.generacion().vaciar_hdp(&*self.regs);
         self.regs.campana64(self.campana(), puntero);
         Ok(())
     }
 
     fn cerrar(&self, v: &mut Vec<u32>, valla: u64) {
-        if self.motor == Motor::Copias {
-            sdma_valla(v, self.direccion_valla(), valla);
-        } else {
-            pm4_valla(v, self.direccion_valla(), valla);
-        }
+        self.generacion().cerrar(v, self.motor, self.direccion_valla(), valla);
     }
 
     /// Corre `paquetes` directamente en el anillo. Solo para lo que arma el
@@ -299,23 +295,13 @@ impl Anillo for AnilloMotor {
         }
         let anterior = self.emitida.get();
         let mut v = Vec::with_capacity(TRAMO as usize);
-        if copias {
-            // El SDMA cumple sus paquetes en orden: no hace falta esperar al anterior.
-            sdma_ib(&mut v, self.escrito.get(), ib, palabras, vmid);
-        } else {
-            let grafico = self.motor == Motor::Graficos;
-            pm4_esperar(&mut v, self.direccion_valla(), anterior as u32, grafico);
-            pm4_tomar_memoria(&mut v);
-            if grafico {
-                pm4_sincronizar_pfp(&mut v);
-                pm4_contexto(&mut v);
-            }
-            pm4_ib(&mut v, ib, palabras, vmid, grafico);
-        }
+        let puesto = self.escrito.get();
+        let trabajo = Trabajo { motor: self.motor, puesto, valla: self.direccion_valla(), anterior, ib, palabras, vmid };
+        self.generacion().trabajo(&mut v, &trabajo);
         let valla = anterior + 1;
         self.cerrar(&mut v, valla);
         if self.motor == Motor::Graficos {
-            pm4_cambiar_bufer(&mut v);
+            self.generacion().tras_valla(&mut v);
         }
         self.publicar(v, valla)?;
         self.por_vmid.borrow_mut()[vmid as usize] = valla;
@@ -342,7 +328,7 @@ impl Anillo for AnilloMotor {
                     "anillo de {:?}: la valla {} no llegó en {plazo_us} us. {}",
                     self.motor,
                     valla.0,
-                    volcado::motor(&*self.regs, self)
+                    self.generacion().volcado(&*self.regs, self)
                 )));
             }
             // Un acceso sin mapa detiene al motor hasta que se le da página.
@@ -353,7 +339,7 @@ impl Anillo for AnilloMotor {
             pasado += paso;
         }
         // Lo que el trabajo dejó en memoria de video se lee fresco.
-        invalidar_hdp(&*self.regs);
+        self.generacion().invalidar_hdp(&*self.regs);
         let (desde, hasta) = self.perdidos.get();
         if (desde..=hasta).contains(&valla.0) {
             return Err(Falla::nueva(format!(

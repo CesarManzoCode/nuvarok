@@ -29,6 +29,7 @@ zonas_protegidas:
 Motor de la gráfica dentro del módulo [ctl-video-amdgpu](ctl-video-amdgpu.md): memoria,
 interrupciones, microcódigo y los tres anillos de órdenes (gráficos, cómputo y
 copias) de la Radeon integrada (GC 9.3, SDMA 4.1.2, PSP 12, SMU 12).
+Los de las demás gráficas están en [video-motores](video-motores.md).
 Investigación: [I-052](../investigacion/externa/I-052.md). Vive en modo usuario
 ([D-021](../decisiones/D-021.md)), sin código de Linux
 ([D-011](../decisiones/D-011.md)).
@@ -51,6 +52,8 @@ Por bloque de hardware, en `usuario/controladores/video/amdgpu/src/`:
   `smu/v12.rs`: energía, relojes y temperatura. `smu/energia.rs`: lo que se mide en las demás generaciones, sin este motor ([ctl-video-amdgpu](ctl-video-amdgpu.md)).
 - `gpu/paquetes.rs`: PM4 y SDMA. `gpu/anillo.rs`: el anillo, común a los tres motores.
 - `gfx/v9/grafico.rs` (RLC y CP), `gfx/v9/computo.rs` (MEC), `sdma/v4.rs` (SDMA).
+- `gpu/generacion.rs`: `Generacion`, lo que la GART, los espacios, los anillos y los sucesos preguntan al chip. `Renoir` contesta con
+  las piezas de aquí; las demás gráficas, con `motor::generacion::General`. Escrito el 2026-12-27, sin compilar ni probar.
 - `gpu/volcado.rs`: estado de un motor. `gpu/prueba.rs`: `probar`. `gpu/mod.rs`: `Gpu`.
 
 ### Interfaz

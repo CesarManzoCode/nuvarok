@@ -32,13 +32,13 @@ pub struct Trozo<'a> {
     pub datos: &'a [u8],
 }
 
-struct Archivo<'a> {
+pub(crate) struct Archivo<'a> {
     nombre: &'a str,
     datos: &'a [u8],
 }
 
 impl<'a> Archivo<'a> {
-    fn abrir(todos: &'a [Microcodigo], nombre: &str) -> R<Archivo<'a>> {
+    pub(crate) fn abrir(todos: &'a [Microcodigo], nombre: &str) -> R<Archivo<'a>> {
         let m = todos
             .iter()
             .find(|m| m.nombre == nombre)
@@ -54,12 +54,12 @@ impl<'a> Archivo<'a> {
         Ok(Archivo { nombre: &m.nombre, datos: &m.datos[..dicho] })
     }
 
-    fn palabra(&self, desde: usize) -> R<u32> {
+    pub(crate) fn palabra(&self, desde: usize) -> R<u32> {
         let b = self.tramo(desde, 4)?;
         Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
     }
 
-    fn tramo(&self, desde: usize, largo: usize) -> R<&'a [u8]> {
+    pub(crate) fn tramo(&self, desde: usize, largo: usize) -> R<&'a [u8]> {
         desde.checked_add(largo).and_then(|f| self.datos.get(desde..f)).filter(|t| !t.is_empty()).ok_or_else(|| {
             Falla::nueva(format!(
                 "microcódigo «{}»: el tramo {desde:#x} (+{largo:#x}) no cabe en {:#x} bytes",
@@ -69,22 +69,22 @@ impl<'a> Archivo<'a> {
         })
     }
 
-    fn version(&self) -> R<u32> {
+    pub(crate) fn version(&self) -> R<u32> {
         self.palabra(16)
     }
 
     /// Desplazamiento y largo del código, según la cabecera común.
-    fn codigo(&self) -> R<(usize, usize)> {
+    pub(crate) fn codigo(&self) -> R<(usize, usize)> {
         Ok((self.palabra(24)? as usize, self.palabra(20)? as usize))
     }
 
-    fn entero(&self) -> R<&'a [u8]> {
+    pub(crate) fn entero(&self) -> R<&'a [u8]> {
         let (desde, largo) = self.codigo()?;
         self.tramo(desde, largo)
     }
 
     /// Un tramo cuyo largo y desplazamiento están en la cabecera, en `campo`.
-    fn lista(&self, campo: usize) -> R<&'a [u8]> {
+    pub(crate) fn lista(&self, campo: usize) -> R<&'a [u8]> {
         self.tramo(self.palabra(campo + 4)? as usize, self.palabra(campo)? as usize)
     }
 }

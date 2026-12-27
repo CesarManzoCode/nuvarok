@@ -186,6 +186,24 @@ pub mod orden {
     pub const EXISTE: u32 = 10;
 }
 
+/// Operaciones de `AcpiEc` sobre un byte del controlador embebido.
+pub mod operacion_ec {
+    pub const LEER: u32 = 0;
+    pub const ESCRIBIR: u32 = 1;
+    /// Cambia solo los bits de la máscara, sin que nada entre en medio.
+    pub const CAMBIAR: u32 = 2;
+}
+
+/// Operaciones de `AcpiPuertosConEc`, de cuatro bytes cada una: puerto (u16),
+/// clase y valor. Las lecturas dejan lo leído en el valor.
+pub mod operacion_puerto {
+    pub const LEER: u8 = 0;
+    pub const ESCRIBIR: u8 = 1;
+    /// Las que caben en una llamada.
+    pub const MAXIMO: usize = 256;
+    pub const BYTES: usize = 4;
+}
+
 /// Estados de energía de un aparato.
 pub mod energia {
     pub const D0: u32 = 0;

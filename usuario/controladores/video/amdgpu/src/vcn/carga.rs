@@ -4,12 +4,12 @@
 
 use alloc::format;
 
-use crate::gpu::Gpu;
+use crate::motor::motores::Motores;
 use crate::interfaz::{Falla, R};
 
 /// Si el PSP ya sabe cargarlo. Mientras no, el módulo no anuncia las normas
 /// que lo necesitan.
-pub fn psp_disponible(_motores: Option<&Gpu>) -> bool {
+pub fn psp_disponible(_motores: Option<&Motores>) -> bool {
     false
 }
 
@@ -24,7 +24,7 @@ pub enum Pieza {
 /// El PSP copia un microcódigo del video a su memoria protegida y dice en qué
 /// dirección de la gráfica quedó. Es el único punto de contacto con él: hoy el
 /// módulo no le sabe pedir esta carga.
-pub fn psp_cargar_video(_motores: Option<&Gpu>, _pieza: Pieza, _imagen: &[u8]) -> R<u64> {
+pub fn psp_cargar_video(_motores: Option<&Motores>, _pieza: Pieza, _imagen: &[u8]) -> R<u64> {
     Err(Falla::nueva("el PSP todavía no carga el microcódigo del video"))
 }
 

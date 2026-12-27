@@ -3,9 +3,9 @@ id: ctl-video-amdgpu
 tipo: declaracion
 capa: pieza
 codigo: usuario/controladores/video/amdgpu
-depende_de: [biblioteca, controlador, pantalla, video, video-atom, video-pantalla, video-gpu, video-aceleracion, video-dibujo, video-flujo]
+depende_de: [biblioteca, controlador, pantalla, video, video-atom, video-pantalla, video-gpu, video-motores, video-aceleracion, video-dibujo, video-flujo]
 decisiones: [D-011, D-017, D-021, D-029, D-031, D-035, D-045, D-052]
-errores: [E-193, E-201, E-272, E-412]
+errores: [E-193, E-201, E-272, E-411, E-412]
 zonas_protegidas:
   - ruta: usuario/controladores/video/amdgpu/src/base/memoria.rs#Vram
     huella: ""
@@ -22,11 +22,12 @@ zonas_protegidas:
 
 Módulo de las gráficas de AMD desde Vega hasta RDNA 4. Las integradas Renoir, Lucienne, Cezanne
 (`1002:1638`, la de la máquina de César) y Barceló van enteras; las demás dan imagen en el modo que
-dejó el firmware, medidas y operaciones 2D por el procesador. Sus partes: [video-pantalla](video-pantalla.md),
-[video-gpu](video-gpu.md), [video-aceleracion](video-aceleracion.md),
+dejó el firmware, medidas y sus motores. Sus partes: [video-pantalla](video-pantalla.md),
+[video-gpu](video-gpu.md), [video-motores](video-motores.md), [video-aceleracion](video-aceleracion.md),
 [video-dibujo](video-dibujo.md), [video-atom](video-atom.md) y el audio de la salida
 ([sonido](sonido.md)). Investigación: [I-048](../investigacion/propia/I-048.md),
-[I-087](../investigacion/externa/I-087.md) e [I-124](../investigacion/externa/I-124.md).
+[I-087](../investigacion/externa/I-087.md), [I-123](../investigacion/externa/I-123.md) e
+[I-124](../investigacion/externa/I-124.md).
 
 ## Qué hace y qué promete
 
@@ -35,7 +36,8 @@ Por bloque de hardware y versión: `dcn/v2_1` (pantalla), `gfx/v9` (gráficos, c
 dibujo), `gmc/v9` (memoria), `sdma/v4` (copias), `psp/v12`, `smu/v12`, `ih/v4`. Común a
 todas: `base` (aparato, tabla de descubrimiento, BIOS, memoria), `atom` y `gpu` (anillos,
 paquetes, sucesos). `arranque` los pone en marcha y `controlador_video` los presenta como
-`ControladorVideo`. `smu` es la energía de todas y `vcn`, el video comprimido.
+`ControladorVideo`. `motor`: los motores de las que no van por `arranque`. `smu` es la energía de todas y
+`vcn`, el video comprimido.
 
 ### Qué camino toma cada gráfica
 `controlador_video::iniciar` elige por el número PCI: las cuatro de arriba van por `arranque`; toda
@@ -43,18 +45,19 @@ otra gráfica AMD, por `arranque_general`, que la reconoce por la versión de su
 (`base/chips.rs`), de Vega 10 a Navi 48.
 - Lo desconocido, y toda AMD anterior a Vega, se rechaza sin haber escrito nada en el aparato: sigue
   la imagen básica. También si el firmware no dejó ninguna salida encendida o no se entiende.
-- **Una versión nueva** agrega su carpeta junto a la que hay (`gfx/v10`…) y se elige por la tabla de
-  descubrimiento. No se cambia una versión que ya anda para que sirva a otra.
+- **Una versión nueva** se agrega a las tablas de `motor/`, elegida por la tabla de descubrimiento. No se cambia lo que corre
+  en la Cezanne para que sirva a otra.
 
 ### Las que no son Renoir ni Cezanne (`arranque_general.rs`)
 - **Pantalla:** las salidas que dejó encendidas el firmware, en su modo, con cambio de superficie,
   vsync, EDID y conectores; puntero por hardware hasta 64×64 en DCN 2.0 a 4.1 si cada salida usa una
   tubería. Ver [video-pantalla](video-pantalla.md).
-- **2D:** por el procesador. No hay motor gráfico, dibujo ni interrupción.
+- **Motores:** arrancan en cuanto se puede leer su microcódigo ([video-motores](video-motores.md)). Con ellos, el 2D va por la
+  gráfica; en Vega y Raven, también el dibujo. Mientras tanto, o si fallan, el 2D va por el procesador.
 - **Energía:** ver «Energía».
 - **Desconexión:** una tarjeta que se lee todo unos se da por `ausente`.
 - **Dormir:** al volver, si la memoria de video no se conservó, se vuelve a leer la pantalla. Una
-  tarjeta que perdió la energía no recupera la imagen: no se sabe iniciarla ni ponerle modo.
+  tarjeta que perdió la energía se enciende con la orden de su BIOS y recupera sus motores, pero no la imagen: no se sabe ponerle modo.
 
 ### Energía (`smu/`)
 La de Renoir y Cezanne es `v12`. Las demás entran por `energia`, que elige por la versión del
@@ -157,8 +160,8 @@ Textos, plazos, y agregar versiones de bloques.
 - **En toda gráfica que no sea Renoir, Lucienne, Cezanne o Barceló:**
   - Cambiar de modo, encender un conector apagado, apagar una pantalla, segundo plano, curva de color y
     sonido por el cable: `NoSoportado`, antes de tocar nada.
-  - Motor gráfico, copias por la gráfica, dibujo, MES y PSP: `motores` vacío; las órdenes y el dibujo contestan que no están.
-  - Reinicio tras un cuelgue de la gráfica: no hay motor que se cuelgue; `reiniciar` contesta `NoSoportado`.
+  - Triángulos y órdenes de clientes en RDNA: `motores` vacío y contestan que no están. Lo demás de los motores, en
+    [video-motores](video-motores.md). Escritos el 2026-12-27, sin compilar ni probar.
   - DCN 2.0.1, 2.0.3, 3.1.3 y 4.2, una salida que junta más de dos partes, más de cuatro tuberías en uso, el BIOS por la tabla VFCT y la
     tabla de descubrimiento en memoria del sistema: no arranca y sigue la imagen básica.
 - **Energía:**
@@ -183,7 +186,7 @@ Textos, plazos, y agregar versiones de bloques.
 - Varias pantallas a la vez, matriz de color, HDR, frecuencia variable, DSC, MST y brillo:
   `aplicar` y lo demás contestan `NoSoportado`.
 - El servicio `video` todavía no ofrece los códecs a los programas.
-- Mostrar memoria de otra gráfica: `NoSoportado`.
+- La pantalla no lee la memoria importada de otra gráfica: hay que copiarla. El servicio `video` todavía no usa `importar`.
 
 ## Pruebas
 Las de cada parte, por `ControladorVideo::probar`, en la sección «video» de

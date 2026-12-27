@@ -17,7 +17,7 @@ const DESDE_EL_FINAL: u64 = 64 << 10;
 pub const LARGO: usize = 10 << 10;
 /// Palabra absoluta con la memoria de video en MiB (RCC_CONFIG_MEMSIZE). Es la
 /// única dirección que se usa antes de tener la tabla.
-const TAMANO_VIDEO: u32 = 0xde3;
+pub const TAMANO_VIDEO: u32 = 0xde3;
 const FIRMA_BINARIO: u32 = 0x2821_1407;
 const FIRMA_TABLA_IP: u32 = 0x5344_5049;
 /// «HARV»: la tabla de bloques que vienen apagados de fábrica.
@@ -215,7 +215,7 @@ fn lista_de_tablas(d: &[u8]) -> R<usize> {
 }
 
 /// Posición de la tabla `numero` del binario (0 bloques, 2 cosecha).
-fn posicion_de(d: &[u8], numero: usize) -> Option<usize> {
+pub(crate) fn posicion_de(d: &[u8], numero: usize) -> Option<usize> {
     let lista = lista_de_tablas(d).ok()?;
     if lista == 16 && numero >= usize::from(u16_en(d, 12).ok()?) {
         return None;
@@ -224,12 +224,12 @@ fn posicion_de(d: &[u8], numero: usize) -> Option<usize> {
     (posicion != 0).then_some(posicion)
 }
 
-fn u16_en(d: &[u8], p: usize) -> R<u16> {
+pub(crate) fn u16_en(d: &[u8], p: usize) -> R<u16> {
     let b = d.get(p..p + 2).ok_or_else(|| fuera(p))?;
     Ok(u16::from_le_bytes([b[0], b[1]]))
 }
 
-fn u32_en(d: &[u8], p: usize) -> R<u32> {
+pub(crate) fn u32_en(d: &[u8], p: usize) -> R<u32> {
     let b = d.get(p..p + 4).ok_or_else(|| fuera(p))?;
     Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
 }

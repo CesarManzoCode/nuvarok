@@ -49,6 +49,8 @@ pub struct Conjunto<D: AparatoBloques + ?Sized = dyn AparatoBloques> {
     /// Sectores de 512 bytes por bloque del conjunto.
     pub(crate) bsec: u64,
     pub(crate) solo_lectura: bool,
+    /// Los metadatos son de un firmware: no se escriben.
+    pub(crate) externo: bool,
     /// Hubo escrituras desde el último punto limpio.
     pub(crate) sucio: bool,
     /// Por dónde va la sincronización pendiente, si la hay.
@@ -219,7 +221,7 @@ impl<D: AparatoBloques + ?Sized> Conjunto<D> {
     /// Anota el estado en todos los miembros que siguen dentro. Si alguno no
     /// se deja escribir, sale y se vuelve a anotar en los demás.
     pub(crate) fn guardar(&mut self) -> Result<(), ErrorRaid> {
-        if self.solo_lectura {
+        if self.solo_lectura || self.externo {
             self.meta_pendiente = false;
             return Ok(());
         }

@@ -199,9 +199,10 @@ fn listar(prueba: &Prueba, arbol: &mut Vec<EntradaUsb>, detalle: &mut Vec<String
     for e in &lista {
         detalle.push(linea(e));
     }
+    // Solo teclados y ratones de arranque: las demás HID son de los módulos de `entrada`.
     let mut hid_sin_manejador = Vec::new();
     for e in lista.iter().filter(|e| !e.es_controlador()) {
-        let hid = e.resumen.iter().take(usize::from(e.interfaces).min(e.resumen.len())).any(|r| r.clase == 3 && r.atendida == 0);
+        let hid = e.resumen.iter().take(usize::from(e.interfaces).min(e.resumen.len())).any(|r| r.clase == 3 && r.subclase == 1 && matches!(r.protocolo, 1 | 2) && r.atendida == 0);
         if hid {
             hid_sin_manejador.push(format!("{:04x}:{:04x}", e.fabricante, e.producto));
         }
@@ -211,7 +212,7 @@ fn listar(prueba: &Prueba, arbol: &mut Vec<EntradaUsb>, detalle: &mut Vec<String
         String::from("el servicio no tiene ningún controlador xHCI (mire el registro: por qué no se entregó o no arrancó cada uno)")
     })?;
     exigir(hid_sin_manejador.is_empty(), || {
-        format!("interfaces HID sin manejador en {}", hid_sin_manejador.join(", "))
+        format!("teclados o ratones sin manejador en {}", hid_sin_manejador.join(", "))
     })?;
     Ok(dice(
         "pidió el árbol al servicio hasta que dejó de cambiar",
