@@ -8,6 +8,7 @@
 
 extern crate alloc;
 
+mod bxt;
 mod icl;
 mod skl;
 mod tablas;
@@ -19,7 +20,7 @@ use controlador::familias::video::{ControladorVideo, Video};
 use controlador::fallo::Fallo;
 use controlador::modulo::Contexto;
 use controlador::Regla;
-use intel_graficas::{Chip, Familia, Plataforma, RelojFijo};
+use intel_graficas::{Chip, Familia, Plataforma};
 
 const INTEL: u16 = 0x8086;
 
@@ -99,8 +100,7 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
             };
             Box::new(skl::Skl { kbl: familia != Skylake, variante })
         }
-        // Su PHY y su PLL son otros: conservan el reloj del firmware.
-        Broxton | GeminiLake => Box::new(RelojFijo),
+        Broxton | GeminiLake => Box::new(bxt::Bxt { glk: familia == GeminiLake }),
         _ => Box::new(icl::Combo::nuevo(familia)),
     };
     intel_graficas::iniciar(contexto, chip_de(familia, nombre), plataforma, dmc_de(familia))
