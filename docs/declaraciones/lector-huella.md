@@ -25,6 +25,8 @@ controlador de la familia [plataforma](plataforma.md) que lo envuelve.
 - `Exportar` da `[1, clase, largo, nombre, datos]`; `Importar` la vuelve a dar a conocer. En
   los de chip con lista falla si el lector ya no la tiene; en los demás la retiene en memoria.
   Guardarla es de quien la exporta ([usuarios](usuarios.md)).
+- Ahorro: tras 5 s sin usarlo suspende el puerto USB y lo reanuda antes de la siguiente orden.
+  No al `0483:2016`, que la fuente no deja suspender; por SPI no hay puerto que suspender.
 - Suspender cancela la lectura y suspende el puerto; reanudar vuelve a preparar el lector.
   Retirado el aparato, contesta ausente.
 

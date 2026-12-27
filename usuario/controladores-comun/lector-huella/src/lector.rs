@@ -12,6 +12,7 @@ use core::pin::Pin;
 use core::task::{Context, Poll, Waker};
 
 use biblioteca::interfaz::Paquete;
+use biblioteca::tiempo::monotonico;
 use controlador::familias::plataforma::{
     Clase, ControladorPlataforma, IdParte, InfoHuella, Lectura, Novedad, Orden, OrdenHuella, Parte, Plantilla, Respuesta, Suceso,
     SucesoHuella,
@@ -24,6 +25,8 @@ use crate::enlace::{AVISO_USB, Enlace, ya};
 
 /// Bytes de un nombre de dedo.
 const LARGO_NOMBRE: usize = 64;
+/// Sin usarlo durante esto, el puerto USB del lector se suspende.
+const OCIO_NS: i64 = 5_000_000_000;
 
 /// Dónde se comparan las huellas.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,6 +132,10 @@ struct Lector<S: Sensor> {
     guardadas: Vec<(u32, Guardada)>,
     diario: Diario,
     dormido: bool,
+    /// Se le puede suspender el puerto cuando está ocioso.
+    ahorra: bool,
+    en_ahorro: bool,
+    ocioso_desde: i64,
 }
 
 /// Toma el aparato USB del contexto y arranca el lector que arma `crear`.
@@ -153,7 +160,21 @@ pub fn iniciar<S: Sensor>(
         enlace.producto(),
         ficha.detalle
     ));
-    let mut lector = Lector { nombre, enlace, ficha, sensor: Some(sensor), tarea: None, guardadas: Vec::new(), diario, dormido: false };
+    // El TouchStrip de UPEK no está entre los que la fuente deja suspender (I-118).
+    let ahorra = enlace.fabricante() != 0 && (enlace.fabricante(), enlace.producto()) != (0x0483, 0x2016);
+    let mut lector = Lector {
+        nombre,
+        enlace,
+        ficha,
+        sensor: Some(sensor),
+        tarea: None,
+        guardadas: Vec::new(),
+        diario,
+        dormido: false,
+        ahorra,
+        en_ahorro: false,
+        ocioso_desde: monotonico(),
+    };
     if let Err(f) = lector.refrescar() {
         lector.diario.avisar(format!("no se pudo listar lo que tiene guardado: {}", f));
     }
@@ -166,7 +187,42 @@ impl<S: Sensor> Lector<S> {
         if self.dormido {
             return Err(Fallo::nuevo(Causa::Suspendido, "el lector está suspendido"));
         }
+        if self.sensor.is_some() {
+            self.activar()?;
+        }
         self.sensor.as_mut().ok_or_else(|| Fallo::nuevo(Causa::Lleno, "hay una inscripción o una comparación en curso"))
+    }
+
+    /// Saca al puerto del ahorro antes de usar el lector.
+    fn activar(&mut self) -> Result<(), Fallo> {
+        if self.en_ahorro {
+            self.enlace.reanudar()?;
+            self.en_ahorro = false;
+        }
+        self.ocioso_desde = monotonico();
+        Ok(())
+    }
+
+    /// Cuándo toca suspender el puerto por ocio (`i64::MAX` si no toca).
+    fn plazo_de_ahorro(&self) -> i64 {
+        if self.ahorra && !self.en_ahorro && !self.dormido && self.tarea.is_none() {
+            self.ocioso_desde.saturating_add(OCIO_NS)
+        } else {
+            i64::MAX
+        }
+    }
+
+    fn ahorrar(&mut self) {
+        if monotonico() < self.plazo_de_ahorro() {
+            return;
+        }
+        match self.enlace.suspender() {
+            Ok(()) => self.en_ahorro = true,
+            Err(f) => {
+                self.ahorra = false;
+                self.diario.avisar(format!("el puerto del lector no se deja suspender: {}", f));
+            }
+        }
     }
 
     /// Vuelve a preguntar al lector qué tiene guardado.
@@ -202,6 +258,7 @@ impl<S: Sensor> Lector<S> {
         let Poll::Ready((sensor, fin)) = tarea.as_mut().poll(&mut Context::from_waker(Waker::noop())) else { return };
         self.tarea = None;
         self.sensor = Some(sensor);
+        self.ocioso_desde = monotonico();
         if self.enlace.cancelado() {
             return;
         }
@@ -388,9 +445,11 @@ impl<S: Sensor> Comun for Lector<S> {
         if self.cancelar() {
             notas.push(String::from("se canceló la lectura de huella en curso"));
         }
-        self.reposar();
-        if let Err(f) = self.enlace.suspender() {
-            notas.push(format!("el puerto del lector no se suspendió: {}", f));
+        if !self.en_ahorro {
+            self.reposar();
+            if let Err(f) = self.enlace.suspender() {
+                notas.push(format!("el puerto del lector no se suspendió: {}", f));
+            }
         }
         self.dormido = true;
         notas
@@ -399,6 +458,7 @@ impl<S: Sensor> Comun for Lector<S> {
     fn reanudar(&mut self) -> Result<Reanudacion, Fallo> {
         self.enlace.reanudar()?;
         self.dormido = false;
+        self.en_ahorro = false;
         let enlace = Arc::clone(&self.enlace);
         enlace.directo(true);
         self.ficha = ya(self.libre()?.preparar(&enlace))?;
@@ -467,11 +527,12 @@ impl<S: Sensor> ControladorPlataforma for Lector<S> {
     }
 
     fn proximo_plazo(&self) -> i64 {
-        self.enlace.proximo_plazo()
+        self.enlace.proximo_plazo().min(self.plazo_de_ahorro())
     }
 
     fn vencer(&mut self) -> Vec<Suceso> {
         self.avanzar();
+        self.ahorrar();
         self.salida()
     }
 }

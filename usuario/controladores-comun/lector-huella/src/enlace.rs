@@ -127,15 +127,15 @@ impl Enlace {
     }
 
     pub fn reiniciar(&self) -> Result<(), Fallo> {
-        self.bus.tomar().usb.as_ref().map_or(Ok(()), |u| u.reiniciar())
+        self.bus.tomar().usb.as_mut().map_or(Ok(()), |u| u.reiniciar())
     }
 
     pub fn suspender(&self) -> Result<(), Fallo> {
-        self.bus.tomar().usb.as_ref().map_or(Ok(()), |u| u.suspender(false))
+        self.bus.tomar().usb.as_mut().map_or(Ok(()), |u| u.suspender(false))
     }
 
     pub fn reanudar(&self) -> Result<(), Fallo> {
-        self.bus.tomar().usb.as_ref().map_or(Ok(()), |u| u.reanudar())
+        self.bus.tomar().usb.as_mut().map_or(Ok(()), |u| u.reanudar())
     }
 
     pub fn despejar(&self, punto: u8) -> Result<(), Fallo> {
