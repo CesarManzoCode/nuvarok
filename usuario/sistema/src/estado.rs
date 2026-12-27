@@ -124,6 +124,8 @@ pub struct Estado {
     conexiones: Vec<(u64, u32, u64)>,
     siguiente_clave: u64,
     teclado: Teclado,
+    /// Hay un renglón nuestro sobre el último de la terminal.
+    encimado: bool,
     /// Quien cumple las teclas especiales, y la conexión con que se anota la
     /// distribución puesta con el atajo.
     teclas: Option<(crate::teclas::Teclas, entorno::configuracion::Configuracion)>,
@@ -178,6 +180,7 @@ impl Estado {
             siguiente_clave: PRIMERA_CLAVE,
             teclado: Teclado::nueva("latinoamericano"),
             teclas: None,
+            encimado: false,
             teclas: None,
             avisos_energia: None,
             aplicador: None,
@@ -1035,17 +1038,28 @@ impl Estado {
             {
                 println!("\nsistema: no se anotó la distribución puesta: {}", f);
             }
-            pantalla::aviso_de_teclado(nombre);
+            match &self.terminal {
+                Some(t) if matches!(self.modo, Modo::Terminal) => {
+                    t.candidatas(Some(&format!("teclado: {}", nombre)));
+                    self.encimado = true;
+                }
+                _ => {
+                    println!("\nteclado: {}", nombre);
+                    self.repintar();
+                }
+            }
+        } else if (salida.panel || (self.encimado && !salida.teclas.is_empty()))
+            && matches!(self.modo, Modo::Terminal)
+            && let Some(t) = &self.terminal
+        {
+            let panel = self.teclado.panel().map(|p| p.renglon());
+            t.candidatas(panel.as_deref());
+            self.encimado = panel.is_some();
         }
-        for (t, _) in salida.teclas {
+        for (t, _) in &salida.teclas {
+            let t = *t;
             if t.presionada {
                 self.tecla(s, t);
-            }
-        }
-        if salida.panel && matches!(self.modo, Modo::Terminal) {
-            let panel = self.teclado.panel().map(|p| p.renglon());
-            if let Some(t) = &self.terminal {
-                t.candidatas(panel.as_deref());
             }
         }
     }

@@ -22,6 +22,7 @@ use nv::interfaz::{Instante, Paquete, TipoObjeto, modo_espera, senales};
 use nv::tiempo::{Duracion, FechaHora, plazo_en};
 use nv::{Canal, Error, Memoria, Proceso};
 use teclado::Teclado;
+use teclado::Accion as AccionDeTecla;
 use entrada::tipo_basico;
 use usb::{EventoUsb, boton, estado_tecla, mascara, modificador, pagina, tipo_evento};
 
@@ -247,8 +248,8 @@ impl Escritorio {
             return;
         }
         let antes = core::mem::replace(&mut self.estilo, estilo);
-        if antes.distribucion != self.estilo.distribucion {
-            self.teclado = Teclado::nueva(&self.estilo.distribucion);
+        if antes.teclado != self.estilo.teclado {
+            self.teclado.configurar(self.estilo.teclado.clone());
         }
         if antes.modo != self.estilo.modo {
             match self.pantalla.cambiar_modo(&self.estilo.modo) {
@@ -903,6 +904,30 @@ impl Escritorio {
         }
     }
 
+    fn de_teclado(&mut self, s: &mut Servidor, salida: teclado::Salida) {
+        // Las de la máquina (volumen, brillo, energía) las cumple `sistema`.
+        for a in salida.acciones {
+            match a {
+                AccionDeTecla::Lanzador => self.ejecutar(s, Accion::Lanzador),
+                AccionDeTecla::Abrir(n) => self.ejecutar(s, Accion::Abrir(n)),
+                _ => {}
+            }
+        }
+        if let Some(nombre) = &salida.cambio {
+            // Se anota para que `sistema` y `linux` sigan con la misma.
+            if let Err(f) = self.sesion.configuracion.fijar("teclado.activa", nombre, None) {
+                self.aviso("Teclado", &format!("no se anotó la distribución puesta: {}", f));
+            }
+            self.aviso("Teclado", nombre);
+        }
+        if salida.panel {
+            self.danos.todo();
+        }
+        for (t, estado) in salida.teclas {
+            self.tecla(s, t, estado);
+        }
+    }
+
     fn tragar(&mut self, codigo: u16) {
         if !self.tragadas.contains(&codigo) && self.tragadas.len() < 16 {
             self.tragadas.push(codigo);
@@ -1266,14 +1291,13 @@ impl Escritorio {
                             if e.pagina == pagina::TECLADO {
                                 self.superior = e.modificadores & (modificador::META_IZQ | modificador::META_DER) != 0;
                             }
-                            if let Some(t) = self.teclado.traducir(&e) {
-                                self.tecla(s, t, e.estado);
-                            }
+                            let salida = self.teclado.procesar(&e);
+                            self.de_teclado(s, salida);
                         }
                         tipo_evento::RATON => self.raton(s, &e),
                         tipo_basico::ABSOLUTO => self.raton_absoluto(s, &e),
                         // Se perdieron avisos: el teclado olvida el acento a medias.
-                        tipo_evento::RESINCRONIZADO => drop(self.teclado.traducir(&e)),
+                        tipo_evento::RESINCRONIZADO => drop(self.teclado.procesar(&e)),
                         _ => {}
                     }
                 }
@@ -1464,7 +1488,9 @@ impl Escritorio {
         let lugares: Vec<(Rect, usize)> =
             self.hijas.iter().enumerate().filter_map(|(i, h)| self.rect_hija(h.id).map(|r| (r, i))).collect();
         let hijas: Vec<(Rect, &Contenido)> = lugares.into_iter().map(|(r, i)| (r, &self.hijas[i].contenido)).collect();
+        let candidatas = self.teclado.panel();
         let escena = Escena {
+            candidatas: candidatas.as_ref(),
             hijas: &hijas,
             estilo: &self.estilo,
             gestor: &self.gestor,
@@ -1927,7 +1953,8 @@ impl Atender for Escritorio {
         if !self.pantalla.mostrando() && (self.animando || !self.danos.vacio()) {
             return plazo_en(Duracion::CERO);
         }
-        plazo_en(CADA_VISTAZO)
+        let vistazo = plazo_en(CADA_VISTAZO);
+        self.teclado.proximo_plazo().map_or(vistazo, |t| vistazo.min(t.plazo()))
     }
 
     fn vuelta(&mut self, s: &mut Servidor) {
@@ -1935,6 +1962,10 @@ impl Atender for Escritorio {
             self.a_la_vista(hecho);
         }
         self.atender_entrada(s);
+        if self.teclado.proximo_plazo().is_some_and(|t| t.vencido()) {
+            let salida = self.teclado.vencer();
+            self.de_teclado(s, salida);
+        }
         let mut cambio = false;
         while let Some(c) = &self.cambios {
             match c.leer() {
@@ -2023,7 +2054,7 @@ pub fn correr(sesion: Sesion, video: Canal, usb: Canal, unida: Option<Canal>) ->
         usb,
         reserva,
         entrada,
-        teclado: Teclado::nueva(&estilo.distribucion),
+        teclado: Teclado::con(estilo.teclado.clone()),
         pantalla,
         compositor,
         atajos,

@@ -2,7 +2,6 @@
 //! puntero, su imagen y la captura del ratón. Todo llega de las ventanas del
 //! escritorio, que ya puso el foco y se quedó con sus atajos.
 
-use alloc::format;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -57,6 +56,9 @@ pub struct Restriccion {
 pub struct Asiento {
     configuracion: Option<Configuracion>,
     distribucion: String,
+    fisico: String,
+    /// La alt derecha es AltGr en la distribución puesta.
+    altgr: bool,
     mapa: Option<(Arc<Abierto>, u32)>,
     /// Teclas apretadas, en códigos de evdev.
     apretadas: Vec<u32>,
@@ -77,23 +79,12 @@ fn milisegundos() -> u32 {
     (Instante::ahora().como_ns() / 1_000_000) as u32
 }
 
-/// El mapa de XKB de una distribución: incluye el de la propia distribución de
-/// Linux (`xkeyboard-config`).
-fn texto_del_mapa(distribucion: &str) -> String {
-    let simbolos = match distribucion {
-        "espanol" => "es",
-        "ingles" => "us",
-        _ => "latam",
-    };
-    format!(
-        "xkb_keymap {{\n\
-         xkb_keycodes {{ include \"evdev+aliases(qwerty)\" }};\n\
-         xkb_types {{ include \"complete\" }};\n\
-         xkb_compat {{ include \"complete\" }};\n\
-         xkb_symbols {{ include \"pc+{simbolos}+inet(evdev)\" }};\n\
-         xkb_geometry {{ include \"pc(pc105)\" }};\n\
-         }};\n\0"
-    )
+/// La distribución puesta: la que se cambió con el atajo, si es una
+/// distribución (un método de entrada no cambia las letras), o la elegida.
+fn puesta(c: &Configuracion) -> Result<(String, String), entorno::Fallo> {
+    let activa = c.leer("teclado.activa")?;
+    let distribucion = if teclado::existe(&activa) { activa } else { c.leer("teclado.distribucion")? };
+    Ok((distribucion, c.leer("teclado.fisico")?))
 }
 
 impl Asiento {
@@ -106,22 +97,25 @@ impl Asiento {
 
     /// `true` si la distribución cambió.
     fn cargar_mapa(&mut self) -> bool {
-        let distribucion = match self.configuracion.as_ref().map(|c| c.leer("teclado.distribucion")) {
+        let (distribucion, fisico) = match self.configuracion.as_ref().map(puesta) {
             Some(Ok(d)) => d,
             Some(Err(f)) => {
                 eprintln!("linux: wayland: no se pudo leer la distribución del teclado: {}", f);
-                String::new()
+                (String::from("latinoamericano"), String::new())
             }
-            None => String::new(),
+            None => (String::from("latinoamericano"), String::new()),
         };
-        if self.mapa.is_some() && distribucion == self.distribucion {
+        if self.mapa.is_some() && distribucion == self.distribucion && fisico == self.fisico {
             return false;
         }
-        let texto = texto_del_mapa(&distribucion);
+        let mut texto = teclado::xkb::mapa(&distribucion, &fisico);
+        texto.push('\0');
         match Fijo::nuevo(texto.as_bytes()) {
             Ok(f) => {
                 self.mapa = Some((Abierto::nuevo(Arc::new(f), o::SOLO_LEER, None), texto.len() as u32));
+                self.altgr = teclado::tiene_altgr(&distribucion);
                 self.distribucion = distribucion;
+                self.fisico = fisico;
                 true
             }
             Err(e) => {
@@ -133,7 +127,7 @@ impl Asiento {
 
     /// Los modificadores apretados y los bloqueos, en los bits del núcleo de XKB.
     fn modificadores(&self) -> (u32, u32) {
-        let ingles = self.distribucion == "ingles";
+        let ingles = !self.altgr;
         let bits = self.apretadas.iter().fold(0, |m, &t| {
             m | match t {
                 42 | 54 => 1,
