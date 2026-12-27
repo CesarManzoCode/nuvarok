@@ -127,6 +127,9 @@ editan a mano.
 - La VRAM por debajo de 64 MiB no se reparte: ahí suele estar la imagen del firmware.
 - PFIFO es de todos: reiniciarlo para el motor de copia tira los canales de gráficos. Por
   eso `copias` no lo reinicia mientras esté compartido.
+- En Maxwell 2 y GP100 el arranque seguro ocupa el PMU, donde corría el programa del VBIOS
+  que cuida los ventiladores: hay que mirar la temperatura la primera vez que se use el
+  motor en una de esas placas.
 - La codificación de los sombreadores no se pudo pasar por un desensamblador: si un
   dibujo falla con «sombreador» en el aviso, se empieza por ahí.
 - Los guiones del VBIOS son datos de la placa: un registro fuera del BAR0 se salta y se
