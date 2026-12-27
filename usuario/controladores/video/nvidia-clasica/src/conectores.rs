@@ -173,12 +173,13 @@ pub fn leer(dcb: &Dcb, bios: &Bios, avisos: &mut Vec<String>) -> Vec<Conector> {
     for s in &dcb.salidas {
         let manejable = matches!(s.tipo, TipoSalida::Tmds | TipoSalida::Lvds | TipoSalida::Dp | TipoSalida::Analogica);
         if !manejable || s.externa {
-            avisos.push(format!(
-                "salida {} ({:?}{}) sin manejar",
-                s.indice,
-                s.tipo,
-                if s.externa { ", con codificador externo" } else { "" }
-            ));
+            avisos.push(if s.externa {
+                // Van por PIOR: no hay fuente pública de la energía y el reloj
+                // del PIOR en estos chips ni de cómo se programa el codificador.
+                format!("salida {} ({:?}) con codificador externo {:#04x}: sin manejar", s.indice, s.tipo, s.externo)
+            } else {
+                format!("salida {} ({:?}) sin manejar", s.indice, s.tipo)
+            });
             continue;
         }
         usables.push(s);
