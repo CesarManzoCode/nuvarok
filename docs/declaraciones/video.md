@@ -17,7 +17,8 @@ zonas_protegidas:
 El servicio de las gráficas (`usuario/video`) y su protocolo con el escritorio y los
 programas. No conoce ninguna gráfica: cada una es un módulo de la familia `video`
 ([controlador](controlador.md)), y lo que sirve a varias está en la biblioteca
-[pantalla](pantalla.md). Módulos: [ctl-video-amdgpu](ctl-video-amdgpu.md).
+[pantalla](pantalla.md). Módulos: [ctl-video-amdgpu](ctl-video-amdgpu.md),
+[ctl-video-intel-gen4](ctl-video-intel-gen4.md).
 Investigación: [I-048](../investigacion/propia/I-048.md),
 [I-073](../investigacion/externa/I-073.md),
 [I-085](../investigacion/externa/I-085.md).

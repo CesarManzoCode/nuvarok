@@ -1746,6 +1746,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-video-intel-gen4"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "intel-pantalla",
+ "pantalla",
+ "video-flujo",
+]
+
+[[package]]
 name = "ctl-wifi-broadcom-fmac"
 version = "0.1.0"
 dependencies = [
@@ -2056,6 +2067,15 @@ version = "0.1.0"
 dependencies = [
  "biblioteca",
  "controlador",
+]
+
+[[package]]
+name = "intel-pantalla"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "pantalla",
 ]
 
 [[package]]
@@ -2469,6 +2489,10 @@ dependencies = [
  "controlador",
  "pantalla",
 ]
+
+[[package]]
+name = "video-flujo"
+version = "0.1.0"
 
 [[package]]
 name = "volumenes"

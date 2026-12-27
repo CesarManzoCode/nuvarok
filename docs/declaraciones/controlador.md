@@ -349,6 +349,7 @@ administrador. El módulo no nota la diferencia.
 - `ctl-periferico-ftdi`, `-cp210x`, `-ch34x`, `-pl2303`, `-cdc-acm`, `-serie-varios`, `-uart-pci`,
   `-paralelo`, `-ccid`, `-nfc` y `-fido`: puertos serie y paralelo, tarjetas, NFC y llaves de
   seguridad: [buses](buses.md).
+- `ctl-video-intel-gen4`: gráficas Intel de generación 4 a 8, sobre [intel-pantalla](intel-pantalla.md).
 
 ## Se toca libremente
 Los módulos (menos lo protegido), los textos, y agregar reglas, ayudas o familias.

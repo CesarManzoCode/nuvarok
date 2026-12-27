@@ -267,7 +267,7 @@ pub fn marcas(chip: &Chip, regs: &Mmio, t: usize, m: &Modo, cursor: u32) {
             let primario = consumo(4).min(tope) as u32;
             let puntero = (linea * 2).min(tope_cursor) as u32;
             let reg = [0x4_5100, 0x4_5104, 0x4_5200];
-            regs.escribir(reg[t.min(2)], primario << 16 | tope_cursor.min(31) as u32 << 8 | puntero);
+            regs.escribir(reg[t.min(2)], primario << 16 | (tope_cursor.min(31) as u32) << 8 | puntero);
         }
         Arquitectura::Gmch if !chip.atom() => {
             // Sin autorrefresco de la memoria.

@@ -64,10 +64,10 @@ pub fn multiplicador(khz: u32) -> u32 {
 fn tiempos(m: &Modo) -> ([u8; 8], [u8; 8]) {
     let (ha, hb) = (m.ancho, m.h_total.saturating_sub(m.ancho));
     let (va, vb) = (m.alto, m.v_total.saturating_sub(m.alto));
-    let ho = m.h_inicio_sinc.saturating_sub(m.ancho);
-    let hw = m.h_fin_sinc.saturating_sub(m.h_inicio_sinc);
-    let vo = m.v_inicio_sinc.saturating_sub(m.alto);
-    let vw = m.v_fin_sinc.saturating_sub(m.v_inicio_sinc);
+    let ho = m.h_sinc_inicio.saturating_sub(m.ancho);
+    let hw = m.h_sinc_fin.saturating_sub(m.h_sinc_inicio);
+    let vo = m.v_sinc_inicio.saturating_sub(m.alto);
+    let vw = m.v_sinc_fin.saturating_sub(m.v_sinc_inicio);
     let reloj = (m.reloj_khz / 10).min(0xffff) as u16;
     let r = reloj.to_le_bytes();
     let uno = [

@@ -90,7 +90,8 @@ fn abrir(aparato: Aparato, recursos: &[(String, nv::Recurso)], mut diario: Diari
     let (vbt, origen_vbt) = match vbt::obtener(memoria_fisica, opregion.as_ref()) {
         Ok((v, de)) => {
             diario.anotar(format!("VBT {} de {}", v.version, de));
-            (Some(v), format!("{} (versión {})", de, v.version))
+            let texto = format!("{} (versión {})", de, v.version);
+            (Some(v), texto)
         }
         Err(f) => {
             diario.avisar(format!("FALLO VBT: {}", f));

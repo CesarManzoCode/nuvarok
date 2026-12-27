@@ -108,6 +108,8 @@ members = [
     "usuario/controladores-comun/sdmmc",
     "usuario/controladores-comun/tactil",
     "usuario/controladores-comun/realtek-wifi-n",
+    "usuario/controladores-comun/intel-pantalla",
+    "usuario/controladores-comun/video-flujo",
 ]
 
 [workspace.package]

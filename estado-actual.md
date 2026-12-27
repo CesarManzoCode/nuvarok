@@ -555,7 +555,7 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [ ] AMD GCN
   - [ ] AMD Vega
   - [ ] AMD RDNA
-  - [ ] Intel generaciones 4 a 8
+  - [~] Intel generaciones 4 a 8; en curso el dibujo, la codificación y parte de la decodificación ([ctl-video-intel-gen4](docs/declaraciones/ctl-video-intel-gen4.md))
   - [ ] Intel generaciones 9 a 12
   - [ ] Intel Xe, Arc y Xe2
   - [ ] NVIDIA Kepler, Maxwell y Pascal
