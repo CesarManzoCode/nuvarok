@@ -18,7 +18,8 @@ Módulo de la familia `wifi` para los Realtek 802.11ax y 802.11be; lo común est
 **RTL8852B y RTL8852BT, por PCIe o USB: interfaz de red que solo escucha (modo
 monitor).** Al tomarlo lee la memoria de fábrica y lo deja apagado; al encenderlo carga el
 firmware (`rtw89/`), prepara el MAC, carga las tablas de banda base, radio y NCTL que trae
-el archivo, ajusta las ganancias de recepción con lo medido en fábrica y recibe. Cambia de
+el archivo, hace las calibraciones de recepción (RCK, RXDCK en cada canal y, en el 8852B,
+DACK), ajusta las ganancias de recepción con lo medido en fábrica y recibe. Cambia de
 canal en 2,4 y 5 GHz con 20, 40 y 80 MHz; entrega las tramas con su tasa y, si llegó el
 informe de la capa física, con su señal. Rehace el encendido si el firmware avisa de que
 se cayó, y suspende, reanuda y se suelta apagando el chip. No transmite nada: todos los
@@ -39,8 +40,8 @@ se cargan escribiendo en el chip y además mandándoselas al firmware.
 
 ### Lo que falta
 Para que los 8852B y 8852BT sean estación o punto de acceso, en orden de dependencia:
-- Calibraciones de la radio (DACK, RCK, RXDCK, IQK, DPK y TSSI) y ajuste térmico. Sin
-  ellas la recepción funciona con menos calidad y no se debe transmitir.
+- El resto de las calibraciones (IQK, DPK y TSSI, y la DACK propia del 8852BT) y el
+  ajuste térmico. Sin ellas no se debe transmitir.
 - Potencia de envío: tablas por tasa y límites por región (traen datos en el elemento de
   potencia del archivo de firmware y en las fuentes), y su seguimiento térmico.
 - Envío: descriptores de trama, anillos de datos e informes de envío en PCIe, puntos de

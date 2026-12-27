@@ -11,6 +11,7 @@ extern crate alloc;
 mod adaptador;
 mod archivo;
 mod banda_base;
+mod calibracion;
 mod chip;
 mod descarga;
 mod efuse;

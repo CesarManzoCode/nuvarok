@@ -23,7 +23,7 @@ use crate::ordenes::Ordenes;
 use crate::recepcion::{INFORME, Paquetes, TRAMA};
 use crate::sintonia::{Ajuste, Sintonia, Sintonizador};
 use crate::transporte::Bus;
-use crate::{banda_base, descarga, encendido, mac};
+use crate::{banda_base, calibracion, descarga, encendido, mac};
 
 /// El canal en que se queda la radio mientras no se pida otro.
 const PRIMERO: Canal =
@@ -108,6 +108,7 @@ impl Radio {
         let mut ordenes = Ordenes::default();
         ordenes.ajustar_descarga(r, self.par)?;
         banda_base::encender(r, self.par, &self.archivo, &mut ordenes, self.fabrica.rfe, corte).con("encender la radio")?;
+        calibracion::al_encender(r, chip).con("calibrar la radio")?;
         let base = self.par.phycap_dir;
         let capacidades = |d: u32| {
             let i = (d as usize).checked_sub(base);
@@ -116,6 +117,7 @@ impl Radio {
         let ajuste = Ajuste::nuevo(self.fabrica.ganancia_rx, capacidades);
         let sintonizador = Sintonizador::nuevo(r, &self.archivo, ajuste, self.fabrica.rfe, corte)?;
         sintonizador.sintonizar(r, chip, &Sintonia::de(&self.canal)?, &mut ordenes, true).con("sintonizar el canal")?;
+        calibracion::en_el_canal(r, chip, &mut ordenes).con("calibrar el canal")?;
         aplicar_filtro(r, &self.filtro, self.interfaz.is_some())?;
         r.bus.escuchar().con("empezar a recibir")?;
         Ok(Encendido { ordenes, sintonizador })
@@ -153,6 +155,7 @@ impl Radio {
         };
         e.sintonizador.sintonizar(&mut self.regs, self.par.chip, &s, &mut e.ordenes, true)?;
         self.canal = *canal;
+        calibracion::en_el_canal(&mut self.regs, self.par.chip, &mut e.ordenes).con("calibrar el canal")?;
         Ok(())
     }
 
