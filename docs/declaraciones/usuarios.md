@@ -3,7 +3,7 @@ id: usuarios
 tipo: declaracion
 capa: pieza
 codigo: usuario/usuarios
-depende_de: [comun, biblioteca, archivos, cripto]
+depende_de: [comun, biblioteca, archivos, cripto, buses, controlador]
 decisiones: [D-011, D-017, D-021, D-029, D-030, D-031, D-035, D-045]
 errores: [E-080, E-081, E-082, E-075, E-119, E-274]
 zonas_protegidas:
@@ -28,6 +28,12 @@ zonas_protegidas:
   - ruta: usuario/usuarios/src/servicio.rs#op_verificar
     huella: ""
     motivo: "Reconoce un testigo o una conexión presentada por otro servicio por el identificador del objeto del núcleo (`id_relacionado`), no por lo que el cliente diga. Es lo que permite a otro servicio saber quién es un programa sin recibir su sesión."
+  - ruta: usuario/usuarios/src/servicio/huella.rs#coincide
+    huella: ""
+    motivo: "Comprueba que la huella que el lector dio por buena es de la cuenta y sigue siendo la guardada. Sin eso entra cualquier dedo registrado en el lector."
+  - ruta: usuario/usuarios/src/servicio/huella.rs#estado_huella
+    huella: ""
+    motivo: "Entrega la sesión tras coincidir, con las mismas guardas que la contraseña (bloqueo y vencimientos)."
   - ruta: usuario/usuarios/src/formato.rs#base
     huella: ""
     motivo: "El formato de los archivos de la base (escapes, campos, marcas, contadores y política). El servicio se niega a arrancar con una base que no entiende; cambiar un campo sin leer lo viejo deja a todos los usuarios guardados fuera."
@@ -195,6 +201,17 @@ los de ese momento); los derechos con nombre se consultan en vivo.
 - las conexiones sin sesión (anónimas) devuelven `SinSesion`; los errores de
   nombre y contraseña son **el mismo** para no decir cuál falló.
 
+**Huella** (`huella.rs` y `servicio/huella.rs`), otra forma de entrar que vale solo en la
+cuenta cuyo usuario la activa. El programa recibe, si se le da, un tercer canal `plataforma`;
+sin él las operaciones de huella contestan que no hay lector. Operaciones: inscribir (40, pide
+la contraseña), estado (41), listar (42), borrar (43), activar (44, pide la contraseña), entrar
+(45, sin sesión) y cancelar (46); el error es el 21 (`Huella`). Hay una lectura a la vez, con
+plazo (30 s para entrar, 120 s para inscribir), y quien la pide pregunta cómo va; al coincidir,
+`estado` entrega la sesión y el canal con `archivos`. Un dedo que no coincide cuenta como un
+intento fallido del origen, y la cuenta bloqueada o vencida no entra. Hasta 10 huellas por
+cuenta. Se guardan en `/sistema/usuarios/huellas` cifradas con AES-GCM, con la llave en
+`huella.clave` (ambos `0o600`); al dar de baja la cuenta se quitan.
+
 **Derechos con nombre.** Cadenas `servicio.accion` que tiene un usuario o un
 grupo. Los de este servicio: `usuarios.administrar`, `usuarios.suplantar`,
 `maquina.dueno`; por convención, `maquina.apagar` y `volumenes.montar` para
@@ -213,7 +230,14 @@ Errores (`ErrorUsuarios`, con texto): `Credenciales`, `Esperar(ms)`,
 `CuentaBloqueada`, `CuentaVencida`, `ContrasenaVencida`, `SinSesion`,
 `YaHaySesion`, `SinDerecho`, `NoExiste`, `YaExiste`, `NombreInvalido`,
 `NumeroEnUso`, `NumerosAgotados`, `EnUso`, `EsDueno`, `ContrasenaCorta(min)`,
-`Invalido`, `Almacen`, `Derivacion`, `Archivos`.
+`Invalido`, `Almacen`, `Derivacion`, `Archivos`, `Huella`.
+
+## Lo que falta
+- Nadie arranca el servicio todavía: quien lo lance le tiene que dar el canal `plataforma`
+  (`conectar_familia("plataforma")`) para que haya huella.
+- La llave de las huellas está junto al archivo: solo protege si el volumen va cifrado.
+- El servicio `plataforma` deja exportar y borrar huellas a cualquier cliente suyo.
+- Ninguna pantalla de entrada usa todavía estas operaciones.
 
 ## Se toca libremente
 - Los textos de los avisos, de los errores y de la pantalla.

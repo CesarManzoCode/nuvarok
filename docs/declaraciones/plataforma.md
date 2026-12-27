@@ -7,6 +7,9 @@ depende_de: [buses, controlador, catalogo, anfitrion, administrador, biblioteca,
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-031, D-035, D-061]
 errores: [E-314]
 zonas_protegidas:
+  - ruta: usuario/buses/src/plataforma.rs#acelerador
+    huella: ""
+    motivo: "Cada contexto de acelerador lo usa solo la conexión que lo creó. Quitarlo deja que un programa lea y ejecute en la memoria de otro."
   - ruta: usuario/buses/src/plataforma/concesion.rs#para
     huella: ""
     motivo: "Qué memoria física se concede al que maneja un aparato del ACPI. Conceder de más deja que un módulo escriba en cualquier parte de la máquina."
@@ -23,7 +26,8 @@ zonas_protegidas:
 La familia de lo que es del equipo y no de un bus ni de un periférico: batería y cargador,
 tapa y botones, brillo, luces, sensores y ventiladores, perfiles, límites de carga,
 vigilantes, TPM, IPMI, huella y aceleradores. La aloja [buses](buses.md) en su propio hilo.
-Investigación: [I-083](../investigacion/externa/I-083.md).
+Investigación: [I-083](../investigacion/externa/I-083.md) y, para huella y aceleradores,
+[I-118](../investigacion/externa/I-118.md).
 
 ## Qué hace y qué promete
 
@@ -44,7 +48,29 @@ Cada uno (`ControladorPlataforma`) tiene partes de una clase (`Clase`); cada par
 Módulos escritos: [batería y adaptador](ctl-plataforma-bateria-acpi.md),
 [tapa y botones](ctl-plataforma-tapa-botones.md), [brillo](ctl-plataforma-brillo-acpi.md),
 [térmica](ctl-plataforma-termica-acpi.md), [WMI](ctl-plataforma-wmi.md) y
-[TPM](ctl-plataforma-tpm.md).
+[TPM](ctl-plataforma-tpm.md); de NPU, [Intel](ctl-plataforma-npu-intel.md) y
+[AMD](ctl-plataforma-npu-amd.md); de huella,
+[Goodix](ctl-plataforma-huella-goodix.md), [Synaptics](ctl-plataforma-huella-synaptics.md),
+[ELAN](ctl-plataforma-huella-elan.md), [Egis](ctl-plataforma-huella-egis.md),
+[FPC](ctl-plataforma-huella-fpc.md), [FocalTech](ctl-plataforma-huella-focaltech.md),
+[Realtek](ctl-plataforma-huella-realtek.md), [MicroarrayTech](ctl-plataforma-huella-mafp.md),
+[Validity](ctl-plataforma-huella-validity.md), [AuthenTec](ctl-plataforma-huella-authentec.md),
+[UPEK](ctl-plataforma-huella-upek.md), [NextBiometrics](ctl-plataforma-huella-nextbiometrics.md),
+[Veridicom](ctl-plataforma-huella-veridicom.md), [U.are.U](ctl-plataforma-huella-uareu.md) y
+[SecuGen](ctl-plataforma-huella-secugen.md). Los de huella comparten
+[lector-huella](lector-huella.md).
+
+### Aceleradores
+El cliente crea un contexto (`CrearContexto` o `CrearContextoColumnas`), reserva memoria en él
+(`Reservar`, `ReservarEn` con la zona), crea colas y manda trabajos (`Enviar`, o
+`ConfigurarUnidad` y `Ejecutar`); el fin llega como suceso con la secuencia. El programa
+compilado lo trae el cliente. Cada contexto es de la conexión que lo creó: otra no lo usa, y al
+irse se destruye. La NPU que no entiende una orden contesta `NoSoportado`.
+
+### Huella
+`Inscribir`, `Verificar`, `Identificar`, `Cancelar`, `Listar`, `Borrar`, `BorrarTodas`,
+`Exportar` e `Importar`; lo que pasa llega como sucesos. El servicio
+[usuarios](usuarios.md) las guarda cifradas y entra con ellas.
 
 ### Lo que se busca aparte
 Las salidas de vídeo con `_BCL` (`acpi-ambito/salida-de-video`), las zonas térmicas de DSDT y
@@ -99,11 +125,12 @@ Ninguna: nada se compiló ni se probó.
 
 ## Lo que falta
 - Módulos: luces y RGB, sensores sueltos, sensores de movimiento, luz y proximidad, perfiles,
-  límites de carga, teclas especiales, vigilantes, IPMI, huella, aceleradores y los de cada
-  marca. El trait y el protocolo ya tienen sus clases y órdenes; hoy no hay quien las
-  conteste.
+  límites de carga, teclas especiales, vigilantes, IPMI y los de cada marca. El trait y el
+  protocolo ya tienen sus clases y órdenes; hoy no hay quien las conteste.
+- Las órdenes de huella no distinguen de quién es cada una: cualquier cliente de la familia
+  puede listar, exportar y borrar las de todos. Falta que el servicio lo limite a quien tenga
+  derecho.
 - Las salidas de vídeo, las zonas térmicas y los WMI solo se buscan si `buses` ya arrancó por
   otro aparato suyo.
 - Los aparatos hallados aparte no se reintentan si no arrancan.
 - Un fallo de memoria que mata al proceso no pasa por el rescate.
-- Un aparato USB (huella) no se puede tomar por el canal de la familia.
