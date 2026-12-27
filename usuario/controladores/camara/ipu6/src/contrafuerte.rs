@@ -41,6 +41,44 @@ const PIDE_VALIDEZ: u32 = 1 << 3;
 const VALIDEZ_VISTA: u32 = 1 << 4;
 const SUELTA_VALIDEZ: u32 = 1 << 5;
 
+/// Dónde están, en cada generación, los registros que se usan para hablar con
+/// el coprocesador de seguridad y para poner en hora el reloj.
+pub struct Canal {
+    pub control_entrada: usize,
+    pub control_salida: usize,
+    pub timbre_entrada: usize,
+    pub timbre_salida: usize,
+    pub dato_entrada: usize,
+    pub dato_salida: usize,
+    pub estado_irq: usize,
+    pub borrar_irq: usize,
+    pub irq_hecho: u32,
+    pub irq_esperando: u32,
+    pub seguridad: usize,
+    pub cargador: usize,
+    pub orden_tejido: usize,
+    pub energia: usize,
+    pub tsw: usize,
+}
+
+pub const SEIS: Canal = Canal {
+    control_entrada: CONTROL_ENTRADA,
+    control_salida: CONTROL_SALIDA,
+    timbre_entrada: TIMBRE_ENTRADA,
+    timbre_salida: TIMBRE_SALIDA,
+    dato_entrada: DATO_ENTRADA,
+    dato_salida: DATO_SALIDA,
+    estado_irq: ESTADO_IRQ,
+    borrar_irq: BORRAR_IRQ,
+    irq_hecho: IRQ_HECHO,
+    irq_esperando: IRQ_ESPERANDO,
+    seguridad: SEGURIDAD,
+    cargador: ARRANQUE_CARGADOR,
+    orden_tejido: ORDEN_TEJIDO,
+    energia: ENERGIA,
+    tsw: TSW,
+};
+
 const MODO_SEGURO: u32 = 1 << 16;
 const AUTENTICADO: u32 = 2;
 const PREPARADO: u32 = 1;
@@ -53,12 +91,12 @@ pub enum Subsistema {
     Proceso,
 }
 
-pub fn seguro(r: &Registros) -> bool {
-    r.leer32(SEGURIDAD) & MODO_SEGURO != 0
+pub fn seguro(r: &Registros, k: &Canal) -> bool {
+    r.leer32(k.seguridad) & MODO_SEGURO != 0
 }
 
-pub fn autenticado(r: &Registros) -> bool {
-    r.leer32(SEGURIDAD) & 0x1f == AUTENTICADO
+pub fn autenticado(r: &Registros, k: &Canal) -> bool {
+    r.leer32(k.seguridad) & 0x1f == AUTENTICADO
 }
 
 /// Referencia del reloj en unidades de 100 kHz.
@@ -118,35 +156,35 @@ pub fn energia(r: &Registros, cual: Subsistema, encender: bool) -> Result<(), Fa
 }
 
 /// Pone de acuerdo los dos extremos del canal con el CSE tras un arranque.
-pub fn reiniciar_canal(r: &Registros) -> Result<(), Fallo> {
-    let entrada = r.leer32(CONTROL_ENTRADA);
-    r.escribir32(CONTROL_ENTRADA, entrada);
-    r.escribir32(CONTROL_SALIDA, FASE_ENTRAR);
+pub fn reiniciar_canal(r: &Registros, k: &Canal) -> Result<(), Fallo> {
+    let entrada = r.leer32(k.control_entrada);
+    r.escribir32(k.control_entrada, entrada);
+    r.escribir32(k.control_salida, FASE_ENTRAR);
     for _ in 0..2000 {
         espera::pausa_us(400);
-        let v = r.leer32(CONTROL_ENTRADA);
+        let v = r.leer32(k.control_entrada);
         match v & !FASE_CONSULTA {
             x if x == FASE_ENTRAR | FASE_SALIR => {
-                r.escribir32(CONTROL_ENTRADA, FASE_ENTRAR | FASE_SALIR);
-                r.escribir32(CONTROL_SALIDA, FASE_CONSULTA);
+                r.escribir32(k.control_entrada, FASE_ENTRAR | FASE_SALIR);
+                r.escribir32(k.control_salida, FASE_CONSULTA);
             }
             FASE_ENTRAR => {
-                r.escribir32(CONTROL_ENTRADA, FASE_ENTRAR | FASE_CONSULTA);
-                r.escribir32(CONTROL_SALIDA, FASE_ENTRAR);
+                r.escribir32(k.control_entrada, FASE_ENTRAR | FASE_CONSULTA);
+                r.escribir32(k.control_salida, FASE_ENTRAR);
             }
             FASE_SALIR => {
-                r.escribir32(CONTROL_ENTRADA, FASE_SALIR);
-                r.escribir32(TIMBRE_ENTRADA, 0);
-                r.escribir32(CONTROL_ENTRADA, SUELTA_VALIDEZ | VALIDEZ_VISTA | PIDE_VALIDEZ | FASE_CONSULTA);
-                r.escribir32(CONTROL_SALIDA, FASE_SALIR);
+                r.escribir32(k.control_entrada, FASE_SALIR);
+                r.escribir32(k.timbre_entrada, 0);
+                r.escribir32(k.control_entrada, SUELTA_VALIDEZ | VALIDEZ_VISTA | PIDE_VALIDEZ | FASE_CONSULTA);
+                r.escribir32(k.control_salida, FASE_SALIR);
                 espera::pausa_us(200);
-                if r.leer32(CONTROL_ENTRADA) & FASE_CONSULTA == 0 {
+                if r.leer32(k.control_entrada) & FASE_CONSULTA == 0 {
                     return Ok(());
                 }
             }
             0 if v == FASE_CONSULTA => {
-                r.escribir32(CONTROL_ENTRADA, FASE_CONSULTA);
-                r.escribir32(CONTROL_SALIDA, FASE_ENTRAR);
+                r.escribir32(k.control_entrada, FASE_CONSULTA);
+                r.escribir32(k.control_salida, FASE_ENTRAR);
             }
             _ => {}
         }
@@ -155,18 +193,18 @@ pub fn reiniciar_canal(r: &Registros) -> Result<(), Fallo> {
 }
 
 /// Manda una orden al CSE y espera la respuesta que la confirma.
-fn pedir(r: &Registros, orden: u32, respuesta: u32) -> Result<(), Fallo> {
-    r.escribir32(CONTROL_SALIDA, PIDE_VALIDEZ);
+fn pedir(r: &Registros, k: &Canal, orden: u32, respuesta: u32) -> Result<(), Fallo> {
+    r.escribir32(k.control_salida, PIDE_VALIDEZ);
     let ida = (|| -> Result<(), Fallo> {
-        espera::exigir("que el coprocesador de seguridad atienda", 1_000_000, || r.leer32(CONTROL_ENTRADA) & VALIDEZ_VISTA != 0)?;
-        r.escribir32(BORRAR_IRQ, IRQ_HECHO | IRQ_ESPERANDO);
-        r.escribir32(DATO_SALIDA, orden);
-        r.escribir32(TIMBRE_SALIDA, 1 << 31 | 1);
-        espera::exigir("que el coprocesador de seguridad reciba la orden", 1_000_000, || r.leer32(ESTADO_IRQ) & IRQ_HECHO != 0)?;
-        espera::exigir("la respuesta del coprocesador de seguridad", 1_000_000, || r.leer32(ESTADO_IRQ) & IRQ_ESPERANDO != 0)?;
-        let v = r.leer32(DATO_ENTRADA);
-        r.escribir32(TIMBRE_ENTRADA, 0);
-        r.escribir32(BORRAR_IRQ, IRQ_HECHO | IRQ_ESPERANDO);
+        espera::exigir("que el coprocesador de seguridad atienda", 1_000_000, || r.leer32(k.control_entrada) & VALIDEZ_VISTA != 0)?;
+        r.escribir32(k.borrar_irq, k.irq_hecho | k.irq_esperando);
+        r.escribir32(k.dato_salida, orden);
+        r.escribir32(k.timbre_salida, 1 << 31 | 1);
+        espera::exigir("que el coprocesador de seguridad reciba la orden", 1_000_000, || r.leer32(k.estado_irq) & k.irq_hecho != 0)?;
+        espera::exigir("la respuesta del coprocesador de seguridad", 1_000_000, || r.leer32(k.estado_irq) & k.irq_esperando != 0)?;
+        let v = r.leer32(k.dato_entrada);
+        r.escribir32(k.timbre_entrada, 0);
+        r.escribir32(k.borrar_irq, k.irq_hecho | k.irq_esperando);
         if v & 0xffff == 0xf20 {
             return Err(Fallo::protocolo(format!("el coprocesador de seguridad rechazó la orden {orden}")));
         }
@@ -175,16 +213,16 @@ fn pedir(r: &Registros, orden: u32, respuesta: u32) -> Result<(), Fallo> {
         }
         Ok(())
     })();
-    r.escribir32(CONTROL_SALIDA, SUELTA_VALIDEZ);
+    r.escribir32(k.control_salida, SUELTA_VALIDEZ);
     ida
 }
 
-fn esperar_seguridad(r: &Registros, plazo_us: u64, quiero: u32) -> Result<(), Fallo> {
+fn esperar_seguridad(r: &Registros, k: &Canal, plazo_us: u64, quiero: u32) -> Result<(), Fallo> {
     espera::exigir("la verificación del firmware del IPU6", plazo_us, || {
-        let v = r.leer32(SEGURIDAD) & 0x1f;
+        let v = r.leer32(k.seguridad) & 0x1f;
         v == quiero || v == RECHAZADO
     })?;
-    if r.leer32(SEGURIDAD) & 0x1f == RECHAZADO {
+    if r.leer32(k.seguridad) & 0x1f == RECHAZADO {
         return Err(Fallo::protocolo("el coprocesador de seguridad no aceptó la firma del firmware del IPU6"));
     }
     Ok(())
@@ -195,27 +233,32 @@ fn esperar_seguridad(r: &Registros, plazo_us: u64, quiero: u32) -> Result<(), Fa
 pub fn autenticar(r: &Registros, directorio: u32) -> Result<(), Fallo> {
     r.escribir32(FUENTE_BAJA, directorio);
     r.escribir32(FUENTE_ALTA, 0);
+    cargar_y_correr(r, &SEIS)
+}
+
+/// Con la fuente del firmware ya puesta, lo hace verificar y arrancar.
+pub fn cargar_y_correr(r: &Registros, k: &Canal) -> Result<(), Fallo> {
     // Órdenes: 1 cargar (confirma con el bit 0) y 2 autenticar y correr (bit 1).
-    pedir(r, 1, 1)?;
-    esperar_seguridad(r, 5_000_000, PREPARADO)?;
-    espera::exigir("el cargador del firmware del IPU6", 5_000_000, || r.leer32(ARRANQUE_CARGADOR) == CARGADOR_LISTO)?;
-    pedir(r, 2, 2)?;
-    esperar_seguridad(r, 10_000_000, AUTENTICADO)
+    pedir(r, k, 1, 1)?;
+    esperar_seguridad(r, k, 5_000_000, PREPARADO)?;
+    espera::exigir("el cargador del firmware del IPU6", 5_000_000, || r.leer32(k.cargador) == CARGADOR_LISTO)?;
+    pedir(r, k, 2, 2)?;
+    esperar_seguridad(r, k, 10_000_000, AUTENTICADO)
 }
 
 /// Sincroniza el contador de tiempo del IPU6 con el del sistema.
-pub fn sincronizar_reloj(r: &Registros) -> Result<(), Fallo> {
+pub fn sincronizar_reloj(r: &Registros, k: &Canal) -> Result<(), Fallo> {
     for _ in 0..10 {
-        r.escribir32(ORDEN_TEJIDO, 1);
-        let listo = || r.leer32(ENERGIA) >> 11 & 3;
+        r.escribir32(k.orden_tejido, 1);
+        let listo = || r.leer32(k.energia) >> 11 & 3;
         if listo() == 3 {
             return Err(Fallo::protocolo("el IPU6 da error al sincronizar su reloj"));
         }
         if espera::hasta(5_000, || listo() == 2) {
             return Ok(());
         }
-        r.cambiar32(TSW, 0, 1 << 8);
-        r.cambiar32(TSW, 1 << 8, 0);
+        r.cambiar32(k.tsw, 0, 1 << 8);
+        r.cambiar32(k.tsw, 1 << 8, 0);
     }
     Err(Fallo::plazo("la sincronización del reloj del IPU6"))
 }

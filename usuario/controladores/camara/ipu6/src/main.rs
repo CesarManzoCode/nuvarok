@@ -1,4 +1,5 @@
-//! El bloque de imagen IPU6 de Intel (Tiger Lake a Meteor Lake): captura los
+//! El bloque de imagen IPU6 de Intel (Tiger Lake a Meteor Lake) y sus
+//! sucesores IPU7 e IPU7.5 (Lunar y Panther Lake, en `siete`): capturan los
 //! cuadros crudos de un sensor por CSI-2 con su subsistema de entrada. Del
 //! subsistema de proceso solo se usa la parte que deja autenticar el firmware.
 //! La imagen la arma el servicio.
@@ -14,6 +15,7 @@ mod cpd;
 mod entrada;
 mod mmu;
 mod receptor;
+mod siete;
 mod tablas;
 
 use alloc::boxed::Box;
@@ -123,6 +125,8 @@ controlador::modulo! {
         Regla::pci(0x8086, 0xa75d).dato(2),
         Regla::pci(0x8086, 0x462e).dato(3),
         Regla::pci(0x8086, 0x7d19).dato(4),
+        Regla::pci(0x8086, 0x645d).dato(5),
+        Regla::pci(0x8086, 0xb05d).dato(6),
     ],
     firmware: &[
         "intel/ipu/ipu6_fw.bin",
@@ -130,6 +134,8 @@ controlador::modulo! {
         "intel/ipu/ipu6ep_fw.bin",
         "intel/ipu/ipu6epadln_fw.bin",
         "intel/ipu/ipu6epmtl_fw.bin",
+        "intel/ipu/ipu7_fw.bin",
+        "intel/ipu/ipu7ptl_fw.bin",
     ],
     iniciar: iniciar,
 }
@@ -187,10 +193,10 @@ fn compartir(dma: &Dma, mmu: &mut Mmu, datos: &[u8]) -> Result<(Tramos, u32), Fa
 /// Con el canal ya en hora, enciende el proceso, autentica y lo apaga.
 fn autenticar(regs: &Registros, proceso: &Mmu, directorio: u32, guardian: u32) -> Result<(), Fallo> {
     contrafuerte::interrupciones(regs, guardian);
-    contrafuerte::reiniciar_canal(regs)?;
+    contrafuerte::reiniciar_canal(regs, &contrafuerte::SEIS)?;
     contrafuerte::energia(regs, Subsistema::Proceso, true)?;
     proceso.encender(regs);
-    let r = if contrafuerte::autenticado(regs) { Ok(()) } else { contrafuerte::autenticar(regs, directorio) };
+    let r = if contrafuerte::autenticado(regs, &contrafuerte::SEIS) { Ok(()) } else { contrafuerte::autenticar(regs, directorio) };
     proceso.invalidar(regs);
     let apagado = contrafuerte::energia(regs, Subsistema::Proceso, false);
     contrafuerte::avisar_entrada(regs, false);
@@ -198,6 +204,9 @@ fn autenticar(regs: &Registros, proceso: &Mmu, directorio: u32, guardian: u32) -
 }
 
 fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorCamara>, Fallo> {
+    if contexto.dato >= siete::PRIMER_DATO {
+        return siete::iniciar(contexto);
+    }
     let Contexto { aparato, avisos, firmware, mut diario, dato, .. } = contexto;
     let v = VARIANTES.get(dato as usize).ok_or_else(|| Fallo::no_soportado("variante de IPU6 desconocida"))?;
     let aparato = aparato.pci()?;
@@ -207,7 +216,7 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorCamara>, Fallo> {
     if contrafuerte::ausente(&regs) {
         return Err(Fallo::ausente(v.nombre));
     }
-    if !contrafuerte::seguro(&regs) {
+    if !contrafuerte::seguro(&regs, &contrafuerte::SEIS) {
         return Err(Fallo::no_soportado("un IPU6 sin arranque verificado (chip de ingeniería)"));
     }
     let guardian = contrafuerte::guardian(&regs);
@@ -254,12 +263,50 @@ fn paso(ancho: u32) -> u32 {
     ancho.saturating_mul(10).div_ceil(8).next_multiple_of(64)
 }
 
+/// Fija cada búfer en la memoria del sistema y lo mapea en la del IPU.
+fn fijar(dma: &Dma, mmu: &mut Mmu, buferes: Vec<Arc<Bufer>>, largo: usize) -> Result<Vec<Marco>, Fallo> {
+    let mut marcos = Vec::with_capacity(buferes.len());
+    for b in buferes {
+        if b.largo() < largo {
+            return Err(Fallo::nuevo(Causa::Argumento, format!("un búfer de {} bytes para cuadros de {}", b.largo(), largo)));
+        }
+        let fijada = dma.fijar(b.memoria(), 0, largo, mapeo::ESCRIBIR)?;
+        let direccion = mmu.mapear(dma, fijada.tramos())?;
+        marcos.push(Marco { _fijada: fijada, direccion, en_cola: true, _bufer: b });
+    }
+    Ok(marcos)
+}
+
+/// Lo que entrega un puerto para un modo de sensor: RAW10 como llega del enlace.
+fn abierto(puerto: u8, puertos: u8, modo: &ModoSensor) -> Result<Abierto, Fallo> {
+    if puerto >= puertos {
+        return Err(Fallo::nuevo(Causa::Argumento, format!("no hay un puerto CSI-2 {puerto}")));
+    }
+    if modo.bits != 10 || !matches!(modo.carriles, 1 | 2 | 4) {
+        return Err(Fallo::no_soportado(&format!("{} bits por {} carriles", modo.bits, modo.carriles)));
+    }
+    if modo.ancho == 0 || modo.alto == 0 || modo.ancho > 8192 || modo.alto > 8192 {
+        return Err(Fallo::no_soportado(&format!("un cuadro de {}x{}", modo.ancho, modo.alto)));
+    }
+    let linea = paso(modo.ancho);
+    // El DMA puede escribir de más tras la imagen: una línea o 1 KiB.
+    let largo = (linea as usize).saturating_mul(modo.alto as usize).saturating_add(linea.max(1024) as usize);
+    Ok(Abierto {
+        formato: Formato::Bayer { orden: modo.orden, bits: 10, empaquetado: Empaquetado::Mipi },
+        ancho: modo.ancho,
+        alto: modo.alto,
+        intervalo: modo.intervalo,
+        linea,
+        largo,
+    })
+}
+
 impl Ipu6 {
     fn encender(&mut self, enlace: Enlace, flujo: &Flujo, marcos: &[Marco]) -> Result<(), Fallo> {
         contrafuerte::energia(&self.regs, Subsistema::Entrada, true)?;
         self.mmu.encender(&self.regs);
         contrafuerte::arbitraje(&self.regs);
-        contrafuerte::sincronizar_reloj(&self.regs)?;
+        contrafuerte::sincronizar_reloj(&self.regs, &contrafuerte::SEIS)?;
         contrafuerte::latencia(&self.regs, true);
         self.entrada.abrir(&self.regs)?;
         self.entrada.abrir_flujo(&self.regs, flujo)?;
@@ -295,19 +342,6 @@ impl Ipu6 {
             // Puede seguir escribiendo: los búferes no se sueltan.
             core::mem::forget(c.marcos);
         }
-    }
-
-    fn fijar(&mut self, buferes: Vec<Arc<Bufer>>, largo: usize) -> Result<Vec<Marco>, Fallo> {
-        let mut marcos = Vec::with_capacity(buferes.len());
-        for b in buferes {
-            if b.largo() < largo {
-                return Err(Fallo::nuevo(Causa::Argumento, format!("un búfer de {} bytes para cuadros de {}", b.largo(), largo)));
-            }
-            let fijada = self.dma.fijar(b.memoria(), 0, largo, mapeo::ESCRIBIR)?;
-            let direccion = self.mmu.mapear(&self.dma, fijada.tramos())?;
-            marcos.push(Marco { _fijada: fijada, direccion, en_cola: true, _bufer: b });
-        }
-        Ok(marcos)
     }
 
     fn parar(&mut self) {
@@ -366,26 +400,7 @@ impl Receptor for Ipu6 {
     }
 
     fn preparar(&mut self, puerto: u8, modo: &ModoSensor) -> Result<Abierto, Fallo> {
-        if puerto >= self.v.chip.puertos {
-            return Err(Fallo::nuevo(Causa::Argumento, format!("no hay un puerto CSI-2 {puerto}")));
-        }
-        if modo.bits != 10 || !matches!(modo.carriles, 1 | 2 | 4) {
-            return Err(Fallo::no_soportado(&format!("{} bits por {} carriles", modo.bits, modo.carriles)));
-        }
-        if modo.ancho == 0 || modo.alto == 0 || modo.ancho > 8192 || modo.alto > 8192 {
-            return Err(Fallo::no_soportado(&format!("un cuadro de {}x{}", modo.ancho, modo.alto)));
-        }
-        let linea = paso(modo.ancho);
-        // El DMA puede escribir de más tras la imagen: una línea o 1 KiB.
-        let largo = (linea as usize).saturating_mul(modo.alto as usize).saturating_add(linea.max(1024) as usize);
-        Ok(Abierto {
-            formato: Formato::Bayer { orden: modo.orden, bits: 10, empaquetado: Empaquetado::Mipi },
-            ancho: modo.ancho,
-            alto: modo.alto,
-            intervalo: modo.intervalo,
-            linea,
-            largo,
-        })
+        abierto(puerto, self.v.chip.puertos, modo)
     }
 
     fn iniciar(&mut self, puerto: u8, modo: &ModoSensor, buferes: Vec<Arc<Bufer>>) -> Result<(), Fallo> {
@@ -396,11 +411,11 @@ impl Receptor for Ipu6 {
         if buferes.is_empty() || buferes.len() > entrada::MAXIMO_BUFERES {
             return Err(Fallo::nuevo(Causa::Argumento, format!("{} búferes", buferes.len())));
         }
-        if !contrafuerte::autenticado(&self.regs) {
+        if !contrafuerte::autenticado(&self.regs, &contrafuerte::SEIS) {
             autenticar(&self.regs, &self.proceso, self.directorio_en, self.guardian)?;
         }
         let marca_mmu = self.mmu.marcar();
-        let marcos = match self.fijar(buferes, abierto.largo) {
+        let marcos = match fijar(&self.dma, &mut self.mmu, buferes, abierto.largo) {
             Ok(m) => m,
             Err(f) => {
                 self.mmu.volver(&self.dma, marca_mmu);

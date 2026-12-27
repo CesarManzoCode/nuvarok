@@ -87,6 +87,11 @@ impl Mmu {
         Ok(Mmu { unidades, raiz, descarte, _vacia: vacia, hojas, siguiente: 0x0100_0000 })
     }
 
+    /// El marco de la tabla raíz, para quien pone las unidades por su cuenta.
+    pub fn raiz(&self) -> u32 {
+        marco(self.raiz.bus())
+    }
+
     /// Pone las tablas en las unidades, que se pierden al apagar el subsistema.
     pub fn encender(&self, regs: &Registros) {
         for u in self.unidades {
