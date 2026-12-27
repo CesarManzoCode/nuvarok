@@ -1,7 +1,8 @@
 //! Sensores de movimiento y de luz: acelerómetros y giróscopos (KXCJK/KXTJ,
 //! BMI120/160, MPU/ICM, LSM6DS y LIS3DH/LIS2DH12) y luz ambiente (CM32181,
-//! LTR, AL3010, AL3320A, TSL2583) por I²C, y el sensor de luz del ACPI
-//! (ACPI0008).
+//! LTR, AL3010, AL3320A, TSL2583), proximidad (LTR501/559 y VCNL4000/4010/4020)
+//! y campo magnético (AK8963, AK8975, AK09911 y AK09912) por I²C, y el sensor de
+//! luz del ACPI (ACPI0008).
 //!
 //! Cada uno se pone en una escala fija, se lee cuando se pide y se apaga al
 //! suspender o soltar. Los ejes salen como los da el chip.
@@ -37,6 +38,17 @@ const AL3010: u64 = 8;
 const AL3320A: u64 = 9;
 const TSL2583: u64 = 10;
 const ALS_ACPI: u64 = 11;
+const LTR_PROXIMIDAD: u64 = 12;
+const VCNL: u64 = 13;
+const AK89: u64 = 14;
+const AK09911: u64 = 15;
+const AK09912: u64 = 16;
+const AK8963: u64 = 17;
+
+/// Cuentas desde las que hay algo cerca: la décima parte del fondo. Los chips
+/// no dan milímetros; la medida depende del vidrio de cada equipo.
+const CERCA_LTR: u16 = 0x7ff / 10;
+const CERCA_VCNL: u16 = u16::MAX / 10;
 
 const fn r(id: &str, chip: u64) -> Regla {
     Regla::acpi(id).dato(chip)
@@ -55,7 +67,11 @@ controlador::modulo! {
         r("SMO8840", LIS3), r("st,lis3dh-accel", LIS3), r("st,lis2dh12-accel", LIS3),
         r("CPLM3218", CM32181), r("capella,cm32181", CM32181), r("capella,cm3218", CM32181),
         r("LTER0301", LTR), r("LTER0303", LTR), r("liteon,ltr301", LTR), r("liteon,ltr303", LTR), r("liteon,ltr329", LTR),
-        r("liteon,ltr501", LTR), r("liteon,ltr559", LTR),
+        r("liteon,ltr501", LTR_PROXIMIDAD), r("liteon,ltr559", LTR_PROXIMIDAD),
+        r("vishay,vcnl4000", VCNL), r("vishay,vcnl4010", VCNL), r("vishay,vcnl4020", VCNL),
+        r("AK8963", AK8963), r("AK8975", AK89), r("asahi-kasei,ak8963", AK8963), r("asahi-kasei,ak8975", AK89),
+        r("AK09911", AK09911), r("AK009911", AK09911), r("AKM9911", AK09911), r("asahi-kasei,ak09911", AK09911),
+        r("AK09912", AK09912), r("asahi-kasei,ak09912", AK09912),
         r("dynaimage,al3010", AL3010), r("dynaimage,al3320a", AL3320A), r("amstaos,tsl2583", TSL2583),
         r("ACPI0008", ALS_ACPI),
     ],
@@ -78,6 +94,8 @@ struct MovimientoLuz {
     /// Lo que mide cada parte.
     canales: Vec<(&'static str, Magnitud)>,
     ausencias: u8,
+    /// Ajuste de fábrica de cada eje del magnetómetro.
+    ajuste: [u8; 3],
     diario: Diario,
 }
 
@@ -136,6 +154,8 @@ impl MovimientoLuz {
         const G: (&str, Magnitud) = ("aceleración", Magnitud::Aceleracion);
         const W: (&str, Magnitud) = ("giro", Magnitud::VelocidadAngular);
         const L: (&str, Magnitud) = ("luz ambiente", Magnitud::Iluminancia);
+        const P: (&str, Magnitud) = ("proximidad", Magnitud::Proximidad);
+        const M: (&str, Magnitud) = ("campo magnético", Magnitud::CampoMagnetico);
         let canales: &[(&str, Magnitud)] = match self.chip {
             KXCJK => {
                 // Parado para configurar; 12 bits, ±2 g, y en marcha.
@@ -221,6 +241,52 @@ impl MovimientoLuz {
                 self.poner(0x80, 0x03)?;
                 &[L]
             }
+            LTR_PROXIMIDAD => {
+                let parte = self.byte(0x86)? >> 4;
+                let modo = match parte {
+                    0x8 => 0x03,
+                    0x9 => 0x01,
+                    _ => return Err(Fallo::protocolo(format!("LTR con parte {:#x} sin proximidad conocida", parte))),
+                };
+                self.poner(0x80, modo)?;
+                // Proximidad en marcha.
+                self.poner(0x81, 0x03)?;
+                espera::pausa_ms(10);
+                &[L, P]
+            }
+            VCNL => {
+                let producto = self.byte(0x81)? >> 4;
+                if producto != 1 && producto != 2 {
+                    return Err(Fallo::protocolo(format!("VCNL con producto {:#x}: no es 4000, 4010 ni 4020", producto)));
+                }
+                &[L, P]
+            }
+            AK89 | AK8963 => {
+                self.identificar(0x00, &[0x48])?;
+                // El ajuste está en la memoria de fusibles, con su modo.
+                self.poner(0x0a, 0x00)?;
+                espera::pausa_ms(1);
+                self.poner(0x0a, 0x0f)?;
+                espera::pausa_ms(1);
+                let mut a = [0u8; 3];
+                self.pedir(0x10, &mut a)?;
+                self.ajuste = a;
+                self.poner(0x0a, 0x00)?;
+                &[M]
+            }
+            AK09911 | AK09912 => {
+                self.identificar(0x00, &[0x48])?;
+                self.identificar(0x01, if self.chip == AK09911 { &[0x05] } else { &[0x04] })?;
+                self.poner(0x31, 0x00)?;
+                espera::pausa_ms(1);
+                self.poner(0x31, 0x1f)?;
+                espera::pausa_ms(1);
+                let mut a = [0u8; 3];
+                self.pedir(0x60, &mut a)?;
+                self.ajuste = a;
+                self.poner(0x31, 0x00)?;
+                &[M]
+            }
             _ => &[L],
         };
         self.canales = canales.to_vec();
@@ -249,13 +315,89 @@ impl MovimientoLuz {
             LIS3 => self.poner(0x20, 0),
             CM32181 => self.i2c()?.escribir(&[0x00, 0x11, 0x08], PLAZO),
             LTR => self.poner(0x80, 0),
+            LTR_PROXIMIDAD => {
+                self.poner(0x81, 0)?;
+                self.poner(0x80, 0)
+            }
+            // Mide cuando se le pide y queda apagado solo.
+            VCNL => Ok(()),
+            AK89 | AK8963 => self.poner(0x0a, 0),
+            AK09911 | AK09912 => self.poner(0x31, 0),
             AL3010 | AL3320A => self.poner(0x00, 0),
             TSL2583 => self.poner(0x80, 0),
             _ => Ok(()),
         }
     }
 
+    /// Una medida de luz y de proximidad de un VCNL40x0, en cuentas.
+    fn medir_vcnl(&mut self) -> Result<(u16, u16), Fallo> {
+        self.poner(0x80, 0x18)?;
+        let mut listo = false;
+        for _ in 0..20 {
+            if self.byte(0x80)? & 0x60 == 0x60 {
+                listo = true;
+                break;
+            }
+            espera::pausa_ms(20);
+        }
+        if !listo {
+            return Err(Fallo::protocolo("el VCNL no terminó de medir en 400 ms"));
+        }
+        let mut b = [0u8; 4];
+        self.pedir(0x85, &mut b)?;
+        Ok((u16::from_be_bytes([b[0], b[1]]), u16::from_be_bytes([b[2], b[3]])))
+    }
+
+    /// `Some(0)` si hay algo cerca: los chips no dan la distancia.
+    fn proximidad(&mut self) -> Result<Option<i64>, Fallo> {
+        let cerca = if self.chip == VCNL {
+            self.medir_vcnl()?.1 >= CERCA_VCNL
+        } else {
+            let mut b = [0u8; 2];
+            self.pedir(0x8d, &mut b)?;
+            u16::from_le_bytes(b) & 0x7ff >= CERCA_LTR
+        };
+        Ok(cerca.then_some(0))
+    }
+
+    /// Un disparo del magnetómetro, en nT.
+    fn campo_magnetico(&mut self) -> Result<[i64; 3], Fallo> {
+        // Modo, estado, datos, segundo estado y los nT por paso × 2560.
+        let (modo, estado, datos, cierre, escala): (u8, u8, u8, u8, i64) = match self.chip {
+            AK89 => (0x0a, 0x02, 0x03, 0x09, 3000),
+            // El AK8963 es la mitad de sensible que el AK8975.
+            AK8963 => (0x0a, 0x02, 0x03, 0x09, 6000),
+            AK09911 => (0x31, 0x10, 0x11, 0x18, 6000),
+            _ => (0x31, 0x10, 0x11, 0x18, 1500),
+        };
+        self.poner(modo, 0x01)?;
+        let mut listo = false;
+        for _ in 0..20 {
+            espera::pausa_ms(2);
+            if self.byte(estado)? & 0x01 != 0 {
+                listo = true;
+                break;
+            }
+        }
+        if !listo {
+            return Err(Fallo::protocolo("el magnetómetro no terminó de medir"));
+        }
+        let v = self.tres(datos, false)?;
+        // Leer el segundo estado libera los datos; bit 3, desbordado.
+        if self.byte(cierre)? & 0x08 != 0 {
+            return Err(Fallo::nuevo(Causa::Rechazado, "el magnetómetro se desbordó: hay un imán cerca"));
+        }
+        let mut ejes = [0i64; 3];
+        for ((eje, crudo), ajuste) in ejes.iter_mut().zip(v).zip(self.ajuste) {
+            *eje = crudo * (i64::from(ajuste) + 128) * escala / 2560;
+        }
+        Ok(ejes)
+    }
+
     fn vector(&mut self, magnitud: Magnitud) -> Result<[i64; 3], Fallo> {
+        if magnitud == Magnitud::CampoMagnetico {
+            return self.campo_magnetico();
+        }
         let giro = magnitud == Magnitud::VelocidadAngular;
         // Fondo de escala: ±2 g en mm/s² y ±2000 °/s en mrad/s.
         let fondo = if giro { 34_907 } else { 19_613 };
@@ -281,7 +423,8 @@ impl MovimientoLuz {
                 self.pedir(0x04, &mut palabra)?;
                 i64::from(u16::from_le_bytes(palabra)) * 40
             }
-            LTR => {
+            VCNL => i64::from(self.medir_vcnl()?.0) * 250,
+            LTR | LTR_PROXIMIDAD => {
                 let mut b = [0u8; 4];
                 self.pedir(0x88, &mut b)?;
                 let infrarroja = i64::from(u16::from_le_bytes([b[0], b[1]]));
@@ -396,6 +539,10 @@ impl ControladorPlataforma for MovimientoLuz {
             let valor = Some(self.luz()?);
             return Ok(Lectura::Sensor(Sensor { magnitud, valor, ..Sensor::default() }));
         }
+        if magnitud == Magnitud::Proximidad {
+            let valor = self.proximidad()?;
+            return Ok(Lectura::Sensor(Sensor { magnitud, valor, ..Sensor::default() }));
+        }
         Ok(Lectura::Vector(Vector { magnitud, ejes: self.vector(magnitud)? }))
     }
 
@@ -420,7 +567,7 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPlataforma>, Fallo> 
         }
         _ => return Err(Fallo::nuevo(Causa::Argumento, "el aparato no llegó por el bus de su sensor")),
     };
-    let mut s = MovimientoLuz { bus, chip: dato, canales: Vec::new(), ausencias: 0, diario };
+    let mut s = MovimientoLuz { bus, chip: dato, canales: Vec::new(), ausencias: 0, ajuste: [128; 3], diario };
     s.encender()?;
     Ok(Box::new(s))
 }
