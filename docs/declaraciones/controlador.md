@@ -340,6 +340,7 @@ administrador. El módulo no nota la diferencia.
 - `ctl-entrada-elan-i2c`, `-goodix`, `-elants`, `-raydium`, `-silead`, `-atmel-mxt`, `-cypress-i2c`,
   `-synaptics-rmi`, `-apple-usb`, `-apple-spi`, `-wacom`, `-huion-uclogic` y `-hid-spi`: paneles,
   pantallas táctiles, lápices y tabletas, sobre [tactil](tactil.md) y [hid](hid.md).
+- `ctl-modem-usb-mbim`, `-usb-qmi`, `-usb-serie`, `-mhi`, `-t7xx` y `-iosm`: [modem](modem.md).
 
 ## Se toca libremente
 Los módulos (menos lo protegido), los textos, y agregar reglas, ayudas o familias.
@@ -354,7 +355,7 @@ Las cuatro zonas protegidas. Tampoco el nombre `nuvarok_modulo` ni las opciones 
   comprueba antes que la familia de la ficha sea la suya.
 
 ### Lo que falta
-- Tienen trait `almacenamiento`, `bluetooth`, `entrada`, `impresion`, `plataforma`, `red`, `wifi`, `sonido`, `video`, `buses`, `usbc`, `usb` y `thunderbolt`. Las demás
+- Tienen trait `almacenamiento`, `bluetooth`, `entrada`, `impresion`, `modem`, `plataforma`, `red`, `wifi`, `sonido`, `video`, `buses`, `usbc`, `usb` y `thunderbolt`. Las demás
   familias son un archivo con su propósito: un módulo suyo no se puede escribir hasta ponerlo.
 - `remoto` no tiene HDA ni Bluetooth (de un aparato de Bluetooth publicado,
   `sonido` entrega a su módulo el canal tal cual); `remoto::usb` no deja elegir en qué trama empieza una isócrona.

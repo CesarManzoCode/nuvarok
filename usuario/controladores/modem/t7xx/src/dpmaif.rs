@@ -179,7 +179,7 @@ impl Ofrecidos {
             self.libera = (self.libera + 1) % n;
             k += 1;
         }
-        k
+        k as u32
     }
 }
 

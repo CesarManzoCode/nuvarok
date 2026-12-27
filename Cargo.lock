@@ -145,6 +145,7 @@ dependencies = [
  "biblioteca",
  "comun",
  "controlador",
+ "modem",
  "red",
  "usb4",
  "wmi",
@@ -899,6 +900,63 @@ dependencies = [
  "biblioteca",
  "controlador",
  "impresion-usb",
+]
+
+[[package]]
+name = "ctl-modem-iosm"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "modem",
+]
+
+[[package]]
+name = "ctl-modem-mhi"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "modem",
+]
+
+[[package]]
+name = "ctl-modem-t7xx"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "modem",
+]
+
+[[package]]
+name = "ctl-modem-usb-mbim"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "modem",
+ "modem-usb",
+]
+
+[[package]]
+name = "ctl-modem-usb-qmi"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "modem",
+ "modem-usb",
+]
+
+[[package]]
+name = "ctl-modem-usb-serie"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "modem",
+ "modem-usb",
 ]
 
 [[package]]
@@ -1814,6 +1872,24 @@ dependencies = [
  "biblioteca",
  "comun",
  "red",
+]
+
+[[package]]
+name = "modem"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "cripto",
+ "red",
+]
+
+[[package]]
+name = "modem-usb"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "modem",
 ]
 
 [[package]]

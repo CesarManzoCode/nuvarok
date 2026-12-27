@@ -183,7 +183,7 @@ pub(crate) fn crear(e: &mut Entorno<'_>) -> Result<Box<dyn Hospedada>, Fallo> {
         let codigo = match Gestor::nuevo(ajustes, &suyo, Some(administrador), Some(catalogo), &MODULOS) {
             Ok(gestor) => Hilo::nuevo(Nucleo::nuevo(suyo, gestor, red), Arc::clone(&de_el)).bucle(),
             Err(f) => {
-                eprintln!("modem: no arrancó: al crear el gestor de aparatos: {}", f);
+                eprintln!("modem: no arrancó: al crear el gestor de aparatos: {}", f.nombre());
                 -1
             }
         };
