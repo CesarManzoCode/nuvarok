@@ -3,7 +3,7 @@ id: buses
 tipo: declaracion
 capa: pieza
 codigo: usuario/buses
-depende_de: [comun, biblioteca, administrador, controlador, catalogo, anfitrion, aparatos, usbc, wmi]
+depende_de: [comun, biblioteca, administrador, controlador, catalogo, anfitrion, aparatos, usbc, wmi, modem]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-031, D-035, D-061]
 errores: [E-045, E-314]
 zonas_protegidas:
@@ -39,6 +39,7 @@ GPIO, serie, SDIO, virtio y VMBus. Carga sus módulos (familia `buses` de
 | `concesion` | los registros del chipset que no están en un BAR |
 | `enlace_usbc` | da a `usbc` ([usbc](usbc.md)) sus aparatos |
 | `plataforma` | la familia [plataforma](plataforma.md), en su propio hilo |
+| `modem` | la familia [modem](modem.md): los módems celulares, en su propio hilo |
 
 ### Cuándo corre
 Solo si la lista del administrador tiene un aparato que el catálogo da a una de sus

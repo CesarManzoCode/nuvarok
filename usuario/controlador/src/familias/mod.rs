@@ -39,6 +39,7 @@ pub mod buses;
 pub mod camara;
 pub mod entrada;
 pub mod impresion;
+pub mod modem;
 pub mod periferico;
 pub mod plataforma;
 pub mod red;
