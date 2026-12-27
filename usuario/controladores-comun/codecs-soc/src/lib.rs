@@ -106,6 +106,7 @@ mod everest;
 mod maxim;
 mod nuvoton;
 mod sin_placa;
+mod tas;
 mod realtek_sdca;
 mod realtek_sdw;
 pub mod tabla;
