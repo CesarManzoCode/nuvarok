@@ -784,8 +784,9 @@ grupo con FAT e instantánea, lo cierra y lo vuelve a abrir.
 encender y cuando aparezca uno. Los `ConAparatoOPedido` (`impresion`) se lanzan además con
 el primer pedido: `a_pedido` entrega a `sistema` un extremo de canal antes de que el servicio
 exista, un hilo espera a que llegue algo y, al lanzarlo, le pasa el otro extremo con
-`CONECTAR`. Si no se puede lanzar, el que pidió ve la conexión cerrada. **Falta** darle a
-`sistema` el canal de `buses` lanzado después de él: se queda en `Manejadores`.
+`CONECTAR`. Si no se puede lanzar, el que pidió ve la conexión cerrada. `sistema` recibe además
+una conexión con `buses` (`conexion_de_buses`), que se le pasa a `buses` cuando un aparato suyo
+lo hace lanzar; pedirla no lo lanza.
 
 `sistema` no recibe los archivos de controladores ni los de las pruebas: un mensaje lleva
 128 manijas.

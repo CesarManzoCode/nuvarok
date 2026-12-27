@@ -1,5 +1,5 @@
-Los archivos de esta carpeta los arma `herramientas/convertir-teclados/convertir.py`
-a partir de fuentes ajenas. Cada una conserva su licencia; abajo van enteras.
+`teclado.dat` lo arma `herramientas/convertir-teclados` a partir de fuentes
+ajenas. Cada una conserva su licencia; abajo van enteras.
 
 distribuciones.nvt  xkeyboard-config (MIT y variantes) y CLDR, teclados de Windows (Unicode)
 componer.nvc        archivo Compose de libX11 (MIT/X11)

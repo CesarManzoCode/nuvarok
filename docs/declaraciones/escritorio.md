@@ -111,7 +111,13 @@ ventana de redes, y un aviso dice cuando se conecta o falla.
 **Teclado.** Las claves `teclado.*` valen al guardarse. El escritorio pinta la
 ventana de candidatas abajo y al centro, avisa al cambiar de distribución,
 anota `teclado.activa` y abre lo que pidan las teclas especiales (lanzador y
-programas); las de la máquina las cumple [sistema](sistema.md).
+programas); las de reproducción van a la ventana con el foco y las de la máquina
+las cumple [sistema](sistema.md).
+
+**Bloquear** (`cerrojo.rs`): tapa todas las pantallas, no atiende ratón ni
+acciones y se abre con la contraseña de quien tiene la sesión, comprobada con
+[usuarios](usuarios.md). Falta: bloqueo por inactividad o al suspender, y que
+dure si el escritorio cae (vuelve la consola con la sesión abierta).
 
 ## Se toca libremente
 Colores, medidas, rótulos y dibujo de la barra, los menús, los avisos y el
