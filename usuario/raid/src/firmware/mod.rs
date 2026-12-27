@@ -268,6 +268,18 @@ pub fn reconocer<D: AparatoBloques + ?Sized>(ap: &mut D) -> Result<Option<Format
     })
 }
 
+/// De qué grupo es un disco: los que comparten alguna clave van juntos. Sin
+/// ninguna, es un repuesto que sirve a cualquiera de su formato.
+pub fn claves<D: AparatoBloques + ?Sized>(ap: &mut D) -> Result<Option<(Formato, Vec<Vec<u8>>)>, ErrorRaid> {
+    let Some(formato) = reconocer(ap)? else { return Ok(None) };
+    let claves = match formato {
+        Formato::Imsm => imsm::claves(ap)?,
+        Formato::Ddf => ddf::claves(ap)?,
+        Formato::Promise => promise::claves(ap)?,
+    };
+    Ok(Some((formato, claves)))
+}
+
 /// Ningún volumen se sale de su disco ni pisa a otro.
 fn comprobar_lugares(totales: &[u64], hay: &[Volumen]) -> Result<(), ErrorRaid> {
     let mut usados: Vec<(usize, u64, u64)> = Vec::new();

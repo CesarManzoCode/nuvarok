@@ -804,6 +804,16 @@ impl<D: AparatoBloques + ?Sized> Conjunto<D> {
         self.externo.as_ref().map(Grupo::de)
     }
 
+    /// Cuántos miembros fallaron y siguen en la lista.
+    pub fn caidos(&self) -> usize {
+        self.miembros.iter().flatten().filter(|m| m.fallido.is_some()).count()
+    }
+
+    /// Cuál de los volúmenes de su grupo es.
+    pub fn volumen_del_grupo(&self) -> Option<usize> {
+        self.externo.as_ref().map(|e| e.v)
+    }
+
     /// Da por fallido el miembro `i`.
     pub fn marcar_fallido(&mut self, i: usize) -> Result<(), ErrorRaid> {
         if self.solo_lectura {

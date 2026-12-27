@@ -79,6 +79,11 @@ pub fn reconocer<D: AparatoBloques + ?Sized>(ap: &mut D) -> Result<bool, ErrorRa
 }
 
 /// La mitad alta de un sector, que los registros viejos traen con un relleno.
+pub fn claves<D: AparatoBloques + ?Sized>(ap: &mut D) -> Result<Vec<Vec<u8>>, ErrorRaid> {
+    let suyos = cargar(ap, 0)?;
+    Ok(suyos.iter().filter(|b| b[PROPIO] & DISCO_ASIGNADO != 0).map(|b| id_de(b).to_le_bytes().to_vec()).collect())
+}
+
 fn alto(c: &Campos<'_>, en: usize) -> u64 {
     let viejo = c.u32(882) == 0x8b8c_8d8e && c.u32(886) == 0x8788_898a && c.u32(890) == 0x8384_8586;
     if viejo { 0 } else { u64::from(c.u32(en)) << 32 }

@@ -8,7 +8,7 @@ use core::mem::size_of;
 
 use biblioteca as nv;
 use capas::codec::{Escritor, Lector};
-use capas::{Avance, Entrada, TipoVolumen, contenido, opciones, operacion};
+use capas::{Avance, Entrada, GrupoFirmware, TipoVolumen, VolumenFirmware, contenido, opciones, operacion};
 use disco::{Peticion, Respuesta, bytes_de, leer};
 use nv::canal::Adjunto;
 use nv::{Canal, Error, Manija, Memoria};
@@ -259,13 +259,41 @@ impl Cliente {
         self.id(operacion::RAID_ARMAR, 0, o, c, None)
     }
 
+    /// Los RAID del firmware que hay en los discos de esa conexión y los ya
+    /// armados, y lo que no se pudo mirar.
+    pub fn raid_firmware_ver(&self, disco: &disco::Cliente) -> R<(Vec<GrupoFirmware>, Vec<String>)> {
+        let canal = disco.conectar_canal(true)?;
+        let r = self.llamar(operacion::RAID_FIRMWARE_VER, 0, 0, Escritor::default(), Some(&canal))?;
+        let mut l = Lector(&r);
+        let mut grupos = Vec::new();
+        for _ in 0..l.u32()? {
+            let mut g = GrupoFirmware { formato: l.texto()?, discos: l.lista()?, repuestos: l.textos()?, fallo: l.texto()?, volumenes: Vec::new() };
+            for _ in 0..l.u32()? {
+                g.volumenes.push(VolumenFirmware {
+                    nombre: l.texto()?,
+                    nivel: l.texto()?,
+                    bytes: l.u64()?,
+                    nodo: l.u32()?,
+                    solo_lectura: l.u32()? != 0,
+                    estado: l.texto()?,
+                    lugares: l.textos()?,
+                    avance: Avance { hecho: l.u64()?, total: l.u64()?, terminado: l.u32()? != 0 },
+                });
+            }
+            grupos.push(g);
+        }
+        Ok((grupos, l.textos()?))
+    }
+
     /// Arma los volúmenes que hizo el firmware (Intel RST, DDF, Promise) en unos
-    /// discos enteros. Los que tienen redundancia quedan de solo lectura.
-    pub fn raid_firmware(&self, discos: &[u32], incompleto: bool, solo_lectura: bool) -> R<Vec<u32>> {
+    /// discos enteros: el de ese nombre o, si va vacío, todos. `opciones` son
+    /// `INCOMPLETO`, `SOLO_LECTURA` y `FORZAR`. Van todos los discos del grupo,
+    /// también los de repuesto.
+    pub fn raid_firmware(&self, discos: &[u32], volumen: &str, opciones: u32) -> R<Vec<u32>> {
         let mut c = Escritor::default();
         c.lista(discos);
-        let o = if incompleto { opciones::INCOMPLETO } else { 0 } | if solo_lectura { opciones::SOLO_LECTURA } else { 0 };
-        let r = self.llamar(operacion::RAID_FIRMWARE, 0, o, c, None)?;
+        c.texto(volumen);
+        let r = self.llamar(operacion::RAID_FIRMWARE, 0, opciones, c, None)?;
         Ok(Lector(&r).lista()?)
     }
 
@@ -282,6 +310,8 @@ impl Cliente {
         self.hacer(operacion::RAID_QUITAR, conjunto, 0, c)
     }
 
+    /// Suma un nodo libre al conjunto. En uno del firmware el nodo es un disco
+    /// entero y queda para todos los volúmenes de su grupo. Lo que tuviera se pierde.
     pub fn raid_agregar(&self, conjunto: u32, nodo: u32) -> R<()> {
         let mut c = Escritor::default();
         c.u32(nodo);

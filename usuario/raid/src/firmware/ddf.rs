@@ -114,6 +114,11 @@ pub fn reconocer<D: AparatoBloques + ?Sized>(ap: &mut D) -> Result<bool, ErrorRa
     Ok(Campos(&b).b32(0) == FIRMA_CABECERA && suma_vale(&b))
 }
 
+pub fn claves<D: AparatoBloques + ?Sized>(ap: &mut D) -> Result<Vec<Vec<u8>>, ErrorRaid> {
+    let ancla = leer(ap, 0, sbq::sectores(ap).saturating_sub(1), 1)?;
+    Ok(alloc::vec![ancla[8..8 + LARGO_GUID].to_vec()])
+}
+
 /// Lo que tiene un disco.
 struct Leido {
     cabecera: Vec<u8>,

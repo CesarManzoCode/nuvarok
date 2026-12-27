@@ -72,6 +72,11 @@ pub fn reconocer<D: AparatoBloques + ?Sized>(ap: &mut D) -> Result<bool, ErrorRa
     Ok(leer(ap, 0, en, unidad)?.starts_with(FIRMA))
 }
 
+pub fn claves<D: AparatoBloques + ?Sized>(ap: &mut D) -> Result<Vec<Vec<u8>>, ErrorRaid> {
+    let b = cargar(ap, 0)?;
+    Ok(if Campos(&b).u8(0x39) == 0 { Vec::new() } else { alloc::vec![origen(&b).to_le_bytes().to_vec()] })
+}
+
 fn ancla<D: AparatoBloques + ?Sized>(ap: &D) -> Option<u64> {
     sbq::sectores(ap).checked_sub(2 * (ap.tamano_bloque() as u64 / 512))
 }
