@@ -16,6 +16,12 @@ zonas_protegidas:
   - ruta: usuario/controladores/video/nvidia-clasica/src/energia.rs#arranque_pmu
     huella: ""
     motivo: "Ejecuta en el PMU el programa del VBIOS que configura la placa entera (memoria incluida)."
+  - ruta: usuario/controladores/video/nvidia-clasica/src/energia.rs#Termico
+    huella: ""
+    motivo: "Desde Maxwell 2 es lo único que mueve el ventilador una vez que el motor de gráficos ocupó el PMU: un fallo suyo calienta la tarjeta."
+  - ruta: usuario/controladores/video/nvidia-clasica/src/relojes.rs#programar
+    huella: ""
+    motivo: "El orden en que se cambian fuentes, PLL y divisores lo pone el hardware: cambiarlo cuelga la GPU."
   - ruta: usuario/controladores/video/nvidia-clasica/src/motores/acr.rs#Acr
     huella: ""
     motivo: "El arranque seguro cierra una zona de la memoria de video que ya nadie puede escribir: si se suelta sin devolverla, el reparto entrega memoria muerta."
@@ -39,14 +45,17 @@ usa el firmware firmado de `nvidia/<chip>/`; lo demás funciona sin él.
 ### Orden del código (`src/`)
 `chip` (identificación), `bios` (VBIOS: lectura, DCB, guiones, PLL, salidas), `bus`
 (GPIO, I²C, AUX), `mem` (VRAM), `conectores`, `dp`, `sor`, `motor`, `canal`, `modo`,
-`supervisor` y `vista` (pantalla), `copias` (PFIFO y motor de copia), `motores` (motor de
-gráficos), `energia` y `controlador_video` (lo que ve el servicio).
+`supervisor`, `ramas` (MST) y `vista` (pantalla), `copias` (PFIFO y motor de copia),
+`motores` (motor de gráficos), `energia` (calor y arranque), `relojes` y
+`controlador_video` (lo que ve el servicio).
 
 ### Arranque
 - Lee el VBIOS de la PROM de la placa o de la copia que dejó el firmware.
 - Si la placa no está en marcha (secundaria sin arrancar, o tras dormir) corre sus
   guiones de arranque: en Kepler y GM107 el módulo mismo; desde Maxwell 2 carga en el PMU
   el programa DEVINIT del VBIOS y después el que cuida los ventiladores.
+- En GP102 en adelante, antes de usar la VRAM, `nvdec/scrubber.bin` abre la memoria que
+  arranca protegida. Sin el archivo se sigue y se avisa.
 - No toca la pantalla: lee de los registros qué encendió el firmware. Los canales de
   pantalla se abren al primer cambio.
 - Pide el BAR1 en modo físico; si el firmware lo dejó en virtual, falla y lo dice. Los
@@ -57,7 +66,13 @@ gráficos), `energia` y `controlador_video` (lo que ve el servicio).
   dos tandas, cada una con su supervisor; si la segunda falla vuelve a lo que había.
 - LVDS, TMDS (DVI y HDMI, con AVI, infotrama del fabricante y SCDC sobre 340 MHz),
   DisplayPort y eDP (entrenamiento de [pantalla](pantalla.md), vuelto a entrenar si se
-  cae), VGA y DVI-A por DAC en EVO.
+  cae), VGA y DVI-A por DAC en EVO. Un VGA sin EDID se detecta por la carga del DAC.
+- MST: recorre los concentradores, cada monitor es un conector propio, reparte las
+  ranuras y comprueba el ancho; hasta 8 bits por color.
+- Un plano superpuesto por pantalla (RGB y YUYV/UYVY), sin escalar ni girar; en EVO va
+  opaco.
+- HDR por HDMI (metadatos), BT.2020 y DCI-P3, salida de 10 bits por el difuminado, y
+  YCbCr 4:4:4 y 4:2:2 por HDMI. Modos entrelazados en VGA, DVI y HDMI.
 - Solo acepta modos que el monitor declare, o el que ya muestra.
 - Puntero hasta 256×256, gama de 1024 entradas, superficies de 8 y 10 bits y RGB565.
 - Conexión en caliente por las señales GPIO, que el servicio sondea; sin interrupciones.
@@ -102,17 +117,33 @@ termina en plazo se da por perdida y el canal se arma de nuevo.
 - Al dormir se anulan los trabajos y se van los espacios; al reiniciar la gráfica los
   espacios siguen y sus canales se vuelven a abrir al usarlos.
 
-### Energía
-- Temperatura de la GPU y vueltas del ventilador; relojes de GPC y memoria en Kepler y
-  Maxwell 1.
-- El ventilador queda como lo manejan la placa y su firmware. A 95 °C va al máximo; a
-  80 °C vuelve a como estaba. Desde Maxwell 2 la placa puede ignorarlo.
-- Dormir apaga las pantallas y los motores; despertar pone la placa en marcha
-  si hace falta. La memoria de video se pierde (`retomado`) y los búferes quedan sin
-  contenido.
+### Energía y calor
+- Temperatura de la GPU y vueltas del ventilador; reloj de GPC en todos, y el de memoria
+  en Kepler y Maxwell 1.
+- Perfiles en Kepler y Maxwell 1: `Ahorro` pone el estado más bajo del VBIOS y
+  `Rendimiento` el escalón más alto del mayor que no pase del reloj de base ni de los
+  límites de tensión; `Automatico` vuelve a como arrancó. Cambia relojes del núcleo y
+  tensión; la memoria queda como está.
+- Ventilador: PWM de la línea GPIO en Kepler; desde Maxwell 1, el del sensor térmico.
+  Antes de Maxwell 2 sigue la curva del VBIOS. Desde Maxwell 2 lo lleva el programa del
+  VBIOS en el PMU hasta que el motor de gráficos se va a encender: entonces, antes del
+  arranque seguro, lo toma el módulo (también si al empezar el PMU está parado, y tras
+  reiniciar el chip) y lo mira cada medio segundo. Sin curva en el VBIOS usa 40 % a
+  40 °C hasta 100 % a 85 °C.
+- Si no se puede leer la temperatura o pasa el umbral del VBIOS (90 °C si no dice), va al
+  100 %. En el crítico (105 °C si no dice) se apagan los motores y se bajan los relojes
+  (donde se puede); vuelven al bajar de 80 °C.
+- Si el ventilador no se puede llevar (su línea no es un PWM conocido, o el PWM no toma lo
+  que se le escribe), el motor de gráficos no se enciende y se dice por qué. Una placa sin
+  línea de ventilador (portátiles) no lo lleva ella: solo se vigila la temperatura.
+- Reiniciar pide al núcleo el reinicio del chip entero y lo arma de nuevo (la memoria de
+  video se pierde); si no se puede, rearma pantalla y motores.
+- Dormir apaga las pantallas y los motores; despertar pone la placa en marcha si hace
+  falta. La memoria de video se pierde (`retomado`) y los búferes quedan sin contenido.
 
 ## Se toca libremente
-Textos, plazos, el reparto de la VRAM por arriba y el umbral del ventilador.
+Textos, plazos y el reparto de la VRAM por arriba. Los umbrales de calor por defecto y el paso
+del ventilador.
 
 ## No tocar sin revisar
 Ver las zonas protegidas. Además, los desplazamientos de métodos en `modo` y los formatos
@@ -127,9 +158,14 @@ editan a mano.
 - La VRAM por debajo de 64 MiB no se reparte: ahí suele estar la imagen del firmware.
 - PFIFO es de todos: reiniciarlo para el motor de copia tira los canales de gráficos. Por
   eso `copias` no lo reinicia mientras esté compartido.
-- En Maxwell 2 y GP100 el arranque seguro ocupa el PMU, donde corría el programa del VBIOS
-  que cuida los ventiladores: hay que mirar la temperatura la primera vez que se use el
-  motor en una de esas placas.
+- El arranque seguro deja sin su programa al PMU (al cargar en Maxwell 2 y GP100, al
+  descargar en los demás) y desde ahí el ventilador depende del módulo: hay que mirar
+  temperatura y ventilador la primera vez que se use el motor en una placa así. Si el
+  servicio muere, el ventilador se queda como estaba y solo queda la protección del chip.
+- Que desde Maxwell 2 el PWM del ventilador obedezca fuera del firmware no está
+  confirmado: se comprueba leyendo lo escrito y, si no, no se enciende el motor.
+- El reloj de GPC desde Maxwell 2 se lee con los registros de Fermi en adelante, sin
+  confirmar en esos chips.
 - La codificación de los sombreadores no se pudo pasar por un desensamblador: si un
   dibujo falla con «sombreador» en el aviso, se empieza por ahí.
 - Los guiones del VBIOS son datos de la placa: un registro fuera del BAR0 se salta y se
@@ -153,13 +189,17 @@ compartida, mirado píxel por píxel, más el rechazo de memoria ajena (`Dibujo`
 | Convertir de 10 bits sin alfa a un formato con alfa; mezclar en RGB565 | `operar`: `NoSoportado` |
 | Escalar bilineal un trozo: por arriba y por la izquierda el filtro puede tomar un píxel de fuera del trozo | Se hace con ese borde |
 | Avisos del motor por interrupción | Se sondea: un cuelgue se nota al esperar o en `vigilar` |
-| Cambiar relojes y voltaje; relojes leídos en Maxwell 2, Pascal y Volta | `fijar_perfil`: `NoSoportado` con su porqué; `medidas` sin relojes |
-| MST (varios monitores por un DisplayPort) | `mst` falso; se maneja el primer flujo |
-| Planos superpuestos, escalado, giro, matriz de color, HDR, YCbCr, frecuencia variable, DSC, modos entrelazados | `aplicar` y `comprobar`: `NoSoportado` |
+| Frecuencia variable: NVDisplay tiene métodos para parar el refresco, pero cómo se suelta no está publicado | `NoSoportado` |
+| Escalado, giro y recorte del plano principal, matriz de color, DSC, más de un plano superpuesto, escalarlo o girarlo, mezclarlo en EVO | `aplicar` y `comprobar`: `NoSoportado` |
+| HDR y YCbCr por DisplayPort, color profundo por HDMI, YCbCr 4:2:0 | `NoSoportado`; la salida va en RGB de 8 bits |
+| Entrelazados por DisplayPort y por el panel | `NoSoportado` |
+| MST a 10 bits, y leer por I²C un monitor detrás de un concentrador | 8 bits; `NoSoportado` |
+| Cambiar el reloj de la memoria en Kepler y Maxwell 1 (hay que reentrenarla) | Queda el del arranque |
+| Cambiar relojes y tensión desde Maxwell 2: solo puede el firmware firmado, y NVIDIA no publica uno que lo ofrezca | `fijar_perfil`: `NoSoportado` con su porqué |
+| Reloj de la memoria desde Maxwell 2 | `medidas` no lo trae |
 | Cambio en medio de un cuadro y aviso de cuándo entra; aviso de blanqueo por interrupción | `Inmediato` y `ConAviso`: `NoSoportado`; `avisar_vsync` falso |
 | Codificadores externos y salidas de TV | El conector no aparece; queda en el diario |
-| Detectar un monitor VGA sin EDID por la carga del DAC | Sale como no conectado |
-| Reiniciar el chip entero | `reiniciar` apaga y vuelve a armar los canales de pantalla y los motores |
 | Mostrar memoria de otra gráfica | `importar`: `NoSoportado` |
 | Volver a la imagen del firmware si no está en los primeros 64 MiB de la VRAM o usa máscaras propias | `restaurar` usa la imagen leída del motor (EVO) o dice que no sabe dónde está |
-| Ahorro de energía con la máquina despierta (apagado de relojes y estados de rendimiento) | La gráfica queda como la dejó el firmware |
+| Cambiar de estado solo según la carga, y apagar relojes de motores sin uso | El perfil lo elige quien usa la máquina |
+| Ventiladores de un controlador externo por I²C | No se tocan |
