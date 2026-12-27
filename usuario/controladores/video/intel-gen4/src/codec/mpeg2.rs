@@ -251,7 +251,7 @@ pub fn preparar(
     cuadro: &Decodificar<'_>,
     datos: u64,
 ) -> Result<Vec<Trabajo>, Fallo> {
-    let marco = s.marco;
+    let (marco, cortas) = (s.marco, s.cortas);
     let De::Mpeg2(estado) = &mut s.estado else { return Err(Fallo::protocolo("la sesión no es de MPEG-2")) };
     let mut imagenes: Vec<(Imagen, Vec<Rebanada>)> = Vec::new();
     let mut imagen: Option<Imagen> = None;
@@ -389,7 +389,7 @@ pub fn preparar(
             fila_mpr: 0,
             datos,
         };
-        cabecera(&mut c, NORMA_MPEG2, SALIDA_SIN_FILTRO, &marco, &d);
+        cabecera(&mut c, cortas, NORMA_MPEG2, SALIDA_SIN_FILTRO, &marco, &d);
 
         c.push(PIC_STATE | 11);
         let [f00, f01, f10, f11] = p.f_code;

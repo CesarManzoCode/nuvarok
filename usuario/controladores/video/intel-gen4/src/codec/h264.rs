@@ -219,7 +219,7 @@ pub fn preparar(
     };
 
     let mut c = Vec::with_capacity(400 + rebanadas.len() * 9);
-    cabecera(&mut c, NORMA_H264, SALIDA_FILTRADA, &marco, &d);
+    cabecera(&mut c, false, NORMA_H264, SALIDA_FILTRADA, &marco, &d);
 
     // Las referencias: cuáles son de largo plazo, todas de cuadro, y sus números.
     let mut largas = 0u32;

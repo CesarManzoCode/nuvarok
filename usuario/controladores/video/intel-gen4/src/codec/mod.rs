@@ -1,4 +1,10 @@
-//! La decodificación de video por la unidad MFX, en Broadwell y Cherryview.
+//! La decodificación de video por la unidad MFX.
+//!
+//! | Gráfica | Normas | Órdenes |
+//! |---|---|---|
+//! | Ivy Bridge, Valleyview | MPEG-2 | direcciones de 32 bits, cortas |
+//! | Haswell (de la revisión B0 en adelante) | MPEG-2 | las de Broadwell |
+//! | Broadwell, Cherryview | MPEG-2 y H.264 | direcciones de 64 bits |
 //!
 //! La unidad escribe y lee imágenes NV12 en mosaico Y; las del cliente son
 //! lineales. Por eso cada sesión tiene sus imágenes en mosaico, donde quedan
@@ -21,7 +27,7 @@ use controlador::familias::video::tipos::Formato;
 use controlador::familias::video::{CapacidadCodec, Decodificar, Norma, PedidoCodec};
 use controlador::{Causa, Fallo};
 
-use crate::chip::Chip;
+use crate::chip::{Chip, Plataforma};
 use crate::memoria::Bufers;
 use crate::mmio::Mmio;
 use crate::motor::{Motores, PLAZO_US};
@@ -45,16 +51,8 @@ const SESIONES: usize = 16;
 /// Los huecos de referencias que la unidad admite.
 const REFERENCIAS: usize = 16;
 
-/// Las normas que se decodifican.
-pub fn capacidades(chip: &Chip) -> Vec<CapacidadCodec> {
-    if chip.generacion() != 8 {
-        return Vec::new();
-    }
-    alloc::vec![
-        CapacidadCodec { norma: Norma::Mpeg2, codifica: false, ancho_maximo: 1920, alto_maximo: 1152, bits: 8 },
-        CapacidadCodec { norma: Norma::H264, codifica: false, ancho_maximo: 4096, alto_maximo: 2304, bits: 8 },
-    ]
-}
+/// La revisión a partir de la cual Haswell usa las órdenes largas.
+const HASWELL_B0: u8 = 2;
 
 /// Un búfer propio de una sesión.
 #[derive(Clone, Copy)]
@@ -124,8 +122,8 @@ fn direccion(c: &mut Vec<u32>, d: u64) {
 }
 
 /// Lo que empieza igual en las dos normas: el modo, la forma de las imágenes y
-/// dónde está cada cosa.
-fn cabecera(c: &mut Vec<u32>, norma: u32, salida: u32, marco: &Marco, d: &Direcciones) {
+/// dónde está cada cosa. `cortas`: las órdenes de Ivy Bridge.
+fn cabecera(c: &mut Vec<u32>, cortas: bool, norma: u32, salida: u32, marco: &Marco, d: &Direcciones) {
     c.push(MFX_WAIT);
     c.push(PIPE_MODE_SELECT | 3);
     // Decodificar por flujo de bits; en H.264, con el formato corto.
@@ -140,6 +138,9 @@ fn cabecera(c: &mut Vec<u32>, norma: u32, salida: u32, marco: &Marco, d: &Direcc
     c.push(marco.linea_croma());
     c.push(0);
 
+    if cortas {
+        return direcciones_cortas(c, salida, d);
+    }
     let desde = c.len();
     c.push(PIPE_BUF_ADDR | 59);
     for bit in [SALIDA_SIN_FILTRO, SALIDA_FILTRADA] {
@@ -169,6 +170,22 @@ fn cabecera(c: &mut Vec<u32>, norma: u32, salida: u32, marco: &Marco, d: &Direcc
     }
 }
 
+/// En Ivy Bridge cada dirección es una palabra.
+fn direcciones_cortas(c: &mut Vec<u32>, salida: u32, d: &Direcciones) {
+    c.push(PIPE_BUF_ADDR | 22);
+    for bit in [SALIDA_SIN_FILTRO, SALIDA_FILTRADA] {
+        c.push(if salida & bit != 0 { d.destino as u32 } else { 0 });
+    }
+    c.extend_from_slice(&[0, 0, d.fila_intra as u32, d.fila_filtro as u32]);
+    c.extend(d.referencias.iter().map(|r| *r as u32));
+    c.push(0);
+
+    // La segunda palabra es el tope de lo que se puede leer.
+    c.extend_from_slice(&[IND_OBJ_BASE_ADDR | 9, d.datos as u32, 0x8000_0000, 0, 0, 0, 0, 0, 0, 0, 0]);
+
+    c.extend_from_slice(&[BSP_BUF_BASE_ADDR | 2, d.fila_bsd as u32, d.fila_mpr as u32, 0]);
+}
+
 /// Una matriz de cuantización: 64 bytes en orden de filas.
 fn matriz(c: &mut Vec<u32>, cual: u32, bytes: &[u8; 64]) {
     c.extend_from_slice(&[QM_STATE | 16, cual]);
@@ -186,6 +203,8 @@ enum Estado {
 }
 
 struct Sesion {
+    /// Las órdenes de Ivy Bridge.
+    cortas: bool,
     cliente: u32,
     /// El tamaño pedido, que es el de las imágenes del cliente.
     ancho: u32,
@@ -221,18 +240,37 @@ impl Sesion {
     }
 }
 
-#[derive(Default)]
 pub struct Codecs {
+    chip: Chip,
+    /// La revisión PCI de la gráfica.
+    revision: u8,
     sesiones: BTreeMap<u32, Sesion>,
     siguiente: u32,
 }
 
 impl Codecs {
-    pub fn abrir(&mut self, chip: &Chip, cliente: u32, p: &PedidoCodec) -> Result<u32, Fallo> {
+    pub fn nuevo(chip: Chip, revision: u8) -> Codecs {
+        Codecs { chip, revision, sesiones: BTreeMap::new(), siguiente: 0 }
+    }
+
+    /// Las normas que se decodifican.
+    pub fn capacidades(&self) -> Vec<CapacidadCodec> {
+        let mpeg2 = CapacidadCodec { norma: Norma::Mpeg2, codifica: false, ancho_maximo: 1920, alto_maximo: 1152, bits: 8 };
+        let h264 = CapacidadCodec { norma: Norma::H264, codifica: false, ancho_maximo: 4096, alto_maximo: 2304, bits: 8 };
+        match self.chip.plataforma {
+            Plataforma::Broadwell | Plataforma::Cherryview => alloc::vec![mpeg2, h264],
+            Plataforma::IvyBridge | Plataforma::Valleyview => alloc::vec![mpeg2],
+            Plataforma::Haswell if self.revision >= HASWELL_B0 => alloc::vec![mpeg2],
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn abrir(&mut self, cliente: u32, p: &PedidoCodec) -> Result<u32, Fallo> {
         if p.codifica {
             return Err(Fallo::no_soportado("codificar video"));
         }
-        let capacidad = capacidades(chip)
+        let capacidad = self
+            .capacidades()
             .into_iter()
             .find(|c| c.norma == p.norma)
             .ok_or_else(|| Fallo::no_soportado(&format!("decodificar {:?} en esta gráfica", p.norma)))?;
@@ -254,6 +292,7 @@ impl Codecs {
         let marco = Marco { ancho, alto };
         self.siguiente += 1;
         let sesion = Sesion {
+            cortas: matches!(self.chip.plataforma, Plataforma::IvyBridge | Plataforma::Valleyview),
             cliente,
             ancho: p.ancho,
             alto: p.alto,

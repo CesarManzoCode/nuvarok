@@ -22,7 +22,7 @@ use pantalla::edid::{self, Edid};
 use pantalla::infoframe;
 
 use crate::chip::{self, Chip};
-use crate::codec::{self, Codecs};
+use crate::codec::Codecs;
 use crate::memoria::{Bufers, FORMATOS, Ggtt, LADO_MAXIMO};
 use crate::mmio::Mmio;
 use crate::motor::{Motores, PLAZO_US};
@@ -30,6 +30,7 @@ use crate::pantalla::{Pantalla, planos};
 
 /// Registros de configuración PCI.
 const CONFIG_ID: u32 = 0x00;
+const CONFIG_REVISION: u32 = 0x08;
 const CONFIG_GMCH: u32 = 0x50;
 
 struct Intel {
@@ -59,6 +60,8 @@ fn abrir(aparato: Aparato, recursos: &[(String, nv::Recurso)], mut diario: Diari
     let plataforma = chip::plataforma(id)
         .ok_or_else(|| Fallo::no_soportado(&format!("la gráfica Intel {:04x}: no es de generación 4 a 8", id)))?;
     let chip = Chip { id, plataforma };
+    let revision =
+        aparato.config_leer(CONFIG_REVISION, 1).map_err(|e| Fallo::sistema("AparatoConfigLeer(revisión)", e))? as u8;
     diario.anotar(format!("{} ({:04x})", chip.nombre(), id));
 
     // BAR 0: registros y GGTT. Su tamaño depende de la generación.
@@ -137,7 +140,7 @@ fn abrir(aparato: Aparato, recursos: &[(String, nv::Recurso)], mut diario: Diari
         con_sonido: Vec::new(),
         motores,
         retenidos: Vec::new(),
-        codecs: Codecs::default(),
+        codecs: Codecs::nuevo(chip, revision),
     })
 }
 
@@ -335,7 +338,7 @@ impl ControladorVideo for Intel {
             ..Capacidades::default()
         };
         if let Ok(m) = &self.motores {
-            c.codecs = codec::capacidades(&self.chip);
+            c.codecs = self.codecs.capacidades();
             c.operaciones = operaciones::LLENAR | operaciones::COPIAR | operaciones::CONVERTIR;
             if m.admite_clientes() {
                 c.motores = alloc::vec![Motor::Graficos, Motor::Computo, Motor::Copias];
@@ -514,7 +517,7 @@ impl ControladorVideo for Intel {
 
     fn abrir_codec(&mut self, cliente: u32, pedido: &PedidoCodec) -> Result<u32, Fallo> {
         self.motores()?;
-        self.codecs.abrir(&self.chip, cliente, pedido)
+        self.codecs.abrir(cliente, pedido)
     }
 
     fn cerrar_codec(&mut self, codec: u32) -> Result<(), Fallo> {
