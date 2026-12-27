@@ -7,7 +7,7 @@ use alloc::string::String;
 use controlador::Fallo;
 use controlador::familias::wifi::Evento;
 use intel_wifi::tasas::Escrita;
-use intel_wifi::ucode::buscar_pnvm;
+use intel_wifi::ucode::{buscar_pnvm, buscar_reducida};
 use intel_wifi::transporte::Trato;
 use intel_wifi::{Arma, Clase, Familia, Ucode, en16, en32};
 
@@ -66,6 +66,7 @@ impl Chip {
             self.elegir_antenas();
         }
         self.escrita = Escrita::de_envio(self.v(1, 0x1c, 9));
+        self.mandar_permisos()?;
         if self.region_propia() {
             let cambio = self.pedir_pais(*b"ZZ", EL_QUE_RIGE)?;
             if cambio && !primera {
@@ -140,7 +141,18 @@ impl Chip {
                 None
             }
         };
-        let estado = self.t.entregar_pnvm(p.as_ref()).map_err(|f| f.en("entregar el PNVM"))?;
+        let reducida = match self.plataforma.reducida() {
+            Ok(Some(d)) => buscar_reducida(d, sku).unwrap_or_else(|f| {
+                self.diario.avisar(format!("la potencia reducida del equipo: {}", f));
+                None
+            }),
+            Ok(None) => None,
+            Err(f) => {
+                self.diario.avisar(format!("la potencia reducida del equipo: {}", f));
+                None
+            }
+        };
+        let estado = self.t.entregar_pnvm(p.as_ref(), reducida.as_ref()).map_err(|f| f.en("entregar el PNVM"))?;
         if estado != 0 {
             self.diario.anotar(format!("el firmware contestó {:#x} al PNVM", estado));
         }
@@ -154,8 +166,9 @@ impl Chip {
         let mut a = Arma::nueva();
         a.w(base | self.m.radio_extra | u32::from(self.antenas_tx & 0xf) << 16 | u32::from(self.antenas_rx & 0xf) << 20).w(c.flujo).w(c.evento);
         if self.v(0, 0x6a, 1) >= 3 {
-            // Los filtros propios de la plataforma vendrían del ACPI.
-            a.ceros(16);
+            for f in self.plataforma.filtros {
+                a.w(f);
+            }
         }
         self.orden(0, 0x6a, &a)?;
         Ok(())
@@ -188,11 +201,12 @@ impl Chip {
                 Radio::Fm => 3450,
                 _ => 5550,
             };
+            let presupuesto = self.plataforma.presupuesto(presupuesto);
             self.orden(4, 0x03, Arma::nueva().w(1).w(presupuesto).w(0))?;
         }
         self.energia_aparato()?;
         self.preparar_busqueda()?;
-        Ok(())
+        self.limitar()
     }
 
     /// El firmware reparte el aire de 2.4 GHz con el Bluetooth.

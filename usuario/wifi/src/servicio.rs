@@ -1,6 +1,7 @@
 //! El servicio: las tarjetas que le da el administrador, sus clientes, sus
 //! interfaces en `red` y la energía. Un solo hilo.
 
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -8,13 +9,18 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-use administrador::Cliente as Administrador;
+use administrador::{Cliente as Administrador, EntradaAparato, Obtenido};
 use biblioteca as nv;
 use controlador::cargador::{Cargado, Modulos};
 use controlador::catalogo::Cliente as Catalogo;
+use controlador::Identidad;
+use controlador::buses::acpi::AparatoAcpi;
+use controlador::buses::concesion::{PCI_CON_FIRMWARE, PciConFirmware};
+use controlador::fallo::Fallo as Falla;
 use controlador::familias::wifi::Wifi;
-use controlador::gestor::{Ajustes, Cambio, Clave, Gestor, Nuevo, Politica, VecinoPropio};
-use controlador::remoto::acpi::{FuenteGpio, SinGpio};
+use controlador::gestor::{Ajustes, Cambio, Clave, Entrega, Entregar, Gestor, Nuevo, Politica, VecinoPropio};
+use controlador::modulo::{AparatoModulo, Familia};
+use controlador::remoto::acpi::{FuenteGpio, Local, SinGpio};
 use controlador::remoto::gpio::PorAdministrador;
 use entorno::codec::{Escritor, Lector};
 use entorno::llamar::{Fallo, R};
@@ -29,6 +35,7 @@ use red::ofrecida::AVISO;
 
 use crate::buscar::Motivo;
 use crate::conexion::{Meta, validar};
+use crate::del_equipo::DelEquipo;
 use crate::guardadas::{Guardadas, sin_secretos};
 use crate::protocolo::{
     AjustesRed, Aviso, Clase, Estado, Fase, Guardada, NOMBRE_CANAL, Panel, Perfil, PuntoAcceso, Tarjeta, Viaja, ancho_de, aviso, leer_mac, operacion, poner_lista,
@@ -96,11 +103,37 @@ fn oyente(s: &Servidor) -> Option<Oyente> {
     }
 }
 
+/// A la tarjeta cuyo módulo pide lo que el equipo dice de ella (`PCI_CON_FIRMWARE`)
+/// se le da junto con la función; las demás la reciben sola.
+fn al_entregar(administrador: Administrador, catalogo: Arc<Catalogo>, gpio: Arc<dyn FuenteGpio>, dicho: DelEquipo) -> Entregar {
+    Arc::new(move |_id: u32, e: &EntradaAparato, que: Obtenido| -> Result<Entrega, Falla> {
+        let aparato = match que {
+            Obtenido::Pci(a) => a,
+            otro => return Ok(Entrega::Igual(otro)),
+        };
+        let id = Identidad::otro(PCI_CON_FIRMWARE, &[&format!("{:04x}:{:04x}", e.fabricante, e.aparato)]);
+        if !catalogo.candidatos(&id)?.iter().any(|c| c.familia == Wifi::NOMBRE) {
+            return Ok(Entrega::Igual(Obtenido::Pci(aparato)));
+        }
+        let mut fallos = dicho.fallos.clone();
+        let acpi = match administrador.acompanante(e) {
+            Ok(a) => a.map(|a| Box::new(Local::nuevo(a, None, Arc::clone(&gpio))) as Box<dyn AparatoAcpi>),
+            Err(x) => {
+                fallos.push(format!("tomar su aparato del ACPI: {} ({:?})", x.nombre(), x));
+                None
+            }
+        };
+        let conexion = PciConFirmware { aparato, acpi, equipo: dicho.equipo.clone(), variables: dicho.variables.clone(), fallos };
+        Ok(Entrega::Modulo(AparatoModulo::Otro { bus: String::from(PCI_CON_FIRMWARE), conexion: Box::new(conexion) }))
+    })
+}
+
 pub fn correr(
     canal: Canal,
     administrador: Option<Canal>,
     catalogo: Option<Arc<Catalogo>>,
     red: Option<Canal>,
+    del_equipo: Option<nv::Memoria>,
     vecino_propio: Option<VecinoPropio>,
 ) -> i64 {
     let mut s = match Servidor::nuevo(NOMBRE_CANAL) {
@@ -116,8 +149,15 @@ pub fn correr(
         Some(Ok(a)) => Arc::new(PorAdministrador::nuevo(a)),
         _ => Arc::new(SinGpio),
     };
-    let ajustes =
-        Ajustes { servicio: NOMBRE_CANAL, que: "Wi-Fi", base: BASE_APARTE, politica: Politica::CRECIENTE, gpio, vecino_propio, entregar: None };
+    let entregar = match (administrador.as_ref().map(Administrador::conectar), &catalogo) {
+        (Some(Ok(a)), Some(c)) => Some(al_entregar(a, Arc::clone(c), Arc::clone(&gpio), DelEquipo::leer(del_equipo.as_ref()))),
+        (Some(Err(e)), _) => {
+            eprintln!("wifi: sin otra conexión con el administrador: {} ({:?}); las tarjetas no sabrán los límites de potencia del equipo", e.nombre(), e);
+            None
+        }
+        _ => None,
+    };
+    let ajustes = Ajustes { servicio: NOMBRE_CANAL, que: "Wi-Fi", base: BASE_APARTE, politica: Politica::CRECIENTE, gpio, vecino_propio, entregar };
     let gestor = match Gestor::nuevo(ajustes, &s.puerto, administrador, catalogo, &MODULOS) {
         Ok(g) => g,
         Err(e) => {

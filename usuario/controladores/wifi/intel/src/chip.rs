@@ -21,6 +21,7 @@ use intel_wifi::{Arma, Familia, Ficha, Transporte, Ucode};
 
 use crate::modelos::{Modelo, Radio};
 use crate::nvm::Nvm;
+use crate::plataforma::Plataforma;
 
 /// Contextos de canal, MAC y enlaces que lleva el firmware.
 pub const CONTEXTOS: usize = 3;
@@ -171,6 +172,8 @@ pub struct Chip {
     pub diario: Diario,
     pub u: Ucode,
     pub nvm: Nvm,
+    /// Lo que el fabricante del equipo le fija.
+    pub plataforma: Plataforma,
     pub caps: Capacidades,
     /// Cómo escribe este firmware las tasas al recibir y al enviar.
     pub escrita: Escrita,

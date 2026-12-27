@@ -16,6 +16,7 @@
 extern crate alloc;
 
 pub mod cliente;
+pub mod del_equipo;
 pub mod mando;
 pub mod protocolo;
 
@@ -33,7 +34,7 @@ mod vista;
 
 use alloc::sync::Arc;
 
-use biblioteca::Canal;
+use biblioteca::{Canal, Memoria};
 use controlador::catalogo::Cliente as Catalogo;
 
 pub use cliente::{Cliente, Suscripcion};
@@ -43,8 +44,9 @@ pub use protocolo::{NOMBRE_CANAL, NOMBRE_CANAL_ADMINISTRADOR};
 /// Corre el servicio en el hilo que lo llama; vuelve si se cierra `canal`, su
 /// primera conexión. Sin administrador o sin catálogo atiende igual, sin
 /// tarjetas; sin `red`, las tarjetas se conectan pero nadie recibe sus datos.
-pub fn servir(canal: Canal, administrador: Option<Canal>, catalogo: Option<Arc<Catalogo>>, red: Option<Canal>) -> i64 {
-    servicio::correr(canal, administrador, catalogo, red, None)
+/// `del_equipo` es el archivo `del_equipo::ARCHIVO`, si llegó.
+pub fn servir(canal: Canal, administrador: Option<Canal>, catalogo: Option<Arc<Catalogo>>, red: Option<Canal>, del_equipo: Option<Memoria>) -> i64 {
+    servicio::correr(canal, administrador, catalogo, red, del_equipo, None)
 }
 
 /// Como `servir`, dentro de un `anfitrion`: `vecino` dice si una función del grupo de
@@ -54,7 +56,8 @@ pub fn servir_en_anfitrion(
     administrador: Option<Canal>,
     catalogo: Option<Arc<Catalogo>>,
     red: Option<Canal>,
+    del_equipo: Option<Memoria>,
     vecino: VecinoPropio,
 ) -> i64 {
-    servicio::correr(canal, administrador, catalogo, red, Some(vecino))
+    servicio::correr(canal, administrador, catalogo, red, del_equipo, Some(vecino))
 }

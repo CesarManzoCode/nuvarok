@@ -161,10 +161,10 @@ impl Chip {
             return self.apagar_por_calor(grados);
         }
         let desde = if tope >= 118 { tope - 6 } else { tope - 5 };
-        let freno = usize::try_from(grados - desde).ok().map_or(0, |n| FRENOS[n.min(FRENOS.len() - 1)]);
+        let freno = usize::try_from(grados - desde).ok().map_or(0, |n| FRENOS[n.min(FRENOS.len() - 1)]).max(self.viejo.freno_min);
         if freno != self.viejo.freno {
             self.viejo.freno = freno;
-            self.diario.anotar(format!("el chip está a {} °C: {}", grados, if freno == 0 { "vuelve a enviar sin freno" } else { "envía más despacio" }));
+            self.diario.anotar(format!("el chip está a {} °C: {}", grados, if freno == self.viejo.freno_min { "vuelve a enviar sin freno" } else { "envía más despacio" }));
             if let Err(f) = self.orden(0, 0x7e, Arma::nueva().w(freno)) {
                 self.diario.avisar(format!("frenar los envíos por calor: {}", f));
             }
