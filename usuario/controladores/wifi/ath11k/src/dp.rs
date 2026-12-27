@@ -759,8 +759,8 @@ impl Datos for Dp {
         tid: u8,
         ventana: u16,
         secuencia: Option<u16>,
-    ) -> Result<u64, Fallo> {
-        self.cambiar_ventana(v, p, vdev, mac, tid, ventana, secuencia)
+    ) -> Result<Option<u64>, Fallo> {
+        self.cambiar_ventana(v, p, vdev, mac, tid, ventana, secuencia).map(Some)
     }
 
     fn numerar(&mut self, v: &mut Ventana, p: &Punteros, vdev: u8, mac: Mac, si: bool) -> Result<(), Fallo> {

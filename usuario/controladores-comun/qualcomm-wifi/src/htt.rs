@@ -64,11 +64,67 @@ pub struct AnilloFw {
     pub umbral_bajo: u32,
 }
 
-/// Pide la versión de HTT del firmware.
-pub fn pedir_version() -> Vec<u8> {
+/// Pide la versión de HTT del firmware. `metadatos_v2` además le dice que las
+/// órdenes de envío llevan los metadatos de la segunda versión.
+pub fn pedir_version(metadatos_v2: bool) -> Vec<u8> {
     let mut a = Armado::nuevo();
     a.u32(0);
+    if metadatos_v2 {
+        // Opción 5, de 4 bytes: versión 2.
+        a.u32(5 | 4 << 8 | 2 << 16);
+    }
     a.0
+}
+
+/// Qué TLV y qué tramas pone el MAC en los búferes de un anillo de recepción
+/// (802.11be).
+#[derive(Clone, Copy, Debug)]
+pub struct Seleccion {
+    pub mac: u8,
+    pub clase: Clase,
+    pub via: Via,
+    /// Largo de cada búfer.
+    pub bufer: u16,
+    /// Largo del descriptor que precede a la trama y dónde quedan en él la
+    /// cabecera copiada, `mpdu_start` y `msdu_end`.
+    pub descriptor: u16,
+    pub cabecera: u16,
+    pub inicio_mpdu: u16,
+    pub fin_msdu: u16,
+    /// Las palabras de `mpdu_start` y `msdu_end` que se piden en el formato
+    /// compacto; 0 para el completo.
+    pub palabras_mpdu: u16,
+    pub palabras_msdu: u32,
+}
+
+pub fn seleccion(s: &Seleccion) -> Vec<u8> {
+    let pdev = match s.via {
+        Via::SwASw => u32::from(s.mac),
+        _ => u32::from(s.mac) + 1,
+    };
+    let compacto = s.palabras_mpdu != 0 && s.palabras_msdu != 0;
+    let mut m = Armado::nuevo();
+    // Valen los desplazamientos, y el monitor de recepción encendido.
+    m.u32(0xc | (pdev & 0xff) << 8 | s.clase.numero() << 16 | 1 << 26 | 1 << 28)
+        .u32(u32::from(s.bufer))
+        // Gestión, ninguna; de control, los BAR; de datos, todas.
+        .u32(0)
+        .u32(0)
+        .u32(1 << 24)
+        .u32(1 << 18 | 1 << 21 | 1 << 24)
+        // `mpdu_start`, la trama y `msdu_end`.
+        .u32(1 << 0 | 1 << 2 | 1 << 3)
+        .u32(u32::from(s.descriptor) | u32::from(s.cabecera) << 16)
+        .u32(u32::from(s.inicio_mpdu) << 16)
+        .u32(u32::from(s.fin_msdu))
+        .u32(0)
+        .u32(if compacto { 1 << 23 } else { 0 })
+        .u32(0)
+        .u32(0)
+        .u32(if compacto { u32::from(s.palabras_mpdu) } else { 0 })
+        .u32(if compacto { s.palabras_msdu & 0x1_ffff } else { 0 })
+        .u32(0);
+    m.0
 }
 
 pub fn anillo(a: &AnilloFw) -> Vec<u8> {
@@ -133,6 +189,17 @@ pub fn leer(d: &[u8]) -> Option<Mensaje> {
                 marca: if largo { o16(d, 12) } else { 0 },
                 par_hw: if largo { o16(d, 10) } else { 0 },
             }
+        }
+        0x2b => {
+            // Como el anterior, con el par del hardware y la marca en la
+            // última palabra.
+            if d.len() < 16 {
+                return None;
+            }
+            let bajo = o32(d, 4).to_le_bytes();
+            let alto = o16(d, 8).to_le_bytes();
+            let mac = [bajo[0], bajo[1], bajo[2], bajo[3], alto[0], alto[1]];
+            Mensaje::ParAlta { vdev: (info >> 8) as u8, par: (info >> 16) as u16, mac, marca: o16(d, 14), par_hw: o16(d, 12) }
         }
         0x04 | 0x1f => Mensaje::ParBaja { par: (info >> 16) as u16 },
         _ => Mensaje::Otro(tipo),

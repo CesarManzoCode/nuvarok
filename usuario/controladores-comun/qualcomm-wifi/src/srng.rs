@@ -102,19 +102,23 @@ pub struct Punteros {
     escritura: Coherente,
     /// El primer número de los anillos que lleva el firmware.
     primer_lmac: u16,
+    /// El número del anillo de enlaces libres en este chip.
+    enlaces: u16,
 }
 
-/// El anillo de los descriptores de enlace libres (WBM).
+/// El anillo de los descriptores de enlace libres (WBM) en los 802.11ax y en
+/// los 802.11be.
 pub const ENLACES_LIBRES: u16 = 0x68;
+pub const ENLACES_LIBRES_BE: u16 = 120;
 const ANILLOS: usize = 256;
 
 impl Punteros {
-    pub fn nuevos(dma: &Dma, primer_lmac: u16) -> Result<Punteros, Fallo> {
+    pub fn nuevos(dma: &Dma, primer_lmac: u16, enlaces: u16) -> Result<Punteros, Fallo> {
         let lectura = dma.coherente(ANILLOS * 4)?;
         let escritura = dma.coherente(ANILLOS * 4)?;
         lectura.poner_cero(0, ANILLOS * 4);
         escritura.poner_cero(0, ANILLOS * 4);
-        Ok(Punteros { lectura, escritura, primer_lmac })
+        Ok(Punteros { lectura, escritura, primer_lmac, enlaces })
     }
 
     pub fn poner_cero(&self) {
@@ -210,7 +214,7 @@ impl Anillo {
                 ventana.escribir32(r0 + 0x30, (p.espera_us.min(0xffff) << 16) | lote);
                 ventana.escribir32(r0 + 0x34, p.umbral_bajo.saturating_mul(self.palabras) & 0xffff);
                 // El de enlaces libres no informa de su cola.
-                if self.id != ENLACES_LIBRES {
+                if self.id != punteros.enlaces {
                     ventana.escribir32(r0 + 0x1c, compartido as u32);
                     ventana.escribir32(r0 + 0x20, (compartido >> 32) as u32);
                 }
@@ -227,6 +231,10 @@ impl Anillo {
         let mut misc = MISC_HABILITADO;
         if self.sentido == Sentido::Origen {
             misc |= MISC_SIN_VUELTAS;
+        }
+        // En los 802.11be, además, sin el número de anillo en sus avisos.
+        if self.id == punteros.enlaces && punteros.enlaces == ENLACES_LIBRES_BE {
+            misc |= 1;
         }
         ventana.escribir32(r0 + 0x10, misc);
     }

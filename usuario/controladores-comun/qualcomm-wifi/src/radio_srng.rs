@@ -33,6 +33,15 @@ use crate::wmi::{
     canal_bandera, modo as modo_fisico, par_bandera, servicio, tasa_bandera,
 };
 
+/// Cuándo se le da aparte la calibración del aparato.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Calibracion {
+    /// Solo si el dato de la placa no es un ELF (que ya la lleva).
+    ConPlacaBinaria,
+    Siempre,
+    Nunca,
+}
+
 /// Lo que distingue a un chip.
 pub struct Equipo {
     pub nombre: &'static str,
@@ -48,6 +57,8 @@ pub struct Equipo {
     pub ids_ce: (u16, u16, u16),
     /// Desde qué número los anillos los lleva el firmware.
     pub primer_lmac: u16,
+    /// El número del anillo de enlaces libres.
+    pub anillo_enlaces: u16,
     pub motores: &'static [(u32, u32)],
     /// Motores por los que llega algo, los de WMI y HTT y los que no avisan.
     pub ce_llegadas: &'static [usize],
@@ -60,6 +71,10 @@ pub struct Equipo {
     pub plataforma: u8,
     pub funciones: u64,
     pub direccion_bdf: u64,
+    pub presta_caldb: bool,
+    pub calibracion: Calibracion,
+    /// Los metadatos de envío de la segunda versión.
+    pub metadatos_v2: bool,
     pub largo_placa: usize,
     pub aviso_listo: &'static [u16],
     pub ini: bool,
@@ -138,7 +153,8 @@ pub trait Datos: Send {
         par: u16,
         diario: &mut Diario,
     ) -> Result<Vec<(u8, u64)>, Fallo>;
-    /// Cambia la ventana de un TID y devuelve la dirección de su cola.
+    /// Cambia la ventana de un TID. Devuelve la dirección de su cola si hay
+    /// que contársela al firmware.
     #[allow(clippy::too_many_arguments)]
     fn ventana(
         &mut self,
@@ -149,7 +165,7 @@ pub trait Datos: Send {
         tid: u8,
         ventana: u16,
         secuencia: Option<u16>,
-    ) -> Result<u64, Fallo>;
+    ) -> Result<Option<u64>, Fallo>;
     /// Que se compruebe (o no) el número de paquete de lo dirigido.
     fn numerar(&mut self, v: &mut Ventana, p: &Punteros, vdev: u8, mac: Mac, si: bool) -> Result<(), Fallo>;
     fn borrar_colas(&mut self, v: &mut Ventana, p: &Punteros, vdev: u8, mac: Mac);
@@ -325,7 +341,7 @@ impl RadioSrng {
         let msi = pcie::aviso_msi(&aparato)?;
         // El firmware y los anillos viven en los primeros 4 GiB.
         let dma = Dma::nuevo(&aparato, 32)?;
-        let punteros = Punteros::nuevos(&dma, hw.equipo().primer_lmac)?;
+        let punteros = Punteros::nuevos(&dma, hw.equipo().primer_lmac, hw.equipo().anillo_enlaces)?;
         let mut a = RadioSrng {
             aparato,
             dma,
@@ -475,6 +491,7 @@ impl RadioSrng {
             plataforma: eq.plataforma,
             funciones: eq.funciones,
             direccion_bdf: eq.direccion_bdf,
+            presta_caldb: eq.presta_caldb,
             largo_placa: eq.largo_placa,
             ini: eq.ini,
             motores: eq.motores_fw,
@@ -497,17 +514,26 @@ impl RadioSrng {
         }
         let mut placa = self.de_placa(0, "board.bin")?;
         placa.truncate(self.eq.largo_placa);
-        if placa.starts_with(b"\x7fELF") {
-            self.wlfw.bajar_placa(mhi, &mut self.v, &placa, 1)?;
-        } else {
-            self.wlfw.bajar_placa(mhi, &mut self.v, &placa, 0)?;
+        let elf = placa.starts_with(b"\x7fELF");
+        self.wlfw.bajar_placa(mhi, &mut self.v, &placa, u8::from(elf))?;
+        let calibrar = match self.eq.calibracion {
+            Calibracion::ConPlacaBinaria => !elf,
+            Calibracion::Siempre => true,
+            Calibracion::Nunca => false,
+        };
+        if calibrar {
             // La calibración de este aparato va aparte.
             if self.wlfw.objetivo.eeprom {
                 self.wlfw.bajar_placa(mhi, &mut self.v, &[0; 64], 3)?;
             } else {
-                let mut cal = self.archivo("caldata.bin")?;
-                cal.truncate(self.eq.largo_placa);
-                self.wlfw.bajar_placa(mhi, &mut self.v, &cal, 2)?;
+                match self.archivo("caldata.bin") {
+                    Ok(mut cal) => {
+                        cal.truncate(self.eq.largo_placa);
+                        self.wlfw.bajar_placa(mhi, &mut self.v, &cal, 2)?;
+                    }
+                    Err(f) if self.eq.calibracion == Calibracion::Siempre => self.diario.avisar(format!("sin calibración: {}", f)),
+                    Err(f) => return Err(f),
+                }
             }
         }
         self.wlfw.m3(mhi, &mut self.v, &self.dma, Some(m3), forma)?;
@@ -633,7 +659,7 @@ impl RadioSrng {
 
     fn iniciar_htt(&mut self) -> Result<(), Fallo> {
         self.esperado.version = None;
-        self.mensaje_htt(&htt::pedir_version())?;
+        self.mensaje_htt(&htt::pedir_version(self.eq.metadatos_v2))?;
         if !espera::hasta(PLAZO_US, || {
             self.bombear();
             self.esperado.version.is_some()
@@ -1661,8 +1687,9 @@ impl Radio for RadioSrng {
             _ => return Err(Fallo::no_soportado("pedir la agregación al enviar: la hace el firmware")),
         };
         let Some(dp) = &mut self.dp else { return Err(Fallo::protocolo("sin camino de datos")) };
-        let cola = dp.ventana(&mut self.v, &self.punteros, vdev, mac, tid, ventana, secuencia)?;
-        self.orden(wmi::reordenar(u32::from(vdev), mac, u32::from(tid), cola, u32::from(ventana.clamp(1, 256))))?;
+        if let Some(cola) = dp.ventana(&mut self.v, &self.punteros, vdev, mac, tid, ventana, secuencia)? {
+            self.orden(wmi::reordenar(u32::from(vdev), mac, u32::from(tid), cola, u32::from(ventana.clamp(1, 256))))?;
+        }
         Ok(0)
     }
 

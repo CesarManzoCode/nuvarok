@@ -57,6 +57,9 @@ pub struct Forma<'a> {
     /// Capacidades anunciadas (ath12k).
     pub funciones: u64,
     pub direccion_bdf: u64,
+    /// La región de la base de calibración se le presta de la memoria (si no,
+    /// se le da vacía).
+    pub presta_caldb: bool,
     pub largo_placa: usize,
     pub ini: bool,
     /// `(motor, sentido, entradas, bytes, banderas)`.
@@ -338,7 +341,7 @@ impl Wlfw {
         for &(largo, tipo) in pedido {
             let bus = match tipo {
                 REGION_BDF => f.direccion_bdf,
-                REGION_CALDB => 0,
+                REGION_CALDB if !f.presta_caldb => 0,
                 _ => {
                     let m = match dma_.coherente(largo.max(1) as usize) {
                         Ok(m) => m,

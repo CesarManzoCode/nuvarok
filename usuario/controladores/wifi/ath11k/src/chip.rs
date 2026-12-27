@@ -7,12 +7,12 @@ use alloc::boxed::Box;
 use controlador::Fallo;
 use controlador::pci::Dma;
 use qualcomm_wifi::ce_srng::RegistrosCe;
-use qualcomm_wifi::radio_srng::{Datos, Equipo, Hardware};
-use qualcomm_wifi::srng::{Punteros, Ventana};
+use qualcomm_wifi::pcie;
+use qualcomm_wifi::radio_srng::{Calibracion, Datos, Equipo, Hardware};
+use qualcomm_wifi::srng::{ENLACES_LIBRES, Punteros, Ventana};
 use qualcomm_wifi::wmi::{Generacion, Perfil};
 
 use crate::dp::Dp;
-use crate::pci;
 
 pub const VENDEDOR: u16 = 0x17cb;
 pub const QCA6390: u16 = 0x1101;
@@ -83,7 +83,11 @@ impl Hardware for Chip {
     }
 
     fn reiniciar(&self, v: &mut Ventana, encender: bool) -> Result<(), Fallo> {
-        pci::reiniciar(v, self, encender)
+        // Reinicio en caliente, igual en todos; los ajustes del PHY, por chip.
+        let d = self.phy_deteccion;
+        let ajustes = [(self.phy_reloj, 0x10, u32::MAX), (d, 0x02, 0xff), (d + 0x4, 0x52, 0xff), (d + 0xc, 0xff, 0xff)];
+        let phy: &[(u32, u32, u32)] = if self.phy_reloj != 0 { &ajustes } else { &[] };
+        pcie::reiniciar(v, 0x01e4_02bc, encender, phy)
     }
 
     fn datos(&'static self, dma: &Dma, v: &mut Ventana, p: &Punteros, msi: (u64, u32)) -> Result<Box<dyn Datos>, Fallo> {
@@ -134,6 +138,7 @@ const fn equipo(nombre: &'static str, carpeta: &'static str) -> Equipo {
         ce: &CE_DEMAS,
         ids_ce: (32, 56, 80),
         primer_lmac: 128,
+        anillo_enlaces: ENLACES_LIBRES,
         motores: &MOTORES,
         ce_llegadas: &[1, 2, 5],
         ce_wmi: 3,
@@ -144,6 +149,9 @@ const fn equipo(nombre: &'static str, carpeta: &'static str) -> Equipo {
         plataforma: 0x1e,
         funciones: 0,
         direccion_bdf: 0x4b0c_0000,
+        presta_caldb: false,
+        calibracion: Calibracion::ConPlacaBinaria,
+        metadatos_v2: false,
         largo_placa: 256 * 1024,
         aviso_listo: &[0x21, 0x38],
         ini: true,
