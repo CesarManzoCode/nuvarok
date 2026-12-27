@@ -33,6 +33,8 @@ cada cambio se aplica sin reconstruir (D-033).
   varios monitores o gráficas; la lista de monitores se lee y se escribe con
   `entorno::pantallas`, que es también lo que usan el escritorio y la ventana de pantallas
   (2026-12-26, escrito, sin compilar ni probar).
+- `impresion.papel`, `impresion.color` e `impresion.duplex` son lo que propone el diálogo de
+  impresión; `impresora` (de fábrica) deja lo de cada impresora. La orden de texto no las usa.
 - `servicio`: crea el archivo si falta (dueño 0, grupo `configuracion` si
   existe, 0664), lo mira cada segundo y avisa de las claves que cambiaron. Una
   clave mala conserva su último valor bueno y el problema se dice con su línea.

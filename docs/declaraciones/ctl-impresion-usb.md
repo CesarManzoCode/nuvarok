@@ -13,7 +13,8 @@ zonas_protegidas: []
 
 ## Qué hace y qué promete
 Impresoras USB (interfaz de clase 7, subclase 1, protocolos 1, 2 y 3). Prefiere
-la alternativa de IPP sobre USB, luego la bidireccional y luego la de solo ida.
+la alternativa de IPP sobre USB, luego la bidireccional, luego la de solo ida y,
+si no hay otra, IEEE 1284.4 (protocolo 3).
 Todo lo hace [`impresion-usb`](impresion-usb.md).
 
 ## Se toca libremente
@@ -23,8 +24,8 @@ El orden de preferencia.
 No tiene zonas protegidas.
 
 ## Dónde tener más cuidado
-Las reglas incluyen el protocolo 3 para que la interfaz que lo trae junto a otro
-se abra con el otro.
+El protocolo 3 va al final: la interfaz que lo trae junto a otro se abre con el
+otro, que no necesita paquetes ni créditos.
 
 ## Lo que falta
 Lo de `impresion-usb`.

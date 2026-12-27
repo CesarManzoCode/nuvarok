@@ -3,7 +3,7 @@ id: aplicaciones
 tipo: declaracion
 capa: pieza
 codigo: usuario/aplicaciones
-depende_de: [comun, biblioteca, entorno, dibujo, archivos, linux, distribuciones, wifi]
+depende_de: [comun, biblioteca, entorno, dibujo, archivos, linux, distribuciones, wifi, impresion]
 decisiones: [D-015, D-019, D-028, D-029, D-035, D-044, D-057]
 errores: [E-235, E-280]
 zonas_protegidas:
@@ -18,7 +18,7 @@ zonas_protegidas:
 
 `aplicaciones.elf`, los programas con ventana del escritorio. El primer
 argumento de la sesión dice cuál: `terminal`, `archivos` (con carpeta
-opcional), `editor` (con ruta opcional), `monitor` o `pantallas`. Hablan con el escritorio
+opcional), `editor` (con ruta opcional), `monitor`, `pantallas`, `wifi` o `impresoras`. Hablan con el escritorio
 por `entorno::ventanas`, se dibujan con `dibujo` con los colores, la escala y
 el radio del tema, y corren en la sesión de la persona: un permiso negado se
 muestra entero y el programa sigue.
@@ -55,6 +55,16 @@ muestra entero y el programa sigue.
   terminal, que se queda abierta si no salió con 0.
 
 Todo se maneja con ratón y con teclado.
+
+**Impresoras y escáneres** (`ventana_impresion.rs`): las impresoras, los escáneres y la cola de
+[impresion](impresion.md); buscar, agregar, quitar, elegir la predeterminada, ajustar, ver el
+estado, imprimir un archivo y escanear. Las páginas escaneadas se guardan en la carpeta de quien
+está, sin pisar ningún nombre; lo que no se pudo guardar queda en el servicio.
+
+**Diálogo de impresión** (`imprimir.rs`), en el editor (Ctrl+P, con lo que se ve aunque no esté
+guardado), en archivos («Imprimir») y en la ventana anterior: impresora, copias, color, caras y
+papel, con lo que propongan las claves `impresion.*`. Solo ofrece imprimir PDF, PostScript,
+JPEG, PNG, raster de impresora y texto, hasta 128 MiB (2026-12-27, escrito, sin compilar ni probar).
 
 **Wi-Fi** (`ventana_wifi.rs`): redes a la vista con señal, banda y seguridad; guardadas y
 sus ajustes; formularios para redes con contraseña, ocultas y 802.1X; punto de acceso y
