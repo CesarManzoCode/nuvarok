@@ -475,16 +475,20 @@ impl<T: Transporte> ControladorWifi for Chip<T> {
     fn proteger(&mut self, interfaz: u8, _enlace: u8, mhz: Option<u16>, ms: u16) -> Result<(), Fallo> {
         self.listo()?;
         let n = self.vif(interfaz)?;
-        let Some(mhz) = mhz else {
+        if ms == 0 {
             self.dejar_de_permanecer();
             self.quedan_novedades();
             return Ok(());
+        }
+        // Sin frecuencia, es el canal del enlace.
+        let canal = match mhz {
+            Some(mhz) => self
+                .canal_de(n)
+                .filter(|c| c.primario == mhz)
+                .or_else(|| Canal::de_20(mhz))
+                .ok_or_else(|| Fallo::nuevo(Causa::Argumento, format!("{} MHz no es un canal", mhz)))?,
+            None => self.canal_de(n).ok_or_else(|| Fallo::no_soportado("retener un canal sin haberlo elegido"))?,
         };
-        let canal = self
-            .canal_de(n)
-            .filter(|c| c.primario == mhz)
-            .or_else(|| Canal::de_20(mhz))
-            .ok_or_else(|| Fallo::nuevo(Causa::Argumento, format!("{} MHz no es un canal", mhz)))?;
         if self.permanencia.is_some() {
             self.dejar_de_permanecer();
             // Se cambia de canal, no termina nada para el servicio.

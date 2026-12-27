@@ -384,19 +384,23 @@ impl ControladorWifi for Ralink {
     fn proteger(&mut self, interfaz: u8, _enlace: u8, mhz: Option<u16>, ms: u16) -> Result<(), Fallo> {
         self.prendido()?;
         let n = self.vif(interfaz)?;
-        let Some(mhz) = mhz else {
+        if ms == 0 {
             if self.permanencia.take().is_some() {
                 self.volver_al_canal();
                 self.eventos.push(Evento::FinProteccion { interfaz });
                 self.avisarse();
             }
             return Ok(());
+        }
+        // Sin frecuencia, es el canal del enlace.
+        let propio = self.contexto_de(n);
+        let canal = match mhz {
+            Some(mhz) => propio
+                .filter(|c| c.primario == mhz)
+                .or_else(|| Canal::de_20(mhz))
+                .ok_or_else(|| Fallo::nuevo(Causa::Argumento, format!("{} MHz no es un canal", mhz)))?,
+            None => propio.ok_or_else(|| Fallo::no_soportado("retener un canal sin haberlo elegido"))?,
         };
-        let canal = self
-            .contexto_de(n)
-            .filter(|c| c.primario == mhz)
-            .or_else(|| Canal::de_20(mhz))
-            .ok_or_else(|| Fallo::nuevo(Causa::Argumento, format!("{} MHz no es un canal", mhz)))?;
         if self.canal.is_none_or(|(c, _)| c != canal) {
             self.sintonizar(&canal)?;
         }
