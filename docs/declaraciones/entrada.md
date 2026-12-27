@@ -28,6 +28,8 @@ Lo corre [anfitrion](anfitrion.md) o su programa propio; lo lanza
 [I-082](../investigacion/externa/I-082.md).
 
 ## Qué hace y qué promete
+- Luces: `ZONAS_DE_COLOR` (114) da las zonas de un aparato y `COLOR` (113) pone una
+  (valor = zona, extra = 0x00RRGGBB). Hoy, teclados y ratones Razer.
 
 ### Dos vistas por el mismo canal
 - **Básica**: el protocolo de `usb` (`SUSCRIBIR` y `CONECTAR`, mismos

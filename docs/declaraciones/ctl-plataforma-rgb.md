@@ -20,11 +20,17 @@ Luces de colores. Fuentes en [I-117](../investigacion/externa/I-117.md).
 | ENE (Aura por SMBus) | por LED, hasta 10 | los seis, el modo es de todo el chip |
 | Gigabyte RGB Fusion 2 | 8 | apagado y fijo |
 | MSI Mystic Light (informes de 112, 162 y 185 bytes) | las de la placa | apagado, fijo, respiración, parpadeo |
-| MSI de las placas nuevas (informes 0x50 y 0x51) | JARGB 1 a 3 y JAF | apagado y fijo |
-| Accesorios Razer, ratones Corsair, teclados Corsair (K65, K70, K95 y Strafe clásicos) | una | apagado y fijo |
-| Ratones Logitech con HID++ 2.0 (0x8070 u 0x8071) | las que declaren | apagado y fijo |
+| MSI de las placas nuevas (informes 0x50 y 0x51) | JARGB 1 a 3, JAF, J_PIPE 1 y 3, JRGB 1 | apagado y fijo |
+| Accesorios Razer sin teclas y ratones Corsair | una | apagado y fijo |
+| Teclados Corsair (K65, K68, K70, K70 MK.2, K95, K95 Platinum, Strafe) | cada tecla | apagado y fijo |
+| Corsair K55 | izquierda, centro y derecha | apagado y fijo |
 
 No guarda nada en la memoria del aparato; repone al despertar lo que el usuario puso.
+Las luces de Logitech y de los teclados y ratones Razer no van aquí: las pone el módulo de
+entrada que ya tiene su interfaz ([entrada](entrada.md)).
+
+En las tiras Aura, apagado y fijo van en modo directo, LED por LED (120). En las MSI nuevas se lee
+la configuración de la placa y solo se cambian las filas de los conectores que se ponen.
 
 ## Se toca libremente
 Textos y la lista de identificadores que comparten protocolo.
@@ -34,21 +40,18 @@ Que no tome interfaces de teclas ni de puntero.
 
 ## Dónde tener más cuidado
 Los informes de salida van por el punto de salida de la interfaz si lo hay; los demás, por la
-tubería de control. La interfaz 1 de los ratones Logitech también lleva las teclas de macro: al
-tomarla para las luces dejan de llegar.
+tubería de control. La interfaz 1 de los ratones Logitech lleva también las teclas de macro: no se
+toma.
 
 ## Pruebas
 Ninguna: sin compilar ni probar en hardware.
 
 ## Lo que falta
-- Razer teclados y ratones: sus órdenes van por la interfaz 0, que es la de las teclas o el
-  puntero; hace falta poder mandar informes a una interfaz que otro módulo tiene.
-- Teclados Logitech: su interfaz de HID++ lleva además las teclas de multimedia; mismo dato.
-- Corsair: color por tecla (faltan las tablas de teclas), K55, K68, K70 MK.2 y K95 Platinum
-  (piden una preparación más), alfombrillas y memorias.
-- Aura: tiras direccionables por LED (modo directo), el color de las tiras más allá del LED 16 y
+- Corsair: las teclas salen por su número, sin nombre ni posición; alfombrillas y memorias. El
+  K95 Platinum SE usa la tabla del K95 Platinum sin haberlo confirmado.
+- Aura: el color por LED suelto de una tira, el color de una zona de efectos más allá del LED 16 y
   los firmware AULA3-AR32 (numeran distinto los canales).
 - ENE de memoria: recolocarlas desde la dirección común (0x77) a una libre.
 - Gigabyte: efectos animados y tiras direccionables por LED.
-- MSI: en las placas nuevas, los conectores J_PIPE y JRGB (dependen del modelo de placa, que no
-  se sabe desde el módulo) y color por LED; en las demás, velocidad elegible.
+- MSI: en las placas nuevas, J_PIPE y JRGB se ofrecen en todas (el modelo de placa no se sabe
+  desde el módulo) y el color es el mismo para todo el conector; en las demás, velocidad elegible.

@@ -16,6 +16,9 @@ Biblioteca de los módulos HID de la familia `entrada`
 [I-082](../investigacion/externa/I-082.md).
 
 ## Qué hace y qué promete
+- `luces`: el color por HID++ 2.0 (0x8070, 0x8071) y por el informe de 90 bytes de Razer, para el
+  módulo que ya tiene la interfaz. `Transporte::interfaz` y las zonas de color de `Protocolo`.
+- `i2c`: el transporte de HID por I²C, que usan el módulo de entrada y los sensores.
 - `descriptor.rs`: el descriptor de informes entero (HID 1.11, caps. 5 y 6), con
   topes de campos, colecciones, pila y usos. `informe.rs`: leer y armar campos.
 - `interprete.rs`: cada colección de aplicación que se entiende es un aparato

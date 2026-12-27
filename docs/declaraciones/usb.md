@@ -263,6 +263,8 @@ puerto o del concentrador entero, se vuelve a dar corriente.
   dentro de una espera. Se hace después, en `servir`.
 
 ### Funciones publicadas (`nucleo/funciones.rs`, `nucleo/remoto.rs`)
+De cada interfaz HID se lee el descriptor de informes antes de publicar: si todas sus colecciones
+son de una página, la identidad la lleva (`hid-pagina/0020`: sensores).
 Cada interfaz que ninguna clase de dentro atiende se publica en el
 [administrador](administrador.md) como un aparato del bus USB, con las que forman
 una función con ella (las que junta un descriptor de asociación o la unión de CDC):
