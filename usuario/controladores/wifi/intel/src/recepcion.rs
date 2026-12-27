@@ -314,6 +314,9 @@ impl Chip {
                 self.mirar_sueno(k, c);
             }
         }
+        if buena && self.nuevo() && c.gestion() && matches!(c.subtipo(), 5 | 8) {
+            self.oir_dicho(&datos, l.banda);
+        }
         if self.busca.is_some() {
             let propio = interfaz.zip(enlace).and_then(|(i, e)| self.donde(i, e).ok()).and_then(|(i, e)| self.canal_de(i, e));
             if propio.is_none_or(|p| p.primario != mhz) {

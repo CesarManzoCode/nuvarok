@@ -19,6 +19,7 @@ use controlador::{Diario, Fallo, Firmware};
 use intel_wifi::tasas::{Escala, Escrita};
 use intel_wifi::{Arma, Familia, Ficha, Transporte, Ucode};
 
+use crate::dicho::Dicho;
 use crate::modelos::{Modelo, Radio};
 use crate::nvm::Nvm;
 use crate::plataforma::Plataforma;
@@ -202,6 +203,8 @@ pub struct Chip {
     pub interfaces: Vec<Inter>,
     pub estaciones: Vec<Esta>,
     pub busca: Option<Busca>,
+    /// Lo que dijo en su baliza cada punto oído.
+    pub dichos: Vec<Dicho>,
     pub sin_ebs: bool,
     pub filtro: Filtro,
     pub antenas_tx: u8,

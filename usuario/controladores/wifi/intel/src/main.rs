@@ -15,6 +15,7 @@ mod baliza;
 mod buscar;
 mod capacidades;
 mod chip;
+mod dicho;
 mod energia;
 mod enlaces;
 mod envio;
@@ -213,6 +214,7 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
         interfaces: Vec::new(),
         estaciones: Vec::new(),
         busca: None,
+        dichos: Vec::new(),
         sin_ebs: false,
         filtro: Filtro::default(),
         antenas_tx: 0,
