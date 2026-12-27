@@ -125,7 +125,7 @@ impl<M: Medio + LeerEeprom> Chip<M> {
             marca: 0,
             baliza: true,
             ldpc: false,
-            cadenas: 0x13,
+            cadenas: self.cadenas(),
         };
         let p = mac::armar(&e, &t).ok_or_else(|| Fallo::protocolo("la baliza no es una trama 802.11"))?;
         if p.len() > BALIZA_MAXIMA {
@@ -190,7 +190,7 @@ impl<M: Medio + LeerEeprom> Chip<M> {
             marca,
             baliza: false,
             ldpc: par.and_then(|p| self.pares.get(p)).is_some_and(|p| p.datos.enlaces.first().and_then(|e| e.ht).is_some_and(|h| h[0] & 1 != 0)) && self.rev >= 0x22,
-            cadenas: if self.rev >= 0x33 { 0x13 } else { 0x93 },
+            cadenas: if self.cero { 0 } else if self.rev >= 0x33 { 0x13 } else { 0x93 },
         };
         let p = mac::armar(&e, envio.datos).ok_or(ErrorTx::Medida)?;
         let mut info = INFO_80211 | INFO_EDCA;
@@ -233,7 +233,13 @@ impl<M: Medio + LeerEeprom> Comun for Chip<M> {
         // Radio apagada en el MCU.
         let mut e = mediatek_wifi::bytes::Escritor::nuevo();
         e.le32(0x30).le32(0);
-        let notas = match self.m.orden(20, &e.fin(), false) {
+        // El MT76x0 se apaga cortando su dominio; el MT76x2, con una orden.
+        let r = if self.cero {
+            self.energia0(false, false)
+        } else {
+            self.m.orden(20, &e.fin(), false)
+        };
+        let notas = match r {
             Ok(()) => Vec::new(),
             Err(f) => alloc::vec![format!("apagar la radio: {}", f)],
         };

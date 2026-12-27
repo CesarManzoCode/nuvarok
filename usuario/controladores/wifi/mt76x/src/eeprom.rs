@@ -45,24 +45,32 @@ pub trait LeerEeprom: Medio {
     fn leer_eeprom_entera(&mut self) -> Result<Vec<u8>, Fallo>;
 }
 
+/// El eFuse leído por sus registros.
+pub fn leer_efuse<B: Bus>(bus: &mut B) -> Result<Vec<u8>, Fallo> {
+    let mut d = Vec::with_capacity(LARGO);
+    for bloque in (0..LARGO as u32).step_by(16) {
+        let mut v = bus.leer(r::EFUSE_CTRL);
+        v &= !(r::EFUSE_CTRL_AIN | r::EFUSE_CTRL_MODE);
+        v |= bloque << 16 & r::EFUSE_CTRL_AIN | r::EFUSE_CTRL_KICK;
+        bus.escribir(r::EFUSE_CTRL, v);
+        esperar(bus, "la lectura del eFuse", 1_000_000, r::EFUSE_CTRL, r::EFUSE_CTRL_KICK, 0)?;
+        controlador::espera::pausa_us(2);
+        let v = bus.leer(r::EFUSE_CTRL);
+        for i in 0..4u32 {
+            // Un bloque sin programar.
+            let palabra = if v & r::EFUSE_CTRL_AOUT == r::EFUSE_CTRL_AOUT { u32::MAX } else { bus.leer(r::EFUSE_DATA_BASE + i * 4) };
+            d.extend_from_slice(&palabra.to_le_bytes());
+        }
+    }
+    if bus.ausente() {
+        return Err(Fallo::ausente("leer la EEPROM"));
+    }
+    Ok(d)
+}
+
 impl LeerEeprom for Tarjeta {
     fn leer_eeprom_entera(&mut self) -> Result<Vec<u8>, Fallo> {
-        let mut d = Vec::with_capacity(LARGO);
-        for bloque in (0..LARGO as u32).step_by(16) {
-            let mut v = self.leer(r::EFUSE_CTRL);
-            v &= !(r::EFUSE_CTRL_AIN | r::EFUSE_CTRL_MODE);
-            v |= bloque << 16 & r::EFUSE_CTRL_AIN | r::EFUSE_CTRL_KICK;
-            self.escribir(r::EFUSE_CTRL, v);
-            esperar(self, "la lectura del eFuse", 1_000_000, r::EFUSE_CTRL, r::EFUSE_CTRL_KICK, 0)?;
-            controlador::espera::pausa_us(2);
-            let v = self.leer(r::EFUSE_CTRL);
-            for i in 0..4u32 {
-                // Un bloque sin programar.
-                let palabra = if v & r::EFUSE_CTRL_AOUT == r::EFUSE_CTRL_AOUT { u32::MAX } else { self.leer(r::EFUSE_DATA_BASE + i * 4) };
-                d.extend_from_slice(&palabra.to_le_bytes());
-            }
-        }
-        Ok(d)
+        leer_efuse(self)
     }
 }
 

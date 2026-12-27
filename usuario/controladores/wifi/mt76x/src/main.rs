@@ -1,9 +1,9 @@
-//! Módulo del Wi-Fi MediaTek MT76x2 (MT7612, MT7632, MT7662 y MT7602) por PCIe
-//! y por USB. El MCU hace poco: el MLME, la elección de tasas y las claves de
+//! Módulo del Wi-Fi MediaTek MT76x2 (MT7612, MT7632, MT7662 y MT7602) y MT76x0,
+//! por PCIe y por USB. El MCU hace poco: el MLME, la elección de tasas y las claves de
 //! difusión de un punto de acceso son del servicio.
 //!
-//! La familia MT76x0 (MT7610, MT7630, MT7650) tiene otra radio y todavía no se
-//! maneja: sus reglas están para decirlo con claridad.
+//! La familia MT76x0 (MT7610, MT7630, MT7650; una sola antena) comparte el MAC
+//! y el MCU, y tiene su propia radio (`x0`).
 
 #![no_std]
 #![no_main]
@@ -17,9 +17,10 @@ mod mac;
 mod medio;
 mod phy;
 mod regs;
+mod tablas0;
+mod x0;
 
 use alloc::boxed::Box;
-use alloc::format;
 
 use controlador::familias::wifi::{ControladorWifi, Wifi};
 use controlador::modulo::AparatoModulo;
@@ -28,9 +29,6 @@ use controlador::{Contexto, Fallo, Regla};
 use chip::Chip;
 use eeprom::LeerEeprom;
 use medio::{Llave, Medio, Tarjeta};
-
-/// Marca de las reglas de la familia que no se maneja.
-const MT76X0: u64 = 7610;
 
 const fn llave(fabricante: u16, producto: u16) -> Regla {
     Regla::usb(fabricante, producto)
@@ -59,31 +57,41 @@ controlador::modulo! {
         llave(0x045e, 0x02e6),
         llave(0x045e, 0x02fe),
         llave(0x2357, 0x0137),
-        Regla::pci(0x14c3, 0x7610).dato(MT76X0),
-        Regla::pci(0x14c3, 0x7630).dato(MT76X0),
-        Regla::pci(0x14c3, 0x7650).dato(MT76X0),
-        llave(0x148f, 0x761a).dato(MT76X0),
-        llave(0x148f, 0x760a).dato(MT76X0),
-        llave(0x0b05, 0x17d1).dato(MT76X0),
-        llave(0x0b05, 0x17db).dato(MT76X0),
-        llave(0x0df6, 0x0075).dato(MT76X0),
-        llave(0x2019, 0xab31).dato(MT76X0),
-        llave(0x2001, 0x3d02).dato(MT76X0),
-        llave(0x0586, 0x3425).dato(MT76X0),
-        llave(0x07b8, 0x7610).dato(MT76X0),
-        llave(0x04bb, 0x0951).dato(MT76X0),
-        llave(0x057c, 0x8502).dato(MT76X0),
-        llave(0x293c, 0x5702).dato(MT76X0),
-        llave(0x20f4, 0x806b).dato(MT76X0),
-        llave(0x7392, 0xc711).dato(MT76X0),
-        llave(0x0df6, 0x0079).dato(MT76X0),
-        llave(0x2357, 0x0123).dato(MT76X0),
-        llave(0x2357, 0x010b).dato(MT76X0),
-        llave(0x2357, 0x0105).dato(MT76X0),
-        llave(0x0e8d, 0x7630).dato(MT76X0),
-        llave(0x0e8d, 0x7650).dato(MT76X0),
+        Regla::pci(0x14c3, 0x7610),
+        Regla::pci(0x14c3, 0x7630),
+        Regla::pci(0x14c3, 0x7650),
+        llave(0x148f, 0x7610),
+        llave(0x13b1, 0x003e),
+        llave(0x0e8d, 0x7610),
+        llave(0x7392, 0xa711),
+        llave(0x148f, 0x761a),
+        llave(0x148f, 0x760a),
+        llave(0x0b05, 0x17d1),
+        llave(0x0b05, 0x17db),
+        llave(0x0df6, 0x0075),
+        llave(0x2019, 0xab31),
+        llave(0x2001, 0x3d02),
+        llave(0x0586, 0x3425),
+        llave(0x07b8, 0x7610),
+        llave(0x04bb, 0x0951),
+        llave(0x057c, 0x8502),
+        llave(0x293c, 0x5702),
+        llave(0x20f4, 0x806b),
+        llave(0x7392, 0xc711),
+        llave(0x0df6, 0x0079),
+        llave(0x2357, 0x0123),
+        llave(0x2357, 0x010b),
+        llave(0x2357, 0x0105),
+        llave(0x0e8d, 0x7630),
+        llave(0x0e8d, 0x7650),
     ],
-    firmware: &["mediatek/mt7662.bin", "mediatek/mt7662_rom_patch.bin"],
+    firmware: &[
+        "mediatek/mt7662.bin",
+        "mediatek/mt7662_rom_patch.bin",
+        "mediatek/mt7610e.bin",
+        "mediatek/mt7610u.bin",
+        "mediatek/mt7650e.bin",
+    ],
     iniciar: iniciar,
 }
 
@@ -97,10 +105,7 @@ fn listo<M: Medio + LeerEeprom>(mut chip: Chip<M>) -> Result<Box<dyn Controlador
 }
 
 fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
-    let Contexto { nombre, aparato, dato, avisos, firmware, diario, .. } = contexto;
-    if dato == MT76X0 {
-        return Err(Fallo::no_soportado(&format!("{}: los MediaTek MT7610/MT7630/MT7650", nombre)));
-    }
+    let Contexto { aparato, avisos, firmware, diario, .. } = contexto;
     match aparato {
         AparatoModulo::Pci(a) => {
             let m = Tarjeta::abrir(a, &avisos)?;

@@ -16,11 +16,12 @@ use mediatek_wifi::tablas::direccion;
 use mediatek_wifi::trama::Cabecera;
 use mediatek_wifi::{aire, trama};
 
-use crate::eeprom::{Eeprom, LeerEeprom, Recepcion};
+use crate::eeprom::{Eeprom, LeerEeprom, Recepcion, leer_efuse};
 use crate::mac;
 use crate::medio::Medio;
 use crate::phy::Calibracion;
 use crate::regs as r;
+use crate::x0::Estado0;
 
 pub const AVISO_SEGUIR: u32 = 3;
 /// Estaciones a la vez.
@@ -29,6 +30,9 @@ pub const ESTACIONES: u16 = 32;
 pub const FILTRO: u32 = 0x0001_5f97;
 const PARCHE: &str = "mediatek/mt7662_rom_patch.bin";
 const FIRMWARE: &str = "mediatek/mt7662.bin";
+const FIRMWARE_7610E: &str = "mediatek/mt7610e.bin";
+const FIRMWARE_7610U: &str = "mediatek/mt7610u.bin";
+const FIRMWARE_7650E: &str = "mediatek/mt7650e.bin";
 /// Cada cuánto se ajustan ganancia y potencia.
 const PERIODO_NS: i64 = 1_000_000_000;
 const MAX_REARRANQUES: u32 = 3;
@@ -71,6 +75,9 @@ pub struct Chip<M: Medio> {
     firmware: Firmware,
     pub chip: u16,
     pub rev: u16,
+    /// Es un MT76x0: una antena y otra radio.
+    pub cero: bool,
+    pub c0: Estado0,
     pub ee: Eeprom,
     pub mac: Mac,
     pub cal: Calibracion,
@@ -107,6 +114,8 @@ impl<M: Medio + LeerEeprom> Chip<M> {
             firmware,
             chip: 0,
             rev: 0,
+            cero: false,
+            c0: Estado0::default(),
             ee: Eeprom(Vec::new()),
             mac: [0; 6],
             cal: Calibracion::default(),
@@ -236,14 +245,8 @@ impl<M: Medio + LeerEeprom> Chip<M> {
         for i in 0..8 {
             m.escribir(r::WCID_DROP_BASE + i * 4, 0);
         }
-        for i in 0..=255u8 {
-            mac::poner_fila(m, i, 0, &[0; 6]);
-        }
-        for bss in 0..16 {
-            for k in 0..4 {
-                mac::clave_compartida(m, bss, k, 0, &[0; 32]);
-            }
-        }
+        self.vaciar_tablas();
+        let m = &mut self.m;
         for i in 0..8u32 {
             m.escribir(r::MAC_APC_BSSID_BASE + i * 8, 0);
             m.escribir(r::MAC_APC_BSSID_BASE + i * 8 + 4, 0);
@@ -255,6 +258,19 @@ impl<M: Medio + LeerEeprom> Chip<M> {
         m.cambiar(r::US_CYC_CFG, 0xff, 0x1e);
         m.cambiar(r::TX_TIMEOUT_CFG, 0xff00, 0x30 << 8);
         Ok(())
+    }
+
+    /// Sin estaciones ni claves en las tablas del chip.
+    pub fn vaciar_tablas(&mut self) {
+        let m = &mut self.m;
+        for i in 0..=255u8 {
+            mac::poner_fila(m, i, 0, &[0; 6]);
+        }
+        for bss in 0..16 {
+            for k in 0..4 {
+                mac::clave_compartida(m, bss, k, 0, &[0; 32]);
+            }
+        }
     }
 
     /// La dirección propia del chip y el modo de varios BSS.
@@ -270,15 +286,30 @@ impl<M: Medio + LeerEeprom> Chip<M> {
         }
         self.chip = (v >> 16) as u16;
         self.rev = v as u16;
-        if !matches!(self.chip, 0x7612 | 0x7632 | 0x7662 | 0x7602) {
-            return Err(Fallo::no_soportado(&format!("el chip MediaTek {:04x} (solo los MT7612, MT7632, MT7662 y MT7602)", self.chip)));
+        self.cero = matches!(self.chip, 0x7610 | 0x7630 | 0x7650);
+        if !self.cero && !matches!(self.chip, 0x7612 | 0x7632 | 0x7662 | 0x7602) {
+            return Err(Fallo::no_soportado(&format!("el chip MediaTek {:04x} (no es de la familia MT76x0 ni MT76x2)", self.chip)));
         }
         self.diario.anotar(format!("MT{:04x} revisión {:#06x}", self.chip, self.rev));
-        let parche = self.firmware.leer(PARCHE)?;
-        let firmware = self.firmware.leer(FIRMWARE)?;
+        // El MT76x0 no lleva parche; por USB vale cualquiera de sus dos archivos.
+        let (parche, firmware) = if !self.cero {
+            (Some(self.firmware.leer(PARCHE)?), self.firmware.leer(FIRMWARE)?)
+        } else if self.m.es_usb() {
+            (None, self.firmware.leer(FIRMWARE_7610E).or_else(|_| self.firmware.leer(FIRMWARE_7610U))?)
+        } else {
+            (None, self.firmware.leer(if self.chip == 0x7610 { FIRMWARE_7610E } else { FIRMWARE_7650E })?)
+        };
         self.m.detener();
-        self.energia().map_err(|f| f.en("encender el chip"))?;
-        self.ee = Eeprom(self.m.leer_eeprom_entera()?);
+        if self.cero {
+            // Apagarlo antes: en un arranque en caliente el MCU no responde si no.
+            self.energia0(false, false)?;
+            self.energia0(true, true).map_err(|f| f.en("encender el chip"))?;
+            self.esperar_mac()?;
+            self.ee = Eeprom(leer_efuse(&mut self.m)?);
+        } else {
+            self.energia().map_err(|f| f.en("encender el chip"))?;
+            self.ee = Eeprom(self.m.leer_eeprom_entera()?);
+        }
         let mut mac = self.ee.mac();
         if mac == [0; 6] || mac == [0xff; 6] || trama::es_grupo(&mac) {
             return Err(Fallo::protocolo("la EEPROM no tiene una dirección MAC válida"));
@@ -286,8 +317,19 @@ impl<M: Medio + LeerEeprom> Chip<M> {
         // La dirección de fábrica es global: sin el bit de «local».
         mac[0] &= !2;
         self.mac = mac;
-        self.m.cargar(&parche, &firmware, self.rev, self.chip).map_err(|f| f.en("cargar el firmware"))?;
+        match &parche {
+            Some(p) => self.m.cargar(p, &firmware, self.rev, self.chip),
+            None => self.m.cargar0(&firmware, self.chip),
+        }
+        .map_err(|f| f.en("cargar el firmware"))?;
         self.esperar_mac()?;
+        if self.cero {
+            self.m.abrir_dma()?;
+            self.iniciar0()?;
+            self.poner_direccion(mac);
+            self.cal = Calibracion::default();
+            return Ok(());
+        }
         esperar(&mut self.m, "que se calme el DMA", 100_000, r::WPDMA_GLO_CFG, r::WPDMA_GLO_CFG_TX_DMA_BUSY | r::WPDMA_GLO_CFG_RX_DMA_BUSY, 0)?;
         self.iniciar_mac()?;
         self.poner_direccion(mac);
@@ -343,6 +385,15 @@ impl<M: Medio + LeerEeprom> Chip<M> {
         r
     }
 
+    pub fn flujos(&self) -> u8 {
+        if self.cero { 1 } else { 2 }
+    }
+
+    /// El reparto entre antenas que lleva el descriptor de envío.
+    pub fn cadenas(&self) -> u8 {
+        if self.cero { 0 } else { 0x13 }
+    }
+
     // --- Regulación ---------------------------------------------------------------
 
     fn permitido(&self, mhz: u16) -> Option<(i8, u16)> {
@@ -356,7 +407,8 @@ impl<M: Medio + LeerEeprom> Chip<M> {
     pub fn limite(&self, canal: &Canal) -> i8 {
         let dbm = self.permitido(canal.primario).map(|(p, _)| p).unwrap_or(0);
         // Con dos antenas cada una lleva 3 dB menos.
-        (i16::from(dbm) * 2 - 6).clamp(0, 63) as i8
+        let reparto = if self.cero { 0 } else { 6 };
+        (i16::from(dbm) * 2 - reparto).clamp(0, 63) as i8
     }
 
     pub fn solo_escuchar(&self, canal: &Canal) -> bool {
@@ -366,9 +418,10 @@ impl<M: Medio + LeerEeprom> Chip<M> {
     // --- Capacidades --------------------------------------------------------------
 
     fn banda(&self, banda: Banda) -> CapacidadesBanda {
-        let ldpc = self.rev >= 0x22;
-        let ht = aire::Ht { flujos: 2, ancho40: true, ldpc, stbc_tx: true, amsdu_larga: false, densidad: 5 }.armar();
-        let vht = (banda == Banda::G5).then(|| aire::Vht { flujos: 2, ancho160: false, ldpc, stbc_tx: true, mpdu_larga: false, beamformee: false }.armar());
+        let flujos = self.flujos();
+        let ldpc = !self.cero && self.rev >= 0x22;
+        let ht = aire::Ht { flujos, ancho40: true, ldpc, stbc_tx: flujos > 1, amsdu_larga: false, densidad: 5 }.armar();
+        let vht = (banda == Banda::G5).then(|| aire::Vht { flujos, ancho160: false, ldpc, stbc_tx: flujos > 1, mpdu_larga: false, beamformee: false }.armar());
         CapacidadesBanda {
             banda,
             canales: aire::canales(banda, 20),
@@ -383,6 +436,9 @@ impl<M: Medio + LeerEeprom> Chip<M> {
 
     pub fn capacidades(&self) -> Capacidades {
         let (g2, g5) = self.ee.bandas();
+        // El MT7630 no tiene 5 GHz.
+        let g5 = g5 && self.chip != 0x7630;
+        let antenas = if self.cero { 1 } else { 3 };
         let bandas = [(g2, Banda::G2), (g5, Banda::G5)].into_iter().filter(|(si, _)| *si).map(|(_, b)| self.banda(b)).collect();
         Capacidades {
             reparto: Reparto::Equipo,
@@ -391,8 +447,8 @@ impl<M: Medio + LeerEeprom> Chip<M> {
             bandas,
             cifrados: alloc::vec![Cifrado::Wep40, Cifrado::Wep104, Cifrado::Tkip, Cifrado::Ccmp128],
             combinaciones: alloc::vec![Combinacion { estaciones: 1, puntos: 1, total: 2, canales: 1 }],
-            antenas_tx: 3,
-            antenas_rx: 3,
+            antenas_tx: antenas,
+            antenas_rx: antenas,
             ventana_rx: 64,
             ventana_tx: 64,
             intentos_tasa: 1,
@@ -436,7 +492,7 @@ impl<M: Medio + LeerEeprom> Chip<M> {
                     marca: 0,
                     baliza: false,
                     ldpc: false,
-                    cadenas: 0x13,
+                    cadenas: self.cadenas(),
                 };
                 if let Some(p) = mac::armar(&e, &t) {
                     let info = crate::medio::INFO_80211 | crate::medio::INFO_EDCA | crate::medio::INFO_SIN_IV;
@@ -472,7 +528,7 @@ impl<M: Medio + LeerEeprom> Chip<M> {
     }
 
     fn recibir(&mut self, d: &[u8], n: &mut Novedades) {
-        let Some(mut x) = mac::leer(d, &self.rx, 2) else {
+        let Some(mut x) = mac::leer(d, &self.rx, self.flujos()) else {
             self.cuentas.rx_errores = self.cuentas.rx_errores.saturating_add(1);
             return;
         };

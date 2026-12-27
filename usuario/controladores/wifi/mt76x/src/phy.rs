@@ -6,7 +6,7 @@ use controlador::familias::wifi::{Ancho, Banda, Canal};
 use mediatek_wifi::bytes::Escritor;
 
 use crate::chip::Chip;
-use crate::eeprom::Tasas;
+use crate::eeprom::{LeerEeprom, Tasas};
 use crate::medio::Medio;
 use crate::regs as r;
 
@@ -55,7 +55,7 @@ pub struct Calibracion {
     pub banda_baja: i8,
 }
 
-impl<M: Medio> Chip<M> {
+impl<M: Medio + LeerEeprom> Chip<M> {
     fn calibrar(&mut self, cual: u32, parametro: u32) -> Result<(), Fallo> {
         let mut e = Escritor::nuevo();
         e.le32(cual).le32(parametro);
@@ -139,6 +139,9 @@ impl<M: Medio> Chip<M> {
 
     /// Reparte la potencia de cada tasa sin pasar del límite (en medios dBm).
     pub fn poner_potencia(&mut self, canal: &Canal) {
+        if self.cero {
+            return self.poner_potencia0(canal);
+        }
         let cinco = canal.banda != Banda::G2;
         let numero = canal.numero();
         let p = self.ee.potencias(cinco, numero);
@@ -169,10 +172,17 @@ impl<M: Medio> Chip<M> {
             c1 = 0x2f;
         }
         let c = |i: usize| (i16::from(t[i]) - base) as u32 & 0x3f;
+        let todas: [u32; 30] = core::array::from_fn(c);
+        self.m.cambiar(r::TX_ALC_CFG_0, 0x3f3f, (c0.clamp(0, 0x3f) as u32) | (c1.clamp(0, 0x3f) as u32) << 8);
+        self.repartir_potencias(&todas);
+    }
+
+    /// Los registros de potencia por tasa. Posiciones: CCK 0..4, OFDM 4..12,
+    /// HT 12..28, VHT 28..30.
+    pub fn repartir_potencias(&mut self, t: &[u32; 30]) {
         let juntar = |a: u32, b: u32, x: u32, y: u32| a | b << 8 | x << 16 | y << 24;
+        let c = |i: usize| t[i];
         let m = &mut self.m;
-        m.cambiar(r::TX_ALC_CFG_0, 0x3f3f, (c0.clamp(0, 0x3f) as u32) | (c1.clamp(0, 0x3f) as u32) << 8);
-        // Posiciones: CCK 0..4, OFDM 4..12, HT 12..28, VHT 28..30.
         m.escribir(r::TX_PWR_CFG_0, juntar(c(0), c(2), c(4), c(6)));
         m.escribir(r::TX_PWR_CFG_1, juntar(c(8), c(10), c(12), c(14)));
         m.escribir(r::TX_PWR_CFG_2, juntar(c(16), c(18), c(20), c(22)));
@@ -198,6 +208,9 @@ impl<M: Medio> Chip<M> {
 
     /// Cambia al canal y lo calibra. `buscando`: sin las calibraciones largas.
     pub fn poner_canal(&mut self, canal: &Canal, buscando: bool) -> Result<(), Fallo> {
+        if self.cero {
+            return self.poner_canal0(canal, buscando);
+        }
         let cinco = canal.banda != Banda::G2;
         let mut numero = canal.numero();
         // Posición del canal primario de 20 MHz dentro del ancho.
@@ -409,6 +422,9 @@ impl<M: Medio> Chip<M> {
 
     /// Lo periódico del canal: potencia medida y ganancia.
     pub fn mantener(&mut self, canal: &Canal, senal: i8) -> Result<(), Fallo> {
+        if self.cero {
+            return self.mantener0(canal, senal);
+        }
         self.compensar_tssi(canal)?;
         self.ajustar_ganancia(canal, senal);
         Ok(())

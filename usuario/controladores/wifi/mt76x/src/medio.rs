@@ -64,6 +64,11 @@ pub trait Medio: Bus + Send + 'static {
     fn cargar(&mut self, parche: &[u8], firmware: &[u8], revision: u16, chip: u16) -> Result<(), Fallo>;
     /// Arranca el movimiento de datos.
     fn abrir_dma(&mut self) -> Result<(), Fallo>;
+    /// Carga el firmware de un MT76x0 (sin parche de ROM).
+    fn cargar0(&mut self, firmware: &[u8], chip: u16) -> Result<(), Fallo>;
+    /// Un registro de la radio del MT76x0 (banco<<16 | registro).
+    fn rf_escribir(&mut self, registro: u32, valor: u8) -> Result<(), Fallo>;
+    fn rf_leer(&mut self, registro: u32) -> Result<u8, Fallo>;
     fn detener(&mut self);
     fn presente(&mut self) -> bool;
     fn despertar_bus(&mut self) -> Result<(), Fallo>;
@@ -85,6 +90,35 @@ fn partir<'a>(parche: &'a [u8], firmware: &'a [u8]) -> Result<(&'a [u8], &'a [u8
     }
     let resto = &firmware[32..];
     Ok((cuerpo, &resto[..ilm], &resto[ilm..]))
+}
+
+/// La parte de los vectores del firmware del MT76x0.
+const IVB: usize = 0x40;
+const MEMORIA_RF: u32 = 0x8000_0000;
+/// El acceso a la radio por registros (PCIe).
+const RF_CSR: u32 = 0x500;
+const RF_CSR_ESCRIBIR: u32 = 1 << 30;
+const RF_CSR_EN_MARCHA: u32 = 1 << 31;
+
+/// El banco y el registro en la posición del acceso por registros.
+fn rf_csr(registro: u32) -> Result<u32, Fallo> {
+    let (banco, n) = (registro >> 16, registro & 0xffff);
+    if banco > 7 || n > 127 {
+        return Err(Fallo::protocolo(format!("registro de radio fuera de rango: banco {} registro {}", banco, n)));
+    }
+    Ok(banco << 15 | n << 8)
+}
+
+/// Los dos tramos (instrucciones y datos) de un firmware del MT76x0.
+fn partir0(firmware: &[u8]) -> Result<(&[u8], &[u8]), Fallo> {
+    let ilm = le32(firmware, 0) as usize;
+    let dlm = le32(firmware, 4) as usize;
+    let fin = ilm.checked_add(dlm).and_then(|n| n.checked_add(32));
+    if fin != Some(firmware.len()) || ilm <= IVB {
+        return Err(Fallo::protocolo("los largos de la cabecera del firmware no cuadran con el archivo"));
+    }
+    let resto = &firmware[32..];
+    Ok((&resto[..ilm], &resto[ilm..]))
 }
 
 /// Dónde se comprueba que el parche quedó puesto, según la revisión.
@@ -323,6 +357,56 @@ impl Medio for Tarjeta {
         self.pcie.comprobar_presencia()
     }
 
+    fn cargar0(&mut self, firmware: &[u8], chip: u16) -> Result<(), Fallo> {
+        let (ilm, dlm) = partir0(firmware)?;
+        // Los de dos radios llevan los vectores aparte, al final de la memoria.
+        let doble = chip != 0x7610;
+        if doble && self.pcie.regs.largo() < 0xd_4000 {
+            return Err(Fallo::no_soportado("la ventana de registros no alcanza la memoria del firmware"));
+        }
+        if doble {
+            esperar(&mut self.pcie, "el semáforo del firmware", 600_000, r::MCU_SEMAPHORE_00, 1, 1)?;
+        }
+        self.pcie.escribir(r::MCU_PCIE_REMAP_BASE4, 0);
+        if doble {
+            self.copiar(0x8_0000 + IVB as u32, &ilm[IVB..]);
+            self.copiar(0x8_0000 + 0x5_4000 - IVB as u32, &ilm[..IVB]);
+        } else {
+            self.copiar(0x8_0000, ilm);
+        }
+        self.pcie.escribir(r::MCU_PCIE_REMAP_BASE4, 0x8_0000);
+        self.copiar(0x8_0000, dlm);
+        self.pcie.escribir(r::MCU_PCIE_REMAP_BASE4, 0);
+        if doble {
+            self.pcie.escribir(r::MCU_INT_LEVEL, 3);
+        } else {
+            self.pcie.escribir(r::MCU_RESET_CTL, 0x300);
+        }
+        let arranque = esperar(&mut self.pcie, "que arranque el firmware", 1_000_000, r::MCU_COM_REG0, 1, 1);
+        if doble {
+            self.pcie.escribir(r::MCU_SEMAPHORE_00, 1);
+        }
+        arranque.map(|_| ())
+    }
+
+    fn rf_escribir(&mut self, registro: u32, valor: u8) -> Result<(), Fallo> {
+        let destino = rf_csr(registro)?;
+        esperar(&mut self.pcie, "la radio (escritura)", 1_000, RF_CSR, RF_CSR_EN_MARCHA, 0)?;
+        self.pcie.escribir(RF_CSR, destino | u32::from(valor) | RF_CSR_ESCRIBIR | RF_CSR_EN_MARCHA);
+        Ok(())
+    }
+
+    fn rf_leer(&mut self, registro: u32) -> Result<u8, Fallo> {
+        let destino = rf_csr(registro)?;
+        esperar(&mut self.pcie, "la radio (lectura)", 1_000, RF_CSR, RF_CSR_EN_MARCHA, 0)?;
+        self.pcie.escribir(RF_CSR, destino | RF_CSR_EN_MARCHA);
+        let v = esperar(&mut self.pcie, "la radio (lectura)", 1_000, RF_CSR, RF_CSR_EN_MARCHA, 0)?;
+        if v & 0x3_ff00 != destino {
+            return Err(Fallo::protocolo("la radio contestó por otro registro"));
+        }
+        Ok(v as u8)
+    }
+
     fn despertar_bus(&mut self) -> Result<(), Fallo> {
         self.pcie.despertar()
     }
@@ -347,6 +431,10 @@ impl Drop for Tarjeta {
 // --- USB ----------------------------------------------------------------------------
 
 const PEDIDO_MODO: u8 = 0x01;
+const ORDEN_LEER_REGISTROS: u8 = 10;
+const ORDEN_ESCRIBIR_REGISTROS: u8 = 12;
+/// El registro del DMA por USB del MT76x0.
+const DMA_X0: u32 = 0x238;
 const PEDIDO_ESCRIBIR: u8 = 0x06;
 const PEDIDO_LEER: u8 = 0x07;
 const PEDIDO_LEER_EEPROM: u8 = 0x09;
@@ -359,6 +447,8 @@ const SALIDA_ORDENES: usize = 0;
 
 pub struct Llave {
     usb: Usb,
+    /// Es un MT76x0: el DMA se configura en otro registro.
+    cero: bool,
     secuencia: u8,
     pendientes: VecDeque<Vec<u8>>,
     esperando: u8,
@@ -379,7 +469,7 @@ fn desenvolver(mut d: Vec<u8>) -> Option<Vec<u8>> {
 impl Llave {
     pub fn abrir(aparato: Box<dyn AparatoUsb>, avisos: Avisos) -> Result<Llave, Fallo> {
         let usb = Usb::abrir(aparato, avisos, AVISO_RX, AVISO_TX, 2, 6)?;
-        Ok(Llave { usb, secuencia: 0, pendientes: VecDeque::new(), esperando: 0 })
+        Ok(Llave { usb, cero: false, secuencia: 0, pendientes: VecDeque::new(), esperando: 0 })
     }
 
     fn modo(&mut self, valor: u16) -> Result<(), Fallo> {
@@ -446,6 +536,39 @@ impl Bus for Llave {
 }
 
 impl Llave {
+    /// Manda una orden y, si se pide, devuelve la respuesta del MCU.
+    fn orden_usb(&mut self, orden: u8, datos: &[u8], esperar_respuesta: bool) -> Result<Vec<u8>, Fallo> {
+        let secuencia = if esperar_respuesta {
+            self.secuencia = self.secuencia % 15 + 1;
+            self.secuencia
+        } else {
+            0
+        };
+        let largo = datos.len().next_multiple_of(4);
+        let info = ES_ORDEN | u32::from(orden) << 20 | u32::from(secuencia) << 16 | PUERTO_MCU | largo as u32;
+        let mut p = Vec::with_capacity(largo + 8);
+        p.extend_from_slice(&info.to_le_bytes());
+        p.extend_from_slice(datos);
+        p.resize(largo + 8, 0);
+        self.usb.mandar(SALIDA_ORDENES, &p, 500)?;
+        if !esperar_respuesta {
+            return Ok(Vec::new());
+        }
+        let punto = self.usb.entradas.get(1).copied().ok_or_else(|| Fallo::protocolo("falta el punto de respuestas"))?;
+        for _ in 0..5 {
+            let mut resp = [0u8; 512];
+            match self.usb.aparato.leer(punto, &mut resp, 300) {
+                Ok(n) if n >= 4 && le32(&resp, 0) >> 16 & 0xf == u32::from(secuencia) => return Ok(resp[..n.min(resp.len())].to_vec()),
+                Ok(_) => {}
+                Err(f) if f.causa == Causa::PlazoVencido => {}
+                Err(f) => return Err(f.en("leer la respuesta del MCU")),
+            }
+        }
+        Err(Fallo::nuevo(Causa::PlazoVencido, format!("el MCU no contestó la orden {:#04x}", orden)))
+    }
+}
+
+impl Llave {
     pub fn leer_eeprom(&mut self, direccion: u32) -> u32 {
         self.usb.leer32(PEDIDO_LEER_EEPROM, 0, direccion)
     }
@@ -465,33 +588,54 @@ impl Medio for Llave {
     }
 
     fn orden(&mut self, orden: u8, datos: &[u8], esperar_respuesta: bool) -> Result<(), Fallo> {
-        let secuencia = if esperar_respuesta {
-            self.secuencia = self.secuencia % 15 + 1;
-            self.secuencia
-        } else {
-            0
-        };
-        let largo = datos.len().next_multiple_of(4);
-        let info = ES_ORDEN | u32::from(orden) << 20 | u32::from(secuencia) << 16 | PUERTO_MCU | largo as u32;
-        let mut p = Vec::with_capacity(largo + 8);
-        p.extend_from_slice(&info.to_le_bytes());
-        p.extend_from_slice(datos);
-        p.resize(largo + 8, 0);
-        self.usb.mandar(SALIDA_ORDENES, &p, 500)?;
-        if !esperar_respuesta {
+        self.orden_usb(orden, datos, esperar_respuesta).map(|_| ())
+    }
+
+    fn cargar0(&mut self, firmware: &[u8], _chip: u16) -> Result<(), Fallo> {
+        self.cero = true;
+        self.escribir(DMA_X0, r::USB_DMA_CFG_RX_BULK_EN | r::USB_DMA_CFG_TX_BULK_EN);
+        // Si quedó corriendo de un arranque anterior, sigue valiendo.
+        if self.leer(r::MCU_COM_REG0) == 1 {
             return Ok(());
         }
-        let punto = self.usb.entradas.get(1).copied().ok_or_else(|| Fallo::protocolo("falta el punto de respuestas"))?;
-        for _ in 0..5 {
-            let mut resp = [0u8; 512];
-            match self.usb.aparato.leer(punto, &mut resp, 300) {
-                Ok(n) if n >= 4 && le32(&resp, 0) >> 16 & 0xf == u32::from(secuencia) => return Ok(()),
-                Ok(_) => {}
-                Err(f) if f.causa == Causa::PlazoVencido => {}
-                Err(f) => return Err(f.en("leer la respuesta del MCU")),
-            }
+        let (ilm, dlm) = partir0(firmware)?;
+        self.escribir(r::MAC_SYS_CTRL, 0x2c);
+        self.poner(DMA_X0, r::USB_DMA_CFG_RX_BULK_EN | r::USB_DMA_CFG_TX_BULK_EN | 0x20);
+        self.modo(1)?;
+        controlador::espera::pausa_us(5000);
+        self.escribir(r::FCE_PSE_CTRL, 1);
+        self.escribir(r::TX_CPU_FROM_FCE_BASE_PTR, 0x40_0230);
+        self.escribir(r::TX_CPU_FROM_FCE_MAX_COUNT, 1);
+        self.escribir(r::FCE_PDMA_GLOBAL_CONF, 0x44);
+        self.escribir(r::FCE_SKIP_FS, 3);
+        let v = self.leer(DMA_X0);
+        self.escribir(DMA_X0, v | 1 << 16);
+        self.escribir(DMA_X0, v & !(1 << 16));
+        self.descargar(&ilm[IVB..], IVB as u32, 0x38f8)?;
+        self.descargar(dlm, 0x8_0000, 0x38f8)?;
+        // Los vectores van por un pedido de control, que además arranca.
+        self.usb.control_escribir(PEDIDO_MODO, 0, 0x12, 0, &ilm[..IVB])?;
+        esperar(self, "que arranque el firmware", 1_000_000, r::MCU_COM_REG0, 1, 1)?;
+        self.escribir(r::FCE_PSE_CTRL, 1);
+        Ok(())
+    }
+
+    fn rf_escribir(&mut self, registro: u32, valor: u8) -> Result<(), Fallo> {
+        let mut p = [0u8; 8];
+        p[..4].copy_from_slice(&(MEMORIA_RF | registro).to_le_bytes());
+        p[4..].copy_from_slice(&u32::from(valor).to_le_bytes());
+        self.orden_usb(ORDEN_ESCRIBIR_REGISTROS, &p, true).map(|_| ())
+    }
+
+    fn rf_leer(&mut self, registro: u32) -> Result<u8, Fallo> {
+        let mut p = [0u8; 8];
+        p[..4].copy_from_slice(&(MEMORIA_RF | registro).to_le_bytes());
+        let resp = self.orden_usb(ORDEN_LEER_REGISTROS, &p, true)?;
+        // Cabecera, dirección y valor.
+        match (mediatek_wifi::bytes::le32(&resp, 4), mediatek_wifi::bytes::le32(&resp, 8)) {
+            (Some(d), Some(v)) if d == MEMORIA_RF | registro => Ok(v as u8),
+            _ => Err(Fallo::protocolo("respuesta de la radio que no corresponde")),
         }
-        Err(Fallo::nuevo(Causa::PlazoVencido, format!("el MCU no contestó la orden {:#04x}", orden)))
     }
 
     fn transmitir(&mut self, trama: &[u8], info: u32, acceso: Acceso) -> Result<(), ErrorTx> {
@@ -571,10 +715,16 @@ impl Medio for Llave {
     }
 
     fn abrir_dma(&mut self) -> Result<(), Fallo> {
-        let v = self.cfg_leer(r::USB_U3DMA_CFG);
         // Una trama por transferencia.
-        let v = (v | r::USB_DMA_CFG_RX_DROP_OR_PAD | r::USB_DMA_CFG_RX_BULK_EN | r::USB_DMA_CFG_TX_BULK_EN) & !r::USB_DMA_CFG_RX_BULK_AGG_EN;
-        self.cfg_escribir(r::USB_U3DMA_CFG, v);
+        let preparar = |v: u32| (v | r::USB_DMA_CFG_RX_BULK_EN | r::USB_DMA_CFG_TX_BULK_EN) & !r::USB_DMA_CFG_RX_BULK_AGG_EN;
+        if self.cero {
+            let v = preparar(self.leer(DMA_X0));
+            self.escribir(DMA_X0, v | r::USB_DMA_CFG_RX_DROP_OR_PAD);
+            self.escribir(DMA_X0, v);
+        } else {
+            let v = preparar(self.cfg_leer(r::USB_U3DMA_CFG));
+            self.cfg_escribir(r::USB_U3DMA_CFG, v | r::USB_DMA_CFG_RX_DROP_OR_PAD);
+        }
         self.usb.cancelar_todo();
         self.pendientes.clear();
         self.esperando = 0;
