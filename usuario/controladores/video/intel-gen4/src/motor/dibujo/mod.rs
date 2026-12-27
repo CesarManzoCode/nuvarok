@@ -410,13 +410,14 @@ impl Motores {
     }
 
     /// Dónde ve un búfer un dibujo del módulo: en la GGTT (gen 4 y 5) o en el
-    /// espacio `INTERNO`, donde se mapea la primera vez.
-    fn direccion_interna(&mut self, regs: &Mmio, bufers: &mut Bufers, bufer: u32) -> Result<u64, Fallo> {
+    /// espacio `INTERNO`, donde se mapea la primera vez. `None` si ya no queda
+    /// hueco en ese espacio.
+    fn mapear_interno(&mut self, regs: &Mmio, bufers: &mut Bufers, bufer: u32) -> Result<Option<u64>, Fallo> {
         if self.chip.generacion() < 6 {
-            return Ok(bufers.dar(bufer)?.direccion);
+            return Ok(Some(bufers.dar(bufer)?.direccion));
         }
         if let Some((&d, _)) = self.internos.iter().find(|(_, v)| v.0 == bufer) {
-            return Ok(d);
+            return Ok(Some(d));
         }
         self.hojas(regs, bufers, INTERNO)?;
         let paginas = bufers.dar(bufer)?.paginas.clone();
@@ -427,19 +428,37 @@ impl Motores {
             if direccion.saturating_add(largo) <= d {
                 break;
             }
-            direccion = d + n;
+            direccion = d.saturating_add(n);
         }
         if direccion.saturating_add(largo) > alcance {
-            // El espacio se llenó: se vacía entero y se vuelve a empezar.
+            return Ok(None);
+        }
+        self.espacio(INTERNO)?.mapear(regs, bufers, direccion, &paginas, true)?;
+        self.internos.insert(direccion, (bufer, largo));
+        Ok(Some(direccion))
+    }
+
+    /// Las direcciones de los dos búferes de un dibujo del módulo. Si el espacio
+    /// se llenó, se vacía entero y se mapean los dos de nuevo.
+    fn direcciones_internas(
+        &mut self,
+        regs: &Mmio,
+        bufers: &mut Bufers,
+        uno: u32,
+        otro: u32,
+    ) -> Result<(u64, u64), Fallo> {
+        for _ in 0..2 {
+            let a = self.mapear_interno(regs, bufers, uno)?;
+            let b = self.mapear_interno(regs, bufers, otro)?;
+            if let (Some(a), Some(b)) = (a, b) {
+                return Ok((a, b));
+            }
             self.esperar_motor(regs, Clase::Dibujo, INTERNO)?;
             for d in core::mem::take(&mut self.internos).into_keys() {
                 self.espacio(INTERNO)?.desmapear(regs, bufers, d)?;
             }
-            direccion = INICIO_CLIENTE;
         }
-        self.espacio(INTERNO)?.mapear(regs, bufers, direccion, &paginas, true)?;
-        self.internos.insert(direccion, (bufer, largo));
-        Ok(direccion)
+        Err(Fallo::nuevo(Causa::Lleno, "las dos imágenes no caben en el espacio de dibujo"))
     }
 
     /// Antes de destruir un búfer: se quita del espacio del módulo.
@@ -511,8 +530,7 @@ impl Motores {
             (desde.x, desde.y) = (0, 0);
         }
 
-        let direccion_destino = self.direccion_interna(regs, bufers, o.destino)?;
-        let direccion_origen = self.direccion_interna(regs, bufers, bufer_origen)?;
+        let (direccion_destino, direccion_origen) = self.direcciones_internas(regs, bufers, o.destino, bufer_origen)?;
         let imagen = |direccion: u64, ancho: u32, alto: u32, formato: u32| Imagen { direccion, ancho, alto, paso, formato };
         let (programa, texturas) = if croma {
             let (luma, color) = if origen.formato == Formato::Nv12 { (R8, R8G8) } else { (R16, R16G16) };
@@ -671,8 +689,8 @@ impl Motores {
         }
         dma::barrera();
         let imagen = |direccion: u64| Imagen { direccion, ancho: 64, alto: 64, paso: 256, formato: B8G8R8A8 };
-        let a = imagen(self.direccion_interna(regs, bufers, uno)?);
-        let b = imagen(self.direccion_interna(regs, bufers, otro)?);
+        let (a, b) = self.direcciones_internas(regs, bufers, uno, otro)?;
+        let (a, b) = (imagen(a), imagen(b));
         let (todo, completo) = entero(&b);
         let vertices = alloc::vec![
             vertice(-1.0, -1.0, 0.0, 0.0),
