@@ -40,8 +40,8 @@ use crate::smu::energia::Energia;
 /// Identificador del bloque de pantalla en la tabla de descubrimiento.
 const PANTALLA: u16 = 271;
 /// Lo del final de la memoria de video que se deja para el firmware: la tabla
-/// de descubrimiento y las zonas de sus procesadores. Lo que ocupan de verdad
-/// solo lo dice su microcódigo, que aquí no se carga.
+/// de descubrimiento y las zonas de sus procesadores. Es más de lo que ocupan;
+/// la medida exacta no se le pregunta al microcódigo.
 const FINAL_DEL_FIRMWARE: u64 = 64 << 20;
 
 /// Toma la gráfica y lo que se pueda usar de ella. `None` si no se reconoce o
