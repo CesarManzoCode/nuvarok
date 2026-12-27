@@ -75,6 +75,9 @@ pub fn invalidar(b: &Base, raiz: u64, bar: bool) -> Result<(), Fallo> {
     b.r.escribir32(0xb8_30a4, 0);
     // Todas las páginas; las del BAR, además, de todas las raíces del concentrador.
     b.r.escribir32(0xb8_30b0, 0x8000_0000 | 1 | if bar { 6 } else { 0 });
+    if b.ausente() {
+        return Err(Fallo::ausente("las tablas de páginas"));
+    }
     espera::bits("que la gráfica olvide las traducciones viejas", 2_000_000, 0x8000_0000, 0, || b.r.leer32(0xb8_30b0)).map(|_| ())
 }
 
