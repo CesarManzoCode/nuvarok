@@ -17,7 +17,7 @@ pub(crate) const ZIGZAG: [u8; 64] = [
 ];
 
 /// `MFX_WAIT`: las órdenes anteriores acaban antes de seguir.
-const MFX_WAIT: u32 = 0x6800_0100;
+pub(crate) const MFX_WAIT: u32 = 0x6800_0100;
 const MI_FORCE_WAKEUP: u32 = 0x1d << 23;
 
 pub(crate) const fn mfx(grupo: u32, a: u32, b: u32) -> u32 {

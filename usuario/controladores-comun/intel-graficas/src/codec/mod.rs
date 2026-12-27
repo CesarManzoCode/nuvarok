@@ -8,6 +8,7 @@ mod almacen;
 mod anillo;
 mod bits;
 mod h264;
+mod hevc;
 mod jpeg;
 mod lote;
 mod mfx;
@@ -28,7 +29,7 @@ use controlador::familias::video::tipos::Formato;
 use self::anillo::{Anillo, CLASE_DECODIFICAR, CLASE_MEJORAR, Sitio};
 use self::lote::Lote;
 use self::superficie::{Forma, Lineal, Taller};
-use crate::chip::Chip;
+use crate::chip::{Chip, Familia};
 use crate::controlador_video::Guardado;
 use crate::memoria::{Bufer, Gestor};
 use crate::mmio::Mmio;
@@ -179,7 +180,11 @@ impl Video {
 
     pub fn capacidades(&self) -> Vec<CapacidadCodec> {
         let lee = |norma, lado, bits| CapacidadCodec { norma, codifica: false, ancho_maximo: lado, alto_maximo: lado, bits };
-        Vec::from([lee(Norma::H264, 4096, 8), lee(Norma::Jpeg, 8192, 8), lee(Norma::Mpeg2, 2048, 8)])
+        let mut v = Vec::from([lee(Norma::H264, 4096, 8), lee(Norma::H265, 4096, 8), lee(Norma::Jpeg, 8192, 8), lee(Norma::Mpeg2, 2048, 8)]);
+        if self.chip.familia != Familia::Skylake {
+            v.push(lee(Norma::H265, 4096, 10));
+        }
+        v
     }
 
     pub fn abrir(&mut self, cliente: u32, p: &PedidoCodec) -> Result<u32, Fallo> {
@@ -202,11 +207,13 @@ impl Video {
         }
         let lector: Box<dyn Lector> = match p.norma {
             Norma::H264 => Box::new(h264::H264::default()),
+            Norma::H265 => Box::new(hevc::Hevc::default()),
             Norma::Jpeg => Box::new(jpeg::Jpeg::nuevo()),
             Norma::Mpeg2 => Box::new(mpeg2::Mpeg2::nuevo()),
             _ => return Err(Fallo::no_soportado(&format!("decodificar {:?}", p.norma))),
         };
-        let motor = self.turno % self.vdbox.len().max(1);
+        // En gen 9 solo el primer VDBOX lleva HCP.
+        let motor = if p.norma == Norma::H265 { 0 } else { self.turno % self.vdbox.len().max(1) };
         self.turno = self.turno.wrapping_add(1);
         self.ultimo_codec = self.ultimo_codec.checked_add(1).ok_or_else(|| Fallo::nuevo(Causa::Lleno, "se acabaron los números de códec"))?;
         self.codecs.insert(self.ultimo_codec, Abierto { cliente, motor, formato: p.formato, flujo: None, lector });
@@ -263,6 +270,10 @@ impl Video {
         let motor = self.vdbox.get_mut(a.motor).ok_or_else(|| Fallo::protocolo("el códec quedó sin motor"))?;
         motor.ejecutar(mmio, &self.chip, &mesa.taller.espacio, &l.palabras, "decodificar un cuadro")?;
 
+        // El flujo dice su profundidad; el búfer de quien pide ha de ser la misma.
+        if salida.forma.bytes != if a.formato == Formato::Nv12 { 1 } else { 2 } {
+            return Err(Fallo::nuevo(Causa::Argumento, format!("un video de {} bits no sale en {:?}", 2 + 6 * salida.forma.bytes, a.formato)));
+        }
         let va = mesa.taller.ajeno(mesa.gestor, c.destino, &destino.b)?;
         // La crominancia a la mitad pide un alto par.
         let alto = salida.alto.next_multiple_of(2).min(forma.alto & !1);
