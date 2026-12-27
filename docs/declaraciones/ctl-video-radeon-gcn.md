@@ -31,7 +31,10 @@ Oland, Hainan), Sea Islands (Bonaire, Hawaii, Kaveri, Kabini, Mullins), Volcanic
 | `memoria` | memoria de video, GART y controlador de memoria (GMC 6 a 8) |
 | `salidas`, `modo`, `planos`, `pll`, `audio` | conectores, DisplayPort, tuberías, imagen, puntero, gama y HDMI (DCE 6 a 11.2) |
 | `pantallas` | qué muestra cada salida y cómo pasa de un estado a otro |
-| `ih`, `energia`, `copias` | interrupciones, sensores y motor de copias |
+| `ih`, `energia` | interrupciones y sensores |
+| `motores`, `copias`, `gfx` | las colas: la de copias y la gráfica (RLC y CP) |
+| `smu` | la carga de microcódigo por el SMU en Volcanic Islands y Polaris |
+| `clientes` | los espacios de los programas y sus trabajos |
 | `controlador_video` | lo que ve el servicio |
 
 - Al arrancar lee lo que dejó el firmware (tiempos, imagen, codificador, transmisor) y
@@ -44,11 +47,31 @@ Oland, Hainan), Sea Islands (Bonaire, Hawaii, Kaveri, Kabini, Mullins), Volcanic
   DVI de uno o dos enlaces, VGA y LVDS. Puntero, gama, frecuencia variable en
   DisplayPort (DCE 8 en adelante), brillo del panel, sonido por HDMI de una salida.
 - Interrupciones de blanqueo y enchufe por MSI o línea; sin ellas sondea.
-- Copias y rellenos en Southern Islands (DMA, sin firmware) y Sea Islands (SDMA con
-  `amdgpu/<chip>_sdma.bin`), con reinicio del motor si deja de avanzar.
+- Copias y rellenos en todas: DMA en Southern Islands (sin firmware) y SDMA desde Sea
+  Islands.
+- Cola gráfica en todas: RLC y CP (PFP, ME, CE) con `amdgpu/<chip>_{rlc,pfp,me,ce}.bin`
+  (en Polaris se prefieren los `_2`). En Volcanic Islands y Polaris el microcódigo de las
+  dos colas lo carga el SMU, al que antes se le arranca su firmware
+  (`amdgpu/<chip>_smc*.bin`); sin él no hay colas y se dice.
+- Cada programa tiene su espacio de direcciones (hasta 15) y manda órdenes a
+  `Motor::Copias`, `Motor::Graficos` o `Motor::Computo` (los dos por la cola gráfica).
+- Una cola que deja de avanzar se reinicia sola; los trabajos que tenía fallan.
 - Suspender y reanudar: apaga salidas y motores, guarda la tabla del GART, vuelve a
   arrancar la gráfica si perdió la energía y lo dice.
 - Temperatura en todos y ventilador donde hay tacómetro o PWM legible.
+
+## Órdenes de los programas
+`Capacidades::arquitectura` es `gfx6`, `gfx7` o `gfx8`.
+
+- **Copias**: nada, copiar, escribir y rellenar en memoria (formato de DMA en `gfx6`, de
+  SDMA después).
+- **Gráficos y cómputo**: solo paquetes PM4 de tipo 3 que dibujan, despachan, esperan y
+  escriben en memoria, registros de contexto y de sombreadores, y tipo de primitiva, de
+  índice y número de instancias. No se admiten órdenes indirectas, cargas de registros,
+  `CLEAR_STATE`, `CP_DMA`/`DMA_DATA` ni `COPY_DATA`.
+- El programa pone todo el estado que usa (no hay estado de fábrica) y sus superficies son
+  lineales: no se cargan las tablas de mosaico.
+- Las órdenes se copian a una zona que el programa no puede escribir y se revisan ahí.
 
 ## Se toca libremente
 Los mensajes, las pruebas de `probar` y la tabla de identificadores PCI (`main.rs`),
@@ -68,22 +91,23 @@ con su fuente.
 ## Lo que falta
 Cada punto contesta `NoSoportado` (o no se anuncia en `Capacidades`).
 
-- **Gráficos y cómputo**: no se arranca el CP ni el RLC; no hay órdenes de programas,
-  espacios de clientes, dibujo, mezcla, escala ni conversión (`abrir_cliente`, `ordenar`,
-  `dibujar`).
-- **Copias en Volcanic Islands y Polaris**: el microcódigo de SDMA lo carga el SMU, que
-  no se arranca.
+- **Dibujo del sistema**: `dibujar` (no hay sombreadores propios de GCN ni el estado de
+  la tubería gráfica), y mezcla, escala y conversión en `operar`.
+- **Cola gráfica**: sin MEC (colas de cómputo aparte), sin los valores de fábrica por
+  chip, tablas de mosaico, reparto de motores de rasterizado, `CLEAR_STATE` ni ahorro de
+  energía del bloque.
 - **Video comprimido**: ni UVD (decodificar) ni VCE (codificar).
-- **Energía**: no se carga el SMC; los relojes quedan como los dejó el BIOS, sin perfiles.
+- **Energía**: el SMC no gobierna relojes ni voltajes (no se arman sus tablas y en SI y
+  CI no se arranca); quedan los del BIOS, sin perfiles ni control del ventilador.
   No se reprograma el reloj del bloque de pantalla: un modo que lo pase se rechaza.
 - **Pantalla**: planos superpuestos, escala, matriz de color, HDR, 10 bits, YCbCr,
   4096 entradas de gama, HDMI 2.0 (más de 340 MHz), sonido por DisplayPort, MST, DSC,
   modos entrelazados, espectro ensanchado, reparto calculado del ancho de banda (se pide
   urgencia máxima siempre).
-- **Reinicio**: solo se reinician el motor de copias y las interrupciones, y se vuelven a
-  encender las salidas; no hay reinicio de toda la gráfica.
-- Los fallos de la memoria virtual no se leen.
+- **Reinicio**: se reinician las colas (la de copias y la gráfica, por separado) y las
+  interrupciones, y se vuelven a encender las salidas; no hay reinicio de toda la gráfica.
 
 ## Pruebas
-Las de `probar` en el aparato: BIOS, avance de cada tubería, temperatura, y relleno y
-copia con el motor comprobando cada palabra. Nada se ha ejecutado.
+Las de `probar` en el aparato: BIOS, avance de cada tubería, temperatura, relleno y
+copia con el motor comprobando cada palabra, y una escritura desde el espacio de un
+programa por cada cola. Nada se ha ejecutado.
