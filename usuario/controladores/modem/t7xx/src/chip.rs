@@ -33,7 +33,6 @@ const D2H_ACUSE: usize = 0x14;
 const D2H_MASCARA_QUITAR: usize = 0x40;
 
 pub mod d2h {
-    pub const PUERTOS: u32 = 1 << 5;
     pub const DORMIDO: u32 = 1 << 11;
     pub const DESPIERTO: u32 = 1 << 12;
     pub const DORMIDO_AP: u32 = 1 << 13;
@@ -48,7 +47,6 @@ pub mod h2d {
     pub const DESPERTAR: u32 = 10;
     pub const DORMIR_AP: u32 = 11;
     pub const DESPERTAR_AP: u32 = 12;
-    pub const REINICIAR: u32 = 13;
 }
 
 /// Las causas de interrupción, que son también el número de vector MSI-X.
