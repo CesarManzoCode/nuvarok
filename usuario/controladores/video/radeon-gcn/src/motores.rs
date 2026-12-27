@@ -51,6 +51,9 @@ pub struct Motores {
     pub copias: Option<Copias>,
     pub grafica: Option<Grafica>,
     pub computo: Option<Computo>,
+    /// Las que dejaron de contestar, con su memoria: vuelven con el reinicio de
+    /// la gráfica entera.
+    caidas: (Option<Copias>, Option<Grafica>, Option<Computo>),
     smu: Option<Smu>,
     /// Cuántos bloques gráficos tiene el chip.
     configuracion: Option<Configuracion>,
@@ -69,7 +72,8 @@ impl Motores {
         bloques: Option<(u32, u32, u32)>,
     ) -> (Motores, Vec<String>) {
         let mut avisos = Vec::new();
-        let mut m = Motores { chip, copias: None, grafica: None, computo: None, smu: None, configuracion: None };
+        let caidas = (None, None, None);
+        let mut m = Motores { chip, copias: None, grafica: None, computo: None, caidas, smu: None, configuracion: None };
         if chip.familia() == Familia::Vi {
             match Smu::nuevo(gmc, firmware, chip, identificador, revision) {
                 Ok(s) => m.smu = Some(s),
@@ -92,6 +96,26 @@ impl Motores {
             Err(f) => avisos.push(format!("sin colas gráfica ni de cómputo: {f}")),
         }
         (m, avisos)
+    }
+
+    fn apartar_copias(&mut self) {
+        self.caidas.0 = self.copias.take().or(self.caidas.0.take());
+    }
+
+    fn apartar_grafica(&mut self) {
+        self.caidas.1 = self.grafica.take().or(self.caidas.1.take());
+    }
+
+    fn apartar_computo(&mut self) {
+        self.caidas.2 = self.computo.take().or(self.caidas.2.take());
+    }
+
+    /// Tras reiniciar la gráfica entera, las caídas vuelven a probarse en el
+    /// siguiente `encender`.
+    pub fn revivir(&mut self) {
+        self.copias = self.copias.take().or(self.caidas.0.take());
+        self.grafica = self.grafica.take().or(self.caidas.1.take());
+        self.computo = self.computo.take().or(self.caidas.2.take());
     }
 
     pub fn detener(&mut self, gmc: &Gmc) {
@@ -117,9 +141,9 @@ impl Motores {
         self.detener(gmc);
         if let Some(smu) = self.smu.as_mut() {
             if let Err(f) = smu.cargar(gmc) {
-                self.copias = None;
-                self.grafica = None;
-                self.computo = None;
+                self.apartar_copias();
+                self.apartar_grafica();
+                self.apartar_computo();
                 fallos.push(format!("FALLO: SMU: {f}"));
                 return fallos;
             }
@@ -128,27 +152,27 @@ impl Motores {
         if let Some(c) = self.copias.as_mut() {
             if let Err(f) = c.encender(gmc) {
                 fallos.push(format!("FALLO: motor de copias: {f}"));
-                self.copias = None;
+                self.apartar_copias();
             }
         }
         if let Some(g) = self.grafica.as_mut() {
             if let Err(f) = g.encender(gmc) {
                 fallos.push(format!("FALLO: cola gráfica: {f}"));
                 g.detener(gmc);
-                self.grafica = None;
+                self.apartar_grafica();
             }
         }
         // En Southern Islands la cola de cómputo es del mismo procesador de
         // órdenes que la gráfica.
         if self.chip.familia() == Familia::Si && self.grafica.is_none() {
-            self.computo = None;
+            self.apartar_computo();
         }
         let imagen = self.imagen_del_mec();
         if let Some(c) = self.computo.as_mut() {
             if let Err(f) = c.encender(gmc, imagen) {
                 fallos.push(format!("FALLO: cola de cómputo: {f}"));
                 c.detener(gmc);
-                self.computo = None;
+                self.apartar_computo();
             }
         }
         fallos
@@ -224,7 +248,7 @@ impl Motores {
                 match c.reiniciar(gmc) {
                     Ok(()) => format!("el motor {} no avanzaba: reiniciado", c.nombre()),
                     Err(f) => {
-                        self.copias = None;
+                        self.apartar_copias();
                         format!("FALLO: el motor de copias no volvió tras reiniciarlo: {f}")
                     }
                 }
@@ -241,9 +265,9 @@ impl Motores {
         let Some(g) = self.grafica.as_mut() else { return String::from("no hay cola gráfica") };
         if let Err(f) = g.reiniciar(gmc) {
             g.detener(gmc);
-            self.grafica = None;
+            self.apartar_grafica();
             if self.chip.familia() == Familia::Si {
-                self.computo = None;
+                self.apartar_computo();
             }
             return format!("FALLO: la parte gráfica no volvió tras reiniciarla: {f}");
         }
@@ -260,7 +284,7 @@ impl Motores {
             Ok(()) => String::from("cola de cómputo encendida de nuevo"),
             Err(f) => {
                 c.detener(gmc);
-                self.computo = None;
+                self.apartar_computo();
                 format!("FALLO: la cola de cómputo no volvió tras reiniciarla: {f}")
             }
         }

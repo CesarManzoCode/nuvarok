@@ -52,6 +52,7 @@ mod planos;
 mod pll;
 mod pm4;
 mod reg;
+mod reinicio;
 mod salidas;
 mod smu;
 mod tablas;

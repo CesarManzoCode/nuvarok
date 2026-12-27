@@ -39,6 +39,7 @@ use crate::pantallas::{Activa, Cursor, Pantallas, Placa, mismos_tiempos, no_hay,
 use crate::planos;
 use crate::pll::{self, EnUso};
 use crate::reg;
+use crate::reinicio;
 use crate::salidas;
 use crate::tablas::{self, Relojes};
 
@@ -764,7 +765,100 @@ impl Radeon {
                 s.olvidar();
             }
         }
-        self.motores.reiniciar(&self.gmc, cola)
+        let hecho = self.motores.reiniciar(&self.gmc, cola);
+        // La que no vuelve sola pide reiniciar el chip entero.
+        if self.motores.hay(cola) || self.chip.integrada() {
+            return hecho;
+        }
+        match self.reiniciar_todo() {
+            Ok(todo) => format!("{hecho}; {todo}"),
+            Err(f) => {
+                self.ausente |= f.causa == Causa::Ausente;
+                format!("{hecho}; FALLO: reinicio de toda la gráfica: {f}")
+            }
+        }
+    }
+
+    /// Reinicia el chip entero y lo levanta como al despertar. Se pierden la
+    /// memoria de video y todo lo que estuviera en las colas.
+    fn reiniciar_todo(&mut self) -> Result<String, Fallo> {
+        for cola in Cola::TODAS {
+            self.clientes.cola_reiniciada(cola);
+        }
+        self.olvidar_vallas();
+        if let Some(s) = self.servicio.as_mut() {
+            s.olvidar();
+        }
+        let activas: Vec<(usize, Activa)> =
+            self.pantallas.salidas.iter().enumerate().filter_map(|(i, s)| s.activa.clone().map(|a| (i, a))).collect();
+        let mut notas = Vec::new();
+        for &(i, _) in &activas {
+            self.apagar_sonido(i);
+            if let Err(f) = self.pantallas.apagar(i) {
+                notas.push(format!("FALLO: {f}"));
+            }
+        }
+        self.motores.detener(&self.gmc);
+        if let Some(ih) = self.ih.as_mut() {
+            ih.apagar(&self.mmio);
+        }
+        let tabla = self.gmc.guardar_tabla();
+        reinicio::por_configuracion(&self.aparato, &self.mmio, self.chip)?;
+        self.motores.revivir();
+        notas.extend(self.levantar(Some(tabla), true)?.1);
+        for (i, a) in activas {
+            let puesta = self.pantallas.encender(i, a).and_then(|()| self.copiar_cursor(i));
+            if let Err(f) = puesta {
+                notas.push(format!("FALLO: conector {}: {f}", i + 1));
+            }
+        }
+        self.pendientes.push(Suceso::Recuperado { perdio_memoria: true });
+        notas.insert(0, String::from("gráfica entera reiniciada"));
+        Ok(notas.join("; "))
+    }
+
+    /// Pone en marcha la gráfica después de dormir o de reiniciarla; `forzar`
+    /// corre `ASIC_Init` aunque parezca en marcha. Da si hubo que empezar de
+    /// cero.
+    fn levantar(&mut self, tabla: Option<Vec<u8>>, forzar: bool) -> Result<(bool, Vec<String>), Fallo> {
+        let mut notas = Vec::new();
+        let en_marcha = !forzar && publicada(&self.mmio, self.chip);
+        if !en_marcha {
+            self.pantallas.placa.ordenes.borrow_mut().poner_en_marcha(&self.mmio).con("ASIC_Init")?;
+            notas.push(String::from("ASIC_Init"));
+        }
+        let retomado = !en_marcha || !self.gmc.conserva();
+        if let Err(f) = self.gmc.cargar_microcodigo(&self.firmware, self.chip) {
+            notas.push(format!("FALLO: microcódigo del controlador de memoria: {f}"));
+        }
+        if let Some(t) = &tabla {
+            self.gmc.reponer_tabla(t);
+        }
+        self.gmc.encender(false)?;
+        if let Err(f) = self.clientes.reponer(&mut self.gmc) {
+            notas.push(format!("FALLO: espacios de los programas: {f}"));
+        }
+        if retomado {
+            self.pantallas.olvidar_cursores();
+        }
+        if let (Some(ih), Some(v)) = (self.ih.as_mut(), &self.vectores) {
+            if let Err(f) = ih.encender(&self.mmio, self.gmc.perdida_bus(), !v.es_linea()) {
+                notas.push(format!("FALLO: interrupciones: {f}"));
+            }
+        }
+        self.atascada = [None; Cola::CUANTAS];
+        notas.extend(self.motores.encender(&self.gmc));
+        for s in &self.pantallas.salidas {
+            if retomado {
+                if let Err(f) = self.pantallas.placa.consola().iniciar_transmisor(&s.camino) {
+                    notas.push(format!("FALLO: transmisor: {f}"));
+                }
+            }
+            if let Some(n) = s.camino.hpd {
+                salidas::preparar_hpd(&self.mmio, self.pantallas.placa.dce, n);
+            }
+        }
+        Ok((retomado, notas))
     }
 
     /// Anota los trabajos de los programas que terminaron.
@@ -1163,47 +1257,11 @@ impl Comun for Radeon {
             self.ausente = true;
             return Err(Fallo::ausente("la gráfica"));
         }
-        let mut notas = Vec::new();
-        let en_marcha = publicada(&self.mmio, self.chip);
-        if !en_marcha {
-            self.pantallas.placa.ordenes.borrow_mut().poner_en_marcha(&self.mmio).con("ASIC_Init")?;
-            notas.push(String::from("ASIC_Init"));
-        }
-        let retomado = !en_marcha || !self.gmc.conserva();
-        if let Err(f) = self.gmc.cargar_microcodigo(&self.firmware, self.chip) {
-            notas.push(format!("FALLO: microcódigo del controlador de memoria: {f}"));
-        }
-        if let Some(t) = &tabla {
-            self.gmc.reponer_tabla(t);
-        }
-        self.gmc.encender(false)?;
-        if let Err(f) = self.clientes.reponer(&mut self.gmc) {
-            notas.push(format!("FALLO: espacios de los programas: {f}"));
-        }
-        if retomado {
-            self.pantallas.olvidar_cursores();
-        }
-        if let (Some(ih), Some(v)) = (self.ih.as_mut(), &self.vectores) {
-            if let Err(f) = ih.encender(&self.mmio, self.gmc.perdida_bus(), !v.es_linea()) {
-                notas.push(format!("FALLO: interrupciones: {f}"));
-            }
-        }
         self.olvidar_vallas();
         if let Some(s) = self.servicio.as_mut() {
             s.olvidar();
         }
-        self.atascada = [None; Cola::CUANTAS];
-        notas.extend(self.motores.encender(&self.gmc));
-        for s in &self.pantallas.salidas {
-            if retomado {
-                if let Err(f) = self.pantallas.placa.consola().iniciar_transmisor(&s.camino) {
-                    notas.push(format!("FALLO: transmisor: {f}"));
-                }
-            }
-            if let Some(n) = s.camino.hpd {
-                salidas::preparar_hpd(&self.mmio, self.pantallas.placa.dce, n);
-            }
-        }
+        let (retomado, notas) = self.levantar(tabla, false)?;
         Ok(Reanudacion { retomado, perdidas: 0, notas })
     }
 }
