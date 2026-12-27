@@ -142,64 +142,63 @@ const ESCRITURA_SOLAS: [(u32, u32, u32, FilaEscritura); 2] = [
     (r::PXP2_REG_RQ_BW_WR_L30, r::PXP2_REG_RQ_BW_WR_ADD30, r::PXP2_REG_RQ_BW_WR_UBOUND30, [(8, 9, 6), (16, 9, 11), (16, 9, 11)]),
 ];
 
-/// Las vigilancias de paridad: máscara, estado que se borra al leer, qué bits
-/// se dejan callados y cuáles existen en 57710, 57711, 57712 y 578xx.
+/// Las vigilancias de paridad: máscara, qué bits se dejan callados y
+/// cuáles existen en 57710, 57711, 57712 y 578xx.
 struct Paridad {
     mascara: u32,
-    estado: u32,
     callados: u32,
     existen: [u32; 4],
 }
 
-const fn paridad(mascara: u32, estado: u32, callados: u32, existen: [u32; 4]) -> Paridad {
-    Paridad { mascara, estado, callados, existen }
+const fn paridad(mascara: u32, callados: u32, existen: [u32; 4]) -> Paridad {
+    Paridad { mascara, callados, existen }
 }
 
 const TODOS: u32 = u32::MAX;
 const PARIDADES: [Paridad; 38] = [
-    paridad(r::PXP_REG_PXP_PRTY_MASK, r::PXP_REG_PXP_PRTY_STS_CLR, 0x7ff_ffff, [0x3ff_ffff, 0x3ff_ffff, 0x7ff_ffff, 0x7ff_ffff]),
-    paridad(r::PXP2_REG_PXP2_PRTY_MASK_0, r::PXP2_REG_PXP2_PRTY_STS_CLR_0, TODOS, [TODOS; 4]),
-    paridad(r::PXP2_REG_PXP2_PRTY_MASK_1, r::PXP2_REG_PXP2_PRTY_STS_CLR_1, 0x1ff_ffff, [0x7f, 0x7f, 0x7ff, 0x1ff_ffff]),
-    paridad(r::HC_REG_HC_PRTY_MASK, r::HC_REG_HC_PRTY_STS_CLR, 0x7, [0x7, 0x7, 0, 0]),
-    paridad(r::NIG_REG_NIG_PRTY_MASK, r::NIG_REG_NIG_PRTY_STS_CLR, TODOS, [0x3fff_ffff, TODOS, 0, 0]),
-    paridad(r::NIG_REG_NIG_PRTY_MASK_0, r::NIG_REG_NIG_PRTY_STS_CLR_0, TODOS, [0, 0, TODOS, TODOS]),
-    paridad(r::NIG_REG_NIG_PRTY_MASK_1, r::NIG_REG_NIG_PRTY_STS_CLR_1, 0xffff, [0, 0, 0xff, 0xffff]),
-    paridad(r::IGU_REG_IGU_PRTY_MASK, r::IGU_REG_IGU_PRTY_STS_CLR, 0x7ff, [0, 0, 0x7ff, 0x7ff]),
-    paridad(r::MISC_REG_MISC_PRTY_MASK, r::MISC_REG_MISC_PRTY_STS_CLR, 0x1, [1; 4]),
-    paridad(r::QM_REG_QM_PRTY_MASK, r::QM_REG_QM_PRTY_STS_CLR, 0, [0x1ff, 0xfff, 0xfff, 0xfff]),
-    paridad(r::ATC_REG_ATC_PRTY_MASK, r::ATC_REG_ATC_PRTY_STS_CLR, 0x1f, [0, 0, 0x1f, 0x1f]),
-    paridad(r::PGLUE_B_REG_PGLUE_B_PRTY_MASK, r::PGLUE_B_REG_PGLUE_B_PRTY_STS_CLR, 0x3, [0, 0, 0x3, 0x3]),
-    paridad(r::DORQ_REG_DORQ_PRTY_MASK, r::DORQ_REG_DORQ_PRTY_STS_CLR, 0, [0x3; 4]),
-    paridad(r::GRCBASE_UPB + r::PB_REG_PB_PRTY_MASK, r::GRCBASE_UPB + r::PB_REG_PB_PRTY_STS_CLR, 0xf, [0xf; 4]),
-    paridad(r::GRCBASE_XPB + r::PB_REG_PB_PRTY_MASK, r::GRCBASE_XPB + r::PB_REG_PB_PRTY_STS_CLR, 0, [0xf; 4]),
-    paridad(r::SRC_REG_SRC_PRTY_MASK, r::SRC_REG_SRC_PRTY_STS_CLR, 0x4, [0x7; 4]),
-    paridad(r::CDU_REG_CDU_PRTY_MASK, r::CDU_REG_CDU_PRTY_STS_CLR, 0, [0x1f; 4]),
-    paridad(r::CFC_REG_CFC_PRTY_MASK, r::CFC_REG_CFC_PRTY_STS_CLR, 0, [0xf, 0xf, 0xf, 0x3f]),
-    paridad(r::DBG_REG_DBG_PRTY_MASK, r::DBG_REG_DBG_PRTY_STS_CLR, 0, [1; 4]),
-    paridad(r::DMAE_REG_DMAE_PRTY_MASK, r::DMAE_REG_DMAE_PRTY_STS_CLR, 0, [0xf; 4]),
-    paridad(r::BRB1_REG_BRB1_PRTY_MASK, r::BRB1_REG_BRB1_PRTY_STS_CLR, 0, [0xf; 4]),
-    paridad(r::PRS_REG_PRS_PRTY_MASK, r::PRS_REG_PRS_PRTY_STS_CLR, 1 << 6, [0xff; 4]),
-    paridad(r::PBF_REG_PBF_PRTY_MASK, r::PBF_REG_PBF_PRTY_STS_CLR, 0, [0, 0x3_ffff, 0xf_ffff, 0xfff_ffff]),
-    paridad(r::TM_REG_TM_PRTY_MASK, r::TM_REG_TM_PRTY_STS_CLR, 0, [0, 0x7f, 0x7f, 0x7f]),
-    paridad(r::TSDM_REG_TSDM_PRTY_MASK, r::TSDM_REG_TSDM_PRTY_STS_CLR, 0x18, [0x7ff; 4]),
-    paridad(r::CSDM_REG_CSDM_PRTY_MASK, r::CSDM_REG_CSDM_PRTY_STS_CLR, 0x8, [0x7ff; 4]),
-    paridad(r::USDM_REG_USDM_PRTY_MASK, r::USDM_REG_USDM_PRTY_STS_CLR, 0x38, [0x7ff; 4]),
-    paridad(r::XSDM_REG_XSDM_PRTY_MASK, r::XSDM_REG_XSDM_PRTY_STS_CLR, 0x8, [0x7ff; 4]),
-    paridad(r::TCM_REG_TCM_PRTY_MASK, r::TCM_REG_TCM_PRTY_STS_CLR, 0, [0, 0x7ff_ffff, 0x7ff_ffff, 0x7ff_ffff]),
-    paridad(r::CCM_REG_CCM_PRTY_MASK, r::CCM_REG_CCM_PRTY_STS_CLR, 0, [0, 0x7ff_ffff, 0x7ff_ffff, 0x7ff_ffff]),
-    paridad(r::UCM_REG_UCM_PRTY_MASK, r::UCM_REG_UCM_PRTY_STS_CLR, 0, [0, 0x7ff_ffff, 0x7ff_ffff, 0x7ff_ffff]),
-    paridad(r::XCM_REG_XCM_PRTY_MASK, r::XCM_REG_XCM_PRTY_STS_CLR, 0, [0, 0x3fff_ffff, 0x3fff_ffff, 0x3fff_ffff]),
-    paridad(r::TSEM_REG_TSEM_PRTY_MASK_0, r::TSEM_REG_TSEM_PRTY_STS_CLR_0, 0, [TODOS; 4]),
-    paridad(r::TSEM_REG_TSEM_PRTY_MASK_1, r::TSEM_REG_TSEM_PRTY_STS_CLR_1, 0, [0x3, 0x1f, 0x3f, 0x3f]),
-    paridad(r::USEM_REG_USEM_PRTY_MASK_0, r::USEM_REG_USEM_PRTY_STS_CLR_0, 0, [TODOS; 4]),
-    paridad(r::USEM_REG_USEM_PRTY_MASK_1, r::USEM_REG_USEM_PRTY_STS_CLR_1, 0, [0x3, 0x1f, 0x1f, 0x1f]),
-    paridad(r::CSEM_REG_CSEM_PRTY_MASK_0, r::CSEM_REG_CSEM_PRTY_STS_CLR_0, 0, [TODOS; 4]),
-    paridad(r::CSEM_REG_CSEM_PRTY_MASK_1, r::CSEM_REG_CSEM_PRTY_STS_CLR_1, 0, [0x3, 0x1f, 0x1f, 0x1f]),
+    paridad(r::PXP_REG_PXP_PRTY_MASK, 0x7ff_ffff, [0x3ff_ffff, 0x3ff_ffff, 0x7ff_ffff, 0x7ff_ffff]),
+    paridad(r::PXP2_REG_PXP2_PRTY_MASK_0, TODOS, [TODOS; 4]),
+    paridad(r::PXP2_REG_PXP2_PRTY_MASK_1, 0x1ff_ffff, [0x7f, 0x7f, 0x7ff, 0x1ff_ffff]),
+    paridad(r::HC_REG_HC_PRTY_MASK, 0x7, [0x7, 0x7, 0, 0]),
+    paridad(r::NIG_REG_NIG_PRTY_MASK, TODOS, [0x3fff_ffff, TODOS, 0, 0]),
+    paridad(r::NIG_REG_NIG_PRTY_MASK_0, TODOS, [0, 0, TODOS, TODOS]),
+    paridad(r::NIG_REG_NIG_PRTY_MASK_1, 0xffff, [0, 0, 0xff, 0xffff]),
+    paridad(r::IGU_REG_IGU_PRTY_MASK, 0x7ff, [0, 0, 0x7ff, 0x7ff]),
+    paridad(r::MISC_REG_MISC_PRTY_MASK, 0x1, [1; 4]),
+    paridad(r::QM_REG_QM_PRTY_MASK, 0, [0x1ff, 0xfff, 0xfff, 0xfff]),
+    paridad(r::ATC_REG_ATC_PRTY_MASK, 0x1f, [0, 0, 0x1f, 0x1f]),
+    paridad(r::PGLUE_B_REG_PGLUE_B_PRTY_MASK, 0x3, [0, 0, 0x3, 0x3]),
+    paridad(r::DORQ_REG_DORQ_PRTY_MASK, 0, [0x3; 4]),
+    paridad(r::GRCBASE_UPB + r::PB_REG_PB_PRTY_MASK, 0xf, [0xf; 4]),
+    paridad(r::GRCBASE_XPB + r::PB_REG_PB_PRTY_MASK, 0, [0xf; 4]),
+    paridad(r::SRC_REG_SRC_PRTY_MASK, 0x4, [0x7; 4]),
+    paridad(r::CDU_REG_CDU_PRTY_MASK, 0, [0x1f; 4]),
+    paridad(r::CFC_REG_CFC_PRTY_MASK, 0, [0xf, 0xf, 0xf, 0x3f]),
+    paridad(r::DBG_REG_DBG_PRTY_MASK, 0, [1; 4]),
+    paridad(r::DMAE_REG_DMAE_PRTY_MASK, 0, [0xf; 4]),
+    paridad(r::BRB1_REG_BRB1_PRTY_MASK, 0, [0xf; 4]),
+    paridad(r::PRS_REG_PRS_PRTY_MASK, 1 << 6, [0xff; 4]),
+    paridad(r::PBF_REG_PBF_PRTY_MASK, 0, [0, 0x3_ffff, 0xf_ffff, 0xfff_ffff]),
+    paridad(r::TM_REG_TM_PRTY_MASK, 0, [0, 0x7f, 0x7f, 0x7f]),
+    paridad(r::TSDM_REG_TSDM_PRTY_MASK, 0x18, [0x7ff; 4]),
+    paridad(r::CSDM_REG_CSDM_PRTY_MASK, 0x8, [0x7ff; 4]),
+    paridad(r::USDM_REG_USDM_PRTY_MASK, 0x38, [0x7ff; 4]),
+    paridad(r::XSDM_REG_XSDM_PRTY_MASK, 0x8, [0x7ff; 4]),
+    paridad(r::TCM_REG_TCM_PRTY_MASK, 0, [0, 0x7ff_ffff, 0x7ff_ffff, 0x7ff_ffff]),
+    paridad(r::CCM_REG_CCM_PRTY_MASK, 0, [0, 0x7ff_ffff, 0x7ff_ffff, 0x7ff_ffff]),
+    paridad(r::UCM_REG_UCM_PRTY_MASK, 0, [0, 0x7ff_ffff, 0x7ff_ffff, 0x7ff_ffff]),
+    paridad(r::XCM_REG_XCM_PRTY_MASK, 0, [0, 0x3fff_ffff, 0x3fff_ffff, 0x3fff_ffff]),
+    paridad(r::TSEM_REG_TSEM_PRTY_MASK_0, 0, [TODOS; 4]),
+    paridad(r::TSEM_REG_TSEM_PRTY_MASK_1, 0, [0x3, 0x1f, 0x3f, 0x3f]),
+    paridad(r::USEM_REG_USEM_PRTY_MASK_0, 0, [TODOS; 4]),
+    paridad(r::USEM_REG_USEM_PRTY_MASK_1, 0, [0x3, 0x1f, 0x1f, 0x1f]),
+    paridad(r::CSEM_REG_CSEM_PRTY_MASK_0, 0, [TODOS; 4]),
+    paridad(r::CSEM_REG_CSEM_PRTY_MASK_1, 0, [0x3, 0x1f, 0x1f, 0x1f]),
 ];
 /// Las del cuarto procesador, aparte solo por medida de la tabla.
 const PARIDADES_X: [Paridad; 2] = [
-    paridad(r::XSEM_REG_XSEM_PRTY_MASK_0, r::XSEM_REG_XSEM_PRTY_STS_CLR_0, 0, [TODOS; 4]),
-    paridad(r::XSEM_REG_XSEM_PRTY_MASK_1, r::XSEM_REG_XSEM_PRTY_STS_CLR_1, 0, [0x3, 0x1f, 0x3f, 0x3f]),
+    paridad(r::XSEM_REG_XSEM_PRTY_MASK_0, 0, [TODOS; 4]),
+    paridad(r::XSEM_REG_XSEM_PRTY_MASK_1, 0, [0x3, 0x1f, 0x3f, 0x3f]),
 ];
 
 const PARIDAD_MCP: u32 = r::AEU_INPUTS_ATTN_BITS_MCP_LATCHED_ROM_PARITY
@@ -224,16 +223,6 @@ fn indice(g: Generacion) -> usize {
     }
 }
 
-fn paridad_mcp(c: &Chip, vigilar: bool) {
-    for (registro, bits) in SALIDAS_MCP {
-        if vigilar {
-            c.poner(registro, bits);
-        } else {
-            c.quitar(registro, bits);
-        }
-    }
-}
-
 /// Enciende las vigilancias de paridad de los bloques que las aguantan.
 fn vigilar_paridad(c: &Chip) {
     let g = indice(c.generacion);
@@ -242,34 +231,9 @@ fn vigilar_paridad(c: &Chip) {
             c.escribir(p.mascara, p.callados & p.existen[g]);
         }
     }
-    paridad_mcp(c, true);
-}
-
-/// Las calla todas; se hace antes de un reinicio.
-pub fn callar_paridad(c: &Chip) {
-    let g = indice(c.generacion);
-    for p in PARIDADES.iter().chain(&PARIDADES_X) {
-        if p.existen[g] != 0 {
-            c.escribir(p.mascara, p.existen[g]);
-        }
+    for (registro, bits) in SALIDAS_MCP {
+        c.poner(registro, bits);
     }
-    paridad_mcp(c, false);
-}
-
-/// Borra las paridades ya anotadas y devuelve cuántos bloques tenían alguna.
-pub fn limpiar_paridad(c: &Chip) -> usize {
-    let g = indice(c.generacion);
-    for memoria in [r::XSEM_REG_FAST_MEMORY, r::TSEM_REG_FAST_MEMORY, r::USEM_REG_FAST_MEMORY, r::CSEM_REG_FAST_MEMORY] {
-        c.escribir(memoria + r::SEM_FAST_REG_PARITY_RST, 1);
-    }
-    let con_error = PARIDADES
-        .iter()
-        .chain(&PARIDADES_X)
-        .filter(|p| p.existen[g] != 0 && c.leer(p.estado) & p.existen[g] != 0)
-        .count();
-    c.leer(r::MISC_REG_AEU_AFTER_INVERT_4_MCP);
-    c.escribir(r::MISC_REG_AEU_CLR_LATCH_SIGNAL, 0x780);
-    con_error
 }
 
 /// Devuelve a reposo los bloques comunes del chip.

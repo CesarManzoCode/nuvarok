@@ -37,10 +37,6 @@ pub enum Generacion {
 pub struct Puerto {
     pub mac: [u8; 6],
     pub version_arranque: u32,
-    pub carriles: u32,
-    pub phy_externo: u32,
-    pub capacidades: u32,
-    pub enlace: u32,
     pub rasgos: u32,
 }
 
@@ -90,10 +86,7 @@ impl Chip {
         };
         // La ventana indirecta queda apuntando a un sitio inofensivo.
         c.configurar(r::PCICFG_GRC_ADDRESS, r::PCICFG_VENDOR_ID_OFFSET)?;
-        if !c.e1x() {
-            // Puede venir de un reinicio de la función, que cierra las lecturas.
-            c.escribir(r::PGLUE_B_REG_INTERNAL_PFID_ENABLE_TARGET_READ, 1);
-        }
+        c.abrir_lecturas();
         let numero = c.leer(r::MISC_REG_CHIP_NUM);
         if numero == u32::MAX {
             return Err(Fallo::ausente("leer el número de chip"));
@@ -283,6 +276,13 @@ impl Chip {
         }
     }
 
+    /// Un reinicio de la función cierra las lecturas de sus registros.
+    pub fn abrir_lecturas(&self) {
+        if !self.e1x() {
+            self.escribir(r::PGLUE_B_REG_INTERNAL_PFID_ENABLE_TARGET_READ, 1);
+        }
+    }
+
     /// Espera al firmware de gestión y busca su memoria y su buzón.
     pub fn iniciar_memoria_compartida(&mut self) -> Result<(), Fallo> {
         let validez = h::shmem_region__validity_map as u32 + 4 * self.puerto();
@@ -328,10 +328,6 @@ impl Chip {
         Puerto {
             mac: [alta[2], alta[3], baja[0], baja[1], baja[2], baja[3]],
             version_arranque: self.compartida(h::shmem_region__dev_info__bc_rev) >> 8,
-            carriles: hw(h::shmem_region__dev_info__port_hw_config__lane_config),
-            phy_externo: hw(h::shmem_region__dev_info__port_hw_config__external_phy_config),
-            capacidades: hw(h::shmem_region__dev_info__port_hw_config__speed_capability_mask),
-            enlace: rasgo(h::shmem_region__dev_info__port_feature_config__link_config),
             rasgos: rasgo(h::shmem_region__dev_info__port_feature_config__config),
         }
     }

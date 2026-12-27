@@ -37,7 +37,6 @@ pub struct Iro {
     pub base: u32,
     pub m1: u32,
     pub m2: u32,
-    pub m3: u32,
     pub largo: u32,
 }
 
@@ -125,7 +124,7 @@ impl Microcodigo {
             .chunks_exact(12)
             .map(|c| {
                 let (a, b) = (be32(c, 4), be32(c, 8));
-                Iro { base: be32(c, 0), m1: a >> 16, m2: a & 0xffff, m3: b >> 16, largo: b & 0xffff }
+                Iro { base: be32(c, 0), m1: a >> 16, m2: a & 0xffff, largo: b & 0xffff }
             })
             .collect();
         let tablas = [

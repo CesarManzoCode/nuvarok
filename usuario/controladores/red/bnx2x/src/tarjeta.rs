@@ -236,6 +236,8 @@ impl Tarjeta {
             }
         };
         self.duena = alcance >= Alcance::Puerto;
+        // El pulso sigue la cuenta que ya hubiera.
+        self.pulso = self.chip.leer(self.chip.buzon() + h::drv_func_mb__drv_pulse_mb as u32) & r::DRV_PULSE_SEQ_MASK;
         let preparada = self.preparar(alcance);
         // El turno se devuelve aunque haya fallado.
         let hecha = carga::cargado(&mut self.chip);
@@ -579,7 +581,7 @@ impl Tarjeta {
         match self.marcha {
             Marcha::Averiada => match self.paso_reinicio() {
                 Ok(true) => {
-                    if let Err(f) = self.levantar() {
+                    if let Err(f) = self.cargar() {
                         self.fallo_al_volver(f);
                     }
                 }
@@ -852,9 +854,13 @@ impl Tarjeta {
         let avisos = self.vectores.as_ref().map_or(String::from("sin interrupciones"), |v| {
             format!("{} con {} vectores", v.nombre(), v.cantidad())
         });
+        let gestion = self.chip.leer_puerto().version_arranque;
         format!(
-            "{}; {}; MAC {}, MTU {}, {} colas, {}, {}; {}",
+            "{}, firmware de gestión {}.{}.{}; {}; MAC {}, MTU {}, {} colas, {}, {}; {}",
             self.chip.descripcion(),
+            gestion >> 16,
+            (gestion >> 8) & 0xff,
+            gestion & 0xff,
             self.enlace.describir(&self.chip),
             comun::texto_mac(&self.mac),
             self.mtu,
@@ -1018,7 +1024,8 @@ impl Tarjeta {
 
     fn rehacer_enlace(&mut self) -> Result<(), Fallo> {
         con_mdio(&mut self.chip, |c| {
-            self.enlace.apagar(c)?;
+            let apagado = self.enlace.apagar(c);
+            self.enlace.anotar_si_falla(apagado);
             self.enlace.iniciar(c)
         })
     }
@@ -1075,6 +1082,7 @@ impl Tarjeta {
             }
         }
         self.chip.aparato.bus_maestro(true).map_err(|e| Fallo::sistema("activar el bus maestro", e))?;
+        self.chip.abrir_lecturas();
         self.chip.iniciar_memoria_compartida()?;
         self.suspendida = false;
         if self.marcha == Marcha::Perdida {
@@ -1128,10 +1136,9 @@ fn iniciar_phy_comunes(c: &mut Chip) -> Result<(), Fallo> {
     let caminos = if c.e1x() {
         [mio, mio]
     } else {
-        [mio, (leer(h::shmem2_region__other_shmem_base_addr), leer(h::shmem2_region__other_shmem2_base_addr))]
+        let otro = (leer(h::shmem2_region__other_shmem_base_addr), leer(h::shmem2_region__other_shmem2_base_addr));
+        // Si el firmware de gestión no dice dónde está la otra, solo hay esta.
+        [mio, if otro.0 == 0 { mio } else { otro }]
     };
-    if caminos[1].0 == 0 {
-        return Err(Fallo::protocolo("el firmware de gestión no dice dónde está la memoria del otro camino"));
-    }
     con_mdio(c, |c| opticos::iniciar_comunes(c, &caminos)).map_err(|f| f.en("al arrancar los PHY externos"))
 }
