@@ -167,7 +167,8 @@ pub struct InfoEje {
     pub maximo: i32,
     /// Alrededor del centro, lo que se toma como quieto.
     pub zona_muerta: i32,
-    /// Unidades por milímetro en una posición; 0 si no se sabe.
+    /// Unidades por milímetro en una posición, por g en una aceleración y por
+    /// grado/s en un giro; 0 si no se sabe.
     pub resolucion: i32,
 }
 

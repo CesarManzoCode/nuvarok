@@ -1,6 +1,9 @@
 //! DualShock 3 y 4, DualSense y DualSense Edge, por USB y por Bluetooth:
 //! mando con movimiento, panel táctil aparte, luces, vibración y vibración de
-//! los gatillos. Formatos en la hoja I-121.
+//! los gatillos. El movimiento sale calibrado. En DualSense por USB el audio
+//! lo mueve el controlador de sonido; aquí se elige altavoz o auriculares y se
+//! calla el micrófono, y sin motores puestos la vibración fina sigue al audio.
+//! Formatos en la hoja I-121.
 
 #![no_std]
 #![no_main]
@@ -53,6 +56,56 @@ const CRC_SALIDA: u8 = 0xa2;
 const PALETAS_EDGE: [u16; 4] = [boton::GENERICO, boton::GENERICO + 1, boton::GENERICO + 2, boton::GENERICO + 3];
 const EJES_MOVIMIENTO: [u16; 6] = [eje::GIRO_X, eje::GIRO_Y, eje::GIRO_Z, eje::ACEL_X, eje::ACEL_Y, eje::ACEL_Z];
 
+/// Unidades por g y por grado/s de los ejes de movimiento calibrados.
+const POR_G: i32 = 8192;
+const POR_GRADO: i32 = 1024;
+
+/// Cómo se corrige un sensor: `(crudo - sesgo) * numerador / divisor`.
+#[derive(Clone, Copy)]
+struct Calibracion {
+    sesgo: i32,
+    numerador: i64,
+    divisor: i64,
+}
+
+impl Calibracion {
+    /// La nominal, para el sensor `n` (tres giros y tres aceleraciones) sin datos.
+    fn nominal(n: usize) -> Calibracion {
+        let tope = if n < 3 { 2048 * POR_GRADO } else { 4 * POR_G };
+        Calibracion { sesgo: 0, numerador: i64::from(tope), divisor: 32767 }
+    }
+
+    fn corregir(&self, crudo: i16) -> i32 {
+        let v = (i64::from(crudo) - i64::from(self.sesgo)) * self.numerador / self.divisor;
+        v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+    }
+}
+
+/// La calibración que da el mando. `por_signo` es el orden del DualShock 4 por
+/// Bluetooth: los tres topes positivos y luego los tres negativos.
+fn calibraciones(r: &[u8], por_signo: bool) -> [Calibracion; 6] {
+    let v = |p: usize| i32::from(le16(r, p));
+    let mut c: [Calibracion; 6] = core::array::from_fn(Calibracion::nominal);
+    if r.len() < 35 {
+        return c;
+    }
+    let velocidad = i64::from(v(19) + v(21));
+    for n in 0..3 {
+        let sesgo = v(1 + 2 * n);
+        let (mas, menos) = if por_signo { (v(7 + 2 * n), v(13 + 2 * n)) } else { (v(7 + 4 * n), v(9 + 4 * n)) };
+        let divisor = i64::from((mas - sesgo).abs()) + i64::from((menos - sesgo).abs());
+        if divisor != 0 && velocidad != 0 {
+            c[n] = Calibracion { sesgo: 0, numerador: velocidad * i64::from(POR_GRADO), divisor };
+        }
+        let (mas, menos) = (v(23 + 4 * n), v(25 + 4 * n));
+        let rango = mas - menos;
+        if rango != 0 {
+            c[3 + n] = Calibracion { sesgo: mas - rango / 2, numerador: 2 * i64::from(POR_G), divisor: i64::from(rango) };
+        }
+    }
+    c
+}
+
 /// Botones de DualShock 4 y DualSense en tres bytes juntos.
 const BOTONES: [(u32, u16); 13] = [
     (0x0010, boton::OESTE),
@@ -101,6 +154,11 @@ struct Mando {
     motores: Vibracion,
     secuencia: u8,
     crc_malos: u32,
+    calibracion: [Calibracion; 6],
+    /// Si hay auriculares puestos, cuando ya se sabe.
+    auriculares: Option<bool>,
+    mudo: bool,
+    tecla_mudo: bool,
 }
 
 impl Mando {
@@ -119,10 +177,10 @@ impl Mando {
         self.mando.eje(0, eje::GATILLO_DERECHO, i32::from(derecho), salida);
     }
 
-    /// Los seis sensores de 16 bits desde `p`: giro y aceleración, sin calibrar.
+    /// Los seis sensores de 16 bits desde `p`: giro y aceleración.
     fn movimiento(&mut self, d: &[u8], p: usize, salida: &mut Salida) {
         for (n, e) in EJES_MOVIMIENTO.into_iter().enumerate() {
-            self.mando.eje(0, e, i32::from(le16(d, p + 2 * n)), salida);
+            self.mando.eje(0, e, self.calibracion[n].corregir(le16(d, p + 2 * n)), salida);
         }
     }
 
@@ -153,6 +211,42 @@ impl Mando {
         if self.bateria != Some((porcentaje, cargando)) {
             self.bateria = Some((porcentaje, cargando));
             salida.push((0, Suceso::Bateria { porcentaje: Some(porcentaje), cargando: Some(cargando) }));
+        }
+    }
+
+    /// Auriculares o altavoz, y el botón de callar el micrófono. Solo por USB:
+    /// por Bluetooth no hay audio.
+    fn audio(&mut self, t: &mut dyn Transporte, c: &[u8], cambios: &mut Cambios) {
+        if self.bluetooth() || c.len() < 54 {
+            return;
+        }
+        let mut comun = [0u8; 47];
+        let puestos = c[53] & 0x01 != 0;
+        if self.auriculares != Some(puestos) {
+            self.auriculares = Some(puestos);
+            // La ruta de salida, en los bits 4 y 5.
+            comun[0] |= 0x80;
+            if !puestos {
+                // Al altavoz, con su volumen al tope y 6 dB de preamplificación.
+                comun[7] = 3 << 4;
+                comun[0] |= 0x20;
+                comun[5] = 0x64;
+                comun[1] |= 0x80;
+                comun[37] = 0x02;
+            }
+        }
+        let tecla = c[9] & 0x04 != 0;
+        if tecla && !self.tecla_mudo {
+            self.mudo = !self.mudo;
+            comun[1] |= 0x01 | 0x02;
+            comun[8] = u8::from(self.mudo);
+            comun[9] = if self.mudo { 0x10 } else { 0 };
+        }
+        self.tecla_mudo = tecla;
+        if (comun[0] | comun[1]) != 0
+            && let Err(e) = self.enviar_ds5(t, &comun)
+        {
+            cambios.notas.push(format!("no cambió el audio del mando: {}", e));
         }
     }
 
@@ -259,15 +353,20 @@ impl Mando {
             }
             _ => {
                 let mut comun = [0u8; 47];
-                // Vibración compatible y gatillos; luces.
-                comun[0] = 0x01 | 0x02 | 0x04 | 0x08;
+                // Gatillos y luces.
+                comun[0] = 0x04 | 0x08;
                 comun[1] = 0x04 | 0x10;
-                comun[2] = debil;
-                comun[3] = fuerte;
+                // Los motores solo si hay algo que mover: sin estos bits los
+                // actuadores vuelven a seguir los canales 3 y 4 del audio.
+                if debil != 0 || fuerte != 0 {
+                    comun[0] |= 0x01 | 0x02;
+                    comun[2] = debil;
+                    comun[3] = fuerte;
+                    // La vibración compatible de los firmware nuevos.
+                    comun[38] = 0x04;
+                }
                 gatillo(&mut comun[10..21], v.gatillo_derecho);
                 gatillo(&mut comun[21..32], v.gatillo_izquierdo);
-                // La vibración compatible de los firmware nuevos.
-                comun[38] = 0x04;
                 comun[43] = [0x00, 0x04, 0x0a, 0x15, 0x1b][usize::from(self.jugador.min(4))];
                 comun[44..47].copy_from_slice(&self.color);
                 self.enviar_ds5(t, &comun)
@@ -291,6 +390,16 @@ impl Mando {
         let c = crc32(&[&[CRC_SALIDA], &r[..74]]);
         r[74..].copy_from_slice(&c.to_le_bytes());
         t.poner(TipoInforme::Salida, 0x31, &r)
+    }
+
+    fn calibrar(&mut self, t: &mut dyn Transporte, id: u8, largo: usize, diario: &mut Diario) {
+        match t.pedir(TipoInforme::Caracteristica, id, largo) {
+            Ok(r) if r.len() >= 35 && r[0] == id => {
+                self.calibracion = calibraciones(&r, self.modelo == DS4 && self.bluetooth());
+            }
+            Ok(r) => diario.avisar(format!("calibración ilegible ({} bytes): el movimiento sale sin corregir", r.len())),
+            Err(e) => diario.avisar(format!("no dio la calibración: {}", e)),
+        }
     }
 
     fn crc_bien(&mut self, d: &[u8], cambios: &mut Cambios) -> bool {
@@ -333,11 +442,10 @@ impl Protocolo for Mando {
             }
             DS4 | DS5 if self.bluetooth() => {
                 // Leer la calibración lo pasa al informe completo.
-                let (id, largo) = if self.modelo == DS4 { (0x02, 37) } else { (0x05, 41) };
-                if let Err(e) = t.pedir(TipoInforme::Caracteristica, id, largo) {
-                    diario.avisar(format!("no dio la calibración; quedará en el informe corto: {}", e));
-                }
+                self.calibrar(t, 0x05, 41, diario);
             }
+            DS4 => self.calibrar(t, 0x02, 37, diario),
+            DS5 => self.calibrar(t, 0x05, 41, diario),
             _ => {}
         }
         if self.modelo == DS5 {
@@ -365,7 +473,14 @@ impl Protocolo for Mando {
         }
         let mut ejes = ejes_de_mando(127, 8, 255);
         // DualShock 3 solo da la aceleración.
-        ejes.extend(ejes_de_movimiento().into_iter().filter(|e| self.modelo != DS3 || e.eje <= eje::ACEL_Z));
+        ejes.extend(ejes_de_movimiento().into_iter().filter(|e| self.modelo != DS3 || e.eje <= eje::ACEL_Z).map(|mut e| {
+            // Calibrados: su rango y cuántas unidades son un g o un grado/s.
+            if self.modelo != DS3 {
+                let (por, tope) = if e.eje <= eje::ACEL_Z { (POR_G, 4) } else { (POR_GRADO, 2048) };
+                (e.minimo, e.maximo, e.resolucion) = (-tope * por, tope * por, por);
+            }
+            e
+        }));
         let jugadores = luz::JUGADOR_1 | luz::JUGADOR_2 | luz::JUGADOR_3 | luz::JUGADOR_4;
         let capacidades = Capacidades {
             botones,
@@ -391,7 +506,7 @@ impl Protocolo for Mando {
         lista
     }
 
-    fn informe(&mut self, _t: &mut dyn Transporte, d: &[u8], _ahora: Instante, salida: &mut Salida, cambios: &mut Cambios) {
+    fn informe(&mut self, t: &mut dyn Transporte, d: &[u8], _ahora: Instante, salida: &mut Salida, cambios: &mut Cambios) {
         let bt = self.bluetooth();
         match (self.modelo, byte(d, 0)) {
             (DS3, 0x01) => self.dualshock3(d, salida),
@@ -416,7 +531,11 @@ impl Protocolo for Mando {
             (DS4, 0x11) if d.len() == 78 && self.crc_bien(d, cambios) => {
                 self.dualshock4(&d[3..74], false, salida);
             }
-            (DS5, 0x01) if !bt => self.dualsense(d.get(1..).unwrap_or_default(), salida),
+            (DS5, 0x01) if !bt => {
+                let c = d.get(1..).unwrap_or_default();
+                self.dualsense(c, salida);
+                self.audio(t, c, cambios);
+            }
             (DS5, 0x31) if d.len() == 78 && self.crc_bien(d, cambios) => self.dualsense(&d[2..74], salida),
             _ => {}
         }
@@ -430,6 +549,7 @@ impl Protocolo for Mando {
             salida.push((1, Suceso::Contactos { dedos: Vec::new(), reloj_us: None }));
         }
         self.bateria = None;
+        self.auriculares = None;
     }
 
     fn detalle(&self) -> String {
@@ -491,6 +611,10 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorEntrada>, Fallo> {
         motores: Vibracion::default(),
         secuencia: 0,
         crc_malos: 0,
+        calibracion: core::array::from_fn(Calibracion::nominal),
+        auriculares: None,
+        mudo: false,
+        tecla_mudo: false,
     };
     Dispositivo::arrancar(transporte, protocolo, MAYOR, diario)
 }
