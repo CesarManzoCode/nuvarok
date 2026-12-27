@@ -24,6 +24,7 @@ pub mod mac;
 pub mod phy;
 pub mod phy9003;
 pub mod regs;
+pub mod txiq;
 pub mod version;
 
 use alloc::format;

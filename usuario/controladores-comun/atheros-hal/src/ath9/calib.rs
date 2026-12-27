@@ -141,7 +141,7 @@ impl Ath9 {
     /// La calibración que sigue a cada reinicio.
     pub(crate) fn calibrar_al_reiniciar(&mut self, canal: CanalAth) -> Result<(), Fallo> {
         if self.v.es_9003() {
-            self.calibrar_9003()?;
+            self.calibrar_9003(canal)?;
         } else {
             self.calibrar_9002(canal)?;
         }
@@ -170,12 +170,14 @@ impl Ath9 {
         Ok(())
     }
 
-    fn calibrar_9003(&mut self) -> Result<(), Fallo> {
+    fn calibrar_9003(&mut self, canal: CanalAth) -> Result<(), Fallo> {
         self.poner_cadenas_9003();
-        // La calibración de IQ de envío no se procesa: se deja fuera del AGC.
-        if self.v.es_9485() || self.v.es_9462() || self.v.es_9565() {
-            // AR_PHY_TX_IQCAL_CONTROL_0, ENABLE_TXIQ_CAL.
-            self.r.quitar(0xa200 + 0x3c4, 1 << 31);
+        let medir_iq = self.pedir_iq_de_envio();
+        // Las tarjetas sueltas (AR9485, AR9462, QCA9565) buscan el pico después
+        // de la calibración; las demás, antes.
+        let suelta = self.v.es_9485() || self.v.es_9462() || self.v.es_9565();
+        if !suelta {
+            self.picos_manuales(canal);
         }
         let fuga = self.r.leer(p3::AR_PHY_CL_CAL_CTL) & p3::AR_PHY_CL_CAL_ENABLE != 0;
         let mut retardo = 0;
@@ -187,11 +189,25 @@ impl Ath9 {
             self.r.escribir(p3::AR_PHY_ACTIVE, p3::AR_PHY_ACTIVE_EN);
         }
         let hecha = self.calibrar_agc("calibración de desfases");
+        if suelta {
+            self.picos_manuales(canal);
+        }
         if fuga {
             self.r.escribir(p3::AR_PHY_RX_DELAY, retardo);
             self.r.pausa_us(5);
         }
+        if hecha.is_ok() && medir_iq {
+            self.aplicar_iq_de_envio();
+        }
         hecha
+    }
+
+    fn picos_manuales(&mut self, canal: CanalAth) {
+        for cadena in 0..3 {
+            if self.caps.rx >> cadena & 1 != 0 {
+                self.pico_manual(cadena, !canal.es_5g());
+            }
+        }
     }
 
     fn calibrar_9002(&mut self, canal: CanalAth) -> Result<(), Fallo> {
