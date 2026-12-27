@@ -144,6 +144,7 @@ dependencies = [
  "administrador",
  "biblioteca",
  "comun",
+ "comun-superio",
  "controlador",
  "modem",
  "red",
@@ -229,6 +230,14 @@ dependencies = [
 
 [[package]]
 name = "comun-buses"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "comun-superio"
 version = "0.1.0"
 dependencies = [
  "biblioteca",
@@ -976,6 +985,73 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-plataforma-fintek"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-superio",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-plataforma-ipmi"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-plataforma-ite"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-superio",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-plataforma-movimiento-luz"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-plataforma-nuvoton"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-superio",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-plataforma-rgb"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-plataforma-sensores-cpu"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-plataforma-sensores-i2c"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
 name = "ctl-plataforma-tapa-botones"
 version = "0.1.0"
 dependencies = [
@@ -993,6 +1069,14 @@ dependencies = [
 
 [[package]]
 name = "ctl-plataforma-tpm"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-plataforma-vigilantes"
 version = "0.1.0"
 dependencies = [
  "biblioteca",

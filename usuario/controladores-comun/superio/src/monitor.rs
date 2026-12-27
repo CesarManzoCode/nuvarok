@@ -96,7 +96,7 @@ pub trait Monitor: Send {
     fn presente(&self) -> bool;
 }
 
-pub struct Controlador<M: Monitor> {
+pub struct Controlador<M: Monitor + 'static> {
     monitor: M,
     canales: Vec<Canal>,
     /// Los que el sistema tiene en manual.

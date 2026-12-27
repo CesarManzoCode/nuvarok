@@ -527,9 +527,9 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] Seguridad WEP, WPA, WPA2, WPA3 y 802.1X ([wifi-seguridad](docs/declaraciones/wifi-seguridad.md))
   - [~] Punto de acceso con DHCP y NAT IPv4, y monitor ([wifi](docs/declaraciones/wifi.md))
   - [ ] Intel
-  - [ ] Realtek PCIe
-  - [ ] Realtek USB
-  - [ ] Realtek SDIO
+  - [~] Realtek PCIe a/b/g/n; faltan ac, ax y be ([realtek-n-pcie](docs/declaraciones/ctl-wifi-realtek-n-pcie.md), [realtek-g](docs/declaraciones/ctl-wifi-realtek-g.md))
+  - [~] Realtek USB a/b/g/n; faltan ac, ax y be ([realtek-n-usb](docs/declaraciones/ctl-wifi-realtek-n-usb.md), [realtek-g](docs/declaraciones/ctl-wifi-realtek-g.md))
+  - [~] Realtek SDIO, 8723BS; faltan los demás ([realtek-n-sdio](docs/declaraciones/ctl-wifi-realtek-n-sdio.md))
   - [ ] Qualcomm Atheros
   - [ ] MediaTek
   - [ ] Ralink
@@ -627,15 +627,15 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [ ] Huawei
   - [ ] Framework
   - [ ] Microsoft Surface
-  - [ ] Sensores Nuvoton
-  - [ ] Sensores ITE
-  - [ ] Sensores Fintek
-  - [ ] Sensores de movimiento y de luz
+  - [~] Sensores Nuvoton ([nuvoton](docs/declaraciones/ctl-plataforma-nuvoton.md))
+  - [~] Sensores ITE ([ite](docs/declaraciones/ctl-plataforma-ite.md))
+  - [~] Sensores Fintek ([fintek](docs/declaraciones/ctl-plataforma-fintek.md))
+  - [~] Sensores de movimiento y de luz; falta el concentrador de sensores HID ([movimiento-luz](docs/declaraciones/ctl-plataforma-movimiento-luz.md))
   - [ ] Lectores de huella
   - [~] TPM 1.2 y 2.0; falta repartirlo entre clientes ([ctl-plataforma-tpm](docs/declaraciones/ctl-plataforma-tpm.md))
-  - [ ] Vigilantes de hardware
-  - [ ] IPMI
-  - [ ] Iluminación RGB
+  - [~] Vigilantes de hardware; faltan los TCO de Intel 4 y 5 ([vigilantes](docs/declaraciones/ctl-plataforma-vigilantes.md))
+  - [~] IPMI; falta por SMBIOS en equipos solo UEFI y por SSIF ([ipmi](docs/declaraciones/ctl-plataforma-ipmi.md))
+  - [~] Iluminación RGB; faltan teclados Razer y Logitech ([rgb](docs/declaraciones/ctl-plataforma-rgb.md))
   - [ ] NPU de Intel
   - [ ] NPU de AMD
 - [ ] 41. Máquinas virtuales como anfitrión de Nuvarok
