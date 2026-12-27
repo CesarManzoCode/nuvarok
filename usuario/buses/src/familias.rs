@@ -98,6 +98,17 @@ pub trait Hospedada {
     }
     /// Una conexión con su protocolo propio; sin él, se cierra.
     fn conectar(&mut self, _canal: Canal) {}
+    /// Como `conectar`, para una conexión sin lo que la familia reserva
+    /// (`limitada`) o que luego se le quita (`marca`). `false` si la familia no
+    /// sabe hacerlo, y entonces se cierra.
+    fn conectar_con(&mut self, _canal: Canal, _limitada: bool, _marca: Option<u32>) -> bool {
+        false
+    }
+    /// Cierra sus conexiones con esa marca.
+    fn revocar(&mut self, _marca: u32) {}
+    /// Como `conectar`, para quien puede manejar las huellas (`usuarios`); sin
+    /// ellas la familia no la tiene y se cierra.
+    fn conectar_con_huella(&mut self, _canal: Canal) {}
     /// Dónde guardar lo suyo: un canal con `archivos`. Solo lo da quien tiene
     /// la conexión con el servicio.
     fn almacen(&mut self, _archivos: Canal) {}

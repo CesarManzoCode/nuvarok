@@ -27,5 +27,6 @@ Los tipos 2 y 3 del aparato no se distinguen (no se ve el PCI): se usa la tabla 
 Ninguna: sin compilar ni probar en hardware (2026-12-27).
 
 ## Lo que falta
+- Ventilador: el byte 0x93 del controlador embebido se toma de 0 a 255 sin que se haya medido en un equipo; no se deja parar y al terminar se devuelve el valor que había.
 - Leer el estado de las radios.
 - Giro del ventilador (está en el controlador embebido, que aquí no se concede).

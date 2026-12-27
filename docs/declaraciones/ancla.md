@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/ancla
 depende_de: [comun, biblioteca, entorno, archivos, usuarios, usb, disco, cripto]
 decisiones: [D-008, D-011, D-028, D-029, D-032, D-035, D-058]
-errores: [E-262, E-268, E-275, E-288]
+errores: [E-262, E-268, E-275, E-288, E-420]
 zonas_protegidas:
   - ruta: usuario/ancla/src/servicio.rs#exigir
     huella: ""
@@ -28,6 +28,12 @@ zonas_protegidas:
   - ruta: usuario/ancla/src/discos.rs#libre_de_montajes
     huella: ""
     motivo: "Impide escribir en crudo sobre un volumen montado, que lo corrompe."
+  - ruta: usuario/ancla/src/servicio/huella.rs#huella_marcar
+    huella: ""
+    motivo: "Marca huellas para el super sudo solo tras comprobar la llave."
+  - ruta: usuario/ancla/src/servicio/huella.rs#huella_estado
+    huella: ""
+    motivo: "Levanta protecciones cuando el dedo coincide, solo para la conexión y sesión que lo pidieron."
 ---
 
 # ancla
@@ -75,6 +81,13 @@ escritura en los discos; nadie los pide a otro. Contrato y cliente en
   pide además `sistema`.
 - `sistema` (la primera conexión) monta y desmonta sin super sudo.
 
+**Con el dedo.** Una persona puede permitir, escribiendo la llave, que sus huellas de ese
+momento levanten como ella (`HUELLA_SUPER_SUDO`); quitarlo no pide llave, y definir o cambiar
+la llave las desmarca todas. `HUELLA_LEVANTAR` pide a [usuarios](usuarios.md) comprobar el
+dedo y `HUELLA_ESTADO` levanta al coincidir, sin detener el servicio; un dedo que no coincide
+cuenta como clave mala de la sesión. La clave sigue sirviendo siempre (2026-12-27, escrito,
+sin compilar ni probar).
+
 Límites que hay que saber:
 
 - Un recurso ya entregado (`RECURSO`, incluido `Ancla`) no se puede retirar:
@@ -89,6 +102,10 @@ Límites que hay que saber:
 
 El hilo que sigue la configuración espera lugar en vez de dejar de seguirla con el canal lleno. ([E-288](../errores/E-288.md); 2026-12-23, escrito, sin probar en la máquina real).
 
+- **Vigía** (`VIGIA`, 2026-12-27, escrito, sin compilar ni probar): quien entrega algo que
+  solo vale con una protección abierta (`sistema`, ver [E-420](../errores/E-420.md)) recibe un
+  canal que el ancla cierra por `retirar_dado` en cuanto deja de estarlo. Falla si no lo
+  está. Con `ancla` muerta el canal también se cierra.
 - **Ópticas, cintas y cambiadores** (`opticas.rs`, 2026-12-27): un hilo con sus propias
   conexiones monta de solo lectura en `/discos/<nombre del volumen>` el disco óptico que se
   pone, y lo desmonta y quita el directorio cuando sale. Uno que la persona desmontó no
@@ -113,6 +130,10 @@ descripción de cada protección.
 - `sesiones.rs#identificar`: de quién es cada conexión.
 - `discos.rs#preparar_escritura`, `discos.rs#libre_de_montajes`: lo que protege
   los discos.
+
+`huella.rs#huella_marcar` y `#huella_estado`: quién puede marcar huellas y cuándo una
+lectura levanta protecciones; levantar para una conexión o sesión que no la pidió entrega el
+poder del dueño.
 
 ## Dónde tener más cuidado
 

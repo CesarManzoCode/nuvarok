@@ -51,10 +51,15 @@ version = "0.1.0"
 dependencies = [
  "archivos",
  "biblioteca",
+ "bluetooth",
+ "bluetooth-pila",
  "comun",
  "dibujo",
  "disco",
  "entorno",
+ "impresion",
+ "modem",
+ "usuarios",
  "wifi",
 ]
 
@@ -89,6 +94,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "atheros-hal"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
 name = "biblioteca"
 version = "0.1.0"
 dependencies = [
@@ -106,6 +119,10 @@ dependencies = [
  "comun",
  "controlador",
  "cripto",
+ "hid",
+ "puente-bluetooth",
+ "red",
+ "sonido",
 ]
 
 [[package]]
@@ -146,10 +163,13 @@ name = "buses"
 version = "0.1.0"
 dependencies = [
  "administrador",
+ "archivos",
  "biblioteca",
  "comun",
  "comun-superio",
  "controlador",
+ "cripto",
+ "entorno",
  "modem",
  "red",
  "usb4",
@@ -299,6 +319,7 @@ dependencies = [
  "biblioteca",
  "comun",
  "entorno",
+ "teclado",
  "usuarios",
 ]
 
@@ -889,6 +910,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-entrada-bluetooth"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "hid",
+]
+
+[[package]]
 name = "ctl-entrada-cypress-i2c"
 version = "0.1.0"
 dependencies = [
@@ -976,6 +1006,24 @@ dependencies = [
  "biblioteca",
  "controlador",
  "ps2",
+]
+
+[[package]]
+name = "ctl-entrada-ipts"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "hid",
+]
+
+[[package]]
+name = "ctl-entrada-ithc"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "hid",
 ]
 
 [[package]]
@@ -1408,6 +1456,151 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-plataforma-huella-authentec"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "huella",
+ "lector-huella",
+]
+
+[[package]]
+name = "ctl-plataforma-huella-egis"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "huella",
+ "lector-huella",
+]
+
+[[package]]
+name = "ctl-plataforma-huella-elan"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "huella",
+ "lector-huella",
+]
+
+[[package]]
+name = "ctl-plataforma-huella-focaltech"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "lector-huella",
+]
+
+[[package]]
+name = "ctl-plataforma-huella-fpc"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "lector-huella",
+]
+
+[[package]]
+name = "ctl-plataforma-huella-goodix"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "lector-huella",
+]
+
+[[package]]
+name = "ctl-plataforma-huella-mafp"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "lector-huella",
+]
+
+[[package]]
+name = "ctl-plataforma-huella-nextbiometrics"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "huella",
+ "lector-huella",
+]
+
+[[package]]
+name = "ctl-plataforma-huella-realtek"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "lector-huella",
+]
+
+[[package]]
+name = "ctl-plataforma-huella-secugen"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "huella",
+ "lector-huella",
+]
+
+[[package]]
+name = "ctl-plataforma-huella-synaptics"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "lector-huella",
+]
+
+[[package]]
+name = "ctl-plataforma-huella-uareu"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "cripto",
+ "huella",
+ "lector-huella",
+]
+
+[[package]]
+name = "ctl-plataforma-huella-upek"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "huella",
+ "lector-huella",
+]
+
+[[package]]
+name = "ctl-plataforma-huella-validity"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "huella",
+ "lector-huella",
+]
+
+[[package]]
+name = "ctl-plataforma-huella-veridicom"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "huella",
+ "lector-huella",
+]
+
+[[package]]
 name = "ctl-plataforma-ipmi"
 version = "0.1.0"
 dependencies = [
@@ -1467,6 +1660,7 @@ version = "0.1.0"
 dependencies = [
  "biblioteca",
  "controlador",
+ "hid",
 ]
 
 [[package]]
@@ -1486,6 +1680,22 @@ dependencies = [
  "biblioteca",
  "controlador",
  "marcas",
+]
+
+[[package]]
+name = "ctl-plataforma-npu-amd"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-plataforma-npu-intel"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
 ]
 
 [[package]]
@@ -1942,6 +2152,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-sonido-bluetooth"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "puente-bluetooth",
+]
+
+[[package]]
 name = "ctl-sonido-cirrus"
 version = "0.1.0"
 dependencies = [
@@ -2248,6 +2467,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-video-intel-gen9"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "intel-graficas",
+ "pantalla",
+]
+
+[[package]]
+name = "ctl-video-intel-xe"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "intel-graficas",
+ "pantalla",
+]
+
+[[package]]
 name = "ctl-video-matrox-g200"
 version = "0.1.0"
 dependencies = [
@@ -2256,6 +2495,15 @@ dependencies = [
  "controlador",
  "pantalla",
  "video-marco",
+]
+
+[[package]]
+name = "ctl-video-nvidia-clasica"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "pantalla",
 ]
 
 [[package]]
@@ -2313,6 +2561,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-wifi-ath5k"
+version = "0.1.0"
+dependencies = [
+ "atheros-hal",
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-wifi-ath9k"
+version = "0.1.0"
+dependencies = [
+ "atheros-hal",
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-wifi-ath9k-htc"
+version = "0.1.0"
+dependencies = [
+ "atheros-hal",
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
 name = "ctl-wifi-broadcom-fmac"
 version = "0.1.0"
 dependencies = [
@@ -2328,6 +2603,33 @@ dependencies = [
  "biblioteca",
  "broadcom-bus",
  "controlador",
+]
+
+[[package]]
+name = "ctl-wifi-carl9170"
+version = "0.1.0"
+dependencies = [
+ "atheros-hal",
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-wifi-intel"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "intel-wifi",
+]
+
+[[package]]
+name = "ctl-wifi-intel-dvm"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "intel-wifi",
 ]
 
 [[package]]
@@ -2452,10 +2754,13 @@ name = "escritorio"
 version = "0.1.0"
 dependencies = [
  "biblioteca",
+ "bluetooth",
+ "bluetooth-pila",
  "comun",
  "dibujo",
  "entorno",
  "entrada",
+ "modem",
  "teclado",
  "usb",
  "video",
@@ -2529,15 +2834,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "huella"
+version = "0.1.0"
+
+[[package]]
 name = "impresion"
 version = "0.1.0"
 dependencies = [
  "administrador",
+ "archivos",
  "biblioteca",
+ "buses",
+ "comun",
  "controlador",
  "cripto",
+ "entorno",
  "impresion-formatos",
  "paquetes",
+ "rasterizar",
  "red",
 ]
 
@@ -2564,6 +2878,7 @@ dependencies = [
  "biblioteca",
  "bluetooth",
  "btrfs",
+ "buses",
  "capas",
  "cifrado",
  "comun",
@@ -2609,6 +2924,7 @@ dependencies = [
  "entorno",
  "ext4",
  "fat",
+ "teclado",
  "usuarios",
 ]
 
@@ -2629,6 +2945,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "intel-graficas"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "intel-pantalla",
+ "pantalla",
+]
+
+[[package]]
 name = "intel-pantalla"
 version = "0.1.0"
 dependencies = [
@@ -2638,11 +2964,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "intel-wifi"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
 name = "interprete"
 version = "0.1.0"
 dependencies = [
  "archivos",
  "biblioteca",
+ "bluetooth",
+ "bluetooth-pila",
  "camara",
  "cinta",
  "comun",
@@ -2653,9 +2989,12 @@ dependencies = [
  "ext4",
  "fat",
  "impresion",
+ "modem",
  "ntfs",
  "optica",
+ "red",
  "scsi",
+ "teclado",
  "usuarios",
  "wifi",
 ]
@@ -2668,6 +3007,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "lector-huella"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "huella",
+]
+
+[[package]]
 name = "linux"
 version = "0.1.0"
 dependencies = [
@@ -2677,6 +3025,7 @@ dependencies = [
  "entorno",
  "red",
  "sonido",
+ "teclado",
  "usuarios",
 ]
 
@@ -2712,6 +3061,8 @@ version = "0.1.0"
 dependencies = [
  "biblioteca",
  "cripto",
+ "entorno",
+ "paquetes",
  "red",
 ]
 
@@ -2833,11 +3184,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "puente-bluetooth"
+version = "0.1.0"
+dependencies = [
+ "bluetooth-pila",
+]
+
+[[package]]
 name = "raid"
 version = "0.1.0"
 dependencies = [
  "biblioteca",
  "comun",
+]
+
+[[package]]
+name = "rasterizar"
+version = "0.1.0"
+dependencies = [
+ "compresion",
+ "comun",
+ "cripto",
 ]
 
 [[package]]
@@ -2916,12 +3283,17 @@ dependencies = [
  "archivos",
  "biblioteca",
  "bluetooth",
+ "buses",
  "camara",
  "comun",
+ "controlador",
  "dibujo",
  "disco",
  "entorno",
+ "entrada",
  "hora",
+ "impresion",
+ "modem",
  "politica-energia",
  "red",
  "respaldo",
@@ -3049,7 +3421,9 @@ version = "0.1.0"
 dependencies = [
  "archivos",
  "biblioteca",
+ "buses",
  "comun",
+ "controlador",
  "cripto",
 ]
 

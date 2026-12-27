@@ -24,6 +24,11 @@ pub enum Accion {
     /// Para el programa que reproduce: `multimedia::*`.
     Multimedia(u16),
     Bloquear,
+    /// Apaga la luz de la pantalla hasta la siguiente tecla.
+    ApagarPantalla,
+    PanelTactil,
+    Camara,
+    Perfil,
     Suspender,
     Apagar,
     Lanzador,
@@ -40,6 +45,17 @@ pub mod multimedia {
     pub const SIGUIENTE: u16 = 0xeb;
 }
 
+/// Página propia, fuera de las de HID, para las teclas de la máquina que no
+/// tienen uso en ellas: las da `plataforma`.
+pub const PLACA: u16 = 0xfffe;
+
+pub mod placa {
+    pub const APAGAR_PANTALLA: u16 = 1;
+    pub const PANEL_TACTIL: u16 = 2;
+    pub const CAMARA: u16 = 3;
+    pub const PERFIL: u16 = 4;
+}
+
 impl Accion {
     /// Sostenida se repite.
     pub fn repetible(&self) -> bool {
@@ -48,7 +64,7 @@ impl Accion {
 
     /// La cumple el escritorio; las demás, `sistema`.
     pub fn del_escritorio(&self) -> bool {
-        matches!(self, Accion::Lanzador | Accion::Abrir(_) | Accion::Multimedia(_) | Accion::Bloquear)
+        matches!(self, Accion::Lanzador | Accion::Abrir(_) | Accion::Multimedia(_))
     }
 
     pub fn leer(texto: &str) -> Option<Accion> {
@@ -74,6 +90,10 @@ impl Accion {
             "anterior" => Accion::Multimedia(multimedia::ANTERIOR),
             "detener" => Accion::Multimedia(multimedia::DETENER),
             "bloquear" => Accion::Bloquear,
+            "apagar_pantalla" => Accion::ApagarPantalla,
+            "panel_tactil" => Accion::PanelTactil,
+            "camara" => Accion::Camara,
+            "perfil" => Accion::Perfil,
             "suspender" => Accion::Suspender,
             "apagar" => Accion::Apagar,
             "lanzador" => Accion::Lanzador,
@@ -106,6 +126,10 @@ pub const TECLAS: &[(&str, &str)] = &[
     ("buscar", "lanzador"),
     ("suspender", "suspender"),
     ("bloquear", "bloquear"),
+    ("apagar_pantalla", "apagar_pantalla"),
+    ("panel_tactil", "panel_tactil"),
+    ("camara", "camara"),
+    ("perfil", "perfil"),
     ("copilot", "nada"),
 ];
 
@@ -135,6 +159,10 @@ pub fn nombre(pagina: u16, uso: u16) -> Option<&'static str> {
         (pagina::CONSUMIDOR, 0x221) => "buscar",
         (pagina::ESCRITORIO, 0x82) | (pagina::CONSUMIDOR, 0x32) => "suspender",
         (pagina::CONSUMIDOR, 0x19e) => "bloquear",
+        (PLACA, placa::APAGAR_PANTALLA) => "apagar_pantalla",
+        (PLACA, placa::PANEL_TACTIL) => "panel_tactil",
+        (PLACA, placa::CAMARA) => "camara",
+        (PLACA, placa::PERFIL) => "perfil",
         _ => return None,
     })
 }

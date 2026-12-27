@@ -1,7 +1,7 @@
 //! Las Framework con Intel de 11.ª a 13.ª generación: su controlador embebido
 //! contesta también como el del ACPI, con un espacio de direcciones propio. Por
 //! ahí van temperaturas, giros, tapa, luz del teclado y ventilador; el límite de
-//! carga no está en ese espacio (I-116).
+//! carga no está en ese espacio y va por la orden al chip MEC (I-116).
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -11,10 +11,12 @@ use alloc::vec::Vec;
 
 use controlador::buses::concesion::{Concesion, Embebido};
 use controlador::familias::plataforma::{
-    Clase, ControladorPlataforma, Lectura, Magnitud, Mando, Orden, Rescate, Respuesta, Ventilador,
+    Clase, ControladorPlataforma, Lectura, LimiteCarga, Magnitud, Mando, Orden, Rescate, Respuesta, Ventilador,
 };
 use controlador::modulo::Diario;
 use controlador::{Causa, Fallo};
+use crate::ec::{Ec, MAPA_IDENTIDAD};
+use crate::{fijar_limite_de, limite_de};
 use marcas::{Equipo, Partes, fuera, giro, niveles, no_admite, sensor};
 
 /// Las de 11.ª, 12.ª y 13.ª generación, por el nombre del producto.
@@ -42,12 +44,14 @@ enum Clave {
     Ventilador,
     Tapa,
     Teclado,
+    Limite,
 }
 
 struct Intel {
     ec: Box<dyn Embebido>,
     producto: String,
     partes: Partes<Clave>,
+    mec: Option<Ec>,
 }
 
 impl Intel {
@@ -95,6 +99,10 @@ impl Equipo for Intel {
             }
             Clave::Tapa => Lectura::Tapa(self.ec.leer(INTERRUPTORES)? & TAPA_ABIERTA != 0),
             Clave::Teclado => niveles(u32::from(self.ec.leer(LUZ_TECLADO)?.min(100)), 100),
+            Clave::Limite => {
+                let (maximo, minimo) = limite_de(self.mec.as_ref().ok_or_else(no_admite)?)?;
+                Lectura::LimiteCarga(LimiteCarga { inicio: Some(minimo), fin: Some(maximo), finales: Vec::new() })
+            }
         })
     }
 
@@ -106,6 +114,9 @@ impl Equipo for Intel {
             }
             (Clave::Ventilador, Orden::Ventilador(Mando::Fijo(p))) => self.ec.escribir(VENTILADOR, (*p).min(100))?,
             (Clave::Ventilador, Orden::Ventilador(Mando::Firmware)) => self.ec.escribir(VENTILADOR, SOLO)?,
+            (Clave::Limite, Orden::LimiteCarga { inicio, fin }) => {
+                fijar_limite_de(self.mec.as_ref().ok_or_else(no_admite)?, *inicio, *fin)?
+            }
             _ => return Err(no_admite()),
         }
         Ok(Respuesta::Hecho)
@@ -116,16 +127,27 @@ impl Equipo for Intel {
     }
 }
 
-pub fn iniciar(concesion: &dyn Concesion, diario: Diario) -> Result<Box<dyn ControladorPlataforma>, Fallo> {
-    let equipo = marcas::equipo_smbios(concesion)?;
-    if equipo.fabricante != "Framework" || !PRODUCTOS.contains(&equipo.producto.as_str()) {
-        return Err(Fallo::no_soportado(&format!("«{} {}» por este camino", equipo.fabricante, equipo.producto)));
+pub fn es_suya(producto: &str) -> bool {
+    PRODUCTOS.contains(&producto)
+}
+
+/// El controlador por la ventana del MEC, comprobando su firma: es por donde
+/// va el límite de carga.
+fn mec_de(concesion: Box<dyn Concesion>) -> Result<Ec, Fallo> {
+    let ec = Ec::mec(concesion)?;
+    if (ec.mapa8(MAPA_IDENTIDAD)?, ec.mapa8(MAPA_IDENTIDAD + 1)?) != (b'E', b'C') {
+        return Err(Fallo::protocolo("no está la firma del controlador embebido en la ventana del MEC"));
     }
+    limite_de(&ec)?;
+    Ok(ec)
+}
+
+pub fn iniciar(concesion: Box<dyn Concesion>, producto: String, mut diario: Diario) -> Result<Box<dyn ControladorPlataforma>, Fallo> {
     let ec = concesion.embebido()?;
     if (ec.leer(IDENTIDAD)?, ec.leer(IDENTIDAD + 1)?) != (b'E', b'C') || ec.leer(VERSION)? < 2 {
         return Err(Fallo::protocolo("el controlador embebido no enseña su mapa de memoria"));
     }
-    let mut f = Intel { ec, producto: equipo.producto, partes: Partes::default() };
+    let mut f = Intel { ec, producto, partes: Partes::default(), mec: None };
     for i in 0..16u8 {
         if f.ec.leer(TEMPERATURAS + i)? < SIN_DATO {
             f.partes.agregar(Clase::Sensor, format!("temperatura {}", i + 1), Clave::Temperatura(i));
@@ -139,5 +161,12 @@ pub fn iniciar(concesion: &dyn Concesion, diario: Diario) -> Result<Box<dyn Cont
     f.partes.agregar(Clase::Ventilador, "mando del ventilador", Clave::Ventilador);
     f.partes.agregar(Clase::Tapa, "tapa", Clave::Tapa);
     f.partes.agregar(Clase::LuzTeclado, "luz del teclado", Clave::Teclado);
+    match mec_de(concesion) {
+        Ok(ec) => {
+            f.mec = Some(ec);
+            f.partes.agregar(Clase::LimiteCarga, "límite de carga", Clave::Limite);
+        }
+        Err(e) => diario.anotar(format!("límite de carga: {}", e)),
+    }
     marcas::controlador(f, diario)
 }

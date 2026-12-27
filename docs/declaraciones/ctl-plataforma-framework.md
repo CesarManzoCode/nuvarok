@@ -21,13 +21,14 @@ Textos.
 Los identificadores, números de función y bits: son del firmware del fabricante y están cotejados en I-116.
 
 ## Dónde tener más cuidado
-Los puertos son fijos (0x200, 0x800, 0xE00) y el firmware no los pone en `_CRS`: se piden a la concesión, que solo los da a `FRMWC004`.
+Los puertos son fijos (0x200, 0x800, 0xE00) y el firmware no los pone en `_CRS`: se piden a la concesión, que solo los da al equipo Framework.
 En Intel el ventilador se manda escribiendo en el controlador; el rescate lo devuelve al firmware.
-La regla por equipo (`Framework*`) alcanza también a las AMD y Core Ultra: ahí esa segunda instancia se niega diciendo por qué y queda anotada como fallo.
+Se elige por el equipo (`Framework*`), una sola vez; el camino sale del producto que dice el SMBIOS.
 
 ## Pruebas
 Ninguna: sin compilar ni probar en hardware (2026-12-26).
 
 ## Lo que falta
+- El límite de carga de las Intel (chip MEC) no se ha probado en un equipo; depende de que el mutex `ECMT` esté en el aparato del controlador embebido.
 - Con AMD o Core Ultra: mando del ventilador y avisos de la tapa.
 - Con Intel de 11.ª a 13.ª: límite de carga (no está en el espacio del controlador que da el ACPI).

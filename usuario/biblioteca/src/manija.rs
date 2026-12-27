@@ -1180,6 +1180,11 @@ impl Aparato {
         )?)))
     }
 
+    /// Dónde empieza en la memoria física un rango de una memoria contigua.
+    pub fn direccion_fisica(&self, memoria: &Memoria, desplazamiento: u64, largo: u64) -> Result<u64, Error> {
+        llamada::aparato_direccion_fisica(self.en_bruto(), memoria.en_bruto(), desplazamiento, largo)
+    }
+
     /// Habilita o quita el acceso del aparato al bus (bus master).
     pub fn bus_maestro(&self, habilitar: bool) -> Result<(), Error> {
         llamada::aparato_bus_maestro(self.en_bruto(), habilitar)
@@ -1521,6 +1526,12 @@ impl Recurso {
     /// Una operación sobre un byte del controlador embebido (recurso `Acpi`).
     pub fn acpi_ec(&self, operacion: u32, direccion: u8, valor: u8, mascara: u8) -> Result<u8, Error> {
         llamada::acpi_ec(self.en_bruto(), operacion, direccion, valor, mascara)
+    }
+
+    /// Puertos seguidos, con el mutex `mutex` del controlador embebido libre
+    /// (recurso `Acpi`; `puertos`, el de `PuertosEs`).
+    pub fn acpi_puertos_con_ec(&self, puertos: &Recurso, mutex: &str, operaciones: &mut [u8]) -> Result<(), Error> {
+        llamada::acpi_puertos_con_ec(self.en_bruto(), puertos.en_bruto(), mutex, operaciones)
     }
 
     /// Las estructuras SMBIOS 3 del equipo (recurso `Acpi`).

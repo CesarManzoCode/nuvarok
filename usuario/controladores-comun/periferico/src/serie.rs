@@ -92,6 +92,12 @@ pub trait Chip: Send + Sync {
     fn enmarcar(&self, _datos: &[u8]) -> Option<Vec<u8>> {
         None
     }
+    /// Como `enmarcar`, pero sobre cada trozo ya cortado a lo que dijo
+    /// `sitio`: en los chips cuyo encabezado lleva el largo y cuyo sitio cambia.
+    /// El resultado no pasa de `largo_de_escritura`.
+    fn enmarcar_trozo(&self, _trozo: &[u8]) -> Option<Vec<u8>> {
+        None
+    }
     /// Si la escritura termina con un paquete vacío cuando hace falta.
     fn cierra_con_vacio(&self) -> bool {
         false
@@ -285,6 +291,8 @@ impl PuertoSerial for Puerto {
                 Some(n) => n.min(resto.len()),
             };
             let (ahora, despues) = resto.split_at(cabe);
+            let propio = self.chip.enmarcar_trozo(ahora);
+            let ahora = propio.as_deref().unwrap_or(ahora);
             self.salida.escribir(&self.usb, &self.avisos, ahora, self.chip.cierra_con_vacio(), plazo_ms)?;
             resto = despues;
         }

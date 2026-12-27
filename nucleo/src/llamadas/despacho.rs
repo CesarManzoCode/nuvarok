@@ -252,6 +252,7 @@ tabla_de_llamadas! {
     AcpiReposoInfo => acpi::acpi_reposo_info,
     AcpiEc => acpi::acpi_ec,
     EquipoSmbios => acpi::equipo_smbios,
+    AcpiPuertosConEc => acpi::acpi_puertos_con_ec,
     EnergiaMediciones => energia::energia_mediciones,
     MemoriaPolitica => memoria::memoria_politica,
     AparatoRanura => aparatos::aparato_ranura,
@@ -259,6 +260,7 @@ tabla_de_llamadas! {
     AparatoVirtuales => aparatos::aparato_virtuales,
     Anfitrion => anfitrion::anfitrion,
     AnfitrionObjetos => anfitrion::anfitrion_objetos,
+    AparatoDireccionFisica => aparatos::aparato_direccion_fisica,
 }
 
 /// Atiende una llamada al núcleo (la llama `cpu::llamada_sistema` con
@@ -297,6 +299,7 @@ const PRIVILEGIADAS: &[Llamada] = &[
     Llamada::AparatoObtener,
     Llamada::AparatoConfigEscribir,
     Llamada::AparatoDominioDma,
+    Llamada::AparatoDireccionFisica,
     Llamada::AparatoBusMaestro,
     Llamada::AparatoReiniciar,
     Llamada::AparatoRanura,
@@ -305,6 +308,7 @@ const PRIVILEGIADAS: &[Llamada] = &[
     Llamada::DominioFijar,
     Llamada::InterrupcionPlataforma,
     Llamada::PuertosEs,
+    Llamada::AcpiPuertosConEc,
     Llamada::Anfitrion,
     Llamada::AnfitrionObjetos,
     Llamada::PantallaObtener,

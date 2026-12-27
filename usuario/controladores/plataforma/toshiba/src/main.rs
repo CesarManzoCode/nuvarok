@@ -8,6 +8,8 @@
 
 extern crate alloc;
 
+mod bluetooth;
+
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
@@ -25,7 +27,7 @@ use marcas::{AVISO, Equipo, Partes, aviso, entero, fuera, giro, metodo, no_admit
 controlador::modulo! {
     nombre: "ctl-plataforma-toshiba",
     familia: Plataforma,
-    reglas: &[Regla::acpi("TOS6200"), Regla::acpi("TOS6207"), Regla::acpi("TOS6208"), Regla::acpi("TOS1900")],
+    reglas: &[Regla::acpi("TOS6200"), Regla::acpi("TOS6207"), Regla::acpi("TOS6208"), Regla::acpi("TOS1900"), Regla::acpi("TOS6205")],
     firmware: &[],
     iniciar: iniciar,
 }
@@ -245,6 +247,9 @@ impl Equipo for Toshiba {
 fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPlataforma>, Fallo> {
     let Contexto { aparato, avisos, mut diario, .. } = contexto;
     let acpi = aparato.acpi()?;
+    if acpi.hid() == "TOS6205" {
+        return bluetooth::iniciar(acpi, diario);
+    }
     let metodo = ["GHCI", "SPFC"]
         .into_iter()
         .find(|m| acpi.tiene(m))

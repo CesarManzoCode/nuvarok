@@ -7,6 +7,7 @@
 
 extern crate alloc;
 
+pub mod claves;
 pub mod openpgp;
 pub mod piv;
 pub mod tlv;

@@ -52,6 +52,8 @@ pub enum ErrorUsuarios {
     Derivacion,
     /// No se pudo crear la conexión con el servicio de archivos.
     Archivos,
+    /// Falló la huella: no hay lector, está ocupado o la lectura no sirvió.
+    Huella,
 }
 
 impl ErrorUsuarios {
@@ -78,6 +80,7 @@ impl ErrorUsuarios {
             ErrorUsuarios::Almacen => (18, 0),
             ErrorUsuarios::Derivacion => (19, 0),
             ErrorUsuarios::Archivos => (20, 0),
+            ErrorUsuarios::Huella => (21, 0),
         }
     }
 
@@ -104,6 +107,7 @@ impl ErrorUsuarios {
             18 => ErrorUsuarios::Almacen,
             19 => ErrorUsuarios::Derivacion,
             20 => ErrorUsuarios::Archivos,
+            21 => ErrorUsuarios::Huella,
             _ => return None,
         })
     }
@@ -131,6 +135,7 @@ impl ErrorUsuarios {
             ErrorUsuarios::Almacen => "falló la base de usuarios en el servicio de archivos",
             ErrorUsuarios::Derivacion => "falló la derivación de la contraseña",
             ErrorUsuarios::Archivos => "falló la conexión con el servicio de archivos",
+            ErrorUsuarios::Huella => "falló la huella",
         }
     }
 }

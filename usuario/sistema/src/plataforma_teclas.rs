@@ -12,14 +12,13 @@ use nv::canal::Adjunto;
 use nv::interfaz::PLAZO_INFINITO;
 use nv::sinc::Mutex;
 use nv::{Canal, println};
+use teclado::especiales::{PLACA, placa};
 use usb::pagina;
 
 use crate::base;
 
 pub struct Equipo {
     pub plataforma: Cliente,
-    /// Las órdenes en texto de las demás familias (`modem …`).
-    pub buses: buses::Cliente,
 }
 
 /// Vacío mientras `buses` no contesta, que puede ser nunca.
@@ -38,11 +37,15 @@ fn como_teclado(t: Tecla) -> Option<(u16, u16)> {
         Tecla::CambiarPantalla => (pagina::ESCRITORIO, 0xb5),
         Tecla::Bloquear => (pagina::CONSUMIDOR, 0x19e),
         Tecla::Suspender => (pagina::ESCRITORIO, 0x82),
+        Tecla::PanelTactil => (PLACA, placa::PANEL_TACTIL),
+        Tecla::Camara => (PLACA, placa::CAMARA),
+        Tecla::Perfil => (PLACA, placa::PERFIL),
         _ => return None,
     })
 }
 
-fn conectar(canal: Canal, compartido: &Compartido) -> Result<Canal, String> {
+/// La familia `plataforma` por una conexión con `buses` recién pedida.
+pub fn familia(canal: &Canal) -> Result<Cliente, String> {
     let (nuestro, suyo) = base::par()?;
     let mut pedido = buses::protocolo::operacion::CONECTAR_FAMILIA.to_le_bytes().to_vec();
     pedido.extend_from_slice(b"plataforma");
@@ -54,9 +57,13 @@ fn conectar(canal: Canal, compartido: &Compartido) -> Result<Canal, String> {
     if estado != Some(0) {
         return Err(alloc::format!("buses no dio la familia plataforma ({:?})", estado));
     }
-    let plataforma = Cliente::nuevo(nuestro);
+    Ok(Cliente::nuevo(nuestro))
+}
+
+fn conectar(canal: Canal, compartido: &Compartido) -> Result<Canal, String> {
+    let plataforma = familia(&canal)?;
     let avisos = plataforma.suscribir().map_err(|f| alloc::format!("avisos de plataforma: {}", f))?;
-    *compartido.tomar() = Some(Arc::new(Equipo { plataforma, buses: buses::Cliente::nuevo(canal) }));
+    *compartido.tomar() = Some(Arc::new(Equipo { plataforma }));
     Ok(avisos)
 }
 
@@ -71,18 +78,21 @@ pub fn lanzar(canal: Canal, teclas: Canal, compartido: Compartido) -> Result<(),
             }
         };
         while let Ok(m) = avisos.esperar_mensaje(PLAZO_INFINITO) {
-            match leer_aviso(&m.datos) {
-                Ok(Aviso::Parte(_, Novedad::Tecla(t))) => {
-                    if let Some((p, u)) = como_teclado(t) {
-                        let mut b = p.to_le_bytes().to_vec();
-                        b.extend_from_slice(&u.to_le_bytes());
-                        if teclas.escribir(&b).is_err() {
-                            break;
-                        }
-                    }
+            let tecla = match leer_aviso(&m.datos) {
+                Ok(Aviso::Parte(_, Novedad::Tecla(t))) => como_teclado(t),
+                Ok(Aviso::Parte(_, Novedad::ApagarPantalla)) => Some((PLACA, placa::APAGAR_PANTALLA)),
+                Ok(_) => None,
+                Err(f) => {
+                    println!("sistema: aviso de plataforma: {}", f);
+                    None
                 }
-                Ok(_) => {}
-                Err(f) => println!("sistema: aviso de plataforma: {}", f),
+            };
+            if let Some((p, u)) = tecla {
+                let mut b = p.to_le_bytes().to_vec();
+                b.extend_from_slice(&u.to_le_bytes());
+                if teclas.escribir(&b).is_err() {
+                    break;
+                }
             }
         }
         0i64

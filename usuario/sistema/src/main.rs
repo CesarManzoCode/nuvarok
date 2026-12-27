@@ -10,6 +10,8 @@ extern crate alloc;
 
 mod aplicar;
 mod base;
+mod bloqueo;
+mod concesiones;
 mod estado;
 mod instalar;
 mod levantar;
@@ -18,6 +20,7 @@ mod plataforma_teclas;
 mod pantalla;
 mod prueba;
 mod sesion;
+mod soltar;
 mod teclas;
 
 use alloc::vec::Vec;
@@ -70,6 +73,7 @@ fn principal(mut inicio: Inicio) -> i64 {
     if let Some(canal) = &base.prueba {
         return prueba::correr(&base, &archivos, canal);
     }
+    soltar::vigilar(&base, &archivos);
     let mut servidor = match Servidor::nuevo("sistema") {
         Ok(s) => s,
         Err(e) => {

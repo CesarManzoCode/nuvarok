@@ -22,6 +22,8 @@ entorno = { path = "../entorno" }
 impresion = { path = "../impresion" }
 teclado = { path = "../teclado" }
 archivos = { path = "../archivos" }
+bluetooth = { path = "../bluetooth" }
+bluetooth-pila = { path = "../bluetooth-pila" }
 usuarios = { path = "../usuarios" }
 wifi = { path = "../wifi" }
 modem = { path = "../modem" }
@@ -33,6 +35,10 @@ optica = { path = "../optica" }
 cinta = { path = "../cinta" }
 scsi = { path = "../controladores-comun/scsi" }
 controlador = { path = "../controlador" }
+buses = { path = "../buses" }
+fido2 = { path = "../fido2" }
+nfc = { path = "../nfc" }
+tarjetas = { path = "../tarjetas" }
 ext4 = { path = "../ext4" }
 fat = { path = "../fat" }
 ntfs = { path = "../ntfs" }

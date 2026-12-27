@@ -28,7 +28,8 @@ pub struct Base {
     pub video: Option<video::cliente::Cliente>,
     pub red: Option<red::Cliente>,
     pub wifi: Option<wifi::Cliente>,
-    /// La primera conexión con `buses`; de ella salen las de los módems y la de `plataforma`.
+    /// La primera conexión con `buses`, la única sin límite: de ella salen las de los
+    /// programas, las de los módems y la de `plataforma`.
     pub buses: Option<Canal>,
     /// La primera conexión con `camara`, que arranca cuando se le habla.
     pub camara: Option<Canal>,
@@ -148,6 +149,20 @@ pub fn conectar_sin_esperar(primera: &Canal) -> Result<Canal, String> {
     let (nuestro, suyo) = par()?;
     let mut pedido = [0u8; 8];
     pedido[4..].copy_from_slice(&entorno::llamar::CONECTAR.to_le_bytes());
+    primera
+        .escribir_moviendo(&pedido, alloc::vec![suyo.en_manija()])
+        .map_err(|e| format!("CanalEscribir: {} ({:?})", e.error.nombre(), e.error))?;
+    Ok(nuestro)
+}
+
+/// La conexión con `plataforma` que puede manejar las huellas, para
+/// `usuarios`. `buses` solo la da por la primera conexión, la de `sistema`, y
+/// como `conectar_sin_esperar` no espera a que la atienda.
+pub fn conectar_huellas(primera: &Canal) -> Result<Canal, String> {
+    while primera.leer().is_ok() {}
+    let (nuestro, suyo) = par()?;
+    let mut pedido = [0u8; 8];
+    pedido[4..].copy_from_slice(&buses::protocolo::operacion::CONECTAR_HUELLA.to_le_bytes());
     primera
         .escribir_moviendo(&pedido, alloc::vec![suyo.en_manija()])
         .map_err(|e| format!("CanalEscribir: {} ({:?})", e.error.nombre(), e.error))?;

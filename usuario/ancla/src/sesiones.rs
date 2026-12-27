@@ -29,6 +29,9 @@ pub struct Dado {
     /// Lo que mantiene viva cada conexión con una unidad. Dura la sesión y no lo
     /// levantado: cortar una grabación a la mitad arruina el disco.
     pub unidades: Vec<Canal>,
+    /// Los avisos de `VIGIA`: las protecciones de cada uno y el extremo que se
+    /// cierra cuando dejen de estar abiertas.
+    pub vigias: Vec<(u32, Canal)>,
 }
 
 pub struct Sesion {

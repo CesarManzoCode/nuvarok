@@ -1071,6 +1071,12 @@ impl Radio {
             None
         };
         let e = Estacion { id: self.libre(), interfaz: PUNTO, mac, wmm: true, enlaces: alloc::vec![enlace], ..Estacion::default() };
+        // El chip ya la tiene: se le dice qué número lleva, para sus claves.
+        if let Err(f) = self.chip.estacion(&e, EstadoEstacion::Asociada)
+            && f.causa != controlador::Causa::NoSoportado
+        {
+            self.quejarse("apuntar una estación", f);
+        }
         let mut o = Otra::nueva(e, ahora);
         o.estado = EstadoEstacion::Asociada;
         self.otras.push(o);

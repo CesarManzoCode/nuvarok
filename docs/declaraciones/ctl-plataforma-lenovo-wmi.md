@@ -27,6 +27,9 @@ Lenovo reparte los bloques en varios aparatos: cada instancia ofrece lo que decl
 Ninguna: sin compilar ni probar en hardware (2026-12-26).
 
 ## Lo que falta
+- El cambio de gráfica y la sobremarcha de las Legion no se han probado en un equipo. No se avisa a la BIOS del estado de la gráfica tras apagarla (`NOTIFYDGPUSTATUS`, 66) ni se sueltan antes sus aparatos.
+- El modo «solo integrada automático» (valor 2) no se ofrece.
+- En los modelos que cambian de gráfica por una variable de la BIOS (83LT) la orden de la zona de juego puede no bastar.
 - Modo extremo y personalizado: no se fijan.
 - Datos de capacidades y curvas de ventilador: no se leen ni se fijan.
 - La postura de una Yoga solo se sabe cuando llega su suceso; no se enlaza por el bloque de consulta (YMC) solo.

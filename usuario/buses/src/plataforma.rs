@@ -154,7 +154,8 @@ enum DeServicio {
     Despertar(Arc<Espera<AlDespertar>>),
     Describir(Arc<Espera<String>>),
     Orden(String, Responder),
-    Conectar(Canal),
+    /// Una conexión; con `true`, puede manejar las huellas.
+    Conectar(Canal, bool),
 }
 
 /// `None` cuando el hilo terminó: ya nadie contesta.
@@ -174,7 +175,7 @@ impl DeServicio {
             DeServicio::Despertar(e) => e.dar(AlDespertar::default()),
             DeServicio::Describir(e) => e.dar(String::from(APAGADO)),
             DeServicio::Orden(_, r) => r.dar(APAGADO),
-            DeServicio::Conectar(_) => {}
+            DeServicio::Conectar(..) => {}
         }
     }
 }
@@ -266,7 +267,11 @@ impl Hospedada for Servicio {
     }
 
     fn conectar(&mut self, canal: Canal) {
-        self.pedir(DeServicio::Conectar(canal));
+        self.pedir(DeServicio::Conectar(canal, false));
+    }
+
+    fn conectar_con_huella(&mut self, canal: Canal) {
+        self.pedir(DeServicio::Conectar(canal, true));
     }
 }
 
@@ -324,9 +329,14 @@ struct Estado {
     manijas_gestor: Manijas,
     manijas_propias: Vec<(u32, AparatoNucleo)>,
     control: Control,
-    clientes: Vec<(u64, Canal)>,
+    /// Las conexiones: clave, canal y si puede manejar huellas.
+    clientes: Vec<(u64, Canal, bool)>,
     siguiente_cliente: u64,
-    suscriptores: Vec<Buzon>,
+    /// Los contextos de acelerador abiertos: la conexión que lo creó, la parte
+    /// y el contexto. Solo ella lo usa, y se destruye cuando se va.
+    contextos: Vec<(u64, u32, u32)>,
+    /// Quien recibe los avisos; con `true`, también los de las huellas.
+    suscriptores: Vec<(bool, Buzon)>,
     /// El último brillo visto de cada parte.
     brillos: Vec<(u32, u32)>,
     /// El aviso ya dado de cada batería y el punto puesto en ella.
@@ -504,6 +514,7 @@ impl Estado {
             control: Control::default(),
             clientes: Vec::new(),
             siguiente_cliente: CLAVE_CLIENTES,
+            contextos: Vec::new(),
             suscriptores: Vec::new(),
             brillos: Vec::new(),
             baterias: Vec::new(),
@@ -528,7 +539,9 @@ impl Estado {
 
     fn difundir(&mut self, aviso: &Aviso) {
         let datos = protocolo::armar_aviso(aviso);
-        self.suscriptores.retain_mut(|b| b.enviar(&datos) != Err(Error::ParCerrado));
+        // Lo que pasa en un lector de huella solo lo oye quien las maneja.
+        let de_huella = matches!(aviso, Aviso::Parte(_, Novedad::Huella(_)));
+        self.suscriptores.retain_mut(|(huellas, b)| (de_huella && !*huellas) || b.enviar(&datos) != Err(Error::ParCerrado));
     }
 
     // --- Bucle ----------------------------------------------------------------------------------
@@ -538,7 +551,7 @@ impl Estado {
         self.cambios(cambios);
         self.buscar_propios();
         loop {
-            nv::canal::vaciar_buzones(&self.puerto, CLAVE_BUZONES, self.suscriptores.iter_mut());
+            nv::canal::vaciar_buzones(&self.puerto, CLAVE_BUZONES, self.suscriptores.iter_mut().map(|s| &mut s.1));
             match self.puerto.esperar_varios(64, self.plazo()) {
                 Ok(paquetes) => {
                     for p in &paquetes {
@@ -573,9 +586,11 @@ impl Estado {
             self.cambios(cambios);
         }
         for i in 0..self.equipos.len() {
-            let sucesos = self.equipos[i].usar(|c| Ok(if c.proximo_plazo() <= ahora { c.vencer() } else { Vec::new() }));
-            if let Ok(s) = sucesos {
+            let sucesos = self.equipos[i].usar(|c| Ok((c.proximo_plazo() <= ahora).then(|| c.vencer())));
+            if let Ok(Some(s)) = sucesos {
                 self.procesar(i, s);
+                // Al vencer puede haber aparecido un aparato suyo.
+                self.publicar_hijos(i);
             }
         }
         for n in 0..self.cuidados.len() {
@@ -831,6 +846,7 @@ impl Estado {
         self.hijos.retirar_equipo(&self.puerto, numero);
         rescate::quitar(numero);
         self.control.quitar(|id| id >> 16 == numero);
+        self.contextos.retain(|c| c.1 >> 16 != numero);
         self.brillos.retain(|b| b.0 >> 16 != numero);
         self.baterias.retain(|b| b.0 >> 16 != numero);
         self.cuidados.retain(|c| c.0 >> 16 != numero);
@@ -1132,12 +1148,12 @@ impl Estado {
                 }
                 Some(DeServicio::Describir(e)) => e.dar(self.describir()),
                 Some(DeServicio::Orden(linea, r)) => self.orden_texto(&linea, r),
-                Some(DeServicio::Conectar(canal)) => {
+                Some(DeServicio::Conectar(canal, huellas)) => {
                     let clave = self.siguiente_cliente;
                     match self.puerto.observar(&canal, clave, senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL) {
                         Ok(()) => {
                             self.siguiente_cliente += 1;
-                            self.clientes.push((clave, canal));
+                            self.clientes.push((clave, canal, huellas));
                         }
                         Err(e) => self.avisar_fallo(format!("no se pudo observar una conexión: {} ({:?})", e.nombre(), e)),
                     }
@@ -1165,7 +1181,11 @@ impl Estado {
                 Err(Error::FormatoInvalido | Error::Interrumpido) => continue,
                 Err(_) => {
                     let _ = self.puerto.cancelar_espera(clave);
-                    self.clientes.remove(i);
+                    let (_, _, huellas) = self.clientes.remove(i);
+                    self.soltar_contextos(clave);
+                    if huellas {
+                        self.cortar_huellas();
+                    }
                     return;
                 }
             };
@@ -1178,7 +1198,9 @@ impl Estado {
             };
             let (id, datos, mut manijas) = (p.id, p.datos, p.manijas);
             let mut l = Lector::nuevo(&datos);
-            let resultado = self.peticion(&mut l, manijas.pop().filter(|m| m.tipo == Some(TipoObjeto::Canal)).map(|m| m.manija), &canal, id);
+            let huellas = self.clientes[i].2;
+            let adjunto = manijas.pop().filter(|m| m.tipo == Some(TipoObjeto::Canal)).map(|m| m.manija);
+            let resultado = self.peticion((clave, huellas), &mut l, adjunto, &canal, id);
             if let Some(r) = resultado {
                 contestar(&canal, id, r);
             }
@@ -1186,7 +1208,14 @@ impl Estado {
     }
 
     /// `None`: la contesta otro hilo.
-    fn peticion(&mut self, l: &mut Lector<'_>, adjunto: Option<Manija>, canal: &Canal, id: u32) -> Option<Result<Contenido, Fallo>> {
+    fn peticion(
+        &mut self,
+        (clave, huellas): (u64, bool),
+        l: &mut Lector<'_>,
+        adjunto: Option<Manija>,
+        canal: &Canal,
+        id: u32,
+    ) -> Option<Result<Contenido, Fallo>> {
         Some(match l.u32() {
             Ok(protocolo::operacion::LISTAR) => {
                 let mut e = Escritor::nuevo();
@@ -1203,13 +1232,15 @@ impl Estado {
                 let pedido = l.u32().and_then(|parte| Ok((parte, protocolo::leer_orden(l)?)));
                 match pedido {
                     Ok((parte, orden @ (Orden::Tpm(_) | Orden::Ipmi { .. }))) => return self.orden_larga(parte, orden, canal, id).err().map(Err),
+                    Ok((parte, Orden::Acelerador(o))) => self.acelerador(clave, parte, o).map(respuesta),
+                    Ok((_, Orden::Huella(_))) if !huellas => Err(sin_huellas()),
                     Ok((parte, orden)) => self.ordenar(parte, orden).map(respuesta),
                     Err(f) => Err(f),
                 }
             }
             Ok(protocolo::operacion::SUSCRIBIR) => match adjunto {
                 Some(m) => {
-                    self.suscriptores.push(Buzon::nuevo(Canal::desde_manija(m)));
+                    self.suscriptores.push((huellas, Buzon::nuevo(Canal::desde_manija(m))));
                     Ok((Vec::new(), None))
                 }
                 None => Err(Fallo::nuevo(Causa::Argumento, "para suscribirse va un canal adjunto")),
@@ -1218,6 +1249,58 @@ impl Estado {
             Ok(n) => Err(Fallo::no_soportado(&format!("la operación {}", n))),
             Err(f) => Err(f),
         })
+    }
+
+    /// Una orden de acelerador de una conexión: solo sobre sus contextos.
+    fn acelerador(&mut self, clave: u64, parte: u32, orden: OrdenAcelerador) -> Result<Respuesta, Fallo> {
+        let contexto = match orden {
+            OrdenAcelerador::CrearContexto | OrdenAcelerador::CrearContextoColumnas { .. } => None,
+            OrdenAcelerador::DestruirContexto { contexto }
+            | OrdenAcelerador::Reservar { contexto, .. }
+            | OrdenAcelerador::ReservarEn { contexto, .. }
+            | OrdenAcelerador::Liberar { contexto, .. }
+            | OrdenAcelerador::CrearCola { contexto, .. }
+            | OrdenAcelerador::DestruirCola { contexto, .. }
+            | OrdenAcelerador::Enviar { contexto, .. }
+            | OrdenAcelerador::Cancelar { contexto, .. }
+            | OrdenAcelerador::ConfigurarUnidad { contexto, .. }
+            | OrdenAcelerador::Ejecutar { contexto, .. } => Some(contexto),
+        };
+        if let Some(c) = contexto
+            && !self.contextos.contains(&(clave, parte, c))
+        {
+            return Err(Fallo::nuevo(Causa::Rechazado, "ese contexto no es de esta conexión"));
+        }
+        let r = self.ordenar(parte, Orden::Acelerador(orden))?;
+        match (orden, &r) {
+            (OrdenAcelerador::CrearContexto | OrdenAcelerador::CrearContextoColumnas { .. }, Respuesta::Id(c)) => {
+                self.contextos.push((clave, parte, *c));
+            }
+            (OrdenAcelerador::DestruirContexto { contexto }, _) => self.contextos.retain(|x| *x != (clave, parte, contexto)),
+            _ => {}
+        }
+        Ok(r)
+    }
+
+    /// Quien manejaba las huellas se fue: los lectores dejan de esperar dedos.
+    fn cortar_huellas(&mut self) {
+        for id in self.de_clase(Clase::Huella) {
+            if let Err(f) = self.ordenar(id, Orden::Huella(OrdenHuella::Cancelar)) {
+                self.avisar_fallo(format!("no se canceló la lectura de huella de {}.{}: {}", id >> 16, id & 0xffff, f));
+            }
+        }
+    }
+
+    /// Destruye los contextos de una conexión que se fue.
+    fn soltar_contextos(&mut self, clave: u64) {
+        let suyos: Vec<(u32, u32)> = self.contextos.iter().filter(|c| c.0 == clave).map(|c| (c.1, c.2)).collect();
+        self.contextos.retain(|c| c.0 != clave);
+        for (parte, contexto) in suyos {
+            let orden = Orden::Acelerador(OrdenAcelerador::DestruirContexto { contexto });
+            if let Err(f) = self.ordenar(parte, orden) {
+                self.avisar_fallo(format!("al irse un cliente, su contexto {} no se destruyó: {}", contexto, f));
+            }
+        }
     }
 
     fn leer_curva(&mut self, l: &mut Lector<'_>) -> Result<(), Fallo> {
@@ -1436,22 +1519,14 @@ impl Estado {
                 };
                 self.ordenar(parte(p)?, Orden::Interruptor(v)).map(hecho)
             }
-            ("huella", [p, que, mas @ ..]) => {
-                let o = match (*que, mas) {
-                    ("listar", []) => OrdenHuella::Listar,
-                    ("inscribir", [n]) => OrdenHuella::Inscribir { nombre: String::from(*n) },
-                    ("verificar", [n]) => OrdenHuella::Verificar { id: numero(n)? },
-                    ("identificar", []) => OrdenHuella::Identificar,
-                    ("cancelar", []) => OrdenHuella::Cancelar,
-                    ("borrar", [n]) => OrdenHuella::Borrar { id: numero(n)? },
-                    ("borrar-todas", []) => OrdenHuella::BorrarTodas,
-                    _ => return Err(mal()),
-                };
-                self.ordenar(parte(p)?, Orden::Huella(o)).map(hecho)
-            }
+            ("huella", _) => Err(sin_huellas()),
             _ => Err(mal()),
         }
     }
+}
+
+fn sin_huellas() -> Fallo {
+    Fallo::nuevo(Causa::Rechazado, "las huellas solo las maneja el servicio de usuarios: orden «huella»")
 }
 
 const AYUDA: &str = "lista · diario · leer E.P
@@ -1460,8 +1535,7 @@ ventilador E.P N|firmware · curva E.P SENSOR 40:30,60:60,75:100
 perfil ahorro|fresco|silencio|equilibrado|equilibrado-rendimiento|rendimiento|personalizado
 limite N
 interruptor E.P si|no
-vigilante E.P armar S|cuidar S|latir|parar
-huella E.P listar|inscribir NOMBRE|verificar N|identificar|cancelar|borrar N|borrar-todas";
+vigilante E.P armar S|cuidar S|latir|parar";
 
 /// Los datos de una respuesta y la memoria que la acompaña.
 type Contenido = (Vec<u8>, Option<nv::Memoria>);

@@ -28,3 +28,7 @@ camara = { path = "../camara" }
 controlador = { path = "../controlador" }
 video = { path = "../video" }
 video-flujo = { path = "../controladores-comun/video-flujo" }
+usuarios = { path = "../usuarios" }
+impresion = { path = "../impresion" }
+bluetooth = { path = "../bluetooth" }
+bluetooth-pila = { path = "../bluetooth-pila" }
