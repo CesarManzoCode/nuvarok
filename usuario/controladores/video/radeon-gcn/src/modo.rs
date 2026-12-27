@@ -13,6 +13,7 @@ use controlador::{Causa, espera};
 use pantalla::canal_aux;
 use pantalla::enlace::{self, Capacidades as CapacidadesDp, Enlace, Transmisor as LadoGrafica};
 
+use crate::ancho::{self, Memoria};
 use crate::chip::{Chip, Dce};
 use crate::color::{self, Color};
 use crate::mmio::Mmio;
@@ -268,8 +269,10 @@ impl Consola<'_> {
     }
 
     /// Reparte el buffer de líneas y las colas entre las tuberías encendidas y
-    /// les pone urgencia alta: nunca se quedan sin datos.
+    /// les pone sus marcas de urgencia. La que no cabe holgada pide con
+    /// urgencia desde una línea antes: nunca se queda sin datos.
     pub fn ancho_de_banda(&self, activas: &[(u8, Modo)]) -> Result<(), Fallo> {
+        let memoria = Memoria::leer(self.mmio, self.relojes);
         for &(crtc, modo) in activas {
             let b = base_crtc(self.dce, crtc);
             let ancha = modo.ancho >= 2560;
@@ -298,9 +301,9 @@ impl Consola<'_> {
             self.mmio.cambiar(dmif, 7, cola);
             self.mmio.esperar("las colas de la tubería", dmif, DMIF_COMPLETO, DMIF_COMPLETO, 100_000)?;
 
-            // Lo que dura una línea, en ns.
-            let linea = (u64::from(modo.h_total) * 1_000_000 / u64::from(modo.reloj_khz.max(1))).min(0xffff) as u32;
-            let urgencia = linea | linea << 16;
+            let marcas = ancho::marcas(&memoria, &modo, activas.len());
+            let baja = if marcas.holgada { marcas.urgencia } else { marcas.linea };
+            let urgencia = baja | marcas.linea << 16;
             let desplazamiento = if self.dce == Dce::V6 { 16 } else { 8 };
             let antes = self.mmio.leer(b + DPG_SELECCION);
             for juego in [1u32, 2] {
