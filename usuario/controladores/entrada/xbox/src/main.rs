@@ -39,6 +39,9 @@ controlador::modulo! {
         Regla::usb_interfaz(0xff, 0x47, 0xd0).numero_interfaz(0).dato(GIP),
         Regla::usb(0x045e, 0x02e6).dato(ADAPTADOR),
         Regla::usb(0x045e, 0x02fe).dato(ADAPTADOR),
+        // Los que vienen dentro de algunos equipos (ASUS, Lenovo, Surface Book 2).
+        Regla::usb(0x045e, 0x02f9).dato(ADAPTADOR),
+        Regla::usb(0x045e, 0x091e).dato(ADAPTADOR),
     ],
     firmware: &["xow_dongle.bin"],
     iniciar: iniciar,
