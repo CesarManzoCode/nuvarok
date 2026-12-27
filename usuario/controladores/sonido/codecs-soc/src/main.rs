@@ -16,10 +16,10 @@ controlador::modulo! {
     familia: Sonido,
     reglas: &[
         Regla::acpi("10508825"), Regla::acpi("DLGS7219"),
-        Regla::acpi("ESSX8316"), Regla::acpi("ESSX8326"), Regla::acpi("ESSX8336"), Regla::acpi("MX98373"), Regla::acpi("CSC355C"),
+        Regla::acpi("ESSX8316"), Regla::acpi("ESSX8326"), Regla::acpi("ESSX8336"), Regla::acpi("MX98373"), Regla::acpi("MX98390"), Regla::acpi("CSC355C"),
         Regla::acpi("CSC356C"), Regla::acpi("CSC3541"), Regla::acpi("CLSA3541"),
     ],
-    firmware: &[],
+    firmware: &["dsm_param.bin"],
     iniciar: iniciar,
 }
 

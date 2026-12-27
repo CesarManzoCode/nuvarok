@@ -8,7 +8,7 @@ use crate::chip::Chip;
 use crate::cirrus_amp::Cs35l56;
 use crate::dialog;
 use crate::everest;
-use crate::maxim::Max98373;
+use crate::maxim::{Max98373, Max98390};
 use crate::nuvoton;
 use crate::realtek_sdca as sdca;
 use crate::realtek_sdw as hda;
@@ -40,6 +40,7 @@ pub(crate) fn por_acpi(id: &str, _spi: bool, _direccion: u16) -> Option<Reconoci
         "10508825" => tabla(Forma::de(2, 2), &nuvoton::NAU8825),
         "DLGS7219" => tabla(Forma::de(1, 1), &dialog::DA7219),
         "MX98373" => chip(Forma::de(2, 1), Max98373::nuevo()),
+        "MX98390" => chip(Forma::de(2, 1), Max98390::nuevo()),
         "CSC355C" => chip(CIRRUS, Cs35l56::nuevo(false)),
         "CSC356C" => chip(CIRRUS, Cs35l56::nuevo(true)),
         "CSC3541" | "CLSA3541" => cs35l41(),
