@@ -19,7 +19,6 @@ use crate::realtek_sdw as hda;
 use crate::rt5640;
 use crate::rt5645;
 use crate::rt5682;
-use crate::sin_placa::SinPlaca;
 use crate::tabla::{PorTabla, Tabla};
 use crate::tas::Tas;
 use crate::wolfson;
@@ -43,11 +42,6 @@ fn tabla(forma: Forma, t: &'static Tabla) -> Reconocido {
 
 fn chip(forma: Forma, c: impl Chip + 'static) -> Reconocido {
     Reconocido::de(forma, Box::new(c))
-}
-
-fn cs35l41() -> Reconocido {
-    let falta = "el CS35L41 sin los datos de su placa (cómo está hecho el elevador de tensión)";
-    chip(Forma::de(4, 4), SinPlaca { nombre: "CS35L41", falta })
 }
 
 pub(crate) fn por_acpi(id: &str, _spi: bool, _direccion: u16) -> Option<Reconocido> {
@@ -74,7 +68,6 @@ pub(crate) fn por_acpi(id: &str, _spi: bool, _direccion: u16) -> Option<Reconoci
         "10134242" => Reconocido::de(PAGINADO, Box::new(PorTabla::nuevo(&cs42l42::CS42L42))),
         "CSC355C" => chip(CIRRUS, Cs35l56::nuevo(false)),
         "CSC356C" => chip(CIRRUS, Cs35l56::nuevo(true)),
-        "CSC3541" | "CLSA3541" => cs35l41(),
         _ => return None,
     })
 }
