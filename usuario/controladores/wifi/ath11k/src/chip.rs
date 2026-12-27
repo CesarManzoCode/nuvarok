@@ -59,6 +59,8 @@ pub struct Descriptor {
     /// `mpdu_start`: si el tipo de cifrado vale y cuál es.
     pub cifrado_vale: (usize, u32),
     pub cifrado: (usize, u32),
+    /// `mpdu_start`: el índice de la clave en sus dos bits bajos.
+    pub clave: usize,
 }
 
 pub struct Chip {
@@ -124,6 +126,7 @@ const DESCRIPTOR_8074: Descriptor = Descriptor {
     inicio: 96,
     cifrado_vale: (140, 0x200),
     cifrado: (144, 0x3c),
+    clave: 180,
 };
 
 /// Lo que es igual en todos los ath11k de este módulo.
@@ -223,6 +226,7 @@ const fn wcn6855(nombre: &'static str, carpeta: &'static str) -> Chip {
             inicio: 104,
             cifrado_vale: (188, 0x200),
             cifrado: (172, 0x3c),
+            clave: 192,
         },
         phy_reloj: 0,
         phy_deteccion: 0,
@@ -282,6 +286,7 @@ pub static CHIP_QCN9074: Chip = Chip {
         inicio: 96,
         cifrado_vale: (180, 0x200),
         cifrado: (164, 0x3c),
+        clave: 184,
     },
     phy_reloj: 0x01e0_e0a8,
     phy_deteccion: 0x01e0_f45c,

@@ -445,6 +445,7 @@ impl Dp {
         };
         let mut marcas = recibida::ORDENADA;
         let mut pn = None;
+        let mut indice_clave = None;
         if info13 & (1 << 28) != 0 {
             marcas |= recibida::MICHAEL_MAL;
         }
@@ -452,6 +453,8 @@ impl Dp {
         let mal = info13 & (1 << 29 | 1 << 30) != 0;
         if !mal && (info14 >> 10) & 0x7 == 0 && tipo != 7 {
             marcas |= recibida::DESCIFRADA | recibida::SIN_CABECERA | recibida::SIN_FINAL;
+            // `mpdu_start.info5`, tras `info4`.
+            indice_clave = Some((o32(&desc, f.mpdu + f.info4 + 4) & 3) as u8);
             if tipo == 4 {
                 marcas |= recibida::MICHAEL_BIEN;
             }
@@ -475,7 +478,7 @@ impl Dp {
             36..=177 => 5000 + 5 * u16::from(numero),
             _ => mhz_actual,
         };
-        Some(Trama { datos, mhz, ruido: -95, marcas, pn, ..Trama::default() })
+        Some(Trama { datos, mhz, ruido: -95, marcas, pn, indice_clave, ..Trama::default() })
     }
 
     /// Recupera los búferes de un descriptor de enlace y lo devuelve al chip.

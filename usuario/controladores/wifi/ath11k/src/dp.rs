@@ -432,6 +432,7 @@ impl Dp {
         };
         let mut marcas = recibida::ORDENADA;
         let mut pn = None;
+        let mut indice_clave = None;
         // FCS y error de Michael.
         if atencion & 0x8000_0000 != 0 {
             return None;
@@ -443,6 +444,7 @@ impl Dp {
         let mal = atencion & (0x2000_0000 | 0x4000_0000 | 0x0080_0000) != 0;
         if !mal && (estado >> 10) & 0x7 == 0 && tipo != 7 {
             marcas |= recibida::DESCIFRADA | recibida::SIN_CABECERA | recibida::SIN_FINAL;
+            indice_clave = Some((o32(&desc, f.clave) & 3) as u8);
             if tipo == 4 {
                 marcas |= recibida::MICHAEL_BIEN;
             }
@@ -464,7 +466,7 @@ impl Dp {
             36..=177 => 5000 + 5 * u16::from(numero),
             _ => mhz_actual,
         };
-        Some(Trama { datos, mhz, ruido: -95, marcas, pn, ..Trama::default() })
+        Some(Trama { datos, mhz, ruido: -95, marcas, pn, indice_clave, ..Trama::default() })
     }
 
     /// Recupera los búferes de un descriptor de enlace y lo devuelve al chip.

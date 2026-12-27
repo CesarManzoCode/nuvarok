@@ -11,7 +11,7 @@ use controlador::familias::Comun;
 use controlador::familias::wifi::{
     AccionBa, Acceso, Ahorro, Baliza, Buscar, CabeceraClave, Canal, Capacidades, Cifrado, Clave, Contadores, ControladorWifi, Despertar, Edca, Enlace,
     Envio, ErrorTx, EstadoEstacion, Estacion, Evento, Formato, Interfaz, Mac, Modo, Novedades, Ocupacion, Reanudacion, Region, Trama, UsoClave,
-    cambio,
+    cambio, recibida,
 };
 
 /// Lo que un radio cuenta, ya sin el formato de su firmware.
@@ -259,11 +259,23 @@ impl<R: Radio> Wifi<R> {
         self.claves.clear();
     }
 
+    /// Al quitar la cabecera del cifrado, el chip se lleva el índice de la clave.
+    /// Sin él, la pila no hallaría la de grupo: es la última instalada.
+    fn poner_indice(&self, t: &mut Trama) {
+        let de_grupo = t.datos.get(4).is_some_and(|a| a & 1 != 0);
+        if t.indice_clave.is_none() && t.marcas & recibida::SIN_CABECERA != 0 && de_grupo {
+            t.indice_clave = self.claves.iter().rev().find(|k| k.estacion.is_none()).map(|k| k.indice);
+        }
+    }
+
     fn entregar(&mut self) -> Novedades {
         let mut n = Novedades::default();
         for s in core::mem::take(&mut self.pendientes) {
             match s {
-                Suceso::Trama(t) => n.tramas.push(t),
+                Suceso::Trama(mut t) => {
+                    self.poner_indice(&mut t);
+                    n.tramas.push(t);
+                }
                 Suceso::Enviada { marca, acusada } => n.enviadas.push(controlador::familias::wifi::Enviada {
                     marca,
                     estacion: None,
