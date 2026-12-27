@@ -5,10 +5,10 @@
 //! - **Cámara completa** (UVC): `camaras`, controles y flujo, con los métodos de
 //!   `ControladorCamara`.
 //! - **Piezas de una cámara** (portátiles con procesador de imagen): el
-//!   receptor CSI-2 (`como_receptor`), el sensor por I²C (`como_sensor`) y quien
-//!   le da energía (`como_energia`) son aparatos distintos, con módulos
-//!   distintos. El servicio los junta por lo que dice el ACPI y los presenta
-//!   como una cámara más.
+//!   receptor CSI-2 (`como_receptor`), el sensor por I²C (`como_sensor`), su
+//!   motor de enfoque (`como_motor`) y quien le da energía (`como_energia`) son
+//!   aparatos distintos. El servicio los junta por lo que dice el ACPI y los
+//!   presenta como una cámara más.
 //! - **Sintonizador de TV** (`sintonizador`).
 //!
 //! # El flujo
@@ -625,6 +625,10 @@ pub trait ControladorCamara: Comun {
         None
     }
 
+    fn como_motor(&mut self) -> Option<&mut dyn MotorEnfoque> {
+        None
+    }
+
     fn sintonizador(&mut self) -> Option<&mut dyn Sintonizador> {
         None
     }
@@ -692,6 +696,21 @@ pub trait Receptor: Send {
     fn devolver(&mut self, puerto: u8, indice: u32);
     /// Con el sensor ya callado.
     fn detener(&mut self, puerto: u8);
+}
+
+/// El motor de enfoque de un módulo de cámara: la bobina que mueve la lente.
+/// Otra pieza del mismo aparato del ACPI que el sensor, con su propia dirección.
+pub trait MotorEnfoque: Send {
+    /// La ruta en el ACPI de su sensor.
+    fn ruta(&self) -> String;
+    /// Con la energía del sensor ya puesta.
+    fn encender(&mut self) -> Result<(), Fallo>;
+    /// Posiciones de 0 (reposo) a `maximo`.
+    fn maximo(&self) -> u32;
+    fn posicion(&self) -> u32;
+    fn mover(&mut self, posicion: u32) -> Result<(), Fallo>;
+    /// Devuelve la lente al reposo sin golpes, antes de cortar la energía.
+    fn apagar(&mut self);
 }
 
 /// Quien gobierna la energía, el reloj y la luz de un sensor.

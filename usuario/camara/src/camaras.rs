@@ -79,7 +79,7 @@ const PREVIOS_FOTO_CRUDA: u32 = 24;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Origen {
     Directa { equipo: u32, local: u8 },
-    Compuesta { sensor: u32, receptor: u32, energia: Option<u32>, puerto: u8 },
+    Compuesta { sensor: u32, receptor: u32, energia: Option<u32>, motor: Option<u32>, puerto: u8 },
 }
 
 struct Logica {
@@ -181,6 +181,10 @@ const AL_REVES: &[(&str, &str, &str)] = &[
     ("SAMSUNG ELECTRONICS CO., LTD.", "960XFG", "OVTI02C1"),
 ];
 
+fn control_de_enfoque(maximo: u32) -> InfoControl {
+    InfoControl::entero(Control::Enfoque, 0, i64::from(maximo), 1, 0)
+}
+
 fn al_reves(placa: &Placa, hid: &str) -> bool {
     AL_REVES.iter().any(|(f, p, h)| *f == placa.fabricante && *p == placa.producto && *h == hid)
 }
@@ -240,8 +244,8 @@ impl Camaras {
         for c in &self.lista {
             let como = match c.origen {
                 Origen::Directa { equipo, local } => format!("del equipo {} (cámara {})", equipo, local),
-                Origen::Compuesta { sensor, receptor, energia, puerto } => {
-                    format!("sensor {}, receptor {} puerto {}, energía {:?}", sensor, receptor, puerto, energia)
+                Origen::Compuesta { sensor, receptor, energia, motor, puerto } => {
+                    format!("sensor {}, receptor {} puerto {}, energía {:?}, enfoque {:?}", sensor, receptor, puerto, energia, motor)
                 }
             };
             t.push_str(&format!("cámara {}: {} ({}), {} modos\n", c.numero, c.info.nombre, como, c.propios.len()));
@@ -338,7 +342,11 @@ impl Camaras {
                 obturador: false,
                 rotacion: if al_reves(&self.placa, &datos.hid) { 180 } else { datos.rotacion },
             };
-            let origen = Origen::Compuesta { sensor, receptor, energia, puerto: datos.puerto };
+            let motor = equipos.iter_mut().find_map(|e| {
+                let id = e.id;
+                e.controlador.como_motor().filter(|m| normal(&m.ruta()) == normal(&datos.ruta)).map(|_| id)
+            });
+            let origen = Origen::Compuesta { sensor, receptor, energia, motor, puerto: datos.puerto };
             nuevas.push(Logica { numero: 0, origen, info, propios: modos, sensor: del_sensor, reloj_hz: datos.reloj_hz, hid: datos.hid.clone() });
         }
         for n in &mut nuevas {
@@ -364,9 +372,12 @@ impl Camaras {
     pub fn controles(&mut self, equipos: &mut [Equipo], numero: u32) -> Result<Vec<InfoControl>, Negado> {
         match self.logica(numero)?.origen {
             Origen::Directa { equipo: id, local } => Ok(equipo(equipos, id).ok_or_else(|| no_hay("el equipo"))?.controles(local)),
-            Origen::Compuesta { sensor, .. } => {
+            Origen::Compuesta { sensor, motor, .. } => {
                 let s = equipo(equipos, sensor).and_then(|c| c.como_sensor()).ok_or_else(|| no_hay("el sensor"))?;
                 let mut lista = s.controles();
+                if let Some(m) = motor.and_then(|m| equipo(equipos, m)).and_then(|c| c.como_motor()) {
+                    lista.push(control_de_enfoque(m.maximo()));
+                }
                 let enfoque = lista.iter().any(|c| c.control == Control::Enfoque);
                 if lista.iter().any(|c| c.control == Control::Exposicion) {
                     let mut modo = InfoControl::entero(Control::ModoExposicion, 1, 2, 1, 2);
@@ -388,12 +399,16 @@ impl Camaras {
             Origen::Directa { equipo: id, local } => {
                 Ok(equipo(equipos, id).ok_or_else(|| no_hay("el equipo"))?.leer_control(local, control)?)
             }
-            Origen::Compuesta { sensor, .. } => {
+            Origen::Compuesta { sensor, motor, .. } => {
                 let automaticos = self.capturas.iter().find(|k| k.camara == numero).and_then(|k| k.revelado.as_ref()).map(|r| &r.automaticos);
                 match control {
                     Control::ModoExposicion => Ok(if automaticos.is_none_or(|a| a.exposicion) { 2 } else { 1 }),
                     Control::BalanceAutomatico => Ok(i64::from(automaticos.is_none_or(|a| a.balance))),
                     Control::EnfoqueAutomatico => Ok(i64::from(automaticos.is_none_or(|a| a.enfoque))),
+                    Control::Enfoque if motor.is_some() => {
+                        let m = motor.and_then(|m| equipo(equipos, m)).and_then(|c| c.como_motor()).ok_or_else(|| no_hay("el motor de enfoque"))?;
+                        Ok(i64::from(m.posicion()))
+                    }
                     _ => {
                         let s = equipo(equipos, sensor).and_then(|c| c.como_sensor()).ok_or_else(|| no_hay("el sensor"))?;
                         Ok(s.leer_control(control)?)
@@ -408,7 +423,7 @@ impl Camaras {
             Origen::Directa { equipo: id, local } => {
                 Ok(equipo(equipos, id).ok_or_else(|| no_hay("el equipo"))?.fijar_control(local, control, valor)?)
             }
-            Origen::Compuesta { sensor, .. } => {
+            Origen::Compuesta { sensor, motor, .. } => {
                 if matches!(control, Control::ModoExposicion | Control::BalanceAutomatico | Control::EnfoqueAutomatico) {
                     let r = self
                         .capturas
@@ -433,6 +448,12 @@ impl Camaras {
                         Control::Enfoque => r.automaticos.enfoque = false,
                         _ => {}
                     }
+                }
+                if control == Control::Enfoque
+                    && let Some(m) = motor
+                {
+                    let m = equipo(equipos, m).and_then(|c| c.como_motor()).ok_or_else(|| no_hay("el motor de enfoque"))?;
+                    return Ok(m.mover(u32::try_from(valor.max(0)).unwrap_or(u32::MAX))?);
                 }
                 let s = equipo(equipos, sensor).and_then(|c| c.como_sensor()).ok_or_else(|| no_hay("el sensor"))?;
                 Ok(s.fijar_control(control, valor)?)
@@ -596,7 +617,7 @@ impl Camaras {
             .ok_or_else(|| no_hay(&format!("el flujo {}", id)))
     }
 
-    fn activar(&mut self, equipos: &mut [Equipo], numero: u32) -> Result<(), Negado> {
+    fn activar(&mut self, equipos: &mut [Equipo], numero: u32, avisos: &mut Vec<Aviso>) -> Result<(), Negado> {
         let Some(i) = self.capturas.iter().position(|k| k.camara == numero) else { return Err(no_hay("la captura")) };
         if self.capturas[i].activa {
             return Ok(());
@@ -612,11 +633,17 @@ impl Camaras {
                 }
                 e.iniciar(local, k.buferes.clone())?;
             }
-            Origen::Compuesta { sensor, receptor, energia, puerto } => {
+            Origen::Compuesta { sensor, receptor, energia, motor, puerto } => {
                 let (indice, modo, _) = c.sensor.get(k.modo).copied().ok_or_else(|| no_hay("el modo del sensor"))?;
                 if let Err(f) = encender(equipos, sensor, receptor, energia, puerto, indice, &modo, (&c.hid, c.reloj_hz), k.buferes.clone()) {
                     apagar(equipos, sensor, receptor, energia, puerto, &c.hid);
                     return Err(f.into());
+                }
+                // Sin motor la cámara sirve igual: queda el foco de fábrica.
+                if let Some(m) = motor.and_then(|m| equipo(equipos, m)).and_then(|c| c.como_motor())
+                    && let Err(f) = m.encender()
+                {
+                    avisos.push(Aviso::Nota(format!("cámara {}: sin enfoque: {}", numero, f)));
                 }
             }
         }
@@ -637,7 +664,13 @@ impl Camaras {
                     e.detener(local);
                 }
             }
-            Some((Origen::Compuesta { sensor, receptor, energia, puerto }, hid)) => apagar(equipos, sensor, receptor, energia, puerto, hid),
+            Some((Origen::Compuesta { sensor, receptor, energia, motor, puerto }, hid)) => {
+                // La lente vuelve al reposo con la energía todavía puesta.
+                if let Some(m) = motor.and_then(|m| equipo(equipos, m)).and_then(|c| c.como_motor()) {
+                    m.apagar();
+                }
+                apagar(equipos, sensor, receptor, energia, puerto, hid);
+            }
             None => {}
         }
     }
@@ -648,7 +681,7 @@ impl Camaras {
         if empezado {
             return Ok(());
         }
-        self.activar(equipos, numero)?;
+        self.activar(equipos, numero, avisos)?;
         self.flujo(conexion, id)?.empezado = true;
         avisos.push(Aviso::EnUso { camara: numero, en_uso: true, programa });
         Ok(())
@@ -738,6 +771,7 @@ impl Camaras {
         numero: u32,
         pedido: &Pedido,
         canal: Canal,
+        avisos: &mut Vec<Aviso>,
     ) -> Result<(), Negado> {
         if self.fotos.len() >= MAX_FLUJOS {
             return Err(Negado::nuevo(Error::SinRecursos, "hay demasiadas fotos pendientes"));
@@ -773,7 +807,7 @@ impl Camaras {
         };
         let programa = String::from(programa);
         self.fotos.push(Foto { camara: numero, conexion, programa, pedido: *pedido, canal, propia: false, previos });
-        if let Err(e) = self.activar(equipos, numero) {
+        if let Err(e) = self.activar(equipos, numero, avisos) {
             self.fotos.pop();
             self.soltar_si_sobra(equipos, numero, &mut Vec::new());
             return Err(e);
@@ -922,22 +956,36 @@ impl Camaras {
                     if self.lista.iter().any(|c| c.numero == numero && c.info.rotacion == 180) {
                         self.planos.girar_media_vuelta();
                     }
-                    let sensor = self.lista.iter().find(|c| c.numero == numero).and_then(|c| match c.origen {
-                        Origen::Compuesta { sensor, .. } => Some(sensor),
+                    let piezas = self.lista.iter().find(|c| c.numero == numero).and_then(|c| match c.origen {
+                        Origen::Compuesta { sensor, motor, .. } => Some((sensor, motor)),
                         Origen::Directa { .. } => None,
                     });
                     if !defectuoso
-                        && let Some(s) = sensor.and_then(|s| equipo(equipos, s)).and_then(|c| c.como_sensor())
+                        && let Some((sensor, motor)) = piezas
                     {
-                        let infos = s.controles();
-                        let mut rango = |control: Control| {
-                            let c = infos.iter().find(|c| c.control == control)?;
-                            let actual = s.leer_control(control).ok()?;
-                            Some(Rango { minimo: c.minimo, maximo: c.maximo, actual })
-                        };
-                        let (exp, gan, foco) = (rango(Control::Exposicion), rango(Control::Ganancia), rango(Control::Enfoque));
-                        for (control, valor) in r.automaticos.procesar(&medidas, &mut r.ajustes, exp, gan, foco) {
-                            if let Err(f) = s.fijar_control(control, valor) {
+                        let del_motor = motor
+                            .and_then(|m| equipo(equipos, m))
+                            .and_then(|c| c.como_motor())
+                            .map(|m| Rango { minimo: 0, maximo: i64::from(m.maximo()), actual: i64::from(m.posicion()) });
+                        let cambios = equipo(equipos, sensor).and_then(|c| c.como_sensor()).map(|s| {
+                            let infos = s.controles();
+                            let mut rango = |control: Control| {
+                                let c = infos.iter().find(|c| c.control == control)?;
+                                let actual = s.leer_control(control).ok()?;
+                                Some(Rango { minimo: c.minimo, maximo: c.maximo, actual })
+                            };
+                            let (exp, gan) = (rango(Control::Exposicion), rango(Control::Ganancia));
+                            let foco = del_motor.or_else(|| rango(Control::Enfoque));
+                            r.automaticos.procesar(&medidas, &mut r.ajustes, exp, gan, foco)
+                        });
+                        for (control, valor) in cambios.into_iter().flatten() {
+                            let hecho = match motor.filter(|_| control == Control::Enfoque) {
+                                Some(m) => equipo(equipos, m)
+                                    .and_then(|c| c.como_motor())
+                                    .map(|m| m.mover(u32::try_from(valor.max(0)).unwrap_or(u32::MAX))),
+                                None => equipo(equipos, sensor).and_then(|c| c.como_sensor()).map(|s| s.fijar_control(control, valor)),
+                            };
+                            if let Some(Err(f)) = hecho {
                                 avisos.push(Aviso::Nota(format!("cámara {}: {}", numero, f)));
                             }
                         }
@@ -1028,7 +1076,7 @@ impl Camaras {
     pub fn reanudar(&mut self, equipos: &mut [Equipo], paradas: &[u32], avisos: &mut Vec<Aviso>) {
         for &numero in paradas {
             // Los búferes que el programa tenía siguen siendo suyos.
-            if let Err(e) = self.activar(equipos, numero) {
+            if let Err(e) = self.activar(equipos, numero, avisos) {
                 self.fallar(equipos, numero, &format!("no volvió tras dormir: {}", e.texto), avisos);
             }
         }

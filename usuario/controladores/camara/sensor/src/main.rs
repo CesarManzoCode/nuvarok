@@ -12,9 +12,10 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use comun_sensores_camara::{Placa, SensorI2c, por_hid};
-use controlador::buses::acpi::{AparatoAcpi, Valor};
-use controlador::familias::camara::{Camara, ControladorCamara, Posicion, Sensor};
+use comun_sensores_camara::{Placa, SensorI2c, TipoMotor, Vcm, por_hid};
+use controlador::buses::acpi::{AparatoAcpi, Recurso, Valor};
+use controlador::buses::i2c::AparatoI2c;
+use controlador::familias::camara::{Camara, ControladorCamara, MotorEnfoque, Posicion, Sensor};
 use controlador::familias::{Comun, Reanudacion};
 use controlador::modulo::Diario;
 use controlador::remoto::acpi::{candidatas, normal};
@@ -36,6 +37,7 @@ controlador::modulo! {
 
 /// La tabla `SSDB` de Intel, hasta la frecuencia del reloj.
 const SSDB_PUERTO: usize = 28;
+const SSDB_MOTOR: usize = 79;
 const SSDB_CARRILES: usize = 29;
 const SSDB_ROTACION: usize = 84;
 const SSDB_RELOJ: usize = 86;
@@ -109,9 +111,53 @@ fn placa(acpi: &dyn AparatoAcpi, diario: &mut Diario) -> Result<Placa, Fallo> {
     })
 }
 
+/// El ACPI pone el motor de enfoque como la segunda conexión de I²C del sensor.
+const CONEXION_DEL_MOTOR: usize = 1;
+
 struct Camaras {
     sensor: SensorI2c,
     diario: Diario,
+}
+
+struct Enfoque {
+    motor: Vcm,
+    diario: Diario,
+}
+
+/// Cuál de las conexiones de I²C de su aparato del ACPI es esta.
+fn conexion(acpi: &dyn AparatoAcpi, direccion: u16, diario: &mut Diario) -> usize {
+    match acpi.recursos() {
+        Ok(r) => r
+            .iter()
+            .filter_map(|r| match r {
+                Recurso::I2c { direccion, .. } => Some(*direccion),
+                _ => None,
+            })
+            .position(|d| d == direccion)
+            .unwrap_or(0),
+        Err(f) => {
+            diario.avisar(format!("sin la lista de conexiones: {f}"));
+            0
+        }
+    }
+}
+
+fn motor(bus: Box<dyn AparatoI2c>, numero: usize, mut diario: Diario) -> Result<Box<dyn ControladorCamara>, Fallo> {
+    let (tipo, ruta) = {
+        let acpi = bus.acpi().ok_or_else(|| Fallo::protocolo("el sensor no tiene su aparato del ACPI"))?;
+        let ssdb = match acpi.evaluar("SSDB", &[])? {
+            Valor::Bytes(b) if b.len() >= SSDB_LARGO => b,
+            v => return Err(Fallo::protocolo(format!("SSDB no es la tabla que se espera: {v:?}"))),
+        };
+        let n = ssdb.get(SSDB_MOTOR).copied().unwrap_or(0);
+        if numero != CONEXION_DEL_MOTOR || n == 0 {
+            return Err(Fallo::no_soportado(&format!("la conexión {numero} de un sensor de cámara (su memoria de calibración)")));
+        }
+        let tipo = TipoMotor::de_ssdb(n).ok_or_else(|| Fallo::no_soportado(&format!("el motor de enfoque de tipo {n} de SSDB")))?;
+        (tipo, normal(&acpi.ruta()))
+    };
+    diario.anotar(format!("motor de enfoque {tipo:?} de {ruta}"));
+    Ok(Box::new(Enfoque { motor: Vcm::nuevo(bus, tipo, ruta), diario }))
 }
 
 fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorCamara>, Fallo> {
@@ -119,6 +165,13 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorCamara>, Fallo> {
     let AparatoModulo::I2c(bus) = aparato else {
         return Err(Fallo::no_soportado("un sensor de cámara que no cuelga de I²C"));
     };
+    let numero = match bus.acpi() {
+        Some(acpi) => conexion(acpi, bus.direccion(), &mut diario),
+        None => 0,
+    };
+    if numero != 0 {
+        return motor(bus, numero, diario);
+    }
     let (modelo, placa) = {
         let acpi = bus.acpi().ok_or_else(|| Fallo::protocolo("el sensor no tiene su aparato del ACPI"))?;
         let hid = acpi.hid();
@@ -162,5 +215,35 @@ impl Comun for Camaras {
 impl ControladorCamara for Camaras {
     fn como_sensor(&mut self) -> Option<&mut dyn Sensor> {
         Some(&mut self.sensor)
+    }
+}
+
+impl Comun for Enfoque {
+    fn describir(&self) -> String {
+        self.motor.describir()
+    }
+
+    fn diario(&self) -> Vec<String> {
+        self.diario.lineas().iter().map(ToString::to_string).collect()
+    }
+
+    fn ausente(&self) -> bool {
+        false
+    }
+
+    fn suspender(&mut self) -> Vec<String> {
+        self.motor.apagar();
+        Vec::new()
+    }
+
+    fn reanudar(&mut self) -> Result<Reanudacion, Fallo> {
+        // Nada que rehacer: cada captura lo prepara desde cero.
+        Ok(Reanudacion { retomado: false, perdidas: 0, notas: Vec::new() })
+    }
+}
+
+impl ControladorCamara for Enfoque {
+    fn como_motor(&mut self) -> Option<&mut dyn MotorEnfoque> {
+        Some(&mut self.motor)
     }
 }

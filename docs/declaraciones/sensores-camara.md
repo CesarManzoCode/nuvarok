@@ -28,6 +28,8 @@ Investigación: [I-107](../investigacion/externa/I-107.md).
 - Comprueba la identidad del sensor al encenderlo; reinicia y escribe las tablas del modo;
   exposición en unidades de 100 µs y ganancia en 256 = ×1, con el sensor quieto o andando.
 - No da energía ni reloj: eso es de la `EnergiaSensor` de la placa, antes de `encender`.
+- Motores de enfoque de Dongwoon (`motor`): DW9714, DW9719 y DW9761, posiciones de 0 a 1023,
+  con bajada escalonada al apagar.
 
 ## Se toca libremente
 Los textos de `describir` y de los fallos.
@@ -47,6 +49,6 @@ No hay pruebas automáticas ni máquina de prueba con estos sensores.
   la exposición.
 - OV08D10, HI846 y GC08A3.
 - OV08X40 a resolución entera (pide un relleno de registros en ráfaga) y con 2 carriles.
-- Motores de enfoque (DW9714, DW9719, DW9768): están en otra dirección de I²C y el bus
-  solo deja hablar con el aparato propio; queda el foco de fábrica.
+- Motores de enfoque de los demás tipos de `SSDB` (AD5823, AD5816, DW9718, DW9806B, WV517S,
+  LC898122XA, LC898212AXB): sin fuente; queda el foco de fábrica.
 - Espejos, patrones de prueba, ganancia digital y la memoria OTP del módulo.

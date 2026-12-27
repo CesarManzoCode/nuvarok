@@ -45,8 +45,10 @@ sensor crudo que declare 180° le gira la imagen convertida (la cruda sale como 
 
 ### Cámaras
 - Una es la que un controlador da entera (UVC) o la que se arma con un sensor, el receptor
-  que tiene su puerto y quien da energía a lo que el sensor nombra en `_DEP`. Su número se
-  conserva mientras exista.
+  que tiene su puerto, quien da energía a lo que el sensor nombra en `_DEP` y el motor de
+  enfoque de su mismo aparato del ACPI, si lo hay. Su número se conserva mientras exista.
+- El motor de enfoque se prepara con el sensor encendido; si no contesta, la cámara sirve
+  con el foco de fábrica y se dice. Vuelve al reposo antes de cortar la energía.
 - Formatos: la cámara da los suyos y, además, YUY2, NV12, I420, BGRX, RGB24 y gris de todo
   lo que se sabe leer (YUY2, UYVY, NV12, NV21, I420, YV12, RGB, BGR, grises, MJPEG, Bayer).
   H.264 y H.265 se entregan como llegan. La salida se reduce, nunca se agranda.

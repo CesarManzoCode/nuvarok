@@ -9,6 +9,7 @@
 extern crate alloc;
 
 mod catalogo;
+mod motor;
 mod tablas;
 
 use alloc::boxed::Box;
@@ -24,6 +25,7 @@ use controlador::familias::camara::{
 };
 
 pub use catalogo::{MODELOS, por_hid};
+pub use motor::{TipoMotor, Vcm};
 
 /// Lo que se espera de cada transacción de I²C.
 const PLAZO_MS: u32 = 200;

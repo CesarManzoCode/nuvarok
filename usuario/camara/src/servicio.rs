@@ -673,7 +673,7 @@ impl Servicio {
             operacion::FOTO => {
                 self.permitir(programa, Clase::Camara)?;
                 let pedido = protocolo::leer_pedido(&mut l)?;
-                self.camaras.foto(&mut self.equipos, conexion, programa, id, &pedido, canal()?)?;
+                self.camaras.foto(&mut self.equipos, conexion, programa, id, &pedido, canal()?, avisos)?;
                 Respuesta::default()
             }
             operacion::FRONTALES => {
