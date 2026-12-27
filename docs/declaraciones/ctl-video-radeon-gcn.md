@@ -3,7 +3,7 @@ id: ctl-video-radeon-gcn
 tipo: declaracion
 capa: pieza
 codigo: usuario/controladores/video/radeon-gcn
-depende_de: [biblioteca, controlador, pantalla, video, video-atom]
+depende_de: [biblioteca, controlador, pantalla, video, video-atom, video-flujo]
 decisiones: [D-011, D-029, D-031, D-035]
 errores: []
 zonas_protegidas:
@@ -20,7 +20,8 @@ zonas_protegidas:
 Módulo de las gráficas AMD de GCN 1 a 4: Southern Islands (Tahiti, Pitcairn, Verde,
 Oland, Hainan), Sea Islands (Bonaire, Hawaii, Kaveri, Kabini, Mullins), Volcanic Islands
 (Topaz, Tonga, Fiji, Carrizo, Stoney), Polaris 10/11/12 y Vega M. Investigación:
-[I-088](../investigacion/externa/I-088.md). Escrito y sin compilar ni probar en hardware.
+[I-088](../investigacion/externa/I-088.md) y, para video comprimido y energía,
+[I-130](../investigacion/externa/I-130.md). Escrito y sin compilar ni probar en hardware.
 
 ## Qué hace y qué promete
 
@@ -31,7 +32,9 @@ Oland, Hainan), Sea Islands (Bonaire, Hawaii, Kaveri, Kabini, Mullins), Volcanic
 | `memoria` | memoria de video, GART y controlador de memoria (GMC 6 a 8) |
 | `salidas`, `modo`, `planos`, `pll`, `audio` | conectores, DisplayPort, tuberías, imagen, puntero, gama y HDMI (DCE 6 a 11.2) |
 | `pantallas` | qué muestra cada salida y cómo pasa de un estado a otro |
-| `ih`, `energia` | interrupciones y sensores |
+| `ih` | interrupciones |
+| `energia` | sensores, relojes, voltajes, ventilador, PCIe y compuertas de reloj |
+| `video` | decodificación (UVD) y codificación (VCE y UVD) |
 | `motores`, `copias`, `gfx` | las colas: la de copias y la gráfica (RLC y CP) |
 | `smu` | la carga de microcódigo por el SMU en Volcanic Islands y Polaris |
 | `clientes` | los espacios de los programas y sus trabajos |
@@ -58,7 +61,49 @@ Oland, Hainan), Sea Islands (Bonaire, Hawaii, Kaveri, Kabini, Mullins), Volcanic
 - Una cola que deja de avanzar se reinicia sola; los trabajos que tenía fallan.
 - Suspender y reanudar: apaga salidas y motores, guarda la tabla del GART, vuelve a
   arrancar la gráfica si perdió la energía y lo dice.
-- Temperatura en todos y ventilador donde hay tacómetro o PWM legible.
+- Temperatura en todos y vueltas del ventilador donde hay tacómetro o PWM legible.
+
+## Video comprimido
+
+| Chip | Decodifica | Codifica |
+|---|---|---|
+| Tahiti, Pitcairn, Verde | MPEG-2, MPEG-4, VC-1, H.264 hasta 2048×1152 | H.264 hasta 2048×1152 |
+| Oland | lo mismo | nada |
+| Hainan, Topaz | nada | nada |
+| Bonaire, Hawaii, Kaveri, Kabini, Mullins | lo mismo que Tahiti | H.264 hasta 2048×1152 |
+| Tonga | esas cuatro hasta 4096×4096 | H.264 hasta 4096×2304 |
+| Fiji, Carrizo | además H.265 de 8 bits | H.264 hasta 4096×2304 |
+| Stoney | además H.265 de 10 bits | H.264 hasta 4096×2304 |
+| Polaris, Vega M | además H.265 de 10 bits | H.264 y H.265 (8 bits) hasta 4096×4096 |
+
+- Archivos: `amdgpu/<chip>_uvd.bin`, `amdgpu/<chip>_vce.bin` y en Southern Islands
+  `amdgpu/vce_1_0_0.bin`. Sin ellos `abrir_codec` falla y dice cuál.
+- El motor se carga y arranca con la primera sesión y se apaga con la última. Cada cuadro
+  se entrega y se espera dentro del pedido: el número de trabajo (bit 63 puesto) vuelve ya
+  terminado, y lo codificado se toma una vez.
+- Un motor que no responde se reinicia; sus sesiones siguen desde un cuadro clave. Igual
+  tras suspender, con la memoria de los procesadores guardada y repuesta.
+- Decodifica hacia búferes NV12 o P010 cuya altura llegue al múltiplo de 16 del cuadro.
+- Codifica desde NV12, sin escalar: la zona mide lo que el códec, empieza en una columna
+  múltiplo de 256 y una fila par, y el búfer tiene filas hasta el múltiplo de 16.
+- H.264 sale en perfil base; H.265, principal; 30 cuadros por segundo para el control de
+  tasa; cuadros clave y P con una referencia.
+
+## Energía
+
+- **Relojes**: en Carrizo y Stoney reparte su SMU y el perfil le pone los niveles. En
+  Southern Islands con tarjeta y en Sea Islands se usan las órdenes del BIOS
+  (`SetEngineClock`, `SetVoltage`) con los niveles de PowerPlay; en automático sube al
+  haber trabajo y baja tras unos segundos sin él. Solo sube si se conocen el voltaje de
+  arranque y el del nivel; nunca baja del de arranque porque la memoria queda como estaba.
+- **Límite de temperatura** de la tabla (90 °C si no lo da): frena el reloj hasta enfriar
+  10 °C (donde hay quien mande en los relojes) y pone el ventilador al máximo.
+- **Ventilador** de tarjeta con curva en PowerPlay: lo lleva el aparato mientras está
+  fresca; desde la temperatura media de la curva manda la curva, con su histéresis.
+- **PCIe**: ahorro lo lleva a la generación 1, rendimiento a la mayor, automático a la de
+  arranque.
+- **Compuertas de reloj**: controlador de memoria (tarjetas), HDP y motores de copia de
+  Southern Islands; no en Topaz ni Vega M.
 
 ## Órdenes de los programas
 `Capacidades::arquitectura` es `gfx6`, `gfx7` o `gfx8`.
@@ -96,10 +141,22 @@ Cada punto contesta `NoSoportado` (o no se anuncia en `Capacidades`).
 - **Cola gráfica**: sin MEC (colas de cómputo aparte), sin los valores de fábrica por
   chip, tablas de mosaico, reparto de motores de rasterizado, `CLEAR_STATE` ni ahorro de
   energía del bloque.
-- **Video comprimido**: ni UVD (decodificar) ni VCE (codificar).
-- **Energía**: el SMC no gobierna relojes ni voltajes (no se arman sus tablas y en SI y
-  CI no se arranca); quedan los del BIOS, sin perfiles ni control del ventilador.
-  No se reprograma el reloj del bloque de pantalla: un modo que lo pase se rechaza.
+- **Video comprimido**: MJPEG, VP9 y H.264 SVC no se anuncian. H.264 entrelazado solo se
+  decodifica; no se codifica con cuadros B, varias referencias, escala ni desde P010, y la
+  tasa supone 30 cuadros por segundo. Ningún trabajo de video es asíncrono y no se
+  espera solo a lo que un programa tenga en las colas sobre los mismos búferes.
+- **Energía**:
+  - No se arman las tablas del SMC: Tonga, Fiji, Topaz, Polaris y Vega M con tarjeta
+    propia quedan a los relojes de arranque, y `fijar_perfil` de ahorro o rendimiento
+    contesta `NoSoportado`. En Southern y Sea Islands el reloj de la memoria no se cambia
+    y no hay reparto por el SMC.
+  - Kaveri, Kabini y Mullins: solo ahorro (bajar el reloj); no se sube porque su voltaje
+    lo lleva el SMU, cuyo reparto no se arma.
+  - Los topes de potencia y corriente se informan y no se programan; el trait no tiene
+    cómo cambiar topes ni curva.
+  - Compuertas de reloj y de energía de los bloques de gráficos, SDMA (desde Sea
+    Islands), UVD, VCE y enlace PCIe; anchura del enlace y ASPM.
+  - No se reprograma el reloj del bloque de pantalla: un modo que lo pase se rechaza.
 - **Pantalla**: planos superpuestos, escala, matriz de color, HDR, 10 bits, YCbCr,
   4096 entradas de gama, HDMI 2.0 (más de 340 MHz), sonido por DisplayPort, MST, DSC,
   modos entrelazados, espectro ensanchado, reparto calculado del ancho de banda (se pide
@@ -109,5 +166,5 @@ Cada punto contesta `NoSoportado` (o no se anuncia en `Capacidades`).
 
 ## Pruebas
 Las de `probar` en el aparato: BIOS, avance de cada tubería, temperatura, relleno y
-copia con el motor comprobando cada palabra, y una escritura desde el espacio de un
-programa por cada cola. Nada se ha ejecutado.
+copia con el motor comprobando cada palabra, una escritura desde el espacio de un
+programa por cada cola, y el arranque de UVD y VCE. Nada se ha ejecutado.
