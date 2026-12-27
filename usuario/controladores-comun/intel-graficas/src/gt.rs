@@ -19,6 +19,7 @@ const GMD_ID: u32 = 0xd8c;
 const FUSE2: u32 = 0x9120;
 const FUSE4: u32 = 0x9114;
 const FUSE3_ESPEJO: u32 = 0x9118;
+const EU_APAGADAS: u32 = 0x9134;
 const DSS_GEOMETRIA: u32 = 0x913c;
 const FUSIBLES_VIDEO: u32 = 0x9140;
 const DSS_COMPUTO: u32 = 0x9144;
@@ -119,6 +120,9 @@ pub struct Topologia {
     pub subrodajas: u32,
     /// La primera que existe.
     pub primera: u32,
+    pub rodajas: u32,
+    /// Unidades de cálculo de cada subrodaja, donde el contexto las pide.
+    pub unidades: u32,
     /// Rodajas de cómputo con su propio motor, un bit por cada una.
     pub rodajas_computo: u32,
 }
@@ -223,6 +227,11 @@ impl<'a> Gt<'a> {
         }
         self.escribir(r, v);
         self.soltar_selector();
+    }
+
+    /// Este GT tiene registros con copias que se eligen.
+    pub fn hay_copias(&self) -> bool {
+        self.chip.graficos >= 1255
     }
 
     /// Lee una copia que exista de un registro repetido.
@@ -331,9 +340,26 @@ impl<'a> Gt<'a> {
     pub fn topologia(&self) -> Topologia {
         if self.chip.graficos < 1100 {
             let f = self.leer(FUSE2);
-            let rodajas = (f >> 25 & 7).count_ones().max(1);
-            let hay = !(f >> 20) & 0xf;
-            return Topologia { subrodajas: rodajas * hay.count_ones().max(1), primera: hay.trailing_zeros().min(3), rodajas_computo: 0 };
+            let mascara = f >> 25 & 7;
+            let rodajas = mascara.count_ones().max(1);
+            let hay = !(f >> 20) & if self.chip.es_atom9() { 7 } else { 0xf };
+            // Un registro por rodaja, con un octeto de apagadas por subrodaja.
+            let (mut unidades, mut subrodajas) = (0u32, 0u32);
+            for r in (0..3).filter(|r| mascara >> r & 1 != 0) {
+                let apagadas = self.leer(EU_APAGADAS + 4 * r);
+                for ss in (0..4).filter(|ss| hay >> ss & 1 != 0) {
+                    unidades += 8 - (apagadas >> (8 * ss) & 0xff).count_ones();
+                    subrodajas += 1;
+                }
+            }
+            let subrodajas = subrodajas.max(1);
+            return Topologia {
+                subrodajas,
+                primera: hay.trailing_zeros().min(3),
+                rodajas,
+                unidades: u32::div_ceil(unidades, subrodajas),
+                rodajas_computo: 0,
+            };
         }
         if self.chip.graficos < 1255 {
             let v = self.leer(DSS_GEOMETRIA);
@@ -344,16 +370,22 @@ impl<'a> Gt<'a> {
                 _ if self.chip.graficos < 1200 => !v & 0xff,
                 _ => v & 0x3f,
             };
-            return Topologia { subrodajas: hay.count_ones().max(1), primera: hay.trailing_zeros().min(7), rodajas_computo: 0 };
+            return Topologia {
+                subrodajas: hay.count_ones().max(1),
+                primera: hay.trailing_zeros().min(7),
+                rodajas: 1,
+                unidades: 8 - (self.leer(EU_APAGADAS) & 0xff).count_ones(),
+                rodajas_computo: 0,
+            };
         }
         if self.chip.graficos < 2000 {
             let computo = self.leer(DSS_COMPUTO);
             let todas = computo | self.leer(DSS_GEOMETRIA);
             let rodajas_computo =
                 if self.chip.graficos >= 1270 { 1 } else { (0..4).filter(|q| todas >> (q * 8) & 0xff != 0).fold(0, |m, q| m | 1 << q) };
-            return Topologia { subrodajas: computo.count_ones().max(1), primera: todas.trailing_zeros().min(31), rodajas_computo };
+            return Topologia { subrodajas: computo.count_ones().max(1), primera: todas.trailing_zeros().min(31), rodajas_computo, ..Topologia::default() };
         }
-        let mut subrodajas = 0;
+        let mut subrodajas = 0u32;
         let mut primera = u32::MAX;
         for (i, (&c, &g)) in DSS_COMPUTO_XE2.iter().zip(&DSS_GEOMETRIA_XE2).enumerate() {
             let c = self.leer(c);
@@ -367,6 +399,7 @@ impl<'a> Gt<'a> {
             subrodajas: subrodajas.max(1),
             primera: if primera == u32::MAX { 0 } else { primera },
             rodajas_computo: self.leer(FUSE4) >> 16 & 0xf,
+            ..Topologia::default()
         }
     }
 
