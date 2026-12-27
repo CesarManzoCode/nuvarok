@@ -3,7 +3,7 @@
 //! tabla de descubrimiento. Lo que se repite por instancia lleva su paso.
 
 use crate::dcn::generacion::Generacion;
-use crate::dcn::tabla::Sitio;
+pub use crate::dcn::tabla::Sitio;
 use crate::dcn::vista::TAL_CUAL;
 use crate::interfaz::{Bloque, Registros, R};
 
@@ -107,6 +107,9 @@ pub const DTO_MODULO: u32 = 0x82;
 pub const DTO_HABILITADO: u32 = 1 << 4;
 /// Base de tiempo del cristal: divisor en 14:8 (MHz del cristal con base de 1 µs).
 pub const BASE_MICROSEGUNDO: u32 = 0x7b;
+/// Cómo sube y baja DISPCLK, y de dónde sale el reloj de referencia.
+pub const CAMBIO_DISPCLK: u32 = 0x71;
+pub const REFERENCIA: u32 = 0x49;
 pub const DPPCLK_DTO: u32 = 0x99;
 pub const DPPCLK_DTO_CONTROL: u32 = 0xb6;
 
@@ -241,6 +244,11 @@ pub const COLOR_BLND: u32 = 0xd63;
 pub const COLOR_HDR: u32 = 0xda1;
 pub const COLOR_SHAPER: u32 = 0xda7;
 pub const COLOR_3D: u32 = 0xde0;
+/// Deshacer y rehacer el alfa premultiplicado y la curva de entrada (3.0 en
+/// adelante).
+pub const SIN_ALFA: Sitio = Sitio(2, 0xcde, PASO_DPP);
+pub const ANTES_GAMA: Sitio = Sitio(2, 0xced, PASO_DPP);
+pub const CON_ALFA: Sitio = Sitio(2, 0xcee, PASO_DPP);
 
 // ---- MPC: mezcla de planos ----
 pub const PASO_MPCC: u32 = 0x1b;

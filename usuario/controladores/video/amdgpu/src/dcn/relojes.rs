@@ -7,6 +7,7 @@ use alloc::format;
 
 use super::generacion::{FuenteRelojes, Generacion};
 use super::vista::TAL_CUAL;
+use crate::base::registros::Mmio;
 use crate::interfaz::{Bloque, Falla, R, Registros};
 
 /// Los relojes que se piden.
@@ -262,13 +263,24 @@ pub fn actuales(regs: &dyn Registros) -> (u32, u32) {
 
 /// El oscilador del que salen los relojes de pantalla, en kHz: el que se lee,
 /// o el de siempre en esa versión si lo leído no tiene sentido.
-pub fn oscilador(regs: &dyn Registros, g: &Generacion) -> u32 {
+pub fn oscilador(regs: &Mmio, g: &Generacion) -> u32 {
     let v = match g.version {
-        (2, 0, _) => regs.leer(Bloque::Clka, 3 | TAL_CUAL, 0x0e),
+        (2, 0, _) => regs.leer_directo(Bloque::Clka, 3, 0x0e),
         (3, 2, _) => regs.leer_absoluto(0x16e37),
         _ => 0,
     };
     // Nueve bits enteros y dieciséis de fracción, por 100 MHz.
     let khz = (u64::from(v & 0x1ff) << 16 | u64::from(v >> 16)) * 100_000 >> 16;
     if (2_000_000..=6_000_000).contains(&khz) { khz as u32 } else { g.oscilador_khz }
+}
+
+/// La referencia de DisplayPort: en Navi 1x sale del mismo oscilador por su
+/// propio divisor.
+pub fn referencia_dp(regs: &Mmio, g: &Generacion) -> u32 {
+    if !matches!(g.version, (2, 0, _)) {
+        return g.ref_dp_khz;
+    }
+    let cuartos = divisor(regs.leer_directo(Bloque::Clka, 3, 0x54) & 0x7f);
+    let khz = (4 * u64::from(g.oscilador_khz)).checked_div(u64::from(cuartos)).unwrap_or(0);
+    if (400_000..=1_000_000).contains(&khz) { khz as u32 } else { g.ref_dp_khz }
 }

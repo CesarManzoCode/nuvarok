@@ -162,6 +162,23 @@ impl Generacion {
         self.propio(|p| p.vpg).is_some()
     }
 
+    /// `OTG_GLOBAL_CONTROL2`, donde desde la 3.0 se elige qué cerrojo obedece
+    /// cada salida.
+    pub fn cerrojo_de_salida(&self) -> Option<Sitio> {
+        let r = match self.version {
+            v if v < (3, 0, 0) => return None,
+            (3, 1, 4) | (3, 2, _) => 0x1b91,
+            v if v >= (3, 5, 0) => 0x1b90,
+            _ => 0x1b92,
+        };
+        Some(Sitio(2, r, 0x80))
+    }
+
+    /// `DP_STEER_FIFO` donde además hay que encenderla (bit 0).
+    pub fn cola_dp(&self) -> Option<Sitio> {
+        (self.version.0 == 4).then_some(Sitio(2, 0x2123, 0x124))
+    }
+
     /// `DCHUBP_CNTL`, por el bit de pedidos sin tope, que en la 2.1 no existe.
     pub fn control_de_tuberia(&self) -> Option<Sitio> {
         match self.version {

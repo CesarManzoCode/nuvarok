@@ -6,6 +6,7 @@ use core::cell::Cell;
 use super::calculo::{Sincronia, Tiempos};
 use super::conector::Conexion;
 use super::dp::{self, Enlace};
+use super::flujo;
 use super::registros::*;
 use super::relojes;
 use crate::atom::{AccionCodificador, AccionTransmisor, Atom, Codificador, ModoSenal, RelojPixel, Transmisor};
@@ -50,7 +51,7 @@ pub struct Camino {
 }
 
 impl Camino {
-    fn senal(&self) -> ModoSenal {
+    pub fn senal(&self) -> ModoSenal {
         match (self.dp, self.hdmi) {
             (true, _) => ModoSenal::Dp,
             (_, true) => ModoSenal::Hdmi,
@@ -69,7 +70,10 @@ pub fn encendida(p: Puerto, i: usize) -> bool {
 
 /// Retiene los cambios de una salida para que entren juntos en un cuadro.
 pub fn bloquear(p: Puerto, i: usize) -> R<()> {
-    p.c(otg(OTG_GLOBAL0, i), 7 << 25, (i as u32) << 25);
+    match p.g.cerrojo_de_salida() {
+        Some(cerrojo) => p.cx(cerrojo, 0, i, 7 << 25, (i as u32) << 25),
+        None => p.c(otg(OTG_GLOBAL0, i), 7 << 25, (i as u32) << 25),
+    }
     p.e(otg(OTG_CERROJO, i), 1);
     p.espera("bloquear la salida", otg(OTG_CERROJO, i), 1 << 8, 1 << 8, 1_000).map(drop)
 }
@@ -150,6 +154,10 @@ fn tiempos(p: Puerto, i: usize, m: &Modo, t: &Tiempos, dp: bool) {
         p.e(o(r), t.v_total - 1);
     }
     p.e(o(OTG_V_TOTAL_CONTROL), 0);
+    if let Some(paro) = p.g.propio(|x| x.paro_v) {
+        p.ex(paro, 0, i, t.v_total - 1);
+        p.ex(paro, 1, i, 0);
+    }
     p.e(o(OTG_V_BORRADO), t.v_borrado | t.v_activo << 16);
     p.e(o(OTG_V_SINC), t.v_sinc << 16);
     p.c(o(OTG_V_SINC_POL), 1, u32::from(!m.v_positivo));
@@ -195,6 +203,9 @@ fn ajuste_final(p: Puerto, opp: usize) {
 /// Une el transmisor con el codificador que arma su imagen. La tabla que
 /// enciende el transmisor borra esta unión: va también después de ella (E-197).
 fn conectar(p: Puerto, c: &Camino) {
+    if let Some(reloj) = p.g.propio(|x| x.be_reloj).filter(|_| p.g.desde((3, 5, 0))) {
+        p.cx(reloj, 0, c.conexion.fisico, 7 | 1 << 4, c.senal() as u32 | 1 << 4);
+    }
     p.c(inst(DIG_BE, PASO_DIG, c.conexion.fisico), 0x7f << 8, 1 << (8 + c.fe));
 }
 
@@ -209,16 +220,10 @@ fn paquete(p: Puerto, fe: usize, n: u32, bytes: Option<&[u8; 32]>) -> R<()> {
         p.c(d(HDMI_GENERICOS), 0xf << (4 * n), 0);
         return Ok(());
     };
-    p.c(d(AFMT_CONTROL), 1, 1);
-    p.espera("escribir un paquete de HDMI", d(AFMT_VBI), 1 << 16, 0, 1_000)?;
-    p.c(d(AFMT_VBI), 1 << 17 | 0xf << 28, 1 << 17 | n << 28);
-    p.e(d(AFMT_CABECERA), u32::from_le_bytes([b[0], b[1], b[2], 0]));
-    for k in 0..8usize {
-        // Desde la suma: 29 bytes de paquete y el resto en cero.
-        let byte = |j: usize| b.get(3 + 4 * k + j).copied().unwrap_or(0);
-        p.e(d(AFMT_DATOS + k as u32), u32::from_le_bytes([byte(0), byte(1), byte(2), byte(3)]));
-    }
-    p.c(d(AFMT_ACTUALIZAR), 1 << (4 * n + 2), 1 << (4 * n + 2));
+    // Desde la suma: 29 bytes de paquete y el resto en cero.
+    let mut datos = [0; 32];
+    datos[..29].copy_from_slice(&b[3..]);
+    flujo::guardar_paquete(p, fe, n, [b[0], b[1], b[2], 0], &datos)?;
     let lineas = if n < 2 { HDMI_LINEA_01 } else { HDMI_LINEA_23 };
     let lado = 16 * (n % 2);
     p.c(d(lineas), 0xffff << lado, 2 << lado);
@@ -288,21 +293,27 @@ pub fn encender_tiempos(p: Puerto, atom: &mut Atom, c: &Camino, t: &Tiempos, s: 
     p.c(otg(OTG_RELOJ, i), 3, 3);
     p.espera("reloj de los tiempos", otg(OTG_RELOJ, i), 1 << 8, 1 << 8, 1_000)?;
 
-    atom.reloj_pixel(
-        p.regs,
-        &RelojPixel {
-            reloj_100hz: c.modo.reloj_khz * 10,
-            // Los PLL de los transmisores se cuentan desde 20; 0xff es el divisor de DP.
-            pll: if c.dp { 0xff } else { 20 + c.conexion.fisico as u8 },
-            codificador: c.conexion.codificador,
-            senal: c.senal(),
-            banderas: 0,
-            crtc: i as u8,
-            color_profundo: 0,
-        },
-    )?;
+    if !c.dp {
+        flujo::reloj_del_transmisor(p, i);
+    }
+    // Desde la 3.0 el reloj de DP es solo cosa de su divisor.
+    if !c.dp || !p.g.desde((3, 0, 0)) {
+        atom.reloj_pixel(
+            p.regs,
+            &RelojPixel {
+                reloj_100hz: c.modo.reloj_khz * 10,
+                // Los PLL de los transmisores se cuentan desde 20; 0xff es el divisor de DP.
+                pll: if c.dp { 0xff } else { 20 + c.conexion.fisico as u8 },
+                codificador: c.conexion.codificador,
+                senal: c.senal(),
+                banderas: 0,
+                crtc: i as u8,
+                color_profundo: 0,
+            },
+        )?;
+    }
     if c.dp {
-        relojes::pixel_dp(p, i, c.modo.reloj_khz);
+        flujo::reloj_dp(p, i, c.modo.reloj_khz)?;
     }
     tiempos(p, i, &c.modo, t, c.dp);
     sincronia(p, i, t, s);
@@ -327,6 +338,7 @@ pub fn encender_senal(p: Puerto, atom: &mut Atom, c: &mut Camino, t: &Tiempos, e
         conectar(p, c);
         c.enlace = Some(dp::entrenar(p, atom, &c.conexion, c.modo.reloj_khz)?);
         conectar(p, c);
+        flujo::abrir(p, c)?;
         preparar_flujo(p, atom, c)?;
         p.c(fe_reg, 7, c.otg as u32);
         dp::describir(p, fe, t, c.modo.h_positivo, c.modo.v_positivo);
@@ -337,6 +349,7 @@ pub fn encender_senal(p: Puerto, atom: &mut Atom, c: &mut Camino, t: &Tiempos, e
     if c.hdmi && !c.conexion.scdc(p, rapido)? && rapido {
         return Err(falla!("el monitor no tiene el control de HDMI 2.0 y {} kHz lo exige", c.modo.reloj_khz));
     }
+    flujo::abrir(p, c)?;
     preparar_flujo(p, atom, c)?;
     if c.hdmi {
         atributos_hdmi(p, c, edid)?;
@@ -361,7 +374,8 @@ pub fn encender_senal(p: Puerto, atom: &mut Atom, c: &mut Camino, t: &Tiempos, e
     p.c(fe_reg, DIG_REINICIAR_FIFO, DIG_REINICIAR_FIFO);
     p.pausa(1);
     p.c(fe_reg, DIG_REINICIAR_FIFO, 0);
-    Ok(())
+    // Con el reloj del transmisor ya andando.
+    flujo::llenar(p, fe)
 }
 
 /// Con los planos puestos: quita el negro y el silencio.
@@ -417,6 +431,7 @@ pub fn apagar(p: Puerto, atom: &mut Atom, c: &Camino) -> R<()> {
         anotar(transmisor_tmds(p, atom, c, AccionTransmisor::Apagar));
     }
     p.c(inst(DIG_BE, PASO_DIG, c.conexion.fisico), 0x7f << 8, 0);
+    flujo::cerrar(p, c);
     p.e(inst(HDMI_GENERICOS, PASO_DIG, c.fe), 0);
     p.c(otg(OTG_RELOJ, i), 1, 0);
     p.c(inst(OPTC_RELOJ, PASO_ODM, i), 2, 0);

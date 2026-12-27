@@ -35,9 +35,9 @@ fn tipo(t: TipoAtom) -> TipoConector {
     }
 }
 
-/// El motor de pantalla y si solo se usa la señal que dejó el firmware (todas
-/// las generaciones menos la DCN 2.1, que se maneja entera). Lo último dice si
-/// con esa señal se puede usar el puntero por hardware.
+/// El motor de pantalla y si solo se usa la señal que dejó el firmware (DCE 12,
+/// DCN 1.0 y las que no se dejan tomar enteras). Lo último dice si con esa
+/// señal se puede usar el puntero por hardware.
 pub struct Pantalla(MotorPantalla, bool, bool);
 
 impl Pantalla {
@@ -51,6 +51,21 @@ impl Pantalla {
         let motor = MotorPantalla::tomar_del_firmware(regs, atom)?;
         let cursor = cursor && motor.admite_cursor();
         Ok(Pantalla(motor, true, cursor))
+    }
+
+    /// Para las demás gráficas: con el motor entero si esta generación
+    /// (`entera`) y su BIOS lo permiten; si no, con la señal del firmware, y
+    /// entonces dice por qué.
+    pub fn tomar_general(regs: &dyn Registros, atom: &mut Atom, entera: bool) -> R<(Pantalla, Option<Falla>)> {
+        let motivo = if entera {
+            match atom.enciende_pantallas().and_then(|()| Pantalla::tomar(regs, atom)) {
+                Ok(p) => return Ok((p, None)),
+                Err(f) => f,
+            }
+        } else {
+            Falla::nueva("no soportado: poner modos con el motor de pantalla de esta generación")
+        };
+        Ok((Pantalla::tomar_del_firmware(regs, atom, entera)?, Some(motivo)))
     }
 
     /// Lado máximo del puntero, si lo dibuja la gráfica.
@@ -107,8 +122,8 @@ impl Pantalla {
         self.0.salidas()
     }
 
-    pub fn salidas_maximas(&self) -> usize {
-        self.0.salidas_maximas()
+    pub fn salidas_maximas(&self, regs: &dyn Registros) -> usize {
+        self.0.salidas_maximas(regs)
     }
 
     pub fn imagen_de(&self, salida: &SalidaActiva) -> Option<Superficie> {
@@ -230,6 +245,12 @@ impl Pantalla {
     pub fn apagar(&mut self, regs: &dyn Registros, atom: &mut Atom, salida: &SalidaActiva) -> R<()> {
         self.entera("apagar una pantalla")?;
         self.0.apagar(regs, atom, salida)
+    }
+
+    /// Tras perder la energía: lo del firmware si volvió a encender, o la
+    /// pantalla preparada y encendida de nuevo desde aquí.
+    pub fn despertar(&mut self, regs: &dyn Registros, atom: &mut Atom) -> R<()> {
+        self.0.despertar(regs, atom)
     }
 
     pub fn restaurar(&mut self, regs: &dyn Registros, atom: &mut Atom) -> R<()> {

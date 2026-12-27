@@ -2,7 +2,7 @@
 
 use super::conector::Conexion;
 use super::registros::*;
-use super::relojes;
+use super::{flujo, relojes};
 use super::calculo::Tiempos;
 use crate::atom::{AccionTransmisor, Atom, ModoSenal, Transmisor};
 use crate::interfaz::R;
@@ -264,9 +264,12 @@ pub fn mostrar(p: Puerto, fe: usize, pixel_khz: u32, e: &Enlace) -> R<()> {
     p.c(d(DP_FIFO), 1, 1);
     p.pausa(10);
     p.c(d(DP_FIFO), 1, 0);
+    if let Some(cola) = p.g.cola_dp() {
+        p.cx(cola, 0, fe, 1, 1);
+    }
     p.pausa(100);
     p.c(d(DP_FLUJO), DP_FLUJO_ENCENDIDO, DP_FLUJO_ENCENDIDO);
-    Ok(())
+    flujo::llenar(p, fe)
 }
 
 /// Deja de mandar video, al final de un cuadro.

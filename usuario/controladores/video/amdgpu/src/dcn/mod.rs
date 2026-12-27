@@ -3,6 +3,7 @@
 //! distingue cada una está en `generacion`.
 
 pub mod generacion;
+pub mod relojes;
 mod tabla;
 pub mod v2_1;
 pub mod vista;

@@ -31,7 +31,7 @@ impl MotorPantalla {
                 0 => {}
                 1 => {
                     let otra = (origen >> 12 & 0xf) as usize;
-                    if otra >= TUBERIAS {
+                    if otra >= p.g.tuberias {
                         return Err(falla!("la salida {} junta dos mitades y la segunda no se entiende: {:#x}", c.camino.otg, origen));
                     }
                     for i in tuberia::conectadas(p, otra) {

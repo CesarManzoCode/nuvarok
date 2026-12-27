@@ -574,15 +574,17 @@ impl Radeon {
             }
         }
         let habia_motor = e.motores.take().is_some();
-        if let (Some(_), Some(atom)) = (&e.pantalla, e.atom.as_mut()) {
-            // Sin saber poner un modo, la imagen vuelve solo si la dejó el firmware.
-            let tomada = match &e.pantalla {
-                Some(p) if p.solo_firmware() => Pantalla::tomar_del_firmware(&*e.regs, atom, p.lado_cursor().is_some()),
-                _ => Pantalla::tomar(&*e.regs, atom),
+        if let Some(atom) = e.atom.as_mut() {
+            let retomada = match e.pantalla.as_mut() {
+                // Sin saber poner un modo, la imagen vuelve solo si la dejó el firmware.
+                Some(p) if p.solo_firmware() => {
+                    Pantalla::tomar_del_firmware(&*e.regs, atom, p.lado_cursor().is_some()).map(|n| *p = n)
+                }
+                Some(p) => p.despertar(&*e.regs, atom),
+                None => Ok(()),
             };
-            match tomada {
-                Ok(p) => e.pantalla = Some(p),
-                Err(f) => fallos.push(format!("la pantalla: {}", f)),
+            if let Err(f) = retomada {
+                fallos.push(format!("la pantalla: {}", f));
             }
         }
         let Some(gart) = e.memorias.gart().filter(|_| habia_motor) else { return fallos };
@@ -719,7 +721,7 @@ impl ControladorVideo for Radeon {
             _ => alloc::vec![Formato::Xrgb8888, Formato::Argb8888, Formato::Xrgb2101010],
         };
         Capacidades {
-            pantallas: self.e.pantalla.as_ref().map_or(0, |p| if entera { p.salidas_maximas() } else { p.salidas().len() } as u32),
+            pantallas: self.e.pantalla.as_ref().map_or(0, |p| if entera { p.salidas_maximas(&*self.e.regs) } else { p.salidas().len() } as u32),
             superpuestos: u32::from(entera),
             cursor: self.lado_cursor().map(|l| (l, l)),
             lado_maximo: LADO_MAXIMO,

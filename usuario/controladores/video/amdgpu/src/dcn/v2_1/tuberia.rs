@@ -4,6 +4,7 @@
 use alloc::vec::Vec;
 
 use super::calculo::{self, Cuadro, Encaje, Marcas, Relojes, Sincronia, Tiempos, UNO};
+use super::flujo;
 use super::registros::*;
 use crate::interfaz::{FormatoPixel, Superficie, R};
 
@@ -56,12 +57,66 @@ pub fn revisar_superficie(p: Puerto, s: &Superficie) -> R<()> {
     Ok(())
 }
 
-/// Da energía y reloj a la tubería `i`. Lo que comparte con las demás
-/// (apertura de memoria, disposición) se toma de `modelo`, la que el firmware
-/// dejó andando.
-pub fn energizar(p: Puerto, i: usize, modelo: Option<usize>) -> R<()> {
+/// Lo que todas las tuberías comparten: apertura de memoria, disposición y
+/// forma de pedir.
+#[derive(Clone, Copy, Debug)]
+pub struct Compartido {
+    /// La tubería de la que se copió, que ya lo tiene.
+    de: Option<usize>,
+    registros: [(u32, u32); 5],
+    pedir: u32,
+}
+
+const COMPARTIDOS: [u32; 5] = [HUBP_DISPOSICION, HUBP_APERTURA_BAJA, HUBP_APERTURA_ALTA, HUBP_TLB, HUBP_VMID];
+
+impl Compartido {
+    /// De la tubería `i`, que el firmware dejó andando.
+    pub fn tomar(p: Puerto, i: usize) -> Compartido {
+        Compartido {
+            de: Some(i),
+            registros: COMPARTIDOS.map(|r| (r, p.l(inst(r, PASO_HUBP, i)))),
+            pedir: p.l(inst(HUBP_CONTROL, PASO_HUBP, i)) & 7 << 13,
+        }
+    }
+
+    /// Sin ninguna andando: la memoria de video entera, sin traducir.
+    pub fn propio(p: Puerto) -> Compartido {
+        // La apertura va en unidades de 256 KiB; la memoria de video, de 16 MiB.
+        let baja = (p.l(FB_BASE) & 0xff_ffff) << 6;
+        let alta = (p.l(FB_TOPE) & 0xff_ffff) << 6 | 0x3f;
+        let valores = [0, baja, alta, 1 | 3 << 3, 0];
+        Compartido { de: None, registros: core::array::from_fn(|k| (COMPARTIDOS[k], valores[k])), pedir: 0 }
+    }
+
+    /// Ninguna tubería lo conserva: se perdió la energía.
+    pub fn olvidar(&mut self) {
+        self.de = None;
+    }
+}
+
+/// Da energía y reloj a la tubería `i`. Lo que comparte con las demás se toma
+/// de `modelo`.
+pub fn energizar(p: Puerto, i: usize, modelo: Option<&Compartido>) -> R<()> {
     let permiso = p.l(PETICION_IP);
-    for dominio in [2 * i, 2 * i + 1] {
+    // Desde la 3.1 hay uno por tubería; antes, dos.
+    let uno = p.g.propio(|x| x.dominio).filter(|_| p.g.desde((3, 1, 2)));
+    if let Some(dominio) = uno {
+        if p.lx(dominio, 1, i) >> 30 != 0 {
+            p.c(PETICION_IP, 1, 1);
+            p.cx(dominio, 0, i, 1 << 8, 0);
+            let r = p.esperax("encender una tubería", dominio, 1, i, 3 << 30, 0, 1_000);
+            p.e(PETICION_IP, permiso);
+            r?;
+        }
+        // La memoria intermedia se reparte: con pedidos sin tope una sola
+        // tubería la tomaría toda.
+        if let Some(control) = p.g.control_de_tuberia() {
+            p.cx(control, 0, i, 1 << 10, 0);
+        }
+        flujo::repartir_intermedia(p, i)?;
+    }
+    let pares = if uno.is_some() { 0..0 } else { 2 * i..2 * i + 2 };
+    for dominio in pares {
         let estado = inst(DOMINIO_ESTADO, 2, dominio);
         if p.l(estado) >> 30 != 0 {
             p.c(PETICION_IP, 1, 1);
@@ -76,12 +131,11 @@ pub fn energizar(p: Puerto, i: usize, modelo: Option<usize>) -> R<()> {
     p.c(inst(DPP_CONTROL, PASO_DPP, i), 1 << 4, 1 << 4);
     p.e(h(HUBP_AJUSTE_DB), 1 << 8);
     p.e(h(HUBP_AJUSTE), 1 << 26);
-    if let Some(m) = modelo.filter(|&m| m != i) {
-        for r in [HUBP_DISPOSICION, HUBP_APERTURA_BAJA, HUBP_APERTURA_ALTA, HUBP_TLB, HUBP_VMID] {
-            p.e(h(r), p.l(inst(r, PASO_HUBP, m)));
+    if let Some(m) = modelo.filter(|m| m.de != Some(i)) {
+        for (r, v) in m.registros {
+            p.e(h(r), v);
         }
-        let modo_ttu = p.l(inst(HUBP_CONTROL, PASO_HUBP, m));
-        p.c(h(HUBP_CONTROL), 7 << 13, modo_ttu);
+        p.c(h(HUBP_CONTROL), 7 << 13, m.pedir);
     }
     Ok(())
 }
@@ -164,6 +218,14 @@ fn programar_dpp(p: Puerto, i: usize, plano: &Plano, e: &Encaje, d: &Destino) {
         p.e(g(r), 0);
     }
     p.e(g(COLOR_HDR), 0x1f000);
+    if p.g.desde((3, 0, 0)) {
+        // Lo que desde la 3.0 va entre el formato y el escalador, sin usar.
+        for r in [SIN_ALFA, ANTES_GAMA, CON_ALFA] {
+            p.ex(r, 0, i, 0);
+        }
+        let control = if p.g.version.0 == 4 { Sitio(2, 0xd67, PASO_DPP) } else { Sitio(2, 0xd20, PASO_DPP) };
+        p.ex(control, 0, i, 0);
+    }
 
     p.e(g(ESC_AUTO), 0);
     p.e(g(ESC_CONTROL), 0);
@@ -287,12 +349,12 @@ pub fn conectadas(p: Puerto, opp: usize) -> Vec<usize> {
     let mut m = p.l(inst(MPC_SALIDA, PASO_MPC_SALIDA, opp)) & 0xf;
     // Cada mezclador se mira una vez: el firmware deja en `MPCC_ABAJO` un 0
     // que no usa, y seguirlo daría vueltas sobre la misma tubería.
-    for _ in 0..TUBERIAS {
-        if m as usize >= TUBERIAS {
+    for _ in 0..p.g.tuberias {
+        if m as usize >= p.g.tuberias {
             break;
         }
         let arriba = p.l(inst(MPCC_ARRIBA, PASO_MPCC, m as usize)) & 0xf;
-        if (arriba as usize) < TUBERIAS && !orden.contains(&(arriba as usize)) {
+        if (arriba as usize) < p.g.tuberias && !orden.contains(&(arriba as usize)) {
             orden.insert(0, arriba as usize);
         }
         if p.l(inst(MPCC_CONTROL, PASO_MPCC, m as usize)) & 3 != MPCC_MEZCLA {

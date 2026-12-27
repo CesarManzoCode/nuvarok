@@ -256,12 +256,33 @@ impl Atom {
         Ok(p)
     }
 
+    /// El BIOS trae las órdenes que hacen falta para encender una pantalla, en
+    /// revisiones conocidas.
+    pub fn enciende_pantallas(&self) -> R<()> {
+        for (orden, conocidas) in
+            [(Orden::CodificadorDig, &[(1, 5)][..]), (Orden::Transmisor, &[(1, 6), (1, 7)]), (Orden::RelojPixel, &[(1, 7)])]
+        {
+            let hay = self.revision_orden(orden);
+            if !hay.is_some_and(|r| conocidas.contains(&r)) {
+                return Err(Falla::nueva(alloc::format!(
+                    "no soportado: orden {} del BIOS de video en la revisión {:?}; se conocen {:?}",
+                    orden.nombre(),
+                    hay,
+                    conocidas
+                )));
+            }
+        }
+        Ok(())
+    }
+
     pub fn codificador(&mut self, regs: &dyn Registros, c: &Codificador) -> R<()> {
         self.enviar(regs, Orden::CodificadorDig, (1, 5), c.palabras()).map(drop)
     }
 
     pub fn transmisor(&mut self, regs: &dyn Registros, t: &Transmisor) -> R<()> {
-        self.enviar(regs, Orden::Transmisor, (1, 6), t.palabras()).map(drop)
+        // La 1.7 agrega después el motor de 128b/132b, que en 0 no se usa.
+        let revision = self.revision_orden(Orden::Transmisor).filter(|r| *r == (1, 7)).unwrap_or((1, 6));
+        self.enviar(regs, Orden::Transmisor, revision, t.palabras()).map(drop)
     }
 
     pub fn reloj_pixel(&mut self, regs: &dyn Registros, r: &RelojPixel) -> R<()> {

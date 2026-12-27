@@ -13,6 +13,7 @@ use alloc::format;
 use alloc::string::String;
 
 use super::generacion::Generacion;
+use super::relojes;
 use super::tabla::{self, GRUPOS, Tabla};
 use super::v2_1::vista as d21;
 use crate::base::chips::Version;
@@ -128,6 +129,8 @@ impl Vista {
         } else if self.version >= CON_RELOJ_PROPIO && self.version.0 == 3 {
             g.ref_khz = 24_000;
         }
+        g.oscilador_khz = relojes::oscilador(regs, g);
+        g.ref_dp_khz = relojes::referencia_dp(regs, g);
     }
 
     /// El motor entero se puede manejar.

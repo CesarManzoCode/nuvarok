@@ -8,6 +8,7 @@ mod conector;
 mod cursor;
 mod dp;
 pub mod firmware;
+mod flujo;
 mod foto;
 mod gama;
 mod pruebas;
@@ -23,7 +24,6 @@ use core::cell::Cell;
 
 use crate::atom::{Atom, TipoConector};
 use pantalla::edid::Edid;
-use crate::smu::v12 as smu;
 use crate::interfaz::{Modo, Registros, Superficie, R};
 use pantalla::tiempos;
 
@@ -137,9 +137,11 @@ impl MotorPantalla {
     pub fn tomar(regs: &dyn Registros, atom: &mut Atom) -> R<MotorPantalla> {
         let p = Puerto::nuevo(regs);
         let mut conexiones = Vec::new();
+        // Los pines pueden ser más que los transmisores.
+        let patas = p.g.codificadores.max(if p.g.propios.is_some() { 6 } else { 0 });
         for c in atom.conectores()? {
             let fisico = usize::from(c.transmisor);
-            if fisico >= CODIFICADORES {
+            if fisico >= p.g.codificadores {
                 continue;
             }
             let caps = c.capacidades_codificador;
@@ -148,8 +150,8 @@ impl MotorPantalla {
                 objeto: c.id_objeto,
                 codificador: c.id_codificador,
                 fisico,
-                linea: c.ddc.map(|d| usize::from(d.linea)).filter(|&l| l < CODIFICADORES),
-                presencia: c.hpd.and_then(|h| usize::from(h.numero).checked_sub(1)).filter(|&n| n < CODIFICADORES),
+                linea: c.ddc.map(|d| usize::from(d.linea)).filter(|&l| l < patas),
+                presencia: c.hpd.and_then(|h| usize::from(h.numero).checked_sub(1)).filter(|&n| n < patas),
                 hdmi_6g: caps & 4 != 0,
                 dp_maxima: match caps {
                     v if v & 8 != 0 => 30,
@@ -159,7 +161,7 @@ impl MotorPantalla {
             });
         }
         let mut m = MotorPantalla { conexiones, cabezas: Vec::new(), firmware: Vec::new(), comun: FotoComun::tomar(p), modelo: None, pedido: Cell::new((0, 0)) };
-        for otg in 0..TUBERIAS {
+        for otg in p.tuberias() {
             if salida::encendida(p, otg) {
                 let c = m.leer_cabeza(p, otg)?;
                 m.modelo = m.modelo.or(c.tuberias().first().copied());
@@ -172,14 +174,14 @@ impl MotorPantalla {
 
     fn leer_cabeza(&self, p: Puerto, otg: usize) -> R<Cabeza> {
         let opp = (p.l(inst(OPTC_ORIGEN, PASO_ODM, otg)) >> 8 & 0xf) as usize;
-        let par = (0..CODIFICADORES).find_map(|f| {
+        let par = p.codificadores().find_map(|f| {
             let be = p.l(inst(DIG_BE, PASO_DIG, f));
             let vivo = p.l(inst(DIG_BE_HABILITADO, PASO_DIG, f)) & 1 != 0;
-            let fe = (0..CODIFICADORES).find(|&fe| be >> (8 + fe) & 1 != 0 && p.l(inst(DIG_FE, PASO_DIG, fe)) & 7 == otg as u32)?;
+            let fe = p.codificadores().find(|&fe| be >> (8 + fe) & 1 != 0 && p.l(inst(DIG_FE, PASO_DIG, fe)) & 7 == otg as u32)?;
             vivo.then_some((f, fe, be >> 16 & 7))
         });
         let conector = par.and_then(|(f, ..)| self.conexiones.iter().position(|c| c.fisico == f));
-        let (Some((_, fe, senal)), Some(conector), true) = (par, conector, opp < TUBERIAS) else {
+        let (Some((_, fe, senal)), Some(conector), true) = (par, conector, opp < p.g.tuberias) else {
             return Err(falla!(
                 "la salida {} está encendida y no se sabe por dónde sale: origen {:#x}, codificador {:?}, conectores {:?}",
                 otg, p.l(inst(OPTC_ORIGEN, PASO_ODM, otg)), par, self.conexiones
@@ -256,8 +258,8 @@ impl MotorPantalla {
     }
 
     /// Las que puede haber a la vez.
-    pub fn salidas_maximas(&self) -> usize {
-        TUBERIAS
+    pub fn salidas_maximas(&self, regs: &dyn Registros) -> usize {
+        Puerto::nuevo(regs).tuberias().count()
     }
 
     /// Lo que muestra el plano de fondo de una salida, si se puede describir.
@@ -327,7 +329,7 @@ impl MotorPantalla {
         let p = Puerto::nuevo(regs);
         // Todo lo que se puede rechazar se rechaza antes de tocar la pantalla.
         let conexion = *self.conexion(conector)?;
-        let t = Tiempos::de(modo)?;
+        let t = Tiempos::de(p.g, modo)?;
         tuberia::revisar_superficie(p, superficie)?;
         if !conexion.presente(p) {
             return Err(falla!("el conector {} ({:?}) no tiene nada enchufado", conector, conexion.tipo));
@@ -341,7 +343,7 @@ impl MotorPantalla {
         let mut nueva = match lugar {
             Some(i) => {
                 let c = &self.cabezas[i];
-                let tuberia = c.tuberias().first().copied().map_or_else(|| self.tuberia_libre(), Ok)?;
+                let tuberia = c.tuberias().first().copied().map_or_else(|| self.tuberia_libre(p), Ok)?;
                 if iguales(&c.camino.modo, modo) && c.camino.hdmi == hdmi && c.camino.dp == dp && c.base.is_some() {
                     // Es la misma señal: no hay por qué apagar nada.
                     let salida = c.activa();
@@ -353,19 +355,19 @@ impl MotorPantalla {
                 n.base = Some((tuberia, plano));
                 n
             }
-            None => self.cabeza_nueva(conector, conexion, modo, plano)?,
+            None => self.cabeza_nueva(p, conector, conexion, modo, plano)?,
         };
         nueva.encima = None;
         nueva.cruda = false;
         nueva.edid = edid;
         nueva.camino = Camino { modo: *modo, hdmi, dp, enlace: None, ..nueva.camino };
-        if lugar.is_none() || nueva.camino.opp >= TUBERIAS {
+        if lugar.is_none() || nueva.camino.opp >= p.g.tuberias {
             nueva.camino.opp = nueva.camino.otg;
         }
         let relojes = self.preparar_relojes(p, &nueva, &t)?;
         let encaje = tuberia::encajar(&plano, (modo.ancho, modo.alto))?.ok_or_else(|| falla!("el plano de fondo no se ve"))?;
         let s = calculo::sincronia(&t, &relojes);
-        calculo::plazos(&encaje, &t, &relojes, &s, &self.marcas(), 0)?;
+        calculo::plazos(&encaje, &t, &relojes, &s, &self.marcas(p), 0)?;
 
         self.contar(p, self.cabezas.len() + usize::from(lugar.is_none()))?;
 
@@ -394,23 +396,24 @@ impl MotorPantalla {
 
     /// Le dice al procesador de energía cuántas pantallas hay encendidas.
     fn contar(&self, p: Puerto, cuantas: usize) -> R<()> {
-        smu::pantallas_encendidas(p.regs, cuantas as u32)
+        crate::dcn::relojes::pantallas(p.regs, cuantas as u32)
     }
 
-    fn cabeza_nueva(&self, conector: usize, conexion: Conexion, modo: &Modo, plano: Plano) -> R<Cabeza> {
+    fn cabeza_nueva(&self, p: Puerto, conector: usize, conexion: Conexion, modo: &Modo, plano: Plano) -> R<Cabeza> {
         let usado = |f: fn(&Cabeza) -> usize, n: usize| self.cabezas.iter().any(|c| f(c) == n);
-        let otg = (0..TUBERIAS)
+        let otg = p
+            .tuberias()
             .find(|&n| !usado(|c| c.camino.otg, n) && !usado(|c| c.camino.opp, n))
             .ok_or_else(|| falla!("no quedan salidas libres: {:?}", self.salidas()))?;
         let fe = Some(conexion.fisico)
             .into_iter()
-            .chain(0..CODIFICADORES)
+            .chain(p.codificadores())
             .find(|&n| !usado(|c| c.camino.fe, n))
             .ok_or_else(|| falla!("no quedan codificadores libres"))?;
         Ok(Cabeza {
             conector,
             camino: Camino { conexion, otg, opp: otg, fe, modo: *modo, hdmi: false, dp: false, enlace: None },
-            base: Some((self.tuberia_libre()?, plano)),
+            base: Some((self.tuberia_libre(p)?, plano)),
             encima: None,
             cruda: false,
             foto: None,
@@ -422,15 +425,15 @@ impl MotorPantalla {
         })
     }
 
-    fn tuberia_libre(&self) -> R<usize> {
+    fn tuberia_libre(&self, p: Puerto) -> R<usize> {
         let usadas: Vec<usize> = self.cabezas.iter().flat_map(Cabeza::tuberias).collect();
-        (0..TUBERIAS).find(|i| !usadas.contains(i)).ok_or_else(|| falla!("las {} tuberías están en uso", TUBERIAS))
+        p.tuberias().find(|i| !usadas.contains(i)).ok_or_else(|| falla!("las {} tuberías están en uso", p.tuberias().count()))
     }
 
     /// Marcas para lo más que se puede llegar a mostrar; nunca por debajo de
     /// las que puso el firmware.
-    fn marcas(&self) -> calculo::Marcas {
-        let m = calculo::marcas(TUBERIAS as u32);
+    fn marcas(&self, p: Puerto) -> calculo::Marcas {
+        let m = calculo::marcas(p.g, p.tuberias().count() as u32);
         calculo::Marcas {
             urgente: m.urgente.max(self.comun.marca(MARCA_URGENTE)),
             entrar: m.entrar.max(self.comun.marca(MARCA_ENTRAR_REFRESCO)),
@@ -449,7 +452,7 @@ impl MotorPantalla {
         // Dos planos por salida: así agregar uno no cambia los plazos.
         let mut dormido = 0;
         for k in modos() {
-            let Ok(t) = Tiempos::de(&k.camino.modo) else { continue };
+            let Ok(t) = Tiempos::de(p.g, &k.camino.modo) else { continue };
             let ancho = |b: &(usize, Plano)| b.1.origen.ancho.max(k.camino.modo.ancho);
             let base = k.base.as_ref().map_or(k.camino.modo.ancho, ancho);
             dormido += calculo::dormido_khz(&t, &[base, base]);
@@ -462,7 +465,7 @@ impl MotorPantalla {
             self.pedido.set((pixel, dormido));
         }
         let (disp_khz, dpp_khz) = relojes::actuales(p);
-        let m = self.marcas();
+        let m = self.marcas(p);
         for juego in 0..4 {
             let r = |r| inst(r, PASO_MARCAS, juego);
             for (reg, v) in [
@@ -480,7 +483,7 @@ impl MotorPantalla {
     /// Enciende una salida entera y comprueba que muestra. El orden es la zona
     /// protegida de esta pieza: tiempos en negro, señal, planos y destapar.
     fn encender_cabeza(&self, p: Puerto, atom: &mut Atom, c: &mut Cabeza) -> R<()> {
-        let t = Tiempos::de(&c.camino.modo)?;
+        let t = Tiempos::de(p.g, &c.camino.modo)?;
         let relojes = self.preparar_relojes(p, c, &t)?;
         let s = calculo::sincronia(&t, &relojes);
         salida::encender_tiempos(p, atom, &c.camino, &t, &s)?;
@@ -539,7 +542,7 @@ impl MotorPantalla {
             salida::soltar(p, otg);
             return r;
         }
-        let t = Tiempos::de(&c.camino.modo)?;
+        let t = Tiempos::de(p.g, &c.camino.modo)?;
         let relojes = self.preparar_relojes(p, c, &t)?;
         let s = calculo::sincronia(&t, &relojes);
         let destino = tuberia::Destino {
@@ -548,7 +551,7 @@ impl MotorPantalla {
             tiempos: &t,
             relojes: &relojes,
             sincronia: &s,
-            marcas: &self.marcas(),
+            marcas: &self.marcas(p),
             cursor: c.cursor.map_or(0, |k| k.ancho),
         };
         let mut puestos = Vec::new();
@@ -562,7 +565,7 @@ impl MotorPantalla {
         }
         for (i, ..) in &puestos {
             tuberia::energizar(p, *i, self.modelo)?;
-            relojes::dpp_entero(p, *i);
+            flujo::dpp_entero(p, *i);
         }
         salida::bloquear(p, otg)?;
         let r = (|| -> R<()> {
@@ -664,7 +667,7 @@ impl MotorPantalla {
             self.cambiar(p, i, |c| c.encima = None)?;
             return self.soltar_tuberia(p, i, tuberia);
         };
-        let tuberia = antes.map_or_else(|| self.tuberia_libre(), Ok)?;
+        let tuberia = antes.map_or_else(|| self.tuberia_libre(p), Ok)?;
         self.cambiar(p, i, |c| c.encima = Some((tuberia, *plano)))?;
         if tuberia::encajar(plano, self.cabezas[i].pantalla())?.is_none() {
             // Quedó fuera de la pantalla: la tubería no lee nada.

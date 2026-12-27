@@ -84,8 +84,10 @@ pub fn arrancar(etapas: &mut Etapas, aparato: Aparato, memoria_fisica: Option<&R
             None => Err(Falla::nueva("este chip no tiene motor de pantalla")),
         },
     )?;
-    let con_cursor = vista.con_cursor();
-    regs.poner_vista(vista);
+    let entera = vista.entera();
+    // Las tarjetas que no lo dicen llevan uno de 100 MHz.
+    let cristal_khz = atom.pantalla().map(|i| i.referencia_pantalla_khz).ok().filter(|&k| k != 0).unwrap_or(100_000);
+    regs.poner_vista(vista, cristal_khz);
     let regs = Rc::new(regs);
 
     let bar0: Rc<Mapa> = Rc::new(bar0);
@@ -103,13 +105,19 @@ pub fn arrancar(etapas: &mut Etapas, aparato: Aparato, memoria_fisica: Option<&R
 
     let pantalla = etapas.anotar(
         "pantalla",
-        Pantalla::tomar_del_firmware(&*regs, &mut atom, con_cursor).and_then(|p| match p.estado_actual() {
-            Some((m, s)) => {
-                let detalle = format!("el firmware muestra {}×{} desde {:#x}; se usa ese modo", m.ancho, m.alto, s.direccion);
-                Ok((p, detalle))
+        Pantalla::tomar_general(&*regs, &mut atom, entera).and_then(|(p, motivo)| {
+            let como = match motivo {
+                Some(f) => format!("; solo con la señal del firmware: {}", f),
+                None => String::new(),
+            };
+            match p.estado_actual() {
+                Some((m, s)) => {
+                    let detalle = format!("el firmware muestra {}×{} desde {:#x}{}", m.ancho, m.alto, s.direccion, como);
+                    Ok((p, detalle))
+                }
+                None if !p.solo_firmware() => Ok((p, String::from("el firmware no dejó ninguna imagen que se entienda; se puede encender"))),
+                None => Err(Falla::nueva(format!("el firmware no dejó ninguna salida encendida y no se puede encender otra{}", como))),
             }
-            // Encender una salida apagada pide poner un modo, que aquí no se puede.
-            None => Err(Falla::nueva("el firmware no dejó ninguna salida encendida, y en esta generación no se sabe encender otra")),
         }),
     )?;
     let detalle = apartar(&vram, Some(&atom), Some(&pantalla));

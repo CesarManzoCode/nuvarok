@@ -155,6 +155,9 @@ pub struct FotoComun {
     pub disp_khz: u32,
     pub dpp_khz: u32,
     divisores: Vec<(u32, u32)>,
+    /// Bases de tiempo: solo se pierden con la energía.
+    bases: Vec<(u32, u32)>,
+    base_lector: u32,
 }
 
 impl FotoComun {
@@ -165,8 +168,16 @@ impl FotoComun {
         }
         marcas.extend(guardar(p, &[(FRACCION_URGENTE, FRACCION_URGENTE + 7)], 0, 0));
         let (disp_khz, dpp_khz) = relojes::actuales(p);
-        let divisores = (0..TUBERIAS as u32).map(|i| DPPCLK_DTO + i).chain([DPPCLK_DTO_CONTROL]).map(|r| (r, p.lr(r))).collect();
-        FotoComun { marcas, disp_khz, dpp_khz, divisores }
+        let divisores = p.tuberias().map(|i| DPPCLK_DTO + i as u32).chain([DPPCLK_DTO_CONTROL]).map(|r| (r, p.lr(r))).collect();
+        let bases = [BASE_MICROSEGUNDO, CAMBIO_DISPCLK, REFERENCIA].map(|r| (r, p.lr(r))).to_vec();
+        FotoComun { marcas, disp_khz, dpp_khz, divisores, bases, base_lector: p.l(BASE_HUBBUB) }
+    }
+
+    /// Lo que hace falta antes de encender nada si se perdió la energía.
+    pub fn poner_bases(&self, p: Puerto) {
+        self.bases.iter().for_each(|&(r, v)| p.er(r, v));
+        p.e(BASE_HUBBUB, self.base_lector);
+        reponer(p, &self.marcas);
     }
 
     /// El valor de una marca de agua del juego A que dejó el firmware.
