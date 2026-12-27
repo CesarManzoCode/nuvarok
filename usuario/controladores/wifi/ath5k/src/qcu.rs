@@ -213,9 +213,11 @@ impl Chip {
         if self.r.leer(r::QCU_TXD) & bit != 0 {
             return Err(Fallo::protocolo("la cola de envío está inhabilitada"));
         }
-        if self.r.leer(r::QCU_TXE) & bit == 0 {
-            self.r.escribir(r::QCU_TXDP_BASE + ((q as u32) << 2), direccion);
+        // Con la cola activa el chip no admite otra lista.
+        if self.r.leer(r::QCU_TXE) & bit != 0 {
+            return Err(Fallo::protocolo("la cola de envío sigue activa"));
         }
+        self.r.escribir(r::QCU_TXDP_BASE + ((q as u32) << 2), direccion);
         self.r.escribir(r::QCU_TXE, bit);
         Ok(())
     }
