@@ -32,14 +32,17 @@ pub mod recibe {
     pub const VIDEO: &str = "video";
     pub const RED: &str = "red";
     pub const WIFI: &str = "wifi";
+    /// Conexión con `buses`: de ella salen las de los módems y las teclas de la placa.
+    /// Arranca con el primer pedido.
+    pub const BUSES: &str = "buses";
+    /// El servicio de cámaras y televisión: arranca cuando se le habla o hay un
+    /// aparato.
+    pub const CAMARA: &str = "camara";
     pub const HORA: &str = "hora";
     pub const SONIDO: &str = "sonido";
     pub const BLUETOOTH: &str = "bluetooth";
     /// El servicio de impresión y escaneo: arranca con el primer pedido.
     pub const IMPRESION: &str = "impresion";
-    /// La primera conexión con `buses`: arranca con el primer pedido si no lo
-    /// hizo antes un aparato.
-    pub const BUSES: &str = "buses";
     pub const ENERGIA: &str = "politica-energia";
     /// Conexión con `disco` que puede escribir.
     pub const DISCO: &str = "disco";
@@ -79,7 +82,8 @@ pub mod orden {
     pub const INSTALADO: u32 = 8;
     /// Entra al escritorio; contesta en cuanto lo lanza.
     pub const ESCRITORIO: u32 = 9;
-    /// Texto nombre (`sesion::LINUX`, `sesion::DISTRIBUCIONES`, `sesion::WIFI`, `sesion::IMPRESION` o `sesion::BUSES`) →
+    /// Texto nombre (`sesion::LINUX`, `sesion::DISTRIBUCIONES`, `sesion::WIFI`, `sesion::MODEM`, `sesion::IMPRESION`
+    /// o `sesion::BUSES`) →
     /// otra conexión, levantando el servicio si es de los de Linux y murió. Al instalador, una vez
     /// hecho `INSTALADO`, `sesion::ANCLA` y `sesion::DISTRIBUCIONES` de la
     /// sesión recién creada; desde que las pide se espera a que termine.

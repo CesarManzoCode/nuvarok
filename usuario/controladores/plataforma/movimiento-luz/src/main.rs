@@ -1,8 +1,9 @@
 //! Sensores de movimiento y de luz: acelerómetros y giróscopos (KXCJK/KXTJ,
 //! BMI120/160, MPU/ICM, LSM6DS y LIS3DH/LIS2DH12) y luz ambiente (CM32181,
-//! LTR, AL3010, AL3320A, TSL2583), proximidad (LTR501/559 y VCNL4000/4010/4020)
-//! y campo magnético (AK8963, AK8975, AK09911 y AK09912) por I²C, y el sensor de
-//! luz del ACPI (ACPI0008).
+//! LTR, AL3010, AL3320A, TSL2583), proximidad (LTR501/559 y VCNL4000/4010/4020/4040/4200)
+//! y campo magnético (AK8963, AK8975, AK09911, AK09912,
+//! AK09916 y AK09918) por I²C, y el sensor de
+//! luz del ACPI (ACPI0008), y el concentrador de sensores HID.
 //!
 //! Cada uno se pone en una escala fija, se lee cuando se pide y se apaga al
 //! suspender o soltar. Los ejes salen como los da el chip.
@@ -11,6 +12,8 @@
 #![no_main]
 
 extern crate alloc;
+
+mod concentrador;
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -25,7 +28,7 @@ use controlador::familias::plataforma::{
 use controlador::familias::{Comun, Reanudacion};
 use controlador::modulo::{AparatoModulo, Diario};
 use biblioteca::interfaz::Paquete;
-use controlador::{Causa, Contexto, Fallo, Regla, espera};
+use controlador::{Avisos, Causa, Contexto, Fallo, Regla, espera};
 
 const KXCJK: u64 = 1;
 const BMI160: u64 = 2;
@@ -44,6 +47,11 @@ const AK89: u64 = 14;
 const AK09911: u64 = 15;
 const AK09912: u64 = 16;
 const AK8963: u64 = 17;
+// El 18 es el concentrador.
+const AK09916: u64 = 19;
+const AK09918: u64 = 20;
+const VCNL4040: u64 = 21;
+const VCNL4200: u64 = 22;
 
 /// Cuentas desde las que hay algo cerca: la décima parte del fondo. Los chips
 /// no dan milímetros; la medida depende del vidrio de cada equipo.
@@ -69,15 +77,22 @@ controlador::modulo! {
         r("LTER0301", LTR), r("LTER0303", LTR), r("liteon,ltr301", LTR), r("liteon,ltr303", LTR), r("liteon,ltr329", LTR),
         r("liteon,ltr501", LTR_PROXIMIDAD), r("liteon,ltr559", LTR_PROXIMIDAD),
         r("vishay,vcnl4000", VCNL), r("vishay,vcnl4010", VCNL), r("vishay,vcnl4020", VCNL),
+        r("vishay,vcnl4040", VCNL4040), r("vishay,vcnl4200", VCNL4200),
         r("AK8963", AK8963), r("AK8975", AK89), r("asahi-kasei,ak8963", AK8963), r("asahi-kasei,ak8975", AK89),
         r("AK09911", AK09911), r("AK009911", AK09911), r("AKM9911", AK09911), r("asahi-kasei,ak09911", AK09911),
         r("AK09912", AK09912), r("asahi-kasei,ak09912", AK09912),
+        r("AK09916", AK09916), r("asahi-kasei,ak09916", AK09916), r("AK09918", AK09918), r("asahi-kasei,ak09918", AK09918),
         r("dynaimage,al3010", AL3010), r("dynaimage,al3320a", AL3320A), r("amstaos,tsl2583", TSL2583),
         r("ACPI0008", ALS_ACPI),
+        Regla::usb_hid_sensores().dato(CONCENTRADOR),
+        r("hid-pagina/0020", CONCENTRADOR),
     ],
     firmware: &[],
     iniciar: iniciar,
 }
+
+/// El concentrador de sensores HID.
+const CONCENTRADOR: u64 = 18;
 
 const PLAZO: u32 = 200;
 const AVISO: u32 = 1;
@@ -261,6 +276,17 @@ impl MovimientoLuz {
                 }
                 &[L, P]
             }
+            VCNL4040 | VCNL4200 => {
+                // Identificador: en 0x0C el 4040 y en 0x0E el 4200.
+                let (registro, producto) = if self.chip == VCNL4040 { (0x0c, 0x86) } else { (0x0e, 0x58) };
+                self.identificar(registro, &[producto])?;
+                self.palabra(0x00, 0)?;
+                // Proximidad de 16 bits, con su corriente y sus pulsos.
+                self.palabra(0x03, 0x0800)?;
+                self.palabra(0x04, 0x0360)?;
+                espera::pausa_ms(100);
+                &[L, P]
+            }
             AK89 | AK8963 => {
                 self.identificar(0x00, &[0x48])?;
                 // El ajuste está en la memoria de fusibles, con su modo.
@@ -274,16 +300,23 @@ impl MovimientoLuz {
                 self.poner(0x0a, 0x00)?;
                 &[M]
             }
-            AK09911 | AK09912 => {
+            AK09911 | AK09912 | AK09916 | AK09918 => {
                 self.identificar(0x00, &[0x48])?;
-                self.identificar(0x01, if self.chip == AK09911 { &[0x05] } else { &[0x04] })?;
+                let segundo: &[u8] = match self.chip {
+                    AK09911 => &[0x05],
+                    AK09916 => &[0x09],
+                    AK09918 => &[0x0c],
+                    _ => &[0x04],
+                };
+                self.identificar(0x01, segundo)?;
                 self.poner(0x31, 0x00)?;
                 espera::pausa_ms(1);
                 self.poner(0x31, 0x1f)?;
                 espera::pausa_ms(1);
                 let mut a = [0u8; 3];
                 self.pedir(0x60, &mut a)?;
-                self.ajuste = a;
+                // Sin ajuste guardado (ceros), factor uno.
+                self.ajuste = if a == [0; 3] { [128; 3] } else { a };
                 self.poner(0x31, 0x00)?;
                 &[M]
             }
@@ -322,11 +355,21 @@ impl MovimientoLuz {
             // Mide cuando se le pide y queda apagado solo.
             VCNL => Ok(()),
             AK89 | AK8963 => self.poner(0x0a, 0),
-            AK09911 | AK09912 => self.poner(0x31, 0),
+            AK09911 | AK09912 | AK09916 | AK09918 => self.poner(0x31, 0),
+            VCNL4040 | VCNL4200 => {
+                self.palabra(0x00, 1)?;
+                self.palabra(0x03, 1)
+            }
             AL3010 | AL3320A => self.poner(0x00, 0),
             TSL2583 => self.poner(0x80, 0),
             _ => Ok(()),
         }
+    }
+
+    /// Escribe un registro de 16 bits, primero el byte bajo.
+    fn palabra(&mut self, registro: u8, valor: u16) -> Result<(), Fallo> {
+        let [bajo, alto] = valor.to_le_bytes();
+        self.i2c()?.escribir(&[registro, bajo, alto], PLAZO)
     }
 
     /// Una medida de luz y de proximidad de un VCNL40x0, en cuentas.
@@ -352,6 +395,10 @@ impl MovimientoLuz {
     fn proximidad(&mut self) -> Result<Option<i64>, Fallo> {
         let cerca = if self.chip == VCNL {
             self.medir_vcnl()?.1 >= CERCA_VCNL
+        } else if matches!(self.chip, VCNL4040 | VCNL4200) {
+            let mut b = [0u8; 2];
+            self.pedir(0x08, &mut b)?;
+            u16::from_le_bytes(b) >= CERCA_VCNL
         } else {
             let mut b = [0u8; 2];
             self.pedir(0x8d, &mut b)?;
@@ -424,6 +471,10 @@ impl MovimientoLuz {
                 i64::from(u16::from_le_bytes(palabra)) * 40
             }
             VCNL => i64::from(self.medir_vcnl()?.0) * 250,
+            VCNL4040 | VCNL4200 => {
+                self.pedir(0x09, &mut palabra)?;
+                i64::from(u16::from_le_bytes(palabra)) * if self.chip == VCNL4040 { 100 } else { 24 }
+            }
             LTR | LTR_PROXIMIDAD => {
                 let mut b = [0u8; 4];
                 self.pedir(0x88, &mut b)?;
@@ -555,8 +606,28 @@ impl ControladorPlataforma for MovimientoLuz {
     }
 }
 
+/// El transporte HID según por dónde llegó.
+fn concentrador_de(aparato: AparatoModulo, avisos: Avisos, mut diario: Diario) -> Result<Box<dyn ControladorPlataforma>, Fallo> {
+    let (transporte, descriptor): (Box<dyn hid::Transporte>, Vec<u8>) = match aparato {
+        AparatoModulo::Usb(usb) => {
+            let t = hid::usb::Usb::abrir(usb, avisos)?;
+            let descriptor = t.descriptor_de_informes()?;
+            (Box::new(t), descriptor)
+        }
+        AparatoModulo::I2c(bus) => {
+            let (t, descriptor, _) = hid::i2c::arrancar(bus, avisos, &mut diario)?;
+            (Box::new(t), descriptor)
+        }
+        otro => return Err(Fallo::nuevo(Causa::Argumento, format!("un concentrador de sensores no llega por {}", otro.bus()))),
+    };
+    Ok(Box::new(concentrador::Concentrador::nuevo(transporte, &descriptor, diario)?))
+}
+
 fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPlataforma>, Fallo> {
     let Contexto { aparato, dato, avisos, mut diario, .. } = contexto;
+    if dato == CONCENTRADOR {
+        return concentrador_de(aparato, avisos, diario);
+    }
     let bus = match aparato {
         AparatoModulo::I2c(b) if dato != ALS_ACPI => Bus::I2c(b),
         AparatoModulo::Acpi(a) if dato == ALS_ACPI => {

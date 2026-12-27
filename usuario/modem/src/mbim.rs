@@ -907,7 +907,8 @@ impl<C: Canal> Protocolo for Mbim<C> {
                 Ok(())
             }
             Metodo::Dms | Metodo::Foxconn => crate::qmi::desbloquear_por_mbim(self, metodo),
-            Metodo::At(_) => Err(ErrorModem::no_soportado("el desbloqueo por órdenes AT desde el canal MBIM")),
+            Metodo::XmmRpc { .. } => Err(ErrorModem::no_soportado("el desbloqueo de XMMRPC desde MBIM")),
+            Metodo::At(..) => Err(ErrorModem::no_soportado("el desbloqueo por órdenes AT desde el canal MBIM")),
         }
     }
 

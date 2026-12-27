@@ -1,0 +1,18 @@
+# El teclado y el panel táctil que las Surface llevan por su controlador embebido.
+[package]
+name = "ctl-entrada-hid-sam"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "../../enlace.rs"
+
+[[bin]]
+name = "ctl-entrada-hid-sam"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+biblioteca = { path = "../../../biblioteca" }
+controlador = { path = "../../../controlador" }
+hid = { path = "../../../controladores-comun/hid" }

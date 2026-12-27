@@ -55,6 +55,10 @@ pub fn servir(
             return -(e as i64);
         }
     };
+    // El del anfitrión es del proceso entero, también de los módulos que carga.
+    if let Some(i) = recursos.iter().position(|(n, _)| n == crate::RECURSO_ANFITRION) {
+        biblioteca::anfitrion::guardar(recursos.swap_remove(i).1);
+    }
     let administrador = Administrador::nuevo(administrador);
     let energia = oyente(&puerto);
     let mut entorno = Entorno {
@@ -192,22 +196,23 @@ impl Servicio {
             };
             let limitada = self.conexiones[i].2.is_some();
             let resultado = match partir(&p.datos) {
-                Some((operacion::ESTADO | operacion::ORDEN | operacion::CONECTAR_FAMILIA | operacion::ALMACEN, _)) if limitada => {
-                    Err(Error::SinDerechos)
-                }
+                Some((operacion::ESTADO | operacion::ORDEN | operacion::CONECTAR_FAMILIA | operacion::ALMACEN, _)) if limitada => Err(Error::SinDerechos),
                 Some((operacion::ESTADO, _)) => Ok(Some(self.describir())),
                 Some((operacion::ORDEN, linea)) => self.orden(i, p.id, linea).map(|()| None),
-                Some((operacion::CONECTAR | operacion::UNIR, texto)) => match p.manijas.pop() {
+                // La de `entorno::llamar` sirve a quien une conexiones ya repartidas
+                // (`inicio`).
+                Some((operacion::CONECTAR | entorno::llamar::CONECTAR, texto)) => match p.manijas.pop() {
                     Some(m) if m.tipo == Some(TipoObjeto::Canal) => limitar(&self.conexiones[i].2, texto)
                         .and_then(|l| self.conectar(Canal::desde_manija(m.manija), l))
                         .map(|()| Some(String::new())),
                     _ => Err(Error::TipoIncorrecto),
                 },
-                Some((operacion::CONECTAR_FAMILIA, nombre)) => match p.manijas.pop() {
+                Some((que @ (operacion::CONECTAR_FAMILIA | operacion::ALMACEN), nombre)) => match p.manijas.pop() {
                     Some(m) if m.tipo == Some(TipoObjeto::Canal) => {
                         match self.familias.iter_mut().find(|(n, _, _)| *n == nombre) {
                             Some((_, _, f)) => {
-                                f.conectar(Canal::desde_manija(m.manija));
+                                let c = Canal::desde_manija(m.manija);
+                                if que == operacion::ALMACEN { f.almacen(c) } else { f.conectar(c) }
                                 Ok(Some(String::new()))
                             }
                             None => Err(Error::NoEncontrado),
@@ -215,7 +220,7 @@ impl Servicio {
                     }
                     _ => Err(Error::TipoIncorrecto),
                 },
-                Some((n @ (operacion::PERIFERICOS | operacion::ABRIR | operacion::SUSCRIBIR | operacion::CANCELAR | operacion::ALMACEN), texto)) => {
+                Some((n @ (operacion::PERIFERICOS | operacion::ABRIR | operacion::SUSCRIBIR | operacion::CANCELAR), texto)) => {
                     let canal = match p.manijas.pop() {
                         Some(m) if m.tipo == Some(TipoObjeto::Canal) => Some(Canal::desde_manija(m.manija)),
                         _ => None,

@@ -3,7 +3,7 @@ id: interprete
 tipo: declaracion
 capa: pieza
 codigo: usuario/interprete
-depende_de: [comun, biblioteca, entorno, archivos, usuarios, disco, ext4, ntfs, fat, linux, distribuciones, wifi, impresion, entrada, optica, cinta, scsi, controlador, buses, fido2, nfc, tarjetas]
+depende_de: [comun, biblioteca, entorno, archivos, usuarios, disco, ext4, ntfs, fat, linux, distribuciones, wifi, impresion, entrada, optica, cinta, scsi, controlador, modem, teclado, buses, fido2, nfc, tarjetas]
 decisiones: [D-025, D-026, D-028, D-032, D-033, D-035, D-044, D-058, D-060]
 errores: [E-288]
 zonas_protegidas: []
@@ -64,6 +64,9 @@ La orden `wifi` (`wifi_ordenes.rs`) hace todo lo de [wifi](wifi.md): ver, buscar
 detalles, punto de acceso, país y ahorro. La contraseña no se ve al teclearla salvo con
 `--mostrar`. Sin tarjeta, lo dice. No hay completado de sus subórdenes.
 
+La orden `modem` (`modem_ordenes.rs`) pasa cada línea a la familia [modem](modem.md), pide el
+PIN y el PUK sin que se vean y descarga perfiles eSIM por la red del sistema.
+
 Las unidades ópticas y de cinta (`unidades_ordenes.rs`, 2026-12-27, escrito, sin compilar
 ni probar): `unidades`, `expulsar`, `optica` (ver, copiar a imagen, extraer audio a WAV),
 `grabar` (imagen de datos, WAV, borrar, formatear; simular, dejar abierto, verificar),
@@ -79,6 +82,9 @@ y x; con `|` manda la entrada y muestra lo que contesta), `tarjeta` (lectura, AP
 OpenPGP, ver [tarjetas](tarjetas.md)), `nfc` (leer, escribir y emular NDEF, ver
 [nfc](nfc.md)) y `fido` (datos, PIN, credenciales, borrar, huellas, guiño y restablecer,
 ver [fido2](fido2.md)). Cada una abre la función en `buses`, la usa y la suelta.
+
+**`teclado`.** Dice la distribución puesta, las lista (`lista [texto]`) y pone
+una (`poner <nombre>`).
 
 ## Se toca libremente
 Órdenes, textos de ayuda y colores.

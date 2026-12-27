@@ -198,7 +198,7 @@ impl ModemUsb {
     pub fn nuevo(a: Armado) -> Result<ModemUsb, Fallo> {
         let largo = match &a.marco {
             Marco::Ntb { parametros, .. } => parametros.max_entrada as usize,
-            Marco::Qmi { .. } => MAX_DESCARGA as usize,
+            Marco::Qmi { .. } | Marco::Ethernet { .. } => MAX_DESCARGA as usize,
         };
         let mut m = ModemUsb {
             aparato: a.aparato,
@@ -327,6 +327,12 @@ impl ControladorModem for ModemUsb {
                 if let Some(d) = self.tubo.recibido(self.aparato.as_ref(), &self.avisos, AVISO_DATOS, id) {
                     self.llegados.extend(self.marco.separar(&d));
                     n.datos = !self.llegados.is_empty();
+                    if let Some(r) = self.marco.respuesta()
+                        && self.tubo.hay_lugar()
+                        && let Err(f) = self.tubo.escribir(self.aparato.as_ref(), &self.avisos, AVISO_ENVIADO, r, true)
+                    {
+                        self.diario.anotar(f.texto);
+                    }
                 }
             }
             AVISO_ENVIADO => n.puede_enviar = self.tubo.enviado(self.aparato.as_ref(), id),
@@ -356,7 +362,18 @@ impl ControladorModem for ModemUsb {
         self.tubo.leer(self.aparato.as_ref(), &self.avisos, AVISO_DATOS)
     }
 
+    fn tramas_ethernet(&mut self) -> Result<(), Fallo> {
+        if !matches!(self.marco, Marco::Qmi { .. } | Marco::Ethernet { .. }) {
+            return Err(Fallo::no_soportado("tramas 802.3 con MBIM"));
+        }
+        self.marco = Marco::ethernet();
+        Ok(())
+    }
+
     fn desactivar_datos(&mut self) {
+        if matches!(self.marco, Marco::Ethernet { .. }) {
+            self.marco = Marco::Qmi { version: 0 };
+        }
         self.activos = false;
         self.tubo.soltar(self.aparato.as_ref());
         self.llegados.clear();

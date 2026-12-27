@@ -7,6 +7,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use biblioteca as nv;
+use controlador::familias::entrada::luz;
 use entorno::Tecla;
 use entorno::llamar::{Fallo, borrar};
 use entorno::servidor::{Atender, Servidor};
@@ -17,7 +18,7 @@ use nv::interfaz::{PLAZO_INFINITO, Paquete, senales};
 use nv::tiempo::{Duracion, Instante, plazo_en};
 use nv::{Canal, Error, Manija, Proceso, print, println};
 use politica_energia::protocolo::{accion, aviso};
-use teclado::Teclado;
+use teclado::{Accion, Opciones, Teclado};
 use usb::EventoUsb;
 
 use crate::aplicar::{self, Aplicador};
@@ -29,11 +30,13 @@ use crate::sesion::{self, Pedido, Sesion};
 const CLAVE_TECLADO: u64 = 1;
 const CLAVE_APLICADOR: u64 = 2;
 const CLAVE_ENERGIA: u64 = 3;
+const CLAVE_PLATAFORMA: u64 = 4;
 const PRIMERA_CLAVE: u64 = 16;
 
 pub const INSTALADOR: &str = "instalador.elf";
 pub const INTERPRETE: &str = "interprete.elf";
 pub const ESCRITORIO: &str = "escritorio.elf";
+const APLICACIONES: &str = "aplicaciones.elf";
 /// Los programas del paquete que no se lanzan en una sesión.
 const SERVICIOS: &[&str] = &[
     "administrador.elf",
@@ -114,6 +117,8 @@ enum Pendiente {
 
 pub struct Estado {
     base: Base,
+    /// Si `camara` ya tiene dónde guardar los permisos.
+    camara_con_almacen: bool,
     archivos: archivos::Cliente,
     maquina: Option<Maquina>,
     /// Claves con las que se observan los servicios de la sesión.
@@ -126,6 +131,16 @@ pub struct Estado {
     conexiones: Vec<(u64, u32, u64)>,
     siguiente_clave: u64,
     teclado: Teclado,
+    /// Las teclas de ACPI y WMI, y lo que se le puede pedir a `plataforma`.
+    teclas_de_plataforma: Option<Canal>,
+    plataforma: crate::plataforma_teclas::Compartido,
+    /// Los LED que se pidieron por última vez.
+    luces: Option<u32>,
+    /// Hay un renglón nuestro sobre el último de la terminal.
+    encimado: bool,
+    /// Quien cumple las teclas especiales, y la conexión con que se anota la
+    /// distribución puesta con el atajo.
+    especiales: Option<(crate::teclas::Teclas, entorno::configuracion::Configuracion)>,
     teclas: Option<usb::Suscripcion>,
     avisos_energia: Option<politica_energia::Suscripcion>,
     aplicador: Option<Canal>,
@@ -150,8 +165,10 @@ pub struct Estado {
     /// La conexión con `ancla` con que la consola prueba el super sudo del
     /// dueño: siempre la misma, para que las claves malas hagan esperar.
     llave_consola: Option<entorno::ancla::Ancla>,
-    /// `buses` ya sabe dónde guardar lo que el usuario niega.
-    buses_con_almacen: bool,
+    /// Si `impresion` ya sabe dónde guardar lo que recuerda.
+    impresion_con_almacen: bool,
+    /// Si ya tiene su conexión con `buses` para los puertos paralelo.
+    impresion_con_buses: bool,
 }
 
 fn fallo(texto: impl Into<String>) -> Fallo {
@@ -167,6 +184,7 @@ fn decir(avisos: &[String]) {
 impl Estado {
     pub fn nuevo(base: Base, archivos: archivos::Cliente) -> Estado {
         Estado {
+            camara_con_almacen: false,
             base,
             archivos,
             maquina: None,
@@ -178,6 +196,11 @@ impl Estado {
             conexiones: Vec::new(),
             siguiente_clave: PRIMERA_CLAVE,
             teclado: Teclado::nueva("latinoamericano"),
+            teclas_de_plataforma: None,
+            plataforma: Default::default(),
+            luces: None,
+            especiales: None,
+            encimado: false,
             teclas: None,
             avisos_energia: None,
             aplicador: None,
@@ -195,7 +218,8 @@ impl Estado {
             con_interprete: Vec::new(),
             cpu_antes: (0, 0),
             llave_consola: None,
-            buses_con_almacen: false,
+            impresion_con_almacen: false,
+            impresion_con_buses: false,
         }
     }
 
@@ -252,6 +276,54 @@ impl Estado {
         if let Err(t) = self.lanzar_aplicador(s) {
             println!("sistema: la configuración de la máquina no se aplica: {}", t);
         }
+        self.escuchar_plataforma(s);
+        self.especiales = self.lanzar_teclas().map_err(|t| println!("sistema: sin teclas especiales: {}", t)).ok();
+    }
+
+    /// Una sola vez: su conexión con `buses` se queda en su hilo.
+    fn escuchar_plataforma(&mut self, s: &mut Servidor) {
+        if self.teclas_de_plataforma.is_some() {
+            return;
+        }
+        let Some(primera) = &self.base.buses else { return };
+        let hecho = base::conectar_sin_esperar(primera).and_then(|buses| {
+            let (nuestro, suyo) = base::par()?;
+            s.observar(&nuestro, CLAVE_PLATAFORMA, senales::LEGIBLE | senales::PAR_CERRADO)
+                .map_err(|e| format!("observar: {}", e.nombre()))?;
+            crate::plataforma_teclas::lanzar(buses, suyo, self.plataforma.clone())?;
+            Ok(nuestro)
+        });
+        match hecho {
+            Ok(c) => self.teclas_de_plataforma = Some(c),
+            Err(t) => println!("sistema: sin las teclas de la máquina: {}", t),
+        }
+    }
+
+    /// Cada tecla de `plataforma` entra pulsada y soltada, como de un teclado.
+    fn de_plataforma(&mut self, s: &mut Servidor) {
+        for _ in 0..64 {
+            let Some(c) = &self.teclas_de_plataforma else { return };
+            match c.leer() {
+                Ok(m) => {
+                    let &[p0, p1, u0, u1] = m.datos.as_slice() else { continue };
+                    let mut e = EventoUsb {
+                        tipo: usb::tipo_evento::TECLA,
+                        pagina: u16::from_le_bytes([p0, p1]),
+                        codigo: u16::from_le_bytes([u0, u1]),
+                        estado: usb::estado_tecla::PRESIONADA,
+                        ..EventoUsb::default()
+                    };
+                    self.evento(s, &e);
+                    e.estado = usb::estado_tecla::SOLTADA;
+                    self.evento(s, &e);
+                }
+                Err(Error::DebeEsperar) => return,
+                Err(_) => {
+                    let _ = s.puerto.cancelar_espera(CLAVE_PLATAFORMA);
+                    self.teclas_de_plataforma = None;
+                }
+            }
+        }
     }
 
     fn lanzar_aplicador(&mut self, s: &mut Servidor) -> Result<(), String> {
@@ -278,6 +350,13 @@ impl Estado {
         Ok(())
     }
 
+    fn lanzar_teclas(&self) -> Result<(crate::teclas::Teclas, entorno::configuracion::Configuracion), String> {
+        let m = self.maquina.as_ref().ok_or_else(|| String::from("no hay servicios"))?;
+        let c = m.configuracion.as_ref().ok_or_else(|| String::from("el servicio de configuración no corre"))?;
+        let conectar = || c.conectar().map_err(|f| format!("otra conexión con configuracion: {}", f));
+        Ok((crate::teclas::Teclas::lanzar(&self.base, conectar()?, self.plataforma.clone())?, conectar()?))
+    }
+
     fn avisos_del_aplicador(&mut self, s: &mut Servidor) {
         loop {
             let Some(c) = &self.aplicador else { return };
@@ -294,7 +373,7 @@ impl Estado {
             let (Ok(que), Ok(valor)) = (l.texto(), l.texto()) else { continue };
             match que.as_str() {
                 aplicar::NOMBRE => self.nombre = valor,
-                aplicar::DISTRIBUCION => self.teclado = Teclado::nueva(&valor),
+                aplicar::TECLADO => self.teclado.configurar(Opciones::de(valor.lines().filter_map(|l| l.split_once('=')))),
                 _ => {
                     println!("\nsistema: {}", valor);
                     self.repintar();
@@ -429,28 +508,14 @@ impl Estado {
         Ok((sesion, nuestro, clave))
     }
 
-    /// Otra conexión con `buses`: el intérprete, que es con lo que el usuario
-    /// decide, la recibe entera; los demás programas, limitada a abrir y usar
-    /// periféricos (lo que el usuario negó lo niega el propio servicio). La
-    /// primera vez se le dice además dónde guardar esas decisiones.
+    /// Otra conexión con `buses` para los periféricos: el intérprete, que es con
+    /// lo que la persona decide, la recibe entera; los demás programas, limitada
+    /// a abrir y usar periféricos (lo que se negó lo niega el propio servicio).
     fn canal_buses(&mut self, entero: bool) -> Option<Canal> {
         let primera = self.base.buses.as_ref()?;
-        if !self.buses_con_almacen && self.maquina.as_ref().is_some_and(|m| matches!(m.disco, Disco::Montado)) {
-            let mandado = levantar::conexion_archivos(&self.archivos).and_then(|c| {
-                // Las respuestas de las veces anteriores.
-                while primera.leer().is_ok() {}
-                let pedido = buses::protocolo::sin_esperar(buses::protocolo::operacion::ALMACEN, "");
-                primera
-                    .escribir_moviendo(&pedido, vec![c.en_manija()])
-                    .map_err(|e| format!("CanalEscribir: {} ({:?})", e.error.nombre(), e.error))
-            });
-            match mandado {
-                Ok(()) => self.buses_con_almacen = true,
-                Err(t) => println!("sistema: darle a buses dónde guardar lo negado: {}", t),
-            }
-        }
         let clases = if entero { "" } else { "serie paralelo tarjetas nfc fido otro" };
         let (nuestro, suyo) = base::par().map_err(|t| println!("sistema: {}", t)).ok()?;
+        // Las respuestas de las veces anteriores.
         while primera.leer().is_ok() {}
         let pedido = buses::protocolo::sin_esperar(buses::protocolo::operacion::CONECTAR, clases);
         primera
@@ -458,6 +523,30 @@ impl Estado {
             .map_err(|e| println!("sistema: otra conexión con buses: {} ({:?})", e.error.nombre(), e.error))
             .ok()?;
         Some(nuestro)
+    }
+
+    /// Una conexión con `camara` para quien la pide: del dueño para los programas
+    /// del sistema, delegada para la personalidad de Linux y a su nombre para los
+    /// demás.
+    fn canal_camara(&mut self, programa: u64) -> Option<Canal> {
+        let nombre = self.programas.iter().find(|p| p.clave == programa).map(|p| p.nombre.clone())?;
+        let primera = camara::Cliente::nuevo(Canal::desde_manija(self.base.camara.as_ref()?.duplicar_igual().ok()?));
+        // Donde guarda las reglas se le da antes que la primera conexión.
+        if !self.camara_con_almacen {
+            match levantar::conexion_archivos(&self.archivos) {
+                Ok(c) => match primera.encargar_almacen(c) {
+                    Ok(()) => self.camara_con_almacen = true,
+                    Err(f) => println!("sistema: darle a camara dónde guardar los permisos: {}", f.texto),
+                },
+                Err(t) => println!("sistema: darle a camara dónde guardar los permisos: {}", t),
+            }
+        }
+        let canal = match nombre.as_str() {
+            INTERPRETE | APLICACIONES => primera.encargar_conexion(""),
+            entorno::linux::NOMBRE_ARCHIVO => primera.encargar_delegada("linux"),
+            otro => primera.encargar_conexion(otro.strip_suffix(".elf").unwrap_or(otro)),
+        };
+        canal.map_err(|f| println!("sistema: otra conexión con camara: {}", f.texto)).ok()
     }
 
     /// La conexión que pide un programa: la suya o, si es el instalador que ya
@@ -479,11 +568,31 @@ impl Estado {
             entorno::sesion::DISTRIBUCIONES => self.canal_distribuciones(s),
             entorno::sesion::WIFI => self.base.wifi.as_ref().and_then(|w| w.conectar_canal().ok()),
             entorno::sesion::BUSES => {
-                let entero = self.programas.iter().any(|p| p.clave == programa && p.nombre.starts_with("interprete"));
+                let entero = self.programas.iter().any(|p| p.clave == programa && p.nombre == INTERPRETE);
                 self.canal_buses(entero)
             }
+            entorno::sesion::CAMARA => self.canal_camara(programa),
+            entorno::sesion::VIDEO => self.base.video.as_ref().and_then(|v| v.conectar().ok()).map(|c| c.en_canal()),
             entorno::sesion::ENTRADA => self.base.entrada.as_ref().and_then(|e| e.conectar_canal().ok()),
+            entorno::sesion::MODEM => self.base.buses.as_ref().and_then(|b| {
+                modem::mando::desde_buses(b)
+                    .map_err(|e| println!("sistema: otra conexión con los módems: {} ({:?})", e.nombre(), e))
+                    .ok()
+            }),
             entorno::sesion::IMPRESION => self.base.impresion.as_ref().and_then(|c| {
+                // Para los puertos paralelo, una conexión limitada a ellos.
+                if !self.impresion_con_buses && let Some(b) = &self.base.buses {
+                    match levantar::dar_buses_impresion(c, b) {
+                        Ok(()) => self.impresion_con_buses = true,
+                        Err(t) => println!("sistema: la impresión no tendrá los puertos paralelo: {}", t),
+                    }
+                }
+                if !self.impresion_con_almacen {
+                    match levantar::dar_almacen_impresion(c, &self.archivos) {
+                        Ok(()) => self.impresion_con_almacen = true,
+                        Err(t) => println!("sistema: la impresión no recordará nada: {}", t),
+                    }
+                }
                 base::conectar_sin_esperar(c).map_err(|t| println!("sistema: otra conexión con impresion: {}", t)).ok()
             }),
             entorno::sesion::ANCLA if instalado => {
@@ -727,6 +836,13 @@ impl Estado {
             && let Some(c) = self.canal_distribuciones(s)
         {
             adjuntos.push((String::from(entorno::sesion::DISTRIBUCIONES), c.en_manija()));
+        }
+        // El intérprete descarga los perfiles eSIM y recibe la red al lanzarse.
+        if nombre.eq_ignore_ascii_case(INTERPRETE)
+            && !trae(&adjuntos, entorno::sesion::RED)
+            && let Some(Ok(c)) = self.base.red.as_ref().map(|r| r.conectar_canal())
+        {
+            adjuntos.push((String::from(entorno::sesion::RED), c.en_manija()));
         }
         let (nuestro, suyo) = base::par()?;
         let conexion = s.agregar(nuestro).map_err(|e| format!("observar el canal del programa: {}", e.nombre()))?;
@@ -1034,11 +1150,71 @@ impl Estado {
                 let _ = x.actividad();
             }
         }
-        if let Some(t) = self.teclado.traducir(e)
-            && t.presionada
-            && self.escritorio.is_none()
+        // Los nombres de cuenta y las contraseñas se escriben sin método.
+        self.teclado.sin_metodo(!matches!(self.modo, Modo::Terminal));
+        let salida = self.teclado.procesar(e);
+        let luces = u32::from(self.teclado.bloqueo_mayusculas()) * luz::BLOQ_MAYUS
+            + u32::from(self.teclado.bloqueo_numerico()) * luz::BLOQ_NUM;
+        if self.luces != Some(luces)
+            && let Some((t, _)) = &self.especiales
         {
-            self.tecla(s, t);
+            t.luces(luces);
+            self.luces = Some(luces);
+        }
+        self.de_teclado(s, salida);
+    }
+
+    fn de_teclado(&mut self, s: &mut Servidor, salida: teclado::Salida) {
+        // Las teclas de la máquina valen también con el escritorio abierto; lo
+        // de abrir programas es suyo.
+        for a in &salida.acciones {
+            match a {
+                Accion::Suspender => {
+                    if let Err(f) = self.suspender() {
+                        println!("\nsistema: {}", f);
+                    }
+                }
+                Accion::Apagar => self.apagar(s, energia::APAGAR),
+                a if !a.del_escritorio() => {
+                    if let Some((t, _)) = &self.especiales {
+                        t.hacer(a);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if self.escritorio.is_some() {
+            return;
+        }
+        if let Some(nombre) = &salida.cambio {
+            if let Some((_, c)) = &self.especiales
+                && let Err(f) = c.fijar("teclado.activa", nombre, None)
+            {
+                println!("\nsistema: no se anotó la distribución puesta: {}", f);
+            }
+            match &self.terminal {
+                Some(t) if matches!(self.modo, Modo::Terminal) => {
+                    t.candidatas(Some(&format!("teclado: {}", nombre)));
+                    self.encimado = true;
+                }
+                _ => {
+                    println!("\nteclado: {}", nombre);
+                    self.repintar();
+                }
+            }
+        } else if (salida.panel || (self.encimado && !salida.teclas.is_empty()))
+            && matches!(self.modo, Modo::Terminal)
+            && let Some(t) = &self.terminal
+        {
+            let panel = self.teclado.panel().map(|p| p.renglon());
+            t.candidatas(panel.as_deref());
+            self.encimado = panel.is_some();
+        }
+        for (t, _) in &salida.teclas {
+            let t = *t;
+            if t.presionada {
+                self.tecla(s, t);
+            }
         }
     }
 
@@ -1336,6 +1512,7 @@ impl Atender for Estado {
         match p.clave {
             CLAVE_TECLADO => self.teclas(s),
             CLAVE_APLICADOR => self.avisos_del_aplicador(s),
+            CLAVE_PLATAFORMA => self.de_plataforma(s),
             CLAVE_ENERGIA => {
                 let Some(a) = &self.avisos_energia else { return };
                 loop {
@@ -1371,7 +1548,8 @@ impl Atender for Estado {
         if self.terminal.as_ref().is_some_and(Terminal::hay_pendiente) {
             return plazo_en(Duracion::desde_ms(20));
         }
-        self.tras_instalar.as_ref().and_then(|x| x.1).map_or(PLAZO_INFINITO, Instante::plazo)
+        let propio = self.tras_instalar.as_ref().and_then(|x| x.1).map_or(PLAZO_INFINITO, Instante::plazo);
+        self.teclado.proximo_plazo().map_or(propio, |t| propio.min(t.plazo()))
     }
 
     fn vuelta(&mut self, s: &mut Servidor) {
@@ -1394,6 +1572,10 @@ impl Atender for Estado {
         }
         if let Some(t) = &mut self.terminal {
             t.vaciar();
+        }
+        if self.teclado.proximo_plazo().is_some_and(Instante::vencido) {
+            let salida = self.teclado.vencer();
+            self.de_teclado(s, salida);
         }
         if self.tras_instalar.as_ref().and_then(|x| x.1).is_some_and(Instante::vencido) {
             self.entrar_instalado(s);

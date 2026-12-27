@@ -19,14 +19,14 @@ use controlador::modulo::Diario;
 use controlador::{Avisos, Fallo, espera};
 use hid::{Llegada, TipoInforme, Transporte};
 
-const AVISO: u32 = 1;
-const PLAZO_MS: u32 = 100;
-const RESPUESTA_MS: u64 = 1000;
-const CONSULTA_MS: u64 = 10;
+pub const AVISO: u32 = 1;
+pub const PLAZO_MS: u32 = 100;
+pub const RESPUESTA_MS: u64 = 1000;
+pub const CONSULTA_MS: u64 = 10;
 /// Informes seguidos que se sacan de una vez.
-const SEGUIDOS: usize = 32;
+pub const SEGUIDOS: usize = 32;
 /// El `_DSM` de HID sobre SPI, en su revisión 2.
-const GUID: Option<[u8; 16]> = biblioteca::acpi::uuid("6e2ac436-0fcf-41af-a265-b32a220dcfab");
+pub const GUID: Option<[u8; 16]> = biblioteca::acpi::uuid("6e2ac436-0fcf-41af-a265-b32a220dcfab");
 const REVISION: u64 = 2;
 
 const DATOS: u8 = 1;

@@ -26,12 +26,13 @@ use administrador::{AparatoPublicado, Apertura, BusAparato, Cliente as Administr
 use biblioteca as nv;
 use controlador::buses::acpi::{AparatoAcpi as _, Valor};
 use controlador::buses::gpio::Gpio;
-use controlador::buses::i2c::BusI2c;
+use controlador::buses::i2c::{BusI2c, Tramo};
 use controlador::buses::sdio::AparatoSdio;
 use controlador::buses::serie::{ModoSerie, Paridad, PuertoSerie};
 use controlador::buses::spi::{BusSpi, ModoSpi};
 use controlador::buses::virtio::AparatoVirtio;
 use controlador::buses::vmbus::CanalVmbus;
+use controlador::buses::xen::AparatoXen;
 use controlador::remoto::acpi::{Local, SinGpio, candidatas, normal};
 use controlador::remoto::{self, Compuerta, Lector, Llegada, Prestado, Salida, Servidor};
 use controlador::{Causa, Con, Fallo, Identidad};
@@ -42,7 +43,7 @@ use nv::sinc::Mutex;
 use nv::tiempo::monotonico;
 use nv::{Canal, Error, Puerto, eprintln};
 
-use crate::sondeo;
+use crate::{apple, paneles, sondeo};
 
 const PILA: usize = 512 * 1024;
 const COLA: u64 = 0;
@@ -67,6 +68,7 @@ pub(crate) enum Cosa {
     Sdio(Prestado<Box<dyn AparatoSdio>>),
     Virtio(Prestado<Box<dyn AparatoVirtio>>),
     Vmbus(Prestado<Box<dyn CanalVmbus>>),
+    Xen(Prestado<Box<dyn AparatoXen>>),
 }
 
 /// Un controlador en marcha, para el hilo.
@@ -108,7 +110,12 @@ pub(crate) struct Hijos {
 }
 
 impl Hijos {
-    pub fn empezar(administrador: Administrador, esperados: Arc<Esperados>) -> Result<Hijos, Fallo> {
+    pub fn empezar(
+        administrador: Administrador,
+        esperados: Arc<Esperados>,
+        ssif: Option<u16>,
+        equipo: Option<(String, String)>,
+    ) -> Result<Hijos, Fallo> {
         let puerto = Puerto::crear().con("PuertoCrear")?;
         let copia = Puerto::desde_manija(puerto.duplicar_igual().con("ManijaDuplicar del puerto")?);
         let cola = Arc::new(Mutex::new(VecDeque::new()));
@@ -119,12 +126,15 @@ impl Hijos {
             notas: Arc::clone(&notas),
             administrador,
             esperados,
+            ssif,
             padres: Vec::new(),
             aparatos: Vec::new(),
             publicadas: Vec::new(),
             conexiones: Vec::new(),
             siguiente: PROVEEDORES,
             revisar: i64::MAX,
+            no_son_de_apple: Vec::new(),
+            equipo,
         };
         nv::hilo::crear("buses hijos", PILA, Box::new(move || h.correr()))
             .map(nv::hilo::HiloUnido::desprender)
@@ -207,6 +217,8 @@ struct Hilo {
     notas: Arc<Mutex<VecDeque<String>>>,
     administrador: Administrador,
     esperados: Arc<Esperados>,
+    /// Dónde dice SMBIOS que está un BMC en el SMBus.
+    ssif: Option<u16>,
     padres: Vec<Padre>,
     aparatos: Vec<Tomado>,
     publicadas: Vec<Publicada>,
@@ -215,6 +227,10 @@ struct Hilo {
     siguiente: u64,
     /// Cuándo volver a mirar.
     revisar: i64,
+    /// Los hijos de un controlador SPI ya mirados y sin propiedades de Apple.
+    no_son_de_apple: Vec<String>,
+    /// Fabricante y nombre del equipo, para el controlador del 8042.
+    equipo: Option<(String, String)>,
 }
 
 // --- Los modos que dice el ACPI ----------------------------------------------------------------
@@ -293,6 +309,50 @@ fn identidad(aparato: &AparatoAcpi) -> Result<Identidad, Fallo> {
     }
     let vistos: Vec<&str> = nombres.iter().map(String::as_str).collect();
     Ok(Identidad::acpi(&vistos))
+}
+
+/// HID sobre I²C por cualquiera de sus identificadores.
+fn es_hid(identidad: &Identidad) -> bool {
+    identidad.textos.iter().any(|t| matches!(t.as_str(), "PNP0C50" | "ACPI0C50" | "hid-over-i2c"))
+}
+
+/// El descriptor de informes de un aparato HID sobre I²C (1.0, 5.1), para saber
+/// por sus usos quién lo atiende. Solo lee.
+fn descriptor_hid(
+    aparato: &AparatoAcpi,
+    bus: &dyn BusI2c,
+    compuerta: &Compuerta,
+    lugar: &remoto::i2c::Lugar,
+) -> Result<Vec<u8>, Fallo> {
+    if aparato.info().tiene & tiene::ENERGIA != 0 {
+        aparato.energia(energia::D0).con("encender el aparato")?;
+    }
+    let local = Local::nuevo(aparato.duplicar().con("ManijaDuplicar del aparato ACPI")?, None, Arc::new(SinGpio));
+    let entero = |v: Valor| match v {
+        Valor::Entero(n) => u16::try_from(n).ok(),
+        _ => None,
+    };
+    let dado = biblioteca::acpi::uuid("3cdff6f7-4267-4555-ad05-b30a3d8938de")
+        .and_then(|guid| local.dsm(guid, 1, 1, Valor::Paquete(Vec::new())).ok())
+        .and_then(entero);
+    let registro = match dado {
+        Some(r) => r,
+        None => local.propiedad("hid-descr-addr")?.and_then(entero).ok_or_else(|| Fallo::protocolo("no dice dónde está su descriptor HID"))?,
+    };
+    let leer = |registro: u16, destino: &mut [u8]| {
+        compuerta.pasar()?;
+        let tramos = &mut [Tramo::Escribir(&registro.to_le_bytes()), Tramo::Leer(destino)];
+        bus.transferir(lugar.direccion, lugar.diez_bits, lugar.velocidad, tramos, 200)
+    };
+    let mut hid = [0u8; 30];
+    leer(registro, &mut hid)?;
+    let largo = usize::from(u16::from_le_bytes([hid[4], hid[5]]));
+    if !(1..=4096).contains(&largo) {
+        return Err(Fallo::protocolo(format!("su descriptor de informes dice medir {} bytes", largo)));
+    }
+    let mut informes = alloc::vec![0u8; largo];
+    leer(u16::from_le_bytes([hid[6], hid[7]]), &mut informes)?;
+    Ok(informes)
 }
 
 /// Los aparatos que nombra su `_DEP`, cada uno con los lugares donde puede estar.
@@ -462,6 +522,9 @@ impl Hilo {
         let de = format!("{}/{}", entrada.ruta(), lugar);
         let (bus, identidad, ruta, nombre) = match cosa {
             Cosa::I2c(b) => {
+                if primera && entrada.es_pci() && (entrada.clase, entrada.subclase) == (0x0c, 0x05) {
+                    self.publicar_panel(id, lugar, &entrada, b, &compuerta);
+                }
                 // Solo la primera salida de un SMBus del chipset: ahí van los módulos.
                 if entrada.es_pci() && (entrada.clase, entrada.subclase) == (0x0c, 0x05) {
                     self.publicar_del_chipset(id, lugar, primera, &entrada, b, &compuerta);
@@ -491,6 +554,11 @@ impl Hilo {
                 (BusAparato::Virtio, Identidad::virtio(a.tomar().tipo(), u32::from(entrada.subsistema_fabricante)), format!("virtio:{}", de), "virtio")
             }
             Cosa::Vmbus(c) => (BusAparato::Vmbus, Identidad::vmbus(c.tomar().tipo()), format!("vmbus:{}", de), "vmbus"),
+            Cosa::Xen(a) => {
+                let tipo = a.tomar().tipo();
+                let id = Identidad::otro(controlador::buses::xen::BUS, &[tipo.as_str()]);
+                (BusAparato::Otro(controlador::buses::xen::BUS), id, format!("xen:{}", de), "xen")
+            }
         };
         let que = AparatoPublicado { padre: entrada.direccion, ..AparatoPublicado::nuevo(bus, identidad, &ruta, nombre) };
         let entregable = match cosa {
@@ -532,6 +600,9 @@ impl Hilo {
                 halladas.push((d, &["jc42"], "jc42"));
             }
             halladas.extend(memorias.into_iter().map(|(d, n)| (d, n, "spd")));
+            if let Some(d) = self.ssif.filter(|d| !ocupadas.contains(d)) {
+                halladas.push((d, &["ipmi-ssif"], "bmc"));
+            }
         }
         for d in sondeo::luces(bus, compuerta, &ocupadas) {
             halladas.push((d, &["ene-rgb"], "luces"));
@@ -544,6 +615,51 @@ impl Hilo {
             };
             let donde = remoto::i2c::Lugar { direccion, diez_bits: false, velocidad: bus.velocidad_maxima().min(100_000) };
             if let Err(f) = self.publicar(que, id, lugar, Entregable::I2c(Arc::clone(comun), donde), None) {
+                self.avisar(format!("{}", f));
+            }
+        }
+    }
+
+    /// Lo del puntero PS/2 que sale por el SMBus del chipset: el nombre del
+    /// equipo y el panel que además contesta ahí. El panel se publica primero
+    /// como relevo, con el que el 8042 calla su puerto, y después como panel.
+    fn publicar_panel(&mut self, id: u32, lugar: &str, entrada: &EntradaAparato, comun: &Arc<dyn BusI2c>, compuerta: &Compuerta) {
+        let lista = match self.administrador.listar() {
+            Ok((l, _)) => l,
+            Err(e) => {
+                self.avisar(format!("no se buscó el panel por SMBus: la lista de aparatos: {} ({:?})", e.nombre(), e));
+                return;
+            }
+        };
+        let mut punteros = Vec::new();
+        for e in lista.iter().filter(|e| e.bus == codigo_bus::ACPI) {
+            match self.administrador.identidad(e) {
+                Ok(i) if paneles::es_puntero(&i.textos) => punteros.push(i.textos),
+                Ok(_) => {}
+                Err(x) => self.anotar(format!("{}: sin su identidad: {} ({:?})", e.ruta(), x.nombre(), x)),
+            }
+        }
+        if punteros.is_empty() {
+            return;
+        }
+        let ocupadas = self.reclamadas(id);
+        let velocidad = comun.velocidad_maxima().min(100_000);
+        let mut publicar = Vec::new();
+        if let Some((fabricante, producto)) = &self.equipo {
+            let ids = Identidad::otro("i2c", &["equipo-ps2", fabricante, producto]);
+            let sin_bus: Arc<dyn BusI2c> = Arc::new(paneles::SinBus);
+            publicar.push((ids, sin_bus, 0, "equipo"));
+        }
+        if let Some(panel) = paneles::hallar(&**comun, compuerta, &punteros, &ocupadas) {
+            for (nombre, corto) in [(panel.relevo, "relevo"), (panel.nombre, "panel")] {
+                publicar.push((Identidad::otro("i2c", &[nombre]), Arc::clone(comun), panel.direccion, corto));
+            }
+        }
+        for (identidad, bus, direccion, corto) in publicar {
+            let ruta = format!("i2c:{}/{}/{:02x}/{}", entrada.ruta(), lugar, direccion, corto);
+            let que = AparatoPublicado { padre: entrada.direccion, ..AparatoPublicado::nuevo(BusAparato::I2c, identidad, &ruta, corto) };
+            let donde = remoto::i2c::Lugar { direccion, diez_bits: false, velocidad };
+            if let Err(f) = self.publicar(que, id, lugar, Entregable::I2c(bus, donde), None) {
                 self.avisar(format!("{}", f));
             }
         }
@@ -600,6 +716,14 @@ impl Hilo {
                 falta = true;
                 continue;
             };
+            let conexiones = if conexiones.is_empty() {
+                match self.de_apple(e) {
+                    Some(c) => c,
+                    None => continue,
+                }
+            } else {
+                conexiones
+            };
             if conexiones.iter().all(|c| self.bus_de(c).is_none()) {
                 continue;
             }
@@ -619,6 +743,49 @@ impl Hilo {
         if falta {
             self.revisar = monotonico().saturating_add(REVISION);
         }
+    }
+
+    /// La conexión de un aparato sin `_CRS` que cuelga de un controlador SPI,
+    /// según las propiedades de Apple. Lo deja tomado si es de esos.
+    fn de_apple(&mut self, e: &EntradaAparato) -> Option<Arc<Vec<Conexion>>> {
+        let ruta = normal(e.ruta().strip_prefix("acpi:").unwrap_or(e.ruta()));
+        let (madre, _) = ruta.rsplit_once('.')?;
+        let es_spi = |p: &Padre| p.ruta.as_deref() == Some(madre) && p.cosas.iter().any(|(_, c)| matches!(c, Cosa::Spi(_)));
+        if !self.padres.iter().any(es_spi) || self.no_son_de_apple.iter().any(|n| n == e.nombre()) {
+            return None;
+        }
+        // Ocupado o tardando: otra vez será.
+        let Ok(Obtenido::Acpi(aparato, testigo)) = self.administrador.tomar_de_bus(e.nombre()) else { return None };
+        let copia = match aparato.duplicar() {
+            Ok(c) => Local::nuevo(c, None, Arc::new(SinGpio)),
+            Err(x) => {
+                self.anotar(format!("{}: ManijaDuplicar del aparato ACPI: {} ({:?})", ruta, x.nombre(), x));
+                return None;
+            }
+        };
+        let bus = match apple::conexion(&copia) {
+            Ok(Some(b)) => b,
+            otro => {
+                if let Err(f) = otro {
+                    self.avisar(format!("{}", f));
+                }
+                self.no_son_de_apple.push(String::from(e.nombre()));
+                return None;
+            }
+        };
+        let lista = Arc::new(alloc::vec![Conexion { rutas: alloc::vec![String::from(madre)], indice: 0, bus }]);
+        self.conexiones.retain(|(n, _)| n != e.nombre());
+        self.conexiones.push((String::from(e.nombre()), Arc::clone(&lista)));
+        let dependencias = dependencias(&aparato);
+        self.aparatos.push(Tomado {
+            nombre: String::from(e.nombre()),
+            aparato: Arc::new(aparato),
+            _testigo: testigo,
+            dependencias,
+            desde: monotonico(),
+            fallidas: Vec::new(),
+        });
+        Some(lista)
     }
 
     /// Toma uno y publica sus conexiones. `false` si todavía espera algo.
@@ -707,6 +874,15 @@ impl Hilo {
             ruta.push_str(&format!("#{}", numero));
         }
         let mut que = AparatoPublicado::nuevo(bus, identidad.clone(), &ruta, prefijo);
+        if let Entregable::I2c(b, lugar) = &entregable
+            && es_hid(identidad)
+            && let Some(compuerta) = self.padres.iter().find(|p| p.id == padre).map(|p| &p.compuerta)
+        {
+            match descriptor_hid(aparato, &**b, compuerta, lugar) {
+                Ok(descriptor) => que.identidad.anotar_hid(&descriptor),
+                Err(f) => eprintln!("buses: el descriptor de informes de {}: {}", ruta, f),
+            }
+        }
         if let Some(d) = direccion_padre {
             que.padre = d;
         }
@@ -771,6 +947,7 @@ impl Hilo {
             Entregable::Otra(Cosa::Sdio(f)) => (String::from("sdio"), Box::new(remoto::sdio::Atendido::nuevo(Arc::clone(f)))),
             Entregable::Otra(Cosa::Virtio(a)) => (String::from("virtio"), Box::new(remoto::virtio::Atendido::nuevo(Arc::clone(a)))),
             Entregable::Otra(Cosa::Vmbus(c)) => (String::from("vmbus"), Box::new(remoto::vmbus::Atendido::nuevo(Arc::clone(c)))),
+            Entregable::Otra(Cosa::Xen(a)) => (String::from("xen"), Box::new(remoto::xen::Atendido::nuevo(Arc::clone(a)))),
             Entregable::Otra(_) => return Err(Fallo::protocolo("una publicación sin su aparato")),
         };
         let servidor = Box::new(Encendido { dentro, aparato: acpi_encender });

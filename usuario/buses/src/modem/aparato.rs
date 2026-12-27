@@ -13,13 +13,16 @@ use biblioteca as nv;
 use controlador::familias::modem::Habla;
 use modem::at::{self, At};
 use modem::fcc::{self, Metodo};
+use modem::mando::InfoModem;
 use modem::mbim::Mbim;
 use modem::ppp::{Fase, Ppp};
 use modem::qmi::Qmi;
+use modem::xmmrpc::XmmRpc;
 use modem::{Apn, Clase, ConfigIp, ErrorModem, EstadoSim, Evento, FormatoDatos, Identidad, Protocolo, R, Registro};
 use nv::eprintln;
 use nv::tiempo::monotonico;
 
+use super::guardado::Guardado;
 use super::nucleo::{CanalModem, Nucleo, Via};
 
 const S: i64 = 1_000_000_000;
@@ -43,6 +46,17 @@ pub struct Deseada {
     fallos: u32,
 }
 
+impl Deseada {
+    pub fn nueva(sesion: u8, apn: Apn, reintento: i64) -> Deseada {
+        Deseada { sesion, apn, conectada: false, config: ConfigIp::default(), reintento, fallos: 0 }
+    }
+
+    pub fn reintentar(&mut self, cuando: i64) {
+        self.reintento = cuando;
+        self.fallos = 0;
+    }
+}
+
 pub struct Aparato {
     pub ubicacion: String,
     /// «modem0»…
@@ -64,10 +78,17 @@ pub struct Aparato {
     revision: i64,
     datos_activos: bool,
     qmap: u8,
+    /// Lo que se recuerda entre arranques, común a todos los módems.
+    pub guardado: Rc<RefCell<Guardado>>,
+    /// La última foto del estado y cuándo se sacó (0: hay que sacarla).
+    /// El canal de la eUICC que un programa tiene abierto.
+    pub canal_esim: Option<u8>,
+    pub info: InfoModem,
+    pub info_en: i64,
 }
 
 impl Aparato {
-    pub fn nuevo(ubicacion: String, nombre: String, nucleo: Rc<RefCell<Nucleo>>) -> Aparato {
+    pub fn nuevo(ubicacion: String, nombre: String, nucleo: Rc<RefCell<Nucleo>>, guardado: Rc<RefCell<Guardado>>) -> Aparato {
         Aparato {
             ubicacion,
             nombre,
@@ -84,6 +105,10 @@ impl Aparato {
             revision: 0,
             datos_activos: false,
             qmap: 0,
+            guardado,
+            canal_esim: None,
+            info: InfoModem::default(),
+            info_en: 0,
         }
     }
 
@@ -134,13 +159,17 @@ impl Aparato {
     pub fn abrir(&mut self) {
         self.cerrar();
         let puertos = self.puertos();
-        for habla in [Habla::Mbim, Habla::Qmi, Habla::At] {
+        for habla in [Habla::Mbim, Habla::Qmi, Habla::XmmRpc, Habla::At] {
             for &(parte, puerto, _, maximo) in puertos.iter().filter(|p| p.2 == habla) {
                 let canal = self.canal(parte, puerto, maximo);
                 let mut p: Box<dyn Protocolo> = match habla {
                     Habla::Mbim => Box::new(Mbim::nuevo(canal)),
                     Habla::Qmi => Box::new(Qmi::nuevo(canal)),
                     Habla::At => Box::new(At::nuevo(canal)),
+                    Habla::XmmRpc => {
+                        let Some(&(p_at, i_at, _, m_at)) = puertos.iter().find(|p| p.2 == Habla::At) else { continue };
+                        Box::new(XmmRpc::nuevo(canal, At::nuevo(self.canal(p_at, i_at, m_at))))
+                    }
                 };
                 match p.iniciar() {
                     Ok(()) => {
@@ -158,7 +187,8 @@ impl Aparato {
         let Some(nombre) = self.principal.as_ref().map(|p| p.nombre()) else {
             return self.anotar(String::from("ningún puerto de control contesta"));
         };
-        if nombre != "AT" {
+        // XMMRPC ya lleva el puerto AT dentro.
+        if nombre != "AT" && !puertos.iter().any(|p| p.2 == Habla::XmmRpc) {
             for &(parte, puerto, _, maximo) in puertos.iter().filter(|p| p.2 == Habla::At) {
                 let mut a = At::nuevo(self.canal(parte, puerto, maximo));
                 if a.iniciar().is_ok() {
@@ -175,6 +205,8 @@ impl Aparato {
         }
         let sim = self.principal.as_mut().map(|p| p.sim().map_or_else(|e| e.texto, |s| s.texto())).unwrap_or_default();
         self.anotar(format!("{} {} por {}; SIM: {}", self.identidad.fabricante, self.identidad.modelo, nombre, sim));
+        self.info_en = 0;
+        self.aplicar_guardado();
         self.revision = monotonico().saturating_add(REVISION_NS);
     }
 
@@ -186,6 +218,7 @@ impl Aparato {
         }
         self.auxiliar = None;
         self.principal_en = None;
+        self.canal_esim = None;
         for d in &mut self.deseadas {
             d.conectada = false;
         }
@@ -265,14 +298,15 @@ impl Aparato {
     /// El desbloqueo FCC, a pedido del usuario.
     pub fn desbloquear(&mut self) -> R<String> {
         let (v, p) = self.identificador();
-        let metodos = fcc::metodos(v, p);
+        let modelo = self.nucleo.borrow().modelo_smbios.clone();
+        let metodos = fcc::metodos(v, p, modelo.as_deref());
         if metodos.is_empty() {
             return Err(ErrorModem::no_soportado(&format!("desbloqueo FCC documentado para {:04x}:{:04x}", v, p)));
         }
         let mut ultimo = ErrorModem::no_soportado("desbloqueo FCC: falta el puerto que pide");
         for m in metodos {
             let r = match (m, &mut self.auxiliar, &mut self.principal) {
-                (Metodo::At(_), Some(a), _) => a.desbloquear(&m),
+                (Metodo::At(..), Some(a), _) => a.desbloquear(&m),
                 (_, _, Some(p)) => p.desbloquear(&m),
                 _ => continue,
             };
@@ -297,7 +331,7 @@ impl Aparato {
             return Err(ErrorModem::nuevo(Clase::Argumento, format!("este módem admite {} conexiones de datos", sesiones.max(1))));
         }
         self.desconectar(sesion);
-        self.deseadas.push(Deseada { sesion, apn, conectada: false, config: ConfigIp::default(), reintento: 0, fallos: 0 });
+        self.deseadas.push(Deseada::nueva(sesion, apn, 0));
         self.intentar(sesion)
     }
 
@@ -306,6 +340,7 @@ impl Aparato {
         let Some(apn) = self.deseadas.iter().find(|d| d.sesion == sesion).map(|d| d.apn.clone()) else {
             return Err(ErrorModem::rechazado("no se pidió esa conexión"));
         };
+        self.info_en = 0;
         let r = self.establecer(sesion, &apn);
         let r = self.vigilar(r);
         let ahora = monotonico();
@@ -374,6 +409,7 @@ impl Aparato {
                         max_datagramas: oferta.max_datagramas,
                         enlace: oferta.enlace,
                         interfaz: oferta.interfaz,
+                        ethernet: false,
                     };
                     let acordado = match self.protocolo()?.preparar_datos(&pedido) {
                         Ok(f) => f,
@@ -385,7 +421,9 @@ impl Aparato {
                     let activado = {
                         let mut n = self.nucleo.borrow_mut();
                         let p = n.parte(parte).ok_or_else(|| ErrorModem::nuevo(Clase::Ausente, "el módem ya no está"))?;
-                        p.ctl.activar_datos(acordado.qmap, acordado.max_descarga)
+                        p.ctl.activar_datos(acordado.qmap, acordado.max_descarga).and_then(|()| {
+                            if acordado.ethernet { p.ctl.tramas_ethernet() } else { Ok(()) }
+                        })
                     };
                     activado.map_err(|f| ErrorModem::rechazado(format!("preparar los datos: {}", f)))?;
                     self.datos_activos = true;
@@ -491,6 +529,8 @@ impl Aparato {
         for e in eventos {
             match e {
                 Evento::Sim => {
+                    self.info_en = 0;
+                    self.ingresar_pin_guardado();
                     let t = self.principal.as_mut().and_then(|p| p.sim().ok()).map(|s| s.texto()).unwrap_or_default();
                     self.anotar(format!("SIM: {}", t));
                 }

@@ -33,12 +33,9 @@ pub mod operacion {
     /// Cancelar lo que hace la llave FIDO que dice el texto. Va por otra conexión
     /// que la del intercambio, y la pueden pedir las limitadas a `fido`.
     pub const CANCELAR: u32 = 8;
-    /// Va adjunta una conexión con `archivos`: desde ahí se leen y se guardan
-    /// las decisiones del usuario (lo que negó de los periféricos).
+    /// Dónde guarda lo suyo una familia: su nombre y un canal con `archivos`
+    /// adjunto.
     pub const ALMACEN: u32 = 9;
-    /// Otra conexión igual que esta: la operación que en todos los servicios usa
-    /// quien los une a sus clientes (`entorno::llamar::CONECTAR`).
-    pub const UNIR: u32 = 0xffff_0001;
 }
 
 /// Bytes de texto de una respuesta como mucho.

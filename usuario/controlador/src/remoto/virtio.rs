@@ -31,6 +31,7 @@ const LEER_CONFIG: u32 = PRIMERA_ORDEN + 9;
 const ESCRIBIR_CONFIG: u32 = PRIMERA_ORDEN + 10;
 const AVISAR_CONFIG: u32 = PRIMERA_ORDEN + 11;
 const NECESITA_REINICIO: u32 = PRIMERA_ORDEN + 12;
+const REINICIAR_COLA: u32 = PRIMERA_ORDEN + 13;
 
 const PLAZO_REINICIO_MS: u32 = 10_000;
 
@@ -98,6 +99,12 @@ impl AparatoVirtio for Cliente {
         let mut p = Escritor::nuevo();
         p.u16(cola).u16(donde.cantidad).u64(donde.descriptores).u64(donde.disponibles).u64(donde.usados);
         self.enlace.con_aviso(ACTIVAR, &mut p, avisos, aviso)
+    }
+
+    fn reiniciar_cola(&self, cola: u16) -> Result<(), Fallo> {
+        let mut p = Escritor::nuevo();
+        p.u16(cola);
+        self.enlace.pedir(REINICIAR_COLA, &p, PLAZO_REINICIO_MS).map(drop)
     }
 
     fn confirmar(&self, cola: u16) -> Result<(), Fallo> {
@@ -193,6 +200,7 @@ impl Servidor for Atendido {
                 let donde = ColaVirtio { cantidad: p.u16()?, descriptores: p.u64()?, disponibles: p.u64()?, usados: p.u64()? };
                 a.activar_cola(cola, donde, &llega.aviso(p)?, 0)?;
             }
+            REINICIAR_COLA => a.reiniciar_cola(p.u16()?)?,
             CONFIRMAR => a.confirmar(p.u16()?)?,
             AVISAR => a.avisar(p.u16()?),
             LISTO => a.listo()?,

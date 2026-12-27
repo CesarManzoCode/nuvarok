@@ -79,11 +79,15 @@ pub fn uso_wacom(uso: u32) -> u32 {
     }
     let (sub, bajo) = (uso >> 8 & 0xff, uso & 0xff);
     if pagina == 0xff0d {
+        // El aro es un dial.
+        if uso & 0xffff == 0x0138 {
+            return 0x0001_0037;
+        }
         // Las teclas rápidas pasan a la página de botones.
         if (0x0910..=0x0933).contains(&(uso & 0xffff)) {
             return 0x0009_0000 | ((uso & 0xffff) - 0x0910 + 1);
         }
-        let propio = matches!(uso & 0xffff, 0x36 | 0x5c | 0x5d | 0x77 | 0x132 | 0x136..=0x139 | 0x1d0 | 0x220);
+        let propio = matches!(uso & 0xffff, 0x36 | 0x5c | 0x5d | 0x77 | 0x132 | 0x136 | 0x137 | 0x139 | 0x1d0 | 0x220);
         if propio || matches!(sub, 0x04 | 0x09 | 0x0d | 0x10) {
             return uso;
         }

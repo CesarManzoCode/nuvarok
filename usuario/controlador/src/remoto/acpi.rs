@@ -314,6 +314,10 @@ impl AparatoAcpi for Local {
         String::from(self.aparato.ruta())
     }
 
+    fn asignar(&self, plantilla: &[u8]) -> Result<(), Fallo> {
+        self.aparato.asignar(plantilla).con("AcpiAparatoOperar (_SRS)")
+    }
+
     fn recursos(&self) -> Result<Vec<Recurso>, Fallo> {
         Ok(self.lista()?.into_iter().map(|(r, _)| r).collect())
     }

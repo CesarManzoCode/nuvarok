@@ -781,7 +781,7 @@ grupo con FAT e instantánea, lo cierra y lo vuelve a abrir.
 
 ### Manejadores que no corren siempre
 `en_caliente`: un hilo lanza los de `Cuando` distinto de `Siempre` que tengan un aparato, al
-encender y cuando aparezca uno. Los `ConAparatoOPedido` (`impresion` y `buses`) se lanzan además con
+encender y cuando aparezca uno. Los `ConAparatoOPedido` (`impresion`, `camara` y `buses`) se lanzan además con
 el primer pedido: `a_pedido` entrega a `sistema` un extremo de canal antes de que el servicio
 exista, un hilo espera a que llegue algo y, al lanzarlo, le pasa el otro extremo con
 `CONECTAR`. Si no se puede lanzar, el que pidió ve la conexión cerrada. `sistema` recibe así

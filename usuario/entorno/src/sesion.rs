@@ -38,7 +38,7 @@ pub const DISTRIBUCIONES: &str = "distribuciones";
 /// Conexión con el servicio de impresión (`impresion::Cliente`); se pide con
 /// `sistema.canal`.
 pub const IMPRESION: &str = "impresion";
-/// Solo `linux.elf` y `distribuciones.elf`: conexión con `red`; y solo
+/// Solo `linux.elf`, `distribuciones.elf` e `interprete.elf`: conexión con `red`; y solo
 /// `linux.elf`: conexión con `sonido`.
 pub const RED: &str = "red";
 pub const SONIDO: &str = "sonido";
@@ -48,6 +48,13 @@ pub const WIFI: &str = "wifi";
 /// Solo el intérprete la recibe entera; los demás programas, limitada a abrir y
 /// usar lo que el usuario no haya negado.
 pub const BUSES: &str = "buses";
+/// Se pide al `sistema` (`CANAL`): conexión con la familia de módems celulares
+/// (`modem::mando`).
+pub const MODEM: &str = "modem";
+/// Se pide al `sistema` (`CANAL`): conexión con `camara`. Los programas del
+/// sistema reciben la del dueño; los demás, una a su nombre, y la personalidad
+/// de Linux una desde la que abre las de sus programas.
+pub const CAMARA: &str = "camara";
 /// Canal con un solo mensaje: los argumentos (`Escritor::textos`).
 pub const ARGUMENTOS: &str = "argumentos";
 /// Solo `escritorio.elf`: conexiones con `video` y con `usb`.

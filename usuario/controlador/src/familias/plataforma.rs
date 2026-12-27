@@ -21,6 +21,7 @@ use alloc::vec::Vec;
 use biblioteca::Memoria;
 use biblioteca::interfaz::Paquete;
 
+use crate::remoto::hid::PedidoHid;
 use crate::buses::acpi::Valor;
 use crate::fallo::Fallo;
 use crate::familias::Comun;
@@ -61,6 +62,9 @@ pub enum Clase {
     Ipmi,
     Huella,
     Acelerador,
+    /// Algo que se enciende y se apaga (cámara, sobremarcha del panel,
+    /// conmutador de gráfica, un radio, bloqueo de Fn). Qué es lo dice su nombre.
+    Interruptor,
 }
 
 /// Una parte de un controlador.
@@ -506,6 +510,8 @@ pub enum Lectura {
     Ipmi(InfoIpmi),
     Huella(InfoHuella),
     Acelerador(InfoAcelerador),
+    /// Si está encendido.
+    Interruptor(bool),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -526,6 +532,11 @@ pub enum Orden {
     Ipmi { funcion: u8, orden: u8, datos: Vec<u8> },
     Huella(OrdenHuella),
     Acelerador(OrdenAcelerador),
+    /// Encender o apagar un `Interruptor`.
+    Interruptor(bool),
+    /// La respuesta a `Novedad::PideSoltar`: lo que sigue en uso, o nada si ya
+    /// está todo suelto.
+    Soltado(Vec<String>),
 }
 
 pub enum Respuesta {
@@ -545,8 +556,25 @@ pub struct Suceso {
     pub que: Novedad,
 }
 
+/// Qué hay que soltar o comprobar en el resto del sistema antes de que una
+/// parte haga algo. Quien pueda (`sistema`) contesta con `Orden::Soltado`; sin
+/// respuesta, no se hace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Soltar {
+    /// Lo que vive en la base que se va a separar: discos y monitores de su
+    /// gráfica.
+    Base,
+    /// La pantalla va a quedar en la gráfica integrada o en la dedicada: que
+    /// esa esté en marcha y la otra no lleve monitores.
+    Grafica { integrada: bool },
+    /// Tras el cambio: que la pantalla interna tenga imagen en esa gráfica.
+    Imagen { integrada: bool },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Novedad {
+    /// Pide soltar o comprobar algo (ver `Soltar`).
+    PideSoltar(Soltar),
     /// Cambió lo que se lee de ella: hay que volver a leerla.
     Cambio,
     Tapa {
@@ -577,6 +605,20 @@ pub enum Rescate {
     Acpi { metodo: String, argumentos: Vec<Valor> },
     /// Un byte en un puerto que el controlador tiene habilitado.
     Puerto { puerto: u16, valor: u8 },
+    /// Un byte del controlador embebido, para el que lo tiene concedido.
+    Embebido { direccion: u8, valor: u8 },
+}
+
+/// Un aparato que un controlador de plataforma publica para que lo tome otro
+/// servicio por un canal (hoy, HID para `entrada`: ver `remoto::hid`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hijo {
+    /// Con qué lo distingue su controlador; no cambia mientras exista.
+    pub id: u16,
+    /// El bus con que se publica.
+    pub bus: &'static str,
+    /// Con qué lo elige el catálogo en ese bus, y su nombre.
+    pub nombre: &'static str,
 }
 
 /// Un controlador de plataforma. Lo llama un solo hilo, el suyo.
@@ -601,6 +643,22 @@ pub trait ControladorPlataforma: Comun {
     }
 
     fn vencer(&mut self) -> Vec<Suceso> {
+        Vec::new()
+    }
+
+    /// Los aparatos que este publica para otros servicios. Se vuelve a preguntar
+    /// tras cada aviso: lo que ya no está se retira.
+    fn hijos(&mut self) -> Vec<Hijo> {
+        Vec::new()
+    }
+
+    /// Un pedido de quien tomó el hijo `hijo`.
+    fn hijo_pedir(&mut self, _hijo: u16, _pedido: &PedidoHid) -> Result<Vec<u8>, Fallo> {
+        Err(Fallo::no_soportado("este aparato no publica otros"))
+    }
+
+    /// Los informes de entrada llegados a los hijos, cada uno con el suyo.
+    fn hijo_informes(&mut self) -> Vec<(u16, Vec<u8>)> {
         Vec::new()
     }
 

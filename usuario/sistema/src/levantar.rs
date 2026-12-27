@@ -361,6 +361,32 @@ pub fn levantar(base: &Base, archivos: &archivos::Cliente, para: Para) -> Maquin
     {
         avisos.push(format!("darle al wifi dónde guardar sus redes: {}", t));
     }
+    // La impresión se arranca aquí solo si tiene algo que recordar (equipos o
+    // trabajos sin imprimir); si no, cuando un programa la pida.
+    if para != Para::Prueba
+        && let Some(i) = &base.impresion
+        && archivos.atributos(impresion::ARCHIVO_GUARDADO).is_ok()
+        && let Err(t) = dar_almacen_impresion(i, archivos)
+    {
+        avisos.push(format!("darle a la impresión lo que tenía guardado: {}", t));
+    }
+    // Y los APN y PIN de los módems celulares.
+    if montado
+        && para != Para::Prueba
+        && let Some(b) = &base.buses
+        && let Err(t) = conexion_archivos(archivos)
+            .and_then(|c| modem::mando::dar_almacen(b, &c).map_err(|e| format!("{} ({:?})", e.nombre(), e)))
+    {
+        avisos.push(format!("darle a los módems dónde guardar lo suyo: {}", t));
+    }
+    // Y lo que se negó de los periféricos.
+    if montado
+        && para != Para::Prueba
+        && let Some(b) = &base.buses
+        && let Err(t) = dar_almacen_periferico(b, archivos)
+    {
+        avisos.push(format!("darle a los periféricos dónde guardar lo negado: {}", t));
+    }
     let mut m = Maquina {
         grupo: None,
         procesos: Vec::new(),
@@ -417,6 +443,36 @@ pub fn levantar(base: &Base, archivos: &archivos::Cliente, para: Para) -> Maquin
     }
     m.grupo = Some(grupo);
     m
+}
+
+pub fn dar_almacen_impresion(primera: &Canal, archivos: &archivos::Cliente) -> Result<(), String> {
+    impresion::dar_almacen(primera, conexion_archivos(archivos)?)
+}
+
+/// Le dice a la familia `periferico` de `buses` dónde guardar lo que se niega,
+/// sin esperar respuesta.
+fn dar_almacen_periferico(buses: &Canal, archivos: &archivos::Cliente) -> Result<(), String> {
+    // Las respuestas de las veces anteriores.
+    while buses.leer().is_ok() {}
+    let pedido = buses::protocolo::sin_esperar(buses::protocolo::operacion::ALMACEN, "periferico");
+    buses
+        .escribir_moviendo(&pedido, alloc::vec![conexion_archivos(archivos)?.en_manija()])
+        .map_err(|e| format!("CanalEscribir: {} ({:?})", e.error.nombre(), e.error))
+}
+
+/// Una conexión con `buses` que solo lista y abre puertos paralelo, para la
+/// impresión.
+pub fn dar_buses_impresion(primera: &Canal, buses: &Canal) -> Result<(), String> {
+    // Las respuestas de las veces anteriores.
+    while buses.leer().is_ok() {}
+    let (nuestro, suyo) = base::par()?;
+    let mut pedido = alloc::vec![0u8; 4];
+    pedido.extend_from_slice(&entorno::llamar::CONECTAR.to_le_bytes());
+    pedido.extend_from_slice(b"paralelo");
+    buses
+        .escribir_moviendo(&pedido, alloc::vec![suyo.en_manija()])
+        .map_err(|e| format!("CanalEscribir: {} ({:?})", e.error.nombre(), e.error))?;
+    impresion::dar_buses(primera, nuestro)
 }
 
 fn dar_almacen_bluetooth(b: &bluetooth::Cliente, archivos: &archivos::Cliente) -> Result<(), String> {

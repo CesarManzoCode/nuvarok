@@ -23,7 +23,7 @@ use alloc::vec::Vec;
 
 pub use comun::aparatos_acpi::{
     CambioGpio, InfoAparatoAcpi, InfoReposoActivo, MAX_DATOS_ESPACIO, MAX_RESULTADO, PLAZO_ESPACIO_NS, cambio_gpio,
-    energia, espacio, operacion_espacio, tiene,
+    energia, espacio, operacion_ec, operacion_espacio, operacion_puerto, tiene,
 };
 pub use comun::recursos_acpi as recursos;
 use comun::aparatos_acpi::{PedidoEspacio, RespuestaEspacio, clase_recurso, orden};

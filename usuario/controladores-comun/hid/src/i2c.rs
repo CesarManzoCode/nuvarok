@@ -14,7 +14,8 @@ use controlador::buses::i2c::{AparatoI2c, Tramo};
 use controlador::familias::entrada::{Conexion, Reanudacion};
 use controlador::modulo::Diario;
 use controlador::{Avisos, Causa, Fallo, espera};
-use hid::{Datos, Llegada, TipoInforme, Transporte};
+
+use crate::{Datos, Llegada, TipoInforme, Transporte};
 
 const AVISO_INTERRUPCION: u32 = 1;
 
@@ -202,7 +203,7 @@ pub fn arrancar(aparato: Box<dyn AparatoI2c>, avisos: Avisos, diario: &mut Diari
         version: d.version,
         conexion: Conexion::I2c,
         ruta,
-        validez: hid::rarezas::validez(d.fabricante, d.producto),
+        validez: crate::rarezas::validez(d.fabricante, d.producto),
     };
     Ok((t, informes, datos))
 }

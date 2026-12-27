@@ -98,8 +98,10 @@ impl DominioDma {
         DominioDma::nuevo(Some(f))
     }
 
-    /// Dominio de un aparato al que ninguna IOMMU traduce: bus = físico.
-    pub(super) fn directo() -> Result<Arc<DominioDma>, Error> {
+    /// Dominio sin traducción: la dirección de bus es la física. Para un aparato
+    /// al que ninguna IOMMU traduce y para lo que el anfitrión de una máquina
+    /// virtual lee por dirección física (`anfitriones`).
+    pub(crate) fn directo() -> Result<Arc<DominioDma>, Error> {
         DominioDma::nuevo(None)
     }
 

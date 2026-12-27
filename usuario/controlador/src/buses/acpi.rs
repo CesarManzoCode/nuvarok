@@ -62,6 +62,10 @@ pub trait AparatoAcpi: Send {
     /// Su ruta en el espacio de nombres (`\_SB.PCI0.I2C1.TPD0`).
     fn ruta(&self) -> String;
 
+    /// Le pone estos recursos (`_SRS`) y vuelve a leer los suyos.
+    fn asignar(&self, _plantilla: &[u8]) -> Result<(), Fallo> {
+        Err(Fallo::nuevo(Causa::NoSoportado, alloc::format!("{}: asignar recursos por este camino", self.ruta())))
+    }
     /// Los de `_CRS`.
     fn recursos(&self) -> Result<Vec<Recurso>, Fallo>;
     /// La memoria del recurso `n`: las páginas enteras que lo contienen, así que

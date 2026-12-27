@@ -98,6 +98,9 @@ pub trait Hospedada {
     }
     /// Una conexión con su protocolo propio; sin él, se cierra.
     fn conectar(&mut self, _canal: Canal) {}
+    /// Dónde guardar lo suyo: un canal con `archivos`. Solo lo da quien tiene
+    /// la conexión con el servicio.
+    fn almacen(&mut self, _archivos: Canal) {}
     /// Una operación del protocolo que es de una familia (abrir un periférico).
     /// `limite`: las clases que la conexión puede tocar, si está limitada. Con
     /// `None` la atendió; si no es suya, devuelve lo que recibió.
@@ -124,8 +127,9 @@ pub static FAMILIAS: &[Alojada] = &[
     Alojada { nombre: "usbc", crear: crate::enlace_usbc::crear },
     // Antes que thunderbolt, que se queda con el recurso del ACPI.
     Alojada { nombre: "plataforma", crear: crate::plataforma::crear },
-    Alojada { nombre: "thunderbolt", crear: crate::thunderbolt::crear },
+    // `modem` también: reinicia sus módems por el ACPI.
     Alojada { nombre: "modem", crear: crate::modem::crear },
+    Alojada { nombre: "thunderbolt", crear: crate::thunderbolt::crear },
     // Detrás de `buses`: lo que cuelga de un bus duerme antes que él.
     Alojada { nombre: "periferico", crear: crate::periferico::crear },
 ];

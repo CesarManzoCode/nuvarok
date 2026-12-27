@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 use administrador::Cliente as Administrador;
 use biblioteca as nv;
 use controlador::buses::acpi::PuertosEs;
-use controlador::buses::concesion::Concesion;
+use controlador::buses::concesion::{Concesion, Indexado};
 use controlador::remoto::acpi::Puertos;
 use controlador::{Causa, Con, Fallo};
 use nv::sinc::Mutex;
@@ -46,14 +46,21 @@ static HABILITADOS: Mutex<Vec<(u16, u16, u32)>> = Mutex::new(Vec::new());
 
 impl Concesionario {
     pub fn nuevo(recursos: &mut Vec<(String, Recurso)>, administrador: Administrador) -> Arc<Concesionario> {
-        // Los usa también `plataforma`: se copian, y se toman solo si no se dejan
-        // copiar.
-        let copiar = |nombre: &str| recursos.iter().find(|(n, _)| n == nombre).and_then(|(_, r)| r.duplicar_igual().ok());
-        let (copia, de_puertos) = (copiar(RECURSO_MEMORIA), copiar(RECURSO_PUERTOS));
+        // Las de memoria y puertos las usa también `plataforma`: se copian, y se
+        // toman solo si no se dejan copiar.
+        let copia = recursos.iter().find(|(n, _)| n == RECURSO_MEMORIA).and_then(|(_, r)| r.duplicar_igual().ok());
+        let copia_puertos = recursos.iter().find(|(n, _)| n == RECURSO_PUERTOS).and_then(|(_, r)| r.duplicar_igual().ok());
         let mut sacar = |nombre: &str| recursos.iter().position(|(n, _)| n == nombre).map(|i| recursos.swap_remove(i).1);
-        let puertos = de_puertos.map(Recurso::desde_manija).or_else(|| sacar(RECURSO_PUERTOS));
+        let puertos = copia_puertos.map(Recurso::desde_manija).or_else(|| sacar(RECURSO_PUERTOS));
         let memoria = copia.map(Recurso::desde_manija).or_else(|| sacar(RECURSO_MEMORIA));
         Arc::new(Concesionario { puertos, memoria, administrador })
+    }
+}
+
+impl Concesionario {
+    /// Donde SMBIOS dice que hay un BMC en el SMBus.
+    pub fn bmc_ssif(&self, acpi: Option<&Recurso>) -> Option<u16> {
+        crate::plataforma::chipset::bmc_ssif(acpi, self.memoria.as_ref())
     }
 }
 
@@ -95,6 +102,33 @@ pub(crate) fn habilitar(recurso: &Recurso, base: u16, cantidad: u16) -> Result<B
     Ok(Box::new(unsafe { Puertos::habilitados(base, cantidad, Box::new(uso)) }))
 }
 
+/// El cerrojo de los pares índice y dato: el SMBus y el vigilante del FCH usan
+/// el mismo desde hilos distintos de este proceso.
+static PARES: Mutex<()> = Mutex::new(());
+
+struct Par(Box<dyn PuertosEs>);
+
+impl Indexado for Par {
+    fn leer(&self, registro: u8) -> Result<u8, Fallo> {
+        let _en_uso = PARES.tomar();
+        self.0.escribir8(0, registro)?;
+        self.0.leer8(1)
+    }
+
+    fn cambiar(&self, registro: u8, quitar: u8, poner: u8) -> Result<u8, Fallo> {
+        let _en_uso = PARES.tomar();
+        self.0.escribir8(0, registro)?;
+        let habia = self.0.leer8(1)?;
+        self.0.escribir8(1, habia & !quitar | poner)?;
+        Ok(habia)
+    }
+}
+
+/// El par de `base`, con sus operaciones bajo el cerrojo común.
+pub(crate) fn indexado(recurso: &Recurso, base: u16) -> Result<Box<dyn Indexado>, Fallo> {
+    Ok(Box::new(Par(habilitar(recurso, base, 2)?)))
+}
+
 fn negado(que: String) -> Fallo {
     Fallo::nuevo(Causa::Rechazado, format!("{}: no es de lo que se concede a un controlador del chipset", que))
 }
@@ -106,11 +140,20 @@ impl Concesion for Puerta {
             && base >= PRIMERA_BASE
             && fin <= 0x1_0000
             && (fin <= CONFIGURACION_PCI.start || u32::from(base) >= CONFIGURACION_PCI.end);
-        if (base, cantidad) != FCH_INDICE && !de_smbus {
+        // El par del FCH solo se concede con cerrojo (`indexado`).
+        if !de_smbus {
             return Err(negado(format!("{} puertos desde {:#x}", cantidad, base)));
         }
         let recurso = self.0.puertos.as_ref().ok_or_else(|| Fallo::no_soportado("conceder puertos sin su recurso"))?;
         habilitar(recurso, base, cantidad)
+    }
+
+    fn indexado(&self, base: u16) -> Result<Box<dyn Indexado>, Fallo> {
+        if (base, 2) != FCH_INDICE {
+            return Err(negado(format!("el par índice/dato de {:#x}", base)));
+        }
+        let recurso = self.0.puertos.as_ref().ok_or_else(|| Fallo::no_soportado("conceder puertos sin su recurso"))?;
+        indexado(recurso, base)
     }
 
     fn memoria(&self, base: u64, largo: u64) -> Result<Memoria, Fallo> {

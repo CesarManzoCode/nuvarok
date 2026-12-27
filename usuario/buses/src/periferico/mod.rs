@@ -433,6 +433,13 @@ impl Hospedada for Familia {
         }
     }
 
+    fn almacen(&mut self, archivos: Canal) {
+        if let Err(t) = self.abrir_almacen(Archivos::nuevo(archivos)) {
+            eprintln!("buses: periferico: {}", t);
+            self.anotar(t);
+        }
+    }
+
     fn proximo_plazo(&self) -> i64 {
         let de_controladores = self.en_marcha.iter().map(|m| m.controlador.proximo_plazo());
         de_controladores.chain([self.gestor.proximo_plazo()]).min().unwrap_or(i64::MAX)
@@ -545,14 +552,6 @@ impl Hospedada for Familia {
     ) -> Option<(Option<Canal>, Responder)> {
         match (operacion, canal) {
             (operacion::PERIFERICOS, _) => responder.dar(&self.lista(limite)),
-            (operacion::ALMACEN, Some(canal)) => match self.abrir_almacen(Archivos::nuevo(canal)) {
-                Ok(()) => responder.dar(""),
-                Err(t) => {
-                    eprintln!("buses: periferico: {}", t);
-                    self.anotar(t.clone());
-                    responder.fallar(Error::EstadoIncorrecto, &t);
-                }
-            },
             (operacion::ABRIR, Some(canal)) => self.abrir(texto, canal, limite, responder),
             (operacion::SUSCRIBIR, Some(canal)) => {
                 if self.suscriptores.len() >= MAX_SUSCRIPTORES {

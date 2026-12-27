@@ -20,9 +20,13 @@ comun = { path = "../../comun" }
 biblioteca = { path = "../biblioteca" }
 entorno = { path = "../entorno" }
 impresion = { path = "../impresion" }
+teclado = { path = "../teclado" }
 archivos = { path = "../archivos" }
 usuarios = { path = "../usuarios" }
 wifi = { path = "../wifi" }
+modem = { path = "../modem" }
+red = { path = "../red" }
+camara = { path = "../camara" }
 entrada = { path = "../entrada" }
 disco = { path = "../disco" }
 optica = { path = "../optica" }

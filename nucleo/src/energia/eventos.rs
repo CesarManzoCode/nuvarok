@@ -600,6 +600,22 @@ pub fn entregar(bits: u32) {
     }
 }
 
+/// Lo que pide el anfitrión de una máquina virtual: quien decide la energía lo
+/// recibe como evento; sin nadie que escuche, se hace en orden.
+pub fn anfitrion_pide(reiniciar: bool) {
+    if hay_receptores() {
+        entregar(if reiniciar { evento_energia::REINICIO_PEDIDO } else { evento_energia::APAGADO_PEDIDO });
+        return;
+    }
+    if reiniciar {
+        crate::info!("energía: el anfitrión pide reiniciar y no hay programa que lo reciba: se reinicia");
+        super::apagado::reiniciar();
+    }
+    crate::info!("energía: el anfitrión pide apagar y no hay programa que lo reciba: se apaga en orden");
+    let Err(e) = super::apagado::apagar();
+    crate::error!("energía: no se pudo apagar: {:?}", e);
+}
+
 /// `true` si algún programa escucha los eventos de energía.
 pub fn hay_receptores() -> bool {
     SUSCRIPCIONES.lock().iter().any(|s| s.escucha())

@@ -18,6 +18,8 @@ El servicio de las gráficas (`usuario/video`) y su protocolo con el escritorio 
 programas. No conoce ninguna gráfica: cada una es un módulo de la familia `video`
 ([controlador](controlador.md)), y lo que sirve a varias está en la biblioteca
 [pantalla](pantalla.md). Módulos: [ctl-video-amdgpu](ctl-video-amdgpu.md),
+[ctl-video-nvidia-clasica](ctl-video-nvidia-clasica.md),
+[ctl-video-nvidia-gsp](ctl-video-nvidia-gsp.md),
 [ctl-video-intel-gen4](ctl-video-intel-gen4.md).
 Investigación: [I-048](../investigacion/propia/I-048.md),
 [I-073](../investigacion/externa/I-073.md),
@@ -169,9 +171,6 @@ Textos del informe, operaciones nuevas del protocolo y plazos.
 - Conmutar el panel entre dos gráficas: el panel es de la que lo tenga cableado.
 - Las de USB, virtio y VMBus dependen de que el gestor común entregue ese bus; al que no sabe
   contesta que no está soportado. Sus módulos no reciben recursos.
-- **Hyper-V:** su módulo necesita un tramo libre de los rangos de memoria de aparatos de VMBus,
-  con su dirección física, alineado a 1 MiB. Nadie se lo da
-  ([I-085](../investigacion/externa/I-085.md)).
 - Brillo de monitores externos (DDC/CI): `BRILLO` solo sirve en paneles.
 - Códecs por programa: ninguno. Sin una gráfica que sepa la norma, contesta que no hay.
 - Un cuadro codificado que no cabe en la cinta se pierde: el trabajo se toma una vez.

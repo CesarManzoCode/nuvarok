@@ -26,6 +26,7 @@ members = [
     "usuario/anfitrion",
     "usuario/buses",
     "usuario/modem",
+    "usuario/camara",
     "usuario/paquete-controladores",
     "usuario/controlador",
     "usuario/catalogo",
@@ -38,6 +39,7 @@ members = [
     "usuario/usb4",
     "usuario/controladores-comun/impresion-usb",
     "usuario/controladores-comun/nhi",
+    "usuario/controladores-comun/sensores-camara",
     "usuario/controladores-comun/buses",
     "usuario/controladores-comun/periferico",
     "usuario/tarjetas",
@@ -69,6 +71,7 @@ members = [
     "usuario/compresion",
     "usuario/impresion-formatos",
     "usuario/impresion",
+    "usuario/rasterizar",
     "usuario/paquetes",
     "usuario/cifrado",
     "usuario/raid",
@@ -110,6 +113,9 @@ members = [
     "usuario/controladores-comun/realtek-wifi-n",
     "usuario/controladores-comun/intel-pantalla",
     "usuario/controladores-comun/video-flujo",
+    "usuario/controladores-comun/marcas",
+    "usuario/controladores-comun/virtio",
+    "usuario/controladores-comun/globo",
 ]
 
 [workspace.package]

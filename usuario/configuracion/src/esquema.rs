@@ -18,6 +18,14 @@ pub enum Tipo {
     Opcion(&'static [&'static str]),
     /// Nombres separados por comas; con opciones, solo esos. Puede quedar vacía.
     Lista(&'static [&'static str]),
+    /// El nombre de una distribución de teclado.
+    Distribucion,
+    /// Varias, separadas por comas; puede quedar vacía.
+    Distribuciones,
+    /// `tecla=papel` separados por comas.
+    Reasignaciones,
+    /// `tecla=acción` separadas por comas.
+    Especiales,
     NombreMaquina,
     /// Nombre de una cuenta, o vacío.
     Persona,
@@ -44,6 +52,13 @@ impl Tipo {
             Tipo::Opcion(o) => return format!("una de: {}", o.join(", ")),
             Tipo::Lista([]) => "nombres de programas separados por comas (puede quedar vacía)",
             Tipo::Lista(o) => return format!("lista separada por comas, en el orden en que se muestran, de: {} (puede quedar vacía)", o.join(", ")),
+            Tipo::Distribucion => "el nombre de una distribución (la orden `teclado lista` las da todas)",
+            Tipo::Distribuciones => "nombres de distribuciones separados por comas (puede quedar vacía)",
+            Tipo::Reasignaciones => "cambios `tecla=papel` separados por comas: el papel es otra tecla, `altgr`, `nivel5`, `componer` o `nada` (puede quedar vacía)",
+            Tipo::Especiales => return format!(
+                "cambios `tecla=acción` separados por comas (puede quedar vacía). Teclas: {}. Acciones: nada, volumen_mas, volumen_menos, silencio, microfono, brillo_mas, brillo_menos, avion, suspender, apagar, lanzador, `abrir PROGRAMA`",
+                teclado::especiales::TECLAS.iter().map(|t| t.0).collect::<Vec<_>>().join(", ")
+            ),
             Tipo::NombreMaquina => "de 1 a 63 letras sin acentos, dígitos o guiones",
             Tipo::Persona => "nombre de una cuenta (minúsculas, dígitos, `.`, `-`, `_`), o vacío",
             Tipo::Texto => "texto libre de hasta 1024 bytes, sin comillas (puede quedar vacío)",
@@ -86,9 +101,13 @@ pub const SECCIONES: &[(&str, &str)] = &[
     ("sistema", "La máquina y lo que pasa al entrar."),
     ("ancla", "Qué está protegido. Con `si`, hacer eso pide el super sudo (la llave del dueño, que se define al instalar)."),
     ("wifi", "La radio Wi-Fi."),
+    ("modem", "Los datos móviles."),
+    ("camara", "Qué programas pueden usar las cámaras."),
+    ("television", "Qué programas pueden usar los sintonizadores de televisión."),
     ("teclado", "El teclado."),
     ("raton", "El ratón y el panel táctil."),
     ("pantalla", "El monitor."),
+    ("impresion", "Lo que el diálogo de impresión trae puesto."),
     ("energia", "Consumo, suspensión y el botón de encendido."),
     ("hora", "Zona horaria y sincronización del reloj."),
     ("red", "La conexión de red."),
@@ -163,9 +182,51 @@ claves! {
         "Al escribir una orden que Nuvarok no tiene, se busca primero en esta distribución (arch, debian o fedora) y después en las demás instaladas. Vacío = la primera que se instaló.",
         ["distribucion = arch", "distribucion ="];
 
-    "teclado.distribucion" Opcion(&["latinoamericano", "espanol", "ingles"]), "latinoamericano", YA, "Distribución del teclado.",
-        "Dice qué carácter escribe cada tecla. Tiene que coincidir con lo impreso en las teclas: latinoamericano, español de España o inglés de EE. UU.",
-        ["distribucion = espanol"];
+    "teclado.distribucion" Distribucion, "latinoamericano", YA, "Distribución del teclado.",
+        "Dice qué carácter escribe cada tecla. Tiene que coincidir con lo impreso en las teclas. `latinoamericano`, `espanol` e `ingles` son las de siempre; hay además las de xkeyboard-config (`de(neo)`, `us(dvorak)`, `ru`…) y las de CLDR (`win:…`): `teclado lista` las da.",
+        ["distribucion = espanol", "distribucion = us(colemak)"];
+    "teclado.distribuciones" Distribuciones, "", YA, "Otras distribuciones entre las que se cambia con el atajo.",
+        "Se suman a `distribucion` en la vuelta del atajo de `cambiar_con`.",
+        ["distribuciones = ru, gr", "distribuciones ="];
+    "teclado.metodo" Lista(&["coreano_2", "coreano_3", "japones", "pinyin", "zhuyin"]), "", YA, "Métodos de entrada en la vuelta del atajo.",
+        "Coreano de dos o tres juegos, japonés por romaji con conversión a kanji, chino por pinyin (simplificado) o zhuyin (tradicional). Con candidatas: espacio pasa a la siguiente, 1 a 9 eligen, Entrar escribe lo puesto y Escape deshace.",
+        ["metodo = japones", "metodo ="];
+    "teclado.activa" Texto, "", YA, "La distribución o método puesto; lo escribe el atajo.",
+        "Vacío = `distribucion`. No hace falta tocarla.",
+        ["activa ="];
+    "teclado.cambiar_con" Opcion(&teclado::opciones::ATAJOS), "super+espacio", YA, "Atajo para pasar a la siguiente distribución o método.",
+        "Sin nada en `distribuciones` ni en `metodo` no intercepta ninguna tecla.",
+        ["cambiar_con = alt+mayus"];
+    "teclado.bloq_mayus" Opcion(&teclado::opciones::BLOQ_MAYUS), "bloq_mayus", YA, "Qué hace la tecla de bloqueo de mayúsculas.",
+        "Lo de fábrica es lo que diga la distribución.",
+        ["bloq_mayus = escape"];
+    "teclado.componer" Opcion(&teclado::opciones::COMPONER), "ninguna", YA, "Tecla de componer.",
+        "Tras ella, dos o más teclas dan un carácter: componer, o, c da ©.",
+        ["componer = alt_der"];
+    "teclado.reasignar" Reasignaciones, "", YA, "Teclas que hacen de otra.",
+        "Las teclas se dicen por nombre (`bloq_mayus`, `ctrl_der`, `menu`, `f13`, una letra o un dígito) o por su uso HID (`0x39`).",
+        ["reasignar = bloq_mayus=escape, menu=ctrl_der", "reasignar ="];
+    "teclado.especiales" Especiales, "", YA, "Qué hacen las teclas multimedia y demás especiales.",
+        "Solo se escribe lo que cambia respecto a fábrica.",
+        ["especiales = calculadora=abrir monitor, correo=nada", "especiales ="];
+    "teclado.fisico" Opcion(&teclado::opciones::FISICOS), "automatico", YA, "Forma del teclado físico.",
+        "Las teclas de cada forma (ISO, ANSI, ABNT, JIS) ya se reconocen; esta clave es la que se declara a los programas de Linux.",
+        ["fisico = iso"];
+    "teclado.repeticion_espera" Entero(100, 3000), "500", YA, "Milisegundos antes de que una tecla sostenida se repita.",
+        "Cuánto se espera con la tecla apretada antes de la primera repetición.",
+        ["repeticion_espera = 300"];
+    "teclado.repeticion_ritmo" Entero(0, 100), "30", YA, "Repeticiones por segundo (0 = no repetir).",
+        "Cuántas veces por segundo se repite después de la espera.",
+        ["repeticion_ritmo = 20"];
+    "teclado.pegajosas" SiNo, "no", YA, "Teclas pegajosas: los modificadores se quedan puestos.",
+        "Apretar y soltar un modificador lo deja puesto para la tecla siguiente; dos veces, fijo; tres, fuera.",
+        ["pegajosas = si"];
+    "teclado.lentas_ms" Entero(0, 5000), "0", YA, "Teclas lentas: cuánto hay que sostener una para que cuente (0 = nada).",
+        "Para quien roza teclas sin querer: solo escribe la que se sostiene ese tiempo.",
+        ["lentas_ms = 300"];
+    "teclado.rebote_ms" Entero(0, 5000), "0", YA, "Teclas de rebote: se ignora la misma tecla repetida tan pronto (0 = nada).",
+        "Para quien aprieta dos veces sin querer: dentro de ese tiempo la segunda no cuenta.",
+        ["rebote_ms = 100"];
 
     "raton.velocidad" Entero(10, 1000), "100", YA, "Velocidad del puntero, en centésimas (100 = normal).",
         "Cuánto avanza el puntero por cada movimiento del ratón: 50 es la mitad, 200 el doble.",
@@ -179,6 +240,16 @@ claves! {
     "raton.foco_sigue_al_raton" SiNo, "no", ESCRITORIO, "La ventana bajo el puntero recibe el teclado.",
         "Con `si`, basta pasar el puntero sobre una ventana para escribir en ella; con `no` hay que hacerle clic.",
         ["foco_sigue_al_raton = si"];
+
+    "impresion.papel" Opcion(&["impresora", "a4", "carta", "oficio", "a3", "a5", "a6", "ejecutivo", "tabloide", "10x15"]), "impresora", YA, "Papel que propone el diálogo de impresión.",
+        "`impresora` deja el que tenga cada impresora (se le pone con su «ajustar»). Se puede cambiar en cada impresión.",
+        ["papel = carta"];
+    "impresion.color" Opcion(&["impresora", "color", "gris"]), "impresora", YA, "Color que propone el diálogo de impresión.",
+        "`impresora` deja lo que tenga cada impresora. Se puede cambiar en cada impresión.",
+        ["color = gris"];
+    "impresion.duplex" Opcion(&["impresora", "no", "largo", "corto"]), "impresora", YA, "Caras que propone el diálogo de impresión.",
+        "`no` imprime por una cara; `largo` y `corto`, por las dos girando por ese borde; `impresora`, lo que tenga cada una.",
+        ["duplex = largo"];
 
     "pantalla.modo" Modo, "automatico", YA, "Resolución y frecuencia del monitor.",
         "`automatico` usa lo que el monitor prefiere. Un modo que el monitor no admite no se pone y queda el anterior.",
@@ -247,6 +318,45 @@ claves! {
     "wifi.mac_aleatoria" SiNo, "no", YA, "Dirección MAC al azar en las redes nuevas.",
         "Con `si`, lo que se guarde desde ahora usa una dirección inventada, siempre la misma para cada red, en vez de la de fábrica. Cada red puede cambiarlo.",
         ["mac_aleatoria = si"];
+
+    "modem.encendido" Opcion(&["como_quedo", "si", "no"]), "como_quedo", YA, "La radio celular al arrancar.",
+        "`como_quedo` la deja como se haya dejado la última vez. El PIN no va en este archivo: se da con la orden `modem` o la ventana de datos móviles.",
+        ["encendido = no"];
+    "modem.itinerancia" Opcion(&["como_quedo", "si", "no"]), "como_quedo", YA, "Datos fuera de la red propia.",
+        "Con `no`, fuera de la red del operador no se conectan los datos.",
+        ["itinerancia = si"];
+    "modem.operador" Texto, "", YA, "Operador al que registrarse.",
+        "Su MCCMNC, o `auto`. Vacío deja el que se haya puesto.",
+        ["operador = auto", "operador ="];
+    "modem.apn" Texto, "", YA, "APN con el que conectar los datos al arrancar.",
+        "Vacío no conecta nada por sí solo.",
+        ["apn = internet", "apn ="];
+
+    "camara.permiso" Opcion(&["como_quedo", "permitir", "preguntar", "negar"]), "como_quedo", YA, "Si un programa sin regla propia puede usar las cámaras.",
+        "`como_quedo` deja lo que se haya decidido con la orden `camara` o la aplicación (de fábrica se permite). `preguntar` hace que el dueño conteste cada vez que un programa nuevo las pida. Los programas del sistema siempre pueden.",
+        ["permiso = preguntar"];
+    "camara.permitidos" Lista(&[]), "", YA, "Programas que siempre pueden usar las cámaras.",
+        "Nombres como los muestra `camara permisos`; los de Linux van como `linux:firefox`. Vale más que lo decidido a mano.",
+        ["permitidos = linux:firefox"];
+    "camara.negados" Lista(&[]), "", YA, "Programas que nunca pueden usar las cámaras.",
+        "Como `permitidos`. Lo que tengan abierto se corta.",
+        ["negados = linux:zoom"];
+    "camara.preguntar" Lista(&[]), "", YA, "Programas por los que se pregunta antes de dejarles usar las cámaras.",
+        "Como `permitidos`.",
+        ["preguntar = linux:obs"];
+
+    "television.permiso" Opcion(&["como_quedo", "permitir", "preguntar", "negar"]), "como_quedo", YA, "Si un programa sin regla propia puede usar la televisión.",
+        "`como_quedo` deja lo que se haya decidido con la orden `camara` o la aplicación (de fábrica se permite). `preguntar` hace que el dueño conteste cada vez que un programa nuevo las pida. Los programas del sistema siempre pueden.",
+        ["permiso = preguntar"];
+    "television.permitidos" Lista(&[]), "", YA, "Programas que siempre pueden usar la televisión.",
+        "Nombres como los muestra `camara permisos`; los de Linux van como `linux:firefox`. Vale más que lo decidido a mano.",
+        ["permitidos = linux:firefox"];
+    "television.negados" Lista(&[]), "", YA, "Programas que nunca pueden usar la televisión.",
+        "Como `permitidos`. Lo que tengan abierto se corta.",
+        ["negados = linux:zoom"];
+    "television.preguntar" Lista(&[]), "", YA, "Programas por los que se pregunta antes de dejarles usar la televisión.",
+        "Como `permitidos`.",
+        ["preguntar = linux:obs"];
 
     "sonido.volumen" Entero(0, 100), "70", YA, "Volumen de salida, en porcentaje.",
         "El volumen general de todo lo que suena.",
@@ -519,6 +629,13 @@ fn canonico(tipo: &Tipo, v: &str) -> Option<String> {
             });
             buena.then(|| l.join(","))
         }
+        Distribucion => igual(teclado::existe(v)),
+        Distribuciones => {
+            let l = elementos(v);
+            l.iter().all(|x| teclado::existe(x)).then(|| l.join(","))
+        }
+        Reasignaciones => igual(teclado::opciones::reasignaciones(v).1.is_empty()),
+        Especiales => igual(teclado::especiales::cambios(v).1.is_empty()),
         NombreMaquina => igual((1..=63).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')),
         Persona => igual(v.len() <= 32 && v.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b))),
         Texto => igual(v.len() <= 1024),

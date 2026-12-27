@@ -3,6 +3,9 @@
 //! (`GET_DEVICE_ID`, `GET_PORT_STATUS`, `SOFT_RESET`) y, con el protocolo 4, HTTP
 //! para IPP y eSCL (IPP sobre USB). Lo comparten los módulos `usb` e `ipp-usb`.
 //!
+//! Con el protocolo 3 la interfaz lleva IEEE 1284.4 (`dot4`): los datos van en
+//! paquetes con crédito por el canal de imprimir.
+//!
 //! Todo es asíncrono: lo que se manda queda encolado en el bus hasta que el
 //! aparato lo toma (una impresora sin papel puede tardar lo que tarde el usuario), y
 //! siempre hay una lectura pedida para lo que conteste.
@@ -11,6 +14,8 @@
 
 extern crate alloc;
 
+mod dot4;
+
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::format;
@@ -18,15 +23,20 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use biblioteca::interfaz::Paquete;
+use biblioteca::tiempo::{Duracion, Instante};
 use controlador::buses::usb::{AparatoUsb, Interfaz, Pedido, TipoPunto, Transferencia, tipo};
 use controlador::familias::impresion::{ClaseCanal, ControladorImpresion, EstadoPuerto, Informacion};
 use controlador::familias::{Comun, Reanudacion};
 use controlador::modulo::Diario;
 use controlador::{Avisos, Causa, Fallo};
 
+use crate::dot4::Dot4;
+
 /// Los protocolos de la interfaz (`bInterfaceProtocol`) que se saben manejar.
 pub const PROTOCOLO_UNIDIRECCIONAL: u8 = 1;
 pub const PROTOCOLO_BIDIRECCIONAL: u8 = 2;
+/// IEEE 1284.4.
+pub const PROTOCOLO_1284_4: u8 = 3;
 /// IPP sobre USB.
 pub const PROTOCOLO_HTTP: u8 = 4;
 
@@ -41,6 +51,8 @@ const AVISO_LEIDO: u32 = 2;
 const AVISO_RETIRO: u32 = 3;
 
 const PLAZO_CONTROL_MS: u32 = 3000;
+/// Lo que se espera a que el canal 1284.4 quede abierto.
+const PLAZO_1284_4: Duracion = Duracion::desde_s(8);
 /// Bytes por transferencia y cuántas hacia el aparato a la vez.
 const TROZO: usize = 16 * 1024;
 const EN_VUELO: usize = 4;
@@ -65,6 +77,7 @@ pub struct CanalUsb {
     canceladas: Vec<u64>,
     lectura: Option<u64>,
     recibido: VecDeque<u8>,
+    dot4: Option<Dot4>,
     suspendido: bool,
     enviados: u64,
     leidos: u64,
@@ -114,7 +127,7 @@ impl CanalUsb {
         let elegida = elegir(&interfaces, numero, preferidos).ok_or_else(|| {
             let hay: Vec<String> = interfaces.iter().filter(|i| i.numero == numero).map(|i| format!("{}/{}/{}", i.clase, i.subclase, i.protocolo)).collect();
             Fallo::no_soportado(&format!(
-                "la interfaz {} de la impresora solo ofrece {} (no se sabe hablar el protocolo IEEE 1284.4)",
+                "la interfaz {} de la impresora solo ofrece {}, que no se sabe manejar",
                 numero,
                 hay.join(", ")
             ))
@@ -147,11 +160,13 @@ impl CanalUsb {
             canceladas: Vec::new(),
             lectura: None,
             recibido: VecDeque::new(),
+            dot4: None,
             suspendido: false,
             enviados: 0,
             leidos: 0,
         };
         canal.pedir_lectura()?;
+        canal.negociar()?;
         Ok(canal)
     }
 
@@ -162,6 +177,51 @@ impl CanalUsb {
         let largo = usize::from(self.paquete_entrada.max(64)).saturating_mul(16).min(TROZO);
         let id = self.usb.encolar(self.entrada, Transferencia::Leer(largo), &self.avisos, AVISO_LEIDO).map_err(|f| f.en("encolar la lectura"))?;
         self.lectura = Some(id);
+        Ok(())
+    }
+
+    /// Con 1284.4, abre el canal de imprimir; espera a lo sumo `PLAZO_1284_4`.
+    fn negociar(&mut self) -> Result<(), Fallo> {
+        if self.protocolo != PROTOCOLO_1284_4 {
+            return Ok(());
+        }
+        self.dot4 = Some(Dot4::nuevo());
+        let limite = Instante::ahora().mas(PLAZO_1284_4);
+        loop {
+            self.mandar_ordenes()?;
+            self.atender_escrituras()?;
+            self.atender_lectura()?;
+            self.pedir_lectura()?;
+            let Some(d) = self.dot4.as_ref() else { return Ok(()) };
+            if let Some(f) = d.fallo() {
+                return Err(Fallo::protocolo(format!("IEEE 1284.4: {}", f)));
+            }
+            if d.listo() && d.salida.is_empty() {
+                self.diario.anotar(d.describir());
+                return Ok(());
+            }
+            if limite.vencido() {
+                return Err(Fallo::protocolo("IEEE 1284.4: la impresora no abrió el canal de imprimir a tiempo"));
+            }
+            biblioteca::hilo::dormir(Duracion::desde_ms(2));
+        }
+    }
+
+    fn encolar_salida(&mut self, bytes: Vec<u8>) -> Result<(), Fallo> {
+        let largo = bytes.len();
+        let id = self
+            .usb
+            .encolar(self.salida, Transferencia::Escribir(bytes, false), &self.avisos, AVISO_ESCRITO)
+            .map_err(|f| self.fallo_de(self.salida, f, "encolar hacia la impresora"))?;
+        self.en_vuelo.push_back((id, largo));
+        Ok(())
+    }
+
+    /// Las órdenes de 1284.4 que estén por salir.
+    fn mandar_ordenes(&mut self) -> Result<(), Fallo> {
+        while let Some(o) = self.dot4.as_mut().and_then(|d| d.salida.pop_front()) {
+            self.encolar_salida(o)?;
+        }
         Ok(())
     }
 
@@ -206,7 +266,12 @@ impl CanalUsb {
                 self.lectura = None;
                 let n = t.largo.min(t.datos.len());
                 self.leidos = self.leidos.wrapping_add(n as u64);
-                self.recibido.extend(t.datos.iter().take(n));
+                let llegado = t.datos.get(..n).unwrap_or(&[]);
+                match self.dot4.as_mut() {
+                    Some(d) => d.recibir(llegado, &mut self.recibido),
+                    None => self.recibido.extend(llegado),
+                }
+                self.mandar_ordenes()?;
                 // Una lectura vacía se vuelve a pedir en el próximo `recibir`, para
                 // no girar con un aparato que contesta sin datos.
                 if n > 0 { self.pedir_lectura() } else { Ok(()) }
@@ -292,7 +357,7 @@ impl Comun for CanalUsb {
             "{} {} (serie {}), USB {:04x}:{:04x} en {}\n\
              interfaz {} alternativa {}, protocolo {}\n\
              identificación 1284: {}\n\
-             enviados {} bytes, leídos {}, en vuelo {} transferencias, {} sin recoger",
+             enviados {} bytes, leídos {}, en vuelo {} transferencias, {} sin recoger\n{}",
             i.fabricante,
             i.modelo,
             i.serie,
@@ -306,7 +371,8 @@ impl Comun for CanalUsb {
             self.enviados,
             self.leidos,
             self.en_vuelo.len(),
-            self.canceladas.len()
+            self.canceladas.len(),
+            self.dot4.as_ref().map(Dot4::describir).unwrap_or_default()
         )
     }
 
@@ -330,6 +396,7 @@ impl Comun for CanalUsb {
         self.recoger_canceladas();
         self.usb.alternar(self.interfaz, self.alternativa).map_err(|f| f.en("volver a elegir la alternativa"))?;
         self.pedir_lectura()?;
+        self.negociar()?;
         Ok(Reanudacion { retomado: true, perdidas: 0, notas: alloc::vec![String::from("alternativa y lectura puestas de nuevo")] })
     }
 }
@@ -357,23 +424,50 @@ impl ControladorImpresion for CanalUsb {
     }
 
     fn cabe(&self) -> usize {
-        if self.suspendido { 0 } else { EN_VUELO.saturating_sub(self.en_vuelo.len()) * TROZO }
+        let huecos = EN_VUELO.saturating_sub(self.en_vuelo.len());
+        if self.suspendido {
+            return 0;
+        }
+        match &self.dot4 {
+            // Sin crédito se deja pasar un byte para que `enviar` lo pida.
+            Some(d) if d.puede_pedir_credito() => 1,
+            Some(d) => {
+                let (creditos, cabida) = d.puede();
+                huecos.min(creditos as usize).saturating_mul(cabida)
+            }
+            None => huecos.saturating_mul(TROZO),
+        }
     }
 
     fn enviar(&mut self, datos: &[u8]) -> Result<usize, Fallo> {
         if self.suspendido {
             return Err(Fallo::nuevo(Causa::Suspendido, "la impresora está suspendida"));
         }
+        if let Some(d) = self.dot4.as_mut() {
+            if let Some(f) = d.fallo() {
+                return Err(Fallo::protocolo(format!("IEEE 1284.4: {}", f)));
+            }
+            d.pedir_credito();
+            self.mandar_ordenes()?;
+        }
+        let cabida = match &self.dot4 {
+            Some(d) => d.puede().1,
+            None => TROZO,
+        };
+        if cabida == 0 {
+            return Ok(0);
+        }
         let mut tomados = 0;
-        for trozo in datos.chunks(TROZO) {
+        for trozo in datos.chunks(cabida) {
             if self.en_vuelo.len() >= EN_VUELO {
                 break;
             }
-            let id = self
-                .usb
-                .encolar(self.salida, Transferencia::Escribir(trozo.to_vec(), false), &self.avisos, AVISO_ESCRITO)
-                .map_err(|f| self.fallo_de(self.salida, f, "encolar hacia la impresora"))?;
-            self.en_vuelo.push_back((id, trozo.len()));
+            let bytes = match self.dot4.as_mut() {
+                Some(d) if d.puede().0 == 0 => break,
+                Some(d) => d.datos(trozo),
+                None => trozo.to_vec(),
+            };
+            self.encolar_salida(bytes)?;
             tomados += trozo.len();
         }
         Ok(tomados)
@@ -420,6 +514,7 @@ impl ControladorImpresion for CanalUsb {
                 self.usb.control_salida(viejo, &[], PLAZO_CONTROL_MS).map_err(|_| f.en("SOFT_RESET"))?;
             }
         }
-        self.pedir_lectura()
+        self.pedir_lectura()?;
+        self.negociar()
     }
 }
