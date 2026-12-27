@@ -195,6 +195,8 @@ pub struct Chip {
     /// La antena por la que salió la última de gestión.
     pub alterna: u8,
     pub rts: Option<u16>,
+    /// Las categorías que se quedaron sin lugar en su cola.
+    pub llenas: u8,
     pub ocupacion: Vec<Ocupacion>,
     /// El Bluetooth está usando el aire de 2.4 GHz.
     pub bluetooth: bool,
@@ -327,6 +329,7 @@ impl Chip {
         self.bluetooth = false;
         self.fisica.clear();
         self.ampdu_bit = None;
+        self.llenas = 0;
         self.viejo.olvidar();
     }
 
