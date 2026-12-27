@@ -1,3 +1,4 @@
+//! Everest ES8316/ES8336 (el mismo mapa de registros) y ES8326: códecs por I²C de
 //! muchos portátiles Intel, con el enlace I²S como esclavo.
 
 use alloc::format;
