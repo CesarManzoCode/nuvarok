@@ -126,7 +126,7 @@ pub fn arrancar(etapas: &mut Etapas, aparato: Aparato, memoria_fisica: Option<&R
         tabla
             .version(Bloque::Mp1)
             .ok_or_else(|| Falla::nueva("la tabla no nombra el procesador de energía"))
-            .and_then(|v| Energia::nueva(&*regs, &memorias, v)),
+            .and_then(|v| Energia::nueva(&*regs, &memorias, v, gc.unwrap_or_default())),
     );
     let aceleracion = etapas.anotar(
         "aceleración",

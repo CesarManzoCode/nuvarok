@@ -1,15 +1,17 @@
 //! Lo que se puede medir en las gráficas que no van por el camino de Cezanne,
 //! sin su microcódigo ni su motor gráfico: en las integradas, la tabla de
 //! medidas del procesador de energía, que el firmware de la máquina ya dejó
-//! andando; en las tarjetas, el sensor y el ventilador del bloque térmico
-//! (THM). Datos: `docs/investigacion/externa/I-087.md`.
+//! andando; en las tarjetas, lo de `tarjeta`. Datos:
+//! `docs/investigacion/externa/I-087.md` e I-124.
 
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use controlador::familias::video::Medidas;
+use controlador::familias::video::{Medidas, Perfil};
 
+pub use super::tarjeta::{Reloj, Ventilacion};
+use super::tarjeta::Tarjeta;
 use super::v12::{TABLA_LARGO, hablar};
 use crate::base::chips::Version;
 use crate::base::memoria::{BuferVideo, Memorias};
@@ -17,21 +19,22 @@ use crate::gpu::registros::{Reg, sacar32};
 use crate::interfaz::{Bloque, Bufer, Falla, MemoriaVideo, R, Registros};
 
 /// Mensaje, argumento y respuesta.
-type Buzon = (Reg, Reg, Reg);
+pub(super) type Buzon = (Reg, Reg, Reg);
 
 const fn mp1(segmento: usize, registro: u32) -> Reg {
     Reg(Bloque::Mp1, segmento, registro)
 }
 
 /// C2PMSG 66, 82 y 90, el buzón de casi todas.
-const fn buzon(segmento: usize) -> Buzon {
+pub(super) const fn buzon(segmento: usize) -> Buzon {
     (mp1(segmento, 0x282), mp1(segmento, 0x292), mp1(segmento, 0x29a))
 }
 
 /// La 13.0.5 usa C2PMSG 2, 34 y 33, en otro lugar.
 const BUZON_13_0_5: Buzon = (mp1(0, 0xea_e142), mp1(0, 0xea_e262), mp1(0, 0xea_e261));
 
-const VERSION: u32 = 2;
+pub(super) const VERSION: u32 = 2;
+pub(super) const TABLA_MEDIDAS_LARGO: usize = TABLA_LARGO;
 /// Número de la tabla de medidas en todas las integradas.
 const TABLA_MEDIDAS: u32 = 7;
 
@@ -41,6 +44,8 @@ struct Ordenes {
     alta: u32,
     baja: u32,
     traer: u32,
+    /// Permitir y prohibir GFXOFF.
+    gfxoff: (u32, u32),
 }
 
 /// Dónde está cada medida, en números de 16 bits. Los relojes van en MHz, las
@@ -85,44 +90,33 @@ const STRIX: Lugares = Lugares {
 /// Desde esta versión del microcódigo, la actividad de Strix va en por ciento.
 const STRIX_POR_CIENTO: u32 = 0x5d_4600;
 
-/// Registros térmicos (THM, segmento 0) de una tarjeta.
-#[derive(Clone, Copy)]
-struct Termico {
-    /// `CG_MULT_THERMAL_STATUS`: los grados están en los bits 17:9.
-    temperatura: u32,
-    /// `CG_TACH_STATUS`: el período del ventilador, donde consta con qué reloj
-    /// se cuenta.
-    ventilador: Option<u32>,
-}
-
-/// El reloj con que se cuentan las vueltas es de 25 MHz.
-const VUELTAS: u64 = 2_500 * 60 * 10_000;
-
 enum Fuente {
     /// Raven, Picasso y Raven 2: sensor propio y dos mensajes.
     Raven,
     Tabla { buzon: Buzon, ordenes: Ordenes, lugares: &'static Lugares, centesimas: bool, bufer: BuferVideo },
-    Termico(Termico),
+    Tarjeta(Tarjeta),
 }
 
 pub struct Energia(Fuente);
 
 impl Energia {
-    /// Busca cómo medir según la versión del procesador de energía (MP1).
-    pub fn nueva(regs: &dyn Registros, memorias: &Memorias, version: Version) -> R<(Energia, String)> {
-        let comunes = Ordenes { interfaz: 0x03, alta: 0x0d, baja: 0x0e, traer: 0x0f };
+    /// Busca cómo medir según la versión del procesador de energía (MP1); la
+    /// de gráficos distingue a las tarjetas que comparten la de MP1.
+    pub fn nueva(regs: &dyn Registros, memorias: &Memorias, version: Version, gc: Version) -> R<(Energia, String)> {
+        const fn ordenes(gfxoff: (u32, u32)) -> Ordenes {
+            Ordenes { interfaz: 0x03, alta: 0x0d, baja: 0x0e, traer: 0x0f, gfxoff }
+        }
         let (buzon, ordenes, lugares) = match version {
             (10, 0, _) => return Ok((Energia(Fuente::Raven), String::from("sensor y mensajes de Raven"))),
-            (11, 5, 0 | 2) => (buzon(0), Ordenes { interfaz: 0x03, alta: 0x10, baja: 0x11, traer: 0x12 }, &VAN_GOGH),
-            (13, 0, 1 | 3 | 8) => (buzon(0), comunes, &REMBRANDT),
-            (13, 0, 4 | 11) => (buzon(1), comunes, &REMBRANDT),
-            (13, 0, 5) => (BUZON_13_0_5, Ordenes { interfaz: 25, alta: 11, baja: 12, traer: 13 }, &V13_0_5),
-            (14, 0, 0 | 1 | 4 | 5) => (buzon(0), comunes, &STRIX),
-            (9, 0, _) => return Ok(termico(0x5a, None)),
-            (11, 0, 0 | 2 | 5 | 7 | 9 | 11 | 12 | 13) => return Ok(termico(0x5f, Some(0x6b))),
-            (13, 0, 0 | 7 | 10) => return Ok(termico(0x83, None)),
-            (14, 0, 2 | 3) => return Ok(termico(0x0f, None)),
-            (a, b, c) => return Err(Falla::nueva(format!("no soportado: medir con un procesador de energía {}.{}.{}", a, b, c))),
+            (11, 5, 0 | 2) => (buzon(0), Ordenes { alta: 0x10, baja: 0x11, traer: 0x12, ..ordenes((0x1d, 0x1e)) }, &VAN_GOGH),
+            (13, 0, 1 | 3 | 8) => (buzon(0), ordenes((0x19, 0x1a)), &REMBRANDT),
+            (13, 0, 4 | 11) => (buzon(1), ordenes((0x19, 0x1a)), &REMBRANDT),
+            (13, 0, 5) => (BUZON_13_0_5, Ordenes { interfaz: 25, alta: 11, baja: 12, traer: 13, gfxoff: (0x16, 0x17) }, &V13_0_5),
+            (14, 0, 0 | 1 | 4 | 5) => (buzon(0), ordenes((0x19, 0x1a)), &STRIX),
+            _ => {
+                let (t, detalle) = Tarjeta::nueva(regs, memorias, version, gc)?;
+                return Ok((Energia(Fuente::Tarjeta(t)), detalle));
+            }
         };
         let programa = hablar(regs, buzon, "versión", VERSION, 0)?;
         let interfaz = hablar(regs, buzon, "versión de la interfaz", ordenes.interfaz, 0)?;
@@ -131,6 +125,48 @@ impl Energia {
         let bufer = memorias.reservar_video(TABLA_LARGO, TABLA_LARGO)?;
         let detalle = format!("tabla de medidas del procesador de energía, programa {:#x}, interfaz {}", programa, interfaz);
         Ok((Energia(Fuente::Tabla { buzon, ordenes, lugares, centesimas, bufer }), detalle))
+    }
+
+    /// La tarjeta, para lo que solo ellas tienen: límites, relojes, ventilador
+    /// y BACO.
+    pub fn tarjeta(&mut self) -> R<&mut Tarjeta> {
+        match &mut self.0 {
+            Fuente::Tarjeta(t) => Ok(t),
+            _ => Err(Falla::nueva("no soportado en una gráfica integrada: lo gobierna el firmware de la máquina")),
+        }
+    }
+
+    pub fn fijar_perfil(&self, regs: &dyn Registros, perfil: Perfil) -> R<()> {
+        match &self.0 {
+            Fuente::Tarjeta(t) => t.fijar_perfil(regs, perfil),
+            _ => Err(Falla::nueva("no soportado: elegir el perfil de una gráfica integrada")),
+        }
+    }
+
+    pub fn permitir_gfxoff(&self, regs: &dyn Registros, permitir: bool) -> R<()> {
+        match &self.0 {
+            Fuente::Tarjeta(t) => t.permitir_gfxoff(regs, permitir),
+            Fuente::Tabla { buzon, ordenes, .. } => {
+                let (si, no) = ordenes.gfxoff;
+                hablar(regs, *buzon, "GFXOFF", if permitir { si } else { no }, 0).map(drop)
+            }
+            Fuente::Raven => Err(Falla::nueva("no soportado: GFXOFF de Raven")),
+        }
+    }
+
+    /// El trabajo de cada tanto: la curva del ventilador y su seguridad.
+    pub fn atender(&mut self, regs: &dyn Registros) -> R<()> {
+        match &mut self.0 {
+            Fuente::Tarjeta(t) => t.atender(regs),
+            _ => Ok(()),
+        }
+    }
+
+    /// Deja como estaba lo que se haya tomado.
+    pub fn restaurar(&mut self, regs: &dyn Registros) {
+        if let Fuente::Tarjeta(t) = &mut self.0 {
+            t.restaurar(regs);
+        }
     }
 
     pub fn medir(&self, regs: &dyn Registros, memorias: &Memorias) -> R<Medidas> {
@@ -169,25 +205,8 @@ impl Energia {
                 let actividad = v[lugares.actividad];
                 m.uso.push((nombre("gráficos"), if *centesimas { actividad / 10 } else { actividad * 10 }));
             }
-            Fuente::Termico(t) => {
-                let v = regs.leer(Bloque::Thm, 0, t.temperatura);
-                if v == u32::MAX {
-                    return Err(Falla::nueva("el sensor de temperatura no contesta"));
-                }
-                m.temperaturas.push((nombre("gráfica"), (v >> 9 & 0x1ff) as i32 * 1_000));
-                if let Some(r) = t.ventilador {
-                    // Con 0 no hay lectura del ventilador: no se inventa una.
-                    let periodo = regs.leer(Bloque::Thm, 0, r);
-                    if periodo != 0 && periodo != u32::MAX {
-                        m.ventiladores.push((nombre("gráfica"), (VUELTAS / u64::from(periodo)) as u32));
-                    }
-                }
-            }
+            Fuente::Tarjeta(t) => return t.medir(regs, memorias),
         }
         Ok(m)
     }
-}
-
-fn termico(temperatura: u32, ventilador: Option<u32>) -> (Energia, String) {
-    (Energia(Fuente::Termico(Termico { temperatura, ventilador })), String::from("sensor de temperatura de la tarjeta"))
 }

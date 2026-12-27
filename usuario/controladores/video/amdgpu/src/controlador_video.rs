@@ -16,7 +16,7 @@ use controlador::familias::video::cuadro::Cuadro;
 use controlador::familias::video::{
     AudioMonitor, BuferCreado, CambioPantalla, Capacidades, CapacidadCodec, ClasePlano, Codificacion, Colorimetria, Comprobacion, ControladorVideo, Cuando,
     Decodificar, Donde, Encendida, Encender, EnPantalla, EstadoConector, EstadoMemoria, EstadoPlano, EstadoTrabajo, Formato, FormaCursor, Gama, Giro,
-    Medidas, MezclaPlano, Norma, Operacion2d, Parte, PedidoBufer, PedidoCodec, Que2d, Reanudacion, Senal, Suceso, TipoSenal, Zona2d, operaciones,
+    Medidas, MezclaPlano, Norma, Operacion2d, Parte, PedidoBufer, PedidoCodec, Perfil, Que2d, Reanudacion, Senal, Suceso, TipoSenal, Zona2d, operaciones,
 };
 use controlador::modulo::Diario;
 use controlador::{Causa, Contexto, Fallo};
@@ -621,6 +621,9 @@ impl Drop for Radeon {
     /// antes de que esa memoria se devuelva. La imagen sigue: sale de la de video.
     fn drop(&mut self) {
         self.apagar_audio(0);
+        if let Some(energia) = self.e.energia.as_mut() {
+            energia.restaurar(&*self.e.regs);
+        }
         // Su memoria se devuelve al final, ya sin bus.
         let mut jpeg = self.jpeg.take();
         if let Some(f) = jpeg.as_mut().and_then(|j| j.apagar(&*self.e.regs, "se cerró la gráfica").err()) {
@@ -669,6 +672,10 @@ impl Comun for Radeon {
 
     fn suspender(&mut self) -> Vec<String> {
         let mut notas = Vec::new();
+        // La tarjeta pierde la corriente: el ventilador vuelve a su automático.
+        if let Some(energia) = self.e.energia.as_mut() {
+            energia.restaurar(&*self.e.regs);
+        }
         let e = &self.e;
         // El próximo cuadro lo enciende otra vez.
         if let Some(f) = self.jpeg.as_mut().and_then(|j| j.apagar(&*e.regs, "la máquina se durmió").err()) {
@@ -1199,6 +1206,9 @@ impl ControladorVideo for Radeon {
     }
 
     fn vigilar(&mut self) -> Vec<Suceso> {
+        if let Some(f) = self.e.energia.as_mut().and_then(|e| e.atender(&*self.e.regs).err()) {
+            return alloc::vec![Suceso::Aviso(format!("{}", f))];
+        }
         if let Some(j) = self.jpeg.as_mut() {
             // Uno que pasó su plazo se corta aunque nadie lo espere.
             j.recoger(&*self.e.regs, &self.e.memorias);
@@ -1215,6 +1225,11 @@ impl ControladorVideo for Radeon {
         }
         self.tras_recuperar();
         alloc::vec![Suceso::Aviso(format!("aviso de la gráfica: {}", hecho)), Suceso::Recuperado { perdio_memoria: false }]
+    }
+
+    fn fijar_perfil(&mut self, perfil: Perfil) -> Result<(), Fallo> {
+        let energia = self.e.energia.as_ref().ok_or_else(|| Fallo::no_soportado("elegir cuánto rinde la gráfica"))?;
+        energia.fijar_perfil(&*self.e.regs, perfil).map_err(Fallo::from)
     }
 
     fn medidas(&mut self) -> Medidas {
