@@ -82,7 +82,7 @@ pub fn codec_spi(aparato: Box<dyn AparatoSpi>, identidad: &Identidad, medios: Me
 /// El códec de un periférico SoundWire.
 pub fn codec_soundwire(aparato: Box<dyn AparatoSoundWire>, medios: Medios) -> Result<Box<dyn CodecSonido>, Fallo> {
     let (fabricante, pieza, unico) = (aparato.fabricante(), aparato.pieza(), aparato.unico());
-    let r = catalogo::por_soundwire(fabricante, pieza)
+    let r = catalogo::por_soundwire(fabricante, pieza, aparato.clase())
         .ok_or_else(|| Fallo::no_soportado(&format!("el periférico SoundWire {:04x}:{:04x}", fabricante, pieza)))?;
     let ids = alloc::vec![format!("soundwire/{:04x}:{:04x}", fabricante, pieza)];
     armar(r, Via::Sdw(aparato), ids, unico, medios)
@@ -90,7 +90,7 @@ pub fn codec_soundwire(aparato: Box<dyn AparatoSoundWire>, medios: Medios) -> Re
 
 /// Si hay controlador para ese periférico SoundWire.
 pub fn hay_soundwire(fabricante: u16, pieza: u16) -> bool {
-    catalogo::por_soundwire(fabricante, pieza).is_some()
+    catalogo::por_soundwire(fabricante, pieza, 0).is_some()
 }
 
 /// Si ese nombre ACPI es de un códec o amplificador que se maneja aquí (para

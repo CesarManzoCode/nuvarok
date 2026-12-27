@@ -1,13 +1,65 @@
 //! Qué chip es cada nombre ACPI y cada periférico SoundWire.
 
-use crate::Reconocido;
+use alloc::boxed::Box;
 
-pub(crate) fn por_acpi(id: &str, spi: bool, direccion: u16) -> Option<Reconocido> {
-    let _ = (id, spi, direccion);
-    None
+use crate::Reconocido;
+use crate::acceso::Forma;
+use crate::chip::Chip;
+use crate::cirrus_amp::Cs35l56;
+use crate::everest;
+use crate::maxim::Max98373;
+use crate::realtek_sdca as sdca;
+use crate::realtek_sdw as hda;
+use crate::sin_placa::SinPlaca;
+use crate::tabla::{PorTabla, Tabla};
+
+/// Registros de 32 bits de Cirrus; en SoundWire están 0x8000 más arriba.
+const CIRRUS: Forma = Forma { base_sdw: 0x8000, ..Forma::de(4, 4) };
+/// Realtek SoundWire: dirección de 32 bits y valores de un byte.
+const REALTEK: Forma = Forma::de(4, 1);
+
+fn tabla(forma: Forma, t: &'static Tabla) -> Reconocido {
+    Reconocido::de(forma, Box::new(PorTabla::nuevo(t)))
 }
 
-pub(crate) fn por_soundwire(fabricante: u16, pieza: u16) -> Option<Reconocido> {
-    let _ = (fabricante, pieza);
-    None
+fn chip(forma: Forma, c: impl Chip + 'static) -> Reconocido {
+    Reconocido::de(forma, Box::new(c))
+}
+
+fn cs35l41() -> Reconocido {
+    let falta = "el CS35L41 sin los datos de su placa (cómo está hecho el elevador de tensión)";
+    chip(Forma::de(4, 4), SinPlaca { nombre: "CS35L41", falta })
+}
+
+pub(crate) fn por_acpi(id: &str, _spi: bool, _direccion: u16) -> Option<Reconocido> {
+    Some(match id {
+        "ESSX8316" | "ESSX8336" => tabla(Forma::de(1, 1), &everest::ES8316),
+        "MX98373" => chip(Forma::de(2, 1), Max98373::nuevo()),
+        "CSC355C" => chip(CIRRUS, Cs35l56::nuevo(false)),
+        "CSC356C" => chip(CIRRUS, Cs35l56::nuevo(true)),
+        "CSC3541" | "CLSA3541" => cs35l41(),
+        _ => return None,
+    })
+}
+
+/// `clase` distingue a los Realtek SDCA (1) de los anteriores con el mismo
+/// número de pieza (0).
+pub(crate) fn por_soundwire(fabricante: u16, pieza: u16, clase: u8) -> Option<Reconocido> {
+    let sdca_ = clase == 1;
+    Some(match (fabricante, pieza) {
+        (0x025d, 0x0700) => tabla(REALTEK, &hda::RT700),
+        (0x025d, 0x0711) if sdca_ => tabla(REALTEK, &sdca::RT711_SDCA),
+        (0x025d, 0x0711) => tabla(REALTEK, &hda::RT711),
+        (0x025d, 0x0714 | 0x0715) if sdca_ => tabla(REALTEK, &sdca::RT715_SDCA),
+        (0x025d, 0x0714 | 0x0715) => tabla(REALTEK, &hda::RT715),
+        (0x025d, 0x0712 | 0x0713 | 0x0716 | 0x0717) => tabla(REALTEK, &sdca::RT712),
+        (0x025d, 0x0722) => tabla(REALTEK, &sdca::RT722),
+        (0x025d, 0x1308) => tabla(REALTEK, &hda::RT1308),
+        (0x025d, 0x1316) => tabla(REALTEK, &hda::RT1316),
+        (0x025d, 0x1318) => tabla(REALTEK, &hda::RT1318),
+        (0x019f, 0x8373) => chip(Forma::de(4, 1), Max98373::nuevo()),
+        (0x01fa, 0x3556 | 0x3557) => chip(CIRRUS, Cs35l56::nuevo(false)),
+        (0x01fa, 0x3562 | 0x3563) => chip(CIRRUS, Cs35l56::nuevo(true)),
+        _ => return None,
+    })
 }
