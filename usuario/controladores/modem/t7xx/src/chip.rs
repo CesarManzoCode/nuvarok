@@ -7,7 +7,8 @@ use controlador::{Fallo, espera};
 
 /// Dirección del chip que se ve al comienzo de la ventana, y su medida.
 const VENTANA: u32 = 0x1000_0000;
-const VENTANA_MEDIDA: u64 = 0x40_0000;
+/// Hasta dónde llega el último registro que se usa (los de DPMAIF).
+const VENTANA_MINIMA: usize = 0x23_0000;
 
 const INFRACFG: u32 = 0x1000_1000;
 const MHCCIF: u32 = 0x1002_4000;
@@ -104,7 +105,7 @@ impl Chip {
             escribir64(&self.mac, ATR + tabla(puerto, 0), (0x3f << 1) | 1);
         }
         let _ = self.mac.leer32(ATR);
-        if u64::from(self.ventana.largo() as u32) < VENTANA_MEDIDA.min(0x3_0000) {
+        if self.ventana.largo() < VENTANA_MINIMA {
             return Err(Fallo::protocolo("el BAR 2 del módem es más chico que sus registros"));
         }
         Ok(())
