@@ -52,6 +52,7 @@ enum Pin {
     /// No se sabe qué pin saca el reinicio: sin vigilante.
     Ninguno,
     F71808,
+    F71862,
     F71868,
     F71882,
     F71889,
@@ -91,7 +92,7 @@ fn modelo(id: u16) -> Option<Modelo> {
         0x0901 => m("F71808E", 0x1bf, 2, 3, Pin::F71808),
         0x1001 => Modelo { giros: 3, mandos: 2, ..m("F71808A", 0x18f, 2, 2, Pin::Ninguno) },
         0x0507 | 0x0903 => Modelo { primera: 0, anchas: true, ..m("F71858FG", 0x007, 3, 3, Pin::Ninguno) },
-        0x0601 => m("F71862FG", 0x1ff, 3, 3, Pin::Ninguno),
+        0x0601 => m("F71862FG", 0x1ff, 3, 3, Pin::F71862),
         0x1106 => m("F71868A", 0x3ff, 3, 3, Pin::F71868),
         0x0814 => m("F71869", 0x1ff, 3, 3, Pin::F71868),
         0x1007 => m("F71869A", 0x1ff, 3, 3, Pin::F71868),
@@ -239,6 +240,14 @@ impl Fintek {
                 Pin::F71808 => {
                     c.cambiar(0x2a, 0x08, 0)?;
                     c.cambiar(0x2b, 0x08, 0)?;
+                }
+                Pin::F71862 => {
+                    // Sale por el pin 56 si el firmware ya lo eligió; si no,
+                    // por el 63, que es el habitual y obliga a quitar el SPI.
+                    if c.leer(0x29)? & 0x02 == 0 {
+                        c.cambiar(0x27, 0x40, 0)?;
+                        c.cambiar(0x2b, 0, 0x10)?;
+                    }
                 }
                 Pin::F71868 => c.cambiar(0x29, 0x10, 0)?,
                 Pin::F71882 => c.cambiar(0x29, 0, 0x02)?,

@@ -1,12 +1,13 @@
-//! Temperatura del procesador AMD (lo que hace k10temp) y, en la familia 17h,
-//! la telemetría SVI de sus reguladores (la que documentó zenpower).
+//! Temperatura del procesador: en AMD la lee de sus registros (lo que hace
+//! k10temp) y, en la familia 17h, la telemetría SVI de sus reguladores (la que
+//! documentó zenpower); en Intel, la que lee el núcleo.
 //!
 //! En Zen se atiende el complejo raíz (00:00.0): sus registros 0x60/0x64 son el
 //! índice y el dato del SMN. En las familias 10h a 16h, la función 3 del puente
 //! norte, con el registro 0xA4. Solo se lee.
 //!
-//! Los Intel no: su temperatura está en un MSR, y el sistema no deja leer MSR a
-//! un módulo.
+//! En Intel está en un MSR, que un módulo no puede leer: el servicio le entrega
+//! un termómetro sobre `EnergiaMediciones`.
 
 #![no_std]
 #![no_main]
@@ -20,15 +21,17 @@ use alloc::vec::Vec;
 use core::arch::x86_64::__cpuid;
 
 use biblioteca::Aparato;
+use controlador::buses::concesion::{TemperaturaNucleo, Termometro};
 use controlador::familias::plataforma::{
     Clase, ControladorPlataforma, IdParte, Lectura, Magnitud, Parte, Plataforma, Sensor,
 };
 use controlador::familias::{Comun, Reanudacion};
-use controlador::modulo::Diario;
+use controlador::modulo::{AparatoModulo, Diario};
 use controlador::{Causa, Con, Contexto, Fallo, Regla};
 
 const ZEN: u64 = 1;
 const PUENTE: u64 = 2;
+const NUCLEO: u64 = 3;
 
 const fn zen(id: u16) -> Regla {
     Regla::pci(0x1022, id).dato(ZEN)
@@ -46,6 +49,7 @@ controlador::modulo! {
         zen(0x153a), zen(0x1507), zen(0x1122),
         puente(0x1203), puente(0x1303), puente(0x1703), puente(0x1603), puente(0x1403), puente(0x141d),
         puente(0x1533), puente(0x1583),
+        Regla::otro("temperatura-nucleo", "procesador").dato(NUCLEO),
     ],
     firmware: &[],
     iniciar: iniciar,
@@ -240,8 +244,57 @@ impl ControladorPlataforma for Cpu {
     }
 }
 
+/// El procesador cuya temperatura lee el núcleo.
+struct Nucleo {
+    termometro: Box<dyn Termometro>,
+    diario: Diario,
+}
+
+impl Comun for Nucleo {
+    fn describir(&self) -> String {
+        format!("{}: temperatura del paquete, leída por el núcleo\n", marca())
+    }
+
+    fn diario(&self) -> Vec<String> {
+        self.diario.lineas().to_vec()
+    }
+
+    fn ausente(&self) -> bool {
+        false
+    }
+
+    fn suspender(&mut self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn reanudar(&mut self) -> Result<Reanudacion, Fallo> {
+        Ok(Reanudacion { retomado: true, perdidas: 0, notas: Vec::new() })
+    }
+}
+
+impl ControladorPlataforma for Nucleo {
+    fn partes(&self) -> Vec<Parte> {
+        alloc::vec![Parte { id: 0, clase: Clase::Sensor, nombre: String::from("procesador"), ruta: String::new() }]
+    }
+
+    fn leer(&mut self, parte: IdParte) -> Result<Lectura, Fallo> {
+        if parte != 0 {
+            return Err(Fallo::nuevo(Causa::Argumento, "esa parte no existe"));
+        }
+        let valor = i64::from(self.termometro.medir()?);
+        Ok(Lectura::Sensor(Sensor { magnitud: Magnitud::Temperatura, valor: Some(valor), ..Sensor::default() }))
+    }
+}
+
 fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPlataforma>, Fallo> {
     let Contexto { aparato, dato, diario, .. } = contexto;
+    if dato == NUCLEO {
+        let AparatoModulo::Otro { conexion, .. } = aparato else {
+            return Err(Fallo::nuevo(Causa::Argumento, "el termómetro no llegó del servicio"));
+        };
+        let t = conexion.downcast::<TemperaturaNucleo>().map_err(|_| Fallo::nuevo(Causa::Argumento, "falta el termómetro"))?;
+        return Ok(Box::new(Nucleo { termometro: t.0, diario }));
+    }
     let aparato = aparato.pci()?;
     let es_zen = dato == ZEN;
     let (f, m) = familia();

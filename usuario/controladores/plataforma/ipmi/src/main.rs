@@ -17,6 +17,7 @@ use alloc::vec::Vec;
 
 use biblioteca::Aparato;
 use biblioteca::tiempo::monotonico;
+use controlador::buses::concesion::AcpiConcedido;
 use controlador::buses::acpi::{AparatoAcpi, Recurso, Valor};
 use controlador::familias::plataforma::{
     Clase, ControladorPlataforma, IdParte, InfoIpmi, Lectura, Novedad, Orden, OrdenVigilante, Parte, Plataforma,
@@ -39,6 +40,7 @@ controlador::modulo! {
         Regla::pci_clase(0x0c, 0x07, 0x00),
         Regla::pci_clase(0x0c, 0x07, 0x01),
         Regla::pci_clase(0x0c, 0x07, 0x02),
+        Regla::otro("acpi-concedido", "smbios-ipmi"),
     ],
     firmware: &[],
     iniciar: iniciar,
@@ -403,9 +405,44 @@ fn registros_pci(aparato: &Aparato) -> Result<Registro, Fallo> {
     Ok(Registro::Puertos(alloc::vec![(puertos, (0..largo).collect())]))
 }
 
+/// El que solo declara SMBIOS: la interfaz, la dirección y la separación van en
+/// la identidad que pone quien lo publica.
+fn de_smbios(conexion: Box<dyn core::any::Any + Send>, textos: &[String]) -> Result<Transporte, Fallo> {
+    let concedido = conexion.downcast::<AcpiConcedido>().map_err(|_| Fallo::nuevo(Causa::Argumento, "falta el aparato concedido"))?;
+    let valor = |clave: &str| {
+        textos.iter().find_map(|t| {
+            let t = t.strip_prefix("acpi-concedido/")?.strip_prefix(clave)?.strip_prefix('=')?;
+            match t.strip_prefix("0x") {
+                Some(h) => u64::from_str_radix(h, 16).ok(),
+                None => t.parse().ok(),
+            }
+        })
+    };
+    let falta = || Fallo::nuevo(Causa::Argumento, "el BMC de SMBIOS llegó sin sus datos");
+    let (interfaz, base) = (valor("interfaz").ok_or_else(falta)?, valor("base").ok_or_else(falta)?);
+    let paso = valor("paso").filter(|p| (1..=16).contains(p)).ok_or_else(falta)? as u16;
+    let cuantos = if interfaz == 1 { 2u16 } else { 3 };
+    let registros = if textos.iter().any(|t| t == "acpi-concedido/puertos") {
+        let ancho = (cuantos - 1) * paso + 1;
+        let puertos = concedido.concesion.puertos(u16::try_from(base).map_err(|_| falta())?, ancho)?;
+        Registro::Puertos(alloc::vec![(puertos, (0..cuantos).map(|i| i * paso).collect())])
+    } else {
+        let pagina = concedido.concesion.memoria(base & !0xfff, 0x1000)?;
+        let largo = usize::from((cuantos - 1) * paso + 1);
+        Registro::Memoria(Registros::desde(pagina, (base & 0xfff) as usize, largo)?, usize::from(paso))
+    };
+    match interfaz {
+        1 => Ok(Transporte::Kcs(registros)),
+        2 => Ok(Transporte::Smic(registros)),
+        3 => Ok(Transporte::Bt(registros)),
+        t => Err(Fallo::no_soportado(&format!("la interfaz de IPMI de tipo {} de SMBIOS", t))),
+    }
+}
+
 fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPlataforma>, Fallo> {
-    let Contexto { aparato, diario, .. } = contexto;
+    let Contexto { aparato, identidad, diario, .. } = contexto;
     let bmc = match aparato {
+        AparatoModulo::Otro { conexion, .. } => de_smbios(conexion, &identidad.textos)?,
         AparatoModulo::I2c(bus) => Transporte::Ssif(bus),
         AparatoModulo::Acpi(acpi) => {
             let Valor::Entero(tipo) = acpi.evaluar("_IFT", &[]).map_err(|f| f.en("_IFT"))? else {
