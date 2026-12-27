@@ -84,6 +84,17 @@ pub trait Sensor: Send + 'static {
         async { Ok(()) }
     }
 
+    /// Borra cuanto guarda. `hay` es lo último que se listó: por omisión, una a
+    /// una; quien tiene una orden para todas la usa.
+    fn borrar_todas(&mut self, e: &Enlace, hay: &[Guardada]) -> impl Future<Output = Result<(), Fallo>> + Send {
+        async move {
+            for g in hay {
+                self.borrar(e, g).await?;
+            }
+            Ok(())
+        }
+    }
+
     /// Corta en el lector lo que se canceló, o lo deja quieto para dormir.
     fn reposar(&mut self, _e: &Enlace) -> impl Future<Output = Result<(), Fallo>> + Send {
         async { Ok(()) }
@@ -284,6 +295,20 @@ impl<S: Sensor> Lector<S> {
         Ok(())
     }
 
+    fn borrar_todas(&mut self) -> Result<(), Fallo> {
+        self.libre()?;
+        // Con el almacén del lector dañado no se puede listar y sí borrar todo.
+        if let Err(f) = self.refrescar() {
+            self.diario.avisar(format!("no se pudo listar antes de borrar: {}", f));
+        }
+        let hay: Vec<Guardada> = self.guardadas.iter().map(|g| g.1.clone()).collect();
+        let enlace = Arc::clone(&self.enlace);
+        enlace.directo(true);
+        ya(self.libre()?.borrar_todas(&enlace, &hay))?;
+        self.guardadas.clear();
+        self.refrescar()
+    }
+
     /// `[versión, dónde, largo del nombre, nombre, datos]`.
     fn exportar(&mut self, id: u32) -> Result<Vec<u8>, Fallo> {
         if self.guardadas.iter().all(|g| g.0 != id) {
@@ -416,14 +441,7 @@ impl<S: Sensor> ControladorPlataforma for Lector<S> {
                 self.cancelar();
             }
             OrdenHuella::Borrar { id } => self.borrar(id)?,
-            OrdenHuella::BorrarTodas => {
-                self.libre()?;
-                self.refrescar()?;
-                let ids: Vec<u32> = self.guardadas.iter().map(|g| g.0).collect();
-                for id in ids {
-                    self.borrar(id)?;
-                }
-            }
+            OrdenHuella::BorrarTodas => self.borrar_todas()?,
             OrdenHuella::Exportar { id } => return Ok(Respuesta::Bytes(self.exportar(id)?)),
             OrdenHuella::Importar { nombre, datos } => return Ok(Respuesta::Id(self.importar(nombre, &datos)?)),
         }
