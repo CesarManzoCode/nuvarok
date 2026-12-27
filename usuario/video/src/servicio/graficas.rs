@@ -181,7 +181,8 @@ pub struct Grafica {
 pub type Listos = Vec<(u32, Result<Cargado<Video>, Fallo>)>;
 
 /// Cuánto conviene una gráfica como principal: la que ya muestra algo, y si no
-/// la que tiene un monitor.
+/// la que tiene un monitor. Con 0 no puede serlo: no tiene dónde mostrar, y la
+/// imagen del firmware, que sale por otra, dejaría de verse.
 fn conviene(c: &mut dyn ControladorVideo) -> u32 {
     if !c.encendidas().is_empty() {
         2
@@ -616,13 +617,16 @@ impl Servicio {
 
     // --- La principal ---------------------------------------------------------------------
 
-    /// Pone de principal la que más convenga de las que están listas; sin
-    /// ninguna, la pantalla del firmware.
-    fn elegir_principal(&mut self) {
+    /// Pone de principal la que más convenga de las que están listas. Dice si
+    /// hubo alguna que pudiera mostrar.
+    fn elegir_modulo(&mut self) -> bool {
         let mut mejor: Option<(usize, u32)> = None;
         for (i, g) in self.graficas.iter_mut().enumerate() {
             let Lugar::Lista(c) = &mut g.lugar else { continue };
             let vale = if self.preferida == Some(g.id) { u32::MAX } else { conviene(&mut ***c) };
+            if vale == 0 {
+                continue;
+            }
             if mejor.is_none_or(|(_, m)| vale > m) {
                 mejor = Some((i, vale));
             }
@@ -631,15 +635,20 @@ impl Servicio {
             let g = &mut self.graficas[i];
             if let Lugar::Lista(controlador) = core::mem::replace(&mut g.lugar, Lugar::Principal) {
                 self.principal = Some(Activo::Modulo { id: g.id, controlador });
-                return;
+                return true;
             }
         }
-        if matches!(self.principal, Some(Activo::Heredada(_))) {
+        false
+    }
+
+    /// La que más convenga; sin ninguna, la pantalla del firmware.
+    fn elegir_principal(&mut self) {
+        if self.elegir_modulo() || matches!(self.principal, Some(Activo::Heredada(_))) {
             return;
         }
         self.principal = match self.recurso_pantalla.as_ref().map(Heredada::nueva) {
             Some(Ok(h)) => {
-                self.anotar(String::from("ninguna gráfica en marcha: se sigue con la pantalla del firmware"));
+                self.anotar(String::from("ninguna gráfica en marcha tiene un monitor: se sigue con la pantalla del firmware"));
                 Some(Activo::Heredada(h))
             }
             Some(Err(f)) => {
@@ -685,7 +694,7 @@ impl Servicio {
     }
 
     /// Con la pantalla del firmware y sin nadie usándola, se pasa a una gráfica
-    /// que ya esté lista.
+    /// que ya esté lista y tenga dónde mostrar.
     pub fn adoptar(&mut self) {
         let ocupada = self.salida.duena.is_some() || !self.superficies.is_empty();
         if self.dormido || ocupada || matches!(self.principal, Some(Activo::Modulo { .. })) {
@@ -694,8 +703,9 @@ impl Servicio {
         if !self.graficas.iter().any(|g| matches!(g.lugar, Lugar::Lista(_))) {
             return;
         }
-        self.elegir_principal();
-        self.principal_nueva();
+        if self.elegir_modulo() {
+            self.principal_nueva();
+        }
     }
 
     /// Hay otra principal: los clientes vuelven a mirar los monitores.

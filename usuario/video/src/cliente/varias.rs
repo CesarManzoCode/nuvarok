@@ -205,17 +205,22 @@ const PLAZO_COPIA: Duracion = Duracion::desde_s(1);
 enum Paso {
     /// La que muestra lee la memoria de la que dibuja.
     Misma(Superficie),
+    /// La que dibuja lo deja en `sistema` (si no dibujó ahí) y la que muestra lo
+    /// lee por `vista`, que es esa misma memoria, y lo copia a `destino`.
+    Pasa { sistema: Option<Superficie>, vista: Superficie, destino: Superficie },
     /// Se copia: la gráfica que dibuja la deja en `sistema`, si sabe, y de ahí
     /// el procesador la pasa a `destino`.
     Copia { sistema: Option<Superficie>, destino: Superficie },
 }
 
 /// Lleva los cuadros que dibuja una gráfica a otra que los muestra. Usa la
-/// misma memoria si la que muestra sabe importarla, y si no los copia.
+/// misma memoria si la que muestra sabe mostrarla; si solo sabe leerla, la copia
+/// ella a la suya; y si no, la copia el procesador.
 pub struct Puente {
     /// Donde se dibuja, en la gráfica que dibuja.
     pub origen: Superficie,
     dibuja: u32,
+    muestra: u32,
     paso: Paso,
 }
 
@@ -233,25 +238,32 @@ impl Puente {
         if quien_muestra.puede(puede::IMPORTA) && quien_muestra.puede(puede::MUESTRA_SISTEMA) {
             let origen = cliente.crear_superficie_en(dibuja, ancho, alto, formato, true)?;
             match cliente.importar(origen.id(), muestra) {
-                Ok(vista) => return Ok(Puente { origen, dibuja, paso: Paso::Misma(vista) }),
+                Ok(vista) => return Ok(Puente { origen, dibuja, muestra, paso: Paso::Misma(vista) }),
                 // No admite esa forma o esa memoria: se copia.
                 Err(_) => cliente.destruir(origen)?,
             }
         }
         let destino = cliente.crear_superficie_en(muestra, ancho, alto, formato, false)?;
-        let copia = quien_dibuja.operaciones & controlador::familias::video::operaciones::COPIAR != 0;
+        let copia_en = |g: &GraficaRed| g.operaciones & controlador::familias::video::operaciones::COPIAR != 0;
+        let copia = copia_en(quien_dibuja);
         // Sin motor de copias se dibuja directo en memoria del sistema, que el
         // procesador sí lee rápido.
         let origen = cliente.crear_superficie_en(dibuja, ancho, alto, formato, !copia)?;
         let sistema = if copia { Some(cliente.crear_superficie_en(dibuja, ancho, alto, formato, true)?) } else { None };
-        Ok(Puente { origen, dibuja, paso: Paso::Copia { sistema, destino } })
+        if quien_muestra.puede(puede::IMPORTA) && copia_en(quien_muestra) {
+            // Si no admite esa forma o esa memoria, copia el procesador.
+            if let Ok(vista) = cliente.importar(sistema.as_ref().unwrap_or(&origen).id(), muestra) {
+                return Ok(Puente { origen, dibuja, muestra, paso: Paso::Pasa { sistema, vista, destino } });
+            }
+        }
+        Ok(Puente { origen, dibuja, muestra, paso: Paso::Copia { sistema, destino } })
     }
 
     /// La superficie que se muestra en la otra gráfica.
     pub fn vista(&self) -> &Superficie {
         match &self.paso {
             Paso::Misma(s) => s,
-            Paso::Copia { destino, .. } => destino,
+            Paso::Pasa { destino, .. } | Paso::Copia { destino, .. } => destino,
         }
     }
 
@@ -260,26 +272,29 @@ impl Puente {
         matches!(self.paso, Paso::Misma(_))
     }
 
+    /// Copia la zona entre dos superficies de `grafica` con su motor, y espera.
+    fn copiar_en(cliente: &Cliente, grafica: u32, de: &Superficie, a: &Superficie, zona: Rectangulo) -> Res<()> {
+        let cuerpo =
+            CuerpoCopia { origen: de.id(), destino: a.id(), rect_origen: zona, rect_destino: zona, ..CuerpoCopia::default() };
+        let (motor, valla) = cliente.operar(operacion::COPIAR, &cuerpo)?;
+        // La gráfica va en los 16 bits altos.
+        cliente.esperar_valla(motor | (grafica.wrapping_add(1) << 16), valla, PLAZO_COPIA)
+    }
+
     /// Pasa la zona dibujada. El dibujo ya tiene que haber terminado.
     pub fn pasar(&self, cliente: &Cliente, zona: Rectangulo) -> Res<()> {
-        let Paso::Copia { sistema, destino } = &self.paso else { return Ok(()) };
-        let desde = match sistema {
-            Some(s) => {
-                let cuerpo = CuerpoCopia {
-                    origen: self.origen.id(),
-                    destino: s.id(),
-                    rect_origen: zona,
-                    rect_destino: zona,
-                    ..CuerpoCopia::default()
-                };
-                let (motor, valla) = cliente.operar(operacion::COPIAR, &cuerpo)?;
-                // La gráfica va en los 16 bits altos.
-                cliente.esperar_valla(motor | (self.dibuja.wrapping_add(1) << 16), valla, PLAZO_COPIA)?;
-                s
-            }
-            None => &self.origen,
+        let sistema = match &self.paso {
+            Paso::Misma(_) => return Ok(()),
+            Paso::Pasa { sistema, .. } | Paso::Copia { sistema, .. } => sistema.as_ref(),
         };
-        desde.copiar_a(destino, zona);
+        if let Some(s) = sistema {
+            Self::copiar_en(cliente, self.dibuja, &self.origen, s, zona)?;
+        }
+        match &self.paso {
+            Paso::Pasa { vista, destino, .. } => Self::copiar_en(cliente, self.muestra, vista, destino, zona)?,
+            Paso::Copia { destino, .. } => sistema.unwrap_or(&self.origen).copiar_a(destino, zona),
+            Paso::Misma(_) => {}
+        }
         Ok(())
     }
 
@@ -287,6 +302,12 @@ impl Puente {
     pub fn soltar(self, cliente: &Cliente) -> Res<()> {
         match self.paso {
             Paso::Misma(vista) => cliente.destruir(vista)?,
+            Paso::Pasa { sistema, vista, destino } => {
+                // La vista usa la memoria de la otra: va primero.
+                for s in [Some(vista), Some(destino), sistema].into_iter().flatten() {
+                    cliente.destruir(s)?;
+                }
+            }
             Paso::Copia { sistema, destino } => {
                 cliente.destruir(destino)?;
                 if let Some(s) = sistema {

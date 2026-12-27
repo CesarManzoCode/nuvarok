@@ -353,6 +353,8 @@ impl Servicio {
                     self.revisar_otras();
                     self.vigilar_motores();
                     self.vigilar_otras();
+                    // Al conectar un monitor no todas avisan.
+                    self.adoptar();
                 }
             }
         }
@@ -423,7 +425,11 @@ impl Servicio {
     fn atender_sucesos_de(&mut self, id: u32, sucesos: Vec<Suceso>) {
         for suceso in sucesos {
             match suceso {
-                Suceso::Conectores => self.revisar_otras(),
+                Suceso::Conectores => {
+                    self.revisar_otras();
+                    // Puede ser la primera con un monitor.
+                    self.adoptar();
+                }
                 Suceso::Vsync { conector, instante } => self.avisar_cuadro(id, conector, instante),
                 Suceso::Entro { conector, marca, instante } => self.avisar_pantalla(evento::ENTRO, id, conector, marca, instante),
                 Suceso::Recuperado { perdio_memoria } => {
