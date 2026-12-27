@@ -50,6 +50,8 @@ pub mod operacion {
     /// Un canal adjunto: avisos para quien solo mira (no contesta preguntas ni
     /// cuenta como alguien a quien preguntar).
     pub const OBSERVAR: u32 = 18;
+    /// Un canal con `sonido` adjunto: para oír lo que mande un teléfono.
+    pub const SONIDO: u32 = 19;
 }
 
 #[derive(Default)]

@@ -1059,6 +1059,12 @@ impl Servicio {
                 self.suscriptores.push(Suscriptor { buzon, capacidad, contesta: true });
                 self.fijar_capacidad();
             }
+            operacion::SONIDO => {
+                let mut canal = Some(canal_recibido(manijas)?);
+                for p in &mut self.perfiles {
+                    p.salida_de_audio(&mut canal);
+                }
+            }
             operacion::OBSERVAR => {
                 let mut buzon = Buzon::nuevo(canal_recibido(manijas)?);
                 // Lo que hay ahora, para no empezar en blanco.

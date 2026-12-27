@@ -190,6 +190,11 @@ impl Cliente {
         Ok(Avisos(nuestro))
     }
 
+    /// Le da al servicio una conexión con `sonido`.
+    pub fn sonido(&self, sonido: &Canal) -> R<()> {
+        self.llamar(operacion::SONIDO, Escritor::default(), Some(sonido)).map(drop)
+    }
+
     /// Los avisos sin contestar preguntas: para mostrar el estado.
     pub fn observar(&self) -> R<Avisos> {
         let (nuestro, suyo) = Canal::crear()?;

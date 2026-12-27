@@ -113,6 +113,10 @@ pub trait Perfil: Send {
     /// canales de RFCOMM. La pila los conserva aunque el chip se reinicie.
     fn instalar(&mut self, _ctx: &mut Contexto) {}
 
+    /// Una conexión con `sonido` para reproducir lo que llegue; quien la use se
+    /// la queda.
+    fn salida_de_audio(&mut self, _canal: &mut Option<biblioteca::Canal>) {}
+
     /// Llegó lo guardado del disco (después de `instalar`).
     fn cargado(&mut self, _ctx: &mut Contexto) {}
 

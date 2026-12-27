@@ -6,6 +6,7 @@
 extern crate alloc;
 
 pub mod cliente;
+pub mod codecs;
 pub mod gattcache;
 pub mod presentacion;
 pub mod objetos;

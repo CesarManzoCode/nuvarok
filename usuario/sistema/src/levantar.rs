@@ -354,6 +354,13 @@ pub fn levantar(base: &Base, archivos: &archivos::Cliente, para: Para) -> Maquin
     {
         avisos.push(format!("bluetooth: {}", t));
     }
+    // Lo que mande un teléfono por Bluetooth suena por `sonido`.
+    if para != Para::Prueba
+        && let (Some(b), Some(s)) = (&base.bluetooth, &base.sonido)
+        && let Err(t) = s.conectar().map_err(|e| e.texto).and_then(|c| b.sonido(&c.en_canal()).map_err(|f| f.texto))
+    {
+        avisos.push(format!("bluetooth: sin audio de un teléfono: {}", t));
+    }
     let mut m = Maquina {
         grupo: None,
         procesos: Vec::new(),

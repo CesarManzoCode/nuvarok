@@ -24,3 +24,4 @@ bluetooth-pila = { path = "../bluetooth-pila" }
 archivos = { path = "../archivos" }
 cripto = { path = "../cripto" }
 puente-bluetooth = { path = "../controladores-comun/puente-bluetooth" }
+sonido = { path = "../sonido" }
