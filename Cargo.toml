@@ -121,6 +121,7 @@ members = [
     "usuario/huella",
     "usuario/controladores-comun/lector-huella",
     "usuario/controladores-comun/intel-wifi",
+    "usuario/controladores-comun/atheros-hal",
 ]
 
 [workspace.package]
