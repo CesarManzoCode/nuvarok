@@ -215,7 +215,6 @@ impl Chip {
             };
             self.r.escribir(r::PHY_TX_PWR_ADJ, v);
         } else {
-            self.pot.cck_pwr_delta = delta;
             self.pot.cck_gainf_delta = i16::from(self.ee.cck_ofdm_gain_delta);
         }
         self.conmutador_de_antena(modo);
