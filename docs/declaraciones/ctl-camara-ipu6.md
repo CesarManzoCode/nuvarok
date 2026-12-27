@@ -10,6 +10,12 @@ zonas_protegidas:
   - ruta: usuario/controladores/camara/ipu6/src/tablas.rs
     huella: ""
     motivo: "Valores del PHY tomados del aparato; no se editan a mano."
+  - ruta: usuario/controladores/camara/ipu6/src/siete/tablas_mmu.rs
+    huella: ""
+    motivo: "Valores de la MMU del IPU7 tomados del aparato; no se editan a mano."
+  - ruta: usuario/controladores/camara/ipu6/src/siete/phy.rs#configurar
+    huella: ""
+    motivo: "Secuencia y valores del D-PHY, cotejados con su fuente."
   - ruta: usuario/controladores/camara/ipu6/src/contrafuerte.rs#autenticar
     huella: ""
     motivo: "Protocolo con el coprocesador de seguridad, cotejado con su fuente."
@@ -19,7 +25,8 @@ zonas_protegidas:
 
 Módulo de la familia `camara`: el subsistema de entrada (ISYS) y los receptores CSI-2 del
 IPU6 de Intel: Tiger Lake (8086:9a19), Jasper Lake (4e19), Alder y Raptor Lake (465d, a75d,
-462e) y Meteor Lake (7d19). Investigación: [I-107](../investigacion/externa/I-107.md).
+462e) y Meteor Lake (7d19); y en `src/siete`, el IPU7 de Lunar Lake (645d) y el IPU7.5 de
+Panther Lake (b05d). Investigación: [I-107](../investigacion/externa/I-107.md).
 
 ## Qué hace y qué promete
 - Es un `Receptor` de 4 a 8 puertos según el chip; uno captura a la vez.
@@ -45,7 +52,8 @@ además se mapea en la suya, y se vacía de la caché del procesador lo que se l
 No hay pruebas automáticas ni máquina de prueba con este aparato.
 
 ## Lo que falta
-- IPU7 e IPU8 (Lunar Lake en adelante): otro firmware y otros registros.
+- IPU8: otro PHY, otra MMU y otras órdenes.
+- C-PHY en el IPU7.
 - Chips sin arranque verificado (de ingeniería).
 - Capturar dos sensores a la vez.
 - El ajuste de consumo del búfer interno (umbrales de despertar); solo se pide latencia
