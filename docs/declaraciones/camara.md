@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/camara
 depende_de: [comun, biblioteca, administrador, controlador, catalogo, anfitrion, aparatos, energia]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-031, D-035, D-061]
-errores: [E-314]
+errores: [E-314, E-389, E-420]
 zonas_protegidas:
   - ruta: usuario/camara/src/servicio.rs#permitir
     huella: ""
@@ -71,8 +71,17 @@ Lo que configura el sistema (`camara.*`, `television.*`) manda sobre lo guardado
 dueño; las decisiones tomadas en caliente se guardan por el almacén de `archivos`. El canal
 inicial es el del dueño. `CONECTAR` abre una conexión con nombre de programa;
 `FIJAR_PERMISO` da `Permitir`, `Negar` o `Preguntar` por programa y por clase (cámaras,
-televisión), o para los demás. Sin decisión: se permite. Con `Preguntar` el programa recibe
-`DebeEsperar` y el dueño un `PEDIDO_PERMISO`; si nadie está suscrito, se niega diciéndolo.
+televisión), o para los demás. Sin decisión: se permite, salvo al intérprete y a las
+aplicaciones, que hacen lo que les pida quien los lance: con ellos se pregunta la primera
+vez. Con `Preguntar` el programa recibe `DebeEsperar` (con alguien mirando) o `SinDerechos`,
+con un texto que dice por quién hay que decidir (`permisos::quien_pregunta`), y el dueño un
+`PEDIDO_PERMISO`.
+
+Nadie es el dueño por su nombre ([E-389](../errores/E-389.md)): a cada programa se le da la
+conexión con el suyo, y al intérprete o las aplicaciones lanzados por otro programa, con el
+de ese otro. La del dueño la entrega `sistema` solo con el super sudo levantado, marcada, y
+la quita (`REVOCAR`) al bajarse; una marcada no cambia el almacén, ni las reglas de la
+configuración, ni delega.
 `Negar` corta lo que ese programa tenga abierto. El dueño suscrito recibe `EN_USO`.
 
 ### Energía y retiro
@@ -82,7 +91,9 @@ cierra lo suyo igual y el gestor lo reintenta.
 
 ## Lo que falta
 - Ningún aviso fuera de la aplicación de cámara de que una cámara está en uso, y la pregunta
-  de permiso solo se ve en esa aplicación o con la orden `camara pedidos`.
+  de permiso solo se le hace a quien está delante del intérprete o de esa aplicación; a
+  otro programa configurado en `preguntar` se le contesta con `super-sudo camara permitir`.
+- Un programa de Linux usa las cámaras como `linux:<nombre>`, lo lance quien lo lance.
 - MJPEG: solo JPEG base de 8 bits; uno progresivo o aritmético cuenta como cuadro defectuoso.
 - H.264 y H.265 no se decodifican.
 - Revelado sin reducción de ruido, sin corrección de lente ni matriz de color por sensor.

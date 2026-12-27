@@ -358,31 +358,46 @@ impl Cliente {
 
     /// Manda una operación sin esperar la respuesta: para quien no puede
     /// frenarse en un servicio que aún arranca. Lo pedido queda en cola.
-    fn encargar(&self, op: u32, cuerpo: &[u8], canal: Canal) -> Result<(), Rechazo> {
+    fn encargar(&self, op: u32, a: u64, cuerpo: &[u8], canal: Option<Canal>) -> Result<(), Rechazo> {
         // Las respuestas de los encargos anteriores.
         while self.canal.leer().is_ok() {}
         let mut p = Escritor::nuevo();
         // El identificador de transacción y después la petición.
-        p.u32(0).u32(op).u32(0).u64(0).u64(0).crudo(cuerpo);
-        self.canal.escribir_moviendo(&p.terminar(), alloc::vec![canal.en_manija()]).map_err(|e| Rechazo::from(e.error))
+        p.u32(0).u32(op).u32(0).u64(a).u64(0).crudo(cuerpo);
+        match canal {
+            Some(c) => self.canal.escribir_moviendo(&p.terminar(), alloc::vec![c.en_manija()]).map_err(|e| Rechazo::from(e.error)),
+            None => self.canal.escribir(&p.terminar()).map_err(Rechazo::from),
+        }
     }
 
     /// Le da una conexión con `archivos` donde guardar las reglas.
     pub fn encargar_almacen(&self, archivos: Canal) -> Result<(), Rechazo> {
-        self.encargar(operacion::ALMACEN, &[], archivos)
+        self.encargar(operacion::ALMACEN, 0, &[], Some(archivos))
     }
 
     /// Una conexión más, del dueño (nombre vacío) o de `programa`.
     pub fn encargar_conexion(&self, programa: &str) -> Result<Canal, Rechazo> {
         let (nuestro, suyo) = Canal::crear()?;
-        self.encargar(operacion::CONECTAR, programa.as_bytes(), suyo)?;
+        self.encargar(operacion::CONECTAR, 0, programa.as_bytes(), Some(suyo))?;
         Ok(nuestro)
+    }
+
+    /// Una del dueño que se le puede quitar a quien la reciba (`encargar_revocar`).
+    pub fn encargar_conexion_marcada(&self, marca: u32) -> Result<Canal, Rechazo> {
+        let (nuestro, suyo) = Canal::crear()?;
+        self.encargar(operacion::CONECTAR, u64::from(marca), &[], Some(suyo))?;
+        Ok(nuestro)
+    }
+
+    /// Cierra las conexiones con esa marca.
+    pub fn encargar_revocar(&self, marca: u32) -> Result<(), Rechazo> {
+        self.encargar(operacion::REVOCAR, u64::from(marca), &[], None)
     }
 
     /// Una conexión desde la que `nombre` abre las de sus programas.
     pub fn encargar_delegada(&self, nombre: &str) -> Result<Canal, Rechazo> {
         let (nuestro, suyo) = Canal::crear()?;
-        self.encargar(operacion::DELEGAR, nombre.as_bytes(), suyo)?;
+        self.encargar(operacion::DELEGAR, 0, nombre.as_bytes(), Some(suyo))?;
         Ok(nuestro)
     }
 

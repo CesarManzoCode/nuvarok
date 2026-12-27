@@ -8,10 +8,11 @@ use alloc::vec::Vec;
 use archivos::protocolo::abrir;
 use biblioteca as nv;
 use camara::cliente::{Cliente, Rechazo, Suceso};
-use camara::permisos::{Clase, Decision};
+use camara::permisos::{Clase, Decision, quien_pregunta};
 use controlador::familias::camara::{
     Control, Fec, Formato, InfoControl, Intervalos, Lnb, Modulacion, Parametros, Pedido, SEGUNDO_100NS, Sistema, TipoControl,
 };
+use entorno::ancla::proteccion;
 use entorno::sesion;
 use nv::Error;
 use nv::tiempo::{Duracion, monotonico, plazo_en};
@@ -187,7 +188,60 @@ impl Shell {
         Ok(Cliente::nuevo(canal))
     }
 
+    /// La conexión del dueño, para ver y cambiar permisos: solo con super sudo.
+    fn camaras_dueno(&self, orden: &str) -> Result<Cliente, String> {
+        let canal = self.sistema.canal(sesion::CAMARA_ENTERO).map_err(|f| format!("{} (con «super-sudo {}»)", f, orden))?;
+        Ok(Cliente::nuevo(canal))
+    }
+
+    /// Si la orden no se hizo porque el dueño aún no decidió, se le pregunta a
+    /// quien está delante; la respuesta pide el super sudo y queda guardada.
+    /// `true`: se permitió y hay que repetirla.
+    fn camara_preguntar(&mut self, hecho: &Hecho, clase: Clase) -> Result<bool, String> {
+        let Err(texto) = hecho else { return Ok(false) };
+        let Some(programa) = quien_pregunta(texto).map(String::from) else { return Ok(false) };
+        if self.consola.terminal.is_none() {
+            return Ok(false);
+        }
+        let pregunta =
+            format!("«{}» quiere usar {}. ¿Permitirlo y recordarlo? (s = sí, n = no, otra cosa = ahora no) ", programa, clase.nombre());
+        let decision = match self.consola.preguntar(&pregunta)?.as_str() {
+            "s" | "si" | "sí" => Decision::Permitir,
+            "n" | "no" => Decision::Negar,
+            _ => return Ok(false),
+        };
+        let levantadas = self.ancla.estado().map_err(|f| format!("super-sudo: {}", f))?.levantadas;
+        let bajar = levantadas & proteccion::APARATOS == 0;
+        if bajar {
+            self.levantar_llave(proteccion::APARATOS, 0).map_err(|t| format!("super-sudo: {}", t))?;
+        }
+        let fijado = self
+            .camaras_dueno(&format!("camara permitir {} {}", programa, clase.palabra()))
+            .and_then(|c| c.fijar_permiso(&programa, clase, Some(decision)).map_err(mal));
+        if bajar && let Err(f) = self.ancla.bajar() {
+            self.aviso(&format!("super-sudo: NO se pudo bajar: {}", f));
+        }
+        fijado?;
+        Ok(decision == Decision::Permitir)
+    }
+
     pub fn orden_camara(&mut self, args: &[String], es: &mut Es) -> Hecho {
+        let hecho = self.camara_orden(args, es);
+        if self.camara_preguntar(&hecho, Clase::Camara)? {
+            return self.camara_orden(args, es);
+        }
+        hecho
+    }
+
+    pub fn orden_tv(&mut self, args: &[String], es: &mut Es) -> Hecho {
+        let hecho = self.tv_orden(args, es);
+        if self.camara_preguntar(&hecho, Clase::Television)? {
+            return self.tv_orden(args, es);
+        }
+        hecho
+    }
+
+    fn camara_orden(&mut self, args: &[String], es: &mut Es) -> Hecho {
         let c = self.camaras_cliente()?;
         let mut a: Vec<&str> = args.iter().map(String::as_str).collect();
         match a.first().copied() {
@@ -229,6 +283,7 @@ impl Shell {
                 self.camara_foto(&c, n, &destino, es)
             }
             Some("permisos") => {
+                let c = self.camaras_dueno("camara permisos")?;
                 for (programa, clase, decision) in c.permisos().map_err(mal)? {
                     let quien = if programa.is_empty() { "(los demás)" } else { &programa };
                     self.linea(es, &format!("{:28} {:6} {}", quien, clase.palabra(), decision.palabra()));
@@ -236,7 +291,7 @@ impl Shell {
                 Ok(())
             }
             Some("pedidos") => {
-                let pedidos = c.pedidos().map_err(mal)?;
+                let pedidos = self.camaras_dueno("camara pedidos")?.pedidos().map_err(mal)?;
                 if pedidos.is_empty() {
                     self.linea(es, "nadie está esperando permiso");
                 }
@@ -256,7 +311,8 @@ impl Shell {
                     None => Clase::Camara,
                     Some(x) => Clase::de_palabra(x).ok_or_else(uso)?,
                 };
-                c.fijar_permiso(programa, clase, Decision::de_palabra(que)).map_err(mal)
+                let dueno = self.camaras_dueno(&format!("camara {}", a.join(" ")))?;
+                dueno.fijar_permiso(programa, clase, Decision::de_palabra(que)).map_err(mal)
             }
             Some(x) => Err(format!("no hay «camara {}» (ver «ayuda camara»)", x)),
         }
@@ -317,7 +373,7 @@ impl Shell {
         }
     }
 
-    pub fn orden_tv(&mut self, args: &[String], es: &mut Es) -> Hecho {
+    fn tv_orden(&mut self, args: &[String], es: &mut Es) -> Hecho {
         let c = self.camaras_cliente()?;
         let mut a: Vec<&str> = args.iter().map(String::as_str).collect();
         let frontal = opcion(&mut a, "--frontal")?.map(|t| numero::<u32>(&t, "un número de sintonizador")).transpose()?;

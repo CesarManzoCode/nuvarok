@@ -8,10 +8,11 @@ use alloc::vec::Vec;
 
 use biblioteca as nv;
 use camara::cliente::{Cliente, Flujo, Rechazo, Suceso as Aviso, Sucesos};
-use camara::permisos::{Clase, Decision};
+use camara::permisos::{Clase, Decision, quien_pregunta};
 use camara::ts::Programa;
 use controlador::familias::camara::{Formato, InfoCamara, InfoFrontal, Pedido, Sistema};
 use dibujo::Rect;
+use entorno::ancla::proteccion;
 use entorno::sesion::{self, Sesion};
 use entorno::terminal::{Tecla, tecla};
 use entorno::ventanas::{Escritorio, Suceso};
@@ -21,7 +22,8 @@ use nv::{Error, Puerto};
 use video::cliente::Cliente as Video;
 
 use crate::base::{App, Escena, Imagen};
-use crate::controles::{Campo, IZQUIERDO, Lista, Raton, boton, botonera};
+use crate::controles::{Campo, Dialogo, IZQUIERDO, Lista, Raton, boton, botonera};
+use crate::dedo::{self, Dedo, Mirada};
 use crate::tv::Reproductor;
 
 const SISTEMAS: [(Sistema, &str); 8] = [
@@ -55,7 +57,26 @@ enum Boton {
     Sintonizar,
     Programas,
     Parar,
+    Permisos,
     Decidir(Option<Decision>),
+}
+
+/// Lo que hay que repetir si el dueño permite.
+#[derive(Clone, Copy)]
+enum Reintento {
+    Ver,
+    Foto,
+    Sintonizar,
+    Programas,
+    VerPrograma(usize),
+}
+
+/// Para qué se abrió el diálogo del super sudo.
+enum Para {
+    Leer,
+    Fijar(String, Clase, Option<Decision>),
+    /// El servicio contestó que falta que el dueño decida por ese programa.
+    Pregunta(String, Clase, Reintento),
 }
 
 /// Lo que se ve de una regla o de un pedido en la vista de permisos.
@@ -89,6 +110,9 @@ struct Ventana<'a> {
     ts: Option<(u32, Sucesos)>,
     tv: Option<Reproductor>,
     permisos: Vec<Permiso>,
+    dialogo: Option<(Dialogo, Para)>,
+    /// La lectura de huella que acompaña al diálogo.
+    dedo: Option<Dedo>,
     lista: Lista,
     /// Cambió lo que hay que vigilar.
     fuentes: bool,
@@ -134,9 +158,6 @@ impl<'a> Ventana<'a> {
             }
             Err(r) => self.estado = format!("Sintonizadores: {}", r.texto),
         }
-        if self.vista == Vista::Permisos {
-            self.leer_permisos();
-        }
     }
 
     fn elegir_camara(&mut self) {
@@ -171,7 +192,7 @@ impl<'a> Ventana<'a> {
                 self.flujo = Some(f);
                 self.fuentes = true;
             }
-            Err(r) => self.estado = r.texto,
+            Err(r) => self.negado(r.texto, Clase::Camara, Reintento::Ver),
         }
     }
 
@@ -258,7 +279,7 @@ impl<'a> Ventana<'a> {
                 self.foto = Some(s);
                 self.fuentes = true;
             }
-            Err(r) => self.estado = r.texto,
+            Err(r) => self.negado(r.texto, Clase::Camara, Reintento::Foto),
         }
     }
 
@@ -335,7 +356,7 @@ impl<'a> Ventana<'a> {
             Ok(()) => {
                 self.estado = String::from("Sintonizado: «Programas» lee lo que trae el canal");
             }
-            Err(r) => self.estado = r.texto,
+            Err(r) => self.negado(r.texto, Clase::Television, Reintento::Sintonizar),
         }
     }
 
@@ -347,10 +368,10 @@ impl<'a> Ventana<'a> {
                 self.programas = p;
                 self.lista = Lista::default();
             }
-            Err(r) if r.error == Error::DebeEsperar => {
+            Err(r) if r.error == Error::DebeEsperar && quien_pregunta(&r.texto).is_none() => {
                 self.estado = String::from("Las tablas del canal todavía no llegan: vuelva a pedirlas");
             }
-            Err(r) => self.estado = r.texto,
+            Err(r) => self.negado(r.texto, Clase::Television, Reintento::Programas),
         }
     }
 
@@ -391,7 +412,7 @@ impl<'a> Ventana<'a> {
                 self.fuentes = true;
                 self.estado = String::from("Viendo sin sonido: el audio todavía no se decodifica");
             }
-            Err(t) => self.estado = t,
+            Err(t) => self.negado(t, Clase::Television, Reintento::VerPrograma(i)),
         }
     }
 
@@ -433,17 +454,113 @@ impl<'a> Ventana<'a> {
         }
     }
 
-    fn leer_permisos(&mut self) {
-        let mut lista = Vec::new();
-        match self.c.pedidos() {
-            Ok(p) => lista.extend(p.into_iter().map(|(programa, clase)| Permiso { programa, clase, decision: None })),
-            Err(r) => self.estado = r.texto,
+    /// Un fallo de una operación; si es que falta decidir, se pregunta.
+    fn negado(&mut self, texto: String, clase: Clase, que: Reintento) {
+        let Some(programa) = quien_pregunta(&texto).map(String::from) else {
+            self.estado = texto;
+            return;
+        };
+        let pregunta = format!(
+            "«{}» quiere usar {}. Lo que se conteste queda guardado; para decirlo, escriba la clave del super sudo.",
+            programa,
+            clase.nombre()
+        );
+        self.pedir_clave(pregunta, &["Permitir", "Negar", "Ahora no"], Para::Pregunta(programa, clase, que));
+    }
+
+    fn pedir_clave(&mut self, mut texto: String, botones: &[&'static str], para: Para) {
+        self.soltar_dedo();
+        self.dedo = Dedo::pedir(&self.s.ancla, proteccion::APARATOS, 1);
+        if self.dedo.is_some() {
+            texto = format!("{}\n{}", texto, dedo::AVISO);
         }
-        match self.c.permisos() {
-            Ok(p) => lista.extend(p.into_iter().map(|(programa, clase, d)| Permiso { programa, clase, decision: Some(d) })),
-            Err(r) => self.estado = r.texto,
+        let mut campo = Campo::nuevo("");
+        campo.oculto = true;
+        self.dialogo = Some((Dialogo::nuevo("Super sudo", texto, Some(campo), botones), para));
+    }
+
+    fn soltar_dedo(&mut self) {
+        if let Some(d) = self.dedo.take() {
+            d.soltar(&self.s.ancla);
         }
+    }
+
+    fn contestar(&mut self, boton: usize) {
+        let Some((d, para)) = self.dialogo.take() else { return };
+        self.soltar_dedo();
+        // El último botón es para dejarlo.
+        let decision = match (&para, boton) {
+            (Para::Pregunta(..), 0) => Some(Decision::Permitir),
+            (Para::Pregunta(..), 1) => Some(Decision::Negar),
+            (Para::Pregunta(..), _) => return,
+            (_, 0) => None,
+            _ => return,
+        };
+        let clave = d.campo.as_ref().map(Campo::valor).unwrap_or_default();
+        if let Err(f) = self.s.ancla.levantar(proteccion::APARATOS, 1, clave.as_bytes()) {
+            self.estado = format!("El super sudo no se levantó: {}", f);
+            return;
+        }
+        self.con_dueno(para, decision);
+    }
+
+    /// Si el dedo levantó, sigue lo que el diálogo pedía.
+    fn mirar_dedo(&mut self) {
+        let Some(dedo) = &mut self.dedo else { return };
+        match dedo.mirar(&self.s.ancla) {
+            Mirada::Sigue => {}
+            Mirada::No(texto) => {
+                self.dedo = None;
+                self.estado = format!("El dedo no sirvió ({}): escriba la clave", texto);
+            }
+            Mirada::Levantado => {
+                self.dedo = None;
+                if let Some((_, para)) = self.dialogo.take() {
+                    let decision = matches!(para, Para::Pregunta(..)).then_some(Decision::Permitir);
+                    self.con_dueno(para, decision);
+                }
+            }
+        }
+    }
+
+    /// Con el super sudo ya levantado: la conexión del dueño, lo pedido y la
+    /// lista al día. Al acabar se baja.
+    fn con_dueno(&mut self, para: Para, decision: Option<Decision>) {
+        let hecho = self.pedir_al_dueno(&para, decision);
+        if let Err(f) = self.s.ancla.bajar() {
+            self.estado = format!("El super sudo no se pudo bajar: {}", f);
+        }
+        match (hecho, para) {
+            (Err(t), _) => self.estado = t,
+            (Ok(()), Para::Pregunta(_, _, que)) if decision == Some(Decision::Permitir) => match que {
+                Reintento::Ver => self.ver(),
+                Reintento::Foto => self.pedir_foto(),
+                Reintento::Sintonizar => self.sintonizar(),
+                Reintento::Programas => self.leer_programas(),
+                Reintento::VerPrograma(i) => self.ver_programa(i),
+            },
+            (Ok(()), _) => {}
+        }
+    }
+
+    fn pedir_al_dueno(&mut self, para: &Para, decision: Option<Decision>) -> Result<(), String> {
+        let canal = self.s.sistema.canal(sesion::CAMARA_ENTERO).map_err(|f| format!("{}", f))?;
+        let c = Cliente::nuevo(canal);
+        match para {
+            Para::Leer => {}
+            Para::Fijar(programa, clase, d) => c.fijar_permiso(programa, *clase, *d).map_err(mal)?,
+            Para::Pregunta(programa, clase, _) => c.fijar_permiso(programa, *clase, decision).map_err(mal)?,
+        }
+        let mut lista: Vec<Permiso> = c
+            .pedidos()
+            .map_err(mal)?
+            .into_iter()
+            .map(|(programa, clase)| Permiso { programa, clase, decision: None })
+            .collect();
+        let dichos = c.permisos().map_err(mal)?;
+        lista.extend(dichos.into_iter().map(|(programa, clase, d)| Permiso { programa, clase, decision: Some(d) }));
         self.permisos = lista;
+        Ok(())
     }
 
     fn botones(&self) -> Vec<(String, Boton)> {
@@ -476,6 +593,7 @@ impl<'a> Ventana<'a> {
                 }
             }
             Vista::Permisos => {
+                b.push((String::from("Ver permisos"), Boton::Permisos));
                 for (t, d) in [
                     ("Permitir", Some(Decision::Permitir)),
                     ("Negar", Some(Decision::Negar)),
@@ -566,7 +684,11 @@ impl<'a> Ventana<'a> {
                 e.texto(r.encoger(e.em() / 2), texto.unwrap_or_default(), color);
             });
             if total == 0 {
-                let vacio = if self.vista == Vista::Tv { "Sin programas" } else { "Ningún programa ha pedido nada" };
+                let vacio = if self.vista == Vista::Tv {
+                    "Sin programas"
+                } else {
+                    "«Ver permisos» los muestra y cambia (pide el super sudo)"
+                };
                 escena.texto(Rect::nuevo(area.x, area.y, area.ancho, escena.renglon()), vacio, t.tenue);
             }
         }
@@ -574,6 +696,9 @@ impl<'a> Ventana<'a> {
             && self.vista != Vista::Permisos
         {
             escena.poner(i.caber(pantalla), crate::base::Pieza::Imagen(i.clone()));
+        }
+        if let Some((d, _)) = &mut self.dialogo {
+            d.dibujar(&mut escena);
         }
         app.mostrar(escena);
     }
@@ -631,12 +756,16 @@ impl<'a> Ventana<'a> {
             Boton::Sintonizar => self.sintonizar(),
             Boton::Programas => self.leer_programas(),
             Boton::Parar => self.parar_tv(),
+            Boton::Permisos => {
+                let texto = String::from("Ver quién puede usar las cámaras y la televisión pide la clave del super sudo.");
+                self.pedir_clave(texto, &["Seguir", "Cancelar"], Para::Leer);
+            }
             Boton::Decidir(d) => {
                 let Some(p) = self.permisos.get(self.lista.elegido) else { return };
-                if let Err(r) = self.c.fijar_permiso(&p.programa, p.clase, d) {
-                    self.estado = r.texto;
-                }
-                self.leer_permisos();
+                let quien = if p.programa.is_empty() { "los demás" } else { &p.programa };
+                let texto = format!("Cambiar lo que puede «{}» con {}.", quien, p.clase.nombre());
+                let para = Para::Fijar(p.programa.clone(), p.clase, d);
+                self.pedir_clave(texto, &["Seguir", "Cancelar"], para);
             }
         }
     }
@@ -668,6 +797,12 @@ impl<'a> Ventana<'a> {
 
     fn suceso(&mut self, s: &Suceso, app: &App) {
         let escena = app.escena();
+        if let Some((d, _)) = &mut self.dialogo {
+            if let Some(b) = d.suceso(&escena, s, &app.esc) {
+                self.contestar(b);
+            }
+            return;
+        }
         let (botones, _, campo, area, _) = self.partes(&escena);
         match s {
             Suceso::Tecla(t) if t.presionada => self.tecla(t, app),
@@ -746,6 +881,8 @@ pub fn correr(s: &Sesion, esc: Escritorio) -> Result<(), String> {
         ts: None,
         tv: None,
         permisos: Vec::new(),
+        dialogo: None,
+        dedo: None,
         lista: Lista::default(),
         fuentes: false,
     };
@@ -772,7 +909,7 @@ pub fn correr(s: &Sesion, esc: Escritorio) -> Result<(), String> {
         let plazo = if x.tv.as_ref().is_some_and(Reproductor::esperando) {
             Instante::ahora().mas(Duracion::desde_ms(5)).plazo()
         } else {
-            proxima.plazo()
+            x.dedo.as_ref().map_or_else(|| proxima.plazo(), Dedo::plazo)
         };
         match puerto.esperar_uno(plazo) {
             Ok(_) | Err(Error::PlazoVencido) => {}
@@ -780,6 +917,7 @@ pub fn correr(s: &Sesion, esc: Escritorio) -> Result<(), String> {
         }
         for suceso in app.pendientes().map_err(|e| format!("se perdió la ventana: {}", e.nombre()))? {
             if suceso == Suceso::Cerrar {
+                x.soltar_dedo();
                 x.parar_camara();
                 x.parar_tv();
                 app.cerrar();
@@ -787,6 +925,7 @@ pub fn correr(s: &Sesion, esc: Escritorio) -> Result<(), String> {
             }
             x.suceso(&suceso, &app);
         }
+        x.mirar_dedo();
         x.cuadros();
         x.llego_foto();
         x.transporte();
