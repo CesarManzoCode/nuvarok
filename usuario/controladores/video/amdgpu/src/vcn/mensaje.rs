@@ -77,6 +77,58 @@ pub fn cerrar(sesion: u32) -> Vec<u8> {
     d.0
 }
 
+/// Los mensajes de UVD, de un solo bloque: cabecera de 16 bytes y el cuerpo.
+const UVD_LARGO: usize = 3556;
+/// Dónde empieza la parte de la norma dentro del mensaje de un cuadro.
+const UVD_NORMA: usize = 224;
+
+fn uvd(clase: u32, sesion: u32) -> Datos {
+    let mut d = Datos::nuevos(UVD_LARGO);
+    d.u32(0, UVD_LARGO as u32);
+    d.u32(4, clase);
+    d.u32(8, sesion);
+    d
+}
+
+pub fn uvd_abrir(sesion: u32, tipo: u32, ancho: u32, alto: u32) -> Vec<u8> {
+    let mut d = uvd(ABRIR, sesion);
+    d.u32(16, tipo);
+    d.u32(28, ancho);
+    d.u32(32, alto);
+    d.0
+}
+
+pub fn uvd_cerrar(sesion: u32) -> Vec<u8> {
+    uvd(CERRAR, sesion).0
+}
+
+/// Un cuadro para UVD. `norma` es la parte común con VCN, ya recortada.
+pub fn uvd_cuadro(sesion: u32, c: &Cuadro, norma: &[u8]) -> Vec<u8> {
+    let mut d = uvd(CUADRO, sesion);
+    for (en, v) in [
+        (16, c.tipo),
+        // decode_flags
+        (20, 1),
+        (24, c.ancho),
+        (28, c.alto),
+        (36, c.referencias),
+        // El contexto del firmware (dpb_reserved).
+        (44, c.contexto),
+        (52, c.paso_referencias),
+        (88, c.largo_flujo),
+        (112, c.paso_salida),
+        (136, c.color_salida),
+        // El paso del color.
+        (152, c.paso_salida / 2),
+    ] {
+        d.u32(en, v);
+    }
+    d.bytes(UVD_NORMA, norma);
+    // extension_support
+    d.u8(3296, 1);
+    d.0
+}
+
 /// Lo común a todo cuadro: medidas y disposición de las imágenes.
 pub struct Cuadro {
     pub tipo: u32,

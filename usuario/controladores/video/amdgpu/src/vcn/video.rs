@@ -121,17 +121,33 @@ pub struct Video {
     resultados: BTreeMap<u64, Option<Falla>>,
 }
 
+/// La parte de la norma que UVD 7 entiende: la de VCN hasta donde coinciden.
+/// En H.264 lleva además las listas de escalado dentro del mensaje.
+fn parte_uvd(norma: Estandar, p: &Preparado) -> Vec<u8> {
+    let largo = if norma == Estandar::H264 { 976 } else { 244 };
+    let mut parte = p.parte.get(..largo).unwrap_or(&p.parte).to_vec();
+    if norma == Estandar::H264
+        && let Some(listas) = parte.get_mut(36..36 + p.tabla.len())
+    {
+        listas.copy_from_slice(&p.tabla);
+    }
+    parte
+}
+
 /// Qué normas decodifica un motor y hasta qué medidas.
 pub fn capacidades(generacion: Generacion, version: Version) -> Vec<CapacidadCodec> {
-    let (ancho, alto) = if generacion == Generacion::V1 { (4096, 4096) } else { (8192, 4352) };
+    let chico = matches!(generacion, Generacion::Uvd7 | Generacion::V1);
+    let (ancho, alto) = if chico { (4096, 4096) } else { (8192, 4352) };
     let una = |norma, ancho_maximo, alto_maximo, bits| CapacidadCodec { norma, codifica: false, ancho_maximo, alto_maximo, bits };
     let mut normas = alloc::vec![
         una(NormaVideo::H264, 4096, 4096, 8),
         una(NormaVideo::H265, ancho, alto, 10),
-        una(NormaVideo::Vp9, ancho, alto, 10),
     ];
+    if generacion != Generacion::Uvd7 {
+        normas.push(una(NormaVideo::Vp9, ancho, alto, 10));
+    }
     // Desde VCN 3, menos el recortado de la 3.0.33.
-    if !matches!(generacion, Generacion::V1 | Generacion::V2) && version != (3, 0, 33) {
+    if !(chico || generacion == Generacion::V2 || version == (3, 0, 33)) {
         normas.push(una(NormaVideo::Av1, 8192, 4352, 10));
     }
     normas
@@ -247,7 +263,8 @@ impl Video {
         self.motor.encender(regs, memorias)?;
         let s = self.sesiones.get(&id).ok_or_else(|| Falla::nueva("video: la sesión ya no existe"))?;
         let (tipo, _) = numeros(s.pedido.norma);
-        poner_bytes(&s.mensajes, 0, &mensaje::abrir(id, tipo, s.pedido.ancho, s.pedido.alto));
+        let abrir = if self.generacion == Generacion::Uvd7 { mensaje::uvd_abrir } else { mensaje::abrir };
+        poner_bytes(&s.mensajes, 0, &abrir(id, tipo, s.pedido.ancho, s.pedido.alto));
         let buferes = de_sesion(s);
         let numero = self.motor.enviar(regs, memorias, &buferes, false);
         if let Err(f) = self.hasta(regs, numero, Self::plazo()) {
@@ -316,7 +333,8 @@ impl Video {
         let s = self.sesiones.get(&id).ok_or_else(|| Falla::nueva(format!("video: no existe el códec {id}")))?;
         let mut r = Ok(());
         if s.abierta && self.motor.encendido() {
-            poner_bytes(&s.mensajes, 0, &mensaje::cerrar(id));
+            let cerrar = if self.generacion == Generacion::Uvd7 { mensaje::uvd_cerrar(id) } else { mensaje::cerrar(id) };
+            poner_bytes(&s.mensajes, 0, &cerrar);
             let buferes = de_sesion(s);
             let numero = self.motor.enviar(regs, memorias, &buferes, false);
             if let Err(f) = self.hasta(regs, numero, Self::plazo()) {
@@ -436,10 +454,15 @@ impl Video {
         let tabla = s.mensajes.direccion() + EN_TABLA as u64;
         let clase = if matches!(norma, Estandar::Vp9 | Estandar::Av1) { Clase::Probabilidades } else { Clase::Escalado };
         buferes.push((clase, tabla));
+        let uvd = generacion == Generacion::Uvd7;
         if !cola_unica {
-            // La respuesta del firmware: solo su cabecera.
-            poner32(&s.mensajes, EN_RETORNO, 44);
-            poner32(&s.mensajes, EN_RETORNO + 4, 44);
+            // La respuesta del firmware: solo su cabecera (en UVD, su largo).
+            if uvd {
+                poner32(&s.mensajes, EN_RETORNO, 2048);
+            } else {
+                poner32(&s.mensajes, EN_RETORNO, 44);
+                poner32(&s.mensajes, EN_RETORNO + 4, 44);
+            }
             buferes.push((Clase::Retorno, s.mensajes.direccion() + EN_RETORNO as u64));
         }
         buferes.push((Clase::Flujo, s.flujo.direccion()));
@@ -465,12 +488,17 @@ impl Video {
             direccionado: if cola_unica { 3 } else { 0 },
             paso_salida: destino.paso / bytes_por_muestra as u32,
             color_salida: destino.croma,
-            mif: !matches!(generacion, Generacion::V1 | Generacion::V2),
+            mif: !matches!(generacion, Generacion::Uvd7 | Generacion::V1 | Generacion::V2),
         };
-        let mut m = mensaje::cuadro(id, s.numero, &comun, numeros(norma).1, &p.parte);
-        // Qué búferes van, menos el de la sesión.
-        let marcas = buferes.iter().fold(0, |v, (c, _)| if *c == Clase::Sesion { v } else { v | c.bit() });
-        mensaje::marcar_buferes(&mut m, marcas);
+        let m = if uvd {
+            mensaje::uvd_cuadro(id, &comun, &parte_uvd(norma, p))
+        } else {
+            let mut m = mensaje::cuadro(id, s.numero, &comun, numeros(norma).1, &p.parte);
+            // Qué búferes van, menos el de la sesión.
+            let marcas = buferes.iter().fold(0, |v, (c, _)| if *c == Clase::Sesion { v } else { v | c.bit() });
+            mensaje::marcar_buferes(&mut m, marcas);
+            m
+        };
         if m.len() > EN_RETORNO {
             return Err(Falla::nueva("video: el mensaje no cabe"));
         }

@@ -17,7 +17,7 @@ pub const SESION: u64 = 128 << 10;
 /// Múltiplo al que van el paso y el alto de las referencias internas.
 pub fn alineacion(generacion: Generacion, norma: Estandar, ancho: u32, diez: bool) -> u32 {
     match (generacion, norma) {
-        (Generacion::V1, _) => 32,
+        (Generacion::V1 | Generacion::Uvd7, _) => 32,
         _ if ancho <= 32 => 32,
         (Generacion::V5, _) | (_, Estandar::Vp9 | Estandar::Av1) => 64,
         (_, Estandar::H265) if diez => 64,
@@ -94,7 +94,7 @@ fn contexto_av1(generacion: Generacion) -> u64 {
 /// el formato de cada generación.
 pub fn probabilidades_av1(generacion: Generacion) -> &'static [u8] {
     match generacion {
-        Generacion::V1 | Generacion::V2 | Generacion::V3 => include_bytes!("../../tablas/av1_v3.bin"),
+        Generacion::Uvd7 | Generacion::V1 | Generacion::V2 | Generacion::V3 => include_bytes!("../../tablas/av1_v3.bin"),
         _ => include_bytes!("../../tablas/av1_v4.bin"),
     }
 }

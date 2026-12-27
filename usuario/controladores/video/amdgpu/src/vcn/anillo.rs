@@ -102,7 +102,7 @@ impl Internos {
     /// `base` es la del segmento 1 del bloque, que VCN 1 usa en el anillo.
     pub fn de(generacion: Generacion, base: u32) -> Internos {
         match generacion {
-            Generacion::V1 => Internos {
+            Generacion::Uvd7 | Generacion::V1 => Internos {
                 dato0: base + 0x3c4,
                 dato1: base + 0x3c5,
                 orden: base + 0x3c3,
@@ -187,12 +187,16 @@ impl Anillo {
 
     /// Un trabajo de VCN 1 a 3: los búferes se entregan escribiendo registros.
     /// `arrancar` lo da por completo al motor (los cuadros; no la sesión).
-    pub fn decodificacion(&mut self, r: Internos, kmd: bool, buferes: &[(Clase, u64)], arrancar: bool) -> u32 {
+    /// `marcado`: si el trabajo lleva órdenes de empezar y terminar (VCN; UVD
+    /// no las tiene).
+    pub fn decodificacion(&mut self, r: Internos, kmd: bool, marcado: bool, buferes: &[(Clase, u64)], arrancar: bool) -> u32 {
         let marca = if kmd { DEL_CONTROLADOR } else { 0 };
         let numero = self.siguiente();
         let mut a = Vec::new();
-        paquete(&mut a, r.dato0, 0);
-        paquete(&mut a, r.orden, marca | EMPIEZA << 1);
+        if marcado {
+            paquete(&mut a, r.dato0, 0);
+            paquete(&mut a, r.orden, marca | EMPIEZA << 1);
+        }
         for &(clase, direccion) in buferes {
             paquete(&mut a, r.dato0, direccion as u32);
             paquete(&mut a, r.dato1, (direccion >> 32) as u32);
@@ -209,7 +213,9 @@ impl Anillo {
         paquete(&mut a, r.dato0, 0);
         paquete(&mut a, r.dato1, 0);
         paquete(&mut a, r.orden, marca | AVISO << 1);
-        paquete(&mut a, r.orden, marca | TERMINA << 1);
+        if marcado {
+            paquete(&mut a, r.orden, marca | TERMINA << 1);
+        }
         // El anillo avanza de 16 en 16 palabras.
         while a.len() % 16 != 0 {
             paquete(&mut a, r.nada, 0);

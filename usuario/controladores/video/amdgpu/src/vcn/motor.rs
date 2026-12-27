@@ -54,6 +54,22 @@ const HAY_DATOS_DEL_SMU: u32 = 1 << 11;
 /// La cola se está reprogramando.
 const COLA_EN_REINICIO: u32 = 1;
 
+// Lo propio de UVD 7: su memoria, sus registros y sus bits.
+const UVD_MONTICULO: u64 = 256 << 10;
+const UVD_PILA: u64 = 200 << 10;
+const UVD_SESIONES: u64 = 40;
+const UVD_SESION: u64 = 50 << 10;
+/// Los primeros bytes del microcódigo, que la ventana no cuenta.
+const UVD_SIN_CABECERA: u32 = 256;
+const UVD_MODO_SIN_ENERGIA: u32 = 0x4;
+const UVD_RELOJ_DINAMICO: u32 = 0x1;
+/// Todo en reinicio: decodificador, bus, anillo, procesador y unidades.
+const UVD_REINICIO_TOTAL: u32 = 0x1 | 0x2 | 0x4 | 0x8 | 0x20 | 0x40 | 0x80 | 0x2000;
+/// LMI_CTRL: temporizador de escrituras, coherencia y modo de peticiones.
+const UVD_LMI: u32 = 0x40 | 0x100 | 0x200 | 0x2000 | 0x10_0000 | 0x20_0000;
+const UVD_AVISOS: u32 = 0x2 | 0x4;
+const UVD_ANILLO_PARADO: u32 = 0x1101_0101;
+
 /// Lo que hace falta saber para preparar el motor de un chip.
 pub struct Modelo<'a> {
     pub version: Version,
@@ -107,9 +123,14 @@ impl Motor {
         let base = base.ok_or_else(|| Falla::nueva("video: la tabla del chip no dice dónde está su motor"))?;
         let codigo = carga::codigo(modelo.nombre, modelo.archivo)?;
         // Detrás del código van la firma y relleno que el procesador lee.
-        let extra = if modelo.generacion.cola_unica() { 8 } else { 4 };
-        let largo_codigo = u32::try_from((codigo.len() + extra).next_multiple_of(4096))
+        let uvd = modelo.generacion == Generacion::Uvd7;
+        let extra = if modelo.generacion.cola_unica() || uvd { 8 } else { 4 };
+        let mut largo_codigo = u32::try_from((codigo.len() + extra).next_multiple_of(4096))
             .map_err(|_| Falla::nueva(format!("video: «{}» es demasiado grande", modelo.nombre)))?;
+        if uvd {
+            largo_codigo -= UVD_SIN_CABECERA;
+        }
+        let memoria = if uvd { UVD_MONTICULO + UVD_PILA + UVD_SESIONES * UVD_SESION } else { PILA + CONTEXTO + COMPARTIDA };
         let direccion = carga::psp_cargar_video(motores, codigo)?;
         Ok(Motor {
             base,
@@ -118,7 +139,7 @@ impl Motor {
             integrada: modelo.integrada,
             graficos9: modelo.graficos9,
             mapa: modelo.generacion.registros(),
-            memoria: memorias.reservar_video((PILA + CONTEXTO + COMPARTIDA) as usize, 4096)?,
+            memoria: memorias.reservar_video(memoria as usize, 4096)?,
             anillo: Anillo::nuevo(memorias)?,
             codigo: direccion,
             largo_codigo,
@@ -138,9 +159,14 @@ impl Motor {
             None => (self.mapa.cola[3], self.mapa.cola[4]),
         };
         format!(
-            "estado {:#x}, LMI {:#x}, anillo leído {:#x} de {:#x}, último trabajo {}",
+            "estado {:#x}, LMI {}, anillo leído {:#x} de {:#x}, último trabajo {}",
             vcn(self.mapa.estado).leer(regs),
-            vcn(self.mapa.lmi_estado).leer(regs),
+            // UVD 7 no tiene ese registro.
+            if self.generacion == Generacion::Uvd7 {
+                String::from("—")
+            } else {
+                format!("{:#x}", vcn(self.mapa.lmi_estado).leer(regs))
+            },
             vcn(lectura).leer(regs),
             vcn(escritura).leer(regs),
             self.anillo.hecho()
@@ -153,7 +179,12 @@ impl Motor {
         }
         // Sin energía los demás registros no contestan.
         self.corriente.poner(regs, true)?;
-        match self.iniciar(regs, memorias) {
+        let arrancado = if self.generacion == Generacion::Uvd7 {
+            self.iniciar_uvd(regs, memorias)
+        } else {
+            self.iniciar(regs, memorias)
+        };
+        match arrancado {
             Ok(()) => {
                 self.encendido = true;
                 Ok(())
@@ -252,7 +283,7 @@ impl Motor {
         limpiar(&self.memoria, desde, COMPARTIDA as usize);
         let marcar = |bits: u32| poner32(&self.memoria, desde, bits);
         match self.generacion {
-            Generacion::V1 => {}
+            Generacion::Uvd7 | Generacion::V1 => {}
             Generacion::V2 => marcar(HAY_COLAS_SEPARADAS),
             Generacion::V3 => {
                 marcar(HAY_ANILLO | HAY_COLAS_SEPARADAS | HAY_ANILLO_DE_PROGRAMA | HAY_DATOS_DEL_SMU);
@@ -278,7 +309,7 @@ impl Motor {
     fn modo_de_cola(&self, valor: u32) {
         let desde = (PILA + CONTEXTO) as usize;
         match self.generacion {
-            Generacion::V1 => {}
+            Generacion::Uvd7 | Generacion::V1 => {}
             Generacion::V2 | Generacion::V3 => poner8(&self.memoria, desde + 57, valor),
             _ => poner8(&self.memoria, desde + 17, valor),
         }
@@ -394,8 +425,9 @@ impl Motor {
         let numero = match self.mapa.anillo_dec {
             Some(_) => {
                 let internos = Internos::de(self.generacion, self.base);
-                let con_marca = self.generacion != Generacion::V1;
-                self.anillo.decodificacion(internos, con_marca, buferes, cuadro)
+                let uvd = self.generacion == Generacion::Uvd7;
+                let del_controlador = !uvd && self.generacion != Generacion::V1;
+                self.anillo.decodificacion(internos, del_controlador, !uvd, buferes, cuadro)
             }
             None => self.anillo.cola(buferes),
         };
@@ -424,7 +456,114 @@ impl Motor {
         self.detener(regs)
     }
 
+    /// Las ventanas de memoria de UVD 7: el código donde lo dejó el PSP, el
+    /// montículo y la pila con las sesiones.
+    fn ventanas_uvd(&self, regs: &dyn Registros) {
+        let base = self.memoria.direccion();
+        let zonas = [
+            (self.codigo, 0, self.largo_codigo),
+            (base, 1 << 21, UVD_MONTICULO as u32),
+            (base + UVD_MONTICULO, 2 << 21, (UVD_PILA + UVD_SESIONES * UVD_SESION) as u32),
+        ];
+        for (i, ((baja, alta), (direccion, desde, largo))) in self.mapa.ventanas.into_iter().zip(zonas).enumerate() {
+            vcn(baja).escribir(regs, direccion as u32);
+            vcn(alta).escribir(regs, (direccion >> 32) as u32);
+            vcn(self.mapa.ventana_desde + i as u32 * 2).escribir(regs, desde);
+            vcn(self.mapa.ventana_desde + i as u32 * 2 + 1).escribir(regs, largo);
+        }
+        let reparto = REPARTO_GRAFICO.leer(regs);
+        // UVD_UDEC_ADDR_CONFIG, el del filtro y el de sus escrituras.
+        for r in [0x3d3, 0x3d4, 0x3d5] {
+            vcn(r).escribir(regs, reparto);
+        }
+        // UVD_GP_SCRATCH4: cuántas sesiones caben.
+        vcn(0x538).escribir(regs, UVD_SESIONES as u32);
+    }
+
+    fn iniciar_uvd(&mut self, regs: &dyn Registros, memorias: &Memorias) -> R<()> {
+        let m = self.mapa;
+        vcn(m.energia).cambiar(regs, UVD_MODO_SIN_ENERGIA, 0);
+        self.ventanas_uvd(regs);
+        vcn(m.reloj_control).cambiar(regs, UVD_RELOJ_DINAMICO, 0);
+        vcn(m.avisos).cambiar(regs, AVISOS_DEL_VCPU, 0);
+        vcn(m.lmi_control2).cambiar(regs, LMI_FRENADO, LMI_FRENADO);
+        regs.dormir_us(1_000);
+        vcn(m.reinicio).escribir(regs, UVD_REINICIO_TOTAL);
+        regs.dormir_us(5_000);
+        vcn(m.lmi_control).escribir(regs, UVD_LMI);
+        // LMI_SWAP_CNTL y MP_SWAP_CNTL: sin cambiar el orden de los bytes.
+        vcn(0x56d).escribir(regs, 0);
+        vcn(0x56f).escribir(regs, 0);
+        // MPC_SET_MUXA0/1, MUXB0/1, ALU y MUX.
+        for (r, v) in [(0x579, 0x040c_2040), (0x57a, 0), (0x57b, 0x040c_2040), (0x57c, 0), (0x57e, 0), (0x57d, 0x88)] {
+            vcn(r).escribir(regs, v);
+        }
+        vcn(m.reinicio).escribir(regs, REINICIO_VCPU);
+        regs.dormir_us(5_000);
+        vcn(m.vcpu_control).escribir(regs, RELOJ_VCPU);
+        vcn(m.lmi_control2).cambiar(regs, LMI_FRENADO, 0);
+        memorias.vaciar_hdp();
+        vcn(m.reinicio).escribir(regs, 0);
+        regs.dormir_us(10_000);
+        self.esperar_uvd(regs)?;
+        vcn(m.avisos).cambiar(regs, UVD_AVISOS, UVD_AVISOS);
+        vcn(m.estado).cambiar(regs, OCUPADO, 0);
+
+        let Some([control, baja, alta, lectura, escritura]) = m.anillo_dec else { return Ok(()) };
+        let base = self.anillo.direccion();
+        self.anillo.reiniciar(0);
+        // BUFSZ, BLKSZ, sin buscar solo, sin escribir el puntero de lectura y
+        // con este escribible.
+        let cntl = BYTES.trailing_zeros() | 1 << 8 | 1 << 16 | 1 << 24 | 1 << 28;
+        vcn(control).escribir(regs, cntl);
+        // RB_WPTR_CNTL y RB_RPTR_ADDR.
+        vcn(0x5a6).escribir(regs, 0);
+        vcn(0x5aa).escribir(regs, ((base >> 32) as u32) >> 2);
+        vcn(baja).escribir(regs, base as u32);
+        vcn(alta).escribir(regs, (base >> 32) as u32);
+        vcn(lectura).escribir(regs, 0);
+        let donde = vcn(lectura).leer(regs);
+        self.anillo.reiniciar(donde);
+        vcn(escritura).escribir(regs, self.anillo.escritura());
+        vcn(control).cambiar(regs, 1 << 16, 0);
+        Ok(())
+    }
+
+    fn esperar_uvd(&self, regs: &dyn Registros) -> R<()> {
+        let m = self.mapa;
+        for _ in 0..10 {
+            for _ in 0..100 {
+                if vcn(m.estado).leer(regs) & CORRIENDO != 0 {
+                    return Ok(());
+                }
+                regs.dormir_us(10_000);
+            }
+            vcn(m.reinicio).cambiar(regs, REINICIO_VCPU, REINICIO_VCPU);
+            regs.dormir_us(10_000);
+            vcn(m.reinicio).cambiar(regs, REINICIO_VCPU, 0);
+            regs.dormir_us(10_000);
+        }
+        Err(Falla::nueva("video: el procesador de UVD no arrancó su microcódigo"))
+    }
+
+    fn detener_uvd(&self, regs: &dyn Registros) -> R<()> {
+        let m = self.mapa;
+        if let Some([control, ..]) = m.anillo_dec {
+            vcn(control).escribir(regs, UVD_ANILLO_PARADO);
+        }
+        vcn(m.lmi_control2).cambiar(regs, LMI_FRENADO, LMI_FRENADO);
+        regs.dormir_us(1_000);
+        vcn(m.reinicio).escribir(regs, REINICIO_VCPU);
+        regs.dormir_us(5_000);
+        vcn(m.vcpu_control).escribir(regs, 0);
+        vcn(m.lmi_control2).cambiar(regs, LMI_FRENADO, 0);
+        self.corriente.poner(regs, false)
+    }
+
     fn detener(&self, regs: &dyn Registros) -> R<()> {
+        if self.generacion == Generacion::Uvd7 {
+            return self.detener_uvd(regs);
+        }
         let m = self.mapa;
         let mut primero = Ok(());
         let mut anotar = |r: R<u32>| {

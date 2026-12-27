@@ -12,6 +12,8 @@ const PICASSO: u16 = 0x15d8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Generacion {
+    /// UVD 7, el decodificador de Vega anterior a VCN.
+    Uvd7,
     V1,
     V2,
     /// VCN 3.0 y 3.1.
@@ -27,6 +29,7 @@ impl Generacion {
     /// La generación de una versión del bloque, si es de las que se manejan.
     pub fn de(version: Version) -> Option<Generacion> {
         match version {
+            (7, 0 | 2, _) => Some(Generacion::Uvd7),
             (1, 0, _) => Some(Generacion::V1),
             (2, 0, _) | (2, 2, _) => Some(Generacion::V2),
             (3, _, _) => Some(Generacion::V3),
@@ -39,7 +42,8 @@ impl Generacion {
 
     pub fn registros(self) -> &'static Registros {
         match self {
-            Generacion::V1 => &registros::V1,
+            // Comparte con VCN 1 los que se leen para el estado y el anillo.
+            Generacion::Uvd7 | Generacion::V1 => &registros::V1,
             Generacion::V2 => &registros::V2,
             Generacion::V3 => &registros::V3,
             Generacion::V4 => &registros::V4,
@@ -58,6 +62,9 @@ impl Generacion {
 /// `aparato` su número PCI.
 pub fn firmware(version: Version, chip: &str, aparato: u16) -> String {
     let nombre = match version {
+        (7, 0, _) if chip == "Vega 12" => return String::from("amdgpu/vega12_uvd.bin"),
+        (7, 0, _) => return String::from("amdgpu/vega10_uvd.bin"),
+        (7, 2, _) => return String::from("amdgpu/vega20_uvd.bin"),
         (1, 0, _) if chip == "Raven 2" => "raven2",
         (1, 0, _) if aparato == PICASSO => "picasso",
         (1, 0, _) => "raven",
