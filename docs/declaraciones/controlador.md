@@ -26,7 +26,7 @@ zonas_protegidas:
 La interfaz de los controladores de aparatos (`usuario/controlador`), la forma de
 sus paquetes (`usuario/paquete-controladores`) y los módulos
 (`usuario/controladores/<familia>/<nombre>`). Investigación:
-[I-057](../investigacion/externa/I-057.md).
+[I-057](../investigacion/externa/I-057.md); USB, [I-065](../investigacion/externa/I-065.md).
 
 Un **módulo** es un controlador en un objeto compartido propio. El
 [catálogo](catalogo.md) lo elige por los identificadores del aparato; el servicio
@@ -46,6 +46,7 @@ grupo de aislamiento de la IOMMU sigue con un solo dueño
 | `firmware` | `Firmware::leer` (espera al paquete), `leer_ya` (no espera), `primero` |
 | `pci` | `Registros`, `Dma`, `Coherente`, `Tramos`, `Anillo`, `Vectores`, `Capacidades` |
 | `buses` | los traits de lo que no es PCI: USB, I²C, SPI, GPIO, SDIO, serie, ACPI, HDA, virtio, VMBus |
+| `remoto::usb` | una función USB por un canal: el cliente y lo que comparte con el servicio `usb` |
 | `espera` | esperar al hardware, siempre con plazo |
 | `fallo` | `Fallo`: causa y texto completo; `.con("qué se hacía")` |
 | `reglas`, `ficha`, `indice` | con qué aparatos trabaja un módulo y cómo va en los paquetes |
@@ -257,11 +258,46 @@ impl ControladorRed for Ejemplo {
    - En la familia `almacenamiento`, y en los anfitriones USB, el firmware se pide con
      `leer_ya`: esperar al paquete sería esperar algo que depende de ellos.
    - Lo que no sabe hacer contesta `no_soportado` y se anota en «Lo que falta».
+   - Lo que comparten varios módulos va en una biblioteca de
+     `usuario/controladores-comun/<nombre>`, que se agrega a `members` del `Cargo.toml`
+     raíz: [scsi](scsi.md), [ata](ata.md), [nvme](nvme.md).
 5. **Una familia nueva**, o su trait si todavía no lo tiene, se escribe en su archivo
    de `usuario/controlador/src/familias/`. Cambiarla cambia la huella: se reconstruye
    todo.
 
+### La familia `usb`: los anfitriones
+`familias/usb.rs`, trait `AnfitrionUsb`, el mismo para xHCI, EHCI, OHCI y UHCI. Lo usa
+el servicio [usb](usb.md) desde un solo hilo.
+- El anfitrión pone sus puertos raíz, los aparatos que el servicio le agrega y las
+  transferencias; todo lo demás (enumerar, concentradores, configuraciones) es del servicio.
+- Lo que pasa sale por `tomar`, como sucesos: `Puerto`, `Terminada`, `Muerto`… `encolar`
+  no espera. Cada transferencia termina una vez, o sale en lo que devuelve `cancelar`.
+- Un error detiene el punto hasta `cancelar`; los isócronos no se detienen.
+- `Capacidades::asigna_direccion` dice si la dirección la pone el chip (xHCI) o el servicio.
+- `Tt` lleva el concentrador que traduce; `Conexion::Cedida`, que el puerto pasó al
+  compañero.
+- Lo opcional (corrientes, suspender, ahorro del enlace, modos de prueba, detener sin
+  vaciar) contesta `no_soportado` si el módulo no lo escribe.
+- `tiempo_bus` da lo que ocupa cada transacción, para quienes reparten el tiempo.
+
+El xHCI va dentro del servicio: de él puede colgar la memoria de arranque.
+
+### Una función USB desde otro proceso (`remoto/usb.rs`)
+`Cliente::nuevo(canal)` da un `buses::usb::AparatoUsb` completo sobre el canal que entrega el
+administrador. El módulo no nota la diferencia.
+- Las transferencias van por el **tablero**, dos anillos de 256 lugares en memoria
+  compartida, y los datos por **zonas**, memoria que el servicio tiene fijada para el
+  controlador. `leer`, `escribir` y las de control también van por ahí.
+- El timbre es un mensaje sin respuesta, y solo si el servicio se había dormido. Cada fin
+  llega como un aviso al puerto del cliente.
+- Por el canal van las órdenes que cambian algo: tomar otra interfaz, alternar,
+  configurar, cancelar, despejar, corrientes, reiniciar, suspender y reanudar.
+- Ningún lado se fía del otro: se copia de la memoria compartida y se comprueba después.
+- Un `leer` o `escribir` que vence cancela todo lo encolado en ese punto.
+
 ### Módulos que hay
+- `ctl-almacenamiento-ahci`: [SATA con AHCI](ctl-almacenamiento-ahci.md).
+- `ctl-almacenamiento-nvme`: [NVMe](ctl-almacenamiento-nvme.md).
 - `ctl-red-rtl8168`: Realtek RTL8168/8111 (`10ec:8168`), el Ethernet de la máquina de
   César. Lo que hace: [red](red.md) e [I-028](../investigacion/externa/I-028.md).
   También las demás versiones: [ctl-red-rtl8168](ctl-red-rtl8168.md).
@@ -274,6 +310,36 @@ impl ControladorRed for Ejemplo {
   `ctl-thunderbolt-generico` (clase 0C0340: AMD, ASMedia y los que vengan), sobre
   `usuario/controladores-comun/nhi`. Lo que hacen: [usb4](usb4.md).
 - `ctl-video-amdgpu`: la Radeon Cezanne (`1002:1638`): [ctl-video-amdgpu](ctl-video-amdgpu.md).
+- `ctl-red-tg3`, `-bnx2`, `-bnx2x` y `-bnxt`: Ethernet Broadcom, sobre [comun-broadcom](comun-broadcom.md).
+- `ctl-plataforma-bateria-acpi`, `-tapa-botones`, `-brillo-acpi`, `-termica-acpi`, `-wmi` y `-tpm`:
+  [plataforma](plataforma.md).
+- `ctl-bluetooth-usb`: adaptadores Bluetooth USB genéricos: [ctl-bluetooth-usb](ctl-bluetooth-usb.md).
+- `ctl-sonido-hda`: cualquier controlador HD Audio. Lo que hace:
+  [ctl-sonido-hda](ctl-sonido-hda.md).
+- `ctl-almacenamiento-ide`, `-sata-propia`, `-ufs`, `-intel-vmd`, `-usb-masa` y `-usb-uas`: discos
+  por [IDE](ctl-almacenamiento-ide.md), [SATA de otros fabricantes](ctl-almacenamiento-sata-propia.md),
+  [UFS](ctl-almacenamiento-ufs.md), [VMD](ctl-almacenamiento-intel-vmd.md) y [USB](usb-almacen.md).
+- `ctl-red-usb-cdc`, `-usb-asix`, `-usb-realtek`, `-usb-otros` y `-usb-iphone`: red por USB, sobre
+  [red-usb](red-usb.md).
+- `ctl-entrada-i8042`, `-hid-i2c`, `-hid-usb` y `-precision`: [entrada](entrada.md).
+- `ctl-almacenamiento-mpt`, `-mpt-sas`, `-mpi3` y `-megaraid`: SAS y RAID de Broadcom/LSI, sobre [lsi](lsi.md).
+- `ctl-sonido-realtek`, `-conexant`, `-cirrus`, `-idt`, `-via`, `-analog`, `-creative`, `-cmedia`,
+  `-senarytech`, `-hdmi-intel`, `-hdmi-nvidia` y `-cs35l`: códecs y amplificadores, sobre [codec-hda](codec-hda.md).
+- `ctl-red-mlx4`, `-mlx5`, `-ena` y `-gve`: Mellanox, Amazon y Google, sobre [rednube](rednube.md).
+- `ctl-bluetooth-intel`, `-realtek`, `-mediatek`, `-qualcomm` y `-broadcom`: chips Bluetooth que piden
+  firmware, sobre [bluetooth-transporte](bluetooth-transporte.md).
+- `ctl-sonido-usb-audio`, `-usb-midi` y `-midi-serie`: [USB Audio](ctl-sonido-usb-audio.md) y
+  [MIDI](ctl-sonido-usb-midi.md).
+- `ctl-impresion-usb` y `-ipp-usb`: impresoras y escáneres por USB: [impresion](impresion.md).
+- `ctl-almacenamiento-hpsa`, `-aacraid`, `-smartpqi` y `-pm80xx`: RAID y SAS de HPE y Adaptec, sobre [hba](hba.md).
+- `ctl-wifi-broadcom-fmac`, `-broadcom-smac` y `-marvell`: [broadcom-bus](broadcom-bus.md) y
+  [ctl-wifi-marvell](ctl-wifi-marvell.md).
+- `ctl-almacenamiento-sdhci`, `-rtsx-pci`, `-rtsx-usb` y `-alcor`: SD, eMMC y SDIO, sobre [sdmmc](sdmmc.md).
+- `ctl-entrada-xbox`, `-playstation`, `-nintendo`, `-mandos`, `-steam`, `-volantes` y `-logitech`:
+  mandos, volantes y receptores: [entrada](entrada.md).
+- `ctl-entrada-elan-i2c`, `-goodix`, `-elants`, `-raydium`, `-silead`, `-atmel-mxt`, `-cypress-i2c`,
+  `-synaptics-rmi`, `-apple-usb`, `-apple-spi`, `-wacom`, `-huion-uclogic` y `-hid-spi`: paneles,
+  pantallas táctiles, lápices y tabletas, sobre [tactil](tactil.md) y [hid](hid.md).
 
 ## Se toca libremente
 Los módulos (menos lo protegido), los textos, y agregar reglas, ayudas o familias.
@@ -288,10 +354,11 @@ Las cuatro zonas protegidas. Tampoco el nombre `nuvarok_modulo` ni las opciones 
   comprueba antes que la familia de la ficha sea la suya.
 
 ### Lo que falta
-- Tienen trait `red`, `video`, `buses`, `usbc`, `usb` y `thunderbolt`. Las demás familias son un archivo con su
-  propósito: un módulo suyo no se puede escribir hasta ponerlo.
-- `remoto` no tiene HDA ni Bluetooth; el de USB es de su servicio.
-- `disco`, `usb` y `sonido` no cargan módulos: usan sus controladores de siempre.
+- Tienen trait `almacenamiento`, `bluetooth`, `entrada`, `impresion`, `plataforma`, `red`, `wifi`, `sonido`, `video`, `buses`, `usbc`, `usb` y `thunderbolt`. Las demás
+  familias son un archivo con su propósito: un módulo suyo no se puede escribir hasta ponerlo.
+- `remoto` no tiene HDA ni Bluetooth (de un aparato de Bluetooth publicado,
+  `sonido` entrega a su módulo el canal tal cual); `remoto::usb` no deja elegir en qué trama empieza una isócrona.
+- Nada de la familia `usb` ni de `remoto::usb` se ha probado.
 
 ## Pruebas
 Sección «catálogo de controladores» y «red por la Ethernet de la máquina» de

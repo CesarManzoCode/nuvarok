@@ -1,7 +1,6 @@
 //! USB de modo usuario: el protocolo del servicio `usb` y su cliente.
 //!
-//! El servicio (`main.rs`) maneja los controladores xHCI de la máquina (USB 2
-//! y USB 3), enumera lo que se conecta (también detrás de concentradores),
+//! El servicio (`main.rs`) maneja los controladores USB de la máquina, enumera lo que se conecta (también detrás de concentradores),
 //! maneja teclados y ratones HID y atiende a sus clientes por canales. Esta
 //! parte la comparten el servicio y sus clientes.
 //!
@@ -18,6 +17,7 @@
 //! | `REGISTRO` | `desde` = número de la primera línea | `total` = número de la línea siguiente, `cantidad` líneas y su texto |
 //! | `ALMACENES`, `ALMACEN_LEER`, `ALMACEN_ESCRIBIR`, `ALMACEN_VACIAR` | ver el módulo `almacen` | ver el módulo `almacen` |
 //! | `DETALLE` | — | texto: estado, contadores y mensajes de cada manejador que los cuente (hoy `rndis`) |
+//! | `LUCES` | `desde` = aparato (0, todos) y `mascara` = LED | — |
 //! | `ENERGIA` | — | 40 bytes de `biblioteca::energia::InformeEnergia` (si el servicio oye los eventos de energía y cuántas veces suspendió, reanudó y volvió a tomar sus controladores) |
 //!
 //! # Lo que se ve
@@ -50,8 +50,8 @@ mod clases;
 mod descriptores;
 mod dma;
 mod error;
-mod hub;
 mod manejador;
+mod nucleo;
 mod xhci;
 
 pub use almacen::{
@@ -100,6 +100,10 @@ pub mod operacion {
     /// Lo que los manejadores de clase saben de sus aparatos (texto tras la
     /// `Respuesta`; hoy, el de la red del celular).
     pub const DETALLE: u32 = 10;
+    /// Fija las luces de los teclados: `Peticion::desde` es el identificador
+    /// del aparato (0, todos) y `mascara` los LED (bit 0 Bloq Num, 1 Bloq
+    /// Mayús, 2 Bloq Despl, 3 Composición, 4 Kana).
+    pub const LUCES: u32 = 11;
 }
 
 /// Qué avisos pide un suscriptor (`Peticion::mascara`).
@@ -162,7 +166,7 @@ pub mod boton {
 
 /// `EntradaUsb::tipo`.
 pub mod tipo_entrada {
-    /// Un controlador xHCI.
+    /// Un controlador USB.
     pub const CONTROLADOR: u8 = 0;
     /// Un aparato USB.
     pub const APARATO: u8 = 1;
@@ -606,6 +610,12 @@ impl Cliente {
         let (_, mensaje) = self.llamar(&peticion, None)?;
         let cuerpo = mensaje.datos.get(size_of::<Respuesta>()..).ok_or(Error::FormatoInvalido)?;
         nv::energia::InformeEnergia::desde_bytes(cuerpo).ok_or(Error::FormatoInvalido)
+    }
+
+    /// Fija las luces de un teclado (`EntradaUsb::id`; 0, todos).
+    pub fn luces(&self, aparato: u32, luces: u32) -> Result<(), Error> {
+        let peticion = Peticion { operacion: operacion::LUCES, desde: aparato, mascara: luces, ..Peticion::default() };
+        self.llamar(&peticion, None).map(drop)
     }
 
     /// Lo que los manejadores de clase cuentan de sus aparatos (`DETALLE`), en líneas.

@@ -75,3 +75,40 @@ impl Danos {
         self.zonas.iter().any(|z| !z.cruzar(&r).vacio())
     }
 }
+
+/// Lo que cambió en todas las pantallas, en coordenadas del plano.
+#[derive(Clone, Debug, Default)]
+pub struct DanosDelPlano {
+    /// Los de la principal, cuya esquina es la del plano.
+    pub principal: Danos,
+    /// El lugar de cada una de las demás y sus daños, desde su esquina.
+    pub otras: Vec<(Rect, Danos)>,
+}
+
+impl DanosDelPlano {
+    pub fn nuevos(ancho: i32, alto: i32) -> DanosDelPlano {
+        DanosDelPlano { principal: Danos::nuevos(ancho, alto), otras: Vec::new() }
+    }
+
+    pub fn vacio(&self) -> bool {
+        self.principal.vacio() && self.otras.iter().all(|o| o.1.vacio())
+    }
+
+    pub fn todo(&mut self) {
+        self.principal.todo();
+        self.otras.iter_mut().for_each(|o| o.1.todo());
+    }
+
+    pub fn agregar(&mut self, r: Rect) {
+        self.principal.agregar(r);
+        for (lugar, d) in &mut self.otras {
+            d.agregar(Rect::nuevo(r.x - lugar.x, r.y - lugar.y, r.ancho, r.alto));
+        }
+    }
+
+    /// Dónde están las demás pantallas; quedan enteras por dibujar.
+    pub fn poner_otras(&mut self, lugares: &[Rect]) {
+        self.otras = lugares.iter().map(|r| (*r, Danos::nuevos(r.ancho, r.alto))).collect();
+        self.otras.iter_mut().for_each(|o| o.1.todo());
+    }
+}

@@ -34,6 +34,10 @@ fn principal(mut inicio: Inicio) -> i64 {
         return -(Error::NoEncontrado as i64);
     };
     if let Some(m) = inicio.tomar_papel(papel::CANAL, Some("red")) {
+        match m.manija.duplicar_igual() {
+            Ok(copia) => buses::modem::preparar(Canal::desde_manija(copia)),
+            Err(e) => eprintln!("buses: los módems quedan sin el servicio de red: {}", e.nombre()),
+        }
         buses::thunderbolt::preparar(Externas { red: Some(Canal::desde_manija(m.manija)), ..Externas::default() });
     }
     let mut recursos = Vec::new();
