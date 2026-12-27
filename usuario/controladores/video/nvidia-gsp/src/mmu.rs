@@ -23,6 +23,14 @@ pub enum Clase {
     Sistema,
 }
 
+/// Quién puede tocar una página y para qué.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Permisos {
+    pub escribir: bool,
+    /// Solo el propio motor, no las órdenes de los canales.
+    pub privado: bool,
+}
+
 /// Cómo se escribe una entrada.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Entradas {
@@ -45,15 +53,16 @@ impl Entradas {
     }
 
     /// La de una página. `tipo` 0 es memoria lineal.
-    pub fn pagina(self, en: u64, clase: Clase, escribir: bool, tipo: u8) -> u64 {
+    pub fn pagina(self, en: u64, clase: Clase, p: Permisos, tipo: u8) -> u64 {
         let sistema = clase == Clase::Sistema;
         let abertura = if sistema { 2u64 } else { 0 };
         match self {
             Entradas::V2 => {
-                en >> 4 | 1 | abertura << 1 | u64::from(sistema) << 3 | u64::from(!escribir) << 6 | u64::from(tipo) << 56
+                let permisos = u64::from(sistema) << 3 | u64::from(p.privado) << 5 | u64::from(!p.escribir) << 6;
+                en >> 4 | 1 | abertura << 1 | permisos | u64::from(tipo) << 56
             }
             Entradas::V3 => {
-                let permisos = 0x10 | u64::from(sistema) | if escribir { 0 } else { 4 };
+                let permisos = 0x10 | u64::from(sistema) | u64::from(p.privado) << 1 | u64::from(!p.escribir) << 2;
                 en | 1 | abertura << 1 | permisos << 3 | u64::from(tipo & 0xf) << 8
             }
         }
@@ -103,12 +112,12 @@ pub struct Espacio {
     niveles: &'static [Nivel],
     /// Por nivel y número de tabla dentro del nivel.
     tablas: BTreeMap<(usize, u64), BuferVideo>,
-    pub cliente: Cliente,
+    pub cliente: Rc<Cliente>,
 }
 
 impl Espacio {
     pub fn nuevo(rm: &Rc<Rm>, video: &Rc<Video>) -> Result<Espacio, Fallo> {
-        let cliente = rm.cliente()?;
+        let cliente = Rc::new(rm.cliente()?);
         let entradas = Entradas::de(&rm.b.chip);
         let niveles = if entradas == Entradas::V3 { NIVELES_V3 } else { NIVELES_V2 };
         let raiz = video.reservar(PAGINA, PAGINA)?;
@@ -153,7 +162,7 @@ impl Espacio {
         self.tablas.get(&clave).ok_or_else(|| Fallo::protocolo("falta una tabla de páginas"))
     }
 
-    fn poner(&mut self, va: u64, tramos: &[Tramo], clase: Clase, escribir: bool) -> Result<(), Fallo> {
+    fn poner(&mut self, va: u64, tramos: &[Tramo], clase: Clase, permisos: Permisos) -> Result<(), Fallo> {
         let (chicas, grandes) = (self.niveles.len() - 1, self.niveles.len() - 2);
         let entradas = self.entradas;
         let mut va = va;
@@ -164,7 +173,7 @@ impl Espacio {
                 // Una zona que ya usó páginas chicas sigue con ellas.
                 let grande = grande && !self.tablas.contains_key(&(chicas, va >> 21));
                 let paso = if grande { GRANDE } else { PAGINA };
-                let entrada = entradas.pagina(en, clase, escribir, 0);
+                let entrada = entradas.pagina(en, clase, permisos, 0);
                 if grande {
                     let t = self.tabla(va, grandes)?;
                     t.escribir64(((va >> 21) & 0xff) as usize * 16, entrada);
@@ -180,13 +189,13 @@ impl Espacio {
     }
 
     /// Pone `tramos` seguidos desde `va`. Todo va en páginas enteras.
-    pub fn mapear(&mut self, va: u64, tramos: &[Tramo], clase: Clase, escribir: bool) -> Result<(), Fallo> {
+    pub fn mapear(&mut self, va: u64, tramos: &[Tramo], clase: Clase, permisos: Permisos) -> Result<(), Fallo> {
         let largo: u64 = tramos.iter().map(|t| t.largo as u64).sum();
         let bien = va % PAGINA == 0 && va.checked_add(largo).is_some_and(|f| f <= 1 << 47) && tramos.iter().all(|t| t.bus % PAGINA == 0 && t.largo as u64 % PAGINA == 0);
         if !bien {
             return Err(Fallo::nuevo(Causa::Argumento, format!("no se pueden mapear {:#x} bytes en {:#x}", largo, va)));
         }
-        if let Err(f) = self.poner(va, tramos, clase, escribir) {
+        if let Err(f) = self.poner(va, tramos, clase, permisos) {
             // Lo que llegó a ponerse se quita: la memoria puede no quedar tomada.
             let _ = self.desmapear(va, largo);
             return Err(f);
@@ -195,8 +204,8 @@ impl Espacio {
         invalidar(&self.video.rm.b, self.raiz(), false)
     }
 
-    pub fn mapear_video(&mut self, va: u64, b: &BuferVideo, escribir: bool) -> Result<(), Fallo> {
-        self.mapear(va, &[Tramo { bus: b.inicio(), largo: b.largo() as usize }], Clase::Video, escribir)
+    pub fn mapear_video(&mut self, va: u64, b: &BuferVideo, permisos: Permisos) -> Result<(), Fallo> {
+        self.mapear(va, &[Tramo { bus: b.inicio(), largo: b.largo() as usize }], Clase::Video, permisos)
     }
 
     pub fn desmapear(&mut self, va: u64, largo: u64) -> Result<(), Fallo> {

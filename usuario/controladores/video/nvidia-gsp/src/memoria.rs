@@ -17,7 +17,7 @@ use controlador::{Con, Fallo};
 use nv::interfaz::{CLON_REBANADA, Cache, mapeo};
 use nv::{Error, Memoria};
 
-use crate::mmu::{Clase, Entradas, invalidar};
+use crate::mmu::{Clase, Entradas, Permisos, invalidar};
 use crate::rm::Rm;
 
 pub const PAGINA: u64 = 0x1000;
@@ -104,7 +104,7 @@ impl Video {
             p64(ultima + n * 8, e.tabla(abajo + n * PAGINA));
         }
         for n in 0..self.visible / GRANDE {
-            p64(abajo + n * 16, e.pagina(n * GRANDE, Clase::Video, true, 0));
+            p64(abajo + n * 16, e.pagina(n * GRANDE, Clase::Video, Permisos { escribir: true, privado: false }, 0));
         }
         b.asentar_video();
         p64(self.raiz_bar1, e.tabla(self.tablas_bar1));
