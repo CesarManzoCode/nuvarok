@@ -51,7 +51,7 @@ familias (`Cuando::ConAparato` en [anfitrion](anfitrion.md)). Pide los recursos 
 | aparato del ACPI en I²C, SPI o serie | `i2c:`, `spi:`, `serie:` y su ruta del ACPI (`#1`… las demás conexiones) | `_HID`, `_CID` y `compatible` de su `_DSD` |
 | controlador GPIO | `gpio:` y su ruta del ACPI, o la suya | `gpio/controlador` |
 | puerto serie sin nada | `serie:<controlador>/<lugar>` | `serie/puerto` |
-| función SDIO, virtio, VMBus | `sdio:`, `virtio:`, `vmbus:` | sus identificadores |
+| función SDIO, virtio, VMBus | `sdio:`, `virtio:`, `vmbus:` | sus identificadores (en SDIO, con el número de función) |
 | memoria SPD | `i2c:<controlador>/<lugar>/<dirección>` | `i2c/spd5118`, `i2c/ee1004`, `i2c/spd` |
 
 - La dirección, la velocidad, la selección y el modo salen del `_CRS`; un cliente solo

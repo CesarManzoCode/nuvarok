@@ -27,7 +27,10 @@ Servicio (`wifi.elf`) que maneja las tarjetas Wi-Fi ([D-041](../decisiones/D-041
 Fuentes en [I-071](../investigacion/externa/I-071.md) (802.11) e
 [I-072](../investigacion/externa/I-072.md) (seguridad); lo de compartir la conexión en
 [I-119](../investigacion/externa/I-119.md). Escrito el 2026-12-26; **sin
-compilar ni probar en la máquina real**, y aún sin ningún módulo de tarjeta.
+compilar ni probar en la máquina real**. Módulos:
+[ctl-wifi-broadcom-fmac](ctl-wifi-broadcom-fmac.md),
+[ctl-wifi-broadcom-smac](ctl-wifi-broadcom-smac.md) y
+[ctl-wifi-marvell](ctl-wifi-marvell.md).
 
 ## Qué hace y qué promete
 
@@ -95,6 +98,10 @@ Familia `wifi`, `Box<dyn ControladorWifi>`, por PCIe, USB o SDIO. La cabecera de
   `Capacidades::sabe`. Anunciar algo que no hace deja la conexión muda.
 - **`Reparto::Firmware`**: el servicio dice a qué red conectarse y las tramas cruzan como
   Ethernet.
+- **802.11r con firmware**: el servicio hace el cambio rápido si el módulo anuncia
+  `sabe::AUTENTICA_FT` (el firmware deja mandarle la autenticación).
+- **Punto de acceso con firmware**: al entrar una estación el servicio llama a
+  `estacion`, para el módulo que necesita saberlo antes de sus claves.
 - Lo no implementado conserva la respuesta del trait (`NoSoportado`) y el servicio usa su
   otro camino: busca cambiando de canal, cifra él, no agrega.
 - Ninguna función espera al aire: lo que tarda contesta con un `Evento` desde `atender`.
@@ -119,7 +126,7 @@ cambiarlo los reconstruye todos.
 - Al volver a dar el almacén se renumeran las redes guardadas en uso.
 
 ## Lo que falta
-- **Módulos**: ninguno todavía. Sin ellos la tarjeta no aparece en `tarjetas()` o aparece
+- **Módulos**: una tarjeta sin módulo que la maneje no aparece en `tarjetas()` o aparece
   con su `fallo`.
 - **Interfaz de usuario**: no hay actualización por avisos en la ventana (pregunta cada
   segundo); la ventana lee certificados solo por ruta absoluta escrita; el ahorro actual no
