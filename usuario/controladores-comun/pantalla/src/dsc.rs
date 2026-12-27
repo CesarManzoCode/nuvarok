@@ -10,9 +10,10 @@ use controlador::{Causa, Fallo};
 mod tablas;
 
 const TRAMOS: usize = 15;
-const MODELO: u32 = 8192;
-const FACTOR_DE_BORDE: u8 = 6;
-const DESVIO_OBJETIVO: u8 = 3;
+/// Lo que la norma deja fijo y el compresor también tiene que saber.
+pub const MODELO: u32 = 8192;
+pub const FACTOR_DE_BORDE: u8 = 6;
+pub const DESVIO_OBJETIVO: u8 = 3;
 /// Puntos de cada grupo que se comprime junto.
 const GRUPO: u32 = 3;
 const UMBRALES: [u16; TRAMOS - 1] = [896, 1792, 2688, 3584, 4480, 5376, 6272, 6720, 7168, 7616, 7744, 7872, 8000, 8064];

@@ -5,6 +5,7 @@ use alloc::vec::Vec;
 use core::cell::Cell;
 
 use super::calculo::{Sincronia, Tiempos};
+use super::comprimir::{self, Compresion};
 use super::conector::Conexion;
 use super::dp::{self, Enlace};
 use super::flujo;
@@ -70,6 +71,8 @@ pub struct Camino {
     pub enlace: Option<Enlace>,
     /// La parte del enlace que usa, si lo comparte con otros monitores.
     pub mst: Option<Flujo>,
+    /// Va comprimida: con qué compresor y qué parámetros.
+    pub compresion: Option<Compresion>,
     pub colores: Colores,
 }
 
@@ -88,6 +91,15 @@ impl Camino {
     pub fn simbolo_khz(&self) -> u32 {
         let reloj = self.modo.reloj_khz;
         if self.senal() == ModoSenal::Hdmi { con_color(reloj, self.colores.bits) } else { reloj }
+    }
+
+    /// Los bits por punto en el cable, en dieciseisavos, y si hay que corregir
+    /// errores: un flujo comprimido no aguanta ninguno (un panel no lo pide).
+    fn carga(&self) -> (u32, bool) {
+        match &self.compresion {
+            Some(x) => (u32::from(x.parametros.bpp_16), !self.conexion.es_panel()),
+            None => (u32::from(self.colores.bits) * 48, false),
+        }
     }
 
     /// HDMI 2.0: aleatorizado y con el reloj a un cuarto.
@@ -468,18 +480,20 @@ pub fn encender_senal(p: Puerto, atom: &mut Atom, c: &mut Camino, t: &Tiempos, e
     let fe_reg = inst(DIG_FE, PASO_DIG, fe);
     if c.dp {
         conectar(p, c);
+        let (bpp_16, fec) = c.carga();
         match (&c.mst, c.enlace) {
             // Ya lo entrenó otra salida que va por él.
             (Some(_), Some(_)) => {}
-            (Some(_), None) => c.enlace = Some(dp::entrenar(p, atom, &c.conexion, ModoSenal::DpMst, 0, c.colores.bits)?),
-            (None, _) => c.enlace = Some(dp::entrenar(p, atom, &c.conexion, ModoSenal::Dp, c.modo.reloj_khz, c.colores.bits)?),
+            (Some(_), None) => c.enlace = Some(dp::entrenar(p, atom, &c.conexion, ModoSenal::DpMst, 0, bpp_16, false)?),
+            (None, _) => c.enlace = Some(dp::entrenar(p, atom, &c.conexion, ModoSenal::Dp, c.modo.reloj_khz, bpp_16, fec)?),
         }
         conectar(p, c);
         flujo::abrir(p, c)?;
         preparar_flujo(p, atom, c)?;
         p.c(fe_reg, 7, c.otg as u32);
         dp::describir(p, fe, t, c.modo.h_positivo, c.modo.v_positivo, &c.colores);
-        return dp::paquetes(p, fe, &c.colores);
+        dp::paquetes(p, fe, &c.colores)?;
+        return comprimir::poner(p, c);
     }
     let rapido = c.rapido();
     // El monitor debe saber cómo viene la señal antes de recibirla.
@@ -559,6 +573,7 @@ pub fn apagar(p: Puerto, atom: &mut Atom, c: &Camino) -> R<()> {
     p.c(otg(OTG_CONTROL, i), 3 << 8 | OTG_ENCENDIDO, 3 << 8);
     p.c(inst(VTG_CONTROL, 1, i), VTG_ENCENDIDO, 0);
     anotar(p.espera("detener los tiempos", otg(OTG_RELOJ, i), OTG_OCUPADO, 0, 100_000).map(drop));
+    anotar(comprimir::soltar(p, c));
     let sigue = compartido(p, c);
     if sigue {
         // El transmisor queda para los demás monitores.

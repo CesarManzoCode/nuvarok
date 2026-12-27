@@ -403,6 +403,27 @@ pub const DP_SECUNDARIOS: u32 = 0x212b;
 /// Con varios monitores por el enlace: la parte de cada codificador y cuándo
 /// entra, y en el transmisor de quién es cada ranura y el cambio con aviso.
 pub const DP_RITMO: u32 = 0x2137;
+/// Video comprimido: el codificador, el paquete con sus parámetros y el aviso.
+pub const DP_COMPRIMIDO: u32 = 0x2152;
+pub const DP_COMPRIMIDO_BYTES: u32 = 0x215c;
+pub const DP_SECUNDARIOS2: u32 = 0x2153;
+pub const DP_SECUNDARIOS6: u32 = 0x2157;
+pub const DP_AVISO_VBID: u32 = 0x215a;
+/// El origen de los tiempos, si le llega comprimido.
+pub const OPTC_FORMATO: u32 = 0x1acc;
+pub const OPTC_BYTES: u32 = 0x1acd;
+pub const OPTC_ANCHO: u32 = 0x1ace;
+/// Los compresores.
+pub const PASO_COMPRESOR: u32 = 0x5c;
+pub const COMPRESOR_CONTROL: u32 = 0x3000;
+pub const COMPRESOR_DEPURAR: u32 = 0x3001;
+pub const COMPRESOR_ENTRADA: u32 = 0x3005;
+pub const COMPRESOR_CORTES: u32 = 0x300a;
+pub const COMPRESOR_PPS: u32 = 0x300e;
+pub const COMPRESOR_MEMORIA: u32 = 0x3025;
+pub const COMPRESOR_DE_QUIEN: u32 = 0x1a64;
+/// En el segmento de los relojes.
+pub const COMPRESOR_DTO_CONTROL: u32 = 0xa7;
 pub const DP_RITMO_ESTADO: u32 = 0x2139;
 pub const DP_RANURAS: u32 = 0x213a;
 pub const DP_RANURAS_CAMBIAR: u32 = 0x213d;

@@ -11,6 +11,10 @@ use crate::interfaz::R;
 use controlador::familias::video::Colorimetria;
 use pantalla::infoframe;
 
+/// En `DP_FISICO`: la corrección de errores.
+const FEC_ENCENDIDO: u32 = 1 << 4;
+const FEC_LISTO: u32 = 1 << 5;
+
 /// Un enlace entrenado: carriles y velocidad en múltiplos de 270 MHz.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Enlace {
@@ -27,9 +31,11 @@ impl Enlace {
         u32::from(self.velocidad) * 27_000
     }
 
-    /// Alcanza para esos bits por color, con lo que se pierde en el espectro ensanchado.
-    fn alcanza(&self, pixel_khz: u32, bits: u8) -> bool {
-        u64::from(pixel_khz) * 3 * u64::from(bits) * 125 <= u64::from(self.simbolo_khz()) * u64::from(self.carriles) * 994
+    /// Alcanza para esos bits por punto (en dieciseisavos), con lo que se pierde
+    /// en el espectro ensanchado y, si va, en corregir errores.
+    pub fn alcanza(&self, pixel_khz: u32, bpp_16: u32, fec: bool) -> bool {
+        let util = if fec { 970 } else { 994 };
+        u64::from(pixel_khz) * u64::from(bpp_16) * 125 <= u64::from(self.simbolo_khz()) * u64::from(self.carriles) * 16 * util
     }
 }
 
@@ -42,6 +48,8 @@ pub struct Capacidades {
     velocidades: Vec<(u8, Option<u8>)>,
     /// Un panel que pide su propio arranque del aleatorizador.
     alterno: bool,
+    /// Corrige errores del enlace.
+    pub fec: bool,
     mejorado: bool,
     patron3: bool,
     patron4: bool,
@@ -80,17 +88,12 @@ pub fn capacidades(p: Puerto, c: &Conexion) -> R<Capacidades> {
         velocidades,
         alterno: c.es_panel() && v[0xd] & 1 != 0,
         maximo: Enlace { carriles, velocidad },
+        // Desde DisplayPort 1.4.
+        fec: v[0] >= 0x14 && c.dpcd_leer(p, 0x90, 1).is_ok_and(|x| x[0] & 1 != 0),
         mejorado: v[2] & 0x80 != 0,
         patron3: v[2] & 0x40 != 0,
         patron4: v[3] & 0x80 != 0,
     })
-}
-
-impl Capacidades {
-    /// El enlace más grande alcanza para ese reloj de píxel.
-    pub fn alcanza(&self, pixel_khz: u32, bits: u8) -> bool {
-        self.maximo.alcanza(pixel_khz, bits)
-    }
 }
 
 fn transmisor(regs: Puerto, atom: &mut Atom, c: &Conexion, e: &Enlace, accion: AccionTransmisor, modo: u8, carriles: u8) -> R<()> {
@@ -133,7 +136,7 @@ fn normal(p: Puerto, f: usize, mejorado: bool, alterno: bool) {
 /// más rápido que aguantan los dos lados y baja hasta que uno funcione.
 ///
 /// Para varios monitores (`modo` `DpMst`) se pide con 0 kHz: el más grande.
-pub fn entrenar(p: Puerto, atom: &mut Atom, c: &Conexion, modo: ModoSenal, pixel_khz: u32, bits: u8) -> R<Enlace> {
+pub fn entrenar(p: Puerto, atom: &mut Atom, c: &Conexion, modo: ModoSenal, pixel_khz: u32, bpp_16: u32, fec: bool) -> R<Enlace> {
     let cap = capacidades(p, c)?;
     if modo == ModoSenal::Dp && c.dpcd_leer(p, 0x111, 1).is_ok_and(|v| v[0] & 1 != 0) {
         // Alguien lo dejó esperando varios flujos.
@@ -141,14 +144,14 @@ pub fn entrenar(p: Puerto, atom: &mut Atom, c: &Conexion, modo: ModoSenal, pixel
     }
     c.dpcd_escribir(p, 0x600, &[1])?;
     p.pausa(1_000);
-    let mut ultimo = falla!("ningún enlace de hasta {:?} alcanza para {} kHz de {} bits por color", cap.maximo, pixel_khz, bits);
+    let mut ultimo = falla!("ningún enlace de hasta {:?} alcanza para {} kHz de {}/16 bits por punto", cap.maximo, pixel_khz, bpp_16);
     for carriles in [4u8, 2, 1] {
         for &(velocidad, lugar) in &cap.velocidades {
             let e = Enlace { carriles, velocidad };
-            if carriles > cap.maximo.carriles || !e.alcanza(pixel_khz, bits) {
+            if carriles > cap.maximo.carriles || !e.alcanza(pixel_khz, bpp_16, fec) {
                 continue;
             }
-            match entrenar_uno(p, atom, c, &cap, e, lugar, modo) {
+            match entrenar_uno(p, atom, c, &cap, e, lugar, modo, fec) {
                 Ok(()) => return Ok(e),
                 Err(f) => {
                     ultimo = falla!("{:?}: {}", e, f);
@@ -167,8 +170,9 @@ pub fn apagar_fisico(p: Puerto, atom: &mut Atom, c: &Conexion, e: &Enlace) -> R<
     r
 }
 
-fn entrenar_uno(p: Puerto, atom: &mut Atom, c: &Conexion, cap: &Capacidades, e: Enlace, lugar: Option<u8>, modo: ModoSenal) -> R<()> {
+fn entrenar_uno(p: Puerto, atom: &mut Atom, c: &Conexion, cap: &Capacidades, e: Enlace, lugar: Option<u8>, modo: ModoSenal, fec: bool) -> R<()> {
     let f = c.fisico;
+    let fisico = inst(DP_FISICO, PASO_DIG, f);
     p.c(inst(FISICO_CONTROL6, PASO_FISICO, f), FISICO_REF_DP, FISICO_REF_DP);
     // Si el firmware de energía no lo conoce, el entrenamiento lo mostrará.
     let _ = relojes::voltaje_enlace(p, e.simbolo_khz());
@@ -185,6 +189,15 @@ fn entrenar_uno(p: Puerto, atom: &mut Atom, c: &Conexion, cap: &Capacidades, e: 
         if modo & 1 != u8::from(cap.alterno) {
             c.dpcd_escribir(p, 0x10a, &[modo ^ 1])?;
         }
+    }
+
+    // La corrección de errores se anuncia antes de entrenar y empieza después.
+    if fec {
+        c.dpcd_escribir(p, 0x120, &[1])?;
+        p.c(fisico, FEC_ENCENDIDO | FEC_LISTO, FEC_LISTO);
+    } else if p.l(fisico) & FEC_LISTO != 0 {
+        c.dpcd_escribir(p, 0x120, &[0])?;
+        p.c(fisico, FEC_ENCENDIDO | FEC_LISTO, 0);
     }
 
     let mut ajuste = [0u8; 4];
@@ -230,6 +243,11 @@ fn entrenar_uno(p: Puerto, atom: &mut Atom, c: &Conexion, cap: &Capacidades, e: 
         if estado[2] & 1 != 0 && (0..n).all(|k| carril(&estado, k) & 7 == 7) {
             c.dpcd_escribir(p, 0x102, &[0])?;
             normal(p, f, cap.mejorado, cap.alterno);
+            if fec {
+                // Primero tienen que pasar mil símbolos.
+                p.pausa(10);
+                p.c(fisico, FEC_ENCENDIDO, FEC_ENCENDIDO);
+            }
             return Ok(());
         }
         ajuste = pedido(&estado);

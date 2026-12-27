@@ -4,6 +4,7 @@
 
 pub mod audio;
 mod calculo;
+mod comprimir;
 mod conector;
 mod cursor;
 mod dp;
@@ -39,6 +40,7 @@ pub use pruebas::probar;
 pub use tuberia::Plano;
 
 use calculo::{Relojes, Tiempos};
+use comprimir::Compresion;
 use conector::Conexion;
 use foto::{FotoComun, FotoSalida};
 use panel::Panel;
@@ -265,7 +267,7 @@ impl MotorPantalla {
             let velocidad = conexion.dpcd_leer(p, 0x100, 1).map_or(10, |v| v[0]);
             dp::Enlace { carriles, velocidad }
         });
-        let camino = Camino { conexion, otg, opp, fe, modo, hdmi: senal == 3, dp, enlace, mst: None, colores: Colores::default() };
+        let camino = Camino { conexion, otg, opp, fe, modo, hdmi: senal == 3, dp, enlace, mst: None, compresion: None, colores: Colores::default() };
         if let Some(mala) = partes.iter().find(|&&o| o >= p.g.tuberias) {
             return Err(falla!("la salida {} junta {:?} partes y la {} no existe", otg, partes, mala));
         }
@@ -502,6 +504,11 @@ impl MotorPantalla {
         let colores = self.elegir_colores(p, conector, modo, dp, hdmi, edid.as_ref(), colores)?;
         let sonido = edid.as_ref().is_some_and(|e| e.cta.audio_basico || !e.cta.audio.is_empty());
         let mst = self.flujo_para(conector, modo, colores.bits, sonido);
+        let apretar = if dp && mst.is_none() { comprimir::necesaria(p, &conexion, modo, colores.bits)? } else { None };
+        let compresion = match apretar {
+            Some(parametros) => Some(Compresion { cual: self.compresor_libre(p, conector)?, parametros }),
+            None => None,
+        };
         let plano = Plano::completo(superficie, modo.ancho, modo.alto);
 
         let lugar = self.cabezas.iter().position(|c| c.conector == conector);
@@ -528,7 +535,7 @@ impl MotorPantalla {
         nueva.vista = None;
         nueva.otras.clear();
         nueva.edid = edid;
-        nueva.camino = Camino { modo: *modo, hdmi, dp, enlace: None, mst, colores, ..nueva.camino };
+        nueva.camino = Camino { modo: *modo, hdmi, dp, enlace: None, mst, compresion, colores, ..nueva.camino };
         if lugar.is_none() || nueva.camino.opp >= p.g.tuberias {
             nueva.camino.opp = nueva.camino.otg;
         }
@@ -580,7 +587,7 @@ impl MotorPantalla {
             .ok_or_else(|| falla!("no quedan codificadores libres"))?;
         Ok(Cabeza {
             conector,
-            camino: Camino { conexion, otg, opp: otg, fe, modo: *modo, hdmi: false, dp: false, enlace: None, mst: None, colores: Colores::default() },
+            camino: Camino { conexion, otg, opp: otg, fe, modo: *modo, hdmi: false, dp: false, enlace: None, mst: None, compresion: None, colores: Colores::default() },
             base: Some((self.tuberia_libre(p)?, plano)),
             vista: None,
             otras: Vec::new(),
@@ -595,6 +602,12 @@ impl MotorPantalla {
             edid: None,
             fase: Cell::new(None),
         })
+    }
+
+    /// Un compresor que no use ninguna otra salida.
+    fn compresor_libre(&self, p: Puerto, conector: usize) -> R<usize> {
+        let usado = |i: usize| self.cabezas.iter().any(|c| c.conector != conector && c.camino.compresion.as_ref().is_some_and(|x| x.cual == i));
+        (0..comprimir::cuantos(p)).find(|&i| !usado(i)).ok_or_else(|| falla!("no soportado: los {} compresores del cable están en uso", comprimir::cuantos(p)))
     }
 
     fn tuberia_libre(&self, p: Puerto) -> R<usize> {
@@ -1367,11 +1380,7 @@ fn revisar_colores(dp: bool, hdmi: bool, edid: Option<&Edid>, k: &Colores, entie
 /// El reloj del modo cabe en lo que aguantan el monitor, el cable y el transmisor.
 fn revisar_reloj(p: Puerto, c: &Conexion, m: &Modo, dp: bool, hdmi: bool, edid: Option<&Edid>, bits: u8) -> R<()> {
     if dp {
-        let cap = dp::capacidades(p, c)?;
-        if cap.alcanza(m.reloj_khz, bits) {
-            return Ok(());
-        }
-        return Err(falla!("{} kHz de {} bits por color no caben en el enlace DP más rápido posible: {:?}", m.reloj_khz, bits, cap));
+        return comprimir::necesaria(p, c, m, bits).map(drop);
     }
     if matches!(c.tipo, TipoConector::Vga | TipoConector::Lvds | TipoConector::Otro(_)) {
         return Err(falla!("no soportado: este motor no saca imagen por un conector {:?}", c.tipo));
