@@ -17,21 +17,20 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use atheros_hal::acceso::{Pci, Regs};
-use atheros_hal::ath9::comun::{self, Llaves, Pedido};
+use atheros_hal::ath9::comun::{self, Llaves, Oido, Pedido};
 use atheros_hal::ath9::desc::{self, Recibida};
 use atheros_hal::ath9::mac::ParametrosCola;
 use atheros_hal::ath9::{Ath9, ModoMac};
 use atheros_hal::canal::CanalAth;
 use atheros_hal::radar::{Detector, Pulso, PulsoCrudo, pulsos_ath9};
-use atheros_hal::trama as ieee;
 use biblioteca::Aparato;
 use biblioteca::interfaz::{ModoInterrupcion, Paquete, modo_espera, senales};
 use biblioteca::manija::Temporizador;
 use biblioteca::tiempo::{Duracion, Instante};
 use controlador::familias::wifi::{
-    AccionBa, Baliza, Canal, Capacidades, Cifrado, Clave, Contadores, ControladorWifi, Enlace, Envio, ErrorTx,
+    AccionBa, Baliza, Canal, Capacidades, Clave, Contadores, ControladorWifi, Enlace, Envio, ErrorTx,
     Estacion, EstadoEstacion, Evento, Filtro, Formato, Interfaz, Interruptor, Mac, MedidasEstacion, Modo, Novedades,
-    Region, Tasa, Trama, UsoClave, Wifi, cambio, limite, recibida,
+    Region, Tasa, Trama, UsoClave, Wifi, cambio, limite,
 };
 use controlador::familias::{Comun, Reanudacion};
 use controlador::modulo::Diario;
@@ -456,26 +455,14 @@ impl Modulo {
         }
     }
 
-    fn trama(&mut self, mut d: Vec<u8>, r: &Recibida, canal: CanalAth, ruido: i8, tsf: u64) -> Option<Trama> {
-        // El chip entrega con el FCS.
-        if d.len() < 14 {
-            return None;
-        }
-        d.truncate(d.len() - 4);
-        ieee::desacolchar(&mut d);
-        let cabecera = ieee::largo_cabecera(&d)?;
-        let tipo = ieee::tipo(&d);
-        let protegida = d.get(1).is_some_and(|b| b & 0x40 != 0);
-        let fragmento = d.get(1).is_some_and(|b| b & 0x04 != 0) || d.get(22).is_some_and(|b| b & 0x0f != 0);
+    fn trama(&mut self, d: Vec<u8>, r: &Recibida, canal: CanalAth, ruido: i8, tsf: u64) -> Option<Trama> {
+        // Las direcciones no se mueven con el relleno de la cabecera.
         let direccion = |desde: usize| -> Option<Mac> { d.get(desde..desde + 6).and_then(|m| m.try_into().ok()) };
         let (a1, a2) = (direccion(4)?, direccion(10));
-
-        let estacion = a2.and_then(|a| self.estaciones.iter_mut().find(|e| e.mac == a));
-        let mut duenio = r.entrada_clave.filter(|_| !r.sin_clave).and_then(|e| self.llaves.duenio(e));
         let senal = r.rssi.map_or(0, |s| s.saturating_add(ruido));
         let tasa = desc::tasa_de(r);
         let (mut id, mut interfaz) = (None, None);
-        if let Some(e) = estacion {
+        if let Some(e) = a2.and_then(|a| self.estaciones.iter_mut().find(|e| e.mac == a)) {
             (id, interfaz) = (Some(e.id), Some(e.interfaz));
             e.oida = Instante::ahora();
             e.tasa_rx = tasa.or(e.tasa_rx);
@@ -490,71 +477,20 @@ impl Modulo {
         if self.modo_mac() == ModoMac::Monitor {
             interfaz = self.interfaces.first().map(|i| i.id);
         }
-
-        let mut marcas = 0;
-        // Antes de AR9280 las de gestión protegidas llegan sin descifrar.
-        if protegida && !r.descifrado_mal && !r.sin_clave && !(tipo == ieee::TIPO_GESTION && !self.ah.v.desde_9280()) {
-            // Las de grupo pueden venir sin entrada: vale el índice que traen.
-            if duenio.is_none()
-                && a1[0] & 1 != 0
-                && let (Some(octeto), Some(i)) = (d.get(cabecera + 3), interfaz)
-                && let Some((entrada, _)) = self.llaves.para_enviar(i, None, octeto >> 6, false)
-            {
-                duenio = self.llaves.duenio(entrada);
-            }
-            if let Some(q) = duenio {
-                marcas |= recibida::DESCIFRADA;
-                let tkip = self
-                    .llaves
-                    .para_enviar(q.interfaz, q.estacion, q.indice, q.estacion.is_some())
-                    .is_some_and(|k| k.1 == Cifrado::Tkip);
-                // En TKIP el chip comprueba y quita el MIC de Michael.
-                if tkip && tipo == ieee::TIPO_DATOS && !fragmento && !r.michael_mal {
-                    marcas |= recibida::MICHAEL_BIEN;
-                }
-            }
-        }
-        if r.michael_mal {
-            marcas |= recibida::MICHAEL_MAL;
-        }
-        if r.crc_mal {
-            marcas |= recibida::FCS_MAL;
-        }
-        if r.agregada {
-            marcas |= recibida::EN_AMPDU;
-        }
-        if self.buscando {
-            marcas |= recibida::EN_BUSQUEDA;
-        }
-        let ampdu = if r.agregada { self.ampdu } else { 0 };
+        let oido = Oido {
+            mhz: canal.mhz,
+            ruido,
+            tsf,
+            interfaz,
+            estacion: id,
+            buscando: self.buscando,
+            ampdu: self.ampdu,
+            gestion_descifrada: self.ah.v.desde_9280(),
+        };
         if r.agregada && !r.quedan_en_agregado {
             self.ampdu = self.ampdu.wrapping_add(1);
         }
-        let mut senal_antena = [0i8; 4];
-        for (s, c) in senal_antena.iter_mut().zip(r.rssi_cadena) {
-            // -128: esa cadena no midió.
-            if c != i8::MIN && r.rssi.is_some() {
-                *s = c.saturating_add(ruido);
-            }
-        }
-        Some(Trama {
-            datos: d,
-            formato: Formato::Dot11,
-            interfaz,
-            enlace: None,
-            estacion: id,
-            mhz: canal.mhz,
-            senal,
-            senal_antena,
-            ruido,
-            tasa,
-            marcas,
-            pn: None,
-            indice_clave: duenio.map(|q| q.indice),
-            tid: None,
-            tsf,
-            ampdu,
-        })
+        comun::trama(d, r, &oido, &self.llaves)
     }
 
     fn mandar_baliza(&mut self) {

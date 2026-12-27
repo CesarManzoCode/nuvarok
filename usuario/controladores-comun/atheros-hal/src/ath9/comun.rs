@@ -5,13 +5,15 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use controlador::familias::wifi::{
-    Banda, CabeceraClave, CanalChip, Capacidades, CapacidadesBanda, Cifrado, Clave, Combinacion, Filtro, Modo, Region,
-    Reparto, UsoClave, sabe,
+    Banda, CabeceraClave, CanalChip, Capacidades, CapacidadesBanda, Cifrado, Clave, Combinacion, Filtro, Formato,
+    Modo, Region, Reparto, Trama, UsoClave, recibida, sabe,
 };
 use controlador::{Causa, Fallo};
 
+use super::desc::{self, Recibida};
 use super::{Ath9, ModoMac, mac};
 use crate::claves::{self, tipo};
+use crate::trama as ieee;
 
 const CANALES_2G: [u16; 14] =
     [2412, 2417, 2422, 2427, 2432, 2437, 2442, 2447, 2452, 2457, 2462, 2467, 2472, 2484];
@@ -114,6 +116,96 @@ struct Puesta {
     mac: Option<[u8; 6]>,
     mic_rx: [u8; 8],
     mic_tx: [u8; 8],
+}
+
+/// Lo que el controlador sabe de una trama además de lo que anotó el chip.
+pub struct Oido {
+    pub mhz: u16,
+    /// Ruido de fondo, en dBm.
+    pub ruido: i8,
+    pub tsf: u64,
+    pub interfaz: Option<u8>,
+    pub estacion: Option<u16>,
+    pub buscando: bool,
+    pub ampdu: u32,
+    /// El chip descifra también las de gestión protegidas (AR9280 en adelante).
+    pub gestion_descifrada: bool,
+}
+
+/// La trama que se entrega al servicio. `d` llega como la dejó el chip: con el
+/// FCS y, si la cabecera no es múltiplo de 4, rellena.
+pub fn trama(mut d: Vec<u8>, r: &Recibida, o: &Oido, llaves: &Llaves) -> Option<Trama> {
+    if d.len() < 14 {
+        return None;
+    }
+    d.truncate(d.len() - 4);
+    ieee::desacolchar(&mut d);
+    let cabecera = ieee::largo_cabecera(&d)?;
+    let tipo = ieee::tipo(&d);
+    let protegida = d.get(1).is_some_and(|b| b & 0x40 != 0);
+    let fragmento = d.get(1).is_some_and(|b| b & 0x04 != 0) || d.get(22).is_some_and(|b| b & 0x0f != 0);
+    let grupo = d.get(4).is_some_and(|b| b & 1 != 0);
+    let mut duenio = r.entrada_clave.filter(|_| !r.sin_clave).and_then(|e| llaves.duenio(e));
+    let mut marcas = 0;
+    // Antes de AR9280 las de gestión protegidas llegan sin descifrar.
+    if protegida && !r.descifrado_mal && !r.sin_clave && !(tipo == ieee::TIPO_GESTION && !o.gestion_descifrada) {
+        // Las de grupo pueden venir sin entrada: vale el índice que traen.
+        if duenio.is_none()
+            && grupo
+            && let (Some(octeto), Some(i)) = (d.get(cabecera + 3), o.interfaz)
+            && let Some((entrada, _)) = llaves.para_enviar(i, None, octeto >> 6, false)
+        {
+            duenio = llaves.duenio(entrada);
+        }
+        if let Some(q) = duenio {
+            marcas |= recibida::DESCIFRADA;
+            let tkip = llaves
+                .para_enviar(q.interfaz, q.estacion, q.indice, q.estacion.is_some())
+                .is_some_and(|k| k.1 == Cifrado::Tkip);
+            // En TKIP el chip comprueba y quita el MIC de Michael.
+            if tkip && tipo == ieee::TIPO_DATOS && !fragmento && !r.michael_mal {
+                marcas |= recibida::MICHAEL_BIEN;
+            }
+        }
+    }
+    if r.michael_mal {
+        marcas |= recibida::MICHAEL_MAL;
+    }
+    if r.crc_mal {
+        marcas |= recibida::FCS_MAL;
+    }
+    if r.agregada {
+        marcas |= recibida::EN_AMPDU;
+    }
+    if o.buscando {
+        marcas |= recibida::EN_BUSQUEDA;
+    }
+    let senal = r.rssi.map_or(0, |s| s.saturating_add(o.ruido));
+    let mut senal_antena = [0i8; 4];
+    for (s, c) in senal_antena.iter_mut().zip(r.rssi_cadena) {
+        // -128: esa cadena no midió.
+        if c != i8::MIN && r.rssi.is_some() {
+            *s = c.saturating_add(o.ruido);
+        }
+    }
+    Some(Trama {
+        datos: d,
+        formato: Formato::Dot11,
+        interfaz: o.interfaz,
+        enlace: None,
+        estacion: o.estacion,
+        mhz: o.mhz,
+        senal,
+        senal_antena,
+        ruido: o.ruido,
+        tasa: desc::tasa_de(r),
+        marcas,
+        pn: None,
+        indice_clave: duenio.map(|q| q.indice),
+        tid: None,
+        tsf: o.tsf,
+        ampdu: if r.agregada { o.ampdu } else { 0 },
+    })
 }
 
 #[derive(Default)]
