@@ -4,6 +4,8 @@
 use alloc::boxed::Box;
 use alloc::format;
 
+use biblioteca as nv;
+
 use controlador::fallo::{Causa, Fallo};
 use controlador::familias::video::{EnPantalla, TipoSenal};
 use pantalla::enlace::Transmisor;
@@ -16,7 +18,7 @@ use crate::marcas::{self, Latencias, PLANOS, Pedido, Reparto, Salto, Superficie}
 use crate::mmio::Mmio;
 use crate::plataforma::{Plataforma, sin_reloj};
 use crate::salida::{self, Enlazador, PedidoFuncion, Senalizacion};
-use crate::{audio, color, demanda, dp2, dsc, panel, paquetes, planos, pozos, psr, tiempos, vrr};
+use crate::{audio, color, demanda, dp2, dsc, panel, paquetes, pcon, planos, pozos, psr, tiempos, vrr};
 
 pub struct Hw {
     pub mmio: Mmio,
@@ -407,6 +409,9 @@ impl Hw {
             salida::elegir_reloj(&self.mmio, &self.chip, n, Some(p.puerto));
         }
         let (modo, bits, bpp, variable) = (p.modo, p.bits, bpp_16(p), p.variable.is_some());
+        if !interno {
+            self.hdmi_del_convertidor(p.puerto, e);
+        }
         let (mmio, chip, plataforma, puerto, trans, tuberia) = (&self.mmio, &self.chip, &mut *self.plataforma, p.puerto, p.trans, p.tuberia);
         let propias = plataforma.velocidades_uhbr(puerto);
         let cdclk = pozos::reloj_pantalla_khz(mmio, chip);
@@ -489,6 +494,33 @@ impl Hw {
             panel::luz(&self.mmio, true);
         }
         Ok(())
+    }
+
+    /// Si lo enchufado es un convertidor a HDMI 2.1, su enlace HDMI se levanta
+    /// en FRL (o en TMDS si no se puede): de él depende lo que el monitor
+    /// recibe, no del enlace DisplayPort.
+    fn hdmi_del_convertidor(&self, puerto: u8, e: &Enchufe) {
+        let Some(Ok(convertidor)) = e.con_aux(&self.mmio, pcon::maximo) else { return };
+        if convertidor == 0 {
+            return;
+        }
+        let monitor = e
+            .con_ddc(&self.mmio, |d| pantalla::ddc::leer_edid(d))
+            .and_then(Result::ok)
+            .and_then(|b| edid::Edid::leer(&b).ok().and_then(|m| m.cta.hdmi_forum.map(|f| f.frl)))
+            .unwrap_or(0);
+        let resultado = e.con_aux(&self.mmio, |a| {
+            let r = pcon::entrenar(a, convertidor, monitor);
+            if !matches!(r, Ok(Some(_))) {
+                let _ = pcon::tmds(a);
+            }
+            r
+        });
+        match resultado {
+            Some(Ok(Some(g))) => nv::println!("video: puerto {puerto}: HDMI 2.1 del convertidor a {g} Gb/s (FRL)"),
+            Some(Err(f)) => nv::eprintln!("video: puerto {puerto}: HDMI del convertidor en TMDS: {f}"),
+            _ => {}
+        }
     }
 
     fn variar(&self, p: &Pantalla) {

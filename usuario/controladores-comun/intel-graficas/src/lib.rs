@@ -27,6 +27,7 @@ pub mod mmio;
 pub mod motor;
 pub mod panel;
 pub mod paquetes;
+pub mod pcon;
 pub mod planos;
 pub mod plataforma;
 pub mod psr;
