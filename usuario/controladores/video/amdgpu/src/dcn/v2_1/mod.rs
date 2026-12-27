@@ -11,6 +11,7 @@ pub mod firmware;
 mod flujo;
 mod foto;
 mod gama;
+mod panel;
 mod pruebas;
 mod registros;
 mod relojes;
@@ -20,10 +21,12 @@ pub mod vista;
 
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cell::Cell;
+use core::cell::{Cell, RefCell};
 
 use crate::atom::{Atom, TipoConector};
 use controlador::familias::video::{Colorimetria, Transferencia};
+use pantalla::canal_aux::DdcPorAux;
+use pantalla::ddc;
 use pantalla::edid::Edid;
 use crate::interfaz::{Modo, Registros, Superficie, R};
 use pantalla::tiempos;
@@ -37,6 +40,7 @@ pub use tuberia::Plano;
 use calculo::{Relojes, Tiempos};
 use conector::Conexion;
 use foto::{FotoComun, FotoSalida};
+use panel::Panel;
 use registros::*;
 use salida::{Camino, Fase, PLAZO_CUADRO_US};
 pub use salida::Colores;
@@ -171,6 +175,9 @@ pub struct MotorPantalla {
     /// Lo último pedido al procesador de energía (píxel y mínimo de datos, en
     /// kHz): mientras alcance no se le vuelve a pedir en cada cuadro.
     pedido: Cell<(u32, u32)>,
+    /// El panel fijo y el EDID que dio: sin energía no contesta.
+    panel: Panel,
+    edid_panel: RefCell<Option<Vec<u8>>>,
 }
 
 /// Dos modos dan la misma señal.
@@ -206,7 +213,7 @@ impl MotorPantalla {
                 },
             });
         }
-        let mut m = MotorPantalla { conexiones, cabezas: Vec::new(), firmware: Vec::new(), comun: FotoComun::tomar(p), modelo: Compartido::propio(p), pedido: Cell::new((0, 0)) };
+        let mut m = MotorPantalla { conexiones, cabezas: Vec::new(), firmware: Vec::new(), comun: FotoComun::tomar(p), modelo: Compartido::propio(p), pedido: Cell::new((0, 0)), panel: Panel::default(), edid_panel: RefCell::new(None) };
         let mut primera = None;
         for otg in p.tuberias() {
             if salida::encendida(p, otg) {
@@ -305,7 +312,50 @@ impl MotorPantalla {
         if !c.presente(p) {
             return Err(falla!("el conector {} ({:?}) no tiene nada enchufado", conector, c.tipo));
         }
-        c.edid(p, c.habla_dp(p))
+        if !c.es_panel() {
+            return c.edid(p, c.habla_dp(p));
+        }
+        if !panel::con_energia(p) {
+            return self.edid_panel.borrow().clone().ok_or_else(|| falla!("el panel está sin energía y todavía no dio su EDID"));
+        }
+        let edid = c.edid(p, true)?;
+        self.edid_panel.replace(Some(edid.clone()));
+        Ok(edid)
+    }
+
+    /// Escribe y después lee por el I²C de un monitor; `direccion` es de 7 bits.
+    pub fn i2c_monitor(&self, regs: &dyn Registros, conector: usize, direccion: u8, escribir: &[u8], leer: &mut [u8]) -> R<()> {
+        /// Lo que cabe en la memoria del motor de I²C con sus direcciones.
+        const MAXIMO: usize = 128;
+        let p = Puerto::nuevo(regs);
+        let c = self.conexion(conector)?;
+        if direccion > 0x7f || escribir.len() > MAXIMO || leer.len() > MAXIMO || escribir.is_empty() && leer.is_empty() {
+            return Err(falla!("I2C: dirección {:#x} de 7 bits, {} bytes de ida y {} de vuelta; van de 1 a {}", direccion, escribir.len(), leer.len(), MAXIMO));
+        }
+        if !c.responde(p) {
+            return Err(falla!("el conector {} ({:?}) no tiene nada enchufado", conector, c.tipo));
+        }
+        if c.habla_dp(p) {
+            let mut canal = panel::Canal(p, c);
+            return ddc::hablar(&mut DdcPorAux(&mut canal), direccion, escribir, leer).map_err(|f| falla!("{}", f));
+        }
+        let ida = [(direccion << 1, escribir)];
+        c.i2c(p, &ida[..usize::from(!escribir.is_empty())], (!leer.is_empty()).then_some((direccion << 1, leer)))
+    }
+
+    /// El panel fijo, para su brillo.
+    fn conexion_panel(&self, conector: usize) -> R<&Conexion> {
+        let c = self.conexion(conector)?;
+        if c.es_panel() { Ok(c) } else { Err(falla!("no soportado: el conector {} no es un panel con brillo propio", conector)) }
+    }
+
+    /// Brillo de un panel fijo, de 0 a 65535.
+    pub fn brillo(&self, regs: &dyn Registros, conector: usize) -> R<u16> {
+        self.panel.leer_brillo(Puerto::nuevo(regs), self.conexion_panel(conector)?)
+    }
+
+    pub fn fijar_brillo(&self, regs: &dyn Registros, conector: usize, brillo: u16) -> R<()> {
+        self.panel.fijar_brillo(Puerto::nuevo(regs), self.conexion_panel(conector)?, brillo)
     }
 
     /// Qué muestra la primera salida, si se puede describir.
@@ -388,6 +438,10 @@ impl MotorPantalla {
         let p = Puerto::nuevo(regs);
         let conexion = self.conexion(conector)?;
         Tiempos::de(p.g, modo)?;
+        if conexion.es_panel() && !panel::con_energia(p) {
+            // No contesta: se sabrá al encenderlo.
+            return Ok(());
+        }
         let dp = conexion.habla_dp(p);
         elegir_colores(p, conexion, modo, dp, !dp && monitor.es_hdmi(), Some(monitor), colores).map(drop)
     }
@@ -409,6 +463,9 @@ impl MotorPantalla {
         tuberia::revisar_superficie(p, superficie)?;
         if !conexion.presente(p) {
             return Err(falla!("el conector {} ({:?}) no tiene nada enchufado", conector, conexion.tipo));
+        }
+        if conexion.es_panel() {
+            self.panel.encender(p, atom, &conexion)?;
         }
         let dp = conexion.habla_dp(p);
         let hdmi = !dp && edid.as_ref().is_some_and(Edid::es_hdmi);
@@ -573,6 +630,9 @@ impl MotorPantalla {
     /// protegida de esta pieza: tiempos en negro, señal, planos y destapar.
     fn encender_cabeza(&self, p: Puerto, atom: &mut Atom, c: &mut Cabeza) -> R<()> {
         let t = Tiempos::de(p.g, &c.camino.modo)?;
+        if c.camino.conexion.es_panel() {
+            self.panel.encender(p, atom, &c.camino.conexion)?;
+        }
         let relojes = self.preparar_relojes(p, c, &t)?;
         let s = calculo::sincronia(&t, &relojes);
         salida::encender_tiempos(p, atom, &c.camino, &t, &s)?;
@@ -587,6 +647,9 @@ impl MotorPantalla {
         salida::esperar_cuadros(p, c.camino.otg, 2, PLAZO_CUADRO_US)?;
         if c.variable.is_some() {
             self.poner_variable(p, c)?;
+        }
+        if c.camino.conexion.es_panel() {
+            self.panel.alumbrar(p, atom, &c.camino.conexion)?;
         }
         self.sana(p, c)
     }
@@ -617,6 +680,9 @@ impl MotorPantalla {
                 fallo = r;
             }
         };
+        if c.camino.conexion.es_panel() {
+            anotar(self.panel.oscurecer(p, atom, &c.camino.conexion));
+        }
         if viva {
             salida::tapar(p, &c.camino);
         }
@@ -998,7 +1064,11 @@ impl MotorPantalla {
     pub fn apagar(&mut self, regs: &dyn Registros, atom: &mut Atom, salida: &SalidaActiva) -> R<()> {
         let c = self.cabezas.remove(self.indice(salida)?);
         let p = Puerto::nuevo(regs);
-        self.apagar_cabeza(p, atom, &c)?;
+        let apagada = self.apagar_cabeza(p, atom, &c);
+        if c.camino.conexion.es_panel() {
+            self.panel.apagar(p, atom, &c.camino.conexion)?;
+        }
+        apagada?;
         self.contar(p, self.cabezas.len())
     }
 
@@ -1086,6 +1156,7 @@ impl MotorPantalla {
         p.g.anotar_concedido(1, 0);
         self.pedido.set((0, 0));
         self.modelo.olvidar();
+        self.panel.olvidar();
         let mut fallos = Vec::new();
         for c in &self.conexiones {
             if let Err(f) = salida::iniciar_transmisor(p, atom, c) {
@@ -1232,7 +1303,7 @@ fn revisar_reloj(p: Puerto, c: &Conexion, m: &Modo, dp: bool, hdmi: bool, edid: 
         }
         return Err(falla!("{} kHz de {} bits por color no caben en el enlace DP más rápido posible: {:?}", m.reloj_khz, bits, cap));
     }
-    if matches!(c.tipo, TipoConector::Vga | TipoConector::Lvds | TipoConector::UsbC | TipoConector::Otro(_)) {
+    if matches!(c.tipo, TipoConector::Vga | TipoConector::Lvds | TipoConector::Otro(_)) {
         return Err(falla!("no soportado: este motor no saca imagen por un conector {:?}", c.tipo));
     }
     let monitor = if hdmi { edid.map_or(DVI_KHZ, Edid::reloj_tmds_maximo_khz) } else { DVI_KHZ };

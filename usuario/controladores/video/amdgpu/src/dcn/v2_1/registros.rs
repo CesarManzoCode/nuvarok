@@ -413,6 +413,9 @@ pub const PASO_FISICO: u32 = 0xd8;
 pub const FISICO_RESULTADO: u32 = 0x2937;
 pub const FISICO_CONTROL6: u32 = 0x2946;
 pub const FISICO_REF_DP: u32 = 1 << 19;
+/// En un USB-C: los cuatro pares son de DisplayPort, y el modo alterno está quitado.
+pub const FISICO_USBC_CUATRO: u32 = 1 << 16;
+pub const FISICO_USBC_SIN_DP: u32 = 1 << 17;
 
 // ---- Conectores ----
 pub const PASO_HPD: u32 = 8;
@@ -448,3 +451,7 @@ pub const PATA_AUX_RX: u32 = 0x28ff;
 pub const PATA_AUX_MODO: u32 = 0x291d;
 /// Secuencia de energía del panel, la primera de las patas.
 pub const PATA_SECUENCIA: u32 = 0x2883;
+/// La pata que da el brillo: cuánto está encendida, su período y su cerrojo.
+pub const BRILLO_CONTROL: u32 = 0x2888;
+pub const BRILLO_PERIODO: u32 = 0x288a;
+pub const BRILLO_CERROJO: u32 = 0x288b;

@@ -98,6 +98,9 @@ pub enum AccionCodificador {
 pub enum AccionTransmisor {
     Apagar = 0,
     Encender = 1,
+    /// La luz de un panel.
+    ApagarLuz = 2,
+    EncenderLuz = 3,
     Iniciar = 7,
     ApagarSalida = 8,
     EncenderSalida = 9,

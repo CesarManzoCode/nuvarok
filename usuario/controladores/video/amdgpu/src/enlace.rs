@@ -92,12 +92,28 @@ impl Pantalla {
         self.0
             .conectores(regs)
             .iter()
-            .map(|c| EstadoConector { id: c.conector as u32, tipo: tipo(c.tipo), conectado: c.presente, rama: None, brillo: false })
+            .map(|c| EstadoConector { id: c.conector as u32, tipo: tipo(c.tipo), conectado: c.presente, rama: None, brillo: !self.1 && c.tipo == TipoAtom::Edp })
             .collect()
     }
 
     pub fn leer_edid(&self, regs: &dyn Registros, conector: usize) -> R<Vec<u8>> {
         self.0.leer_edid(regs, conector)
+    }
+
+    /// Brillo de un panel fijo, de 0 a 65535.
+    pub fn brillo(&self, regs: &dyn Registros, conector: usize) -> R<u16> {
+        self.entera("el brillo")?;
+        self.0.brillo(regs, conector)
+    }
+
+    pub fn fijar_brillo(&self, regs: &dyn Registros, conector: usize, brillo: u16) -> R<()> {
+        self.entera("el brillo")?;
+        self.0.fijar_brillo(regs, conector, brillo)
+    }
+
+    /// Habla con el monitor por su I²C; `direccion` es de 7 bits.
+    pub fn i2c(&self, regs: &dyn Registros, conector: usize, direccion: u8, escribir: &[u8], leer: &mut [u8]) -> R<()> {
+        self.0.i2c_monitor(regs, conector, direccion, escribir, leer)
     }
 
     pub fn estado_actual(&self) -> Option<(Modo, Superficie)> {

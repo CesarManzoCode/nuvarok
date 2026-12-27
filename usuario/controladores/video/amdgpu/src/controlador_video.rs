@@ -1018,6 +1018,10 @@ impl ControladorVideo for Radeon {
             .collect()
     }
 
+    fn i2c_monitor(&mut self, conector: u32, direccion: u8, escribir: &[u8], leer: &mut [u8]) -> Result<(), Fallo> {
+        Ok(self.pantalla()?.i2c(&*self.e.regs, conector as usize, direccion, escribir, leer)?)
+    }
+
     // --- Memoria --------------------------------------------------------------------------
 
     fn crear_bufer(&mut self, pedido: &PedidoBufer) -> Result<BuferCreado, Fallo> {
@@ -1263,6 +1267,14 @@ impl ControladorVideo for Radeon {
         let Some(i) = self.audio.iter().position(|s| s.conector == conector as usize) else { return };
         audio::apagar(&*self.e.regs, &self.audio.remove(i));
         audio::repartir_reloj(&*self.e.regs, &self.audio);
+    }
+
+    fn brillo(&mut self, conector: u32) -> Result<u16, Fallo> {
+        Ok(self.pantalla()?.brillo(&*self.e.regs, conector as usize)?)
+    }
+
+    fn fijar_brillo(&mut self, conector: u32, brillo: u16) -> Result<(), Fallo> {
+        Ok(self.pantalla()?.fijar_brillo(&*self.e.regs, conector as usize, brillo)?)
     }
 
     // --- Operaciones 2D -------------------------------------------------------------------

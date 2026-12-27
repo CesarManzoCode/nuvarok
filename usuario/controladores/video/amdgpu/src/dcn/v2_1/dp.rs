@@ -6,6 +6,7 @@ use super::{flujo, relojes};
 use super::calculo::Tiempos;
 use super::salida::Colores;
 use crate::atom::{AccionTransmisor, Atom, ModoSenal, Transmisor};
+use alloc::vec::Vec;
 use crate::interfaz::R;
 use controlador::familias::video::Colorimetria;
 use pantalla::infoframe;
@@ -33,9 +34,14 @@ impl Enlace {
 }
 
 /// Lo que dice el monitor de su enlace.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Capacidades {
     pub maximo: Enlace,
+    /// Las velocidades que admite, de mayor a menor. Un panel puede tener las
+    /// suyas en una tabla: entonces se piden por su lugar en ella.
+    velocidades: Vec<(u8, Option<u8>)>,
+    /// Un panel que pide su propio arranque del aleatorizador.
+    alterno: bool,
     mejorado: bool,
     patron3: bool,
     patron4: bool,
@@ -50,13 +56,29 @@ pub fn capacidades(p: Puerto, c: &Conexion) -> R<Capacidades> {
         }
     }
     let carriles = v[2] & 0x1f;
-    let Some(&velocidad) = VELOCIDADES.iter().find(|&&x| x <= v[1].min(c.dp_maxima)) else {
-        return Err(falla!("el monitor DP declara una velocidad que no existe: {:02x?}", v));
-    };
     if !matches!(carriles, 1 | 2 | 4) {
         return Err(falla!("el monitor DP declara {} carriles: {:02x?}", carriles, v));
     }
+    let carriles = carriles.min(c.pares_usb_c(p)?);
+    let mut velocidades: Vec<_> = VELOCIDADES.iter().filter(|&&x| x <= v[1].min(c.dp_maxima)).map(|&x| (x, None)).collect();
+    if velocidades.is_empty() && c.es_panel() {
+        // En pasos de 200 kHz por carril: 270 Mb/s son 1350.
+        let tabla = c.dpcd_leer(p, 0x10, 16)?;
+        velocidades = tabla
+            .chunks_exact(2)
+            .map(|b| u32::from(u16::from_le_bytes([b[0], b[1]])))
+            .zip(0u8..)
+            .filter(|&(paso, _)| paso > 0 && paso % 1350 == 0 && paso / 1350 <= u32::from(c.dp_maxima))
+            .map(|(paso, lugar)| ((paso / 1350) as u8, Some(lugar)))
+            .collect();
+        velocidades.sort_by(|a, b| b.0.cmp(&a.0));
+    }
+    let Some(&(velocidad, _)) = velocidades.first() else {
+        return Err(falla!("el monitor DP declara una velocidad que no existe: {:02x?}", v));
+    };
     Ok(Capacidades {
+        velocidades,
+        alterno: c.es_panel() && v[0xd] & 1 != 0,
         maximo: Enlace { carriles, velocidad },
         mejorado: v[2] & 0x80 != 0,
         patron3: v[2] & 0x40 != 0,
@@ -97,9 +119,9 @@ fn patron(p: Puerto, f: usize, cual: u8) {
 }
 
 /// Vuelve a mandar símbolos normales por el enlace ya entrenado.
-fn normal(p: Puerto, f: usize, mejorado: bool) {
+fn normal(p: Puerto, f: usize, mejorado: bool, alterno: bool) {
     let d = |r| inst(r, PASO_DIG, f);
-    p.e(d(DP_MODO_PANEL), 0);
+    p.e(d(DP_MODO_PANEL), u32::from(alterno));
     p.c(d(DP_TRAMA), 0x3_ffff | 1 << 24 | 1 << 28, 0x2000 | u32::from(mejorado) << 28);
     p.c(d(DP_ALEATORIO), 0x3ff << 8, 0x1ff << 8);
     p.c(d(DP_ENLACE), 1 << 4, 1 << 4);
@@ -115,12 +137,12 @@ pub fn entrenar(p: Puerto, atom: &mut Atom, c: &Conexion, pixel_khz: u32, bits: 
     p.pausa(1_000);
     let mut ultimo = falla!("ningún enlace de hasta {:?} alcanza para {} kHz de {} bits por color", cap.maximo, pixel_khz, bits);
     for carriles in [4u8, 2, 1] {
-        for velocidad in VELOCIDADES {
+        for &(velocidad, lugar) in &cap.velocidades {
             let e = Enlace { carriles, velocidad };
-            if carriles > cap.maximo.carriles || velocidad > cap.maximo.velocidad || !e.alcanza(pixel_khz, bits) {
+            if carriles > cap.maximo.carriles || !e.alcanza(pixel_khz, bits) {
                 continue;
             }
-            match entrenar_uno(p, atom, c, &cap, e) {
+            match entrenar_uno(p, atom, c, &cap, e, lugar) {
                 Ok(()) => return Ok(e),
                 Err(f) => {
                     ultimo = falla!("{:?}: {}", e, f);
@@ -139,7 +161,7 @@ pub fn apagar_fisico(p: Puerto, atom: &mut Atom, c: &Conexion, e: &Enlace) -> R<
     r
 }
 
-fn entrenar_uno(p: Puerto, atom: &mut Atom, c: &Conexion, cap: &Capacidades, e: Enlace) -> R<()> {
+fn entrenar_uno(p: Puerto, atom: &mut Atom, c: &Conexion, cap: &Capacidades, e: Enlace, lugar: Option<u8>) -> R<()> {
     let f = c.fisico;
     p.c(inst(FISICO_CONTROL6, PASO_FISICO, f), FISICO_REF_DP, FISICO_REF_DP);
     // Si el firmware de energía no lo conoce, el entrenamiento lo mostrará.
@@ -147,7 +169,17 @@ fn entrenar_uno(p: Puerto, atom: &mut Atom, c: &Conexion, cap: &Capacidades, e: 
     transmisor(p, atom, c, &e, AccionTransmisor::Encender, ModoSenal::Dp as u8, e.carriles)?;
     p.e(inst(DP_CARRILES, PASO_DIG, f), u32::from(e.carriles) - 1);
     c.dpcd_escribir(p, 0x107, &[0x10, 1])?;
-    c.dpcd_escribir(p, 0x100, &[e.velocidad, e.carriles | u8::from(cap.mejorado) << 7])?;
+    let velocidad = if lugar.is_some() { 0 } else { e.velocidad };
+    c.dpcd_escribir(p, 0x100, &[velocidad, e.carriles | u8::from(cap.mejorado) << 7])?;
+    if let Some(n) = lugar {
+        c.dpcd_escribir(p, 0x115, &[n])?;
+    }
+    if c.es_panel() {
+        let modo = c.dpcd_leer(p, 0x10a, 1)?[0];
+        if modo & 1 != u8::from(cap.alterno) {
+            c.dpcd_escribir(p, 0x10a, &[modo ^ 1])?;
+        }
+    }
 
     let mut ajuste = [0u8; 4];
     let n = usize::from(e.carriles);
@@ -191,7 +223,7 @@ fn entrenar_uno(p: Puerto, atom: &mut Atom, c: &Conexion, cap: &Capacidades, e: 
         }
         if estado[2] & 1 != 0 && (0..n).all(|k| carril(&estado, k) & 7 == 7) {
             c.dpcd_escribir(p, 0x102, &[0])?;
-            normal(p, f, cap.mejorado);
+            normal(p, f, cap.mejorado, cap.alterno);
             return Ok(());
         }
         ajuste = pedido(&estado);
