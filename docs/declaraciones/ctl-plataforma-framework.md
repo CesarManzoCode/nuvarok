@@ -21,9 +21,9 @@ Textos.
 Los identificadores, números de función y bits: son del firmware del fabricante y están cotejados en I-116.
 
 ## Dónde tener más cuidado
-Los puertos son fijos (0x200, 0x800, 0xE00) y el firmware no los pone en `_CRS`: se piden a la concesión, que solo los da a `FRMWC004`.
+Los puertos son fijos (0x200, 0x800, 0xE00) y el firmware no los pone en `_CRS`: se piden a la concesión, que solo los da al equipo Framework.
 En Intel el ventilador se manda escribiendo en el controlador; el rescate lo devuelve al firmware.
-La regla por equipo (`Framework*`) alcanza también a las AMD y Core Ultra: ahí esa segunda instancia se niega diciendo por qué y queda anotada como fallo.
+Se elige por el equipo (`Framework*`), una sola vez; el camino sale del producto que dice el SMBIOS.
 
 ## Pruebas
 Ninguna: sin compilar ni probar en hardware (2026-12-26).

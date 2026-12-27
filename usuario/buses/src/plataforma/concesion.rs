@@ -3,7 +3,8 @@
 //!
 //! - **TPM**: la ventana fija de la interfaz TIS/CRB (TCG PTP) y, si la tabla
 //!   `TPM2` dice que habla por CRB, su área de control y los búferes que nombra.
-//! - **Framework** (`FRMWC004`): los tres rangos de puertos de su controlador.
+//! - **Framework** (`equipo/Framework`): los tres rangos de puertos de su
+//!   controlador.
 //! - **Controlador embebido y SMBIOS**: ThinkPad (su `HKEY`), los bloques WMI de
 //!   la BIOS de HP y los equipos de MSI y Framework (`equipo/<fabricante>`).
 
