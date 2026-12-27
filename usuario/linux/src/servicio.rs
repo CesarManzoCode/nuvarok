@@ -56,6 +56,7 @@ pub fn correr(mut inicio: nv::Inicio) -> i64 {
     crate::terminal::nuvarok::arrancar();
     crate::sistema::energia::arrancar();
     crate::sonido::arrancar();
+    crate::camara::arrancar();
     let mut servidor = match Servidor::nuevo("linux") {
         Ok(s) => s,
         Err(e) => {
