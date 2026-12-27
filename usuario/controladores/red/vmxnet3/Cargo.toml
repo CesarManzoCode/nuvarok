@@ -1,0 +1,16 @@
+[package]
+name = "ctl-red-vmxnet3"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "../../enlace.rs"
+
+[[bin]]
+name = "ctl-red-vmxnet3"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+biblioteca = { path = "../../../biblioteca" }
+controlador = { path = "../../../controlador" }
