@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/buses
 depende_de: [comun, biblioteca, administrador, controlador, catalogo, anfitrion, aparatos, usbc, wmi, modem, comun-periferico]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-031, D-035, D-061]
-errores: [E-045, E-314]
+errores: [E-045, E-314, E-420]
 zonas_protegidas:
   - ruta: usuario/buses/src/concesion.rs#puertos
     huella: ""
@@ -119,11 +119,18 @@ protocolo (hoy `plataforma`).
   dice.
 - Una conexión limitada (`Cliente::limitada`) solo lista, abre, cancela y se suscribe a sus
   clases; no usa órdenes ni `ALMACEN`. La primera conexión, sin límite, la tiene `sistema`:
-  `CANAL` `sesion::BUSES` la da entera al intérprete y limitada a los demás programas.
+  `CANAL` `sesion::BUSES` la da limitada a cualquier programa, y `sesion::BUSES_ENTERO`
+  entera solo con el super sudo de la sesión ([E-420](../errores/E-420.md)).
+- Una conexión puede llevar una marca (`=N` en `CONECTAR`), que heredan las que salen de
+  ella. `REVOCAR` cierra las de una marca, también las de las familias; no lo pide una
+  limitada ni una marcada, y una marcada no usa `ALMACEN`. `CONECTAR_FAMILIA` marcada o con
+  `limitada` solo vale para la familia que lo sabe hacer (`conectar_con`: hoy `modem`); las
+  demás contestan `NoSoportado`.
 - Las llaves FIDO avisan sus KEEPALIVE; `cancelar` va por otra conexión.
 
 ### Órdenes de los periféricos
-`periferico lista`, `negar`, `permitir`, `cancelar <nombre>`, `diario <nombre>`.
+`periferico lista`, `negar`, `permitir`, `cancelar <nombre>`, `diario <nombre>`. Desde el
+intérprete, `negar`, `permitir` y `diario` piden el super sudo; `lista` y `cancelar` no.
 
 ### Cómo se agrega una familia
 Un archivo con un tipo que implemente `Hospedada` (y `conectar` si tiene protocolo), su línea
@@ -162,9 +169,8 @@ El aparato PCI que se entrega con `pci-puertos` lleva además su recurso de puer
 - Al cerrar un aparato no se apaga: queda en D0.
 - PEC por un aparato publicado: `NoSoportado`.
 - Periféricos: negar no quita la función a quien ya la tiene abierta.
-- Periféricos: negar y permitir no piden `super-sudo`, y `sistema` reconoce al intérprete
-  solo por el nombre del programa: lo que el intérprete ejecute por encargo de otro programa
-  va con la conexión entera.
+- Periféricos: con el super sudo levantado, cualquier programa de la sesión puede pedir la
+  conexión entera, como con lo demás que abre el super sudo.
 
 ## Pruebas
 Ninguna propia. Al arrancar, `inicio` lo lanza si hay un aparato para él.
