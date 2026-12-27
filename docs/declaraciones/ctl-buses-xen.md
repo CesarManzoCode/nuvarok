@@ -20,6 +20,8 @@ Los buses de Xen, como módulo de la familia `buses` para el aparato de platafor
   que aparecen y se van.
 - A cada controlador le da: sus claves y las de su dorso, el aviso de cambio de estado del
   dorso, la concesión de páginas suyas (tabla de permisos versión 1) y puertos de sucesos.
+- Apagar y reiniciar cuando el anfitrión lo pide por `control/shutdown`: lo pide a quien
+  decide la energía.
 - Al dormir queda quieto; al despertar rehace XenStore, la tabla y las vigilancias. Los
   puertos y concesiones los rehace cada controlador.
 
@@ -30,8 +32,8 @@ Los buses de Xen, como módulo de la familia `buses` para el aparato de platafor
 
 ### Lo que falta
 - Sin DMA por concesiones bajo una IOMMU: usa el dominio sin traducción.
-- Sin el globo de memoria de Xen, sin apagado ni reinicio pedidos por `control/shutdown` y
-  sin la hora de Xen.
+- Sin el globo de memoria de Xen (`memory/target`), sin la suspensión pedida por
+  `control/shutdown` y sin la hora de Xen.
 - Tabla de permisos versión 1 y puertos de sucesos de dos niveles (los pone el núcleo).
 - Sin compilar ni probar.
 

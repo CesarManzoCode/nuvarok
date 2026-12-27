@@ -45,6 +45,9 @@ const MAX_AVISO: u32 = 250;
 const MARCOS_DE_PERMISOS: usize = 8;
 /// La marca de la vigilancia de `device`.
 const MARCA_APARATOS: &str = "device";
+/// Por aquí pide el anfitrión apagar o reiniciar.
+const ORDEN_DE_APAGADO: &str = "control/shutdown";
+const MARCA_APAGADO: &str = "apagado";
 
 struct Puerto {
     puerto: u32,
@@ -119,6 +122,30 @@ fn abrir_xen() -> Result<(Almacen, Interrupcion, Permisos), Fallo> {
     Ok((almacen, interrupcion, permisos))
 }
 
+/// Cumple lo que haya en `control/shutdown` y lo confirma borrándolo.
+fn atender_apagado(almacen: &mut Almacen) -> Result<(), Fallo> {
+    let reiniciar = match almacen.leer(ORDEN_DE_APAGADO)?.as_deref() {
+        None | Some("") => return Ok(()),
+        Some("poweroff") => false,
+        Some("reboot") => true,
+        Some(otra) => return Err(Fallo::no_soportado(&format!("el anfitrión pidió «{}», que no está escrito", otra))),
+    };
+    almacen.escribir(&[(String::from(ORDEN_DE_APAGADO), "")])?;
+    nv::anfitrion::pedir_apagado(reiniciar).con("Anfitrion (pedir el apagado)")
+}
+
+/// Vigila la orden de apagado y dice cuáles se cumplen.
+fn ofrecer_apagado(almacen: &mut Almacen) -> Result<(), Fallo> {
+    almacen.vigilar(ORDEN_DE_APAGADO, MARCA_APAGADO)?;
+    // Hay anfitriones que no dejan escribirlas: la orden llega igual.
+    for clave in ["control/feature-poweroff", "control/feature-reboot"] {
+        if let Err(f) = almacen.escribir(&[(String::from(clave), "1")]) {
+            nv::eprintln!("xen: {}: {}", clave, f);
+        }
+    }
+    Ok(())
+}
+
 struct Modulo {
     nucleo: Arc<Mutex<Nucleo>>,
     /// Los publicados, por lugar.
@@ -184,7 +211,11 @@ impl Modulo {
         let mut aparatos = false;
         let mut fallos = Vec::new();
         for (_, marca) in core::mem::take(&mut n.almacen.sucesos) {
-            if marca == MARCA_APARATOS {
+            if marca == MARCA_APAGADO {
+                if let Err(f) = atender_apagado(&mut n.almacen) {
+                    fallos.push(f);
+                }
+            } else if marca == MARCA_APARATOS {
                 aparatos = true;
             } else if let Some(v) = n.vigias.iter().find(|v| v.lugar == marca)
                 && let Err(f) = v.avisos.avisar(v.aviso, [0; 4])
@@ -194,7 +225,7 @@ impl Modulo {
         }
         drop(n);
         for f in fallos {
-            self.diario.avisar(format!("no se pudo avisar de un cambio: {}", f));
+            self.diario.avisar(format!("XenStore: {}", f));
         }
         aparatos
     }
@@ -227,6 +258,7 @@ impl Comun for Modulo {
         n.avisos.vincular(AVISO_ALMACEN, &interrupcion)?;
         // Las vigilancias se van con la máquina.
         almacen.vigilar("device", MARCA_APARATOS)?;
+        ofrecer_apagado(&mut almacen)?;
         for v in &n.vigias {
             almacen.vigilar(&v.ruta, &v.lugar)?;
         }
@@ -287,6 +319,7 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorBuses>, Fallo> {
     let (mut almacen, interrupcion, permisos) = abrir_xen()?;
     avisos.vincular(AVISO_ALMACEN, &interrupcion)?;
     almacen.vigilar("device", MARCA_APARATOS)?;
+    ofrecer_apagado(&mut almacen)?;
     let nucleo = Nucleo {
         almacen,
         permisos,
