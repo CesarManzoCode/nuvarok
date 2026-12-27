@@ -9,6 +9,9 @@
 
 extern crate alloc;
 
+mod dg2;
+mod tablas_dg2;
+
 use alloc::boxed::Box;
 use alloc::format;
 
@@ -16,7 +19,7 @@ use controlador::Regla;
 use controlador::fallo::Fallo;
 use controlador::familias::video::{ControladorVideo, Video};
 use controlador::modulo::Contexto;
-use intel_graficas::{Chip, Familia, RelojFijo};
+use intel_graficas::{Chip, Familia, Plataforma, RelojFijo};
 
 const INTEL: u16 = 0x8086;
 
@@ -44,7 +47,11 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
         Familia::Battlemage => &["i915/bmg_dmc.bin"],
         _ => &["i915/xe3lpd_dmc.bin"],
     };
-    intel_graficas::iniciar(contexto, chip, Box::new(RelojFijo), dmc)
+    let plataforma: Box<dyn Plataforma> = match familia {
+        Familia::Dg2 => Box::new(dg2::Snps),
+        _ => Box::new(RelojFijo),
+    };
+    intel_graficas::iniciar(contexto, chip, plataforma, dmc)
 }
 
 controlador::modulo! {
