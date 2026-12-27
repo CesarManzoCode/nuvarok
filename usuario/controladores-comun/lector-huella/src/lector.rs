@@ -30,6 +30,9 @@ const LARGO_NOMBRE: usize = 64;
 pub enum Donde {
     /// En el lector: las guarda él.
     Chip,
+    /// En el lector, que no tiene cómo decir lo que guarda: se conocen las que
+    /// se inscriben o se importan mientras corre el controlador.
+    ChipSinLista,
     /// En el equipo: viven en memoria mientras corre el controlador; guardarlas
     /// es de quien las exporta.
     Equipo,
@@ -51,6 +54,14 @@ pub struct Ficha {
 pub struct Guardada {
     pub nombre: String,
     pub datos: Vec<u8>,
+}
+
+/// El byte que dice, en una huella exportada, de qué clase de lector salió.
+fn clase_de(donde: Donde) -> u8 {
+    match donde {
+        Donde::Chip | Donde::ChipSinLista => 1,
+        Donde::Equipo => 2,
+    }
 }
 
 /// El número de una huella: sale de sus datos, así no cambia entre arranques.
@@ -317,7 +328,7 @@ impl<S: Sensor> Lector<S> {
         let g = &self.guardadas[self.posicion(id)?].1;
         let nombre = g.nombre.as_bytes();
         let nombre = &nombre[..nombre.len().min(255)];
-        let mut v = vec![1, if S::DONDE == Donde::Chip { 1 } else { 2 }, nombre.len() as u8];
+        let mut v = vec![1, clase_de(S::DONDE), nombre.len() as u8];
         v.extend_from_slice(nombre);
         v.extend_from_slice(&g.datos);
         Ok(v)
@@ -326,7 +337,7 @@ impl<S: Sensor> Lector<S> {
     fn importar(&mut self, nombre: String, v: &[u8]) -> Result<u32, Fallo> {
         let malo = || Fallo::nuevo(Causa::Argumento, "esos bytes no son una huella de este lector");
         let [1, donde, largo, resto @ ..] = v else { return Err(malo()) };
-        if *donde != if S::DONDE == Donde::Chip { 1 } else { 2 } {
+        if *donde != clase_de(S::DONDE) {
             return Err(malo());
         }
         let (antes, datos) = resto.split_at_checked(usize::from(*largo)).ok_or_else(malo)?;
@@ -337,12 +348,8 @@ impl<S: Sensor> Lector<S> {
                 let g = self.guardadas.iter().find(|g| g.1.datos == datos);
                 g.map(|g| g.0).ok_or_else(|| Fallo::nuevo(Causa::Rechazado, "esa huella ya no está guardada en el lector"))
             }
-            Donde::Equipo => {
-                if huella::Dedo::leer(datos).is_none() {
-                    return Err(malo());
-                }
-                Ok(self.guardar(Guardada { nombre, datos: datos.to_vec() }))
-            }
+            Donde::Equipo if huella::Dedo::leer(datos).is_none() => Err(malo()),
+            Donde::ChipSinLista | Donde::Equipo => Ok(self.guardar(Guardada { nombre, datos: datos.to_vec() })),
         }
     }
 
@@ -357,7 +364,7 @@ impl<S: Sensor> Comun for Lector<S> {
             "{}: {}\ncompara {}; {} guardadas{}{}",
             self.ficha.nombre,
             self.ficha.detalle,
-            if S::DONDE == Donde::Chip { "el lector" } else { "el equipo" },
+            if S::DONDE == Donde::Equipo { "el equipo" } else { "el lector" },
             self.guardadas.len(),
             if self.tarea.is_some() { "; ocupado" } else { "" },
             if self.dormido { "; suspendido" } else { "" },
