@@ -130,6 +130,10 @@ pub struct Esta {
     /// Con qué número recibe el firmware cada agregación.
     pub baids: [Option<u8>; 8],
     pub dormida: bool,
+    /// Tramas que se dejaron salir mientras duerme y no han salido.
+    pub sueltas: u16,
+    /// Cuándo se le dijo al servicio que sigue ahí, sin que lo pidiera.
+    pub avisada: i64,
     pub m: MedidasEstacion,
     pub ultima: i64,
     /// Las claves puestas (índice y banderas) y la que se usa para enviar.

@@ -247,6 +247,19 @@ impl Chip {
         datos.extend_from_slice(&l.datos[..cabeza]);
         datos.extend_from_slice(&l.datos[cabeza + l.relleno..fin]);
         let mut marcas = d.marcas;
+        if self.nuevo() && self.interfaces.iter().any(|x| x.i.modo == Modo::PuntoAcceso) {
+            // El `PS-Poll` lo contesta el firmware o llega como aviso.
+            if c.control & 0xfc == 0xa4 && !self.hay_monitor() {
+                return;
+            }
+            // En wifi 7 el firmware guarda lo de las que duermen: para el servicio
+            // están siempre despiertas.
+            if self.siete() && c.control & 0x300 == 0x100 && !self.hay_monitor()
+                && let Some(b) = datos.get_mut(1)
+            {
+                *b &= !0x10;
+            }
+        }
         if let Some(ultima) = l.parte
             && c.datos()
             && c.tid.is_some()

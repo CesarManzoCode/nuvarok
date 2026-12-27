@@ -7,7 +7,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use controlador::familias::wifi::{
-    Acceso, Akm, Ancho, Banda, Canal, Cifrado, Edca, Enlace, Envio, Estacion, EstadoEstacion, Formato, Interfaz, Mac, Modo, PuntoFirmware, Region,
+    Acceso, Akm, Ancho, Banda, Canal, Cifrado, Edca, Enlace, Envio, ErrorTx, Estacion, EstadoEstacion, Formato, Interfaz, Mac, Modo, PuntoFirmware, Region,
     Seguridad, Trama, cambio, descarga, limite, sabe,
 };
 use wifi_80211::accion::{self, Accion as DeAccion};
@@ -536,8 +536,16 @@ impl Radio {
         e.acceso = Acceso::Voz;
         e.a_dormida = fin;
         e.fin_de_servicio = fin;
-        if let Err(x) = self.chip.transmitir(&e) {
-            self.no_salio("una trama nula del punto de acceso", x);
+        match self.chip.transmitir(&e) {
+            Ok(()) => {}
+            // Hay chips que no toman nulas: el fin del periodo lo pone su firmware, y
+            // para ver si alguien sigue ahí sirve cualquier trama que tenga que acusar.
+            Err(ErrorTx::NoSoportado) if fin => {}
+            Err(ErrorTx::NoSoportado) => {
+                let n = self.dialogo();
+                self.mandar_accion(k, &accion::consulta(true, [n, 0]));
+            }
+            Err(x) => self.no_salio("una trama nula del punto de acceso", x),
         }
     }
 
@@ -578,6 +586,9 @@ impl Radio {
 
     /// Mira en cada trama de una estación si se duerme o si pide lo guardado.
     pub fn mirar_sueno(&mut self, k: usize, c: &Cabecera, ahora: i64) {
+        if self.avisa_sueno {
+            return;
+        }
         self.se_durmio(k, c.duerme(), ahora);
         let dispara = c.duerme() && c.tipo == DATOS && c.tid().is_some_and(|t| self.otras[k].e.uapsd & wifi_80211::ahorro::bit_uapsd(Acceso::de_tid(t)) != 0);
         if dispara {

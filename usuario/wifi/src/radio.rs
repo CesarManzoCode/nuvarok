@@ -214,6 +214,8 @@ pub struct Radio {
     pub espera_busqueda: i64,
     /// El último canal en que se avisó la señal.
     pub calidad_avisada: u32,
+    /// El chip dice qué clientes del punto duermen: sus tramas ya no se miran.
+    pub avisa_sueno: bool,
     pub bocas: [Boca; 2],
     pub colas: [alloc::collections::VecDeque<crate::datos::Pendiente>; 4],
     pub punto: Option<Punto>,
@@ -277,6 +279,7 @@ impl Radio {
             proxima_busqueda: 0,
             espera_busqueda: 0,
             calidad_avisada: 0,
+            avisa_sueno: false,
             bocas: Default::default(),
             colas: Default::default(),
             punto: None,
@@ -708,6 +711,7 @@ impl Radio {
                 }
             }
             Evento::Durmio { estacion, dormida } => {
+                self.avisa_sueno = true;
                 if let Some(k) = self.indice_de(estacion) {
                     self.se_durmio(k, dormida, ahora);
                 }

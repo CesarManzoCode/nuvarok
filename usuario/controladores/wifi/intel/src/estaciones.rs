@@ -64,6 +64,8 @@ impl Chip {
                     colas: [None; 9],
                     baids: [None; 8],
                     dormida: false,
+                    sueltas: 0,
+                    avisada: 0,
                     m: Default::default(),
                     ultima: biblioteca::tiempo::monotonico(),
                     claves: Vec::new(),
