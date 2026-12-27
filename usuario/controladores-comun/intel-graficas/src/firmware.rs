@@ -120,7 +120,7 @@ pub fn leer(hw: &mut Hw, gestor: &mut Gestor, enchufes: &mut Vec<Enchufe>, diari
                     _ if f.puerto == 0 && !chip.discreta => TipoConector::Edp,
                     _ => TipoConector::DisplayPort,
                 };
-                let aux = matches!(f.senal, Senalizacion::DisplayPort | Senalizacion::DisplayPortMst).then_some(f.puerto);
+                let aux = matches!(f.senal, Senalizacion::DisplayPort | Senalizacion::DisplayPortMst | Senalizacion::DisplayPortUhbr).then_some(f.puerto);
                 enchufes.push(Enchufe { puerto: f.puerto, tipo, canal_aux: aux, par_gmbus: None, tbt: false, pantalla: chip.pantalla });
                 enchufes.len() - 1
             }
@@ -138,7 +138,11 @@ pub fn leer(hw: &mut Hw, gestor: &mut Gestor, enchufes: &mut Vec<Enchufe>, diari
             TipoSenal::Dvi if enchufes[conector].tipo == TipoConector::Dvi => TipoConector::Dvi,
             _ => TipoConector::Hdmi,
         };
-        let enlace = matches!(senal, TipoSenal::DisplayPort | TipoSenal::Panel).then(|| enlace_de(hw, trans, f.carriles, modo.reloj_khz)).flatten();
+        // De un enlace 128b/132b del firmware no se deduce cómo quedó: se vuelve
+        // a entrenar en el primer cambio.
+        let enlace = (matches!(senal, TipoSenal::DisplayPort | TipoSenal::Panel) && f.senal != Senalizacion::DisplayPortUhbr)
+            .then(|| enlace_de(hw, trans, f.carriles, modo.reloj_khz))
+            .flatten();
 
         if matches!(senal, TipoSenal::DisplayPort | TipoSenal::Panel) {
             match sin_autorrefresco(hw, trans, &enchufes[conector]) {

@@ -14,6 +14,7 @@ pub mod conectores;
 pub mod controlador_video;
 pub mod demanda;
 pub mod dmc;
+pub mod dp2;
 pub mod dsc;
 pub mod energia;
 pub mod enchufe;

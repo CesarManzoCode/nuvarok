@@ -66,6 +66,13 @@ pub trait Plataforma: Send {
     }
 
     /// Hasta dónde llega la gráfica en DisplayPort.
+    /// Las velocidades 128b/132b (DisplayPort 2) que alcanza el puerto, en
+    /// unidades de 10 kbit/s. Con una de ellas, `niveles_dp` recibe en el
+    /// voltaje de cada ajuste el preajuste del emisor (0 a 15).
+    fn velocidades_uhbr(&self, _puerto: u8) -> &'static [u32] {
+        &[]
+    }
+
     fn limites_dp(&self, puerto: u8) -> Limites {
         let _ = puerto;
         Limites { carriles: 4, simbolo_khz: 270_000, voltaje: 2, preenfasis: 2, patron3: false, patron4: false }

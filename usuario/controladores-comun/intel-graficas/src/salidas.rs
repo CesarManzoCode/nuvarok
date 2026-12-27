@@ -16,7 +16,7 @@ use crate::marcas::{self, Latencias, PLANOS, Pedido, Reparto, Salto, Superficie}
 use crate::mmio::Mmio;
 use crate::plataforma::{Plataforma, sin_reloj};
 use crate::salida::{self, Enlazador, PedidoFuncion, Senalizacion};
-use crate::{audio, color, demanda, dsc, panel, paquetes, planos, pozos, psr, tiempos, vrr};
+use crate::{audio, color, demanda, dp2, dsc, panel, paquetes, planos, pozos, psr, tiempos, vrr};
 
 pub struct Hw {
     pub mmio: Mmio,
@@ -35,12 +35,19 @@ pub fn numero(trans: u32) -> Option<u8> {
     (trans != tiempos::TRANS_EDP).then(|| ((trans - tiempos::TRANS_A) >> 12) as u8)
 }
 
-/// Si el descompresor del monitor está en marcha (DPCD 0x160).
-const DPCD_DESCOMPRIMIR: u32 = 0x160;
-
 /// Bits por píxel en dieciseisavos, tres colores de `bits`.
 pub fn bpp_16(p: &Pantalla) -> u32 {
     u32::from(p.bits) * 3 * 16
+}
+
+/// Las ranuras de tiempo que ocupa el flujo de `p`: de 64 sin MST ni 128b/132b
+/// son todas.
+fn ranuras_de(p: &Pantalla, e: &enlace::Enlace) -> u8 {
+    match &p.mst {
+        Some(f) => f.ranuras,
+        None if dp2::es_uhbr(e) => dp2::ranuras(e, p.modo.reloj_khz, bpp_cable(p)).min(64) as u8,
+        None => 64,
+    }
 }
 
 /// Los bits por píxel que viajan: comprimidos si hay DSC.
@@ -106,7 +113,7 @@ impl Hw {
     /// todas las tuberías lo aguantan, que la memoria vuelva a ahorrar.
     pub fn acabar(&mut self, pantallas: &[Pantalla]) -> Result<(), Fallo> {
         let cdclk_mhz = pozos::reloj_pantalla_khz(&self.mmio, &self.chip).map_or(0, |k| k / 1000);
-        let ddi_mhz = pantallas.iter().map(|p| p.enlace.map_or_else(|| reloj_tmds_khz(p), |l| l.velocidad.simbolo_khz) / 1000).max().unwrap_or(0);
+        let ddi_mhz = pantallas.iter().map(|p| p.enlace.map_or_else(|| reloj_tmds_khz(p), |l| dp2::simbolo_khz(&l)) / 1000).max().unwrap_or(0);
         let porciones_dbuf = if pantallas.len() > 1 { 2 } else { 1 };
         let uso = demanda::Uso { tuberias: pantallas.len() as u32, porciones_dbuf, puertos: pantallas.len() as u32, ddi_mhz, cdclk_mhz };
         demanda::pedir(&self.mmio, &self.chip, &uso)?;
@@ -231,7 +238,13 @@ impl Hw {
         tiempos::apagar(m, p.trans)?;
         if p.dsc.is_some() {
             dsc::apagar(m, &self.chip, p.trans, p.tuberia);
-            let _ = e.con_aux(m, |a| canal_aux::escribir(a, DPCD_DESCOMPRIMIR, &[0]));
+            let _ = e.con_aux(m, |a| enlace::descomprimir(a, false));
+        }
+        if p.enlace.is_some_and(|l| dp2::es_uhbr(&l)) {
+            // Soltar las ranuras; un monitor que ya no está no contesta.
+            let _ = e.con_aux(m, |a| dp2::cargar_tabla(a, 0));
+            salida::repartir_ranuras(m, &self.chip, p.puerto, p.trans, p.trans, false)?;
+            salida::codificar_128b132b(m, &self.chip, p.trans, false);
         }
         paquetes::quitar(m, p.trans);
         salida::apagar_funcion(m, p.trans);
@@ -395,6 +408,7 @@ impl Hw {
         }
         let (modo, bits, bpp, variable) = (p.modo, p.bits, bpp_16(p), p.variable.is_some());
         let (mmio, chip, plataforma, puerto, trans, tuberia) = (&self.mmio, &self.chip, &mut *self.plataforma, p.puerto, p.trans, p.tuberia);
+        let propias = plataforma.velocidades_uhbr(puerto);
         let cdclk = pozos::reloj_pantalla_khz(mmio, chip);
         let (entrenado, compresion) = e
             .con_aux(mmio, |aux| -> Result<(enlace::Enlace, Option<dsc::Compresion>), Fallo> {
@@ -404,6 +418,20 @@ impl Hw {
                 // corrección de errores.
                 let limites = t.limites();
                 let cabe = !enlace::candidatos(&capacidades, &limites, modo.reloj_khz, bpp, false).is_empty();
+                // DisplayPort 2 antes que comprimir: lleva más sin tocar la
+                // imagen. Si no entrena, queda 8b/10b.
+                if !cabe && !interno {
+                    let rapidas = dp2::velocidades(aux, propias)?;
+                    let carriles = capacidades.carriles.min(limites.carriles);
+                    if !dp2::candidatos(&rapidas, carriles, modo.reloj_khz, bpp).is_empty() {
+                        t.mst = true;
+                        match dp2::entrenar(aux, &mut t, &rapidas, carriles, modo.reloj_khz, bpp) {
+                            Ok(e) => return Ok((e, None)),
+                            Err(_) if dsc::hay(chip, trans, tuberia) && capacidades.fec => t.mst = false,
+                            Err(f) => return Err(f),
+                        }
+                    }
+                }
                 let fec = !interno;
                 let comprimible = !cabe && dsc::hay(chip, trans, tuberia) && (interno || capacidades.fec);
                 let compresion = match capacidades.dsc {
@@ -413,7 +441,7 @@ impl Hw {
                             .find(|&b| !enlace::candidatos(&capacidades, &limites, modo.reloj_khz, u32::from(b), fec).is_empty())
                             .ok_or_else(|| Fallo::no_soportado(&format!("{} kHz no caben en el enlace ni comprimidos", modo.reloj_khz)))?;
                         let c = dsc::planear(chip, &declara, modo.ancho, modo.alto, modo.reloj_khz, bits, bpp_c, cdclk)?;
-                        canal_aux::escribir(aux, DPCD_DESCOMPRIMIR, &[1])?;
+                        enlace::descomprimir(aux, true)?;
                         Some(c)
                     }
                     _ => None,
@@ -430,6 +458,13 @@ impl Hw {
             .ok_or_else(|| Fallo::no_soportado(&format!("DisplayPort en un puerto sin canal AUX ({})", p.puerto)))??;
         p.enlace = Some(entrenado);
         p.dsc = compresion;
+        let uhbr = dp2::es_uhbr(&entrenado);
+        if uhbr {
+            let ranuras = dp2::ranuras(&entrenado, p.modo.reloj_khz, bpp_16(p)).min(64) as u8;
+            e.con_aux(&self.mmio, |a| dp2::cargar_tabla(a, ranuras)).ok_or_else(|| Fallo::no_soportado("DisplayPort 2 sin canal AUX"))??;
+            salida::codificar_128b132b(&self.mmio, &self.chip, p.trans, true);
+            salida::frecuencia_de_video(&self.mmio, p.trans, p.modo.reloj_khz);
+        }
         if entrenado.fec {
             salida::encender_fec(&self.mmio, &self.chip, p.puerto, p.trans);
         }
@@ -439,6 +474,10 @@ impl Hw {
         if let Some(c) = &p.dsc {
             paquetes::pps(&self.mmio, p.trans, pantalla::dsc::CABECERA_DP, &c.parametros.pps());
             dsc::encender(&self.mmio, &self.chip, p.trans, p.tuberia, c);
+        }
+        if uhbr {
+            salida::repartir_ranuras(&self.mmio, &self.chip, p.puerto, p.trans, p.trans, true)?;
+            e.con_aux(&self.mmio, mst::esperar_cambio).ok_or_else(|| Fallo::no_soportado("DisplayPort 2 sin canal AUX"))??;
         }
         tiempos::encender(&self.mmio, p.trans)?;
         if entrenado.fec {
@@ -461,11 +500,12 @@ impl Hw {
     /// Los tiempos y el M/N sobre un enlace ya entrenado.
     fn flujo_dp(&mut self, p: &Pantalla) -> Result<(), Fallo> {
         let enlace = p.enlace.ok_or_else(|| Fallo::no_soportado("cambiar el modo sin saber cómo quedó entrenado el enlace"))?;
-        if !enlace.alcanza(p.modo.reloj_khz, bpp_cable(p)) {
+        if !dp2::alcanza(&enlace, p.modo.reloj_khz, bpp_cable(p)) {
             return Err(Fallo::no_soportado(&format!("{} kHz en un enlace de {} carriles a {} kHz", p.modo.reloj_khz, enlace.carriles, enlace.velocidad.simbolo_khz)));
         }
         let (senal, ranuras) = match &p.mst {
             Some(f) => (Senalizacion::DisplayPortMst, f.ranuras),
+            None if dp2::es_uhbr(&enlace) => (Senalizacion::DisplayPortUhbr, ranuras_de(p, &enlace)),
             None => (Senalizacion::DisplayPort, 64),
         };
         salida::escribir_mn(&self.mmio, p.trans, &enlace, p.modo.reloj_khz, bpp_cable(p), p.bits, paquetes::gama_amplia(p.colorimetria), ranuras)?;
@@ -481,7 +521,7 @@ impl Hw {
         let dp = matches!(a.senal, TipoSenal::DisplayPort | TipoSenal::Panel);
         if !de.mismo_color(a) {
             if dp && let Some(enlace) = a.enlace {
-                let ranuras = a.mst.as_ref().map_or(64, |f| f.ranuras);
+                let ranuras = ranuras_de(a, &enlace);
                 salida::escribir_mn(&self.mmio, a.trans, &enlace, a.modo.reloj_khz, bpp_cable(a), a.bits, paquetes::gama_amplia(a.colorimetria), ranuras)?;
             }
             paquetes::poner(&self.mmio, &self.chip, a);
@@ -505,7 +545,7 @@ impl Hw {
             // El monitor puede haber vuelto de dormir o de soltar el enlace.
             if a.mst.is_none()
                 && let (false, Some(enlace)) = (a.en_negro, a.enlace)
-                && e.con_aux(&self.mmio, |x| enlace::sano(x, &enlace)).is_some_and(|r| r.is_err())
+                && e.con_aux(&self.mmio, |x| dp2::sano(x, &enlace)).is_some_and(|r| r.is_err())
                 && self.plataforma.cambia_reloj(a.puerto)
             {
                 self.apagar(de, e, None, true)?;
@@ -521,7 +561,8 @@ impl Hw {
         let bpp = bpp_16(a);
         match a.senal {
             // El enlace se conserva: solo cambia lo que viaja por él.
-            TipoSenal::DisplayPort | TipoSenal::Panel if de.dsc.is_none() && a.enlace.is_some_and(|l| l.alcanza(a.modo.reloj_khz, bpp)) => {
+            // Con DisplayPort 2 cambiar de modo es cambiar las ranuras: entero.
+            TipoSenal::DisplayPort | TipoSenal::Panel if de.dsc.is_none() && a.enlace.is_some_and(|l| !dp2::es_uhbr(&l) && l.alcanza(a.modo.reloj_khz, bpp)) => {
                 self.quietar(de, e)?;
                 a.autorrefresco = None;
                 self.quitar_planos(de);

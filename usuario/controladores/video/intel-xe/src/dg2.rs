@@ -22,6 +22,11 @@ const NIVELES: [[u8; 3]; 10] = [
     [25, 0, 0], [32, 0, 6], [35, 0, 10], [43, 0, 17], [35, 0, 0], [45, 0, 8], [48, 0, 14], [47, 0, 0], [55, 0, 7], [62, 0, 0],
 ];
 const NIVEL_HDMI: [u8; 3] = [62, 0, 0];
+/// Los preajustes del emisor de 128b/132b (0 a 15).
+const UHBR: [[u8; 3]; 16] = [
+    [62, 0, 0], [55, 0, 7], [50, 0, 12], [44, 0, 18], [35, 0, 21], [59, 3, 0], [53, 3, 6], [48, 3, 11], [42, 5, 15], [37, 5, 20],
+    [56, 6, 0], [48, 7, 7], [45, 7, 10], [39, 8, 15], [48, 14, 0], [45, 4, 4],
+];
 
 pub struct Snps;
 
@@ -126,14 +131,20 @@ impl Plataforma for Snps {
         programar(m, puerto, buscar(simbolo_khz)?)
     }
 
-    fn niveles_dp(&mut self, m: &Mmio, puerto: u8, _simbolo_khz: u32, ajustes: &[Ajuste]) -> Result<(), Fallo> {
+    fn niveles_dp(&mut self, m: &Mmio, puerto: u8, simbolo_khz: u32, ajustes: &[Ajuste]) -> Result<(), Fallo> {
+        let uhbr = simbolo_khz >= 1_000_000;
         let primero = ajustes.first().copied().unwrap_or(Ajuste { voltaje: 0, preenfasis: 0 });
         let mut n = [[0; 3]; 4];
         for (ln, v) in n.iter_mut().enumerate() {
             let a = ajustes.get(ln).copied().unwrap_or(primero);
-            *v = NIVELES.get(indice_nivel(a)).copied().ok_or_else(|| Fallo::protocolo("la tabla de niveles no llega a ese ajuste"))?;
+            let fila = if uhbr { UHBR.get(usize::from(a.voltaje)) } else { NIVELES.get(indice_nivel(a)) };
+            *v = fila.copied().ok_or_else(|| Fallo::protocolo("la tabla de niveles no llega a ese ajuste"))?;
         }
         niveles(m, puerto, &n)
+    }
+
+    fn velocidades_uhbr(&self, _puerto: u8) -> &'static [u32] {
+        &[1_000_000, 1_350_000]
     }
 
     fn limites_dp(&self, _puerto: u8) -> Limites {

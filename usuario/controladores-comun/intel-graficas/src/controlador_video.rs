@@ -34,7 +34,7 @@ use crate::planos::{self, Plano};
 use crate::plataforma::{Plataforma, sin_reloj};
 use crate::trabajos::sin_copias;
 use crate::salidas::{self, Hw};
-use crate::{audio, color, conectores, dmc, firmware, paquetes, panel, pozos, psr, tiempos, vrr};
+use crate::{audio, color, conectores, dmc, dp2, firmware, paquetes, panel, pozos, psr, tiempos, vrr};
 
 /// Pantallas a la vez, con sus tuberías.
 const PANTALLAS: u8 = 4;
@@ -498,7 +498,7 @@ impl Intel {
             // Sin programar el reloj solo se puede seguir con el enlace que ya hay.
             let cabe = matches!(senal, TipoSenal::DisplayPort | TipoSenal::Panel)
                 && existe
-                && p.enlace.is_some_and(|l| l.alcanza(cable.reloj_khz, u32::from(bits) * 3 * 16));
+                && p.enlace.is_some_and(|l| dp2::alcanza(&l, cable.reloj_khz, u32::from(bits) * 3 * 16));
             if !cabe {
                 return Err(sin_reloj(e.puerto));
             }
@@ -905,7 +905,7 @@ impl Intel {
             let Some(enlace) = p.enlace.filter(|_| !p.en_negro && p.autorrefresco.is_none() && p.senal == TipoSenal::DisplayPort && p.mst.is_none()) else { continue };
             let Ok(n) = self.indice(p.conector) else { continue };
             let e = self.enchufes[n];
-            if !self.conectados[n] || e.con_aux(&self.hw.mmio, |a| pantalla::enlace::sano(a, &enlace)).is_none_or(|r| r.is_ok()) {
+            if !self.conectados[n] || e.con_aux(&self.hw.mmio, |a| dp2::sano(a, &enlace)).is_none_or(|r| r.is_ok()) {
                 continue;
             }
             let mut nueva = p.clone();
@@ -926,7 +926,7 @@ impl Intel {
             .filter(|p| {
                 let Some(enlace) = p.enlace else { return false };
                 let Ok(n) = self.indice(p.conector) else { return false };
-                self.conectados[n] && self.enchufes[n].con_aux(&self.hw.mmio, |a| enlace::sano(a, &enlace)).is_some_and(|r| r.is_err())
+                self.conectados[n] && self.enchufes[n].con_aux(&self.hw.mmio, |a| dp2::sano(a, &enlace)).is_some_and(|r| r.is_err())
             })
             .map(|p| p.puerto)
             .collect();

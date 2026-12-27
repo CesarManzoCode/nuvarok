@@ -72,6 +72,11 @@ const C10_NIVELES: [[u8; 3]; 10] = [
 const C20_NIVELES: [[u8; 3]; 10] = [
     [20, 0, 0], [24, 0, 4], [30, 0, 9], [34, 0, 14], [29, 0, 0], [34, 0, 5], [38, 0, 10], [36, 0, 0], [40, 0, 6], [48, 0, 0],
 ];
+/// Los preajustes del emisor de 128b/132b en los C20 (0 a 15).
+const C20_UHBR: [[u8; 3]; 16] = [
+    [48, 0, 0], [43, 0, 5], [40, 0, 8], [37, 0, 11], [33, 0, 15], [46, 2, 0], [42, 2, 4], [38, 2, 8], [35, 2, 11], [33, 2, 13],
+    [44, 4, 0], [40, 4, 4], [37, 4, 7], [33, 4, 11], [40, 8, 0], [30, 2, 2],
+];
 const C10_HDMI_NIVEL: [u8; 3] = [62, 0, 0];
 const C20_HDMI_NIVEL: [u8; 3] = [48, 0, 0];
 
@@ -778,15 +783,34 @@ impl Plataforma for Cx0 {
     }
 
     fn niveles_dp(&mut self, m: &Mmio, puerto: u8, simbolo_khz: u32, ajustes: &[Ajuste]) -> Result<(), Fallo> {
-        let tabla = if puerto < self.c10 { &C10_NIVELES } else { &C20_NIVELES };
+        // Con 128b/132b el monitor pide un preajuste, que llega como voltaje.
+        let uhbr = simbolo_khz >= 1_000_000;
+        let tabla: &[[u8; 3]] = match (puerto < self.c10, uhbr) {
+            (true, _) => &C10_NIVELES,
+            (false, false) => &C20_NIVELES,
+            (false, true) => &C20_UHBR,
+        };
         let primero = ajustes.first().copied().unwrap_or(Ajuste { voltaje: 0, preenfasis: 0 });
         let mut n = [[0; 3]; 4];
         for (i, v) in n.iter_mut().enumerate() {
             let a = ajustes.get(i).copied().unwrap_or(primero);
-            *v = tabla.get(indice_nivel(a)).copied().ok_or_else(|| Fallo::protocolo("la tabla de niveles no llega a ese ajuste"))?;
+            let lugar = if uhbr { usize::from(a.voltaje) } else { indice_nivel(a) };
+            *v = tabla.get(lugar).copied().ok_or_else(|| Fallo::protocolo("la tabla de niveles no llega a ese ajuste"))?;
         }
         let usados = ajustes.len().clamp(1, 4);
         self.niveles(m, puerto, simbolo_khz, Uso::Dp, &n[..usados])
+    }
+
+    fn velocidades_uhbr(&self, puerto: u8) -> &'static [u32] {
+        // Solo los C20; por un túnel Thunderbolt, no. Battlemage llega a 13,5
+        // Gb/s y los demás a 20.
+        if puerto < self.c10 || self.es_panel(puerto) || self.tc(puerto).modo == Modo::Tbt {
+            &[]
+        } else if self.chip.discreta && self.chip.pantalla == 14 {
+            &[1_000_000, 1_350_000]
+        } else {
+            &[1_000_000, 2_000_000]
+        }
     }
 
     fn limites_dp(&self, puerto: u8) -> Limites {

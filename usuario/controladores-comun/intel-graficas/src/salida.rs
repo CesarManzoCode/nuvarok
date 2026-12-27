@@ -9,6 +9,7 @@ use controlador::fallo::Fallo;
 use pantalla::enlace::{Ajuste, Enlace, Limites, Patron, Transmisor};
 
 use crate::chip::Chip;
+use crate::dp2;
 use crate::mmio::Mmio;
 use crate::plataforma::Plataforma;
 
@@ -20,6 +21,9 @@ const BUF_PHY_TOMADO: u32 = 1 << 6;
 const BUF_A_4_CARRILES: u32 = 1 << 4;
 /// Desde Lunar Lake, el enlace entre los bloques de la pantalla (D2D).
 const BUF_D2D: u32 = 1 << 29;
+const DP2_CTL: u32 = 0xa0;
+const DP2_FRECUENCIA_ALTA: u32 = 0xa4;
+const DP2_FRECUENCIA_BAJA: u32 = 0xa8;
 const FUNC: u32 = 0x400;
 const FUNC2: u32 = 0x404;
 pub const FUNC_ENCENDIDA: u32 = 1 << 31;
@@ -56,6 +60,8 @@ pub enum Senalizacion {
     Dvi,
     DisplayPort,
     DisplayPortMst,
+    /// DisplayPort 2 por un enlace 128b/132b.
+    DisplayPortUhbr,
 }
 
 /// Lo que dice `TRANS_DDI_FUNC_CTL` de un transcodificador encendido.
@@ -83,6 +89,7 @@ pub fn leer_funcion(m: &Mmio, chip: &Chip, trans: u32) -> Option<Funcion> {
         1 => Senalizacion::Dvi,
         2 => Senalizacion::DisplayPort,
         3 => Senalizacion::DisplayPortMst,
+        4 if chip.pantalla >= 13 => Senalizacion::DisplayPortUhbr,
         _ => return None,
     };
     let bits = match (v >> 20) & 7 {
@@ -165,11 +172,12 @@ pub fn encender_funcion(m: &Mmio, chip: &Chip, trans: u32, p: &PedidoFuncion) {
         Senalizacion::Dvi => 1,
         Senalizacion::DisplayPort => 2,
         Senalizacion::DisplayPortMst => 3,
+        Senalizacion::DisplayPortUhbr => 4,
     };
     let mut v = FUNC_ENCENDIDA | puerto | modo << 24 | u32::from(p.carriles.saturating_sub(1)) << 1;
     v |= u32::from(p.bits == 10) << 20;
     v |= if p.h_positivo { FUNC_H_POSITIVO } else { 0 } | if p.v_positivo { FUNC_V_POSITIVO } else { 0 };
-    if chip.pantalla >= 12 && p.senal == Senalizacion::DisplayPortMst {
+    if chip.pantalla >= 12 && matches!(p.senal, Senalizacion::DisplayPortMst | Senalizacion::DisplayPortUhbr) {
         v |= u32::from(p.maestro.unwrap_or(0) & 3) << 10;
     }
     if let Some(t) = p.tuberia_edp {
@@ -192,6 +200,20 @@ pub fn apagar_funcion(m: &Mmio, trans: u32) {
     m.cambiar(trans + FUNC, FUNC_ENCENDIDA | 0xf << 27 | 7 << 24, 0);
 }
 
+/// El reloj de píxel que un enlace 128b/132b lleva como referencia del flujo.
+pub fn frecuencia_de_video(m: &Mmio, trans: u32, pixel_khz: u32) {
+    let hz = u64::from(pixel_khz) * 1000;
+    m.escribir(trans + DP2_FRECUENCIA_ALTA, ((hz >> 24) as u32 & 0x00ff_ffff) << 8);
+    m.escribir(trans + DP2_FRECUENCIA_BAJA, (hz as u32 & 0x00ff_ffff) << 8);
+}
+
+/// Si el transcodificador codifica en 128b/132b (pantalla 13 en adelante).
+pub fn codificar_128b132b(m: &Mmio, chip: &Chip, trans: u32, si: bool) {
+    if chip.pantalla >= 13 {
+        m.escribir(trans + DP2_CTL, if si { 1 << 31 } else { 0 });
+    }
+}
+
 /// Pide (`si`) o suelta las ranuras de tiempo de un flujo MST y espera a que
 /// salga el aviso de cambio. `maestro`: el transcodificador que lleva el enlace.
 pub fn repartir_ranuras(m: &Mmio, chip: &Chip, puerto: u8, maestro: u32, trans: u32, si: bool) -> Result<(), Fallo> {
@@ -206,7 +228,12 @@ pub fn repartir_ranuras(m: &Mmio, chip: &Chip, puerto: u8, maestro: u32, trans: 
 /// trama MST; 64 sin MST.
 #[allow(clippy::too_many_arguments)]
 pub fn escribir_mn(m: &Mmio, trans: u32, enlace: &Enlace, pixel_khz: u32, bpp_16: u32, bits: u8, por_vsc: bool, ranuras: u8) -> Result<(), Fallo> {
-    let capacidad = u64::from(enlace.velocidad.simbolo_khz) * u64::from(enlace.carriles) * 8;
+    // En bits de datos por milisegundo.
+    let capacidad = if dp2::es_uhbr(enlace) {
+        dp2::capacidad_kbps(enlace.velocidad.simbolo_khz, enlace.carriles)
+    } else {
+        u64::from(enlace.velocidad.simbolo_khz) * u64::from(enlace.carriles) * 8
+    };
     if capacidad == 0 {
         return Err(Fallo::protocolo("un enlace sin velocidad"));
     }
@@ -218,7 +245,13 @@ pub fn escribir_mn(m: &Mmio, trans: u32, enlace: &Enlace, pixel_khz: u32, bpp_16
     if datos_m >= N_DATOS {
         return Err(Fallo::no_soportado(&format!("{} kHz en un enlace de {} carriles a {} kHz", pixel_khz, enlace.carriles, enlace.velocidad.simbolo_khz)));
     }
-    let (m_enlace, n_enlace) = enlace.mn(pixel_khz);
+    let (m_enlace, n_enlace) = if dp2::es_uhbr(enlace) {
+        const N: u64 = 0x8000;
+        let m = u64::from(pixel_khz) * N / u64::from(dp2::simbolo_khz(enlace).max(1));
+        (u32::try_from(m).unwrap_or(u32::MAX), N as u32)
+    } else {
+        enlace.mn(pixel_khz)
+    };
     m.escribir(trans + DATOS_M, u32::from(ranuras.clamp(1, 64) - 1) << 25 | datos_m as u32);
     m.escribir(trans + DATOS_N, N_DATOS as u32);
     m.escribir(trans + ENLACE_M, m_enlace);
@@ -318,7 +351,8 @@ impl Transmisor for Enlazador<'_> {
         encender_buffer(self.mmio, self.chip, self.puerto, nivel, enlace.carriles)
     }
 
-    fn patron(&mut self, _enlace: &Enlace, patron: Patron) -> Result<(), Fallo> {
+    fn patron(&mut self, enlace: &Enlace, patron: Patron) -> Result<(), Fallo> {
+        let uhbr = dp2::es_uhbr(enlace);
         let (codigo, scrambling) = match patron {
             Patron::Entrenar(1) => (0, false),
             Patron::Entrenar(2) => (1, false),
@@ -334,7 +368,7 @@ impl Transmisor for Enlazador<'_> {
         let v = TP_ENCENDIDO
             | codigo << 8
             | if self.mst { TP_MST } else if self.mejorado { TP_MEJORADO } else { 0 }
-            | if scrambling { 0 } else { TP_SIN_SCRAMBLING };
+            | if scrambling || uhbr { 0 } else { TP_SIN_SCRAMBLING };
         // Antes de los datos, el puerto manda un tramo de reposo.
         if matches!(patron, Patron::Normal { .. }) {
             self.mmio.escribir(r, (v & !(7 << 8)) | 2 << 8);
