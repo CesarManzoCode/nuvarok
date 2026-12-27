@@ -3,7 +3,7 @@ id: sistema
 tipo: declaracion
 capa: pieza
 codigo: usuario/sistema
-depende_de: [comun, biblioteca, nucleo, entorno, teclado, archivos, usuarios, ancla, configuracion, instalador, interprete, usb, entrada, disco, video, red, hora, sonido, bluetooth, politica-energia, respaldo, dibujo, distribuciones, linux, wifi, impresion]
+depende_de: [comun, biblioteca, nucleo, entorno, teclado, archivos, usuarios, ancla, configuracion, instalador, interprete, usb, entrada, disco, video, red, hora, sonido, bluetooth, politica-energia, respaldo, dibujo, distribuciones, linux, wifi, impresion, buses]
 decisiones: [D-012, D-025, D-028, D-029, D-032, D-033, D-034, D-035, D-044, D-055, D-057, D-059]
 errores: [E-270, E-275, E-282, E-288]
 zonas_protegidas:
@@ -62,6 +62,11 @@ máquina se apaga. El contrato con los programas está en `entorno::sistema`.
 - **Impresión**: `base.impresion` es la primera conexión con [impresion](impresion.md), que da
   `inicio`; `CANAL` `impresion` saca de ella otra sin esperar respuesta, y ese primer mensaje
   es lo que lo hace arrancar.
+- **Periféricos**: `base.buses` es la primera conexión con [buses](buses.md), la única sin
+  límite. `CANAL` `buses` saca de ella otra: entera para el intérprete, con el que la persona
+  decide, y limitada a las clases de periférico para los demás programas. Con el disco
+  montado le pasa además una conexión con `archivos` para guardar lo negado. Todo se pide
+  sin esperar respuesta.
 - **Programas**: cada uno recibe su `entorno::sesion` en el grupo de la sesión,
   con conexiones que ya llevan la identidad de la persona; si no se pudo
   identificar la de `ancla` o la de `configuracion`, la recibe muerta. Los

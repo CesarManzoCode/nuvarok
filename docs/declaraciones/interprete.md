@@ -3,7 +3,7 @@ id: interprete
 tipo: declaracion
 capa: pieza
 codigo: usuario/interprete
-depende_de: [comun, biblioteca, entorno, archivos, usuarios, disco, ext4, ntfs, fat, linux, distribuciones, wifi, impresion, entrada, optica, cinta, scsi, controlador]
+depende_de: [comun, biblioteca, entorno, archivos, usuarios, disco, ext4, ntfs, fat, linux, distribuciones, wifi, impresion, entrada, optica, cinta, scsi, controlador, buses, fido2, nfc, tarjetas]
 decisiones: [D-025, D-026, D-028, D-032, D-033, D-035, D-044, D-058, D-060]
 errores: [E-288]
 zonas_protegidas: []
@@ -71,6 +71,14 @@ ni probar): `unidades`, `expulsar`, `optica` (ver, copiar a imagen, extraer audi
 y `cambiador`. Sin `--unidad` usan la única que haya. Lo que destruye exige «si», también
 grabar; una copia no pisa un archivo que ya existe. Menos `unidades`, `expulsar`, `optica
 copiar`, `bloquear` y `soltar`, piden `super-sudo`.
+
+Los periféricos (`perifericos_ordenes.rs`, 2026-12-27, escrito, sin compilar ni probar):
+`periferico` (lista, `negar`, `permitir`, `cancelar`, `diario`; ver [buses](buses.md)),
+`serie` (una terminal en un puerto serie con velocidad, formato y flujo; se sale con ctrl+a
+y x; con `|` manda la entrada y muestra lo que contesta), `tarjeta` (lectura, APDU, PIV y
+OpenPGP, ver [tarjetas](tarjetas.md)), `nfc` (leer, escribir y emular NDEF, ver
+[nfc](nfc.md)) y `fido` (datos, PIN, credenciales, borrar, huellas, guiño y restablecer,
+ver [fido2](fido2.md)). Cada una abre la función en `buses`, la usa y la suelta.
 
 ## Se toca libremente
 Órdenes, textos de ayuda y colores.

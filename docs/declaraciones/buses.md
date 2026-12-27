@@ -101,9 +101,14 @@ protocolo (hoy `plataforma`).
   mismo trait que en el módulo, así que `tarjetas`, `nfc` y `fido2` sirven sobre él.
 - Cada función la tiene un programa a la vez, con su hilo en el servicio; al cerrarse el canal
   queda libre. El canal atiende una operación a la vez: las esperas van por tramos.
-- Permisos del usuario: `periferico negar <clase|nombre|aparato>` impide abrir. Una conexión
-  limitada (`Cliente::limitada`) solo lista, abre, cancela y se suscribe a sus clases; no usa
-  órdenes.
+- Permisos del usuario: `periferico negar <clase|nombre|aparato>` impide abrir. Lo negado se
+  guarda en `/sistema/periferico/negados` (una función se anota por su sitio, la ruta del
+  aparato y su lugar, que no cambia entre arranques): se escribe entero aparte, se lleva al
+  medio y se renombra. La conexión con `archivos` la da `sistema` con la operación `ALMACEN`,
+  una vez que hay disco; hasta entonces vale hasta apagar, y se dice.
+- Una conexión limitada (`Cliente::limitada`) solo lista, abre, cancela y se suscribe a sus
+  clases; no usa órdenes ni `ALMACEN`. La primera conexión, sin límite, la tiene `sistema`:
+  `CANAL` `sesion::BUSES` la da entera al intérprete y limitada a los demás programas.
 - Las llaves FIDO avisan sus KEEPALIVE; `cancelar` va por otra conexión.
 
 ### Órdenes de los periféricos
@@ -139,10 +144,10 @@ Las dos zonas protegidas.
   tiempos de perfil.
 - Al cerrar un aparato no se apaga: queda en D0.
 - PEC por un aparato publicado: `NoSoportado`.
-- Periféricos: lo negado no se guarda entre arranques.
 - Periféricos: negar no quita la función a quien ya la tiene abierta.
-- Periféricos: ningún programa recibe todavía una conexión limitada: quien lanza programas
-  tiene que darla.
+- Periféricos: negar y permitir no piden `super-sudo`, y `sistema` reconoce al intérprete
+  solo por el nombre del programa: lo que el intérprete ejecute por encargo de otro programa
+  va con la conexión entera.
 
 ## Pruebas
 Ninguna propia. Al arrancar, `inicio` lo lanza si hay un aparato para él.
