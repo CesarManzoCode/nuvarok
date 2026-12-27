@@ -68,7 +68,7 @@ impl Forma {
 /// Espera a que el estado de acceso (registro 0xd0) diga `mascara == valor`.
 fn diferido_libre(a: &dyn AparatoSoundWire, mascara: u8, valor: u8) -> Result<u8, Fallo> {
     let mut ultimo = Ok(0);
-    let listo = espera::hasta(1_000, || {
+    let listo = espera::hasta(10_000, || {
         ultimo = a.leer(0xd0);
         matches!(ultimo, Ok(v) if v & mascara == valor)
     });
