@@ -365,15 +365,21 @@ impl Pantalla {
         let mut plan =
             Plan { bpp: 24, lvds_doble: false, dpll: None, divisores: None, wrpll: None, enlaces: Vec::new(), capacidades: None };
         if s.clase == Clase::Sdvo {
-            if chip.arquitectura() != Arquitectura::Gmch || chip.atom() {
-                return Err(Fallo::no_soportado("cambiar el modo de un SDVO detrás del PCH"));
+            if chip.arquitectura() == Arquitectura::Ddi || chip.atom() {
+                return Err(Fallo::protocolo("un SDVO en una gráfica que no tiene"));
             }
             if sdvo::elegir(s.sdvo_salidas).is_none() {
                 return Err(Fallo::no_soportado(&format!("un SDVO con salidas {:#06x} (ni DVI, ni VGA, ni LVDS)", s.sdvo_salidas)));
             }
             // El enlace con el codificador va a un múltiplo del reloj de píxel.
-            let khz = modo.reloj_khz.saturating_mul(sdvo::multiplicador(modo.reloj_khz));
-            plan.dpll = Some(pll::dpll(chip, pll::Uso::Hdmi, khz, 0)?);
+            let veces = sdvo::multiplicador(modo.reloj_khz);
+            let mut dpll = pll::dpll(chip, pll::Uso::Hdmi, modo.reloj_khz.saturating_mul(veces), 0)?;
+            // En el PCH el multiplicador va en el propio PLL, con el reloj de
+            // alta velocidad; en el MCH va en DPLL_MD.
+            if chip.arquitectura() == Arquitectura::Pch {
+                dpll.control |= 1 << 30 | (veces.saturating_sub(1)) << 9;
+            }
+            plan.dpll = Some(dpll);
             return Ok(plan);
         }
         if s.dp {

@@ -327,10 +327,10 @@ impl<'a> Mando<'a> {
         codificador: Option<&mut Sdvo<'_>>,
     ) -> Result<(), Fallo> {
         match self.chip.arquitectura() {
-            _ if e.salida.clase == Clase::Sdvo => self.encender_sdvo(e, codificador),
+            Arquitectura::Gmch if e.salida.clase == Clase::Sdvo => self.encender_sdvo(e, codificador),
             Arquitectura::Gmch if self.chip.atom() => self.encender_atom(e, aux),
             Arquitectura::Gmch => self.encender_gmch(e, aux),
-            Arquitectura::Pch => self.encender_pch(e, aux),
+            Arquitectura::Pch => self.encender_pch(e, aux, codificador),
             Arquitectura::Ddi => self.encender_ddi(e, aux),
         }
     }
@@ -347,8 +347,8 @@ impl<'a> Mando<'a> {
     /// La tubería va al codificador SDVO, que saca la señal.
     fn encender_sdvo(&self, e: &Encendido, codificador: Option<&mut Sdvo<'_>>) -> Result<(), Fallo> {
         let (chip, regs, s, t) = (self.chip, self.regs, e.salida, e.tuberia);
-        if chip.arquitectura() != Arquitectura::Gmch || chip.atom() {
-            return Err(Fallo::no_soportado("cambiar el modo de un SDVO detrás del PCH"));
+        if chip.atom() {
+            return Err(Fallo::protocolo("un SDVO en una gráfica que no tiene"));
         }
         let (Some(d), Some(salida), Some(dpll)) = (codificador, sdvo::elegir(s.sdvo_salidas), e.dpll.as_ref()) else {
             return Err(Fallo::protocolo("un SDVO sin codificador, sin salida o sin reloj"));
@@ -483,8 +483,22 @@ impl<'a> Mando<'a> {
         Ok(())
     }
 
-    fn encender_pch(&self, e: &Encendido, aux: Option<(&mut dyn Aux, &Capacidades)>) -> Result<(), Fallo> {
+    fn encender_pch(
+        &self,
+        e: &Encendido,
+        aux: Option<(&mut dyn Aux, &Capacidades)>,
+        codificador: Option<&mut Sdvo<'_>>,
+    ) -> Result<(), Fallo> {
         let (chip, regs, s, t) = (self.chip, self.regs, e.salida, e.tuberia);
+        // Un SDVO detrás del PCH: el codificador se prepara con la tubería
+        // apagada y el puerto, que no lleva todavía el encendido, después de él.
+        let mut sdvo = None;
+        if s.clase == Clase::Sdvo {
+            let (Some(d), Some(salida)) = (codificador, sdvo::elegir(s.sdvo_salidas)) else {
+                return Err(Fallo::protocolo("un SDVO sin codificador o sin salida"));
+            };
+            sdvo = Some((d, salida));
+        }
         let remoto = por_pch(chip, s);
         let base = chip.transcodificador(t);
         tiempos::escribir(regs, base, &e.modo);
@@ -510,6 +524,14 @@ impl<'a> Mando<'a> {
         }
         if s.clase == Clase::Lvds {
             encender_lvds(chip, regs, e);
+        }
+        // Las polaridades van en los tiempos del codificador: en el puerto, positivas.
+        let puerto_sdvo = SINCRONIA_V | SINCRONIA_H | bits_tuberia(chip, t, true);
+        if let Some((d, salida)) = sdvo.as_mut() {
+            d.preparar(*salida, &e.modo)?;
+            let conservar = regs.leer(s.registro) & (1 << 26 | 1 << 17 | 1 << 16 | 1 << 14);
+            regs.escribir(s.registro, puerto_sdvo | conservar);
+            regs.asentar(s.registro);
         }
         let mut puerto = PuertoDp::nuevo(chip, regs, s, t, (e.modo.h_positivo, e.modo.v_positivo));
         if s.dp && !remoto {
@@ -542,6 +564,16 @@ impl<'a> Mando<'a> {
         if s.dp {
             self.panel_encender(s)?;
             self.entrenar(e, &mut puerto, aux)?;
+        } else if let Some((d, salida)) = sdvo {
+            let v = puerto_sdvo | regs.leer(s.registro) & (1 << 26 | 1 << 17 | 1 << 16 | 1 << 14);
+            // En el PCH de Ironlake el encendido hay que escribirlo dos veces.
+            for _ in 0..2 {
+                regs.escribir(s.registro, v | PUERTO_ENCENDIDO);
+                regs.asentar(s.registro);
+            }
+            // Dos cuadros para que el codificador enganche.
+            espera::pausa_ms(40);
+            d.activar(salida)?;
         } else {
             match s.clase {
                 Clase::Crt => encender_vga(chip, regs, t, &e.modo),
