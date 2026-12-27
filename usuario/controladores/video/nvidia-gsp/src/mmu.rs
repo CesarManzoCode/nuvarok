@@ -69,6 +69,9 @@ impl Entradas {
     }
 }
 
+/// El tipo de la memoria repartida en bloques, sin comprimir.
+pub const EN_BLOQUES: u8 = 6;
+
 /// Olvida lo traducido con la raíz `raiz`.
 pub fn invalidar(b: &Base, raiz: u64, bar: bool) -> Result<(), Fallo> {
     b.r.escribir32(0xb8_30a0, (raiz >> 8) as u32);
@@ -165,7 +168,7 @@ impl Espacio {
         self.tablas.get(&clave).ok_or_else(|| Fallo::protocolo("falta una tabla de páginas"))
     }
 
-    fn poner(&mut self, va: u64, tramos: &[Tramo], clase: Clase, permisos: Permisos) -> Result<(), Fallo> {
+    fn poner(&mut self, va: u64, tramos: &[Tramo], clase: Clase, permisos: Permisos, tipo: u8) -> Result<(), Fallo> {
         let (chicas, grandes) = (self.niveles.len() - 1, self.niveles.len() - 2);
         let entradas = self.entradas;
         let mut va = va;
@@ -176,7 +179,7 @@ impl Espacio {
                 // Una zona que ya usó páginas chicas sigue con ellas.
                 let grande = grande && !self.tablas.contains_key(&(chicas, va >> 21));
                 let paso = if grande { GRANDE } else { PAGINA };
-                let entrada = entradas.pagina(en, clase, permisos, 0);
+                let entrada = entradas.pagina(en, clase, permisos, tipo);
                 if grande {
                     let t = self.tabla(va, grandes)?;
                     t.escribir64(((va >> 21) & 0xff) as usize * 16, entrada);
@@ -193,12 +196,17 @@ impl Espacio {
 
     /// Pone `tramos` seguidos desde `va`. Todo va en páginas enteras.
     pub fn mapear(&mut self, va: u64, tramos: &[Tramo], clase: Clase, permisos: Permisos) -> Result<(), Fallo> {
+        self.mapear_tipo(va, tramos, clase, permisos, 0)
+    }
+
+    /// Igual, con el tipo de memoria que llevan las páginas.
+    pub fn mapear_tipo(&mut self, va: u64, tramos: &[Tramo], clase: Clase, permisos: Permisos, tipo: u8) -> Result<(), Fallo> {
         let largo: u64 = tramos.iter().map(|t| t.largo as u64).sum();
         let bien = va % PAGINA == 0 && va.checked_add(largo).is_some_and(|f| f <= 1 << 47) && tramos.iter().all(|t| t.bus % PAGINA == 0 && t.largo as u64 % PAGINA == 0);
         if !bien {
             return Err(Fallo::nuevo(Causa::Argumento, format!("no se pueden mapear {:#x} bytes en {:#x}", largo, va)));
         }
-        if let Err(f) = self.poner(va, tramos, clase, permisos) {
+        if let Err(f) = self.poner(va, tramos, clase, permisos, tipo) {
             // Lo que llegó a ponerse se quita: la memoria puede no quedar tomada.
             let _ = self.desmapear(va, largo);
             return Err(f);

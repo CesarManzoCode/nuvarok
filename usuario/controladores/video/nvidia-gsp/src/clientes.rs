@@ -9,12 +9,14 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 
 use biblioteca::tiempo::Instante;
+use controlador::familias::video::cuadro::Cuadro;
 use controlador::familias::video::{EstadoTrabajo, FIN_CLIENTE, INICIO_CLIENTE, Motor};
 use controlador::pci::dma::{Fijada, Tramos};
 use controlador::{Causa, Fallo};
 
 use crate::cola::{Canal, Compartido, Motores, PLAZO_US, Pedido, Tanda};
-use crate::graficos::{COPIA, Contexto, ESTADO, FIN_ESTADO, Graficos};
+use crate::dibujo::{LIENZO, Lienzo, Mapas};
+use crate::graficos::{COPIA, Contexto, FIN_ESTADO, Graficos};
 use crate::memoria::{BuferVideo, Video};
 use crate::mmu::{Clase, Espacio, Permisos};
 use crate::rm::Rm;
@@ -85,7 +87,9 @@ pub struct Programa {
     graficos: Option<Contexto>,
     copias: Option<Canal>,
     pub codecs: BTreeMap<u32, Canal>,
-    mapas: BTreeMap<u64, (u64, Almacen)>,
+    /// Lo que usa el dibujo; se suelta después de los canales.
+    dibujo: Option<Lienzo>,
+    mapas: Mapas,
 }
 
 impl Programa {
@@ -105,7 +109,7 @@ impl Programa {
 
     /// Si `va` cae en algo mapeado, cuánto queda desde ahí.
     pub fn mapeado(&self, va: u64) -> u64 {
-        self.mapas.range(..=va).next_back().map_or(0, |(desde, (largo, _))| (desde + largo).saturating_sub(va))
+        self.mapas.range(..=va).next_back().map_or(0, |(desde, (largo, ..))| (desde + largo).saturating_sub(va))
     }
 }
 
@@ -127,7 +131,7 @@ impl Clientes {
     pub fn abrir(&mut self, e: &Equipo) -> Result<u32, Fallo> {
         let espacio = Rc::new(RefCell::new(Espacio::nuevo(e.rm, e.video)?));
         self.siguiente = self.siguiente.checked_add(1).ok_or_else(|| Fallo::nuevo(Causa::Lleno, "se acabaron los números de cliente"))?;
-        let p = Programa { espacio, graficos: None, copias: None, codecs: BTreeMap::new(), mapas: BTreeMap::new() };
+        let p = Programa { espacio, graficos: None, copias: None, codecs: BTreeMap::new(), dibujo: None, mapas: BTreeMap::new() };
         self.todos.insert(self.siguiente, p);
         Ok(self.siguiente)
     }
@@ -150,21 +154,21 @@ impl Clientes {
         let Some(fin) = fin else {
             return Err(argumento(format!("{:#x} bytes en {:#x}: fuera de lo que puede usar un cliente", largo, va)));
         };
-        if va < FIN_ESTADO && fin > ESTADO {
-            return Err(argumento(format!("de {:#x} a {:#x} va el estado del motor de gráficos", ESTADO, FIN_ESTADO)));
+        if va < FIN_ESTADO && fin > LIENZO {
+            return Err(argumento(format!("de {:#x} a {:#x} va lo que usa el motor de gráficos", LIENZO, FIN_ESTADO)));
         }
-        if p.mapas.range(..fin).next_back().is_some_and(|(desde, (n, _))| desde + n > va) {
+        if p.mapas.range(..fin).next_back().is_some_and(|(desde, (n, ..))| desde + n > va) {
             return Err(argumento(format!("ya hay algo mapeado entre {:#x} y {:#x}", va, fin)));
         }
         almacen.mapear(&mut p.espacio.borrow_mut(), va, escribir)?;
-        p.mapas.insert(va, (largo, almacen));
+        p.mapas.insert(va, (largo, almacen, escribir));
         Ok(())
     }
 
     pub fn desmapear(&mut self, cliente: u32, va: u64) -> Result<(), Fallo> {
         // Lo mandado puede estar usándolo.
         let p = self.programa(cliente)?;
-        let Some(&(largo, _)) = p.mapas.get(&va) else { return Err(argumento(format!("no hay nada mapeado en {:#x}", va))) };
+        let Some((largo, almacen)) = p.mapas.get(&va).map(|m| (m.0, m.1.clone())) else { return Err(argumento(format!("no hay nada mapeado en {:#x}", va))) };
         let mut mal = None;
         for (_, c) in p.canales() {
             if let Err(f) = c.esperar(c.ultima(), PLAZO_US) {
@@ -175,6 +179,9 @@ impl Clientes {
             self.recuperar_colgados(cliente);
         }
         let p = self.programa(cliente)?;
+        if let Some(d) = &mut p.dibujo {
+            d.olvidar(&almacen)?;
+        }
         p.espacio.borrow_mut().desmapear(va, largo)?;
         p.mapas.remove(&va);
         Ok(())
@@ -211,10 +218,26 @@ impl Clientes {
     pub fn mandar(&mut self, cliente: u32, donde: Donde, palabras: &[u32]) -> Result<u64, Fallo> {
         let c = self.programa(cliente)?.canal(donde).ok_or_else(|| argumento(format!("el cliente {} no tiene ese canal", cliente)))?;
         let marca = c.mandar(palabras)?;
+        Ok(self.anotar(cliente, donde, marca))
+    }
+
+    /// Le pone número a lo que termina con `marca`.
+    fn anotar(&mut self, cliente: u32, donde: Donde, marca: u64) -> u64 {
         self.ultimo += 1;
         self.trabajos.insert(self.ultimo, Trabajo { cliente, donde, marca, fin: None });
         self.olvidar_viejos();
-        Ok(self.ultimo)
+        self.ultimo
+    }
+
+    pub fn dibujar(&mut self, e: &mut Equipo, cliente: u32, cuadro: &Cuadro) -> Result<u64, Fallo> {
+        let donde = self.canal(e, cliente, Motor::Graficos)?;
+        let p = self.programa(cliente)?;
+        if p.dibujo.is_none() {
+            p.dibujo = Some(Lienzo::nuevo(&p.espacio, e.video, e.rm.b.chip.generacion)?);
+        }
+        let (Some(g), Some(d)) = (&p.graficos, &mut p.dibujo) else { return Err(Fallo::no_soportado("el motor de gráficos no está")) };
+        let marca = d.dibujar(&g.canal, g.con_copia(), &p.mapas, cuadro)?;
+        Ok(self.anotar(cliente, donde, marca))
     }
 
     pub fn ordenar(&mut self, e: &mut Equipo, cliente: u32, motor: Motor, palabras: &[u32]) -> Result<u64, Fallo> {
@@ -285,7 +308,10 @@ impl Clientes {
         self.terminar_todos(|t| t.cliente == cliente && t.donde == donde, f);
         let Some(p) = self.todos.get_mut(&cliente) else { return };
         match donde {
-            Donde::Graficos => p.graficos = None,
+            Donde::Graficos => {
+                p.graficos = None;
+                p.dibujo = None;
+            }
             Donde::Copias => p.copias = None,
             // El códec sigue abierto: lo próximo que se le mande dirá qué pasó.
             Donde::Codec(n) => {

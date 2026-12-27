@@ -12,12 +12,12 @@ use alloc::vec::Vec;
 use biblioteca as nv;
 use controlador::avisos::Avisos;
 use controlador::familias::Comun;
-use controlador::familias::video::cuadro::Cuadro;
+use controlador::familias::video::cuadro::{AnchoIndice, Borde, Comparacion, Cuadro, Filtro, Llamada, Profundidad, Rectangulo, Sombreado, Textura, Vertice, Zona};
 use controlador::familias::video::{
     AudioMonitor, BuferCreado, CambioPantalla, CambioPlano, Capacidades, CapacidadCodec, ClasePlano, Codificado, Codificar, Colorimetria,
     Comprobacion, ControladorVideo, Cuando, Decodificar, Donde, EnPantalla, Encendida, EstadoConector, EstadoMemoria, EstadoTrabajo, Forma,
-    Formato, Giro, Medidas, Modo, Motor, Operacion2d, Parte, PedidoBufer, PedidoCodec, PedidoImportar, Perfil, Que2d, Reanudacion, Senal,
-    Suceso, Zona2d,
+    Formato, FormatoPixel, Giro, INICIO_CLIENTE, Medidas, Modo, Motor, Operacion2d, Parte, PedidoBufer, PedidoCodec, PedidoImportar, Perfil, Que2d, Reanudacion, Senal,
+    Suceso, Superficie, Zona2d,
 };
 use controlador::modulo::Diario;
 use controlador::pci::irq::Vectores;
@@ -31,6 +31,7 @@ use crate::base::Base;
 use crate::clientes::{Almacen, Clientes, Equipo};
 use crate::cola::{Compartido, Motores, PLAZO_US, Tipo};
 use crate::copia::{Hoja, Lugares, Operador, VIDEO, espacio_propio};
+use crate::dibujo::CASILLA;
 use crate::energia::Energia;
 use crate::graficos::Graficos;
 use crate::imagen::pedido::{Deseo, Fuente, Plano};
@@ -589,7 +590,112 @@ impl Nvidia {
         }
         lista
     }
+
+    /// Dibuja con un cliente propio y mira los puntos que quedan.
+    fn probar_dibujo(&mut self) -> Vec<Comprobacion> {
+        let una = |nombre: &str, resultado| Comprobacion { parte: String::from("dibujo"), nombre: String::from(nombre), resultado };
+        let mut bufers = Vec::new();
+        let cliente = match self.abrir_cliente() {
+            Ok(c) => c,
+            Err(f) => return alloc::vec![una("abrir un cliente", Err(f))],
+        };
+        let lista = match self.preparar_prueba(cliente, &mut bufers) {
+            Ok(()) => ["color y recorte", "textura", "profundidad"].map(|n| una(n, self.probar_cuadro(cliente, &bufers, n))).into(),
+            Err(f) => alloc::vec![una("preparar la prueba", Err(f))],
+        };
+        let _ = self.cerrar_cliente(cliente);
+        for id in bufers {
+            let _ = self.destruir_bufer(id);
+        }
+        lista
+    }
+
+    /// El destino, una textura de un color, un triángulo que lo cubre todo y la
+    /// profundidad, cada uno a un MiB del anterior.
+    fn preparar_prueba(&mut self, cliente: u32, bufers: &mut Vec<u32>) -> Result<(), Fallo> {
+        let imagen = PedidoBufer { donde: Donde::Video, forma: Some(Forma { ancho: LADO_PRUEBA, alto: LADO_PRUEBA, formato: Formato::Xrgb8888 }), bytes: 0 };
+        let suelto = PedidoBufer { donde: Donde::Video, forma: None, bytes: CASILLA };
+        for (n, pedido) in [&imagen, &imagen, &suelto, &suelto].into_iter().enumerate() {
+            let id = self.crear_bufer(pedido)?.id;
+            bufers.push(id);
+            self.mapear(cliente, id, INICIO_CLIENTE + ((n as u64) << 20), true, false)?;
+        }
+        let Almacen::Video(textura) = &self.bufer(bufers[1])?.almacen else { return Err(argumento(String::from("la textura no está en la memoria de video"))) };
+        for n in 0..(textura.largo() / 4) as usize {
+            textura.escribir32(n * 4, COLOR_TEXTURA);
+        }
+        let Almacen::Video(vertices) = &self.bufer(bufers[2])?.almacen else { return Err(argumento(String::from("los vértices no están en la memoria de video"))) };
+        for (n, (x, y)) in [(-1.0, -1.0), (3.0, -1.0), (-1.0, 3.0)].into_iter().enumerate() {
+            let v = Vertice { posicion: [x, y, 0.0, 1.0], color: [1.0; 4], textura: [(x + 1.0) / 2.0, (y + 1.0) / 2.0] };
+            for (k, p) in v.palabras().iter().enumerate() {
+                vertices.escribir32(n * 40 + k * 4, *p);
+            }
+            vertices.escribir32(INDICES_PRUEBA + n * 4, n as u32);
+        }
+        Ok(())
+    }
+
+    fn probar_cuadro(&mut self, cliente: u32, bufers: &[u32], cual: &str) -> Result<String, Fallo> {
+        let lugar = |n: u64| INICIO_CLIENTE + (n << 20);
+        let paso = (LADO_PRUEBA * 4).next_multiple_of(PASO);
+        let superficie = |n: u64| Superficie { direccion: lugar(n), ancho: LADO_PRUEBA, alto: LADO_PRUEBA, paso, formato: FormatoPixel::Xrgb8888 };
+        let triangulo = |s: Sombreado, color: [f32; 4], z: f32| {
+            let (v, i) = (Zona::nueva(lugar(2), 120), Zona::nueva(lugar(2) + INDICES_PRUEBA as u64, 12));
+            let mut d = Llamada::nueva(v, i, AnchoIndice::Bits32, 3, s);
+            d.color = color;
+            d.matriz[14] = z;
+            d
+        };
+        const ROJO: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+        const VERDE: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
+        const AZUL: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+        let mut c = Cuadro { destino: superficie(0), profundidad: None, limpiar: Some(AZUL), limpiar_z: None, dibujos: Vec::new() };
+        // Qué debe quedar en el primer punto y en el último.
+        let (primero, ultimo) = match cual {
+            "textura" => {
+                let t = Textura { superficie: superficie(1), filtro: Filtro::Bilineal, borde: Borde::Estirar };
+                c.dibujos.push(triangulo(Sombreado::Textura(t), [1.0; 4], 0.0));
+                (COLOR_TEXTURA, COLOR_TEXTURA)
+            }
+            "profundidad" => {
+                c.profundidad = Some(Profundidad { direccion: lugar(3) });
+                c.limpiar_z = Some(1.0);
+                for (color, z) in [(ROJO, 0.25), (VERDE, 0.5)] {
+                    let mut d = triangulo(Sombreado::Color, color, z);
+                    d.prueba = Some(Comparacion::Menor);
+                    d.escribir_z = true;
+                    c.dibujos.push(d);
+                }
+                (0xff_0000, 0xff_0000)
+            }
+            _ => {
+                let mut d = triangulo(Sombreado::Color, ROJO, 0.0);
+                d.recorte = Some(Rectangulo { x: 0, y: 0, ancho: LADO_PRUEBA / 2, alto: LADO_PRUEBA / 2 });
+                c.dibujos.push(d);
+                (0xff_0000, 0xff)
+            }
+        };
+        let trabajo = self.dibujar(cliente, &c)?;
+        self.esperar_trabajo(trabajo)?;
+        let id = bufers.first().copied().unwrap_or(0);
+        let Almacen::Video(b) = &self.bufer(id)?.almacen else { return Err(argumento(String::from("el destino no está en la memoria de video"))) };
+        let fin = (LADO_PRUEBA - 1) as usize * (paso as usize + 4);
+        for (en, espera) in [(0, primero), (fin, ultimo)] {
+            let v = b.leer32(en) & 0xff_ffff;
+            // Un paso de redondeo por color no es una falla.
+            let lejos = [0, 8, 16].into_iter().any(|k| (v >> k & 0xff).abs_diff(espera >> k & 0xff) > 1);
+            if lejos {
+                return Err(Fallo::protocolo(format!("el punto del byte {:#x} vale {:#08x} y tocaba {:#08x}", en, v, espera)));
+            }
+        }
+        Ok(String::from("los puntos salen bien"))
+    }
 }
+
+const LADO_PRUEBA: u32 = 64;
+const COLOR_TEXTURA: u32 = 0x20_4060;
+/// Dónde van los índices de la prueba, detrás de los vértices.
+const INDICES_PRUEBA: usize = 0x800;
 
 /// Qué quiere decir cada error de canal del RM.
 fn motivo(tipo: u32) -> String {
@@ -721,7 +827,7 @@ impl ControladorVideo for Nvidia {
             operaciones: p.operador.as_ref().map_or(0, |o| o.sabe()),
             arquitectura: if motores.is_empty() { String::new() } else { format!("nvidia-{:04x}", self.rm.b.chip.clases.tres_d) },
             motores,
-            dibuja: false,
+            dibuja: p.graficos.is_some(),
             codecs: Vec::<CapacidadCodec>::new(),
         }
     }
@@ -763,7 +869,9 @@ impl ControladorVideo for Nvidia {
         };
         match pedido.donde {
             Donde::Video => {
-                let b = Rc::new(self.video.reservar(bytes, PAGINA)?);
+                // Lo que puede servir de profundidad cae en 64 KiB.
+                let alineacion = if bytes >= CASILLA { CASILLA } else { PAGINA };
+                let b = Rc::new(self.video.reservar(bytes, alineacion)?);
                 let memoria = b.rebanada()?;
                 self.guardar(Almacen::Video(b), forma, memoria)
             }
@@ -973,8 +1081,8 @@ impl ControladorVideo for Nvidia {
         self.con_clientes(|c, e| c.ordenar(e, cliente, motor, palabras))
     }
 
-    fn dibujar(&mut self, _cliente: u32, _cuadro: &Cuadro) -> Result<u64, Fallo> {
-        Err(Fallo::no_soportado("el dibujo"))
+    fn dibujar(&mut self, cliente: u32, cuadro: &Cuadro) -> Result<u64, Fallo> {
+        self.con_clientes(|c, e| c.dibujar(e, cliente, cuadro))
     }
 
     fn estado_trabajo(&mut self, trabajo: u64) -> Result<EstadoTrabajo, Fallo> {
@@ -1124,7 +1232,7 @@ impl ControladorVideo for Nvidia {
                 alloc::vec![una("motores", "lista", r)]
             }
             Parte::Aceleracion => self.probar_operaciones(),
-            Parte::Dibujo => alloc::vec![una("dibujo", "disponibilidad", Err(Fallo::no_soportado("el dibujo")))],
+            Parte::Dibujo => self.probar_dibujo(),
         }
     }
 }
