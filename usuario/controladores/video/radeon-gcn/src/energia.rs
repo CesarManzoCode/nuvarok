@@ -11,10 +11,12 @@
 //! tablas del SMC, que este módulo no arma: quedan como los dejó el arranque.
 
 pub mod compuertas;
+pub mod dpm_kv;
 pub mod guardia;
 pub mod pcie;
 pub mod powerplay;
 pub mod relojes;
+pub mod smc;
 pub mod smu8;
 pub mod ventilador;
 
@@ -27,6 +29,7 @@ use biblioteca::Aparato;
 use controlador::familias::video::Perfil;
 use controlador::{Causa, Fallo};
 
+use self::dpm_kv::Kv;
 use self::relojes::{Escalon, Relojes};
 use self::smu8::Smu8;
 use crate::ordenes::Ordenes;
@@ -116,9 +119,47 @@ const ENFRIADO_MC: i32 = 10_000;
 /// Si la placa no declara su límite.
 const TEMPERATURA_MAX: u16 = 90;
 
+/// Los chips cuyo SMU o SMC reparte el reloj por niveles.
+#[derive(Clone, Copy)]
+enum Clase {
+    /// Carrizo y Stoney.
+    Smu8,
+    /// Kaveri, Kabini y Mullins.
+    Kv,
+}
+
+enum Reparto {
+    Smu8(Smu8),
+    Kv(Kv),
+}
+
+impl Reparto {
+    fn maximo(&self) -> u32 {
+        match self {
+            Reparto::Smu8(s) => s.maximo,
+            Reparto::Kv(k) => k.maximo,
+        }
+    }
+
+    fn limitar(&self, mmio: &Mmio, desde: u32, hasta: u32) -> Result<(), Fallo> {
+        match self {
+            Reparto::Smu8(s) => s.limitar(mmio, desde, hasta),
+            Reparto::Kv(k) => k.limitar(mmio, desde, hasta),
+        }
+    }
+
+    fn apagar(&self, mmio: &Mmio) -> Result<(), Fallo> {
+        match self {
+            Reparto::Smu8(s) => s.apagar(mmio),
+            Reparto::Kv(k) => k.apagar(mmio),
+        }
+    }
+}
+
 enum Gobierno {
     Bios(Relojes),
-    Smu8(Smu8),
+    /// El reparto se enciende la primera vez que se pide un perfil.
+    Smc { clase: Clase, activo: Option<Reparto> },
     /// Por qué no hay quien cambie los relojes.
     Ninguno(String),
 }
@@ -127,6 +168,8 @@ pub struct Energia {
     chip: Chip,
     tablas: powerplay::Tablas,
     gobierno: Gobierno,
+    /// El reloj de arranque del motor, en kHz.
+    motor_khz: u32,
     ventilador: Option<ventilador::Ventilador>,
     enlace: Option<pcie::Enlace>,
     /// Los registros, para la guardia del ventilador.
@@ -148,16 +191,18 @@ fn gobierno(
     mmio: &Mmio,
     ordenes: &mut Ordenes,
 ) -> (Gobierno, Option<String>) {
+    let por_niveles = |clase| Ok((Gobierno::Smc { clase, activo: None }, None));
     let resultado = match (chip.familia(), chip.integrada()) {
-        (Familia::Vi, true) => Smu8::encender(mmio, tablas.dependencia.len()).map(|s| (Gobierno::Smu8(s), None)),
-        (Familia::Si, false) | (Familia::Ci, _) => Relojes::nuevos(chip, tablas, motor_khz, mmio, ordenes)
+        (Familia::Vi, true) => por_niveles(Clase::Smu8),
+        (Familia::Ci, true) => por_niveles(Clase::Kv),
+        (Familia::Si, false) | (Familia::Ci, false) => Relojes::nuevos(chip, tablas, motor_khz, mmio, ordenes)
             .map(|(r, motivo)| (Gobierno::Bios(r), motivo.map(|m| format!("no sube del reloj de arranque: {m}")))),
         _ => Err(Fallo::nuevo(
             Causa::NoSoportado,
             format!("los relojes de {} se gobiernan con las tablas del SMC, que este módulo no arma", chip.nombre()),
         )),
     };
-    resultado.unwrap_or_else(|f| (Gobierno::Ninguno(f.texto.clone()), Some(f.texto)))
+    resultado.unwrap_or_else(|f: Fallo| (Gobierno::Ninguno(f.texto.clone()), Some(f.texto)))
 }
 
 impl Energia {
@@ -194,6 +239,7 @@ impl Energia {
             chip,
             tablas,
             gobierno,
+            motor_khz,
             ventilador,
             enlace,
             mmio: Rc::clone(mmio),
@@ -229,15 +275,33 @@ impl Energia {
                 let escalon = self.objetivo(puede);
                 self.poner(escalon, mmio, ordenes)
             }
-            Gobierno::Smu8(s) => {
+            Gobierno::Smc { .. } if !self.pedido => Ok(()),
+            Gobierno::Smc { clase, activo } => {
+                if activo.is_none() {
+                    let encendido = match clase {
+                        Clase::Smu8 => Smu8::encender(mmio, self.tablas.dependencia.len()).map(Reparto::Smu8),
+                        Clase::Kv => {
+                            Kv::encender(&self.tablas, self.motor_khz, mmio, ordenes).map(Reparto::Kv)
+                        }
+                    };
+                    match encendido {
+                        Ok(r) => *activo = Some(r),
+                        Err(f) => {
+                            // No se reintenta a cada pasada.
+                            self.gobierno = Gobierno::Ninguno(f.texto.clone());
+                            return Err(f);
+                        }
+                    }
+                }
+                let Some(r) = activo else { return Ok(()) };
+                let maximo = r.maximo();
                 let (desde, hasta) = match self.perfil {
                     _ if self.caliente => (0, 0),
-                    _ if !self.pedido => (0, s.maximo),
                     Perfil::Ahorro => (0, 0),
-                    Perfil::Automatico => (0, s.maximo),
-                    Perfil::Rendimiento => (s.maximo, s.maximo),
+                    Perfil::Automatico => (0, maximo),
+                    Perfil::Rendimiento => (maximo, maximo),
                 };
-                s.limitar(mmio, desde, hasta)
+                r.limitar(mmio, desde, hasta)
             }
             Gobierno::Ninguno(_) => Ok(()),
         }
@@ -379,7 +443,7 @@ impl Energia {
         self.soltar_ventilador();
         let resultado = match &mut self.gobierno {
             Gobierno::Bios(r) => r.poner(Escalon::Arranque, mmio, ordenes),
-            Gobierno::Smu8(s) => s.apagar(mmio),
+            Gobierno::Smc { activo, .. } => activo.take().map_or(Ok(()), |r| r.apagar(mmio)),
             Gobierno::Ninguno(_) => Ok(()),
         };
         if let Err(f) = resultado {
@@ -396,10 +460,8 @@ impl Energia {
         }
         match &mut self.gobierno {
             Gobierno::Bios(r) => r.olvidar(),
-            Gobierno::Smu8(s) => match Smu8::encender(mmio, self.tablas.dependencia.len()) {
-                Ok(nuevo) => *s = nuevo,
-                Err(f) => notas.push(format!("FALLO: SMU: {f}")),
-            },
+            // Se vuelve a encender al poner el perfil.
+            Gobierno::Smc { activo, .. } => *activo = None,
             Gobierno::Ninguno(_) => {}
         }
         if self.pedido {
@@ -435,7 +497,10 @@ impl Energia {
                 r.reloj(Escalon::Bajo) / 100,
                 r.reloj(Escalon::Alto) / 100
             )),
-            Gobierno::Smu8(s) => t.push_str(&format!(", {} niveles del motor por el SMU", s.maximo + 1)),
+            Gobierno::Smc { activo: Some(r), .. } => {
+                t.push_str(&format!(", {} niveles del motor repartidos por el SMU", r.maximo() + 1))
+            }
+            Gobierno::Smc { activo: None, .. } => t.push_str(", relojes de arranque hasta que se pida un perfil"),
             Gobierno::Ninguno(motivo) => t.push_str(&format!(", relojes de arranque ({motivo})")),
         }
         if let Some(e) = &self.enlace {

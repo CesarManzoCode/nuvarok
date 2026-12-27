@@ -272,6 +272,28 @@ impl Ordenes {
         Ok(u32::from(p[3]))
     }
 
+    /// El divisor que el SMC de las integradas de Sea Islands pide para un
+    /// reloj del motor (`ComputeMemoryEnginePLL`, formatos 4 y 1.6).
+    pub fn divisor_del_reparto(&mut self, regs: &Mmio, khz10: u32) -> Result<u8, Fallo> {
+        /// `COMPUTE_ENGINE_PLL_PARAM`, en el byte alto del reloj (formato 1.6).
+        const PARA_EL_MOTOR: u32 = 2 << 24;
+        let (formato, revision) = self.revision(RELOJ_MOTORES, "reloj de los motores")?;
+        let (entrada, salida) = match revision {
+            4 => (khz10 & 0x00ff_ffff, 3),
+            6 => (khz10 & 0x00ff_ffff | PARA_EL_MOTOR, 9),
+            _ => {
+                return Err(Fallo::nuevo(
+                    Causa::NoSoportado,
+                    format!("el BIOS de video trae «reloj de los motores» en el formato {formato}.{revision}, sin soporte"),
+                ));
+            }
+        };
+        let mut p = [0u8; 32];
+        p[..4].copy_from_slice(&entrada.to_le_bytes());
+        self.ejecutar(regs, RELOJ_MOTORES, &mut p)?;
+        Ok(p[salida])
+    }
+
     pub fn encender_crtc(&mut self, regs: &Mmio, crtc: u8, si: bool) -> Result<(), Fallo> {
         self.simple(regs, ENCENDER_CRTC, crtc, u8::from(si))
     }
