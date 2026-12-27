@@ -15,14 +15,13 @@ use qualcomm_wifi::le::o32;
 use qualcomm_wifi::mac::Suceso;
 use qualcomm_wifi::radio_srng::{Cuentas, Datos, Destino};
 use qualcomm_wifi::srng::{Anillo, ENLACES_LIBRES, Pedido, Punteros, Sentido, Ventana};
+use qualcomm_wifi::zona::{BUFFER, Zona};
 
 use crate::chip::{Chip, UMAC_REO, UMAC_TCL, UMAC_WBM};
 
-const BUFFER: usize = 2048;
 /// Búferes de recepción y de envío que se reparten.
 const RECEPCION: usize = 2048;
 const ENVIO: usize = 1024;
-const POR_TROZO: usize = 256;
 
 /// Descriptores de enlace que se le prestan al MAC, en bancos de 1 MiB.
 const ENLACES: u32 = 32768;
@@ -45,40 +44,6 @@ const MAX_PARES: usize = 128;
 const ORDEN_ACTUALIZAR_COLA: u32 = 0x1a3;
 const ORDEN_VACIAR_CACHE: u32 = 0x134;
 const ORDEN_TRANSMITIR: u32 = 0x144;
-
-struct Zona {
-    trozos: Vec<Coherente>,
-}
-
-impl Zona {
-    fn nueva(dma: &Dma, n: usize) -> Result<Zona, Fallo> {
-        let mut trozos = Vec::new();
-        for _ in 0..n.div_ceil(POR_TROZO) {
-            trozos.push(dma.coherente(POR_TROZO * BUFFER)?);
-        }
-        Ok(Zona { trozos })
-    }
-
-    fn bus(&self, i: usize) -> u64 {
-        self.trozos.get(i / POR_TROZO).map_or(0, |t| t.bus_en((i % POR_TROZO) * BUFFER))
-    }
-
-    fn leer(&self, i: usize, d: usize, destino: &mut [u8]) {
-        if let Some(t) = self.trozos.get(i / POR_TROZO)
-            && d.saturating_add(destino.len()) <= BUFFER
-        {
-            t.copiar_de((i % POR_TROZO) * BUFFER + d, destino);
-        }
-    }
-
-    fn escribir(&self, i: usize, datos: &[u8]) {
-        if let Some(t) = self.trozos.get(i / POR_TROZO)
-            && datos.len() <= BUFFER
-        {
-            t.copiar_a((i % POR_TROZO) * BUFFER, datos);
-        }
-    }
-}
 
 struct Colas {
     memoria: Coherente,

@@ -14,6 +14,7 @@ pub mod le;
 pub mod tlv;
 pub mod wlfw;
 pub mod wmi;
+pub mod zona;
 pub mod mac;
 pub mod mhi;
 pub mod pcie;
