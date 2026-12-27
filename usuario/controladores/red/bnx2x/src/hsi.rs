@@ -83,6 +83,7 @@ pub const dmae_command__src_addr_hi: usize = 8;
 pub const dmae_command__src_addr_lo: usize = 4;
 pub const drv_func_mb__drv_mb_header: usize = 0;
 pub const drv_func_mb__drv_mb_param: usize = 4;
+pub const drv_func_mb__drv_status: usize = 32;
 pub const drv_func_mb__fw_mb_header: usize = 8;
 pub const eth_classify_mac_cmd__header__client_id: usize = 2;
 pub const eth_classify_mac_cmd__header__cmd_general_data: usize = 0;
