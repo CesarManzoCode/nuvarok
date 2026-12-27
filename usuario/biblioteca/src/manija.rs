@@ -1518,6 +1518,17 @@ impl Recurso {
         con_bufer_creciente(|bufer| llamada::acpi_evaluar(recurso, ruta, argumentos, bufer))
     }
 
+    /// Una operación sobre un byte del controlador embebido (recurso `Acpi`).
+    pub fn acpi_ec(&self, operacion: u32, direccion: u8, valor: u8, mascara: u8) -> Result<u8, Error> {
+        llamada::acpi_ec(self.en_bruto(), operacion, direccion, valor, mascara)
+    }
+
+    /// Las estructuras SMBIOS 3 del equipo (recurso `Acpi`).
+    pub fn smbios(&self) -> Result<Vec<u8>, Error> {
+        let recurso = self.en_bruto();
+        con_bufer_creciente(|bufer| llamada::equipo_smbios(recurso, bufer))
+    }
+
     /// Apaga el equipo. Solo vuelve si falla, y devuelve el error.
     pub fn apagar(&self) -> Error {
         llamada::energia_apagar(self.en_bruto())

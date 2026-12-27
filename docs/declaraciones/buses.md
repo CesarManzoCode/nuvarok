@@ -126,6 +126,9 @@ Las dos zonas protegidas.
 - La copia de la manija del ACPI de un controlador que no arrancó se suelta enseguida: si
   no, el intento siguiente recibe `Ocupado`.
 
+### Lo concedido a puertos
+El aparato PCI que se entrega con `pci-puertos` lleva además su recurso de puertos.
+
 ### Lo que falta
 - Nada se compiló ni se probó.
 - Un aparato del ACPI que aparece después del arranque no se ve: el administrador los

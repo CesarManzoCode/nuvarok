@@ -88,6 +88,11 @@ en otro hilo y devuelve `Cambio`s que el servicio aplica: `Nuevo` (se `adopta` o
 - Uno del ACPI que cuelga de un bus no se toma directo (`cuelga`), sino como lo publique
   quien maneja el bus.
 
+### Lo que da la plataforma a sus módulos
+`buses::concesion` da el controlador embebido (`Embebido`: leer, escribir, cambiar) y la
+tabla SMBIOS (`smbios::leer` la interpreta) a los aparatos a los que el servicio los
+concede. `remoto::hid` es el protocolo de un aparato HID publicado por otro controlador.
+
 ### Aparatos por un canal (`remoto/`)
 - Cada archivo tiene su `Cliente` (implementa el trait de `buses`) y su `Atendido`
   (lo sirve con cualquier implementación local): I²C, SPI, GPIO, SDIO, serie, virtio, VMBus.
@@ -350,6 +355,10 @@ administrador. El módulo no nota la diferencia.
   `-paralelo`, `-ccid`, `-nfc` y `-fido`: puertos serie y paralelo, tarjetas, NFC y llaves de
   seguridad: [buses](buses.md).
 - `ctl-video-intel-gen4`: gráficas Intel de generación 4 a 8, sobre [intel-pantalla](intel-pantalla.md).
+- `ctl-plataforma-asus`, `-lenovo-ideapad`, `-lenovo-thinkpad`, `-lenovo-wmi`, `-dell`, `-dell-ddv`,
+  `-alienware`, `-hp`, `-acer`, `-msi`, `-msi-ec`, `-samsung`, `-toshiba`, `-huawei`, `-framework`,
+  `-surface`, `-surface-botones`, `-lg`, `-sony`, `-sony-spic`, `-fujitsu`, `-gigabyte`, `-apple` y
+  `-apple-gmux`, y `ctl-entrada-hid-sam`: marcas de equipos: [plataforma](plataforma.md).
 
 ## Se toca libremente
 Los módulos (menos lo protegido), los textos, y agregar reglas, ayudas o familias.

@@ -39,6 +39,7 @@ pub mod registro;
 pub mod reloj;
 pub mod seguridad;
 pub mod sinc;
+pub mod smbios;
 pub mod tareas;
 pub mod virtualizacion;
 
@@ -164,6 +165,8 @@ extern "C" fn arrancar_nucleo(info: &'static InfoArranque) -> ! {
 
     // Tablas ACPI, APIC local, pilas IST con guarda y relojes.
     exigir("acpi", acpi::iniciar(info.rsdp));
+    // Los datos con que el firmware describe el equipo (marca y modelo).
+    tolerar("smbios", smbios::iniciar(info.smbios));
     exigir("cpu", cpu::iniciar_bsp());
     // Antes de que otra CPU reserve: la memoria libre pasa a su nodo.
     memoria::nodos::iniciar();

@@ -250,6 +250,8 @@ tabla_de_llamadas! {
     AcpiAparatoOperar => acpi::acpi_aparato_operar,
     AcpiEspacioAtender => acpi::acpi_espacio_atender,
     AcpiReposoInfo => acpi::acpi_reposo_info,
+    AcpiEc => acpi::acpi_ec,
+    EquipoSmbios => acpi::equipo_smbios,
     EnergiaMediciones => energia::energia_mediciones,
     MemoriaPolitica => memoria::memoria_politica,
     AparatoRanura => aparatos::aparato_ranura,

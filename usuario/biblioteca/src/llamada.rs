@@ -1854,6 +1854,23 @@ pub fn acpi_evaluar(
     }
 }
 
+/// Una operación (`operacion_ec`) sobre un byte del controlador embebido.
+/// Devuelve el que había. El recurso es `Acpi`.
+pub fn acpi_ec(recurso: Bruta, operacion: u32, direccion: u8, valor: u8, mascara: u8) -> Result<u8, Error> {
+    sys!(Llamada::AcpiEc, recurso as u64, u64::from(operacion), u64::from(direccion), u64::from(valor), u64::from(mascara))
+        .tamano()
+        .map(|v| v as u8)
+}
+
+/// Las estructuras SMBIOS 3. Si no caben, el error trae en `extra` el tamaño.
+pub fn equipo_smbios(recurso: Bruta, destino: &mut [u8]) -> Result<usize, ErrorBufer> {
+    let r = sys!(Llamada::EquipoSmbios, recurso as u64, dir_s_mut(destino), destino.len() as u64);
+    match r.tamano() {
+        Ok(n) => Ok(n),
+        Err(e) => Err(ErrorBufer::desde(e, r.rdx)),
+    }
+}
+
 /// Deriva un recurso con solo una parte del raíz.
 pub fn recurso_derivar(recurso: Bruta, tipo: TipoRecurso) -> Result<Bruta, Error> {
     sys!(Llamada::RecursoDerivar, recurso as u64, tipo as u32 as u64).manija()

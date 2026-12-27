@@ -52,6 +52,7 @@ dependencies = [
  "biblioteca",
  "comun",
  "dibujo",
+ "disco",
  "entorno",
  "wifi",
 ]
@@ -66,7 +67,9 @@ dependencies = [
  "disco",
  "ext4",
  "fat",
+ "iso9660",
  "ntfs",
+ "udf",
  "usb",
 ]
 
@@ -300,6 +303,7 @@ dependencies = [
  "ata",
  "biblioteca",
  "controlador",
+ "nvme-oculto",
  "scsi",
 ]
 
@@ -756,6 +760,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-entrada-hid-sam"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "hid",
+]
+
+[[package]]
 name = "ctl-entrada-hid-spi"
 version = "0.1.0"
 dependencies = [
@@ -1080,6 +1093,54 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-plataforma-acer"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "marcas",
+ "wmi",
+]
+
+[[package]]
+name = "ctl-plataforma-alienware"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "marcas",
+ "wmi",
+]
+
+[[package]]
+name = "ctl-plataforma-apple"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "marcas",
+]
+
+[[package]]
+name = "ctl-plataforma-apple-gmux"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "marcas",
+]
+
+[[package]]
+name = "ctl-plataforma-asus"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "marcas",
+ "wmi",
+]
+
+[[package]]
 name = "ctl-plataforma-bateria-acpi"
 version = "0.1.0"
 dependencies = [
@@ -1096,12 +1157,80 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-plataforma-dell"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "marcas",
+ "wmi",
+]
+
+[[package]]
+name = "ctl-plataforma-dell-ddv"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "marcas",
+ "wmi",
+]
+
+[[package]]
 name = "ctl-plataforma-fintek"
 version = "0.1.0"
 dependencies = [
  "biblioteca",
  "comun-superio",
  "controlador",
+]
+
+[[package]]
+name = "ctl-plataforma-framework"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "marcas",
+]
+
+[[package]]
+name = "ctl-plataforma-fujitsu"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "marcas",
+]
+
+[[package]]
+name = "ctl-plataforma-gigabyte"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "marcas",
+ "wmi",
+]
+
+[[package]]
+name = "ctl-plataforma-hp"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "marcas",
+ "wmi",
+]
+
+[[package]]
+name = "ctl-plataforma-huawei"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "marcas",
+ "wmi",
 ]
 
 [[package]]
@@ -1122,11 +1251,67 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-plataforma-lenovo-ideapad"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "marcas",
+]
+
+[[package]]
+name = "ctl-plataforma-lenovo-thinkpad"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "marcas",
+]
+
+[[package]]
+name = "ctl-plataforma-lenovo-wmi"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "marcas",
+ "wmi",
+]
+
+[[package]]
+name = "ctl-plataforma-lg"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "marcas",
+]
+
+[[package]]
 name = "ctl-plataforma-movimiento-luz"
 version = "0.1.0"
 dependencies = [
  "biblioteca",
  "controlador",
+]
+
+[[package]]
+name = "ctl-plataforma-msi"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "marcas",
+ "wmi",
+]
+
+[[package]]
+name = "ctl-plataforma-msi-ec"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "marcas",
 ]
 
 [[package]]
@@ -1147,6 +1332,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-plataforma-samsung"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "marcas",
+]
+
+[[package]]
 name = "ctl-plataforma-sensores-cpu"
 version = "0.1.0"
 dependencies = [
@@ -1163,6 +1357,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-plataforma-sony"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "marcas",
+]
+
+[[package]]
+name = "ctl-plataforma-sony-spic"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "marcas",
+]
+
+[[package]]
+name = "ctl-plataforma-surface"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "hid",
+ "marcas",
+]
+
+[[package]]
+name = "ctl-plataforma-surface-botones"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "marcas",
+]
+
+[[package]]
 name = "ctl-plataforma-tapa-botones"
 version = "0.1.0"
 dependencies = [
@@ -1176,6 +1407,15 @@ version = "0.1.0"
 dependencies = [
  "biblioteca",
  "controlador",
+]
+
+[[package]]
+name = "ctl-plataforma-toshiba"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "marcas",
 ]
 
 [[package]]
@@ -1842,8 +2082,11 @@ dependencies = [
  "administrador",
  "ata",
  "biblioteca",
+ "cinta",
  "comun",
  "controlador",
+ "optica",
+ "scsi",
 ]
 
 [[package]]
@@ -2084,7 +2327,9 @@ version = "0.1.0"
 dependencies = [
  "archivos",
  "biblioteca",
+ "cinta",
  "comun",
+ "controlador",
  "disco",
  "entorno",
  "entrada",
@@ -2092,6 +2337,8 @@ dependencies = [
  "fat",
  "impresion",
  "ntfs",
+ "optica",
+ "scsi",
  "usuarios",
  "wifi",
 ]
@@ -2132,6 +2379,14 @@ dependencies = [
  "biblioteca",
  "comun",
  "red",
+]
+
+[[package]]
+name = "marcas"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
 ]
 
 [[package]]
@@ -2428,6 +2683,7 @@ dependencies = [
  "comun",
  "controlador",
  "red",
+ "usb-almacen",
 ]
 
 [[package]]
