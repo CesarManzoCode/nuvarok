@@ -87,6 +87,12 @@ impl Anfitrion {
         )
     }
 
+    /// Apaga el anfitrión: deja de tocar la memoria.
+    pub fn detener(&self) {
+        self.r.escribir32(reg::HCE, 0);
+        let _ = espera::hasta(100_000, || self.r.leer32(reg::HCE) & 1 == 0);
+    }
+
     /// Apaga y enciende el anfitrión (HCE).
     pub fn habilitar(&self) -> Result<(), Fallo> {
         let r = &self.r;
