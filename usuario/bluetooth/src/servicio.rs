@@ -37,6 +37,9 @@ const CLAVE_ENERGIA: u64 = 5 << 16;
 const CLAVE_SALIDA: u64 = 9 << 16;
 /// Dos claves por aparato publicado: la del proveedor y la del cliente.
 const BASE_PUENTES: u64 = 1 << 56;
+/// Las esperas que ponen los perfiles; cada uno tiene su tramo.
+const BASE_PERFILES: u64 = 1 << 48;
+const TRAMO_PERFIL: u64 = 1 << 32;
 const UUID_L2CAP: bluetooth_pila::datos::Uuid = bluetooth_pila::sdp::UUID_L2CAP;
 
 const NOMBRE: &str = "Nuvarok";
@@ -250,6 +253,9 @@ impl Servicio {
             self.despachar();
             self.mandar();
             self.persistir();
+            for (n, p) in (0u64..).zip(&mut self.perfiles) {
+                p.observar(&self.puerto, BASE_PERFILES + n * TRAMO_PERFIL);
+            }
             let clientes = self.publicados.iter_mut().filter_map(|p| p.cliente.as_mut().map(|c| &mut c.0));
             let buzones = self.suscriptores.iter_mut().map(|s| &mut s.buzon).chain(clientes);
             nv::canal::vaciar_buzones(&self.puerto, CLAVE_SALIDA, buzones);
@@ -296,8 +302,17 @@ impl Servicio {
                 CLAVE_ENERGIA => self.atender_energia(),
                 CLAVE_SALIDA => {}
                 clave if clave >= BASE_PUENTES => self.atender_puente(clave - BASE_PUENTES),
+                clave if clave >= BASE_PERFILES => self.atender_perfil(clave - BASE_PERFILES),
                 clave => self.atender_conexion(clave),
             },
+        }
+    }
+
+    fn atender_perfil(&mut self, clave: u64) {
+        let (cual, ficha) = (clave / TRAMO_PERFIL, clave % TRAMO_PERFIL);
+        let mut ctx = contexto!(self, monotonico());
+        if let Some(p) = usize::try_from(cual).ok().and_then(|n| self.perfiles.get_mut(n)) {
+            p.listo(&mut ctx, ficha);
         }
     }
 
@@ -1070,6 +1085,12 @@ impl Servicio {
                 let mut canal = Some(canal_recibido(manijas)?);
                 for p in &mut self.perfiles {
                     p.salida_de_audio(&mut canal);
+                }
+            }
+            operacion::RED => {
+                let mut canal = Some(canal_recibido(manijas)?);
+                for p in &mut self.perfiles {
+                    p.red(&mut canal);
                 }
             }
             operacion::OBSERVAR => {

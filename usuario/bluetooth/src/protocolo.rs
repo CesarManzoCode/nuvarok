@@ -52,6 +52,8 @@ pub mod operacion {
     pub const OBSERVAR: u32 = 18;
     /// Un canal con `sonido` adjunto: para oír lo que mande un teléfono.
     pub const SONIDO: u32 = 19;
+    /// Un canal con `red` adjunto: para las interfaces de red personal.
+    pub const RED: u32 = 20;
 }
 
 #[derive(Default)]

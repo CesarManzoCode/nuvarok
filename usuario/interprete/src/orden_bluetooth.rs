@@ -215,6 +215,11 @@ impl Shell {
                 let pedido = format!("marcar {numero}");
                 b.perfil("audio", self.elegido(&b, que)?.direccion, pedido.as_bytes()).map(drop).map_err(falla)?;
             }
+            ["red", que] | ["red", que, _] => {
+                let pedido = args.get(2).copied().unwrap_or("conectar");
+                let r = b.perfil("red", self.elegido(&b, que)?.direccion, pedido.as_bytes()).map_err(falla)?;
+                self.linea(es, &String::from_utf8_lossy(&r));
+            }
             ["desconectar", que] => b.desconectar(self.elegido(&b, que)?.direccion).map_err(falla)?,
             ["olvidar", que] => b.olvidar(self.elegido(&b, que)?.direccion).map_err(falla)?,
             ["confiar", que] => b.confiar(self.elegido(&b, que)?.direccion, true).map_err(falla)?,

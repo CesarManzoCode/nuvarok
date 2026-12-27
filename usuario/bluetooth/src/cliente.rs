@@ -195,6 +195,11 @@ impl Cliente {
         self.llamar(operacion::SONIDO, Escritor::default(), Some(sonido)).map(drop)
     }
 
+    /// Le da la conexión con `red` por la que ofrecer interfaces.
+    pub fn red(&self, red: &Canal) -> R<()> {
+        self.llamar(operacion::RED, Escritor::default(), Some(red)).map(drop)
+    }
+
     /// Los avisos sin contestar preguntas: para mostrar el estado.
     pub fn observar(&self) -> R<Avisos> {
         let (nuestro, suyo) = Canal::crear()?;

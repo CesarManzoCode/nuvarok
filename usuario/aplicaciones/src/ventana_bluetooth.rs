@@ -24,8 +24,10 @@ use nv::{Canal, Error, Puerto};
 use crate::base::{App, Escena};
 use crate::controles::{Campo, Dialogo, IZQUIERDO, Lista, Raton, boton, botonera};
 
-const BOTONES: [&str; 10] =
-    ["Encender o apagar", "Visible", "Buscar", "Emparejar", "Conectar", "Desconectar", "Olvidar", "Enviar archivo", "Recibir", "Parar"];
+const BOTONES: [&str; 12] = [
+    "Encender o apagar", "Visible", "Buscar", "Emparejar", "Conectar", "Desconectar", "Olvidar", "Enviar archivo", "Recibir", "Parar",
+    "Usar su red", "Darle red",
+];
 const VENTANA: u64 = 1;
 const AVISOS: u64 = 2;
 /// Cada cuánto se mira un trabajo en curso.
@@ -176,6 +178,20 @@ impl Vista<'_> {
                 };
                 let dialogo = Dialogo::nuevo(titulo, texto, Some(Campo::nuevo(inicial)), &["Seguir", "Cancelar"]);
                 self.dialogo = Some((dialogo, para));
+            }
+            10 | 11 => {
+                let Some(d) = self.elegido() else { return };
+                // «Usar su red» otra vez la deja.
+                let ya = self.bt.perfil("red", d, b"estado").is_ok_and(|r| r.starts_with(b"conectada"));
+                let pedido: &[u8] = match i {
+                    10 if ya => b"desconectar",
+                    10 => b"conectar",
+                    _ => b"compartir",
+                };
+                match self.bt.perfil("red", d, pedido) {
+                    Ok(r) => self.mensaje = String::from_utf8_lossy(&r).into_owned(),
+                    Err(f) => self.error = f.texto,
+                }
             }
             _ => {
                 if let Some((d, recibir)) = self.trabajo {

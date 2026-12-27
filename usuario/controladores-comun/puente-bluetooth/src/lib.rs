@@ -16,7 +16,6 @@ use alloc::vec::Vec;
 
 pub use bluetooth_pila::datos::Lector;
 
-pub mod red;
 pub mod sonido;
 
 /// Lo que cabe en un mensaje de datos de cualquiera de los protocolos.

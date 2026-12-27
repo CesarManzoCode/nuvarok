@@ -9,6 +9,7 @@ pub mod audio;
 pub mod bateria;
 pub mod hid;
 pub mod objetos;
+pub mod pan;
 pub mod registros;
 
 pub fn todos() -> Vec<Box<dyn Perfil>> {
@@ -17,5 +18,6 @@ pub fn todos() -> Vec<Box<dyn Perfil>> {
         Box::new(hid::Hid::default()),
         Box::new(audio::Audio::default()),
         Box::new(objetos::Objetos::default()),
+        Box::new(pan::Pan::default()),
     ])
 }

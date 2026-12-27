@@ -25,4 +25,5 @@ archivos = { path = "../archivos" }
 cripto = { path = "../cripto" }
 puente-bluetooth = { path = "../controladores-comun/puente-bluetooth" }
 hid = { path = "../controladores-comun/hid" }
+red = { path = "../red" }
 sonido = { path = "../sonido" }

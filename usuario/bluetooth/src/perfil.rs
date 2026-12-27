@@ -132,6 +132,15 @@ pub trait Perfil: Send {
     /// la queda.
     fn salida_de_audio(&mut self, _canal: &mut Option<biblioteca::Canal>) {}
 
+    /// La conexión con `red`; quien la use se la queda.
+    fn red(&mut self, _canal: &mut Option<biblioteca::Canal>) {}
+
+    /// Para que ponga sus propias esperas en el puerto del servicio, con claves
+    /// desde `base`; [`Perfil::listo`] llega con lo que haya sumado.
+    fn observar(&mut self, _puerto: &biblioteca::Puerto, _base: u64) {}
+
+    fn listo(&mut self, _ctx: &mut Contexto, _ficha: u64) {}
+
     /// Llegó lo guardado del disco (después de `instalar`).
     fn cargado(&mut self, _ctx: &mut Contexto) {}
 
