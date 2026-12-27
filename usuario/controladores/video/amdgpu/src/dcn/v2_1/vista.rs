@@ -17,24 +17,15 @@ pub const HUBP: [u32; 11] = [
     r::HUBP_CAMBIO,
     r::HUBP_RETORNO,
 ];
-/// Los del puntero en cada tubería.
-pub const CURSOR: [u32; 8] = [
-    r::CURSOR_CONTROL,
-    r::CURSOR_DIR_BAJA,
-    r::CURSOR_DIR_ALTA,
-    r::CURSOR_TAMANO,
-    r::CURSOR_POSICION,
-    r::CURSOR_PUNTA,
-    r::CURSOR_DESTINO,
-    r::HUBP_CURSOR_AJUSTE,
-];
-/// Lugar de `CURSOR_DESTINO` en `CURSOR`.
-pub const CURSOR_DESTINO: usize = 6;
 /// Control del puntero en el DPP; su escala está tres después.
 pub const DPP_CURSOR: u32 = r::DPP_CURSOR;
+pub const DPP: u32 = r::DPP_CONTROL;
 pub const PASO_DPP: u32 = r::PASO_DPP;
-pub const CERROJO_CURSOR: u32 = r::CERROJO_CURSOR;
-pub const PASO_CERROJO_CURSOR: u32 = r::PASO_CERROJO_CURSOR;
+/// Desde aquí las instancias son de conectores y codificadores.
+pub const CONECTORES: u32 = r::I2C_CONTROL;
+pub const DIG_BE: u32 = r::DIG_BE;
+pub const DIG_BE_HABILITADO: u32 = r::DIG_BE_HABILITADO;
+pub const BASE_HUBBUB: u32 = r::BASE_HUBBUB;
 /// Lugares en `HUBP`.
 pub const FORMATO: usize = 0;
 pub const MOSAICO: usize = 1;
@@ -66,10 +57,13 @@ pub const AUX: u32 = r::AUX_CONTROL;
 pub const PASO_AUX: u32 = r::PASO_AUX;
 pub const PINES_DDC: u32 = r::PATA_DDC;
 pub const PASO_PINES_DDC: u32 = r::PASO_PATA_DDC;
-pub const PINES_AUX_RX: u32 = r::PATA_AUX_RX;
-pub const PINES_AUX_MODO: u32 = r::PATA_AUX_MODO;
 
 pub const BASE_MICROSEGUNDO: u32 = r::BASE_MICROSEGUNDO;
 /// El contador de 100 MHz (SMUIO, segmento 1).
 pub const CONTADOR_ALTO: u32 = 0x25;
 pub const CONTADOR_BAJO: u32 = 0x26;
+
+/// Los tiempos de la salida `i` corren.
+pub fn tiempos_en_marcha(regs: &dyn crate::interfaz::Registros, i: usize) -> bool {
+    super::salida::encendida(r::Puerto::nuevo(regs), i)
+}

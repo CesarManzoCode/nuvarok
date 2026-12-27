@@ -2,6 +2,9 @@
 //! desplazamiento dentro de su segmento; la base la pone `Registros` con la
 //! tabla de descubrimiento. Lo que se repite por instancia lleva su paso.
 
+use crate::dcn::generacion::Generacion;
+use crate::dcn::tabla::Sitio;
+use crate::dcn::vista::TAL_CUAL;
 use crate::interfaz::{Bloque, Registros, R};
 
 /// Una `Falla` con su texto armado.
@@ -15,19 +18,19 @@ pub const SEG_RELOJES: usize = 1;
 /// Segmento del resto del motor de pantalla.
 pub const SEG_PANTALLA: usize = 2;
 
-pub const TUBERIAS: usize = 4;
-pub const CODIFICADORES: usize = 5;
-
 /// Acceso corto a los registros de pantalla: `l`, `e`, `c` para el segmento
-/// general y `lr`, `er`, `cr` para el de los relojes.
+/// general y `lr`, `er`, `cr` para el de los relojes, con las direcciones de
+/// DCN 2.1 en todas las versiones; `lx`, `ex`, `cx` para los que la 2.1 no
+/// tiene (`generacion`).
 #[derive(Clone, Copy)]
 pub struct Puerto<'a> {
     pub regs: &'a dyn Registros,
+    pub g: &'a Generacion,
 }
 
 impl<'a> Puerto<'a> {
     pub fn nuevo(regs: &'a dyn Registros) -> Puerto<'a> {
-        Puerto { regs }
+        Puerto { regs, g: regs.generacion() }
     }
     pub fn l(&self, r: u32) -> u32 {
         self.regs.leer(Bloque::Dmu, SEG_PANTALLA, r)
@@ -47,6 +50,27 @@ impl<'a> Puerto<'a> {
     pub fn cr(&self, r: u32, mascara: u32, v: u32) {
         self.regs.cambiar(Bloque::Dmu, SEG_RELOJES, r, mascara, v);
     }
+    /// El registro `mas` después de `s` en la instancia `i`.
+    pub fn lx(&self, s: Sitio, mas: u32, i: usize) -> u32 {
+        self.regs.leer(Bloque::Dmu, usize::from(s.0) | TAL_CUAL, s.1 + mas + s.2 * i as u32)
+    }
+    pub fn ex(&self, s: Sitio, mas: u32, i: usize, v: u32) {
+        self.regs.escribir(Bloque::Dmu, usize::from(s.0) | TAL_CUAL, s.1 + mas + s.2 * i as u32, v);
+    }
+    pub fn cx(&self, s: Sitio, mas: u32, i: usize, mascara: u32, v: u32) {
+        self.ex(s, mas, i, self.lx(s, mas, i) & !mascara | v & mascara);
+    }
+    pub fn esperax(&self, que: &str, s: Sitio, mas: u32, i: usize, mascara: u32, v: u32, plazo_us: u64) -> R<u32> {
+        self.regs.esperar(que, Bloque::Dmu, usize::from(s.0) | TAL_CUAL, s.1 + mas + s.2 * i as u32, mascara, v, plazo_us)
+    }
+    /// Las tuberías que este chip tiene, con sus tiempos y su ajuste final.
+    pub fn tuberias(&self) -> impl Iterator<Item = usize> + use<'a> {
+        let g = self.g;
+        (0..g.tuberias).filter(move |&i| g.sirve(i))
+    }
+    pub fn codificadores(&self) -> core::ops::Range<usize> {
+        0..self.g.codificadores
+    }
     pub fn espera(&self, que: &str, r: u32, mascara: u32, v: u32, plazo_us: u64) -> R<u32> {
         self.regs.esperar(que, Bloque::Dmu, SEG_PANTALLA, r, mascara, v, plazo_us)
     }
@@ -61,9 +85,15 @@ impl<'a> Puerto<'a> {
     }
 }
 
-/// Registro de la instancia `i`.
+/// Registro de la instancia `i`. La DCN 2.1 tiene cuatro tuberías y cinco
+/// conectores; las instancias que otras versiones tienen de más no caben en
+/// sus direcciones y van marcadas en los bits 31:24, que `dcn::vista` entiende.
 pub const fn inst(base: u32, paso: u32, i: usize) -> u32 {
-    base + paso * i as u32
+    // Lo anterior al HUBP, los pares de I2C y las patas van en fila con sitio
+    // para seis.
+    let en_fila = base < HUBP_FORMATO || matches!(base, I2C_CONTROL..=I2C_DATO | PATA_SECUENCIA..=PATA_AUX_MODO);
+    let caben = if base < I2C_CONTROL { 4 } else { 5 };
+    if en_fila || i < caben { base + paso * i as u32 } else { base | (i as u32) << 24 }
 }
 
 // ---- Relojes (segmento 1) ----
@@ -99,6 +129,8 @@ pub const MARCA_CAMBIO_DRAM: u32 = 0x50d;
 pub const PASO_MARCAS: u32 = 5;
 /// Fracción de ancho de banda urgente, nominal y en cambio inmediato; paso 2 por juego.
 pub const FRACCION_URGENTE: u32 = 0x53f;
+/// Divisor (3:0) y encendido (12) de la base de tiempo del lector.
+pub const BASE_HUBBUB: u32 = 0x51f;
 
 // ---- HUBP: lee la superficie de la memoria ----
 pub const PASO_HUBP: u32 = 0xdc;
@@ -396,3 +428,5 @@ pub const PASO_PATA_DDC: u32 = 4;
 pub const PATA_DDC: u32 = 0x28d0;
 pub const PATA_AUX_RX: u32 = 0x28ff;
 pub const PATA_AUX_MODO: u32 = 0x291d;
+/// Secuencia de energía del panel, la primera de las patas.
+pub const PATA_SECUENCIA: u32 = 0x2883;

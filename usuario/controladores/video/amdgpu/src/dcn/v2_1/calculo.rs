@@ -5,12 +5,9 @@
 use alloc::vec::Vec;
 
 use super::registros::*;
+use crate::dcn::generacion::{CEZANNE, Generacion};
 use crate::interfaz::{Modo, R};
 
-/// Reloj de referencia del lector de memoria de esta gráfica.
-pub const REF_KHZ: u32 = 48_000;
-/// Memoria intermedia de cada tubería, en bytes.
-const INTERMEDIA: u64 = 164 * 1024;
 /// Una razón de escalado 1:1 (19 bits de fracción).
 pub const UNO: u32 = 1 << 19;
 
@@ -25,6 +22,10 @@ pub struct Cuadro {
 /// Los tiempos como los cuenta el OTG: desde el inicio de cada sincronía.
 #[derive(Clone, Copy, Debug)]
 pub struct Tiempos {
+    /// Reloj de referencia del lector de memoria de esta gráfica.
+    pub ref_khz: u32,
+    /// Memoria intermedia de cada tubería, en bytes.
+    pub intermedia: u64,
     pub pixel_khz: u32,
     pub h_total: u32,
     pub h_borrado: u32,
@@ -37,7 +38,7 @@ pub struct Tiempos {
 }
 
 impl Tiempos {
-    pub fn de(m: &Modo) -> R<Tiempos> {
+    pub fn de(g: &Generacion, m: &Modo) -> R<Tiempos> {
         let orden = m.ancho > 0
             && m.alto > 0
             && m.ancho <= m.h_sinc_inicio
@@ -52,6 +53,8 @@ impl Tiempos {
         let h_borrado = m.h_total - (m.h_sinc_inicio - m.ancho);
         let v_borrado = m.v_total - (m.v_sinc_inicio - m.alto);
         Ok(Tiempos {
+            ref_khz: g.ref_khz,
+            intermedia: g.intermedia,
             pixel_khz: m.reloj_khz,
             h_total: m.h_total,
             h_borrado,
@@ -76,7 +79,7 @@ impl Tiempos {
 
 /// Píxeles de pantalla pasados a ciclos de referencia.
 fn en_ref(pixeles: u64, t: &Tiempos) -> u64 {
-    pixeles * u64::from(REF_KHZ) / u64::from(t.pixel_khz)
+    pixeles * u64::from(t.ref_khz) / u64::from(t.pixel_khz)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -209,15 +212,21 @@ pub struct Marcas {
     pub cambio: u32,
 }
 
-const fn micros(us: u32) -> u32 {
-    us * REF_KHZ / 1000
-}
-
-/// Marcas para `planos` planos: esta memoria (DDR4 compartida con el
-/// procesador) tarda 4 µs en lo urgente y 17 µs en volver de dormir; se
-/// agrega margen y lo que tarda en atenderse cada plano de más.
-pub fn marcas(planos: u32) -> Marcas {
+/// Marcas para `planos` planos. La memoria de Renoir y Cezanne (DDR4 compartida
+/// con el procesador) tarda 4 µs en lo urgente y 17 µs en volver de dormir; la
+/// de las demás, lo que dice su generación. Se agrega margen y lo que tarda en
+/// atenderse cada plano de más.
+pub fn marcas(g: &Generacion, planos: u32) -> Marcas {
+    let micros = |us: u32| us * g.ref_khz / 1000;
     let mas = micros(2) * planos.saturating_sub(1);
+    if let Some(d) = g.demoras {
+        return Marcas {
+            urgente: micros(d.urgente + 8) + mas,
+            entrar: micros(d.entrar + 2) + mas,
+            salir: micros(d.salir + 2) + mas,
+            cambio: micros(d.cambio + 6) + mas,
+        };
+    }
     Marcas { urgente: micros(12) + mas, entrar: micros(52) + mas, salir: micros(20) + mas, cambio: micros(46) + mas }
 }
 
@@ -235,7 +244,7 @@ fn entrega(e: &Encaje, t: &Tiempos, r: &Relojes, v_razon: u32) -> u64 {
     }
     // Leyendo más de una línea por línea, el límite es lo que traga el escalador.
     let por_ciclo = if e.h.razon <= UNO { 2 * u64::from(UNO) } else { (2 * u64::from(e.h.razon)).min(4 * u64::from(UNO)) };
-    u64::from(e.vista.ancho) * u64::from(REF_KHZ) * u64::from(UNO) / (por_ciclo * u64::from(r.dpp_khz.max(1)))
+    u64::from(e.vista.ancho) * u64::from(t.ref_khz) * u64::from(UNO) / (por_ciclo * u64::from(r.dpp_khz.max(1)))
 }
 
 /// Los plazos de lectura de una tubería: registro (instancia 0) y valor.
@@ -243,8 +252,8 @@ pub fn plazos(e: &Encaje, t: &Tiempos, r: &Relojes, s: &Sincronia, m: &Marcas, c
     let v_razon = e.v.razon;
     let linea_ref = t.linea_ref();
     let bytes_linea = u64::from(e.vista.ancho) * 4;
-    let reserva_ns = INTERMEDIA / bytes_linea * t.linea_ns() * u64::from(UNO) / u64::from(v_razon.max(UNO));
-    let urgente_ns = u64::from(m.urgente) * 1_000_000 / u64::from(REF_KHZ);
+    let reserva_ns = t.intermedia / bytes_linea * t.linea_ns() * u64::from(UNO) / u64::from(v_razon.max(UNO));
+    let urgente_ns = u64::from(m.urgente) * 1_000_000 / u64::from(t.ref_khz);
     if reserva_ns < urgente_ns * 3 / 2 {
         return Err(falla!(
             "la memoria intermedia aguanta {} ns y lo urgente pide {} ns: {} píxeles por línea a {} kHz con reducción {:#x}",
@@ -281,7 +290,11 @@ pub fn plazos(e: &Encaje, t: &Tiempos, r: &Relojes, s: &Sincronia, m: &Marcas, c
     let fila = |lineas: u64| ((lineas * 4 * u64::from(UNO)) / u64::from(v_razon)).min(0x1_ffff) as u32;
     let grupo = |lineas: u64| (linea_ref * lineas * 11 / 16 * u64::from(UNO) / u64::from(v_razon) / grupos).min(0x7f_ffff) as u32;
     let en_vblank = (linea_ref / 2 / grupos).clamp(1, 0x7f_ffff) as u32;
-    let minimo = u64::from(m.cambio.max(m.entrar)) + 24 * u64::from(REF_KHZ) / u64::from(r.dormido_khz.max(1));
+    // Una memoria que tarda más en cambiar de velocidad que lo que dura el
+    // blanqueo no puede hacerlo ahí: pedirlo dejaría a la tubería sin leer.
+    let blanqueo = t.linea_ref() * u64::from(t.v_total - (t.v_borrado - t.v_activo));
+    let cambio = if u64::from(m.cambio) < blanqueo { m.cambio } else { 0 };
+    let minimo = u64::from(cambio.max(m.entrar)) + 24 * u64::from(t.ref_khz) / u64::from(r.dormido_khz.max(1));
 
     let mut v = Vec::with_capacity(32);
     v.push((HUBP_BORRADO0, en_ref(u64::from(t.h_activo), t) as u32 & 0x1fff | t.v_activo << 16));
@@ -316,18 +329,18 @@ pub fn plazos(e: &Encaje, t: &Tiempos, r: &Relojes, s: &Sincronia, m: &Marcas, c
 }
 
 fn linea_destino(t: &Tiempos) -> u32 {
-    (u64::from(REF_KHZ) * u64::from(t.h_total) * 256 / u64::from(t.pixel_khz)).min(0x1f_ffff) as u32
+    (u64::from(t.ref_khz) * u64::from(t.h_total) * 256 / u64::from(t.pixel_khz)).min(0x1f_ffff) as u32
 }
 
 fn frecuencias(t: &Tiempos) -> u32 {
-    ((u64::from(REF_KHZ) << 19) / u64::from(t.pixel_khz)).min(0x1f_ffff) as u32
+    ((u64::from(t.ref_khz) << 19) / u64::from(t.pixel_khz)).min(0x1f_ffff) as u32
 }
 
 fn plazo_cursor(e: &Encaje, t: &Tiempos, ancho: u32) -> u32 {
     if ancho == 0 {
         return 0;
     }
-    let ciclos = (u64::from(ancho) * u64::from(REF_KHZ) << 10) / u64::from(t.pixel_khz);
+    let ciclos = (u64::from(ancho) * u64::from(t.ref_khz) << 10) / u64::from(t.pixel_khz);
     let ciclos = ciclos * u64::from(UNO) / u64::from(e.h.razon.max(UNO));
     (ciclos / u64::from(ancho.div_ceil(64))).clamp(1, 0x7f_ffff) as u32
 }
@@ -431,7 +444,7 @@ pub fn comprobar() -> R<()> {
         v_sinc_fin: 1088,
         ..Modo::default()
     };
-    let t = Tiempos::de(&m)?;
+    let t = Tiempos::de(&CEZANNE, &m)?;
     let leido = [
         ("línea de destino", linea_destino(&t), 0x23ae7),
         ("frecuencias", frecuencias(&t), 0x2321f),
@@ -456,7 +469,7 @@ pub fn comprobar() -> R<()> {
     ];
     for (o, x, y, a, b) in casos {
         let Some(e) = encajar(o, x, y, a, b, (1920, 1080))? else { return Err(falla!("{:?} en {},{} no se ve", o, x, y)) };
-        plazos(&e, &t, &r, &sincronia(&t, &r), &marcas(2), 64)?;
+        plazos(&e, &t, &r, &sincronia(&t, &r), &marcas(&CEZANNE, 2), 64)?;
         if e.destino.x + e.destino.ancho > 1920 || e.destino.y + e.destino.alto > 1080 {
             return Err(falla!("el plano se sale de la pantalla: {:?}", e));
         }

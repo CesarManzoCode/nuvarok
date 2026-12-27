@@ -1,6 +1,6 @@
 //! El cursor por hardware: lo dibuja cada tubería sobre lo que lee, antes de escalar.
 
-use super::calculo::{Encaje, REF_KHZ, UNO};
+use super::calculo::{Encaje, UNO};
 use super::registros::*;
 use crate::interfaz::R;
 
@@ -71,7 +71,7 @@ pub fn mover(p: Puerto, i: usize, c: &ImagenCursor, e: &Encaje, x: i32, y: i32, 
         let (cy, punta_y) = partir(py, c.punta.1);
         p.e(h(CURSOR_POSICION), cy + e.vista.y | (cx + e.vista.x) << 16);
         p.e(h(CURSOR_PUNTA), punta_y & 0xff | (punta_x & 0xff) << 16);
-        let ciclos = izquierda.max(0) as u64 * u64::from(REF_KHZ) / u64::from(pixel_khz) * u64::from(UNO) / u64::from(e.h.razon);
+        let ciclos = izquierda.max(0) as u64 * u64::from(p.g.ref_khz) / u64::from(pixel_khz) * u64::from(UNO) / u64::from(e.h.razon);
         p.e(h(CURSOR_DESTINO), ciclos.min(0x1fff) as u32);
     }
     encender(p, i, visible);

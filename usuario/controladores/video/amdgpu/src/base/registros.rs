@@ -12,6 +12,7 @@ use biblioteca as nv;
 use nv::tiempo::{Duracion, Instante};
 
 use super::{Mapa, sfence};
+use crate::dcn::generacion::{self, Generacion};
 use crate::dcn::vista::Vista;
 use crate::interfaz::{Bloque, Registros};
 
@@ -77,8 +78,10 @@ impl Mmio {
     }
 
     /// Desde aquí la pantalla se ve como una DCN 2.1. Lo anterior (la ROM del
-    /// BIOS por SMUIO) ya debe estar leído.
-    pub fn poner_vista(&mut self, vista: Vista) {
+    /// BIOS por SMUIO) ya debe estar leído. `cristal_khz`: la referencia de la
+    /// pantalla según ese BIOS.
+    pub fn poner_vista(&mut self, mut vista: Vista, cristal_khz: u32) {
+        vista.medir(self, cristal_khz);
         self.vista = Some(vista);
     }
 
@@ -185,6 +188,10 @@ impl Registros for Mmio {
             self.campanas.escribir64(d, valor);
             sfence();
         }
+    }
+
+    fn generacion(&self) -> &Generacion {
+        self.vista.as_ref().and_then(Vista::generacion).unwrap_or(&generacion::CEZANNE)
     }
 
     fn pausa_us(&self, us: u64) {
