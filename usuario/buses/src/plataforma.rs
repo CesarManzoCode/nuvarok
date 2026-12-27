@@ -553,9 +553,11 @@ impl Estado {
             self.cambios(cambios);
         }
         for i in 0..self.equipos.len() {
-            let sucesos = self.equipos[i].usar(|c| Ok(if c.proximo_plazo() <= ahora { c.vencer() } else { Vec::new() }));
-            if let Ok(s) = sucesos {
+            let sucesos = self.equipos[i].usar(|c| Ok((c.proximo_plazo() <= ahora).then(|| c.vencer())));
+            if let Ok(Some(s)) = sucesos {
                 self.procesar(i, s);
+                // Al vencer puede haber aparecido un aparato suyo.
+                self.publicar_hijos(i);
             }
         }
         for n in 0..self.cuidados.len() {

@@ -65,6 +65,8 @@ impl Aparato {
     pub fn nombre(&self) -> &'static str {
         match self.instancia {
             0 | 1 => "teclado",
+            2 => "portalápiz",
+            6 => "sensores",
             _ => "panel",
         }
     }

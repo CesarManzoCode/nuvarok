@@ -30,6 +30,7 @@ Qué aparatos HID hay se averigua preguntando a cada lugar; uno que no está cue
 Ninguna: sin compilar ni probar en hardware (2026-12-26).
 
 ## Lo que falta
+- El portalápiz, los sensores y la línea de despertar no se han probado en un equipo. No se vacía la cola de sucesos retenidos del SAM al despertar (la orden de «devolver» de la línea).
 - La línea de despertar del SAM no se arma.
 - Si el SAM pierde el hilo, no hay reinicio del puerto más allá de vaciarlo al reanudar.
 - El portalápiz, los sensores y los demás aparatos HID del SAM que no son teclado ni panel no se publican.
