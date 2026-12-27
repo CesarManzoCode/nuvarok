@@ -7,6 +7,7 @@ extern crate alloc;
 
 pub mod camino;
 pub mod color;
+pub mod documento;
 pub mod fax;
 pub mod filtros;
 pub mod fuentes;
