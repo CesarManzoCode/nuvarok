@@ -51,10 +51,13 @@ version = "0.1.0"
 dependencies = [
  "archivos",
  "biblioteca",
+ "bluetooth",
+ "bluetooth-pila",
  "comun",
  "dibujo",
  "disco",
  "entorno",
+ "impresion",
  "modem",
  "wifi",
 ]
@@ -107,6 +110,10 @@ dependencies = [
  "comun",
  "controlador",
  "cripto",
+ "hid",
+ "puente-bluetooth",
+ "red",
+ "sonido",
 ]
 
 [[package]]
@@ -891,6 +898,15 @@ dependencies = [
  "biblioteca",
  "controlador",
  "tactil",
+]
+
+[[package]]
+name = "ctl-entrada-bluetooth"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "hid",
 ]
 
 [[package]]
@@ -1966,6 +1982,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-sonido-bluetooth"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "puente-bluetooth",
+]
+
+[[package]]
 name = "ctl-sonido-cirrus"
 version = "0.1.0"
 dependencies = [
@@ -2272,6 +2297,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-video-intel-gen9"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "intel-graficas",
+ "pantalla",
+]
+
+[[package]]
+name = "ctl-video-intel-xe"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "intel-graficas",
+ "pantalla",
+]
+
+[[package]]
 name = "ctl-video-matrox-g200"
 version = "0.1.0"
 dependencies = [
@@ -2485,6 +2530,8 @@ name = "escritorio"
 version = "0.1.0"
 dependencies = [
  "biblioteca",
+ "bluetooth",
+ "bluetooth-pila",
  "comun",
  "dibujo",
  "entorno",
@@ -2568,11 +2615,16 @@ name = "impresion"
 version = "0.1.0"
 dependencies = [
  "administrador",
+ "archivos",
  "biblioteca",
+ "buses",
+ "comun",
  "controlador",
  "cripto",
+ "entorno",
  "impresion-formatos",
  "paquetes",
+ "rasterizar",
  "red",
 ]
 
@@ -2666,6 +2718,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "intel-graficas"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "intel-pantalla",
+ "pantalla",
+]
+
+[[package]]
 name = "intel-pantalla"
 version = "0.1.0"
 dependencies = [
@@ -2680,6 +2742,8 @@ version = "0.1.0"
 dependencies = [
  "archivos",
  "biblioteca",
+ "bluetooth",
+ "bluetooth-pila",
  "camara",
  "cinta",
  "comun",
@@ -2876,11 +2940,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "puente-bluetooth"
+version = "0.1.0"
+dependencies = [
+ "bluetooth-pila",
+]
+
+[[package]]
 name = "raid"
 version = "0.1.0"
 dependencies = [
  "biblioteca",
  "comun",
+]
+
+[[package]]
+name = "rasterizar"
+version = "0.1.0"
+dependencies = [
+ "compresion",
+ "comun",
+ "cripto",
 ]
 
 [[package]]
@@ -2968,6 +3048,7 @@ dependencies = [
  "entorno",
  "entrada",
  "hora",
+ "impresion",
  "modem",
  "politica-energia",
  "red",

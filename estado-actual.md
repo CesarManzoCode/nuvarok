@@ -544,20 +544,20 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] Firmware Broadcom ([ctl-bluetooth-broadcom](docs/declaraciones/ctl-bluetooth-broadcom.md))
   - [~] L2CAP, SDP y SMP, con RFCOMM; faltan EATT y OOB ([bluetooth-pila](docs/declaraciones/bluetooth-pila.md), [bluetooth](docs/declaraciones/bluetooth.md))
   - [~] GATT; falta la caché ([bluetooth-pila](docs/declaraciones/bluetooth-pila.md))
-  - [ ] HID
-  - [ ] A2DP
-  - [ ] HFP
-  - [ ] LE Audio
-  - [ ] Transferencia de archivos
-  - [ ] Red
+  - [~] HID clásico y de bajo consumo ([entrada-bluetooth](docs/declaraciones/ctl-entrada-bluetooth.md))
+  - [~] A2DP y AVRCP con SBC; faltan los datos de la canción ([sonido-bluetooth](docs/declaraciones/ctl-sonido-bluetooth.md))
+  - [~] HFP y HSP ([sonido-bluetooth](docs/declaraciones/ctl-sonido-bluetooth.md))
+  - [~] LE Audio con LC3 y Auracast; faltan los perfiles de medios y de llamada ([bluetooth](docs/declaraciones/bluetooth.md))
+  - [~] Transferencia de archivos, contactos y mensajes; faltan enviar y los avisos de mensajes ([bluetooth](docs/declaraciones/bluetooth.md))
+  - [~] Red por Bluetooth (PAN) ([bluetooth](docs/declaraciones/bluetooth.md))
 - [ ] 36. Video
   - [~] Interfaz común y Cezanne ([video](docs/declaraciones/video.md), [ctl-video-amdgpu](docs/declaraciones/ctl-video-amdgpu.md))
   - [ ] AMD GCN
   - [ ] AMD Vega
   - [ ] AMD RDNA
   - [~] Intel generaciones 4 a 8; en curso el dibujo, la codificación y parte de la decodificación ([ctl-video-intel-gen4](docs/declaraciones/ctl-video-intel-gen4.md))
-  - [ ] Intel generaciones 9 a 12
-  - [ ] Intel Xe, Arc y Xe2
+  - [~] Intel generaciones 9 a 12: pantalla; en curso el dibujo y el video ([intel-gen9](docs/declaraciones/ctl-video-intel-gen9.md), [intel-graficas](docs/declaraciones/intel-graficas.md))
+  - [~] Intel Xe, Arc y Xe2: pantalla; en curso el dibujo y el video ([intel-xe](docs/declaraciones/ctl-video-intel-xe.md), [intel-graficas](docs/declaraciones/intel-graficas.md))
   - [~] NVIDIA Kepler, Maxwell, Pascal y Volta; faltan el dibujo 3D, el reloj de memoria y la frecuencia variable ([nvidia-clasica](docs/declaraciones/ctl-video-nvidia-clasica.md))
   - [~] NVIDIA Turing en adelante con GSP; faltan DSC, HDMI FRL, y consumo y ventiladores; Volta va con las anteriores ([nvidia-gsp](docs/declaraciones/ctl-video-nvidia-gsp.md))
   - [ ] DisplayPort MST, eDP, brillo, frecuencia variable y HDR
@@ -602,7 +602,7 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] UVC; faltan la aplicación y el acceso desde Linux ([camara](docs/declaraciones/camara.md), [uvc](docs/declaraciones/ctl-camara-uvc.md))
   - [~] MIPI Intel IPU3, IPU6 y IPU7; faltan enfoque y dos sensores a la vez ([ipu3](docs/declaraciones/ctl-camara-ipu3.md), [ipu6](docs/declaraciones/ctl-camara-ipu6.md), [sensor](docs/declaraciones/ctl-camara-sensor.md), [int3472](docs/declaraciones/ctl-camara-int3472.md))
   - [ ] MIPI AMD
-  - [~] Impresoras USB y de red (IPP, PCL, PostScript, ESC/POS); faltan el puerto paralelo, guardar las agregadas y dibujar PDF ([impresion](docs/declaraciones/impresion.md))
+  - [~] Impresoras USB, de red y por puerto paralelo (IPP, PCL, PostScript, ESC/POS), con PDF y PostScript dibujados por el sistema; falta la vista previa ([impresion](docs/declaraciones/impresion.md))
   - [~] Escáneres eSCL, WSD y SANE ([impresion](docs/declaraciones/impresion.md))
   - [~] FTDI ([ftdi](docs/declaraciones/ctl-periferico-ftdi.md))
   - [~] CP210x ([cp210x](docs/declaraciones/ctl-periferico-cp210x.md))

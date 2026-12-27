@@ -3,7 +3,7 @@ id: aplicaciones
 tipo: declaracion
 capa: pieza
 codigo: usuario/aplicaciones
-depende_de: [comun, biblioteca, entorno, dibujo, archivos, linux, distribuciones, wifi, disco, modem, impresion]
+depende_de: [comun, biblioteca, entorno, dibujo, archivos, linux, distribuciones, wifi, disco, modem, impresion, bluetooth, bluetooth-pila]
 decisiones: [D-015, D-019, D-028, D-029, D-035, D-044, D-057]
 errores: [E-235, E-280]
 zonas_protegidas:
@@ -76,6 +76,8 @@ en «Detalles»; sin tarjeta, lo dice. Ver [wifi](wifi.md).
 **Datos móviles** (`ventana_modem.rs`): estado, operador y señal; PIN y PUK, conectar con su
 APN, desconectar, operador, buscar redes, radio, itinerancia, leer, borrar y enviar SMS. Ver
 [modem](modem.md). Mientras el módem busca redes o conecta, la ventana espera.
+«Bluetooth» (`ventana_bluetooth.rs`): encender, visible, buscar, emparejar (ella
+contesta los códigos), conectar, olvidar, batería, enviar y recibir archivos.
 
 ## Se toca libremente
 

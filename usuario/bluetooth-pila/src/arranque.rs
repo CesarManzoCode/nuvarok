@@ -92,6 +92,11 @@ impl Info {
         self.le_bit(30)
     }
 
+    /// Recibe difusiones (Synchronized Receiver).
+    pub fn recibe_big(&self) -> bool {
+        self.le_bit(31)
+    }
+
     fn iso(&self) -> bool {
         self.cis_central() || self.cis_periferico() || self.emite_big() || self.le_bit(31)
     }
@@ -230,7 +235,7 @@ impl Arranque {
             Paso::Mascara => (orden::SET_EVENT_MASK, 0x3dbf_f807_fffb_ffffu64.to_le_bytes().to_vec()),
             Paso::LeMascara => {
                 i.le().then_some(())?;
-                let bits = [0u32, 1, 2, 3, 4, 5, 6, 9, 11, 12, 17, 19, 24, 25, 26, 27, 28, 29];
+                let bits = [0u32, 1, 2, 3, 4, 5, 6, 9, 11, 12, 13, 14, 15, 17, 19, 24, 25, 26, 27, 28, 29, 33];
                 let mascara = bits.iter().fold(0u64, |m, &b| m | 1 << b);
                 (orden::LE_SET_EVENT_MASK, mascara.to_le_bytes().to_vec())
             }

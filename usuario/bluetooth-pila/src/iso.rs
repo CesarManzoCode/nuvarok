@@ -288,6 +288,13 @@ impl Iso {
         Some(EventoIso::Cerrado { cis: enlace, motivo })
     }
 
+    /// Da por cerrado un BIS: al terminar un BIG no hay aviso de desconexión.
+    pub fn olvidar(&mut self, hci: &mut Hci, enlace: u16) {
+        if self.enlaces.remove(&enlace).is_some() {
+            hci.cerrar_enlace(enlace);
+        }
+    }
+
     /// Un paquete de datos isócronos; devuelve la SDU cuando está entera.
     pub fn recibir(&mut self, datos: &[u8]) -> Option<EventoIso> {
         let mut l = Lector::nuevo(datos);
