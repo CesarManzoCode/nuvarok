@@ -127,6 +127,7 @@ controlador::modulo! {
         Regla::pci(0x8086, 0x7d19).dato(4),
         Regla::pci(0x8086, 0x645d).dato(5),
         Regla::pci(0x8086, 0xb05d).dato(6),
+        Regla::pci(0x8086, 0xd719).dato(7),
     ],
     firmware: &[
         "intel/ipu/ipu6_fw.bin",
@@ -136,6 +137,7 @@ controlador::modulo! {
         "intel/ipu/ipu6epmtl_fw.bin",
         "intel/ipu/ipu7_fw.bin",
         "intel/ipu/ipu7ptl_fw.bin",
+        "intel/ipu/ipu8_fw.bin",
     ],
     iniciar: iniciar,
 }

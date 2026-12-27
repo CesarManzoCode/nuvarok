@@ -1,5 +1,7 @@
-//! El IPU7 (Lunar Lake) y el IPU7.5 (Panther Lake): la misma idea que el IPU6,
-//! con otra energía, otra MMU, otro firmware y otro PHY.
+//! El IPU7 (Lunar Lake), el IPU7.5 (Panther Lake) y el IPU8 (Nova Lake): la
+//! misma idea que el IPU6, con otra energía, otra MMU, otro firmware y otro PHY.
+//! El IPU8 es como el IPU7.5 salvo sus tablas, algunos registros y la forma de
+//! las órdenes.
 
 mod arranque;
 mod entrada;
@@ -47,7 +49,9 @@ const AVISOS_MICRO: u32 = 0xf;
 struct Variante {
     nombre: &'static str,
     firmware: &'static str,
+    /// Del IPU7.5 en adelante.
     siete_cinco: bool,
+    ocho: bool,
     puertos: u8,
     entrada: &'static [mmu::Unidad],
     proceso: &'static [mmu::Unidad],
@@ -57,6 +61,7 @@ static SIETE: Variante = Variante {
     nombre: "IPU7 (Lunar Lake)",
     firmware: "intel/ipu/ipu7_fw.bin",
     siete_cinco: false,
+    ocho: false,
     puertos: 4,
     entrada: &tablas_mmu::ENTRADA_SIETE,
     proceso: &tablas_mmu::PROCESO_SIETE,
@@ -66,9 +71,20 @@ static SIETE_CINCO: Variante = Variante {
     nombre: "IPU7.5 (Panther Lake)",
     firmware: "intel/ipu/ipu7ptl_fw.bin",
     siete_cinco: true,
+    ocho: false,
     puertos: 3,
     entrada: &tablas_mmu::ENTRADA_SIETE_CINCO,
     proceso: &tablas_mmu::PROCESO_SIETE_CINCO,
+};
+
+static OCHO: Variante = Variante {
+    nombre: "IPU8 (Nova Lake)",
+    firmware: "intel/ipu/ipu8_fw.bin",
+    siete_cinco: true,
+    ocho: true,
+    puertos: 3,
+    entrada: &tablas_mmu::ENTRADA_OCHO,
+    proceso: &tablas_mmu::PROCESO_OCHO,
 };
 
 struct Captura {
@@ -96,16 +112,16 @@ impl Verificacion {
     /// Con el canal ya en hora, enciende el proceso, hace verificar el firmware
     /// y lo apaga.
     fn hacer(&self, v: &Variante, regs: &Registros, pb: &Registros) -> Result<(), Fallo> {
-        arranque::preparar(regs, pb, v.siete_cinco);
+        arranque::preparar(regs, pb, v.siete_cinco, v.ocho);
         contrafuerte::reiniciar_canal(regs, &CANAL)?;
         if contrafuerte::autenticado(regs, &CANAL) {
             arranque::avisar_entrada(regs, false);
             return Ok(());
         }
-        arranque::energia(regs, Subsistema::Proceso, true)?;
+        arranque::energia(regs, Subsistema::Proceso, true, v.ocho)?;
         mmu::encender(regs, v.proceso, self.proceso.raiz());
         let r = mmu::invalidar(regs, v.proceso).and_then(|()| arranque::autenticar(regs, self.firmware_en, self.largo));
-        let apagado = arranque::energia(regs, Subsistema::Proceso, false);
+        let apagado = arranque::energia(regs, Subsistema::Proceso, false, v.ocho);
         arranque::avisar_entrada(regs, false);
         r.and(apagado)
     }
@@ -134,7 +150,11 @@ struct Ipu7 {
 
 pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorCamara>, Fallo> {
     let Contexto { aparato, avisos, firmware, mut diario, dato, .. } = contexto;
-    let v = if dato == PRIMER_DATO { &SIETE } else { &SIETE_CINCO };
+    let v = match dato {
+        PRIMER_DATO => &SIETE,
+        6 => &SIETE_CINCO,
+        _ => &OCHO,
+    };
     let aparato = aparato.pci()?;
     Capacidades::de(&aparato).despertar()?;
     aparato.bus_maestro(true).con("AparatoBusMaestro")?;
@@ -159,8 +179,8 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorCamara>, Fallo> 
     let verificacion = Verificacion { proceso, _firmware: imagen, firmware_en, largo };
     verificacion.hacer(v, &regs, &pb)?;
 
-    let enlace = arranque::Enlace::nuevo(&dma, &mut mmu)?;
-    let ordenes = Ordenes::nuevas(&dma, &mut mmu)?;
+    let enlace = arranque::Enlace::nuevo(&dma, &mut mmu, v.ocho)?;
+    let ordenes = Ordenes::nuevas(&dma, &mut mmu, v.ocho)?;
     let vectores =
         Vectores::pedir_de(&aparato, &avisos, AVISO_IRQ, 1, 1, &[ModoInterrupcion::Msi, ModoInterrupcion::Linea])?;
     diario.anotar(format!("{}: firmware {} verificado, interrupción {}", v.nombre, v.firmware, vectores.nombre()));
@@ -175,7 +195,7 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorCamara>, Fallo> 
         verificacion,
         enlace,
         ordenes,
-        phy: Phy::nuevo(v.siete_cinco),
+        phy: Phy::nuevo(v.siete_cinco, v.ocho),
         capturas: Default::default(),
         inservibles: 0,
         diario,
@@ -199,10 +219,10 @@ impl Ipu7 {
         let regs = &self.regs;
         self.inservibles = 0;
         self.ordenes.olvidar();
-        arranque::energia(regs, Subsistema::Entrada, true)?;
+        arranque::energia(regs, Subsistema::Entrada, true, self.v.ocho)?;
         mmu::encender(regs, self.v.entrada, self.mmu.raiz());
         mmu::invalidar(regs, self.v.entrada)?;
-        arranque::sincronizar_reloj(regs, self.v.siete_cinco)?;
+        arranque::sincronizar_reloj(regs, self.v.siete_cinco, self.v.ocho)?;
         self.phy.preparar(regs);
         regs.escribir32(TRAZA, 0x200);
         regs.escribir32(AVISO_BORRAR, AVISOS_MICRO);
@@ -233,7 +253,7 @@ impl Ipu7 {
         if let Err(f) = self.enlace.parar(&self.regs) {
             self.diario.avisar(f.texto);
         }
-        match arranque::energia(&self.regs, Subsistema::Entrada, false) {
+        match arranque::energia(&self.regs, Subsistema::Entrada, false, self.v.ocho) {
             Ok(()) => true,
             Err(f) => {
                 self.diario.avisar(f.texto);
