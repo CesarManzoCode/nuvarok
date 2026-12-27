@@ -1,0 +1,11 @@
+Lo que hay en las órdenes fijas de `main.rs` sale de libfprint (https://gitlab.freedesktop.org/libfprint/libfprint)
+y sigue bajo su licencia, GNU LGPL 2.1 o posterior (entera en `LGPL-2.1.txt`,
+aquí al lado), no bajo la MIT del resto del repositorio. Los datos se sacaron de
+los arreglos de cada archivo, sin cambiar los bytes.
+
+PREPARAR_TOMA, TOMAR y las demás órdenes  libfprint/drivers/nb1010.c
+
+Derechos de autor, como los declaran esos archivos:
+
+  2021 Huan Wang <fredwanghuan@gmail.com>
+  2011-2012 Andrej Krutak <dev@andree.sk>

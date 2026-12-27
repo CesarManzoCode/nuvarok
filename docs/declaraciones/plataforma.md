@@ -7,6 +7,9 @@ depende_de: [buses, controlador, catalogo, anfitrion, administrador, biblioteca,
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-031, D-035, D-061]
 errores: [E-314]
 zonas_protegidas:
+  - ruta: usuario/buses/src/plataforma.rs#acelerador
+    huella: ""
+    motivo: "Cada contexto de acelerador lo usa solo la conexión que lo creó. Quitarlo deja que un programa lea y ejecute en la memoria de otro."
   - ruta: usuario/buses/src/plataforma/concesion.rs#para
     huella: ""
     motivo: "Qué memoria física se concede al que maneja un aparato del ACPI. Conceder de más deja que un módulo escriba en cualquier parte de la máquina."
@@ -16,6 +19,12 @@ zonas_protegidas:
   - ruta: usuario/buses/src/plataforma/rescate.rs#rescatar
     huella: ""
     motivo: "Devuelve los ventiladores cuando el proceso muere. Corre en el manejador de pánico: no puede reservar memoria ni tomar candados."
+  - ruta: usuario/buses/src/plataforma.rs#peticion
+    huella: ""
+    motivo: "Las órdenes de huella solo de la conexión de usuarios. Abrirlas deja que cualquier programa exporte, borre o registre huellas."
+  - ruta: usuario/buses/src/servicio.rs#atender_conexion
+    huella: ""
+    motivo: "Da la conexión que maneja huellas solo por la primera conexión, la de sistema."
 ---
 
 # plataforma
@@ -23,7 +32,8 @@ zonas_protegidas:
 La familia de lo que es del equipo y no de un bus ni de un periférico: batería y cargador,
 tapa y botones, brillo, luces, sensores y ventiladores, perfiles, límites de carga,
 vigilantes, TPM, IPMI, huella y aceleradores. La aloja [buses](buses.md) en su propio hilo.
-Investigación: [I-083](../investigacion/externa/I-083.md).
+Investigación: [I-083](../investigacion/externa/I-083.md) y, para huella y aceleradores,
+[I-118](../investigacion/externa/I-118.md).
 
 ## Qué hace y qué promete
 
@@ -51,6 +61,30 @@ Módulos escritos: [batería y adaptador](ctl-plataforma-bateria-acpi.md),
 [procesador](ctl-plataforma-sensores-cpu.md), [movimiento y luz](ctl-plataforma-movimiento-luz.md),
 [vigilantes](ctl-plataforma-vigilantes.md), [IPMI](ctl-plataforma-ipmi.md) y
 [luces](ctl-plataforma-rgb.md).
+
+Por marca de equipo: [acer](ctl-plataforma-acer.md), [alienware](ctl-plataforma-alienware.md), [apple](ctl-plataforma-apple.md), [apple-gmux](ctl-plataforma-apple-gmux.md), [asus](ctl-plataforma-asus.md), [dell](ctl-plataforma-dell.md), [dell-ddv](ctl-plataforma-dell-ddv.md), [framework](ctl-plataforma-framework.md), [fujitsu](ctl-plataforma-fujitsu.md), [gigabyte](ctl-plataforma-gigabyte.md), [hp](ctl-plataforma-hp.md), [huawei](ctl-plataforma-huawei.md), [lenovo-ideapad](ctl-plataforma-lenovo-ideapad.md), [lenovo-thinkpad](ctl-plataforma-lenovo-thinkpad.md), [lenovo-wmi](ctl-plataforma-lenovo-wmi.md), [lg](ctl-plataforma-lg.md), [msi](ctl-plataforma-msi.md), [msi-ec](ctl-plataforma-msi-ec.md), [samsung](ctl-plataforma-samsung.md), [sony](ctl-plataforma-sony.md), [sony-spic](ctl-plataforma-sony-spic.md), [surface](ctl-plataforma-surface.md), [surface-botones](ctl-plataforma-surface-botones.md), [toshiba](ctl-plataforma-toshiba.md).
+
+De NPU: [Intel](ctl-plataforma-npu-intel.md) y [AMD](ctl-plataforma-npu-amd.md). De huella
+(comparten [lector-huella](lector-huella.md)): [Goodix](ctl-plataforma-huella-goodix.md), [Synaptics](ctl-plataforma-huella-synaptics.md), [ELAN](ctl-plataforma-huella-elan.md), [Egis](ctl-plataforma-huella-egis.md), [FPC](ctl-plataforma-huella-fpc.md), [FocalTech](ctl-plataforma-huella-focaltech.md), [Realtek](ctl-plataforma-huella-realtek.md), [MicroarrayTech](ctl-plataforma-huella-mafp.md), [Validity](ctl-plataforma-huella-validity.md), [AuthenTec](ctl-plataforma-huella-authentec.md), [UPEK](ctl-plataforma-huella-upek.md), [NextBiometrics](ctl-plataforma-huella-nextbiometrics.md), [Veridicom](ctl-plataforma-huella-veridicom.md), [U.are.U](ctl-plataforma-huella-uareu.md), [SecuGen](ctl-plataforma-huella-secugen.md).
+
+### Aceleradores
+El cliente crea un contexto (`CrearContexto` o `CrearContextoColumnas`), reserva memoria en él
+(`Reservar`, `ReservarEn` con la zona), crea colas y manda trabajos (`Enviar`, o
+`ConfigurarUnidad` y `Ejecutar`); el fin llega como suceso con la secuencia. El programa
+compilado lo trae el cliente. Cada contexto es de la conexión que lo creó: otra no lo usa, y al
+irse se destruye. La NPU que no entiende una orden contesta `NoSoportado`.
+
+### Huella
+`Inscribir`, `Verificar`, `Identificar`, `Cancelar`, `Listar`, `Borrar`, `BorrarTodas`,
+`Exportar` e `Importar`; lo que pasa llega como sucesos. El servicio
+[usuarios](usuarios.md) las guarda cifradas y entra con ellas.
+
+Las huellas son solo de `usuarios`: las órdenes `Huella` y sus avisos van únicamente por las
+conexiones que `buses` da con `CONECTAR_HUELLA`, y eso solo lo acepta por su primera
+conexión, la de `sistema`, que se la pasa a `usuarios` al lanzarlo. Las demás conexiones con
+la familia (escritorio, consola, programas) reciben `Rechazado` y ningún aviso de huella; la
+orden de texto `huella` contesta lo mismo. Al cerrarse una conexión con huella se cancela la
+lectura en curso.
 
 ### Lo que se busca aparte
 Las salidas de vídeo con `_BCL` (`acpi-ambito/salida-de-video`), las zonas térmicas de DSDT y
@@ -98,6 +132,9 @@ Textos, órdenes de texto, plazos y niveles de aviso.
   máximo; una curva sin sensor no manda nada.
 - El rescate: huecos fijos, sin reservar memoria.
 
+Las huellas (`#peticion`, `buses/src/servicio.rs#atender_conexion` y quién pide
+`CONECTAR_HUELLA`): abrirlas a otra conexión deja exportar y borrar las huellas de todos.
+
 ## Dónde tener más cuidado
 - Un controlador con una orden larga está `ocupado`: no preguntarle desde el hilo.
 - Los números de parte no se repiten mientras el proceso vive.
@@ -107,12 +144,7 @@ Ninguna: nada se compiló ni se probó.
 
 ## Lo que falta
 - `PideSoltar` / `Soltado` lo atiende un solo cliente (`sistema`); si otro suscriptor contestara primero, valdría su respuesta.
-- Módulos: luces y RGB, sensores sueltos, sensores de movimiento, luz y proximidad, perfiles,
-  límites de carga, teclas especiales, vigilantes, IPMI, huella, aceleradores y los de cada
-  marca. El trait y el protocolo ya tienen sus clases y órdenes; hoy no hay quien las
-  conteste.
 - Las salidas de vídeo, las zonas térmicas y los WMI solo se buscan si `buses` ya arrancó por
   otro aparato suyo.
 - Los aparatos hallados aparte no se reintentan si no arrancan.
 - Un fallo de memoria que mata al proceso no pasa por el rescate.
-- Un aparato USB (huella) no se puede tomar por el canal de la familia.

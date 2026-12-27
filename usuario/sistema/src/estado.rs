@@ -21,6 +21,7 @@ use nv::{Canal, Error, Manija, Proceso, print, println};
 use politica_energia::protocolo::{accion, aviso};
 use teclado::{Accion, Opciones, Teclado};
 use usb::EventoUsb;
+use usuarios::PasoHuella;
 
 use crate::aplicar::{self, Aplicador};
 use crate::base::{self, Base};
@@ -109,6 +110,14 @@ enum Modo {
     Disco(Renglon),
 }
 
+/// Entrar con huella desde la consola: la conexión que lee, cuándo volver a
+/// preguntarle y lo último que se dijo.
+struct HuellaEntrada {
+    usuarios: usuarios::Cliente,
+    proxima: Instante,
+    dicho: String,
+}
+
 enum Pendiente {
     Salir(u32),
     Energia(u32),
@@ -173,6 +182,8 @@ pub struct Estado {
     /// Sesiones que ya abrieron su intérprete.
     con_interprete: Vec<u32>,
     cpu_antes: (u64, u64),
+    /// La lectura de huella que corre mientras se pide la contraseña.
+    huella_entrada: Option<HuellaEntrada>,
     /// La conexión con `ancla` con que la consola prueba el super sudo del
     /// dueño: siempre la misma, para que las claves malas hagan esperar.
     llave_consola: Option<entorno::ancla::Ancla>,
@@ -234,6 +245,7 @@ impl Estado {
             con_interprete: Vec::new(),
             cpu_antes: (0, 0),
             llave_consola: None,
+            huella_entrada: None,
             impresion_con_almacen: false,
             impresion_con_buses: false,
         }
@@ -742,6 +754,79 @@ impl Estado {
         let sesion = self.armar_sesion(otra.usuarios, usuarios::cliente::Entrada { info: otra.info, archivos: otra.archivos })?;
         self.iniciar(s, sesion, true);
         Ok(())
+    }
+
+    /// Si la cuenta activó entrar con huella, empieza a leer; la contraseña
+    /// sigue valiendo.
+    fn ofrecer_huella(&mut self, nombre: &str) -> bool {
+        let Some(primera) = self.maquina.as_ref().and_then(|m| m.usuarios.as_ref()) else { return false };
+        let empezada = primera.abrir_conexion().and_then(|c| {
+            let c = c.con_origen("consola");
+            c.huella_entrar(nombre).map(|()| c)
+        });
+        match empezada {
+            Ok(usuarios) => {
+                let proxima = Instante::ahora();
+                self.huella_entrada = Some(HuellaEntrada { usuarios, proxima, dicho: String::new() });
+                true
+            }
+            Err(e) => {
+                // Sin haberla activado no hay nada que decir.
+                if !e.es(usuarios::ErrorUsuarios::NoExiste) {
+                    println!("sin huella: {}", e);
+                }
+                false
+            }
+        }
+    }
+
+    fn soltar_huella(&mut self) {
+        if let Some(h) = self.huella_entrada.take() {
+            // Si ya terminó, no hay nada que cancelar.
+            let _ = h.usuarios.huella_cancelar();
+        }
+    }
+
+    fn mirar_huella(&mut self, s: &mut Servidor) {
+        let Some(mut h) = self.huella_entrada.take() else { return };
+        let (estado, entrada) = match h.usuarios.huella_estado() {
+            Ok(x) => x,
+            Err(e) => {
+                println!("\nsin huella: {}", e);
+                self.repintar();
+                return;
+            }
+        };
+        if let Some(entrada) = entrada {
+            println!();
+            self.modo = Modo::Terminal;
+            match self.armar_sesion(h.usuarios, entrada) {
+                Ok(sesion) => {
+                    self.reintentos = 0;
+                    self.iniciar(s, sesion, true);
+                }
+                Err(t) => {
+                    println!("no se pudo entrar: {}", t);
+                    self.pedir_nombre();
+                }
+            }
+            return;
+        }
+        let (texto, sigue) = match estado.paso {
+            PasoHuella::Repetir => (estado.texto, true),
+            PasoHuella::NoCoincide => (String::from("el dedo no coincide: escriba la contraseña"), false),
+            PasoHuella::Fallo => (format!("sin huella: {}", estado.texto), false),
+            _ => (String::new(), true),
+        };
+        if !texto.is_empty() && texto != h.dicho {
+            println!("\n{}", texto);
+            self.repintar();
+            h.dicho = texto;
+        }
+        if sigue {
+            h.proxima = Instante::ahora().mas(Duracion::desde_ms(200));
+            self.huella_entrada = Some(h);
+        }
     }
 
     fn intentar(&mut self, s: &mut Servidor, nombre: &str, clave: &[u8]) {
@@ -1440,14 +1525,20 @@ impl Estado {
         };
         match (core::mem::replace(&mut self.modo, Modo::Terminal), texto) {
             (Modo::Nombre(_), Some(nombre)) if !nombre.trim().is_empty() => {
-                self.modo = Modo::Clave(String::from(nombre.trim()), Renglon::pedir(String::from("contraseña: "), true));
+                let nombre = String::from(nombre.trim());
+                let pregunta = if self.ofrecer_huella(&nombre) { "contraseña (o ponga el dedo): " } else { "contraseña: " };
+                self.modo = Modo::Clave(nombre, Renglon::pedir(String::from(pregunta), true));
             }
             (Modo::Clave(nombre, _), Some(clave)) => {
+                self.soltar_huella();
                 let mut clave = clave.into_bytes();
                 self.intentar(s, &nombre, &clave);
                 borrar(&mut clave);
             }
-            (Modo::Nombre(_) | Modo::Clave(..), _) => self.pedir_nombre(),
+            (Modo::Nombre(_) | Modo::Clave(..), _) => {
+                self.soltar_huella();
+                self.pedir_nombre();
+            }
             (Modo::Reabrir(_), _) => {
                 if self.instalada() {
                     self.pedir_nombre();
@@ -1753,6 +1844,7 @@ impl Atender for Estado {
         if self.bloqueo.is_none() && !self.sesiones.is_empty() {
             propio = propio.min(self.proxima_inactividad.plazo());
         }
+        let propio = self.huella_entrada.as_ref().map_or(propio, |h| propio.min(h.proxima.plazo()));
         self.teclado.proximo_plazo().map_or(propio, |t| propio.min(t.plazo()))
     }
 
@@ -1786,6 +1878,14 @@ impl Atender for Estado {
         }
         if self.tras_instalar.as_ref().and_then(|x| x.1).is_some_and(Instante::vencido) {
             self.entrar_instalado(s);
+        }
+        if self.huella_entrada.as_ref().is_some_and(|h| h.proxima.vencido()) {
+            // Si ya no se está pidiendo la contraseña, sobra.
+            if matches!(self.modo, Modo::Clave(..)) {
+                self.mirar_huella(s);
+            } else {
+                self.soltar_huella();
+            }
         }
     }
 }

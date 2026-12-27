@@ -197,6 +197,21 @@ impl Servicio {
             let limitada = self.conexiones[i].2.is_some();
             let resultado = match partir(&p.datos) {
                 Some((operacion::ESTADO | operacion::ORDEN | operacion::CONECTAR_FAMILIA | operacion::ALMACEN, _)) if limitada => Err(Error::SinDerechos),
+                // Las huellas, solo por la primera conexión (la de `sistema`, que
+                // se la da a `usuarios`): sus copias no la heredan.
+                Some((operacion::CONECTAR_HUELLA, _)) if clave != CONEXIONES => Err(Error::SinDerechos),
+                Some((operacion::CONECTAR_HUELLA, _)) => match p.manijas.pop() {
+                    Some(m) if m.tipo == Some(TipoObjeto::Canal) => {
+                        match self.familias.iter_mut().find(|(n, _, _)| *n == "plataforma") {
+                            Some((_, _, f)) => {
+                                f.conectar_con_huella(Canal::desde_manija(m.manija));
+                                Ok(Some(String::new()))
+                            }
+                            None => Err(Error::NoEncontrado),
+                        }
+                    }
+                    _ => Err(Error::TipoIncorrecto),
+                },
                 Some((operacion::ESTADO, _)) => Ok(Some(self.describir())),
                 Some((operacion::ORDEN, linea)) => self.orden(i, p.id, linea).map(|()| None),
                 // La de `entorno::llamar` sirve a quien une conexiones ya repartidas

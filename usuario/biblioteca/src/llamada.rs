@@ -1683,6 +1683,12 @@ pub fn aparato_dominio_dma(aparato: Bruta) -> Result<Bruta, Error> {
     sys!(Llamada::AparatoDominioDma, aparato as u64).manija()
 }
 
+/// Dirección física de una memoria contigua, para lo que el aparato lee por
+/// fuera de la IOMMU.
+pub fn aparato_direccion_fisica(aparato: Bruta, memoria: Bruta, desplazamiento: u64, largo: u64) -> Result<u64, Error> {
+    sys!(Llamada::AparatoDireccionFisica, aparato as u64, memoria as u64, desplazamiento, largo).valor()
+}
+
 /// Habilita o quita el acceso del aparato al bus (bus master).
 pub fn aparato_bus_maestro(aparato: Bruta, habilitar: bool) -> Result<(), Error> {
     sys!(Llamada::AparatoBusMaestro, aparato as u64, habilitar as u64).nada()

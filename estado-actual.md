@@ -526,7 +526,7 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] Pila 802.11 y servicio; faltan WPS, Wi-Fi Direct y Passpoint ([wifi](docs/declaraciones/wifi.md), [wifi-80211](docs/declaraciones/wifi-80211.md))
   - [~] Seguridad WEP, WPA, WPA2, WPA3 y 802.1X ([wifi-seguridad](docs/declaraciones/wifi-seguridad.md))
   - [~] Punto de acceso con DHCP y NAT IPv4, y monitor ([wifi](docs/declaraciones/wifi.md))
-  - [ ] Intel
+  - [~] Intel, de la serie 1000 al BE211; en curso los límites de potencia de cada equipo, radar y despertar por la red ([intel](docs/declaraciones/ctl-wifi-intel.md), [intel-dvm](docs/declaraciones/ctl-wifi-intel-dvm.md))
   - [~] Realtek PCIe a/b/g/n; faltan ac, ax y be ([realtek-n-pcie](docs/declaraciones/ctl-wifi-realtek-n-pcie.md), [realtek-g](docs/declaraciones/ctl-wifi-realtek-g.md))
   - [~] Realtek USB a/b/g/n; faltan ac, ax y be ([realtek-n-usb](docs/declaraciones/ctl-wifi-realtek-n-usb.md), [realtek-g](docs/declaraciones/ctl-wifi-realtek-g.md))
   - [~] Realtek SDIO, 8723BS; faltan los demás ([realtek-n-sdio](docs/declaraciones/ctl-wifi-realtek-n-sdio.md))
@@ -632,13 +632,13 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] Sensores ITE ([ite](docs/declaraciones/ctl-plataforma-ite.md))
   - [~] Sensores Fintek ([fintek](docs/declaraciones/ctl-plataforma-fintek.md))
   - [~] Sensores de movimiento y de luz, también por el concentrador HID ([movimiento-luz](docs/declaraciones/ctl-plataforma-movimiento-luz.md))
-  - [ ] Lectores de huella
+  - [~] Lectores de huella de 15 marcas, para entrar en la consola y para el super sudo; falta en la pantalla de bloqueo ([huella](docs/declaraciones/huella.md), [lector-huella](docs/declaraciones/lector-huella.md))
   - [~] TPM 1.2 y 2.0; falta repartirlo entre clientes ([ctl-plataforma-tpm](docs/declaraciones/ctl-plataforma-tpm.md))
   - [~] Vigilantes de hardware ([vigilantes](docs/declaraciones/ctl-plataforma-vigilantes.md))
   - [~] IPMI por KCS, SMIC, BT y SSIF ([ipmi](docs/declaraciones/ctl-plataforma-ipmi.md))
   - [~] Iluminación RGB, con Logitech y Razer en su controlador de entrada ([rgb](docs/declaraciones/ctl-plataforma-rgb.md))
-  - [ ] NPU de Intel
-  - [ ] NPU de AMD
+  - [~] NPU de Intel ([npu-intel](docs/declaraciones/ctl-plataforma-npu-intel.md))
+  - [~] NPU de AMD; falta AIE4 ([npu-amd](docs/declaraciones/ctl-plataforma-npu-amd.md))
 - [ ] 41. Máquinas virtuales como anfitrión de Nuvarok
   - [~] virtio: transportes, red, memoria dinámica, azar, consola y vsock; faltan disco y entrada ([virtio](docs/declaraciones/virtio.md), [virtio-net](docs/declaraciones/ctl-red-virtio-net.md), [virtio-balloon](docs/declaraciones/ctl-buses-virtio-balloon.md))
   - [~] Hyper-V: VMBus, red, pantalla, hora, apagado y memoria dinámica; faltan disco y entrada ([hv-vmbus](docs/declaraciones/ctl-buses-hv-vmbus.md), [hv-netvsc](docs/declaraciones/ctl-red-hv-netvsc.md))

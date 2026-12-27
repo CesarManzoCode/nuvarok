@@ -47,6 +47,10 @@ máquina se apaga. El contrato con los programas está en `entorno::sistema`.
   de `sistema.entrada_automatica`. Después corre `sistema.al_entrar` con
   `interprete.elf -c`, y el escritorio si lo dice
   `sistema.escritorio_al_entrar`.
+- **Huella** (2026-12-27, escrito, sin compilar ni probar): al lanzar `usuarios` le pasa la
+  conexión con [plataforma](plataforma.md) que maneja huellas, pedida a `buses` sin esperar.
+  En la consola, tras el nombre, si la cuenta activó entrar con huella se lee el dedo mientras
+  se pide la contraseña, que sigue valiendo; si el dedo falla queda la contraseña.
 - **Personalidad** (P-13, D-055): la elige el usuario en `sistema.personalidad`.
   Con «ninguna» no se lanzan `linux.elf` ni `distribuciones.elf` ni se dan
   conexiones con ellas. El instalador las pide él, ya elegida la personalidad.

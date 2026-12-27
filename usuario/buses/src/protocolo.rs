@@ -36,6 +36,10 @@ pub mod operacion {
     /// Dónde guarda lo suyo una familia: su nombre y un canal con `archivos`
     /// adjunto.
     pub const ALMACEN: u32 = 9;
+    /// Una conexión con `plataforma` que puede manejar las huellas, con el canal
+    /// adjunto. Solo se atiende por la primera conexión con el servicio: es para
+    /// `usuarios`.
+    pub const CONECTAR_HUELLA: u32 = 10;
 }
 
 /// Bytes de texto de una respuesta como mucho.

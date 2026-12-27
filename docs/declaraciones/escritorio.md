@@ -54,7 +54,7 @@ con la sesión y los canales `video` y `usb`; al salir vuelve la consola.
 - `pantalla.grafica` y `pantalla.principal` eligen gráfica y monitor principales;
   `pantalla.dedicada = apagada` baja la corriente de las que no muestran nada.
 - Lanzador que filtra al escribir (los programas con ventana y los del
-  sistema; estos últimos en una terminal propia del escritorio) y menú de salir,
+  sistema; estos últimos en una terminal propia del escritorio, y «Huellas») y menú de salir,
   suspender, reiniciar y apagar.
 - Con la personalidad de Linux elegida, el lanzador lista además sus aplicaciones con su distribución y
   «Distribuciones de Linux…». No llama él a `EJECUTAR`: abre `aplicaciones.elf`,

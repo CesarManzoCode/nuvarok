@@ -98,6 +98,9 @@ pub trait Hospedada {
     }
     /// Una conexión con su protocolo propio; sin él, se cierra.
     fn conectar(&mut self, _canal: Canal) {}
+    /// Como `conectar`, para quien puede manejar las huellas (`usuarios`); sin
+    /// ellas la familia no la tiene y se cierra.
+    fn conectar_con_huella(&mut self, _canal: Canal) {}
     /// Dónde guardar lo suyo: un canal con `archivos`. Solo lo da quien tiene
     /// la conexión con el servicio.
     fn almacen(&mut self, _archivos: Canal) {}

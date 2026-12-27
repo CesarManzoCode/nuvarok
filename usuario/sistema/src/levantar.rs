@@ -276,10 +276,17 @@ pub fn sesion_dueno(
 
 fn lanzar_usuarios(base: &Base, grupo: &Grupo, archivos: &archivos::Cliente) -> Result<(usuarios::Cliente, Proceso), String> {
     let (nuestro, suyo) = base::par()?;
-    let entregas = vec![
+    let mut entregas = vec![
         base::entrega(suyo, usuarios::NOMBRE_CANAL),
         base::entrega(conexion_archivos(archivos)?, usuarios::NOMBRE_ARCHIVOS),
     ];
+    // Sin ella `usuarios` corre igual, sin huella.
+    if let Some(b) = &base.buses {
+        match base::conectar_huellas(b) {
+            Ok(c) => entregas.push(base::entrega(c, usuarios::NOMBRE_PLATAFORMA)),
+            Err(t) => nv::println!("sistema: usuarios corre sin huella: {}", t),
+        }
+    }
     let l = base.lanzar(grupo, "usuarios.elf", entregas)?;
     Ok((usuarios::Cliente::nuevo(nuestro).con_plazo(ESPERA), l.proceso))
 }
