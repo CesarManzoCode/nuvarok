@@ -39,6 +39,8 @@ const LEER_CARGA: u64 = 0x1103;
 const FIJAR_CARGA: u64 = 0x1003;
 const LEER_LUZ: u64 = 0x0602;
 const FIJAR_LUZ: u64 = 0x0702;
+const LEER_BLOQUEO_FN: u64 = 0x0604;
+const FIJAR_BLOQUEO_FN: u64 = 0x0704;
 /// El firmware guarda el nivel de la luz multiplicado por dos.
 const PASO: u8 = 2;
 const NIVEL_MAXIMO: u32 = 2;
@@ -48,6 +50,7 @@ enum Clave {
     Teclas,
     Limite,
     LuzTeclado,
+    BloqueoFn,
 }
 
 struct Huawei {
@@ -101,6 +104,17 @@ impl Huawei {
         self.pedir(FIJAR_CARGA | (u64::from(inicio) << 16) | (u64::from(fin) << 24)).map(drop)
     }
 
+    /// 1 quitado y 2 puesto, en el primer byte distinto de cero.
+    fn bloqueo_fn(&self) -> Result<bool, Fallo> {
+        // Tampoco aquí se mira el resultado.
+        let r = self.una_vez(LEER_BLOQUEO_FN)?;
+        match r.iter().skip(1).find(|v| **v != 0) {
+            Some(1) => Ok(false),
+            Some(2) => Ok(true),
+            otro => Err(Fallo::no_soportado(&format!("un bloqueo de Fn que contesta {:?}", otro))),
+        }
+    }
+
     fn nivel(&self) -> Result<u32, Fallo> {
         let crudo = self.pedir(LEER_LUZ)?.get(2).copied().ok_or_else(|| Fallo::protocolo("respuesta corta"))?;
         let nivel = u32::from(crudo / PASO);
@@ -143,6 +157,7 @@ impl Equipo for Huawei {
     fn leer(&mut self, clave: Clave) -> Result<Lectura, Fallo> {
         Ok(match clave {
             Clave::Teclas => Lectura::Nada,
+            Clave::BloqueoFn => Lectura::Interruptor(self.bloqueo_fn()?),
             Clave::LuzTeclado => niveles(self.nivel()?, NIVEL_MAXIMO),
             Clave::Limite => {
                 let (inicio, fin) = self.limite()?;
@@ -155,6 +170,9 @@ impl Equipo for Huawei {
 
     fn ordenar(&mut self, clave: Clave, orden: &Orden) -> Result<Respuesta, Fallo> {
         match (clave, orden) {
+            (Clave::BloqueoFn, Orden::Interruptor(si)) => {
+                self.pedir(FIJAR_BLOQUEO_FN | ((u64::from(*si) + 1) << 16))?;
+            }
             (Clave::LuzTeclado, Orden::Brillo(n)) => {
                 if *n > NIVEL_MAXIMO {
                     return Err(fuera("nivel de la luz del teclado"));
@@ -228,6 +246,12 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPlataforma>, Fallo> 
                 h.partes.agregar(Clase::LimiteCarga, "límites de carga", Clave::Limite);
             }
             Err(f) => diario.anotar(format!("límite de carga: {}", f)),
+        }
+        match h.bloqueo_fn() {
+            Ok(_) => {
+                h.partes.agregar(Clase::Interruptor, "bloqueo de Fn", Clave::BloqueoFn);
+            }
+            Err(f) => diario.anotar(format!("bloqueo de Fn: {}", f)),
         }
         match h.nivel() {
             Ok(_) => {

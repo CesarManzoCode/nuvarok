@@ -35,6 +35,10 @@ const LUZ: u64 = 0x400;
 const CARGA: u64 = 0x61;
 const CARGA_NUEVA: u32 = 0x10c;
 const VENTILADOR: u64 = 0x33;
+const BLOQUEO_FN: u64 = 0x407;
+const MODO_LECTURA: u64 = 0xbf;
+/// Va por `WMBB`.
+const CARGA_POR_USB: u32 = 0x10b;
 /// `OREP`: quedarse con los sucesos.
 const INTERCEPTAR: u64 = 4;
 /// El tope de la batería cuidada.
@@ -54,6 +58,9 @@ enum Clave {
     Limite(bool),
     LuzTeclado,
     Perfil,
+    /// Un ajuste de `WMAB` de sí o no.
+    Ajuste(u64),
+    CargaPorUsb,
 }
 
 struct Lg {
@@ -80,9 +87,9 @@ impl Lg {
         }
     }
 
-    fn wmbb(&self, operacion: u32, valor: u32) -> Result<Valor, Fallo> {
+    fn wmbb(&self, cual: u32, operacion: u32, valor: u32) -> Result<Valor, Fallo> {
         let mut b = vec![0u8; 32];
-        for (en, v) in [(0usize, CARGA_NUEVA), (4, operacion), (16, valor)] {
+        for (en, v) in [(0usize, cual), (4, operacion), (16, valor)] {
             for (destino, x) in b.iter_mut().skip(en).zip(v.to_le_bytes()) {
                 *destino = x;
             }
@@ -90,10 +97,15 @@ impl Lg {
         self.acpi.evaluar("WMBB", &[Valor::Entero(0), Valor::Entero(1), Valor::Bytes(b)])
     }
 
+    /// Un sí o no de `WMBB`: va en el byte 0x10 de la respuesta.
+    fn byte_de_wmbb(&self, cual: u32) -> Result<u8, Fallo> {
+        let b = bytes(self.wmbb(cual, OBTENER as u32, 0)?)?;
+        b.get(0x10).copied().ok_or_else(|| Fallo::protocolo("respuesta WMBB corta"))
+    }
+
     fn limite(&self, nueva: bool) -> Result<u8, Fallo> {
         let v = if nueva {
-            let b = bytes(self.wmbb(OBTENER as u32, 0)?)?;
-            u64::from(b.get(0x10).copied().ok_or_else(|| Fallo::protocolo("respuesta WMBB corta"))?)
+            u64::from(self.byte_de_wmbb(CARGA_NUEVA)?)
         } else {
             self.obtener(CARGA)?
         };
@@ -170,6 +182,8 @@ impl Equipo for Lg {
     fn leer(&mut self, clave: Clave) -> Result<Lectura, Fallo> {
         Ok(match clave {
             Clave::Teclas => Lectura::Nada,
+            Clave::Ajuste(cual) => Lectura::Interruptor(self.obtener(cual)? != 0),
+            Clave::CargaPorUsb => Lectura::Interruptor(self.byte_de_wmbb(CARGA_POR_USB)? != 0),
             Clave::LuzTeclado => niveles(self.nivel()?, 2),
             Clave::Perfil => perfiles(&DE_VENTILADOR, (self.obtener(VENTILADOR)? & 3) as u32),
             Clave::Limite(nueva) => {
@@ -182,6 +196,12 @@ impl Equipo for Lg {
     fn ordenar(&mut self, clave: Clave, orden: &Orden) -> Result<Respuesta, Fallo> {
         match (clave, orden) {
             (Clave::LuzTeclado, Orden::Brillo(n)) => self.fijar_nivel(*n)?,
+            (Clave::Ajuste(cual), Orden::Interruptor(si)) => {
+                self.wmab(cual, FIJAR, u64::from(*si))?;
+            }
+            (Clave::CargaPorUsb, Orden::Interruptor(si)) => {
+                self.wmbb(CARGA_POR_USB, FIJAR as u32, u32::from(*si))?;
+            }
             (Clave::Perfil, Orden::Perfil(p)) => {
                 let modo = u64::from(codigo_de(&DE_VENTILADOR, *p)?);
                 // El modo va repetido en los bits 0-1 y 4-5.
@@ -189,7 +209,7 @@ impl Equipo for Lg {
             }
             (Clave::Limite(nueva), Orden::LimiteCarga { inicio: None, fin: Some(f) }) if *f == CUIDADO || *f == 100 => {
                 if nueva {
-                    self.wmbb(FIJAR as u32, u32::from(*f))?;
+                    self.wmbb(CARGA_NUEVA, FIJAR as u32, u32::from(*f))?;
                 } else {
                     self.wmab(CARGA, FIJAR, u64::from(*f))?;
                 }
@@ -252,6 +272,16 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPlataforma>, Fallo> 
         if l.obtener(VENTILADOR).is_ok_and(|v| v & 3 <= 2) {
             l.partes.agregar(Clase::Perfil, "modo de ventilador", Clave::Perfil);
         }
+    }
+    if l.acpi.tiene("WMAB") {
+        for (cual, nombre) in [(BLOQUEO_FN, "bloqueo de Fn"), (MODO_LECTURA, "modo de lectura de la pantalla")] {
+            if l.obtener(cual).is_ok_and(|v| v <= 1) {
+                l.partes.agregar(Clase::Interruptor, nombre, Clave::Ajuste(cual));
+            }
+        }
+    }
+    if l.acpi.tiene("WMBB") && l.byte_de_wmbb(CARGA_POR_USB).is_ok_and(|v| v <= 1) {
+        l.partes.agregar(Clase::Interruptor, "carga por USB con el equipo apagado", Clave::CargaPorUsb);
     }
     // Los modelos viejos contestan por `WMAB` y los nuevos por `WMBB`.
     let por = [(false, "WMAB"), (true, "WMBB")].into_iter().find(|(nueva, m)| l.acpi.tiene(m) && l.limite(*nueva).is_ok());
