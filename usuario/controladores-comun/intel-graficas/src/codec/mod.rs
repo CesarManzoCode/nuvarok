@@ -15,6 +15,7 @@ mod lote;
 mod mfx;
 mod mpeg2;
 mod superficie;
+mod vp9;
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -183,7 +184,10 @@ impl Video {
         let lee = |norma, lado, bits| CapacidadCodec { norma, codifica: false, ancho_maximo: lado, alto_maximo: lado, bits };
         let mut v = Vec::from([lee(Norma::H264, 4096, 8), lee(Norma::H265, 4096, 8), lee(Norma::Jpeg, 8192, 8), lee(Norma::Mpeg2, 2048, 8)]);
         if self.chip.familia != Familia::Skylake {
-            v.push(lee(Norma::H265, 4096, 10));
+            v.extend([lee(Norma::H265, 4096, 10), lee(Norma::Vp9, 4096, 8)]);
+        }
+        if !matches!(self.chip.familia, Familia::Skylake | Familia::Broxton) {
+            v.push(lee(Norma::Vp9, 4096, 10));
         }
         v
     }
@@ -209,12 +213,13 @@ impl Video {
         let lector: Box<dyn Lector> = match p.norma {
             Norma::H264 => Box::new(h264::H264::default()),
             Norma::H265 => Box::new(hevc::Hevc::default()),
+            Norma::Vp9 => Box::new(vp9::Vp9::nuevo()),
             Norma::Jpeg => Box::new(jpeg::Jpeg::nuevo()),
             Norma::Mpeg2 => Box::new(mpeg2::Mpeg2::nuevo()),
             _ => return Err(Fallo::no_soportado(&format!("decodificar {:?}", p.norma))),
         };
         // En gen 9 solo el primer VDBOX lleva HCP.
-        let motor = if p.norma == Norma::H265 { 0 } else { self.turno % self.vdbox.len().max(1) };
+        let motor = if matches!(p.norma, Norma::H265 | Norma::Vp9) { 0 } else { self.turno % self.vdbox.len().max(1) };
         self.turno = self.turno.wrapping_add(1);
         self.ultimo_codec = self.ultimo_codec.checked_add(1).ok_or_else(|| Fallo::nuevo(Causa::Lleno, "se acabaron los números de códec"))?;
         self.codecs.insert(self.ultimo_codec, Abierto { cliente, motor, formato: p.formato, flujo: None, lector });
