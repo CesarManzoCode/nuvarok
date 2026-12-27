@@ -3,9 +3,9 @@ id: ctl-video-amdgpu
 tipo: declaracion
 capa: pieza
 codigo: usuario/controladores/video/amdgpu
-depende_de: [biblioteca, controlador, pantalla, video, video-atom, video-pantalla, video-gpu, video-aceleracion, video-dibujo]
+depende_de: [biblioteca, controlador, pantalla, video, video-atom, video-pantalla, video-gpu, video-aceleracion, video-dibujo, video-flujo]
 decisiones: [D-011, D-017, D-021, D-029, D-031, D-035, D-045, D-052]
-errores: [E-193, E-201, E-272]
+errores: [E-193, E-201, E-272, E-412]
 zonas_protegidas:
   - ruta: usuario/controladores/video/amdgpu/src/base/memoria.rs#Vram
     huella: ""
@@ -25,8 +25,8 @@ Módulo de las gráficas de AMD desde Vega hasta RDNA 4. Las integradas Renoir, 
 dejó el firmware, medidas y operaciones 2D por el procesador. Sus partes: [video-pantalla](video-pantalla.md),
 [video-gpu](video-gpu.md), [video-aceleracion](video-aceleracion.md),
 [video-dibujo](video-dibujo.md), [video-atom](video-atom.md) y el audio de la salida
-([sonido](sonido.md)). Investigación: [I-048](../investigacion/propia/I-048.md) e
-[I-087](../investigacion/externa/I-087.md).
+([sonido](sonido.md)). Investigación: [I-048](../investigacion/propia/I-048.md),
+[I-087](../investigacion/externa/I-087.md) e [I-124](../investigacion/externa/I-124.md).
 
 ## Qué hace y qué promete
 
@@ -35,7 +35,7 @@ Por bloque de hardware y versión: `dcn/v2_1` (pantalla), `gfx/v9` (gráficos, c
 dibujo), `gmc/v9` (memoria), `sdma/v4` (copias), `psp/v12`, `smu/v12`, `ih/v4`. Común a
 todas: `base` (aparato, tabla de descubrimiento, BIOS, memoria), `atom` y `gpu` (anillos,
 paquetes, sucesos). `arranque` los pone en marcha y `controlador_video` los presenta como
-`ControladorVideo`. `vcn` tiene el decodificador JPEG.
+`ControladorVideo`. `smu` es la energía de todas y `vcn`, el video comprimido.
 
 ### Qué camino toma cada gráfica
 `controlador_video::iniciar` elige por el número PCI: las cuatro de arriba van por `arranque`; toda
@@ -51,21 +51,51 @@ otra gráfica AMD, por `arranque_general`, que la reconoce por la versión de su
   vsync, EDID y conectores; puntero por hardware hasta 64×64 en DCN 2.0 a 4.1 si cada salida usa una
   tubería. Ver [video-pantalla](video-pantalla.md).
 - **2D:** por el procesador. No hay motor gráfico, dibujo ni interrupción.
-- **Medidas** (`smu/energia.rs`): tabla del procesador de energía en Van Gogh, Rembrandt, Raphael,
-  Mendocino, Phoenix y Strix; sensor y dos mensajes en Raven y Picasso; en las tarjetas, temperatura,
-  y vueltas del ventilador solo con SMU 11.
+- **Energía:** ver «Energía».
 - **Desconexión:** una tarjeta que se lee todo unos se da por `ausente`.
 - **Dormir:** al volver, si la memoria de video no se conservó, se vuelve a leer la pantalla. Una
   tarjeta que perdió la energía no recupera la imagen: no se sabe iniciarla ni ponerle modo.
 
-### Decodificador JPEG (`vcn/`)
-Solo en las cuatro integradas de `arranque`, con el motor gráfico en marcha. JPEG básico de 8 bits, 4:2:0, a un búfer
-`Nv12`: la luz primero y el color a `paso` × (alto redondeado a 16) bytes.
-- Se enciende con el primer códec y se apaga con el último o al dormir: no toca nada si no se usa.
-- `flujo_jpeg` recorre el cuadro, rechaza lo que el motor no lee y lo arma de nuevo sin lo ajeno; el tamaño se
-  comprueba contra el búfer antes de mandarlo.
-- Un cuadro a la vez, con 5 s de plazo. Con error o plazo vencido el trabajo falla con los registros y el motor
-  se apaga; el siguiente cuadro lo enciende de limpio. Si no se deja apagar, su memoria se retiene y no se usa más.
+### Energía (`smu/`)
+La de Renoir y Cezanne es `v12`. Las demás entran por `energia`, que elige por la versión del
+procesador de energía (MP1):
+- **Integradas** (Van Gogh, Rembrandt, Raphael, Mendocino, Phoenix, Strix): la tabla de medidas
+  (temperaturas, relojes, consumo), GFXOFF y el encendido del video y del JPEG, por mensajes. Raven,
+  Picasso y Raven 2: su sensor y dos mensajes de reloj. Lo demás lo gobierna el firmware de la máquina.
+- **Tarjetas** (`tarjeta`, con los datos de SMU 9 a 14 en `familias`): sensor y vueltas del ventilador
+  por el bloque térmico, que andan sin nada más. Si el procesador de energía contesta (su microcódigo lo
+  carga quien maneje el PSP): tabla de medidas, perfiles de carga, límite de consumo, topes de reloj,
+  GFXOFF, encendido del video, BACO y preparar la descarga (BOCO).
+- **Ventilador:** automático, fijo o curva de temperatura y por ciento, por el bloque térmico. Se guarda
+  lo que había; vuelve al automático al pasar de 95 grados, si el sensor no contesta, al dormir y al
+  cerrar. La curva la sigue `atender`.
+
+### Video comprimido (`vcn/`)
+Se anuncia en `Capacidades.codecs` lo que el chip trae y el módulo puede encender. **Todo lo que no es
+JPEG necesita que el PSP cargue el microcódigo** (`vcn/carga.rs#psp_cargar_video`), que hoy contesta que
+no: mientras tanto esas normas no se anuncian en ninguna gráfica.
+
+| Motor | Chips | Decodifica | Codifica |
+|---|---|---|---|
+| UVD 7 y VCE 4 | Vega 10, 12 y 20 | H.264, H.265 (8 y 10 bits), hasta 4096×4096 | H.264 (VCE), H.265 de 8 bits (UVD) |
+| VCN 1 | Raven, Picasso, Raven 2 | y VP9 | H.264, H.265 de 8 bits |
+| VCN 2 | Navi 1x, Renoir, Cezanne | hasta 8192×4352 | H.264, H.265 (8 y 10 bits) |
+| VCN 3 | Navi 2x, Van Gogh, Rembrandt, Raphael, Mendocino | y AV1 (menos 3.0.33) | igual (3.0.33 no trae codificador) |
+| VCN 4 y 5 | Navi 3x y 4x, Phoenix, Strix | igual | y AV1 (8 y 10 bits) |
+
+- El JPEG (VCN 2.0 a 5.0) no lleva microcódigo: anda en los dos caminos de arranque.
+- Sesiones: cada códec de decodificar tiene su contexto, sus mensajes y sus referencias; el motor se
+  enciende con el primero y se apaga con el último o al dormir. Un trabajo a la vez, con plazo; si no
+  termina, el motor se apaga, las sesiones se abren otra vez y falla con los registros.
+- Lo que entra al decodificador se lee con `video-flujo`; lo que no cuadra se rechaza antes de mandar.
+- Codificar: cuadros I y P con una referencia, sin cuadros B, hasta 4096×2304 a 30 cuadros por segundo,
+  con cuantizador fijo (0 a 51; 1 a 255 en AV1), tasa constante o variable. El origen es un búfer del
+  cuadro entero. El motor escribe la rebanada o el cuadro y el módulo antepone las cabeceras de
+  secuencia a los cuadros clave (en AV1, además el delimitador a todos).
+- JPEG: básico de 8 bits, 4:2:0, a un búfer `Nv12`: la luz primero y el color a `paso` × (alto
+  redondeado a 16) bytes. `flujo_jpeg` recorre el cuadro, rechaza lo que el motor no lee y lo arma de
+  nuevo sin lo ajeno; el tamaño se comprueba contra el búfer. Con error o plazo vencido (5 s) el motor se
+  apaga; si no se deja, su memoria se retiene y no se usa más.
 
 ### Base (`base/`)
 - `aparato`: comprueba que es de AMD, mapea BAR 0 (memoria de video visible),
@@ -118,22 +148,40 @@ Textos, plazos, y agregar versiones de bloques.
   cargar el módulo sin reiniciar la máquina no está garantizado.
 - Una rebanada de memoria no se puede quitar: quien destruye un búfer y lo sigue
   mapeado puede ver lo que después se reparta en ese tramo.
+- El tamaño de una memoria que llena el motor de video sale de la alineación con que él escribe, no de la
+  del flujo ([E-412](../errores/E-412.md)).
 
 ### Lo que falta
-- La mudanza al módulo (2026-12-25), las demás AMD y el JPEG (2026-12-26) no se han compilado ni probado.
+- La mudanza al módulo (2026-12-25), las demás AMD y el JPEG (2026-12-26), y la energía y el video
+  comprimido (2026-12-27) no se han compilado ni probado.
 - **En toda gráfica que no sea Renoir, Lucienne, Cezanne o Barceló:**
   - Cambiar de modo, encender un conector apagado, apagar una pantalla, segundo plano, curva de color y
     sonido por el cable: `NoSoportado`, antes de tocar nada.
   - Motor gráfico, copias por la gráfica, dibujo, MES y PSP: `motores` vacío; las órdenes y el dibujo contestan que no están.
-  - Relojes, consumo, topes, ventilador y reposo (GFXOFF, BACO, BOCO) de las tarjetas; vueltas del ventilador en
-    Vega, Navi 3x y 4x: no aparecen en `medidas`.
-  - Reinicio tras un cuelgue: no hay motor que se cuelgue; `reiniciar` contesta `NoSoportado`.
+  - Reinicio tras un cuelgue de la gráfica: no hay motor que se cuelgue; `reiniciar` contesta `NoSoportado`.
   - DCN 2.0.1, 2.0.3, 3.1.3 y 4.2, una salida que junta más de dos partes, más de cuatro tuberías en uso, el BIOS por la tabla VFCT y la
     tabla de descubrimiento en memoria del sistema: no arranca y sigue la imagen básica.
+- **Energía:**
+  - El microcódigo del procesador de energía de las tarjetas no se carga: sin él, solo sensor y
+    ventilador, y lo demás contesta que no está. Tampoco se sube la tabla de potencia ni se encienden
+    sus funciones (la tabla de medidas puede llegar en cero).
+  - `ControladorVideo` no tiene métodos para el ventilador, el límite de consumo, los topes de reloj,
+    GFXOFF, BACO ni la descarga: existen en `smu/tarjeta.rs` y nada del módulo los llama salvo el perfil
+    de carga y las medidas.
+  - Perfiles en las integradas y GFXOFF de Raven: `NoSoportado`.
+- **Video comprimido:**
+  - La carga del microcódigo por el PSP (`vcn/carga.rs#psp_cargar_video`). En Raven no se conocen los
+    mensajes para encender el video, y UVD y VCE de Vega se dan por encendidos.
+  - JPEG de VCN 1 (su anillo pide un parche que reinicia el puntero de lectura y comparte la energía con
+    el video) y JPEG a otro muestreo, progresivo o sin tablas: no se anuncia o falla con su motivo.
+  - Solo la primera instancia de VCN; VCN 2.5, 2.6, 4.0.3 y 5.0.1 (de centro de datos) no se manejan.
+    Sin modo de energía dinámica (DPG), interrupciones ni timbres: se consulta.
+  - Decodificar: el grano de película de AV1 no se aplica y repetir un cuadro ya decodificado falla.
+  - Codificar: cuadros B, varias rebanadas o mosaicos, VBAQ y pre-codificación, control de la tasa de
+    cuadros (se cuenta a 30), recortar el origen y, en el VCE, H.265. Las capacidades se anuncian sin
+    mirar la versión del firmware: si no la admite, abrir falla.
 - Varias pantallas a la vez, matriz de color, HDR, frecuencia variable, DSC, MST y brillo:
   `aplicar` y lo demás contestan `NoSoportado`.
-- Video comprimido: `NoSoportado` todo lo que no sea leer JPEG 4:2:0 en las cuatro integradas. Un JPEG progresivo, sin sus
-  tablas de Huffman o con otro muestreo falla con su motivo.
 - El servicio `video` todavía no ofrece los códecs a los programas.
 - Mostrar memoria de otra gráfica: `NoSoportado`.
 

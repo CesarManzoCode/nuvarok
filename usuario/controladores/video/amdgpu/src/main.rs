@@ -14,7 +14,7 @@
 //! | `psp` | seguridad: carga el microcódigo |
 //! | `smu` | energía, relojes y temperatura |
 //! | `ih` | interrupciones |
-//! | `vcn` | video comprimido: JPEG, H.264, H.265, VP9 y AV1 |
+//! | `vcn` | video comprimido: leer JPEG, H.264, H.265, VP9 y AV1; codificar H.264, H.265 y AV1 |
 //!
 //! Lo que no es de una versión: `base` (aparato, tabla de descubrimiento, BIOS,
 //! memoria), `atom` (el BIOS de video), `gpu` (junta los bloques de un chip:
