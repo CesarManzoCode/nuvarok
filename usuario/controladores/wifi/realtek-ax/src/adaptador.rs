@@ -1,7 +1,7 @@
-//! Toma el aparato. Hoy llega hasta aquí: enciende el MAC, carga el firmware,
-//! lee la memoria de fábrica y lo vuelve a apagar. La banda base, la radio y el
-//! camino de datos no están escritos, así que no ofrece interfaz de red y dice
-//! hasta dónde llegó.
+//! Toma el aparato. Hoy llega hasta aquí: enciende el chip, lee la memoria de
+//! fábrica, carga el firmware, prepara el MAC y lo vuelve a apagar. La banda
+//! base, la radio y el camino de datos no están escritos, así que no ofrece
+//! interfaz de red y dice hasta dónde llegó.
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -16,7 +16,7 @@ use realtek_wifi::{Regs, Via};
 use crate::archivo::Archivo;
 use crate::chip::{Chip, Parametros};
 use crate::transporte::{self, Bus};
-use crate::{descarga, efuse, encendido};
+use crate::{descarga, efuse, encendido, mac};
 
 /// El archivo de firmware más nuevo que esté instalado.
 fn pedir_firmware(archivos: &Firmware, par: &Parametros) -> Result<Archivo, Fallo> {
@@ -39,7 +39,7 @@ struct Visto {
     arranque_seguro: bool,
 }
 
-/// Enciende, carga y lee. Deja el chip apagado salga como salga.
+/// Enciende, lee, carga y prepara. Deja el chip apagado salga como salga.
 fn reconocer(r: &mut Regs<Bus>, par: &Parametros, archivo: &Archivo) -> Result<Visto, Fallo> {
     let chip = par.chip;
     let version = r.l32(0x00f0);
@@ -59,7 +59,8 @@ fn reconocer(r: &mut Regs<Bus>, par: &Parametros, archivo: &Archivo) -> Result<V
         encendido::encender(r, chip, corte, None).con("encender el MAC")?;
         // La memoria de fábrica se lee antes de cargar: no necesita firmware.
         let fabrica = efuse::leer(r, par, corte)?;
-        descarga::cargar(r, par, &imagen).con("cargar el firmware")?;
+        descarga::cargar(r, par, corte, &imagen).con("cargar el firmware")?;
+        mac::iniciar(r, chip, corte).con("preparar el MAC")?;
         Ok(Visto {
             version: imagen.version.clone(),
             mac: fabrica.mac,
@@ -97,7 +98,7 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
     let v = reconocer(&mut regs, par, &archivo)?;
     let m = v.mac;
     let resumen = format!(
-        "{} corte {} por {}, placa {:#04x}, país {}{}, MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}, arranque {}: el firmware {} cargó y arrancó",
+        "{} corte {} por {}, placa {:#04x}, país {}{}, MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}, arranque {}: el firmware {} arrancó y el MAC quedó preparado",
         par.nombre,
         v.corte,
         if via == Via::Usb { "USB" } else { "PCIe" },

@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 
 use biblioteca::Aparato;
 use controlador::Avisos;
-use controlador::buses::usb::{AparatoUsb, TipoPunto, Transferencia};
+use controlador::buses::usb::{AparatoUsb, TipoPunto, Transferencia, Velocidad};
 use controlador::espera;
 use controlador::fallo::{Causa, Con, Fallo};
 use controlador::pci::{Coherente, Dma, Registros, dma};
@@ -16,6 +16,7 @@ use realtek_wifi::usb::Usb;
 use realtek_wifi::{Camino, Regs, Via};
 
 use crate::chip::Chip;
+use crate::enlace;
 
 const BAR: u32 = 2;
 /// Hasta el puerto de acceso indirecto (`0x40000`).
@@ -151,15 +152,14 @@ pub fn usb(aparato: Box<dyn AparatoUsb>, avisos: Avisos) -> Result<Bus, Fallo> {
 
 impl Pcie {
     /// Deja quietos todos los canales menos el de órdenes y monta los anillos.
-    fn preparar(r: &mut Regs<Bus>, chip: Chip) -> Result<(), Fallo> {
+    fn preparar(r: &mut Regs<Bus>, chip: Chip, corte: u8) -> Result<(), Fallo> {
         let (m_hci, m_rx, m_modo, m_canales, m_bdram) = match &*r.bus {
             Bus::Pcie(p) => (p.mapa.txhci, p.mapa.rxhci, p.mapa.rx_modo, p.mapa.canales, p.mapa.bdram),
             Bus::Usb(_) => return Ok(()),
         };
         let (dir_total, total) = parada_total(chip);
         let limpiar_rx = if chip == Chip::R8852c { 0x1200 } else { 0x1018 };
-        // Despertar el enlace.
-        r.poner32(0x0074, 1 << 5);
+        enlace::pcie_antes(r, chip, corte)?;
         r.poner32(0x1010, 1 << 19);
         r.poner32(dir_total, total);
         r.quitar32(0x1000, m_hci | m_rx);
@@ -172,6 +172,7 @@ impl Pcie {
         r.poner32(0x1014, indices);
         r.poner32(limpiar_rx, 0x3);
         r.quitar32(0x1000, m_modo);
+        enlace::pcie_modo(r, chip, corte);
         r.comprobar("preparar el enlace PCIe")?;
 
         let Bus::Pcie(p) = &mut *r.bus else { return Ok(()) };
@@ -199,8 +200,9 @@ impl Pcie {
         r.poner32(0x1000, 1 << 3);
         r.esperar32("limpiar la memoria de descriptores", 100, 0x1000, 1 << 3, 0)?;
         r.poner32(0x1010, m_canales);
-        if matches!(chip, Chip::R8852c) {
-            r.poner32(0x11c0, 0x3);
+        // La segunda tanda de canales, en los dos chips que la tienen.
+        if matches!(chip, Chip::R8852a | Chip::R8852c) {
+            r.poner32(if chip == Chip::R8852c { 0x11c0 } else { 0x1310 }, 0x3);
         }
         r.quitar32(0x1010, CANAL_ORDENES);
         r.quitar32(dir_total, total);
@@ -260,9 +262,9 @@ impl UsbAx {
 
 impl Bus {
     /// Pone el camino listo para recibir órdenes.
-    pub fn preparar(r: &mut Regs<Bus>, chip: Chip) -> Result<(), Fallo> {
+    pub fn preparar(r: &mut Regs<Bus>, chip: Chip, corte: u8) -> Result<(), Fallo> {
         match r.via() {
-            Via::Pcie => Pcie::preparar(r, chip),
+            Via::Pcie => Pcie::preparar(r, chip, corte),
             _ => {
                 let v1 = chip == Chip::R8852c;
                 r.poner32(if v1 { 0x5078 } else { 0x1078 }, 1 << 4);
@@ -272,6 +274,14 @@ impl Bus {
                 r.poner32(funciones, 0x3);
                 r.comprobar("preparar el enlace USB")
             }
+        }
+    }
+
+    /// La velocidad del bus USB; nada por PCIe.
+    pub fn velocidad(&self) -> Option<Velocidad> {
+        match self {
+            Bus::Pcie(_) => None,
+            Bus::Usb(u) => Some(u.usb.aparato.velocidad()),
         }
     }
 

@@ -89,7 +89,7 @@ fn memoria_de_carga(r: &mut Regs<Bus>, chip: Chip, rep: &RepartoCarga) -> Result
 }
 
 /// Enciende el motor de envío, la memoria de paquetes y el enlace.
-fn preparar_mac(r: &mut Regs<Bus>, par: &Parametros) -> Result<(), Fallo> {
+fn preparar_mac(r: &mut Regs<Bus>, par: &Parametros, corte: u8) -> Result<(), Fallo> {
     let chip = par.chip;
     let rep = par.carga.as_ref().ok_or_else(|| Fallo::no_soportado("la carga del firmware de este chip"))?;
     r.poner32(if chip == Chip::R8852c { 0x7880 } else { 0x8380 }, 0x3);
@@ -112,7 +112,7 @@ fn preparar_mac(r: &mut Regs<Bus>, par: &Parametros) -> Result<(), Fallo> {
     }
     r.comprobar("encender el motor de envío")?;
     memoria_de_carga(r, chip, rep)?;
-    Bus::preparar(r, chip)
+    Bus::preparar(r, chip, corte)
 }
 
 /// Para el procesador del chip y su perro guardián.
@@ -224,8 +224,8 @@ fn intento(r: &mut Regs<Bus>, par: &Parametros, imagen: &Imagen) -> Result<(), F
 
 /// Carga la imagen en el chip recién encendido. Como el fabricante, se intenta
 /// hasta cinco veces.
-pub fn cargar(r: &mut Regs<Bus>, par: &Parametros, imagen: &Imagen) -> Result<(), Fallo> {
-    preparar_mac(r, par)?;
+pub fn cargar(r: &mut Regs<Bus>, par: &Parametros, corte: u8, imagen: &Imagen) -> Result<(), Fallo> {
+    preparar_mac(r, par, corte)?;
     let mut ultimo = Fallo::protocolo("sin intentos");
     for _ in 0..5 {
         match intento(r, par, imagen) {
