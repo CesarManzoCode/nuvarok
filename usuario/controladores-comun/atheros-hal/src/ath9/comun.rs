@@ -144,6 +144,14 @@ impl Llaves {
         self.puestas.clear();
     }
 
+    /// Borra la caché del chip sin olvidar las claves puestas (al volver de
+    /// suspender, antes de reponerlas).
+    pub fn limpiar(&mut self, ah: &mut Ath9) {
+        for n in 0..claves::ENTRADAS {
+            claves::borrar(&mut ah.r, n);
+        }
+    }
+
     /// Las claves no sobreviven a todos los reinicios: se escriben otra vez.
     pub fn reponer(&mut self, ah: &mut Ath9) {
         for p in &self.puestas {
