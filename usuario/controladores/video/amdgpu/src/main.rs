@@ -44,6 +44,7 @@ mod gmc;
 mod gpu;
 mod ih;
 mod interfaz;
+mod isp;
 mod motor;
 mod psp;
 mod sdma;
@@ -141,6 +142,8 @@ controlador::modulo! {
         "amdgpu/vcn_*.bin",
         "amdgpu/vega*_uvd.bin",
         "amdgpu/vega*_vce.bin",
+        // El procesador de imagen de la cámara (`isp::FIRMWARE`).
+        "amdgpu/isp_4_1_1.bin",
     ],
     iniciar: controlador_video::iniciar,
 }

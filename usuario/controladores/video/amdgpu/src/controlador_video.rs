@@ -7,11 +7,14 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::cell::Cell;
 
 use biblioteca as nv;
 use controlador::familias::Comun;
+use controlador::familias::camara::PuertaIsp;
+use controlador::remoto::acpi::FuenteGpio;
 use controlador::familias::video::cuadro::Cuadro;
 use controlador::familias::video::{
     AudioMonitor, BuferCreado, CambioPantalla, Capacidades, CapacidadCodec, ClasePlano, Codificacion, Codificado, Codificar, Comprobacion,
@@ -34,6 +37,7 @@ use crate::base::descubrimiento::contesta;
 use crate::base::memoria::{BuferSistema, BuferVideo, Memorias};
 use crate::dcn::v2_1::{Colores, Curva, SalidaActiva, audio};
 use crate::enlace::{Pantalla, SinMotores, Vigilada, falta};
+use crate::isp;
 use crate::gfx::v9::aceleracion::{self, Anillos, Equipo as EquipoAcel, Filtro, Imagen, Rect};
 use crate::gfx::v9::dibujo::{self, Dibujo, Estado};
 use crate::gpu::Evento;
@@ -168,6 +172,9 @@ struct Radeon {
     del_video: DelVideo,
     numero_pci: u16,
     firmware: Firmware,
+    /// El ISP4 de la cámara, en los chips que lo tienen.
+    isp: isp::Isp,
+    gpio: Option<Arc<dyn FuenteGpio>>,
 }
 
 // SEGURIDAD: lo que no es `Send` son los `Rc` y las celdas que comparten las
@@ -233,6 +240,8 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
         del_video,
         numero_pci: numero,
         firmware,
+        isp: isp::Isp::default(),
+        gpio: None,
     });
     // Solo se lee: al PSP va con el primer códec que se abra.
     if let Some(Err(f)) = radeon.leer_video() {
@@ -1217,10 +1226,19 @@ impl Radeon {
     /// dejan de existir y el que los usa los abre de nuevo. Los motores se crean
     /// otra vez y su PSP cuenta desde el principio.
     fn olvidar_video(&mut self) {
+        self.isp.olvidar();
         self.video = None;
         if let MicrocodigoVideo::Entregado(sesion, _) = &mut self.video_fw {
             *sesion = None;
         }
+    }
+
+    /// Detiene el ISP de la cámara y le quita la corriente, antes que a los
+    /// motores. En un chip sin ISP no toca nada.
+    fn apagar_isp(&mut self) -> Option<Fallo> {
+        let mut fallo = None;
+        self.con_puerta_isp(&mut |puerta| fallo = puerta.apagar().err());
+        fallo
     }
 
     /// Si la memoria de video conserva lo de antes de dormir.
@@ -1321,6 +1339,9 @@ impl Radeon {
         }
         self.ultimo_reinicio = Some(Instante::ahora());
         let mut sucesos = Vec::new();
+        if let Some(f) = self.apagar_isp() {
+            sucesos.push(Suceso::Aviso(format!("al reiniciar la gráfica, el ISP de la cámara no se apagó: {}", f)));
+        }
         let mut avisar = |que: &str, f: Falla| sucesos.push(Suceso::Aviso(format!("al reiniciar la gráfica, {}: {}", que, f)));
         if let Some(f) = self.soltar_ventilador() {
             avisar("el ventilador no se soltó", f);
@@ -1404,6 +1425,11 @@ impl Drop for Radeon {
         if let Some(f) = self.soltar_ventilador() {
             nv::eprintln!("video: el ventilador: {}", f);
         }
+        let isp = self.apagar_isp();
+        if let Some(f) = &isp {
+            nv::eprintln!("video: el ISP de la cámara: {}", f);
+        }
+        self.isp.soltar(self.e.memorias.gart().as_deref(), isp.is_some());
         self.avisar_conectores(false);
         for s in core::mem::take(&mut self.audio) {
             audio::apagar(&*self.e.regs, &s);
@@ -1468,6 +1494,10 @@ impl Comun for Radeon {
 
     fn suspender(&mut self) -> Vec<String> {
         let mut notas = Vec::new();
+        if let Some(f) = self.apagar_isp() {
+            notas.push(format!("FALLO al apagar el ISP de la cámara: {}", f));
+        }
+        self.isp.olvidar();
         arranque_general::dormir(&mut self.e);
         self.avisar_conectores(false);
         // La tarjeta pierde la corriente: el ventilador vuelve a su automático, y
@@ -1622,6 +1652,44 @@ impl ControladorVideo for Radeon {
 
     fn i2c_monitor(&mut self, conector: u32, direccion: u8, escribir: &[u8], leer: &mut [u8]) -> Result<(), Fallo> {
         Ok(self.pantalla()?.i2c(&*self.e.regs, conector as usize, direccion, escribir, leer)?)
+    }
+
+    // --- El procesador de imagen de la cámara ----------------------------------------------
+
+    fn quiere_gpio(&self) -> bool {
+        self.e.general.as_ref().and_then(General::isp).is_some()
+    }
+
+    fn dar_gpio(&mut self, gpio: Arc<dyn FuenteGpio>) {
+        self.gpio = Some(gpio);
+    }
+
+    fn con_puerta_isp(&mut self, usar: &mut dyn FnMut(&mut dyn PuertaIsp)) -> bool {
+        let Some(buzon) = self.e.general.as_ref().and_then(General::isp) else { return false };
+        let (e, firmware) = (&self.e, &self.firmware);
+        let gart = e.memorias.gart();
+        let cargar = || -> R<()> {
+            let archivo = firmware.leer_ya(isp::FIRMWARE).map_err(|f| Falla::nueva(format!("{}", f)))?;
+            let codigo = carga::codigo(isp::FIRMWARE, &archivo)?;
+            let motores = e.motores.as_ref().ok_or_else(|| Falla::nueva("sin los motores de la gráfica no hay PSP que lo cargue"))?;
+            let (lugar, estado) = motores.cargar_aparte(&e.memorias, isp::TIPO_PSP, codigo)?;
+            if estado != 0 {
+                return Err(Falla::nueva(format!("el PSP no lo cargó: estado {estado:#x}, lugar {lugar:#x}")));
+            }
+            Ok(())
+        };
+        let fijar = |m: &Memoria, largo: u64, bus: &mut [u64]| e.memorias.fijar_ajena(m, largo, bus);
+        let piezas = isp::Piezas {
+            regs: &*e.regs,
+            gart: gart.as_deref(),
+            fijar: &fijar,
+            cargar: &cargar,
+            sesion: e.motores.as_ref().and_then(Motores::sesion_psp),
+            gpio: self.gpio.as_deref(),
+            buzon,
+        };
+        usar(&mut isp::Puerta { isp: &mut self.isp, piezas });
+        true
     }
 
     // --- Memoria --------------------------------------------------------------------------
