@@ -18,6 +18,7 @@
 //! | `IMPORTAR` | `id` = superficie propia, `a` = gráfica | `SuperficieRed` de la misma memoria en la otra gráfica, y su manija |
 //! | `MEDIDAS` | `id` = gráfica | `cantidad` × `MedidaRed` |
 //! | `PERFIL` | `id` = gráfica, `a` = `perfil::*` | — |
+//! | `AJUSTAR_GRAFICAS` | las palabras de `AjustesGrafica`; pide una conexión con mando | texto: lo que alguna gráfica no pudo |
 //! | `REINICIAR` | `id` = gráfica | la reinicia; lo que se veía se repone |
 //! | `CORRIENTE` | `id` = gráfica, `a` = 1 encender, 0 apagar | — (`Ocupado` si algo la usa) |
 //! | `PRINCIPAL` | `id` = gráfica, o `u32::MAX` para que elija el servicio | — (`Ocupado` si alguien usa la actual) |
@@ -30,9 +31,11 @@
 //!
 //! La cinta es memoria de quien pide, para que el flujo no viaje por el canal.
 
+use alloc::vec::Vec;
 use core::mem::size_of;
 
 use administrador::Plano;
+use controlador::familias::video::Ventilacion;
 
 use super::{LARGO_NOMBRE, ModoRed, Rectangulo};
 
@@ -83,6 +86,69 @@ pub mod es {
     pub const CON_BRILLO: u32 = 1 << 3;
     /// La que sigue el núcleo: en ella sale su consola si algo cae.
     pub const DEL_NUCLEO: u32 = 1 << 4;
+}
+
+/// Lo que alguien fijó de la energía de las gráficas. Vale para todas las que
+/// lo admitan; con todo de fábrica no se toca ninguna.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AjustesGrafica {
+    pub ventilador: Ventilacion,
+    /// Límite de consumo en W; `None`, el de fábrica.
+    pub potencia: Option<u32>,
+    /// Topes en MHz de los gráficos y de la memoria, en ese orden.
+    pub relojes: [Option<(u32, u32)>; 2],
+}
+
+/// Puntos de una curva de ventilador que viajan como mucho.
+pub const PUNTOS_DE_CURVA: usize = 16;
+
+impl AjustesGrafica {
+    /// Cómo se gobierna el ventilador, su por ciento, cuántos puntos y cada uno
+    /// (temperatura y por ciento), la potencia y los dos topes; 0 es fábrica.
+    pub fn palabras(&self) -> Vec<u32> {
+        let mut p = Vec::new();
+        match &self.ventilador {
+            Ventilacion::Automatica => p.extend([0, 0, 0]),
+            Ventilacion::Fija { porciento } => p.extend([1, u32::from(*porciento), 0]),
+            Ventilacion::Curva(puntos) => {
+                let n = puntos.len().min(PUNTOS_DE_CURVA);
+                p.extend([2, 0, n as u32]);
+                p.extend(puntos.iter().take(n).flat_map(|&(t, c)| [t as u32, u32::from(c)]));
+            }
+        }
+        p.push(self.potencia.unwrap_or(0));
+        p.extend(self.relojes.iter().flat_map(|r| {
+            let (a, b) = r.unwrap_or((0, 0));
+            [a, b]
+        }));
+        p
+    }
+
+    pub fn de_palabras(p: &[u32]) -> Option<AjustesGrafica> {
+        let mut resto = p.iter().copied();
+        let mut dar = || resto.next();
+        let (clase, porciento, n) = (dar()?, dar()?, dar()? as usize);
+        let porcentaje = |v: u32| u8::try_from(v).ok().filter(|v| *v <= 100);
+        let ventilador = match clase {
+            0 => Ventilacion::Automatica,
+            1 => Ventilacion::Fija { porciento: porcentaje(porciento)? },
+            2 if (1..=PUNTOS_DE_CURVA).contains(&n) => {
+                let mut puntos = Vec::with_capacity(n);
+                for _ in 0..n {
+                    puntos.push((dar()? as i32, porcentaje(dar()?)?));
+                }
+                Ventilacion::Curva(puntos)
+            }
+            _ => return None,
+        };
+        let potencia = Some(dar()?).filter(|w| *w != 0);
+        let mut relojes = [None; 2];
+        for r in &mut relojes {
+            let (a, b) = (dar()?, dar()?);
+            *r = (b != 0).then_some((a, b));
+        }
+        dar().is_none().then_some(AjustesGrafica { ventilador, potencia, relojes })
+    }
 }
 
 pub mod perfil {

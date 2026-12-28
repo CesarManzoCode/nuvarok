@@ -41,6 +41,11 @@ pub enum Tipo {
     Elegido(&'static str),
     /// La lista de `entorno::pantallas`.
     Monitores,
+    /// Lo de `entorno::grafica`: el ventilador, el límite de consumo y los
+    /// topes de un reloj.
+    Ventilador,
+    Potencia,
+    Tramo,
 }
 
 impl Tipo {
@@ -69,6 +74,9 @@ impl Tipo {
             Tipo::Servidores => "nombres o direcciones separados por comas, o vacío",
             Tipo::Zona => "diferencia con UTC como `-06:00` o `+05:30`",
             Tipo::Elegido(automatico) => return format!("`{}` o un nombre como lo da la orden `pantallas`", automatico),
+            Tipo::Ventilador => "`automatico`, un por ciento (`60%`), o una curva `GRADOS:PORCIENTO` separada por comas, en orden de temperatura (`40:30, 70:60, 85:100`)",
+            Tipo::Potencia => "`fabrica` o un número de vatios",
+            Tipo::Tramo => "`fabrica` o `MINIMO-MAXIMO` en MHz",
             Tipo::Monitores => {
                 "monitores separados por comas (puede quedar vacía); cada uno es su nombre como lo da la orden `pantallas` y sus opciones \
                  separadas por espacios: `apagado=si`, `modo=ANCHOxALTO@HZ`, `lugar=` (`izquierda`, `derecha`, `arriba`, `abajo` o `X:Y`), \
@@ -94,7 +102,7 @@ pub struct Clave {
 
 /// Cambiarla pide super sudo.
 pub fn protegida(clave: &str) -> bool {
-    clave.starts_with("ancla.") || clave == "sistema.entrada_automatica"
+    clave.starts_with("ancla.") || clave.starts_with("grafica.") || clave == "sistema.entrada_automatica"
 }
 
 pub const SECCIONES: &[(&str, &str)] = &[
@@ -108,6 +116,7 @@ pub const SECCIONES: &[(&str, &str)] = &[
     ("teclado", "El teclado."),
     ("raton", "El ratón y el panel táctil."),
     ("pantalla", "El monitor."),
+    ("grafica", "El ventilador, el consumo y los relojes de la tarjeta gráfica. Cambiarlos pide super sudo."),
     ("impresion", "Lo que el diálogo de impresión trae puesto."),
     ("energia", "Consumo, suspensión y el botón de encendido."),
     ("hora", "Zona horaria y sincronización del reloj."),
@@ -167,7 +176,7 @@ claves! {
         "Con `si`, tocar la partición de arranque o las variables de UEFI pide super sudo: un error ahí deja la máquina sin arrancar.",
         ["arranque = si"];
     "ancla.aparatos" SiNo, "si", "al momento, una vez aprobado", "Proteger el acceso directo a los aparatos.",
-        "Con `si`, que un programa hable directamente con el hardware (PCI, puertos, memoria física) pide super sudo.",
+        "Con `si`, que un programa hable directamente con el hardware (PCI, puertos, memoria física) pide super sudo, y también fijar el ventilador, el consumo o los relojes de una gráfica (`grafica.*`).",
         ["aparatos = si"];
     "ancla.cuentas" SiNo, "si", "al momento, una vez aprobado", "Proteger las cuentas de otras personas.",
         "Con `si`, crear, borrar o cambiar la cuenta de otra persona pide super sudo.",
@@ -270,6 +279,18 @@ claves! {
     "pantalla.principal" Elegido("automatico"), "automatico", YA, "El monitor principal, si hay varios.",
         "En él van la barra, los avisos y la consola. `automatico` deja el que ya mostraba imagen al encender. El nombre lo da la orden `pantallas`.",
         ["principal = HDMI-1", "principal = automatico"];
+    "grafica.ventilador" Ventilador, "automatico", YA, "Cómo se mueve el ventilador de la gráfica.",
+        "`automatico` lo deja a la tarjeta. Un por ciento lo deja fijo; una curva sigue la temperatura. Vale para las tarjetas cuyo controlador lo admite (las integradas lo gobierna la placa). Si el controlador deja de atender o la tarjeta se calienta de más, vuelve a automático.",
+        ["ventilador = automatico", "ventilador = 40:30, 70:60, 85:100"];
+    "grafica.potencia" Potencia, "fabrica", YA, "Cuánto puede consumir la gráfica.",
+        "En vatios. La tarjeta rechaza lo que pase de lo que admite.",
+        ["potencia = fabrica", "potencia = 150"];
+    "grafica.reloj_graficos" Tramo, "fabrica", YA, "Topes del reloj de gráficos.",
+        "Mínimo y máximo en MHz, dentro de lo que admite la tarjeta.",
+        ["reloj_graficos = fabrica", "reloj_graficos = 500-1800"];
+    "grafica.reloj_memoria" Tramo, "fabrica", YA, "Topes del reloj de la memoria de video.",
+        "Mínimo y máximo en MHz, dentro de lo que admite la tarjeta.",
+        ["reloj_memoria = fabrica", "reloj_memoria = 96-1000"];
     "pantalla.monitores" Monitores, "", YA, "Cómo va cada monitor, si hay varios.",
         "Lo que no se diga queda de fábrica: encendido, en el modo que prefiera, a la derecha del anterior, sin escala ni giro. Para el principal, `modo` va antes que `pantalla.modo` y `lugar` no se usa: los demás se colocan alrededor de él. Si dos gráficas tienen un monitor con el mismo nombre, se escribe `aparato/NOMBRE`.",
         ["monitores = HDMI-2 lugar=izquierda escala=150", "monitores = DP-1 modo=2560x1440@144 variable=si, HDMI-2 giro=90 lugar=arriba", "monitores = HDMI-2 apagado=si"];
@@ -679,6 +700,9 @@ fn canonico(tipo: &Tipo, v: &str) -> Option<String> {
             igual(v == *automatico || (!v.is_empty() && v.len() <= 64 && v.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.:/".contains(&b))))
         }
         Monitores => entorno::pantallas::leer(v).ok().map(|l| entorno::pantallas::escribir(&l)),
+        Ventilador => entorno::grafica::ventilador(v).map(|x| entorno::grafica::escribir_ventilador(&x)),
+        Potencia => igual(entorno::grafica::potencia(v).is_some()),
+        Tramo => igual(entorno::grafica::tramo(v).is_some()),
     }
 }
 

@@ -14,7 +14,7 @@ use super::{Cliente, ErrorVideo, Res, Superficie};
 use crate::interfaz::{CambioPantalla, Modo};
 use crate::protocolo::cambio_red::{self, EnGrafica};
 pub use crate::protocolo::varias::EventoPantalla;
-use crate::protocolo::varias::{CodecRed, CuerpoCodec, CuerpoCodificar, GraficaRed, MedidaRed, PantallaRed, medida, puede};
+use crate::protocolo::varias::{AjustesGrafica, CodecRed, CuerpoCodec, CuerpoCodificar, GraficaRed, MedidaRed, PantallaRed, medida, puede};
 use crate::protocolo::{CuerpoCopia, EventoVideo, ModoRed, Rectangulo, evento as eventos, operacion};
 
 /// Un evento de cualquier clase con todos sus datos.
@@ -148,6 +148,14 @@ impl Cliente {
     /// `perfil` es de `varias::perfil`.
     pub fn fijar_perfil(&self, grafica: u32, perfil: u64) -> Res<()> {
         self.simple(operacion::PERFIL, grafica, perfil, 0).map(|_| ())
+    }
+
+    /// Fija ventilador, consumo y relojes de las gráficas; pide una conexión
+    /// con mando. Devuelve lo que alguna no pudo.
+    pub fn ajustar_graficas(&self, ajustes: &AjustesGrafica) -> Res<Vec<String>> {
+        let cuerpo: Vec<u8> = ajustes.palabras().iter().flat_map(|p| p.to_le_bytes()).collect();
+        let c = self.llamar(operacion::AJUSTAR_GRAFICAS, 0, 0, 0, &cuerpo, None)?;
+        Ok(String::from_utf8_lossy(&c.datos).lines().map(String::from).collect())
     }
 
     pub fn reiniciar(&self, grafica: u32) -> Res<()> {

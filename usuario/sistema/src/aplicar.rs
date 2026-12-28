@@ -9,12 +9,15 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use biblioteca as nv;
+use controlador::familias::video::Ventilacion;
 use entorno::codec::Escritor;
 use entorno::configuracion::Configuracion;
+use entorno::grafica::Ventilador;
 use nv::interfaz::{PLAZO_INFINITO, TipoRecurso, papel};
 use nv::lanzar::{Archivo, Entrega};
 use nv::{Canal, Grupo, Memoria, Proceso, Recurso};
 use politica_energia::protocolo::{accion, clave, perfil};
+use video::protocolo::varias::AjustesGrafica;
 
 use crate::base::{self, Base};
 
@@ -38,9 +41,10 @@ enum Grupos {
     Wifi,
     Modem,
     Camaras,
+    Graficas,
 }
 
-const TODOS: [Grupos; 12] = [
+const TODOS: [Grupos; 13] = [
     Grupos::Nombre,
     Grupos::Teclado,
     Grupos::Energia,
@@ -53,6 +57,7 @@ const TODOS: [Grupos; 12] = [
     Grupos::Wifi,
     Grupos::Modem,
     Grupos::Camaras,
+    Grupos::Graficas,
 ];
 
 fn grupo_de(clave: &str) -> Option<Grupos> {
@@ -69,6 +74,7 @@ fn grupo_de(clave: &str) -> Option<Grupos> {
         "wifi" => Grupos::Wifi,
         "modem" => Grupos::Modem,
         "camara" | "television" => Grupos::Camaras,
+        "grafica" => Grupos::Graficas,
         _ => return None,
     })
 }
@@ -96,6 +102,11 @@ pub struct Aplicador {
     camara_propia: Option<camara::Cliente>,
     sonido: Option<sonido::Cliente>,
     bluetooth: Option<bluetooth::Cliente>,
+    /// Con mando: es por donde se fija la energía de las gráficas.
+    video: Option<video::cliente::Cliente>,
+    /// Si la configuración ya fijó algo de las gráficas: entonces volver a
+    /// fábrica también hay que decirlo.
+    graficas_fijadas: bool,
     /// Sesión del dueño, para la política de las cuentas.
     usuarios: Option<usuarios::Cliente>,
     respaldo: Option<Respaldo>,
@@ -127,6 +138,8 @@ impl Aplicador {
             camara_propia: None,
             sonido: base.sonido.as_ref().and_then(|c| c.conectar().ok()),
             bluetooth: base.bluetooth.as_ref().and_then(|c| c.conectar_otro().ok()),
+            video: base.video.as_ref().and_then(|c| c.conectar_con_mando().ok()),
+            graficas_fijadas: false,
             usuarios,
             respaldo,
             avisos,
@@ -191,6 +204,7 @@ impl Aplicador {
             Grupos::Wifi => self.wifi(),
             Grupos::Modem => self.modem(),
             Grupos::Camaras => self.camaras(),
+            Grupos::Graficas => self.graficas(),
         };
         if let Err(t) = hecho {
             self.problema(&t);
@@ -214,6 +228,37 @@ impl Aplicador {
     fn entero(&self, clave: &str) -> Result<u64, String> {
         let v = self.leer(clave)?;
         v.parse().map_err(|_| format!("{} vale «{}», que no es un número", clave, v))
+    }
+
+    /// `grafica.*`. Con todo de fábrica y sin nada fijado antes no se le dice
+    /// nada al servicio de video.
+    fn graficas(&mut self) -> Result<(), String> {
+        let malo = |clave: &str, v: &str| format!("{} vale «{}», que no se entiende", clave, v);
+        let v = self.leer("grafica.ventilador")?;
+        let ventilador = match entorno::grafica::ventilador(&v).ok_or_else(|| malo("grafica.ventilador", &v))? {
+            Ventilador::Automatico => Ventilacion::Automatica,
+            Ventilador::Fijo(porciento) => Ventilacion::Fija { porciento },
+            Ventilador::Curva(puntos) => Ventilacion::Curva(puntos.into_iter().map(|(g, p)| (g as i32 * 1000, p)).collect()),
+        };
+        let v = self.leer("grafica.potencia")?;
+        let potencia = entorno::grafica::potencia(&v).ok_or_else(|| malo("grafica.potencia", &v))?;
+        let mut relojes = [None; 2];
+        for (reloj, clave) in relojes.iter_mut().zip(["grafica.reloj_graficos", "grafica.reloj_memoria"]) {
+            let v = self.leer(clave)?;
+            *reloj = entorno::grafica::tramo(&v).ok_or_else(|| malo(clave, &v))?;
+        }
+        let ajustes = AjustesGrafica { ventilador, potencia, relojes };
+        let de_fabrica = ajustes == AjustesGrafica::default();
+        if de_fabrica && !self.graficas_fijadas {
+            return Ok(());
+        }
+        let video = self.video.as_ref().ok_or_else(|| String::from("grafica.*: no hay servicio de video"))?;
+        let problemas = video.ajustar_graficas(&ajustes).map_err(|e| format!("grafica.*: {} ({:?})", e.texto, e.error))?;
+        self.graficas_fijadas = !de_fabrica;
+        match problemas.is_empty() {
+            true => Ok(()),
+            false => Err(format!("grafica.*: {}", problemas.join("; "))),
+        }
     }
 
     fn energia(&mut self) -> Result<(), String> {
