@@ -8,7 +8,6 @@ use pantalla::edid::Edid;
 use pantalla::infoframe;
 use controlador::familias::video::Codificacion;
 
-use super::calculo::Tiempos;
 use super::conector::Conexion;
 use super::flujo;
 use super::hpo::{self, Alto};
