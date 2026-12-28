@@ -377,6 +377,7 @@ administrador. El módulo no nota la diferencia.
 - `ctl-plataforma-npu-intel`, `-npu-amd` y `-huella-*`: aceleradores y lectores de huella:
   [plataforma](plataforma.md), [lector-huella](lector-huella.md).
 - `ctl-wifi-ath5k`, `-ath9k`, `-ath9k-htc` y `-carl9170`: wifi Atheros, sobre [atheros-hal](atheros-hal.md).
+- `ctl-wifi-realtek-ac` y `-realtek-ax`: wifi Realtek nuevos, sobre [realtek-wifi](realtek-wifi.md).
 
 ## Se toca libremente
 Los módulos (menos lo protegido), los textos, y agregar reglas, ayudas o familias.
