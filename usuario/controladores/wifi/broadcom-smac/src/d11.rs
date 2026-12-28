@@ -115,6 +115,18 @@ pub mod shm {
     pub const CAMBIO_DE_ANTENA: u16 = 0x005C;
     /// Cuántos bloques tiene cada cola de envío.
     pub const TAMANO_COLAS: u16 = 0x0098;
+    /// Las banderas de anfitrión que no caben en las tres primeras palabras.
+    pub const ANFITRION_4: u16 = 0x0078;
+    pub const ANFITRION_5: u16 = 0x00D4;
+    /// Lo que el microcódigo lee de la potencia de envío.
+    pub const POTENCIA_TRAMAS: u16 = 0x0024;
+    pub const POTENCIA_OBJETIVO: u16 = 0x0026;
+    pub const POTENCIA_MAXIMA: u16 = 0x0028;
+    pub const DESPLAZAMIENTO_OFDM: u16 = 0x004E;
+    /// El contador de tramas enviadas que lleva el microcódigo.
+    pub const TRAMAS_ENVIADAS: u16 = 0x00E0;
+    /// La duración que anuncian los CTS a sí mismo.
+    pub const DURACION_CTS: u16 = 0x00B8;
     pub const DTIM: u16 = 0x0012;
     pub const LARGO_BALIZA_0: u16 = 0x0018;
     pub const LARGO_BALIZA_1: u16 = 0x001A;
@@ -201,6 +213,22 @@ const CCS_PIDE_PLL_FISICA: u32 = 0x0000_0200;
 const CCS_HTAVAIL: u32 = 0x0002_0000;
 const CCS_HAY_PLL_NUCLEO: u32 = 0x0100_0000;
 const CCS_HAY_PLL_FISICA: u32 = 0x0200_0000;
+const RADIO_MODERNA: usize = 0x3D8;
+const RADIO_MODERNA_DATO: usize = 0x3DA;
+const ENVIO_CONTROL: usize = 0x500;
+const ENVIO_AUX: usize = 0x502;
+const ENVIO_MARCA_0: usize = 0x508;
+const ENVIO_MARCA_1: usize = 0x50A;
+const ENVIO_FISICA: usize = 0x50C;
+const ENVIO_ESTADO: usize = 0x50E;
+const ENVIO_FISICA_1: usize = 0x514;
+const ENVIO_PUNTERO: usize = 0x54C;
+const ENVIO_SELECCION: usize = 0x568;
+const ENVIO_CUENTA: usize = 0x56A;
+const ENVIO_WEP: usize = 0x7C0;
+const ESTADO_DE_ESPACIOS: usize = 0x690;
+const TSF_FRACCION_BAJA: usize = 0x62E;
+const TSF_FRACCION_ALTA: usize = 0x630;
 const COLA_DEFINICION: usize = 0x520;
 const COLA_DEFINICION_ALTA: usize = 0x52C;
 const ORDEN_DE_COLA: usize = 0x540;
@@ -228,11 +256,13 @@ pub struct D11 {
     /// La capa física que lleva y su revisión, desde que se miran.
     pub tipo_fisica: Cell<u16>,
     pub rev_fisica: Cell<u16>,
+    /// El bit con que se pide leer un registro de la radio (cambia con ella).
+    pub lectura_radio: Cell<u16>,
 }
 
 impl D11 {
     pub fn nuevo(t: Tarjeta, chip: Chip, radio: Nucleo) -> D11 {
-        D11 { t, chip, radio, detenida: Cell::new(0), seguidas: Cell::new(0), perdido: Cell::new(false), tipo_fisica: Cell::new(0), rev_fisica: Cell::new(0) }
+        D11 { t, chip, radio, detenida: Cell::new(0), seguidas: Cell::new(0), perdido: Cell::new(false), tipo_fisica: Cell::new(0), rev_fisica: Cell::new(0), lectura_radio: Cell::new(0x80) }
     }
 
     pub fn rev(&self) -> u8 {
@@ -428,17 +458,135 @@ impl D11 {
         self.fis_ms(reg, 0xFFFF, pone);
     }
 
-    /// Un registro de la radio 2050 (para leer lleva el bit 0x80).
+    /// Por dónde se llega a la radio: los núcleos 22 y desde el 24 tienen sus
+    /// propios registros.
+    fn puerta_de_la_radio(&self) -> (usize, usize) {
+        if self.rev() >= 24 || self.rev() == 22 { (RADIO_MODERNA, RADIO_MODERNA_DATO) } else { (RADIO_CONTROL, RADIO_BAJO) }
+    }
+
     pub fn rad(&self, reg: u16) -> u16 {
         self.seguidas.set(0);
-        self.w16(RADIO_CONTROL, reg | 0x80);
-        self.r16(RADIO_BAJO)
+        let (control, dato) = self.puerta_de_la_radio();
+        self.w16(control, reg | self.lectura_radio.get());
+        self.r16(dato)
     }
 
     pub fn pon_rad(&self, reg: u16, v: u16) {
         self.contar_escritura(VERSION_FISICA);
-        self.w16(RADIO_CONTROL, reg);
-        self.w16(RADIO_BAJO, v);
+        let (control, dato) = self.puerta_de_la_radio();
+        self.w16(control, reg);
+        self.w16(dato, v);
+    }
+
+    /// El identificador de la radio: modelo en los bits 12 a 27 y revisión en
+    /// los cuatro altos.
+    pub fn id_de_radio(&self) -> u32 {
+        if self.rev() >= 24 {
+            let mut b = [0u32; 3];
+            for (i, v) in b.iter_mut().enumerate() {
+                self.w16(RADIO_MODERNA, i as u16);
+                *v = u32::from(self.r16(RADIO_MODERNA_DATO));
+            }
+            (b[0] & 0xF) << 28 | (b[2] << 8 | b[1]) << 12 | (b[0] >> 4) & 0xF
+        } else {
+            self.w16(RADIO_CONTROL, 1);
+            let bajo = self.r16(RADIO_BAJO);
+            self.w16(RADIO_CONTROL, 1);
+            u32::from(bajo) | u32::from(self.r16(RADIO_ALTO)) << 16
+        }
+    }
+
+    /// Manda al aire una trama de relleno desde la memoria de plantillas, para
+    /// que los detectores de la capa física tengan qué medir. `fisica1` es la
+    /// segunda palabra de capa física (capas N y LCN) y `aux` el modo de envío.
+    pub fn trama_de_prueba(&self, ofdm: bool, fisica1: Option<u16>, aux: u16) {
+        let primera: u32 = if ofdm { 0x0002_01CC } else { 0x000B_846E };
+        for (i, v) in [primera, 0x00D4_0000, 0, 0x0100_0000, 0].into_iter().enumerate() {
+            self.plantilla(i as u16 * 4, v);
+        }
+        self.w16(ENVIO_SELECCION, 0);
+        self.w16(ENVIO_WEP, 0x0100);
+        self.w16(ENVIO_FISICA, u16::from(ofdm) | 0x0040);
+        if let Some(v) = fisica1 {
+            self.w16(ENVIO_FISICA_1, v);
+        }
+        self.w16(ENVIO_MARCA_0, 0);
+        self.w16(ENVIO_MARCA_1, 0);
+        self.w16(ENVIO_PUNTERO, 0);
+        self.w16(ENVIO_CUENTA, 20);
+        self.w16(ENVIO_SELECCION, 0x0826);
+        self.w16(ENVIO_CONTROL, 0);
+        self.w16(ENVIO_AUX, aux);
+        let _ = self.r16(ENVIO_AUX);
+        espera::hasta(2_500, || self.r16(ENVIO_ESTADO) & 0x0080 == 0);
+        espera::hasta(100, || self.r16(ENVIO_ESTADO) & 0x0400 != 0);
+        espera::hasta(100, || self.r16(ESTADO_DE_ESPACIOS) & 0x0100 == 0);
+    }
+
+    /// Una tabla de la capa física por sus tres registros: dirección, palabra
+    /// alta y palabra baja.
+    pub fn apuntar_tabla(&self, puerta: (u16, u16, u16), id: u16, desde: u16) {
+        self.pon_fis(puerta.0, id << 10 | desde);
+    }
+
+    pub fn poner_tabla16(&self, puerta: (u16, u16, u16), id: u16, desde: u16, datos: &[u16]) {
+        self.apuntar_tabla(puerta, id, desde);
+        for &v in datos {
+            self.pon_fis(puerta.2, v);
+        }
+    }
+
+    pub fn poner_tabla8(&self, puerta: (u16, u16, u16), id: u16, desde: u16, datos: &[u8]) {
+        self.apuntar_tabla(puerta, id, desde);
+        for &v in datos {
+            self.pon_fis(puerta.2, u16::from(v));
+        }
+    }
+
+    pub fn poner_tabla32(&self, puerta: (u16, u16, u16), id: u16, desde: u16, datos: &[u32]) {
+        self.apuntar_tabla(puerta, id, desde);
+        for &v in datos {
+            self.pon_fis(puerta.1, (v >> 16) as u16);
+            self.pon_fis(puerta.2, v as u16);
+        }
+    }
+
+    pub fn leer_tabla16(&self, puerta: (u16, u16, u16), id: u16, desde: u16, datos: &mut [u16]) {
+        self.apuntar_tabla(puerta, id, desde);
+        for v in datos {
+            *v = self.fis(puerta.2);
+        }
+    }
+
+    pub fn leer_tabla32(&self, puerta: (u16, u16, u16), id: u16, desde: u16, datos: &mut [u32]) {
+        self.apuntar_tabla(puerta, id, desde);
+        for v in datos {
+            let bajo = self.fis(puerta.2);
+            *v = u32::from(bajo) | u32::from(self.fis(puerta.1)) << 16;
+        }
+    }
+
+    /// Modifica un registro indirecto de ChipCommon (control del chip,
+    /// reguladores o PLL), por su pareja de dirección y dato.
+    pub fn cc_indirecto(&self, direccion: u32, indice: u32, deja: u32, pone: u32) -> Result<(), Fallo> {
+        let Some(cc) = self.chip.nucleo(broadcom_bus::nucleo::COMUN) else { return Ok(()) };
+        self.t.a_nucleo(cc, direccion, indice)?;
+        self.t.de_nucleo(cc, direccion)?;
+        let v = self.t.de_nucleo(cc, direccion + 4)?;
+        self.t.a_nucleo(cc, direccion + 4, (v & deja) | pone)
+    }
+
+    /// Un registro directo de ChipCommon.
+    pub fn cc_marcar(&self, donde: u32, bits: u32) -> Result<(), Fallo> {
+        let Some(cc) = self.chip.nucleo(broadcom_bus::nucleo::COMUN) else { return Ok(()) };
+        let v = self.t.de_nucleo(cc, donde)?;
+        self.t.a_nucleo(cc, donde, v | bits)
+    }
+
+    /// El divisor del reloj de la red, que cambia con el reloj de la MAC.
+    pub fn frecuencia_de_la_mac(&self, divisor: u32) {
+        self.w16(TSF_FRACCION_BAJA, divisor as u16);
+        self.w16(TSF_FRACCION_ALTA, (divisor >> 16) as u16);
     }
 
     pub fn rad_ms(&self, reg: u16, deja: u16, pone: u16) {

@@ -3,6 +3,14 @@
 //! dejar la potencia donde se pida.
 
 pub mod g;
+pub mod lcn;
+
+/// El contenido de una tabla de una capa física, con el ancho de sus entradas.
+pub enum Datos {
+    B(&'static [u8]),
+    M(&'static [u16]),
+    L(&'static [u32]),
+}
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -18,6 +26,7 @@ use crate::sprom::placa_con;
 #[derive(Clone)]
 pub enum Placa {
     G(g::PlacaG),
+    Lcn(lcn::PlacaLcn),
 }
 
 impl Placa {
@@ -25,36 +34,42 @@ impl Placa {
     pub fn crear(&self, d: &D11) -> Result<Fisica, Fallo> {
         Ok(match self {
             Placa::G(p) => Fisica::G(Box::new(g::FisicaG::nueva(d, p.clone())?)),
+            Placa::Lcn(p) => Fisica::Lcn(Box::new(lcn::FisicaLcn::nueva(d, p.clone())?)),
         })
     }
 }
 
 pub enum Fisica {
     G(Box<g::FisicaG>),
+    Lcn(Box<lcn::FisicaLcn>),
 }
 
 impl Fisica {
     pub fn tipo(&self) -> u16 {
         match self {
             Fisica::G(_) => TIPO_G,
+            Fisica::Lcn(_) => TIPO_LCN,
         }
     }
 
     pub fn rev(&self) -> u16 {
         match self {
             Fisica::G(f) => u16::from(f.rev),
+            Fisica::Lcn(f) => u16::from(f.rev),
         }
     }
 
     pub fn describir(&self) -> String {
         match self {
             Fisica::G(f) => format!("capa física G rev {}, radio 2050 rev {}", f.rev, f.radio_rev),
+            Fisica::Lcn(f) => format!("capa física LCN rev {}, radio 2064 rev {}", f.rev, f.radio_rev),
         }
     }
 
     pub fn canal(&self) -> u8 {
         match self {
             Fisica::G(f) => f.canal,
+            Fisica::Lcn(f) => f.canal,
         }
     }
 
@@ -77,6 +92,8 @@ impl Fisica {
                 }
                 v
             }
+            // La que gobierna la potencia se pone al iniciar la capa.
+            Fisica::Lcn(_) => 0,
         }
     }
 
@@ -84,30 +101,35 @@ impl Fisica {
     pub fn preparar(&mut self, d: &D11) -> Result<(), Fallo> {
         match self {
             Fisica::G(f) => f.preparar(d),
+            Fisica::Lcn(_) => Ok(()),
         }
     }
 
     pub fn iniciar(&mut self, d: &D11, canal: u8) -> Result<(), Fallo> {
         match self {
             Fisica::G(f) => f.iniciar(d, canal),
+            Fisica::Lcn(f) => f.iniciar(d, canal),
         }
     }
 
     pub fn sintonizar(&mut self, d: &D11, canal: u8) -> Result<(), Fallo> {
         match self {
             Fisica::G(f) => f.sintonizar(d, canal),
+            Fisica::Lcn(f) => f.sintonizar(d, canal),
         }
     }
 
     pub fn radio(&mut self, d: &D11, encender: bool) -> Result<(), Fallo> {
         match self {
             Fisica::G(f) => f.radio(d, encender),
+            Fisica::Lcn(f) => f.radio(d, encender),
         }
     }
 
     pub fn antena_de_recepcion(&mut self, d: &D11, antena: Option<u8>) {
         match self {
             Fisica::G(f) => f.antena_de_recepcion(d, antena),
+            Fisica::Lcn(f) => f.antena_de_recepcion(d, antena),
         }
     }
 
@@ -123,7 +145,7 @@ impl Fisica {
     /// Las antenas que hay, un bit por cadena.
     pub fn cadenas(&self) -> u8 {
         match self {
-            Fisica::G(_) => 1,
+            Fisica::G(_) | Fisica::Lcn(_) => 1,
         }
     }
 
@@ -132,6 +154,7 @@ impl Fisica {
     pub fn senal(&self, estado: &[u16; 6], ofdm: bool) -> i8 {
         match self {
             Fisica::G(f) => f.senal(estado[1] as u8, ofdm, estado[3] & 0x0400 != 0),
+            Fisica::Lcn(f) => f.senal(estado),
         }
     }
 
@@ -146,18 +169,21 @@ impl Fisica {
                     500
                 }
             }
+            Fisica::Lcn(_) => 300,
         }
     }
 
     pub fn segundo(&mut self, d: &D11) -> Result<(), Fallo> {
         match self {
             Fisica::G(f) => f.segundo(d),
+            Fisica::Lcn(f) => f.segundo(d),
         }
     }
 
     pub fn ajustar_potencia(&mut self, d: &D11, dbm: Option<i8>) -> Result<(), Fallo> {
         match self {
             Fisica::G(f) => f.ajustar_potencia(d, dbm),
+            Fisica::Lcn(f) => f.ajustar_potencia(d, dbm),
         }
     }
 }

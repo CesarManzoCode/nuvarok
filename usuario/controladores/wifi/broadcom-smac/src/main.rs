@@ -36,10 +36,11 @@ use controlador::{AparatoModulo, Contexto, Fallo, Regla};
 
 use crate::broadcom::Broadcom;
 use crate::d11::{D11, VERSION_FISICA};
-use crate::firmware::{Imagenes, TIPO_G};
+use crate::firmware::{Imagenes, TIPO_G, TIPO_LCN};
 use crate::trama::Radio;
 use crate::fisica::Placa;
 use crate::fisica::g::PlacaG;
+use crate::fisica::lcn::PlacaLcn;
 use crate::placa::Tarjeta;
 
 const BRCM: u16 = 0x14e4;
@@ -151,6 +152,7 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
             tssi_reposo: sprom.tssi_reposo,
             potencia_maxima: sprom.potencia_maxima,
         }),
+        TIPO_LCN => Placa::Lcn(PlacaLcn::de(&sprom)?),
         _ => {
             let _ = d.apagar_nucleo();
             return Err(Fallo::no_soportado(&format!(

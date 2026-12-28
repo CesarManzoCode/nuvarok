@@ -82,7 +82,7 @@ impl Broadcom {
         fisica.preparar(d)?;
 
         d.w32(MACCTL, MAC_IHR | MAC_SHM | MAC_MODO_G | MAC_INFRA);
-        let version = d.cargar_microcodigo(&self.imagenes.micro, self.imagenes.pcm.as_deref())?;
+        let version = d.cargar_microcodigo(&self.imagenes.micro, self.imagenes.micro_al_reves, self.imagenes.pcm.as_deref())?;
         let formato = Formato::de(version[0])?;
         d.patillas_al_microcodigo(banderas_de_placa & placa_con::AMPLIFICADOR != 0)?;
         d.valores_iniciales(&self.imagenes.iniciales);
@@ -142,7 +142,7 @@ impl Broadcom {
         }
         d.poner_shm16(SHM_BORRADOR, borrador::CW_MINIMA, 0x000F);
         d.poner_shm16(SHM_BORRADOR, borrador::CW_MAXIMA, 0x03FF);
-        d.escribir_compartida(shm::TIPO_FISICA, 2);
+        d.escribir_compartida(shm::TIPO_FISICA, fisica.tipo());
         d.escribir_compartida(shm::VERSION_FISICA, fisica.rev());
 
         // El reloj lento vuelve a ser del chip salvo que la placa no lo admita.
