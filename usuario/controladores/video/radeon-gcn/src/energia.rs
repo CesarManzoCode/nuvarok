@@ -2,8 +2,8 @@
 //! compuertas de reloj.
 //!
 //! De fábrica no se cambia ningún voltaje ni se toca el ventilador: los relojes
-//! y voltajes se gobiernan desde que se pide un perfil, y la curva del
-//! ventilador solo con el de rendimiento.
+//! y voltajes se gobiernan desde que se pide un perfil o un tope, y el
+//! ventilador solo se toma con el perfil de rendimiento o si se fija (`mando`).
 //!
 //! Quién gobierna los relojes depende del chip: en las integradas, su SMU o
 //! SMC; en Fiji, Polaris 10 a 12, Southern Islands y Sea Islands con tarjeta,
@@ -18,6 +18,7 @@ pub mod compuertas;
 pub mod dpm_kv;
 pub mod gddr;
 pub mod guardia;
+mod mando;
 pub mod pcie;
 pub mod powerplay;
 pub mod pplib;
@@ -185,6 +186,24 @@ impl Reparto {
         }
     }
 
+    fn reparte_memoria(&self) -> bool {
+        match self {
+            Reparto::Vi(p) => p.reparte_memoria(),
+            Reparto::Ci(c) => c.reparte_memoria(),
+            Reparto::Si(s) => s.reparte_memoria(),
+            _ => false,
+        }
+    }
+
+    /// El tope de vatios, donde el SMC lo vigila.
+    fn fijar_potencia(&self, mmio: &Mmio, vatios: u16) -> Result<(), Fallo> {
+        match self {
+            Reparto::Vi(p) => p.fijar_potencia(mmio, vatios),
+            Reparto::Ci(c) => c.fijar_potencia(mmio, vatios),
+            _ => Err(Fallo::no_soportado("el límite de consumo en este chip")),
+        }
+    }
+
     /// La memoria, donde la reparte este módulo: alta salvo en ahorro.
     fn memoria(&self, mmio: &Mmio, alta: bool) -> Result<(), Fallo> {
         match self {
@@ -230,6 +249,12 @@ pub struct Energia {
     pedido: bool,
     /// Pasadas seguidas sin trabajo.
     ocio: u32,
+    /// Los niveles del motor que se le dejan, si se le pusieron topes.
+    tope_motor: Option<(u32, u32)>,
+    /// Si se le deja la memoria baja y la alta.
+    tope_memoria: Option<(bool, bool)>,
+    /// El tope de consumo fijado, en W.
+    limite: Option<u16>,
     caliente: bool,
     /// Lo que no se pudo al abrir o el último fallo, para el informe.
     nota: Option<String>,
@@ -312,11 +337,10 @@ impl Energia {
         if let Some(n) = &nota {
             avisos.push(format!("energía: {n}"));
         }
-        let ventilador = match tablas.curva {
-            Some(c) if !tablas.sin_ventilador => ventilador::Ventilador::nuevo(chip, c),
-            _ => None,
-        };
-        if ventilador.as_ref().is_some_and(|v| v.en_ciclo_fijo(mmio)) {
+        let mut ventilador = (!tablas.sin_ventilador)
+            .then(|| ventilador::Ventilador::nuevo(chip, tablas.curva, tablas.ventilador_propio()))
+            .flatten();
+        if ventilador.as_mut().is_some_and(|v| v.en_ciclo_fijo(mmio)) {
             avisos.push(String::from("energía: el ventilador ya estaba en ciclo fijo al abrir; se deja así"));
         }
         let enlace = pcie::Enlace::abrir(chip, mmio, aparato).unwrap_or_else(|f| {
@@ -350,6 +374,9 @@ impl Energia {
             perfil: Perfil::Automatico,
             pedido: false,
             ocio: 0,
+            tope_motor: None,
+            tope_memoria: None,
+            limite: None,
             caliente: false,
             nota,
         };
@@ -435,18 +462,27 @@ impl Energia {
                     if let Some(f) = sin_memoria {
                         self.nota = Some(format!("la memoria queda en su reloj de arranque: {f}"));
                     }
+                    // Tras un reinicio, el tope de consumo que se había fijado.
+                    if let (Some(w), Some(r)) = (self.limite, activo.as_ref()) {
+                        r.fijar_potencia(mmio, w)?;
+                    }
                 }
                 let Gobierno::Smc { activo, .. } = &self.gobierno else { return Ok(()) };
                 let Some(r) = activo else { return Ok(()) };
-                let maximo = r.maximo();
+                let (bajo, alto) = self.tope_motor.unwrap_or((0, r.maximo()));
                 let (desde, hasta) = match self.perfil {
                     _ if self.caliente => (0, 0),
-                    Perfil::Ahorro => (0, 0),
-                    Perfil::Automatico => (0, maximo),
-                    Perfil::Rendimiento => (maximo, maximo),
+                    Perfil::Ahorro => (bajo, bajo),
+                    Perfil::Automatico => (bajo, alto),
+                    Perfil::Rendimiento => (alto, alto),
                 };
                 r.limitar(mmio, desde, hasta)?;
-                r.memoria(mmio, self.perfil != Perfil::Ahorro)
+                let memoria_alta = match self.tope_memoria {
+                    Some((false, true)) => true,
+                    Some((true, false)) => false,
+                    _ => self.perfil != Perfil::Ahorro,
+                };
+                r.memoria(mmio, memoria_alta)
             }
             Gobierno::Ninguno(_) => Ok(()),
         }
@@ -615,9 +651,12 @@ impl Energia {
         match temperatura {
             Some(t) if !fallo => {
                 if let Some(v) = self.ventilador.as_mut() {
-                    if let Err(f) = v.ajustar(t, self.caliente) {
-                        avisos.push(format!("FALLO ventilador: {f}; queda el del chip"));
-                        self.ventilador = None;
+                    match v.ajustar(t, self.caliente) {
+                        Ok(aviso) => avisos.extend(aviso),
+                        Err(f) => {
+                            avisos.push(format!("FALLO ventilador: {f}; queda el del chip"));
+                            self.ventilador = None;
+                        }
                     }
                 }
             }
@@ -638,6 +677,7 @@ impl Energia {
     pub fn suspender(&mut self, mmio: &Mmio, ordenes: &mut Ordenes) -> Vec<String> {
         let mut notas = Vec::new();
         self.soltar_ventilador();
+        self.olvidar_lo_fijado();
         let resultado = match &mut self.gobierno {
             Gobierno::Bios(r) => r.poner(Escalon::Arranque, mmio, ordenes),
             Gobierno::Smc { activo, .. } => activo.take().map_or(Ok(()), |r| r.apagar(mmio)),
@@ -722,7 +762,7 @@ impl Energia {
             t.push_str(&format!(", enlace en reposo a {}", a.describir()));
         }
         if let Some(ciclo) = self.ventilador.as_ref().and_then(ventilador::Ventilador::puesto) {
-            t.push_str(&format!(", ventilador con la curva al {ciclo} %"));
+            t.push_str(&format!(", ventilador tomado al {ciclo} %"));
         }
         if self.caliente {
             t.push_str(", frenada por temperatura");

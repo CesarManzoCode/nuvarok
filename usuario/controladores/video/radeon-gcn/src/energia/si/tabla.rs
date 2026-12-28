@@ -363,6 +363,8 @@ pub struct Armada {
     pub alto: Vec<u8>,
     /// Los niveles de cada uno.
     pub niveles: usize,
+    /// El reloj de motor de cada nivel, en decenas de kHz.
+    pub motor: Vec<u32>,
     /// El reloj de motor más alto, dividido entre 512, para las marcas de agua.
     pub umbral: u32,
     pub tiempos: Vec<u8>,
@@ -525,7 +527,8 @@ pub fn armar(placa: &Placa, mc: Option<&TablaMc>, mmio: &Mmio, ordenes: &mut Ord
 
     let mc = mc.map(|mc| registros_de_memoria(mc, &inicial, [&bajos, &altos]));
     let umbral = bajos.iter().chain(altos.iter()).map(|n| n.motor).max().unwrap_or(0) / 512;
-    Ok(Armada { estados: t.0, bajo, alto, niveles: cuantos, umbral, tiempos: tiempos.0, mc })
+    let motor = bajos.iter().map(|n| n.motor).collect();
+    Ok(Armada { estados: t.0, bajo, alto, niveles: cuantos, motor, umbral, tiempos: tiempos.0, mc })
 }
 
 /// La tabla de registros de la memoria (`SMC_SIslands_MCRegisters`).

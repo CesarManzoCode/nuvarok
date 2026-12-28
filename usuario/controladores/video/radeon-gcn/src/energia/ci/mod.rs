@@ -353,6 +353,15 @@ impl RepartoCi {
         smc::mensaje(mmio, MSG_MASCARA_MEMORIA, 1 << nivel.min(31)).map(|_| ())
     }
 
+    pub fn reparte_memoria(&self) -> bool {
+        self.reparte_memoria
+    }
+
+    /// El tope de consumo de la placa que vigila el SMC, en W.
+    pub fn fijar_potencia(&self, mmio: &Mmio, vatios: u16) -> Result<(), Fallo> {
+        smc::mensaje(mmio, MSG_FIJAR_TOPE_W, u32::from(vatios) * 256).map(drop)
+    }
+
     /// Vuelve a los niveles de arranque y para el SMC.
     pub fn apagar(&self, mmio: &Mmio) -> Result<(), Fallo> {
         if !en_marcha(mmio) {

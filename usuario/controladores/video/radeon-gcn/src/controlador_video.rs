@@ -2146,6 +2146,34 @@ impl ControladorVideo for Radeon {
         self.energia.fijar(perfil, &self.mmio, &mut ordenes, &self.aparato, ocupada)
     }
 
+    fn fijar_ventilador(&mut self, como: &Ventilacion) -> Result<(), Fallo> {
+        self.despierta()?;
+        self.energia.fijar_ventilador(como, &self.mmio)
+    }
+
+    fn limite_potencia(&mut self) -> Result<LimitePotencia, Fallo> {
+        let (puesto, fabrica) = self.energia.limite_potencia(&self.pantallas.placa.ordenes.borrow())?;
+        Ok(LimitePotencia { puesto, fabrica: Some(fabrica) })
+    }
+
+    fn fijar_limite_potencia(&mut self, vatios: u32) -> Result<(), Fallo> {
+        self.despierta()?;
+        let ocupada = self.ocupada();
+        let mut ordenes = self.pantallas.placa.ordenes.borrow_mut();
+        self.energia.fijar_limite_potencia(vatios, &self.mmio, &mut ordenes, ocupada)
+    }
+
+    fn rango_reloj(&mut self, reloj: Reloj) -> Result<(u32, u32), Fallo> {
+        self.energia.rango_reloj(reloj, &self.pantallas.placa.ordenes.borrow())
+    }
+
+    fn fijar_reloj(&mut self, reloj: Reloj, minimo: u32, maximo: u32) -> Result<(), Fallo> {
+        self.despierta()?;
+        let ocupada = self.ocupada();
+        let mut ordenes = self.pantallas.placa.ordenes.borrow_mut();
+        self.energia.fijar_reloj(reloj, minimo, maximo, &self.mmio, &mut ordenes, ocupada)
+    }
+
     fn medidas(&mut self) -> Medidas {
         let mut m = Medidas::default();
         if let Some(khz) = self.energia.reloj_del_motor() {

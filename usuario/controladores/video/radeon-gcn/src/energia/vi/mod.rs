@@ -395,6 +395,15 @@ impl RepartoVi {
         Ok(())
     }
 
+    pub fn reparte_memoria(&self) -> bool {
+        self.reparte_memoria
+    }
+
+    /// El tope de consumo de la placa que vigila el SMC, en W.
+    pub fn fijar_potencia(&self, mmio: &Mmio, vatios: u16) -> Result<(), Fallo> {
+        smc::mensaje(mmio, MSG_FIJAR_TOPE_W, u32::from(vatios) << 8).map(drop)
+    }
+
     /// Apaga el reparto. Da todos los pasos y devuelve el primer fallo.
     pub fn apagar(&self, mmio: &Mmio) -> Result<(), Fallo> {
         let mut primero = self.limitar(mmio, self.motor_arranque, self.motor_arranque).and(self.memoria(mmio, false));
