@@ -10,6 +10,7 @@ use pantalla::dsc::{self, Admite, Color, Parametros, Pedido};
 use super::conector::Conexion;
 use super::dp::{self, Capacidades};
 use super::flujo;
+use super::hpo;
 use super::registros::*;
 use super::salida::Camino;
 use crate::dcn::tabla::Sitio;
@@ -36,9 +37,10 @@ pub fn cuantos(p: Puerto) -> usize {
 }
 
 /// `None` si el modo cabe sin comprimir; si no, cómo hay que comprimirlo.
-pub fn necesaria(p: Puerto, c: &Conexion, m: &Modo, bits: u8) -> R<Option<Parametros>> {
+/// Con `altos` cuentan también los enlaces de 128b/132b.
+pub fn necesaria(p: Puerto, c: &Conexion, m: &Modo, bits: u8, altos: bool) -> R<Option<Parametros>> {
     let cap = dp::capacidades(p, c)?;
-    if cap.maximo.alcanza(m.reloj_khz, u32::from(bits) * 48, false) {
+    if cap.maximo.alcanza(m.reloj_khz, u32::from(bits) * 48, false) || altos && hpo::cabe(p, &cap, m, bits) {
         return Ok(None);
     }
     elegir(p, c, m, bits, &cap)

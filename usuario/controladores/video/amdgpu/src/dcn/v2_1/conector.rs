@@ -32,6 +32,11 @@ pub struct Conexion {
     pub hdmi_6g: bool,
     /// Velocidad máxima de DP, en múltiplos de 270 MHz.
     pub dp_maxima: u8,
+    /// Las velocidades de 128b/132b que da el transmisor, con los bits con que
+    /// las dice un monitor: 1 son 10 Gb/s, 2 son 20 y 4 son 13,5.
+    pub altas: u8,
+    /// La velocidad de enlace HDMI 2.1 más alta que da; 0, ninguna.
+    pub frl: u8,
 }
 
 impl Conexion {
@@ -419,6 +424,15 @@ impl Conexion {
         self.i2c(p, &[(SCDC, &[2, 1])], None)?;
         self.i2c(p, &[(SCDC, &[0x20, if rapido { 3 } else { 0 }])], None)?;
         Ok(true)
+    }
+
+    /// Lee registros de control del monitor desde `reg`.
+    pub fn control_leer(&self, p: Puerto, reg: u8, hacia: &mut [u8]) -> R<()> {
+        self.i2c(p, &[(SCDC, &[reg])], Some((SCDC, hacia)))
+    }
+
+    pub fn control_escribir(&self, p: Puerto, reg: u8, valor: u8) -> R<()> {
+        self.i2c(p, &[(SCDC, &[reg, valor])], None)
     }
 
     /// El monitor confirma que entiende la señal aleatorizada.

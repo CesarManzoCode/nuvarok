@@ -2,7 +2,7 @@
 
 use super::conector::Conexion;
 use super::registros::*;
-use super::{doce, flujo, relojes};
+use super::{doce, flujo, hpo, relojes};
 use super::calculo::Tiempos;
 use super::salida::Colores;
 use crate::atom::{AccionTransmisor, Atom, ModoSenal, Transmisor};
@@ -15,7 +15,8 @@ use pantalla::infoframe;
 const FEC_ENCENDIDO: u32 = 1 << 4;
 const FEC_LISTO: u32 = 1 << 5;
 
-/// Un enlace entrenado: carriles y velocidad en múltiplos de 270 MHz.
+/// Un enlace entrenado: carriles y velocidad en múltiplos de 270 MHz, o el
+/// código del DPCD de las de 128b/132b: 1 son 10 Gb/s, 4 son 13,5 y 2 son 20.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Enlace {
     pub carriles: u8,
@@ -26,12 +27,23 @@ pub struct Enlace {
 const VELOCIDADES: [u8; 4] = [30, 20, 10, 6];
 
 impl Enlace {
-    /// Reloj de símbolo, en kHz: un byte por carril y ciclo.
-    pub fn simbolo_khz(&self) -> u32 {
-        u32::from(self.velocidad) * 27_000
+    /// Es de los de 128b/132b.
+    pub fn es_alto(&self) -> bool {
+        matches!(self.velocidad, 1 | 2 | 4)
     }
 
-    /// Alcanza para esos bits por punto (en dieciseisavos), con lo que se pierde
+    /// Reloj de símbolo, en kHz: un byte por carril y ciclo, o la décima parte
+    /// de los bits en los de 128b/132b.
+    pub fn simbolo_khz(&self) -> u32 {
+        match self.velocidad {
+            1 => 1_000_000,
+            2 => 2_000_000,
+            4 => 1_350_000,
+            v => u32::from(v) * 27_000,
+        }
+    }
+
+    /// Un enlace normal alcanza para esos bits por punto (en dieciseisavos), con lo que se pierde
     /// en el espectro ensanchado y, si va, en corregir errores.
     pub fn alcanza(&self, pixel_khz: u32, bpp_16: u32, fec: bool) -> bool {
         let util = if fec { 970 } else { 994 };
@@ -46,6 +58,8 @@ pub struct Capacidades {
     /// Las velocidades que admite, de mayor a menor. Un panel puede tener las
     /// suyas en una tabla: entonces se piden por su lugar en ella.
     velocidades: Vec<(u8, Option<u8>)>,
+    /// Las de 128b/132b que tienen los dos lados, de mayor a menor.
+    pub altas: Vec<u8>,
     /// Un panel que pide su propio arranque del aleatorizador.
     alterno: bool,
     /// Corrige errores del enlace.
@@ -84,8 +98,15 @@ pub fn capacidades(p: Puerto, c: &Conexion) -> R<Capacidades> {
     let Some(&(velocidad, _)) = velocidades.first() else {
         return Err(falla!("el monitor DP declara una velocidad que no existe: {:02x?}", v));
     };
+    // Solo si dice que sabe esa codificación.
+    let altas = match c.altas {
+        0 => Vec::new(),
+        _ if v[6] & 2 == 0 => Vec::new(),
+        propias => hpo::velocidades(propias & c.dpcd_leer(p, 0x2215, 1).map_or(0, |x| x[0])),
+    };
     Ok(Capacidades {
         velocidades,
+        altas,
         alterno: c.es_panel() && v[0xd] & 1 != 0,
         maximo: Enlace { carriles, velocidad },
         // Desde DisplayPort 1.4.
@@ -108,6 +129,7 @@ fn transmisor(regs: Puerto, atom: &mut Atom, c: &Conexion, e: &Enlace, accion: A
             hpd: c.presencia.map_or(0, |h| h as u8 + 1),
             digs: 0,
             conector: c.objeto,
+            hpo: 0,
         },
     )
 }
@@ -258,7 +280,7 @@ fn entrenar_uno(p: Puerto, atom: &mut Atom, c: &Conexion, cap: &Capacidades, e: 
 }
 
 /// Los cuatro bits de estado del carril `k`.
-fn carril(estado: &[u8], k: usize) -> u8 {
+pub fn carril(estado: &[u8], k: usize) -> u8 {
     estado[k / 2] >> (4 * (k % 2)) & 0xf
 }
 
@@ -288,6 +310,9 @@ fn aplicar(p: Puerto, atom: &mut Atom, c: &Conexion, e: &Enlace, ajuste: &[u8; 4
 /// El enlace sigue entrenado, según el monitor.
 pub fn sano(p: Puerto, c: &Conexion, e: &Enlace) -> R<()> {
     let estado = c.dpcd_leer(p, 0x202, 6)?;
+    if e.es_alto() {
+        return if hpo::sano(&estado, e.carriles) { Ok(()) } else { Err(falla!("el monitor DP perdió el enlace {:?}: estado {:02x?}", e, estado)) };
+    }
     if estado[2] & 1 != 0 && (0..usize::from(e.carriles)).all(|k| carril(&estado, k) & 7 == 7) {
         return Ok(());
     }
@@ -296,7 +321,7 @@ pub fn sano(p: Puerto, c: &Conexion, e: &Enlace) -> R<()> {
 
 /// La colorimetría no es la normal: solo se puede decir con un paquete, y el
 /// monitor tiene que saber leerlo.
-fn con_paquete(k: &Colores) -> bool {
+pub fn con_paquete(k: &Colores) -> bool {
     k.colorimetria != Colorimetria::Normal
 }
 
@@ -305,9 +330,10 @@ pub fn entiende_colorimetria(p: Puerto, c: &Conexion) -> bool {
     c.dpcd_leer(p, 0x2210, 1).is_ok_and(|v| v[0] & 1 << 3 != 0)
 }
 
-/// Los paquetes que acompañan al video: la colorimetría y los metadatos de HDR.
-pub fn paquetes(p: Puerto, fe: usize, k: &Colores) -> R<()> {
-    let mut cuales = 0;
+/// Los paquetes que acompañan al video, con su número: la colorimetría (0) y
+/// los metadatos de HDR (3).
+pub fn que_paquetes(k: &Colores) -> Vec<(u32, [u8; 4], [u8; 32])> {
+    let mut van = Vec::new();
     if con_paquete(k) {
         let mut datos = [0u8; 32];
         datos[16] = match k.colorimetria {
@@ -316,13 +342,21 @@ pub fn paquetes(p: Puerto, fe: usize, k: &Colores) -> R<()> {
             _ => 0,
         };
         datos[17] = (k.bits.saturating_sub(6)) / 2;
-        flujo::guardar_paquete(p, fe, 0, [0, 7, 5, 0x13], &datos)?;
-        cuales |= 1 << 20;
+        van.push((0, [0, 7, 5, 0x13], datos));
     }
     if let Some(m) = &k.hdr {
         let (cabecera, datos) = infoframe::hdr_dp(Some(m));
-        flujo::guardar_paquete(p, fe, 3, cabecera, &datos)?;
-        cuales |= 1 << 23;
+        van.push((3, cabecera, datos));
+    }
+    van
+}
+
+/// Pone los paquetes en el codificador `fe` y quita los que ya no van.
+pub fn paquetes(p: Puerto, fe: usize, k: &Colores) -> R<()> {
+    let mut cuales = 0;
+    for (n, cabecera, datos) in que_paquetes(k) {
+        flujo::guardar_paquete(p, fe, n, cabecera, &datos)?;
+        cuales |= 1 << (20 + n);
     }
     let r = inst(DP_SECUNDARIOS, PASO_DIG, fe);
     if cuales != 0 || p.l(r) & (1 << 20 | 1 << 23) != 0 {

@@ -11,7 +11,7 @@ use crate::interfaz::R;
 /// Relojes de símbolo de cada transmisor y codificador (3.5 en adelante).
 const SIMBOLO: Sitio = Sitio(1, 0xa0, 1);
 /// Compuertas de esos relojes y de los de DTBCLK.
-const COMPUERTAS5: Sitio = Sitio(1, 0x69, 0);
+pub const COMPUERTAS5: Sitio = Sitio(1, 0x69, 0);
 const COMPUERTAS6: Sitio = Sitio(1, 0xa9, 0);
 /// De dónde saca su reloj el divisor de DisplayPort (3.1.4 en adelante).
 const ORIGEN_DTO: Sitio = Sitio(1, 0x68, 0);
@@ -48,7 +48,7 @@ pub fn abrir(p: Puerto, c: &Camino) -> R<()> {
             // El primer divisor en 1 y el segundo en 4.
             p.cx(razon, 0, 0, 7 << (3 * otg), 3 << (3 * otg + 1));
         }
-        p.regs.esperar("divisor del reloj de píxel", Bloque::Dmu, 1, DISPCLK_DIVISOR, 1 << 19, 1 << 19, 100_000)?;
+        esperar_razon(p)?;
     }
     if let Some(cola) = p.g.propio(|x| x.fifo) {
         // Un píxel por ciclo.
@@ -109,16 +109,43 @@ pub fn reloj_del_transmisor(p: Puerto, otg: usize) {
     }
 }
 
+/// Enciende el reloj del divisor de `otg` y elige de dónde sale: 0 la
+/// referencia de DisplayPort, 2 el de alta velocidad.
+pub fn origen_dto(p: Puerto, otg: usize, cual: u32) {
+    p.cx(COMPUERTAS5, 0, 0, 1 << otg, 1 << otg);
+    p.cx(ORIGEN_DTO, 0, 0, 7 << (3 * otg), (cual | 1 << 2) << (3 * otg));
+}
+
+pub fn soltar_origen(p: Puerto, otg: usize) {
+    p.cx(ORIGEN_DTO, 0, 0, 7 << (3 * otg), 0);
+    p.cx(COMPUERTAS5, 0, 0, 1 << otg, 0);
+}
+
+/// Los dos divisores del reloj de píxel de `otg`, como van en su registro (3.x).
+pub fn razon(p: Puerto, otg: usize, campo: u32) -> R<()> {
+    let Some(razon) = p.g.propio(|x| x.razon_pixel) else { return Ok(()) };
+    p.cx(razon, 0, 0, 7 << (3 * otg), campo << (3 * otg));
+    esperar_razon(p)
+}
+
+fn esperar_razon(p: Puerto) -> R<()> {
+    p.regs.esperar("divisor del reloj de píxel", Bloque::Dmu, 1, DISPCLK_DIVISOR, 1 << 19, 1 << 19, 100_000).map(drop)
+}
+
 /// Genera el reloj de píxel de `otg` desde la referencia de DP.
 pub fn reloj_dp(p: Puerto, otg: usize, khz: u32) -> R<()> {
-    let referencia = p.g.ref_dp_khz;
+    reloj_desde(p, otg, khz, p.g.ref_dp_khz, 0)
+}
+
+/// Lo mismo desde una referencia de `referencia` kHz; `origen` es el de
+/// `origen_dto`, que solo cuenta en la 4.1.
+pub fn reloj_desde(p: Puerto, otg: usize, khz: u32, referencia: u32, origen: u32) -> R<()> {
     let control = inst(RELOJ_PIXEL, PASO_RELOJ_OTG, otg);
     let (mut entero, mut fase) = (0, khz);
     if p.g.version.0 == 4 {
         entero = khz / referencia.max(1);
         fase = khz % referencia.max(1);
-        p.cx(COMPUERTAS5, 0, 0, 1 << otg, 1 << otg);
-        p.cx(ORIGEN_DTO, 0, 0, 7 << (3 * otg), 1 << (3 * otg + 2));
+        origen_dto(p, otg, origen);
     }
     p.er(inst(DTO_FASE, PASO_RELOJ_OTG, otg), fase.saturating_mul(1000));
     p.er(inst(DTO_MODULO, PASO_RELOJ_OTG, otg), referencia.saturating_mul(1000));
@@ -151,27 +178,37 @@ pub fn despertar_paquetes(p: Puerto, fe: usize) -> R<()> {
     Ok(())
 }
 
+fn palabras(datos: &[u8; 32]) -> impl Iterator<Item = u32> + '_ {
+    datos.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+}
+
+/// Guarda el paquete `n` en la memoria de paquetes `vpg` de la instancia `i`.
+pub fn guardar_en(p: Puerto, vpg: Sitio, i: usize, n: u32, cabecera: [u8; 4], datos: &[u8; 32]) -> R<()> {
+    // Que no se duerma mientras se escribe.
+    p.cx(vpg, 5, i, 1 | 1 << 4, 1);
+    // Si la gráfica lo está leyendo se borra el choque y se sigue.
+    let _ = p.esperax("escribir un paquete", vpg, 4, i, 1 << 1, 0, 500);
+    p.cx(vpg, 4, i, 1 << 4, 1 << 4);
+    p.ex(vpg, 0, i, n * 9);
+    p.ex(vpg, 1, i, u32::from_le_bytes(cabecera));
+    palabras(datos).for_each(|v| p.ex(vpg, 1, i, v));
+    p.cx(vpg, 2, i, 1 << n, 1 << n);
+    Ok(())
+}
+
 /// Guarda el paquete `n` donde la versión lo guarda, con su cabecera de cuatro
 /// bytes; entra completo en el siguiente cuadro.
 pub fn guardar_paquete(p: Puerto, fe: usize, n: u32, cabecera: [u8; 4], datos: &[u8; 32]) -> R<()> {
     let d = |r| inst(r, PASO_DIG, fe);
-    let palabras = datos.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]));
     p.c(d(AFMT_CONTROL), 1, 1);
     if let Some(vpg) = p.g.propio(|x| x.vpg) {
         despertar_paquetes(p, fe)?;
-        // Si la gráfica lo está leyendo se borra el choque y se sigue.
-        let _ = p.esperax("escribir un paquete", vpg, 4, fe, 1 << 1, 0, 500);
-        p.cx(vpg, 4, fe, 1 << 4, 1 << 4);
-        p.ex(vpg, 0, fe, n * 9);
-        p.ex(vpg, 1, fe, u32::from_le_bytes(cabecera));
-        palabras.for_each(|v| p.ex(vpg, 1, fe, v));
-        p.cx(vpg, 2, fe, 1 << n, 1 << n);
-        return Ok(());
+        return guardar_en(p, vpg, fe, n, cabecera, datos);
     }
     p.espera("escribir un paquete de HDMI", d(AFMT_VBI), 1 << 16, 0, 1_000)?;
     p.c(d(AFMT_VBI), 1 << 17 | 0xf << 28, 1 << 17 | n << 28);
     p.e(d(AFMT_CABECERA), u32::from_le_bytes(cabecera));
-    palabras.enumerate().for_each(|(k, v)| p.e(d(AFMT_DATOS + k as u32), v));
+    palabras(datos).enumerate().for_each(|(k, v)| p.e(d(AFMT_DATOS + k as u32), v));
     if doce::es(p) {
         doce::estrenar_generico(p, fe, n);
         return Ok(());

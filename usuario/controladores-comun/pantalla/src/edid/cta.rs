@@ -49,6 +49,8 @@ pub struct HdmiForum {
     pub aleatorizado_bajo_340: bool,
     /// Velocidad de enlace FRL más alta (0: sin FRL).
     pub frl: u8,
+    /// Entre qué frecuencias, en Hz, puede variar (VRR); el máximo 0 es sin tope propio.
+    pub vrr: Option<(u8, u16)>,
 }
 
 /// Bits de colorimetría admitida, como los dos bytes de su bloque.
@@ -249,6 +251,7 @@ fn foro(e: &mut Edid, d: &[u8]) {
         scdc: dato(2) & 0x80 != 0,
         aleatorizado_bajo_340: dato(2) & 0x08 != 0,
         frl: dato(3) >> 4,
+        vrr: Some((dato(5) & 0x3f, u16::from(dato(5) >> 6) << 8 | u16::from(dato(6)))).filter(|v| v.0 > 0),
     });
 }
 

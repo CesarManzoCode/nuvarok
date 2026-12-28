@@ -213,6 +213,37 @@ pub fn pedir(regs: &dyn Registros, reloj: Reloj, khz: u32) -> R<u32> {
     Ok(quedo)
 }
 
+/// Lo que se pide del reloj de alta velocidad: alcanza para cuatro puntos por
+/// ciclo de cualquier modo que quepa en una tubería.
+const RAPIDO_MHZ: u32 = 600;
+
+/// Enciende el reloj de alta velocidad (DTBCLK) y dice a cuánto quedó, en kHz,
+/// o lo suelta. En las tarjetas se queda: su buzón no tiene cómo pararlo.
+pub fn rapido(regs: &dyn Registros, si: bool) -> R<u32> {
+    let g = regs.generacion();
+    let que = "reloj de alta velocidad";
+    let (buzon, mensaje) = match (g.version, g.relojes) {
+        ((3, 1, 5), _) => (BUZON_315, 0x0a),
+        ((3, 1, 6), _) => (BUZON_BIOS, 0x15),
+        (_, FuenteRelojes::Buzon) if g.desde((3, 1, 2)) => (BUZON_BIOS, 0x17),
+        (_, FuenteRelojes::Tarjeta(..)) if g.desde((3, 2, 0)) => {
+            if !si {
+                return Ok(0);
+            }
+            let cual = if g.version.0 == 4 { 10 } else { 12 };
+            // Contesta lo que puso, en MHz.
+            return match Buzon::Absoluto.mandar(regs, que, 9, cual << 16 | RAPIDO_MHZ)? {
+                0 => Err(Falla::nueva("el procesador de energía no dio el reloj de alta velocidad")),
+                mhz @ 1..100_000 => Ok(mhz * 1000),
+                khz => Ok(khz),
+            };
+        }
+        _ => return Err(Falla::nueva("no soportado: esta gráfica no tiene reloj de alta velocidad")),
+    };
+    buzon.mandar(regs, que, mensaje, u32::from(si))?;
+    Ok(if si { RAPIDO_MHZ * 1000 } else { 0 })
+}
+
 /// Antes de encender: que el procesador de energía no trate la pantalla como
 /// apagada.
 pub fn pantallas(regs: &dyn Registros, cuantas: u32) -> R<()> {

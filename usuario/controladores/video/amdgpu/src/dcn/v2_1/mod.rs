@@ -12,7 +12,9 @@ mod dp;
 pub mod firmware;
 mod flujo;
 mod foto;
+mod frl;
 mod gama;
+mod hpo;
 mod panel;
 mod pruebas;
 mod red;
@@ -45,6 +47,7 @@ use calculo::{Relojes, Tiempos};
 use comprimir::Compresion;
 use conector::Conexion;
 use foto::{FotoComun, FotoSalida};
+use hpo::Alto;
 use panel::Panel;
 use red::{PRIMERA_RAMA, Tendida};
 pub use red::Novedad;
@@ -73,6 +76,8 @@ pub struct SalidaActiva {
     pub hdmi: bool,
     /// Es DisplayPort. Sin `hdmi` ni `dp` la señal es DVI, que no lleva sonido.
     pub dp: bool,
+    /// Va por la salida de alta velocidad: HDMI 2.1 o DisplayPort 128b/132b.
+    pub alto: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -128,6 +133,7 @@ impl Cabeza {
             tmds_khz: self.camino.simbolo_khz(),
             hdmi: self.camino.hdmi,
             dp: self.camino.dp,
+            alto: self.camino.alto.is_some(),
         }
     }
 
@@ -214,6 +220,7 @@ impl MotorPantalla {
                 continue;
             }
             let caps = c.capacidades_codificador;
+            let es_dp = matches!(c.tipo, TipoConector::DisplayPort | TipoConector::UsbC);
             conexiones.push(Conexion {
                 tipo: c.tipo,
                 objeto: c.id_objeto,
@@ -226,6 +233,18 @@ impl MotorPantalla {
                     v if v & 8 != 0 => 30,
                     v if v & 2 != 0 => 20,
                     _ => 10,
+                },
+                altas: match hpo::enlaces(p) {
+                    n if n > 0 && es_dp => (caps >> 5 & 1 | caps >> 6 & 2 | caps >> 4 & 4) as u8,
+                    _ => 0,
+                },
+                frl: match caps {
+                    _ if !hpo::con_hdmi(p) || c.tipo != TipoConector::Hdmi => 0,
+                    v if v & 0x1000 != 0 => 6,
+                    v if v & 0x800 != 0 => 5,
+                    v if v & 0x400 != 0 => 4,
+                    v if v & 0x200 != 0 => 3,
+                    _ => 0,
                 },
             });
         }
@@ -269,7 +288,7 @@ impl MotorPantalla {
             let velocidad = conexion.dpcd_leer(p, 0x100, 1).map_or(10, |v| v[0]);
             dp::Enlace { carriles, velocidad }
         });
-        let camino = Camino { conexion, otg, opp, fe, modo, hdmi: senal == 3, dp, enlace, mst: None, compresion: None, colores: Colores::default() };
+        let camino = Camino { conexion, otg, opp, fe, modo, hdmi: senal == 3, dp, enlace, mst: None, compresion: None, colores: Colores::default(), alto: None };
         if let Some(mala) = partes.iter().find(|&&o| o >= p.g.tuberias) {
             return Err(falla!("la salida {} junta {:?} partes y la {} no existe", otg, partes, mala));
         }
@@ -516,11 +535,12 @@ impl MotorPantalla {
         let colores = self.elegir_colores(p, conector, modo, dp, hdmi, edid.as_ref(), colores)?;
         let sonido = edid.as_ref().is_some_and(|e| e.cta.audio_basico || !e.cta.audio.is_empty());
         let mst = self.flujo_para(conector, modo, colores.bits, sonido);
-        let apretar = if dp && mst.is_none() { comprimir::necesaria(p, &conexion, modo, colores.bits)? } else { None };
-        let compresion = match apretar {
-            Some(parametros) => Some(Compresion { cual: self.compresor_libre(p, conector)?, parametros }),
-            None => None,
+        let alto = match (dp, hdmi, &edid) {
+            (true, ..) if mst.is_none() => self.dp_alto(p, conector, modo, colores.bits)?,
+            (false, true, Some(e)) => self.hdmi_alto(p, conector, modo, e, colores.bits)?,
+            _ => None,
         };
+        let compresion = if dp && mst.is_none() && alto.is_none() { self.comprimida(p, conector, modo, colores.bits)? } else { None };
         let plano = Plano::completo(superficie, modo.ancho, modo.alto);
 
         let lugar = self.cabezas.iter().position(|c| c.conector == conector);
@@ -547,7 +567,7 @@ impl MotorPantalla {
         nueva.vista = None;
         nueva.otras.clear();
         nueva.edid = edid;
-        nueva.camino = Camino { modo: *modo, hdmi, dp, enlace: None, mst, compresion, colores, ..nueva.camino };
+        nueva.camino = Camino { modo: *modo, hdmi, dp, enlace: None, mst, compresion, colores, alto, ..nueva.camino };
         if lugar.is_none() || nueva.camino.opp >= p.g.tuberias {
             nueva.camino.opp = nueva.camino.otg;
         }
@@ -562,7 +582,7 @@ impl MotorPantalla {
 
         let anterior = lugar.map(|i| self.cabezas.remove(i));
         let apagado = anterior.as_ref().map_or(Ok(()), |a| self.apagar_cabeza(p, atom, a));
-        let encendido = apagado.and_then(|()| self.encender_cabeza(p, atom, &mut nueva));
+        let encendido = apagado.and_then(|()| self.encender_o_comprimir(p, atom, &mut nueva));
         let Err(fallo) = encendido else {
             let activa = nueva.activa();
             self.cabezas.push(nueva);
@@ -601,7 +621,7 @@ impl MotorPantalla {
             .ok_or_else(|| falla!("no quedan codificadores libres"))?;
         Ok(Cabeza {
             conector,
-            camino: Camino { conexion, otg, opp: otg, fe, modo: *modo, hdmi: false, dp: false, enlace: None, mst: None, compresion: None, colores: Colores::default() },
+            camino: Camino { conexion, otg, opp: otg, fe, modo: *modo, hdmi: false, dp: false, enlace: None, mst: None, compresion: None, colores: Colores::default(), alto: None },
             base: Some((self.tuberia_para(p, otg)?, plano)),
             vista: None,
             otras: Vec::new(),
@@ -616,6 +636,51 @@ impl MotorPantalla {
             edid: None,
             fase: Cell::new(None),
         })
+    }
+
+    /// El enlace de 128b/132b para un modo que no cabe entero por uno normal,
+    /// si queda alguno.
+    fn dp_alto(&self, p: Puerto, conector: usize, m: &Modo, bits: u8) -> R<Option<Alto>> {
+        if !hpo::hace_falta(p, self.conexion(conector)?, m, bits)? {
+            return Ok(None);
+        }
+        let usado = |l: usize| self.cabezas.iter().any(|c| c.conector != conector && c.camino.alto == Some(Alto::Dp(l)));
+        Ok((0..hpo::enlaces(p)).find(|&l| !usado(l)).map(Alto::Dp))
+    }
+
+    /// El enlace HDMI 2.1 para un modo que no cabe en la señal HDMI normal.
+    fn hdmi_alto(&self, p: Puerto, conector: usize, m: &Modo, edid: &Edid, bits: u8) -> R<Option<Alto>> {
+        let c = self.conexion(conector)?;
+        if revisar_tmds(p, c, m, true, Some(edid), bits).is_ok() {
+            return Ok(None);
+        }
+        if let Some(k) = self.cabezas.iter().find(|k| k.conector != conector && matches!(k.camino.alto, Some(Alto::Hdmi(_)))) {
+            return Err(falla!("no soportado: la gráfica tiene un solo codificador HDMI 2.1 y lo usa el conector {}", k.conector));
+        }
+        Ok(frl::elegir(p, c, m, bits, edid).map(Alto::Hdmi))
+    }
+
+    /// Cómo comprimir un modo para que quepa por un enlace normal, si no cabe.
+    fn comprimida(&self, p: Puerto, conector: usize, m: &Modo, bits: u8) -> R<Option<Compresion>> {
+        match comprimir::necesaria(p, self.conexion(conector)?, m, bits, false)? {
+            Some(parametros) => Ok(Some(Compresion { cual: self.compresor_libre(p, conector)?, parametros })),
+            None => Ok(None),
+        }
+    }
+
+    /// Enciende una salida y, si era por un enlace de 128b/132b y no se pudo
+    /// (un cable corriente no lo aguanta), prueba comprimida por uno normal.
+    fn encender_o_comprimir(&self, p: Puerto, atom: &mut Atom, c: &mut Cabeza) -> R<()> {
+        let Err(primero) = self.encender_cabeza(p, atom, c) else { return Ok(()) };
+        if !matches!(c.camino.alto, Some(Alto::Dp(_))) {
+            return Err(primero);
+        }
+        let _ = self.apagar_cabeza(p, atom, c);
+        let segundo = self.comprimida(p, c.conector, &c.camino.modo, c.camino.colores.bits).and_then(|compresion| {
+            c.camino = Camino { alto: None, enlace: None, compresion, ..c.camino.clone() };
+            self.encender_cabeza(p, atom, c)
+        });
+        segundo.map_err(|f| falla!("{}; y comprimido por un enlace normal: {}", primero, f))
     }
 
     /// Un compresor que no use ninguna otra salida.
@@ -741,8 +806,14 @@ impl MotorPantalla {
             // El monitor deja de contar con los tiempos fijos que se le dijeron.
             k.conexion.dpcd_escribir(p, 0x107, &[0x10 | if c.variable.is_some() { 0x80 } else { 0 }])?;
         } else {
-            let rango = c.edid.as_ref().and_then(|e| e.cta.freesync).filter(|_| c.variable.is_some());
-            salida::anunciar_variable(p, k.fe, rango.map(|(a, b)| (u32::from(a), u32::from(b).min(refresco(&k.modo)))))?;
+            let propio = c.edid.as_ref().and_then(|e| e.cta.freesync);
+            if propio.is_none() {
+                salida::anunciar_vrr(p, k, c.variable.is_some(), refresco(&k.modo))?;
+                salida::variable(p, k.otg, &t, c.variable);
+                return Ok(());
+            }
+            let rango = propio.filter(|_| c.variable.is_some());
+            salida::anunciar_variable(p, k, rango.map(|(a, b)| (u32::from(a), u32::from(b).min(refresco(&k.modo)))))?;
         }
         salida::variable(p, k.otg, &t, c.variable);
         Ok(())
@@ -1042,7 +1113,9 @@ impl MotorPantalla {
             }
             edid.rangos.as_ref().map(|r| r.v_minimo_hz)
         } else if k.hdmi {
-            edid.cta.freesync.map(|f| u32::from(f.0))
+            // El de AMD o, si no, el de HDMI 2.1.
+            let norma = edid.cta.hdmi_forum.and_then(|f| f.vrr).filter(|_| salida::anuncia_vrr(p));
+            edid.cta.freesync.map(|f| u32::from(f.0)).or(norma.map(|f| u32::from(f.0)))
         } else {
             None
         };
@@ -1192,7 +1265,7 @@ impl MotorPantalla {
         };
         let misma = |a: &Cabeza, b: &Cabeza| {
             let (x, y) = (&a.camino, &b.camino);
-            a.conector == b.conector && iguales(&x.modo, &y.modo) && (x.otg, x.opp, x.fe, x.hdmi, x.dp, &x.colores) == (y.otg, y.opp, y.fe, y.hdmi, y.dp, &y.colores) && a.otras == b.otras
+            a.conector == b.conector && iguales(&x.modo, &y.modo) && (x.otg, x.opp, x.fe, x.hdmi, x.dp, &x.colores, x.alto) == (y.otg, y.opp, y.fe, y.hdmi, y.dp, &y.colores, y.alto) && a.otras == b.otras
         };
         let (siguen, sobran): (Vec<_>, Vec<_>) = core::mem::take(&mut self.cabezas).into_iter().partition(|c| self.firmware.iter().any(|f| misma(c, f)));
         for c in &sobran {
@@ -1288,7 +1361,7 @@ impl MotorPantalla {
             }
             c.camino.enlace = None;
             c.fase.set(None);
-            let r = self.encender_cabeza(p, atom, &mut c);
+            let r = self.encender_o_comprimir(p, atom, &mut c);
             if let Err(f) = r {
                 fallos.push(falla!("encender otra vez la salida {}: {}", c.camino.otg, f).texto);
             }
@@ -1317,7 +1390,7 @@ impl MotorPantalla {
     fn reencender(&mut self, p: Puerto, atom: &mut Atom, i: usize) -> R<()> {
         let mut c = self.cabezas[i].clone();
         let _ = self.apagar_cabeza(p, atom, &c);
-        let r = self.encender_cabeza(p, atom, &mut c);
+        let r = self.encender_o_comprimir(p, atom, &mut c);
         self.cabezas[i] = c;
         r
     }
@@ -1423,8 +1496,16 @@ fn revisar_colores(dp: bool, hdmi: bool, edid: Option<&Edid>, k: &Colores, entie
 /// El reloj del modo cabe en lo que aguantan el monitor, el cable y el transmisor.
 fn revisar_reloj(p: Puerto, c: &Conexion, m: &Modo, dp: bool, hdmi: bool, edid: Option<&Edid>, bits: u8) -> R<()> {
     if dp {
-        return comprimir::necesaria(p, c, m, bits).map(drop);
+        return comprimir::necesaria(p, c, m, bits, true).map(drop);
     }
+    match revisar_tmds(p, c, m, hdmi, edid, bits) {
+        Err(_) if hdmi && edid.is_some_and(|e| frl::elegir(p, c, m, bits, e).is_some()) => Ok(()),
+        r => r,
+    }
+}
+
+/// Lo mismo para la señal HDMI y DVI de siempre.
+fn revisar_tmds(p: Puerto, c: &Conexion, m: &Modo, hdmi: bool, edid: Option<&Edid>, bits: u8) -> R<()> {
     if matches!(c.tipo, TipoConector::Vga | TipoConector::Lvds | TipoConector::Otro(_)) {
         return Err(falla!("no soportado: este motor no saca imagen por un conector {:?}", c.tipo));
     }
@@ -1537,7 +1618,7 @@ impl MotorPantalla {
                 m.alto,
                 m.milihertz(),
                 m.reloj_khz,
-                if c.camino.dp { "DP" } else if c.camino.hdmi { "HDMI" } else { "DVI" },
+                if let Some(Alto::Hdmi(_)) = c.camino.alto { "HDMI 2.1" } else if c.camino.dp { "DP" } else if c.camino.hdmi { "HDMI" } else { "DVI" },
                 c.camino.fe,
                 c.tuberias(),
                 if c.cruda { ", como la dejó el firmware" } else { "" }

@@ -9,6 +9,8 @@ use super::comprimir::{self, Compresion};
 use super::conector::Conexion;
 use super::dp::{self, Enlace};
 use super::flujo;
+use super::frl;
+use super::hpo::{self, Alto};
 use super::red::Flujo;
 use super::registros::*;
 use super::relojes;
@@ -30,6 +32,8 @@ const MARGEN_NS: u64 = 600_000;
 const SEGUIDAS_NS: u64 = 200_000;
 /// La señal con que AMD prepara un transmisor que no es de panel: ninguna.
 const SIN_SENAL: u8 = 15;
+/// El divisor de la línea, como está en las que lo pueden llevar a mano.
+const H_DIV: Sitio = Sitio(2, 0x1b2e, 0x80);
 /// Pasados estos cuadros, el error del período acumulado ya no deja predecir.
 const FASE_VIEJA: u32 = 120;
 
@@ -75,10 +79,15 @@ pub struct Camino {
     /// Va comprimida: con qué compresor y qué parámetros.
     pub compresion: Option<Compresion>,
     pub colores: Colores,
+    /// Va por la salida de alta velocidad en vez del codificador normal.
+    pub alto: Option<Alto>,
 }
 
 impl Camino {
     pub fn senal(&self) -> ModoSenal {
+        if let Some(Alto::Hdmi(_)) = self.alto {
+            return ModoSenal::Frl;
+        }
         match (self.dp, self.hdmi) {
             (true, _) if self.mst.is_some() => ModoSenal::DpMst,
             (true, _) => ModoSenal::Dp,
@@ -87,9 +96,12 @@ impl Camino {
         }
     }
 
-    /// El reloj del cable: en HDMI sube con los bits por color; en DisplayPort
-    /// y DVI se cuenta el de píxel.
+    /// El reloj del cable: en HDMI sube con los bits por color, y en HDMI 2.1
+    /// es fijo; en DisplayPort y DVI se cuenta el de píxel.
     pub fn simbolo_khz(&self) -> u32 {
+        if let Some(Alto::Hdmi(r)) = &self.alto {
+            return r.caracter_khz();
+        }
         let reloj = self.modo.reloj_khz;
         if self.senal() == ModoSenal::Hdmi { con_color(reloj, self.colores.bits) } else { reloj }
     }
@@ -150,6 +162,7 @@ pub fn iniciar_transmisor(p: Puerto, atom: &mut Atom, k: &Conexion) -> R<()> {
             hpd: k.presencia.map_or(0, |h| h as u8 + 1),
             digs: 0,
             conector: k.objeto,
+            hpo: 0,
         },
     )
 }
@@ -301,9 +314,13 @@ pub fn disparar(p: Puerto, i: usize) {
 
 /// Dice por el cable HDMI, en el paquete del fabricante, entre qué
 /// frecuencias se mueve la imagen; `None` lo deja como estaba.
-pub fn anunciar_variable(p: Puerto, fe: usize, rango: Option<(u32, u32)>) -> R<()> {
+pub fn anunciar_variable(p: Puerto, c: &Camino, rango: Option<(u32, u32)>) -> R<()> {
+    let poner = |b: &[u8; 32]| match c.alto {
+        Some(_) => frl::paquete(p, 3, Some(b)),
+        None => paquete(p, c.fe, 2, Some(b)),
+    };
     let Some((minimo, maximo)) = rango else {
-        return paquete(p, fe, 2, Some(&infoframe::spd("Nuvarok", "Radeon")));
+        return poner(&infoframe::spd("Nuvarok", "Radeon"));
     };
     let mut b = [0u8; 32];
     // Admitida, encendida y en uso.
@@ -311,7 +328,44 @@ pub fn anunciar_variable(p: Puerto, fe: usize, rango: Option<(u32, u32)>) -> R<(
     b[..3].copy_from_slice(&[0x83, 1, datos.len() as u8]);
     b[4..12].copy_from_slice(&datos);
     b[3] = b.iter().fold(0u8, |s, x| s.wrapping_sub(*x));
-    paquete(p, fe, 2, Some(&b))
+    poner(&b)
+}
+
+/// Esta versión sabe mandar el paquete de frecuencia variable de HDMI 2.1.
+pub fn anuncia_vrr(p: Puerto) -> bool {
+    hpo::con_hdmi(p)
+}
+
+/// La frecuencia variable de HDMI 2.1, que se anuncia en cada cuadro. Apagada
+/// se sigue mandando, vacía, hasta el próximo modo.
+pub fn anunciar_vrr(p: Puerto, c: &Camino, si: bool, refresco: u32) -> R<()> {
+    let m = &c.modo;
+    let mut b = [0u8; 32];
+    b[..3].copy_from_slice(&[0x7f, 0xc0, 0]);
+    // Sigue al cuadro, de la norma, juego de datos 1 de 4 bytes.
+    b[3..10].copy_from_slice(&[4, 0, 1, 0, 1, 0, if si { 4 } else { 0 }]);
+    b[10] = u8::from(si);
+    if m.vic == 0 {
+        // Un modo que el monitor no conoce por número: de dónde parte.
+        b[11] = m.v_sinc_inicio.saturating_sub(m.alto).min(255) as u8;
+        b[12] = (refresco >> 8 & 3) as u8;
+        b[13] = refresco as u8;
+    }
+    if c.alto.is_some() {
+        return frl::paquete(p, 12, Some(&b));
+    }
+    // El séptimo paquete del codificador, que nadie más usa.
+    let (enviar, linea) = match p.g.version {
+        v if v >= (3, 5, 0) => (0x20a5, 0x20ac),
+        (3, 1, 4) | (3, 2, _) => (0x209b, 0x20a2),
+        _ => (0x209a, 0x20a1),
+    };
+    let mut datos = [0; 32];
+    datos[..29].copy_from_slice(&b[3..]);
+    flujo::guardar_paquete(p, c.fe, 6, [b[0], b[1], b[2], 0], &datos)?;
+    p.cx(Sitio(2, linea, PASO_DIG), 0, c.fe, 0xffff, 2);
+    p.cx(Sitio(2, enviar, PASO_DIG), 0, c.fe, 3 << 24, 3 << 24);
+    Ok(())
 }
 
 /// Tapa la imagen con negro (o la destapa) sin tocar lo que hay detrás.
@@ -463,6 +517,7 @@ fn transmisor_tmds(p: Puerto, atom: &mut Atom, c: &Camino, accion: AccionTransmi
             hpd: k.presencia.map_or(0, |h| h as u8 + 1),
             digs: 0,
             conector: k.objeto,
+            hpo: 0,
         },
     )
 }
@@ -483,11 +538,16 @@ pub fn encender_tiempos(p: Puerto, atom: &mut Atom, c: &Camino, t: &Tiempos, s: 
     p.c(otg(OTG_RELOJ, i), 3, 3);
     p.espera("reloj de los tiempos", otg(OTG_RELOJ, i), 1 << 8, 1 << 8, 1_000)?;
 
-    if !c.dp {
+    let directo = c.alto.is_none();
+    if directo && hpo::usada(p, i) {
+        // La dejó así el firmware.
+        hpo::cerrar(p, i);
+    }
+    if directo && !c.dp {
         flujo::reloj_del_transmisor(p, i);
     }
     // Desde la 3.0 el reloj de DP es solo cosa de su divisor.
-    if !c.dp || !p.g.desde((3, 0, 0)) {
+    if directo && (!c.dp || !p.g.desde((3, 0, 0))) {
         atom.reloj_pixel(
             p.regs,
             &RelojPixel {
@@ -505,10 +565,16 @@ pub fn encender_tiempos(p: Puerto, atom: &mut Atom, c: &Camino, t: &Tiempos, s: 
             flujo::color_profundo(p, c.conexion.fisico, if c.hdmi { c.colores.bits } else { 8 });
         }
     }
-    if c.dp {
-        flujo::reloj_dp(p, i, c.modo.reloj_khz)?;
+    match &c.alto {
+        Some(a) => hpo::reloj_pixel(p, i, c.modo.reloj_khz, a)?,
+        None if c.dp => flujo::reloj_dp(p, i, c.modo.reloj_khz)?,
+        None => {}
     }
     tiempos(p, i, &c.modo, t, c.dp);
+    if hpo::con_hdmi(p) && hpo::por_cuatro(p) {
+        // Quién manda el divisor de la línea: solo en HDMI 2.1 va a mano.
+        p.cx(H_DIV, 0, i, 1 << 8, u32::from(matches!(c.alto, Some(Alto::Hdmi(_)))) << 8);
+    }
     sincronia(p, i, t, s);
     p.e(optc(OPTC_ORIGEN), (c.opp as u32) << 8 | 0xf << 12);
     p.e(optc(OPTC_MEMORIA), 0);
@@ -525,6 +591,11 @@ pub fn encender_tiempos(p: Puerto, atom: &mut Atom, c: &Camino, t: &Tiempos, s: 
 
 /// Señal al monitor: codificador, paquetes y transmisor, en ese orden.
 pub fn encender_senal(p: Puerto, atom: &mut Atom, c: &mut Camino, t: &Tiempos, edid: Option<&Edid>) -> R<()> {
+    match c.alto {
+        Some(Alto::Dp(l)) => return hpo::encender(p, atom, c, l, t),
+        Some(Alto::Hdmi(r)) => return frl::encender(p, atom, c, &r, edid),
+        None => {}
+    }
     let (fe, fisico) = (c.fe, c.conexion.fisico);
     let fe_reg = inst(DIG_FE, PASO_DIG, fe);
     if c.dp {
@@ -582,11 +653,14 @@ pub fn encender_senal(p: Puerto, atom: &mut Atom, c: &mut Camino, t: &Tiempos, e
 
 /// Con los planos puestos: quita el negro y el silencio.
 pub fn destapar(p: Puerto, c: &Camino) -> R<()> {
-    if let Some(e) = &c.enlace {
-        dp::mostrar(p, c.fe, c.modo.reloj_khz, e)?;
+    match (&c.alto, &c.enlace) {
+        (Some(Alto::Dp(_)), _) => hpo::destapar(p, c.otg),
+        (Some(Alto::Hdmi(_)), _) => frl::destapar(p),
+        (None, Some(e)) => dp::mostrar(p, c.fe, c.modo.reloj_khz, e)?,
+        (None, None) => {}
     }
     negro(p, c, false);
-    if c.hdmi {
+    if c.hdmi && c.alto.is_none() {
         silenciar(p, c.fe, false);
     }
     Ok(())
@@ -594,7 +668,9 @@ pub fn destapar(p: Puerto, c: &Camino) -> R<()> {
 
 /// Tapa la imagen antes de cortar la señal, para que el monitor no muestre basura.
 pub fn tapar(p: Puerto, c: &Camino) {
-    if c.hdmi {
+    if let Some(Alto::Hdmi(_)) = c.alto {
+        frl::silenciar(p, true);
+    } else if c.hdmi {
         p.c(inst(HDMI_VBI, PASO_DIG, c.fe), HDMI_GC_ENVIAR | 1 << 5, HDMI_GC_ENVIAR | 1 << 5);
         silenciar(p, c.fe, true);
     }
@@ -606,6 +682,9 @@ pub fn tapar(p: Puerto, c: &Camino) {
 /// Corta la señal y detiene los tiempos. Hace todos los pasos aunque alguno
 /// falle: a medio apagar no se puede volver a encender. Devuelve el primer fallo.
 pub fn apagar(p: Puerto, atom: &mut Atom, c: &Camino) -> R<()> {
+    if let Some(a) = &c.alto {
+        return apagar_alto(p, atom, c, a);
+    }
     let mut fallo = Ok(());
     let mut anotar = |r: R<()>| {
         if fallo.is_ok() {
@@ -658,6 +737,26 @@ pub fn apagar(p: Puerto, atom: &mut Atom, c: &Camino) -> R<()> {
     fallo
 }
 
+/// Lo mismo por el camino de alta velocidad: ahí el flujo y el enlace se
+/// cortan con los tiempos todavía andando.
+fn apagar_alto(p: Puerto, atom: &mut Atom, c: &Camino, alto: &Alto) -> R<()> {
+    let i = c.otg;
+    let cortado = match alto {
+        Alto::Dp(l) => hpo::apagar(p, atom, c, *l),
+        Alto::Hdmi(r) => frl::apagar(p, atom, c, r),
+    };
+    hpo::cerrar(p, i);
+    p.c(otg(OTG_CONTROL, i), 3 << 8 | OTG_ENCENDIDO, 3 << 8);
+    p.c(inst(VTG_CONTROL, 1, i), VTG_ENCENDIDO, 0);
+    let detenido = p.espera("detener los tiempos", otg(OTG_RELOJ, i), OTG_OCUPADO, 0, 100_000).map(drop);
+    p.c(otg(OTG_RELOJ, i), 1, 0);
+    p.c(inst(OPTC_RELOJ, PASO_ODM, i), 2, 0);
+    let suelto = hpo::soltar_reloj(p, i);
+    negro(p, c, false);
+    p.c(inst(OPP_RELOJ, PASO_OPP, c.opp), 1, 0);
+    cortado.and(detenido).and(suelto)
+}
+
 /// La salida de verdad muestra: tiempos andando, transmisor encendido y sin quejas.
 pub fn verificar(p: Puerto, c: &Camino) -> R<()> {
     esperar_cuadros(p, c.otg, 3, PLAZO_CUADRO_US)?;
@@ -667,6 +766,17 @@ pub fn verificar(p: Puerto, c: &Camino) -> R<()> {
     p.c(optc, OPTC_AGOTADO_LIMPIAR, 0);
     esperar_cuadros(p, c.otg, 3, PLAZO_CUADRO_US)?;
     let f = c.conexion.fisico;
+    if let Some(a) = &c.alto {
+        let (entrada, etapa) = (p.l(optc), p.l(inst(FISICO_RESULTADO, PASO_FISICO, f)) & 0xff);
+        if etapa != 0 || entrada & OPTC_AGOTADO != 0 {
+            return Err(falla!("la salida {} no muestra: etapa fallida del transmisor {}: {:#x}, entrada {:#x}", c.otg, f, etapa, entrada));
+        }
+        return match (a, &c.enlace) {
+            (Alto::Hdmi(r), _) => frl::sano(p, &c.conexion, r),
+            (Alto::Dp(_), Some(e)) => dp::sano(p, &c.conexion, e),
+            (Alto::Dp(_), None) => Ok(()),
+        };
+    }
     let be = p.l(inst(DIG_BE_HABILITADO, PASO_DIG, f));
     let resultado = p.l(inst(FISICO_RESULTADO, PASO_FISICO, f)) & 0xff;
     let entrada = p.l(optc);
@@ -702,6 +812,11 @@ pub fn verificar(p: Puerto, c: &Camino) -> R<()> {
 /// los de su propio transmisor: tocar los de uno apagado deja sin respuesta a
 /// toda la pantalla.
 pub fn estado_senal(p: Puerto, c: &Camino) -> alloc::string::String {
+    match &c.alto {
+        Some(Alto::Dp(l)) => return hpo::estado(p, c.otg, *l),
+        Some(Alto::Hdmi(_)) => return frl::estado(p),
+        None => {}
+    }
     let f = c.conexion.fisico;
     let d = |r, i| p.l(inst(r, PASO_DIG, i));
     alloc::format!(

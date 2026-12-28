@@ -64,6 +64,7 @@ fn mandar(p: Puerto, atom: &mut Atom, c: &Conexion, accion: AccionTransmisor) ->
             hpd: c.presencia.map_or(0, |h| h as u8 + 1),
             digs: 0,
             conector: c.objeto,
+            hpo: 0,
         },
     )
 }

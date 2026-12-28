@@ -72,6 +72,8 @@ pub enum ModoSenal {
     Lvds = 1,
     Dvi = 2,
     Hdmi = 3,
+    /// HDMI con enlace de velocidad fija.
+    Frl = 4,
     DpMst = 5,
 }
 
@@ -142,6 +144,9 @@ pub struct Transmisor {
     pub digs: u8,
     /// Número de objeto del conector (`Conector::id_objeto`).
     pub conector: u8,
+    /// Qué enlace de alta velocidad lo alimenta, con las señales que van por
+    /// ellos; en las demás, 0.
+    pub hpo: u8,
 }
 
 /// Reloj de píxel (revisión 1.7).
@@ -214,7 +219,7 @@ impl Transmisor {
         let mut p = [0; 8];
         p[0] = palabra([self.phy, self.accion as u8, self.modo_o_ajuste, self.carriles]);
         p[1] = self.reloj_simbolo_khz / 10;
-        p[2] = palabra([self.hpd, self.digs, self.conector, 0]);
+        p[2] = palabra([self.hpd, self.digs, self.conector, self.hpo]);
         p
     }
 }
@@ -318,7 +323,7 @@ impl Atom {
     }
 
     pub fn transmisor(&mut self, regs: &dyn Registros, t: &Transmisor) -> R<()> {
-        // La 1.7 agrega después el motor de 128b/132b, que en 0 no se usa.
+        // La 1.7 agrega después el enlace de alta velocidad; la otra no lo mira.
         let revision = self.revision_orden(Orden::Transmisor).filter(|r| *r == (1, 7)).unwrap_or((1, 6));
         self.enviar(regs, Orden::Transmisor, revision, t.palabras()).map(drop)
     }
