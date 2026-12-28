@@ -11,11 +11,12 @@ use controlador::familias::wifi::{
     Acceso, Banda, CanalChip, CapacidadesBanda, Edca, Enviada, ErrorTx, Mac, TASAS_LEGADAS, Tasa, Trama, limite, mhz_de, recibida,
 };
 use controlador::pci::dma::{publicar, recoger};
-use controlador::pci::{Aparato, Coherente, Dma, Vectores};
+use controlador::pci::{Aparato, Dma, Vectores};
 use controlador::{Avisos, Con, Fallo};
 use mediatek_wifi::pcie::Pcie;
 use mediatek_wifi::registros::{Bus, esperar, hubo};
 
+use super::anillo::{Anillo, DEL_CHIP, ENTRADAS, TAM, Vuelo, identidad};
 use super::tablas::{self, Canal};
 use super::{
     Circuito, Erp, Filtrado, Llegada, Salida, Sincronia, campo, leer_93cx6, mac_de_eeprom, palabra, plcp, tasa_recibida,
@@ -78,75 +79,8 @@ const CAUSAS: u32 = 1 << 3 | 1 << 4 | 1 << 5 | 1 << 6;
 const DORMIDO: u32 = 1;
 const DESPIERTO: u32 = 3;
 
-/// Entradas de los anillos de datos y de llegada, y de ATIM.
-const ENTRADAS: usize = 32;
+/// Entradas del anillo de ATIM, que no se usa pero el chip lo pide.
 const ENTRADAS_ATIM: usize = 8;
-/// Bytes de cada búfer; `CSR9` los cuenta de a 128.
-const TAM: usize = 2432;
-
-/// Bit 0 de la palabra 0 de un descriptor: lo tiene el chip.
-const DEL_CHIP: u32 = 1;
-
-/// Lo que se recuerda de cada entrada en vuelo.
-#[derive(Clone, Copy, Default)]
-struct Vuelo {
-    marca: u32,
-    estacion: Option<u16>,
-    x100k: u16,
-    acuse: bool,
-}
-
-struct Anillo {
-    d: Coherente,
-    b: Coherente,
-    n: usize,
-    /// Bytes de cada descriptor.
-    paso: usize,
-    cabeza: usize,
-    cola: usize,
-    vuelos: Vec<Vuelo>,
-}
-
-impl Anillo {
-    fn nuevo(dma: &Dma, n: usize, paso: usize) -> Result<Anillo, Fallo> {
-        Ok(Anillo { d: dma.coherente(n * paso)?, b: dma.coherente(n * TAM)?, n, paso, cabeza: 0, cola: 0, vuelos: vec![Vuelo::default(); n] })
-    }
-
-    fn leer(&self, i: usize, palabra: usize) -> u32 {
-        self.d.leer32(i * self.paso + palabra * 4)
-    }
-
-    fn escribir(&self, i: usize, palabra: usize, v: u32) {
-        self.d.escribir::<u32>(i * self.paso + palabra * 4, v);
-    }
-
-    fn base(&self) -> u32 {
-        self.d.bus() as u32
-    }
-
-    fn bufer(&self, i: usize) -> u32 {
-        self.b.bus_en(i * TAM) as u32
-    }
-
-    fn vaciar(&mut self) {
-        for i in 0..self.n {
-            for p in 0..self.paso / 4 {
-                self.escribir(i, p, 0);
-            }
-            self.vuelos[i] = Vuelo::default();
-        }
-        self.cabeza = 0;
-        self.cola = 0;
-    }
-
-    fn en_uso(&self) -> usize {
-        (self.cabeza + self.n - self.cola) % self.n
-    }
-
-    fn libres(&self) -> usize {
-        self.n - 1 - self.en_uso()
-    }
-}
 
 pub struct Chip {
     pcie: Pcie,
@@ -164,10 +98,6 @@ pub struct Chip {
     esperando: u8,
     encendida: bool,
     banda: Banda,
-}
-
-fn identidad(_r: &controlador::pci::Registros, registro: u32) -> Option<usize> {
-    Some(registro as usize)
 }
 
 impl Chip {

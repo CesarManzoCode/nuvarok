@@ -3,6 +3,7 @@
 //! RT2573 por USB (`rt73`). Todos se manejan igual desde fuera (`estado`): cada
 //! familia cumple `Circuito`, y el servicio cifra, numera y elige la tasa.
 
+mod anillo;
 mod estado;
 mod pci25;
 mod rt61;
