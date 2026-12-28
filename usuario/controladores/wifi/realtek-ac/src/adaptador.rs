@@ -162,11 +162,11 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
     let pais = ef.pais.unwrap_or(*b"00");
     let radio = Radio::nueva(&e, ef)?;
     diario.anotar(format!(
-        "{} corte {}, placa {:#04x}, {} cadena(s), firmware {}",
+        "{} corte {}, placa {:#04x}, {} flujo(s), firmware {}",
         par.nombre,
         e.corte,
         radio.efuse.rfe,
-        radio.caminos,
+        radio.flujos,
         firmware::version(&micro)
     ));
     if radio.efuse.mac_inventada {
@@ -271,7 +271,7 @@ impl Modulo {
         }
         mac::despues(e)?;
         e.regs.bus.arrancar()?;
-        ordenes::presentar(e, self.radio.efuse.rfe)?;
+        ordenes::presentar(e, self.radio.efuse.rfe, self.radio.flujos)?;
         coex::iniciar(e, &self.radio.efuse)?;
         self.bt = Bluetooth::nuevo(e, &self.radio.efuse)?;
         self.bt_cambio = false;
@@ -289,7 +289,7 @@ impl Modulo {
         self.dormido = false;
         self.en_reposo = false;
         self.ociosa = 0;
-        let todas = if self.radio.caminos >= 2 { 3 } else { 1 };
+        let todas = (1u8 << self.radio.flujos) - 1;
         if (self.radio.antena_tx, self.radio.antena_rx) != (todas, todas) {
             self.poner_antenas()?;
         }
@@ -752,7 +752,7 @@ impl Modulo {
 
     fn capacidades_de_banda(&self, banda: Banda) -> CapacidadesBanda {
         let chip = self.e.chip();
-        let cadenas = self.radio.caminos;
+        let cadenas = self.radio.flujos;
         let ldpc = matches!(chip, Chip::R8822b | Chip::R8822c | Chip::R8814a);
         let tx_stbc = chip == Chip::R8822c && cadenas > 1;
         let anchos = self.radio.efuse.anchos;
@@ -899,7 +899,7 @@ impl ControladorWifi for Modulo {
     }
 
     fn capacidades(&self) -> Capacidades {
-        let mascara = if self.radio.caminos >= 2 { 3 } else { 1 };
+        let mascara = (1u8 << self.radio.flujos) - 1;
         let mut bandas = alloc::vec![self.capacidades_de_banda(Banda::G2)];
         if self.e.par.bandas_5 {
             bandas.push(self.capacidades_de_banda(Banda::G5));
@@ -1207,7 +1207,7 @@ impl ControladorWifi for Modulo {
     }
 
     fn fijar_antenas(&mut self, tx: u8, rx: u8) -> Result<(), Fallo> {
-        let todas = if self.radio.caminos >= 2 { 3 } else { 1 };
+        let todas = (1u8 << self.radio.flujos) - 1;
         if tx == 0 || rx == 0 || (tx | rx) & !todas != 0 {
             return Err(Fallo::nuevo(Causa::Argumento, "antenas que el chip no tiene"));
         }
@@ -1316,7 +1316,7 @@ impl ControladorWifi for Modulo {
             Some(i) => self.estaciones.get(i).map_or(0, |p| p.macid),
             None => self.macid_libre().ok_or_else(|| Fallo::nuevo(Causa::Lleno, "el chip no admite más estaciones"))?,
         };
-        let perfil = tramas::perfil(estacion, macid, self.sintonia.g5, self.sintonia.ancho, self.radio.caminos as u8);
+        let perfil = tramas::perfil(estacion, macid, self.sintonia.g5, self.sintonia.ancho, self.radio.flujos as u8);
         match existente.and_then(|i| self.estaciones.get_mut(i)) {
             Some(p) => {
                 p.estacion = estacion.clone();

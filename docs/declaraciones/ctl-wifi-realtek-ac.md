@@ -20,8 +20,8 @@ donde exista cada uno) y RTL8812A y RTL8821A/8811A (solo USB): encendido, firmwa
 (`rtw88/`), memoria de fábrica, tablas de banda base y radio, canales y anchos, límites
 de potencia, envío por colas con agregación y tasas elegidas por el firmware, recepción,
 claves en el chip, estación y punto de acceso, monitor, ahorro LPS, reinicio ante un
-firmware colgado, suspender, reanudar y desconexión. El 8814A se usa con dos flujos
-espaciales.
+firmware colgado, suspender, reanudar y desconexión. El 8814A usa tres flujos
+espaciales si su placa los cablea y va por PCIe o USB de 5 Gb/s, y dos si no.
 
 Calibraciones: la I/Q la hace el firmware en 8822B, 8822C y 8821C y el controlador en
 los demás (8723D, 8703B, 8812A, 8821A y 8814A), con el núcleo común de
@@ -59,7 +59,6 @@ El orden del encendido y de la carga del firmware, y las tablas por condición: 
 placa mal leída se cargan ganancias de otra.
 
 ### Lo que falta
-- En el 8814A, el tercer flujo.
 - No se guarda el resultado de la calibración de continua del 8822C para no repetirla.
 - Elegir las antenas a mano fuera de 8822B y 8822C.
 - Formación de haces.

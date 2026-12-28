@@ -87,7 +87,9 @@ fn escribir_igi(e: &mut Equipo, caminos: usize, igi: u8) {
             campo(e, 0x1d70, 0x7f00, v);
         }
         _ => {
-            for &registro in [0x0c50, 0x0e50, 0x1850, 0x1a50].iter().take(caminos.max(1)) {
+            // El 8814A lleva la ganancia de sus cuatro radios.
+            let radios = if e.chip() == Chip::R8814a { 4 } else { caminos.max(1) };
+            for &registro in [0x0c50, 0x0e50, 0x1850, 0x1a50].iter().take(radios) {
                 campo(e, registro, 0x7f, v);
             }
         }

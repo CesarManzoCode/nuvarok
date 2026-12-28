@@ -30,6 +30,9 @@ pub struct Radio {
     pub antena_tx: u8,
     pub antena_rx: u8,
     pub caminos: usize,
+    /// Flujos espaciales: los de `caminos`, o tres en un 8814A cuya placa y
+    /// bus los den.
+    pub flujos: usize,
     /// En el 8821C, la antena de 2,4 GHz es la compartida con Bluetooth.
     pub btg: bool,
     /// Valores de la banda base de 2,4 GHz que el 8821C guarda para volver a ellos.
@@ -86,9 +89,14 @@ impl Radio {
             tipos,
             por_bits,
         };
-        // El 8814A tiene cuatro radios pero aquí se usa con dos flujos.
+        // El 8814A tiene cuatro radios; sus tablas las tratan de a dos.
         let caminos = if e.dos_cadenas || e.chip() == Chip::R8814a { usize::from(e.par.cadenas.min(2)) } else { 1 };
-        let antenas = if caminos >= 2 { 3 } else { 1 };
+        // Por USB 2.0 no le alcanza el bus para el tercero.
+        let tres = e.chip() == Chip::R8814a
+            && matches!(efuse.opcion_antenas, 0xee | 0xff)
+            && !(e.regs.via() == realtek_wifi::Via::Usb && e.regs.bus.velocidad_usb() < 3);
+        let flujos = if tres { 3 } else { caminos };
+        let antenas = (1u8 << flujos) - 1;
         Ok(Radio {
             efuse,
             cond,
@@ -98,6 +106,7 @@ impl Radio {
             antena_tx: antenas,
             antena_rx: antenas,
             caminos,
+            flujos,
             btg,
             filtro_cck: [0; 3],
             umbrales: [0; 2],

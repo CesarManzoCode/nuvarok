@@ -98,13 +98,18 @@ fn paquete(e: &mut Equipo, orden: u16, cuerpo: &[u8]) -> Result<(), Fallo> {
 }
 
 /// Lo que el firmware necesita saber del búfer y de la radio al arrancar.
-pub fn presentar(e: &mut Equipo, rfe: u8) -> Result<(), Fallo> {
+pub fn presentar(e: &mut Equipo, rfe: u8, flujos: usize) -> Result<(), Fallo> {
     if !e.es_3081() {
         return Ok(());
     }
     let limite_fw = crate::mac::limite_envio_firmware(&e.memoria, e.par.paginas_csi);
     paquete(e, INFO_GENERAL, &[0, 0, limite_fw as u8, 0])?;
-    let (tipo, antenas): (u8, u8) = if e.dos_cadenas { (2, 3) } else { (4, 1) };
+    // Con tres flujos el tipo de radio va en cero, con las tres antenas.
+    let (tipo, antenas): (u8, u8) = match (flujos, e.dos_cadenas) {
+        (3, _) => (0, 7),
+        (_, true) => (2, 3),
+        _ => (4, 1),
+    };
     paquete(e, INFO_PHY, &[rfe, tipo, e.corte, antenas | (antenas << 4), 0, 0, 0, 0])
 }
 

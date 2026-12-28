@@ -25,14 +25,20 @@ const CCK: u64 = 0x0000f;
 const OFDM: u64 = 0x00ff0;
 const HT_1: u64 = 0xff000;
 const HT_2: u64 = 0xff000 << 8;
+const HT_3: u64 = 0xff000 << 16;
 const VHT_1: u64 = 0x3ff000;
 const VHT_2: u64 = 0x3ff000 << 10;
+const VHT_3: u64 = 0x3ff000 << 20;
 
 /// El grupo de tasas que entiende el firmware para estas normas, ancho y
 /// cadenas.
-fn grupo(b: bool, g: bool, n: bool, ac: bool, ancho: u8, dos: bool) -> u32 {
-    let por = |una: u32, con_dos: u32| if dos { con_dos } else { una };
-    if ac {
+fn grupo(b: bool, g: bool, n: bool, ac: bool, ancho: u8, flujos: u8) -> u32 {
+    let por = |una: u32, con_dos: u32| if flujos >= 2 { con_dos } else { una };
+    if flujos >= 3 && ac {
+        13
+    } else if flujos >= 3 && n {
+        14
+    } else if ac {
         match (b, ancho >= 2) {
             (false, _) | (true, true) => por(10, 9),
             (true, false) => por(11, 12),
@@ -53,13 +59,14 @@ fn grupo(b: bool, g: bool, n: bool, ac: bool, ancho: u8, dos: bool) -> u32 {
 }
 
 /// Lo que se le puede mandar a `estacion` en un canal de ancho `canal` (0, 1 o
-/// 2) con `cadenas` propias.
+/// 2) con `cadenas` flujos propios.
 pub fn perfil(estacion: &Estacion, macid: u8, g5: bool, canal: u8, cadenas: u8) -> Perfil {
     let Some(e) = estacion.enlaces.first() else {
         let solo = if g5 { OFDM } else { CCK };
         return Perfil { tasas: Tasas { macid, rate_id: if g5 { 7 } else { 8 }, mascara: solo, ..Tasas::default() }, ..Perfil::default() };
     };
-    let dos = cadenas >= 2 && e.flujos >= 2;
+    let flujos = cadenas.min(e.flujos).max(1);
+    let dos = flujos >= 2;
     let le16 = |b: &[u8], i: usize| u16::from_le_bytes([b[i], b[i + 1]]);
     let (ht, vht) = (e.ht, e.vht);
     let mut mascara = 0u64;
@@ -84,8 +91,8 @@ pub fn perfil(estacion: &Estacion, macid: u8, g5: bool, canal: u8, cadenas: u8) 
         stbc = h[1] & 0x03 != 0;
         ldpc = h[0] & 0x01 != 0;
     }
-    let altas = if vht.is_some() { (VHT_1, VHT_2) } else { (HT_1, HT_2) };
-    mascara &= altas.0 | if dos { altas.1 } else { 0 };
+    let altas = if vht.is_some() { (VHT_1, VHT_2, VHT_3) } else { (HT_1, HT_2, HT_3) };
+    mascara &= altas.0 | if dos { altas.1 } else { 0 } | if flujos >= 3 { altas.2 } else { 0 };
     let legado = u64::from(e.tasas) & if g5 { OFDM } else { CCK | OFDM };
     mascara |= legado;
     let resguardo = mascara;
@@ -93,16 +100,16 @@ pub fn perfil(estacion: &Estacion, macid: u8, g5: bool, canal: u8, cadenas: u8) 
     if g5 {
         (b, g, n, ac) = (false, true, ht.is_some() && vht.is_none(), vht.is_some());
         if ac {
-            mascara &= VHT_1 | VHT_2 | 0x10;
+            mascara &= VHT_1 | VHT_2 | VHT_3 | 0x10;
         } else if n {
-            mascara &= HT_1 | HT_2 | 0x30;
+            mascara &= HT_1 | HT_2 | HT_3 | 0x30;
         }
     } else {
         (b, g, n, ac) = (true, true, ht.is_some(), vht.is_some());
         if ac {
-            mascara &= VHT_1 | VHT_2 | 0x15;
+            mascara &= VHT_1 | VHT_2 | VHT_3 | 0x15;
         } else if n {
-            mascara &= HT_1 | HT_2 | 0x15;
+            mascara &= HT_1 | HT_2 | HT_3 | 0x15;
         } else if u64::from(e.tasas) & OFDM == 0 {
             g = false;
         } else {
@@ -127,7 +134,7 @@ pub fn perfil(estacion: &Estacion, macid: u8, g5: bool, canal: u8, cadenas: u8) 
         1 => ht.is_some_and(|h| h[0] & 0x40 != 0),
         _ => ht.is_some_and(|h| h[0] & 0x20 != 0),
     };
-    let rate_id = grupo(b, g, n, ac, ancho, dos);
+    let rate_id = grupo(b, g, n, ac, ancho, flujos);
     let tope = if let Some(v) = &vht {
         let mapa = le16(v, 8);
         let (desde, bits) = if dos { (0x3d, (mapa >> 2) & 3) } else { (0x33, mapa & 3) };
