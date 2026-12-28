@@ -10,7 +10,7 @@ use biblioteca::tiempo::monotonico;
 use controlador::{Causa, Fallo};
 use controlador::familias::Comun;
 use controlador::familias::wifi::{
-    AccionBa, Acceso, Ahorro, Baliza, Buscar, CabeceraClave, Canal, Capacidades, Cifrado, Clave, Contadores, ControladorWifi, Despertar, Edca, Enlace,
+    AccionBa, Acceso, Ahorro, Baliza, Banda, Buscar, CabeceraClave, Canal, Capacidades, Cifrado, Clave, Contadores, ControladorWifi, Despertar, Edca, Enlace,
     Envio, ErrorTx, EstadoEstacion, Estacion, Evento, Formato, Interfaz, Mac, Modo, Novedades, Ocupacion, Reanudacion, Region, Trama, UsoClave,
     cambio, descarga, recibida,
 };
@@ -79,6 +79,16 @@ pub trait Radio: Send {
     fn region(&mut self, region: &Region) -> Result<(), Fallo>;
     fn crear_vdev(&mut self, vdev: u8, modo: Modo, mac: Mac) -> Result<(), Fallo>;
     fn borrar_vdev(&mut self, vdev: u8) -> Result<(), Fallo>;
+    /// El vdev de estación de uno de varios enlaces: `mac` es la propia en él,
+    /// `mld` la común, y `principal` el enlace por el que se asocia.
+    fn crear_vdev_de_enlace(&mut self, _vdev: u8, _mac: Mac, _mld: Mac, _enlace: u8, _principal: bool) -> Result<(), Fallo> {
+        Err(Fallo::no_soportado("varios enlaces"))
+    }
+    /// Que el firmware no tenga todos estos vdevs de un aparato de varios
+    /// enlaces activos a la vez, si no puede.
+    fn limitar_enlaces(&mut self, _vdevs: &[u8]) -> Result<(), Fallo> {
+        Ok(())
+    }
     /// Arranca (o reinicia, con `reinicio`) el vdev en un canal.
     fn arrancar_vdev(&mut self, vdev: u8, canal: &Canal, reinicio: bool, enlace: &Enlace) -> Result<(), Fallo>;
     fn parar_vdev(&mut self, vdev: u8) -> Result<(), Fallo>;
@@ -128,6 +138,8 @@ struct Vdev {
     arrancado: bool,
     arriba: bool,
     baliza: bool,
+    /// El de la interfaz, o el del enlace por el que se asocia.
+    principal: bool,
 }
 
 struct Par {
@@ -140,6 +152,7 @@ struct Par {
 struct Puesta {
     interfaz: u8,
     estacion: Option<u16>,
+    enlace: u8,
     indice: u8,
     cifrado: Cifrado,
     pn: u64,
@@ -156,6 +169,10 @@ pub struct Wifi<R: Radio> {
     encendido: bool,
     /// El canal que se oye antes de usarlo: hasta cuándo y su frecuencia.
     oyendo: Option<(i64, u16)>,
+    /// Las interfaces de varios enlaces: sus vdevs nacen con cada enlace.
+    varias: Vec<Interfaz>,
+    /// El contexto de un enlace que aún no tiene vdev: (interfaz, enlace, contexto).
+    esperan: Vec<(u8, u8, u8)>,
 }
 
 const TIPO_GESTION: u8 = 0;
@@ -188,15 +205,93 @@ impl<R: Radio> Wifi<R> {
             ocupaciones: Vec::new(),
             encendido: false,
             oyendo: None,
+            varias: Vec::new(),
+            esperan: Vec::new(),
         }
     }
 
     fn numero_de(&self, interfaz: u8) -> Result<u8, Fallo> {
-        self.vdevs
-            .iter()
-            .position(|v| v.as_ref().is_some_and(|v| v.interfaz.id == interfaz))
+        let de = |principal: bool| {
+            self.vdevs.iter().position(|v| v.as_ref().is_some_and(|v| v.interfaz.id == interfaz && (v.principal || !principal)))
+        };
+        de(true)
+            .or_else(|| de(false))
             .map(|i| i as u8)
             .ok_or_else(|| Fallo::nuevo(controlador::Causa::Argumento, alloc::format!("no hay interfaz {}", interfaz)))
+    }
+
+    fn de_varios(&self, interfaz: u8) -> Option<Interfaz> {
+        self.varias.iter().find(|i| i.id == interfaz).copied()
+    }
+
+    /// Los vdevs de una interfaz.
+    fn vdevs_de(&self, interfaz: u8) -> Vec<u8> {
+        (0..MAX_VDEVS as u8)
+            .filter(|&n| self.vdevs.get(usize::from(n)).and_then(Option::as_ref).is_some_and(|v| v.interfaz.id == interfaz))
+            .collect()
+    }
+
+    /// El vdev de un enlace; con uno solo, el de la interfaz.
+    fn numero_de_enlace(&self, interfaz: u8, enlace: u8) -> Result<u8, Fallo> {
+        if self.de_varios(interfaz).is_none() {
+            return self.numero_de(interfaz);
+        }
+        self.vdevs_de(interfaz)
+            .into_iter()
+            .find(|&n| self.vdevs.get(usize::from(n)).and_then(Option::as_ref).is_some_and(|v| v.enlace.id == enlace))
+            .ok_or_else(|| Fallo::nuevo(controlador::Causa::Argumento, alloc::format!("no hay enlace {}", enlace)))
+    }
+
+    fn vdev_libre(&self) -> Result<u8, Fallo> {
+        let libre = self.vdevs.iter().position(Option::is_none).map(|i| i as u8);
+        libre.ok_or_else(|| Fallo::nuevo(controlador::Causa::Lleno, "no quedan vdevs"))
+    }
+
+    /// Quita un vdev con sus pares.
+    fn quitar_vdev(&mut self, n: u8) -> Result<(), Fallo> {
+        for i in (0..self.pares.len()).rev() {
+            if self.pares.get(i).is_some_and(|p| p.vdev == n) {
+                let p = self.pares.remove(i);
+                self.radio.borrar_par(n, p.estacion.mac)?;
+            }
+        }
+        self.parar(n)?;
+        self.radio.borrar_vdev(n)?;
+        if let Some(v) = self.vdevs.get_mut(usize::from(n)) {
+            *v = None;
+        }
+        Ok(())
+    }
+
+    /// El vdev de un enlace nuevo, con lo que se sabe de él.
+    fn nacer_enlace(&mut self, interfaz: Interfaz, enlace: &Enlace) -> Result<(), Fallo> {
+        let n = self.vdev_libre()?;
+        let principal = self.vdevs_de(interfaz.id).is_empty();
+        self.radio.crear_vdev_de_enlace(n, enlace.mac, interfaz.mac, enlace.id, principal)?;
+        let contexto = self.esperan.iter().find(|e| e.0 == interfaz.id && e.1 == enlace.id).map(|e| e.2);
+        self.esperan.retain(|e| e.0 != interfaz.id || e.1 != enlace.id);
+        if let Some(v) = self.vdevs.get_mut(usize::from(n)) {
+            // Sin la asociación todavía: la marca `configurar_enlace`.
+            let enlace = Enlace { asociado: false, ..enlace.clone() };
+            *v = Some(Vdev { interfaz, enlace, contexto, arrancado: false, arriba: false, baliza: false, principal });
+        }
+        self.arrancar(n)
+    }
+
+    /// El par de cada enlace de una estación de varios, con lo de ese enlace.
+    fn pares_de_enlaces(&mut self, estacion: &Estacion) -> Result<(), Fallo> {
+        for e in &estacion.enlaces {
+            let Ok(n) = self.numero_de_enlace(estacion.interfaz, e.enlace) else { continue };
+            let suya = Estacion { mac: e.mac, enlaces: alloc::vec![e.clone()], ..estacion.clone() };
+            match self.pares.iter_mut().find(|p| p.estacion.id == estacion.id && p.vdev == n) {
+                Some(p) => p.estacion = suya,
+                None => {
+                    self.radio.crear_par(n, e.mac)?;
+                    self.pares.push(Par { estacion: suya, vdev: n, estado: EstadoEstacion::Nueva });
+                }
+            }
+        }
+        Ok(())
     }
 
     fn vdev(&mut self, n: u8) -> Result<&mut Vdev, Fallo> {
@@ -263,6 +358,24 @@ impl<R: Radio> Wifi<R> {
         self.pares.clear();
         self.claves.clear();
         self.oyendo = None;
+        self.varias.clear();
+        self.esperan.clear();
+    }
+
+    /// En qué vdev y con qué par va una clave: la de una estación, en cada
+    /// enlace; la de grupo, en el suyo.
+    fn destinos_de_clave(&mut self, interfaz: u8, estacion: Option<u16>, enlace: u8) -> Result<Vec<(u8, Mac)>, Fallo> {
+        if let Some(id) = estacion {
+            let suyos: Vec<(u8, Mac)> = self.pares.iter().filter(|p| p.estacion.id == id).map(|p| (p.vdev, p.estacion.mac)).collect();
+            if suyos.is_empty() {
+                return Err(Fallo::protocolo("la clave es de una estación que no está"));
+            }
+            return Ok(suyos);
+        }
+        let n = self.numero_de_enlace(interfaz, enlace)?;
+        let v = self.vdev(n)?;
+        let par = if v.interfaz.modo == Modo::Estacion { v.enlace.bssid } else { v.interfaz.mac };
+        Ok(alloc::vec![(n, par)])
     }
 
     /// Al quitar la cabecera del cifrado, el chip se lleva el índice de la clave.
@@ -396,7 +509,13 @@ impl<R: Radio> ControladorWifi for Wifi<R> {
     }
 
     fn transmitir(&mut self, envio: &Envio<'_>) -> Result<(), ErrorTx> {
-        let n = self.numero_de(envio.interfaz).map_err(|_| ErrorTx::Desconocida)?;
+        // Con varios enlaces y sin decir cuál, por el de la asociación: el
+        // firmware reparte los datos.
+        let n = match envio.enlace {
+            Some(e) => self.numero_de_enlace(envio.interfaz, e),
+            None => self.numero_de(envio.interfaz),
+        };
+        let n = n.map_err(|_| ErrorTx::Desconocida)?;
         let v = self.vdevs.get(usize::from(n)).and_then(Option::as_ref).ok_or(ErrorTx::Desconocida)?;
         let mhz = envio.fuera_de_canal.or_else(|| self.canal_de(v.contexto).map(|c| c.primario)).unwrap_or(0);
         if envio.formato != Formato::Dot11 {
@@ -445,39 +564,51 @@ impl<R: Radio> ControladorWifi for Wifi<R> {
     }
 
     fn poner_interfaz(&mut self, interfaz: &Interfaz) -> Result<(), Fallo> {
+        if self.de_varios(interfaz.id) == Some(*interfaz) {
+            return Ok(());
+        }
         if let Ok(n) = self.numero_de(interfaz.id) {
-            if self.vdev(n)?.interfaz == *interfaz {
+            if !interfaz.multienlace && self.vdev(n)?.interfaz == *interfaz {
                 return Ok(());
             }
             self.quitar_interfaz(interfaz.id)?;
         }
-        let libre = self.vdevs.iter().position(Option::is_none).ok_or_else(|| Fallo::nuevo(controlador::Causa::Lleno, "no quedan vdevs"))?;
-        self.radio.crear_vdev(libre as u8, interfaz.modo, interfaz.mac)?;
-        self.vdevs[libre] = Some(Vdev {
-            interfaz: *interfaz,
-            enlace: Enlace { mac: interfaz.mac, ..Enlace::default() },
-            contexto: None,
-            arrancado: false,
-            arriba: false,
-            baliza: false,
-        });
+        self.varias.retain(|i| i.id != interfaz.id);
+        if interfaz.multienlace {
+            if interfaz.modo != Modo::Estacion || self.radio.capacidades().enlaces < 2 {
+                return Err(Fallo::no_soportado("varios enlaces"));
+            }
+            self.varias.push(*interfaz);
+            return Ok(());
+        }
+        let libre = self.vdev_libre()?;
+        self.radio.crear_vdev(libre, interfaz.modo, interfaz.mac)?;
+        if let Some(v) = self.vdevs.get_mut(usize::from(libre)) {
+            *v = Some(Vdev {
+                interfaz: *interfaz,
+                enlace: Enlace { mac: interfaz.mac, ..Enlace::default() },
+                contexto: None,
+                arrancado: false,
+                arriba: false,
+                baliza: false,
+                principal: true,
+            });
+        }
         Ok(())
     }
 
     fn quitar_interfaz(&mut self, id: u8) -> Result<(), Fallo> {
-        let n = self.numero_de(id)?;
-        for i in (0..self.pares.len()).rev() {
-            if self.pares.get(i).is_some_and(|p| p.vdev == n) {
-                let p = self.pares.remove(i);
-                self.radio.borrar_par(n, p.estacion.mac)?;
-            }
+        let suyos = self.vdevs_de(id);
+        if suyos.is_empty() && self.de_varios(id).is_none() {
+            return Err(Fallo::nuevo(controlador::Causa::Argumento, alloc::format!("no hay interfaz {}", id)));
         }
-        self.parar(n)?;
-        self.radio.borrar_vdev(n)?;
+        // El de la asociación, el último.
+        for n in suyos.into_iter().rev() {
+            self.quitar_vdev(n)?;
+        }
+        self.varias.retain(|i| i.id != id);
+        self.esperan.retain(|e| e.0 != id);
         self.claves.retain(|k| k.interfaz != id);
-        if let Some(v) = self.vdevs.get_mut(usize::from(n)) {
-            *v = None;
-        }
         Ok(())
     }
 
@@ -507,6 +638,22 @@ impl<R: Radio> ControladorWifi for Wifi<R> {
     }
 
     fn ligar_contexto(&mut self, interfaz: u8, enlace: u8, contexto: Option<u8>) -> Result<(), Fallo> {
+        if self.de_varios(interfaz).is_some() {
+            self.esperan.retain(|e| e.0 != interfaz || e.1 != enlace);
+            match (self.numero_de_enlace(interfaz, enlace), contexto) {
+                (Ok(n), None) => return self.quitar_vdev(n),
+                (Err(_), Some(c)) => self.esperan.push((interfaz, enlace, c)),
+                (Err(_), None) => {}
+                (Ok(n), Some(_)) => {
+                    let v = self.vdev(n)?;
+                    if v.contexto != contexto || !v.arrancado {
+                        v.contexto = contexto;
+                        return self.arrancar(n);
+                    }
+                }
+            }
+            return Ok(());
+        }
         let n = self.numero_de(interfaz)?;
         let v = self.vdev(n)?;
         v.enlace.id = enlace;
@@ -564,7 +711,16 @@ impl<R: Radio> ControladorWifi for Wifi<R> {
     }
 
     fn configurar_enlace(&mut self, interfaz: u8, enlace: &Enlace, cambios: u32) -> Result<(), Fallo> {
-        let n = self.numero_de(interfaz)?;
+        if let Some(i) = self.de_varios(interfaz)
+            && self.numero_de_enlace(interfaz, enlace.id).is_err()
+        {
+            // Al soltar la conexión el enlace puede haberse ido ya.
+            if enlace.bssid == [0; 6] {
+                return Ok(());
+            }
+            self.nacer_enlace(i, enlace)?;
+        }
+        let n = self.numero_de_enlace(interfaz, enlace.id)?;
         let v = self.vdev(n)?;
         let antes = v.enlace.asociado;
         v.enlace = enlace.clone();
@@ -590,60 +746,83 @@ impl<R: Radio> ControladorWifi for Wifi<R> {
     }
 
     fn estacion(&mut self, estacion: &Estacion, estado: EstadoEstacion) -> Result<(), Fallo> {
-        let n = self.numero_de(estacion.interfaz)?;
-        let i = match self.pares.iter().position(|p| p.estacion.id == estacion.id) {
-            Some(i) => i,
-            None => {
-                self.radio.crear_par(n, estacion.mac)?;
-                self.pares.push(Par { estacion: estacion.clone(), vdev: n, estado: EstadoEstacion::Nueva });
-                self.pares.len() - 1
-            }
-        };
-        let Some(p) = self.pares.get_mut(i) else { return Ok(()) };
-        let antes = p.estado;
-        p.estado = estado;
-        p.estacion = estacion.clone();
-        let ap = self.vdev(n)?.interfaz.modo == Modo::PuntoAcceso;
-        // Una estación se asocia al subir su vdev; un punto, en cuanto se la acepta.
-        if ap && estado >= EstadoEstacion::Asociada && antes < EstadoEstacion::Asociada {
-            self.asociacion(i)?;
+        if estacion.multienlace {
+            self.pares_de_enlaces(estacion)?;
+        } else if !self.pares.iter().any(|p| p.estacion.id == estacion.id) {
+            let n = self.numero_de(estacion.interfaz)?;
+            self.radio.crear_par(n, estacion.mac)?;
+            self.pares.push(Par { estacion: estacion.clone(), vdev: n, estado: EstadoEstacion::Nueva });
         }
-        if estado == EstadoEstacion::Autorizada && antes != estado {
-            self.radio.autorizar_par(n, estacion.mac, true)?;
-        } else if antes == EstadoEstacion::Autorizada && estado != antes {
-            self.radio.autorizar_par(n, estacion.mac, false)?;
+        let ap = self.numero_de(estacion.interfaz).and_then(|n| Ok(self.vdev(n)?.interfaz.modo == Modo::PuntoAcceso))?;
+        for i in 0..self.pares.len() {
+            let Some(p) = self.pares.get_mut(i).filter(|p| p.estacion.id == estacion.id) else { continue };
+            let antes = p.estado;
+            p.estado = estado;
+            if !estacion.multienlace {
+                p.estacion = estacion.clone();
+            }
+            let (vdev, mac) = (p.vdev, p.estacion.mac);
+            // Una estación se asocia al subir su vdev; un punto, en cuanto se la acepta.
+            if ap && estado >= EstadoEstacion::Asociada && antes < EstadoEstacion::Asociada {
+                self.asociacion(i)?;
+            }
+            if estado == EstadoEstacion::Autorizada && antes != estado {
+                self.radio.autorizar_par(vdev, mac, true)?;
+            } else if antes == EstadoEstacion::Autorizada && estado != antes {
+                self.radio.autorizar_par(vdev, mac, false)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn activar_enlaces(&mut self, interfaz: u8, enlaces: u16) -> Result<(), Fallo> {
+        if self.de_varios(interfaz).is_none() {
+            return Err(Fallo::no_soportado("varios enlaces"));
+        }
+        let mut vdevs = Vec::new();
+        for e in (0..16u8).filter(|e| enlaces & (1 << e) != 0) {
+            vdevs.push(self.numero_de_enlace(interfaz, e)?);
+        }
+        // Dos en 5 o 6 GHz pueden caer en la misma MAC del chip.
+        let altos = vdevs.iter().all(|&n| {
+            let v = self.vdevs.get(usize::from(n)).and_then(Option::as_ref);
+            v.and_then(|v| self.canal_de(v.contexto)).is_some_and(|c| c.banda != Banda::G2)
+        });
+        if vdevs.len() == 2 && altos {
+            self.radio.limitar_enlaces(&vdevs)?;
         }
         Ok(())
     }
 
     fn agregacion(&mut self, estacion: u16, tid: u8, que: AccionBa) -> Result<u16, Fallo> {
-        let Some(p) = self.pares.iter().find(|p| p.estacion.id == estacion) else {
-            return Err(Fallo::nuevo(Causa::Argumento, "no hay esa estación"));
-        };
-        let (vdev, mac) = (p.vdev, p.estacion.mac);
-        self.radio.agregacion(vdev, mac, tid, que)
+        // Con varios enlaces, en el par de cada uno.
+        let suyos: Vec<(u8, Mac)> = self.pares.iter().filter(|p| p.estacion.id == estacion).map(|p| (p.vdev, p.estacion.mac)).collect();
+        let mut secuencia = None;
+        for (vdev, mac) in suyos {
+            let s = self.radio.agregacion(vdev, mac, tid, que)?;
+            secuencia.get_or_insert(s);
+        }
+        secuencia.ok_or_else(|| Fallo::nuevo(Causa::Argumento, "no hay esa estación"))
     }
 
     fn quitar_estacion(&mut self, id: u16) -> Result<(), Fallo> {
-        let Some(i) = self.pares.iter().position(|p| p.estacion.id == id) else { return Ok(()) };
-        let p = self.pares.remove(i);
         self.claves.retain(|k| k.estacion != Some(id));
-        self.radio.vaciar(p.vdev, p.estacion.mac)?;
-        self.radio.borrar_par(p.vdev, p.estacion.mac)
+        for i in (0..self.pares.len()).rev() {
+            if self.pares.get(i).is_some_and(|p| p.estacion.id == id) {
+                let p = self.pares.remove(i);
+                self.radio.vaciar(p.vdev, p.estacion.mac)?;
+                self.radio.borrar_par(p.vdev, p.estacion.mac)?;
+            }
+        }
+        Ok(())
     }
 
     fn poner_clave(&mut self, clave: &Clave) -> Result<UsoClave, Fallo> {
         if clave.cifrado.es_de_integridad() {
             return Err(Fallo::no_soportado("las claves de integridad en el chip"));
         }
-        let n = self.numero_de(clave.interfaz)?;
-        let v = self.vdev(n)?;
-        let (modo, propia, bssid) = (v.interfaz.modo, v.interfaz.mac, v.enlace.bssid);
-        let par = match clave.estacion {
-            Some(id) => self.pares.iter().find(|p| p.estacion.id == id).map(|p| p.estacion.mac).ok_or_else(|| Fallo::protocolo("la clave es de una estación que no está"))?,
-            None if modo == Modo::Estacion => bssid,
-            None => propia,
-        };
+        let destinos = self.destinos_de_clave(clave.interfaz, clave.estacion, clave.enlace)?;
+        let modo = self.numero_de(clave.interfaz).and_then(|n| Ok(self.vdev(n)?.interfaz.modo))?;
         let mut material = clave.clave.clone();
         // En TKIP el firmware quiere primero el MIC con que envía: en una estación
         // es el segundo.
@@ -653,59 +832,65 @@ impl<R: Radio> ControladorWifi for Wifi<R> {
                 a.swap_with_slice(b);
             }
         }
-        let r = self.radio.instalar_clave(&Instalacion {
-            vdev: n,
-            par,
-            indice: clave.indice,
-            de_grupo: clave.estacion.is_none(),
-            para_enviar: clave.para_enviar,
-            cifrado: clave.cifrado,
-            clave: &material,
-            rsc: clave.rsc,
-        });
+        let mut r = Ok(());
+        for (vdev, par) in destinos {
+            r = r.and_then(|()| {
+                self.radio.instalar_clave(&Instalacion {
+                    vdev,
+                    par,
+                    indice: clave.indice,
+                    de_grupo: clave.estacion.is_none(),
+                    para_enviar: clave.para_enviar,
+                    cifrado: clave.cifrado,
+                    clave: &material,
+                    rsc: clave.rsc,
+                })
+            });
+        }
         material.fill(0);
         r?;
-        self.claves.retain(|k| !(k.interfaz == clave.interfaz && k.estacion == clave.estacion && k.indice == clave.indice));
-        self.claves.push(Puesta { interfaz: clave.interfaz, estacion: clave.estacion, indice: clave.indice, cifrado: clave.cifrado, pn: 0 });
+        let enlace = if self.de_varios(clave.interfaz).is_some() && clave.estacion.is_none() { clave.enlace } else { 0 };
+        self.claves.retain(|k| !(k.interfaz == clave.interfaz && k.estacion == clave.estacion && k.indice == clave.indice && k.enlace == enlace));
+        self.claves.push(Puesta { interfaz: clave.interfaz, estacion: clave.estacion, enlace, indice: clave.indice, cifrado: clave.cifrado, pn: 0 });
         Ok(UsoClave { cabecera: CabeceraClave::Chip, hueco_final: false, michael_equipo: false, gestion_equipo: false })
     }
 
-    fn quitar_clave(&mut self, interfaz: u8, estacion: Option<u16>, _enlace: u8, indice: u8) -> Result<(), Fallo> {
-        let Some(i) = self.claves.iter().position(|k| k.interfaz == interfaz && k.estacion == estacion && k.indice == indice) else {
+    fn quitar_clave(&mut self, interfaz: u8, estacion: Option<u16>, enlace: u8, indice: u8) -> Result<(), Fallo> {
+        let enlace = if self.de_varios(interfaz).is_some() && estacion.is_none() { enlace } else { 0 };
+        let Some(i) = self.claves.iter().position(|k| k.interfaz == interfaz && k.estacion == estacion && k.indice == indice && k.enlace == enlace)
+        else {
             return Ok(());
         };
         let k = self.claves.remove(i);
-        let n = self.numero_de(interfaz)?;
-        let v = self.vdev(n)?;
-        let par = match estacion {
-            Some(id) => match self.pares.iter().find(|p| p.estacion.id == id) {
-                Some(p) => p.estacion.mac,
-                None => return Ok(()),
-            },
-            None if v.interfaz.modo == Modo::Estacion => v.enlace.bssid,
-            None => v.interfaz.mac,
-        };
-        self.radio.instalar_clave(&Instalacion {
-            vdev: n,
-            par,
-            indice,
-            de_grupo: estacion.is_none(),
-            para_enviar: false,
-            cifrado: k.cifrado,
-            clave: &[],
-            rsc: 0,
-        })
+        // Si la estación o el enlace ya no están, el firmware la tiró con su par.
+        let Ok(destinos) = self.destinos_de_clave(interfaz, estacion, enlace) else { return Ok(()) };
+        for (vdev, par) in destinos {
+            self.radio.instalar_clave(&Instalacion {
+                vdev,
+                par,
+                indice,
+                de_grupo: estacion.is_none(),
+                para_enviar: false,
+                cifrado: k.cifrado,
+                clave: &[],
+                rsc: 0,
+            })?;
+        }
+        Ok(())
     }
 
     fn ahorro(&mut self, interfaz: u8, como: &Ahorro) -> Result<(), Fallo> {
-        let n = self.numero_de(interfaz)?;
-        self.radio.ahorro(n, como)
+        self.numero_de(interfaz)?;
+        for n in self.vdevs_de(interfaz) {
+            self.radio.ahorro(n, como)?;
+        }
+        Ok(())
     }
 
     fn vaciar(&mut self, interfaz: u8, _tirar: bool) {
-        let Ok(n) = self.numero_de(interfaz) else { return };
-        let macs: Vec<Mac> = self.pares.iter().filter(|p| p.vdev == n).map(|p| p.estacion.mac).collect();
-        for m in macs {
+        let vdevs = self.vdevs_de(interfaz);
+        let suyos: Vec<(u8, Mac)> = self.pares.iter().filter(|p| vdevs.contains(&p.vdev)).map(|p| (p.vdev, p.estacion.mac)).collect();
+        for (n, m) in suyos {
             // Sin respuesta del firmware: si falla, queda en su diario.
             let _ = self.radio.vaciar(n, m);
         }
