@@ -20,7 +20,10 @@ receptor CSI-2 dentro del procesador. Los registros están en
 - Se elige por el `_HID` (o `_CID`) del sensor.
 - Lee de `SSDB` el puerto CSI-2, los carriles, la rotación y el reloj; de `_PLD` en qué cara
   está; de `_DEP` quién lo alimenta. No toca el sensor hasta que se captura.
-- Al suspender apaga la transmisión.
+- El aparato del ACPI del sensor se publica una vez por conexión de I²C. La primera es el
+  sensor; la segunda, si `SSDB` declara motor, es el motor de enfoque y el módulo lo
+  entrega como tal; las demás (la memoria de calibración) se rechazan.
+- Al suspender apaga la transmisión y devuelve la lente al reposo.
 
 ## Se toca libremente
 Los textos del diario.
@@ -36,4 +39,5 @@ No hay pruebas automáticas ni máquina de prueba con estos sensores.
 
 ## Lo que falta
 - Tablas del ACPI hechas para ChromeOS (sin `SSDB`): error claro.
-- Máquinas que montan el sensor al revés sin decirlo en `SSDB`: la imagen sale volteada.
+- Sensores montados al revés sin decirlo en `SSDB`: los modelos conocidos los corrige el
+  servicio [camara](camara.md); en otros la imagen sale volteada.

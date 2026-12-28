@@ -35,7 +35,7 @@ const SWING_CCK_D: [u32; 41] = [
 ];
 /// El filtro CCK del 8703B en cada ganancia; los coeficientes que siguen a
 /// estos diez son cero.
-const SWING_CCK_B: [[u8; 10]; 22] = [
+const SWING_CCK_B: [[u8; 10]; 21] = [
     [0x44, 0x42, 0x3c, 0x33, 0x28, 0x1c, 0x13, 0x0b, 0x05, 0x02],
     [0x48, 0x46, 0x3f, 0x36, 0x2a, 0x1e, 0x14, 0x0b, 0x05, 0x02],
     [0x4d, 0x4a, 0x43, 0x39, 0x2c, 0x20, 0x15, 0x0c, 0x06, 0x02],
@@ -297,7 +297,7 @@ impl Seguimiento {
         match e.chip() {
             chip @ (Chip::R8723d | Chip::R8703b) => {
                 let es_d = chip == Chip::R8723d;
-                let (base_ofdm, base_cck, tope_cck) = if es_d { (28, 28, 40) } else { (30, 20, 21) };
+                let (base_ofdm, base_cck, tope_cck) = if es_d { (28, 28, 40) } else { (30, 20, 20) };
                 let (ofdm, resto) = repartir(base_ofdm + d32, tope_8723(self.tasa));
                 self.resto_ofdm = [resto; 4];
                 matriz_8723(e, r.iq, SWING_OFDM.get(ofdm).copied().unwrap_or(SWING_OFDM[30]));

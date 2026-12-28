@@ -96,6 +96,14 @@ struct Programa {
     proceso: Proceso,
     ancla: Option<entorno::ancla::Ancla>,
     rol: Rol,
+    /// El programa que no es del sistema por cuya cuenta corre, si lo lanzó uno.
+    encargado: Option<String>,
+}
+
+/// Los que hacen lo que se les pide: lo que un programa consiga lanzándolos se
+/// cuenta como suyo.
+fn a_la_orden(nombre: &str) -> bool {
+    [INTERPRETE, APLICACIONES, entorno::ventanas::NOMBRE_ARCHIVO].iter().any(|n| nombre.eq_ignore_ascii_case(n))
 }
 
 /// Qué se le está preguntando a quien está en la consola.
@@ -580,11 +588,8 @@ impl Estado {
         Some(nuestro)
     }
 
-    /// Una conexión con `camara` para quien la pide: del dueño para los programas
-    /// del sistema, delegada para la personalidad de Linux y a su nombre para los
-    /// demás.
-    fn canal_camara(&mut self, programa: u64) -> Option<Canal> {
-        let nombre = self.programas.iter().find(|p| p.clave == programa).map(|p| p.nombre.clone())?;
+    /// La primera conexión con `camara`, la del dueño.
+    pub(crate) fn camara_primera(&mut self) -> Option<camara::Cliente> {
         let primera = camara::Cliente::nuevo(Canal::desde_manija(self.base.camara.as_ref()?.duplicar_igual().ok()?));
         // Donde guarda las reglas se le da antes que la primera conexión.
         if !self.camara_con_almacen {
@@ -596,10 +601,22 @@ impl Estado {
                 Err(t) => println!("sistema: darle a camara dónde guardar los permisos: {}", t),
             }
         }
-        let canal = match nombre.as_str() {
-            INTERPRETE | APLICACIONES => primera.encargar_conexion(""),
-            entorno::linux::NOMBRE_ARCHIVO => primera.encargar_delegada("linux"),
-            otro => primera.encargar_conexion(otro.strip_suffix(".elf").unwrap_or(otro)),
+        Some(primera)
+    }
+
+    /// Una conexión con `camara` para quien la pide, a su nombre: el derecho no
+    /// sale de cómo se llame (E-420). La del dueño la da `canal_concedido`.
+    fn canal_camara(&mut self, programa: u64) -> Option<Canal> {
+        let p = self.programas.iter().find(|p| p.clave == programa)?;
+        let nombre = p.nombre.to_ascii_lowercase();
+        let encargado = p.encargado.as_ref().map(|e| e.to_ascii_lowercase());
+        let primera = self.camara_primera()?;
+        let sin_elf = |n: &str| String::from(n.strip_suffix(".elf").unwrap_or(n));
+        let canal = if nombre.eq_ignore_ascii_case(entorno::linux::NOMBRE_ARCHIVO) {
+            primera.encargar_delegada("linux")
+        } else {
+            let quien = encargado.filter(|_| a_la_orden(&nombre)).unwrap_or(nombre);
+            primera.encargar_conexion(&sin_elf(&quien))
         };
         canal.map_err(|f| println!("sistema: otra conexión con camara: {}", f.texto)).ok()
     }
@@ -626,7 +643,10 @@ impl Estado {
             }
             entorno::sesion::WIFI => self.base.wifi.as_ref().and_then(|w| w.conectar_canal().ok()),
             entorno::sesion::BUSES => self.canal_buses(),
-            entorno::sesion::BUSES_ENTERO | entorno::sesion::MODEM_ENTERO | entorno::sesion::RED => {
+            entorno::sesion::BUSES_ENTERO
+            | entorno::sesion::MODEM_ENTERO
+            | entorno::sesion::CAMARA_ENTERO
+            | entorno::sesion::RED => {
                 return self.canal_concedido(s, sesion, nombre);
             }
             entorno::sesion::CAMARA => self.canal_camara(programa),
@@ -993,7 +1013,10 @@ impl Estado {
         if let Err(e) = s.observar(&proceso, clave, senales::TERMINADO) {
             println!("sistema: no se pudo vigilar {}: {} ({:?})", nombre, e.nombre(), e);
         }
-        self.programas.push(Programa { clave, nombre: String::from(nombre), sesion, proceso, ancla, rol });
+        let encargado = self.programas.iter().find(|p| p.clave == padre).and_then(|p| {
+            p.encargado.clone().or_else(|| (!a_la_orden(&p.nombre)).then(|| p.nombre.clone()))
+        });
+        self.programas.push(Programa { clave, nombre: String::from(nombre), sesion, proceso, ancla, rol, encargado });
         self.conexiones.push((conexion, sesion, clave));
         Ok(clave)
     }

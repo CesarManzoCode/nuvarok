@@ -317,7 +317,7 @@ pub static MANEJADORES: [Manejador; 10] = [
         familias: &[Camara::NOMBRE],
         cuando: Cuando::ConAparatoOPedido,
         cliente_de: None,
-        recursos: &[],
+        recursos: &camara::RECURSOS,
         archivos: ningun_archivo,
         servir: servir_camara,
     },
@@ -330,7 +330,7 @@ pub static MANEJADORES: [Manejador; 10] = [
         cuando: Cuando::Siempre,
         cliente_de: Some(red::NOMBRE_CANAL),
         recursos: &[],
-        archivos: ningun_archivo,
+        archivos: |n| n == wifi::del_equipo::ARCHIVO,
         servir: servir_wifi,
     },
     Manejador {
@@ -457,7 +457,10 @@ fn servir_buses(canal: Canal, administrador: Option<Canal>, propios: Propios, en
 
 fn servir_camara(canal: Canal, administrador: Option<Canal>, _propios: Propios, enlaces: Enlaces) -> i64 {
     match (administrador, enlaces.catalogo) {
-        (Some(a), Some(c)) => camara::servir(canal, a, c),
+        (Some(a), Some(c)) => {
+            let equipo = enlaces.recursos.into_iter().find(|(n, _)| n == camara::RECURSO_EQUIPO).map(|(_, r)| r);
+            camara::servir(canal, a, c, equipo)
+        }
         (None, _) => sin_administrador("camara"),
         (_, None) => {
             eprintln!("camara: el anfitrión no tiene una conexión con el catálogo de controladores: el servicio no arranca");
@@ -477,7 +480,8 @@ fn servir_red(canal: Canal, administrador: Option<Canal>, propios: Propios, enla
 /// chipset.
 fn servir_wifi(canal: Canal, administrador: Option<Canal>, propios: Propios, enlaces: Enlaces) -> i64 {
     let vecino: wifi::VecinoPropio = Box::new(move |e: &EntradaAparato| propios(e));
-    wifi::servir_en_anfitrion(canal, administrador, enlaces.catalogo, enlaces.servicio, vecino)
+    let del_equipo = enlaces.archivos.into_iter().find(|(n, _)| n == wifi::del_equipo::ARCHIVO).map(|(_, m)| m);
+    wifi::servir_en_anfitrion(canal, administrador, enlaces.catalogo, enlaces.servicio, del_equipo, vecino)
 }
 
 fn servir_impresion(canal: Canal, administrador: Option<Canal>, _propios: Propios, enlaces: Enlaces) -> i64 {

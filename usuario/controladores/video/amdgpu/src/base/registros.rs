@@ -12,7 +12,7 @@ use biblioteca as nv;
 use nv::tiempo::{Duracion, Instante};
 
 use super::{Mapa, sfence};
-use crate::interfaz::{Bloque, Registros};
+use crate::interfaz::{Bloque, Registros, RegistrosAbsolutos};
 
 /// Palabra absoluta del índice indirecto de NBIF (recibe una dirección en
 /// bytes) y la de su dato.
@@ -108,20 +108,7 @@ impl Mmio {
     }
 }
 
-impl Registros for Mmio {
-    fn leer(&self, bloque: Bloque, segmento: usize, registro: u32) -> u32 {
-        match self.palabra(bloque, segmento, registro) {
-            Some(p) => self.leer_absoluto(p),
-            None => u32::MAX,
-        }
-    }
-
-    fn escribir(&self, bloque: Bloque, segmento: usize, registro: u32, valor: u32) {
-        if let Some(p) = self.palabra(bloque, segmento, registro) {
-            self.escribir_absoluto(p, valor);
-        }
-    }
-
+impl RegistrosAbsolutos for Mmio {
     fn leer_absoluto(&self, palabra: u32) -> u32 {
         match self.directo(palabra) {
             Some(d) => self.registros.leer32(d),
@@ -146,6 +133,32 @@ impl Registros for Mmio {
         }
     }
 
+    fn pausa_us(&self, us: u64) {
+        if us >= PAUSA_DORMIDA_US {
+            nv::hilo::dormir(Duracion::desde_us(us));
+            return;
+        }
+        let fin = Instante::ahora().mas(Duracion::desde_us(us));
+        while !fin.vencido() {
+            core::hint::spin_loop();
+        }
+    }
+}
+
+impl Registros for Mmio {
+    fn leer(&self, bloque: Bloque, segmento: usize, registro: u32) -> u32 {
+        match self.palabra(bloque, segmento, registro) {
+            Some(p) => self.leer_absoluto(p),
+            None => u32::MAX,
+        }
+    }
+
+    fn escribir(&self, bloque: Bloque, segmento: usize, registro: u32, valor: u32) {
+        if let Some(p) = self.palabra(bloque, segmento, registro) {
+            self.escribir_absoluto(p, valor);
+        }
+    }
+
     fn campana32(&self, indice: u32, valor: u32) {
         let d = indice as usize * 4;
         if d + 4 <= self.campanas.largo() {
@@ -159,17 +172,6 @@ impl Registros for Mmio {
         if d + 8 <= self.campanas.largo() {
             self.campanas.escribir64(d, valor);
             sfence();
-        }
-    }
-
-    fn pausa_us(&self, us: u64) {
-        if us >= PAUSA_DORMIDA_US {
-            nv::hilo::dormir(Duracion::desde_us(us));
-            return;
-        }
-        let fin = Instante::ahora().mas(Duracion::desde_us(us));
-        while !fin.vencido() {
-            core::hint::spin_loop();
         }
     }
 

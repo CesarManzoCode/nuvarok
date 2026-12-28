@@ -116,6 +116,35 @@ pub struct UsbConEquipo {
     pub equipo: Equipo,
 }
 
+/// Una función PCI con lo que el firmware del equipo dice de ella: su aparato del
+/// ACPI, que solo alcanza sus propios métodos, y las variables de UEFI con que el
+/// fabricante la configura (los límites de potencia de un wifi). Va como
+/// `AparatoModulo::Otro { bus: PCI_CON_FIRMWARE, conexion }`, con `conexion` un
+/// `Box<PciConFirmware>`, solo al módulo que lo pide con
+/// `Regla::otro(PCI_CON_FIRMWARE, "vvvv:dddd")`.
+pub struct PciConFirmware {
+    pub aparato: Aparato,
+    /// `None` si el ACPI no la describe.
+    pub acpi: Option<Box<dyn AparatoAcpi>>,
+    pub equipo: Equipo,
+    /// Las que quien entrega sabe leer, por su nombre.
+    pub variables: Vec<(String, VariableEquipo)>,
+    /// Lo que impidió leer algo de lo anterior.
+    pub fallos: Vec<String>,
+}
+
+pub const PCI_CON_FIRMWARE: &str = "pci-con-firmware";
+
+/// Una variable de UEFI ya leída.
+#[derive(Clone, Debug)]
+pub enum VariableEquipo {
+    Datos(Vec<u8>),
+    /// El equipo no la tiene.
+    Falta,
+    /// La hay, o puede haberla, y no se pudo leer.
+    Fallo(String),
+}
+
 pub struct TemperaturaNucleo(pub Box<dyn Termometro>);
 /// El equipo mismo, sin un aparato del ACPI: para lo que se elige por el
 /// fabricante. `bus: "equipo"`, `conexion` un `Box<EquipoConcedido>`, elegido

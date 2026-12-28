@@ -416,13 +416,35 @@ impl Transporte {
     /// Entrega los datos de la plataforma que el firmware pide tras dar señal de
     /// vida, y espera a que los tome. Sin ellos se le avisa igual: sigue, con la
     /// potencia que traiga de fábrica.
-    pub fn entregar_pnvm(&mut self, p: Option<&Pnvm>) -> Result<u32, Fallo> {
-        let trozos: &[Vec<u8>] = p.map_or(&[], |p| &p.trozos);
+    ///
+    /// `reducida`: la tabla de potencia que el fabricante del equipo deja en UEFI.
+    pub fn entregar_pnvm(&mut self, p: Option<&Pnvm>, reducida: Option<&Pnvm>) -> Result<u32, Fallo> {
         let mut memorias = Vec::new();
-        let mut direccion = 0;
-        let mut total = 0usize;
+        for (p, en, que) in [(p, 16usize, "el PNVM"), (reducida, 60, "la tabla de potencia reducida")] {
+            let Some(p) = p else { continue };
+            let Some((direccion, total)) = self.poner_trozos(&p.trozos, que, &mut memorias)? else { continue };
+            let Some(c) = &self.contexto else {
+                return Err(Fallo::protocolo("PNVM sin contexto de arranque"));
+            };
+            c.principal.copiar_a(en, &direccion.to_le_bytes());
+            c.principal.copiar_a(en + 8, &total.to_le_bytes());
+        }
+        let Some(c) = &mut self.contexto else {
+            return Err(Fallo::protocolo("PNVM sin contexto de arranque"));
+        };
+        c.pnvm = memorias;
+        publicar();
+        self.escribir_umac(UREG_DOORBELL, DOORBELL_PNVM)?;
+        let fin = self.esperar_aviso(0x0c, 0xfe, 250_000)?;
+        Ok(crate::datos::en32(&fin.datos, 0))
+    }
+
+    /// Deja los trozos en memoria: uno por uno con su índice, o los dos seguidos.
+    /// Devuelve dónde y cuánto miden.
+    fn poner_trozos(&mut self, trozos: &[Vec<u8>], que: &str, memorias: &mut Vec<Coherente>) -> Result<Option<(u64, u32)>, Fallo> {
         if self.trato.pnvm_en_trozos && !trozos.is_empty() {
             let indice = self.dma.coherente(64 * 8)?;
+            let mut total = 0usize;
             for (n, t) in trozos.iter().take(64).enumerate() {
                 let m = self.dma.coherente(t.len().max(1))?;
                 m.copiar_a(0, t);
@@ -430,30 +452,24 @@ impl Transporte {
                 total += t.len();
                 memorias.push(m);
             }
-            direccion = indice.bus();
+            let direccion = indice.bus();
             memorias.push(indice);
-        } else if trozos.len() == 2 {
-            total = trozos[0].len() + trozos[1].len();
-            let m = self.dma.coherente(total)?;
-            m.copiar_a(0, &trozos[0]);
-            m.copiar_a(trozos[0].len(), &trozos[1]);
-            direccion = m.bus();
+            return Ok((total != 0).then_some((direccion, total as u32)));
+        }
+        if let [a, b] = trozos
+            && a.len() + b.len() != 0
+        {
+            let m = self.dma.coherente(a.len() + b.len())?;
+            m.copiar_a(0, a);
+            m.copiar_a(a.len(), b);
+            let salida = (m.bus(), (a.len() + b.len()) as u32);
             memorias.push(m);
-        } else if !trozos.is_empty() {
-            self.nota(format!("el PNVM trae {} trozos y este firmware solo toma dos: no se entrega", trozos.len()));
+            return Ok(Some(salida));
         }
-        let Some(c) = &mut self.contexto else {
-            return Err(Fallo::protocolo("PNVM sin contexto de arranque"));
-        };
-        if total != 0 {
-            c.principal.copiar_a(16, &direccion.to_le_bytes());
-            c.principal.copiar_a(24, &(total as u32).to_le_bytes());
-            c.pnvm = memorias;
+        if !trozos.is_empty() {
+            self.nota(format!("{} trae {} trozos y este firmware solo toma dos: no se entrega", que, trozos.len()));
         }
-        publicar();
-        self.escribir_umac(UREG_DOORBELL, DOORBELL_PNVM)?;
-        let fin = self.esperar_aviso(0x0c, 0xfe, 250_000)?;
-        Ok(crate::datos::en32(&fin.datos, 0))
+        Ok(None)
     }
 
     /// El estado de sueño que el firmware refleja en memoria (AX210 y después).

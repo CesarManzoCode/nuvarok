@@ -7,6 +7,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::registros::{BLOQUES, Mmio};
+use crate::interfaz::RegistrosAbsolutos as _;
 use super::Mapa;
 use crate::interfaz::{Bloque, Falla, R, Registros};
 

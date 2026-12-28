@@ -86,8 +86,8 @@ pub mod orden {
     pub const ESCRITORIO: u32 = 9;
     /// Texto nombre (`sesion::LINUX`, `sesion::DISTRIBUCIONES`, `sesion::WIFI`, `sesion::MODEM`, `sesion::IMPRESION`
     /// o `sesion::BUSES`) →
-    /// otra conexión. `sesion::BUSES_ENTERO`, `sesion::MODEM_ENTERO` y
-    /// `sesion::RED` solo se dan con el super sudo de la sesión levantado y se
+    /// otra conexión. `sesion::BUSES_ENTERO`, `sesion::MODEM_ENTERO`,
+    /// `sesion::CAMARA_ENTERO` y `sesion::RED` solo se dan con el super sudo de la sesión levantado y se
     /// cierran al dejar de estarlo. Contesta levantando el servicio si es de los de Linux y murió. Al instalador, una vez
     /// hecho `INSTALADO`, `sesion::ANCLA` y `sesion::DISTRIBUCIONES` de la
     /// sesión recién creada; desde que las pide se espera a que termine.

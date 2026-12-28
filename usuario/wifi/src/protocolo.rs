@@ -73,6 +73,9 @@ pub mod operacion {
     pub const FIJAR_AJUSTES: u32 = 24;
     /// → `Panel`: lo que cabe en un indicador, en una sola pregunta.
     pub const PANEL: u32 = 25;
+    /// `u32`: con el equipo dormido, no hacer caso de la red (0) o que lo despierte un
+    /// paquete mágico (1), en las tarjetas que saben.
+    pub const DESPERTAR: u32 = 26;
 }
 
 /// Lo que dice un `Aviso`.

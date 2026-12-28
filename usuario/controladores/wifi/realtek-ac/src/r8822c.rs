@@ -300,7 +300,7 @@ fn dack(e: &mut Equipo, r: &Radio) -> Result<(), Fallo> {
     }
     campo(e, 0x1e24, 1 << 31, 0);
     campo(e, 0x1e28, 0x0f, 3);
-    let mut resultado = Ok(());
+    let mut resultado: Result<(), Fallo> = Ok(());
     for cadena in 0..r.caminos {
         resultado = resultado.and_then(|()| {
             let (ci, cq, escrito) = dack_recepcion(e, cadena)?;

@@ -2,8 +2,8 @@
 id: linux-pantalla
 tipo: declaracion
 capa: personalidad
-codigo: usuario/linux/src/{pantalla,sonido}
-depende_de: [linux, escritorio, entorno, sonido, teclado]
+codigo: usuario/linux/src/{pantalla,sonido,camara.rs,camara}
+depende_de: [linux, escritorio, entorno, sonido, camara, teclado]
 decisiones: [D-015, D-021, D-031, D-035]
 errores: [E-252, E-318]
 zonas_protegidas:
@@ -21,7 +21,7 @@ zonas_protegidas:
 # linux-pantalla
 
 ## Qué hace y qué promete
-Los programas de Linux con ventana y con sonido.
+Los programas de Linux con ventana, con sonido y con cámara.
 
 **Ventanas.** La personalidad es el compositor de Wayland: un servidor por
 `Mundo`, en `$XDG_RUNTIME_DIR/wayland-0`, con su propio hilo y su propia
@@ -84,6 +84,15 @@ Lo sirve el Xwayland de la distribución (`/usr/bin/Xwayland`) como cliente de e
   los dos sentidos.
 - Portapapeles y selección primaria en los dos sentidos (`x11/seleccion.rs`, con `INCR`), cualquier tipo entre X y
   Wayland y solo texto con Nuvarok. El arrastrar (XDND) es entre ventanas de X y el gestor no lo toca.
+
+## Cámaras
+`/dev/video*` por V4L2, uno por cada cámara que haya al arrancar o aparezca. Cada apertura es
+una conexión propia con [camara](camara.md) a nombre de `linux:<programa>`: valen sus
+permisos. Capacidades, formatos, tamaños y ritmos, controles, y captura por `mmap` con `poll`.
+
+No hay: `read()`, memoria del programa (`USERPTR`) ni `DMABUF`, sucesos de V4L2, recorte y
+selección, la clase en `sysfs` para `udev` (quien busca las cámaras ahí no las encuentra, quien
+abre `/dev/video0` sí), ni se quitan los nodos de una cámara desenchufada.
 
 ## Se toca libremente
 Las variables de entorno, las versiones y formatos que se anuncian, los nombres

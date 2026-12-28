@@ -107,6 +107,7 @@ impl Chip {
             (0, 0xc9) => self.aviso_pais(&p),
             (0, 0xce) => self.aviso_bluetooth(en32(d, 32) != 0),
             (9, 0xff) => self.aviso_bluetooth(d.iter().any(|b| *b != 0)),
+            (5, 0xf6) => self.aviso_antenas(en32(d, 0)),
             (4, 0xfe) => self.aviso_calor(&p),
             (4, 0xff) | (0, 0xdd) => self.aviso_temperatura(&p),
             (0, 0x02) => self.diario.avisar(format!(
@@ -247,6 +248,19 @@ impl Chip {
         datos.extend_from_slice(&l.datos[..cabeza]);
         datos.extend_from_slice(&l.datos[cabeza + l.relleno..fin]);
         let mut marcas = d.marcas;
+        if self.nuevo() && self.interfaces.iter().any(|x| x.i.modo == Modo::PuntoAcceso) {
+            // El `PS-Poll` lo contesta el firmware o llega como aviso.
+            if c.control & 0xfc == 0xa4 && !self.hay_monitor() {
+                return;
+            }
+            // En wifi 7 el firmware guarda lo de las que duermen: para el servicio
+            // están siempre despiertas.
+            if self.siete() && c.control & 0x300 == 0x100 && !self.hay_monitor()
+                && let Some(b) = datos.get_mut(1)
+            {
+                *b &= !0x10;
+            }
+        }
         if let Some(ultima) = l.parte
             && c.datos()
             && c.tid.is_some()
@@ -313,6 +327,9 @@ impl Chip {
             } else if let Some(k) = k {
                 self.mirar_sueno(k, c);
             }
+        }
+        if buena && self.nuevo() && c.gestion() && matches!(c.subtipo(), 5 | 8) {
+            self.oir_dicho(&datos, l.banda);
         }
         if self.busca.is_some() {
             let propio = interfaz.zip(enlace).and_then(|(i, e)| self.donde(i, e).ok()).and_then(|(i, e)| self.canal_de(i, e));

@@ -180,7 +180,7 @@ pub fn preparar(
                 }
             }
             // Las que se olvidan dejan de venir en `referencias`.
-            Orden::TopeLargo(_) | Orden::Todo => {}
+            Orden::CortaFuera { .. } | Orden::TopeLargo(_) | Orden::Todo => {}
         }
     }
 

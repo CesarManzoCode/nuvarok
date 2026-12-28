@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/camara
 depende_de: [comun, biblioteca, administrador, controlador, catalogo, anfitrion, aparatos, energia]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-031, D-035, D-061]
-errores: [E-314]
+errores: [E-314, E-389, E-420]
 zonas_protegidas:
   - ruta: usuario/camara/src/servicio.rs#permitir
     huella: ""
@@ -35,13 +35,20 @@ Investigación: [I-107](../investigacion/externa/I-107.md).
 | `permisos`, `protocolo`, `cliente` | reglas del dueño, mensajes y el lado del programa |
 
 ### Cuándo corre
-Solo si la lista tiene un aparato que el catálogo da a la familia `camara`
-(`Cuando::ConAparato` en [anfitrion](anfitrion.md)).
+Si la lista tiene un aparato que el catálogo da a la familia `camara`, o cuando un programa
+le habla (`Cuando::ConAparatoOPedido` en [anfitrion](anfitrion.md)).
+
+### La placa
+Lee una vez el SMBIOS con el recurso ACPI (`RECURSOS`) y lo pasa a quien da energía a un
+sensor. En los modelos con un sensor montado al revés que no lo dicen, declara 180°; a todo
+sensor crudo que declare 180° le gira la imagen convertida (la cruda sale como llega).
 
 ### Cámaras
 - Una es la que un controlador da entera (UVC) o la que se arma con un sensor, el receptor
-  que tiene su puerto y quien da energía a lo que el sensor nombra en `_DEP`. Su número se
-  conserva mientras exista.
+  que tiene su puerto, quien da energía a lo que el sensor nombra en `_DEP` y el motor de
+  enfoque de su mismo aparato del ACPI, si lo hay. Su número se conserva mientras exista.
+- El motor de enfoque se prepara con el sensor encendido; si no contesta, la cámara sirve
+  con el foco de fábrica y se dice. Vuelve al reposo antes de cortar la energía.
 - Formatos: la cámara da los suyos y, además, YUY2, NV12, I420, BGRX, RGB24 y gris de todo
   lo que se sabe leer (YUY2, UYVY, NV12, NV21, I420, YV12, RGB, BGR, grises, MJPEG, Bayer).
   H.264 y H.265 se entregan como llegan. La salida se reduce, nunca se agranda.
@@ -60,10 +67,21 @@ Solo si la lista tiene un aparato que el catálogo da a la familia `camara`
   pide filtrar la unión. Sin nadie escuchando, se deja de emitir.
 
 ### Permisos
-El canal inicial es el del dueño. `CONECTAR` abre una conexión con nombre de programa;
+Lo que configura el sistema (`camara.*`, `television.*`) manda sobre lo guardado por el
+dueño; las decisiones tomadas en caliente se guardan por el almacén de `archivos`. El canal
+inicial es el del dueño. `CONECTAR` abre una conexión con nombre de programa;
 `FIJAR_PERMISO` da `Permitir`, `Negar` o `Preguntar` por programa y por clase (cámaras,
-televisión), o para los demás. Sin decisión: se permite. Con `Preguntar` el programa recibe
-`DebeEsperar` y el dueño un `PEDIDO_PERMISO`; si nadie está suscrito, se niega diciéndolo.
+televisión), o para los demás. Sin decisión: se permite, salvo al intérprete y a las
+aplicaciones, que hacen lo que les pida quien los lance: con ellos se pregunta la primera
+vez. Con `Preguntar` el programa recibe `DebeEsperar` (con alguien mirando) o `SinDerechos`,
+con un texto que dice por quién hay que decidir (`permisos::quien_pregunta`), y el dueño un
+`PEDIDO_PERMISO`.
+
+Nadie es el dueño por su nombre ([E-389](../errores/E-389.md)): a cada programa se le da la
+conexión con el suyo, y al intérprete o las aplicaciones lanzados por otro programa, con el
+de ese otro. La del dueño la entrega `sistema` solo con el super sudo levantado, marcada, y
+la quita (`REVOCAR`) al bajarse; una marcada no cambia el almacén, ni las reglas de la
+configuración, ni delega.
 `Negar` corta lo que ese programa tenga abierto. El dueño suscrito recibe `EN_USO`.
 
 ### Energía y retiro
@@ -72,20 +90,19 @@ los mismos búferes. Lo que no vuelve se cierra con un suceso `FALLO`. Un aparat
 cierra lo suyo igual y el gestor lo reintenta.
 
 ## Lo que falta
-- Las reglas de permiso no se guardan: al reiniciar vuelve «se permite», salvo que quien tenga
-  la conexión del dueño las vuelva a fijar. Ningún programa del sistema lo hace todavía, ni
-  muestra la pregunta ni el aviso de cámara en uso, ni reparte conexiones por programa.
-- Ningún programa usa el servicio todavía (no hay visor ni reproductor de TV).
+- Ningún aviso fuera de la aplicación de cámara de que una cámara está en uso, y la pregunta
+  de permiso solo se le hace a quien está delante del intérprete o de esa aplicación; a
+  otro programa configurado en `preguntar` se le contesta con `super-sudo camara permitir`.
+- Un programa de Linux usa las cámaras como `linux:<nombre>`, lo lance quien lo lance.
 - MJPEG: solo JPEG base de 8 bits; uno progresivo o aritmético cuenta como cuadro defectuoso.
 - H.264 y H.265 no se decodifican.
 - Revelado sin reducción de ruido, sin corrección de lente ni matriz de color por sensor.
   Va en el procesador; a resoluciones grandes puede no alcanzar los cuadros del modo.
 - Televisión: se leen programas y nombres; no la guía (EIT), ni teletexto, subtítulos o
   descifrado. Quien quiera esos datos pide sus PID.
-- La cámara de los portátiles AMD con ISP4 no tiene módulo: ese procesador de imagen no es
-  un aparato PCI aparte sino parte de la gráfica, que le da la memoria, le carga el firmware
-  por el procesador de seguridad y lo enciende. Hace falta que el controlador de video de AMD
-  lo ofrezca como aparato.
+- La cámara de los portátiles AMD con ISP4: su módulo está escrito
+  ([ctl-camara-isp4](ctl-camara-isp4.md)), pero el controlador de video de AMD no le ofrece
+  todavía el ISP (`PuertaIsp`).
 - Nombres DVB en otras tablas de caracteres que Latin-1 y UTF-8 salen aproximados.
 
 ## Se toca libremente
