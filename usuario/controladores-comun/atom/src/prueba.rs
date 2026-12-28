@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::fmt::Write;
 
-use crate::interfaz::{Bloque, Falla, R, Registros};
+use crate::{Falla, R, Registros};
 
 use super::instruccion::{Condicion, FIN_DE_CASOS, Instruccion, Lector};
 use super::{Atom, Imagen, Orden, TipoConector};
@@ -18,10 +18,6 @@ struct Fingidos {
 }
 
 impl Registros for Fingidos {
-    fn leer(&self, _: Bloque, _: usize, _: u32) -> u32 {
-        0
-    }
-    fn escribir(&self, _: Bloque, _: usize, _: u32, _: u32) {}
     fn leer_absoluto(&self, palabra: u32) -> u32 {
         let escrito = self.escritos.borrow().iter().rev().find(|e| e.0 == palabra).map(|e| e.1);
         // Lo no escrito vale su propia dirección en los dos medios.
@@ -30,13 +26,7 @@ impl Registros for Fingidos {
     fn escribir_absoluto(&self, palabra: u32, valor: u32) {
         self.escritos.borrow_mut().push((palabra, valor));
     }
-    fn campana32(&self, _: u32, _: u32) {}
-    fn campana64(&self, _: u32, _: u64) {}
     fn pausa_us(&self, _: u64) {}
-    fn dormir_us(&self, _: u64) {}
-    fn ahora_ns(&self) -> u64 {
-        0
-    }
 }
 
 /// Una imagen mínima y válida con las tablas de órdenes `tablas` (su código).
