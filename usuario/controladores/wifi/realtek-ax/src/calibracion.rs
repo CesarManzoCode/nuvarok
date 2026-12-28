@@ -16,6 +16,7 @@ use crate::calibracion_8852bt;
 use crate::calibracion_8852c;
 use crate::chip::Chip;
 use crate::dpd;
+use crate::dpd_8852a;
 use crate::dpd_juegos;
 use crate::iqk_8851b;
 use crate::iqk_8852a;
@@ -321,6 +322,7 @@ pub fn en_el_canal(
     let mut predistorsion = None;
     if completa && resultado.is_ok() {
         resultado = match chip {
+            Chip::R8852a => dpd_8852a::calibrar(r, s, lazo.is_some(), rfe, corte).map(|d| predistorsion = Some(d)),
             Chip::R8852b | Chip::R8852bt => {
                 dpd::calibrar(r, chip, s, lazo.is_some(), corte).map(|d| predistorsion = Some(d))
             }

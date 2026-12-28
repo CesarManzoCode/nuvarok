@@ -170,7 +170,7 @@ const GANANCIA_DE_SALIDA: u32 = 0x78;
 
 /// Lo que hay que recordar de la calibración para seguir a la temperatura.
 pub enum Seguimiento {
-    /// Las dos cadenas del 8852B y el 8852BT.
+    /// Las dos cadenas del 8852A, el 8852B y el 8852BT.
     Dos {
         cinco: bool,
         lazo: bool,
@@ -184,7 +184,7 @@ pub enum Seguimiento {
 }
 
 /// Lee el termómetro de la radio de una cadena.
-fn temperatura(r: &mut Regs<Bus>, chip: Chip, n: u8) -> Result<u32, Fallo> {
+pub(crate) fn temperatura(r: &mut Regs<Bus>, chip: Chip, n: u8) -> Result<u32, Fallo> {
     for v in [1, 0, 1] {
         rf_escribir(r, chip, n, 0x42, 1 << 19, v)?;
     }
