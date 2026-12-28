@@ -10,6 +10,7 @@ pub mod energia;
 pub mod familias;
 pub mod tarjeta;
 pub mod v12;
+pub mod guardia;
 mod vega;
 mod vega10;
 pub mod video;

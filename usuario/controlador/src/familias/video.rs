@@ -262,6 +262,29 @@ pub trait ControladorVideo: Comun {
     fn fijar_perfil(&mut self, _perfil: Perfil) -> Result<(), Fallo> {
         Err(Fallo::no_soportado("elegir cuánto rinde la gráfica"))
     }
+
+    // --- Lo que se le fija -----------------------------------------------------------------
+    //
+    // El servicio lo vuelve a poner tras un reinicio y al despertar. Si el
+    // módulo deja de atender o muere, el ventilador vuelve a su automático.
+
+    fn fijar_ventilador(&mut self, _como: &Ventilacion) -> Result<(), Fallo> {
+        Err(Fallo::no_soportado("gobernar el ventilador de la gráfica"))
+    }
+    fn limite_potencia(&mut self) -> Result<LimitePotencia, Fallo> {
+        Err(Fallo::no_soportado("el límite de consumo de la gráfica"))
+    }
+    fn fijar_limite_potencia(&mut self, _vatios: u32) -> Result<(), Fallo> {
+        Err(Fallo::no_soportado("el límite de consumo de la gráfica"))
+    }
+    /// Lo mínimo y lo máximo que admite un reloj, en MHz.
+    fn rango_reloj(&mut self, _reloj: Reloj) -> Result<(u32, u32), Fallo> {
+        Err(Fallo::no_soportado("poner topes a los relojes de la gráfica"))
+    }
+    /// Topes de un reloj, en MHz.
+    fn fijar_reloj(&mut self, _reloj: Reloj, _minimo: u32, _maximo: u32) -> Result<(), Fallo> {
+        Err(Fallo::no_soportado("poner topes a los relojes de la gráfica"))
+    }
     /// Las comprobaciones que trae de una parte. `Parte::Pantalla` puede apagar
     /// la imagen unos segundos y termina en `restaurar`; el servicio repone lo
     /// que hubiera.

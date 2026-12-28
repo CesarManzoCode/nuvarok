@@ -17,7 +17,8 @@ use controlador::familias::video::{
     AudioMonitor, BuferCreado, CambioPantalla, Capacidades, CapacidadCodec, ClasePlano, Codificacion, Codificado, Codificar, Colorimetria, Comprobacion,
     ControladorVideo, Cuando,
     Decodificar, Donde, Encendida, Encender, EnPantalla, EstadoConector, EstadoMemoria, EstadoPlano, EstadoTrabajo, Formato, FormaCursor, Gama, Giro,
-    Medidas, MezclaPlano, Norma, Operacion2d, Parte, PedidoBufer, PedidoCodec, PedidoImportar, Perfil, Que2d, Reanudacion, Senal, Suceso, Tasa, TipoSenal, Zona2d,
+    LimitePotencia, Medidas, MezclaPlano, Norma, Operacion2d, Parte, PedidoBufer, PedidoCodec, PedidoImportar, Perfil, Que2d, Reanudacion, Reloj, Senal, Suceso,
+    Tasa, TipoSenal, Ventilacion, Zona2d,
     operaciones,
 };
 use controlador::modulo::Diario;
@@ -41,6 +42,7 @@ use crate::motor::motores::Motores;
 use crate::motor::tarjeta;
 use crate::interfaz::{Bloque, Bufer, Falla, FormatoPixel, MemoriaVideo, Modo, Motor, R, Superficie, Valla};
 use crate::arranque_general::DelVideo;
+use crate::smu::guardia::Guardia;
 use crate::smu::video::CorrienteVideo;
 use crate::vcn::carga::{self, Archivos, Cargado, Pieza};
 use crate::vcn::codificacion::{CUANTIZADOR, CUANTIZADOR_AV1, Control};
@@ -148,6 +150,8 @@ struct Radeon {
     /// Un cambio en lo que se anuncia del video, para contarlo en la próxima
     /// vuelta de `vigilar`.
     video_cambio: Option<String>,
+    /// Lo que se le fijó al ventilador y la guardia que lo vigila.
+    ventilador: Option<(Ventilacion, Guardia)>,
     del_video: DelVideo,
     numero_pci: u16,
     firmware: Firmware,
@@ -158,6 +162,11 @@ struct Radeon {
 // hilo a otro. El servicio llama al controlador desde un solo hilo a la vez, y
 // los punteros son a memoria mapeada en el proceso entero.
 unsafe impl Send for Radeon {}
+
+/// Lo que no hay en una gráfica integrada ni sin procesador de energía propio.
+fn sin_tarjeta(que: &str) -> Fallo {
+    Fallo::nuevo(Causa::NoSoportado, format!("no soportado: {} en una gráfica integrada o sin procesador de energía conocido; lo gobierna su firmware", que))
+}
 
 /// El microcódigo del motor de video.
 enum MicrocodigoVideo {
@@ -203,6 +212,7 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
         video: None,
         video_fw: MicrocodigoVideo::SinLeer,
         video_cambio: None,
+        ventilador: None,
         del_video,
         numero_pci: numero,
         firmware,
@@ -869,6 +879,44 @@ impl Radeon {
 
     /// Tras recuperar un motor, lo que la aceleración tenía en él se perdió y
     /// ella se prepara otra vez.
+    /// El ventilador otra vez automático, y sin guardia.
+    fn soltar_ventilador(&mut self) -> Option<Falla> {
+        let hecho = self.e.energia.as_mut().and_then(|en| en.restaurar(&*self.e.regs).err());
+        // Si no se pudo, la guardia lo intenta al soltarse.
+        if let Some((_, guardia)) = self.ventilador.take()
+            && hecho.is_none()
+        {
+            guardia.olvidar();
+        }
+        hecho
+    }
+
+    /// Cada vuelta: sigue la curva y da el latido a la guardia.
+    fn atender_ventilador(&mut self) -> Option<String> {
+        let regs = self.e.regs.clone();
+        let energia = self.e.energia.as_mut()?;
+        let mut aviso = None;
+        if let Some((como, guardia)) = &self.ventilador
+            && guardia.atender()
+            && let Ok(tarjeta) = energia.tarjeta()
+        {
+            aviso = Some(match tarjeta.restaurar(&*regs).and_then(|()| tarjeta.fijar_ventilador(&*regs, como.clone())) {
+                Ok(()) => String::from("el ventilador quedó sin atender y volvió un momento a automático; ya está otra vez como se fijó"),
+                Err(f) => format!("el ventilador quedó sin atender y no se pudo volver a fijar: {}", f),
+            });
+        }
+        if let Some(f) = energia.atender(&*regs).err() {
+            aviso = Some(format!("{}", f));
+        }
+        // La tarjeta lo soltó (se calentó de más o falló): ya no hay qué vigilar.
+        if energia.tarjeta().is_ok_and(|t| !t.tomado())
+            && let Some((_, guardia)) = self.ventilador.take()
+        {
+            guardia.olvidar();
+        }
+        aviso
+    }
+
     fn tras_recuperar(&mut self) {
         if !self.motor_recuperado.replace(false) {
             return;
@@ -1026,7 +1074,7 @@ impl Drop for Radeon {
     /// antes de que esa memoria se devuelva. La imagen sigue: sale de la de video.
     fn drop(&mut self) {
         self.apagar_audio(0);
-        if let Some(f) = self.e.energia.as_mut().and_then(|en| en.restaurar(&*self.e.regs).err()) {
+        if let Some(f) = self.soltar_ventilador() {
             nv::eprintln!("video: el ventilador: {}", f);
         }
         // Su memoria se devuelve al final, ya sin bus.
@@ -1090,8 +1138,9 @@ impl Comun for Radeon {
     fn suspender(&mut self) -> Vec<String> {
         let mut notas = Vec::new();
         arranque_general::dormir(&mut self.e);
-        // La tarjeta pierde la corriente: el ventilador vuelve a su automático.
-        if let Some(f) = self.e.energia.as_mut().and_then(|en| en.restaurar(&*self.e.regs).err()) {
+        // La tarjeta pierde la corriente: el ventilador vuelve a su automático, y
+        // al despertar el servicio pone otra vez lo que se le había fijado.
+        if let Some(f) = self.soltar_ventilador() {
             notas.push(format!("FALLO al soltar el ventilador: {}", f));
         }
         let e = &self.e;
@@ -1781,8 +1830,8 @@ impl ControladorVideo for Radeon {
     }
 
     fn vigilar(&mut self) -> Vec<Suceso> {
-        if let Some(f) = self.e.energia.as_mut().and_then(|e| e.atender(&*self.e.regs).err()) {
-            return alloc::vec![Suceso::Aviso(format!("{}", f))];
+        if let Some(aviso) = self.atender_ventilador() {
+            return alloc::vec![Suceso::Aviso(aviso)];
         }
         if let Some(j) = self.jpeg.as_mut() {
             // Uno que pasó su plazo se corta aunque nadie lo espere.
@@ -1817,6 +1866,52 @@ impl ControladorVideo for Radeon {
     fn fijar_perfil(&mut self, perfil: Perfil) -> Result<(), Fallo> {
         let energia = self.e.energia.as_ref().ok_or_else(|| Fallo::no_soportado("elegir cuánto rinde la gráfica"))?;
         energia.fijar_perfil(&*self.e.regs, perfil).map_err(Fallo::from)
+    }
+
+    fn fijar_ventilador(&mut self, como: &Ventilacion) -> Result<(), Fallo> {
+        if *como == Ventilacion::Automatica {
+            return match self.soltar_ventilador() {
+                Some(f) => Err(f.into()),
+                None => Ok(()),
+            };
+        }
+        let regs = self.e.regs.clone();
+        let tarjeta = self.e.energia.as_mut().and_then(|e| e.tarjeta().ok()).ok_or_else(|| sin_tarjeta("gobernar el ventilador"))?;
+        let (antes, guardia) = match self.ventilador.take() {
+            Some((antes, g)) => (Some(antes), g),
+            None => (None, Guardia::nueva(&regs, tarjeta.devolucion(&regs)?)?),
+        };
+        guardia.atender();
+        let hecho = tarjeta.fijar_ventilador(&*regs, como.clone());
+        // Con un fallo que no llegó a soltarlo sigue lo de antes, y su guardia.
+        if tarjeta.tomado() {
+            let puesto = if hecho.is_ok() { Some(como.clone()) } else { antes };
+            self.ventilador = puesto.map(|p| (p, guardia));
+        } else {
+            guardia.olvidar();
+        }
+        hecho.map_err(Fallo::from)
+    }
+
+    fn limite_potencia(&mut self) -> Result<LimitePotencia, Fallo> {
+        let tarjeta = self.e.energia.as_mut().and_then(|e| e.tarjeta().ok()).ok_or_else(|| sin_tarjeta("el límite de consumo"))?;
+        let (puesto, fabrica) = tarjeta.limite_potencia(&*self.e.regs)?;
+        Ok(LimitePotencia { puesto, fabrica })
+    }
+
+    fn fijar_limite_potencia(&mut self, vatios: u32) -> Result<(), Fallo> {
+        let tarjeta = self.e.energia.as_mut().and_then(|e| e.tarjeta().ok()).ok_or_else(|| sin_tarjeta("el límite de consumo"))?;
+        tarjeta.fijar_limite_potencia(&*self.e.regs, vatios).map_err(Fallo::from)
+    }
+
+    fn rango_reloj(&mut self, reloj: Reloj) -> Result<(u32, u32), Fallo> {
+        let tarjeta = self.e.energia.as_mut().and_then(|e| e.tarjeta().ok()).ok_or_else(|| sin_tarjeta("poner topes a los relojes"))?;
+        tarjeta.rango_reloj(&*self.e.regs, reloj).map_err(Fallo::from)
+    }
+
+    fn fijar_reloj(&mut self, reloj: Reloj, minimo: u32, maximo: u32) -> Result<(), Fallo> {
+        let tarjeta = self.e.energia.as_mut().and_then(|e| e.tarjeta().ok()).ok_or_else(|| sin_tarjeta("poner topes a los relojes"))?;
+        tarjeta.fijar_reloj(&*self.e.regs, reloj, minimo, maximo).map_err(Fallo::from)
     }
 
     fn medidas(&mut self) -> Medidas {

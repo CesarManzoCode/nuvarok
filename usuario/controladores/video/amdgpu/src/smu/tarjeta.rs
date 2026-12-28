@@ -7,14 +7,16 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use controlador::familias::video::{Medidas, Perfil};
+use controlador::familias::video::{Medidas, Perfil, Reloj, Ventilacion};
 
 use super::energia::{Buzon, TABLA_MEDIDAS_LARGO, VERSION, buzon_de};
 use super::familias::{Campo, Familia, Frecuencias, Funciones, Termico, familia};
 use super::v12::hablar;
+use super::guardia::Devolucion;
 use super::video::CorrienteVideo;
 use crate::base::chips::Version;
 use crate::base::memoria::{BuferVideo, Memorias};
+use crate::base::registros::Mmio;
 use crate::gpu::registros::sacar32;
 use crate::interfaz::{Bloque, Bufer, Falla, MemoriaVideo, R, Registros};
 
@@ -57,23 +59,6 @@ pub(super) fn gobierno_del_ventilador(
     procesador: bool,
 ) -> R<()> {
     conmutar_funciones(regs, buzon, funciones, "ventilador del procesador de energía", 1u64 << funcion, procesador)
-}
-
-/// Cómo se gobierna el ventilador.
-#[derive(Clone, Debug)]
-pub enum Ventilacion {
-    /// Como estaba antes de tocarlo.
-    Automatica,
-    Fija { porciento: u8 },
-    /// Puntos de temperatura (milésimas de grado) y por ciento, en orden. Entre
-    /// dos puntos se interpola; sobre el último va al 100.
-    Curva(Vec<(i32, u8)>),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Reloj {
-    Graficos,
-    Memoria,
 }
 
 struct Smu {
@@ -347,6 +332,38 @@ impl Tarjeta {
             Ok(()) => f,
             Err(g) => Falla::nueva(format!("{f}; y al volver al automático: {g}")),
         })
+    }
+
+    /// Si el ventilador está tomado (fijo o con curva).
+    pub fn tomado(&self) -> bool {
+        self.antes.is_some()
+    }
+
+    /// Lo que la guardia escribiría para devolver el ventilador. Se pide antes
+    /// de tomarlo.
+    pub fn devolucion(&self, regs: &Mmio) -> R<Devolucion> {
+        let base = self.termico().ventilador;
+        let en = |bloque, segmento, registro| {
+            regs.en_bar(bloque, segmento, registro).ok_or_else(|| self.falta("vigilar el ventilador: un registro no se alcanza"))
+        };
+        let (v0, v2) = self.antes.unwrap_or_else(|| (regs.leer(Bloque::Thm, 0, base), regs.leer(Bloque::Thm, 0, base + 2)));
+        let registros = [(en(Bloque::Thm, 0, base)?, v0), (en(Bloque::Thm, 0, base + 2)?, v2)];
+        let mensajes = match (&self.smu, self.familia.mensajes.ventilador) {
+            (Some(s), Some(funcion)) => {
+                let (orden, dato, respuesta) = s.buzon;
+                let buzon = [en(orden.0, orden.1, orden.2)?, en(dato.0, dato.1, dato.2)?, en(respuesta.0, respuesta.1, respuesta.2)?];
+                let mascara = 1u64 << funcion;
+                let lista = match self.familia.mensajes.funciones {
+                    Funciones::Entera { encender, .. } => [Some((encender, mascara as u32)), None],
+                    Funciones::Mitades { encender: [baja, alta], .. } => {
+                        [Some((baja, mascara as u32)), Some((alta, (mascara >> 32) as u32))]
+                    }
+                };
+                Some((buzon, lista))
+            }
+            _ => None,
+        };
+        Ok(Devolucion { registros, mensajes })
     }
 
     /// Los registros como estaban y el ventilador otra vez automático, aunque no

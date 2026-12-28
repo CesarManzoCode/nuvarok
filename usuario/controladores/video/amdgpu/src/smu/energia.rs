@@ -10,7 +10,6 @@ use alloc::vec::Vec;
 
 use controlador::familias::video::{Medidas, Perfil};
 
-pub use super::tarjeta::{Reloj, Ventilacion};
 use super::tarjeta::Tarjeta;
 use super::v12::{TABLA_LARGO, hablar};
 use super::video::CorrienteVideo;
