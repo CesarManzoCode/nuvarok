@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 use biblioteca as nv;
 use controlador::familias::video::{
     CambioPantalla, Capacidades, ClasePlano, Cuando, Encender, EstadoPlano, Formato, Forma, Giro, Modo, Motor, PedidoImportar,
-    Perfil, Senal,
+    Perfil, Senal, TipoConector,
 };
 use nv::{Error, Memoria};
 
@@ -399,7 +399,10 @@ impl Servicio {
         if let Some(Senal::Encender(e)) = &cambio.senal {
             let modo = e.modo;
             let puesto = self.controlador_de(grafica)?.encendidas().into_iter().any(|x| x.conector == conector && mismo_modo(&x.modo, &modo));
-            if !puesto && !self.modos_de(grafica, conector)?.iter().any(|m| mismo_modo(m, &modo)) {
+            // Una pantalla virtual toma cualquier medida que admita su
+            // controlador, que la comprueba al encender.
+            let libre = self.controlador_de(grafica)?.conectores()?.iter().any(|c| c.id == conector && c.tipo == TipoConector::Virtual);
+            if !puesto && !libre && !self.modos_de(grafica, conector)?.iter().any(|m| mismo_modo(m, &modo)) {
                 return Err(Fallo::argumento(format!(
                     "modo {}×{} a {} kHz: el monitor del conector {} no lo declara",
                     modo.ancho, modo.alto, modo.reloj_khz, conector
