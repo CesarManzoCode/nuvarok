@@ -17,9 +17,11 @@ use crate::chip::{Chip, Plataforma};
 use crate::memoria::{Bufers, PAGINA};
 use crate::mmio::Mmio;
 
-/// Palabras que caben en un lote.
+/// Palabras que caben en un lote de un cliente.
 pub const PALABRAS_DE_LOTE: usize = 16 * 1024;
-const BYTES_DE_LOTE: u64 = PALABRAS_DE_LOTE as u64 * 4;
+/// Las que caben en uno del módulo: un cuadro de video va entero en un lote y
+/// cada rebanada trae sus listas y pesos.
+pub const PALABRAS_DE_LOTE_PROPIO: usize = 64 * 1024;
 /// Lotes que un espacio puede tener a la vez.
 const LOTES: usize = 4;
 /// Dónde quedan los lotes en el espacio de un cliente: debajo de lo suyo.
@@ -68,6 +70,8 @@ struct Lotes {
     direccion: u64,
     ocupados: [Option<u64>; LOTES],
     proximo: usize,
+    /// Palabras que caben en cada uno.
+    palabras: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -78,10 +82,10 @@ pub(super) struct Hueco {
 }
 
 impl Lotes {
-    fn nuevos(regs: &Mmio, bufers: &mut Bufers) -> Result<(Lotes, u64), Fallo> {
-        let (bufer, ggtt) = bufers.interno(regs, BYTES_DE_LOTE * LOTES as u64)?;
+    fn nuevos(regs: &Mmio, bufers: &mut Bufers, palabras: usize) -> Result<(Lotes, u64), Fallo> {
+        let (bufer, ggtt) = bufers.interno(regs, palabras as u64 * 4 * LOTES as u64)?;
         let cpu = bufers.dar_mut(bufer)?.cpu()?;
-        Ok((Lotes { bufer, cpu, direccion: ggtt, ocupados: [None; LOTES], proximo: 0 }, ggtt))
+        Ok((Lotes { bufer, cpu, direccion: ggtt, ocupados: [None; LOTES], proximo: 0, palabras }, ggtt))
     }
 
     fn siguiente(&self) -> Hueco {
@@ -91,10 +95,10 @@ impl Lotes {
 
     /// Copia un lote a su hueco y da dónde lo ve el motor.
     fn copiar(&mut self, indice: usize, palabras: &[u32]) -> Result<u64, Fallo> {
-        if palabras.len() > PALABRAS_DE_LOTE || indice >= LOTES {
-            return Err(Fallo::nuevo(Causa::Argumento, format!("un lote lleva como mucho {} palabras", PALABRAS_DE_LOTE)));
+        if palabras.len() > self.palabras || indice >= LOTES {
+            return Err(Fallo::nuevo(Causa::Argumento, format!("un lote lleva como mucho {} palabras", self.palabras)));
         }
-        let desde = indice as u64 * BYTES_DE_LOTE;
+        let desde = indice as u64 * self.palabras as u64 * 4;
         for (n, &p) in palabras.iter().enumerate() {
             // SEGURIDAD: `indice` y el largo se comprobaron: cae dentro del
             // búfer de lotes, que es del módulo.
@@ -160,13 +164,13 @@ fn clave(c: Clase) -> u8 {
 impl Contexto {
     pub fn del_modulo(chip: &Chip, regs: &Mmio, bufers: &mut Bufers) -> Result<Contexto, Fallo> {
         let espacio = if chip.generacion() >= 6 { Some(Ppgtt::nuevo(chip, regs, bufers)?) } else { None };
-        let (lotes, _) = Lotes::nuevos(regs, bufers)?;
+        let (lotes, _) = Lotes::nuevos(regs, bufers, PALABRAS_DE_LOTE_PROPIO)?;
         Ok(Contexto { espacio, lotes, motores: BTreeMap::new(), numero: 1 })
     }
 
     pub fn de_cliente(chip: &Chip, regs: &Mmio, bufers: &mut Bufers, id: u32) -> Result<Contexto, Fallo> {
         let mut espacio = Ppgtt::nuevo(chip, regs, bufers)?;
-        let (mut lotes, _) = Lotes::nuevos(regs, bufers)?;
+        let (mut lotes, _) = Lotes::nuevos(regs, bufers, PALABRAS_DE_LOTE)?;
         let paginas = bufers.dar(lotes.bufer)?.paginas.clone();
         if let Err(f) = espacio.mapear(regs, bufers, LOTES_EN_CLIENTE, &paginas, false) {
             espacio.soltar(regs, bufers);

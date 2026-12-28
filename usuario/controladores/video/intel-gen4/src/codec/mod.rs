@@ -2,9 +2,14 @@
 //!
 //! | Gráfica | Normas | Órdenes |
 //! |---|---|---|
-//! | Ivy Bridge, Valleyview | MPEG-2 | direcciones de 32 bits, cortas |
-//! | Haswell (de la revisión B0 en adelante) | MPEG-2 | las de Broadwell |
+//! | Sandy Bridge | MPEG-2 y H.264 | direcciones de 32 bits; las suyas propias |
+//! | Ivy Bridge, Valleyview | MPEG-2 y H.264 | direcciones de 32 bits |
+//! | Haswell (de la revisión B0 en adelante) | MPEG-2 y H.264 | direcciones de 64 bits |
 //! | Broadwell, Cherryview | MPEG-2 y H.264 | direcciones de 64 bits |
+//!
+//! En G4x e Ironlake la unidad solo lee el flujo: la transformada y la
+//! compensación de movimiento las hacen programas de las unidades de ejecución,
+//! que este módulo no tiene.
 //!
 //! La unidad escribe y lee imágenes NV12 en mosaico Y; las del cliente son
 //! lineales. Por eso cada sesión tiene sus imágenes en mosaico, donde quedan
@@ -14,9 +19,11 @@
 //! | Norma | Qué lee el módulo | Qué lee la unidad |
 //! |---|---|---|
 //! | MPEG-2 | secuencia, imagen, matrices y cabecera de cada rebanada | los macrobloques |
-//! | H.264 | conjuntos de parámetros y la primera rebanada | las rebanadas enteras (formato corto) |
+//! | H.264 | conjuntos de parámetros y cada cabecera de rebanada | los macrobloques (formato largo) |
 
 mod h264;
+mod h264_cab;
+mod h264_listas;
 mod mpeg2;
 
 use alloc::collections::BTreeMap;
@@ -104,6 +111,15 @@ impl Marco {
     }
 }
 
+/// Cómo son las órdenes de la unidad en cada gráfica.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Ordenes {
+    Sandy,
+    Ivy,
+    Haswell,
+    Broadwell,
+}
+
 /// Las direcciones que pide cada cuadro.
 struct Direcciones {
     destino: u64,
@@ -122,24 +138,34 @@ fn direccion(c: &mut Vec<u32>, d: u64) {
 }
 
 /// Lo que empieza igual en las dos normas: el modo, la forma de las imágenes y
-/// dónde está cada cosa. `cortas`: las órdenes de Ivy Bridge.
-fn cabecera(c: &mut Vec<u32>, cortas: bool, norma: u32, salida: u32, marco: &Marco, d: &Direcciones) {
+/// dónde está cada cosa.
+fn cabecera(c: &mut Vec<u32>, ordenes: Ordenes, norma: u32, salida: u32, marco: &Marco, d: &Direcciones) {
     c.push(MFX_WAIT);
-    c.push(PIPE_MODE_SELECT | 3);
-    // Decodificar por flujo de bits; en H.264, con el formato corto.
-    c.push(norma | salida);
-    c.extend_from_slice(&[0, 0, 0]);
+    // Decodificar por flujo de bits.
+    if ordenes == Ordenes::Sandy {
+        // Con la fuerza de borde del filtro siempre calculada y el bit que la
+        // unidad pide.
+        c.extend_from_slice(&[PIPE_MODE_SELECT | 2, norma | salida, 1 << 6 | 1, 0]);
+    } else {
+        // H.264 va en formato largo.
+        let largo = if norma == NORMA_H264 { 1 << 17 } else { 0 };
+        c.extend_from_slice(&[PIPE_MODE_SELECT | 3, norma | salida | largo, 0, 0, 0]);
+    }
     c.push(MFX_WAIT);
 
     c.extend_from_slice(&[SURFACE_STATE | 4, 0]);
-    c.push((marco.alto * 16 - 1) << 18 | (marco.ancho * 16 - 1) << 4);
+    c.push(if ordenes == Ordenes::Sandy {
+        (marco.alto * 16 - 1) << 19 | (marco.ancho * 16 - 1) << 6
+    } else {
+        (marco.alto * 16 - 1) << 18 | (marco.ancho * 16 - 1) << 4
+    });
     // NV12 con la crominancia entrelazada, en mosaico Y.
     c.push(4 << 28 | 1 << 27 | (marco.paso() - 1) << 3 | 1 << 1 | 1);
     c.push(marco.linea_croma());
     c.push(0);
 
-    if cortas {
-        return direcciones_cortas(c, salida, d);
+    if matches!(ordenes, Ordenes::Sandy | Ordenes::Ivy) {
+        return direcciones_cortas(c, ordenes, salida, d);
     }
     let desde = c.len();
     c.push(PIPE_BUF_ADDR | 59);
@@ -161,6 +187,8 @@ fn cabecera(c: &mut Vec<u32>, cortas: bool, norma: u32, salida: u32, marco: &Mar
     let desde = c.len();
     c.push(IND_OBJ_BASE_ADDR | 24);
     direccion(c, d.datos);
+    // Haswell pide además el tope de lo que se puede leer.
+    c.extend_from_slice(&[0, if ordenes == Ordenes::Haswell { 0x8000_0000 } else { 0 }]);
     c.resize(desde + 26, 0);
 
     c.push(BSP_BUF_BASE_ADDR | 8);
@@ -170,8 +198,8 @@ fn cabecera(c: &mut Vec<u32>, cortas: bool, norma: u32, salida: u32, marco: &Mar
     }
 }
 
-/// En Ivy Bridge cada dirección es una palabra.
-fn direcciones_cortas(c: &mut Vec<u32>, salida: u32, d: &Direcciones) {
+/// En Sandy Bridge e Ivy Bridge cada dirección es una palabra.
+fn direcciones_cortas(c: &mut Vec<u32>, ordenes: Ordenes, salida: u32, d: &Direcciones) {
     c.push(PIPE_BUF_ADDR | 22);
     for bit in [SALIDA_SIN_FILTRO, SALIDA_FILTRADA] {
         c.push(if salida & bit != 0 { d.destino as u32 } else { 0 });
@@ -181,7 +209,8 @@ fn direcciones_cortas(c: &mut Vec<u32>, salida: u32, d: &Direcciones) {
     c.push(0);
 
     // La segunda palabra es el tope de lo que se puede leer.
-    c.extend_from_slice(&[IND_OBJ_BASE_ADDR | 9, d.datos as u32, 0x8000_0000, 0, 0, 0, 0, 0, 0, 0, 0]);
+    let tope = if ordenes == Ordenes::Sandy { 0 } else { 0x8000_0000 };
+    c.extend_from_slice(&[IND_OBJ_BASE_ADDR | 9, d.datos as u32, tope, 0, 0, 0, 0, 0, 0, 0, 0]);
 
     c.extend_from_slice(&[BSP_BUF_BASE_ADDR | 2, d.fila_bsd as u32, d.fila_mpr as u32, 0]);
 }
@@ -203,8 +232,7 @@ enum Estado {
 }
 
 struct Sesion {
-    /// Las órdenes de Ivy Bridge.
-    cortas: bool,
+    ordenes: Ordenes,
     cliente: u32,
     /// El tamaño pedido, que es el de las imágenes del cliente.
     ancho: u32,
@@ -257,11 +285,22 @@ impl Codecs {
     pub fn capacidades(&self) -> Vec<CapacidadCodec> {
         let mpeg2 = CapacidadCodec { norma: Norma::Mpeg2, codifica: false, ancho_maximo: 1920, alto_maximo: 1152, bits: 8 };
         let h264 = CapacidadCodec { norma: Norma::H264, codifica: false, ancho_maximo: 4096, alto_maximo: 2304, bits: 8 };
+        // La unidad de Sandy Bridge llega a menos.
+        let chica = CapacidadCodec { ancho_maximo: 1920, alto_maximo: 1152, ..h264 };
+        match self.ordenes() {
+            Some(Ordenes::Sandy) => alloc::vec![mpeg2, chica],
+            Some(_) => alloc::vec![mpeg2, h264],
+            None => Vec::new(),
+        }
+    }
+
+    fn ordenes(&self) -> Option<Ordenes> {
         match self.chip.plataforma {
-            Plataforma::Broadwell | Plataforma::Cherryview => alloc::vec![mpeg2, h264],
-            Plataforma::IvyBridge | Plataforma::Valleyview => alloc::vec![mpeg2],
-            Plataforma::Haswell if self.revision >= HASWELL_B0 => alloc::vec![mpeg2],
-            _ => Vec::new(),
+            Plataforma::SandyBridge => Some(Ordenes::Sandy),
+            Plataforma::IvyBridge | Plataforma::Valleyview => Some(Ordenes::Ivy),
+            Plataforma::Haswell if self.revision >= HASWELL_B0 => Some(Ordenes::Haswell),
+            Plataforma::Broadwell | Plataforma::Cherryview => Some(Ordenes::Broadwell),
+            _ => None,
         }
     }
 
@@ -290,9 +329,10 @@ impl Codecs {
             _ => (Estado::H264(h264::Estado::nuevo()), h264::HUECOS, p.alto.div_ceil(16)),
         };
         let marco = Marco { ancho, alto };
+        let ordenes = self.ordenes().ok_or_else(|| Fallo::no_soportado("decodificar video en esta gráfica"))?;
         self.siguiente += 1;
         let sesion = Sesion {
-            cortas: matches!(self.chip.plataforma, Plataforma::IvyBridge | Plataforma::Valleyview),
+            ordenes,
             cliente,
             ancho: p.ancho,
             alto: p.alto,

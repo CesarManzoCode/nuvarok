@@ -32,6 +32,7 @@ use crate::mmio::Mmio;
 use anillo::Anillo;
 use contexto::Contexto;
 use energia::{Energia, poner, quitar};
+pub(crate) use contexto::PALABRAS_DE_LOTE_PROPIO;
 use ordenes::{Clase, FIN_DE_LOTE, NADA};
 use ppgtt::Ppgtt;
 
