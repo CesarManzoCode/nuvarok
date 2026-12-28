@@ -26,6 +26,20 @@ const CRITICA: i32 = 95_000;
 const MODO_PWM: u32 = 0x3800;
 const MODO_FIJO: u32 = 1 << 11;
 
+/// Desde Navi 1x, encender o apagar funciones sueltas del procesador de energía:
+/// la mitad baja y la alta de la máscara.
+const ENCENDER_FUNCION: [u32; 2] = [0x08, 0x09];
+const APAGAR_FUNCION: [u32; 2] = [0x0a, 0x0b];
+
+/// Quién lleva el ventilador donde hay esa función: el procesador de energía
+/// (automático) o los registros del bloque térmico.
+pub(super) fn gobierno_del_ventilador(regs: &dyn Registros, buzon: Buzon, funcion: u8, procesador: bool) -> R<()> {
+    let mascara = 1u64 << funcion;
+    let [baja, alta] = if procesador { ENCENDER_FUNCION } else { APAGAR_FUNCION };
+    hablar(regs, buzon, "ventilador del procesador de energía", baja, mascara as u32)?;
+    hablar(regs, buzon, "ventilador del procesador de energía", alta, (mascara >> 32) as u32).map(drop)
+}
+
 /// Cómo se gobierna el ventilador.
 #[derive(Clone, Debug)]
 pub enum Ventilacion {
@@ -101,13 +115,27 @@ impl Tarjeta {
             .and_then(|m| hablar(regs, buzon, "límite de consumo", m, 0).ok())
             .filter(|w| *w != 0);
         self.smu = Some(Smu { buzon, bufer, potencia_fabrica });
+        // Otro pudo dejar el ventilador fijo antes de este arranque.
+        let ventilador = match self.del_procesador(regs, true) {
+            Ok(()) => String::new(),
+            Err(f) => format!("; ventilador sin pasar a automático: {f}"),
+        };
         Ok(format!(
-            "{}: procesador de energía con programa {:#x}, interfaz {}, límite {} W",
+            "{}: procesador de energía con programa {:#x}, interfaz {}, límite {} W{ventilador}",
             self.familia.nombre,
             programa,
             interfaz,
             potencia_fabrica.map_or_else(|| String::from("sin leer"), |w| format!("{}", w))
         ))
+    }
+
+    /// Pasa el ventilador al procesador de energía, o se lo quita. Sin él o sin
+    /// esa función no hay nada que pasar.
+    fn del_procesador(&self, regs: &dyn Registros, si: bool) -> R<()> {
+        match (&self.smu, self.familia.mensajes.ventilador) {
+            (Some(s), Some(funcion)) => gobierno_del_ventilador(regs, s.buzon, funcion, si),
+            _ => Ok(()),
+        }
     }
 
     fn termico(&self) -> Termico {
@@ -251,7 +279,7 @@ impl Tarjeta {
 
     /// Apaga la tarjeta dejando vivo el bus. Todo lo que tenía se pierde.
     pub fn entrar_baco(&mut self, regs: &dyn Registros) -> R<()> {
-        self.restaurar(regs);
+        self.restaurar(regs)?;
         self.mandar(regs, "entrar en BACO", self.familia.mensajes.entrar_baco, 0).map(drop)
     }
 
@@ -262,7 +290,7 @@ impl Tarjeta {
 
     /// Antes de que la plataforma le corte la corriente (BOCO).
     pub fn preparar_descarga(&mut self, regs: &dyn Registros) -> R<()> {
-        self.restaurar(regs);
+        self.restaurar(regs)?;
         self.mandar(regs, "preparar la descarga", self.familia.mensajes.descargar, 0).map(drop)
     }
 
@@ -274,34 +302,55 @@ impl Tarjeta {
             return Err(self.falta("gobernar el ventilador: el bloque térmico no dice su tope de PWM"));
         }
         if self.antes.is_none() {
+            // Primero se le quita al procesador, o seguiría escribiendo encima.
+            self.del_procesador(regs, false)?;
             self.antes = Some((regs.leer(Bloque::Thm, 0, ctrl0), regs.leer(Bloque::Thm, 0, ctrl2)));
         }
         let ciclo = u32::from(porciento.min(100)) * tope / 100;
         regs.cambiar(Bloque::Thm, 0, ctrl0, 0xff, ciclo);
         regs.cambiar(Bloque::Thm, 0, ctrl2, 0xff, 0);
         regs.cambiar(Bloque::Thm, 0, ctrl2, MODO_PWM, MODO_FIJO);
+        if regs.leer(Bloque::Thm, 0, ctrl2) & MODO_PWM != MODO_FIJO {
+            return Err(self.falta("gobernar el ventilador: el bloque térmico no tomó el modo"));
+        }
         Ok(())
     }
 
-    /// Devuelve el ventilador a como estaba.
-    pub fn restaurar(&mut self, regs: &dyn Registros) {
+    /// Como `poner_ventilador`; si falla a medias, vuelve al automático.
+    fn poner_o_soltar(&mut self, regs: &dyn Registros, porciento: u8) -> R<()> {
+        self.poner_ventilador(regs, porciento).map_err(|f| match self.soltar(regs) {
+            Ok(()) => f,
+            Err(g) => Falla::nueva(format!("{f}; y al volver al automático: {g}")),
+        })
+    }
+
+    /// Los registros como estaban y el ventilador otra vez automático, aunque no
+    /// se hubiera llegado a tomarlo entero.
+    fn soltar(&mut self, regs: &dyn Registros) -> R<()> {
         self.curva.clear();
         if let Some((v0, v2)) = self.antes.take() {
             let base = self.termico().ventilador;
             regs.escribir(Bloque::Thm, 0, base, v0);
             regs.escribir(Bloque::Thm, 0, base + 2, v2);
         }
+        self.del_procesador(regs, true)
+    }
+
+    /// Devuelve el ventilador a automático, si se había tomado.
+    pub fn restaurar(&mut self, regs: &dyn Registros) -> R<()> {
+        if self.antes.is_none() {
+            self.curva.clear();
+            return Ok(());
+        }
+        self.soltar(regs)
     }
 
     pub fn fijar_ventilador(&mut self, regs: &dyn Registros, como: Ventilacion) -> R<()> {
         match como {
-            Ventilacion::Automatica => {
-                self.restaurar(regs);
-                Ok(())
-            }
+            Ventilacion::Automatica => self.restaurar(regs),
             Ventilacion::Fija { porciento } => {
                 self.curva.clear();
-                self.poner_ventilador(regs, porciento)
+                self.poner_o_soltar(regs, porciento)
             }
             Ventilacion::Curva(puntos) => {
                 if puntos.is_empty() || puntos.windows(2).any(|p| p[0].0 >= p[1].0) {
@@ -320,14 +369,14 @@ impl Tarjeta {
         }
         let t = self.temperatura(regs);
         let Some(t) = t.filter(|t| *t < CRITICA) else {
-            self.restaurar(regs);
+            self.soltar(regs)?;
             return Err(Falla::nueva(format!("el ventilador vuelve al automático: temperatura {:?} milésimas", t)));
         };
         if self.curva.is_empty() {
             return Ok(());
         }
         let porciento = segun_curva(&self.curva, t);
-        self.poner_ventilador(regs, porciento)
+        self.poner_o_soltar(regs, porciento)
     }
 }
 

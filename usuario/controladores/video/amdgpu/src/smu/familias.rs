@@ -35,6 +35,8 @@ pub struct Mensajes {
     pub video: Option<(u32, u32, u32)>,
     /// Encender y apagar el JPEG.
     pub jpeg: Option<(u32, u32)>,
+    /// La función del procesador que gobierna solo el ventilador.
+    pub ventilador: Option<u8>,
 }
 
 impl Mensajes {
@@ -66,6 +68,7 @@ const VEGA10: Mensajes = Mensajes {
     descargar: 0x4b,
     video: None,
     jpeg: None,
+    ventilador: None,
 };
 
 const VEGA12: Mensajes = Mensajes {
@@ -83,6 +86,7 @@ const VEGA12: Mensajes = Mensajes {
     descargar: 0x40,
     video: None,
     jpeg: None,
+    ventilador: None,
 };
 
 const VEGA20: Mensajes = Mensajes { salir_baco: Some(0x58), ..VEGA12 };
@@ -103,6 +107,7 @@ const NAVI1: Mensajes = Mensajes {
     descargar: 0x32,
     video: Some((0x2b, 0x2c, 1)),
     jpeg: Some((0x2d, 0x2e)),
+    ventilador: Some(32),
 };
 
 /// SMU 13 y 14 de tarjeta.
@@ -121,10 +126,13 @@ const MODERNOS: Mensajes = Mensajes {
     descargar: 0x2e,
     video: Some((0x2a, 0x2b, 0)),
     jpeg: Some((0x2c, 0x2d)),
+    ventilador: Some(30),
 };
 
-/// Navi 2x (SMU 11.0.7): como los modernos, con otro número para la carga.
-const NAVI2: Mensajes = Mensajes { carga: 0x22, ..MODERNOS };
+/// Navi 2x (SMU 11.0.7): como los modernos, con otros números para la carga y
+/// para la función del ventilador.
+const NAVI2: Mensajes = Mensajes { carga: 0x22, ventilador: Some(32), ..MODERNOS };
+const NAVI4: Mensajes = Mensajes { ventilador: Some(29), ..MODERNOS };
 
 /// Dónde está una medida en la tabla: desplazamiento y bytes (2 o 4). Los
 /// relojes van en MHz, las temperaturas en grados, el consumo en W, la
@@ -242,7 +250,7 @@ pub fn familia(mp1: Version, gc: Version, programa: u32) -> Option<Familia> {
         ((11, 0, 12), _) => f("Navi 23", &NAVI2, navi2(0x3b_2300), THM_11),
         ((11, 0, 13), _) => f("Navi 24", &NAVI2, navi2(0x49_1100), THM_11),
         ((13, 0, 0 | 7 | 10), _) => f("Navi 3x", &MODERNOS, Some(F_13), THM_13),
-        ((14, 0, 2 | 3), _) => f("Navi 4x", &MODERNOS, Some(F_14), THM_14),
+        ((14, 0, 2 | 3), _) => f("Navi 4x", &NAVI4, Some(F_14), THM_14),
         _ => None,
     }
 }

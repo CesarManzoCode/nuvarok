@@ -9,6 +9,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::energia::{Buzon, VERSION, buzon_de};
+use super::tarjeta::gobierno_del_ventilador;
 use super::v12::hablar;
 use crate::atom::Atom;
 use crate::base::aparato::Identidad;
@@ -344,8 +345,27 @@ impl Preparado {
         }
     }
 
+    /// La función del ventilador automático en la máscara.
+    fn ventilador(&self) -> u8 {
+        match self.familia {
+            Familia::Navi1 | Familia::Navi2 => 32,
+            Familia::Navi31 | Familia::Navi33 => 30,
+            Familia::Navi4 => 29,
+        }
+    }
+
     /// Sube la tabla y enciende las funciones. `bufer` mide `LARGO_BUFER`.
     pub fn encender(&self, regs: &dyn Registros, hdp: &dyn Generacion, bufer: &dyn Bufer) -> R<String> {
+        self.seguir(regs, hdp, bufer).map_err(|f| {
+            // A medias, que al menos el ventilador lo lleve el procesador.
+            match gobierno_del_ventilador(regs, buzon_de(self.mp1), self.ventilador(), true) {
+                Ok(()) => Falla::nueva(format!("{f}; el ventilador queda automático")),
+                Err(g) => Falla::nueva(format!("{f}; el ventilador sigue como lo dejó el BIOS ({g})")),
+            }
+        })
+    }
+
+    fn seguir(&self, regs: &dyn Registros, hdp: &dyn Generacion, bufer: &dyn Bufer) -> R<String> {
         let buzon: Buzon = buzon_de(self.mp1);
         let m = self.mensajes();
         let mandar = |que: &str, mensaje: u32, argumento: u32| hablar(regs, buzon, que, mensaje, argumento);

@@ -904,8 +904,8 @@ impl Drop for Radeon {
     /// antes de que esa memoria se devuelva. La imagen sigue: sale de la de video.
     fn drop(&mut self) {
         self.apagar_audio(0);
-        if let Some(energia) = self.e.energia.as_mut() {
-            energia.restaurar(&*self.e.regs);
+        if let Some(f) = self.e.energia.as_mut().and_then(|en| en.restaurar(&*self.e.regs).err()) {
+            nv::eprintln!("video: el ventilador: {}", f);
         }
         // Su memoria se devuelve al final, ya sin bus.
         let mut jpeg = self.jpeg.take();
@@ -969,8 +969,8 @@ impl Comun for Radeon {
         let mut notas = Vec::new();
         arranque_general::dormir(&mut self.e);
         // La tarjeta pierde la corriente: el ventilador vuelve a su automático.
-        if let Some(energia) = self.e.energia.as_mut() {
-            energia.restaurar(&*self.e.regs);
+        if let Some(f) = self.e.energia.as_mut().and_then(|en| en.restaurar(&*self.e.regs).err()) {
+            notas.push(format!("FALLO al soltar el ventilador: {}", f));
         }
         let e = &self.e;
         // El próximo cuadro lo enciende otra vez.

@@ -209,10 +209,11 @@ impl Energia {
         }
     }
 
-    /// Deja como estaba lo que se haya tomado.
-    pub fn restaurar(&mut self, regs: &dyn Registros) {
-        if let Fuente::Tarjeta(t) = &mut self.0 {
-            t.restaurar(regs);
+    /// Devuelve a automático lo que se haya tomado.
+    pub fn restaurar(&mut self, regs: &dyn Registros) -> R<()> {
+        match &mut self.0 {
+            Fuente::Tarjeta(t) => t.restaurar(regs),
+            _ => Ok(()),
         }
     }
 
