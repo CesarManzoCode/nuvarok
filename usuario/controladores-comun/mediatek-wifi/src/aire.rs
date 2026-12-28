@@ -187,6 +187,11 @@ pub struct He {
 
 impl He {
     pub fn armar(&self) -> Vec<u8> {
+        self.armar_con_160(self.flujos)
+    }
+
+    /// Con otros flujos en 160 MHz que en 80.
+    pub fn armar_con_160(&self, flujos160: u8) -> Vec<u8> {
         let mac: [u8; 6] = [0x01, 0x08, 0x00, 0x1a, 0x40, 0x00];
         let mut phy = [0u8; 11];
         phy[0] = if self.banda == Banda::G2 { 0x22 } else { 0x44 };
@@ -209,7 +214,8 @@ impl He {
         let mut e = Escritor::nuevo();
         e.bytes(&mac).bytes(&phy).le16(mapa).le16(mapa);
         if ancho160 {
-            e.le16(mapa).le16(mapa);
+            let mapa160 = mapa_he(flujos160);
+            e.le16(mapa160).le16(mapa160);
         }
         e.bytes(&ppe(self.flujos, self.banda));
         e.fin()

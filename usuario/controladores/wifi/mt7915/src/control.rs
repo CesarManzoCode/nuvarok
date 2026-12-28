@@ -80,7 +80,7 @@ impl Chip {
         if v.bss && activo && v.radio != radio {
             self.poner_bss(indice, false)?;
         }
-        let flujos = self.radios[usize::from(radio & 1)].map(|r| r.flujos).unwrap_or(1);
+        let (flujos, flujos160) = self.radios[usize::from(radio & 1)].map(|r| (r.flujos, r.flujos160)).unwrap_or((1, 0));
         let propia_fila = self.fila_propia(indice);
         let Some(v) = self.vifs.get(indice).and_then(Option::as_ref) else { return Ok(()) };
         let (punto, era, id_servicio, wmm) = (v.modo == Modo::PuntoAcceso, v.bss, v.id, v.enlace.wmm);
@@ -89,6 +89,9 @@ impl Chip {
         } else {
             self.pares.iter().find(|p| p.puesta && p.datos.interfaz == id_servicio).map(|p| p.fila).unwrap_or(propia_fila)
         };
+        // Con un punto que no es Wi-Fi 6 el BSS se queda sin HE.
+        let he = punto || self.pares.iter().any(|p| p.datos.interfaz == id_servicio && p.datos.enlaces.first().is_some_and(|e| e.he.is_some()));
+        let (color, rts_he) = (v.enlace.color, v.enlace.rts_he);
         let cuerpo = ordenes::bss(&ordenes::Bss {
             indice: indice as u8,
             radio: if activo { radio } else { v.radio },
@@ -101,8 +104,12 @@ impl Chip {
             cifrado: v.cifrado,
             canal,
             flujos,
-            ht: true,
+            flujos160,
+            ht: canal.banda != Banda::G6,
             vht: canal.banda == Banda::G5,
+            he,
+            color,
+            rts_he,
         });
         let edca = v.enlace.edca;
         self.ext(id::BSS, &cuerpo).map_err(|f| f.en(if activo { "poner el BSS" } else { "quitar el BSS" }))?;
@@ -131,7 +138,14 @@ impl Chip {
 
     /// El canal con que se arma un BSS antes de que haya contexto.
     fn canal_de_fabrica(&self) -> Option<Canal> {
-        Canal::de_20(if self.radio_de(Banda::G2).is_some() { 2412 } else { 5180 })
+        let mhz = if self.radio_de(Banda::G2).is_some() {
+            2412
+        } else if self.radio_de(Banda::G5).is_some() {
+            5180
+        } else {
+            5955
+        };
+        Canal::de_20(mhz)
     }
 
     fn poner_edca(&mut self, indice: usize) -> Result<(), Fallo> {
