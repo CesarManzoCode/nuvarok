@@ -57,6 +57,7 @@ mod orden {
     pub const PAIS_ACTUAL: u32 = 0x3a001;
     pub const PAIS_INICIAL: u32 = 0x3a004;
     pub const DETECTAR_RADAR: u32 = 0xa005;
+    pub const ENLACES_ACTIVOS: u32 = 0x4_8001;
 }
 
 mod aviso {
@@ -136,6 +137,13 @@ mod e {
     pub const MODO_DE_RADIO: u16 = 0x211;
     pub const CAPACIDADES_HAL: u16 = 0x213;
     pub const CAPACIDADES_EHT: u16 = 0x36f;
+    pub const ENLACES_ACTIVOS: u16 = 0x3be;
+    pub const COMPANERO_DE_ARRANQUE: u16 = 0x3c7;
+    pub const COMPANERO_DE_PAR: u16 = 0x3c8;
+    pub const MLO_PAR: u16 = 0x3d0;
+    pub const MLO_PAR_NUEVO: u16 = 0x3d5;
+    pub const MLO_ARRANQUE: u16 = 0x3d6;
+    pub const MLO_VDEV: u16 = 0x3d7;
     pub const SERVICIOS: u16 = 0x22f;
     pub const REGION: u16 = 0x261;
 }
@@ -368,6 +376,42 @@ pub struct Arranque<'a> {
     pub he_ops: u32,
     pub eht_ops: u32,
     pub perforado: u32,
+    /// El vdev es un enlace de una conexión de varios.
+    pub mlo: Option<ArranqueMlo>,
+}
+
+/// Lo de varios enlaces al arrancar un vdev.
+pub struct ArranqueMlo {
+    /// El enlace por el que se asocia.
+    pub principal: bool,
+    /// El número del enlace.
+    pub enlace: u32,
+    /// Los otros enlaces ya arrancados.
+    pub companeros: Vec<Companero>,
+}
+
+/// Otro enlace de la misma conexión.
+#[derive(Clone, Copy)]
+pub struct Companero {
+    pub vdev: u32,
+    /// El número que el chip da a la radio en que está.
+    pub radio_hw: u32,
+    /// La dirección propia en él.
+    pub mac: Mac,
+    pub enlace: u32,
+    /// El orden en que se le dio de alta en la conexión.
+    pub logico: u32,
+    pub principal: bool,
+}
+
+/// Lo de varios enlaces al asociar un par.
+pub struct ParMlo {
+    /// La dirección común del otro.
+    pub mld: Mac,
+    pub principal: bool,
+    pub logico: u32,
+    pub enlace: u32,
+    pub companeros: Vec<Companero>,
 }
 
 /// Banderas de asociación.
@@ -443,6 +487,7 @@ pub struct Asociado {
     pub banderas_ext: u32,
     /// Los trozos de 20 MHz que se usan (EHT).
     pub perforado: u32,
+    pub mlo: Option<ParMlo>,
 }
 
 /// Qué buscar.
@@ -508,7 +553,8 @@ pub fn ajuste_radio(radio: u32, que: u32, valor: u32) -> Orden {
 }
 
 /// `cadenas` son las de (envío, recepción).
-pub fn vdev_crear(g: Generacion, vdev: u32, tipo: u32, mac: Mac, radio: u32, cadenas: (u32, u32)) -> Orden {
+/// `mld`: la dirección común si el vdev es un enlace de varios.
+pub fn vdev_crear(g: Generacion, vdev: u32, tipo: u32, mac: Mac, radio: u32, cadenas: (u32, u32), mld: Option<Mac>) -> Orden {
     let mut t = Tlv::nuevo();
     t.con(e::VDEV_CREAR, |a| {
         // {vdev, tipo, subtipo, mac, juegos de flujos, radio, mbssid×2}.
@@ -522,6 +568,11 @@ pub fn vdev_crear(g: Generacion, vdev: u32, tipo: u32, mac: Mac, radio: u32, cad
             a.u32(u32::from(e::FLUJOS) << 16 | 12).u32(banda).u32(cadenas.0).u32(cadenas.1);
         }
     });
+    if let Some(mld) = mld {
+        t.con(ARREGLO_ESTRUCTURAS, |a| {
+            a.u32(u32::from(e::MLO_VDEV) << 16 | 8).mac(&mld);
+        });
+    }
     Orden { id: orden::VDEV_CREAR, datos: t.terminar() }
 }
 
@@ -573,8 +624,45 @@ pub fn vdev_arrancar(g: Generacion, v: &Arranque<'_>, reinicio: bool) -> Orden {
         }
     });
     v.canal.poner(&mut t);
+    // Los periodos de ausencia de P2P: ninguno.
     t.con(ARREGLO_ESTRUCTURAS, |_| {});
+    // Al rearrancar, el firmware conserva lo de los enlaces.
+    if let Some(m) = v.mlo.as_ref().filter(|_| !reinicio) {
+        // Encendido, enlace añadido y con número; el de la asociación, activo.
+        let principal = u32::from(m.principal);
+        let banderas = 1 | principal << 1 | 1 << 8 | principal << 17 | 1 << 18;
+        t.con(ARREGLO_ESTRUCTURAS, |a| {
+            a.u32(u32::from(e::MLO_ARRANQUE) << 16 | 8).u32(banderas).u32(m.enlace);
+        });
+        t.con(ARREGLO_ESTRUCTURAS, |a| {
+            for c in &m.companeros {
+                a.u32(u32::from(e::COMPANERO_DE_ARRANQUE) << 16 | 24);
+                a.u32(c.vdev).u32(c.radio_hw).mac(&c.mac).u32(1 << 19).u32(c.enlace);
+            }
+        });
+    }
     Orden { id: if reinicio { orden::VDEV_REARRANCAR } else { orden::VDEV_ARRANCAR }, datos: t.terminar() }
+}
+
+/// Que de estos vdevs de un aparato de varios enlaces quede uno inactivo, a
+/// elección del firmware (por una conexión nueva).
+pub fn limitar_enlaces(vdevs: &[u32]) -> Orden {
+    let mut t = Tlv::nuevo();
+    t.con(e::ENLACES_ACTIVOS, |a| {
+        // {modo: cuántos inactivos, motivo, sin números de enlace, MLD, control}.
+        a.u32(4).u32(1).u32(0).mac(&[0; 6]).u32(0);
+    });
+    let cuantos = vdevs.len().saturating_sub(1) as u32;
+    t.con(ARREGLO_ESTRUCTURAS, |a| {
+        a.u32(16).u32(cuantos).u32(0).u32(0).u32(0);
+    });
+    let mapa = vdevs.iter().fold(0u32, |m, &v| m | 1u32.checked_shl(v).unwrap_or(0));
+    t.u32s(&[mapa]);
+    for _ in 0..3 {
+        t.u32s(&[]);
+    }
+    t.con(ARREGLO_ESTRUCTURAS, |_| {});
+    Orden { id: orden::ENLACES_ACTIVOS, datos: t.terminar() }
 }
 
 /// El firmware busca radares por su cuenta y avisa.
@@ -602,7 +690,7 @@ pub fn edca(vdev: u32, edca: &[(u32, u32, u32, u32, u32); 4]) -> Orden {
     })
 }
 
-pub fn par_crear(g: Generacion, vdev: u32, mac: Mac, tipo: u32) -> Orden {
+pub fn par_crear(g: Generacion, vdev: u32, mac: Mac, tipo: u32, mlo: bool) -> Orden {
     let mut t = Tlv::nuevo();
     t.con(e::PAR_CREAR, |a| {
         a.u32(vdev).mac(&mac).u32(tipo);
@@ -611,7 +699,9 @@ pub fn par_crear(g: Generacion, vdev: u32, mac: Mac, tipo: u32) -> Orden {
         }
     });
     if g == Generacion::Eht {
-        t.con(ARREGLO_ESTRUCTURAS, |_| {});
+        t.con(ARREGLO_ESTRUCTURAS, |a| {
+            a.u32(u32::from(e::MLO_PAR_NUEVO) << 16 | 4).u32(u32::from(mlo));
+        });
     }
     Orden { id: orden::PAR_CREAR, datos: t.terminar() }
 }
@@ -671,15 +761,30 @@ pub fn par_asociar(g: Generacion, p: &Asociado) -> Orden {
         }
     });
     if eht {
-        // Sin multienlace por orden: parámetros, tasas EHT, compañeros, reparto
-        // de TID, modo de operación y colas propias de gestión.
-        t.con(ARREGLO_ESTRUCTURAS, |_| {});
+        // En orden: los enlaces, las tasas EHT, los compañeros, el reparto de
+        // TID, el modo de operación y las colas propias de gestión (3).
+        t.con(ARREGLO_ESTRUCTURAS, |a| {
+            if let Some(m) = &p.mlo {
+                // Encendido y con orden; el de la asociación, además, principal.
+                let principal = u32::from(m.principal);
+                a.u32(u32::from(e::MLO_PAR) << 16 | 36).u32(1 | principal << 1 | principal << 2 | 1 << 3).mac(&m.mld);
+                // Sin identificador de par (lo pone el firmware) ni EMLSR.
+                a.u32(m.logico).u32(0).u32(m.enlace).u32(0).u32(0).u32(0);
+            }
+        });
         t.con(ARREGLO_ESTRUCTURAS, |a| {
             for &(rx, tx) in &p.eht_mcs {
                 a.u32(u32::from(ETIQUETA_TASAS_EHT) << 16 | 8).u32(rx).u32(tx);
             }
         });
-        for _ in 0..6 {
+        t.con(ARREGLO_ESTRUCTURAS, |a| {
+            for c in p.mlo.iter().flat_map(|m| &m.companeros) {
+                let principal = u32::from(c.principal);
+                a.u32(u32::from(e::COMPANERO_DE_PAR) << 16 | 16).u32(c.vdev).u32(c.radio_hw);
+                a.u32(1 | principal << 1 | principal << 2 | 1 << 3).u32(c.logico);
+            }
+        });
+        for _ in 0..5 {
             t.con(ARREGLO_ESTRUCTURAS, |_| {});
         }
     }
@@ -899,6 +1004,8 @@ pub struct RadioEht {
 pub struct MacPhy {
     pub modo: u32,
     pub radio: u32,
+    /// El número que el chip le da para los enlaces.
+    pub radio_hw: u32,
     pub phy: u32,
     /// 1 es 2,4 GHz y 2 es 5 GHz.
     pub bandas: u32,
@@ -1041,7 +1148,8 @@ pub fn leer(id: u32, d: &[u8]) -> Aviso {
             for v in elementos(d, e::CAPACIDADES_MAC_PHY) {
                 let mut r = MacPhy {
                     modo: o32(v, 0),
-                    radio: o32(v, 4),
+                    radio: o32(v, 4) & 0xffff,
+                    radio_hw: o32(v, 4) >> 16,
                     phy: o32(v, 8),
                     bandas: o32(v, 16),
                     dos: banda_de(v, 24, 88),

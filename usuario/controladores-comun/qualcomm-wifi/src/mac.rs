@@ -146,6 +146,8 @@ struct Par {
     estacion: Estacion,
     vdev: u8,
     estado: EstadoEstacion,
+    /// La dirección del par en el firmware: con varios enlaces, la de este.
+    mac: Mac,
 }
 
 /// Una clave puesta, para poder borrarla y para numerar la gestión.
@@ -252,7 +254,7 @@ impl<R: Radio> Wifi<R> {
         for i in (0..self.pares.len()).rev() {
             if self.pares.get(i).is_some_and(|p| p.vdev == n) {
                 let p = self.pares.remove(i);
-                self.radio.borrar_par(n, p.estacion.mac)?;
+                self.radio.borrar_par(n, p.mac)?;
             }
         }
         self.parar(n)?;
@@ -282,12 +284,12 @@ impl<R: Radio> Wifi<R> {
     fn pares_de_enlaces(&mut self, estacion: &Estacion) -> Result<(), Fallo> {
         for e in &estacion.enlaces {
             let Ok(n) = self.numero_de_enlace(estacion.interfaz, e.enlace) else { continue };
-            let suya = Estacion { mac: e.mac, enlaces: alloc::vec![e.clone()], ..estacion.clone() };
+            let suya = Estacion { enlaces: alloc::vec![e.clone()], ..estacion.clone() };
             match self.pares.iter_mut().find(|p| p.estacion.id == estacion.id && p.vdev == n) {
                 Some(p) => p.estacion = suya,
                 None => {
                     self.radio.crear_par(n, e.mac)?;
-                    self.pares.push(Par { estacion: suya, vdev: n, estado: EstadoEstacion::Nueva });
+                    self.pares.push(Par { estacion: suya, vdev: n, estado: EstadoEstacion::Nueva, mac: e.mac });
                 }
             }
         }
@@ -342,7 +344,7 @@ impl<R: Radio> Wifi<R> {
         let a = Asociacion {
             vdev: p.vdev,
             modo: v.interfaz.modo,
-            mac: p.estacion.mac,
+            mac: p.mac,
             aid,
             intervalo_escucha: p.estacion.escucha,
             canal,
@@ -366,7 +368,7 @@ impl<R: Radio> Wifi<R> {
     /// enlace; la de grupo, en el suyo.
     fn destinos_de_clave(&mut self, interfaz: u8, estacion: Option<u16>, enlace: u8) -> Result<Vec<(u8, Mac)>, Fallo> {
         if let Some(id) = estacion {
-            let suyos: Vec<(u8, Mac)> = self.pares.iter().filter(|p| p.estacion.id == id).map(|p| (p.vdev, p.estacion.mac)).collect();
+            let suyos: Vec<(u8, Mac)> = self.pares.iter().filter(|p| p.estacion.id == id).map(|p| (p.vdev, p.mac)).collect();
             if suyos.is_empty() {
                 return Err(Fallo::protocolo("la clave es de una estación que no está"));
             }
@@ -411,7 +413,7 @@ impl<R: Radio> Wifi<R> {
                     n.eventos.push(Evento::FinBusqueda { interfaz, cancelada });
                 }
                 Suceso::Expulsada { mac } => {
-                    if let Some(p) = self.pares.iter().find(|p| p.estacion.mac == mac) {
+                    if let Some(p) = self.pares.iter().find(|p| p.mac == mac || p.estacion.mac == mac) {
                         n.eventos.push(Evento::EstacionPerdida { estacion: p.estacion.id });
                     }
                 }
@@ -751,7 +753,7 @@ impl<R: Radio> ControladorWifi for Wifi<R> {
         } else if !self.pares.iter().any(|p| p.estacion.id == estacion.id) {
             let n = self.numero_de(estacion.interfaz)?;
             self.radio.crear_par(n, estacion.mac)?;
-            self.pares.push(Par { estacion: estacion.clone(), vdev: n, estado: EstadoEstacion::Nueva });
+            self.pares.push(Par { estacion: estacion.clone(), vdev: n, estado: EstadoEstacion::Nueva, mac: estacion.mac });
         }
         let ap = self.numero_de(estacion.interfaz).and_then(|n| Ok(self.vdev(n)?.interfaz.modo == Modo::PuntoAcceso))?;
         for i in 0..self.pares.len() {
@@ -761,7 +763,7 @@ impl<R: Radio> ControladorWifi for Wifi<R> {
             if !estacion.multienlace {
                 p.estacion = estacion.clone();
             }
-            let (vdev, mac) = (p.vdev, p.estacion.mac);
+            let (vdev, mac) = (p.vdev, p.mac);
             // Una estación se asocia al subir su vdev; un punto, en cuanto se la acepta.
             if ap && estado >= EstadoEstacion::Asociada && antes < EstadoEstacion::Asociada {
                 self.asociacion(i)?;
@@ -796,7 +798,7 @@ impl<R: Radio> ControladorWifi for Wifi<R> {
 
     fn agregacion(&mut self, estacion: u16, tid: u8, que: AccionBa) -> Result<u16, Fallo> {
         // Con varios enlaces, en el par de cada uno.
-        let suyos: Vec<(u8, Mac)> = self.pares.iter().filter(|p| p.estacion.id == estacion).map(|p| (p.vdev, p.estacion.mac)).collect();
+        let suyos: Vec<(u8, Mac)> = self.pares.iter().filter(|p| p.estacion.id == estacion).map(|p| (p.vdev, p.mac)).collect();
         let mut secuencia = None;
         for (vdev, mac) in suyos {
             let s = self.radio.agregacion(vdev, mac, tid, que)?;
@@ -810,8 +812,8 @@ impl<R: Radio> ControladorWifi for Wifi<R> {
         for i in (0..self.pares.len()).rev() {
             if self.pares.get(i).is_some_and(|p| p.estacion.id == id) {
                 let p = self.pares.remove(i);
-                self.radio.vaciar(p.vdev, p.estacion.mac)?;
-                self.radio.borrar_par(p.vdev, p.estacion.mac)?;
+                self.radio.vaciar(p.vdev, p.mac)?;
+                self.radio.borrar_par(p.vdev, p.mac)?;
             }
         }
         Ok(())
@@ -889,7 +891,7 @@ impl<R: Radio> ControladorWifi for Wifi<R> {
 
     fn vaciar(&mut self, interfaz: u8, _tirar: bool) {
         let vdevs = self.vdevs_de(interfaz);
-        let suyos: Vec<(u8, Mac)> = self.pares.iter().filter(|p| vdevs.contains(&p.vdev)).map(|p| (p.vdev, p.estacion.mac)).collect();
+        let suyos: Vec<(u8, Mac)> = self.pares.iter().filter(|p| vdevs.contains(&p.vdev)).map(|p| (p.vdev, p.mac)).collect();
         for (n, m) in suyos {
             // Sin respuesta del firmware: si falla, queda en su diario.
             let _ = self.radio.vaciar(n, m);

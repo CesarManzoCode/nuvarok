@@ -29,8 +29,8 @@ use crate::pcie;
 use crate::srng::{Punteros, Ventana};
 use crate::wlfw::{Forma as FormaWlfw, Wlfw};
 use crate::wmi::{
-    self, Arranque, Asociado, Aviso, Basico, Busqueda, CanalFw, EhtBanda, Extendido, Generacion, Orden, Perfil, PorBanda, RadioEht, Recursos,
-    Reparto, Sabe,
+    self, Arranque, ArranqueMlo, Asociado, Aviso, Basico, Busqueda, CanalFw, Companero, EhtBanda, Extendido, Generacion, Orden, ParMlo, Perfil, PorBanda, RadioEht,
+    Recursos, Reparto, Sabe,
     canal_bandera, modo as modo_fisico, par_bandera, servicio, tasa_bandera,
 };
 
@@ -172,6 +172,10 @@ pub trait Datos: Send {
     /// Que se compruebe (o no) el número de paquete de lo dirigido.
     fn numerar(&mut self, v: &mut Ventana, p: &Punteros, vdev: u8, mac: Mac, si: bool) -> Result<(), Fallo>;
     fn borrar_colas(&mut self, v: &mut Ventana, p: &Punteros, vdev: u8, mac: Mac);
+    /// Que un par de otro enlace use las colas de `con`; `None` si no se puede.
+    fn compartir_colas(&mut self, _vdev: u8, _mac: Mac, _con_vdev: u8, _con: Mac) -> Option<Vec<(u8, u64)>> {
+        None
+    }
     fn estado(&self, p: &Punteros) -> String;
     fn cuentas(&self) -> Cuentas;
 }
@@ -240,6 +244,17 @@ struct Vdev {
     bssid: Mac,
     canal: Canal,
     enlace: Enlace,
+    mlo: Option<DeEnlace>,
+}
+
+/// Un vdev que es un enlace de una conexión de varios.
+#[derive(Clone, Copy)]
+struct DeEnlace {
+    mld: Mac,
+    enlace: u8,
+    principal: bool,
+    /// El orden en que se le dio de alta en la conexión.
+    logico: u8,
 }
 
 /// Lo que se espera mientras se atiende todo lo demás.
@@ -286,6 +301,8 @@ pub struct RadioSrng {
     /// Lo de EHT del modo de radio elegido, y si en 6 GHz llega a 320 MHz.
     eht: Option<RadioEht>,
     eht_320: bool,
+    /// El número que el chip da a la radio para los enlaces.
+    radio_hw: u32,
     /// Frecuencias que cubre el chip: (desde, hasta) en 2,4 y en 5/6 GHz.
     rango_2g: (u32, u32),
     rango_5g: (u32, u32),
@@ -463,6 +480,7 @@ impl RadioSrng {
             cinco: None,
             eht: None,
             eht_320: false,
+            radio_hw: 0,
             rango_2g: (0, 0),
             rango_5g: (0, 0),
             cadenas_tx: 1,
@@ -749,6 +767,7 @@ impl RadioSrng {
         self.cadenas_tx = cadenas(banda.cadenas_tx);
         self.cadenas_rx = cadenas(banda.cadenas_rx);
         self.radio = if self.eq.un_radio { 0 } else { radio };
+        self.radio_hw = x.radios.iter().find(|r| r.modo == modo && r.radio == radio).map_or(0, |r| r.radio_hw);
         self.eht = x2.iter().find(|r| r.modo == modo && r.radio == radio).or_else(|| x2.iter().find(|r| r.modo == modo)).copied();
         // Los 320 MHz pueden venir solo en el modo de una radio (0).
         self.eht_320 = x2.iter().any(|r| (r.modo == 0 || r.modo == modo) && r.cinco.phy[0] & 0x02 != 0);
@@ -1371,6 +1390,69 @@ impl RadioSrng {
         })
     }
 
+    // --- Varios enlaces ---------------------------------------------------------------------------
+
+    /// Con este firmware se puede unir uno por varios enlaces.
+    fn varios_enlaces(&self) -> bool {
+        self.eq.pares_mlo != 0 && self.wlfw.objetivo.mlo && self.eht_de(Banda::G5).is_some()
+    }
+
+    /// Los otros enlaces ya arrancados de la misma conexión que `vdev`.
+    fn companeros(&self, vdev: u8) -> Vec<Companero> {
+        let Some(mld) = self.vdevs.get(usize::from(vdev)).and_then(|v| v.mlo).map(|m| m.mld) else { return Vec::new() };
+        let mut v = Vec::new();
+        for (n, otro) in self.vdevs.iter().enumerate() {
+            let Some(m) = otro.mlo.filter(|m| m.mld == mld) else { continue };
+            if !otro.usado || otro.canal.primario == 0 || n == usize::from(vdev) {
+                continue;
+            }
+            v.push(Companero {
+                vdev: n as u32,
+                radio_hw: self.radio_hw,
+                mac: otro.mac,
+                enlace: u32::from(m.enlace),
+                logico: u32::from(m.logico),
+                principal: m.principal,
+            });
+        }
+        v
+    }
+
+    fn poner_vdev(&mut self, vdev: u8, modo: Modo, mac: Mac, mlo: Option<DeEnlace>) -> Result<(), Fallo> {
+        let tipo = match modo {
+            Modo::Estacion => TIPO_ESTACION,
+            Modo::PuntoAcceso => TIPO_AP,
+            Modo::Monitor => return Err(Fallo::no_soportado("el modo monitor en este chip")),
+        };
+        let v = u32::from(vdev);
+        let flujos = (u32::from(self.cadenas_tx), u32::from(self.cadenas_rx));
+        self.orden(wmi::vdev_crear(self.eq.generacion, v, tipo, mac, self.radio, flujos, mlo.map(|m| m.mld)))?;
+        if let Some(dp) = &mut self.dp {
+            dp.vdev(&mut self.v, vdev, Some(modo));
+        }
+        if let Some(x) = self.vdevs.get_mut(usize::from(vdev)) {
+            *x = Vdev { usado: true, modo, mac, mlo, ..Vdev::default() };
+        }
+        let ajustes = [
+            (de_vdev::FLUJOS, flujos.0),
+            (de_vdev::ENCAPSULADO_ENVIO, de_vdev::NATIVO),
+            (de_vdev::ENCAPSULADO_LLEGADA, de_vdev::NATIVO),
+        ];
+        for (que, valor) in ajustes {
+            self.orden(wmi::vdev_ajuste(v, que, valor))?;
+        }
+        if modo == Modo::PuntoAcceso {
+            // El par propio, para las tramas de grupo.
+            self.crear_par(vdev, mac)
+        } else {
+            // Despertar siempre que haga falta y sin dormir hasta que se pida.
+            for (que, valor) in [(0, 0), (1, 1), (2, 0)] {
+                self.orden(wmi::ahorro_ajuste(v, que, valor))?;
+            }
+            self.orden(wmi::ahorro_modo(v, false))
+        }
+    }
+
     // --- Pares ------------------------------------------------------------------------------------
 
     /// A dónde van las tramas que envía una interfaz.
@@ -1590,6 +1672,16 @@ impl RadioSrng {
             p.anchos_flujos = 1 << 31 | ((p.flujos.clamp(1, 8) - 1) << desde);
         }
         p.modo = modo;
+        p.mlo = self.vdevs.get(usize::from(a.vdev)).and_then(|v| v.mlo).map(|m| {
+            ParMlo {
+                // La común del otro; `a.mac` es la de este enlace.
+                mld: a.estacion.mac,
+                principal: m.principal,
+                logico: u32::from(m.logico),
+                enlace: u32::from(m.enlace),
+                companeros: self.companeros(a.vdev),
+            }
+        });
         Ok(p)
     }
 }
@@ -1644,7 +1736,13 @@ impl Radio for RadioSrng {
                 | descarga::AHORRO
                 | descarga::DUPLICADAS
                 | descarga::RADAR,
-            sabe: sabe::PUNTO_ACCESO | sabe::GESTION_PROTEGIDA | sabe::UAPSD | sabe::OCUPACION | sabe::AMSDU_EN_AMPDU | sabe::OWE,
+            sabe: sabe::PUNTO_ACCESO
+                | sabe::GESTION_PROTEGIDA
+                | sabe::UAPSD
+                | sabe::OCUPACION
+                | sabe::AMSDU_EN_AMPDU
+                | sabe::OWE
+                | if self.varios_enlaces() { sabe::MULTIENLACE } else { 0 },
             bandas,
             cifrados: alloc::vec![
                 Cifrado::Wep40,
@@ -1664,7 +1762,9 @@ impl Radio for RadioSrng {
             ventana_tx: 64,
             mtu_maximo: 1500,
             max_estaciones: pares,
-            enlaces: 1,
+            enlaces: if self.varios_enlaces() { 2 } else { 1 },
+            // Dos enlaces a la vez, sin EMLSR.
+            mld: u16::from(self.varios_enlaces()),
             ..Capacidades::default()
         }
     }
@@ -1732,38 +1832,20 @@ impl Radio for RadioSrng {
     }
 
     fn crear_vdev(&mut self, vdev: u8, modo: Modo, mac: Mac) -> Result<(), Fallo> {
-        let tipo = match modo {
-            Modo::Estacion => TIPO_ESTACION,
-            Modo::PuntoAcceso => TIPO_AP,
-            Modo::Monitor => return Err(Fallo::no_soportado("el modo monitor en este chip")),
-        };
-        let v = u32::from(vdev);
-        let flujos = (u32::from(self.cadenas_tx), u32::from(self.cadenas_rx));
-        self.orden(wmi::vdev_crear(self.eq.generacion, v, tipo, mac, self.radio, flujos))?;
-        if let Some(dp) = &mut self.dp {
-            dp.vdev(&mut self.v, vdev, Some(modo));
+        self.poner_vdev(vdev, modo, mac, None)
+    }
+
+    fn crear_vdev_de_enlace(&mut self, vdev: u8, mac: Mac, mld: Mac, enlace: u8, principal: bool) -> Result<(), Fallo> {
+        if !self.varios_enlaces() {
+            return Err(Fallo::no_soportado("varios enlaces con este chip"));
         }
-        if let Some(x) = self.vdevs.get_mut(usize::from(vdev)) {
-            *x = Vdev { usado: true, modo, mac, ..Vdev::default() };
-        }
-        let ajustes = [
-            (de_vdev::FLUJOS, flujos.0),
-            (de_vdev::ENCAPSULADO_ENVIO, de_vdev::NATIVO),
-            (de_vdev::ENCAPSULADO_LLEGADA, de_vdev::NATIVO),
-        ];
-        for (que, valor) in ajustes {
-            self.orden(wmi::vdev_ajuste(v, que, valor))?;
-        }
-        if modo == Modo::PuntoAcceso {
-            // El par propio, para las tramas de grupo.
-            self.crear_par(vdev, mac)
-        } else {
-            // Despertar siempre que haga falta y sin dormir hasta que se pida.
-            for (que, valor) in [(0, 0), (1, 1), (2, 0)] {
-                self.orden(wmi::ahorro_ajuste(v, que, valor))?;
-            }
-            self.orden(wmi::ahorro_modo(v, false))
-        }
+        let otros = self.vdevs.iter().filter(|v| v.usado && v.mlo.is_some_and(|m| m.mld == mld)).count() as u8;
+        self.poner_vdev(vdev, Modo::Estacion, mac, Some(DeEnlace { mld, enlace, principal, logico: otros }))
+    }
+
+    fn limitar_enlaces(&mut self, vdevs: &[u8]) -> Result<(), Fallo> {
+        let v: Vec<u32> = vdevs.iter().map(|&n| u32::from(n)).collect();
+        self.orden(wmi::limitar_enlaces(&v))
     }
 
     fn borrar_vdev(&mut self, vdev: u8) -> Result<(), Fallo> {
@@ -1787,6 +1869,11 @@ impl Radio for RadioSrng {
             Some(_) => perforado(&enlace.operacion_eht, canal),
             None => 0,
         };
+        let mlo = self.vdevs.get(usize::from(vdev)).and_then(|v| v.mlo).map(|m| ArranqueMlo {
+            principal: m.principal,
+            enlace: u32::from(m.enlace),
+            companeros: self.companeros(vdev),
+        });
         if let Some(v) = self.vdevs.get_mut(usize::from(vdev)) {
             v.canal = *canal;
             v.enlace = enlace.clone();
@@ -1807,6 +1894,7 @@ impl Radio for RadioSrng {
                 he_ops: 0,
                 eht_ops: 0,
                 perforado,
+                mlo,
             },
             reinicio,
         );
@@ -1868,7 +1956,8 @@ impl Radio for RadioSrng {
     fn crear_par(&mut self, vdev: u8, mac: Mac) -> Result<(), Fallo> {
         self.pares.retain(|p| !(p.vdev == vdev && p.mac == mac));
         self.pares.push(Par { vdev, mac, id: None, marca: 0, par_hw: 0 });
-        self.orden(wmi::par_crear(self.eq.generacion, u32::from(vdev), mac, 0))?;
+        let mld = self.vdevs.get(usize::from(vdev)).and_then(|v| v.mlo).map(|m| m.mld);
+        self.orden(wmi::par_crear(self.eq.generacion, u32::from(vdev), mac, 0, mld.is_some()))?;
         if !espera::hasta(PLAZO_ORDEN_US, || {
             self.bombear();
             self.pares.iter().any(|p| p.vdev == vdev && p.mac == mac && p.id.is_some())
@@ -1878,8 +1967,17 @@ impl Radio for RadioSrng {
         }
         self.orden(wmi::par_ajuste(u32::from(vdev), mac, PAR_REPARTO, REPARTO_POR_DISPERSION))?;
         let par = self.pares.iter().find(|p| p.vdev == vdev && p.mac == mac).and_then(|p| p.id).unwrap_or(0);
+        // El par de otro enlace de la misma conexión comparte sus colas.
+        let hermano = mld.and_then(|mld| {
+            let de_ella = |n: u8| self.vdevs.get(usize::from(n)).and_then(|v| v.mlo).is_some_and(|m| m.mld == mld);
+            self.pares.iter().find(|p| p.vdev != vdev && de_ella(p.vdev)).map(|p| (p.vdev, p.mac))
+        });
         let Some(dp) = &mut self.dp else { return Err(Fallo::protocolo("sin camino de datos")) };
-        for (tid, cola) in dp.crear_colas(&self.dma, &mut self.v, &self.punteros, vdev, mac, par, &mut self.diario)? {
+        let colas = match hermano.and_then(|(v_, m)| dp.compartir_colas(vdev, mac, v_, m)) {
+            Some(c) => c,
+            None => dp.crear_colas(&self.dma, &mut self.v, &self.punteros, vdev, mac, par, &mut self.diario)?,
+        };
+        for (tid, cola) in colas {
             self.orden(wmi::reordenar(u32::from(vdev), mac, u32::from(tid), cola, 1))?;
         }
         Ok(())

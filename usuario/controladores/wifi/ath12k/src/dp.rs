@@ -57,6 +57,8 @@ const PALABRAS_ORDEN: u16 = 12;
 struct Colas {
     memoria: Coherente,
     par: Option<(u8, Mac)>,
+    /// Los pares de los otros enlaces del mismo aparato, que las comparten.
+    enlazados: Vec<(u8, Mac)>,
     /// El número que le dio el firmware, para la tabla.
     numero: u16,
 }
@@ -590,7 +592,7 @@ impl Dp {
     // --- Colas de reordenamiento ------------------------------------------------------------------
 
     fn cola_de(&self, vdev: u8, mac: Mac) -> Option<usize> {
-        self.colas.iter().position(|c| c.par == Some((vdev, mac)))
+        self.colas.iter().position(|c| c.par == Some((vdev, mac)) || c.enlazados.contains(&(vdev, mac)))
     }
 
     /// Pone las colas de un par nuevo, con ventana mínima. Devuelve las que hay
@@ -606,7 +608,7 @@ impl Dp {
                     diario.avisar(format!("no caben más de {} pares", MAX_PARES));
                     return Err(Fallo::nuevo(Causa::Lleno, "no quedan colas de recepción para otro par"));
                 }
-                self.colas.push(Colas { memoria: dma_.coherente(LARGO_COLAS)?, par: None, numero });
+                self.colas.push(Colas { memoria: dma_.coherente(LARGO_COLAS)?, par: None, enlazados: Vec::new(), numero });
                 self.colas.len() - 1
             }
         };
@@ -827,7 +829,30 @@ impl Datos for Dp {
     }
 
     fn borrar_colas(&mut self, v: &mut Ventana, p: &Punteros, vdev: u8, mac: Mac) {
+        // Mientras otro enlace las use, solo se quita este.
+        if let Some(c) = self.cola_de(vdev, mac).and_then(|k| self.colas.get_mut(k)) {
+            if c.par == Some((vdev, mac))
+                && let Some(otro) = c.enlazados.pop()
+            {
+                c.par = Some(otro);
+                return;
+            }
+            if let Some(i) = c.enlazados.iter().position(|&e| e == (vdev, mac)) {
+                c.enlazados.remove(i);
+                return;
+            }
+        }
         self.quitar_colas(v, p, vdev, mac);
+    }
+
+    fn compartir_colas(&mut self, vdev: u8, mac: Mac, con_vdev: u8, con: Mac) -> Option<Vec<(u8, u64)>> {
+        // Con tabla por par harían falta las de pares multienlace.
+        if self.tablas.is_some() {
+            return None;
+        }
+        let c = self.cola_de(con_vdev, con).and_then(|k| self.colas.get_mut(k))?;
+        c.enlazados.push((vdev, mac));
+        Some((0..TIDS as u8).map(|tid| (tid, c.memoria.bus_en(usize::from(tid) * LARGO_COLA))).collect())
     }
 
     fn estado(&self, p: &Punteros) -> String {
