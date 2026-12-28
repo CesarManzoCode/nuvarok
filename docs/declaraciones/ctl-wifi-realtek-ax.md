@@ -39,7 +39,8 @@ prepara el MAC, carga las tablas de banda base, radio y NCTL del archivo y calib
 **RTL8922A (802.11be), por PCIe: estación, punto de acceso o monitor**, con un solo enlace,
 en 2,4, 5 y 6 GHz hasta 80 MHz, con HE y EHT hasta 1024-QAM. Carga las dos imágenes del
 firmware (la del MAC y la de banda base), prepara su MAC y su enlace, carga las tablas del
-archivo, sintoniza, pone la potencia con sus límites y ajusta el umbral de detección. Las
+archivo, sintoniza, pone la potencia con sus límites, ajusta el umbral de detección y enciende
+el árbitro de antena con el Bluetooth. Las
 calibraciones (DACK, continua de recepción, ganancia de envío, IQK, TSSI y DPK) las hace el
 firmware y se piden con órdenes; si una no termina, queda dicho y la radio sigue. Pide
 firmware 0.35.49 o posterior.
