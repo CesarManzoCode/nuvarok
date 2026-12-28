@@ -985,7 +985,7 @@ pub const RTL8852B: Tablas = Tablas {
         [B_AJUSTE_2G_B, B_AJUSTE_5G1_B, B_AJUSTE_5G2_B, B_AJUSTE_5G1_B],
     ],
     pendiente: [B_PENDIENTE_A, B_PENDIENTE_B],
-    ..NADA,
+    ..NADA
 };
 
 pub const RTL8852BT: Tablas = Tablas {
@@ -1003,7 +1003,7 @@ pub const RTL8852BT: Tablas = Tablas {
         [BT_AJUSTE_2G_B, BT_AJUSTE_5G1_B, BT_AJUSTE_5G2_B, BT_AJUSTE_5G3_B],
     ],
     pendiente: [B_PENDIENTE_A, B_PENDIENTE_B],
-    ..NADA,
+    ..NADA
 };
 
 pub const RTL8852C: Tablas = Tablas {
@@ -1029,7 +1029,7 @@ pub const RTL8852C: Tablas = Tablas {
     promedio: [C_PROMEDIO_A, C_PROMEDIO_B],
     encendido: [C_ENCENDIDO_A, C_ENCENDIDO_B],
     apagado: [C_APAGADO_A, C_APAGADO_B],
-    ..NADA,
+    ..NADA
 };
 
 pub const RTL8851B: Tablas = Tablas {
@@ -1046,7 +1046,7 @@ pub const RTL8851B: Tablas = Tablas {
     pendiente: [B51_PENDIENTE_A, &[]],
     seguimiento: [C_SEGUIMIENTO_A, &[]],
     promedio: [B51_PROMEDIO_A, &[]],
-    ..NADA,
+    ..NADA
 };
 
 /// Los pasos del 8852A.
