@@ -3,7 +3,7 @@ id: realtek-wifi-n
 tipo: declaracion
 capa: pieza
 codigo: usuario/controladores-comun/realtek-wifi-n
-depende_de: [controlador, biblioteca]
+depende_de: [controlador, biblioteca, realtek-wifi]
 decisiones: [D-011, D-017, D-029, D-035, D-054]
 errores: [E-314]
 zonas_protegidas: []
@@ -24,6 +24,9 @@ Bluetooth del 8723B de una antena y reinicio si el firmware deja de recibir
 [ctl-wifi-realtek-n-sdio](ctl-wifi-realtek-n-sdio.md).
 
 Las tasas las elige el firmware, menos en el 8188E, donde las elige el servicio.
+
+La parte de la calibración IQ que no depende del chip es la de
+[realtek-wifi](realtek-wifi.md).
 
 ## Se toca libremente
 Textos y plazos.

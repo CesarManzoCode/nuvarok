@@ -2,7 +2,7 @@
 //! árbitro lo lleva el chip (PTA) con un reparto fijo; aquí no se ajusta según
 //! lo que el Bluetooth esté haciendo.
 //!
-//! El RTL8812A no tiene Bluetooth propio ni tabla de reparto: solo se dan las
+//! Para el RTL8812A el fabricante no trae tabla de reparto: solo se dan las
 //! prioridades a sus respuestas y balizas.
 
 use controlador::fallo::Fallo;
