@@ -4,9 +4,9 @@
 
 use alloc::sync::Arc;
 
-use comun::llamadas::{Cache, Error, TipoRecurso, objetos_anfitrion, operacion_anfitrion};
+use comun::llamadas::{Cache, Error, TipoRecurso, derechos, objetos_anfitrion, operacion_anfitrion};
 
-use super::objetos::agregar_manija;
+use super::objetos::{agregar_manija, proceso_actual};
 use super::usuario;
 use super::{Resultado, Salida, a_largo, a_u32, argumentos};
 use crate::anfitriones::{self, Tipo, hyperv, vmware, xen};
@@ -68,6 +68,17 @@ pub fn anfitrion(marco: &mut MarcoInterrupcion) -> Resultado {
         operacion_anfitrion::HYPERV_FIN_MENSAJE => hyperv::fin_de_mensaje().map(|()| Salida::NADA),
         operacion_anfitrion::XEN_NOTIFICAR => xen::notificar(puerto_de(a)?).map(|()| Salida::NADA),
         operacion_anfitrion::XEN_CERRAR => xen::cerrar(puerto_de(a)?).map(|()| Salida::NADA),
+        operacion_anfitrion::XEN_PRESTAR => {
+            let manija = a_u32(a).map_err(|_| Error::ManijaInvalida)?;
+            let memoria = proceso_actual()?.manijas().obtener_como::<ObjetoMemoria>(manija, derechos::ESCRIBIR)?;
+            // Solo RAM corriente del programa: nunca memoria de aparatos.
+            if !memoria.es_anonima() {
+                return Err(Error::ArgumentoInvalido);
+            }
+            let fijacion = memoria.fijar(0, memoria.tamano())?;
+            Ok(Salida::uno(xen::prestar(fijacion)?))
+        }
+        operacion_anfitrion::XEN_RECUPERAR => xen::recuperar(a).map(|()| Salida::NADA),
         operacion_anfitrion::VMWARE_PUERTA => {
             let mut registros: [u32; 6] = usuario::leer(a)?;
             vmware::puerta(&mut registros)?;

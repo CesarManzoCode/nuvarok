@@ -70,6 +70,12 @@ pub fn fallo_de_pagina(marco: &mut MarcoInterrupcion) {
         crate::fallos::fallo_nucleo(marco, "fallo de página por bits reservados en una entrada de las tablas de páginas");
     }
 
+    // Una página que el anfitrión está trayendo no es un fallo del programa.
+    if marco.es_usuario() && crate::anfitriones::esperar_pagina(cr2) {
+        registros::deshabilitar_interrupciones();
+        return;
+    }
+
     if !marco.es_usuario() {
         fallo_en_nucleo(marco, cr2, error);
     } else {

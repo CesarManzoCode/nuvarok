@@ -12,7 +12,7 @@ use core::cell::Cell;
 
 use controlador::{Fallo, espera};
 use intel_pantalla::mipi::{Elemento, Mipi, formato, secuencia, video};
-use pantalla::Modo;
+use controlador::familias::video::tipos::Modo;
 
 use crate::chip::{Chip, Plataforma};
 use crate::mmio::Mmio;

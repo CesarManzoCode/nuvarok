@@ -63,6 +63,7 @@ use controlador::familias::buses::Buses;
 use controlador::familias::camara::Camara;
 use controlador::familias::entrada::Entrada;
 use controlador::familias::impresion::Impresion;
+use controlador::familias::integracion::Integracion;
 use controlador::familias::red::Red;
 use controlador::familias::sonido::Sonido;
 use controlador::familias::usb::Usb;
@@ -236,7 +237,7 @@ pub struct Manejador {
 
 /// Los manejadores de aparatos. Para que un manejador nuevo comparta proceso
 /// con los demás, se agrega aquí, con su `usa` y sus `familias`.
-pub static MANEJADORES: [Manejador; 10] = [
+pub static MANEJADORES: [Manejador; 11] = [
     Manejador {
         nombre: disco::NOMBRE_CANAL,
         archivo: "disco.elf",
@@ -356,6 +357,18 @@ pub static MANEJADORES: [Manejador; 10] = [
         recursos: &[],
         archivos: ningun_archivo,
         servir: servir_impresion,
+    },
+    Manejador {
+        nombre: integracion::NOMBRE_CANAL,
+        archivo: "integracion.elf",
+        canal_administrador: integracion::NOMBRE_CANAL_ADMINISTRADOR,
+        usa: ninguno,
+        familias: &[Integracion::NOMBRE],
+        cuando: Cuando::ConAparatoOPedido,
+        cliente_de: None,
+        recursos: &[],
+        archivos: ningun_archivo,
+        servir: servir_integracion,
     },
 ];
 
@@ -483,6 +496,10 @@ fn servir_wifi(canal: Canal, administrador: Option<Canal>, propios: Propios, enl
 
 fn servir_impresion(canal: Canal, administrador: Option<Canal>, _propios: Propios, enlaces: Enlaces) -> i64 {
     impresion::servir(canal, administrador, enlaces.catalogo, enlaces.servicio)
+}
+
+fn servir_integracion(canal: Canal, administrador: Option<Canal>, _propios: Propios, enlaces: Enlaces) -> i64 {
+    integracion::servir(canal, administrador, enlaces.catalogo)
 }
 
 /// Los aparatos de la lista que maneja el manejador `indice`.

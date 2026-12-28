@@ -9,6 +9,7 @@
 //! el módulo pasa al pedirlo, con el número que él elija.
 
 pub mod acpi;
+pub mod anfitrion;
 pub mod concesion;
 pub mod gpio;
 pub mod hda;

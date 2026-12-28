@@ -147,6 +147,8 @@ pub fn tuberia_de(chip: &Chip, regs: &Mmio, s: &Salida) -> Option<usize> {
                     }
                     None
                 }
+                // El MIPI DSI solo está en los Atom.
+                Clase::Dsi => None,
             }
         }
         Arquitectura::Ddi => {

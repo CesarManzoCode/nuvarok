@@ -233,7 +233,7 @@ impl Wlfw {
                     r.bytes(0x01, &[0]);
                     self.pedir(&mut c, DA_MEMORIA, &r, "que pida la memoria en trozos")?;
                 }
-                None => return Err(Fallo::nuevo(Causa::Sistema, "no hay memoria contigua para el firmware")),
+                None => return Err(Fallo::nuevo(Causa::Sistema(biblioteca::Error::SinMemoria), "no hay memoria contigua para el firmware")),
             }
         }
         self.esperar(&mut c, qmi::AVISO, &[MEMORIA_LISTA], 0, "que la memoria esté lista")?;

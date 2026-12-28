@@ -17,6 +17,7 @@ Investigación: [I-086](../investigacion/externa/I-086.md).
 ## Qué hace y qué promete
 VBoxVGA y VBoxSVGA (80ee:beef): varias pantallas por órdenes HGSMI con las pistas de tamaño
 del anfitrión; la primera además por DISPI.
+Avisa (`Conectores`) cuando VirtualBox pide otro tamaño de pantalla.
 
 ## Dónde tener más cuidado
 La suma de la cola HGSMI incluye el desplazamiento: si no coincide, el anfitrión ignora la orden.
