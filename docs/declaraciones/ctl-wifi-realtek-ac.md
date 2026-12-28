@@ -59,7 +59,7 @@ El orden del encendido y de la carga del firmware, y las tablas por condición: 
 placa mal leída se cargan ganancias de otra.
 
 ### Lo que falta
-- En los 8723, el filtro del espurio según el canal; en el 8814A, el tercer flujo.
+- En el 8814A, el tercer flujo.
 - No se guarda el resultado de la calibración de continua del 8822C para no repetirla.
 - Elegir las antenas a mano fuera de 8822B y 8822C.
 - Formación de haces.
