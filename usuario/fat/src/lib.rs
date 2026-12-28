@@ -987,7 +987,12 @@ impl<A: AparatoBloques> Fat<A> {
         let mut datos = self.cache_fat.take().map(|(_, d)| d).unwrap_or_default();
         datos.resize(cuantos as usize * bps, 0);
         let base = self.fat_inicio(self.g.fat_activa.unwrap_or(0));
-        if self.leer_sector(base + primero as u64, &mut datos).is_err() {
+        let ventana = self.leer_sector(base + primero as u64, &mut datos);
+        // Lo que todavía no llega no es un sector malo.
+        if matches!(ventana, Err(ErrorFat::Aparato(ErrorBloques::Pendiente))) {
+            return Err(ErrorBloques::Pendiente.into());
+        }
+        if ventana.is_err() {
             // Un sector malo del resto de la ventana no debe hacer fallar a
             // quien pidió otro: se lee solo el pedido.
             primero = indice;

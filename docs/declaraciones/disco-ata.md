@@ -40,7 +40,7 @@ Los datos pasan por una memoria intermedia (`Datos::Bytes`): el DMA es de 32 bit
   `Reparto`: ahí una lectora ocupada sí detiene a los otros puertos.
 - Una orden a la vez por `Servidor`: sin NCQ ni colas etiquetadas. Contesta
   `cola = 1`.
-- Sin interrupciones: se sondea, y quien hace la orden queda esperando.
+- Se sondea, y quien hace la orden queda esperando. Un canal IDE compatible duerme hasta su interrupción (`Sff::con_interrupcion`), con un tope corto por si se pierde.
 - Sin PIO múltiple ni multiplicadores de puerto.
 
 ## Pruebas
