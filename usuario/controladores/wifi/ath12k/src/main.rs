@@ -9,6 +9,7 @@ extern crate alloc;
 
 mod chip;
 mod dp;
+mod monitor;
 
 use alloc::boxed::Box;
 use alloc::format;

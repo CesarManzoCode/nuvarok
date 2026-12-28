@@ -20,6 +20,7 @@ use qualcomm_wifi::srng::{Anillo, ENLACES_LIBRES_BE, Pedido, Punteros, Sentido, 
 use qualcomm_wifi::zona::{BUFFER, Zona};
 
 use crate::chip::{Chip, UMAC_REO, UMAC_TCL, UMAC_WBM};
+use crate::monitor::Monitor;
 
 /// Búferes de recepción y de envío que se reparten.
 const RECEPCION: usize = 2048;
@@ -98,6 +99,8 @@ pub struct Dp {
     cuentas: Cuentas,
     /// Se entrega todo lo que se oye.
     monitor: bool,
+    /// Los anillos propios del monitor, en los chips que los tienen.
+    propio: Option<Monitor>,
 }
 
 fn fallo_de_banco() -> Fallo {
@@ -188,6 +191,12 @@ impl Dp {
             None
         };
 
+        // Los chips sin reparto entre MAC tienen monitor con anillos propios.
+        let propio = match chip.equipo.monitor && chip.macs == 0 {
+            true => Some(Monitor::nuevo(dma, v, p, msi)?),
+            false => None,
+        };
+
         preparar_reordenador(v, chip);
         let tablas = if chip.tabla_de_colas { Some(poner_tablas(dma, v)?) } else { None };
 
@@ -220,6 +229,7 @@ impl Dp {
             numero_orden: 0,
             cuentas: Cuentas::default(),
             monitor: false,
+            propio,
         };
         dp.alimentar(v, p);
         Ok(dp)
@@ -252,6 +262,9 @@ impl Dp {
         }
         if let Some(a) = &self.errores {
             v.push(uno(a, 0, Clase::Errores, Via::HwASw, true));
+        }
+        if let Some(m) = &self.propio {
+            v.extend(m.anillos_fw(p, msi));
         }
         v
     }
@@ -581,7 +594,7 @@ impl Dp {
             // Cuántos MSDU son y cómo llegó.
             let (cuantos, como) = (a.leer(d, 2) & 0xff, a.leer(d, 6));
             hubo = true;
-            if self.monitor {
+            if self.monitor && self.propio.is_none() {
                 self.ver(v, p, (bajo, alto), cuantos as usize, como, mhz, sucesos);
             } else {
                 self.cuentas.rx_errores = self.cuentas.rx_errores.wrapping_add(1);
@@ -823,6 +836,10 @@ impl Datos for Dp {
 
     fn monitor(&mut self, si: bool) -> Vec<Vec<u8>> {
         self.monitor = si;
+        if let Some(m) = &mut self.propio {
+            m.puesto = si;
+            return alloc::vec![m.filtro(si)];
+        }
         // La elección va al anillo que de verdad llena cada MAC.
         (0..self.chip.macs.max(1)).map(|mac| htt::seleccion(&self.seleccion_de(mac))).collect()
     }
@@ -856,6 +873,9 @@ impl Datos for Dp {
         self.atender_envios(v, p, a);
         self.atender_recepcion(v, p, mhz, a);
         self.atender_errores(v, p, mhz, a);
+        if let Some(m) = &mut self.propio {
+            m.atender(v, p, mhz, &mut self.cuentas, a);
+        }
         self.alimentar(v, p);
     }
 

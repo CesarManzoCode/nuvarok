@@ -214,7 +214,6 @@ pub static CHIP_QCN9274: Chip = Chip {
         reposo: false,
         pais_actual: false,
         pares_mlo: 0,
-        monitor: false,
         ..equipo("QCN9274 hw2.0", "ath12k/QCN9274/hw2.0")
     },
     anillos: Anillos {

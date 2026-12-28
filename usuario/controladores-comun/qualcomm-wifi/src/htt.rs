@@ -19,10 +19,14 @@ pub enum Clase {
     BufReparto,
     /// Lo que el MAC devuelve sin entregar (errores).
     Errores,
+    /// Los dos del monitor de los 802.11be.
+    BufMonitorBe,
+    DestinoMonitorBe,
 }
 
 impl Clase {
-    fn numero(self) -> u32 {
+    /// Su número en HTT.
+    pub fn numero(self) -> u32 {
         match self {
             Clase::BufEquipo => 0,
             Clase::EstadoMonitor => 1,
@@ -31,6 +35,8 @@ impl Clase {
             Clase::DestinoMonitor => 4,
             Clase::BufReparto => 5,
             Clase::Errores => 7,
+            Clase::BufMonitorBe => 11,
+            Clase::DestinoMonitorBe => 12,
         }
     }
 }
