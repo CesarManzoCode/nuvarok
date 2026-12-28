@@ -24,6 +24,8 @@ mod bit {
     pub const IGNORAR_IFS: u64 = 1 << 6;
     /// Sus puertos suelen llevar multiplicadores aunque no sean eSATA.
     pub const BUSCAR_PMP: u64 = 1 << 7;
+    /// Sabe FBS aunque no lo diga.
+    pub const FORZAR_FBS: u64 = 1 << 8;
     /// El último puerto es PATA, y usa los otros dos o cuatro.
     pub const DOS_PUERTOS: u64 = 1 << 9;
     pub const CUATRO_PUERTOS: u64 = 1 << 10;
@@ -169,20 +171,21 @@ pub const REGLAS: &[Regla] = &[
     Regla::pci(MARVELL, 0x6145).dato(MV | CUATRO_PUERTOS),
     Regla::pci(MARVELL, 0x6121).dato(MV | DOS_PUERTOS),
     Regla::pci_fabricante(MARVELL_EXT).clase_pci(0x01, 0x06).dato(BUSCAR_PMP),
-    Regla::pci(MARVELL_EXT, 0x9125).dato(BUSCAR_PMP),
-    Regla::pci(MARVELL_EXT, 0x917a).dato(BUSCAR_PMP),
-    Regla::pci(MARVELL_EXT, 0x9172).dato(BUSCAR_PMP),
-    Regla::pci(MARVELL_EXT, 0x9182).dato(BUSCAR_PMP),
-    Regla::pci(MARVELL_EXT, 0x9192).dato(BUSCAR_PMP),
-    Regla::pci(MARVELL_EXT, 0x91a0).dato(BUSCAR_PMP),
-    Regla::pci(MARVELL_EXT, 0x91a2).dato(BUSCAR_PMP),
-    Regla::pci(MARVELL_EXT, 0x91a3).dato(BUSCAR_PMP),
-    Regla::pci(MARVELL_EXT, 0x9215).dato(BUSCAR_PMP),
-    Regla::pci(MARVELL_EXT, 0x9230).dato(BUSCAR_PMP),
+    Regla::pci(MARVELL_EXT, 0x9123).clase_pci(0x01, 0x06).dato(BUSCAR_PMP | FORZAR_FBS),
+    Regla::pci(MARVELL_EXT, 0x9125).dato(BUSCAR_PMP | FORZAR_FBS),
+    Regla::pci(MARVELL_EXT, 0x917a).dato(BUSCAR_PMP | FORZAR_FBS),
+    Regla::pci(MARVELL_EXT, 0x9172).dato(BUSCAR_PMP | FORZAR_FBS),
+    Regla::pci(MARVELL_EXT, 0x9182).dato(BUSCAR_PMP | FORZAR_FBS),
+    Regla::pci(MARVELL_EXT, 0x9192).dato(BUSCAR_PMP | FORZAR_FBS),
+    Regla::pci(MARVELL_EXT, 0x91a0).dato(BUSCAR_PMP | FORZAR_FBS),
+    Regla::pci(MARVELL_EXT, 0x91a2).dato(BUSCAR_PMP | FORZAR_FBS),
+    Regla::pci(MARVELL_EXT, 0x91a3).dato(BUSCAR_PMP | FORZAR_FBS),
+    Regla::pci(MARVELL_EXT, 0x9215).dato(BUSCAR_PMP | FORZAR_FBS),
+    Regla::pci(MARVELL_EXT, 0x9230).dato(BUSCAR_PMP | FORZAR_FBS),
     Regla::pci(MARVELL_EXT, 0x9235).dato(BUSCAR_PMP),
     // HighPoint RocketRAID 642L y 644L, con chip Marvell.
-    Regla::pci(0x1103, 0x0642).dato(BUSCAR_PMP),
-    Regla::pci(0x1103, 0x0645).dato(BUSCAR_PMP),
+    Regla::pci(0x1103, 0x0642).dato(BUSCAR_PMP | FORZAR_FBS),
+    Regla::pci(0x1103, 0x0645).dato(BUSCAR_PMP | FORZAR_FBS),
     // ASMedia: los ASM106x solo llegan a 43 bits.
     Regla::pci(ASMEDIA, 0x0601).dato(SOLO_43 | BUSCAR_PMP),
     Regla::pci(ASMEDIA, 0x0602).dato(SOLO_43 | BUSCAR_PMP),
@@ -217,6 +220,7 @@ pub struct Rarezas {
     pub sin_msi: bool,
     pub ignorar_ifs: bool,
     pub buscar_pmp: bool,
+    pub forzar_fbs: bool,
     /// Sectores por orden; 0 = los de siempre.
     pub maximo_sectores: u32,
 }
@@ -230,6 +234,7 @@ impl Rarezas {
             sin_msi: dato & SIN_MSI != 0,
             ignorar_ifs: dato & IGNORAR_IFS != 0,
             buscar_pmp: dato & BUSCAR_PMP != 0,
+            forzar_fbs: dato & FORZAR_FBS != 0,
             maximo_sectores: if dato & SECTORES_255 != 0 { 255 } else { 0 },
         }
     }

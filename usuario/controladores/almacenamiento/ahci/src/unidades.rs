@@ -25,6 +25,7 @@ use nvme_oculto::Grupo;
 use scsi::{Accion, UnidadScsi};
 
 use crate::ahci::caliente::Suceso;
+use crate::ahci::fbs::{self, Conmutador, Pedido};
 use crate::ahci::{self, Controlador, MAX_PRD, PuertoSata, Tramo, modo_irq, tipo_disco};
 use crate::paquetes::{self, Paquetes, Tarea};
 use crate::rarezas::Rarezas;
@@ -54,6 +55,9 @@ pub struct Ahci {
     /// que ella para soltarse primero: al irse, ella apaga el bus maestro.
     ocultos: Option<Grupo>,
     controlador: Controlador,
+    conmutador: Conmutador,
+    /// Lecturas y escrituras de aparatos de un multiplicador, hasta `empujar`.
+    juntas: Vec<Orden>,
     dma: Dma,
     unidades: Vec<Unidad>,
     siguiente: IdUnidad,
@@ -91,6 +95,8 @@ pub fn iniciar(contexto: Contexto) -> Result<Ahci, Fallo> {
     let mut a = Ahci {
         ocultos,
         controlador,
+        conmutador: Conmutador::default(),
+        juntas: Vec::new(),
         dma,
         unidades: Vec::new(),
         siguiente: 1,
@@ -241,6 +247,33 @@ impl Ahci {
                 Ok(Respuesta::Cruda { respuesta: RespuestaCruda::Ata(quedo), movidos: largo })
             }
             Que::Ceros { .. } | Que::Cruda(_) | Que::Medio(_) => Err(FalloOrden::no_soportado(orden.que.nombre())),
+        }
+    }
+
+    /// Hace las que esperaban en `juntas`: a la vez las que se pueda.
+    fn soltar_juntas(&mut self) {
+        if self.juntas.is_empty() {
+            return;
+        }
+        let juntas = core::mem::take(&mut self.juntas);
+        let pedidos: Vec<Pedido> = juntas
+            .iter()
+            .map(|o| {
+                let (escribir, lba, sectores, forzar) = match o.que {
+                    Que::Leer { lba, sectores } => (false, lba, sectores, false),
+                    Que::Escribir { lba, sectores, fua } => (true, lba, sectores, fua),
+                    _ => (false, 0, 0, false),
+                };
+                // Sin tramos buenos no entra en ninguna tanda, y `hacer` dice por qué.
+                let (sectores, tramos) = tramos_de(&o.datos).map_or((0, Vec::new()), |t| (u64::from(sectores), t));
+                Pedido { unidad: o.unidad, escribir, lba, sectores, forzar, tramos }
+            })
+            .collect();
+        let hechas = self.conmutador.hacer(&mut self.controlador, &pedidos);
+        for (orden, hecha) in juntas.into_iter().zip(hechas) {
+            let resultado = if hecha { Ok(Respuesta::Movidos(orden.datos.largo() as u64)) } else { self.hacer(&orden) };
+            self.revisar_estado(orden.unidad);
+            self.novedades.terminadas.push(Terminada { id: orden.id, resultado, datos: orden.datos });
         }
     }
 
@@ -538,6 +571,11 @@ impl ControladorAlmacenamiento for Ahci {
             self.seguir();
             return Ok(());
         }
+        if !self.ausente && matches!(orden.que, Que::Leer { .. } | Que::Escribir { .. }) && fbs::puede(&self.controlador, orden.unidad) {
+            self.juntas.push(orden);
+            return Ok(());
+        }
+        self.soltar_juntas();
         let resultado = self.hacer(&orden);
         self.revisar_estado(orden.unidad);
         self.novedades.terminadas.push(Terminada { id: orden.id, resultado, datos: orden.datos });
@@ -545,6 +583,7 @@ impl ControladorAlmacenamiento for Ahci {
     }
 
     fn empujar(&mut self) {
+        self.soltar_juntas();
         if let Some(g) = &mut self.ocultos {
             g.empujar();
         }
