@@ -15,6 +15,7 @@ use crate::calibracion_8852a;
 use crate::calibracion_8852bt;
 use crate::calibracion_8852c;
 use crate::chip::Chip;
+use crate::dpd;
 use crate::iqk_8851b;
 use crate::iqk_8852a;
 use crate::iqk_8852b;
@@ -291,6 +292,7 @@ pub fn en_el_canal(
     s: &Sintonia,
     rfe: u8,
     lazo: Option<&tssi::Datos>,
+    corte: u8,
     completa: bool,
 ) -> Result<(), Fallo> {
     let activas = r.l16(0xc348);
@@ -314,6 +316,9 @@ pub fn en_el_canal(
     // El lazo de potencia se prepara en cada canal, también al recorrerlos.
     if let Some(datos) = lazo.filter(|_| resultado.is_ok()) {
         resultado = tssi::poner_canal(r, chip, datos, s, completa);
+    }
+    if completa && resultado.is_ok() && matches!(chip, Chip::R8852b | Chip::R8852bt) {
+        resultado = dpd::calibrar(r, chip, s, lazo.is_some(), corte);
     }
     let vuelta = ordenes.colas_de_envio(r, chip, activas);
     resultado.and(vuelta)

@@ -22,6 +22,7 @@ mod coexistencia;
 mod conexion;
 mod descarga;
 mod descriptor;
+mod dpd;
 mod efuse;
 mod encendido;
 mod enlace;
