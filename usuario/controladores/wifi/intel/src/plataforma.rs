@@ -161,7 +161,8 @@ pub struct Plataforma {
 }
 
 impl Plataforma {
-    /// Arma o desarma que su aparato de ACPI despierte al equipo. `None` si no tiene.
+    /// Arma o desarma que su aparato de ACPI despierte al equipo. `None` si no trae
+    /// `_PRW`: el de su puente lo arma el núcleo al ver la PME habilitada.
     pub fn despertar(&self, si: bool) -> Option<Result<(), Fallo>> {
         self.acpi.as_ref().filter(|a| a.tiene("_PRW")).map(|a| a.despertar(si))
     }

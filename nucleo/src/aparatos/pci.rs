@@ -151,6 +151,8 @@ pub mod pm {
     pub const D3_CALIENTE: u16 = 3;
     /// El paso de D3 a D0 no reinicia la función.
     pub const SIN_REINICIO_SUAVE: u16 = 1 << 3;
+    /// PME_En: la función puede pedir que se despierte al equipo.
+    pub const PME_HABILITADA: u16 = 1 << 8;
 }
 
 /// Dirección de una función PCI.
