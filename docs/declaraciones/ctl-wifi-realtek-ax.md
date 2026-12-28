@@ -34,8 +34,12 @@ prepara el MAC, carga las tablas de banda base, radio y NCTL del archivo y calib
 - En marcha: ganancia automática (DIG) y la corrección de la predistorsión por
   temperatura.
 - Con el Bluetooth del mismo chip, el árbitro de hardware reparte la antena.
-- Si el firmware avisa de que se cayó, se apaga y se enciende entero. Suspender apaga el
-  chip y reanudar lo vuelve a encender en el canal que tenía.
+- Fallos del chip (SER), por niveles: los leves los arregla el firmware y quedan dichos; los
+  del MAC se curan reiniciando con él el envío y la recepción, sin perder la asociación (lo que
+  estaba en vuelo se da por no entregado); si eso no termina, o el aviso es grave, el chip se
+  apaga y se enciende entero. Cada aviso queda dicho con sus registros de error. Vale también
+  para el 8922A.
+- Suspender apaga el chip y reanudar lo vuelve a encender en el canal que tenía.
 
 **RTL8922A (802.11be), por PCIe: estación, punto de acceso o monitor**,
 en 2,4, 5 y 6 GHz, hasta 160 MHz en 5 y 6, con HE y EHT hasta 4096-QAM. Si el ejemplar
@@ -74,8 +78,9 @@ editan a mano.
 
 ### Lo que falta
 - El alineado fino del TSSI, que se hace enviando tramas de prueba, en los ax.
-- El reinicio por niveles de error del chip (SER): hoy, ante una caída, se rearranca
-  entero.
+- Fallos del chip: se miran una vez por segundo, no por interrupción; los avisos de error de
+  cada bloque del MAC quedan como arranca el chip (se habilitan los generales); no se guarda
+  el volcado de memoria del firmware al caer.
 - El reparto de tiempos con Bluetooth según lo que esté haciendo.
 - Varias interfaces a la vez y despertar por la red.
 - SDIO (8852BS y compañía): el camino entero.

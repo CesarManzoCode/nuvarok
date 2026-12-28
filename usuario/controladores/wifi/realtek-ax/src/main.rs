@@ -10,6 +10,7 @@ extern crate alloc;
 mod adaptador;
 mod anillos;
 mod archivo;
+mod averias;
 mod banda_base;
 mod be;
 mod calibracion;

@@ -25,6 +25,7 @@ use crate::anillos::{Entrega, Marca};
 use crate::be::rfk::{self, Apartados, Calibrador, Lazo};
 use crate::be::{self, phy};
 use crate::archivo::{Archivo, Imagen};
+use crate::averias::{self, Nivel};
 use crate::capacidades::{self, Alcance, Cadenas};
 use crate::chip::{Chip, Parametros};
 use crate::conexion::{Conexion, Medio};
@@ -615,6 +616,31 @@ impl Radio {
         self.contar(n);
     }
 
+    /// El chip avisó de un fallo suyo: se hace lo que pide su nivel, y
+    /// arrancar entero queda para cuando no basta.
+    fn atender_averia(&mut self, nivel: Nivel, codigo: u32, n: &mut Novedades) {
+        let chip = self.par.chip;
+        let retrato = averias::retrato(&mut self.regs, chip, codigo);
+        match nivel {
+            Nivel::Leve => self.anotar(format!("el chip corrigió solo un fallo suyo ({retrato})")),
+            Nivel::Suelto => self.anotar(format!("aviso de fallo sin tratamiento ({retrato})")),
+            Nivel::Previo | Nivel::Reiniciar => {
+                self.anotar(format!("fallo del MAC: se reinicia su envío y recepción ({retrato})"));
+                if self.conexion.dormido()
+                    && let Err(f) = self.en_red(|c, fw, _| c.despertar(fw))
+                {
+                    self.anotar(format!("despertar para recuperar: {}", f.texto));
+                }
+                let previo = nivel == Nivel::Previo;
+                match averias::reiniciar(&mut self.regs, chip, previo, &mut self.por_contar) {
+                    Ok(()) => n.hay_lugar |= core::mem::take(&mut self.sin_lugar),
+                    Err(f) => self.rearrancar(format!("no se pudo reiniciar el envío y la recepción: {}", f.texto), n),
+                }
+            }
+            Nivel::Entero => self.rearrancar(format!("el firmware se cayó ({retrato})"), n),
+        }
+    }
+
     /// Reparte lo recibido: lo que llega en `bloques` y lo que se apartó al
     /// esperar una calibración.
     fn repartir(&mut self, bloques: Vec<Vec<u8>>, n: &mut Novedades) {
@@ -855,6 +881,12 @@ impl ControladorWifi for Radio {
             self.contar(&mut n);
             return n;
         }
+        if let Some((nivel, codigo)) = averias::aviso(&mut self.regs, self.par.chip) {
+            self.atender_averia(nivel, codigo, &mut n);
+            if self.encendido.is_none() {
+                return n;
+            }
+        }
         let atascado = self.regs.bus.envejecer(&mut self.por_contar);
         self.repartir(Vec::new(), &mut n);
         if let Err(f) = self.en_red(|c, fw, _| c.revisar(fw)) {
@@ -869,12 +901,7 @@ impl ControladorWifi for Radio {
                 self.anotar(f.texto);
             }
         }
-        // El firmware avisa de que se cayó dejando el motivo en un registro.
-        let caido = self.regs.l32(0x0164);
-        if caido != 0 && caido != u32::MAX {
-            let motivo = format!("el firmware se cayó (motivo {:#010x})", self.regs.l32(0x016c));
-            self.rearrancar(motivo, &mut n);
-        } else if atascado {
+        if atascado {
             self.rearrancar("una cola de envío se atascó".to_string(), &mut n);
         }
         n

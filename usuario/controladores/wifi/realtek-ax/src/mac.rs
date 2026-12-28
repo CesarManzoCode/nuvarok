@@ -443,6 +443,7 @@ pub fn iniciar(r: &mut Regs<Bus>, chip: Chip, corte: u8) -> Result<(), Fallo> {
         r.quitar32(0xcc00, 1 << 30);
     }
     r.comprobar("preparar los informes de envío")?;
+    crate::averias::habilitar(r, false);
 
     match velocidad {
         Some(v) => enlace::usb_despues(r, chip, v),

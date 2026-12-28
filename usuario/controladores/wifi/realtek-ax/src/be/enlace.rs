@@ -102,6 +102,34 @@ pub fn despues(r: &mut Regs<Bus>, corte: u8) -> Result<(), Fallo> {
     r.comprobar("abrir el canal de órdenes")
 }
 
+/// Para el motor sin tocar los anillos, para que el chip reinicie su MAC.
+pub fn detener(r: &mut Regs<Bus>) -> Result<(), Fallo> {
+    let v = r.l32(MOTOR);
+    r.e32(MOTOR, (v & !0x30) | 0x80);
+    if r.esperar32("parar el motor de envío", 1_000, OCUPADO, 1 << 31, 0).is_ok() {
+        return Ok(());
+    }
+    r.quitar32(0x7880, 0x3);
+    r.poner32(0x7880, 0x3);
+    r.esperar32("parar el motor de envío", 1_000, OCUPADO, 1 << 31, 0)
+}
+
+/// Con el MAC reiniciado y antes de rehacer los anillos: índices y memoria de
+/// descriptores a cero.
+pub fn limpiar(r: &mut Regs<Bus>) -> Result<(), Fallo> {
+    r.quitar32(0x7880, 0x3);
+    r.poner32(0x7880, 0x3);
+    r.e32(0xb014, 0x7fff);
+    r.e32(0xb018, 0x3);
+    r.poner32(MOTOR, 1 << 16);
+    r.esperar32("reiniciar la memoria de descriptores", 500_000, MOTOR, 1 << 16, 0)
+}
+
+/// Vuelve a poner el motor en marcha.
+pub fn reanudar(r: &mut Regs<Bus>) {
+    activar_motor(r);
+}
+
 fn activar_motor(r: &mut Regs<Bus>) {
     let v = r.l32(MOTOR);
     r.e32(MOTOR, (v | 0x30) & !0x80);

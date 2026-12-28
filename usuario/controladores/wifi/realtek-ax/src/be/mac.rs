@@ -331,9 +331,7 @@ pub fn preparar(r: &mut Regs<Bus>, corte: u8) -> Result<(), Fallo> {
     avisos(r, &AVISOS_MEMORIA, 0);
     avisos(r, &AVISOS_MAC, 0);
     avisos(r, &AVISOS_MAC, SEGUNDA_BANDA);
-    r.e32(0x8520, !(1 << 21));
-    r.e32(0x1_0160, u32::MAX);
-    r.e32(0x1_4160, u32::MAX);
+    crate::averias::habilitar(r, true);
 
     // Los informes de envío van al equipo: los que salieron, los que agotaron
     // los intentos o su plazo y los de estaciones quitadas; hasta 30 por aviso
