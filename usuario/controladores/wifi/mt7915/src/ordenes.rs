@@ -36,7 +36,7 @@ pub const CONECTADA: u8 = 1;
 pub const AUTORIZADA: u8 = 2;
 
 /// El código de ancho del MCU.
-fn ancho_mcu(a: Ancho) -> u8 {
+pub(crate) fn ancho_mcu(a: Ancho) -> u8 {
     match a {
         Ancho::M20SinHt | Ancho::M20 => 0,
         Ancho::M40 => 1,
@@ -48,7 +48,7 @@ fn ancho_mcu(a: Ancho) -> u8 {
 }
 
 /// El número de canal de una frecuencia central (que no es un canal de 20).
-fn numero_de_centro(banda: Banda, mhz: u16) -> u8 {
+pub(crate) fn numero_de_centro(banda: Banda, mhz: u16) -> u8 {
     let base = match banda {
         Banda::G2 => 2407,
         Banda::G5 => 5000,
@@ -98,24 +98,24 @@ pub struct Bss {
 }
 
 /// Cabecera de una orden de BSS o de estación y sus registros.
-struct Registros {
+pub(crate) struct Registros {
     e: Escritor,
     n: u16,
 }
 
 impl Registros {
-    fn nuevos(indice: u8, fila: u16, muar: u8) -> Registros {
+    pub(crate) fn nuevos(indice: u8, fila: u16, muar: u8) -> Registros {
         let mut e = Escritor::nuevo();
         e.u8(indice).u8(fila as u8).le16(0).u8(1).u8(muar).u8((fila >> 8) as u8).u8(0);
         Registros { e, n: 0 }
     }
 
-    fn tlv(&mut self, etiqueta: u16, f: impl FnOnce(&mut Escritor)) {
+    pub(crate) fn tlv(&mut self, etiqueta: u16, f: impl FnOnce(&mut Escritor)) {
         self.e.tlv(etiqueta, f);
         self.n = self.n.saturating_add(1);
     }
 
-    fn fin(mut self) -> Vec<u8> {
+    pub(crate) fn fin(mut self) -> Vec<u8> {
         self.e.fijar_le16(2, self.n);
         self.e.fin()
     }
