@@ -15,11 +15,11 @@ use controlador::modulo::Diario;
 use controlador::{Avisos, Fallo};
 
 use crate::arranque::Marcha;
-use crate::d11::D11;
+use crate::d11::{D11, shm};
 use crate::firmware::Imagenes;
 use crate::agregacion::{Sesion, VENTANA};
 use crate::fisica::Placa;
-use crate::trama::Radio;
+use crate::trama::{self, Radio};
 use crate::placa;
 use crate::punto::{CambioDeCanal, Punto};
 use crate::sprom::Sprom;
@@ -468,7 +468,22 @@ impl ControladorWifi for Broadcom {
         Ok(())
     }
 
-    fn fijar_antenas(&mut self, _tx: u8, rx: u8) -> Result<(), Fallo> {
+    fn fijar_antenas(&mut self, tx: u8, rx: u8) -> Result<(), Fallo> {
+        // La de envío, solo en las capas anteriores a N: en las demás esos bits
+        // dicen con qué cadenas se envía.
+        if !self.radio.n {
+            self.radio.antena = match tx & 3 {
+                1 => 0x0000,
+                2 => 0x0040,
+                _ => trama::FISICA_ANTENA_AUTO,
+            };
+            if self.marcha.is_some() {
+                for donde in [shm::FISICA_BALIZA, shm::FISICA_ACK, shm::FISICA_SONDA] {
+                    let v = self.d.leer_compartida(donde);
+                    self.d.escribir_compartida(donde, v & !trama::FISICA_ANTENA | self.radio.antena);
+                }
+            }
+        }
         self.antena = match rx & 3 {
             1 => Some(0),
             2 => Some(1),

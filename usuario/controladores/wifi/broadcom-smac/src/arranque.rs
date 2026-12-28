@@ -138,7 +138,12 @@ impl Broadcom {
         d.escribir_compartida(shm::ESPERA_SONDA, 1);
         memoria_de_tasas(d);
         for donde in [shm::FISICA_BALIZA, shm::FISICA_ACK, shm::FISICA_SONDA] {
-            d.escribir_compartida(donde, FISICA_POR_OMISION);
+            let v = if self.radio.n {
+                FISICA_POR_OMISION
+            } else {
+                FISICA_POR_OMISION & !trama::FISICA_ANTENA | self.radio.antena
+            };
+            d.escribir_compartida(donde, v);
         }
         d.poner_shm16(SHM_BORRADOR, borrador::CW_MINIMA, 0x000F);
         d.poner_shm16(SHM_BORRADOR, borrador::CW_MAXIMA, 0x03FF);

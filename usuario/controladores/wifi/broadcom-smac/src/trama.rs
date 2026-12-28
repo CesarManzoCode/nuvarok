@@ -28,7 +28,9 @@ const AGREGADO_SHIFT: u32 = 9;
 const FISICA_OFDM: u16 = 0x0001;
 const FISICA_HT: u16 = 0x0002;
 const FISICA_CORTO: u16 = 0x0010;
-const FISICA_ANTENA_AUTO: u16 = 0x00C0;
+pub const FISICA_ANTENA_AUTO: u16 = 0x00C0;
+/// Los bits de la antena en el control de la capa física.
+pub const FISICA_ANTENA: u16 = 0x03C0;
 const ANTENAS_SHIFT: u16 = 6;
 
 // Segunda palabra de la capa física (las N en adelante): el ancho en los bits 0
@@ -329,6 +331,8 @@ pub struct Radio {
     pub lcn: bool,
     /// Las antenas de envío, un bit cada una.
     pub cadenas: u8,
+    /// La antena pedida en las capas anteriores a N, ya en su sitio.
+    pub antena: u16,
 }
 
 pub struct Plan {
@@ -416,7 +420,7 @@ pub fn cabecera(formato: Formato, p: &Plan, trama: &mut [u8]) -> Option<Vec<u8>>
     } else if p.radio.n {
         u16::from(p.radio.cadenas) << ANTENAS_SHIFT
     } else {
-        FISICA_ANTENA_AUTO
+        p.radio.antena
     };
     h[8..10].copy_from_slice(&fisica.to_le_bytes());
     if p.radio.segunda {

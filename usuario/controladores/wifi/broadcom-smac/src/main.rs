@@ -176,7 +176,13 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
     // Comprueba la revisión de la capa y la radio antes de pedir nada más.
     let fisica = datos.crear(&d)?;
     diario.anotar(fisica.describir());
-    let radio_de_envio = Radio { n: fisica.es_n(), segunda: fisica.segunda_palabra(), lcn: fisica.es_lcn(), cadenas: fisica.cadenas() };
+    let radio_de_envio = Radio {
+        n: fisica.es_n(),
+        segunda: fisica.segunda_palabra(),
+        lcn: fisica.es_lcn(),
+        cadenas: fisica.cadenas(),
+        antena: trama::FISICA_ANTENA_AUTO,
+    };
     d.apagar_nucleo()?;
     d.t.cristal(false)?;
 
