@@ -148,7 +148,7 @@ fn cargar_registros(r: &mut Regs<Bus>, tabla: &[u8], rfe: u8, corte: u8) -> Resu
 
 /// Parte de los registros de radio se le repiten al firmware, que los vuelve a
 /// poner por su cuenta al recalibrar.
-fn avisar_radio(r: &mut Regs<Bus>, par: &Parametros, ordenes: &mut Ordenes, cadena: u8, pares: &[u32]) -> Result<(), Fallo> {
+pub(crate) fn avisar_radio(r: &mut Regs<Bus>, par: &Parametros, ordenes: &mut Ordenes, cadena: u8, pares: &[u32]) -> Result<(), Fallo> {
     if pares.len() > PARES_POR_ORDEN * ORDENES_POR_CADENA {
         return Err(Fallo::protocolo(format!("la tabla de radio tiene {} registros para el firmware", pares.len())));
     }

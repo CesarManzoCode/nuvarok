@@ -6,3 +6,4 @@ pub mod efuse;
 pub mod encendido;
 pub mod enlace;
 pub mod mac;
+pub mod phy;
