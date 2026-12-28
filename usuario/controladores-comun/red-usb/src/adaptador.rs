@@ -159,6 +159,19 @@ pub trait Chip: Send + 'static {
 
     /// Deja el chip sin recibir ni enviar.
     fn detener(&mut self, _usb: &Usb) {}
+
+    /// Lo de `ControladorRed` del mismo nombre.
+    fn recuerdo(&self) -> Option<String> {
+        None
+    }
+
+    fn recordar(&mut self, _guardado: Option<&[u8]>) {}
+
+    fn por_recordar(&mut self) -> Option<Option<Vec<u8>>> {
+        None
+    }
+
+    fn olvidar(&mut self) {}
 }
 
 pub struct Adaptador<C: Chip> {
@@ -428,6 +441,22 @@ impl<C: Chip> Comun for Adaptador<C> {
 }
 
 impl<C: Chip> ControladorRed for Adaptador<C> {
+    fn recuerdo(&self) -> Option<String> {
+        self.chip.recuerdo()
+    }
+
+    fn recordar(&mut self, guardado: Option<&[u8]>) {
+        self.chip.recordar(guardado);
+    }
+
+    fn por_recordar(&mut self) -> Option<Option<Vec<u8>>> {
+        self.chip.por_recordar()
+    }
+
+    fn olvidar(&mut self) {
+        self.chip.olvidar();
+    }
+
     fn mac(&self) -> [u8; 6] {
         self.chip.mac()
     }

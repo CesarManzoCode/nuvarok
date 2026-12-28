@@ -3,7 +3,7 @@ id: entrada
 tipo: declaracion
 capa: pieza
 codigo: usuario/entrada
-depende_de: [comun, biblioteca, administrador, controlador, catalogo, usb]
+depende_de: [comun, biblioteca, administrador, controlador, catalogo, usb, archivos]
 decisiones: [D-011, D-021, D-029, D-035, D-045, D-061]
 errores: []
 zonas_protegidas:
@@ -68,6 +68,18 @@ Líneas `clave=valor`: `raton.aceleracion`, `raton.velocidad` (100 a 5000),
 `panel.escribiendo`, `panel.clic=zonas|dedos`, `volante.giro` (`no`, o de 40 a 2530 grados: se
 pone a cada volante al llegar y al cambiarlo).
 
+### Lo que sobrevive al reinicio (`recuerdo.rs`)
+Escrito el 2026-12-28, sin compilar ni probar. [sistema](sistema.md) le da al levantar, con el
+disco montado, una conexión con `archivos` (`ALMACEN`, 115; solo se acepta la primera, así que
+ningún programa puede cambiar dónde se guarda). En `/sistema/entrada/ajustes` (`0o600`) queda lo
+que alguien fijó: las claves de `CONFIGURAR` y, por aparato de módulo, resolución, frecuencia,
+superficie, botones, giro, embrague, color por zona, ganancia de fuerza y despertar. Un aparato
+se reconoce por fabricante, producto, conexión y nombre (dos iguales comparten). Se aplica al
+leerlo, al llegar o reconectarse el aparato y al despertar; un `volante.giro` para todos olvida
+el de cada volante. Las luces de bloqueo no se guardan: son estado. Lo que se cambia sigue
+pudiéndolo quien ya tenía el canal; ahora además dura. Escribe otro hilo, para que el servicio no
+espere al disco.
+
 ### Ajustes de un aparato y la orden `entrada`
 `AJUSTAR` lleva resolución, emparejar (segundos; 0 lo corta), desemparejar, giro de un volante y
 embrague de una rueda SmartShift. Un receptor que empareja se ve como un aparato de clase
@@ -121,7 +133,8 @@ Los umbrales de gestos, la curva de aceleración, los textos y el informe.
 ## Lo que falta
 - Vibración y efectos sobre un aparato que maneja `usb` (teclado y ratón de arranque) contestan
   `NoSoportado`.
-- La configuración no se guarda: dura lo que el servicio.
+- Sin disco montado los ajustes duran lo que el servicio. No hay orden para olvidar lo guardado:
+  se vuelve a fijar.
 - Ningún perfil HID de Bluetooth publica aparatos todavía; los módulos los esperan como
   `AparatoModulo::Otro` con `bus` `bluetooth` y el protocolo de `hid::bluetooth`.
 - Los módulos de SMBus no reciben aparatos porque `buses` no los publica.

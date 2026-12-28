@@ -8,16 +8,17 @@ use core::mem::size_of;
 use administrador::{bytes_de, leer};
 use biblioteca as nv;
 use controlador::Fallo;
-use controlador::familias::entrada::{Ajuste, Vibracion};
+use controlador::familias::entrada::Vibracion;
 use nv::Error;
 use nv::canal::{Buzon, ManijaRecibida, Peticion};
 use nv::interfaz::TipoObjeto;
 use nv::Canal;
 use usb::Respuesta;
 
+use crate::recuerdo::{ajuste_de, cumplir};
 use crate::red::{EfectoRed, Orden, VibracionRed};
 use crate::servicio::{Servicio, Suscriptor, descripcion};
-use crate::{MAX_APARATOS_RESPUESTA, MAX_TEXTO, SIN_RANURA, ajuste, operacion};
+use crate::{MAX_APARATOS_RESPUESTA, MAX_TEXTO, SIN_RANURA, operacion};
 
 /// Suscriptores de cada vista.
 const MAX_SUSCRIPTORES: usize = 64;
@@ -141,8 +142,8 @@ impl Servicio {
                 self.al_controlador(orden.aparato, |c, local| c.borrar_efecto(local, ranura))
             }
             operacion::GANANCIA => {
-                let ganancia = orden.valor.min(u32::from(u16::MAX)) as u16;
-                self.al_controlador(orden.aparato, |c, local| c.fijar_ganancia(local, ganancia))
+                let ganancia = orden.valor.min(u32::from(u16::MAX));
+                self.fijar_y_recordar(orden.aparato, que, 0, ganancia)
             }
             operacion::LUCES => {
                 let luces = orden.valor;
@@ -155,8 +156,7 @@ impl Servicio {
             }
             operacion::COLOR => {
                 let zona = u8::try_from(orden.valor).map_err(|_| seco(Error::ArgumentoInvalido))?;
-                let [_, rojo, verde, azul] = orden.extra.to_be_bytes();
-                self.al_controlador(orden.aparato, |c, local| c.fijar_color(local, zona, [rojo, verde, azul]))
+                self.fijar_y_recordar(orden.aparato, que, u32::from(zona), orden.extra & 0x00ff_ffff)
             }
             operacion::ZONAS_DE_COLOR => {
                 let mut zonas = Vec::new();
@@ -167,23 +167,17 @@ impl Servicio {
                 Ok(Contesta { total: zonas.len() as u32, cuerpo: zonas.join("\n").into_bytes(), ..Contesta::default() })
             }
             operacion::AJUSTAR => {
-                let valor = orden.extra.min(u32::from(u16::MAX)) as u16;
-                let cual = match orden.valor {
-                    ajuste::FRECUENCIA => Ajuste::Frecuencia(valor),
-                    ajuste::RESOLUCION => Ajuste::Resolucion(valor),
-                    ajuste::SUPERFICIE => Ajuste::Superficie(valor != 0),
-                    ajuste::BOTONES => Ajuste::Botones(valor != 0),
-                    ajuste::EMPAREJAR => Ajuste::Emparejar(valor),
-                    ajuste::DESEMPAREJAR => Ajuste::Desemparejar,
-                    ajuste::GIRO => Ajuste::Giro(valor),
-                    ajuste::EMBRAGUE => Ajuste::Embrague(valor),
-                    _ => return Err(seco(Error::ArgumentoInvalido)),
-                };
-                self.al_controlador(orden.aparato, |c, local| c.ajustar(local, cual))
+                let valor = orden.extra.min(u32::from(u16::MAX));
+                if ajuste_de(orden.valor, valor).is_none() {
+                    return Err(seco(Error::ArgumentoInvalido));
+                }
+                self.fijar_y_recordar(orden.aparato, que, orden.valor, valor)
             }
-            operacion::DESPERTAR => {
-                let si = orden.valor != 0;
-                self.al_controlador(orden.aparato, |c, _| c.permitir_despertar(si))
+            operacion::DESPERTAR => self.fijar_y_recordar(orden.aparato, que, 0, u32::from(orden.valor != 0)),
+            operacion::ALMACEN => {
+                let canal = canal_recibido(p.manijas).map_err(seco)?;
+                self.usar_almacen(canal)?;
+                Ok(Contesta::default())
             }
             operacion::CONFIGURAR => {
                 let texto = core::str::from_utf8(cuerpo).map_err(|_| seco(Error::FormatoInvalido))?;
@@ -191,6 +185,7 @@ impl Servicio {
                 if texto.trim_start().starts_with("volante.") {
                     self.girar_volantes();
                 }
+                self.recordar_config(texto);
                 Ok(Contesta::default())
             }
             operacion::CONFIGURACION => Ok(Contesta { cuerpo: self.config.texto().into_bytes(), ..Contesta::default() }),
@@ -205,6 +200,13 @@ impl Servicio {
             }
             otra => Err((Error::NoSoportado, format!("operación {}", otra))),
         }
+    }
+
+    /// Una orden a un aparato que, si la acepta, se le repone al volver.
+    fn fijar_y_recordar(&mut self, aparato: u32, que: u32, cual: u32, valor: u32) -> Result<Contesta, (Error, String)> {
+        let hecho = self.al_controlador(aparato, |c, local| cumplir(c, local, que, cual, valor))?;
+        self.recordar_de_aparato(aparato, que, cual, valor);
+        Ok(hecho)
     }
 
     /// Lo que solo puede hacer el controlador del aparato.

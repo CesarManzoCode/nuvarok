@@ -1,6 +1,8 @@
 //! El emparejamiento con `lockdownd` (puerto 62078): pide la clave pública del
 //! teléfono, arma el registro de emparejamiento y pide `Pair` hasta que el
-//! usuario acepta en la pantalla. El registro no se guarda: no hay dónde.
+//! usuario acepta en la pantalla. De lo emparejado se guardan los dos
+//! identificadores del equipo; con ellos `StartSession` dice si el teléfono
+//! todavía confía, sin preguntar nada.
 
 use alloc::vec::Vec;
 
@@ -16,9 +18,33 @@ const RESPUESTA_MAXIMA: usize = 64 * 1024;
 
 pub enum Paso {
     Hecho,
+    /// El teléfono ya no conoce lo guardado: se borra y se empareja de nuevo.
+    Rechazado,
     /// Falta algo del usuario; dice qué.
     Espera(&'static str),
     Negado,
+}
+
+/// Con lo que el teléfono reconoce a este equipo.
+#[derive(Clone)]
+pub struct Identidad {
+    equipo: String,
+    sistema: String,
+}
+
+impl Identidad {
+    pub fn bytes(&self) -> Vec<u8> {
+        format!("{}\n{}\n", self.equipo, self.sistema).into_bytes()
+    }
+
+    /// Solo dos identificadores bien formados: van dentro del plist.
+    pub fn leer(datos: &[u8]) -> Option<Identidad> {
+        let valido = |t: &&str| t.len() == 36 && t.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-');
+        let mut l = core::str::from_utf8(datos).ok()?.lines();
+        let equipo = String::from(l.next().filter(valido)?);
+        let sistema = String::from(l.next().filter(valido)?);
+        Some(Identidad { equipo, sistema })
+    }
 }
 
 /// Lo que viaja en el pedido `Pair`, ya en base64.
@@ -34,6 +60,8 @@ pub struct Emparejador {
     canales: Canales,
     sesion: Option<(Mux, Conexion)>,
     registro: Option<Registro>,
+    /// Lo guardado de un emparejamiento anterior.
+    conocida: Option<Identidad>,
 }
 
 fn uuid() -> Result<String, Fallo> {
@@ -70,7 +98,43 @@ fn plist(cuerpo: &str) -> Vec<u8> {
 
 impl Emparejador {
     pub fn nuevo(canales: Canales) -> Emparejador {
-        Emparejador { canales, sesion: None, registro: None }
+        Emparejador { canales, sesion: None, registro: None, conocida: None }
+    }
+
+    pub fn conocer(&mut self, identidad: Identidad) {
+        self.conocida = Some(identidad);
+        self.sesion = None;
+    }
+
+    /// La identidad del emparejamiento que se acaba de aceptar.
+    pub fn identidad(&self) -> Option<Identidad> {
+        self.conocida
+            .clone()
+            .or_else(|| self.registro.as_ref().map(|r| Identidad { equipo: r.id_equipo.clone(), sistema: r.id_sistema.clone() }))
+    }
+
+    /// `StartSession` con lo guardado. No se sigue con TLS: basta saber que el
+    /// teléfono lo reconoce, y la conexión se cierra.
+    fn comprobar(&mut self, usb: &Usb, id: &Identidad) -> Result<Paso, Fallo> {
+        let cuerpo = format!(
+            "<key>HostID</key><string>{}</string>\n<key>Request</key><string>StartSession</string>\n\
+             <key>SystemBUID</key><string>{}</string>\n",
+            id.equipo, id.sistema
+        );
+        let r = self.pedir(usb, &cuerpo)?;
+        self.sesion = None;
+        match valor(&r, "Error", "string") {
+            None if valor(&r, "Request", "string") == Some("StartSession") => Ok(Paso::Hecho),
+            Some("InvalidHostID" | "MissingHostID" | "InvalidPairRecord") => {
+                self.conocida = None;
+                Ok(Paso::Rechazado)
+            }
+            Some("PasswordProtected") => Ok(Paso::Espera("desbloquee el iPhone")),
+            otro => Err(Fallo::protocolo(format!(
+                "lockdownd no abrió la sesión: {}",
+                otro.unwrap_or("respuesta sin «StartSession»")
+            ))),
+        }
     }
 
     /// Tras suspender hay que abrir de nuevo; el registro se conserva.
@@ -118,6 +182,9 @@ impl Emparejador {
     }
 
     fn intentar(&mut self, usb: &Usb) -> Result<Paso, Fallo> {
+        if let Some(id) = self.conocida.clone() {
+            return self.comprobar(usb, &id);
+        }
         if self.registro.is_none() {
             self.registro = Some(self.registrar(usb)?);
         }

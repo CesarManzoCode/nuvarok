@@ -14,10 +14,15 @@ mod rsa;
 
 use alloc::vec;
 
+use biblioteca::tiempo::monotonico;
 use controlador::buses::usb::{Pedido, TipoPunto, tipo};
 use red_usb::preludio::*;
 
-use lockdown::{Emparejador, Paso};
+use lockdown::{Emparejador, Identidad, Paso};
+
+/// Cuánto se espera lo guardado antes de emparejar como si no hubiera nada: el
+/// disco puede montarse después de que se enchufó el teléfono.
+const ESPERA_GUARDADO_NS: i64 = 20_000_000_000;
 
 /// Los productos de Apple que hablan usbmux (el rango de usbmuxd). Solo se toma
 /// la interfaz 0, para que cada teléfono tenga una sola instancia.
@@ -98,6 +103,11 @@ struct Iphone {
     ncm: bool,
     emparejador: Option<Emparejador>,
     emparejado: bool,
+    /// El número de serie del teléfono, con el que se guarda lo suyo.
+    serie: Option<String>,
+    /// Hasta cuándo se espera lo guardado.
+    espera_guardado: Option<i64>,
+    por_guardar: Option<Option<Vec<u8>>>,
     /// El último aviso, para decirlo una vez.
     dicho: String,
 }
@@ -135,10 +145,20 @@ impl Iphone {
             return Ok(());
         }
         let Some(e) = &mut self.emparejador else { return Ok(()) };
+        if self.espera_guardado.is_some_and(|p| monotonico() < p) {
+            self.dicho = String::from("esperando lo guardado de este iPhone");
+            return Ok(());
+        }
+        self.espera_guardado = None;
         match e.paso(usb)? {
             Paso::Hecho => {
                 self.emparejado = true;
+                self.por_guardar = e.identidad().map(|i| Some(i.bytes()));
                 self.dicho = String::from("emparejado con el iPhone");
+            }
+            Paso::Rechazado => {
+                self.por_guardar = Some(None);
+                self.dicho = String::from("el iPhone ya no confía en este equipo: se empareja de nuevo");
             }
             Paso::Espera(que) => self.dicho = String::from(que),
             Paso::Negado => {
@@ -151,6 +171,31 @@ impl Iphone {
 }
 
 impl Chip for Iphone {
+    fn recuerdo(&self) -> Option<String> {
+        self.serie.clone()
+    }
+
+    fn recordar(&mut self, guardado: Option<&[u8]>) {
+        // Lo recién aceptado vale más que lo de antes.
+        if self.emparejado {
+            return;
+        }
+        self.espera_guardado = None;
+        if let (Some(e), Some(id)) = (&mut self.emparejador, guardado.and_then(Identidad::leer)) {
+            e.conocer(id);
+        }
+    }
+
+    fn por_recordar(&mut self) -> Option<Option<Vec<u8>>> {
+        self.por_guardar.take()
+    }
+
+    fn olvidar(&mut self) {
+        self.emparejador = None;
+        self.por_guardar = None;
+        self.dicho = String::from("emparejamiento olvidado: desenchufe y vuelva a enchufar para emparejar");
+    }
+
     fn nombre(&self) -> String {
         String::from("Apple iPhone (anclaje por USB)")
     }
@@ -249,6 +294,9 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorRed>, Fallo> {
         }
     };
     let puntos = abrir_red(&mut usb, numero)?;
+    let serie = Some(usb.aparato.textos().2)
+        .filter(|s| !s.is_empty() && s.len() <= 64 && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-'));
+    let espera_guardado = serie.as_ref().map(|_| monotonico().saturating_add(ESPERA_GUARDADO_NS));
     let mut chip = Iphone {
         puntos,
         interfaz: numero,
@@ -256,6 +304,9 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorRed>, Fallo> {
         ncm: false,
         emparejador,
         emparejado: false,
+        serie,
+        espera_guardado,
+        por_guardar: None,
         dicho: String::from("sin emparejar"),
     };
     chip.activar_ncm(&usb);

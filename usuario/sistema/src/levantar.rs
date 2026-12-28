@@ -393,6 +393,14 @@ pub fn levantar(base: &Base, archivos: &archivos::Cliente, para: Para) -> Maquin
     {
         avisos.push(format!("bluetooth: {}", t));
     }
+    // `red` guarda ahí lo emparejado con los teléfonos que anclan por USB.
+    if montado
+        && para != Para::Prueba
+        && let Some(r) = &base.red
+        && let Err(t) = conexion_archivos(archivos).and_then(|c| r.almacen(&c).map_err(|e| String::from(e.nombre())))
+    {
+        avisos.push(format!("darle a red dónde guardar los emparejamientos: {}", t));
+    }
     // Lo que mande un teléfono por Bluetooth suena por `sonido`.
     if para != Para::Prueba
         && let (Some(b), Some(s)) = (&base.bluetooth, &base.sonido)
@@ -449,9 +457,24 @@ pub fn levantar(base: &Base, archivos: &archivos::Cliente, para: Para) -> Maquin
     if montado
         && para != Para::Prueba
         && let Some(b) = &base.buses
-        && let Err(t) = dar_almacen_periferico(b, archivos)
+        && let Err(t) = dar_almacen_buses(b, "periferico", archivos)
     {
         avisos.push(format!("darle a los periféricos dónde guardar lo negado: {}", t));
+    }
+    if montado
+        && para != Para::Prueba
+        && let Some(b) = &base.buses
+        && let Err(t) = dar_almacen_buses(b, "thunderbolt", archivos)
+    {
+        avisos.push(format!("darle a Thunderbolt dónde guardar lo aprobado: {}", t));
+    }
+    // Y lo que se fijó de teclados, ratones y demás.
+    if montado
+        && para != Para::Prueba
+        && let Some(e) = &base.entrada
+        && let Err(t) = dar_almacen_entrada(e, archivos)
+    {
+        avisos.push(format!("darle a la entrada dónde guardar sus ajustes: {}", t));
     }
     let mut m = Maquina {
         grupo: None,
@@ -538,12 +561,20 @@ fn dar_puerta_isp(video: &video::cliente::Cliente, camara: &Canal) -> Result<(),
     camara::Cliente::nuevo(Canal::desde_manija(camara)).encargar_puerta_isp(de_camara).map_err(|f| format!("camara: {}", f.texto))
 }
 
-/// Le dice a la familia `periferico` de `buses` dónde guardar lo que se niega,
-/// sin esperar respuesta.
-fn dar_almacen_periferico(buses: &Canal, archivos: &archivos::Cliente) -> Result<(), String> {
+/// Le da a `entrada` dónde guardar lo que se fije. Solo acepta la primera vez.
+fn dar_almacen_entrada(entrada: &usb::Cliente, archivos: &archivos::Cliente) -> Result<(), String> {
+    let canal = entrada.conectar_canal().map_err(|e| format!("otra conexión: {} ({:?})", e.nombre(), e))?;
+    ::entrada::Cliente::nuevo(canal)
+        .almacen(&conexion_archivos(archivos)?)
+        .map_err(|e| format!("{} ({:?})", e.nombre(), e))
+}
+
+/// Le dice a una familia de `buses` dónde guardar lo suyo, sin esperar
+/// respuesta.
+fn dar_almacen_buses(buses: &Canal, familia: &str, archivos: &archivos::Cliente) -> Result<(), String> {
     // Las respuestas de las veces anteriores.
     while buses.leer().is_ok() {}
-    let pedido = buses::protocolo::sin_esperar(buses::protocolo::operacion::ALMACEN, "periferico");
+    let pedido = buses::protocolo::sin_esperar(buses::protocolo::operacion::ALMACEN, familia);
     buses
         .escribir_moviendo(&pedido, alloc::vec![conexion_archivos(archivos)?.en_manija()])
         .map_err(|e| format!("CanalEscribir: {} ({:?})", e.error.nombre(), e.error))

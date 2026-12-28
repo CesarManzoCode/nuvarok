@@ -26,6 +26,7 @@ use nv::{Canal, Error, Puerto, eprintln};
 use usb::{EntradaUsb, EventoUsb, mascara as mascara_usb, tipo_entrada, tipo_evento};
 
 use crate::config::Config;
+use crate::recuerdo::Recuerdo;
 use crate::red::{AparatoRed, EjeRed, Evento, MAX_BOTONES, MAX_EJES, rasgo, tipo};
 use crate::teclado::Teclado;
 use crate::traducir::Estado;
@@ -104,6 +105,7 @@ pub struct Servicio {
     siguiente_conexion: u64,
     pub teclado: Teclado,
     pub config: Config,
+    pub recuerdo: Recuerdo,
     diario: Vec<String>,
     pub energia: Option<Oyente>,
     pub generacion: u64,
@@ -168,6 +170,7 @@ impl Servicio {
             siguiente_conexion: PRIMERA_CONEXION,
             teclado: Teclado::nuevo(),
             config: Config::default(),
+            recuerdo: Recuerdo::default(),
             diario: Vec::new(),
             energia: None,
             generacion: 0,
@@ -515,6 +518,8 @@ impl Servicio {
         if volante {
             self.girar(id);
         }
+        // Lo fijado para este aparato manda sobre lo general.
+        self.reponer(id);
         if let Some(a) = self.aparatos.last() {
             let red = descripcion(a);
             self.completo(tipo::APARECIO, id, |_| {}, bytes_de(&red), mascara::APARATOS);
@@ -715,6 +720,7 @@ impl Servicio {
             for gid in quedan {
                 self.refrescar(gid);
             }
+            self.reponer_todos();
         }
     }
 

@@ -136,6 +136,7 @@ pub static ORDENES: &[Ficha] = &[
         "modem [modemN] [estado|senal|bandas|operadores|usado|fcc|reiniciar]\n     modem pin [PIN [recordar]] | puk | pin-cambiar VIEJO NUEVO | pin-exigir si|no PIN | pin-olvidar\n     modem radio si|no | operador auto|MCCMNC | itinerancia si|no | despertar si|no\n     modem conectar [apn A] [usuario U] [clave C] [auth pap|chap] [tipo v4|v6|v4v6] | desconectar\n     modem sms listar | enviar NUMERO TEXTO | borrar INDICE…\n     modem esim eid|perfiles|habilitar ICCID|deshabilitar ICCID|borrar ICCID|apodar ICCID TEXTO\n     modem esim descargar 'LPA:1$servidor$codigo' [--confirmacion C] [--raices archivo.pem]\n     (lo que cambia el PIN o la eSIM pide el super sudo)",
         ["modem", "modem conectar apn internet", "modem sms listar"]
     ),
+    ficha!("iphone", [], "equipo", "olvidar los iPhone y iPad emparejados para anclar por USB", "super-sudo iphone olvidar", ["super-sudo iphone olvidar"]),
     ficha!(
         "camara",
         ["cámara", "camaras"],
