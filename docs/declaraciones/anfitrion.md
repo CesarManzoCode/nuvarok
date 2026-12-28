@@ -3,7 +3,7 @@ id: anfitrion
 tipo: declaracion
 capa: pieza
 codigo: usuario/anfitrion
-depende_de: [comun, biblioteca, administrador, controlador, catalogo, disco, usb, red, sonido, video, buses, camara, entrada, aparatos, programas, llamadas, wifi, impresion]
+depende_de: [comun, biblioteca, administrador, controlador, catalogo, disco, usb, red, sonido, video, buses, camara, entrada, aparatos, programas, llamadas, wifi, impresion, integracion]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045, D-059, D-061]
 errores: [E-045, E-046, E-047, E-048]
 zonas_protegidas:
@@ -142,6 +142,8 @@ escribe cuál terminó y con qué código.
   su canal de servicio.
 
 **Mediciones** ([medicion](medicion.md), opción de arranque `medir`): cada hilo dice qué servicio es, para que las peticiones de cada uno se cuenten aparte.
+- `integracion` ([declaración](integracion.md)) es un manejador más; fuera de una máquina
+  virtual nadie lo pide.
 
 ## Se toca libremente
 - Los textos de los fallos y el tamaño de la pila de cada hilo (mientras no

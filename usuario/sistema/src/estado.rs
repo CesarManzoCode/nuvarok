@@ -10,6 +10,7 @@ use biblioteca as nv;
 use controlador::familias::entrada::luz;
 use entorno::Tecla;
 use entorno::bloqueo::Aviso as AvisoDeBloqueo;
+use entorno::integracion::Mensaje;
 use entorno::llamar::{Fallo, borrar};
 use entorno::servidor::{Atender, Servidor};
 use entorno::sistema::{self, energia};
@@ -56,6 +57,7 @@ const SERVICIOS: &[&str] = &[
     "hora.elf",
     "impresion.elf",
     "inicio.elf",
+    "integracion.elf",
     "politica-energia.elf",
     "red.elf",
     "respaldo.elf",
@@ -1135,9 +1137,32 @@ impl Estado {
         }
         let (nuestro, suyo) = base::par()?;
         adjuntos.push((String::from(entorno::sesion::BLOQUEO), suyo.en_manija()));
+        match self.integrar(sesion) {
+            Ok(Some(c)) => adjuntos.push((String::from(entorno::sesion::INTEGRACION), c.en_manija())),
+            Ok(None) => {}
+            Err(e) => println!("sistema: el escritorio va sin integración con el anfitrión: {}", e),
+        }
         self.escritorio = Some(self.lanzar(s, sesion, ESCRITORIO, &[], adjuntos, 0, Rol::Escritorio)?);
         self.al_escritorio = Some(nuestro);
         Ok(())
+    }
+
+    /// Dentro de una máquina virtual, le dice a `integracion` quién entra al
+    /// escritorio y devuelve el canal que es para él.
+    fn integrar(&self, sesion: u32) -> Result<Option<Canal>, String> {
+        let Some(servicio) = &self.base.integracion else { return Ok(None) };
+        let Some(entra) = self.sesiones.iter().find(|x| x.id == sesion) else { return Ok(None) };
+        let dueno = levantar::conexion_archivos(&self.archivos)?;
+        let suya = levantar::conexion_archivos(&entra.archivos)?;
+        let (escritorio, del_servicio) = base::par()?;
+        let mandar = |m: Mensaje, manijas: Vec<Manija>| {
+            servicio
+                .escribir_moviendo(&m.escribir(), manijas)
+                .map_err(|e| format!("CanalEscribir: {} ({:?})", e.error.nombre(), e.error))
+        };
+        mandar(Mensaje::Archivos, vec![dueno.en_manija()])?;
+        mandar(Mensaje::Sesion { persona: entra.persona.clone() }, vec![suya.en_manija(), del_servicio.en_manija()])?;
+        Ok(Some(escritorio))
     }
 
     fn programa_terminado(&mut self, s: &mut Servidor, clave: u64) {

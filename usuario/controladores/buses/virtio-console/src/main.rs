@@ -1,6 +1,7 @@
 //! La consola virtio (virtio 1.3, 5.3): sus puertos se ofrecen como puertos
 //! serie, el 0 siempre y los demás cuando el anfitrión los anuncia por las colas
-//! de control (`MULTIPORT`).
+//! de control (`MULTIPORT`). El puerto del agente de SPICE se ofrece como
+//! servicio del anfitrión (`spice`).
 
 #![no_std]
 #![no_main]
@@ -22,7 +23,7 @@ use controlador::{Contexto, Fallo, Regla};
 use biblioteca::interfaz::Paquete;
 use biblioteca::sinc::Mutex;
 
-use puertos::{Cambio, Consola, Puerto};
+use puertos::{Cambio, Consola, Puerto, Spice};
 
 const VIRTIO_CONSOLA: u32 = 3;
 
@@ -41,7 +42,13 @@ struct Modulo {
 
 impl Modulo {
     fn ofrecer_puerto(&self, id: usize) -> (String, Ofrecido) {
-        (format!("puerto{}", id), Ofrecido::Serie(Box::new(Puerto::nuevo(Arc::clone(&self.consola), id))))
+        let puerto = Puerto::nuevo(Arc::clone(&self.consola), id);
+        let que = if self.consola.tomar().es_spice(id) {
+            Ofrecido::Anfitrion(Box::new(Spice(puerto)))
+        } else {
+            Ofrecido::Serie(Box::new(puerto))
+        };
+        (format!("puerto{}", id), que)
     }
 }
 

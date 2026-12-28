@@ -140,6 +140,8 @@ claves `wifi.*`. Lo mismo con los [módems](modem.md) (`sesion::MODEM` y `modem.
 `distribuciones.elf`; los demás la piden con el super sudo, como el intérprete para descargar
 perfiles eSIM. Al volver `red.direccion` a automática no toca las direcciones fijas de las
 redes Wi-Fi ni el punto de acceso compartido.
+- Dentro de una máquina virtual le dice a [integracion](integracion.md) quién entra al
+  escritorio y le da sus conexiones con `archivos`.
 
 **Teclado.** Las claves `teclado.*` llegan por el aplicador. Las teclas de la
 máquina las cumple un hilo aparte (`teclas.rs`), también con el escritorio

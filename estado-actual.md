@@ -639,12 +639,13 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] Iluminación RGB, con Logitech y Razer en su controlador de entrada ([rgb](docs/declaraciones/ctl-plataforma-rgb.md))
   - [~] NPU de Intel ([npu-intel](docs/declaraciones/ctl-plataforma-npu-intel.md))
   - [~] NPU de AMD; falta AIE4 ([npu-amd](docs/declaraciones/ctl-plataforma-npu-amd.md))
-- [ ] 41. Máquinas virtuales como anfitrión de Nuvarok
-  - [~] virtio: transportes, red, memoria dinámica, azar, consola y vsock; faltan disco y entrada ([virtio](docs/declaraciones/virtio.md), [virtio-net](docs/declaraciones/ctl-red-virtio-net.md), [virtio-balloon](docs/declaraciones/ctl-buses-virtio-balloon.md))
-  - [~] Hyper-V: VMBus, red, pantalla, hora, apagado y memoria dinámica; faltan disco y entrada ([hv-vmbus](docs/declaraciones/ctl-buses-hv-vmbus.md), [hv-netvsc](docs/declaraciones/ctl-red-hv-netvsc.md))
-  - [~] VMware: red vmxnet3, pantalla, hora, apagado y globo; faltan pvscsi y puntero ([vmware](docs/declaraciones/ctl-buses-vmware.md), [vmxnet3](docs/declaraciones/ctl-red-vmxnet3.md))
-  - [~] VirtualBox: hora, globo y pantalla; faltan puntero e integración ([vbox](docs/declaraciones/ctl-buses-vbox.md), [vbox](docs/declaraciones/ctl-video-vbox.md))
-  - [~] Xen: XenStore, red y apagado; faltan disco, entrada y globo ([xen](docs/declaraciones/ctl-buses-xen.md), [xen-netfront](docs/declaraciones/ctl-red-xen-netfront.md))
+- [~] 41. Máquinas virtuales como anfitrión de Nuvarok
+  - [~] virtio: transportes, red, memoria dinámica, azar, consola, vsock, discos, entrada y carpetas de virtio-fs ([virtio](docs/declaraciones/virtio.md), [virtio-net](docs/declaraciones/ctl-red-virtio-net.md), [virtio-balloon](docs/declaraciones/ctl-buses-virtio-balloon.md))
+  - [~] Hyper-V: VMBus, red, pantalla, hora, apagado, memoria dinámica, discos, entrada y copia de archivos del anfitrión ([hv-vmbus](docs/declaraciones/ctl-buses-hv-vmbus.md), [hv-netvsc](docs/declaraciones/ctl-red-hv-netvsc.md))
+  - [~] VMware: red vmxnet3, pantalla, hora, apagado, globo, pvscsi, puntero, portapapeles, carpetas, tamaño de ventana y arrastrar hacia Nuvarok ([vmware](docs/declaraciones/ctl-buses-vmware.md), [vmxnet3](docs/declaraciones/ctl-red-vmxnet3.md))
+  - [~] VirtualBox: hora, globo, pantalla, puntero, portapapeles, carpetas y arrastrar hacia Nuvarok ([vbox](docs/declaraciones/ctl-buses-vbox.md), [vbox](docs/declaraciones/ctl-video-vbox.md))
+  - [~] Xen: XenStore, red, apagado, discos, entrada y globo ([xen](docs/declaraciones/ctl-buses-xen.md), [xen-netfront](docs/declaraciones/ctl-red-xen-netfront.md))
+  - [~] SPICE y el servicio que reúne la integración con el anfitrión; falta arrastrar hacia el anfitrión ([integracion](docs/declaraciones/integracion.md), [spice](docs/declaraciones/ctl-integracion-spice.md))
 
 ## Imagen
 

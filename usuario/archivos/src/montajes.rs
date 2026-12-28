@@ -522,6 +522,32 @@ impl Servicio {
                     String::from("memoria temporal"),
                 )
             }
+            origen::REMOTO => {
+                let recibida = manijas.pop().ok_or(biblioteca::Error::ArgumentoInvalido)?;
+                if recibida.tipo != Some(TipoObjeto::Canal) {
+                    return Err(biblioteca::Error::TipoIncorrecto.into());
+                }
+                let canal = biblioteca::Canal::desde_manija(recibida.manija);
+                let fs = archivos_remotos::Cliente::nuevo(canal)?;
+                let raiz = comun::archivos::SistemaArchivos::raiz(&fs);
+                let ro = solo_lectura || comun::archivos::SistemaArchivos::solo_lectura(&fs);
+                let vid = self.agregar_volumen(
+                    Box::new(Envoltura::sin_aparato("compartida", fs)),
+                    None,
+                    String::from("carpeta compartida"),
+                );
+                self.agregar_montaje(
+                    c.espacio,
+                    vid,
+                    raiz,
+                    Some(destino),
+                    ro,
+                    false,
+                    propiedad,
+                    punto_texto,
+                    String::from("carpeta compartida"),
+                )
+            }
             origen::MEMORIA => {
                 let recibida = manijas.pop().ok_or(biblioteca::Error::ArgumentoInvalido)?;
                 if recibida.tipo != Some(TipoObjeto::Memoria) {

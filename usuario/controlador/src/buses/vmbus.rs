@@ -7,6 +7,7 @@ use biblioteca::Memoria;
 
 use crate::avisos::Avisos;
 use crate::fallo::Fallo;
+use crate::pci::Dma;
 
 /// Un paquete recibido.
 #[derive(Clone, Debug)]
@@ -58,6 +59,11 @@ pub trait CanalVmbus: Send {
     fn enviar_con_datos(&self, transaccion: u64, datos: &[u8], carga: &[u8]) -> Result<(), Fallo> {
         let _ = (transaccion, datos, carga);
         Err(Fallo::no_soportado("este canal de VMBus no lleva carga aparte"))
+    }
+    /// El dominio de DMA con que se fija la memoria que va por páginas
+    /// (`enviar_con_paginas`): sus direcciones de bus son las del huésped.
+    fn dma(&self) -> Result<Dma, Fallo> {
+        Err(Fallo::no_soportado("este canal de VMBus no da un dominio de DMA"))
     }
     /// El próximo recibido; `None` si no hay.
     fn recibir(&self) -> Result<Option<PaqueteVmbus>, Fallo>;
