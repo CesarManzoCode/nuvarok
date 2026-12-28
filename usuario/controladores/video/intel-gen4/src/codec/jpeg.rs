@@ -343,6 +343,7 @@ fn previo(c: &mut Vec<u32>, ordenes: Ordenes, base: u64) {
         fila_filtro: 0,
         fila_bsd: base + PREVIO_BSD,
         fila_mpr: base + PREVIO_MPR,
+        planos: 0,
         datos: base + PREVIO_DATOS,
     };
     cabecera(c, ordenes, NORMA_H264, SALIDA_SIN_FILTRO, &marco, &d);
@@ -401,6 +402,7 @@ pub fn preparar(
         fila_filtro: 0,
         fila_bsd: 0,
         fila_mpr: 0,
+        planos: 0,
         datos,
     };
     cabecera(&mut c, ordenes, NORMA_JPEG, SALIDA_SIN_FILTRO, &s.marco, &d);

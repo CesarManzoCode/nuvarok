@@ -423,6 +423,7 @@ pub fn preparar(
         fila_filtro: filas.direccion + largos[0],
         fila_bsd: filas.direccion + largos[0] + largos[1],
         fila_mpr: filas.direccion + largos[0] + largos[1] + largos[2],
+        planos: 0,
         datos,
     };
     let salida = if h.nivel == 0 { SALIDA_SIN_FILTRO } else { SALIDA_FILTRADA };

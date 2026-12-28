@@ -7,7 +7,8 @@
 //! | Haswell (de la revisión B0 en adelante) | MPEG-2 y H.264 | direcciones de 64 bits |
 //! | Broadwell, Cherryview | MPEG-2 y H.264 | direcciones de 64 bits |
 //!
-//! JPEG, de Ivy Bridge en adelante; VP8, en Broadwell y Cherryview.
+//! VC-1, de Sandy Bridge (solo progresivo) en adelante; JPEG, de Ivy Bridge en
+//! adelante; VP8, en Broadwell y Cherryview.
 //! En G4x e Ironlake la unidad solo lee el flujo: la transformada y la
 //! compensación de movimiento las hacen programas de las unidades de ejecución,
 //! que este módulo no tiene.
@@ -22,6 +23,7 @@
 //! | MPEG-2 | secuencia, imagen, matrices y cabecera de cada rebanada | los macrobloques |
 //! | H.264 | conjuntos de parámetros y cada cabecera de rebanada | los macrobloques (formato largo) |
 //! | JPEG | los segmentos | los datos de cada barrido |
+//! | VC-1 | todo hasta el primer macrobloque, con los planos de bits | los macrobloques |
 //! | VP8 | la cabecera del cuadro, sus probabilidades y referencias | los macrobloques |
 
 mod h264;
@@ -31,6 +33,8 @@ mod h264_listas;
 mod jpeg;
 mod vp8;
 mod vp8_tablas;
+mod vc1;
+mod vc1_cabeceras;
 mod mpeg2;
 
 use alloc::collections::BTreeMap;
@@ -56,6 +60,7 @@ const BSP_BUF_BASE_ADDR: u32 = 0x7004_0000;
 const QM_STATE: u32 = 0x7007_0000;
 
 const NORMA_MPEG2: u32 = 0;
+const NORMA_VC1: u32 = 1;
 const NORMA_H264: u32 = 2;
 const NORMA_JPEG: u32 = 3;
 const NORMA_VP8: u32 = 5;
@@ -138,6 +143,8 @@ struct Direcciones {
     fila_filtro: u64,
     fila_bsd: u64,
     fila_mpr: u64,
+    /// Los planos de bits de VC-1.
+    planos: u64,
     datos: u64,
 }
 
@@ -200,7 +207,7 @@ fn cabecera(c: &mut Vec<u32>, ordenes: Ordenes, norma: u32, salida: u32, marco: 
     c.resize(desde + 26, 0);
 
     c.push(BSP_BUF_BASE_ADDR | 8);
-    for fila in [d.fila_bsd, d.fila_mpr, 0] {
+    for fila in [d.fila_bsd, d.fila_mpr, d.planos] {
         direccion(c, fila);
         c.push(0);
     }
@@ -220,7 +227,7 @@ fn direcciones_cortas(c: &mut Vec<u32>, ordenes: Ordenes, salida: u32, d: &Direc
     let tope = if ordenes == Ordenes::Sandy { 0 } else { 0x8000_0000 };
     c.extend_from_slice(&[IND_OBJ_BASE_ADDR | 9, d.datos as u32, tope, 0, 0, 0, 0, 0, 0, 0, 0]);
 
-    c.extend_from_slice(&[BSP_BUF_BASE_ADDR | 2, d.fila_bsd as u32, d.fila_mpr as u32, 0]);
+    c.extend_from_slice(&[BSP_BUF_BASE_ADDR | 2, d.fila_bsd as u32, d.fila_mpr as u32, d.planos as u32]);
 }
 
 /// Una matriz de cuantización: 64 bytes en orden de filas.
@@ -239,6 +246,7 @@ enum Estado {
     H264(h264::Estado),
     Jpeg(jpeg::Estado),
     Vp8(vp8::Estado),
+    Vc1(vc1::Estado),
     Codificar(h264_codificar::Estado),
 }
 
@@ -276,6 +284,7 @@ impl Sesion {
         let propios = match self.estado {
             Estado::Jpeg(e) => [e.lineal, None, None],
             Estado::Vp8(e) => [e.tabla, e.mapa, None],
+            Estado::Vc1(e) => [e.planos, None, None],
             Estado::Codificar(e) => [e.origen, e.flujo, e.anotado],
             _ => [None, None, None],
         };
@@ -306,12 +315,13 @@ impl Codecs {
         let chica = CapacidadCodec { ancho_maximo: 1920, alto_maximo: 1152, ..h264 };
         let jpeg = CapacidadCodec { norma: Norma::Jpeg, ancho_maximo: 4096, alto_maximo: 4096, ..mpeg2 };
         let vp8 = CapacidadCodec { norma: Norma::Vp8, ..h264 };
+        let vc1 = CapacidadCodec { norma: Norma::Vc1, ancho_maximo: 1920, alto_maximo: 1152, ..h264 };
         // Lo que cabe en un lote, con un objeto por macrobloque.
         let codifica = CapacidadCodec { codifica: true, ancho_maximo: 1920, alto_maximo: 1088, ..h264 };
         match self.ordenes() {
-            Some(Ordenes::Sandy) => alloc::vec![mpeg2, chica, codifica],
-            Some(Ordenes::Ivy | Ordenes::Haswell) => alloc::vec![mpeg2, h264, jpeg, codifica],
-            Some(Ordenes::Broadwell) => alloc::vec![mpeg2, h264, jpeg, vp8, codifica],
+            Some(Ordenes::Sandy) => alloc::vec![mpeg2, chica, vc1, codifica],
+            Some(Ordenes::Ivy | Ordenes::Haswell) => alloc::vec![mpeg2, h264, vc1, jpeg, codifica],
+            Some(Ordenes::Broadwell) => alloc::vec![mpeg2, h264, vc1, jpeg, vp8, codifica],
             None => Vec::new(),
         }
     }
@@ -355,12 +365,13 @@ impl Codecs {
             return Err(Fallo::nuevo(Causa::Argumento, "hay demasiados códecs abiertos"));
         }
         let ancho = p.ancho.div_ceil(16);
-        // En MPEG-2 entrelazado el alto va de dos en dos macrobloques.
+        // En MPEG-2 y VC-1 entrelazados el alto va de dos en dos macrobloques.
         let (estado, huecos, alto) = match p.norma {
             Norma::Mpeg2 => (Estado::Mpeg2(mpeg2::Estado::nuevo()), mpeg2::HUECOS, 2 * p.alto.div_ceil(32)),
             Norma::H264 => (Estado::H264(h264::Estado::nuevo()), h264::HUECOS, p.alto.div_ceil(16)),
             Norma::Jpeg => (Estado::Jpeg(jpeg::Estado::default()), 1, p.alto.div_ceil(16)),
             Norma::Vp8 => (Estado::Vp8(vp8::Estado::nuevo()), vp8::HUECOS, p.alto.div_ceil(16)),
+            Norma::Vc1 => (Estado::Vc1(vc1::Estado::nuevo()), vc1::HUECOS, 2 * p.alto.div_ceil(32)),
             n => return Err(Fallo::no_soportado(&format!("decodificar {:?} en esta gráfica", n))),
         };
         let (estado, huecos) = if p.codifica {
@@ -458,6 +469,7 @@ impl Codecs {
             Estado::H264(_) => h264::preparar(s, regs, bufers, cuadro, datos.direccion)?,
             Estado::Jpeg(_) => jpeg::preparar(s, regs, bufers, cuadro, datos.direccion)?,
             Estado::Vp8(_) => vp8::preparar(s, regs, bufers, cuadro, datos.direccion)?,
+            Estado::Vc1(_) => vc1::preparar(s, regs, bufers, cuadro, datos.direccion)?,
             Estado::Codificar(_) => return Err(Fallo::nuevo(Causa::Argumento, "el códec no decodifica")),
         };
         let mut hueco = None;

@@ -389,6 +389,7 @@ pub fn preparar(
             fila_filtro: 0,
             fila_bsd: filas.direccion,
             fila_mpr: 0,
+            planos: 0,
             datos,
         };
         cabecera(&mut c, ordenes, NORMA_MPEG2, SALIDA_SIN_FILTRO, &marco, &d);
