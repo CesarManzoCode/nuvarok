@@ -27,7 +27,7 @@ fn argumento(texto: String) -> Fallo {
     Fallo::nuevo(Causa::Argumento, texto)
 }
 
-fn dentro(z: &Zona2d, forma: &Forma) -> Result<(u32, u32, u32, u32), Fallo> {
+pub(crate) fn dentro(z: &Zona2d, forma: &Forma) -> Result<(u32, u32, u32, u32), Fallo> {
     let cabe = z.ancho > 0
         && z.alto > 0
         && z.x.checked_add(z.ancho).is_some_and(|f| f <= forma.ancho)
@@ -92,6 +92,13 @@ impl Intel {
     }
 
     pub(crate) fn operacion(&mut self, op: &Operacion2d) -> Result<u64, Fallo> {
+        // Un cuadro de video a RGB no lo hacen estos motores sino los de video.
+        if matches!(op.que, Que2d::Convertir | Que2d::Escalar { .. })
+            && self.bufers.get(&op.origen).and_then(|g| g.forma).is_some_and(|f| f.formato.con_croma())
+        {
+            let (video, motores) = self.video.as_mut().zip(self.copias.as_mut()).ok_or_else(|| Fallo::no_soportado("convertir video en esta gráfica"))?;
+            return video.presentar(&self.hw.mmio, &mut self.gestor, motores, op, &self.bufers);
+        }
         let (destino, forma_destino) = self.superficie(op.destino)?;
         // El motor de copias cuenta la separación entre líneas en 15 bits y
         // píxeles de hasta 4 bytes; lo demás va por las unidades de cálculo.

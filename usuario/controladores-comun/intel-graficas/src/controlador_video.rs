@@ -72,7 +72,7 @@ pub struct Intel {
     /// Los motores de copias, dibujo y cómputo, si arrancaron.
     pub(crate) copias: Option<Copias>,
     /// Los motores de video, donde se saben usar.
-    video: Option<Video>,
+    pub(crate) video: Option<Video>,
     /// El conector `n` es `enchufes[n - 1]`.
     enchufes: Vec<Enchufe>,
     conectados: Vec<bool>,

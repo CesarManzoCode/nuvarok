@@ -18,6 +18,7 @@ mod jpeg;
 mod lote;
 mod mfx;
 mod mpeg2;
+mod sfc;
 mod superficie;
 mod tasa;
 mod vp8;
@@ -32,7 +33,7 @@ use alloc::vec::Vec;
 use controlador::fallo::{Causa, Con, Fallo};
 use controlador::familias::video::codec::{CapacidadCodec, Codificado, Codificar, Decodificar, Norma, PedidoCodec, Tasa};
 use controlador::familias::video::EstadoTrabajo;
-use controlador::familias::video::tipos::Formato;
+use controlador::familias::video::tipos::{Formato, Operacion2d};
 
 use self::h264_codificar::Codificador;
 use self::lote::Lote;
@@ -169,6 +170,7 @@ pub(crate) struct Video {
     /// Dónde empiezan los registros del primero, con el que se codifica.
     registros: u32,
     vebox: usize,
+    sfc: sfc::Sfc,
     codecs: BTreeMap<u32, Abierto>,
     ultimo_codec: u32,
     ultimo: u64,
@@ -225,7 +227,7 @@ impl Video {
             Ok(vebox)
         });
         match puesto {
-            Ok(vebox) => Ok(Video { chip: *chip, lote, vista_lote, vdbox, registros, vebox, codecs: BTreeMap::new(), ultimo_codec: 0, ultimo: 0, turno: 0, avisos }),
+            Ok(vebox) => Ok(Video { chip: *chip, lote, vista_lote, vdbox, registros, vebox, sfc: Default::default(), codecs: BTreeMap::new(), ultimo_codec: 0, ultimo: 0, turno: 0, avisos }),
             Err(f) => {
                 motores.cerrar_video(mmio, gestor);
                 motores.desmapear_modulo(gestor, &lote);
@@ -414,6 +416,21 @@ impl Video {
         Ok(TRABAJO | self.ultimo)
     }
 
+    /// `operar` de un cuadro 4:2:0 a una superficie RGB, en la VEBOX y el SFC.
+    pub fn presentar(
+        &mut self,
+        mmio: &Mmio,
+        gestor: &mut Gestor,
+        motores: &mut Copias,
+        op: &Operacion2d,
+        bufers: &BTreeMap<u32, Guardado>,
+    ) -> Result<u64, Fallo> {
+        let mut mesa = Mesa { mmio, chip: &self.chip, gestor, motores, motor: 0, lote: (&self.lote, &self.vista_lote) };
+        self.sfc.presentar(&mut mesa, self.vebox, op, bufers)?;
+        self.ultimo += 1;
+        Ok(TRABAJO | self.ultimo)
+    }
+
     /// Si el número es de un trabajo de video.
     pub fn es_suyo(trabajo: u64) -> bool {
         trabajo & TRABAJO != 0
@@ -437,10 +454,12 @@ impl Video {
                 codificador.olvidar();
             }
         }
+        // Sus búferes se vuelven a crear en la siguiente conversión.
+        let mut mesa = Mesa { mmio, chip: &self.chip, gestor, motores, motor: 0, lote: (&self.lote, &self.vista_lote) };
+        self.sfc.soltar(&mut mesa);
         if !self.chip.discreta {
             return;
         }
-        let mut mesa = Mesa { mmio, chip: &self.chip, gestor, motores, motor: 0, lote: (&self.lote, &self.vista_lote) };
         for a in self.codecs.values_mut() {
             if let Tarea::Lee { lector: actual, .. } = &mut a.tarea
                 && let Some(nuevo) = lector(a.norma)
