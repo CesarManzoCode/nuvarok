@@ -166,6 +166,33 @@ pub fn origen_en_mosaico_y(c: &mut Vec<u32>, si: bool) {
     c.extend_from_slice(&[CARGAR_REGISTRO | 1, BCS_SWCTRL, ORIGEN_Y << 16 | u32::from(si)]);
 }
 
+/// Lo mismo para el destino.
+pub fn destino_en_mosaico_y(c: &mut Vec<u32>, si: bool) {
+    const BCS_SWCTRL: u32 = 0x2_2200;
+    const DESTINO_Y: u32 = 2;
+    c.extend_from_slice(&[CARGAR_REGISTRO | 1, BCS_SWCTRL, DESTINO_Y << 16 | if si { DESTINO_Y } else { 0 }]);
+}
+
+/// Como `copiar`, hacia una superficie en mosaico (su paso va en bytes y la
+/// orden lo lleva en palabras), desde su línea `linea`.
+pub fn copiar_a_mosaico(
+    c: &mut Vec<u32>,
+    gen8: bool,
+    destino: &Plana,
+    linea: u32,
+    origen: &Plana,
+    tam: (u32, u32),
+) -> Result<(), Fallo> {
+    const DESTINO_EN_MOSAICO: u32 = 1 << 11;
+    let desde = c.len();
+    let en_palabras = Plana { paso: destino.paso / 4, ..*destino };
+    copiar(c, gen8, &en_palabras, (0, linea), origen, (0, 0), tam, ESCRIBIR_RGB | ESCRIBIR_ALFA)?;
+    if let Some(orden) = c.get_mut(desde) {
+        *orden |= DESTINO_EN_MOSAICO;
+    }
+    Ok(())
+}
+
 /// Como `copiar`, desde una superficie en mosaico (su paso va en palabras),
 /// empezando en su línea `linea`.
 pub fn copiar_de_mosaico(

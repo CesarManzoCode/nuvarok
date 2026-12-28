@@ -19,9 +19,10 @@ use crate::mmio::Mmio;
 
 /// Palabras que caben en un lote de un cliente.
 pub const PALABRAS_DE_LOTE: usize = 16 * 1024;
-/// Las que caben en uno del módulo: un cuadro de video va entero en un lote y
-/// cada rebanada trae sus listas y pesos.
-pub const PALABRAS_DE_LOTE_PROPIO: usize = 64 * 1024;
+/// Las que caben en uno del módulo: un cuadro de video va entero en un lote,
+/// cada rebanada trae sus listas y pesos y al codificar hay un objeto por
+/// macrobloque.
+pub const PALABRAS_DE_LOTE_PROPIO: usize = 128 * 1024;
 /// Lotes que un espacio puede tener a la vez.
 const LOTES: usize = 4;
 /// Dónde quedan los lotes en el espacio de un cliente: debajo de lo suyo.

@@ -12,7 +12,7 @@ use biblioteca::tiempo::Instante;
 use biblioteca::{Aparato, Memoria};
 use controlador::familias::video::cuadro::Cuadro;
 use controlador::familias::video::tipos::*;
-use controlador::familias::video::{ControladorVideo, Decodificar, PedidoCodec, Reanudacion};
+use controlador::familias::video::{Codificado, Codificar, ControladorVideo, Decodificar, PedidoCodec, Reanudacion};
 use controlador::familias::Comun;
 use controlador::pci::{Dma, Registros};
 use controlador::modulo::Diario;
@@ -546,6 +546,15 @@ impl ControladorVideo for Intel {
     fn decodificar(&mut self, codec: u32, cuadro: &Decodificar<'_>) -> Result<u64, Fallo> {
         let motores = self.motores.as_mut().map_err(|f| f.clone())?;
         self.codecs.decodificar(&self.regs, &mut self.bufers, motores, codec, cuadro)
+    }
+
+    fn codificar(&mut self, codec: u32, cuadro: &Codificar) -> Result<u64, Fallo> {
+        let motores = self.motores.as_mut().map_err(|f| f.clone())?;
+        self.codecs.codificar(&self.regs, &mut self.bufers, motores, codec, cuadro)
+    }
+
+    fn tomar_codificado(&mut self, codec: u32, trabajo: u64) -> Result<Codificado, Fallo> {
+        self.codecs.tomar_codificado(codec, trabajo)
     }
 
     /// Estas generaciones no distinguen en sus páginas lo que se puede ejecutar.

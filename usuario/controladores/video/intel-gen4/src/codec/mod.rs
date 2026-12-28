@@ -1,4 +1,4 @@
-//! La decodificación de video por la unidad MFX.
+//! La decodificación y codificación de video por la unidad MFX.
 //!
 //! | Gráfica | Normas | Órdenes |
 //! |---|---|---|
@@ -26,6 +26,7 @@
 
 mod h264;
 mod h264_cab;
+mod h264_codificar;
 mod h264_listas;
 mod jpeg;
 mod vp8;
@@ -37,7 +38,7 @@ use alloc::format;
 use alloc::vec::Vec;
 
 use controlador::familias::video::tipos::Formato;
-use controlador::familias::video::{CapacidadCodec, Decodificar, Norma, PedidoCodec};
+use controlador::familias::video::{CapacidadCodec, Codificado, Codificar, Decodificar, Norma, PedidoCodec, Tasa};
 use controlador::{Causa, Fallo};
 
 use crate::chip::{Chip, Plataforma};
@@ -238,6 +239,7 @@ enum Estado {
     H264(h264::Estado),
     Jpeg(jpeg::Estado),
     Vp8(vp8::Estado),
+    Codificar(h264_codificar::Estado),
 }
 
 struct Sesion {
@@ -272,9 +274,10 @@ impl Sesion {
 
     fn soltar(self, regs: &Mmio, bufers: &mut Bufers) {
         let propios = match self.estado {
-            Estado::Jpeg(e) => [e.lineal, None],
-            Estado::Vp8(e) => [e.tabla, e.mapa],
-            _ => [None, None],
+            Estado::Jpeg(e) => [e.lineal, None, None],
+            Estado::Vp8(e) => [e.tabla, e.mapa, None],
+            Estado::Codificar(e) => [e.origen, e.flujo, e.anotado],
+            _ => [None, None, None],
         };
         for i in self.imagenes.into_iter().chain(self.vectores).chain([self.filas, self.datos]).chain(propios).flatten() {
             let _ = bufers.destruir(regs, i.id);
@@ -295,7 +298,7 @@ impl Codecs {
         Codecs { chip, revision, sesiones: BTreeMap::new(), siguiente: 0 }
     }
 
-    /// Las normas que se decodifican.
+    /// Las normas que se decodifican y las que se codifican.
     pub fn capacidades(&self) -> Vec<CapacidadCodec> {
         let mpeg2 = CapacidadCodec { norma: Norma::Mpeg2, codifica: false, ancho_maximo: 1920, alto_maximo: 1152, bits: 8 };
         let h264 = CapacidadCodec { norma: Norma::H264, codifica: false, ancho_maximo: 4096, alto_maximo: 2304, bits: 8 };
@@ -303,10 +306,12 @@ impl Codecs {
         let chica = CapacidadCodec { ancho_maximo: 1920, alto_maximo: 1152, ..h264 };
         let jpeg = CapacidadCodec { norma: Norma::Jpeg, ancho_maximo: 4096, alto_maximo: 4096, ..mpeg2 };
         let vp8 = CapacidadCodec { norma: Norma::Vp8, ..h264 };
+        // Lo que cabe en un lote, con un objeto por macrobloque.
+        let codifica = CapacidadCodec { codifica: true, ancho_maximo: 1920, alto_maximo: 1088, ..h264 };
         match self.ordenes() {
-            Some(Ordenes::Sandy) => alloc::vec![mpeg2, chica],
-            Some(Ordenes::Ivy | Ordenes::Haswell) => alloc::vec![mpeg2, h264, jpeg],
-            Some(Ordenes::Broadwell) => alloc::vec![mpeg2, h264, jpeg, vp8],
+            Some(Ordenes::Sandy) => alloc::vec![mpeg2, chica, codifica],
+            Some(Ordenes::Ivy | Ordenes::Haswell) => alloc::vec![mpeg2, h264, jpeg, codifica],
+            Some(Ordenes::Broadwell) => alloc::vec![mpeg2, h264, jpeg, vp8, codifica],
             None => Vec::new(),
         }
     }
@@ -322,17 +327,27 @@ impl Codecs {
     }
 
     pub fn abrir(&mut self, cliente: u32, p: &PedidoCodec) -> Result<u32, Fallo> {
-        if p.codifica {
-            return Err(Fallo::no_soportado("codificar video"));
-        }
+        let que = if p.codifica { "codificar" } else { "decodificar" };
         let capacidad = self
             .capacidades()
             .into_iter()
-            .find(|c| c.norma == p.norma)
-            .ok_or_else(|| Fallo::no_soportado(&format!("decodificar {:?} en esta gráfica", p.norma)))?;
+            .find(|c| c.norma == p.norma && c.codifica == p.codifica)
+            .ok_or_else(|| Fallo::no_soportado(&format!("{} {:?} en esta gráfica", que, p.norma)))?;
         if p.formato != Formato::Nv12 {
-            return Err(Fallo::no_soportado(&format!("decodificar a {:?} (sale NV12)", p.formato)));
+            return Err(Fallo::no_soportado(&format!("{} con {:?} (solo NV12)", que, p.formato)));
         }
+        if p.codifica && (p.ancho % 2 != 0 || p.alto % 2 != 0) {
+            return Err(Fallo::no_soportado("codificar un ancho o alto impar"));
+        }
+        // Sin el ritmo de cuadros no hay cómo repartir los bits por segundo.
+        let cuantizador = match p.tasa {
+            None => 26,
+            Some(Tasa::Fija { cuantizador }) => cuantizador,
+            Some(_) if p.codifica => {
+                return Err(Fallo::no_soportado("codificar con control de tasa (solo cuantizador fijo)"));
+            }
+            Some(_) => 26,
+        };
         if p.ancho == 0 || p.alto == 0 || p.ancho > capacidad.ancho_maximo || p.alto > capacidad.alto_maximo {
             return Err(Fallo::no_soportado(&format!("video de {}×{}", p.ancho, p.alto)));
         }
@@ -347,6 +362,11 @@ impl Codecs {
             Norma::Jpeg => (Estado::Jpeg(jpeg::Estado::default()), 1, p.alto.div_ceil(16)),
             Norma::Vp8 => (Estado::Vp8(vp8::Estado::nuevo()), vp8::HUECOS, p.alto.div_ceil(16)),
             n => return Err(Fallo::no_soportado(&format!("decodificar {:?} en esta gráfica", n))),
+        };
+        let (estado, huecos) = if p.codifica {
+            (Estado::Codificar(h264_codificar::Estado::nuevo(cuantizador)), 1)
+        } else {
+            (estado, huecos)
         };
         let marco = Marco { ancho, alto };
         let ordenes = self.ordenes().ok_or_else(|| Fallo::no_soportado("decodificar video en esta gráfica"))?;
@@ -378,6 +398,28 @@ impl Codecs {
         for id in suyos {
             let _ = self.cerrar(regs, bufers, id);
         }
+    }
+
+    /// Codifica un cuadro y da el número de su trabajo.
+    pub fn codificar(
+        &mut self,
+        regs: &Mmio,
+        bufers: &mut Bufers,
+        motores: &mut Motores,
+        id: u32,
+        cuadro: &Codificar,
+    ) -> Result<u64, Fallo> {
+        let s = self.sesiones.get_mut(&id).ok_or_else(|| Fallo::nuevo(Causa::Argumento, format!("no hay códec {}", id)))?;
+        h264_codificar::codificar(s, regs, bufers, motores, cuadro)
+    }
+
+    pub fn tomar_codificado(&mut self, id: u32, trabajo: u64) -> Result<Codificado, Fallo> {
+        let s = self.sesiones.get_mut(&id).ok_or_else(|| Fallo::nuevo(Causa::Argumento, format!("no hay códec {}", id)))?;
+        let Estado::Codificar(e) = &mut s.estado else {
+            return Err(Fallo::nuevo(Causa::Argumento, "el códec no codifica"));
+        };
+        e.tomar(trabajo)
+            .ok_or_else(|| Fallo::nuevo(Causa::Argumento, format!("no hay nada codificado del trabajo {}", trabajo)))
     }
 
     /// Decodifica un cuadro y da el número del trabajo que lo deja en `destino`.
@@ -416,6 +458,7 @@ impl Codecs {
             Estado::H264(_) => h264::preparar(s, regs, bufers, cuadro, datos.direccion)?,
             Estado::Jpeg(_) => jpeg::preparar(s, regs, bufers, cuadro, datos.direccion)?,
             Estado::Vp8(_) => vp8::preparar(s, regs, bufers, cuadro, datos.direccion)?,
+            Estado::Codificar(_) => return Err(Fallo::nuevo(Causa::Argumento, "el códec no decodifica")),
         };
         let mut hueco = None;
         for t in trabajos {

@@ -153,6 +153,30 @@ impl Motores {
         self.enviar(regs, bufers, i, DEL_MODULO, &c)
     }
 
+    /// Pasa una imagen NV12 lineal (sus dos planos, con el mismo paso) a una
+    /// en mosaico Y. El ancho va en bytes, múltiplo de cuatro.
+    pub(crate) fn a_mosaico(
+        &mut self,
+        regs: &Mmio,
+        bufers: &mut Bufers,
+        (destino, paso_destino): (u64, u32),
+        (luma, croma, paso): (u64, u64, u32),
+        (ancho, alto, linea_croma): (u32, u32, u32),
+    ) -> Result<u64, Fallo> {
+        let generacion = self.chip.generacion();
+        let mosaico = Plana { direccion: destino, paso: paso_destino, bytes: 4 };
+        let luma = Plana { direccion: luma, paso, bytes: 4 };
+        let croma = Plana { direccion: croma, paso, bytes: 4 };
+        let mut c = Vec::new();
+        ordenes::destino_en_mosaico_y(&mut c, true);
+        ordenes::copiar_a_mosaico(&mut c, generacion >= 8, &mosaico, 0, &luma, (ancho / 4, alto))?;
+        ordenes::copiar_a_mosaico(&mut c, generacion >= 8, &mosaico, linea_croma, &croma, (ancho / 4, alto.div_ceil(2)))?;
+        let i = self.indice_copias()?;
+        ordenes::invalidar(&mut c, ordenes::Clase::Copias, generacion, true, self.borrador(i)?);
+        ordenes::destino_en_mosaico_y(&mut c, false);
+        self.enviar(regs, bufers, i, DEL_MODULO, &c)
+    }
+
     /// Pasa `lineas` líneas enteras de un búfer en mosaico Y a uno lineal.
     pub(crate) fn aplanar(
         &mut self,
