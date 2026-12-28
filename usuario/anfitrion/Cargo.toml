@@ -28,5 +28,6 @@ sonido = { path = "../sonido" }
 video = { path = "../video" }
 buses = { path = "../buses" }
 impresion = { path = "../impresion" }
+integracion = { path = "../integracion" }
 wifi = { path = "../wifi" }
 camara = { path = "../camara" }

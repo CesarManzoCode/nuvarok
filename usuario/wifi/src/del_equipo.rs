@@ -15,9 +15,9 @@ use alloc::vec::Vec;
 
 use administrador::EntradaAparato;
 use controlador::buses::concesion::VariableEquipo;
+use controlador::del_equipo as comun;
 use controlador::fallo::{Con, Fallo};
-use controlador::smbios::{self, Equipo};
-use entorno::codec::{Escritor, Lector};
+use controlador::smbios::Equipo;
 use nv::interfaz::{GuidEfi, PLAZO_INFINITO, TipoObjeto, TipoRecurso};
 use nv::sinc::Mutex;
 use nv::tiempo::{Duracion, plazo_en};
@@ -56,42 +56,18 @@ const VARIABLES: [(&str, &GuidEfi); 18] = [
 ];
 
 /// Si en la lista hay una tarjeta cuyo fabricante usa estas variables: en las
-/// demás máquinas no se llama al firmware para nada.
+/// demás máquinas no se piden variables al firmware.
 pub fn hace_falta(lista: &[EntradaAparato]) -> bool {
     lista.iter().any(|e| e.fabricante == INTEL && (e.clase, e.subclase) == (0x02, 0x80))
 }
 
-/// Lee lo que hay. `efi` es el recurso de las variables y `acpi` el del SMBIOS; lo
-/// que falle queda anotado adentro y lo cuenta la tarjeta.
-pub fn reunir(efi: Result<Recurso, Error>, acpi: Result<Recurso, Error>) -> Result<Memoria, Error> {
-    let mut e = Escritor(Vec::new());
-    match acpi.and_then(|r| r.smbios()) {
-        Ok(tabla) => {
-            let q = smbios::leer(&tabla);
-            e.u32(1).texto(&q.fabricante).texto(&q.placa_fabricante).texto(&q.producto);
-        }
-        Err(x) => {
-            e.u32(0).texto(&format!("leer qué equipo es (SMBIOS): {} ({:?})", x.nombre(), x));
-        }
-    }
-    e.u32(VARIABLES.len() as u32);
-    for (nombre, guid) in VARIABLES {
-        e.texto(nombre);
-        let leida = match &efi {
-            Ok(r) => r.variable_efi_leer(nombre, guid).map(|(d, _)| d),
-            Err(x) => Err(*x),
-        };
-        match leida {
-            Ok(d) => e.u32(1).trozo(&d),
-            // Sin UEFI tampoco hay variables.
-            Err(Error::NoEncontrado | Error::NoSoportado) => e.u32(0),
-            Err(x) => e.u32(2).texto(&format!("{} ({:?})", x.nombre(), x)),
-        };
-    }
-    let todo = Escritor(Vec::with_capacity(e.0.len() + 4)).trozo(&e.0).0.clone();
-    let m = Memoria::crear(todo.len() as u64)?;
-    m.escribir(0, &todo)?;
-    Ok(m)
+/// Lee qué equipo es y, si `con_variables` (`hace_falta`), lo que hay de
+/// `VARIABLES` (`controlador::del_equipo`). El equipo se lee siempre: con su
+/// nombre se eligen archivos de firmware.
+pub fn reunir(efi: Result<Recurso, Error>, acpi: Result<Recurso, Error>, con_variables: bool) -> Result<Memoria, Error> {
+    let pedidas: &[(&str, &GuidEfi)] = if con_variables { &VARIABLES } else { &[] };
+    let variables: Vec<(&str, GuidEfi)> = pedidas.iter().map(|&(n, g)| (n, *g)).collect();
+    comun::reunir(efi, acpi, &variables, &[])
 }
 
 /// Contesta con lo de `reunir` a cada pedido que llegue por `canal`, hasta que el
@@ -102,7 +78,8 @@ pub fn atender(canal: &Canal, raiz: &Recurso) -> Error {
             Ok(p) => p,
             Err(e) => return e,
         };
-        let hecho = match reunir(raiz.derivar(TipoRecurso::VariablesEfi), raiz.derivar(TipoRecurso::Acpi)) {
+        let con_variables = p.datos.first() == Some(&1);
+        let hecho = match reunir(raiz.derivar(TipoRecurso::VariablesEfi), raiz.derivar(TipoRecurso::Acpi), con_variables) {
             Ok(m) => canal.responder_con_manijas(p.id, &0u32.to_le_bytes(), vec![m.en_manija()]).map_err(|f| f.error),
             Err(e) => canal.responder(p.id, &(-(e as i32)).to_le_bytes()),
         };
@@ -132,24 +109,29 @@ impl Fuente {
     /// Lo del equipo para la tarjeta `e`. Puede esperar al firmware: solo desde el
     /// hilo donde arranca su módulo.
     pub fn para(&self, e: &EntradaAparato) -> DelEquipo {
+        let con_variables = hace_falta(core::slice::from_ref(e));
         let mut dicho = self.dicho.tomar();
-        if let Some(d) = &*dicho {
+        // Lo ya reunido sirve, salvo que a esta tarjeta le falten las variables.
+        if let Some(d) = &*dicho
+            && (!con_variables || !d.variables.is_empty())
+        {
             return d.clone();
         }
-        if !hace_falta(core::slice::from_ref(e)) {
-            return DelEquipo::default();
-        }
-        match self.pedir() {
+        match self.pedir(con_variables) {
             Ok(m) => dicho.insert(DelEquipo::leer(&m)).clone(),
             // No se guarda: la próxima tarjeta lo vuelve a pedir.
-            Err(f) => DelEquipo { fallos: vec![format!("las variables de UEFI: {}", f)], ..DelEquipo::default() },
+            Err(f) => {
+                let mut d = dicho.clone().unwrap_or_default();
+                d.fallos.push(format!("lo que el equipo dice del Wi-Fi: {}", f));
+                d
+            }
         }
     }
 
-    fn pedir(&self) -> Result<Memoria, Fallo> {
+    fn pedir(&self, con_variables: bool) -> Result<Memoria, Fallo> {
         let lector = self.lector.tomar();
         let canal = lector.as_ref().ok_or_else(|| Fallo::protocolo("no se leyeron al arrancar y `sistema` todavía no dio por dónde pedirlas"))?;
-        let r = canal.llamar(&[], plazo_en(PLAZO_LECTOR)).con("pedírselas a `sistema`")?;
+        let r = canal.llamar(&[u8::from(con_variables)], plazo_en(PLAZO_LECTOR)).con("pedírselas a `sistema`")?;
         let codigo = r.datos.first_chunk::<4>().map_or(-(Error::FormatoInvalido as i32), |b| i32::from_le_bytes(*b));
         if codigo != 0 {
             return Err(Error::desde_codigo(i64::from(codigo)).unwrap_or(Error::FormatoInvalido)).con("`sistema` no pudo reunirlas");
@@ -175,37 +157,16 @@ impl DelEquipo {
     }
 
     fn entender(m: &Memoria) -> Result<DelEquipo, Fallo> {
-        let tamano = m.tamano().con("MemoriaTamano")?;
-        let mut cuatro = [0u8; 4];
-        m.leer(0, &mut cuatro).con("MemoriaLeer")?;
-        let largo = u32::from_le_bytes(cuatro);
-        if u64::from(largo) + 4 > tamano {
-            return Err(Fallo::protocolo("dicen ser más de lo que cabe"));
-        }
-        let mut todo = vec![0u8; largo as usize];
-        m.leer(4, &mut todo).con("MemoriaLeer")?;
-        DelEquipo::de_bytes(&todo).con("están mal formadas")
-    }
-
-    fn de_bytes(d: &[u8]) -> Result<DelEquipo, Error> {
-        let mut l = Lector(d);
-        let mut q = DelEquipo::default();
-        if l.u32()? == 1 {
-            q.equipo.fabricante = l.texto()?;
-            q.equipo.placa_fabricante = l.texto()?;
-            q.equipo.producto = l.texto()?;
-        } else {
-            q.fallos.push(l.texto()?);
-        }
-        for _ in 0..l.u32()? {
-            let nombre = l.texto()?;
-            let v = match l.u32()? {
-                0 => VariableEquipo::Falta,
-                1 => VariableEquipo::Datos(l.trozo()?.to_vec()),
-                _ => VariableEquipo::Fallo(l.texto()?),
-            };
-            q.variables.push((nombre, v));
-        }
-        Ok(q)
+        let l = comun::Leido::de_bytes(&comun::abrir(m)?).con("están mal formadas")?;
+        // Los módulos de Wi-Fi reciben el fabricante, el producto y quién hizo la
+        // placa.
+        let equipo = Equipo {
+            fabricante: l.equipo.fabricante,
+            placa_fabricante: l.equipo.placa_fabricante,
+            producto: l.equipo.producto,
+            ..Equipo::default()
+        };
+        let variables = l.variables.into_iter().map(|v| (v.nombre, v.valor)).collect();
+        Ok(DelEquipo { equipo, variables, fallos: l.fallos })
     }
 }

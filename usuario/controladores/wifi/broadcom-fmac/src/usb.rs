@@ -11,10 +11,10 @@ use alloc::vec::Vec;
 use controlador::buses::usb::{AparatoUsb, Pedido, TipoPunto, Transferencia};
 use controlador::familias::wifi::ErrorTx;
 use controlador::modulo::Diario;
-use controlador::{Avisos, Causa, Fallo, Firmware, espera};
+use controlador::{Avisos, Causa, Fallo, espera};
 
 use crate::eventos;
-use crate::firmware;
+use crate::firmware::{self, Archivos};
 use crate::transporte::{Recogido, Transporte};
 use crate::wl;
 
@@ -48,7 +48,7 @@ const PLAZO_MS: u32 = 2_000;
 pub struct Usb {
     aparato: Box<dyn AparatoUsb>,
     avisos: Avisos,
-    firmware: Firmware,
+    firmware: Archivos,
     interfaz: u8,
     entrada: u8,
     salida: u8,
@@ -66,7 +66,7 @@ impl Usb {
     pub fn nuevo(
         aparato: Box<dyn AparatoUsb>,
         avisos: Avisos,
-        firmware: Firmware,
+        firmware: Archivos,
         diario: &mut Diario,
     ) -> Result<Usb, Fallo> {
         let interfaces = aparato.interfaces();

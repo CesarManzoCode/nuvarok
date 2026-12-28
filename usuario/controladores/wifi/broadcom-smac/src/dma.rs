@@ -279,9 +279,23 @@ impl Anillos {
         self.tx.get(cola).is_some_and(AnilloTx::libre)
     }
 
+    /// Cuántas tramas más caben en la cola.
+    pub fn huecos(&self, cola: usize) -> usize {
+        self.tx.get(cola).map_or(0, |a| TRAMAS.saturating_sub(a.puestas.wrapping_sub(a.devueltas)))
+    }
+
     /// Pone una trama con su cabecera. `cookie` vuelve en su estado de envío.
     pub fn enviar(&mut self, d: &D11, cola: usize, cabecera: &[u8], trama: &[u8], cookie: u16) -> bool {
-        let motor = self.motor;
+        let puesta = self.poner(cola, cabecera, trama, cookie);
+        if puesta {
+            self.avisar(d, cola);
+        }
+        puesta
+    }
+
+    /// Escribe una trama en el anillo sin avisar al motor: las de un A-MPDU se
+    /// entregan juntas.
+    pub fn poner(&mut self, cola: usize, cabecera: &[u8], trama: &[u8], cookie: u16) -> bool {
         let Some(a) = self.tx.get_mut(cola) else { return false };
         if !a.libre() || cabecera.len() > HUECO_CABECERA || trama.len() > HUECO_TRAMA {
             return false;
@@ -294,9 +308,16 @@ impl Anillos {
         a.tabla.poner(2 * k + 1, a.datos.bus_en(en + HUECO_CABECERA), trama.len(), DESC_FIN | DESC_AVISAR);
         a.cookies[k] = cookie;
         a.puestas = a.puestas.wrapping_add(1);
-        publicar();
-        d.w32(a.base + motor.tx_indice(), ((2 * k + 2) % (TRAMAS * 2) * motor.descriptor()) as u32);
         true
+    }
+
+    /// Entrega al motor todo lo escrito en la cola.
+    pub fn avisar(&mut self, d: &D11, cola: usize) {
+        let motor = self.motor;
+        let Some(a) = self.tx.get_mut(cola) else { return };
+        publicar();
+        let hasta = (2 * (a.puestas % TRAMAS)) % (TRAMAS * 2);
+        d.w32(a.base + motor.tx_indice(), (hasta * motor.descriptor()) as u32);
     }
 
     /// El microcódigo dio por terminada la trama `cookie`: se liberan ella y las

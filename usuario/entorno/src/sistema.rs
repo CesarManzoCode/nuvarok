@@ -43,6 +43,9 @@ pub mod recibe {
     pub const BLUETOOTH: &str = "bluetooth";
     /// El servicio de impresión y escaneo: arranca con el primer pedido.
     pub const IMPRESION: &str = "impresion";
+    /// La integración con la máquina anfitriona; solo dentro de una máquina
+    /// virtual, y arranca con el primer pedido.
+    pub const INTEGRACION: &str = "integracion";
     pub const ENERGIA: &str = "politica-energia";
     /// Conexión con `disco` que puede escribir.
     pub const DISCO: &str = "disco";

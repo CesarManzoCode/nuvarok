@@ -188,7 +188,7 @@ impl Pci {
         let d = self.mapa.rtc_soc + REINICIO_SOC;
         let v = self.regs.leer32(d);
         self.regs.escribir32(d, v | bit);
-        espera::pausa_ms(ms);
+        espera::pausa_ms(u64::from(ms));
         self.regs.escribir32(d, v & !bit);
     }
 

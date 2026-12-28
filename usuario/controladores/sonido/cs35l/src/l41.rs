@@ -1,6 +1,11 @@
 //! CS35L41 sin el programa de su DSP: el sonido entra por el enlace y va
 //! directo al conversor, con ganancia fija. El equipo lo describe en su `_DSD`
 //! o, si no, está en la tabla por `_SUB` de `datos.rs`.
+//!
+//! Hay dos montajes: detrás de un códec de HD Audio (`CSC3551`, `CLSA0100/1`),
+//! con un I²S siempre a 48 kHz, y colgado del DSP de la máquina (`CSC3541`,
+//! `CLSA3541`), donde el reloj, el formato y la ranura los dice la topología y
+//! cada amplificador es su propio aparato con su `_DSD`.
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -12,7 +17,7 @@ use controlador::Fallo;
 use controlador::buses::acpi::{AparatoAcpi, Valor};
 use controlador::buses::gpio::LineaGpio;
 use controlador::buses::i2c::AparatoI2c;
-use controlador::familias::sonido::{CodecSonido, Enlace, Novedad, Punto, TipoEnlace};
+use controlador::familias::sonido::{CodecSonido, Enlace, EnlaceDigital, EnlaceI2s, FormatoI2s, Novedad, Punto, TipoEnlace};
 use controlador::familias::{Comun, Reanudacion};
 
 use crate::{Registros32, datos, dormir_ms, propiedad, reinicio_dsd, tomar_linea};
@@ -27,6 +32,14 @@ const PWR_CTRL1: u32 = 0x0000_2014;
 const PWR_CTRL2: u32 = 0x0000_2018;
 const PROTECCION: u32 = 0x0000_2034;
 const PADS_GPIO: u32 = 0x0000_242c;
+const PLL_RELOJ: u32 = 0x0000_2c04;
+const RELOJ_GLOBAL: u32 = 0x0000_2c0c;
+const MONITOR_FS: u32 = 0x0000_2d10;
+const SP_FORMATO: u32 = 0x0000_4808;
+const SP_ALTA_Z: u32 = 0x0000_480c;
+const SP_BITS_RX: u32 = 0x0000_4840;
+const DAC_FUENTE: u32 = 0x0000_4c00;
+const GPIO2_CTRL1: u32 = 0x0001_100c;
 const BST_PICO: u32 = 0x0000_3808;
 const BST_COEFICIENTES: u32 = 0x0000_3810;
 const BST_PENDIENTE: u32 = 0x0000_3814;
@@ -50,6 +63,19 @@ const OTP_ARRANCADO: u32 = 0x02;
 const OTP_CON_ERROR: u32 = 0x8000_0000;
 const ENCENDIDO_LISTO: u32 = 0x0100_0000;
 const APAGADO_LISTO: u32 = 0x0080_0000;
+
+/// Frecuencia de muestreo y su código en `GLOBAL_CLK_CTRL`.
+const FRECUENCIAS_FS: &[(u32, u32)] = &[
+    (8000, 0x11), (11025, 0x09), (12000, 0x01), (16000, 0x12), (22050, 0x0a), (24000, 0x02), (32000, 0x13),
+    (44100, 0x0b), (48000, 0x03), (88200, 0x0c), (96000, 0x04), (176400, 0x0d), (192000, 0x05),
+];
+/// (reloj de bit, código de `REFCLK_FREQ`, ventanas del monitor de trama).
+const RELOJES: &[(u32, u32, u32, u32)] = &[
+    (256_000, 0x0f, 292, 484), (384_000, 0x11, 196, 324), (512_000, 0x12, 148, 244), (705_600, 0x13, 100, 164),
+    (768_000, 0x15, 100, 164), (1_024_000, 0x17, 76, 124), (1_411_200, 0x19, 52, 84), (1_536_000, 0x1b, 52, 84),
+    (2_048_000, 0x1d, 40, 64), (2_822_400, 0x1f, 28, 44), (3_072_000, 0x21, 28, 44), (4_096_000, 0x24, 22, 34),
+    (5_644_800, 0x26, 16, 24), (6_144_000, 0x28, 16, 24), (12_288_000, 0x33, 0x10, 0x24), (24_576_000, 0x3b, 0x10, 0x24),
+];
 
 /// (bit en `IRQ1_STATUS1`, bit que lo suelta en `PROTECCION`, es del refuerzo, qué pasó).
 const AVERIAS: &[(u32, u32, bool, &str)] = &[
@@ -77,6 +103,24 @@ struct Cableado {
     refuerzo: Refuerzo,
     /// Recurso GPIO (contando solo los GPIO) y línea que lo reinician.
     reinicio: Option<(usize, usize)>,
+    /// Lo del amplificador colgado del DSP de la máquina; `None` detrás de HD
+    /// Audio.
+    plataforma: Option<Plataforma>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Pin {
+    invertido: bool,
+    salida: bool,
+    funcion: Option<u32>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Plataforma {
+    gpio1: Pin,
+    gpio2: Pin,
+    /// `cirrus,asp-sdout-hiz`.
+    alta_z: Option<u32>,
 }
 
 struct Amplificador {
@@ -127,8 +171,71 @@ impl Amplificador {
         cerrada?;
         self.regs.secuencia(datos::CALLAR)?;
         self.refuerzo()?;
-        self.pines()?;
-        self.regs.cambiar(SP_RANURAS_RX, 0x3f, if self.cableado.posicion == 1 { 1 } else { 0 })
+        match self.cableado.plataforma {
+            // Las ranuras van con el enlace.
+            Some(p) => self.pines_de_plataforma(&p),
+            None => {
+                self.pines()?;
+                self.regs.cambiar(SP_RANURAS_RX, 0x3f, if self.cableado.posicion == 1 { 1 } else { 0 })
+            }
+        }
+    }
+
+    /// GPIO1 y GPIO2 como los dice el `_DSD`.
+    fn pines_de_plataforma(&self, p: &Plataforma) -> Result<(), Fallo> {
+        for (registro, pin, mascara, desplazamiento) in
+            [(GPIO1_CTRL1, p.gpio1, 0x0003_0000, 16), (GPIO2_CTRL1, p.gpio2, 0x0700_0000, 24)]
+        {
+            let valor = u32::from(pin.invertido) << 12 | u32::from(!pin.salida) << 31;
+            self.regs.cambiar(registro, 0x8000_1000, valor)?;
+            if let Some(f) = pin.funcion {
+                self.regs.cambiar(PADS_GPIO, mascara, f.wrapping_shl(desplazamiento))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// El puerto serie como lo dice el enlace que armó la tarjeta.
+    fn configurar_enlace(&self, enlace: &Enlace) -> Result<(), Fallo> {
+        let EnlaceDigital::I2s(i2s) = enlace.digital else {
+            return Err(Fallo::no_soportado("el CS35L41 de este equipo va por I²S y la tarjeta le dio otro enlace"));
+        };
+        let EnlaceI2s { formato, bits_ranura, reloj_bit_hz, codec_amo, .. } = i2s;
+        let tipo = match formato {
+            FormatoI2s::I2s => 2,
+            FormatoI2s::DspA => 0,
+            otro => return Err(Fallo::no_soportado(&format!("el formato {:?} en el CS35L41", otro))),
+        };
+        let ancho = u32::from(bits_ranura);
+        if !matches!(ancho, 16 | 24 | 32) {
+            return Err(Fallo::no_soportado(&format!("ranuras de {} bits en el CS35L41", ancho)));
+        }
+        let frecuencia = enlace.formato.frecuencia;
+        let Some((_, fs)) = FRECUENCIAS_FS.iter().find(|(f, _)| *f == frecuencia) else {
+            return Err(Fallo::no_soportado(&format!("{} Hz en el CS35L41", frecuencia)));
+        };
+        let Some((_, codigo, fs1, fs2)) = RELOJES.iter().find(|r| r.0 == reloj_bit_hz) else {
+            return Err(Fallo::no_soportado(&format!("un reloj de bit de {} Hz en el CS35L41", reloj_bit_hz)));
+        };
+        // Si los relojes los pone el amplificador, es maestro de bit y de trama.
+        let amo = if codec_amo { 0x11 } else { 0 };
+        self.regs.cambiar(SP_FORMATO, 0xff00_0000 | 0x0700 | 0x55, ancho << 24 | tipo << 8 | amo)?;
+        self.regs.cambiar(RELOJ_GLOBAL, 0x1f, *fs)?;
+        self.regs.cambiar(SP_BITS_RX, 0x3f, enlace.formato.bits.min(ancho))?;
+        // El PLL toma el reloj de bit (fuente 0); se cambia en lazo abierto.
+        let querido = codigo << 5 | 0x10;
+        if self.regs.leer(PLL_RELOJ)? & (0x0800 | 0x07e0 | 0x10 | 0x07) != querido {
+            self.regs.cambiar(PLL_RELOJ, 0x0800, 0x0800)?;
+            self.regs.cambiar(PLL_RELOJ, 0x07e0, codigo << 5)?;
+            self.regs.cambiar(PLL_RELOJ, 0x10, 0)?;
+            self.regs.cambiar(PLL_RELOJ, 0x07, 0)?;
+            self.regs.cambiar(PLL_RELOJ, 0x0800, 0)?;
+            self.regs.cambiar(PLL_RELOJ, 0x10, 0x10)?;
+        }
+        self.regs.escribir(MONITOR_FS, fs1 | (fs2 << 12 & 0x00ff_f800))?;
+        // El izquierdo oye la ranura 0 y el derecho la 1.
+        let ranuras = if self.cableado.posicion == 1 { 1 } else { 1 << 8 };
+        self.regs.cambiar(SP_RANURAS_RX, 0x3f3f, ranuras)
     }
 
     /// Los recortes de fábrica van empaquetados bit a bit en la memoria OTP.
@@ -270,8 +377,18 @@ impl Amplificador {
             return Ok(());
         }
         self.sonando = true;
-        self.regs.secuencia(datos::CONFIGURACION)?;
-        self.regs.secuencia(datos::SIN_DSP)?;
+        match self.cableado.plataforma {
+            Some(p) => {
+                self.regs.escribir(DAC_FUENTE, 0x08)?;
+                if let Some(z) = p.alta_z.filter(|z| *z <= 3) {
+                    self.regs.cambiar(SP_ALTA_Z, 0x03, z)?;
+                }
+            }
+            None => {
+                self.regs.secuencia(datos::CONFIGURACION)?;
+                self.regs.secuencia(datos::SIN_DSP)?;
+            }
+        }
         let central = self.cableado.posicion == 2;
         self.regs.escribir(SP_ENABLES, 0x0001_0000 | if central { 0x0002_0000 } else { 0 })?;
         self.regs.escribir(DSP1_RX1_SRC, 0x08)?;
@@ -378,7 +495,10 @@ impl CodecSonido for Amplificador {
         self.fijar_volumen(punto, volumen, silencio)
     }
 
-    fn conectar(&mut self, _punto: u32, _enlace: &Enlace) -> Result<(), Fallo> {
+    fn conectar(&mut self, _punto: u32, enlace: &Enlace) -> Result<(), Fallo> {
+        if self.cableado.plataforma.is_some() && !self.sonando {
+            self.configurar_enlace(enlace)?;
+        }
         self.sonar()
     }
 
@@ -418,15 +538,55 @@ fn del_firmware(acpi: &dyn AparatoAcpi, direccion: u16) -> Result<Option<Cablead
     let (bobina, pico, condensador) =
         (medida("cirrus,boost-ind-nanohenry")?, medida("cirrus,boost-peak-milliamp")?, medida("cirrus,boost-cap-microfarad")?);
     let refuerzo = if bobina > 0 || pico > 0 || condensador > 0 { Refuerzo::Interno(bobina, pico, condensador) } else { Refuerzo::Externo };
-    Ok(Some(Cableado { posicion, refuerzo, reinicio: reinicio_dsd(acpi, i)? }))
+    Ok(Some(Cableado { posicion, refuerzo, reinicio: reinicio_dsd(acpi, i)?, plataforma: None }))
+}
+
+/// El amplificador colgado del DSP: propiedades sueltas en el `_DSD` de su
+/// aparato y la posición en su `_UID` (0 y 2 izquierdos, 1 y 3 derechos).
+fn de_plataforma(acpi: &dyn AparatoAcpi) -> Result<Cableado, Fallo> {
+    let de = |nombre: &str| -> Result<Option<u32>, Fallo> {
+        Ok(propiedad(acpi, nombre)?.and_then(|v| v.first().copied()).and_then(|v| u32::try_from(v).ok()))
+    };
+    let hay = |nombre: &str| -> Result<bool, Fallo> { Ok(propiedad(acpi, nombre)?.is_some()) };
+    if hay("cirrus,shared-boost-active")? || hay("cirrus,shared-boost-passive")? {
+        return Err(Fallo::no_soportado("el CS35L41 con el refuerzo compartido entre amplificadores"));
+    }
+    let tipo = de("cirrus,boost-type")?.unwrap_or(0);
+    let refuerzo = match tipo {
+        0 => {
+            let exigida = |nombre: &str| -> Result<u32, Fallo> {
+                de(nombre)?.ok_or_else(|| Fallo::protocolo(format!("el _DSD del amplificador no dice {}", nombre)))
+            };
+            Refuerzo::Interno(
+                exigida("cirrus,boost-ind-nanohenry")?,
+                exigida("cirrus,boost-peak-milliamp")?,
+                exigida("cirrus,boost-cap-microfarad")?,
+            )
+        }
+        1 => Refuerzo::Externo,
+        otro => return Err(Fallo::no_soportado(&format!("el refuerzo de tipo {} del CS35L41", otro))),
+    };
+    let pin = |n: u8| -> Result<Pin, Fallo> {
+        Ok(Pin {
+            invertido: hay(&format!("cirrus,gpio{}-polarity-invert", n))?,
+            salida: hay(&format!("cirrus,gpio{}-output-enable", n))?,
+            funcion: de(&format!("cirrus,gpio{}-src-select", n))?,
+        })
+    };
+    let plataforma = Plataforma { gpio1: pin(1)?, gpio2: pin(2)?, alta_z: de("cirrus,asp-sdout-hiz")? };
+    let posicion = u32::from(acpi.uid().bytes().next_back().is_some_and(|c| c.is_ascii_digit() && (c - b'0') % 2 == 1));
+    Ok(Cableado { posicion, refuerzo, reinicio: reinicio_dsd(acpi, 0)?, plataforma: Some(plataforma) })
 }
 
 fn cableado(acpi: &dyn AparatoAcpi, direccion: u16) -> Result<Cableado, Fallo> {
     let orden = usize::from(direccion != 0x40);
     let hid = acpi.hid();
+    if hid == "CSC3541" || hid == "CLSA3541" {
+        return de_plataforma(acpi);
+    }
     if hid == "CLSA0100" || hid == "CLSA0101" {
         let refuerzo = if hid == "CLSA0100" { Refuerzo::ExternoFijo } else { Refuerzo::Externo };
-        return Ok(Cableado { posicion: orden as u32, refuerzo, reinicio: Some((0, 0)) });
+        return Ok(Cableado { posicion: orden as u32, refuerzo, reinicio: Some((0, 0)), plataforma: None });
     }
     let sub = match acpi.tiene("_SUB") {
         true => match acpi.evaluar("_SUB", &[])? {
@@ -457,7 +617,7 @@ fn cableado(acpi: &dyn AparatoAcpi, direccion: u16) -> Result<Cableado, Fallo> {
         Some(n) => Some((usize::from(n), 0)),
         None => reinicio_dsd(acpi, i)?,
     };
-    Ok(Cableado { posicion: u32::from(posicion), refuerzo, reinicio })
+    Ok(Cableado { posicion: u32::from(posicion), refuerzo, reinicio, plataforma: None })
 }
 
 pub fn arrancar(i2c: Box<dyn AparatoI2c>) -> Result<Box<dyn CodecSonido>, Fallo> {

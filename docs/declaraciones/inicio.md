@@ -789,6 +789,7 @@ también su conexión con `buses` (`recibe::BUSES`), haya arrancado ya o no.
 
 `sistema` no recibe los archivos de controladores ni los de las pruebas: un mensaje lleva
 128 manijas.
+`integracion` solo se ofrece dentro de una máquina virtual y arranca con el primer pedido.
 
 ## Se toca libremente
 

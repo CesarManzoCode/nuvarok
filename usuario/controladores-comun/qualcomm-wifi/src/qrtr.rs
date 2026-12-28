@@ -29,7 +29,7 @@ pub struct Paquete {
 
 fn armar(tipo: u32, origen: u32, nodo: u32, puerto: u32, datos: &[u8]) -> Vec<u8> {
     let mut m = Armado::default();
-    m.u32(1).u32(tipo).u32(NODO).u32(origen).u32(0).u32(datos.len() as u32).u32(nodo).u32(puerto).bytes(datos).alinear();
+    m.u32(1).u32(tipo).u32(NODO).u32(origen).u32(0).u32(datos.len() as u32).u32(nodo).u32(puerto).bytes(datos).alinear(4);
     m.0
 }
 

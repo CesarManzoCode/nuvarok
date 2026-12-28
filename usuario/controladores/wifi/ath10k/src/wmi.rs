@@ -556,7 +556,7 @@ impl Dialecto {
                 c.u32(3).u32(1);
                 mac8(&mut c, &destino);
                 if !b.extra.is_empty() {
-                    c.u32(4).u32(b.extra.len() as u32).bytes(b.extra).alinear();
+                    c.u32(4).u32(b.extra.len() as u32).bytes(b.extra).alinear(4);
                 }
                 c.0
             }

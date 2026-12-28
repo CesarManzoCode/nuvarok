@@ -337,6 +337,10 @@ pub mod origen {
     /// Un tramo de un disco, USB o interno, leído y escrito por el propio
     /// servicio con una conexión suya con `usb` o con `disco`.
     pub const DISCO: u32 = 4;
+    /// Un sistema de archivos que atiende otro proceso: se adjunta el canal
+    /// con él (`archivos_remotos::servir`). Es como se montan las carpetas que
+    /// comparte la máquina anfitriona.
+    pub const REMOTO: u32 = 5;
 }
 
 /// `Peticion::opciones` de `DESMONTAR`.

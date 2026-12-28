@@ -1,5 +1,6 @@
-//! El VMMDev de VirtualBox: dice quién es el huésped, pone la hora y presta la
-//! memoria que el anfitrión pide. Apagar llega por el ACPI, no por aquí. Los
+//! El VMMDev de VirtualBox: dice quién es el huésped, pone la hora, presta la
+//! memoria que el anfitrión pide, atiende su interrupción y ofrece el puntero
+//! absoluto y las llamadas de HGCM. Apagar llega por el ACPI, no por aquí. Los
 //! datos, en I-084. Declaración: `docs/declaraciones/ctl-buses-vbox.md`.
 
 #![no_std]
@@ -7,11 +8,14 @@
 
 extern crate alloc;
 
+mod canales;
+mod hgcm;
 mod vmmdev;
 
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use biblioteca as nv;
@@ -19,14 +23,16 @@ use comun_globo::{Globo, PAGINAS_POR_BLOQUE};
 use controlador::familias::buses::{Buses, CambioBus, ControladorBuses, Ofrecido};
 use controlador::familias::{Comun, Reanudacion};
 use controlador::modulo::Diario;
-use controlador::pci::Dma;
+use controlador::pci::{Dma, Registros, Vectores};
 use controlador::remoto::acpi::Puertos;
 use controlador::{Causa, Con, Contexto, Fallo, Regla};
 use nv::Aparato;
 use nv::interfaz::{Paquete, modo_espera, senales};
 use nv::manija::Temporizador;
+use nv::sinc::Mutex;
 use nv::tiempo::{Duracion, plazo_en};
 
+use canales::Compartido;
 use vmmdev::Vmmdev;
 
 controlador::modulo! {
@@ -38,8 +44,17 @@ controlador::modulo! {
 }
 
 const AVISO_RELOJ: u32 = 0;
-const PERIODO_S: u64 = 1;
-const VUELTAS_POR_HORA: u32 = 60;
+const AVISO_INTERRUPCION: u32 = 1;
+const PERIODO_MS: u64 = 1000;
+/// Sin interrupción, con el puntero en uso.
+const PERIODO_SIN_INTERRUPCION_MS: u64 = 20;
+/// `hay sucesos` en la memoria del aparato (BAR 1).
+const HAY_SUCESOS: usize = 8;
+const SUCESO_HGCM: u32 = 1 << 1;
+const SUCESO_RATON: u32 = 1 << 9;
+/// Decirle que aquí se ve lo que se le pinta: así manda los tamaños.
+const PANTALLA_ADAPTABLE: u32 = 1 << 2;
+const HORA_CADA_MS: u64 = 60_000;
 const UMBRAL_DE_HORA_NS: u64 = 1_000_000_000;
 /// La versión de la interfaz que se habla y un sistema de 64 bits no conocido.
 const VERSION_DE_INTERFAZ: u32 = 0x0001_0004;
@@ -55,10 +70,13 @@ const BLOQUES_POR_VUELTA: u32 = 16;
 struct Modulo {
     /// Mientras viva, sus puertos siguen habilitados.
     _aparato: Aparato,
-    vmmdev: Vmmdev,
+    compartido: Arc<Mutex<Compartido>>,
+    interrupcion: Option<(Vectores, Registros)>,
     globo: Globo,
     reloj: Temporizador,
-    vueltas: u32,
+    /// Milisegundos desde el último ajuste de hora.
+    sin_ajustar: u64,
+    periodo_ms: u64,
     suspendido: bool,
     diario: Diario,
 }
@@ -74,16 +92,25 @@ fn informar_estado(vmmdev: &mut Vmmdev, estado: u32) -> Result<(), Fallo> {
     vmmdev.pedir(vmmdev::ESTADO, &mut c)
 }
 
-/// Lo que hay que decir al empezar y al despertar.
-fn presentarse(vmmdev: &mut Vmmdev) -> Result<(), Fallo> {
+fn capacidades(vmmdev: &mut Vmmdev, poner: u32, quitar: u32) -> Result<(), Fallo> {
+    let mut c = [0u8; 8];
+    c[0..4].copy_from_slice(&poner.to_le_bytes());
+    c[4..8].copy_from_slice(&quitar.to_le_bytes());
+    vmmdev.pedir(vmmdev::CAPACIDADES, &mut c)
+}
+
+/// Lo que hay que decir al empezar y al despertar. `sucesos`: los que
+/// interrumpen.
+fn presentarse(vmmdev: &mut Vmmdev, sucesos: u32) -> Result<(), Fallo> {
     let mut c = [0u8; 8];
     c[0..4].copy_from_slice(&VERSION_DE_INTERFAZ.to_le_bytes());
     c[4..8].copy_from_slice(&SISTEMA_DESCONOCIDO.to_le_bytes());
     vmmdev.pedir(vmmdev::INFORMACION, &mut c)?;
-    // Ningún suceso: se pregunta cada segundo y no se pide la interrupción.
     let mut filtro = [0u8; 8];
-    filtro[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+    filtro[0..4].copy_from_slice(&sucesos.to_le_bytes());
+    filtro[4..8].copy_from_slice(&(!sucesos).to_le_bytes());
     vmmdev.pedir(vmmdev::FILTRO_DE_SUCESOS, &mut filtro)?;
+    capacidades(vmmdev, PANTALLA_ADAPTABLE, 0)?;
     informar_estado(vmmdev, ACTIVO)
 }
 
@@ -107,17 +134,48 @@ fn cambio_de_globo(marcos: impl Iterator<Item = u64>, prestar: bool) -> Vec<u8> 
 }
 
 impl Modulo {
+    fn sucesos(&self) -> u32 {
+        if self.interrupcion.is_some() { SUCESO_HGCM | SUCESO_RATON | CAMBIO_DE_GLOBO } else { 0 }
+    }
+
     fn armar_reloj(&mut self) {
-        if let Err(e) = self.reloj.armar(plazo_en(Duracion::desde_s(PERIODO_S)), 100_000_000) {
+        let activo = self.interrupcion.is_none() && self.compartido.tomar().raton_activo;
+        self.periodo_ms = if activo { PERIODO_SIN_INTERRUPCION_MS } else { PERIODO_MS };
+        if let Err(e) = self.reloj.armar(plazo_en(Duracion::desde_ms(self.periodo_ms)), self.periodo_ms * 100_000) {
             self.diario.avisar(format!("TemporizadorArmar: {} ({:?})", e.nombre(), e));
         }
     }
 
+    /// Reconoce los sucesos que levantaron la interrupción y los atiende.
+    fn interrumpido(&mut self) -> Result<(), Fallo> {
+        let Some((vectores, memoria)) = &self.interrupcion else { return Ok(()) };
+        let mut sucesos = 0;
+        if memoria.leer8(HAY_SUCESOS) != 0 {
+            let mut c = [0u8; 4];
+            self.compartido.tomar().vmmdev.pedir(vmmdev::ACUSAR_SUCESOS, &mut c)?;
+            sucesos = u32::from_le_bytes(c);
+        }
+        vectores.confirmar(0)?;
+        if sucesos & SUCESO_RATON != 0 {
+            self.compartido.tomar().leer_raton()?;
+        }
+        if sucesos & SUCESO_HGCM != 0 {
+            self.compartido.tomar().recoger_llamadas()?;
+        }
+        if sucesos & CAMBIO_DE_GLOBO != 0 {
+            self.inflar()?;
+        }
+        Ok(())
+    }
+
     /// Acerca el globo a la meta, en bloques de 1 MiB.
     fn inflar(&mut self) -> Result<(), Fallo> {
+        let compartido = Arc::clone(&self.compartido);
+        let mut guarda = compartido.tomar();
+        let vmmdev = &mut guarda.vmmdev;
         let mut c = [0u8; 12];
         c[8..12].copy_from_slice(&CAMBIO_DE_GLOBO.to_le_bytes());
-        self.vmmdev.pedir(vmmdev::META_DEL_GLOBO, &mut c)?;
+        vmmdev.pedir(vmmdev::META_DEL_GLOBO, &mut c)?;
         let (meta, total) = (palabra(&c, 0), palabra(&c, 4));
         if meta > total {
             return Err(Fallo::protocolo(format!("VirtualBox pide prestar {} MiB de {}", meta, total)));
@@ -133,14 +191,14 @@ impl Modulo {
                     break;
                 }
                 let mut pedido = cambio_de_globo(bloque.marcos(), true);
-                self.vmmdev.pedir(vmmdev::CAMBIAR_GLOBO, &mut pedido)?;
+                vmmdev.pedir(vmmdev::CAMBIAR_GLOBO, &mut pedido)?;
                 self.globo.guardar(bloque);
             } else if self.globo.paginas() > meta {
                 let Some(bloque) = self.globo.sacar() else {
                     break;
                 };
                 let mut pedido = cambio_de_globo(bloque.marcos(), false);
-                if let Err(f) = self.vmmdev.pedir(vmmdev::CAMBIAR_GLOBO, &mut pedido) {
+                if let Err(f) = vmmdev.pedir(vmmdev::CAMBIAR_GLOBO, &mut pedido) {
                     // VirtualBox lo sigue teniendo: no se puede usar.
                     self.globo.guardar(bloque);
                     return Err(f);
@@ -169,18 +227,31 @@ impl Comun for Modulo {
     fn suspender(&mut self) -> Vec<String> {
         self.suspendido = true;
         self.reloj.cancelar().ok();
-        if let Err(f) = informar_estado(&mut self.vmmdev, INACTIVO) {
+        let mut c = self.compartido.tomar();
+        if let Err(f) = c.suspender() {
             self.diario.avisar(format!("{}", f));
         }
+        if let Err(f) = capacidades(&mut c.vmmdev, 0, PANTALLA_ADAPTABLE) {
+            self.diario.avisar(format!("{}", f));
+        }
+        if let Err(f) = informar_estado(&mut c.vmmdev, INACTIVO) {
+            self.diario.avisar(format!("{}", f));
+        }
+        drop(c);
         alloc::vec![String::from("VMMDev quieto")]
     }
 
     fn reanudar(&mut self) -> Result<Reanudacion, Fallo> {
         self.suspendido = false;
-        presentarse(&mut self.vmmdev)?;
+        let sucesos = self.sucesos();
         let mut notas = Vec::new();
-        if let Err(f) = ajustar_hora(&mut self.vmmdev) {
-            notas.push(format!("hora: {}", f));
+        {
+            let mut c = self.compartido.tomar();
+            presentarse(&mut c.vmmdev, sucesos)?;
+            c.despertar()?;
+            if let Err(f) = ajustar_hora(&mut c.vmmdev) {
+                notas.push(format!("hora: {}", f));
+            }
         }
         self.armar_reloj();
         Ok(Reanudacion { retomado: true, perdidas: 0, notas })
@@ -189,21 +260,43 @@ impl Comun for Modulo {
 
 impl ControladorBuses for Modulo {
     fn ofrecer(&mut self) -> Vec<(String, Ofrecido)> {
-        Vec::new()
+        let canales = canales::ofrecidos(&self.compartido);
+        canales.into_iter().map(|(lugar, c)| (String::from(lugar), Ofrecido::Anfitrion(c))).collect()
     }
 
     fn atender(&mut self, numero: u32, _paquete: &Paquete) -> Vec<CambioBus> {
-        if numero != AVISO_RELOJ || self.suspendido {
+        if self.suspendido {
             return Vec::new();
         }
-        if let Err(f) = self.inflar() {
+        if numero == AVISO_INTERRUPCION {
+            if let Err(f) = self.interrumpido() {
+                self.diario.avisar(format!("VMMDev: {}", f));
+            }
+            return Vec::new();
+        }
+        if numero != AVISO_RELOJ {
+            return Vec::new();
+        }
+        let vueltas = {
+            let mut c = self.compartido.tomar();
+            let r = c.recoger_llamadas().and_then(|()| c.leer_raton());
+            if let Err(f) = r {
+                self.diario.avisar(format!("VMMDev: {}", f));
+            }
+            self.sin_ajustar = self.sin_ajustar.saturating_add(self.periodo_ms);
+            self.sin_ajustar >= HORA_CADA_MS
+        };
+        // El globo se mira cada segundo aunque el reloj vaya más seguido.
+        if (self.sin_ajustar % PERIODO_MS < self.periodo_ms)
+            && let Err(f) = self.inflar()
+        {
             self.diario.avisar(format!("globo: {}", f));
         }
-        self.vueltas = self.vueltas.wrapping_add(1);
-        if self.vueltas.is_multiple_of(VUELTAS_POR_HORA)
-            && let Err(f) = ajustar_hora(&mut self.vmmdev)
-        {
-            self.diario.avisar(format!("hora: {}", f));
+        if vueltas {
+            self.sin_ajustar = 0;
+            if let Err(f) = ajustar_hora(&mut self.compartido.tomar().vmmdev) {
+                self.diario.avisar(format!("hora: {}", f));
+            }
         }
         self.armar_reloj();
         Vec::new()
@@ -223,15 +316,38 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorBuses>, Fallo> {
     // SEGURIDAD: el núcleo los habilitó con `bar` y `_aparato` los mantiene.
     let puertos = unsafe { Puertos::habilitados(base, largo.min(16) as u16, Box::new(())) };
     let dominio = nv::anfitrion::dominio_directo().con("el dominio de DMA sin traducción")?;
-    let mut vmmdev = Vmmdev::nuevo(puertos, &Dma::de(dominio, 32))?;
-    presentarse(&mut vmmdev)?;
+    let dma = Dma::de(dominio, 32);
+    let mut vmmdev = Vmmdev::nuevo(puertos, &dma)?;
+    // Sin interrupción todo sigue funcionando, preguntando cada tanto.
+    let interrupcion = Registros::bar(&aparato, 1, HAY_SUCESOS + 4)
+        .and_then(|memoria| Ok((Vectores::pedir(&aparato, &avisos, AVISO_INTERRUPCION, 1, 1)?, memoria)));
+    let interrupcion = match interrupcion {
+        Ok(i) => Some(i),
+        Err(f) => {
+            diario.avisar(format!("sin la interrupción del VMMDev: {}", f));
+            None
+        }
+    };
+    let sucesos = if interrupcion.is_some() { SUCESO_HGCM | SUCESO_RATON | CAMBIO_DE_GLOBO } else { 0 };
+    presentarse(&mut vmmdev, sucesos)?;
     if let Err(f) = ajustar_hora(&mut vmmdev) {
         diario.avisar(format!("hora: {}", f));
     }
     let reloj = Temporizador::crear().con("TemporizadorCrear")?;
     avisos.observar(AVISO_RELOJ, reloj.manija(), senales::VENCIDO, modo_espera::ACTIVIDAD)?;
     let globo = Globo::nuevo(64)?;
-    let mut modulo = Modulo { _aparato: aparato, vmmdev, globo, reloj, vueltas: 0, suspendido: false, diario };
+    let compartido = Arc::new(Mutex::new(Compartido::nuevo(vmmdev, dma)));
+    let mut modulo = Modulo {
+        _aparato: aparato,
+        compartido,
+        interrupcion,
+        globo,
+        reloj,
+        sin_ajustar: 0,
+        periodo_ms: PERIODO_MS,
+        suspendido: false,
+        diario,
+    };
     modulo.armar_reloj();
     Ok(Box::new(modulo))
 }

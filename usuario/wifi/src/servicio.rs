@@ -9,17 +9,19 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
+use administrador::publicado::codigo_bus;
 use administrador::{Cliente as Administrador, EntradaAparato, Obtenido};
 use biblioteca as nv;
 use controlador::cargador::{Cargado, Modulos};
 use controlador::catalogo::Cliente as Catalogo;
 use controlador::Identidad;
 use controlador::buses::acpi::AparatoAcpi;
-use controlador::buses::concesion::{PCI_CON_FIRMWARE, PciConFirmware};
-use controlador::fallo::Fallo as Falla;
+use controlador::buses::concesion::{PCI_CON_FIRMWARE, PciConFirmware, SDIO_CON_EQUIPO, SdioConEquipo};
+use controlador::fallo::{Con, Fallo as Falla};
 use controlador::familias::wifi::Wifi;
 use controlador::gestor::{Ajustes, Cambio, Clave, Entrega, Entregar, Gestor, Nuevo, Politica, VecinoPropio};
 use controlador::modulo::{AparatoModulo, Familia};
+use controlador::remoto;
 use controlador::remoto::acpi::{FuenteGpio, Local, SinGpio};
 use controlador::remoto::gpio::PorAdministrador;
 use entorno::codec::{Escritor, Lector};
@@ -110,6 +112,9 @@ fn al_entregar(administrador: Administrador, catalogo: Arc<Catalogo>, gpio: Arc<
     Arc::new(move |_id: u32, e: &EntradaAparato, que: Obtenido| -> Result<Entrega, Falla> {
         let aparato = match que {
             Obtenido::Pci(a) => a,
+            Obtenido::Remoto(canal) if e.bus == codigo_bus::SDIO => {
+                return con_equipo(&administrador, &catalogo, e, canal, &fuente);
+            }
             otro => return Ok(Entrega::Igual(otro)),
         };
         let id = Identidad::otro(PCI_CON_FIRMWARE, &[&format!("{:04x}:{:04x}", e.fabricante, e.aparato)]);
@@ -128,6 +133,25 @@ fn al_entregar(administrador: Administrador, catalogo: Arc<Catalogo>, gpio: Arc<
         let conexion = PciConFirmware { aparato, acpi, equipo: dicho.equipo, variables: dicho.variables, fallos };
         Ok(Entrega::Modulo(AparatoModulo::Otro { bus: String::from(PCI_CON_FIRMWARE), conexion: Box::new(conexion) }))
     })
+}
+
+/// Una función SDIO con el nombre del equipo, si su módulo la pide así.
+fn con_equipo(administrador: &Administrador, catalogo: &Catalogo, e: &EntradaAparato, canal: Canal, fuente: &Fuente) -> Result<Entrega, Falla> {
+    let identidad = administrador.identidad(e).con("administrador: IDENTIDAD")?;
+    let (Some(fabricante), Some(aparato)) = (identidad.valores.first(), identidad.valores.get(1)) else {
+        return Ok(Entrega::Igual(Obtenido::Remoto(canal)));
+    };
+    let id = Identidad::otro(SDIO_CON_EQUIPO, &[&format!("{:04x}:{:04x}", fabricante, aparato)]);
+    if !catalogo.candidatos(&id)?.iter().any(|c| c.familia == Wifi::NOMBRE) {
+        return Ok(Entrega::Igual(Obtenido::Remoto(canal)));
+    }
+    let sdio = Box::new(remoto::sdio::Cliente::nuevo(canal)?);
+    let dicho = fuente.para(e);
+    for f in &dicho.fallos {
+        eprintln!("wifi: {}", f);
+    }
+    let conexion = SdioConEquipo { sdio, equipo: dicho.equipo };
+    Ok(Entrega::Modulo(AparatoModulo::Otro { bus: String::from(SDIO_CON_EQUIPO), conexion: Box::new(conexion) }))
 }
 
 pub fn correr(

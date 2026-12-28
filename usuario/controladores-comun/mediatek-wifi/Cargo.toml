@@ -1,0 +1,17 @@
+# Lo que comparten los módulos de Wi-Fi MediaTek (mt792x, mt76x, mt7601u y
+# mt7915): los buses PCIe y USB del chip, los anillos WFDMA, las órdenes al MCU
+# y la carga de firmware «connac», las tramas 802.11 y las capacidades.
+[package]
+name = "mediatek-wifi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+path = "src/lib.rs"
+test = false
+bench = false
+
+[dependencies]
+biblioteca = { path = "../../biblioteca" }
+controlador = { path = "../../controlador" }

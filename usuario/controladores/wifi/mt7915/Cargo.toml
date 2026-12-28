@@ -1,0 +1,17 @@
+[package]
+name = "ctl-wifi-mt7915"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "../../enlace.rs"
+
+[[bin]]
+name = "ctl-wifi-mt7915"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+biblioteca = { path = "../../../biblioteca" }
+controlador = { path = "../../../controlador" }
+mediatek-wifi = { path = "../../../controladores-comun/mediatek-wifi" }

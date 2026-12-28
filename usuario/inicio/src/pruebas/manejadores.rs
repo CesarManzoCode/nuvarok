@@ -109,11 +109,24 @@ fn conexion(administrador: Option<&Administrador>) -> Result<Option<Canal>, Fall
 /// archivos del paquete de arranque.
 fn entregar_lo_suyo(ctx: &Ctx, programas: &[ProgramaInicial], indice: usize, wifi_del_equipo: bool, entregas: &mut Vec<Entrega>) -> Result<(), Falla> {
     let m = &MANEJADORES[indice];
-    if wifi_del_equipo && m.nombre == wifi::NOMBRE_CANAL {
+    if m.nombre == wifi::NOMBRE_CANAL {
         // Solo lo leído: el servicio no recibe el recurso de las variables de UEFI.
         let raiz = ctx.raiz()?;
-        let memoria = wifi::del_equipo::reunir(raiz.derivar(TipoRecurso::VariablesEfi), raiz.derivar(TipoRecurso::Acpi)).en("reunir lo que el equipo dice del Wi-Fi")?;
+        let memoria = wifi::del_equipo::reunir(raiz.derivar(TipoRecurso::VariablesEfi), raiz.derivar(TipoRecurso::Acpi), wifi_del_equipo).en("reunir lo que el equipo dice del Wi-Fi")?;
         entregas.push(Entrega { manija: memoria.en_manija(), papel: papel::PROGRAMA, indice: 0, nombre: String::from(wifi::del_equipo::ARCHIVO) });
+    }
+    if m.nombre == sonido::NOMBRE_CANAL {
+        // Igual que al wifi: la tabla y las variables que usa, sin los recursos.
+        let raiz = ctx.raiz()?;
+        let archivos = sonido::del_equipo::reunir(
+            raiz.derivar(TipoRecurso::VariablesEfi),
+            raiz.derivar(TipoRecurso::Acpi),
+            raiz.derivar(TipoRecurso::MemoriaFisica),
+        )
+        .en("reunir lo que el sonido usa del equipo")?;
+        for (nombre, memoria) in archivos {
+            entregas.push(Entrega { manija: memoria.en_manija(), papel: papel::PROGRAMA, indice: 0, nombre: String::from(nombre) });
+        }
     }
     for &(tipo, nombre) in m.recursos {
         let recurso = ctx.raiz()?.derivar(tipo).en("RecursoDerivar")?;

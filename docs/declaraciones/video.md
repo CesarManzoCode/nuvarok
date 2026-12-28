@@ -139,6 +139,9 @@ En los dos casos se vuelve a programar el modo fijado (o el del firmware) y se
 avisa `RECUPERADO` (`a` = 1 si se perdió la memoria de video).
 
 Los avisos de un suscriptor lento se guardan en su buzón y salen cuando hay lugar, menos el vsync, que lo repone el siguiente. ([E-288](../errores/E-288.md); 2026-12-23, escrito, sin probar en la máquina real).
+### Máquinas virtuales
+Un conector virtual admite cualquier modo, no solo los que lista: cuando cambia el que
+prefiere (la ventana del anfitrión) se avisa como un cambio de monitor.
 
 ## Cómo se agrega una gráfica
 1. Crear `usuario/controladores/video/<nombre>`, paquete `ctl-video-<nombre>`, como dice

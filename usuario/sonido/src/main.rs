@@ -36,6 +36,7 @@ use biblioteca as nv;
 use controlador::catalogo;
 use nv::interfaz::{TipoObjeto, papel};
 use nv::{Canal, Error, Inicio, eprintln};
+use sonido::del_equipo::Recibido;
 use sonido::{NOMBRE_CANAL, NOMBRE_CANAL_APARATOS, servir};
 
 nv::programa!(principal);
@@ -63,5 +64,8 @@ fn principal(mut inicio: Inicio) -> i64 {
         Some(m) if m.tipo == Some(TipoObjeto::Canal) => Some(Arc::new(catalogo::Cliente::nuevo(Canal::desde_manija(m.manija)))),
         _ => None,
     };
-    servir(canal, aparatos, catalogo, None)
+    // Lo del equipo, leído por quien lo lanzó; sin él, los módulos que lo usan
+    // siguen sin ello.
+    let del_equipo = Recibido::de(inicio.tomar_programas().into_iter().map(|p| (p.nombre, p.memoria)));
+    servir(canal, aparatos, catalogo, del_equipo, None)
 }

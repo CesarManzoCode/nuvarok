@@ -65,6 +65,7 @@ pub mod comun {
 const IOCTL: u32 = 0x408;
 const IOCTL_RELOJ: u32 = 0x0001;
 const IOCTL_FORZAR: u32 = 0x0002;
+const IOST: u32 = 0x500;
 const RESET: u32 = 0x800;
 const EN_RESET: u32 = 0x0001;
 
@@ -268,6 +269,38 @@ impl Chip {
         let ioctl = placa.leer32(n.envoltura + IOCTL)?;
         let reset = placa.leer32(n.envoltura + RESET)?;
         Ok(ioctl & (IOCTL_FORZAR | IOCTL_RELOJ) == IOCTL_RELOJ && reset & EN_RESET == 0)
+    }
+
+    /// Los bits propios del núcleo (IOCTL: reloj, forzar y los que cada uno
+    /// define). En el plano de fondo antiguo son la mitad alta de TMSLOW.
+    pub fn marcas(&self, placa: &dyn Placa, n: Nucleo) -> Result<u32, Fallo> {
+        if self.sb {
+            return Ok(placa.leer32(n.base + SB_TMSLOW)? >> 16);
+        }
+        placa.leer32(n.envoltura + IOCTL)
+    }
+
+    /// Escribe los bits propios sin reiniciar el núcleo.
+    pub fn poner_marcas(&self, placa: &dyn Placa, n: Nucleo, marcas: u32) -> Result<(), Fallo> {
+        let d = if self.sb {
+            let v = placa.leer32(n.base + SB_TMSLOW)? & 0xFFFF;
+            placa.escribir32(n.base + SB_TMSLOW, v | marcas << 16)?;
+            n.base + SB_TMSLOW
+        } else {
+            placa.escribir32(n.envoltura + IOCTL, marcas)?;
+            n.envoltura + IOCTL
+        };
+        placa.leer32(d)?;
+        Ok(())
+    }
+
+    /// Lo que el núcleo dice de sí (IOST; en el plano antiguo, la mitad alta
+    /// de TMSHIGH).
+    pub fn estado(&self, placa: &dyn Placa, n: Nucleo) -> Result<u32, Fallo> {
+        if self.sb {
+            return Ok(placa.leer32(n.base + SB_TMSHIGH)? >> 16);
+        }
+        placa.leer32(n.envoltura + IOST)
     }
 
     /// Deja el núcleo en reset con los bits `en_reset` de su IOCTL.

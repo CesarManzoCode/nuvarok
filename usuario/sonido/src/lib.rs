@@ -57,6 +57,7 @@ extern crate self as sonido;
 
 mod captura;
 mod conversion;
+pub mod del_equipo;
 mod fallo;
 mod informe;
 mod manejador;

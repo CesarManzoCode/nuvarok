@@ -104,7 +104,7 @@ pub struct Dp {
 }
 
 fn fallo_de_banco() -> Fallo {
-    Fallo::nuevo(Causa::Sistema, "no hay memoria para los descriptores de enlace")
+    Fallo::nuevo(Causa::Sistema(biblioteca::Error::SinMemoria), "no hay memoria para los descriptores de enlace")
 }
 
 impl Dp {

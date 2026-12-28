@@ -1,5 +1,5 @@
 //! Los amplificadores de altavoces Cirrus Logic por I²C, unidos por I²S a un
-//! códec de HD Audio: CS35L41 (`l41`) y CS35L54/56/57 (`l56`). Cada aparato de
+//! códec de HD Audio o al DSP de la máquina: CS35L41 (`l41`) y CS35L54/56/57 (`l56`). Cada aparato de
 //! I²C es un amplificador; el equipo los describe en su ACPI.
 
 #![no_std]
@@ -28,6 +28,8 @@ controlador::modulo! {
     nombre: "ctl-sonido-cs35l",
     familia: Sonido,
     reglas: &[
+        Regla::acpi("CSC3541"),
+        Regla::acpi("CLSA3541"),
         Regla::acpi("CSC3551"),
         Regla::acpi("CLSA0100"),
         Regla::acpi("CLSA0101"),

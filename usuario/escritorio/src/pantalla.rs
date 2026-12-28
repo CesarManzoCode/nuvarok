@@ -20,7 +20,7 @@ use nv::tiempo::{Duracion, Instante, plazo_en};
 use video::cliente::{Cliente, ErrorVideo, Superficie, Suscripcion};
 use video::interfaz::{CambioPantalla, CambioPlano, Modo, Senal};
 use video::protocolo::varias::{GraficaRed, HEREDADA, PantallaRed, cuando, es, estado_grafica, puede};
-use video::protocolo::{CuerpoCopia, ENTRADAS_GAMA, EstadoRed, Rectangulo, evento, formato, operacion};
+use video::protocolo::{CuerpoCopia, ENTRADAS_GAMA, EstadoRed, Rectangulo, evento, formato, operacion, tipo_conector};
 
 use crate::cursor::LADO;
 use crate::dano::Danos;
@@ -102,6 +102,27 @@ struct Eleccion {
     aviso: Option<String>,
     /// Lo que la persona dijo de ese monitor, sin su lugar: es el origen del plano.
     preferencia: Option<Preferencia>,
+}
+
+/// Un modo de cualquier medida para una pantalla virtual, que no usa los
+/// tiempos: solo dicen que son 60 cuadros por segundo.
+fn modo_libre(ancho: u32, alto: u32) -> Modo {
+    Modo {
+        ancho,
+        alto,
+        reloj_khz: u32::try_from(u64::from(ancho) * u64::from(alto) * 60 / 1000).unwrap_or(u32::MAX),
+        h_total: ancho,
+        h_sinc_inicio: ancho,
+        h_sinc_fin: ancho,
+        v_total: alto,
+        v_sinc_inicio: alto,
+        v_sinc_fin: alto,
+        h_positivo: false,
+        v_positivo: false,
+        entrelazado: false,
+        vic: 0,
+        preferido: false,
+    }
 }
 
 fn elegir(video: &Cliente, estilo: &Estilo) -> Result<Eleccion, String> {
@@ -240,6 +261,10 @@ pub struct Pantalla {
     fallidas: Vec<ClaveVista>,
     /// Gráficas a las que ya se les pidió volver a tener corriente.
     despertadas: Vec<u32>,
+    /// El tamaño que pide la ventana del anfitrión, en una pantalla virtual.
+    medida: Option<(u32, u32)>,
+    /// El último tamaño preferido que dijo su controlador: conector y medida.
+    preferido_visto: Option<(u32, u32, u32)>,
     /// El último cuadro pedido con aviso: su marca y hasta cuándo se espera.
     aviso: Option<(u64, Instante)>,
     marca: u64,
@@ -287,6 +312,8 @@ impl Pantalla {
             puente: None,
             puente_al_dia: false,
             medido: false,
+            medida: None,
+            preferido_visto: None,
             cursor: None,
             punta: (0, 0),
             puesto: None,
@@ -690,8 +717,11 @@ impl Pantalla {
                 None => return Err(e),
             },
         };
-        let Eleccion { conector, modo, aviso, preferencia } = nueva;
+        let Eleccion { conector, mut modo, aviso, preferencia } = nueva;
         self.avisos.extend(aviso);
+        if estilo.modo.trim() == "automatico" && preferencia.as_ref().is_none_or(|p| p.modo.is_none()) {
+            modo = self.de_la_ventana(conector, modo);
+        }
         if conector == self.conector && modo == self.modo && preferencia == self.vestido.preferencia {
             return Ok(false);
         }
@@ -721,6 +751,41 @@ impl Pantalla {
         (self.fijado, self.oculta) = (false, 0);
         self.repintar();
         Ok(true)
+    }
+
+    /// El anfitrión pide que la pantalla mida esto; lo aplica `cambiar_modo`.
+    pub fn pedir_medida(&mut self, ancho: u32, alto: u32) {
+        self.medida = Some((ancho, alto));
+    }
+
+    /// En una pantalla virtual con el modo en automático, el que sigue a la
+    /// ventana del anfitrión; en las demás, `modo`.
+    fn de_la_ventana(&mut self, conector: u32, modo: Modo) -> Modo {
+        let virtual_ = self.video.conectores().is_ok_and(|c| {
+            c.iter().any(|k| k.datos.id == conector && k.datos.tipo == tipo_conector::OTRO)
+        });
+        if !virtual_ {
+            return modo;
+        }
+        let modos = self.video.modos(conector).unwrap_or_default();
+        // Lo que ahora prefiere el controlador: cambia con la ventana en los
+        // que se lo dice su propio aparato.
+        if let Some(p) = modos.iter().find(|m| m.preferido) {
+            let visto = Some((conector, p.ancho, p.alto));
+            if self.preferido_visto != visto && (self.preferido_visto.is_some() || self.medida.is_none()) {
+                self.medida = Some((p.ancho, p.alto));
+            }
+            self.preferido_visto = visto;
+        }
+        let Some((ancho, alto)) = self.medida else { return modo };
+        if (modo.ancho, modo.alto) == (ancho, alto) {
+            return modo;
+        }
+        modos
+            .iter()
+            .find(|m| m.ancho == ancho && m.alto == alto && !m.entrelazado)
+            .copied()
+            .unwrap_or_else(|| modo_libre(ancho, alto))
     }
 
     /// Otra gráfica con un monitor, si la principal no tiene ninguno.

@@ -14,8 +14,13 @@ zonas_protegidas: []
 ## Qué hace y qué promete
 Lo común de los chips de Broadcom: reconocer el chip, recorrer sus núcleos (AI
 y SB), apagarlos y reiniciarlos, medir su memoria, soltar su procesador,
-preparar la NVRAM y leer la SPROM u OTP (revisiones 8 a 11). Quien la usa da el
-acceso al plano de fondo (`Placa`): sirve igual sobre PCIe o SDIO.
+preparar la NVRAM y leer la SPROM u OTP (revisiones 8 a 11; en la BCM4331
+suelta mientras tanto las líneas del amplificador de fuera, que comparten
+patillas). Deja leer y
+cambiar las marcas de control de un núcleo y leer su estado, para quien gobierna
+relojes y reinicios propios de ese núcleo (las capas físicas de las SoftMAC).
+Quien la usa da el acceso al plano de fondo (`Placa`): sirve igual sobre PCIe o
+SDIO.
 
 ## Se toca libremente
 Añadir identificadores de chip y de núcleo, contra la fuente.

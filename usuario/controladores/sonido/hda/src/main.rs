@@ -8,18 +8,13 @@
 
 extern crate alloc;
 
-mod controlador_hda;
-mod enlace;
-mod flujo;
-mod memoria_dma;
-mod rarezas;
-mod registros;
 mod tarjeta;
 
 use alloc::boxed::Box;
 
 use controlador::familias::sonido::{Componente, Sonido};
 use controlador::{Contexto, Fallo, Regla};
+use hda_comun::{codecs, controlador_hda, enlace, flujo, registros};
 
 controlador::modulo! {
     nombre: "ctl-sonido-hda",
