@@ -61,7 +61,8 @@ y lleva su comentario `// SEGURIDAD:`.
   `esperar_asincrono`, propiedades, `en_bruto`, `desde_bruto`,
   `soltar_sin_cerrar`.
 - `Aparato::suscribir_eventos(recurso, puerto, clave)` (`AparatoEventos`) y
-  `Aparato::suscribir_errores(puerto, clave)` (`AparatoErrores`).
+  `Aparato::suscribir_errores(puerto, clave)` (`AparatoErrores`),
+  `Aparato::reinicio_propio(reiniciar)` (`AparatoReinicioPropio`, antes y después).
 - `Recurso::pantalla()` (`PantallaObtener`) y
   `cambiar_pantalla(Some((memoria, desplazamiento, info)) | None)`
   (`PantallaCambiar`; `None` es la del firmware); en `llamada`,
@@ -184,8 +185,10 @@ mismo código, las mismas variables y las mismas manijas:
   tomado quedan así: se terminan haciendo que sus hilos salgan.
 - Los rangos de reparo, los avisos y los puertos son de cada proceso.
 - Un pánico termina el proceso de quien lo tuvo y el primero, después de correr
-  lo registrado con `panico::al_morir(fn())`, que es donde el programa termina
-  los demás (sin tomar ningún `Mutex` ni reservar memoria).
+  todo lo registrado con `panico::al_morir(fn())` (hasta 16 funciones, en orden;
+  contesta `false` si no cabe), que es donde el programa termina los demás y un
+  módulo devuelve su aparato (sin tomar ningún `Mutex` ni reservar memoria). Un
+  módulo con una función ahí no se descarga.
 
 ### `dinamico`
 - Lo que el cargador dinámico le pasa a un programa enlazado con bibliotecas

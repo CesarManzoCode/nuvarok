@@ -302,6 +302,13 @@ Investigación: [I-023](../investigacion/externa/I-023.md).
   función PCI: el núcleo guarda su configuración antes y la repone después;
   con otro dueño de la función, `Ocupado`. Es el reinicio de los módems PCIe
   que no vuelven con FLR (ficha I-106).
+- `AparatoReinicioPropio` (298): lo mismo para el aparato que se reinicia con
+  sus propios registros y pierde sus BAR (el modo 1 de las tarjetas AMD, ficha
+  I-123). El dueño llama antes y después; se guarda y se repone el dispositivo
+  entero, también las funciones que no son suyas (el sonido de la gráfica), con
+  su MSI. Las interrupciones y el bus maestro del dueño se piden de nuevo; sus
+  BAR mapeados siguen valiendo. Si se va a medias, se repone antes de entregarlo
+  otra vez. (2026-12-27, sin compilar ni probar.)
 - `AparatoConfigEscribir` conserva los bits del núcleo (ver zona protegida)
   y deja el resto; con `CONFIGURACION` levantada
   ([nucleo-ancla](nucleo-ancla.md)) escribe todo. Pasar de D3 a D0 con reinicio suave revoca sus

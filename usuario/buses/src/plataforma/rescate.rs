@@ -53,8 +53,7 @@ static HUECOS_DE: [Hueco; HUECOS] = [const {
 /// `acpi`: el recurso con que se alcanza el controlador embebido; tiene que vivir
 /// mientras viva el proceso.
 pub fn registrar(equipo: u32, rescates: &[Rescate], aparato: Option<&AparatoAcpi>, acpi: Option<&Recurso>) -> bool {
-    nv::panico::al_morir(rescatar);
-    let mut todos = true;
+    let mut todos = nv::panico::al_morir(rescatar);
     for r in rescates {
         let Some(h) = HUECOS_DE.iter().find(|h| h.clase.load(Ordering::Acquire) == 0) else { return false };
         h.equipo.store(equipo, Ordering::Relaxed);

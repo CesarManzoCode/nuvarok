@@ -154,6 +154,11 @@ impl Escritor {
         }
     }
 
+    /// Bits escritos.
+    pub fn largo(&self) -> usize {
+        self.bytes.len() * 8 - ((8 - self.usados) % 8) as usize
+    }
+
     pub fn bytes(self) -> Vec<u8> {
         self.bytes
     }

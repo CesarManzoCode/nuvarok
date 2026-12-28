@@ -119,6 +119,7 @@ pub mod operacion {
     pub const DECODIFICAR: u32 = 56;
     pub const CODIFICAR: u32 = 57;
     pub const TOMAR_CODIFICADO: u32 = 58;
+    pub const AJUSTAR_GRAFICAS: u32 = 59;
 }
 
 /// Eventos a los suscriptores (bits de la máscara y `EventoVideo::tipo`).

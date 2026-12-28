@@ -24,17 +24,20 @@ use crate::llamada;
 /// Código de salida de un proceso que terminó por un pánico.
 pub const CODIGO_PANICO: i64 = -1;
 
+/// Cuántas funciones de `al_morir` caben a la vez.
+const LUGARES: usize = 16;
+
 /// Lo que guarda este archivo (`compartido`).
 pub(crate) struct Propios {
     /// 1 mientras algún hilo está imprimiendo su pánico.
     imprimiendo: AtomicU32,
-    /// Función de `al_morir` (0 = ninguna).
-    al_morir: AtomicUsize,
+    /// Funciones de `al_morir`, seguidas desde el principio (0 = lugar libre).
+    al_morir: [AtomicUsize; LUGARES],
 }
 
 impl Propios {
     pub(crate) const fn nuevos() -> Propios {
-        Propios { imprimiendo: AtomicU32::new(0), al_morir: AtomicUsize::new(0) }
+        Propios { imprimiendo: AtomicU32::new(0), al_morir: [const { AtomicUsize::new(0) }; LUGARES] }
     }
 }
 
@@ -42,26 +45,37 @@ fn propios() -> &'static Propios {
     &estaticos().panico
 }
 
-/// `true` si la función de `al_morir` está en el rango de direcciones dado.
+/// `true` si alguna función de `al_morir` está en el rango de direcciones dado.
 pub(crate) fn registrado_en(inicio: usize, fin: usize) -> bool {
-    (inicio..fin).contains(&propios().al_morir.load(Ordering::Acquire))
+    propios().al_morir.iter().any(|f| (inicio..fin).contains(&f.load(Ordering::Acquire)))
 }
 
-/// Registra lo que corre después de imprimir un pánico y antes de terminar,
-/// para que un programa de varios procesos termine los demás. Corre en el hilo
-/// del pánico, que puede tener tomado cualquier `Mutex`: no debe tomar ninguno
-/// ni reservar memoria.
-pub fn al_morir(funcion: fn()) {
-    propios().al_morir.store(funcion as usize, Ordering::Release);
+/// Registra algo que corre después de imprimir un pánico y antes de terminar:
+/// que un programa de varios procesos termine los demás, o que un módulo
+/// devuelva el aparato a su automático. Corren todas, en el orden en que se
+/// registraron; registrar otra vez la misma no la repite. Corren en el hilo del
+/// pánico, que puede tener tomado cualquier `Mutex`: no deben tomar ninguno ni
+/// reservar memoria. `false`: ya no quedan lugares y no se registró.
+#[must_use]
+pub fn al_morir(funcion: fn()) -> bool {
+    let nueva = funcion as usize;
+    // Los lugares se ocupan en orden: la misma no puede estar más adelante.
+    propios().al_morir.iter().any(|lugar| match lugar.compare_exchange(0, nueva, Ordering::AcqRel, Ordering::Acquire) {
+        Ok(_) => true,
+        Err(puesta) => puesta == nueva,
+    })
 }
 
 /// Final de un pánico ya impreso: termina el programa.
 fn terminar_programa() -> ! {
-    let funcion = propios().al_morir.swap(0, Ordering::AcqRel);
-    if funcion != 0 {
-        // SEGURIDAD: el único valor distinto de 0 que se guarda es un `fn()`.
-        let funcion: fn() = unsafe { core::mem::transmute::<usize, fn()>(funcion) };
-        funcion();
+    // Cada una se quita antes de correrla: si entra en pánico, siguen las demás.
+    for lugar in &propios().al_morir {
+        let funcion = lugar.swap(0, Ordering::AcqRel);
+        if funcion != 0 {
+            // SEGURIDAD: el único valor distinto de 0 que se guarda es un `fn()`.
+            let funcion: fn() = unsafe { core::mem::transmute::<usize, fn()>(funcion) };
+            funcion();
+        }
     }
     if let Ok(primero) = hilo::proceso_propio() {
         // Si es el proceso de este hilo, la llamada ya no vuelve.

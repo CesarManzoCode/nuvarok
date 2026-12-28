@@ -4,9 +4,10 @@
 //! Un acceso de cliente que falla detiene a su motor hasta que se le da página
 //! (E-206). Por eso los avisos se atienden también mientras se espera un trabajo.
 
-use super::concentrador::{FalloMemoria, GENERAL, GRAFICO};
+use super::concentrador::FalloMemoria;
 use super::espacios::Espacios;
-use super::interrupciones::{self as i, Entrada, Interrupciones};
+use super::generacion::{Aviso, Parte};
+use super::interrupciones::{Entrada, Interrupciones};
 use crate::interfaz::{Motor, Registros};
 use alloc::format;
 use alloc::rc::Rc;
@@ -93,30 +94,21 @@ impl Sucesos {
     fn atender(&self) -> Vec<Evento> {
         let mut eventos = Vec::new();
         self.interrupciones.atender(&*self.regs, |e| {
-            let evento = match (e.cliente, e.fuente) {
-                (i::CLIENTE_CP, i::CP_FIN_DE_TRABAJO) => {
-                    // Bits 2 y 3: qué microprocesador; el 0 es el de gráficos.
-                    self.valla(if e.anillo >> 2 & 3 == 0 { Motor::Graficos } else { Motor::Computo })
-                }
-                (i::CLIENTE_SDMA0, i::SDMA_AVISO) => self.valla(Motor::Copias),
-                (i::CLIENTE_CP, i::CP_ORDEN_DESCONOCIDA | i::CP_REGISTRO_PRIVILEGIADO | i::CP_INSTRUCCION_PRIVILEGIADA) => {
+            let evento = match self.espacios.generacion().aviso(&e) {
+                Aviso::Fin(motor) => self.valla(motor),
+                Aviso::Rechazo(que) => {
                     self.rechazos.set(self.rechazos.get() + 1);
-                    let que = match e.fuente {
-                        i::CP_ORDEN_DESCONOCIDA => "una orden desconocida",
-                        i::CP_REGISTRO_PRIVILEGIADO => "un registro privilegiado",
-                        _ => "una instrucción privilegiada",
-                    };
                     Evento::OrdenRechazada(format!(
                         "el CP rechazó {que}: anillo {:#x}, VMID {}, datos {:x?}",
                         e.anillo, e.vmid, e.datos
                     ))
                 }
-                (i::CLIENTE_MMHUB | i::CLIENTE_GFXHUB, _) => match self.fallo(&e) {
+                Aviso::Fallo(parte) => match self.fallo(&e, parte) {
                     Some(f) => Evento::FalloMemoria(f),
                     None => return,
                 },
-                (i::CLIENTE_PANTALLA, _) => Evento::Pantalla(e),
-                _ => Evento::Otro(e),
+                Aviso::Pantalla => Evento::Pantalla(e),
+                Aviso::Otro => Evento::Otro(e),
             };
             eventos.push(evento);
         });
@@ -130,9 +122,9 @@ impl Sucesos {
     }
 
     /// Anota el fallo y le da página al acceso. `None` si ya estaba anotado.
-    fn fallo(&self, e: &Entrada) -> Option<FalloMemoria> {
-        let grafico = e.cliente == i::CLIENTE_GFXHUB;
-        let estado = if grafico { GRAFICO } else { GENERAL }.tomar_estado_fallo(&*self.regs);
+    fn fallo(&self, e: &Entrada, parte: Parte) -> Option<FalloMemoria> {
+        let grafico = parte == Parte::Grafico;
+        let estado = self.espacios.generacion().tomar_estado_fallo(&*self.regs, parte);
         let mut f = FalloMemoria {
             grafico,
             direccion: u64::from(e.datos[0]) << 12 | u64::from(e.datos[1] & 0xf) << 44,

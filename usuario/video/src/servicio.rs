@@ -7,6 +7,7 @@
 //!
 //! Todo corre en un hilo, salvo el arranque de cada gráfica, que tiene el suyo.
 
+mod ajustes;
 mod codecs;
 mod graficas;
 mod heredada;
@@ -38,7 +39,7 @@ use self::graficas::{Activo, Grafica, Listos, MODULOS};
 use self::codecs::Codec;
 use self::salida::{Salida, Superficie};
 use self::varias::Puesta;
-use crate::protocolo::varias::{EventoPantalla, HEREDADA};
+use crate::protocolo::varias::{AjustesGrafica, EventoPantalla, HEREDADA};
 use crate::protocolo::{EventoVideo, evento};
 use crate::{Entregas, RECURSO_MEMORIA_FISICA, RECURSO_PANTALLA, RECURSO_PUERTOS};
 
@@ -80,6 +81,8 @@ enum Vsync {
 struct Conexion {
     clave: u64,
     canal: Canal,
+    /// Puede fijar lo de la energía de las gráficas.
+    mando: bool,
     /// Con qué gráfica trabaja (`TRABAJAR_EN`); `None`: con la principal.
     grafica: Option<u32>,
     /// Su espacio en ella, si ya lo abrió: la gráfica y el cliente.
@@ -106,6 +109,8 @@ pub(crate) struct Servicio {
     siguiente_grafica: u32,
     /// La principal que eligió la persona.
     preferida: Option<u32>,
+    /// Lo fijado de la energía: se repone tras despertar o reiniciarse.
+    ajustes: AjustesGrafica,
     /// Las que llegan por otros buses.
     gestor: Option<Gestor<Video>>,
     /// Lo fijado en cada pantalla por `CAMBIAR`: gráfica y conector.
@@ -177,6 +182,7 @@ impl Servicio {
             graficas: Vec::new(),
             siguiente_grafica: 0,
             preferida: None,
+            ajustes: AjustesGrafica::default(),
             gestor: None,
             puestas: BTreeMap::new(),
             codecs: BTreeMap::new(),
@@ -206,7 +212,8 @@ impl Servicio {
         // El firmware deja la imagen sin audio: se enciende en la salida que
         // ya está a la vista.
         s.encender_audio();
-        s.agregar_conexion(canal)?;
+        // La primera es la de quien levantó el servicio.
+        s.agregar_conexion(canal, true)?;
         Ok(s)
     }
 
@@ -267,11 +274,11 @@ impl Servicio {
         }
     }
 
-    fn agregar_conexion(&mut self, canal: Canal) -> Result<(), Error> {
+    fn agregar_conexion(&mut self, canal: Canal, mando: bool) -> Result<(), Error> {
         let clave = self.siguiente_clave;
         self.puerto.observar(&canal, clave, senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL)?;
         self.siguiente_clave += 1;
-        self.conexiones.push(Conexion { clave, canal, grafica: None, dibujo: None, trabajos: Vec::new(), suscripcion: None });
+        self.conexiones.push(Conexion { clave, canal, mando, grafica: None, dibujo: None, trabajos: Vec::new(), suscripcion: None });
         Ok(())
     }
 
@@ -353,6 +360,8 @@ impl Servicio {
                     self.revisar_otras();
                     self.vigilar_motores();
                     self.vigilar_otras();
+                    // Al conectar un monitor no todas avisan.
+                    self.adoptar();
                 }
             }
         }
@@ -403,6 +412,7 @@ impl Servicio {
                     self.avisar_cuadro(principal, conector, instante);
                 }
                 Suceso::Recuperado { perdio_memoria } => {
+                    self.reponer_ajustes(principal);
                     if perdio_memoria {
                         self.olvidar_espacios(principal);
                         self.reponer_pantalla();
@@ -423,10 +433,15 @@ impl Servicio {
     fn atender_sucesos_de(&mut self, id: u32, sucesos: Vec<Suceso>) {
         for suceso in sucesos {
             match suceso {
-                Suceso::Conectores => self.revisar_otras(),
+                Suceso::Conectores => {
+                    self.revisar_otras();
+                    // Puede ser la primera con un monitor.
+                    self.adoptar();
+                }
                 Suceso::Vsync { conector, instante } => self.avisar_cuadro(id, conector, instante),
                 Suceso::Entro { conector, marca, instante } => self.avisar_pantalla(evento::ENTRO, id, conector, marca, instante),
                 Suceso::Recuperado { perdio_memoria } => {
+                    self.reponer_ajustes(id);
                     if perdio_memoria {
                         self.olvidar_espacios(id);
                         self.reponer_puestas(id);
@@ -613,6 +628,9 @@ impl Servicio {
         }
         bien &= self.reponer_pantalla();
         self.reponer_puestas(principal);
+        for id in self.en_marcha() {
+            self.reponer_ajustes(id);
+        }
         if bien {
             self.cuenta_energia.retomados += 1;
         } else {

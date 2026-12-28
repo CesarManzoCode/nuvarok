@@ -143,6 +143,9 @@ redes Wi-Fi ni el punto de acceso compartido.
 - Dentro de una máquina virtual le dice a [integracion](integracion.md) quién entra al
   escritorio y le da sus conexiones con `archivos`.
 
+**Gráficas.** El aplicador lleva las claves `grafica.*` al servicio [video](video.md) por una
+conexión con mando; con todo de fábrica y sin nada fijado antes no le dice nada.
+
 **Teclado.** Las claves `teclado.*` llegan por el aplicador. Las teclas de la
 máquina las cumple un hilo aparte (`teclas.rs`), también con el escritorio
 abierto; suspender y apagar, el anfitrión. En la terminal, la ventana de

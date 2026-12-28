@@ -1,5 +1,6 @@
 //! Sombreadores incluidos, en código de máquina de gfx90c con su fuente al
-//! lado, y la descripción de los que trae un cliente.
+//! lado, y la descripción de los que trae un cliente. Los de RDNA, con su
+//! contrato, están en `rdna`.
 //!
 //! Se ensamblaron con `llvm-mc -arch=amdgcn -mcpu=gfx90c -show-encoding`; al
 //! construir la imagen no se ensambla nada.
@@ -13,6 +14,8 @@
 use alloc::boxed::Box;
 use alloc::format;
 
+use super::estado::Forma;
+use super::rdna::programas::Ensamblado;
 use crate::interfaz::{Bufer, Clase, Falla, MemoriaVideo, R};
 
 /// Vértices: posición por la matriz de la tabla; color y coordenadas pasan.
@@ -228,15 +231,36 @@ pub enum Incluido {
 }
 
 const PASO: usize = 256;
-/// Tamaño de la memoria de los incluidos: una página, con uno cada 256 bytes. Lo
+const PASO_RDNA: usize = 512;
+/// Tamaño de la memoria de los incluidos: una página, con uno cada `paso`. Lo
 /// que sobra lleva `s_nop`, porque el motor lee instrucciones por adelantado.
 pub const LARGO_INCLUIDOS: usize = 4096;
 const NO_HACER_NADA: u32 = 0xBF80_0000;
+/// `s_code_end`: con lo que se rellena en RDNA.
+const FIN_DEL_CODIGO: u32 = 0xBF9F_0000;
+
+fn paso(forma: Forma) -> usize {
+    if forma.rdna.is_some() { PASO_RDNA } else { PASO }
+}
 
 impl Incluido {
     const TODOS: [Incluido; 4] = [Incluido::Vertices, Incluido::Color, Incluido::Textura, Incluido::TexturaAlfa];
 
-    pub fn codigo(self) -> &'static [u32] {
+    /// El de RDNA, si la gráfica lo es.
+    fn ensamblado(self, forma: Forma) -> Option<&'static Ensamblado> {
+        let p = forma.rdna?.programas;
+        Some(match self {
+            Incluido::Vertices => &p.vertices,
+            Incluido::Color => &p.color,
+            Incluido::Textura => &p.textura,
+            Incluido::TexturaAlfa => &p.textura_alfa,
+        })
+    }
+
+    pub fn codigo(self, forma: Forma) -> &'static [u32] {
+        if let Some(e) = self.ensamblado(forma) {
+            return e.codigo;
+        }
         match self {
             Incluido::Vertices => &VERTICES,
             Incluido::Color => &COLOR,
@@ -246,15 +270,16 @@ impl Incluido {
     }
 
     /// Descripción del programa con la memoria de los incluidos en `base`.
-    pub fn programa(self, base: u64) -> Programa {
+    pub fn programa(self, forma: Forma, base: u64) -> Programa {
         let (escalares, vectoriales, parametros, entradas) = match self {
             Incluido::Vertices => (24, 18, 2, 0),
             Incluido::Color => (8, 6, 1, ENTRADA_CENTRO),
             Incluido::Textura | Incluido::TexturaAlfa => (20, 12, 2, ENTRADA_CENTRO),
         };
+        let vectoriales = self.ensamblado(forma).map_or(vectoriales, |e| e.vectoriales as u16);
         Programa {
-            direccion: base + (self as usize * PASO) as u64,
-            largo: (self.codigo().len() * 4) as u32,
+            direccion: base + (self as usize * paso(forma)) as u64,
+            largo: (self.codigo(forma).len() * 4) as u32,
             escalares,
             vectoriales,
             parametros,
@@ -265,11 +290,11 @@ impl Incluido {
 }
 
 /// Sube los programas incluidos a memoria de la gráfica.
-pub fn cargar(mem: &dyn MemoriaVideo) -> R<Box<dyn Bufer>> {
+pub fn cargar(mem: &dyn MemoriaVideo, forma: Forma) -> R<Box<dyn Bufer>> {
     let b = mem.reservar(Clase::Video, LARGO_INCLUIDOS, 4096)?;
-    super::escribir(&*b, 0, &[NO_HACER_NADA; LARGO_INCLUIDOS / 4])?;
+    super::escribir(&*b, 0, &[if forma.rdna.is_some() { FIN_DEL_CODIGO } else { NO_HACER_NADA }; LARGO_INCLUIDOS / 4])?;
     for p in Incluido::TODOS {
-        super::escribir(&*b, p as usize * PASO, p.codigo())?;
+        super::escribir(&*b, p as usize * paso(forma), p.codigo(forma))?;
     }
     mem.vaciar_hdp();
     Ok(b)

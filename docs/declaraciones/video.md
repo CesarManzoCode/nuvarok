@@ -42,7 +42,9 @@ manejador; en la máquina de César la gráfica está sola en el suyo.
 ### Las gráficas (`servicio/graficas.rs`)
 - Por cada aparato al que el catálogo le da un módulo de la familia, se carga y se
   arranca en un hilo aparte. Se esperan 10 s como mucho antes de atender.
-- La **principal** es la que ya muestra algo; si ninguna, la que tiene un monitor. Un cliente
+- La **principal** es la que ya muestra algo; si ninguna, la que tiene un monitor. La que no
+  tiene ni lo uno ni lo otro no lo es: queda en marcha y se sigue con la pantalla del firmware,
+  hasta que se le conecte un monitor y nadie use la pantalla. Un cliente
   elige otra con `PRINCIPAL` mientras nadie tenga la pantalla ni superficies. Las demás
   quedan en marcha y se usan por su número (ver «Varias pantallas y gráficas»).
 - Las que no son PCI (USB, virtio, VMBus) las da el gestor común de
@@ -109,9 +111,16 @@ compilar ni probar.)
 - El núcleo sigue una sola pantalla: la primera que se encendió en la principal. Si se apaga,
   pasa a otra encendida de la misma gráfica.
 - Cada superficie es de una gráfica. `IMPORTAR` la da a otra sin copiarla, si esa sabe usar
-  memoria ajena; `cliente::varias::Puente` elige entre eso y copiar.
+  memoria ajena. `cliente::varias::Puente` lleva cuadros de la que dibuja a la que muestra: la
+  misma memoria si la que muestra sabe mostrarla; si solo sabe leerla, la importa y la copia
+  ella a la suya; y si no, la copia el procesador (2026-12-27, sin compilar ni probar).
 - `BRILLO` (paneles), `MEDIDAS`, `PERFIL`, `REINICIAR` y `VSYNC_DE`. Avisos: `PANTALLAS`,
   `GRAFICAS`, `CUADRO`, `ENTRO`, `RECUPERADA`.
+- `AJUSTAR_GRAFICAS` fija ventilador, límite de consumo y topes de reloj en todas las gráficas
+  cuyo módulo lo admita, y devuelve lo que alguna no pudo. Se vuelve a poner al arrancar una
+  gráfica, al despertar y tras un reinicio (`servicio/ajustes.rs`). Solo vale por una conexión
+  **con mando**: la primera y las que salgan de ella pidiéndolo, que son `inicio` y `sistema`;
+  `sistema` lo toma de las claves `grafica.*`, que piden super sudo.
 - `CORRIENTE` apaga una PCI que no sea la principal y que nadie use: suelta su módulo y la deja
   en D3 con alimentación. Encenderla la arranca de nuevo.
 
@@ -173,6 +182,8 @@ Textos del informe, operaciones nuevas del protocolo y plazos.
   configuración PCI y el núcleo no la repone desde ahí. Hoy `CORRIENTE` baja a D3 con
   alimentación, y `apagada` gasta más que en otros sistemas. Lo que se conecte a una apagada
   no se ve.
+- Ningún programa del sistema dibuja todavía en una gráfica para mostrar en otra: `Puente` es
+  para el que lo haga; el escritorio dibuja cada pantalla en la suya.
 - Conmutar el panel entre dos gráficas: el panel es de la que lo tenga cableado.
 - Las de USB, virtio y VMBus dependen de que el gestor común entregue ese bus; al que no sabe
   contesta que no está soportado. Sus módulos no reciben recursos.
@@ -181,6 +192,8 @@ Textos del informe, operaciones nuevas del protocolo y plazos.
 - Un cuadro codificado que no cabe en la cinta se pierde: el trabajo se toma una vez.
 - Con la pantalla del firmware, escribir en la superficie a la vista no se ve hasta el
   siguiente `MOSTRAR`.
+- Lo fijado de la energía vale igual para todas las gráficas (no se elige una), no llega a las
+  de otros buses que lleva el gestor, y no hay orden que diga cómo quedó cada límite.
 
 ## Pruebas
 La sección «video» de [inicio](inicio.md) ejercita el servicio por su canal y

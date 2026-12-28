@@ -153,7 +153,7 @@ Oland, Hainan), Sea Islands (Bonaire, Hawaii, Kaveri, Kabini, Mullins), Volcanic
   (`energia/guardia.rs`): sin atención durante 3 s (servicio sin suscriptores, detenido o
   colgado) vuelve al chip. También vuelve al soltar el controlador, al suspender, al
   reiniciar, ante un fallo de relojes o de lectura de la temperatura y al morir el
-  programa por un pánico (`panico::al_morir`, que es uno solo para todo el programa).
+  programa por un pánico (`panico::al_morir`).
 - **PCIe**: ahorro lo lleva a la generación 1, rendimiento a la mayor, automático a la de
   arranque.
 - **Compuertas de reloj**: controlador de memoria (tarjetas), HDP y motores de copia; no

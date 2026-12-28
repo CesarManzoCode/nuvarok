@@ -295,7 +295,11 @@ impl Servicio {
             operacion::ENERGIA => Contesta { datos: self.cuenta_energia.a_bytes().to_vec(), ..Contesta::default() },
             operacion::CONECTAR => {
                 let canal = canal(manijas)?;
-                self.agregar_conexion(canal).map_err(|e| Fallo::nucleo("observar la conexión nueva", e))?;
+                let mando = p.a == 1;
+                if mando {
+                    self.exigir_mando(clave)?;
+                }
+                self.agregar_conexion(canal, mando).map_err(|e| Fallo::nucleo("observar la conexión nueva", e))?;
                 Contesta::default()
             }
             operacion::GRAFICAS => Contesta::datos(&self.graficas()),
@@ -340,6 +344,10 @@ impl Servicio {
             operacion::PERFIL => {
                 self.fijar_perfil(p.id, p.a)?;
                 Contesta::default()
+            }
+            operacion::AJUSTAR_GRAFICAS => {
+                let problemas = self.ajustar_graficas(clave, &palabras(resto)?)?;
+                Contesta { datos: problemas.join("\n").into_bytes(), ..Contesta::default() }
             }
             operacion::REINICIAR => {
                 self.reiniciar_grafica(p.id)?;

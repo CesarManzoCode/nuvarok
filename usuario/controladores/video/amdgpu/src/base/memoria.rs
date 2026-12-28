@@ -12,13 +12,15 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 
 use biblioteca as nv;
-use nv::interfaz::{FIJAR_CONTIGUO, mapeo};
+use nv::interfaz::{CLON_REBANADA, FIJAR_CONTIGUO, mapeo};
 use nv::manija::Fijacion;
 use nv::{DominioDma, Memoria};
 
 use super::registros::Mmio;
 use super::{Con, Mapa, sfence};
 use crate::gmc::v9::gart::Gart;
+use crate::gpu::generacion::{Generacion, Renoir};
+use crate::gpu::registros::Reg;
 use crate::interfaz::{Bloque, Bufer, Clase, Falla, MemoriaVideo, R, Registros};
 
 const PAGINA: u64 = 4096;
@@ -58,6 +60,25 @@ impl Vram {
         let visible = total.min(bar0.largo() as u64);
         Ok(Rc::new(Vram {
             base,
+            total,
+            visible,
+            bar0,
+            libres: RefCell::new(alloc::vec![(0, visible)]),
+            reservas: RefCell::new(Vec::new()),
+        }))
+    }
+
+    /// Igual que `nueva`, para los MMHUB que guardan la base en otro registro
+    /// (con el mismo campo).
+    pub fn con_base_en(regs: &Mmio, registro: Reg, bar0: Rc<Mapa>, total: u64) -> R<Rc<Vram>> {
+        let valor = registro.leer(regs);
+        // En una tarjeta la base puede ser 0: solo «todo unos» es un error.
+        if valor == u32::MAX {
+            return Err(Falla::nueva(format!("la base de la memoria de video ({:?}) se lee {:#010x}", registro, valor)));
+        }
+        let visible = total.min(bar0.largo() as u64);
+        Ok(Rc::new(Vram {
+            base: u64::from(valor & 0x00ff_ffff) << 24,
             total,
             visible,
             bar0,
@@ -282,16 +303,28 @@ pub struct Memorias {
     pub vram: Rc<Vram>,
     regs: Rc<Mmio>,
     sistema: RefCell<Option<Sistema>>,
+    /// El HDP tiene invalidación por registro (desde la 5.2 solo se vacía).
+    invalida: bool,
 }
 
 impl Memorias {
     pub fn nueva(vram: Rc<Vram>, regs: Rc<Mmio>) -> Memorias {
-        Memorias { vram, regs, sistema: RefCell::new(None) }
+        Memorias { vram, regs, sistema: RefCell::new(None), invalida: true }
+    }
+
+    /// Para un HDP sin registro de invalidación.
+    pub fn sin_invalidar(self) -> Memorias {
+        Memorias { invalida: false, ..self }
     }
 
     /// Enciende la GART con su tabla en memoria de video: desde entonces hay
     /// memoria del sistema. `dominio` es el de DMA del aparato.
     pub fn iniciar_gart(&self, dominio: DominioDma) -> R<Rc<Gart>> {
+        self.iniciar_gart_con(dominio, Rc::new(Renoir))
+    }
+
+    /// Lo mismo, con los concentradores de otra generación.
+    pub fn iniciar_gart_con(&self, dominio: DominioDma, generacion: Rc<dyn Generacion>) -> R<Rc<Gart>> {
         let tabla = self.reservar_video(TABLA_GART, ALINEACION_GART)?;
         let desplazamiento = tabla.desplazamiento();
         let regs: Rc<dyn Registros> = self.regs.clone();
@@ -300,7 +333,7 @@ impl Memorias {
         let fijacion = dominio
             .fijar(&memoria, 0, PAGINA, mapeo::LEER | mapeo::ESCRIBIR, 0, &mut bus)
             .con("DominioFijar(página de descarte)")?;
-        let gart = Rc::new(Gart::iniciar(regs, Box::new(tabla), bus[0])?);
+        let gart = Rc::new(Gart::iniciar_con(regs, Box::new(tabla), bus[0], generacion)?);
         *self.sistema.borrow_mut() = Some(Sistema { _descarte: (fijacion, memoria), dominio, gart: gart.clone(), tabla: desplazamiento });
         Ok(gart)
     }
@@ -403,6 +436,42 @@ impl Memorias {
         })
     }
 
+    /// Pone al alcance de la gráfica memoria que ya existe: la de otra gráfica
+    /// o la de un programa. `desde` y `largo` van en páginas enteras.
+    pub fn importar(&self, ajena: &Memoria, desde: u64, largo: u64) -> R<BuferSistema> {
+        let sistema = self.sistema.borrow();
+        let s = sistema.as_ref().ok_or_else(|| Falla::nueva("usar memoria ajena: la GART no está encendida"))?;
+        if largo == 0 || desde % PAGINA != 0 || largo % PAGINA != 0 {
+            return Err(Falla::nueva(format!("memoria ajena desde {desde:#x} con {largo:#x} bytes: no son páginas enteras")));
+        }
+        let memoria = ajena.clonar(CLON_REBANADA, desde, largo).con("MemoriaClonar(memoria ajena)")?;
+        let paginas = (largo / PAGINA) as usize;
+        let mut bus = alloc::vec![0u64; paginas];
+        let permisos = mapeo::LEER | mapeo::ESCRIBIR;
+        let fijacion = s.dominio.fijar(&memoria, 0, largo, permisos, 0, &mut bus).con("DominioFijar(memoria ajena)")?;
+        let mapa = nv::memoria::mapear(&memoria, 0, largo as usize, permisos).con("EspacioMapear(memoria ajena)")?;
+        let direccion_gart = match s.gart.mapear(&bus) {
+            Ok(d) => d,
+            Err(e) => {
+                // SEGURIDAD: el mapeo es nuevo y nadie más lo conoce.
+                let _ = unsafe { nv::memoria::desmapear(mapa, largo as usize) };
+                return Err(e);
+            }
+        };
+        Ok(BuferSistema {
+            memoria,
+            _fijacion: fijacion,
+            gart: s.gart.clone(),
+            mapa,
+            mapeado: largo as usize,
+            salto: 0,
+            largo: largo as usize,
+            direccion_gart,
+            paginas,
+            bus: None,
+        })
+    }
+
     /// En los dos sentidos: hace llegar a la memoria lo escrito por el BAR 0 y
     /// descarta lo que la gráfica haya leído antes; y deja que el procesador
     /// lea lo que ella escribió.
@@ -410,8 +479,10 @@ impl Memorias {
         sfence();
         self.regs.escribir(Bloque::Nbif, 2, HDP_VACIAR, 0);
         let _ = self.regs.leer(Bloque::Nbif, 2, HDP_MEMSIZE);
-        self.regs.escribir(Bloque::Hdp, 0, HDP_INVALIDAR, 1);
-        let _ = self.regs.leer(Bloque::Hdp, 0, HDP_INVALIDAR);
+        if self.invalida {
+            self.regs.escribir(Bloque::Hdp, 0, HDP_INVALIDAR, 1);
+            let _ = self.regs.leer(Bloque::Hdp, 0, HDP_INVALIDAR);
+        }
     }
 }
 
