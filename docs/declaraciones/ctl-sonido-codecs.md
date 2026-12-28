@@ -2,7 +2,7 @@
 id: ctl-sonido-codecs
 tipo: declaracion
 capa: pieza
-codigo: usuario/controladores/sonido/codecs-soc
+codigo: usuario/controladores/sonido/codecs
 depende_de: [controlador, codecs-soc]
 decisiones: [D-029, D-061]
 errores: [E-314]
