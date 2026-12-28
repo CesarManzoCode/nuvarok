@@ -3,13 +3,10 @@ id: archivos
 tipo: declaracion
 capa: pieza
 codigo: usuario/archivos
-depende_de: [comun, biblioteca, fat, ext4, btrfs, ntfs, udf, iso9660, usb, disco, archivos-remotos]
+depende_de: [comun, biblioteca, archivos-cliente, fat, ext4, btrfs, ntfs, udf, iso9660, usb, disco, archivos-remotos]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045, D-058, D-059]
 errores: [E-081, E-076, E-077, E-118, E-100, E-135, E-243, E-244, E-265, E-271, E-274, E-276, E-279, E-283, E-289, E-293, E-306, E-311]
 zonas_protegidas:
-  - ruta: usuario/archivos/src/protocolo.rs#formas
-    huella: ""
-    motivo: "La forma en bytes de las peticiones, respuestas, atributos, cambios, credenciales, montajes y estadísticas la comparten el servicio, su biblioteca cliente y cualquier programa que le hable por el canal (el servicio de usuarios, el intérprete de órdenes, la sección de pruebas de inicio). Los tamaños se comprueban al compilar; cambiar un campo, un número de operación o un código de error rompe a todos sin que el compilador lo note."
   - ruta: usuario/archivos/src/nombres.rs#caminar
     huella: ""
     motivo: "La resolución de rutas: pide permiso de buscar en cada directorio recorrido, sigue enlaces simbólicos con su límite y cruza los puntos de montaje en los dos sentidos. Es por donde pasa toda operación con un nombre; una regla de permisos omitida aquí deja a una credencial ver o tocar lo que no es suyo, y un error en el cruce de montajes deja salir de un espacio de nombres o apuntar al volumen equivocado."
@@ -392,6 +389,8 @@ escribir se cambia el tamaño sin volver a pedir permiso
 ([E-244](../errores/E-244.md)).
 
 ### Biblioteca cliente (`cliente.rs`)
+Desde el 2026-12-28 `cliente.rs`, `protocolo.rs` y `codec.rs` están en
+[archivos-cliente](archivos-cliente.md) y aquí se reexportan en las mismas rutas.
 `Cliente::nuevo(canal)` (con `con_plazo`; por omisión espera lo que el medio
 tarde, [E-276](../errores/E-276.md)) y por ruta: `abrir`, `abrir_lectura`,
 `abrir_escritura`, `crear`, `crear_nuevo`, `abrir_directorio`, `leer_todo`,

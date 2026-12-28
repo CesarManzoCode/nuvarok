@@ -3,7 +3,7 @@ id: red
 tipo: declaracion
 capa: pieza
 codigo: usuario/red
-depende_de: [comun, biblioteca, administrador, controlador, catalogo, aparatos, programas, llamadas, archivos]
+depende_de: [comun, biblioteca, administrador, controlador, catalogo, aparatos, programas, llamadas, archivos-cliente]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045, D-059, D-061]
 errores: [E-045, E-046, E-055, E-056, E-057, E-058, E-085, E-086, E-125, E-126, E-127, E-128, E-129, E-130, E-136, E-138, E-139, E-202, E-212, E-288, E-420]
 zonas_protegidas:
@@ -786,6 +786,13 @@ no sale en el detalle ni en los diarios. `ALMACEN` (44) adjunta la conexión con
 quien la diera recibiría los secretos. `OLVIDAR_EMPAREJADOS` (45) borra todo;
 además lo puede pedir una conexión dada con el super sudo. Sin almacén lo
 pendiente queda en el controlador.
+
+El disco lo toca el hilo `red-recuerdos`, no el de la red: `archivos` puede estar
+esperando a `red` (una carpeta de red) y los dos quedarían detenidos. El servicio
+le manda leer, guardar, borrar u olvidar todo, y recibe lo hecho por su puerto;
+`ALMACEN` contesta enseguida y `OLVIDAR_EMPAREJADOS` cuando el hilo termina. El
+controlador espera lo leído con un plazo y, si vence, empareja como si no hubiera
+nada.
 
 ## Se toca libremente
 - Los textos de los diarios y de los fallos.

@@ -59,8 +59,10 @@ USB4 v1 y v2 y Thunderbolt 3, 4 y 5 en modo usuario. Investigación:
 nombre y si la IOMMU traduce a una función. Todo es opcional. El recurso `acpi` llega
 entre los del servicio; sin él se supone cedido el USB4.
 
-El `Guardado` del disco (2026-12-28, escrito, sin compilar ni probar) lo arma el
-propio hilo con la conexión con `archivos` que [sistema](sistema.md) le da a
+El `Guardado` del disco (2026-12-28, escrito, sin compilar ni probar) lee y
+escribe en un hilo aparte (`thunderbolt-guardado`), porque `archivos` puede estar
+detenido en un disco o una red que llegan por Thunderbolt y este hilo es el que
+los conecta. Lo arma el hilo de la familia con la conexión con `archivos` que [sistema](sistema.md) le da a
 [buses](buses.md) (`ALMACEN` `thunderbolt`, solo conexiones sin límite ni marca):
 `/sistema/thunderbolt/autorizaciones`, `0o600`, por identificador de aparato. Al
 llegar se junta con lo decidido antes, que vale más; se quita PCIe a lo conectado

@@ -383,8 +383,9 @@ pub struct Servicio {
     pub compartidos: Compartidos,
     /// Lo que pasó al buscar las Ethernet integradas.
     pub diario: Vec<String>,
-    /// Donde queda lo que un controlador recuerda de su aparato (`recuerdos.rs`).
-    pub almacen: Option<archivos::Cliente>,
+    /// El canal con el hilo que guarda lo que un controlador recuerda de su
+    /// aparato (`recuerdos.rs`).
+    pub almacen: Option<Canal>,
 }
 
 pub(crate) fn cuerpo_de<T: administrador::Plano>(p: &PeticionCanal) -> Result<T, Fallo> {
@@ -729,6 +730,7 @@ impl Servicio {
             7 => self.tcp_escribible(id),
             8 => self.atender_escucha(id),
             10 => self.atender_ofrecida(id),
+            11 => self.atender_recuerdos(),
             _ => {}
         }
     }
@@ -1161,7 +1163,7 @@ impl Servicio {
             operacion::CONECTAR => self.op_conectar(clave, cabecera.valor, manijas),
             operacion::REVOCAR => self.op_revocar(clave, cabecera.valor),
             operacion::ALMACEN => self.op_almacen(clave, manijas),
-            operacion::OLVIDAR_EMPAREJADOS => self.op_olvidar_emparejados(clave),
+            operacion::OLVIDAR_EMPAREJADOS => self.op_olvidar_emparejados(clave, id),
             operacion::DHCP => self.op_dhcp(cabecera.interfaz),
             operacion::METRICA => self.op_metrica(cabecera.interfaz, cabecera.valor),
             operacion::FIJAR => self.op_fijar(cabecera.interfaz, &p),

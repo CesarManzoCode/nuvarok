@@ -3,7 +3,7 @@ id: entrada
 tipo: declaracion
 capa: pieza
 codigo: usuario/entrada
-depende_de: [comun, biblioteca, administrador, controlador, catalogo, usb, archivos]
+depende_de: [comun, biblioteca, administrador, controlador, catalogo, usb, archivos-cliente]
 decisiones: [D-011, D-021, D-029, D-035, D-045, D-061]
 errores: []
 zonas_protegidas:
