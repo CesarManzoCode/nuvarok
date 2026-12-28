@@ -3,7 +3,6 @@
 //! cadenas van en UTF-8 y con `/`. La carpeta se monta en el anfitrión al
 //! primer uso y otra vez si los clientes se pierden.
 
-use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::sync::Arc;
@@ -14,6 +13,7 @@ use comun::archivos::{
     Atributos, Cambios, Capacidades, Desenlace, EntradaDirectorio, ErrorArchivos, InfoVolumen, LecturaDirectorio,
     MAX_ENLACE_SIMBOLICO, Nodo, NodoNuevo, Permisos, SistemaArchivos, Tiempo, TipoNodo,
 };
+use comun_rutas::{MAX_RUTA, RAIZ, Rutas, padre_de, unir};
 use controlador::Fallo;
 
 use crate::hgcm::{Hgcm, P, Respuesta};
@@ -71,11 +71,9 @@ const INFO: usize = 92;
 const CREACION: usize = 108;
 const NIL: u64 = u64::MAX;
 const TROZO: usize = 64 * 1024;
-const MAX_RUTA: usize = 4096;
 const MAX_CARPETAS: usize = 64;
 const MAX_ENTRADAS: usize = 65536;
 const ABIERTOS: usize = 16;
-const RAIZ: Nodo = 1;
 
 const S_IFMT: u32 = 0o170000;
 const S_IFLNK: u32 = 0o120000;
@@ -275,9 +273,7 @@ pub struct SistemaShfl {
     solo_lectura: bool,
     /// Época, cliente y número de la carpeta montada en el anfitrión.
     montada: Option<(u32, u32, u32)>,
-    rutas: BTreeMap<Nodo, String>,
-    nodos: BTreeMap<String, Nodo>,
-    siguiente: Nodo,
+    rutas: Rutas,
     abiertos: Vec<Abierto>,
     /// El último directorio leído, para seguir por donde iba.
     lista: Option<(Nodo, Vec<(String, TipoNodo)>)>,
@@ -290,9 +286,7 @@ impl SistemaShfl {
             nombre: String::from(nombre),
             solo_lectura,
             montada: None,
-            rutas: BTreeMap::from([(RAIZ, String::new())]),
-            nodos: BTreeMap::from([(String::new(), RAIZ)]),
-            siguiente: RAIZ + 1,
+            rutas: Rutas::nuevo(),
             abiertos: Vec::new(),
             lista: None,
         };
@@ -339,45 +333,14 @@ impl SistemaShfl {
         Ok(r)
     }
 
-    fn ruta(&self, nodo: Nodo) -> Result<&str, ErrorArchivos> {
-        self.rutas.get(&nodo).map(String::as_str).ok_or(ErrorArchivos::NodoInvalido)
-    }
-
-    /// La ruta de `nombre` dentro de `directorio`, comprobada.
+    /// La ruta de `nombre` dentro de `directorio`; `\` separa en Windows.
     fn hijo(&self, directorio: Nodo, nombre: &[u8]) -> Result<String, ErrorArchivos> {
-        let nombre = core::str::from_utf8(nombre).map_err(|_| ErrorArchivos::NombreInvalido)?;
-        if nombre.is_empty() || nombre == "." || nombre == ".." || nombre.contains(['/', '\0', '\\']) {
-            return Err(ErrorArchivos::NombreInvalido);
-        }
-        let d = self.ruta(directorio)?;
-        let r = if d.is_empty() { String::from(nombre) } else { format!("{}/{}", d, nombre) };
-        if r.len() > MAX_RUTA {
-            return Err(ErrorArchivos::NombreLargo);
-        }
-        Ok(r)
+        self.rutas.hijo(directorio, nombre, &['\\'])
     }
 
     /// Como la quiere el anfitrión, desde la raíz.
     fn del_anfitrion(ruta: &str) -> Vec<u8> {
         cadena(format!("/{}", ruta).as_bytes())
-    }
-
-    fn anotar(&mut self, ruta: &str) -> Nodo {
-        if let Some(&n) = self.nodos.get(ruta) {
-            return n;
-        }
-        let n = self.siguiente;
-        self.siguiente += 1;
-        self.nodos.insert(String::from(ruta), n);
-        self.rutas.insert(n, String::from(ruta));
-        n
-    }
-
-    fn quitar_nombre(&mut self, ruta: &str) {
-        if let Some(n) = self.nodos.remove(ruta) {
-            self.rutas.remove(&n);
-        }
-        self.lista = None;
     }
 
     /// Abre (o crea) `ruta`: la respuesta con su manija, su resultado y sus datos.
@@ -479,9 +442,8 @@ impl SistemaShfl {
         self.soltar_ruta(&ruta);
         let camino = Self::del_anfitrion(&ruta);
         self.pedir(QUITAR, &[P::Entra(&camino), P::E32(banderas)])?;
-        let nodo = self.anotar(&ruta);
-        self.quitar_nombre(&ruta);
-        Ok(Desenlace { nodo, enlaces_restantes: 0 })
+        self.lista = None;
+        Ok(Desenlace { nodo: self.rutas.quitar(&ruta), enlaces_restantes: 0 })
     }
 
     /// Lee el directorio entero.
@@ -597,26 +559,25 @@ impl SistemaArchivos for SistemaShfl {
         match nombre {
             b"." => Ok(directorio),
             b".." => {
-                let ruta = self.ruta(directorio)?;
-                let padre = String::from(ruta.rsplit_once('/').map_or("", |p| p.0));
-                Ok(self.anotar(&padre))
+                let ruta = self.rutas.ruta(directorio)?;
+                Ok(self.rutas.anotar(padre_de(&ruta)))
             }
             _ => {
                 let ruta = self.hijo(directorio, nombre)?;
                 self.mirar(&ruta)?;
-                Ok(self.anotar(&ruta))
+                Ok(self.rutas.anotar(&ruta))
             }
         }
     }
 
     fn atributos(&mut self, nodo: Nodo) -> Result<Atributos, ErrorArchivos> {
-        let ruta = String::from(self.ruta(nodo)?);
+        let ruta = self.rutas.ruta(nodo)?;
         let info = self.mirar(&ruta)?;
         Ok(atributos_de(&info, nodo))
     }
 
     fn leer_simbolico(&mut self, nodo: Nodo, destino: &mut [u8]) -> Result<usize, ErrorArchivos> {
-        let camino = Self::del_anfitrion(self.ruta(nodo)?);
+        let camino = Self::del_anfitrion(&self.rutas.ruta(nodo)?);
         let r = self.pedir(LEER_ENLACE, &[P::Entra(&camino), P::Sale(MAX_RUTA)])?;
         let d = r.datos(2);
         let texto = d.split(|&b| b == 0).next().unwrap_or_default();
@@ -632,7 +593,7 @@ impl SistemaArchivos for SistemaShfl {
         posicion: u64,
         entrega: &mut dyn FnMut(EntradaDirectorio<'_>) -> bool,
     ) -> Result<LecturaDirectorio, ErrorArchivos> {
-        let ruta = String::from(self.ruta(directorio)?);
+        let ruta = self.rutas.ruta(directorio)?;
         let entradas = match self.lista.take() {
             Some((n, e)) if n == directorio && posicion > 0 => e,
             _ => self.listar(&ruta)?,
@@ -643,17 +604,13 @@ impl SistemaArchivos for SistemaShfl {
         loop {
             let (nodo, tipo, nombre): (Nodo, TipoNodo, &[u8]) = match posicion {
                 0 => (directorio, TipoNodo::Directorio, b"."),
-                1 => {
-                    let padre = String::from(ruta.rsplit_once('/').map_or("", |p| p.0));
-                    (self.anotar(&padre), TipoNodo::Directorio, b"..")
-                }
+                1 => (self.rutas.anotar(padre_de(&ruta)), TipoNodo::Directorio, b".."),
                 n => {
                     let Some((nombre, tipo)) = usize::try_from(n - 2).ok().and_then(|i| entradas.get(i)) else {
                         termino = true;
                         break;
                     };
-                    let hijo = if ruta.is_empty() { nombre.clone() } else { format!("{}/{}", ruta, nombre) };
-                    (self.anotar(&hijo), *tipo, nombre.as_bytes())
+                    (self.rutas.anotar(&unir(&ruta, nombre)), *tipo, nombre.as_bytes())
                 }
             };
             if !entrega(EntradaDirectorio { nodo, tipo, nombre }) {
@@ -667,7 +624,7 @@ impl SistemaArchivos for SistemaShfl {
     }
 
     fn leer(&mut self, nodo: Nodo, posicion: u64, destino: &mut [u8]) -> Result<usize, ErrorArchivos> {
-        let ruta = String::from(self.ruta(nodo)?);
+        let ruta = self.rutas.ruta(nodo)?;
         let manija = self.abrir(&ruta, false)?;
         let mut hecho = 0;
         for trozo in destino.chunks_mut(TROZO) {
@@ -692,7 +649,7 @@ impl SistemaArchivos for SistemaShfl {
     }
 
     fn escribir(&mut self, nodo: Nodo, posicion: u64, origen: &[u8]) -> Result<usize, ErrorArchivos> {
-        let ruta = String::from(self.ruta(nodo)?);
+        let ruta = self.rutas.ruta(nodo)?;
         let manija = self.abrir(&ruta, true)?;
         let mut hecho = 0;
         for trozo in origen.chunks(TROZO) {
@@ -712,7 +669,7 @@ impl SistemaArchivos for SistemaShfl {
     }
 
     fn truncar(&mut self, nodo: Nodo, tamano: u64) -> Result<(), ErrorArchivos> {
-        let ruta = String::from(self.ruta(nodo)?);
+        let ruta = self.rutas.ruta(nodo)?;
         let manija = self.abrir(&ruta, true)?;
         let mut info = [0u8; INFO];
         poner(&mut info, 0, &tamano.to_le_bytes());
@@ -729,7 +686,7 @@ impl SistemaArchivos for SistemaShfl {
         }
         let tiempos = [cambios.acceso, cambios.modificacion, cambios.cambio];
         if cambios.permisos.is_some() || tiempos.iter().any(Option::is_some) {
-            let ruta = String::from(self.ruta(nodo)?);
+            let ruta = self.rutas.ruta(nodo)?;
             let ahora = self.mirar(&ruta)?;
             let tipo = u32_en(&ahora, 48) & S_IFMT;
             let banderas = if tipo == S_IFDIR { PARA_ATRIBUTOS | ES_DIRECTORIO } else { PARA_ATRIBUTOS };
@@ -772,7 +729,7 @@ impl SistemaArchivos for SistemaShfl {
         }
         self.cerrar(manija);
         self.lista = None;
-        Ok(self.anotar(&ruta))
+        Ok(self.rutas.anotar(&ruta))
     }
 
     fn crear_simbolico(
@@ -791,7 +748,7 @@ impl SistemaArchivos for SistemaShfl {
         let (nuevo, viejo) = (Self::del_anfitrion(&ruta), cadena(destino));
         self.pedir(ENLACE_SIMBOLICO, &[P::Entra(&nuevo), P::Entra(&viejo), P::Sale(INFO)])?;
         self.lista = None;
-        Ok(self.anotar(&ruta))
+        Ok(self.rutas.anotar(&ruta))
     }
 
     fn enlazar(&mut self, _directorio: Nodo, _nombre: &[u8], _nodo: Nodo) -> Result<(), ErrorArchivos> {
@@ -835,35 +792,15 @@ impl SistemaArchivos for SistemaShfl {
         let banderas = REEMPLAZANDO | if es_directorio { RENOMBRAR_DIRECTORIO } else { RENOMBRAR_ARCHIVO };
         let (origen, destino) = (Self::del_anfitrion(&de), Self::del_anfitrion(&a));
         self.pedir(RENOMBRAR, &[P::Entra(&origen), P::Entra(&destino), P::E32(banderas)])?;
-        let desenlace = pisado.then(|| {
-            let nodo = self.anotar(&a);
-            self.quitar_nombre(&a);
-            Desenlace { nodo, enlaces_restantes: 0 }
-        });
+        let desenlace = pisado.then(|| Desenlace { nodo: self.rutas.quitar(&a), enlaces_restantes: 0 });
         // El nodo movido, y lo que cuelga de él, conservan su número.
-        let debajo = format!("{}/", de);
-        let movidos: Vec<(String, Nodo)> = self
-            .nodos
-            .iter()
-            .filter(|(r, _)| **r == de || r.starts_with(&debajo))
-            .map(|(r, &n)| (r.clone(), n))
-            .collect();
-        for (vieja, n) in movidos {
-            let nueva = format!("{}{}", a, vieja.get(de.len()..).unwrap_or_default());
-            self.nodos.remove(&vieja);
-            self.nodos.insert(nueva.clone(), n);
-            self.rutas.insert(n, nueva);
-        }
+        self.rutas.mover(&de, &a);
         self.lista = None;
         Ok(desenlace)
     }
 
     fn liberar(&mut self, nodo: Nodo) -> Result<(), ErrorArchivos> {
-        if nodo != RAIZ
-            && let Some(ruta) = self.rutas.remove(&nodo)
-        {
-            self.nodos.remove(&ruta);
-        }
+        self.rutas.olvidar(nodo);
         Ok(())
     }
 }

@@ -33,6 +33,7 @@ members = [
     "usuario/catalogo",
     "usuario/controladores-comun/codec-hda",
     "usuario/controladores-comun/usb-midi",
+    "usuario/controladores-comun/rutas",
     # Los módulos de controlador: usuario/controladores/<familia>/<nombre>.
     "usuario/controladores/*/*",
     # Lo que comparten varios módulos de una familia.
