@@ -777,7 +777,7 @@ impl Chip {
     }
 
     /// `REDUCE_TX_POWER` con el límite de cada cadena y subbanda. Rige el primer
-    /// perfil: los demás los elegiría el equipo al cambiar de postura.
+    /// perfil: ninguna vía conocida del equipo dice cuándo tocan los demás (I-093).
     fn mandar_sar(&mut self) -> Result<(), Fallo> {
         let Some(sar) = self.plataforma.sar.clone() else { return Ok(()) };
         if !sar.perfiles[0].rige {

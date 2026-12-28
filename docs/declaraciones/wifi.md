@@ -43,7 +43,7 @@ compilar ni probar en la máquina real**. Módulos:
 | `wifi/src/servicio.rs` | Tarjetas (`controlador::gestor`), clientes, interfaces en [red](red.md) y energía. Un solo hilo. |
 | `radio`, `buscar`, `conexion`, `estancia`, `propio`, `datos`, `llavero`, `vista` | Una tarjeta. |
 | `guardadas` | Las redes guardadas y sus ajustes. |
-| `del_equipo` | Las variables UEFI y el aparato de ACPI de las tarjetas cuyo módulo los pide (`pci-con-firmware`); los demás módulos no los reciben. |
+| `del_equipo` | Las variables UEFI y el aparato de ACPI de las tarjetas cuyo módulo los pide (`pci-con-firmware`); los demás módulos no los reciben. Las variables llegan al lanzar el servicio o, si la tarjeta se conecta en marcha, se le piden entonces a [sistema](sistema.md) por el canal de `LECTOR_DEL_EQUIPO`: el servicio nunca tiene el recurso, y sin una tarjeta Intel no se llama al firmware. |
 | `direccion` | Lo de cada red que se le pone a la interfaz en `red`. |
 | `mando` | Cómo se le dicen las cosas a una persona (consola, ventana e indicador). |
 | `protocolo` y `cliente` | Lo que usan los demás programas. |

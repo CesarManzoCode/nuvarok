@@ -78,6 +78,9 @@ pub mod operacion {
     pub const DESPERTAR: u32 = 26;
     /// → `u32` del ahorro y `u32` de `DESPERTAR`: lo puesto para todas las tarjetas.
     pub const PREFERENCIAS: u32 = 27;
+    /// Un canal por el que pedir lo que el firmware del equipo dice de una tarjeta que
+    /// se conecte en marcha (`del_equipo::atender`). Solo las conexiones de `ALMACEN`.
+    pub const LECTOR_DEL_EQUIPO: u32 = 28;
 }
 
 /// Lo que dice un `Aviso`.

@@ -65,6 +65,7 @@ impl Chip {
                     baids: [None; 8],
                     dormida: false,
                     sueltas: 0,
+                    servicio: 0,
                     avisada: 0,
                     m: Default::default(),
                     ultima: biblioteca::tiempo::monotonico(),

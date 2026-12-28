@@ -325,6 +325,10 @@ impl Chip {
         let de_punto = self.inter(self.estaciones[k].e.interfaz).is_ok_and(|i| self.interfaces[i].i.modo == Modo::PuntoAcceso);
         let s = &mut self.estaciones[k];
         s.sueltas = s.sueltas.saturating_sub(tramas);
+        if s.sueltas == 0 {
+            // Salió la última, que lleva el fin del periodo.
+            s.servicio = 0;
+        }
         if de_punto && acusadas > 0 && ahora.saturating_sub(s.avisada) >= AVISO_VIVA {
             // Sus acuses dicen que sigue ahí aunque nadie haya marcado la trama.
             s.avisada = ahora;

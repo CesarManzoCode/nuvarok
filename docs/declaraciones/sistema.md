@@ -37,7 +37,9 @@ máquina se apaga. El contrato con los programas está en `entorno::sistema`.
   `disco` lanza [capas](capas.md) en un grupo propio y le da al `ancla` una conexión. Al soltar
   los servicios lo cierra después de desmontar. En modo de prueba no se lanza.
 - **Wi-Fi**: `base.wifi` es la conexión que da `inicio`. Al levantar, y con los directorios
-  puestos, le pasa a [wifi](wifi.md) una conexión con `archivos` para guardar las redes;
+  puestos, le pasa a [wifi](wifi.md) una conexión con `archivos` para guardar las redes y un
+  canal que atiende el hilo «equipo-wifi», que lee las variables de UEFI si se conecta una
+  tarjeta Intel en marcha;
   en modo de prueba, no.
 - **Disco que no sirve**: partición dañada, sin terminar de instalar o que no
   monta: se dice por qué y se elige seguir en memoria, reinstalar o reiniciar.

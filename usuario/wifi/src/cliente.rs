@@ -205,6 +205,11 @@ impl Cliente {
         self.c.pedir(operacion::ALMACEN, &Escritor::default(), &[archivos]).map(drop)
     }
 
+    /// Le da el canal que atiende `del_equipo::atender`.
+    pub fn lector_del_equipo(&self, canal: &Canal) -> R<()> {
+        self.c.pedir(operacion::LECTOR_DEL_EQUIPO, &Escritor::default(), &[canal]).map(drop)
+    }
+
     pub fn detalle(&self, tarjeta: u32) -> R<String> {
         Ok(self.c.pedir(operacion::DETALLE, &de(tarjeta), &[])?.lector().texto()?)
     }
