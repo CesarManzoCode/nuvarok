@@ -1,0 +1,141 @@
+//! Las órdenes al firmware (H2C): cabecera de ocho bytes con categoría, clase,
+//! función y número de secuencia, detrás del descriptor del bus.
+
+use alloc::format;
+use alloc::vec::Vec;
+
+use controlador::espera;
+use controlador::fallo::{Causa, Con, Fallo};
+use realtek_wifi::{Regs, Via};
+
+use crate::chip::{Chip, Parametros};
+use crate::transporte::Bus;
+
+/// Las órdenes del MAC y las de las partes de radio y banda base.
+pub const CATEGORIA_MAC: u32 = 1;
+pub const CATEGORIA_EXTERNA: u32 = 2;
+
+const TIPO_H2C: u32 = 13;
+const TIPO_FIRMWARE: u32 = 14;
+/// El largo que cabe en el campo de la cabecera.
+const LARGO_MAXIMO: usize = 0x3fff - 8;
+
+/// Pone delante el descriptor de la cola de órdenes.
+pub fn con_descriptor(r: &Regs<Bus>, par: &Parametros, carga: &[u8], es_firmware: bool) -> Vec<u8> {
+    let largo_desc = if par.orden_corta { 16 } else { 24 };
+    let mut largo = carga.len();
+    // Por USB, una transferencia múltiplo de 512 bytes no se termina sola.
+    let relleno = if r.via() == Via::Usb && (largo + largo_desc) % 512 == 0 { 4 } else { 0 };
+    largo += relleno;
+    let mut p = alloc::vec![0u8; largo_desc];
+    let palabras: [(usize, u32); 2] = if par.orden_corta {
+        let tipo = if es_firmware { TIPO_FIRMWARE } else { TIPO_H2C };
+        [(0, largo as u32 | tipo << 24), (4, 0)]
+    } else {
+        // Canal 12 y, para las partes de la imagen, la marca de carga.
+        [(0, 12 << 16 | u32::from(es_firmware) << 20), (8, largo as u32)]
+    };
+    for (i, v) in palabras {
+        if let Some(b) = p.get_mut(i..i + 4) {
+            b.copy_from_slice(&v.to_le_bytes());
+        }
+    }
+    p.extend_from_slice(carga);
+    p.resize(p.len() + relleno, 0);
+    p
+}
+
+/// Los números de secuencia de las órdenes, y los contadores de las que van
+/// por registros.
+#[derive(Default)]
+pub struct Ordenes {
+    secuencia: u8,
+    por_registros: u8,
+    contestadas: u8,
+}
+
+/// Qué orden es.
+#[derive(Clone, Copy)]
+pub struct Orden {
+    pub categoria: u32,
+    pub clase: u32,
+    pub funcion: u32,
+    /// Pedir el acuse de que se terminó de ejecutar.
+    pub acuse_al_terminar: bool,
+}
+
+impl Ordenes {
+    pub fn mandar(&mut self, r: &mut Regs<Bus>, par: &Parametros, orden: Orden, carga: &[u8]) -> Result<(), Fallo> {
+        if carga.len() > LARGO_MAXIMO {
+            return Err(Fallo::protocolo(format!("una orden de {} bytes no cabe en su cabecera", carga.len())));
+        }
+        // Cada cuarta orden pide además acuse de recibo, como espera el
+        // firmware de los chips AX.
+        let recibo = self.secuencia % 4 == 0;
+        let palabra0 = orden.categoria | orden.clase << 2 | orden.funcion << 8 | u32::from(self.secuencia) << 24;
+        let palabra1 = (carga.len() as u32 + 8) | u32::from(recibo) << 14 | u32::from(orden.acuse_al_terminar) << 15;
+        let mut p = Vec::with_capacity(8 + carga.len());
+        p.extend_from_slice(&palabra0.to_le_bytes());
+        p.extend_from_slice(&palabra1.to_le_bytes());
+        p.extend_from_slice(carga);
+        self.secuencia = self.secuencia.wrapping_add(1);
+        let paquete = con_descriptor(r, par, &p, false);
+        r.bus
+            .mandar(paquete)
+            .con(&format!("mandar la orden {:#x}/{:#x}/{:#x}", orden.categoria, orden.clase, orden.funcion))
+    }
+
+    /// Las órdenes cortas que no van por la cola sino por cuatro registros, y
+    /// que el firmware contesta por otros cuatro.
+    fn por_registros(
+        &mut self,
+        r: &mut Regs<Bus>,
+        chip: Chip,
+        funcion: u32,
+        datos: [u32; 2],
+    ) -> Result<[u32; 4], Fallo> {
+        let base = if chip == Chip::R8852c { 0x7140 } else { 0x8140 };
+        let (manda, llega) = (base + 0x20, base + 0x24);
+        r.esperar8("esperar a que el firmware atienda la orden anterior", 5_000, manda, 0xff, 0)?;
+        // Cabecera: función y largo en palabras, en los primeros 16 bits.
+        let palabra0 = (datos[0] & !0xffff) | funcion | 2 << 8;
+        for (i, v) in [palabra0, datos[1], 0, 0].into_iter().enumerate() {
+            r.e32(base + 4 * i as u32, v);
+        }
+        self.por_registros = self.por_registros.wrapping_add(1);
+        r.poner_campo8(0x01f5, 0x0f, self.por_registros & 0x0f);
+        r.e8(manda, 0x1);
+        let plazo = if r.via() == Via::Usb { 4_000 } else { 1_000_000 };
+        let contestada = espera::hasta(plazo, || r.l8(llega) != 0);
+        r.comprobar("esperar la contestación del firmware")?;
+        if !contestada {
+            return Err(Fallo::nuevo(Causa::PlazoVencido, format!("el firmware no contestó a la orden {funcion:#x} por registros")));
+        }
+        let mut vuelta = [0u32; 4];
+        for (i, v) in vuelta.iter_mut().enumerate() {
+            *v = r.l32(base + 0x10 + 4 * i as u32);
+        }
+        r.e8(llega, 0);
+        self.contestadas = self.contestadas.wrapping_add(1);
+        r.poner_campo8(0x01f5, 0xf0, self.contestadas & 0x0f);
+        r.comprobar("leer la contestación del firmware")?;
+        Ok(vuelta)
+    }
+
+    /// Para o suelta las colas del planificador (`activas`, un bit por cola).
+    pub fn colas_de_envio(&mut self, r: &mut Regs<Bus>, chip: Chip, activas: u16) -> Result<(), Fallo> {
+        let vuelta = self.por_registros(r, chip, 5, [u32::from(activas) << 16, 0xffff])?;
+        // La contestación es el aviso de colas paradas.
+        if vuelta[0] & 0x7f != 4 {
+            return Err(Fallo::protocolo(format!("el firmware contestó {:#010x} al cambiar las colas de envío", vuelta[0])));
+        }
+        Ok(())
+    }
+
+    /// La primera orden que espera el firmware tras preparar el MAC: cómo quiere
+    /// el equipo que reparta el trabajo que hace por su cuenta.
+    pub fn ajustar_descarga(&mut self, r: &mut Regs<Bus>, par: &Parametros) -> Result<(), Fallo> {
+        let orden = Orden { categoria: CATEGORIA_MAC, clase: 0x9, funcion: 0x14, acuse_al_terminar: true };
+        self.mandar(r, par, orden, &[0x09, 0, 0, 0, 0x5e, 0, 0, 0])
+    }
+}

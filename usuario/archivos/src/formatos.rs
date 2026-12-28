@@ -104,7 +104,8 @@ pub trait VolumenMontado {
 pub struct Formato {
     pub nombre: &'static str,
     /// Dice, leyendo solamente, si el aparato tiene este formato.
-    pub reconocer: fn(&mut CacheBloques) -> bool,
+    /// Con sesiones, en la última (`OpcionesMontaje::sesion`).
+    pub reconocer: fn(&mut CacheBloques, &OpcionesMontaje) -> bool,
     /// Monta el aparato (la caché de bloques) con las opciones dadas.
     pub montar: fn(CacheBloques, OpcionesMontaje) -> Result<Box<dyn VolumenMontado>, FalloMontaje>,
     /// Lo que solo mira se puede cortar en cualquier lectura del aparato
@@ -188,7 +189,7 @@ macro_rules! formato_de_crate {
     ($nombre:expr, $crate_:ident, $montar:expr, $explicar:expr) => {
         $crate::formatos::Formato {
             nombre: $nombre,
-            reconocer: |aparato| $crate_::reconocer(aparato),
+            reconocer: |aparato, _| $crate_::reconocer(aparato),
             montar: |aparato, opciones| {
                 let volumen = ($montar)(aparato, opciones)?;
                 Ok(::alloc::boxed::Box::new($crate::formatos::Envoltura::nuevo(
@@ -239,14 +240,25 @@ pub fn formatos_del_sistema() -> Vec<Formato> {
                 .map_err(|f| FalloMontaje { error: f.error, motivo: f.detalle }),
             |v| Explicacion::de(v.motivo_solo_lectura(), &[])
         ),
-        Formato { cede: true, ..formato_de_crate!("udf", udf) },
-        Formato { cede: true, ..formato_de_crate!("iso9660", iso9660) },
+        Formato {
+            cede: true,
+            repetible: true,
+            reconocer: |aparato, o| udf::reconocer_sesion(aparato, o.sesion),
+            ..formato_de_crate!("udf", udf)
+        },
+        Formato {
+            cede: true,
+            repetible: true,
+            reconocer: |aparato, o| iso9660::reconocer_sesion(aparato, o.sesion),
+            ..formato_de_crate!("iso9660", iso9660)
+        },
     ]
 }
 
-/// De la lista, los que reconocen el aparato.
-pub fn reconocer_entre(formatos: &[Formato], cache: &CacheBloques) -> Vec<&'static str> {
-    let reconoce = |f: &&Formato| (f.reconocer)(&mut cache.clone());
+/// De la lista, los que reconocen el aparato. Si a la caché le faltó algo
+/// (`CacheBloques::falto`) no vale lo que dé.
+pub fn reconocer_entre(formatos: &[Formato], cache: &CacheBloques, opciones: &OpcionesMontaje) -> Vec<&'static str> {
+    let reconoce = |f: &&Formato| !cache.falto() && (f.reconocer)(&mut cache.clone(), opciones);
     let nombres: Vec<&'static str> = formatos.iter().filter(|f| !f.cede).filter(reconoce).map(|f| f.nombre).collect();
     if !nombres.is_empty() {
         return nombres;

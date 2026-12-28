@@ -12,3 +12,4 @@ bench = false
 [dependencies]
 biblioteca = { path = "../../biblioteca" }
 controlador = { path = "../../controlador" }
+realtek-wifi = { path = "../realtek-wifi" }

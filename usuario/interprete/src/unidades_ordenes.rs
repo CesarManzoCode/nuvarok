@@ -11,14 +11,14 @@ use cinta::{Descifrado, Gravedad, Lectura, ModoCifrado, Saltar, TipoElemento};
 use controlador::familias::almacenamiento::{ClaseFallo, FalloOrden};
 use disco::{Cliente as Disco, MAX_BYTES_CRUDA, MAX_BYTES_DATOS, Medio, Objetivo, Unidad as Aparato};
 use entorno::ancla::{Unidad, clase_unidad};
-use optica::{Grabacion, Optica, SECTOR, SECTOR_AUDIO, TipoPista};
+use optica::{CLASES, Cue, FormatoCue, Grabacion, MIN_PISTA, Optica, PistaEntera, SECTOR, SECTOR_AUDIO, SesionEntera, TextosDisco, TipoPista, TramoCue};
 use scsi::mmc::{PISTA_SALIDA, nombre_perfil};
 
 use crate::archivos_ordenes::tamano;
 use crate::consola::{CORTADO, Consola};
 use crate::shell::{Es, Hecho, Shell};
 
-const MARCAS: [&str; 6] = ["--cerrar", "--completo", "--simular", "--seguir", "--verificar", "--dentro"];
+const MARCAS: [&str; 7] = ["--cerrar", "--completo", "--simular", "--seguir", "--verificar", "--dentro", "--entera"];
 const CON_VALOR: [&str; 3] = ["--unidad", "--velocidad", "--bloque"];
 /// Sectores de audio de una lectura.
 const TANDA_AUDIO: usize = 13;
@@ -78,6 +78,21 @@ fn numero<N: core::str::FromStr>(t: &str) -> Result<N, String> {
 
 fn mal(f: FalloOrden) -> String {
     f.to_string()
+}
+
+/// Lo que mide una partición de cinta: `50G`, `800M`, `2T`; `resto`, lo que quede.
+fn medida(t: &str) -> Result<Option<u64>, String> {
+    if t == "resto" {
+        return Ok(None);
+    }
+    let (cifras, por) = match t.char_indices().last() {
+        Some((i, 'M' | 'm')) => (&t[..i], 1_000_000),
+        Some((i, 'G' | 'g')) => (&t[..i], 1_000_000_000),
+        Some((i, 'T' | 't')) => (&t[..i], 1_000_000_000_000),
+        _ => return Err(format!("«{}»: el tamaño va como 800M, 50G, 2T o «resto»", t)),
+    };
+    let bytes = numero::<u64>(cifras)?.checked_mul(por).filter(|b| *b != 0).ok_or_else(|| format!("«{}» no es un tamaño que valga", t))?;
+    Ok(Some(bytes))
 }
 
 fn si_no(t: &str) -> Result<bool, String> {
@@ -145,6 +160,72 @@ impl Fuente<'_> {
         self.hecho += n as u64;
         self.avance.va(self.hecho, self.largo);
         Ok(n)
+    }
+}
+
+/// Un archivo abierto del que salen partes de una sesión.
+struct Origen<'a> {
+    archivo: Archivo<'a>,
+    ruta: String,
+    /// Dónde empiezan sus datos y cuántos son.
+    desde: u64,
+    largo: u64,
+    al_reves: bool,
+}
+
+/// Lo que se graba de una vez: trozos de varios archivos y silencios, seguidos.
+struct Cadena<'a> {
+    origenes: &'a [Origen<'a>],
+    tramos: &'a [TramoCue],
+    sector: u64,
+    /// En qué tramo va y cuánto lleva de él.
+    va: usize,
+    hecho: u64,
+    escrito: u64,
+    total: u64,
+    avance: Avance<'a>,
+}
+
+impl<'a> Cadena<'a> {
+    fn nueva(origenes: &'a [Origen<'a>], tramos: &'a [TramoCue], sector: usize, avance: Avance<'a>) -> Cadena<'a> {
+        let sector = sector as u64;
+        let total = tramos.iter().map(|t| u64::from(t.sectores) * sector).sum();
+        Cadena { origenes, tramos, sector, va: 0, hecho: 0, escrito: 0, total, avance }
+    }
+
+    fn leer(&mut self, destino: &mut [u8]) -> Result<usize, FalloOrden> {
+        self.avance.consola.seguir().map_err(|e| FalloOrden::nuevo(ClaseFallo::Cancelada, e))?;
+        let Some(t) = self.tramos.get(self.va) else { return Ok(0) };
+        let mide = u64::from(t.sectores) * self.sector;
+        let cabe = (destino.len() as u64).min(mide - self.hecho) as usize;
+        let destino = &mut destino[..cabe];
+        destino.fill(0);
+        if let Some(o) = t.archivo.and_then(|i| self.origenes.get(i)) {
+            // El último sector de un archivo puede no llenarse: queda en ceros.
+            let en = u64::from(t.desde) * self.sector + self.hecho;
+            let hay = (cabe as u64).min(o.largo.saturating_sub(en)) as usize;
+            let mut leido = 0;
+            while leido < hay {
+                let n = o
+                    .archivo
+                    .leer_en(o.desde + en + leido as u64, &mut destino[leido..hay])
+                    .map_err(|e| FalloOrden::nuevo(ClaseFallo::Argumento, format!("{}: {}", o.ruta, e)))?;
+                if n == 0 {
+                    return Err(FalloOrden::nuevo(ClaseFallo::Argumento, format!("{}: el archivo se acortó", o.ruta)));
+                }
+                leido += n;
+            }
+            if o.al_reves {
+                destino.chunks_exact_mut(2).for_each(|m| m.swap(0, 1));
+            }
+        }
+        self.hecho += cabe as u64;
+        if self.hecho >= mide {
+            (self.va, self.hecho) = (self.va + 1, 0);
+        }
+        self.escrito += cabe as u64;
+        self.avance.va(self.escrito, self.total);
+        Ok(cabe)
     }
 }
 
@@ -377,6 +458,12 @@ impl Shell {
                 self.linea(es, &format!("pista {:>2}  desde {:>8}  {}", par[0].numero, par[0].lba, que));
             }
         }
+        // Solo lo traen algunos CD de audio.
+        if m.es_cd()
+            && let Ok(b) = o.texto_cd()
+        {
+            self.ver_textos(&TextosDisco::leer(&b), es);
+        }
         if !m.es_cd()
             && !m.es_bd()
             && let Ok(x) = o.proteccion()
@@ -385,6 +472,16 @@ impl Shell {
             self.linea(es, "el disco declara protección contra copia (CSS o CPPM): su contenido va cifrado");
         }
         Ok(())
+    }
+
+    fn ver_textos(&self, t: &TextosDisco, es: &mut Es) {
+        for (i, textos) in core::iter::once(&t.disco).chain(&t.pistas).enumerate() {
+            let hay: Vec<String> = CLASES.iter().zip(textos).filter(|x| !x.1.is_empty()).map(|(que, x)| format!("{}: {}", que, x)).collect();
+            if !hay.is_empty() {
+                let de = if i == 0 { String::from("texto del disco") } else { format!("texto de la pista {}", i) };
+                self.linea(es, &format!("{}: {}", de, hay.join("; ")));
+            }
+        }
     }
 
     /// El disco entero a un archivo, sector por sector.
@@ -518,6 +615,7 @@ impl Shell {
             }
             ["datos", imagen] => self.grabar_pistas(p, &u, &g, TipoPista::Datos, &[imagen], es),
             ["audio", ref pistas @ ..] if !pistas.is_empty() => self.grabar_pistas(p, &u, &g, TipoPista::Audio, pistas, es),
+            ["cue", plano] => self.grabar_cue(p, &u, &g, plano, es),
             _ => Err(String::from("ver «ayuda grabar»")),
         }
     }
@@ -540,8 +638,76 @@ impl Shell {
             pistas.push((a, ruta, desde, largo));
         }
         let sector = if tipo == TipoPista::Audio { SECTOR_AUDIO } else { SECTOR } as u64;
+        if p.marca("--entera") {
+            let mut s = SesionEntera { tipo, primera: 1, pistas: Vec::new(), catalogo: None, textos: Vec::new() };
+            let (mut origenes, mut tramos) = (Vec::new(), Vec::new());
+            for (archivo, ruta, desde, largo) in pistas {
+                let mide = u32::try_from(largo.div_ceil(sector)).map_err(|_| format!("{}: no cabe en un disco", ruta))?;
+                // Una pista corta se completa con ceros.
+                let sectores = mide.max(MIN_PISTA);
+                tramos.push(TramoCue { archivo: Some(origenes.len()), desde: 0, sectores });
+                s.pistas.push(PistaEntera { sectores, ..PistaEntera::default() });
+                origenes.push(Origen { archivo, ruta, desde, largo, al_reves: false });
+            }
+            return self.grabar_entera(p, u, g, &s, &origenes, &tramos, es);
+        }
         let sectores: u64 = pistas.iter().map(|x| x.3.div_ceil(sector)).sum();
+        self.grabar_en(p, u, g, sectores, sector, &mut |o| self.grabar_y_cerrar(o, g, tipo, &pistas, verificar), es)
+    }
 
+    /// Un disco descrito por un plano `.cue`, con sus pausas y sus textos.
+    fn grabar_cue(&self, p: &Pedido<'_>, u: &Unidad, g: &Grabacion, plano: &str, es: &mut Es) -> Hecho {
+        let ruta = self.ruta(plano);
+        let fs = self.fs();
+        let crudo = fs.leer_todo(&ruta).map_err(|e| format!("{}: {}", ruta, e))?;
+        // Los de antes de UTF-8 vienen en la letra de Windows, casi igual a ISO 8859-1.
+        let texto = String::from_utf8(crudo).unwrap_or_else(|e| e.as_bytes().iter().map(|b| char::from(*b)).collect());
+        let cue = Cue::leer(&texto).map_err(|f| format!("{}: {}", ruta, f))?;
+        if p.marca("--verificar") && (g.simular || cue.tipo == TipoPista::Audio) {
+            return Err(String::from("solo se verifica una grabación de datos de verdad"));
+        }
+        let sector = if cue.tipo == TipoPista::Audio { SECTOR_AUDIO } else { SECTOR } as u64;
+        // Los archivos se nombran desde la carpeta del plano.
+        let carpeta = ruta.rsplit_once('/').map_or("", |x| x.0);
+        let (mut origenes, mut miden) = (Vec::new(), Vec::new());
+        for a in &cue.archivos {
+            let suya = if a.nombre.starts_with('/') { a.nombre.clone() } else { format!("{}/{}", carpeta, a.nombre) };
+            let archivo = fs.abrir_lectura(&suya).map_err(|e| format!("{}: {}", suya, e))?;
+            let (desde, largo) = if a.formato == FormatoCue::Wav { muestras_wav(&archivo, &suya)? } else { (0, largo_de(&archivo, &suya)?) };
+            miden.push(u32::try_from(largo.div_ceil(sector)).map_err(|_| format!("{}: no cabe en un disco", suya))?);
+            origenes.push(Origen { archivo, ruta: suya, desde, largo, al_reves: a.formato == FormatoCue::CrudoAlReves });
+        }
+        let (s, tramos) = cue.armar(&miden).map_err(|f| format!("{}: {}", ruta, f))?;
+        self.grabar_entera(p, u, g, &s, &origenes, &tramos, es)
+    }
+
+    fn grabar_entera(&self, p: &Pedido<'_>, u: &Unidad, g: &Grabacion, s: &SesionEntera, origenes: &[Origen<'_>], tramos: &[TramoCue], es: &mut Es) -> Hecho {
+        let sector = if s.tipo == TipoPista::Audio { SECTOR_AUDIO } else { SECTOR };
+        let mut hacer = |o: &mut Optica<Aparato<'_>>| -> Result<(), FalloOrden> {
+            let mut c = Cadena::nueva(origenes, tramos, sector, Avance::nuevo(&self.consola, "grabando"));
+            o.grabar_sesion(g, s, &mut |b| c.leer(b))?;
+            drop(c);
+            if p.marca("--verificar") {
+                let mut c = Cadena::nueva(origenes, tramos, sector, Avance::nuevo(&self.consola, "verificando"));
+                o.verificar(0, &mut |b| c.leer(b))?;
+            }
+            Ok(())
+        };
+        self.grabar_en(p, u, g, s.sectores(), sector as u64, &mut hacer, es)
+    }
+
+    /// Lo común de toda grabación: que quepa, confirmarla, que nadie saque el
+    /// disco y decir cómo quedó.
+    fn grabar_en(
+        &self,
+        p: &Pedido<'_>,
+        u: &Unidad,
+        g: &Grabacion,
+        sectores: u64,
+        sector: u64,
+        hacer: &mut dyn FnMut(&mut Optica<Aparato<'_>>) -> Result<(), FalloOrden>,
+        es: &mut Es,
+    ) -> Hecho {
         let d = self.tomar_unidad(u, true, true)?;
         let mut o = d.optica(u.id);
         let m = o.medio().map_err(mal)?;
@@ -559,7 +725,7 @@ impl Shell {
         }
         // Que el botón no lo saque a la mitad; no todas las unidades lo admiten.
         let _ = o.bloquear(true);
-        let grabado = self.grabar_y_cerrar(&mut o, g, tipo, &pistas, verificar);
+        let grabado = hacer(&mut o);
         let _ = o.bloquear(false);
         if let Err(f) = grabado {
             if !g.simular {
@@ -675,6 +841,23 @@ impl Shell {
                     "Lo que haya en la cinta desde aquí deja de poder leerse."
                 })?;
                 c.borrar(todo).map_err(mal)
+            }
+            ["particiones"] => {
+                let x = c.particiones().map_err(mal)?;
+                self.linea(es, &format!("{} particiones; la unidad admite {} en esta cinta", x.hay, x.maximo));
+                for (i, t) in x.tamanos.iter().enumerate() {
+                    let mide = t.map_or_else(|| String::from("lo que queda"), tamano);
+                    self.linea(es, &format!("partición {}: {}", i, mide));
+                }
+                Ok(())
+            }
+            ["particionar", ref partes @ ..] if !partes.is_empty() => {
+                let tamanos = partes.iter().map(|t| medida(t)).collect::<Result<Vec<_>, _>>()?;
+                self.consola.confirmar("Partir la cinta borra TODO lo que tiene, en todas sus particiones.")?;
+                self.linea(es, "partiendo la cinta: puede tardar varios minutos");
+                c.particionar(&tamanos).map_err(mal)?;
+                self.linea(es, &format!("la cinta quedó con {} particiones", tamanos.len()));
+                Ok(())
             }
             ["cifrar" | "descifrar" | "sin-cifrar", ..] => self.cifrar_cinta(&mut c, &p.sueltos, es),
             ["leer", destino] => self.leer_cinta(&mut c, p.bloque.unwrap_or(0), destino, es),

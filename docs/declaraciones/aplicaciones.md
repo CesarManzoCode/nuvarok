@@ -54,6 +54,10 @@ muestra entero y el programa sigue.
   configuración. No se actualiza sola al conectar un monitor (está «Actualizar») ni los coloca
   con el ratón, y no deshace sola un modo que no se vea (2026-12-26, escrito, sin compilar ni probar).
 
+- **raid** (`ventana_raid.rs`, 2026-12-27, escrito, sin compilar ni probar): los volúmenes de RAID
+  del firmware y cómo va cada uno; armar, armar para leer, soltar, dar un disco, sacar un miembro
+  y comprobar. Si una protección lo niega pide la clave del super sudo (sin dedo todavía) y la
+  baja al terminar. Se abre desde el lanzador.
 - **distribuciones:** el catálogo con su estado; instalar (queda estrenada) y quitar (con
   confirmación), barra de avance y, si una protección lo niega, el super sudo.
   Se abre desde el lanzador y desde el editor con la configuración abierta.
