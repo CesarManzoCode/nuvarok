@@ -129,7 +129,7 @@ impl Mmio {
     pub unsafe fn vista_aparte(&self) -> Mmio {
         // SEGURIDAD: la ventana es entera y la vida la exige quien llama.
         let registros = unsafe { self.registros.parte(0, self.registros.largo()) };
-        Mmio { registros, smc: SMC_INDICE_APARTE }
+        Mmio { registros, smc: SMC_INDICE_APARTE, timbres: None }
     }
 
     pub fn leer_smc(&self, indice: u32) -> u32 {

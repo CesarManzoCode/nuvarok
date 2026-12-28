@@ -64,7 +64,7 @@ fn escribir(bloque: &Bloque, desde: usize, palabras: &[u32]) -> Result<(), Fallo
         return Err(Fallo::protocolo("la memoria de dibujo no es del sistema"));
     };
     for (n, &palabra) in palabras.iter().enumerate() {
-        t.escribir32(desde + n * 4, palabra);
+        t.escribir::<u32>(desde + n * 4, palabra);
     }
     Ok(())
 }

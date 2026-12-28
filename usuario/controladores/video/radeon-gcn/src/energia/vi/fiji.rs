@@ -308,7 +308,7 @@ pub fn armar(
     }
 
     let primero = |relojes: &mut dyn Iterator<Item = u32>, pedido: u32| {
-        byte(relojes.position(|k| k >= pedido).unwrap_or(0))
+        byte(relojes.enumerate().find(|(_, k)| *k >= pedido).map_or(0, |(i, _)| i))
     };
     t.p8(BOOT_MOTOR, primero(&mut placa.motor.iter().map(|m| m.khz10), arranque.motor_khz10));
     t.p8(BOOT_MEMORIA, primero(&mut placa.memoria.iter().map(|m| m.khz10), arranque.memoria_khz10));

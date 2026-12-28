@@ -213,6 +213,8 @@ pub struct Radio {
     /// El último fallo de conexión, completo.
     pub fallo: String,
     pub busqueda: Option<Busqueda>,
+    /// Por cuál de las redes ocultas va el turno, si no caben todas.
+    pub turno_ocultas: usize,
     pub proxima_busqueda: i64,
     pub espera_busqueda: i64,
     /// El último canal en que se avisó la señal.
@@ -279,6 +281,7 @@ impl Radio {
             proximo_intento: 0,
             fallo: String::new(),
             busqueda: None,
+            turno_ocultas: 0,
             proxima_busqueda: 0,
             espera_busqueda: 0,
             calidad_avisada: 0,
