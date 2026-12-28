@@ -1,7 +1,8 @@
 //! Módulo de las Wi-Fi de Broadcom con la radio gobernada por el equipo
 //! (SoftMAC): el núcleo 802.11 «d11» con su microcódigo y las capas físicas G
 //! con la radio 2050 (BCM4306, 4311, 4318, 4320 y parientes), LP de
-//! revisiones 0 y 1 con la radio 2062 (BCM4312), N de revisiones 3 a 6 con la
+//! revisiones 0 y 1 con la radio 2062 (BCM4312), N de revisiones 1 y 2 con la
+//! radio 2055 (BCM4321) y de 3 a 6 con la
 //! radio 2056 (BCM43224, 43225 y parientes), LCN con la radio 2064 (BCM4313) y
 //! HT con la radio 2059 (BCM4331).
 //!

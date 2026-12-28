@@ -180,9 +180,9 @@ def lcn(directorio, destino):
     escribir(destino, partes, CABECERA_LCN)
 
 
-# --- N (revisiones 3 a 6, radio 2056) ---
+# --- N (revisiones 1 a 6, radios 2055 y 2056) ---
 
-CABECERA_N = """//! Tablas de la capa física N (revisiones 3 a 6) y de la radio 2056.
+CABECERA_N = """//! Tablas de la capa física N (revisiones 1 a 6) y de las radios 2055 y 2056.
 //! Generadas por `extraer-tablas.py` desde brcmsmac (`phytbl_n.c` y `phy_n.c`,
 //! licencia ISC, Copyright (c) 2010 Broadcom Corporation). No se editan a mano.
 
