@@ -163,6 +163,51 @@ fn arrancar(mmio: &Mmio) -> Result<(), Fallo> {
     Ok(())
 }
 
+/// Lo que el BIOS de video declara de una placa para las tablas de SMU 7.0 y
+/// 7.1, con las fugas resueltas. El segundo valor dice por qué no hay ajustes
+/// del controlador de memoria.
+pub(in crate::energia) fn placa(
+    mmio: &Mmio,
+    ordenes: &mut Ordenes,
+    enlace: Pcie,
+    hawaii: bool,
+    hynix: bool,
+) -> Result<(Placa, Option<Fallo>), Fallo> {
+    let mut tablas = pplib::leer(ordenes.atom())?;
+    pplib::resolver(&mut tablas, mmio, ordenes)?;
+    let riel = |ordenes: &Ordenes, tipo: u8, pedido: bool| {
+        if pedido { voltajes::riel(ordenes.atom(), tipo) } else { Ok(Riel::Fijo) }
+    };
+    let vddc = riel(ordenes, voltajes::VDDC, true)?;
+    let vddci = riel(ordenes, voltajes::VDDCI, tablas.capacidades & CAP_VDDCI != 0)?;
+    let mvdd = riel(ordenes, voltajes::MVDD, tablas.capacidades & CAP_MVDD != 0)?;
+    let arranque = voltajes::arranque(ordenes.atom())?;
+    let gddr5 = gddr::es_gddr5(mmio);
+    let (memoria_mc, sin_mc) = match TablaMc::leer(ordenes.atom(), mmio, gddr5, hynix, false) {
+        Ok(t) => (Some(t), None),
+        Err(f) => (None, Some(f)),
+    };
+    let caliente = tablas.capacidades & CAP_REGULADOR_CALIENTE != 0;
+    let placa = Placa {
+        tablas,
+        vddc,
+        vddci,
+        mvdd,
+        referencia_khz10: arranque.referencia_khz10,
+        arranque,
+        gddr5,
+        memoria_mc,
+        registros: Registros::leer(mmio),
+        pata_vrhot: caliente.then(|| pata(ordenes.atom(), 61)).flatten(),
+        pata_ca_cc: pata(ordenes.atom(), 60),
+        temperatura: if hawaii { (95_000, 94_500) } else { (100_000, 99_500) },
+        enlace: (u32::from(enlace.generacion), u32::from(enlace.lineas)),
+        hawaii_con_hynix: hynix,
+        hawaii,
+    };
+    Ok((placa, sin_mc))
+}
+
 pub struct RepartoCi {
     /// El nivel más alto del motor.
     pub maximo: u32,
@@ -185,40 +230,9 @@ impl RepartoCi {
             return Err(Fallo::nuevo(Causa::Protocolo, "el SMC ya está en marcha y no se le cambia la tabla"));
         }
         cambiar_smc(mmio, GENERAL_PWRMGT, 0, 1 << 10);
-        let mut tablas = pplib::leer(ordenes.atom())?;
-        pplib::resolver(&mut tablas, mmio, ordenes)?;
-        let riel = |ordenes: &Ordenes, tipo: u8, pedido: bool| {
-            if pedido { voltajes::riel(ordenes.atom(), tipo) } else { Ok(Riel::Fijo) }
-        };
-        let vddc = riel(ordenes, voltajes::VDDC, true)?;
-        let vddci = riel(ordenes, voltajes::VDDCI, tablas.capacidades & CAP_VDDCI != 0)?;
-        let mvdd = riel(ordenes, voltajes::MVDD, tablas.capacidades & CAP_MVDD != 0)?;
-        let arranque = voltajes::arranque(ordenes.atom())?;
-        let gddr5 = gddr::es_gddr5(mmio);
         let hawaii = chip == Chip::Hawaii;
         let hynix = matches!(datos.identificador, 0x67b0 | 0x67b1) && mmio.leer(MC_SEQ_MISC0) & 0xf00 == 0x300;
-        let (memoria_mc, sin_mc) = match TablaMc::leer(ordenes.atom(), mmio, gddr5, hynix, false) {
-            Ok(t) => (Some(t), None),
-            Err(f) => (None, Some(f)),
-        };
-        let caliente = tablas.capacidades & CAP_REGULADOR_CALIENTE != 0;
-        let placa = Placa {
-            tablas,
-            vddc,
-            vddci,
-            mvdd,
-            referencia_khz10: arranque.referencia_khz10,
-            arranque,
-            gddr5,
-            memoria_mc,
-            registros: Registros::leer(mmio),
-            pata_vrhot: caliente.then(|| pata(ordenes.atom(), 61)).flatten(),
-            pata_ca_cc: pata(ordenes.atom(), 60),
-            temperatura: if hawaii { (95_000, 94_500) } else { (100_000, 99_500) },
-            enlace: (u32::from(enlace.generacion), u32::from(enlace.lineas)),
-            hawaii_con_hynix: hynix,
-            hawaii,
-        };
+        let (placa, sin_mc) = placa(mmio, ordenes, enlace, hawaii, hynix)?;
         // Protección térmica, muestreo y ventanas de voto.
         cambiar_smc(mmio, GENERAL_PWRMGT, 1 << 2, 0);
         mmio.escribir_smc(CG_SSP, 0x00c8);
@@ -265,8 +279,8 @@ impl RepartoCi {
         let dpm = smc::puntero(mmio, CAB_DPM)?;
         let arbitro = smc::puntero(mmio, CAB_ARBITRO)?;
         let fusibles = smc::puntero(mmio, CAB_FUSIBLES)?;
-        let mut armada = tabla::armar(placa, mmio, ordenes)?;
-        potencia::en_la_tabla(modelo, placa, &mut armada.dpm)?;
+        let mut armada = tabla::armar(placa, &tabla::SMU7, mmio, ordenes)?;
+        potencia::en_la_tabla(modelo, placa, &tabla::SMU7, &mut armada.dpm)?;
         let tabla_de_fusibles = potencia::fusibles(modelo, placa, &armada.vddc)?;
         smc::escribir(mmio, dpm + tabla::DESDE as u32, armada.dpm.get(tabla::DESDE..).unwrap_or(&[]))?;
         smc::escribir(mmio, arbitro, &armada.arbitro)?;

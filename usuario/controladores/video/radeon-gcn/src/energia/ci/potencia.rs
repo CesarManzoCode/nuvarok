@@ -4,7 +4,7 @@
 
 use controlador::Fallo;
 
-use super::tabla::Placa;
+use super::tabla::{Formato, Placa};
 
 pub const LARGO_FUSIBLES: usize = 76;
 const SENSIBILIDAD_DEL_VENTILADOR: u16 = 4836;
@@ -83,7 +83,7 @@ pub fn modelo(identificador: u16, hawaii_: bool) -> Modelo {
 }
 
 /// Escribe en la tabla de reparto los topes y el modelo térmico.
-pub fn en_la_tabla(m: &Modelo, placa: &Placa, dpm: &mut [u8]) -> Result<(), Fallo> {
+pub fn en_la_tabla(m: &Modelo, placa: &Placa, f: &Formato, dpm: &mut [u8]) -> Result<(), Fallo> {
     let p = placa.tablas.potencia.ok_or_else(|| Fallo::no_soportado("una placa sin tabla de PowerTune"))?;
     // Una tarjeta no pasa de estos topes.
     if !(10..=600).contains(&p.tdp_w) || !(10..=600).contains(&p.configurable_w) || !(5..=255).contains(&p.tdc_a) {
@@ -95,17 +95,54 @@ pub fn en_la_tabla(m: &Modelo, placa: &Placa, dpm: &mut [u8]) -> Result<(), Fall
         }
     };
     let (vatios, temperatura) = placa.tablas.ppm.unwrap_or((0, 0));
-    poner(1932, &((vatios.saturating_mul(256) / 1000) as u16).to_be_bytes());
-    poner(1934, &((temperatura.saturating_mul(256)) as u16).to_be_bytes());
-    poner(1936, &p.tdp_w.saturating_mul(256).to_be_bytes());
-    poner(1938, &p.configurable_w.saturating_mul(256).to_be_bytes());
+    poner(f.ppm, &((vatios.saturating_mul(256) / 1000) as u16).to_be_bytes());
+    poner(f.ppm + 2, &((temperatura.saturating_mul(256)) as u16).to_be_bytes());
+    poner(f.ppm + 4, &p.tdp_w.saturating_mul(256).to_be_bytes());
+    poner(f.ppm + 6, &p.configurable_w.saturating_mul(256).to_be_bytes());
     for (n, (r, rc)) in m.r.iter().zip(m.rc).enumerate() {
-        poner(1944 + n * 2, &r.to_be_bytes());
-        poner(1974 + n * 2, &rc.to_be_bytes());
+        poner(f.dte + n * 2, &r.to_be_bytes());
+        poner(f.dte + 30 + n * 2, &rc.to_be_bytes());
     }
-    poner(2004, &[m.ambiente, 0, (placa.temperatura.0 / 1000) as u8, 8]);
-    poner(2016, &m.gradiente.to_be_bytes());
+    poner(f.dte + 60, &[m.ambiente, 0, (placa.temperatura.0 / 1000) as u8, 8]);
+    poner(f.dte + 72, &m.gradiente.to_be_bytes());
     Ok(())
+}
+
+/// Los de los tres Topaz (`defaults_iceland*`).
+const TOPAZ: Modelo = Modelo { ambiente: 45, con_modelo_termico: false, ..BONAIRE };
+
+const TOPAZ_XT: Modelo = Modelo {
+    gradiente: 0,
+    r: [0xa7, 0, 0, 0xb5, 0, 0, 0x9f, 0, 0, 0xd6, 0, 0, 0xd7, 0, 0],
+    rc: [0x1ea, 0, 0, 0x224, 0, 0, 0x25e, 0, 0, 0x28e, 0, 0, 0x2ab, 0, 0],
+    ..TOPAZ
+};
+
+const TOPAZ_PRO: Modelo = Modelo { r: [0xb7, 0, 0, 0xc3, 0, 0, 0xb5, 0, 0, 0xea, 0, 0, 0xe6, 0, 0], ..TOPAZ_XT };
+
+pub fn modelo_de_topaz(identificador: u16) -> Modelo {
+    match identificador {
+        0x6900 | 0x6903 => TOPAZ_XT,
+        0x6901 | 0x6902 => TOPAZ_PRO,
+        _ => TOPAZ,
+    }
+}
+
+pub const LARGO_FUSIBLES_DE_TOPAZ: usize = 84;
+
+/// La tabla `SMU71_Discrete_PmFuses`: la de SMU 7.0 con la cola corrida.
+pub fn fusibles_de_topaz(m: &Modelo, placa: &Placa, vddc: &[u16]) -> Result<[u8; LARGO_FUSIBLES_DE_TOPAZ], Fallo> {
+    if placa.tablas.capacidades & crate::energia::pplib::CAP_EVV == 0 {
+        return Err(Fallo::no_soportado("un Topaz sin voltajes por fuga (EVV)"));
+    }
+    let base = fusibles(m, placa, vddc)?;
+    let mut d = [0u8; LARGO_FUSIBLES_DE_TOPAZ];
+    // Los voltajes por fuga, los de los estados, la línea de carga y el tope
+    // de corriente van donde en SMU 7.0.
+    d[..33].copy_from_slice(&base[..33]);
+    d[56..58].copy_from_slice(&SENSIBILIDAD_DEL_VENTILADOR.to_be_bytes());
+    d[80..84].copy_from_slice(&base[72..76]);
+    Ok(d)
 }
 
 /// El identificador de voltaje del regulador SVI2 (1550 mV menos 6,25 por paso).

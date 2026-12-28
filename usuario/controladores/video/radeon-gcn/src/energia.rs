@@ -244,6 +244,7 @@ fn gobierno(
         (Familia::Ci, true) => por_niveles(Clase::Kv),
         (Familia::Ci, false) if con_smc => por_niveles(Clase::Ci),
         (Familia::Si, false) if con_smc => por_niveles(Clase::Si),
+        _ if chip == Chip::Topaz => por_niveles(Clase::Vi(Variante::Topaz { identificador: placa.0 })),
         _ if chip == Chip::Tonga => por_niveles(Clase::Vi(Variante::Tonga)),
         _ if chip == Chip::Fiji => por_niveles(Clase::Vi(Variante::Fiji)),
         _ if matches!(chip, Chip::Polaris10 | Chip::Polaris11 | Chip::Polaris12) => {
@@ -367,9 +368,12 @@ impl Energia {
                         Clase::Kv => {
                             Kv::encender(&self.tablas, self.motor_khz, mmio, ordenes).map(Reparto::Kv)
                         }
-                        Clase::Vi(variante) => {
-                            RepartoVi::encender(variante, mmio, ordenes, self.enlace_al_abrir).map(Reparto::Vi)
-                        }
+                        Clase::Vi(variante) => RepartoVi::encender(variante, mmio, ordenes, self.enlace_al_abrir).map(
+                            |mut r| {
+                                sin_memoria = r.sin_memoria.take();
+                                Reparto::Vi(r)
+                            },
+                        ),
                         Clase::Ci => match &self.ci {
                             Some(d) => RepartoCi::encender(d, self.chip, mmio, ordenes, self.enlace_al_abrir).map(
                                 |(r, aviso)| {

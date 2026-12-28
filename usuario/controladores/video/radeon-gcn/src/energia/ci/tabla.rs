@@ -1,7 +1,9 @@
 //! La tabla de reparto del SMU 7.0 (`SMU7_Discrete_DpmTable` de
 //! `smu7_discrete.h`) de Sea Islands con tarjeta, con la de tiempos del
-//! árbitro y la de registros del controlador de memoria. Los campos van en los
-//! bytes de la memoria del SMC, con los voltajes en cuartos de milivoltio.
+//! árbitro y la de registros del controlador de memoria. La del SMU 7.1 de
+//! Topaz (`SMU71_Discrete_DpmTable`) es la misma con otros desplazamientos.
+//! Los campos van en los bytes de la memoria del SMC, con los voltajes en
+//! cuartos de milivoltio.
 
 use alloc::format;
 use alloc::vec;
@@ -15,17 +17,12 @@ use crate::energia::voltajes::{Arranque, Patron, Riel};
 use crate::mmio::Mmio;
 use crate::ordenes::Ordenes;
 
-pub const LARGO_DPM: usize = 2024;
 /// Los controladores PID del principio son del firmware y no se tocan.
 pub const DESDE: usize = 108;
 pub const NIVELES_DE_MOTOR: usize = 8;
-pub const NIVELES_DE_MEMORIA: usize = 6;
-const NIVELES_DE_ENLACE: usize = 6;
 const NIVELES_DE_VIDEO: usize = 8;
 const NIVELES_DE_VDDC: usize = 8;
 const NIVELES_DE_OTROS: usize = 4;
-pub const LARGO_ARBITRO: usize = NIVELES_DE_MOTOR * NIVELES_DE_MEMORIA * 12;
-pub const LARGO_MC: usize = 452;
 
 const RELOJ_MINIMO_DE_SUENO: u32 = 800;
 /// Hasta este reloj de memoria se usa el modo de estrobo; por encima, los de
@@ -44,6 +41,79 @@ const SPLL_DITHEN: u32 = 1 << 28;
 const MC_ARB_DRAM_TIMING: u32 = 0x9dd;
 const MC_ARB_DRAM_TIMING2: u32 = 0x9de;
 const MC_ARB_BURST_TIME: u32 = 0xa02;
+
+/// Dónde van las cosas en la tabla de cada SMC.
+pub struct Formato {
+    largo: usize,
+    niveles_de_memoria: usize,
+    niveles_de_enlace: usize,
+    /// El primer nivel del motor y lo que ocupa cada uno.
+    motor: (usize, usize),
+    /// Lo que los campos de un nivel del motor van antes que en SMU 7.0.
+    antes: usize,
+    sueno_del_motor: usize,
+    /// Cuánto tarda el motor en bajar de nivel.
+    bajada_del_motor: u8,
+    memoria_acpi: usize,
+    memoria: usize,
+    enlace: usize,
+    acpi: usize,
+    /// Solo SMU 7.0 lleva aquí los niveles de UVD y VCE.
+    video: bool,
+    paso_de_reloj: usize,
+    /// `GraphicsBootLevel`; los campos que le siguen van igual en los dos.
+    arranque: usize,
+    /// `BootVddc`, `BootVddci` y `BootMVdd`.
+    voltajes_de_arranque: usize,
+    /// `PPM_PkgPwrLimit`, seguido de la temperatura y de los topes.
+    pub ppm: usize,
+    /// `BAPMTI_R`.
+    pub dte: usize,
+    /// El regulador se declara por riel (SMU 7.1).
+    topaz: bool,
+}
+
+pub const SMU7: Formato = Formato {
+    largo: 2024,
+    niveles_de_memoria: 6,
+    niveles_de_enlace: 6,
+    motor: (296, 56),
+    antes: 0,
+    sueno_del_motor: 52,
+    bajada_del_motor: 0,
+    memoria_acpi: 744,
+    memoria: 816,
+    enlace: 1248,
+    acpi: 1376,
+    video: true,
+    paso_de_reloj: 1764,
+    arranque: 1904,
+    voltajes_de_arranque: 2008,
+    ppm: 1932,
+    dte: 1944,
+    topaz: false,
+};
+
+pub const SMU71: Formato = Formato {
+    largo: 1480,
+    niveles_de_memoria: 4,
+    niveles_de_enlace: 8,
+    motor: (292, 48),
+    antes: 4,
+    sueno_del_motor: 13,
+    bajada_del_motor: 100,
+    memoria_acpi: 676,
+    memoria: 748,
+    enlace: 1036,
+    acpi: 1164,
+    video: false,
+    paso_de_reloj: 1216,
+    arranque: 1348,
+    voltajes_de_arranque: 1452,
+    ppm: 1472,
+    dte: 1388,
+    topaz: true,
+};
 
 /// Lo que hace falta de la placa, ya leído y con las fugas resueltas.
 pub struct Placa {
@@ -181,14 +251,14 @@ fn nivel_de(relojes: &[u32], khz10: u32) -> usize {
     relojes.iter().position(|&k| k >= khz10).unwrap_or(0)
 }
 
-pub fn armar(placa: &Placa, mmio: &Mmio, ordenes: &mut Ordenes) -> Result<Armada, Fallo> {
+pub fn armar(placa: &Placa, f: &Formato, mmio: &Mmio, ordenes: &mut Ordenes) -> Result<Armada, Fallo> {
     let t = &placa.tablas;
     let motor = niveles(&t.motor, NIVELES_DE_MOTOR, "del motor")?;
-    let memoria = niveles(&t.memoria, NIVELES_DE_MEMORIA, "de memoria")?;
+    let memoria = niveles(&t.memoria, f.niveles_de_memoria, "de memoria")?;
     // Ningún nivel baja del voltaje de arranque: los relojes de video se ponen
     // aparte y están probados a ese voltaje.
     let piso = placa.arranque.vddc;
-    let mut d = Bytes::de(LARGO_DPM);
+    let mut d = Bytes::de(f.largo);
     let regs = |r: u32| mmio.leer_smc(r);
 
     let vddc = estados(&placa.vddc, &t.memoria, NIVELES_DE_VDDC);
@@ -214,34 +284,42 @@ pub fn armar(placa: &Placa, mmio: &Mmio, ordenes: &mut Ordenes) -> Result<Armada
     let ss_2 = regs(CG_SPLL_SPREAD_SPECTRUM_2);
     let ultimo = motor.len().saturating_sub(1);
     for (n, &khz10) in motor.iter().enumerate() {
-        let en = 296 + n * 56;
+        let en = f.motor.0 + n * f.motor.1;
+        let a = en.saturating_sub(f.antes);
         let pll = ordenes.pll_del_motor(mmio, khz10)?;
         let realimentacion = u32::from_le_bytes([pll[4], pll[5], pll[6], pll[7]]) & 0x03ff_ffff;
-        d.p32(en + 4, cuartos(voltaje(&t.motor, khz10).max(piso)));
-        d.p32(en + 8, fases(&t.desfase_motor, khz10));
-        d.p32(en + 12, khz10);
-        d.p16(en + 18, 30);
-        d.p32(en + 20, spll_3 & !0x03ff_ffff | realimentacion | SPLL_DITHEN);
-        d.p32(en + 24, spll_4);
-        d.p32(en + 28, ss);
-        d.p32(en + 32, ss_2);
-        d.p8(en + 44, pll[3]);
-        d.p8(en + 45, u8::from(n == ultimo));
-        d.p8(en + 46, u8::from(n == 0));
-        d.p8(en + 47, 1);
-        d.p8(en + 52, if n > 1 { 0 } else { divisor_de_sueno(khz10) });
+        // `a` es donde estarían los campos en la estructura de SMU 7.0.
+        d.p32(a + 4, cuartos(voltaje(&t.motor, khz10).max(piso)));
+        d.p32(a + 8, fases(&t.desfase_motor, khz10));
+        d.p32(a + 12, khz10);
+        d.p16(a + 18, 30);
+        d.p32(a + 20, spll_3 & !0x03ff_ffff | realimentacion | SPLL_DITHEN);
+        d.p32(a + 24, spll_4);
+        d.p32(a + 28, ss);
+        d.p32(a + 32, ss_2);
+        d.p8(a + 44, pll[3]);
+        d.p8(a + 45, u8::from(n == ultimo));
+        d.p8(a + 46, u8::from(n == 0));
+        d.p8(a + 47, 1);
+        d.p8(a + 49, f.bajada_del_motor);
+        d.p8(en + f.sueno_del_motor, if n > 1 { 0 } else { divisor_de_sueno(khz10) });
     }
 
     // Niveles de memoria.
     let ultima = memoria.len().saturating_sub(1);
     for (n, &khz10) in memoria.iter().enumerate() {
-        let en = 816 + n * 72;
+        let en = f.memoria + n * 72;
         let estrobo = khz10 <= ESTROBO_HASTA;
         let dll = gddr::dll_encendida(mmio, khz10, estrobo, placa.gddr5);
         let pll = ordenes.pll_de_memoria(mmio, khz10, estrobo)?;
         d.p32(en, cuartos(voltaje(&t.memoria, khz10).max(piso)));
         d.p32(en + 4, fases(&t.desfase_memoria, khz10));
-        d.p32(en + 8, cuartos(voltaje(&t.vddci, khz10)));
+        // En Topaz, sin tabla propia VDDCI sigue a VDDC.
+        let vddci_del_nivel = match voltaje(&t.vddci, khz10) {
+            0 if f.topaz => voltaje(&t.memoria, khz10).max(piso),
+            mv => mv,
+        };
+        d.p32(en + 8, cuartos(vddci_del_nivel));
         d.p32(en + 12, cuartos(voltaje(&t.mvdd, khz10)));
         d.p32(en + 16, khz10);
         let correccion = u8::from(placa.gddr5 && khz10 > ESTROBO_HASTA);
@@ -260,12 +338,13 @@ pub fn armar(placa: &Placa, mmio: &Mmio, ordenes: &mut Ordenes) -> Result<Armada
     }
     // Hawaii no admite un voltaje distinto entre los dos primeros niveles.
     if placa.hawaii && memoria.len() >= 2 {
-        let primero: [u8; 8] = d.0.get(816..824).and_then(|s| s.try_into().ok()).unwrap_or([0; 8]);
-        d.poner(816 + 72, &primero);
+        let primero: [u8; 8] =
+            d.0.get(f.memoria..f.memoria + 8).and_then(|s| s.try_into().ok()).unwrap_or([0; 8]);
+        d.poner(f.memoria + 72, &primero);
     }
 
     // El nivel de memoria en reposo (ACPI): los relojes parados.
-    let en = 744;
+    let en = f.memoria_acpi;
     d.p32(en, cuartos(t.memoria.first().map_or(piso, |p| p.mv).max(piso)));
     d.p32(en + 8, cuartos(t.vddci.first().map_or(0, |p| p.mv)));
     d.p32(en + 12, cuartos(mvdd.first().map_or(0, |e| e.mv)));
@@ -288,15 +367,15 @@ pub fn armar(placa: &Placa, mmio: &Mmio, ordenes: &mut Ordenes) -> Result<Armada
         12 => 5,
         _ => 6,
     };
-    for n in 0..NIVELES_DE_ENLACE {
-        let en = 1248 + n * 16;
+    for n in 0..f.niveles_de_enlace {
+        let en = f.enlace + n * 16;
         d.p8(en, placa.enlace.0.min(2) as u8);
         d.p8(en + 1, codigo);
         d.p8(en + 2, 1);
     }
 
     // El motor en reposo (ACPI): con el reloj de referencia y el PLL parado.
-    let en = 1376;
+    let en = f.acpi;
     let referencia = ordenes.pll_del_motor(mmio, placa.referencia_khz10)?;
     d.p32(en + 4, cuartos(t.motor.first().map_or(piso, |p| p.mv).max(piso)));
     d.p32(en + 12, placa.referencia_khz10);
@@ -309,7 +388,8 @@ pub fn armar(placa: &Placa, mmio: &Mmio, ordenes: &mut Ordenes) -> Result<Armada
     d.p32(en + 40, ss_2);
 
     // Video.
-    for (n, v) in t.uvd.iter().take(NIVELES_DE_VIDEO).enumerate() {
+    let videos = if f.video { NIVELES_DE_VIDEO } else { 0 };
+    for (n, v) in t.uvd.iter().take(videos).enumerate() {
         let en = 1428 + n * 16;
         d.p32(en, v.a);
         d.p32(en + 4, v.b);
@@ -318,7 +398,7 @@ pub fn armar(placa: &Placa, mmio: &Mmio, ordenes: &mut Ordenes) -> Result<Armada
         d.p8(en + 11, ordenes.divisor_de_salida(mmio, v.a)?.1);
         d.p8(en + 12, ordenes.divisor_de_salida(mmio, v.b)?.1);
     }
-    for (n, v) in t.vce.iter().take(NIVELES_DE_VIDEO).enumerate() {
+    for (n, v) in t.vce.iter().take(videos).enumerate() {
         let en = 1556 + n * 8;
         d.p32(en, v.a);
         d.p16(en + 4, cuartos(v.mv.max(piso)) as u16);
@@ -330,38 +410,52 @@ pub fn armar(placa: &Placa, mmio: &Mmio, ordenes: &mut Ordenes) -> Result<Armada
     let memoria_arranque = nivel_de(&memoria, placa.arranque.memoria_khz10);
     d.p8(268, motor.len() as u8);
     d.p8(269, memoria.len() as u8);
-    d.p8(270, NIVELES_DE_ENLACE as u8);
-    d.p8(271, t.uvd.len().min(NIVELES_DE_VIDEO) as u8);
-    d.p8(272, t.vce.len().min(NIVELES_DE_VIDEO) as u8);
-
-    d.p32(1764, 0x4000);
-    for en in 1900..1904 {
-        d.p8(en, 1);
+    d.p8(270, f.niveles_de_enlace as u8);
+    if f.video {
+        d.p8(271, t.uvd.len().min(NIVELES_DE_VIDEO) as u8);
+        d.p8(272, t.vce.len().min(NIVELES_DE_VIDEO) as u8);
+        // Los intervalos de los bloques de video, justo antes del arranque.
+        for en in f.arranque - 4..f.arranque {
+            d.p8(en, 1);
+        }
     }
-    d.p8(1904, motor_arranque as u8);
-    for en in 1905..1910 {
+
+    d.p32(f.paso_de_reloj, 0x4000);
+    let b = f.arranque;
+    d.p8(b, motor_arranque as u8);
+    for en in b + 1..b + 6 {
         d.p8(en, 1);
     }
     let (alta, baja) = placa.temperatura;
-    d.p16(1910, (alta.saturating_mul(256) / 1000) as u16);
-    d.p16(1912, (baja.saturating_mul(256) / 1000) as u16);
-    d.p8(1914, memoria_arranque as u8);
-    d.p8(1915, 1);
-    d.p8(1916, 1);
-    d.p8(1917, 1);
-    d.p16(1918, 4000);
-    d.p8(1924, NIVELES_DE_ENLACE as u8 - 1);
-    d.p8(1925, 1);
-    d.p8(1928, u8::from(matches!(placa.vddc, Riel::Svi2)));
-    d.p8(1929, placa.pata_vrhot.unwrap_or(0x7f));
-    d.p8(1930, placa.pata_ca_cc.unwrap_or(0x7f));
-    d.p8(1931, 17);
-    d.p16(2008, cuartos(placa.arranque.vddc) as u16);
-    d.p16(2010, cuartos(placa.arranque.vddci) as u16);
-    d.p16(2012, cuartos(placa.arranque.mvdd) as u16);
+    d.p16(b + 6, (alta.saturating_mul(256) / 1000) as u16);
+    d.p16(b + 8, (baja.saturating_mul(256) / 1000) as u16);
+    d.p8(b + 10, memoria_arranque as u8);
+    d.p8(b + 11, 1);
+    d.p8(b + 12, 1);
+    d.p8(b + 13, 1);
+    d.p8(b + 20, f.niveles_de_enlace as u8 - 1);
+    d.p8(b + 21, 1);
+    let vddc_por_svi2 = u8::from(matches!(placa.vddc, Riel::Svi2));
+    if f.topaz {
+        // `VDDCI_ON_SVI2` y `MVDD_ON_SVI2`; sin lo primero, VDDCI va unido.
+        let vddci_por_svi2 = matches!(placa.vddci, Riel::Svi2);
+        let mvdd_por_svi2 = matches!(placa.mvdd, Riel::Svi2);
+        d.p8(b + 14, u8::from(!vddci_por_svi2));
+        d.p8(b + 24, vddc_por_svi2 | u8::from(vddci_por_svi2) << 1 | u8::from(mvdd_por_svi2) << 2);
+    } else {
+        d.p16(b + 14, 4000);
+        d.p8(b + 24, vddc_por_svi2);
+    }
+    d.p8(b + 25, placa.pata_vrhot.unwrap_or(0x7f));
+    d.p8(b + 26, placa.pata_ca_cc.unwrap_or(0x7f));
+    d.p8(b + 27, 17);
+    let en = f.voltajes_de_arranque;
+    d.p16(en, cuartos(placa.arranque.vddc) as u16);
+    d.p16(en + 2, cuartos(placa.arranque.vddci) as u16);
+    d.p16(en + 4, cuartos(placa.arranque.mvdd) as u16);
 
     // Los tiempos de memoria de cada par de relojes, calculados por el BIOS.
-    let mut arbitro = Bytes::de(LARGO_ARBITRO);
+    let mut arbitro = Bytes::de(NIVELES_DE_MOTOR * f.niveles_de_memoria * 12);
     for (i, &s) in motor.iter().enumerate() {
         for (j, &m) in memoria.iter().enumerate() {
             ordenes.tiempos_de_memoria(mmio, s, m)?;
@@ -376,7 +470,7 @@ pub fn armar(placa: &Placa, mmio: &Mmio, ordenes: &mut Ordenes) -> Result<Armada
                     tiempos_2 = tiempos_2 & !0x00ff_0000 | (a.saturating_sub(1) & 0xff) << 16;
                 }
             }
-            let en = (i * NIVELES_DE_MEMORIA + j) * 12;
+            let en = (i * f.niveles_de_memoria + j) * 12;
             arbitro.p32(en, mmio.leer(MC_ARB_DRAM_TIMING));
             arbitro.p32(en + 4, tiempos_2);
             arbitro.p8(en + 8, (mmio.leer(MC_ARB_BURST_TIME) & 0x1f) as u8);
@@ -385,7 +479,7 @@ pub fn armar(placa: &Placa, mmio: &Mmio, ordenes: &mut Ordenes) -> Result<Armada
 
     // Los registros del controlador de memoria de cada nivel.
     let mc = placa.memoria_mc.as_ref().map(|tabla| {
-        let mut mc = Bytes::de(LARGO_MC);
+        let mut mc = Bytes::de(68 + f.niveles_de_memoria * 64);
         let mut n = 0u8;
         for (copia, registro) in tabla.direcciones() {
             let en = 4 + usize::from(n) * 4;
