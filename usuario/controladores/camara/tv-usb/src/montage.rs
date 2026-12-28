@@ -28,6 +28,43 @@ pub enum Revision {
     C,
 }
 
+/// La tensión de la antena en el A8293: subiendo se va por escalones, para no
+/// hundir la alimentación del aparato. `escalon` es en el que está (0: sin
+/// tensión).
+pub fn tension_a8293(bus: &mut dyn Bus, escalon: &mut usize, voltios: u8) -> Result<(), Fallo> {
+    // Milivoltios y registro de cada escalón.
+    const ESCALONES: [(u64, u8); 9] = [
+        (0, 0x00), (12_709, 0x20), (13_042, 0x21), (13_375, 0x22), (14_042, 0x24), (15_042, 0x27),
+        (18_042, 0x28), (18_709, 0x2a), (19_042, 0x2b),
+    ];
+    const ODT: u8 = 0x10;
+    const NANOS_POR_MILIVOLTIO: u64 = 20;
+    let meta = match voltios {
+        0 => 0,
+        13 => 2,
+        18 => 6,
+        v => return Err(argumento(format!("la antena se alimenta con 0, 13 o 18 V, no con {v}"))),
+    };
+    // Leer el estado borra las averías anteriores.
+    let mut estado = [0u8; 1];
+    bus.pedir(ALIMENTADOR, &mut estado)?;
+    if meta > *escalon {
+        for n in *escalon + 1..=meta {
+            let (Some(&(antes, _)), Some(&(ahora, registro))) = (ESCALONES.get(n - 1), ESCALONES.get(n)) else { break };
+            bus.enviar(ALIMENTADOR, &[registro | ODT])?;
+            *escalon = n;
+            espera::pausa_us((ahora.saturating_sub(antes) * NANOS_POR_MILIVOLTIO).div_ceil(1000));
+        }
+    } else {
+        let registro = ESCALONES.get(meta).map_or(0, |e| e.1);
+        bus.enviar(ALIMENTADOR, &[registro | ODT])?;
+        *escalon = meta;
+    }
+    bus.enviar(ALIMENTADOR, &[0x82])?;
+    espera::pausa_ms(2);
+    Ok(())
+}
+
 pub struct Satelite {
     dir: u8,
     revision: Revision,
@@ -357,40 +394,8 @@ impl Satelite {
         self.tono(bus, lnb.tono)
     }
 
-    /// La tensión de la antena en el A8293: subiendo se va por escalones, para
-    /// no hundir la alimentación del aparato.
     fn tension(&mut self, bus: &mut dyn Bus, voltios: u8) -> Result<(), Fallo> {
-        // Milivoltios y registro de cada escalón.
-        const ESCALONES: [(u64, u8); 9] = [
-            (0, 0x00), (12_709, 0x20), (13_042, 0x21), (13_375, 0x22), (14_042, 0x24), (15_042, 0x27),
-            (18_042, 0x28), (18_709, 0x2a), (19_042, 0x2b),
-        ];
-        const ODT: u8 = 0x10;
-        const NANOS_POR_MILIVOLTIO: u64 = 20;
-        let meta = match voltios {
-            0 => 0,
-            13 => 2,
-            18 => 6,
-            v => return Err(argumento(format!("la antena se alimenta con 0, 13 o 18 V, no con {v}"))),
-        };
-        // Leer el estado borra las averías anteriores.
-        let mut estado = [0u8; 1];
-        bus.pedir(ALIMENTADOR, &mut estado)?;
-        if meta > self.escalon {
-            for n in self.escalon + 1..=meta {
-                let (Some(&(antes, _)), Some(&(ahora, registro))) = (ESCALONES.get(n - 1), ESCALONES.get(n)) else { break };
-                bus.enviar(ALIMENTADOR, &[registro | ODT])?;
-                self.escalon = n;
-                espera::pausa_us((ahora.saturating_sub(antes) * NANOS_POR_MILIVOLTIO).div_ceil(1000));
-            }
-        } else {
-            let registro = ESCALONES.get(meta).map_or(0, |e| e.1);
-            bus.enviar(ALIMENTADOR, &[registro | ODT])?;
-            self.escalon = meta;
-        }
-        bus.enviar(ALIMENTADOR, &[0x82])?;
-        espera::pausa_ms(2);
-        Ok(())
+        tension_a8293(bus, &mut self.escalon, voltios)
     }
 
     fn tono(&self, bus: &mut dyn Bus, encendido: bool) -> Result<(), Fallo> {

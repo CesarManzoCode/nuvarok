@@ -1,8 +1,8 @@
 //! Los puentes em28xx de eMPIA (EM28174 y EM28178) de los sintonizadores
 //! digitales. Lo que cuelga de cada uno es una cadena: Si2168 con Si2157 o
 //! Si2146 (DVB-T, T2 y C), LGDT3306A con Si2157 (ATSC y cable de América) o
-//! M88DS3103 con TS2022 y A8293 (satélite). El sintonizador cuelga del
-//! demodulador, que le abre el paso.
+//! M88DS3103 con TS2022 y A8293 o TDA10071 con CX24118A y A8293 (satélite). El
+//! sintonizador cuelga del demodulador, que le abre el paso.
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -17,6 +17,7 @@ use controlador::{Causa, Fallo, Firmware, espera};
 use crate::comun::{self, Bus, argumento};
 use crate::lg::Lg3306;
 use crate::montage::{Revision, Satelite};
+use crate::nxp::Tda10071;
 use crate::silabs::{Si2157, Si2168, TS_PARALELO, TS_SERIE};
 use crate::tele::{Forma, PAQUETES_ISO, Puente, Toma};
 
@@ -51,11 +52,16 @@ const PATILLAS_461E: &[Paso] = &[
     (TS_HABILITA, 0x84, 0),
 ];
 
+const PATILLAS_460E: &[Paso] = &[
+    (GPIO, 0x01, 50), (0x0d, 0xff, 50), (GPIO, 0x41, 50), (0x0d, 0x42, 50), (GPIO, 0x61, 50),
+];
+
 /// Los chips de un frontal, con sus direcciones I²C.
 enum Chips {
     Silicio { demodulador: u8, sintonizador: u8 },
     Atsc { demodulador: u8, sintonizador: u8 },
     Satelite { demodulador: u8, revision: Revision },
+    SateliteNxp { demodulador: u8 },
 }
 
 pub struct Placa {
@@ -129,12 +135,23 @@ const PCTV_461E: Placa = pctv_461e(&[Chips::Satelite { demodulador: 0x68, revisi
 const PCTV_461E_V2: Placa = pctv_461e(&[Chips::Satelite { demodulador: 0x6a, revision: Revision::B }]);
 const PCTV_461E_V3: Placa = pctv_461e(&[Chips::Satelite { demodulador: 0x6a, revision: Revision::C }]);
 
+const PCTV_460E: Placa = Placa {
+    nombre: "PCTV DVB-S2 Stick 460e",
+    patillas: PATILLAS_460E,
+    modo_ts: TS_SERIE,
+    invertido: false,
+    puerto_fi: 0,
+    es_2146: false,
+    chips: &[Chips::SateliteNxp { demodulador: 0x55 }],
+};
+
 pub fn placa(fabricante: u16, producto: u16) -> Option<&'static Placa> {
     match (fabricante, producto) {
         (0x2013, 0x025f | 0x0264) | (0x2040, 0x0264 | 0x8264 | 0x8268) => Some(&PCTV_292E),
         (0xeb1a, 0x8179) => Some(&T2_STICK_HD),
         (0x2040, 0x0265 | 0x8265 | 0x8269 | 0x8278) => Some(&DUALHD),
         (0x2040, 0x026d | 0x826d..=0x8271) => Some(&DUALHD_ATSC),
+        (0x2013, 0x024c) => Some(&PCTV_460E),
         (0x2013, 0x0258 | 0x8258) => Some(&PCTV_461E),
         (0x2013, 0x0461 | 0x8461 | 0x0259) => Some(&PCTV_461E_V2),
         (0x2013, 0x0462 | 0x8462) => Some(&PCTV_461E_V3),
@@ -243,6 +260,7 @@ enum Cadena {
     Silicio(Si2168, Si2157),
     Atsc(Lg3306, Si2157),
     Satelite(Satelite),
+    SateliteNxp(Tda10071),
 }
 
 impl Cadena {
@@ -268,6 +286,7 @@ impl Cadena {
                 Ok(Cadena::Atsc(d, s))
             }
             Chips::Satelite { demodulador, revision } => Ok(Cadena::Satelite(Satelite::buscar(bus, demodulador, revision)?)),
+            Chips::SateliteNxp { demodulador } => Ok(Cadena::SateliteNxp(Tda10071::buscar(bus, demodulador)?)),
         }
     }
 
@@ -293,6 +312,10 @@ impl Cadena {
                 s.iniciar(bus, firmware, diario)?;
                 s.sintonizar(bus, p)
             }
+            Cadena::SateliteNxp(d) => {
+                d.iniciar(bus, firmware, diario)?;
+                d.sintonizar(bus, p)
+            }
         }
     }
 
@@ -301,6 +324,7 @@ impl Cadena {
             Cadena::Silicio(d, _) => d.estado(bus),
             Cadena::Atsc(d, _) => d.estado(bus),
             Cadena::Satelite(s) => s.estado(bus),
+            Cadena::SateliteNxp(d) => d.estado(bus),
         }
     }
 
@@ -319,6 +343,7 @@ impl Cadena {
                 r.and_then(|()| d.dormir(bus))
             }
             Cadena::Satelite(s) => s.dormir(bus),
+            Cadena::SateliteNxp(d) => d.dormir(bus),
         }
     }
 
@@ -333,6 +358,7 @@ impl Cadena {
                 s.olvidar();
             }
             Cadena::Satelite(s) => s.olvidar(),
+            Cadena::SateliteNxp(d) => d.olvidar(),
         }
     }
 
@@ -340,7 +366,9 @@ impl Cadena {
         let (sistemas, frecuencia_min_hz, frecuencia_max_hz) = match self {
             Cadena::Silicio(..) => (alloc::vec![Sistema::DvbT, Sistema::DvbT2, Sistema::DvbC], 48_000_000, 870_000_000),
             Cadena::Atsc(..) => (alloc::vec![Sistema::Atsc, Sistema::ClearQam], 54_000_000, 858_000_000),
-            Cadena::Satelite(_) => (alloc::vec![Sistema::DvbS, Sistema::DvbS2], 950_000_000, 2_150_000_000),
+            Cadena::Satelite(_) | Cadena::SateliteNxp(_) => {
+                (alloc::vec![Sistema::DvbS, Sistema::DvbS2], 950_000_000, 2_150_000_000)
+            }
         };
         InfoFrontal { nombre, sistemas, frecuencia_min_hz, frecuencia_max_hz }
     }
