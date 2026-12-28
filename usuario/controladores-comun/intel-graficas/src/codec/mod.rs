@@ -27,6 +27,7 @@ mod tasa;
 mod vdenc;
 mod vp8;
 mod vp9;
+mod vp9_codificar;
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -276,6 +277,9 @@ impl Video {
         if self.chip.graficos >= hevc_codificar::PRIMERA {
             v.extend([8, 10].map(|bits| escribe(Norma::H265, hevc_codificar::MAXIMO, bits)));
         }
+        if vp9_codificar::puede(self.chip.graficos) {
+            v.extend([8, 10].map(|bits| escribe(Norma::Vp9, vp9_codificar::MAXIMO, bits)));
+        }
         if self.chip.graficos >= av1_codificar::PRIMERA {
             v.extend([8, 10].map(|bits| escribe(Norma::Av1, av1_codificar::MAXIMO, bits)));
         }
@@ -316,6 +320,7 @@ impl Video {
     fn escritor(&self, p: &PedidoCodec) -> Result<Tarea, Fallo> {
         let (ancho_minimo, alto_minimo) = match p.norma {
             Norma::H265 => hevc_codificar::MINIMO,
+            Norma::Vp9 => vp9_codificar::MINIMO,
             Norma::Av1 => av1_codificar::MINIMO,
             _ => (h264_codificar::ANCHO_MINIMO, h264_codificar::ALTO_MINIMO),
         };
@@ -328,6 +333,7 @@ impl Video {
         let codificador: Box<dyn Escritor> = match p.norma {
             Norma::H264 => Box::new(h264_codificar::Codificador::nuevo(self.chip.graficos, self.registros, p.ancho, p.alto, p.tasa)),
             Norma::H265 => Box::new(hevc_codificar::Codificador::nuevo(self.registros, (p.ancho, p.alto), p.formato == Formato::P010, p.tasa)),
+            Norma::Vp9 => Box::new(vp9_codificar::Codificador::nuevo(self.registros, (p.ancho, p.alto), p.formato == Formato::P010, p.tasa)),
             Norma::Av1 => Box::new(av1_codificar::Codificador::nuevo(self.registros, (p.ancho, p.alto), p.formato == Formato::P010, p.tasa)),
             _ => return Err(Fallo::no_soportado(&format!("codificar {:?}", p.norma))),
         };

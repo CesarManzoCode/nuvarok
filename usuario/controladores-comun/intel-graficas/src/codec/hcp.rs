@@ -32,12 +32,14 @@ pub(crate) fn abrir(l: &mut Lote, chip: &Chip, norma: u32) {
     elegir(l, chip, norma << 5);
 }
 
-/// Lo mismo para codificar con VDEnc: el PAK, sus estadísticas y la
-/// cuantización con tasa y distorsión.
+/// Lo mismo para codificar con VDEnc: el PAK, la cuantización con tasa y
+/// distorsión y, en HEVC, las estadísticas del PAK; en VP9 solo las pide quien
+/// lleva la tasa con el HuC.
 pub(crate) fn abrir_para_codificar(l: &mut Lote, chip: &Chip, norma: u32, rdoq: bool) {
     mfx::despertar_pozos(l, chip, mfx::POZO_HCP | mfx::POZO_MFX);
     l.orden(vdenc::CONTROL_STATE, 2)[1] = 1 << 1;
-    elegir(l, chip, norma << 5 | 1 << 12 | 1 << 10 | 1 << 2 | 1 | u32::from(rdoq) << 11);
+    let cuentas = if norma == HEVC { 1 << 12 | 1 << 2 } else { 0 };
+    elegir(l, chip, norma << 5 | cuentas | 1 << 10 | 1 | u32::from(rdoq) << 11);
 }
 
 /// Pone en marcha la tubería y elige su modo.
@@ -84,6 +86,8 @@ pub(crate) fn superficie(l: &mut Lote, chip: &Chip, cual: u32, f: &Forma) {
 pub(crate) const RECONSTRUIDO: u32 = 0;
 pub(crate) const ORIGEN: u32 = 1;
 pub(crate) const REFERENCIA_HEVC: u32 = 5;
+/// La última, la dorada y la alterna.
+pub(crate) const REFERENCIAS_VP9: [u32; 3] = [2, 3, 4];
 
 /// `HCP_SURFACE_STATE` al codificar (gen 12 y posteriores): lo reconstruido de
 /// 10 bits lleva la variante propia del motor.

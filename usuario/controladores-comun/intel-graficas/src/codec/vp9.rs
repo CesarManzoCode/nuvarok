@@ -24,11 +24,11 @@ use super::{Lector, Mesa, Salida};
 use crate::chip::{Chip, Familia};
 use crate::memoria::Bufer;
 
-const PIC_STATE: u32 = hcp(0x30);
-const SEGMENT_STATE: u32 = hcp(0x32);
+pub(super) const PIC_STATE: u32 = hcp(0x30);
+pub(super) const SEGMENT_STATE: u32 = hcp(0x32);
 
 /// Lo que ocupa el búfer de probabilidades.
-const PROBABILIDADES: usize = 2048;
+pub(super) const PROBABILIDADES: usize = 2048;
 /// Hasta aquí guarda un contexto un cuadro intra; lo de detrás es inter.
 const HASTA_INTER: usize = 1667;
 /// Hasta aquí guarda uno inter; detrás van las de los segmentos.
@@ -91,6 +91,21 @@ fn contexto_nuevo() -> [u8; PROBABILIDADES] {
         *d = o;
     }
     c
+}
+
+/// El búfer de probabilidades de HCP con las de partida, las de un cuadro clave
+/// o las de uno inter.
+pub(super) fn probabilidades_de_partida(clave: bool) -> [u8; PROBABILIDADES] {
+    let mut c = contexto_nuevo();
+    if clave {
+        c[HASTA_INTER..HASTA_SEGMENTOS].copy_from_slice(&CONTEXTO_CLAVE);
+    }
+    c
+}
+
+/// El paso de la alterna de un índice, en 8 bits.
+pub(super) fn paso_de_alterna(indice: u32) -> u32 {
+    u32::from(AC_8[indice.min(255) as usize])
 }
 
 /// El cuantizador y los niveles de filtro de un segmento.

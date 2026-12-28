@@ -67,6 +67,11 @@ impl Escrito {
         self.bytes.len()
     }
 
+    /// Los bits escritos.
+    pub fn cuantos(&self) -> usize {
+        self.bits
+    }
+
     /// Los bits que lleva la última palabra, de 1 a 32.
     pub fn sobran(&self) -> u32 {
         match self.bits % 32 {
