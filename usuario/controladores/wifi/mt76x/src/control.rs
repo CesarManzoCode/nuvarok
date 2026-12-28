@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 
 use biblioteca::interfaz::Paquete;
 use controlador::familias::wifi::{
+    Ahorro,
     AccionBa, Acceso, Baliza, Banda, Buscar, Canal, Capacidades, Cifrado, Clave, Contadores, ControladorWifi, Enlace, Envio, ErrorTx, Estacion,
     EstadoEstacion, Evento, Filtro, Formato, Interfaz, Mac, MedidasEstacion, Modo, Novedades, Region, TASAS_LEGADAS, Tasa, UsoClave, cambio,
 };
@@ -454,6 +455,17 @@ impl<M: Medio + LeerEeprom> ControladorWifi for Chip<M> {
         if cambios & (cambio::EDCA | cambio::ASOCIADO) != 0 {
             let copia = enlace.clone();
             self.poner_edca(&copia);
+        }
+        Ok(())
+    }
+
+    /// El ahorro lo lleva el servicio, avisando al punto con nulas. El chip sigue
+    /// escuchando: no hay con qué dormirlo entre balizas.
+    fn ahorro(&mut self, interfaz: u8, _como: &Ahorro) -> Result<(), Fallo> {
+        self.listo()?;
+        let n = self.vif(interfaz)?;
+        if self.vifs.get(n).is_none_or(|v| v.modo != Modo::Estacion) {
+            return Err(Fallo::no_soportado("el ahorro de energía fuera del modo estación"));
         }
         Ok(())
     }

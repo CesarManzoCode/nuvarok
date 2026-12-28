@@ -47,6 +47,9 @@ const RXCSR0: u32 = 0x80;
 const RXCSR1: u32 = 0x84;
 const RXCSR2: u32 = 0x88;
 const PCICSR: u32 = 0x8c;
+/// Autodespertar: retardo tras la baliza en 1/16 TU (15:0), balizas que se
+/// salta (23:16) y activo (24).
+const CSR20: u32 = 0x50;
 const RXCSR3: u32 = 0x90;
 const TXCSR8: u32 = 0x98;
 /// En el RT2400 ese mismo registro es `ARCSR0`.
@@ -79,6 +82,7 @@ const CAUSAS: u32 = 1 << 3 | 1 << 4 | 1 << 5 | 1 << 6;
 /// Estados de energía de `PWRCSR1`.
 const DORMIDO: u32 = 1;
 const DESPIERTO: u32 = 3;
+const DORMIDO: u32 = 1;
 
 /// Entradas del anillo de ATIM, que no se usa pero el chip lo pide.
 const ENTRADAS_ATIM: usize = 8;
@@ -715,6 +719,24 @@ impl Circuito for Chip {
             let _ = self.vectores.confirmar(0);
         }
         l
+    }
+
+    fn dormir(&mut self, balizas: u8, intervalo: u16) -> Result<(), Fallo> {
+        let retardo = (u32::from(intervalo.saturating_sub(20)) * 16).min(0xffff);
+        let v = retardo | u32::from(balizas.max(1) - 1) << 16;
+        // Se apaga antes de encenderlo.
+        self.pcie.escribir(CSR20, v);
+        self.pcie.escribir(CSR20, v | 1 << 24);
+        self.energia(DORMIDO)
+    }
+
+    fn despertar(&mut self) -> Result<(), Fallo> {
+        self.pcie.quitar(CSR20, 1 << 24);
+        self.energia(DESPIERTO)
+    }
+
+    fn despierta_solo(&self) -> bool {
+        true
     }
 
     fn ausente(&self) -> bool {

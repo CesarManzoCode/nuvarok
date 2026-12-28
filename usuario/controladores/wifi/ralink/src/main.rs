@@ -18,6 +18,7 @@ mod mac;
 mod medio;
 mod radio;
 mod regs;
+mod siesta;
 mod tablas;
 
 use alloc::boxed::Box;

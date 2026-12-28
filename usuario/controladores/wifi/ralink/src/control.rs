@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 
 use biblioteca::interfaz::Paquete;
 use controlador::familias::wifi::{
+    Ahorro,
     AccionBa, Banda, Baliza, Buscar, Canal, Capacidades, Cifrado, Clave, Contadores, ControladorWifi, Enlace, Envio, ErrorTx, Estacion,
     EstadoEstacion, Evento, Filtro, Formato, Interfaz, Mac, MedidasEstacion, Modo, Novedades, Region, TASAS_LEGADAS, Tasa, UsoClave, cambio,
 };
@@ -49,8 +50,9 @@ impl Ralink {
     }
 
     /// Los registros del MAC solo se tocan con la radio encendida.
-    fn prendido(&self) -> Result<(), Fallo> {
+    fn prendido(&mut self) -> Result<(), Fallo> {
         self.listo()?;
+        self.despabilar();
         if !self.encendida {
             return Err(Fallo::nuevo(Causa::Suspendido, "la radio está apagada"));
         }
@@ -152,6 +154,9 @@ impl Ralink {
                 edca(&mut *self.chip.m, crate::medio::cola_de(acceso) as u32, &enlace.edca[acceso as usize]);
             }
         }
+        if estacion && !enlace.asociado && cambios & cambio::ASOCIADO != 0 {
+            self.siesta.olvidar();
+        }
         if estacion && cambios & cambio::ASOCIADO != 0 {
             if enlace.asociado {
                 // El reloj sigue las balizas del punto: intervalo en 1/16 de TU,
@@ -176,6 +181,8 @@ impl Ralink {
         }
         let n = self.vifs.iter().position(|v| v.id == envio.interfaz).ok_or(ErrorTx::Desconocida)?;
         let c = trama::Cabecera::de(envio.datos).ok_or(ErrorTx::Medida)?;
+        self.siesta.envia(envio.datos);
+        self.despabilar();
         let (grupo, secuencia, tid) = (trama::es_grupo(&c.direccion1()), c.secuencia(), envio.tid.or_else(|| c.tid()));
         let par = match envio.estacion {
             Some(id) => Some(self.pares.iter().position(|p| p.datos.id == id).ok_or(ErrorTx::Desconocida)?),
@@ -448,6 +455,17 @@ impl ControladorWifi for Ralink {
         Ok(())
     }
 
+    /// El servicio avisa al punto; aquí se duerme el chip entre balizas.
+    fn ahorro(&mut self, interfaz: u8, a: &Ahorro) -> Result<(), Fallo> {
+        self.prendido()?;
+        let n = self.vif(interfaz)?;
+        if self.vifs[n].modo != Modo::Estacion {
+            return Err(Fallo::no_soportado("el ahorro de energía fuera del modo estación"));
+        }
+        self.siesta.configurar(a);
+        Ok(())
+    }
+
     fn estacion(&mut self, e: &Estacion, _estado: EstadoEstacion) -> Result<(), Fallo> {
         self.prendido()?;
         self.vif(e.interfaz)?;
@@ -479,6 +497,7 @@ impl ControladorWifi for Ralink {
 
     fn quitar_estacion(&mut self, id: u16) -> Result<(), Fallo> {
         self.listo()?;
+        self.despabilar();
         if let Some(n) = self.pares.iter().position(|p| p.datos.id == id) {
             self.quitar_par(n);
         }

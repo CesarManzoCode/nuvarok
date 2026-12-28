@@ -755,6 +755,39 @@ impl Chip {
         Ok(())
     }
 
+    /// Duerme el chip hasta la baliza que hace `balizas`: el autodespertar lo
+    /// levanta a tiempo donde el MCU lo maneja solo.
+    pub fn dormir(&mut self, balizas: u8) -> Result<(), Fallo> {
+        self.m.escribir(r::AUTOWAKEUP_CFG, 0);
+        let saltadas = u32::from(balizas.clamp(1, 128) - 1);
+        self.m.escribir(r::AUTOWAKEUP_CFG, 5 | saltadas << 8 | 1 << 15);
+        if self.m.es_usb() {
+            return mcu(&mut *self.m, r::MCU_SLEEP, 0xff, 0xff, 2);
+        }
+        self.m.escribir(r::H2M_MAILBOX_STATUS, u32::MAX);
+        self.m.escribir(r::H2M_MAILBOX_CID, u32::MAX);
+        self.dormir_mcu(true)
+    }
+
+    pub fn despertar(&mut self) -> Result<(), Fallo> {
+        self.m.quitar(r::AUTOWAKEUP_CFG, 0xffff);
+        if self.m.es_usb() {
+            mcu(&mut *self.m, r::MCU_WAKEUP, 0xff, 0, 2)?;
+        } else {
+            mcu(&mut *self.m, r::MCU_WAKEUP, r::TOKEN_WAKEUP, 0, 2)?;
+            // La respuesta llega en cualquiera de los cuatro huecos del buzón.
+            let m = &mut *self.m;
+            let contesto = espera::hasta(200_000, || m.leer(r::H2M_MAILBOX_CID).to_le_bytes().contains(&r::TOKEN_WAKEUP));
+            m.escribir(r::H2M_MAILBOX_STATUS, u32::MAX);
+            m.escribir(r::H2M_MAILBOX_CID, u32::MAX);
+            if !contesto {
+                return Err(Fallo::plazo("que el MCU despierte"));
+            }
+        }
+        espera::pausa_ms(1);
+        Ok(())
+    }
+
     /// Calla la radio y el DMA y duerme el MCU.
     pub fn apagar(&mut self) {
         parar_dma(&mut *self.m);

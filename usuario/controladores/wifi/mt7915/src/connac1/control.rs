@@ -581,10 +581,16 @@ impl ControladorWifi for Chip {
         Ok(respuesta)
     }
 
-    fn ahorro(&mut self, interfaz: u8, a: &Ahorro) -> Result<(), Fallo> {
+    /// El ahorro lo lleva el servicio, avisando al punto con nulas. El chip sigue
+    /// escuchando: el firmware que se carga no trae el ahorro (el de descarga,
+    /// `mt7663_n9_v3.bin`, sí, y habla otras órdenes).
+    fn ahorro(&mut self, interfaz: u8, _como: &Ahorro) -> Result<(), Fallo> {
         self.listo()?;
-        self.vif(interfaz)?;
-        if a.activo { Err(Fallo::no_soportado("el ahorro de energía en los MT7615 y MT7663")) } else { Ok(()) }
+        let n = self.vif(interfaz)?;
+        if self.vifs.get(n).and_then(Option::as_ref).is_none_or(|v| v.modo != Modo::Estacion) {
+            return Err(Fallo::no_soportado("el ahorro de energía fuera del modo estación"));
+        }
+        Ok(())
     }
 
     fn medidas(&mut self, estacion: u16) -> Option<MedidasEstacion> {

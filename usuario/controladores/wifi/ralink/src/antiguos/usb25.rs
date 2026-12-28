@@ -68,6 +68,10 @@ const PHY_CSR10: u16 = 0x04d4;
 /// Estados de energía de `MAC_CSR17`.
 const DORMIDO: u16 = 1;
 const DESPIERTO: u16 = 3;
+const DORMIDO: u16 = 1;
+/// Autodespertar: retardo tras la baliza en TU (7:0), balizas que se salta
+/// (14:8) y activo (15).
+const MAC_CSR18: u16 = 0x0424;
 
 /// Bytes de la EEPROM y de un descriptor de envío y de llegada.
 const EEPROM: usize = 0x6e;
@@ -571,6 +575,23 @@ impl Circuito for Chip {
             self.esperando = 0;
         }
         l
+    }
+
+    fn dormir(&mut self, balizas: u8, intervalo: u16) -> Result<(), Fallo> {
+        let v = intervalo.saturating_sub(20).min(0xff) | u16::from(balizas.clamp(1, 128) - 1) << 8;
+        self.escribir(MAC_CSR18, v);
+        self.escribir(MAC_CSR18, v | 0x8000);
+        self.energia(DORMIDO)
+    }
+
+    fn despertar(&mut self) -> Result<(), Fallo> {
+        let v = self.leer(MAC_CSR18);
+        self.escribir(MAC_CSR18, v & !0x8000);
+        self.energia(DESPIERTO)
+    }
+
+    fn despierta_solo(&self) -> bool {
+        false
     }
 
     fn ausente(&self) -> bool {

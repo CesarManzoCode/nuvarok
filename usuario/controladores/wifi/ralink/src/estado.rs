@@ -21,6 +21,7 @@ use crate::chip::{Chip, RF2020, RT2860, RT2872, RT5592};
 use crate::mac;
 use crate::radio::{POTENCIA_MAXIMA, Sintonia};
 use crate::regs as r;
+use crate::siesta::{AVISO_SIESTA, Siesta, Toca};
 
 pub const AVISO_SEGUIR: u32 = 3;
 pub const ESTACIONES: u16 = 32;
@@ -88,6 +89,9 @@ pub struct Ralink {
     proximo_ajuste: i64,
     proximo_oscilador: i64,
     rearranques: u32,
+    pub siesta: Siesta,
+    /// Lo que dijo la última baliza del punto, por aplicar.
+    toca: Toca,
     /// La radio estaba encendida al suspender.
     pub al_despertar: bool,
 }
@@ -98,7 +102,10 @@ impl Ralink {
         if mac == [0; 6] || es_grupo(&mac) {
             return Err(Fallo::protocolo("la memoria de fábrica no tiene una dirección MAC válida"));
         }
+        let siesta = Siesta::nueva(&avisos)?;
         Ok(Ralink {
+            siesta,
+            toca: Toca::Nada,
             chip,
             avisos,
             diario,
@@ -164,7 +171,48 @@ impl Ralink {
         Ok(())
     }
 
+    /// Levanta el chip si dormía entre balizas.
+    pub fn despabilar(&mut self) {
+        if self.siesta.despertar()
+            && self.encendida
+            && let Err(f) = self.chip.despertar()
+        {
+            self.diario.avisar(format!("{}", f));
+        }
+    }
+
+    /// Si la trama es una baliza del punto al que se está asociado, qué hacer.
+    fn mirar_baliza(&mut self, datos: &[u8]) {
+        if datos.first() != Some(&0x80) || self.vifs.iter().any(|v| v.modo == Modo::Monitor) {
+            return;
+        }
+        let Some(v) = self.vifs.iter().find(|v| v.modo == Modo::Estacion && v.enlace.asociado) else { return };
+        if datos.get(16..22) == Some(&v.enlace.bssid[..]) {
+            self.toca = self.siesta.baliza(datos, v.enlace.aid);
+        }
+    }
+
+    /// Duerme o despierta el chip según la baliza.
+    fn hacer_siesta(&mut self) {
+        match core::mem::replace(&mut self.toca, Toca::Nada) {
+            Toca::Nada => {}
+            Toca::Despertar => self.despabilar(),
+            Toca::Dormir(n) => {
+                if self.recorrido.is_some() || self.permanencia.is_some() {
+                    return;
+                }
+                let intervalo = self.vifs.iter().find(|v| v.modo == Modo::Estacion).map_or(100, |v| v.enlace.intervalo);
+                match self.chip.dormir(n) {
+                    Ok(()) => self.siesta.duerme(n, intervalo, !self.chip.m.es_usb()),
+                    Err(f) => self.diario.avisar(format!("el chip no se durmió: {}", f)),
+                }
+            }
+        }
+    }
+
     pub fn apagar_radio(&mut self) {
+        self.despabilar();
+        self.siesta.olvidar();
         if self.encendida {
             self.chip.m.escribir(r::BCN_TIME_CFG, 0);
             self.chip.apagar();
@@ -410,6 +458,7 @@ impl Ralink {
         if self.recorrido.is_some() {
             x.trama.marcas |= recibida::EN_BUSQUEDA;
         }
+        self.mirar_baliza(&x.trama.datos);
         let direcciones = mediatek_wifi::trama::Cabecera::de(&x.trama.datos).map(|c| (c.direccion1(), c.direccion2()));
         let par = self.pares.iter_mut().find(|p| p.fila == x.fila || direcciones.is_some_and(|(_, de)| de == p.datos.mac));
         if let Some(p) = par {
@@ -456,6 +505,9 @@ impl Ralink {
             return n;
         }
         self.cuentas.interrupciones = self.cuentas.interrupciones.saturating_add(1);
+        if self.siesta.vencida(numero == AVISO_SIESTA) {
+            self.despabilar();
+        }
         if self.encendida {
             let llegada = self.chip.m.recoger(numero);
             for (d, marcas) in &llegada.tramas {
@@ -463,6 +515,7 @@ impl Ralink {
             }
             n.hay_lugar = llegada.hay_lugar;
             self.estados(&mut n);
+            self.hacer_siesta();
             if llegada.quedan || self.chip.m.hay_pendientes() {
                 self.avisarse();
             }
@@ -494,6 +547,10 @@ impl Ralink {
                 self.perdido = Some(String::from("el adaptador ya no está"));
                 return;
             }
+            // Dormido no se le pregunta ni se le calibra.
+            if self.siesta.dormido() {
+                return;
+            }
             let csr0 = if self.chip.rt == crate::chip::RT3290 && !self.chip.m.es_usb() { r::MAC_CSR0_3290 } else { r::MAC_CSR0 };
             if matches!(self.chip.m.leer(csr0), 0 | u32::MAX) {
                 self.rearrancar(String::from("el MAC dejó de contestar"));
@@ -515,6 +572,8 @@ impl Ralink {
     }
 
     pub fn olvidar(&mut self) {
+        self.siesta.olvidar();
+        self.toca = Toca::Nada;
         self.vifs.clear();
         self.pares.clear();
         self.contextos.clear();
