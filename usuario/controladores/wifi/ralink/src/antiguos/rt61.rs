@@ -17,9 +17,10 @@ use mediatek_wifi::pcie::Pcie;
 use mediatek_wifi::registros::{Bus, esperar, hubo};
 
 use super::anillo::{Anillo, DEL_CHIP, ENTRADAS, TAM, Vuelo, identidad};
+use super::mac61::{self, Antena, MAC_CSR0, MAC_CSR6, MAC_CSR10, MAC_CSR13, TXRX_CSR0, cola_de};
 use super::tablas::{self, Canal};
 use super::{
-    Circuito, Erp, Filtrado, Llegada, Salida, Sincronia, campo, firmware_bueno, leer_93cx6, mac_de_eeprom, palabra, plcp,
+    Circuito, Erp, Filtrado, Llegada, Salida, Sincronia, campo, firmware_bueno, leer_93cx6, mac_de_eeprom, palabra,
     tasa_recibida,
 };
 
@@ -31,37 +32,11 @@ const MCU_INT_MASK: u32 = 0x0018;
 const H2M_MAILBOX: u32 = 0x2100;
 const M2H_CMD_DONE: u32 = 0x2104;
 const HW_BEACON: u32 = 0x2c00;
-const MAC_CSR0: u32 = 0x3000;
-const MAC_CSR1: u32 = 0x3004;
-const MAC_CSR2: u32 = 0x3008;
-const MAC_CSR4: u32 = 0x3010;
-const MAC_CSR6: u32 = 0x3018;
-const MAC_CSR8: u32 = 0x3020;
-const MAC_CSR9: u32 = 0x3024;
-const MAC_CSR10: u32 = 0x3028;
-const MAC_CSR12: u32 = 0x3030;
-const MAC_CSR13: u32 = 0x3034;
-const TXRX_CSR0: u32 = 0x3040;
-const TXRX_CSR1: u32 = 0x3044;
-const TXRX_CSR4: u32 = 0x3050;
-const TXRX_CSR5: u32 = 0x3054;
-const TXRX_CSR7: u32 = 0x305c;
-const TXRX_CSR9: u32 = 0x3064;
-const TXRX_CSR10: u32 = 0x3068;
-const TXRX_CSR15: u32 = 0x307c;
-const PHY_CSR0: u32 = 0x3080;
-const PHY_CSR1: u32 = 0x3084;
-const PHY_CSR3: u32 = 0x308c;
-const PHY_CSR4: u32 = 0x3090;
-const PHY_CSR5: u32 = 0x3094;
-const SEC_CSR0: u32 = 0x30a0;
-const SEC_CSR1: u32 = 0x30a4;
-const SEC_CSR5: u32 = 0x30b4;
-const STA_CSR0: u32 = 0x30c0;
 const STA_CSR4: u32 = 0x30d0;
 const AC0_BASE: u32 = 0x3400;
 const TX_RING_CSR0: u32 = 0x3418;
 const TX_RING_CSR1: u32 = 0x341c;
+const AIFSN: u32 = 0x3420;
 const TX_DMA_DST: u32 = 0x342c;
 const TX_CNTL: u32 = 0x3430;
 const LOAD_TX_RING: u32 = 0x3434;
@@ -69,13 +44,10 @@ const RX_BASE: u32 = 0x3450;
 const RX_RING_CSR: u32 = 0x3454;
 const RX_CNTL: u32 = 0x3458;
 const PCI_CFG: u32 = 0x3460;
-const E2PROM: u32 = 0x3470;
-const AC_TXOP: u32 = 0x3474;
 const INT_SOURCE: u32 = 0x3468;
 const INT_MASK: u32 = 0x346c;
-const AIFSN: u32 = 0x3420;
-const CWMIN: u32 = 0x3424;
-const CWMAX: u32 = 0x3428;
+const E2PROM: u32 = 0x3470;
+const AC_TXOP: u32 = 0x3474;
 const TEST_MODE: u32 = 0x3484;
 const FIRMWARE: u32 = 0x4000;
 
@@ -115,11 +87,6 @@ pub struct Chip {
     banda: Banda,
     /// La del canal en que está, en las unidades del chip.
     potencia: u8,
-}
-
-/// La cola del chip de cada categoría.
-fn cola_de(a: Acceso) -> usize {
-    3 - (a as usize).min(3)
 }
 
 impl Chip {
@@ -185,53 +152,6 @@ impl Chip {
         }
     }
 
-    fn bbp_libre(&mut self) -> bool {
-        hubo(&mut self.pcie, 10_000, PHY_CSR3, 1 << 16, 0)
-    }
-
-    fn bbp_escribir(&mut self, palabra: u8, valor: u8) {
-        if self.bbp_libre() {
-            self.pcie.escribir(PHY_CSR3, u32::from(valor) | u32::from(palabra) << 8 | 1 << 16);
-        }
-    }
-
-    fn bbp_leer(&mut self, palabra: u8) -> u8 {
-        if !self.bbp_libre() {
-            return 0xff;
-        }
-        self.pcie.escribir(PHY_CSR3, u32::from(palabra) << 8 | 1 << 15 | 1 << 16);
-        if !self.bbp_libre() {
-            return 0xff;
-        }
-        self.pcie.leer(PHY_CSR3) as u8
-    }
-
-    fn rf_escribir(&mut self, valor: u32) {
-        if hubo(&mut self.pcie, 10_000, PHY_CSR4, 1 << 31, 0) {
-            self.pcie.escribir(PHY_CSR4, valor & 0x00ff_ffff | 21 << 24 | 1 << 31);
-        }
-    }
-
-    fn energia(&mut self, despierto: bool) -> Result<(), Fallo> {
-        let v = self.pcie.leer(MAC_CSR12) & !0x06 | u32::from(!despierto) << 1 | u32::from(despierto) << 2;
-        self.pcie.escribir(MAC_CSR12, v);
-        for _ in 0..100 {
-            if (self.pcie.leer(MAC_CSR12) >> 3 & 1 != 0) == despierto {
-                return Ok(());
-            }
-            self.pcie.escribir(MAC_CSR12, v);
-            controlador::espera::pausa_ms(10);
-        }
-        Err(Fallo::plazo("que la radio cambie de estado de energía"))
-    }
-
-    fn reiniciar_mac(&mut self) {
-        self.pcie.escribir(MAC_CSR1, 0x03);
-        self.pcie.cambiar(MAC_CSR1, 0x03, 0);
-        // El equipo está listo.
-        self.pcie.poner(MAC_CSR1, 0x04);
-    }
-
     fn cargar_firmware(&mut self) -> Result<(), Fallo> {
         let estable = controlador::espera::hasta(100_000, || self.pcie.leer(MAC_CSR0) != 0);
         if !estable {
@@ -248,7 +168,7 @@ impl Chip {
         self.pcie.escribir(MCU_CNTL, 0);
         esperar(&mut self.pcie, "que arranque el firmware", 100_000, MCU_CNTL, 0x04, 0x04)?;
         controlador::espera::pausa_ms(1);
-        self.reiniciar_mac();
+        mac61::reiniciar(&mut self.pcie);
         Ok(())
     }
 
@@ -279,58 +199,18 @@ impl Chip {
     }
 
     fn registros(&mut self) -> Result<(), Fallo> {
-        // Números de secuencia del equipo, recibir y no enviar sin esperar.
-        self.pcie.cambiar(TXRX_CSR0, 1 << 16 | 1 << 26, 1 << 15);
-        for (n, ids) in [[47u32, 30, 42, 30], [13, 12, 11, 10], [7, 6, 5, 0]].into_iter().enumerate() {
-            // Los registros del BBP que el chip escribe solo al enviar.
-            let v = ids.iter().enumerate().fold(0, |v, (k, &id)| v | if id != 0 { (id | 0x80) << (8 * k) } else { 0 });
-            self.pcie.escribir(TXRX_CSR1 + 4 * n as u32, v);
-        }
-        // Cuánto dura un acuse a cada tasa OFDM.
-        self.pcie.escribir(TXRX_CSR7, 59 | 53 << 8 | 49 << 16 | 46 << 24);
-        self.pcie.escribir(TXRX_CSR7 + 4, 44 | 42 << 8 | 42 << 16 | 42 << 24);
-        self.pcie.cambiar(TXRX_CSR9, 0x001f_ffff, 0);
-        self.pcie.escribir(TXRX_CSR15, 0x0f);
+        mac61::registros(&mut self.pcie, 0x071c)?;
         self.pcie.escribir(MAC_CSR6, 0x0fff);
-        self.pcie.quitar(MAC_CSR9, 1 << 16);
-        self.pcie.escribir(MAC_CSR10, 0x071c);
-        self.energia(true)?;
         self.pcie.escribir(MAC_CSR13, 0xe000);
-        for r in [SEC_CSR0, SEC_CSR1, SEC_CSR5] {
-            self.pcie.escribir(r, 0);
-        }
-        self.pcie.escribir(PHY_CSR1, 0x0000_23b0);
-        self.pcie.escribir(PHY_CSR5, 0x060a_100c);
-        self.pcie.escribir(PHY_CSR5 + 4, 0x0008_0606);
-        self.pcie.escribir(PHY_CSR5 + 8, 0x0000_0a08);
+        self.pcie.escribir(mac61::PHY_CSR1, 0x0000_23b0);
+        self.pcie.escribir(mac61::PHY_CSR5, 0x060a_100c);
+        self.pcie.escribir(mac61::PHY_CSR6, 0x0008_0606);
+        self.pcie.escribir(mac61::PHY_CSR7, 0x0000_0a08);
         self.pcie.escribir(PCI_CFG, 0x28ca_4404);
         self.pcie.escribir(TEST_MODE, 0x200);
         self.pcie.escribir(M2H_CMD_DONE, u32::MAX);
-        for n in 0..4 {
-            self.pcie.escribir(HW_BEACON + 0x100 * n, 0);
-        }
-        // Poner a cero las cuentas.
-        for n in 0..3 {
-            self.pcie.leer(STA_CSR0 + 4 * n);
-        }
-        self.reiniciar_mac();
-        Ok(())
-    }
-
-    fn arrancar_bbp(&mut self) -> Result<(), Fallo> {
-        let listo = controlador::espera::hasta(10_000, || !matches!(self.bbp_leer(0), 0 | 0xff));
-        if !listo {
-            return Err(Fallo::plazo("que conteste el BBP"));
-        }
-        for &(r, v) in tablas::BBP_61 {
-            self.bbp_escribir(r, v);
-        }
-        for i in 0x13..0x23 {
-            let p = palabra(&self.eeprom, i);
-            if p != 0 && p != 0xffff {
-                self.bbp_escribir((p >> 8) as u8, p as u8);
-            }
-        }
+        mac61::limpiar(&mut self.pcie, HW_BEACON);
+        mac61::reiniciar(&mut self.pcie);
         Ok(())
     }
 
@@ -339,13 +219,8 @@ impl Chip {
         let grabadas = self.antenas_grabadas();
         let cinco = self.banda == Banda::G5;
         let nic = self.opcion(0x11);
-        let amplificador = usize::from(nic & if cinco { 1 << 6 } else { 1 << 4 } != 0);
-        let tabla = if cinco { &tablas::ANTENA_A } else { &tablas::ANTENA_BG };
-        for &(r, v) in tabla {
-            self.bbp_escribir(r, v[amplificador]);
-        }
-        // Qué amplificador de potencia se enciende.
-        self.pcie.cambiar(PHY_CSR0, 3 << 16, if cinco { 1 << 17 } else { 1 << 16 });
+        let externo = nic & if cinco { 1 << 6 } else { 1 << 4 } != 0;
+        mac61::selector(&mut self.pcie, self.banda, externo);
 
         // La de recibir: 1 la A, 2 la B, 3 (o sin elegir) las dos.
         let doble = grabadas & 3 == 2;
@@ -356,49 +231,40 @@ impl Chip {
             0 => 2,
             v => v,
         };
-        let mut r3 = self.bbp_leer(3);
-        let mut r4 = self.bbp_leer(4);
-        let mut r77 = self.bbp_leer(77);
-        // Control de antena (bits 0 y 1) y fin de trama (bit 5).
-        let control = |r4: u8, c: u8| r4 & !0x03 | c;
-        let fin = |r4: u8, f: bool| r4 & !0x20 | u8::from(f) << 5;
-        let de_77 = |r77: u8, a: u8| r77 & !0x03 | a;
+        let mut a = Antena::leer(&mut self.pcie);
         match self.rf {
             // RF5225 y RF5325.
             1 | 2 => {
-                r3 = r3 & !0x01 | u8::from(self.rf == 2);
-                match rx {
-                    3 => r4 = fin(control(r4, 2), !cinco),
-                    a => {
-                        r4 = fin(control(r4, 1), false);
-                        r77 = de_77(r77, if (a == 1) != cinco { 3 } else { 0 });
-                    }
+                a.multiple(self.rf == 2);
+                if rx == 3 {
+                    a.control(2);
+                    a.fin_de_trama(!cinco);
+                } else {
+                    a.control(1);
+                    a.fin_de_trama(false);
+                    a.fija(if (rx == 1) != cinco { 3 } else { 0 });
                 }
             }
             // RF2527, y RF2529 con dos antenas.
             _ if !una_sola_2529 => {
-                r3 = r3 & !0x01 | u8::from(self.rf == 4);
-                r4 = fin(r4, grabadas & 1 << 6 == 0);
-                match rx {
-                    3 => r4 = control(r4, 2),
-                    a => {
-                        r4 = control(r4, 1);
-                        r77 = de_77(r77, if a == 1 { 3 } else { 0 });
-                    }
+                a.multiple(self.rf == 4);
+                a.fin_de_trama(grabadas & 1 << 6 == 0);
+                if rx == 3 {
+                    a.control(2);
+                } else {
+                    a.control(1);
+                    a.fija(if rx == 1 { 3 } else { 0 });
                 }
             }
             // RF2529 de una antena: la elige por dos patas del chip.
             _ => {
-                r4 = control(r4, 1);
-                let a = rx == 1;
-                r77 = de_77(r77, if a { 0 } else { 3 });
-                let patas = if a { 1 << 3 } else { 1 << 4 };
+                a.control(1);
+                a.fija(if rx == 1 { 0 } else { 3 });
+                let patas = if rx == 1 { 1 << 3 } else { 1 << 4 };
                 self.pcie.cambiar(MAC_CSR13, 1 << 3 | 1 << 4 | 1 << 11 | 1 << 12, patas);
             }
         }
-        self.bbp_escribir(77, r77);
-        self.bbp_escribir(3, r3);
-        self.bbp_escribir(4, r4);
+        a.escribir(&mut self.pcie);
     }
 
     /// La tabla de canales, según la secuencia de RF que anote la EEPROM.
@@ -406,40 +272,11 @@ impl Chip {
         if self.opcion(0x2f) & 0x0300 != 0 { tablas::RF61_SECUENCIA } else { tablas::RF61 }
     }
 
-    fn potencia_grabada(&self, numero: u8) -> u8 {
-        // Un byte por canal: los 14 de 2.4 GHz y, aparte, los de 5 GHz en orden.
-        let donde = if numero <= 14 {
-            0x23 * 2 + usize::from(numero.saturating_sub(1))
-        } else {
-            0x31 * 2 + tablas::RF61.iter().filter(|c| c.0 > 14 && c.0 < numero).count()
-        };
-        match self.eeprom.get(donde).copied() {
-            Some(v) if v <= 31 => v,
-            _ => 24,
-        }
-    }
-
-    fn lna_resta(&self) -> i32 {
+    fn senal(&self, w1: u32) -> i8 {
         let cinco = self.banda == Banda::G5;
         let externo = self.opcion(0x11) & if cinco { 1 << 6 } else { 1 << 4 } != 0;
-        let v = self.opcion(if cinco { 0x4e } else { 0x4d }) as u8 as i8;
-        let corrige = if (-10..=10).contains(&v) { i32::from(v) } else { 0 };
-        if externo { 14 - corrige } else { -corrige }
-    }
-
-    fn senal(&self, w1: u32) -> i8 {
-        let lna = campo(w1, 13, 2);
-        let mut resta = self.lna_resta()
-            + match lna {
-                3 => 90,
-                2 => 74,
-                1 => 64,
-                _ => return -95,
-            };
-        if self.banda == Banda::G5 && lna >= 2 {
-            resta += 10;
-        }
-        (campo(w1, 8, 5) as i32 * 2 - resta).clamp(-127, 0) as i8
+        let extra = if cinco { [0, 0, 10, 10] } else { [0; 4] };
+        mac61::senal(w1, mac61::resta_de_senal(&self.eeprom, self.banda, externo), extra)
     }
 
     /// Cómo salieron los envíos: el chip los cuenta de a uno en `STA_CSR4`.
@@ -511,32 +348,17 @@ impl Chip {
         }
     }
 
-    /// Las palabras 0 a 5 de un descriptor de envío, sin darlo todavía al chip.
-    fn palabras(s: &Salida<'_>, cola: u32, entrada: u32, potencia: u32) -> [u32; 6] {
-        let p = plcp(s.trama.len(), s.tasa, s.preambulo_corto);
-        let exponente = |v: u16| (u32::from(v.saturating_add(1)).max(2).ilog2()).min(15);
-        let w0 = DEL_CHIP
-            | 2
-            | u32::from(s.acuse) << 3
-            | u32::from(s.hora) << 4
-            | u32::from(p.ofdm) << 5
-            | (s.trama.len() as u32) << 16;
-        let w1 = cola
-            | u32::from(s.edca.aifsn.min(15)) << 4
-            | exponente(s.edca.cw_min) << 8
-            | exponente(s.edca.cw_max) << 12
-            // El número de secuencia del chip y un solo búfer.
-            | u32::from(s.hora) << 28
-            | 1 << 29;
-        let w2 = u32::from(p.senal) | u32::from(p.servicio) << 8 | u32::from(p.bajo) << 16 | u32::from(p.alto) << 24;
+    /// Las palabras 0 a 5 de un descriptor de envío.
+    fn palabras(s: &Salida<'_>, cola: u32, entrada: u32, potencia: u8) -> [u32; 6] {
+        let [w0, w1, w2] = mac61::palabras(s, cola);
         // Qué entrada era, para reconocer su aviso; potencia; avisar al terminar.
-        let w5 = entrada << 8 | cola << 13 | potencia << 16 | 1 << 24;
-        [w0, w1, w2, 0, 0, w5]
+        let w5 = entrada << 8 | cola << 13 | u32::from(potencia) << 16 | 1 << 24;
+        // Del chip, y un solo búfer.
+        [w0 | DEL_CHIP, w1 | 1 << 29, w2, 0, 0, w5]
     }
 
     fn parar_baliza(&mut self) {
-        // TSF, TBTT y generación de balizas.
-        self.pcie.quitar(TXRX_CSR9, 1 << 16 | 1 << 19 | 1 << 20);
+        mac61::parar_balizas(&mut self.pcie);
         self.pcie.escribir(HW_BEACON, 0);
     }
 }
@@ -597,7 +419,7 @@ impl Circuito for Chip {
         self.cargar_firmware()?;
         self.preparar_colas();
         self.registros()?;
-        self.arrancar_bbp()?;
+        mac61::arrancar_bbp(&mut self.pcie, tablas::BBP_61, &self.eeprom)?;
         self.banda = Banda::G2;
         self.antenas();
         self.pcie.poner(RX_CNTL, 0x01);
@@ -625,7 +447,7 @@ impl Circuito for Chip {
         self.parar_baliza();
         self.pcie.escribir(MAC_CSR10, 0x1818);
         // Si no llega a dormirse, igual quedó sin DMA ni interrupciones.
-        let _ = self.energia(false);
+        let _ = mac61::energia(&mut self.pcie, false);
     }
 
     fn sintonizar(&mut self, banda: Banda, numero: u8, dbm: i8) -> Result<(), Fallo> {
@@ -636,86 +458,40 @@ impl Circuito for Chip {
             self.banda = banda;
             self.antenas();
         }
-        let potencia = self.potencia_grabada(numero).min(dbm.clamp(0, 31) as u8);
+        let potencia = mac61::potencia(&self.eeprom, numero).min(dbm.clamp(0, 31) as u8);
         self.potencia = potencia;
-        let desvio = u32::from(palabra(&self.eeprom, 0x2f) & 0x00ff);
-        let desvio = if desvio == 0xff { 0 } else { desvio & 0x3f };
-        let rf3 = rf3 & !(0x1f << 9) | u32::from(potencia) << 9;
-        let rf4 = rf4 & !(0x3f << 12) | desvio << 12;
         // Modo de varias antenas: todas las radios menos RF5225 y RF2527.
-        let r3 = self.bbp_leer(3) & !0x01 | u8::from(!matches!(self.rf, 1 | 3));
-        self.bbp_escribir(3, r3);
-        self.bbp_escribir(94, 6);
-        // La secuencia del sintetizador: con el bit 2 de RF3 apagado, puesto y apagado.
-        for (bit, espera) in [(0, 200u32), (4, 200), (0, 1000)] {
-            self.rf_escribir(rf1);
-            self.rf_escribir(rf2);
-            self.rf_escribir(rf3 & !4 | bit);
-            self.rf_escribir(rf4);
-            controlador::espera::pausa_us(espera);
-        }
+        let r3 = mac61::bbp_leer(&mut self.pcie, 3) & !0x01 | u8::from(!matches!(self.rf, 1 | 3));
+        mac61::bbp_escribir(&mut self.pcie, 3, r3);
+        mac61::bbp_escribir(&mut self.pcie, 94, 6);
+        let canal = mac61::ajustar(&self.eeprom, [rf1, rf2, rf3, rf4], potencia);
+        mac61::sintetizar(&mut self.pcie, 21, canal, 300);
+        controlador::espera::pausa_ms(1);
         Ok(())
     }
 
     fn direccion(&mut self, m: &Mac) {
-        self.pcie.escribir(MAC_CSR2, u32::from_le_bytes([m[0], m[1], m[2], m[3]]));
-        // Que acepte como suyas las que van a su dirección entera.
-        self.pcie.escribir(MAC_CSR2 + 4, u32::from(u16::from_le_bytes([m[4], m[5]])) | 0xff << 16);
+        mac61::direccion(&mut self.pcie, m);
     }
 
     fn bssid(&mut self, m: &Mac) {
-        self.pcie.escribir(MAC_CSR4, u32::from_le_bytes([m[0], m[1], m[2], m[3]]));
-        self.pcie.escribir(MAC_CSR4 + 4, u32::from(u16::from_le_bytes([m[4], m[5]])) | 3 << 16);
+        mac61::bssid(&mut self.pcie, m);
     }
 
     fn sincronizar(&mut self, como: Sincronia) {
-        let seguir = u32::from(como != Sincronia::Ninguna);
-        self.pcie.cambiar(TXRX_CSR9, 0x000f_0000, seguir << 16 | como.codigo() << 17 | seguir << 19);
+        mac61::sincronizar(&mut self.pcie, como);
     }
 
     fn erp(&mut self, e: &Erp) {
-        // Plazo del acuse y desplazamiento del TSF.
-        self.pcie.cambiar(TXRX_CSR0, 0x7fff, 0x32 | 24 << 9);
-        self.pcie.cambiar(TXRX_CSR4, 1 << 18, 1 << 17 | u32::from(e.preambulo_corto) << 18);
-        self.pcie.escribir(TXRX_CSR5, e.basicas);
-        self.campo_de(TXRX_CSR9, 0, 16, u32::from(e.intervalo.clamp(1, 4095)) * 16);
-        let ranura = if e.ranura_corta { 9 } else { 20 };
-        let (sifs, difs) = (10, 10 + 2 * ranura);
-        self.campo_de(MAC_CSR9, 0, 8, ranura);
-        self.pcie.escribir(MAC_CSR8, sifs | 3 << 8 | (sifs + difs + 38 * 80 / 10) << 16);
-        // Reintentos OFDM bajando de a una tasa; 4 de trama larga y 7 de corta.
-        self.pcie.cambiar(TXRX_CSR4, 0xfff8_0000, 1 << 19 | 4 << 24 | 7 << 28);
+        mac61::erp(&mut self.pcie, e);
     }
 
     fn edca(&mut self, e: &[Edca; 4]) {
-        let (mut aifs, mut minimo, mut maximo) = (0, 0, 0);
-        let exponente = |v: u16| (u32::from(v.saturating_add(1)).max(2).ilog2()).min(15);
-        let mut txop = [0u32; 2];
-        for acceso in Acceso::TODOS {
-            let c = cola_de(acceso);
-            let p = &e[acceso as usize];
-            aifs |= u32::from(p.aifsn.min(15)) << (4 * c);
-            minimo |= exponente(p.cw_min) << (4 * c);
-            maximo |= exponente(p.cw_max) << (4 * c);
-            txop[c / 2] |= u32::from(p.txop) << (16 * (c % 2));
-        }
-        self.pcie.escribir(AIFSN, aifs);
-        self.pcie.escribir(CWMIN, minimo);
-        self.pcie.escribir(CWMAX, maximo);
-        self.pcie.escribir(AC_TXOP, txop[0]);
-        self.pcie.escribir(AC_TXOP + 4, txop[1]);
+        mac61::edca(&mut self.pcie, e, AIFSN, AC_TXOP);
     }
 
     fn filtrar(&mut self, f: &Filtrado) {
-        let v = u32::from(!f.fcs_mal) << 17
-            | u32::from(!f.fcs_mal) << 18
-            | u32::from(!f.control) << 19
-            | u32::from(!f.monitor) << 20
-            | u32::from(!f.monitor && !f.punto) << 21
-            | 1 << 22
-            | u32::from(!f.grupos) << 23
-            | u32::from(!f.monitor && !f.control) << 25;
-        self.pcie.cambiar(TXRX_CSR0, 0x03ff_0000, v);
+        mac61::filtrar(&mut self.pcie, f);
     }
 
     fn transmitir(&mut self, s: &Salida<'_>) -> Result<(), ErrorTx> {
@@ -728,7 +504,7 @@ impl Circuito for Chip {
             return Err(ErrorTx::ColaLlena);
         }
         let i = self.tx[c].cabeza;
-        let w = Chip::palabras(s, c as u32, i as u32, u32::from(self.potencia));
+        let w = Chip::palabras(s, c as u32, i as u32, self.potencia);
         let a = &mut self.tx[c];
         a.vuelos[i] =
             Vuelo { marca: s.marca, estacion: s.estacion, x100k: TASAS_LEGADAS.get(s.tasa).copied().unwrap_or(10), acuse: s.acuse };
@@ -753,11 +529,10 @@ impl Circuito for Chip {
         if TXINFO + s.trama.len().next_multiple_of(4) > 0x100 {
             return Err(Fallo::protocolo(format!("una baliza de {} bytes no cabe en los 232 del chip", s.trama.len())));
         }
-        let mut memoria: Vec<u8> = Chip::palabras(s, 0, 0, u32::from(self.potencia)).iter().flat_map(|w| w.to_le_bytes()).collect();
+        let mut memoria: Vec<u8> = Chip::palabras(s, 0, 0, self.potencia).iter().flat_map(|w| w.to_le_bytes()).collect();
         memoria.extend_from_slice(s.trama);
         self.pcie.escribir_bloque(HW_BEACON, &memoria);
-        self.pcie.escribir(TXRX_CSR10, 0x0000_1008);
-        self.pcie.poner(TXRX_CSR9, 1 << 16 | 1 << 19 | 1 << 20);
+        mac61::repetir_balizas(&mut self.pcie);
         Ok(())
     }
 

@@ -5,6 +5,7 @@
 
 mod anillo;
 mod estado;
+mod mac61;
 mod pci25;
 mod rt61;
 mod rt73;
