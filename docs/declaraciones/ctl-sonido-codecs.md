@@ -15,7 +15,8 @@ zonas_protegidas: []
 
 Módulo de la familia `sonido` para los códecs y amplificadores que el ACPI
 describe en I²C o SPI. Se elige por nombre ACPI y entrega el `CodecSonido` de
-[codecs-soc](codecs-soc.md); la tarjeta le da las muestras por I²S o TDM. Los
+[codecs-soc](codecs-soc.md); la tarjeta le da las muestras por I²S o TDM. Pasa
+a la biblioteca lo que el servicio entrega de la máquina (variables UEFI). Los
 periféricos SoundWire no pasan por él.
 
 ## Se toca libremente

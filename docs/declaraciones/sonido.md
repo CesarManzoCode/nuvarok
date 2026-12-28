@@ -41,6 +41,9 @@ sonido es un módulo de la familia `sonido` ([controlador](controlador.md),
 (`ctl-sonido-{realtek,conexant,cirrus,idt,via,analog,creative,cmedia,senarytech,hdmi-intel,hdmi-nvidia}`)
 y del amplificador [ctl-sonido-cs35l](ctl-sonido-cs35l.md) ([I-110](../investigacion/externa/I-110.md)), el de [USB Audio](ctl-sonido-usb-audio.md)
 y los de MIDI ([USB](ctl-sonido-usb-midi.md) y [serie](ctl-sonido-midi-serie.md)).
+A los módulos que lo piden les entrega dos recursos: `acpi` (tablas y SMBIOS;
+lo usa el [DSP de Intel](ctl-sonido-intel-dsp.md) para la NHLT y el nombre del
+equipo) y `efi` (lectura de variables UEFI: calibración de los amplificadores).
 No usa llamadas nuevas. Investigación:
 [I-029](../investigacion/externa/I-029.md), [I-074](../investigacion/externa/I-074.md),
 [I-113](../investigacion/externa/I-113.md).
@@ -347,10 +350,10 @@ declaración `ctl-sonido-<nombre>.md`.
   manejador, el servicio corre en el [anfitrion](anfitrion.md) con él.
 
 ### Lo que falta
-- **DSP de Intel (SOF) y AMD (ACP), códecs I²S por I²C o SPI, SoundWire y Bluetooth**: el
-  servicio los toma y los une; de ellos solo hay el amplificador CS35L por I²C. Sin
-  módulo, un aparato PCI de clase 0x0403 queda como «el catálogo no tiene
-  controlador de sonido para él»; los demás no se ven.
+- **DSP de Intel ([SOF](ctl-sonido-intel-dsp.md)) y AMD
+  ([ACP](ctl-sonido-amd-acp.md)), códecs I²S por I²C o SPI
+  ([ctl-sonido-codecs](ctl-sonido-codecs.md)) y SoundWire**: escritos, sin
+  probar en ningún aparato.
 - **SoundWire**: los periféricos llegan como hijos de su tarjeta; no hay cliente
   para uno publicado en el administrador.
 - **Aparato con dos candidatos de familias distintas**: el gestor solo toma el

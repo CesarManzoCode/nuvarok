@@ -13,8 +13,9 @@ zonas_protegidas: []
 
 ## Qué hace y qué promete
 
-El audio de los Intel con DSP (de Apollo Lake a Panther Lake) con el firmware
-SOF. Toma el aparato PCI entero por su identificador, así que no compite con
+El audio de los Intel con DSP (de Apollo Lake a Panther Lake, y Bay Trail,
+Cherry Trail y Broadwell) con el firmware SOF. En los primeros toma el aparato
+PCI entero por su identificador, así que no compite con
 [ctl-sonido-hda](ctl-sonido-hda.md), que sirve a los demás; comparte con él el
 controlador HD Audio ([hda-comun](hda-comun.md)).
 
@@ -28,6 +29,15 @@ por plataforma, códecs y micrófonos presentes, PCM, volumen, DMIC, SSP, HD Aud
 y HDMI (por el DSP si la topología trae su PCM, directo si no), SoundWire,
 ahorro (D0i3 sin flujos), suspensión y despertar (carga otra vez y rehace los
 flujos) y recuperación del firmware caído hasta tres veces.
+
+Bay Trail, Cherry Trail y Broadwell (`atom.rs`, `tarjeta_atom.rs`) son un
+aparato ACPI aparte, sin HD Audio: IPC 3, carga directa en la memoria del DSP,
+buzón y timbres mirados sin interrupción, DMA por debajo de 2 GiB, posición por
+el buzón, y los códecs y amplificadores I²S por SSP. La topología se carga al
+aparecer el códec (en Bay Trail CR, primero la de SSP0).
+
+El servicio le entrega la tabla NHLT y las variables UEFI (recursos `acpi` y
+`efi`).
 
 Puertos: HD Audio 0..15, SoundWire `0x100 + enlace*16 + número`, I²S `0x200`
 (códec) y `0x201` (amplificador). Los periféricos SoundWire los maneja con
@@ -46,16 +56,18 @@ El arranque del DSP (núcleos, ROM, DMA de carga) y el orden al apagar: parar lo
 DMA antes de soltar su memoria.
 
 ## Lo que falta
-- Bay Trail, Cherry Trail y Broadwell: son aparatos ACPI sin dominio de DMA;
-  contesta `NoSoportado`.
-- El módulo busca la tabla NHLT en un recurso `acpi` que el servicio de sonido no
-  le entrega todavía: sin él decide como si no hubiera NHLT y en IPC 4 los DMIC y
-  SSP contestan `NoSoportado`.
+- Bay Trail, Cherry Trail y Broadwell:
+  - El núcleo solo ofrece memoria de DMA baja de 4 GiB y este DSP alcanza 2 GiB:
+    en un equipo con más, abrir un flujo puede contestar `NoSoportado` con la
+    dirección que tocó.
+  - No se enciende el reloj maestro de la plataforma (del PMC): los códecs que
+    sacan su reloj del de bit (Realtek) no lo necesitan; uno que lo pida puede
+    quedar mudo.
+  - Bay Trail CR se reconoce solo por sus interrupciones, sin preguntar al PMC.
+  - Sin detección de clavija desde el DSP ni su interrupción.
 - El firmware SOF de Intel y sus topologías (paquete `sof-firmware`) no están en
   la máquina de César.
 - Por el DSP solo muestras de 16 o 32 bits.
-- Que el catálogo prefiera esta regla (identificador PCI) a la de clase de
-  `ctl-sonido-hda` se supone y no está probado.
 
 ## Pruebas
 No tiene. Sin compilar ni probar.

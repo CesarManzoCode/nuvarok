@@ -25,7 +25,8 @@ direccionamiento y el acceso de los controles SDCA.
 La tarjeta pone lo propio de la plataforma (encender el enlace, DMA), llama a
 `Bus::atender` desde su interrupción o su sondeo y entrega los periféricos con
 `hijo_soundwire`. `PuertoSoundWire.puerto` sale en 0: cada códec elige su puerto
-de datos.
+de datos. Un periférico al que su códec reinicia vuelve a enumerarse y recupera
+su número sin contarse como desconexión.
 
 Fuentes y datos: [I-111](../investigacion/externa/I-111.md).
 

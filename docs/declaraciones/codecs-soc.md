@@ -29,11 +29,15 @@ Manejados:
   TAS2781, AW88399, CS35L56/L63.
 
 Firmware y calibración que se leen: `dsm_param.bin` (MAX98390);
-`tas25xxRCA1.bin` (necesario), `tas25xx_coef.bin` y `tas25xx_cal_0xDD.bin`
-(programa del DSP y calibración, opcionales); `aw88399_acf.bin` (necesario; la
+`tas25xxRCA1.bin` (necesario), `tas25xx_coef.bin` (programa del DSP) y, para su
+calibración, primero la que la fábrica dejó en variables UEFI (Lenovo, Dell, HP)
+y si no `tas25xx_cal_0xDD.bin`; del CS35L56 y CS35L63, el parche (`.wmfw`) y el
+ajuste (`.bin`) de `cirrus/` nombrados por el subsistema de la máquina y el
+amplificador, y su calibración de la variable UEFI; `aw88399_acf.bin` (necesario; la
 calibración de tensión sale del propio chip); `cs42l43.bin` (si el códec no
 trae ya su programa; tras cargarlo puede tener que aparecer otra vez en el
-bus).
+bus). El subsistema, el enlace y las variables UEFI los da la tarjeta
+(`maquina::Maquina`), con lo que el servicio de [sonido](sonido.md) le entrega.
 
 El volumen nunca pasa de 0 dB. Al despertar se arranca el chip otra vez.
 Fuentes: [I-111](../investigacion/externa/I-111.md).
@@ -67,11 +71,11 @@ De los manejados:
 - WM8960: sin PLL (pide un reloj maestro múltiplo) ni clavija.
 - TAS2563 y TAS2781: solo el primer amplificador de un aparato con varios; solo
   el primer programa y ajuste; sin la comprobación de la suma de la memoria de
-  coeficientes. La calibración que un portátil guarda en variables UEFI no se
-  lee.
-- CS35L56: no se carga firmware ni calibración (suena con el ajuste de su ROM).
-  Sus archivos se nombran por el identificador de la máquina y la calibración
-  está en variables UEFI; ninguno de los dos llega al módulo.
+  coeficientes.
+- CS35L56 y CS35L63: no se piden los archivos que además distinguen el altavoz
+  montado o numeran los amplificadores de I²C (quedan los de la placa o los
+  generales, o el ajuste de la ROM); con el chip cerrado la calibración la pone
+  el arranque de la máquina.
 - MAX98390 sin `dsm_param.bin` suena sin la protección de la placa. RT1011 y
   RT1015 sin calibración del altavoz, y el RT1011 sin volumen. AW88399 sin
   calibrar la impedancia del altavoz.
