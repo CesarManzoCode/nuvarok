@@ -1,10 +1,8 @@
-//! Toma el aparato. Los 8852A, 8852B, 8852BT y 8851B ofrecen interfaz (estación,
-//! punto de acceso o monitor). Los demás ax se encienden, se cargan y se preparan para
-//! comprobarlos, y se vuelven a apagar diciendo hasta dónde llegaron.
+//! Toma el aparato. Los chips 802.11ax ofrecen la interfaz (estación, punto de
+//! acceso o monitor); los 802.11be se reconocen y no se anuncian como radio.
 
 use alloc::boxed::Box;
 use alloc::format;
-use alloc::string::String;
 
 use controlador::familias::wifi::ControladorWifi;
 use controlador::fallo::{Causa, Con, Fallo};
@@ -15,10 +13,9 @@ use realtek_wifi::{Regs, Via};
 use crate::archivo::{Archivo, Imagen};
 use crate::chip::{Chip, Parametros};
 use crate::transporte::{self, Bus};
-use crate::ordenes::Ordenes;
 use crate::efuse::Fabrica;
 use crate::radio::Radio;
-use crate::{banda_base, descarga, efuse, encendido, mac};
+use crate::{efuse, encendido};
 
 /// El archivo de firmware más nuevo que esté instalado.
 fn pedir_firmware(archivos: &Firmware, par: &Parametros) -> Result<Archivo, Fallo> {
@@ -30,15 +27,6 @@ fn pedir_firmware(archivos: &Firmware, par: &Parametros) -> Result<Archivo, Fall
         }
     }
     Err(ultimo)
-}
-
-struct Visto {
-    version: String,
-    mac: [u8; 6],
-    rfe: u8,
-    pais: [u8; 2],
-    corte: u8,
-    arranque_seguro: bool,
 }
 
 /// El corte del chip (la revisión del silicio).
@@ -73,35 +61,6 @@ fn leer_fabrica(r: &mut Regs<Bus>, par: &Parametros, corte: u8) -> Result<Fabric
     Ok(fabrica)
 }
 
-/// Para los chips sin interfaz de red: enciende, lee, carga y prepara, y deja el
-/// chip apagado salga como salga.
-fn reconocer(r: &mut Regs<Bus>, par: &Parametros, archivo: &Archivo, corte: u8, imagen: &Imagen) -> Result<Visto, Fallo> {
-    let chip = par.chip;
-    let resultado = (|| -> Result<Visto, Fallo> {
-        encendido::encender(r, chip, corte, None).con("encender el MAC")?;
-        // La memoria de fábrica se lee antes de cargar: no necesita firmware.
-        let fabrica = efuse::leer(r, par, corte)?;
-        descarga::cargar(r, par, corte, imagen).con("cargar el firmware")?;
-        mac::iniciar(r, chip, corte).con("preparar el MAC")?;
-        let mut ordenes = Ordenes::default();
-        ordenes.ajustar_descarga(r, par)?;
-        banda_base::encender(r, par, archivo, &mut ordenes, fabrica.rfe, corte).con("encender la radio")?;
-        Ok(Visto {
-            version: imagen.version.clone(),
-            mac: fabrica.mac,
-            rfe: fabrica.rfe,
-            pais: fabrica.pais,
-            corte,
-            arranque_seguro: fabrica.arranque_seguro,
-        })
-    })();
-    Bus::parar(r, chip);
-    let apagado = encendido::apagar(r, chip, corte);
-    let visto = resultado?;
-    apagado?;
-    Ok(visto)
-}
-
 pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
     let Contexto { aparato, dato, avisos, firmware: archivos, mut diario, .. } = contexto;
     let chip = Chip::de_dato(dato).ok_or_else(|| Fallo::nuevo(Causa::Argumento, "regla sin chip"))?;
@@ -123,39 +82,11 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
     let corte = leer_corte(&mut regs, chip)?;
     let imagen = imagen_de(&archivo, chip, corte)?;
 
-    // Los que se saben sintonizar ofrecen la interfaz.
-    if matches!(chip, Chip::R8852a | Chip::R8852b | Chip::R8852bt | Chip::R8851b) {
-        let fabrica = leer_fabrica(&mut regs, par, corte)?;
-        let m = fabrica.mac;
-        diario.anotar(format!(
-            "{} corte {} por {}, placa {:#04x}, MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}, firmware {}",
-            par.nombre, corte, via, fabrica.rfe, m[0], m[1], m[2], m[3], m[4], m[5], imagen.version,
-        ));
-        return Ok(Box::new(Radio::nueva(regs, par, archivo, imagen, fabrica, corte, diario.lineas().to_vec())));
-    }
-
-    let v = reconocer(&mut regs, par, &archivo, corte, &imagen)?;
-    let m = v.mac;
-    let resumen = format!(
-        "{} corte {} por {}, placa {:#04x}, país {}{}, MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}, arranque {}: el firmware {} arrancó, el MAC quedó preparado y las tablas de radio cargadas",
-        par.nombre,
-        v.corte,
-        via,
-        v.rfe,
-        char::from(v.pais[0]).escape_default(),
-        char::from(v.pais[1]).escape_default(),
-        m[0],
-        m[1],
-        m[2],
-        m[3],
-        m[4],
-        m[5],
-        if v.arranque_seguro { "seguro" } else { "normal" },
-        v.version,
-    );
-    diario.anotar(resumen.clone());
-    Err(Fallo::nuevo(
-        Causa::NoSoportado,
-        format!("{resumen}; la sintonía de canales y el envío y la recepción de este chip no están escritos"),
-    ))
+    let fabrica = leer_fabrica(&mut regs, par, corte)?;
+    let m = fabrica.mac;
+    diario.anotar(format!(
+        "{} corte {} por {}, placa {:#04x}, MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}, firmware {}",
+        par.nombre, corte, via, fabrica.rfe, m[0], m[1], m[2], m[3], m[4], m[5], imagen.version,
+    ));
+    Ok(Box::new(Radio::nueva(regs, par, archivo, imagen, fabrica, corte, diario.lineas().to_vec())))
 }

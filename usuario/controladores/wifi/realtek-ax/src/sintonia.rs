@@ -1,5 +1,5 @@
 //! La sintonía de canal de los chips 802.11ax de primera generación (la del
-//! RTL8852A, en lo suyo, está aparte): el MAC (anchura y
+//! RTL8852A y la del RTL8852C, en lo suyo, están aparte): el MAC (anchura y
 //! subcanal), la banda base (filtros, ganancias de recepción, anchura) y la
 //! radio (canal y filtro de banda base de cada cadena).
 
@@ -15,12 +15,15 @@ use crate::banda_base::{self, TODO_RF, campo, escribir, poner, poner_campo, quit
 use crate::chip::Chip;
 use crate::ordenes::Ordenes;
 use crate::sintonia_8852a;
+use crate::sintonia_8852c;
 use crate::transporte::Bus;
 
 /// Un canal como lo entiende el chip.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Sintonia {
+    /// En 5 o en 6 GHz: lo que no es la banda de 2,4.
     pub cinco: bool,
+    pub seis: bool,
     /// El centro de todo el ancho y el primario de 20 MHz, en números de canal.
     pub central: u8,
     pub primario: u8,
@@ -33,10 +36,10 @@ pub struct Sintonia {
 
 impl Sintonia {
     pub fn de(canal: &Canal) -> Result<Sintonia, Fallo> {
-        let cinco = match canal.banda {
-            Banda::G2 => false,
-            Banda::G5 => true,
-            Banda::G6 => return Err(Fallo::no_soportado("la banda de 6 GHz en este chip")),
+        let (cinco, seis) = match canal.banda {
+            Banda::G2 => (false, false),
+            Banda::G5 => (true, false),
+            Banda::G6 => (true, true),
         };
         let ancho = match canal.ancho {
             Ancho::M20SinHt | Ancho::M20 => 0,
@@ -59,12 +62,20 @@ impl Sintonia {
                 (if p > c { 1 } else { 2 } + lejos * 2) as u8
             }
         };
-        Ok(Sintonia { cinco, central, primario, ancho, lugar, centro_mhz: canal.centro })
+        Ok(Sintonia { cinco, seis, central, primario, ancho, lugar, centro_mhz: canal.centro })
     }
 
-    /// El tramo de banda con ganancias propias: 0 para 2,4 GHz y 1 a 3 para las
-    /// partes baja, media y alta de 5 GHz.
-    fn tramo(&self) -> usize {
+    /// El tramo de banda con ganancias propias: 0 para 2,4 GHz, 1 a 3 para las
+    /// partes baja, media y alta de 5 GHz y 4 a 7 para las cuatro de 6 GHz.
+    pub(crate) fn tramo(&self) -> usize {
+        if self.seis {
+            return match self.central {
+                ..=61 => 4,
+                62..=125 => 5,
+                126..=189 => 6,
+                _ => 7,
+            };
+        }
         match (self.cinco, self.central) {
             (false, _) => 0,
             (true, 100..=144) => 2,
@@ -90,27 +101,35 @@ impl Sintonia {
         }
     }
 
-    /// El canal codificado que acompaña a los informes de recepción.
-    fn codigo(&self) -> u8 {
+    /// Un canal (`numero`, de esta banda) codificado como acompaña a los
+    /// informes de recepción: grupo y lugar dentro del grupo.
+    pub(crate) fn codigo(&self, numero: u8) -> u8 {
         if !self.cinco {
-            return self.central & 0x0f;
+            return numero & 0x0f;
         }
-        const BASES: [u8; 4] = [36, 100, 132, 149];
-        BASES
+        const DE_5: [u8; 4] = [36, 100, 132, 149];
+        const DE_6: [u8; 8] = [1, 33, 65, 97, 129, 161, 193, 225];
+        let (bases, primero): (&[u8], u8) = if self.seis { (&DE_6, 7) } else { (&DE_5, 2) };
+        bases
             .iter()
             .enumerate()
             .rev()
-            .find(|&(_, &b)| self.central >= b)
-            .map_or(0, |(i, &b)| ((i as u8 + 2) << 4) | ((self.central - b) >> 1 & 0x0f))
+            .find(|&(_, &b)| numero >= b)
+            .map_or(0, |(i, &b)| ((i as u8 + primero) << 4) | ((numero - b) >> 1 & 0x0f))
     }
 }
 
 /// Las ganancias de recepción que el firmware trae tabuladas, por tramo de
 /// banda y cadena.
 #[derive(Clone, Copy, Default)]
-struct Ganancias {
-    lna: [u8; 7],
-    tia: [u8; 2],
+pub(crate) struct Ganancias {
+    pub(crate) lna: [u8; 7],
+    pub(crate) tia: [u8; 2],
+    /// Solo el 8852C: la ganancia con la primera etapa puenteada y, fuera de
+    /// 2,4 GHz, los puntos de compresión de la entrada.
+    pub(crate) puente: [u8; 7],
+    pub(crate) compresion_lna: [u8; 7],
+    pub(crate) compresion_tia: [u8; 8],
     /// Correcciones de la potencia informada: en 20 MHz, en 40 (todo, y cada
     /// mitad) y en 80 (todo, cada cuarto y cada mitad).
     ajuste20: i8,
@@ -121,8 +140,9 @@ struct Ganancias {
 /// Lo que la memoria de fábrica dice de la recepción de esta tarjeta.
 #[derive(Clone, Copy, Default)]
 pub struct Ajuste {
-    /// (cadena A, cadena B) para CCK, OFDM de 2,4 GHz y los tres tramos de 5.
-    fabrica: Option<[[i8; 2]; 5]>,
+    /// (cadena A, cadena B) para CCK, OFDM de 2,4 GHz, los tres tramos de 5 y
+    /// (solo el 8852C) los ocho de 6.
+    pub(crate) fabrica: Option<[[i8; 2]; 13]>,
     /// Compensación por cadena y tramo de banda.
     compensacion: Option<[[i8; 4]; 2]>,
     /// La diferencia de tiempos del convertidor de recepción (8851B).
@@ -135,9 +155,10 @@ fn nibble(v: u8) -> i8 {
 
 impl Ajuste {
     /// `logica` son los bytes de la memoria lógica en 0x2d6 (CCK), 0x2d4 (OFDM
-    /// de 2,4 GHz), 0x2d8, 0x2da y 0x2dc; `capacidades`, los de la física
-    /// entre 0x58d y 0x5bb (más 0x5af, del 8851B).
-    pub fn nuevo(logica: [u8; 5], capacidades: impl Fn(u32) -> u8) -> Ajuste {
+    /// de 2,4 GHz), 0x2d8, 0x2da, 0x2dc y los de 6 GHz (de 0x3a8 a 0x3b6, de
+    /// dos en dos); `capacidades`, los de la física entre 0x58d y 0x5bb (más
+    /// 0x5af, del 8851B).
+    pub fn nuevo(logica: [u8; 13], capacidades: impl Fn(u32) -> u8) -> Ajuste {
         let mut a = Ajuste::default();
         if logica.iter().any(|&b| b != 0xff) {
             a.fabrica = Some(logica.map(|b| [nibble(b >> 4), nibble(b)]));
@@ -153,18 +174,20 @@ impl Ajuste {
 }
 
 pub struct Sintonizador {
-    tramos: [[Ganancias; 2]; 4],
-    ajuste: Ajuste,
+    pub(crate) tramos: [[Ganancias; 2]; 8],
+    pub(crate) ajuste: Ajuste,
     /// El tipo de placa.
     rfe: u8,
+    /// El corte del chip.
+    pub(crate) corte: u8,
     /// Bases que la banda base trae en sus tablas: ganancia y potencia.
-    base_ganancia: i8,
+    pub(crate) base_ganancia: i8,
     base_potencia: i8,
 }
 
 /// Los registros de cada paso del amplificador de entrada: (2,4 GHz por cadena,
 /// 5 GHz por cadena, máscara).
-const PASOS_LNA: [([u32; 2], [u32; 2], u32); 7] = [
+pub(crate) const PASOS_LNA: [([u32; 2], [u32; 2], u32); 7] = [
     ([0x4678, 0x475c], [0x45dc, 0x4740], 0x00ff_0000),
     ([0x4678, 0x475c], [0x45dc, 0x4740], 0xff00_0000),
     ([0x467c, 0x4760], [0x4660, 0x4744], 0x0000_00ff),
@@ -173,7 +196,7 @@ const PASOS_LNA: [([u32; 2], [u32; 2], u32); 7] = [
     ([0x467c, 0x4760], [0x4660, 0x4744], 0xff00_0000),
     ([0x4680, 0x4764], [0x4664, 0x4748], 0x0000_00ff),
 ];
-const PASOS_TIA: [([u32; 2], [u32; 2], u32); 2] = [
+pub(crate) const PASOS_TIA: [([u32; 2], [u32; 2], u32); 2] = [
     ([0x4680, 0x4764], [0x4664, 0x4748], 0x00ff_0000),
     ([0x4680, 0x4764], [0x4664, 0x4748], 0xff00_0000),
 ];
@@ -225,7 +248,7 @@ impl Sintonizador {
         rfe: u8,
         corte: u8,
     ) -> Result<Sintonizador, Fallo> {
-        let mut tramos = [[Ganancias::default(); 2]; 4];
+        let mut tramos = [[Ganancias::default(); 2]; 8];
         // El 8852A no tiene ganancias por canal.
         let tabla = match archivo.elemento(ELEMENTO_BB_GANANCIA) {
             Some(t) => t,
@@ -244,6 +267,12 @@ impl Sintonizador {
                 (0, 0) => g.lna[0..4].copy_from_slice(&bytes),
                 (0, 1) => g.lna[4..7].copy_from_slice(&bytes[..3]),
                 (0, 2) => g.tia.copy_from_slice(&bytes[..2]),
+                (2, 0) => g.puente[0..4].copy_from_slice(&bytes),
+                (2, 1) => g.puente[4..7].copy_from_slice(&bytes[..3]),
+                (3, 0) => g.compresion_lna[0..4].copy_from_slice(&bytes),
+                (3, 1) => g.compresion_lna[4..7].copy_from_slice(&bytes[..3]),
+                (3, 2) => g.compresion_tia[0..4].copy_from_slice(&bytes),
+                (3, 3) => g.compresion_tia[4..8].copy_from_slice(&bytes),
                 (1, _) => match (tipo >> 4, tipo & 0x0f) {
                     (0, _) => g.ajuste20 = con_signo[0],
                     (1, 0) => g.ajuste40[0] = con_signo[0],
@@ -257,10 +286,11 @@ impl Sintonizador {
             }
             Ok(())
         })?;
-        let base_ganancia = campo(r, 0x49b0, 0xff) as u8 as i8;
+        let donde = if chip == Chip::R8852c { 0x4df0 } else { 0x49b0 };
+        let base_ganancia = campo(r, donde, 0xff) as u8 as i8;
         let base_potencia = campo(r, 0x4a00, 0xff) as u8 as i8;
         r.comprobar("leer las bases de ganancia")?;
-        Ok(Sintonizador { tramos, ajuste, base_ganancia, base_potencia, rfe })
+        Ok(Sintonizador { tramos, ajuste, base_ganancia, base_potencia, rfe, corte })
     }
 
     fn ganancias(&self, r: &mut Regs<Bus>, chip: Chip, s: &Sintonia) {
@@ -351,18 +381,19 @@ impl Sintonizador {
         ordenes.colas_de_envio(r, chip, 0)?;
         // Sin informes de cada trama recibida mientras tanto.
         r.quitar32(0xce40, 0x1);
-        if chip == Chip::R8852a {
+        if matches!(chip, Chip::R8852a | Chip::R8852c) {
             // Sin detección de radares mientras tanto.
             quitar(r, 0x0000, 1 << 31);
         }
-        for &d in antes_del_cambio(chip) {
-            poner(r, d, 1 << 30);
+        for &(d, bit) in antes_del_cambio(chip) {
+            poner(r, d, bit);
         }
         // Convertidores parados.
         poner_campo(r, 0x20fc, 0xff00_0000, 0xf);
         espera::pausa_us(40);
         if chip != Chip::R8852a {
-            poner(r, 0x2344, 1 << 31);
+            let (cck, bit) = sin_cck(chip);
+            poner(r, cck, bit);
             poner(r, 0x0c3c, 1 << 9);
             for &d in puertos_de(chip) {
                 poner_campo(r, d, 0x7000_0000, 0x7);
@@ -380,11 +411,11 @@ impl Sintonizador {
         r.e32(0xce40, 1 << 5 | 1 << 3 | 1 << 1 | 1);
         r.poner_campo32(0x9c18, 0x3, 1);
         poner_campo(r, 0x20fc, 0xff00_0000, 0);
-        if chip == Chip::R8852a {
+        if matches!(chip, Chip::R8852a | Chip::R8852c) {
             poner(r, 0x0000, 1 << 31);
         }
-        for &d in antes_del_cambio(chip) {
-            quitar(r, d, 1 << 30);
+        for &(d, bit) in antes_del_cambio(chip) {
+            quitar(r, d, bit);
         }
         if chip != Chip::R8852a {
             for &d in puertos_de(chip) {
@@ -394,7 +425,8 @@ impl Sintonizador {
         poner_campo(r, 0x0704, 0x2, 1);
         if chip != Chip::R8852a {
             if !s.cinco {
-                quitar(r, 0x2344, 1 << 31);
+                let (cck, bit) = sin_cck(chip);
+                quitar(r, cck, bit);
             }
             quitar(r, 0x0c3c, 1 << 9);
         }
@@ -411,15 +443,18 @@ impl Sintonizador {
         ordenes: &mut Ordenes,
         monitor: bool,
     ) -> Result<(), Fallo> {
-        if !matches!(chip, Chip::R8852a | Chip::R8852b | Chip::R8852bt | Chip::R8851b) {
+        if matches!(chip, Chip::R8922a | Chip::R8922d) {
             return Err(Fallo::no_soportado("la sintonía de canal de este chip"));
+        }
+        if s.seis && chip != Chip::R8852c {
+            return Err(Fallo::no_soportado("la banda de 6 GHz en este chip"));
         }
         let activas = self.detener(r, chip, ordenes)?;
         mac(r, chip, s);
-        let resultado = if chip == Chip::R8852a {
-            sintonia_8852a::banda_base_y_radio(r, s)
-        } else {
-            self.banda_base(r, chip, s, monitor).and_then(|()| radio(r, chip, s))
+        let resultado = match chip {
+            Chip::R8852a => sintonia_8852a::banda_base_y_radio(r, s),
+            Chip::R8852c => sintonia_8852c::banda_base_y_radio(r, self, s),
+            _ => self.banda_base(r, chip, s, monitor).and_then(|()| radio(r, chip, s)),
         };
         // Se reanuda también si algo falló, para no dejar el chip parado.
         let vuelta = self.reanudar(r, chip, s, ordenes, activas);
@@ -464,7 +499,7 @@ impl Sintonizador {
             tono_espurio(r, chip, s);
         }
         antena_compartida(r, chip, s);
-        poner_campo(r, 0x0734, 0x00ff_0000, u32::from(s.codigo()));
+        poner_campo(r, 0x0734, 0x00ff_0000, u32::from(s.codigo(s.central)));
         mascara_de_5_mhz(r, chip, s);
         if monitor && chip != Chip::R8851b {
             quitar(r, 0x47d4, 0x100);
@@ -474,7 +509,7 @@ impl Sintonizador {
     }
 }
 
-fn cuantas(chip: Chip) -> usize {
+pub(crate) fn cuantas(chip: Chip) -> usize {
     usize::from(banda_base::cadenas(chip))
 }
 
@@ -483,13 +518,21 @@ fn puertos_de(chip: Chip) -> &'static [u32] {
     if chip == Chip::R8851b { &[0x1200] } else { &[0x1200, 0x3200] }
 }
 
-/// Lo que se congela del seguimiento de potencia mientras se cambia de canal.
-fn antes_del_cambio(chip: Chip) -> &'static [u32] {
+/// Lo que se congela del seguimiento de potencia mientras se cambia de canal:
+/// (registro, bit).
+fn antes_del_cambio(chip: Chip) -> &'static [(u32, u32)] {
+    const B30: u32 = 1 << 30;
     match chip {
-        Chip::R8852b => &[0x58dc, 0x78dc, 0x5818, 0x7818],
-        Chip::R8851b => &[0x58dc, 0x5818],
-        _ => &[0x5818, 0x7818],
+        Chip::R8852b => &[(0x58dc, B30), (0x78dc, B30), (0x5818, B30), (0x7818, B30)],
+        Chip::R8851b => &[(0x58dc, B30), (0x5818, B30)],
+        Chip::R8852c => &[(0x5818, B30), (0x5820, 1 << 31), (0x7818, B30), (0x7820, 1 << 31)],
+        _ => &[(0x5818, B30), (0x7818, B30)],
     }
+}
+
+/// Dónde se apaga la recepción de CCK: (registro, bit).
+fn sin_cck(chip: Chip) -> (u32, u32) {
+    if chip == Chip::R8852c { (0x2320, 1) } else { (0x2344, 1 << 31) }
 }
 
 /// La cadena que en 2,4 GHz comparte el amplificador de entrada con el
@@ -634,11 +677,28 @@ fn tono_espurio(r: &mut Regs<Bus>, chip: Chip, s: &Sintonia) {
         quitar(r, 0x42c8, 1 << 23);
         return;
     };
-    // Subportadoras de 78,125 kHz, sobre 2048.
+    poner_campo(r, 0x42b0, 0x7ff, tono_fino(mhz, s));
+    poner(r, 0x42c8, 1 << 23);
+}
+
+/// Dónde cae un armónico de `mhz` para una muesca: la subportadora de
+/// 312,5 kHz y los cuartos de ella que sobran.
+pub(crate) fn tono_de_muesca(mhz: i32, s: &Sintonia) -> (u32, u32) {
+    let diferencia = (mhz - i32::from(s.centro_mhz)) * 1_000_000;
+    let (indice, resto) = (diferencia.div_euclid(312_500), diferencia.rem_euclid(312_500));
+    let tono = match s.ancho {
+        0 => (indice + 32).rem_euclid(64),
+        1 => indice.rem_euclid(128),
+        _ => indice.rem_euclid(256),
+    };
+    (tono as u32, ((resto + 39_062) / 78_125) as u32)
+}
+
+/// La subportadora de 78,125 kHz (de 2048) en la que cae un armónico.
+pub(crate) fn tono_fino(mhz: i32, s: &Sintonia) -> u32 {
     let diferencia = (mhz - i32::from(s.centro_mhz)) * 1_000_000;
     let tono = (diferencia + diferencia.signum() * 39_062) / 78_125;
-    poner_campo(r, 0x42b0, 0x7ff, tono.rem_euclid(2048) as u32);
-    poner(r, 0x42c8, 1 << 23);
+    tono.rem_euclid(2048) as u32
 }
 
 /// La muesca del 8851B sobre el armónico, en subportadoras de 312,5 kHz.
@@ -648,15 +708,9 @@ fn muesca(r: &mut Regs<Bus>, s: &Sintonia) {
         quitar(r, 0x47a4, 0x1000);
         return;
     };
-    let diferencia = (mhz - i32::from(s.centro_mhz)) * 1_000_000;
-    let (indice, resto) = (diferencia.div_euclid(312_500), diferencia.rem_euclid(312_500));
-    let tono = match s.ancho {
-        0 => (indice + 32).rem_euclid(64),
-        1 => indice.rem_euclid(128),
-        _ => indice.rem_euclid(256),
-    };
-    poner_campo(r, 0x46e4, 0xff, tono as u32);
-    poner_campo(r, 0x46e4, 0xc00, ((resto + 39_062) / 78_125) as u32);
+    let (tono, fraccion) = tono_de_muesca(mhz, s);
+    poner_campo(r, 0x46e4, 0xff, tono);
+    poner_campo(r, 0x46e4, 0xc00, fraccion);
     quitar(r, 0x46e4, 0x1000);
     poner(r, 0x46e4, 0x1000);
     quitar(r, 0x47a4, 0x1000);
@@ -674,18 +728,23 @@ fn recorte_de_picos(r: &mut Regs<Bus>, s: &Sintonia) {
 }
 
 /// Con el primario pegado a un borde, se recortan los 5 MHz de fuera.
-fn mascara_de_5_mhz(r: &mut Regs<Bus>, chip: Chip, s: &Sintonia) {
+pub(crate) fn mascara_de_5_mhz(r: &mut Regs<Bus>, chip: Chip, s: &Sintonia) {
     let (usar, abajo) = match s.ancho {
         1 => (true, s.lugar == 2),
         2 => (s.lugar == 3 || s.lugar == 4, s.lugar == 4),
         _ => (false, false),
     };
-    let caminos = &[0x46f8, 0x47b8][..cuantas(chip).min(2)];
+    let (registros, (reparto, bit)) = if chip == Chip::R8852c {
+        ([0x4c4c, 0x4d10], (0x4450, 1 << 24))
+    } else {
+        ([0x46f8, 0x47b8], (0x4440, 1 << 31))
+    };
+    let caminos = &registros[..cuantas(chip).min(2)];
     if !usar {
         for &d in caminos {
             quitar(r, d, 0x1000);
         }
-        quitar(r, 0x4440, 1 << 31);
+        quitar(r, reparto, bit);
         return;
     }
     for &d in caminos {
@@ -694,7 +753,7 @@ fn mascara_de_5_mhz(r: &mut Regs<Bus>, chip: Chip, s: &Sintonia) {
         poner_campo(r, d, 0x100, u32::from(!abajo));
         poner_campo(r, d, 0x40, u32::from(abajo));
     }
-    poner(r, 0x4440, 1 << 31);
+    poner(r, reparto, bit);
 }
 
 const CANAL_RF: u32 = 0x18;

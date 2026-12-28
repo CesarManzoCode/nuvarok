@@ -350,6 +350,9 @@ fn preparar_calibracion(r: &mut Regs<Bus>, chip: Chip, tabla: &[u8], rfe: u8, co
 /// Enciende la recepción por todas las cadenas que el chip tiene, con las
 /// tasas de tantos flujos como cadenas.
 pub fn camino_de_recepcion(r: &mut Regs<Bus>, chip: Chip) -> Result<(), Fallo> {
+    if chip == Chip::R8852c {
+        return camino_8852c(r);
+    }
     let dos = cadenas(chip) == 2;
     let mapa = if dos { 3 } else { 1 };
     let flujos = u32::from(dos);
@@ -372,6 +375,24 @@ pub fn camino_de_recepcion(r: &mut Regs<Bus>, chip: Chip) -> Result<(), Fallo> {
     let reinicio = if dos { 0x78dc } else { 0x58dc };
     poner_campo(r, reinicio, 0xc000_0000, 1);
     poner_campo(r, reinicio, 0xc000_0000, 3);
+    r.comprobar("elegir las cadenas de recepción")
+}
+
+/// El 8852C elige las cadenas en otros registros.
+fn camino_8852c(r: &mut Regs<Bus>) -> Result<(), Fallo> {
+    poner_campo(r, 0x4978, 0xf, 3);
+    poner_campo(r, 0x4974, 0x0003_c000, 3);
+    poner_campo(r, 0x4974, 0x003c_0000, 3);
+    // Dos flujos de HT, VHT y HE, y hasta ocho usuarios en HE.
+    poner_campo(r, 0x0d18, 0x300, 1);
+    poner_campo(r, 0x0d18, 0x0060_0000, 1);
+    poner_campo(r, 0x0d80, 0x0001_c000, 1);
+    poner_campo(r, 0x0d80, 0x0380_0000, 1);
+    for d in [0x58dc, 0x78dc] {
+        poner_campo(r, d, 0xc000_0000, 1);
+        poner_campo(r, d, 0xc000_0000, 3);
+    }
+    poner_campo(r, 0x0d80, 0x3fc0, 8);
     r.comprobar("elegir las cadenas de recepción")
 }
 

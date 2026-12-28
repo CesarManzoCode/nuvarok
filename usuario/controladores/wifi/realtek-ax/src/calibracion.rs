@@ -1,6 +1,7 @@
 //! Cuándo se hace cada calibración. Acá están las cortas del 8852B y el 8852BT:
 //! la constante RC del filtro (RCK), la continua de los convertidores (DACK,
 //! la del 8852BT está aparte) y la continua de recepción (RXDCK, en cada canal).
+//! Las de los demás chips están en sus módulos.
 
 use alloc::format;
 
@@ -12,6 +13,7 @@ use crate::banda_base::{self, TODO_RF, campo, poner, poner_campo, quitar, rf_esc
 use crate::calibracion_8851b;
 use crate::calibracion_8852a;
 use crate::calibracion_8852bt;
+use crate::calibracion_8852c;
 use crate::chip::Chip;
 use crate::iqk_8852b;
 use crate::ordenes::Ordenes;
@@ -263,6 +265,9 @@ pub fn al_encender(r: &mut Regs<Bus>, chip: Chip, rfe: u8) -> Result<(), Fallo> 
         calibracion_8852a::rck(r)?;
         return calibracion_8852a::dack(r);
     }
+    if chip == Chip::R8852c {
+        return calibracion_8852c::al_encender(r);
+    }
     rck(r, chip)?;
     if chip == Chip::R8852bt {
         calibracion_8852bt::dack(r, rfe)
@@ -286,6 +291,7 @@ pub fn en_el_canal(
     let mut resultado = match chip {
         Chip::R8851b => calibracion_8851b::continua_de_recepcion(r),
         Chip::R8852a => calibracion_8852a::continua_de_recepcion(r),
+        Chip::R8852c => calibracion_8852c::continua_de_recepcion(r),
         _ => continua_de_radio(r, chip),
     };
     // La del 8852BT es otra y no está escrita.
@@ -327,11 +333,18 @@ pub fn ajustar_ganancia(r: &mut Regs<Bus>, chip: Chip, corte: u8, ancho: u8, sen
     let senal = senal.map_or(22, |dbm| (i32::from(dbm) + 110).clamp(0, 110));
     let descuento = 16 + 7 + 3 * i32::from(ancho.min(2));
     let umbral = (senal.clamp(8 + descuento, 70 + descuento) - descuento - 8) >> 1;
-    let (registro, activar) = if chip == Chip::R8852a { (0x481c, 1 << 29) } else { (0x4860, 1 << 30) };
+    let (registro, activar) =
+        if matches!(chip, Chip::R8852a | Chip::R8852c) { (0x481c, 1 << 29) } else { (0x4860, 1 << 30) };
     poner_campo(r, registro, 0x07c0, umbral as u32);
     poner(r, registro, activar);
-    // El de las tasas de 2,4 GHz (CCK), que los primeros cortes no tienen.
-    if corte > if chip == Chip::R8852a { 1 } else { 0 } {
+    // El de las tasas de 2,4 GHz (CCK), que no tienen los primeros cortes del
+    // 8852A ni del 8852B.
+    let con_cck = match chip {
+        Chip::R8852a => corte > 1,
+        Chip::R8852b => corte > 0,
+        _ => true,
+    };
+    if con_cck {
         let cck = (senal - descuento).max(-18) - 110;
         poner(r, 0x4b74, 1 << 30);
         poner_campo(r, 0x4b64, 0xff00_0000, cck as u32 & 0xff);

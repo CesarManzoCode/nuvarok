@@ -597,7 +597,14 @@ impl Conexion {
         let k = self.indice(estacion)?;
         let Some(o) = self.estaciones.get_mut(k) else { return Ok(0) };
         let (macid, t) = (o.macid, usize::from(tid & 7));
-        let densidad = o.e.enlaces.first().and_then(|e| e.ht).map_or(0, |h| (h[2] >> 2) & 7);
+        // La separación mínima entre MPDU: en 6 GHz no hay elemento HT y la
+        // dice el de HE de esa banda.
+        let densidad = o
+            .e
+            .enlaces
+            .first()
+            .and_then(|e| e.ht.map(|h| (h[2] >> 2) & 7).or_else(|| e.he_6ghz.map(|v| (v & 7) as u8)))
+            .unwrap_or(0);
         match que {
             AccionBa::Enviar { ventana, .. } => {
                 if let Some(a) = o.agregar.get_mut(t) {

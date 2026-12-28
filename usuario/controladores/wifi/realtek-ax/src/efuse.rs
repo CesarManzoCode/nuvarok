@@ -20,8 +20,9 @@ pub struct Fabrica {
     /// Los bytes de arranque seguro están escritos.
     pub arranque_seguro: bool,
     /// El ajuste de ganancia de recepción de la memoria lógica: CCK, OFDM de
-    /// 2,4 GHz y los tres tramos de 5 GHz.
-    pub ganancia_rx: [u8; 5],
+    /// 2,4 GHz, los tres tramos de 5 GHz y los ocho de 6 (solo el 8852C; en
+    /// los demás van sin escribir).
+    pub ganancia_rx: [u8; 13],
     /// La zona de capacidades de la memoria física, desde `phycap_dir`.
     pub capacidades: Vec<u8>,
 }
@@ -120,6 +121,14 @@ pub fn leer(r: &mut Regs<Bus>, par: &Parametros, corte: u8) -> Result<Fabrica, F
         _ => 0x400,
     };
     let byte = |d: usize| logica.get(d).copied().unwrap_or(0xff);
+    let mut ganancia_rx = [0xffu8; 13];
+    for (i, v) in ganancia_rx.iter_mut().enumerate() {
+        *v = match i {
+            0..5 => byte([0x2d6, 0x2d4, 0x2d8, 0x2da, 0x2dc][i]),
+            _ if par.chip == Chip::R8852c => byte(0x3a8 + 2 * (i - 5)),
+            _ => 0xff,
+        };
+    }
     let mut mac = [0u8; 6];
     for (i, b) in mac.iter_mut().enumerate() {
         *b = byte(donde_mac + i);
@@ -130,7 +139,7 @@ pub fn leer(r: &mut Regs<Bus>, par: &Parametros, corte: u8) -> Result<Fabrica, F
         rfe: byte(0x2ca),
         pais: [byte(0x2cb), byte(0x2cc)],
         arranque_seguro: arranque != [0xff, 0xff],
-        ganancia_rx: [0x2d6, 0x2d4, 0x2d8, 0x2da, 0x2dc].map(byte),
+        ganancia_rx,
         capacidades,
     })
 }

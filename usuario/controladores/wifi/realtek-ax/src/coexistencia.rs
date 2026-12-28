@@ -40,6 +40,9 @@ fn mascara_de_envio(r: &mut Regs<Bus>, chip: Chip, cadena: u8, grupo: u32, valor
 /// Deja arbitrando las antenas. `rfe` es el tipo de placa, que dice si el
 /// Bluetooth tiene antena propia o la comparte.
 pub fn iniciar(r: &mut Regs<Bus>, chip: Chip, rfe: u8) -> Result<(), Fallo> {
+    if chip == Chip::R8852c {
+        return iniciar_8852c(r, rfe);
+    }
     let compartida = if chip == Chip::R8851b { rfe == 0 || rfe % 3 == 1 } else { rfe == 0 || rfe % 2 == 1 };
     let reciente = chip == Chip::R8852bt;
 
@@ -110,5 +113,35 @@ pub fn iniciar(r: &mut Regs<Bus>, chip: Chip, rfe: u8) -> Result<(), Fallo> {
     // Ninguna concesión forzada: decide el árbitro, gobernado desde el wifi.
     escribir_lte(r, 0x38, 0)?;
     r.poner8(0x73, 1 << 2);
+    r.comprobar("encender el árbitro de antena con el Bluetooth")
+}
+
+/// El 8852C tiene otro árbitro: se enciende en modo Realtek y las concesiones
+/// quedan en manos del hardware.
+fn iniciar_8852c(r: &mut Regs<Bus>, rfe: u8) -> Result<(), Fallo> {
+    let compartida = rfe == 0 || rfe % 2 == 1;
+    r.poner32(0xda00, 1 << 31 | 1 << 16);
+    r.poner32(0xda10, 1);
+    let cca = r.l16(0xc340);
+    r.e16(0xc340, (cca | 1 << 5) & !(1 << 9));
+    r.poner_campo32(0xda00, 0x0300_0000, 0);
+    r.poner_campo32(0xda04, 0xff, 5);
+    // Las respuestas de envío y las balizas del wifi van por delante.
+    r.poner32(0xda24, 1 << 10 | 1 << 22);
+    for cadena in 0..2 {
+        rf_escribir(r, Chip::R8852c, cadena, 0x02, TODO_RF, 0)?;
+    }
+    // Qué hace cada cadena mientras la antena es del Bluetooth: grupos 0
+    // (espectro ensanchado) y 2 (envío).
+    let ensanchado = if compartida { 0x5ff } else { 0x5df };
+    mascara_de_envio(r, Chip::R8852c, 0, 0, ensanchado)?;
+    mascara_de_envio(r, Chip::R8852c, 1, 0, ensanchado)?;
+    if compartida {
+        mascara_de_envio(r, Chip::R8852c, 0, 2, 0x5ff)?;
+    }
+    r.e32(0xda44, 0xf0ff_ffff);
+    r.poner32(0xda10, 1 | 1 << 1);
+    // Ninguna concesión forzada.
+    r.e32(0xda48, 0);
     r.comprobar("encender el árbitro de antena con el Bluetooth")
 }

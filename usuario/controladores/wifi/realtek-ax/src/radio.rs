@@ -1,5 +1,5 @@
-//! La interfaz de red de los chips cuyo canal se sabe sintonizar (8852A,
-//! 8852B, 8852BT y 8851B): encender y apagar, cambiar de canal, enviar y recibir, y ser
+//! La interfaz de red de los chips cuyo canal se sabe sintonizar (los
+//! 802.11ax): encender y apagar, cambiar de canal, enviar y recibir, y ser
 //! estación o punto de acceso.
 
 use alloc::format;
@@ -465,7 +465,7 @@ impl ControladorWifi for Radio {
         let pais = self.fabrica.pais;
         Capacidades {
             pais: pais.iter().all(u8::is_ascii_uppercase).then_some(pais),
-            ..capacidades::de_radio(self.cadenas)
+            ..capacidades::de_radio(self.cadenas, self.par.chip == Chip::R8852c)
         }
     }
 

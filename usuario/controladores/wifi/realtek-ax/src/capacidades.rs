@@ -96,10 +96,18 @@ fn he(c: Cadenas, banda: Banda) -> Vec<u8> {
     v
 }
 
+/// El elemento `HE 6 GHz Band Capabilities`: sin separación mínima entre MPDU,
+/// A-MPDU de 1 MB, MPDU de 11454, sin ahorro por flujos y con el mismo
+/// diagrama de antena al enviar y al recibir.
+const HE_6GHZ: u16 = 7 << 3 | 2 << 6 | 3 << 9 | 0x1000 | 0x2000;
+
 fn banda(banda: Banda, c: Cadenas) -> CapacidadesBanda {
     let g5 = banda == Banda::G5;
+    let seis = banda == Banda::G6;
     let numeros: Vec<u8> = if g5 {
         (36..=64).step_by(4).chain((100..=144).step_by(4)).chain((149..=177).step_by(4)).collect()
+    } else if seis {
+        (1..=233).step_by(4).collect()
     } else {
         (1..=14).collect()
     };
@@ -111,23 +119,28 @@ fn banda(banda: Banda, c: Cadenas) -> CapacidadesBanda {
     CapacidadesBanda {
         banda,
         canales,
-        tasas: if g5 { 0x0ff0 } else { 0x0fff },
-        ht: Some(ht(c)),
+        tasas: if g5 || seis { 0x0ff0 } else { 0x0fff },
+        ht: (!seis).then(|| ht(c)),
         vht: g5.then(|| vht(c)),
         he: Some(he(c, banda)),
-        he_6ghz: None,
+        he_6ghz: seis.then_some(HE_6GHZ),
         eht: None,
     }
 }
 
-/// Las de los chips que llegan a enviar: estación o punto de acceso.
-pub fn de_radio(c: Cadenas) -> Capacidades {
+/// Las de los chips que llegan a enviar: estación o punto de acceso. `seis`
+/// dice si el chip tiene la banda de 6 GHz.
+pub fn de_radio(c: Cadenas, seis: bool) -> Capacidades {
+    let mut bandas = alloc::vec![banda(Banda::G2, c), banda(Banda::G5, c)];
+    if seis {
+        bandas.push(banda(Banda::G6, c));
+    }
     let antenas = |n: u8| if n >= 2 { 3 } else { 2 };
     Capacidades {
         reparto: Reparto::Equipo,
         descarga: descarga::TASA | descarga::AHORRO | descarga::BALIZA,
         sabe: sabe::PUNTO_ACCESO | sabe::MONITOR | sabe::INYECTAR,
-        bandas: alloc::vec![banda(Banda::G2, c), banda(Banda::G5, c)],
+        bandas,
         cifrados: alloc::vec![Cifrado::Ccmp128, Cifrado::Ccmp256, Cifrado::Gcmp128, Cifrado::Gcmp256],
         combinaciones: alloc::vec![
             Combinacion { estaciones: 1, puntos: 0, total: 1, canales: 1 },

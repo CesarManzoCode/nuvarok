@@ -19,8 +19,10 @@ use crate::transporte::Bus;
 const TASAS: u32 = 9;
 const TOPES_2: u32 = 10;
 const TOPES_5: u32 = 11;
+const TOPES_6: u32 = 12;
 const TONOS_2: u32 = 13;
 const TONOS_5: u32 = 14;
+const TONOS_6: u32 = 15;
 const FORMA: u32 = 16;
 const NORMAS: u32 = 20;
 
@@ -39,8 +41,9 @@ type Fila = [u8; 11];
 #[derive(Default)]
 pub struct Tablas {
     tasas: Vec<Fila>,
-    topes: [Vec<Fila>; 2],
-    tonos: [Vec<Fila>; 2],
+    /// Por banda: 2,4, 5 y 6 GHz (esta última solo en los chips que la tienen).
+    topes: [Vec<Fila>; 3],
+    tonos: [Vec<Fila>; 3],
     forma: Vec<Fila>,
     normas: Vec<Fila>,
 }
@@ -73,13 +76,35 @@ fn filas(archivo: &Archivo, id: u32, placa: u8, largo: usize) -> Vec<Fila> {
         .collect()
 }
 
+/// Las filas de 6 GHz dicen además para qué clase de equipo son (en `donde`):
+/// se toman las de muy baja potencia, que valen siempre, y quedan con la forma
+/// de las de las otras bandas.
+fn de_6_ghz(filas: Vec<Fila>, donde: usize) -> Vec<Fila> {
+    filas
+        .into_iter()
+        .filter(|f| f.get(donde) == Some(&0))
+        .map(|mut f| {
+            f.copy_within(donde + 1.., donde);
+            f
+        })
+        .collect()
+}
+
 impl Tablas {
     /// `placa` es el tipo de placa del eFuse.
     pub fn nuevas(archivo: &Archivo, placa: u8) -> Tablas {
         Tablas {
             tasas: filas(archivo, TASAS, placa, 11),
-            topes: [filas(archivo, TOPES_2, placa, 7), filas(archivo, TOPES_5, placa, 7)],
-            tonos: [filas(archivo, TONOS_2, placa, 5), filas(archivo, TONOS_5, placa, 5)],
+            topes: [
+                filas(archivo, TOPES_2, placa, 7),
+                filas(archivo, TOPES_5, placa, 7),
+                de_6_ghz(filas(archivo, TOPES_6, placa, 8), 5),
+            ],
+            tonos: [
+                filas(archivo, TONOS_2, placa, 5),
+                filas(archivo, TONOS_5, placa, 5),
+                de_6_ghz(filas(archivo, TONOS_6, placa, 6), 3),
+            ],
             forma: filas(archivo, FORMA, placa, 5),
             // La lista de países no depende de la placa.
             normas: filas(archivo, NORMAS, 0, 9),
@@ -87,10 +112,11 @@ impl Tablas {
     }
 
     pub fn completas(&self) -> bool {
-        !self.tasas.is_empty() && self.topes.iter().chain(self.tonos.iter()).all(|t| !t.is_empty())
+        // Las de 6 GHz solo las traen los chips que tienen esa banda.
+        !self.tasas.is_empty() && self.topes.iter().take(2).chain(self.tonos.iter().take(2)).all(|t| !t.is_empty())
     }
 
-    /// La norma de un país en la banda (0 la de 2,4 GHz, 1 la de 5).
+    /// La norma de un país en la banda (0 la de 2,4 GHz, 1 la de 5, 2 la de 6).
     fn norma(&self, pais: [u8; 2], banda: usize) -> u8 {
         if let Some(f) = self.normas.iter().find(|f| f[..2] == pais) {
             return f[2 + banda];
@@ -143,7 +169,12 @@ impl Tablas {
 }
 
 /// El lugar de un canal en las tablas de topes.
-fn lugar_de_canal(canal: i16) -> Option<u8> {
+fn lugar_de_canal(banda: usize, canal: i16) -> Option<u8> {
+    if banda == 2 {
+        // De 6 GHz: los impares de 1 a 253, con un hueco cada 32.
+        let v = (1..=253).contains(&canal).then(|| (canal - 1 - 2 * ((canal - 1) / 32)) / 2)?;
+        return u8::try_from(v).ok();
+    }
     let v = match canal {
         1..=14 => canal - 1,
         36..=64 => (canal - 36) / 2,
@@ -170,7 +201,7 @@ impl Canal<'_> {
     /// haz.
     fn tope(&self, cadenas: u8, ancho: u8, rs: u8, canal: i16) -> [u8; 2] {
         let mut v = [0; 2];
-        let Some(lugar) = lugar_de_canal(canal) else { return v };
+        let Some(lugar) = lugar_de_canal(self.banda, canal) else { return v };
         for (bf, d) in (0u8..).zip(v.iter_mut()) {
             let t = self.t.tope(self.banda, [ancho, cadenas, rs, bf], self.norma, lugar);
             *d = (t >> 1).min(self.techo) as u8;
@@ -179,7 +210,7 @@ impl Canal<'_> {
     }
 
     fn de_tonos(&self, cadenas: u8, tonos: u8, canal: i16) -> u8 {
-        let Some(lugar) = lugar_de_canal(canal) else { return 0 };
+        let Some(lugar) = lugar_de_canal(self.banda, canal) else { return 0 };
         let t = self.t.tope_de_tonos(self.banda, tonos, cadenas, self.norma, lugar);
         (t >> 1).min(self.techo) as u8
     }
@@ -267,6 +298,15 @@ const FILTROS: [[u32; 8]; 3] = [
 
 /// Los ajustes que se hacen una vez.
 pub fn iniciar(r: &mut Regs<Bus>, chip: Chip) -> Result<(), Fallo> {
+    if chip == Chip::R8852c {
+        r.e32(0xd248, 0x0776_3333);
+        r.e32(0xd220, 0x01eb_f000);
+        r.e32(0xd240, 0x0002_f8ff);
+        // Sin desfase en el envío por turnos: 0 con una cadena y -3 dB con dos.
+        r.e32(0xd28c, 0);
+        r.e32(0xd290, 0xf4f4_f4f4);
+        return r.comprobar("preparar la potencia de envío");
+    }
     let a = chip == Chip::R8852a;
     r.e32(0xd248, 0x0776_3333);
     r.e32(0xd220, if a { 0x01eb_f004 } else { 0x01eb_f000 });
@@ -280,9 +320,25 @@ pub fn iniciar(r: &mut Regs<Bus>, chip: Chip) -> Result<(), Fallo> {
     r.comprobar("preparar la potencia de envío")
 }
 
+/// El filtro de la forma del espectro en 2,4 GHz del 8852C, que tiene sus
+/// propios registros.
+fn forma_8852c(r: &mut Regs<Bus>, s: &Sintonia, agudo: bool) {
+    if !s.cinco {
+        let cual = if s.central == 14 { 2 } else { usize::from(agudo) };
+        const DONDE: [u32; 8] = [0x45bc, 0x45cc, 0x45d0, 0x45d4, 0x45d8, 0x45c0, 0x45c4, 0x45c8];
+        for (dir, v) in DONDE.into_iter().zip(FILTROS[cual]) {
+            poner_campo(r, dir, 0x00ff_ffff, v & 0x00ff_ffff);
+        }
+    }
+    // La compensación del convertidor va después de la predistorsión.
+    for dir in [0x58f8, 0x78f8] {
+        banda_base::poner(r, dir, 1 << 31);
+    }
+}
+
 /// Carga en el chip las potencias del canal puesto.
 pub fn poner(r: &mut Regs<Bus>, t: &Tablas, s: &Sintonia, pedido: &Pedido) -> Result<(), Fallo> {
-    let banda = usize::from(s.cinco);
+    let banda = if s.seis { 2 } else { usize::from(s.cinco) };
     let norma = t.norma(pedido.pais, banda);
     let regla = pedido.permitidos.iter().find(|c| c.mhz == pedido.primario_mhz).map(|c| c.potencia_max);
     let dbm = [regla, pedido.del_usuario].into_iter().flatten().min();
@@ -320,7 +376,9 @@ pub fn poner(r: &mut Regs<Bus>, t: &Tablas, s: &Sintonia, pedido: &Pedido) -> Re
             .map_or(0, |f| f[3])
     };
     // El 8852A se queda con el filtro que pone la sintonía.
-    if pedido.chip != Chip::R8852a {
+    if pedido.chip == Chip::R8852c {
+        forma_8852c(r, s, forma(CCK) != 0);
+    } else if pedido.chip != Chip::R8852a {
         if !s.cinco {
             let cual = if s.central == 14 { 2 } else { usize::from(forma(CCK) != 0) };
             for (dir, v) in (0x2300u32..).step_by(4).zip(FILTROS[cual]) {
