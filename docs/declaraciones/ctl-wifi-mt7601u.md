@@ -14,7 +14,8 @@ zonas_protegidas: []
 ## Qué hace y qué promete
 MediaTek MT7601U (USB, 2,4 GHz, un flujo). Firmware, eFuse, calibraciones por
 temperatura, estación y monitor, claves WEP, TKIP y CCMP, agregación, búsqueda,
-región, suspender y reanudar, desconexión.
+región con su tope de potencia, suspender y reanudar, desconexión. El ahorro de
+energía de estación lo marca el servicio; el chip no se duerme.
 
 ## Se toca libremente
 Identificadores, contra la fuente.
@@ -30,4 +31,4 @@ Ni compilado ni probado en hardware.
 
 ## Lo que falta
 - Punto de acceso y una segunda interfaz: contestan que no están soportados.
-- Ahorro de energía con el punto.
+- Que el chip se duerma entre balizas.

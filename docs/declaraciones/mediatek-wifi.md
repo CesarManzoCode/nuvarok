@@ -15,8 +15,9 @@ zonas_protegidas: []
 Lo común de los módulos de Wi-Fi de MediaTek: acceso a registros, anillos DMA,
 PCIe, USB del fabricante, mensajes del MCU y carga de firmware, descriptores de
 envío y recepción, tablas de canales, tasas, tramas 802.11 y la búsqueda hecha
-por el controlador. Toda espera tiene plazo y lo que llega del aparato se
-comprueba.
+por el controlador; el buzón SDIO, el tope de potencia del país, cuándo un canal
+pide vigilar radares y el temporizador de los plazos cortos. Toda espera tiene
+plazo y lo que llega del aparato se comprueba.
 
 ## Se toca libremente
 Tablas y ayudas que no cambian lo que se le escribe al chip.
