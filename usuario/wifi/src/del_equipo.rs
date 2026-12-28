@@ -50,14 +50,16 @@ const VARIABLES: [(&str, &GuidEfi); 18] = [
 ];
 
 /// Si en la lista hay una tarjeta cuyo fabricante usa estas variables: en las
-/// demás máquinas no se llama al firmware para nada.
+/// demás máquinas no se piden variables al firmware.
 pub fn hace_falta(lista: &[EntradaAparato]) -> bool {
     lista.iter().any(|e| e.fabricante == INTEL && (e.clase, e.subclase) == (0x02, 0x80))
 }
 
 /// Lee lo que hay. `efi` es el recurso de las variables y `acpi` el del SMBIOS; lo
-/// que falle queda anotado adentro y lo cuenta la tarjeta.
-pub fn reunir(efi: Result<Recurso, Error>, acpi: Result<Recurso, Error>) -> Result<Memoria, Error> {
+/// que falle queda anotado adentro y lo cuenta la tarjeta. El equipo se lee
+/// siempre (con su nombre se eligen archivos de firmware); las variables, solo si
+/// `con_variables` (`hace_falta`).
+pub fn reunir(efi: Result<Recurso, Error>, acpi: Result<Recurso, Error>, con_variables: bool) -> Result<Memoria, Error> {
     let mut e = Escritor(Vec::new());
     match acpi.and_then(|r| r.smbios()) {
         Ok(tabla) => {
@@ -68,8 +70,9 @@ pub fn reunir(efi: Result<Recurso, Error>, acpi: Result<Recurso, Error>) -> Resu
             e.u32(0).texto(&format!("leer qué equipo es (SMBIOS): {} ({:?})", x.nombre(), x));
         }
     }
-    e.u32(VARIABLES.len() as u32);
-    for (nombre, guid) in VARIABLES {
+    let variables: &[(&str, &GuidEfi)] = if con_variables { &VARIABLES } else { &[] };
+    e.u32(variables.len() as u32);
+    for &(nombre, guid) in variables {
         e.texto(nombre);
         let leida = match &efi {
             Ok(r) => r.variable_efi_leer(nombre, guid).map(|(d, _)| d),

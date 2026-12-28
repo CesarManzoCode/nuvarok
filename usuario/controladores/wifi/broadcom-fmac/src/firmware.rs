@@ -1,11 +1,13 @@
-//! Qué firmware corresponde a cada chip y revisión, y cómo se lee. El nombre no
-//! lleva la placa: elegirlo por placa pide datos del equipo que este servicio no
-//! recibe.
+//! Qué firmware corresponde a cada chip y revisión, y cómo se lee. Cada archivo
+//! se busca primero con el nombre de la placa, `<base>.<placa><extensión>`, y si
+//! no está, sin él. La placa es «fabricante-modelo» según SMBIOS, como la nombra
+//! linux-firmware.
 
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use controlador::smbios::Equipo;
 use controlador::{Fallo, Firmware};
 
 /// Chip, máscara de revisiones (el bit `n` es la revisión `n`) y nombre.
@@ -70,14 +72,48 @@ pub fn base(tabla: Tabla, chip: u32, rev: u32) -> Result<&'static str, Fallo> {
         })
 }
 
-/// El archivo `brcm/<base><extensión>`, que tiene que estar.
-pub fn leer(firmware: &Firmware, base: &str, extension: &str) -> Result<Vec<u8>, Fallo> {
-    firmware.leer(&format!("brcm/{base}{extension}"))
+/// Los archivos de firmware y el nombre de la placa de este equipo.
+pub struct Archivos {
+    firmware: Firmware,
+    /// Vacío si no se sabe qué equipo es.
+    placa: String,
+}
+
+impl Archivos {
+    pub fn nuevos(firmware: Firmware, equipo: Option<&Equipo>) -> Archivos {
+        let placa = match equipo {
+            Some(e) if !e.fabricante.is_empty() && !e.producto.is_empty() => {
+                format!("{}-{}", e.fabricante, e.producto).replace('/', "-")
+            }
+            _ => String::new(),
+        };
+        Archivos { firmware, placa }
+    }
+}
+
+/// El archivo `brcm/<base><extensión>`, el de la placa o el general, que tiene
+/// que estar.
+pub fn leer(archivos: &Archivos, base: &str, extension: &str) -> Result<Vec<u8>, Fallo> {
+    if let Some((_, datos)) = de_la_placa(archivos, base, extension) {
+        return Ok(datos);
+    }
+    archivos.firmware.leer(&format!("brcm/{base}{extension}"))
 }
 
 /// Como `leer`, para los que solo algunas placas necesitan.
-pub fn si_esta(firmware: &Firmware, base: &str, extension: &str) -> Option<(String, Vec<u8>)> {
-    let nombre = format!("brcm/{base}{extension}");
-    let datos = firmware.leer(&nombre).ok()?;
+pub fn si_esta(archivos: &Archivos, base: &str, extension: &str) -> Option<(String, Vec<u8>)> {
+    de_la_placa(archivos, base, extension).or_else(|| {
+        let nombre = format!("brcm/{base}{extension}");
+        let datos = archivos.firmware.leer(&nombre).ok()?;
+        Some((nombre, datos))
+    })
+}
+
+fn de_la_placa(archivos: &Archivos, base: &str, extension: &str) -> Option<(String, Vec<u8>)> {
+    if archivos.placa.is_empty() {
+        return None;
+    }
+    let nombre = format!("brcm/{base}.{}{extension}", archivos.placa);
+    let datos = archivos.firmware.leer(&nombre).ok()?;
     Some((nombre, datos))
 }
