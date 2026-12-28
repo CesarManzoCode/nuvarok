@@ -336,7 +336,6 @@ impl H264 {
         self.dpb.marcar(&comun.sps, primera, d.destino, comun.poc);
         Ok(Salida { va, forma, ancho, alto })
     }
-
 }
 
 impl Lector for H264 {
