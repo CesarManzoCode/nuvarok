@@ -36,8 +36,9 @@ buzón y timbres mirados sin interrupción, DMA por debajo de 2 GiB, posición p
 el buzón, y los códecs y amplificadores I²S por SSP. La topología se carga al
 aparecer el códec (en Bay Trail CR, primero la de SSP0).
 
-El servicio le entrega la tabla NHLT y las variables UEFI (recursos `acpi` y
-`efi`).
+El servicio le entrega leídas la tabla NHLT, el nombre del equipo y la
+calibración de las variables UEFI (`Contexto::datos`); no recibe recursos del
+ACPI ni de UEFI ([E-423](../errores/E-423.md)).
 
 Puertos: HD Audio 0..15, SoundWire `0x100 + enlace*16 + número`, I²S `0x200`
 (códec) y `0x201` (amplificador). Los periféricos SoundWire los maneja con

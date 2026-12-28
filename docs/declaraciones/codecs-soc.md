@@ -37,7 +37,10 @@ amplificador, y su calibración de la variable UEFI; `aw88399_acf.bin` (necesari
 calibración de tensión sale del propio chip); `cs42l43.bin` (si el códec no
 trae ya su programa; tras cargarlo puede tener que aparecer otra vez en el
 bus). El subsistema, el enlace y las variables UEFI los da la tarjeta
-(`maquina::Maquina`), con lo que el servicio de [sonido](sonido.md) le entrega.
+(`maquina::Maquina`), con lo que el servicio de [sonido](sonido.md) le entrega
+ya leído: esta biblioteca no recibe el recurso de las variables
+([E-423](../errores/E-423.md)). `calibracion` es la lista única de las variables
+de calibración: la usa quien las lee y quien las interpreta.
 
 El volumen nunca pasa de 0 dB. Al despertar se arranca el chip otra vez.
 Fuentes: [I-111](../investigacion/externa/I-111.md).

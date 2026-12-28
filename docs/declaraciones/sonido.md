@@ -41,10 +41,9 @@ sonido es un módulo de la familia `sonido` ([controlador](controlador.md),
 (`ctl-sonido-{realtek,conexant,cirrus,idt,via,analog,creative,cmedia,senarytech,hdmi-intel,hdmi-nvidia}`)
 y del amplificador [ctl-sonido-cs35l](ctl-sonido-cs35l.md) ([I-110](../investigacion/externa/I-110.md)), el de [USB Audio](ctl-sonido-usb-audio.md)
 y los de MIDI ([USB](ctl-sonido-usb-midi.md) y [serie](ctl-sonido-midi-serie.md)).
-A los módulos que lo piden les entrega dos recursos: `acpi` (tablas y SMBIOS;
-lo usa el [DSP de Intel](ctl-sonido-intel-dsp.md) para la NHLT y el nombre del
-equipo) y `efi` (lectura de variables UEFI: calibración de los amplificadores).
-No usa llamadas nuevas. Investigación:
+No tiene los recursos del ACPI ni de las variables de UEFI
+([E-423](../errores/E-423.md)): lo que sus módulos usan del equipo se lo lee
+quien lo lanza (`del_equipo`, abajo). No usa llamadas nuevas. Investigación:
 [I-029](../investigacion/externa/I-029.md), [I-074](../investigacion/externa/I-074.md),
 [I-113](../investigacion/externa/I-113.md).
 
@@ -66,7 +65,7 @@ HDMI o DisplayPort y que llama el servicio de [video](video.md)
 
 ### Arranque
 Todo el servicio es la función de biblioteca `sonido::servir(canal, aparatos,
-catalogo, vecino_propio) -> i64` (`manejador.rs`; el bucle `atender` vive ahí): no vuelve
+catalogo, del_equipo, vecino_propio) -> i64` (`manejador.rs`; el bucle `atender` vive ahí): no vuelve
 mientras el servicio viva y devuelve `-(Error)` si no puede arrancar. La llama
 `main.rs` (el programa `sonido.elf`, sin `vecino_propio`) o, si los controladores de audio comparten
 grupo de aislamiento con los aparatos de otro manejador, el
@@ -84,6 +83,18 @@ Como programa propio lo lanza `inicio`. Su mensaje inicial trae tres canales
 [catálogo](catalogo.md), y `sonido`, su primera conexión con un cliente. Sin los
 de aparatos o sonido termina con `-(NoEncontrado)`; sin el del catálogo corre sin
 ningún controlador y lo anota.
+
+### Lo del equipo (`del_equipo`)
+Quien lanza el servicio (`inicio`) llama a `sonido::del_equipo::reunir` y le
+pasa el resultado como el archivo `sonido-del-equipo` (`papel::PROGRAMA`): el
+SMBIOS, la tabla NHLT y, solo si el ACPI describe un CS35L56 o CS35L63, un
+TAS2781 o un TAS2563, sus variables de calibración (la lista fija de
+`codecs_soc::calibracion`). En las demás máquinas no se llama al firmware por
+variables. Los amplificadores van soldados: se lee una vez, al lanzar. El
+servicio lo entrega en `Contexto::datos` (`equipo`) a `ctl-sonido-codecs`,
+`ctl-sonido-intel-dsp` y `ctl-sonido-amd-acp`, y muestra lo que no se pudo leer.
+La lectura es la pieza `controlador::del_equipo`, la misma del
+[wifi](wifi.md).
 
 ### Módulos y componentes (`tarjetas.rs`)
 El contrato está en `usuario/controlador/src/familias/sonido.rs`: un módulo es

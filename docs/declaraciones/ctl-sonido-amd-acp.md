@@ -43,6 +43,8 @@ este módulo no se carga. Nada de él está probado en un aparato.
   como estaba. Un periférico que solo es amplificador da el punto «altavoces».
   Los códecs SoundWire sin módulo propio los maneja con
   [codecs-soc](codecs-soc.md) (`codec_incluido`).
+  Su calibración de las variables UEFI llega ya leída del servicio
+  (`Contexto::datos`), sin el recurso ([E-423](../errores/E-423.md)).
 - **DSP en 7.B y 7.F** (`dsp.rs`, `tarjeta_dsp.rs`): firmware SOF
   (`amd/sof`, `amd/sof-tplg`), IPC 3 y la biblioteca [sof](sof.md); solo los
   micrófonos digitales (ACPDMIC), periodos de 10 ms, posición por el buzón,
