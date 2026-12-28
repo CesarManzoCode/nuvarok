@@ -227,6 +227,8 @@ pub struct Chip {
     pub fisica: Vec<u8>,
     pub ampdu: u32,
     pub ampdu_bit: Option<bool>,
+    /// El ahorro por antenas como estación.
+    pub antenas: crate::antenas::Antenas,
     pub viejo: crate::viejo::Viejo,
     pub cuenta: Contadores,
     pub aire: Novedades,
@@ -343,7 +345,9 @@ impl Chip {
         for f in fichas {
             self.cuenta.tx_errores = self.cuenta.tx_errores.wrapping_add(1);
             let (marca, estacion, _) = abrir(f.ficha);
-            if marca != 0 {
+            if marca == crate::antenas::MARCA {
+                self.antenas_dichas(false);
+            } else if marca != 0 {
                 self.aire.enviadas.push(Enviada { marca, estacion, tramas: 1, ..Enviada::default() });
             }
         }
@@ -363,6 +367,7 @@ impl Chip {
         self.fisica.clear();
         self.ampdu_bit = None;
         self.llenas = 0;
+        self.antenas = Default::default();
         self.viejo.olvidar();
     }
 

@@ -269,7 +269,9 @@ impl Chip {
         let n = fichas.len();
         for (i, f) in fichas.into_iter().enumerate() {
             let (marca, estacion, acceso) = abrir(f.ficha);
-            if marca != 0 {
+            if marca == crate::antenas::MARCA {
+                self.antenas_dichas(como(n - 1 - i).acusada);
+            } else if marca != 0 {
                 self.aire.enviadas.push(Enviada { marca, estacion, tramas: 1, ..como(n - 1 - i) });
             }
             let bit = 1u8.checked_shl(u32::from(acceso)).unwrap_or(0);

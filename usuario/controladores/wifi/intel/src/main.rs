@@ -11,6 +11,7 @@
 
 extern crate alloc;
 
+mod antenas;
 mod baliza;
 mod buscar;
 mod capacidades;
@@ -228,6 +229,7 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
         fisica: Vec::new(),
         ampdu: 0,
         ampdu_bit: None,
+        antenas: Default::default(),
         viejo: viejo::Viejo::default(),
         cuenta: Contadores::default(),
         aire: Novedades::default(),
@@ -543,8 +545,11 @@ impl ControladorWifi for Modulo {
             let punto = c.interfaces.iter().any(|i| i.i.modo == Modo::PuntoAcceso);
             if let Some(n) = c.t.atascada(ATASCO).filter(|_| !punto) {
                 c.levantar(format!("la cola {} no avanza desde hace 10 s", n));
-            } else if !c.nuevo() {
-                c.revisar_viejo(ahora);
+            } else {
+                if !c.nuevo() {
+                    c.revisar_viejo(ahora);
+                }
+                c.revisar_antenas();
             }
         }
         c.cerrar();

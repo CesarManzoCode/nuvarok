@@ -17,7 +17,7 @@ use crate::chip::{Chip, Esta, Interna, TID_GESTION};
 use crate::enlaces::ancho_fw;
 use crate::envio::{Cabeza, acceso_de};
 use crate::estaciones::{Clase, bit};
-use crate::tlc::{ampdu, flujos, smps};
+use crate::tlc::{ampdu, flujos, ht_info, smps, vht_info};
 
 /// Las clases de estación de estos firmware.
 const PAREJA: u8 = 0;
@@ -470,7 +470,10 @@ impl Chip {
         for r in t.tasas {
             a.w(r);
         }
-        a.w(if self.u.api(18) { 1 << 31 } else { 0 });
+        // Con un flujo y dos antenas, el firmware puede repetirlo por las dos (STBC).
+        let recibe = s.e.enlaces.first().is_some_and(|l| vht_info(l) & 0x700 != 0 || ht_info(l) & 0x300 != 0);
+        let stbc = recibe && self.antenas_tx.count_ones() > 1 && !(g2 && self.bluetooth);
+        a.w(if self.u.api(18) { 1 << 31 | u32::from(stbc) } else { 0 });
         if espera { self.orden(0, 0x4e, &a).map(drop) } else { self.t.orden_suelta(0, 0x4e, &a.0) }
     }
 

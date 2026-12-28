@@ -30,11 +30,11 @@ const HE_160: u8 = 0x08;
 /// Los MCS por flujo y ancho (hasta 80, 160 y 320 MHz).
 type Mcs = [[u32; 3]; 2];
 
-fn ht_info(l: &EnlaceEstacion) -> u16 {
+pub fn ht_info(l: &EnlaceEstacion) -> u16 {
     l.ht.map_or(0, |h| en16(&h, 0))
 }
 
-fn vht_info(l: &EnlaceEstacion) -> u32 {
+pub fn vht_info(l: &EnlaceEstacion) -> u32 {
     l.vht.map_or(0, |v| en32(&v, 0))
 }
 

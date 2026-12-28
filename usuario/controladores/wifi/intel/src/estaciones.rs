@@ -225,6 +225,8 @@ impl Chip {
             self.borrar_sta(sta)?;
         }
         self.estaciones.remove(k);
+        // El mismo número puede ser luego de otro punto.
+        self.antenas.olvidar_punto(id);
         if punto {
             self.mandar_mac(i, CAMBIAR)?;
         }

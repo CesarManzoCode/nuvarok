@@ -55,7 +55,9 @@ impl Chip {
     pub fn poner_ahorro(&mut self, interfaz: u8, a: &Ahorro) -> Result<(), Fallo> {
         let i = self.inter(interfaz)?;
         self.interfaces[i].ahorro = *a;
-        self.energia_mac(i)
+        self.energia_mac(i)?;
+        self.revisar_antenas();
+        Ok(())
     }
 
     /// Le dice al firmware cómo ahorra una interfaz de estación. Se manda otra vez

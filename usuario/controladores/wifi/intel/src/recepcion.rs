@@ -107,6 +107,7 @@ impl Chip {
             (0, 0xc9) => self.aviso_pais(&p),
             (0, 0xce) => self.aviso_bluetooth(en32(d, 32) != 0),
             (9, 0xff) => self.aviso_bluetooth(d.iter().any(|b| *b != 0)),
+            (5, 0xf6) => self.aviso_antenas(en32(d, 0)),
             (4, 0xfe) => self.aviso_calor(&p),
             (4, 0xff) | (0, 0xdd) => self.aviso_temperatura(&p),
             (0, 0x02) => self.diario.avisar(format!(

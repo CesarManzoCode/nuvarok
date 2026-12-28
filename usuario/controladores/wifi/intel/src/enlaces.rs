@@ -458,7 +458,7 @@ impl Chip {
     }
 
     /// `PHY_CONTEXT`, y cuántas antenas escuchan en él.
-    fn mandar_contexto(&mut self, r: usize, c: &Canal, accion: u32) -> Result<(), Fallo> {
+    pub fn mandar_contexto(&mut self, r: usize, c: &Canal, accion: u32) -> Result<(), Fallo> {
         if !self.nuevo() {
             return self.mandar_contexto_viejo(r, c, accion);
         }
@@ -486,8 +486,8 @@ impl Chip {
 
     /// Con cuántas antenas escuchar, en reposo y recibiendo.
     pub fn cadenas(&self) -> u32 {
-        let n = self.antenas_rx.count_ones().clamp(1, 3);
-        u32::from(self.antenas_rx) << 1 | n << 10 | n << 12
+        let (reposo, recibe) = self.cuantas_antenas();
+        u32::from(self.antenas_rx) << 1 | reposo << 10 | recibe << 12
     }
 
     pub fn deshacer_contexto(&mut self, id: u8) -> Result<(), Fallo> {
