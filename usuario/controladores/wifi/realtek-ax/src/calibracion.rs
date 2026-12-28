@@ -15,6 +15,7 @@ use crate::calibracion_8852a;
 use crate::calibracion_8852bt;
 use crate::calibracion_8852c;
 use crate::chip::Chip;
+use crate::iqk_8852a;
 use crate::iqk_8852b;
 use crate::iqk_8852bt;
 use crate::iqk_8852c;
@@ -305,6 +306,7 @@ pub fn en_el_canal(
             Chip::R8852b => iqk_8852b::calibrar(r, s.cinco, s.ancho),
             Chip::R8852bt => iqk_8852bt::calibrar(r, s.cinco, s.ancho, rfe),
             Chip::R8852c => iqk_8852c::calibrar(r, s),
+            Chip::R8852a => iqk_8852a::calibrar(r, s),
             _ => Ok(()),
         };
     }
