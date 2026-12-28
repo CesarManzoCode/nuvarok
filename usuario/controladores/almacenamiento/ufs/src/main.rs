@@ -7,6 +7,7 @@ extern crate alloc;
 
 use alloc::boxed::Box;
 
+use controlador::buses::acpi::Recurso;
 use controlador::familias::almacenamiento::{Almacenamiento, ControladorAlmacenamiento};
 use controlador::pci::{Capacidades, Dma, Registros};
 use controlador::{AparatoModulo, Con, Contexto, Fallo, Regla};
@@ -41,7 +42,9 @@ fn iniciar(c: Contexto) -> Result<Box<dyn ControladorAlmacenamiento>, Fallo> {
         AparatoModulo::Acpi(a) => {
             // `_PS0` es opcional: sin él, el aparato ya está encendido.
             let _ = a.fijar_energia(0);
-            let registros = a.registros(0)?;
+            let n = a.recursos()?.iter().position(|r| matches!(r, Recurso::Memoria { .. }));
+            let n = n.ok_or_else(|| Fallo::protocolo(alloc::format!("{} no describe sus registros", a.ruta())))?;
+            let registros = a.registros(n)?;
             let dma = a.dma(bits(&registros))?;
             return Ok(Box::new(unidades::Ufs::nuevo(registros, dma, false, false, diario, Some(a))?));
         }

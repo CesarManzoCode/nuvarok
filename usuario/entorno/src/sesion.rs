@@ -76,6 +76,9 @@ pub const USB: &str = "usb";
 pub const ENTRADA: &str = "entrada";
 /// Lo que `sistema` le dice al escritorio (`crate::bloqueo`).
 pub const BLOQUEO: &str = "bloqueo";
+/// Solo `escritorio.elf` y solo dentro de una máquina virtual: el canal con
+/// `integracion` (`entorno::integracion::Mensaje`).
+pub const INTEGRACION: &str = "integracion";
 
 /// Las conexiones de un programa de la sesión.
 #[derive(Debug)]

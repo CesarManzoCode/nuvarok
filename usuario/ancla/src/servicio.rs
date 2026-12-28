@@ -229,6 +229,7 @@ impl Ancla {
         }
         // Al soltar el canal, quien vigila retira lo que dio.
         s.dado.vigias.retain(|(p, _)| abiertas & p == *p);
+        s.dado.unidades.retain(|(p, _)| abiertas & p == *p);
         if abiertas & proteccion::BASE == 0 {
             for (_, p) in core::mem::take(&mut s.dado.procesos) {
                 // `EstadoIncorrecto`: el proceso ya terminó.
@@ -646,8 +647,8 @@ impl Ancla {
                 let (canal, vida) = opticas::entregar(self.discos.internos(), &self.archivos, id, entera, desmontar)?;
                 let sesion = self.sesiones.de(conexion);
                 let dadas = &mut self.sesiones.sesion(sesion).dado.unidades;
-                dadas.retain(|v| v.leer().err() != Some(Error::ParCerrado));
-                dadas.push(vida);
+                dadas.retain(|v| v.1.leer().err() != Some(Error::ParCerrado));
+                dadas.push((if entera { proteccion::DISCOS } else { 0 }, vida));
                 if entera {
                     self.anotar(conexion, &format!("tomó la unidad {}", id));
                 }
@@ -707,6 +708,16 @@ impl Ancla {
                 vigias.retain(|v| v.1.leer().err() != Some(Error::ParCerrado));
                 vigias.push((p, mio));
                 return Ok(suyo.into());
+            }
+            orden::CAPAS => {
+                if self.primera != Some(conexion) {
+                    let f = Fallo::nuevo(Error::SinDerechos, "la conexión con capas solo se le da al ancla por la primera conexión");
+                    return Err(self.negar(conexion, f));
+                }
+                let nueva = if manijas.is_empty() { None } else { Some(capas::Cliente::nuevo(canal_adjunto(manijas)?)) };
+                let perdido = self.discos.cambiar_capas(nueva, &self.archivos);
+                self.anotar(conexion, &format!("cambió de capas: {}", if perdido.is_empty() { String::from("no había nada armado") } else { perdido.join("; ") }));
+                e.textos(&perdido);
             }
             orden::CONFIGURACION => {
                 if self.primera != Some(conexion) {

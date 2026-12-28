@@ -673,6 +673,15 @@ impl Cliente {
         Ok(r.respuesta.a as u32)
     }
 
+    /// Monta en `punto` lo que atiende el otro extremo de `canal`
+    /// (`archivos_remotos::servir`). Un sistema compartido no suele guardar
+    /// permisos: los de sus archivos y carpetas los dicen `opciones`.
+    pub fn montar_remoto(&self, punto: &str, canal: &Canal, opciones: &OpcionesMontar) -> R<u32> {
+        let p = Cliente::peticion_montar(origen::REMOTO, opciones, 0);
+        let r = self.pedir(p, &Cliente::cuerpo_montar(punto, "", ""), &[Adjunto::igual(canal.manija())])?;
+        Ok(r.respuesta.a as u32)
+    }
+
     /// Monta el directorio `fuente` (del mismo espacio de nombres) en `punto`.
     pub fn montar_enlazado(&self, punto: &str, fuente: &str, solo_lectura: bool) -> R<u32> {
         let opciones = OpcionesMontar { solo_lectura, ..OpcionesMontar::default() };
@@ -692,6 +701,13 @@ impl Cliente {
     pub fn desmontar_id(&self, montaje: u32, diferido: bool) -> R<()> {
         let opciones = desmontar::POR_ID | if diferido { desmontar::DIFERIDO } else { 0 };
         self.simple(operacion::DESMONTAR, 0, opciones, 0, u64::from(montaje), &[])?;
+        Ok(())
+    }
+
+    /// Suelta un montaje cuyo disco desapareció para siempre, esté como esté. Lo
+    /// que no había llegado al medio se pierde.
+    pub fn desmontar_perdido(&self, montaje: u32) -> R<()> {
+        self.simple(operacion::DESMONTAR, 0, desmontar::POR_ID | desmontar::PERDIDO, 0, u64::from(montaje), &[])?;
         Ok(())
     }
 

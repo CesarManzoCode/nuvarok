@@ -56,7 +56,7 @@ use comun::bloques::ErrorBloques;
 use crate::estado::{Ctx, Fallo, Mapeo, QueAplazado, Salida, credencial_en};
 use crate::paginas::{Anticipo, IdVolumen, PAGINA, Secuencia};
 use crate::protocolo::{Peticion, mapear};
-use crate::servicio::{BASE_PAGINADOR, CLAVE_MARCA, INTENTOS_SIN_ESPERAR, Servicio};
+use crate::servicio::{BASE_PAGINADOR, CLAVE_MARCA, Servicio, se_aplaza};
 
 /// Bytes que se entregan de una vez, como mucho, a quien va en secuencia.
 const BYTES_ENTREGA: u64 = 256 * 1024;
@@ -232,7 +232,7 @@ impl Servicio {
         let id = p.clave - BASE_PAGINADOR;
         match p.tipo {
             paquete::PAGINADOR_LEER => {
-                let antes = self.esperar_lecturas(intentos >= INTENTOS_SIN_ESPERAR);
+                let antes = self.esperar_lecturas(!se_aplaza(intentos));
                 let falta = !self.servir_lectura(id, p.datos[1], p.datos[2]);
                 if falta {
                     self.aplazar(QueAplazado::Pagina(p), intentos);

@@ -2,15 +2,17 @@
 //! (*forcewake*), dejarlo dormir cuando no hace nada (RC6) y subir o bajar su
 //! reloj según haya trabajo (RPS).
 //!
-//! Ironlake y lo anterior no usan *forcewake*; su RC6 y sus frecuencias van por
-//! otro mecanismo que este módulo no maneja.
+//! Ironlake no usa *forcewake*: su reloj se pide como un «retardo» en los
+//! registros de memoria (cuanto menor, más rápido) y su RC6 necesita una imagen
+//! de contexto, que arma `motor::ilk`. Antes de él no hay ni uno ni otro.
 
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cell::Cell;
+use core::cell::{Cell, RefCell};
 
 use controlador::familias::video::tipos::Perfil;
+use biblioteca::tiempo::Instante;
 use controlador::{Fallo, espera};
 
 use crate::chip::{Chip, Plataforma};
@@ -53,6 +55,7 @@ const VLV_COUNTER_CONTROL: usize = 0x13_8104;
 const RING_MAX_IDLE: usize = 0x54;
 
 const RC_RC6: u32 = 1 << 18;
+const RC_RC6P: u32 = 1 << 17;
 const RC_CTX_RST_PARALLEL: u32 = 1 << 24;
 const RC_TO_MODE: u32 = 1 << 28;
 const RC_EI_MODE_1: u32 = 1 << 27;
@@ -76,6 +79,32 @@ const RP_ENABLE: u32 = 1 << 7;
 const RP_UP_BUSY_AVG: u32 = 2 << 3;
 const RP_DOWN_IDLE_AVG: u32 = 2;
 const RP_DOWN_IDLE_CONT: u32 = 1;
+
+/// El buzón del firmware de energía (gen 6 a 8).
+const PCODE_BUZON: usize = 0x13_8124;
+const PCODE_DATO: usize = 0x13_8128;
+const PCODE_DATO1: usize = 0x13_812c;
+const PCODE_LISTO: u32 = 1 << 31;
+const PCODE_ESCRIBIR_RC6VIDS: u32 = 0x4;
+const PCODE_LEER_RC6VIDS: u32 = 0x5;
+const PCODE_TABLA_DE_FRECUENCIAS: u32 = 0x8;
+const PCODE_CICLO_DE_TRABAJO: u32 = 0x1a;
+/// El reloj de la memoria, en el espejo de la MCHBAR.
+const DCLK: usize = 0x14_5e04;
+/// Dónde guarda la gráfica su contexto al dormir (Valleyview y Cherryview, con
+/// la base de pantalla).
+const VLV_PCBR: usize = 0x2120;
+
+/// Ironlake: el reloj de la gráfica, en la MCHBAR.
+const PMMISC: usize = 0x1_1214;
+const PXVFREQ: usize = 0x1_1110;
+const MEMSWCTL: usize = 0x1_1170;
+const MEMMODECTL: usize = 0x1_1190;
+const VIDSTART: usize = 0x1_11cc;
+const MEMCTL_CAMBIAR_FRECUENCIA: u16 = 2 << 13;
+const MEMCTL_EN_CURSO: u16 = 1 << 12;
+const MEMCTL_SFCAVM: u16 = 1 << 7;
+const MEMMODE_POR_SOFTWARE: u32 = 1 << 14;
 
 /// El bus lateral de Valleyview y Cherryview (desde la base de pantalla).
 const IOSF_TIMBRE: usize = 0x2100;
@@ -117,6 +146,10 @@ struct Frecuencias {
 
 pub struct Energia {
     plataforma: Plataforma,
+    /// Un Ironlake portátil, el único cuyo reloj se maneja.
+    movil: bool,
+    /// Lo que no se pudo encender, para el diagnóstico.
+    avisos: RefCell<Vec<String>>,
     forzado: Forzado,
     /// Cuántos despertares hay abiertos.
     abiertos: Cell<u32>,
@@ -171,6 +204,29 @@ fn punit_escribir(regs: &Mmio, direccion: u32, valor: u32) -> Result<(), Fallo> 
     iosf(regs, PUERTO_PUNIT, IOSF_ESCRIBIR, direccion, valor).map(|_| ())
 }
 
+/// Manda una orden al firmware de energía y da su respuesta.
+fn pcode(regs: &Mmio, orden: u32, dato: u32) -> Result<u32, Fallo> {
+    espera::bits("buzón de energía libre", 20_000, PCODE_LISTO, 0, || regs.gt_leer(PCODE_BUZON))?;
+    regs.gt_escribir(PCODE_DATO, dato);
+    regs.gt_escribir(PCODE_DATO1, 0);
+    regs.gt_escribir(PCODE_BUZON, PCODE_LISTO | orden);
+    let v = espera::bits("respuesta del buzón de energía", 20_000, PCODE_LISTO, 0, || regs.gt_leer(PCODE_BUZON))?;
+    match v & 0xff {
+        0 => Ok(regs.gt_leer(PCODE_DATO)),
+        e => Err(Fallo::protocolo(format!("el firmware de energía rechazó la orden {:#x} (error {:#x})", orden, e))),
+    }
+}
+
+/// El reloj del procesador en MHz, medido con su contador de ciclos.
+fn procesador_mhz() -> u64 {
+    // SEGURIDAD: leer el contador de ciclos no toca memoria ni estado.
+    let leer = || unsafe { core::arch::x86_64::_rdtsc() };
+    let (desde, antes) = (Instante::ahora(), leer());
+    espera::pausa_us(10_000);
+    let ciclos = leer().saturating_sub(antes);
+    ciclos / desde.transcurrido().como_us().max(1)
+}
+
 /// Un reloj del CCK como divisor de `referencia_khz`.
 fn reloj_cck(regs: &Mmio, registro: u32, referencia_khz: u32) -> Result<u32, Fallo> {
     let v = iosf(regs, PUERTO_CCK, IOSF_LEER, registro, 0)?;
@@ -215,6 +271,8 @@ impl Energia {
         };
         let mut e = Energia {
             plataforma,
+            movil: chip.id == 0x0046,
+            avisos: RefCell::new(Vec::new()),
             forzado,
             abiertos: Cell::new(0),
             frecuencias: None,
@@ -248,7 +306,18 @@ impl Energia {
 
     fn leer_frecuencias(&self, regs: &Mmio) -> Result<(Option<Frecuencias>, u32), Fallo> {
         let (f, referencia) = match self.plataforma {
-            Plataforma::I965 | Plataforma::G4x | Plataforma::Ironlake => return Ok((None, 0)),
+            Plataforma::I965 | Plataforma::G4x => return Ok((None, 0)),
+            Plataforma::Ironlake => {
+                if !self.movil {
+                    return Ok((None, 0));
+                }
+                // Los retardos van al revés que las frecuencias: se guardan
+                // dados la vuelta.
+                let v = regs.gt_leer(MEMMODECTL);
+                let (rapido, lento, de_partida) = ((v >> 4 & 0xf) as u8, (v & 0xf) as u8, (v >> 8 & 0xf) as u8);
+                let eficiente = rapido.saturating_add(lento).saturating_sub(de_partida);
+                (Frecuencias { minima: rapido, eficiente, maxima: lento }, 0)
+            }
             Plataforma::Valleyview | Plataforma::Cherryview => {
                 let referencia = referencia_atom(regs)?;
                 (frecuencias_atom(regs, self.plataforma)?, referencia)
@@ -256,8 +325,15 @@ impl Energia {
             _ => {
                 let v = regs.gt_leer(RP_STATE_CAP);
                 let maxima = v as u8;
-                let eficiente = (v >> 8) as u8;
+                let mut eficiente = (v >> 8) as u8;
                 let minima = (v >> 16) as u8;
+                // Haswell y Broadwell preguntan al firmware la que rinde más
+                // por vatio.
+                if matches!(self.plataforma, Plataforma::Haswell | Plataforma::Broadwell)
+                    && let Ok(d) = pcode(regs, PCODE_CICLO_DE_TRABAJO, 0)
+                {
+                    eficiente = (d >> 8) as u8;
+                }
                 (Frecuencias { minima, eficiente, maxima }, 0)
             }
         };
@@ -341,20 +417,100 @@ impl Energia {
     /// Enciende RC6 y prepara las frecuencias. `motores`: el bloque de
     /// registros de cada uno.
     pub fn activar(&self, regs: &Mmio, motores: &[usize]) -> Result<(), Fallo> {
+        self.avisos.borrow_mut().clear();
+        if self.plataforma == Plataforma::Ironlake {
+            self.activar_reloj_ilk(regs)?;
+            return self.ajustar(regs);
+        }
         if self.forzado == Forzado::Ninguno {
             return Ok(());
         }
         let d = self.despertar(regs)?;
         self.activar_rc6(regs, motores);
         self.activar_rps(regs)?;
+        if let Err(f) = self.tabla_del_anillo(regs) {
+            self.avisos.borrow_mut().push(format!("FALLO al dar la tabla de frecuencias de la memoria: {}", f));
+        }
         drop(d);
         self.ajustar(regs)
+    }
+
+    /// Por cada reloj de la gráfica, a cuánto debe ir el anillo que la une a la
+    /// memoria (gen 6 a 8 con caché compartida).
+    fn tabla_del_anillo(&self, regs: &Mmio) -> Result<(), Fallo> {
+        let Some(f) = self.frecuencias else { return Ok(()) };
+        let procesador = match self.plataforma {
+            // Sin anillo aparte: se pide por el reloj del procesador.
+            Plataforma::SandyBridge | Plataforma::IvyBridge => procesador_mhz(),
+            Plataforma::Haswell | Plataforma::Broadwell => 0,
+            _ => return Ok(()),
+        };
+        // De unidades de 266,6 MHz a las del anillo.
+        let minimo = (regs.gt_leer(DCLK) & 0xf) * 8 / 3;
+        for reloj in (f.minima..=f.maxima).rev() {
+            let gpu = u32::from(reloj);
+            let (ia, anillo) = match self.plataforma {
+                Plataforma::Haswell => (0, minimo.max(gpu * 5 / 4)),
+                Plataforma::Broadwell => (0, minimo.max(gpu)),
+                _ => {
+                    let resta = u64::from(f.maxima - reloj) * 180 / 2;
+                    let mhz = if gpu < 15 { 800 } else { procesador.saturating_sub(resta) };
+                    (((mhz + 50) / 100).min(0xff) as u32, 0)
+                }
+            };
+            pcode(regs, PCODE_TABLA_DE_FRECUENCIAS, ia << 8 | anillo.min(0xff) << 16 | gpu)?;
+        }
+        Ok(())
+    }
+
+    fn activar_reloj_ilk(&self, regs: &Mmio) -> Result<(), Fallo> {
+        let Some(f) = self.frecuencias else { return Ok(()) };
+        regs.gt_escribir16(PMMISC, regs.gt_leer16(PMMISC) | 1);
+        let modo = regs.gt_leer(MEMMODECTL);
+        let de_partida = (modo >> 8 & 0xf) as u8;
+        let voltaje = regs.gt_leer(PXVFREQ + usize::from(de_partida) * 4) >> 24 & 0x7f;
+        regs.gt_escribir(VIDSTART, voltaje);
+        let _ = regs.gt_leer(VIDSTART);
+        regs.gt_escribir(MEMMODECTL, modo | MEMMODE_POR_SOFTWARE);
+        self.esperar_cambio(regs)?;
+        espera::pausa_us(1_000);
+        self.pedir_retardo(regs, de_partida);
+        self.pedida.set(f.eficiente);
+        Ok(())
+    }
+
+    fn esperar_cambio(&self, regs: &Mmio) -> Result<(), Fallo> {
+        let leer = || u32::from(regs.gt_leer16(MEMSWCTL));
+        espera::bits("cambio de reloj de la gráfica", 10_000, u32::from(MEMCTL_EN_CURSO), 0, leer).map(|_| ())
+    }
+
+    /// Pide un retardo; `false` si todavía se está atendiendo otro.
+    fn pedir_retardo(&self, regs: &Mmio, retardo: u8) -> bool {
+        if regs.gt_leer16(MEMSWCTL) & MEMCTL_EN_CURSO != 0 {
+            return false;
+        }
+        let orden = MEMCTL_CAMBIAR_FRECUENCIA | u16::from(retardo & 0xf) << 8 | MEMCTL_SFCAVM;
+        regs.gt_escribir16(MEMSWCTL, orden);
+        let _ = regs.gt_leer16(MEMSWCTL);
+        regs.gt_escribir16(MEMSWCTL, orden | MEMCTL_EN_CURSO);
+        true
     }
 
     fn activar_rc6(&self, regs: &Mmio, motores: &[usize]) {
         let w = |r, v| self.escribir(regs, r, v);
         w(RC_CONTROL, 0);
         w(RC_STATE, 0);
+        // Sin sitio donde guardar su contexto, dormir colgaría la gráfica. El
+        // sitio está en la memoria reservada y lo pone el firmware.
+        let sin_sitio = match self.plataforma {
+            Plataforma::Valleyview => regs.leer(VLV_PCBR) == 0,
+            Plataforma::Cherryview => regs.leer(VLV_PCBR) >> 12 == 0,
+            _ => false,
+        };
+        if sin_sitio {
+            self.avisos.borrow_mut().push(String::from("sin RC6: el firmware no reservó dónde guardar el contexto"));
+            return;
+        }
         let reposo = |valor| {
             for &base in motores {
                 self.escribir(regs, base + RING_MAX_IDLE, valor);
@@ -373,7 +529,12 @@ impl Energia {
                 w(RC6_THRESHOLD, 50_000);
                 w(RC6P_THRESHOLD, 150_000);
                 w(RC6PP_THRESHOLD, 64_000);
-                RC_RC6 | RC_EI_MODE_1 | RC_HW
+                if self.plataforma == Plataforma::SandyBridge {
+                    self.corregir_voltaje_de_rc6(regs);
+                }
+                // El RC6 profundo solo Ivy Bridge.
+                let profundo = if self.plataforma == Plataforma::IvyBridge { RC_RC6P } else { 0 };
+                RC_RC6 | profundo | RC_EI_MODE_1 | RC_HW
             }
             Plataforma::Broadwell => {
                 w(RC6_WAKE_RATE_LIMIT, 40 << 16);
@@ -407,6 +568,18 @@ impl Energia {
             Plataforma::I965 | Plataforma::G4x | Plataforma::Ironlake => return,
         };
         w(RC_CONTROL, control);
+    }
+
+    /// Algunos firmwares de Sandy Bridge dejan el voltaje de RC6 por debajo de
+    /// 450 mV.
+    fn corregir_voltaje_de_rc6(&self, regs: &Mmio) {
+        let Ok(v) = pcode(regs, PCODE_LEER_RC6VIDS, 0) else { return };
+        if (v & 0xff) * 5 + 245 >= 450 {
+            return;
+        }
+        if let Err(f) = pcode(regs, PCODE_ESCRIBIR_RC6VIDS, v & 0xff_ff00 | (450 - 245) / 5) {
+            self.avisos.borrow_mut().push(format!("FALLO al corregir el voltaje de RC6: {}", f));
+        }
     }
 
     fn activar_rps(&self, regs: &Mmio) -> Result<(), Fallo> {
@@ -451,6 +624,15 @@ impl Energia {
 
     /// Apaga RC6 (antes de dormir la máquina o de soltar la gráfica).
     pub fn desactivar(&self, regs: &Mmio) {
+        if self.plataforma == Plataforma::Ironlake && self.frecuencias.is_some() {
+            // Vuelve al reloj de partida.
+            let de_partida = (regs.gt_leer(MEMMODECTL) >> 8 & 0xf) as u8;
+            if self.esperar_cambio(regs).is_ok() {
+                self.pedir_retardo(regs, de_partida);
+                self.pedida.set(0);
+            }
+            return;
+        }
         if self.forzado == Forzado::Ninguno {
             return;
         }
@@ -496,6 +678,13 @@ impl Energia {
         }
         let _d = self.despertar(regs)?;
         match self.plataforma {
+            Plataforma::Ironlake => {
+                // De frecuencia a retardo. Si el anterior sigue en curso, se
+                // pide otra vez más tarde.
+                if !self.pedir_retardo(regs, f.minima.saturating_add(f.maxima).saturating_sub(quiero)) {
+                    return Ok(());
+                }
+            }
             Plataforma::Valleyview | Plataforma::Cherryview => punit_escribir(regs, PUNIT_GPU_FREQ_REQ, u32::from(quiero))?,
             Plataforma::Haswell | Plataforma::Broadwell => self.escribir(regs, RPNSWREQ, u32::from(quiero) << 24),
             _ => self.escribir(regs, RPNSWREQ, u32::from(quiero) << 25),
@@ -510,6 +699,8 @@ impl Energia {
         let mhz = match self.plataforma {
             Plataforma::Valleyview => r.saturating_mul(v.saturating_sub(0xb7)) / 1000,
             Plataforma::Cherryview => r.saturating_mul(v) / 4000,
+            // Son pasos de retardo, sin una frecuencia que les corresponda.
+            Plataforma::Ironlake => 0,
             _ => v * 50,
         };
         mhz.min(u64::from(u32::MAX)) as u32
@@ -517,6 +708,9 @@ impl Energia {
 
     /// El reloj que se pidió, en kHz.
     pub fn reloj_khz(&self) -> Option<u32> {
+        if self.plataforma == Plataforma::Ironlake {
+            return None;
+        }
         self.frecuencias.map(|_| self.mhz(self.pedida.get()).saturating_mul(1000))
     }
 
@@ -527,7 +721,15 @@ impl Energia {
             Forzado::Multihilo { .. } => "forcewake de varios hilos",
             Forzado::Atom => "forcewake de dibujo y video",
         };
-        match self.frecuencias {
+        let mut texto = match self.frecuencias {
+            Some(f) if self.plataforma == Plataforma::Ironlake => format!(
+                "energía: reloj en {} pasos (de {} a {}, pedido {}), perfil {:?}",
+                f.maxima - f.minima + 1,
+                f.minima,
+                f.maxima,
+                self.pedida.get(),
+                self.perfil.get()
+            ),
             Some(f) => format!(
                 "energía: {}; reloj de {} a {} MHz (eficiente {}), pedido {} MHz, perfil {:?}",
                 fuerza,
@@ -538,6 +740,11 @@ impl Energia {
                 self.perfil.get()
             ),
             None => format!("energía: {}; la frecuencia la pone la placa", fuerza),
+        };
+        for aviso in self.avisos.borrow().iter() {
+            texto.push_str("; ");
+            texto.push_str(aviso);
         }
+        texto
     }
 }

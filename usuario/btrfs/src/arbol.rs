@@ -14,7 +14,7 @@ use alloc::vec::Vec;
 
 use crate::formato::*;
 use crate::referencias::Backref;
-use crate::{AparatoBloques, ErrorArchivos, R, Volumen, CACHE_LIMPIOS};
+use crate::{AparatoBloques, ErrorArchivos, ErrorBloques, R, Volumen, CACHE_LIMPIOS};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Paso {
@@ -329,6 +329,8 @@ impl<B: AparatoBloques> Volumen<B> {
             let mut buf = vec![0u8; self.nodo];
             match self.leer_logico_copia(bytenr, &mut buf, copia) {
                 Ok(_) => {}
+                // No es un fallo del aparato: se repite entero cuando llegue.
+                Err(ErrorArchivos::Bloques(ErrorBloques::Pendiente)) => return Err(ErrorBloques::Pendiente.into()),
                 Err(ErrorArchivos::Bloques(e)) => {
                     motivos.push(format!("copia {}: el aparato falló al leer ({:?})", copia, e));
                     continue;

@@ -1,7 +1,7 @@
 //! Multiplicadores de puertos SATA: hasta 15 aparatos detrás de un puerto.
 //!
-//! Se habla con uno por vez («command-based switching»), que es como trabaja
-//! este controlador: cada aparato es un `PuertoSata` con su lugar (`pmp`) y la
+//! Se habla con uno por vez («command-based switching»), salvo en las tandas de
+//! `fbs`: cada aparato es un `PuertoSata` con su lugar (`pmp`) y la
 //! memoria de DMA del puerto compartida. El multiplicador contesta en el lugar
 //! 15, y sus registros se leen y escriben con órdenes ATA propias.
 //!

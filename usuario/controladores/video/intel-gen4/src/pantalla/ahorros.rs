@@ -1,10 +1,11 @@
 //! La compresión de la imagen (FBC) y el autorrefresco del panel (PSR) que el
 //! firmware pudo dejar encendidos: se apagan al tomar la gráfica.
 //!
-//! Encendidos darían una imagen vieja: FBC y PSR tienen que enterarse de cada
-//! escritura en la superficie, y el servicio dibuja en ella sin avisar. Además
-//! FBC, antes de gen 9, solo sirve con superficies en mosaico X y las de aquí
-//! son lineales.
+//! El firmware los deja preparados para su imagen. El autorrefresco se vuelve a
+//! encender después (`psr`). La compresión no: antes de gen 9 solo sirve con
+//! superficies en mosaico X y con las escrituras del procesador pasando por la
+//! apertura con un registro de valla, y las de aquí son lineales y se escriben
+//! en la memoria del sistema.
 
 use crate::chip::{Arquitectura, Chip, Plataforma};
 use crate::mmio::Mmio;

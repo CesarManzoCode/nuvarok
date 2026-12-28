@@ -2,8 +2,11 @@
 
 mod ahorros;
 pub mod audio;
+pub mod color;
 pub mod conectores;
 pub mod dp;
+pub mod dpio;
+pub mod dsi;
 pub mod estado;
 pub mod modeset;
 mod mst;
@@ -11,6 +14,7 @@ pub mod panel;
 pub mod pch;
 pub mod planos;
 pub mod pll;
+pub mod psr;
 pub mod sdvo;
 mod superpuesto;
 pub mod tiempos;
@@ -19,12 +23,14 @@ use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::Cell;
 
 use controlador::familias::video::tipos::{
     CambioPantalla, ClasePlano, Encendida, EnPantalla, EstadoConector, EstadoPlano, Formato, FormatoPixel, FormaCursor, Gama,
     Giro, MezclaPlano, Modo, Senal, Superficie, TipoSenal,
 };
 use controlador::{Causa, Fallo};
+use intel_pantalla::mipi;
 use intel_pantalla::vbt::Vbt;
 use pantalla::canal_aux::{Aux, DdcPorAux};
 use pantalla::ddc;
@@ -35,6 +41,7 @@ use crate::chip::{Arquitectura, Chip, Plataforma};
 use crate::memoria::Bufers;
 use crate::mmio::Mmio;
 use conectores::{Cables, Clase, Salida};
+use dsi::PanelDsi;
 use modeset::{Encendido, Mando};
 use mst::{Mst, Rama};
 use superpuesto::Superpuesto;
@@ -71,11 +78,15 @@ struct Puesta {
     cursor: Option<Puntero>,
     posicion: (i32, i32),
     encima: Option<Superpuesto>,
+    /// La matriz de color, en coma fija con 32 bits de fracción.
+    matriz: Option<[i64; 9]>,
 }
 
 struct Conector {
     salida: Salida,
     panel: Option<PanelFijo>,
+    /// Un panel MIPI DSI, que no usa el secuenciador de paneles.
+    dsi: Option<Box<PanelDsi>>,
     /// El modo propio de un panel interno.
     nativo: Option<Modo>,
     /// Un monitor detrás de un concentrador MST.
@@ -107,6 +118,15 @@ pub struct Pantalla {
     cambiados: Vec<bool>,
     /// Lo último que falló sin poder contarse a quien pidió, para el informe.
     ultimo_fallo: Option<String>,
+    /// La copia del registro de control del PHY de Cherryview, que se lleva
+    /// en memoria.
+    control_phy: Cell<Option<u32>>,
+    /// El perfil deja usar el autorrefresco del panel.
+    psr_permitido: bool,
+    /// El conector que lo tiene encendido.
+    psr_en: Option<usize>,
+    /// El panel o la placa no dan para él: no se vuelve a preguntar.
+    psr_sin: bool,
 }
 
 /// Lo que hace falta calcular para encender un modo.
@@ -114,6 +134,7 @@ struct Plan {
     bpp: u32,
     lvds_doble: bool,
     dpll: Option<pll::Dpll>,
+    divisores: Option<dpio::Divisores>,
     wrpll: Option<u32>,
     /// Los enlaces DisplayPort que sirven, del preferido al último.
     enlaces: Vec<Enlace>,
@@ -128,6 +149,15 @@ fn iguales(a: &Modo, b: &Modo) -> bool {
 
 fn invalido(texto: impl Into<String>) -> Fallo {
     Fallo::protocolo(texto.into())
+}
+
+/// Lo que el VBT dice del panel de un puerto DSI.
+fn leer_dsi(chip: &Chip, vbt: Option<&Vbt>, salida: &Salida) -> Result<PanelDsi, Fallo> {
+    let v = vbt.ok_or_else(|| Fallo::no_soportado("un panel DSI sin VBT"))?;
+    let dvo = if salida.letra == 2 { mipi::PUERTO_DVO_C } else { mipi::PUERTO_DVO_A };
+    let valleyview = chip.plataforma == Plataforma::Valleyview;
+    let leido = mipi::leer(v, v.tipo_panel(None), dvo, valleyview)?;
+    Ok(PanelDsi::nuevo(leido, salida.letra))
 }
 
 impl Pantalla {
@@ -147,7 +177,17 @@ impl Pantalla {
         let mut puestas = Vec::new();
         let mut originales = Vec::new();
         for (i, salida) in salidas.into_iter().enumerate() {
-            let tuberia = estado::tuberia_de(&chip, regs, &salida);
+            let mut dsi = None;
+            if salida.clase == Clase::Dsi {
+                match leer_dsi(&chip, vbt.as_ref(), &salida) {
+                    Ok(d) => dsi = Some(Box::new(d)),
+                    Err(f) => notas.push(format!("panel DSI del puerto {}: {}", salida.letra, f.texto)),
+                }
+            }
+            let tuberia = match &dsi {
+                Some(d) => d.encendido(regs),
+                None => estado::tuberia_de(&chip, regs, &salida),
+            };
             let leida = tuberia.and_then(|t| estado::leer(&chip, regs, t));
             let puesta = leida.as_ref().map(|t| Puesta {
                 tuberia: t.numero,
@@ -158,10 +198,16 @@ impl Pantalla {
                 cursor: None,
                 posicion: (0, 0),
                 encima: None,
+                matriz: None,
             });
             let mut nativo = None;
             let mut panel = None;
-            if salida.interna() {
+            if salida.clase == Clase::Dsi {
+                // Los tiempos de un panel DSI son los del VBT: el reloj medido
+                // no dice a qué va el enlace.
+                let del_vbt = vbt.as_ref().and_then(|v| v.panel(v.tipo_panel(None)).modo);
+                nativo = del_vbt.or(leida.as_ref().map(|t| t.modo));
+            } else if salida.interna() {
                 let p = vbt.as_ref().map(|v| v.panel(v.tipo_panel(None)));
                 panel = Some(PanelFijo::nuevo(&chip, regs, p.as_ref(), tuberia.unwrap_or(1)));
                 // El modo del panel: el que puso el firmware, o el del VBT.
@@ -180,11 +226,24 @@ impl Pantalla {
                 ));
             }
             puestas.push(puesta);
-            lista.push(Conector { salida, panel, nativo, rama: None, mst: None, mirado: false, muerto: false });
+            lista.push(Conector { salida, panel, dsi, nativo, rama: None, mst: None, mirado: false, muerto: false });
         }
         let n = lista.len();
         let cambiados = alloc::vec![false; n];
-        Pantalla { chip, cables, vbt, conectores: lista, puestas, originales, cambiados, ultimo_fallo: None }
+        Pantalla {
+            chip,
+            cables,
+            vbt,
+            conectores: lista,
+            puestas,
+            originales,
+            cambiados,
+            ultimo_fallo: None,
+            control_phy: Cell::new(None),
+            psr_permitido: true,
+            psr_en: None,
+            psr_sin: false,
+        }
     }
 
     /// Cuántas pantallas a la vez.
@@ -202,6 +261,9 @@ impl Pantalla {
                 c.salida.letra,
                 if self.cables.conectada(regs, &c.salida) { "conectado" } else { "libre" }
             ));
+            if let Some(d) = &c.dsi {
+                s.push_str(&format!(", {}", d.informe()));
+            }
             if let Some(p) = &self.puestas[i] {
                 s.push_str(&format!(", tubería {} a {}×{} ({} kHz)", p.tuberia, p.modo.ancho, p.modo.alto, p.modo.reloj_khz));
             }
@@ -249,7 +311,7 @@ impl Pantalla {
                 // Con un concentrador, los monitores son sus ramas.
                 conectado: c.rama.is_some() || (c.mst.is_none() && self.cables.conectada(regs, &c.salida)),
                 rama: c.rama.as_ref().map(|r| (r.padre as u32, r.camino.clone())),
-                brillo: c.salida.interna() && c.panel.is_some(),
+                brillo: c.salida.interna() && (c.panel.is_some() || c.dsi.as_ref().is_some_and(|d| d.brillo_por_dcs())),
             })
             .collect()
     }
@@ -294,7 +356,7 @@ impl Pantalla {
                 let p = p.as_ref()?;
                 let c = &self.conectores[i];
                 let senal = match c.salida.clase {
-                    Clase::Lvds | Clase::Edp => TipoSenal::Panel,
+                    Clase::Lvds | Clase::Edp | Clase::Dsi => TipoSenal::Panel,
                     Clase::Crt => TipoSenal::Analogica,
                     _ if c.salida.dp => TipoSenal::DisplayPort,
                     _ if c.salida.hdmi => TipoSenal::Hdmi,
@@ -355,19 +417,40 @@ impl Pantalla {
         let c = &self.conectores[i];
         let s = &c.salida;
         let chip = &self.chip;
+        if s.clase == Clase::Dsi {
+            let Some(d) = c.dsi.as_ref() else {
+                return Err(Fallo::no_soportado("un panel DSI que el VBT no describe entero"));
+            };
+            d.comprobar(chip, modo)?;
+            return Ok(Plan {
+                bpp: d.bpp(),
+                lvds_doble: false,
+                dpll: None,
+                divisores: None,
+                wrpll: None,
+                enlaces: Vec::new(),
+                capacidades: None,
+            });
+        }
         let vbt_panel = self.vbt.as_ref().filter(|_| s.interna()).map(|v| v.panel(v.tipo_panel(None)));
         let mut plan =
-            Plan { bpp: 24, lvds_doble: false, dpll: None, wrpll: None, enlaces: Vec::new(), capacidades: None };
+            Plan { bpp: 24, lvds_doble: false, dpll: None, divisores: None, wrpll: None, enlaces: Vec::new(), capacidades: None };
         if s.clase == Clase::Sdvo {
-            if chip.arquitectura() != Arquitectura::Gmch || chip.atom() {
-                return Err(Fallo::no_soportado("cambiar el modo de un SDVO detrás del PCH"));
+            if chip.arquitectura() == Arquitectura::Ddi || chip.atom() {
+                return Err(Fallo::protocolo("un SDVO en una gráfica que no tiene"));
             }
             if sdvo::elegir(s.sdvo_salidas).is_none() {
                 return Err(Fallo::no_soportado(&format!("un SDVO con salidas {:#06x} (ni DVI, ni VGA, ni LVDS)", s.sdvo_salidas)));
             }
             // El enlace con el codificador va a un múltiplo del reloj de píxel.
-            let khz = modo.reloj_khz.saturating_mul(sdvo::multiplicador(modo.reloj_khz));
-            plan.dpll = Some(pll::dpll(chip, pll::Uso::Hdmi, khz, 0)?);
+            let veces = sdvo::multiplicador(modo.reloj_khz);
+            let mut dpll = pll::dpll(chip, pll::Uso::Hdmi, modo.reloj_khz.saturating_mul(veces), 0)?;
+            // En el PCH el multiplicador va en el propio PLL, con el reloj de
+            // alta velocidad; en el MCH va en DPLL_MD.
+            if chip.arquitectura() == Arquitectura::Pch {
+                dpll.control |= 1 << 30 | (veces.saturating_sub(1)) << 9;
+            }
+            plan.dpll = Some(dpll);
             return Ok(plan);
         }
         if s.dp {
@@ -408,12 +491,9 @@ impl Pantalla {
             plan.bpp = if firmware.is_some_and(|v| v & 3 << 6 == 0) { 18 } else { 24 };
             plan.lvds_doble = self.lvds_doble(regs, modo.reloj_khz);
         }
-        // Valleyview y Cherryview conservan el reloj del firmware.
+        // En Valleyview y Cherryview el PLL es del PHY.
         if chip.atom() {
-            let puesto = self.puestas[i].as_ref().map(|p| p.modo.reloj_khz);
-            if puesto.is_none_or(|r| r.abs_diff(modo.reloj_khz) > r / 200) {
-                return Err(Fallo::no_soportado("cambiar el reloj de píxel en Valleyview y Cherryview"));
-            }
+            plan.divisores = Some(dpio::buscar(chip, modo.reloj_khz)?);
             return Ok(plan);
         }
         match chip.arquitectura() {
@@ -541,7 +621,18 @@ impl Pantalla {
                     }
                     let m = &e.modo;
                     if m.entrelazado {
-                        return Err(Fallo::no_soportado("los modos entrelazados"));
+                        let por = if salida.interna() {
+                            Some("un panel entrelazado")
+                        } else if self.conectores[i].rama.is_some() {
+                            Some("entrelazado por un concentrador MST")
+                        } else if salida.dp && self.chip.arquitectura() == Arquitectura::Gmch {
+                            Some("DisplayPort entrelazado antes de Ironlake")
+                        } else {
+                            None
+                        };
+                        if let Some(que) = por {
+                            return Err(Fallo::no_soportado(que));
+                        }
                     }
                     if m.ancho == 0 || m.alto == 0 || m.ancho > 4096 || m.alto > 4096 || m.h_total > 8192 || m.v_total > 8192 {
                         return Err(Fallo::no_soportado(&format!("un modo de {}×{}", m.ancho, m.alto)));
@@ -583,7 +674,11 @@ impl Pantalla {
                     }
                 }
                 if primario {
-                    self.fuente_pedida(bufers, c, i, pantalla)?;
+                    let fuente = self.fuente_pedida(bufers, c, i, pantalla)?;
+                    let entrelazado = matches!(&c.senal, Some(Senal::Encender(e)) if e.modo.entrelazado);
+                    if entrelazado && fuente != pantalla {
+                        return Err(Fallo::no_soportado("escalar una imagen en un modo entrelazado"));
+                    }
                 }
                 if let Some(Some(f)) = &c.cursor {
                     self.puntero(bufers, f)?;
@@ -594,8 +689,8 @@ impl Pantalla {
             {
                 return Err(Fallo::no_soportado("una curva de gama que no sea de 256 entradas"));
             }
-            if matches!(c.matriz, Some(Some(_))) {
-                return Err(Fallo::no_soportado("la matriz de color"));
+            if matches!(c.matriz, Some(Some(_))) && !color::sirve(&self.chip) {
+                return Err(Fallo::no_soportado("la matriz de color en i965 y G4x"));
             }
             if c.variable == Some(true) {
                 return Err(Fallo::no_soportado("la frecuencia variable"));
@@ -613,6 +708,33 @@ impl Pantalla {
     fn tuberia_libre(&self, i: usize) -> Result<usize, Fallo> {
         let ocupada = |t: usize| self.puestas.iter().enumerate().any(|(j, p)| j != i && p.as_ref().is_some_and(|p| p.tuberia == t));
         let salida = &self.conectores[i].salida;
+        // Cada puerto DSI va con su tubería.
+        if let Some(d) = &self.conectores[i].dsi {
+            let t = d.tuberia();
+            return if ocupada(t) {
+                Err(Fallo::no_soportado("el panel DSI necesita una tubería que está en uso"))
+            } else {
+                Ok(t)
+            };
+        }
+        // En los Atom el panel tiene el secuenciador de una tubería, y en
+        // Cherryview el puerto D solo llega desde la C, que es la de su PHY.
+        if self.chip.atom() {
+            let permitidas: &[usize] = match (&self.conectores[i].panel, salida.letra) {
+                _ if self.chip.plataforma == Plataforma::Cherryview && salida.letra == 3 => &[2],
+                (Some(p), _) if salida.interna() => {
+                    if p.tuberia() == 0 { &[0] } else { &[1] }
+                }
+                _ if self.chip.plataforma == Plataforma::Cherryview => &[0, 1],
+                _ => &[0, 1, 2],
+            };
+            let preferida = self.puestas[i].as_ref().map(|p| p.tuberia);
+            return preferida
+                .into_iter()
+                .chain(0..self.chip.tuberias())
+                .find(|&t| permitidas.contains(&t) && !ocupada(t))
+                .ok_or_else(|| Fallo::no_soportado("no queda libre ninguna tubería que llegue a este puerto"));
+        }
         // Antes de Ironlake el LVDS solo funciona en la tubería B.
         if salida.clase == Clase::Lvds && self.chip.arquitectura() == Arquitectura::Gmch {
             return if ocupada(1) { Err(Fallo::no_soportado("el panel LVDS necesita la tubería B, que está en uso")) } else { Ok(1) };
@@ -625,14 +747,79 @@ impl Pantalla {
             .ok_or_else(|| Fallo::no_soportado("no queda ninguna tubería libre"))
     }
 
+    // --- Autorrefresco del panel -----------------------------------------------------
+
+    /// Lo apaga si es el de ese conector (o el de cualquiera).
+    fn quitar_psr(&mut self, regs: &Mmio, i: Option<usize>) {
+        if self.psr_en.is_none() || i.is_some_and(|i| self.psr_en != Some(i)) {
+            return;
+        }
+        self.psr_en = None;
+        if let Err(f) = psr::apagar(&self.chip, regs) {
+            self.ultimo_fallo = Some(format!("autorrefresco del panel: {}", f.texto));
+        }
+    }
+
+    /// Tras mostrar algo en el panel eDP del DDI A, se deja que se repinte solo.
+    fn poner_psr(&mut self, regs: &Mmio) {
+        if !self.psr_permitido || self.psr_sin || self.psr_en.is_some() || psr::registro(&self.chip).is_none() {
+            return;
+        }
+        let candidato = (0..self.conectores.len()).find(|&i| {
+            let c = &self.conectores[i];
+            c.salida.clase == Clase::Edp
+                && c.salida.letra == 0
+                && c.rama.is_none()
+                && self.puestas[i].as_ref().is_some_and(|p| p.imagen.is_some())
+        });
+        let Some(i) = candidato else { return };
+        let placa = self.vbt.as_ref().and_then(|v| v.panel(v.tipo_panel(None)).psr);
+        let mut ajustes = match placa {
+            Some(p) => psr::Ajustes {
+                cuadros_quieto: p.cuadros_quieto,
+                enlace_vivo: p.enlace_completo,
+                tp1_us: u32::from(p.tp1) * 100,
+                tp2_tp3_us: u32::from(p.tp2_tp3) * 100,
+                patron3: false,
+            },
+            None => psr::Ajustes { cuadros_quieto: 6, enlace_vivo: false, tp1_us: 500, tp2_tp3_us: 500, patron3: false },
+        };
+        let Some(canal) = self.conectores[i].salida.aux else { return };
+        let divisor = self.cables.divisor_aux_a();
+        let mut aux = self.cables.aux(regs, canal);
+        let hecho = match psr::leer_panel(&mut aux, &mut ajustes) {
+            Ok(true) => psr::encender(&self.chip, regs, &mut aux, divisor, &ajustes).map(|_| true),
+            otro => otro,
+        };
+        drop(aux);
+        match hecho {
+            Ok(true) => self.psr_en = Some(i),
+            Ok(false) => self.psr_sin = true,
+            Err(f) => {
+                self.psr_sin = true;
+                self.ultimo_fallo = Some(format!("autorrefresco del panel: {}", f.texto));
+            }
+        }
+    }
+
+    pub fn permitir_psr(&mut self, regs: &Mmio, si: bool) {
+        self.psr_permitido = si;
+        if si {
+            self.poner_psr(regs);
+        } else {
+            self.quitar_psr(regs, None);
+        }
+    }
+
     fn apagar(&mut self, regs: &Mmio, i: usize) -> Result<(), Fallo> {
+        self.quitar_psr(regs, Some(i));
         let Some(p) = self.puestas[i].take() else { return Ok(()) };
         self.cambiados[i] = true;
         if self.conectores[i].rama.is_some() {
             return self.apagar_flujo(regs, i, &p);
         }
         let c = &self.conectores[i];
-        let mando = Mando { chip: &self.chip, regs, panel: c.panel.as_ref() };
+        let mando = Mando { chip: &self.chip, regs, panel: c.panel.as_ref(), dsi: c.dsi.as_deref(), control_phy: &self.control_phy };
         let mut aux = c.salida.aux.filter(|_| c.salida.dp).map(|a| self.cables.aux(regs, a));
         let mut codificador = self.cables.sdvo(regs, &c.salida);
         if let Some(d) = codificador.as_mut()
@@ -653,13 +840,19 @@ impl Pantalla {
         let t = self.tuberia_libre(i)?;
         self.cambiados[i] = true;
         let c = &self.conectores[i];
-        let mando = Mando { chip: &self.chip, regs, panel: c.panel.as_ref() };
+        let mando = Mando { chip: &self.chip, regs, panel: c.panel.as_ref(), dsi: c.dsi.as_deref(), control_phy: &self.control_phy };
         let trans = modeset::transcodificador(&self.chip, &c.salida, t);
         let intentos = plan.enlaces.len().max(1);
         let mut fallos = String::new();
         for n in 0..intentos {
             let enlace = plan.enlaces.get(n).copied();
             let mut dpll = plan.dpll;
+            let mut divisores = plan.divisores;
+            if let Some(e) = &enlace
+                && self.chip.atom()
+            {
+                divisores = Some(dpio::dp(&self.chip, e.velocidad.simbolo_khz)?);
+            }
             if let Some(e) = &enlace
                 && self.chip.arquitectura() != Arquitectura::Ddi
                 && !self.chip.atom()
@@ -676,6 +869,7 @@ impl Pantalla {
                 lvds_doble: plan.lvds_doble,
                 enlace,
                 dpll,
+                divisores,
                 wrpll: plan.wrpll,
             };
             let mut aux = c.salida.aux.filter(|_| c.salida.dp).map(|a| self.cables.aux(regs, a));
@@ -687,7 +881,7 @@ impl Pantalla {
             match mando.encender(&e, par, codificador.as_mut()) {
                 Ok(()) => {
                     self.puestas[i] =
-                        Some(Puesta { tuberia: t, trans, modo, fuente, imagen: None, cursor: None, posicion: (0, 0), encima: None });
+                        Some(Puesta { tuberia: t, trans, modo, fuente, imagen: None, cursor: None, posicion: (0, 0), encima: None, matriz: None });
                     return Ok(());
                 }
                 Err(f) => {
@@ -724,12 +918,14 @@ impl Pantalla {
                 c.lado,
                 p.posicion.0.saturating_sub_unsigned(c.punta.0),
                 p.posicion.1.saturating_sub_unsigned(c.punta.1),
-            ),
-            None => {
-                planos::quitar_cursor(&self.chip, regs, p.tuberia);
-                Ok(())
-            }
+            )?,
+            None => planos::quitar_cursor(&self.chip, regs, p.tuberia),
         }
+        if p.matriz.is_some() && color::por_plano(&self.chip) {
+            planos::con_matriz(&self.chip, regs, p.tuberia);
+            superpuesto::con_matriz(&self.chip, regs, p.tuberia);
+        }
+        Ok(())
     }
 
     fn hacer(&mut self, regs: &Mmio, bufers: &Bufers, c: &CambioPantalla) -> Result<(), Fallo> {
@@ -818,6 +1014,12 @@ impl Pantalla {
                 p.cursor = nuevo;
             }
         }
+        if let Some(matriz) = c.matriz
+            && let Some(p) = self.puestas[i].as_mut()
+        {
+            p.matriz = matriz;
+            color::cargar(&self.chip, regs, p.tuberia, matriz.as_ref());
+        }
         self.mostrar(regs, i)?;
         if let Some(g) = &c.gama {
             let t = self.puesta(i)?.tuberia;
@@ -840,6 +1042,7 @@ impl Pantalla {
             }
             return Err(fallo);
         }
+        self.poner_psr(regs);
         Ok(())
     }
 
@@ -853,6 +1056,8 @@ impl Pantalla {
             p.cursor = a.cursor;
             p.posicion = a.posicion;
             p.encima = a.encima;
+            p.matriz = a.matriz;
+            color::cargar(&self.chip, regs, p.tuberia, p.matriz.as_ref());
         }
         if a.imagen.is_none()
             && let Some(o) = self.originales.iter().find(|o| o.conector == i)
@@ -889,7 +1094,13 @@ impl Pantalla {
     }
 
     pub fn esperar_vsync(&self, regs: &Mmio, id: u32) -> Result<(), Fallo> {
-        let p = self.puesta(self.conector(id)?)?;
+        let i = self.conector(id)?;
+        let p = self.puesta(i)?;
+        // En reposo el panel no tiene blanqueos: escribir el registro de la
+        // superficie viva del puntero lo saca.
+        if self.psr_en == Some(i) {
+            regs.escribir(0x7_00ac + 0x1000 * p.tuberia, 0);
+        }
         tiempos::esperar_blanqueo(regs, &self.chip, p.tuberia, p.fuente.1.max(p.modo.alto)).map(|_| ())
     }
 
@@ -904,12 +1115,22 @@ impl Pantalla {
 
     pub fn brillo(&self, regs: &Mmio, id: u32) -> Result<u16, Fallo> {
         let c = &self.conectores[self.conector(id)?];
+        if let Some(d) = &c.dsi {
+            return d.leer_brillo();
+        }
         let p = c.panel.as_ref().ok_or_else(|| Fallo::no_soportado("el brillo de este conector"))?;
         p.leer_brillo(&self.chip, regs)
     }
 
     pub fn fijar_brillo(&mut self, regs: &Mmio, id: u32, brillo: u16) -> Result<(), Fallo> {
         let i = self.conector(id)?;
+        if let Some(d) = &self.conectores[i].dsi {
+            // Un panel apagado no recibe órdenes.
+            if self.puestas[i].is_none() {
+                return Err(invalido("el panel está apagado"));
+            }
+            return d.fijar_brillo(regs, brillo);
+        }
         let p = self.conectores[i].panel.as_mut().ok_or_else(|| Fallo::no_soportado("el brillo de este conector"))?;
         p.fijar_brillo(&self.chip, regs, brillo)
     }
@@ -958,7 +1179,7 @@ impl Pantalla {
 
     /// El primer panel, para los pedidos de brillo del firmware.
     pub fn panel_interno(&self) -> Option<u32> {
-        self.conectores.iter().position(|c| c.panel.is_some()).map(|i| i as u32)
+        self.conectores.iter().position(|c| c.panel.is_some() || c.dsi.is_some()).map(|i| i as u32)
     }
 
     pub fn salida(&self, id: u32) -> Option<&Salida> {
@@ -977,6 +1198,7 @@ impl Pantalla {
 
     /// Vuelve a lo que dejó el firmware.
     pub fn restaurar(&mut self, regs: &Mmio) -> Vec<Fallo> {
+        self.quitar_psr(regs, None);
         let mut fallos = Vec::new();
         // Los concentradores vuelven a un solo flujo.
         fallos.append(&mut self.cerrar_redes(regs));
@@ -1008,6 +1230,8 @@ impl Pantalla {
                 actual.imagen = None;
                 actual.cursor = None;
                 actual.encima = None;
+                actual.matriz = None;
+                color::cargar(&self.chip, regs, actual.tuberia, None);
                 planos::reponer_ajuste(&self.chip, regs, actual.tuberia, &o.ajuste);
                 tiempos::fijar_fuente(regs, &self.chip, actual.tuberia, p.fuente.0, p.fuente.1);
                 planos::reponer(&self.chip, regs, actual.tuberia, &o.plano);
@@ -1023,7 +1247,15 @@ impl Pantalla {
         ahorros::apagar(&self.chip, regs);
         self.cables = Cables::nuevos(&self.chip, regs);
         let mut fallos = Vec::new();
+        // El chip perdió sus registros.
+        self.psr_en = None;
         let habia: Vec<Option<Puesta>> = self.puestas.clone();
+        if self.chip.atom() {
+            let phy = dpio::Phy { chip: &self.chip, regs, control: &self.control_phy };
+            if let Err(f) = phy.reanudar() {
+                fallos.push(f);
+            }
+        }
         for c in &self.conectores {
             if let Some(p) = &c.panel {
                 p.reanudar(&self.chip, regs);
@@ -1036,10 +1268,7 @@ impl Pantalla {
         fallos.append(&mut self.reanudar_redes(regs));
         for (i, a) in habia.iter().enumerate() {
             let Some(a) = a.as_ref().filter(|_| !self.conectores[i].muerto) else { continue };
-            if self.chip.plataforma == Plataforma::Valleyview || self.chip.plataforma == Plataforma::Cherryview {
-                // Sin programar su PLL, se cuenta con que el firmware la encienda.
-                self.puestas[i] = Some(a.clone());
-            } else if let Err(f) = self.encender(regs, i, a.modo, a.fuente) {
+            if let Err(f) = self.encender(regs, i, a.modo, a.fuente) {
                 fallos.push(f);
                 continue;
             }
@@ -1048,6 +1277,8 @@ impl Pantalla {
                 p.cursor = a.cursor;
                 p.posicion = a.posicion;
                 p.encima = a.encima;
+                p.matriz = a.matriz;
+                color::cargar(&self.chip, regs, p.tuberia, p.matriz.as_ref());
             }
             if let Err(f) = self.mostrar(regs, i) {
                 fallos.push(f);

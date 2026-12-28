@@ -143,6 +143,16 @@ pub fn xen_cerrar(puerto: u32) -> Result<(), Error> {
     escalar(operacion_anfitrion::XEN_CERRAR, u64::from(puerto)).map(drop)
 }
 
+/// Presta a Xen las páginas de `memoria` (anónima, hasta 1 MiB); no se deben
+/// tocar hasta recuperarlas.
+pub fn xen_prestar(memoria: &Memoria) -> Result<u64, Error> {
+    escalar(operacion_anfitrion::XEN_PRESTAR, u64::from(memoria.manija().en_bruto()))
+}
+
+pub fn xen_recuperar(bloque: u64) -> Result<(), Error> {
+    escalar(operacion_anfitrion::XEN_RECUPERAR, bloque).map(drop)
+}
+
 /// La puerta trasera de VMware: EAX, EBX, ECX, EDX, ESI, EDI entran y salen.
 pub fn vmware_puerta(registros: &mut [u32; 6]) -> Result<(), Error> {
     let puntero = registros.as_mut_ptr() as u64;
