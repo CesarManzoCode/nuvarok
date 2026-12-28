@@ -18,6 +18,7 @@ con estas capas físicas:
 | Capa | Radio | Chips |
 | --- | --- | --- |
 | **G**, revisiones 1, 2 y 6 a 9 | 2050 | BCM4306, 4311 b/g, 4318, 4320 y parientes |
+| **LP**, revisiones 0 y 1 | 2062 | BCM4312 (14e4:4315) |
 | **N**, revisiones 3 a 6 | 2056 | BCM43224, 43225; BCM4322 y 43222 de esas revisiones |
 | **LCN**, revisión 1 | 2064 | BCM4313 |
 
@@ -36,6 +37,8 @@ de acceso, cambio de canal anunciado, filtro y monitor, tecla de radio, reinicio
 tras fallos, suspender y reanudar y desconexión en caliente.
 
 - Capa G: calibra (oscilador, señal) y regula la potencia por software.
+- Capa LP: calibra los filtros de la radio y la compensación I/Q en recepción;
+  potencia fija.
 - Capa LCN: calibra envío y recepción y regula la potencia con el detector o por
   temperatura.
 - Capa N: potencia fija (índice 40 de la tabla de ganancias), sin
@@ -55,7 +58,7 @@ No tiene zonas protegidas.
   ([I-127](../investigacion/externa/I-127.md)): el orden importa y no se
   «ordena».
 - `fisica/lcn/tablas.rs` y `fisica/n/tablas.rs` no se editan a mano: los escribe
-  `extraer-tablas.py` desde los archivos de brcmsmac.
+  `extraer-tablas.py` desde los archivos de brcmsmac (y, la LP, de b43).
 - Todo acceso a la radio o a la tabla OFDM va con la MAC detenida donde ya lo
   está; `D11::detener` cuenta las veces y cada una se suelta.
 - Los motores DMA se detienen antes de soltar su memoria; después de crearlos,
@@ -64,6 +67,10 @@ No tiene zonas protegidas.
 
 ## Procedencia de las tablas
 - G: datos del hardware tal como los usa `b43` (GPL: solo los números).
+- LP y radio 2062 (`fisica/lp/tablas.rs`): los números de `tables_lpphy.c` y
+  `phy_lp.c` de b43 (GPL: solo los números); brcmsmac no trae esta capa. El
+  orden de los pasos de `fisica/lp/` es el del aparato tal como lo documentan
+  b43 y sus especificaciones de ingeniería inversa; el código es propio.
 - LCN y radio 2064 (`fisica/lcn/tablas.rs`): `phytbl_lcn.c`, `phy_lcn.c` y
   `phy_cmn.c` de brcmsmac (licencia ISC, Copyright (c) 2010 Broadcom
   Corporation).
@@ -81,7 +88,9 @@ dejarlo en `/usr/lib/firmware/b43`.
 ## Lo que falta
 Con estas capas, `iniciar` contesta que no está soportado:
 - **N** de revisiones 1 y 2 con la radio 2055 (BCM4321) y 7 en adelante.
-- **LP** (BCM4312, 4315), **HT** (BCM4331), **A** y **B** (BCM4301, 4303).
+- **LP** de revisión 2 en adelante con la radio 2063 (BCM4325 y otros chips
+  integrados por SDIO), **HT** con la radio 2059 (BCM4331), **A** y **B**
+  (BCM4301, 4303).
 - **LCN** de revisiones 0 y 2.
 
 De la capa N:
@@ -94,6 +103,13 @@ De la capa N:
 - La secuencia completa para placas con una sola cadena de recepción.
 - 5 GHz y canales de 40 MHz.
 
+De la capa LP:
+- Control de potencia por hardware y potencia por tasa: se envía con ganancias
+  fijas; elegirla contesta que no.
+- El repaso de las tablas que pide la revisión 0 cuando el control de potencia
+  estaba encendido (no se enciende).
+- Calibración de portadora y de I/Q en envío, y 5 GHz.
+
 De la capa LCN:
 - Las calibraciones por programa y 5 GHz.
 
@@ -104,6 +120,7 @@ De la capa G:
 - Elegir la antena de envío (va automática).
 
 De todas:
+- Los chips integrados (BCM4328, 5354) con sus particularidades de energía.
 - Ahorro de energía del chip: queda despierto; `ahorro` contesta que no.
 - Dos canales o dos interfaces a la vez, envío fuera de canal y buscar en el
   aparato (el servicio busca cambiando de canal).
