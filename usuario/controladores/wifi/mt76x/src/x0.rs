@@ -575,6 +575,8 @@ impl<M: Medio + LeerEeprom> Chip<M> {
         }
         self.rf_cambiar(rf(0, 4), 0, 0x80)?;
         if buscando {
+            // Las sondas también salen con el máximo del país en este canal.
+            self.poner_potencia0(canal);
             return Ok(());
         }
         self.c0.ganancia_inicial = (self.m.leer(BBP_AGC_8) >> 8) as u8 & 0x7f;

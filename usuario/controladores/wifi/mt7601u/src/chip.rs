@@ -226,9 +226,12 @@ impl Chip {
         }
         self.mac = mac;
         direccion(&mut self.m, &mac);
-        for (i, registro) in self.ee.registros.iter().enumerate() {
-            if let Some(v) = registro {
-                self.m.escribir(r::TX_PWR_CFG_0 + i as u32 * 4, *v);
+        // Las que la EEPROM no trae quedan con las del chip, leídas una vez.
+        for (i, registro) in self.ee.registros.iter_mut().enumerate() {
+            let direccion = r::TX_PWR_CFG_0 + i as u32 * 4;
+            match registro {
+                Some(v) => self.m.escribir(direccion, *v),
+                None => *registro = Some(self.m.leer(direccion)),
             }
         }
         // Las potencias de HT con un flujo, repetidas donde el MAC las busca.

@@ -56,6 +56,8 @@ pub struct Fisica {
     pub numero: u8,
     pa: [u32; 2],
     pll_protegido: bool,
+    /// El máximo del país en el canal puesto, en medios dBm.
+    tope: i32,
     tssi_inicial: i8,
     tssi_inicial_hvga: i8,
     tssi_hvga_db: i32,
@@ -317,6 +319,9 @@ impl Chip {
             self.m.rf_escribir(0, 17 + k as u8, v)?;
         }
         let potencia = self.limitar_potencia(canal, self.ee.potencia_canal[i]);
+        self.f.tope = i32::from(self.limitar_potencia(canal, 63));
+        // Lo que una tasa puede sumar sobre la potencia del canal sin pasar del país.
+        let sobra = (self.f.tope - i32::from(potencia)).clamp(0, 31);
         self.m.cambiar(r::TX_ALC_CFG_0, 0x3f3f, u32::from(potencia));
         let ganancia = (0x37 - i16::from(self.ee.ganancia_lna)) as u8;
         self.m.bbp_tabla(&[(62, ganancia), (63, ganancia), (64, ganancia)])?;
@@ -334,9 +339,10 @@ impl Chip {
             self.m.bbp_escribir(178, 0)?;
             cck = [cck[0].saturating_sub(2), cck[1].saturating_sub(2)];
         }
-        let p = |v: i8| a_s6(i32::from(v));
+        let p = |v: i8| a_s6(i32::from(v).min(sobra));
         let ofdm = [self.ee.potencias[2].bw20, self.ee.potencias[3].bw20];
         self.m.escribir(r::TX_PWR_CFG_0, p(cck[0]) | p(cck[1]) << 8 | p(ofdm[0]) << 16 | p(ofdm[1]) << 24);
+        self.acotar_tasas(sobra);
         if buscando {
             let v = self.agc_de_partida();
             self.m.bbp_escribir(66, v)?;
@@ -379,6 +385,21 @@ impl Chip {
         self.calibrar_continua_rx()
     }
 
+    /// Los registros de potencia de las tasas HT, con cada tasa acotada.
+    fn acotar_tasas(&mut self, sobra: i32) {
+        let acotar = |v: u32| (0..4).fold(0u32, |a, k| a | a_s6(i32::from(s6(v >> (8 * k))).min(sobra)) << (8 * k));
+        let mut puestas = [0u32; 5];
+        for (i, v) in self.ee.registros.iter().enumerate().skip(1) {
+            if let (Some(v), Some(x)) = (v, puestas.get_mut(i)) {
+                *x = acotar(*v);
+                self.m.escribir(r::TX_PWR_CFG_0 + i as u32 * 4, *x);
+            }
+        }
+        // HT con un flujo, repetidas donde el MAC las busca.
+        self.m.escribir(r::TX_PWR_CFG_7, (puestas[1] & 0xff00) >> 8 | (puestas[2] & 0xff00) << 8);
+        self.m.escribir(r::TX_PWR_CFG_9, (puestas[4] & 0xff00) >> 8);
+    }
+
     /// Lee la potencia medida y corrige el ajuste.
     fn corregir_potencia(&mut self) -> Result<(), Fallo> {
         let i = usize::from(self.f.numero.clamp(1, 14) - 1);
@@ -406,7 +427,7 @@ impl Chip {
         let potencia = self.ee.potencias.get(base + (tasa / 2).min(grupos - 1)).copied().unwrap_or_default();
         let mut objetivo = i32::from(self.ee.potencia_canal[i]);
         objetivo += i32::from(if self.f.cuarenta { potencia.bw40 } else { potencia.bw20 });
-        objetivo <<= 12;
+        objetivo = objetivo.min(self.f.tope) << 12;
         // El modo del amplificador de esa tasa.
         let (registro, k) = match modo {
             0 => (self.f.pa[0], tasa),

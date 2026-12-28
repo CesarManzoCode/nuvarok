@@ -428,10 +428,17 @@ impl Chip {
             }
         }
         let tope = self.ee.eirp(es_5g);
+        // Las cadenas se suman en el aire: a cada una le toca menos (3 dB con
+        // dos, 4,5 redondeados a 5 con tres).
+        let region = i32::from(s.region) - match self.tx {
+            0 | 1 => 0,
+            2 => 3,
+            _ => 5,
+        };
         let criterio = i32::from(self.ee.palabra(eeprom::POTENCIA_POR_TASA + 1) & 0xf);
         if tope.is_none() {
             // Sin tope declarado: lo que la regla baja del máximo anunciado.
-            delta += i32::from(s.region.min(POTENCIA_MAXIMA)) - i32::from(POTENCIA_MAXIMA);
+            delta += region.min(i32::from(POTENCIA_MAXIMA)) - i32::from(POTENCIA_MAXIMA);
         }
         // El BBP baja todo en pasos de 6 dB.
         let control = if delta <= -12 {
@@ -447,7 +454,6 @@ impl Chip {
         for (i, p) in palabras.iter_mut().enumerate() {
             *p = self.ee.palabra(eeprom::POTENCIA_POR_TASA + i);
         }
-        let region = i32::from(s.region);
         let m = &mut *self.m;
         bbp_cambiar(m, 1, 0x03, control);
         for i in (0..9).step_by(2) {
