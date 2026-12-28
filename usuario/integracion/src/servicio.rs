@@ -241,6 +241,8 @@ impl Servicio {
             println!("integracion: {}", n);
         }
         println!("integracion: {} conectado", c.anfitrion());
+        // Los hilos de las carpetas usan código del módulo: no se descarga.
+        c.conservar_modulo();
         let sucesos = if self.sesion.is_some() { c.sesion(true) } else { Vec::new() };
         self.instancias.push(Instancia { id, c, proximo: 0, montadas: Vec::new() });
         self.sucesos(id, sucesos);
@@ -261,6 +263,17 @@ impl Servicio {
         self.quitar(id);
         let nota = self.gestor.soltado(id);
         self.aplicar(nota.into_iter().collect());
+    }
+
+    /// Lo que se montó de `id` ya no sirve (otra sesión con su anfitrión, otro
+    /// `archivos`): se desmonta y se vuelve a montar.
+    fn remontar(&mut self, id: u32) {
+        if let Some(i) = self.instancias.iter_mut().find(|i| i.id == id) {
+            for (_, punto) in core::mem::take(&mut i.montadas) {
+                desmontar(self.dueno.as_ref(), &punto);
+            }
+        }
+        self.montar(id);
     }
 
     /// Monta las carpetas nuevas de `id` y desmonta las que ya no comparte.
@@ -421,7 +434,7 @@ impl Servicio {
                         self.dueno = Some(archivos::Cliente::nuevo(c));
                         let todos: Vec<u32> = self.instancias.iter().map(|i| i.id).collect();
                         for id in todos {
-                            self.montar(id);
+                            self.remontar(id);
                         }
                     }
                 }
@@ -508,9 +521,15 @@ impl Servicio {
         if mascara & REANUDADO != 0 {
             self.gestor.despertar();
             let mut perdidas = Vec::new();
+            let mut retomadas = Vec::new();
             for i in &mut self.instancias {
                 match i.c.reanudar() {
-                    Ok(r) => o.anotar_reanudado(r.retomado, false),
+                    Ok(r) => {
+                        o.anotar_reanudado(r.retomado, false);
+                        if r.retomado {
+                            retomadas.push(i.id);
+                        }
+                    }
                     Err(f) => {
                         eprintln!("integracion: no se pudo reanudar {}: {}", i.c.anfitrion(), f);
                         o.anotar_reanudado(false, true);
@@ -520,6 +539,9 @@ impl Servicio {
             }
             for id in perdidas {
                 self.retirar(id);
+            }
+            for id in retomadas {
+                self.remontar(id);
             }
         }
     }
