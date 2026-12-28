@@ -94,7 +94,12 @@ pub fn codec_i2c(aparato: Box<dyn AparatoI2c>, identidad: &Identidad, mut medios
 }
 
 /// El códec de un aparato SPI elegido por sus nombres ACPI.
-pub fn codec_spi(aparato: Box<dyn AparatoSpi>, identidad: &Identidad, medios: Medios) -> Result<Box<dyn CodecSonido>, Fallo> {
+pub fn codec_spi(aparato: Box<dyn AparatoSpi>, identidad: &Identidad, mut medios: Medios) -> Result<Box<dyn CodecSonido>, Fallo> {
+    if medios.maquina.sistema.is_none()
+        && let Some(Ok(Valor::Texto(s))) = aparato.acpi().map(|a| a.evaluar("_SUB", &[]))
+    {
+        medios.maquina.sistema = Some(s);
+    }
     let ids = identidad.textos.clone();
     let r = ids
         .iter()

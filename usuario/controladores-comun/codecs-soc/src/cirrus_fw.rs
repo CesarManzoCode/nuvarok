@@ -147,9 +147,11 @@ fn orden(a: &Acceso, orden: u32) -> Result<(), Fallo> {
 }
 
 fn subir(a: &Acceso, tramos: &[Tramo]) -> Result<(), Fallo> {
+    // En SPI cada transacción lleva delante la dirección y un relleno.
+    let largo = a.spi().map_or(TROZO, |s| (s.maximo().saturating_sub(8) & !3).clamp(4, TROZO));
     for t in tramos {
-        for (i, trozo) in t.datos.chunks(TROZO).enumerate() {
-            a.escribir_bloque(t.registro.wrapping_add((i * TROZO) as u32), trozo)?;
+        for (i, trozo) in t.datos.chunks(largo).enumerate() {
+            a.escribir_bloque(t.registro.wrapping_add((i * largo) as u32), trozo)?;
         }
     }
     Ok(())
