@@ -6,9 +6,11 @@ use alloc::rc::Rc;
 
 use controlador::familias::video::Modo;
 use controlador::{Fallo, espera};
+use pantalla::dsc;
 
 use crate::chip::{ClasesPantalla, Generacion};
 use crate::imagen::canal::{Canal, Cual};
+use crate::imagen::compresion::Compresion;
 use crate::imagen::curva::{self, Curva, Matriz, Salida};
 use crate::imagen::instancia;
 use crate::imagen::ventana::Escala;
@@ -111,6 +113,9 @@ pub struct Nucleo {
     avisos: Rc<BuferVideo>,
     /// Las ventanas a las que se les dejó escalar, un bit por cada una.
     escaladas: u32,
+    /// Las cabezas con la compresión puesta, y con el blanqueo alargado.
+    comprimidas: u32,
+    alargadas: u32,
 }
 
 impl Nucleo {
@@ -124,6 +129,8 @@ impl Nucleo {
             paso: if directo { 0x800 } else { 0x400 },
             avisos: avisos.clone(),
             escaladas: 0,
+            comprimidas: 0,
+            alargadas: 0,
         })
     }
 
@@ -193,6 +200,47 @@ impl Nucleo {
     }
 
     /// Los tiempos y los colores de una cabeza.
+    /// Con qué se comprime lo que sale de una cabeza.
+    pub fn compresion(&mut self, h: u32, c: Option<&Compresion>) {
+        // GB20x corre un bit los campos del paquete y cambia el sentido de dónde va.
+        let nuevo = self.directo;
+        let Some(c) = c else {
+            // Sin haber comprimido nunca no se escribe nada.
+            if self.comprimidas >> h & 1 != 0 {
+                self.cabeza(h, 0x2d4, &[0]);
+                self.cabeza(h, 0x2d8, &[0]);
+                if self.alargadas >> h & 1 != 0 {
+                    self.cabeza(h, 0x364, &[0]);
+                }
+                self.comprimidas &= !(1 << h);
+                self.alargadas &= !(1 << h);
+            }
+            return;
+        };
+        self.comprimidas |= 1 << h;
+        let umbral = 2u32 << u32::from(c.bits.saturating_sub(8)).min(8);
+        // Encendido y con precisión entera en el historial; por DisplayPort se
+        // fuerza su reinicio y por HDMI se reinicia solo.
+        let reinicio = if c.hdmi.is_some() { 1 << 3 } else { 1 << 5 };
+        self.cabeza(h, 0x2d4, &[1 | 1 << 4 | reinicio | umbral << 6]);
+        let (en_vblank, medida) = match c.hdmi {
+            Some(_) => (true, 0x21),
+            None => (false, 0x1f),
+        };
+        let lugar = u32::from(en_vblank != nuevo);
+        self.cabeza(h, 0x2d8, &[1 | lugar << 1 | medida << if nuevo { 3 } else { 2 }]);
+        let cabecera = match c.hdmi {
+            Some(_) => 0x7f,
+            None => u32::from_le_bytes(dsc::CABECERA_DP),
+        };
+        self.cabeza(h, 0x2dc, &[cabecera]);
+        self.cabeza(h, 0x2e0, &c.pps);
+        if let Some(x) = c.hdmi {
+            self.alargadas |= 1 << h;
+            self.cabeza(h, 0x364, &[x.retraso.0 | x.retraso.1 << 16, x.activos_bytes | x.activos_tri << 16, x.blanqueo_tri]);
+        }
+    }
+
     pub fn senal(&mut self, h: u32, s: &Senal) {
         let m = &s.modo;
         let t = Tiempos::de(m);

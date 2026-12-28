@@ -12,6 +12,7 @@
 //! | `salida`, `paquetes` | monitores, enlaces y lo que va en el blanqueo |
 //! | `firmware` | la imagen que había al llegar |
 //! | `pedido` | lo que se quiere ver, revisado |
+//! | `compresion`, `frl` | lo que no cabe entero: DSC y HDMI 2.1 |
 
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -30,8 +31,10 @@ use pantalla::enlace::Capacidades;
 use pantalla::{infoframe, mst, panel};
 
 pub mod canal;
+pub mod compresion;
 pub mod curva;
 pub mod firmware;
+pub mod frl;
 pub mod instancia;
 pub mod nucleo;
 pub mod paquetes;
@@ -403,7 +406,8 @@ impl Pantalla {
             if pantalla::enlace::sano(&mut aux, &t.enlace).is_ok() {
                 continue;
             }
-            let r = v.entrenar(&self.o, interno, eleccion.modo.reloj_khz, eleccion.bits, t.mst);
+            let comprimido = eleccion.dsc_dp.is_some();
+            let r = v.entrenar(&self.o, interno, eleccion.modo.reloj_khz, eleccion.bpp_16(), comprimido, t.mst);
             sucesos.push(Suceso::Aviso(match r {
                 Ok(_) => format!("el conector {} perdió el enlace y se entrenó otra vez", self.tomas[toma].numero),
                 Err(f) => format!("FALLO: el conector {} perdió el enlace: {}", self.tomas[toma].numero, f),
@@ -432,18 +436,31 @@ impl Pantalla {
                 Err(f) => return Err(f),
             },
         };
-        let monitor = leido.map(|b| Edid::leer(&b)).transpose()?;
+        let monitor = leido.as_deref().map(Edid::leer).transpose()?;
         let interno = self.tomas[toma].tipo.interno();
         let v = &self.tomas[toma].vias[self.via(toma)];
+        // HDMI FRL, desde Ampere y con los dos extremos.
+        let foro = leido.as_deref().filter(|_| !v.es_dp() && self.generacion() >= Generacion::Ampere).and_then(frl::foro);
+        let gpu_frl = if foro.is_some() { frl::velocidad_gpu(&self.o)? } else { 0 };
         let cable = Cable {
             dp: v.es_dp(),
             tmds_maximo_khz: v.tmds_maximo_khz(monitor.as_ref()),
             hace_420: self.generacion() >= Generacion::Ampere,
+            frl: gpu_frl != 0,
             firmware,
         };
-        let s = pedido::elegir(e, monitor, &cable)?;
-        if v.es_dp() && camino.is_none() && !v.alcanza_dp(&self.o, interno, s.modo.reloj_khz, s.bits)? {
-            return Err(Fallo::no_soportado(&format!("{}×{} a {} kHz: no cabe en el DisplayPort", s.modo.ancho, s.modo.alto, s.modo.reloj_khz)));
+        let tmds_maximo_khz = cable.tmds_maximo_khz;
+        let mut s = pedido::elegir(e, monitor, &cable)?;
+        if v.es_dp() {
+            if camino.is_none() && !v.alcanza_dp(&self.o, interno, s.modo.reloj_khz, u32::from(s.bits) * 48, false)? {
+                s.dsc_dp = Some(compresion::dp(&self.o, v, interno, &s)?);
+            }
+        } else if let Some(f) = foro.filter(|_| s.hdmi && s.tmds_khz() > tmds_maximo_khz) {
+            // El núcleo cuenta los puntos por segundo en 31 bits hasta GB20x.
+            if s.modo.reloj_khz > 0x7fff_ffff / 1000 && self.generacion() < Generacion::Gb20x {
+                return Err(Fallo::no_soportado(&format!("un reloj de {} kHz en esta gráfica", s.modo.reloj_khz)));
+            }
+            s.frl = Some(frl::planear(&self.o, &s, &f, gpu_frl)?);
         }
         Ok(s)
     }
@@ -488,6 +505,7 @@ impl Pantalla {
                 en_420: d.senal.en_420(),
                 ycc: d.planos.iter().flatten().any(|p| ventana::es_ycc(p.fuente.imagen.formato)),
                 escalas: self.escalas(d),
+                dsc: d.senal.dsc(),
             })
             .collect();
         if cargas.is_empty() { Ok(()) } else { salida::caben(&self.c, &cargas) }
@@ -690,6 +708,7 @@ impl Pantalla {
         for e in &idos {
             m.nucleo.cursor(e.cabeza, None);
             m.nucleo.variable(e.cabeza, None);
+            m.nucleo.compresion(e.cabeza, None);
             m.nucleo.pantalla(e.cabeza, 0);
             let otras = self.encendidos.iter().filter(|x| x.codificador == e.codificador).fold(0, |m, x| m | 1u32 << x.cabeza);
             let protocolo = if otras == 0 { 0 } else { self.tomas[e.toma].vias[e.via].senal_nucleo(0, false) };
@@ -699,6 +718,9 @@ impl Pantalla {
         for e in &idos {
             let (b, g) = (&self.c.rm.b, self.c.rm.b.chip.generacion);
             anotar(paquetes::quitar(&b.r, g, e.cabeza));
+            if e.deseo.senal.frl.is_some() {
+                anotar(frl::configurar(&self.o, e.id, 0));
+            }
             if e.reparto.is_some() {
                 anotar(self.soltar_rama(e));
             }
@@ -749,18 +771,18 @@ impl Pantalla {
             if !v.es_dp() {
                 if s.hdmi {
                     if let Some(m) = &s.monitor {
-                        v.encender_hdmi(&self.o, m)?;
+                        v.encender_hdmi(&self.o, m, s.frl.map_or(0, |f| f.capacidades))?;
                     }
                 }
                 return Ok((v.id, None));
             }
             if camino.is_none() {
-                v.entrenar(&self.o, interno, s.modo.reloj_khz, s.bits, false)?;
-                v.configurar_flujo(&self.o, cabeza, &s.modo, s.bits)?;
+                v.entrenar(&self.o, interno, s.modo.reloj_khz, s.bpp_16(), s.dsc_dp.is_some(), false)?;
+                v.configurar_flujo(&self.o, cabeza, &s.modo, s.bpp_16(), s.dsc_dp.is_some())?;
                 return Ok((v.id, None));
             }
             if !ya {
-                v.entrenar(&self.o, interno, 0, 8, true)?;
+                v.entrenar(&self.o, interno, 0, 8 * 48, false, true)?;
             }
             let id = v.pedir_rama(&self.o)?;
             Ok((id, Some(self.repartir_rama(toma, via, cabeza, &s)?)))
@@ -792,13 +814,17 @@ impl Pantalla {
         });
         let n = self.encendidos.len() - 1;
         self.mandar_paquetes(n)?;
-        let protocolo = self.tomas[toma].vias[via].senal_nucleo(s.modo.reloj_khz, s.hdmi);
+        let protocolo = match s.frl {
+            Some(_) => frl::PROTOCOLO,
+            None => self.tomas[toma].vias[via].senal_nucleo(s.modo.reloj_khz, s.hdmi),
+        };
         let juntas = self.encendidos.iter().filter(|e| e.codificador == codificador).fold(0, |m, e| m | 1u32 << e.cabeza);
         let matriz = d.matriz.as_ref().map(curva::matriz).transpose()?;
         let Some(m) = self.motor.as_mut() else { return Ok(()) };
         let mas_fina = d.planos.iter().flatten().any(|p| p.fuente.imagen.formato.bits() > s.bits);
         m.nucleo.senal(cabeza, &Senal { modo: s.modo, bits: s.bits, trama: mas_fina, salida: s.salida() });
         m.nucleo.curva(cabeza, &curva, matriz.as_ref());
+        m.nucleo.compresion(cabeza, s.dsc().as_ref());
         for (k, p) in d.planos.iter().enumerate() {
             let ycc = p.as_ref().is_some_and(|p| ventana::es_ycc(p.fuente.imagen.formato));
             m.nucleo.formatos(cabeza * nucleo::VENTANAS + k as u32, ycc);
@@ -815,6 +841,10 @@ impl Pantalla {
         let Some(m) = self.motor.as_mut() else { return Ok(()) };
         m.nucleo.actualizar(ventanas, 0, true)?;
         m.nucleo.termino().map_err(|f| f.en(&format!("encender el conector {}", d.conector)))?;
+        // FRL se entrena con la cabeza ya dando la señal.
+        if let Some(f) = s.frl {
+            frl::configurar(&self.o, id, f.velocidad)?;
+        }
         self.confirmar_rama(n, camino.as_deref())?;
         if d.variable { self.fijar_variable(n, d) } else { Ok(()) }
     }
@@ -1282,7 +1312,7 @@ impl Pantalla {
                 conector: e.deseo.conector,
                 modo: s.modo,
                 senal: senal(&self.tomas[e.toma], dp, s.hdmi),
-                reloj_khz: if dp { s.modo.reloj_khz } else { s.tmds_khz() },
+                reloj_khz: if dp || s.frl.is_some() { s.modo.reloj_khz } else { s.tmds_khz() },
                 superficie: e.deseo.planos[0].as_ref().and_then(|p| superficie(&p.fuente.imagen)),
             }
         };
@@ -1315,6 +1345,8 @@ impl Pantalla {
                 hdr: None,
                 monitor,
                 hdmi,
+                frl: None,
+                dsc_dp: None,
             };
             let plano = f.puesta.imagen.map(|imagen| Plano {
                 fuente: Fuente { imagen, sosten: None },

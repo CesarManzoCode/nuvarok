@@ -8,7 +8,9 @@ use controlador::familias::video::{Codificacion, Colorimetria, EnPantalla, Encen
 use controlador::{Causa, Fallo};
 use pantalla::edid::Edid;
 
+use crate::imagen::compresion::Compresion;
 use crate::imagen::curva::Salida;
+use crate::imagen::frl::Frl;
 use crate::imagen::ventana::{Escala, Imagen};
 use crate::memoria::BuferVideo;
 
@@ -47,9 +49,22 @@ pub struct Eleccion {
     pub hdr: Option<MetadatosHdr>,
     pub monitor: Option<Edid>,
     pub hdmi: bool,
+    /// Por HDMI, el enlace FRL; `None` es TMDS.
+    pub frl: Option<Frl>,
+    /// La compresión de DisplayPort; la de HDMI va con su enlace.
+    pub dsc_dp: Option<Compresion>,
 }
 
 impl Eleccion {
+    pub fn dsc(&self) -> Option<Compresion> {
+        self.dsc_dp.or_else(|| self.frl.and_then(|f| f.dsc))
+    }
+
+    /// Bits por píxel que viajan por DisplayPort, en dieciseisavos.
+    pub fn bpp_16(&self) -> u32 {
+        self.dsc_dp.map_or(u32::from(self.bits) * 48, |d| u32::from(d.bpp_16))
+    }
+
     pub fn en_420(&self) -> bool {
         self.codificacion == Codificacion::Ycc420
     }
@@ -78,6 +93,8 @@ pub struct Cable {
     pub dp: bool,
     pub tmds_maximo_khz: u32,
     pub hace_420: bool,
+    /// Si la gráfica y el monitor tienen HDMI FRL.
+    pub frl: bool,
     /// El modo que dejó puesto el firmware en ese conector.
     pub firmware: Option<Modo>,
 }
@@ -131,22 +148,29 @@ pub fn elegir(e: &Encender, monitor: Option<Edid>, c: &Cable) -> Result<Eleccion
             return Err(no("HDR por una DVI"));
         }
     }
-    let cabe = |en_420: bool| c.dp || tmds_khz(m.reloj_khz, bits, en_420) <= c.tmds_maximo_khz;
-    let puede_420 = hdmi && c.hace_420 && en_420 && cabe(true);
-    let codificacion = match e.codificacion {
-        Codificacion::Automatica if cabe(false) && (!en_420 || igual(&monitor.as_ref().map(Edid::modos).unwrap_or_default())) => Codificacion::Rgb,
-        Codificacion::Automatica if puede_420 => Codificacion::Ycc420,
-        Codificacion::Automatica => return Err(no("no cabe en el cable")),
-        Codificacion::Rgb if cabe(false) => Codificacion::Rgb,
-        Codificacion::Ycc444 if hdmi && cabe(false) && monitor.as_ref().is_some_and(|x| x.cta.ycbcr_444) => Codificacion::Ycc444,
-        Codificacion::Ycc420 if puede_420 => Codificacion::Ycc420,
-        otra => return Err(no(&format!("la codificación {:?} por este cable", otra))),
+    // Primero con lo que hay sin FRL, para que lo que ya cabe se ponga igual.
+    let escoger = |sin_limite: bool| {
+        let cabe = |en_420: bool| sin_limite || c.dp || tmds_khz(m.reloj_khz, bits, en_420) <= c.tmds_maximo_khz;
+        let puede_420 = hdmi && c.hace_420 && en_420 && cabe(true);
+        Ok(match e.codificacion {
+            Codificacion::Automatica if cabe(false) && (!en_420 || igual(&monitor.as_ref().map(Edid::modos).unwrap_or_default())) => Codificacion::Rgb,
+            Codificacion::Automatica if puede_420 => Codificacion::Ycc420,
+            Codificacion::Automatica => return Err(no("no cabe en el cable")),
+            Codificacion::Rgb if cabe(false) => Codificacion::Rgb,
+            Codificacion::Ycc444 if hdmi && cabe(false) && monitor.as_ref().is_some_and(|x| x.cta.ycbcr_444) => Codificacion::Ycc444,
+            Codificacion::Ycc420 if puede_420 => Codificacion::Ycc420,
+            otra => return Err(no(&format!("la codificación {:?} por este cable", otra))),
+        })
+    };
+    let codificacion = match escoger(false) {
+        Err(_) if hdmi && c.frl => escoger(true)?,
+        r => r?,
     };
     let colorimetria = e.colorimetria;
     if colorimetria != Colorimetria::Normal && !hdmi {
         return Err(no("otra colorimetría que la normal fuera de HDMI"));
     }
-    Ok(Eleccion { modo: m, bits, codificacion, colorimetria, hdr: e.hdr, monitor, hdmi })
+    Ok(Eleccion { modo: m, bits, codificacion, colorimetria, hdr: e.hdr, monitor, hdmi, frl: None, dsc_dp: None })
 }
 
 /// Una pantalla como se la quiere.
