@@ -37,6 +37,8 @@ el servicio y quien lo usa los toman de este crate.
 - `terminal`: el canal entre una terminal y su programa (texto con secuencias de
   xterm hacia la terminal; teclas, tamaño, ratón, foco, pegado y respuestas
   hacia el programa, los últimos solo si los pidió).
+- `integracion`: los mensajes entre el servicio de integración con el anfitrión, `sistema` y
+  el escritorio, y si hay anfitrión.
 
 ## Se toca libremente
 Ayudas de los clientes.

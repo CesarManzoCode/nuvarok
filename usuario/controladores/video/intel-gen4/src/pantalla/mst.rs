@@ -163,6 +163,7 @@ impl Pantalla {
                 self.conectores.push(Conector {
                     salida,
                     panel: None,
+                    dsi: None,
                     nativo: None,
                     rama: Some(Rama { padre, camino }),
                     mst: None,
@@ -325,7 +326,7 @@ impl Pantalla {
         regs.escribir(base + 0x40, l.0);
         regs.escribir(base + 0x44, l.1);
         tiempos::escribir(regs, base, &modo);
-        tiempos::sin_corrimiento(regs, base);
+        tiempos::corrimiento(regs, base, &modo, false);
         planos::ajustar(&chip, regs, t, fuente, (modo.ancho, modo.alto));
         planos::apagar(&chip, regs, t);
         let reg = modeset::conf(&chip, t);
@@ -353,7 +354,7 @@ impl Pantalla {
             regs.escribir(reg, valor | tiempos::PIPECONF_ENCENDER);
             regs.esperar("que arranque la tubería", reg, tiempos::PIPECONF_ENCENDIDA, tiempos::PIPECONF_ENCENDIDA, 100_000)
         })();
-        self.puestas[i] = Some(Puesta { tuberia: t, trans: t, modo, fuente, imagen: None, cursor: None, posicion: (0, 0), encima: None });
+        self.puestas[i] = Some(Puesta { tuberia: t, trans: t, modo, fuente, imagen: None, cursor: None, posicion: (0, 0), encima: None, matriz: None });
         if let Err(f) = r {
             let mut texto = format!("no se pudo encender {}×{} por MST: {}", modo.ancho, modo.alto, f.texto);
             if let Err(a) = self.apagar(regs, i) {

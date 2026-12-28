@@ -10,6 +10,7 @@ use biblioteca as nv;
 use controlador::familias::entrada::luz;
 use entorno::Tecla;
 use entorno::bloqueo::Aviso as AvisoDeBloqueo;
+use entorno::integracion::Mensaje;
 use entorno::llamar::{Fallo, borrar};
 use entorno::servidor::{Atender, Servidor};
 use entorno::sistema::{self, energia};
@@ -56,6 +57,7 @@ const SERVICIOS: &[&str] = &[
     "hora.elf",
     "impresion.elf",
     "inicio.elf",
+    "integracion.elf",
     "politica-energia.elf",
     "red.elf",
     "respaldo.elf",
@@ -187,6 +189,9 @@ pub struct Estado {
     linux: Vec<(u32, Canal, u64)>,
     /// La clave con la que se observa a `distribuciones.elf`.
     clave_distribuciones: Option<u64>,
+    /// La de `capas.elf` y cuántas veces se la volvió a levantar.
+    clave_capas: Option<u64>,
+    reintentos_capas: u32,
     /// Sesiones que ya abrieron su intérprete.
     con_interprete: Vec<u32>,
     cpu_antes: (u64, u64),
@@ -253,6 +258,8 @@ impl Estado {
             tras_instalar: None,
             linux: Vec::new(),
             clave_distribuciones: None,
+            clave_capas: None,
+            reintentos_capas: 0,
             con_interprete: Vec::new(),
             cpu_antes: (0, 0),
             llave_consola: None,
@@ -293,7 +300,8 @@ impl Estado {
         }
         self.llave_consola = None;
         self.revocar_de(s, None);
-        if let Some(clave) = self.clave_distribuciones.take() {
+        // Al soltar los servicios `capas` termina porque se le pide: no es una caída.
+        for clave in [self.clave_distribuciones.take(), self.clave_capas.take()].into_iter().flatten() {
             let _ = s.puerto.cancelar_espera(clave);
         }
         if let Some(m) = self.maquina.take() {
@@ -315,6 +323,8 @@ impl Estado {
         }
         self.maquina = Some(m);
         self.observar_distribuciones(s);
+        self.reintentos_capas = 0;
+        self.observar_capas(s);
         if let Err(t) = self.lanzar_aplicador(s) {
             println!("sistema: la configuración de la máquina no se aplica: {}", t);
         }
@@ -472,6 +482,46 @@ impl Estado {
         self.cerrar_todo(s);
         self.levantar(s, Para::Arranque);
         self.entrada(s);
+    }
+
+    fn observar_capas(&mut self, s: &mut Servidor) {
+        let clave = self.clave();
+        let Some((_, proceso, _)) = self.maquina.as_ref().and_then(|m| m.capas.as_ref()) else { return };
+        match s.observar(proceso, clave, senales::TERMINADO) {
+            Ok(()) => self.clave_capas = Some(clave),
+            Err(e) => println!("sistema: no se pudo vigilar capas.elf: {} ({:?})", e.nombre(), e),
+        }
+    }
+
+    /// `capas` no sostiene la sesión: se levanta otra y se le da al ancla, sin
+    /// tocar los demás servicios. Lo que tuviera armado se pierde y se dice.
+    fn capas_caido(&mut self, s: &mut Servidor) {
+        if let Some(clave) = self.clave_capas.take() {
+            let _ = s.puerto.cancelar_espera(clave);
+        }
+        let Some(m) = self.maquina.as_mut() else { return };
+        let Some((_, p, _)) = m.capas.take() else { return };
+        println!("\nsistema: capas.elf terminó con el código {}", p.codigo_salida().unwrap_or(-1));
+        if self.reintentos_capas >= REINTENTOS {
+            println!("sistema: ya se volvió a levantar {} veces; se queda así: no se podrán armar volúmenes hasta reiniciar.", REINTENTOS);
+        } else {
+            self.reintentos_capas += 1;
+            match levantar::lanzar_capas(&self.base) {
+                Ok(c) => m.capas = Some(c),
+                Err(t) => println!("sistema: capas no se volvió a levantar: {}", t),
+            }
+        }
+        let canal = m.capas.as_ref().and_then(|c| {
+            c.0.conectar_canal(false).map_err(|e| println!("sistema: otra conexión con capas: {}", e)).ok()
+        });
+        if let Some(a) = &m.ancla {
+            match a.capas(canal.as_ref()) {
+                Ok(perdido) => perdido.iter().for_each(|t| println!("sistema: {}", t)),
+                Err(f) => println!("sistema: el ancla no cambió de capas: {}", f),
+            }
+        }
+        self.observar_capas(s);
+        self.repintar();
     }
 
     // ---- Linux --------------------------------------------------------------
@@ -1087,9 +1137,32 @@ impl Estado {
         }
         let (nuestro, suyo) = base::par()?;
         adjuntos.push((String::from(entorno::sesion::BLOQUEO), suyo.en_manija()));
+        match self.integrar(sesion) {
+            Ok(Some(c)) => adjuntos.push((String::from(entorno::sesion::INTEGRACION), c.en_manija())),
+            Ok(None) => {}
+            Err(e) => println!("sistema: el escritorio va sin integración con el anfitrión: {}", e),
+        }
         self.escritorio = Some(self.lanzar(s, sesion, ESCRITORIO, &[], adjuntos, 0, Rol::Escritorio)?);
         self.al_escritorio = Some(nuestro);
         Ok(())
+    }
+
+    /// Dentro de una máquina virtual, le dice a `integracion` quién entra al
+    /// escritorio y devuelve el canal que es para él.
+    fn integrar(&self, sesion: u32) -> Result<Option<Canal>, String> {
+        let Some(servicio) = &self.base.integracion else { return Ok(None) };
+        let Some(entra) = self.sesiones.iter().find(|x| x.id == sesion) else { return Ok(None) };
+        let dueno = levantar::conexion_archivos(&self.archivos)?;
+        let suya = levantar::conexion_archivos(&entra.archivos)?;
+        let (escritorio, del_servicio) = base::par()?;
+        let mandar = |m: Mensaje, manijas: Vec<Manija>| {
+            servicio
+                .escribir_moviendo(&m.escribir(), manijas)
+                .map_err(|e| format!("CanalEscribir: {} ({:?})", e.error.nombre(), e.error))
+        };
+        mandar(Mensaje::Archivos, vec![dueno.en_manija()])?;
+        mandar(Mensaje::Sesion { persona: entra.persona.clone() }, vec![suya.en_manija(), del_servicio.en_manija()])?;
+        Ok(Some(escritorio))
     }
 
     fn programa_terminado(&mut self, s: &mut Servidor, clave: u64) {
@@ -1867,6 +1940,8 @@ impl Atender for Estado {
                     }
                 } else if self.clave_distribuciones == Some(clave) {
                     self.distribuciones_caido(s);
+                } else if self.clave_capas == Some(clave) {
+                    self.capas_caido(s);
                 } else if self.servicios.iter().any(|x| x.0 == clave) {
                     self.servicio_caido(s, clave);
                 } else if !self.revocar(s, clave) {

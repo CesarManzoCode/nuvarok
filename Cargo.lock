@@ -39,6 +39,7 @@ dependencies = [
  "disco",
  "entrada",
  "impresion",
+ "integracion",
  "red",
  "sonido",
  "usb",
@@ -72,6 +73,7 @@ dependencies = [
 name = "archivos"
 version = "0.1.0"
 dependencies = [
+ "archivos-remotos",
  "biblioteca",
  "btrfs",
  "comun",
@@ -82,6 +84,14 @@ dependencies = [
  "ntfs",
  "udf",
  "usb",
+]
+
+[[package]]
+name = "archivos-remotos"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun",
 ]
 
 [[package]]
@@ -261,6 +271,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "codecs-soc"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "soundwire",
+]
+
+[[package]]
 name = "compresion"
 version = "0.1.0"
 
@@ -299,6 +318,13 @@ dependencies = [
  "biblioteca",
  "comun-buses",
  "controlador",
+]
+
+[[package]]
+name = "comun-rutas"
+version = "0.1.0"
+dependencies = [
+ "comun",
 ]
 
 [[package]]
@@ -344,6 +370,7 @@ dependencies = [
  "biblioteca",
  "cargador-dinamico",
  "comun",
+ "entorno",
  "paquete-controladores",
 ]
 
@@ -387,7 +414,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-almacenamiento-buslogic"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "hba",
+ "scsi",
+]
+
+[[package]]
 name = "ctl-almacenamiento-hpsa"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "hba",
+ "scsi",
+]
+
+[[package]]
+name = "ctl-almacenamiento-hv-storvsc"
 version = "0.1.0"
 dependencies = [
  "biblioteca",
@@ -474,6 +521,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-almacenamiento-pvscsi"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "hba",
+ "scsi",
+]
+
+[[package]]
 name = "ctl-almacenamiento-rtsx-pci"
 version = "0.1.0"
 dependencies = [
@@ -548,6 +605,35 @@ dependencies = [
  "controlador",
  "scsi",
  "usb-almacen",
+]
+
+[[package]]
+name = "ctl-almacenamiento-virtio-blk"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-virtio",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-almacenamiento-virtio-scsi"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-virtio",
+ "controlador",
+ "hba",
+ "scsi",
+]
+
+[[package]]
+name = "ctl-almacenamiento-xen-blkfront"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "xen-anillo",
 ]
 
 [[package]]
@@ -905,6 +991,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-entrada-anfitrion"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
 name = "ctl-entrada-apple-spi"
 version = "0.1.0"
 dependencies = [
@@ -1022,6 +1116,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-entrada-hv-raton"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "hid",
+]
+
+[[package]]
+name = "ctl-entrada-hv-teclado"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "ps2",
+]
+
+[[package]]
 name = "ctl-entrada-i8042"
 version = "0.1.0"
 dependencies = [
@@ -1132,6 +1244,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-entrada-virtio-input"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun-virtio",
+ "controlador",
+ "evdev",
+]
+
+[[package]]
 name = "ctl-entrada-volantes"
 version = "0.1.0"
 dependencies = [
@@ -1160,6 +1282,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-entrada-xen-vkbd"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "evdev",
+]
+
+[[package]]
 name = "ctl-impresion-ipp-usb"
 version = "0.1.0"
 dependencies = [
@@ -1175,6 +1306,52 @@ dependencies = [
  "biblioteca",
  "controlador",
  "impresion-usb",
+]
+
+[[package]]
+name = "ctl-integracion-hyperv"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-integracion-spice"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-integracion-vbox"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun",
+ "comun-rutas",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-integracion-virtio-fs"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun",
+ "comun-virtio",
+ "controlador",
+]
+
+[[package]]
+name = "ctl-integracion-vmware"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun",
+ "comun-rutas",
+ "controlador",
 ]
 
 [[package]]
@@ -2162,6 +2339,18 @@ version = "0.1.0"
 dependencies = [
  "biblioteca",
  "controlador",
+ "xen-anillo",
+]
+
+[[package]]
+name = "ctl-sonido-amd-acp"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "codecs-soc",
+ "controlador",
+ "sof",
+ "soundwire",
 ]
 
 [[package]]
@@ -2201,6 +2390,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-sonido-codecs"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "codecs-soc",
+ "controlador",
+]
+
+[[package]]
 name = "ctl-sonido-conexant"
 version = "0.1.0"
 dependencies = [
@@ -2233,6 +2431,7 @@ dependencies = [
  "biblioteca",
  "codec-hda",
  "controlador",
+ "hda-comun",
 ]
 
 [[package]]
@@ -2260,6 +2459,19 @@ dependencies = [
  "biblioteca",
  "codec-hda",
  "controlador",
+]
+
+[[package]]
+name = "ctl-sonido-intel-dsp"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "codec-hda",
+ "codecs-soc",
+ "controlador",
+ "hda-comun",
+ "sof",
+ "soundwire",
 ]
 
 [[package]]
@@ -2595,12 +2807,48 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-wifi-ath10k"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "qualcomm-wifi",
+]
+
+[[package]]
+name = "ctl-wifi-ath11k"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "qualcomm-wifi",
+]
+
+[[package]]
+name = "ctl-wifi-ath12k"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "qualcomm-wifi",
+]
+
+[[package]]
 name = "ctl-wifi-ath5k"
 version = "0.1.0"
 dependencies = [
  "atheros-hal",
  "biblioteca",
  "controlador",
+]
+
+[[package]]
+name = "ctl-wifi-ath6kl"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "qualcomm-wifi",
 ]
 
 [[package]]
@@ -2828,6 +3076,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "evdev"
+version = "0.1.0"
+dependencies = [
+ "controlador",
+]
+
+[[package]]
 name = "ext4"
 version = "0.1.0"
 dependencies = [
@@ -2858,6 +3113,15 @@ dependencies = [
  "biblioteca",
  "controlador",
  "scsi",
+]
+
+[[package]]
+name = "hda-comun"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "codec-hda",
+ "controlador",
 ]
 
 [[package]]
@@ -2979,6 +3243,19 @@ dependencies = [
  "fat",
  "teclado",
  "usuarios",
+]
+
+[[package]]
+name = "integracion"
+version = "0.1.0"
+dependencies = [
+ "administrador",
+ "archivos",
+ "archivos-remotos",
+ "biblioteca",
+ "comun",
+ "controlador",
+ "entorno",
 ]
 
 [[package]]
@@ -3250,6 +3527,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "qualcomm-wifi"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
 name = "raid"
 version = "0.1.0"
 dependencies = [
@@ -3375,12 +3660,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "sof"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
 name = "sonido"
 version = "0.1.0"
 dependencies = [
  "administrador",
  "biblioteca",
+ "codecs-soc",
  "comun",
+ "controlador",
+]
+
+[[package]]
+name = "soundwire"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
  "controlador",
 ]
 
@@ -3570,5 +3872,12 @@ name = "wmi"
 version = "0.1.0"
 dependencies = [
  "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "xen-anillo"
+version = "0.1.0"
+dependencies = [
  "controlador",
 ]

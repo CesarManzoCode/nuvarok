@@ -214,7 +214,7 @@ Textos, plazos, y agregar versiones de bloques.
   - Codificar: cuadros B, varias rebanadas o mosaicos, VBAQ y pre-codificación, control de la tasa de
     cuadros (se cuenta a 30), recortar el origen y, en el VCE, H.265. Las capacidades se anuncian sin
     mirar la versión del firmware: si no la admite, abrir falla.
-- La pantalla no lee la memoria importada de otra gráfica: hay que copiarla. El servicio `video` todavía no usa `importar`.
+- La pantalla no lee la memoria importada de otra gráfica: hay que copiarla. El servicio [video](video.md) la copia.
 
 ## Pruebas
 Las de cada parte, por `ControladorVideo::probar`, en la sección «video» de

@@ -1026,6 +1026,14 @@ fn log2_arriba(n: u64) -> u32 {
 /// metadatos con el candado de la zona tomado: es lento y conviene pedirlas
 /// temprano, como hacen los grandes.
 pub fn reservar_contiguas(paginas: usize, zona: Zona, alineacion: u64) -> Result<DirFisica, Error> {
+    reservar_contiguas_bajo(paginas, zona, alineacion, u64::MAX)
+}
+
+/// Como `reservar_contiguas`, con todo el rango por debajo de la dirección
+/// física `tope` (`u64::MAX`: sin más límite que la zona), para los aparatos que
+/// no llegan al final de su zona. Con un tope se busca siempre desde abajo,
+/// recorriendo los metadatos.
+pub fn reservar_contiguas_bajo(paginas: usize, zona: Zona, alineacion: u64, tope: u64) -> Result<DirFisica, Error> {
     if paginas == 0 || !alineacion.is_power_of_two() {
         return Err(Error::ArgumentoInvalido);
     }
@@ -1036,10 +1044,11 @@ pub fn reservar_contiguas(paginas: usize, zona: Zona, alineacion: u64) -> Result
     let alineacion_paginas = (alineacion / PAGINA).max(1);
     let orden = log2_arriba(paginas);
     for intento in 0..2 {
-        let hallado = if orden <= MAX_ORDEN && alineacion_paginas <= 1u64 << orden {
+        // Las listas por orden dan cualquier bloque de la zona: con tope no sirven.
+        let hallado = if tope == u64::MAX && orden <= MAX_ORDEN && alineacion_paginas <= 1u64 << orden {
             contiguas_por_orden(paginas, orden, zona)
         } else {
-            contiguas_por_busqueda(paginas, alineacion_paginas, zona)
+            contiguas_por_busqueda(paginas, alineacion_paginas, zona, tope / PAGINA)
         };
         if let Some(pfn) = hallado {
             marcar_contiguas(pfn, paginas);
@@ -1086,9 +1095,10 @@ fn bloque_libre_que_contiene(pfn: u64) -> Option<(u64, u32)> {
     })
 }
 
-fn contiguas_por_busqueda(paginas: u64, alineacion: u64, zona: Zona) -> Option<u64> {
+fn contiguas_por_busqueda(paginas: u64, alineacion: u64, zona: Zona, tope_pfn: u64) -> Option<u64> {
     for (nodo, z) in lugares(zona, nodo_actual()) {
         let (desde, hasta) = z.rango_pfn();
+        let hasta = hasta.min(tope_pfn);
         let mut l = ZONAS[nodo][z.indice()].lock();
         for g in segmentos().lista() {
             let (mut a, b) = (g.pfn_inicio.max(desde), g.fin().min(hasta));

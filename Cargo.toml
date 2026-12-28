@@ -20,10 +20,12 @@ members = [
     "usuario/wifi-seguridad",
     "usuario/wifi",
     "usuario/archivos",
+    "usuario/archivos-remotos",
     "usuario/usuarios",
     "usuario/usb",
     "usuario/entrada",
     "usuario/anfitrion",
+    "usuario/integracion",
     "usuario/buses",
     "usuario/modem",
     "usuario/camara",
@@ -32,6 +34,8 @@ members = [
     "usuario/catalogo",
     "usuario/controladores-comun/codec-hda",
     "usuario/controladores-comun/usb-midi",
+    "usuario/controladores-comun/hda",
+    "usuario/controladores-comun/rutas",
     # Los módulos de controlador: usuario/controladores/<familia>/<nombre>.
     "usuario/controladores/*/*",
     # Lo que comparten varios módulos de una familia.
@@ -122,8 +126,12 @@ members = [
     "usuario/huella",
     "usuario/controladores-comun/lector-huella",
     "usuario/controladores-comun/intel-wifi",
+    "usuario/controladores-comun/soundwire",
+    "usuario/controladores-comun/sof",
+    "usuario/controladores-comun/codecs-soc",
     "usuario/controladores-comun/atheros-hal",
     "usuario/controladores-comun/realtek-wifi",
+    "usuario/controladores-comun/qualcomm-wifi",
 ]
 
 [workspace.package]

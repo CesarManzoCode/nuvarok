@@ -4,7 +4,7 @@
 //! mensaje inicial (`papel::CANAL`): `disco`, su primera conexión (la que puede
 //! escribir); `administrador`, una conexión con el administrador de aparatos, y
 //! `catalogo`, de donde salen los módulos que manejan cada controlador. Y un
-//! recurso (`papel::RECURSO`), `puertos-disco`.
+//! los recursos de `disco::RECURSOS` (`papel::RECURSO`).
 //!
 //! # Lo que decide este servicio
 //! - Maneja todo aparato al que el catálogo le da un módulo de la familia
@@ -25,10 +25,12 @@
 extern crate alloc;
 
 use biblioteca as nv;
+use alloc::string::String;
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 
 use controlador::catalogo::Cliente as Catalogo;
-use disco::{NOMBRE_CANAL, NOMBRE_CANAL_ADMINISTRADOR, NOMBRE_CANAL_CATALOGO, RECURSO_PUERTOS, servir};
+use disco::{NOMBRE_CANAL, NOMBRE_CANAL_ADMINISTRADOR, NOMBRE_CANAL_CATALOGO, RECURSOS, servir};
 use nv::interfaz::{TipoObjeto, papel};
 use nv::{Canal, Error, Inicio, Recurso, eprintln};
 
@@ -55,12 +57,12 @@ fn principal(mut inicio: Inicio) -> i64 {
         return -(Error::NoEncontrado as i64);
     };
     let catalogo = canal_inicial(&mut inicio, NOMBRE_CANAL_CATALOGO).map(|c| Arc::new(Catalogo::nuevo(c)));
-    let puertos = match inicio.tomar_papel(papel::RECURSO, Some(RECURSO_PUERTOS)) {
-        Some(m) if m.tipo == Some(TipoObjeto::Recurso) => Some(Recurso::desde_manija(m.manija)),
-        _ => {
-            eprintln!("disco: el mensaje inicial no trae el recurso «{}»: un IDE en modo compatible no tendrá sus puertos", RECURSO_PUERTOS);
-            None
+    let mut recursos = Vec::new();
+    for (_, nombre) in RECURSOS {
+        match inicio.tomar_papel(papel::RECURSO, Some(nombre)) {
+            Some(m) if m.tipo == Some(TipoObjeto::Recurso) => recursos.push((String::from(nombre), Recurso::desde_manija(m.manija))),
+            _ => eprintln!("disco: el mensaje inicial no trae el recurso «{}», para los IDE en modo compatible", nombre),
         }
-    };
-    servir(canal, administrador, catalogo, puertos)
+    }
+    servir(canal, administrador, catalogo, recursos)
 }

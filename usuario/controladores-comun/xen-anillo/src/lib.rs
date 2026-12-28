@@ -1,11 +1,13 @@
 //! El lado propio de un anillo compartido de Xen: una página con los índices de
-//! pedidos y respuestas y 256 entradas que se usan para los dos.
+//! pedidos y respuestas y una cantidad de entradas (potencia de dos) que se usan
+//! para los dos. Declaración: `docs/declaraciones/xen-anillo.md`.
+
+#![no_std]
 
 use core::sync::atomic::{AtomicU32, Ordering, fence};
 
 use controlador::Fallo;
 
-pub const ENTRADAS: u32 = 256;
 const PEDIDOS: usize = 0;
 const EVENTO_DE_PEDIDOS: usize = 4;
 const RESPUESTAS: usize = 8;
@@ -15,6 +17,7 @@ const PRIMERA: usize = 64;
 pub struct Anillo {
     base: usize,
     paso: usize,
+    entradas: u32,
     /// Pedidos puestos, publicados o no.
     pub puestos: u32,
     /// Respuestas consumidas.
@@ -22,15 +25,16 @@ pub struct Anillo {
 }
 
 impl Anillo {
-    /// Deja la página vacía. `paso` es el largo de una entrada.
+    /// Deja la página vacía. `paso` es el largo de una entrada y `entradas`,
+    /// una potencia de dos, cuántas hay.
     ///
     /// # Seguridad
     /// `base` son 4096 bytes mapeados para leer y escribir mientras exista, y
-    /// `64 + 256 * paso` cabe en ellos.
-    pub unsafe fn nuevo(base: usize, paso: usize) -> Anillo {
+    /// `64 + entradas * paso` cabe en ellos.
+    pub unsafe fn nuevo(base: usize, paso: usize, entradas: u32) -> Anillo {
         // SEGURIDAD: la página entera es propia y nadie más la ve todavía.
         unsafe { core::ptr::write_bytes(base as *mut u8, 0, 4096) };
-        let a = Anillo { base, paso, puestos: 0, vistas: 0 };
+        let a = Anillo { base, paso, entradas, puestos: 0, vistas: 0 };
         a.indice(EVENTO_DE_PEDIDOS).store(1, Ordering::Relaxed);
         a.indice(EVENTO_DE_RESPUESTAS).store(1, Ordering::Release);
         a
@@ -42,12 +46,12 @@ impl Anillo {
     }
 
     fn entrada(&self, i: u32) -> usize {
-        self.base + PRIMERA + (i % ENTRADAS) as usize * self.paso
+        self.base + PRIMERA + (i % self.entradas) as usize * self.paso
     }
 
     /// Entradas donde todavía se puede poner un pedido.
     pub fn libres(&self) -> u32 {
-        ENTRADAS.saturating_sub(self.puestos.wrapping_sub(self.vistas))
+        self.entradas.saturating_sub(self.puestos.wrapping_sub(self.vistas))
     }
 
     pub fn poner(&mut self, pedido: &[u8]) {
@@ -79,8 +83,8 @@ impl Anillo {
     }
 
     /// La siguiente respuesta. Solo tras ver que hay pendientes.
-    pub fn sacar(&mut self) -> [u8; 8] {
-        let mut r = [0u8; 8];
+    pub fn sacar<const N: usize>(&mut self) -> [u8; N] {
+        let mut r = [0u8; N];
         let largo = r.len().min(self.paso);
         // SEGURIDAD: dentro de la entrada; se copia antes de mirarla.
         unsafe { core::ptr::copy_nonoverlapping(self.entrada(self.vistas) as *const u8, r.as_mut_ptr(), largo) };

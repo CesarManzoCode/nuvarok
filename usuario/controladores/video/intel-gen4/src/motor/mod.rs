@@ -8,8 +8,10 @@
 //! Al final de cada uno el motor escribe su número, que es como se sabe que
 //! terminó; si deja de avanzar, se reinicia y sus trabajos fallan.
 
+mod ilk;
 mod anillo;
 mod contexto;
+mod dibujo;
 pub mod energia;
 mod operaciones;
 pub mod ordenes;
@@ -31,6 +33,7 @@ use crate::mmio::Mmio;
 use anillo::Anillo;
 use contexto::Contexto;
 use energia::{Energia, poner, quitar};
+pub(crate) use contexto::PALABRAS_DE_LOTE_PROPIO;
 use ordenes::{Clase, FIN_DE_LOTE, NADA};
 use ppgtt::Ppgtt;
 
@@ -138,6 +141,13 @@ pub struct Motores {
     mapas: BTreeMap<(u32, u64), u32>,
     /// En G45 el reinicio va por la configuración PCI: lo hace el controlador.
     falta_reinicio_pci: bool,
+    /// Las hojas de estado de dibujo de cada contexto.
+    hojas: BTreeMap<u32, dibujo::Hojas>,
+    /// Lo mapeado en el espacio de dibujo del módulo: dirección → búfer y
+    /// largo.
+    internos: BTreeMap<u64, (u32, u64)>,
+    /// Ironlake: la imagen de energía y la de contexto que pide su RC6.
+    rc6_ilk: Option<(u64, u64)>,
 }
 
 fn hardware(texto: String) -> Fallo {
@@ -191,6 +201,9 @@ impl Motores {
             notas,
             mapas: BTreeMap::new(),
             falta_reinicio_pci: false,
+            hojas: BTreeMap::new(),
+            internos: BTreeMap::new(),
+            rc6_ilk: None,
         };
         m.preparar(regs)?;
         // El contexto del módulo: en gen 8 hace falta uno para cada motor, y
@@ -199,6 +212,9 @@ impl Motores {
         m.contextos.insert(DEL_MODULO, propio);
         let bases = m.bases();
         m.energia.activar(regs, &bases)?;
+        if let Err(f) = m.abrir_rc6_ilk(regs, bufers) {
+            m.notas.push(format!("FALLO al encender RC6: {}", f));
+        }
         notas_arranque.append(&mut m.notas.clone());
         Ok(m)
     }
@@ -374,7 +390,7 @@ impl Motores {
         // El lote: se copia en el primer hueco libre de los del contexto.
         let hueco = self.hueco(contexto)?;
         if let Some(t) = hueco.ocupado {
-            self.esperar(regs, t, PLAZO_US)?;
+            self.esperar_hueco(regs, t)?;
         }
         let mut lote = Vec::with_capacity(ordenes_del_lote.len() + 2);
         lote.extend_from_slice(ordenes_del_lote);
@@ -406,6 +422,9 @@ impl Motores {
                 self.cambiar_contexto(regs, bufers, &mut r, i, contexto)?;
             }
         }
+        if clase == Clase::Dibujo && generacion >= 7 {
+            ordenes::preparar_3d(&mut r, self.chip.plataforma, borrador);
+        }
         ordenes::saltar(&mut r, generacion, haswell, direccion_lote, cliente);
         ordenes::marcar(&mut r, clase, generacion, borrador, estado + MARCA as u64, marca);
 
@@ -428,6 +447,15 @@ impl Motores {
         self.ocupar_hueco(contexto, hueco.indice, trabajo)?;
         self.energia.trabajando(regs, true);
         Ok(trabajo)
+    }
+
+    /// Espera al trabajo que ocupa un hueco de lote. Uno que se perdió por un
+    /// cuelgue ya no lo usa: su error no impide volver a mandar (E-371).
+    fn esperar_hueco(&mut self, regs: &Mmio, trabajo: u64) -> Result<(), Fallo> {
+        match self.esperar(regs, trabajo, PLAZO_US) {
+            Err(f) if self.pendiente(trabajo) => Err(f),
+            _ => Ok(()),
+        }
     }
 
     /// Espera a que quepan `palabras` en un anillo.
@@ -626,6 +654,7 @@ impl Motores {
         if let Some(c) = self.contextos.remove(&id) {
             c.soltar(regs, bufers);
         }
+        self.soltar_hojas(regs, bufers, id);
         self.mapas.retain(|&(cliente, _), _| cliente != id);
         Ok(())
     }
@@ -709,6 +738,7 @@ impl Motores {
         if let Err(f) = self.terminar(regs) {
             notas.push(format!("FALLO al suspender los motores: {}", f));
         }
+        self.apagar_rc6_ilk(regs);
         self.energia.desactivar(regs);
         notas
     }
@@ -724,6 +754,7 @@ impl Motores {
             notas.push(format!("FALLO al detener los motores: {}", f));
             return notas;
         }
+        self.apagar_rc6_ilk(regs);
         for i in 0..self.motores.len() {
             let Some((clase, base)) = self.motores.get(i).map(|m| (m.clase, m.base)) else { continue };
             if self.chip.generacion() < 8 {
@@ -750,7 +781,8 @@ impl Motores {
         }
         self.preparar(regs)?;
         let bases = self.bases();
-        self.energia.reanudar(regs, &bases)
+        self.energia.reanudar(regs, &bases)?;
+        self.encender_rc6_ilk(regs)
     }
 
     pub fn describir(&self) -> String {
@@ -765,7 +797,8 @@ impl Motores {
                 m.reinicios
             ));
         }
-        s.push_str(&format!("\nclientes: {}", self.contextos.len().saturating_sub(1)));
+        let clientes = self.contextos.keys().filter(|&&c| c != DEL_MODULO && c != dibujo::INTERNO).count();
+        s.push_str(&format!("\nclientes: {}", clientes));
         for n in &self.notas {
             s.push_str(&format!("\nmotores: {}", n));
         }

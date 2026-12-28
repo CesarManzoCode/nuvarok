@@ -21,7 +21,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use comun::llamadas::{
-    CONTIGUA_BAJA,
+    CONTIGUA_BAJA, CONTIGUA_BAJA_2G,
     CLON_COPIA_AL_ESCRIBIR, CLON_REBANADA, Cache, Error, InfoRegion, MEMORIA_REDIMENSIONABLE, Manija,
     OperacionMemoria, OperacionPaginador, TipoObjeto, TipoRecurso, derechos, proteccion_base,
 };
@@ -262,9 +262,10 @@ pub fn memoria_fisica(marco: &mut MarcoInterrupcion) -> Resultado {
 /// reserva contigua y en cero; el dominio DMA la autoriza.
 pub fn memoria_contigua(marco: &mut MarcoInterrupcion) -> Resultado {
     let [dominio, largo, opciones, ..] = argumentos(marco);
-    let zona = match opciones {
-        0 => fisica::Zona::Normal,
-        o if o == u64::from(CONTIGUA_BAJA) => fisica::Zona::Dma32,
+    let (zona, tope) = match opciones {
+        0 => (fisica::Zona::Normal, u64::MAX),
+        o if o == u64::from(CONTIGUA_BAJA) => (fisica::Zona::Dma32, u64::MAX),
+        o if o == u64::from(CONTIGUA_BAJA_2G) => (fisica::Zona::Dma32, 1u64 << 31),
         _ => return Err(Error::ArgumentoInvalido),
     };
     let proceso = proceso()?;
@@ -272,7 +273,7 @@ pub fn memoria_contigua(marco: &mut MarcoInterrupcion) -> Resultado {
     if dominio.tipo() != TipoObjeto::DominioDma {
         return Err(Error::TipoIncorrecto);
     }
-    let memoria = ObjetoMemoria::nueva_contigua(largo, zona)?;
+    let memoria = ObjetoMemoria::nueva_contigua(largo, zona, tope)?;
     let d = derechos_de(&*memoria);
     Ok(Salida::uno(u64::from(agregar(&proceso, memoria, d)?)))
 }

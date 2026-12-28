@@ -115,6 +115,11 @@ impl PanelFijo {
         self.control(regs, FORZAR_VDD, 0);
     }
 
+    /// La tubería cuyo secuenciador maneja este panel, en los Atom.
+    pub fn tuberia(&self) -> usize {
+        self.canal
+    }
+
     /// Da corriente al panel y espera a que termine su secuencia.
     pub fn encender(&self, regs: &Mmio) -> Result<(), Fallo> {
         if self.encendido(regs) {

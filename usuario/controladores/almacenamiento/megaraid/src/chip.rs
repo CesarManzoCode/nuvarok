@@ -18,6 +18,8 @@ const AVISO_LIMPIAR: usize = 0xa0;
 /// El registro donde el firmware dice su estado.
 const ESTADO: usize = 0xb0;
 pub const DATOS_2: usize = 0xb4;
+/// En las Ventura, bits 16 a 24: cuánto mide el mapa de RAID, en 64 KiB.
+pub const DATOS_3: usize = 0xb8;
 const COLA_BAJA: usize = 0xc0;
 const COLA_ALTA: usize = 0xc4;
 const PUESTAS_COMBINADAS: usize = 0x30c;

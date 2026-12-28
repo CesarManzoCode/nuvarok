@@ -14,7 +14,8 @@ use crate::broadcom::Broadcom;
 use crate::d11::*;
 use crate::dma::{Anillos, COLA_GRUPO, COLAS};
 use crate::pio::Pio;
-use crate::trama::{self, Estado, Plan, Recibida};
+use crate::agregacion::{Agregado, Retenida, mapa_de_acuses};
+use crate::trama::{self, Estado, Plan, Rapidez, Recibida};
 
 /// Causas de un motor DMA tras las que no se puede seguir con él.
 const DMA_FATALES: u32 = 0x0000_DC00;
@@ -58,7 +59,15 @@ impl Transporte {
         }
     }
 
-    fn terminada(&mut self, cola: usize, cookie: u16) {
+    /// Cuántas tramas de un A-MPDU caben ahora; por puertos no se agrega.
+    pub fn huecos(&self, cola: usize) -> usize {
+        match self {
+            Transporte::Dma(a) => a.huecos(cola),
+            Transporte::Pio(_) => 0,
+        }
+    }
+
+    pub fn terminada(&mut self, cola: usize, cookie: u16) {
         match self {
             Transporte::Dma(a) => a.terminada(cola, cookie),
             Transporte::Pio(p) => p.terminada(cola, cookie),
@@ -82,20 +91,37 @@ impl Transporte {
 
 /// Una trama puesta en una cola, a la espera de su estado.
 pub struct Pendiente {
-    cookie: u16,
-    cola: usize,
-    marca: u32,
-    estacion: Option<u16>,
-    tasa: u16,
-    respaldo: u16,
-    preambulo_corto: bool,
+    pub cookie: u16,
+    pub cola: usize,
+    pub marca: u32,
+    pub estacion: Option<u16>,
+    pub tasa: Rapidez,
+    pub respaldo: Rapidez,
+    pub preambulo_corto: bool,
     pub desde_ns: i64,
+    /// Si es un A-MPDU, sus tramas; `cookie` es la de la primera.
+    pub agregado: Option<Agregado>,
 }
 
-fn legada(t: Tasa) -> Option<(u16, bool)> {
+/// La tasa pedida como la entiende la cabecera de envío, con el preámbulo.
+fn rapidez(t: Tasa, cadenas: u8, ht: bool) -> Option<(Rapidez, bool)> {
     match t {
-        Tasa::Legado { x100k, preambulo_corto } if TASAS_LEGADAS.contains(&x100k) => Some((x100k, preambulo_corto)),
+        Tasa::Legado { x100k, preambulo_corto } if TASAS_LEGADAS.contains(&x100k) => {
+            Some((Rapidez::Legada(x100k), preambulo_corto))
+        }
+        // Solo 20 MHz e intervalo de guarda largo.
+        Tasa::Ht { mcs, ancho: Ancho::M20 | Ancho::M20SinHt, .. } if ht && u32::from(mcs) < 8 * cadenas.count_ones().min(2) => {
+            Some((Rapidez::Mcs { mcs, corto: false }, false))
+        }
         _ => None,
+    }
+}
+
+/// La tasa como la entiende el servicio.
+pub fn como_tasa(r: Rapidez, preambulo_corto: bool) -> Tasa {
+    match r {
+        Rapidez::Legada(x100k) => Tasa::Legado { x100k, preambulo_corto },
+        Rapidez::Mcs { mcs, corto } => Tasa::Ht { mcs, ancho: Ancho::M20, gi_corto: corto },
     }
 }
 
@@ -103,6 +129,8 @@ impl Broadcom {
     pub fn enviar_trama(&mut self, e: &Envio<'_>) -> Result<(), ErrorTx> {
         let hay_punto = self.interfaces.iter().any(|i| i.modo == Modo::PuntoAcceso);
         let umbral_rts = self.rts;
+        let radio = self.radio;
+        let ht = self.con_ht();
         let Some(m) = self.marcha.as_mut() else { return Err(ErrorTx::Ausente) };
         if self.d.ausente() {
             return Err(ErrorTx::Ausente);
@@ -110,7 +138,7 @@ impl Broadcom {
         if e.formato != Formato::Dot11 {
             return Err(ErrorTx::NoSoportado);
         }
-        if e.fuera_de_canal.is_some_and(|mhz| mhz_de(Banda::G2, m.fisica.canal) != Some(mhz)) {
+        if e.fuera_de_canal.is_some_and(|mhz| mhz_de(Banda::G2, m.fisica.canal()) != Some(mhz)) {
             return Err(ErrorTx::NoSoportado);
         }
         if e.datos.len() < 10 || e.datos.len() > TRAMA_MAS_LARGA {
@@ -118,39 +146,76 @@ impl Broadcom {
         }
         // Las de grupo con alguien dormido esperan en su cola a la baliza DTIM.
         let de_grupo = e.tras_dtim && hay_punto;
-        let cola = if de_grupo { COLA_GRUPO } else { e.acceso as usize };
+        // La BCM4331 va con una sola cola de envío.
+        let cola = if de_grupo {
+            COLA_GRUPO
+        } else if self.d.chip.id == 0x4331 {
+            Acceso::Normal as usize
+        } else {
+            e.acceso as usize
+        };
         let clave = match e.clave {
             Some((indice, de_pareja)) => Some(m.claves.para_envio(e.interfaz, e.estacion, indice, de_pareja).ok_or(ErrorTx::Desconocida)?),
             None => None,
         };
         let (tasa, preambulo_corto, rts, cts) = match e.tasas.first() {
             Some(i) => {
-                let (tasa, corto) = legada(i.tasa).ok_or(ErrorTx::NoSoportado)?;
+                let (tasa, corto) = rapidez(i.tasa, radio.cadenas, ht).ok_or(ErrorTx::NoSoportado)?;
                 (tasa, corto, i.rts, i.cts)
             }
-            None => (TASA_MINIMA, false, false, false),
+            None => (Rapidez::Legada(TASA_MINIMA), false, false, false),
         };
-        let respaldo = e.tasas.get(1).and_then(|i| legada(i.tasa)).map_or_else(|| trama::respaldo(tasa), |x| x.0);
+        let respaldo = e.tasas.get(1).and_then(|i| rapidez(i.tasa, radio.cadenas, ht)).map_or_else(
+            || match tasa {
+                Rapidez::Legada(x) => Rapidez::Legada(trama::respaldo(x)),
+                Rapidez::Mcs { mcs, .. } if mcs % 8 > 0 => Rapidez::Mcs { mcs: mcs - 1, corto: false },
+                Rapidez::Mcs { .. } => Rapidez::Legada(60),
+            },
+            |x| x.0,
+        );
         let unicast = e.datos.get(4).is_some_and(|b| b & 1 == 0);
         let rts = rts || (unicast && umbral_rts.is_some_and(|u| e.datos.len() > usize::from(u)));
 
-        m.cookie = m.cookie.wrapping_add(1);
-        // Los cuatro bits altos dicen la cola; así nunca sale una cookie 0.
-        let cookie = (m.cookie & 0x0FFF) | ((cola as u16 + 1) << 12);
+        // Con un acuse por bloques en marcha y a una tasa HT, va por la sesión.
+        if e.agregable
+            && unicast
+            && !e.sin_acuse
+            && matches!(tasa, Rapidez::Mcs { .. })
+            && let (Some(estacion), Some(tid)) = (e.estacion, e.tid)
+            && self.sesion_de(estacion, tid).is_some()
+        {
+            let retenida = Retenida {
+                marca: e.marca,
+                interfaz: e.interfaz,
+                cola,
+                datos: e.datos.to_vec(),
+                clave,
+                tasa,
+                respaldo,
+                intentos: 0,
+            };
+            return self.retener(estacion, tid, retenida);
+        }
+
+        let cookie = self.cookie_nueva(cola).ok_or(ErrorTx::Ausente)?;
+        let Some(m) = self.marcha.as_mut() else { return Err(ErrorTx::Ausente) };
         let mut datos = e.datos.to_vec();
         if de_grupo {
             // «Hay más»: el microcódigo lo quita de la última.
             datos[1] |= 0x20;
         }
         let plan = Plan {
+            radio,
             tasa,
             respaldo,
+            agregado: None,
+            total: None,
             preambulo_corto,
             rts,
             cts,
             acuse: !e.sin_acuse,
             cookie,
-            canal: m.fisica.canal,
+            canal: m.fisica.canal(),
             clave,
         };
         let cabecera = trama::cabecera(m.formato, &plan, &mut datos).ok_or(ErrorTx::Medida)?;
@@ -173,6 +238,7 @@ impl Broadcom {
             respaldo,
             preambulo_corto,
             desde_ns: monotonico(),
+            agregado: None,
         });
         self.cuentas.tx_tramas = self.cuentas.tx_tramas.wrapping_add(1);
         self.cuentas.tx_bytes = self.cuentas.tx_bytes.wrapping_add(datos.len() as u64);
@@ -182,22 +248,47 @@ impl Broadcom {
         Ok(())
     }
 
+    /// La cookie de la próxima trama de `cola`: los cuatro bits altos dicen la
+    /// cola, así nunca sale un 0.
+    pub fn cookie_nueva(&mut self, cola: usize) -> Option<u16> {
+        let m = self.marcha.as_mut()?;
+        m.cookie = m.cookie.wrapping_add(1);
+        Some((m.cookie & 0x0FFF) | ((cola as u16 + 1) << 12))
+    }
+
     /// Recoge los estados de envío que haya.
     pub fn leer_estados(&mut self, n: &mut Novedades) {
-        let Some(m) = self.marcha.as_mut() else { return };
-        let d = &self.d;
         for _ in 0..256 {
+            if self.marcha.is_none() {
+                return;
+            }
+            let d = &self.d;
             let v0 = d.r32(ESTADO_ENVIO_0);
             if v0 & 1 == 0 || v0 == u32::MAX {
                 break;
             }
             // Leer la segunda saca el estado de la fila.
-            let _ = d.r32(ESTADO_ENVIO_1);
+            let v1 = d.r32(ESTADO_ENVIO_1);
             let s = Estado::de(v0);
-            if s.intermedio || s.de_agregacion {
+            // El de un A-MPDU con acuse llega en dos partes: la segunda, con el
+            // resto del mapa de bits, hay que esperarla.
+            let mut mapa = 0u64;
+            if s.de_agregacion && s.acusada {
+                let mut segunda = 0;
+                espera::hasta(20, || {
+                    segunda = d.r32(ESTADO_ENVIO_0);
+                    segunda & 1 != 0
+                });
+                if segunda & 1 != 0 && segunda != u32::MAX {
+                    mapa = mapa_de_acuses(v0, segunda, d.r32(ESTADO_ENVIO_1));
+                }
+            } else if s.intermedio {
                 continue;
             }
-            let Some(i) = m.pendientes.iter().position(|p| p.cookie == s.cookie) else { continue };
+            let Some(i) = self.marcha.as_ref().and_then(|m| m.pendientes.iter().position(|p| p.cookie == s.cookie)) else {
+                continue;
+            };
+            let Some(m) = self.marcha.as_mut() else { break };
             // Las anteriores de su cola ya salieron y su estado se perdió.
             let cola = m.pendientes[i].cola;
             let mut salidas = Vec::new();
@@ -205,30 +296,29 @@ impl Broadcom {
             let mut fin = i;
             while k < fin {
                 if m.pendientes[k].cola == cola {
-                    salidas.push((m.pendientes.remove(k), false, false, 0));
+                    salidas.push((m.pendientes.remove(k), None));
                     fin -= 1;
                 } else {
                     k += 1;
                 }
             }
             let p = m.pendientes.remove(fin);
-            salidas.push((p, s.acusada, s.dormia, s.intentos));
-            for (p, acusada, dormia, intentos) in salidas {
-                m.transporte.terminada(cola, p.cookie);
+            salidas.push((p, Some(&s)));
+            let secuencia = (v1 & 0xFFFF) as u16 >> 4;
+            for (mut p, estado) in salidas {
+                if let Some(a) = p.agregado.take() {
+                    let acuses = estado.filter(|e| e.acusada).map(|_| (secuencia, mapa));
+                    let reintenta = estado.is_none_or(|e| e.reintentable());
+                    self.resolver_agregado(cola, a, p.tasa, acuses, reintenta, n);
+                    continue;
+                }
+                if let Some(m) = self.marcha.as_mut() {
+                    m.transporte.terminada(cola, p.cookie);
+                }
+                let (acusada, dormia, intentos) = estado.map_or((false, false, 0), |e| (e.acusada, e.dormia, e.intentos));
                 let tasa = if u16::from(intentos) > RESPALDO_CORTO { p.respaldo } else { p.tasa };
-                let tasa = Tasa::Legado { x100k: tasa, preambulo_corto: p.preambulo_corto };
-                if !acusada {
-                    self.cuentas.tx_errores = self.cuentas.tx_errores.wrapping_add(1);
-                }
-                if let Some(id) = p.estacion
-                    && let Some(c) = self.estaciones.iter_mut().find(|c| c.estacion.id == id)
-                {
-                    c.tasa_tx = Some(tasa);
-                    c.reintentos = c.reintentos.wrapping_add(u64::from(intentos.saturating_sub(1)));
-                    if !acusada {
-                        c.fallidas = c.fallidas.wrapping_add(1);
-                    }
-                }
+                let tasa = como_tasa(tasa, p.preambulo_corto);
+                self.anotar_enviada(p.estacion, tasa, acusada, intentos);
                 n.enviadas.push(Enviada {
                     marca: p.marca,
                     estacion: p.estacion,
@@ -241,6 +331,9 @@ impl Broadcom {
                 });
             }
         }
+        // Lo retenido que ya puede salir.
+        self.soltar_retenidas();
+        let Some(m) = self.marcha.as_mut() else { return };
         // Colas que habían rechazado y ya tienen lugar.
         for cola in 0..COLAS {
             if m.llenas & (1 << cola) != 0 && m.transporte.cabe(cola, TRAMA_MAS_LARGA / 2) {
@@ -252,6 +345,22 @@ impl Broadcom {
         let quedan_de_grupo = m.pendientes.iter().any(|p| p.cola == COLA_GRUPO);
         if !quedan_de_grupo && self.punto.grupo_pendiente(false) {
             self.manejar_baliza();
+        }
+    }
+
+    /// Lo que un envío deja en las medidas de su estación y en las cuentas.
+    pub fn anotar_enviada(&mut self, estacion: Option<u16>, tasa: Tasa, acusada: bool, intentos: u8) {
+        if !acusada {
+            self.cuentas.tx_errores = self.cuentas.tx_errores.wrapping_add(1);
+        }
+        if let Some(id) = estacion
+            && let Some(c) = self.estaciones.iter_mut().find(|c| c.estacion.id == id)
+        {
+            c.tasa_tx = Some(tasa);
+            c.reintentos = c.reintentos.wrapping_add(u64::from(intentos.saturating_sub(1)));
+            if !acusada {
+                c.fallidas = c.fallidas.wrapping_add(1);
+            }
         }
     }
 
@@ -291,7 +400,7 @@ impl Broadcom {
                 false,
             ),
         };
-        let canal = m.fisica.canal;
+        let canal = m.fisica.canal();
         let version = m.version[0];
         let ahora = if crudas.is_empty() { 0 } else { d.tsf() };
         for (cabecera, datos) in &crudas {
@@ -306,8 +415,9 @@ impl Broadcom {
                 }
             }
             let Some(m) = self.marcha.as_ref() else { break };
-            let senal = m.fisica.senal(r.rssi, r.ofdm, r.tr);
-            let t = armar(&r, senal, ahora, canal, version);
+            let senal = m.fisica.senal(&r.estado, r.ofdm);
+            let mut t = armar(&r, senal, ahora, canal, version);
+            t.ruido = m.fisica.ruido();
             self.anotar_oida(&t);
             self.cuentas.rx_tramas = self.cuentas.rx_tramas.wrapping_add(1);
             self.cuentas.rx_bytes = self.cuentas.rx_bytes.wrapping_add(t.datos.len() as u64);
@@ -444,7 +554,7 @@ fn armar(r: &Recibida<'_>, senal: i8, ahora: u64, canal: u8, version: u16) -> Tr
         formato: Formato::Dot11,
         mhz: de_la_cabecera.or_else(|| mhz_de(Banda::G2, canal)).unwrap_or(0),
         senal,
-        tasa: r.tasa.map(|x100k| Tasa::Legado { x100k, preambulo_corto: false }),
+        tasa: r.tasa.map(|t| como_tasa(t, false)),
         marcas,
         tsf,
         ..Trama::default()

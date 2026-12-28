@@ -16,9 +16,9 @@ use controlador::familias::wifi::ErrorTx;
 use controlador::modulo::Diario;
 use controlador::pci::dma::{publicar, recoger};
 use controlador::pci::{Coherente, Dma, Registros, Vectores};
-use controlador::{Avisos, Causa, Fallo, Firmware, espera};
+use controlador::{Avisos, Causa, Fallo, espera};
 
-use crate::firmware;
+use crate::firmware::{self, Archivos};
 use crate::msgbuf::{Enlace, Forma, Lugares, Msgbuf};
 use crate::transporte::{AVISO_PENDIENTE, Recogido, Transporte};
 
@@ -221,7 +221,7 @@ pub struct Pcie {
     anillos: Option<Msgbuf>,
     irq: Vectores,
     avisos: Avisos,
-    firmware: Firmware,
+    firmware: Archivos,
     base: &'static str,
     con_semilla: bool,
     compartida: Compartida,
@@ -241,7 +241,7 @@ impl Pcie {
         aparato: Aparato,
         con_semilla: bool,
         avisos: Avisos,
-        firmware: Firmware,
+        firmware: Archivos,
         diario: &mut Diario,
     ) -> Result<Pcie, Fallo> {
         let regs = Registros::bar(&aparato, 0, 0x8000)?;

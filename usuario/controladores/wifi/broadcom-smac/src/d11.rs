@@ -36,6 +36,8 @@ pub const FISICA_0: usize = 0x3E6;
 pub const ANTENA: usize = 0x3E8;
 pub const CANAL: usize = 0x3F0;
 pub const CANAL_EXT: usize = 0x3F4;
+/// La parte de la capa física que gobierna el microcódigo (reloj forzado).
+pub const PARAMETRO_DE_CABECERA: usize = 0x492;
 pub const RADIO_CONTROL: usize = 0x3F6;
 pub const RADIO_ALTO: usize = 0x3F8;
 pub const RADIO_BAJO: usize = 0x3FA;
@@ -110,6 +112,23 @@ pub mod shm {
     pub const FECHA_MICRO: u16 = 0x0004;
     pub const HORA_MICRO: u16 = 0x0006;
     pub const REV_NUCLEO: u16 = 0x0016;
+    /// Tramas que caben en una ráfaga y veces antes de probar la otra antena.
+    pub const RAFAGA: u16 = 0x0080;
+    pub const CAMBIO_DE_ANTENA: u16 = 0x005C;
+    /// Cuántos bloques tiene cada cola de envío.
+    pub const TAMANO_COLAS: u16 = 0x0098;
+    /// Las banderas de anfitrión que no caben en las tres primeras palabras.
+    pub const ANFITRION_4: u16 = 0x0078;
+    pub const ANFITRION_5: u16 = 0x00D4;
+    /// Lo que el microcódigo lee de la potencia de envío.
+    pub const POTENCIA_TRAMAS: u16 = 0x0024;
+    pub const POTENCIA_OBJETIVO: u16 = 0x0026;
+    pub const POTENCIA_MAXIMA: u16 = 0x0028;
+    pub const DESPLAZAMIENTO_OFDM: u16 = 0x004E;
+    /// El contador de tramas enviadas que lleva el microcódigo.
+    pub const TRAMAS_ENVIADAS: u16 = 0x00E0;
+    /// La duración que anuncian los CTS a sí mismo.
+    pub const DURACION_CTS: u16 = 0x00B8;
     pub const DTIM: u16 = 0x0012;
     pub const LARGO_BALIZA_0: u16 = 0x0018;
     pub const LARGO_BALIZA_1: u16 = 0x001A;
@@ -182,6 +201,42 @@ const TMS_RELOJ: u32 = 0x0001_0000;
 const TMS_FORZAR: u32 = 0x0002_0000;
 const TMS_RELOJ_FISICA: u32 = 0x0004_0000;
 const TMS_RESET_FISICA: u32 = 0x0008_0000;
+/// El ancho del reloj de la capa física (bits 6 y 7).
+pub const TMS_ANCHO: u32 = 0x00C0_0000;
+pub const TMS_ANCHO_20: u32 = 0x0040_0000;
+pub const TMS_ANCHO_40: u32 = 0x0080_0000;
+
+/// El registro de relojes del núcleo (bus AI) y sus bits.
+const RELOJ_ESTADO: usize = 0x1E0;
+const CCS_FORCEHT: u32 = 0x0000_0002;
+const CCS_PIDE_HT: u32 = 0x0000_0010;
+const CCS_PIDE_PLL_NUCLEO: u32 = 0x0000_0100;
+const CCS_PIDE_PLL_FISICA: u32 = 0x0000_0200;
+const CCS_HTAVAIL: u32 = 0x0002_0000;
+const CCS_HAY_PLL_NUCLEO: u32 = 0x0100_0000;
+const CCS_HAY_PLL_FISICA: u32 = 0x0200_0000;
+const RADIO_MODERNA: usize = 0x3D8;
+const RADIO_MODERNA_DATO: usize = 0x3DA;
+const ENVIO_CONTROL: usize = 0x500;
+const ENVIO_AUX: usize = 0x502;
+const ENVIO_MARCA_0: usize = 0x508;
+const ENVIO_MARCA_1: usize = 0x50A;
+const ENVIO_FISICA: usize = 0x50C;
+const ENVIO_ESTADO: usize = 0x50E;
+const ENVIO_FISICA_1: usize = 0x514;
+const ENVIO_PUNTERO: usize = 0x54C;
+const ENVIO_SELECCION: usize = 0x568;
+const ENVIO_CUENTA: usize = 0x56A;
+const ENVIO_WEP: usize = 0x7C0;
+const ESTADO_DE_ESPACIOS: usize = 0x690;
+const TSF_FRACCION_BAJA: usize = 0x62E;
+const TSF_FRACCION_ALTA: usize = 0x630;
+const COLA_DEFINICION: usize = 0x520;
+const COLA_DEFINICION_ALTA: usize = 0x52C;
+const ORDEN_DE_COLA: usize = 0x540;
+const CC_CHIPCTL_DIRECCION: u32 = 0x650;
+const CC_CHIPCTL_DATO: u32 = 0x654;
+const TIPO_N: u16 = crate::firmware::TIPO_N;
 pub const TMS_RELOJ_MAC_FISICA: u32 = 0x0010_0000;
 pub const TMS_MODO_G: u32 = 0x2000_0000;
 const SB_IMSTATE: u32 = 0xF90;
@@ -200,11 +255,16 @@ pub struct D11 {
     seguidas: Cell<u8>,
     /// Se vio que el chip ya no está en el bus.
     pub perdido: Cell<bool>,
+    /// La capa física que lleva y su revisión, desde que se miran.
+    pub tipo_fisica: Cell<u16>,
+    pub rev_fisica: Cell<u16>,
+    /// El bit con que se pide leer un registro de la radio (cambia con ella).
+    pub lectura_radio: Cell<u16>,
 }
 
 impl D11 {
     pub fn nuevo(t: Tarjeta, chip: Chip, radio: Nucleo) -> D11 {
-        D11 { t, chip, radio, detenida: Cell::new(0), seguidas: Cell::new(0), perdido: Cell::new(false) }
+        D11 { t, chip, radio, detenida: Cell::new(0), seguidas: Cell::new(0), perdido: Cell::new(false), tipo_fisica: Cell::new(0), rev_fisica: Cell::new(0), lectura_radio: Cell::new(0x80) }
     }
 
     pub fn rev(&self) -> u8 {
@@ -400,17 +460,148 @@ impl D11 {
         self.fis_ms(reg, 0xFFFF, pone);
     }
 
-    /// Un registro de la radio 2050 (para leer lleva el bit 0x80).
+    /// Por dónde se llega a la radio: los núcleos 22 y desde el 24 tienen sus
+    /// propios registros.
+    fn puerta_de_la_radio(&self) -> (usize, usize) {
+        if self.rev() >= 24 || self.rev() == 22 { (RADIO_MODERNA, RADIO_MODERNA_DATO) } else { (RADIO_CONTROL, RADIO_BAJO) }
+    }
+
     pub fn rad(&self, reg: u16) -> u16 {
         self.seguidas.set(0);
-        self.w16(RADIO_CONTROL, reg | 0x80);
-        self.r16(RADIO_BAJO)
+        let (control, dato) = self.puerta_de_la_radio();
+        self.w16(control, reg | self.lectura_radio.get());
+        self.r16(dato)
     }
 
     pub fn pon_rad(&self, reg: u16, v: u16) {
         self.contar_escritura(VERSION_FISICA);
-        self.w16(RADIO_CONTROL, reg);
-        self.w16(RADIO_BAJO, v);
+        let (control, dato) = self.puerta_de_la_radio();
+        self.w16(control, reg);
+        self.w16(dato, v);
+    }
+
+    /// El identificador de la radio: modelo en los bits 12 a 27 y revisión en
+    /// los cuatro altos.
+    pub fn id_de_radio(&self) -> u32 {
+        if self.rev() >= 24 {
+            let mut b = [0u32; 3];
+            for (i, v) in b.iter_mut().enumerate() {
+                self.w16(RADIO_MODERNA, i as u16);
+                *v = u32::from(self.r16(RADIO_MODERNA_DATO));
+            }
+            (b[0] & 0xF) << 28 | (b[2] << 8 | b[1]) << 12 | (b[0] >> 4) & 0xF
+        } else {
+            self.w16(RADIO_CONTROL, 1);
+            let bajo = self.r16(RADIO_BAJO);
+            self.w16(RADIO_CONTROL, 1);
+            u32::from(bajo) | u32::from(self.r16(RADIO_ALTO)) << 16
+        }
+    }
+
+    /// Manda al aire una trama de relleno desde la memoria de plantillas, para
+    /// que los detectores de la capa física tengan qué medir. `fisica1` es la
+    /// segunda palabra de capa física (capas N y LCN) y `aux` el modo de envío.
+    pub fn trama_de_prueba(&self, ofdm: bool, fisica1: Option<u16>, aux: u16) {
+        let primera: u32 = if ofdm { 0x0002_01CC } else { 0x000B_846E };
+        for (i, v) in [primera, 0x00D4_0000, 0, 0x0100_0000, 0].into_iter().enumerate() {
+            self.plantilla(i as u16 * 4, v);
+        }
+        self.w16(ENVIO_SELECCION, 0);
+        self.w16(ENVIO_WEP, 0x0100);
+        self.w16(ENVIO_FISICA, u16::from(ofdm) | 0x0040);
+        if let Some(v) = fisica1 {
+            self.w16(ENVIO_FISICA_1, v);
+        }
+        self.w16(ENVIO_MARCA_0, 0);
+        self.w16(ENVIO_MARCA_1, 0);
+        self.w16(ENVIO_PUNTERO, 0);
+        self.w16(ENVIO_CUENTA, 20);
+        self.w16(ENVIO_SELECCION, 0x0826);
+        self.w16(ENVIO_CONTROL, 0);
+        self.w16(ENVIO_AUX, aux);
+        let _ = self.r16(ENVIO_AUX);
+        espera::hasta(2_500, || self.r16(ENVIO_ESTADO) & 0x0080 == 0);
+        espera::hasta(100, || self.r16(ENVIO_ESTADO) & 0x0400 != 0);
+        espera::hasta(100, || self.r16(ESTADO_DE_ESPACIOS) & 0x0100 == 0);
+    }
+
+    /// Una tabla de la capa física por sus tres registros: dirección, palabra
+    /// alta y palabra baja.
+    pub fn apuntar_tabla(&self, puerta: (u16, u16, u16), id: u16, desde: u16) {
+        self.pon_fis(puerta.0, id << 10 | desde);
+    }
+
+    pub fn poner_tabla16(&self, puerta: (u16, u16, u16), id: u16, desde: u16, datos: &[u16]) {
+        self.apuntar_tabla(puerta, id, desde);
+        for &v in datos {
+            self.pon_fis(puerta.2, v);
+        }
+    }
+
+    pub fn poner_tabla8(&self, puerta: (u16, u16, u16), id: u16, desde: u16, datos: &[u8]) {
+        self.apuntar_tabla(puerta, id, desde);
+        for &v in datos {
+            self.pon_fis(puerta.2, u16::from(v));
+        }
+    }
+
+    pub fn poner_tabla32(&self, puerta: (u16, u16, u16), id: u16, desde: u16, datos: &[u32]) {
+        self.apuntar_tabla(puerta, id, desde);
+        for &v in datos {
+            self.pon_fis(puerta.1, (v >> 16) as u16);
+            self.pon_fis(puerta.2, v as u16);
+        }
+    }
+
+    pub fn leer_tabla16(&self, puerta: (u16, u16, u16), id: u16, desde: u16, datos: &mut [u16]) {
+        self.apuntar_tabla(puerta, id, desde);
+        for v in datos {
+            *v = self.fis(puerta.2);
+        }
+    }
+
+    pub fn leer_tabla32(&self, puerta: (u16, u16, u16), id: u16, desde: u16, datos: &mut [u32]) {
+        self.apuntar_tabla(puerta, id, desde);
+        for v in datos {
+            let bajo = self.fis(puerta.2);
+            *v = u32::from(bajo) | u32::from(self.fis(puerta.1)) << 16;
+        }
+    }
+
+    /// Modifica un registro indirecto de ChipCommon (control del chip,
+    /// reguladores o PLL), por su pareja de dirección y dato.
+    pub fn cc_indirecto(&self, direccion: u32, indice: u32, deja: u32, pone: u32) -> Result<(), Fallo> {
+        let Some(cc) = self.chip.nucleo(broadcom_bus::nucleo::COMUN) else { return Ok(()) };
+        self.t.a_nucleo(cc, direccion, indice)?;
+        self.t.de_nucleo(cc, direccion)?;
+        let v = self.t.de_nucleo(cc, direccion + 4)?;
+        self.t.a_nucleo(cc, direccion + 4, (v & deja) | pone)
+    }
+
+    /// El encapsulado, del registro de identificación del chip.
+    pub fn paquete_del_chip(&self) -> Result<u32, Fallo> {
+        let Some(cc) = self.chip.nucleo(broadcom_bus::nucleo::COMUN) else { return Ok(0) };
+        Ok((self.t.de_nucleo(cc, 0)? >> 20) & 0xF)
+    }
+
+    /// Un registro directo de ChipCommon.
+    pub fn cc_marcar(&self, donde: u32, bits: u32) -> Result<(), Fallo> {
+        let Some(cc) = self.chip.nucleo(broadcom_bus::nucleo::COMUN) else { return Ok(()) };
+        let v = self.t.de_nucleo(cc, donde)?;
+        self.t.a_nucleo(cc, donde, v | bits)
+    }
+
+    /// Como `cc_marcar`, pero dejando solo los bits de `deja`.
+    pub fn cc_ms(&self, donde: u32, deja: u32, pone: u32) -> Result<(), Fallo> {
+        let Some(cc) = self.chip.nucleo(broadcom_bus::nucleo::COMUN) else { return Ok(()) };
+        let v = self.t.de_nucleo(cc, donde)?;
+        self.t.a_nucleo(cc, donde, (v & deja) | pone)
+    }
+
+    /// El divisor del reloj de la red, que cambia con el reloj de la MAC.
+    pub fn frecuencia_de_la_mac(&self, divisor: u32) {
+        self.w16(TSF_FRACCION_BAJA, divisor as u16);
+        self.w16(TSF_FRACCION_ALTA, (divisor >> 16) as u16);
     }
 
     pub fn rad_ms(&self, reg: u16, deja: u16, pone: u16) {
@@ -535,13 +726,25 @@ impl D11 {
 
     // --- Reinicios ---
 
+    // Los bits propios del núcleo se nombran como en TMSLOW; en el bus AI son
+    // los mismos en IOCTL, sin desplazar, y el reset va aparte.
     fn tmslow(&self) -> Result<u32, Fallo> {
-        self.t.de_nucleo(self.radio, placa::SB_TMSLOW)
+        if self.chip.sb {
+            return self.t.de_nucleo(self.radio, placa::SB_TMSLOW);
+        }
+        let v = self.chip.marcas(&self.t, self.radio);
+        self.t.volver()?;
+        Ok(v? << 16)
     }
 
     fn poner_tmslow(&self, v: u32) -> Result<(), Fallo> {
-        self.t.a_nucleo(self.radio, placa::SB_TMSLOW, v)?;
-        self.tmslow().map(drop)
+        if self.chip.sb {
+            self.t.a_nucleo(self.radio, placa::SB_TMSLOW, v)?;
+            return self.tmslow().map(drop);
+        }
+        let r = self.chip.poner_marcas(&self.t, self.radio, v >> 16);
+        self.t.volver()?;
+        r
     }
 
     pub fn marcas_del_nucleo(&self, deja: u32, pone: u32) -> Result<(), Fallo> {
@@ -550,7 +753,50 @@ impl D11 {
     }
 
     pub fn tmshigh(&self) -> Result<u32, Fallo> {
-        self.t.de_nucleo(self.radio, placa::SB_TMSHIGH)
+        if self.chip.sb {
+            return self.t.de_nucleo(self.radio, placa::SB_TMSHIGH);
+        }
+        let v = self.chip.estado(&self.t, self.radio);
+        self.t.volver()?;
+        Ok(v? << 16)
+    }
+
+    /// Pide (o suelta) el reloj rápido por el registro de relojes del núcleo, en
+    /// los chips con gestor de energía del bus AI.
+    pub fn reloj_del_nucleo(&self, rapido: bool) -> Result<(), Fallo> {
+        if self.chip.sb {
+            return Ok(());
+        }
+        if !rapido {
+            self.ms32(RELOJ_ESTADO, !CCS_FORCEHT, 0);
+            return Ok(());
+        }
+        self.ms32(RELOJ_ESTADO, !0, CCS_FORCEHT);
+        espera::pausa_us(64);
+        if !espera::hasta(15_000, || self.r32(RELOJ_ESTADO) & CCS_HTAVAIL != 0) {
+            return Err(Fallo::plazo(&alloc::format!(
+                "el reloj rápido del núcleo 802.11 no llega (clk_ctl_st {:#010x})",
+                self.r32(RELOJ_ESTADO)
+            )));
+        }
+        Ok(())
+    }
+
+    /// Pide los PLL del núcleo y de la capa física (bus AI).
+    fn pll_de_la_fisica(&self) -> Result<(), Fallo> {
+        let (pide, hay) = if self.chip.id == 0x4313 {
+            (CCS_PIDE_HT | CCS_PIDE_PLL_NUCLEO | CCS_PIDE_PLL_FISICA, CCS_HTAVAIL)
+        } else {
+            (CCS_PIDE_PLL_NUCLEO | CCS_PIDE_PLL_FISICA, CCS_HAY_PLL_NUCLEO | CCS_HAY_PLL_FISICA)
+        };
+        self.ms32(RELOJ_ESTADO, !0, pide);
+        if !espera::hasta(100_000, || self.r32(RELOJ_ESTADO) & hay == hay) {
+            return Err(Fallo::plazo(&alloc::format!(
+                "los PLL de la capa física no arrancan (clk_ctl_st {:#010x})",
+                self.r32(RELOJ_ESTADO)
+            )));
+        }
+        Ok(())
     }
 
     /// Apaga el núcleo entero.
@@ -565,8 +811,14 @@ impl D11 {
         // Tras un reinicio la MAC está detenida: detenerla no espera a nadie
         // hasta que quien la puso en marcha la suelte.
         self.detenida.set(1);
+        if !self.chip.sb {
+            return self.reiniciar_nucleo_ai(modo_g);
+        }
         self.apagar_nucleo()?;
-        let marcas = TMS_RELOJ_FISICA | TMS_RESET_FISICA | if modo_g { TMS_MODO_G } else { 0 };
+        let mut marcas = TMS_RELOJ_FISICA | TMS_RESET_FISICA | if modo_g { TMS_MODO_G } else { 0 };
+        if self.tipo_fisica.get() == TIPO_N {
+            marcas |= TMS_ANCHO_20;
+        }
         self.poner_tmslow(TMS_RESET | TMS_RELOJ | TMS_FORZAR | marcas)?;
         if self.tmshigh()? & 1 != 0 {
             self.t.a_nucleo(self.radio, placa::SB_TMSHIGH, 0)?;
@@ -595,6 +847,56 @@ impl D11 {
         Ok(())
     }
 
+    /// El reinicio en el bus AI: la envoltura del núcleo, el reset de la capa
+    /// física y los PLL.
+    fn reiniciar_nucleo_ai(&self, modo_g: bool) -> Result<(), Fallo> {
+        let activo = self.chip.activo(&self.t, self.radio);
+        self.t.volver()?;
+        if activo? {
+            self.reloj_del_nucleo(true)?;
+        }
+        let marcas = (TMS_RELOJ_FISICA | if modo_g { TMS_MODO_G } else { 0 }) >> 16;
+        let r = self.chip.reiniciar(&self.t, self.radio, marcas, marcas, marcas);
+        self.t.volver()?;
+        r?;
+        if self.ausente() {
+            return Err(Fallo::ausente("la tarjeta Broadcom"));
+        }
+        self.w32(MACCTL, MAC_IHR | MAC_DESPIERTA);
+        self.reloj_del_nucleo(true)?;
+        // La secuencia de reset de la capa física; las N de revisión 3 y 4
+        // reinician además su PLL.
+        if self.tipo_fisica.get() == TIPO_N && matches!(self.rev_fisica.get(), 3 | 4) {
+            self.marcas_del_nucleo(!TMS_ANCHO, TMS_ANCHO_20)?;
+            espera::pausa_us(1);
+            self.reiniciar_pll_de_la_fisica()?;
+            self.marcas_del_nucleo(!0, TMS_RESET_FISICA | TMS_RELOJ_FISICA)?;
+        } else {
+            self.marcas_del_nucleo(!TMS_ANCHO, TMS_RESET_FISICA | TMS_RELOJ_FISICA | TMS_ANCHO_20)?;
+        }
+        espera::pausa_us(2);
+        self.marcas_del_nucleo(!TMS_RESET_FISICA, TMS_FORZAR)?;
+        espera::pausa_us(1);
+        self.marcas_del_nucleo(!TMS_FORZAR, 0)?;
+        espera::pausa_us(1);
+        self.pll_de_la_fisica()?;
+        let v = (self.r32(MACCTL) & !MAC_MODO_G) | if modo_g { MAC_MODO_G } else { 0 } | MAC_IHR;
+        self.w32(MACCTL, v);
+        Ok(())
+    }
+
+    /// El PLL de la capa física, por el registro de control del chip.
+    fn reiniciar_pll_de_la_fisica(&self) -> Result<(), Fallo> {
+        let Some(cc) = self.chip.nucleo(broadcom_bus::nucleo::COMUN) else { return Ok(()) };
+        self.t.a_nucleo(cc, CC_CHIPCTL_DIRECCION, 0)?;
+        for v in [0, 4, 0] {
+            let antes = self.t.de_nucleo(cc, CC_CHIPCTL_DATO)? & !4;
+            self.t.a_nucleo(cc, CC_CHIPCTL_DATO, antes | v)?;
+            espera::pausa_us(1);
+        }
+        Ok(())
+    }
+
     pub fn analogica(&self, encendida: bool) {
         self.w16(FISICA_0, if encendida { 0 } else { 0xF4 });
     }
@@ -620,7 +922,7 @@ impl D11 {
 
     /// Borra la memoria, carga el microcódigo (y el del cifrado) y lo arranca.
     /// Contesta su versión, parche, fecha y hora.
-    pub fn cargar_microcodigo(&self, micro: &[u8], pcm: Option<&[u8]>) -> Result<[u16; 4], Fallo> {
+    pub fn cargar_microcodigo(&self, micro: &[u8], al_reves: bool, pcm: Option<&[u8]>) -> Result<[u16; 4], Fallo> {
         self.ms32(MACCTL, !0, MAC_PSM_A_CERO);
         for d in 0..64 {
             self.poner_shm16(SHM_BORRADOR, d, 0);
@@ -630,7 +932,8 @@ impl D11 {
         }
         self.apuntar(SHM_MICROCODIGO | SHM_AUTOINC_ESCRIBIR, 0);
         for p in micro.chunks_exact(4) {
-            self.w32(SHM_DATO, u32::from_be_bytes([p[0], p[1], p[2], p[3]]));
+            let p = [p[0], p[1], p[2], p[3]];
+            self.w32(SHM_DATO, if al_reves { u32::from_le_bytes(p) } else { u32::from_be_bytes(p) });
             espera::pausa_us(10);
         }
         if let Some(pcm) = pcm {
@@ -661,6 +964,27 @@ impl D11 {
 
     /// Escribe una tabla de valores iniciales: registros con su valor de 16 o
     /// 32 bits.
+    /// Reparte la memoria de envío entre las colas como lo espera el
+    /// microcódigo de `brcm/`, y se lo dice.
+    pub fn repartir_colas(&self) {
+        // Bloques de 256 bytes por cola: fondo, normal, video, voz, grupo y ATIM.
+        let bloques: [u16; 6] = if self.rev() == 24 { [9, 58, 22, 14, 14, 5] } else { [20, 192, 192, 21, 17, 5] };
+        let mut inicio = 6u16;
+        for (cola, &n) in bloques.iter().enumerate() {
+            let ultimo = inicio + n - 1;
+            let orden = 0x8000 | (cola as u16) << 8;
+            self.w16(ORDEN_DE_COLA, orden);
+            self.w16(COLA_DEFINICION, (inicio & 0xFF) | (ultimo & 0xFF) << 8);
+            self.w16(COLA_DEFINICION_ALTA, (inicio >> 8 & 1) | (ultimo >> 8 & 1) << 8);
+            self.w16(ORDEN_DE_COLA, orden);
+            inicio += n;
+        }
+        let [fondo, normal, video, voz, grupo, atim] = bloques;
+        for (i, v) in [normal, video, voz << 8 | fondo, atim << 8 | grupo].into_iter().enumerate() {
+            self.escribir_compartida(shm::TAMANO_COLAS + 2 * i as u16, v);
+        }
+    }
+
     pub fn valores_iniciales(&self, tabla: &[(u16, u32, bool)]) {
         for &(d, v, ancho32) in tabla {
             if ancho32 {

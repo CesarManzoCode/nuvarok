@@ -3,7 +3,7 @@ id: ctl-red-xen-netfront
 tipo: declaracion
 capa: pieza
 codigo: usuario/controladores/red/xen-netfront
-depende_de: [biblioteca, controlador, ctl-buses-xen]
+depende_de: [biblioteca, controlador, ctl-buses-xen, xen-anillo]
 decisiones: [D-011, D-017, D-021, D-029, D-031, D-035, D-061]
 errores: []
 zonas_protegidas: []
@@ -15,8 +15,9 @@ La red paravirtual de Xen, módulo de la familia `red` para el aparato `xen`/`vi
 Investigación: [I-084](../investigacion/externa/I-084.md).
 
 ## Qué hace y qué promete
-- Conecta con el dorso por XenBus, con dos anillos de 256 entradas, un puerto de sucesos y
-  páginas propias concedidas; se recibe y se envía copiando.
+- Conecta con el dorso por XenBus, con hasta dos colas (`multi-queue`), cada una con dos anillos
+  de 256 entradas, un puerto de sucesos y páginas propias concedidas; se recibe y se envía
+  copiando.
 - Recibe tramas de varias páginas; envía con suma de TCP y UDP y con segmentación TCP de IPv4 e
   IPv6 si el dorso las anuncia.
 - MTU hasta 9000 si el dorso admite varias entradas por trama; estado del enlace por `carrier`.
@@ -27,7 +28,8 @@ Investigación: [I-084](../investigacion/externa/I-084.md).
 - Memoria que el dorso no soltó no se vuelve a usar.
 
 ### Lo que falta
-- Una sola cola (sin `multi-queue`) y un solo puerto para envío y recepción.
+- Dos colas como mucho (cada una ocupa 514 entradas de la tabla de permisos) y un solo puerto
+  para envío y recepción de cada una; sin elegir el reparto por resumen del dorso.
 - No pide recibir segmentos grandes ni filtra multidifusión en el dorso.
 - Sin filtro, modo promiscuo, VLAN en el aparato ni cambio de MAC (Xen no los ofrece así).
 - La velocidad del enlace no se sabe.

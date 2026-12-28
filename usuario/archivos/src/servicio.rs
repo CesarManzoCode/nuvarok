@@ -118,7 +118,17 @@ const ESPERA_CIERRE_NS: i64 = 1_000_000_000;
 const ESPERA_AVISO_NS: i64 = 100_000_000;
 /// Veces que algo se corre sin esperar al aparato; después, esperando: así termina
 /// aunque lo que trae se vaya antes de usarse.
-pub(crate) const INTENTOS_SIN_ESPERAR: u32 = 64;
+const INTENTOS_SIN_ESPERAR: u32 = 64;
+/// En los intentos, que lo último que faltó es de un disco óptico: dañado puede tardar
+/// minutos, así que esperarlo detendría a todos. Tiene su propio tope, solo para que
+/// nada se repita sin fin.
+const DE_OPTICA: u32 = 1 << 31;
+const INTENTOS_OPTICA: u32 = 1 << 16;
+
+/// Si lo que ya se aplazó esas veces se corre otra vez sin esperar al aparato.
+pub(crate) fn se_aplaza(intentos: u32) -> bool {
+    intentos & DE_OPTICA != 0 || intentos < INTENTOS_SIN_ESPERAR
+}
 /// Anticipos que se le encargan al lector a la vez.
 const ANTICIPOS_A_LA_VEZ: usize = 2;
 /// Tras un fallo al llevar algo al formato, cuánto no se aplaza a quien escribe: lo
@@ -500,7 +510,7 @@ impl Servicio {
     }
 
     fn traer_anticipo(&mut self, a: Anticipo, intentos: u32) {
-        let antes = self.esperar_lecturas(intentos >= INTENTOS_SIN_ESPERAR);
+        let antes = self.esperar_lecturas(!se_aplaza(intentos));
         let r = match self.volumenes.get_mut(&a.vol) {
             Some(vol) => self.paginas.anticipar(vol.volumen.como_sistema(), &a),
             None => Ok(()),
@@ -537,8 +547,11 @@ impl Servicio {
     /// de volver a cambiar si se esperan las lecturas.
     pub(crate) fn aplazar(&mut self, que: QueAplazado, intentos: u32) {
         let urgente = !matches!(que, QueAplazado::Anticipo(_));
-        let pedido = self.caches().find_map(|(id, c)| Some(Espera::Lectura(id, c.pedir_falta(urgente)?)));
-        self.aplazados.push(Aplazado { que, espera: pedido.unwrap_or(Espera::Nada), intentos: intentos + 1 });
+        let pedido = self.caches().find_map(|(id, c)| Some((Espera::Lectura(id, c.pedir_falta(urgente)?), c.es_optica())));
+        let (espera, optica) = pedido.unwrap_or((Espera::Nada, false));
+        let veces = (intentos & !DE_OPTICA).saturating_add(1);
+        let intentos = if optica && veces < INTENTOS_OPTICA { veces | DE_OPTICA } else { veces };
+        self.aplazados.push(Aplazado { que, espera, intentos });
     }
 
     pub(crate) fn olvidar_aplazados_de(&mut self, conexion: u64) {
@@ -701,7 +714,7 @@ impl Servicio {
             return;
         }
         let hay_lector = self.volumenes.values().any(|v| v.cache.as_ref().is_some_and(|c| c.tiene_lector()));
-        let sin_esperar = hay_lector && intentos < INTENTOS_SIN_ESPERAR;
+        let sin_esperar = hay_lector && se_aplaza(intentos);
         let resultado = if sin_esperar && solo_mira(&cabecera) {
             let antes = self.lugar_de_lectura(clave, cabecera.manija).map(|(p, s)| (*p, *s));
             self.esperar_lecturas(false);

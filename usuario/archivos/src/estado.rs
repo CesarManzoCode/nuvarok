@@ -79,6 +79,8 @@ pub struct Volumen {
     pub caps: Capacidades,
     /// La caché de bloques que hay debajo (ninguna en el sistema en memoria).
     pub cache: Option<CacheBloques>,
+    /// Su disco ya no existe: no se le escribe nada más (`desmontar::PERDIDO`).
+    pub perdido: bool,
     /// Montajes que lo muestran.
     pub usos: u32,
     pub abiertos: BTreeMap<Nodo, Abiertos>,

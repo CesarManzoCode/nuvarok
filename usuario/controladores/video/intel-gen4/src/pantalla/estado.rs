@@ -57,6 +57,11 @@ pub fn leer(chip: &Chip, regs: &Mmio, t: usize) -> Option<Tuberia> {
         return None;
     }
     let mut modo = tiempos::leer(regs, transcodificador);
+    // Con campos, al total vertical le falta lo que el chip añade.
+    if regs.leer(pipeconf) & 7 << 21 != 0 {
+        modo.entrelazado = true;
+        modo.v_total += 1;
+    }
     modo.reloj_khz = tiempos::medir_reloj(regs, chip, t, &modo).unwrap_or(0);
     let fuente = tiempos::fuente(regs, chip, t);
     Some(Tuberia { numero: t, transcodificador, pipeconf, modo, fuente, superficie: imagen(chip, regs, t, fuente) })
@@ -142,6 +147,8 @@ pub fn tuberia_de(chip: &Chip, regs: &Mmio, s: &Salida) -> Option<usize> {
                     }
                     None
                 }
+                // El MIPI DSI solo está en los Atom.
+                Clase::Dsi => None,
             }
         }
         Arquitectura::Ddi => {

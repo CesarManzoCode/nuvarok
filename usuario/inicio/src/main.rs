@@ -242,6 +242,14 @@ fn probar_y_entrar(mut inicio: Inicio) -> ! {
             .ok()
     });
 
+    // `integracion` solo tiene con quién hablar dentro de una máquina virtual.
+    let integracion = administrador.as_ref().zip(_manejadores.as_ref()).filter(|_| entorno::integracion::hay_anfitrion());
+    let integracion = integracion.and_then(|(a, m)| {
+        en_caliente::a_pedido(&ctx, inicio.programas_con_indice(), a, m, entorno::sistema::recibe::INTEGRACION)
+            .map_err(|f| println!("{}integración: {}{}", color::ROJO_VIVO, f, color::REINICIAR))
+            .ok()
+    });
+
     // Lo que quedó corriendo es lo que recibirá `sistema`.
     let vivos = entrar::Vivos {
         usb: usb.as_ref(),
@@ -256,6 +264,7 @@ fn probar_y_entrar(mut inicio: Inicio) -> ! {
         impresion: impresion.as_ref(),
         buses: buses.as_ref(),
         camara: camara.as_ref(),
+        integracion: integracion.as_ref(),
     };
     pruebas::sistema::ejecutar(&mut informe, &ctx, &inicio, &vivos);
 

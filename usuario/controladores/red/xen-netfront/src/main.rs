@@ -8,8 +8,6 @@
 
 extern crate alloc;
 
-mod anillo;
-
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::format;
@@ -27,7 +25,7 @@ use controlador::{Avisos, Causa, Con, Contexto, Fallo, Regla, espera};
 use nv::Memoria;
 use nv::interfaz::{Paquete, mapeo};
 
-use anillo::{Anillo, ENTRADAS};
+use xen_anillo::Anillo;
 
 controlador::modulo! {
     nombre: "ctl-red-xen-netfront",
@@ -39,7 +37,14 @@ controlador::modulo! {
 
 const AVISO_PUERTO: u32 = 0;
 const AVISO_DORSO: u32 = 1;
+/// Cada cola usa 514 permisos de la tabla, que es de todos los aparatos.
+const MAX_COLAS: usize = 2;
+/// El aviso del puerto de cada cola.
+const AVISOS_DE_COLA: [u32; MAX_COLAS] = [AVISO_PUERTO, 2];
+/// Referencias que se retiran en una petición.
+const TANDA_DE_REFERENCIAS: usize = 1024;
 const PAGINA: usize = 4096;
+const ENTRADAS: u32 = 256;
 const BUFERES: usize = ENTRADAS as usize;
 const PEDIDO_DE_ENVIO: usize = 12;
 const PEDIDO_DE_RECEPCION: usize = 8;
@@ -104,7 +109,7 @@ impl Area {
     }
 }
 
-/// Las cuatro zonas concedidas.
+/// Las cuatro zonas concedidas de una cola.
 struct Areas {
     anillo_de_envio: Area,
     anillo_de_recibo: Area,
@@ -123,18 +128,23 @@ impl Areas {
     }
 }
 
-/// Lo que hay mientras está conectado.
-struct Marcha {
+/// Un par de anillos con su puerto.
+struct Cola {
     tx: Anillo,
     rx: Anillo,
     puerto: u32,
     ref_envio: Vec<u32>,
     ref_recibo: Vec<u32>,
-    concedidas: Vec<u32>,
     /// Búferes de envío que no tiene el dorso.
     libres: Vec<u16>,
     ocupado: [bool; BUFERES],
     armado: Armado,
+}
+
+/// Lo que hay mientras está conectado.
+struct Marcha {
+    colas: Vec<Cola>,
+    concedidas: Vec<u32>,
 }
 
 /// La trama que se está juntando.
@@ -171,7 +181,8 @@ struct Ofrece {
 struct Modulo {
     aparato: Box<dyn AparatoXen>,
     avisos: Avisos,
-    areas: Areas,
+    /// Las de cada cola.
+    areas: Vec<Areas>,
     /// Quedó memoria que el dorso todavía ve: la próxima vez, otra.
     sucias: bool,
     marcha: Option<Marcha>,
@@ -212,12 +223,13 @@ impl Modulo {
         self.aparato.escribir(&[("state", format!("{}", estado).as_str())])
     }
 
-    fn conceder(&mut self, memoria: Zona, todas: &mut Vec<u32>) -> Result<Vec<u32>, Fallo> {
+    fn conceder(&mut self, cola: usize, memoria: Zona, todas: &mut Vec<u32>) -> Result<Vec<u32>, Fallo> {
+        let areas = self.areas.get(cola).ok_or_else(|| Fallo::ausente("las zonas de la cola de red"))?;
         let (area, solo_lectura) = match memoria {
-            Zona::AnilloDeEnvio => (&self.areas.anillo_de_envio, false),
-            Zona::AnilloDeRecibo => (&self.areas.anillo_de_recibo, false),
-            Zona::Envio => (&self.areas.envio, true),
-            Zona::Recibo => (&self.areas.recibo, false),
+            Zona::AnilloDeEnvio => (&areas.anillo_de_envio, false),
+            Zona::AnilloDeRecibo => (&areas.anillo_de_recibo, false),
+            Zona::Envio => (&areas.envio, true),
+            Zona::Recibo => (&areas.recibo, false),
         };
         let referencias = self.aparato.conceder(&area.memoria, area.largo, solo_lectura)?;
         todas.extend_from_slice(&referencias);
@@ -229,7 +241,7 @@ impl Modulo {
 
     fn conectar(&mut self) -> Result<(), Fallo> {
         if self.sucias {
-            self.areas = Areas::nuevas()?;
+            self.areas.clear();
             self.sucias = false;
         }
         // Un dorso que quedó conectado de antes se cierra primero.
@@ -257,15 +269,22 @@ impl Modulo {
             self.mtu = self.mtu.min(1500);
         }
 
+        let ofrecidas = self.aparato.leer_dorso("multi-queue-max-queues")?.and_then(|v| v.trim().parse::<usize>().ok());
+        let colas = ofrecidas.map_or(1, |n| n.clamp(1, MAX_COLAS));
+        while self.areas.len() < colas {
+            self.areas.push(Areas::nuevas()?);
+        }
+
         let mut concedidas = Vec::new();
-        let puesto = self.abrir(&mut concedidas);
-        if puesto.is_err()
-            && self.marcha.is_none()
-            && !concedidas.is_empty()
-            && let Err(f) = self.aparato.revocar(&concedidas)
-        {
-            self.sucias = true;
-            self.diario.avisar(format!("{}", f));
+        let mut puertos = Vec::new();
+        let puesto = self.abrir(colas, ofrecidas.is_some(), &mut concedidas, &mut puertos);
+        if puesto.is_err() && self.marcha.is_none() {
+            for puerto in puertos {
+                if let Err(f) = self.aparato.cerrar_puerto(puerto) {
+                    self.diario.avisar(format!("{}", f));
+                }
+            }
+            self.revocar(&concedidas);
         }
         puesto?;
         self.esperar_dorso("que el dorso de Xen conecte", &[CONECTADO])?;
@@ -274,51 +293,82 @@ impl Modulo {
         Ok(())
     }
 
-    /// Concede, abre el puerto, publica las claves y llena la recepción.
-    fn abrir(&mut self, concedidas: &mut Vec<u32>) -> Result<(), Fallo> {
-        // SEGURIDAD: páginas propias mapeadas; 64 + 256 entradas caben en una.
-        let (tx, rx) = unsafe {
-            (
-                Anillo::nuevo(self.areas.anillo_de_envio.direccion, PEDIDO_DE_ENVIO),
-                Anillo::nuevo(self.areas.anillo_de_recibo.direccion, PEDIDO_DE_RECEPCION),
-            )
-        };
-        let a_envio = self.conceder(Zona::AnilloDeEnvio, concedidas)?;
-        let a_recibo = self.conceder(Zona::AnilloDeRecibo, concedidas)?;
-        let ref_envio = self.conceder(Zona::Envio, concedidas)?;
-        let ref_recibo = self.conceder(Zona::Recibo, concedidas)?;
-        let puerto = self.aparato.abrir_puerto(&self.avisos, AVISO_PUERTO)?;
-        let (r_tx, r_rx, r_puerto) =
-            (format!("{}", a_envio[0]), format!("{}", a_recibo[0]), format!("{}", puerto));
-        let mut marcha = Marcha {
-            tx,
-            rx,
-            puerto,
-            ref_envio,
-            ref_recibo,
-            concedidas: concedidas.clone(),
-            libres: (0..BUFERES as u16).rev().collect(),
-            ocupado: [false; BUFERES],
-            armado: Armado::default(),
-        };
-        llenar(&mut marcha);
-        marcha.rx.publicar();
-        let escrito = self.aparato.escribir(&[
-            ("tx-ring-ref", r_tx.as_str()),
-            ("rx-ring-ref", r_rx.as_str()),
-            ("event-channel", r_puerto.as_str()),
+    fn revocar(&mut self, referencias: &[u32]) {
+        for tanda in referencias.chunks(TANDA_DE_REFERENCIAS) {
+            if let Err(f) = self.aparato.revocar(tanda) {
+                self.sucias = true;
+                self.diario.avisar(format!("{}", f));
+            }
+        }
+    }
+
+    /// Concede, abre los puertos, publica las claves y llena la recepción.
+    fn abrir(
+        &mut self,
+        cuantas: usize,
+        multiple: bool,
+        concedidas: &mut Vec<u32>,
+        puertos: &mut Vec<u32>,
+    ) -> Result<(), Fallo> {
+        let mut colas = Vec::new();
+        let mut claves: Vec<(String, String)> = Vec::new();
+        for (i, &aviso) in AVISOS_DE_COLA.iter().enumerate().take(cuantas) {
+            let zonas = self.areas.get(i).ok_or_else(|| Fallo::ausente("las zonas de la cola de red"))?;
+            // SEGURIDAD: páginas propias mapeadas; 64 + 256 entradas caben en una.
+            let (tx, rx) = unsafe {
+                (
+                    Anillo::nuevo(zonas.anillo_de_envio.direccion, PEDIDO_DE_ENVIO, ENTRADAS),
+                    Anillo::nuevo(zonas.anillo_de_recibo.direccion, PEDIDO_DE_RECEPCION, ENTRADAS),
+                )
+            };
+            let a_envio = self.conceder(i, Zona::AnilloDeEnvio, concedidas)?;
+            let a_recibo = self.conceder(i, Zona::AnilloDeRecibo, concedidas)?;
+            let ref_envio = self.conceder(i, Zona::Envio, concedidas)?;
+            let ref_recibo = self.conceder(i, Zona::Recibo, concedidas)?;
+            let puerto = self.aparato.abrir_puerto(&self.avisos, aviso)?;
+            puertos.push(puerto);
+            // Con una sola cola, las claves de siempre; con varias, bajo cada una.
+            let base = if cuantas > 1 { format!("queue-{}/", i) } else { String::new() };
+            claves.push((format!("{}tx-ring-ref", base), format!("{}", a_envio[0])));
+            claves.push((format!("{}rx-ring-ref", base), format!("{}", a_recibo[0])));
+            claves.push((format!("{}event-channel", base), format!("{}", puerto)));
+            let mut cola = Cola {
+                tx,
+                rx,
+                puerto,
+                ref_envio,
+                ref_recibo,
+                libres: (0..BUFERES as u16).rev().collect(),
+                ocupado: [false; BUFERES],
+                armado: Armado::default(),
+            };
+            llenar(&mut cola);
+            cola.rx.publicar();
+            colas.push(cola);
+        }
+        if multiple {
+            claves.push((String::from("multi-queue-num-queues"), format!("{}", cuantas)));
+        }
+        for (clave, valor) in [
             ("request-rx-copy", "1"),
             ("feature-rx-notify", "1"),
             ("feature-sg", "1"),
             ("feature-no-csum-offload", "0"),
             ("feature-ipv6-csum-offload", "1"),
             ("state", "4"),
-        ]);
+        ] {
+            claves.push((String::from(clave), String::from(valor)));
+        }
+        let pares: Vec<(&str, &str)> = claves.iter().map(|(c, v)| (c.as_str(), v.as_str())).collect();
+        let escrito = self.aparato.escribir(&pares);
         // Desde aquí el dorso puede estar usando las páginas.
-        self.marcha = Some(marcha);
+        self.marcha = Some(Marcha { colas, concedidas: concedidas.clone() });
         escrito?;
         self.aparato.vigilar(&self.avisos, AVISO_DORSO)?;
-        self.aparato.notificar(puerto)
+        for &puerto in puertos.iter() {
+            self.aparato.notificar(puerto)?;
+        }
+        Ok(())
     }
 
     /// El cierre de XenBus, por los dos lados.
@@ -339,13 +389,12 @@ impl Modulo {
         {
             self.diario.avisar(format!("{}", f));
         }
-        if let Err(f) = self.aparato.cerrar_puerto(m.puerto) {
-            self.diario.avisar(format!("{}", f));
+        for cola in &m.colas {
+            if let Err(f) = self.aparato.cerrar_puerto(cola.puerto) {
+                self.diario.avisar(format!("{}", f));
+            }
         }
-        if let Err(f) = self.aparato.revocar(&m.concedidas) {
-            self.sucias = true;
-            self.diario.avisar(format!("{}", f));
-        }
+        self.revocar(&m.concedidas);
     }
 
     fn leer_enlace(&self) -> EstadoEnlace {
@@ -360,40 +409,44 @@ impl Modulo {
         let Some(m) = self.marcha.as_mut() else {
             return Ok(());
         };
-        loop {
-            let mut hay = m.tx.pendientes()?;
-            if hay == 0 {
-                let en_vuelo = m.tx.puestos.wrapping_sub(m.tx.vistas);
-                if !m.tx.esperar(en_vuelo / 2 + 1) {
-                    return Ok(());
+        for m in &mut m.colas {
+            loop {
+                let mut hay = m.tx.pendientes()?;
+                if hay == 0 {
+                    let en_vuelo = m.tx.puestos.wrapping_sub(m.tx.vistas);
+                    if !m.tx.esperar(en_vuelo / 2 + 1) {
+                        break;
+                    }
+                    hay = m.tx.pendientes()?;
                 }
-                hay = m.tx.pendientes()?;
-            }
-            for _ in 0..hay {
-                let r = m.tx.sacar();
-                let id = u16::from_le_bytes([r[0], r[1]]);
-                let estado = i16::from_le_bytes([r[2], r[3]]);
-                if estado == SIN_RESPUESTA {
-                    continue;
-                }
-                if let Some(o) = m.ocupado.get_mut(usize::from(id))
-                    && *o
-                {
-                    *o = false;
-                    m.libres.push(id);
-                }
-                if estado < 0 {
-                    self.cuenta.tx_errores = self.cuenta.tx_errores.saturating_add(1);
+                for _ in 0..hay {
+                    let r = m.tx.sacar::<8>();
+                    let id = u16::from_le_bytes([r[0], r[1]]);
+                    let estado = i16::from_le_bytes([r[2], r[3]]);
+                    if estado == SIN_RESPUESTA {
+                        continue;
+                    }
+                    if let Some(o) = m.ocupado.get_mut(usize::from(id))
+                        && *o
+                    {
+                        *o = false;
+                        m.libres.push(id);
+                    }
+                    if estado < 0 {
+                        self.cuenta.tx_errores = self.cuenta.tx_errores.saturating_add(1);
+                    }
                 }
             }
         }
+        Ok(())
     }
 
     fn recibir(&mut self) -> Result<(), Fallo> {
-        let Some(m) = self.marcha.as_mut() else {
+        let Some(marcha) = self.marcha.as_mut() else {
             return Ok(());
         };
         let mut vueltas = 0;
+        for (numero, (m, areas)) in marcha.colas.iter_mut().zip(&self.areas).enumerate() {
         while vueltas < MAX_RECIBIDAS && self.recibidas.len() < MAX_RECIBIDAS {
             if m.rx.pendientes()? == 0 && !m.rx.esperar(1) {
                 break;
@@ -401,7 +454,7 @@ impl Modulo {
             vueltas += 1;
             // Las respuestas llegan en el orden de los pedidos.
             let bufer = (m.rx.vistas % ENTRADAS) as usize;
-            let r = m.rx.sacar();
+            let r = m.rx.sacar::<8>();
             let a = &mut m.armado;
             if a.extras {
                 a.extras = r[1] & HAY_OTRO_EXTRA != 0;
@@ -417,7 +470,7 @@ impl Modulo {
                 a.sigue = banderas & RECIBO_SIGUE != 0;
                 let cabe = usize::try_from(estado)
                     .is_ok_and(|l| desde + l <= PAGINA && a.datos.len() + l <= MAX_TRAMA);
-                a.rota |= !cabe || !self.areas.recibo.agregar_a(bufer * PAGINA + desde, estado.max(0) as usize, &mut a.datos);
+                a.rota |= !cabe || !areas.recibo.agregar_a(bufer * PAGINA + desde, estado.max(0) as usize, &mut a.datos);
             }
             if !a.extras && !a.sigue {
                 let trama = core::mem::take(a);
@@ -427,13 +480,14 @@ impl Modulo {
                     self.cuenta.rx_tramas = self.cuenta.rx_tramas.saturating_add(1);
                     self.cuenta.rx_bytes = self.cuenta.rx_bytes.saturating_add(trama.datos.len() as u64);
                     let suma = if trama.comprobada { Suma::Bien } else { Suma::SinComprobar };
-                    self.recibidas.push_back(Trama { datos: trama.datos, suma, vlan: None, cola: 0 });
+                    self.recibidas.push_back(Trama { datos: trama.datos, suma, vlan: None, cola: numero as u16 });
                 }
             }
         }
         llenar(m);
         if m.rx.publicar() {
             self.aparato.notificar(m.puerto)?;
+        }
         }
         Ok(())
     }
@@ -466,7 +520,7 @@ enum Zona {
 }
 
 /// Pone un búfer de recepción en cada entrada libre; falta publicarlos.
-fn llenar(m: &mut Marcha) {
+fn llenar(m: &mut Cola) {
     while m.rx.libres() > 0 {
         let i = (m.rx.puestos % ENTRADAS) as u16;
         let Some(&referencia) = m.ref_recibo.get(usize::from(i)) else {
@@ -481,11 +535,13 @@ fn llenar(m: &mut Marcha) {
 
 impl Comun for Modulo {
     fn describir(&self) -> String {
-        let libres = self.marcha.as_ref().map_or(0, |m| m.libres.len());
+        let libres: usize = self.marcha.as_ref().map_or(0, |m| m.colas.iter().map(|c| c.libres.len()).sum());
+        let colas = self.marcha.as_ref().map_or(0, |m| m.colas.len());
         format!(
-            "red de Xen: dorso en el dominio {}, MTU {}, {} búferes de envío libres{}{}{}",
+            "red de Xen: dorso en el dominio {}, MTU {}, {} colas, {} búferes de envío libres{}{}{}",
             self.aparato.dorso(),
             self.mtu,
+            colas,
             libres,
             if self.ofrece.suma { ", sumas" } else { "" },
             if self.ofrece.segmentar { ", segmentación" } else { "" },
@@ -594,7 +650,11 @@ impl ControladorRed for Modulo {
             self.diario.avisar(format!("{}", f));
             return Err(ErrorTx::Ausente);
         }
-        let Some(m) = self.marcha.as_mut() else {
+        let Some(marcha) = self.marcha.as_mut() else {
+            return Err(ErrorTx::Suspendido);
+        };
+        let numero = usize::from(envio.cola) % marcha.colas.len().max(1);
+        let (Some(m), Some(areas)) = (marcha.colas.get_mut(numero), self.areas.get(numero)) else {
             return Err(ErrorTx::Suspendido);
         };
         let paginas = largo.div_ceil(PAGINA);
@@ -610,7 +670,7 @@ impl ControladorRed for Modulo {
             let Some(&referencia) = m.ref_envio.get(usize::from(id)) else {
                 return Err(ErrorTx::Ausente);
             };
-            self.areas.envio.escribir(usize::from(id) * PAGINA, trozo);
+            areas.envio.escribir(usize::from(id) * PAGINA, trozo);
             m.ocupado[usize::from(id) % BUFERES] = true;
             let mut banderas = if i + 1 < paginas { ENVIO_SIGUE } else { 0 };
             if i == 0 {
@@ -652,6 +712,8 @@ impl ControladorRed for Modulo {
 
     fn capacidades(&self) -> Capacidades {
         Capacidades {
+            colas_envio: self.marcha.as_ref().map_or(1, |m| m.colas.len() as u16),
+            colas_recepcion: self.marcha.as_ref().map_or(1, |m| m.colas.len() as u16),
             mtu_maximo: if self.ofrece.varias_entradas { MTU_MAXIMO } else { 1500 },
             suma_envio: self.ofrece.suma,
             suma_recepcion: true,
@@ -695,7 +757,7 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorRed>, Fallo> {
     let mut modulo = Modulo {
         aparato: Box::new(controlador::remoto::xen::Cliente::nuevo(canal)?),
         avisos,
-        areas: Areas::nuevas()?,
+        areas: Vec::new(),
         sucias: false,
         marcha: None,
         ofrece: Ofrece::default(),

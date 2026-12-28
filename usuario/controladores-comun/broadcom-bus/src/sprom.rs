@@ -33,6 +33,20 @@ impl Sprom {
     }
 
     pub fn leer(placa: &dyn Placa, chip: &Chip) -> Result<Sprom, Fallo> {
+        // En la BCM4331 la SPROM comparte patillas con el amplificador de
+        // fuera: se sueltan mientras se lee y se dejan como estaban.
+        if !matches!(chip.id, 0x4331 | 43431) {
+            return Sprom::leer_tal_cual(placa, chip);
+        }
+        let antes = placa.leer32(COMUN + comun::CHIPCONTROL_DIR)?;
+        let sin = antes & !(AMPLIFICADOR_4331 | AMPLIFICADOR_4331_SEGUNDO | AMPLIFICADOR_4331_EN_PATILLAS);
+        placa.escribir32(COMUN + comun::CHIPCONTROL_DIR, sin)?;
+        let leida = Sprom::leer_tal_cual(placa, chip);
+        placa.escribir32(COMUN + comun::CHIPCONTROL_DIR, antes)?;
+        leida
+    }
+
+    fn leer_tal_cual(placa: &dyn Placa, chip: &Chip) -> Result<Sprom, Fallo> {
         let inicio = donde(placa, chip)?;
         let mut palabras: Vec<u16> = Vec::new();
         for &tamano in &TAMANOS {
@@ -65,6 +79,13 @@ impl Sprom {
     }
 }
 
+/// Las líneas del amplificador de fuera de la BCM4331, en el control del chip
+/// de ChipCommon.
+pub const AMPLIFICADOR_4331: u32 = 1 << 4;
+pub const AMPLIFICADOR_4331_SEGUNDO: u32 = 1 << 12;
+/// Las de los encapsulados 9 y 11, por otras patillas.
+pub const AMPLIFICADOR_4331_EN_PATILLAS: u32 = 1 << 7;
+
 /// Desplazamiento en ChipCommon donde se lee: la SPROM de fuera si la hay, o la
 /// región de uso general de la OTP.
 fn donde(placa: &dyn Placa, chip: &Chip) -> Result<u32, Fallo> {
@@ -84,6 +105,7 @@ fn donde(placa: &dyn Placa, chip: &Chip) -> Result<u32, Fallo> {
         0x4313 => estado & 2 != 0,
         43224 | 43225 => true,
         43217 | 43227 | 43228 => estado & 2 != 0,
+        0x4331 => estado & 4 != 0,
         _ => false,
     };
     if !hay_otp || chip.capacidades & HAY_OTP_BYTES == 0 {

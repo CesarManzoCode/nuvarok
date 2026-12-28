@@ -8,11 +8,13 @@ use controlador::familias::video::tipos::TipoConector;
 use controlador::{Causa, Fallo};
 use intel_pantalla::aux::{self, CanalAux, RelojAux};
 use intel_pantalla::gmbus::{GMBUS0_CHIP, GMBUS0_PCH, GMBUS0_VLV, Gmbus, gpio_gen4, pin};
+use intel_pantalla::mipi;
 use intel_pantalla::vbt::{Hijo, Pines, Vbt};
 use pantalla::canal_aux::DdcPorAux;
 use pantalla::ddc;
 
 use crate::chip::{Arquitectura, Chip, Plataforma};
+use crate::pantalla::dsi;
 use crate::mmio::Mmio;
 use crate::pantalla::sdvo::{self, Sdvo};
 
@@ -52,6 +54,8 @@ pub enum Clase {
     Digital,
     /// Un codificador SDVO externo.
     Sdvo,
+    /// Un panel MIPI DSI (Valleyview y Cherryview).
+    Dsi,
 }
 
 #[derive(Clone, Debug)]
@@ -83,6 +87,7 @@ impl Salida {
             Clase::Crt => TipoConector::Vga,
             Clase::Lvds => TipoConector::Lvds,
             Clase::Edp => TipoConector::Edp,
+            Clase::Dsi => TipoConector::Dsi,
             Clase::Sdvo => match sdvo::elegir(self.sdvo_salidas) {
                 Some(s) if s & sdvo::TMDS != 0 => TipoConector::Dvi,
                 Some(s) if s & sdvo::RGB != 0 => TipoConector::Vga,
@@ -96,7 +101,7 @@ impl Salida {
     }
 
     pub fn interna(&self) -> bool {
-        matches!(self.clase, Clase::Lvds | Clase::Edp)
+        matches!(self.clase, Clase::Lvds | Clase::Edp | Clase::Dsi)
     }
 
     fn nueva(clase: Clase, letra: u8, registro: usize) -> Salida {
@@ -153,7 +158,13 @@ fn tiene_dp(chip: &Chip) -> bool {
 
 fn de_hijo(chip: &Chip, h: &Hijo) -> Option<Salida> {
     if h.es_dsi() {
-        return None;
+        // Solo en los Atom, y por los puertos A y C.
+        let letra = match h.puerto_dvo {
+            mipi::PUERTO_DVO_A => 0,
+            mipi::PUERTO_DVO_C => 2,
+            _ => return None,
+        };
+        return chip.atom().then(|| Salida::nueva(Clase::Dsi, letra, dsi::puerto(letra)));
     }
     if h.es_lvds() {
         let registro = if chip.arquitectura() == Arquitectura::Pch { PCH_LVDS } else { LVDS };
@@ -302,6 +313,11 @@ impl Cables {
         Gmbus { regs: regs.crudos(), base: self.gmbus, par, gpio: gpio_gen4(self.gmbus, par) }
     }
 
+    /// El divisor del reloj del canal AUX del DDI A.
+    pub fn divisor_aux_a(&self) -> u32 {
+        (self.cdclk_khz + 1000) / 2000
+    }
+
     /// El codificador SDVO de una salida.
     pub fn sdvo<'a>(&self, regs: &'a Mmio, s: &Salida) -> Option<Sdvo<'a>> {
         let par = s.par.filter(|_| s.clase == Clase::Sdvo)?;
@@ -334,7 +350,7 @@ impl Cables {
     /// Si hay algo en el conector, sin leer su EDID.
     pub fn conectada(&self, regs: &Mmio, s: &Salida) -> bool {
         match s.clase {
-            Clase::Lvds | Clase::Edp => true,
+            Clase::Lvds | Clase::Edp | Clase::Dsi => true,
             Clase::Crt => {
                 let Some(par) = s.par else { return false };
                 let mut byte = [0u8; 1];

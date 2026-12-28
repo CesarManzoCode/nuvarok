@@ -1,10 +1,12 @@
-//! La SPROM de las tarjetas de plano de fondo antiguo (revisiones 1 a 5): la
-//! dirección, el país, la potencia y los coeficientes del amplificador con que
-//! se calibra la radio. Se lee del BAR 0, fuera de la ventana.
+//! La SPROM de la placa: la dirección, el país, la potencia y los coeficientes
+//! del amplificador con que se calibra la radio. En el plano de fondo antiguo se
+//! lee del BAR 0, fuera de la ventana (revisiones 1 a 5 y 8 a 9); en el bus AI,
+//! por ChipCommon o de la memoria OTP (revisiones 8 a 11).
 
 use alloc::format;
 use alloc::vec::Vec;
 
+use broadcom_bus::Chip;
 use controlador::Fallo;
 
 use crate::placa::{SPROM_EN_BAR, Tarjeta};
@@ -40,6 +42,36 @@ pub struct Sprom {
     pub tssi_reposo: i8,
     /// Potencia máxima en cuartos de dBm.
     pub potencia_maxima: u8,
+    /// Las banderas 17 a 32 y las segundas banderas (desde la revisión 4).
+    pub banderas_altas: u16,
+    pub banderas2: u16,
+    palabras: Vec<u16>,
+}
+
+impl Sprom {
+    /// La palabra en el desplazamiento en bytes `d`; sin grabar se lee 0.
+    pub fn palabra(&self, d: usize) -> u16 {
+        match self.palabras.get(d / 2) {
+            Some(&0xFFFF) | None => 0,
+            Some(&p) => p,
+        }
+    }
+
+    /// La palabra tal cual, sin distinguir la que no está grabada.
+    pub fn palabra_cruda(&self, d: usize) -> u16 {
+        self.palabras.get(d / 2).copied().unwrap_or(0xFFFF)
+    }
+}
+
+/// La de una tarjeta de bus AI.
+pub fn del_chip(t: &Tarjeta, chip: &Chip) -> Result<Sprom, Fallo> {
+    let leida = broadcom_bus::sprom::Sprom::leer(t, chip);
+    t.volver()?;
+    let leida = leida?;
+    let palabras: Vec<u16> = (0..234).map(|i| leida.palabra(2 * i)).collect();
+    let mut s = extraer(&palabras, leida.revision.min(9))?;
+    s.revision = leida.revision;
+    Ok(s)
 }
 
 /// Lee la SPROM entera y la comprueba contra su suma.
@@ -86,6 +118,9 @@ fn extraer(p: &[u16], revision: u8) -> Result<Sprom, Fallo> {
                 pa: [palabra(0x5E) as i16, palabra(0x60) as i16, palabra(0x62) as i16],
                 tssi_reposo: (w(0x70) & 0x00FF) as u8 as i8,
                 potencia_maxima: (w(0x68) & 0x00FF) as u8,
+                banderas_altas: 0,
+                banderas2: 0,
+                palabras: p.to_vec(),
             }
         }
         4 | 5 => {
@@ -103,9 +138,31 @@ fn extraer(p: &[u16], revision: u8) -> Result<Sprom, Fallo> {
                 pa: [0; 3],
                 tssi_reposo: (w(0x80) >> 8) as u8 as i8,
                 potencia_maxima: (w(0x80) & 0x00FF) as u8,
+                banderas_altas: palabra(banderas + 2),
+                banderas2: palabra(if revision == 4 { 0x48 } else { 0x4E }),
+                palabras: p.to_vec(),
             }
         }
-        _ => return Err(Fallo::no_soportado(&format!("SPROM de revisión {revision}: se leen de la 1 a la 5"))),
+        8..=9 => {
+            if p.len() < LARGA {
+                return Err(Fallo::protocolo(format!("una SPROM de revisión {revision} de {} palabras", p.len())));
+            }
+            Sprom {
+                revision,
+                revision_de_placa: w(0x82),
+                mac: mac(0x8C),
+                pais: 0,
+                antenas: (w(0x9C) & 0x00FF) as u8,
+                banderas: palabra(0x84),
+                pa: [palabra(0xC2) as i16, palabra(0xC4) as i16, palabra(0xC6) as i16],
+                tssi_reposo: (w(0xC0) >> 8) as u8 as i8,
+                potencia_maxima: (w(0xC0) & 0x00FF) as u8,
+                banderas_altas: palabra(0x86),
+                banderas2: palabra(0x88),
+                palabras: p.to_vec(),
+            }
+        }
+        _ => return Err(Fallo::no_soportado(&format!("SPROM de revisión {revision}: se leen de la 1 a la 5 y 8 o 9"))),
     };
     if s.mac == [0; 6] || s.mac[0] & 1 != 0 {
         return Err(Fallo::protocolo("la SPROM no trae una dirección válida"));

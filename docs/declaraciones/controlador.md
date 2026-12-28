@@ -381,6 +381,16 @@ administrador. El módulo no nota la diferencia.
 - `ctl-wifi-realtek-ac` y `-realtek-ax`: wifi Realtek nuevos, sobre [realtek-wifi](realtek-wifi.md).
 - `ctl-video-radeon-gcn`: gráficas AMD GCN, con el BIOS de video por `atom`.
 - `ctl-camara-isp4`: cámaras MIPI de AMD: [ctl-camara-isp4](ctl-camara-isp4.md).
+- `ctl-wifi-ath6kl`, `-ath10k`, `-ath11k` y `-ath12k`: wifi Qualcomm, sobre [comun-qualcomm-wifi](comun-qualcomm-wifi.md).
+- `ctl-sonido-intel-dsp` y `-amd-acp`: sonido por DSP, sobre [sof](sof.md), [soundwire](soundwire.md) y
+  [codecs-soc](codecs-soc.md).
+- `ctl-integracion-*`: lo que ofrece la máquina anfitriona: [integracion](integracion.md).
+
+### Lo del equipo, sin sus recursos (E-423)
+Un servicio no recibe el recurso de las variables de UEFI, el del ACPI ni el de la memoria física para leer un dato:
+quien lo lanza lee solo lo pedido (`del_equipo::reunir`) y se lo pasa como archivo (`del_equipo::abrir`,
+`Leido::de_bytes`). El servicio se lo da a los módulos que lo usan con `Modulos::dar_datos` y `dar_memoria`, y ellos lo
+encuentran en `Contexto::datos` y `Contexto::memorias`.
 
 ## Se toca libremente
 Los módulos (menos lo protegido), los textos, y agregar reglas, ayudas o familias.
