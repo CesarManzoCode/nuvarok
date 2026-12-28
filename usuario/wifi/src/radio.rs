@@ -91,6 +91,8 @@ pub struct Otra {
     pub desde: i64,
     pub ultima: i64,
     pub cliente: Cliente,
+    /// Los TID y los bytes que dijo el chip que se junten (`Evento::JuntaHasta`).
+    pub junta: Option<(u8, u16)>,
 }
 
 impl Otra {
@@ -115,6 +117,7 @@ impl Otra {
             desde: ahora,
             ultima: ahora,
             cliente: Cliente::default(),
+            junta: None,
         }
     }
 
@@ -708,6 +711,11 @@ impl Radio {
                     && let Some(s) = self.otras[k].sesiones.get_mut(usize::from(tid))
                 {
                     s.abierta(ventana);
+                }
+            }
+            Evento::JuntaHasta { estacion, tids, largo } => {
+                if let Some(k) = self.indice_de(estacion) {
+                    self.otras[k].junta = Some((tids, largo));
                 }
             }
             Evento::Durmio { estacion, dormida } => {

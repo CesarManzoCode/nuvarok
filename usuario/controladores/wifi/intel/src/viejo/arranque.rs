@@ -82,6 +82,7 @@ impl Chip {
         if self.u.capa(2) {
             self.preparar_busqueda()?;
         }
+        self.medir_fifos();
         self.limitar()
     }
 

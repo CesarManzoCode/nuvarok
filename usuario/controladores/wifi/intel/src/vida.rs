@@ -206,6 +206,7 @@ impl Chip {
         }
         self.energia_aparato()?;
         self.preparar_busqueda()?;
+        self.medir_fifos();
         self.limitar()
     }
 

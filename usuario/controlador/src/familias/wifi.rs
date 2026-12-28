@@ -1336,6 +1336,10 @@ pub enum Evento {
     PideAgregar { estacion: u16, tid: u8, empezar: bool },
     /// El firmware ya envía o recibe agregado sin que el servicio lo pidiera.
     Agrega { estacion: u16, tid: u8, ventana: u16 },
+    /// Hasta cuántos bytes conviene juntar en un A-MSDU hacia una estación y en qué
+    /// TID (un bit por cada uno); 0: no juntar. Vale hasta el siguiente. De un chip
+    /// que nunca lo manda se juntan en los `BlockAck` que lo acordaron.
+    JuntaHasta { estacion: u16, tids: u8, largo: u16 },
     /// Una estación del punto de acceso se durmió o despertó.
     Durmio { estacion: u16, dormida: bool },
     /// Mandó un `PS-Poll` o una trama que abre un periodo de U-APSD.

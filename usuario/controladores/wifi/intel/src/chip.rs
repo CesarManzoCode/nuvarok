@@ -149,6 +149,12 @@ pub struct Esta {
     /// Las claves con que se cifra cada trama (trato viejo).
     pub cifra: Vec<crate::viejo::claves::Cifra>,
     pub fallos_seguidos: u32,
+    /// Lo que se le dijo al servicio que junte: los TID y hasta cuántos bytes.
+    pub junta: (u8, u16),
+    /// Lo que dijo el firmware de cada número de estación: TID y bytes.
+    pub juntas: Vec<(u8, u8, u32)>,
+    /// Los TID con un `BlockAck` que admite A-MSDU (trato viejo).
+    pub acordados: u8,
 }
 
 impl Esta {
@@ -210,6 +216,7 @@ pub struct Chip {
     pub busca: Option<Busca>,
     /// Lo que dijo en su baliza cada punto oído.
     pub dichos: Vec<Dicho>,
+    pub fifos: crate::amsdu::Fifos,
     pub sin_ebs: bool,
     pub filtro: Filtro,
     pub antenas_tx: u8,

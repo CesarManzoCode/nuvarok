@@ -11,6 +11,7 @@
 
 extern crate alloc;
 
+mod amsdu;
 mod antenas;
 mod baliza;
 mod buscar;
@@ -216,6 +217,7 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
         estaciones: Vec::new(),
         busca: None,
         dichos: Vec::new(),
+        fifos: Default::default(),
         sin_ebs: false,
         filtro: Filtro::default(),
         antenas_tx: 0,

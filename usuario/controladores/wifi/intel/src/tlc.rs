@@ -165,7 +165,7 @@ pub fn ampdu(l: &EnlaceEstacion) -> (u32, u32) {
 }
 
 /// El A-MSDU más largo que recibe.
-fn largo_amsdu(l: &EnlaceEstacion, banda: Banda) -> u16 {
+pub fn largo_amsdu(l: &EnlaceEstacion, banda: Banda) -> u16 {
     let de = |n: u32| match n {
         2 => 11454,
         1 => 7991,
@@ -356,8 +356,7 @@ impl Chip {
         }
         let cadenas = self.antenas_tx & 3;
         let tasas = l.tasas;
-        // Este módulo no junta A-MSDU; los de wifi 7 piden igual el tamaño.
-        let largo = if self.siete() { largo_amsdu(l, canal.banda) } else { 0 };
+        let largo = largo_amsdu(l, canal.banda);
         let version = self.v(5, 0x0f, 4);
         let mut a = Arma::nueva();
         if version >= 5 {
@@ -389,12 +388,13 @@ impl Chip {
     /// El firmware cambió de tasa con una estación.
     pub fn aviso_tasa(&mut self, p: &Paq) {
         let d = &p.datos;
-        if en32(d, 4) & 1 == 0 {
-            return;
+        let (sta, que) = (en8(d, 0), en32(d, 4));
+        let Some(k) = self.de_fw(sta) else { return };
+        if que & 1 != 0 {
+            self.estaciones[k].m.tasa_tx = del_chip(en32(d, 8), self.escrita);
         }
-        let tasa = del_chip(en32(d, 8), self.escrita);
-        if let Some(k) = self.de_fw(en8(d, 0)) {
-            self.estaciones[k].m.tasa_tx = tasa;
+        if que & 2 != 0 && d.len() >= 20 {
+            self.junta_del_firmware(k, sta, en32(d, 12), en32(d, 16));
         }
     }
 }

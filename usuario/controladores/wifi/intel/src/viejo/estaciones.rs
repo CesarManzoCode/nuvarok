@@ -369,7 +369,7 @@ impl Chip {
                 self.estaciones[k].secuencias[t] = desde;
                 Ok(desde)
             }
-            AccionBa::Enviar { ventana, .. } => {
+            AccionBa::Enviar { ventana, amsdu } => {
                 let cola = self.cola_de(k, t)?;
                 if !DE_DATOS.contains(&cola) {
                     return Err(Fallo::nuevo(Causa::Lleno, "ese TID no tiene una cola que agregue"));
@@ -388,9 +388,11 @@ impl Chip {
                     return Err(f);
                 }
                 self.mandar_tabla(k, true)?;
+                self.junta_vieja(k, tid, amsdu);
                 Ok(self.estaciones[k].secuencias[t])
             }
             AccionBa::DejarDeEnviar => {
+                self.junta_vieja(k, tid, false);
                 if self.estaciones[k].agrega[t].take().is_some() {
                     self.decir_agregados(k)?;
                     self.mandar_tabla(k, true)?;
