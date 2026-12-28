@@ -62,6 +62,38 @@ impl Familia for Video {
     type Controlador = Box<dyn ControladorVideo>;
 }
 
+/// Una salida que la gráfica tiene encendida con sonido.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SalidaConSonido {
+    pub conector: u32,
+    pub displayport: bool,
+    /// El ELD puesto en la gráfica: monitor, altavoces y formatos.
+    pub eld: Vec<u8>,
+}
+
+/// Cómo quedó la alimentación del audio al pedirla.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CorrienteAudio {
+    /// Reloj de la pantalla (CDCLK) en kHz, del que sale el BCLK del HD Audio
+    /// de Haswell y Broadwell; 0: no se sabe o no importa.
+    pub reloj_pantalla_khz: u32,
+}
+
+/// Las gráficas cuyo códec de HDMI/DisplayPort necesita que ellas enciendan su
+/// parte del audio (Intel desde Haswell).
+pub trait SonidoGrafica {
+    fn salidas(&self) -> Vec<SalidaConSonido>;
+    /// Enciende lo del audio y lo deja así hasta `soltar_corriente` o
+    /// `suspender`.
+    fn pedir_corriente(&mut self) -> Result<CorrienteAudio, Fallo>;
+    fn soltar_corriente(&mut self);
+    /// Mientras esté puesto, el códec pide que el controlador de HD Audio lo
+    /// vuelva a enumerar: se pone antes de reiniciarlo y se quita después.
+    fn despertar_codec(&mut self, _si: bool) -> Result<(), Fallo> {
+        Ok(())
+    }
+}
+
 pub trait ControladorVideo: Comun {
     /// El nombre de la gráfica, para mostrarlo.
     fn grafica(&self) -> String;
@@ -165,6 +197,11 @@ pub trait ControladorVideo: Comun {
         Err(Fallo::no_soportado("el sonido por la salida de video"))
     }
     fn apagar_audio(&mut self, _conector: u32) {}
+    /// Lo que el códec de sonido necesita de esta gráfica por un canal con el
+    /// servicio `sonido`; `None`: no necesita nada (lee todo del códec).
+    fn sonido_grafica(&mut self) -> Option<&mut dyn SonidoGrafica> {
+        None
+    }
 
     /// Brillo de un panel propio, de 0 a 65535.
     fn brillo(&mut self, _conector: u32) -> Result<u16, Fallo> {

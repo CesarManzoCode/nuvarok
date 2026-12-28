@@ -407,6 +407,13 @@ pub fn levantar(base: &Base, archivos: &archivos::Cliente, para: Para) -> Maquin
     {
         avisos.push(format!("bluetooth: sin red personal: {}", t));
     }
+    // El audio por el cable de las gráficas que hay que avisarse con el sonido.
+    if para != Para::Prueba
+        && let (Some(v), Some(s)) = (&base.video, &base.sonido)
+        && let Err(t) = dar_puerta_sonido(v, s)
+    {
+        avisos.push(format!("el sonido por el cable de la gráfica: {}", t));
+    }
     // La cámara que va detrás de la gráfica (ISP4).
     if para != Para::Prueba
         && let (Some(v), Some(c)) = (&base.video, &base.camara)
@@ -521,6 +528,19 @@ pub fn levantar(base: &Base, archivos: &archivos::Cliente, para: Para) -> Maquin
 
 pub fn dar_almacen_impresion(primera: &Canal, archivos: &archivos::Cliente) -> Result<(), String> {
     impresion::dar_almacen(primera, conexion_archivos(archivos)?)
+}
+
+/// Si el códec de sonido de alguna gráfica necesita que ella lo alimente, le da
+/// a `sonido` el canal con `video`. En otro caso a `sonido` no se le habla.
+fn dar_puerta_sonido(video: &video::cliente::Cliente, sonido: &sonido::Cliente) -> Result<(), String> {
+    let (de_video, de_sonido) = Canal::crear().map_err(|e| format!("CanalCrear: {} ({:?})", e.nombre(), e))?;
+    match video.puerta_sonido(&de_video) {
+        Ok(()) => {}
+        // Lo corriente: ninguna gráfica lo necesita.
+        Err(e) if e.error == nv::Error::NoSoportado => return Ok(()),
+        Err(e) => return Err(format!("video: {}", e.texto)),
+    }
+    sonido.puerta_grafica(&de_sonido).map_err(|e| format!("sonido: {}", e.texto))
 }
 
 /// Si `video` ofrece el ISP de cámara de su gráfica, le da a `camara`, y solo a

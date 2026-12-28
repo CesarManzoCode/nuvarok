@@ -302,6 +302,11 @@ impl Servicio {
                 self.agregar_conexion(canal, mando).map_err(|e| Fallo::nucleo("observar la conexión nueva", e))?;
                 Contesta::default()
             }
+            operacion::PUERTA_SONIDO => {
+                self.exigir_mando(clave)?;
+                self.abrir_puerta_sonido(canal(manijas)?)?;
+                Contesta::default()
+            }
             operacion::PUERTA_ISP => {
                 self.exigir_mando(clave)?;
                 self.abrir_puerta_isp(canal(manijas)?)?;

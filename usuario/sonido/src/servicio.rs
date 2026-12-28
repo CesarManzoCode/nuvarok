@@ -27,6 +27,7 @@ use crate::captura::{LectorSrv, MotorCaptura};
 use crate::fallo::Fallo;
 use crate::mezcla::{FlujoSrv, Mezcla};
 use crate::midi::{AbiertoMidi, PuertoSrv};
+use crate::puerta_grafica::PuertaGrafica;
 use crate::tarjetas::{BASE_GESTOR, Carga, Conocido, Listos, MODULOS, Quien, REINTENTOS, Suelto, TarjetaSrv};
 
 /// Clase y subclase PCI de un controlador de audio (multimedia, HD Audio).
@@ -150,6 +151,8 @@ pub struct Servicio {
     /// Los eventos de energía de este proceso (`biblioteca::energia`); `None`
     /// si el proceso no recibió el recurso de energía.
     pub energia: Option<Oyente>,
+    /// El canal con `video` para el audio de sus gráficas, si alguna lo necesita.
+    pub puerta_grafica: Option<PuertaGrafica>,
     /// Entre `SUSPENDIENDO` y `REANUDADO`: el servicio no toca el hardware.
     pub en_reposo: bool,
     /// Lo que pasó con la energía (SUSPENDIENDO y REANUDADO), del más viejo al más nuevo.
@@ -258,6 +261,7 @@ impl Servicio {
             fallos: Vec::new(),
             candidatos: Vec::new(),
             energia: None,
+            puerta_grafica: None,
             en_reposo: false,
             registro_energia: Vec::new(),
         };

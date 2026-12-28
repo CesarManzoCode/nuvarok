@@ -13,6 +13,7 @@ mod graficas;
 mod heredada;
 mod peticiones;
 mod puerta_isp;
+mod puerta_sonido;
 mod salida;
 mod trabajos;
 mod varias;
@@ -121,6 +122,8 @@ pub(crate) struct Servicio {
     siguiente_codec: u32,
     /// El canal por el que `camara` usa el ISP de una gráfica.
     puerta_isp: Option<puerta_isp::PuertaCamara>,
+    /// El canal por el que `sonido` pide el audio de las gráficas.
+    puerta_sonido: Option<puerta_sonido::PuertaSonido>,
     listos: Arc<Mutex<Listos>>,
     /// Avisos de gráficas que todavía arrancan: gráfica, número y paquete.
     avisos_guardados: Vec<(u32, u32, Paquete)>,
@@ -192,6 +195,7 @@ impl Servicio {
             codecs: BTreeMap::new(),
             siguiente_codec: 1,
             puerta_isp: None,
+            puerta_sonido: None,
             listos: Arc::new(Mutex::new(Vec::new())),
             avisos_guardados: Vec::new(),
             arrancado: false,
@@ -336,7 +340,8 @@ impl Servicio {
                 Some(p) if !self.dormido => plazo.min(p),
                 _ => plazo,
             };
-            let buzones = self.conexiones.iter_mut().filter_map(|c| c.suscripcion.as_mut().map(|s| &mut s.0));
+            let de_sonido = self.puerta_sonido.as_mut().and_then(|p| p.avisos.as_mut());
+            let buzones = self.conexiones.iter_mut().filter_map(|c| c.suscripcion.as_mut().map(|s| &mut s.0)).chain(de_sonido);
             nv::canal::vaciar_buzones(&self.puerto, CLAVE_SALIDA, buzones);
             match self.puerto.esperar_varios(64, plazo) {
                 Ok(paquetes) => {
@@ -369,6 +374,9 @@ impl Servicio {
                     self.adoptar();
                 }
             }
+            if !self.dormido {
+                self.avisar_sonido();
+            }
         }
     }
 
@@ -400,6 +408,7 @@ impl Servicio {
             // Hay lugar en el canal de un suscriptor: lo usa `vaciar_buzones`.
             CLAVE_SALIDA.. => {}
             clave if self.puerta_isp.as_ref().is_some_and(|p| p.clave == clave) => self.atender_puerta_isp(),
+            clave if self.puerta_sonido.as_ref().is_some_and(|p| p.clave == clave) => self.atender_puerta_sonido(),
             clave => self.atender_conexion(clave),
         }
     }
@@ -585,6 +594,7 @@ impl Servicio {
         if mascara & nv::energia::REANUDADO != 0 {
             self.cuenta_energia.reanudaciones += 1;
             self.reanudar();
+            self.despertar_puerta_sonido();
         }
     }
 
@@ -594,6 +604,7 @@ impl Servicio {
         self.terminar_aceleracion();
         self.apagar_audio();
         self.dormir_puerta_isp();
+        self.dormir_puerta_sonido();
         if let Ok(c) = self.controlador() {
             let notas = c.suspender();
             notas.into_iter().for_each(|n| self.anotar_nota(n));

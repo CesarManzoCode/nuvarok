@@ -1159,6 +1159,9 @@ impl Pantalla {
     pub fn encender_audio(&self, regs: &Mmio, id: u32, eld: &[u8]) -> Result<(), Fallo> {
         let i = self.conector(id)?;
         let p = self.puesta(i)?;
+        if audio::necesita_corriente(&self.chip) {
+            audio::dar_corriente(regs)?;
+        }
         audio::encender(&self.chip, regs, &self.conectores[i].salida, p.tuberia, p.trans, p.modo.reloj_khz, eld)
     }
 

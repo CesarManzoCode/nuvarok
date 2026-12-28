@@ -497,6 +497,12 @@ impl Cliente {
             .ok_or_else(|| ErrorVideo { error: Error::FormatoInvalido, texto: String::from("respuesta de ENERGIA corta") })
     }
 
+    /// Ofrece por `canal` a `sonido` el audio de las gráficas que lo necesitan.
+    pub fn puerta_sonido(&self, canal: &Canal) -> Res<()> {
+        self.llamar(operacion::PUERTA_SONIDO, 0, 0, 0, &[], Some(canal))?;
+        Ok(())
+    }
+
     /// Ofrece por `canal` el ISP de cámara de la gráfica.
     pub fn puerta_isp(&self, canal: &Canal) -> Res<()> {
         self.llamar(operacion::PUERTA_ISP, 0, 0, 0, &[], Some(canal))?;

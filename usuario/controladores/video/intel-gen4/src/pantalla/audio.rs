@@ -170,6 +170,49 @@ pub fn apagar(chip: &Chip, regs: &Mmio, s: &Salida, tuberia: usize, trans: usize
     }
 }
 
+// --- La corriente del audio (Haswell y Broadwell) -------------------------------------------
+
+/// El pozo de la pantalla (`HSW_PWR_WELL_CTL2`): pedido y estado del global (15).
+const POZO: usize = 0x4_5404;
+const POZO_PEDIDO: u32 = 1 << 31;
+const POZO_ENCENDIDO: u32 = 1 << 30;
+const LCPLL_CTL: usize = 0x13_0040;
+const LCPLL_DE_FCLK: u32 = 1 << 21;
+const FUSE_STRAP: usize = 0x4_2014;
+const CDCLK_TOPADO: u32 = 1 << 24;
+
+/// Si el códec de sonido es parte de la pantalla y la necesita encendida.
+pub fn necesita_corriente(chip: &Chip) -> bool {
+    matches!(chip.plataforma, Plataforma::Haswell | Plataforma::Broadwell)
+}
+
+/// Enciende el pozo donde viven el controlador de HD Audio de la pantalla y su
+/// códec. No se apaga: lleva también las tuberías.
+pub fn dar_corriente(regs: &Mmio) -> Result<(), Fallo> {
+    regs.cambiar(POZO, 0, POZO_PEDIDO);
+    regs.esperar("el pozo de la pantalla no encendió", POZO, POZO_ENCENDIDO, POZO_ENCENDIDO, 2_000)
+}
+
+/// El reloj de la pantalla en kHz: de él sale el BCLK del HD Audio.
+pub fn reloj_pantalla_khz(chip: &Chip, regs: &Mmio) -> u32 {
+    let lcpll = regs.gt_leer(LCPLL_CTL);
+    let campo = lcpll >> 26 & 3;
+    if lcpll & LCPLL_DE_FCLK != 0 {
+        800_000
+    } else if regs.gt_leer(FUSE_STRAP) & CDCLK_TOPADO != 0 || campo == 0 {
+        450_000
+    } else if chip.plataforma == Plataforma::Haswell {
+        // Los de bajo consumo (0Axx) bajan a 337,5 MHz.
+        if chip.id & 0xff00 == 0x0a00 { 337_500 } else { 540_000 }
+    } else {
+        match campo {
+            1 => 540_000,
+            2 => 337_500,
+            _ => 675_000,
+        }
+    }
+}
+
 // --- El paquete AVI -------------------------------------------------------------------------
 
 const DIP_ENCENDIDO: u32 = 1 << 31;

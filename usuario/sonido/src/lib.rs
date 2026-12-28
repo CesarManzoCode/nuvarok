@@ -41,6 +41,7 @@
 //! | `MIDI_PUERTOS` | — | `cantidad` × `PuertoMidiInfo` después del texto |
 //! | `MIDI_ABRIR` | `id` = puerto | `valor` = puerto abierto |
 //! | `MIDI_ESCRIBIR` | `id` = puerto abierto, y los bytes tras la cabecera | `valor` = bytes aceptados |
+//! | `PUERTA_GRAFICA` | una manija de canal de `video` (`PUERTA_SONIDO`); no desde una conexión de solo tocar | —; el audio de las gráficas que lo necesitan va por ese canal |
 //! | `MIDI_LEER` | `id` = puerto abierto, `valor` = bytes como máximo | `valor` = bytes (tras el texto) |
 //!
 //! El flujo queda ligado a la conexión que lo abrió: al cerrarse la conexión,
@@ -64,6 +65,7 @@ mod manejador;
 mod mezcla;
 mod midi;
 mod peticiones;
+mod puerta_grafica;
 mod reposo;
 mod servicio;
 mod tarjetas;
@@ -114,6 +116,7 @@ pub mod operacion {
     pub const MIDI_ABRIR: u32 = 20;
     pub const MIDI_ESCRIBIR: u32 = 21;
     pub const MIDI_LEER: u32 = 22;
+    pub const PUERTA_GRAFICA: u32 = 23;
 }
 
 /// `Peticion::id` de `ABRIR` para seguir a la salida preferida.
@@ -582,6 +585,12 @@ impl Cliente {
             return Err(ErrorSonido { error, texto });
         }
         Ok(Contestado { respuesta, texto, resto: cuerpo[largo..].to_vec() })
+    }
+
+    /// Le entrega el canal que `video` abrió para el audio de sus gráficas.
+    pub fn puerta_grafica(&self, canal: &Canal) -> Result<(), ErrorSonido> {
+        self.llamar(&Peticion { operacion: operacion::PUERTA_GRAFICA, ..Peticion::default() }, &[], Some(canal))?;
+        Ok(())
     }
 
     /// Las salidas de audio de la máquina.

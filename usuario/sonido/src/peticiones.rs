@@ -103,6 +103,7 @@ impl Servicio {
             operacion::SUSCRIBIR => self.op_suscribir(posicion, id, p.manijas),
             operacion::CONECTAR => self.op_conectar(posicion, id, cabecera.valor == 1, p.manijas),
             operacion::ENERGIA => self.op_energia(posicion, id),
+            operacion::PUERTA_GRAFICA => self.op_puerta_grafica(posicion, id, p.manijas),
             operacion::REVISAR => self.op_revisar(posicion, id),
             operacion::ENTRADAS => self.op_entradas(posicion, id),
             operacion::ABRIR_CAPTURA => self.op_abrir_captura(posicion, id, clave, &cabecera),
@@ -206,6 +207,20 @@ impl Servicio {
         let canal = Self::canal_recibido(manijas)?;
         self.suscriptores.push(nv::canal::Buzon::nuevo(canal));
         self.responder(posicion, id, Respuesta::default(), "", &[])
+    }
+
+    /// Responde antes de pedir nada a `video`: la corriente puede tardar.
+    fn op_puerta_grafica(&mut self, posicion: usize, id: u32, manijas: Vec<ManijaRecibida>) -> Result<(), Fallo> {
+        let canal = Self::canal_recibido(manijas)?;
+        self.abrir_puerta_grafica(canal)?;
+        self.responder(posicion, id, Respuesta::default(), "", &[])?;
+        if !self.en_reposo {
+            self.pedir_audio_grafica();
+            for ci in 0..self.tarjetas.len() {
+                self.buscar_codec_grafica(ci);
+            }
+        }
+        Ok(())
     }
 
     fn op_conectar(&mut self, posicion: usize, id: u32, solo_tocar: bool, manijas: Vec<ManijaRecibida>) -> Result<(), Fallo> {
