@@ -1,6 +1,8 @@
 //! La cabecera 802.11 (IEEE 802.11-2020, 9.2): lo que un controlador necesita
 //! mirar para armar el descriptor de envío y entregar lo recibido.
 
+use alloc::vec::Vec;
+
 use controlador::familias::wifi::Mac;
 
 use crate::bytes;

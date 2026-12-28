@@ -725,7 +725,7 @@ impl<T: Transporte> Chip<T> {
         }
     }
 
-    fn avisarse(&self) {
+    pub(crate) fn avisarse(&self) {
         let _ = self.avisos.avisar(AVISO_SEGUIR, [0; 4]);
     }
 

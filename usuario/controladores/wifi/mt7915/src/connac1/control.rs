@@ -98,7 +98,6 @@ impl Chip {
         Ok(())
     }
 
-    /// La baliza del punto de acceso, con su TIM, al firmware.
     /// Deja en la fila del par `n` la cadena pedida. `false`: el par aún no está
     /// en la tabla.
     fn encadenar(&mut self, n: usize, banda: Banda, basicas: u16, intentos: &[Intento]) -> Result<bool, Fallo> {
@@ -119,6 +118,7 @@ impl Chip {
         Ok(true)
     }
 
+    /// La baliza del punto de acceso, con su TIM, al firmware.
     fn mandar_baliza(&mut self, indice: usize) -> Result<(), Fallo> {
         let banda = self.canal_de(indice).map(|c| c.banda).unwrap_or(Banda::G2);
         let Some(v) = self.vifs.get(indice).and_then(Option::as_ref) else { return Ok(()) };
@@ -136,6 +136,7 @@ impl Chip {
             sin_acuse: true,
             agregable: false,
             tasa: Some((&tasa, 1)),
+            cadena: 0,
             rts: false,
             ldpc: false,
             marca: 0,

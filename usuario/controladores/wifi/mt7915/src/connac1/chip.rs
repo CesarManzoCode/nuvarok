@@ -22,7 +22,7 @@ use mediatek_wifi::{aire, bytes, trama};
 use super::mac::{self, COLA_GESTION};
 use super::ordenes::{self, id};
 use super::regs::{self as r};
-use super::enlace::Enlace;
+use super::enlace::Enlace as Conexion;
 use super::tarjeta::{self, DatosEnvio};
 use super::firmware;
 use crate::ordenes as comunes;
@@ -107,7 +107,7 @@ pub struct Par {
 }
 
 pub struct Chip {
-    pub t: Enlace,
+    pub t: Conexion,
     pub mcu: Mcu,
     pub avisos: Avisos,
     pub diario: Diario,
@@ -143,7 +143,7 @@ pub struct Chip {
 }
 
 impl Chip {
-    pub fn nuevo(t: Enlace, avisos: Avisos, diario: Diario, firmware: Firmware) -> Chip {
+    pub fn nuevo(t: Conexion, avisos: Avisos, diario: Diario, firmware: Firmware) -> Chip {
         Chip {
             t,
             mcu: Mcu::nuevo(Generacion::Connac1),

@@ -82,7 +82,6 @@ const CAUSAS: u32 = 1 << 3 | 1 << 4 | 1 << 5 | 1 << 6;
 /// Estados de energía de `PWRCSR1`.
 const DORMIDO: u32 = 1;
 const DESPIERTO: u32 = 3;
-const DORMIDO: u32 = 1;
 
 /// Entradas del anillo de ATIM, que no se usa pero el chip lo pide.
 const ENTRADAS_ATIM: usize = 8;

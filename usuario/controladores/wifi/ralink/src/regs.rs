@@ -103,7 +103,6 @@ pub const CH_BUSY_STA_SEC: u32 = 0x1138;
 pub const MAC_STATUS_CFG: u32 = 0x1200;
 pub const MAC_STATUS_BBP_RF_BUSY: u32 = 3;
 pub const PWR_PIN_CFG: u32 = 0x1204;
-pub const AUTOWAKEUP_CFG: u32 = 0x1208;
 
 pub const EDCA_AC0_CFG: u32 = 0x1300;
 pub const TX_PWR_CFG_0: u32 = 0x1314;

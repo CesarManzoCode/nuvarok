@@ -44,7 +44,6 @@ const MAC_CSR14: u16 = 0x041c;
 const MAC_CSR15: u16 = 0x041e;
 const MAC_CSR16: u16 = 0x0420;
 const MAC_CSR17: u16 = 0x0422;
-const MAC_CSR18: u16 = 0x0424;
 const MAC_CSR22: u16 = 0x042c;
 const TXRX_CSR0: u16 = 0x0440;
 const TXRX_CSR1: u16 = 0x0442;
@@ -68,7 +67,6 @@ const PHY_CSR10: u16 = 0x04d4;
 /// Estados de energía de `MAC_CSR17`.
 const DORMIDO: u16 = 1;
 const DESPIERTO: u16 = 3;
-const DORMIDO: u16 = 1;
 /// Autodespertar: retardo tras la baliza en TU (7:0), balizas que se salta
 /// (14:8) y activo (15).
 const MAC_CSR18: u16 = 0x0424;
