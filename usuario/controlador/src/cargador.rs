@@ -27,7 +27,7 @@ use biblioteca as nv;
 use cargador_dinamico::elf_dinamico::{Dinamica, Imagen, reubicacion, simbolo};
 use nv::interfaz::{derechos, mapeo};
 use nv::sinc::Mutex;
-use nv::{Memoria, memoria};
+use nv::{Memoria, Recurso, memoria};
 use paquete_controladores::ficha::{Leida, SECCION};
 use paquete_controladores::texto_huella;
 
@@ -329,6 +329,14 @@ impl<F: Familia> DerefMut for Cargado<F> {
 /// Los módulos cargados en este proceso: dos aparatos iguales comparten uno.
 pub struct Modulos {
     cargados: Mutex<Vec<(String, Weak<Modulo>)>>,
+    recursos: Mutex<Vec<RecursoDado>>,
+}
+
+/// Un recurso del núcleo que el servicio entrega a algunos de sus módulos.
+struct RecursoDado {
+    modulos: &'static [&'static str],
+    nombre: &'static str,
+    recurso: Recurso,
 }
 
 fn presente(cargados: &[(String, Weak<Modulo>)], nombre: &str) -> Option<Arc<Modulo>> {
@@ -337,7 +345,22 @@ fn presente(cargados: &[(String, Weak<Modulo>)], nombre: &str) -> Option<Arc<Mod
 
 impl Modulos {
     pub const fn nuevos() -> Modulos {
-        Modulos { cargados: Mutex::new(Vec::new()) }
+        Modulos { cargados: Mutex::new(Vec::new()), recursos: Mutex::new(Vec::new()) }
+    }
+
+    /// Desde ahora los módulos de `modulos` reciben en `Contexto::recursos`,
+    /// con el nombre `nombre`, una copia de `recurso`.
+    pub fn dar_recurso(&self, modulos: &'static [&'static str], nombre: &'static str, recurso: Recurso) {
+        self.recursos.tomar().push(RecursoDado { modulos, nombre, recurso });
+    }
+
+    fn recursos_para(&self, modulo: &str) -> Vec<(String, Recurso)> {
+        self.recursos
+            .tomar()
+            .iter()
+            .filter(|r| r.modulos.contains(&modulo))
+            .filter_map(|r| r.recurso.duplicar_igual().ok().map(|m| (String::from(r.nombre), Recurso::desde_manija(m))))
+            .collect()
     }
 
     /// El módulo `nombre`, ya cargado o cargado ahora con lo que dé `pedir`.
@@ -421,7 +444,7 @@ pub fn arrancar<F: Familia>(catalogo: Arc<catalogo::Cliente>, modulos: &Modulos,
         avisos,
         firmware: Firmware::de(catalogo),
         diario,
-        recursos: Vec::new(),
+        recursos: modulos.recursos_para(&candidato.modulo),
     };
     modulo.iniciar::<F>(contexto).map_err(|f| f.en(&candidato.modulo))
 }

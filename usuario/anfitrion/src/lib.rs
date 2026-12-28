@@ -281,7 +281,7 @@ pub static MANEJADORES: [Manejador; 10] = [
         familias: &[Sonido::NOMBRE],
         cuando: Cuando::Siempre,
         cliente_de: None,
-        recursos: &[],
+        recursos: &sonido::RECURSOS,
         archivos: ningun_archivo,
         servir: servir_sonido,
     },
@@ -411,7 +411,7 @@ fn servir_usb(canal: Canal, administrador: Option<Canal>, _propios: Propios, enl
 fn servir_sonido(canal: Canal, administrador: Option<Canal>, propios: Propios, enlaces: Enlaces) -> i64 {
     let vecino: sonido::VecinoPropio = Box::new(move |e: &EntradaAparato| propios(e));
     match administrador {
-        Some(a) => sonido::servir(canal, a, enlaces.catalogo, Some(vecino)),
+        Some(a) => sonido::servir(canal, a, enlaces.catalogo, enlaces.recursos, Some(vecino)),
         None => sin_administrador("sonido"),
     }
 }

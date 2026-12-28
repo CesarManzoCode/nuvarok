@@ -5,33 +5,63 @@
 //! otros manejadores que comparten con él un grupo de aislamiento de la
 //! IOMMU). Lo que hace no depende de quién lo llame.
 
+use alloc::string::String;
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 
 use administrador::Cliente as ClienteAparatos;
 use biblioteca as nv;
 use controlador::avisos::POR_APARATO;
 use controlador::catalogo;
 use controlador::gestor::{Clave, VecinoPropio};
-use nv::interfaz::{Paquete, paquete};
+use nv::interfaz::{Paquete, TipoRecurso, paquete};
 use nv::tiempo::{Duracion, Instante};
-use nv::{Canal, Error, eprintln};
+use nv::{Canal, Error, Recurso, eprintln};
 
 use crate::servicio::{CLAVE_COMPONENTES, CLAVE_ENERGIA, CLAVE_LISTO, CLAVE_SALIDA, Servicio};
-use crate::tarjetas::Quien;
+use crate::tarjetas::{MODULOS, Quien};
+
+const RECURSO_ACPI: &str = "sonido-acpi";
+const RECURSO_EFI: &str = "sonido-efi";
+/// Los recursos del núcleo que el servicio pide a quien lo lanza.
+pub const RECURSOS: [(TipoRecurso, &str); 2] = [(TipoRecurso::Acpi, RECURSO_ACPI), (TipoRecurso::VariablesEfi, RECURSO_EFI)];
+/// Los módulos que reciben cada uno.
+const CON_ACPI: [&str; 2] = ["ctl-sonido-intel-dsp", "ctl-sonido-amd-acp"];
+const CON_EFI: [&str; 3] = ["ctl-sonido-codecs", "ctl-sonido-intel-dsp", "ctl-sonido-amd-acp"];
 
 /// Corre el servicio de sonido en el hilo que lo llama: atiende a sus clientes
 /// por `canal` (su primera conexión) desde el principio y, mientras, pide a
 /// `aparatos` (una conexión con el administrador de aparatos) cada aparato de
 /// sonido y carga sus módulos de `catalogo`. `vecino_propio` dice qué aparatos
-/// maneja este mismo proceso. No vuelve mientras el servicio viva. Si no puede
+/// maneja este mismo proceso. `recursos` son los del núcleo que trae para sus
+/// módulos (`RECURSOS`). No vuelve mientras el servicio viva. Si no puede
 /// arrancar o el puerto falla, lo escribe completo en pantalla y devuelve
 /// `-(Error)`.
-pub fn servir(canal: Canal, aparatos: Canal, catalogo: Option<Arc<catalogo::Cliente>>, vecino_propio: Option<VecinoPropio>) -> i64 {
+pub fn servir(
+    canal: Canal,
+    aparatos: Canal,
+    catalogo: Option<Arc<catalogo::Cliente>>,
+    recursos: Vec<(String, Recurso)>,
+    vecino_propio: Option<VecinoPropio>,
+) -> i64 {
+    entregar_a_modulos(recursos);
     match Servicio::iniciar(ClienteAparatos::nuevo(aparatos), catalogo, canal, vecino_propio) {
         Ok(mut s) => atender(&mut s),
         Err((que, e)) => {
             eprintln!("sonido: {}: {} ({:?})", que, e.nombre(), e);
             -(e as i64)
+        }
+    }
+}
+
+/// El ACPI para quien necesita sus tablas (NHLT, SMBIOS) y las variables de
+/// UEFI para quien lee de ellas la calibración de los altavoces.
+fn entregar_a_modulos(recursos: Vec<(String, Recurso)>) {
+    for (nombre, recurso) in recursos {
+        match nombre.as_str() {
+            RECURSO_ACPI => MODULOS.dar_recurso(&CON_ACPI, "acpi", recurso),
+            RECURSO_EFI => MODULOS.dar_recurso(&CON_EFI, "efi", recurso),
+            _ => {}
         }
     }
 }
