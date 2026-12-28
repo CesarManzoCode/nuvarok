@@ -29,8 +29,11 @@ Módulo de la familia `camara` para la cámara integrada de los equipos AMD con 
   último de su diario.
 
 ## Lo que falta
-- El controlador de video de AMD no ofrece `PuertaIsp` (ni ha de tener tocado nada para
-  ello todavía): hasta entonces el módulo dice por qué no hay cámara y no hace nada más.
+- El controlador de video de AMD no ofrece todavía `PuertaIsp`: hasta entonces el módulo dice
+  por qué no hay cámara y no hace nada más. Además vive en otro proceso que este módulo, así
+  que la interfaz tiene que ir por un canal entre los dos servicios, como los buses de
+  `controlador::remoto`; ese transporte tampoco está (la memoria se pasa como objeto, para
+  que pueda cruzar).
 - El firmware se consulta cada 5 ms en vez de atender sus interrupciones.
 - Controles de imagen (brillo, exposición): no hay órdenes conocidas para ellos.
 - Volver a arrancar el firmware tras un fallo sin apagar y encender.
