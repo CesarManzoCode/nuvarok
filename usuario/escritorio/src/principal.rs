@@ -10,6 +10,7 @@ use biblioteca as nv;
 use dibujo::Rect;
 use entorno::codec::{Escritor, Lector};
 use entorno::configuracion::Cambios;
+use entorno::integracion::Mensaje;
 use entorno::linux::{Aplicacion, Linux};
 use entorno::llamar::{Fallo, MAX_RESPUESTA, Pendiente, R};
 use entorno::servidor::{Atender, Contestacion, Servidor, canal_adjunto};
@@ -49,6 +50,8 @@ const CLAVE_LINUX: u64 = 7;
 const CLAVE_WIFI: u64 = 8;
 /// Lo que avisa el servicio de video.
 const CLAVE_PANTALLAS: u64 = 9;
+/// Lo que llega de la máquina anfitriona.
+const CLAVE_INTEGRACION: u64 = 10;
 const CLAVE_CONSOLA: u64 = 0x1_0000;
 /// Lugar en una terminal con algo pendiente: solo despierta.
 const CLAVE_ESCRIBIR: u64 = 0x80_0000;
@@ -197,6 +200,8 @@ struct Escritorio {
     sobre: Option<u32>,
     foco_avisado: Option<u32>,
     portapapeles: String,
+    /// El canal con `integracion`; solo dentro de una máquina virtual.
+    integracion: Option<Canal>,
     uso: Option<(u32, u32)>,
     proximo_estado: u64,
     levantado: bool,
@@ -1385,17 +1390,52 @@ impl Escritorio {
             self.danos.todo();
         }
         if sucesos.conexion {
-            match self.pantalla.cambiar_modo(&self.estilo) {
-                Ok(true) => self.reajustar(),
-                Ok(false) => {
-                    self.pantalla.repintar();
-                    self.danos.todo();
-                }
-                // Sin ningún monitor se sigue como está hasta que haya otro.
-                Err(e) => nv::eprintln!("escritorio: {}", e),
-            }
+            self.volver_a_elegir_modo();
         }
         if sucesos.conexion || sucesos.otras {
+            self.revisar_otras(true);
+        }
+    }
+
+    fn volver_a_elegir_modo(&mut self) {
+        match self.pantalla.cambiar_modo(&self.estilo) {
+            Ok(true) => self.reajustar(),
+            Ok(false) => {
+                self.pantalla.repintar();
+                self.danos.todo();
+            }
+            // Sin ningún monitor se sigue como está hasta que haya otro.
+            Err(e) => nv::eprintln!("escritorio: {}", e),
+        }
+    }
+
+    /// Lo que llegó de la máquina anfitriona: su portapapeles, el tamaño de su
+    /// ventana y lo que haya que contar.
+    fn mirar_integracion(&mut self, s: &mut Servidor) {
+        let mut medida = None;
+        loop {
+            let Some(canal) = &self.integracion else { break };
+            let m = match canal.leer() {
+                Ok(m) => m,
+                Err(Error::DebeEsperar) => break,
+                Err(_) => {
+                    let _ = s.puerto.cancelar_espera(CLAVE_INTEGRACION);
+                    self.integracion = None;
+                    break;
+                }
+            };
+            match Mensaje::leer(&m.datos) {
+                Some(Mensaje::Texto(t)) if t.len() <= MAX_RESPUESTA - 64 => self.portapapeles = t,
+                // Las demás pantallas quedan como están.
+                Some(Mensaje::Medida { pantalla: 0, ancho, alto }) => medida = Some((ancho, alto)),
+                Some(Mensaje::Aviso { titulo, texto }) => self.aviso(&titulo, &texto),
+                _ => {}
+            }
+        }
+        // Al arrastrar el borde de la ventana llegan muchas seguidas: vale la última.
+        if let Some((ancho, alto)) = medida {
+            self.pantalla.pedir_medida(ancho, alto);
+            self.volver_a_elegir_modo();
             self.revisar_otras(true);
         }
     }
@@ -1985,6 +2025,11 @@ impl Atender for Escritorio {
                 if texto.len() > MAX_RESPUESTA - 64 {
                     return Err(Fallo::nuevo(Error::ArgumentoInvalido, "el texto no cabe en el portapapeles"));
                 }
+                if let Some(c) = &self.integracion
+                    && let Err(e) = c.escribir(&Mensaje::Copiar(texto.clone()).escribir())
+                {
+                    nv::eprintln!("escritorio: el anfitrión no recibió lo copiado: {}", e.nombre());
+                }
                 self.portapapeles = texto;
                 Ok(Contestacion::default())
             }
@@ -2162,6 +2207,7 @@ impl Atender for Escritorio {
             let _ = s.puerto.cancelar_espera(clave);
         }
         self.atender_consolas(s);
+        self.mirar_integracion(s);
         self.mirar_pantalla();
         self.oir_pantallas(s);
         let momento = ahora();
@@ -2196,7 +2242,13 @@ impl Atender for Escritorio {
 
 /// Toma la pantalla, atiende hasta que se pida salir y la devuelve. `Err` dice
 /// completo por qué no se pudo o por qué se cortó.
-pub fn correr(sesion: Sesion, video: Canal, usb: Canal, unida: Option<Canal>) -> Result<(), String> {
+pub fn correr(
+    sesion: Sesion,
+    video: Canal,
+    usb: Canal,
+    unida: Option<Canal>,
+    integracion: Option<Canal>,
+) -> Result<(), String> {
     let (estilo, atajos, problemas, avisar_ancla) = Escritorio::leer_configuracion(&sesion);
     let mut s = Servidor::nuevo("escritorio").map_err(|e| format!("no se pudo crear el puerto: {}", e.nombre()))?;
     let mut usb = usb::Cliente::nuevo(usb);
@@ -2271,6 +2323,7 @@ pub fn correr(sesion: Sesion, video: Canal, usb: Canal, unida: Option<Canal>) ->
         sobre: None,
         foco_avisado: None,
         portapapeles: String::new(),
+        integracion: None,
         uso: None,
         proximo_estado: 0,
         levantado: false,
@@ -2297,6 +2350,12 @@ pub fn correr(sesion: Sesion, video: Canal, usb: Canal, unida: Option<Canal>) ->
             Err(f) => e.aviso("Configuración", &format!("los cambios no se aplicarán solos: {}", f.nombre())),
         },
         Err(f) => e.aviso("Configuración", &format!("los cambios no se aplicarán solos: {}", f)),
+    }
+    if let Some(c) = integracion {
+        match s.observar(&c, CLAVE_INTEGRACION, senales::LEGIBLE | senales::PAR_CERRADO) {
+            Ok(()) => e.integracion = Some(c),
+            Err(f) => e.aviso("Anfitrión", &format!("sin portapapeles ni ajuste de la ventana: {}", f.nombre())),
+        }
     }
     // El primer cuadro fija el modo; después ya se puede poner el cursor.
     e.rehacer_barra();
