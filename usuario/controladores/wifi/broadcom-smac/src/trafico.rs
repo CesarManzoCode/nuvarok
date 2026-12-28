@@ -146,7 +146,14 @@ impl Broadcom {
         }
         // Las de grupo con alguien dormido esperan en su cola a la baliza DTIM.
         let de_grupo = e.tras_dtim && hay_punto;
-        let cola = if de_grupo { COLA_GRUPO } else { e.acceso as usize };
+        // La BCM4331 va con una sola cola de envío.
+        let cola = if de_grupo {
+            COLA_GRUPO
+        } else if self.d.chip.id == 0x4331 {
+            Acceso::Normal as usize
+        } else {
+            e.acceso as usize
+        };
         let clave = match e.clave {
             Some((indice, de_pareja)) => Some(m.claves.para_envio(e.interfaz, e.estacion, indice, de_pareja).ok_or(ErrorTx::Desconocida)?),
             None => None,

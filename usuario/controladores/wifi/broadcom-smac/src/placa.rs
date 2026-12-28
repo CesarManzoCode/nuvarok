@@ -330,6 +330,17 @@ pub fn iniciar_pmu(t: &Tarjeta, chip: &Chip) -> Result<(), Fallo> {
     };
     match chip.id {
         0x4312 => t.a_nucleo(cc, PMU_RECURSOS_MINIMOS, 0x0CBB)?,
+        // BCM4331: sin las líneas del amplificador de fuera no transmite.
+        0x4331 | 43431 => {
+            let encapsulado = (t.de_nucleo(cc, 0)? >> 20) & 0xF;
+            let mut v = t.de_nucleo(cc, CC_CHIPCONTROL)? | broadcom_bus::sprom::AMPLIFICADOR_4331;
+            if encapsulado == 9 || encapsulado == 11 {
+                v |= broadcom_bus::sprom::AMPLIFICADOR_4331_EN_PATILLAS;
+            } else if chip.rev > 0 {
+                v |= broadcom_bus::sprom::AMPLIFICADOR_4331_SEGUNDO;
+            }
+            t.a_nucleo(cc, CC_CHIPCONTROL, v)?;
+        }
         0x4313 => {
             t.a_nucleo(cc, PMU_RECURSOS_MINIMOS, 0x200D)?;
             t.a_nucleo(cc, PMU_RECURSOS_MAXIMOS, 0xFFFF)?;
@@ -354,7 +365,7 @@ pub fn iniciar_pmu(t: &Tarjeta, chip: &Chip) -> Result<(), Fallo> {
 /// Los microsegundos que tarda el reloj rápido, que la MAC necesita saber.
 pub fn retardo_con_pmu(chip: u32) -> u16 {
     match chip {
-        43224 | 43225 | 0x4313 => 3700,
+        43224 | 43225 | 0x4313 | 0x4331 | 43431 => 3700,
         _ => 15_000,
     }
 }

@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Saca las tablas de números de las capas físicas a partir de brcmsmac (ISC) y,
-para la capa LP, que brcmsmac no trae, de b43 (GPL: solo los números del
+para las capas LP y HT, que brcmsmac no trae, de b43 (GPL: solo los números del
 aparato, ningún código).
 
 Uso: python3 -I extraer-tablas.py DIRECTORIO
 
 DIRECTORIO contiene `phytbl_lcn.c`, `phy_lcn.c`, `phy_cmn.c`, `phytbl_n.c` y
 `phy_n.c` de
-brcm80211/brcmsmac/phy/, y `tables_lpphy.c`, `phy_lp.c` y `phy_lp.h` de b43/,
-tal como se publican. Escribe junto a este programa los
+brcm80211/brcmsmac/phy/, y `tables_lpphy.c`, `phy_lp.c`, `phy_lp.h`, `tables_phy_ht.c` y
+`radio_2059.c` de b43/, tal como se publican. Escribe junto a este programa los
 `tablas.rs` de cada capa: solo los números, sin código de origen.
 """
 
@@ -415,6 +415,83 @@ def lp(directorio, destino):
     escribir(destino, partes, CABECERA_LP)
 
 
+# --- HT (radio 2059) ---
+
+CABECERA_HT = """//! Tablas de la capa física HT y de la radio 2059, en 2,4 GHz. Generadas por
+//! `extraer-tablas.py`. brcmsmac no trae esta capa: son los números del aparato
+//! que están en b43 (`tables_phy_ht.c` y `radio_2059.c`, GPL), sin nada de su
+//! código. No se editan a mano.
+
+use crate::fisica::Datos;
+
+"""
+
+
+def ht(directorio, destino):
+    tablas = leer(directorio, "tables_phy_ht.c")
+    radio = leer(directorio, "radio_2059.c")
+    tipos = {
+        nombre: int(bits)
+        for bits, nombre in re.findall(r"\bu(8|16|32) (\w+)\[\]\s*=", tablas)
+    }
+    partes = []
+
+    def datos(nombre):
+        bits = tipos[nombre]
+        rs = nombre.replace("b43_httab_", "T").upper()
+        partes.append(arreglo(rs, "u%d" % bits, numeros(bloque(tablas, nombre))).replace("pub static", "static", 1))
+        return "Datos::%s(&%s)" % ({8: "B", 16: "M", 32: "L"}[bits], rs)
+
+    cargas = []
+    for ident, desde, nombre in re.findall(
+        r"httab_upload\(dev, B43_HTTAB(?:8|16|32)\((\w+), (\w+)\), (\w+)\)", tablas
+    ):
+        cargas.append("    (%d, 0x%03X, %s)," % (int(ident, 0), int(desde, 0), datos(nombre)))
+    if len(cargas) != 24:
+        raise SystemExit("no están las 24 tablas de la capa HT")
+    partes.append(
+        "/// (identificador, desplazamiento, contenido).\n"
+        "pub static ESTATICAS: [(u16, u16, Datos); %d] = [\n%s\n];\n" % (len(cargas), "\n".join(cargas))
+    )
+    partes.append(
+        "/// Las ganancias que se ponen al final, sobre la tabla 26 desde 0xC0.\n"
+        + arreglo("GANANCIAS_FINALES", "u32", numeros(bloque(tablas, "b43_httab_0x1a_0xc0_late")))
+    )
+    inicio = filas(bloque(radio, "r2059_phy_rev1_init"))
+    partes.append(
+        "/// Valores de partida de la radio 2059 (capa de revisión 1).\n"
+        "pub static RADIO_2059: [(u16, u16); %d] = [\n%s\n];\n"
+        % (len(inicio), "\n".join("    (0x%03X, 0x%02X)," % tuple(numeros(f)) for f in inicio))
+    )
+    canales = []
+    for m in re.finditer(r"\.freq\s*=\s*(\d+),\s*RADIOREGS\(([^)]*)\),\s*PHYREGS\(([^)]*)\)", radio):
+        frecuencia = int(m.group(1))
+        if frecuencia < 3000:
+            r_ = numeros(m.group(2))
+            b = numeros(m.group(3))
+            if len(r_) != 21 or len(b) != 6:
+                raise SystemExit("canal de la radio 2059 mal formado")
+            canales.append((frecuencia, r_, b))
+    if [c[0] for c in canales] != [2412 + 5 * i for i in range(13)]:
+        raise SystemExit("faltan canales de la radio 2059")
+    partes.append(
+        "/// Un canal: los 13 registros del sintetizador, los 8 de cada cadena y los\n"
+        "/// 6 de ancho de banda de la capa.\n"
+        "pub struct Canal {\n    pub sintetizador: [u8; 13],\n    pub cadena: [u8; 8],\n    pub banda: [u16; 6],\n}\n"
+    )
+    lineas = [
+        "    Canal { sintetizador: [%s], cadena: [%s], banda: [%s] },"
+        % (
+            ", ".join("0x%02X" % x for x in r_[:13]),
+            ", ".join("0x%02X" % x for x in r_[13:]),
+            ", ".join("0x%04X" % x for x in b),
+        )
+        for _, r_, b in canales
+    ]
+    partes.append("/// Canales 1 a 13.\npub static CANALES: [Canal; 13] = [\n%s\n];\n" % "\n".join(lineas))
+    escribir(destino, partes, CABECERA_HT)
+
+
 if __name__ == "__main__":
     if len(sys.argv) != 2:
         raise SystemExit(__doc__)
@@ -422,3 +499,4 @@ if __name__ == "__main__":
     lcn(sys.argv[1], os.path.join(aqui, "src", "fisica", "lcn", "tablas.rs"))
     n(sys.argv[1], os.path.join(aqui, "src", "fisica", "n", "tablas.rs"))
     lp(sys.argv[1], os.path.join(aqui, "src", "fisica", "lp", "tablas.rs"))
+    ht(sys.argv[1], os.path.join(aqui, "src", "fisica", "ht", "tablas.rs"))
