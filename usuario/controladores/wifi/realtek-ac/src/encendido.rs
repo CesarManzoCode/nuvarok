@@ -138,6 +138,28 @@ pub fn encender(e: &mut Equipo) -> Result<(), Fallo> {
     cfg_sistema(e)
 }
 
+/// GPIO 9, el de `W_DISABLE#`: entrada de los GPIO 8 a 15, su sentido y su modo.
+const GPIO_8_15: u32 = 0x0060;
+const GPIO_8_15_SENTIDO: u32 = 0x0062;
+const GPIO_8_15_MODO: u32 = 0x0063;
+const GPIO9: u8 = 1 << 1;
+
+/// El interruptor de radio del equipo (tecla o conmutador): la línea
+/// `W_DISABLE#` de la tarjeta, activa en bajo. Solo por PCIe la trae; responde
+/// también con el chip apagado. `None` si por esta vía no hay interruptor o el
+/// chip no contesta.
+pub fn radio_tapada(e: &mut Equipo) -> Option<bool> {
+    if e.regs.via() != Via::Pcie {
+        return None;
+    }
+    e.regs.quitar8(GPIO_8_15_MODO, GPIO9);
+    e.regs.quitar8(GPIO_8_15_SENTIDO, GPIO9);
+    let v = e.regs.l8(GPIO_8_15);
+    e.regs.comprobar("leer el interruptor de radio").ok()?;
+    // Un bus caído lee todo en uno.
+    (v != 0xff).then_some(v & GPIO9 == 0)
+}
+
 pub fn apagar(e: &mut Equipo) -> Result<(), Fallo> {
     if r88xxa::es(e.chip()) {
         return r88xxa::apagar(e);

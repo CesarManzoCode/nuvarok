@@ -379,7 +379,7 @@ impl Clientes {
         let nada = motores.nada(cola);
         for n in 0..largo {
             let palabra = palabras.get(n as usize).copied().unwrap_or(nada);
-            t.escribir32(((e.usado + n) * 4) as usize, palabra);
+            t.escribir::<u32>(((e.usado + n) * 4) as usize, palabra);
         }
         dma::publicar();
         gmc.vaciar_hdp();
@@ -440,7 +440,7 @@ impl Clientes {
             return Err(Fallo::protocolo("las órdenes no están en memoria del sistema"));
         };
         for (n, &palabra) in armado.tablas.iter().enumerate() {
-            t.escribir32((e.usado as usize + n) * 4, palabra);
+            t.escribir::<u32>((e.usado as usize + n) * 4, palabra);
         }
         e.usado += largo_de_tablas;
         self.lanzar(gmc, motores, cliente, Cola::Grafica, &armado.ordenes, largo)

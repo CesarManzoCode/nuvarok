@@ -8,16 +8,20 @@
 extern crate alloc;
 
 mod adaptador;
+mod bluetooth;
+mod busqueda;
 mod canal;
 mod chip;
 mod claves;
 mod coex;
+mod coex_datos;
 mod descriptor;
 mod dinamico;
 mod efuse;
 mod encendido;
 mod equipo;
 mod firmware;
+mod haces;
 mod iqk8723;
 mod iqk88xxa;
 mod mac;

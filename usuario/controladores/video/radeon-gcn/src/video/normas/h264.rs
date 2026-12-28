@@ -98,7 +98,8 @@ impl Estado {
                 }
                 Orden::ActualLarga(indice) => propia = Some(indice),
                 Orden::TopeLargo(desde) => olvidar_largas = Some(desde),
-                Orden::Todo => {}
+                // Las que valen las nombra el cliente en cada cuadro.
+                Orden::CortaFuera { .. } | Orden::Todo => {}
             }
         }
         if let Some(desde) = olvidar_largas {

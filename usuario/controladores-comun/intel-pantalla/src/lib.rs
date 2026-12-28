@@ -6,6 +6,7 @@
 //! - `vbt`: la tabla de video del BIOS: qué hay en cada puerto y cómo es el panel.
 //! - `gmbus`: el I²C del monitor por el controlador GMBUS o por los pines GPIO.
 //! - `aux`: el canal AUX de DisplayPort y eDP.
+//! - `mipi`: los paneles MIPI DSI según el VBT y sus secuencias de órdenes.
 //!
 //! Nada de aquí conoce una generación: cada módulo dice las direcciones de sus
 //! registros y el formato que usa su chip. Todo acceso es por el BAR 0.
@@ -16,5 +17,6 @@ extern crate alloc;
 
 pub mod aux;
 pub mod gmbus;
+pub mod mipi;
 pub mod opregion;
 pub mod vbt;

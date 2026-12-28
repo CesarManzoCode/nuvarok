@@ -10,6 +10,7 @@ use pantalla::enlace::{Ajuste, Enlace, Limites, Patron, Transmisor};
 use crate::chip::{Arquitectura, Chip, Plataforma};
 use crate::mmio::Mmio;
 use crate::pantalla::conectores::{DP_A, Salida};
+use crate::pantalla::dpio::Phy;
 
 const PUERTO_ENCENDIDO: u32 = 1 << 31;
 const ENTRAMADO_MEJORADO: u32 = 1 << 18;
@@ -39,13 +40,16 @@ pub struct PuertoDp<'a> {
     pub registro: usize,
     pub tuberia: usize,
     pub sincronia: (bool, bool),
+    /// El PHY, en Valleyview y Cherryview: allí van los niveles de señal.
+    pub phy: Option<&'a Phy<'a>>,
+    letra: u8,
     /// El valor que se está armando.
     valor: u32,
 }
 
 impl<'a> PuertoDp<'a> {
     pub fn nuevo(chip: &'a Chip, regs: &'a Mmio, s: &Salida, tuberia: usize, sincronia: (bool, bool)) -> PuertoDp<'a> {
-        PuertoDp { regs, chip, registro: s.registro_dp, tuberia, sincronia, valor: 0 }
+        PuertoDp { regs, chip, registro: s.registro_dp, tuberia, sincronia, phy: None, letra: s.letra, valor: 0 }
     }
 
     /// El patrón va en los bits 10:8 en CPT y en el eDP de Ivy Bridge; si no, en 29:28.
@@ -96,7 +100,9 @@ impl<'a> PuertoDp<'a> {
 
 impl Transmisor for PuertoDp<'_> {
     fn limites(&self) -> Limites {
-        Limites { carriles: 4, simbolo_khz: 270_000, voltaje: 2, preenfasis: 2, patron3: false, patron4: false }
+        // El PHY de los Atom tiene los cuatro niveles.
+        let n = if self.chip.atom() { 3 } else { 2 };
+        Limites { carriles: 4, simbolo_khz: 270_000, voltaje: n, preenfasis: n, patron3: false, patron4: false }
     }
 
     fn encender(&mut self, enlace: &Enlace) -> Result<(), Fallo> {
@@ -149,17 +155,26 @@ impl Transmisor for PuertoDp<'_> {
         };
         let _ = enlace;
         self.valor = self.con_patron(p);
-        if self.valor & PUERTO_ENCENDIDO == 0 {
+        let primera = self.valor & PUERTO_ENCENDIDO == 0;
+        if primera {
             // La primera escritura con el patrón 1 y luego el encendido.
             self.escribir();
             self.valor |= PUERTO_ENCENDIDO;
         }
         self.escribir();
+        if primera && let Some(phy) = self.phy {
+            phy.puerto_encendido(self.letra, self.tuberia)?;
+        }
         Ok(())
     }
 
-    fn ajustar(&mut self, _enlace: &Enlace, ajustes: &[Ajuste]) -> Result<(), Fallo> {
+    fn ajustar(&mut self, enlace: &Enlace, ajustes: &[Ajuste]) -> Result<(), Fallo> {
         // Todos los carriles llevan el mismo nivel: el del primero.
+        if let Some(&a) = ajustes.first()
+            && let Some(phy) = self.phy
+        {
+            return phy.niveles_dp(self.letra, a.voltaje, a.preenfasis, enlace.carriles);
+        }
         if let Some(&a) = ajustes.first() {
             let (mascara, bits) = self.niveles(a);
             self.valor = self.valor & !mascara | bits;

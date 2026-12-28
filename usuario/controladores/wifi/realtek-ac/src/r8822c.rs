@@ -285,7 +285,168 @@ fn dack_transmision(e: &mut Equipo, cadena: usize, ci: u32, cq: u32, escrito: u3
     Ok((i.wrapping_sub(0x10) & 0x3ff, q.wrapping_sub(0x10) & 0x3ff))
 }
 
-fn dack(e: &mut Equipo, r: &Radio) -> Result<(), Fallo> {
+// Lo que dejó la calibración de continua se guarda y se vuelve a escribir al
+// encender de nuevo, que es mucho más rápido que repetirla.
+
+/// Pasos de cada vector de los conversores de transmisión.
+const PASOS_VECTOR: usize = 15;
+
+#[derive(Clone, Copy)]
+pub struct Continua {
+    /// Los vectores I y Q de cada cadena.
+    vectores: [[[u16; PASOS_VECTOR]; 2]; 2],
+    /// Los códigos de los conversores, en el orden de `CODIGOS`.
+    codigos: [u32; 8],
+}
+
+/// Dónde queda cada código: I y Q de la cadena A y después de la B.
+const CODIGOS: [(u32, u32); 8] = [
+    (0x18bc, 0xf000_0000),
+    (0x18c0, 0x0f),
+    (0x18d8, 0xf000_0000),
+    (0x18dc, 0x0f),
+    (0x41bc, 0xf000_0000),
+    (0x41c0, 0x0f),
+    (0x41d8, 0xf000_0000),
+    (0x41dc, 0x0f),
+];
+
+/// Los registros de reloj que cambian al guardar y al reponer.
+const RELOJ: [u32; 3] = [0x1860, 0x4160, 0x09b4];
+
+/// Por cadena: base de escritura y de lectura.
+const CONVERSORES: [(u32, u32); 2] = [(0x1800, 0x2800), (0x4100, 0x4500)];
+
+fn guardar_continua(e: &mut Equipo, caminos: usize) -> Result<Continua, Fallo> {
+    let reloj = RELOJ.map(|d| (d, e.regs.l32(d)));
+    e.regs.e32(0x09b4, 0xdb66_db00);
+    let mut c = Continua { vectores: [[[0; PASOS_VECTOR]; 2]; 2], codigos: [0; 8] };
+    for (cadena, &(escritura, lectura)) in CONVERSORES.iter().enumerate().take(caminos) {
+        campo(e, escritura + 0x30, 1 << 30, 0);
+        campo(e, escritura + 0x60, 0xfc00_0000, 0x3c);
+        for q in 0..2u32 {
+            for (paso, v) in c.vectores[cadena][q as usize].iter_mut().enumerate() {
+                campo(e, escritura + 0xb0 + 0x1c * q, 0xf000_0000, paso as u32);
+                *v = e.regs.campo32(lectura + 0x10 + 0x2c * q, 0x07fc_0000) as u16;
+            }
+        }
+    }
+    for (v, &(registro, mascara)) in c.codigos.iter_mut().zip(&CODIGOS) {
+        *v = e.regs.campo32(registro, mascara);
+    }
+    for &(escritura, _) in CONVERSORES.iter().take(caminos) {
+        campo(e, escritura + 0x30, 1 << 30, 1);
+    }
+    for (d, v) in reloj {
+        e.regs.e32(d, v);
+    }
+    e.regs.comprobar("guardar la calibración de los conversores")?;
+    Ok(c)
+}
+
+/// Deja los conversores listos para recibir lo guardado.
+fn preparar_reposicion(e: &mut Equipo, c: &Continua) {
+    e.regs.e32(0x09b4, 0xdb66_db00);
+    for d in [0x18b0, 0x18cc, 0x41b0, 0x41cc] {
+        campo(e, d, 1 << 27, 0);
+    }
+    for (base, _) in CONVERSORES {
+        aplicar(e, &[(base + 0x30, 1 << 30, 0), (base + 0x60, 0xfc00_0000, 0x3c), (base + 0xb4, 1, 1), (base + 0xd0, 1, 1)]);
+    }
+    for (cadena, (base, _)) in CONVERSORES.into_iter().enumerate() {
+        aplicar(
+            e,
+            &[
+                (base + 0xb0, 0x0f00, 0),
+                (base + 0xc0, 1 << 14, 0),
+                (base + 0xcc, 0x0f00, 0),
+                (base + 0xdc, 1 << 14, 0),
+                (base + 0xb0, 1, 0),
+                (base + 0xcc, 1, 0),
+                (base + 0xb0, 1, 1),
+                (base + 0xcc, 1, 1),
+            ],
+        );
+        // Los códigos van entre medias, los de las dos cadenas juntos.
+        if cadena == 0 {
+            for d in [0x18bc, 0x18d8, 0x41bc, 0x41d8] {
+                e.regs.poner32(d, 1 << 19);
+            }
+            for (&v, (registro, mascara)) in c.codigos.iter().zip(CODIGOS) {
+                campo(e, registro, mascara, v);
+            }
+            for d in [0x18c0, 0x18dc, 0x41c0, 0x41dc] {
+                campo(e, d, 0x0003_8000, 7);
+            }
+        }
+        aplicar(e, &[(base + 0xb8, 0x0600_0000, 1), (base + 0xd4, 0x0600_0000, 1)]);
+    }
+}
+
+/// Hace que el chip tome los vectores y los escribe uno por uno.
+fn reponer_vector(e: &mut Equipo, escritura: u32, lectura: u32, vector: &[u16; PASOS_VECTOR]) -> Result<(), Fallo> {
+    let listo = (0..=100).any(|_| {
+        campo(e, escritura + 0x08, 0x0600_0000, 0);
+        campo(e, escritura + 0x08, 0x0600_0000, 2);
+        e.regs.l32(lectura) & 0x0f == 6
+    });
+    if !listo {
+        return Err(Fallo::nuevo(Causa::PlazoVencido, "los conversores no admiten el vector guardado"));
+    }
+    for (paso, &v) in vector.iter().enumerate() {
+        campo(e, escritura + 0x04, 1 << 2, 0);
+        campo(e, escritura + 0x04, 0x0ff8, u32::from(v));
+        campo(e, escritura, 0xf000_0000, paso as u32);
+        campo(e, escritura + 0x04, 1 << 2, 1);
+    }
+    campo(e, escritura + 0x04, 1 << 2, 0);
+    Ok(())
+}
+
+fn reponer_vectores(e: &mut Equipo, caminos: usize, c: &Continua) -> Result<(), Fallo> {
+    for d in [0x2808, 0x2834, 0x4508, 0x4534] {
+        e.regs.esperar32("los conversores", 10_000, d, 0x007f_ff80, 0xffff << 7)?;
+    }
+    for (cadena, &(base, lectura)) in CONVERSORES.iter().enumerate().take(caminos) {
+        let [i, q] = &c.vectores[cadena];
+        let (ei, eq) = (base + 0xb0, base + 0xb0 + 0x1c);
+        reponer_vector(e, ei, lectura + 0x08, i)?;
+        reponer_vector(e, eq, lectura + 0x08 + 0x2c, q)?;
+        campo(e, ei + 0x08, 0x0600_0000, 0);
+        campo(e, eq + 0x08, 0x0600_0000, 0);
+        campo(e, ei + 0x04, 1, 0);
+        campo(e, eq + 0x04, 1, 0);
+    }
+    Ok(())
+}
+
+/// Vuelve a escribir lo guardado. Ante un error hay que calibrar de nuevo.
+fn reponer_continua(e: &mut Equipo, caminos: usize, c: &Continua) -> Result<(), Fallo> {
+    let reloj = RELOJ.map(|d| (d, e.regs.l32(d)));
+    preparar_reposicion(e, c);
+    let r = reponer_vectores(e, caminos, c);
+    for (base, _) in CONVERSORES {
+        campo(e, base + 0x30, 1 << 30, 1);
+    }
+    for (d, v) in &reloj[..2] {
+        e.regs.e32(*d, *v);
+    }
+    if r.is_ok() {
+        for d in [0x18b0, 0x18cc, 0x41b0, 0x41cc] {
+            campo(e, d, 1 << 27, 1);
+        }
+    }
+    e.regs.e32(reloj[2].0, reloj[2].1);
+    r.and_then(|()| e.regs.comprobar("reponer la calibración de los conversores"))
+}
+
+fn dack(e: &mut Equipo, r: &mut Radio) -> Result<(), Fallo> {
+    if let Some(c) = r.continua {
+        match reponer_continua(e, r.caminos, &c) {
+            Ok(()) => return Ok(()),
+            Err(f) => e.anotar(f.texto),
+        }
+    }
     let resguardo = DACK_RESGUARDO.map(|d| (d, e.regs.l32(d)));
     let rf = [leer_rf(e, 0, 0x8f, RF_TODO), leer_rf(e, 1, 0x8f, RF_TODO)];
     for (registro, mascara, valor) in [(0x1d58, 0x0ff8, 0x1ff), (0x1a00, 0x03, 2), (0x1a14, 0x300, 3)] {
@@ -330,7 +491,9 @@ fn dack(e: &mut Equipo, r: &Radio) -> Result<(), Fallo> {
         escribir_rf(e, cadena, 0x8f, RF_TODO, v);
     }
     resultado?;
-    e.regs.comprobar("calibrar los conversores")
+    e.regs.comprobar("calibrar los conversores")?;
+    r.continua = guardar_continua(e, r.caminos).ok();
+    Ok(())
 }
 
 /// Un byte de la memoria física de fábrica, donde están los recortes.

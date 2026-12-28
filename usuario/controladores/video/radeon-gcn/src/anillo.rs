@@ -106,7 +106,7 @@ impl Anillo {
             return Err(Fallo::protocolo("el anillo no está en memoria del sistema"));
         };
         for &palabra in &palabras {
-            t.escribir32(self.escritura as usize * 4, palabra);
+            t.escribir::<u32>(self.escritura as usize * 4, palabra);
             self.escritura = (self.escritura + 1) % PALABRAS;
         }
         self.ocupadas += cuantas;
