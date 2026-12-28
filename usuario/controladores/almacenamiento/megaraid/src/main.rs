@@ -4,10 +4,10 @@
 //! - `chip`: registros, estado del firmware, reinicios y entrega de tramas.
 //! - `ordenes`: tramas MFI: órdenes directas, volúmenes, discos y sucesos.
 //! - `fusion`: el arranque, las colas y las peticiones de las Fusion.
+//! - `mapa`: el mapa de RAID, con el que una orden va derecho al disco.
 //! - `adaptador`: la memoria y lo que `lsi::Hba` pide de la controladora.
 //!
-//! Los volúmenes y los discos que el firmware expone van siempre por él (sin la
-//! vía rápida del mapa de RAID).
+//! Lo que el mapa no explica va por el firmware, que lo calcula él.
 
 #![no_std]
 #![no_main]
@@ -17,6 +17,7 @@ extern crate alloc;
 mod adaptador;
 mod chip;
 mod fusion;
+mod mapa;
 mod ordenes;
 
 use alloc::boxed::Box;

@@ -16,7 +16,7 @@ use entorno::ancla::{self, Ancla};
 use entorno::codec::Escritor;
 use entorno::configuracion::{self, Configuracion};
 use entorno::{distribuciones, sesion, sistema};
-use nv::interfaz::senales;
+use nv::interfaz::{TipoRecurso, senales};
 use nv::tiempo::{Duracion, plazo_en};
 use nv::{Canal, Grupo, Proceso};
 
@@ -58,6 +58,9 @@ pub struct Maquina {
     /// La primera conexión con `usuarios`, sin sesión.
     pub usuarios: Option<usuarios::Cliente>,
     pub ancla: Option<Ancla>,
+    /// El servicio que arma volúmenes con varios discos. Va en su propio grupo:
+    /// termina después de que se desmonte lo suyo.
+    pub capas: Option<(capas::Cliente, Proceso, Grupo)>,
     pub configuracion: Option<Configuracion>,
     /// La primera conexión con `distribuciones` y su proceso. No es de los tres
     /// de arriba: si cae, no se cierra nada y se vuelve a levantar al usarla.
@@ -116,6 +119,7 @@ fn conexiones_de_discos(base: &Base) -> Result<discos::Discos, String> {
     Ok(discos::Discos {
         usb: base.usb.as_ref().map(|c| c.conectar()).transpose().map_err(|e| otra("usb", e))?,
         internos: base.disco.as_ref().map(|c| c.conectar(false)).transpose().map_err(|e| otra("disco", e))?,
+        armados: None,
     })
 }
 
@@ -257,6 +261,21 @@ fn preparar_directorios(archivos: &archivos::Cliente, montado: bool, avisos: &mu
     }
 }
 
+/// Un hilo que lee del firmware lo que pida el wifi, que no tiene ese recurso. Sin
+/// una tarjeta que lo necesite no se pide nada. Termina cuando el servicio lo suelta.
+fn leer_para_wifi(base: &Base, w: &wifi::Cliente) -> Result<(), String> {
+    let mal = |que: &str, e: nv::Error| format!("{}: {} ({:?})", que, e.nombre(), e);
+    let raiz = base.raiz.as_ref().ok_or_else(|| String::from("el mensaje inicial no trajo el recurso raíz"))?;
+    let raiz = nv::Recurso::desde_manija(raiz.duplicar_igual().map_err(|e| mal("duplicar el recurso raíz", e))?);
+    let (nuestro, suyo) = base::par()?;
+    nv::hilo::lanzar("equipo-wifi", move || {
+        wifi::del_equipo::atender(&nuestro, &raiz);
+        0
+    })
+    .map_err(|e| mal("crear el hilo", e))?;
+    w.lector_del_equipo(&suyo).map_err(|f| f.texto)
+}
+
 /// Otra conexión con `archivos` con la credencial de esta.
 pub fn conexion_archivos(archivos: &archivos::Cliente) -> Result<Canal, String> {
     let (credencial, _) = archivos.credencial().map_err(|e| format!("credencial de archivos: {}", e))?;
@@ -291,11 +310,20 @@ fn lanzar_usuarios(base: &Base, grupo: &Grupo, archivos: &archivos::Cliente) -> 
     Ok((usuarios::Cliente::nuevo(nuestro).con_plazo(ESPERA), l.proceso))
 }
 
+pub fn lanzar_capas(base: &Base) -> Result<(capas::Cliente, Proceso, Grupo), String> {
+    let grupo = base.grupo_hijo()?;
+    let (nuestro, suyo) = base::par()?;
+    let entregas = vec![base::entrega(suyo, capas::NOMBRE_CANAL), base.entrega_recurso(TipoRecurso::Energia, nv::energia::NOMBRE_ENTREGA)?];
+    let l = base.lanzar(&grupo, "capas.elf", entregas)?;
+    Ok((capas::Cliente::nuevo(nuestro), l.proceso, grupo))
+}
+
 fn lanzar_ancla(
     base: &Base,
     grupo: &Grupo,
     archivos: &archivos::Cliente,
     usuarios: &usuarios::Cliente,
+    capas: Option<&capas::Cliente>,
 ) -> Result<(Ancla, Proceso), String> {
     let (nuestro, suyo) = base::par()?;
     let mut entregas = vec![
@@ -311,6 +339,10 @@ fn lanzar_ancla(
     if let Some(d) = &base.disco {
         let c = d.conectar_canal(false).map_err(|e| format!("otra conexión con disco: {} ({:?})", e.nombre(), e))?;
         entregas.push(base::entrega(c, sistema::recibe::DISCO));
+    }
+    if let Some(c) = capas {
+        let c = c.conectar_canal(false).map_err(|e| format!("otra conexión con capas: {}", e))?;
+        entregas.push(base::entrega(c, sistema::recibe::CAPAS));
     }
     if let Some(origen) = base.arranque {
         let (clase, numero) = origen.numeros();
@@ -382,6 +414,12 @@ pub fn levantar(base: &Base, archivos: &archivos::Cliente, para: Para) -> Maquin
     {
         avisos.push(format!("darle al wifi dónde guardar sus redes: {}", t));
     }
+    if para != Para::Prueba
+        && let Some(w) = &base.wifi
+        && let Err(t) = leer_para_wifi(base, w)
+    {
+        avisos.push(format!("wifi: una tarjeta conectada en marcha no sabrá los límites del equipo: {}", t));
+    }
     // La impresión se arranca aquí solo si tiene algo que recordar (equipos o
     // trabajos sin imprimir); si no, cuando un programa la pida.
     if para != Para::Prueba
@@ -413,6 +451,7 @@ pub fn levantar(base: &Base, archivos: &archivos::Cliente, para: Para) -> Maquin
         procesos: Vec::new(),
         usuarios: None,
         ancla: None,
+        capas: None,
         configuracion: None,
         distribuciones: None,
         instalada: montado && archivos.atributos(CLAVE_DUENO).is_ok(),
@@ -433,8 +472,15 @@ pub fn levantar(base: &Base, archivos: &archivos::Cliente, para: Para) -> Maquin
         }
         Err(t) => m.avisos.push(t),
     }
+    // Solo sirve para lo que se arme con discos internos.
+    if para != Para::Prueba && base.disco.is_some() {
+        match lanzar_capas(base) {
+            Ok(c) => m.capas = Some(c),
+            Err(t) => m.avisos.push(t),
+        }
+    }
     if let Some(u) = &m.usuarios {
-        match lanzar_ancla(base, &grupo, archivos, u) {
+        match lanzar_ancla(base, &grupo, archivos, u, m.capas.as_ref().map(|c| &c.0)) {
             Ok((c, p)) => {
                 m.ancla = Some(c);
                 m.procesos.push(("ancla", p));
@@ -570,6 +616,16 @@ pub fn soltar(m: Maquina, archivos: &archivos::Cliente) -> Vec<String> {
         avisos.push(format!("llevar al disco lo pendiente: {}", e));
     }
     desmontar_discos(archivos, &mut avisos);
+    if let Some((c, p, _grupo)) = &m.capas {
+        // Deja anotado en los discos que sus volúmenes quedaron bien cerrados.
+        if let Err(e) = c.apagar() {
+            avisos.push(format!("cerrar los volúmenes armados: {}", e));
+        }
+        if let Err(e) = p.esperar(senales::TERMINADO, plazo_en(Duracion::desde_s(3))) {
+            avisos.push(format!("capas no terminó: {} ({:?})", e.nombre(), e));
+            let _ = p.terminar(0);
+        }
+    }
     avisos
 }
 

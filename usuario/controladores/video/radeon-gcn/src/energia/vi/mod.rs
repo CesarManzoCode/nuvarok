@@ -230,7 +230,7 @@ impl RepartoVi {
             })?;
         }
         let nivel = |relojes: &mut dyn Iterator<Item = u32>, pedido: u32| {
-            u32::try_from(relojes.position(|k| k >= pedido).unwrap_or(0)).unwrap_or(0)
+            u32::try_from(relojes.enumerate().find(|(_, k)| *k >= pedido).map_or(0, |(i, _)| i)).unwrap_or(0)
         };
         let este = RepartoVi {
             maximo: u32::try_from(placa.motor.len().saturating_sub(1)).unwrap_or(0),

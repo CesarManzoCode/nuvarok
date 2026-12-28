@@ -16,10 +16,10 @@ use broadcom_bus::{COMUN, Chip, Placa, comun, nucleo, nvram};
 use controlador::buses::sdio::AparatoSdio;
 use controlador::familias::wifi::ErrorTx;
 use controlador::modulo::Diario;
-use controlador::{Avisos, Causa, Fallo, Firmware, espera};
+use controlador::{Avisos, Causa, Fallo, espera};
 
 use crate::eventos;
-use crate::firmware;
+use crate::firmware::{self, Archivos};
 use crate::transporte::{Recogido, Transporte};
 use crate::wl;
 
@@ -223,7 +223,7 @@ pub struct Sdio {
     plano: Plano,
     f2: Box<dyn AparatoSdio>,
     avisos: Avisos,
-    firmware: Firmware,
+    firmware: Archivos,
     chip: Chip,
     base: &'static str,
     nucleo_rev: u8,
@@ -271,7 +271,7 @@ impl Sdio {
     pub fn nuevo(
         aparato: Box<dyn AparatoSdio>,
         avisos: Avisos,
-        firmware: Firmware,
+        firmware: Archivos,
         diario: &mut Diario,
     ) -> Result<Sdio, Fallo> {
         if aparato.funcion() != 1 {

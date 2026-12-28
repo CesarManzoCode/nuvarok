@@ -46,7 +46,7 @@ use crate::reg;
 use crate::reinicio;
 use crate::salidas;
 use crate::tablas::{self, Relojes};
-use crate::video::{self, decodificador::Destino};
+use crate::video::{self, decodificador};
 
 /// `BIOS_SCRATCH_7`: el BIOS marca aquí que la gráfica ya está en marcha.
 const BIOS_SCRATCH_7: u32 = 0x05d0;
@@ -1139,8 +1139,8 @@ impl Radeon {
             };
             let palabras = (LADO * LADO) as usize;
             for n in 0..palabras {
-                o.escribir32(n * 4, COLOR);
-                d.escribir32(n * 4, 0);
+                o.escribir::<u32>(n * 4, COLOR);
+                d.escribir::<u32>(n * 4, 0);
             }
             dma::publicar();
             self.gmc.vaciar_hdp();
@@ -1853,7 +1853,7 @@ impl ControladorVideo for Radeon {
             Formato::P010 => true,
             _ => return Err(argumento("se decodifica hacia NV12 o P010")),
         };
-        let destino = Destino {
+        let destino = decodificador::Destino {
             bufer: cuadro.destino,
             direccion: b.bloque.direccion,
             bytes: b.bloque.largo,

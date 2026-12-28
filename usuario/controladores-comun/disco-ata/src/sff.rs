@@ -1,11 +1,15 @@
 //! El canal de registros heredado de ATA: bloque de órdenes, registro de
 //! control y, si lo tiene, DMA de bus maestro con tabla de PRD. Lo usan los
-//! controladores IDE y los SATA que se presentan así. Sin interrupciones
-//! (nIEN puesto): se sondea.
+//! controladores IDE y los SATA que se presentan así. Se sondea; con la
+//! interrupción del canal se duerme hasta ella, y el estado manda igual: una
+//! interrupción perdida solo atrasa.
 
 use alloc::boxed::Box;
 use alloc::format;
+use core::cell::Cell;
 
+use biblioteca::manija::Interrupcion;
+use biblioteca::tiempo::{Duracion, Instante, plazo_en};
 use controlador::buses::acpi::PuertosEs;
 
 use controlador::espera;
@@ -13,7 +17,7 @@ use controlador::familias::almacenamiento::{ClaseFallo, FalloOrden, RegistrosAta
 use controlador::pci::dma::{self, Coherente, Dma, Tramo};
 use controlador::Fallo;
 
-use crate::{Clase, Final, MAX_TRANSFERENCIA, Protocolo, Tarea, estado, fallo_ata};
+use crate::{Clase, Corte, Final, MAX_TRANSFERENCIA, Protocolo, Tarea, estado, fallo_ata};
 
 /// Registros del bloque de órdenes.
 pub mod reg {
@@ -125,10 +129,27 @@ impl Canal for Puertos {
     }
 }
 
+/// Lo más que se duerme sin mirar el estado: con una interrupción que ya llegó a
+/// tiempo y con una de la que todavía no se sabe.
+const SIESTA_US: u64 = 10_000;
+const SIESTA_DUDOSA_US: u64 = 500;
+/// Antes de dormir se dan vueltas: muchas órdenes acaban aquí.
+const GIRO_US: u64 = 50;
+
+/// La interrupción del canal.
+struct Linea {
+    irq: Interrupcion,
+    /// La última espera la terminó ella y no el reloj.
+    cumple: Cell<bool>,
+}
+
 pub struct Sff<C: Canal> {
     pub canal: C,
     /// Tabla de PRD y memoria de paso; `None` si el canal no hace DMA.
     memoria: Option<(Coherente, Coherente)>,
+    /// Lo que deja de esperar cuando otro hilo lo pide.
+    pub corte: Corte,
+    linea: Option<Linea>,
 }
 
 impl<C: Canal> Sff<C> {
@@ -143,7 +164,44 @@ impl<C: Canal> Sff<C> {
             }
             _ => None,
         };
-        Ok(Sff { canal, memoria })
+        Ok(Sff { canal, memoria, corte: Corte::default(), linea: None })
+    }
+
+    /// Con la interrupción propia de este canal, que no comparte con nadie.
+    pub fn con_interrupcion(mut self, irq: Interrupcion) -> Sff<C> {
+        self.linea = Some(Linea { irq, cumple: Cell::new(false) });
+        self
+    }
+
+    /// Lo que va siempre en el registro de control.
+    fn base_control(&self) -> u8 {
+        if self.linea.is_some() { 0 } else { NIEN }
+    }
+
+    /// Espera a `listo()` durmiendo hasta la interrupción, si la hay.
+    fn aguardar(&self, plazo_us: u64, mut listo: impl FnMut() -> bool) -> bool {
+        let Some(l) = self.linea.as_ref() else { return espera::hasta(plazo_us, listo) };
+        let (inicio, fin) = (Instante::ahora(), Instante::ahora().mas(Duracion::desde_us(plazo_us)));
+        let giro = inicio.mas(Duracion::desde_us(GIRO_US));
+        while !listo() {
+            if fin.vencido() {
+                return listo();
+            }
+            if !giro.vencido() {
+                core::hint::spin_loop();
+                continue;
+            }
+            let siesta = if l.cumple.get() { SIESTA_US } else { SIESTA_DUDOSA_US };
+            let llego = l.irq.esperar_disparo(plazo_en(Duracion::desde_us(siesta.min(plazo_us)))).is_ok();
+            if llego {
+                let _ = l.irq.confirmar();
+            }
+            // Si el reloj la despierta y ya estaba, la interrupción no llegó.
+            if llego || listo() {
+                l.cumple.set(llego);
+            }
+        }
+        true
     }
 
     pub fn hay_dma(&self) -> bool {
@@ -160,11 +218,18 @@ impl<C: Canal> Sff<C> {
 
     fn esperar(&self, que: &str, plazo_ms: u32, mascara: u8, valor: u8) -> Result<u8, FalloOrden> {
         let mut e = 0;
-        let listo = espera::hasta(u64::from(plazo_ms) * 1000, || {
+        let listo = self.aguardar(u64::from(plazo_ms) * 1000, || {
             e = self.canal.estado_alterno();
-            e & mascara == valor
+            e & mascara == valor || self.corte.corta()
         });
-        if listo {
+        if listo && self.linea.is_some() {
+            // Leer el estado baja la señal: la siguiente vuelve a tener flanco. Tras
+            // un DMA lo hace `registros`, con el motor ya parado.
+            let _ = self.canal.leer(reg::ESTADO);
+        }
+        if self.corte.corta() && e & mascara != valor {
+            Err(FalloOrden::nuevo(ClaseFallo::Cancelada, format!("{}: se dejó de esperar (estado {:#04x})", que, e)))
+        } else if listo {
             Ok(e)
         } else {
             Err(FalloOrden::nuevo(ClaseFallo::Plazo, format!("{}: el estado quedó en {:#04x} tras {} ms", que, e, plazo_ms)))
@@ -174,7 +239,7 @@ impl<C: Canal> Sff<C> {
     fn seleccionar(&self, esclavo: bool, bits: u8, plazo_ms: u32) -> Result<(), FalloOrden> {
         self.esperar("antes de elegir el aparato", plazo_ms, estado::BSY | estado::DRQ, 0)?;
         // El control antes que el aparato: en algún chip escribir aquel borra este.
-        self.canal.control(NIEN);
+        self.canal.control(self.base_control());
         self.canal.escribir(reg::APARATO, 0xa0 | bits | u8::from(esclavo) << 4);
         self.pausa();
         self.esperar("al elegir el aparato", plazo_ms, estado::BSY | estado::DRQ, 0).map(|_| ())
@@ -240,10 +305,10 @@ impl<C: Canal> Sff<C> {
             auxiliar: 0,
         };
         if extendida {
-            c.control(NIEN | HOB);
+            c.control(self.base_control() | HOB);
             r.cuenta |= u16::from(c.leer(reg::CUENTA)) << 8;
             r.lba |= u64::from(c.leer(reg::LBA_BAJO)) << 24 | u64::from(c.leer(reg::LBA_MEDIO)) << 32 | u64::from(c.leer(reg::LBA_ALTO)) << 40;
-            c.control(NIEN);
+            c.control(self.base_control());
         } else {
             r.lba |= u64::from(r.aparato & 0x0f) << 24;
         }
@@ -288,13 +353,16 @@ impl<C: Canal> Sff<C> {
     fn fin_dma(&self, plazo_ms: u32) -> Result<u8, FalloOrden> {
         self.pausa();
         let mut ultimo = 0;
-        let listo = espera::hasta(u64::from(plazo_ms) * 1000, || {
+        let listo = self.aguardar(u64::from(plazo_ms) * 1000, || {
             ultimo = self.canal.dma_estado();
-            ultimo & DMA_ERROR != 0 || self.canal.estado_alterno() & (estado::BSY | estado::DRQ) == 0
+            ultimo & DMA_ERROR != 0 || self.canal.estado_alterno() & (estado::BSY | estado::DRQ) == 0 || self.corte.corta()
         });
         let dma_estado = self.canal.dma_estado();
         self.canal.dma_parar();
         dma::recoger();
+        if self.corte.corta() && self.canal.estado_alterno() & (estado::BSY | estado::DRQ) != 0 {
+            return Err(FalloOrden::nuevo(ClaseFallo::Cancelada, "DMA: se dejó de esperar"));
+        }
         if !listo {
             return Err(FalloOrden::nuevo(
                 ClaseFallo::Plazo,

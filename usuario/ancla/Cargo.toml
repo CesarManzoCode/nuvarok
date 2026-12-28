@@ -23,4 +23,5 @@ archivos = { path = "../archivos" }
 usuarios = { path = "../usuarios" }
 usb = { path = "../usb" }
 disco = { path = "../disco" }
+capas = { path = "../capas" }
 cripto = { path = "../cripto" }

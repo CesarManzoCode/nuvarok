@@ -17,9 +17,11 @@ protección, compresión, cargar, expulsar, bloquear, rebobinar, posición, ir,
 saltar, marcas, borrar y particiones al ir; lectura que distingue marca, fin de
 datos y bloque largo; escritura que avisa del fin del medio; cifrado de la
 unidad; cambiadores SMC (inventario, etiquetas, mover, intercambiar, colocar); y
-TapeAlert con la petición de limpieza. La clave se borra del búfer de la orden.
+TapeAlert con la petición de limpieza. `particiones` dice en cuántas está cortada la cinta y
+`particionar` la corta de nuevo, que borra todo (2026-12-27, escrito, sin compilar ni probar). La clave se borra del búfer de la orden.
 La usan [disco](disco.md) (`Cliente::cinta`, `Cliente::cambiador`) y las órdenes
-`cinta` y `cambiador` del [interprete](interprete.md). Fuentes: I-104.
+`cinta` y `cambiador` del [interprete](interprete.md). Fuentes: I-104 e
+[I-129](../investigacion/externa/I-129.md).
 
 Quien la use tiene que llamar `fijar_bloque` antes de leer o escribir: la pieza supone bloques
 variables hasta entonces, sin preguntar a la unidad.
@@ -38,7 +40,8 @@ repiten solas tras una «atención».
 No tiene. Nada de esta pieza se ha compilado ni probado con un aparato.
 
 ## Lo que falta
-- Crear particiones y formatear (página de partición, FORMAT MEDIUM).
+- Dar el tamaño de una sola partición en las unidades viejas (DDS) que traen menos lugares
+  para tamaños que particiones: `NoSoportado`.
 - Atributos del cartucho (MAM) y densidades.
 - Pedir la limpieza al cambiador: se mueve la cinta de limpieza con `mover`.
 - Volver a posicionar tras una suspensión o un reinicio: la pieza no guarda la

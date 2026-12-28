@@ -72,7 +72,7 @@ use comun::bloques::ErrorBloques;
 use crate::bloques::CacheBloques;
 use crate::codec::{Escritor, Lector};
 use crate::estado::{
-    Aplazado, Asegurando, Candado, Compartido, Conexion, Ctx, Espacio, Espera, Fallo, IdEspacio, IdMontaje, Mapeo, Montaje,
+    Aplazado, Asegurando, Candado, Compartido, Conexion, Ctx, Espacio, Espera, Fallo, IdEspacio, IdMontaje, Mapeo, Montaje, Montando,
     QueAplazado, Salida, Ubicacion, Volumen,
 };
 use crate::formatos::Formato;
@@ -118,7 +118,17 @@ const ESPERA_CIERRE_NS: i64 = 1_000_000_000;
 const ESPERA_AVISO_NS: i64 = 100_000_000;
 /// Veces que algo se corre sin esperar al aparato; después, esperando: así termina
 /// aunque lo que trae se vaya antes de usarse.
-pub(crate) const INTENTOS_SIN_ESPERAR: u32 = 64;
+const INTENTOS_SIN_ESPERAR: u32 = 64;
+/// En los intentos, que lo último que faltó es de un disco óptico: dañado puede tardar
+/// minutos, así que esperarlo detendría a todos. Tiene su propio tope, solo para que
+/// nada se repita sin fin.
+const DE_OPTICA: u32 = 1 << 31;
+const INTENTOS_OPTICA: u32 = 1 << 16;
+
+/// Si lo que ya se aplazó esas veces se corre otra vez sin esperar al aparato.
+pub(crate) fn se_aplaza(intentos: u32) -> bool {
+    intentos & DE_OPTICA != 0 || intentos < INTENTOS_SIN_ESPERAR
+}
 /// Anticipos que se le encargan al lector a la vez.
 const ANTICIPOS_A_LA_VEZ: usize = 2;
 /// Tras un fallo al llevar algo al formato, cuánto no se aplaza a quien escribe: lo
@@ -202,6 +212,7 @@ pub struct Servicio {
     pub(crate) asegurando: VecDeque<Asegurando>,
     /// Lo que se repite cuando llegue lo que espera, en el orden en que llegó.
     pub(crate) aplazados: Vec<Aplazado>,
+    pub(crate) montando: Vec<Montando>,
     /// Lo que se está haciendo no espera al aparato.
     pub(crate) sin_esperar: bool,
     /// Candados de tramos de cada nodo de cada volumen.
@@ -361,6 +372,7 @@ impl Servicio {
             trabajo: Vec::new(),
             asegurando: VecDeque::new(),
             aplazados: Vec::new(),
+            montando: Vec::new(),
             sin_esperar: false,
             candados: BTreeMap::new(),
             siguiente_paso: 1,
@@ -498,7 +510,7 @@ impl Servicio {
     }
 
     fn traer_anticipo(&mut self, a: Anticipo, intentos: u32) {
-        let antes = self.esperar_lecturas(intentos >= INTENTOS_SIN_ESPERAR);
+        let antes = self.esperar_lecturas(!se_aplaza(intentos));
         let r = match self.volumenes.get_mut(&a.vol) {
             Some(vol) => self.paginas.anticipar(vol.volumen.como_sistema(), &a),
             None => Ok(()),
@@ -519,43 +531,61 @@ impl Servicio {
     /// cómo estaba.
     pub(crate) fn esperar_lecturas(&mut self, si: bool) -> bool {
         let antes = !core::mem::replace(&mut self.sin_esperar, !si);
-        for c in self.volumenes.values().filter_map(|v| v.cache.as_ref()) {
+        for (_, c) in self.caches() {
             c.esperar_lecturas(si);
         }
         antes
+    }
+
+    /// Las cachés de bloques de lo montado y de lo que se está montando.
+    fn caches(&self) -> impl Iterator<Item = (IdVolumen, &CacheBloques)> {
+        let montadas = self.volumenes.iter().filter_map(|(id, v)| Some((*id, v.cache.as_ref()?)));
+        montadas.chain(self.montando.iter().map(|m| (m.id, &m.cache)))
     }
 
     /// Encarga lo que faltó y deja `que` para repetirlo cuando llegue. Se llama antes
     /// de volver a cambiar si se esperan las lecturas.
     pub(crate) fn aplazar(&mut self, que: QueAplazado, intentos: u32) {
         let urgente = !matches!(que, QueAplazado::Anticipo(_));
-        let pedir = |c: &CacheBloques| c.pedir_falta(urgente);
-        let pedido = self.volumenes.iter().find_map(|(id, v)| Some(Espera::Lectura(*id, v.cache.as_ref().and_then(pedir)?)));
-        self.aplazados.push(Aplazado { que, espera: pedido.unwrap_or(Espera::Nada), intentos: intentos + 1 });
+        let pedido = self.caches().find_map(|(id, c)| Some((Espera::Lectura(id, c.pedir_falta(urgente)?), c.es_optica())));
+        let (espera, optica) = pedido.unwrap_or((Espera::Nada, false));
+        let veces = (intentos & !DE_OPTICA).saturating_add(1);
+        let intentos = if optica && veces < INTENTOS_OPTICA { veces | DE_OPTICA } else { veces };
+        self.aplazados.push(Aplazado { que, espera, intentos });
     }
 
     pub(crate) fn olvidar_aplazados_de(&mut self, conexion: u64) {
-        self.aplazados.retain(|a| !matches!(a.que, QueAplazado::Peticion { clave, .. } if clave == conexion));
+        let suyo = |a: &Aplazado| matches!(a.que, QueAplazado::Peticion { clave, .. } if clave == conexion);
+        let (suyos, quedan): (Vec<Aplazado>, Vec<Aplazado>) = core::mem::take(&mut self.aplazados).into_iter().partition(suyo);
+        self.aplazados = quedan;
+        for a in suyos {
+            if let Espera::Lectura(vid, numero) = a.espera
+                && !self.aplazados.iter().any(|x| x.espera == a.espera)
+                && let Some((_, c)) = self.caches().find(|c| c.0 == vid)
+            {
+                c.dejar_pedido(numero);
+            }
+        }
+        self.montando.retain(|m| m.conexion != conexion);
     }
 
     /// Repite lo aplazado que ya tiene lo que esperaba.
     fn reanudar_aplazados(&mut self) {
         let mut listas = Vec::new();
-        for (id, v) in &self.volumenes {
-            if let Some(c) = &v.cache {
-                listas.extend(c.recoger_lecturas().into_iter().map(|(numero, sirvio)| (*id, numero, sirvio)));
-            }
+        for (id, c) in self.caches() {
+            listas.extend(c.recoger_lecturas().into_iter().map(|(numero, sirvio)| (id, numero, sirvio)));
         }
         if self.aplazados.is_empty() {
             return;
         }
         let hay_sitio = !self.falta_sitio();
+        let hay: Vec<IdVolumen> = self.caches().map(|c| c.0).collect();
         let mut listos = Vec::new();
         for mut a in core::mem::take(&mut self.aplazados) {
             let listo = match a.espera {
                 Espera::Nada => true,
                 Espera::Sitio => hay_sitio,
-                Espera::Lectura(vid, _) if !self.volumenes.contains_key(&vid) => true,
+                Espera::Lectura(vid, _) if !hay.contains(&vid) => true,
                 Espera::Lectura(vid, numero) => match listas.iter().find(|l| (l.0, l.1) == (vid, numero)) {
                     Some((_, _, sirvio)) => {
                         if !sirvio {
@@ -653,6 +683,7 @@ impl Servicio {
                 Err(_) => "petición",
             };
             self.est.rechazadas_por_revocada += 1;
+            self.montando.retain(|m| (m.conexion, m.peticion) != (clave, id));
             self.responder_fallo(clave, id, nombre, Fallo::Archivos(ErrorArchivos::Revocada));
             drop(manijas);
             return;
@@ -683,7 +714,7 @@ impl Servicio {
             return;
         }
         let hay_lector = self.volumenes.values().any(|v| v.cache.as_ref().is_some_and(|c| c.tiene_lector()));
-        let sin_esperar = hay_lector && intentos < INTENTOS_SIN_ESPERAR;
+        let sin_esperar = hay_lector && se_aplaza(intentos);
         let resultado = if sin_esperar && solo_mira(&cabecera) {
             let antes = self.lugar_de_lectura(clave, cabecera.manija).map(|(p, s)| (*p, *s));
             self.esperar_lecturas(false);

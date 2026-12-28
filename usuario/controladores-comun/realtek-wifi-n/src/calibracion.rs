@@ -5,6 +5,7 @@
 
 use controlador::espera::pausa_ms;
 use controlador::fallo::Fallo;
+use realtek_wifi::iqk::{self, Banco, Guardado, Medida, campo_medida as campo, envio_bien, recepcion_bien};
 
 use crate::bus::{Bus, m32};
 use crate::chip::{self, Chip, Variante};
@@ -12,37 +13,34 @@ use crate::h2c::H2c;
 use crate::regs as r;
 use crate::rf::{self, Camino};
 
-/// Lo que mide cada pasada: envío y recepción de A, y envío y recepción de B.
-type Medida = [u32; 8];
+const ADDA: [u32; 16] = iqk::ADDA;
 
-const ADDA: [u16; 16] = [
-    r::FPGA0_XCD_SWITCH_CTRL,
-    r::BLUETOOTH,
-    r::RX_WAIT_CCA,
-    r::TX_CCK_RFON,
-    r::TX_CCK_BBON,
-    r::TX_OFDM_RFON,
-    r::TX_OFDM_BBON,
-    r::TX_TO_RX,
-    r::TX_TO_TX,
-    r::RX_CCK,
-    r::RX_OFDM,
-    r::RX_WAIT_RIFS,
-    r::RX_TO_RX,
-    r::STANDBY,
-    r::SLEEP,
-    r::PMPD_ANAEN,
-];
-const MAC: [u16; 4] = [r::TXPAUSE, r::BEACON_CTRL, r::BEACON_CTRL_1, r::GPIO_MUXCFG];
-/// Cuánto pueden diferir dos medidas para darse por iguales.
-const TOLERANCIA: i32 = 5;
+/// La banda base a través del transporte de estos chips.
+struct Puerto<'a>(&'a dyn Bus);
+
+impl Banco for Puerto<'_> {
+    fn leer8(&mut self, d: u32) -> u8 {
+        self.0.leer8(d as u16)
+    }
+
+    fn leer32(&mut self, d: u32) -> u32 {
+        self.0.leer32(d as u16)
+    }
+
+    fn escribir8(&mut self, d: u32, v: u8) {
+        self.0.escribir8(d as u16, v);
+    }
+
+    fn escribir32(&mut self, d: u32, v: u32) {
+        self.0.escribir32(d as u16, v);
+    }
+}
 
 struct Calibracion<'a> {
     bus: &'a dyn Bus,
     v: &'a Variante,
-    adda: [u32; 16],
-    mac: [u32; 4],
-    bb: [u32; 9],
+    /// El estado anterior, desde la primera pasada.
+    guardado: Option<Guardado>,
     ganancia_a: u32,
     ganancia_b: u32,
     conmutador_bb: u32,
@@ -51,77 +49,22 @@ struct Calibracion<'a> {
     pi: bool,
 }
 
-fn campo(v: u32) -> u32 {
-    (v >> 16) & 0x3ff
-}
-
-/// Un tono de envío salió bien si no hay marca de fallo ni valores de relleno.
-fn envio_bien(eac: u32, marca: u32, antes: u32, despues: u32) -> bool {
-    eac & marca == 0 && campo(antes) != 0x142 && campo(despues) != 0x42
-}
-
-fn recepcion_bien(eac: u32, marca: u32, antes: u32, despues: u32) -> bool {
-    eac & marca == 0 && campo(antes) != 0x132 && campo(despues) != 0x36
-}
-
-/// Valores de 10 bits con signo.
-fn con_signo(v: u32) -> i32 {
-    ((v << 22) as i32) >> 22
-}
-
 impl Calibracion<'_> {
-    fn registros_bb(&self) -> [u16; 9] {
-        let ultimo = if matches!(self.v.chip, Chip::R8188E | Chip::R8192E) {
-            r::CCK0_AFE_SETTING
-        } else {
-            r::FPGA0_RF_MODE
-        };
-        [
-            r::OFDM0_TRX_PATH_ENABLE,
-            r::OFDM0_TR_MUX_PAR,
-            r::FPGA0_XCD_RF_SW_CTRL,
-            r::CONFIG_ANT_A,
-            r::CONFIG_ANT_B,
-            r::FPGA0_XAB_RF_SW_CTRL,
-            r::FPGA0_XA_RF_INT_OE,
-            r::FPGA0_XB_RF_INT_OE,
-            ultimo,
-        ]
-    }
-
-    fn guardar(&mut self) {
-        for (d, reg) in self.adda.iter_mut().zip(ADDA) {
-            *d = self.bus.leer32(reg);
-        }
-        for (i, (d, reg)) in self.mac.iter_mut().zip(MAC).enumerate() {
-            *d = if i < 3 { u32::from(self.bus.leer8(reg)) } else { self.bus.leer32(reg) };
-        }
-        let regs = self.registros_bb();
-        for (d, reg) in self.bb.iter_mut().zip(regs) {
-            *d = self.bus.leer32(reg);
-        }
+    /// El noveno registro de banda base que se guarda.
+    fn ultimo_bb(&self) -> u32 {
+        u32::from(if matches!(self.v.chip, Chip::R8188E | Chip::R8192E) { r::CCK0_AFE_SETTING } else { r::FPGA0_RF_MODE })
     }
 
     fn restaurar(&self) {
-        for (v, reg) in self.adda.iter().zip(ADDA) {
-            self.bus.escribir32(reg, *v);
-        }
-        for (i, (v, reg)) in self.mac.iter().zip(MAC).enumerate() {
-            if i < 3 {
-                self.bus.escribir8(reg, *v as u8);
-            } else {
-                self.bus.escribir32(reg, *v);
-            }
-        }
-        for (v, reg) in self.bb.iter().zip(self.registros_bb()) {
-            self.bus.escribir32(reg, *v);
+        if let Some(g) = &self.guardado {
+            g.reponer(&mut Puerto(self.bus));
         }
     }
 
     /// Guarda el estado en la primera pasada y enciende los conversores.
     fn entrar(&mut self, pasada: usize) {
         if pasada == 0 {
-            self.guardar();
+            self.guardado = Some(Guardado::tomar(&mut Puerto(self.bus), self.ultimo_bb()));
         }
         self.encender_adda(true);
     }
@@ -135,17 +78,18 @@ impl Calibracion<'_> {
         } else {
             (dos_b, dos_b)
         };
-        self.bus.escribir32(ADDA[0], primero);
-        for reg in ADDA.iter().skip(1) {
-            self.bus.escribir32(*reg, resto);
+        self.bus.escribir32(ADDA[0] as u16, primero);
+        for &reg in ADDA.iter().skip(1) {
+            self.bus.escribir32(reg as u16, resto);
         }
     }
 
     fn mac_en_calma(&self) {
+        let (baliza, gpio) = self.guardado.as_ref().map_or(([0; 3], 0), |g| (g.mac8, g.mac32));
         self.bus.escribir8(r::TXPAUSE, 0x3f);
-        self.bus.escribir8(r::BEACON_CTRL, (self.mac[1] & !(1 << 3)) as u8);
-        self.bus.escribir8(r::BEACON_CTRL_1, (self.mac[2] & !(1 << 3)) as u8);
-        self.bus.escribir8(r::GPIO_MUXCFG, (self.mac[3] & !(1 << 5)) as u8);
+        self.bus.escribir8(r::BEACON_CTRL, baliza[1] & !(1 << 3));
+        self.bus.escribir8(r::BEACON_CTRL_1, baliza[2] & !(1 << 3));
+        self.bus.escribir8(r::GPIO_MUXCFG, gpio as u8 & !(1 << 5));
     }
 
     fn modo_pi(&mut self, pasada: usize) {
@@ -821,109 +765,18 @@ impl Calibracion<'_> {
         }
     }
 
-    /// Si dos pasadas coinciden. Lo que coincida de forma parcial se guarda en
-    /// `resto`, que sirve de último recurso.
-    fn coinciden(&self, a: &Medida, b: &Medida, resto: &mut Medida) -> bool {
-        let n = if self.v.tx > 1 { 8 } else { 4 };
-        // Las generaciones nuevas comparan los términos de fase con signo.
-        let con_fase = !matches!(self.v.chip, Chip::R8192C | Chip::R8723A | Chip::R8188E);
-        let mut distintos = 0u32;
-        let mut sustituto: [Option<&Medida>; 2] = [None, None];
-        for i in 0..n {
-            let valor = |m: &Medida| if con_fase && i & 1 == 1 { con_signo(m[i]) } else { m[i] as i32 };
-            if (valor(a) - valor(b)).abs() <= TOLERANCIA {
-                continue;
-            }
-            if (i == 2 || i == 6) && distintos == 0 {
-                if a[i].wrapping_add(a[i + 1]) == 0 {
-                    sustituto[i / 4] = Some(b);
-                } else if b[i].wrapping_add(b[i + 1]) == 0 {
-                    sustituto[i / 4] = Some(a);
-                } else {
-                    distintos |= 1 << i;
-                }
-            } else {
-                distintos |= 1 << i;
-            }
-        }
-        if distintos == 0 {
-            for (k, s) in sustituto.iter().enumerate() {
-                if let Some(s) = s {
-                    for j in k * 4..k * 4 + 2 {
-                        resto[j] = s[j];
-                    }
-                    return false;
-                }
-            }
-            return true;
-        }
-        let paso = if con_fase { 2 } else { 4 };
-        for desde in (0..n).step_by(paso) {
-            let mascara = ((1u32 << paso) - 1) << desde;
-            if distintos & mascara == 0 {
-                resto[desde..desde + paso].copy_from_slice(&a[desde..desde + paso]);
-            }
-        }
-        false
-    }
-
-    /// Escribe la corrección elegida en la banda base.
-    fn aplicar(&self, m: &Medida, camino_b: bool) {
-        let base = if camino_b { 4 } else { 0 };
-        let (x, y, rx_i, rx_q) = (m[base], m[base + 1], m[base + 2], m[base + 3]);
-        if x == 0 {
-            return;
-        }
-        let (tx, afe, rx, b27, b29) = if camino_b {
-            (r::OFDM0_XB_TX_IQ_IMBALANCE, r::OFDM0_XD_TX_AFE, r::OFDM0_XB_RX_IQ_IMBALANCE, 1u32 << 27, 1u32 << 25)
-        } else {
-            (r::OFDM0_XA_TX_IQ_IMBALANCE, r::OFDM0_XC_TX_AFE, r::OFDM0_XA_RX_IQ_IMBALANCE, 1u32 << 31, 1u32 << 29)
-        };
-        let anterior = self.bus.leer32(tx) >> 22;
-        let producto = (con_signo(x) as u32).wrapping_mul(anterior);
-        m32(self.bus, tx, 0x3ff, (producto >> 8) & 0x3ff);
-        m32(self.bus, r::OFDM0_ENERGY_CCA_THRES, b27, if (producto >> 7) & 1 != 0 { b27 } else { 0 });
-        let producto = (con_signo(y) as u32).wrapping_mul(anterior);
-        let c = (producto >> 8) & 0x3ff;
-        m32(self.bus, afe, 0xf000_0000, ((c & 0x3c0) >> 6) << 28);
-        m32(self.bus, tx, 0x003f_0000, (c & 0x3f) << 16);
-        m32(self.bus, r::OFDM0_ENERGY_CCA_THRES, b29, if (producto >> 7) & 1 != 0 { b29 } else { 0 });
-        // Sin medida de recepción solo se corrige el envío.
-        if rx_i == 0 {
-            return;
-        }
-        m32(self.bus, rx, 0x3ff, rx_i & 0x3ff);
-        m32(self.bus, rx, 0xfc00, (rx_q << 10) & 0xfc00);
-        let alto = (rx_q >> 6) & 0xf;
-        if camino_b {
-            m32(self.bus, r::OFDM0_AGC_RSSI_TABLE, 0xf000, alto << 12);
-        } else {
-            m32(self.bus, r::OFDM0_RX_IQ_EXT_ANTA, 0xf000_0000, alto << 28);
-        }
-    }
-
     /// Repite las pasadas hasta que dos coincidan. Devuelve la medida elegida.
     fn medir(&mut self) -> Option<Medida> {
-        let mut m = [[0u32; 8]; 3];
         let mut resto = [0u32; 8];
         if self.v.chip == Chip::R8188E {
             for i in [0, 2, 4, 6] {
                 resto[i] = 0x100;
             }
         }
-        for t in 0..3 {
-            self.pasada(t, &mut m[t]);
-            if t == 1 && self.coinciden(&m[0], &m[1], &mut resto) {
-                return Some(m[0]);
-            }
-        }
-        if self.coinciden(&m[0], &m[2], &mut resto) {
-            return Some(m[0]);
-        }
-        if self.coinciden(&m[1], &m[2], &mut resto) {
-            return Some(m[1]);
-        }
-        resto.iter().any(|&v| v != 0).then_some(resto)
+        let n = if self.v.tx > 1 { 8 } else { 4 };
+        // Las generaciones nuevas comparan los términos de fase con signo.
+        let con_fase = !matches!(self.v.chip, Chip::R8192C | Chip::R8723A | Chip::R8188E);
+        iqk::elegir(resto, n, con_fase, |t, m| self.pasada(t, m))
     }
 }
 
@@ -937,9 +790,7 @@ pub(crate) fn calibrar_iq(bus: &dyn Bus, v: &Variante, h2c: &mut H2c) -> Result<
     let mut c = Calibracion {
         bus,
         v,
-        adda: [0; 16],
-        mac: [0; 4],
-        bb: [0; 9],
+        guardado: None,
         ganancia_a: 0,
         ganancia_b: 0,
         conmutador_bb: 0,
@@ -951,9 +802,9 @@ pub(crate) fn calibrar_iq(bus: &dyn Bus, v: &Variante, h2c: &mut H2c) -> Result<
         .then(|| (bus.leer32(r::S0S1_PATH_SWITCH), rf::leer(bus, Camino::A, r::RF6052_REG_S0S1 as u8)));
     let elegida = c.medir();
     if let Some(m) = &elegida {
-        c.aplicar(m, false);
+        iqk::aplicar_matriz(&mut Puerto(bus), m, false);
         if v.tx > 1 {
-            c.aplicar(m, true);
+            iqk::aplicar_matriz(&mut Puerto(bus), m, true);
         }
     }
     if let Some((bb, radio)) = conmutadores {

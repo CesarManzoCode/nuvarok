@@ -8,6 +8,7 @@
 //! `docs/declaraciones/intel-graficas.md`.
 
 mod almacen;
+mod av1;
 mod bits;
 mod h264;
 mod h264_codificar;
@@ -17,7 +18,9 @@ mod jpeg;
 mod lote;
 mod mfx;
 mod mpeg2;
+mod sfc;
 mod superficie;
+mod tasa;
 mod vp8;
 mod vp9;
 
@@ -30,7 +33,7 @@ use alloc::vec::Vec;
 use controlador::fallo::{Causa, Con, Fallo};
 use controlador::familias::video::codec::{CapacidadCodec, Codificado, Codificar, Decodificar, Norma, PedidoCodec, Tasa};
 use controlador::familias::video::EstadoTrabajo;
-use controlador::familias::video::tipos::Formato;
+use controlador::familias::video::tipos::{Formato, Operacion2d};
 
 use self::h264_codificar::Codificador;
 use self::lote::Lote;
@@ -60,6 +63,8 @@ pub(crate) struct Mesa<'a> {
     pub chip: &'a Chip,
     pub gestor: &'a mut Gestor,
     pub motores: &'a mut Copias,
+    /// El VDBOX del códec en curso.
+    pub motor: usize,
     /// El lote de los trabajos de video, el mismo para todos.
     lote: (&'a Bufer, &'a Vista),
 }
@@ -118,7 +123,7 @@ pub(crate) struct Salida {
 }
 
 /// Lo propio de cada norma.
-pub(crate) trait Lector {
+pub(crate) trait Lector: Send {
     /// Lee el cuadro de `c.datos` (copiado ya en `flujo`, en el espacio de los
     /// motores) y añade a `l` las órdenes del VDBOX.
     fn cuadro(&mut self, mesa: &mut Mesa<'_>, c: &Decodificar<'_>, flujo: u64, l: &mut Lote) -> Result<Salida, Fallo>;
@@ -162,7 +167,10 @@ pub(crate) struct Video {
     vista_lote: Vista,
     /// Los motores, como los nombra `motor.rs`.
     vdbox: Vec<usize>,
+    /// Dónde empiezan los registros del primero, con el que se codifica.
+    registros: u32,
     vebox: usize,
+    sfc: sfc::Sfc,
     codecs: BTreeMap<u32, Abierto>,
     ultimo_codec: u32,
     ultimo: u64,
@@ -178,6 +186,7 @@ fn lector(norma: Norma) -> Option<Box<dyn Lector>> {
         Norma::H265 => Box::new(hevc::Hevc::default()),
         Norma::Vp8 => Box::new(vp8::Vp8::nuevo()),
         Norma::Vp9 => Box::new(vp9::Vp9::nuevo()),
+        Norma::Av1 => Box::new(av1::Av1::default()),
         Norma::Jpeg => Box::new(jpeg::Jpeg::nuevo()),
         Norma::Mpeg2 => Box::new(mpeg2::Mpeg2::nuevo()),
         _ => return None,
@@ -199,10 +208,16 @@ impl Video {
         };
         let mut avisos = Vec::new();
         let mut vdbox = Vec::new();
+        let mut registros = 0;
         let puesto = motores.abrir_video(mmio, gestor, mejora).and_then(|vebox| {
             for u in unidades.into_iter().filter(|u| u.clase == Clase::Video) {
                 match motores.abrir_video(mmio, gestor, u) {
-                    Ok(n) => vdbox.push(n),
+                    Ok(n) => {
+                        if vdbox.is_empty() {
+                            registros = u.base;
+                        }
+                        vdbox.push(n);
+                    }
                     Err(f) => avisos.push(format!("sin uno de los VDBOX: {f}")),
                 }
             }
@@ -212,7 +227,7 @@ impl Video {
             Ok(vebox)
         });
         match puesto {
-            Ok(vebox) => Ok(Video { chip: *chip, lote, vista_lote, vdbox, vebox, codecs: BTreeMap::new(), ultimo_codec: 0, ultimo: 0, turno: 0, avisos }),
+            Ok(vebox) => Ok(Video { chip: *chip, lote, vista_lote, vdbox, registros, vebox, sfc: Default::default(), codecs: BTreeMap::new(), ultimo_codec: 0, ultimo: 0, turno: 0, avisos }),
             Err(f) => {
                 motores.cerrar_video(mmio, gestor);
                 motores.desmapear_modulo(gestor, &lote);
@@ -240,8 +255,12 @@ impl Video {
         if self.chip.graficos < 1200 || self.chip.graficos >= 1270 || self.chip.familia == Familia::TigerLake {
             v.push(lee(Norma::Vp8, 4096, 8));
         }
-        // Las órdenes de VDEnc escritas son las de gen 9.
-        if self.chip.graficos < 1100 {
+        // AVP llega con gen 12.
+        if self.chip.graficos >= 1200 {
+            v.extend([lee(Norma::Av1, 8192, 8), lee(Norma::Av1, 8192, 10)]);
+        }
+        // Las órdenes de VDEnc escritas son las de gen 9, 11 y 12.
+        if self.chip.graficos < 1250 {
             let (ancho_maximo, alto_maximo) = (h264_codificar::ANCHO_MAXIMO, h264_codificar::ALTO_MAXIMO);
             v.push(CapacidadCodec { norma: Norma::H264, codifica: true, ancho_maximo, alto_maximo, bits: 8 });
         }
@@ -270,7 +289,7 @@ impl Video {
         } else {
             let lector = lector(p.norma).ok_or_else(|| Fallo::no_soportado(&format!("decodificar {:?}", p.norma)))?;
             // En gen 9 solo el primer VDBOX lleva HCP.
-            let motor = if matches!(p.norma, Norma::H265 | Norma::Vp9) { 0 } else { self.turno % self.vdbox.len().max(1) };
+            let motor = if matches!(p.norma, Norma::H265 | Norma::Vp9 | Norma::Av1) { 0 } else { self.turno % self.vdbox.len().max(1) };
             self.turno = self.turno.wrapping_add(1);
             (motor, Tarea::Lee { flujo: None, lector })
         };
@@ -284,12 +303,10 @@ impl Video {
         if p.ancho < ancho_minimo || p.alto < alto_minimo || p.ancho % 2 != 0 || p.alto % 2 != 0 {
             return Err(argumento(format!("codificar {}×{}: lados pares desde {ancho_minimo}×{alto_minimo}", p.ancho, p.alto)));
         }
-        let qp = match p.tasa {
-            None => 26,
-            Some(Tasa::Fija { cuantizador }) => cuantizador,
-            Some(_) => return Err(Fallo::no_soportado("la tasa constante o variable: falta el programa de tasa del HuC")),
-        };
-        let codificador = Box::new(Codificador::nuevo(p.ancho, p.alto, qp));
+        if matches!(p.tasa, Some(Tasa::Constante { bits_por_segundo: 0 } | Tasa::Variable { bits_por_segundo: 0, .. })) {
+            return Err(argumento(String::from("una tasa de cero bits por segundo")));
+        }
+        let codificador = Box::new(Codificador::nuevo(self.chip.graficos, self.registros, p.ancho, p.alto, p.tasa));
         Ok(Tarea::Escribe { codificador, ancho: p.ancho, alto: p.alto, listos: BTreeMap::new() })
     }
 
@@ -320,7 +337,7 @@ impl Video {
         }
         let lineal = Lineal { va: origen.b.ggtt, paso: origen.paso, ancho: *ancho, alto: *alto, filas: forma.alto };
         let motor = *self.vdbox.get(a.motor).ok_or_else(|| Fallo::protocolo("el códec quedó sin motor"))?;
-        let mut mesa = Mesa { mmio, chip: &self.chip, gestor, motores, lote: (&self.lote, &self.vista_lote) };
+        let mut mesa = Mesa { mmio, chip: &self.chip, gestor, motores, motor, lote: (&self.lote, &self.vista_lote) };
         let hecho = codificador.cuadro(&mut mesa, motor, self.vebox, &lineal, c.clave)?;
         self.ultimo += 1;
         listos.insert(TRABAJO | self.ultimo, hecho);
@@ -340,7 +357,7 @@ impl Video {
         let Some(mut a) = self.codecs.remove(&id) else {
             return;
         };
-        let mut mesa = Mesa { mmio, chip: &self.chip, gestor, motores, lote: (&self.lote, &self.vista_lote) };
+        let mut mesa = Mesa { mmio, chip: &self.chip, gestor, motores, motor: 0, lote: (&self.lote, &self.vista_lote) };
         a.soltar(&mut mesa);
     }
 
@@ -372,7 +389,8 @@ impl Video {
         if c.datos.is_empty() || c.datos.len() > FLUJO_MAXIMO {
             return Err(Fallo::nuevo(Causa::Argumento, format!("un cuadro de {} bytes", c.datos.len())));
         }
-        let mut mesa = Mesa { mmio, chip: &self.chip, gestor, motores, lote: (&self.lote, &self.vista_lote) };
+        let motor = *self.vdbox.get(a.motor).ok_or_else(|| Fallo::protocolo("el códec quedó sin motor"))?;
+        let mut mesa = Mesa { mmio, chip: &self.chip, gestor, motores, motor, lote: (&self.lote, &self.vista_lote) };
 
         // El flujo, con ceros detrás: el motor lee un poco de más.
         let largo = c.datos.len() as u64;
@@ -384,7 +402,6 @@ impl Video {
 
         let mut l = Lote::default();
         let salida = lector.cuadro(&mut mesa, c, flujo, &mut l)?;
-        let motor = *self.vdbox.get(a.motor).ok_or_else(|| Fallo::protocolo("el códec quedó sin motor"))?;
         mesa.ejecutar(motor, &l.palabras, "decodificar un cuadro")?;
 
         // El flujo dice su profundidad; el búfer de quien pide ha de ser la misma.
@@ -395,6 +412,21 @@ impl Video {
         let alto = salida.alto.next_multiple_of(2).min(forma.alto & !1);
         let lineal = Lineal { va: destino.b.ggtt, paso: destino.paso, ancho: salida.ancho.min(forma.ancho), alto, filas: forma.alto };
         superficie::convertir(&mut mesa, self.vebox, (salida.va, salida.forma), &lineal, true)?;
+        self.ultimo += 1;
+        Ok(TRABAJO | self.ultimo)
+    }
+
+    /// `operar` de un cuadro 4:2:0 a una superficie RGB, en la VEBOX y el SFC.
+    pub fn presentar(
+        &mut self,
+        mmio: &Mmio,
+        gestor: &mut Gestor,
+        motores: &mut Copias,
+        op: &Operacion2d,
+        bufers: &BTreeMap<u32, Guardado>,
+    ) -> Result<u64, Fallo> {
+        let mut mesa = Mesa { mmio, chip: &self.chip, gestor, motores, motor: 0, lote: (&self.lote, &self.vista_lote) };
+        self.sfc.presentar(&mut mesa, self.vebox, op, bufers)?;
         self.ultimo += 1;
         Ok(TRABAJO | self.ultimo)
     }
@@ -422,10 +454,12 @@ impl Video {
                 codificador.olvidar();
             }
         }
+        // Sus búferes se vuelven a crear en la siguiente conversión.
+        let mut mesa = Mesa { mmio, chip: &self.chip, gestor, motores, motor: 0, lote: (&self.lote, &self.vista_lote) };
+        self.sfc.soltar(&mut mesa);
         if !self.chip.discreta {
             return;
         }
-        let mut mesa = Mesa { mmio, chip: &self.chip, gestor, motores, lote: (&self.lote, &self.vista_lote) };
         for a in self.codecs.values_mut() {
             if let Tarea::Lee { lector: actual, .. } = &mut a.tarea
                 && let Some(nuevo) = lector(a.norma)

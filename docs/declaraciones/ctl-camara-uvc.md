@@ -45,8 +45,14 @@ Investigación: [I-107](../investigacion/externa/I-107.md).
   aparato; el emisor infrarrojo por la extensión de Microsoft; cualquier otra extensión se
   ofrece cruda (unidad, GUID y selectores).
 - Avisos del punto de interrupción: botón, obturador y cambios de controles.
-- Foto fija del método 2: con el flujo en marcha se dispara sobre él; sin él, abre uno
-  propio, deja pasar tres cuadros, dispara y lo cierra. Si en 4 s no sale, lo dice.
+- Foto fija de los métodos 2 y 3: con el flujo en marcha se dispara sobre él; sin él, abre
+  uno propio, deja pasar tres cuadros, dispara y lo cierra. Si en 4 s no sale, lo dice. En el
+  3 la foto llega por su punto bulk mientras el video sigue; si falla se le manda abortar.
+- H.264 con descriptores propios de la clase (0x13 y 0x14) y basado en cuadros. Se pide como
+  archivo con cuadros I y P, que todo aparato da.
+- Formatos sin cuadros (MPEG-2 TS, DV y basados en flujo) se ofrecen como modos sin medidas:
+  MPEG-2 TS y los de flujo salen un búfer cada vez que se llena (del TS se quita el relleno
+  entre paquetes); los códigos son los de V4L2 (`MPEG`, `dvsd`).
 - Energía: al suspender para los flujos y suspende el puerto; al reanudar comprueba que
   conteste, reinicia el puerto si no (o si la cámara lo necesita) y repone los controles.
 - Ocho errores de transferencia seguidos paran el flujo y lo dicen.
@@ -72,9 +78,12 @@ suspender y reanudar con un flujo abierto.
 
 ## Lo que falta
 - Los relojes del aparato (PTS y SCR) no se convierten: la marca es la de llegada.
-- Foto fija por punto aparte (método 3): las fotos salen del flujo.
-- Cargas H.264 dentro de la clase (descriptores 0x13 y 0x14) y sus controles de codificador.
-- Formatos de flujo (`STREAM_BASED`, MPEG-2 TS, DV): no se leen.
+- Unidad de codificación (tasa de bits, control de tasa, pedir un cuadro clave) y sus
+  controles.
+- H.264 de varias codificaciones a la vez (0x15), SVC y MVC.
+- VP8.
+- Los formatos sin cuadros no se han visto en un aparato, y ningún programa propio los
+  muestra: la televisión por una capturadora con TS no pasa por la ventana de TV.
 - Salida de video (cámaras que reciben imagen).
 - Contraste automático y región de interés.
 - Los controles de motor propios de Logitech se ven solo como extensión cruda.

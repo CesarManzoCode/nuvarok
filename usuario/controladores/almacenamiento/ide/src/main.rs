@@ -21,12 +21,13 @@ use alloc::boxed::Box;
 use alloc::format;
 
 use biblioteca::Aparato;
+use controlador::buses::acpi::PuertosEs;
 use controlador::buses::concesion::{Concesion, PciConcedido};
 use controlador::familias::almacenamiento::{Almacenamiento, ControladorAlmacenamiento};
 use controlador::modulo::Diario;
 use controlador::pci::Dma;
 use controlador::{AparatoModulo, Con, Contexto, Fallo, Regla};
-use disco_ata::Servidor;
+use disco_ata::{Reparto, Servidor};
 use disco_ata::sff::{Puertos, Sff};
 
 use ajuste::Cfg;
@@ -37,21 +38,39 @@ controlador::modulo! {
     familia: Almacenamiento,
     reglas: &[
         Regla::pci_subclase(0x01, 0x01),
-        // Con los puertos fijos del modo compatible concedidos por el servicio.
-        Regla::otro("pci-puertos", "8086:*"),
-        Regla::otro("pci-puertos", "1022:*"),
-        Regla::otro("pci-puertos", "1002:*"),
-        Regla::otro("pci-puertos", "10de:*"),
-        Regla::otro("pci-puertos", "1106:*"),
-        Regla::otro("pci-puertos", "1039:*"),
-        Regla::otro("pci-puertos", "10b9:*"),
+        // De cualquier fabricante, con los puertos fijos del modo compatible
+        // concedidos por el servicio.
+        Regla::otro("pci-puertos", "*"),
     ],
     firmware: &[],
     iniciar: iniciar,
 }
 
+/// El aviso con que el hilo de un canal dice que terminó algo.
+const AVISO_CANAL: u32 = 0;
+
 /// Puertos de órdenes y de control de cada canal en modo compatible.
 const COMPATIBLE: [(u16, u16); 2] = [(0x1f0, 0x3f6), (0x170, 0x376)];
+/// Y su interrupción ISA.
+const IRQ: [u8; 2] = [14, 15];
+
+/// Los puertos fijos `base..base + cantidad` y su desfase en lo que se devuelve.
+/// Hay firmware que los deja escritos en el BAR `numero`: entonces son de la
+/// función y el servicio no los puede conceder.
+fn fijos(aparato: &Aparato, c: &dyn Concesion, numero: u32, base: u16, cantidad: u16) -> Result<(Box<dyn PuertosEs>, u16), Fallo> {
+    let negado = match c.puertos(base, cantidad) {
+        Ok(p) => return Ok((p, 0)),
+        Err(f) => f,
+    };
+    let bar = Cfg(aparato).r32(0x10 + 4 * numero)? & 0xfffc;
+    match u32::from(base).checked_sub(bar) {
+        Some(d) if bar != 0 && d < 8 => {
+            let d = d as u16;
+            comun_buses::puertos::de_bar(aparato, numero, d + cantidad).map(|p| (p, d))
+        }
+        _ => Err(negado),
+    }
+}
 
 fn abrir(
     aparato: &Aparato,
@@ -68,7 +87,13 @@ fn abrir(
             return Err(Fallo::no_soportado("el canal en modo compatible sin que el servicio conceda sus puertos (pci-puertos)"));
         };
         let (o, k) = COMPATIBLE[canal & 1];
-        (c.puertos(o, 8)?, c.puertos(k, 1)?, 0)
+        let n = 2 * canal as u32;
+        let (ordenes, desfase) = fijos(aparato, c, n, o, 8)?;
+        if desfase != 0 {
+            return Err(Fallo::protocolo(format!("el BAR {} no empieza en {:#x}", n, o)));
+        }
+        let (control, desfase_control) = fijos(aparato, c, n + 1, k, 1)?;
+        (ordenes, control, desfase_control)
     };
     let motor = match comun_buses::puertos::de_bar(aparato, 4, 16) {
         Ok(m) => Some(m),
@@ -81,7 +106,7 @@ fn abrir(
 }
 
 fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorAlmacenamiento>, Fallo> {
-    let Contexto { aparato, mut diario, .. } = contexto;
+    let Contexto { nombre, aparato, avisos, mut diario, .. } = contexto;
     let (aparato, concesion) = match aparato {
         AparatoModulo::Otro { conexion, .. } => {
             let Ok(c) = conexion.downcast::<PciConcedido>() else {
@@ -107,7 +132,16 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorAlmacenamiento>, Fal
             continue;
         }
         match abrir(&aparato, concesion.as_deref(), c, nativo, &mut diario) {
-            Ok(p) => *lugar = Some(Sff::nuevo(p, Some(&dma))?),
+            Ok(p) => {
+                let mut sff = Sff::nuevo(p, Some(&dma))?;
+                if !nativo && let Some(con) = concesion.as_deref() {
+                    match con.interrupcion_isa(IRQ[c & 1]) {
+                        Ok(irq) => sff = sff.con_interrupcion(irq),
+                        Err(f) => diario.avisar(format!("canal {}: sin la interrupción {}, se sondea: {}", c, IRQ[c & 1], f)),
+                    }
+                }
+                *lugar = Some(sff);
+            }
             Err(f) => diario.avisar(format!("canal {}: {}", c, f)),
         }
     }
@@ -116,6 +150,12 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorAlmacenamiento>, Fal
     }
     aparato.bus_maestro(true).con("AparatoBusMaestro")?;
     let sata = intel::es_sata(id) && fabricante == 0x8086;
-    let chip = Ide::nuevo(aparato, canales, ajuste, sata, concesion);
-    Ok(Box::new(Servidor::nuevo(chip, diario)))
+    let chips = Ide::canales(aparato, canales, ajuste, sata, concesion);
+    let mut diario = Some(diario);
+    let crear = |_, chip: Ide, primera, paso| {
+        // Lo anotado hasta aquí queda con el primer canal.
+        let suyo = diario.take().unwrap_or_else(|| Diario::nuevo(&format!("{} canal {}", nombre, chip.canal())));
+        Servidor::numerado(chip, suyo, primera, paso)
+    };
+    Ok(Box::new(Reparto::nuevo(&nombre, chips, &avisos, AVISO_CANAL, crear)?))
 }

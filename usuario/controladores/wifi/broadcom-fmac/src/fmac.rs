@@ -1117,6 +1117,8 @@ impl Preguntas for Fmac {
     fn variable(&mut self, nombre: &str, entrada: &[u8], largo: usize) -> Result<Vec<u8>, Fallo> {
         self.var_leer(nombre, entrada, largo)
     }
+}
+
 impl Comun for Fmac {
     fn describir(&self) -> String {
         let mut s = format!(

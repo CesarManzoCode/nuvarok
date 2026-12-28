@@ -21,6 +21,6 @@ pub mod mmio;
 
 pub use anillo::Anillo;
 pub use capacidades::Capacidades;
-pub use dma::{Coherente, Dma, Tramo, Tramos};
+pub use dma::{Coherente, Dma, Fijada, Tramo, Tramos, publicar, recoger};
 pub use irq::Vectores;
 pub use mmio::Registros;

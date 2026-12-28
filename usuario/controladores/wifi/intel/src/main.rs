@@ -11,19 +11,24 @@
 
 extern crate alloc;
 
+mod amsdu;
+mod antenas;
 mod baliza;
 mod buscar;
 mod capacidades;
 mod chip;
+mod dicho;
 mod energia;
 mod enlaces;
 mod envio;
 mod estaciones;
 mod modelos;
 mod nvm;
+mod plataforma;
 mod recepcion;
 mod region;
 mod tlc;
+mod vela;
 mod viejo;
 mod vida;
 
@@ -35,17 +40,20 @@ use alloc::vec::Vec;
 use biblioteca::interfaz::Paquete;
 use biblioteca::tiempo::monotonico;
 use controlador::fallo::Causa;
+use controlador::buses::concesion::{PCI_CON_FIRMWARE, PciConFirmware};
 use controlador::familias::wifi::{
+    Despertar,
     AccionBa, Ahorro, Baliza, Buscar, Canal, Capacidades, Clave, Contadores, ControladorWifi, Enlace, Envio, ErrorTx, Estacion, EstadoEstacion, Evento, Filtro, Interfaz,
     Interruptor, Mac, MedidasEstacion, Modo, Novedades, Ocupacion, Region, UsoClave, Wifi,
 };
 use controlador::familias::{Comun, Reanudacion};
-use controlador::{Avisos, Contexto, Fallo, Regla};
+use controlador::{AparatoModulo, Avisos, Contexto, Fallo, Regla};
 use intel_wifi::tasas::Escrita;
 use intel_wifi::{INTEL, Transporte, Ucode};
 
 use chip::Chip;
 use modelos::{Modelo, mac_de};
+use plataforma::Plataforma;
 
 /// El aviso de la interrupción, el único que usa; también se lo manda a sí mismo.
 const AVISO: u32 = 0;
@@ -54,63 +62,71 @@ const TANDA: usize = 256;
 /// Una cola que no avanza en ese tiempo es de un firmware colgado.
 const ATASCO: i64 = 10_000_000_000;
 
+/// Cada chip, solo o con lo que el firmware del equipo dice de él: el servicio
+/// entrega lo segundo a quien lo pide.
+macro_rules! chips {
+    ($($id:literal = $texto:literal),* $(,)?) => {
+        &[$(Regla::otro(PCI_CON_FIRMWARE, $texto), Regla::pci(INTEL, $id)),*]
+    };
+}
+
 controlador::modulo! {
     nombre: "ctl-wifi-intel",
     familia: Wifi,
-    reglas: &[
+    reglas: chips![
         // Serie 7000.
-        Regla::pci(INTEL, 0x08b1),
-        Regla::pci(INTEL, 0x08b2),
-        Regla::pci(INTEL, 0x08b3),
-        Regla::pci(INTEL, 0x08b4),
-        Regla::pci(INTEL, 0x3165),
-        Regla::pci(INTEL, 0x3166),
-        Regla::pci(INTEL, 0x24fb),
-        Regla::pci(INTEL, 0x095a),
-        Regla::pci(INTEL, 0x095b),
+        0x08b1 = "8086:08b1",
+        0x08b2 = "8086:08b2",
+        0x08b3 = "8086:08b3",
+        0x08b4 = "8086:08b4",
+        0x3165 = "8086:3165",
+        0x3166 = "8086:3166",
+        0x24fb = "8086:24fb",
+        0x095a = "8086:095a",
+        0x095b = "8086:095b",
         // 8000.
-        Regla::pci(INTEL, 0x24f3),
-        Regla::pci(INTEL, 0x24f4),
-        Regla::pci(INTEL, 0x24f5),
-        Regla::pci(INTEL, 0x24f6),
-        Regla::pci(INTEL, 0x24fd),
+        0x24f3 = "8086:24f3",
+        0x24f4 = "8086:24f4",
+        0x24f5 = "8086:24f5",
+        0x24f6 = "8086:24f6",
+        0x24fd = "8086:24fd",
         // 9000.
-        Regla::pci(INTEL, 0x2526),
-        Regla::pci(INTEL, 0x271b),
-        Regla::pci(INTEL, 0x271c),
-        Regla::pci(INTEL, 0x30dc),
-        Regla::pci(INTEL, 0x31dc),
-        Regla::pci(INTEL, 0x9df0),
-        Regla::pci(INTEL, 0xa370),
+        0x2526 = "8086:2526",
+        0x271b = "8086:271b",
+        0x271c = "8086:271c",
+        0x30dc = "8086:30dc",
+        0x31dc = "8086:31dc",
+        0x9df0 = "8086:9df0",
+        0xa370 = "8086:a370",
         // Wifi 6.
-        Regla::pci(INTEL, 0x02f0),
-        Regla::pci(INTEL, 0x06f0),
-        Regla::pci(INTEL, 0x34f0),
-        Regla::pci(INTEL, 0x3df0),
-        Regla::pci(INTEL, 0x4df0),
-        Regla::pci(INTEL, 0x43f0),
-        Regla::pci(INTEL, 0xa0f0),
-        Regla::pci(INTEL, 0x2723),
-        Regla::pci(INTEL, 0x2725),
-        Regla::pci(INTEL, 0x7a70),
-        Regla::pci(INTEL, 0x7af0),
-        Regla::pci(INTEL, 0x51f0),
-        Regla::pci(INTEL, 0x51f1),
-        Regla::pci(INTEL, 0x54f0),
-        Regla::pci(INTEL, 0x7f70),
-        Regla::pci(INTEL, 0x2729),
-        Regla::pci(INTEL, 0x7e40),
+        0x02f0 = "8086:02f0",
+        0x06f0 = "8086:06f0",
+        0x34f0 = "8086:34f0",
+        0x3df0 = "8086:3df0",
+        0x4df0 = "8086:4df0",
+        0x43f0 = "8086:43f0",
+        0xa0f0 = "8086:a0f0",
+        0x2723 = "8086:2723",
+        0x2725 = "8086:2725",
+        0x7a70 = "8086:7a70",
+        0x7af0 = "8086:7af0",
+        0x51f0 = "8086:51f0",
+        0x51f1 = "8086:51f1",
+        0x54f0 = "8086:54f0",
+        0x7f70 = "8086:7f70",
+        0x2729 = "8086:2729",
+        0x7e40 = "8086:7e40",
         // Wifi 7.
-        Regla::pci(INTEL, 0x272b),
-        Regla::pci(INTEL, 0xa840),
-        Regla::pci(INTEL, 0x7740),
-        Regla::pci(INTEL, 0x4d40),
-        Regla::pci(INTEL, 0xe440),
-        Regla::pci(INTEL, 0xe340),
-        Regla::pci(INTEL, 0xd340),
-        Regla::pci(INTEL, 0x6e70),
-        Regla::pci(INTEL, 0xd240),
-        Regla::pci(INTEL, 0x9327),
+        0x272b = "8086:272b",
+        0xa840 = "8086:a840",
+        0x7740 = "8086:7740",
+        0x4d40 = "8086:4d40",
+        0xe440 = "8086:e440",
+        0xe340 = "8086:e340",
+        0xd340 = "8086:d340",
+        0x6e70 = "8086:6e70",
+        0xd240 = "8086:d240",
+        0x9327 = "8086:9327",
     ],
     firmware: &["iwlwifi-*.ucode", "iwlwifi-*.pnvm"],
     iniciar: iniciar,
@@ -125,7 +141,20 @@ struct Modulo {
 
 fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
     let Contexto { aparato, avisos, firmware, mut diario, .. } = contexto;
-    let aparato = aparato.pci()?;
+    let (aparato, plataforma) = match aparato {
+        AparatoModulo::Otro { bus, conexion } if bus == PCI_CON_FIRMWARE => {
+            let p = conexion.downcast::<PciConFirmware>().map_err(|_| Fallo::protocolo("el servicio entregó otra cosa en vez de la función PCI y su equipo"))?;
+            let (aparato, plataforma, fallos) = Plataforma::separar(*p);
+            for f in fallos {
+                diario.avisar(format!("límites del equipo: {}", f));
+            }
+            (aparato, plataforma)
+        }
+        otro => {
+            diario.avisar("quien lo entregó no dijo nada del equipo: no se saben sus límites de potencia");
+            (otro.pci()?, Plataforma::default())
+        }
+    };
     let ids = aparato.config_leer(0, 4).map_err(|e| Fallo::sistema("leer los identificadores del aparato", e))? as u32;
     let dispositivo = (ids >> 16) as u16;
     let mac = mac_de(dispositivo).ok_or_else(|| Fallo::no_soportado(&format!("el wifi Intel {:04x}", dispositivo)))?;
@@ -170,6 +199,7 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
         diario,
         u,
         nvm: Default::default(),
+        plataforma,
         caps: Default::default(),
         escrita: Escrita::V1,
         recortado: false,
@@ -188,6 +218,10 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
         interfaces: Vec::new(),
         estaciones: Vec::new(),
         busca: None,
+        dichos: Vec::new(),
+        fifos: Default::default(),
+        vela: None,
+        en_vela: false,
         sin_ebs: false,
         filtro: Filtro::default(),
         antenas_tx: 0,
@@ -201,11 +235,15 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
         fisica: Vec::new(),
         ampdu: 0,
         ampdu_bit: None,
+        antenas: Default::default(),
         viejo: viejo::Viejo::default(),
         cuenta: Contadores::default(),
         aire: Novedades::default(),
     };
     c.elegir_antenas();
+    for l in c.plataforma.leer() {
+        c.diario.anotar(l);
+    }
     let letrero = c.letrero();
     c.diario.anotar(format!("firmware {}", letrero));
 
@@ -306,6 +344,7 @@ impl Comun for Modulo {
                 c.t.modo_interrupcion()
             ),
             c.salud(),
+            c.plataforma.resumen(),
         ]);
         for r in c.contextos.iter().filter_map(|r| r.puesto) {
             l.push(format!("canal {}", r.texto()));
@@ -344,11 +383,16 @@ impl Comun for Modulo {
     fn suspender(&mut self) -> Vec<String> {
         let c = &mut self.c;
         let mut notas = Vec::new();
-        if c.corre {
+        let (vela, dichas) = c.dormir_en_vela();
+        notas.extend(dichas);
+        let en_vela = vela.is_some();
+        if let Some(n) = vela {
+            notas.push(n);
+        } else if c.corre {
             notas.push(format!("{}: se apaga; al despertar se vuelve a cargar el firmware", c.m.nombre));
         }
         c.dormido = true;
-        if let Err(f) = c.t.irse() {
+        if !en_vela && let Err(f) = c.t.irse() {
             notas.push(format!("{}: {}", c.m.nombre, f));
         }
         c.recoger_notas();
@@ -360,6 +404,12 @@ impl Comun for Modulo {
 
     fn reanudar(&mut self) -> Result<Reanudacion, Fallo> {
         let c = &mut self.c;
+        let mut notas = Vec::new();
+        match c.dejar_vela() {
+            Some(Ok(true)) => notas.push(format!("{}: el wifi despertó al equipo", c.m.nombre)),
+            Some(Err(f)) => notas.push(format!("{}: al dejar de velar: {}", c.m.nombre, f)),
+            _ => {}
+        }
         c.t.aparato().bus_maestro(true).map_err(|e| Fallo::sistema("habilitar el bus al despertar", e))?;
         let _ = c.t.aparato().config_escribir(0x41, 1, 0);
         c.t.comprobar_presencia()?;
@@ -369,7 +419,6 @@ impl Comun for Modulo {
         // Deja vigilado el interruptor aunque no se vaya a encender.
         c.t.parar()?;
         c.tapada = !c.t.radio_permitida();
-        let mut notas = Vec::new();
         if c.encendida && !c.tapada {
             c.motivo = String::from("la máquina durmió");
             c.arrancar(false).map_err(|f| f.en("volver a cargar el firmware al despertar"))?;
@@ -512,8 +561,11 @@ impl ControladorWifi for Modulo {
             let punto = c.interfaces.iter().any(|i| i.i.modo == Modo::PuntoAcceso);
             if let Some(n) = c.t.atascada(ATASCO).filter(|_| !punto) {
                 c.levantar(format!("la cola {} no avanza desde hace 10 s", n));
-            } else if !c.nuevo() {
-                c.revisar_viejo(ahora);
+            } else {
+                if !c.nuevo() {
+                    c.revisar_viejo(ahora);
+                }
+                c.revisar_antenas();
             }
         }
         c.cerrar();
@@ -692,5 +744,9 @@ impl ControladorWifi for Modulo {
             self.c.tapada = !self.c.t.radio_permitida();
         }
         Interruptor { apagada: self.c.tapada }
+    }
+
+    fn despertar_con(&mut self, que: &Despertar) -> Result<(), Fallo> {
+        self.con(|c| c.preparar_vela(que))
     }
 }

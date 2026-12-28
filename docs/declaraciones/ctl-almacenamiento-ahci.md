@@ -38,8 +38,10 @@ Investigación: [I-026](../investigacion/externa/I-026.md),
 |---|---|
 | `ahci.rs` | registros, puesta en marcha, órdenes, recuperación y reanudar (vino del servicio `disco`) |
 | `ahci/atapi.rs` | órdenes PACKET y datos de sentido |
+| `paquetes.rs` | el hilo de cada puerto con una lectora |
 | `ahci/caliente.rs` | conectar y quitar en marcha; dejar quieto al soltar |
-| `ahci/multiplicador.rs` | multiplicadores, de a un aparato por vez |
+| `ahci/multiplicador.rs` | multiplicadores |
+| `ahci/fbs.rs` | varios aparatos de un multiplicador a la vez |
 | `ahci/sueltas.rs` | descarte, SMART, órdenes crudas, ALPM y DevSleep |
 | `rarezas.rs` | qué controladores maneja y qué hacen mal ellos y sus discos |
 | `unidades.rs` | el trait de la familia |
@@ -67,9 +69,21 @@ recibidos en 0x400, 32 tablas de 0x2000 desde 0x1000 y un búfer de 64 KiB en 0x
 - Las órdenes se hacen enteras dentro de `encolar`: los puertos de un controlador van
   de a uno. La interrupción se espera 2 ms y se miran los registros: una perdida solo
   cuesta tiempo.
+- Las órdenes de paquete de una lectora puesta directo en un puerto van en un hilo de ese
+  puerto (`paquetes.rs`): un disco dañado o una grabación no detiene a los demás. Los discos
+  siguen por el camino de siempre (2026-12-27, sin compilar ni probar).
 - Plazos: 30 s por orden, 5 s IDENTIFY, 60 s vaciar.
 - ATAPI usa DMA solo en múltiplos de 16 bytes. Un `CHECK CONDITION` no reinicia el
   enlace: se arranca el puerto otra vez y se piden los datos de sentido.
+
+### Varios aparatos de un multiplicador a la vez (FBS)
+Escrito el 2026-12-28, sin compilar ni probar. Donde `CAP.FBS` y `PxCMD.FBSCP` lo dicen (o el
+chip es un Marvell que sabe y no lo dice), las lecturas y escrituras de esos aparatos
+esperan a `empujar`; si hay de dos o más y miden 256 KiB o más, van juntas, repartiendo las
+ranuras. El puerto entra en FBS para esa tanda, con su propia área de FIS recibidos, y al terminar
+vuelve a como estaba: un disco directo, los reinicios y las zonas protegidas no lo ven. Un
+error sale de FBS, reinicia el multiplicador y repite los pedidos de a uno; al tercero, el puerto
+deja de usarlo.
 
 ### NVMe escondidos por Intel RST
 Solo si el fabricante es Intel, y con la AHCI ya abierta, llama a `rst::abrir` de
@@ -116,8 +130,11 @@ Las cinco zonas protegidas, todas en `ahci.rs`: `abrir`, `correr`, `reanudar`,
   visto en la máquina.
 
 ### Lo que falta
-- **FBS** (varios aparatos de un multiplicador a la vez): van de a uno.
+- Con FBS, un error reinicia el multiplicador entero en vez de limpiar solo el del aparato
+  (`PxFBS.DEC`), y los vaciados, descartes y órdenes de paquete siguen yendo de a uno.
 - **Órdenes de varios puertos a la vez**: el controlador atiende una tanda por vez.
+- Una lectora detrás de un multiplicador comparte puerto con los demás: sus órdenes largas sí
+  los detienen.
 - Detrás de un multiplicador, un cambio hace reconocer el multiplicador entero, y
   `ahorrar` contesta `NoSoportado`.
 - Un controlador de 32 bits con el búfer sobre 4 GiB: `NoSoportado`.

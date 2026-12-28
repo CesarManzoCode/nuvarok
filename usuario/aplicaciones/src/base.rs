@@ -2,6 +2,7 @@
 //! como una lista de piezas; solo se redibuja y presenta lo que cambió.
 
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -25,6 +26,36 @@ pub enum Pieza {
     Celdas(Vec<(char, u32, u32)>),
     /// Un renglón de una terminal. Un fondo 0 no se pinta.
     Terminal(Vec<Celda>),
+    /// Una imagen, estirada al rectángulo.
+    Imagen(Imagen),
+}
+
+/// Píxeles B G R X de `ancho` por `alto`, sin relleno entre líneas.
+#[derive(Clone)]
+pub struct Imagen {
+    pub ancho: u32,
+    pub alto: u32,
+    /// Cambia con cada imagen distinta: es lo que se compara.
+    pub serie: u64,
+    pub pixeles: Rc<Vec<u32>>,
+}
+
+impl PartialEq for Imagen {
+    fn eq(&self, o: &Imagen) -> bool {
+        (self.serie, self.ancho, self.alto) == (o.serie, o.ancho, o.alto)
+    }
+}
+
+impl Imagen {
+    /// El mayor rectángulo con sus proporciones centrado en `area`.
+    pub fn caber(&self, area: Rect) -> Rect {
+        let (w, h) = (i64::from(self.ancho.max(1)), i64::from(self.alto.max(1)));
+        let (maximo_w, maximo_h) = (i64::from(area.ancho.max(0)), i64::from(area.alto.max(0)));
+        let (ancho, alto) =
+            if maximo_w * h <= maximo_h * w { (maximo_w, maximo_w * h / w) } else { (maximo_h * w / h, maximo_h) };
+        let (ancho, alto) = (ancho as i32, alto as i32);
+        Rect::nuevo(area.x + (area.ancho - ancho) / 2, area.y + (area.alto - alto) / 2, ancho, alto)
+    }
 }
 
 /// Lo que se ve, de abajo hacia arriba.
@@ -307,6 +338,7 @@ fn pintar(l: &mut Lienzo<'_>, r: Rect, pieza: &Pieza, e: i32, sucio: Rect) {
             }
             l.recortar(antes);
         }
+        Pieza::Imagen(imagen) => pintar_imagen(l, r, imagen, sucio),
         Pieza::Terminal(celdas) => {
             let antes = l.recortar(r.cruzar(&sucio));
             // Primero los fondos: un carácter ancho invade la celda siguiente.
@@ -319,6 +351,25 @@ fn pintar(l: &mut Lienzo<'_>, r: Rect, pieza: &Pieza, e: i32, sucio: Rect) {
                 pintar_celda(l, r.x + i as i32 * 8 * e, r.y, c, e);
             }
             l.recortar(antes);
+        }
+    }
+}
+
+/// La imagen en `r`, tomando el píxel más cercano.
+fn pintar_imagen(l: &mut Lienzo<'_>, r: Rect, imagen: &Imagen, sucio: Rect) {
+    let zona = r.cruzar(&sucio);
+    let (w, h) = (i64::from(imagen.ancho), i64::from(imagen.alto));
+    if r.ancho <= 0 || r.alto <= 0 || w == 0 {
+        return;
+    }
+    for y in zona.y..zona.abajo() {
+        let fila = i64::from(y - r.y) * h / i64::from(r.alto);
+        let desde = (fila * w) as usize;
+        let Some(origen) = imagen.pixeles.get(desde..desde + w as usize) else { continue };
+        let Some((x0, destino)) = l.renglon(y, zona.x, zona.ancho) else { continue };
+        for (i, p) in destino.iter_mut().enumerate() {
+            let columna = i64::from(x0 - r.x + i as i32) * w / i64::from(r.ancho);
+            *p = origen.get(columna as usize).map_or(0, |c| c | 0xff00_0000);
         }
     }
 }

@@ -100,11 +100,17 @@ impl Drop for Canal {
     }
 }
 
-/// Un pedido al anfitrión y su respuesta (`1 …` salió bien).
-pub fn pedir(mensaje: &[u8]) -> Result<(), Fallo> {
+/// Manda un pedido al anfitrión y devuelve su respuesta entera (`1 …` salió
+/// bien, `0 …` no).
+pub fn consultar(mensaje: &[u8]) -> Result<Vec<u8>, Fallo> {
     let canal = Canal::abrir(RPCI)?;
     canal.mandar(mensaje)?;
-    let respuesta = canal.recibir()?.ok_or_else(|| Fallo::protocolo("VMware no contestó el pedido"))?;
+    canal.recibir()?.ok_or_else(|| Fallo::protocolo("VMware no contestó el pedido"))
+}
+
+/// Un pedido del que solo importa que salga bien.
+pub fn pedir(mensaje: &[u8]) -> Result<(), Fallo> {
+    let respuesta = consultar(mensaje)?;
     if !respuesta.starts_with(b"1 ") {
         let texto = alloc::string::String::from_utf8_lossy(&respuesta);
         return Err(Fallo::protocolo(format!("VMware rechazó el pedido: {}", texto)));

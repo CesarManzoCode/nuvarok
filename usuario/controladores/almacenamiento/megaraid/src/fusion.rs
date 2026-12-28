@@ -11,6 +11,7 @@ use lsi::memoria::{poner, poner16, poner32, poner64};
 use lsi::mpi::{Lista, elemento_ieee};
 
 use crate::chip::{self, Modelo};
+use crate::mapa::{self, Via};
 use crate::ordenes::{INIT, NO_PONER_EN_COLA, SIN_ESTADO};
 
 /// Bytes de una trama de petición; los datos se listan desde `LISTA`.
@@ -19,6 +20,8 @@ pub const LISTA: usize = 0x80;
 /// Bytes de los segmentos de cadena: lo que todo firmware admite.
 pub const CADENA: usize = 1024;
 
+/// Orden SCSI derecho al disco.
+const FUNCION_SCSI: u8 = 0x00;
 pub const FUNCION_SCSI_TAREA: u8 = 0x01;
 pub const FUNCION_MFI: u8 = 0xf0;
 pub const FUNCION_VOLUMEN: u8 = 0xf1;
@@ -26,8 +29,16 @@ pub const FUNCION_VOLUMEN: u8 = 0xf1;
 /// Tipos de petición (bits 1 a 4 del descriptor).
 pub const PETICION_SCSI: u8 = 0x00 << 1;
 const PETICION_MFA: u8 = 0x01 << 1;
+const PETICION_SIN_CANDADO: u8 = 0x02 << 1;
 pub const PETICION_PRIORITARIA: u8 = 0x03 << 1;
-pub const PETICION_VOLUMEN: u8 = 0x07 << 1;
+const PETICION_RAPIDA: u8 = 0x06 << 1;
+const PETICION_VOLUMEN: u8 = 0x07 << 1;
+
+/// En las marcas de la orden (0x24): va por la vía rápida.
+const RAPIDA: u16 = 0x4000;
+
+/// Órdenes de administración, después de las fichas.
+pub const PROPIAS: u16 = 6;
 
 pub struct Colas {
     /// Trama 0 sin uso: la del SMID n está en `n * TRAMA`.
@@ -43,7 +54,8 @@ pub struct Colas {
 /// `fichas`: las que se usarán.
 pub fn iniciar(r: &Registros, m: Modelo, dma: &Dma, ordenes: u32, fichas: u16) -> Result<Colas, Fallo> {
     let profundidad = (ordenes.min(8192) as usize).next_multiple_of(16) * 2;
-    let smids = usize::from(fichas) + 4;
+    // Detrás de las propias, la segunda petición de cada ficha.
+    let smids = usize::from(fichas) * 2 + usize::from(PROPIAS);
     let colas = Colas {
         tramas: dma.coherente((smids + 1) * TRAMA)?,
         cadenas: dma.coherente(usize::from(fichas) * CADENA)?,
@@ -81,8 +93,11 @@ pub fn iniciar(r: &Registros, m: Modelo, dma: &Dma, ordenes: u32, fichas: u16) -
     let mut mfi = [0u8; 64];
     mfi[0] = INIT;
     mfi[2] = SIN_ESTADO;
-    // Capacidades: más vectores (bit 1) y órdenes de seguridad (bit 6).
-    let capacidades = if m == Modelo::Thunderbolt { 1 << 6 } else { 1 << 1 | 1 << 6 };
+    // Capacidades: 256 volúmenes (bit 3), repartir las lecturas de un espejo
+    // (4), órdenes de seguridad (6), vía rápida sin candado (10) y, desde
+    // Invader, más vectores (1).
+    let comunes = 1 << 3 | 1 << 4 | 1 << 6 | 1 << 10;
+    let capacidades = if m == Modelo::Thunderbolt { comunes } else { comunes | 1 << 1 };
     poner32(&mut mfi, 0x04, capacidades);
     poner16(&mut mfi, 0x10, NO_PONER_EN_COLA);
     poner32(&mut mfi, 0x14, ioc.len() as u32);
@@ -187,7 +202,9 @@ impl Colas {
             poner64(trama, d, self.cadenas.bus_en(desde));
             poner32(trama, d + 8, ((n - en_principal) * elemento_ieee()) as u32);
             poner(trama, d + 15, &[if m == Modelo::Thunderbolt { 0x83 } else { 0x80 }]);
-            trama[2] = ((TRAMA - elemento_ieee()) / elemento_ieee()) as u8;
+            // Desde Invader la vía rápida no dice dónde está la cadena.
+            let rapida = trama[0x25] & (RAPIDA >> 8) as u8 != 0;
+            trama[2] = if rapida { 0 } else { ((TRAMA - elemento_ieee()) / elemento_ieee()) as u8 };
             self.cadenas.copiar_a(desde, &cadena);
         }
         // Las de antes de Invader no usan la marca de fin.
@@ -208,7 +225,7 @@ pub fn tramos_por_orden() -> u32 {
 /// La petición de una orden SCSI a un volumen o a un disco expuesto. Devuelve
 /// el tipo de descriptor y el asa que van en él.
 #[allow(clippy::too_many_arguments)]
-pub fn peticion(t: &mut [u8; TRAMA], m: Modelo, volumen: bool, id: u8, lun: u64, cdb: &[u8], sentido: Sentido, largo: u32, sentido_bus: u64, sentido_largo: u8, tramos: usize) -> (u8, u16) {
+pub fn peticion(t: &mut [u8; TRAMA], m: Modelo, volumen: bool, id: u8, lun: u64, cdb: &[u8], sentido: Sentido, largo: u32, sentido_bus: u64, sentido_largo: u8, tramos: usize, via: &Via) -> (u8, u16) {
     // Las lecturas y escrituras de un volumen llevan su propio tipo de petición.
     let entrada_salida = volumen && matches!(cdb.first(), Some(0x08 | 0x0a | 0x28 | 0x2a | 0x88 | 0x8a | 0xa8 | 0xaa));
     let asa = if volumen { u16::from(id) } else { 0xffff };
@@ -237,13 +254,65 @@ pub fn peticion(t: &mut [u8; TRAMA], m: Modelo, volumen: bool, id: u8, lun: u64,
         // Subtipo «disco del sistema».
         t[0x78] = 1 << 4;
     }
-    if entrada_salida && m != Modelo::Thunderbolt {
+    let mut tipo = if entrada_salida { PETICION_VOLUMEN } else { PETICION_SCSI };
+    let mut asa = asa;
+    match via {
+        Via::Volumen(c, traslado) if entrada_salida => {
+            poner16(t, 0x66, c.destino);
+            poner64(t, 0x68, c.region);
+            poner32(t, 0x70, c.region_largo);
+            poner16(t, 0x7a, c.secuencia);
+            if c.plazo != 0 {
+                poner16(t, 0x62, c.plazo);
+            }
+            t[if m == Modelo::Ventura { 0x79 } else { 0x7c }] = c.brazo;
+            let directo = c.rapida.as_ref().and_then(|r| mapa::para_el_disco(cdb, traslado, r.bloque).map(|nuevo| (r, nuevo)));
+            if m == Modelo::Ventura {
+                let mut ruta = c.procesador << 8;
+                if directo.is_some() && c.sin_cache {
+                    ruta |= 1 << 1;
+                    // Subtipo 6: no pasa por la caché de la controladora.
+                    t[0x78] = 6 << 4;
+                }
+                poner16(t, 0x64, ruta);
+            } else {
+                t[0x64] = c.candado;
+            }
+            if let Some((r, (nuevo, largo_cdb))) = directo {
+                asa = r.asa;
+                tipo = PETICION_RAPIDA;
+                t[3] = FUNCION_SCSI;
+                poner16(t, 0x00, asa);
+                poner(t, 0x34, &r.lun);
+                poner(t, 0x40, &nuevo);
+                marcar_rapida(t, m, u16::from(largo_cdb));
+            } else if m == Modelo::Invader && (c.sin_candado || c.candado == 0) {
+                tipo = PETICION_SIN_CANDADO;
+            }
+        }
+        Via::Suelto(s) => {
+            asa = s.asa;
+            tipo = PETICION_RAPIDA;
+            t[3] = FUNCION_SCSI;
+            poner16(t, 0x00, asa);
+            if let Some((secuencia, destino)) = s.secuencia {
+                poner16(t, 0x66, destino);
+                poner16(t, 0x7a, secuencia);
+            }
+            marcar_rapida(t, m, cdb.len() as u16);
+        }
+        // Sin mapa no hay candado que pedir.
+        _ if entrada_salida && m == Modelo::Invader => tipo = PETICION_SIN_CANDADO,
+        _ => {}
+    }
+    let con_secuencia = entrada_salida || matches!(via, Via::Suelto(s) if s.secuencia.is_some());
+    if con_secuencia && m != Modelo::Thunderbolt {
         // Tipo CUDA y un segmento; el número de secuencia habilitado.
         t[0x60] = 0x12;
         if m == Modelo::Ventura {
-            poner16(t, 0x64, 0x0010);
+            t[0x64] |= 0x10;
         } else {
-            t[0x64] = 0x08;
+            t[0x64] |= if tipo == PETICION_RAPIDA { 0x88 } else { 0x08 };
         }
     }
     if m == Modelo::Ventura {
@@ -252,5 +321,27 @@ pub fn peticion(t: &mut [u8; TRAMA], m: Modelo, volumen: bool, id: u8, lun: u64,
         t[0x79] = tramos as u8;
         t[0x7e] = (tramos >> 8) as u8;
     }
-    (if entrada_salida { PETICION_VOLUMEN } else { PETICION_SCSI }, asa)
+    (tipo, asa)
+}
+
+/// El largo del CDB y, desde Invader, la marca de la vía rápida.
+fn marcar_rapida(t: &mut [u8; TRAMA], m: Modelo, largo_cdb: u16) {
+    poner16(t, 0x24, if m == Modelo::Thunderbolt { largo_cdb } else { largo_cdb | RAPIDA });
+}
+
+/// ¿La petición ya armada va derecho al disco?
+pub fn es_rapida(tipo: u8) -> bool {
+    tipo == PETICION_RAPIDA
+}
+
+/// La segunda petición de una escritura en espejo, a partir de la primera
+/// (con su lista ya puesta). Cada una nombra a la otra.
+pub fn espejar(t: &mut [u8; TRAMA], smid: u16, otro: u16, asa: u16, sentido_bus: u64) -> [u8; TRAMA] {
+    let mut dos = *t;
+    poner16(t, 0x74, otro);
+    poner16(&mut dos, 0x74, smid);
+    poner16(&mut dos, 0x00, asa);
+    poner32(&mut dos, 0x0c, sentido_bus as u32);
+    dos[0x79] = dos[0x79].wrapping_add(1);
+    dos
 }

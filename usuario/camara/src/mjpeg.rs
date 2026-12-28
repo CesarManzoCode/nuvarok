@@ -540,3 +540,42 @@ pub fn decodificar(datos: &[u8], a: &mut Planos) -> Result<(), &'static str> {
         }
     }
 }
+
+/// El cuadro como archivo JPEG: con las tablas del anexo K delante del barrido
+/// si la cámara no las manda. Lo que no se entiende queda como llegó.
+pub fn con_tablas(datos: &[u8]) -> Vec<u8> {
+    let mut pos = 2usize;
+    while datos.get(pos) == Some(&0xff) {
+        let Some(&marcador) = datos.get(pos + 1) else { break };
+        match marcador {
+            0xff => pos += 1,
+            0x01 | 0xd0..=0xd8 => pos += 2,
+            0xc4 | 0xd9 => break,
+            0xda => {
+                let mut tablas = Vec::new();
+                for (clase, cuentas, valores) in [
+                    (0x00u8, &DC_BRILLO_CUENTAS, &DC_VALORES[..]),
+                    (0x10, &AC_BRILLO_CUENTAS, &AC_BRILLO_VALORES[..]),
+                    (0x01, &DC_COLOR_CUENTAS, &DC_VALORES[..]),
+                    (0x11, &AC_COLOR_CUENTAS, &AC_COLOR_VALORES[..]),
+                ] {
+                    tablas.push(clase);
+                    tablas.extend_from_slice(cuentas);
+                    tablas.extend_from_slice(valores);
+                }
+                let mut b = Vec::with_capacity(datos.len() + tablas.len() + 4);
+                b.extend_from_slice(datos.get(..pos).unwrap_or(&[]));
+                b.extend_from_slice(&[0xff, 0xc4]);
+                b.extend_from_slice(&((tablas.len() + 2) as u16).to_be_bytes());
+                b.extend_from_slice(&tablas);
+                b.extend_from_slice(datos.get(pos..).unwrap_or(&[]));
+                return b;
+            }
+            _ => match de16(datos, pos + 2) {
+                Some(l) if l >= 2 => pos += 2 + l,
+                _ => break,
+            },
+        }
+    }
+    datos.to_vec()
+}

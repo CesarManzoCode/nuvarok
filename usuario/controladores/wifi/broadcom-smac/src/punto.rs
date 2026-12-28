@@ -23,9 +23,7 @@ const BYTES_TIM: usize = 251;
 /// Del control de la capa física de la baliza: preámbulo corto, antena y
 /// modulación.
 const FISICA_PREAMBULO_CORTO: u16 = 0x0010;
-const FISICA_ANTENA: u16 = 0x03C0;
 const FISICA_MODULACION: u16 = 0x0003;
-const FISICA_ANTENA_AUTO: u16 = 0x00C0;
 const FISICA_OFDM: u16 = 0x0001;
 
 pub struct Punto {
@@ -209,8 +207,8 @@ impl Broadcom {
         d.escribir_compartida(largo_en, (t.len() + 6) as u16);
 
         let mut control = d.leer_compartida(shm::FISICA_BALIZA);
-        control &= !(FISICA_PREAMBULO_CORTO | FISICA_ANTENA | FISICA_MODULACION);
-        control |= FISICA_ANTENA_AUTO;
+        control &= !(FISICA_PREAMBULO_CORTO | trama::FISICA_ANTENA | FISICA_MODULACION);
+        control |= self.radio.antena;
         if trama::es_ofdm(tasa) {
             control |= FISICA_OFDM;
         }

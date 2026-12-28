@@ -15,5 +15,6 @@ bench = false
 biblioteca = { path = "../../../biblioteca" }
 controlador = { path = "../../../controlador" }
 ata = { path = "../../../controladores-comun/ata" }
+disco-ata = { path = "../../../controladores-comun/disco-ata" }
 scsi = { path = "../../../controladores-comun/scsi" }
 nvme-oculto = { path = "../../../controladores-comun/nvme-oculto" }

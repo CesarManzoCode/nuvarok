@@ -163,6 +163,8 @@ pub struct Pps {
 /// Lo que un cuadro ordena sobre las referencias (7.4.3.3).
 #[derive(Clone, Copy, Debug)]
 pub enum Orden {
+    /// La de corto plazo con ese `frame_num` deja de ser referencia.
+    CortaFuera { diferencia: u32 },
     /// Esta queda como de largo plazo con ese índice.
     ActualLarga(u32),
     /// La de corto plazo con ese `frame_num` pasa a largo plazo.
@@ -461,9 +463,8 @@ impl Flujo {
                     let op = l.ue_hasta(6)?;
                     match op {
                         0 => break,
-                        1 => {
-                            l.ue(); // Quien lleva las referencias ya no la nombra.
-                        }
+                        // Quien lleva las referencias deja de nombrarla.
+                        1 => ordenes.push(Orden::CortaFuera { diferencia: l.ue().saturating_add(1) }),
                         2 => {
                             l.ue();
                         }

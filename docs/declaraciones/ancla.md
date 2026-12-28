@@ -112,9 +112,20 @@ El hilo que sigue la configuración espera lugar en vez de dejar de seguirla con
   vuelve a montarse hasta que lo cambien; uno de audio o en blanco no se monta y se dice.
   `UNIDADES` las lista con su clase. `UNIDAD` entrega una conexión con `disco` que solo
   alcanza esa unidad: para mirar y mover el disco de una óptica no pide nada; entera
-  (grabar, cintas) pide `discos`. Dura lo que la sesión, aunque se baje la protección:
-  cortar una grabación arruina el disco. Un disco común nunca se da así. Escrito, sin
-  compilar ni probar.
+  (grabar, cintas) pide `discos` y se retira al bajar o vencer, como los de `VIGIA`
+  ([E-420](../errores/E-420.md)); `disco` solo la deja terminar lo que tenga a medias, porque
+  cortar una grabación arruina el disco (2026-12-28). Un disco común nunca se da así. Escrito,
+  sin compilar ni probar.
+- **RAID del firmware** (`discos/raid.rs`, 2026-12-27, escrito, sin compilar ni probar): `RAID`
+  dice qué hay, sin escribir. `RAID_ARMAR`, `RAID_SOLTAR`, `RAID_AGREGAR`, `RAID_SACAR` y
+  `RAID_COMPROBAR` piden `discos`; dar un disco que arranca una máquina, también `arranque`.
+  Lo arma [capas](capas.md). Un volumen armado es un disco más, y los que lo forman no se
+  escriben ni montan aparte (`libre_de_montajes`). No se toma un disco con algo montado o a
+  medio escribir, ni se suelta un volumen montado. Solo discos internos.
+  Si `capas` cae, `sistema` le da al ancla la que la reemplaza (`orden::CAPAS`, solo por la
+  primera conexión): se suelta lo montado de lo armado y se dice qué se perdió. Un volumen
+  no se vuelve a armar solo: lo pide la persona (2026-12-27).
+  `Disco::armado` lo distingue: el instalador no lo ofrece, porque no se podría arrancar.
 
 ## Se toca libremente
 

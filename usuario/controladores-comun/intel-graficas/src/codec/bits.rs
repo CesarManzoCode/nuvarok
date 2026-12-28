@@ -40,6 +40,11 @@ impl<'a> Bits<'a> {
         self.leidos
     }
 
+    /// El primer byte del que no se ha leído nada.
+    pub fn byte_siguiente(&self) -> usize {
+        self.byte + usize::from(self.bit != 0)
+    }
+
     pub fn u1(&mut self) -> Result<u32, Fallo> {
         let b = *self.datos.get(self.byte).ok_or_else(|| mal("se corta antes de tiempo"))?;
         let v = u32::from(b >> (7 - self.bit) & 1);

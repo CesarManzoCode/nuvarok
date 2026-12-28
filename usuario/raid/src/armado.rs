@@ -21,7 +21,7 @@ const SECTORES_MALOS: u64 = 8;
 /// Tramo mínimo de un bit del mapa cuando lo elige la pieza (1 MiB).
 const TROZO_MAPA_MINIMO: u64 = 2048;
 
-fn azar(destino: &mut [u8]) -> Result<(), ErrorRaid> {
+pub(crate) fn azar(destino: &mut [u8]) -> Result<(), ErrorRaid> {
     llamada::azar_obtener(destino).map_err(|e| ErrorRaid::Argumento(format!("no se pudo sacar un identificador al azar: {:?}", e)))
 }
 
@@ -218,6 +218,7 @@ pub fn crear<D: AparatoBloques + ?Sized>(miembros: Vec<Box<D>>, repuestos: Vec<B
             datos_sectores: d.datos_sectores,
             malos: Vec::new(),
             // La lista vacía también hay que escribirla.
+            malos_tope: 0,
             malos_sucios: true,
             corregidas: 0,
         }));
@@ -231,7 +232,7 @@ pub fn crear<D: AparatoBloques + ?Sized>(miembros: Vec<Box<D>>, repuestos: Vec<B
         eventos: 0,
         bsec,
         solo_lectura: false,
-        externo: false,
+        externo: None,
         sucio: false,
         pendiente,
         por_sincronizar: pendiente.and(mapa.clone()),
@@ -343,6 +344,7 @@ pub fn armar<D: AparatoBloques + ?Sized>(miembros: Vec<Box<D>>, opciones: &Opcio
             datos_desde: sb.u64(sbq::DATOS_DESDE),
             datos_sectores: sb.u64(sbq::DATOS_SECTORES),
             malos: Vec::new(),
+            malos_tope: 0,
             malos_sucios: false,
             corregidas: sb.u32(sbq::CORREGIDAS),
             version,
@@ -423,7 +425,7 @@ pub fn armar<D: AparatoBloques + ?Sized>(miembros: Vec<Box<D>>, opciones: &Opcio
         eventos,
         bsec,
         solo_lectura: opciones.solo_lectura,
-        externo: false,
+        externo: None,
         sucio: false,
         pendiente: None,
         por_sincronizar: None,

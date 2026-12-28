@@ -361,18 +361,14 @@ impl Ramas {
         for (i, f) in c.flujos.iter().enumerate().skip(lugar) {
             cargar(s, volta, f.cabeza, c.desde(i), f, &tronco.enlace);
         }
-        let mut avisar = |que: Result<(), Fallo>| {
-            if let Err(e) = que {
-                s.avisos.push(format!("MST: al quitar un monitor: {}", e.texto));
-            }
-        };
-        if let Ok(mut aux) = aux_de(conector, s) {
+        let hecho = aux_de(conector, s).ok().map(|mut aux| {
             let repartido = mst::repartir(&mut aux, flujo.cabeza + 1, desde, 0);
             let visto = mst::esperar_cambio(&mut aux);
             let apagado = c.red.energia(&mut aux, &r.camino, false);
-            avisar(repartido);
-            avisar(visto);
-            avisar(apagado);
+            [repartido, visto, apagado]
+        });
+        for e in hecho.into_iter().flatten().filter_map(Result::err) {
+            s.avisos.push(format!("MST: al quitar un monitor: {}", e.texto));
         }
         if c.flujos.is_empty() {
             c.tronco = None;

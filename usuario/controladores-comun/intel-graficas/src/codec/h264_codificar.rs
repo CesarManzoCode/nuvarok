@@ -1,8 +1,9 @@
-//! Codificar H.264 con VDEnc y el PAK de MFX en gen 9: perfil principal con
-//! CABAC, una porción por cuadro, un cuadro I a petición y los demás P sobre el
-//! anterior, con cuantizador fijo (la tasa constante o variable pide el
-//! programa de tasa del HuC, que no está). La secuencia de órdenes y los
-//! valores son los de `gen9_vdenc.c` de intel-vaapi-driver (MIT).
+//! Codificar H.264 con VDEnc y el PAK de MFX en gen 9, 11 y 12: perfil
+//! principal con CABAC, una porción por cuadro, un cuadro I a petición y los
+//! demás P sobre el anterior, con cuantizador fijo o el que ponga el control de
+//! tasa por programa. La secuencia de órdenes y los valores de gen 9 son los de
+//! `gen9_vdenc.c` de intel-vaapi-driver (MIT); lo que cambia en gen 11 y 12,
+//! de intel-media-driver (MIT).
 //!
 //! El origen lineal pasa a mosaico Y por la VEBOX; el motor deja el cuadro
 //! reconstruido y su copia a un cuarto, que son la referencia del siguiente.
@@ -14,19 +15,20 @@ use alloc::format;
 use alloc::vec::Vec;
 
 use controlador::fallo::{Con, Fallo};
-use controlador::familias::video::codec::Codificado;
+use controlador::familias::video::codec::{Codificado, Tasa};
 
 use self::tablas::{
     COSTE_HME, COSTE_VECTORES, LAMBDA_I, LAMBDA_P, MODOS, SALTO_P, UMBRAL_0_P, UMBRAL_1_P, UMBRAL_2_P, UMBRAL_3_P,
 };
 use super::Mesa;
+use super::tasa::Control;
 use super::lote::{Lote, direccion};
 use super::mfx::{self, mfx};
 use super::superficie::{self, Forma, Lineal};
 use crate::memoria::Bufer;
 
-/// El contador de bytes del flujo del cuadro, en el primer VDBOX.
-const BYTES_DEL_CUADRO: u32 = 0x128a0;
+/// El contador de bytes del flujo del cuadro, desde los registros del VDBOX.
+const BYTES_DEL_CUADRO: u32 = 0x8a0;
 const MI_STORE_REGISTER_MEM: u32 = 0x24 << 23 | 2;
 const MI_FLUSH_DW: u32 = 0x26 << 23;
 /// Vacía la caché de la tubería de video.
@@ -47,11 +49,15 @@ const fn vdenc(codigo: u32, a: u32, b: u32) -> u32 {
     3 << 29 | 2 << 27 | codigo << 23 | a << 21 | b << 16
 }
 
-#[derive(Default)]
 pub(crate) struct Codificador {
+    /// La versión de los motores y dónde empiezan los registros del VDBOX.
+    version: u32,
+    registros: u32,
     ancho: u32,
     alto: u32,
-    qp: u32,
+    control: Control,
+    /// El cuantizador de la última cabecera de imagen escrita.
+    qp_de_imagen: u32,
     /// Los búferes de fila y las estadísticas, en un solo búfer.
     filas: Option<Bufer>,
     origen: Option<Bufer>,
@@ -68,6 +74,9 @@ pub(crate) struct Codificador {
 
 /// Lo de un cuadro que comparten las órdenes.
 struct Cuadro {
+    version: u32,
+    /// El tamaño del video, sin redondear a macrobloques.
+    ancho: u32,
     tipo: usize,
     qp: u32,
     mbs: (u32, u32),
@@ -116,9 +125,27 @@ fn a_un_cuarto(mbs_ancho: u32, mbs_alto: u32) -> Forma {
 }
 
 impl Codificador {
-    pub fn nuevo(ancho: u32, alto: u32, qp: u8) -> Codificador {
+    pub fn nuevo(version: u32, registros: u32, ancho: u32, alto: u32, tasa: Option<Tasa>) -> Codificador {
         // Por debajo de 10 y por encima de 51 los umbrales no alcanzan.
-        Codificador { ancho, alto, qp: u32::from(qp).clamp(10, 51), ..Codificador::default() }
+        let control = Control::nuevo(tasa, u64::from(ancho) * u64::from(alto), (10, 51));
+        Codificador {
+            version,
+            registros,
+            ancho,
+            alto,
+            control,
+            qp_de_imagen: 26,
+            filas: None,
+            origen: None,
+            reconstruidos: [None, None],
+            reducidos: [None, None],
+            flujo: None,
+            estado: None,
+            turno: 0,
+            numero: 0,
+            idr: 0,
+            hay_referencia: false,
+        }
     }
 
     /// Lo que se perdió al dormir: el siguiente cuadro vuelve a ser clave.
@@ -160,9 +187,12 @@ impl Codificador {
 
         superficie::convertir(mesa, vebox, (fuente, forma), origen, false)?;
 
+        let qp = self.control.qp(clave);
         let cuadro = Cuadro {
+            version: self.version,
+            ancho: self.ancho,
             tipo,
-            qp: self.qp,
+            qp,
             mbs: (mbw, mbh),
             origen: (fuente, forma),
             reconstruido,
@@ -175,6 +205,10 @@ impl Codificador {
 
         let mut l = Lote::default();
         mfx::despertar_pozo(&mut l, mesa.chip, true);
+        if self.version >= 1200 {
+            // `VDENC_CONTROL_STATE`: pone en marcha la tubería de VDEnc.
+            l.orden(vdenc(1, 0, 0xb), 2)[1] = 1 << 1;
+        }
         preparar_mfx(&mut l, &cuadro, filas, flujo, largo_flujo);
         preparar_vdenc(&mut l, &cuadro, filas);
         estados_de_imagen(&mut l, &cuadro);
@@ -184,15 +218,16 @@ impl Codificador {
             insertar(&mut l, &cabeceras::secuencia(self.ancho, self.alto, cuadro.nivel), Insercion::Cabecera);
             insertar(&mut l, &cabeceras::imagen(cuadro.qp), Insercion::Cabecera);
         }
+        let qp_de_imagen = if clave { qp } else { self.qp_de_imagen };
         // Un byte cero aparte y la cabecera de la porción sin el suyo.
         insertar(&mut l, &cabeceras::Escrito::de_bytes(&[0]), Insercion::Cero);
-        insertar(&mut l, &cabeceras::porcion(clave, numero, idr), Insercion::Porcion);
+        insertar(&mut l, &cabeceras::porcion(clave, numero, idr, qp as i32 - qp_de_imagen as i32), Insercion::Porcion);
         terminar_porcion(&mut l, &cuadro);
 
         let o = l.orden(MI_FLUSH_DW, 4);
         o[0] |= INVALIDAR_VIDEO;
         l.palabra(MI_STORE_REGISTER_MEM);
-        l.palabra(BYTES_DEL_CUADRO);
+        l.palabra(self.registros + BYTES_DEL_CUADRO);
         l.palabra(estado as u32);
         l.palabra((estado >> 32) as u32);
 
@@ -216,6 +251,8 @@ impl Codificador {
             b.memoria.leer(0, &mut datos).con("leer el cuadro codificado")?;
         }
 
+        self.control.anotar(clave, datos.len());
+        self.qp_de_imagen = qp_de_imagen;
         self.turno = 1 - turno;
         self.hay_referencia = true;
         self.numero = (numero + 1) & 0xff;
@@ -243,7 +280,7 @@ fn sitios(mbs_ancho: u32, base: u64) -> [u64; 6] {
     })
 }
 
-/// `MFX_SURFACE_STATE` o las tres de VDEnc: un cuadro 4:2:0 en mosaico Y.
+/// `MFX_SURFACE_STATE` o las de VDEnc en gen 9: un cuadro 4:2:0 en mosaico Y.
 fn superficie_de(l: &mut Lote, orden: u32, palabra_1: u32, f: &Forma) {
     let o = l.orden(orden, 6);
     o[1] = palabra_1;
@@ -253,19 +290,38 @@ fn superficie_de(l: &mut Lote, orden: u32, palabra_1: u32, f: &Forma) {
     o[5] = f.filas();
 }
 
+/// Las tres de VDEnc (`cual`: 1 el origen, 2 la referencia, 3 la reducida).
+/// Desde gen 11 el formato va un bit más abajo y la reducida admite dos.
+fn superficie_vdenc(l: &mut Lote, version: u32, cual: u32, f: &Forma) {
+    if version < 1100 {
+        return superficie_de(l, vdenc(1, 0, cual), 0, f);
+    }
+    let o = l.orden(vdenc(1, 0, cual), if cual == 3 { 10 } else { 6 });
+    o[2] = (f.alto - 1) << 18 | (f.ancho - 1) << 4;
+    // NV12 en mosaico Y; en el origen, el filtro de crominancia por omisión.
+    let filtro = if cual == 1 { 7 << 20 } else { 0 };
+    o[3] = 4 << 27 | filtro | (f.paso() - 1) << 3 | 1 << 1 | 1;
+    o[4] = f.filas();
+    o[5] = f.filas();
+    if cual == 3 {
+        // La segunda reducida, sin usar: solo su mosaico.
+        o[7] = 1 << 1 | 1;
+    }
+}
+
 fn preparar_mfx(l: &mut Lote, c: &Cuadro, filas: u64, flujo: u64, largo_flujo: u64) {
     let [intra, filtro, bsd, _, pak, _] = sitios(c.mbs.0, filas);
     l.palabra(mfx::MFX_WAIT);
     let o = l.orden(mfx(0, 0, 0), 5);
     // Formato largo, VDEnc, sale filtrado, con copia reducida y estadísticas,
-    // codificando H.264.
-    o[1] = 1 << 29 | 1 << 17 | 1 << 13 | 1 << 9 | 1 << 7 | 1 << 6 | 1 << 4 | mfx::AVC;
+    // codificando H.264. El bit 29 solo está en gen 9.
+    o[1] = u32::from(c.version < 1100) << 29 | 1 << 17 | 1 << 13 | 1 << 9 | 1 << 7 | 1 << 6 | 1 << 4 | mfx::AVC;
     l.palabra(mfx::MFX_WAIT);
     superficie_de(l, mfx(0, 0, 1), 0, &c.origen.1);
     superficie_de(l, mfx(0, 0, 1), 4, &c.origen.1);
     superficie_de(l, mfx(0, 0, 1), 5, &c.reducido.1);
 
-    let o = l.orden(mfx(0, 0, 2), 65);
+    let o = l.orden(mfx(0, 0, 2), if c.version < 1100 { 65 } else { 68 });
     direccion(o, 4, c.reconstruido);
     direccion(o, 7, c.origen.0);
     direccion(o, 10, pak);
@@ -287,14 +343,28 @@ fn preparar_mfx(l: &mut Lote, c: &Cuadro, filas: u64, flujo: u64, largo_flujo: u
 
 fn preparar_vdenc(l: &mut Lote, c: &Cuadro, filas: u64) {
     let [_, _, _, fila, _, estadisticas] = sitios(c.mbs.0, filas);
-    let o = l.orden(vdenc(1, 0, 0), 2);
-    o[1] = 1 << 7 | 1 << 5 | 2;
-    superficie_de(l, vdenc(1, 0, 1), 0, &c.origen.1);
-    superficie_de(l, vdenc(1, 0, 2), 0, &c.origen.1);
-    superficie_de(l, vdenc(1, 0, 3), 0, &c.reducido.1);
+    // `VDENC_PIPE_MODE_SELECT`: H.264 con estadísticas y la TLB adelantada.
+    let modo = 1 << 7 | 1 << 5 | 2;
+    if c.version >= 1200 {
+        let o = l.orden(vdenc(1, 0, 0), 6);
+        o[1] = modo | 1 << 17 | 1 << 21 | 2 << 23;
+        // Lo que se lee por adelantado de las referencias y del origen.
+        o[2] = 1 << 1 | 1 << 3 | 3 << 8 | 11 << 16 | 2 << 20;
+        o[3] = 1 | 1 << 1 | 3 << 8 | 7 << 24;
+    } else {
+        l.orden(vdenc(1, 0, 0), 2)[1] = modo | u32::from(c.version >= 1100) << 17;
+    }
+    superficie_vdenc(l, c.version, 1, &c.origen.1);
+    superficie_vdenc(l, c.version, 2, &c.origen.1);
+    superficie_vdenc(l, c.version, 3, &c.reducido.1);
 
-    // `VDENC_PIPE_BUF_ADDR_STATE`.
-    let o = l.orden(vdenc(1, 0, 4), 37);
+    // `VDENC_PIPE_BUF_ADDR_STATE`: crece en cada generación por el final.
+    let largo = match c.version {
+        ..1100 => 37,
+        ..1200 => 62,
+        _ => 71,
+    };
+    let o = l.orden(vdenc(1, 0, 4), largo);
     direccion(o, 1, c.referencia.1);
     direccion(o, 10, c.origen.0);
     direccion(o, 16, fila);
@@ -345,6 +415,8 @@ fn estados_de_imagen(l: &mut Lote, c: &Cuadro) {
     let modo = |m: usize, maximo: u8| coste(MODOS[c.tipo][m][q], maximo);
     let inter = |m: usize, maximo: u8| if c.tipo == P { modo(m, maximo) } else { 0 };
     let o = l.orden(vdenc(1, 0, 5), 35);
+    // Desde gen 11 el PAK recibe la orden extendida.
+    o[1] = u32::from(c.version >= 1100) << 6;
     // Ajuste de la medida intra, particiones y comprobación de salto.
     o[4] = 1 << 17 | 2 << 22 | 0x70 << 24;
     // Precarga, sin partición 8×8 de la transformada.
@@ -364,8 +436,8 @@ fn estados_de_imagen(l: &mut Lote, c: &Cuadro) {
     };
     o[27] = 0x2000 | vertical << 16;
     o[33] = 0x33 | 0x0a << 8 | 0x0f << 24;
-    // El QP de la imagen manda.
-    o[34] = 1 << 14;
+    // En gen 9, que mande el QP de la imagen.
+    o[34] = u32::from(c.version < 1100) << 14;
     o[3] = mbw << 16;
     if c.tipo == P {
         o[2] = 0x20 << 16;
@@ -451,11 +523,25 @@ fn insertar(l: &mut Lote, que: &cabeceras::Escrito, como: Insercion) {
 
 /// Los pesos, el recorrido de VDEnc y el vaciado de la tubería.
 fn terminar_porcion(l: &mut Lote, c: &Cuadro) {
-    let o = l.orden(vdenc(1, 0, 8), 3);
+    // Gen 11 lleva además los pesos de HEVC y VP9, a cero en H.264.
+    let o = l.orden(vdenc(1, 0, 8), if (1100..1200).contains(&c.version) { 5 } else { 3 });
     o[1] = 1 << 16 | 1;
     o[2] = 1;
-    let o = l.orden(vdenc(1, 0, 7), 4);
+    // `VDENC_WALKER_STATE`: hasta la última fila de macrobloques.
+    let largo = match c.version {
+        ..1100 => 4,
+        ..1200 => 10,
+        _ => 27,
+    };
+    let o = l.orden(vdenc(1, 0, 7), largo);
     o[2] = c.mbs.1;
+    if c.version >= 1100 {
+        o[5] = c.ancho - 1;
+    }
+    if c.version >= 1200 {
+        o[14] = 0x3f40_0000;
+        o[16] = 0x003f_3f3f;
+    }
     // `VD_PIPELINE_FLUSH`: MFX y VDEnc terminados.
     let o = l.orden(vdenc(15, 0, 0), 2);
     o[1] = 1 << 17 | 1 << 4 | 1 << 3 | 1 << 1;

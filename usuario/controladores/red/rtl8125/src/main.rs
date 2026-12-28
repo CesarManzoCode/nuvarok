@@ -58,11 +58,11 @@ fn es_8127_de_fibra(aparato: &biblioteca::Aparato) -> bool {
 }
 
 fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorRed>, Fallo> {
-    let Contexto { nombre, aparato, identidad, dato, avisos, firmware, diario, recursos } = contexto;
+    let Contexto { nombre, aparato, identidad, dato, avisos, firmware, diario, recursos, datos, memorias } = contexto;
     let aparato = aparato.pci()?;
     if es_8127_de_fibra(&aparato) {
         return Err(Fallo::no_soportado("el RTL8127ATF (con fibra SFP): su serdes no está manejado"));
     }
-    let contexto = Contexto { nombre, aparato: AparatoModulo::Pci(aparato), identidad, dato, avisos, firmware, diario, recursos };
+    let contexto = Contexto { nombre, aparato: AparatoModulo::Pci(aparato), identidad, dato, avisos, firmware, diario, recursos, datos, memorias };
     realtek::iniciar(contexto, versiones::TABLA, versiones::EXTENDIDAS)
 }

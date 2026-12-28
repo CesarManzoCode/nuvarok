@@ -301,7 +301,7 @@ impl Smu {
         };
         for parte in &self.partes {
             for (n, &palabra) in parte.palabras.iter().enumerate() {
-                t.escribir32(parte.en as usize + n * 4, palabra);
+                t.escribir::<u32>(parte.en as usize + n * 4, palabra);
             }
         }
         dma::publicar();

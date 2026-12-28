@@ -51,6 +51,14 @@ pub static ORDENES: &[Ficha] = &[
     ficha!("formatear", [], "discos", "da formato a una partición (se pierde lo que tenga)", "formatear <ext4|ntfs> <disco> <número> [etiqueta]", ["super-sudo formatear ext4 1 3 RESPALDO"]),
     ficha!("montar", [], "discos", "monta una partición en un directorio", "montar <disco> <número> <punto> [formato] [-l]", ["super-sudo montar 1 3 /respaldo", "super-sudo montar 1 3 /respaldo ext4 -l"]),
     ficha!("desmontar", [], "discos", "desmonta", "desmontar <punto>", ["super-sudo desmontar /respaldo"]),
+    ficha!(
+        "raid",
+        [],
+        "discos",
+        "los volúmenes que el firmware hizo con varios discos (Intel RST, DDF, Promise)",
+        "raid [ver] | armar [volumen] [--leer] [--incompleto] [--forzar] | soltar <volumen>\n     raid agregar <volumen> <disco> | sacar <volumen> <miembro> | comprobar <volumen> [--reparar]\n     (armado, el volumen es un disco más: se monta con «montar»; «agregar» borra el disco que se da)",
+        ["raid", "super-sudo raid armar", "super-sudo raid agregar Volume0 4"]
+    ),
     ficha!("unidades", [], "discos", "las unidades de CD, DVD y Blu-ray, de cinta y los cambiadores", "unidades", ["unidades"]),
     ficha!("expulsar", ["eject"], "discos", "desmonta y saca el disco óptico, o cierra la bandeja", "expulsar [unidad] [--cerrar]\n     (el disco que se pone aparece solo en /discos)", ["expulsar", "expulsar 2 --cerrar"]),
     ficha!(
@@ -66,15 +74,15 @@ pub static ORDENES: &[Ficha] = &[
         [],
         "discos",
         "graba un CD, DVD o Blu-ray",
-        "grabar datos <imagen> | audio <pista.wav…> | borrar [--completo] | formatos | formatear <número>\n     [--unidad n] [--simular] [--seguir] [--verificar] [--dentro] [--velocidad kB/s]\n     (--seguir deja el disco abierto a otra sesión; --dentro no lo expulsa al terminar)",
-        ["super-sudo grabar datos disco.iso --verificar", "super-sudo grabar audio 1.wav 2.wav", "super-sudo grabar borrar"]
+        "grabar datos <imagen> | audio <pista.wav…> | cue <plano.cue> | borrar [--completo] | formatos | formatear <número>\n     [--unidad n] [--entera] [--simular] [--seguir] [--verificar] [--dentro] [--velocidad kB/s]\n     (--seguir deja el disco abierto a otra sesión; --dentro no lo expulsa al terminar;\n     --entera graba todo de una vez, sin cortes entre pistas: «cue» siempre va así y lleva los títulos del plano)",
+        ["super-sudo grabar datos disco.iso --verificar", "super-sudo grabar audio 1.wav 2.wav --entera", "super-sudo grabar cue disco.cue", "super-sudo grabar borrar"]
     ),
     ficha!(
         "cinta",
         [],
         "discos",
         "maneja una unidad de cinta",
-        "cinta ver | alertas | rebobinar | cargar | expulsar | bloquear | soltar | final | ir <bloque> [partición]\n     cinta saltar bloques|marcas <n> | marcas <n> | borrar [--completo] | comprimir si|no\n     cinta leer <archivo> | escribir <archivo>   [--bloque bytes]\n     cinta cifrar <algoritmo> [nombre] | descifrar <algoritmo> | sin-cifrar <algoritmo>   [--unidad n]",
+        "cinta ver | alertas | rebobinar | cargar | expulsar | bloquear | soltar | final | ir <bloque> [partición]\n     cinta saltar bloques|marcas <n> | marcas <n> | borrar [--completo] | comprimir si|no\n     cinta particiones | particionar <tamaño|resto>…   (800M, 50G, 2T; borra toda la cinta)\n     cinta leer <archivo> | escribir <archivo>   [--bloque bytes]\n     cinta cifrar <algoritmo> [nombre] | descifrar <algoritmo> | sin-cifrar <algoritmo>   [--unidad n]",
         ["super-sudo cinta ver", "super-sudo cinta escribir respaldo.tar", "super-sudo cinta saltar marcas -1"]
     ),
     ficha!(
@@ -117,7 +125,7 @@ pub static ORDENES: &[Ficha] = &[
         [],
         "equipo",
         "redes Wi-Fi: verlas, conectarse, guardarlas y compartir la conexión",
-        "wifi [estado|detalles|tarjetas|encender|apagar|buscar|redes|desconectar|guardadas] [--tarjeta wifi0]\n     wifi conectar <red> [--oculta] [--mostrar] [--no-guardar] [--preguntar] [--abierta|--wep] [--banda 2|5|6] [--bssid mac]\n       802.1X: --usuario u [--anonima u] [--metodo auto|tls|ttls|peap] [--interno mschapv2|pap|gtc|md5]\n       [--certificado archivo.pem] [--raices archivo.pem] [--servidor nombre] [--huella sha256]\n     wifi olvidar <red> | prioridad <red> <n> | auto <red> si|no | medida <red> si|no | mac <red> aleatoria|fabrica\n     wifi ip <red> auto | <dirección/bits> [puerta]      wifi dns <red> auto | <dirección…>\n     wifi punto iniciar <nombre> [--mostrar] [--abierta] [--oculta] [--aislar] [--banda b] [--canal MHz] [--ancho MHz] [--seguridad wpa2+wpa3|wpa2|wpa3]\n     wifi punto parar | estaciones | expulsar <mac>\n     wifi pais [XX|auto]      wifi ahorro apagado|normal|maximo",
+        "wifi [estado|detalles|tarjetas|encender|apagar|buscar|redes|desconectar|guardadas] [--tarjeta wifi0]\n     wifi conectar <red> [--oculta] [--mostrar] [--no-guardar] [--preguntar] [--abierta|--wep] [--banda 2|5|6] [--bssid mac]\n       802.1X: --usuario u [--anonima u] [--metodo auto|tls|ttls|peap] [--interno mschapv2|pap|gtc|md5]\n       [--certificado archivo.pem] [--raices archivo.pem] [--servidor nombre] [--huella sha256]\n     wifi olvidar <red> | prioridad <red> <n> | auto <red> si|no | medida <red> si|no | mac <red> aleatoria|fabrica\n     wifi ip <red> auto | <dirección/bits> [puerta]      wifi dns <red> auto | <dirección…>\n     wifi punto iniciar <nombre> [--mostrar] [--abierta] [--oculta] [--aislar] [--banda b] [--canal MHz] [--ancho MHz] [--seguridad wpa2+wpa3|wpa2|wpa3]\n     wifi punto parar | estaciones | expulsar <mac>\n     wifi pais [XX|auto]      wifi ahorro apagado|normal|maximo\n     wifi despertar [si|no]",
         ["wifi buscar", "wifi conectar casa", "wifi conectar oficina --usuario ana --huella …", "wifi punto iniciar mired"]
     ),
     ficha!(
@@ -133,8 +141,8 @@ pub static ORDENES: &[Ficha] = &[
         ["cámara", "camaras"],
         "equipo",
         "cámaras: verlas, tomar fotos, ajustar controles y decidir qué programa las usa",
-        "camara [lista] | informe | controles [n] | control <n> <nombre> <valor> | foto [n] [archivo.bmp]\n     camara permisos | pedidos | permitir|negar|preguntar|olvidar <programa>|--todos [camara|tv]",
-        ["camara", "camara foto ~/yo.bmp", "camara control 1 brillo 140", "camara negar linux:zoom"]
+        "camara [lista] | informe | controles [n] | control <n> <nombre> <valor> | foto [n] [archivo.bmp|.jpg]\n     super-sudo camara permisos | pedidos | permitir|negar|preguntar|olvidar <programa>|--todos [camara|tv]",
+        ["camara", "camara foto ~/yo.bmp", "camara control 1 brillo 140", "super-sudo camara negar linux:zoom"]
     ),
     ficha!(
         "tv",

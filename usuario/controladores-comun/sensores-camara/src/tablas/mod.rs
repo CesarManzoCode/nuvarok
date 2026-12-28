@@ -8,6 +8,7 @@ pub mod imx355;
 pub mod ov01a10;
 pub mod ov02c10;
 pub mod ov02e10;
+pub mod ov08d10;
 pub mod ov08x40;
 pub mod ov13858;
 pub mod ov2680;

@@ -11,6 +11,16 @@ pub fn leer_indice(formato: u8, pista: u8, largo: u16) -> Cdb {
     Cdb::de::<10>(0x43).con(2, formato & 0xf).con(6, pista).con16(7, largo)
 }
 
+/// Lo que trae grabado un CD virgen: dónde empieza su entrada, sus velocidades.
+pub fn leer_atip(largo: u16) -> Cdb {
+    Cdb::de::<10>(0x43).con(1, 2).con(2, 4).con16(7, largo)
+}
+
+/// El plano de una sesión que se graba de una vez (SEND CUE SHEET).
+pub fn mandar_plano(largo: u32) -> Cdb {
+    Cdb::de::<10>(0x5d).con24(6, largo)
+}
+
 /// Lo que sabe hacer con el disco puesto. `solo_esta`: nada más la
 /// característica `desde`, en vez de todas a partir de ella.
 pub fn configuracion(solo_esta: bool, desde: u16, largo: u16) -> Cdb {

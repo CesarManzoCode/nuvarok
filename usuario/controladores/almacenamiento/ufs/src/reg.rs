@@ -32,6 +32,25 @@ pub const MCQ_CFG: usize = 0x380;
 /// Tamaño de la zona de registros sin MCQ.
 pub const LARGO: usize = 0xa0;
 
+/// Registros propios de los anfitriones de Qualcomm.
+pub mod qcom {
+    /// Ciclos del reloj del anfitrión en un microsegundo.
+    pub const CICLOS_US: usize = 0xc0;
+    pub const CFG0: usize = 0xd8;
+    pub const CFG1: usize = 0xdc;
+    /// Versión: mayor en 31:28, menor en 27:16.
+    pub const VERSION: usize = 0xe4;
+    /// Cómo dejó el firmware el arranque del enlace (desde la 6.2).
+    pub const ARRANQUE: usize = 0x284c;
+    /// CFG0: elige el UniPro viejo de engranaje 4.
+    pub const UNIPRO_G4: u32 = 1 << 5;
+    /// CFG1: usa el UniPro propio.
+    pub const UNIPRO: u32 = 1;
+    /// Registros de operación de la cola 0, desde el principio de los registros:
+    /// SQD, SQIS, CQD y CQIS.
+    pub const COLAS: [u32; 4] = [0x2_1000, 0x2_1040, 0x2_1080, 0x2_10c0];
+}
+
 pub mod cap {
     pub const AHIBERN8: u32 = 1 << 23;
     pub const DIR64: u32 = 1 << 24;

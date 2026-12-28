@@ -27,7 +27,8 @@ No se ha probado en ninguna gráfica.
 
 Donde no se cambia el reloj, se usa el enlace que dejó el firmware (otros tiempos que quepan en él,
 o el panel a su modo nativo). DMC de `/usr/lib/firmware/i915`; sin él funciona igual y lo avisa.
-Copias, dibujo, cómputo, órdenes y video: sin firmware.
+Copias, dibujo, cómputo, órdenes y video: sin firmware. En video decodifica, codifica H.264 y pasa a
+RGB, como dice [intel-graficas](intel-graficas.md).
 
 ## Lo que falta
 Lo de [intel-graficas](intel-graficas.md), y además: la tabla de bajo voltaje del eDP de Broxton; DSI;

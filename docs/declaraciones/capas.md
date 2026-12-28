@@ -41,9 +41,15 @@ protocolo que `disco`. Investigación: [I-044](../investigacion/propia/I-044.md)
 - **Operaciones propias** (desde la 100) y `capas::Cliente`: agregar y cerrar,
   reconocer, formatear/abrir cifrado y sus claves, crear/armar RAID y sus
   operaciones, grupos y volúmenes, avance, sincronizar y apagar.
-- **RAID del firmware** (`raid_firmware`): dados los discos enteros, arma de una vez
-  todos los volúmenes que el firmware hizo en ellos. Un disco puede sostener
-  varios; mientras alguno siga abierto, el disco está ocupado.
+- **RAID del firmware**: `raid_firmware_ver` mira los discos de una conexión con `disco`, sin
+  escribir ni tomarlos, y dice qué grupos y volúmenes hay, cómo están y por dónde van.
+  `raid_firmware` arma el volumen nombrado, o todos. Un disco puede sostener varios;
+  mientras alguno siga abierto, el disco está ocupado. `raid_agregar`, `raid_quitar`,
+  `raid_marcar_fallido` y `raid_comprobar` valen igual que con los demás RAID. Un miembro que
+  falla pone a trabajar a los repuestos sin que nadie lo pida (2026-12-27, escrito, sin
+  compilar ni probar).
+- **Quién lo lanza**: [sistema](sistema.md), si hay servicio de discos, en un grupo propio,
+  para cerrar los volúmenes al apagar después de desmontar. Lo maneja [ancla](ancla.md).
 - **Clases de volumen**: lineal, franjas, espejo con y sin diario, depósito de
   reserva delgada y delgado (en el depósito que se nombre, o en el del grupo,
   que se crea si no hay).
@@ -59,8 +65,12 @@ protocolo que `disco`. Investigación: [I-044](../investigacion/propia/I-044.md)
   operaciones propias y en `ERRORES` del nodo (D-035).
 
 ## Lo que falta
-- Una orden de consola o una parte del escritorio que lo use: hoy solo lo llaman
-  las pruebas. Los volúmenes del firmware tampoco se arman solos.
+- Consola y escritorio para el cifrado, los RAID propios y los volúmenes lógicos: solo los
+  llaman las pruebas.
+- Los volúmenes del firmware no se arman solos, y Nuvarok no puede estar instalado en uno:
+  su partición se monta antes de lanzar este servicio.
+- Si este servicio cae, `sistema` lanza otro sin tocar los demás (2026-12-27), pero lo que
+  tenía armado queda suelto y sus montajes se quitan: hay que volver a armarlo.
 
 ## Se toca libremente
 El cliente, los textos del árbol y el ritmo del trabajo a ratos.

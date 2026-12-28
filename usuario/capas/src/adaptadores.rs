@@ -10,7 +10,7 @@ use core::cell::RefCell;
 
 use comun::bloques::AparatoBloques;
 
-use crate::nodos::{Base, Compartido, Ocupa};
+use crate::nodos::{Base, Compartido, Ocupa, Prestado};
 
 /// Bloques que se adelantan en cada paso de un trabajo de RAID.
 const BLOQUES_POR_PASO: u64 = 256;
@@ -21,7 +21,8 @@ const EXTENSIONES_POR_PASO: u64 = 1;
 pub enum Capa {
     Base { aparato: Rc<RefCell<Base>>, ocupa: Option<Ocupa> },
     Cifrado(Rc<RefCell<cifrado::Cifrado>>),
-    Conjunto { conjunto: Rc<RefCell<raid::Conjunto>>, avance: capas::Avance, trabajando: bool },
+    /// `caidos`: los miembros que ya se sabía que fallaron.
+    Conjunto { conjunto: Rc<RefCell<raid::Conjunto>>, avance: capas::Avance, trabajando: bool, caidos: usize },
     Grupo { grupo: volumenes::Grupo, mudanza: Option<String>, avance: capas::Avance },
     Volumen(Rc<RefCell<volumenes::Volumen>>),
 }
@@ -38,6 +39,16 @@ impl Capa {
         }
     }
 
+    /// Un miembro que acaba de fallar le deja su lugar a un repuesto, si hay: eso es
+    /// trabajo nuevo.
+    pub fn revisar(&mut self) {
+        if let Capa::Conjunto { conjunto, trabajando, caidos, .. } = self {
+            let ahora = conjunto.borrow().caidos();
+            *trabajando |= ahora > *caidos;
+            *caidos = ahora;
+        }
+    }
+
     pub fn hay_trabajo(&self) -> bool {
         match self {
             Capa::Conjunto { trabajando, .. } => *trabajando,
@@ -49,7 +60,7 @@ impl Capa {
     /// Un paso del trabajo pendiente; si falla, se deja de intentar.
     pub fn paso(&mut self) -> Result<(), String> {
         match self {
-            Capa::Conjunto { conjunto, avance, trabajando } => match conjunto.borrow_mut().avanzar(BLOQUES_POR_PASO) {
+            Capa::Conjunto { conjunto, avance, trabajando, .. } => match conjunto.borrow_mut().avanzar(BLOQUES_POR_PASO) {
                 Ok(a) => {
                     *avance = capas::Avance { hecho: a.hecho, total: a.total, terminado: a.terminado };
                     *trabajando = !a.terminado;
@@ -186,7 +197,8 @@ pub fn cerrar_cifrado(c: cifrado::Cifrado) {
 // --- RAID -------------------------------------------------------------------------------
 
 fn conjunto_nuevo(c: raid::Conjunto, trabajando: bool) -> Capa {
-    Capa::Conjunto { conjunto: Rc::new(RefCell::new(c)), avance: capas::Avance::default(), trabajando }
+    let caidos = c.caidos();
+    Capa::Conjunto { conjunto: Rc::new(RefCell::new(c)), avance: capas::Avance::default(), trabajando, caidos }
 }
 
 pub fn crear_conjunto(
@@ -215,34 +227,188 @@ pub fn crear_conjunto(
     raid::crear(miembros, repuestos, &o).map(|c| conjunto_nuevo(c, true)).map_err(|e| format!("crear el conjunto: {}", e))
 }
 
-pub fn armar_conjunto(miembros: Vec<Box<dyn AparatoBloques>>, degradado: bool, solo_lectura: bool) -> Result<Capa, String> {
-    let mut o = raid::OpcionesArmar::default();
-    o.degradado = degradado;
-    o.solo_lectura = solo_lectura;
-    raid::armar(miembros, &o).map(|c| conjunto_nuevo(c, !solo_lectura)).map_err(|e| format!("armar el conjunto: {}", e))
+/// Cómo se arma un conjunto.
+#[derive(Clone, Copy)]
+pub struct Armar {
+    pub degradado: bool,
+    pub solo_lectura: bool,
+    pub forzar: bool,
 }
 
-/// Los volúmenes que hizo el firmware en unos discos, con su nombre. `prestar` da
-/// el aparato de un disco: cada volumen recibe el suyo, y no se pisan.
-pub fn armar_firmware(
-    series: Vec<String>,
-    prestar: impl Fn(usize) -> Box<dyn AparatoBloques>,
-    degradado: bool,
-    solo_lectura: bool,
-) -> Result<Vec<(String, Capa)>, String> {
-    let mut discos: Vec<raid::firmware::Disco<dyn AparatoBloques>> =
-        series.into_iter().enumerate().map(|(i, serie)| raid::firmware::Disco { ap: prestar(i), serie }).collect();
-    let hay = raid::firmware::volumenes(&mut discos).map_err(|e| format!("leer los metadatos del firmware: {}", e))?;
-    if hay.is_empty() {
-        return Err(String::from("los discos son del RAID del firmware y no tienen ningún volumen"));
+impl Armar {
+    fn opciones(self) -> raid::OpcionesArmar {
+        raid::OpcionesArmar { degradado: self.degradado, forzar_sucio: self.forzar, solo_lectura: self.solo_lectura }
     }
-    let o = raid::OpcionesArmar { degradado, solo_lectura, ..Default::default() };
-    hay.iter()
-        .map(|v| {
-            let c = raid::firmware::armar(v, |i| Ok(prestar(i)), &o).map_err(|e| format!("armar «{}»: {}", v.nombre, e))?;
-            Ok((v.nombre.clone(), conjunto_nuevo(c, false)))
+}
+
+pub fn armar_conjunto(miembros: Vec<Box<dyn AparatoBloques>>, como: Armar) -> Result<Capa, String> {
+    raid::armar(miembros, &como.opciones()).map(|c| conjunto_nuevo(c, !como.solo_lectura)).map_err(|e| format!("armar el conjunto: {}", e))
+}
+
+// --- RAID del firmware ------------------------------------------------------------------
+
+pub type GrupoFirmware = raid::firmware::Grupo<dyn AparatoBloques>;
+pub type DiscoFirmware = raid::firmware::Disco<dyn AparatoBloques>;
+
+/// Un disco para un grupo del firmware, que toma de él un aparato para sus
+/// metadatos y otro para cada volumen.
+pub fn disco_firmware(abajo: Compartido, nodo: u32, serie: String) -> DiscoFirmware {
+    raid::firmware::Disco { serie, dar: Box::new(move || Prestado::nuevo(abajo.clone(), nodo)) }
+}
+
+pub fn abrir_firmware(discos: Vec<DiscoFirmware>) -> Result<GrupoFirmware, String> {
+    GrupoFirmware::abrir(discos).map_err(|e| format!("leer los metadatos del firmware: {}", e))
+}
+
+fn nombre_de(v: &raid::firmware::Volumen, i: usize) -> String {
+    if v.nombre.is_empty() { format!("volumen-{}", i + 1) } else { v.nombre.clone() }
+}
+
+/// Arma el volumen de ese nombre, o todos los que no lo están.
+pub fn armar_firmware(g: &GrupoFirmware, cual: &str, como: Armar) -> Result<Vec<(String, Capa)>, String> {
+    let hay = g.volumenes().map_err(|e| format!("{}", e))?;
+    let hechos: Vec<(String, Capa)> = hay
+        .iter()
+        .enumerate()
+        .map(|(i, v)| (i, nombre_de(v, i)))
+        .filter(|(i, nombre)| if cual.is_empty() { !g.armado(*i) } else { nombre == cual })
+        .map(|(i, nombre)| {
+            let mut c = g.armar(i, &como.opciones()).map_err(|e| format!("armar «{}»: {}", nombre, e))?;
+            for aviso in c.tomar_avisos() {
+                biblioteca::eprintln!("capas: «{}»: {}", nombre, aviso);
+            }
+            let trabaja = !c.estado().solo_lectura;
+            Ok((nombre, conjunto_nuevo(c, trabaja)))
+        })
+        .collect::<Result<_, String>>()?;
+    match (hechos.is_empty(), cual) {
+        (false, _) => Ok(hechos),
+        (true, "") => Err(String::from("esos discos no tienen ningún volumen por armar")),
+        (true, _) => Err(format!("esos discos no tienen un volumen «{}»", cual)),
+    }
+}
+
+/// Lo que se cuenta de un grupo. `armado` da el nodo y el conjunto de un volumen, si
+/// lo está.
+pub fn ver_firmware(g: &GrupoFirmware, discos: Vec<u32>, armado: impl Fn(usize) -> Option<(u32, capas::Avance, raid::Estado)>) -> capas::GrupoFirmware {
+    let mut visto = capas::GrupoFirmware { formato: nombre_formato(g.formato()), discos, repuestos: g.repuestos(), ..Default::default() };
+    let hay = match g.volumenes() {
+        Ok(v) => v,
+        Err(e) => {
+            visto.fallo = format!("{}", e);
+            return visto;
+        }
+    };
+    for (i, v) in hay.iter().enumerate() {
+        let mut x = capas::VolumenFirmware {
+            nombre: nombre_de(v, i),
+            nivel: nombre_nivel(v.nivel),
+            bytes: v.sectores.saturating_mul(512),
+            solo_lectura: v.solo_lectura.is_some(),
+            avance: capas::Avance { terminado: true, ..Default::default() },
+            ..Default::default()
+        };
+        match armado(i) {
+            Some((nodo, avance, e)) => {
+                x.nodo = nodo;
+                x.solo_lectura = e.solo_lectura;
+                x.avance = avance;
+                x.estado = String::from(match (e.degradado, e.pendiente.operacion) {
+                    (_, raid::Operacion::Reconstruccion) => "rehaciendo un disco",
+                    (true, _) => "degradado: le falta un disco",
+                    (_, raid::Operacion::Resincronizacion) => "sincronizando",
+                    (_, raid::Operacion::Comprobacion | raid::Operacion::Reparacion) => "comprobando",
+                    _ => "entero",
+                });
+                x.lugares = e
+                    .miembros
+                    .iter()
+                    .map(|m| {
+                        let lugar = m.lugar.map_or_else(String::new, |l| format!(" en el lugar {}", l));
+                        let como = match &m.estado {
+                            raid::EstadoMiembro::AlDia => String::from("al día"),
+                            raid::EstadoMiembro::Reconstruyendo { .. } => String::from("se rehace"),
+                            raid::EstadoMiembro::Repuesto => String::from("de repuesto"),
+                            raid::EstadoMiembro::Fallido { motivo } => format!("falló: {}", motivo),
+                        };
+                        let malos = if m.malos == 0 { String::new() } else { format!(", {} rangos malos", m.malos) };
+                        format!("miembro {}{}: {}{}", m.indice, lugar, como, malos)
+                    })
+                    .chain(e.faltan.iter().map(|l| format!("lugar {}: vacío", l)))
+                    .collect();
+            }
+            None => {
+                let faltan = v.puestos.iter().filter(|p| !p.falta.is_empty()).count();
+                x.estado = match (faltan, v.sucio) {
+                    (0, false) => String::from("entero"),
+                    (0, true) => String::from("por sincronizar"),
+                    (n, _) => format!("le {} {} de {} discos", if n == 1 { "falta" } else { "faltan" }, n, v.puestos.len()),
+                };
+                x.lugares = v.puestos.iter().enumerate().filter(|(_, p)| !p.falta.is_empty()).map(|(l, p)| format!("lugar {}: {}", l, p.falta)).collect();
+            }
+        }
+        if let Some(causa) = &v.solo_lectura {
+            x.lugares.push(format!("solo se lee: {}", causa));
+        }
+        visto.volumenes.push(x);
+    }
+    visto
+}
+
+pub fn nombre_formato(f: raid::firmware::Formato) -> String {
+    use raid::firmware::Formato;
+    String::from(match f {
+        Formato::Imsm => "Intel RST",
+        Formato::Ddf => "DDF",
+        Formato::Promise => "Promise/AMD",
+    })
+}
+
+fn nombre_nivel(n: raid::Nivel) -> String {
+    String::from(match n {
+        raid::Nivel::Lineal => "seguidos",
+        raid::Nivel::Raid0 => "RAID 0",
+        raid::Nivel::Raid1 => "RAID 1",
+        raid::Nivel::Raid10 => "RAID 10",
+        raid::Nivel::Raid4 => "RAID 4",
+        raid::Nivel::Raid5 => "RAID 5",
+        raid::Nivel::Raid6 => "RAID 6",
+    })
+}
+
+/// Junta por grupo los discos que tienen RAID del firmware. Un repuesto sin grupo
+/// va con el primero de su formato.
+pub fn agrupar(vistos: Vec<(u32, raid::firmware::Formato, Vec<Vec<u8>>)>) -> Vec<Vec<u32>> {
+    let mut grupos: Vec<(raid::firmware::Formato, Vec<Vec<u8>>, Vec<u32>)> = Vec::new();
+    let (con, sin): (Vec<_>, Vec<_>) = vistos.into_iter().partition(|v| !v.2.is_empty());
+    for (disco, formato, claves) in con {
+        let mut junto = (formato, claves, alloc::vec![disco]);
+        // Un disco con dos volúmenes puede unir dos grupos que parecían aparte.
+        let (suyos, otros): (Vec<_>, Vec<_>) = grupos.into_iter().partition(|g| g.0 == formato && g.1.iter().any(|c| junto.1.contains(c)));
+        for g in suyos {
+            junto.1.extend(g.1);
+            junto.2.extend(g.2);
+        }
+        grupos = otros;
+        grupos.push(junto);
+    }
+    for (disco, formato, _) in sin {
+        match grupos.iter_mut().find(|g| g.0 == formato) {
+            Some(g) => g.2.push(disco),
+            None => grupos.push((formato, Vec::new(), alloc::vec![disco])),
+        }
+    }
+    grupos
+        .into_iter()
+        .map(|mut g| {
+            g.2.sort_unstable();
+            g.2
         })
         .collect()
+}
+
+pub fn agregar_al_grupo(c: &mut raid::Conjunto, d: DiscoFirmware) -> Result<(), String> {
+    c.agregar_disco(d).map_err(|e| format!("agregar el disco al grupo del firmware: {}", e))
 }
 
 pub fn marcar_fallido(c: &mut raid::Conjunto, i: u32) -> Result<(), String> {

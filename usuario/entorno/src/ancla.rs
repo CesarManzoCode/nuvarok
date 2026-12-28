@@ -122,7 +122,8 @@ pub mod orden {
     pub const UNIDADES: u32 = 23;
     /// `u32` unidad, `u32` entera, `u32` desmontar antes lo que tenga → canal con
     /// `disco` que solo alcanza esa unidad. Entera (`DISCOS`) recibe cualquier
-    /// orden; si no, solo mira y mueve el disco de una óptica.
+    /// orden, y al dejar de estar abierto solo termina lo que tenga a medias; si no,
+    /// solo mira y mueve el disco de una óptica.
     pub const UNIDAD: u32 = 24;
     /// `u32` sí o no, trozo clave (vacío al quitar): que las huellas de ahora de
     /// la persona de esta conexión sirvan para el super sudo. Ponerlo pide la
@@ -139,6 +140,24 @@ pub mod orden {
     /// no lo están. Quien entrega algo que solo vale mientras tanto (`sistema`)
     /// lo vigila y lo retira al cerrarse.
     pub const VIGIA: u32 = 29;
+    /// → `u32` cuántos y cada `GrupoRaid`, y textos con lo que no se pudo mirar.
+    pub const RAID: u32 = 30;
+    /// `u32` un disco del grupo, texto volumen (vacío = todos), `u32`
+    /// `opcion_raid::*` → textos: los discos que aparecieron (`DISCOS`).
+    pub const RAID_ARMAR: u32 = 31;
+    /// `u32` nodo del volumen (`DISCOS`).
+    pub const RAID_SOLTAR: u32 = 32;
+    /// `u32` nodo, `u32` disco, que se borra (`DISCOS`; si arranca una máquina,
+    /// también `ARRANQUE`).
+    pub const RAID_AGREGAR: u32 = 33;
+    /// `u32` nodo, `u32` miembro (`DISCOS`).
+    pub const RAID_SACAR: u32 = 34;
+    /// `u32` nodo, `u32` corregir lo que no coincida (`DISCOS`).
+    pub const RAID_COMPROBAR: u32 = 35;
+    /// `capas` terminó: adjunta una conexión con la que lo reemplaza, o nada si no
+    /// se pudo levantar → textos: lo que se perdió con la anterior. Solo por la
+    /// primera conexión.
+    pub const CAPAS: u32 = 36;
 }
 
 /// Cómo va una comprobación de dedo.
@@ -209,6 +228,9 @@ pub struct Disco {
     pub arranque: bool,
     /// Está dentro de la máquina (si no, es USB).
     pub interno: bool,
+    /// Es un volumen armado con varios (ver `GrupoRaid`): la máquina no puede
+    /// arrancar Nuvarok desde él.
+    pub armado: bool,
 }
 
 impl Disco {
@@ -217,12 +239,12 @@ impl Disco {
             .u32(self.tamano_bloque)
             .u64(self.bloques)
             .texto(&self.nombre)
-            .u32(u32::from(self.arranque) | u32::from(self.interno) << 1);
+            .u32(u32::from(self.arranque) | u32::from(self.interno) << 1 | u32::from(self.armado) << 2);
     }
 
     pub fn leer(l: &mut Lector<'_>) -> Result<Disco, Error> {
         let (id, tamano_bloque, bloques, nombre, b) = (l.u32()?, l.u32()?, l.u64()?, l.texto()?, l.u32()?);
-        Ok(Disco { id, tamano_bloque, bloques, nombre, arranque: b & 1 != 0, interno: b & 2 != 0 })
+        Ok(Disco { id, tamano_bloque, bloques, nombre, arranque: b & 1 != 0, interno: b & 2 != 0, armado: b & 4 != 0 })
     }
 
     pub fn bytes(&self) -> u64 {
@@ -261,6 +283,92 @@ impl Unidad {
 
     pub fn leer(l: &mut Lector<'_>) -> Result<Unidad, Error> {
         Ok(Unidad { id: l.u32()?, clase: l.u32()?, nombre: l.texto()?, con_medio: l.u32()? != 0, bytes: l.u64()?, punto: l.texto()? })
+    }
+}
+
+/// Cómo se arma un RAID.
+pub mod opcion_raid {
+    /// Aunque le falte un disco.
+    pub const INCOMPLETO: u32 = 1 << 0;
+    pub const SOLO_LECTURA: u32 = 1 << 1;
+    /// Aunque además tenga escrituras a medias, que pueden salir mal.
+    pub const FORZAR: u32 = 1 << 2;
+}
+
+/// Unos discos con volúmenes de RAID que hizo el firmware.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GrupoRaid {
+    pub formato: String,
+    /// `Disco::id` y nombre de cada uno.
+    pub discos: Vec<(u32, String)>,
+    /// Series de los que esperan de repuesto.
+    pub repuestos: Vec<String>,
+    pub volumenes: Vec<VolumenRaid>,
+    /// Por qué no se pudo leer.
+    pub fallo: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VolumenRaid {
+    pub nombre: String,
+    pub nivel: String,
+    pub bytes: u64,
+    pub armado: bool,
+    /// Con qué se nombra mientras está armado.
+    pub nodo: u32,
+    /// El `Disco` que es mientras está armado.
+    pub disco: u32,
+    pub solo_lectura: bool,
+    pub estado: String,
+    /// Un renglón por miembro, y lo que pase con ellos.
+    pub lugares: Vec<String>,
+    /// Se está sincronizando, rehaciendo o comprobando.
+    pub trabajando: bool,
+    pub hecho: u64,
+    pub total: u64,
+}
+
+impl GrupoRaid {
+    pub fn escribir(&self, e: &mut Escritor) {
+        e.texto(&self.formato).u32(self.discos.len() as u32);
+        for (id, nombre) in &self.discos {
+            e.u32(*id).texto(nombre);
+        }
+        e.textos(&self.repuestos);
+        e.texto(&self.fallo).u32(self.volumenes.len() as u32);
+        for v in &self.volumenes {
+            let marcas = u32::from(v.armado) | u32::from(v.solo_lectura) << 1 | u32::from(v.trabajando) << 2;
+            e.texto(&v.nombre).texto(&v.nivel).u64(v.bytes).u32(marcas).u32(v.nodo).u32(v.disco).texto(&v.estado);
+            e.textos(&v.lugares);
+            e.u64(v.hecho).u64(v.total);
+        }
+    }
+
+    pub fn leer(l: &mut Lector<'_>) -> Result<GrupoRaid, Error> {
+        let mut g = GrupoRaid { formato: l.texto()?, ..GrupoRaid::default() };
+        for _ in 0..l.u32()? {
+            g.discos.push((l.u32()?, l.texto()?));
+        }
+        g.repuestos = l.textos()?;
+        g.fallo = l.texto()?;
+        for _ in 0..l.u32()? {
+            let (nombre, nivel, bytes, marcas) = (l.texto()?, l.texto()?, l.u64()?, l.u32()?);
+            g.volumenes.push(VolumenRaid {
+                nombre,
+                nivel,
+                bytes,
+                armado: marcas & 1 != 0,
+                solo_lectura: marcas & 2 != 0,
+                trabajando: marcas & 4 != 0,
+                nodo: l.u32()?,
+                disco: l.u32()?,
+                estado: l.texto()?,
+                lugares: l.textos()?,
+                hecho: l.u64()?,
+                total: l.u64()?,
+            });
+        }
+        Ok(g)
     }
 }
 
@@ -348,6 +456,16 @@ impl Ancla {
     /// `configuracion`, que el ancla se queda (se envía una copia).
     pub fn configuracion(&self, canal: &Canal) -> R<()> {
         self.0.pedir(orden::CONFIGURACION, &Escritor::default(), &[canal]).map(drop)
+    }
+
+    /// Para `sistema`, por la primera conexión: `capas` terminó y `canal` es una
+    /// conexión con la nueva. Devuelve lo que se perdió con la anterior.
+    pub fn capas(&self, canal: Option<&Canal>) -> R<Vec<String>> {
+        let vuelta = match canal {
+            Some(c) => self.0.pedir(orden::CAPAS, &Escritor::default(), &[c])?,
+            None => self.0.orden(orden::CAPAS)?,
+        };
+        Ok(vuelta.lector().textos()?)
     }
 
     pub fn registro(&self) -> R<Vec<String>> {
@@ -455,6 +573,42 @@ impl Ancla {
         let mut e = Escritor::default();
         e.u32(id).u32(u32::from(entera)).u32(u32::from(desmontar));
         self.0.pedir(orden::UNIDAD, &e, &[])?.canal()
+    }
+
+    /// Los RAID del firmware que hay, y lo que no se pudo mirar.
+    pub fn raid(&self) -> R<(Vec<GrupoRaid>, Vec<String>)> {
+        let v = self.0.orden(orden::RAID)?;
+        let mut l = v.lector();
+        let n = l.u32()?;
+        let mut grupos = Vec::new();
+        for _ in 0..n {
+            grupos.push(GrupoRaid::leer(&mut l)?);
+        }
+        Ok((grupos, l.textos()?))
+    }
+
+    /// Arma un volumen, o todos si va vacío, del grupo que tiene ese disco.
+    pub fn raid_armar(&self, disco: u32, volumen: &str, opciones: u32) -> R<Vec<String>> {
+        let mut e = Escritor::default();
+        e.u32(disco).texto(volumen).u32(opciones);
+        Ok(self.0.pedir(orden::RAID_ARMAR, &e, &[])?.lector().textos()?)
+    }
+
+    pub fn raid_soltar(&self, nodo: u32) -> R<()> {
+        self.0.pedir(orden::RAID_SOLTAR, Escritor::default().u32(nodo), &[]).map(drop)
+    }
+
+    /// Suma un disco al grupo de un volumen armado; se borra entero.
+    pub fn raid_agregar(&self, nodo: u32, disco: u32) -> R<()> {
+        self.0.pedir(orden::RAID_AGREGAR, Escritor::default().u32(nodo).u32(disco), &[]).map(drop)
+    }
+
+    pub fn raid_sacar(&self, nodo: u32, miembro: u32) -> R<()> {
+        self.0.pedir(orden::RAID_SACAR, Escritor::default().u32(nodo).u32(miembro), &[]).map(drop)
+    }
+
+    pub fn raid_comprobar(&self, nodo: u32, reparar: bool) -> R<()> {
+        self.0.pedir(orden::RAID_COMPROBAR, Escritor::default().u32(nodo).u32(u32::from(reparar)), &[]).map(drop)
     }
 
     pub fn conectar(&self) -> R<Ancla> {

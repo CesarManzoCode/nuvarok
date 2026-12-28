@@ -809,6 +809,7 @@ fn deshacer(con_pts: bool, con_alarma: bool, bits: u32) {
     }
     crate::acpi::embebido::reanudar();
     eventos::armar_despertadores(ESTADO_S3, false);
+    crate::aparatos::despertar::desarmar();
     if con_alarma && let Err(e) = crate::reloj::rtc::cancelar_alarma() {
         crate::aviso!("energía: no se pudo cancelar la alarma del reloj: {:?}", e);
     }
@@ -882,6 +883,7 @@ pub fn suspender(peticion: Suspension) -> Result<(), Error> {
         return Err(e);
     }
     eventos::armar_despertadores(ESTADO_S3, true);
+    crate::aparatos::despertar::armar(ESTADO_S3);
     if let Err(e) = aml::preparar_reposo(ESTADO_S3) {
         crate::error!("energía: _PTS(3) falló: {}; no se suspende", e);
         deshacer(false, alarma, evento_energia::REANUDADO);

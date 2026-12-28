@@ -3,7 +3,7 @@ id: anfitrion
 tipo: declaracion
 capa: pieza
 codigo: usuario/anfitrion
-depende_de: [comun, biblioteca, administrador, controlador, catalogo, disco, usb, red, sonido, video, buses, camara, entrada, aparatos, programas, llamadas, wifi, impresion]
+depende_de: [comun, biblioteca, administrador, controlador, catalogo, disco, usb, red, sonido, video, buses, camara, entrada, aparatos, programas, llamadas, wifi, impresion, integracion]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045, D-059, D-061]
 errores: [E-045, E-046, E-047, E-048]
 zonas_protegidas:
@@ -51,8 +51,8 @@ controlador y los otros recibían `Ocupado` ([E-045](../errores/E-045.md)).
   y `buses`, `usbc` y `thunderbolt` del servicio [buses](buses.md), `impresion` la suya), `cuando` (si se lanza siempre,
   solo con un aparato suyo, como [camara](camara.md), o además cuando un cliente le habla, como `impresion` y
   `buses`),
-  los `recursos` de más que pide (el video: `pantalla`, `memoria-fisica` y `puertos-video`; `disco`: `puertos-disco`; `buses`: `puertos` y
-  `memoria-chipset`; en un mismo proceso se reparten por su nombre, que no se repite), qué
+  los `recursos` de más que pide (el video: `pantalla`, `memoria-fisica` y `puertos-video`; `disco`: `puertos-disco`, `interrupciones-disco` y `acpi-disco`; `buses`: `puertos` y
+  `memoria-chipset`; `camara`: el ACPI `equipo-camara`, para leer el SMBIOS; en un mismo proceso se reparten por su nombre, que no se repite), qué
   `archivos` usa (el video: su microcódigo `gpu-*.bin`), `cliente_de` (el
   nombre del canal de servicio de otro manejador del que este es cliente:
   `usb` lo es de `red`, para registrar las interfaces RNDIS, y `wifi` también, para ofrecer
@@ -142,6 +142,8 @@ escribe cuál terminó y con qué código.
   su canal de servicio.
 
 **Mediciones** ([medicion](medicion.md), opción de arranque `medir`): cada hilo dice qué servicio es, para que las peticiones de cada uno se cuenten aparte.
+- `integracion` ([declaración](integracion.md)) es un manejador más; fuera de una máquina
+  virtual nadie lo pide.
 
 ## Se toca libremente
 - Los textos de los fallos y el tamaño de la pila de cada hilo (mientras no

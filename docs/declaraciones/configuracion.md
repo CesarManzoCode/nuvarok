@@ -55,6 +55,10 @@ La sección `wifi` manda sobre la radio solo cuando una clave deja de valer `com
 de estar vacía; las redes y contraseñas no van en el archivo, que lo lee cualquiera.
 La sección `modem` (radio, itinerancia, operador y APN) sigue la misma regla, y el PIN no va.
 
+Las secciones `camara` y `television` (`permiso`, `permitidos`, `negados`, `preguntar`) mandan
+sobre lo que el dueño haya decidido en caliente con [camara](camara.md); `como_quedo` y las
+listas vacías dejan lo decidido así.
+
 **Claves de teclado.** Los nombres de distribuciones, reasignaciones y teclas
 especiales se validan con [teclado](teclado.md).
 

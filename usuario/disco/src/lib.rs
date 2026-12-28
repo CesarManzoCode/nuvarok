@@ -65,6 +65,7 @@ extern crate self as disco;
 pub use ::ata;
 pub mod gpt;
 
+mod a_medias;
 mod concesion;
 mod fijacion;
 mod manejador;
@@ -104,8 +105,16 @@ pub const NOMBRE_CANAL_CATALOGO: &str = "catalogo";
 /// El recurso con que se le conceden sus puertos fijos a un IDE en modo
 /// compatible.
 pub const RECURSO_PUERTOS: &str = "puertos-disco";
+/// El que le concede las interrupciones 14 y 15.
+pub const RECURSO_INTERRUPCIONES: &str = "interrupciones-disco";
+/// Solo para leer al arrancar a qué líneas van esas dos; se cierra enseguida.
+pub const RECURSO_ACPI: &str = "acpi-disco";
 /// Los recursos que pide el servicio (`papel::RECURSO`).
-pub const RECURSOS: [(nv::interfaz::TipoRecurso, &str); 1] = [(nv::interfaz::TipoRecurso::PuertosEs, RECURSO_PUERTOS)];
+pub const RECURSOS: [(nv::interfaz::TipoRecurso, &str); 3] = [
+    (nv::interfaz::TipoRecurso::PuertosEs, RECURSO_PUERTOS),
+    (nv::interfaz::TipoRecurso::Interrupciones, RECURSO_INTERRUPCIONES),
+    (nv::interfaz::TipoRecurso::Acpi, RECURSO_ACPI),
+];
 
 /// Operaciones.
 pub mod operacion {
@@ -172,6 +181,9 @@ pub mod opciones {
     pub const UNA_UNIDAD: u32 = 1 << 2;
     /// `CONECTAR` con `SOLO_LECTURA`: puede además expulsar, cargar y bloquear.
     pub const MOVER_MEDIO: u32 = 1 << 3;
+    /// `CONECTAR` con ese canal: al cerrarse, lo que la conexión tenga empezado en
+    /// la unidad (grabar, borrar, leer una cinta) termina; nada nuevo empieza.
+    pub const TERMINAR: u32 = 1 << 4;
 }
 
 /// `Peticion::particion` cuando el pedido es sobre el disco entero.
@@ -865,12 +877,26 @@ impl Cliente {
 
     /// Una conexión que solo alcanza la unidad `disco`, para dársela a otro
     /// programa: entera, o solo para mirar y mover el medio. Al cerrarse el canal
-    /// que vuelve segundo, deja de servir.
+    /// que vuelve segundo, deja de servir; la entera, cuando acabe lo que tenga a
+    /// medias.
     pub fn conectar_unidad(&self, disco: u32, entera: bool) -> Result<(Canal, Canal), Error> {
+        let limites = if entera { opciones::TERMINAR } else { opciones::SOLO_LECTURA | opciones::MOVER_MEDIO };
+        self.conectar_con(Peticion { operacion: operacion::CONECTAR, disco, opciones: opciones::UNA_UNIDAD | limites, ..Peticion::default() })
+    }
+
+    /// Otra conexión, que se puede cortar desde otro hilo: al cerrarse el canal que
+    /// vuelve segundo, lo que se esté leyendo por ella se deja y su cliente recibe
+    /// `ParCerrado` sin esperar al aparato.
+    pub fn conectar_cortable(&self, solo_lectura: bool) -> Result<(Cliente, Canal), Error> {
+        let solo_lectura = solo_lectura || self.solo_lectura;
+        let opciones = if solo_lectura { opciones::SOLO_LECTURA } else { 0 };
+        let (canal, vida) = self.conectar_con(Peticion { operacion: operacion::CONECTAR, opciones, ..Peticion::default() })?;
+        Ok((if solo_lectura { Cliente::nuevo_solo_lectura(canal) } else { Cliente::nuevo(canal) }, vida))
+    }
+
+    fn conectar_con(&self, peticion: Peticion) -> Result<(Canal, Canal), Error> {
         let (nuestro, suyo) = Canal::crear()?;
         let (vida, testigo) = Canal::crear()?;
-        let limites = if entera { 0 } else { opciones::SOLO_LECTURA | opciones::MOVER_MEDIO };
-        let peticion = Peticion { operacion: operacion::CONECTAR, disco, opciones: opciones::UNA_UNIDAD | limites, ..Peticion::default() };
         let plazo = nv::tiempo::plazo_en(self.espera);
         let m = self.canal.llamar_con_capacidad(bytes_de(&peticion), &[Adjunto::igual(&suyo), Adjunto::igual(&testigo)], 1024, 4, plazo)?;
         estado_a_resultado(leer::<Respuesta>(&m.datos)?.estado)?;

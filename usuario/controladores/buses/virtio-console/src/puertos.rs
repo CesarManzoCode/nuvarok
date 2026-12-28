@@ -11,6 +11,7 @@ use biblioteca::sinc::Mutex;
 use comun_virtio::{Cola, Trozo, config32, negociar};
 use controlador::avisos::Avisos;
 use controlador::buses::acpi::AparatoAcpi;
+use controlador::buses::anfitrion::CanalAnfitrion;
 use controlador::buses::serie::{Lineas, ModoSerie, Paridad, PuertoSerie};
 use controlador::buses::virtio::AparatoVirtio;
 use controlador::pci::{Coherente, Dma};
@@ -36,6 +37,9 @@ const BUFER: usize = 1024;
 /// Lo que se guarda sin leer; después se dejan de devolver búferes.
 const MAX_SIN_LEER: usize = 64 * 1024;
 const PLAZO_CONTROL_US: u64 = 500_000;
+/// El puerto del agente de SPICE: no se ofrece como serie sino como servicio
+/// del anfitrión.
+const NOMBRE_SPICE: &str = "com.redhat.spice.0";
 
 /// Un par de colas con su memoria.
 struct Canal {
@@ -267,6 +271,12 @@ impl Consola {
                     if let Some(p) = self.puertos.get_mut(n) {
                         let largo = resto.iter().position(|&b| b == 0).unwrap_or(resto.len()).min(128);
                         p.nombre = String::from_utf8_lossy(&resto[..largo]).into_owned();
+                        // El nombre llega después de anunciado: se vuelve a
+                        // ofrecer como lo que es.
+                        if p.nombre == NOMBRE_SPICE && p.ofrecido {
+                            self.cambios.push(Cambio::Retirado(n));
+                            self.cambios.push(Cambio::Nuevo(n));
+                        }
                     }
                 }
                 _ => {}
@@ -287,13 +297,27 @@ impl Consola {
             return Vec::new();
         }
         // Lo que ya llegó por control; lo que llegue después sale de `atender`.
-        core::mem::take(&mut self.cambios)
-            .into_iter()
-            .filter_map(|c| match c {
-                Cambio::Nuevo(n) => Some(n),
-                Cambio::Retirado(_) => None,
-            })
-            .collect()
+        let mut nuevos = Vec::new();
+        for c in core::mem::take(&mut self.cambios) {
+            if let Cambio::Nuevo(n) = c
+                && !nuevos.contains(&n)
+            {
+                nuevos.push(n);
+            }
+        }
+        nuevos
+    }
+
+    /// Si el puerto `n` es el del agente de SPICE.
+    pub fn es_spice(&self, n: usize) -> bool {
+        self.puertos.get(n).is_some_and(|p| p.nombre == NOMBRE_SPICE)
+    }
+
+    /// Deja de avisar a quien leía el puerto `n`.
+    fn soltar_lector(&mut self, n: usize) {
+        if let Some(p) = self.puertos.get_mut(n) {
+            p.lector = None;
+        }
     }
 
     fn recibir_puerto(&mut self, n: usize) {
@@ -364,6 +388,45 @@ impl Puerto {
             return Err(Fallo::ausente("el puerto de la consola virtio"));
         }
         f(&mut c, self.id)
+    }
+}
+
+/// El puerto del agente de SPICE como servicio del anfitrión: bytes en las dos
+/// direcciones; el protocolo del agente lo lleva quien lo usa.
+pub struct Spice(pub Puerto);
+
+/// La única operación: mandar la carga por el puerto.
+const MANDAR: u32 = 1;
+/// Lo que entrega como mucho cada suceso.
+const TANDA: usize = 32 * 1024;
+const PLAZO_SPICE_MS: u32 = 2000;
+
+impl CanalAnfitrion for Spice {
+    fn tipo(&self) -> String {
+        String::from("spice")
+    }
+
+    fn pedir(&mut self, operacion: u32, carga: &[u8]) -> Result<Vec<u8>, Fallo> {
+        match operacion {
+            MANDAR => self.0.escribir(carga, PLAZO_SPICE_MS).map(|()| Vec::new()),
+            _ => Err(Fallo::no_soportado("esa operación en el puerto de SPICE")),
+        }
+    }
+
+    fn vigilar(&mut self, avisos: &Avisos, aviso: u32) -> Result<(), Fallo> {
+        self.0.avisar_lectura(avisos, aviso)
+    }
+
+    fn recoger(&mut self) -> Result<Option<Vec<u8>>, Fallo> {
+        let mut datos = alloc::vec![0u8; TANDA];
+        let n = self.0.leer(&mut datos)?;
+        datos.truncate(n);
+        Ok((n > 0).then_some(datos))
+    }
+
+    fn soltar(&mut self) {
+        let mut c = self.0.consola.tomar();
+        c.soltar_lector(self.0.id);
     }
 }
 

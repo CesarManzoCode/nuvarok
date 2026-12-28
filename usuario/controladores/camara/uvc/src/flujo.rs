@@ -1,6 +1,7 @@
 //! Un flujo de video: la negociación (UVC 1.5, 4.3), la elección del ancho de
 //! banda, las transferencias y el armado de los cuadros a partir de las cargas
-//! y sus cabeceras (2.4.3.3), con la foto fija del método 2 (2.4.2.4).
+//! y sus cabeceras (2.4.3.3), con la foto fija de los métodos 2 (dentro del
+//! flujo) y 3 (por un punto bulk aparte) (2.4.2.4).
 
 use alloc::collections::VecDeque;
 use alloc::format;
@@ -39,6 +40,14 @@ const PAQUETES: (usize, usize) = (8, 32);
 /// Cuadros que se dejan pasar antes de pedir una foto con el flujo propio.
 const PREVIOS: u32 = 3;
 const PLAZO_FOTO_NS: i64 = 4_000_000_000;
+/// Lo menos que mide el búfer de un chorro sin cuadros: paquetes de TS enteros.
+const LARGO_CONTINUO: usize = 188 * 348;
+// Valores de `VS_STILL_TRIGGER`.
+const DISPARAR: u8 = 1;
+const DISPARAR_APARTE: u8 = 2;
+const ABORTAR: u8 = 3;
+/// `bUsage` de la negociación H.264: archivo con cuadros I y P, que todos dan.
+const H264_ARCHIVO: u8 = 17;
 
 struct Negociado {
     sondeo: [u8; 48],
@@ -66,6 +75,12 @@ struct Foto {
     datos: Vec<u8>,
     plazo: i64,
     disparada: bool,
+    /// Método 3: la lectura pendiente en su punto y la carga a medias.
+    lectura: Option<u64>,
+    carga: usize,
+    recibido: usize,
+    /// Las banderas de la carga en curso; `None` si toca su cabecera.
+    banderas: Option<u8>,
 }
 
 struct Captura {
@@ -81,6 +96,11 @@ struct Captura {
     forma: Forma,
     carga: Carga,
     errores: u32,
+    /// Un chorro sin cuadros: el búfer sale al llenarse.
+    continuo: bool,
+    /// Relleno alrededor de cada paquete y por dónde va dentro del tramo.
+    relleno: Option<(u8, u8, u8)>,
+    fase: usize,
     /// El flujo lo abrió una foto: los cuadros no salen.
     interna: bool,
     cuadros: u32,
@@ -90,6 +110,8 @@ pub struct Flujo {
     pub numero: u8,
     pub interfaz: u8,
     pub desc: descriptores::Flujo,
+    /// El punto de las fotos aparte (método 3).
+    punto_foto: Option<Punto>,
     /// Las alternativas que tienen el punto del flujo.
     alternativas: Vec<(u8, Punto)>,
     version: u16,
@@ -119,6 +141,7 @@ impl Flujo {
         interfaz: u8,
         desc: descriptores::Flujo,
         alternativas: Vec<(u8, Punto)>,
+        punto_foto: Option<Punto>,
         version: u16,
         rarezas: u32,
     ) -> Flujo {
@@ -126,6 +149,7 @@ impl Flujo {
             numero,
             interfaz,
             desc,
+            punto_foto,
             alternativas,
             version,
             rarezas,
@@ -159,9 +183,14 @@ impl Flujo {
         modos
     }
 
-    /// Las fotos fijas que el aparato da por el método 2.
+    /// `true` si el aparato da fotos fijas de una forma que se sabe pedir.
+    fn da_fotos(&self) -> bool {
+        self.desc.metodo_foto == 2 || (self.desc.metodo_foto == 3 && self.punto_foto.is_some())
+    }
+
+    /// Las fotos fijas que el aparato da.
     pub fn fotos(&self) -> Vec<Modo> {
-        if self.desc.metodo_foto != 2 {
+        if !self.da_fotos() {
             return Vec::new();
         }
         self.desc
@@ -241,11 +270,14 @@ impl Flujo {
         let f = self.desc.formatos.get(formato).ok_or_else(no_hay)?;
         let c = f.cuadros.get(cuadro).ok_or_else(no_hay)?;
         let mut b = [0u8; 48];
-        // Se fija el intervalo.
-        b[0] = 1;
+        // Se fija el intervalo, si el formato tiene.
+        b[0] = u8::from(intervalo != 0);
         b[2] = f.indice;
         b[3] = c.indice;
         poner32(&mut b, 4, intervalo);
+        if f.h264 && self.version >= 0x0150 {
+            b[34] = H264_ARCHIVO;
+        }
         self.fijar_sondeo(p, VS_PROBE, &b)?;
         let (mut minimo, mut maximo) = (b, b);
         if self.rarezas & rarezas::SIN_MIN_MAX == 0 {
@@ -305,7 +337,10 @@ impl Flujo {
         let intervalo = if pedido.intervalo == 0 { c.defecto } else { c.intervalos.elegir(pedido.intervalo) };
         let (ancho, alto) = (c.ancho, c.alto);
         let sondeo = self.negociar(p, formato, cuadro, intervalo).con("negociar el modo")?;
-        let largo = le32(&sondeo, 18) as usize;
+        let mut largo = le32(&sondeo, 18) as usize;
+        if self.desc.formatos[formato].continuo {
+            largo = largo.max(LARGO_CONTINUO);
+        }
         if largo == 0 || largo > 64 << 20 {
             return Err(Fallo::protocolo(format!("la cámara dice cuadros de {largo} bytes")));
         }
@@ -374,6 +409,8 @@ impl Flujo {
             (punto.direccion, Forma::Bulk { trozo, carga }, 4)
         };
         let libres = (0..buferes.len() as u32).collect();
+        let formato = self.negociado.as_ref().and_then(|n| self.desc.formatos.get(n.formato));
+        let (continuo, relleno) = formato.map_or((false, None), |f| (f.continuo, f.relleno));
         self.captura = Some(Captura {
             buferes,
             libres,
@@ -387,6 +424,9 @@ impl Flujo {
             forma,
             carga: Carga::default(),
             errores: 0,
+            continuo,
+            relleno,
+            fase: 0,
             interna: false,
             cuadros: 0,
         });
@@ -413,8 +453,17 @@ impl Flujo {
         Ok(())
     }
 
+    /// Cancela la lectura de la foto aparte, si hay una.
+    fn soltar_foto(&mut self, a: &mut dyn AparatoUsb) {
+        let Some(id) = self.foto.as_mut().and_then(|f| f.lectura.take()) else { return };
+        let Some(punto) = self.punto_foto else { return };
+        let _ = a.cancelar(punto.direccion);
+        let _ = espera::hasta(200_000, || !matches!(a.recoger(id), Err(e) if e.causa == Causa::Lleno));
+    }
+
     pub fn detener(&mut self, a: &mut dyn AparatoUsb) {
         // Una foto pendiente queda: su plazo dice que no salió.
+        self.soltar_foto(a);
         let Some(c) = self.captura.take() else { return };
         let Some(punto) = self.punto().map(|p| p.direccion) else { return };
         let _ = a.cancelar(punto);
@@ -476,7 +525,7 @@ impl Flujo {
         if largo < 2 || largo > datos.len() {
             return None;
         }
-        if banderas & STI != 0 && self.foto.as_ref().is_some_and(|f| f.disparada) {
+        if banderas & STI != 0 && self.desc.metodo_foto == 2 && self.foto.as_ref().is_some_and(|f| f.disparada) {
             return Some((largo, banderas));
         }
         let fid = banderas & FID;
@@ -500,8 +549,9 @@ impl Flujo {
             c.marca_ns = biblioteca::tiempo::monotonico();
         }
         if c.actual.is_none() {
-            // El resto de un cuadro que no se tomó.
-            if fid == c.fid {
+            // El resto de un cuadro que no se tomó. Un chorro no tiene cuadros
+            // que esperar: sigue donde haya lugar.
+            if fid == c.fid && !c.continuo {
                 if self.rarezas & rarezas::SIN_FID != 0 && banderas & EOF != 0 {
                     c.fid ^= FID;
                 }
@@ -517,26 +567,75 @@ impl Flujo {
             c.defectuoso = false;
         }
         c.fid = fid;
+        // Cada carga trae paquetes enteros.
+        c.fase = 0;
         if banderas & ERR != 0 {
             c.defectuoso = true;
         }
         Some((largo, banderas))
     }
 
-    fn datos(&mut self, datos: &[u8], banderas: u8) {
+    /// Copia al búfer en curso. Un chorro sin cuadros sigue en el siguiente.
+    fn volcar(&mut self, mut datos: &[u8], sucesos: &mut Vec<Suceso>) {
+        while !datos.is_empty() {
+            let Some(c) = &mut self.captura else { return };
+            let Some(indice) = c.actual else { return };
+            let copiado = c.buferes.get(indice as usize).map_or(0, |b| b.escribir(c.escrito, datos));
+            c.escrito = c.escrito.saturating_add(copiado);
+            datos = datos.get(copiado..).unwrap_or_default();
+            if datos.is_empty() {
+                return;
+            }
+            if !c.continuo || c.escrito == 0 {
+                c.defectuoso = true;
+                return;
+            }
+            self.completar(sucesos);
+            let Some(c) = &mut self.captura else { return };
+            c.actual = c.libres.pop_front();
+            if c.actual.is_none() {
+                self.perdidos = self.perdidos.wrapping_add(1);
+                return;
+            }
+            c.marca_ns = biblioteca::tiempo::monotonico();
+            c.secuencia = c.secuencia.wrapping_add(1);
+        }
+    }
+
+    fn datos(&mut self, datos: &[u8], banderas: u8, sucesos: &mut Vec<Suceso>) {
         if banderas & STI != 0
+            && self.desc.metodo_foto == 2
             && let Some(f) = self.foto.as_mut().filter(|f| f.disparada)
         {
             let cabe = f.abierto.largo.saturating_sub(f.datos.len());
             f.datos.extend_from_slice(&datos[..datos.len().min(cabe)]);
             return;
         }
-        let Some(c) = &mut self.captura else { return };
-        let Some(indice) = c.actual else { return };
-        let copiado = c.buferes.get(indice as usize).map_or(0, |b| b.escribir(c.escrito, datos));
-        c.escrito = c.escrito.saturating_add(copiado);
-        if copiado < datos.len() {
-            c.defectuoso = true;
+        let Some((desde, largo, paso)) = self.captura.as_ref().and_then(|c| c.relleno) else {
+            return self.volcar(datos, sucesos);
+        };
+        // De cada tramo solo va el paquete.
+        let (desde, paso) = (usize::from(desde), usize::from(paso));
+        let hasta = desde + usize::from(largo);
+        let mut resto = datos;
+        while !resto.is_empty() {
+            let Some(fase) = self.captura.as_ref().map(|c| c.fase) else { return };
+            let (tope, util) = if fase < desde {
+                (desde, false)
+            } else if fase < hasta {
+                (hasta, true)
+            } else {
+                (paso, false)
+            };
+            let n = tope.saturating_sub(fase).clamp(1, resto.len());
+            let (parte, sigue) = resto.split_at(n);
+            if util {
+                self.volcar(parte, sucesos);
+            }
+            if let Some(c) = &mut self.captura {
+                c.fase = (fase + n) % paso.max(1);
+            }
+            resto = sigue;
         }
     }
 
@@ -544,7 +643,10 @@ impl Flujo {
         if banderas & EOF == 0 {
             return;
         }
-        if banderas & STI != 0 && self.foto.as_ref().is_some_and(|f| f.disparada && !f.datos.is_empty()) {
+        if banderas & STI != 0
+            && self.desc.metodo_foto == 2
+            && self.foto.as_ref().is_some_and(|f| f.disparada && !f.datos.is_empty())
+        {
             if let Some(f) = self.foto.take() {
                 let abierto = Abierto { largo: f.datos.len(), ..f.abierto };
                 sucesos.push(Suceso::Foto { camara: self.numero, datos: f.datos, abierto });
@@ -567,7 +669,7 @@ impl Flujo {
             return self.paquete_isight(p, sucesos);
         }
         if let Some((largo, banderas)) = self.cabecera(p, sucesos) {
-            self.datos(&p[largo..], banderas);
+            self.datos(&p[largo..], banderas, sucesos);
             self.fin(banderas, sucesos);
         }
     }
@@ -591,7 +693,7 @@ impl Flujo {
             c.secuencia = c.secuencia.wrapping_add(1);
             c.marca_ns = biblioteca::tiempo::monotonico();
         } else if c.actual.is_some() {
-            self.datos(p, 0);
+            self.datos(p, 0, sucesos);
             let lleno = self.negociado.as_ref().map_or(0, |n| n.abierto.largo);
             if self.captura.as_ref().is_some_and(|c| c.escrito >= lleno) {
                 self.completar(sucesos);
@@ -612,7 +714,7 @@ impl Flujo {
         let termina = datos.len() < trozo || c.carga.recibido >= carga;
         let (empezada, saltar) = (c.carga.banderas, c.carga.saltar);
         if let Some(banderas) = empezada {
-            self.datos(datos, banderas);
+            self.datos(datos, banderas, sucesos);
         } else if !saltar {
             // La primera parte de la carga trae la cabecera.
             let cabecera = self.cabecera(datos, sucesos);
@@ -621,7 +723,7 @@ impl Flujo {
                 c.carga.saltar = cabecera.is_none();
             }
             if let Some((largo, banderas)) = cabecera {
-                self.datos(&datos[largo..], banderas);
+                self.datos(&datos[largo..], banderas, sucesos);
             }
         }
         if termina {
@@ -659,6 +761,9 @@ impl Flujo {
 
     /// Llegó el aviso de una transferencia de este flujo.
     pub fn atender(&mut self, a: &mut dyn AparatoUsb, avisos: &Avisos, aviso: u32, id: u64, sucesos: &mut Vec<Suceso>) {
+        if self.foto.as_ref().is_some_and(|f| f.lectura == Some(id)) {
+            return self.atender_foto(a, avisos, aviso, id, sucesos);
+        }
         let Some(c) = &mut self.captura else { return };
         let Some(i) = c.transferencias.iter().position(|&x| x == id) else { return };
         c.transferencias.swap_remove(i);
@@ -696,7 +801,7 @@ impl Flujo {
             && c.interna
             && c.cuadros >= PREVIOS
             && self.foto.as_ref().is_some_and(|f| !f.disparada)
-            && let Err(e) = self.disparar(a)
+            && let Err(e) = self.disparar(a, avisos, aviso)
         {
             self.abandonar_foto(a, &e.texto, sucesos);
             return;
@@ -716,16 +821,101 @@ impl Flujo {
 
     // --- Foto fija ------------------------------------------------------------------------------
 
-    fn disparar(&mut self, a: &mut dyn AparatoUsb) -> Result<(), Fallo> {
+    fn disparar(&mut self, a: &mut dyn AparatoUsb, avisos: &Avisos, aviso: u32) -> Result<(), Fallo> {
+        let aparte = self.desc.metodo_foto == 3;
+        // La lectura va antes: el aparato manda la foto en cuanto se le pide.
+        if aparte {
+            self.leer_foto(a, avisos, aviso)?;
+        }
         let p = Peticiones { aparato: a, interfaz: self.interfaz };
-        p.fijar(0, VS_STILL_TRIGGER, &[1])?;
+        p.fijar(0, VS_STILL_TRIGGER, &[if aparte { DISPARAR_APARTE } else { DISPARAR }])?;
         if let Some(f) = &mut self.foto {
             f.disparada = true;
         }
         Ok(())
     }
 
+    /// Bytes de cada lectura del punto de las fotos.
+    fn trozo_foto(punto: Punto, carga: usize) -> usize {
+        let paquete = usize::from(punto.paquete_maximo.max(8));
+        carga.clamp(paquete, POR_TRANSFERENCIA).div_ceil(paquete) * paquete
+    }
+
+    fn leer_foto(&mut self, a: &mut dyn AparatoUsb, avisos: &Avisos, aviso: u32) -> Result<(), Fallo> {
+        let punto = self.punto_foto.ok_or_else(|| Fallo::protocolo("la foto aparte no tiene punto"))?;
+        let Some(f) = &mut self.foto else { return Ok(()) };
+        let trozo = Flujo::trozo_foto(punto, f.carga);
+        f.lectura = Some(a.encolar(punto.direccion, Transferencia::Leer(trozo), avisos, aviso)?);
+        Ok(())
+    }
+
+    /// Suma un trozo a la foto aparte. `Ok(true)` cuando está entera.
+    fn sumar_foto(f: &mut Foto, datos: &[u8], trozo: usize) -> Result<bool, &'static str> {
+        if datos.is_empty() && f.banderas.is_none() {
+            return Ok(false);
+        }
+        f.recibido = f.recibido.saturating_add(datos.len());
+        let termina = datos.len() < trozo || f.recibido >= f.carga;
+        let (banderas, cuerpo) = match f.banderas {
+            Some(b) => (b, datos),
+            None => {
+                let &[largo, banderas, ..] = datos else { return Err("una carga sin cabecera") };
+                let cuerpo = datos.get(usize::from(largo).max(2)..).ok_or("una cabecera más larga que su carga")?;
+                (banderas, cuerpo)
+            }
+        };
+        f.banderas = Some(banderas);
+        if banderas & ERR != 0 {
+            return Err("la cámara marcó un error en ella");
+        }
+        let cabe = f.abierto.largo.saturating_sub(f.datos.len());
+        f.datos.extend_from_slice(&cuerpo[..cuerpo.len().min(cabe)]);
+        if termina {
+            f.banderas = None;
+            f.recibido = 0;
+        }
+        Ok(termina && banderas & EOF != 0 && !f.datos.is_empty())
+    }
+
+    fn atender_foto(&mut self, a: &mut dyn AparatoUsb, avisos: &Avisos, aviso: u32, id: u64, sucesos: &mut Vec<Suceso>) {
+        let Some(punto) = self.punto_foto else { return };
+        let Some(f) = &mut self.foto else { return };
+        f.lectura = None;
+        let trozo = Flujo::trozo_foto(punto, f.carga);
+        let entera = match a.recoger(id) {
+            Ok(t) => Flujo::sumar_foto(f, t.datos.get(..t.largo).unwrap_or(&t.datos), trozo),
+            Err(e) => {
+                if a.ausente() || e.causa == Causa::Ausente {
+                    return;
+                }
+                if e.causa == Causa::Rechazado {
+                    let _ = a.despejar(punto.direccion);
+                }
+                return self.abandonar_foto(a, &e.texto, sucesos);
+            }
+        };
+        match entera {
+            Ok(true) => {
+                if let Some(f) = self.foto.take() {
+                    let abierto = Abierto { largo: f.datos.len(), ..f.abierto };
+                    sucesos.push(Suceso::Foto { camara: self.numero, datos: f.datos, abierto });
+                }
+            }
+            Ok(false) => {
+                if let Err(e) = self.leer_foto(a, avisos, aviso) {
+                    self.abandonar_foto(a, &e.texto, sucesos);
+                }
+            }
+            Err(motivo) => self.abandonar_foto(a, motivo, sucesos),
+        }
+    }
+
     fn abandonar_foto(&mut self, a: &mut dyn AparatoUsb, motivo: &str, sucesos: &mut Vec<Suceso>) {
+        if self.desc.metodo_foto == 3 && self.foto.as_ref().is_some_and(|f| f.disparada) && !a.ausente() {
+            self.soltar_foto(a);
+            // Que deje de mandarla, o la próxima empezaría con sus restos.
+            let _ = Peticiones { aparato: a, interfaz: self.interfaz }.fijar(0, VS_STILL_TRIGGER, &[ABORTAR]);
+        }
         if self.captura.as_ref().is_some_and(|c| c.interna) {
             self.detener(a);
         }
@@ -736,7 +926,7 @@ impl Flujo {
 
     /// Negocia la foto y la dispara; sin captura en curso abre un flujo propio.
     pub fn foto(&mut self, a: &mut dyn AparatoUsb, avisos: &Avisos, aviso: u32, pedido: &Pedido) -> Result<(), Fallo> {
-        if self.desc.metodo_foto != 2 {
+        if !self.da_fotos() {
             return Err(Fallo::no_soportado("la foto fija del aparato"));
         }
         if self.foto.is_some() {
@@ -761,11 +951,22 @@ impl Flujo {
             }
         }
         match self.negociar_foto(a, pedido) {
-            Ok(abierto) => {
+            Ok((abierto, carga)) => {
                 let plazo = biblioteca::tiempo::monotonico().saturating_add(PLAZO_FOTO_NS);
-                self.foto = Some(Foto { abierto, datos: Vec::new(), plazo, disparada: false });
-                if !interna {
-                    self.disparar(a).inspect_err(|_| self.foto = None)?;
+                self.foto = Some(Foto {
+                    abierto,
+                    datos: Vec::new(),
+                    plazo,
+                    disparada: false,
+                    lectura: None,
+                    carga,
+                    recibido: 0,
+                    banderas: None,
+                });
+                if !interna && let Err(e) = self.disparar(a, avisos, aviso) {
+                    self.soltar_foto(a);
+                    self.foto = None;
+                    return Err(e);
                 }
                 Ok(())
             }
@@ -778,7 +979,8 @@ impl Flujo {
         }
     }
 
-    fn negociar_foto(&mut self, a: &mut dyn AparatoUsb, pedido: &Pedido) -> Result<Abierto, Fallo> {
+    /// Lo que mide la foto y cuánto trae cada carga.
+    fn negociar_foto(&mut self, a: &mut dyn AparatoUsb, pedido: &Pedido) -> Result<(Abierto, usize), Fallo> {
         let n = self.negociado.as_ref().ok_or_else(|| Fallo::nuevo(Causa::Argumento, "no hay un modo negociado"))?;
         let (f, _) = self.elegido(n).ok_or_else(|| Fallo::protocolo("ese modo no existe"))?;
         let (posicion, &(ancho, alto)) = f
@@ -800,14 +1002,15 @@ impl Flujo {
         if largo == 0 || largo > 64 << 20 {
             return Err(Fallo::protocolo(format!("la cámara dice fotos de {largo} bytes")));
         }
-        Ok(Abierto {
+        let abierto = Abierto {
             formato,
             ancho,
             alto,
             intervalo: 0,
             linea: formato.linea(ancho).map_or(0, |l| u32::try_from(l).unwrap_or(0)),
             largo,
-        })
+        };
+        Ok((abierto, le32(&b, 7) as usize))
     }
 
     pub fn proximo_plazo(&self) -> Option<i64> {

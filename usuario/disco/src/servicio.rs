@@ -40,6 +40,7 @@ use nv::sinc::Mutex;
 use nv::tiempo::{Duracion, Instante};
 use nv::{Canal, DominioDma, Error, Memoria, Puerto, Recurso, eprintln};
 
+use crate::a_medias::{AMedias, Clase};
 use crate::concesion::Concesionario;
 use crate::fijacion::{Fijadores, Hecho, Tarea, Trabajo as Fijar};
 use crate::mensajes::{self, Escritor, Lector};
@@ -79,8 +80,11 @@ struct Conexion {
     unidad: Option<u32>,
     /// Puede mover el medio aunque sea de solo lectura.
     mueve: bool,
-    /// Mientras viva su otro extremo, la conexión sirve.
-    vida: Option<Canal>,
+    /// Mientras viva su otro extremo, la conexión sirve: al cerrarse se quita
+    /// entera, aunque su cliente esté esperando una respuesta. Con su clave.
+    vida: Option<(u64, Canal)>,
+    /// Con `opciones::TERMINAR`: sin `vida`, sigue hasta acabar lo empezado.
+    a_medias: Option<AMedias>,
     /// Los pedidos sin terminar, en orden de llegada.
     pendientes: Vec<Pendiente>,
 }
@@ -91,6 +95,7 @@ struct Pendiente {
     /// Con qué se responde.
     id: u32,
     cabecera: Peticion,
+    clase: Clase,
     acceso: Acceso,
     etapa: Etapa,
     /// La orden cruda que lleva sus datos en memoria del cliente.
@@ -253,12 +258,12 @@ impl Servicio {
     /// pone en marcha un hilo para cada uno. Los clientes se atienden cuando
     /// terminaron de arrancar.
     ///
-    /// `puertos`: el recurso con que se conceden los de un IDE en modo compatible.
+    /// `recursos`: los de `RECURSOS`, para un IDE en modo compatible.
     pub fn iniciar(
         canal: Canal,
         administrador: Canal,
         catalogo: Option<Arc<Catalogo>>,
-        puertos: Option<Recurso>,
+        recursos: Vec<(String, Recurso)>,
     ) -> Result<Servicio, (&'static str, Error)> {
         let puerto = Puerto::crear().map_err(|e| ("PuertoCrear", e))?;
         let energia = Self::oyente_de_energia(&puerto);
@@ -271,7 +276,7 @@ impl Servicio {
             let r = administrador.conectar();
             r.inspect_err(|e| eprintln!("disco: sin otra conexión con el administrador para {}: {} ({:?})", para, e.nombre(), e)).ok()
         };
-        let concesionario = puertos.and_then(|p| Some(Concesionario::nuevo(p, otra("los puertos de los IDE")?)));
+        let concesionario = Concesionario::nuevo(recursos, || otra("los puertos de los IDE"));
         let del_gestor = otra("lo que no es PCI");
         let publicador = otra("publicar funciones SDIO");
         let mut servicio = Servicio {
@@ -533,7 +538,7 @@ impl Servicio {
                 return Some(None);
             }
         };
-        let concesion = match Concesionario::toca(catalogo, e) {
+        let concesion = match Concesionario::toca(catalogo, e, &candidato.modulo) {
             Ok(toca) => self.concesionario.clone().filter(|_| toca),
             Err(f) => {
                 eprintln!("disco: {}: no se sabe si necesita puertos fuera de sus BAR: {}", e.nombre(), f);
@@ -625,11 +630,13 @@ impl Servicio {
                 self.abrir_al_publico();
             }
             nv::canal::vaciar_buzones(&self.puerto, CLAVE_SALIDA, self.suscriptores.iter_mut());
+            let retiradas = self.despedir();
             let plazo = self
                 .manejados
                 .iter()
                 .filter_map(|m| m.reintentar.filter(|_| !self.sueno.dormido))
                 .chain(self.primera.is_some().then_some(self.arranque))
+                .chain(retiradas)
                 .min()
                 .map_or(PLAZO_INFINITO, |t| t.plazo())
                 .min(self.gestor.as_ref().map_or(PLAZO_INFINITO, Gestor::proximo_plazo));
@@ -842,11 +849,78 @@ impl Servicio {
         let clave = self.siguiente_clave;
         self.puerto.observar(&canal, clave, senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL)?;
         self.siguiente_clave += 1;
-        self.conexiones.push(Conexion { clave, canal, solo_lectura, unidad: None, mueve: !solo_lectura, vida: None, pendientes: Vec::new() });
+        self.conexiones.push(Conexion { clave, canal, solo_lectura, unidad: None, mueve: !solo_lectura, vida: None, a_medias: None, pendientes: Vec::new() });
         Ok(())
     }
 
+    /// Quita una conexión y deja lo que tenía pedido: lo que no se mandó no se
+    /// hace, y lo que se estaba leyendo ya no lo espera nadie. Lo que escribe y
+    /// está en un hilo se termina.
+    fn quitar_conexion(&mut self, posicion: usize) {
+        let conexion = self.conexiones.remove(posicion);
+        let numeros: Vec<u64> = conexion.pendientes.iter().map(|p| p.numero).collect();
+        self.fijadores.cancelar(&numeros);
+        for m in self.manejados.iter().filter_map(|m| m.motor.as_ref()) {
+            let suyas: Vec<u64> = conexion
+                .pendientes
+                .iter()
+                .filter(|p| matches!(p.etapa, Etapa::EnCurso(_)) && matches!(p.cabecera.operacion, operacion::LEER | operacion::LEER_MEMORIA))
+                .filter(|p| self.disco(p.cabecera.disco).is_ok_and(|(c, _)| Arc::ptr_eq(c, m)))
+                .map(|p| p.numero)
+                .collect();
+            // Con `NoEncontrado` el hilo ya terminó.
+            if !suyas.is_empty()
+                && let Err(e) = m.encargar(Encargo::Cancelar(suyas))
+                && e != Error::NoEncontrado
+            {
+                eprintln!("disco: no se pudo cancelar lo de una conexión que se fue: {} ({:?})", e.nombre(), e);
+            }
+        }
+        let _ = self.puerto.cancelar_espera(conexion.clave);
+        if let Some((clave, _)) = conexion.vida {
+            let _ = self.puerto.cancelar_espera(clave);
+        }
+    }
+
+    /// Se cerró la `vida` de una conexión. Devuelve si sigue ahí.
+    fn retirar_conexion(&mut self, posicion: usize) -> bool {
+        let c = &mut self.conexiones[posicion];
+        if let Some(m) = &mut c.a_medias {
+            m.retirada = true;
+            if !c.pendientes.is_empty() || !m.vence().vencido() {
+                if let Some((clave, _)) = c.vida.take() {
+                    let _ = self.puerto.cancelar_espera(clave);
+                }
+                return true;
+            }
+        }
+        self.quitar_conexion(posicion);
+        false
+    }
+
+    /// Quita las retiradas que terminaron. Devuelve cuándo mirar otra vez.
+    fn despedir(&mut self) -> Option<Instante> {
+        let mut proxima = None;
+        for i in (0..self.conexiones.len()).rev() {
+            let c = &self.conexiones[i];
+            let Some(m) = c.a_medias.as_ref().filter(|m| m.retirada && c.pendientes.is_empty()) else { continue };
+            let vence = m.vence();
+            if vence.vencido() {
+                self.quitar_conexion(i);
+            } else {
+                proxima = Some(proxima.map_or(vence, |p: Instante| p.min(vence)));
+            }
+        }
+        proxima
+    }
+
     fn atender_conexion(&mut self, clave: u64) {
+        if let Some(posicion) = self.conexiones.iter().position(|c| c.vida.as_ref().is_some_and(|v| v.0 == clave)) {
+            if self.sin_vida(posicion) {
+                self.retirar_conexion(posicion);
+            }
+            return;
+        }
         loop {
             let Some(posicion) = self.conexiones.iter().position(|c| c.clave == clave) else { return };
             let peticion = match self.conexiones[posicion].canal.leer_peticion() {
@@ -854,12 +928,7 @@ impl Servicio {
                 Err(Error::DebeEsperar) => return,
                 Err(Error::FormatoInvalido) => continue,
                 Err(Error::ParCerrado) => {
-                    // Lo que tenía sin mandar ya no lo espera nadie: no se hace.
-                    // Lo que esté en un hilo se suelta al volver.
-                    let conexion = self.conexiones.remove(posicion);
-                    let numeros: Vec<u64> = conexion.pendientes.iter().map(|p| p.numero).collect();
-                    self.fijadores.cancelar(&numeros);
-                    let _ = self.puerto.cancelar_espera(conexion.clave);
+                    self.quitar_conexion(posicion);
                     return;
                 }
                 Err(e) => {
@@ -886,6 +955,9 @@ impl Servicio {
     }
 
     fn atender_peticion(&mut self, posicion: usize, p: PeticionCanal) {
+        if self.sin_vida(posicion) && !self.retirar_conexion(posicion) {
+            return;
+        }
         let id = p.id;
         let c = match leer::<Peticion>(&p.datos) {
             Ok(c) => c,
@@ -915,13 +987,21 @@ impl Servicio {
         }
     }
 
+    /// Lo que mande su otro extremo no dice nada: solo cuenta que se cierre.
+    fn sin_vida(&self, posicion: usize) -> bool {
+        let Some((_, vida)) = &self.conexiones[posicion].vida else { return false };
+        loop {
+            match vida.leer() {
+                Ok(_) => {}
+                Err(e) => return e == Error::ParCerrado,
+            }
+        }
+    }
+
     /// Si una conexión de una sola unidad puede pedir eso: nada de las demás, ni
     /// otras conexiones que duren más que ella.
     fn alcanza(&self, posicion: usize, c: &Peticion) -> Result<(), Error> {
         let quien = &self.conexiones[posicion];
-        if quien.vida.as_ref().is_some_and(|v| v.leer().err() == Some(Error::ParCerrado)) {
-            return Err(Error::SinDerechos);
-        }
         match quien.unidad {
             None => Ok(()),
             Some(_) if c.operacion == operacion::LISTAR => Ok(()),
@@ -1091,10 +1171,25 @@ impl Servicio {
         if let Some(u) = unidad {
             self.disco(u)?;
         }
-        self.agregar_conexion(canal, solo_lectura)?;
+        let vida = match vida {
+            Some(v) => {
+                let clave = self.siguiente_clave;
+                self.siguiente_clave += 1;
+                self.puerto.observar(&v, clave, senales::PAR_CERRADO, modo_espera::NIVEL)?;
+                Some((clave, v))
+            }
+            None => None,
+        };
+        if let Err(e) = self.agregar_conexion(canal, solo_lectura) {
+            if let Some((clave, _)) = vida {
+                let _ = self.puerto.cancelar_espera(clave);
+            }
+            return Err(e);
+        }
         if let Some(nueva) = self.conexiones.last_mut() {
             nueva.unidad = unidad;
             nueva.mueve |= mueve;
+            nueva.a_medias = (vida.is_some() && c.opciones & opciones::TERMINAR != 0).then(AMedias::default);
             nueva.vida = vida;
         }
         self.responder(posicion, id, &Respuesta::default(), &[]);
@@ -1120,6 +1215,10 @@ impl Servicio {
         }
         if self.conexiones[posicion].pendientes.len() >= MAX_PENDIENTES {
             return Err(Error::Ocupado);
+        }
+        let clase = Clase::de(c, datos);
+        if self.conexiones[posicion].a_medias.as_mut().is_some_and(|m| !m.pedir(clase)) {
+            return Err(Error::SinDerechos);
         }
         let relativo = c.particion != SIN_PARTICION;
         let sobre = |r: Absoluto| Acceso { disco: c.disco, desde: r.lba, hasta: r.lba + r.sectores, escribe, vaciar: false, relativo };
@@ -1188,7 +1287,7 @@ impl Servicio {
         if let Some(que) = tarea {
             self.fijadores.pedir(Fijar { numero, que })?;
         }
-        self.conexiones[posicion].pendientes.push(Pendiente { numero, id, cabecera: *c, acceso, etapa, crudo, contesta: None });
+        self.conexiones[posicion].pendientes.push(Pendiente { numero, id, cabecera: *c, clase, acceso, etapa, crudo, contesta: None });
         self.avanzar(posicion);
         Ok(())
     }
@@ -1375,6 +1474,10 @@ impl Servicio {
     /// Un trabajo que terminó un controlador.
     fn terminar(&mut self, numero: u64, resultado: Result<Fruto, FalloOrden>) {
         let Some((posicion, i)) = self.pendiente(numero) else { return };
+        let clase = self.conexiones[posicion].pendientes[i].clase;
+        if let Some(m) = &mut self.conexiones[posicion].a_medias {
+            m.termino(clase, &resultado);
+        }
         let p = &mut self.conexiones[posicion].pendientes[i];
         let fruto = match resultado {
             Ok(f) => f,

@@ -1,5 +1,7 @@
 //! Qué programa puede usar qué. Lo decide el dueño de la máquina; mientras no
-//! decida, se permite, como en un Linux normal.
+//! decida, se permite, como en un Linux normal. Con los programas que hacen lo
+//! que se les pide (el intérprete y las aplicaciones) se le pregunta la primera
+//! vez, para que lanzarlos no sea un permiso (E-420).
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -86,6 +88,17 @@ impl Decision {
     }
 }
 
+/// Los que, sin regla, esperan a que el dueño diga.
+const PREGUNTAN: [&str; 2] = ["interprete", "aplicaciones"];
+
+/// Con esto empieza lo que contesta el servicio cuando falta que el dueño decida.
+pub const PREGUNTA: &str = "el dueño aún no decidió si «";
+
+/// El programa por el que hay que preguntar, si `texto` es esa respuesta.
+pub fn quien_pregunta(texto: &str) -> Option<&str> {
+    texto.strip_prefix(PREGUNTA)?.split_once('»').map(|x| x.0)
+}
+
 /// Programas con regla propia como mucho.
 const MAX_REGLAS: usize = 1024;
 /// Lo que mide como mucho el nombre de un programa.
@@ -119,7 +132,7 @@ impl Permisos {
             .or_else(|| en(&self.guardadas, programa))
             .or_else(|| en(&self.configuradas, ""))
             .or_else(|| en(&self.guardadas, ""))
-            .unwrap_or(Decision::Permitir)
+            .unwrap_or(if PREGUNTAN.contains(&programa) { Decision::Preguntar } else { Decision::Permitir })
     }
 
     /// Con `programa` vacío cambia lo que toca a los que no tienen regla. Sin

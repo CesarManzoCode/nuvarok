@@ -12,9 +12,10 @@ zonas_protegidas: []
 # ctl-sonido-cs35l
 
 Módulo de la familia `sonido` para los amplificadores de altavoces Cirrus Logic
-por I²C (`CSC3551`, `CLSA0100`, `CLSA0101`: CS35L41; `CSC3554`, `CSC3556`,
-`CSC3557`: CS35L54/56/57). Es un códec suelto (`es_amplificador`):
-[ctl-sonido-hda](ctl-sonido-hda.md) lo une al códec analógico y
+por I²C (`CSC3551`, `CLSA0100`, `CLSA0101`, `CSC3541`, `CLSA3541`: CS35L41;
+`CSC3554`, `CSC3556`, `CSC3557`: CS35L54/56/57). Es un códec suelto
+(`es_amplificador`): [ctl-sonido-hda](ctl-sonido-hda.md) lo une al códec
+analógico o [ctl-sonido-intel-dsp](ctl-sonido-intel-dsp.md) a su I²S, y
 [sonido](sonido.md) lo enciende mientras suena un altavoz. Investigación:
 [I-110](../investigacion/externa/I-110.md).
 
@@ -27,6 +28,10 @@ por I²C (`CSC3551`, `CLSA0100`, `CLSA0101`: CS35L41; `CSC3554`, `CSC3556`,
   reinicio al despertar.
 - CS35L54/56/57 con el programa que traen grabado: reinicio, enlace, sonar y
   pausar por órdenes al programa, silencio propio y reinicio al despertar.
+- CS35L41 colgado del DSP (`CSC3541`, `CLSA3541`): refuerzo, pines y alta
+  impedancia del `_DSD` de cada aparato, posición por `_UID`, y reloj, formato
+  (I²S o DSP A), ranuras y frecuencia del enlace que arma la tarjeta
+  ([I-111](../investigacion/externa/I-111.md)).
 - La línea de reinicio compartida solo se sube, nunca se baja.
 
 ## Se toca libremente

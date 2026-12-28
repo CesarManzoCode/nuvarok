@@ -1,6 +1,8 @@
-//! Los discos de la máquina, USB e internos:
+//! Los discos de la máquina, USB, internos y volúmenes armados con varios:
 //! escribirlos o montarlos pide la protección `discos`, y tocar lo que arranca
 //! una máquina pide además `arranque`.
+
+mod raid;
 
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -83,6 +85,11 @@ pub struct Discos {
     montados_leidos: bool,
     /// Lo escrito y sin vaciar, por (conexión, disco).
     pendientes: BTreeMap<(u64, u32), Vec<Tramo>>,
+    /// El servicio que arma volúmenes con varios discos.
+    capas: Option<capas::Cliente>,
+    /// Los discos internos que forman algún volumen y su nodo en `capas`: nadie
+    /// más escribe en ellos.
+    bases: BTreeMap<u32, u32>,
 }
 
 fn no_esta(id: u32) -> Fallo {
@@ -118,8 +125,13 @@ fn bloques_de_un_pedido(p: &Puesto, bytes: usize) -> R<u64> {
     Ok((bytes / tamano) as u64)
 }
 
+/// La conexión por la que se usan los volúmenes armados como discos.
+fn armados_de(capas: &capas::Cliente) -> Option<disco::Cliente> {
+    capas.como_disco(false).inspect_err(|e| eprintln!("ancla: los volúmenes armados no se verán: {}", e)).ok()
+}
+
 impl Discos {
-    pub fn nuevos(usb: Option<usb::Cliente>, internos: Option<disco::Cliente>, arranque: Option<Origen>) -> Discos {
+    pub fn nuevos(usb: Option<usb::Cliente>, internos: Option<disco::Cliente>, capas: Option<capas::Cliente>, arranque: Option<Origen>) -> Discos {
         let avisos = usb.as_ref().and_then(|u| match u.suscribir(mascara::CONEXION) {
             Ok(s) => Some(s),
             Err(e) => {
@@ -127,8 +139,9 @@ impl Discos {
                 None
             }
         });
+        let armados = capas.as_ref().and_then(armados_de);
         let mut d = Discos {
-            aparatos: Aparatos { usb, internos },
+            aparatos: Aparatos { usb, internos, armados },
             arranque,
             avisos,
             puestos: Vec::new(),
@@ -136,6 +149,8 @@ impl Discos {
             montados: Vec::new(),
             montados_leidos: false,
             pendientes: BTreeMap::new(),
+            capas,
+            bases: BTreeMap::new(),
         };
         // Para reconocer el de arranque desde el principio.
         for t in d.repasar() {
@@ -169,6 +184,33 @@ impl Discos {
         self.aparatos.internos.as_ref()
     }
 
+    /// `capas` terminó y la reemplaza `nueva`. Lo que tenía armado ya no existe, y
+    /// sus números se van a repetir: se suelta todo. Devuelve lo que se perdió.
+    pub fn cambiar_capas(&mut self, nueva: Option<capas::Cliente>, archivos: &Archivos) -> Vec<String> {
+        let mut perdido = Vec::new();
+        let mut montajes = archivos.montajes().unwrap_or_else(|e| {
+            perdido.push(format!("no se pudo ver qué estaba montado de lo armado: {}", e));
+            Vec::new()
+        });
+        montajes.retain(|m| m.disco.is_some_and(|d| matches!(d.origen, Origen::Armado(_))));
+        // Lo último montado puede estar dentro de lo anterior.
+        montajes.sort_by_key(|m| core::cmp::Reverse(m.id));
+        for m in &montajes {
+            perdido.push(match archivos.desmontar_perdido(m.id) {
+                Ok(()) => format!("se desmontó «{}»; lo que no había llegado al disco se perdió", m.punto),
+                Err(e) => format!("«{}» ya no sirve y no se pudo desmontar: {}", m.punto, e),
+            });
+        }
+        self.montados.retain(|m| montajes.iter().all(|x| x.id != m.id));
+        let armados = self.puestos.iter().filter(|p| matches!(p.aparato.origen, Origen::Armado(_)));
+        perdido.extend(armados.map(|p| format!("el volumen «{}» ya no está armado: vuelva a armarlo", p.aparato.nombre)));
+        self.quitar(|p| matches!(p.aparato.origen, Origen::Armado(_)));
+        self.bases.clear();
+        self.aparatos.armados = nueva.as_ref().and_then(armados_de);
+        self.capas = nueva;
+        perdido
+    }
+
     fn quitar(&mut self, cual: impl Fn(&Puesto) -> bool) {
         let idos: Vec<u32> = self.puestos.iter().filter(|p| cual(p)).map(|p| p.id).collect();
         self.puestos.retain(|p| !idos.contains(&p.id));
@@ -184,6 +226,7 @@ impl Discos {
             let contesto = match p.aparato.origen {
                 Origen::Usb(_) => lista.usb,
                 Origen::Interno(_) => lista.internos,
+                Origen::Armado(_) => lista.armados,
             };
             contesto && !lista.discos.contains(&p.aparato)
         });
@@ -224,7 +267,8 @@ impl Discos {
             bloques: p.aparato.bloques,
             nombre: p.aparato.nombre.clone(),
             arranque: p.arranque,
-            interno: matches!(p.aparato.origen, Origen::Interno(_)),
+            interno: !matches!(p.aparato.origen, Origen::Usb(_)),
+            armado: matches!(p.aparato.origen, Origen::Armado(_)),
         };
         Ok(self.puestos.iter().map(ver).collect())
     }
@@ -299,6 +343,10 @@ impl Discos {
 
     /// Niega lo que caiga sobre un tramo montado.
     fn libre_de_montajes(&mut self, id: u32, t: Tramo, archivos: &Archivos) -> R<()> {
+        let origen = self.puestos.iter().find(|p| p.id == id).map(|p| p.aparato.origen);
+        if matches!(origen, Some(Origen::Interno(i)) if self.bases.contains_key(&i)) {
+            return Err(Fallo::nuevo(Error::Ocupado, format!("el disco {} es parte de un volumen armado: suéltelo antes (ver «raid»)", id)));
+        }
         let encima = |m: &Montado| m.disco == id && se_tocan(m.tramo, t);
         if self.montados_leidos && !self.montados.iter().any(encima) {
             return Ok(());

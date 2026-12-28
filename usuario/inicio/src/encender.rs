@@ -43,6 +43,8 @@ pub struct Encendidos {
     buses: Option<Canal>,
     /// La de `camara`, igual.
     camara: Option<Canal>,
+    /// La de `integracion`, igual; solo dentro de una máquina virtual.
+    integracion: Option<Canal>,
 }
 
 impl Encendidos {
@@ -60,6 +62,7 @@ impl Encendidos {
             impresion: self.impresion.as_ref(),
             buses: self.buses.as_ref(),
             camara: self.camara.as_ref(),
+            integracion: self.integracion.as_ref(),
         }
     }
 }
@@ -114,6 +117,7 @@ pub fn encender(ctx: &Ctx, inicio: &Inicio) -> Encendidos {
         impresion: None,
         buses: None,
         camara: None,
+        integracion: None,
     };
     let Some(admin) = dado("administrador de aparatos", administrador::encender(ctx, programas)) else { return e };
     let cat = dado("catálogo de controladores", catalogo::encender(ctx, inicio));
@@ -144,6 +148,9 @@ pub fn encender(ctx: &Ctx, inicio: &Inicio) -> Encendidos {
         e.impresion = dado("impresión", en_caliente::a_pedido(ctx, programas, &admin, &m, recibe::IMPRESION));
         e.buses = dado("buses", en_caliente::a_pedido(ctx, programas, &admin, &m, recibe::BUSES));
         e.camara = dado("cámaras", en_caliente::a_pedido(ctx, programas, &admin, &m, recibe::CAMARA));
+        if entorno::integracion::hay_anfitrion() {
+            e.integracion = dado("integración", en_caliente::a_pedido(ctx, programas, &admin, &m, recibe::INTEGRACION));
+        }
         e._manejadores = Some(m);
     }
     e.bluetooth = dado("bluetooth", bluetooth::encender(ctx, programas, &admin, cat.as_ref()));

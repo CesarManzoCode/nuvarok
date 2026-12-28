@@ -3,6 +3,7 @@
 //!
 //! - `ahci`: los registros, la memoria de DMA y los puertos.
 //! - `rarezas`: qué controladores maneja y qué hacen mal ellos y sus discos.
+//! - `paquetes`: las unidades ATAPI, cada una en su hilo.
 //! - `unidades`: lo que ve el servicio `disco`.
 
 #![no_std]
@@ -11,6 +12,7 @@
 extern crate alloc;
 
 mod ahci;
+mod paquetes;
 mod rarezas;
 mod unidades;
 

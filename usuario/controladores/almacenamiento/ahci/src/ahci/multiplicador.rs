@@ -1,7 +1,7 @@
 //! Multiplicadores de puertos SATA: hasta 15 aparatos detrás de un puerto.
 //!
-//! Se habla con uno por vez («command-based switching»), que es como trabaja
-//! este controlador: cada aparato es un `PuertoSata` con su lugar (`pmp`) y la
+//! Se habla con uno por vez («command-based switching»), salvo en las tandas de
+//! `fbs`: cada aparato es un `PuertoSata` con su lugar (`pmp`) y la
 //! memoria de DMA del puerto compartida. El multiplicador contesta en el lugar
 //! 15, y sus registros se leen y escriben con órdenes ATA propias.
 //!
@@ -163,6 +163,7 @@ impl PuertoSata {
             ncq: false,
             profundidad: 1,
             caido: false,
+            corte: None,
             sucio: false,
             comandos: 0,
             errores: 0,
@@ -337,7 +338,7 @@ impl PuertoSata {
     fn reponer_puerto(&mut self) -> Result<(), String> {
         let (lista, fis) = self.direcciones_programadas().ok_or_else(|| String::from("sin memoria de DMA"))?;
         self.detener(true);
-        self.comp.bus_maestro.set(false);
+        self.comp.bus_maestro.store(false, Ordering::SeqCst);
         self.comp.encender_bus_maestro().map_err(|f| format!("{}", f))?;
         self.wr(preg::CLB, lista as u32);
         self.wr(preg::CLBU, (lista >> 32) as u32);

@@ -1,13 +1,15 @@
 //! El controlador AHCI como `ControladorAlmacenamiento`: cada puerto (o cada
 //! lugar de un multiplicador) es una unidad.
 //!
-//! Las órdenes se hacen enteras dentro de `encolar`: `ahci.rs` reparte cada una
-//! en una tanda que llena la cola del disco y espera a que termine.
+//! Las de los discos se hacen enteras dentro de `encolar`: `ahci.rs` reparte cada
+//! una en una tanda que llena la cola del disco y espera a que termine. Las de
+//! las unidades ATAPI, que pueden durar minutos, van en otro hilo (`paquetes`).
 
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::sync::atomic::Ordering;
 
 use biblioteca::{Aparato, eprintln};
 use biblioteca::interfaz::Paquete;
@@ -17,13 +19,15 @@ use controlador::familias::almacenamiento::{
     Ahorro, Aviso, CambioUnidad, ClaseFallo, Contadores, ControladorAlmacenamiento, Cruda, Datos, FalloOrden, IdUnidad, InfoUnidad, Limites,
     LimitesDescarte, Lugar, Novedades, Orden, Que, Reanudacion, Respuesta, RespuestaCruda, Sentido, Terminada, TipoUnidad, Transporte, estado, sabe,
 };
-use controlador::{Causa, Con, Contexto, Fallo, espera};
+use controlador::{Avisos, Causa, Con, Contexto, Fallo, espera};
 use controlador::pci::Dma;
 use nvme_oculto::Grupo;
 use scsi::{Accion, UnidadScsi};
 
 use crate::ahci::caliente::Suceso;
+use crate::ahci::fbs::{self, Conmutador, Pedido};
 use crate::ahci::{self, Controlador, MAX_PRD, PuertoSata, Tramo, modo_irq, tipo_disco};
+use crate::paquetes::{self, Paquetes, Tarea};
 use crate::rarezas::Rarezas;
 
 /// Cada cuánto se le pregunta a una óptica por su medio.
@@ -34,12 +38,16 @@ const SECTORES_OPTICA: u32 = 64;
 const TIPO_DESCONOCIDO: u8 = 0x1f;
 const INTEL: u16 = 0x8086;
 
-struct Unidad {
-    id: IdUnidad,
-    info: InfoUnidad,
-    /// Lo SCSI de una ATAPI.
-    scsi: Option<UnidadScsi>,
+pub struct Unidad {
+    pub id: IdUnidad,
+    pub info: InfoUnidad,
+    /// Lo SCSI de una ATAPI, mientras no lo tenga su hilo.
+    pub scsi: Option<UnidadScsi>,
     ultimo_medio: Instante,
+    /// Su hilo, si es ATAPI. Sin él, sus órdenes se esperan aquí.
+    pub paquetes: Option<Paquetes>,
+    /// El servicio ya sabe de ella.
+    pub anunciada: bool,
 }
 
 pub struct Ahci {
@@ -47,33 +55,59 @@ pub struct Ahci {
     /// que ella para soltarse primero: al irse, ella apaga el bus maestro.
     ocultos: Option<Grupo>,
     controlador: Controlador,
+    conmutador: Conmutador,
+    /// Lecturas y escrituras de aparatos de un multiplicador, hasta `empujar`.
+    juntas: Vec<Orden>,
     dma: Dma,
     unidades: Vec<Unidad>,
     siguiente: IdUnidad,
     novedades: Novedades,
     ausente: bool,
     suspendido: bool,
+    avisos: Avisos,
+    /// Terminó de arrancar: lo que llegue después se reconoce en su hilo.
+    en_marcha: bool,
 }
 
-// SEGURIDAD: los `Rc` y las celdas de `ahci` se comparten solo entre el
-// controlador y sus puertos, que van todos dentro de este valor y ninguna
-// función los deja salir: pasan juntos de un hilo a otro y se usan de a uno.
-unsafe impl Send for Ahci {}
+/// Los puertos que estén en otro hilo vuelven antes de que el controlador se
+/// detenga y se suelte su memoria.
+impl Drop for Ahci {
+    fn drop(&mut self) {
+        for q in self.unidades.iter().filter_map(|u| u.paquetes.as_ref()) {
+            q.terminar();
+        }
+        paquetes::traer(&mut self.controlador, &mut self.unidades, &mut self.novedades);
+    }
+}
 
 fn fallo(f: ahci::Fallo) -> Fallo {
     Fallo::nuevo(Causa::Sistema(f.error), format!("{}", f))
 }
 
 pub fn iniciar(contexto: Contexto) -> Result<Ahci, Fallo> {
-    let Contexto { nombre, aparato, identidad, dato, .. } = contexto;
+    let Contexto { nombre, aparato, identidad, dato, avisos, .. } = contexto;
     let aparato = aparato.pci()?;
     // Fabricante y aparato: los dos primeros valores de una identidad PCI.
     let rarezas = Rarezas::de(dato, identidad.valores[0] as u16, identidad.valores[1] as u16);
     let mut controlador = Controlador::abrir(aparato, &nombre, rarezas).map_err(fallo)?;
     let dma = Dma::nuevo(controlador.aparato(), rarezas.bits(controlador.comp.s64a))?;
     let ocultos = if identidad.valores[0] as u16 == INTEL { abrir_ocultos(&mut controlador, &dma) } else { None };
-    let mut a = Ahci { controlador, dma, ocultos, unidades: Vec::new(), siguiente: 1, novedades: Novedades::default(), ausente: false, suspendido: false };
+    let mut a = Ahci {
+        ocultos,
+        controlador,
+        conmutador: Conmutador::default(),
+        juntas: Vec::new(),
+        dma,
+        unidades: Vec::new(),
+        siguiente: 1,
+        novedades: Novedades::default(),
+        ausente: false,
+        suspendido: false,
+        avisos,
+        en_marcha: false,
+    };
     a.anunciar();
+    a.en_marcha = true;
     a.recoger_ocultos();
     Ok(a)
 }
@@ -104,7 +138,7 @@ impl Ahci {
 
     /// Anuncia los puertos que todavía no tienen unidad.
     fn anunciar(&mut self) {
-        let aviso = match self.controlador.comp.modo_interrupcion.get() {
+        let aviso = match self.controlador.comp.modo_interrupcion.load(Ordering::SeqCst) {
             modo_irq::MSIX => Aviso::MsiX,
             modo_irq::MSI => Aviso::Msi,
             modo_irq::LINEA => Aviso::Linea,
@@ -115,27 +149,37 @@ impl Ahci {
             self.siguiente = self.siguiente.wrapping_add(1).max(1);
             p.unidad = id;
             let base = InfoUnidad { aviso, ..info_de(p) };
-            let mut u = Unidad { id, info: base.clone(), scsi: None, ultimo_medio: Instante::ahora() };
+            let mut u = Unidad { id, info: base, scsi: None, ultimo_medio: Instante::ahora(), paquetes: Paquetes::nuevos(p, &self.avisos), anunciada: true };
+            if self.en_marcha && let Some(q) = &mut u.paquetes {
+                // Se anuncia cuando su hilo la reconozca.
+                q.poner(Tarea::Reconocer);
+                u.anunciada = false;
+                self.unidades.push(u);
+                continue;
+            }
             if p.atapi().is_some() {
-                let rarezas = scsi::Rarezas { modo10: true, sin_ata: true, ..scsi::Rarezas::default() };
-                match UnidadScsi::descubrir(p, base, rarezas, 0) {
-                    Ok(Some(s)) => {
-                        u.info = s.info.clone();
-                        u.scsi = Some(s);
-                    }
-                    Ok(None) => u.info.notas.push(String::from("INQUIRY dice que no hay nada en la unidad")),
-                    Err(f) => {
-                        let texto = format!("no se pudo reconocer la unidad ATAPI: {}", f);
-                        eprintln!("{}: {}", p.nombre(), texto);
-                        p.anotar_externo(texto.clone());
-                        u.info.estado |= estado::CAIDA;
-                        u.info.notas.push(texto);
-                    }
-                }
+                (u.info, u.scsi) = descubrir(p, u.info);
             }
             self.novedades.cambios.push(CambioUnidad::Nueva { id, info: Box::new(u.info.clone()) });
             self.unidades.push(u);
         }
+        self.seguir();
+    }
+
+    /// Recoge lo de los otros hilos y les da lo que sigue.
+    fn seguir(&mut self) {
+        for id in paquetes::seguir(&mut self.controlador, &mut self.unidades, &mut self.novedades) {
+            self.revisar_estado(id);
+        }
+    }
+
+    /// Los puertos que están en otros hilos, de vuelta: lo que no sea una orden
+    /// del servicio se corta.
+    fn traer(&mut self) {
+        for q in self.unidades.iter().filter_map(|u| u.paquetes.as_ref()) {
+            q.cortar();
+        }
+        paquetes::traer(&mut self.controlador, &mut self.unidades, &mut self.novedades);
     }
 
     /// Pasa lo que tengan los NVMe escondidos.
@@ -145,6 +189,11 @@ impl Ahci {
         self.novedades.cambios.extend(n.cambios);
         self.novedades.terminadas.extend(n.terminadas);
         self.novedades.ofrecidos.extend(n.ofrecidos);
+    }
+
+    /// Lo último que se supo de una unidad cuyo puerto está en otro hilo.
+    fn vista(&self, id: IdUnidad) -> Option<&(Contadores, Vec<String>)> {
+        self.unidades.iter().find(|u| u.id == id)?.paquetes.as_ref().map(|q| q.vista())
     }
 
     /// El grupo de los NVMe escondidos, si la unidad es suya.
@@ -169,11 +218,7 @@ impl Ahci {
         let ausente = || FalloOrden::nuevo(ClaseFallo::Ausente, format!("la unidad {} ya no está", orden.unidad));
         let p = self.controlador.puertos.iter_mut().find(|p| p.unidad == orden.unidad).ok_or_else(ausente)?;
         let u = self.unidades.iter_mut().find(|u| u.id == orden.unidad).ok_or_else(ausente)?;
-        let tramos: Vec<Tramo> = match &orden.datos {
-            Datos::Ninguno => Vec::new(),
-            Datos::Dma(t) => t.iter().map(|t| Tramo { bus: t.bus, largo: t.largo as u64 }).collect(),
-            Datos::Bytes(_) => return Err(FalloOrden::nuevo(ClaseFallo::Argumento, "este controlador quiere los datos en memoria de DMA")),
-        };
+        let tramos = tramos_de(&orden.datos)?;
         if let Some(s) = &mut u.scsi {
             return hacer_paquete(p, s, orden, &tramos);
         }
@@ -205,9 +250,43 @@ impl Ahci {
         }
     }
 
+    /// Hace las que esperaban en `juntas`: a la vez las que se pueda.
+    fn soltar_juntas(&mut self) {
+        if self.juntas.is_empty() {
+            return;
+        }
+        let juntas = core::mem::take(&mut self.juntas);
+        let pedidos: Vec<Pedido> = juntas
+            .iter()
+            .map(|o| {
+                let (escribir, lba, sectores, forzar) = match o.que {
+                    Que::Leer { lba, sectores } => (false, lba, sectores, false),
+                    Que::Escribir { lba, sectores, fua } => (true, lba, sectores, fua),
+                    _ => (false, 0, 0, false),
+                };
+                // Sin tramos buenos no entra en ninguna tanda, y `hacer` dice por qué.
+                let (sectores, tramos) = tramos_de(&o.datos).map_or((0, Vec::new()), |t| (u64::from(sectores), t));
+                Pedido { unidad: o.unidad, escribir, lba, sectores, forzar, tramos }
+            })
+            .collect();
+        let hechas = self.conmutador.hacer(&mut self.controlador, &pedidos);
+        for (orden, hecha) in juntas.into_iter().zip(hechas) {
+            let resultado = if hecha { Ok(Respuesta::Movidos(orden.datos.largo() as u64)) } else { self.hacer(&orden) };
+            self.revisar_estado(orden.unidad);
+            self.novedades.terminadas.push(Terminada { id: orden.id, resultado, datos: orden.datos });
+        }
+    }
+
     /// Pregunta por el medio de las ópticas que hace rato no se miran.
     fn revisar_medios(&mut self) {
         for u in &mut self.unidades {
+            if let Some(q) = &mut u.paquetes {
+                if u.anunciada && q.libre() && u.ultimo_medio.transcurrido() >= ESPERA_MEDIO && matches!(u.info.tipo, TipoUnidad::Optica | TipoUnidad::Disco) {
+                    u.ultimo_medio = Instante::ahora();
+                    q.poner(Tarea::Medio);
+                }
+                continue;
+            }
             let Some(s) = &mut u.scsi else { continue };
             if u.ultimo_medio.transcurrido() < ESPERA_MEDIO || !matches!(s.info.tipo, TipoUnidad::Optica | TipoUnidad::Disco) {
                 continue;
@@ -240,12 +319,57 @@ impl Ahci {
             match s {
                 Suceso::Cayo(id) | Suceso::Volvio(id) => self.revisar_estado(id),
                 Suceso::SeFue(id, motivo) => {
-                    self.unidades.retain(|u| u.id != id);
+                    if let Some(i) = self.unidades.iter().position(|u| u.id == id) {
+                        let mut u = self.unidades.remove(i);
+                        if let Some(q) = &mut u.paquetes {
+                            q.vaciar(&motivo, &mut self.novedades);
+                        }
+                        if !u.anunciada {
+                            continue;
+                        }
+                    }
                     self.novedades.cambios.push(CambioUnidad::Retirada { id, motivo });
                 }
             }
         }
         self.anunciar();
+    }
+}
+
+pub fn tramos_de(datos: &Datos) -> Result<Vec<Tramo>, FalloOrden> {
+    match datos {
+        Datos::Ninguno => Ok(Vec::new()),
+        Datos::Dma(t) => Ok(t.iter().map(|t| Tramo { bus: t.bus, largo: t.largo as u64 }).collect()),
+        Datos::Bytes(_) => Err(FalloOrden::nuevo(ClaseFallo::Argumento, "este controlador quiere los datos en memoria de DMA")),
+    }
+}
+
+/// Reconoce una unidad ATAPI. Con un fallo la deja anotada como caída.
+pub fn descubrir(p: &mut PuertoSata, base: InfoUnidad) -> (InfoUnidad, Option<UnidadScsi>) {
+    let mut info = base.clone();
+    let rarezas = scsi::Rarezas { modo10: true, sin_ata: true, ..scsi::Rarezas::default() };
+    match UnidadScsi::descubrir(p, base, rarezas, 0) {
+        Ok(Some(s)) => return (s.info.clone(), Some(s)),
+        Ok(None) => info.notas.push(String::from("INQUIRY dice que no hay nada en la unidad")),
+        Err(f) => {
+            let texto = format!("no se pudo reconocer la unidad ATAPI: {}", f);
+            eprintln!("{}: {}", p.nombre(), texto);
+            p.anotar_externo(texto.clone());
+            info.estado |= estado::CAIDA;
+            info.notas.push(texto);
+        }
+    }
+    (info, None)
+}
+
+pub fn contadores_de(p: &PuertoSata) -> Contadores {
+    Contadores {
+        ordenes: p.comandos,
+        errores: p.errores,
+        recuperaciones: p.recuperaciones,
+        sectores_leidos: p.sectores_leidos,
+        sectores_escritos: p.sectores_escritos,
+        ..Contadores::default()
     }
 }
 
@@ -325,7 +449,7 @@ fn info_de(p: &PuertoSata) -> InfoUnidad {
 }
 
 /// Una orden a una unidad ATAPI, con los reintentos que diga su sentido.
-fn hacer_paquete(p: &mut PuertoSata, s: &UnidadScsi, orden: &Orden, tramos: &[Tramo]) -> Result<Respuesta, FalloOrden> {
+pub fn hacer_paquete(p: &mut PuertoSata, s: &UnidadScsi, orden: &Orden, tramos: &[Tramo]) -> Result<Respuesta, FalloOrden> {
     if matches!(orden.que, Que::Salud) {
         return s.salud(p).map(|s| Respuesta::Salud(Box::new(s)));
     }
@@ -374,6 +498,7 @@ impl Comun for Ahci {
     /// hacen de a una.
     fn suspender(&mut self) -> Vec<String> {
         self.suspendido = true;
+        self.traer();
         let mut hecho = Vec::new();
         for p in self.controlador.puertos.iter_mut().filter(|p| p.usable() && p.sucio) {
             let texto = match p.vaciar() {
@@ -395,6 +520,7 @@ impl Comun for Ahci {
 
     fn reanudar(&mut self) -> Result<Reanudacion, Fallo> {
         self.suspendido = false;
+        self.traer();
         let r = match self.controlador.reanudar() {
             Ok(r) => r,
             Err(f) => {
@@ -438,6 +564,18 @@ impl ControladorAlmacenamiento for Ahci {
             self.recoger_ocultos();
             return r;
         }
+        if !self.ausente
+            && let Some(q) = self.unidades.iter_mut().find(|u| u.id == orden.unidad).and_then(|u| u.paquetes.as_mut())
+        {
+            q.poner(Tarea::Orden(orden));
+            self.seguir();
+            return Ok(());
+        }
+        if !self.ausente && matches!(orden.que, Que::Leer { .. } | Que::Escribir { .. }) && fbs::puede(&self.controlador, orden.unidad) {
+            self.juntas.push(orden);
+            return Ok(());
+        }
+        self.soltar_juntas();
         let resultado = self.hacer(&orden);
         self.revisar_estado(orden.unidad);
         self.novedades.terminadas.push(Terminada { id: orden.id, resultado, datos: orden.datos });
@@ -445,13 +583,16 @@ impl ControladorAlmacenamiento for Ahci {
     }
 
     fn empujar(&mut self) {
+        self.soltar_juntas();
         if let Some(g) = &mut self.ocultos {
             g.empujar();
         }
     }
 
-    /// Nadie pide avisos en el puerto: las órdenes se esperan donde se mandan.
-    fn atender(&mut self, _numero: u32, _paquete: &Paquete) {}
+    /// Solo avisan los hilos de las ATAPI: lo demás se espera donde se manda.
+    fn atender(&mut self, _numero: u32, _paquete: &Paquete) {
+        self.seguir();
+    }
 
     fn revisar(&mut self) {
         if self.suspendido || self.ausente {
@@ -461,8 +602,10 @@ impl ControladorAlmacenamiento for Ahci {
             self.ausente = true;
             return;
         }
+        self.seguir();
         self.vigilar();
         self.revisar_medios();
+        self.seguir();
         if let Some(g) = &mut self.ocultos {
             g.revisar();
         }
@@ -484,7 +627,12 @@ impl ControladorAlmacenamiento for Ahci {
     }
 
     fn cancelar(&mut self, id: u64) -> Result<(), Fallo> {
-        // Las de los puertos terminan dentro de `encolar`.
+        for q in self.unidades.iter_mut().filter_map(|u| u.paquetes.as_mut()) {
+            if q.cancelar(id, &mut self.novedades) {
+                return Ok(());
+            }
+        }
+        // Las de los discos terminan dentro de `encolar`.
         let r = self.ocultos.as_mut().map_or_else(|| Err(Fallo::no_soportado("cancelar una orden")), |g| g.cancelar(id));
         self.recoger_ocultos();
         r
@@ -495,6 +643,13 @@ impl ControladorAlmacenamiento for Ahci {
             let r = g.reiniciar_unidad(id);
             self.recoger_ocultos();
             return r;
+        }
+        if let Some(q) = self.unidades.iter_mut().find(|u| u.id == id).and_then(|u| u.paquetes.as_mut()) {
+            // En su hilo: cómo salió queda en el estado y en el registro.
+            q.cortar();
+            q.poner(Tarea::Reiniciar);
+            self.seguir();
+            return Ok(());
         }
         let p = self.puerto(id).ok_or_else(|| Fallo::ausente("la unidad"))?;
         let fin = p.reiniciar().map_err(fallo);
@@ -507,6 +662,9 @@ impl ControladorAlmacenamiento for Ahci {
             let r = g.ahorrar(id, cuanto);
             self.recoger_ocultos();
             return r;
+        }
+        if self.unidades.iter().any(|u| u.id == id && u.paquetes.is_some()) {
+            return Err(Fallo::no_soportado("el ahorro de energía de una unidad que no es un disco ATA"));
         }
         let p = self.puerto(id).ok_or_else(|| Fallo::ausente("la unidad"))?;
         if !p.usable() {
@@ -529,20 +687,19 @@ impl ControladorAlmacenamiento for Ahci {
         if let Some(g) = self.ocultos.as_ref().filter(|_| Grupo::es_suya(id)) {
             return g.contadores(id);
         }
-        self.controlador.puertos.iter().find(|p| p.unidad == id).map_or_else(Contadores::default, |p| Contadores {
-            ordenes: p.comandos,
-            errores: p.errores,
-            recuperaciones: p.recuperaciones,
-            sectores_leidos: p.sectores_leidos,
-            sectores_escritos: p.sectores_escritos,
-            ..Contadores::default()
-        })
+        match self.controlador.puertos.iter().find(|p| p.unidad == id) {
+            Some(p) => contadores_de(p),
+            None => self.vista(id).map(|v| v.0.clone()).unwrap_or_default(),
+        }
     }
 
     fn registro(&self, id: IdUnidad) -> Vec<String> {
         if let Some(g) = self.ocultos.as_ref().filter(|_| Grupo::es_suya(id)) {
             return g.registro(id);
         }
-        self.controlador.puertos.iter().find(|p| p.unidad == id).map(|p| p.registro.clone()).unwrap_or_default()
+        match self.controlador.puertos.iter().find(|p| p.unidad == id) {
+            Some(p) => p.registro.clone(),
+            None => self.vista(id).map(|v| v.1.clone()).unwrap_or_default(),
+        }
     }
 }

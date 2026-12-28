@@ -46,6 +46,8 @@ pub struct Entregas {
     pub usb: Option<Canal>,
     /// Conexión con `disco` que puede escribir.
     pub disco: Option<Canal>,
+    /// Conexión con `capas` que puede escribir.
+    pub capas: Option<Canal>,
     /// El disco desde el que arrancó Nuvarok.
     pub arranque: Option<archivos::discos::Origen>,
 }
@@ -227,6 +229,7 @@ impl Ancla {
         }
         // Al soltar el canal, quien vigila retira lo que dio.
         s.dado.vigias.retain(|(p, _)| abiertas & p == *p);
+        s.dado.unidades.retain(|(p, _)| abiertas & p == *p);
         if abiertas & proteccion::BASE == 0 {
             for (_, p) in core::mem::take(&mut s.dado.procesos) {
                 // `EstadoIncorrecto`: el proceso ya terminó.
@@ -644,12 +647,54 @@ impl Ancla {
                 let (canal, vida) = opticas::entregar(self.discos.internos(), &self.archivos, id, entera, desmontar)?;
                 let sesion = self.sesiones.de(conexion);
                 let dadas = &mut self.sesiones.sesion(sesion).dado.unidades;
-                dadas.retain(|v| v.leer().err() != Some(Error::ParCerrado));
-                dadas.push(vida);
+                dadas.retain(|v| v.1.leer().err() != Some(Error::ParCerrado));
+                dadas.push((if entera { proteccion::DISCOS } else { 0 }, vida));
                 if entera {
                     self.anotar(conexion, &format!("tomó la unidad {}", id));
                 }
                 return Ok(canal.into());
+            }
+            orden::RAID => {
+                let (grupos, fallos) = self.discos.raid()?;
+                e.u32(grupos.len() as u32);
+                for g in &grupos {
+                    g.escribir(&mut e);
+                }
+                e.textos(&fallos);
+            }
+            orden::RAID_ARMAR => {
+                let (disco, volumen, opciones) = (l.u32()?, l.texto()?, l.u32()?);
+                self.exigir(conexion, proteccion::DISCOS, "armar un RAID")?;
+                let hechos = self.discos.raid_armar(&self.archivos, disco, &volumen, opciones).map_err(|f| self.si_negada(conexion, f))?;
+                self.anotar(conexion, &format!("armó el RAID del disco {}: {}", disco, hechos.join(", ")));
+                e.textos(&hechos);
+            }
+            orden::RAID_SOLTAR => {
+                let nodo = l.u32()?;
+                self.exigir(conexion, proteccion::DISCOS, "soltar un RAID")?;
+                self.discos.raid_soltar(&self.archivos, nodo).map_err(|f| self.si_negada(conexion, f))?;
+                self.anotar(conexion, &format!("soltó el volumen de RAID {}", nodo));
+            }
+            orden::RAID_AGREGAR => {
+                let (nodo, disco) = (l.u32()?, l.u32()?);
+                self.exigir(conexion, proteccion::DISCOS, "darle un disco a un RAID")?;
+                // Se borra entero: también lo que arranque desde él.
+                if self.discos.toca_el_arranque(disco, 0, u64::MAX)? {
+                    self.exigir(conexion, proteccion::ARRANQUE, "darle a un RAID un disco que arranca la máquina")?;
+                }
+                self.discos.raid_agregar(&self.archivos, nodo, disco).map_err(|f| self.si_negada(conexion, f))?;
+                self.anotar(conexion, &format!("sumó el disco {} al volumen de RAID {}", disco, nodo));
+            }
+            orden::RAID_SACAR => {
+                let (nodo, miembro) = (l.u32()?, l.u32()?);
+                self.exigir(conexion, proteccion::DISCOS, "sacar un disco de un RAID")?;
+                self.discos.raid_sacar(nodo, miembro)?;
+                self.anotar(conexion, &format!("sacó el miembro {} del volumen de RAID {}", miembro, nodo));
+            }
+            orden::RAID_COMPROBAR => {
+                let (nodo, reparar) = (l.u32()?, l.u32()? != 0);
+                self.exigir(conexion, proteccion::DISCOS, "comprobar un RAID")?;
+                self.discos.raid_comprobar(nodo, reparar)?;
             }
             orden::VIGIA => {
                 let p = l.u32()?;
@@ -663,6 +708,16 @@ impl Ancla {
                 vigias.retain(|v| v.1.leer().err() != Some(Error::ParCerrado));
                 vigias.push((p, mio));
                 return Ok(suyo.into());
+            }
+            orden::CAPAS => {
+                if self.primera != Some(conexion) {
+                    let f = Fallo::nuevo(Error::SinDerechos, "la conexión con capas solo se le da al ancla por la primera conexión");
+                    return Err(self.negar(conexion, f));
+                }
+                let nueva = if manijas.is_empty() { None } else { Some(capas::Cliente::nuevo(canal_adjunto(manijas)?)) };
+                let perdido = self.discos.cambiar_capas(nueva, &self.archivos);
+                self.anotar(conexion, &format!("cambió de capas: {}", if perdido.is_empty() { String::from("no había nada armado") } else { perdido.join("; ") }));
+                e.textos(&perdido);
             }
             orden::CONFIGURACION => {
                 if self.primera != Some(conexion) {
@@ -785,7 +840,7 @@ pub fn servir(e: Entregas) -> i64 {
             return -(e as i64);
         }
     };
-    let discos = Discos::nuevos(e.usb.map(usb::Cliente::nuevo), e.disco.map(disco::Cliente::nuevo), e.arranque);
+    let discos = Discos::nuevos(e.usb.map(usb::Cliente::nuevo), e.disco.map(disco::Cliente::nuevo), e.capas.map(capas::Cliente::nuevo), e.arranque);
     if let Some(a) = &discos.avisos
         && let Err(e) = servidor.observar(a.canal(), CLAVE_USB, senales::LEGIBLE | senales::PAR_CERRADO)
     {
