@@ -189,7 +189,11 @@ pub fn servir(canal: Canal, administrador: Canal, catalogo: Arc<Catalogo>, equip
         energia,
         gestor,
         equipos: Vec::new(),
-        camaras: Camaras { placa: leer_placa(equipo), ..Camaras::default() },
+        camaras: {
+            let mut c = Camaras::default();
+            c.placa = leer_placa(equipo);
+            c
+        },
         tv: Television::default(),
         conexiones: Vec::new(),
         suscriptores: Vec::new(),
