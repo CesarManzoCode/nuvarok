@@ -716,6 +716,11 @@ impl Atender for Servicio {
                 self.guardadas.borrow_mut().despertar = nivel;
                 self.escribir_guardadas()?;
             }
+            operacion::PREFERENCIAS => {
+                let g = self.guardadas.borrow();
+                e.u32(g.ahorro);
+                e.u32(g.despertar);
+            }
             operacion::ALMACEN => {
                 if !self.duenas.contains(&conexion) {
                     return Err(Fallo::nuevo(Error::SinDerechos, "el almacén solo lo da quien arrancó el servicio"));

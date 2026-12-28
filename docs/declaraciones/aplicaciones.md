@@ -80,7 +80,7 @@ JPEG, PNG, raster de impresora y texto, hasta 128 MiB (2026-12-27, escrito, sin 
 
 **Wi-Fi** (`ventana_wifi.rs`): redes a la vista con señal, banda y seguridad; guardadas y
 sus ajustes; formularios para redes con contraseña, ocultas y 802.1X; punto de acceso y
-quién está unido; encender, país, ahorro y detalles. Los fallos se dicen en claro y enteros
+quién está unido; encender, país, energía (ahorro y despertar por la red) y detalles. Los fallos se dicen en claro y enteros
 en «Detalles»; sin tarjeta, lo dice. Ver [wifi](wifi.md).
 
 **Datos móviles** (`ventana_modem.rs`): estado, operador y señal; PIN y PUK, conectar con su

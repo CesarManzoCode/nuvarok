@@ -76,6 +76,8 @@ pub mod operacion {
     /// `u32`: con el equipo dormido, no hacer caso de la red (0) o que lo despierte un
     /// paquete mágico (1), en las tarjetas que saben.
     pub const DESPERTAR: u32 = 26;
+    /// → `u32` del ahorro y `u32` de `DESPERTAR`: lo puesto para todas las tarjetas.
+    pub const PREFERENCIAS: u32 = 27;
 }
 
 /// Lo que dice un `Aviso`.
