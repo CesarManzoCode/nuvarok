@@ -9,6 +9,7 @@ use controlador::{Con, Fallo};
 
 use crate::bytes::{Escritor, u32_en};
 use crate::buzon::Buzon;
+use crate::tplg::ConfigHw;
 
 const GLB_RESPUESTA: u32 = 0x1 << 28;
 const GLB_TPLG: u32 = 0x3 << 28;
@@ -223,6 +224,25 @@ pub fn dai_config(tipo: u32, indice: u32, formato: u16, banderas: u8, parametros
     mensaje(DAI_CONFIGURAR, &e.fin())
 }
 
+/// El campo `format` de `DAI_CONFIG` para un enlace serie, como lo dice su
+/// configuración: protocolo, inversión de relojes y quién los pone.
+pub fn formato_dai(c: &ConfigHw) -> u16 {
+    // Quién provee BCLK y FSYNC, visto desde el códec.
+    let relojes: u32 = match (c.codec_consume_bclk, c.codec_consume_fsync) {
+        (false, false) => 0,
+        (true, false) => 2,
+        (false, true) => 3,
+        (true, true) => 4,
+    };
+    let inversion: u32 = match (c.bclk_invertido, c.fsync_invertido) {
+        (false, false) => 0,
+        (false, true) => 2,
+        (true, false) => 3,
+        (true, true) => 4,
+    };
+    ((c.formato & 0xf) | (inversion << 8) | (relojes << 12)) as u16
+}
+
 /// Los parámetros de un flujo del anfitrión.
 #[derive(Clone, Copy, Default)]
 pub struct Parametros {
@@ -241,6 +261,8 @@ pub struct Parametros {
     pub bytes_periodo: u32,
     /// Si el DSP no debe escribir la posición en el buzón.
     pub sin_posicion: bool,
+    /// Que la escriba cada periodo, sin que se le pida.
+    pub posicion_continua: bool,
 }
 
 /// `PCM_PARAMS`; la respuesta dice dónde escribe el DSP la posición.
@@ -267,7 +289,7 @@ pub fn pcm_parametros(b: &mut dyn Buzon, p: &Parametros) -> Result<u32, Fallo> {
         .u16(p.bytes_muestra)
         .u32(p.bytes_periodo)
         .u16(u16::from(p.sin_posicion))
-        .u8(0)
+        .u8(u8::from(p.posicion_continua))
         .u8(0)
         .u16(0)
         .ceros(2);

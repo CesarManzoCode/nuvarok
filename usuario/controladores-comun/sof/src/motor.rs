@@ -9,6 +9,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use controlador::fallo::Causa;
+use controlador::familias::sonido::{FRECUENCIAS, Modo};
 use controlador::{Con, Fallo};
 
 use crate::bytes::Escritor;
@@ -75,6 +76,12 @@ pub trait Plataforma {
         Err(Fallo::no_soportado(&format!("el DAI {} en esta plataforma", dai.tipo)))
     }
 
+    /// IPC 3: el anfitrión no tiene un DMA propio del que leer la posición y la
+    /// toma del buzón, donde el DSP la va escribiendo.
+    fn posicion_continua(&self) -> bool {
+        false
+    }
+
     fn dai4(&mut self, dai: &Dai<'_>, formato_enlace: &ipc4::Formato) -> Result<Pasarela, Fallo> {
         let _ = formato_enlace;
         Err(Fallo::no_soportado(&format!("el DAI {} en esta plataforma", dai.tipo)))
@@ -115,6 +122,8 @@ struct Activo {
     formato: FormatoPcm,
     host: Anfitrion,
     corriendo: bool,
+    /// IPC 3: dónde escribe el DSP la posición, dentro de la zona de flujos.
+    posicion: u32,
 }
 
 /// El estado de un componente creado.
@@ -125,6 +134,36 @@ struct Hecho {
     modulo: u16,
     /// IPC 4: el formato con que se creó, para los que vienen detrás.
     salida: ipc4::Formato,
+}
+
+/// Los modos que admite un PCM de la topología: 16 y 32 bits.
+pub fn modos(p: &Punto) -> Vec<Modo> {
+    const S16: u64 = 1 << 2;
+    const S32: u64 = 1 << 10;
+    let mut profundidades = 0;
+    if p.formatos & S16 != 0 || p.formatos == 0 {
+        profundidades |= 1 << 1;
+    }
+    if p.formatos & S32 != 0 {
+        profundidades |= 1 << 4;
+    }
+    let desde = p.canales_min.clamp(1, 8);
+    let hasta = p.canales_max.clamp(desde, 8);
+    (desde..=hasta).map(|canales| Modo { canales, frecuencias: mascara_frecuencias(p.frecuencias), profundidades }).collect()
+}
+
+fn mascara_frecuencias(alsa: u32) -> u32 {
+    // Los bits de ALSA, por frecuencia.
+    const ALSA: [u32; 13] = [5512, 8000, 11025, 16000, 22050, 32000, 44100, 48000, 64000, 88200, 96000, 176400, 192000];
+    let mut m = 0;
+    for (i, f) in ALSA.iter().enumerate() {
+        if alsa & (1 << i) != 0
+            && let Some(j) = FRECUENCIAS.iter().position(|x| x == f)
+        {
+            m |= 1 << j;
+        }
+    }
+    if m == 0 { 1 << 6 } else { m }
 }
 
 pub struct Motor {
@@ -309,7 +348,7 @@ impl Motor {
             .copied()
             .find(|&i| self.topologia.widgets.get(i).is_some_and(es_anfitrion))
             .ok_or_else(|| Fallo::protocolo("el camino no tiene extremo de anfitrión"))?;
-        let activo = Activo { camino, captura, anfitrion, formato, host, corriendo: false };
+        let mut activo = Activo { camino, captura, anfitrion, formato, host, corriendo: false, posicion: 0 };
         let id = match self.activos.iter().position(Option::is_none) {
             Some(i) => i,
             None => {
@@ -317,7 +356,11 @@ impl Motor {
                 self.activos.len() - 1
             }
         };
-        let r = if self.modulos.is_some() { self.montar4(b, p, &activo) } else { self.montar3(b, p, &activo) };
+        let r = if self.modulos.is_some() {
+            self.montar4(b, p, &activo)
+        } else {
+            self.montar3(b, p, &activo).map(|posicion| activo.posicion = posicion)
+        };
         match r {
             Ok(()) => {
                 self.activos[id] = Some(activo);
@@ -421,7 +464,8 @@ impl Motor {
         Ok(())
     }
 
-    fn montar3(&mut self, b: &mut dyn Buzon, p: &mut dyn Plataforma, a: &Activo) -> Result<(), Fallo> {
+    /// Devuelve dónde escribirá el DSP la posición.
+    fn montar3(&mut self, b: &mut dyn Buzon, p: &mut dyn Plataforma, a: &Activo) -> Result<u32, Fallo> {
         let mut nuevos = Vec::new();
         for &i in &a.camino {
             if !self.hechos.contains_key(&i) {
@@ -498,11 +542,17 @@ impl Motor {
             bytes_validos: f.validos.div_ceil(8) as u16,
             bytes_muestra: (f.contenedor / 8) as u16,
             bytes_periodo: a.host.bytes_periodo,
-            // La posición se lee del DMA del anfitrión.
-            sin_posicion: true,
+            // Con DMA propio del anfitrión, la posición se lee de él.
+            sin_posicion: !p.posicion_continua(),
+            posicion_continua: p.posicion_continua(),
         };
-        ipc3::pcm_parametros(b, &posicion)?;
-        Ok(())
+        ipc3::pcm_parametros(b, &posicion)
+    }
+
+    /// IPC 3: dónde escribe el DSP la posición de ese flujo, desde el principio
+    /// de la zona de flujos.
+    pub fn posicion_buzon(&self, id: usize) -> Option<u32> {
+        self.activo(id).ok().map(|a| a.posicion)
     }
 
     // --- IPC 4 ------------------------------------------------------------------------------------

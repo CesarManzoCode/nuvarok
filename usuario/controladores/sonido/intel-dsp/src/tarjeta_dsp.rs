@@ -30,7 +30,7 @@ use codecs_soc::Medios;
 use codecs_soc::maquina::Maquina;
 use controlador::familias::Comun;
 use controlador::familias::sonido::{
-    CodecSonido, Destino, Enlace, EnlaceDigital, EnlaceI2s, FRECUENCIAS, FlujoAbierto, Formato, FormatoI2s, Hijo, Modo,
+    CodecSonido, Destino, Enlace, EnlaceDigital, EnlaceI2s, FlujoAbierto, Formato, FormatoI2s, Hijo, Modo,
     Novedad, OrdenCanales, PedidoFlujo, Posicion, Presencia, Punto, Reanudacion, Sentido, TarjetaSonido, TipoPunto,
     hijo_soundwire, soundwire,
 };
@@ -175,36 +175,6 @@ fn ventanas(puerta: &mut Puerta, m: &[u8]) {
         }
         en += largo;
     }
-}
-
-fn mascara_frecuencias(alsa: u32) -> u32 {
-    // Los bits de ALSA, por frecuencia.
-    const ALSA: [u32; 13] = [5512, 8000, 11025, 16000, 22050, 32000, 44100, 48000, 64000, 88200, 96000, 176400, 192000];
-    let mut m = 0;
-    for (i, f) in ALSA.iter().enumerate() {
-        if alsa & (1 << i) != 0
-            && let Some(j) = FRECUENCIAS.iter().position(|x| x == f)
-        {
-            m |= 1 << j;
-        }
-    }
-    if m == 0 { 1 << 6 } else { m }
-}
-
-/// Los modos que admite un PCM de la topología: 16 y 32 bits.
-fn modos(p: &sof::motor::Punto) -> Vec<Modo> {
-    const S16: u64 = 1 << 2;
-    const S32: u64 = 1 << 10;
-    let mut profundidades = 0;
-    if p.formatos & S16 != 0 || p.formatos == 0 {
-        profundidades |= 1 << 1;
-    }
-    if p.formatos & S32 != 0 {
-        profundidades |= 1 << 4;
-    }
-    let desde = p.canales_min.clamp(1, 8);
-    let hasta = p.canales_max.clamp(desde, 8);
-    (desde..=hasta).map(|canales| Modo { canales, frecuencias: mascara_frecuencias(p.frecuencias), profundidades }).collect()
 }
 
 fn enlace_i2s(c: &ConfigHw, captura: bool) -> EnlaceI2s {
@@ -987,7 +957,7 @@ impl TarjetaSonido for TarjetaDsp {
     }
 
     fn modos_enlace(&self, puerto: u32, sentido: Sentido) -> Vec<Modo> {
-        self.punto_para(puerto, sentido == Sentido::Entrada).and_then(|i| self.puntos.get(i)).map_or(Vec::new(), modos)
+        self.punto_para(puerto, sentido == Sentido::Entrada).and_then(|i| self.puntos.get(i)).map_or(Vec::new(), sof::motor::modos)
     }
 
     fn puntos(&self) -> Vec<Punto> {
@@ -1005,7 +975,7 @@ impl TarjetaSonido for TarjetaDsp {
                 utilizable: self.vivo,
                 aviso: if self.vivo { String::new() } else { String::from("el DSP no está en marcha") },
                 detalle: format!("DMIC {} por el DSP", p.dai_indice),
-                modos: modos(p),
+                modos: sof::motor::modos(p),
                 orden: OrdenCanales::Wave,
                 tope_directo: 0,
                 recurso: None,

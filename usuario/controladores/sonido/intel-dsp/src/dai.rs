@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 use controlador::fallo::Causa;
 use controlador::Fallo;
 use sof::bytes::Escritor;
-use sof::ipc4;
+use sof::{ipc3, ipc4};
 use sof::motor::{Dai, Dai3, FormatoPcm, Pasarela, Plataforma, tipo_dai};
 use sof::tokens as tk;
 use sof::tplg::{ConfigHw, Datos, Enlace};
@@ -37,25 +37,6 @@ const DMIC_PDM: [u32; 7] = [700, 701, 702, 703, 704, 705, 706];
 const PDM_CONTROLADORES: usize = 4;
 const ALH_FRECUENCIA: u32 = 1400;
 const ALH_CANALES: u32 = 1401;
-
-/// La palabra `format` de `DAI_CONFIG`: protocolo, quién da los relojes y qué
-/// flanco va invertido.
-pub fn formato_ssp(c: &ConfigHw) -> u16 {
-    // Quién provee BCLK y FSYNC, visto desde el códec.
-    let relojes: u32 = match (c.codec_consume_bclk, c.codec_consume_fsync) {
-        (false, false) => 0,
-        (true, false) => 2,
-        (false, true) => 3,
-        (true, true) => 4,
-    };
-    let inversion: u32 = match (c.bclk_invertido, c.fsync_invertido) {
-        (false, false) => 0,
-        (false, true) => 2,
-        (true, false) => 3,
-        (true, true) => 4,
-    };
-    ((c.formato & 0xf) | (inversion << 8) | (relojes << 12)) as u16
-}
 
 fn parametros_ssp(c: &ConfigHw, d: &Datos) -> Vec<u8> {
     Escritor::nuevo()
@@ -137,7 +118,7 @@ impl Plataforma for Enlaces<'_, '_> {
             "SSP" => {
                 let enlace = enlace.ok_or_else(|| sin_config(dai))?;
                 let c = enlace.config().ok_or_else(|| sin_config(dai))?;
-                (formato_ssp(c), parametros_ssp(c, &enlace.datos))
+                (ipc3::formato_dai(c), parametros_ssp(c, &enlace.datos))
             }
             "DMIC" => (0, parametros_dmic(&enlace.ok_or_else(|| sin_config(dai))?.datos)),
             "HDA" => {

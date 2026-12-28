@@ -25,8 +25,8 @@ pub struct Acp {
 impl Acp {
     pub fn abrir(aparato: Aparato, revision: u8) -> Result<Acp, Fallo> {
         let chip = Chip::de(revision).ok_or_else(|| {
-            Fallo::no_soportado(&if (0x7d..=0x7f).contains(&revision) {
-                format!("ACP de revisión {:#04x}: solo se maneja por su DSP con firmware SOF, que no está escrito", revision)
+            Fallo::no_soportado(&if (0x7d..=0x7e).contains(&revision) {
+                format!("ACP de revisión {:#04x}: solo se maneja por su DSP, y no hay descripción publicada de esa revisión", revision)
             } else {
                 format!("ACP de revisión {:#04x}: no se conoce", revision)
             })

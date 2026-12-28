@@ -27,6 +27,67 @@ pub struct Bloque<'a> {
     pub datos: &'a [u8],
 }
 
+/// `SOF_IPC_EXT_WINDOW` y `SOF_EXT_MAN_ELEM_WINDOW`.
+const VENTANAS: u32 = 1;
+/// Lo que mide `struct sof_ipc_fw_ready`: detrás van sus datos añadidos.
+const LARGO_FW_LISTO: usize = 108;
+
+/// Una zona de la memoria compartida que declara un firmware del IPC 3.
+#[derive(Clone, Copy, Debug)]
+pub struct Ventana {
+    /// `SOF_IPC_REGION_*`: 0 hacia el DSP, 1 desde él, 3 depuración, 4 flujos.
+    pub region: u32,
+    pub id: u32,
+    pub desde: u32,
+    pub largo: u32,
+}
+
+/// Un `struct sof_ipc_window`: cabecera de 12 bytes, la cuenta y las ventanas.
+fn ventanas(e: &[u8]) -> Vec<Ventana> {
+    (0..u32_en(e, 12).min(8) as usize)
+        .map(|i| 16 + 24 * i)
+        .filter(|&en| en + 24 <= e.len())
+        .map(|en| Ventana { region: u32_en(e, en + 4), id: u32_en(e, en + 8), largo: u32_en(e, en + 16), desde: u32_en(e, en + 20) })
+        .collect()
+}
+
+/// Las ventanas de los datos añadidos a un `FW_READY`.
+pub fn ventanas_fw_listo(m: &[u8]) -> Vec<Ventana> {
+    let mut en = LARGO_FW_LISTO;
+    for _ in 0..16 {
+        let (largo, orden, tipo) = (u32_en(m, en) as usize, u32_en(m, en + 4), u32_en(m, en + 8));
+        if orden != crate::ipc3::GLB_FW_LISTO || largo < 12 {
+            break;
+        }
+        let Some(e) = m.get(en..en.saturating_add(largo)) else { break };
+        if tipo == VENTANAS {
+            return ventanas(e);
+        }
+        en += largo;
+    }
+    Vec::new()
+}
+
+/// Las ventanas del manifiesto extendido que encabeza un `.ri`.
+pub fn ventanas_manifiesto(archivo: &[u8]) -> Vec<Ventana> {
+    if u32_en(archivo, 0) != MAGIA_XMAN {
+        return Vec::new();
+    }
+    let total = (u32_en(archivo, 4) as usize).min(archivo.len());
+    let mut en = u32_en(archivo, 8) as usize;
+    while en + 8 <= total {
+        let (tipo, largo) = (u32_en(archivo, en), u32_en(archivo, en + 4) as usize);
+        if largo < 8 {
+            break;
+        }
+        if tipo == VENTANAS {
+            return archivo.get(en + 8..en.saturating_add(largo).min(total)).map_or(Vec::new(), ventanas);
+        }
+        en = en.saturating_add(largo);
+    }
+    Vec::new()
+}
+
 /// Una imagen del IPC 3.
 pub struct Imagen3<'a> {
     /// Sin el manifiesto extendido: lo que se entrega a la ROM.

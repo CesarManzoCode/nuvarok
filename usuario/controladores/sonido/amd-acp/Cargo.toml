@@ -16,3 +16,4 @@ biblioteca = { path = "../../../biblioteca" }
 controlador = { path = "../../../controlador" }
 codecs-soc = { path = "../../../controladores-comun/codecs-soc" }
 soundwire = { path = "../../../controladores-comun/soundwire" }
+sof = { path = "../../../controladores-comun/sof" }

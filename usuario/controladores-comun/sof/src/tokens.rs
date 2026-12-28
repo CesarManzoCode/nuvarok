@@ -68,3 +68,6 @@ pub const FMT_OBS: u32 = 1971;
 pub const FMT_BUFER_DMA: u32 = 1972;
 pub const COPIADOR_NODO_TIPO: u32 = 1980;
 pub const COPIADOR_BUFER_HONDO_MS: u32 = 1981;
+/// Los de los micrófonos digitales del ACP de AMD.
+pub const AMD_DMIC_FRECUENCIA: u32 = 1800;
+pub const AMD_DMIC_CANALES: u32 = 1801;
