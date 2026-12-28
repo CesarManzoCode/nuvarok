@@ -559,7 +559,7 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] Intel generaciones 9 a 12: pantalla, dibujo y energía ([intel-gen9](docs/declaraciones/ctl-video-intel-gen9.md), [intel-graficas](docs/declaraciones/intel-graficas.md))
   - [~] Intel Xe, Arc y Xe2: pantalla, dibujo y energía ([intel-xe](docs/declaraciones/ctl-video-intel-xe.md), [intel-graficas](docs/declaraciones/intel-graficas.md))
   - [~] NVIDIA Kepler, Maxwell, Pascal y Volta, con escalado, matriz de color, YCbCr 4:4:4 por DisplayPort y HDR en Volta; faltan el dibujo 3D, el reloj de memoria, la frecuencia variable y el color profundo RGB por HDMI ([nvidia-clasica](docs/declaraciones/ctl-video-nvidia-clasica.md))
-  - [~] NVIDIA Turing en adelante con GSP; faltan DSC, HDMI FRL, y consumo y ventiladores; Volta va con las anteriores ([nvidia-gsp](docs/declaraciones/ctl-video-nvidia-gsp.md))
+  - [~] NVIDIA Turing en adelante con GSP, con DSC, HDMI FRL desde Ampere y frecuencia variable por HDMI y MST; faltan DSC por MST y los ajustes de consumo y ventiladores, que NVIDIA no publica; Volta va con las anteriores ([nvidia-gsp](docs/declaraciones/ctl-video-nvidia-gsp.md))
   - [~] DisplayPort MST, eDP, brillo, frecuencia variable, HDR e YCbCr en AMD; falta 4:2:0 en las de DCN 3.0 en adelante ([pantalla](docs/declaraciones/video-pantalla.md))
   - [~] Decodificación AMD (H.264, HEVC, VP9, AV1, JPEG) y codificación H.264, HEVC y AV1 ([ctl-video-amdgpu](docs/declaraciones/ctl-video-amdgpu.md))
   - [~] Decodificación Intel (H.264, HEVC, VP9, VP8, MPEG-2, JPEG, AV1) y codificación H.264, HEVC desde gen 12, VP9 en gen 12, DG1, DG2, Meteor, Arrow y Panther Lake, y AV1 desde DG2 ([intel-graficas](docs/declaraciones/intel-graficas.md))
