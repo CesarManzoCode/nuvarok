@@ -78,7 +78,7 @@ impl Chip {
         let d = &p.datos;
         // El grupo 1 es el 0 con cabecera ancha.
         match (if p.grupo <= 1 { 0 } else { p.grupo }, p.orden) {
-            (0, 0xc1) if self.m.mac.umac() => self.trama_nueva(&p),
+            (0, 0xc1) if self.m.mac.rfh() => self.trama_nueva(&p),
             (0, 0xc1) => self.trama_vieja(&p),
             (0, 0xc0) => {
                 self.fisica = p.datos;
@@ -186,7 +186,7 @@ impl Chip {
         let quito = l.sobra > 4;
         match como {
             0 => Some(nada),
-            estado::CCM | estado::GCM => (l.estado & estado::MIC_BIEN != 0).then_some(if self.m.mac.umac() {
+            estado::CCM | estado::GCM => (l.estado & estado::MIC_BIEN != 0).then_some(if self.m.mac.rfh() {
                 Descifrada { marcas: recibida::DESCIFRADA | recibida::SIN_FINAL, final_: 0, iv: 8 }
             } else {
                 Descifrada { marcas: recibida::DESCIFRADA, final_: 0, iv: 8 }
