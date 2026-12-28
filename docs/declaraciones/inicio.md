@@ -789,6 +789,7 @@ exista, un hilo espera a que llegue algo y, al lanzarlo, le pasa el otro extremo
 
 `sistema` no recibe los archivos de controladores ni los de las pruebas: un mensaje lleva
 128 manijas.
+`integracion` solo se ofrece dentro de una máquina virtual y arranca con el primer pedido.
 
 ## Se toca libremente
 

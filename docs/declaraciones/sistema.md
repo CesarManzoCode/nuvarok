@@ -108,6 +108,8 @@ Da a los programas la conexión con [entrada](entrada.md) (`CANAL` con `sesion::
 Da a los programas la conexión con [wifi](wifi.md) (`CANAL` con `sesion::WIFI`) y aplica las
 claves `wifi.*`. Al volver `red.direccion` a automática no toca las direcciones fijas de las
 redes Wi-Fi ni el punto de acceso compartido.
+- Dentro de una máquina virtual le dice a [integracion](integracion.md) quién entra al
+  escritorio y le da sus conexiones con `archivos`.
 
 ## Se toca libremente
 Textos de la consola y el orden en que se aplican los grupos de claves.

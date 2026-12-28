@@ -107,6 +107,8 @@ con la sesión y los canales `video` y `usb`; al salir vuelve la consola.
 **Wi-Fi** (`indicador_wifi.rs`): la barra muestra las barras de señal, apagado, sin tarjeta
 o que algo falla, preguntando a [wifi](wifi.md) cada 2 s sin esperar; al pulsarlo abre la
 ventana de redes, y un aviso dice cuando se conecta o falla.
+- Dentro de una máquina virtual habla con [integracion](integracion.md): manda y recibe el
+  texto del portapapeles y pone la primera pantalla al tamaño de la ventana del anfitrión.
 
 ## Se toca libremente
 Colores, medidas, rótulos y dibujo de la barra, los menús, los avisos y el

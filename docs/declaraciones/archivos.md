@@ -3,7 +3,7 @@ id: archivos
 tipo: declaracion
 capa: pieza
 codigo: usuario/archivos
-depende_de: [comun, biblioteca, fat, ext4, btrfs, ntfs, udf, iso9660, usb, disco]
+depende_de: [comun, biblioteca, fat, ext4, btrfs, ntfs, udf, iso9660, usb, disco, archivos-remotos]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045, D-058, D-059]
 errores: [E-081, E-076, E-077, E-118, E-100, E-135, E-243, E-244, E-265, E-271, E-274, E-276, E-279, E-283, E-289, E-293, E-306, E-311]
 zonas_protegidas:
@@ -157,6 +157,8 @@ pierde nada. Un montaje de solo lectura (de la opción o del enlazado) da
 `SoloLectura` a lo que cambia algo. `MONTAJES` lista los del espacio de nombres
 de la conexión (número, padre, volumen, banderas, abiertos, hijos, formato,
 punto y origen).
+- `origen::REMOTO` monta un sistema que atiende otro proceso
+  ([archivos-remotos](archivos-remotos.md)).
 
 ### Permisos y conexiones
 - Cada conexión lleva su **`Credencial`** (de `comun::archivos`); el servicio
