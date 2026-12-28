@@ -265,7 +265,7 @@ impl Rtl {
         match &mut self.sintonia {
             Sintonia::R820t(s) => {
                 paso(u, true)?;
-                let r = s.iniciar(&mut bus);
+                let r = s.iniciar(&mut bus, diario);
                 paso(u, false)?;
                 r
             }
@@ -319,7 +319,7 @@ impl Rtl {
         let fi = match &mut self.sintonia {
             Sintonia::R820t(s) => {
                 paso(u, true)?;
-                let r = s.sintonizar(&mut bus, hz, p.ancho_hz, false);
+                let r = s.sintonizar(&mut bus, hz, p.ancho_hz, Sistema::DvbT);
                 paso(u, false)?;
                 r?
             }
