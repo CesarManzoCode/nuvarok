@@ -19,6 +19,12 @@ RT5370, RT5372, RT5572). Firmware, EEPROM y eFuse, sintonía de cada radio,
 TKIP y CCMP, agregación, búsqueda, región, reinicio, suspender y reanudar,
 desconexión.
 
+Los anteriores (`src/antiguos`), solo 802.11a/b/g: RT2400 y RT2500 por PCI,
+RT2570 por USB, RT2561 y RT2661 por PCI y RT2573 por USB. Estación, punto de
+acceso y monitor hasta 54 Mb/s; el servicio cifra, numera y elige la tasa. En
+RT2570 y RT2573, que no dicen cómo salió cada envío, la tasa que pide el
+servicio se baja según la señal que llega del otro extremo.
+
 ## Se toca libremente
 Identificadores, contra la fuente.
 
@@ -26,14 +32,20 @@ Identificadores, contra la fuente.
 No tiene zonas protegidas.
 
 ## Dónde tener más cuidado
-`radio.rs` y `tablas.rs`: registros de radio y de banda base por chip y revisión.
+`radio.rs`, `tablas.rs` y `antiguos/tablas.rs`: registros de radio y de banda base
+por chip y revisión. `antiguos/mac61.rs` sirve a dos familias: un cambio se revisa
+en las dos.
 
 ## Pruebas
 Ni compilado ni probado en hardware.
 
 ## Lo que falta
-- RT2400, RT2500, RT2561, RT2661, RT2570 y RT2573: se reconocen y contestan que
-  no están soportados.
+- En los anteriores al RT2800: claves en el chip (cifra el servicio), ajuste
+  continuo de la ganancia del receptor, RTS, ahorro de energía con el punto,
+  interruptor físico, luces y búsqueda propia (el servicio cambia de canal).
+- Balizas de más de 232 bytes en RT2561, RT2661 y RT2573: contestan error.
+- En RT2570 y RT2573, «acusada» en un envío marcado solo dice que se entregó al
+  chip.
 - RT3593, RT3883, RT3352, RT5350 y RT6352, y las radios que solo usan.
 - Interruptor físico de la radio (GPIO 2), luces de banda del RT3572.
 - A-MSDU, cuenta de reintentos del chip, ajustes de convivencia con Bluetooth,
