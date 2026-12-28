@@ -20,7 +20,7 @@ const CANALES: u32 = 0x0fff;
 
 /// Los vigilantes que recuperan el bus si un acceso se queda a medias: a 172 µs
 /// los de la parte siempre encendida y a 1 ms los del MAC.
-fn vigilantes(r: &mut Regs<Bus>) {
+pub(crate) fn vigilantes(r: &mut Regs<Bus>) {
     for d in [0x306c, 0x3090, 0x309c, 0x3144, 0x3150, 0x315c, 0x3164, 0x316c] {
         r.e32(d, 0x800);
     }

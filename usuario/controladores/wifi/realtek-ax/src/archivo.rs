@@ -281,6 +281,11 @@ impl Archivo {
     /// chip. `con_ce` prueba antes la de la clase recortada.
     pub fn elegir(&self, corte: u8, con_ce: bool) -> Result<Imagen, Fallo> {
         let clases: &[u8] = if con_ce { &[CLASE_NORMAL_CE, CLASE_NORMAL] } else { &[CLASE_NORMAL] };
+        self.elegir_clases(corte, clases)
+    }
+
+    /// Lo mismo con las clases de imagen dadas, de la preferida a la otra.
+    pub fn elegir_clases(&self, corte: u8, clases: &[u8]) -> Result<Imagen, Fallo> {
         for &clase in clases {
             let mut mejor: Option<(u8, (usize, usize))> = None;
             for i in 0..self.entradas()? {

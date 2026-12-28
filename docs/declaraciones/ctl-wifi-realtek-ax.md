@@ -45,8 +45,14 @@ calibraciones (DACK, continua de recepción, ganancia de envío, IQK, TSSI y DPK
 firmware y se piden con órdenes; si una no termina, queda dicho y la radio sigue. Pide
 firmware 0.35.49 o posterior.
 
-**RTL8922D (802.11be):** se reconoce y se responde «no soportado» sin tocarlo. No se anuncia
-como radio.
+**RTL8922D (802.11be), por PCIe: todavía no es una radio** ([I-136](../investigacion/externa/I-136.md)).
+Al tomarlo lee su memoria de fábrica (MAC, país, placa), elige el firmware de su variante
+(`rtw8922ds` para los identificadores 0x892d y 0x882d, `rtw8922d` para 0x895d) y la imagen
+de su revisión analógica, enciende el MAC, prepara la memoria de paquetes y el anillo de
+órdenes, carga el firmware y espera a que arranque; luego para el chip, lo apaga y responde
+«no soportado» diciendo qué silicio es y qué firmware arrancó, o en qué paso falló. No
+anuncia interfaz, así que no hay suspensión, retirada ni recuperación que atender. Sin
+probar en un aparato.
 
 ## Dónde tener más cuidado
 La cola de órdenes CH12 en PCIe y las secciones del archivo de firmware con juegos de
@@ -67,8 +73,13 @@ editan a mano.
 - El reparto de tiempos con Bluetooth según lo que esté haciendo.
 - 160 MHz (8852C), varias interfaces a la vez y despertar por la red.
 - SDIO (8852BS y compañía): el camino entero.
-- 8922D, entero: su MAC, su enlace PCIe, sus descriptores, sus tablas y su sintonía son
-  otra variante de la del 8922A.
+- 8922D, todo lo que va detrás del firmware en marcha: MAC completo (reparto de memoria,
+  dos bandas, avisos), anillos de datos y recepción y sus interrupciones, descriptores de
+  envío y recepción, órdenes propias, banda base, radio, canales, calibraciones, potencia y
+  límites por región, coexistencia, estación, punto de acceso, monitor, errores y
+  rearranque, suspensión, retirada y ahorro. A todo ello contesta «no soportado» al tomarlo.
+- 8922D, del enlace PCIe no se hace el ajuste del espacio de configuración (sincronía
+  extendida) ni, en la variante 7090, el del receptor de la primera línea.
 - 8922A: USB, varios enlaces a la vez (MLO), 160 MHz, 4096-QAM y el conformado de haz. La
   segunda banda base queda preparada y sin usar.
 

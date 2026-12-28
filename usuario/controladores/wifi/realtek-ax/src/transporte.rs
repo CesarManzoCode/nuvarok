@@ -33,6 +33,8 @@ const AVISO_ENVIO: u32 = 2;
 
 const TAMANO_RANURA: usize = 4096;
 const ENTRADAS: usize = 16;
+/// El anillo de órdenes del 8922D no admite menos descriptores.
+const ENTRADAS_8922D: usize = 64;
 const ENTRADAS_RX: usize = 32;
 const TAMANO_RX: usize = 12 * 1024;
 /// Informes de entrega que el firmware distingue por USB (número de 4 bits).
@@ -153,6 +155,8 @@ pub struct Pcie {
     anillo: Coherente,
     ranuras: Coherente,
     escribe: usize,
+    /// Descriptores del anillo de órdenes; las ranuras son siempre `ENTRADAS`.
+    ordenes: usize,
     rx_anillo: Coherente,
     rpq_anillo: Coherente,
     rx_buferes: Vec<Coherente>,
@@ -211,7 +215,8 @@ pub fn pcie(aparato: Aparato, chip: Chip, avisos: &Avisos) -> Result<Bus, Fallo>
     for _ in 0..ENTRADAS_RX * 2 {
         rx_buferes.push(asignador.coherente(TAMANO_RX)?);
     }
-    let anillo = asignador.coherente(ENTRADAS * 8)?;
+    let ordenes = if chip == Chip::R8922d { ENTRADAS_8922D } else { ENTRADAS };
+    let anillo = asignador.coherente(ordenes * 8)?;
     let salidas = Salidas::nuevas(&asignador)?;
     Ok(Bus::Pcie(Box::new(Pcie {
         _aparato: aparato,
@@ -228,6 +233,7 @@ pub fn pcie(aparato: Aparato, chip: Chip, avisos: &Avisos) -> Result<Bus, Fallo>
         anillo,
         ranuras: asignador.coherente(ENTRADAS * TAMANO_RANURA)?,
         escribe: 0,
+        ordenes,
         rx_anillo: asignador.coherente(ENTRADAS_RX * 8)?,
         rpq_anillo: asignador.coherente(ENTRADAS_RX * 8)?,
         rx_buferes,
@@ -339,13 +345,14 @@ impl Pcie {
             return Err(Fallo::nuevo(Causa::Argumento, format!("orden de {} bytes para una ranura de {}", paquete.len(), TAMANO_RANURA)));
         }
         let i = self.escribe;
-        let desde = i * TAMANO_RANURA;
+        // Cada orden se espera antes de la siguiente: las ranuras se repiten.
+        let desde = (i % ENTRADAS) * TAMANO_RANURA;
         self.ranuras.copiar_a(desde, paquete);
         // {largo u16, opciones u16 (bit 14: último)}, dirección.
         self.anillo.escribir::<u32>(i * 8, paquete.len() as u32 | (1 << 30));
         self.anillo.escribir::<u32>(i * 8 + 4, self.ranuras.bus_en(desde) as u32);
         dma::publicar();
-        self.escribe = (i + 1) % ENTRADAS;
+        self.escribe = (i + 1) % self.ordenes;
         let destino = self.escribe as u32;
         let indice = self.mapa.ch12_indice;
         self.mmio.escribir(indice, 2, destino)?;
@@ -546,6 +553,18 @@ impl Bus {
             Bus::Pcie(_) => None,
             Bus::Usb(u) => Some(u.usb.aparato.velocidad()),
         }
+    }
+
+    /// El anillo de órdenes vacío, para quien monta el resto del enlace por su
+    /// cuenta (el 8922D): contesta su dirección.
+    pub fn anillo_de_carga(&mut self) -> Result<u32, Fallo> {
+        let Bus::Pcie(p) = self else {
+            return Err(Fallo::no_soportado("el 8922D por USB"));
+        };
+        p.escribe = 0;
+        p.anillo.poner_cero(0, p.ordenes * 8);
+        dma::publicar();
+        Ok(p.anillo.bus() as u32)
     }
 
     /// Manda una orden ya con su descriptor delante.

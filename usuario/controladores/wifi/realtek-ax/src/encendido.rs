@@ -283,7 +283,7 @@ pub fn encender<T: Camino + ?Sized>(r: &mut Regs<T>, chip: Chip, corte: u8, cali
             ejecutar(r, &[Campo(0x02dc, 0x0f00_0000, 0x1)], fase)?;
         }
         Chip::R8922a => return crate::be::encendido::encender(r, corte),
-        Chip::R8922d => return Err(Fallo::no_soportado("el encendido del 8922D")),
+        Chip::R8922d => return crate::be::d::encendido::encender(r, corte),
     }
     Ok(())
 }
@@ -374,7 +374,7 @@ pub fn apagar<T: Camino + ?Sized>(r: &mut Regs<T>, chip: Chip, corte: u8) -> Res
             dormir(r)?;
         }
         Chip::R8922a => return crate::be::encendido::apagar(r),
-        Chip::R8922d => return Err(Fallo::no_soportado("el apagado del 8922D")),
+        Chip::R8922d => return crate::be::d::encendido::apagar(r),
     }
     Ok(())
 }
