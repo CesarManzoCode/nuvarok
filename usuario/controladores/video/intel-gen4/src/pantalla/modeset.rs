@@ -1,6 +1,8 @@
 //! Encender y apagar una salida: el orden de tiempos, relojes, tubería y puerto
 //! en cada una de las tres arquitecturas de pantalla.
 
+use core::cell::Cell;
+
 use controlador::familias::video::tipos::Modo;
 use controlador::{Fallo, espera};
 use pantalla::canal_aux::Aux;
@@ -8,8 +10,10 @@ use pantalla::enlace::{self, Capacidades, Enlace, Transmisor};
 
 use crate::chip::{Arquitectura, Chip, Plataforma};
 use crate::mmio::Mmio;
+use crate::pantalla::dsi::PanelDsi;
 use crate::pantalla::conectores::{ADPA, Clase, DP_A, LVDS, PCH_ADPA, PCH_LVDS, Salida};
 use crate::pantalla::dp::{DdiDp, PuertoDp, preparar_ddi};
+use crate::pantalla::dpio::{self, Divisores, Phy};
 use crate::pantalla::panel::PanelFijo;
 use crate::pantalla::pll::Dpll;
 use crate::pantalla::sdvo::{self, Sdvo};
@@ -57,6 +61,8 @@ pub struct Encendido<'a> {
     pub enlace: Option<Enlace>,
     /// El PLL de gen 4 a 7.
     pub dpll: Option<Dpll>,
+    /// El PLL del PHY en Valleyview y Cherryview.
+    pub divisores: Option<Divisores>,
     /// El valor de WRPLL_CTL de un HDMI por DDI.
     pub wrpll: Option<u32>,
 }
@@ -66,6 +72,9 @@ pub struct Mando<'a> {
     pub chip: &'a Chip,
     pub regs: &'a Mmio,
     pub panel: Option<&'a PanelFijo>,
+    pub dsi: Option<&'a PanelDsi>,
+    /// La copia del registro de control del PHY de Cherryview.
+    pub control_phy: &'a Cell<Option<u32>>,
 }
 
 pub fn transcodificador(chip: &Chip, s: &Salida, tuberia: usize) -> usize {
@@ -110,7 +119,7 @@ pub fn msa(regs: &Mmio, base: usize, bpp: u32) {
 fn escribir_mn(chip: &Chip, regs: &Mmio, trans: usize, datos: (u32, u32), enl: (u32, u32)) {
     // G4x los tiene junto a la tubería; desde Ironlake van con los tiempos.
     let (dm, dn, lm, ln) = if chip.arquitectura() == Arquitectura::Gmch {
-        let b = 0x7_0050 + 0x1000 * trans;
+        let b = chip.tuberia(trans) + 0x50;
         (b, b + 4, b + 0x10, b + 0x14)
     } else {
         let b = bloque(chip, trans);
@@ -130,6 +139,21 @@ fn por_pch(chip: &Chip, s: &Salida) -> bool {
 /// El campo de color y tramado de PIPECONF antes de Haswell.
 fn color_conf(chip: &Chip, bpp: u32) -> u32 {
     if chip.plataforma == Plataforma::I965 || bpp != 18 { 0 } else { 2 << 5 | 1 << 4 }
+}
+
+/// Los bits de entrelazado de PIPECONF: con campos buscados del mismo modo en
+/// que se muestran (IF-ID) desde Ironlake; antes, con la sincronía corrida (o
+/// marcando el campo, para un SDVO).
+fn entrelazado_conf(chip: &Chip, s: &Salida, m: &Modo) -> u32 {
+    if !m.entrelazado {
+        0
+    } else if chip.arquitectura() != Arquitectura::Gmch {
+        3 << 21
+    } else if s.clase == Clase::Sdvo {
+        6 << 21
+    } else {
+        5 << 21
+    }
 }
 
 fn bits_tuberia(chip: &Chip, t: usize, pch: bool) -> u32 {
@@ -294,7 +318,7 @@ impl Encendido<'_> {
     }
 }
 
-impl Mando<'_> {
+impl<'a> Mando<'a> {
     fn panel_encender(&self, s: &Salida) -> Result<(), Fallo> {
         match self.panel {
             Some(p) if s.interna() => p.encender(self.regs),
@@ -319,10 +343,14 @@ impl Mando<'_> {
         aux: Option<(&mut dyn Aux, &Capacidades)>,
         codificador: Option<&mut Sdvo<'_>>,
     ) -> Result<(), Fallo> {
+        if e.salida.clase == Clase::Dsi {
+            return self.encender_dsi(e);
+        }
         match self.chip.arquitectura() {
-            _ if e.salida.clase == Clase::Sdvo => self.encender_sdvo(e, codificador),
+            Arquitectura::Gmch if e.salida.clase == Clase::Sdvo => self.encender_sdvo(e, codificador),
+            Arquitectura::Gmch if self.chip.atom() => self.encender_atom(e, aux),
             Arquitectura::Gmch => self.encender_gmch(e, aux),
-            Arquitectura::Pch => self.encender_pch(e, aux),
+            Arquitectura::Pch => self.encender_pch(e, aux, codificador),
             Arquitectura::Ddi => self.encender_ddi(e, aux),
         }
     }
@@ -339,20 +367,20 @@ impl Mando<'_> {
     /// La tubería va al codificador SDVO, que saca la señal.
     fn encender_sdvo(&self, e: &Encendido, codificador: Option<&mut Sdvo<'_>>) -> Result<(), Fallo> {
         let (chip, regs, s, t) = (self.chip, self.regs, e.salida, e.tuberia);
-        if chip.arquitectura() != Arquitectura::Gmch || chip.atom() {
-            return Err(Fallo::no_soportado("cambiar el modo de un SDVO detrás del PCH"));
+        if chip.atom() {
+            return Err(Fallo::protocolo("un SDVO en una gráfica que no tiene"));
         }
         let (Some(d), Some(salida), Some(dpll)) = (codificador, sdvo::elegir(s.sdvo_salidas), e.dpll.as_ref()) else {
             return Err(Fallo::protocolo("un SDVO sin codificador, sin salida o sin reloj"));
         };
         let base = chip.transcodificador(t);
         tiempos::escribir(regs, base, &e.modo);
-        tiempos::sin_corrimiento(regs, base);
+        tiempos::corrimiento(regs, base, &e.modo, s.clase == Clase::Sdvo);
         tiempos::fijar_fuente(regs, chip, t, e.fuente.0, e.fuente.1);
         planos::ajustar(chip, regs, t, e.fuente, (e.modo.ancho, e.modo.alto));
         planos::apagar(chip, regs, t);
         let reg = conf(chip, t);
-        let color = color_conf(chip, e.bpp);
+        let color = color_conf(chip, e.bpp) | entrelazado_conf(chip, s, &e.modo);
         regs.escribir(reg, color);
         encender_dpll(regs, t, dpll);
         // Los píxeles repetidos que el codificador descarta.
@@ -373,20 +401,103 @@ impl Mando<'_> {
         d.activar(salida)
     }
 
-    fn encender_gmch(&self, e: &Encendido, aux: Option<(&mut dyn Aux, &Capacidades)>) -> Result<(), Fallo> {
+    /// Un panel DSI: el enlace entero se enciende antes que la tubería, que
+    /// no usa su PLL, y la luz al final.
+    fn encender_dsi(&self, e: &Encendido) -> Result<(), Fallo> {
         let (chip, regs, s, t) = (self.chip, self.regs, e.salida, e.tuberia);
-        // En Valleyview y Cherryview el PLL lo arrancó el firmware y no se toca.
-        if chip.atom() && regs.leer(DPLL[t.min(2)]) & VCO_ENCENDIDO == 0 {
-            return Err(Fallo::no_soportado("encender una tubería de Atom que el firmware dejó sin reloj"));
-        }
+        let Some(d) = self.dsi else {
+            return Err(Fallo::protocolo("un puerto DSI sin panel descrito"));
+        };
         let base = chip.transcodificador(t);
         tiempos::escribir(regs, base, &e.modo);
-        tiempos::sin_corrimiento(regs, base);
+        tiempos::corrimiento(regs, base, &e.modo, false);
         tiempos::fijar_fuente(regs, chip, t, e.fuente.0, e.fuente.1);
         planos::ajustar(chip, regs, t, e.fuente, (e.modo.ancho, e.modo.alto));
         planos::apagar(chip, regs, t);
         let reg = conf(chip, t);
         let color = color_conf(chip, e.bpp);
+        regs.escribir(reg, color);
+        // La tubería necesita sus referencias, con el PLL parado.
+        self.phy().apagar_pll(t)?;
+        d.encender(chip, regs, t, &e.modo)?;
+        marcas(chip, regs, t, &e.modo, planos::lado_cursor(chip));
+        regs.escribir(reg, color | tiempos::PIPECONF_ENCENDER);
+        esperar_tuberia(regs, reg, true)?;
+        d.encender_luz(chip, regs)
+    }
+
+    pub fn phy(&self) -> Phy<'a> {
+        Phy { chip: self.chip, regs: self.regs, control: self.control_phy }
+    }
+
+    /// Valleyview y Cherryview: el PLL es del PHY de la tubería y los
+    /// carriles del puerto se preparan antes y después de arrancarlo. Los
+    /// puertos digitales encienden antes que la tubería.
+    fn encender_atom(&self, e: &Encendido, aux: Option<(&mut dyn Aux, &Capacidades)>) -> Result<(), Fallo> {
+        let (chip, regs, s, t) = (self.chip, self.regs, e.salida, e.tuberia);
+        let Some(d) = e.divisores.as_ref() else {
+            return Err(Fallo::protocolo("un modo sin reloj calculado"));
+        };
+        let phy = self.phy();
+        let base = chip.transcodificador(t);
+        tiempos::escribir(regs, base, &e.modo);
+        tiempos::corrimiento(regs, base, &e.modo, s.clase == Clase::Sdvo);
+        tiempos::fijar_fuente(regs, chip, t, e.fuente.0, e.fuente.1);
+        planos::ajustar(chip, regs, t, e.fuente, (e.modo.ancho, e.modo.alto));
+        planos::apagar(chip, regs, t);
+        let reg = conf(chip, t);
+        let color = color_conf(chip, e.bpp) | entrelazado_conf(chip, s, &e.modo);
+        regs.escribir(reg, color);
+        if let (true, Some(enl)) = (s.dp, e.enlace.as_ref()) {
+            let (datos, l) = repartos(e.modo.reloj_khz, e.bpp, enl.velocidad.simbolo_khz, u32::from(enl.carriles));
+            escribir_mn(chip, regs, t, datos, l);
+        }
+        let digital = s.clase != Clase::Crt;
+        let carriles = e.enlace.as_ref().filter(|_| s.dp).map_or(4, |enl| enl.carriles);
+        let uso = match s.clase {
+            Clase::Crt => dpio::Uso::Analogico,
+            _ if s.dp => dpio::Uso::Dp,
+            _ => dpio::Uso::Hdmi,
+        };
+        if digital {
+            phy.antes_del_pll(s.letra, t, carriles)?;
+        }
+        phy.encender_pll(t, d, uso)?;
+        if s.dp {
+            self.panel_encender(s)?;
+            let mut p = PuertoDp::nuevo(chip, regs, s, t, (e.modo.h_positivo, e.modo.v_positivo));
+            p.phy = Some(&phy);
+            if let Some(enl) = e.enlace.as_ref() {
+                p.encender(enl)?;
+            }
+            phy.antes_del_puerto(s.letra, t, carriles, d.reloj_khz)?;
+            self.entrenar(e, &mut p, aux)?;
+        } else if digital {
+            phy.antes_del_puerto(s.letra, t, carriles, d.reloj_khz)?;
+            phy.niveles_hdmi(s.letra)?;
+            encender_hdmi(chip, regs, s, t, &e.modo);
+            phy.puerto_encendido(s.letra, t)?;
+        }
+        marcas(chip, regs, t, &e.modo, planos::lado_cursor(chip));
+        regs.escribir(reg, color | tiempos::PIPECONF_ENCENDER);
+        esperar_tuberia(regs, reg, true)?;
+        if s.clase == Clase::Crt {
+            encender_vga(chip, regs, t, &e.modo);
+        }
+        self.luz(s, true);
+        Ok(())
+    }
+
+    fn encender_gmch(&self, e: &Encendido, aux: Option<(&mut dyn Aux, &Capacidades)>) -> Result<(), Fallo> {
+        let (chip, regs, s, t) = (self.chip, self.regs, e.salida, e.tuberia);
+        let base = chip.transcodificador(t);
+        tiempos::escribir(regs, base, &e.modo);
+        tiempos::corrimiento(regs, base, &e.modo, s.clase == Clase::Sdvo);
+        tiempos::fijar_fuente(regs, chip, t, e.fuente.0, e.fuente.1);
+        planos::ajustar(chip, regs, t, e.fuente, (e.modo.ancho, e.modo.alto));
+        planos::apagar(chip, regs, t);
+        let reg = conf(chip, t);
+        let color = color_conf(chip, e.bpp) | entrelazado_conf(chip, s, &e.modo);
         regs.escribir(reg, color);
         if let (true, Some(enl)) = (s.dp, e.enlace.as_ref()) {
             let (datos, l) = repartos(e.modo.reloj_khz, e.bpp, enl.velocidad.simbolo_khz, u32::from(enl.carriles));
@@ -395,12 +506,10 @@ impl Mando<'_> {
         if s.clase == Clase::Lvds {
             encender_lvds(chip, regs, e);
         }
-        if !chip.atom() {
-            let Some(d) = e.dpll.as_ref() else {
-                return Err(Fallo::protocolo("un modo sin reloj calculado"));
-            };
-            encender_dpll(regs, t, d);
-        }
+        let Some(d) = e.dpll.as_ref() else {
+            return Err(Fallo::protocolo("un modo sin reloj calculado"));
+        };
+        encender_dpll(regs, t, d);
         marcas(chip, regs, t, &e.modo, planos::lado_cursor(chip));
         regs.escribir(reg, color | tiempos::PIPECONF_ENCENDER);
         esperar_tuberia(regs, reg, true)?;
@@ -419,17 +528,31 @@ impl Mando<'_> {
         Ok(())
     }
 
-    fn encender_pch(&self, e: &Encendido, aux: Option<(&mut dyn Aux, &Capacidades)>) -> Result<(), Fallo> {
+    fn encender_pch(
+        &self,
+        e: &Encendido,
+        aux: Option<(&mut dyn Aux, &Capacidades)>,
+        codificador: Option<&mut Sdvo<'_>>,
+    ) -> Result<(), Fallo> {
         let (chip, regs, s, t) = (self.chip, self.regs, e.salida, e.tuberia);
+        // Un SDVO detrás del PCH: el codificador se prepara con la tubería
+        // apagada y el puerto, que no lleva todavía el encendido, después de él.
+        let mut sdvo = None;
+        if s.clase == Clase::Sdvo {
+            let (Some(d), Some(salida)) = (codificador, sdvo::elegir(s.sdvo_salidas)) else {
+                return Err(Fallo::protocolo("un SDVO sin codificador o sin salida"));
+            };
+            sdvo = Some((d, salida));
+        }
         let remoto = por_pch(chip, s);
         let base = chip.transcodificador(t);
         tiempos::escribir(regs, base, &e.modo);
-        tiempos::sin_corrimiento(regs, base);
+        tiempos::corrimiento(regs, base, &e.modo, s.clase == Clase::Sdvo);
         tiempos::fijar_fuente(regs, chip, t, e.fuente.0, e.fuente.1);
         planos::ajustar(chip, regs, t, e.fuente, (e.modo.ancho, e.modo.alto));
         planos::apagar(chip, regs, t);
         let reg = conf(chip, t);
-        let color = color_conf(chip, e.bpp);
+        let color = color_conf(chip, e.bpp) | entrelazado_conf(chip, s, &e.modo);
         regs.escribir(reg, color);
         let carriles = pch::carriles_fdi(e.modo.reloj_khz, e.bpp);
         if remoto {
@@ -446,6 +569,14 @@ impl Mando<'_> {
         }
         if s.clase == Clase::Lvds {
             encender_lvds(chip, regs, e);
+        }
+        // Las polaridades van en los tiempos del codificador: en el puerto, positivas.
+        let puerto_sdvo = SINCRONIA_V | SINCRONIA_H | bits_tuberia(chip, t, true);
+        if let Some((d, salida)) = sdvo.as_mut() {
+            d.preparar(*salida, &e.modo)?;
+            let conservar = regs.leer(s.registro) & (1 << 26 | 1 << 17 | 1 << 16 | 1 << 14);
+            regs.escribir(s.registro, puerto_sdvo | conservar);
+            regs.asentar(s.registro);
         }
         let mut puerto = PuertoDp::nuevo(chip, regs, s, t, (e.modo.h_positivo, e.modo.v_positivo));
         if s.dp && !remoto {
@@ -473,11 +604,21 @@ impl Mando<'_> {
                     pch::puerto_dp(regs, t, u32::from(s.letra.saturating_sub(1)), e.bpp, &e.modo);
                 }
             }
-            pch::encender_transcodificador(chip, regs, t, s.clase == Clase::Digital && !s.dp)?;
+            pch::encender_transcodificador(chip, regs, t, s.clase == Clase::Digital && !s.dp, s.clase == Clase::Sdvo)?;
         }
         if s.dp {
             self.panel_encender(s)?;
             self.entrenar(e, &mut puerto, aux)?;
+        } else if let Some((d, salida)) = sdvo {
+            let v = puerto_sdvo | regs.leer(s.registro) & (1 << 26 | 1 << 17 | 1 << 16 | 1 << 14);
+            // En el PCH de Ironlake el encendido hay que escribirlo dos veces.
+            for _ in 0..2 {
+                regs.escribir(s.registro, v | PUERTO_ENCENDIDO);
+                regs.asentar(s.registro);
+            }
+            // Dos cuadros para que el codificador enganche.
+            espera::pausa_ms(40);
+            d.activar(salida)?;
         } else {
             match s.clase {
                 Clase::Crt => encender_vga(chip, regs, t, &e.modo),
@@ -552,7 +693,7 @@ impl Mando<'_> {
             escribir_mn(chip, regs, trans, datos, l);
         }
         tiempos::escribir(regs, base, &e.modo);
-        tiempos::sin_corrimiento(regs, base);
+        tiempos::corrimiento(regs, base, &e.modo, s.clase == Clase::Sdvo);
         planos::ajustar(chip, regs, t, e.fuente, (e.modo.ancho, e.modo.alto));
         planos::apagar(chip, regs, t);
         let reg = conf(chip, trans);
@@ -605,8 +746,32 @@ impl Mando<'_> {
 
     /// Apaga la salida y su tubería. `trans` es el transcodificador que la
     /// alimenta y `aux` el canal de un DisplayPort, para dormir el monitor.
+    /// El enlace DSI se calla antes de parar la tubería y se apaga después.
+    fn apagar_dsi(&self, t: usize) -> Result<(), Fallo> {
+        let (chip, regs) = (self.chip, self.regs);
+        let antes = match self.dsi {
+            Some(d) => d.apagar_antes(chip, regs),
+            None => Ok(()),
+        };
+        planos::apagar(chip, regs, t);
+        planos::quitar_cursor(chip, regs, t);
+        superpuesto::apagar(chip, regs, t);
+        let reg = conf(chip, t);
+        regs.cambiar(reg, tiempos::PIPECONF_ENCENDER, 0);
+        let parada = esperar_tuberia(regs, reg, false);
+        planos::ajustar(chip, regs, t, (0, 0), (0, 0));
+        let despues = match self.dsi {
+            Some(d) => d.apagar_despues(chip, regs),
+            None => Ok(()),
+        };
+        antes.and(parada).and(despues)
+    }
+
     pub fn apagar(&self, s: &Salida, t: usize, trans: usize, aux: Option<&mut dyn Aux>) -> Result<(), Fallo> {
         let (chip, regs) = (self.chip, self.regs);
+        if s.clase == Clase::Dsi {
+            return self.apagar_dsi(t);
+        }
         self.luz(s, false);
         if s.dp
             && let Some(aux) = aux
@@ -678,7 +843,16 @@ impl Mando<'_> {
                     if por_pch(chip, s) {
                         pch::apagar(chip, regs, t)?;
                     }
-                } else if !chip.atom() {
+                } else if chip.atom() {
+                    let phy = self.phy();
+                    if s.clase != Clase::Crt {
+                        phy.apagar_carriles(s.letra)?;
+                    }
+                    phy.apagar_pll(t)?;
+                    if s.clase != Clase::Crt {
+                        phy.despues_del_pll(s.letra, t)?;
+                    }
+                } else {
                     let dpll = DPLL[t.min(1)];
                     regs.escribir(dpll, SIN_VGA);
                     regs.asentar(dpll);
