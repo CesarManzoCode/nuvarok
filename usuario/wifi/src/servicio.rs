@@ -348,7 +348,8 @@ impl Servicio {
         if mascara & SUSPENDIENDO != 0 {
             self.gestor.dormir();
             for r in self.puestos.iter_mut().filter_map(|p| p.radio.as_mut()) {
-                r.suspender();
+                let direccion = if r.despertara() { crate::direccion::propia(self.red.as_ref(), r) } else { None };
+                r.suspender(direccion);
             }
             self.gestor.dormidos();
             if let Some(o) = &self.energia {
@@ -705,6 +706,14 @@ impl Atender for Servicio {
                 for r in self.puestos.iter_mut().filter_map(|p| p.radio.as_mut()) {
                     r.poner_ahorro(nivel, ahora);
                 }
+                self.escribir_guardadas()?;
+            }
+            operacion::DESPERTAR => {
+                let nivel = l.u32()?;
+                if nivel > 1 {
+                    return Err(mal("despertar por la red es 0 o 1"));
+                }
+                self.guardadas.borrow_mut().despertar = nivel;
                 self.escribir_guardadas()?;
             }
             operacion::ALMACEN => {

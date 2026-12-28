@@ -13,7 +13,7 @@ use biblioteca as nv;
 use controlador::Causa;
 use controlador::cargador::Cargado;
 use controlador::familias::wifi::{
-    Acceso, Capacidades, CapacidadesBanda, Banda, Canal, Cifrado, Clave, Combinacion, Enlace, Envio, ErrorTx, Estacion, EstadoEstacion, Evento,
+    Acceso, Capacidades, CapacidadesBanda, Banda, Canal, Cifrado, Clave, ClaveDormida, Combinacion, Despertar, Enlace, Envio, ErrorTx, Estacion, EstadoEstacion, Evento,
     Formato, Interfaz, Mac, Modo, Novedades, Region, Reparto, Tasa, Trama, UsoClave, Wifi, descarga, sabe,
 };
 use nv::interfaz::Paquete;
@@ -892,13 +892,50 @@ impl Radio {
 
     // --- Dormir ------------------------------------------------------------------------------------------
 
-    /// El sistema va a dormir. Se suelta la conexión: al despertar se vuelve sola.
-    pub fn suspender(&mut self) {
+    /// Al dormir el equipo, esta tarjeta sigue unida para despertarlo.
+    pub fn despertara(&self) -> bool {
+        self.guardadas.borrow().despertar != 0 && self.encendida && self.sabe(sabe::DESPERTAR) && self.union.as_ref().is_some_and(|u| u.conectada())
+    }
+
+    /// Le dice al chip con qué despertar al equipo y le da las claves de la conexión.
+    fn preparar_despertar(&mut self, direccion: Option<[u8; 4]>) -> Result<(), String> {
+        let mut que = Despertar { magico: true, direccion, ..Despertar::default() };
+        let Some(u) = &self.union else { return Err(String::from("no hay conexión")) };
+        que.akm = u.seg.akm.map_or(0, |a| a.selector());
+        if self.hace(descarga::GRUPO_DORMIDO) {
+            que.grupo = u.sup.as_ref().and_then(|s| s.para_dormir());
+        }
+        let dormida = |p: &Puesta| {
+            let (enviado, vistos) = p.llave.cuentas();
+            ClaveDormida { cifrado: p.llave.cifrado(), indice: p.llave.indice(), enviado, vistos }
+        };
+        que.pareja = self.indice_de(u.estacion).and_then(|k| self.otras[k].clave.as_ref()).map(dormida);
+        if let Some((_, g)) = self.grupos.iter().find(|g| g.0 == ESTACION) {
+            // La que está en uso, al final.
+            let orden = (1..=g.datos.len()).map(|n| (g.manda + n) % g.datos.len());
+            que.grupos = orden.filter_map(|n| g.datos[n].as_ref()).map(dormida).collect();
+            que.gestion = g.integridad[..2].iter().flatten().next().map(|l| l.cifrado());
+            que.balizas = g.integridad[2..].iter().flatten().next().map(|l| l.cifrado());
+        }
+        self.chip.despertar_con(&que).map_err(|f| format!("{}", f))
+    }
+
+    /// El sistema va a dormir. Se suelta la conexión, salvo que tenga que despertar
+    /// al equipo: al volver se conecta sola.
+    pub fn suspender(&mut self, direccion: Option<[u8; 4]>) {
         if let Some(b) = self.busqueda.take() {
             drop(b);
             let _ = self.chip.cancelar_busqueda(ESTACION);
         }
-        if self.encendida {
+        let sigue = self.despertara()
+            && match self.preparar_despertar(direccion) {
+                Ok(()) => true,
+                Err(e) => {
+                    self.quejarse("dejar la tarjeta esperando para despertar al equipo", e);
+                    false
+                }
+            };
+        if self.encendida && !sigue {
             self.soltar_conexion(Some(wifi_80211::asociar::motivo::SE_VA), "el equipo se durmió");
             self.chip.vaciar(ESTACION, false);
         }
@@ -912,6 +949,8 @@ impl Radio {
         self.anotar(format!("reanudada: {}{}", if r.retomado { "volvió a tomar el chip; " } else { "" }, r.notas.join("; ")));
         if r.retomado {
             let punto = self.punto.take().map(|p| p.pedido.clone());
+            // La que se conservó para despertar al equipo ya no está en el chip.
+            self.soltar_conexion(None, "el equipo durmió");
             self.olvidar_puesto();
             self.region = Region::default();
             if self.encendida {

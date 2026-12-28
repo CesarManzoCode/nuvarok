@@ -217,6 +217,10 @@ pub struct Chip {
     /// Lo que dijo en su baliza cada punto oído.
     pub dichos: Vec<Dicho>,
     pub fifos: crate::amsdu::Fifos,
+    /// Con qué despertar al equipo la próxima vez que duerma.
+    pub vela: Option<controlador::familias::wifi::Despertar>,
+    /// El firmware quedó velando mientras la máquina duerme.
+    pub en_vela: bool,
     pub sin_ebs: bool,
     pub filtro: Filtro,
     pub antenas_tx: u8,

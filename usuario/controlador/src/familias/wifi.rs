@@ -1257,6 +1257,28 @@ pub struct Despertar {
     pub patrones: Vec<(u16, Vec<u8>, Vec<u8>)>,
     /// Para `descarga::GRUPO_DORMIDO`: KEK, KCK y el contador de repetición.
     pub grupo: Option<(Vec<u8>, Vec<u8>, u64)>,
+    /// Las de datos en uso, para que el chip no acepte repetidas ni repita números.
+    pub pareja: Option<ClaveDormida>,
+    /// Las de grupo que valen; la última es la más nueva.
+    pub grupos: Vec<ClaveDormida>,
+    /// Con qué se firman la gestión de grupo y las balizas, si se protegen.
+    pub gestion: Option<Cifrado>,
+    pub balizas: Option<Cifrado>,
+    /// El selector de la autenticación (`Akm::selector`).
+    pub akm: u32,
+    /// La dirección IPv4 propia, para contestar ARP.
+    pub direccion: Option<[u8; 4]>,
+}
+
+/// Por dónde va una clave de datos cuando el equipo se duerme.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClaveDormida {
+    pub cifrado: Cifrado,
+    pub indice: u8,
+    /// El último número mandado.
+    pub enviado: u64,
+    /// El último recibido por TID.
+    pub vistos: [u64; 16],
 }
 
 /// Lo ocupado que se vio un canal.

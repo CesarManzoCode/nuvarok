@@ -28,6 +28,7 @@ mod plataforma;
 mod recepcion;
 mod region;
 mod tlc;
+mod vela;
 mod viejo;
 mod vida;
 
@@ -41,6 +42,7 @@ use biblioteca::tiempo::monotonico;
 use controlador::fallo::Causa;
 use controlador::buses::concesion::{PCI_CON_FIRMWARE, PciConFirmware};
 use controlador::familias::wifi::{
+    Despertar,
     AccionBa, Ahorro, Baliza, Buscar, Canal, Capacidades, Clave, Contadores, ControladorWifi, Enlace, Envio, ErrorTx, Estacion, EstadoEstacion, Evento, Filtro, Interfaz,
     Interruptor, Mac, MedidasEstacion, Modo, Novedades, Ocupacion, Region, UsoClave, Wifi,
 };
@@ -218,6 +220,8 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
         busca: None,
         dichos: Vec::new(),
         fifos: Default::default(),
+        vela: None,
+        en_vela: false,
         sin_ebs: false,
         filtro: Filtro::default(),
         antenas_tx: 0,
@@ -379,11 +383,16 @@ impl Comun for Modulo {
     fn suspender(&mut self) -> Vec<String> {
         let c = &mut self.c;
         let mut notas = Vec::new();
-        if c.corre {
+        let (vela, dichas) = c.dormir_en_vela();
+        notas.extend(dichas);
+        let en_vela = vela.is_some();
+        if let Some(n) = vela {
+            notas.push(n);
+        } else if c.corre {
             notas.push(format!("{}: se apaga; al despertar se vuelve a cargar el firmware", c.m.nombre));
         }
         c.dormido = true;
-        if let Err(f) = c.t.irse() {
+        if !en_vela && let Err(f) = c.t.irse() {
             notas.push(format!("{}: {}", c.m.nombre, f));
         }
         c.recoger_notas();
@@ -395,6 +404,12 @@ impl Comun for Modulo {
 
     fn reanudar(&mut self) -> Result<Reanudacion, Fallo> {
         let c = &mut self.c;
+        let mut notas = Vec::new();
+        match c.dejar_vela() {
+            Some(Ok(true)) => notas.push(format!("{}: el wifi despertó al equipo", c.m.nombre)),
+            Some(Err(f)) => notas.push(format!("{}: al dejar de velar: {}", c.m.nombre, f)),
+            _ => {}
+        }
         c.t.aparato().bus_maestro(true).map_err(|e| Fallo::sistema("habilitar el bus al despertar", e))?;
         let _ = c.t.aparato().config_escribir(0x41, 1, 0);
         c.t.comprobar_presencia()?;
@@ -404,7 +419,6 @@ impl Comun for Modulo {
         // Deja vigilado el interruptor aunque no se vaya a encender.
         c.t.parar()?;
         c.tapada = !c.t.radio_permitida();
-        let mut notas = Vec::new();
         if c.encendida && !c.tapada {
             c.motivo = String::from("la máquina durmió");
             c.arrancar(false).map_err(|f| f.en("volver a cargar el firmware al despertar"))?;
@@ -730,5 +744,9 @@ impl ControladorWifi for Modulo {
             self.c.tapada = !self.c.t.radio_permitida();
         }
         Interruptor { apagada: self.c.tapada }
+    }
+
+    fn despertar_con(&mut self, que: &Despertar) -> Result<(), Fallo> {
+        self.con(|c| c.preparar_vela(que))
     }
 }

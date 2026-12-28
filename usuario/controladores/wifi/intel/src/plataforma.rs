@@ -161,6 +161,11 @@ pub struct Plataforma {
 }
 
 impl Plataforma {
+    /// Arma o desarma que su aparato de ACPI despierte al equipo. `None` si no tiene.
+    pub fn despertar(&self, si: bool) -> Option<Result<(), Fallo>> {
+        self.acpi.as_ref().filter(|a| a.tiene("_PRW")).map(|a| a.despertar(si))
+    }
+
     /// Lo que entregó el servicio. Los fallos que ya trae se cuentan aparte.
     pub fn nueva(acpi: Option<Box<dyn AparatoAcpi>>, equipo: Equipo, variables: Vec<(String, VariableEquipo)>) -> Plataforma {
         Plataforma { acpi, equipo, variables, ..Plataforma::default() }

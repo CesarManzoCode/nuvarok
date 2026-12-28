@@ -207,18 +207,25 @@ impl Radio {
         let sirve = |region: &Region, c: &Canal| {
             region::admite(region, c, true) && (!region::con_radar(region, c) || (vigila && ancho_radar.is_none_or(|a| c.ancho.mhz() <= a.mhz())))
         };
+        let negado = |region: &Region, c: &Canal| {
+            if !vigila && region::admite(region, c, true) && region::con_radar(region, c) {
+                format!("el {} lo usan radares: para ofrecer una red ahí hay que vigilarlos, y esta tarjeta no sabe", c.texto())
+            } else {
+                format!("la región o la tarjeta no dejan ofrecer una red en el {}", c.texto())
+            }
+        };
         if let Some(c) = atado {
             if p.mhz != 0 && p.mhz != u32::from(c.primario) {
                 return Err(format!("con la conexión en marcha esta tarjeta solo puede usar su canal, el {}", c.texto()));
             }
-            return if sirve(&self.region, &c) { Ok(c) } else { Err(format!("la región no deja empezar una red en el {}", c.texto())) };
+            return if sirve(&self.region, &c) { Ok(c) } else { Err(negado(&self.region, &c)) };
         }
         if p.mhz != 0 {
             let primario = u16::try_from(p.mhz).map_err(|_| "ese canal no existe")?;
             let ancho = ancho_de(if p.ancho == 0 { 20 } else { p.ancho }).ok_or("el ancho tiene que ser 20, 40, 80, 160 o 320 MHz")?;
             let c = canales::propio(primario, ancho).ok_or("ese canal no existe con ese ancho")?;
             if self.banda(c.banda).is_none() || !sirve(&self.region, &c) {
-                return Err(format!("la región o la tarjeta no dejan ofrecer una red en el {}", c.texto()));
+                return Err(negado(&self.region, &c));
             }
             return match self.radares.puede(&self.region, &c, ahora) {
                 Radar::Vedado(h) => Err(format!("en el {} se vio un radar: no se puede usar en {} min", c.texto(), (h - ahora) / (60 * SEGUNDO) + 1)),
