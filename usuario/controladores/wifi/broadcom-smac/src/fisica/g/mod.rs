@@ -9,6 +9,7 @@
 mod ajustes;
 mod lo;
 mod nrssi;
+mod ruido;
 mod potencia;
 mod radio;
 mod tablas;
@@ -94,6 +95,7 @@ pub struct FisicaG {
     tssi_medio: Option<u8>,
     tssi: potencia::Tssi,
     senales: nrssi::Senales,
+    ruido: ruido::Ruido,
     oscilador: lo::Oscilador,
     valor_de_radio: Option<u16>,
     /// Última dirección escrita en las tablas OFDM, para no repetirla.
@@ -150,6 +152,7 @@ impl FisicaG {
             tssi_medio: None,
             tssi,
             senales: nrssi::Senales::nuevas(),
+            ruido: ruido::Ruido::default(),
             oscilador: lo::Oscilador::nuevo(),
             valor_de_radio: None,
             tabla: None,
@@ -319,6 +322,7 @@ impl FisicaG {
         if !self.encendida {
             return Ok(());
         }
+        self.muestrear_ruido(d);
         if self.segundos.is_multiple_of(15) {
             d.detener()?;
             self.oscilador_al_dia(d)?;
@@ -398,6 +402,7 @@ impl FisicaG {
         self.tabla = None;
         // Lo medido antes del reinicio no sirve después.
         self.senales = nrssi::Senales::nuevas();
+        self.ruido = ruido::Ruido::default();
         self.oscilador = lo::Oscilador::nuevo();
         self.tssi.olvidar();
         self.valor_de_radio = None;

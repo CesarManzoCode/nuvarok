@@ -224,6 +224,14 @@ impl Fisica {
         }
     }
 
+    /// El ruido de fondo en dBm; 0 si no se sabe (solo lo mide la capa G).
+    pub fn ruido(&self) -> i8 {
+        match self {
+            Fisica::G(f) => f.ruido(),
+            _ => 0,
+        }
+    }
+
     pub fn segundo(&mut self, d: &D11) -> Result<(), Fallo> {
         match self {
             Fisica::G(f) => f.segundo(d),

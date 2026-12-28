@@ -416,7 +416,8 @@ impl Broadcom {
             }
             let Some(m) = self.marcha.as_ref() else { break };
             let senal = m.fisica.senal(&r.estado, r.ofdm);
-            let t = armar(&r, senal, ahora, canal, version);
+            let mut t = armar(&r, senal, ahora, canal, version);
+            t.ruido = m.fisica.ruido();
             self.anotar_oida(&t);
             self.cuentas.rx_tramas = self.cuentas.rx_tramas.wrapping_add(1);
             self.cuentas.rx_bytes = self.cuentas.rx_bytes.wrapping_add(t.datos.len() as u64);
