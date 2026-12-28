@@ -1,5 +1,5 @@
-//! DES (FIPS 46-3), solo cifrar un bloque. Roto: solo está porque MSCHAPv2 arma
-//! su respuesta con él.
+//! DES y Triple DES (FIPS 46-3), un bloque. Rotos: solo están porque MSCHAPv2 arma
+//! su respuesta con DES y la clave de administración de PIV puede ser Triple DES.
 
 const PI: [u8; 64] = [
     58, 50, 42, 34, 26, 18, 10, 2, 60, 52, 44, 36, 28, 20, 12, 4, 62, 54, 46, 38, 30, 22, 14, 6, 64, 56, 48, 40, 32, 24, 16, 8, 57, 49, 41, 33, 25,
@@ -67,15 +67,47 @@ fn permutar(v: u64, ancho: u32, tabla: &[u8]) -> u64 {
 
 /// Cifra un bloque con una clave de 8 bytes (los bits de paridad no cuentan).
 pub fn cifrar(clave: &[u8; 8], bloque: &[u8; 8]) -> [u8; 8] {
+    pasar(clave, bloque, false)
+}
+
+pub fn descifrar(clave: &[u8; 8], bloque: &[u8; 8]) -> [u8; 8] {
+    pasar(clave, bloque, true)
+}
+
+/// Triple DES de tres claves (cifrar, descifrar, cifrar).
+pub fn cifrar_triple(clave: &[u8; 24], bloque: &[u8; 8]) -> [u8; 8] {
+    let [a, b, c] = tercios(clave);
+    cifrar(&c, &descifrar(&b, &cifrar(&a, bloque)))
+}
+
+pub fn descifrar_triple(clave: &[u8; 24], bloque: &[u8; 8]) -> [u8; 8] {
+    let [a, b, c] = tercios(clave);
+    descifrar(&a, &cifrar(&b, &descifrar(&c, bloque)))
+}
+
+fn tercios(clave: &[u8; 24]) -> [[u8; 8]; 3] {
+    let mut t = [[0; 8]; 3];
+    t.as_flattened_mut().copy_from_slice(clave);
+    t
+}
+
+fn pasar(clave: &[u8; 8], bloque: &[u8; 8], al_reves: bool) -> [u8; 8] {
     let k = permutar(u64::from_be_bytes(*clave), 64, &PC1);
     let girar = |x: u64, n: u32| ((x << n) | (x >> (28 - n))) & 0x0fff_ffff;
     let (mut c, mut d) = (k >> 28, k & 0x0fff_ffff);
     let b = permutar(u64::from_be_bytes(*bloque), 64, &PI);
     let (mut izq, mut der) = (b >> 32, b & 0xffff_ffff);
-    for n in GIROS {
+    let mut rondas = [0u64; 16];
+    for (ronda, n) in rondas.iter_mut().zip(GIROS) {
         c = girar(c, n);
         d = girar(d, n);
-        let x = permutar(der, 32, &E) ^ permutar((c << 28) | d, 56, &PC2);
+        *ronda = permutar((c << 28) | d, 56, &PC2);
+    }
+    if al_reves {
+        rondas.reverse();
+    }
+    for ronda in rondas {
+        let x = permutar(der, 32, &E) ^ ronda;
         let mut s = 0u64;
         for (i, caja) in S.iter().enumerate() {
             let v = (x >> (42 - 6 * i)) as usize & 0x3f;

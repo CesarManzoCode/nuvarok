@@ -18,7 +18,7 @@ Lo que comparten los módulos de la familia `periferico` (de [buses](buses.md)).
 | Archivo | Para qué |
 |---|---|
 | `usb` | transferencias encoladas entre el hilo del servicio y los de los clientes (`Usb`, `Entrada`, `Salida`), bulk y reglas por lista de identificadores |
-| `serie` | el puerto serie sobre USB: cada chip implementa `Chip` y `armar` hace el controlador, con uno o varios puertos |
+| `serie` | el puerto serie sobre USB: cada chip implementa `Chip` y `armar` hace el controlador, con uno o varios puertos. Los chips que meten en cada transferencia su encabezado con largo usan `enmarcar_trozo`, y los que reparten varios puertos por un punto, `repartir` |
 | `uart` | registros y bits de la 16550 |
 | `motor` | una 16550 y sus descendientes tocada por registros: detección, FIFO, RS-485, interrupción o sondeo |
 | `placa` | dónde están las UART de las tarjetas PCI y su interrupción |

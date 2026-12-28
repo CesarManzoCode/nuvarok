@@ -124,7 +124,7 @@ impl Es603 {
     async fn arrancar(&mut self, e: &Enlace) -> Result<(), Fallo> {
         let info = self.leer_registros(e, &[0x70, 0x71, 0x72, 0x73]).await?;
         if info != [0x4a, 0x44, 0x49, 0x31] {
-            return Err(Fallo::no_soportado(alloc::format!("sensor ES603 de otra versión: {:02x?}", info)));
+            return Err(Fallo::no_soportado(&alloc::format!("sensor ES603 de otra versión: {:02x?}", info)));
         }
         let r = self.pedir(e, 0x20, &[], 64).await?;
         Self::cabecera(&r)?;

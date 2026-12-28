@@ -81,6 +81,8 @@ aprendido está en [I-041](../investigacion/externa/I-041.md).
 - `cmac`, `ccm` (nonce de 13 bytes) y `envoltura` (RFC 3394) (2026-12-25).
 - `md` (MD4 y MD5), `rc4` y `des` (2026-12-25): rotos, solo para WEP, TKIP y
   MSCHAPv2. No se usan en nada nuevo; `Algoritmo` y `Hash` no los ofrecen.
+  `des` da además descifrado y Triple DES de tres claves (2026-12-27), solo para
+  la clave de administración de PIV ([tarjetas](tarjetas.md)).
 - `igual_constante`, `borrar`, `borrar_todo`. Las claves expandidas de `Aes`
   se borran al soltarlas.
 - `cmac::cmac` (AES-128-CMAC, RFC 4493) sobre una lista de partes, y

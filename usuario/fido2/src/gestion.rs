@@ -12,6 +12,8 @@ use crate::pin::Permiso;
 use crate::{LlaveFido, PLAZO_MS, PLAZO_TOQUE_MS, estado_de};
 
 const CREDENCIALES: u8 = 0x0a;
+/// La de las llaves 2.1 previas.
+const CREDENCIALES_PREVIA: u8 = 0x41;
 const CONFIGURACION: u8 = 0x0d;
 
 const CUANTAS: u8 = 0x01;
@@ -22,6 +24,7 @@ const OTRA: u8 = 0x05;
 const BORRAR: u8 = 0x06;
 const CAMBIAR_USUARIO: u8 = 0x07;
 
+const ORDEN_DESCONOCIDA: u8 = 0x01;
 /// Estado «no hay credenciales».
 const SIN_CREDENCIALES: u8 = 0x2e;
 const MAX_LISTA: u64 = 1024;
@@ -38,12 +41,20 @@ fn sub(llave: &dyn LlaveFido, p: &Permiso, suborden: u8, parametros: Option<Valo
         (3, Some(Valor::Entero(p.protocolo()))),
         (4, Some(Valor::Bytes(p.autorizar(&firmado)))),
     ]);
-    pedir(llave, CREDENCIALES, Some(&m), PLAZO_MS)
+    orden(llave, &m)
+}
+
+/// La orden definitiva o, si la llave no la tiene, la previa.
+fn orden(llave: &dyn LlaveFido, m: &Valor) -> Result<Valor, Fallo> {
+    match pedir(llave, CREDENCIALES, Some(m), PLAZO_MS) {
+        Err(f) if estado_de(&f) == Some(ORDEN_DESCONOCIDA) => pedir(llave, CREDENCIALES_PREVIA, Some(m), PLAZO_MS),
+        r => r,
+    }
 }
 
 /// Las dos órdenes de «sigue» no llevan permiso.
 fn sigue(llave: &dyn LlaveFido, suborden: u8) -> Result<Valor, Fallo> {
-    pedir(llave, CREDENCIALES, Some(&mapa(alloc::vec![(1, Some(Valor::Entero(i64::from(suborden))))])), PLAZO_MS)
+    orden(llave, &mapa(alloc::vec![(1, Some(Valor::Entero(i64::from(suborden))))]))
 }
 
 fn numero(v: &Valor, k: i64) -> u64 {
@@ -87,6 +98,8 @@ pub struct Guardada {
     /// La clave pública como COSE_Key.
     pub clave: Valor,
     pub proteccion: u64,
+    /// La clave de su blob grande, si tiene.
+    pub clave_blob: Option<Vec<u8>>,
 }
 
 fn guardada(r: &Valor) -> Option<Guardada> {
@@ -95,6 +108,7 @@ fn guardada(r: &Valor) -> Option<Guardada> {
         usuario: r.clave(6).map(Usuario::de_valor).unwrap_or_default(),
         clave: r.clave(8).cloned().unwrap_or(Valor::Nulo),
         proteccion: numero(r, 0x0a),
+        clave_blob: r.clave(0x0b).and_then(Valor::como_bytes).map(<[u8]>::to_vec),
     })
 }
 

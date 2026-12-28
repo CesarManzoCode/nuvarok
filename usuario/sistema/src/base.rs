@@ -28,7 +28,8 @@ pub struct Base {
     pub video: Option<video::cliente::Cliente>,
     pub red: Option<red::Cliente>,
     pub wifi: Option<wifi::Cliente>,
-    /// La primera conexión con `buses`; de ella salen las de los módems y la de `plataforma`.
+    /// La primera conexión con `buses`, la única sin límite: de ella salen las de los
+    /// programas, las de los módems y la de `plataforma`.
     pub buses: Option<Canal>,
     /// La primera conexión con `camara`, que arranca cuando se le habla.
     pub camara: Option<Canal>,

@@ -295,6 +295,8 @@ pub const MAX_VIDA_CACHE_DNS_S: u32 = 86_400;
 pub struct Conexion {
     pub clave: u64,
     pub canal: Canal,
+    /// 0, o con lo que se le quita a quien la recibió (`REVOCAR`).
+    pub marca: u32,
 }
 
 /// Por qué falla una operación.
@@ -462,12 +464,12 @@ impl Servicio {
             diario: Vec::new(),
         };
         s.secreto6 = s.tcp.azar.clave();
-        s.agregar_conexion(canal).map_err(|e| ("ObjetoEsperarAsincrono", e))?;
+        s.agregar_conexion(canal, 0).map_err(|e| ("ObjetoEsperarAsincrono", e))?;
         s.clave_inicial = s.conexiones[0].clave;
         // Las conexiones que el anfitrión le da de otros manejadores de su
         // proceso (por ejemplo `usb`) son clientes como cualquier otro.
         for propia in conexiones_propias {
-            s.agregar_conexion(propia).map_err(|e| ("ObjetoEsperarAsincrono (conexión del anfitrión)", e))?;
+            s.agregar_conexion(propia, 0).map_err(|e| ("ObjetoEsperarAsincrono (conexión del anfitrión)", e))?;
         }
         // Una Ethernet que no arranca queda en la lista, sin enlace, con el
         // motivo en su diario.
@@ -500,11 +502,11 @@ impl Servicio {
         self.interfaces.iter().position(|i| i.id == id)
     }
 
-    fn agregar_conexion(&mut self, canal: Canal) -> Result<(), Error> {
+    fn agregar_conexion(&mut self, canal: Canal, marca: u32) -> Result<(), Error> {
         let clave = BASE_CONEXION + self.siguiente_conexion;
         self.puerto.observar(&canal, clave, senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL)?;
         self.siguiente_conexion += 1;
-        self.conexiones.push(Conexion { clave, canal });
+        self.conexiones.push(Conexion { clave, canal, marca });
         Ok(())
     }
 
@@ -1104,11 +1106,7 @@ impl Servicio {
                 Err(Error::DebeEsperar) => return,
                 Err(Error::FormatoInvalido) => continue,
                 Err(Error::ParCerrado) => {
-                    self.conexiones.remove(pos);
-                    let _ = self.puerto.cancelar_espera(clave);
-                    // Los pings que esperaban a esta conexión ya no tienen a quién responder.
-                    self.pings.retain(|p| p.conexion != clave);
-                    self.tcp_conexion_cerrada(clave);
+                    self.cerrar_conexion(clave);
                     return;
                 }
                 Err(e) => {
@@ -1118,6 +1116,18 @@ impl Servicio {
             };
             self.atender_peticion(clave, peticion);
         }
+    }
+
+    fn cerrar_conexion(&mut self, clave: u64) {
+        self.conexiones.retain(|c| c.clave != clave);
+        let _ = self.puerto.cancelar_espera(clave);
+        // Los pings que esperaban a esta conexión ya no tienen a quién responder.
+        self.pings.retain(|p| p.conexion != clave);
+        self.tcp_conexion_cerrada(clave);
+    }
+
+    fn marca_de(&self, clave: u64) -> u32 {
+        self.conexiones.iter().find(|c| c.clave == clave).map_or(0, |c| c.marca)
     }
 
     fn atender_peticion(&mut self, clave: u64, mut p: PeticionCanal) {
@@ -1137,7 +1147,8 @@ impl Servicio {
             operacion::ENVIAR_UDP => self.op_enviar_udp(clave, cabecera.socket, &p),
             operacion::CERRAR_UDP => self.op_cerrar_udp(clave, cabecera.socket),
             operacion::PING => self.op_ping(clave, id, &p),
-            operacion::CONECTAR => self.op_conectar(manijas),
+            operacion::CONECTAR => self.op_conectar(clave, cabecera.valor, manijas),
+            operacion::REVOCAR => self.op_revocar(clave, cabecera.valor),
             operacion::DHCP => self.op_dhcp(cabecera.interfaz),
             operacion::METRICA => self.op_metrica(cabecera.interfaz, cabecera.valor),
             operacion::FIJAR => self.op_fijar(cabecera.interfaz, &p),
@@ -1533,9 +1544,28 @@ impl Servicio {
         Ok(None)
     }
 
-    fn op_conectar(&mut self, manijas: Vec<ManijaRecibida>) -> Resultado {
+    fn op_conectar(&mut self, clave: u64, marca: u32, manijas: Vec<ManijaRecibida>) -> Resultado {
         let canal = canal_recibido(manijas)?;
-        self.agregar_conexion(canal)?;
+        // La marca de quien la pide no se puede soltar.
+        let marca = match self.marca_de(clave) {
+            0 => marca,
+            suya => suya,
+        };
+        self.agregar_conexion(canal, marca)?;
+        Ok(Some(Salida::default()))
+    }
+
+    fn op_revocar(&mut self, clave: u64, marca: u32) -> Resultado {
+        if self.marca_de(clave) != 0 {
+            return Err(Fallo::Sistema(Error::SinDerechos));
+        }
+        if marca == 0 {
+            return Err(Fallo::Sistema(Error::ArgumentoInvalido));
+        }
+        let suyas: Vec<u64> = self.conexiones.iter().filter(|c| c.marca == marca).map(|c| c.clave).collect();
+        for c in suyas {
+            self.cerrar_conexion(c);
+        }
         Ok(Some(Salida::default()))
     }
 

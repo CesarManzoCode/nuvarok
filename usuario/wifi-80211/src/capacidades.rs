@@ -10,6 +10,8 @@ use crate::{u16le, u32le};
 /// Bits de `HT Capabilities` y de `VHT Capabilities` que se miran.
 const HT_40: u16 = 0x0002;
 const HT_AHORRO: u16 = 0x000c;
+/// Lo mismo en el elemento de 6 GHz.
+const G6_AHORRO: u16 = 0x0600;
 const HT_AMSDU_7935: u16 = 0x0800;
 const HT_40_NO: u16 = 0x4000;
 const HE_40_EN_2G: u8 = 0x02;
@@ -86,6 +88,10 @@ impl Propias {
                     // Sin 40 MHz no van su intervalo corto ni DSSS en 40.
                     info &= !(HT_40 | 0x0040 | 0x1000);
                 }
+                // Un cero no es «sin decir», es una sola antena despierta (E-375).
+                if info & HT_AHORRO == 0 {
+                    info |= HT_AHORRO;
+                }
                 [h[0], h[1]] = info.to_le_bytes();
                 h
             });
@@ -95,7 +101,7 @@ impl Propias {
         }
         p.he = b.he.clone().filter(|h| h.len() >= 21);
         if b.banda == Banda::G6 {
-            p.he_6ghz = b.he_6ghz;
+            p.he_6ghz = b.he_6ghz.map(|x| if x & G6_AHORRO == 0 { x | G6_AHORRO } else { x });
         }
         if p.he.is_some() {
             p.eht = b.eht.clone().filter(|e| e.len() >= 14);

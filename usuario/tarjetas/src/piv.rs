@@ -1,11 +1,13 @@
 //! La aplicación PIV (NIST SP 800-73-4): certificados y objetos, PIN y PUK,
-//! firmar, acordar claves y generar pares. La autenticación de administración
-//! (clave 9B) no está.
+//! firmar, acordar claves y generar pares, y la autenticación mutua de
+//! administración (clave 9B, Triple DES o AES) que piden escribir y generar.
 
 use alloc::format;
 use alloc::vec::Vec;
 
 use controlador::{Causa, Fallo};
+use cripto::aes::Aes;
+use cripto::des;
 
 use crate::{
     CAMBIAR_REFERENCIA, GENERAR_PAR, PLAZO_GENERAR_MS, PLAZO_MS, REPONER_INTENTOS, Tarjeta, VERIFICAR, fallo_estado, intentos, tlv,
@@ -20,6 +22,88 @@ const AUTENTICAR: u8 = 0x87;
 
 const PIN: u8 = 0x80;
 const PUK: u8 = 0x81;
+/// La referencia de la clave de administración.
+const ADMINISTRACION: u8 = 0x9b;
+
+/// El algoritmo de la clave de administración (SP 800-78).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Administracion {
+    TripleDes = 0x03,
+    Aes128 = 0x08,
+    Aes192 = 0x0a,
+    Aes256 = 0x0c,
+}
+
+impl Administracion {
+    /// Los que admite una clave de ese largo, el más probable primero.
+    pub fn posibles(largo: usize) -> &'static [Administracion] {
+        match largo {
+            16 => &[Administracion::Aes128],
+            24 => &[Administracion::Aes192, Administracion::TripleDes],
+            32 => &[Administracion::Aes256],
+            _ => &[],
+        }
+    }
+
+    fn largo(self) -> usize {
+        match self {
+            Administracion::Aes128 => 16,
+            Administracion::Aes192 | Administracion::TripleDes => 24,
+            Administracion::Aes256 => 32,
+        }
+    }
+}
+
+enum Cifra {
+    Des([u8; 24]),
+    Aes(Aes),
+}
+
+impl Drop for Cifra {
+    fn drop(&mut self) {
+        if let Cifra::Des(clave) = self {
+            cripto::borrar(clave);
+        }
+    }
+}
+
+impl Cifra {
+    fn nueva(algoritmo: Administracion, clave: &[u8]) -> Result<Cifra, Fallo> {
+        if clave.len() != algoritmo.largo() {
+            return Err(Fallo::nuevo(Causa::Argumento, format!("la clave de administración mide {} bytes", algoritmo.largo())));
+        }
+        let mal = |e: cripto::ErrorCripto| Fallo::nuevo(Causa::Argumento, format!("clave de administración: {}", e));
+        Ok(match algoritmo {
+            Administracion::TripleDes => {
+                Cifra::Des(clave.try_into().map_err(|_| Fallo::nuevo(Causa::Argumento, "la clave de Triple DES mide 24 bytes"))?)
+            }
+            _ => Cifra::Aes(Aes::nuevo(clave).map_err(mal)?),
+        })
+    }
+
+    fn bloque(&self) -> usize {
+        match self {
+            Cifra::Des(_) => 8,
+            Cifra::Aes(_) => 16,
+        }
+    }
+
+    /// Un bloque en ECB; `datos` mide exactamente uno.
+    fn operar(&self, datos: &[u8], descifrar: bool) -> Result<Vec<u8>, Fallo> {
+        let mal = || Fallo::protocolo("la tarjeta mandó un bloque de mal tamaño");
+        match self {
+            Cifra::Des(clave) => {
+                let b: &[u8; 8] = datos.try_into().map_err(|_| mal())?;
+                Ok(if descifrar { des::descifrar_triple(clave, b) } else { des::cifrar_triple(clave, b) }.to_vec())
+            }
+            Cifra::Aes(c) => {
+                let mut b: [u8; 16] = datos.try_into().map_err(|_| mal())?;
+                if descifrar { c.descifrar_bloque(&mut b) } else { c.cifrar_bloque(&mut b) }
+                Ok(b.to_vec())
+            }
+        }
+    }
+}
 
 /// Para qué es cada clave.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,6 +179,42 @@ impl<'t, 'a> Piv<'t, 'a> {
         // Descubrimiento viene con su etiqueta; los demás, dentro de `53`.
         let t = if objeto == objeto::DESCUBRIMIENTO { 0x7e } else { 0x53 };
         tlv::buscar(&datos, t).map(<[u8]>::to_vec).ok_or_else(|| Fallo::protocolo(format!("el objeto PIV {:06x} está mal formado", objeto)))
+    }
+
+    /// Autenticación mutua con la clave de administración: la tarjeta prueba
+    /// que la tiene y quien llama también. Después se puede escribir y generar.
+    pub fn administrar(&self, algoritmo: Administracion, clave: &[u8]) -> Result<(), Fallo> {
+        let cifra = Cifra::nueva(algoritmo, clave)?;
+        let general = |dentro: &[u8], que: &str| -> Result<Vec<u8>, Fallo> {
+            let c = tlv::objeto(0x7c, dentro);
+            let r = self.tarjeta.orden(0, AUTENTICAR, algoritmo as u8, ADMINISTRACION, &c, Some(0), PLAZO_MS)?.exigir(que)?;
+            tlv::buscar(&r, 0x7c).map(<[u8]>::to_vec).ok_or_else(|| Fallo::protocolo("la tarjeta no siguió la autenticación"))
+        };
+        // La tarjeta manda un testigo cifrado (`80` vacío lo pide).
+        let r = general(&tlv::objeto(0x80, &[]), "pedir el testigo")?;
+        let testigo = tlv::buscar(&r, 0x80).ok_or_else(|| Fallo::protocolo("la tarjeta no mandó el testigo"))?;
+        let claro = cifra.operar(testigo, true)?;
+        // Se le devuelve descifrado, con un reto para ella.
+        let mut reto = alloc::vec![0; cifra.bloque()];
+        biblioteca::llamada::azar_obtener(&mut reto).map_err(|e| Fallo::sistema("pedir bytes al azar", e))?;
+        let mut dentro = tlv::objeto(0x80, &claro);
+        dentro.extend_from_slice(&tlv::objeto(0x81, &reto));
+        dentro.extend_from_slice(&tlv::objeto(0x82, &[]));
+        let r = general(&dentro, "autenticar la administración")?;
+        let respuesta = tlv::buscar(&r, 0x82).ok_or_else(|| Fallo::protocolo("la tarjeta no contestó el reto"))?;
+        if !cripto::igual_constante(respuesta, &cifra.operar(&reto, false)?) {
+            return Err(Fallo::protocolo("la tarjeta no tiene la clave de administración"));
+        }
+        Ok(())
+    }
+
+    /// Pone el certificado (DER) de una clave. Pide antes la administración.
+    pub fn escribir_certificado(&self, clave: Clave, der: &[u8]) -> Result<(), Fallo> {
+        let mut o = tlv::objeto(0x70, der);
+        // Sin comprimir, y el objeto de redundancia vacío.
+        o.extend_from_slice(&tlv::objeto(0x71, &[0]));
+        o.extend_from_slice(&tlv::objeto(0xfe, &[]));
+        self.escribir(clave.certificado(), &o)
     }
 
     /// Reemplaza un objeto. Pide antes la autenticación de administración.

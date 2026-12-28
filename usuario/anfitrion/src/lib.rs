@@ -303,7 +303,7 @@ pub static MANEJADORES: [Manejador; 10] = [
         canal_administrador: buses::NOMBRE_CANAL_ADMINISTRADOR,
         usa: ninguno,
         familias: &[Buses::NOMBRE, "usbc", "plataforma", "thunderbolt", "modem", "periferico"],
-        cuando: Cuando::ConAparato,
+        cuando: Cuando::ConAparatoOPedido,
         cliente_de: Some(red::NOMBRE_CANAL),
         recursos: &buses::RECURSOS,
         archivos: ningun_archivo,

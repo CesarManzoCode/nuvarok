@@ -135,7 +135,9 @@ pub mod operacion {
     /// plazo: `a` = tiempo de ida y vuelta en ns, `b` = TTL de la respuesta |
     /// bytes de carga << 16.
     pub const PING: u32 = 6;
-    /// Una manija de canal (copia): queda como otra conexión.
+    /// Una manija de canal (copia): queda como otra conexión. `valor` = 0, o la
+    /// marca con la que luego se le quita (`REVOCAR`); las que salen de una
+    /// marcada heredan la suya.
     pub const CONECTAR: u32 = 7;
     /// `interfaz`: descarta la dirección y vuelve a pedirla por DHCP.
     pub const DHCP: u32 = 8;
@@ -249,6 +251,9 @@ pub mod operacion {
     /// `interfaz` y cuerpo `CuerpoFijar`, del que solo cuenta `dns`: los servidores de
     /// esa interfaz en lugar de los que diga la red. Todos en 0: los de la red.
     pub const FIJAR_DNS: u32 = 42;
+    /// `valor` = una marca de `CONECTAR`: cierra las conexiones que la llevan.
+    /// No la puede pedir una conexión marcada.
+    pub const REVOCAR: u32 = 43;
 }
 
 /// En `CabeceraDatagramaIp::valor` al enviar: los 8 bits bajos son el límite de
