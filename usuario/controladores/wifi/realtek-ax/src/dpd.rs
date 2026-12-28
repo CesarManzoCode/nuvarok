@@ -14,6 +14,7 @@ use realtek_wifi::Regs;
 
 use crate::banda_base::{TODO_RF, campo, escribir, leer, poner_campo, rf_escribir, rf_leer};
 use crate::chip::Chip;
+use crate::dpd_8851b;
 use crate::iqk_8852b::Cadena;
 use crate::sintonia::{Sintonia, convertidores_8852bt_sin_ancho};
 use crate::transporte::Bus;
@@ -168,11 +169,16 @@ enum Orden {
 const GANANCIA_DE_SALIDA: u32 = 0x78;
 
 /// Lo que hay que recordar de la calibración para seguir a la temperatura.
-pub struct Seguimiento {
-    cinco: bool,
-    lazo: bool,
-    /// La temperatura de cada cadena cuando se armó su curva, si se armó.
-    termica: [Option<u32>; 2],
+pub enum Seguimiento {
+    /// Las dos cadenas del 8852B y el 8852BT.
+    Dos {
+        cinco: bool,
+        lazo: bool,
+        /// La temperatura de cada cadena cuando se armó su curva, si se armó.
+        termica: [Option<u32>; 2],
+    },
+    /// La del 8851B, con la temperatura que anotó el motor.
+    Una(u32),
 }
 
 /// Lee el termómetro de la radio de una cadena.
@@ -186,19 +192,23 @@ fn temperatura(r: &mut Regs<Bus>, chip: Chip, n: u8) -> Result<u32, Fallo> {
 
 /// Corre la salida de cada curva según cuánto cambió la temperatura.
 pub fn seguir(r: &mut Regs<Bus>, chip: Chip, de: &Seguimiento) -> Result<(), Fallo> {
-    for (n, al_calibrar) in (0u8..).zip(de.termica) {
+    let (cinco, lazo, termica) = match *de {
+        Seguimiento::Dos { cinco, lazo, termica } => (cinco, lazo, termica),
+        Seguimiento::Una(termica) => return dpd_8851b::seguir(r, termica),
+    };
+    for (n, al_calibrar) in (0u8..).zip(termica) {
         let Some(al_calibrar) = al_calibrar else { continue };
         let ahora = temperatura(r, chip, n)?;
         if ahora == 0 {
             continue;
         }
         let cambio = al_calibrar as i32 - ahora as i32;
-        let cambio = if de.cinco { cambio * 5 / 2 } else { cambio * 3 / 2 };
+        let cambio = if cinco { cambio * 5 / 2 } else { cambio * 3 / 2 };
         let cadena = u32::from(n);
         let potencias = 0x1c60 + (cadena << 13);
         let indice = campo(r, potencias, 0x3f);
         let salida = GANANCIA_DE_SALIDA as i32
-            + if !de.lazo {
+            + if !lazo {
                 cambio
             } else {
                 let de_banda_base = i32::from((campo(r, potencias, 0x00ff_0000) as u8) as i8);
@@ -677,5 +687,5 @@ pub fn calibrar(r: &mut Regs<Bus>, chip: Chip, s: &Sintonia, lazo: bool, corte: 
     }
     let termica = salio?;
     r.comprobar("calibrar la predistorsión del amplificador")?;
-    Ok(Seguimiento { cinco: s.cinco, lazo, termica })
+    Ok(Seguimiento::Dos { cinco: s.cinco, lazo, termica })
 }

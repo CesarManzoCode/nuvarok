@@ -16,6 +16,7 @@ use crate::calibracion_8852bt;
 use crate::calibracion_8852c;
 use crate::chip::Chip;
 use crate::dpd;
+use crate::dpd_8851b;
 use crate::iqk_8851b;
 use crate::iqk_8852a;
 use crate::iqk_8852b;
@@ -318,8 +319,15 @@ pub fn en_el_canal(
         resultado = tssi::poner_canal(r, chip, datos, s, completa);
     }
     let mut predistorsion = None;
-    if completa && resultado.is_ok() && matches!(chip, Chip::R8852b | Chip::R8852bt) {
-        resultado = dpd::calibrar(r, chip, s, lazo.is_some(), corte).map(|d| predistorsion = Some(d));
+    if completa && resultado.is_ok() {
+        resultado = match chip {
+            Chip::R8852b | Chip::R8852bt => {
+                dpd::calibrar(r, chip, s, lazo.is_some(), corte).map(|d| predistorsion = Some(d))
+            }
+            Chip::R8851b => dpd_8851b::calibrar(r, s, lazo.is_some())
+                .map(|t| predistorsion = t.map(dpd::Seguimiento::Una)),
+            _ => Ok(()),
+        };
     }
     let vuelta = ordenes.colas_de_envio(r, chip, activas);
     resultado.and(vuelta).map(|()| predistorsion)

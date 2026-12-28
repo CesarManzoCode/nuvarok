@@ -78,7 +78,7 @@ fn salio_mal(r: &mut Regs<Bus>, listo: bool) -> bool {
 }
 
 /// Fuerza el reloj de los convertidores de envío a 960 MHz.
-fn reloj_de_envio(r: &mut Regs<Bus>) {
+pub(crate) fn reloj_de_envio(r: &mut Regs<Bus>) {
     poner_campo(r, 0x12a0, 1 << 15, 0);
     poner_campo(r, 0x12a0, 0x7000, 7);
     poner_campo(r, 0x12a0, 1 << 15, 1);
@@ -86,7 +86,7 @@ fn reloj_de_envio(r: &mut Regs<Bus>) {
 
 /// Fuerza el reloj de los convertidores de recepción: a 1920 MHz (`rapido`) o a
 /// 960 MHz.
-fn reloj_de_recepcion(r: &mut Regs<Bus>, rapido: bool) {
+pub(crate) fn reloj_de_recepcion(r: &mut Regs<Bus>, rapido: bool) {
     let (codigo, datos) = if rapido {
         (3, [0x9, 0x0, 0x0, 0x3, 0xf, 0xa, 0x49])
     } else {

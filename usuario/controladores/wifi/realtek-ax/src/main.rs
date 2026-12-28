@@ -23,6 +23,7 @@ mod conexion;
 mod descarga;
 mod descriptor;
 mod dpd;
+mod dpd_8851b;
 mod efuse;
 mod encendido;
 mod enlace;
