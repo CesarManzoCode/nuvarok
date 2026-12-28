@@ -15,7 +15,7 @@ use controlador::pci::dma::{publicar, recoger};
 use controlador::pci::{Dma, Vectores};
 use controlador::{Avisos, Con, Fallo, Firmware};
 use mediatek_wifi::pcie::Pcie;
-use mediatek_wifi::registros::{Bus, esperar, hubo};
+use mediatek_wifi::registros::{Bus, esperar};
 
 use super::anillo::{Anillo, DEL_CHIP, ENTRADAS, TAM, Vuelo, identidad};
 use super::mac61::{self, Antena, MAC_CSR0, MAC_CSR6, MAC_CSR10, MAC_CSR13, TXRX_CSR0, cola_de};

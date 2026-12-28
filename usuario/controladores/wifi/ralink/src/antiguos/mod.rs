@@ -19,8 +19,9 @@ use alloc::vec::Vec;
 use controlador::familias::wifi::{
     Acceso, Banda, CapacidadesBanda, ControladorWifi, Edca, Enviada, ErrorTx, Mac, TASAS_LEGADAS, Tasa, Trama,
 };
+use controlador::buses::usb::{AparatoUsb, Pedido, tipo};
 use controlador::modulo::AparatoModulo;
-use controlador::{Avisos, Contexto, Fallo, Firmware};
+use controlador::{Contexto, Fallo};
 use mediatek_wifi::bytes;
 use mediatek_wifi::registros::Bus;
 
@@ -29,6 +30,8 @@ pub const PCI_25: u64 = 2;
 pub const PCI_61: u64 = 3;
 pub const USB_25: u64 = 4;
 pub const USB_73: u64 = 5;
+/// El 050d:7050 salió con un chip y después con el otro.
+pub const USB_25_O_73: u64 = 6;
 
 /// Cómo sigue el reloj del chip (TSF) a la red.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -172,6 +175,13 @@ impl Tasador {
 /// Abre el aparato según el dato de su regla.
 pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
     let Contexto { aparato, dato, avisos, firmware, diario, .. } = contexto;
+    let (aparato, dato) = match aparato {
+        AparatoModulo::Usb(u) if dato == USB_25_O_73 => {
+            let cual = if es_rt2573(&*u) { USB_73 } else { USB_25 };
+            (AparatoModulo::Usb(u), cual)
+        }
+        otro => (otro, dato),
+    };
     let circuito: Box<dyn Circuito> = match (aparato, dato) {
         (AparatoModulo::Pci(a), PCI_25) => Box::new(pci25::Chip::abrir(a, &avisos)?),
         (AparatoModulo::Pci(a), PCI_61) => Box::new(rt61::Chip::abrir(a, &avisos, &firmware)?),
@@ -180,6 +190,14 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
         _ => return Err(Fallo::no_soportado("este Ralink por este bus")),
     };
     Ok(Box::new(estado::Antiguo::nuevo(circuito, avisos, diario)?))
+}
+
+/// El RT2573 contesta su identificador en un registro de 32 bits que el RT2570
+/// no tiene.
+fn es_rt2573(u: &dyn AparatoUsb) -> bool {
+    let p = Pedido { tipo: tipo::FABRICANTE, pedido: 7, valor: 0, indice: 0x3000 };
+    let mut id = [0u8; 4];
+    matches!(u.control_entrada(p, &mut id, 500), Ok(4)) && u32::from_le_bytes(id) >> 4 & 0xffff == 0x2573
 }
 
 /// El campo de `n` bits que empieza en el bit `desde`.
