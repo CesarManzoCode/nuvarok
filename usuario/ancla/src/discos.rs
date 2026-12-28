@@ -125,6 +125,11 @@ fn bloques_de_un_pedido(p: &Puesto, bytes: usize) -> R<u64> {
     Ok((bytes / tamano) as u64)
 }
 
+/// La conexión por la que se usan los volúmenes armados como discos.
+fn armados_de(capas: &capas::Cliente) -> Option<disco::Cliente> {
+    capas.como_disco(false).inspect_err(|e| eprintln!("ancla: los volúmenes armados no se verán: {}", e)).ok()
+}
+
 impl Discos {
     pub fn nuevos(usb: Option<usb::Cliente>, internos: Option<disco::Cliente>, capas: Option<capas::Cliente>, arranque: Option<Origen>) -> Discos {
         let avisos = usb.as_ref().and_then(|u| match u.suscribir(mascara::CONEXION) {
@@ -134,13 +139,7 @@ impl Discos {
                 None
             }
         });
-        let armados = capas.as_ref().and_then(|c| match c.como_disco(false) {
-            Ok(d) => Some(d),
-            Err(e) => {
-                eprintln!("ancla: los volúmenes armados no se verán: {}", e);
-                None
-            }
-        });
+        let armados = capas.as_ref().and_then(armados_de);
         let mut d = Discos {
             aparatos: Aparatos { usb, internos, armados },
             arranque,
@@ -183,6 +182,33 @@ impl Discos {
 
     pub fn internos(&self) -> Option<&disco::Cliente> {
         self.aparatos.internos.as_ref()
+    }
+
+    /// `capas` terminó y la reemplaza `nueva`. Lo que tenía armado ya no existe, y
+    /// sus números se van a repetir: se suelta todo. Devuelve lo que se perdió.
+    pub fn cambiar_capas(&mut self, nueva: Option<capas::Cliente>, archivos: &Archivos) -> Vec<String> {
+        let mut perdido = Vec::new();
+        let mut montajes = archivos.montajes().unwrap_or_else(|e| {
+            perdido.push(format!("no se pudo ver qué estaba montado de lo armado: {}", e));
+            Vec::new()
+        });
+        montajes.retain(|m| m.disco.is_some_and(|d| matches!(d.origen, Origen::Armado(_))));
+        // Lo último montado puede estar dentro de lo anterior.
+        montajes.sort_by_key(|m| core::cmp::Reverse(m.id));
+        for m in &montajes {
+            perdido.push(match archivos.desmontar_perdido(m.id) {
+                Ok(()) => format!("se desmontó «{}»; lo que no había llegado al disco se perdió", m.punto),
+                Err(e) => format!("«{}» ya no sirve y no se pudo desmontar: {}", m.punto, e),
+            });
+        }
+        self.montados.retain(|m| montajes.iter().all(|x| x.id != m.id));
+        let armados = self.puestos.iter().filter(|p| matches!(p.aparato.origen, Origen::Armado(_)));
+        perdido.extend(armados.map(|p| format!("el volumen «{}» ya no está armado: vuelva a armarlo", p.aparato.nombre)));
+        self.quitar(|p| matches!(p.aparato.origen, Origen::Armado(_)));
+        self.bases.clear();
+        self.aparatos.armados = nueva.as_ref().and_then(armados_de);
+        self.capas = nueva;
+        perdido
     }
 
     fn quitar(&mut self, cual: impl Fn(&Puesto) -> bool) {

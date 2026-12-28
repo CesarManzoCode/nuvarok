@@ -121,6 +121,9 @@ El hilo que sigue la configuración espera lugar en vez de dejar de seguirla con
   Lo arma [capas](capas.md). Un volumen armado es un disco más, y los que lo forman no se
   escriben ni montan aparte (`libre_de_montajes`). No se toma un disco con algo montado o a
   medio escribir, ni se suelta un volumen montado. Solo discos internos.
+  Si `capas` cae, `sistema` le da al ancla la que la reemplaza (`orden::CAPAS`, solo por la
+  primera conexión): se suelta lo montado de lo armado y se dice qué se perdió. Un volumen
+  no se vuelve a armar solo: lo pide la persona (2026-12-27).
   `Disco::armado` lo distingue: el instalador no lo ofrece, porque no se podría arrancar.
 
 ## Se toca libremente

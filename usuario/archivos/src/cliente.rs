@@ -695,6 +695,13 @@ impl Cliente {
         Ok(())
     }
 
+    /// Suelta un montaje cuyo disco desapareció para siempre, esté como esté. Lo
+    /// que no había llegado al medio se pierde.
+    pub fn desmontar_perdido(&self, montaje: u32) -> R<()> {
+        self.simple(operacion::DESMONTAR, 0, desmontar::POR_ID | desmontar::PERDIDO, 0, u64::from(montaje), &[])?;
+        Ok(())
+    }
+
     /// Los montajes del espacio de nombres de esta conexión.
     pub fn montajes(&self) -> R<Vec<InfoMontaje>> {
         let r = self.simple(operacion::MONTAJES, 0, 0, 0, 0, &[])?;

@@ -502,6 +502,8 @@ servicio consigo mismo.
 - **El servicio no monta ningún disco por su cuenta**: lo hace quien se lo
   pide. Un disco USB montado que se desconecta deja de leerse y escribirse
   aunque otro aparato reciba su número.
+- **`desmontar::PERDIDO` tira lo que no llegó al medio**: solo para un montaje cuyo disco
+  ya no existe ni va a volver (`desmontar_perdido`; lo usa el `ancla` si cae `capas`).
 - **Un volumen montado de solo lectura no escribe nada** (ni al desmontar);
   una imagen de solo lectura (objeto de memoria sin derecho de escribir) se
   monta así sola.

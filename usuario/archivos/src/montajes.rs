@@ -26,7 +26,8 @@
 //! que lo usa. Un volumen se termina de desmontar al soltarse el último
 //! montaje que lo muestra: antes todo lo sucio va al medio y, solo entonces,
 //! se suelta el formato y se cierra su caché de bloques. Si llevar lo sucio al
-//! medio falla, el desmontaje falla y el volumen sigue montado.
+//! medio falla, el desmontaje falla y el volumen sigue montado. Con
+//! `desmontar::PERDIDO` (el disco ya no existe) se suelta sin escribir.
 
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -72,7 +73,7 @@ impl Servicio {
         };
         self.volumenes.insert(
             id,
-            Volumen { id, volumen, formato, caps, cache, usos: 0, abiertos: Default::default(), origen, tramo: None, clave },
+            Volumen { id, volumen, formato, caps, cache, perdido: false, usos: 0, abiertos: Default::default(), origen, tramo: None, clave },
         );
         self.est.volumenes += 1;
         id
@@ -254,12 +255,14 @@ impl Servicio {
     /// Desmonta de verdad un volumen que ya no tiene montajes: todo lo sucio
     /// al medio, el formato suelto y su caché de bloques cerrada.
     pub(crate) fn finalizar_volumen(&mut self, vid: IdVolumen) -> Result<(), ErrorArchivos> {
-        let resultado = self.vaciar_volumen_completo(vid);
+        let perdido = self.volumenes.get(&vid).is_some_and(|v| v.perdido);
+        let resultado = if perdido { Ok(()) } else { self.vaciar_volumen_completo(vid) };
         self.paginas.olvidar_volumen(vid);
         if let Some(v) = self.volumenes.remove(&vid) {
             let nombre = v.origen.clone();
             v.volumen.desmontar();
-            if let Some(c) = v.cache {
+            // Sin disco no hay qué cerrar: la caché se suelta con lo que tenga.
+            if let Some(c) = v.cache.filter(|_| !perdido) {
                 match c.cerrar() {
                     Ok(_aparato) => {}
                     Err(e) => {
@@ -920,14 +923,19 @@ impl Servicio {
         }
         let ocupado = m.abiertos != 0 || self.hijos_de(id) != 0;
         let diferido = p.opciones & desmontar::DIFERIDO != 0;
-        if ocupado && !diferido {
+        let perdido = p.opciones & desmontar::PERDIDO != 0;
+        if ocupado && !diferido && !perdido {
             return Err(ErrorArchivos::Ocupado.into());
         }
         // Antes de soltar nada, lo sucio del volumen al medio: si falla, el
         // montaje sigue y nada se pierde.
         let vid = m.volumen;
         let usos = self.volumenes.get(&vid).map(|v| v.usos).unwrap_or(0);
-        if usos <= 1 && !ocupado {
+        if perdido {
+            if let Some(v) = self.volumenes.get_mut(&vid) {
+                v.perdido = true;
+            }
+        } else if usos <= 1 && !ocupado {
             self.vaciar_volumen_completo(vid)?;
         }
         self.soltar_del_arbol(id);

@@ -708,6 +708,16 @@ impl Ancla {
                 vigias.push((p, mio));
                 return Ok(suyo.into());
             }
+            orden::CAPAS => {
+                if self.primera != Some(conexion) {
+                    let f = Fallo::nuevo(Error::SinDerechos, "la conexión con capas solo se le da al ancla por la primera conexión");
+                    return Err(self.negar(conexion, f));
+                }
+                let nueva = if manijas.is_empty() { None } else { Some(capas::Cliente::nuevo(canal_adjunto(manijas)?)) };
+                let perdido = self.discos.cambiar_capas(nueva, &self.archivos);
+                self.anotar(conexion, &format!("cambió de capas: {}", if perdido.is_empty() { String::from("no había nada armado") } else { perdido.join("; ") }));
+                e.textos(&perdido);
+            }
             orden::CONFIGURACION => {
                 if self.primera != Some(conexion) {
                     let f = Fallo::nuevo(Error::SinDerechos, "la configuración del ancla solo se le da por la primera conexión");

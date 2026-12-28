@@ -295,7 +295,7 @@ fn lanzar_usuarios(base: &Base, grupo: &Grupo, archivos: &archivos::Cliente) -> 
     Ok((usuarios::Cliente::nuevo(nuestro).con_plazo(ESPERA), l.proceso))
 }
 
-fn lanzar_capas(base: &Base) -> Result<(capas::Cliente, Proceso, Grupo), String> {
+pub fn lanzar_capas(base: &Base) -> Result<(capas::Cliente, Proceso, Grupo), String> {
     let grupo = base.grupo_hijo()?;
     let (nuestro, suyo) = base::par()?;
     let entregas = vec![base::entrega(suyo, capas::NOMBRE_CANAL), base.entrega_recurso(TipoRecurso::Energia, nv::energia::NOMBRE_ENTREGA)?];

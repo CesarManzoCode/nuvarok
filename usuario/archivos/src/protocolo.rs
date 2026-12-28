@@ -346,6 +346,9 @@ pub mod desmontar {
     pub const DIFERIDO: u32 = 1 << 0;
     /// `a` es el número de montaje y no hay ruta.
     pub const POR_ID: u32 = 1 << 1;
+    /// El disco de debajo ya no existe ni va a volver: se suelta aunque esté
+    /// ocupado, sin escribir. Lo que no había llegado al medio se pierde.
+    pub const PERDIDO: u32 = 1 << 2;
 }
 
 /// `Peticion::opciones` de `CREAR_CONEXION`. La respuesta trae en `a` la
