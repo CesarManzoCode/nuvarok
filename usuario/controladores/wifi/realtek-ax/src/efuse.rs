@@ -26,6 +26,8 @@ pub struct Fabrica {
     /// Por cadena, el ajuste de fábrica del lazo de potencia: 6 grupos de CCK,
     /// 5 de OFDM de 2,4 GHz y 14 de 5 GHz.
     pub tssi: [[u8; 25]; 2],
+    /// Lo mismo de 6 GHz (solo el 8852C): 32 grupos de OFDM.
+    pub tssi_6: [[u8; 32]; 2],
     /// La temperatura a la que se calibró cada cadena (`0xff` sin escribir).
     pub termica: [u8; 2],
     /// La zona de capacidades de la memoria física, desde `phycap_dir`.
@@ -141,6 +143,14 @@ pub fn leer(r: &mut Regs<Bus>, par: &Parametros, corte: u8) -> Result<Fabrica, F
             *v = byte(base + i + if i < 11 { 0 } else { 7 });
         }
     }
+    let mut tssi_6 = [[0xffu8; 32]; 2];
+    if par.chip == Chip::R8852c {
+        for (filas, base) in tssi_6.iter_mut().zip([0x300, 0x32a]) {
+            for (i, v) in filas.iter_mut().enumerate() {
+                *v = byte(base + i);
+            }
+        }
+    }
     let mut mac = [0u8; 6];
     for (i, b) in mac.iter_mut().enumerate() {
         *b = byte(donde_mac + i);
@@ -153,6 +163,7 @@ pub fn leer(r: &mut Regs<Bus>, par: &Parametros, corte: u8) -> Result<Fabrica, F
         arranque_seguro: arranque != [0xff, 0xff],
         ganancia_rx,
         tssi,
+        tssi_6,
         termica: [byte(0x2d0), byte(0x2d1)],
         capacidades,
     })
