@@ -165,6 +165,18 @@ Oland, Hainan), Sea Islands (Bonaire, Hawaii, Kaveri, Kabini, Mullins), Volcanic
   colgado) vuelve al chip. También vuelve al soltar el controlador, al suspender, al
   reiniciar, ante un fallo de relojes o de lectura de la temperatura y al morir el
   programa por un pánico (`panico::al_morir`).
+- **Ventilador fijado** (ciclo o curva del usuario): solo tarjetas cuyo PowerPlay declara
+  que lo mueve el sensor del chip y que al abrir no estaba ya en ciclo fijo; más de 100 % o
+  una curva desordenada se rechazan. Manda sobre la del perfil. En el crítico de PowerPlay
+  (90 °C si no lo da) se suelta y se olvida, con aviso. Tiene la guardia de arriba; al
+  dormir se olvida y lo vuelve a poner el servicio. Fuentes: [I-133](../investigacion/externa/I-133.md).
+- **Límite de consumo** (`energia/mando.rs`; Bonaire, Hawaii, Topaz, Tonga, Fiji y Polaris
+  salvo 699f:cf): de 1 W al de fábrica de su tabla; subirlo sobre el de fábrica se rechaza.
+  Lo aplica el SMC, así que pedirlo enciende el reparto.
+- **Topes de reloj** (solo donde reparte el SMC o el SMU): lo que no deje ningún nivel
+  dentro, o salga del rango del BIOS, se rechaza. En Southern Islands el mínimo del motor
+  solo puede ser el más bajo o el más alto; la memoria tiene dos estados. El calor manda
+  sobre los topes; al dormir se olvidan y tras un reinicio interno se vuelven a poner.
 - **PCIe**: ahorro lo lleva a la generación 1, rendimiento a la mayor, automático a la de
   arranque. En Southern Islands ahorro además lo estrecha a las líneas del estado de
   batería de PowerPlay, si trae uno.
@@ -232,7 +244,12 @@ Cada punto contesta `NoSoportado` (o no se anuncia en `Capacidades`).
   - Enlace PCIe: sin CLKREQ (el corte del reloj de referencia) ni los subestados de L1;
     Tonga, Fiji y Topaz sin programar ASPM; la anchura solo se cambia en Southern Islands.
   - En Southern Islands y en las integradas los topes de potencia y corriente se informan y
-    no se programan; el trait no tiene cómo cambiar topes ni curva.
+    no se programan, y `limite_potencia` contesta `NoSoportado`; lo mismo en Vega M, en
+    Polaris sin topes (699f:cf) y donde no hay reparto. No se sube el consumo sobre el de
+    fábrica.
+  - Topes de reloj sin reparto del SMC (órdenes del BIOS o sin tablas) y de la memoria en
+    las integradas; ventilador fijado en las integradas y donde PowerPlay declara otro
+    controlador.
   - Compuertas de reloj de gráficos y cómputo, y compuertas de energía de los bloques;
     anchura del enlace PCIe y ASPM.
   - No se reprograma el reloj del bloque de pantalla: un modo que lo pase se rechaza.
