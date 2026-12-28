@@ -135,6 +135,7 @@ mod e {
     pub const CAPACIDADES_MAC_PHY: u16 = 0x210;
     pub const MODO_DE_RADIO: u16 = 0x211;
     pub const CAPACIDADES_HAL: u16 = 0x213;
+    pub const CAPACIDADES_EHT: u16 = 0x36f;
     pub const SERVICIOS: u16 = 0x22f;
     pub const REGION: u16 = 0x261;
 }
@@ -145,6 +146,9 @@ pub mod servicio {
     pub const BUSQUEDA_EN_FIRMWARE: u32 = 1;
     pub const GESTION_POR_WMI: u32 = 0x4c;
     pub const ONCE_AX: u32 = 0x62;
+    /// Hay un segundo aviso de capacidades, con las de EHT.
+    pub const EXTENDIDO2: u32 = 0xdc;
+    pub const ONCE_BE: u32 = 0x121;
 }
 
 /// El mapa de servicios, hasta los 384 que hay.
@@ -304,6 +308,13 @@ pub mod modo {
     pub const HE20_2: u32 = 0x15;
     pub const HE40_2: u32 = 0x16;
     pub const HE80_2: u32 = 0x17;
+    pub const EHT20: u32 = 0x18;
+    pub const EHT40: u32 = 0x19;
+    pub const EHT80: u32 = 0x1a;
+    pub const EHT160: u32 = 0x1c;
+    pub const EHT320: u32 = 0x1e;
+    pub const EHT20_2: u32 = 0x1f;
+    pub const EHT40_2: u32 = 0x20;
 }
 
 /// Banderas de la palabra de información de un canal.
@@ -315,6 +326,7 @@ pub mod canal_bandera {
     pub const HT: u32 = 1 << 11;
     pub const VHT: u32 = 1 << 12;
     pub const HE: u32 = 1 << 17;
+    pub const EHT: u32 = 1 << 21;
 }
 
 /// Un canal como se lo describe al firmware.
@@ -425,7 +437,12 @@ pub struct Asociado {
     pub he_6ghz: u32,
     pub eht_mac: [u32; 2],
     pub eht_phy: [u32; 3],
+    /// (recepción, envío) por cada ancho: hasta 80, 160 y 320.
     pub eht_mcs: Vec<(u32, u32)>,
+    /// Bit 0 EHT, bit 1 320 MHz.
+    pub banderas_ext: u32,
+    /// Los trozos de 20 MHz que se usan (EHT).
+    pub perforado: u32,
 }
 
 /// Qué buscar.
@@ -635,7 +652,7 @@ pub fn par_asociar(g: Generacion, p: &Asociado) -> Orden {
         a.u32(p.he_mcs.len() as u32).u32(p.he_mac[1]).u32(0).u32(0).u32(p.he_6ghz);
         if eht {
             // {clase de estación, inactividad, autenticación, banderas, perforado}.
-            a.u32(0).u32(0).u32(0).u32(0).u32(0);
+            a.u32(0).u32(0).u32(0).u32(p.banderas_ext).u32(p.perforado);
             a.u32(p.eht_mac[0]).u32(p.eht_mac[1]);
             for w in p.eht_phy {
                 a.u32(w);
@@ -859,6 +876,25 @@ pub struct PorBanda {
     pub cadenas_rx: u32,
 }
 
+/// Lo que el firmware dice de EHT en una banda.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct EhtBanda {
+    pub mac: [u32; 2],
+    pub phy: [u32; 3],
+    /// Flujos por MCS: solo 20 MHz, hasta 80, 160 y 320.
+    pub mcs: [u32; 4],
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct RadioEht {
+    pub modo: u32,
+    pub radio: u32,
+    pub dos: EhtBanda,
+    pub cinco: EhtBanda,
+    /// El campo de capacidades MLD.
+    pub mld: u32,
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct MacPhy {
     pub modo: u32,
@@ -902,7 +938,7 @@ pub enum Aviso {
     ServicioListo(Basico),
     Servicios(Sabe),
     Extendido(Extendido),
-    Extendido2(Vec<u8>),
+    Extendido2(Vec<RadioEht>),
     Listo { mac: Mac, estado: u32 },
     Busqueda { tipo: u32, motivo: u32, vdev: u32 },
     Canal { mhz: u32, banderas: u32, ruido: i32, ocupado: u32, ciclos: u32, mac_mhz: u32 },
@@ -1026,7 +1062,22 @@ pub fn leer(id: u32, d: &[u8]) -> Aviso {
             }
             Aviso::Extendido(x)
         }
-        aviso::SERVICIO_EXTENDIDO2 => Aviso::Extendido2(d.to_vec()),
+        aviso::SERVICIO_EXTENDIDO2 => {
+            let mut radios = Vec::new();
+            // {modo, identificadores, PHY, modos, MAC×2+2 sin usar, PHY×3 por
+            // banda, umbrales PPE, interno, mapas de MCS, EML, MLD}.
+            for v in elementos(d, e::CAPACIDADES_EHT).filter(|v| v.len() >= 180) {
+                let w = |i: usize| o32(v, i);
+                radios.push(RadioEht {
+                    modo: w(0),
+                    radio: w(4) & 0xffff,
+                    dos: EhtBanda { mac: [w(16), w(20)], phy: [w(40), w(44), w(48)], mcs: [w(148), w(152), 0, 0] },
+                    cinco: EhtBanda { mac: [w(24), w(28)], phy: [w(52), w(56), w(60)], mcs: [w(156), w(160), w(164), w(168)] },
+                    mld: w(176),
+                });
+            }
+            Aviso::Extendido2(radios)
+        }
         aviso::LISTO => match cuerpo(e::LISTO) {
             // {versión (24), mac, estado, …}.
             Some(v) => Aviso::Listo { mac: mac_de(v, 24), estado: o32(v, 32) },

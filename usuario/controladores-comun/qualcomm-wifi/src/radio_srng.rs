@@ -29,7 +29,8 @@ use crate::pcie;
 use crate::srng::{Punteros, Ventana};
 use crate::wlfw::{Forma as FormaWlfw, Wlfw};
 use crate::wmi::{
-    self, Arranque, Asociado, Aviso, Basico, Busqueda, CanalFw, Extendido, Generacion, Orden, Perfil, PorBanda, Recursos, Reparto, Sabe,
+    self, Arranque, Asociado, Aviso, Basico, Busqueda, CanalFw, EhtBanda, Extendido, Generacion, Orden, Perfil, PorBanda, RadioEht, Recursos,
+    Reparto, Sabe,
     canal_bandera, modo as modo_fisico, par_bandera, servicio, tasa_bandera,
 };
 
@@ -245,6 +246,7 @@ struct Esperado {
     control: Vec<Vec<u8>>,
     basico: Option<Basico>,
     extendido: Option<Extendido>,
+    extendido2: Option<Vec<RadioEht>>,
     listo: Option<(Mac, u32)>,
     version: Option<(u8, u8)>,
     vdev: Option<(u32, u32)>,
@@ -279,6 +281,9 @@ pub struct RadioSrng {
     radio: u32,
     dos: Option<PorBanda>,
     cinco: Option<PorBanda>,
+    /// Lo de EHT del modo de radio elegido, y si en 6 GHz llega a 320 MHz.
+    eht: Option<RadioEht>,
+    eht_320: bool,
     /// Frecuencias que cubre el chip: (desde, hasta) en 2,4 y en 5/6 GHz.
     rango_2g: (u32, u32),
     rango_5g: (u32, u32),
@@ -314,6 +319,91 @@ fn prioridad(modo: u32) -> u32 {
         0 => 5,
         _ => 6,
     }
+}
+
+/// El modo de 802.11be de un canal; `None` si no hay (80+80).
+fn modo_eht(banda: Banda, ancho: Ancho) -> Option<u32> {
+    Some(match (banda == Banda::G2, ancho) {
+        (true, Ancho::M20 | Ancho::M20SinHt) => modo_fisico::EHT20_2,
+        (true, _) => modo_fisico::EHT40_2,
+        (false, Ancho::M20 | Ancho::M20SinHt) => modo_fisico::EHT20,
+        (false, Ancho::M40) => modo_fisico::EHT40,
+        (false, Ancho::M80) => modo_fisico::EHT80,
+        (false, Ancho::M160) => modo_fisico::EHT160,
+        (false, Ancho::M320) => modo_fisico::EHT320,
+        (false, Ancho::M80Mas80) => return None,
+    })
+}
+
+/// Los trozos de 20 MHz de `canal` que se usan, según los que el `EHT Operation`
+/// de la red da por apagados (bit a bit desde el borde de abajo).
+fn perforado(operacion: &[u8], canal: &Canal) -> u32 {
+    // {parámetros, MCS básicos (4), control, centro 0, centro 1, apagados (2)}.
+    let (Some(&parametros), Some(info)) = (operacion.first(), operacion.get(5..10)) else { return u32::MAX };
+    if parametros & 0x03 != 0x03 {
+        return u32::MAX;
+    }
+    let ancho_red: u16 = match info[0] & 7 {
+        0 => 20,
+        1 => 40,
+        2 => 80,
+        3 => 160,
+        4 => 320,
+        _ => return u32::MAX,
+    };
+    let numero = if ancho_red >= 160 { info[2] } else { info[1] };
+    let Some(centro_red) = mhz_de(canal.banda, numero) else { return u32::MAX };
+    let ancho = canal.ancho.mhz().max(20);
+    let centro = if canal.centro == 0 { canal.primario } else { canal.centro };
+    let (abajo_red, abajo) = (centro_red.saturating_sub(ancho_red / 2), centro.saturating_sub(ancho / 2));
+    let desde = u32::from(abajo.saturating_sub(abajo_red) / 20);
+    let trozos = u32::from(ancho / 20).min(16);
+    let apagados = u32::from(u16::from_le_bytes([info[3], info[4]])).checked_shr(desde).unwrap_or(0) & ((1 << trozos) - 1);
+    !apagados
+}
+
+/// Lo de EHT de un par, sobre lo que ya se puso de HE. Devuelve los flujos.
+#[allow(clippy::too_many_arguments)]
+fn par_eht(p: &mut Asociado, eht: &[u8], he: &[u8], ancho: Ancho, dos: bool, es_punto: bool, propio: &EhtBanda, limite: u8) -> Option<u32> {
+    let fijo = eht.first_chunk::<11>()?;
+    let anchos = *he.get(6)?;
+    let mut palabras = [0u8; 12];
+    palabras[..9].copy_from_slice(&fijo[2..]);
+    // El MCS 15 solo si lo admiten los dos.
+    palabras[6] &= !0x78 | propio.phy[1].to_le_bytes()[2];
+    // Los grupos de MCS: 0-7, 8-9, 10-11 y 12-13.
+    let juego = |m: [u8; 4]| {
+        let nibble = |b: u8, envio: bool| u32::from((if envio { b >> 4 } else { b & 0x0f }).min(limite));
+        let todo = |envio: bool| (0..4).fold(0u32, |w, i| w | nibble(m[i], envio) << (4 * i));
+        (todo(false), todo(true))
+    };
+    // Con 80 MHz o más van tres octetos: 0-9, 10-11 y 12-13.
+    let tres = |d: usize| eht.get(d..d + 3).map(|m| juego([m[0], m[0], m[1], m[2]]));
+    let mut juegos = Vec::new();
+    let solo20 = if dos { anchos & 0x02 == 0 } else { anchos & 0x1c == 0 };
+    // `es_punto`: el punto somos nosotros y el par es una estación.
+    if solo20 && es_punto {
+        let m = eht.get(11..15)?;
+        juegos.push(juego([m[0], m[1], m[2], m[3]]));
+    } else {
+        juegos.push(tres(11)?);
+        let mut d = 14;
+        if !dos && anchos & 0x08 != 0 {
+            if ancho >= Ancho::M80Mas80 {
+                juegos.push(tres(d)?);
+            }
+            d += 3;
+        }
+        if ancho == Ancho::M320 && fijo[2] & 0x02 != 0 {
+            juegos.push(tres(d)?);
+        }
+    }
+    let flujos = juegos.iter().flat_map(|j| (0..4).map(move |i| j.0 >> (4 * i) & 0xf)).max().unwrap_or(0);
+    p.eht_mac = [u32::from(u16::from_le_bytes([fijo[0], fijo[1]])), 0];
+    p.eht_phy = [o32(&palabras, 0), o32(&palabras, 4), o32(&palabras, 8)];
+    p.eht_mcs = juegos;
+    p.banderas_ext = 1 | u32::from(ancho == Ancho::M320) << 1;
+    Some(flujos)
 }
 
 /// Las categorías con U-APSD como las pide el firmware: entrega y disparo de
@@ -369,6 +459,8 @@ impl RadioSrng {
             radio: 0,
             dos: None,
             cinco: None,
+            eht: None,
+            eht_320: false,
             rango_2g: (0, 0),
             rango_5g: (0, 0),
             cadenas_tx: 1,
@@ -588,13 +680,15 @@ impl RadioSrng {
     fn iniciar_wmi(&mut self) -> Result<(), Fallo> {
         if !espera::hasta(PLAZO_US, || {
             self.bombear();
-            self.esperado.basico.is_some() && self.esperado.extendido.is_some()
+            let segundo = self.eq.generacion == Generacion::Eht && self.sabe.tiene(servicio::EXTENDIDO2);
+            self.esperado.basico.is_some() && self.esperado.extendido.is_some() && (!segundo || self.esperado.extendido2.is_some())
         }) {
             return Err(Fallo::plazo("el aviso de servicio listo del WMI"));
         }
         self.basico = self.esperado.basico.take().unwrap_or_default();
         let extendido = self.esperado.extendido.take().unwrap_or_default();
-        let reparto = self.elegir_radios(&extendido)?;
+        let segundo = self.esperado.extendido2.take().unwrap_or_default();
+        let reparto = self.elegir_radios(&extendido, &segundo)?;
         let recursos = Recursos::de(self.eq.perfil, self.eq.generacion, u32::from(self.cadenas_tx.max(self.cadenas_rx)));
         self.esperado.listo = None;
         self.orden(wmi::iniciar(&recursos, reparto.as_ref()))?;
@@ -616,7 +710,7 @@ impl RadioSrng {
     }
 
     /// Elige el modo de reparto y anota lo que puede cada banda.
-    fn elegir_radios(&mut self, x: &Extendido) -> Result<Option<Reparto>, Fallo> {
+    fn elegir_radios(&mut self, x: &Extendido, x2: &[RadioEht]) -> Result<Option<Reparto>, Fallo> {
         let Some(&(modo, mapa)) = x.modos.iter().min_by_key(|m| prioridad(m.0)) else {
             return Err(Fallo::protocolo("el firmware no anuncia ningún modo de radio"));
         };
@@ -652,6 +746,9 @@ impl RadioSrng {
         self.cadenas_tx = cadenas(banda.cadenas_tx);
         self.cadenas_rx = cadenas(banda.cadenas_rx);
         self.radio = if self.eq.un_radio { 0 } else { radio };
+        self.eht = x2.iter().find(|r| r.modo == modo && r.radio == radio).or_else(|| x2.iter().find(|r| r.modo == modo)).copied();
+        // Los 320 MHz pueden venir solo en el modo de una radio (0).
+        self.eht_320 = x2.iter().any(|r| (r.modo == 0 || r.modo == modo) && r.cinco.phy[0] & 0x02 != 0);
         if self.eq.un_radio {
             return Ok(None);
         }
@@ -919,7 +1016,8 @@ impl RadioSrng {
                     self.cola.push(Suceso::Radar { mhz });
                 }
             }
-            Aviso::Extendido2(_) | Aviso::VdevParado { .. } | Aviso::VdevBorrado { .. } | Aviso::ParAsociado { .. } | Aviso::Otro(_) => {}
+            Aviso::Extendido2(x) => self.esperado.extendido2 = Some(x),
+            Aviso::VdevParado { .. } | Aviso::VdevBorrado { .. } | Aviso::ParAsociado { .. } | Aviso::Otro(_) => {}
         }
     }
 
@@ -977,6 +1075,13 @@ impl RadioSrng {
             }
         };
         let mut banderas = if c.banda == Banda::G6 { canal_bandera::HE } else { canal_bandera::HT | canal_bandera::VHT | canal_bandera::HE };
+        // Con EHT los vdevs van siempre en un modo de 802.11be.
+        let modo = if self.eht_de(c.banda).is_some() {
+            banderas |= canal_bandera::EHT;
+            modo_eht(c.banda, c.ancho).unwrap_or(modo)
+        } else {
+            modo
+        };
         if c.ancho >= Ancho::M40 && c.secundario_arriba() {
             banderas |= canal_bandera::HT40_ARRIBA;
         }
@@ -992,10 +1097,15 @@ impl RadioSrng {
         let dbm = permitido.map_or(17, |p| p.potencia_max).clamp(0, 30) as u8;
         let mut centro = if c.centro == 0 { c.primario } else { c.centro };
         let mut centro2 = c.centro2;
-        if modo == modo_fisico::HE160 {
-            // El centro de la mitad de 80 del primario, y el de los 160.
+        // El centro de la mitad del primario (80 o 160), y el del canal entero.
+        let mitad = match modo {
+            modo_fisico::HE160 | modo_fisico::EHT160 => 40,
+            modo_fisico::EHT320 => 80,
+            _ => 0,
+        };
+        if mitad != 0 {
             centro2 = centro;
-            centro = if c.primario > centro { centro.saturating_add(40) } else { centro.saturating_sub(40) };
+            centro = if c.primario > centro { centro.saturating_add(mitad) } else { centro.saturating_sub(mitad) };
         }
         CanalFw { mhz: c.primario, centro, centro2, modo, banderas, potencia: dbm * 2 }
     }
@@ -1165,6 +1275,74 @@ impl RadioSrng {
         c
     }
 
+    /// Lo de EHT del chip en una banda; `None` si no hay 802.11be.
+    fn eht_de(&self, banda: Banda) -> Option<EhtBanda> {
+        if self.eq.generacion != Generacion::Eht || !self.sabe.tiene(servicio::ONCE_BE) {
+            return None;
+        }
+        let r = self.eht?;
+        let b = if banda == Banda::G2 { r.dos } else { r.cinco };
+        (b != EhtBanda::default()).then_some(b)
+    }
+
+    /// El `EHT Capabilities`: MAC (2), PHY (9) y los flujos por MCS y ancho.
+    fn elemento_eht(&self, banda: Banda, he: &[u8]) -> Option<Vec<u8>> {
+        let b = self.eht_de(banda)?;
+        let mut mac = [0u8; 2];
+        mac.copy_from_slice(&b.mac[0].to_le_bytes()[..2]);
+        let mut palabras = [0u8; 12];
+        for (i, w) in b.phy.iter().enumerate() {
+            palabras[i * 4..i * 4 + 4].copy_from_slice(&w.to_le_bytes());
+        }
+        let mut phy = [0u8; 9];
+        phy.copy_from_slice(&palabras[..9]);
+        // Sin EPCS, reparto de TXOP, TWT restringido ni descripción de SCS.
+        mac[0] &= !(0x01 | 0x04 | 0x08 | 0x10 | 0x20);
+        mac[1] &= !0x40;
+        // 320 MHz, solo en 6 GHz.
+        phy[0] &= !0x02;
+        if banda == Banda::G6 && self.eht_320 {
+            phy[0] |= 0x02;
+        } else {
+            phy[6] &= !0x40;
+        }
+        // Sin conformado de haz ni sus informes, igual que en HE.
+        phy[0] &= !0xe0;
+        phy[1] = 0;
+        phy[2] = 0;
+        phy[3] = 0;
+        phy[4] &= !0xf1;
+        phy[7] &= 0x01;
+        // Sin umbrales de PPE: relleno de 16 µs para todo.
+        if phy[5] & 0x08 != 0 {
+            phy[5] = phy[5] & !0x38 | 0x20;
+        }
+        let mut e = Vec::with_capacity(20);
+        e.extend_from_slice(&mac);
+        e.extend_from_slice(&phy);
+        let [solo20, hasta80, hasta160, hasta320] = b.mcs;
+        let anchos = he.get(6).copied().unwrap_or(0);
+        let tres = |e: &mut Vec<u8>, m: u32| e.extend_from_slice(&m.to_le_bytes()[..3]);
+        if banda == Banda::G2 {
+            if anchos & 0x02 != 0 {
+                tres(&mut e, hasta80);
+            } else {
+                e.extend_from_slice(&solo20.to_le_bytes());
+            }
+        } else if anchos & 0x1c == 0 {
+            e.extend_from_slice(&solo20.to_le_bytes());
+        } else {
+            tres(&mut e, hasta80);
+            if anchos & 0x08 != 0 {
+                tres(&mut e, hasta160);
+            }
+            if phy[0] & 0x02 != 0 {
+                tres(&mut e, hasta320);
+            }
+        }
+        Some(e)
+    }
+
     fn capacidades_de_banda(&self, banda: Banda, b: &PorBanda) -> Option<CapacidadesBanda> {
         let max = self.basico.potencia_max.clamp(1, 30) as i8;
         let canales: Vec<CanalChip> = Self::numeros(banda)
@@ -1183,6 +1361,7 @@ impl RadioSrng {
             tasas: if banda == Banda::G2 { 0x0fff } else { 0x0ff0 },
             ht: if seis { None } else { self.elemento_ht(b) },
             vht: if banda == Banda::G5 { self.elemento_vht(b) } else { None },
+            eht: self.elemento_he(b).and_then(|h| self.elemento_eht(banda, &h)),
             he: self.elemento_he(b),
             he_6ghz: seis.then(|| Self::capacidad_6ghz(b)),
             ..CapacidadesBanda::default()
@@ -1307,7 +1486,7 @@ impl RadioSrng {
             if ancho == Ancho::M80 {
                 p.banderas |= par_bandera::ANCHO_80;
             }
-            if ancho >= Ancho::M80Mas80 {
+            if matches!(ancho, Ancho::M80Mas80 | Ancho::M160) {
                 p.banderas |= par_bandera::ANCHO_160;
             }
             // El firmware mira desde su lado: lo que recibe es lo que el par
@@ -1378,6 +1557,29 @@ impl RadioSrng {
                 (false, Ancho::M80Mas80) => modo_fisico::HE80_80,
                 (false, _) => modo_fisico::HE160,
             };
+        }
+        // En 6 GHz no hay HT ni VHT que digan el ancho.
+        if a.canal.banda == Banda::G6 {
+            p.banderas |= match ancho {
+                Ancho::M40 => par_bandera::ANCHO_40,
+                Ancho::M80 => par_bandera::ANCHO_40 | par_bandera::ANCHO_80,
+                Ancho::M80Mas80 | Ancho::M160 => par_bandera::ANCHO_40 | par_bandera::ANCHO_160,
+                Ancho::M320 => par_bandera::ANCHO_40,
+                _ => 0,
+            };
+        }
+        if let (Some(eht), Some(he), Some(propio)) =
+            (enlace.eht.as_deref(), enlace.he.as_deref().filter(|h| h.len() >= 21), self.eht_de(a.canal.banda))
+        {
+            let limite = self.cadenas_tx.max(1);
+            if let Some(flujos) = par_eht(&mut p, eht, he, ancho, dos, a.modo == Modo::PuntoAcceso, &propio, limite) {
+                if flujos != 0 {
+                    p.flujos = flujos.min(flujos_del_par).min(flujos_propios);
+                }
+                modo = modo_eht(a.canal.banda, ancho).unwrap_or(modo);
+                let operacion = self.vdevs.get(usize::from(a.vdev)).filter(|v| v.modo == Modo::Estacion);
+                p.perforado = operacion.map_or(u32::MAX, |v| perforado(&v.enlace.operacion_eht, &a.canal));
+            }
         }
         // Con 160 MHz (u 80+80, en otro campo) se dicen los flujos a ese ancho.
         if ancho >= Ancho::M80Mas80 && !dos && (enlace.vht.is_some() || enlace.he.is_some()) {
@@ -1578,6 +1780,10 @@ impl Radio for RadioSrng {
 
     fn arrancar_vdev(&mut self, vdev: u8, canal: &Canal, reinicio: bool, enlace: &Enlace) -> Result<(), Fallo> {
         let f = self.canal_fw(canal);
+        let perforado = match self.eht_de(canal.banda) {
+            Some(_) => perforado(&enlace.operacion_eht, canal),
+            None => 0,
+        };
         if let Some(v) = self.vdevs.get_mut(usize::from(vdev)) {
             v.canal = *canal;
             v.enlace = enlace.clone();
@@ -1597,7 +1803,7 @@ impl Radio for RadioSrng {
                 regulacion: self.region_radar,
                 he_ops: 0,
                 eht_ops: 0,
-                perforado: 0,
+                perforado,
             },
             reinicio,
         );
