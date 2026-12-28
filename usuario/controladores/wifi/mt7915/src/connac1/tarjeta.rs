@@ -61,6 +61,7 @@ pub struct Tarjeta {
     libres: Vec<u16>,
     ocupada: [bool; FICHAS],
     pendientes: VecDeque<Vec<u8>>,
+    perdidas: u64,
     esperando: u8,
 }
 
@@ -132,6 +133,7 @@ impl Tarjeta {
             libres: (0..FICHAS as u16).rev().collect(),
             ocupada: [false; FICHAS],
             pendientes: VecDeque::new(),
+            perdidas: 0,
             esperando: 0,
         })
     }
@@ -295,7 +297,7 @@ impl Tarjeta {
         }
         let txwi = e.fin();
         let puesta = if es_7663 {
-            anillo.poner_datos(&txwi[..TXWI])
+            anillo.poner_datos(&txwi[..TXD + 32])
         } else {
             let mut v = txwi;
             v.truncate(TXWI);
@@ -319,7 +321,7 @@ impl Tarjeta {
         for i in 0..usize::from(control & 0x7f) {
             let o = 8 + i * ancho;
             let ficha = if ancho == 4 { bytes::le32(p, o) } else { bytes::le16(p, o).map(u32::from) };
-            let Some(ficha) = ficha.map(|f| f as usize) else { return };
+            let Some(ficha) = ficha.map(|f| (f & 0x7fff) as usize) else { return };
             if ficha < FICHAS && core::mem::take(&mut self.ocupada[ficha]) {
                 self.libres.push(ficha as u16);
             }
@@ -338,6 +340,8 @@ impl Tarjeta {
     fn guardar(&mut self, p: Vec<u8>) {
         if self.pendientes.len() < 512 {
             self.pendientes.push_back(p);
+        } else {
+            self.perdidas = self.perdidas.saturating_add(1);
         }
     }
 
@@ -451,15 +455,13 @@ impl Tarjeta {
         self.pcie.comprobar_presencia() && self.pcie.leer(self.mapa.hw + r::HW_CHIPID) != u32::MAX
     }
 
-    pub fn resumen(&mut self) -> String {
-        let estado = self.pcie.leer(if self.mapa.es_7663 { r::CONN_ON_MISC } else { r::TOP_MISC2 });
+    pub fn resumen(&self) -> String {
         format!(
-            "MT{:04x}: estado {:#010x}, GLO_CFG {:#010x}, interrupciones {:#010x}, {} tramas en el chip{}",
+            "MT{:04x} por PCIe, interrupciones {}; {} tramas en poder del chip, {} paquetes perdidos al esperar{}",
             self.chip,
-            estado,
-            self.pcie.leer(r::GLO_CFG),
-            self.pcie.leer(r::INT_SOURCE),
+            self.vectores.nombre(),
             self.en_vuelo(),
+            self.perdidas,
             self.pcie.fallo().map(|f| format!(" {}", f)).unwrap_or_default()
         )
     }
