@@ -16,7 +16,7 @@ use crate::calibracion_8852bt;
 use crate::calibracion_8852c;
 use crate::chip::Chip;
 use crate::dpd;
-use crate::dpd_8851b;
+use crate::dpd_juegos;
 use crate::iqk_8851b;
 use crate::iqk_8852a;
 use crate::iqk_8852b;
@@ -324,8 +324,12 @@ pub fn en_el_canal(
             Chip::R8852b | Chip::R8852bt => {
                 dpd::calibrar(r, chip, s, lazo.is_some(), corte).map(|d| predistorsion = Some(d))
             }
-            Chip::R8851b => dpd_8851b::calibrar(r, s, lazo.is_some())
-                .map(|t| predistorsion = t.map(dpd::Seguimiento::Una)),
+            Chip::R8851b => dpd_juegos::calibrar(r, chip, s, lazo.is_some(), corte)
+                .map(|[t, _]| predistorsion = t.map(dpd::Seguimiento::Una)),
+            // Solo el primer corte corre la curva con la temperatura.
+            Chip::R8852c => dpd_juegos::calibrar(r, chip, s, lazo.is_some(), corte).map(|t| {
+                predistorsion = (corte == 0).then_some(dpd::Seguimiento::PrimerCorte(t));
+            }),
             _ => Ok(()),
         };
     }

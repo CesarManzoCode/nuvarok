@@ -14,7 +14,7 @@ use realtek_wifi::Regs;
 
 use crate::banda_base::{TODO_RF, campo, escribir, leer, poner_campo, rf_escribir, rf_leer};
 use crate::chip::Chip;
-use crate::dpd_8851b;
+use crate::dpd_juegos;
 use crate::iqk_8852b::Cadena;
 use crate::sintonia::{Sintonia, convertidores_8852bt_sin_ancho};
 use crate::transporte::Bus;
@@ -179,6 +179,8 @@ pub enum Seguimiento {
     },
     /// La del 8851B, con la temperatura que anotó el motor.
     Una(u32),
+    /// Las del primer corte del 8852C.
+    PrimerCorte([Option<u32>; 2]),
 }
 
 /// Lee el termómetro de la radio de una cadena.
@@ -190,11 +192,31 @@ fn temperatura(r: &mut Regs<Bus>, chip: Chip, n: u8) -> Result<u32, Fallo> {
     rf_leer(r, chip, n, 0x42, 0x7e)
 }
 
+/// El primer corte del 8852C corre la salida de la curva con la mitad del
+/// cambio de temperatura.
+fn seguir_primer_corte(r: &mut Regs<Bus>, chip: Chip, termica: [Option<u32>; 2]) -> Result<(), Fallo> {
+    for (n, al_calibrar) in (0u8..).zip(termica) {
+        let Some(al_calibrar) = al_calibrar else { continue };
+        let ahora = temperatura(r, chip, n)?;
+        if ahora == 0 {
+            continue;
+        }
+        let cambio = (al_calibrar as i32 - ahora as i32) / 2;
+        let indice = campo(r, 0x1c60 + (u32::from(n) << 13), 0x3f);
+        if campo(r, 0x80f4, 1 << 29) == 0 && indice != 0 {
+            let salida = (GANANCIA_DE_SALIDA as i32 - cambio) as u32 & 0x1ff;
+            poner_campo(r, 0x81b4 + (u32::from(n) << 8), 0x07fc_0000, salida);
+        }
+    }
+    r.comprobar("seguir la predistorsión con la temperatura")
+}
+
 /// Corre la salida de cada curva según cuánto cambió la temperatura.
 pub fn seguir(r: &mut Regs<Bus>, chip: Chip, de: &Seguimiento) -> Result<(), Fallo> {
     let (cinco, lazo, termica) = match *de {
         Seguimiento::Dos { cinco, lazo, termica } => (cinco, lazo, termica),
-        Seguimiento::Una(termica) => return dpd_8851b::seguir(r, termica),
+        Seguimiento::Una(termica) => return dpd_juegos::seguir(r, termica),
+        Seguimiento::PrimerCorte(termica) => return seguir_primer_corte(r, chip, termica),
     };
     for (n, al_calibrar) in (0u8..).zip(termica) {
         let Some(al_calibrar) = al_calibrar else { continue };

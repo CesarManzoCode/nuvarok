@@ -56,20 +56,20 @@ const BANDAS: [Banda; 3] = [
 
 /// La frecuencia del reloj de los convertidores de recepción.
 #[derive(Clone, Copy)]
-enum RelojAdc {
+pub(crate) enum RelojAdc {
     Mhz480,
     Mhz960,
     Mhz1920,
 }
 
-fn reloj_de_envio(r: &mut Regs<Bus>, cadena: u32) {
+pub(crate) fn reloj_de_envio(r: &mut Regs<Bus>, cadena: u32) {
     let d = 0x12a0 + (cadena << 13);
     poner_campo(r, d, 1 << 15, 0);
     poner_campo(r, d, 0x7000, 7);
     poner_campo(r, d, 1 << 15, 1);
 }
 
-fn reloj_de_recepcion(r: &mut Regs<Bus>, cadena: u32, reloj: RelojAdc) {
+pub(crate) fn reloj_de_recepcion(r: &mut Regs<Bus>, cadena: u32, reloj: RelojAdc) {
     // (código, control, activar, anchura 0, anchura 1, divisor, modo).
     let (codigo, control, activar, bw0, bw1, divisor, modo) = match reloj {
         RelojAdc::Mhz480 => (1, 8, 2, 3, 0xf, 0, 9),

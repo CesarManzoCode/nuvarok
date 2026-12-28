@@ -208,6 +208,23 @@ fn reparar(r: &mut Regs<Bus>, cadena: u8) -> Result<(), Fallo> {
     Ok(())
 }
 
+/// Mide la continua de recepción de una cadena, repitiendo con la corriente que
+/// el chip pida.
+pub(crate) fn continua_de_cadena(r: &mut Regs<Bus>, cadena: u8) -> Result<(), Fallo> {
+    rf_escribir(r, CHIP, cadena, 0x93, 0xf, 0)?;
+    medir(r, cadena)?;
+    if rf_leer(r, CHIP, cadena, 0x95, 0x8)? != 0 {
+        // El chip dice con qué corriente repetir la medida.
+        let corriente = rf_leer(r, CHIP, cadena, 0x92, 0xe0)?;
+        if corriente > 1 {
+            rf_escribir(r, CHIP, cadena, 0x8f, 0xe00, corriente)?;
+            medir(r, cadena)?;
+            rf_escribir(r, CHIP, cadena, 0x8f, 0xe00, 1)?;
+        }
+    }
+    Ok(())
+}
+
 /// La continua de la recepción de la radio, en cada canal.
 pub fn continua_de_recepcion(r: &mut Regs<Bus>) -> Result<(), Fallo> {
     for cadena in 0..2 {
@@ -215,17 +232,7 @@ pub fn continua_de_recepcion(r: &mut Regs<Bus>) -> Result<(), Fallo> {
         rf_escribir(r, CHIP, cadena, 0x05, 0x1, 0)?;
         rf_escribir(r, CHIP, cadena, 0x00, 0xf_0000, 0x3)?;
         rf_escribir(r, CHIP, cadena, 0x00, 0x2, 0)?;
-        rf_escribir(r, CHIP, cadena, 0x93, 0xf, 0)?;
-        medir(r, cadena)?;
-        if rf_leer(r, CHIP, cadena, 0x95, 0x8)? != 0 {
-            // El chip dice con qué corriente repetir la medida.
-            let corriente = rf_leer(r, CHIP, cadena, 0x92, 0xe0)?;
-            if corriente > 1 {
-                rf_escribir(r, CHIP, cadena, 0x8f, 0xe00, corriente)?;
-                medir(r, cadena)?;
-                rf_escribir(r, CHIP, cadena, 0x8f, 0xe00, 1)?;
-            }
-        }
+        continua_de_cadena(r, cadena)?;
         reparar(r, cadena)?;
         rf_escribir(r, CHIP, cadena, 0x05, TODO_RF, encendida)?;
     }
