@@ -52,20 +52,21 @@
 //! error llega al cliente (`Error::Hardware`).
 
 use alloc::format;
-use alloc::rc::Rc;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::cell::{Cell, RefCell};
 use core::fmt;
 use core::ptr;
-use core::sync::atomic::{Ordering, fence};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering, fence};
 
 use biblioteca as nv;
 use ata::orden;
 use controlador::familias::almacenamiento::Ahorro;
+use disco_ata::Corte;
 use nv::interfaz::{ModoInterrupcion, mapeo};
 use nv::manija::Interrupcion;
+use nv::sinc::Mutex;
 use nv::tiempo::{Duracion, Instante};
 use nv::{Aparato, DominioDma, Error, Fijacion, Memoria, eprintln};
 
@@ -333,15 +334,16 @@ fn esperar_hasta(limite: Duracion, paso: Duracion, mut listo: impl FnMut() -> bo
     }
 }
 
-/// Lo que comparten el controlador y sus puertos.
+/// Lo que comparten el controlador y sus puertos, también los que están
+/// trabajando en otro hilo (`PuertoSata::ceder`).
 pub struct Compartido {
     pub nombre: String,
     mmio: Mmio,
     /// El aparato (se devuelve al núcleo al soltarlo).
     aparato: Aparato,
     dominio: DominioDma,
-    interrupcion: RefCell<Option<Interrupcion>>,
-    pub modo_interrupcion: Cell<u32>,
+    interrupcion: Mutex<Option<Interrupcion>>,
+    pub modo_interrupcion: AtomicU32,
     pub s64a: bool,
     pub sncq: bool,
     pub ranuras: usize,
@@ -352,10 +354,12 @@ pub struct Compartido {
     pub rarezas: Rarezas,
     /// Los bits de `PxIS` que cuentan como error fatal.
     fatales: u32,
-    bus_maestro: Cell<bool>,
+    bus_maestro: AtomicBool,
     /// Bits de `PxIS` ya leídos y limpiados de cada puerto, que su dueño aún
     /// no vio.
-    pendiente: [Cell<u32>; 32],
+    pendiente: [AtomicU32; 32],
+    /// Entre leer un `PxIS` y guardar lo que decía no se mete otro hilo.
+    leyendo: Mutex<()>,
     _mapa: Mapa,
     _bar: Memoria,
 }
@@ -365,6 +369,7 @@ impl Compartido {
     /// pide, guardando los bits para su dueño. Con la interrupción por nivel
     /// o por mensaje, esto es lo que la apaga en su origen.
     fn atender_is(&self) {
+        let _leyendo = self.leyendo.tomar();
         let global = self.mmio.leer(reg::IS);
         if global == 0 || global == u32::MAX {
             return;
@@ -376,15 +381,28 @@ impl Compartido {
             let base = reg::PUERTO0 + reg::PUERTO_PASO * n;
             let pis = self.mmio.leer(base + preg::IS);
             self.mmio.escribir(base + preg::IS, pis);
-            self.pendiente[n].set(self.pendiente[n].get() | pis);
+            self.pendiente[n].fetch_or(pis, Ordering::SeqCst);
         }
         self.mmio.escribir(reg::IS, global);
+    }
+
+    /// Lo mismo con un solo puerto, aunque no pida interrupción.
+    fn atender_puerto(&self, n: usize) {
+        let _leyendo = self.leyendo.tomar();
+        let base = reg::PUERTO0 + reg::PUERTO_PASO * n;
+        let pis = self.mmio.leer(base + preg::IS);
+        if pis == u32::MAX {
+            return;
+        }
+        self.mmio.escribir(base + preg::IS, pis);
+        self.pendiente[n].fetch_or(pis, Ordering::SeqCst);
+        self.mmio.escribir(reg::IS, 1 << n);
     }
 
     /// Espera un instante a que llegue la interrupción (o duerme un poco si
     /// no hay) y la confirma.
     fn esperar_aviso(&self) {
-        match &*self.interrupcion.borrow() {
+        match &*self.interrupcion.tomar() {
             Some(i) => match i.esperar_disparo(nv::tiempo::plazo_en(Duracion::desde_ms(2))) {
                 Ok(_) => {
                     let _ = i.confirmar();
@@ -400,20 +418,20 @@ impl Compartido {
     /// Suelta la interrupción que tenía (el aparato la perdió) y pide otra: MSI-X,
     /// MSI o línea, la primera que el aparato dé.
     fn renovar_interrupcion(&self, notas: &mut Vec<String>) {
-        *self.interrupcion.borrow_mut() = None;
+        *self.interrupcion.tomar() = None;
         let (interrupcion, modo) = elegir_interrupcion(&self.aparato, &self.rarezas, notas);
-        *self.interrupcion.borrow_mut() = interrupcion;
-        self.modo_interrupcion.set(modo);
+        *self.interrupcion.tomar() = interrupcion;
+        self.modo_interrupcion.store(modo, Ordering::SeqCst);
     }
 
     fn encender_bus_maestro(&self) -> Result<(), Fallo> {
-        if self.bus_maestro.get() {
+        if self.bus_maestro.load(Ordering::SeqCst) {
             return Ok(());
         }
         self.aparato
             .bus_maestro(true)
             .map_err(|e| Fallo::nuevo(format!("{}: AparatoBusMaestro(true)", self.nombre), e))?;
-        self.bus_maestro.set(true);
+        self.bus_maestro.store(true, Ordering::SeqCst);
         Ok(())
     }
 }
@@ -482,13 +500,13 @@ struct Motor {
 
 /// Un puerto del controlador con un aparato presente.
 pub struct PuertoSata {
-    comp: Rc<Compartido>,
+    comp: Arc<Compartido>,
     pub numero: u32,
     /// Con qué número se lo anunció; 0 si todavía no.
     pub unidad: u32,
     pub tipo: u32,
     /// La comparten los aparatos detrás de un mismo multiplicador.
-    motor: Option<Rc<Motor>>,
+    motor: Option<Arc<Motor>>,
     id: Option<ata::Identificacion>,
     crudo: Vec<u8>,
     /// Velocidad negociada en Mb/s (de `SSTS.SPD`).
@@ -503,6 +521,8 @@ pub struct PuertoSata {
     ncq: bool,
     profundidad: usize,
     pub caido: bool,
+    /// Está en otro hilo: con esto se le corta la espera.
+    corte: Option<Corte>,
     /// Se escribió desde el último vaciado de la caché del disco.
     pub sucio: bool,
     pub comandos: u64,
@@ -604,7 +624,7 @@ impl PuertoSata {
     fn limpiar_estados(&self) {
         self.wr(preg::SERR, u32::MAX);
         self.wr(preg::IS, u32::MAX);
-        self.comp.pendiente[self.numero as usize].set(0);
+        self.comp.pendiente[self.numero as usize].store(0, Ordering::SeqCst);
         self.comp.mmio.escribir(reg::IS, 1 << self.numero);
     }
 
@@ -623,7 +643,11 @@ impl PuertoSata {
         if !enlace {
             return Err(format!("sin enlace tras COMRESET: SSTS={:#010x}", self.rd(preg::SSTS)));
         }
-        let libre = esperar_hasta(Duracion::desde_s(10), Duracion::desde_ms(5), || self.rd(preg::TFD) & (TFD_BSY | TFD_DRQ) == 0);
+        let mut libre = false;
+        esperar_hasta(Duracion::desde_s(10), Duracion::desde_ms(5), || {
+            libre = self.rd(preg::TFD) & (TFD_BSY | TFD_DRQ) == 0;
+            libre || self.termina()
+        });
         if !libre {
             return Err(format!("el aparato sigue ocupado tras COMRESET: TFD={:#010x}", self.rd(preg::TFD)));
         }
@@ -670,7 +694,7 @@ impl PuertoSata {
         let (lista, fis) = self.direcciones_programadas()?;
         self.comp.mmio.modificar(reg::GHC, 0, ghc::AE);
         let quieto = self.detener(true);
-        self.comp.bus_maestro.set(false);
+        self.comp.bus_maestro.store(false, Ordering::SeqCst);
         let bus = match self.comp.encender_bus_maestro() {
             Ok(()) => String::new(),
             Err(f) => format!("; {}", f),
@@ -680,7 +704,7 @@ impl PuertoSata {
         self.wr(preg::FB, fis as u32);
         self.wr(preg::FBU, (fis >> 32) as u32);
         self.limpiar_estados();
-        self.wr(preg::IE, is::ACTIVOS);
+        self.wr(preg::IE, if self.corte.is_some() { 0 } else { is::ACTIVOS });
         self.comp.mmio.modificar(reg::GHC, 0, ghc::IE);
         Some(format!(
             "el controlador había perdido su configuración ({}); se le volvió a dar la lista de comandos y los FIS recibidos{}{}",
@@ -742,7 +766,7 @@ impl PuertoSata {
         let fis = self.fis_d2h();
         format!(
             "IS pendiente={:#010x} IS={:#010x} SERR={:#010x} TFD={:#010x} (estado {:#04x}, error {:#04x}) CI={:#010x} SACT={:#010x} CMD={:#010x} SSTS={:#010x} SCTL={:#010x}; último FIS D2H {:02x?}",
-            self.comp.pendiente[self.numero as usize].get(),
+            self.comp.pendiente[self.numero as usize].load(Ordering::SeqCst),
             self.rd(preg::IS),
             self.rd(preg::SERR),
             tfd,
@@ -778,8 +802,8 @@ impl PuertoSata {
         if let Some(que) = self.configuracion_perdida() {
             return Err(format!("el controlador perdió su configuración antes de la orden ({}): {}", que, self.detalle_registros()));
         }
-        self.comp.atender_is();
-        self.comp.pendiente[n].set(0);
+        self.atender();
+        self.comp.pendiente[n].store(0, Ordering::SeqCst);
         let tfd = self.rd(preg::TFD);
         if tfd & (TFD_BSY | TFD_DRQ) != 0 {
             return Err(format!("el aparato está ocupado antes de la orden: {}", self.detalle_registros()));
@@ -804,10 +828,11 @@ impl PuertoSata {
             primera.lba,
             primera.sectores
         );
-        let fin = Instante::ahora().mas(limite);
+        let inicio = Instante::ahora();
+        let fin = inicio.mas(limite);
         loop {
-            self.comp.atender_is();
-            let vistos = self.comp.pendiente[n].get();
+            self.atender();
+            let vistos = self.comp.pendiente[n].load(Ordering::SeqCst);
             let tfd = self.rd(preg::TFD);
             // Un controlador que se reinició (dormir, hibernar) deja `CI` en 0:
             // sin esta comprobación la orden en curso pasaría por terminada.
@@ -833,7 +858,7 @@ impl PuertoSata {
             if fin.vencido() {
                 return Err(format!("plazo vencido ({}) en {}: {}", limite, descripcion, self.detalle_registros()));
             }
-            self.comp.esperar_aviso();
+            self.esperar_algo(inicio)?;
         }
     }
 
@@ -844,6 +869,10 @@ impl PuertoSata {
         let mut notas = String::new();
         if !self.detener(false) {
             notas.push_str("; el motor no se detuvo a tiempo (CR sigue en 1)");
+        }
+        if self.termina() {
+            self.caido = true;
+            return Err(Fallo::nuevo(format!("{}: se está soltando el controlador", self.nombre()), Error::Cancelado));
         }
         if let Some(que) = self.reasegurar_configuracion() {
             notas.push_str("; ");
@@ -1120,7 +1149,7 @@ pub struct Reanudacion {
 
 /// Un controlador AHCI abierto.
 pub struct Controlador {
-    pub comp: Rc<Compartido>,
+    pub comp: Arc<Compartido>,
     pub puertos: Vec<PuertoSata>,
     /// Una línea con lo que se sabe del controlador (para los errores y la
     /// lista).
@@ -1129,6 +1158,8 @@ pub struct Controlador {
     pub notas: Vec<String>,
     /// Los puertos que hay que mirar por si llega o se va algo.
     vigilados: Vec<caliente::Vigilado>,
+    /// Los números de los puertos que están en otro hilo: no se miran.
+    cedidos: Vec<u32>,
 }
 
 impl Controlador {
@@ -1190,13 +1221,13 @@ impl Controlador {
         let (interrupcion, modo_interrupcion) = elegir_interrupcion(&aparato, &rarezas, &mut notas);
 
         let ranuras = (((cap >> cap::NCS_DESPLAZAMIENTO) & 0x1F) + 1) as usize;
-        let comp = Rc::new(Compartido {
+        let comp = Arc::new(Compartido {
             nombre: String::from(nombre),
             mmio,
             aparato,
             dominio,
-            interrupcion: RefCell::new(interrupcion),
-            modo_interrupcion: Cell::new(modo_interrupcion),
+            interrupcion: Mutex::new(interrupcion),
+            modo_interrupcion: AtomicU32::new(modo_interrupcion),
             s64a: cap & cap::S64A != 0,
             sncq: cap & cap::SNCQ != 0,
             ranuras,
@@ -1205,8 +1236,9 @@ impl Controlador {
             cap2,
             fatales: if rarezas.ignorar_ifs { is::FATALES & !is::IFS } else { is::FATALES },
             rarezas,
-            bus_maestro: Cell::new(false),
-            pendiente: [const { Cell::new(0) }; 32],
+            bus_maestro: AtomicBool::new(false),
+            pendiente: [const { AtomicU32::new(0) }; 32],
+            leyendo: Mutex::new(()),
             _mapa: mapa,
             _bar: bar,
         });
@@ -1254,7 +1286,7 @@ impl Controlador {
         comp.mmio.escribir(reg::IS, u32::MAX);
         comp.mmio.modificar(reg::GHC, 0, ghc::IE);
         let vigilados = (0..32u32).filter(|&n| pi & (1 << n) != 0 && cabe(n as usize)).map(caliente::Vigilado::nuevo).collect();
-        Ok(Controlador { comp, puertos, descripcion, notas, vigilados })
+        Ok(Controlador { comp, puertos, descripcion, notas, vigilados, cedidos: Vec::new() })
     }
 
     /// Después de dormir, de restaurar una hibernación o de cancelar una u otra:
@@ -1269,7 +1301,7 @@ impl Controlador {
         let paso = |que: &str, e: Error| Fallo::nuevo(format!("{}: {}", comp.nombre, que), e);
         let mut notas: Vec<String> = Vec::new();
         // 1. El aparato: bus maestro. La decodificación de memoria es del núcleo.
-        comp.bus_maestro.set(false);
+        comp.bus_maestro.store(false, Ordering::SeqCst);
         if let Err(f) = comp.encender_bus_maestro() {
             notas.push(format!("{}", f));
         }
@@ -1438,7 +1470,7 @@ impl Controlador {
         if firma != esperada {
             return Err(Fallo::hardware(format!("{}: la firma al reanudar es {:#010x} y era {:#010x}", p.nombre(), firma, esperada)));
         }
-        p.comp.bus_maestro.set(false);
+        p.comp.bus_maestro.store(false, Ordering::SeqCst);
         p.comp.encender_bus_maestro()?;
         p.wr(preg::CLB, lista as u32);
         p.wr(preg::CLBU, (lista >> 32) as u32);
@@ -1486,7 +1518,7 @@ impl Controlador {
 
     /// Detiene un puerto y le lanza el `COMRESET`. Devuelve desde cuándo se
     /// cuenta la espera del enlace.
-    fn reiniciar_puerto(comp: &Rc<Compartido>, numero: u32, escalonado: bool) -> (PuertoSata, Instante) {
+    fn reiniciar_puerto(comp: &Arc<Compartido>, numero: u32, escalonado: bool) -> (PuertoSata, Instante) {
         let mut p = PuertoSata {
             comp: comp.clone(),
             numero,
@@ -1503,6 +1535,7 @@ impl Controlador {
             ncq: false,
             profundidad: 1,
             caido: false,
+            corte: None,
             sucio: false,
             comandos: 0,
             errores: 0,
@@ -1613,7 +1646,7 @@ impl Controlador {
             ));
         }
         let mapa = Mapa::nuevo(&memoria, BYTES_MOTOR).map_err(|e| paso("EspacioMapear(DMA)", e))?;
-        p.motor = Some(Rc::new(Motor { mapa, _memoria: memoria, _fijacion: fijacion, bus }));
+        p.motor = Some(Arc::new(Motor { mapa, _memoria: memoria, _fijacion: fijacion, bus }));
         comp.encender_bus_maestro()?;
         // Lista de comandos y FIS recibidos.
         let lista = bus + OFS_LISTA as u64;

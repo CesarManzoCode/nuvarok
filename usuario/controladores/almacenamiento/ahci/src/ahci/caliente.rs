@@ -70,7 +70,8 @@ impl Controlador {
         }
         let mut sucesos = Vec::new();
         let mut vigilados = core::mem::take(&mut self.vigilados);
-        for v in &mut vigilados {
+        let cedidos = self.cedidos.clone();
+        for v in vigilados.iter_mut().filter(|v| !cedidos.contains(&v.numero)) {
             self.mirar(v, &mut sucesos);
         }
         self.vigilados = vigilados;

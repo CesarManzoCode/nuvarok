@@ -298,9 +298,21 @@ pub enum QueAplazado {
     Anticipo(crate::paginas::Anticipo),
 }
 
+/// Un disco óptico que se está montando: la petición se repite con lo ya leído cada
+/// vez que llega lo que faltaba. Al soltarlo se corta lo que esté leyendo.
+pub struct Montando {
+    pub conexion: u64,
+    pub peticion: u32,
+    /// Con qué se espera a su lector; el volumen llevará otro.
+    pub id: IdVolumen,
+    pub cache: CacheBloques,
+    pub texto: String,
+    pub tramo: crate::discos::Tramo,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Espera {
-    /// Un pedido al lector del volumen.
+    /// Un pedido al lector del volumen, o de lo que se está montando.
     Lectura(IdVolumen, u64),
     /// Que lo sucio baje de su máximo.
     Sitio,

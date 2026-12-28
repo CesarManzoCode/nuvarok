@@ -71,11 +71,16 @@ el PIN o la eSIM pide `super-sudo`: la conexión entera de los módems y la de `
 
 Las unidades ópticas y de cinta (`unidades_ordenes.rs`, 2026-12-27, escrito, sin compilar
 ni probar): `unidades`, `expulsar`, `optica` (ver, copiar a imagen, extraer audio a WAV),
-`grabar` (imagen de datos, WAV, borrar, formatear; simular, dejar abierto, verificar),
-`cinta` (posición, marcas, borrar, leer y escribir un archivo, compresión, cifrado, alertas)
+`grabar` (imagen de datos, WAV, plano `.cue`, borrar, formatear; de una vez con `--entera`,
+simular, dejar abierto, verificar), `cinta` (posición, marcas, borrar, ver y crear particiones, leer y escribir un archivo, compresión, cifrado, alertas)
 y `cambiador`. Sin `--unidad` usan la única que haya. Lo que destruye exige «si», también
 grabar; una copia no pisa un archivo que ya existe. Menos `unidades`, `expulsar`, `optica
 copiar`, `bloquear` y `soltar`, piden `super-sudo`.
+
+`raid` (`raid_ordenes.rs`, 2026-12-27, escrito, sin compilar ni probar): ver los volúmenes del
+firmware, armarlos (`--leer`, `--incompleto`, `--forzar`), soltarlos, dar un disco de reemplazo,
+sacar un miembro y comprobar. Menos ver, pide `super-sudo`; dar un disco, sacar un miembro y
+forzar exigen «si».
 
 Los periféricos (`perifericos_ordenes.rs`, 2026-12-27, escrito, sin compilar ni probar):
 `periferico` (lista, `negar`, `permitir`, `cancelar`, `diario`; ver [buses](buses.md);

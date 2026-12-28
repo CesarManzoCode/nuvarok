@@ -1,17 +1,19 @@
-//! Los dos canales de un controlador IDE como `Chip` de cuatro puertos
-//! (canal × 2 + aparato).
+//! Cada canal de un controlador IDE como un `Chip` de dos puertos (los aparatos
+//! 0 y 1). Los dos canales trabajan a la vez, cada uno en su hilo.
 
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use biblioteca::Aparato;
+use biblioteca::sinc::Mutex;
 use controlador::buses::concesion::Concesion;
 use controlador::familias::almacenamiento::{FalloOrden, Lugar, RegistrosAta, Sentido, Transporte};
 use controlador::{Con, Fallo};
 use disco_ata::sff::{Canal, Puertos, Sff};
-use disco_ata::{Chip, Clase, Final, Protocolo, Tarea};
+use disco_ata::{Chip, Clase, Corte, Final, Protocolo, Tarea};
 
 use crate::ajuste::{Ajuste, Cfg, Pedido, Puesto, texto};
 use crate::tiempos::{Admite, ModoDma};
@@ -26,69 +28,88 @@ struct PuertoIde {
     sin_dma: bool,
 }
 
-pub struct Ide {
+/// Lo que es de los dos canales.
+struct Comun {
     aparato: Aparato,
-    canales: [Option<Sff<Puertos>>; 2],
-    puertos: [PuertoIde; 4],
-    ajuste: Box<dyn Ajuste>,
+    /// Los tiempos de los dos están en los mismos registros de configuración.
+    ajuste: Mutex<Box<dyn Ajuste>>,
     sata: bool,
     /// Mientras viva, valen los puertos concedidos.
-    _concesion: Option<Box<dyn Concesion>>,
+    _concesion: Mutex<Option<Box<dyn Concesion>>>,
+}
+
+/// Un canal con sus dos lugares.
+pub struct Ide {
+    canal: usize,
+    sff: Sff<Puertos>,
+    puertos: [PuertoIde; 2],
+    /// El que vuelve a programar lo común al despertar.
+    primero: bool,
+    comun: Arc<Comun>,
 }
 
 impl Ide {
-    pub fn nuevo(aparato: Aparato, canales: [Option<Sff<Puertos>>; 2], ajuste: Box<dyn Ajuste>, sata: bool, concesion: Option<Box<dyn Concesion>>) -> Ide {
-        Ide { aparato, canales, puertos: Default::default(), ajuste, sata, _concesion: concesion }
+    /// Un chip por cada canal que se puede usar.
+    pub fn canales(aparato: Aparato, canales: [Option<Sff<Puertos>>; 2], ajuste: Box<dyn Ajuste>, sata: bool, concesion: Option<Box<dyn Concesion>>) -> Vec<Ide> {
+        let comun = Arc::new(Comun { aparato, ajuste: Mutex::new(ajuste), sata, _concesion: Mutex::new(concesion) });
+        let mut v: Vec<Ide> = Vec::new();
+        for (canal, sff) in canales.into_iter().enumerate() {
+            if let Some(sff) = sff {
+                v.push(Ide { canal, sff, puertos: Default::default(), primero: v.is_empty(), comun: Arc::clone(&comun) });
+            }
+        }
+        v
     }
 
-    fn canal(&self, puerto: usize) -> Result<&Sff<Puertos>, FalloOrden> {
-        self.canales
-            .get(puerto / 2)
-            .and_then(|c| c.as_ref())
-            .ok_or_else(|| FalloOrden::from(Fallo::ausente("el canal")))
+    pub fn canal(&self) -> usize {
+        self.canal
     }
 
     fn fijar_modo(&self, puerto: usize, codigo: u8) -> Result<(), FalloOrden> {
         let r = RegistrosAta { orden: ata::mas::orden::FIJAR_CARACTERISTICA, caracteristicas: u16::from(ata::mas::caracteristica::MODO_TRANSFERENCIA), cuenta: u16::from(codigo), ..RegistrosAta::default() };
         let t = Tarea { r, extendida: false, protocolo: Protocolo::SinDatos, plazo_ms: 5000 };
-        self.canal(puerto)?.orden(puerto & 1 != 0, &t, &mut []).map(|_| ())
+        self.sff.orden(puerto & 1 != 0, &t, &mut []).map(|_| ())
     }
 
     /// Elige el modo, programa el chip y se lo dice al aparato.
-    fn elegir(&mut self, puerto: usize, notas: &mut Vec<String>) -> Result<(), Fallo> {
-        let (c, a) = (puerto / 2, puerto & 1);
-        let cfg = Cfg(&self.aparato);
-        let admite = self.puertos[puerto].puesto.admite;
-        let hay_motor = self.canales[c].as_ref().is_some_and(|s| s.hay_dma());
-        if !self.ajuste.programa() {
+    fn elegir(&mut self, a: usize, notas: &mut Vec<String>) -> Result<(), Fallo> {
+        let c = self.canal;
+        let comun = Arc::clone(&self.comun);
+        let cfg = Cfg(&comun.aparato);
+        let mut ajuste = comun.ajuste.tomar();
+        let admite = self.puertos[a].puesto.admite;
+        let hay_motor = self.sff.hay_dma();
+        if !ajuste.programa() {
             // Lo que dejó el firmware: el bit 5 o 6 del estado dice si puede DMA.
-            let estado = self.canales[c].as_ref().map_or(0, |s| s.canal.dma_estado());
-            self.puertos[puerto].dma = hay_motor && estado & (0x20 << a) != 0 && (admite.ultra.is_some() || admite.palabras.is_some()) && !self.puertos[puerto].sin_dma;
+            let estado = self.sff.canal.dma_estado();
+            self.puertos[a].dma = hay_motor && estado & (0x20 << a) != 0 && (admite.ultra.is_some() || admite.palabras.is_some()) && !self.puertos[a].sin_dma;
             return Ok(());
         }
-        let mut pio = admite.pio.min(self.ajuste.pio_max());
+        let mut pio = admite.pio.min(ajuste.pio_max());
         if !admite.iordy {
             pio = pio.min(2);
         }
-        let dma = if !hay_motor || self.puertos[puerto].sin_dma {
+        let dma = if !hay_motor || self.puertos[a].sin_dma {
             None
         } else {
-            let tope = self.ajuste.ultra_max(&cfg, c, a, &self.puertos[puerto].puesto)?;
-            let tope = tope.map(|t| t.min(self.puertos[puerto].tope_ultra.unwrap_or(6)));
+            let tope = ajuste.ultra_max(&cfg, c, a, &self.puertos[a].puesto)?;
+            let tope = tope.map(|t| t.min(self.puertos[a].tope_ultra.unwrap_or(6)));
             match (admite.ultra, tope) {
                 (Some(x), Some(t)) => Some(ModoDma::Ultra(x.min(t))),
-                _ => admite.palabras.zip(self.ajuste.palabras_max()).map(|(x, t)| ModoDma::Palabras(x.min(t))),
+                _ => admite.palabras.zip(ajuste.palabras_max()).map(|(x, t)| ModoDma::Palabras(x.min(t))),
             }
         };
-        self.puertos[puerto].puesto.pio = pio;
-        self.puertos[puerto].puesto.dma = dma;
-        let puestos = [self.puertos[2 * c].puesto, self.puertos[2 * c + 1].puesto];
-        self.ajuste.programar(&cfg, &Pedido { canal: c, aparato: a, puestos: &puestos })?;
-        if let Err(f) = self.fijar_modo(puerto, 0x08 + pio) {
+        self.puertos[a].puesto.pio = pio;
+        self.puertos[a].puesto.dma = dma;
+        let puestos = [self.puertos[0].puesto, self.puertos[1].puesto];
+        ajuste.programar(&cfg, &Pedido { canal: c, aparato: a, puestos: &puestos })?;
+        // Hablarle al aparato no usa lo común: el otro canal puede seguir.
+        drop(ajuste);
+        if let Err(f) = self.fijar_modo(a, 0x08 + pio) {
             notas.push(format!("canal {} aparato {}: no aceptó PIO{}: {}", c, a, pio, f));
         }
         let puesto_dma = match dma {
-            Some(m) => match self.fijar_modo(puerto, m.codigo()) {
+            Some(m) => match self.fijar_modo(a, m.codigo()) {
                 Ok(()) => true,
                 Err(f) => {
                     notas.push(format!("canal {} aparato {}: no aceptó el modo DMA, queda en PIO: {}", c, a, f));
@@ -97,35 +118,33 @@ impl Ide {
             },
             None => false,
         };
-        self.puertos[puerto].dma = puesto_dma;
-        notas.push(texto(c, a, &self.puertos[puerto].puesto));
+        self.puertos[a].dma = puesto_dma;
+        notas.push(texto(c, a, &self.puertos[a].puesto));
         Ok(())
     }
 
     fn alrededor(&mut self, puerto: usize, antes: bool) -> Result<(), FalloOrden> {
-        let puesto = self.puertos[puerto].puesto;
-        self.ajuste.alrededor_de_dma(&Cfg(&self.aparato), puerto / 2, puerto & 1, &puesto, antes).map_err(FalloOrden::from)
+        let puesto = self.puertos[puerto & 1].puesto;
+        let mut ajuste = self.comun.ajuste.tomar();
+        ajuste.alrededor_de_dma(&Cfg(&self.comun.aparato), self.canal, puerto & 1, &puesto, antes).map_err(FalloOrden::from)
     }
 }
 
 impl Chip for Ide {
     fn puertos(&self) -> usize {
-        4
+        2
     }
 
     fn lugar(&self, puerto: usize) -> Lugar {
-        Lugar { puerto: (puerto / 2) as u32, objetivo: (puerto & 1) as u32, unidad: 0 }
+        Lugar { puerto: self.canal as u32, objetivo: (puerto & 1) as u32, unidad: 0 }
     }
 
     fn transporte(&self, _puerto: usize) -> Transporte {
-        if self.sata { Transporte::Sata } else { Transporte::Ide }
+        if self.comun.sata { Transporte::Sata } else { Transporte::Ide }
     }
 
     fn detectar(&mut self, puerto: usize) -> Result<Clase, Fallo> {
-        let clase = match self.canales.get(puerto / 2).and_then(|c| c.as_ref()) {
-            Some(s) => s.detectar(puerto & 1 != 0)?,
-            None => Clase::Nada,
-        };
+        let clase = self.sff.detectar(puerto & 1 != 0)?;
         if clase == Clase::Nada
             && let Some(p) = self.puertos.get_mut(puerto)
         {
@@ -138,7 +157,7 @@ impl Chip for Ide {
         if tarea.protocolo.dma() {
             self.alrededor(puerto, true)?;
         }
-        let r = self.canal(puerto).and_then(|s| s.orden(puerto & 1 != 0, tarea, datos));
+        let r = self.sff.orden(puerto & 1 != 0, tarea, datos);
         if tarea.protocolo.dma() {
             self.alrededor(puerto, false)?;
         }
@@ -149,11 +168,15 @@ impl Chip for Ide {
         if dma {
             self.alrededor(puerto, true)?;
         }
-        let r = self.canal(puerto).and_then(|s| s.paquete(puerto & 1 != 0, cdb, sentido, datos, dma, plazo_ms));
+        let r = self.sff.paquete(puerto & 1 != 0, cdb, sentido, datos, dma, plazo_ms);
         if dma {
             self.alrededor(puerto, false)?;
         }
         r
+    }
+
+    fn corte(&self) -> Option<Corte> {
+        Some(self.sff.corte.clone())
     }
 
     fn preparar(&mut self, puerto: usize, identificacion: &[u8], clase: Clase) -> Vec<String> {
@@ -162,8 +185,8 @@ impl Chip for Ide {
         p.puesto = Puesto { hay: true, atapi: clase == Clase::Atapi, admite: Admite::de(identificacion), pio: 0, dma: None };
         p.identificacion = identificacion.to_vec();
         if let Err(f) = self.elegir(puerto, &mut notas) {
-            self.puertos[puerto].dma = false;
-            notas.push(format!("puerto {}: no se pudieron programar los tiempos: {}", puerto, f));
+            self.puertos[puerto & 1].dma = false;
+            notas.push(format!("canal {} aparato {}: no se pudieron programar los tiempos: {}", self.canal, puerto, f));
         }
         notas
     }
@@ -196,17 +219,18 @@ impl Chip for Ide {
     }
 
     fn ausente(&self) -> bool {
-        Cfg(&self.aparato).r16(0).is_ok_and(|v| v == 0xffff)
+        Cfg(&self.comun.aparato).r16(0).is_ok_and(|v| v == 0xffff)
     }
 
     fn describir(&self) -> String {
-        let canales = |i: usize| if self.canales[i].is_some() { "en uso" } else { "no disponible" };
-        format!("{}; primario {}, secundario {}", self.ajuste.nombre(), canales(0), canales(1))
+        format!("{}, canal {}", self.comun.ajuste.tomar().nombre(), if self.canal == 0 { "primario" } else { "secundario" })
     }
 
     fn reanudar(&mut self) -> Result<bool, Fallo> {
-        self.aparato.bus_maestro(true).con("AparatoBusMaestro")?;
-        self.ajuste.iniciar(&Cfg(&self.aparato))?;
+        if self.primero {
+            self.comun.aparato.bus_maestro(true).con("AparatoBusMaestro")?;
+            self.comun.ajuste.tomar().iniciar(&Cfg(&self.comun.aparato))?;
+        }
         Ok(true)
     }
 }

@@ -130,6 +130,7 @@ impl Shell {
             "distribuciones" => self.orden_distribuciones(args, es),
             "yo" | "contraseña" | "usuarios" | "grupos" | "derechos" => self.personas(ficha.nombre, args, es),
             "discos" | "particiones" | "formatear" | "montar" | "desmontar" => self.discos(ficha.nombre, args, es),
+            "raid" => self.orden_raid(args, es),
             "unidades" | "expulsar" | "optica" | "grabar" | "cinta" | "cambiador" => self.orden_unidades(ficha.nombre, args, es),
             otra => self.equipo(otra, args, es),
         }

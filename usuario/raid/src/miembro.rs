@@ -32,6 +32,8 @@ pub struct Miembro<D: AparatoBloques + ?Sized> {
     pub datos_sectores: u64,
     /// Rangos malos: (sector del aparato, cuántos).
     pub malos: Vec<(u64, u64)>,
+    /// Cuántos admite quien los anota, si no es la lista de md.
+    pub malos_tope: usize,
     pub malos_sucios: bool,
     pub corregidas: u32,
 }
@@ -102,7 +104,8 @@ impl<D: AparatoBloques + ?Sized> Miembro<D> {
         let mut desde = self.datos_desde + en;
         let fin = desde + cuantos;
         let entradas = cuantos.div_ceil(MALOS_POR_ENTRADA) as usize;
-        if self.sector_lista().is_none() || self.malos.len() + entradas > self.entradas_malos() {
+        let tope = if self.sector_lista().is_some() { self.entradas_malos() } else { self.malos_tope };
+        if self.malos.len() + entradas > tope {
             return false;
         }
         while desde < fin {

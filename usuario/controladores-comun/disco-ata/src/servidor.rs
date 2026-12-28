@@ -25,12 +25,19 @@ pub struct Servidor<C: Chip> {
     unidades: Vec<Unidad>,
     novedades: Novedades,
     siguiente: IdUnidad,
+    /// Cuánto avanza el número de una unidad a la siguiente.
+    paso: IdUnidad,
 }
 
 impl<C: Chip> Servidor<C> {
     /// Mira todos los puertos y anuncia lo que haya.
     pub fn nuevo(chip: C, diario: Diario) -> Servidor<C> {
-        let mut s = Servidor { chip, diario, unidades: Vec::new(), novedades: Novedades::default(), siguiente: 1 };
+        Servidor::numerado(chip, diario, 1, 1)
+    }
+
+    /// Como `nuevo`, con las unidades `primera`, `primera + paso`…
+    pub fn numerado(chip: C, diario: Diario, primera: IdUnidad, paso: IdUnidad) -> Servidor<C> {
+        let mut s = Servidor { chip, diario, unidades: Vec::new(), novedades: Novedades::default(), siguiente: primera.max(1), paso: paso.max(1) };
         for p in 0..s.chip.puertos() {
             s.mirar(p);
         }
@@ -62,7 +69,7 @@ impl<C: Chip> Servidor<C> {
         let id = self.siguiente;
         match Unidad::crear(&mut self.chip, puerto, clase, id) {
             Ok(u) => {
-                self.siguiente = self.siguiente.wrapping_add(1).max(1);
+                self.siguiente = self.siguiente.saturating_add(self.paso);
                 self.diario.anotar(format!("puerto {}: {} ({} sectores)", puerto, u.info.modelo, u.info.sectores));
                 self.novedades.cambios.push(CambioUnidad::Nueva { id, info: Box::new(u.info.clone()) });
                 self.unidades.push(u);
@@ -75,6 +82,14 @@ impl<C: Chip> Servidor<C> {
         let u = self.unidades.remove(i);
         self.diario.anotar(format!("puerto {}: se retira {}: {}", u.puerto, u.info.modelo, motivo));
         self.novedades.cambios.push(CambioUnidad::Retirada { id: u.id, motivo: String::from(motivo) });
+    }
+
+    pub(crate) fn tiene(&self, id: IdUnidad) -> bool {
+        self.indice(id).is_some()
+    }
+
+    pub(crate) fn avisar(&mut self, linea: String) {
+        self.diario.avisar(linea);
     }
 
     fn indice(&self, id: IdUnidad) -> Option<usize> {
@@ -148,8 +163,10 @@ impl<C: Chip> ControladorAlmacenamiento for Servidor<C> {
             None => Err(FalloOrden::nuevo(ClaseFallo::Ausente, "la unidad ya no está")),
             Some(i) => {
                 let r = self.unidades[i].ejecutar(&mut self.chip, &que, &mut datos, plazo_ms);
+                // Una cortada deja al aparato a medias: hay que reiniciarlo.
                 if let Err(f) = &r
-                    && matches!(f.clase, ClaseFallo::Plazo | ClaseFallo::Enlace | ClaseFallo::Ausente)
+                    && matches!(f.clase, ClaseFallo::Plazo | ClaseFallo::Enlace | ClaseFallo::Ausente | ClaseFallo::Cancelada)
+                    && !self.chip.corte().is_some_and(|c| c.termina())
                 {
                     let puerto = self.unidades[i].puerto;
                     self.mirar(puerto);

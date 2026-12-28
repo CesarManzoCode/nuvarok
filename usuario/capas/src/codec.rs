@@ -34,6 +34,13 @@ impl Escritor {
         self.trozo(v.as_bytes());
     }
 
+    pub fn textos(&mut self, v: &[String]) {
+        self.u32(v.len() as u32);
+        for t in v {
+            self.texto(t);
+        }
+    }
+
     pub fn lista(&mut self, v: &[u32]) {
         self.u32(v.len() as u32);
         for &x in v {
@@ -74,6 +81,11 @@ impl<'a> Lector<'a> {
 
     pub fn texto(&mut self) -> Result<String, Error> {
         core::str::from_utf8(self.trozo()?).map(String::from).map_err(|_| Error::FormatoInvalido)
+    }
+
+    pub fn textos(&mut self) -> Result<Vec<String>, Error> {
+        let n = self.u32()?;
+        (0..n).map(|_| self.texto()).collect()
     }
 
     pub fn lista(&mut self) -> Result<Vec<u32>, Error> {

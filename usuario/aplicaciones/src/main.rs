@@ -22,6 +22,7 @@ mod ventana_impresion;
 mod ventana_modem;
 mod ventana_monitor;
 mod ventana_pantallas;
+mod ventana_raid;
 mod ventana_terminal;
 mod ventana_wifi;
 
@@ -50,11 +51,12 @@ fn principal(mut inicio: nv::Inicio) -> i64 {
             "wifi" => ventana_wifi::correr(&s, esc),
             "modem" => ventana_modem::correr(&s, esc),
             "pantallas" => ventana_pantallas::correr(&s, esc),
+            "raid" => ventana_raid::correr(&s, esc),
             "impresoras" => ventana_impresion::correr(&s, esc),
             "distribuciones" => ventana_distribuciones::correr(&s, esc),
             "huellas" => ventana_huella::correr(&s, esc),
             "linux" => linux::correr_aparte(&s, &esc, s.argumentos.get(1..).unwrap_or_default()).map(|c| codigo = c),
-            _ => Err(format!("no hay un programa «{}»: terminal, archivos, editor, monitor, wifi, modem, pantallas, impresoras, distribuciones, bluetooth, huellas o linux", cual)),
+            _ => Err(format!("no hay un programa «{}»: terminal, archivos, editor, monitor, wifi, modem, pantallas, impresoras, raid, distribuciones, bluetooth, huellas o linux", cual)),
         },
     };
     match resultado {
