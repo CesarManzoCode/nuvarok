@@ -149,3 +149,18 @@ impl<'a> Cabecera<'a> {
         Some(((bytes::le16(self.d, n + 3)? >> 2) & 15) as u8)
     }
 }
+
+/// La trama con las direcciones de un enlace en lugar de las de los MLD: el
+/// receptor, el emisor y la tercera, si era la de alguno de los dos.
+pub fn al_enlace(datos: &[u8], propia: ([u8; 6], [u8; 6]), otra: ([u8; 6], [u8; 6])) -> Vec<u8> {
+    let mut copia = datos.to_vec();
+    let ((propio_mld, propio), (su_mld, suyo)) = (propia, otra);
+    for (desde, de, a) in [(4, su_mld, suyo), (10, propio_mld, propio), (16, su_mld, suyo), (16, propio_mld, propio)] {
+        if let Some(x) = copia.get_mut(desde..desde + 6)
+            && *x == de
+        {
+            x.copy_from_slice(&a);
+        }
+    }
+    copia
+}

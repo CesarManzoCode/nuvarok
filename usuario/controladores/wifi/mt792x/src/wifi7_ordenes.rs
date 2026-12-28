@@ -353,12 +353,11 @@ pub fn estacion(o: &Otra<'_>) -> Vec<u8> {
             });
         }
     }
-    if let (Some(e_ht), Some(h)) = (eht, he) {
-        let dos = o.banda == Banda::G2;
+    if let (Some(x), Some(h)) = (eht, he)
+        && let Some(r) = mediatek_wifi::connac3::registro_eht(x, h, o.banda == Banda::G2)
+    {
         f.tlv(0x22, |e| {
-            // Todos los TID; capacidades MAC, los 8 primeros bytes de PHY y el 9.º.
-            e.u8(0xff).u8(0).bytes(&e_ht[..2]).bytes(&e_ht[2..10]).u8(e_ht[10]).ceros(7);
-            eht_mapas(e, e_ht, h, dos);
+            e.bytes(&r);
         });
     }
     let mut mcs = [0u8; 10];
@@ -414,36 +413,6 @@ pub fn estacion(o: &Otra<'_>) -> Vec<u8> {
         e.u8(u8::from(o.punto_de_acceso)).u8(u8::from(!o.punto_de_acceso)).u8(1).u8(0);
     });
     f.fin()
-}
-
-/// Los mapas de MCS de EHT: 4 bytes en 20 MHz y 3 por 80, 160 y 320 MHz.
-fn eht_mapas(e: &mut Escritor, eht: &[u8], he: &[u8], dos: bool) {
-    let anchos = he.get(6).copied().unwrap_or(0);
-    let mapas = eht.get(11..).unwrap_or(&[]);
-    // Solo de 20 MHz: ni 40 en 2,4 GHz ni 40, 80 o 160 en las otras.
-    let solo_20 = anchos & (0x02 | 0x04 | 0x08) == 0;
-    let mut en_20 = [0u8; 4];
-    let mut en_80 = [0u8; 3];
-    let mut en_160 = [0u8; 3];
-    let mut en_320 = [0u8; 3];
-    let copiar = |a: &mut [u8], desde: usize| {
-        if let Some(t) = mapas.get(desde..desde + a.len()) {
-            a.copy_from_slice(t);
-        }
-    };
-    if solo_20 {
-        copiar(&mut en_20, 0);
-    } else {
-        copiar(&mut en_80, 0);
-        let hay_160 = !dos && anchos & 0x08 != 0;
-        if hay_160 {
-            copiar(&mut en_160, 3);
-        }
-        if eht.get(2).is_some_and(|f| f & 0x02 != 0) {
-            copiar(&mut en_320, if hay_160 { 6 } else { 3 });
-        }
-    }
-    e.bytes(&en_20).bytes(&en_80).bytes(&en_160).bytes(&en_320).ceros(3);
 }
 
 /// La fila de la propia interfaz (tramas de grupo).

@@ -27,6 +27,7 @@ pub mod id {
     pub const RRO: u16 = 0x57;
     pub const EEPROM: u16 = 0x74;
     pub const SDO: u16 = 0x88;
+    pub const MLD_DE_LA_OTRA: u16 = 0x83;
 }
 
 /// El tipo de conexión de las tramas de grupo.
@@ -271,6 +272,9 @@ pub struct Bss {
     pub ranura_corta: bool,
     /// El mapa de MCS HE propio.
     pub mapa_he: u16,
+    pub eht: bool,
+    /// Con varios enlaces: la dirección del MLD y el número de este.
+    pub multi: Option<([u8; 6], u8)>,
 }
 
 /// Los bits de modo de la banda: a, b, g, n, ac, ax 2,4 y ax 5 GHz.
@@ -292,7 +296,15 @@ pub fn bss(b: &Bss) -> Vec<u8> {
         e.u8(u8::from(b.activo)).u8(b.omac).u8(hw).u8(b.banda_chip);
         e.le32(conexion).u8(u8::from(!b.activo)).u8(b.wmm).bytes(&b.bssid);
         e.le16(b.fila_grupo).le16(b.intervalo).u8(b.dtim).u8(modos(banda));
-        e.le16(b.fila_par).le16(0).u8(u8::from(banda == Banda::G6)).u8(0);
+        // Bits de `phymode_ext`: AX en 6 GHz y BE en cada banda.
+        let mas: u8 = match (banda, b.eht) {
+            (Banda::G2, true) => 1 << 1,
+            (Banda::G5, true) => 1 << 2,
+            (Banda::G6, true) => 1 | 1 << 3,
+            (Banda::G6, false) => 1,
+            _ => 0,
+        };
+        e.le16(b.fila_par).le16(0).u8(mas).u8(b.multi.map_or(0, |m| m.1));
     });
     e.tlv(16, |e| {
         e.ceros(2).u8(b.cifrado).u8(0);
@@ -329,9 +341,14 @@ pub fn bss(b: &Bss) -> Vec<u8> {
         e.tlv(5, |e| {
             e.le16(1023).u8(4).u8(0).le16(b.mapa_he).le16(0).le16(0).ceros(2);
         });
-        // Sin multienlace: grupo y reubicación en 0xff.
+        // Sin varios enlaces, grupo y reubicación en 0xff; con ellos, el grupo y
+        // la reubicación 0 (hay una sola conexión así).
         e.tlv(26, |e| {
-            e.u8(0xff).u8(b.indice.saturating_add(16)).ceros(6).u8(0xff).u8(0).ceros(2);
+            let (grupo, mld, reubicacion, enlace) = match b.multi {
+                Some((mld, enlace)) => (0, mld, 0, enlace),
+                None => (0xff, [0; 6], 0xff, 0),
+            };
+            e.u8(grupo).u8(b.indice.saturating_add(16)).bytes(&mld).u8(reubicacion).u8(enlace).ceros(2);
         });
     }
     e.fin()
@@ -383,7 +400,17 @@ pub struct Propia {
 }
 
 /// La estación de la que se arma el registro.
+/// Lo de una estación de varios enlaces.
+pub struct Multi {
+    /// La dirección de su MLD y la fila del enlace principal.
+    pub mld: [u8; 6],
+    pub principal: u16,
+    /// Cada enlace: su número, su BSS, su fila y su radio; el principal primero.
+    pub enlaces: Vec<(u8, u8, u16, u8)>,
+}
+
 pub struct Otra<'a> {
+    pub multi: Option<&'a Multi>,
     pub mac: [u8; 6],
     pub aid: u16,
     pub wmm: bool,
@@ -453,6 +480,27 @@ pub fn estacion(p: &Propia, fila: u16, otra: Option<&Otra>, estado: u8, nueva: b
                 e.le16(c).le16(0);
             });
         }
+        if let Some(x) = enl.eht.as_deref()
+            && let Some(eht) = mediatek_wifi::connac3::registro_eht(x, h, p.banda == Banda::G2)
+        {
+            r.tlv(0x22, |e| {
+                e.bytes(&eht);
+            });
+        }
+    }
+    if let Some(m) = o.multi {
+        let segunda = m.enlaces.get(1).map_or(m.principal, |e| e.2);
+        r.tlv(0x20, |e| {
+            // Los enlaces ya se dijeron antes con la orden del MLD (marca 4).
+            e.bytes(&m.mld).le16(m.principal).le16(segunda).le16(m.principal).u8(m.enlaces.len().min(3) as u8).u8(4).ceros(2);
+            for (_, bss, fila, _) in m.enlaces.iter().take(3) {
+                e.le16(*fila).u8(*bss).u8(0);
+            }
+        });
+        // Transmisión y recepción simultáneas en los tres pares de bandas.
+        r.tlv(0x21, |e| {
+            e.u8(0).ceros(2).u8(7).u8(7).u8(7).le16(0).ceros(4);
+        });
     }
     r.fin()
 }
@@ -579,4 +627,23 @@ pub fn agregacion(p: &Propia, fila: u16, tid: u8, envio: bool, poner: bool, secu
         e.le16(secuencia).le16(ventana).u8(0).ceros(3);
     });
     r.fin()
+}
+
+/// El MLD de la otra estación y sus enlaces, antes de asociarse.
+pub fn mld_de_la_otra(m: &Multi) -> Vec<u8> {
+    let mut e = Escritor::nuevo();
+    // Versión, su dirección y el identificador: la fila del enlace principal.
+    e.u8(0).bytes(&m.mld).u8(0).le16(m.principal).le16(0);
+    e.tlv(1, |e| {
+        let segunda = m.enlaces.get(1).map_or(m.principal, |x| x.2);
+        e.u8(0).u8(m.enlaces.len().min(3) as u8).ceros(2).le16(m.principal).le16(segunda).le16(m.principal).ceros(2);
+        for (enlace, bss, fila, radio) in m.enlaces.iter().take(3) {
+            e.le16(*fila).u8(*enlace).u8(*bss).le16(*fila).u8(*radio).u8(0);
+        }
+    });
+    // A-MSDU de hasta 3895 bytes y 31 tramas, lo que todos admiten.
+    e.tlv(2, |e| {
+        e.u8(0).u8(0).le16(0).ceros(8).le32(1).le32(0).le32(2).le32(31);
+    });
+    e.fin()
 }

@@ -433,16 +433,7 @@ impl<T: Transporte> Chip<T> {
         let v = self.vifs.get(indice)?.as_ref()?;
         let propia = v.mld?;
         let p = self.pares.get(par?)?;
-        let (mld, enlace) = (p.datos.mac, p.datos.enlaces.first()?.mac);
-        let mut copia = datos.to_vec();
-        for (desde, de, a) in [(4, mld, enlace), (10, propia, v.mac), (16, mld, enlace), (16, propia, v.mac)] {
-            if let Some(x) = copia.get_mut(desde..desde + 6)
-                && x == de
-            {
-                x.copy_from_slice(&a);
-            }
-        }
-        Some(copia)
+        Some(trama::al_enlace(datos, (propia, v.mac), (p.datos.mac, p.datos.enlaces.first()?.mac)))
     }
 
     fn transmitir_trama(&mut self, envio: &Envio<'_>) -> Result<(), ErrorTx> {
