@@ -308,7 +308,8 @@ fn entrenar(p: Puerto, atom: &mut Atom, c: &Conexion, r: &Ritmo) -> R<()> {
     let pruebas = leer(M_PRUEBAS)?;
     let (sin_enfasis, sin_previo) = (pruebas & 1 << 1 != 0 || pruebas & 1 << 3 != 0, pruebas & 1 << 2 != 0 || pruebas & 1 << 3 != 0);
     let mut ajustar = |nivel: u8| {
-        let v = nivel | u8::from(sin_enfasis) << 5 | u8::from(sin_previo) << 6;
+        let v = nivel | u8::from(sin_previo) << 5 | u8::from(sin_enfasis) << 6;
+        // Para esto AMD da el reloj en decenas de kHz.
         transmisor(p, atom, c, r, AccionTransmisor::Voltaje, v, r.caracter_khz() / 10)
     };
     c.control_escribir(p, M_VELOCIDAD, 0)?;
