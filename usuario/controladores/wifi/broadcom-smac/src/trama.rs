@@ -321,8 +321,11 @@ pub struct ClaveDeEnvio {
 /// Lo de la radio que cambia la cabecera.
 #[derive(Clone, Copy)]
 pub struct Radio {
-    /// Capa física de 802.11n en adelante: lleva la segunda palabra.
+    /// Capa física de 802.11n en adelante.
     pub n: bool,
+    /// La cabecera lleva la segunda palabra de capa física (LP, LCN y N).
+    pub segunda: bool,
+    /// Sin modos de varias cadenas ni selección de antena (LCN).
     pub lcn: bool,
     /// Las antenas de envío, un bit cada una.
     pub cadenas: u8,
@@ -416,7 +419,7 @@ pub fn cabecera(formato: Formato, p: &Plan, trama: &mut [u8]) -> Option<Vec<u8>>
         FISICA_ANTENA_AUTO
     };
     h[8..10].copy_from_slice(&fisica.to_le_bytes());
-    if p.radio.n {
+    if p.radio.segunda {
         let cadenas = p.radio.cadenas;
         h[10..12].copy_from_slice(&p.tasa.fisica1(cadenas, p.radio.lcn).to_le_bytes());
         h[12..14].copy_from_slice(&p.respaldo.fisica1(cadenas, p.radio.lcn).to_le_bytes());
@@ -489,7 +492,7 @@ pub fn cabecera(formato: Formato, p: &Plan, trama: &mut [u8]) -> Option<Vec<u8>>
         h[46..52].copy_from_slice(&plcp(octetos, basica_respaldo));
         h[52..54].copy_from_slice(&de_control(basica_respaldo).to_le_bytes());
         h[19] = codigo(basica);
-        if p.radio.n {
+        if p.radio.segunda {
             let cadenas = p.radio.cadenas;
             h[14..16].copy_from_slice(&Rapidez::Legada(basica).fisica1(cadenas, p.radio.lcn).to_le_bytes());
             h[16..18].copy_from_slice(&Rapidez::Legada(basica_respaldo).fisica1(cadenas, p.radio.lcn).to_le_bytes());

@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""Saca las tablas de números de las capas físicas a partir de brcmsmac (ISC).
+"""Saca las tablas de números de las capas físicas a partir de brcmsmac (ISC) y,
+para la capa LP, que brcmsmac no trae, de b43 (GPL: solo los números del
+aparato, ningún código).
 
 Uso: python3 -I extraer-tablas.py DIRECTORIO
 
 DIRECTORIO contiene `phytbl_lcn.c`, `phy_lcn.c`, `phy_cmn.c`, `phytbl_n.c` y
 `phy_n.c` de
-brcm80211/brcmsmac/phy/ tal como se publican. Escribe junto a este programa los
+brcm80211/brcmsmac/phy/, y `tables_lpphy.c`, `phy_lp.c` y `phy_lp.h` de b43/,
+tal como se publican. Escribe junto a este programa los
 `tablas.rs` de cada capa: solo los números, sin código de origen.
 """
 
@@ -300,9 +303,122 @@ def n(directorio, destino):
     escribir(destino, partes, CABECERA_N)
 
 
+# --- LP (revisiones 0 y 1, radio 2062) ---
+
+CABECERA_LP = """//! Tablas de la capa física LP (revisiones 0 y 1) y de la radio 2062, en
+//! 2,4 GHz. Generadas por `extraer-tablas.py`. brcmsmac no trae esta capa: son
+//! los números del aparato que están en b43 (`tables_lpphy.c` y `phy_lp.c`,
+//! GPL), sin nada de su código. No se editan a mano.
+
+use crate::fisica::Datos;
+
+"""
+
+
+def campos(fila, nombres):
+    """Los `.nombre = valor` de una fila."""
+    d = {}
+    for nombre, v in re.findall(r"\.(\w+(?:\[\d+\])?)\s*=\s*([^,}]+)", fila):
+        d[nombre] = valor(v, nombres)
+    return d
+
+
+def lp(directorio, destino):
+    tablas = leer(directorio, "tables_lpphy.c")
+    fisica = leer(directorio, "phy_lp.c")
+    cabecera = leer(directorio, "phy_lp.h")
+    nombres = {"B206X_FLAG_A": 1, "B206X_FLAG_G": 2}
+    for nombre, macro, v in re.findall(r"#define\s+(B2062_\w+)\s+B43_LP_(NORTH|SOUTH)\((0x[0-9a-fA-F]+)\)", cabecera):
+        nombres[nombre] = int(v, 16) | (0x4000 if macro == "SOUTH" else 0)
+    tipos = {
+        nombre: int(bits)
+        for bits, nombre in re.findall(r"static const u(8|16|32) (\w+)\[\]\s*=", tablas)
+    }
+    partes = []
+
+    def datos(nombre, rs):
+        bits = tipos[nombre]
+        partes.append(arreglo(rs, "u%d" % bits, numeros(bloque(tablas, nombre))).replace("pub static", "static", 1))
+        return "Datos::%s(&%s)" % ({8: "B", 16: "M", 32: "L"}[bits], rs)
+
+    # (arreglo de b43, nombre, identificador de la tabla en el aparato).
+    estaticas = []
+    for nombre, rs, ident in [
+        ("lpphy_min_sig_sq_table", "SENAL_MINIMA", 2),
+        ("lpphy_rev01_noise_scale_table", "ESCALA_DE_RUIDO", 1),
+        ("lpphy_crs_gain_nft_table", "GANANCIA_DE_DETECCION", 14),
+        ("lpphy_rev01_filter_control_table", "FILTROS", 8),
+        ("lpphy_rev01_ps_control_table", "AHORRO", 9),
+        ("lpphy_pll_fraction_table", "FRACCION_DEL_PLL", 6),
+        ("lpphy_iqlo_cal_table", "CALIBRACION_IQ_LO", 0),
+        ("lpphy_gain_delta_table", "DELTA_DE_GANANCIA", 15),
+        ("lpphy_tx_power_control_table", "CONTROL_DE_POTENCIA", 10),
+    ]:
+        estaticas.append("    (%d, %s)," % (ident, datos(nombre, rs)))
+    partes.append(
+        "/// (identificador, contenido), desde el desplazamiento 0.\n"
+        "pub static ESTATICAS: [(u16, Datos); %d] = [\n%s\n];\n" % (len(estaticas), "\n".join(estaticas))
+    )
+    for rev in (0, 1):
+        partes.append(
+            "/// La de ganancia de recepción de OFDM y CCK, para las tablas 12 y 13.\n"
+            + arreglo("GANANCIA_RX_%d" % rev, "u16", numeros(bloque(tablas, "lpphy_rev%d_ofdm_cck_gain_table" % rev)))
+        )
+    for rev in (0, 1):
+        for clase, rs in [("nopa", "SIN_AMPLIFICADOR"), ("2ghz", "2G")]:
+            entradas = []
+            for f in filas(bloque(tablas, "lpphy_rev%d_%s_tx_gain_table" % (rev, clase))):
+                c = campos(f, {})
+                entradas.append([c["gm"], c["pga"], c["pad"], c["dac"], c["bb_mult"]])
+            if len(entradas) < 128:
+                raise SystemExit("tabla de ganancias de envío incompleta")
+            # La tabla del aparato tiene 128 entradas; lo que sobre no se usa.
+            entradas = entradas[:128]
+            partes.append(
+                "/// (gm, pga, pad, dac, multiplicador de banda base).\n"
+                "pub static ENVIO_%s_%d: [[u8; 5]; 128] = [\n%s\n];\n"
+                % (rs, rev, "\n".join("    [%s]," % ", ".join(map(str, e)) for e in entradas))
+            )
+    radio = []
+    for f in filas(bloque(tablas, "b2062_init_tab")):
+        c = campos(f, nombres)
+        if c["flags"] & 2:
+            radio.append("    (0x%04X, 0x%04X)," % (c["offset"], c["value_g"]))
+    partes.append(
+        "/// Valores de partida de la radio 2062 en 2,4 GHz.\npub static RADIO_2062: [(u16, u16); %d] = [\n%s\n];\n"
+        % (len(radio), "\n".join(radio))
+    )
+    canales = []
+    for f in filas(bloque(fisica, "b2062_chantbl")):
+        c = campos(f, {})
+        if c["channel"] <= 14 and c["freq"] < 3000:
+            canales.append([c["data[%d]" % i] for i in range(9)])
+    if len(canales) != 14:
+        raise SystemExit("faltan canales de la radio 2062")
+    partes.append(
+        "/// Los nueve registros de la radio de cada canal (1 a 14).\npub static CANALES: [[u8; 9]; 14] = [\n%s\n];\n"
+        % "\n".join("    [%s]," % ", ".join("0x%02X" % x for x in c) for c in canales)
+    )
+    iq = [campos(f, {}) for f in filas(bloque(fisica, "lpphy_rev0_1_iq_table"))]
+    iq = [c for c in iq if c["chan"] <= 14]
+    if [c["chan"] for c in iq] != list(range(1, 15)):
+        raise SystemExit("faltan canales en la tabla de compensación")
+    partes.append(
+        "/// (c1, c0) de partida de la compensación I/Q en recepción, por canal.\n"
+        "pub static COMPENSACION_IQ: [(i8, i8); 14] = [\n%s\n];\n"
+        % "\n".join("    (%d, %d)," % (c["c1"], c["c0"]) for c in iq)
+    )
+    partes.append(
+        "/// La potencia que daría el filtro ideal para cada tono de la calibración RC.\n"
+        + arreglo("POTENCIA_IDEAL", "u32", numeros(bloque(fisica, "ideal_pwr_table")))
+    )
+    escribir(destino, partes, CABECERA_LP)
+
+
 if __name__ == "__main__":
     if len(sys.argv) != 2:
         raise SystemExit(__doc__)
     aqui = os.path.dirname(os.path.abspath(__file__))
     lcn(sys.argv[1], os.path.join(aqui, "src", "fisica", "lcn", "tablas.rs"))
     n(sys.argv[1], os.path.join(aqui, "src", "fisica", "n", "tablas.rs"))
+    lp(sys.argv[1], os.path.join(aqui, "src", "fisica", "lp", "tablas.rs"))

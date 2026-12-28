@@ -1,11 +1,13 @@
 //! Módulo de las Wi-Fi de Broadcom con la radio gobernada por el equipo
 //! (SoftMAC): el núcleo 802.11 «d11» con su microcódigo y las capas físicas G
-//! con la radio 2050 (BCM4306, 4311, 4318, 4320 y parientes), N de revisiones
-//! 3 a 6 con la radio 2056 (BCM43224, 43225 y parientes) y LCN con la radio
-//! 2064 (BCM4313).
+//! con la radio 2050 (BCM4306, 4311, 4318, 4320 y parientes), LP de
+//! revisiones 0 y 1 con la radio 2062 (BCM4312), N de revisiones 3 a 6 con la
+//! radio 2056 (BCM43224, 43225 y parientes) y LCN con la radio 2064
+//! (BCM4313).
 //!
-//! Los chips con otra capa física (B, N de revisiones 1 y 2, LP o HT) se
-//! reconocen y se rechazan diciendo cuál llevan: esas capas no están escritas.
+//! Los chips con otra capa física (B, N de revisiones 1 y 2, LP desde la 2 o
+//! HT) se reconocen y se rechazan diciendo cuál llevan: esas capas no están
+//! escritas.
 
 #![no_std]
 #![no_main]
@@ -38,11 +40,12 @@ use controlador::{AparatoModulo, Contexto, Fallo, Regla};
 
 use crate::broadcom::Broadcom;
 use crate::d11::{D11, VERSION_FISICA};
-use crate::firmware::{Imagenes, TIPO_G, TIPO_LCN, TIPO_N};
+use crate::firmware::{Imagenes, TIPO_G, TIPO_LCN, TIPO_LP, TIPO_N};
 use crate::trama::Radio;
 use crate::fisica::Placa;
 use crate::fisica::g::PlacaG;
 use crate::fisica::lcn::PlacaLcn;
+use crate::fisica::lp::PlacaLp;
 use crate::fisica::n::PlacaN;
 use crate::placa::Tarjeta;
 
@@ -156,6 +159,7 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
             potencia_maxima: sprom.potencia_maxima,
         }),
         TIPO_LCN => Placa::Lcn(PlacaLcn::de(&sprom)?),
+        TIPO_LP => Placa::Lp(PlacaLp::de(&sprom, (subsistema >> 16) as u16)?),
         TIPO_N => Placa::N(PlacaN::de(&sprom)?),
         _ => {
             let _ = d.apagar_nucleo();
@@ -169,7 +173,7 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
     // Comprueba la revisión de la capa y la radio antes de pedir nada más.
     let fisica = datos.crear(&d)?;
     diario.anotar(fisica.describir());
-    let radio_de_envio = Radio { n: fisica.es_n(), lcn: fisica.es_lcn(), cadenas: fisica.cadenas() };
+    let radio_de_envio = Radio { n: fisica.es_n(), segunda: fisica.segunda_palabra(), lcn: fisica.es_lcn(), cadenas: fisica.cadenas() };
     d.apagar_nucleo()?;
     d.t.cristal(false)?;
 

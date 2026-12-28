@@ -591,6 +591,13 @@ impl D11 {
         self.t.a_nucleo(cc, donde, v | bits)
     }
 
+    /// Como `cc_marcar`, pero dejando solo los bits de `deja`.
+    pub fn cc_ms(&self, donde: u32, deja: u32, pone: u32) -> Result<(), Fallo> {
+        let Some(cc) = self.chip.nucleo(broadcom_bus::nucleo::COMUN) else { return Ok(()) };
+        let v = self.t.de_nucleo(cc, donde)?;
+        self.t.a_nucleo(cc, donde, (v & deja) | pone)
+    }
+
     /// El divisor del reloj de la red, que cambia con el reloj de la MAC.
     pub fn frecuencia_de_la_mac(&self, divisor: u32) {
         self.w16(TSF_FRACCION_BAJA, divisor as u16);
