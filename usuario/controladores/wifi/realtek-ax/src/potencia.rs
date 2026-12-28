@@ -1,4 +1,4 @@
-//! Potencia de envío de los 8852B, 8852BT y 8851B: por cada tasa, los topes de la
+//! Potencia de envío de los chips 802.11ax de primera generación: por cada tasa, los topes de la
 //! norma del país (con y sin reparto por tonos) y la forma del espectro. Las
 //! tablas vienen como elementos del archivo de firmware, con variantes según el
 //! tipo de placa. Las potencias de registro van en medios dBm.
@@ -10,7 +10,8 @@ use controlador::fallo::Fallo;
 use realtek_wifi::Regs;
 
 use crate::archivo::Archivo;
-use crate::banda_base::{escribir, poner_campo};
+use crate::banda_base::{self, escribir, poner_campo};
+use crate::chip::Chip;
 use crate::paises::PAISES;
 use crate::sintonia::Sintonia;
 use crate::transporte::Bus;
@@ -253,8 +254,7 @@ pub struct Pedido<'a> {
     pub permitidos: &'a [CanalPermitido],
     /// El tope que puso el usuario, en dBm.
     pub del_usuario: Option<i8>,
-    /// Las cadenas que tiene la radio del chip.
-    pub cadenas: u8,
+    pub chip: Chip,
 }
 
 /// Los coeficientes del filtro que da forma al espectro en 2,4 GHz: plano,
@@ -266,13 +266,17 @@ const FILTROS: [[u32; 8]; 3] = [
 ];
 
 /// Los ajustes que se hacen una vez.
-pub fn iniciar(r: &mut Regs<Bus>) -> Result<(), Fallo> {
+pub fn iniciar(r: &mut Regs<Bus>, chip: Chip) -> Result<(), Fallo> {
+    let a = chip == Chip::R8852a;
     r.e32(0xd248, 0x0776_3333);
-    r.e32(0xd220, 0x01eb_f000);
+    r.e32(0xd220, if a { 0x01eb_f004 } else { 0x01eb_f000 });
     r.e32(0xd240, 0x0002_f8ff);
-    r.poner32(0xd288, 1 << 31);
-    r.poner_campo32(0xd28c, 0x1f, 0);
-    r.poner_campo32(0xd290, 0x1f, 0x1d);
+    // El desfase del envío por turnos (UL) no existe en el 8852A.
+    if !a {
+        r.poner32(0xd288, 1 << 31);
+        r.poner_campo32(0xd28c, 0x1f, 0);
+        r.poner_campo32(0xd290, 0x1f, 0x1d);
+    }
     r.comprobar("preparar la potencia de envío")
 }
 
@@ -315,13 +319,16 @@ pub fn poner(r: &mut Regs<Bus>, t: &Tablas, s: &Sintonia, pedido: &Pedido) -> Re
             .find(|f| usize::from(f[0]) == banda && f[1] == rs && f[2] == norma)
             .map_or(0, |f| f[3])
     };
-    if !s.cinco {
-        let cual = if s.central == 14 { 2 } else { usize::from(forma(CCK) != 0) };
-        for (dir, v) in (0x2300u32..).step_by(4).zip(FILTROS[cual]) {
-            escribir(r, dir, v);
+    // El 8852A se queda con el filtro que pone la sintonía.
+    if pedido.chip != Chip::R8852a {
+        if !s.cinco {
+            let cual = if s.central == 14 { 2 } else { usize::from(forma(CCK) != 0) };
+            for (dir, v) in (0x2300u32..).step_by(4).zip(FILTROS[cual]) {
+                escribir(r, dir, v);
+            }
         }
+        poner_campo(r, 0x4494, 3 << 24, u32::from(forma(OFDM)));
     }
-    poner_campo(r, 0x4494, 3 << 24, u32::from(forma(OFDM)));
 
     let (mut dir, mut de_tonos) = (0xd2ec, 0xd33c);
     for cadenas in 0..2u8 {
@@ -339,7 +346,7 @@ pub fn poner(r: &mut Regs<Bus>, t: &Tablas, s: &Sintonia, pedido: &Pedido) -> Re
     // la escala del MAC y sus dos valores equivalentes para cada modulación.
     r.poner_campo32(0xd200, 0x0fff_fc00, 0);
     let referencia = 0xac << 18 | 0x138 << 9;
-    for base in [0x5800, 0x7800].into_iter().take(usize::from(pedido.cadenas)) {
+    for base in [0x5800, 0x7800].into_iter().take(usize::from(banda_base::cadenas(pedido.chip))) {
         for dir in [base + 0x04, base + 0x08] {
             poner_campo(r, dir, 0x07ff_ffff, referencia);
         }

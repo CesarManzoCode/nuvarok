@@ -1,5 +1,5 @@
-//! Toma el aparato. Los 8852B, 8852BT y 8851B ofrecen interfaz (estación, punto
-//! de acceso o monitor). Los demás ax se encienden, se cargan y se preparan para
+//! Toma el aparato. Los 8852A, 8852B, 8852BT y 8851B ofrecen interfaz (estación,
+//! punto de acceso o monitor). Los demás ax se encienden, se cargan y se preparan para
 //! comprobarlos, y se vuelven a apagar diciendo hasta dónde llegaron.
 
 use alloc::boxed::Box;
@@ -124,7 +124,7 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
     let imagen = imagen_de(&archivo, chip, corte)?;
 
     // Los que se saben sintonizar ofrecen la interfaz.
-    if matches!(chip, Chip::R8852b | Chip::R8852bt | Chip::R8851b) {
+    if matches!(chip, Chip::R8852a | Chip::R8852b | Chip::R8852bt | Chip::R8851b) {
         let fabrica = leer_fabrica(&mut regs, par, corte)?;
         let m = fabrica.mac;
         diario.anotar(format!(

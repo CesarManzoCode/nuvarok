@@ -1,5 +1,5 @@
-//! La interfaz de red de los chips cuyo canal se sabe sintonizar (8852B y
-//! 8852BT): encender y apagar, cambiar de canal, enviar y recibir, y ser
+//! La interfaz de red de los chips cuyo canal se sabe sintonizar (8852A,
+//! 8852B, 8852BT y 8851B): encender y apagar, cambiar de canal, enviar y recibir, y ser
 //! estación o punto de acceso.
 
 use alloc::format;
@@ -19,7 +19,7 @@ use realtek_wifi::{Regs, Via};
 use crate::anillos::{Entrega, Marca};
 use crate::archivo::{Archivo, Imagen};
 use crate::capacidades::{self, Cadenas};
-use crate::chip::Parametros;
+use crate::chip::{Chip, Parametros};
 use crate::conexion::{Conexion, Medio};
 use crate::potencia::{self, Pedido, Tablas};
 use crate::efuse::Fabrica;
@@ -147,15 +147,22 @@ impl Radio {
         banda_base::encender(r, self.par, &self.archivo, &mut ordenes, self.fabrica.rfe, corte).con("encender la radio")?;
         calibracion::al_encender(r, chip).con("calibrar la radio")?;
         coexistencia::iniciar(r, chip, self.fabrica.rfe)?;
-        potencia::iniciar(r)?;
-        banda_base::camino_de_recepcion(r, chip)?;
+        potencia::iniciar(r, chip)?;
+        if chip != Chip::R8852a {
+            banda_base::camino_de_recepcion(r, chip)?;
+        }
         let base = self.par.phycap_dir;
         let capacidades = |d: u32| {
             let i = (d as usize).checked_sub(base);
             i.and_then(|i| self.fabrica.capacidades.get(i)).copied().unwrap_or(0xff)
         };
-        let ajuste = Ajuste::nuevo(self.fabrica.ganancia_rx, capacidades);
-        let sintonizador = Sintonizador::nuevo(r, &self.archivo, ajuste, self.fabrica.rfe, corte)?;
+        // La memoria de fábrica del 8852A no trae esos ajustes.
+        let ajuste = if chip == Chip::R8852a {
+            Ajuste::default()
+        } else {
+            Ajuste::nuevo(self.fabrica.ganancia_rx, capacidades)
+        };
+        let sintonizador = Sintonizador::nuevo(r, chip, &self.archivo, ajuste, self.fabrica.rfe, corte)?;
         let s = Sintonia::de(&self.canal)?;
         sintonizador.sintonizar(r, chip, &s, &mut ordenes, true).con("sintonizar el canal")?;
         let pedido = Pedido {
@@ -163,7 +170,7 @@ impl Radio {
             primario_mhz: self.canal.primario,
             permitidos: &self.permitidos,
             del_usuario: self.potencia_del_usuario,
-            cadenas: banda_base::cadenas(chip),
+            chip,
         };
         potencia::poner(r, &self.tablas, &s, &pedido)?;
         calibracion::en_el_canal(r, chip, &mut ordenes, &s, true).con("calibrar el canal")?;
@@ -242,7 +249,7 @@ impl Radio {
             primario_mhz: self.canal.primario,
             permitidos: &self.permitidos,
             del_usuario: self.potencia_del_usuario,
-            cadenas: banda_base::cadenas(self.par.chip),
+            chip: self.par.chip,
         };
         potencia::poner(&mut self.regs, &self.tablas, &s, &pedido)
     }
@@ -531,7 +538,7 @@ impl ControladorWifi for Radio {
         }
         if self.encendido.is_some() && !self.recorriendo {
             let ancho = self.medio().ancho;
-            calibracion::ajustar_ganancia(&mut self.regs, self.corte, ancho, self.conexion.mas_debil());
+            calibracion::ajustar_ganancia(&mut self.regs, self.par.chip, self.corte, ancho, self.conexion.mas_debil());
         }
         // El firmware avisa de que se cayó dejando el motivo en un registro.
         let caido = self.regs.l32(0x0164);

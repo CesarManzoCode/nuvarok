@@ -80,6 +80,15 @@ pub fn iniciar(r: &mut Regs<Bus>, chip: Chip, rfe: u8) -> Result<(), Fallo> {
         mascara_de_envio(r, chip, 0, base, 0x5ff)?;
         mascara_de_envio(r, chip, 0, base + 2, 0x5df)?;
         mascara_de_envio(r, chip, 0, base + 1, if compartida { 0x55f } else { 0x5ff })?;
+    } else if chip == Chip::R8852a {
+        // Su Bluetooth está en la cadena B: compartida, las dos quedan libres
+        // con él a la escucha y la A también mientras envía.
+        let ensanchado = if compartida { 0x5ff } else { 0x5df };
+        mascara_de_envio(r, chip, 0, 0, ensanchado)?;
+        mascara_de_envio(r, chip, 1, 0, ensanchado)?;
+        if compartida {
+            mascara_de_envio(r, chip, 0, 2, 0x5ff)?;
+        }
     } else if compartida {
         mascara_de_envio(r, chip, 0, 0, 0x5ff)?;
         mascara_de_envio(r, chip, 1, 0, 0x5ff)?;

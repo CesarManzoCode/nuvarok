@@ -1,4 +1,5 @@
-//! La sintonía de canal de los RTL8852B, RTL8852BT y RTL8851B: el MAC (anchura y
+//! La sintonía de canal de los chips 802.11ax de primera generación (la del
+//! RTL8852A, en lo suyo, está aparte): el MAC (anchura y
 //! subcanal), la banda base (filtros, ganancias de recepción, anchura) y la
 //! radio (canal y filtro de banda base de cada cadena).
 
@@ -13,6 +14,7 @@ use crate::archivo::{Archivo, ELEMENTO_BB_GANANCIA, recorrer};
 use crate::banda_base::{self, TODO_RF, campo, escribir, poner, poner_campo, quitar, rf_escribir, rf_leer};
 use crate::chip::Chip;
 use crate::ordenes::Ordenes;
+use crate::sintonia_8852a;
 use crate::transporte::Bus;
 
 /// Un canal como lo entiende el chip.
@@ -175,21 +177,21 @@ const PASOS_TIA: [([u32; 2], [u32; 2], u32); 2] = [
 ];
 
 /// Los filtros del CCK: el del canal 14 y el de los demás.
-const FILTRO_14: [u32; 8] = [0x3b13ff, 0x1c42de, 0xfdb0ad, 0xf60f6e, 0xfd8f92, 0x02d011, 0x01c02c, 0xfff00a];
-const FILTRO_CCK: [u32; 8] = [0x3d23ff, 0x29b354, 0x0fc1c8, 0xfdb053, 0xf86f9a, 0xfaef92, 0xfe5fcc, 0xffdff5];
+pub(crate) const FILTRO_14: [u32; 8] = [0x3b13ff, 0x1c42de, 0xfdb0ad, 0xf60f6e, 0xfd8f92, 0x02d011, 0x01c02c, 0xfff00a];
+pub(crate) const FILTRO_CCK: [u32; 8] = [0x3d23ff, 0x29b354, 0x0fc1c8, 0xfdb053, 0xf86f9a, 0xfaef92, 0xfe5fcc, 0xffdff5];
 
 /// Los umbrales del CCK de cada canal de 2,4 GHz: para Barker y para CCK.
-const UMBRAL_BARKER: [u32; 14] = [
+pub(crate) const UMBRAL_BARKER: [u32; 14] = [
     0x1cfea, 0x1d0e1, 0x1d1d7, 0x1d2cd, 0x1d3c3, 0x1d4b9, 0x1d5b0, 0x1d6a6, 0x1d79c, 0x1d892, 0x1d988, 0x1da7f, 0x1db75,
     0x1ddc4,
 ];
-const UMBRAL_CCK: [u32; 14] = [
+pub(crate) const UMBRAL_CCK: [u32; 14] = [
     0x27de3, 0x27f35, 0x28088, 0x281da, 0x2832d, 0x2847f, 0x285d2, 0x28724, 0x28877, 0x289c9, 0x28b1c, 0x28c6e, 0x28dc1,
     0x290ed,
 ];
 
 /// La compensación del desplazamiento del reloj de muestreo según el canal.
-fn compensacion_de_reloj(central: u8) -> u32 {
+pub(crate) fn compensacion_de_reloj(central: u8) -> u32 {
     match central {
         1 => 109,
         2..=6 => 108,
@@ -213,11 +215,21 @@ fn s8(v: i32) -> u32 {
 impl Sintonizador {
     /// Lee la tabla de ganancias del firmware y las bases de la banda base, que
     /// tiene que estar ya cargada.
-    pub fn nuevo(r: &mut Regs<Bus>, archivo: &Archivo, ajuste: Ajuste, rfe: u8, corte: u8) -> Result<Sintonizador, Fallo> {
-        let tabla = archivo
-            .elemento(ELEMENTO_BB_GANANCIA)
-            .ok_or_else(|| Fallo::nuevo(Causa::FaltaFirmware, "el archivo de firmware no trae la tabla de ganancias"))?;
+    pub fn nuevo(
+        r: &mut Regs<Bus>,
+        chip: Chip,
+        archivo: &Archivo,
+        ajuste: Ajuste,
+        rfe: u8,
+        corte: u8,
+    ) -> Result<Sintonizador, Fallo> {
         let mut tramos = [[Ganancias::default(); 2]; 4];
+        // El 8852A no tiene ganancias por canal.
+        let tabla = match archivo.elemento(ELEMENTO_BB_GANANCIA) {
+            Some(t) => t,
+            None if chip == Chip::R8852a => &[],
+            None => return Err(Fallo::nuevo(Causa::FaltaFirmware, "el archivo de firmware no trae la tabla de ganancias")),
+        };
         recorrer(tabla, rfe, corte, |dir, dato| {
             // La dirección dice: tipo (o subcanal y ancho), cadena, tramo y clase.
             let [tipo, cadena, tramo, clase] = dir.to_le_bytes();
@@ -337,18 +349,24 @@ impl Sintonizador {
         ordenes.colas_de_envio(r, chip, 0)?;
         // Sin informes de cada trama recibida mientras tanto.
         r.quitar32(0xce40, 0x1);
+        if chip == Chip::R8852a {
+            // Sin detección de radares mientras tanto.
+            quitar(r, 0x0000, 1 << 31);
+        }
         for &d in antes_del_cambio(chip) {
             poner(r, d, 1 << 30);
         }
         // Convertidores parados.
         poner_campo(r, 0x20fc, 0xff00_0000, 0xf);
         espera::pausa_us(40);
-        poner(r, 0x2344, 1 << 31);
-        poner(r, 0x0c3c, 1 << 9);
-        for &d in puertos_de(chip) {
-            poner_campo(r, d, 0x7000_0000, 0x7);
+        if chip != Chip::R8852a {
+            poner(r, 0x2344, 1 << 31);
+            poner(r, 0x0c3c, 1 << 9);
+            for &d in puertos_de(chip) {
+                poner_campo(r, d, 0x7000_0000, 0x7);
+            }
+            espera::pausa_us(1);
         }
-        espera::pausa_us(1);
         poner_campo(r, 0x0704, 0x2, 0);
         r.comprobar("parar la banda base para cambiar de canal")?;
         Ok(activas)
@@ -360,17 +378,24 @@ impl Sintonizador {
         r.e32(0xce40, 1 << 5 | 1 << 3 | 1 << 1 | 1);
         r.poner_campo32(0x9c18, 0x3, 1);
         poner_campo(r, 0x20fc, 0xff00_0000, 0);
+        if chip == Chip::R8852a {
+            poner(r, 0x0000, 1 << 31);
+        }
         for &d in antes_del_cambio(chip) {
             quitar(r, d, 1 << 30);
         }
-        for &d in puertos_de(chip) {
-            poner_campo(r, d, 0x7000_0000, 0);
+        if chip != Chip::R8852a {
+            for &d in puertos_de(chip) {
+                poner_campo(r, d, 0x7000_0000, 0);
+            }
         }
         poner_campo(r, 0x0704, 0x2, 1);
-        if !s.cinco {
-            quitar(r, 0x2344, 1 << 31);
+        if chip != Chip::R8852a {
+            if !s.cinco {
+                quitar(r, 0x2344, 1 << 31);
+            }
+            quitar(r, 0x0c3c, 1 << 9);
         }
-        quitar(r, 0x0c3c, 1 << 9);
         r.comprobar("reanudar la banda base")?;
         ordenes.colas_de_envio(r, chip, activas)
     }
@@ -384,12 +409,16 @@ impl Sintonizador {
         ordenes: &mut Ordenes,
         monitor: bool,
     ) -> Result<(), Fallo> {
-        if !matches!(chip, Chip::R8852b | Chip::R8852bt | Chip::R8851b) {
+        if !matches!(chip, Chip::R8852a | Chip::R8852b | Chip::R8852bt | Chip::R8851b) {
             return Err(Fallo::no_soportado("la sintonía de canal de este chip"));
         }
         let activas = self.detener(r, chip, ordenes)?;
-        mac(r, s);
-        let resultado = self.banda_base(r, chip, s, monitor).and_then(|()| radio(r, chip, s));
+        mac(r, chip, s);
+        let resultado = if chip == Chip::R8852a {
+            sintonia_8852a::banda_base_y_radio(r, s)
+        } else {
+            self.banda_base(r, chip, s, monitor).and_then(|()| radio(r, chip, s))
+        };
         // Se reanuda también si algo falló, para no dejar el chip parado.
         let vuelta = self.reanudar(r, chip, s, ordenes, activas);
         resultado.and(vuelta)
@@ -488,7 +517,7 @@ fn antena_compartida(r: &mut Regs<Bus>, chip: Chip, s: &Sintonia) {
 }
 
 /// Anchura y subcanales en el MAC, y qué tasas se comprueban en cada banda.
-fn mac(r: &mut Regs<Bus>, s: &Sintonia) {
+fn mac(r: &mut Regs<Bus>, chip: Chip, s: &Sintonia) {
     r.poner_campo8(0xc010, 0x3, s.ancho);
     let subcanales = match s.ancho {
         2 => s.subcanal(20) | s.subcanal(40) << 4,
@@ -496,11 +525,16 @@ fn mac(r: &mut Regs<Bus>, s: &Sintonia) {
         _ => 0,
     };
     r.e32(0xc088, subcanales);
+    // El bit de banda no existe en el 8852A.
     if s.cinco {
-        r.quitar8(0xc628, 0x10);
+        if chip != Chip::R8852a {
+            r.quitar8(0xc628, 0x10);
+        }
         r.poner8(0xc628, 0x3);
     } else {
-        r.poner8(0xc628, 0x10);
+        if chip != Chip::R8852a {
+            r.poner8(0xc628, 0x10);
+        }
         r.quitar8(0xc628, 0x3);
     }
 }

@@ -1,6 +1,6 @@
-//! Cuándo se hace cada calibración. Acá están las cortas: la constante RC del
-//! filtro (RCK), la continua de los convertidores (DACK, en 8852B y 8851B) y la
-//! continua de recepción (RXDCK, en cada canal).
+//! Cuándo se hace cada calibración. Acá están las cortas del 8852B y el 8852BT:
+//! la constante RC del filtro (RCK), la continua de los convertidores (DACK,
+//! solo 8852B) y la continua de recepción (RXDCK, en cada canal).
 
 use alloc::format;
 
@@ -10,6 +10,7 @@ use realtek_wifi::Regs;
 
 use crate::banda_base::{self, TODO_RF, campo, poner, poner_campo, quitar, rf_escribir, rf_leer};
 use crate::calibracion_8851b;
+use crate::calibracion_8852a;
 use crate::chip::Chip;
 use crate::iqk_8852b;
 use crate::ordenes::Ordenes;
@@ -214,6 +215,10 @@ pub fn al_encender(r: &mut Regs<Bus>, chip: Chip) -> Result<(), Fallo> {
         rck(r, chip)?;
         return calibracion_8851b::dack(r);
     }
+    if chip == Chip::R8852a {
+        calibracion_8852a::rck(r)?;
+        return calibracion_8852a::dack(r);
+    }
     rck(r, chip)?;
     // La DACK del 8852BT es otra y no está escrita.
     if chip == Chip::R8852b {
@@ -234,10 +239,10 @@ pub fn en_el_canal(
 ) -> Result<(), Fallo> {
     let activas = r.l16(0xc348);
     ordenes.colas_de_envio(r, chip, 0)?;
-    let mut resultado = if chip == Chip::R8851b {
-        calibracion_8851b::continua_de_recepcion(r)
-    } else {
-        continua_de_radio(r, chip)
+    let mut resultado = match chip {
+        Chip::R8851b => calibracion_8851b::continua_de_recepcion(r),
+        Chip::R8852a => calibracion_8852a::continua_de_recepcion(r),
+        _ => continua_de_radio(r, chip),
     };
     // La del 8852BT es otra y no está escrita.
     if completa && chip == Chip::R8852b && resultado.is_ok() {
@@ -273,15 +278,16 @@ fn continua_de_radio(r: &mut Regs<Bus>, chip: Chip) -> Result<(), Fallo> {
 /// El umbral de detección según la señal de quien está más lejos (DIG): con
 /// enlace, lo que llegue mucho más débil que eso no ocupa la radio. `senal` en
 /// dBm; `None` sin enlace.
-pub fn ajustar_ganancia(r: &mut Regs<Bus>, corte: u8, ancho: u8, senal: Option<i8>) {
+pub fn ajustar_ganancia(r: &mut Regs<Bus>, chip: Chip, corte: u8, ancho: u8, senal: Option<i8>) {
     // La escala es la señal más 110; sin enlace vale 22.
     let senal = senal.map_or(22, |dbm| (i32::from(dbm) + 110).clamp(0, 110));
     let descuento = 16 + 7 + 3 * i32::from(ancho.min(2));
     let umbral = (senal.clamp(8 + descuento, 70 + descuento) - descuento - 8) >> 1;
-    poner_campo(r, 0x4860, 0x07c0, umbral as u32);
-    poner(r, 0x4860, 1 << 30);
-    // El de las tasas de 2,4 GHz (CCK), que el primer corte no tiene.
-    if corte > 0 {
+    let (registro, activar) = if chip == Chip::R8852a { (0x481c, 1 << 29) } else { (0x4860, 1 << 30) };
+    poner_campo(r, registro, 0x07c0, umbral as u32);
+    poner(r, registro, activar);
+    // El de las tasas de 2,4 GHz (CCK), que los primeros cortes no tienen.
+    if corte > if chip == Chip::R8852a { 1 } else { 0 } {
         let cck = (senal - descuento).max(-18) - 110;
         poner(r, 0x4b74, 1 << 30);
         poner_campo(r, 0x4b64, 0xff00_0000, cck as u32 & 0xff);
