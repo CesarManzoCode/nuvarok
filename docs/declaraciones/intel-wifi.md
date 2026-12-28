@@ -21,6 +21,9 @@ los periféricos del chip, y volcado de un fallo. Lo usan `ctl-wifi-intel` y
   un fallo y nunca se carga a medias.
 - `Transporte` cubre las dos generaciones: TFD con planificador y RBD (hasta los
   9000), y TFH con contexto de arranque, IML, IMR y PNVM (22000 en adelante).
+- `velar` deja al chip en D3 con el firmware andando y la señal PCI armada;
+  `dejar_vela` lo saca y dice si fue él quien despertó a la máquina.
+- Una trama de más de una página sigue en hasta tres más (A-MSDU de 11454 bytes).
 - Toda espera tiene plazo. Un chip que responde todo unos queda `ausente` y no se
   vuelve a tocar.
 - `tasas`: la tasa como la escribe cada versión del firmware, y la elección de

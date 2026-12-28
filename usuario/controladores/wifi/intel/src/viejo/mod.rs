@@ -37,6 +37,8 @@ pub struct Viejo {
     pub auxiliar: Option<u8>,
     /// Los µs que se frena cada envío por calor.
     pub freno: u32,
+    /// Los que se frena siempre, por lo que el equipo le deja gastar.
+    pub freno_min: u32,
     calibrado: Vec<Calibrado>,
     /// Los lugares de clave del chip en uso.
     llaves: u16,

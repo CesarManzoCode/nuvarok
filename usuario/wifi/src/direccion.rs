@@ -119,6 +119,12 @@ pub fn completar(red: Option<&Red>, r: &Radio, e: &mut Estado) {
     }
 }
 
+/// La dirección que `red` le tiene a la conexión.
+pub fn propia(red: Option<&Red>, r: &Radio) -> Option<[u8; 4]> {
+    let id = r.bocas[usize::from(ESTACION)].id();
+    red?.interfaces().ok()?.iter().find(|i| i.id == id).map(|i| i.direccion).filter(|d| *d != [0; 4])
+}
+
 /// Comparte la conexión por la interfaz del punto de acceso recién ofrecida.
 pub fn compartir(red: &Red, r: &mut Radio, n: usize, id: u32) {
     if n != usize::from(PUNTO) {
