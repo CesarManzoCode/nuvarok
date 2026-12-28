@@ -21,7 +21,7 @@ impl Servicio {
             Some(c) if c.mando => Ok(()),
             _ => Err(Fallo::nuevo(
                 Error::SinDerechos,
-                String::from("esto se fija en la configuración (grafica.*), que pide super sudo"),
+                String::from("esto es del sistema: la energía de las gráficas se fija en la configuración (grafica.*)"),
             )),
         }
     }

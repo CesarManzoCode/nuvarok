@@ -42,6 +42,8 @@ pub const IMPRESION: &str = "impresion";
 /// solo `linux.elf`: conexión con `sonido`. Los demás piden `red` al `sistema`
 /// (`CANAL`), que la da como las enteras: mientras el super sudo siga levantado.
 pub const RED: &str = "red";
+/// Los demás piden `sonido` al `sistema` (`CANAL`), que la da solo para tocar:
+/// sin grabar ni cambiar volúmenes.
 pub const SONIDO: &str = "sonido";
 /// Se pide al `sistema` (`CANAL`): conexión con `wifi`.
 pub const WIFI: &str = "wifi";

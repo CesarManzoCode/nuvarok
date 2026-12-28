@@ -407,6 +407,13 @@ pub fn levantar(base: &Base, archivos: &archivos::Cliente, para: Para) -> Maquin
     {
         avisos.push(format!("bluetooth: sin red personal: {}", t));
     }
+    // La cámara que va detrás de la gráfica (ISP4).
+    if para != Para::Prueba
+        && let (Some(v), Some(c)) = (&base.video, &base.camara)
+        && let Err(t) = dar_puerta_isp(v, c)
+    {
+        avisos.push(format!("la cámara detrás de la gráfica: {}", t));
+    }
     // Ya se sabe dónde está `/sistema`: ahí van las redes guardadas.
     if para != Para::Prueba
         && let Some(w) = &base.wifi
@@ -514,6 +521,21 @@ pub fn levantar(base: &Base, archivos: &archivos::Cliente, para: Para) -> Maquin
 
 pub fn dar_almacen_impresion(primera: &Canal, archivos: &archivos::Cliente) -> Result<(), String> {
     impresion::dar_almacen(primera, conexion_archivos(archivos)?)
+}
+
+/// Si `video` ofrece el ISP de cámara de su gráfica, le da a `camara`, y solo a
+/// ella, el canal para usarlo. A `camara` se le habla solo en ese caso: hacerlo
+/// la arranca.
+fn dar_puerta_isp(video: &video::cliente::Cliente, camara: &Canal) -> Result<(), String> {
+    let (de_video, de_camara) = Canal::crear().map_err(|e| format!("CanalCrear: {} ({:?})", e.nombre(), e))?;
+    match video.puerta_isp(&de_video) {
+        Ok(()) => {}
+        // Lo corriente: ninguna gráfica tiene ISP.
+        Err(e) if e.error == nv::Error::NoSoportado => return Ok(()),
+        Err(e) => return Err(format!("video: {}", e.texto)),
+    }
+    let camara = camara.duplicar_igual().map_err(|e| format!("ManijaDuplicar: {} ({:?})", e.nombre(), e))?;
+    camara::Cliente::nuevo(Canal::desde_manija(camara)).encargar_puerta_isp(de_camara).map_err(|f| format!("camara: {}", f.texto))
 }
 
 /// Le dice a la familia `periferico` de `buses` dónde guardar lo que se niega,

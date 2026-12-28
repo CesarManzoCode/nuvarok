@@ -63,6 +63,7 @@ dependencies = [
  "entorno",
  "impresion",
  "modem",
+ "sonido",
  "usuarios",
  "video",
  "video-flujo",
@@ -1212,6 +1213,14 @@ dependencies = [
  "biblioteca",
  "controlador",
  "tactil",
+]
+
+[[package]]
+name = "ctl-entrada-remoto"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
 ]
 
 [[package]]

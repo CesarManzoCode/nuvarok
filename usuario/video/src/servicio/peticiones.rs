@@ -302,6 +302,11 @@ impl Servicio {
                 self.agregar_conexion(canal, mando).map_err(|e| Fallo::nucleo("observar la conexión nueva", e))?;
                 Contesta::default()
             }
+            operacion::PUERTA_ISP => {
+                self.exigir_mando(clave)?;
+                self.abrir_puerta_isp(canal(manijas)?)?;
+                Contesta::default()
+            }
             operacion::GRAFICAS => Contesta::datos(&self.graficas()),
             operacion::PANTALLAS => Contesta::datos(&self.pantallas()?),
             operacion::EDID_DE => Contesta { datos: self.controlador_de(p.a as u32)?.edid(p.id)?, ..Contesta::default() },

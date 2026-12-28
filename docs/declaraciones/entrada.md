@@ -21,7 +21,9 @@ Servicio de entrada (`usuario/entrada`, programa `entrada.elf`, canal
 `entrada`): junta todo teclado, ratón, panel, pantalla táctil, lápiz, mando y
 volante en un solo flujo. Sus aparatos propios los manejan módulos de la familia
 `entrada` (`controlador::familias::entrada`, que define el trait); los de USB que
-maneja [usb](usb.md) por sí mismo le llegan como suscriptor de `usb`.
+maneja [usb](usb.md) por sí mismo le llegan como suscriptor de `usb`. Los mandos a
+distancia de los sintonizadores los publica [camara](camara.md) y los toma
+[ctl-entrada-remoto](ctl-entrada-remoto.md).
 Las luces de un teclado que maneja `usb` se encienden pidiéndoselo a `usb`.
 Lo corre [anfitrion](anfitrion.md) o su programa propio; lo lanza
 [inicio](inicio.md) después de `usb`. Investigación:

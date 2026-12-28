@@ -76,7 +76,21 @@ impl Servicio {
                 | operacion::MIDI_ABRIR
                 | operacion::MIDI_ESCRIBIR
         );
-        let resultado = if self.en_reposo && usa_hardware { Err(self.error_en_reposo()) } else { match cabecera.operacion {
+        let de_tocar = matches!(
+            cabecera.operacion,
+            operacion::LISTAR
+                | operacion::ABRIR
+                | operacion::ESCRIBIR
+                | operacion::POSICION
+                | operacion::VACIAR
+                | operacion::CERRAR
+                | operacion::VOLUMEN_FLUJO
+                | operacion::SUSCRIBIR
+                | operacion::CONECTAR
+        );
+        let resultado = if self.conexiones[posicion].solo_tocar && !de_tocar {
+            Err(Fallo::nuevo(Error::SinDerechos, "esta conexión solo sirve para tocar"))
+        } else if self.en_reposo && usa_hardware { Err(self.error_en_reposo()) } else { match cabecera.operacion {
             operacion::LISTAR => self.listar(posicion, id),
             operacion::ABRIR => self.op_abrir(posicion, id, clave, &cabecera),
             operacion::ESCRIBIR => self.op_escribir(posicion, id, clave, &cabecera, cuerpo),
@@ -87,7 +101,7 @@ impl Servicio {
             operacion::CERRAR => self.op_cerrar(posicion, id, clave, &cabecera),
             operacion::INFORME => self.op_informe(posicion, id, &cabecera),
             operacion::SUSCRIBIR => self.op_suscribir(posicion, id, p.manijas),
-            operacion::CONECTAR => self.op_conectar(posicion, id, p.manijas),
+            operacion::CONECTAR => self.op_conectar(posicion, id, cabecera.valor == 1, p.manijas),
             operacion::ENERGIA => self.op_energia(posicion, id),
             operacion::REVISAR => self.op_revisar(posicion, id),
             operacion::ENTRADAS => self.op_entradas(posicion, id),
@@ -194,9 +208,10 @@ impl Servicio {
         self.responder(posicion, id, Respuesta::default(), "", &[])
     }
 
-    fn op_conectar(&mut self, posicion: usize, id: u32, manijas: Vec<ManijaRecibida>) -> Result<(), Fallo> {
+    fn op_conectar(&mut self, posicion: usize, id: u32, solo_tocar: bool, manijas: Vec<ManijaRecibida>) -> Result<(), Fallo> {
         let canal = Self::canal_recibido(manijas)?;
-        self.agregar_conexion(canal).map_err(|e| Fallo::nuevo(e, "PuertoObservar de la conexión nueva"))?;
+        let solo_tocar = solo_tocar || self.conexiones[posicion].solo_tocar;
+        self.agregar_conexion(canal, solo_tocar).map_err(|e| Fallo::nuevo(e, "PuertoObservar de la conexión nueva"))?;
         self.responder(posicion, id, Respuesta::default(), "", &[])
     }
 

@@ -247,7 +247,7 @@ bytes) y, en `ESCRIBIR`, las muestras (hasta 16 KiB). Cada respuesta con
 | `CERRAR` (8) | `id` flujo | — |
 | `INFORME` (9) | `valor` = byte desde el que seguir | trozo de hasta 12 KiB; `total` = largo del informe |
 | `SUSCRIBIR` (10) | una manija de canal | —; un `EventoSalida` por cambio de conexión |
-| `CONECTAR` (11) | una manija de canal | —; otra conexión |
+| `CONECTAR` (11) | una manija de canal; `valor` 1: solo para tocar | —; otra conexión |
 | `ENERGIA` (12) | — | 40 bytes de `biblioteca::energia::InformeEnergia` tras la cabecera (`suscrito`, suspensiones, reanudaciones, retomados, fallidos) |
 | `REVISAR` (13) | — | `cantidad` de cambios |
 | `ENTRADAS` (14) | — | `cantidad` × `Entrada` (72 bytes) |
@@ -271,6 +271,12 @@ módulo (`controlador::fallo::Causa`), `Ocupado` también entre
 conexión), todos
 con el texto completo. Un flujo queda ligado a la conexión que lo abrió: al
 cerrarse, se cierran sus flujos.
+
+Una conexión **solo para tocar** (la que `sistema` da a un programa que la pide) lista,
+abre, escribe, mira la posición, vacía y cierra flujos de salida, cambia el volumen de los
+suyos, se suscribe y da otra igual; lo demás (grabar, MIDI, volumen y silencio de las
+salidas, informe, energía, revisar) es `SinDerechos` (2026-12-28, escrito, sin compilar ni
+probar). `FlujoPropio` es un flujo que guarda su conexión y `conectar_para_tocar` saca una.
 
 El **informe** (`informe.rs`) lista candidatos y, por cada tarjeta, lo que dicen
 ella y sus códecs de sí mismos y de su arranque, salidas con su ruta, ELD y

@@ -94,6 +94,8 @@ pub struct EntradaSrv {
 pub struct Conexion {
     pub clave: u64,
     pub canal: Canal,
+    /// Para un programa cualquiera: toca, y no graba ni mueve lo de los demás.
+    pub solo_tocar: bool,
 }
 
 /// Un `REVISAR` que espera a que terminen las cargas en curso.
@@ -260,7 +262,7 @@ impl Servicio {
             registro_energia: Vec::new(),
         };
         s.energia = s.oyente_de_energia();
-        s.agregar_conexion(canal).map_err(|e| ("PuertoObservar", e))?;
+        s.agregar_conexion(canal, false).map_err(|e| ("PuertoObservar", e))?;
         s.descubrir();
         Ok(s)
     }
@@ -289,12 +291,12 @@ impl Servicio {
         }
     }
 
-    pub fn agregar_conexion(&mut self, canal: Canal) -> Result<(), Error> {
+    pub fn agregar_conexion(&mut self, canal: Canal, solo_tocar: bool) -> Result<(), Error> {
         use nv::interfaz::{modo_espera, senales};
         let clave = self.siguiente_clave;
         self.puerto.observar(&canal, clave, senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL)?;
         self.siguiente_clave += 1;
-        self.conexiones.push(Conexion { clave, canal });
+        self.conexiones.push(Conexion { clave, canal, solo_tocar });
         Ok(())
     }
 

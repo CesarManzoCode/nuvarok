@@ -401,6 +401,11 @@ impl Cliente {
         Ok(nuestro)
     }
 
+    /// Le da el canal por el que usa el ISP de cámara de la gráfica.
+    pub fn encargar_puerta_isp(&self, canal: Canal) -> Result<(), Rechazo> {
+        self.encargar(operacion::PUERTA_ISP, 0, &[], Some(canal))
+    }
+
     /// Las reglas de la configuración, que mandan sobre las guardadas. Solo el
     /// dueño.
     pub fn configurar_permisos(&self, reglas: &[Regla]) -> Result<(), Rechazo> {

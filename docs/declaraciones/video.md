@@ -124,6 +124,16 @@ compilar ni probar.)
 - `CORRIENTE` apaga una PCI que no sea la principal y que nadie use: suelta su módulo y la deja
   en D3 con alimentación. Encenderla la arranca de nuevo.
 
+### La cámara detrás de la gráfica (`servicio/puerta_isp.rs`)
+La cámara de algunos equipos AMD va al procesador de imagen de la gráfica
+([ctl-camara-isp4](ctl-camara-isp4.md)). `PUERTA_ISP` toma un canal aparte, que solo habla
+`controlador::remoto::isp`: registros de la ventana del ISP, memoria que pone quien lo usa
+(por su manija) y encendido; desde él no se llega a ninguna otra cosa de la gráfica. Lo pide
+solo la primera conexión o la que ella marca para `sistema`. Se ofrece si el módulo de una
+gráfica en marcha implementa `con_puerta_isp`; si no, `NoSoportado`. Al cerrarse el canal o
+dormir se apaga el ISP y después se suelta su memoria. (2026-12-28, escrito, sin compilar ni
+probar.)
+
 ### Video comprimido (`servicio/codecs.rs`, `codec.rs`)
 `CODECS` dice qué normas lee y escribe cada gráfica (H.264, HEVC, VP9, AV1). El cliente da una
 memoria, la cinta, por donde van los bytes. `video::codec` es lo que usa un programa: con
@@ -190,6 +200,8 @@ Textos del informe, operaciones nuevas del protocolo y plazos.
 - Brillo de monitores externos (DDC/CI): `BRILLO` solo sirve en paneles.
 - Códecs por programa: ninguno. Sin una gráfica que sepa la norma, contesta que no hay.
 - Un cuadro codificado que no cabe en la cinta se pierde: el trabajo se toma una vez.
+- ISP de cámara: ningún módulo implementa `con_puerta_isp`, así que `PUERTA_ISP` contesta
+  `NoSoportado`.
 - Con la pantalla del firmware, escribir en la superficie a la vista no se ve hasta el
   siguiente `MOSTRAR`.
 - Lo fijado de la energía vale igual para todas las gráficas (no se elige una), no llega a las

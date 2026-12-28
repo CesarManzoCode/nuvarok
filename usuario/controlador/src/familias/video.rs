@@ -33,6 +33,7 @@
 
 use alloc::boxed::Box;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use biblioteca::Memoria;
@@ -40,6 +41,8 @@ use biblioteca::interfaz::{InfoPantalla, Paquete};
 
 use crate::fallo::Fallo;
 use crate::familias::Comun;
+use crate::familias::camara::PuertaIsp;
+use crate::remoto::acpi::FuenteGpio;
 pub use crate::familias::Reanudacion;
 use crate::modulo::Familia;
 
@@ -169,6 +172,23 @@ pub trait ControladorVideo: Comun {
     }
     fn fijar_brillo(&mut self, _conector: u32, _brillo: u16) -> Result<(), Fallo> {
         Err(Fallo::no_soportado("el brillo"))
+    }
+
+    // --- El procesador de imagen de la cámara ----------------------------------------------
+
+    /// Si necesita tomar líneas GPIO que no son suyas (la del módulo del sensor
+    /// de la cámara).
+    fn quiere_gpio(&self) -> bool {
+        false
+    }
+
+    fn dar_gpio(&mut self, _gpio: Arc<dyn FuenteGpio>) {}
+
+    /// Usa la puerta al ISP de cámara de esta gráfica (ISP4), si lo tiene y el
+    /// módulo lo maneja; si no, no llama a `usar` y da `false`. La puerta vale
+    /// lo que dura la llamada.
+    fn con_puerta_isp(&mut self, _usar: &mut dyn FnMut(&mut dyn PuertaIsp)) -> bool {
+        false
     }
 
     // --- Operaciones 2D del servicio ------------------------------------------------------

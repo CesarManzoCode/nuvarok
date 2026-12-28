@@ -214,6 +214,8 @@ Textos, plazos, y agregar versiones de bloques.
     cuadros (se cuenta a 30), recortar el origen y, en el VCE, H.265. Las capacidades se anuncian sin
     mirar la versión del firmware: si no la admite, abrir falla.
 - La pantalla no lee la memoria importada de otra gráfica: hay que copiarla. El servicio [video](video.md) la copia.
+- El ISP de cámara (ISP4): `isp.rs` está escrito y sin enganchar (ver
+  [ctl-camara-isp4](ctl-camara-isp4.md)).
 
 ## Pruebas
 Las de cada parte, por `ControladorVideo::probar`, en la sección «video» de

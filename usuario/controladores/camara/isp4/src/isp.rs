@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{Ordering, fence};
 
 use controlador::familias::camara::{Bufer, PuertaIsp};
-use controlador::{Fallo, espera};
+use controlador::{Causa, Fallo, espera};
 
 const CORRIENTE: u32 = 0x60000;
 const REINICIO: u32 = 0x62000;
@@ -79,7 +79,8 @@ struct Memorias {
 }
 
 pub struct Isp {
-    pub puerta: Box<dyn PuertaIsp>,
+    /// `None` hasta que el servicio la da.
+    puerta: Option<Box<dyn PuertaIsp + Send>>,
     memorias: Option<Memorias>,
     secuencia: u32,
 }
@@ -95,22 +96,63 @@ fn suma(bytes: &[u8]) -> u32 {
     palabras.iter().fold(0u32, |s, p| s.wrapping_add(u32::from_le_bytes(*p)))
 }
 
+fn sin_puerta() -> Fallo {
+    Fallo::nuevo(
+        Causa::NoSoportado,
+        "la cámara de este equipo pasa por el procesador de imagen de la gráfica AMD (ISP4), y el \
+         servicio de video no lo ofrece: su controlador no lo maneja",
+    )
+}
+
 impl Isp {
-    pub fn nuevo(puerta: Box<dyn PuertaIsp>) -> Isp {
-        Isp { puerta, memorias: None, secuencia: 1 }
+    pub fn nuevo() -> Isp {
+        Isp { puerta: None, memorias: None, secuencia: 1 }
     }
 
     pub fn encendido(&self) -> bool {
         self.memorias.is_some()
     }
 
-    fn cambiar(&self, registro: u32, mascara: u32, valor: u32) {
-        let v = self.puerta.leer(registro);
-        self.puerta.escribir(registro, v & !mascara | valor & mascara);
+    pub fn tiene_puerta(&self) -> bool {
+        self.puerta.is_some()
+    }
+
+    pub fn dar(&mut self, puerta: Box<dyn PuertaIsp + Send>) {
+        self.puerta = Some(puerta);
+    }
+
+    fn puerta(&self) -> Result<&(dyn PuertaIsp + Send), Fallo> {
+        self.puerta.as_deref().ok_or_else(sin_puerta)
+    }
+
+    fn leer(&self, registro: u32) -> Result<u32, Fallo> {
+        self.puerta()?.leer(registro)
+    }
+
+    fn escribir(&self, registro: u32, valor: u32) -> Result<(), Fallo> {
+        self.puerta()?.escribir(registro, valor)
+    }
+
+    fn cambiar(&self, registro: u32, mascara: u32, valor: u32) -> Result<(), Fallo> {
+        let v = self.leer(registro)?;
+        self.escribir(registro, v & !mascara | valor & mascara)
+    }
+
+    /// Los punteros de lectura y de escritura de un anillo, de una vez.
+    fn punteros(&self, registros: u32) -> Result<(u32, u32), Fallo> {
+        let mut v = [0; 2];
+        self.puerta()?.leer_varios(&[registros + LECTURA, registros + ESCRITURA], &mut v)?;
+        Ok((v[0], v[1]))
+    }
+
+    pub fn desmapear(&mut self, gpu: u64) {
+        if let Some(p) = &mut self.puerta {
+            p.desmapear(gpu);
+        }
     }
 
     pub fn mapear(&mut self, bufer: Arc<Bufer>) -> Result<Mapeado, Fallo> {
-        let gpu = self.puerta.mapear(bufer.memoria(), bufer.largo())?;
+        let gpu = self.puerta.as_mut().ok_or_else(sin_puerta)?.mapear(bufer.memoria(), bufer.largo())?;
         Ok(Mapeado { bufer, gpu })
     }
 
@@ -128,7 +170,7 @@ impl Isp {
                 Ok(m) => hechas.push(m),
                 Err(e) => {
                     for m in hechas {
-                        self.puerta.desmapear(m.gpu);
+                        self.desmapear(m.gpu);
                     }
                     return Err(e.en(&format!("los {largo} bytes de memoria del ISP")));
                 }
@@ -141,18 +183,18 @@ impl Isp {
         Ok(Memorias { anillos, diario, reserva, metas: hechas.collect() })
     }
 
-    fn parar_ccpu(&self) {
-        self.cambiar(CCPU, CCPU_DETENIDA, CCPU_DETENIDA);
+    fn parar_ccpu(&self) -> Result<(), Fallo> {
+        self.cambiar(CCPU, CCPU_DETENIDA, CCPU_DETENIDA)?;
         espera::pausa_us(100);
-        self.cambiar(REINICIO, REINICIO_CCPU, REINICIO_CCPU);
+        self.cambiar(REINICIO, REINICIO_CCPU, REINICIO_CCPU)
     }
 
-    fn poner_anillo(&self, registros: u32, gpu: u64, largo: u32) {
-        self.puerta.escribir(registros + LECTURA, 0);
-        self.puerta.escribir(registros + ESCRITURA, 0);
-        self.puerta.escribir(registros + BASE_BAJA, gpu as u32);
-        self.puerta.escribir(registros + BASE_ALTA, (gpu >> 32) as u32);
-        self.puerta.escribir(registros + TAMANO, largo);
+    fn poner_anillo(&self, registros: u32, gpu: u64, largo: u32) -> Result<(), Fallo> {
+        self.escribir(registros + LECTURA, 0)?;
+        self.escribir(registros + ESCRITURA, 0)?;
+        self.escribir(registros + BASE_BAJA, gpu as u32)?;
+        self.escribir(registros + BASE_ALTA, (gpu >> 32) as u32)?;
+        self.escribir(registros + TAMANO, largo)
     }
 
     /// Da corriente, prepara los anillos y arranca el firmware.
@@ -160,7 +202,7 @@ impl Isp {
         if self.encendido() {
             return Ok(());
         }
-        self.puerta.encender()?;
+        self.puerta.as_mut().ok_or_else(sin_puerta)?.encender()?;
         let r = self.arrancar();
         if r.is_err() {
             self.apagar();
@@ -169,44 +211,61 @@ impl Isp {
     }
 
     fn arrancar(&mut self) -> Result<(), Fallo> {
-        self.puerta.escribir(CORRIENTE, 0x7ff);
+        self.escribir(CORRIENTE, 0x7ff)?;
         let memorias = self.pedir_memorias()?;
-        self.parar_ccpu();
-        for (anillo, trozo) in REPARTO {
-            let gpu = memorias.anillos.gpu + (trozo * TROZO) as u64;
-            self.poner_anillo(ANILLO_1 + (anillo - 1) * PASO_ANILLO, gpu, LARGO_ANILLO);
-        }
-        self.poner_anillo(ANILLO_DIARIO, memorias.diario.gpu, DIARIO as u32);
+        let (anillos, diario) = (memorias.anillos.gpu, memorias.diario.gpu);
+        // Desde aquí `apagar` la suelta.
         self.memorias = Some(memorias);
-        self.puerta.escribir(ESTADO, 0);
+        self.parar_ccpu()?;
+        for (anillo, trozo) in REPARTO {
+            let gpu = anillos + (trozo * TROZO) as u64;
+            self.poner_anillo(ANILLO_1 + (anillo - 1) * PASO_ANILLO, gpu, LARGO_ANILLO)?;
+        }
+        self.poner_anillo(ANILLO_DIARIO, diario, DIARIO as u32)?;
+        self.escribir(ESTADO, 0)?;
         fence(Ordering::SeqCst);
-        self.cambiar(REINICIO, REINICIO_CCPU, 0);
+        self.cambiar(REINICIO, REINICIO_CCPU, 0)?;
         espera::pausa_us(100);
-        self.cambiar(CCPU, CCPU_DETENIDA, 0);
-        if !espera::hasta(100_000, || self.puerta.leer(ESTADO) & CCPU_AVISA != 0) {
+        self.cambiar(CCPU, CCPU_DETENIDA, 0)?;
+        let mut fallo = None;
+        let avisa = espera::hasta(100_000, || match self.leer(ESTADO) {
+            Ok(v) => v & CCPU_AVISA != 0,
+            Err(f) => {
+                fallo = Some(f);
+                true
+            }
+        });
+        if let Some(f) = fallo {
+            return Err(f);
+        }
+        if !avisa {
             return Err(Fallo::protocolo(format!("el firmware del ISP no arrancó{}", self.ultimas_lineas())));
         }
         Ok(())
     }
 
-    /// Para el firmware, suelta la memoria y quita la corriente. Devuelve lo que
+    /// Para el firmware, quita la corriente y suelta la memoria. Devuelve lo que
     /// no se pudo.
     pub fn apagar(&mut self) -> Option<Fallo> {
-        self.parar_ccpu();
+        let mut fallo = self.parar_ccpu().err();
+        if fallo.is_none() {
+            fallo = self.escribir(REINICIO, 0).and_then(|()| self.escribir(CORRIENTE, 0)).err();
+        }
+        // Quien tiene la puerta detiene además el procesador al apagar.
+        let apagado = self.puerta.as_mut().and_then(|p| p.apagar().err());
         if let Some(m) = self.memorias.take() {
             for m in [m.anillos, m.diario, m.reserva].into_iter().chain(m.metas) {
-                self.puerta.desmapear(m.gpu);
+                self.desmapear(m.gpu);
             }
         }
-        self.puerta.escribir(REINICIO, 0);
-        self.puerta.escribir(CORRIENTE, 0);
-        self.puerta.apagar().err()
+        fallo.or(apagado)
     }
 
     /// Lo último que escribió el firmware en su diario, para los fallos.
     pub fn ultimas_lineas(&self) -> String {
         let Some(m) = &self.memorias else { return String::new() };
-        let fin = self.puerta.leer(ANILLO_DIARIO + ESCRITURA) as usize % DIARIO;
+        let Ok(fin) = self.leer(ANILLO_DIARIO + ESCRITURA) else { return String::new() };
+        let fin = fin as usize % DIARIO;
         let mut bytes = [0u8; 768];
         let desde = (fin + DIARIO - bytes.len()) % DIARIO;
         fence(Ordering::Acquire);
@@ -222,17 +281,22 @@ impl Isp {
     /// Manda una orden al flujo y da su número.
     pub fn orden(&mut self, clase: u32, datos: &[u32]) -> Result<u32, Fallo> {
         let registros = ANILLO_1 + (ORDENES - 1) * PASO_ANILLO;
+        let mut punteros = Ok((0, 0));
         let libre = espera::hasta(330_000, || {
-            let l = self.puerta.leer(registros + LECTURA);
-            let e = self.puerta.leer(registros + ESCRITURA);
-            let hueco = if e >= l { LARGO_ANILLO.saturating_sub(e - l) } else { l - e };
-            hueco > MENSAJE
+            punteros = self.punteros(registros);
+            match punteros {
+                Ok((l, e)) => {
+                    let hueco = if e >= l { LARGO_ANILLO.saturating_sub(e - l) } else { l - e };
+                    hueco > MENSAJE
+                }
+                Err(_) => true,
+            }
         });
+        let (_, escritura) = punteros?;
         let Some(m) = &self.memorias else { return Err(Fallo::protocolo("el ISP está apagado")) };
         if !libre {
             return Err(Fallo::plazo("un hueco en el anillo de órdenes del ISP"));
         }
-        let escritura = self.puerta.leer(registros + ESCRITURA);
         if escritura >= LARGO_ANILLO {
             return Err(Fallo::protocolo(format!("el anillo de órdenes del ISP apunta fuera ({escritura})")));
         }
@@ -252,7 +316,7 @@ impl Isp {
         m.anillos.bufer.escribir(base + escritura as usize, &o[..hasta_el_fin]);
         m.anillos.bufer.escribir(base, &o[hasta_el_fin..]);
         fence(Ordering::SeqCst);
-        self.puerta.escribir(registros + ESCRITURA, (escritura + MENSAJE) % LARGO_ANILLO);
+        self.escribir(registros + ESCRITURA, (escritura + MENSAJE) % LARGO_ANILLO)?;
         Ok(secuencia)
     }
 
@@ -298,8 +362,7 @@ impl Isp {
     pub fn respuesta(&mut self, anillo: u32) -> Result<Option<Respuesta>, Fallo> {
         let Some(m) = &self.memorias else { return Ok(None) };
         let registros = ANILLO_1 + (anillo - 1) * PASO_ANILLO;
-        let l = self.puerta.leer(registros + LECTURA);
-        let e = self.puerta.leer(registros + ESCRITURA);
+        let (l, e) = self.punteros(registros)?;
         if l == e {
             return Ok(None);
         }
@@ -314,7 +377,7 @@ impl Isp {
         fence(Ordering::Acquire);
         m.anillos.bufer.leer(base + l as usize, &mut r[..hasta_el_fin]);
         m.anillos.bufer.leer(base, &mut r[hasta_el_fin..]);
-        self.puerta.escribir(registros + LECTURA, (l + MENSAJE) % LARGO_ANILLO);
+        self.escribir(registros + LECTURA, (l + MENSAJE) % LARGO_ANILLO)?;
         let (palabras, _) = r.as_chunks::<4>();
         let palabra = |n: usize| palabras.get(n).map_or(0, |p| u32::from_le_bytes(*p));
         if suma(&r[..60]) != palabra(15) {

@@ -12,6 +12,7 @@ mod codecs;
 mod graficas;
 mod heredada;
 mod peticiones;
+mod puerta_isp;
 mod salida;
 mod trabajos;
 mod varias;
@@ -81,7 +82,8 @@ enum Vsync {
 struct Conexion {
     clave: u64,
     canal: Canal,
-    /// Puede fijar lo de la energía de las gráficas.
+    /// Es de `sistema`: puede fijar la energía de las gráficas y ofrecer el ISP
+    /// de cámara.
     mando: bool,
     /// Con qué gráfica trabaja (`TRABAJAR_EN`); `None`: con la principal.
     grafica: Option<u32>,
@@ -117,6 +119,8 @@ pub(crate) struct Servicio {
     puestas: BTreeMap<(u32, u32), Puesta>,
     codecs: BTreeMap<u32, Codec>,
     siguiente_codec: u32,
+    /// El canal por el que `camara` usa el ISP de una gráfica.
+    puerta_isp: Option<puerta_isp::PuertaCamara>,
     listos: Arc<Mutex<Listos>>,
     /// Avisos de gráficas que todavía arrancan: gráfica, número y paquete.
     avisos_guardados: Vec<(u32, u32, Paquete)>,
@@ -187,6 +191,7 @@ impl Servicio {
             puestas: BTreeMap::new(),
             codecs: BTreeMap::new(),
             siguiente_codec: 1,
+            puerta_isp: None,
             listos: Arc::new(Mutex::new(Vec::new())),
             avisos_guardados: Vec::new(),
             arrancado: false,
@@ -394,6 +399,7 @@ impl Servicio {
             BASE_RETIRO.. => self.atender_retiro((p.clave - BASE_RETIRO) as u32),
             // Hay lugar en el canal de un suscriptor: lo usa `vaciar_buzones`.
             CLAVE_SALIDA.. => {}
+            clave if self.puerta_isp.as_ref().is_some_and(|p| p.clave == clave) => self.atender_puerta_isp(),
             clave => self.atender_conexion(clave),
         }
     }
@@ -587,6 +593,7 @@ impl Servicio {
         self.rearmar_vsync();
         self.terminar_aceleracion();
         self.apagar_audio();
+        self.dormir_puerta_isp();
         if let Ok(c) = self.controlador() {
             let notas = c.suspender();
             notas.into_iter().for_each(|n| self.anotar_nota(n));

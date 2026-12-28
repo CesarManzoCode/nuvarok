@@ -87,6 +87,10 @@ máquina se apaga. El contrato con los programas está en `entorno::sistema`.
   (`REVOCAR` en `buses`, en [red](red.md) y en [camara](camara.md), por una marca). Si la configuración deja
   `aparatos` sin proteger, se dan sin levantar nada. A la vez lleva 32; al pasarse quita la
   más vieja.
+- **Cámara detrás de la gráfica**: al levantar, si [video](video.md) ofrece el ISP de una
+  gráfica, `sistema` crea un canal, le da un extremo a `video` y el otro a
+  [camara](camara.md), que se arranca solo entonces. Su conexión con `video` es la única,
+  con la primera, que puede pedirlo. (2026-12-28, escrito, sin compilar ni probar.)
 - **Cámaras**: `CANAL` `camara` da una conexión a nombre de quien la pide, nunca la del
   dueño ([E-389](../errores/E-389.md)). De cada programa se recuerda por cuenta de cuál
   corre: el primero de quienes lo lanzaron que no sea el intérprete, las aplicaciones ni el
@@ -133,6 +137,7 @@ máquina se apaga. El contrato con los programas está en `entorno::sistema`.
 
 Las respuestas y el primer tamaño de la consola van por la misma cola que las teclas. El aplicador espera a que el principal tenga lugar. ([E-288](../errores/E-288.md); 2026-12-23, escrito, sin probar en la máquina real).
 
+`CANAL` con `sesion::SONIDO` da una conexión con [sonido](sonido.md) solo para tocar.
 Da a los programas la conexión con [entrada](entrada.md) (`CANAL` con `sesion::ENTRADA`).
 Da a los programas la conexión con [wifi](wifi.md) (`CANAL` con `sesion::WIFI`) y aplica las
 claves `wifi.*`. Lo mismo con los [módems](modem.md) (`sesion::MODEM` y `modem.*`; la de
