@@ -12,11 +12,20 @@ zonas_protegidas: []
 # ctl-wifi-mt7915
 
 ## Qué hace y qué promete
-MediaTek MT7915 y MT7916 (MT7906) por PCIe. Firmware, calibración de la memoria
+MediaTek MT7915 y MT7916 (MT7906), y MT7615, MT7663 y MT7611, por PCIe.
+
+En los MT7915 y MT7916: firmware, calibración de la memoria
 de fábrica o de referencia, una o dos radios (una banda a la vez en uso),
 2,4 y 5 GHz hasta 80 MHz con HT y VHT, estación, punto de acceso y monitor,
 claves TKIP, CCMP y GCMP, agregación, búsqueda, reinicio tras caída, suspender
 y reanudar, desconexión.
+
+En los MT7615, MT7663 y MT7611 (`connac1/`): firmware, calibración de la
+memoria de fábrica, una radio, 2,4 y 5 GHz hasta 80 MHz con HT y VHT,
+estación, punto de acceso con baliza en el firmware y monitor, claves TKIP,
+CCMP y GCMP escritas en la tabla, agregación, búsqueda, reinicio tras caída,
+suspender y reanudar, desconexión. El chip no elige tasas: las elige el
+servicio y cada envío devuelve su estado.
 
 ## Se toca libremente
 Identificadores y nombres de firmware, contra la fuente.
@@ -28,13 +37,21 @@ No tiene zonas protegidas.
 - `tarjeta.rs`: ventanas de registros y formato del descriptor de envío.
 - `ordenes.rs`: cuerpos que interpreta el firmware; el orden de los registros de
   una estación importa.
+- `connac1/`: en el MT7615 la fila de la tabla y el registro de la estación son
+  dos órdenes; en el MT7663 van juntos. Volver a poner una fila borra sus claves.
 
 ## Pruebas
 Ni compilado ni probado en hardware.
 
 ## Lo que falta
 - 802.11ax, 160 MHz y 6 GHz; las dos bandas a la vez.
-- MT7615, MT7611, MT7996, MT7992 y MT7990: se reconocen y contestan que no están
-  soportados. La segunda función PCIe del MT7916 no se usa.
+- MT7996, MT7992 y MT7990: se reconocen y contestan que no están soportados. La
+  segunda función PCIe del MT7916 no se usa.
+- MT7663 por USB y SDIO: sin reglas.
+- En connac1: segunda banda a la vez y 160 MHz; solo se usa la primera tasa de
+  cada envío (sin caída a otras); LDPC al enviar; detección de radar; límites de
+  potencia por tasa (se aplica el tope de la región); ahorro de energía (se
+  rechaza); WEP y BIP en el chip; equipos con la memoria de fábrica vacía (se
+  rechazan).
 - Detección de radar, tablas de potencia, protección térmica, datos de
   calibración previa, WEP, BIP en el chip, ahorro de energía.

@@ -13,10 +13,10 @@ zonas_protegidas: []
 
 ## Qué hace y qué promete
 MediaTek MT7612, MT7632, MT7662, MT7602 (dos antenas) y MT7610, MT7630, MT7650
-(una), por PCIe y USB. Firmware, eFuse y calibraciones, 2,4 y 5 GHz hasta 80
-MHz, estación, punto de acceso y monitor,
-claves WEP, TKIP y CCMP en el chip, agregación, búsqueda, región, reinicio,
-suspender y reanudar, desconexión.
+(una), por PCIe y USB, y MT7603 por PCIe (2,4 GHz, submódulo `m7603`).
+Firmware, eFuse y calibraciones, 2,4 y 5 GHz hasta 80 MHz, estación, punto de
+acceso y monitor, claves WEP, TKIP y CCMP en el chip, agregación, búsqueda,
+región, reinicio, suspender y reanudar, desconexión.
 
 ## Se toca libremente
 Identificadores, contra la fuente.
@@ -32,6 +32,9 @@ No tiene zonas protegidas.
 Ni compilado ni probado en hardware.
 
 ## Lo que falta
-- MT7603: no tiene reglas.
+- MT7603 por USB: no hay controlador público del que sacar los datos; no tiene
+  regla. Del MT7603 PCIe no se hace la recalibración periódica por temperatura
+  ni la detección de bloqueos del MAC. Su firmware (`mt7603_e1.bin`,
+  `mt7603_e2.bin`) no viene en `linux-firmware`: si falta, el arranque lo dice.
 - MT76x0: detección de radares y límites de potencia por tabla de región.
 - Ahorro de energía con el punto, convivencia con Bluetooth, A-MSDU, VHT de 160.
