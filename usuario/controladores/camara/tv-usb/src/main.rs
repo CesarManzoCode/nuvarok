@@ -6,6 +6,7 @@
 
 extern crate alloc;
 
+mod ceroif;
 mod comun;
 mod em28xx;
 mod fc001x;

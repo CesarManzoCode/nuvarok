@@ -12,6 +12,7 @@ use controlador::familias::camara::{EstadoSenal, InfoFrontal, Parametros, Sistem
 use controlador::modulo::Diario;
 use controlador::{Fallo, Firmware, espera};
 
+use crate::ceroif::CeroIf;
 use crate::comun::{self, Bus, argumento};
 use crate::fc001x::Fc001x;
 use crate::r820t::R820t;
@@ -107,6 +108,7 @@ enum Sintonia {
     R820t(R820t),
     Fc001x(Fc001x),
     Si2157(Si2157),
+    CeroIf(CeroIf),
 }
 
 pub struct Rtl {
@@ -153,6 +155,17 @@ fn reiniciar_silabs(u: &dyn AparatoUsb) -> Result<(), Fallo> {
     Ok(())
 }
 
+fn salidas_tua(u: &dyn AparatoUsb) -> Result<(), Fallo> {
+    cambiar(u, GPIO_DIRECCION, 0x00, 0x12)?;
+    cambiar(u, GPIO_SALIDA, 0x12, 0x12)
+}
+
+/// Las patillas del TUA9001: la 4 lo tiene en reinicio y la 1 le deja recibir.
+fn patillas_tua(u: &dyn AparatoUsb, reinicio: bool, recibe: bool) -> Result<(), Fallo> {
+    let v = u8::from(reinicio) << 4 | u8::from(recibe) << 1;
+    cambiar(u, GPIO_VALOR, v, 0x12)
+}
+
 /// Lee un registro de un chip del bus, si es que hay alguno ahí.
 fn mirar(bus: &mut I2c<'_>, dir: u8, registro: u8) -> Option<u8> {
     let mut b = [0u8; 1];
@@ -169,10 +182,15 @@ fn reconocer(u: &dyn AparatoUsb) -> Result<(Sintonia, bool), Fallo> {
         return Ok((Sintonia::Fc001x(Fc001x { es_0013: true }), false));
     }
     if mirar(&mut bus, 0x56, 0x01) == Some(0x56) {
-        return Err(Fallo::no_soportado("el sintonizador FC2580 de este RTL2832U"));
+        return Ok((Sintonia::CeroIf(CeroIf::Fc2580), false));
+    }
+    let mut id = [0u8; 2];
+    if bus.preguntar(0x60, 0x7e, &mut id).is_ok() && id == [0x23, 0x28] {
+        salidas_tua(u)?;
+        return Ok((Sintonia::CeroIf(CeroIf::Tua9001), false));
     }
     if mirar(&mut bus, 0x64, 0x02) == Some(0x40) {
-        return Err(Fallo::no_soportado("el sintonizador E4000 de este RTL2832U"));
+        return Ok((Sintonia::CeroIf(CeroIf::E4000), false));
     }
     if mirar(&mut bus, 0x1a, 0x00) == Some(0x69) {
         return Ok((Sintonia::R820t(R820t::nuevo(false)), false));
@@ -186,7 +204,9 @@ fn reconocer(u: &dyn AparatoUsb) -> Result<(Sintonia, bool), Fallo> {
         let con_cable = mirar(&mut bus, 0x64, 0x00).is_some_and(|v| v & 0x80 != 0);
         return Ok((Sintonia::Si2157(si), con_cable));
     }
-    Err(Fallo::no_soportado("el sintonizador de este RTL2832U (no es R820T, R828D, FC0012, FC0013 ni Si2157)"))
+    Err(Fallo::no_soportado(
+        "el sintonizador de este RTL2832U (no es R820T, R828D, FC0012, FC0013, FC2580, E4000, TUA9001 ni Si2157)",
+    ))
 }
 
 impl Rtl {
@@ -234,6 +254,9 @@ impl Rtl {
             Sintonia::R820t(_) => &tablas::PARA_R820T,
             Sintonia::Fc001x(_) => &tablas::PARA_FC001X,
             Sintonia::Si2157(_) => &tablas::PARA_SI2157,
+            Sintonia::CeroIf(CeroIf::E4000) => &tablas::PARA_E4000,
+            Sintonia::CeroIf(CeroIf::Fc2580) => &tablas::PARA_FC2580,
+            Sintonia::CeroIf(CeroIf::Tua9001) => &tablas::PARA_TUA9001,
         };
         for &c in tablas::INICIALES.iter().chain(propia) {
             campo(u, c).map_err(|e| e.en("cargar el demodulador"))?;
@@ -253,6 +276,15 @@ impl Rtl {
                 r
             }
             Sintonia::Si2157(s) => s.iniciar(&mut bus, &self.firmware, diario),
+            Sintonia::CeroIf(c) => {
+                if *c == CeroIf::Tua9001 {
+                    patillas_tua(u, false, false)?;
+                }
+                paso(u, true)?;
+                let r = c.iniciar(&mut bus);
+                paso(u, false)?;
+                r
+            }
         }
         .map_err(|e| e.en("iniciar el sintonizador"))
     }
@@ -263,6 +295,7 @@ impl Rtl {
             Sintonia::Fc001x(s) if s.es_0013 => "FC0013",
             Sintonia::Fc001x(_) => "FC0012",
             Sintonia::Si2157(_) => "Si2157",
+            Sintonia::CeroIf(c) => c.nombre(),
         }
     }
 
@@ -298,6 +331,20 @@ impl Rtl {
                 0
             }
             Sintonia::Si2157(s) => s.sintonizar(&mut bus, p)?,
+            Sintonia::CeroIf(c) => {
+                let tua = *c == CeroIf::Tua9001;
+                if tua {
+                    patillas_tua(u, false, false)?;
+                }
+                paso(u, true)?;
+                let r = c.sintonizar(&mut bus, hz, p.ancho_hz);
+                paso(u, false)?;
+                r?;
+                if tua {
+                    patillas_tua(u, false, true)?;
+                }
+                0
+            }
         };
         // La frecuencia intermedia, en partes del cristal y con signo contrario.
         let partes = (u64::from(fi) % CRISTAL) * 0x40_0000 / CRISTAL;
@@ -500,6 +547,15 @@ impl Puente for Rtl {
             }
             Sintonia::Fc001x(_) => {}
             Sintonia::Si2157(s) => s.dormir(&mut bus)?,
+            Sintonia::CeroIf(c) => {
+                paso(u, true)?;
+                let r = c.dormir(&mut bus);
+                paso(u, false)?;
+                r?;
+                if *c == CeroIf::Tua9001 {
+                    patillas_tua(u, true, false)?;
+                }
+            }
         }
         cambiar(u, DEMOD_CTL, 0x00, 0x48)?;
         corriente(u, false)
@@ -514,9 +570,13 @@ impl Puente for Rtl {
         corriente(u, true)?;
         cambiar(u, GPIO_DIRECCION, 0x00, 0x40)?;
         cambiar(u, GPIO_SALIDA, 0x48, 0x48)?;
-        if let Sintonia::Si2157(s) = &mut self.sintonia {
-            s.olvidar();
-            reiniciar_silabs(u)?;
+        match &mut self.sintonia {
+            Sintonia::Si2157(s) => {
+                s.olvidar();
+                reiniciar_silabs(u)?;
+            }
+            Sintonia::CeroIf(CeroIf::Tua9001) => salidas_tua(u)?,
+            _ => {}
         }
         self.preparar(diario)
     }
