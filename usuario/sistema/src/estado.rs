@@ -35,6 +35,7 @@ const CLAVE_TECLADO: u64 = 1;
 const CLAVE_APLICADOR: u64 = 2;
 const CLAVE_ENERGIA: u64 = 3;
 const CLAVE_PLATAFORMA: u64 = 4;
+const CLAVE_GRAFICAS: u64 = 5;
 const PRIMERA_CLAVE: u64 = 16;
 
 pub const INSTALADOR: &str = "instalador.elf";
@@ -207,6 +208,9 @@ pub struct Estado {
     impresion_con_almacen: bool,
     /// Si ya tiene su conexión con `buses` para los puertos paralelo.
     impresion_con_buses: bool,
+    /// Los avisos de `video` sobre gráficas, mientras `sonido` no tenga su
+    /// puerta: una puede quedar lista después.
+    graficas: Option<video::cliente::Suscripcion>,
 }
 
 fn fallo(texto: impl Into<String>) -> Fallo {
@@ -268,6 +272,7 @@ impl Estado {
             huella_entrada: None,
             impresion_con_almacen: false,
             impresion_con_buses: false,
+            graficas: None,
         }
     }
 
@@ -299,6 +304,7 @@ impl Estado {
             let _ = s.puerto.cancelar_espera(clave);
         }
         self.llave_consola = None;
+        self.soltar_graficas(s);
         self.revocar_de(s, None);
         // Al soltar los servicios `capas` termina porque se le pide: no es una caída.
         for clave in [self.clave_distribuciones.take(), self.clave_capas.take()].into_iter().flatten() {
@@ -322,6 +328,9 @@ impl Estado {
             }
         }
         self.maquina = Some(m);
+        if para != Para::Prueba {
+            self.esperar_graficas(s);
+        }
         self.observar_distribuciones(s);
         self.reintentos_capas = 0;
         self.observar_capas(s);
@@ -330,6 +339,52 @@ impl Estado {
         }
         self.escuchar_plataforma(s);
         self.especiales = self.lanzar_teclas().map_err(|t| println!("sistema: sin teclas especiales: {}", t)).ok();
+    }
+
+    /// El canal entre `video` y `sonido`: se da ahora si alguna gráfica lo
+    /// necesita, y si no, cuando `video` avise de una que sí.
+    fn esperar_graficas(&mut self, s: &mut Servidor) {
+        let (Some(video), Some(_)) = (&self.base.video, &self.base.sonido) else { return };
+        // Primero la suscripción: la que quede lista entre tanto llega como aviso.
+        match video.suscribir(video::protocolo::evento::GRAFICAS) {
+            Ok(a) => match s.observar(a.canal(), CLAVE_GRAFICAS, senales::LEGIBLE | senales::PAR_CERRADO) {
+                Ok(()) => self.graficas = Some(a),
+                Err(e) => println!("sistema: sin los avisos de gráficas: {} ({:?})", e.nombre(), e),
+            },
+            Err(f) => println!("sistema: sin los avisos de gráficas: {}", f.texto),
+        }
+        self.dar_puerta_sonido(s);
+    }
+
+    fn dar_puerta_sonido(&mut self, s: &mut Servidor) {
+        let (Some(v), Some(sonido)) = (&self.base.video, &self.base.sonido) else { return };
+        match levantar::dar_puerta_sonido(v, sonido) {
+            Ok(false) => return,
+            Ok(true) => {}
+            Err(t) => println!("sistema: el sonido de la gráfica: {}", t),
+        }
+        self.soltar_graficas(s);
+    }
+
+    fn soltar_graficas(&mut self, s: &mut Servidor) {
+        if self.graficas.take().is_some() {
+            let _ = s.puerto.cancelar_espera(CLAVE_GRAFICAS);
+        }
+    }
+
+    fn atender_graficas(&mut self, s: &mut Servidor) {
+        let mut hubo = false;
+        loop {
+            let Some(a) = &self.graficas else { return };
+            match a.canal().leer() {
+                Ok(_) => hubo = true,
+                Err(Error::DebeEsperar) => break,
+                Err(_) => return self.soltar_graficas(s),
+            }
+        }
+        if hubo {
+            self.dar_puerta_sonido(s);
+        }
     }
 
     /// Una sola vez: su conexión con `buses` se queda en su hilo.
@@ -2011,6 +2066,7 @@ impl Atender for Estado {
             CLAVE_TECLADO => self.teclas(s),
             CLAVE_APLICADOR => self.avisos_del_aplicador(s),
             CLAVE_PLATAFORMA => self.de_plataforma(s),
+            CLAVE_GRAFICAS => self.atender_graficas(s),
             CLAVE_ENERGIA => {
                 loop {
                     let Some(leido) = self.avisos_energia.as_ref().map(|a| a.leer()) else { return };

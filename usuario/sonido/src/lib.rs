@@ -30,7 +30,7 @@
 //! | `CERRAR` | `id` = flujo | — |
 //! | `INFORME` | `valor` = desde (byte) | `total` = bytes del informe, texto del trozo |
 //! | `SUSCRIBIR` | una manija de canal (copia) | —; un `EventoSalida` por mensaje |
-//! | `CONECTAR` | una manija de canal (copia); `valor` = 1: solo para tocar | —; ese canal queda como otra conexión; una de solo tocar no graba, no usa MIDI ni cambia volúmenes de las salidas |
+//! | `CONECTAR` | una manija de canal (copia); `valor` = 1: solo para tocar; 2: con mando, que puede `PUERTA_GRAFICA` (solo lo da una que lo tenga) | —; ese canal queda como otra conexión; una de solo tocar no graba, no usa MIDI ni cambia volúmenes de las salidas |
 //! | `ENERGIA` | — | 40 bytes de `biblioteca::energia::InformeEnergia` tras la cabecera |
 //! | `REVISAR` | — | `cantidad` = cambios vistos; vuelve a preguntar a cada pin |
 //! | `ENTRADAS` | — | `cantidad` × `Entrada` después del texto |
@@ -761,6 +761,13 @@ impl Cliente {
     pub fn conectar_para_tocar(&self) -> Result<Cliente, ErrorSonido> {
         let (nuestro, suyo) = Canal::crear()?;
         self.llamar(&Peticion { operacion: operacion::CONECTAR, valor: 1, ..Peticion::default() }, &[], Some(&suyo))?;
+        Ok(Cliente::nuevo(nuestro))
+    }
+
+    /// Otra conexión con mando: es la de `sistema`.
+    pub fn conectar_con_mando(&self) -> Result<Cliente, ErrorSonido> {
+        let (nuestro, suyo) = Canal::crear()?;
+        self.llamar(&Peticion { operacion: operacion::CONECTAR, valor: 2, ..Peticion::default() }, &[], Some(&suyo))?;
         Ok(Cliente::nuevo(nuestro))
     }
 

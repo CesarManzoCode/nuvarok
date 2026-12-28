@@ -131,8 +131,12 @@ compilar ni probar.)
   del núcleo para un reinicio propio, que incluye las demás funciones del mismo aparato) y se
   pasan a D3cold por el ACPI las funciones de debajo y después el puerto. Al encender, al revés,
   con 100 ms antes de tocar la configuración.
+- El sonido de la gráfica que tenga dueño se le pide antes a `sonido` por la puerta del sonido
+  (3 s de plazo) y se le devuelve al encenderla, o si el corte no sale. Si está sonando o
+  grabando algo por él, no se corta.
 - Se queda en D3 con alimentación, y el informe dice por qué, si debajo del puerto cuelga otro
-  aparato o un puente, o si otra función de la gráfica tiene dueño.
+  aparato o un puente, si otra función que no es de sonido tiene dueño, o si `sonido` no la
+  suelta.
 - Para dormir se le devuelve y al despertar se le vuelve a quitar. Si devolverla falla, sigue
   «apagada» y se puede pedir otra vez.
 - Si el servicio muere con una sin alimentación, el siguiente, habiendo más de una gráfica, mira
@@ -144,8 +148,10 @@ El audio HDMI/DisplayPort de las gráficas de Intel necesita a la gráfica
 y Broadwell). `PUERTA_SONIDO` toma un canal aparte que solo habla
 `controlador::remoto::audio_grafica`: la gráfica avisa por salida la conexión, la desconexión y
 el ELD; [sonido](sonido.md) pide y suelta la corriente del audio y despierta al códec, y recibe el
-reloj de pantalla. Se ofrece solo si alguna gráfica en marcha implementa `sonido_grafica`; si no,
-`NoSoportado`. Lo pide `sistema` al levantar. Al dormir, la gráfica espera hasta 3 s a que el
+reloj de pantalla. Se ofrece si alguna gráfica en marcha implementa `sonido_grafica`, o si hay más
+de una gráfica y alguna trae su función de sonido; si no, `NoSoportado`. Lo pide `sistema` al
+levantar y de nuevo cada vez que se avisa `GRAFICAS`, hasta que la tiene. Por la misma puerta
+`video` pide que se suelte el sonido de una gráfica que va a apagar. Al dormir, la gráfica espera hasta 3 s a que el
 sonido suelte antes de suspenderse; al despertar no contesta una petición de corriente hasta haber
 reanudado. Si el sonido muere, se suelta lo pedido. (2026-12-28, escrito, sin compilar ni probar;
 [I-134](../investigacion/externa/I-134.md).)
@@ -214,14 +220,15 @@ Textos del informe, operaciones nuevas del protocolo y plazos.
 - El módulo por catálogo y la pantalla del firmware: escritos el 2026-12-25, sin compilar
   ni probar.
 - Todo lo del 2026-12-26: sin compilar ni probar.
-- **Sin alimentación** (`CORRIENTE`), lo que queda en D3 con alimentación: la que tiene otra
-  función con dueño (su sonido HDMI, que [sonido](sonido.md) toma y no hay cómo pedirle que
-  suelte); la que va detrás de puentes propios o de un puerto compartido; la máquina sin `_PR3`
+- **Sin alimentación** (`CORRIENTE`), lo que queda en D3 con alimentación: la gráfica detrás de
+  puentes propios (AMD Navi: puerto, puente de subida, puente de bajada, gráfica), porque al
+  cortar se pierde la configuración de esos puentes y el núcleo no entrega puentes ni los repone
+  en un reinicio propio (pide cambiar la base); la que tiene con dueño una función que no es de
+  sonido (el USB y el UCSI de las NVIDIA con USB-C); el puerto compartido; la máquina sin `_PR3`
   en el puerto. Los métodos `_DSM` de fabricante (Optimus, ATPX) no están. Sin probar qué hace el
   núcleo en un puerto con ranura en caliente o con informe de errores al caer el enlace. Lo que
   se conecte a una apagada no se ve.
-- Puerta del sonido: solo se ofrece por las gráficas ya en marcha cuando `sistema` la pide; una de
-  Intel que arranque después no la tiene. Soltar la corriente no apaga los pozos.
+- Puerta del sonido: soltar la corriente no apaga los pozos.
 - Ningún programa del sistema dibuja todavía en una gráfica para mostrar en otra: `Puente` es
   para el que lo haga; el escritorio dibuja cada pantalla en la suya.
 - Conmutar el panel entre dos gráficas: el panel es de la que lo tenga cableado.

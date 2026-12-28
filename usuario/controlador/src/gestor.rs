@@ -183,6 +183,8 @@ struct Gestionado {
     reintentar: bool,
     proximo: i64,
     intentos: u32,
+    /// El servicio lo soltó a pedido y no lo toma hasta que se lo devuelvan.
+    cedido: bool,
 }
 
 type Listos<F> = Arc<Mutex<Vec<(u32, Result<Cargado<F>, Fallo>)>>>;
@@ -438,6 +440,7 @@ where
                 reintentar: false,
                 proximo: 0,
                 intentos: 0,
+                cedido: false,
             });
             cambios.push(Cambio::Nuevo(Box::new(n)));
         }
@@ -481,6 +484,32 @@ where
         if let Some(i) = self.indice(id) {
             self.aparatos[i].adoptado = false;
             self.aparatos[i].reintentar = false;
+        }
+    }
+
+    /// El servicio, que ya soltó su controlador (`soltado`), deja de tomarlo
+    /// hasta `recuperar`. `false` si no se puede: está arrancando o en marcha.
+    pub fn ceder(&mut self, id: u32) -> bool {
+        let Some(i) = self.indice(id) else { return false };
+        let a = &mut self.aparatos[i];
+        if a.arrancando || a.en_marcha || !(a.adoptado || a.cedido) {
+            return false;
+        }
+        a.adoptado = false;
+        a.reintentar = false;
+        a.cedido = true;
+        true
+    }
+
+    /// Vuelve a tomar enseguida los cedidos: el de `id`, o todos.
+    pub fn recuperar(&mut self, id: Option<u32>) {
+        let ahora = monotonico();
+        for a in self.aparatos.iter_mut().filter(|a| a.cedido && id.is_none_or(|i| a.id == i)) {
+            a.cedido = false;
+            a.adoptado = true;
+            a.reintentar = true;
+            a.intentos = 0;
+            a.proximo = ahora;
         }
     }
 

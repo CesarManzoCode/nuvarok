@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 
 use biblioteca as nv;
 use controlador::familias::video::SalidaConSonido;
-use controlador::remoto::audio_grafica::{Cliente, leer_aviso};
+use controlador::remoto::audio_grafica::{Cliente, Mensaje, leer_aviso};
 use nv::interfaz::{modo_espera, senales};
 use nv::{Canal, Error};
 
@@ -65,7 +65,37 @@ impl Servicio {
     fn cerrar_puerta_grafica(&mut self) {
         if let Some(p) = self.puerta_grafica.take() {
             let _ = self.puerto.cancelar_espera(p.clave);
+            // Sin quien las pida de vuelta, las funciones cedidas se toman.
+            self.gestor.recuperar(None);
         }
+    }
+
+    /// Suelta la función de sonido de una gráfica que se va a apagar, si no
+    /// suena ni graba nada por ella.
+    fn ceder_funcion(&mut self, direccion: u32) -> Result<(), String> {
+        if self.en_reposo {
+            return Err(String::from("el sistema se está durmiendo"));
+        }
+        let Some(c) = self.conocidos.iter().find(|c| c.direccion == direccion) else {
+            return Err(String::from("la función de sonido de la gráfica la tiene otro que no es `sonido`"));
+        };
+        let (gid, nombre) = (c.gid, c.nombre.clone());
+        if self.gestor.arrancando(gid) {
+            return Err(format!("«{}» (el sonido de la gráfica) todavía se está cargando", nombre));
+        }
+        if let Some(ci) = self.tarjetas.iter().position(|t| t.gestion == Some(gid) && t.puesta()) {
+            if self.mezclas.iter().any(|m| m.tarjeta == ci) {
+                return Err(format!("está sonando algo por «{}», el sonido de la gráfica", nombre));
+            }
+            if self.capturas.iter().any(|c| c.tarjeta == ci) || self.cargas.iter().any(|c| c.ci == ci) {
+                return Err(format!("«{}», el sonido de la gráfica, se está usando", nombre));
+            }
+            self.retirar_tarjeta(ci, "se apaga su gráfica");
+        }
+        if !self.gestor.ceder(gid) {
+            return Err(format!("«{}» (el sonido de la gráfica) no se pudo soltar", nombre));
+        }
+        Ok(())
     }
 
     /// Pide la corriente y, si la dan, se la hace saber a las tarjetas.
@@ -97,7 +127,9 @@ impl Servicio {
     }
 
     fn dar_reloj_grafica(&mut self, ci: usize) {
-        let Some(khz) = self.puerta_grafica.as_ref().filter(|p| p.pedida).map(|p| p.cdclk_khz) else { return };
+        let Some(khz) = self.puerta_grafica.as_ref().filter(|p| p.pedida && p.cdclk_khz != 0).map(|p| p.cdclk_khz) else {
+            return;
+        };
         if let Some(m) = self.tarjetas.get_mut(ci).and_then(|t| t.mando_mut()) {
             m.fijar_reloj_grafica(khz);
         }
@@ -151,20 +183,22 @@ impl Servicio {
 
     /// Lo que llegó por el canal de avisos.
     pub fn atender_avisos_grafica(&mut self) {
-        let mut cambio = false;
+        let (mut cambio, mut apareci, mut pedidos) = (false, false, Vec::new());
         loop {
             let Some(p) = &mut self.puerta_grafica else { return };
             match p.avisos.leer() {
                 Ok(m) => match leer_aviso(&m.datos) {
-                    Ok(a) => {
+                    Ok(Mensaje::Salida(a)) => {
                         let clave = (a.grafica, a.salida.conector);
                         if !a.conectada {
                             p.salidas.remove(&clave);
                         } else if p.salidas.len() < MAX_SALIDAS || p.salidas.contains_key(&clave) {
                             p.salidas.insert(clave, a.salida);
+                            apareci = true;
                         }
                         cambio = true;
                     }
+                    Ok(otro) => pedidos.push(otro),
                     Err(f) => self.anotar_fallo(format!("aviso de la gráfica: {}", f)),
                 },
                 Err(Error::DebeEsperar) => break,
@@ -173,6 +207,37 @@ impl Servicio {
                     self.cerrar_puerta_grafica();
                     self.anotar_fallo(String::from("video cerró el canal del audio de la gráfica"));
                     break;
+                }
+            }
+        }
+        for pedido in pedidos {
+            match pedido {
+                Mensaje::Liberar(direccion) => {
+                    let hecho = self.ceder_funcion(direccion);
+                    let Some(p) = &self.puerta_grafica else { return };
+                    if let Err(f) = p.cliente.cedido(direccion, &hecho) {
+                        self.anotar_fallo(format!("al contestar a video sobre el sonido de la gráfica: {}", f));
+                    }
+                }
+                Mensaje::Devolver(direccion) => {
+                    let gid = self.conocidos.iter().find(|c| c.direccion == direccion).map(|c| c.gid);
+                    if gid.is_some() {
+                        self.gestor.recuperar(gid);
+                    }
+                }
+                Mensaje::Salida(_) => {}
+            }
+        }
+        // Una gráfica que arrancó después de abrirse la puerta: su reloj y el
+        // códec que le faltara a alguna tarjeta.
+        if apareci && !self.en_reposo {
+            if self.puerta_grafica.as_ref().is_some_and(|p| p.pedida && p.cdclk_khz == 0) {
+                self.pedir_audio_grafica();
+            }
+            for ci in 0..self.tarjetas.len() {
+                if self.tarjetas[ci].mando().is_some_and(|m| m.falta_codec_grafica()) {
+                    self.tarjetas[ci].enumerada = false;
+                    self.buscar_codec_grafica(ci);
                 }
             }
         }

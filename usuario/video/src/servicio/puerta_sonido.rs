@@ -1,6 +1,7 @@
 //! El canal por el que `sonido` atiende el audio de las gráficas que lo
-//! necesitan (`controlador::remoto::audio_grafica`). No es una conexión de
-//! video. Sin una gráfica que lo pida no existe.
+//! necesitan y suelta el de una que se va a apagar
+//! (`controlador::remoto::audio_grafica`). No es una conexión de video. Sin una
+//! gráfica que lo pida no existe.
 //!
 //! Al dormir, `sonido` suspende sus códecs y suelta la corriente antes de que
 //! las gráficas se duerman (se le espera `PLAZO_SOLTAR`); al despertar, su
@@ -21,11 +22,13 @@ use nv::interfaz::{modo_espera, senales};
 use nv::tiempo::{Duracion, Instante};
 use nv::{Canal, Error};
 
-use super::Servicio;
+use super::{Servicio, alimentacion};
 use super::peticiones::Fallo;
 
 /// Lo que se espera antes de dormir a que `sonido` suelte la corriente.
 const PLAZO_SOLTAR: Duracion = Duracion::desde_s(3);
+/// Lo que se espera a que `sonido` suelte la función de una gráfica.
+const PLAZO_CEDER: Duracion = Duracion::desde_s(3);
 /// Conectores con sonido que se siguen.
 const MAX_SALIDAS: usize = 32;
 
@@ -39,6 +42,8 @@ pub struct PuertaSonido {
     pendiente: Option<u32>,
     /// Lo que se avisó: gráfica y salida.
     avisadas: Vec<(u32, SalidaConSonido)>,
+    /// La última respuesta a un pedido de soltar: la función y cómo quedó.
+    cedido: Option<(u32, Result<(), String>)>,
 }
 
 impl Servicio {
@@ -52,10 +57,10 @@ impl Servicio {
     /// Ofrece por `canal` el audio de las gráficas; reemplaza a la puerta
     /// anterior.
     pub(super) fn abrir_puerta_sonido(&mut self, canal: Canal) -> Result<(), Fallo> {
-        if self.graficas_con_sonido().is_empty() {
+        if self.graficas_con_sonido().is_empty() && !self.hay_sonido_que_soltar() {
             return Err(Fallo::nuevo(
                 Error::NoSoportado,
-                String::from("ninguna gráfica en marcha necesita avisarse con el sonido"),
+                String::from("ninguna gráfica necesita avisarse con el sonido"),
             ));
         }
         self.cerrar_puerta_sonido();
@@ -65,8 +70,63 @@ impl Servicio {
             .map_err(|e| Fallo::nucleo("observar la puerta del sonido", e))?;
         self.siguiente_clave += 1;
         self.puerta_sonido =
-            Some(PuertaSonido { clave, canal, avisos: None, pedida: false, pendiente: None, avisadas: Vec::new() });
+            Some(PuertaSonido { clave, canal, avisos: None, pedida: false, pendiente: None, avisadas: Vec::new(), cedido: None });
         Ok(())
+    }
+
+    /// Con más de una gráfica, si alguna trae su función de sonido hará falta
+    /// pedir que la suelten para apagarla.
+    fn hay_sonido_que_soltar(&self) -> bool {
+        if self.acpi.is_none() || self.graficas.len() < 2 {
+            return false;
+        }
+        let Ok((lista, _)) = self.aparatos.listar() else { return false };
+        self.graficas.iter().any(|g| alimentacion::tiene_sonido(&lista, &g.aparato))
+    }
+
+    /// Le pide a `sonido` que suelte la función en `direccion` y espera su
+    /// respuesta. Si falla o no contesta, se le dice que la puede tomar.
+    pub(super) fn ceder_sonido(&mut self, direccion: u32) -> Result<(), String> {
+        let sin_canal = || String::from("el sonido de la gráfica tiene dueño y no hay canal con `sonido` para pedirle que lo suelte");
+        let Some(p) = &mut self.puerta_sonido else { return Err(sin_canal()) };
+        p.cedido = None;
+        let Some(buzon) = &mut p.avisos else { return Err(sin_canal()) };
+        buzon
+            .enviar(&red::armar_liberar(direccion, true))
+            .map_err(|e| format!("pedir a `sonido` que suelte: {} ({:?})", e.nombre(), e))?;
+        let limite = Instante::ahora().mas(PLAZO_CEDER);
+        let hecho = loop {
+            let Some(p) = &mut self.puerta_sonido else { return Err(sin_canal()) };
+            if let Some((d, hecho)) = p.cedido.take()
+                && d == direccion
+            {
+                break hecho;
+            }
+            if limite.vencido() {
+                break Err(String::from("`sonido` no contestó a tiempo"));
+            }
+            match p.canal.esperar_peticion(limite.plazo()) {
+                Ok(x) => self.pedido_de_sonido(x),
+                Err(Error::FormatoInvalido | Error::Interrumpido | Error::DebeEsperar | Error::PlazoVencido) => {}
+                Err(_) => {
+                    self.cerrar_puerta_sonido();
+                    return Err(String::from("`sonido` cerró el canal"));
+                }
+            }
+        };
+        if hecho.is_err() {
+            self.devolver_sonido(direccion);
+        }
+        hecho
+    }
+
+    /// `sonido` puede volver a tomar la función.
+    pub(super) fn devolver_sonido(&mut self, direccion: u32) {
+        if let Some(buzon) = self.puerta_sonido.as_mut().and_then(|p| p.avisos.as_mut())
+            && let Err(e) = buzon.enviar(&red::armar_liberar(direccion, false))
+        {
+            self.anotar(format!("no se pudo devolver a `sonido` el sonido de una gráfica: {} ({:?})", e.nombre(), e));
+        }
     }
 
     pub(super) fn atender_puerta_sonido(&mut self) {
@@ -86,8 +146,14 @@ impl Servicio {
         let apagada = || FalloModulo::nuevo(Causa::Suspendido, "el sistema se está durmiendo");
         let respuesta = match red::leer_pedido(&p.datos, p.manijas) {
             Ok(Pedido::Suscribir(avisos)) => {
+                // Lo que sigue cedido (se volvió a abrir la puerta) se vuelve a pedir.
+                let cedidas: Vec<u32> = self.graficas.iter().flat_map(|g| g.sonidos.iter().copied()).collect();
                 if let Some(s) = &mut self.puerta_sonido {
-                    s.avisos = Some(Buzon::nuevo(avisos));
+                    let mut buzon = Buzon::nuevo(avisos);
+                    for d in cedidas {
+                        let _ = buzon.enviar(&red::armar_liberar(d, true));
+                    }
+                    s.avisos = Some(buzon);
                     s.avisadas.clear();
                 }
                 red::contestar()
@@ -101,6 +167,12 @@ impl Servicio {
             Ok(Pedido::Pedir) => self.dar_corriente_al_sonido(),
             Ok(Pedido::Soltar) => {
                 self.soltar_corriente_del_sonido();
+                red::contestar()
+            }
+            Ok(Pedido::Cedido { direccion, resultado }) => {
+                if let Some(s) = &mut self.puerta_sonido {
+                    s.cedido = Some((direccion, resultado));
+                }
                 red::contestar()
             }
             Ok(Pedido::Despertar(_)) if dormido => red::rechazar(&apagada()),
@@ -145,13 +217,14 @@ impl Servicio {
                 }
             }
         }
+        // Pedida aunque todavía no haya gráfica que la dé: la que arranque la enciende.
         if let Some(s) = &mut self.puerta_sonido {
-            s.pedida = dada.is_some();
+            s.pedida = true;
         }
         match (dada, fallo) {
             (Some(c), _) => red::contestar_corriente(c),
             (None, Some(f)) => red::rechazar(&f),
-            (None, None) => red::rechazar(&FalloModulo::nuevo(Causa::Ausente, "ya no hay gráfica que dé el audio")),
+            (None, None) => red::contestar_corriente(CorrienteAudio { reloj_pantalla_khz: 0 }),
         }
     }
 

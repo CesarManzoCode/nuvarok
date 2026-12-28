@@ -64,6 +64,8 @@ mod pci {
 }
 /// La clase PCI de las gráficas.
 const CLASE_PANTALLA: u8 = 0x03;
+/// Cuánto se espera a que una función soltada figure libre.
+const ESPERA_LIBRE: Duracion = Duracion::desde_s(1);
 /// Lo que tarda una función en contestar tras pasar de D3 a D0.
 const ESPERA_D0: Duracion = Duracion::desde_ms(10);
 
@@ -180,6 +182,8 @@ pub struct Grafica {
     durmio: bool,
     /// Se le devolvió la alimentación para dormir: al despertar se le quita.
     recortar: bool,
+    /// Las funciones de sonido suyas que `sonido` soltó para apagarla.
+    pub sonidos: Vec<u32>,
     intentos: u32,
     pub proximo: Option<Instante>,
 }
@@ -333,6 +337,7 @@ impl Servicio {
             vigia: None,
             durmio: false,
             recortar: false,
+            sonidos: Vec::new(),
             intentos: 0,
             proximo: None,
         });
@@ -383,7 +388,7 @@ impl Servicio {
         match fijar_nivel(&aparato, pci::D3) {
             Ok(()) => {
                 let nombre = g.aparato.clone();
-                let (corte, linea) = self.cortar_alimentacion(&aparato, &nombre);
+                let (corte, linea) = self.cortar_alimentacion(i, &aparato, &nombre);
                 self.graficas[i].lugar = Lugar::Apagada(aparato, corte);
                 self.guardar(linea);
                 self.avisar_grafica(id);
@@ -397,28 +402,67 @@ impl Servicio {
         }
     }
 
-    /// Le quita la alimentación a una que acaba de quedar en D3, si la máquina
-    /// lo permite. Devuelve lo que queda en el informe.
-    fn cortar_alimentacion(&self, aparato: &Aparato, nombre: &str) -> (Option<Corte>, String) {
+    /// Le quita la alimentación a la gráfica `i`, que acaba de quedar en D3, si
+    /// se puede. Devuelve lo que queda en el informe.
+    fn cortar_alimentacion(&mut self, i: usize, aparato: &Aparato, nombre: &str) -> (Option<Corte>, String) {
         let apagada = format!("la gráfica «{}» quedó apagada", nombre);
-        let Some(acpi) = &self.acpi else { return (None, apagada) };
-        let hecho = match self.aparatos.listar() {
-            Ok((lista, _)) => alimentacion::cortar(acpi, &lista, nombre, aparato),
-            Err(e) => Err(format!("LISTAR del administrador: {} ({:?})", e.nombre(), e)),
-        };
-        match hecho {
+        match self.intentar_corte(i, aparato, nombre) {
             Ok(Some(corte)) => (Some(corte), format!("{} y sin alimentación", apagada)),
-            Ok(None) => (None, apagada),
-            Err(t) => (None, format!("{}, en D3 con alimentación: {}", apagada, t)),
+            Ok(None) => {
+                self.devolver_sonidos(i);
+                (None, apagada)
+            }
+            Err(t) => {
+                self.devolver_sonidos(i);
+                (None, format!("{}, en D3 con alimentación: {}", apagada, t))
+            }
+        }
+    }
+
+    fn intentar_corte(&mut self, i: usize, aparato: &Aparato, nombre: &str) -> Result<Option<Corte>, String> {
+        let listar = |e: Error| format!("LISTAR del administrador: {} ({:?})", e.nombre(), e);
+        let Some(acpi) = &self.acpi else { return Ok(None) };
+        let (lista, _) = self.aparatos.listar().map_err(listar)?;
+        let Some((puerto, sonidos)) = alimentacion::preparar(acpi, &lista, nombre)? else { return Ok(None) };
+        for &d in &sonidos {
+            self.ceder_sonido(d)?;
+            if let Some(g) = self.graficas.get_mut(i)
+                && !g.sonidos.contains(&d)
+            {
+                g.sonidos.push(d);
+            }
+        }
+        // El núcleo avisa que quedaron libres: se le da un momento.
+        let limite = Instante::ahora().mas(ESPERA_LIBRE);
+        while !sonidos.is_empty() {
+            let (lista, _) = self.aparatos.listar().map_err(listar)?;
+            if !lista.iter().any(|e| sonidos.contains(&e.direccion) && e.entregado()) {
+                break;
+            }
+            if limite.vencido() {
+                return Err(String::from("`sonido` dijo que soltó el sonido de la gráfica y sigue tomado"));
+            }
+            nv::hilo::dormir(ESPERA_D0);
+        }
+        let Some(acpi) = &self.acpi else { return Ok(None) };
+        alimentacion::cortar(acpi, puerto, aparato).map(Some)
+    }
+
+    /// Le devuelve a `sonido` lo que soltó de la gráfica `i`.
+    fn devolver_sonidos(&mut self, i: usize) {
+        let sonidos = self.graficas.get_mut(i).map(|g| core::mem::take(&mut g.sonidos)).unwrap_or_default();
+        for d in sonidos {
+            self.devolver_sonido(d);
         }
     }
 
     /// Enciende una apagada y pide su controlador de nuevo: arranca en su hilo, y
     /// `evento::GRAFICAS` dice cuándo está.
     pub fn encender_grafica(&mut self, id: u32) -> Result<(), super::peticiones::Fallo> {
-        let Some(g) = self.graficas.iter_mut().find(|g| g.id == id) else {
+        let Some(i) = self.graficas.iter().position(|g| g.id == id) else {
             return Err(super::peticiones::Fallo::argumento(format!("no hay ninguna gráfica {}", id)));
         };
+        let g = &mut self.graficas[i];
         if !matches!(g.lugar, Lugar::Apagada(..)) {
             return Ok(());
         }
@@ -439,6 +483,8 @@ impl Servicio {
         // El aparato ya se soltó: aunque haya fallado, tomarlo otra vez lo reinicia.
         g.intentos = 1;
         g.proximo = Some(Instante::ahora());
+        // Con la alimentación puesta, `sonido` vuelve a tomar su función.
+        self.devolver_sonidos(i);
         self.avisar_grafica(id);
         Ok(hecho?)
     }
@@ -515,6 +561,7 @@ impl Servicio {
                         vigia: None,
                         durmio: false,
                         recortar: false,
+                        sonidos: Vec::new(),
                         intentos: 0,
                         proximo: None,
                     });
@@ -1025,12 +1072,17 @@ impl Servicio {
             }
         }
         for i in recortar {
-            let Some(g) = self.graficas.get(i) else { continue };
-            let Lugar::Apagada(a, _) = &g.lugar else { continue };
-            let (corte, linea) = self.cortar_alimentacion(a, &g.aparato);
-            notas.push(linea);
-            if let Lugar::Apagada(_, c) = &mut self.graficas[i].lugar {
-                *c = corte;
+            let Some(g) = self.graficas.get_mut(i) else { continue };
+            let nombre = g.aparato.clone();
+            match core::mem::replace(&mut g.lugar, Lugar::Quieta) {
+                Lugar::Apagada(a, _) => {
+                    let (corte, linea) = self.cortar_alimentacion(i, &a, &nombre);
+                    notas.push(linea);
+                    if let Some(g) = self.graficas.get_mut(i) {
+                        g.lugar = Lugar::Apagada(a, corte);
+                    }
+                }
+                otro => g.lugar = otro,
             }
         }
         notas.into_iter().for_each(|n| self.anotar_nota(n));

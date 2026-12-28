@@ -97,6 +97,8 @@ pub struct Conexion {
     pub canal: Canal,
     /// Para un programa cualquiera: toca, y no graba ni mueve lo de los demás.
     pub solo_tocar: bool,
+    /// Puede abrir la puerta de la gráfica: la primera y las que ella marque.
+    pub mando: bool,
 }
 
 /// Un `REVISAR` que espera a que terminen las cargas en curso.
@@ -266,7 +268,7 @@ impl Servicio {
             registro_energia: Vec::new(),
         };
         s.energia = s.oyente_de_energia();
-        s.agregar_conexion(canal, false).map_err(|e| ("PuertoObservar", e))?;
+        s.agregar_conexion(canal, false, true).map_err(|e| ("PuertoObservar", e))?;
         s.descubrir();
         Ok(s)
     }
@@ -295,12 +297,12 @@ impl Servicio {
         }
     }
 
-    pub fn agregar_conexion(&mut self, canal: Canal, solo_tocar: bool) -> Result<(), Error> {
+    pub fn agregar_conexion(&mut self, canal: Canal, solo_tocar: bool, mando: bool) -> Result<(), Error> {
         use nv::interfaz::{modo_espera, senales};
         let clave = self.siguiente_clave;
         self.puerto.observar(&canal, clave, senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL)?;
         self.siguiente_clave += 1;
-        self.conexiones.push(Conexion { clave, canal, solo_tocar });
+        self.conexiones.push(Conexion { clave, canal, solo_tocar, mando });
         Ok(())
     }
 

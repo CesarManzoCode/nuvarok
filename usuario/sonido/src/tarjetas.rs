@@ -166,7 +166,7 @@ pub struct Conocido {
     pub gid: u32,
     pub nombre: String,
     ruta: String,
-    direccion: u32,
+    pub direccion: u32,
     ids: (u16, u16),
     identidad: Identidad,
     modulo: String,

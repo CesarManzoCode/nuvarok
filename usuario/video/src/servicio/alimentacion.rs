@@ -7,8 +7,9 @@
 //! gráfica (y de las funciones de su mismo aparato, como su sonido) antes y la
 //! repone después. Aquí solo se decide cuándo se puede.
 //!
-//! No se corta si el puerto no tiene `_PR3`, si debajo de él cuelga algo más o
-//! si otra función de la gráfica tiene dueño: queda en D3 con alimentación.
+//! No se corta si el puerto no tiene `_PR3` o si debajo de él cuelga algo más;
+//! el sonido de la gráfica lo tiene que soltar antes `sonido`, y ninguna otra
+//! función suya puede tener dueño. Si no, queda en D3 con alimentación.
 
 use alloc::format;
 use alloc::string::String;
@@ -25,6 +26,8 @@ use nv::{Aparato, Error, Recurso, llamada};
 const ESPERA_D3FRIO: Duracion = Duracion::desde_ms(100);
 /// La clase PCI de los puentes.
 const CLASE_PUENTE: u8 = 0x06;
+/// Clase y subclase PCI de un controlador HD Audio.
+const CLASE_SONIDO: (u8, u8) = (0x04, 0x03);
 /// Lo que hace que el núcleo pueda cambiar la energía de un aparato ACPI.
 const GOBERNABLES: [&str; 4] = ["_PS0", "_PS3", "_PR0", "_PR3"];
 
@@ -36,7 +39,7 @@ pub struct Corte {
 }
 
 /// El puerto con `_PR3` del que cuelga una gráfica y lo que hay debajo.
-struct Puerto {
+pub struct Puerto {
     acpi: AparatoAcpi,
     nodos: Vec<InfoAparatoAcpi>,
     hijas: Vec<EntradaAparato>,
@@ -83,19 +86,38 @@ fn gobernables(recurso: &Recurso, p: &Puerto) -> Result<Vec<AparatoAcpi>, String
     Ok(salida)
 }
 
-/// Le quita la alimentación a la gráfica, ya sin controlador y en D3. `None` si
-/// la máquina no ofrece cómo (no es un fallo); el error dice por qué no se pudo.
-pub fn cortar(recurso: &Recurso, lista: &[EntradaAparato], grafica: &str, aparato: &Aparato) -> Result<Option<Corte>, String> {
+/// Si la gráfica trae una función de sonido.
+pub fn tiene_sonido(lista: &[EntradaAparato], grafica: &str) -> bool {
+    let Some(propia) = lista.iter().find(|e| e.es_pci() && e.nombre() == grafica) else { return false };
+    lista.iter().any(|e| {
+        e.es_pci() && e.direccion >> 3 == propia.direccion >> 3 && (e.clase, e.subclase) == CLASE_SONIDO
+    })
+}
+
+/// Si a esta gráfica se le puede cortar y las direcciones de las funciones de
+/// sonido suyas que hay que soltar antes. `None` si la máquina no ofrece cómo
+/// (no es un fallo); el error dice por qué no se puede.
+pub fn preparar(recurso: &Recurso, lista: &[EntradaAparato], grafica: &str) -> Result<Option<(Puerto, Vec<u32>)>, String> {
     let Some(p) = puerto(recurso, lista, grafica)? else { return Ok(None) };
+    let mut sonidos = Vec::new();
     for h in &p.hijas {
         // Los tres bits bajos de la dirección son la función.
         if h.direccion >> 3 != p.propia.direccion >> 3 || h.clase == CLASE_PUENTE {
             return Err(format!("del mismo puerto cuelga «{}», que también se apagaría", h.nombre()));
         }
         if h.direccion != p.propia.direccion && h.entregado() {
-            return Err(format!("«{}», otra función de la gráfica, tiene quien la maneje", h.nombre()));
+            if (h.clase, h.subclase) != CLASE_SONIDO {
+                return Err(format!("«{}», otra función de la gráfica, tiene quien la maneje", h.nombre()));
+            }
+            sonidos.push(h.direccion);
         }
     }
+    Ok(Some((p, sonidos)))
+}
+
+/// Le quita la alimentación a la gráfica, ya sin controlador, en D3 y con sus
+/// demás funciones sueltas.
+pub fn cortar(recurso: &Recurso, p: Puerto, aparato: &Aparato) -> Result<Corte, String> {
     let funciones = gobernables(recurso, &p)?;
     llamada::aparato_reinicio_propio(aparato.manija().en_bruto(), false).map_err(|e| mal("guardar su configuración PCI", e))?;
     let corte = Corte { puerto: p.acpi, funciones };
@@ -107,7 +129,7 @@ pub fn cortar(recurso: &Recurso, lista: &[EntradaAparato], grafica: &str, aparat
         .chain(core::iter::once(&corte.puerto))
         .try_for_each(|a| a.energia(energia::D3_FRIO).map_err(|e| mal(&format!("D3cold de {}", a.ruta()), e)));
     match hecho {
-        Ok(()) => Ok(Some(corte)),
+        Ok(()) => Ok(corte),
         Err(t) => match devolver(aparato, &corte) {
             Ok(()) => Err(t),
             Err(otro) => Err(format!("{}; y al deshacerlo, {}", t, otro)),

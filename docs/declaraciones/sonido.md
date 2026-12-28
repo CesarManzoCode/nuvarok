@@ -212,8 +212,13 @@ con las gráficas de Intel, `PUERTA_GRAFICA` entrega el canal de [video](video.m
 después de suspenderlas, y el reloj de pantalla se le pasa a la tarjeta que saca de él el reloj
 de su enlace. Si a una tarjeta le faltaba el códec de la gráfica, una vez por arranque o
 despertar, sin flujos abiertos, lo despierta y vuelve a enumerar. Cada aviso de conexión hace
-revisar las salidas. Sin puerta o si `video` muere, todo sigue como sin ella. No la admite la
-conexión que solo puede tocar.
+revisar las salidas, y uno de una gráfica que arrancó después vuelve a pedir el reloj y el códec
+que faltara. Sin puerta o si `video` muere, todo sigue como sin ella. Solo la abre una conexión
+**con mando**: la primera y las que ella marque (`conectar_con_mando`, la de `sistema`).
+
+Por ella `video` pide soltar el sonido de una gráfica que va a apagar: si no suena ni graba nada
+por él, se suelta la tarjeta y el gestor no la vuelve a tomar hasta que `video` la devuelve o
+cierra el canal; entonces se toma sola. Si no, se contesta por qué.
 
 Sin presencia la salida figura `utilizable = 0` y su aviso trae el valor crudo
 del sensor; `ABRIR` devuelve `NoSoportado` con ese texto.

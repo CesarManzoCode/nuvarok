@@ -2,8 +2,11 @@
 //! entre los servicios `video` y `sonido`. No es una conexión de video: el
 //! sonido pide y suelta la alimentación del audio, y la gráfica le avisa, por un
 //! segundo canal que da el sonido, qué salidas quedan con sonido y su ELD.
-//! `video` nunca llama a `sonido`: solo le escribe sin esperar.
+//! `video` nunca llama a `sonido`: solo le escribe sin esperar. Por ese segundo
+//! canal le pide además que suelte la función de sonido de una gráfica que va a
+//! apagar, y `sonido` contesta con una petición (`CEDIDO`).
 
+use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
@@ -20,6 +23,7 @@ const SUSCRIBIR: u32 = PRIMERA_ORDEN;
 const PEDIR: u32 = PRIMERA_ORDEN + 1;
 const SOLTAR: u32 = PRIMERA_ORDEN + 2;
 const DESPERTAR: u32 = PRIMERA_ORDEN + 3;
+const CEDIDO: u32 = PRIMERA_ORDEN + 4;
 
 /// La gráfica contesta `PEDIR` cuando termina de despertar.
 const PLAZO_PEDIR_MS: u32 = 8_000;
@@ -28,6 +32,8 @@ const MAX_ELD: usize = 256;
 
 const CONECTADA: u8 = 1;
 const DESCONECTADA: u8 = 2;
+const LIBERAR: u8 = 3;
+const DEVOLVER: u8 = 4;
 
 // --- El lado de `sonido` --------------------------------------------------------------------
 
@@ -60,6 +66,22 @@ impl Cliente {
         p.logico(si);
         self.enlace.pedir(DESPERTAR, &p, PLAZO_CORTO_MS).map(drop)
     }
+
+    /// Contesta a un `Mensaje::Liberar`: si soltó la función o por qué no.
+    pub fn cedido(&self, direccion: u32, resultado: &Result<(), String>) -> Result<(), Fallo> {
+        let mut p = Escritor::nuevo();
+        p.u32(direccion).logico(resultado.is_ok()).texto(resultado.as_ref().err().map_or("", String::as_str));
+        self.enlace.pedir(CEDIDO, &p, PLAZO_CORTO_MS).map(drop)
+    }
+}
+
+/// Lo que llega por el canal de avisos.
+pub enum Mensaje {
+    Salida(Aviso),
+    /// Soltar la función de sonido en esa dirección PCI y no volver a tomarla.
+    Liberar(u32),
+    /// Ya se puede volver a tomar.
+    Devolver(u32),
 }
 
 /// Lo que avisa la gráfica de una salida.
@@ -70,15 +92,22 @@ pub struct Aviso {
     pub salida: SalidaConSonido,
 }
 
-pub fn leer_aviso(datos: &[u8]) -> Result<Aviso, Fallo> {
+pub fn leer_aviso(datos: &[u8]) -> Result<Mensaje, Fallo> {
     let mut l = Lector::nuevo(datos);
     let tipo = l.u8()?;
+    if tipo == LIBERAR {
+        return Ok(Mensaje::Liberar(l.u32()?));
+    }
+    if tipo == DEVOLVER {
+        return Ok(Mensaje::Devolver(l.u32()?));
+    }
     let (grafica, conector, displayport) = (l.u32()?, l.u32()?, l.logico()?);
     let eld = l.bytes()?;
     if (tipo != CONECTADA && tipo != DESCONECTADA) || eld.len() > MAX_ELD {
         return Err(Fallo::protocolo("un aviso de la gráfica que no se entiende"));
     }
-    Ok(Aviso { grafica, conectada: tipo == CONECTADA, salida: SalidaConSonido { conector, displayport, eld: eld.to_vec() } })
+    let salida = SalidaConSonido { conector, displayport, eld: eld.to_vec() };
+    Ok(Mensaje::Salida(Aviso { grafica, conectada: tipo == CONECTADA, salida }))
 }
 
 // --- El lado de `video` ---------------------------------------------------------------------
@@ -90,12 +119,20 @@ pub fn armar_aviso(grafica: u32, conectada: bool, salida: &SalidaConSonido) -> V
     e.terminar()
 }
 
+/// Pide soltar (`liberar`) o dice que ya se puede volver a tomar la función.
+pub fn armar_liberar(direccion: u32, liberar: bool) -> Vec<u8> {
+    let mut e = Escritor::nuevo();
+    e.u8(if liberar { LIBERAR } else { DEVOLVER }).u32(direccion);
+    e.terminar()
+}
+
 /// Una petición de `sonido`.
 pub enum Pedido {
     Suscribir(Canal),
     Pedir,
     Soltar,
     Despertar(bool),
+    Cedido { direccion: u32, resultado: Result<(), String> },
 }
 
 pub fn leer_pedido(datos: &[u8], manijas: Vec<ManijaRecibida>) -> Result<Pedido, Fallo> {
@@ -109,6 +146,10 @@ pub fn leer_pedido(datos: &[u8], manijas: Vec<ManijaRecibida>) -> Result<Pedido,
         PEDIR => Pedido::Pedir,
         SOLTAR => Pedido::Soltar,
         DESPERTAR => Pedido::Despertar(p.logico()?),
+        CEDIDO => {
+            let (direccion, bien, motivo) = (p.u32()?, p.logico()?, p.texto()?);
+            Pedido::Cedido { direccion, resultado: if bien { Ok(()) } else { Err(motivo) } }
+        }
         otra => return Err(orden_desconocida(otra)),
     })
 }
