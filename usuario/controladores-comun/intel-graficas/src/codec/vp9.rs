@@ -24,11 +24,11 @@ use super::{Lector, Mesa, Salida};
 use crate::chip::{Chip, Familia};
 use crate::memoria::Bufer;
 
-const PIC_STATE: u32 = hcp(0x30);
-const SEGMENT_STATE: u32 = hcp(0x32);
+pub(super) const PIC_STATE: u32 = hcp(0x30);
+pub(super) const SEGMENT_STATE: u32 = hcp(0x32);
 
 /// Lo que ocupa el búfer de probabilidades.
-const PROBABILIDADES: usize = 2048;
+pub(super) const PROBABILIDADES: usize = 2048;
 /// Hasta aquí guarda un contexto un cuadro intra; lo de detrás es inter.
 const HASTA_INTER: usize = 1667;
 /// Hasta aquí guarda uno inter; detrás van las de los segmentos.
@@ -69,12 +69,43 @@ pub(crate) struct Vp9 {
     filas: [Option<Bufer>; 8],
 }
 
+/// El menor índice de cuantizador de VP9 y AV1 cuyo paso llega al del
+/// cuantizador `qp` de H.264, que se dobla cada 6 puntos. Los dos últimos no se
+/// usan: el controlador de Intel no los calcula bien en AV1.
+pub(super) fn indice_de(qp: u32) -> u32 {
+    // El paso de H.264 en las unidades de la tabla, un octavo, por dos.
+    const PASOS: [u32; 6] = [10, 11, 13, 14, 16, 18];
+    let paso = PASOS[(qp % 6) as usize] << (qp / 6).min(9);
+    AC_8[..254].iter().position(|&ac| 2 * u32::from(ac) >= paso).unwrap_or(253) as u32
+}
+
+/// El paso de la continua de un índice.
+pub(super) fn paso_de_continua(indice: u32, diez_bits: bool) -> u32 {
+    let tabla = if diez_bits { &DC_10 } else { &DC_8 };
+    u32::from(tabla[indice.min(255) as usize])
+}
+
 fn contexto_nuevo() -> [u8; PROBABILIDADES] {
     let mut c = [0; PROBABILIDADES];
     for (d, &o) in c.iter_mut().zip(&CONTEXTO) {
         *d = o;
     }
     c
+}
+
+/// El búfer de probabilidades de HCP con las de partida, las de un cuadro clave
+/// o las de uno inter.
+pub(super) fn probabilidades_de_partida(clave: bool) -> [u8; PROBABILIDADES] {
+    let mut c = contexto_nuevo();
+    if clave {
+        c[HASTA_INTER..HASTA_SEGMENTOS].copy_from_slice(&CONTEXTO_CLAVE);
+    }
+    c
+}
+
+/// El paso de la alterna de un índice, en 8 bits.
+pub(super) fn paso_de_alterna(indice: u32) -> u32 {
+    u32::from(AC_8[indice.min(255) as usize])
 }
 
 /// El cuantizador y los niveles de filtro de un segmento.

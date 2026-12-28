@@ -8,7 +8,7 @@
 //! no dependen de los números que ponga quien pide.
 
 mod cabecera;
-mod tablas;
+pub(super) mod tablas;
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -27,22 +27,22 @@ use crate::chip::Chip;
 use crate::memoria::Bufer;
 
 /// Una orden de AVP.
-const fn avp(cual: u32) -> u32 {
+pub(super) const fn avp(cual: u32) -> u32 {
     3 << 29 | 2 << 27 | 3 << 23 | cual << 16
 }
 
 const PIPE_MODE_SELECT: u32 = avp(0x00);
-const SURFACE_STATE: u32 = avp(0x01);
+pub(super) const SURFACE_STATE: u32 = avp(0x01);
 const PIPE_BUF_ADDR_STATE: u32 = avp(0x02);
-const IND_OBJ_BASE_ADDR_STATE: u32 = avp(0x03);
+pub(super) const IND_OBJ_BASE_ADDR_STATE: u32 = avp(0x03);
 /// `VD_CONTROL_STATE` para AVP.
 const CONTROL_STATE: u32 = avp(0x0a);
-const TILE_CODING: u32 = avp(0x15);
-const INTER_PRED_STATE: u32 = avp(0x12);
+pub(super) const TILE_CODING: u32 = avp(0x15);
+pub(super) const INTER_PRED_STATE: u32 = avp(0x12);
 const BSD_OBJECT: u32 = avp(0x20);
-const PIC_STATE: u32 = avp(0x30);
-const SEGMENT_STATE: u32 = avp(0x32);
-const INLOOP_FILTER_STATE: u32 = avp(0x33);
+pub(super) const PIC_STATE: u32 = avp(0x30);
+pub(super) const SEGMENT_STATE: u32 = avp(0x32);
+pub(super) const INLOOP_FILTER_STATE: u32 = avp(0x33);
 const VD_PIPELINE_FLUSH: u32 = orden_de(2, 7, 4, 0);
 
 /// Los cuadros que se guardan: los ocho huecos, el que se decodifica y el que sale.
@@ -52,7 +52,7 @@ const BALDOSAS: u32 = 64 * 64;
 
 /// Cómo crece cada búfer de filas con el cuadro (en líneas de 64 bytes).
 #[derive(Clone, Copy)]
-enum Regla {
+pub(super) enum Regla {
     /// Por superbloque del ancho máximo de una baldosa (4096).
     Linea,
     /// Por superbloque del ancho del cuadro.
@@ -68,10 +68,10 @@ enum Regla {
 
 /// (palabra en `PIPE_BUF_ADDR_STATE`, regla, factor, extra); factor y extra van
 /// por {8 bits, 8 bits y sb128, 10 bits, 10 bits y sb128}.
-type Fila = (usize, Regla, [u32; 4], [u32; 4]);
+pub(super) type Fila = (usize, Regla, [u32; 4], [u32; 4]);
 
 #[rustfmt::skip]
-const FILAS: [Fila; 35] = [
+pub(super) const FILAS: [Fila; 35] = [
     (62, Regla::Linea, [2, 4, 2, 4], [0; 4]),
     (65, Regla::Ancho, [2, 4, 2, 4], [0; 4]),
     (68, Regla::Linea, [2, 4, 4, 8], [0; 4]),
@@ -109,6 +109,36 @@ const FILAS: [Fila; 35] = [
     (170, Regla::Alto, [4, 8, 5, 10], [1; 4]),
     (173, Regla::Alto, [2, 4, 3, 5], [1; 4]),
 ];
+
+/// Las medidas de un cuadro de las que salen las de los búferes de filas, en
+/// superbloques.
+pub(super) struct Lados {
+    /// Lo más ancho que puede ser una baldosa.
+    pub linea: u64,
+    pub ancho: u64,
+    pub alto: u64,
+    /// En baldosas.
+    pub columnas: u64,
+    pub baldosas: u64,
+    /// Cuál de los cuatro juegos de factores.
+    pub juego: usize,
+}
+
+impl Lados {
+    /// Los bytes de uno de los búferes de `FILAS`.
+    pub fn bytes(&self, (_, regla, factor, extra): &Fila) -> u64 {
+        let (factor, extra) = (u64::from(factor[self.juego]), u64::from(extra[self.juego]));
+        let lineas = match regla {
+            Regla::Linea => self.linea * factor + extra,
+            Regla::Ancho => self.ancho * factor + extra,
+            Regla::Alto => self.alto * factor + extra,
+            Regla::Columnas => self.columnas * factor,
+            Regla::Baldosas => self.baldosas * factor,
+            Regla::Uno => factor,
+        };
+        lineas * 64
+    }
+}
 
 /// Un cuadro decodificado y lo que AVP dejó de él.
 #[derive(Default)]
@@ -501,16 +531,25 @@ fn superficie_avp(l: &mut Lote, cual: u32, f: &Forma) {
     o[2] = f.filas() | formato << 27;
 }
 
-/// Abre la tubería de AVP y elige decodificar AV1.
-fn abrir_tuberia(l: &mut Lote, chip: &Chip) {
-    l.orden(CONTROL_STATE, 3)[1] = 1;
+/// Abre la tubería de AVP y elige AV1; `modo` es lo demás de la palabra 1, cero
+/// al decodificar, y `adelanto`, cuánto se lee por adelantado del origen.
+pub(super) fn abrir_tuberia(l: &mut Lote, chip: &Chip, modo: u32, adelanto: u32) {
+    l.orden(CONTROL_STATE, 3)[1] = 1 | mfx::sin_ahorro_de_reloj(chip);
     l.palabra(MFX_WAIT);
     let o = l.orden(PIPE_MODE_SELECT, if chip.graficos >= 1255 { 7 } else { 6 });
-    o[1] = 2 << 5;
+    o[1] = 2 << 5 | modo;
+    if let Some(p) = o.get_mut(6) {
+        *p = adelanto;
+    }
     l.palabra(MFX_WAIT);
 }
 
-fn buferes(l: &mut Lote, chip: &Chip, direcciones: &[(usize, u64)]) {
+/// Las palabras de `AVP_TILE_CODING`.
+fn largo_de_baldosa(chip: &Chip) -> usize {
+    if chip.graficos >= 1255 { 7 } else { 6 }
+}
+
+pub(super) fn buferes(l: &mut Lote, chip: &Chip, direcciones: &[(usize, u64)]) {
     let largo = match chip.graficos {
         g if g >= 2000 => 215,
         g if g >= 1255 => 212,
@@ -601,25 +640,20 @@ impl Av1 {
     /// Los búferes de filas del tamaño del cuadro y dónde va cada uno.
     fn filas(&mut self, mesa: &mut Mesa<'_>, c: &Cabecera, s: &Secuencia, mi: (u32, u32)) -> Result<Vec<(usize, u64)>, Fallo> {
         let mib = if s.sb128 { 5 } else { 4 };
-        let (ancho, alto) = (u64::from(mi.0 >> mib), u64::from(mi.1 >> mib));
-        let linea = if s.sb128 { 32 } else { 64 };
         let columnas = u64::from(c.baldosas.columnas);
-        let baldosas = columnas * u64::from(c.baldosas.filas);
-        let k = usize::from(s.bits > 8) * 2 + usize::from(s.sb128);
+        let lados = Lados {
+            linea: if s.sb128 { 32 } else { 64 },
+            ancho: u64::from(mi.0 >> mib),
+            alto: u64::from(mi.1 >> mib),
+            columnas,
+            baldosas: columnas * u64::from(c.baldosas.filas),
+            juego: usize::from(s.bits > 8) * 2 + usize::from(s.sb128),
+        };
         let cuantos = if mesa.chip.graficos >= 1270 { FILAS.len() } else { FILAS.len() - 2 };
         let mut v = Vec::with_capacity(cuantos);
         self.filas.resize_with(FILAS.len(), || None);
-        for (&(palabra, regla, factor, extra), sitio) in FILAS.iter().zip(&mut self.filas).take(cuantos) {
-            let (factor, extra) = (u64::from(factor[k]), u64::from(extra[k]));
-            let lineas = match regla {
-                Regla::Linea => linea * factor + extra,
-                Regla::Ancho => ancho * factor + extra,
-                Regla::Alto => alto * factor + extra,
-                Regla::Columnas => columnas * factor,
-                Regla::Baldosas => baldosas * factor,
-                Regla::Uno => factor,
-            };
-            v.push((palabra, mesa.asegurar(sitio, (lineas * 64).next_multiple_of(4096))?));
+        for (fila, sitio) in FILAS.iter().zip(&mut self.filas).take(cuantos) {
+            v.push((fila.0, mesa.asegurar(sitio, lados.bytes(fila).next_multiple_of(4096))?));
         }
         Ok(v)
     }
@@ -715,7 +749,7 @@ impl Av1 {
         if chip.graficos < 1255 {
             self.rellenar(mesa, &mut l, &filas)?;
         }
-        abrir_tuberia(&mut l, chip);
+        abrir_tuberia(&mut l, chip, 0, 0);
         superficie_avp(&mut l, 0, &forma);
         if !c.intra() {
             // El 6 es el propio cuadro; del 7 al 13, LAST a ALTREF.
@@ -762,7 +796,7 @@ impl Av1 {
             filtros(&mut l, c);
             let ultima_columna = columna + 1 == t.columnas as usize;
             let ultima_fila = fila + 1 == t.filas as usize;
-            let o = l.orden(TILE_CODING, if chip.graficos >= 1270 { 7 } else { 6 });
+            let o = l.orden(TILE_CODING, largo_de_baldosa(chip));
             o[1] = n | trozo.en_grupo << 12 | trozo.grupo << 24;
             o[2] = x | y << 16;
             o[3] = x1.saturating_sub(x + 1) | y1.saturating_sub(y + 1) << 16;
@@ -779,8 +813,12 @@ impl Av1 {
             o[2] = trozo.desde;
         }
         // Vacía las cachés de la tubería y espera a que AVP acabe.
-        l.orden(CONTROL_STATE, 3)[2] = 1 << 2;
-        l.orden(VD_PIPELINE_FLUSH, 2)[1] = 1 << 4 | 1 << 5 | 1 << 20;
+        let o = l.orden(CONTROL_STATE, 3);
+        o[1] = mfx::sin_ahorro_de_reloj(mesa.chip);
+        o[2] = 1 << 2;
+        // En gen 12, AVP hecho y vaciado; desde DG2 esos bits son del HuC y basta
+        // el intérprete de órdenes libre.
+        l.orden(VD_PIPELINE_FLUSH, 2)[1] = 1 << 4 | if chip.graficos >= 1255 { 0 } else { 1 << 5 | 1 << 20 };
         mesa.ejecutar(mesa.motor, &l.palabras, "decodificar un cuadro AV1")?;
 
         actual.forma = Some(forma);
