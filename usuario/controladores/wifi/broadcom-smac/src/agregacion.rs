@@ -8,6 +8,7 @@ use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 
 use biblioteca::tiempo::monotonico;
+use controlador::Fallo;
 use controlador::familias::wifi::*;
 
 use crate::broadcom::Broadcom;

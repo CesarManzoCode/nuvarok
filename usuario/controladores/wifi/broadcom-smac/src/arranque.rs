@@ -87,6 +87,12 @@ impl Broadcom {
         d.patillas_al_microcodigo(banderas_de_placa & placa_con::AMPLIFICADOR != 0)?;
         d.valores_iniciales(&self.imagenes.iniciales);
         d.valores_iniciales(&self.imagenes.de_banda);
+        // Lo que el microcódigo de linux-firmware deja al equipo.
+        if self.imagenes.micro_al_reves {
+            d.repartir_colas();
+            d.escribir_compartida(shm::RAFAGA, 8);
+            d.escribir_compartida(shm::CAMBIO_DE_ANTENA, 10);
+        }
         d.marcas_del_nucleo(!0, TMS_RELOJ_MAC_FISICA)?;
         d.analogica(true);
         fisica.iniciar(d, canal)?;

@@ -110,6 +110,11 @@ pub mod shm {
     pub const FECHA_MICRO: u16 = 0x0004;
     pub const HORA_MICRO: u16 = 0x0006;
     pub const REV_NUCLEO: u16 = 0x0016;
+    /// Tramas que caben en una ráfaga y veces antes de probar la otra antena.
+    pub const RAFAGA: u16 = 0x0080;
+    pub const CAMBIO_DE_ANTENA: u16 = 0x005C;
+    /// Cuántos bloques tiene cada cola de envío.
+    pub const TAMANO_COLAS: u16 = 0x0098;
     pub const DTIM: u16 = 0x0012;
     pub const LARGO_BALIZA_0: u16 = 0x0018;
     pub const LARGO_BALIZA_1: u16 = 0x001A;
@@ -196,6 +201,9 @@ const CCS_PIDE_PLL_FISICA: u32 = 0x0000_0200;
 const CCS_HTAVAIL: u32 = 0x0002_0000;
 const CCS_HAY_PLL_NUCLEO: u32 = 0x0100_0000;
 const CCS_HAY_PLL_FISICA: u32 = 0x0200_0000;
+const COLA_DEFINICION: usize = 0x520;
+const COLA_DEFINICION_ALTA: usize = 0x52C;
+const ORDEN_DE_COLA: usize = 0x540;
 const CC_CHIPCTL_DIRECCION: u32 = 0x650;
 const CC_CHIPCTL_DATO: u32 = 0x654;
 const TIPO_N: u16 = crate::firmware::TIPO_N;
@@ -793,6 +801,27 @@ impl D11 {
 
     /// Escribe una tabla de valores iniciales: registros con su valor de 16 o
     /// 32 bits.
+    /// Reparte la memoria de envío entre las colas como lo espera el
+    /// microcódigo de `brcm/`, y se lo dice.
+    pub fn repartir_colas(&self) {
+        // Bloques de 256 bytes por cola: fondo, normal, video, voz, grupo y ATIM.
+        let bloques: [u16; 6] = if self.rev() == 24 { [9, 58, 22, 14, 14, 5] } else { [20, 192, 192, 21, 17, 5] };
+        let mut inicio = 6u16;
+        for (cola, &n) in bloques.iter().enumerate() {
+            let ultimo = inicio + n - 1;
+            let orden = 0x8000 | (cola as u16) << 8;
+            self.w16(ORDEN_DE_COLA, orden);
+            self.w16(COLA_DEFINICION, (inicio & 0xFF) | (ultimo & 0xFF) << 8);
+            self.w16(COLA_DEFINICION_ALTA, (inicio >> 8 & 1) | (ultimo >> 8 & 1) << 8);
+            self.w16(ORDEN_DE_COLA, orden);
+            inicio += n;
+        }
+        let [fondo, normal, video, voz, grupo, atim] = bloques;
+        for (i, v) in [normal, video, voz << 8 | fondo, atim << 8 | grupo].into_iter().enumerate() {
+            self.escribir_compartida(shm::TAMANO_COLAS + 2 * i as u16, v);
+        }
+    }
+
     pub fn valores_iniciales(&self, tabla: &[(u16, u32, bool)]) {
         for &(d, v, ancho32) in tabla {
             if ancho32 {
