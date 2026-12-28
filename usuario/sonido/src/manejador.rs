@@ -96,6 +96,8 @@ fn despachar(s: &mut Servicio, p: &Paquete) {
                 s.atender_listos();
             } else if p.tipo == paquete::SENAL && c == CLAVE_ENERGIA {
                 s.atender_energia();
+            } else if s.puerta_grafica.as_ref().is_some_and(|g| g.clave == c) {
+                s.atender_avisos_grafica();
             } else if p.tipo == paquete::SENAL && c < CLAVE_SALIDA {
                 s.atender_conexion(c);
             }

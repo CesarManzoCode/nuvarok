@@ -101,8 +101,9 @@ impl Servicio {
             operacion::CERRAR => self.op_cerrar(posicion, id, clave, &cabecera),
             operacion::INFORME => self.op_informe(posicion, id, &cabecera),
             operacion::SUSCRIBIR => self.op_suscribir(posicion, id, p.manijas),
-            operacion::CONECTAR => self.op_conectar(posicion, id, cabecera.valor == 1, p.manijas),
+            operacion::CONECTAR => self.op_conectar(posicion, id, cabecera.valor, p.manijas),
             operacion::ENERGIA => self.op_energia(posicion, id),
+            operacion::PUERTA_GRAFICA => self.op_puerta_grafica(posicion, id, p.manijas),
             operacion::REVISAR => self.op_revisar(posicion, id),
             operacion::ENTRADAS => self.op_entradas(posicion, id),
             operacion::ABRIR_CAPTURA => self.op_abrir_captura(posicion, id, clave, &cabecera),
@@ -208,10 +209,32 @@ impl Servicio {
         self.responder(posicion, id, Respuesta::default(), "", &[])
     }
 
-    fn op_conectar(&mut self, posicion: usize, id: u32, solo_tocar: bool, manijas: Vec<ManijaRecibida>) -> Result<(), Fallo> {
+    /// Responde antes de pedir nada a `video`: la corriente puede tardar.
+    fn op_puerta_grafica(&mut self, posicion: usize, id: u32, manijas: Vec<ManijaRecibida>) -> Result<(), Fallo> {
+        // Por ella se pide soltar el sonido de una gráfica que se apaga.
+        if !self.conexiones[posicion].mando {
+            return Err(Fallo::nuevo(Error::SinDerechos, "la puerta de la gráfica solo la abre quien manda en el servicio"));
+        }
         let canal = Self::canal_recibido(manijas)?;
-        let solo_tocar = solo_tocar || self.conexiones[posicion].solo_tocar;
-        self.agregar_conexion(canal, solo_tocar).map_err(|e| Fallo::nuevo(e, "PuertoObservar de la conexión nueva"))?;
+        self.abrir_puerta_grafica(canal)?;
+        self.responder(posicion, id, Respuesta::default(), "", &[])?;
+        if !self.en_reposo {
+            self.pedir_audio_grafica();
+            for ci in 0..self.tarjetas.len() {
+                self.buscar_codec_grafica(ci);
+            }
+        }
+        Ok(())
+    }
+
+    fn op_conectar(&mut self, posicion: usize, id: u32, valor: u32, manijas: Vec<ManijaRecibida>) -> Result<(), Fallo> {
+        let canal = Self::canal_recibido(manijas)?;
+        let solo_tocar = valor == 1 || self.conexiones[posicion].solo_tocar;
+        let mando = valor == 2;
+        if mando && !self.conexiones[posicion].mando {
+            return Err(Fallo::nuevo(Error::SinDerechos, "solo quien tiene el mando puede darlo"));
+        }
+        self.agregar_conexion(canal, solo_tocar, mando).map_err(|e| Fallo::nuevo(e, "PuertoObservar de la conexión nueva"))?;
         self.responder(posicion, id, Respuesta::default(), "", &[])
     }
 

@@ -30,7 +30,7 @@
 //! | `CERRAR` | `id` = flujo | — |
 //! | `INFORME` | `valor` = desde (byte) | `total` = bytes del informe, texto del trozo |
 //! | `SUSCRIBIR` | una manija de canal (copia) | —; un `EventoSalida` por mensaje |
-//! | `CONECTAR` | una manija de canal (copia); `valor` = 1: solo para tocar | —; ese canal queda como otra conexión; una de solo tocar no graba, no usa MIDI ni cambia volúmenes de las salidas |
+//! | `CONECTAR` | una manija de canal (copia); `valor` = 1: solo para tocar; 2: con mando, que puede `PUERTA_GRAFICA` (solo lo da una que lo tenga) | —; ese canal queda como otra conexión; una de solo tocar no graba, no usa MIDI ni cambia volúmenes de las salidas |
 //! | `ENERGIA` | — | 40 bytes de `biblioteca::energia::InformeEnergia` tras la cabecera |
 //! | `REVISAR` | — | `cantidad` = cambios vistos; vuelve a preguntar a cada pin |
 //! | `ENTRADAS` | — | `cantidad` × `Entrada` después del texto |
@@ -41,6 +41,7 @@
 //! | `MIDI_PUERTOS` | — | `cantidad` × `PuertoMidiInfo` después del texto |
 //! | `MIDI_ABRIR` | `id` = puerto | `valor` = puerto abierto |
 //! | `MIDI_ESCRIBIR` | `id` = puerto abierto, y los bytes tras la cabecera | `valor` = bytes aceptados |
+//! | `PUERTA_GRAFICA` | una manija de canal de `video` (`PUERTA_SONIDO`); no desde una conexión de solo tocar | —; el audio de las gráficas que lo necesitan va por ese canal |
 //! | `MIDI_LEER` | `id` = puerto abierto, `valor` = bytes como máximo | `valor` = bytes (tras el texto) |
 //!
 //! El flujo queda ligado a la conexión que lo abrió: al cerrarse la conexión,
@@ -64,6 +65,7 @@ mod manejador;
 mod mezcla;
 mod midi;
 mod peticiones;
+mod puerta_grafica;
 mod reposo;
 mod servicio;
 mod tarjetas;
@@ -114,6 +116,7 @@ pub mod operacion {
     pub const MIDI_ABRIR: u32 = 20;
     pub const MIDI_ESCRIBIR: u32 = 21;
     pub const MIDI_LEER: u32 = 22;
+    pub const PUERTA_GRAFICA: u32 = 23;
 }
 
 /// `Peticion::id` de `ABRIR` para seguir a la salida preferida.
@@ -584,6 +587,12 @@ impl Cliente {
         Ok(Contestado { respuesta, texto, resto: cuerpo[largo..].to_vec() })
     }
 
+    /// Le entrega el canal que `video` abrió para el audio de sus gráficas.
+    pub fn puerta_grafica(&self, canal: &Canal) -> Result<(), ErrorSonido> {
+        self.llamar(&Peticion { operacion: operacion::PUERTA_GRAFICA, ..Peticion::default() }, &[], Some(canal))?;
+        Ok(())
+    }
+
     /// Las salidas de audio de la máquina.
     pub fn salidas(&self) -> Result<Vec<Salida>, ErrorSonido> {
         let c = self.llamar(&Peticion { operacion: operacion::LISTAR, ..Peticion::default() }, &[], None)?;
@@ -752,6 +761,13 @@ impl Cliente {
     pub fn conectar_para_tocar(&self) -> Result<Cliente, ErrorSonido> {
         let (nuestro, suyo) = Canal::crear()?;
         self.llamar(&Peticion { operacion: operacion::CONECTAR, valor: 1, ..Peticion::default() }, &[], Some(&suyo))?;
+        Ok(Cliente::nuevo(nuestro))
+    }
+
+    /// Otra conexión con mando: es la de `sistema`.
+    pub fn conectar_con_mando(&self) -> Result<Cliente, ErrorSonido> {
+        let (nuestro, suyo) = Canal::crear()?;
+        self.llamar(&Peticion { operacion: operacion::CONECTAR, valor: 2, ..Peticion::default() }, &[], Some(&suyo))?;
         Ok(Cliente::nuevo(nuestro))
     }
 

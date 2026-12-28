@@ -41,7 +41,10 @@ el video, [I-126](../investigacion/externa/I-126.md). No se ha probado en ningun
 - **Autorrefresco** (PSR, PSR2 en el panel, Panel Replay desde Meteor Lake) solo con el perfil de
   ahorro y una imagen que no sea la del núcleo.
 - **Avisos.** Interrupciones de blanqueo (`Vsync`) y de conexión; si no hay vector, se sondea.
-  Sonido: ELD y aviso al códec HDA.
+  Sonido: ELD y aviso al códec HDA; a [sonido](sonido.md) le da, por la puerta del sonido de
+  [video](video.md), la conexión y el ELD de cada salida, el pozo del audio, el reloj de pantalla
+  y el despertar del códec ([I-134](../investigacion/externa/I-134.md); 2026-12-28, sin compilar
+  ni probar).
 - **Energía.** DMC cargado (sin estados DC), CDCLK repuesto al despertar, pozos según lo encendido,
   brillo del panel, suspender y reanudar. Hasta DG1, RC6 y frecuencia por registros; desde DG2 los
   lleva el GuC (SLPC y su reposo), y `fijar_perfil` se lo pide. Una tarjeta guarda su memoria antes
@@ -117,6 +120,7 @@ el video, [I-126](../investigacion/externa/I-126.md). No se ha probado en ningun
 | FBC, estados DC | apagados |
 | Girar y escalar planos | `NoSoportado` |
 | MIPI DSI | sus puertos no se manejan |
+| Audio en Gemini Lake con CDCLK por debajo de 192 MHz (no se cambia el reloj por él) | error al pedir la corriente, con la causa |
 | Temperaturas, ventiladores y consumo | `medidas` solo da relojes |
 | Entradas de solo lectura en gen11 y gen12 (el hardware falla con ellas) | el mapa queda con escritura |
 

@@ -93,6 +93,12 @@ máquina se apaga. El contrato con los programas está en `entorno::sistema`.
   gráfica, `sistema` crea un canal, le da un extremo a `video` y el otro a
   [camara](camara.md), que se arranca solo entonces. Su conexión con `video` es la única,
   con la primera, que puede pedirlo. (2026-12-28, escrito, sin compilar ni probar.)
+- **Audio por el cable de la gráfica**: al levantar, si [video](video.md) ofrece la puerta del
+  sonido (gráficas que la necesitan, o una dedicada con sonido), `sistema` crea un canal y da un
+  extremo a `video` y el otro a [sonido](sonido.md). Si no la ofrece, a `sonido` no se le dice
+  nada, y se vuelve a preguntar cada vez que `video` avisa `GRAFICAS`; al volver a levantar los
+  servicios se da de nuevo. Su conexión con `sonido` es la de mando. (2026-12-28,
+  escrito, sin compilar ni probar.)
 - **Cámaras**: `CANAL` `camara` da una conexión a nombre de quien la pide, nunca la del
   dueño ([E-389](../errores/E-389.md)). De cada programa se recuerda por cuenta de cuál
   corre: el primero de quienes lo lanzaron que no sea el intérprete, las aplicaciones ni el

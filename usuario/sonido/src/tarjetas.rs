@@ -112,6 +112,8 @@ pub struct TarjetaSrv {
     pub ahorrando: bool,
     /// Llegó mientras el sistema dormía: se arma al despertar.
     pub por_armar: bool,
+    /// Ya se volvió a enumerar buscando el códec de la gráfica.
+    pub enumerada: bool,
 }
 
 impl TarjetaSrv {
@@ -128,6 +130,7 @@ impl TarjetaSrv {
             modulo: c.modulo.clone(),
             ahorrando: false,
             por_armar: false,
+            enumerada: false,
         }
     }
 
@@ -163,7 +166,7 @@ pub struct Conocido {
     pub gid: u32,
     pub nombre: String,
     ruta: String,
-    direccion: u32,
+    pub direccion: u32,
     ids: (u16, u16),
     identidad: Identidad,
     modulo: String,
@@ -186,7 +189,7 @@ impl Suelto {
 /// El módulo de un códec del bus de una tarjeta que se está cargando.
 pub struct Carga {
     componente: u32,
-    ci: usize,
+    pub ci: usize,
     /// El turno de su tarjeta al pedirlo.
     turno: u32,
     puerto: u32,
@@ -415,6 +418,7 @@ impl Servicio {
         self.tomar_puertos_midi(ci);
         self.unir_sueltos(ci);
         self.refrescar(ci);
+        self.buscar_codec_grafica(ci);
     }
 
     // --- Códecs -------------------------------------------------------------------------------
@@ -538,6 +542,7 @@ impl Servicio {
         }
         self.recoger_fallos(ci);
         self.refrescar(ci);
+        self.buscar_codec_grafica(ci);
     }
 
     /// El puerto en que la tarjeta `ci` tiene cableado ese códec suelto.

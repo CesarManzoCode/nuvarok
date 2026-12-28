@@ -61,13 +61,16 @@ pub const RECURSO_MEMORIA_FISICA: &str = "memoria-fisica";
 /// Los puertos de E/S. No se llama como el de `buses`: en un `anfitrion` los
 /// recursos se reparten por su nombre.
 pub const RECURSO_PUERTOS: &str = "puertos-video";
+/// El ACPI, para quitarle la alimentación a una gráfica que no se usa.
+pub const RECURSO_ACPI: &str = "acpi-video";
 /// Cómo le llegan a un módulo en `Contexto::recursos`.
 pub const PUERTOS_DEL_MODULO: &str = "puertos";
 /// Los recursos que pide el manejador además del de energía.
-pub const RECURSOS: [(TipoRecurso, &str); 3] = [
+pub const RECURSOS: [(TipoRecurso, &str); 4] = [
     (TipoRecurso::Pantalla, RECURSO_PANTALLA),
     (TipoRecurso::MemoriaFisica, RECURSO_MEMORIA_FISICA),
     (TipoRecurso::PuertosEs, RECURSO_PUERTOS),
+    (TipoRecurso::Acpi, RECURSO_ACPI),
 ];
 /// Nombre del microcódigo en el paquete de arranque: `gpu-<nombre>.bin`.
 pub(crate) const PREFIJO_MICROCODIGO: &str = "gpu-";

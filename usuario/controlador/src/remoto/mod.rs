@@ -46,6 +46,7 @@ use crate::fallo::{Causa, Con, Fallo};
 
 pub mod acpi;
 pub mod anfitrion;
+pub mod audio_grafica;
 pub mod gpio;
 pub mod hid;
 pub mod i2c;

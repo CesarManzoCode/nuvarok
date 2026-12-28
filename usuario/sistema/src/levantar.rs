@@ -546,6 +546,19 @@ pub fn dar_almacen_impresion(primera: &Canal, archivos: &archivos::Cliente) -> R
     impresion::dar_almacen(primera, conexion_archivos(archivos)?)
 }
 
+/// Si alguna gráfica necesita avisarse con el sonido, le da a `sonido` el canal
+/// con `video` (`true`). En otro caso a `sonido` no se le habla.
+pub fn dar_puerta_sonido(video: &video::cliente::Cliente, sonido: &sonido::Cliente) -> Result<bool, String> {
+    let (de_video, de_sonido) = Canal::crear().map_err(|e| format!("CanalCrear: {} ({:?})", e.nombre(), e))?;
+    match video.puerta_sonido(&de_video) {
+        Ok(()) => {}
+        // Lo corriente: ninguna gráfica lo necesita.
+        Err(e) if e.error == nv::Error::NoSoportado => return Ok(false),
+        Err(e) => return Err(format!("video: {}", e.texto)),
+    }
+    sonido.puerta_grafica(&de_sonido).map(|()| true).map_err(|e| format!("sonido: {}", e.texto))
+}
+
 /// Si `video` ofrece el ISP de cámara de su gráfica, le da a `camara`, y solo a
 /// ella, el canal para usarlo. A `camara` se le habla solo en ese caso: hacerlo
 /// la arranca.

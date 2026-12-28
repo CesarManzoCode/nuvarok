@@ -3,7 +3,7 @@ id: video
 tipo: declaracion
 capa: pieza
 codigo: usuario/video/src/lib.rs, usuario/video/src/main.rs, usuario/video/src/servicio.rs, usuario/video/src/servicio/, usuario/video/src/protocolo.rs, usuario/video/src/protocolo/, usuario/video/src/cliente.rs, usuario/video/src/cliente/, usuario/video/src/codec.rs
-depende_de: [comun, biblioteca, administrador, controlador, catalogo, pantalla, aparatos, consola, llamadas, sonido]
+depende_de: [comun, biblioteca, acpi, administrador, controlador, catalogo, pantalla, aparatos, consola, llamadas, sonido]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-031, D-035, D-052]
 errores: [E-193, E-201, E-272, E-288]
 zonas_protegidas:
@@ -34,7 +34,8 @@ Investigación: [I-048](../investigacion/propia/I-048.md),
 `catalogo` (conexión con el [catálogo](catalogo.md)); `papel::RECURSO` `pantalla`
 (`PantallaObtener`, `PantallaCambiar`), `memoria-fisica` (la sombra del BIOS; se le da
 una copia a cada módulo en `Contexto::recursos`), `puertos-video` (los puertos de E/S; al
-módulo de una gráfica VGA, clase 03 subclase 00, le llega una copia como `puertos`) y `energia`; `papel::PROGRAMA`
+módulo de una gráfica VGA, clase 03 subclase 00, le llega una copia como `puertos`), `acpi-video` (el ACPI,
+para la alimentación de la que no se usa) y `energia`; `papel::PROGRAMA`
 `gpu-*.bin` (microcódigo de la Cezanne). Corre como programa propio o en el
 [anfitrion](anfitrion.md) si la gráfica comparte grupo de aislamiento con otro
 manejador; en la máquina de César la gráfica está sola en el suyo.
@@ -121,8 +122,39 @@ compilar ni probar.)
   gráfica, al despertar y tras un reinicio (`servicio/ajustes.rs`). Solo vale por una conexión
   **con mando**: la primera y las que salgan de ella pidiéndolo, que son `inicio` y `sistema`;
   `sistema` lo toma de las claves `grafica.*`, que piden super sudo.
-- `CORRIENTE` apaga una PCI que no sea la principal y que nadie use: suelta su módulo y la deja
-  en D3 con alimentación. Encenderla la arranca de nuevo.
+- `CORRIENTE` apaga una PCI que no sea la principal y que nadie use: suelta su módulo, la deja
+  en D3 y, si se puede, le quita la alimentación. Encenderla se la devuelve y la arranca de nuevo.
+
+### Sin alimentación (`servicio/alimentacion.rs`)
+(2026-12-28, escrito, sin compilar ni probar; [I-134](../investigacion/externa/I-134.md).)
+- Si el puerto PCIe del que cuelga directamente tiene `_PR3`, se guarda su configuración PCI (la
+  del núcleo para un reinicio propio, que incluye las demás funciones del mismo aparato) y se
+  pasan a D3cold por el ACPI las funciones de debajo y después el puerto. Al encender, al revés,
+  con 100 ms antes de tocar la configuración.
+- El sonido de la gráfica que tenga dueño se le pide antes a `sonido` por la puerta del sonido
+  (3 s de plazo) y se le devuelve al encenderla, o si el corte no sale. Si está sonando o
+  grabando algo por él, no se corta.
+- Se queda en D3 con alimentación, y el informe dice por qué, si debajo del puerto cuelga otro
+  aparato o un puente, si otra función que no es de sonido tiene dueño, o si `sonido` no la
+  suelta.
+- Para dormir se le devuelve y al despertar se le vuelve a quitar. Si devolverla falla, sigue
+  «apagada» y se puede pedir otra vez.
+- Si el servicio muere con una sin alimentación, el siguiente, habiendo más de una gráfica, mira
+  el puerto antes de tomarla y le devuelve la alimentación.
+
+### El sonido por el cable (`servicio/puerta_sonido.rs`)
+El audio HDMI/DisplayPort de las gráficas de Intel necesita a la gráfica
+([intel-graficas](intel-graficas.md), [ctl-video-intel-gen4](ctl-video-intel-gen4.md) en Haswell
+y Broadwell). `PUERTA_SONIDO` toma un canal aparte que solo habla
+`controlador::remoto::audio_grafica`: la gráfica avisa por salida la conexión, la desconexión y
+el ELD; [sonido](sonido.md) pide y suelta la corriente del audio y despierta al códec, y recibe el
+reloj de pantalla. Se ofrece si alguna gráfica en marcha implementa `sonido_grafica`, o si hay más
+de una gráfica y alguna trae su función de sonido; si no, `NoSoportado`. Lo pide `sistema` al
+levantar y de nuevo cada vez que se avisa `GRAFICAS`, hasta que la tiene. Por la misma puerta
+`video` pide que se suelte el sonido de una gráfica que va a apagar. Al dormir, la gráfica espera hasta 3 s a que el
+sonido suelte antes de suspenderse; al despertar no contesta una petición de corriente hasta haber
+reanudado. Si el sonido muere, se suelta lo pedido. (2026-12-28, escrito, sin compilar ni probar;
+[I-134](../investigacion/externa/I-134.md).)
 
 ### La cámara detrás de la gráfica (`servicio/puerta_isp.rs`)
 La cámara de algunos equipos AMD va al procesador de imagen de la gráfica
@@ -188,10 +220,15 @@ Textos del informe, operaciones nuevas del protocolo y plazos.
 - El módulo por catálogo y la pantalla del firmware: escritos el 2026-12-25, sin compilar
   ni probar.
 - Todo lo del 2026-12-26: sin compilar ni probar.
-- **Quitarle la alimentación a la dedicada** (`_PR3`, métodos de cada fabricante): se pierde su
-  configuración PCI y el núcleo no la repone desde ahí. Hoy `CORRIENTE` baja a D3 con
-  alimentación, y `apagada` gasta más que en otros sistemas. Lo que se conecte a una apagada
-  no se ve.
+- **Sin alimentación** (`CORRIENTE`), lo que queda en D3 con alimentación: la gráfica detrás de
+  puentes propios (AMD Navi: puerto, puente de subida, puente de bajada, gráfica), porque al
+  cortar se pierde la configuración de esos puentes y el núcleo no entrega puentes ni los repone
+  en un reinicio propio (pide cambiar la base); la que tiene con dueño una función que no es de
+  sonido (el USB y el UCSI de las NVIDIA con USB-C); el puerto compartido; la máquina sin `_PR3`
+  en el puerto. Los métodos `_DSM` de fabricante (Optimus, ATPX) no están. Sin probar qué hace el
+  núcleo en un puerto con ranura en caliente o con informe de errores al caer el enlace. Lo que
+  se conecte a una apagada no se ve.
+- Puerta del sonido: soltar la corriente no apaga los pozos.
 - Ningún programa del sistema dibuja todavía en una gráfica para mostrar en otra: `Puente` es
   para el que lo haga; el escritorio dibuja cada pantalla en la suya.
 - Conmutar el panel entre dos gráficas: el panel es de la que lo tenga cableado.

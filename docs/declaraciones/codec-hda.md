@@ -48,7 +48,8 @@ Investigación: [I-029](../investigacion/externa/I-029.md),
   de AMD lee por sus verbos altavoces, descriptores, monitor y retraso, y fija
   canales, ranuras, rampa y asignación; el infoframe lo arma la gráfica. Con
   presencia y sin descriptores supone PCM estéreo a 32, 44,1 y 48 kHz y 16 bits,
-  y lo dice. La gráfica la enciende [video](video.md).
+  y lo dice. La gráfica la enciende [video](video.md); las de Intel, además, le avisan
+  a [sonido](sonido.md) y le dan la corriente del códec por la puerta de la gráfica.
 - **Arreglos** (`arreglos.rs`): tabla `Arreglo` por códec (con máscara) y equipo
   (subsistema del códec, subsistema del controlador o fabricante): pines,
   verbos, coeficientes (máscara 0xffff: escribir sin leer), GPIO y conversores.
