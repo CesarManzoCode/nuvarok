@@ -131,6 +131,9 @@ pub struct Tasas {
     pub ldpc: bool,
     pub dcm: bool,
     pub he: bool,
+    /// La estación conforma haces: el firmware elige con qué tasa mandarle los
+    /// informes del canal (solo la miran los chips 802.11ax).
+    pub haz: bool,
     /// 0: 2,4 GHz, 1: 5 y 2: 6 (solo la miran los chips 802.11be).
     pub banda: u8,
 }
@@ -297,6 +300,19 @@ impl Firmware<'_> {
             | if t.he { 3 << 27 } else { 0 };
         let w3 = if t.he { 1 << 11 | 3 << 12 } else { 0 };
         let mut w = [w0, t.mascara as u32, (t.mascara >> 32) as u32 & 0x7fff_ffff, w3];
+        if t.haz && !self.par.chip.es_be() {
+            // El informe va con el modo de la estación (HE, VHT o HT) y su
+            // ancho, al MCS 5 de un flujo.
+            let modo: u32 = if t.modos & 1 << 4 != 0 {
+                3
+            } else if t.modos & 1 << 3 != 0 {
+                2
+            } else {
+                u32::from(t.modos & 1 << 2 != 0)
+            };
+            w[2] |= 1 << 31;
+            w[3] |= 1 << 8 | 5 << 16 | modo << 24 | u32::from(t.ancho & 7) << 29;
+        }
         // Los 802.11be añaden una quinta palabra con lo de EHT.
         let eht = self.par.chip.es_be().then(|| Firmware::palabras_de_tasas_be(t, &mut w));
         let carga: Vec<u8> = w.into_iter().chain(eht).flat_map(|v| v.to_le_bytes()).collect();

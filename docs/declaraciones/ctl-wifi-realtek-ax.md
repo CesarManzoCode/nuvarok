@@ -34,6 +34,9 @@ prepara el MAC, carga las tablas de banda base, radio y NCTL del archivo y calib
 - En marcha: ganancia automática (DIG) y la corrección de la predistorsión por
   temperatura.
 - Con el Bluetooth del mismo chip, el árbitro de hardware reparte la antena.
+- Conformado de haz, del lado que recibe: se anuncia en VHT (para una sola estación), HE y
+  EHT, y con una otra punta que conforma el MAC contesta sus sondeos con el informe del canal.
+  En todos los chips; en el 8922A, en cada enlace.
 - Fallos del chip (SER), por niveles: los leves los arregla el firmware y quedan dichos; los
   del MAC se curan reiniciando con él el envío y la recepción, sin perder la asociación (lo que
   estaba en vuelo se da por no entregado); si eso no termina, o el aviso es grave, el chip se
@@ -107,8 +110,11 @@ editan a mano.
   las balizas duplicadas (se supone que van en 20 MHz).
 - 8922D: un cambio de país rehace el filtro de CCK de 2,4 GHz al cambiar de canal, no antes.
 - 8922D: 160 MHz, dos enlaces y 4096-QAM, que sí hace el 8922A.
-- 8922A: el conformado de haz. El 8922AE-VS (10ec:892b) no se reconoce. Un adaptador USB 3
-  que se presenta como USB 2 no se cambia de modo (en ningún chip).
+- El 8922AE-VS (10ec:892b) no se reconoce. Un adaptador USB 3 que se presenta como USB 2 no
+  se cambia de modo (en ningún chip).
+- Conformado de haz: no se conforman haces propios (ningún chip manda sondeos); en VHT no se
+  anuncia la recepción para varias estaciones a la vez, porque el módulo no recibe los grupos;
+  no se deja de contestar cuando el tráfico es sobre todo de envío.
 - Con dos enlaces: la caída de uno solo no la detecta el módulo (la conexión la da por perdida
   el servicio); quitar o añadir enlaces sin volver a asociarse (reconfiguración) y el reparto
   de tráfico por TID entre ellos (TTLM) no están; el ajuste de ganancia por ruido (DIG) solo

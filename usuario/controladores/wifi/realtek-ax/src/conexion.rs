@@ -19,6 +19,7 @@ use crate::capacidades::{Cadenas, ESTACIONES, relleno_de, tasas_para};
 use crate::chip::Chip;
 use crate::descriptor::Sellado;
 use crate::envio::Destino;
+use crate::haz;
 use crate::puerto::{self, Puerto};
 use crate::red::{
     Asociada, CAMBIAR, CLIENTE_DEL_PUNTO, CREAR, Direcciones, Firmware, Mld, PAPEL_ESTACION, PAPEL_PUNTO,
@@ -636,6 +637,7 @@ impl Conexion {
         self.pasar_tasas(fw, m, 0, 1).con("pasar las tasas del segundo enlace")?;
         // El primero se queda con una sola cadena.
         self.pasar_tasas(fw, m, 0, 0)?;
+        haz::asociar(fw.r, true, 1, x)?;
         puerto::disparo_eht(fw.r, generacion == 1, 1)?;
         if enlace.color != 0 {
             puerto::color_bss(fw.r, true, enlace.color, enlace.aid, 1)?;
@@ -692,6 +694,7 @@ impl Conexion {
                 fw.olvidar_trama(TRAMAS + n)?;
             }
         }
+        haz::soltar(fw.r, true, 1);
         fw.abrir_banda(1, false)?;
         fw.dos_bandas(false)?;
         // El primero recupera sus dos cadenas.
@@ -721,6 +724,7 @@ impl Conexion {
         if self.multienlace() {
             fw.declarar_enlace(0, false)?;
         }
+        haz::soltar(fw.r, fw.par.chip.es_be(), 0);
         self.poner_puerto(fw, RED_NINGUNA)?;
         fw.tabla_asociada(&Asociada {
             macid: 0,
@@ -774,6 +778,7 @@ impl Conexion {
             fw.tabla_asociada(&tabla)?;
             fw.unir(&Papel { generacion: tabla.generacion, ..Self::papel_de(macid) }, true)?;
             self.direcciones(fw, Some(id), true)?;
+            haz::asociar(fw.r, fw.par.chip.es_be(), 0, enlace)?;
             return fw.tasas(&tasas).con("pasar las tasas al firmware");
         }
         self.poner_puerto(fw, RED_INFRAESTRUCTURA)?;
@@ -781,6 +786,7 @@ impl Conexion {
         fw.unir(&self.papel_propio(), true)?;
         self.direcciones(fw, None, true)?;
         fw.tasas(&tasas).con("pasar las tasas al firmware")?;
+        haz::asociar(fw.r, fw.par.chip.es_be(), 0, enlace)?;
         if fw.par.chip.es_be() {
             puerto::disparo_eht(fw.r, tabla.generacion == 1, 0)?;
         }

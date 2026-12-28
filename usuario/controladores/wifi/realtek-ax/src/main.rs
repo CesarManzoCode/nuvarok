@@ -32,6 +32,7 @@ mod efuse;
 mod encendido;
 mod enlace;
 mod envio;
+mod haz;
 mod iqk_8851b;
 mod iqk_8852a;
 mod iqk_8852b;

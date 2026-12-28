@@ -884,6 +884,7 @@ impl ControladorWifi for Radio {
                     seis: matches!(self.par.chip, Chip::R8852c | Chip::R8922a | Chip::R8922d),
                     be: self.par.chip.es_be(),
                     a_160: self.par.chip.ancho_maximo() >= 3,
+                    sin_ng16: matches!((self.par.chip, self.corte), (Chip::R8852a, 1) | (Chip::R8852b, 0)),
                     qam_4096: self.qam_4096,
                     dos_enlaces: self.dos_posibles(),
                 },
