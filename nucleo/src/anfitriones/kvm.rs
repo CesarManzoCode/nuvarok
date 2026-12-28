@@ -147,7 +147,7 @@ static ESPERAN: Candado<Esperas> = Candado::new(Esperas { dormidos: [0; ESPERAS]
 static DESPIERTA: ColaEspera = ColaEspera::nueva();
 /// Dirección física de las estructuras, 64 bytes por CPU; 0, sin reservar.
 static AUSENCIAS: AtomicU64 = AtomicU64::new(0);
-static VECTOR: Una<u8> = Una::nueva();
+static VECTOR: Una<u8> = Una::new();
 
 /// La estructura `kvm_vcpu_pv_apf_data` de una CPU: `flags` y `token`.
 fn ausencia_de(indice: usize) -> Option<(u64, &'static AtomicU32, &'static AtomicU32)> {
