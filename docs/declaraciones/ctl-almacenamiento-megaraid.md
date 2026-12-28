@@ -51,6 +51,9 @@ firmware. Sin mapa, los volúmenes se leen y escriben sin candado de región.
 Sin compilar ni probar (2026-12-28).
 
 ### Lo que falta
+- La vía rápida de los volúmenes está escrita y apagada (`LUGAR_PROPIO` en `adaptador.rs`):
+  todo volumen va por el firmware hasta comprobar en una tarjeta real el lugar que calcula
+  `mapa.rs`. La de los discos sueltos está puesta, porque no calcula lugar.
 - Vía rápida: los volúmenes con grupos de distinto número de discos, los que llevan
   protección PI, las escrituras de más de una franja en RAID 5 y 6 si el volumen no lo permite
   y las órdenes de más de 16 KiB a un NVMe van por el firmware. No se detectan lecturas

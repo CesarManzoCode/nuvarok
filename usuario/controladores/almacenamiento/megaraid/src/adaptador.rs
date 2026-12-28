@@ -97,6 +97,10 @@ pub struct Mega {
     quieta: bool,
 }
 
+/// Si el lugar en los discos de un volumen se calcula aquí. Apagado mientras no se
+/// compruebe en una tarjeta real: un cálculo malo escribiría en otro lugar.
+const LUGAR_PROPIO: bool = false;
+
 impl Mega {
     pub fn abrir(contexto: Contexto) -> Result<Mega, Fallo> {
         let Contexto { aparato, identidad, dato, avisos, diario, .. } = contexto;
@@ -446,6 +450,9 @@ impl Mega {
         }
         let id = p.asa as u8;
         if p.asa & ASA_VOLUMEN != 0 {
+            if !LUGAR_PROPIO {
+                return (Via::Firmware, None);
+            }
             let Some(mut c) = m.camino(self.modelo, u16::from(id), &t, p.largo, self.pares) else { return (Via::Firmware, None) };
             let disco = self.reparto.elegir(&mut c, &t);
             return (Via::Volumen(c, t), disco);
