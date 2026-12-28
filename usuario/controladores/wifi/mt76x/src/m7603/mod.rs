@@ -354,7 +354,7 @@ impl Chip {
         let objetivo = if objetivo & 0x40 != 0 { -((objetivo & 0x3f) as i16) } else { i16::from(objetivo) };
         let mayor = (0..14).map(|i| i16::from(con_signo(self.e(0xa0 + i)))).max().unwrap_or(0).max(0);
         let placa = objetivo + mayor;
-        let dbm = self.permitido(canal.primario).map(|(p, _)| p).unwrap_or(0);
+        let dbm = mediatek_wifi::aire::tope(self.region.as_ref(), canal);
         // Con dos cadenas cada una lleva 3 dB menos.
         let region = i16::from(dbm) * 2 - if self.antenas == 3 { 6 } else { 0 };
         placa.min(region).clamp(-64, 63) as i8

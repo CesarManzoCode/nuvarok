@@ -406,7 +406,7 @@ impl<M: Medio + LeerEeprom> Chip<M> {
 
     /// El máximo del canal en medios dBm.
     pub fn limite(&self, canal: &Canal) -> i8 {
-        let dbm = self.permitido(canal.primario).map(|(p, _)| p).unwrap_or(0);
+        let dbm = mediatek_wifi::aire::tope(self.region.as_ref(), canal);
         // Con dos antenas cada una lleva 3 dB menos.
         let reparto = if self.cero { 0 } else { 6 };
         (i16::from(dbm) * 2 - reparto).clamp(0, 63) as i8

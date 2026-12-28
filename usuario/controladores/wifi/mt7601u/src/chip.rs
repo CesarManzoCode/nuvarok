@@ -307,7 +307,7 @@ impl Chip {
 
     /// La potencia de fábrica del canal sin pasar del máximo (medios dBm).
     pub fn limitar_potencia(&self, canal: &Canal, fabrica: u8) -> u8 {
-        let dbm = self.permitido(canal.primario).map(|(p, _)| p).unwrap_or(0);
+        let dbm = mediatek_wifi::aire::tope(self.region.as_ref(), canal);
         fabrica.min((i16::from(dbm) * 2).clamp(0, 63) as u8)
     }
 

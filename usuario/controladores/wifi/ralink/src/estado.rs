@@ -197,7 +197,8 @@ impl Ralink {
             centro: u16::from(centro),
             ancho40,
             debajo: ancho40 && !canal.secundario_arriba(),
-            region: self.permitido(canal.primario).map(|(p, _)| p).unwrap_or(0),
+            // El menor de todo lo que ocupa el canal.
+            region: canal.de_20_mhz().iter().map(|m| self.permitido(*m).map(|(p, _)| p).unwrap_or(0)).min().unwrap_or(0),
         };
         self.chip.sintonizar(&s)?;
         self.canal = Some((*canal, s));
