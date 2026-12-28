@@ -61,7 +61,7 @@ fn resultado(codigo: u32) -> &'static str {
     }
 }
 
-pub(super) fn hablar(regs: &dyn Registros, buzon: (Reg, Reg, Reg), que: &str, mensaje: u32, argumento: u32) -> R<u32> {
+pub(crate) fn hablar(regs: &dyn Registros, buzon: (Reg, Reg, Reg), que: &str, mensaje: u32, argumento: u32) -> R<u32> {
     let (orden, dato, respuesta) = buzon;
     let esperar = |cuando: &str| -> R<u32> {
         let mut pasado = 0;

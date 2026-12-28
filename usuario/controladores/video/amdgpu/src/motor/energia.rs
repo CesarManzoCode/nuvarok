@@ -3,24 +3,16 @@
 //! reinicio de modo 2 de las integradas. Medir y los relojes son de `smu`.
 
 use super::perfil::Perfil;
-use crate::gpu::registros::Reg;
-use crate::interfaz::{Bloque, Falla, R, Registros};
+use crate::interfaz::{Falla, R, Registros};
+use crate::smu::energia::{Buzon, buzon, buzon_de};
+use crate::smu::v12::hablar;
 use alloc::format;
 use alloc::string::String;
 
-const PLAZO_US: u64 = 2_000_000;
-const BIEN: u32 = 1;
 /// Argumento del reinicio: modo 2, solo gráficos y cómputo.
 const MODO_2: u32 = 2;
 /// Argumento con el que la IMU enciende el motor y deja permitido el GFXOFF.
 const IMU_CON_GFXOFF: u32 = 1;
-
-/// Mensaje, argumento y respuesta.
-type Buzon = (Reg, Reg, Reg);
-
-const fn mp1(segmento: usize, registro: u32) -> Reg {
-    Reg(Bloque::Mp1, segmento, registro)
-}
 
 /// Los números de cada mensaje en una versión de la SMU.
 struct Mensajes {
@@ -34,8 +26,7 @@ struct Mensajes {
 
 /// Vega no apaga su motor gráfico: `None`.
 fn mensajes(p: &Perfil) -> Option<Mensajes> {
-    let comun = (mp1(0, 0x282), mp1(0, 0x292), mp1(0, 0x29a));
-    let en_uno = (mp1(1, 0x282), mp1(1, 0x292), mp1(1, 0x29a));
+    let comun = buzon_de(p.mp1);
     let m = |buzon, permitir, negar| Mensajes { buzon, permitir, negar, modo2: None, imu: None, copias: None };
     Some(match p.mp1 {
         (10, 0, _) => Mensajes { modo2: Some(0x1e), copias: Some(0xe), ..m(comun, 0x7, 0x8) },
@@ -44,53 +35,16 @@ fn mensajes(p: &Perfil) -> Option<Mensajes> {
         (11, 5, 0 | 2) => Mensajes { modo2: Some(0x14), ..m(comun, 0x1d, 0x1e) },
         (13, 0, 0 | 7 | 10) => m(comun, 0x28, 0x29),
         (13, 0, 1 | 3 | 8) => Mensajes { modo2: Some(0x11), ..m(comun, 0x19, 0x1a) },
-        (13, 0, 4 | 11) => Mensajes { modo2: Some(0x11), imu: Some(0x16), ..m(en_uno, 0x19, 0x1a) },
-        (13, 0, 5) => {
-            let suyo = (mp1(0, 0xea_e142), mp1(0, 0xea_e262), mp1(0, 0xea_e261));
-            Mensajes { modo2: Some(10), ..m(suyo, 22, 23) }
-        }
+        (13, 0, 4 | 11) => Mensajes { modo2: Some(0x11), imu: Some(0x16), ..m(comun, 0x19, 0x1a) },
+        (13, 0, 5) => Mensajes { modo2: Some(10), ..m(comun, 22, 23) },
         (14, 0, 0 | 1 | 4 | 5) => Mensajes { modo2: Some(0x11), imu: Some(0x16), ..m(comun, 0x19, 0x1a) },
-        (14, 0, 2 | 3) => m((mp1(1, 0x82), mp1(1, 0x92), mp1(1, 0x9a)), 0x28, 0x29),
+        (14, 0, 2 | 3) => m(comun, 0x28, 0x29),
         _ => return None,
     })
 }
 
 fn mandar(regs: &dyn Registros, buzon: Buzon, que: &str, mensaje: u32, argumento: u32) -> R<()> {
-    let (orden, dato, respuesta) = buzon;
-    let esperar = |cuando: &str| -> R<u32> {
-        let mut pasado = 0;
-        loop {
-            let v = respuesta.leer(regs);
-            if v != 0 {
-                return Ok(v);
-            }
-            if pasado >= PLAZO_US {
-                return Err(Falla::nueva(format!(
-                    "SMU: sin respuesta {cuando} «{que}» ({mensaje:#x}, argumento {argumento:#x}) en {PLAZO_US} us; último mensaje {:#x}",
-                    orden.leer(regs)
-                )));
-            }
-            regs.pausa_us(10);
-            pasado += 10;
-        }
-    };
-    esperar("antes de")?;
-    respuesta.escribir(regs, 0);
-    dato.escribir(regs, argumento);
-    orden.escribir(regs, mensaje);
-    match esperar("a")? {
-        BIEN => Ok(()),
-        r => {
-            let porque = match r {
-                0xff => "falló",
-                0xfe => "no conoce ese mensaje",
-                0xfd => "ahora no se puede",
-                0xfc => "está ocupada",
-                _ => "respuesta desconocida",
-            };
-            Err(Falla::nueva(format!("SMU: «{que}» ({mensaje:#x}, argumento {argumento:#x}) respondió {r:#x}: {porque}")))
-        }
-    }
+    hablar(regs, buzon, que, mensaje, argumento).map(drop)
 }
 
 /// Deja el motor gráfico encendido mientras se use. En las tarjetas, cuya SMU
@@ -147,5 +101,5 @@ pub fn modo2(regs: &dyn Registros, p: &Perfil) -> R<()> {
 
 /// En Vega 10 y 12, avisa de que la tarjeta entra en BACO.
 pub fn avisar_baco(regs: &dyn Registros, mensaje: u32) -> R<()> {
-    mandar(regs, (mp1(0, 0x282), mp1(0, 0x292), mp1(0, 0x29a)), "entrar en BACO", mensaje, 0)
+    mandar(regs, buzon(0), "entrar en BACO", mensaje, 0)
 }

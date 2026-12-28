@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 
 use controlador::familias::video::{Medidas, Perfil};
 
-use super::energia::{Buzon, TABLA_MEDIDAS_LARGO, VERSION, buzon};
+use super::energia::{Buzon, TABLA_MEDIDAS_LARGO, VERSION, buzon_de};
 use super::familias::{Campo, Familia, Frecuencias, Termico, familia};
 use super::v12::hablar;
 use super::video::CorrienteVideo;
@@ -51,6 +51,8 @@ struct Smu {
 }
 
 pub struct Tarjeta {
+    mp1: Version,
+    gc: Version,
     familia: Familia,
     smu: Option<Smu>,
     /// `CG_FDO_CTRL0` y `CTRL2` antes de tomar el ventilador.
@@ -58,39 +60,54 @@ pub struct Tarjeta {
     curva: Vec<(i32, u8)>,
 }
 
+fn desconocida(mp1: Version, gc: Version) -> Falla {
+    Falla::nueva(format!("no soportado: el procesador de energía {:?} con gráficos {:?}", mp1, gc))
+}
+
 impl Tarjeta {
     pub fn nueva(regs: &dyn Registros, memorias: &Memorias, mp1: Version, gc: Version) -> R<(Tarjeta, String)> {
-        let buzon = buzon(0);
-        let programa = hablar(regs, buzon, "versión", VERSION, 0);
-        let familia = familia(mp1, gc, *programa.as_ref().unwrap_or(&0)).ok_or_else(|| {
-            Falla::nueva(format!("no soportado: el procesador de energía {:?} con gráficos {:?}", mp1, gc))
-        })?;
-        let mut t = Tarjeta { familia, smu: None, antes: None, curva: Vec::new() };
-        let detalle = match programa {
-            Err(f) => format!(
+        let familia = familia(mp1, gc, 0).ok_or_else(|| desconocida(mp1, gc))?;
+        let mut t = Tarjeta { mp1, gc, familia, smu: None, antes: None, curva: Vec::new() };
+        let detalle = match t.conectar(regs, memorias) {
+            Some(Ok(d)) => d,
+            Some(Err(f)) => format!(
                 "{}: sensor de temperatura y ventilador; el procesador de energía no contesta ({}), hace falta que el PSP cargue su microcódigo",
                 t.familia.nombre, f
             ),
-            Ok(programa) => {
-                let interfaz = hablar(regs, buzon, "versión de la interfaz", 0x03, 0)?;
-                let bufer = memorias.reservar_video(TABLA_MEDIDAS_LARGO, 4096)?;
-                let potencia_fabrica = t
-                    .familia
-                    .mensajes
-                    .leer_potencia
-                    .and_then(|m| hablar(regs, buzon, "límite de consumo", m, 0).ok())
-                    .filter(|w| *w != 0);
-                t.smu = Some(Smu { buzon, bufer, potencia_fabrica });
-                format!(
-                    "{}: procesador de energía con programa {:#x}, interfaz {}, límite {} W",
-                    t.familia.nombre,
-                    programa,
-                    interfaz,
-                    potencia_fabrica.map_or_else(|| String::from("sin leer"), |w| format!("{}", w))
-                )
-            }
+            None => String::from(t.familia.nombre),
         };
         Ok((t, detalle))
+    }
+
+    /// Busca al procesador de energía si todavía no contestó. `None`: ya está.
+    pub(super) fn conectar(&mut self, regs: &dyn Registros, memorias: &Memorias) -> Option<R<String>> {
+        if self.smu.is_some() {
+            return None;
+        }
+        Some(self.buscar(regs, memorias))
+    }
+
+    fn buscar(&mut self, regs: &dyn Registros, memorias: &Memorias) -> R<String> {
+        let buzon = buzon_de(self.mp1);
+        let programa = hablar(regs, buzon, "versión", VERSION, 0)?;
+        // La disposición de sus medidas puede depender de la versión.
+        self.familia = familia(self.mp1, self.gc, programa).ok_or_else(|| desconocida(self.mp1, self.gc))?;
+        let interfaz = hablar(regs, buzon, "versión de la interfaz", 0x03, 0)?;
+        let bufer = memorias.reservar_video(TABLA_MEDIDAS_LARGO, 4096)?;
+        let potencia_fabrica = self
+            .familia
+            .mensajes
+            .leer_potencia
+            .and_then(|m| hablar(regs, buzon, "límite de consumo", m, 0).ok())
+            .filter(|w| *w != 0);
+        self.smu = Some(Smu { buzon, bufer, potencia_fabrica });
+        Ok(format!(
+            "{}: procesador de energía con programa {:#x}, interfaz {}, límite {} W",
+            self.familia.nombre,
+            programa,
+            interfaz,
+            potencia_fabrica.map_or_else(|| String::from("sin leer"), |w| format!("{}", w))
+        ))
     }
 
     fn termico(&self) -> Termico {

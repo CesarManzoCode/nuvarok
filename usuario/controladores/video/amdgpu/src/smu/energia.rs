@@ -20,19 +20,30 @@ use crate::gpu::registros::{Reg, sacar32};
 use crate::interfaz::{Bloque, Bufer, Falla, MemoriaVideo, R, Registros};
 
 /// Mensaje, argumento y respuesta.
-pub(super) type Buzon = (Reg, Reg, Reg);
+pub(crate) type Buzon = (Reg, Reg, Reg);
 
 const fn mp1(segmento: usize, registro: u32) -> Reg {
     Reg(Bloque::Mp1, segmento, registro)
 }
 
 /// C2PMSG 66, 82 y 90, el buzón de casi todas.
-pub(super) const fn buzon(segmento: usize) -> Buzon {
+pub(crate) const fn buzon(segmento: usize) -> Buzon {
     (mp1(segmento, 0x282), mp1(segmento, 0x292), mp1(segmento, 0x29a))
 }
 
 /// La 13.0.5 usa C2PMSG 2, 34 y 33, en otro lugar.
 const BUZON_13_0_5: Buzon = (mp1(0, 0xea_e142), mp1(0, 0xea_e262), mp1(0, 0xea_e261));
+
+/// El buzón por el que se le habla a cada procesador de energía.
+pub(crate) const fn buzon_de(mp1_version: Version) -> Buzon {
+    match mp1_version {
+        (13, 0, 4 | 11) => buzon(1),
+        (13, 0, 5) => BUZON_13_0_5,
+        // Navi 4x: los mismos C2PMSG, en otro segmento.
+        (14, 0, 2 | 3) => (mp1(1, 0x82), mp1(1, 0x92), mp1(1, 0x9a)),
+        _ => buzon(0),
+    }
+}
 
 pub(super) const VERSION: u32 = 2;
 pub(super) const TABLA_MEDIDAS_LARGO: usize = TABLA_LARGO;
@@ -151,6 +162,15 @@ impl Energia {
             }
             Fuente::Tarjeta(t) => t.jpeg(),
             Fuente::Raven => CorrienteVideo::Ninguna,
+        }
+    }
+
+    /// En una tarjeta, con su procesador de energía recién puesto en marcha:
+    /// vuelve a buscarlo. `None`: no había nada que buscar.
+    pub fn reconectar(&mut self, regs: &dyn Registros, memorias: &Memorias) -> Option<R<String>> {
+        match &mut self.0 {
+            Fuente::Tarjeta(t) => t.conectar(regs, memorias),
+            _ => None,
         }
     }
 
