@@ -2,7 +2,7 @@
 
 use alloc::vec::Vec;
 
-use controlador::familias::wifi::{Banda, CanalChip, limite, mhz_de};
+use controlador::familias::wifi::{Banda, Canal, CanalChip, Region, limite, mhz_de};
 
 use crate::bytes::Escritor;
 
@@ -27,6 +27,23 @@ pub fn canales(banda: Banda, potencia: i8) -> Vec<CanalChip> {
             limites: if mhz == 2484 { limite::SIN_40_ABAJO | limite::SIN_40_ARRIBA | limite::SIN_HE } else { 0 },
         })
         .collect()
+}
+
+/// El tope del país (dBm PIRE) de todo lo que ocupa el canal: el menor de sus
+/// trozos de 20 MHz. Sin región puesta, 20; si el primario no está en ella, 0.
+pub fn tope(region: Option<&Region>, canal: &Canal) -> i8 {
+    let Some(r) = region else { return 20 };
+    let Some(primario) = r.canales.iter().find(|c| c.mhz == canal.primario) else { return 0 };
+    let (bajo, alto) = canal.bordes();
+    let dentro = |m: u16| (m > bajo && m < alto) || (canal.centro2 != 0 && m.abs_diff(canal.centro2) < 40);
+    r.canales.iter().filter(|c| dentro(c.mhz)).map(|c| c.potencia_max).fold(primario.potencia_max, i8::min)
+}
+
+/// Lo que puede sacar cada cadena, en medios dBm, para que entre todas no pasen
+/// de `tope`: 3 dB menos con dos, 4,5 con tres, 6 con cuatro, 7 con cinco.
+pub fn por_cadena(tope: i8, cadenas: u8) -> i8 {
+    let suman = [0i16, 6, 9, 12, 14][usize::from(cadenas.clamp(1, 5) - 1)];
+    (i16::from(tope) * 2 - suman).clamp(-64, 63) as i8
 }
 
 /// El elemento `HT Capabilities` (802.11-2020, 9.4.2.55).

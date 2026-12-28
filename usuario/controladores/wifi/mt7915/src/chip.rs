@@ -381,10 +381,19 @@ impl Chip {
         let Some(radio) = self.radios[usize::from(n & 1)] else { return Ok(n) };
         let cuerpo = ordenes::canal(canal, n, radio.cadenas, radio.cadenas, motivo);
         self.ext(id::CANAL, &cuerpo).map_err(|f| f.en("cambiar de canal"))?;
+        self.limitar_potencia(n, canal)?;
         if let Some(r) = self.radios[usize::from(n & 1)].as_mut() {
             r.canal = Some(*canal);
         }
         Ok(n)
+    }
+
+    /// El tope del país para ese canal, tasa por tasa: el firmware saca lo
+    /// menor entre esto y lo calibrado.
+    pub fn limitar_potencia(&mut self, n: u8, canal: &Canal) -> Result<(), Fallo> {
+        let Some(radio) = self.radios[usize::from(n & 1)] else { return Ok(()) };
+        let tope = aire::por_cadena(aire::tope(self.region.as_ref(), canal), radio.cadenas);
+        self.ext(id::POTENCIA, &ordenes::limites_por_tasa(n, tope)).map_err(|f| f.en("poner el tope de potencia"))
     }
 
     pub fn encender_radio(&mut self) -> Result<(), Fallo> {
@@ -396,6 +405,8 @@ impl Chip {
             self.ext(id::PROTECCION, &ordenes::umbral_rts(n, self.rts))?;
             let Some(canal) = Canal::de_20(if radio.g2 { 2412 } else { 5180 }) else { continue };
             let cuerpo = ordenes::canal(&canal, n, radio.cadenas, radio.mascara(), ordenes::CAMBIO_NORMAL);
+            self.ext(id::POTENCIA, &ordenes::activar_limites(n)).map_err(|f| f.en("activar el tope de potencia"))?;
+            self.limitar_potencia(n, &canal)?;
             self.ext(id::RUTA_RX, &cuerpo).map_err(|f| f.en("preparar la recepción"))?;
         }
         self.encendida = true;

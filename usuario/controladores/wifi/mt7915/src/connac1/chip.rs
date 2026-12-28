@@ -357,11 +357,8 @@ impl Chip {
 
     /// Potencia por cadena en medios dBm: la de la región menos lo que suman
     /// las antenas.
-    fn potencia(&self, mhz: u16) -> u8 {
-        let tope = self.region.as_ref().and_then(|x| x.canales.iter().find(|c| c.mhz == mhz)).map(|c| c.potencia_max);
-        let total = i16::from(tope.unwrap_or(17).clamp(0, 30)) * 2;
-        let suman = [0i16, 6, 9, 12][usize::from(self.cadenas.clamp(1, 4) - 1)];
-        (total - suman).clamp(0, 63) as u8
+    fn potencia(&self, canal: &Canal) -> u8 {
+        aire::por_cadena(aire::tope(self.region.as_ref(), canal), self.cadenas).max(0) as u8
     }
 
     fn tiempos(&mut self, canal: &Canal) {
@@ -384,7 +381,7 @@ impl Chip {
         if !self.sirve(canal.banda) {
             return Err(Fallo::no_soportado(&format!("el canal de {} MHz", canal.primario)));
         }
-        let cuerpo = ordenes::canal(canal, self.es_7663(), self.cadenas, motivo, self.potencia(canal.primario));
+        let cuerpo = ordenes::canal(canal, self.es_7663(), self.cadenas, motivo, self.potencia(canal));
         self.ext(CANAL, &cuerpo).map_err(|f| f.en("cambiar de canal"))?;
         self.canal = Some(*canal);
         self.tiempos(canal);
@@ -400,7 +397,7 @@ impl Chip {
         self.ext(MAC, &comunes::mac(0, true)).map_err(|f| f.en("encender el MAC"))?;
         self.ext(PROTECCION, &comunes::umbral_rts(0, self.rts))?;
         let canal = self.canal_de_fabrica().ok_or_else(|| Fallo::no_soportado("un equipo sin banda que servir"))?;
-        let cuerpo = ordenes::canal(&canal, self.es_7663(), self.cadenas, ordenes::CAMBIO_NORMAL, self.potencia(canal.primario));
+        let cuerpo = ordenes::canal(&canal, self.es_7663(), self.cadenas, ordenes::CAMBIO_NORMAL, self.potencia(&canal));
         self.ext(RUTA_RX, &cuerpo).map_err(|f| f.en("preparar la recepción"))?;
         self.sintonizar(&canal, ordenes::CAMBIO_NORMAL)?;
         self.ext(id::POTENCIA, &ordenes::potencia_por_tasa())?;

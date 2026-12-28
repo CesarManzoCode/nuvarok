@@ -18,6 +18,7 @@ pub mod id {
     pub const REGISTRO: u16 = 0x0d;
     pub const CHIP: u16 = 0x0e;
     pub const TRADUCCION_RX: u16 = 0x12;
+    pub const POTENCIA: u16 = 0x2b;
     pub const EFUSE: u16 = 0x2d;
     pub const CANAL: u16 = 0x34;
     pub const TERMICO: u16 = 0x35;
@@ -211,6 +212,27 @@ pub fn canal(etiqueta: u16, c: &Canal, banda: u8, cadenas_tx: u8, mascara_rx: u8
     e.ceros(4).le16(etiqueta).le16(76);
     e.u8(c.numero()).u8(centro).u8(ancho_mcu(c.ancho)).u8(cadenas_tx).u8(rx).u8(motivo).u8(banda).u8(segundo);
     e.le16(0).u8(de_radio).u8(0).le32(0).u8(0).u8(0).u8(0).ceros(53);
+    e.fin()
+}
+
+/// Activa los límites de potencia por tasa de la radio `banda`.
+pub fn activar_limites(banda: u8) -> Vec<u8> {
+    let mut e = Escritor::nuevo();
+    e.ceros(4).le16(0).le16(8).u8(0).u8(1).u8(banda).u8(0);
+    e.fin()
+}
+
+/// Valores de tasa de la tabla de límites y largo total, con los de camino.
+const TASAS_CON_LIMITE: usize = 417;
+const LARGO_DE_LIMITES: usize = 494;
+
+/// El límite de cada tasa de la radio, en medios dBm por cadena: CCK, OFDM,
+/// HT, VHT, HE y EHT. Los valores por camino, que no se usan, van a cero.
+pub fn limites_por_tasa(banda: u8, tope: i8) -> Vec<u8> {
+    let mut e = Escritor::nuevo();
+    // El largo cuenta desde la etiqueta.
+    e.ceros(4).le16(4).le16((7 + LARGO_DE_LIMITES) as u16).u8(4).u8(0).u8(banda);
+    e.bytes(&[tope as u8; TASAS_CON_LIMITE]).ceros(LARGO_DE_LIMITES - TASAS_CON_LIMITE);
     e.fin()
 }
 

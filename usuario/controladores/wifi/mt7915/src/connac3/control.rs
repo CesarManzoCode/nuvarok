@@ -591,6 +591,13 @@ impl ControladorWifi for Chip {
 
     fn fijar_region(&mut self, region: &Region) -> Result<(), Fallo> {
         self.region = Some(region.clone());
+        if self.encendida {
+            for n in 0..RADIOS as u8 {
+                if let Some(canal) = self.radio(n).and_then(|r| r.canal) {
+                    self.limitar_potencia(n, &canal)?;
+                }
+            }
+        }
         Ok(())
     }
 

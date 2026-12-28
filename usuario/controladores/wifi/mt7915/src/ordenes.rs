@@ -22,6 +22,7 @@ pub mod id {
     pub const TRADUCCION_RX: u8 = 0x47;
     pub const RUTA_RX: u8 = 0x4e;
     pub const EFUSE_LIBRE: u8 = 0x4f;
+    pub const POTENCIA: u8 = 0x58;
 }
 
 /// Tipos de conexión: rol y red de infraestructura.
@@ -509,6 +510,19 @@ pub fn canal(c: &Canal, banda: u8, flujos: u8, antenas_rx: u8, motivo: u8) -> Ve
     let mut e = Escritor::nuevo();
     e.u8(c.numero()).u8(centro).u8(ancho_mcu(c.ancho)).u8(flujos).u8(antenas_rx).u8(motivo).u8(banda).u8(segundo);
     e.le16(0).u8(banda_de_radio).u8(0).le32(0).ceros(3).ceros(57);
+    e.fin()
+}
+
+/// Activa los límites de potencia por tasa de la radio `banda`.
+pub fn activar_limites(banda: u8) -> [u8; 4] {
+    [0, 1, banda, 0]
+}
+
+/// El límite de cada tasa de la radio, en medios dBm por cadena: CCK (4), OFDM
+/// (8), HT (8 y 9), VHT (4 anchos de 12) y HE (7 unidades de 12).
+pub fn limites_por_tasa(banda: u8, tope: i8) -> Vec<u8> {
+    let mut e = Escritor::nuevo();
+    e.u8(4).u8(0).u8(banda).bytes(&[tope as u8; 161]);
     e.fin()
 }
 

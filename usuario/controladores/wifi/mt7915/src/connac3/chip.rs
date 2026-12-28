@@ -507,10 +507,19 @@ impl Chip {
         let n = self.radio_de(canal.banda).ok_or_else(|| Fallo::no_soportado(&format!("el canal de {} MHz", canal.primario)))?;
         self.mandar_canal(ordenes::CANAL_CONMUTAR, canal, n, motivo)?;
         self.mandar_canal(ordenes::CANAL_RECEPCION, canal, n, motivo)?;
+        self.limitar_potencia(n, canal)?;
         if let Some(r) = self.radios.get_mut(usize::from(n)).and_then(Option::as_mut) {
             r.canal = Some(*canal);
         }
         Ok(n)
+    }
+
+    /// El tope del país para ese canal, tasa por tasa: el firmware saca lo
+    /// menor entre esto y lo calibrado.
+    pub fn limitar_potencia(&mut self, n: u8, canal: &Canal) -> Result<(), Fallo> {
+        let Some(radio) = self.radio(n) else { return Ok(()) };
+        let tope = aire::por_cadena(aire::tope(self.region.as_ref(), canal), radio.cadenas);
+        self.uni(id::POTENCIA, &ordenes::limites_por_tasa(n, tope)).map_err(|f| f.en("poner el tope de potencia"))
     }
 
     pub fn encender_radio(&mut self) -> Result<(), Fallo> {
@@ -526,6 +535,8 @@ impl Chip {
             };
             let Some(canal) = Canal::de_20(mhz) else { continue };
             self.mandar_canal(ordenes::CANAL_RECEPCION, &canal, n, ordenes::CAMBIO_NORMAL)?;
+            self.uni(id::POTENCIA, &ordenes::activar_limites(n)).map_err(|f| f.en("activar el tope de potencia"))?;
+            self.limitar_potencia(n, &canal)?;
             // Protección térmica: cuánto puede transmitir en cada nivel y a
             // qué temperaturas entra.
             for nivel in 0..4u8 {
