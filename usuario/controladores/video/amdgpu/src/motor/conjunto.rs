@@ -520,6 +520,8 @@ impl Conjunto {
             sdma::reiniciar(&self.acceso());
             self.arrancar_copias();
             String::from("motor de copias reiniciado")
+        } else if self.perfil().gen_ == Gen::G12 {
+            self.reiniciar_cola(motor)
         } else {
             self.reiniciar_grafico()
         };
@@ -632,7 +634,7 @@ impl Conjunto {
     fn sacar_cola(&self, motor: Motor) -> R<()> {
         let a = self.acceso();
         match (&self.mes, motor) {
-            (Some(mes), _) => mes.desconectar_motor(&a, motor, self.generacion.campana(motor)),
+            (Some(mes), _) => mes.desconectar_motor(&a, motor, self.generacion.campana(motor), false),
             (None, Motor::Computo) if a.gen_ == Gen::G9 => computo::parar(a.regs, Lugar::default()).map(|_| ()),
             (None, Motor::Computo) => colas::retirar_trabajos(&a).map(|_| ()),
             // El anillo gráfico no es una cola: se detiene con su procesador.
@@ -640,9 +642,40 @@ impl Conjunto {
         }
     }
 
+    /// RDNA 4: reinicia la cola de un motor y la conecta otra vez, sin tocar la
+    /// del otro.
+    fn reiniciar_cola(&self, motor: Motor) -> String {
+        let (a, anillo, etapa) = (self.acceso(), self.motor(motor), nombre_etapa(motor));
+        anillo.poner_vivo(false);
+        let hecho = (|| -> R<&'static str> {
+            let (cola, tuberia) = gfx::reinicios_por_cola(&self.microcodigo)?;
+            let Some(mes) = self.mes.as_ref().filter(|_| cola && self.etapa_bien(PLANIFICADOR)) else {
+                return Err(Falla::nueva("su microcódigo no sabe reiniciar una cola"));
+            };
+            let vmids = (0..16).filter(|&v| anillo.ocupa(v)).fold(0, |m, v| m | 1 << v);
+            let hecho = gfx::reiniciar_cola(&a, motor, vmids, tuberia)?;
+            mes.desconectar_motor(&a, motor, self.generacion.campana(motor), true)?;
+            Ok(hecho)
+        })();
+        match hecho {
+            Ok(s) => {
+                self.etapa(etapa, &[], || if motor == Motor::Graficos { self.levantar_graficos() } else { self.levantar_computo() });
+                anillo.poner_vivo(self.etapa_bien(etapa));
+                String::from(s)
+            }
+            Err(e) => {
+                self.etapa(etapa, &[], || Err(e.clone()));
+                format!("no se pudo reiniciar: {e}")
+            }
+        }
+    }
+
     /// Reinicia gráficos y cómputo y los vuelve a arrancar.
     fn reiniciar_grafico(&self) -> String {
         let a = self.acceso();
+        if a.gen_ == Gen::G12 {
+            return format!("{}; {}", self.reiniciar_cola(Motor::Computo), self.reiniciar_cola(Motor::Graficos));
+        }
         self.graficos.poner_vivo(false);
         self.computo.poner_vivo(false);
         let mut s = String::new();

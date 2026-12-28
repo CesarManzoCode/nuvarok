@@ -10,7 +10,7 @@ use super::tablas::gc;
 use crate::gpu::anillo::{AnilloMotor, CAMPANA_GRAFICOS, CAMPANA_ULTIMA_COMPUTO, LARGO};
 use crate::gpu::paquetes::pm4;
 use crate::gpu::registros::poner32;
-use crate::interfaz::{Anillo, Bufer, Falla, Microcodigo, R};
+use crate::interfaz::{Anillo, Bufer, Falla, Microcodigo, Motor, R};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -463,7 +463,8 @@ pub fn matar_trabajo(a: &Acceso, vmid: u32) -> R<()> {
 }
 
 /// Reinicia los procesadores de órdenes y las tuberías. Deja todo detenido: hay
-/// que volver a dar de alta las colas. RDNA 4 no tiene este reinicio.
+/// que volver a dar de alta las colas. RDNA 4 no tiene este reinicio: ahí va
+/// cola por cola (`reiniciar_cola`).
 pub fn reiniciar(a: &Acceso, rs64: bool) -> R<String> {
     match a.gen_ {
         Gen::G9 => Ok(crate::gfx::v9::grafico::reiniciar(a.regs)),
@@ -479,7 +480,7 @@ pub fn reiniciar(a: &Acceso, rs64: bool) -> R<String> {
             Ok(format!("CP y tuberías reiniciados; antes GRBM_STATUS={:#x}, GRBM_STATUS2={:#x}", ocupado.0, ocupado.1))
         }
         Gen::G11 => reiniciar_rdna3(a, rs64),
-        Gen::G12 => Err(Falla::nueva("RDNA 4 no reinicia solo el motor gráfico: hay que reiniciar la tarjeta")),
+        Gen::G12 => Err(Falla::nueva("RDNA 4 no reinicia el motor gráfico entero")),
     }
 }
 
@@ -551,6 +552,68 @@ fn reiniciar_rdna3(a: &Acceso, rs64: bool) -> R<String> {
     modo_seguro(a, false)?;
     v?;
     Ok("CP y tuberías reiniciados con sus colas retiradas".into())
+}
+
+/// Qué reinicios de RDNA 4 sabe hacer su microcódigo: de una cola y de la
+/// tubería gráfica.
+pub fn reinicios_por_cola(todos: &[Microcodigo]) -> R<(bool, bool)> {
+    let v = |papel| microcodigo::version(todos, papel);
+    let (me, mec, pfp) = (v("me")?, v("mec")?, v("pfp")?);
+    Ok((me >= 2660 && mec >= 2920, pfp >= 3220 && me >= 3120 && mec >= 3490))
+}
+
+/// En RDNA 4 suelta la cola 0 de gráficos o de cómputo con lo que tuviera; si no
+/// quiere, reinicia su tubería. `vmids` son los de sus trabajos. Después el MES
+/// tiene que olvidarla antes de conectarla otra vez.
+pub fn reiniciar_cola(a: &Acceso, motor: Motor, vmids: u32, con_tuberia: bool) -> R<&'static str> {
+    modo_seguro(a, true)?;
+    let r = if motor == Motor::Graficos { soltar_cola_grafica(a, vmids, con_tuberia) } else { soltar_cola_computo(a) };
+    a.elegir(0, 0, 0, 0);
+    modo_seguro(a, false)?;
+    r
+}
+
+fn soltar_cola_grafica(a: &Acceso, vmids: u32, con_tuberia: bool) -> R<&'static str> {
+    const SOLA: &str = "cola gráfica reiniciada";
+    /// La cola 0 de la tubería 0 en CP_VMID_RESET.
+    const COLA_0: u32 = 1 << 16;
+    /// PFP y ME de la tubería 0 en CP_ME_CNTL.
+    const TUBERIA_0: u32 = 1 << 18 | 1 << 20;
+    turno_de_indices(a, true)?;
+    a.elegir(0, 0, 0, 0);
+    a.escribir(gc::GRBM_GFX_INDEX, 1 << 31);
+    a.escribir(gc::CP_VMID_RESET, COLA_0 | vmids & 0xffff);
+    a.todas();
+    turno_de_indices(a, false)?;
+    let sola = a.esperar("cola gráfica retirada", gc::CP_GFX_HQD_ACTIVE, 1, 0, 100_000);
+    if sola.is_ok() || !con_tuberia {
+        return sola.map(|_| SOLA);
+    }
+    a.cambiar(gc::CP_ME_CNTL, TUBERIA_0, TUBERIA_0);
+    a.cambiar(gc::CP_ME_CNTL, TUBERIA_0, 0);
+    a.esperar("CP_VMID_RESET terminado", gc::CP_VMID_RESET, COLA_0, 0, 100_000)?;
+    a.esperar("cola gráfica retirada", gc::CP_GFX_HQD_ACTIVE, 1, 0, 100_000)?;
+    Ok("tubería gráfica reiniciada")
+}
+
+fn soltar_cola_computo(a: &Acceso) -> R<&'static str> {
+    const COLAS: u32 = 4;
+    const TUBERIA_0: u32 = 1 << 16;
+    a.elegir(1, 0, 0, 0);
+    a.escribir(gc::CP_HQD_DEQUEUE_REQUEST, 2);
+    a.escribir(gc::SPI_COMPUTE_QUEUE_RESET, 1);
+    if a.esperar("cola de cómputo retirada", gc::CP_HQD_ACTIVE, 1, 0, 100_000).is_ok() {
+        return Ok("cola de cómputo reiniciada");
+    }
+    a.cambiar(gc::CP_MEC_RS64_CNTL, TUBERIA_0, TUBERIA_0);
+    for cola in 0..COLAS {
+        a.elegir(1, 0, cola, 0);
+        a.escribir(gc::CP_HQD_ACTIVE, 0);
+        a.escribir(gc::CP_HQD_DEQUEUE_REQUEST, 0);
+    }
+    a.elegir(1, 0, 0, 0);
+    a.cambiar(gc::CP_MEC_RS64_CNTL, TUBERIA_0, 0);
+    Ok("tubería de cómputo reiniciada")
 }
 
 /// Los registros que dicen en qué está el motor gráfico.

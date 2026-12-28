@@ -300,10 +300,11 @@ impl Mes {
         }
     }
 
-    pub fn desconectar_motor(&self, a: &Acceso, motor: Motor, campana: u32) -> R<()> {
+    /// `reiniciada`: la cola ya no está en el procesador; el MES solo la olvida.
+    pub fn desconectar_motor(&self, a: &Acceso, motor: Motor, campana: u32, reiniciada: bool) -> R<()> {
         match motor {
-            Motor::Graficos => self.desconectar(a, Tipo::Graficos, campana, false, "quitar la cola gráfica"),
-            Motor::Computo => self.desconectar(a, Tipo::Computo, campana, false, "quitar la cola de cómputo"),
+            Motor::Graficos => self.desconectar(a, Tipo::Graficos, campana, reiniciada, "quitar la cola gráfica"),
+            Motor::Computo => self.desconectar(a, Tipo::Computo, campana, reiniciada, "quitar la cola de cómputo"),
             Motor::Copias => Ok(()),
         }
     }
