@@ -26,6 +26,8 @@ const PEDIR: u32 = 1;
 /// Contesta `[1, texto…]` si el anfitrión copió algo nuevo y nada si no.
 const LEER_PORTAPAPELES: u32 = 2;
 const ESCRIBIR_PORTAPAPELES: u32 = 3;
+/// La respuesta a un pedido `f` del anfitrión, que hasta entonces espera.
+const RESPONDER: u32 = 4;
 
 pub struct Compartido {
     modulo: Avisos,
@@ -34,11 +36,13 @@ pub struct Compartido {
     posiciones: VecDeque<Vec<u8>>,
     mensajes: Option<Avisos>,
     pedidos: VecDeque<Vec<u8>>,
+    /// La respuesta que dio quien usa la mensajería y todavía no salió.
+    pub respuesta: Option<Vec<u8>>,
 }
 
 impl Compartido {
     pub fn nuevo(modulo: Avisos) -> Compartido {
-        Compartido { modulo, raton: None, raton_activo: false, posiciones: VecDeque::new(), mensajes: None, pedidos: VecDeque::new() }
+        Compartido { modulo, raton: None, raton_activo: false, posiciones: VecDeque::new(), mensajes: None, pedidos: VecDeque::new(), respuesta: None }
     }
 
     fn cambiar_raton(&mut self, activo: bool) -> Result<(), Fallo> {
@@ -159,6 +163,11 @@ impl CanalAnfitrion for Mensajeria {
                 let _c = self.0.tomar();
                 puerta::poner_seleccion(carga).map(|()| Vec::new())
             }
+            RESPONDER => {
+                let mut c = self.0.tomar();
+                c.respuesta = Some(carga.to_vec());
+                c.modulo.avisar(AVISO_CAMBIO, [0; 4]).map(|()| Vec::new())
+            }
             _ => Err(Fallo::no_soportado("esa operación en la mensajería de VMware")),
         }
     }
@@ -177,6 +186,7 @@ impl CanalAnfitrion for Mensajeria {
         let mut c = self.0.tomar();
         c.mensajes = None;
         c.pedidos.clear();
+        c.respuesta = None;
     }
 }
 

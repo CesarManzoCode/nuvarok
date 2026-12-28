@@ -55,6 +55,12 @@ const PERIODO_MENSAJES_MS: u64 = 100;
 /// Con el puntero en uso, moviéndose y quieto.
 const PERIODO_PUNTERO_MS: u64 = 10;
 const PERIODO_PUNTERO_QUIETO_MS: u64 = 50;
+/// Mientras el anfitrión copia archivos (pedidos `f` seguidos): cada cuánto se
+/// mira y cuánto dura eso desde el último.
+const PERIODO_COPIA_MS: u64 = 10;
+const DURA_LA_COPIA_MS: u64 = 1000;
+/// Lo que se espera la respuesta a un pedido `f` antes de decir que no.
+const PLAZO_RESPUESTA_MS: u64 = 3000;
 /// Cada cuánto se ajusta la hora.
 const HORA_CADA_MS: u64 = 60_000;
 /// Los pedidos que se le pasan a quien usa la mensajería, contestando que sí.
@@ -78,6 +84,10 @@ struct Modulo {
     pedidos: Option<Canal>,
     /// La respuesta al último pedido, que va antes de recoger el siguiente.
     respuesta: Vec<u8>,
+    /// Cuánto lleva esperando respuesta un pedido `f`.
+    esperando: Option<u64>,
+    /// Lo que queda de ritmo rápido por una copia en curso.
+    copiando_ms: u64,
     globo: Option<Prestada>,
     compartido: Arc<Mutex<Compartido>>,
     socket: Option<Socket>,
@@ -141,16 +151,27 @@ impl Modulo {
             (false, true) => PERIODO_MENSAJES_MS,
             _ => PERIODO_MS,
         };
+        if self.copiando_ms > 0 {
+            self.periodo_ms = self.periodo_ms.min(PERIODO_COPIA_MS);
+        }
         drop(c);
         if let Err(e) = self.reloj.armar(plazo_en(Duracion::desde_ms(self.periodo_ms)), self.periodo_ms * 100_000) {
             self.diario.avisar(format!("TemporizadorArmar: {} ({:?})", e.nombre(), e));
         }
     }
 
-    /// Lo que pide el anfitrión y lo que se le contesta.
-    fn contestar(&mut self, pedido: &[u8]) -> &'static str {
+    /// Lo que pide el anfitrión y lo que se le contesta; `None` si la respuesta
+    /// la dará después quien usa la mensajería.
+    fn contestar(&mut self, pedido: &[u8]) -> Option<&'static str> {
         let nombre = pedido.split(|&b| b == b' ' || b == 0).next().unwrap_or_default();
-        match nombre {
+        if nombre == b"f" && self.compartido.tomar().hay_quien() {
+            self.compartido.tomar().respuesta = None;
+            self.esperando = Some(0);
+            self.copiando_ms = DURA_LA_COPIA_MS;
+            self.pasar(pedido);
+            return None;
+        }
+        Some(match nombre {
             b"reset" => "OK ATR toolbox",
             b"ping" => "OK ",
             b"Capabilities_Register" => {
@@ -171,7 +192,7 @@ impl Modulo {
                 "OK "
             }
             _ => "ERROR Unknown command",
-        }
+        })
     }
 
     fn pasar(&mut self, pedido: &[u8]) {
@@ -184,6 +205,22 @@ impl Modulo {
         if self.pedidos.is_none() {
             self.pedidos = Some(Canal::abrir(TCLO)?);
             self.respuesta.clear();
+            self.esperando = None;
+        }
+        if let Some(lleva) = self.esperando {
+            let dada = self.compartido.tomar().respuesta.take();
+            match dada {
+                Some(r) => {
+                    self.respuesta = b"OK ".to_vec();
+                    self.respuesta.extend_from_slice(&r);
+                }
+                None if lleva < PLAZO_RESPUESTA_MS => return Ok(()),
+                None => {
+                    self.diario.avisar(String::from("nadie contestó un pedido de copia del anfitrión"));
+                    self.respuesta = b"ERROR ".to_vec();
+                }
+            }
+            self.esperando = None;
         }
         let Some(canal) = &self.pedidos else {
             return Ok(());
@@ -191,7 +228,7 @@ impl Modulo {
         canal.mandar(&self.respuesta)?;
         let llegado = canal.recibir()?;
         self.respuesta = match llegado {
-            Some(p) => self.contestar(&p).as_bytes().to_vec(),
+            Some(p) => self.contestar(&p).map_or_else(Vec::new, |r| r.as_bytes().to_vec()),
             None => Vec::new(),
         };
         Ok(())
@@ -205,11 +242,13 @@ impl Modulo {
         }
         self.sin_segundo += self.periodo_ms;
         self.sin_hora += self.periodo_ms;
+        self.copiando_ms = self.copiando_ms.saturating_sub(self.periodo_ms);
+        self.esperando = self.esperando.map(|t| t + self.periodo_ms);
         let segundo = self.sin_segundo >= PERIODO_MS;
         // Los pedidos del anfitrión, cada segundo o más seguido si alguien los usa.
         // El candado se suelta aquí: contestar lo vuelve a tomar.
         let hay_quien = self.compartido.tomar().hay_quien();
-        if (segundo || hay_quien && self.sin_segundo % PERIODO_MENSAJES_MS < self.periodo_ms)
+        if (segundo || self.copiando_ms > 0 || hay_quien && self.sin_segundo % PERIODO_MENSAJES_MS < self.periodo_ms)
             && let Err(f) = self.atender_pedidos()
         {
             // El canal se pierde al migrar o suspender la máquina: otro.
@@ -313,6 +352,15 @@ impl ControladorBuses for Modulo {
                 }
             }
         } else if numero == AVISO_CAMBIO && !self.suspendido {
+            // Con la respuesta lista, sale ya y se recoge el pedido siguiente.
+            let lista = self.compartido.tomar().respuesta.is_some();
+            if lista
+                && self.esperando.is_some()
+                && let Err(f) = self.atender_pedidos()
+            {
+                self.pedidos = None;
+                self.diario.anotar(format!("canal de pedidos: {}", f));
+            }
             self.puntero_movido = false;
             self.armar_reloj();
         }
@@ -352,6 +400,8 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorBuses>, Fallo> {
         reloj,
         pedidos: None,
         respuesta: Vec::new(),
+        esperando: None,
+        copiando_ms: 0,
         globo,
         compartido,
         socket,
