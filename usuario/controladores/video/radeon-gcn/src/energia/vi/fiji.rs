@@ -121,7 +121,7 @@ fn patas_i2c(linea: u8) -> (u8, u8) {
 
 /// Lo que el divisor del SPLL contesta para un reloj: el divisor de salida y
 /// el de realimentación.
-fn divisores(ordenes: &mut Ordenes, mmio: &Mmio, khz10: u32) -> Result<(u8, u32), Fallo> {
+pub(super) fn divisores(ordenes: &mut Ordenes, mmio: &Mmio, khz10: u32) -> Result<(u8, u32), Fallo> {
     let s = ordenes.pll_del_motor(mmio, khz10)?;
     let realimentacion = u32::from_le_bytes([s[4], s[5], s[6], s[7]]) & FB_DIV;
     if realimentacion == 0 {
@@ -132,13 +132,13 @@ fn divisores(ordenes: &mut Ordenes, mmio: &Mmio, khz10: u32) -> Result<(u8, u32)
 
 /// Cómo quedaron los registros del SPLL en el arranque; sin ensanchar el
 /// espectro, que pide datos por reloj.
-struct Spll {
-    cntl: [u32; 4],
-    espectro: [u32; 2],
+pub(super) struct Spll {
+    pub(super) cntl: [u32; 4],
+    pub(super) espectro: [u32; 2],
 }
 
 impl Spll {
-    fn leer(mmio: &Mmio) -> Spll {
+    pub(super) fn leer(mmio: &Mmio) -> Spll {
         Spll {
             cntl: [
                 CG_SPLL_FUNC_CNTL,

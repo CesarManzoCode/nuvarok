@@ -16,12 +16,14 @@ const POWERPLAY_INFO: usize = 15;
 const VOLTAGE_OBJECT_INFO: usize = 32;
 
 /// `ulPlatformCaps`.
+const CAPS_VDDGFX: u32 = 1;
 const CAPS_MVDD: u32 = 0x1000;
 const CAPS_VDDCI: u32 = 0x8000;
 /// Tipos y modos de `VoltageObjectInfo`.
 const VDDC: u8 = 1;
 const MVDD: u8 = 2;
 const VDDCI: u8 = 4;
+const VDDGFX: u8 = 5;
 const POR_GPIO: u8 = 0;
 const POR_SVI2: u8 = 7;
 /// Las patas de `GPIO_Pin_LUT`.
@@ -48,6 +50,8 @@ pub const NIVELES_DE_PATRON: usize = 4;
 pub struct Motor {
     pub khz10: u32,
     pub indice: u8,
+    /// Con VDDGFX aparte, lo que VDDC se separa de él (`usVddcOffset`).
+    pub desfase: u16,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -56,6 +60,8 @@ pub struct Memoria {
     pub indice: u8,
     pub vddci: u16,
     pub mvdd: u16,
+    /// Con VDDGFX aparte, lo que este se separa de VDDC (`usVddgfxOffset`).
+    pub desfase: u16,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -74,6 +80,7 @@ pub struct Multimedia {
     pub eclk: u32,
     pub aclk: u32,
     pub samclk: u32,
+    pub desfase: u16,
 }
 
 /// Lo que PowerTune pide: vatios, amperios y grados de la propia placa.
@@ -82,6 +89,8 @@ pub struct Potencia {
     pub tdp_w: u16,
     pub tdc_a: u16,
     pub tope_w: u16,
+    /// El tope que Tonga deja configurar, en vatios.
+    pub configurable_w: u16,
     pub fuga_baja: u16,
     pub fuga_alta: u16,
     pub temperatura: u16,
@@ -140,10 +149,20 @@ pub struct Arranque {
     pub mvdd: u16,
 }
 
+/// De qué familia es la tabla PowerPlay: cambia PowerTune y el enlace.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Familia {
+    Tonga,
+    Fiji,
+    Polaris,
+}
+
 pub struct Placa {
     pub motor: Vec<Motor>,
     pub memoria: Vec<Memoria>,
     pub voltajes: Vec<Voltaje>,
+    /// La tabla de VDDGFX de las Tonga con ese riel aparte.
+    pub vddgfx: Option<Vec<Voltaje>>,
     pub multimedia: Vec<Multimedia>,
     /// El reloj del SMC de cada nivel del enlace; el primero es el de reposo.
     pub enlace: Vec<u32>,
@@ -292,9 +311,24 @@ fn rangos(atom: &Atom) -> ([Rango; 8], u8) {
     leidos().unwrap_or((de_fabrica, 0))
 }
 
-/// Lee la placa. Los identificadores de fuga quedan por resolver. `polaris`
-/// elige los formatos de la tabla de PowerTune y del enlace.
-pub fn leer(atom: &Atom, polaris: bool) -> Result<Placa, Fallo> {
+/// Una tabla de voltajes (`ATOM_Tonga_Voltage_Lookup_Table`).
+fn voltajes(l: &Lector<'_>, en: usize) -> Result<Vec<Voltaje>, Fallo> {
+    let mut lista = Vec::new();
+    for i in 0..l.entradas(en, NIVELES_DE_VOLTAJE)? {
+        let r = en + 2 + i * 8;
+        lista.push(Voltaje {
+            mv: l.u16(r)?,
+            fuga_baja: l.u16(r + 2)?,
+            fuga_media: l.u16(r + 4)?,
+            fuga_alta: l.u16(r + 6)?,
+        });
+    }
+    Ok(lista)
+}
+
+/// Lee la placa. Los identificadores de fuga quedan por resolver.
+pub fn leer(atom: &Atom, familia: Familia) -> Result<Placa, Fallo> {
+    let polaris = familia == Familia::Polaris;
     let (l, _) = Lector::de(atom, POWERPLAY_INFO, "PowerPlay")?;
     let capacidades = l.u32(19)?;
 
@@ -308,7 +342,7 @@ pub fn leer(atom: &Atom, polaris: bool) -> Result<Placa, Fallo> {
         match motor.last() {
             Some(m) if m.khz10 == khz10 => {}
             Some(m) if m.khz10 > khz10 => return Err(Fallo::protocolo("PowerPlay: los relojes del motor no suben")),
-            _ => motor.push(Motor { khz10, indice: l.u8(r)? }),
+            _ => motor.push(Motor { khz10, indice: l.u8(r)?, desfase: l.u16(r + 1)? }),
         }
     }
 
@@ -320,7 +354,13 @@ pub fn leer(atom: &Atom, polaris: bool) -> Result<Placa, Fallo> {
         match memoria.last() {
             Some(m) if m.khz10 == khz10 => {}
             Some(m) if m.khz10 > khz10 => return Err(Fallo::protocolo("PowerPlay: los relojes de memoria no suben")),
-            _ => memoria.push(Memoria { khz10, indice: l.u8(r)?, vddci: l.u16(r + 1)?, mvdd: l.u16(r + 5)? }),
+            _ => memoria.push(Memoria {
+                khz10,
+                indice: l.u8(r)?,
+                vddci: l.u16(r + 1)?,
+                desfase: l.u16(r + 3)?,
+                mvdd: l.u16(r + 5)?,
+            }),
         }
     }
     if motor.len() > NIVELES_DE_MOTOR || memoria.len() > NIVELES_DE_MEMORIA {
@@ -342,20 +382,11 @@ pub fn leer(atom: &Atom, polaris: bool) -> Result<Placa, Fallo> {
             eclk: l.u32(r + 11)?,
             aclk: l.u32(r + 15)?,
             samclk: l.u32(r + 19)?,
+            desfase: l.u16(r + 1)?,
         });
     }
 
-    let en_voltajes = l.subtabla(47)?;
-    let mut voltajes = Vec::new();
-    for i in 0..l.entradas(en_voltajes, NIVELES_DE_VOLTAJE)? {
-        let r = en_voltajes + 2 + i * 8;
-        voltajes.push(Voltaje {
-            mv: l.u16(r)?,
-            fuga_baja: l.u16(r + 2)?,
-            fuga_media: l.u16(r + 4)?,
-            fuga_alta: l.u16(r + 6)?,
-        });
-    }
+    let tabla_vddc = voltajes(&l, l.subtabla(47)?)?;
 
     let en_enlace = l.subtabla(61)?;
     let largo_de_enlace = if l.u8(en_enlace)? < 1 { 4 } else { 8 };
@@ -371,11 +402,17 @@ pub fn leer(atom: &Atom, polaris: bool) -> Result<Placa, Fallo> {
 
     let p = l.subtabla(57)?;
     let revision = l.u8(p)?;
-    if polaris && revision < 4 || !polaris && revision != 3 {
+    let admitida = match familia {
+        Familia::Tonga => revision < 3,
+        Familia::Fiji => revision == 3,
+        Familia::Polaris => revision >= 4,
+    };
+    if !admitida {
         return Err(Fallo::protocolo(format!("la tabla de PowerTune en la revisión {revision} no es de este chip")));
     }
     let temperatura = l.u16(p + 17)?;
-    let punto_caliente = l.u16(p + 27)?;
+    // La tabla de Tonga es más corta: no llega al punto caliente.
+    let punto_caliente = if familia == Familia::Tonga { 0 } else { l.u16(p + 27)? };
     let mut potencia = Potencia {
         tdp_w: l.u16(p + 1)?,
         tdc_a: l.u16(p + 5)?,
@@ -386,7 +423,11 @@ pub fn leer(atom: &Atom, polaris: bool) -> Result<Placa, Fallo> {
         punto_caliente: if (60..=125).contains(&punto_caliente) { punto_caliente } else { 105 },
         ..Potencia::default()
     };
-    if !polaris {
+    if familia == Familia::Tonga {
+        potencia.configurable_w = l.u16(p + 3)?;
+        potencia.punto_caliente = 0;
+    }
+    if familia == Familia::Fiji {
         for (n, otro) in potencia.otros.iter_mut().enumerate() {
             *otro = l.u16(p + 29 + n * 2)?.min(150);
         }
@@ -430,6 +471,15 @@ pub fn leer(atom: &Atom, polaris: bool) -> Result<Placa, Fallo> {
     }
     let vddci = if capacidades & CAPS_VDDCI != 0 { control(&v, largo_v, VDDCI, POR_GPIO)? } else { Control::Fijo };
     let mvdd = if capacidades & CAPS_MVDD != 0 { control(&v, largo_v, MVDD, POR_GPIO)? } else { Control::Fijo };
+    // VDDGFX aparte: solo si la tabla lo declara y el regulador va por SVI2.
+    let vddgfx = if familia == Familia::Tonga
+        && capacidades & CAPS_VDDGFX != 0
+        && objeto(&v, largo_v, VDDGFX, POR_SVI2)?.is_some()
+    {
+        Some(voltajes(&l, l.subtabla(49)?)?)
+    } else {
+        None
+    };
 
     let (f, _) = Lector::de(atom, FIRMWARE_INFO, "FirmwareInfo")?;
     let arranque = Arranque {
@@ -444,7 +494,8 @@ pub fn leer(atom: &Atom, polaris: bool) -> Result<Placa, Fallo> {
     Ok(Placa {
         motor,
         memoria,
-        voltajes,
+        voltajes: tabla_vddc,
+        vddgfx,
         multimedia,
         enlace,
         potencia,

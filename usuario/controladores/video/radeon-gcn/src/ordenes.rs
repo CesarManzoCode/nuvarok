@@ -436,11 +436,23 @@ impl Ordenes {
     /// Como `voltaje_de_fuga_por_reloj` en Tonga y Fiji, que contestan en
     /// milivoltios.
     pub fn voltaje_de_fuga_en_mv(&mut self, regs: &Mmio, identificador: u16, khz10: u32) -> Result<u32, Fallo> {
+        /// `VOLTAGE_TYPE_VDDC`.
         const VDDC: u8 = 1;
+        self.fuga_en_mv(regs, VDDC, identificador, khz10)
+    }
+
+    /// Lo mismo para el riel VDDGFX de las Tonga que lo tienen aparte.
+    pub fn voltaje_de_fuga_de_vddgfx(&mut self, regs: &Mmio, identificador: u16, khz10: u32) -> Result<u32, Fallo> {
+        /// `VOLTAGE_TYPE_VDDGFX`.
+        const VDDGFX: u8 = 5;
+        self.fuga_en_mv(regs, VDDGFX, identificador, khz10)
+    }
+
+    fn fuga_en_mv(&mut self, regs: &Mmio, riel: u8, identificador: u16, khz10: u32) -> Result<u32, Fallo> {
         const EVV: u8 = 9;
         self.revision(INFORME_DE_VOLTAJE, "informe de voltaje")?;
         let mut p = [0u8; 32];
-        p[0] = VDDC;
+        p[0] = riel;
         p[1] = EVV;
         p[2..4].copy_from_slice(&identificador.to_le_bytes());
         p[4..8].copy_from_slice(&khz10.to_le_bytes());

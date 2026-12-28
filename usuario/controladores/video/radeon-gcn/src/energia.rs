@@ -244,6 +244,7 @@ fn gobierno(
         (Familia::Ci, true) => por_niveles(Clase::Kv),
         (Familia::Ci, false) if con_smc => por_niveles(Clase::Ci),
         (Familia::Si, false) if con_smc => por_niveles(Clase::Si),
+        _ if chip == Chip::Tonga => por_niveles(Clase::Vi(Variante::Tonga)),
         _ if chip == Chip::Fiji => por_niveles(Clase::Vi(Variante::Fiji)),
         _ if matches!(chip, Chip::Polaris10 | Chip::Polaris11 | Chip::Polaris12) => {
             por_niveles(Clase::Vi(Variante::polaris(chip, placa.0, placa.1)))

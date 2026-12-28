@@ -1,5 +1,5 @@
-//! El reparto de reloj y voltaje de Fiji (SMU 7.3) y de Polaris 10, 11 y 12
-//! (SMU 7.4) por su SMC. El firmware del SMC ya está cargado; aquí se arma su tabla de niveles con
+//! El reparto de reloj y voltaje de Tonga (SMU 7.2), de Fiji (SMU 7.3) y de
+//! Polaris 10, 11 y 12 (SMU 7.4) por su SMC. El firmware del SMC ya está cargado; aquí se arma su tabla de niveles con
 //! lo que declara la placa, se le da y se enciende. Los voltajes son los de la
 //! tabla PowerPlay de esa tarjeta, nunca más; el SMC sube el voltaje antes que
 //! el reloj. Los topes de vatios y amperios también son los de la placa.
@@ -10,10 +10,11 @@
 pub mod bios;
 pub mod fiji;
 pub mod polaris;
+pub mod tonga;
 
 use controlador::{Fallo, espera};
 
-use self::bios::Placa;
+use self::bios::{Familia, Placa};
 pub use self::polaris::Pcie;
 use crate::ancho;
 use crate::chip::Chip;
@@ -25,6 +26,8 @@ use crate::ordenes::Ordenes;
 /// `SMU73_Firmware_Header` y `SMU74_Firmware_Header`.
 const CABECERA_REGISTROS: u32 = 48;
 const CABECERA_TABLA: u32 = 52;
+/// Solo Tonga recibe la tabla del controlador de memoria.
+const CABECERA_MEMORIA: u32 = 68;
 const CABECERA_ARBITRO: u32 = 72;
 const CABECERA_FUSIBLES: u32 = 76;
 /// `SMU73_SoftRegisters` y `SMU74_SoftRegisters`; el último, solo Polaris.
@@ -134,6 +137,7 @@ pub(in crate::energia) fn pasar_de_juego(mmio: &Mmio, al_1: bool) {
 /// Qué SMC es y lo que cambia de una placa a otra.
 #[derive(Clone, Copy)]
 pub enum Variante {
+    Tonga,
     Fiji,
     Polaris {
         /// El detector de picos (EDC) queda como lo deja el firmware.
@@ -169,14 +173,22 @@ impl RepartoVi {
     pub fn encender(variante: Variante, mmio: &Mmio, ordenes: &mut Ordenes, enlace: Pcie) -> Result<RepartoVi, Fallo> {
         mmio.cambiar(SMC_IND_ACCESS_CNTL, AVANZA_11, 0);
         let es_polaris = matches!(variante, Variante::Polaris { .. });
-        let mut placa = bios::leer(ordenes.atom(), es_polaris)?;
-        placa.resolver(|identificador, khz10| {
-            if es_polaris {
-                ordenes.voltaje_de_fuga_por_reloj(mmio, identificador, khz10)
-            } else {
-                ordenes.voltaje_de_fuga_en_mv(mmio, identificador, khz10)
-            }
-        })?;
+        let familia = match variante {
+            Variante::Tonga => Familia::Tonga,
+            Variante::Fiji => Familia::Fiji,
+            Variante::Polaris { .. } => Familia::Polaris,
+        };
+        let mut placa = bios::leer(ordenes.atom(), familia)?;
+        // Tonga resuelve sus fugas al armar: con VDDGFX aparte son de ese riel.
+        if familia != Familia::Tonga {
+            placa.resolver(|identificador, khz10| {
+                if es_polaris {
+                    ordenes.voltaje_de_fuga_por_reloj(mmio, identificador, khz10)
+                } else {
+                    ordenes.voltaje_de_fuga_en_mv(mmio, identificador, khz10)
+                }
+            })?;
+        }
         let nivel = |relojes: &mut dyn Iterator<Item = u32>, pedido: u32| {
             u32::try_from(relojes.position(|k| k >= pedido).unwrap_or(0)).unwrap_or(0)
         };
@@ -222,7 +234,13 @@ impl RepartoVi {
 
         pasar_de_juego(mmio, true);
         let gddr5 = mmio.leer(MC_SEQ_MISC0) & 0xf000_0000 == TIPO_GDDR5;
+        let mut ajustes_mc = None;
         let armada = match variante {
+            Variante::Tonga => {
+                let armada = tonga::armar(placa, ordenes, mmio, enlace, gddr5)?;
+                ajustes_mc = Some(armada.memoria_mc);
+                polaris::Armada { dpm: armada.dpm, arbitro: armada.arbitro, permitir_mvdd: false }
+            }
             Variante::Fiji => fiji::armar(placa, ordenes, mmio, enlace, gddr5)?,
             Variante::Polaris { .. } => {
                 let canal = if mmio.leer(MC_ARB_RAMCFG) & CANAL_DE_64 != 0 { 64 } else { 32 };
@@ -237,16 +255,23 @@ impl RepartoVi {
         smc::escribir(mmio, en_arbitro, &armada.arbitro)?;
         let desde = polaris::DESDE;
         smc::escribir(mmio, en_tabla + desde as u32, armada.dpm.get(desde..).unwrap_or_default())?;
-        let largo_de_fusibles = if es_polaris {
-            polaris::LARGO_FUSIBLES
-        } else {
-            // Fiji: su juego de tiempos en uso va en el byte alto de la primera palabra.
+        if !es_polaris {
+            // Tonga y Fiji: el juego de tiempos en uso va en el byte alto de la
+            // primera palabra.
             let primera = smc::leer(mmio, en_arbitro)?;
             escribir_palabra(mmio, en_arbitro, primera & 0x00ff_ffff | JUEGO_1 << 24)?;
-            fiji::LARGO_FUSIBLES
+        }
+        if let Some(ajustes) = ajustes_mc {
+            smc::escribir(mmio, smc::puntero(mmio, CABECERA_MEMORIA)?, &ajustes)?;
+        }
+        let fusibles = match variante {
+            Variante::Tonga => tonga::fusibles(placa),
+            _ => {
+                let largo = if es_polaris { polaris::LARGO_FUSIBLES } else { fiji::LARGO_FUSIBLES };
+                polaris::fusibles(placa, smc::leer(mmio, en_fusibles + 32)?, largo)
+            }
         };
-        let del_firmware = smc::leer(mmio, en_fusibles + 32)?;
-        smc::escribir(mmio, en_fusibles, &polaris::fusibles(placa, del_firmware, largo_de_fusibles))?;
+        smc::escribir(mmio, en_fusibles, &fusibles)?;
 
         if placa.pata_vrhot.is_some() {
             smc::mensaje(mmio, MSG_AVISO_DE_REGULADOR, 0)?;
@@ -274,7 +299,7 @@ impl RepartoVi {
         smc::mensaje(mmio, MSG_ENCENDER_MEMORIA, 0)?;
         self.limitar(mmio, self.motor_arranque, self.motor_arranque)?;
         smc::mensaje(mmio, MSG_MEMORIA_PERMITIDA, 1 << self.memoria_arranque.min(31))?;
-        if es_polaris {
+        if matches!(variante, Variante::Tonga | Variante::Polaris { .. }) {
             mmio.cambiar(MC_SEQ_CNTL_3, 0, CONTAR_ENERGIA);
         }
         for (registro, valor) in LCAC.into_iter().zip([0x5, 0x5, 0x10_0005]) {
