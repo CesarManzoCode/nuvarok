@@ -278,27 +278,27 @@ fn leer_93cx6(bus: &mut dyn Bus, registro: u32, destino: &mut [u8]) -> Result<()
     }
     let ancho: u32 = if inicial & EE_ES_93C46 != 0 { 6 } else { 8 };
     let base = inicial & !(EE_RELOJ | EE_ELEGIDA | EE_DATO_A | EE_DATO_DE);
-    let mut poner = |bus: &mut dyn Bus, bits: u32| {
-        bus.escribir(registro, base | bits);
+    fn mover(bus: &mut dyn Bus, registro: u32, valor: u32) {
+        bus.escribir(registro, valor);
         controlador::espera::pausa_us(1);
-    };
+    }
     for (n, par) in destino.chunks_mut(2).enumerate() {
         let mut valor = 0u16;
         if n < 1 << ancho {
-            poner(bus, EE_ELEGIDA);
+            mover(bus, registro, base | EE_ELEGIDA);
             let orden = 0b110 << ancho | n as u32;
             for i in (0..ancho + 3).rev() {
                 let bit = if orden >> i & 1 != 0 { EE_DATO_A } else { 0 };
-                poner(bus, EE_ELEGIDA | bit);
-                poner(bus, EE_ELEGIDA | bit | EE_RELOJ);
-                poner(bus, EE_ELEGIDA | bit);
+                mover(bus, registro, base | EE_ELEGIDA | bit);
+                mover(bus, registro, base | EE_ELEGIDA | bit | EE_RELOJ);
+                mover(bus, registro, base | EE_ELEGIDA | bit);
             }
             for _ in 0..16 {
-                poner(bus, EE_ELEGIDA | EE_RELOJ);
+                mover(bus, registro, base | EE_ELEGIDA | EE_RELOJ);
                 valor = valor << 1 | u16::from(bus.leer(registro) & EE_DATO_DE != 0);
-                poner(bus, EE_ELEGIDA);
+                mover(bus, registro, base | EE_ELEGIDA);
             }
-            poner(bus, 0);
+            mover(bus, registro, base);
         } else {
             valor = 0xffff;
         }
