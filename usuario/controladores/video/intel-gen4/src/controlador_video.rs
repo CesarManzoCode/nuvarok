@@ -10,8 +10,9 @@ use biblioteca as nv;
 use biblioteca::interfaz::Paquete;
 use biblioteca::tiempo::Instante;
 use biblioteca::{Aparato, Memoria};
+use controlador::familias::video::cuadro::Cuadro;
 use controlador::familias::video::tipos::*;
-use controlador::familias::video::{ControladorVideo, Decodificar, PedidoCodec, Reanudacion};
+use controlador::familias::video::{Codificado, Codificar, ControladorVideo, Decodificar, PedidoCodec, Reanudacion};
 use controlador::familias::Comun;
 use controlador::pci::{Dma, Registros};
 use controlador::modulo::Diario;
@@ -173,6 +174,9 @@ impl Intel {
         let (usados, libres): (Vec<u32>, Vec<u32>) = core::mem::take(&mut self.retenidos).into_iter().partition(|&b| m.usa(b));
         self.retenidos = usados;
         for b in libres {
+            if let Ok(m) = &mut self.motores {
+                m.olvidar_bufer(&self.regs, &self.bufers, b)?;
+            }
             self.bufers.destruir(&self.regs, b)?;
         }
         Ok(())
@@ -331,6 +335,7 @@ impl ControladorVideo for Intel {
             formatos: FORMATOS.to_vec(),
             vsync: false,
             gama: 256,
+            matriz: crate::pantalla::color::sirve(&self.chip),
             bits: 8,
             sonido: self.chip.plataforma != chip::Plataforma::I965,
             mst: self.pantalla.hay_mst(),
@@ -340,8 +345,13 @@ impl ControladorVideo for Intel {
         };
         if let Ok(m) = &self.motores {
             c.codecs = self.codecs.capacidades();
-            c.operaciones = operaciones::LLENAR | operaciones::COPIAR | operaciones::CONVERTIR;
+            c.operaciones = operaciones::LLENAR
+                | operaciones::COPIAR
+                | operaciones::CONVERTIR
+                | operaciones::MEZCLAR
+                | operaciones::ESCALAR;
             if m.admite_clientes() {
+                c.dibuja = true;
                 c.motores = alloc::vec![Motor::Graficos, Motor::Computo, Motor::Copias];
                 c.arquitectura = String::from(match self.chip.plataforma {
                     chip::Plataforma::SandyBridge => "intel-gen6",
@@ -387,6 +397,9 @@ impl ControladorVideo for Intel {
         if self.motores.as_ref().is_ok_and(|m| m.usa(bufer)) {
             self.retenidos.push(bufer);
             return Ok(());
+        }
+        if let Ok(m) = &mut self.motores {
+            m.olvidar_bufer(&self.regs, &self.bufers, bufer)?;
         }
         self.bufers.destruir(&self.regs, bufer)
     }
@@ -486,6 +499,12 @@ impl ControladorVideo for Intel {
         m.operar(regs, bufers, operacion)
     }
 
+    fn dibujar(&mut self, cliente: u32, cuadro: &Cuadro) -> Result<u64, Fallo> {
+        self.reinicio_pendiente()?;
+        let (m, regs, bufers) = self.motores()?;
+        m.dibujar(regs, bufers, cliente, cuadro)
+    }
+
     fn esperar_valla(&mut self, _motor: Option<Motor>, valla: u64, plazo_us: u64) -> Result<(), Fallo> {
         let (m, regs, _) = self.motores()?;
         let r = m.esperar(regs, valla, plazo_us);
@@ -528,6 +547,15 @@ impl ControladorVideo for Intel {
     fn decodificar(&mut self, codec: u32, cuadro: &Decodificar<'_>) -> Result<u64, Fallo> {
         let motores = self.motores.as_mut().map_err(|f| f.clone())?;
         self.codecs.decodificar(&self.regs, &mut self.bufers, motores, codec, cuadro)
+    }
+
+    fn codificar(&mut self, codec: u32, cuadro: &Codificar) -> Result<u64, Fallo> {
+        let motores = self.motores.as_mut().map_err(|f| f.clone())?;
+        self.codecs.codificar(&self.regs, &mut self.bufers, motores, codec, cuadro)
+    }
+
+    fn tomar_codificado(&mut self, codec: u32, trabajo: u64) -> Result<Codificado, Fallo> {
+        self.codecs.tomar_codificado(codec, trabajo)
     }
 
     /// Estas generaciones no distinguen en sus páginas lo que se puede ejecutar.
@@ -616,6 +644,9 @@ impl ControladorVideo for Intel {
     }
 
     fn fijar_perfil(&mut self, perfil: Perfil) -> Result<(), Fallo> {
+        // El autorrefresco del panel repinta lo que se escribe sin avisar con
+        // medio segundo de retraso: en rendimiento no se usa.
+        self.pantalla.permitir_psr(&self.regs, perfil != Perfil::Rendimiento);
         let (m, regs, _) = self.motores()?;
         m.fijar_perfil(regs, perfil)
     }
@@ -635,7 +666,8 @@ impl ControladorVideo for Intel {
                 alloc::vec![comprobacion("aceleración", "llenar y copiar", r)]
             }
             Parte::Dibujo => {
-                alloc::vec![comprobacion("módulo", "dibujo", Err(Fallo::no_soportado("el dibujo con sombreadores")))]
+                let r = self.motores().and_then(|(m, regs, bufers)| m.probar_dibujo(regs, bufers));
+                alloc::vec![comprobacion("dibujo", "dibujar una imagen", r)]
             }
         }
     }

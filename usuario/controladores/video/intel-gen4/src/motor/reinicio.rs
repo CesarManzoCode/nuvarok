@@ -130,6 +130,9 @@ impl Motores {
             return Ok(());
         }
         self.energia.tomar(regs)?;
+        // Tras un cuelgue, RC6 de Ironlake se queda apagado.
+        self.apagar_rc6_ilk(regs);
+        self.rc6_ilk = None;
         let r = self.reiniciar_hardware(regs, clase, base).and_then(|()| self.reponer(regs, i));
         self.energia.dejar(regs);
         if r.is_err() {

@@ -89,6 +89,7 @@ impl Chip {
             (0, 0xc2) => self.aviso_ventana(&p),
             (5, 0xf7) => self.aviso_tasa(&p),
             (5, 0xfd) => self.aviso_sueno(&p),
+            (0, 0x9e) => self.aviso_fin_servicio(&p),
             (5, 0xf3) => self.aviso_emlsr(&p),
             (3, 0xf7) => {
                 if let Some((i, _)) = self.de_enlace(en8(d, 0)) {
@@ -416,7 +417,7 @@ impl Chip {
             self.estaciones[k].dormida = dormida;
             self.evento(Evento::Durmio { estacion, dormida });
         }
-        if que >= 2 {
+        if que > 2 || que == 2 && self.pide_servicio(k) {
             self.evento(Evento::PideGuardadas { estacion, uapsd: que == 2, tid: 0 });
         }
     }

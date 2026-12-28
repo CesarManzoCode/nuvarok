@@ -54,13 +54,17 @@ dependencies = [
  "biblioteca",
  "bluetooth",
  "bluetooth-pila",
+ "camara",
  "comun",
+ "controlador",
  "dibujo",
  "disco",
  "entorno",
  "impresion",
  "modem",
  "usuarios",
+ "video",
+ "video-flujo",
  "wifi",
 ]
 
@@ -100,6 +104,14 @@ version = "0.1.0"
 dependencies = [
  "biblioteca",
  "controlador",
+]
+
+[[package]]
+name = "atom"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "pantalla",
 ]
 
 [[package]]
@@ -2416,6 +2428,7 @@ dependencies = [
 name = "ctl-video-amdgpu"
 version = "0.1.0"
 dependencies = [
+ "atom",
  "biblioteca",
  "controlador",
  "pantalla",
@@ -2534,6 +2547,17 @@ dependencies = [
  "controlador",
  "pantalla",
  "video-marco",
+]
+
+[[package]]
+name = "ctl-video-radeon-gcn"
+version = "0.1.0"
+dependencies = [
+ "atom",
+ "biblioteca",
+ "controlador",
+ "pantalla",
+ "video-flujo",
 ]
 
 [[package]]
@@ -3054,7 +3078,9 @@ version = "0.1.0"
 dependencies = [
  "archivos",
  "biblioteca",
+ "camara",
  "comun",
+ "controlador",
  "entorno",
  "red",
  "sonido",

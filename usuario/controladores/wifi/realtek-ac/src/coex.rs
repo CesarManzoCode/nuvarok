@@ -1,6 +1,7 @@
-//! Convivencia con el Bluetooth del mismo adaptador: quién usa la antena. El
-//! árbitro lo lleva el chip (PTA) con un reparto fijo; aquí no se ajusta según
-//! lo que el Bluetooth esté haciendo.
+//! Convivencia con el Bluetooth del mismo adaptador: quién usa la antena. Aquí
+//! se preparan el árbitro del chip (PTA) y el camino de la antena según la
+//! banda, con un reparto de partida; `bluetooth` lo cambia según lo que el
+//! Bluetooth esté haciendo.
 //!
 //! Para el RTL8812A el fabricante no trae tabla de reparto: solo se dan las
 //! prioridades a sus respuestas y balizas.

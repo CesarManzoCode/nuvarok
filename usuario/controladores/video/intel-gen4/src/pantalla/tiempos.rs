@@ -32,14 +32,25 @@ pub fn escribir(regs: &Mmio, base: usize, m: &Modo) {
     regs.escribir(base + HTOTAL, par(m.ancho, m.h_total));
     regs.escribir(base + HBLANK, par(m.ancho, m.h_total));
     regs.escribir(base + HSYNC, par(m.h_sinc_inicio, m.h_sinc_fin));
-    regs.escribir(base + VTOTAL, par(m.alto, m.v_total));
-    regs.escribir(base + VBLANK, par(m.alto, m.v_total));
+    // Entrelazado, el chip añade él las dos medias líneas.
+    let v_total = if m.entrelazado { m.v_total.saturating_sub(1) } else { m.v_total };
+    regs.escribir(base + VTOTAL, par(m.alto, v_total));
+    regs.escribir(base + VBLANK, par(m.alto, v_total));
     regs.escribir(base + VSYNC, par(m.v_sinc_inicio, m.v_sinc_fin));
 }
 
-/// Borra el corrimiento del entrelazado (los modos son progresivos).
-pub fn sin_corrimiento(regs: &Mmio, base: usize) {
-    regs.escribir(base + VSYNCSHIFT, 0);
+/// Dónde cae la sincronía vertical del segundo campo (0 en progresivo). Un
+/// SDVO la quiere a media línea.
+pub fn corrimiento(regs: &Mmio, base: usize, m: &Modo, sdvo: bool) {
+    let v = if !m.entrelazado {
+        0
+    } else if sdvo {
+        m.h_total.saturating_sub(1) / 2
+    } else {
+        let media = m.h_total / 2;
+        if m.h_sinc_inicio >= media { m.h_sinc_inicio - media } else { (m.h_sinc_inicio + m.h_total).saturating_sub(media) }
+    };
+    regs.escribir(base + VSYNCSHIFT, v);
 }
 
 /// Los tiempos que hay puestos, sin el reloj (que se mide aparte). Las

@@ -375,7 +375,12 @@ impl Seguimiento {
                 _ => {}
             }
         }
-        let caminos = if matches!(chip, Chip::R8723d | Chip::R8703b) { 1 } else { r.caminos };
+        // El 8814A compensa sus cuatro radios.
+        let caminos = match chip {
+            Chip::R8723d | Chip::R8703b => 1,
+            Chip::R8814a => 4,
+            _ => r.caminos,
+        };
         let (banda, tramo) = if em.g5 {
             (2, match em.centros[0] {
                 ..=64 => 0,

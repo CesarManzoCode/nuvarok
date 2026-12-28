@@ -494,7 +494,7 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] UFS por PCI ([ufs](docs/declaraciones/ctl-almacenamiento-ufs.md)); falta el que llega por ACPI
   - [~] USB con UAS y Bulk-Only ([uas](docs/declaraciones/ctl-almacenamiento-usb-uas.md), [masa](docs/declaraciones/ctl-almacenamiento-usb-masa.md))
   - [~] Broadcom/LSI MPT y MPI3 ([lsi](docs/declaraciones/lsi.md))
-  - [~] Broadcom/LSI MegaRAID; falta la vía rápida y administrar volúmenes ([ctl-almacenamiento-megaraid](docs/declaraciones/ctl-almacenamiento-megaraid.md))
+  - [~] Broadcom/LSI MegaRAID; la vía rápida de los volúmenes está escrita y apagada hasta probarla en una tarjeta real, y falta administrar volúmenes ([ctl-almacenamiento-megaraid](docs/declaraciones/ctl-almacenamiento-megaraid.md))
   - [~] Microchip/Adaptec ([aacraid](docs/declaraciones/ctl-almacenamiento-aacraid.md), [smartpqi](docs/declaraciones/ctl-almacenamiento-smartpqi.md), [pm80xx](docs/declaraciones/ctl-almacenamiento-pm80xx.md))
   - [~] HPE Smart Array ([hpsa](docs/declaraciones/ctl-almacenamiento-hpsa.md), [smartpqi](docs/declaraciones/ctl-almacenamiento-smartpqi.md))
   - [~] Intel VMD ([intel-vmd](docs/declaraciones/ctl-almacenamiento-intel-vmd.md)), NVMe de RST en AHCI y RAID del firmware IMSM, DDF y Promise, también RAID 1, 5 y 10 con escritura y reconstrucción ([raid](docs/declaraciones/raid.md))
@@ -526,11 +526,11 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] Pila 802.11 y servicio; faltan WPS, Wi-Fi Direct y Passpoint ([wifi](docs/declaraciones/wifi.md), [wifi-80211](docs/declaraciones/wifi-80211.md))
   - [~] Seguridad WEP, WPA, WPA2, WPA3 y 802.1X ([wifi-seguridad](docs/declaraciones/wifi-seguridad.md))
   - [~] Punto de acceso con DHCP y NAT IPv4, y monitor ([wifi](docs/declaraciones/wifi.md))
-  - [~] Intel, de la serie 1000 al BE211, con los límites de potencia de cada equipo y despertar por la red; falta la orden y el interruptor para encenderlo ([intel](docs/declaraciones/ctl-wifi-intel.md), [intel-dvm](docs/declaraciones/ctl-wifi-intel-dvm.md))
+  - [~] Intel, de la serie 1000 al BE211, con los límites de potencia de cada equipo y despertar por la red ([intel](docs/declaraciones/ctl-wifi-intel.md), [intel-dvm](docs/declaraciones/ctl-wifi-intel-dvm.md))
   - [~] Realtek PCIe a/b/g/n y ac; en curso ax y be ([realtek-ac](docs/declaraciones/ctl-wifi-realtek-ac.md), [realtek-n-pcie](docs/declaraciones/ctl-wifi-realtek-n-pcie.md), [realtek-g](docs/declaraciones/ctl-wifi-realtek-g.md))
   - [~] Realtek USB a/b/g/n y ac; en curso ax y be ([realtek-ac](docs/declaraciones/ctl-wifi-realtek-ac.md), [realtek-n-usb](docs/declaraciones/ctl-wifi-realtek-n-usb.md), [realtek-g](docs/declaraciones/ctl-wifi-realtek-g.md))
   - [~] Realtek SDIO, 8723BS; faltan los demás ([realtek-n-sdio](docs/declaraciones/ctl-wifi-realtek-n-sdio.md))
-  - [~] Qualcomm Atheros: ath5k, ath9k y sus USB; en curso ath10k, ath11k y ath12k ([ath5k](docs/declaraciones/ctl-wifi-ath5k.md), [ath9k](docs/declaraciones/ctl-wifi-ath9k.md), [ath9k-htc](docs/declaraciones/ctl-wifi-ath9k-htc.md), [carl9170](docs/declaraciones/ctl-wifi-carl9170.md))
+  - [~] Qualcomm Atheros: ath5k, ath9k y sus USB, ath6kl, ath10k, ath11k y ath12k con 802.11be ([ath5k](docs/declaraciones/ctl-wifi-ath5k.md), [ath9k](docs/declaraciones/ctl-wifi-ath9k.md), [ath9k-htc](docs/declaraciones/ctl-wifi-ath9k-htc.md), [carl9170](docs/declaraciones/ctl-wifi-carl9170.md), [ath6kl](docs/declaraciones/ctl-wifi-ath6kl.md), [ath10k](docs/declaraciones/ctl-wifi-ath10k.md), [ath11k](docs/declaraciones/ctl-wifi-ath11k.md), [ath12k](docs/declaraciones/ctl-wifi-ath12k.md))
   - [ ] MediaTek
   - [ ] Ralink
   - [~] Broadcom FullMAC (PCIe, USB y SDIO), SoftMAC de tipo G y Marvell; en curso las SoftMAC de tipo N, LCN, LP y HT ([fmac](docs/declaraciones/ctl-wifi-broadcom-fmac.md), [smac](docs/declaraciones/ctl-wifi-broadcom-smac.md), [marvell](docs/declaraciones/ctl-wifi-marvell.md))
@@ -552,17 +552,17 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] Red por Bluetooth (PAN) ([bluetooth](docs/declaraciones/bluetooth.md))
 - [ ] 36. Video
   - [~] Interfaz común y Cezanne ([video](docs/declaraciones/video.md), [ctl-video-amdgpu](docs/declaraciones/ctl-video-amdgpu.md))
-  - [ ] AMD GCN
+  - [~] AMD GCN: pantalla, dibujo, UVD, VCE y energía; en curso los relojes por SMC de las de 2012 a 2015 ([radeon-gcn](docs/declaraciones/ctl-video-radeon-gcn.md))
   - [ ] AMD Vega
   - [ ] AMD RDNA
-  - [~] Intel generaciones 4 a 8; en curso el dibujo, la codificación y parte de la decodificación ([ctl-video-intel-gen4](docs/declaraciones/ctl-video-intel-gen4.md))
+  - [~] Intel generaciones 4 a 8: pantalla, dibujo, decodificación, codificación H.264 y energía ([ctl-video-intel-gen4](docs/declaraciones/ctl-video-intel-gen4.md))
   - [~] Intel generaciones 9 a 12: pantalla, dibujo y energía ([intel-gen9](docs/declaraciones/ctl-video-intel-gen9.md), [intel-graficas](docs/declaraciones/intel-graficas.md))
   - [~] Intel Xe, Arc y Xe2: pantalla, dibujo y energía ([intel-xe](docs/declaraciones/ctl-video-intel-xe.md), [intel-graficas](docs/declaraciones/intel-graficas.md))
   - [~] NVIDIA Kepler, Maxwell, Pascal y Volta; faltan el dibujo 3D, el reloj de memoria y la frecuencia variable ([nvidia-clasica](docs/declaraciones/ctl-video-nvidia-clasica.md))
   - [~] NVIDIA Turing en adelante con GSP; faltan DSC, HDMI FRL, y consumo y ventiladores; Volta va con las anteriores ([nvidia-gsp](docs/declaraciones/ctl-video-nvidia-gsp.md))
   - [ ] DisplayPort MST, eDP, brillo, frecuencia variable y HDR
   - [ ] Decodificación y codificación AMD
-  - [~] Decodificación Intel (H.264, HEVC, VP9, VP8, MPEG-2, JPEG) y codificación H.264 en generación 9; en curso AV1 y codificar en las nuevas ([intel-graficas](docs/declaraciones/intel-graficas.md))
+  - [~] Decodificación Intel (H.264, HEVC, VP9, VP8, MPEG-2, JPEG, AV1) y codificación H.264 hasta DG1; en curso codificar HEVC, VP9 y AV1, y H.264 en las nuevas ([intel-graficas](docs/declaraciones/intel-graficas.md))
   - [~] Decodificación H.264 de NVIDIA en Turing, Ampere y Ada; sin fuente pública para codificar, ni firmware distribuido para las anteriores ([nvidia-gsp](docs/declaraciones/ctl-video-nvidia-gsp.md))
   - [~] Varias pantallas y equipos con dos gráficas; falta encender y apagar la dedicada por ACPI ([video](docs/declaraciones/video.md))
   - [~] DisplayLink ([displaylink](docs/declaraciones/ctl-video-displaylink.md))
@@ -599,9 +599,9 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] Distribuciones de teclado de todos los idiomas, también para Wayland y X11 ([teclado](docs/declaraciones/teclado.md))
   - [~] Teclas especiales de portátiles, modo avión y bloqueo de la sesión ([sistema](docs/declaraciones/sistema.md), [escritorio](docs/declaraciones/escritorio.md))
 - [ ] 39. Cámaras, impresión y periféricos
-  - [~] UVC; faltan la aplicación y el acceso desde Linux ([camara](docs/declaraciones/camara.md), [uvc](docs/declaraciones/ctl-camara-uvc.md))
-  - [~] MIPI Intel IPU3, IPU6 y IPU7; faltan enfoque y dos sensores a la vez ([ipu3](docs/declaraciones/ctl-camara-ipu3.md), [ipu6](docs/declaraciones/ctl-camara-ipu6.md), [sensor](docs/declaraciones/ctl-camara-sensor.md), [int3472](docs/declaraciones/ctl-camara-int3472.md))
-  - [ ] MIPI AMD
+  - [~] UVC, con su ventana, sus permisos y los programas de Linux por V4L2 ([camara](docs/declaraciones/camara.md), [uvc](docs/declaraciones/ctl-camara-uvc.md))
+  - [~] MIPI Intel IPU3, IPU6 y IPU7, con enfoque y dos sensores a la vez en IPU6 y IPU7 ([ipu3](docs/declaraciones/ctl-camara-ipu3.md), [ipu6](docs/declaraciones/ctl-camara-ipu6.md), [sensor](docs/declaraciones/ctl-camara-sensor.md), [int3472](docs/declaraciones/ctl-camara-int3472.md))
+  - [ ] MIPI AMD: el módulo está; falta su puerta en la gráfica ([isp4](docs/declaraciones/ctl-camara-isp4.md))
   - [~] Impresoras USB, de red y por puerto paralelo (IPP, PCL, PostScript, ESC/POS), con PDF y PostScript dibujados por el sistema; falta la vista previa ([impresion](docs/declaraciones/impresion.md))
   - [~] Escáneres eSCL, WSD y SANE ([impresion](docs/declaraciones/impresion.md))
   - [~] FTDI ([ftdi](docs/declaraciones/ctl-periferico-ftdi.md))
@@ -613,7 +613,7 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] Tarjetas inteligentes: lectores, PIV y OpenPGP ([ccid](docs/declaraciones/ctl-periferico-ccid.md))
   - [~] NFC; falta emular tarjetas por NCI ([nfc](docs/declaraciones/ctl-periferico-nfc.md))
   - [~] FIDO2; solo reconoce las llaves de su lista ([fido](docs/declaraciones/ctl-periferico-fido.md))
-  - [~] Sintonizadores de TV RTL2832U, Siano y em28xx; faltan satélite y ATSC ([tv-usb](docs/declaraciones/ctl-camara-tv-usb.md))
+  - [~] Sintonizadores de TV RTL2832U, Siano y em28xx, con satélite y ATSC; falta el audio ([tv-usb](docs/declaraciones/ctl-camara-tv-usb.md))
 - [ ] 40. Portátiles, sensores y aceleradores
   - [~] Interfaz común, batería, cargador, tapa, brillo, temperatura y ventiladores por ACPI; faltan retroiluminación y perfiles ([plataforma](docs/declaraciones/plataforma.md), [wmi](docs/declaraciones/wmi.md))
   - [~] ASUS ([asus](docs/declaraciones/ctl-plataforma-asus.md))

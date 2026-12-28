@@ -20,6 +20,7 @@ Investigación: [I-089](../investigacion/externa/I-089.md).
 |---|---|---|
 | `opregion` | ASLS, VBT (RVDA o buzón 4), EDID del panel, aviso de controlador listo, pedidos de brillo | el aparato PCI y el recurso de memoria física |
 | `vbt` | puertos (`Hijo`), datos generales, panel elegido (modo, eDP, PSR, luz, valor LVDS), pines y canales AUX | la tabla de su plataforma (`Pines`) y el número de panel |
+| `mipi` | de los bloques 52, 53 y 43: enlace, esperas y secuencias de órdenes de un panel MIPI DSI | el número de panel y el puerto; ejecuta él las secuencias |
 | `gmbus` | `pantalla::ddc::Ddc` por GMBUS, o por los pines GPIO si el GMBUS no anda | base de GMBUS0 y par de pines |
 | `aux` | `pantalla::canal_aux::Aux` | registro de control del canal y de dónde sale su reloj |
 
@@ -43,7 +44,9 @@ Nada señalado.
 - Encender la alimentación del panel (VDD) antes de hablar con un eDP es del módulo.
 
 ### Lo que falta
-- MIPI DSI: los bloques de secuencias del VBT no se leen.
+- De las secuencias MIPI, los pasos por I²C, SPI y PMIC solo se señalan (`Elemento::Otro`):
+  no se leen sus datos, porque esos buses no son de la gráfica.
+- Las secuencias de versión 4 (generación 11 en adelante) no se leen.
 - SWSCI (ventana de software del firmware) no se usa: el panel sale solo del VBT.
 - Nada probado en una máquina ni compilado.
 

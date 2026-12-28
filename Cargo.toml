@@ -124,6 +124,7 @@ members = [
     "usuario/controladores-comun/intel-wifi",
     "usuario/controladores-comun/atheros-hal",
     "usuario/controladores-comun/realtek-wifi",
+    "usuario/controladores-comun/qualcomm-wifi",
 ]
 
 [workspace.package]

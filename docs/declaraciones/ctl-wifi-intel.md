@@ -59,9 +59,9 @@ No tiene zonas protegidas.
 Sin pruebas en hardware ni compilación.
 
 ## Lo que falta
-- **Límites del equipo**: EWRD se lee pero siempre rige el perfil 1. ECKV, DSBR, PDGC,
-  STEP y WRDD no se usan, ni la función 11 (RFI) de `_DSM`. Una tarjeta conectada con
-  el equipo en marcha no recibe las variables UEFI.
+- **Límites del equipo**: EWRD se lee pero siempre rige el perfil 1, porque el equipo no
+  dice por ninguna vía conocida cuándo tocan los demás (I-093). ECKV, DSBR, PDGC,
+  STEP y WRDD no se usan, ni la función 11 (RFI) de `_DSM`.
 - **6 GHz**: un perfil de un punto con varias redes (multi-BSSID) se rige por la
   potencia del que lo anuncia.
 - **Radar como punto de acceso**: el firmware no vigila radares (I-093); en esos
@@ -70,10 +70,13 @@ Sin pruebas en hardware ni compilación.
 - **Despertar al equipo**: no en los firmware sin imagen única (parte de los 7000 y
   8000), con TKIP o WEP, ni siendo también punto o monitor: contesta que no está soportado y se apaga como siempre. No contesta por
   IPv6. Dice si despertó al equipo, no con qué trama. Arma el `_PRW` de su propio
-  aparato; si está en el puente del que cuelga, nadie lo arma.
+  aparato; el del puente del que cuelga lo arma el núcleo ([aparatos](aparatos.md)).
 - **A-MSDU al enviar**: no antes de los 9000, a propósito.
-- **Clientes del punto que duermen**: con U-APSD y estaciones HE (22000 a AX210) el
-  fin del periodo no se avisa, porque el firmware no manda nulas.
+- **Clientes del punto que duermen**: el fin de un periodo de U-APSD con tramas va en la
+  última y se sabe por su envío o por `EOSP_NOTIFICATION` (o a los 500 ms); mientras, otra
+  petición no cuenta, y lo que quedó de uno cortado sale en el siguiente. Si una estación HE
+  (22000 a AX210) pide y no hay nada guardado, no se le contesta: ese firmware no toma nulas
+  para ella.
 - Quedarse en un canal ajeno, y reservar el canal si no es para conectarse:
   `proteger` contesta que no está soportado.
 - 80+80 MHz, partir tramas y WEP por el chip: contesta que no está soportado; el

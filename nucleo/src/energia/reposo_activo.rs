@@ -332,7 +332,9 @@ pub fn suspender(despertar_segundos: u32) -> Result<(), Error> {
     }
 
     avisar(Aviso::PantallaApagada);
+    crate::aparatos::despertar::armar(0);
     let resultado = con_todo_congelado(propio, despertar_segundos);
+    crate::aparatos::despertar::desarmar();
     avisar(Aviso::PantallaEncendida);
     let bits = match resultado {
         Ok(causa) if causa == Causa::Alarma as u32 => evento_energia::REANUDADO | evento_energia::ALARMA_RELOJ,

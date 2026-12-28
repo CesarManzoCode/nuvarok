@@ -95,6 +95,8 @@ pub struct Potencias {
     limites: &'static [u8],
     maxima: i16,
     factor: i16,
+    /// El índice más alto que se deja usar: el máximo, o lo que pida el usuario.
+    tope: i16,
 }
 
 /// Dónde se está emitiendo.
@@ -184,7 +186,7 @@ impl Potencias {
                 }
             }
         }
-        Some(Potencias { por_tasa, bases, limites, maxima: i16::from(par.potencia_maxima), factor: i16::from(par.factor_potencia) })
+        Some(Potencias { por_tasa, bases, limites, maxima: i16::from(par.potencia_maxima), factor: i16::from(par.factor_potencia), tope: i16::from(par.potencia_maxima) })
     }
 
     /// El límite que dan las tablas para una sección, ancho y canal.
@@ -311,7 +313,12 @@ impl Potencias {
             self.por_tasa[usize::from(em.g5)][cadena.min(3)].get(usize::from(tasa)).copied().unwrap_or(0),
         );
         let p = self.base(fabrica, em, tasa) + ajuste.min(limite);
-        p.clamp(0, self.maxima) as u8
+        p.clamp(0, self.tope) as u8
+    }
+
+    /// Que ninguna tasa pase de `dbm`. Un índice son 0,5 dB, o 0,25 en el 8822C.
+    pub fn no_pasar_de(&mut self, dbm: i8) {
+        self.tope = (i16::from(dbm) << self.factor).clamp(0, self.maxima);
     }
 
     /// Los índices de todas las tasas de una cadena.

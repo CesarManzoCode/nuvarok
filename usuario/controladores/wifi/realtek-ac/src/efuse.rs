@@ -42,6 +42,8 @@ pub struct Efuse {
     /// El juego de bits de placa con el que se leen las tablas de 8812A/8821A.
     pub placa_bits: u8,
     pub cristal: u8,
+    /// Cómo cablea la placa las antenas, en los 8814A.
+    pub opcion_antenas: u8,
     pub plan_canales: u8,
     pub pais: Option<[u8; 2]>,
     pub antena_compartida: bool,
@@ -216,6 +218,7 @@ fn interpretar(e: &mut Equipo, logica: &[u8]) -> Result<Efuse, Fallo> {
         tipos: [0; 4],
         placa_bits: 0,
         cristal,
+        opcion_antenas: en(0xc9),
         plan_canales: if en(0xb8) == 0xff { 0x7f } else { en(0xb8) },
         pais: pais.iter().all(u8::is_ascii_uppercase).then_some(pais),
         // Sin grabar (0xff) estos dos bits valen puestos.
