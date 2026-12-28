@@ -48,6 +48,8 @@ struct Otra {
     estado: EstadoEstacion,
     /// Por TID: (tramas por agregado menos una, densidad) al enviar.
     agregar: [Option<(u8, u8)>; 8],
+    /// La señal suavizada con la que se la oye, en octavos de dBm.
+    senal: Option<i16>,
 }
 
 #[derive(Default)]
@@ -463,7 +465,7 @@ impl Conexion {
                         .find(|m| self.estaciones.iter().all(|o| o.macid != *m))
                         .ok_or_else(|| Fallo::nuevo(Causa::Lleno, "no caben más estaciones"))?
                 };
-                self.estaciones.push(Otra { e: e.clone(), macid, estado: EstadoEstacion::Nueva, agregar: [None; 8] });
+                self.estaciones.push(Otra { e: e.clone(), macid, estado: EstadoEstacion::Nueva, agregar: [None; 8], senal: None });
                 let k = self.estaciones.len() - 1;
                 if macid != 0 {
                     let papel = Self::papel_de(macid);
@@ -714,6 +716,24 @@ impl Conexion {
 
     /// Cada segundo: si se pidió ahorro y la estación unida no envió nada, el
     /// chip pasa a dormir entre balizas.
+    /// Anota la señal de una trama recibida de una estación propia.
+    pub fn oido(&mut self, trama: &[u8], senal: i8) {
+        let Some(de) = trama.get(10..16) else { return };
+        if senal == 0 {
+            return;
+        }
+        if let Some(o) = self.estaciones.iter_mut().find(|o| o.e.mac[..] == *de) {
+            let nueva = i16::from(senal) * 8;
+            o.senal = Some(o.senal.map_or(nueva, |v| v.saturating_add((nueva - v) / 8)));
+        }
+    }
+
+    /// La señal más débil entre las estaciones autorizadas, en dBm.
+    pub fn mas_debil(&self) -> Option<i8> {
+        let autorizadas = self.estaciones.iter().filter(|o| o.estado == EstadoEstacion::Autorizada);
+        autorizadas.filter_map(|o| o.senal).min().map(|v| (v / 8) as i8)
+    }
+
     pub fn revisar(&mut self, fw: &mut Firmware<'_>) -> Result<(), Fallo> {
         let quieta = core::mem::take(&mut self.actividad) == 0;
         let autorizada = self.estaciones.iter().any(|o| o.estado == EstadoEstacion::Autorizada);

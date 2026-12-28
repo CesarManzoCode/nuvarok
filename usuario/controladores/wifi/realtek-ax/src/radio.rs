@@ -334,6 +334,7 @@ impl Radio {
                             if ppdu == p.ppdu {
                                 t.senal = senal;
                                 t.senal_antena = antenas;
+                                self.conexion.oido(&t.datos, senal);
                             }
                             n.tramas.push(t);
                         }
@@ -523,6 +524,10 @@ impl ControladorWifi for Radio {
         self.contar(&mut n);
         if let Err(f) = self.en_red(|c, fw, _| c.revisar(fw)) {
             self.anotar(format!("revisar la red: {}", f.texto));
+        }
+        if self.encendido.is_some() && !self.recorriendo {
+            let ancho = self.medio().ancho;
+            calibracion::ajustar_ganancia(&mut self.regs, self.corte, ancho, self.conexion.mas_debil());
         }
         // El firmware avisa de que se cayó dejando el motivo en un registro.
         let caido = self.regs.l32(0x0164);

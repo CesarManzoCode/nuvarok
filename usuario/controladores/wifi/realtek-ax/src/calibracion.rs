@@ -259,3 +259,21 @@ fn continua_de_radio(r: &mut Regs<Bus>, chip: Chip) -> Result<(), Fallo> {
     }
     r.comprobar("calibrar la continua de recepción de la radio")
 }
+
+/// El umbral de detección según la señal de quien está más lejos (DIG): con
+/// enlace, lo que llegue mucho más débil que eso no ocupa la radio. `senal` en
+/// dBm; `None` sin enlace.
+pub fn ajustar_ganancia(r: &mut Regs<Bus>, corte: u8, ancho: u8, senal: Option<i8>) {
+    // La escala es la señal más 110; sin enlace vale 22.
+    let senal = senal.map_or(22, |dbm| (i32::from(dbm) + 110).clamp(0, 110));
+    let descuento = 16 + 7 + 3 * i32::from(ancho.min(2));
+    let umbral = (senal.clamp(8 + descuento, 70 + descuento) - descuento - 8) >> 1;
+    poner_campo(r, 0x4860, 0x07c0, umbral as u32);
+    poner(r, 0x4860, 1 << 30);
+    // El de las tasas de 2,4 GHz (CCK), que el primer corte no tiene.
+    if corte > 0 {
+        let cck = (senal - descuento).max(-18) - 110;
+        poner(r, 0x4b74, 1 << 30);
+        poner_campo(r, 0x4b64, 0xff00_0000, cck as u32 & 0xff);
+    }
+}
