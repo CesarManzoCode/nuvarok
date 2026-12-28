@@ -473,7 +473,7 @@ pub(crate) fn preparar_mac(r: &mut Regs<Bus>, banda: u32, corte: u8, ajustes: &A
 /// memoria.
 fn segunda_banda(r: &mut Regs<Bus>, corte: u8, m: &Reparto) -> Result<(), Fallo> {
     r.esperar8("esperar a que el primer MAC no transmita", 66_000, 0x1_08ec, 1 << 7, 0)?;
-    cuotas(r);
+    cuotas(r, m);
     for (registro, cuota) in [(0x9010, 0u32), (0x9010, 6)] {
         r.poner_campo32(registro, 0x0f00_0000, cuota);
         r.poner32(registro, 1 << 29);
