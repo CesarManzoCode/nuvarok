@@ -166,6 +166,8 @@ pub(crate) struct Video {
     vista_lote: Vista,
     /// Los motores, como los nombra `motor.rs`.
     vdbox: Vec<usize>,
+    /// Dónde empiezan los registros del primero, con el que se codifica.
+    registros: u32,
     vebox: usize,
     codecs: BTreeMap<u32, Abierto>,
     ultimo_codec: u32,
@@ -204,10 +206,16 @@ impl Video {
         };
         let mut avisos = Vec::new();
         let mut vdbox = Vec::new();
+        let mut registros = 0;
         let puesto = motores.abrir_video(mmio, gestor, mejora).and_then(|vebox| {
             for u in unidades.into_iter().filter(|u| u.clase == Clase::Video) {
                 match motores.abrir_video(mmio, gestor, u) {
-                    Ok(n) => vdbox.push(n),
+                    Ok(n) => {
+                        if vdbox.is_empty() {
+                            registros = u.base;
+                        }
+                        vdbox.push(n);
+                    }
                     Err(f) => avisos.push(format!("sin uno de los VDBOX: {f}")),
                 }
             }
@@ -217,7 +225,7 @@ impl Video {
             Ok(vebox)
         });
         match puesto {
-            Ok(vebox) => Ok(Video { chip: *chip, lote, vista_lote, vdbox, vebox, codecs: BTreeMap::new(), ultimo_codec: 0, ultimo: 0, turno: 0, avisos }),
+            Ok(vebox) => Ok(Video { chip: *chip, lote, vista_lote, vdbox, registros, vebox, codecs: BTreeMap::new(), ultimo_codec: 0, ultimo: 0, turno: 0, avisos }),
             Err(f) => {
                 motores.cerrar_video(mmio, gestor);
                 motores.desmapear_modulo(gestor, &lote);
@@ -249,8 +257,8 @@ impl Video {
         if self.chip.graficos >= 1200 {
             v.extend([lee(Norma::Av1, 8192, 8), lee(Norma::Av1, 8192, 10)]);
         }
-        // Las órdenes de VDEnc escritas son las de gen 9.
-        if self.chip.graficos < 1100 {
+        // Las órdenes de VDEnc escritas son las de gen 9, 11 y 12.
+        if self.chip.graficos < 1250 {
             let (ancho_maximo, alto_maximo) = (h264_codificar::ANCHO_MAXIMO, h264_codificar::ALTO_MAXIMO);
             v.push(CapacidadCodec { norma: Norma::H264, codifica: true, ancho_maximo, alto_maximo, bits: 8 });
         }
@@ -296,7 +304,7 @@ impl Video {
         if matches!(p.tasa, Some(Tasa::Constante { bits_por_segundo: 0 } | Tasa::Variable { bits_por_segundo: 0, .. })) {
             return Err(argumento(String::from("una tasa de cero bits por segundo")));
         }
-        let codificador = Box::new(Codificador::nuevo(p.ancho, p.alto, p.tasa));
+        let codificador = Box::new(Codificador::nuevo(self.chip.graficos, self.registros, p.ancho, p.alto, p.tasa));
         Ok(Tarea::Escribe { codificador, ancho: p.ancho, alto: p.alto, listos: BTreeMap::new() })
     }
 
