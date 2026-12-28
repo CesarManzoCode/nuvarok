@@ -7,7 +7,7 @@
 //! | Haswell (de la revisión B0 en adelante) | MPEG-2 y H.264 | direcciones de 64 bits |
 //! | Broadwell, Cherryview | MPEG-2 y H.264 | direcciones de 64 bits |
 //!
-//! JPEG, de Ivy Bridge en adelante.
+//! JPEG, de Ivy Bridge en adelante; VP8, en Broadwell y Cherryview.
 //! En G4x e Ironlake la unidad solo lee el flujo: la transformada y la
 //! compensación de movimiento las hacen programas de las unidades de ejecución,
 //! que este módulo no tiene.
@@ -21,11 +21,15 @@
 //! |---|---|---|
 //! | MPEG-2 | secuencia, imagen, matrices y cabecera de cada rebanada | los macrobloques |
 //! | H.264 | conjuntos de parámetros y cada cabecera de rebanada | los macrobloques (formato largo) |
+//! | JPEG | los segmentos | los datos de cada barrido |
+//! | VP8 | la cabecera del cuadro, sus probabilidades y referencias | los macrobloques |
 
 mod h264;
 mod h264_cab;
 mod h264_listas;
 mod jpeg;
+mod vp8;
+mod vp8_tablas;
 mod mpeg2;
 
 use alloc::collections::BTreeMap;
@@ -53,6 +57,7 @@ const QM_STATE: u32 = 0x7007_0000;
 const NORMA_MPEG2: u32 = 0;
 const NORMA_H264: u32 = 2;
 const NORMA_JPEG: u32 = 3;
+const NORMA_VP8: u32 = 5;
 const SALIDA_SIN_FILTRO: u32 = 1 << 8;
 const SALIDA_FILTRADA: u32 = 1 << 9;
 
@@ -150,9 +155,8 @@ fn cabecera(c: &mut Vec<u32>, ordenes: Ordenes, norma: u32, salida: u32, marco: 
         // unidad pide.
         c.extend_from_slice(&[PIPE_MODE_SELECT | 2, norma | salida, 1 << 6 | 1, 0]);
     } else {
-        // H.264 va en formato largo.
-        let largo = if norma == NORMA_H264 { 1 << 17 } else { 0 };
-        c.extend_from_slice(&[PIPE_MODE_SELECT | 3, norma | salida | largo, 0, 0, 0]);
+        // Con el formato largo: las cabeceras las lee el módulo.
+        c.extend_from_slice(&[PIPE_MODE_SELECT | 3, norma | salida | 1 << 17, 0, 0, 0]);
     }
     c.push(MFX_WAIT);
 
@@ -233,6 +237,7 @@ enum Estado {
     Mpeg2(mpeg2::Estado),
     H264(h264::Estado),
     Jpeg(jpeg::Estado),
+    Vp8(vp8::Estado),
 }
 
 struct Sesion {
@@ -266,11 +271,12 @@ impl Sesion {
     }
 
     fn soltar(self, regs: &Mmio, bufers: &mut Bufers) {
-        let lineal = match self.estado {
-            Estado::Jpeg(e) => e.lineal,
-            _ => None,
+        let propios = match self.estado {
+            Estado::Jpeg(e) => [e.lineal, None],
+            Estado::Vp8(e) => [e.tabla, e.mapa],
+            _ => [None, None],
         };
-        for i in self.imagenes.into_iter().chain(self.vectores).chain([self.filas, self.datos, lineal]).flatten() {
+        for i in self.imagenes.into_iter().chain(self.vectores).chain([self.filas, self.datos]).chain(propios).flatten() {
             let _ = bufers.destruir(regs, i.id);
         }
     }
@@ -296,9 +302,11 @@ impl Codecs {
         // La unidad de Sandy Bridge llega a menos.
         let chica = CapacidadCodec { ancho_maximo: 1920, alto_maximo: 1152, ..h264 };
         let jpeg = CapacidadCodec { norma: Norma::Jpeg, ancho_maximo: 4096, alto_maximo: 4096, ..mpeg2 };
+        let vp8 = CapacidadCodec { norma: Norma::Vp8, ..h264 };
         match self.ordenes() {
             Some(Ordenes::Sandy) => alloc::vec![mpeg2, chica],
-            Some(_) => alloc::vec![mpeg2, h264, jpeg],
+            Some(Ordenes::Ivy | Ordenes::Haswell) => alloc::vec![mpeg2, h264, jpeg],
+            Some(Ordenes::Broadwell) => alloc::vec![mpeg2, h264, jpeg, vp8],
             None => Vec::new(),
         }
     }
@@ -337,6 +345,7 @@ impl Codecs {
             Norma::Mpeg2 => (Estado::Mpeg2(mpeg2::Estado::nuevo()), mpeg2::HUECOS, 2 * p.alto.div_ceil(32)),
             Norma::H264 => (Estado::H264(h264::Estado::nuevo()), h264::HUECOS, p.alto.div_ceil(16)),
             Norma::Jpeg => (Estado::Jpeg(jpeg::Estado::default()), 1, p.alto.div_ceil(16)),
+            Norma::Vp8 => (Estado::Vp8(vp8::Estado::nuevo()), vp8::HUECOS, p.alto.div_ceil(16)),
             n => return Err(Fallo::no_soportado(&format!("decodificar {:?} en esta gráfica", n))),
         };
         let marco = Marco { ancho, alto };
@@ -406,6 +415,7 @@ impl Codecs {
             Estado::Mpeg2(_) => mpeg2::preparar(s, regs, bufers, cuadro, datos.direccion)?,
             Estado::H264(_) => h264::preparar(s, regs, bufers, cuadro, datos.direccion)?,
             Estado::Jpeg(_) => jpeg::preparar(s, regs, bufers, cuadro, datos.direccion)?,
+            Estado::Vp8(_) => vp8::preparar(s, regs, bufers, cuadro, datos.direccion)?,
         };
         let mut hueco = None;
         for t in trabajos {
