@@ -1,5 +1,6 @@
 //! La velocidad del enlace PCI Express de una tarjeta, que se cambia desde sus
-//! registros de puerto (`PCIE_LC_SPEED_CNTL`).
+//! registros de puerto (`PCIE_LC_SPEED_CNTL`), y en Southern Islands su anchura
+//! (`PCIE_LC_LINK_WIDTH_CNTL`).
 
 use alloc::format;
 
@@ -22,6 +23,36 @@ const SIN_PROGRAMA: u32 = 1 << 6;
 const SIN_APARATO: u32 = 1 << 8;
 const CAMBIAR: u32 = 1 << 9;
 const PLAZO_US: u64 = 100_000;
+
+const ANCHURA_SI: u32 = 0x00a2;
+const ANCHO_PEDIDO: u32 = 0x7;
+const RECONFIGURAR_AUN_SIN_ARC: u32 = 1 << 7;
+const RECONFIGURAR: u32 = 1 << 8;
+/// El código de cada número de líneas.
+const ANCHOS: [(u8, u32); 5] = [(1, 1), (2, 2), (4, 3), (8, 4), (16, 6)];
+
+/// Las líneas con que va el enlace de una tarjeta de Southern Islands.
+pub fn anchura(mmio: &Mmio) -> Option<u8> {
+    let codigo = leer(mmio, ANCHURA_SI) >> 4 & ANCHO_PEDIDO;
+    ANCHOS.iter().find(|a| a.1 == codigo).map(|a| a.0)
+}
+
+/// Pide al enlace otro número de líneas y devuelve con cuántas quedó, que la
+/// ranura puede dar menos.
+pub fn poner_anchura(lineas: u8, mmio: &Mmio) -> Result<u8, Fallo> {
+    let codigo = ANCHOS
+        .iter()
+        .find(|a| a.0 == lineas)
+        .map(|a| a.1)
+        .ok_or_else(|| Fallo::protocolo(format!("el enlace PCIe no admite {lineas} líneas")))?;
+    let antes = leer(mmio, ANCHURA_SI);
+    if antes == u32::MAX {
+        return Err(Fallo::protocolo("el enlace PCIe no contesta"));
+    }
+    escribir(mmio, ANCHURA_SI, antes & !ANCHO_PEDIDO | codigo | RECONFIGURAR | RECONFIGURAR_AUN_SIN_ARC);
+    let _ = espera::hasta(PLAZO_US, || anchura(mmio) == Some(lineas));
+    anchura(mmio).ok_or_else(|| Fallo::protocolo("el enlace PCIe quedó con una anchura desconocida"))
+}
 
 /// En la capacidad PCIe: lo que admite el enlace y su control 2.
 const ENLACE_CAPACIDADES: u32 = 0x0c;

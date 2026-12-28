@@ -80,6 +80,8 @@ const REG_BLOQUEO_DE_MC: u32 = 0x98;
 const REG_TIPO_DE_PLACA: u32 = 0x118;
 const REG_PATA_SVD: u32 = 0x11c;
 const REG_PATA_SVC: u32 = 0x120;
+/// Las líneas PCIe con que va el enlace (`non_ulv_pcie_link_width`).
+const REG_LINEAS_PCIE: u32 = 0xf4;
 
 const MSG_DETENER: u32 = 0x10;
 const MSG_SEGUIR: u32 = 0x11;
@@ -425,6 +427,12 @@ impl RepartoSi {
         mmio.cambiar(SCLK_PWRMGT_CNTL, 1, 0);
         mmio.cambiar(GENERAL_PWRMGT, 0, 1);
         self.poner_estado(false, mmio)
+    }
+
+    /// Le dice al SMC que el enlace quedó con otra anchura.
+    pub fn avisar_anchura(&self, lineas: u8, mmio: &Mmio) -> Result<(), Fallo> {
+        let en = self.direcciones.registros.saturating_add(REG_LINEAS_PCIE);
+        smc::escribir(mmio, en, &u32::from(lineas).to_be_bytes())
     }
 
     /// Cambia el estado del controlador con el SMC detenido.

@@ -12,6 +12,7 @@
 //! Tonga y Vega M hacen falta otras tablas del SMC, que este módulo no arma:
 //! quedan como los dejó el arranque.
 
+pub mod aspm;
 pub mod ci;
 pub mod compuertas;
 pub mod dpm_kv;
@@ -217,6 +218,7 @@ pub struct Energia {
     /// El de Southern Islands, y la revisión de la placa.
     si: Option<(si::Datos, u8)>,
     enlace: Option<pcie::Enlace>,
+    aspm: Option<aspm::Aspm>,
     /// El enlace como estaba al abrir, para las tablas del SMC.
     enlace_al_abrir: Pcie,
     /// Los registros, para la guardia del ventilador.
@@ -319,6 +321,10 @@ impl Energia {
             avisos.push(format!("energía: enlace PCIe: {f}"));
             None
         });
+        let aspm = aspm::Aspm::abrir(chip, aparato, identificador, revision).unwrap_or_else(|f| {
+            avisos.push(format!("energía: ASPM: {f}"));
+            None
+        });
         compuertas::encender(chip, mmio);
         let estado = pcie::estado(aparato).unwrap_or_else(|f| {
             avisos.push(format!("energía: estado del enlace PCIe: {f}"));
@@ -335,6 +341,7 @@ impl Energia {
             si,
             kv,
             enlace,
+            aspm,
             enlace_al_abrir: Pcie { generacion, lineas },
             mmio: Rc::clone(mmio),
             perfil: Perfil::Automatico,
@@ -496,6 +503,17 @@ impl Energia {
         ocupada: bool,
     ) -> Result<(), Fallo> {
         self.aplicar(mmio, ordenes, ocupada)?;
+        self.poner_enlace(mmio, aparato)?;
+        self.poner_anchura(mmio)?;
+        // El sueño del enlace va al final: cambiarlo de velocidad o de anchura
+        // lo despierta.
+        if let Some(a) = &self.aspm {
+            a.poner(self.perfil != Perfil::Rendimiento, mmio);
+        }
+        Ok(())
+    }
+
+    fn poner_enlace(&self, mmio: &Mmio, aparato: &Aparato) -> Result<(), Fallo> {
         match &self.enlace {
             Some(e) => {
                 let generacion = match self.perfil {
@@ -506,6 +524,27 @@ impl Energia {
                 e.poner(generacion, mmio, aparato)
             }
             None => Ok(()),
+        }
+    }
+
+    /// En las tarjetas de Southern Islands, ahorro estrecha el enlace a las
+    /// líneas del estado de batería; los demás perfiles lo dejan como estaba.
+    fn poner_anchura(&self, mmio: &Mmio) -> Result<(), Fallo> {
+        if self.chip.familia() != Familia::Si {
+            return Ok(());
+        }
+        let de_arranque = self.enlace_al_abrir.lineas;
+        let (Some(ahorro), Some(actuales)) = (self.tablas.lineas_de_ahorro(), pcie::anchura(mmio)) else {
+            return Ok(());
+        };
+        let pedidas = if self.perfil == Perfil::Ahorro { ahorro.min(de_arranque) } else { de_arranque };
+        if pedidas == actuales || !matches!(pedidas, 1 | 2 | 4 | 8 | 16) {
+            return Ok(());
+        }
+        let quedaron = pcie::poner_anchura(pedidas, mmio)?;
+        match &self.gobierno {
+            Gobierno::Smc { activo: Some(Reparto::Si(r)), .. } => r.avisar_anchura(quedaron, mmio),
+            _ => Ok(()),
         }
     }
 
@@ -654,6 +693,9 @@ impl Energia {
         }
         if let Some(e) = &self.enlace {
             t.push_str(&format!(", PCIe hasta la generación {}", e.maxima));
+        }
+        if let Some(a) = &self.aspm {
+            t.push_str(&format!(", enlace en reposo a {}", a.describir()));
         }
         if let Some(ciclo) = self.ventilador.as_ref().and_then(ventilador::Ventilador::puesto) {
             t.push_str(&format!(", ventilador con la curva al {ciclo} %"));

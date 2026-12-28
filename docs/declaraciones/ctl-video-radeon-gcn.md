@@ -166,7 +166,12 @@ Oland, Hainan), Sea Islands (Bonaire, Hawaii, Kaveri, Kabini, Mullins), Volcanic
   reiniciar, ante un fallo de relojes o de lectura de la temperatura y al morir el
   programa por un pánico (`panico::al_morir`, que es uno solo para todo el programa).
 - **PCIe**: ahorro lo lleva a la generación 1, rendimiento a la mayor, automático a la de
-  arranque.
+  arranque. En Southern Islands ahorro además lo estrecha a las líneas del estado de
+  batería de PowerPlay, si trae uno.
+- **Sueño del enlace (ASPM)** en tarjetas Southern y Sea Islands, Polaris y Vega M
+  (`energia/aspm.rs`): solo si el firmware de la máquina habilitó L0s o L1 en la
+  capacidad PCIe de la tarjeta, y solo desde que se pide un perfil; ahorro y automático
+  la dejan dormir, rendimiento la mantiene despierta.
 - **Compuertas de reloj**: controlador de memoria (tarjetas), HDP y motores de copia; no
   en Topaz ni Vega M. UVD y VCE ponen las suyas.
 
@@ -218,6 +223,8 @@ Cada punto contesta `NoSoportado` (o no se anuncia en `Capacidades`).
   - Kaveri, Kabini y Mullins: sin sueño profundo ni niveles de SAMU y ACP; el puente
     norte no sigue el número de pantallas ni el uso de video (la memoria se mira solo al
     abrir) y no hay estado propio de batería.
+  - Enlace PCIe: sin CLKREQ (el corte del reloj de referencia) ni los subestados de L1;
+    Tonga, Fiji y Topaz sin programar ASPM; la anchura solo se cambia en Southern Islands.
   - En Southern Islands y en las integradas los topes de potencia y corriente se informan y
     no se programan; el trait no tiene cómo cambiar topes ni curva.
   - Compuertas de reloj de gráficos y cómputo, y compuertas de energía de los bloques;
