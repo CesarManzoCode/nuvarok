@@ -195,7 +195,8 @@ impl Chip {
     }
 
     fn preparar_colas(&mut self) {
-        for a in [&mut self.tx[0], &mut self.tx[1], &mut self.atim, &mut self.baliza, &mut self.rx] {
+        let [urgente, datos] = &mut self.tx;
+        for a in [urgente, datos, &mut self.atim, &mut self.baliza, &mut self.rx] {
             a.vaciar();
         }
         for i in 0..self.rx.n {
