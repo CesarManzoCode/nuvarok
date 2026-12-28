@@ -12,6 +12,7 @@ use crate::efuse::Efuse;
 use crate::equipo::Equipo;
 use crate::potencia::Potencias;
 use crate::r8814a;
+use crate::r8822c;
 use crate::r88xxa;
 use crate::tx8822c::Correcciones;
 
@@ -43,6 +44,8 @@ pub struct Radio {
     pub iq: Option<[u32; 8]>,
     /// GAPK y DPK del 8822C.
     pub correcciones: Correcciones,
+    /// La calibración de continua del 8822C ya hecha, para reponerla.
+    pub continua: Option<r8822c::Continua>,
 }
 
 impl Radio {
@@ -112,6 +115,7 @@ impl Radio {
             umbrales: [0; 2],
             iq: None,
             correcciones: Correcciones::default(),
+            continua: None,
         })
     }
 

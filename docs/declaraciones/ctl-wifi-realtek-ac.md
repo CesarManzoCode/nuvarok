@@ -27,6 +27,7 @@ Calibraciones: la I/Q la hace el firmware en 8822B, 8822C y 8821C y el controlad
 los demás (8723D, 8703B, 8812A, 8821A y 8814A), con el núcleo común de
 [realtek-wifi](realtek-wifi.md) en los 8723; la continua de los convertidores del 8822C,
 la ganancia de transmisión (GAPK) y la predistorsión (DPK) del 8822C, el controlador.
+La de continua se guarda y al volver a encender la radio se repone en vez de repetirla.
 GAPK y DPK son solo del 8822C: los demás no los llevan.
 
 Cada segundo, con un canal puesto: compensación de la potencia por temperatura en los
@@ -59,7 +60,6 @@ El orden del encendido y de la carga del firmware, y las tablas por condición: 
 placa mal leída se cargan ganancias de otra.
 
 ### Lo que falta
-- No se guarda el resultado de la calibración de continua del 8822C para no repetirla.
 - Elegir las antenas a mano fuera de 8822B y 8822C.
 - Formación de haces.
 - De la convivencia con Bluetooth: el ritmo especial para mandos de juego (identificarlos),
