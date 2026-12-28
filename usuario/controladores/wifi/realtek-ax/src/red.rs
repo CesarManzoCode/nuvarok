@@ -173,8 +173,10 @@ impl Firmware<'_> {
         let dispersa = |m: &Mac| m.iter().fold(0u8, |a, &b| a ^ b);
         let mac4 = |m: &Mac| u32::from_le_bytes([m[0], m[1], m[2], m[3]]);
         let mut w = [0u32; 15];
-        // Índice, desplazamiento 0 y 64 bytes.
-        w[1] = u32::from(d.indice) | 0x40 << 16;
+        // Índice, desplazamiento 0 y 64 bytes. El 8922D tiene campos más
+        // anchos.
+        let ancha = self.par.chip == Chip::R8922d;
+        w[1] = u32::from(d.indice) | 0x40 << if ancha { 24 } else { 16 };
         w[2] = u32::from(d.valida)
             | (p.red & 3) << 1
             | u32::from(dispersa(&d.propia)) << 16
@@ -182,7 +184,7 @@ impl Firmware<'_> {
         w[4] = mac4(&d.propia);
         w[5] = u32::from_le_bytes([d.propia[4], d.propia[5], d.otra[0], d.otra[1]]);
         w[6] = u32::from_le_bytes([d.otra[2], d.otra[3], d.otra[4], d.otra[5]]);
-        w[8] = u32::from(p.macid) | u32::from(p.disparo) << 14;
+        w[8] = u32::from(p.macid) | u32::from(p.disparo) << if ancha { 22 } else { 14 };
         // Los huecos de claves van repartidos: dos de pareja, tres de grupo y
         // dos de integridad.
         w[9] = u32::from(d.aid & 0x0fff) | 2 << 16;
