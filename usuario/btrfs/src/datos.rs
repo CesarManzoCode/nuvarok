@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 
 use crate::formato::*;
 use crate::referencias::Backref;
-use crate::{comprimir, lzo, zlib, zstd, AparatoBloques, ErrorArchivos, R, Volumen};
+use crate::{comprimir, lzo, zlib, zstd, AparatoBloques, ErrorArchivos, ErrorBloques, R, Volumen};
 
 /// Lo más que mide (sin comprimir) una extensión comprimida, como en Btrfs.
 const MAXIMO_COMPRIMIDA: u64 = 128 * 1024;
@@ -177,6 +177,8 @@ impl<B: AparatoBloques> Volumen<B> {
         for copia in 0..copias {
             match self.leer_logico_copia(logico, destino, copia) {
                 Ok(_) => {}
+                // No es un fallo del aparato: se repite entero cuando llegue.
+                Err(ErrorArchivos::Bloques(ErrorBloques::Pendiente)) => return Err(ErrorBloques::Pendiente.into()),
                 Err(ErrorArchivos::Bloques(e)) => {
                     fallas.push(format!("copia {}: el aparato falló al leer ({:?})", copia, e));
                     continue;

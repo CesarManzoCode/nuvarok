@@ -105,6 +105,8 @@ const TRAS_FALLO_NS: i64 = 5_000_000_000;
 /// Cuánto se recuerda que un bloque de un disco óptico no se pudo leer: lo que tarda
 /// en repetirse la operación que lo esperaba, y algo más.
 const MALO_NS: i64 = 10_000_000_000;
+/// Lo más que se recuerda aunque la operación se siga encontrando con otros.
+const MALO_MAXIMO_NS: i64 = 600_000_000_000;
 
 /// Contadores de una caché de bloques.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -177,6 +179,8 @@ struct Leyendo {
     numero: u64,
     bloque: u64,
     bloques: usize,
+    /// Cuándo se pidió (reloj monotónico, ns).
+    desde: i64,
     /// Se escribió algo de esto mientras tanto: lo que llegue puede ser viejo.
     estropeada: bool,
 }
@@ -188,6 +192,8 @@ struct Malo {
     error: ErrorBloques,
     /// Hasta cuándo vale (reloj monotónico, ns): después se vuelve a intentar.
     hasta: i64,
+    /// `hasta` no se alarga más allá.
+    tope: i64,
 }
 
 struct Interno {
@@ -754,7 +760,17 @@ impl Interno {
         let ahora = monotonico();
         self.malos.retain(|m| m.hasta > ahora);
         let hasta = if self.montando { i64::MAX } else { ahora.saturating_add(MALO_NS) };
-        self.malos.push(Malo { bloque, fin: bloque.saturating_add(bloques.max(1)), error, hasta });
+        self.malos.push(Malo { bloque, fin: bloque.saturating_add(bloques.max(1)), error, hasta, tope: ahora.saturating_add(MALO_MAXIMO_NS) });
+    }
+
+    /// Terminó un pedido hecho en `desde`: la operación que lo esperaba se repite ahora
+    /// entera, y lo que entonces ya se sabía malo tiene que seguir siéndolo. Si no, con
+    /// dos sectores malos lentos cada vuelta volvería a pedir el que ya se olvidó.
+    fn alargar_malos(&mut self, desde: i64) {
+        let hasta = monotonico().saturating_add(MALO_NS);
+        for m in self.malos.iter_mut().filter(|m| m.hasta > desde) {
+            m.hasta = m.hasta.max(hasta.min(m.tope));
+        }
     }
 
     /// Le encarga al lector lo último que faltó y da el número del pedido.
@@ -769,7 +785,7 @@ impl Interno {
             return Some(l.numero);
         }
         self.pedidas += 1;
-        self.leyendo.push(Leyendo { numero: self.pedidas, bloque, bloques, estropeada: false });
+        self.leyendo.push(Leyendo { numero: self.pedidas, bloque, bloques, desde: monotonico(), estropeada: false });
         lector.pedir(self.pedidas, bloque, bloques * self.tamano, urgente);
         Some(self.pedidas)
     }
@@ -781,6 +797,7 @@ impl Interno {
         for h in hechos {
             let Some(i) = self.leyendo.iter().position(|l| l.numero == h.numero) else { continue };
             let l = self.leyendo.swap_remove(i);
+            self.alargar_malos(l.desde);
             // Lo estropeado se vuelve a pedir al repetir la operación.
             let guardado = l.estropeada || self.guardar_lo_que_falta(l.bloque, &h.datos).is_ok();
             let sirvio = match h.fallo {
@@ -944,6 +961,11 @@ impl CacheBloques {
                 l.dejar(numero);
             }
         }
+    }
+
+    /// Es de un disco óptico: su lector se puede cortar.
+    pub(crate) fn es_optica(&self) -> bool {
+        self.interno.borrow().aparte
     }
 
     pub(crate) fn tiene_lector(&self) -> bool {

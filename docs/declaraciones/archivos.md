@@ -264,14 +264,16 @@ en un envío posterior. El escritor los lleva en orden.
 
 **Leer sin detenerse** (`lector.rs`, 2026-12-23, E-306): con lector, `esperar_lecturas(false)` hace que lo que no está en la
 caché dé `ErrorBloques::Pendiente`. `pedir_falta` lo encarga y `recoger_lecturas` dice qué llegó; lo que se escribió mientras
-tanto no se pisa con lo leído. Solo lo tienen los formatos `repetible` (ext4, udf e iso9660): Btrfs, ante un error de lectura, prueba la
-otra copia y lo anota, así que sigue leyendo como antes, y NTFS y FAT también.
+tanto no se pisa con lo leído. En un disco normal lo tienen los formatos con `Formato::lector` (ext4, udf e iso9660);
+FAT, NTFS y Btrfs siguen leyendo ahí como antes.
 
 **Discos ópticos** (2026-12-27, escrito, sin compilar ni probar): montar, reconocer y leer uno va por su propio lector,
 también el montaje mismo, que se repite hasta que está todo lo que necesita. Un sector que falló se recuerda 10 s
-(`MALO_NS`) y contesta el error sin volver a pedirlo. Al desmontar se cortan las lecturas en curso. Los formatos no
-repetibles (FAT, NTFS, Btrfs) sobre una óptica sí esperan al aparato una vez montados, y también la petición que tras 64
-intentos sigue sin caber en la caché.
+(`MALO_NS`) y contesta el error sin volver a pedirlo; si la operación se topa con otro, el plazo se alarga hasta diez
+minutos (`alargar_malos`): con dos sectores malos lentos nunca acabaría. Al desmontar se cortan las lecturas en curso.
+Todos los formatos del sistema son `repetible`, también FAT, NTFS y Btrfs (2026-12-27): `Pendiente` les sale tal cual, sin
+que lo tomen por un sector malo ni prueben la otra copia. Lo de una óptica no se espera nunca en el hilo del servicio: el
+tope de 64 intentos no cuenta para ella (`DE_OPTICA`); el suyo es de 65 536.
 
 ### Escritura diferida
 Lo escrito se queda sucio en la caché y llega al aparato por cuatro vías:

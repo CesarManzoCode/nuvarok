@@ -696,7 +696,7 @@ impl Servicio {
             }
         }
         let nombre = volumen.formato();
-        if self.formatos.iter().any(|f| f.nombre == nombre && f.repetible) {
+        if self.formatos.iter().any(|f| f.nombre == nombre && f.repetible && f.lector) {
             let puesto = para_leer.and_then(|a| {
                 cache.poner_lector(Box::new(a), None, self.puerto.clone(), CLAVE_LEIDO).map_err(|e| alloc::format!("{:?}", e))
             });
