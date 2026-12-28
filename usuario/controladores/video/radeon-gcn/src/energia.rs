@@ -210,6 +210,8 @@ pub struct Energia {
     /// El reloj de arranque del motor, en kHz.
     motor_khz: u32,
     ventilador: Option<ventilador::Ventilador>,
+    /// Los niveles de video y el puente norte de Kaveri, Kabini y Mullins.
+    kv: Option<dpm_kv::Datos>,
     /// El firmware del SMC de Sea Islands con tarjeta.
     ci: Option<ci::Datos>,
     /// El de Southern Islands, y la revisión de la placa.
@@ -285,6 +287,14 @@ impl Energia {
         } else {
             None
         };
+        let kv = if chip.familia() == Familia::Ci && chip.integrada() {
+            let fabricante = aparato.config_leer(0x2c, 2).ok().and_then(|v| u16::try_from(v).ok()).unwrap_or(0);
+            dpm_kv::Datos::leer(ordenes.atom(), chip, fabricante)
+                .map_err(|f| avisos.push(format!("energía: sin niveles de video ni reparto del puente norte: {f}")))
+                .ok()
+        } else {
+            None
+        };
         let si = if chip.familia() == Familia::Si {
             si::Datos::leer(firmware, chip, identificador, revision)
                 .map_err(|f| avisos.push(format!("energía: sin el SMC, los relojes van por el BIOS: {f}")))
@@ -323,6 +333,7 @@ impl Energia {
             ventilador,
             ci,
             si,
+            kv,
             enlace,
             enlace_al_abrir: Pcie { generacion, lineas },
             mmio: Rc::clone(mmio),
@@ -366,7 +377,7 @@ impl Energia {
                     let encendido = match clase {
                         Clase::Smu8 => Smu8::encender(mmio, self.tablas.dependencia.len()).map(Reparto::Smu8),
                         Clase::Kv => {
-                            Kv::encender(&self.tablas, self.motor_khz, mmio, ordenes).map(Reparto::Kv)
+                            Kv::encender(&self.tablas, self.kv.as_ref(), self.motor_khz, mmio, ordenes).map(Reparto::Kv)
                         }
                         Clase::Vi(variante) => RepartoVi::encender(variante, mmio, ordenes, self.enlace_al_abrir).map(
                             |mut r| {

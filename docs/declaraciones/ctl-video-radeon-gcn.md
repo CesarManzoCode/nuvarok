@@ -137,6 +137,11 @@ Oland, Hainan), Sea Islands (Bonaire, Hawaii, Kaveri, Kabini, Mullins), Volcanic
   perfil; si no se puede, se apaga lo encendido, se dice por qué y no se reintenta.
   La memoria va a su reloj más alto salvo en ahorro. Sin la tabla de registros de memoria
   del BIOS, su reloj no se toca y se dice.
+- **Kaveri, Kabini y Mullins**: con el perfil, su SMC reparte además los relojes de UVD y
+  VCE por los niveles de PowerPlay (con desvío del divisor donde el BIOS lo declara) y, si
+  `IntegratedSystemInfo` lo permite y la placa no es ASRock, los estados del puente norte
+  (en Kaveri sin bajar al más lento, por las pantallas). Sin esas tablas, queda el reparto
+  del motor y se avisa.
 - **Southern y Sea Islands con tarjeta**: ningún nivel pasa de la tabla PowerPlay ni baja
   del voltaje de arranque (los relojes de video se ponen aparte y están probados a ese
   voltaje). Si el firmware del SMC no está o el reparto no arranca, el motor va por las
@@ -210,8 +215,9 @@ Cada punto contesta `NoSoportado` (o no se anuncia en `Capacidades`).
     cambio del enlace por el SMC; Tonga además sin el estado de ahorro de la memoria al
     pintar (stutter). Con varios monitores el cambio del reloj de memoria puede
     parpadear.
-  - Kaveri, Kabini y Mullins: sin los niveles de UVD y VCE en la tabla del SMC, sin
-    reparto del puente norte ni sueño profundo.
+  - Kaveri, Kabini y Mullins: sin sueño profundo ni niveles de SAMU y ACP; el puente
+    norte no sigue el número de pantallas ni el uso de video (la memoria se mira solo al
+    abrir) y no hay estado propio de batería.
   - En Southern Islands y en las integradas los topes de potencia y corriente se informan y
     no se programan; el trait no tiene cómo cambiar topes ni curva.
   - Compuertas de reloj de gráficos y cómputo, y compuertas de energía de los bloques;
