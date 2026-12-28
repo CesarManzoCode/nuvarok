@@ -35,7 +35,7 @@ pub fn codigo_nec([a, no_a, c, no_c]: [u8; 4]) -> Lectura {
 /// nivel largo ocupa varios seguidos.
 pub fn nec(muestras: &[u8]) -> Lectura {
     let mut niveles = [(false, 0u32); 128];
-    let mut n = 0;
+    let mut n = 0usize;
     for &m in muestras {
         let (senal, micros) = (m & 0x80 != 0, u32::from(m & 0x7f) * 51);
         match n.checked_sub(1).and_then(|i| niveles.get_mut(i)) {
