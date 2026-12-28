@@ -132,8 +132,8 @@ Oland, Hainan), Sea Islands (Bonaire, Hawaii, Kaveri, Kabini, Mullins), Volcanic
   se gobiernan desde que se pide un perfil.
 - **Relojes**: en Carrizo y Stoney reparte su SMU, en Kaveri, Kabini y Mullins su SMC
   (`energia/dpm_kv.rs`) y en las tarjetas su SMC con las tablas que se arman aquí: Southern
-  Islands en `energia/si/`, Bonaire y Hawaii en `energia/ci/`, Fiji y Polaris 10, 11 y 12
-  en `energia/vi/`. El perfil le pone los niveles. El reparto se enciende al pedir el primer
+  Islands en `energia/si/`, Bonaire y Hawaii en `energia/ci/`, y Topaz, Tonga, Fiji y
+  Polaris 10, 11 y 12 en `energia/vi/`. El perfil le pone los niveles. El reparto se enciende al pedir el primer
   perfil; si no se puede, se apaga lo encendido, se dice por qué y no se reintenta.
   La memoria va a su reloj más alto salvo en ahorro. Sin la tabla de registros de memoria
   del BIOS, su reloj no se toca y se dice.
@@ -144,7 +144,11 @@ Oland, Hainan), Sea Islands (Bonaire, Hawaii, Kaveri, Kabini, Mullins), Volcanic
   memoria no se cambia, el voltaje solo se cambia donde se puede releer (Sea Islands),
   nunca por encima del máximo de la tabla, antes que el reloj al subir y después al bajar,
   y cada cambio se relee: si no quedó lo pedido se deshace y no se vuelve a subir.
-- **Topes de la placa** (Fiji, Polaris, Bonaire y Hawaii): los vatios, los amperios y las
+- **Topaz y Tonga**: la memoria se reparte por su PLL, con los ajustes de su controlador
+  para cada reloj; en las Tonga que lo declaran, VDDGFX va como riel aparte, con el
+  desfase respecto a VDDC que da la tabla. Topaz usa las tablas de Sea Islands (PowerPlay
+  de PPLib) sin bloques de video.
+- **Topes de la placa** (Topaz, Tonga, Fiji, Polaris, Bonaire y Hawaii): los vatios, los amperios y las
   temperaturas de la tabla PowerTune de esa tarjeta se programan en el SMC, y los voltajes
   son los de su tabla (los identificadores de fuga, los que dé su BIOS).
 - **Límite de temperatura** de la tabla (90 °C si no lo da): frena el reloj hasta enfriar
@@ -196,15 +200,15 @@ Cada punto contesta `NoSoportado` (o no se anuncia en `Capacidades`).
   tasa supone 30 cuadros por segundo. Ningún trabajo de video es asíncrono y no se
   espera solo a lo que un programa tenga en las colas sobre los mismos búferes.
 - **Energía**:
-  - No se arman las tablas del SMC de Topaz, Tonga ni Vega M: quedan a los relojes
-    de arranque, y `fijar_perfil` de ahorro o rendimiento contesta `NoSoportado`.
+  - No se arman las tablas del SMC de Vega M: queda a los relojes de arranque, y `fijar_perfil` de ahorro o rendimiento contesta `NoSoportado`.
   - Southern Islands: sin contención de potencia, CAC ni DTE (la placa queda protegida por
     los relojes de su tabla y el freno térmico), sin ULV, sin rampa del SQ, sin recorte de
     fases del regulador, sin espectro ensanchado ni cambio del enlace por el SMC; el SMC no
     ve el intervalo vertical de cada pantalla, así que cambiar de perfil puede parpadear.
   - Bonaire y Hawaii con tarjeta: sin ULV ni cambio del enlace por el SMC.
-  - Fiji y Polaris: sin AVFS, estirador de reloj, ULV, sueño profundo ni cambio del
-    enlace por el SMC; con varios monitores el cambio del reloj de memoria puede
+  - Topaz, Tonga, Fiji y Polaris: sin AVFS, estirador de reloj, ULV, sueño profundo ni
+    cambio del enlace por el SMC; Tonga además sin el estado de ahorro de la memoria al
+    pintar (stutter). Con varios monitores el cambio del reloj de memoria puede
     parpadear.
   - Kaveri, Kabini y Mullins: sin los niveles de UVD y VCE en la tabla del SMC, sin
     reparto del puente norte ni sueño profundo.
