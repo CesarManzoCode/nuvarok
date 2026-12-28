@@ -522,6 +522,8 @@ impl Servicio {
                         firmware: Firmware::de(Arc::new(fuente)),
                         diario,
                         recursos,
+                        datos: Vec::new(),
+                        memorias: Vec::new(),
                     };
                     modulo.iniciar::<Video>(contexto).map_err(|f| f.en(&candidato.modulo))
                 };

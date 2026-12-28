@@ -15,9 +15,9 @@ use alloc::vec::Vec;
 
 use administrador::EntradaAparato;
 use controlador::buses::concesion::VariableEquipo;
+use controlador::del_equipo as comun;
 use controlador::fallo::{Con, Fallo};
-use controlador::smbios::{self, Equipo};
-use entorno::codec::{Escritor, Lector};
+use controlador::smbios::Equipo;
 use nv::interfaz::{GuidEfi, PLAZO_INFINITO, TipoObjeto, TipoRecurso};
 use nv::sinc::Mutex;
 use nv::tiempo::{Duracion, plazo_en};
@@ -61,37 +61,10 @@ pub fn hace_falta(lista: &[EntradaAparato]) -> bool {
     lista.iter().any(|e| e.fabricante == INTEL && (e.clase, e.subclase) == (0x02, 0x80))
 }
 
-/// Lee lo que hay. `efi` es el recurso de las variables y `acpi` el del SMBIOS; lo
-/// que falle queda anotado adentro y lo cuenta la tarjeta.
+/// Lee lo que hay de `VARIABLES` y qué equipo es (`controlador::del_equipo`).
 pub fn reunir(efi: Result<Recurso, Error>, acpi: Result<Recurso, Error>) -> Result<Memoria, Error> {
-    let mut e = Escritor(Vec::new());
-    match acpi.and_then(|r| r.smbios()) {
-        Ok(tabla) => {
-            let q = smbios::leer(&tabla);
-            e.u32(1).texto(&q.fabricante).texto(&q.placa_fabricante).texto(&q.producto);
-        }
-        Err(x) => {
-            e.u32(0).texto(&format!("leer qué equipo es (SMBIOS): {} ({:?})", x.nombre(), x));
-        }
-    }
-    e.u32(VARIABLES.len() as u32);
-    for (nombre, guid) in VARIABLES {
-        e.texto(nombre);
-        let leida = match &efi {
-            Ok(r) => r.variable_efi_leer(nombre, guid).map(|(d, _)| d),
-            Err(x) => Err(*x),
-        };
-        match leida {
-            Ok(d) => e.u32(1).trozo(&d),
-            // Sin UEFI tampoco hay variables.
-            Err(Error::NoEncontrado | Error::NoSoportado) => e.u32(0),
-            Err(x) => e.u32(2).texto(&format!("{} ({:?})", x.nombre(), x)),
-        };
-    }
-    let todo = Escritor(Vec::with_capacity(e.0.len() + 4)).trozo(&e.0).0.clone();
-    let m = Memoria::crear(todo.len() as u64)?;
-    m.escribir(0, &todo)?;
-    Ok(m)
+    let variables: Vec<(&str, GuidEfi)> = VARIABLES.iter().map(|(n, g)| (*n, **g)).collect();
+    comun::reunir(efi, acpi, &variables, &[])
 }
 
 /// Contesta con lo de `reunir` a cada pedido que llegue por `canal`, hasta que el
@@ -175,37 +148,16 @@ impl DelEquipo {
     }
 
     fn entender(m: &Memoria) -> Result<DelEquipo, Fallo> {
-        let tamano = m.tamano().con("MemoriaTamano")?;
-        let mut cuatro = [0u8; 4];
-        m.leer(0, &mut cuatro).con("MemoriaLeer")?;
-        let largo = u32::from_le_bytes(cuatro);
-        if u64::from(largo) + 4 > tamano {
-            return Err(Fallo::protocolo("dicen ser más de lo que cabe"));
-        }
-        let mut todo = vec![0u8; largo as usize];
-        m.leer(4, &mut todo).con("MemoriaLeer")?;
-        DelEquipo::de_bytes(&todo).con("están mal formadas")
-    }
-
-    fn de_bytes(d: &[u8]) -> Result<DelEquipo, Error> {
-        let mut l = Lector(d);
-        let mut q = DelEquipo::default();
-        if l.u32()? == 1 {
-            q.equipo.fabricante = l.texto()?;
-            q.equipo.placa_fabricante = l.texto()?;
-            q.equipo.producto = l.texto()?;
-        } else {
-            q.fallos.push(l.texto()?);
-        }
-        for _ in 0..l.u32()? {
-            let nombre = l.texto()?;
-            let v = match l.u32()? {
-                0 => VariableEquipo::Falta,
-                1 => VariableEquipo::Datos(l.trozo()?.to_vec()),
-                _ => VariableEquipo::Fallo(l.texto()?),
-            };
-            q.variables.push((nombre, v));
-        }
-        Ok(q)
+        let l = comun::Leido::de_bytes(&comun::abrir(m)?).con("están mal formadas")?;
+        // Los módulos de Wi-Fi reciben el fabricante, el producto y quién hizo la
+        // placa.
+        let equipo = Equipo {
+            fabricante: l.equipo.fabricante,
+            placa_fabricante: l.equipo.placa_fabricante,
+            producto: l.equipo.producto,
+            ..Equipo::default()
+        };
+        let variables = l.variables.into_iter().map(|v| (v.nombre, v.valor)).collect();
+        Ok(DelEquipo { equipo, variables, fallos: l.fallos })
     }
 }

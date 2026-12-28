@@ -92,7 +92,10 @@ en bytes).
 - API: `reservar(orden, Zona)`, `reservar_pagina()`, `reservar_pagina_cero()`,
   `reservar_pagina_emergencia()`, `reservar_contiguas(paginas, Zona,
   alineacion)` (DMA; por encima de 4 MiB recorre los metadatos con la zona
-  tomada), `liberar(dir, orden)`, `liberar_pagina(dir)`,
+  tomada), `reservar_contiguas_bajo(…, tope)` (además, todo por debajo de
+  `tope`; con tope busca siempre desde abajo recorriendo los metadatos; no es
+  una zona: los demás pedidos no cambian; lo usa `MemoriaContigua` con
+  `CONTIGUA_BAJA_2G`), `liberar(dir, orden)`, `liberar_pagina(dir)`,
   `liberar_contiguas(dir, paginas)`, `cambiar_estado(dir, paginas, estado)`,
   `marco(dir) -> Option<&'static Marco>`, `drenar_listas_cpu()`,
   `memoria_total()`, `memoria_libre()`, `estadisticas()`.
@@ -300,7 +303,8 @@ En el arranque en la máquina de César:
   núcleo si el rango entero está en el mapa directo, sin fijar, contar ni
   liberar sus marcos y solo con caché normal; `nueva_fisica_nucleo` para marcos que
   el núcleo garantiza, como la página de tiempo), **contigua**
-  (`nueva_contigua(largo, Zona)`, en cero, para DMA, cargada entera al crearla) y
+  (`nueva_contigua(largo, Zona, tope)`, en cero, para DMA, cargada entera al
+  crearla) y
   **rebanada** (vista de un rango de otra, comparte sus páginas).
 - Páginas por número en un árbol radix propio (`ArbolPaginas`): nodos de una
   página física (512 entradas, hasta 4 niveles, 2^32 páginas por objeto)

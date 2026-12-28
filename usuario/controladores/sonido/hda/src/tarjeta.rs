@@ -21,9 +21,7 @@ use alloc::vec::Vec;
 use core::fmt::Write;
 
 use biblioteca as nv;
-use codec_hda::verbos::{
-    GRUPO_AUDIO, INTENTOS, NODO_RAIZ, P_NODOS, P_REVISION, P_TIPO_GRUPO, P_VENDEDOR, V_LEER_SUBSISTEMA, formato_hda,
-};
+use codec_hda::verbos::formato_hda;
 use codec_hda::{CodecGenerico, hardware};
 use controlador::familias::Comun;
 use controlador::familias::sonido::{
@@ -31,19 +29,16 @@ use controlador::familias::sonido::{
     Sentido, TarjetaSonido,
 };
 use controlador::reglas::Identidad;
-use controlador::{AparatoModulo, Avisos, Bus, Causa, Contexto, Fallo};
+use controlador::{AparatoModulo, Avisos, Causa, Contexto, Fallo};
 use nv::Error;
 use nv::interfaz::Paquete;
 use nv::sinc::Mutex;
-use nv::tiempo::Duracion;
 
+use crate::codecs::{self, DIRECCIONES, identificar};
 use crate::controlador_hda::{AVISO_IRQ, Controlador};
 use crate::enlace;
 use crate::flujo::FlujoHw;
 use crate::registros::{CORBCTL, GCTL, INTCTL, RIRBCTL};
-
-/// Direcciones que puede haber en el enlace (bits de `STATESTS`).
-const DIRECCIONES: u8 = 15;
 
 struct Flujo {
     hw: FlujoHw,
@@ -61,38 +56,6 @@ pub struct Tarjeta {
     /// Se volvió a tomar en el último `reanudar`.
     retomado: bool,
     fallos: Vec<String>,
-}
-
-/// `_HID` de los amplificadores sueltos que acompañan a un códec de HD Audio.
-const AMPLIFICADORES: [&str; 6] = ["CSC3551", "CLSA0100", "CLSA0101", "CSC3554", "CSC3556", "CSC3557"];
-
-/// Vendedor, revisión y subsistema del códec en `direccion`; 0 lo que no diga
-/// (quien lo recorra da la causa).
-fn identificar(ctl: &mut Controlador, direccion: u8) -> (u32, u32, u32) {
-    let mut vendedor = 0;
-    for _ in 0..INTENTOS * 2 {
-        match ctl.parametro(direccion, NODO_RAIZ, P_VENDEDOR) {
-            Ok(v) if v != 0 && v != 0xffff_ffff => {
-                vendedor = v;
-                break;
-            }
-            _ => nv::hilo::dormir(Duracion::desde_ms(10)),
-        }
-    }
-    if vendedor == 0 {
-        return (0, 0, 0);
-    }
-    let revision = ctl.parametro(direccion, NODO_RAIZ, P_REVISION).unwrap_or(0);
-    let nodos = ctl.parametro(direccion, NODO_RAIZ, P_NODOS).unwrap_or(0);
-    let (primero, cantidad) = (((nodos >> 16) & 0xff) as u16, (nodos & 0xff) as u16);
-    let mut subsistema = 0;
-    for grupo in primero..primero.saturating_add(cantidad) {
-        if ctl.parametro(direccion, grupo, P_TIPO_GRUPO).is_ok_and(|t| (t & 0xff) as u8 == GRUPO_AUDIO) {
-            subsistema = ctl.v12(direccion, grupo, V_LEER_SUBSISTEMA, 0).unwrap_or(0);
-            break;
-        }
-    }
-    (vendedor, revision, subsistema)
 }
 
 impl Tarjeta {
@@ -254,15 +217,10 @@ impl TarjetaSonido for Tarjeta {
     /// Los amplificadores de altavoces por I²C o SPI van cableados al I²S del
     /// códec analógico de la placa; las tarjetas solo de HDMI no tienen.
     fn puerto_para(&self, identidad: &Identidad) -> Option<u32> {
-        if identidad.bus != Bus::Acpi || !identidad.textos.first().is_some_and(|h| AMPLIFICADORES.contains(&h.as_str())) {
+        if !codecs::es_amplificador(identidad) {
             return None;
         }
-        let mut ctl = self.ctl.tomar();
-        let presentes = ctl.codecs;
-        (0..DIRECCIONES)
-            .filter(|d| presentes & (1 << d) != 0)
-            .find(|d| !matches!(identificar(&mut ctl, *d).0 >> 16, 0 | 0x1002 | 0x10de | 0x8086))
-            .map(u32::from)
+        codecs::analogico(&mut self.ctl.tomar()).map(u32::from)
     }
 
     fn codec_incluido(&mut self, hijo: Hijo, avisos: Avisos) -> Result<Box<dyn CodecSonido>, Fallo> {

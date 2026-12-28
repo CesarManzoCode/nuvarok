@@ -21,7 +21,7 @@ use core::ptr;
 use core::sync::atomic::{Ordering, fence};
 
 use biblioteca as nv;
-use nv::interfaz::{CONTIGUA_BAJA, FIJAR_CONTIGUO, mapeo};
+use nv::interfaz::{CONTIGUA_BAJA, CONTIGUA_BAJA_2G, FIJAR_CONTIGUO, mapeo};
 use nv::{Aparato, DominioDma, Fijacion, Memoria};
 
 use crate::fallo::{Causa, Con, Fallo};
@@ -66,9 +66,14 @@ impl Dma {
     }
 
     /// Sin IOMMU la dirección de bus es la física: al aparato que no llega a toda
-    /// la memoria se le pide por debajo de 4 GiB.
+    /// la memoria se le pide por debajo de 4 GiB, y al de 31 bits por debajo de
+    /// 2 GiB.
     fn zona(&self) -> u32 {
-        if self.bits < 40 { CONTIGUA_BAJA } else { 0 }
+        match self.bits {
+            31 => CONTIGUA_BAJA_2G,
+            ..40 => CONTIGUA_BAJA,
+            _ => 0,
+        }
     }
 
     fn alcanza(&self, bus: u64, largo: u64) -> Result<(), Fallo> {
@@ -129,7 +134,7 @@ impl Dma {
         let memoria = if self.zona() == 0 {
             Memoria::crear(largo as u64).con(&format!("MemoriaCrear({} bytes)", largo))?
         } else {
-            Memoria::contigua(&self.dominio, largo as u64, self.zona()).con(&format!("MemoriaContigua({} bytes bajo 4 GiB)", largo))?
+            Memoria::contigua(&self.dominio, largo as u64, self.zona()).con(&format!("MemoriaContigua({} bytes en memoria baja)", largo))?
         };
         let fijada = self.fijar(&memoria, 0, largo, mapeo::LEER | mapeo::ESCRIBIR)?;
         let direccion = nv::memoria::mapear(&memoria, 0, largo, mapeo::LEER | mapeo::ESCRIBIR).con("EspacioMapear de la memoria DMA")?;

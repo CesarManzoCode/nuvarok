@@ -9,7 +9,7 @@ use core::any::Any;
 use core::sync::atomic::AtomicUsize;
 
 use biblioteca as nv;
-use nv::{Aparato, Recurso, eprintln};
+use nv::{Aparato, Memoria, Recurso, eprintln};
 use paquete_controladores::ficha::Cabecera;
 
 use crate::avisos::Avisos;
@@ -155,6 +155,13 @@ pub struct Contexto {
     /// Recursos del núcleo que el servicio de la familia entrega además del
     /// aparato, por su nombre (en `video`, «memoria-fisica»). Los más no traen.
     pub recursos: Vec<(String, Recurso)>,
+    /// Lo que el servicio de la familia entrega ya leído, por su nombre (en
+    /// `sonido`, «equipo»: un `del_equipo::Leido`). Los más no traen.
+    pub datos: Vec<(String, Vec<u8>)>,
+    /// Memoria que el servicio de la familia recibió para este módulo, por su
+    /// nombre (en `sonido`, «reloj»: la página de registros del PMC). Los más no
+    /// traen.
+    pub memorias: Vec<(String, Memoria)>,
 }
 
 /// Una familia de controladores: cómo se llama y qué trait implementan los
