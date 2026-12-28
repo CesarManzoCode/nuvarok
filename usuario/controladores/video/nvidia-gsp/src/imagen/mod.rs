@@ -45,7 +45,7 @@ use instancia::Instancia;
 use nucleo::{Nucleo, Senal, bits, ventanas_de};
 use pedido::{Cable, Deseo, Eleccion, Fuente, Plano};
 use salida::{COMUN, Carga, Ordenes, Toma};
-use ventana::{Entrada, Imagen, Puesta, Ventana};
+use ventana::{Entrada, Escala, Imagen, Puesta, Ventana};
 
 use crate::chip::{ClasesPantalla, Generacion};
 use crate::datos::Datos;
@@ -92,6 +92,8 @@ struct Encendido {
     /// Lo que se veía antes en cada ventana, hasta que entre lo nuevo.
     detras: [Option<Fuente>; 2],
     ycc: [bool; 2],
+    /// Lo que se le dejó escalar a cada ventana.
+    escalas: [Escala; 2],
     sonido: bool,
     /// Dónde está la punta del puntero.
     punta: (i32, i32),
@@ -455,6 +457,7 @@ impl Pantalla {
             for (n, p) in d.planos.iter().enumerate() {
                 if let Some(p) = p {
                     pedido::revisar_plano(p, &d.senal.modo, n == 0)?;
+                    self.revisar_ventana(p, n as u32)?;
                 }
             }
             if let Some(g) = &d.gama {
@@ -484,9 +487,53 @@ impl Pantalla {
                 modo: d.senal.modo,
                 en_420: d.senal.en_420(),
                 ycc: d.planos.iter().flatten().any(|p| ventana::es_ycc(p.fuente.imagen.formato)),
+                escalas: self.escalas(d),
             })
             .collect();
         if cargas.is_empty() { Ok(()) } else { salida::caben(&self.c, &cargas) }
+    }
+
+    /// Que la ventana de un plano pueda escalarlo y girarlo como se pide.
+    fn revisar_ventana(&self, p: &Plano, plano: u32) -> Result<(), Fallo> {
+        // Lo que dicen de sí mismos el aparato y cada ventana.
+        const CAPACIDADES: usize = 0x64_0000;
+        let r = &self.c.rm.b.r;
+        if p.volteado && (self.generacion() < Generacion::Ampere || r.leer32(CAPACIDADES + 0x18) >> 12 & 1 == 0) {
+            return Err(Fallo::no_soportado("girar 180° un plano: la gráfica no lee las superficies al revés"));
+        }
+        if p.escala() == Escala::IGUAL {
+            return Ok(());
+        }
+        let (o, d) = (&p.origen, &p.destino);
+        let no = |que: &str| Err(Fallo::no_soportado(&format!("escalar un plano de {}×{} a {}×{}: {}", o.ancho, o.alto, d.ancho, d.alto, que)));
+        if o.ancho.max(o.alto).max(d.ancho).max(d.alto) > 8192 {
+            return no("el filtro llega a 8192 puntos");
+        }
+        // Con dos tomas se achica hasta la mitad.
+        if u64::from(o.ancho) > u64::from(d.ancho) * 2 || u64::from(o.alto) > u64::from(d.alto) * 2 {
+            return no("no achica a menos de la mitad");
+        }
+        for h in bits(self.cabezas) {
+            let en = CAPACIDADES + (h * nucleo::VENTANAS + plano) as usize * 32;
+            if r.leer32(en + 0x780) >> 19 & 1 == 0 {
+                return no("la ventana no tiene filtro");
+            }
+            // Las líneas que el filtro vertical guarda para dos tomas.
+            if o.ancho.min(d.ancho) > r.leer32(en + 0x794) & 0xffff {
+                return no("la línea es más ancha que lo que guarda el filtro");
+            }
+        }
+        Ok(())
+    }
+
+    /// Lo que hay que reservar para escalar: lo que se pide y lo que ya se
+    /// tiene, que no se baja sin volver a encender.
+    fn escalas(&self, d: &Deseo) -> [Escala; 2] {
+        let ya = self.encendidos.iter().find(|e| e.deseo.conector == d.conector && Rc::ptr_eq(&e.deseo.senal, &d.senal));
+        core::array::from_fn(|k| {
+            let pide = d.planos[k].as_ref().map_or(Escala::IGUAL, Plano::escala);
+            ya.map_or(pide, |e| pide.junta(e.escalas[k]))
+        })
     }
 
     /// Con frecuencia variable, cuánto puede esperar la pantalla un cuadro nuevo.
@@ -712,6 +759,7 @@ impl Pantalla {
             curva: curva.clone(),
             detras: [None, None],
             ycc: [false; 2],
+            escalas: [Escala::IGUAL; 2],
             sonido: false,
             punta: (0, 0),
         });
@@ -728,6 +776,9 @@ impl Pantalla {
             let ycc = p.as_ref().is_some_and(|p| ventana::es_ycc(p.fuente.imagen.formato));
             m.nucleo.formatos(cabeza * nucleo::VENTANAS + k as u32, ycc);
             self.encendidos[n].ycc[k] = ycc;
+            let escala = p.as_ref().map_or(Escala::IGUAL, Plano::escala);
+            m.nucleo.escala(cabeza * nucleo::VENTANAS + k as u32, escala);
+            self.encendidos[n].escalas[k] = escala;
         }
         m.nucleo.pantalla(cabeza, id);
         m.nucleo.codificador(codificador, juntas, protocolo);
@@ -811,6 +862,8 @@ impl Pantalla {
                 completo: p.completo,
                 // La de encima está más cerca.
                 fondo: if k == 0 { 255 } else { 128 },
+                colorimetria: p.colorimetria,
+                volteada: p.volteado,
             });
             if puesta == w.puesta {
                 continue;
@@ -874,7 +927,7 @@ impl Pantalla {
 
     /// Un cambio sin volver a encender.
     fn cambiar(&mut self, n: usize, d: &Deseo, entrada: Entrada) -> Result<(), Fallo> {
-        let mut formatos = false;
+        let mut permisos = false;
         {
             let e = &mut self.encendidos[n];
             let Some(m) = self.motor.as_mut() else { return Ok(()) };
@@ -884,10 +937,16 @@ impl Pantalla {
                 if ycc && !e.ycc[k] {
                     m.nucleo.formatos(e.cabeza * nucleo::VENTANAS + k as u32, true);
                     e.ycc[k] = true;
-                    formatos = true;
+                    permisos = true;
+                }
+                let escala = e.escalas[k].junta(p.as_ref().map_or(Escala::IGUAL, Plano::escala));
+                if escala != e.escalas[k] {
+                    m.nucleo.escala(e.cabeza * nucleo::VENTANAS + k as u32, escala);
+                    e.escalas[k] = escala;
+                    permisos = true;
                 }
             }
-            if formatos {
+            if permisos {
                 m.nucleo.actualizar(0, 0, true)?;
                 m.nucleo.termino()?;
             }
@@ -1208,6 +1267,8 @@ impl Pantalla {
                 alfa: 255,
                 mezcla: MezclaPlano::Ignorar,
                 completo: true,
+                colorimetria: Default::default(),
+                volteado: false,
             });
             lista.push(Deseo {
                 conector: t.numero,

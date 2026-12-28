@@ -9,7 +9,7 @@ use controlador::{Causa, Fallo};
 use pantalla::edid::Edid;
 
 use crate::imagen::curva::Salida;
-use crate::imagen::ventana::Imagen;
+use crate::imagen::ventana::{Escala, Imagen};
 use crate::memoria::BuferVideo;
 
 /// Una imagen y lo que la mantiene viva; la del firmware no es de nadie.
@@ -27,6 +27,15 @@ pub struct Plano {
     pub alfa: u8,
     pub mezcla: MezclaPlano,
     pub completo: bool,
+    pub colorimetria: Colorimetria,
+    /// Girado 180°.
+    pub volteado: bool,
+}
+
+impl Plano {
+    pub fn escala(&self) -> Escala {
+        Escala::de((self.origen.ancho, self.origen.alto), (self.destino.ancho, self.destino.alto))
+    }
 }
 
 /// Una señal elegida: todo lo que hace falta para encender.
@@ -161,8 +170,8 @@ pub fn revisar_plano(p: &Plano, m: &Modo, primario: bool) -> Result<(), Fallo> {
     if !cabe(o.x, o.ancho, i.ancho) || !cabe(o.y, o.alto, i.alto) {
         return mal("el origen se sale de la superficie");
     }
-    if (o.ancho, o.alto) != (d.ancho, d.alto) {
-        return Err(Fallo::no_soportado("escalar un plano"));
+    if d.ancho == 0 || d.alto == 0 {
+        return mal("el plano no tiene tamaño en la pantalla");
     }
     if crate::imagen::ventana::es_ycc(i.formato) && (o.x | o.y | o.ancho) & 1 != 0 {
         return mal("un plano YCbCr va de a pares de puntos");

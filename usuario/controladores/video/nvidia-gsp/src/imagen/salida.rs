@@ -17,6 +17,7 @@ use pantalla::{ddc, panel};
 use crate::chip::Generacion;
 use crate::datos::Datos;
 use crate::imagen::nucleo::Tiempos;
+use crate::imagen::ventana::Escala;
 use crate::rm::{Cliente, rechazo};
 
 /// El objeto de las órdenes comunes de pantalla.
@@ -589,6 +590,8 @@ pub struct Carga {
     pub en_420: bool,
     /// Si alguna de sus ventanas puede llevar YCbCr.
     pub ycc: bool,
+    /// Cuánto puede escalar cada una.
+    pub escalas: [Escala; 2],
 }
 
 const CALCULO: u32 = 0x0c37_2000;
@@ -639,20 +642,21 @@ pub fn caben(c: &Cliente, cargas: &[Carga]) -> Result<(), Fallo> {
             p.p8(d + 0x4a, 1 << g.cabeza);
         }
         p.p8(d + 0x58, u8::from(g.en_420));
-        for v in 0..2 {
+        for (v, escala) in g.escalas.iter().enumerate() {
             let w = 0x2e8 + (n * 2 + v) * 0x24;
             for (lugar, x) in [
                 (0x00, g.cabeza * 2 + v as u32),
                 (0x04, g.cabeza),
                 (0x08, 0xf | if g.ycc { 0x10 | 0x80 | 0x2000 } else { 0 }),
                 // Lo que se lee de más a los lados, con lugar de sobra.
-                (0x10, g.modo.ancho + 22),
-                (0x14, UNO),
-                (0x18, UNO),
+                (0x10, if *escala == Escala::IGUAL { g.modo.ancho + 22 } else { escala.puntos }),
+                (0x14, escala.h.max(UNO)),
+                (0x18, escala.v.max(UNO)),
             ] {
                 p.p32(w + lugar, x);
             }
             p.p8(w + 0x1c, 2);
+            p.p8(w + 0x1d, u8::from(escala.agranda));
             p.p8(w + 0x1f, 2);
             p.p8(w + 0x20, 2);
         }

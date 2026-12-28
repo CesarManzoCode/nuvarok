@@ -437,11 +437,11 @@ impl Nvidia {
     fn plano(&self, c: &CambioPlano, m: &Modo) -> Result<Option<Plano>, Fallo> {
         let Some(e) = &c.estado else { return Ok(None) };
         let fuente = self.fuente(e.bufer)?;
-        if e.giro != Giro::Ninguno {
-            return Err(Fallo::no_soportado("girar un plano"));
+        if matches!(e.giro, Giro::Grados90 | Giro::Grados270) {
+            return Err(Fallo::no_soportado("girar un plano 90° o 270°"));
         }
         let ycc = ventana::es_ycc(fuente.imagen.formato);
-        let sirve = e.colorimetria == Colorimetria::Normal || ycc && e.colorimetria == Colorimetria::Bt709;
+        let sirve = e.colorimetria == Colorimetria::Normal || ycc && e.colorimetria != Colorimetria::DciP3;
         if !sirve {
             return Err(Fallo::no_soportado(&format!("un plano {:?} en {:?}", fuente.imagen.formato, e.colorimetria)));
         }
@@ -453,6 +453,8 @@ impl Nvidia {
             alfa: e.alfa,
             mezcla: e.mezcla,
             completo: e.rango_completo || !ycc,
+            colorimetria: e.colorimetria,
+            volteado: e.giro == Giro::Grados180,
             fuente,
         }))
     }
@@ -855,6 +857,8 @@ impl ControladorVideo for Nvidia {
             Formato::Xbgr2101010,
             Formato::Abgr2101010,
             Formato::Rgb565,
+            Formato::Abgr16161616F,
+            Formato::Xbgr16161616F,
         ];
         Capacidades {
             pantallas: p.pantalla.as_ref().map_or(0, |x| x.cabezas()),

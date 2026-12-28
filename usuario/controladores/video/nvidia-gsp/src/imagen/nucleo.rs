@@ -11,6 +11,7 @@ use crate::chip::{ClasesPantalla, Generacion};
 use crate::imagen::canal::{Canal, Cual};
 use crate::imagen::curva::{self, Curva, Matriz, Salida};
 use crate::imagen::instancia;
+use crate::imagen::ventana::Escala;
 use crate::memoria::BuferVideo;
 use crate::rm::Cliente;
 
@@ -108,6 +109,8 @@ pub struct Nucleo {
     /// Lo que mide el grupo de métodos de una cabeza.
     paso: u32,
     avisos: Rc<BuferVideo>,
+    /// Las ventanas a las que se les dejó escalar, un bit por cada una.
+    escaladas: u32,
 }
 
 impl Nucleo {
@@ -120,6 +123,7 @@ impl Nucleo {
             empaqueta_420: generacion >= Generacion::Ampere,
             paso: if directo { 0x800 } else { 0x400 },
             avisos: avisos.clone(),
+            escaladas: 0,
         })
     }
 
@@ -172,6 +176,20 @@ impl Nucleo {
     /// Si una ventana puede llevar YCbCr: cuesta ancho de banda reservado.
     pub fn formatos(&mut self, ventana: u32, ycc: bool) {
         self.canal.poner(0x1004 + ventana * 0x80, &[RGB | if ycc { YCC } else { 0 }]);
+    }
+
+    /// Cuánto puede escalar una ventana; como los formatos, cuesta ancho de
+    /// banda reservado. Sin haber escalado nunca no se escribe nada.
+    pub fn escala(&mut self, ventana: u32, e: Escala) {
+        if e == Escala::IGUAL && self.escaladas >> ventana & 1 == 0 {
+            return;
+        }
+        self.escaladas |= 1 << ventana;
+        let puntos = if e == Escala::IGUAL { 0x7fff } else { e.puntos };
+        let g = 0x1000 + ventana * 0x80;
+        self.canal.poner(g + 0x0c, &[e.v << 16 | e.h]);
+        // Con curva de entrada, dos tomas y, si hace falta, agrandando.
+        self.canal.poner(g + 0x10, &[puntos | 1 << 16 | 1 << 20 | u32::from(e.agranda) << 24]);
     }
 
     /// Los tiempos y los colores de una cabeza.

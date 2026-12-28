@@ -5,7 +5,7 @@ use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
 
-use controlador::familias::video::{EnPantalla, Formato, MezclaPlano, Zona2d};
+use controlador::familias::video::{Colorimetria, EnPantalla, Formato, MezclaPlano, Zona2d};
 use controlador::{Causa, Fallo, espera};
 
 use crate::chip::{ClasesPantalla, Generacion};
@@ -48,6 +48,7 @@ pub fn codigo(f: Formato) -> Option<u32> {
         Formato::Nv12 => 0x38,
         Formato::P010 => 0x58,
         Formato::P012 => 0x78,
+        Formato::Abgr16161616F | Formato::Xbgr16161616F => 0xca,
         _ => return None,
     })
 }
@@ -67,6 +68,41 @@ pub struct Puesta {
     pub completo: bool,
     /// Lejos o cerca de quien mira: 0 es lo de más cerca.
     pub fondo: u8,
+    /// Los coeficientes de un YCbCr.
+    pub colorimetria: Colorimetria,
+    /// Girada 180°; solo desde Ampere.
+    pub volteada: bool,
+}
+
+/// Cuánto achica o agranda una ventana; 0x400 es el tamaño igual.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Escala {
+    pub h: u32,
+    pub v: u32,
+    pub agranda: bool,
+    /// Lo que se lee de una línea, si escala.
+    pub puntos: u32,
+}
+
+impl Escala {
+    pub const IGUAL: Escala = Escala { h: 0x400, v: 0x400, agranda: false, puntos: 0 };
+
+    pub fn de(origen: (u32, u32), destino: (u32, u32)) -> Escala {
+        if origen == destino {
+            return Escala::IGUAL;
+        }
+        // Lo que entra por cada punto que sale, hacia arriba y nunca menos de 1.
+        let factor = |entra: u32, sale: u32| (u64::from(entra) * 1024).div_ceil(u64::from(sale.max(1))).clamp(1024, 0xffff) as u32;
+        let h = factor(origen.0, destino.0);
+        // Turing pide 8 de más, y Ampere 14 más 8.
+        let puntos = ((u64::from(origen.0) + 14) * u64::from(h)).div_ceil(1024).saturating_add(8).min(0x7fff) as u32;
+        Escala { h, v: factor(origen.1, destino.1), agranda: destino.0 > origen.0 || destino.1 > origen.1, puntos }
+    }
+
+    /// La que alcanza para las dos.
+    pub fn junta(self, otra: Escala) -> Escala {
+        Escala { h: self.h.max(otra.h), v: self.v.max(otra.v), agranda: self.agranda || otra.agranda, puntos: self.puntos.max(otra.puntos) }
+    }
 }
 
 /// Cuándo entra un cambio de ventana.
@@ -86,6 +122,8 @@ pub struct Ventana {
     aviso: usize,
     identidad: Rc<Curva>,
     pub puesta: Option<Puesta>,
+    /// Alguna vez se volteó: desde entonces el sentido se escribe siempre.
+    sentido: bool,
     /// Lo escrito y todavía no actualizado toca la posición.
     mueve: bool,
 }
@@ -105,6 +143,7 @@ impl Ventana {
             aviso: 0,
             identidad: identidad.clone(),
             puesta: None,
+            sentido: false,
             mueve: false,
         })
     }
@@ -149,10 +188,22 @@ impl Ventana {
         self.canal.poner(0x290, &[o.y << 16 | o.x & 0xffff]);
         self.canal.poner(0x298, &[o.alto << 16 | o.ancho]);
         self.canal.poner(0x2a4, &[p.destino.alto << 16 | p.destino.ancho]);
-        self.canal.poner(0x2a8, &[0]);
-        let color = if es_ycc(i.formato) { curva::entrada_ycc(i.formato.bits(), p.completo) } else { curva::IDENTIDAD };
+        // Sin escalar no se filtra; escalando, dos tomas en cada sentido.
+        let escala = (o.ancho, o.alto) != (p.destino.ancho, p.destino.alto);
+        self.canal.poner(0x2a8, &[if escala { 1 | 1 << 4 } else { 0 }]);
+        self.sentido |= p.volteada;
+        if self.sentido {
+            // De derecha a izquierda y de abajo arriba.
+            self.canal.poner(0x33c, &[if p.volteada { 3 } else { 0 }]);
+        }
+        let color = if es_ycc(i.formato) { curva::entrada_ycc(i.formato.bits(), p.completo, p.colorimetria) } else { curva::IDENTIDAD };
         self.canal.poner(0x400, &color);
-        self.curva();
+        // La coma flotante ya es lo que las curvas de entrada producen.
+        if matches!(i.formato, Formato::Abgr16161616F | Formato::Xbgr16161616F) {
+            self.sin_curva();
+        } else {
+            self.curva();
+        }
         self.mezcla(p);
         if self.puesta.is_none_or(|a| (a.destino.x, a.destino.y) != (p.destino.x, p.destino.y)) {
             let corto = |v: i32| v.clamp(-0x8000, 0x7fff) as u32 & 0xffff;
@@ -171,6 +222,14 @@ impl Ventana {
             self.canal.poner(0x688, &[(d >> 32) as u32, directa(d)]);
         } else {
             self.canal.poner(0x444, &[instancia::VIDEO, (d >> 8) as u32]);
+        }
+    }
+
+    fn sin_curva(&mut self) {
+        if self.directo {
+            self.canal.poner(0x688, &[0, 0]);
+        } else {
+            self.canal.poner(0x444, &[0, 0]);
         }
     }
 
