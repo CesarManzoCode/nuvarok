@@ -608,17 +608,23 @@ fn convertidores_8851b(r: &mut Regs<Bus>, s: &Sintonia, adc: u8) {
 /// 80 MHz o menos. `rfe` es el tipo de placa.
 pub(crate) fn convertidores_8852bt(r: &mut Regs<Bus>, cadena: u32, ochenta: bool, rfe: u8) {
     let base = cadena * 0x100;
-    poner_campo(r, 0xc0d4 + base, 0x780, 0x8);
-    poner_campo(r, 0xc0e8 + base, 0xffff_0000, 0x9);
-    poner_campo(r, 0xc0e4 + base, 0x30, 0x2);
-    poner_campo(r, 0x12a0 + cadena * 0x2000, 0xff80_0000, 0x49);
-    poner_campo(r, 0xc0ec + base, 0x6000, 0);
+    convertidores_8852bt_sin_ancho(r, cadena);
     poner_campo(r, 0xc0d4 + base, 0x7800, 0x2);
     poner_campo(r, 0xc0d4 + base, 0x0c00_0000, if ochenta { 0x2 } else { 0x3 });
     poner_campo(r, 0xc0d8 + base, 0x1e0, if ochenta { 0x8 } else { 0xf });
     poner_campo(r, 0xc0c4 + base, 0x003e_0000, 0);
     poner_campo(r, 0xc0ec + base, 0x00ff_0000, if rfe >= 51 { 0x2 } else { 0x3 });
     poner_campo(r, 0x0704, 0x300, u32::from(ochenta));
+}
+
+/// Lo de esos convertidores que no depende de la anchura.
+pub(crate) fn convertidores_8852bt_sin_ancho(r: &mut Regs<Bus>, cadena: u32) {
+    let base = cadena * 0x100;
+    poner_campo(r, 0xc0d4 + base, 0x780, 0x8);
+    poner_campo(r, 0xc0e8 + base, 0xffff_0000, 0x9);
+    poner_campo(r, 0xc0e4 + base, 0x30, 0x2);
+    poner_campo(r, 0x12a0 + cadena * 0x2000, 0xff80_0000, 0x49);
+    poner_campo(r, 0xc0ec + base, 0x6000, 0);
 }
 
 fn anchura(r: &mut Regs<Bus>, chip: Chip, s: &Sintonia, adc: u8, rfe: u8) {

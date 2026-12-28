@@ -112,27 +112,28 @@ enum Medida {
     Recepcion,
 }
 
-/// Una cadena que se está calibrando.
-struct Cadena<'a> {
-    r: &'a mut Regs<Bus>,
-    n: u8,
-    cinco: bool,
+/// Una cadena que se está calibrando (también la usa el 8852BT).
+pub(crate) struct Cadena<'a> {
+    pub(crate) r: &'a mut Regs<Bus>,
+    pub(crate) chip: Chip,
+    pub(crate) n: u8,
+    pub(crate) cinco: bool,
     /// 0 para 20 MHz, 1 para 40 y 2 para 80.
-    ancho: u8,
+    pub(crate) ancho: u8,
 }
 
 impl Cadena<'_> {
     /// El registro de banda base de esta cadena.
-    fn bb(&mut self, dir: u32, mascara: u32, valor: u32) {
+    pub(crate) fn bb(&mut self, dir: u32, mascara: u32, valor: u32) {
         poner_campo(self.r, dir + (u32::from(self.n) << 8), mascara, valor);
     }
 
-    fn rf(&mut self, dir: u32, mascara: u32, valor: u32) -> Result<(), Fallo> {
-        rf_escribir(self.r, CHIP, self.n, dir, mascara, valor)
+    pub(crate) fn rf(&mut self, dir: u32, mascara: u32, valor: u32) -> Result<(), Fallo> {
+        rf_escribir(self.r, self.chip, self.n, dir, mascara, valor)
     }
 
-    fn leer_rf(&mut self, dir: u32) -> Result<u32, Fallo> {
-        rf_leer(self.r, CHIP, self.n, dir, TODO_RF)
+    pub(crate) fn leer_rf(&mut self, dir: u32) -> Result<u32, Fallo> {
+        rf_leer(self.r, self.chip, self.n, dir, TODO_RF)
     }
 
     /// Espera al secuenciador y dice si la medida falló.
@@ -358,7 +359,7 @@ pub fn calibrar(r: &mut Regs<Bus>, cinco: bool, ancho: u8) -> Result<(), Fallo> 
         for &(dir, mascara, valor) in PREPARAR {
             poner_campo(r, dir, mascara, valor);
         }
-        let salio = Cadena { r: &mut *r, n, cinco, ancho }.calibrar();
+        let salio = Cadena { r: &mut *r, chip: CHIP, n, cinco, ancho }.calibrar();
         for &(dir, mascara, valor) in DEVOLVER {
             poner_campo(r, dir, mascara, valor);
         }

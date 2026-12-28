@@ -173,7 +173,7 @@ impl Radio {
             chip,
         };
         potencia::poner(r, &self.tablas, &s, &pedido)?;
-        calibracion::en_el_canal(r, chip, &mut ordenes, &s, true).con("calibrar el canal")?;
+        calibracion::en_el_canal(r, chip, &mut ordenes, &s, self.fabrica.rfe, true).con("calibrar el canal")?;
         aplicar_filtro(r, &self.filtro, None, false)?;
         r.bus.escuchar().con("empezar a recibir")?;
         Ok(Encendido { ordenes, sintonizador })
@@ -220,7 +220,7 @@ impl Radio {
             return Ok(());
         };
         self.sin_calibrar = self.recorriendo;
-        calibracion::en_el_canal(&mut self.regs, self.par.chip, &mut e.ordenes, &s, !self.sin_calibrar)
+        calibracion::en_el_canal(&mut self.regs, self.par.chip, &mut e.ordenes, &s, self.fabrica.rfe, !self.sin_calibrar)
             .con("calibrar el canal")?;
         Ok(())
     }
@@ -235,7 +235,7 @@ impl Radio {
             return Ok(());
         };
         self.sin_calibrar = false;
-        calibracion::en_el_canal(&mut self.regs, self.par.chip, &mut e.ordenes, &s, true).con("calibrar el canal")
+        calibracion::en_el_canal(&mut self.regs, self.par.chip, &mut e.ordenes, &s, self.fabrica.rfe, true).con("calibrar el canal")
     }
 
     /// Recalcula las potencias del canal puesto; apagada no hay nada que hacer.

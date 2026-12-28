@@ -16,6 +16,7 @@ use crate::calibracion_8852bt;
 use crate::calibracion_8852c;
 use crate::chip::Chip;
 use crate::iqk_8852b;
+use crate::iqk_8852bt;
 use crate::ordenes::Ordenes;
 use crate::sintonia::Sintonia;
 use crate::transporte::Bus;
@@ -276,14 +277,15 @@ pub fn al_encender(r: &mut Regs<Bus>, chip: Chip, rfe: u8) -> Result<(), Fallo> 
     }
 }
 
-/// Las que se repiten en cada canal: la continua de recepción y, en el 8852B,
-/// la de fase y cuadratura. El envío queda detenido mientras duran.
+/// Las que se repiten en cada canal: la continua de recepción y, en el 8852B y
+/// el 8852BT, la de fase y cuadratura. El envío queda detenido mientras duran.
 /// Con `completa` en falso (mientras se recorren canales) solo la primera.
 pub fn en_el_canal(
     r: &mut Regs<Bus>,
     chip: Chip,
     ordenes: &mut Ordenes,
     s: &Sintonia,
+    rfe: u8,
     completa: bool,
 ) -> Result<(), Fallo> {
     let activas = r.l16(0xc348);
@@ -294,9 +296,12 @@ pub fn en_el_canal(
         Chip::R8852c => calibracion_8852c::continua_de_recepcion(r),
         _ => continua_de_radio(r, chip),
     };
-    // La del 8852BT es otra y no está escrita.
-    if completa && chip == Chip::R8852b && resultado.is_ok() {
-        resultado = iqk_8852b::calibrar(r, s.cinco, s.ancho);
+    if completa && resultado.is_ok() {
+        resultado = match chip {
+            Chip::R8852b => iqk_8852b::calibrar(r, s.cinco, s.ancho),
+            Chip::R8852bt => iqk_8852bt::calibrar(r, s.cinco, s.ancho, rfe),
+            _ => Ok(()),
+        };
     }
     let vuelta = ordenes.colas_de_envio(r, chip, activas);
     resultado.and(vuelta)
