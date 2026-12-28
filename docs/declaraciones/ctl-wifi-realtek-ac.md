@@ -42,9 +42,14 @@ encenderse solo, con la interfaz, el filtro y las antenas como estaban, en cuant
 necesite. Por PCIe se mira el interruptor de radio del equipo (`W_DISABLE#`, GPIO 9) y se
 avisa al servicio cuando cambia; por USB y SDIO no hay interruptor.
 
-Reparto fijo de antena con Bluetooth en 8822B, 8822C, 8821C, 8723D, 8703B y 8821A. Para
-el 8812A el fabricante no trae tabla de reparto: en las placas que declaran Bluetooth solo
-se dan las prioridades a sus respuestas y balizas.
+Convivencia con Bluetooth en las placas que lo declaran (8822B, 8822C, 8821C, 8723D,
+8703B y 8821A): con los mensajes del firmware sobre el Bluetooth, el tablón de avisos y
+los contadores del árbitro se sabe si está, si busca, se está enlazando y qué usa (voz,
+entrada, audio, red); con lo que hace el wifi (ocupado, buscando, conectando, ahorro,
+banda, señal) se elige el reparto de la antena y el ritmo TDMA, se le dice al Bluetooth
+el canal del wifi, se acortan los reintentos y, mientras un ritmo lo exija, no se duerme.
+Para el 8812A el fabricante no trae tablas: en las placas que declaran Bluetooth solo se
+dan las prioridades a sus respuestas y balizas.
 
 ## Dónde tener más cuidado
 El orden del encendido y de la carga del firmware, y las tablas por condición: con una
@@ -57,8 +62,9 @@ placa mal leída se cargan ganancias de otra.
   8821A y 8814A) y la ganancia inicial especial del 8812A cuando pierde balizas.
 - Elegir las antenas a mano fuera de 8822B y 8822C.
 - Formación de haces.
-- La convivencia con Bluetooth no sigue lo que el Bluetooth esté haciendo: el reparto es
-  fijo.
+- De la convivencia con Bluetooth: el ritmo especial para mandos de juego (identificarlos),
+  el modo sin reparto y la potencia recortada de las placas con dos antenas, el nivel de
+  ruido en CCK al elegir tabla y el alargue del turno del wifi cuando el acuse cae a CCK.
 - Fijar la potencia a mano y escaneo por el chip.
 - El interruptor de radio se lee como en los Realtek PCIe anteriores y posteriores a
   estos; en estos chips no está comprobado con hardware.

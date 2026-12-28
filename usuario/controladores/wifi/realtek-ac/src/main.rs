@@ -8,10 +8,12 @@
 extern crate alloc;
 
 mod adaptador;
+mod bluetooth;
 mod canal;
 mod chip;
 mod claves;
 mod coex;
+mod coex_datos;
 mod descriptor;
 mod dinamico;
 mod efuse;

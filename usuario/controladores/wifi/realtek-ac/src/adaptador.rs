@@ -15,6 +15,7 @@ use controlador::modulo::AparatoModulo;
 use controlador::Contexto;
 use realtek_wifi::{Cola, Regs, Via};
 
+use crate::bluetooth::{self, Bluetooth};
 use crate::canal::Sintonia;
 use crate::chip::{self, Chip, Parametros};
 use crate::claves::{self, Claves};
@@ -70,6 +71,9 @@ pub struct Modulo {
     recorriendo: bool,
     seguimiento: Seguimiento,
     dinamico: Dinamico,
+    bt: Bluetooth,
+    /// El Bluetooth contó algo y falta decidir de nuevo.
+    bt_cambio: bool,
     pais: [u8; 2],
 
     interfaz: Option<Interfaz>,
@@ -183,6 +187,8 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
         recorriendo: false,
         seguimiento: Seguimiento::default(),
         dinamico: Dinamico::default(),
+        bt: Bluetooth::default(),
+        bt_cambio: false,
         pais,
         interfaz: None,
         enlace: Enlace::default(),
@@ -259,6 +265,8 @@ impl Modulo {
         e.regs.bus.arrancar()?;
         ordenes::presentar(e, self.radio.efuse.rfe)?;
         coex::iniciar(e, &self.radio.efuse)?;
+        self.bt = Bluetooth::nuevo(e, &self.radio.efuse)?;
+        self.bt_cambio = false;
         mac::motor_de_cifrado(e)?;
         self.filtro_base = e.regs.l32(reg::RCR);
         self.mapa_control = e.regs.l16(reg::RXFLTMAP1);
@@ -427,7 +435,39 @@ impl Modulo {
         self.seguimiento.olvidar();
         self.dinamico.reponer(&mut self.e, self.radio.caminos);
         self.calibrar_pendiente = true;
+        self.repartir_con_bt();
         self.poner_potencias()
+    }
+
+    /// Lo que el reparto con el Bluetooth necesita saber del wifi.
+    fn wifi_para_bt(&self) -> bluetooth::Wifi {
+        let modo = self.interfaz.map(|i| i.modo);
+        let estacion = modo == Some(Modo::Estacion);
+        bluetooth::Wifi {
+            conectado: (estacion && self.enlace.asociado) || (modo == Some(Modo::PuntoAcceso) && !self.estaciones.is_empty()),
+            conectando: estacion && !self.enlace.asociado && !self.contextos.is_empty() && !self.recorriendo,
+            buscando: self.recorriendo,
+            g5: self.sintonia.g5,
+            canal: self.sintonia.central,
+            ancho: self.sintonia.ancho,
+            en_ahorro: self.dormido,
+            intervalo_baliza: self.enlace.intervalo,
+            senal: self
+                .estaciones
+                .iter()
+                .filter(|p| p.medidas.senal != 0)
+                .map(|p| (i16::from(p.medidas.senal) + 100).clamp(0, 100) as u8)
+                .min(),
+        }
+    }
+
+    fn repartir_con_bt(&mut self) {
+        if self.en_reposo || !self.bt.activo() {
+            return;
+        }
+        let w = self.wifi_para_bt();
+        let r = self.bt.correr(&mut self.e, &w);
+        self.anotar_fallo("repartir la antena con el Bluetooth", r);
     }
 
     /// Lo que se hace una vez por segundo con un canal puesto: compensar la
@@ -540,8 +580,13 @@ impl Modulo {
     }
 
     fn entrar_en_ahorro(&mut self) -> Result<(), Fallo> {
-        ordenes::ahorro(&mut self.e, true, self.ahorro.dormir_dtims.max(1))?;
+        // El reparto de reposo se pone antes de que el firmware se duerma.
         self.dormido = true;
+        self.repartir_con_bt();
+        if let Err(f) = ordenes::ahorro(&mut self.e, true, self.ahorro.dormir_dtims.max(1)) {
+            self.dormido = false;
+            return Err(f);
+        }
         Ok(())
     }
 
@@ -556,6 +601,9 @@ impl Modulo {
         if !espera::hasta(100_000, || e.regs.l32(0x0604) & (1 << 7) == 0) {
             return Err(Fallo::nuevo(Causa::PlazoVencido, "el firmware no salió del ahorro de energía"));
         }
+        // Lo que el Bluetooth hizo mientras tanto.
+        self.bt.preguntar(&mut self.e)?;
+        self.bt_cambio = true;
         Ok(())
     }
 
@@ -609,6 +657,10 @@ impl Modulo {
                     p.codigo_tx = Some(tasa);
                 }
             }
+            Some(Mensaje::Bluetooth(datos)) => match self.bt.mensaje(&mut self.e, &datos) {
+                Ok(cambio) => self.bt_cambio |= cambio,
+                Err(f) => self.e.anotar(f.texto),
+            },
             _ => {}
         }
     }
@@ -868,6 +920,9 @@ impl ControladorWifi for Modulo {
             self.bloque_recibido(bloque, &mut n);
         }
         n.enviadas.append(&mut self.sin_respuesta);
+        if core::mem::take(&mut self.bt_cambio) {
+            self.repartir_con_bt();
+        }
         n
     }
 
@@ -923,8 +978,14 @@ impl ControladorWifi for Modulo {
         }
         let trafico = core::mem::take(&mut self.trafico);
         let asociada = self.interfaz.is_some_and(|i| i.modo == Modo::Estacion) && self.enlace.asociado;
+        if !self.dormido && self.bt.activo() {
+            let w = self.wifi_para_bt();
+            let r = self.bt.vuelta(&mut self.e, &w, trafico);
+            self.anotar_fallo("seguir al Bluetooth", r);
+            self.bt_cambio = false;
+        }
         if self.dormido {
-            if trafico > 8 {
+            if trafico > 8 || self.bt.exige_despierto() {
                 let r = self.salir_del_ahorro();
                 self.anotar_fallo("salir del ahorro", r);
             }
@@ -933,7 +994,7 @@ impl ControladorWifi for Modulo {
         if !self.recorriendo && self.activo.is_some() {
             self.ajustar_al_entorno();
         }
-        if self.ahorro.activo && asociada && !self.recorriendo && trafico == 0 {
+        if self.ahorro.activo && asociada && !self.recorriendo && trafico == 0 && !self.bt.exige_despierto() {
             let r = self.entrar_en_ahorro();
             self.anotar_fallo("entrar en ahorro", r);
         }
@@ -1145,6 +1206,9 @@ impl ControladorWifi for Modulo {
             let r = self.salir_del_ahorro();
             self.anotar_fallo("salir del ahorro", r);
         }
+        if self.encendido {
+            self.repartir_con_bt();
+        }
     }
 
     fn configurar_enlace(&mut self, interfaz: u8, enlace: &Enlace, cambios: u32) -> Result<(), Fallo> {
@@ -1190,6 +1254,7 @@ impl ControladorWifi for Modulo {
                 self.tipo_de_red(0);
                 self.e.regs.poner_campo32(reg::AID, reg::AID_MASK, 0);
             }
+            self.repartir_con_bt();
         }
         self.e.regs.comprobar("configurar el enlace")
     }
