@@ -1457,7 +1457,7 @@ impl Radio for RadioSrng {
             c.tx_tramas += d.tx_tramas;
             c.tx_bytes += d.tx_bytes;
             c.tx_errores += d.tx_sin_acuse;
-            otros.push((String::from("fragmentos descartados"), d.rx_fragmentos));
+            otros.push((String::from("fragmentos recibidos"), d.rx_fragmentos));
         }
         c.otros = otros;
         c

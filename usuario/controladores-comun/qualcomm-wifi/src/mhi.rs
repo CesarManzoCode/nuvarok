@@ -35,6 +35,8 @@ const BHI_EXECENV: u32 = 0x28;
 const BHI_STATUS: u32 = 0x2c;
 const BHI_ERRCODE: u32 = 0x30;
 const BHI_ERRDBG1: u32 = 0x34;
+const BHI_ERRDBG2: u32 = 0x38;
+const BHI_ERRDBG3: u32 = 0x3c;
 
 const BHIE_TXVECADDR_LOW: u32 = 0x2c;
 const BHIE_TXVECADDR_HIGH: u32 = 0x30;
@@ -208,12 +210,14 @@ impl Mhi {
     /// Lo que dicen los registros del arranque, para los errores.
     pub fn estado_texto(&self, v: &mut Ventana) -> String {
         format!(
-            "EE {} estado {:#010x} BHI estado {:#010x} error {:#010x} {:#010x}",
+            "EE {} estado {:#010x} BHI estado {:#010x} error {:#010x} {:#010x} {:#010x} {:#010x}",
             v.leer32(self.bhi + BHI_EXECENV),
             v.leer32(MHISTATUS),
             v.leer32(self.bhi + BHI_STATUS),
             v.leer32(self.bhi + BHI_ERRCODE),
-            v.leer32(self.bhi + BHI_ERRDBG1)
+            v.leer32(self.bhi + BHI_ERRDBG1),
+            v.leer32(self.bhi + BHI_ERRDBG2),
+            v.leer32(self.bhi + BHI_ERRDBG3)
         )
     }
 

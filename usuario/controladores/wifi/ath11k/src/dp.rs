@@ -442,7 +442,12 @@ impl Dp {
         }
         // Descifrada: el estado dice que salió bien y había cifrado (7 = ninguno).
         let mal = atencion & (0x2000_0000 | 0x4000_0000 | 0x0080_0000) != 0;
-        if !mal && (estado >> 10) & 0x7 == 0 && tipo != 7 {
+        let descifrada = !mal && (estado >> 10) & 0x7 == 0 && tipo != 7;
+        // Las «raw» (los fragmentos) conservan la cabecera y la cola del
+        // cifrado: las quita la pila.
+        if descifrada && decapsulado == 0 {
+            marcas |= recibida::DESCIFRADA;
+        } else if descifrada {
             marcas |= recibida::DESCIFRADA | recibida::SIN_CABECERA | recibida::SIN_FINAL;
             indice_clave = Some((o32(&desc, f.clave) & 3) as u8);
             if tipo == 4 {
@@ -470,13 +475,14 @@ impl Dp {
     }
 
     /// Recupera los búferes de un descriptor de enlace y lo devuelve al chip.
-    fn devolver_enlace(&mut self, v: &mut Ventana, p: &Punteros, bajo: u32, alto: u32) {
+    fn devolver_enlace(&mut self, v: &mut Ventana, p: &Punteros, bajo: u32, alto: u32) -> Vec<usize> {
+        let mut recuperados = Vec::new();
         let banco = (alto >> 11) as usize;
         let bus = u64::from(bajo) | u64::from(alto & 0xff) << 32;
-        let Some(m) = self.bancos.get(banco) else { return };
-        let Some(d) = bus.checked_sub(m.bus()).map(|d| d as usize) else { return };
+        let Some(m) = self.bancos.get(banco) else { return recuperados };
+        let Some(d) = bus.checked_sub(m.bus()).map(|d| d as usize) else { return recuperados };
         if d % LARGO_ENLACE != 0 || d >= ENLACES_POR_BANCO * LARGO_ENLACE {
-            return;
+            return recuperados;
         }
         dma::recoger();
         let mut galletas = [0u32; 6];
@@ -491,7 +497,7 @@ impl Dp {
             n += 1;
         }
         for &g in galletas.iter().take(n) {
-            let _ = self.devuelto(g);
+            recuperados.extend(self.devuelto(g));
         }
         if let Some(e) = self.devolver.reservar(p) {
             self.devolver.escribir(e, 0, bajo);
@@ -500,22 +506,32 @@ impl Dp {
             self.devolver.escribir(e, 2, 4 | 1 << 6);
             self.devolver.publicar(v, p);
         }
+        recuperados
     }
 
-    fn atender_errores(&mut self, v: &mut Ventana, p: &Punteros) {
+    fn atender_errores(&mut self, v: &mut Ventana, p: &Punteros, chip: &Chip, mhz: u16, a: &mut Vec<Suceso>) {
         // Excepciones del reordenador: fragmentos y tramas fuera de ventana.
         let mut hubo = false;
         while let Some(d) = self.excepcion.siguiente(p) {
             hubo = true;
             dma::recoger();
             let (bajo, alto) = (self.excepcion.leer(d, 0), self.excepcion.leer(d, 1));
-            // Sin código de error es un fragmento que se le manda al equipo.
-            if (self.excepcion.leer(d, 7) >> 9) & 0x3 == 1 {
-                self.cuentas.rx_fragmentos += 1;
-            } else {
-                self.cuentas.rx_errores += 1;
+            // Un fragmento va solo en su descriptor de enlace.
+            let info = self.excepcion.leer(d, 2);
+            let fragmento = info & (1 << 20) != 0 && info & 0xff == 1;
+            let buferes = self.devolver_enlace(v, p, bajo, alto);
+            let trama = match buferes.as_slice() {
+                &[i] if fragmento => self.leer_trama(i, chip, mhz),
+                _ => None,
+            };
+            match trama {
+                // La pila los junta y mira su número de paquete.
+                Some(t) => {
+                    self.cuentas.rx_fragmentos += 1;
+                    a.push(Suceso::Trama(t));
+                }
+                None => self.cuentas.rx_errores += 1,
             }
-            self.devolver_enlace(v, p, bajo, alto);
         }
         if hubo {
             self.excepcion.publicar(v, p);
@@ -542,7 +558,7 @@ impl Dp {
                 let (bajo, alto) = (a.leer(d, 0), a.leer(d, 1));
                 hubo = true;
                 self.cuentas.rx_errores += 1;
-                self.devolver_enlace(v, p, bajo, alto);
+                let _ = self.devolver_enlace(v, p, bajo, alto);
             }
             if hubo {
                 self.errores[k].1.publicar(v, p);
@@ -563,7 +579,7 @@ impl Dp {
         let chip = self.chip;
         self.atender_envios(v, p, a);
         self.atender_recepcion(v, p, chip, mhz, a);
-        self.atender_errores(v, p);
+        self.atender_errores(v, p, chip, mhz, a);
         self.alimentar(v, p, chip.rbm_rx);
     }
 
