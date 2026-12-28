@@ -209,8 +209,8 @@ impl Usb {
     /// Una trama que llegó por el bulk: se le quita la cabecera BCDC.
     fn repartir(d: &[u8], salida: &mut Recogido) {
         let Some(&[marcas, _, interfaz, desplazamiento]) = d.get(..4) else { return };
-        // Versión 2 del protocolo y la única interfaz.
-        if marcas >> 4 != 2 || interfaz & 0x0F != 0 {
+        // Versión 2 del protocolo.
+        if marcas >> 4 != 2 {
             return;
         }
         let Some(trama) = d.get(4 + usize::from(desplazamiento) * 4..) else { return };
@@ -220,7 +220,7 @@ impl Usb {
         if eventos::es_aviso(trama) {
             salida.avisos.push(trama.to_vec());
         } else {
-            salida.tramas.push(trama.to_vec());
+            salida.tramas.push((interfaz & 0x0F, trama.to_vec()));
         }
     }
 
@@ -261,13 +261,13 @@ impl Usb {
 }
 
 impl Transporte for Usb {
-    fn orden(&mut self, orden: u32, escribir: bool, datos: &[u8], respuesta: usize) -> Result<Vec<u8>, Fallo> {
+    fn orden(&mut self, interfaz: u8, orden: u32, escribir: bool, datos: &[u8], respuesta: usize) -> Result<Vec<u8>, Fallo> {
         if datos.len() + 16 > MAX_ORDEN {
             return Err(Fallo::nuevo(Causa::Argumento, format!("la orden {orden} no cabe: {} bytes", datos.len())));
         }
         let largo = datos.len().max(respuesta).min(MAX_ORDEN - 16);
         self.pedido = self.pedido.wrapping_add(1).max(1);
-        let marcas = u32::from(self.pedido) << 16 | if escribir { 0x02 } else { 0 };
+        let marcas = u32::from(self.pedido) << 16 | u32::from(interfaz & 0x0F) << 12 | if escribir { 0x02 } else { 0 };
         let mut m = Vec::with_capacity(16 + largo);
         m.extend_from_slice(&orden.to_le_bytes());
         m.extend_from_slice(&(largo as u32).to_le_bytes());
@@ -294,7 +294,7 @@ impl Transporte for Usb {
         Err(Fallo::plazo(&format!("la respuesta a la orden {orden}")))
     }
 
-    fn transmitir(&mut self, trama: &[u8], prioridad: u8, marca: u32) -> Result<(), ErrorTx> {
+    fn transmitir(&mut self, interfaz: u8, trama: &[u8], prioridad: u8, marca: u32) -> Result<(), ErrorTx> {
         if self.aparato.ausente() {
             return Err(ErrorTx::Ausente);
         }
@@ -302,7 +302,7 @@ impl Transporte for Usb {
             return Err(ErrorTx::ColaLlena);
         }
         let mut d = Vec::with_capacity(4 + trama.len());
-        d.extend_from_slice(&[0x20, prioridad & 7, 0, 0]);
+        d.extend_from_slice(&[0x20, prioridad & 7, interfaz & 0x0F, 0]);
         d.extend_from_slice(trama);
         let id = self
             .aparato
@@ -329,9 +329,19 @@ impl Transporte for Usb {
         }
     }
 
-    fn modo_punto(&mut self, _si: bool) {}
+    fn sondear(&mut self, salida: &mut Recogido) {
+        if self.suspendido || self.aparato.ausente() {
+            return;
+        }
+        for id in self.lecturas.clone() {
+            self.terminada_de_lectura(id, salida);
+        }
+        self.revisar(salida);
+    }
 
-    fn soltar_destinos(&mut self) {}
+    fn modo_punto(&mut self, _interfaz: u8, _si: bool) {}
+
+    fn soltar_destinos(&mut self, _interfaz: Option<u8>) {}
 
     fn clm(&mut self) -> Option<(String, Vec<u8>)> {
         firmware::si_esta(&self.firmware, self.base?, ".clm_blob")
@@ -365,7 +375,7 @@ impl Transporte for Usb {
         self.aparato.reanudar()?;
         self.suspendido = false;
         // Si contesta la orden de versión, el firmware sigue ahí.
-        if self.orden(wl::VERSION, false, &[0; 4], 4).is_ok() {
+        if self.orden(0, wl::VERSION, false, &[0; 4], 4).is_ok() {
             self.leer_mas()?;
             return Ok(false);
         }

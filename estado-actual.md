@@ -526,14 +526,14 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] Pila 802.11 y servicio; faltan WPS, Wi-Fi Direct y Passpoint ([wifi](docs/declaraciones/wifi.md), [wifi-80211](docs/declaraciones/wifi-80211.md))
   - [~] Seguridad WEP, WPA, WPA2, WPA3 y 802.1X ([wifi-seguridad](docs/declaraciones/wifi-seguridad.md))
   - [~] Punto de acceso con DHCP y NAT IPv4, y monitor ([wifi](docs/declaraciones/wifi.md))
-  - [ ] Intel
+  - [~] Intel, de la serie 1000 al BE211; en curso los límites de potencia de cada equipo, radar y despertar por la red ([intel](docs/declaraciones/ctl-wifi-intel.md), [intel-dvm](docs/declaraciones/ctl-wifi-intel-dvm.md))
   - [~] Realtek PCIe a/b/g/n; faltan ac, ax y be ([realtek-n-pcie](docs/declaraciones/ctl-wifi-realtek-n-pcie.md), [realtek-g](docs/declaraciones/ctl-wifi-realtek-g.md))
   - [~] Realtek USB a/b/g/n; faltan ac, ax y be ([realtek-n-usb](docs/declaraciones/ctl-wifi-realtek-n-usb.md), [realtek-g](docs/declaraciones/ctl-wifi-realtek-g.md))
   - [~] Realtek SDIO, 8723BS; faltan los demás ([realtek-n-sdio](docs/declaraciones/ctl-wifi-realtek-n-sdio.md))
-  - [ ] Qualcomm Atheros
+  - [~] Qualcomm Atheros: ath5k, ath9k y sus USB; en curso ath10k, ath11k y ath12k ([ath5k](docs/declaraciones/ctl-wifi-ath5k.md), [ath9k](docs/declaraciones/ctl-wifi-ath9k.md), [ath9k-htc](docs/declaraciones/ctl-wifi-ath9k-htc.md), [carl9170](docs/declaraciones/ctl-wifi-carl9170.md))
   - [ ] MediaTek
   - [ ] Ralink
-  - [~] Broadcom FullMAC y Marvell; en curso las SoftMAC y SDIO ([fmac](docs/declaraciones/ctl-wifi-broadcom-fmac.md), [marvell](docs/declaraciones/ctl-wifi-marvell.md))
+  - [~] Broadcom FullMAC (PCIe, USB y SDIO), SoftMAC de tipo G y Marvell; en curso las SoftMAC de tipo N, LCN, LP y HT ([fmac](docs/declaraciones/ctl-wifi-broadcom-fmac.md), [smac](docs/declaraciones/ctl-wifi-broadcom-smac.md), [marvell](docs/declaraciones/ctl-wifi-marvell.md))
   - [~] Conectar, guardar y olvidar desde configuración, consola y escritorio ([wifi](docs/declaraciones/wifi.md))
 - [ ] 35. Bluetooth
   - [~] Transportes USB, UART, SDIO y PCIe de Intel ([bluetooth-transporte](docs/declaraciones/bluetooth-transporte.md), [ctl-bluetooth-usb](docs/declaraciones/ctl-bluetooth-usb.md))
@@ -556,13 +556,13 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [ ] AMD Vega
   - [ ] AMD RDNA
   - [~] Intel generaciones 4 a 8; en curso el dibujo, la codificación y parte de la decodificación ([ctl-video-intel-gen4](docs/declaraciones/ctl-video-intel-gen4.md))
-  - [~] Intel generaciones 9 a 12: pantalla; en curso el dibujo y el video ([intel-gen9](docs/declaraciones/ctl-video-intel-gen9.md), [intel-graficas](docs/declaraciones/intel-graficas.md))
-  - [~] Intel Xe, Arc y Xe2: pantalla; en curso el dibujo y el video ([intel-xe](docs/declaraciones/ctl-video-intel-xe.md), [intel-graficas](docs/declaraciones/intel-graficas.md))
+  - [~] Intel generaciones 9 a 12: pantalla, dibujo y energía ([intel-gen9](docs/declaraciones/ctl-video-intel-gen9.md), [intel-graficas](docs/declaraciones/intel-graficas.md))
+  - [~] Intel Xe, Arc y Xe2: pantalla, dibujo y energía ([intel-xe](docs/declaraciones/ctl-video-intel-xe.md), [intel-graficas](docs/declaraciones/intel-graficas.md))
   - [~] NVIDIA Kepler, Maxwell, Pascal y Volta; faltan el dibujo 3D, el reloj de memoria y la frecuencia variable ([nvidia-clasica](docs/declaraciones/ctl-video-nvidia-clasica.md))
   - [~] NVIDIA Turing en adelante con GSP; faltan DSC, HDMI FRL, y consumo y ventiladores; Volta va con las anteriores ([nvidia-gsp](docs/declaraciones/ctl-video-nvidia-gsp.md))
   - [ ] DisplayPort MST, eDP, brillo, frecuencia variable y HDR
   - [ ] Decodificación y codificación AMD
-  - [ ] Decodificación y codificación Intel
+  - [~] Decodificación Intel (H.264, HEVC, VP9, VP8, MPEG-2, JPEG) y codificación H.264 en generación 9; en curso AV1 y codificar en las nuevas ([intel-graficas](docs/declaraciones/intel-graficas.md))
   - [~] Decodificación H.264 de NVIDIA en Turing, Ampere y Ada; sin fuente pública para codificar, ni firmware distribuido para las anteriores ([nvidia-gsp](docs/declaraciones/ctl-video-nvidia-gsp.md))
   - [~] Varias pantallas y equipos con dos gráficas; falta encender y apagar la dedicada por ACPI ([video](docs/declaraciones/video.md))
   - [~] DisplayLink ([displaylink](docs/declaraciones/ctl-video-displaylink.md))
@@ -596,8 +596,8 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] Mandos de Nintendo, Steam y genéricos ([nintendo](docs/declaraciones/ctl-entrada-nintendo.md), [steam](docs/declaraciones/ctl-entrada-steam.md), [mandos](docs/declaraciones/ctl-entrada-mandos.md))
   - [~] Volantes; falta la fuerza del T500RS ([volantes](docs/declaraciones/ctl-entrada-volantes.md))
   - [~] Receptores Logitech, con emparejar y desemparejar ([logitech](docs/declaraciones/ctl-entrada-logitech.md))
-  - [~] Distribuciones de teclado de todos los idiomas; falta XIM para programas de X11 ([teclado](docs/declaraciones/teclado.md))
-  - [~] Teclas especiales de portátiles y bloqueo de pantalla; falta que el bloqueo dure si cae el escritorio ([sistema](docs/declaraciones/sistema.md), [escritorio](docs/declaraciones/escritorio.md))
+  - [~] Distribuciones de teclado de todos los idiomas, también para Wayland y X11 ([teclado](docs/declaraciones/teclado.md))
+  - [~] Teclas especiales de portátiles, modo avión y bloqueo de la sesión ([sistema](docs/declaraciones/sistema.md), [escritorio](docs/declaraciones/escritorio.md))
 - [ ] 39. Cámaras, impresión y periféricos
   - [~] UVC; faltan la aplicación y el acceso desde Linux ([camara](docs/declaraciones/camara.md), [uvc](docs/declaraciones/ctl-camara-uvc.md))
   - [~] MIPI Intel IPU3, IPU6 y IPU7; faltan enfoque y dos sensores a la vez ([ipu3](docs/declaraciones/ctl-camara-ipu3.md), [ipu6](docs/declaraciones/ctl-camara-ipu6.md), [sensor](docs/declaraciones/ctl-camara-sensor.md), [int3472](docs/declaraciones/ctl-camara-int3472.md))
@@ -632,13 +632,13 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] Sensores ITE ([ite](docs/declaraciones/ctl-plataforma-ite.md))
   - [~] Sensores Fintek ([fintek](docs/declaraciones/ctl-plataforma-fintek.md))
   - [~] Sensores de movimiento y de luz, también por el concentrador HID ([movimiento-luz](docs/declaraciones/ctl-plataforma-movimiento-luz.md))
-  - [ ] Lectores de huella
+  - [~] Lectores de huella de 15 marcas, para entrar en la consola y para el super sudo; falta en la pantalla de bloqueo ([huella](docs/declaraciones/huella.md), [lector-huella](docs/declaraciones/lector-huella.md))
   - [~] TPM 1.2 y 2.0; falta repartirlo entre clientes ([ctl-plataforma-tpm](docs/declaraciones/ctl-plataforma-tpm.md))
   - [~] Vigilantes de hardware ([vigilantes](docs/declaraciones/ctl-plataforma-vigilantes.md))
   - [~] IPMI por KCS, SMIC, BT y SSIF ([ipmi](docs/declaraciones/ctl-plataforma-ipmi.md))
   - [~] Iluminación RGB, con Logitech y Razer en su controlador de entrada ([rgb](docs/declaraciones/ctl-plataforma-rgb.md))
-  - [ ] NPU de Intel
-  - [ ] NPU de AMD
+  - [~] NPU de Intel ([npu-intel](docs/declaraciones/ctl-plataforma-npu-intel.md))
+  - [~] NPU de AMD; falta AIE4 ([npu-amd](docs/declaraciones/ctl-plataforma-npu-amd.md))
 - [ ] 41. Máquinas virtuales como anfitrión de Nuvarok
   - [~] virtio: transportes, red, memoria dinámica, azar, consola y vsock; faltan disco y entrada ([virtio](docs/declaraciones/virtio.md), [virtio-net](docs/declaraciones/ctl-red-virtio-net.md), [virtio-balloon](docs/declaraciones/ctl-buses-virtio-balloon.md))
   - [~] Hyper-V: VMBus, red, pantalla, hora, apagado y memoria dinámica; faltan disco y entrada ([hv-vmbus](docs/declaraciones/ctl-buses-hv-vmbus.md), [hv-netvsc](docs/declaraciones/ctl-red-hv-netvsc.md))

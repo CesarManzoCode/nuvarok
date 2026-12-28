@@ -15,8 +15,10 @@ mod editor;
 mod entrada_ordenes;
 mod equipo;
 mod gestion;
+mod huella_ordenes;
 mod impresora;
 mod linux;
+mod perifericos_ordenes;
 mod shell;
 mod modem_ordenes;
 mod unidades_ordenes;
@@ -31,8 +33,6 @@ use shell::Shell;
 nv::programa!(principal);
 
 fn principal(mut inicio: nv::Inicio) -> i64 {
-    // La da `sistema` al lanzar el intérprete, para descargar perfiles eSIM.
-    let red = entorno::sesion::tomar_canal(&mut inicio, entorno::sesion::RED).map(red::cliente::Cliente::nuevo);
     if let Err(t) = teclado::cargar(inicio.programas_con_indice()) {
         nv::eprintln!("{}", t);
     }
@@ -42,7 +42,6 @@ fn principal(mut inicio: nv::Inicio) -> i64 {
     };
     let argumentos = sesion.argumentos.clone();
     let mut shell = Shell::nuevo(sesion);
-    shell.red = red;
     match argumentos.iter().position(|a| a == "-c") {
         Some(i) => match argumentos.get(i + 1) {
             Some(texto) => i64::from(!shell.correr(texto)),

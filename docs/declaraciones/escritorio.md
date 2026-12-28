@@ -54,7 +54,7 @@ con la sesión y los canales `video` y `usb`; al salir vuelve la consola.
 - `pantalla.grafica` y `pantalla.principal` eligen gráfica y monitor principales;
   `pantalla.dedicada = apagada` baja la corriente de las que no muestran nada.
 - Lanzador que filtra al escribir (los programas con ventana y los del
-  sistema; estos últimos en una terminal propia del escritorio) y menú de salir,
+  sistema; estos últimos en una terminal propia del escritorio, y «Huellas») y menú de salir,
   suspender, reiniciar y apagar.
 - Con la personalidad de Linux elegida, el lanzador lista además sus aplicaciones con su distribución y
   «Distribuciones de Linux…». No llama él a `EJECUTAR`: abre `aplicaciones.elf`,
@@ -115,15 +115,17 @@ su ventana, y un aviso dice cuando la SIM pide el PIN o el PUK. Ver [modem](mode
 ventana de candidatas abajo y al centro, avisa al cambiar de distribución,
 anota `teclado.activa` y abre lo que pidan las teclas especiales (lanzador y
 programas); las de reproducción van a la ventana con el foco y las de la máquina
-las cumple [sistema](sistema.md).
+las cumple [sistema](sistema.md). Lo que un método de entrada lleva compuesto se
+le cuenta a la ventana con el foco (`Suceso::Preedicion`).
 
-**Bloquear** (`cerrojo.rs`): tapa todas las pantallas, no atiende ratón ni
-acciones y se abre con la contraseña de quien tiene la sesión, comprobada con
-[usuarios](usuarios.md). Falta: bloqueo por inactividad o al suspender, y que
-dure si el escritorio cae (vuelve la consola con la sesión abierta).
 La barra muestra «BT» (y la menor batería de lo conectado) con Bluetooth
 encendido (`indicador_bluetooth.rs`); pulsarlo abre la ventana de Bluetooth, que
 también está en «Programas».
+
+**Bloqueo** (`cerrojo.rs`): lo guarda [sistema](sistema.md). El escritorio pinta
+encima de todas las pantallas lo que él le dice, no atiende teclado, ratón ni
+acciones, y descarta las teclas anteriores a la apertura. Se pide también desde
+el menú de salida.
 
 ## Se toca libremente
 Colores, medidas, rótulos y dibujo de la barra, los menús, los avisos y el

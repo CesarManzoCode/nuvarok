@@ -1,0 +1,99 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "dibujo.glsl"
+// Tercera pasada: cada hilo pinta un píxel, con los triángulos de su casilla en orden.
+layout(local_size_x = 8, local_size_y = 8) in;
+
+int borde(int q, int n) {
+    if (d.borde == 2) return clamp(q, 0, n - 1);
+    if (d.borde == 0) {
+        q %= n;
+        return q < 0 ? q + n : q;
+    }
+    int m = q % (2 * n);
+    if (m < 0) m += 2 * n;
+    return m < n ? m : 2 * n - 1 - m;
+}
+
+vec4 texel(ivec2 q) {
+    return leer(d.textura, d.paso_textura, d.formato_textura, uvec2(borde(q.x, int(d.ancho_textura)), borde(q.y, int(d.alto_textura))));
+}
+
+vec4 muestra(vec2 uv) {
+    vec2 s = clamp(uv * vec2(d.ancho_textura, d.alto_textura), vec2(-1e8), vec2(1e8));
+    if (d.filtro == 0) return texel(ivec2(floor(s)));
+    s -= 0.5;
+    ivec2 q = ivec2(floor(s));
+    vec2 r = s - vec2(q);
+    return mix(mix(texel(q), texel(q + ivec2(1, 0)), r.x), mix(texel(q + ivec2(0, 1)), texel(q + ivec2(1, 1)), r.x), r.y);
+}
+
+bool pasa(float z, float antes) {
+    switch (d.prueba) {
+        case 0: return false;
+        case 1: return z < antes;
+        case 2: return z == antes;
+        case 3: return z <= antes;
+        case 4: return z > antes;
+        case 5: return z != antes;
+        case 6: return z >= antes;
+        default: return true;
+    }
+}
+
+void main() {
+    // Alineado a los grupos de 8 del destino, desde la casilla donde empieza el recorte.
+    uvec2 origen = d.recorte.xy / CASILLA * CASILLA;
+    uvec2 q = origen + gl_GlobalInvocationID.xy;
+    if (any(lessThan(q, d.recorte.xy)) || any(greaterThanEqual(q, d.recorte.zw))) return;
+    uvec2 casilla = gl_GlobalInvocationID.xy / CASILLA;
+    uint base = (casilla.y * d.casillas_por_linea + casilla.x) * PALABRAS_CASILLA;
+    vec2 centro = vec2(q) + 0.5;
+    bool con_z = d.prueba < 8 || d.escribir_z != 0;
+    U32 en_z = U32(d.profundidad + uint64_t(q.y) * uint64_t(d.paso_z) + uint64_t(q.x * 4));
+    float guardado = con_z ? uintBitsToFloat(en_z.v) : 0.0;
+    vec4 fondo = vec4(0.0);
+    bool leido = false, pintado = false, z_nueva = false;
+    uint palabras = (d.cuenta + 31) / 32;
+    for (uint w = 0; w < palabras; w++) {
+        uint m = Mascaras(d.mascaras).m[base + w];
+        while (m != 0) {
+            uint n = w * 32 + findLSB(m);
+            m &= m - 1;
+            vec4 a = Triangulos(d.triangulos).t[n].a, b = Triangulos(d.triangulos).t[n].b, c = Triangulos(d.triangulos).t[n].c;
+            precise vec4 e = a * centro.x + b * centro.y + c;
+            // Un píxel justo en el lado es de este triángulo si el lado es izquierdo o superior.
+            bvec3 suyo = bvec3(e.x > 0.0 || e.x == 0.0 && (a.x > 0.0 || a.x == 0.0 && b.x > 0.0),
+                               e.y > 0.0 || e.y == 0.0 && (a.y > 0.0 || a.y == 0.0 && b.y > 0.0),
+                               e.z > 0.0 || e.z == 0.0 && (a.z > 0.0 || a.z == 0.0 && b.z > 0.0));
+            // La z se corta como en la ventana, con el margen de lo que redondea su plano.
+            if (!all(suyo) || !(e.w >= -1e-5 && e.w <= 1.00001)) continue;
+            float z = clamp(e.w, 0.0, 1.0) * d.rango_z.x + d.rango_z.y;
+            if (con_z) {
+                if (!pasa(z, guardado)) continue;
+                if (d.escribir_z != 0) {
+                    guardado = z;
+                    z_nueva = true;
+                }
+            }
+            if (d.escribir_color == 0) continue;
+            vec3 k = e.xyz / (e.x + e.y + e.z);
+            vec4 color = (Triangulos(d.triangulos).t[n].color[0] * k.x + Triangulos(d.triangulos).t[n].color[1] * k.y + Triangulos(d.triangulos).t[n].color[2] * k.z) * d.color;
+            if (d.sombreado != 0) {
+                vec4 t = muestra(Triangulos(d.triangulos).t[n].uv[0] * k.x + Triangulos(d.triangulos).t[n].uv[1] * k.y + Triangulos(d.triangulos).t[n].uv[2] * k.z);
+                color *= d.sombreado == 1 ? vec4(t.rgb, 1.0) : t;
+            }
+            if (d.mezcla != 0) {
+                if (!leido && !pintado) fondo = leer(d.destino, d.paso_destino, d.formato_destino, q);
+                leido = true;
+                vec4 pone = d.mezcla == 2 ? vec4(color.rgb * color.a, color.a) : color;
+                color = pone + fondo * (d.mezcla == 3 ? 1.0 : 1.0 - color.a);
+            }
+            // Como lo guardaría el destino entre un triángulo y el siguiente.
+            fondo = clamp(color, 0.0, 1.0);
+            pintado = true;
+        }
+    }
+    if (z_nueva) en_z.v = floatBitsToUint(guardado);
+    if (pintado) guardar(d.destino, d.paso_destino, d.formato_destino, q, cerrar(d.formato_destino, fondo));
+}

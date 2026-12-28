@@ -12,6 +12,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use controlador::familias::entrada::ControladorEntrada;
+use controlador::familias::entrada::Entrada;
 use controlador::{AparatoModulo, Contexto, Fallo, Regla};
 use hid::{ControladorHid, Datos};
 

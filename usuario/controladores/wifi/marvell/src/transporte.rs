@@ -99,6 +99,11 @@ pub trait Transporte: Send {
     fn busqueda_extendida(&self) -> bool;
     /// El archivo de firmware que se cargó.
     fn firmware(&self) -> &str;
+    /// Si el firmware de este chip deja que la autenticación la haga el equipo
+    /// (SAE y el cambio rápido).
+    fn autentica_el_equipo(&self) -> bool {
+        false
+    }
     /// Vuelve a cargar el firmware desde cero.
     fn reiniciar(&mut self, diario: &mut Diario) -> Result<(), Fallo>;
     fn suspender(&mut self) -> Vec<String>;

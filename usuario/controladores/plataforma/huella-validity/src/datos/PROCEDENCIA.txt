@@ -1,0 +1,15 @@
+Lo que hay en esta carpeta sale de libfprint (https://gitlab.freedesktop.org/libfprint/libfprint)
+y sigue bajo su licencia, GNU LGPL 2.1 o posterior (entera en `LGPL-2.1.txt`,
+aquí al lado), no bajo la MIT del resto del repositorio. Los datos se sacaron de
+los arreglos de cada archivo, sin cambiar los bytes.
+
+vfs0050_*.bin  libfprint/drivers/vfs0050.h
+vfs301_*.bin   libfprint/drivers/vfs301_proto.c y vfs301_proto_fragments.h
+vfs5011_*.bin  libfprint/drivers/vfs5011_proto.h (con vfs5011.c)
+vfs7552_*.bin  libfprint/drivers/vfs7552_proto.h (con vfs7552.c)
+
+Derechos de autor, como los declaran esos archivos:
+
+  2011-2012 Andrej Krutak <dev@andree.sk>
+  2013 Arseniy Lartsev <arseniy@chalmers.se>
+  2015-2016 Konstantin Semenov <zemen17@gmail.com>

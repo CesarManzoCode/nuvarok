@@ -33,8 +33,10 @@ Ninguna zona protegida.
 ### Lo que falta
 - Nada se compiló ni se probó.
 - Interrupción y DMA del puerto.
-- Otras combinadas (Timedia, AVLab, SIIG, Titan), PLX9050/Timedia en paralelo, super-IO de
-  VIA e ITE, el segundo puerto serie del NetMos 9900 3012.
+- El ITE8872 y el paralelo del super-IO de VIA por PCI: sus registros no están en ningún BAR
+  (el de VIA se toma por el ACPI, `PNP0400`).
+- El segundo puerto serie del NetMos 9900 3012 (la fuente se contradice) y el de las SIIG de
+  dos serie y un paralelo (la fuente ofrece uno).
 
 ## Pruebas
 Ninguna propia.

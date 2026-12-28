@@ -3,9 +3,9 @@ id: sistema
 tipo: declaracion
 capa: pieza
 codigo: usuario/sistema
-depende_de: [comun, biblioteca, nucleo, entorno, teclado, archivos, usuarios, ancla, configuracion, instalador, interprete, usb, entrada, disco, video, red, hora, sonido, bluetooth, politica-energia, respaldo, dibujo, distribuciones, linux, wifi, impresion, modem]
+depende_de: [comun, biblioteca, nucleo, entorno, teclado, archivos, usuarios, ancla, configuracion, instalador, interprete, usb, entrada, disco, video, red, hora, sonido, bluetooth, politica-energia, respaldo, dibujo, distribuciones, linux, wifi, impresion, modem, buses]
 decisiones: [D-012, D-025, D-028, D-029, D-032, D-033, D-034, D-035, D-044, D-055, D-057, D-059]
-errores: [E-270, E-275, E-282, E-288]
+errores: [E-270, E-275, E-282, E-288, E-420]
 zonas_protegidas:
   - ruta: usuario/sistema/src/levantar.rs#montar_disco
     huella: ""
@@ -47,6 +47,10 @@ máquina se apaga. El contrato con los programas está en `entorno::sistema`.
   de `sistema.entrada_automatica`. Después corre `sistema.al_entrar` con
   `interprete.elf -c`, y el escritorio si lo dice
   `sistema.escritorio_al_entrar`.
+- **Huella** (2026-12-27, escrito, sin compilar ni probar): al lanzar `usuarios` le pasa la
+  conexión con [plataforma](plataforma.md) que maneja huellas, pedida a `buses` sin esperar.
+  En la consola, tras el nombre, si la cuenta activó entrar con huella se lee el dedo mientras
+  se pide la contraseña, que sigue valiendo; si el dedo falla queda la contraseña.
 - **Personalidad** (P-13, D-055): la elige el usuario en `sistema.personalidad`.
   Con «ninguna» no se lanzan `linux.elf` ni `distribuciones.elf` ni se dan
   conexiones con ellas. El instalador las pide él, ya elegida la personalidad.
@@ -64,6 +68,18 @@ máquina se apaga. El contrato con los programas está en `entorno::sistema`.
   es lo que lo hace arrancar. Antes le entrega por esa primera conexión, una vez cada una, una
   conexión con `archivos` para lo que recuerda (al arrancar, si ya había algo guardado) y una con
   `buses` limitada a los puertos paralelo.
+- **Periféricos**: `base.buses` es la primera conexión con [buses](buses.md), la única sin
+  límite. `CANAL` `buses` saca de ella otra, limitada a las clases de periférico, para
+  cualquier programa, también el intérprete. Con el disco montado le pasa además una conexión
+  con `archivos` para guardar lo negado. Todo se pide sin esperar respuesta.
+- **Lo que pide el super sudo** (`concesiones.rs`, 2026-12-27, escrito, sin compilar ni
+  probar): `CANAL` `buses.entero`, `modem.entero` y `red`. El derecho es de la sesión, no del
+  programa ([E-420](../errores/E-420.md)): con la conexión de la sesión con [ancla](ancla.md)
+  pide `VIGIA` de `aparatos`, que falla si no está abierto y da un canal que el ancla cierra
+  al bajar, vencer o irse la sesión. Entonces, y al cerrar la sesión, `sistema` quita lo dado
+  (`REVOCAR` en `buses` y en [red](red.md), por una marca). Si la configuración deja
+  `aparatos` sin proteger, se dan sin levantar nada. A la vez lleva 32; al pasarse quita la
+  más vieja.
 - **Programas**: cada uno recibe su `entorno::sesion` en el grupo de la sesión,
   con conexiones que ya llevan la identidad de la persona; si no se pudo
   identificar la de `ancla` o la de `configuracion`, la recibe muerta. Los
@@ -108,9 +124,10 @@ Las respuestas y el primer tamaño de la consola van por la misma cola que las t
 
 Da a los programas la conexión con [entrada](entrada.md) (`CANAL` con `sesion::ENTRADA`).
 Da a los programas la conexión con [wifi](wifi.md) (`CANAL` con `sesion::WIFI`) y aplica las
-claves `wifi.*`. Lo mismo con los [módems](modem.md) (`sesion::MODEM` y `modem.*`), y da la
-conexión con `red` al intérprete al lanzarlo, para la
-descarga de perfiles eSIM. Al volver `red.direccion` a automática no toca las direcciones fijas de las
+claves `wifi.*`. Lo mismo con los [módems](modem.md) (`sesion::MODEM` y `modem.*`; la de
+`CANAL` va sin PIN ni eSIM). `red` al lanzarse solo la reciben `linux.elf` y
+`distribuciones.elf`; los demás la piden con el super sudo, como el intérprete para descargar
+perfiles eSIM. Al volver `red.direccion` a automática no toca las direcciones fijas de las
 redes Wi-Fi ni el punto de acceso compartido.
 
 **Teclado.** Las claves `teclado.*` llegan por el aplicador. Las teclas de la
@@ -121,24 +138,48 @@ método de entrada.
 
 - Brillo: el de la gráfica si el panel lo tiene; si no, el de `plataforma`; si
   no, `pantalla.brillo` por programa.
-- Avión: apaga Wi-Fi, Bluetooth y los módems, y al salir repone las claves.
+- Avión (`radios.avion`): pone en `no` las claves de Wi-Fi, Bluetooth y
+  módems, y guarda en `radios.avion_antes` las que había para reponerlas. Al
+  reiniciar sigue puesto, porque son claves.
+- Apagar pantalla: brillo del panel a 0 (o el mínimo del firmware) hasta la
+  siguiente pulsación. Panel táctil: su superficie, por `entrada`. Cámara:
+  alterna `camara.permiso` entre `negar` y el anterior. Perfil: rota
+  `energia.perfil` y el del firmware.
 - Pantalla: rota qué monitores muestran, en `pantalla.monitores`.
 - LED de mayúsculas y números: siguen al estado de `teclado`.
 - `teclado.dat` se entrega como `PROGRAMA` a configuración, instalador,
   intérprete, escritorio y Linux.
 - `buses` se escucha en un hilo (`plataforma_teclas.rs`) que espera sin plazo a
-  que se lance; las teclas de ACPI y WMI entran como las de un teclado.
+  que se lance; las teclas de ACPI y WMI entran como las de un teclado (las sin
+  uso de HID, por la página propia `teclado::especiales::PLACA`). El escritorio
+  no las ve: las suyas (lanzador, abrir un programa) se le reenvían
+  (`entorno::bloqueo`).
 
-Lo que falta: las teclas de `plataforma` de acciones del escritorio (buscar y
-bloquear) no le llegan, porque él lee el teclado por su cuenta; apagar la
-pantalla y apagar o alternar el panel táctil, la cámara y el perfil desde esas
-teclas no se cumplen; en la consola no se bloquea; el modo avión no se recuerda
-al reiniciar y no apaga los LED de Bloq Despl. Sin compilar ni probar.
+**Bloqueo** (`bloqueo.rs`). La sesión bloqueada la guarda el anfitrión, no el
+escritorio. Se bloquea con la tecla o la acción `bloquear`, la orden
+`BLOQUEAR` (consola y menú del escritorio), el aviso de
+[politica-energia](politica-energia.md), tras `sistema.bloquear_tras` minutos
+sin teclado ni ratón (de fábrica 0, nunca) y al suspender
+(`sistema.bloquear_al_suspender`, de fábrica `si`). Mientras dura:
+- la contraseña la lee él, del teclado; el escritorio solo pinta lo que se le
+  dice y, sin escritorio, la pinta la consola;
+- a esa sesión no le da programas ni conexiones;
+- lo que escriba la consola se guarda sin mostrarse;
+- si el escritorio o el programa de la consola terminan, se atiende al abrir: no
+  vuelve la consola con la sesión abierta.
+Sin instalación o sin [usuarios](usuarios.md) no hay contraseña y no se bloquea.
+
+Lo que falta: la inactividad no cuenta táctil ni mandos, y un programa que
+reproduce no la detiene. Lo que los programas en marcha hacen por sus propias
+conexiones sigue mientras está bloqueada. El modo avión no enciende ningún LED.
+Sin compilar ni probar.
 
 ## Se toca libremente
 Textos de la consola y el orden en que se aplican los grupos de claves.
 
 ## No tocar sin revisar
+- Bloqueo: la contraseña no sale del anfitrión; nada de la sesión bloqueada se
+  muestra ni se abre antes de comprobarla.
 - `montar_disco`: solo particiones de tipo `sistema::TIPO_SISTEMA`, de cualquier
   disco; primero las del disco con que se arrancó, USB o interno (lo da `inicio`). Una
   sin terminar no se usa. Al terminar de instalar, solo la que tiene el GUID

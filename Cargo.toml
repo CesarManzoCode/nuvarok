@@ -118,6 +118,10 @@ members = [
     "usuario/controladores-comun/virtio",
     "usuario/controladores-comun/globo",
     "usuario/controladores-comun/intel-graficas",
+    "usuario/huella",
+    "usuario/controladores-comun/lector-huella",
+    "usuario/controladores-comun/intel-wifi",
+    "usuario/controladores-comun/atheros-hal",
 ]
 
 [workspace.package]

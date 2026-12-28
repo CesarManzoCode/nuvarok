@@ -9,7 +9,6 @@
 extern crate alloc;
 
 mod hid;
-mod llaves;
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -24,42 +23,12 @@ use controlador::modulo::Diario;
 use controlador::{Contexto, Fallo, Regla};
 
 use crate::hid::{LLEGO, Llave, RETIRO};
-use crate::llaves::LLAVES;
 
-const fn cuantas() -> usize {
-    let mut n = 0;
-    let mut i = 0;
-    while i < LLAVES.len() {
-        n += LLAVES[i].1.len();
-        i += 1;
-    }
-    n
-}
-
-/// Una regla por llave, solo para su interfaz HID sin subclase ni protocolo:
-/// las de teclado, CCID y demás de la misma llave son de otros.
-const fn reglas<const N: usize>() -> [Regla; N] {
-    let mut r = [Regla::VACIA; N];
-    let (mut i, mut n) = (0, 0);
-    while i < LLAVES.len() {
-        let (fabricante, productos) = LLAVES[i];
-        let mut k = 0;
-        while k < productos.len() {
-            r[n] = Regla::usb(fabricante, productos[k]).interfaz_usb(3, 0, 0);
-            n += 1;
-            k += 1;
-        }
-        i += 1;
-    }
-    r
-}
-
-const DE_LLAVES: [Regla; cuantas()] = reglas();
-
+/// Cualquier llave: la interfaz HID cuya colección es de la página de FIDO.
 controlador::modulo! {
     nombre: "ctl-periferico-fido",
     familia: Periferico,
-    reglas: &DE_LLAVES,
+    reglas: &[Regla::usb_hid_fido()],
     firmware: &[],
     iniciar: iniciar,
 }

@@ -1,6 +1,8 @@
 //! Los demás puentes serie USB con fuente conocida: los que ya vienen
 //! programados, MCT, Belkin, ARK3116, Fintek, Exar XR21, MosChip, TI
-//! TUSB3410/5052 (y los Moxa UPort 11x0) y Keyspan.
+//! TUSB3410/5052 (y los Moxa UPort 11x0), Keyspan, OTi-6858, SPCP8x5,
+//! uPD78F0730, KL5KUSB105, Quatech, Moxa UPort 1200 a 1600, WhiteHEAT, Digi
+//! AccelePort y Edgeport.
 //!
 //! Declaración: `docs/declaraciones/ctl-periferico-serie-varios.md`.
 
@@ -11,15 +13,26 @@ extern crate alloc;
 
 mod ark;
 mod belkin;
+mod digi;
+mod edge;
 mod exar;
 mod ezusb;
+mod f81534;
 mod fintek;
 mod keyspan;
+mod klsi;
 mod mct;
+mod mos7715;
 mod moschip;
+mod mxu;
+mod oti;
 mod pda;
+mod quatech;
 mod simple;
+mod spcp;
 mod ti;
+mod upd;
+mod whiteheat;
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -34,7 +47,7 @@ use controlador::familias::periferico::{ControladorPeriferico, Funcion, Periferi
 use controlador::familias::{Comun, Reanudacion};
 use controlador::firmware::Firmware;
 use controlador::modulo::Diario;
-use controlador::{Contexto, Fallo, Regla};
+use controlador::{Avisos, Contexto, Fallo, Regla};
 
 /// Todo lo que se toma por fabricante y producto.
 const APARATOS: [(u16, u16); 107] = [
@@ -81,7 +94,36 @@ const KEYSPAN: [u16; 27] = [
     0x012a, 0x0131, 0x0135,
 ];
 
-const TOTAL: usize = APARATOS.len() + KEYSPAN.len() + TI_5052.len() + 1;
+/// Fintek F81534, OTi-6858, SPCP8x5, uPD78F0730, KL5KUSB105, Quatech, WhiteHEAT, Digi y los
+/// EPiC de NCR y Axiohm.
+const MAS: [(u16, u16); 32] = [
+    // Fintek F81532 y F81534 sin ser de la serie A.
+    (0x1934, 0x1202), (0x2c42, 0x1202),
+    (0x0ea0, 0x6858),
+    (0x0471, 0x081e), (0x04fc, 0x0201), (0x04fc, 0x0204), (0x04fc, 0x0231), (0x04fc, 0x0235),
+    (0x0409, 0x0063), (0x045b, 0x0212), (0x064b, 0x7825),
+    (0x0830, 0x0080),
+    (0x061d, 0xc020), (0x061d, 0xc120), (0x061d, 0xc140), (0x061d, 0xc150), (0x061d, 0xc160),
+    (0x061d, 0xc170), (0x061d, 0xc1a0), (0x061d, 0xc180),
+    (0x0710, 0x8001), (0x0710, 0x0001),
+    (0x05c5, 0x0002), (0x05c5, 0x0004),
+    (0x0404, 0x0202), (0x0404, 0x0203), (0x0404, 0x0310), (0x0404, 0x0311), (0x0404, 0x0312),
+    (0x05d9, 0xa225), (0x05d9, 0xa758), (0x05d9, 0xa794),
+];
+
+const EDGEPORT: [u16; 22] = [
+    0x0001, 0x0002, 0x0003, 0x0004, 0x0005, 0x0006, 0x0007, 0x0008, 0x000c, 0x000d, 0x000e, 0x000f,
+    0x0010, 0x0011, 0x0012, 0x0013, 0x0014, 0x0018, 0x0019, 0x001a, 0x0801, 0x1403,
+];
+
+/// Los Moxa UPort 1200, 1400 y 1600 y las placas que hablan igual.
+const MXUPORT: [u16; 24] = [
+    0x1250, 0x1251, 0x1252, 0x1253, 0x1410, 0x1411, 0x1450, 0x1451, 0x1452, 0x1453, 0x1613, 0x1618,
+    0x1619, 0x1653, 0x1658, 0x1659, 0x165a, 0x165b, 0x0250, 0x0450, 0x0850, 0x7002, 0x7003, 0x7004,
+];
+
+const TOTAL: usize =
+    APARATOS.len() + KEYSPAN.len() + TI_5052.len() + MAS.len() + EDGEPORT.len() + MXUPORT.len() + 2;
 
 const fn reglas() -> [Regla; TOTAL] {
     let mut r = [Regla::VACIA; TOTAL];
@@ -101,6 +143,24 @@ const fn reglas() -> [Regla; TOTAL] {
         r[n] = Regla::usb(0x0451, TI_5052[i]);
         (n, i) = (n + 1, i + 1);
     }
+    let mas = usb::reglas_de(&MAS);
+    i = 0;
+    while i < MAS.len() {
+        r[n] = mas[i];
+        (n, i) = (n + 1, i + 1);
+    }
+    i = 0;
+    while i < EDGEPORT.len() {
+        r[n] = Regla::usb(edge::ION, EDGEPORT[i]);
+        (n, i) = (n + 1, i + 1);
+    }
+    i = 0;
+    while i < MXUPORT.len() {
+        r[n] = Regla::usb(0x110a, MXUPORT[i]);
+        (n, i) = (n + 1, i + 1);
+    }
+    r[n] = Regla::usb(0x110a, 0x7005);
+    n += 1;
     // La interfaz serie de los aparatos de Google (ChromeOS).
     r[n] = Regla::usb_fabricante(0x18d1).interfaz_usb(0xff, 0x50, 0x01);
     r
@@ -112,7 +172,8 @@ controlador::modulo! {
     reglas: &reglas(),
     firmware: &[
         "ti_3410.fw", "ti_5052.fw", "ti_usb-v*-p*.fw", "mts_*.fw", "moxa/moxa-*.fw",
-        "keyspan/*.fw", "keyspan_pda/*.fw",
+        "keyspan/*.fw", "keyspan_pda/*.fw", "whiteheat_loader.fw", "whiteheat.fw", "edgeport/down.fw",
+        "edgeport/down2.fw",
     ],
     iniciar: iniciar,
 }
@@ -241,7 +302,7 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPeriferico>, Fallo> 
     let es_ti = matches!(
         (vendedor, producto),
         (0x0451, _) | (0x04b3, _) | (0x1a61, _) | (0x10ac, 0x0102) | (0x14b0, 0x3410) | (0x06e0, _)
-    ) || (vendedor == 0x110a && producto != 0x2210);
+    ) || (vendedor == 0x110a && matches!(producto, 0x1110 | 0x1130 | 0x1131 | 0x1150 | 0x1151));
     let es_3410 = !(vendedor == 0x0451 && TI_5052.contains(&producto));
     if es_ti {
         ti::preparar(&mut *aparato, es_3410, &firmware)?;
@@ -263,7 +324,85 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPeriferico>, Fallo> 
         p
     };
 
-    let puertos: Vec<Puerto> = if vendedor == 0x06cd || matches!((vendedor, producto), (0x085a, _) | (0x1645, 0x8093)) {
+    let puertos: Vec<Puerto> = if matches!((vendedor, producto), (0x1934 | 0x2c42, 0x1202)) {
+        let usb = Usb::nuevo(aparato);
+        let chips = f81534::preparar(&usb)?;
+        let mut puertos: Vec<Puerto> = Vec::with_capacity(chips.len());
+        for (i, chip) in chips.into_iter().enumerate() {
+            puertos.push((lugar(i), chip, d.par(0, false)?));
+        }
+        return serie::armar(Arc::new(usb), avisos, diario, nombre, puertos);
+    } else if vendedor == 0x0ea0 {
+        let mut p = d.par(0, false)?;
+        p.estado = d.aviso(0);
+        uno(Box::new(oti::Oti::default()), p)
+    } else if matches!(vendedor, 0x0471 | 0x04fc) {
+        uno(Box::new(spcp::Spcp { sin_modem: producto == 0x0201 }), d.par(0, false)?)
+    } else if matches!(vendedor, 0x0409 | 0x045b | 0x064b) {
+        uno(Box::new(upd::Upd::default()), d.par(0, false)?)
+    } else if vendedor == 0x0830 {
+        uno(Box::new(klsi::Klsi::default()), d.par(0, true)?)
+    } else if (vendedor, producto) == (0x061d, 0xc020) {
+        let usb = Usb::nuevo(aparato);
+        quatech::preparar_ssu(&usb)?;
+        let p = uno(Box::new(quatech::Quatech::ssu()), d.par(0, true)?);
+        return serie::armar(Arc::new(usb), avisos, diario, nombre, p);
+    } else if vendedor == 0x061d {
+        let n = match producto {
+            0xc120 => 1,
+            0xc140 | 0xc150 => 2,
+            0xc160 | 0xc170 => 4,
+            _ => 8,
+        };
+        let usb = Usb::nuevo(aparato);
+        quatech::encender(&usb)?;
+        let comun = Arc::new(quatech::Compartido::default());
+        let mut puertos: Vec<Puerto> = Vec::with_capacity(n);
+        for i in 0..n {
+            let chip: Box<dyn Chip> = Box::new(quatech::Quatech::de_segunda(i, Arc::clone(&comun)));
+            puertos.push((lugar(i), chip, d.par(0, false)?));
+        }
+        return serie::armar(Arc::new(usb), avisos, diario, nombre, puertos);
+    } else if vendedor == 0x0710 {
+        return whiteheat_armar(aparato, &d, avisos, &firmware, diario, nombre);
+    } else if vendedor == 0x05c5 {
+        digi_puertos(&d, producto)?
+    } else if vendedor == edge::ION || matches!(vendedor, 0x0404 | 0x05d9) {
+        let usb = Usb::nuevo(aparato);
+        let (n, puede) = if vendedor == edge::ION {
+            edge::preparar(&usb, producto, &firmware, &mut diario)?;
+            (edge::puertos_de(producto).ok_or_else(|| Fallo::no_soportado("este Edgeport"))?, None)
+        } else {
+            let (n, puede) = edge::epic(&usb)?;
+            (n.clamp(1, 8), Some(puede))
+        };
+        let p = d.par(0, false)?;
+        let comun = Arc::new(edge::Compartido::nuevo(p.entrada, p.salida, puede));
+        let mut puertos: Vec<Puerto> = Vec::with_capacity(n);
+        for i in 0..n {
+            let mut p = d.par(0, false)?;
+            p.estado = d.aviso(0);
+            let chip: Box<dyn Chip> = Box::new(edge::Edge::nuevo(i, Arc::clone(&comun)));
+            puertos.push((lugar(i), chip, p));
+        }
+        return serie::armar(Arc::new(usb), avisos, diario, nombre, puertos);
+    } else if let Some((n, familia)) = mxu::modelo(producto).filter(|_| vendedor == 0x110a) {
+        let usb = Usb::nuevo(aparato);
+        mxu::preparar(&usb, producto, familia, &firmware, &mut diario)?;
+        // El primer punto de entrada trae los datos y el segundo, los avisos.
+        let avisos_de = d.entradas.get(1).ok_or_else(|| Fallo::protocolo("el Moxa no trae su punto de avisos"))?;
+        let estado = Some((avisos_de.direccion, usb::largo_de_lectura(avisos_de, 512)));
+        let comun = Arc::new(mxu::Compartido::default());
+        let mut puertos: Vec<Puerto> = Vec::with_capacity(n);
+        for i in 0..n {
+            mxu::preparar_puerto(&usb, i)?;
+            let mut p = d.par(0, false)?;
+            p.estado = estado;
+            let chip: Box<dyn Chip> = Box::new(mxu::Mxu::nuevo(i, Arc::clone(&comun)));
+            puertos.push((lugar(i), chip, p));
+        }
+        return serie::armar(Arc::new(usb), avisos, diario, nombre, puertos);
+    } else if vendedor == 0x06cd || matches!((vendedor, producto), (0x085a, _) | (0x1645, 0x8093)) {
         keyspan_puertos(&*aparato, &d, &firmware)?
     } else if es_ti {
         let n = if es_3410 { 1 } else { 2 };
@@ -295,7 +434,11 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPeriferico>, Fallo> 
         uno(Box::new(exar::Exar::nuevo(tipo, numero)), d.par(0, false)?)
     } else if (vendedor, producto) == (0x9710, 0x7715) {
         // Su primer par es el del puerto paralelo.
-        uno(Box::new(moschip::Mos7720::nuevo(0)), d.par(1, false)?)
+        let salida = d.par(0, false)?.salida;
+        let p = uno(Box::new(moschip::Mos7720::nuevo(0)), d.par(1, false)?);
+        let usb = Arc::new(Usb::nuevo(aparato));
+        let serie = serie::armar(Arc::clone(&usb), avisos, diario, nombre, p)?;
+        return Ok(Box::new(mos7715::ConParalelo::nuevo(serie, usb, salida)?));
     } else if (vendedor, producto) == (0x9710, 0x7720) {
         let mut puertos = Vec::with_capacity(2);
         for i in 0..2 {
@@ -304,6 +447,7 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPeriferico>, Fallo> 
         }
         puertos
     } else if matches!(vendedor, 0x9710 | 0x0557 | 0x110a | 0x0856) {
+        let luz = (vendedor, producto) == (0x9710, 0x7810);
         let n = match (vendedor, producto) {
             (0x9710, 0x7840) | (0x0557, 0x2011) => 4,
             (0x9710, 0x7843) => 3,
@@ -313,10 +457,10 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPeriferico>, Fallo> 
             _ => {
                 let usb = Usb::nuevo(aparato);
                 let n = moschip::contar(&usb)?;
-                return serie::armar(Arc::new(usb), avisos, diario, nombre, mos7840(&d, n)?);
+                return serie::armar(Arc::new(usb), avisos, diario, nombre, mos7840(&d, n, false)?);
             }
         };
-        mos7840(&d, n)?
+        mos7840(&d, n, luz)?
     } else {
         // Los que ya vienen programados; alguno con más de un puerto.
         let n = if vendedor == 0x09d7 { d.entradas.len().min(d.salidas.len()).min(3) } else { 1 };
@@ -331,7 +475,59 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPeriferico>, Fallo> 
     serie::armar(Arc::new(Usb::nuevo(aparato)), avisos, diario, nombre, puertos)
 }
 
-fn mos7840(d: &Disposicion, n: usize) -> Result<Vec<Puerto>, Fallo> {
+/// El WhiteHEAT sin firmware lo sube y vuelve a aparecer; con él, tiene cuatro
+/// puertos y un quinto par para las órdenes.
+fn whiteheat_armar(
+    aparato: Box<dyn AparatoUsb>,
+    d: &Disposicion,
+    avisos: Avisos,
+    firmware: &Firmware,
+    mut diario: Diario,
+    nombre: String,
+) -> Result<Box<dyn ControladorPeriferico>, Fallo> {
+    if aparato.producto() == 0x0001 {
+        for archivo in ["whiteheat_loader.fw", "whiteheat.fw"] {
+            ezusb::cargar(&*aparato, &firmware.leer(archivo)?)?;
+        }
+        return Err(Fallo::ausente("firmware subido; el aparato vuelve a aparecer"));
+    }
+    let (Some(e), Some(s)) = (d.entradas.get(4), d.salidas.get(4)) else {
+        return Err(Fallo::protocolo("el WhiteHEAT no trae su par de órdenes"));
+    };
+    let mandos = Arc::new(whiteheat::Mandos::nuevo(e.direccion, s.direccion));
+    let usb = Usb::nuevo(aparato);
+    let version = mandos.comprobar(&usb)?;
+    diario.anotar(format!("firmware del WhiteHEAT, versión {}", version));
+    let mut puertos: Vec<Puerto> = Vec::with_capacity(4);
+    for i in 0..4 {
+        let chip: Box<dyn Chip> = Box::new(whiteheat::Whiteheat::nuevo(i, Arc::clone(&mandos)));
+        puertos.push((lugar(i), chip, d.par(i, false)?));
+    }
+    serie::armar(Arc::new(usb), avisos, diario, nombre, puertos)
+}
+
+/// El USB-2 trae dos puertos serie y uno paralelo; el USB-4, cuatro serie. El
+/// par que sigue a los puertos es el de las órdenes y los avisos.
+fn digi_puertos(d: &Disposicion, producto: u16) -> Result<Vec<Puerto>, Fallo> {
+    let n: usize = if producto == 0x0002 { 3 } else { 4 };
+    let (Some(avisos), Some(ordenes)) = (d.entradas.get(n), d.salidas.get(n)) else {
+        return Err(Fallo::protocolo("el Digi no trae su par de órdenes"));
+    };
+    let estado = Some((avisos.direccion, usize::from(avisos.paquete_maximo).max(8)));
+    let comun = Arc::new(digi::Compartido::nuevo(ordenes.direccion));
+    let mut puertos = Vec::with_capacity(n);
+    for i in 0..n {
+        let mut p = d.par(i, true)?;
+        p.estado = estado;
+        let paralelo = producto == 0x0002 && i == 2;
+        let chip: Box<dyn Chip> = Box::new(digi::Digi::nuevo(i, p.salida, paralelo, Arc::clone(&comun)));
+        puertos.push((lugar(i), chip, p));
+    }
+    Ok(puertos)
+}
+
+/// Con `luz`, el aparato tiene un indicador que se enciende con el puerto.
+fn mos7840(d: &Disposicion, n: usize, luz: bool) -> Result<Vec<Puerto>, Fallo> {
     let mut puertos = Vec::with_capacity(n);
     for i in 0..n {
         let mut p = d.par(i, false)?;
@@ -340,7 +536,7 @@ fn mos7840(d: &Disposicion, n: usize) -> Result<Vec<Puerto>, Fallo> {
             p.entrada = p.entrada.saturating_add(2);
             p.salida = p.salida.saturating_add(2);
         }
-        let chip: Box<dyn Chip> = Box::new(moschip::Mos7840::nuevo(i, n));
+        let chip: Box<dyn Chip> = Box::new(moschip::Mos7840::nuevo(i, n).con_luz(luz));
         puertos.push((lugar(i), chip, p));
     }
     Ok(puertos)

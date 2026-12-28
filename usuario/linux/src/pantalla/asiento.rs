@@ -349,6 +349,26 @@ impl Servidor {
         self.pulsar(c, codigo, t.presionada);
     }
 
+    /// Lo compuesto a medias, a los campos de texto abiertos: se ve en su sitio.
+    pub fn preedicion(&mut self, c: &mut Cliente, texto: &str) {
+        let campos: Vec<(u32, u32)> = c
+            .objetos
+            .iter()
+            .filter_map(|(id, o)| match o.1 {
+                Que::Texto(x) if x.activo => Some((*id, x.serie)),
+                _ => None,
+            })
+            .collect();
+        // Cursor al final, en bytes. Un `done` sin `preedit_string` la borra.
+        let fin = i32::try_from(texto.len()).unwrap_or(i32::MAX);
+        for (id, serie) in campos {
+            if !texto.is_empty() {
+                c.enviar(Mensaje::nuevo(id, 2).texto(texto).i32(fin).i32(fin));
+            }
+            c.enviar(Mensaje::nuevo(id, 5).u32(serie));
+        }
+    }
+
     /// A quien tiene un campo de texto abierto se le entrega por `text-input`;
     /// a los demás (X11 incluido), por una tecla libre del mapa que la escriba.
     fn escribir_letra(&mut self, c: &mut Cliente, letra: char) {

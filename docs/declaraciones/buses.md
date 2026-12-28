@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/buses
 depende_de: [comun, biblioteca, administrador, controlador, catalogo, anfitrion, aparatos, usbc, wmi, modem, comun-periferico]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-031, D-035, D-061]
-errores: [E-045, E-314]
+errores: [E-045, E-314, E-420]
 zonas_protegidas:
   - ruta: usuario/buses/src/concesion.rs#puertos
     huella: ""
@@ -57,7 +57,7 @@ familias (`Cuando::ConAparato` en [anfitrion](anfitrion.md)). Pide los recursos 
 | aparato del ACPI en I²C, SPI o serie | `i2c:`, `spi:`, `serie:` y su ruta del ACPI (`#1`… las demás conexiones) | `_HID`, `_CID` y `compatible` de su `_DSD` |
 | controlador GPIO | `gpio:` y su ruta del ACPI, o la suya | `gpio/controlador` |
 | puerto serie sin nada | `serie:<controlador>/<lugar>` | `serie/puerto` |
-| función SDIO, virtio, VMBus | `sdio:`, `virtio:`, `vmbus:` | sus identificadores |
+| función SDIO, virtio, VMBus | `sdio:`, `virtio:`, `vmbus:` | sus identificadores (en SDIO, con el número de función) |
 | memoria SPD | `i2c:<controlador>/<lugar>/<dirección>` | `i2c/spd5118`, `i2c/ee1004`, `i2c/spd` |
 | sensor de una DDR3 o DDR4, y luces ENE, del SMBus del chipset | igual | `i2c/jc42`, `i2c/ene-rgb` |
 
@@ -111,17 +111,33 @@ protocolo (hoy `plataforma`).
   mismo trait que en el módulo, así que `tarjetas`, `nfc` y `fido2` sirven sobre él.
 - Cada función la tiene un programa a la vez, con su hilo en el servicio; al cerrarse el canal
   queda libre. El canal atiende una operación a la vez: las esperas van por tramos.
-- Permisos del usuario: `periferico negar <clase|nombre|aparato>` impide abrir. Una conexión
-  limitada (`Cliente::limitada`) solo lista, abre, cancela y se suscribe a sus clases; no usa
-  órdenes.
+- Permisos del usuario: `periferico negar <clase|nombre|aparato>` impide abrir. Lo negado se
+  guarda en `/sistema/periferico/negados` (una función se anota por su sitio, la ruta del
+  aparato y su lugar, que no cambia entre arranques): se escribe entero aparte, se lleva al
+  medio y se renombra. La conexión con `archivos` la da `sistema` con la operación `ALMACEN`
+  y el nombre `periferico`, al levantar con el disco montado; sin ella vale hasta apagar, y se
+  dice.
+- Una conexión limitada (`Cliente::limitada`) solo lista, abre, cancela y se suscribe a sus
+  clases; no usa órdenes ni `ALMACEN`. La primera conexión, sin límite, la tiene `sistema`:
+  `CANAL` `sesion::BUSES` la da limitada a cualquier programa, y `sesion::BUSES_ENTERO`
+  entera solo con el super sudo de la sesión ([E-420](../errores/E-420.md)).
+- Una conexión puede llevar una marca (`=N` en `CONECTAR`), que heredan las que salen de
+  ella. `REVOCAR` cierra las de una marca, también las de las familias; no lo pide una
+  limitada ni una marcada, y una marcada no usa `ALMACEN`. `CONECTAR_FAMILIA` marcada o con
+  `limitada` solo vale para la familia que lo sabe hacer (`conectar_con`: hoy `modem`); las
+  demás contestan `NoSoportado`.
 - Las llaves FIDO avisan sus KEEPALIVE; `cancelar` va por otra conexión.
 
 ### Órdenes de los periféricos
-`periferico lista`, `negar`, `permitir`, `cancelar <nombre>`, `diario <nombre>`.
+`periferico lista`, `negar`, `permitir`, `cancelar <nombre>`, `diario <nombre>`. Desde el
+intérprete, `negar`, `permitir` y `diario` piden el super sudo; `lista` y `cancelar` no.
 
 ### Cómo se agrega una familia
 Un archivo con un tipo que implemente `Hospedada` (y `conectar` si tiene protocolo), su línea
 en `FAMILIAS` y su nombre en `familias` del manejador `buses` de `anfitrion`. Thunderbolt va en `thunderbolt.rs`.
+
+`CONECTAR_HUELLA` (solo por la primera conexión) da la conexión con `plataforma` que maneja
+huellas ([plataforma](plataforma.md)).
 
 ## Se toca libremente
 Textos, órdenes, plazos y las familias alojadas.
@@ -152,10 +168,9 @@ El aparato PCI que se entrega con `pci-puertos` lleva además su recurso de puer
   tiempos de perfil.
 - Al cerrar un aparato no se apaga: queda en D0.
 - PEC por un aparato publicado: `NoSoportado`.
-- Periféricos: lo negado no se guarda entre arranques.
 - Periféricos: negar no quita la función a quien ya la tiene abierta.
-- Periféricos: ningún programa recibe todavía una conexión limitada: quien lanza programas
-  tiene que darla.
+- Periféricos: con el super sudo levantado, cualquier programa de la sesión puede pedir la
+  conexión entera, como con lo demás que abre el super sudo.
 
 ## Pruebas
 Ninguna propia. Al arrancar, `inicio` lo lanza si hay un aparato para él.

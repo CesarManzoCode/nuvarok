@@ -5,7 +5,8 @@
 //! y `archivos`, la conexión del dueño de la máquina con el servicio de
 //! archivos (con ella prepara su directorio, da la sesión del dueño y crea su
 //! propia conexión delegada). Sin alguno de los dos termina con
-//! `-(NoEncontrado)`.
+//! `-(NoEncontrado)`. Puede traer un tercero, `plataforma` (la familia de
+//! `buses`), para entrar con huella.
 //!
 //! Todo el servicio es `usuarios::servir`; este programa solo lee su mensaje
 //! inicial y lo llama.
@@ -19,7 +20,7 @@ use biblioteca as nv;
 use nv::interfaz::{TipoObjeto, papel};
 use nv::{Canal, Error, Inicio, eprintln};
 
-use usuarios::{NOMBRE_ARCHIVOS, NOMBRE_CANAL, servir};
+use usuarios::{Configuracion, NOMBRE_ARCHIVOS, NOMBRE_CANAL, NOMBRE_PLATAFORMA, servir_con_plataforma};
 
 nv::programa!(principal);
 
@@ -38,5 +39,6 @@ fn principal(mut inicio: Inicio) -> i64 {
         );
         return -(Error::NoEncontrado as i64);
     };
-    servir(canal, archivos)
+    let plataforma = canal_de(&mut inicio, NOMBRE_PLATAFORMA);
+    servir_con_plataforma(canal, archivos, plataforma, Configuracion::predeterminada())
 }

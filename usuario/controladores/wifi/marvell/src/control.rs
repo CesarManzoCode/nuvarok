@@ -40,6 +40,16 @@ const DESCRIPTOR_RECIBIDO: usize = 19;
 const PAQUETE_GESTION: u16 = 0xE5;
 const PAQUETE_AMSDU: u16 = 0xE6;
 const PAQUETE_PEDIDO_BA: u16 = 0xE7;
+/// La cabecera 802.11 de una trama de gestión y la de cuatro direcciones con
+/// que viaja entre el equipo y el firmware.
+const CABECERA_GESTION: usize = 24;
+const CABECERA_CUATRO: usize = 30;
+/// Subtipos de gestión.
+const DISOCIACION: u8 = 0xA;
+const AUTENTICACION: u8 = 0xB;
+const DESAUTENTICACION: u8 = 0xC;
+/// Lo que se queda en el canal para autenticarse.
+const EN_CANAL_MS: u32 = 2_400;
 
 /// Qué hacer con la respuesta de una orden que se dejó pendiente.
 enum Que {
@@ -82,6 +92,8 @@ struct Conexion {
     cifrada: bool,
     ht: bool,
     conectada: bool,
+    /// Autenticó el equipo: la respuesta puede traer su cabecera 802.11.
+    mlme: bool,
 }
 
 /// Una estación asociada al punto de acceso propio.
@@ -115,8 +127,16 @@ pub struct Mwifiex {
     mac: Mac,
     capacidades: Capacidades,
     numero: u8,
-    /// Identificador y modo de la única interfaz.
-    interfaz: Option<(u8, Modo)>,
+    /// Las interfaces puestas: identificador y dirección. El firmware lleva a
+    /// la vez una de estación y una de punto de acceso, en el mismo canal.
+    estacion: Option<(u8, Mac)>,
+    ap: Option<(u8, Mac)>,
+    /// La conexión que espera a que el servicio haga SAE.
+    sae: Option<Box<(Conectar, Red)>>,
+    /// El firmware ya entrega las tramas de autenticación.
+    gestion_avisada: bool,
+    /// El canal en que se está para autenticar (banda y número) y hasta cuándo.
+    en_canal: Option<(u8, u8, i64)>,
     suspendida: bool,
     /// Lo último oído, para asociarse.
     redes: Vec<Red>,
@@ -194,7 +214,11 @@ impl Mwifiex {
             mac: [0; 6],
             capacidades: Capacidades::default(),
             numero: 0,
-            interfaz: None,
+            estacion: None,
+            ap: None,
+            sae: None,
+            gestion_avisada: false,
+            en_canal: None,
             suspendida: false,
             redes: Vec::new(),
             busqueda: None,
@@ -223,11 +247,24 @@ impl Mwifiex {
 
     // --- Órdenes ------------------------------------------------------------------------------------
 
-    fn bss(&self) -> u8 {
-        match self.interfaz {
-            Some((_, Modo::PuntoAcceso)) => hc::BSS_PUNTO,
-            _ => hc::BSS_ESTACION,
+    /// La interfaz del firmware que corresponde a una del servicio.
+    fn bss_de(&self, interfaz: u8) -> Result<u8, Fallo> {
+        if self.estacion.is_some_and(|e| e.0 == interfaz) {
+            Ok(hc::BSS_ESTACION)
+        } else if self.ap.is_some_and(|a| a.0 == interfaz) {
+            Ok(hc::BSS_PUNTO)
+        } else {
+            Err(Fallo::nuevo(Causa::Argumento, "esa interfaz no está puesta"))
         }
+    }
+
+    fn interfaz_de(&self, bss: u8) -> Option<u8> {
+        if bss == hc::BSS_PUNTO { self.ap.map(|a| a.0) } else { self.estacion.map(|e| e.0) }
+    }
+
+    /// La autenticación puede hacerla el equipo (SAE y el cambio rápido).
+    fn autentica(&self) -> bool {
+        self.t.autentica_el_equipo() && self.eq.claves_nuevas
     }
 
     fn despertar(&mut self) -> Result<(), Fallo> {
@@ -300,8 +337,9 @@ impl Mwifiex {
         Ok(r.cuerpo.to_vec())
     }
 
+    /// Una orden de la interfaz de estación, que es también la del equipo.
     fn orden(&mut self, codigo: u16, cuerpo: &[u8]) -> Result<Vec<u8>, Fallo> {
-        self.orden_en(codigo, self.bss(), cuerpo)
+        self.orden_en(codigo, hc::BSS_ESTACION, cuerpo)
     }
 
     /// Lo que no es imprescindible: si falla, queda dicho.
@@ -311,8 +349,7 @@ impl Mwifiex {
         }
     }
 
-    fn encolar(&mut self, codigo: u16, cuerpo: Vec<u8>, que: Que) {
-        let bss = self.bss();
+    fn encolar(&mut self, codigo: u16, bss: u8, cuerpo: Vec<u8>, que: Que) {
         // Una cola que crece sin fin es un firmware que no contesta.
         if self.cola.len() < 64 {
             self.cola.push_back(Orden { codigo, bss, cuerpo, que });
@@ -425,7 +462,12 @@ impl Mwifiex {
     }
 
     fn poner_filtro(&mut self) -> Result<(), Fallo> {
-        self.orden(orden::CONTROL_MAC, &self.filtro.to_le_bytes()).map(drop)
+        let filtro = self.filtro.to_le_bytes();
+        self.orden(orden::CONTROL_MAC, &filtro)?;
+        if self.ap.is_some() {
+            self.orden_en(orden::CONTROL_MAC, hc::BSS_PUNTO, &filtro)?;
+        }
+        Ok(())
     }
 
     fn declarar_capacidades(&mut self) {
@@ -437,6 +479,7 @@ impl Mwifiex {
             ht: ht.then(|| self.eq.capacidad_ht(true)),
             ..CapacidadesBanda::default()
         }];
+        let vht = self.eq.con_vht().then(|| self.eq.capacidad_vht(None));
         if self.eq.cinco_ghz() {
             let radar = limite::RADAR | limite::SOLO_ESCUCHAR;
             let numeros = [36u16, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 149, 153, 157, 161, 165];
@@ -449,19 +492,22 @@ impl Mwifiex {
                 canales,
                 tasas: 0xFF0,
                 ht: ht.then(|| self.eq.capacidad_ht(true)),
+                vht,
                 ..CapacidadesBanda::default()
             });
         }
         let antenas = if self.eq.flujos() >= 2 { 3 } else { 1 };
         self.capacidades = Capacidades {
             reparto: Reparto::Firmware,
-            sabe: sabe::PUNTO_ACCESO | sabe::GESTION_PROTEGIDA,
+            // OWE va entero en la asociación; SAE y el cambio rápido, solo donde
+            // el firmware deja autenticar al equipo.
+            sabe: sabe::PUNTO_ACCESO
+                | sabe::GESTION_PROTEGIDA
+                | sabe::OWE
+                | if self.autentica() { sabe::SAE_EXTERNA | sabe::AUTENTICA_FT } else { 0 },
             bandas,
             cifrados: vec![Cifrado::Wep40, Cifrado::Wep104, Cifrado::Tkip, Cifrado::Ccmp128, Cifrado::BipCmac128],
-            combinaciones: vec![
-                Combinacion { estaciones: 1, puntos: 0, total: 1, canales: 1 },
-                Combinacion { estaciones: 0, puntos: 1, total: 1, canales: 1 },
-            ],
+            combinaciones: vec![Combinacion { estaciones: 1, puntos: 1, total: 2, canales: 1 }],
             antenas_tx: antenas,
             antenas_rx: antenas,
             nombres_por_busqueda: 4,
@@ -604,7 +650,7 @@ impl Mwifiex {
         } else {
             (orden::BUSCAR, hc::buscar_corta(&pedido), Que::BuscarCorta)
         };
-        self.encolar(codigo, cuerpo, que);
+        self.encolar(codigo, hc::BSS_ESTACION, cuerpo, que);
     }
 
     fn fin_de_busqueda(&mut self, cancelada: bool) {
@@ -617,6 +663,11 @@ impl Mwifiex {
 
     fn asociada(&mut self, resultado: u16, cuerpo: &[u8]) {
         let Some(c) = &mut self.conexion else { return };
+        // Si autenticó el equipo puede venir la trama entera: se salta su cabecera.
+        let cuerpo = match hc::mac_en(cuerpo, 16) {
+            Some(b) if c.mlme && b == c.bssid && cuerpo.len() >= CABECERA_GESTION + 6 => cuerpo.get(CABECERA_GESTION..).unwrap_or(&[]),
+            _ => cuerpo,
+        };
         // Capacidades, estado, número de asociación y elementos.
         let estado = match (resultado, cuerpo.len() >= 6, hc::le16(cuerpo, 2)) {
             (0, true, 0) => 0,
@@ -658,15 +709,14 @@ impl Mwifiex {
     /// El punto cortó o se perdió el enlace.
     fn desconectada(&mut self, motivo: u16) {
         let Some(c) = self.conexion.take_if(|c| c.conectada) else { return };
-        self.reorden.olvidar();
-        self.agregaciones.clear();
+        self.olvidar_par(c.bssid);
         self.eventos.push(Evento::Desconectada { interfaz: c.interfaz, motivo, del_punto: true, elementos: Vec::new() });
     }
 
     // --- Punto de acceso ----------------------------------------------------------------------------
 
     fn entra(&mut self, cuerpo: &[u8]) {
-        let Some((interfaz, Modo::PuntoAcceso)) = self.interfaz else { return };
+        let Some((interfaz, _)) = self.ap else { return };
         // Dos bytes, dirección, tipo, largo, control de trama, capacidades,
         // intervalo de escucha y los elementos.
         let Some(mac) = hc::mac_en(cuerpo, 2) else { return };
@@ -690,7 +740,7 @@ impl Mwifiex {
     }
 
     fn sale(&mut self, cuerpo: &[u8]) {
-        let Some((interfaz, Modo::PuntoAcceso)) = self.interfaz else { return };
+        let Some((interfaz, _)) = self.ap else { return };
         let Some(mac) = hc::mac_en(cuerpo, 2) else { return };
         self.olvidar_estacion(mac);
         self.eventos.push(Evento::EstacionSale { interfaz, mac, motivo: hc::le16(cuerpo, 0) });
@@ -698,6 +748,11 @@ impl Mwifiex {
 
     fn olvidar_estacion(&mut self, mac: Mac) {
         self.estaciones.retain(|e| e.mac != mac);
+        self.olvidar_par(mac);
+    }
+
+    /// Lo que se llevaba de las agregaciones con alguien que ya no está.
+    fn olvidar_par(&mut self, mac: Mac) {
         self.reorden.cerrar_de(mac);
         self.agregaciones.retain(|a| a.par != mac);
     }
@@ -706,9 +761,9 @@ impl Mwifiex {
         if self.punto.take().is_none() {
             return Ok(());
         }
-        self.estaciones.clear();
-        self.reorden.olvidar();
-        self.agregaciones.clear();
+        for e in core::mem::take(&mut self.estaciones) {
+            self.olvidar_par(e.mac);
+        }
         self.orden_en(orden::AP_PARAR, hc::BSS_PUNTO, &[]).map(drop)
     }
 
@@ -720,11 +775,18 @@ impl Mwifiex {
             _ => return Err(Fallo::no_soportado("en el punto de acceso de este firmware, otra cosa que abierto o WPA2 con CCMP")),
         };
         let canal = &que.canal;
+        // Dónde queda el segundo canal de 20 MHz del par de 40 del primario.
         let segundo = match canal.ancho {
             Ancho::M20SinHt | Ancho::M20 => 0,
-            _ if canal.centro > canal.primario => 1,
-            _ if canal.centro < canal.primario => 3,
-            _ => 0,
+            Ancho::M40 if canal.centro > canal.primario => 1,
+            Ancho::M40 if canal.centro < canal.primario => 3,
+            Ancho::M40 => 0,
+            ancho => {
+                // En 80+80 el centro es el del primer trozo.
+                let mitad = if ancho == Ancho::M80Mas80 { 40 } else { ancho.mhz() / 2 };
+                let desde = canal.centro.saturating_sub(mitad).saturating_add(10);
+                if (canal.primario.saturating_sub(desde) / 20) % 2 == 0 { 1 } else { 3 }
+            }
         };
         let ht = (canal.ancho != Ancho::M20SinHt && self.eq.capacidades & hc::capacidad::N != 0)
             .then(|| self.eq.capacidad_ht(segundo != 0));
@@ -738,6 +800,12 @@ impl Mwifiex {
             protegido,
             ht,
         };
+        if self.eq.con_vht() {
+            let activo = ht.is_some() && canal.banda == Banda::G5;
+            let c = hc::configurar_11ac_punto(self.eq.vht, activo, canal.ancho >= Ancho::M80);
+            let r = self.orden_en(orden::CONFIGURAR_11AC, hc::BSS_PUNTO, &c);
+            self.intentar("preparar 802.11ac en el punto de acceso", r);
+        }
         self.orden_en(orden::AP_CONFIGURAR, hc::BSS_PUNTO, &hc::configurar_punto(&pedido))?;
         self.orden_en(orden::AP_ARRANCAR, hc::BSS_PUNTO, &[])?;
         self.orden_en(orden::CONTROL_MAC, hc::BSS_PUNTO, &self.filtro.to_le_bytes())?;
@@ -820,7 +888,8 @@ impl Mwifiex {
         // Identificador, ventana de 64 y acuse de bloque inmediato.
         c.extend_from_slice(&(u16::from(tid) << 2 | VENTANA << 6 | 0x02).to_le_bytes());
         c.extend_from_slice(&[0; 4]);
-        self.encolar(orden::ADDBA_PEDIR, c, Que::Agregar { par, tid });
+        let bss = if self.estaciones.iter().any(|e| e.mac == par) { hc::BSS_PUNTO } else { hc::BSS_ESTACION };
+        self.encolar(orden::ADDBA_PEDIR, bss, c, Que::Agregar { par, tid });
     }
 
     // --- Datos --------------------------------------------------------------------------------------
@@ -837,13 +906,16 @@ impl Mwifiex {
         let tid = hc::u8_en(&d, 10);
         let Some(origen) = hc::mac_en(&d, donde.saturating_add(6)) else { return };
         let destino_de_grupo = d.get(donde..).is_some_and(es_grupo);
-        let par = match self.bss() {
+        let bss = hc::u8_en(&d, 0);
+        if clase == PAQUETE_GESTION {
+            return self.gestion_recibida(bss, &d);
+        }
+        let par = match bss {
             hc::BSS_PUNTO => origen,
             _ => self.conexion.as_ref().map_or(origen, |c| c.bssid),
         };
         let mut salida = Vec::new();
         match clase {
-            PAQUETE_GESTION => return,
             PAQUETE_PEDIDO_BA => self.reorden.avanzar(par, tid, numero, ahora(), &mut salida),
             _ if destino_de_grupo => salida.push(d),
             _ => self.reorden.meter(par, tid, numero, d, ahora(), &mut salida),
@@ -868,9 +940,10 @@ impl Mwifiex {
         let ruido = hc::u8_en(d, 13) as i8;
         let senal = (hc::u8_en(d, 12) as i8).saturating_add(ruido);
         let tid = hc::u8_en(d, 10);
+        let bss = hc::u8_en(d, 0);
         if hc::le16(d, 6) == PAQUETE_AMSDU {
             for t in separar_amsdu(paquete) {
-                self.entregar_trama(t, senal, ruido, tid);
+                self.entregar_trama(bss, t, senal, ruido, tid);
             }
             return;
         }
@@ -879,20 +952,20 @@ impl Mwifiex {
             _ => None,
         };
         let t = entera.unwrap_or_else(|| paquete.to_vec());
-        self.entregar_trama(t, senal, ruido, tid);
+        self.entregar_trama(bss, t, senal, ruido, tid);
     }
 
-    fn entregar_trama(&mut self, t: Vec<u8>, senal: i8, ruido: i8, tid: u8) {
-        let Some((interfaz, modo)) = self.interfaz else { return };
+    fn entregar_trama(&mut self, bss: u8, t: Vec<u8>, senal: i8, ruido: i8, tid: u8) {
+        let Some(interfaz) = self.interfaz_de(bss) else { return };
         if t.len() < 14 {
             return;
         }
-        let mhz = match modo {
-            Modo::PuntoAcceso => {
+        let mhz = match bss {
+            hc::BSS_PUNTO => {
                 // Lo que va de una estación a otra lo reenvía el equipo.
                 let grupo = es_grupo(&t);
                 let para_otra = self.estaciones.iter().any(|e| t.starts_with(&e.mac));
-                if (grupo || para_otra) && self.enviar(&t, 0, 0).is_err() {
+                if (grupo || para_otra) && self.enviar(hc::BSS_PUNTO, &t, 0, 0).is_err() {
                     self.contadores.tx_errores = self.contadores.tx_errores.wrapping_add(1);
                 }
                 if para_otra {
@@ -918,10 +991,10 @@ impl Mwifiex {
     }
 
     /// Antepone el descriptor de envío y lo manda.
-    fn enviar(&mut self, trama: &[u8], tid: u8, marca: u32) -> Result<(), ErrorTx> {
+    fn enviar(&mut self, bss: u8, trama: &[u8], tid: u8, marca: u32) -> Result<(), ErrorTx> {
         let largo = u16::try_from(trama.len()).map_err(|_| ErrorTx::Medida)?;
         let mut p = Vec::with_capacity(DESCRIPTOR_ENVIO + trama.len());
-        p.extend_from_slice(&[self.bss(), 0]);
+        p.extend_from_slice(&[bss, 0]);
         p.extend_from_slice(&largo.to_le_bytes());
         p.extend_from_slice(&(DESCRIPTOR_ENVIO as u16).to_le_bytes());
         p.extend_from_slice(&[0; 6]);
@@ -932,6 +1005,127 @@ impl Mwifiex {
             self.despertar().map_err(|_| ErrorTx::Ausente)?;
         }
         self.t.transmitir(&p, marca)
+    }
+
+    // --- Gestión ------------------------------------------------------------------------------------
+
+    /// Pide que las tramas de autenticación y de despedida lleguen al equipo.
+    fn avisar_gestion(&mut self) -> Result<(), Fallo> {
+        if self.gestion_avisada {
+            return Ok(());
+        }
+        let mascara = 1u32 << AUTENTICACION | 1 << DESAUTENTICACION | 1 << DISOCIACION;
+        let mut d = Vec::from(accion::PONER.to_le_bytes());
+        d.extend_from_slice(&mascara.to_le_bytes());
+        self.orden(orden::AVISAR_GESTION, &d)?;
+        self.gestion_avisada = true;
+        Ok(())
+    }
+
+    /// Se queda en el canal de `bssid` para autenticarse con él.
+    fn ir_al_canal(&mut self, bssid: Mac) -> Result<(), Fallo> {
+        let Some(mhz) = self.redes.iter().find(|r| r.bssid == bssid).map(|r| r.mhz) else {
+            return Err(Fallo::nuevo(Causa::Argumento, "no se sabe en qué canal está ese punto: hay que buscar de nuevo"));
+        };
+        let (banda, numero) = (u8::from(mhz >= 3000), numero_de(mhz).unwrap_or(0));
+        if self.en_canal.is_some_and(|c| c.0 == banda && c.1 == numero && ahora() < c.2) {
+            return Ok(());
+        }
+        self.salir_del_canal();
+        let r = self.orden(orden::QUEDARSE_EN_CANAL, &hc::quedarse(Some((banda, numero)), EN_CANAL_MS))?;
+        if hc::u8_en(&r, 2) != 0 {
+            return Err(Fallo::nuevo(Causa::Rechazado, format!("el firmware no quiso quedarse en el canal {numero} ({})", hc::u8_en(&r, 2))));
+        }
+        self.en_canal = Some((banda, numero, ahora().saturating_add(i64::from(EN_CANAL_MS) * 1_000_000)));
+        Ok(())
+    }
+
+    fn salir_del_canal(&mut self) {
+        if self.en_canal.take().is_some_and(|c| ahora() < c.2) {
+            let r = self.orden(orden::QUEDARSE_EN_CANAL, &hc::quedarse(None, 0));
+            self.intentar("soltar el canal", r);
+        }
+    }
+
+    /// Una trama de gestión del servicio, con la cabecera de cuatro direcciones
+    /// que espera el firmware.
+    fn enviar_gestion(&mut self, bss: u8, t: &[u8], marca: u32) -> Result<(), ErrorTx> {
+        let (Some(cabeza), Some(cuerpo)) = (t.get(..CABECERA_GESTION), t.get(CABECERA_GESTION..)) else {
+            return Err(ErrorTx::Medida);
+        };
+        if t.len() > 1600 {
+            return Err(ErrorTx::Medida);
+        }
+        let control = cabeza.first().copied().unwrap_or(0);
+        if control & 0x0C != 0 {
+            return Err(ErrorTx::NoSoportado);
+        }
+        if bss == hc::BSS_ESTACION
+            && control >> 4 == AUTENTICACION
+            && let Some(bssid) = hc::mac_en(cabeza, 16)
+            && let Err(f) = self.avisar_gestion().and_then(|()| self.ir_al_canal(bssid))
+        {
+            self.diario.avisar(format!("preparar la autenticación: {}", f.texto));
+            return Err(ErrorTx::Desconocida);
+        }
+        // Lo que sigue al tipo y al control: el largo y la trama.
+        let entera = (cuerpo.len() + CABECERA_CUATRO) as u16;
+        let mut p = Vec::with_capacity(DESCRIPTOR_ENVIO + 16 + t.len());
+        p.extend_from_slice(&[bss, 0]);
+        p.extend_from_slice(&entera.saturating_add(2).to_le_bytes());
+        p.extend_from_slice(&(DESCRIPTOR_ENVIO as u16 + 8).to_le_bytes());
+        p.extend_from_slice(&PAQUETE_GESTION.to_le_bytes());
+        p.extend_from_slice(&[0; 4]);
+        // La prioridad más alta.
+        p.push(7);
+        p.resize(DESCRIPTOR_ENVIO, 0);
+        p.extend_from_slice(&u32::from(PAQUETE_GESTION).to_le_bytes());
+        p.extend_from_slice(&[0; 4]);
+        p.extend_from_slice(&entera.to_le_bytes());
+        p.extend_from_slice(cabeza);
+        p.extend_from_slice(&DIFUSION);
+        p.extend_from_slice(cuerpo);
+        if self.dormido {
+            self.despertar().map_err(|_| ErrorTx::Ausente)?;
+        }
+        self.t.transmitir(&p, marca)
+    }
+
+    /// Una trama de gestión que entrega el firmware.
+    fn gestion_recibida(&mut self, bss: u8, d: &[u8]) {
+        let largo = usize::from(hc::le16(d, 2));
+        let donde = usize::from(hc::le16(d, 4));
+        // Delante de la trama va su largo.
+        let Some(t) = d.get(donde..donde.saturating_add(largo)).and_then(|p| p.get(2..)) else {
+            self.contadores.rx_errores = self.contadores.rx_errores.wrapping_add(1);
+            return;
+        };
+        let (Some(cabeza), Some(cuerpo)) = (t.get(..CABECERA_GESTION), t.get(CABECERA_CUATRO..)) else { return };
+        let control = cabeza.first().copied().unwrap_or(0);
+        // El punto de acceso propio lo lleva el firmware.
+        if bss != hc::BSS_ESTACION || control & 0x0C != 0 {
+            return;
+        }
+        let (Some(origen), Some(interfaz)) = (hc::mac_en(cabeza, 10), self.interfaz_de(bss)) else { return };
+        match control >> 4 {
+            AUTENTICACION => {
+                let trama = [cabeza, cuerpo].concat();
+                let ruido = hc::u8_en(d, 13) as i8;
+                self.tramas.push(Trama {
+                    datos: trama,
+                    formato: Formato::Dot11,
+                    interfaz: Some(interfaz),
+                    mhz: self.redes.iter().find(|r| r.bssid == origen).map_or(0, |r| r.mhz),
+                    senal: (hc::u8_en(d, 12) as i8).saturating_add(ruido),
+                    ruido,
+                    ..Trama::default()
+                });
+            }
+            DESAUTENTICACION | DISOCIACION if self.conexion.as_ref().is_some_and(|c| c.bssid == origen) => {
+                self.desconectada(hc::le16(cuerpo, 0));
+            }
+            _ => {}
+        }
     }
 
     // --- Recuperación -------------------------------------------------------------------------------
@@ -945,6 +1139,9 @@ impl Mwifiex {
         self.fallar_conexion(1);
         self.desconectada(1);
         self.conexion = None;
+        self.sae = None;
+        self.gestion_avisada = false;
+        self.en_canal = None;
         self.punto = None;
         self.estaciones.clear();
         self.reorden.olvidar();
@@ -956,10 +1153,11 @@ impl Mwifiex {
     fn recargar(&mut self) -> Result<(), Fallo> {
         self.t.reiniciar(&mut self.diario)?;
         self.preparar()?;
-        // La interfaz que había vuelve a ponerse.
-        if let Some((id, modo)) = self.interfaz {
-            let mac = self.mac;
-            self.poner_interfaz(&Interfaz { id, modo, mac, multienlace: false })?;
+        // Las interfaces que había vuelven a ponerse.
+        for (antes, modo) in [(self.estacion.take(), Modo::Estacion), (self.ap.take(), Modo::PuntoAcceso)] {
+            if let Some((id, mac)) = antes {
+                self.poner_interfaz(&Interfaz { id, modo, mac, multienlace: false })?;
+            }
         }
         Ok(())
     }
@@ -988,11 +1186,51 @@ impl Mwifiex {
         Ok(())
     }
 
-    fn actual(&self, interfaz: u8) -> Result<Modo, Fallo> {
-        match self.interfaz {
-            Some((id, modo)) if id == interfaz => Ok(modo),
-            _ => Err(Fallo::nuevo(Causa::Argumento, "esa interfaz no está puesta")),
+    /// Manda la orden de asociarse con `red`; contesta con `Evento::Conectada`.
+    fn asociar_con(&mut self, que: &Conectar, red: Red, mlme: bool) -> Result<(), Fallo> {
+        self.salir_del_canal();
+        let s = &que.seguridad;
+        if let Some((indice, clave)) = &que.wep {
+            let k = hc::NuevaClave {
+                clase: hc::ClaseClave::Wep,
+                clave,
+                indice: *indice,
+                mac: DIFUSION,
+                grupo: true,
+                rsc: 0,
+                usada: true,
+            };
+            self.orden(orden::CLAVES, &hc::clave(&k, self.eq.claves_nuevas, false))?;
+            self.filtro |= control_mac::WEP;
+        } else {
+            self.filtro &= !control_mac::WEP;
         }
+        self.poner_filtro()?;
+        let ht = (self.eq.capacidades & hc::capacidad::N != 0 && que.wep.is_none() && s.pareja != Some(Cifrado::Tkip))
+            .then(|| self.eq.capacidad_ht(true));
+        let eq = self.eq;
+        let cuerpo = hc::asociar(&hc::Asociacion {
+            red: &red,
+            ssid: &que.ssid,
+            elementos: &que.elementos,
+            clave_compartida: que.clave_compartida,
+            ht,
+            vht: eq.con_vht().then_some(&eq),
+            mlme_del_equipo: mlme,
+            sae: s.akm.is_some_and(|a| a.es_sae()),
+        });
+        self.conexion = Some(Conexion {
+            interfaz: que.interfaz,
+            bssid: red.bssid,
+            mhz: red.mhz,
+            pedidos: que.elementos.clone(),
+            cifrada: s.akm.is_some(),
+            ht: ht.is_some() && red.elemento(45).is_some(),
+            conectada: false,
+            mlme,
+        });
+        self.encolar(orden::ASOCIAR, hc::BSS_ESTACION, cuerpo, Que::Asociar);
+        Ok(())
     }
 
     fn bits_clave(cifrado: Cifrado) -> Option<hc::ClaseClave> {
@@ -1006,8 +1244,8 @@ impl Mwifiex {
     }
 
     /// La dirección de la estación que el servicio numera así.
-    fn direccion_de(&self, id: u16) -> Result<Mac, Fallo> {
-        match self.bss() {
+    fn direccion_de(&self, bss: u8, id: u16) -> Result<Mac, Fallo> {
+        match bss {
             hc::BSS_PUNTO => self.estaciones.iter().find(|e| e.id == Some(id)).map(|e| e.mac),
             _ => self.conexion.as_ref().map(|c| c.bssid),
         }
@@ -1041,7 +1279,7 @@ impl Comun for Mwifiex {
             notas.push(String::from("la red se corta al suspender y se rehace al volver"));
         }
         // Motivo 3: la estación se va.
-        if let Some((id, _)) = self.interfaz
+        if let Some((id, _)) = self.estacion
             && let Err(f) = self.desconectar(id, 3)
         {
             self.diario.avisar(format!("desconectarse antes de suspender: {}", f.texto));
@@ -1092,7 +1330,7 @@ impl ControladorWifi for Mwifiex {
 
     fn apagar(&mut self) -> Result<(), Fallo> {
         self.lista()?;
-        if let Some((id, _)) = self.interfaz {
+        for (id, _) in [self.ap, self.estacion].into_iter().flatten() {
             self.quitar_interfaz(id)?;
         }
         // Sin recibir ni enviar.
@@ -1134,8 +1372,9 @@ impl ControladorWifi for Mwifiex {
         if self.suspendida {
             return Err(ErrorTx::Suspendido);
         }
-        if self.interfaz.is_none_or(|i| i.0 != envio.interfaz) {
-            return Err(ErrorTx::Desconocida);
+        let bss = self.bss_de(envio.interfaz).map_err(|_| ErrorTx::Desconocida)?;
+        if envio.formato == Formato::Dot11 {
+            return self.enviar_gestion(bss, envio.datos, envio.marca);
         }
         if envio.formato != Formato::Ethernet {
             return Err(ErrorTx::NoSoportado);
@@ -1152,7 +1391,7 @@ impl ControladorWifi for Mwifiex {
         }) & 7;
         let Some(destino) = hc::mac_en(trama, 0) else { return Err(ErrorTx::Medida) };
         let mut agregar_a = None;
-        if self.bss() == hc::BSS_PUNTO {
+        if bss == hc::BSS_PUNTO {
             if let Some(e) = self.estaciones.iter_mut().find(|e| e.mac == destino) {
                 e.id = envio.estacion;
                 agregar_a = e.ht.then_some(e.mac);
@@ -1160,7 +1399,7 @@ impl ControladorWifi for Mwifiex {
         } else if let Some(c) = &self.conexion {
             agregar_a = (c.conectada && c.ht).then_some(c.bssid);
         }
-        self.enviar(trama, tid, envio.marca)?;
+        self.enviar(bss, trama, tid, envio.marca)?;
         self.contadores.tx_tramas = self.contadores.tx_tramas.wrapping_add(1);
         self.contadores.tx_bytes = self.contadores.tx_bytes.wrapping_add(trama.len() as u64);
         // Las del saludo de claves no se agregan.
@@ -1174,40 +1413,52 @@ impl ControladorWifi for Mwifiex {
 
     fn poner_interfaz(&mut self, interfaz: &Interfaz) -> Result<(), Fallo> {
         self.lista()?;
-        if self.interfaz.is_some_and(|i| i.0 != interfaz.id) {
-            return Err(Fallo::no_soportado("más de una interfaz a la vez"));
-        }
-        let (bss, conexion) = match interfaz.modo {
-            Modo::Estacion => (hc::BSS_ESTACION, hc::CONEXION_ESTACION),
-            Modo::PuntoAcceso => (hc::BSS_PUNTO, hc::CONEXION_PUNTO),
+        let (bss, conexion, puesta) = match interfaz.modo {
+            Modo::Estacion => (hc::BSS_ESTACION, hc::CONEXION_ESTACION, self.estacion),
+            Modo::PuntoAcceso => (hc::BSS_PUNTO, hc::CONEXION_PUNTO, self.ap),
             Modo::Monitor => return Err(Fallo::no_soportado("el modo monitor en este firmware")),
         };
+        if puesta.is_some_and(|p| p.0 != interfaz.id) {
+            return Err(Fallo::no_soportado("dos interfaces del mismo modo a la vez"));
+        }
         self.orden_en(orden::MODO_BSS, bss, &[conexion])?;
-        let mac = if interfaz.mac == [0; 6] { self.eq.mac } else { interfaz.mac };
+        let mut mac = if interfaz.mac == [0; 6] { self.eq.mac } else { interfaz.mac };
+        // Las dos no pueden ir con la misma dirección: la del punto se marca local.
+        if bss == hc::BSS_PUNTO && self.estacion.is_some_and(|e| e.1 == mac) {
+            mac[0] |= 2;
+            mac[5] ^= 0x40;
+        }
         let mut d = Vec::from(accion::PONER.to_le_bytes());
         d.extend_from_slice(&mac);
         self.orden_en(orden::DIRECCION_MAC, bss, &d)?;
         self.orden_en(orden::CONTROL_MAC, bss, &self.filtro.to_le_bytes())?;
-        self.mac = mac;
-        self.interfaz = Some((interfaz.id, interfaz.modo));
+        if bss == hc::BSS_ESTACION {
+            self.mac = mac;
+            self.estacion = Some((interfaz.id, mac));
+        } else {
+            self.ap = Some((interfaz.id, mac));
+        }
         Ok(())
     }
 
     fn quitar_interfaz(&mut self, id: u8) -> Result<(), Fallo> {
-        let modo = self.actual(id)?;
-        if modo == Modo::PuntoAcceso {
+        let bss = self.bss_de(id)?;
+        if self.busqueda.as_ref().is_some_and(|b| b.interfaz == id) {
+            self.busqueda = None;
+        }
+        if bss == hc::BSS_PUNTO {
             self.bajar_punto()?;
+            self.ap = None;
         } else {
             self.desconectar(id, 3)?;
+            self.estacion = None;
         }
-        self.busqueda = None;
-        self.interfaz = None;
         Ok(())
     }
 
     fn buscar(&mut self, que: &Buscar) -> Result<(), Fallo> {
         self.lista()?;
-        self.actual(que.interfaz)?;
+        self.bss_de(que.interfaz)?;
         if self.busqueda.is_some() {
             return Err(Fallo::nuevo(Causa::Lleno, "ya hay una búsqueda en marcha"));
         }
@@ -1243,7 +1494,7 @@ impl ControladorWifi for Mwifiex {
     }
 
     fn cancelar_busqueda(&mut self, interfaz: u8) -> Result<(), Fallo> {
-        self.actual(interfaz)?;
+        self.bss_de(interfaz)?;
         // Lo que el firmware tenga en marcha termina solo y ya no se mira.
         self.fin_de_busqueda(true);
         self.avisos.avisar(AVISO_PENDIENTE, [0; 4])
@@ -1251,14 +1502,15 @@ impl ControladorWifi for Mwifiex {
 
     fn conectar(&mut self, que: &Conectar) -> Result<(), Fallo> {
         self.lista()?;
-        if self.actual(que.interfaz)? != Modo::Estacion {
+        if self.bss_de(que.interfaz)? != hc::BSS_ESTACION {
             return Err(Fallo::nuevo(Causa::Argumento, "la interfaz no es de estación"));
         }
         let s = &que.seguridad;
+        let sae = s.akm.is_some_and(|a| a.es_sae());
         match s.akm {
-            Some(Akm::Sae | Akm::SaeExt | Akm::FtSae | Akm::FtSaeExt) => return Err(Fallo::no_soportado("WPA3 (SAE) en este firmware")),
-            Some(Akm::Owe) => return Err(Fallo::no_soportado("OWE en este firmware")),
-            Some(Akm::FtPsk | Akm::FtDot1x | Akm::FtDot1xSha384) => return Err(Fallo::no_soportado("la transición rápida (802.11r)")),
+            Some(a) if (a.es_sae() || a.es_ft()) && !self.autentica() => {
+                return Err(Fallo::no_soportado("WPA3 (SAE) y la transición rápida (802.11r) en este firmware"));
+            }
             Some(Akm::SuiteB192) => return Err(Fallo::no_soportado("la suite de 192 bits")),
             _ => {}
         }
@@ -1271,49 +1523,50 @@ impl ControladorWifi for Mwifiex {
         .cloned()
         .ok_or_else(|| Fallo::nuevo(Causa::Argumento, "la red no está en lo último que se oyó: hay que buscar de nuevo"))?;
         self.desconectar(que.interfaz, 3)?;
-        if let Some((indice, clave)) = &que.wep {
-            let k = hc::NuevaClave {
-                clase: hc::ClaseClave::Wep,
-                clave,
-                indice: *indice,
-                mac: DIFUSION,
-                grupo: true,
-                rsc: 0,
-                usada: true,
-            };
-            self.orden(orden::CLAVES, &hc::clave(&k, self.eq.claves_nuevas, false))?;
-            self.filtro |= control_mac::WEP;
-        } else {
-            self.filtro &= !control_mac::WEP;
+        // Con SAE, primero autentica el servicio; con una PMKSA no hace falta.
+        if sae && que.pmkid.is_none() {
+            self.avisar_gestion()?;
+            let akm = s.akm.unwrap_or(Akm::Sae);
+            self.eventos.push(Evento::PideAutenticar { interfaz: que.interfaz, bssid: red.bssid, ssid: que.ssid.clone(), akm });
+            self.sae = Some(Box::new((que.clone(), red)));
+            return self.avisos.avisar(AVISO_PENDIENTE, [0; 4]);
         }
-        self.poner_filtro()?;
-        let ht = (self.eq.capacidades & hc::capacidad::N != 0 && que.wep.is_none() && s.pareja != Some(Cifrado::Tkip))
-            .then(|| self.eq.capacidad_ht(true));
-        let cuerpo = hc::asociar(&hc::Asociacion {
-            red: &red,
-            ssid: &que.ssid,
-            elementos: &que.elementos,
-            clave_compartida: que.clave_compartida,
-            ht,
-        });
-        self.conexion = Some(Conexion {
-            interfaz: que.interfaz,
-            bssid: red.bssid,
+        // Los elementos de la transición rápida dicen que el servicio ya
+        // autenticó con el punto nuevo.
+        let mlme = hc::elementos(&que.elementos).any(|e| e.0 == 55);
+        self.asociar_con(que, red, mlme)
+    }
+
+    fn autenticada(&mut self, interfaz: u8, bssid: Mac, estado: u16, _pmkid: Option<[u8; 16]>, _pmk: &[u8]) -> Result<(), Fallo> {
+        self.lista()?;
+        self.bss_de(interfaz)?;
+        let Some(pedida) = self.sae.take_if(|p| p.1.bssid == bssid) else { return Ok(()) };
+        let (que, red) = *pedida;
+        if estado == 0 {
+            // Las claves las acuerda el servicio con el saludo de 4 vías.
+            return self.asociar_con(&que, red, true);
+        }
+        self.salir_del_canal();
+        self.eventos.push(Evento::Conectada {
+            interfaz,
+            estado,
+            bssid,
             mhz: red.mhz,
-            pedidos: que.elementos.clone(),
-            cifrada: s.akm.is_some(),
-            ht: ht.is_some() && red.elemento(45).is_some(),
-            conectada: false,
+            pedidos: que.elementos,
+            respuesta: Vec::new(),
+            autorizada: false,
+            itinerancia: false,
         });
-        self.encolar(orden::ASOCIAR, cuerpo, Que::Asociar);
-        Ok(())
+        self.avisos.avisar(AVISO_PENDIENTE, [0; 4])
     }
 
     fn desconectar(&mut self, interfaz: u8, motivo: u16) -> Result<(), Fallo> {
-        self.actual(interfaz)?;
+        if self.bss_de(interfaz)? != hc::BSS_ESTACION {
+            return Ok(());
+        }
+        self.sae = None;
         let Some(c) = self.conexion.take() else { return Ok(()) };
-        self.reorden.olvidar();
-        self.agregaciones.clear();
+        self.olvidar_par(c.bssid);
         let mut d = Vec::from(c.bssid);
         d.extend_from_slice(&motivo.to_le_bytes());
         self.orden(orden::DESAUTENTICAR, &d).map(drop)
@@ -1322,12 +1575,12 @@ impl ControladorWifi for Mwifiex {
     /// Sin control de puertos en el firmware: lo cierra el servicio con las
     /// claves.
     fn autorizar(&mut self, interfaz: u8, _mac: Mac, _si: bool) -> Result<(), Fallo> {
-        self.actual(interfaz).map(drop)
+        self.bss_de(interfaz).map(drop)
     }
 
     fn punto_firmware(&mut self, interfaz: u8, que: Option<&PuntoFirmware>) -> Result<(), Fallo> {
         self.lista()?;
-        if self.actual(interfaz)? != Modo::PuntoAcceso {
+        if self.bss_de(interfaz)? != hc::BSS_PUNTO {
             return Err(Fallo::nuevo(Causa::Argumento, "la interfaz no es de punto de acceso"));
         }
         self.bajar_punto()?;
@@ -1336,7 +1589,9 @@ impl ControladorWifi for Mwifiex {
     }
 
     fn expulsar(&mut self, interfaz: u8, mac: Mac, motivo: u16) -> Result<(), Fallo> {
-        self.actual(interfaz)?;
+        if self.bss_de(interfaz)? != hc::BSS_PUNTO {
+            return Err(Fallo::nuevo(Causa::Argumento, "la interfaz no es de punto de acceso"));
+        }
         self.olvidar_estacion(mac);
         let mut d = Vec::from(mac);
         d.extend_from_slice(&motivo.to_le_bytes());
@@ -1344,11 +1599,11 @@ impl ControladorWifi for Mwifiex {
     }
 
     fn poner_clave(&mut self, clave: &Clave) -> Result<UsoClave, Fallo> {
-        let modo = self.actual(clave.interfaz)?;
+        let bss = self.bss_de(clave.interfaz)?;
         let clase = Mwifiex::bits_clave(clave.cifrado)
             .ok_or_else(|| Fallo::no_soportado(&format!("el cifrado {:?} en este firmware", clave.cifrado)))?;
         let mac = match clave.estacion {
-            Some(id) => self.direccion_de(id)?,
+            Some(id) => self.direccion_de(bss, id)?,
             None => DIFUSION,
         };
         let k = hc::NuevaClave {
@@ -1360,26 +1615,28 @@ impl ControladorWifi for Mwifiex {
             rsc: clave.rsc,
             usada: clave.para_enviar,
         };
-        let cuerpo = hc::clave(&k, self.eq.claves_nuevas, modo == Modo::PuntoAcceso);
-        self.orden(orden::CLAVES, &cuerpo)?;
+        let cuerpo = hc::clave(&k, self.eq.claves_nuevas, bss == hc::BSS_PUNTO);
+        self.orden_en(orden::CLAVES, bss, &cuerpo)?;
         Ok(UsoClave::default())
     }
 
     fn quitar_clave(&mut self, interfaz: u8, estacion: Option<u16>, _enlace: u8, indice: u8) -> Result<(), Fallo> {
-        self.actual(interfaz)?;
+        let bss = self.bss_de(interfaz)?;
         let mac = match estacion {
             // Si la estación ya se fue, el firmware tiró sus claves.
-            Some(id) => match self.direccion_de(id) {
+            Some(id) => match self.direccion_de(bss, id) {
                 Ok(m) => m,
                 Err(_) => return Ok(()),
             },
             None => DIFUSION,
         };
-        self.orden(orden::CLAVES, &hc::quitar_clave(indice, mac, self.eq.claves_nuevas)).map(drop)
+        self.orden_en(orden::CLAVES, bss, &hc::quitar_clave(indice, mac, self.eq.claves_nuevas)).map(drop)
     }
 
     fn ahorro(&mut self, interfaz: u8, como: &Ahorro) -> Result<(), Fallo> {
-        self.actual(interfaz)?;
+        if self.bss_de(interfaz)? != hc::BSS_ESTACION {
+            return Err(Fallo::no_soportado("el ahorro de un punto de acceso"));
+        }
         // Encender (0xFF) o apagar (0xFE) el ahorro de estación (bit 4).
         let mut d = Vec::from(if como.activo { 0x00FFu16 } else { 0x00FE }.to_le_bytes());
         d.extend_from_slice(&0x0010u16.to_le_bytes());
@@ -1420,6 +1677,17 @@ impl ControladorWifi for Mwifiex {
         let mut cuerpo = Vec::from(accion::PONER.to_le_bytes());
         hc::poner(&mut cuerpo, hc::tlv::PAIS, &d);
         self.orden(orden::DOMINIO, &cuerpo).map(drop)
+    }
+
+    /// En dBm, dentro de lo que admite la radio.
+    fn fijar_potencia(&mut self, interfaz: u8, dbm: i8) -> Result<(), Fallo> {
+        self.lista()?;
+        let bss = self.bss_de(interfaz)?;
+        // Acción «leer»: responde el nivel actual, el máximo y el mínimo.
+        let r = self.orden_en(orden::POTENCIA_RF, bss, &[0; 6])?;
+        let (maxima, minima) = (hc::u8_en(&r, 4) as i8, hc::u8_en(&r, 5) as i8);
+        let dbm = if maxima > minima { dbm.clamp(minima, maxima) } else { dbm.max(0) };
+        self.orden_en(orden::POTENCIA_ENVIO, bss, &hc::potencia(dbm)).map(drop)
     }
 
     fn medidas(&mut self, _estacion: u16) -> Option<MedidasEstacion> {

@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 use biblioteca as nv;
 use entorno::codec::{Escritor, Lector};
 use controlador::familias::entrada::{clase, luz};
-use controlador::familias::plataforma::{Clase, Lectura, Orden};
+use controlador::familias::plataforma::{Clase, Lectura, Orden, Perfil};
 use entorno::configuracion::Configuracion;
 use entorno::pantallas::{self, CLAVE_MONITORES, Preferencia, monitor};
 use video::protocolo::varias::es;
@@ -29,6 +29,10 @@ const AVION: u32 = 5;
 const LUZ_TECLADO: u32 = 6;
 const PANTALLA: u32 = 7;
 const LUCES: u32 = 8;
+const APAGAR_PANTALLA: u32 = 9;
+const PANEL_TACTIL: u32 = 10;
+const CAMARA: u32 = 11;
+const PERFIL: u32 = 12;
 
 fn codigo(a: &Accion) -> Option<(u32, i32)> {
     Some(match a {
@@ -39,6 +43,10 @@ fn codigo(a: &Accion) -> Option<(u32, i32)> {
         Accion::Avion => (AVION, 0),
         Accion::LuzTeclado(n) => (LUZ_TECLADO, *n),
         Accion::Pantalla => (PANTALLA, 0),
+        Accion::ApagarPantalla => (APAGAR_PANTALLA, 0),
+        Accion::PanelTactil => (PANEL_TACTIL, 0),
+        Accion::Camara => (CAMARA, 0),
+        Accion::Perfil => (PERFIL, 0),
         _ => return None,
     })
 }
@@ -52,11 +60,15 @@ struct Ejecutor {
     entrada: Option<::entrada::Cliente>,
     usb: Option<usb::Cliente>,
     equipo: Compartido,
-    /// En modo avión, lo que decían las claves de los radios antes de entrar.
-    avion: Option<Vec<(&'static str, String)>>,
+    /// El brillo que tenía cada panel antes de apagarlo: (gráfica, conector,
+    /// valor) y el del firmware (parte, valor).
+    apagada: Option<(Vec<(u32, u32, u16)>, Option<(u32, u32)>)>,
+    panel_apagado: bool,
+    /// Lo que decía `camara.permiso` antes de negarla con la tecla.
+    camara_antes: Option<String>,
 }
 
-const RADIOS: [&str; 2] = ["wifi.encendido", "bluetooth.encendido"];
+const RADIOS: [&str; 3] = ["wifi.encendido", "bluetooth.encendido", "modem.encendido"];
 
 impl Ejecutor {
     fn cambiar(&self, clave: &str, paso: i32, menor: i64, mayor: i64) -> Result<(), String> {
@@ -132,31 +144,28 @@ impl Ejecutor {
         Ok(())
     }
 
+    /// Lo guarda en `radios.avion`; `modo_avion` hace que los radios le sigan.
     fn avion(&mut self) -> Result<(), String> {
-        let entra = self.avion.is_none();
-        match self.avion.take() {
-            None => {
-                let mut antes = Vec::new();
-                for clave in RADIOS {
-                    let v = self.configuracion.leer(clave).map_err(|f| f.to_string())?;
-                    self.configuracion.fijar(clave, "no", None).map_err(|f| f.to_string())?;
-                    antes.push((clave, v));
-                }
-                self.avion = Some(antes);
+        let entra = !self.configuracion.si("radios.avion").map_err(|f| f.to_string())?;
+        let fijar = |clave: &str, valor: &str| self.configuracion.fijar(clave, valor, None).map_err(|f| f.to_string());
+        if entra {
+            let mut antes = Vec::new();
+            for clave in RADIOS {
+                let v = self.configuracion.leer(clave).map_err(|f| f.to_string())?;
+                antes.push(format!("{clave}={v}"));
             }
-            Some(antes) => {
-                for (clave, v) in antes {
-                    // «como_quedo» no encendería lo que se apagó al entrar.
-                    let v = if v == "como_quedo" { "si" } else { v.as_str() };
-                    self.configuracion.fijar(clave, v, None).map_err(|f| f.to_string())?;
-                }
+            fijar("radios.avion_antes", &antes.join(","))?;
+            fijar("radios.avion", "si")?;
+            for clave in RADIOS {
+                fijar(clave, "no")?;
             }
-        }
-        if let Some(e) = self.equipo() {
-            let orden = if entra { "modem radio no" } else { "modem radio si" };
-            match e.buses.orden(orden) {
-                Ok(t) => println!("\nsistema: módem: {}", t),
-                Err(e) => println!("\nsistema: módem: {} ({:?})", e.nombre(), e),
+        } else {
+            let antes = self.configuracion.leer("radios.avion_antes").map_err(|f| f.to_string())?;
+            fijar("radios.avion", "no")?;
+            for clave in RADIOS {
+                let v = antes.split(',').filter_map(|p| p.split_once('=')).find(|p| p.0 == clave).map_or("si", |p| p.1);
+                // «como_quedo» no encendería lo que se apagó al entrar.
+                fijar(clave, if v == "como_quedo" { "si" } else { v })?;
             }
         }
         println!("\nsistema: modo avión {}", if entra { "puesto" } else { "quitado" });
@@ -199,6 +208,103 @@ impl Ejecutor {
         self.configuracion.fijar(CLAVE_MONITORES, &pantallas::escribir(&lista), None).map_err(|f| f.to_string())
     }
 
+    /// Apaga la luz de los paneles o la repone.
+    fn apagar_pantalla(&mut self) -> Result<(), String> {
+        if let Some((de_video, del_firmware)) = self.apagada.take() {
+            if let Some(v) = &self.video {
+                for (g, c, valor) in de_video {
+                    v.fijar_brillo(g, c, valor).map_err(|f| format!("brillo: {}", f.texto))?;
+                }
+            }
+            if let (Some((parte, valor)), Some(e)) = (del_firmware, self.equipo()) {
+                e.plataforma.ordenar(parte, &Orden::Brillo(valor)).map_err(|f| f.to_string())?;
+            }
+            return Ok(());
+        }
+        let mut de_video = Vec::new();
+        if let Some(v) = &self.video {
+            for p in v.pantallas().map_err(|f| format!("video: {}", f.texto))? {
+                if p.es(es::CON_BRILLO) {
+                    let antes = v.brillo(p.grafica, p.conector).map_err(|f| format!("brillo: {}", f.texto))?;
+                    v.fijar_brillo(p.grafica, p.conector, 0).map_err(|f| format!("brillo: {}", f.texto))?;
+                    de_video.push((p.grafica, p.conector, antes));
+                }
+            }
+        }
+        let mut del_firmware = None;
+        if de_video.is_empty()
+            && let Some(e) = self.equipo()
+        {
+            let partes = e.plataforma.listar().map_err(|f| f.to_string())?;
+            if let Some(p) = partes.iter().find(|p| p.clase == Clase::BrilloPantalla)
+                && let Lectura::Brillo(b) = e.plataforma.leer(p.id).map_err(|f| f.to_string())?
+                && let Some(minimo) = b.niveles.iter().copied().min()
+            {
+                e.plataforma.ordenar(p.id, &Orden::Brillo(minimo)).map_err(|f| f.to_string())?;
+                del_firmware = Some((p.id, b.actual));
+            }
+        }
+        if de_video.is_empty() && del_firmware.is_none() {
+            return Err(String::from("ningún panel deja apagar su luz"));
+        }
+        self.apagada = Some((de_video, del_firmware));
+        Ok(())
+    }
+
+    fn panel_tactil(&mut self) -> Result<(), String> {
+        let e = self.entrada.as_ref().ok_or_else(|| String::from("no hay servicio de entrada"))?;
+        let encender = self.panel_apagado;
+        let aparatos = e.listar().map_err(|e| format!("entrada: LISTAR: {}", e.nombre()))?;
+        let mut alguno = false;
+        for a in aparatos.iter().filter(|a| a.clase & clase::PANEL != 0) {
+            e.ajustar(a.id, ::entrada::ajuste::SUPERFICIE, u16::from(encender))
+                .map_err(|x| format!("panel táctil: {} ({:?})", x.nombre(), x))?;
+            alguno = true;
+        }
+        if !alguno {
+            return Err(String::from("no hay panel táctil"));
+        }
+        self.panel_apagado = !encender;
+        println!("\nsistema: panel táctil {}", if encender { "encendido" } else { "apagado" });
+        Ok(())
+    }
+
+    fn camara(&mut self) -> Result<(), String> {
+        let ahora = self.configuracion.leer("camara.permiso").map_err(|f| f.to_string())?;
+        let (nuevo, antes) = match ahora.as_str() {
+            "negar" => (self.camara_antes.take().filter(|v| v != "como_quedo").unwrap_or_else(|| String::from("permitir")), None),
+            _ => (String::from("negar"), Some(ahora)),
+        };
+        self.configuracion.fijar("camara.permiso", &nuevo, None).map_err(|f| f.to_string())?;
+        self.camara_antes = antes;
+        println!("\nsistema: cámaras: {nuevo}");
+        Ok(())
+    }
+
+    /// Pasa al perfil siguiente, en el procesador y en el firmware que lo tenga.
+    fn perfil(&mut self) -> Result<(), String> {
+        let nuevo = match self.configuracion.leer("energia.perfil").map_err(|f| f.to_string())?.as_str() {
+            "ahorro" => "equilibrado",
+            "equilibrado" => "rendimiento",
+            _ => "ahorro",
+        };
+        self.configuracion.fijar("energia.perfil", nuevo, None).map_err(|f| f.to_string())?;
+        println!("\nsistema: perfil {nuevo}");
+        let Some(e) = self.equipo() else { return Ok(()) };
+        let partes = e.plataforma.listar().map_err(|f| f.to_string())?;
+        let Some(p) = partes.iter().find(|p| p.clase == Clase::Perfil) else { return Ok(()) };
+        let Lectura::Perfiles(hay) = e.plataforma.leer(p.id).map_err(|f| f.to_string())? else { return Ok(()) };
+        let sirven: &[Perfil] = match nuevo {
+            "ahorro" => &[Perfil::BajoConsumo, Perfil::Silencioso, Perfil::Fresco],
+            "rendimiento" => &[Perfil::Rendimiento, Perfil::EquilibradoRendimiento],
+            _ => &[Perfil::Equilibrado],
+        };
+        if let Some(suyo) = sirven.iter().find(|s| hay.disponibles.contains(s)) {
+            e.plataforma.ordenar(p.id, &Orden::Perfil(*suyo)).map_err(|f| f.to_string())?;
+        }
+        Ok(())
+    }
+
     /// Los LED de todos los teclados, por `entrada` o, sin ella, por `usb`.
     fn luces(&mut self, mascara: u32) -> Result<(), String> {
         let mascara = mascara & (luz::BLOQ_NUM | luz::BLOQ_MAYUS);
@@ -234,6 +340,10 @@ impl Ejecutor {
                 false => Err(String::from("esta máquina no da la luz del teclado")),
             },
             PANTALLA => self.pantalla(),
+            APAGAR_PANTALLA => self.apagar_pantalla(),
+            PANEL_TACTIL => self.panel_tactil(),
+            CAMARA => self.camara(),
+            PERFIL => self.perfil(),
             LUCES => self.luces(n as u32),
             _ => Ok(()),
         }
@@ -254,7 +364,9 @@ impl Teclas {
             entrada: base.entrada.as_ref().and_then(|c| c.conectar_canal().ok()).map(::entrada::Cliente::nuevo),
             usb: base.usb.as_ref().and_then(|c| c.conectar().ok()),
             equipo,
-            avion: None,
+            apagada: None,
+            panel_apagado: false,
+            camara_antes: None,
         };
         nv::hilo::lanzar("teclas", move || {
             while let Ok(m) = suyo.esperar_mensaje(PLAZO_INFINITO) {

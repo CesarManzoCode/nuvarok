@@ -1,6 +1,7 @@
 //! Los controladores NXP (NPC100, PN547, PN7120, PN7150…) con NCI sobre I²C,
 //! como los declara el ACPI: paquetes de tres bytes de cabecera y los pines de
-//! interrupción, firmware y encendido.
+//! interrupción, firmware y encendido. Leen etiquetas y se presentan como una
+//! de tipo 4 (modo de escucha, con el ISO-DEP que hace el chip).
 
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
@@ -16,6 +17,7 @@ use controlador::modulo::Diario;
 use controlador::{Causa, Fallo};
 use biblioteca::sinc::Mutex;
 use biblioteca::tiempo::{Duracion, Instante};
+use nfc::emulacion::Tipo4;
 
 use crate::Lector;
 
@@ -38,6 +40,9 @@ const RF: u8 = 0x1;
 const REINICIAR: u8 = 0x00;
 const INICIAR: u8 = 0x01;
 const CREDITOS: u8 = 0x06;
+const CONFIGURAR: u8 = 0x02;
+/// `RF_SET_LISTEN_MODE_ROUTING`.
+const ENRUTAR: u8 = 0x01;
 const ERROR_DE_INTERFAZ: u8 = 0x08;
 const MAPA: u8 = 0x00;
 const DESCUBRIR: u8 = 0x03;
@@ -59,6 +64,16 @@ const A: u8 = 0x00;
 const B: u8 = 0x01;
 const F: u8 = 0x02;
 const V: u8 = 0x06;
+/// Escuchar como etiqueta A pasiva.
+const ESCUCHA_A: u8 = 0x80;
+
+// Para escuchar: lo que dice el SAK (ISO-DEP) y a quién va (a este equipo,
+// encendido).
+const PARAMETRO_SEL_INFO: u8 = 0x32;
+const SEL_INFO_ISO_DEP: u8 = 0x20;
+const RUTA_POR_PROTOCOLO: u8 = 0x01;
+const EQUIPO: u8 = 0x00;
+const ENCENDIDO: u8 = 0x01;
 
 #[derive(Clone, Copy)]
 struct Activa {
@@ -78,6 +93,7 @@ struct Interno {
     cola: VecDeque<Vec<u8>>,
     activa: Option<Activa>,
     version: u8,
+    iso_dep: bool,
 }
 
 fn pausa(ms: u32) {
@@ -214,6 +230,7 @@ impl Interno {
             // ISO-DEP lo hace el chip, al leer y al emular.
             self.exigir(RF, MAPA, &[1, PROTOCOLO_ISO_DEP, 0x03, INTERFAZ_ISO_DEP])?;
         }
+        self.iso_dep = iso_dep;
         Ok(())
     }
 
@@ -342,14 +359,11 @@ impl Interno {
         }
     }
 
-    fn intercambiar(&mut self, datos: &[u8], plazo_ms: u32) -> Result<Vec<u8>, Fallo> {
-        let Some(activa) = self.activa else {
-            return Err(Fallo::nuevo(Causa::Argumento, "no hay una etiqueta activada"));
-        };
-        let limite = Instante::ahora() + Duracion::desde_ms(u64::from(plazo_ms.max(100)));
-        let mut trozos = datos.chunks(activa.trozo).peekable();
+    /// Un mensaje por la conexión de datos, troceado: un crédito por paquete
+    /// (0xFF es sin control).
+    fn mandar(&mut self, datos: &[u8], trozo: usize, limite: Instante) -> Result<(), Fallo> {
+        let mut trozos = datos.chunks(trozo).peekable();
         while let Some(t) = trozos.next() {
-            // Un crédito por paquete; 0xFF es sin control.
             while self.activa.is_some_and(|a| a.creditos == 0) {
                 let Some(n) = self.notificacion(limite)? else { return Err(Fallo::plazo("crédito del chip NFC")) };
                 self.en_intercambio(&n)?;
@@ -364,6 +378,81 @@ impl Interno {
                 a.creditos = a.creditos.saturating_sub(1);
             }
         }
+        Ok(())
+    }
+
+    /// Se presenta como una etiqueta de tipo 4 hasta que la lean entera y se
+    /// vayan, o venza el plazo.
+    fn emular(&mut self, tipo4: &mut Tipo4, limite: Instante) -> Result<(), Fallo> {
+        if !self.iso_dep {
+            return Err(Fallo::no_soportado("emular una etiqueta con un chip sin ISO-DEP"));
+        }
+        if self.activa.is_some() {
+            self.desactivar();
+        }
+        self.exigir(NUCLEO, CONFIGURAR, &[1, PARAMETRO_SEL_INFO, 1, SEL_INFO_ISO_DEP])?;
+        self.exigir(RF, ENRUTAR, &[0, 1, RUTA_POR_PROTOCOLO, 3, EQUIPO, ENCENDIDO, PROTOCOLO_ISO_DEP])?;
+        self.cola.clear();
+        self.exigir(RF, DESCUBRIR, &[1, ESCUCHA_A, 1])?;
+        let r = self.escuchar(tipo4, limite);
+        self.desactivar();
+        r
+    }
+
+    fn escuchar(&mut self, tipo4: &mut Tipo4, limite: Instante) -> Result<(), Fallo> {
+        let mut apdu = Vec::new();
+        loop {
+            if limite.vencido() {
+                return Ok(());
+            }
+            let p = match self.cola.pop_front() {
+                Some(p) => p,
+                None => match self.recibir(limite)? {
+                    Some(p) => p,
+                    None => return Ok(()),
+                },
+            };
+            match p[0] >> 5 {
+                NOTIFICACION if p[0] & 0x0f == RF && p[1] & 0x3f == ACTIVADO => {
+                    if let [_, _, PROTOCOLO_ISO_DEP, ESCUCHA_A, maximo, creditos, ..] = p[3..] {
+                        apdu.clear();
+                        let trozo = usize::from(maximo).max(1);
+                        self.activa = Some(Activa { protocolo: PROTOCOLO_ISO_DEP, tipo: TipoEtiqueta::Tipo4A, trozo, creditos });
+                    }
+                }
+                // Quien leía se fue (o el enlace falló): se sigue escuchando.
+                NOTIFICACION => match self.en_intercambio(&p) {
+                    Err(f) if f.causa != Causa::Ausente && f.causa != Causa::Protocolo => return Err(f),
+                    Err(_) if tipo4.leido() => return Ok(()),
+                    _ => {}
+                },
+                DATOS if p[0] & 0x0f == 0 => {
+                    let Some(activa) = self.activa else { continue };
+                    if apdu.len() + p.len() > MAX_RESPUESTA {
+                        return Err(Fallo::protocolo("el lector no termina su orden"));
+                    }
+                    apdu.extend_from_slice(&p[3..]);
+                    if p[0] & SIGUE != 0 {
+                        continue;
+                    }
+                    let contesta = tipo4.responder(&apdu);
+                    apdu.clear();
+                    match self.mandar(&contesta, activa.trozo, limite) {
+                        Err(f) if f.causa != Causa::Ausente => return Err(f),
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn intercambiar(&mut self, datos: &[u8], plazo_ms: u32) -> Result<Vec<u8>, Fallo> {
+        let Some(activa) = self.activa else {
+            return Err(Fallo::nuevo(Causa::Argumento, "no hay una etiqueta activada"));
+        };
+        let limite = Instante::ahora() + Duracion::desde_ms(u64::from(plazo_ms.max(100)));
+        self.mandar(datos, activa.trozo, limite)?;
         let mut r = Vec::new();
         loop {
             let Some(p) = self.recibir(limite)? else { return Err(Fallo::plazo("que la etiqueta conteste")) };
@@ -420,7 +509,7 @@ impl Nci {
         let irq = matches!(recursos.get(primero), Some(Recurso::InterrupcionGpio { .. })).then(|| acpi.gpio(primero, 0)).transpose()?;
         let firmware = acpi.gpio(firmware, 0)?;
         let encendido = acpi.gpio(encendido, 0)?;
-        let mut interno = Interno { i2c, irq, firmware, encendido, cola: VecDeque::new(), activa: None, version: 0 };
+        let mut interno = Interno { i2c, irq, firmware, encendido, cola: VecDeque::new(), activa: None, version: 0, iso_dep: false };
         interno.arrancar()?;
         diario.anotar(format!("chip NFC con NCI {}.{}", interno.version >> 4, interno.version & 0x0f));
         Ok(Nci { interno: Mutex::new(interno) })
@@ -429,7 +518,10 @@ impl Nci {
 
 impl LectorNfc for Nci {
     fn info(&self) -> InfoNfc {
-        let v = self.interno.tomar().version;
+        let (v, emula) = {
+            let i = self.interno.tomar();
+            (i.version, i.iso_dep)
+        };
         InfoNfc {
             chip: format!("NXP NCI {}.{}", v >> 4, v & 0x0f),
             tipos: alloc::vec![
@@ -440,7 +532,7 @@ impl LectorNfc for Nci {
                 TipoEtiqueta::Tipo4B,
                 TipoEtiqueta::Tipo5
             ],
-            emula: false,
+            emula,
         }
     }
 
@@ -451,6 +543,13 @@ impl LectorNfc for Nci {
 
     fn intercambiar(&self, datos: &[u8], plazo_ms: u32) -> Result<Vec<u8>, Fallo> {
         self.interno.tomar().intercambiar(datos, plazo_ms)
+    }
+
+    fn emular(&self, ndef: &[u8], plazo_ms: u32) -> Result<bool, Fallo> {
+        let mut tipo4 = Tipo4::nueva(ndef).ok_or_else(|| Fallo::nuevo(Causa::Lleno, "el mensaje no cabe en una etiqueta de tipo 4"))?;
+        let limite = Instante::ahora() + Duracion::desde_ms(u64::from(plazo_ms));
+        self.interno.tomar().emular(&mut tipo4, limite)?;
+        Ok(tipo4.leido())
     }
 
     fn soltar(&self) -> Result<(), Fallo> {

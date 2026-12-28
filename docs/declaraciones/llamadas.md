@@ -175,6 +175,10 @@ su código ([D-035](../decisiones/D-035.md)).
   `AparatoVirtuales` (287; `CONSULTAR_VIRTUALES` consulta). Exigen el recurso
   `Aparatos` o el raíz antes de leer nada más, duermen con la topología de
   [aparatos](aparatos.md) y están en `PRIVILEGIADAS`.
+- `aparatos.rs`: `AparatoDireccionFisica` (297; aparato con `ESCRIBIR`, memoria contigua o
+  física con `LEER`, desplazamiento en páginas y largo → dirección física). Para lo que un
+  coprocesador del aparato lee sin pasar por la IOMMU. `NoSoportado` si la memoria puede
+  moverse. Está en `PRIVILEGIADAS`.
 
 - `respaldo.rs`: respaldo de la memoria anónima (declaración
   [memoria](memoria.md)). `RespaldoCrear` (260; recurso, puerto con `ESCRIBIR`,

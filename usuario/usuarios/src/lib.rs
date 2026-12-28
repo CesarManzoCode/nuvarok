@@ -32,6 +32,7 @@ pub mod cliente;
 pub mod contrasenas;
 pub mod errores;
 pub mod formato;
+pub mod huella;
 pub mod modelo;
 pub mod protocolo;
 pub mod servicio;
@@ -43,7 +44,7 @@ use biblioteca::{Canal, Error, eprintln};
 
 pub use cliente::{Cliente, ErrorServicio};
 pub use errores::ErrorUsuarios;
-pub use protocolo::{NOMBRE_ARCHIVOS, NOMBRE_CANAL};
+pub use protocolo::{EstadoHuella, NOMBRE_ARCHIVOS, NOMBRE_CANAL, NOMBRE_PLATAFORMA, PasoHuella};
 pub use servicio::{Configuracion, Servicio};
 
 /// Corre el servicio en el hilo que lo llama: atiende a sus clientes por
@@ -57,8 +58,19 @@ pub fn servir(canal: Canal, archivos: Canal) -> i64 {
 
 /// Como `servir`, con la configuración que se pida.
 pub fn servir_con(canal: Canal, archivos: Canal, configuracion: Configuracion) -> i64 {
+    servir_con_plataforma(canal, archivos, None, configuracion)
+}
+
+/// Como `servir_con`, y además con la conexión con `plataforma` si hay lector
+/// de huella que usar.
+pub fn servir_con_plataforma(canal: Canal, archivos: Canal, plataforma: Option<Canal>, configuracion: Configuracion) -> i64 {
     match Servicio::nuevo(canal, archivos, configuracion) {
-        Ok(mut servicio) => servicio.atender(),
+        Ok(mut servicio) => {
+            if let Some(p) = plataforma {
+                servicio.conectar_plataforma(p);
+            }
+            servicio.atender()
+        }
         Err(e) => {
             eprintln!("usuarios: no arranca: {}", e);
             -(Error::Interno as i64)
