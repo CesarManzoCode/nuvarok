@@ -17,7 +17,9 @@ variantes QCA2066 y QCA6698AQ) y QCN9074. Sube el firmware por MHI con el dato
 de placa que elige el subsistema, busca en las tres bandas, asocia estaciones,
 ofrece un punto de acceso (también en canales con radar, que el firmware
 vigila), pone claves, agrega, ahorra energía, sigue la región, suspende y vuelve
-a arrancar el firmware si se cae.
+a arrancar el firmware si se cae. El QCN9074 sirve además de monitor, con
+anillos propios; en los demás Linux tampoco lo ofrece y se contesta que no está
+soportado.
 
 ## Se toca libremente
 Capacidades declaradas, plazos y profundidad de anillos.
@@ -38,9 +40,10 @@ Ninguna. Sin compilar y sin probar en hardware. Los datos se cotejaron como
 dice [I-097](../investigacion/externa/I-097.md).
 
 ## Lo que falta
-- Modo monitor: contesta que no está soportado (Linux solo lo ofrece, de estos,
-  en el QCN9074).
-- Una trama que ocupe más de un búfer de 2048 bytes se descarta.
+- En el monitor las tramas llegan sin señal ni tasa (no se pone el anillo de
+  estado) y no se inyectan tramas.
+- Fuera del monitor, una trama que ocupe más de un búfer de 2048 bytes se
+  descarta.
 - Sin señal por trama.
 - Sin registros sombra, sin ahorro del enlace PCIe (ASPM queda apagado) y sin
   la calibración en frío.

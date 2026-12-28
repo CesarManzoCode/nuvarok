@@ -21,8 +21,10 @@ Lo que comparten los módulos de Wi-Fi de Qualcomm Atheros con firmware
 - Cómo se le habla: copy engines, HTC con sus créditos, HTT, WMI con sus TLV y
   los anillos SRNG.
 - `mac.rs`: la familia `wifi` sobre un chip que se maneja por WMI (interfaces,
-  canales, estaciones, claves, escucha de radares); cada módulo pone solo su
-  `Radio`.
+  canales, estaciones, claves, varios enlaces, escucha de radares); cada módulo
+  pone solo su `Radio`.
+- `monitor.rs`: qué tramas se piden para el monitor y cómo se recorre lo que el
+  MAC devuelve en descriptores de enlace.
 - `radio_srng.rs`: la radio completa de ath11k y ath12k; el módulo pone los
   datos del chip y su camino de datos.
 
@@ -43,6 +45,8 @@ No tiene zonas protegidas. Un cambio en `mac.rs`, `wmi.rs`, `htc.rs` o
 - Cuando el chip entrega una trama sin cabecera de cifrado, hay que dar lo que
   la pila habría leído de ella: el número de paquete y el índice de la clave
   ([E-379](../errores/E-379.md)).
+- Una interfaz de varios enlaces no tiene vdev hasta que la pila configura cada
+  enlace; la estación es un par por enlace y una clave de pareja va a todos.
 - `srng.rs`: quién mueve cada puntero cambia según el anillo sea de origen o
   de destino.
 - `mhi.rs`: el tamaño y la dirección de cada segmento de la imagen se los lee la
