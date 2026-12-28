@@ -30,10 +30,9 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use codec_hda::verbos::{NODO_RAIZ, P_VENDEDOR};
-use codecs_soc::maquina::Maquina;
+use codecs_soc::maquina::{self, Maquina};
 use controlador::familias::sonido::{Componente, Sonido};
 use controlador::pci::Registros;
-use controlador::smbios;
 use controlador::{AparatoModulo, Contexto, Fallo, Regla};
 use hda_comun::{codecs, controlador_hda, enlace, flujo, memoria_dma, registros};
 
@@ -61,7 +60,7 @@ controlador::modulo! {
 }
 
 fn iniciar(contexto: Contexto) -> Result<Componente, Fallo> {
-    let Contexto { nombre, aparato, identidad, avisos, firmware, recursos, diario, .. } = contexto;
+    let Contexto { nombre, aparato, identidad, avisos, firmware, datos, diario, .. } = contexto;
     if let Some(plat) = plataforma::Plataforma::de_acpi(&identidad.textos) {
         let AparatoModulo::Acpi(acpi) = aparato else {
             return Err(Fallo::protocolo("el DSP de Bay Trail, Cherry Trail y Broadwell llega como aparato ACPI"));
@@ -82,11 +81,12 @@ fn iniciar(contexto: Contexto) -> Result<Componente, Fallo> {
             analogico |= vendedor != 0 && vendedor != 0x8086;
         }
     }
-    let tabla = recursos.iter().find(|(n, _)| n == "acpi").and_then(|(_, r)| r.acpi_tabla(b"NHLT", 0).ok());
+    let del_equipo = maquina::del_equipo(&datos);
+    let tabla = del_equipo.as_ref().and_then(|l| l.tabla(b"NHLT")).map(<[u8]>::to_vec);
     let eleccion = eleccion::decidir(v[4], tabla.as_deref().map(nhlt::Nhlt::leer).as_ref(), analogico);
     let mut motivo = eleccion.motivo;
     // El nombre del equipo, para saber de qué máquina es lo que se informa.
-    if let Some(e) = recursos.iter().find(|(n, _)| n == "acpi").and_then(|(_, r)| r.smbios().ok()).map(|b| smbios::leer(&b)) {
+    if let Some(e) = del_equipo.as_ref().map(|l| &l.equipo).filter(|e| !e.fabricante.is_empty()) {
         motivo = format!("{motivo}. Equipo: {} {} (placa {} {})", e.fabricante, e.producto, e.placa_fabricante, e.placa);
     }
 
@@ -134,7 +134,7 @@ fn iniciar(contexto: Contexto) -> Result<Componente, Fallo> {
         imagen,
         nhlt: tabla,
         motivo,
-        maquina: Maquina::de(&recursos).con_sistema(v[2] as u16, v[3] as u16),
+        maquina: Maquina::de(&datos).con_sistema(v[2] as u16, v[3] as u16),
     };
     Ok(Componente::Tarjeta(Box::new(tarjeta_dsp::TarjetaDsp::nueva(piezas)?)))
 }

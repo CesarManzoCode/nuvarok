@@ -31,13 +31,12 @@
 extern crate alloc;
 
 use alloc::sync::Arc;
-use alloc::vec::Vec;
 
 use biblioteca as nv;
 use controlador::catalogo;
 use nv::interfaz::{TipoObjeto, papel};
-use nv::{Canal, Error, Inicio, Recurso, eprintln};
-use sonido::{NOMBRE_CANAL, NOMBRE_CANAL_APARATOS, RECURSOS, servir};
+use nv::{Canal, Error, Inicio, eprintln};
+use sonido::{NOMBRE_CANAL, NOMBRE_CANAL_APARATOS, del_equipo, servir};
 
 nv::programa!(principal);
 
@@ -64,14 +63,8 @@ fn principal(mut inicio: Inicio) -> i64 {
         Some(m) if m.tipo == Some(TipoObjeto::Canal) => Some(Arc::new(catalogo::Cliente::nuevo(Canal::desde_manija(m.manija)))),
         _ => None,
     };
-    let mut recursos = Vec::new();
-    for (_, nombre) in RECURSOS {
-        // Sin uno, los módulos que lo usan siguen sin lo que da.
-        if let Some(m) = inicio.tomar_papel(papel::RECURSO, Some(nombre))
-            && m.tipo == Some(TipoObjeto::Recurso)
-        {
-            recursos.push((m.nombre, Recurso::desde_manija(m.manija)));
-        }
-    }
-    servir(canal, aparatos, catalogo, recursos, None)
+    // Lo del equipo, leído por quien lo lanzó; sin él, los módulos que lo usan
+    // siguen sin ello.
+    let del_equipo = inicio.tomar_programas().into_iter().find(|p| p.nombre == del_equipo::ARCHIVO).map(|p| p.memoria);
+    servir(canal, aparatos, catalogo, del_equipo, None)
 }

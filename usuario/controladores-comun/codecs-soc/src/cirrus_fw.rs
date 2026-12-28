@@ -10,11 +10,11 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use biblioteca as nv;
-use biblioteca::interfaz::GuidEfi;
 use controlador::{Con, Fallo, Firmware, espera};
 use nv::tiempo::Duracion;
 
 use crate::acceso::Acceso;
+use crate::calibracion;
 use crate::chip::Entorno;
 use crate::cs_dsp::{Control, Memorias, Tabla, Tramo, leer_bin, leer_wmfw};
 
@@ -293,12 +293,7 @@ fn calibrar(a: &Acceso, e: &Entorno, r: Registros, cerrado: bool, tabla: &Tabla,
     if !e.maquina.hay_uefi() {
         return Ok(String::from("sin calibración: el servicio no entrega las variables de UEFI"));
     }
-    // HP la guarda con su propio nombre; los demás, con el de Cirrus.
-    let variables = [
-        ("SmartAmpCalibrationData", GuidEfi::nuevo(0x5355_9579, 0x8753, 0x4f5c, [0x91, 0x30, 0xe8, 0x2a, 0xcf, 0xb8, 0xd8, 0x93])),
-        ("CirrusSmartAmpCalibrationData", GuidEfi::nuevo(0x02f9_af02, 0x7734, 0x4233, [0xb4, 0x3d, 0x93, 0xfe, 0x5a, 0xa3, 0x5d, 0xb3])),
-    ];
-    let Some(datos) = variables.iter().find_map(|(nombre, guid)| e.maquina.variable(nombre, guid)) else {
+    let Some(datos) = calibracion::CS35L56.iter().find_map(|(nombre, guid)| e.maquina.variable(nombre, guid)) else {
         return Ok(String::from("sin calibración de fábrica en las variables de UEFI"));
     };
     let identidad = identidad_silicio(a, r).con("leer la identidad del silicio")?;

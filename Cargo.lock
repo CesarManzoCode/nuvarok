@@ -344,6 +344,7 @@ dependencies = [
  "biblioteca",
  "cargador-dinamico",
  "comun",
+ "entorno",
  "paquete-controladores",
 ]
 
@@ -3380,6 +3381,7 @@ version = "0.1.0"
 dependencies = [
  "administrador",
  "biblioteca",
+ "codecs-soc",
  "comun",
  "controlador",
 ]

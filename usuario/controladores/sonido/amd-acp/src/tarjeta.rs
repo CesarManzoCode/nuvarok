@@ -73,8 +73,8 @@ pub struct Tarjeta {
 
 impl Tarjeta {
     pub fn nueva(contexto: Contexto) -> Result<Tarjeta, Fallo> {
-        let Contexto { nombre, aparato, identidad, mut diario, firmware, recursos, .. } = contexto;
-        let maquina = Maquina::de(&recursos).con_sistema(identidad.valores[2] as u16, identidad.valores[3] as u16);
+        let Contexto { nombre, aparato, identidad, mut diario, firmware, datos, .. } = contexto;
+        let maquina = Maquina::de(&datos).con_sistema(identidad.valores[2] as u16, identidad.valores[3] as u16);
         let mut acp = Acp::abrir(aparato.pci()?, identidad.revision as u8)?;
         diario.anotar(format!("{}, revisión {:#04x}", acp.chip.nombre(), acp.chip.revision));
         acp.encender()?;

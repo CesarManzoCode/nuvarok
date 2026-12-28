@@ -115,6 +115,12 @@ fn entregar_lo_suyo(ctx: &Ctx, programas: &[ProgramaInicial], indice: usize, wif
         let memoria = wifi::del_equipo::reunir(raiz.derivar(TipoRecurso::VariablesEfi), raiz.derivar(TipoRecurso::Acpi)).en("reunir lo que el equipo dice del Wi-Fi")?;
         entregas.push(Entrega { manija: memoria.en_manija(), papel: papel::PROGRAMA, indice: 0, nombre: String::from(wifi::del_equipo::ARCHIVO) });
     }
+    if m.nombre == sonido::NOMBRE_CANAL {
+        // Igual que al wifi: la tabla y las variables que usa, sin los recursos.
+        let raiz = ctx.raiz()?;
+        let memoria = sonido::del_equipo::reunir(raiz.derivar(TipoRecurso::VariablesEfi), raiz.derivar(TipoRecurso::Acpi)).en("reunir lo que el sonido usa del equipo")?;
+        entregas.push(Entrega { manija: memoria.en_manija(), papel: papel::PROGRAMA, indice: 0, nombre: String::from(sonido::del_equipo::ARCHIVO) });
+    }
     for &(tipo, nombre) in m.recursos {
         let recurso = ctx.raiz()?.derivar(tipo).en("RecursoDerivar")?;
         entregas.push(Entrega { manija: recurso.en_manija(), papel: papel::RECURSO, indice: tipo as u32, nombre: String::from(nombre) });

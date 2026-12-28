@@ -281,8 +281,8 @@ pub static MANEJADORES: [Manejador; 10] = [
         familias: &[Sonido::NOMBRE],
         cuando: Cuando::Siempre,
         cliente_de: None,
-        recursos: &sonido::RECURSOS,
-        archivos: ningun_archivo,
+        recursos: &[],
+        archivos: |n| n == sonido::del_equipo::ARCHIVO,
         servir: servir_sonido,
     },
     Manejador {
@@ -410,8 +410,9 @@ fn servir_usb(canal: Canal, administrador: Option<Canal>, _propios: Propios, enl
 /// gráfica (su HDMI), que maneja este mismo proceso.
 fn servir_sonido(canal: Canal, administrador: Option<Canal>, propios: Propios, enlaces: Enlaces) -> i64 {
     let vecino: sonido::VecinoPropio = Box::new(move |e: &EntradaAparato| propios(e));
+    let del_equipo = enlaces.archivos.into_iter().find(|(n, _)| n == sonido::del_equipo::ARCHIVO).map(|(_, m)| m);
     match administrador {
-        Some(a) => sonido::servir(canal, a, enlaces.catalogo, enlaces.recursos, Some(vecino)),
+        Some(a) => sonido::servir(canal, a, enlaces.catalogo, del_equipo, Some(vecino)),
         None => sin_administrador("sonido"),
     }
 }

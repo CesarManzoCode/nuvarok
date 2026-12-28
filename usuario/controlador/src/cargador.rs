@@ -27,7 +27,7 @@ use biblioteca as nv;
 use cargador_dinamico::elf_dinamico::{Dinamica, Imagen, reubicacion, simbolo};
 use nv::interfaz::{derechos, mapeo};
 use nv::sinc::Mutex;
-use nv::{Memoria, Recurso, memoria};
+use nv::{Memoria, memoria};
 use paquete_controladores::ficha::{Leida, SECCION};
 use paquete_controladores::texto_huella;
 
@@ -329,14 +329,14 @@ impl<F: Familia> DerefMut for Cargado<F> {
 /// Los módulos cargados en este proceso: dos aparatos iguales comparten uno.
 pub struct Modulos {
     cargados: Mutex<Vec<(String, Weak<Modulo>)>>,
-    recursos: Mutex<Vec<RecursoDado>>,
+    datos: Mutex<Vec<Dado>>,
 }
 
-/// Un recurso del núcleo que el servicio entrega a algunos de sus módulos.
-struct RecursoDado {
+/// Algo ya leído que el servicio entrega a algunos de sus módulos.
+struct Dado {
     modulos: &'static [&'static str],
     nombre: &'static str,
-    recurso: Recurso,
+    datos: Vec<u8>,
 }
 
 fn presente(cargados: &[(String, Weak<Modulo>)], nombre: &str) -> Option<Arc<Modulo>> {
@@ -345,21 +345,21 @@ fn presente(cargados: &[(String, Weak<Modulo>)], nombre: &str) -> Option<Arc<Mod
 
 impl Modulos {
     pub const fn nuevos() -> Modulos {
-        Modulos { cargados: Mutex::new(Vec::new()), recursos: Mutex::new(Vec::new()) }
+        Modulos { cargados: Mutex::new(Vec::new()), datos: Mutex::new(Vec::new()) }
     }
 
-    /// Desde ahora los módulos de `modulos` reciben en `Contexto::recursos`,
-    /// con el nombre `nombre`, una copia de `recurso`.
-    pub fn dar_recurso(&self, modulos: &'static [&'static str], nombre: &'static str, recurso: Recurso) {
-        self.recursos.tomar().push(RecursoDado { modulos, nombre, recurso });
+    /// Desde ahora los módulos de `modulos` reciben en `Contexto::datos`, con el
+    /// nombre `nombre`, una copia de `datos`.
+    pub fn dar_datos(&self, modulos: &'static [&'static str], nombre: &'static str, datos: Vec<u8>) {
+        self.datos.tomar().push(Dado { modulos, nombre, datos });
     }
 
-    fn recursos_para(&self, modulo: &str) -> Vec<(String, Recurso)> {
-        self.recursos
+    fn datos_para(&self, modulo: &str) -> Vec<(String, Vec<u8>)> {
+        self.datos
             .tomar()
             .iter()
-            .filter(|r| r.modulos.contains(&modulo))
-            .filter_map(|r| r.recurso.duplicar_igual().ok().map(|m| (String::from(r.nombre), Recurso::desde_manija(m))))
+            .filter(|d| d.modulos.contains(&modulo))
+            .map(|d| (String::from(d.nombre), d.datos.clone()))
             .collect()
     }
 
@@ -444,7 +444,8 @@ pub fn arrancar<F: Familia>(catalogo: Arc<catalogo::Cliente>, modulos: &Modulos,
         avisos,
         firmware: Firmware::de(catalogo),
         diario,
-        recursos: modulos.recursos_para(&candidato.modulo),
+        recursos: Vec::new(),
+        datos: modulos.datos_para(&candidato.modulo),
     };
     modulo.iniciar::<F>(contexto).map_err(|f| f.en(&candidato.modulo))
 }

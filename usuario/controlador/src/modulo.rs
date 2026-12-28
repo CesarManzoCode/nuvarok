@@ -155,6 +155,9 @@ pub struct Contexto {
     /// Recursos del núcleo que el servicio de la familia entrega además del
     /// aparato, por su nombre (en `video`, «memoria-fisica»). Los más no traen.
     pub recursos: Vec<(String, Recurso)>,
+    /// Lo que el servicio de la familia entrega ya leído, por su nombre (en
+    /// `sonido`, «equipo»: un `del_equipo::Leido`). Los más no traen.
+    pub datos: Vec<(String, Vec<u8>)>,
 }
 
 /// Una familia de controladores: cómo se llama y qué trait implementan los

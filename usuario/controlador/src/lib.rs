@@ -21,6 +21,7 @@
 //! - `gestor`: del aparato en la lista del administrador al controlador en
 //!   marcha, con sus reintentos: es lo que usa un servicio.
 //! - `remoto`: los buses de otro servicio, por un canal.
+//! - `del_equipo`: lo del firmware del equipo, leído por quien lanza el servicio.
 //! - `cargador`: comprueba, mapea y arranca un módulo, y lo quita.
 //! - `catalogo`: el cliente del servicio que los elige y los entrega.
 //! - `Identidad`: con qué se le pregunta al catálogo.
@@ -33,6 +34,7 @@ pub mod avisos;
 pub mod buses;
 pub mod cargador;
 pub mod catalogo;
+pub mod del_equipo;
 pub mod espera;
 pub mod fallo;
 pub mod familias;

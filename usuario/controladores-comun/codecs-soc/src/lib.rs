@@ -11,6 +11,7 @@
 extern crate alloc;
 
 pub mod acceso;
+pub mod calibracion;
 pub mod chip;
 pub mod maquina;
 pub mod motor;

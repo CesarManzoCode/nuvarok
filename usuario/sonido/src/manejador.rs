@@ -5,46 +5,43 @@
 //! otros manejadores que comparten con él un grupo de aislamiento de la
 //! IOMMU). Lo que hace no depende de quién lo llame.
 
-use alloc::string::String;
 use alloc::sync::Arc;
-use alloc::vec::Vec;
 
 use administrador::Cliente as ClienteAparatos;
 use biblioteca as nv;
+use codecs_soc::maquina::DATOS;
 use controlador::avisos::POR_APARATO;
+use controlador::buses::concesion::VariableEquipo;
 use controlador::catalogo;
+use controlador::del_equipo::{Leido, abrir};
+use controlador::fallo::Con;
 use controlador::gestor::{Clave, VecinoPropio};
-use nv::interfaz::{Paquete, TipoRecurso, paquete};
+use nv::interfaz::{Paquete, paquete};
 use nv::tiempo::{Duracion, Instante};
-use nv::{Canal, Error, Recurso, eprintln};
+use nv::{Canal, Error, Memoria, eprintln};
 
 use crate::servicio::{CLAVE_COMPONENTES, CLAVE_ENERGIA, CLAVE_LISTO, CLAVE_SALIDA, Servicio};
 use crate::tarjetas::{MODULOS, Quien};
 
-const RECURSO_ACPI: &str = "sonido-acpi";
-const RECURSO_EFI: &str = "sonido-efi";
-/// Los recursos del núcleo que el servicio pide a quien lo lanza.
-pub const RECURSOS: [(TipoRecurso, &str); 2] = [(TipoRecurso::Acpi, RECURSO_ACPI), (TipoRecurso::VariablesEfi, RECURSO_EFI)];
-/// Los módulos que reciben cada uno.
-const CON_ACPI: [&str; 2] = ["ctl-sonido-intel-dsp", "ctl-sonido-amd-acp"];
-const CON_EFI: [&str; 3] = ["ctl-sonido-codecs", "ctl-sonido-intel-dsp", "ctl-sonido-amd-acp"];
+/// Los módulos que reciben lo del equipo (`del_equipo`).
+const CON_EQUIPO: [&str; 3] = ["ctl-sonido-codecs", "ctl-sonido-intel-dsp", "ctl-sonido-amd-acp"];
 
 /// Corre el servicio de sonido en el hilo que lo llama: atiende a sus clientes
 /// por `canal` (su primera conexión) desde el principio y, mientras, pide a
 /// `aparatos` (una conexión con el administrador de aparatos) cada aparato de
 /// sonido y carga sus módulos de `catalogo`. `vecino_propio` dice qué aparatos
-/// maneja este mismo proceso. `recursos` son los del núcleo que trae para sus
-/// módulos (`RECURSOS`). No vuelve mientras el servicio viva. Si no puede
+/// maneja este mismo proceso. `del_equipo` es lo del firmware que leyó quien lo
+/// lanzó (`del_equipo::reunir`), si lo leyó. No vuelve mientras el servicio viva. Si no puede
 /// arrancar o el puerto falla, lo escribe completo en pantalla y devuelve
 /// `-(Error)`.
 pub fn servir(
     canal: Canal,
     aparatos: Canal,
     catalogo: Option<Arc<catalogo::Cliente>>,
-    recursos: Vec<(String, Recurso)>,
+    del_equipo: Option<Memoria>,
     vecino_propio: Option<VecinoPropio>,
 ) -> i64 {
-    entregar_a_modulos(recursos);
+    entregar_a_modulos(del_equipo);
     match Servicio::iniciar(ClienteAparatos::nuevo(aparatos), catalogo, canal, vecino_propio) {
         Ok(mut s) => atender(&mut s),
         Err((que, e)) => {
@@ -54,15 +51,24 @@ pub fn servir(
     }
 }
 
-/// El ACPI para quien necesita sus tablas (NHLT, SMBIOS) y las variables de
-/// UEFI para quien lee de ellas la calibración de los altavoces.
-fn entregar_a_modulos(recursos: Vec<(String, Recurso)>) {
-    for (nombre, recurso) in recursos {
-        match nombre.as_str() {
-            RECURSO_ACPI => MODULOS.dar_recurso(&CON_ACPI, "acpi", recurso),
-            RECURSO_EFI => MODULOS.dar_recurso(&CON_EFI, "efi", recurso),
-            _ => {}
+/// Entrega a los módulos lo que leyó del equipo quien lanzó el servicio, y
+/// muestra lo que no se pudo leer (D-035).
+fn entregar_a_modulos(del_equipo: Option<Memoria>) {
+    let Some(m) = del_equipo else { return };
+    let leido = abrir(&m).and_then(|d| Leido::de_bytes(&d).con("están mal formadas").map(|l| (d, l)));
+    match leido {
+        Ok((d, l)) => {
+            for f in &l.fallos {
+                eprintln!("sonido: {f}");
+            }
+            for v in &l.variables {
+                if let VariableEquipo::Fallo(f) = &v.valor {
+                    eprintln!("sonido: la variable de UEFI «{}»: {f}", v.nombre);
+                }
+            }
+            MODULOS.dar_datos(&CON_EQUIPO, DATOS, d);
         }
+        Err(f) => eprintln!("sonido: lo leído del equipo no se entiende: {f}"),
     }
 }
 

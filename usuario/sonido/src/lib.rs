@@ -57,6 +57,7 @@ extern crate self as sonido;
 
 mod captura;
 mod conversion;
+pub mod del_equipo;
 mod fallo;
 mod informe;
 mod manejador;
@@ -68,7 +69,7 @@ mod servicio;
 mod tarjetas;
 
 pub use controlador::gestor::VecinoPropio;
-pub use manejador::{RECURSOS, servir};
+pub use manejador::servir;
 pub use servicio::usa;
 
 use alloc::string::String;

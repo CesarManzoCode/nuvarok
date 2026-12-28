@@ -2,17 +2,10 @@
 //! como la deja el fabricante en variables de UEFI: la resistencia medida de
 //! cada uno y sus límites.
 
-use alloc::format;
-
-use biblioteca::interfaz::GuidEfi;
-
+use crate::calibracion::{self, LENOVO, TAS2563_NOMBRES, TAS2781_GUIDS, TAS2781_NOMBRES};
 use crate::maquina::Maquina;
 use crate::tas::registro;
 use crate::tas_dsp::Calibracion;
-
-const LENOVO: GuidEfi = GuidEfi::nuevo(0x1f52_d2a1, 0xbb3a, 0x457d, [0xbc, 0x09, 0x43, 0xa3, 0xf4, 0x31, 0x0a, 0x92]);
-const DELL: GuidEfi = GuidEfi::nuevo(0xcc92_382d, 0x6337, 0x41cb, [0xa8, 0x8b, 0x8e, 0xce, 0x74, 0x91, 0xea, 0x9f]);
-const HP: GuidEfi = GuidEfi::nuevo(0x02f9_af02, 0x7734, 0x4233, [0xb4, 0x3d, 0x93, 0xfe, 0x5a, 0xa3, 0x5d, 0xb3]);
 
 /// La tabla que marca que un grupo trae direcciones de registros.
 const DIRECCIONES: u32 = 0x80;
@@ -28,16 +21,17 @@ fn por_defecto() -> Registros {
 /// El TAS2563 guarda cada valor en su variable: `R0_1`, `R0_Low_1`…
 pub(crate) fn tas2563(m: &Maquina, posicion: usize) -> Option<Calibracion> {
     let n = posicion.checked_add(1)?;
-    let variables = [
-        ("R0", registro(0, 0x0f, 0x34)),
-        ("R0_Low", registro(0, 0x0f, 0x48)),
-        ("InvR0", registro(0, 0x0f, 0x40)),
-        ("Power", registro(0, 0x0d, 0x3c)),
-        ("TLim", registro(0, 0x10, 0x14)),
+    // En el orden de `TAS2563_NOMBRES`.
+    let registros = [
+        registro(0, 0x0f, 0x34),
+        registro(0, 0x0f, 0x48),
+        registro(0, 0x0f, 0x40),
+        registro(0, 0x0d, 0x3c),
+        registro(0, 0x10, 0x14),
     ];
     let mut valores = [(0, [0u8; 4]); 5];
-    for (v, (nombre, reg)) in valores.iter_mut().zip(variables) {
-        let datos = m.variable(&format!("{}_{}", nombre, n), &LENOVO)?;
+    for (v, (nombre, reg)) in valores.iter_mut().zip(TAS2563_NOMBRES.iter().zip(registros)) {
+        let datos = m.variable(&calibracion::tas2563(nombre, n), &LENOVO)?;
         let mut b = <[u8; 4]>::try_from(datos.as_slice()).ok().filter(|b| *b != [0; 4])?;
         b.reverse();
         *v = (reg, b);
@@ -128,9 +122,7 @@ fn forma_vieja(d: &[u8], posicion: usize, cuantos: usize) -> Option<[u32; 5]> {
 /// La calibración del TAS2781 número `posicion` de `cuantos`. `basico` dice que
 /// el programa no trae los registros y van los de siempre; si no, `del_programa`.
 pub(crate) fn tas2781(m: &Maquina, posicion: usize, cuantos: usize, basico: bool, del_programa: Option<Registros>) -> Option<Calibracion> {
-    let datos = [LENOVO, DELL, HP]
-        .iter()
-        .find_map(|g| ["CALI_DATA", "SmartAmpCalibrationData"].iter().find_map(|n| m.variable(n, g)))?;
+    let datos = TAS2781_GUIDS.iter().find_map(|g| TAS2781_NOMBRES.iter().find_map(|n| m.variable(n, g)))?;
     let (valores, propios) = if palabra(&datos, 0)? == 2781 {
         forma_nueva(&datos, posicion)?
     } else {

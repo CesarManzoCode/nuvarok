@@ -25,8 +25,8 @@ controlador::modulo! {
 }
 
 fn iniciar(contexto: Contexto) -> Result<Componente, Fallo> {
-    let Contexto { aparato, identidad, avisos, firmware, diario, recursos, .. } = contexto;
-    let medios = Medios { avisos, firmware, diario, maquina: Maquina::de(&recursos) };
+    let Contexto { aparato, identidad, avisos, firmware, diario, datos, .. } = contexto;
+    let medios = Medios { avisos, firmware, diario, maquina: Maquina::de(&datos) };
     let codec = match aparato {
         AparatoModulo::I2c(a) => codecs_soc::codec_i2c(a, &identidad, medios)?,
         AparatoModulo::Spi(a) => codecs_soc::codec_spi(a, &identidad, medios)?,
