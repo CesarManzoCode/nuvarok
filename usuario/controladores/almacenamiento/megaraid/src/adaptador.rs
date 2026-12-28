@@ -2,7 +2,8 @@
 //! y recoger órdenes, tareas, reinicio, suspensión.
 //!
 //! Las órdenes llevan número desde 1: las fichas, luego la administrativa, la de
-//! los sucesos, la de tareas y la de acompañamiento. En las MFI ese número
+//! los sucesos, la de tareas, la de acompañamiento y las dos de los mapas; en las
+//! Fusion siguen las segundas peticiones de cada ficha. En las MFI ese número
 //! elige la trama; en las Fusion es el SMID.
 
 use alloc::format;
@@ -15,11 +16,12 @@ use controlador::familias::almacenamiento::{Aviso, ClaseFallo, FalloOrden, Reanu
 use controlador::modulo::Diario;
 use controlador::pci::{Capacidades, Coherente, Dma, Registros, Vectores};
 use controlador::{Avisos, Causa, Con, Contexto, Fallo, espera};
-use lsi::memoria::{poner, poner16, poner32, poner64};
+use lsi::memoria::{le16, poner, poner16, poner32, poner64};
 use lsi::{Adaptador, Alcance, Clase, Destino, Fin, Gestion, PLAZO_GESTION_US, Peticion, Resultado};
 
 use crate::chip::{self, Modelo};
 use crate::fusion::{self, Colas};
+use crate::mapa::{self, Forma, Mapa, Reparto, Suelto, Via};
 use crate::ordenes::{self, ASA_VOLUMEN, SIN_ESTADO};
 
 /// Bytes por orden: la trama MFI con su lista.
@@ -29,6 +31,8 @@ const LARGO_SENTIDO: u8 = 96;
 const BYTES_PAGINA: usize = 8192;
 const MAX_FICHAS: u16 = 128;
 const MAX_BYTES_ORDEN: u32 = 1 << 20;
+/// Estado MFI: el número de secuencia de la orden ya no es el del volumen.
+const CAMBIO_LA_CONFIGURACION: u8 = 0x67;
 /// Donde empieza la lista de una orden SCSI por trama MFI.
 const LISTA_MFI: usize = 0x30;
 
@@ -40,6 +44,29 @@ enum Modo {
 
 struct Ocupada {
     largo: u32,
+    /// Peticiones sin contestar: bit 0 la primera, bit 1 la del espejo.
+    faltan: u8,
+    /// La primera que acabó mal: su SMID, estado MFI y estado SCSI.
+    fallo: Option<(u16, u8, u8)>,
+    /// Disco que cuenta en el reparto de lecturas.
+    disco: Option<u16>,
+}
+
+/// Los mapas del firmware: con ellos una orden va derecho a su disco.
+#[derive(Default)]
+pub struct Mapas {
+    /// La controladora admite más de 64 volúmenes.
+    pub muchos: bool,
+    /// Los discos sueltos llevan número de secuencia.
+    pub con_secuencia: bool,
+    /// Y su propio número de destino.
+    pub destino_propio: bool,
+    pub memoria: Option<(Forma, Coherente)>,
+    pub mapa: Option<Mapa>,
+    pub esperando: bool,
+    pub memoria_discos: Option<Coherente>,
+    pub secuencias: Option<Vec<u8>>,
+    pub esperando_discos: bool,
 }
 
 pub struct Mega {
@@ -60,6 +87,10 @@ pub struct Mega {
     pendientes: Vec<Fin>,
     pub secuencia: Option<u32>,
     pub esperando_suceso: bool,
+    pub mapas: Mapas,
+    reparto: Reparto,
+    /// Alcanzan las órdenes del firmware para mandar dos por ficha.
+    pares: bool,
     pub diario: Diario,
     _avisos: Avisos,
     ausente: bool,
@@ -77,9 +108,9 @@ impl Mega {
         let control = Dma::nuevo(&aparato, 32)?;
         let datos_dma = Dma::nuevo(&aparato, 64)?;
         let vectores = Vectores::pedir(&aparato, &avisos, 0, 1, 1)?;
-        let slots = usize::from(MAX_FICHAS) + 5;
+        let slots = usize::from(MAX_FICHAS) + usize::from(fusion::PROPIAS) + 1;
         let huecos = control.coherente(slots * HUECO)?;
-        let sentidos = control.coherente(slots * BYTES_SENTIDO)?;
+        let sentidos = control.coherente((slots + usize::from(MAX_FICHAS)) * BYTES_SENTIDO)?;
         let pagina = control.coherente(BYTES_PAGINA)?;
         let sucesos = control.coherente(4096)?;
         let mut m = Mega {
@@ -100,6 +131,9 @@ impl Mega {
             pendientes: Vec::new(),
             secuencia: None,
             esperando_suceso: false,
+            mapas: Mapas::default(),
+            reparto: Reparto::nuevo(),
+            pares: false,
             diario,
             _avisos: avisos,
             ausente: false,
@@ -126,6 +160,32 @@ impl Mega {
         self.fichas + 4
     }
 
+    pub fn smid_mapa(&self) -> u16 {
+        self.fichas + 5
+    }
+
+    pub fn smid_secuencias(&self) -> u16 {
+        self.fichas + 6
+    }
+
+    /// La segunda petición de una ficha.
+    fn smid_espejo(&self, ficha: u16) -> u16 {
+        self.fichas + fusion::PROPIAS + 1 + ficha
+    }
+
+    pub fn modelo(&self) -> Modelo {
+        self.modelo
+    }
+
+    pub fn registros(&self) -> &Registros {
+        &self.regs
+    }
+
+    /// La memoria que el firmware alcanza (por debajo de 4 GiB).
+    pub fn control(&self) -> &Dma {
+        &self.control
+    }
+
     /// Las «skinny» usan elementos IEEE en las tramas MFI.
     pub fn ieee(&self) -> bool {
         self.modelo == Modelo::Skinny
@@ -143,16 +203,20 @@ impl Mega {
             }
         };
         let ordenes_fw = palabra & 0xffff;
-        if ordenes_fw < 8 {
+        if ordenes_fw < 16 {
             return Err(Fallo::protocolo(format!("el firmware dice admitir {} órdenes", ordenes_fw)));
         }
-        self.fichas = (ordenes_fw - 5).min(u32::from(MAX_FICHAS)) as u16;
+        let propias = u32::from(fusion::PROPIAS) + 1;
+        self.fichas = (ordenes_fw - propias).min(u32::from(MAX_FICHAS)) as u16;
+        self.pares = u32::from(self.fichas) * 2 + propias <= ordenes_fw;
         // La memoria de la vez anterior se suelta antes de pedir otra.
         self.modo = None;
         self.ocupadas = (0..self.fichas).map(|_| None).collect();
         self.pendientes.clear();
         self.esperando_suceso = false;
         self.secuencia = None;
+        self.mapas = Mapas::default();
+        self.reparto = Reparto::nuevo();
         self.quieta = false;
         if self.modelo.fusion() {
             let colas = fusion::iniciar(&self.regs, self.modelo, &self.control, ordenes_fw, self.fichas)?;
@@ -165,6 +229,15 @@ impl Mega {
             self.max_tramos = del_firmware.max(2).min(caben);
         }
         chip::avisos(&self.regs, self.modelo, true);
+        if self.modelo.fusion() {
+            if let Err(f) = ordenes::abrir_mapas(self) {
+                self.mapas.mapa = None;
+                self.diario.avisar(format!("{}: sin vía rápida, todo va por el firmware", f));
+            } else if let Err(f) = ordenes::abrir_secuencias(self) {
+                self.mapas.secuencias = None;
+                self.diario.avisar(format!("{}: los discos sueltos van por el firmware", f));
+            }
+        }
         if let Err(f) = ordenes::esperar_sucesos(self) {
             self.diario.avisar(format!("sin avisos de sucesos: {}", f));
         }
@@ -275,8 +348,13 @@ impl Mega {
     }
 
     fn terminar(&mut self, smid: u16) {
-        let Some(ficha) = smid.checked_sub(1) else { return };
-        let Some(o) = self.ocupadas.get_mut(usize::from(ficha)).and_then(Option::take) else { return };
+        let primera_de_espejo = self.smid_espejo(0);
+        let (ficha, bit) = if smid >= primera_de_espejo { (smid - primera_de_espejo, 2) } else { (smid.wrapping_sub(1), 1) };
+        // Una respuesta repetida no se atiende.
+        let esperada = self.ocupadas.get(usize::from(ficha)).and_then(Option::as_ref).is_some_and(|o| o.faltan & bit != 0);
+        if !esperada {
+            return;
+        }
         let (estado, scsi) = match &self.modo {
             Some(Modo::Fusion(c)) => c.final_de(smid),
             _ => {
@@ -285,6 +363,25 @@ impl Mega {
                 (b[0], b[1])
             }
         };
+        if estado == CAMBIO_LA_CONFIGURACION {
+            // El mapa quedó viejo: por el firmware hasta que llegue el nuevo.
+            self.mapas.mapa = None;
+            self.mapas.secuencias = None;
+        }
+        let Some(hueco) = self.ocupadas.get_mut(usize::from(ficha)) else { return };
+        let Some(mut o) = hueco.take() else { return };
+        o.faltan &= !bit;
+        if estado != 0 && o.fallo.is_none() {
+            o.fallo = Some((smid, estado, scsi));
+        }
+        if o.faltan != 0 {
+            *hueco = Some(o);
+            return;
+        }
+        if let Some(d) = o.disco {
+            self.reparto.terminar(d);
+        }
+        let (smid, estado, scsi) = o.fallo.unwrap_or((smid, estado, scsi));
         let resultado = self.resultado(smid, o.largo, estado, scsi);
         self.pendientes.push(Fin { ficha, resultado });
     }
@@ -302,7 +399,7 @@ impl Mega {
                 Ok(Resultado { estado: if scsi == 0 { 0x02 } else { scsi }, sentido, resto: largo })
             }
             0x0c | 0x33 => fallo(ClaseFallo::Ausente, "el disco o volumen no está"),
-            0x67 => fallo(ClaseFallo::NoLista, "la configuración cambió"),
+            CAMBIO_LA_CONFIGURACION => fallo(ClaseFallo::NoLista, "la configuración cambió"),
             _ => fallo(ClaseFallo::Aparato, "la controladora rechazó la orden"),
         }
     }
@@ -340,7 +437,60 @@ impl Mega {
         self.poner_trama(smid, &t).map_err(|f| FalloOrden::nuevo(ClaseFallo::Aparato, format!("{}", f)))
     }
 
+    /// Por dónde conviene que vaya una orden y el disco que se cuenta en el
+    /// reparto de lecturas.
+    fn via(&mut self, p: &Peticion) -> (Via, Option<u16>) {
+        let (Some(m), Some(t)) = (&self.mapas.mapa, mapa::traslado(p.cdb)) else { return (Via::Firmware, None) };
+        if p.lun != 0 {
+            return (Via::Firmware, None);
+        }
+        let id = p.asa as u8;
+        if p.asa & ASA_VOLUMEN != 0 {
+            let Some(mut c) = m.camino(self.modelo, u16::from(id), &t, p.largo, self.pares) else { return (Via::Firmware, None) };
+            let disco = self.reparto.elegir(&mut c, &t);
+            return (Via::Volumen(c, t), disco);
+        }
+        let Some((asa, interfaz)) = m.disco(u16::from(id)) else { return (Via::Firmware, None) };
+        if !mapa::nvme_cabe(interfaz, p.largo) {
+            return (Via::Firmware, None);
+        }
+        let suelto = if self.mapas.con_secuencia {
+            let Some(e) = self.mapas.secuencias.as_ref().and_then(|b| b.get(8 + usize::from(id) * 8..16 + usize::from(id) * 8)) else {
+                return (Via::Firmware, None);
+            };
+            let asa = le16(e, 2);
+            if asa == 0 || asa == 0xffff {
+                return (Via::Firmware, None);
+            }
+            let destino = if self.mapas.destino_propio { le16(e, 6) } else { u16::from(id) + 255 };
+            Suelto { asa, secuencia: Some((le16(e, 0), destino)) }
+        } else {
+            Suelto { asa, secuencia: None }
+        };
+        (Via::Suelto(suelto), None)
+    }
+
     fn enviar_fusion(&mut self, smid: u16, p: &Peticion) -> Result<(), FalloOrden> {
+        let (via, disco) = self.via(p);
+        let fin = self.enviar_por(smid, p, &via);
+        match (&fin, self.ocupadas.get_mut(usize::from(smid - 1)).and_then(Option::as_mut)) {
+            (Ok(espejo), Some(o)) => {
+                o.disco = disco;
+                if *espejo {
+                    o.faltan |= 2;
+                }
+            }
+            _ => {
+                if let Some(d) = disco {
+                    self.reparto.terminar(d);
+                }
+            }
+        }
+        fin.map(|_| ())
+    }
+
+    /// Entrega la orden; `true` si fue en dos peticiones, una por copia.
+    fn enviar_por(&self, smid: u16, p: &Peticion, via: &Via) -> Result<bool, FalloOrden> {
         let Some(Modo::Fusion(c)) = &self.modo else {
             return Err(FalloOrden::nuevo(ClaseFallo::NoLista, String::from("la controladora no tiene colas")));
         };
@@ -357,16 +507,30 @@ impl Mega {
             self.sentidos.bus_en(usize::from(smid) * BYTES_SENTIDO),
             LARGO_SENTIDO,
             p.tramos.len(),
+            via,
         );
         c.listar(self.modelo, &mut t, smid - 1, p.tramos)?;
+        let espejo = match via {
+            Via::Volumen(camino, _) if fusion::es_rapida(tipo) => camino.rapida.and_then(|r| r.espejo),
+            _ => None,
+        };
+        let Some(asa_espejo) = espejo else {
+            c.entregar(&self.regs, smid, &t, tipo, asa);
+            return Ok(false);
+        };
+        let otro = self.smid_espejo(smid - 1);
+        let desde = usize::from(otro) * BYTES_SENTIDO;
+        self.sentidos.poner_cero(desde, BYTES_SENTIDO);
+        let dos = fusion::espejar(&mut t, smid, otro, asa_espejo, self.sentidos.bus_en(desde));
         c.entregar(&self.regs, smid, &t, tipo, asa);
-        Ok(())
+        c.entregar(&self.regs, otro, &dos, tipo, asa_espejo);
+        Ok(true)
     }
 
     /// Una tarea SCSI de las Fusion sobre un disco expuesto.
     fn tarea(&mut self, tipo: u8, asa: u32, lun: u64, abortada: u16) -> Result<(), Fallo> {
         if asa & ASA_VOLUMEN != 0 {
-            return Err(Fallo::no_soportado("una tarea SCSI sobre un volumen sin el mapa de RAID"));
+            return Err(Fallo::no_soportado("una tarea SCSI sobre un volumen"));
         }
         let dispositivo = ordenes::asa_de_disco(self, asa)?;
         let smid = self.smid_tarea();
@@ -398,18 +562,26 @@ impl Mega {
         if self.quieta {
             return hecho;
         }
-        // El aviso pendiente se aborta antes de apagar.
-        if self.esperando_suceso {
+        // Lo que está pedido sin plazo se aborta antes de apagar.
+        let pedidas = [
+            (self.esperando_suceso, self.smid_sucesos(), "el aviso de sucesos"),
+            (self.mapas.esperando, self.smid_mapa(), "el mapa de RAID"),
+            (self.mapas.esperando_discos, self.smid_secuencias(), "el mapa de discos"),
+        ];
+        for (_, pendiente, que) in pedidas.into_iter().filter(|p| p.0) {
             let smid = self.smid_extra();
-            let pendiente = self.smid_sucesos();
             let mut t = [0u8; 64];
             let bus = self.huecos.bus_en(usize::from(pendiente) * HUECO);
             ordenes::trama_abortar(&mut t, u32::from(smid), u32::from(pendiente), bus);
             if let Err(f) = self.entregar_trama(smid, &t, 10_000_000) {
-                hecho.push(format!("no se abortó el aviso de sucesos: {}", f));
+                hecho.push(format!("no se abortó {}: {}", que, f));
             }
-            self.esperando_suceso = false;
         }
+        self.esperando_suceso = false;
+        self.mapas.esperando = false;
+        self.mapas.esperando_discos = false;
+        self.mapas.mapa = None;
+        self.mapas.secuencias = None;
         for (que, codigo, mbox) in [("cachés vaciadas", ordenes::VACIAR_CACHE, 0x03u8), ("firmware apagado", ordenes::APAGAR, 0)] {
             match ordenes::directa(self, codigo, &[mbox], 0) {
                 Ok((0, _)) => hecho.push(String::from(que)),
@@ -480,7 +652,7 @@ impl Adaptador for Mega {
         }
         let smid = ficha + 1;
         self.sentidos.poner_cero(usize::from(smid) * BYTES_SENTIDO, BYTES_SENTIDO);
-        self.ocupadas[n] = Some(Ocupada { largo: p.largo });
+        self.ocupadas[n] = Some(Ocupada { largo: p.largo, faltan: 1, fallo: None, disco: None });
         let fin = if self.modelo.fusion() { self.enviar_fusion(smid, p) } else { self.enviar_mfi(smid, p) };
         if fin.is_err() {
             self.ocupadas[n] = None;
@@ -494,6 +666,7 @@ impl Adaptador for Mega {
                 chip::atendido(&self.regs, self.modelo);
             }
             self.vaciar_cola();
+            ordenes::mirar_mapas(self);
             // Sin vector pendiente no hace nada.
             let _ = self.vectores.confirmar(0);
         }
@@ -562,11 +735,16 @@ impl Adaptador for Mega {
 
     fn describir(&self) -> String {
         let palabra = chip::estado(&self.regs).unwrap_or(0);
+        let via = match &self.mapas.mapa {
+            Some(m) => format!("vía rápida con mapa de {} volúmenes", m.cuantos()),
+            None => String::from("todo por el firmware"),
+        };
         format!(
-            "MegaRAID {:?}: {} órdenes, {} tramos por orden, estado {:#010x}, {}",
+            "MegaRAID {:?}: {} órdenes, {} tramos por orden, {}, estado {:#010x}, {}",
             self.modelo,
             self.fichas,
             self.max_tramos,
+            via,
             palabra,
             self.vectores.nombre(),
         )
