@@ -303,6 +303,26 @@ pub enum Suceso {
     Perdidos,
 }
 
+/// Las teclas que un servicio tiene pero cuyo aparato no es suyo de `entrada` (el
+/// mando a distancia de un sintonizador, que maneja `camara`): publica en el
+/// administrador un aparato de este bus y manda un mensaje por cambio a quien lo
+/// toma.
+pub mod publicada {
+    /// Nombre del bus y del aparato en su identidad.
+    pub const BUS: &str = "teclas-remotas";
+    pub const APARATO: &str = "teclas";
+
+    pub fn mensaje(pagina: u16, uso: u16, presionada: bool) -> [u8; 5] {
+        let ([a, b], [c, d]) = (pagina.to_le_bytes(), uso.to_le_bytes());
+        [a, b, c, d, u8::from(presionada)]
+    }
+
+    pub fn leer(datos: &[u8]) -> Option<(u16, u16, bool)> {
+        let &[a, b, c, d, p] = datos else { return None };
+        Some((u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d]), p != 0))
+    }
+}
+
 /// Lo que juntan `atender` y `vencer`: cada suceso con el `id` de su aparato.
 pub type Salida = Vec<(u16, Suceso)>;
 

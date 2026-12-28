@@ -18,6 +18,8 @@ use controlador::{Causa, Fallo, Firmware, espera};
 use crate::comun::{self, Bus, argumento};
 use crate::cxd2820r::Cxd2820;
 use crate::lg::Lg3306;
+use crate::mando::{self, Lectura};
+use crate::mandotablas::{self, Mapa};
 use crate::montage::{Revision, Satelite};
 use crate::nxp::Tda10071;
 use crate::silabs::{Si2157, Si2168, TS_PARALELO, TS_SERIE};
@@ -31,6 +33,10 @@ const TS1_TAMANO: u8 = 0x5d;
 const TS2_TAMANO: u8 = 0x5e;
 const TS_HABILITA: u8 = 0x5f;
 const GPIO: u8 = 0x80;
+/// El receptor infrarrojo: qué protocolo descifra y lo que leyó (cinco
+/// registros: bit alterno y cuenta, dirección, orden y sus complementos).
+const IR_CONFIGURA: u8 = 0x50;
+const IR_DATOS: u8 = 0x51;
 /// Paquetes de 188 bytes de cada lectura bulk.
 const PAQUETES_BULK: usize = 94;
 
@@ -65,6 +71,16 @@ const PATILLAS_290E: &[Paso] = &[(GPIO, 0x00, 80), (GPIO, 0x40, 80), (GPIO, 0xc0
 const RELOJ_400: u8 = 0x45;
 const RELOJ_100: u8 = 0x44;
 
+/// El mando que viene con la placa.
+#[derive(Clone, Copy)]
+enum Control {
+    Rc5(Mapa),
+    Nec(Mapa),
+}
+
+const PINNACLE: Option<Control> = Some(Control::Rc5(mandotablas::PINNACLE));
+const HAUPPAUGE: Option<Control> = Some(Control::Rc5(mandotablas::HAUPPAUGE));
+
 /// Los chips de un frontal, con sus direcciones I²C.
 enum Chips {
     Silicio { demodulador: u8, sintonizador: u8 },
@@ -82,6 +98,7 @@ pub struct Placa {
     puerto_fi: u8,
     es_2146: bool,
     reloj_i2c: u8,
+    control: Option<Control>,
     /// Un frontal por cada cadena.
     chips: &'static [Chips],
 }
@@ -94,6 +111,7 @@ const PCTV_292E: Placa = Placa {
     puerto_fi: 1,
     es_2146: false,
     reloj_i2c: RELOJ_400,
+    control: PINNACLE,
     chips: &[Chips::Silicio { demodulador: 0x64, sintonizador: 0x60 }],
 };
 const T2_STICK_HD: Placa = Placa {
@@ -104,6 +122,7 @@ const T2_STICK_HD: Placa = Placa {
     puerto_fi: 0,
     es_2146: true,
     reloj_i2c: RELOJ_400,
+    control: Some(Control::Nec(mandotablas::TERRATEC_SLIM_2)),
     chips: &[Chips::Silicio { demodulador: 0x64, sintonizador: 0x60 }],
 };
 const DUALHD: Placa = Placa {
@@ -114,6 +133,7 @@ const DUALHD: Placa = Placa {
     puerto_fi: 1,
     es_2146: false,
     reloj_i2c: RELOJ_400,
+    control: HAUPPAUGE,
     chips: &[
         Chips::Silicio { demodulador: 0x64, sintonizador: 0x60 },
         Chips::Silicio { demodulador: 0x67, sintonizador: 0x63 },
@@ -127,6 +147,7 @@ const DUALHD_ATSC: Placa = Placa {
     puerto_fi: 1,
     es_2146: false,
     reloj_i2c: RELOJ_400,
+    control: HAUPPAUGE,
     chips: &[
         Chips::Atsc { demodulador: 0x59, sintonizador: 0x60 },
         Chips::Atsc { demodulador: 0x0e, sintonizador: 0x62 },
@@ -144,6 +165,7 @@ const fn pctv_461e(chips: &'static [Chips]) -> Placa {
         puerto_fi: 0,
         es_2146: false,
         reloj_i2c: RELOJ_400,
+        control: PINNACLE,
         chips,
     }
 }
@@ -159,6 +181,7 @@ const PCTV_460E: Placa = Placa {
     puerto_fi: 0,
     es_2146: false,
     reloj_i2c: RELOJ_400,
+    control: PINNACLE,
     chips: &[Chips::SateliteNxp { demodulador: 0x55 }],
 };
 
@@ -170,6 +193,7 @@ const PCTV_290E: Placa = Placa {
     puerto_fi: 0,
     es_2146: false,
     reloj_i2c: RELOJ_100,
+    control: PINNACLE,
     chips: &[Chips::Sony { demodulador: 0x6c, sintonizador: 0x60 }],
 };
 
@@ -449,15 +473,23 @@ pub struct Em {
     firmware: Firmware,
     placa: &'static Placa,
     canales: Vec<Canal>,
+    /// La cuenta de teclas en la última lectura del mando.
+    cuenta: Option<u8>,
 }
 
 fn preparar(u: &dyn AparatoUsb, placa: &Placa) -> Result<(), Fallo> {
-    escribir(u, XCLK, 0x27)?;
+    // El bit 5 del reloj elige entre RC5 y NEC en el receptor infrarrojo.
+    let nec = matches!(placa.control, Some(Control::Nec(_)));
+    escribir(u, XCLK, if nec { 0x07 } else { 0x27 })?;
     escribir(u, I2C_RELOJ, placa.reloj_i2c)?;
     espera::pausa_ms(50);
     for &(registro, valor, ms) in placa.patillas {
         escribir(u, registro, valor)?;
         espera::pausa_ms(ms);
+    }
+    if placa.control.is_some() {
+        // NEC sin comprobar paridad: los complementos se comprueban aquí.
+        escribir(u, IR_CONFIGURA, if nec { 0x01 } else { 0x04 })?;
     }
     Ok(())
 }
@@ -485,7 +517,7 @@ impl Em {
             return Err(Fallo::protocolo("ningún demodulador de la placa responde"));
         }
         diario.anotar(format!("{}: {} frontales", placa.nombre, canales.len()));
-        Ok(Em { u, firmware, placa, canales })
+        Ok(Em { u, firmware, placa, canales, cuenta: None })
     }
 
     fn canal(&mut self, frontal: usize) -> Result<(&dyn AparatoUsb, &mut Canal, &Firmware), Fallo> {
@@ -574,8 +606,35 @@ impl Puente for Em {
         for c in &mut self.canales {
             c.cadena.olvidar();
         }
+        self.cuenta = None;
         // El firmware se vuelve a cargar al sintonizar.
         preparar(self.u.as_ref(), self.placa)
+    }
+
+    fn mando(&self) -> Option<(Mapa, u64)> {
+        self.placa.control.map(|c| match c {
+            Control::Rc5(mapa) | Control::Nec(mapa) => (mapa, 100),
+        })
+    }
+
+    fn leer_mando(&mut self) -> Result<Lectura, Fallo> {
+        let mut b = [0u8; 5];
+        comun::leer(self.u.as_ref(), 0, 0, u16::from(IR_DATOS), &mut b)?;
+        let [estado, b1, b2, b3, b4] = b;
+        let cuenta = estado & 0x7f;
+        // La primera lectura solo dice desde dónde se cuenta.
+        if self.cuenta.replace(cuenta).is_none_or(|antes| antes == cuenta) || cuenta == 0 {
+            return Ok(Lectura::Nada);
+        }
+        Ok(match self.placa.control {
+            // En RC5 los dos primeros son el sistema y la orden.
+            Some(Control::Rc5(_)) => Lectura::Codigo {
+                codigo: u32::from(b1) << 8 | u32::from(b2),
+                alterna: estado & 0x80 != 0,
+            },
+            Some(Control::Nec(_)) => mando::codigo_nec([b1, b2, b3, b4]),
+            None => Lectura::Nada,
+        })
     }
 
     fn describir(&self) -> String {

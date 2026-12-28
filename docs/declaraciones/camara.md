@@ -29,6 +29,7 @@ Investigación: [I-107](../investigacion/externa/I-107.md).
 | `servicio` | el bucle: aparatos, clientes, permisos, energía |
 | `camaras` | las cámaras de los programas, sus capturas, flujos y fotos |
 | `tv` | sintonizadores, tablas del múltiplex y reparto del transporte |
+| `teclas` | los mandos a distancia, publicados para [entrada](entrada.md) |
 | `imagen`, `mjpeg` | conversión de formatos y decodificador JPEG propio |
 | `crudo` | revelado de sensores Bayer y sus automáticos |
 | `ts` | paquetes de 188 bytes, PAT, PMT, SDT y VCT |
@@ -37,6 +38,12 @@ Investigación: [I-107](../investigacion/externa/I-107.md).
 ### Cuándo corre
 Si la lista tiene un aparato que el catálogo da a la familia `camara`, o cuando un programa
 le habla (`Cuando::ConAparatoOPedido` en [anfitrion](anfitrion.md)).
+
+### Mandos a distancia
+Si un sintonizador tiene mando, publica en el [administrador](administrador.md) un aparato
+del bus `teclas-remotas`; lo toma `entrada` con [ctl-entrada-remoto](ctl-entrada-remoto.md)
+y recibe cada tecla en un mensaje de cinco octetos (página, uso, apretada). Al irse el
+sintonizador se suelta lo apretado y, sin ninguno con mando, se retira.
 
 ### La placa
 Lee una vez el SMBIOS con el recurso ACPI (`RECURSOS`) y lo pasa a quien da energía a un

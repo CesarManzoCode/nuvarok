@@ -26,6 +26,7 @@ pub mod mjpeg;
 pub mod permisos;
 pub mod protocolo;
 mod servicio;
+mod teclas;
 pub mod ts;
 mod tv;
 

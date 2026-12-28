@@ -12,6 +12,8 @@ mod cxd2820r;
 mod em28xx;
 mod fc001x;
 mod lg;
+mod mando;
+mod mandotablas;
 mod montage;
 mod montagetablas;
 mod nxp;

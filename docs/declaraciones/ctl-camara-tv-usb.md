@@ -46,6 +46,13 @@ Módulo de la familia `camara`: los sintonizadores de TV por USB. Investigación
   Si2157/2158, MN8847x, M88DS3103 y TDA10071 no vienen en `linux-firmware`. El LGDT3306A y el
   CXD2837ER, el CXD2820R ni el TDA18271 piden.
 - Ocho errores seguidos de lectura detienen el transporte y se avisa.
+- Mando a distancia (2026-12-28, escrito, sin compilar ni probar): donde se sabe cuál trae
+  el aparato, sus teclas salen como `Suceso::Tecla` con usos de HID, apretadas y sueltas.
+  em28xx: el receptor del puente descifra (se lee cada 100 ms), con los mandos de PCTV
+  (RC5), Hauppauge (RC5) y Terratec (NEC). RTL2832U: TerraTec Cinergy T Stick Black,
+  Leadtek DTV2000DS Plus y Astrometa T2 (NEC, descifrado aquí de los pulsos, cada 200 ms).
+  Ocho lecturas fallidas seguidas lo dejan y se avisa. Las tablas están en
+  `mandotablas.rs`.
 
 ## Se toca libremente
 Los textos del diario y de `describir`; las filas de placas de un chip ya manejado.
@@ -81,5 +88,7 @@ No hay pruebas automáticas ni máquina de prueba con estos aparatos.
 - Otros sintonizadores de satélite y ATSC por USB que no son RTL2832U ni em28xx.
 - Siano: CMMB, DAB/T-DMB, ATSC-M/H, FM, las tarjetas de datos de ZTE y ONDA, los GPIO
   (antena activa y luces) y los segmentos de 13 en los Nova (reciben uno).
-- El control remoto infrarrojo de estos aparatos.
+- Mando a distancia: los Siano; los RTL2832U sin un mando conocido (no se elige uno a
+  ciegas); elegir otro mapa que el que trae el aparato; despertar al equipo con él; las
+  teclas de teletexto, `TIME` y `END`, que no tienen uso de HID.
 - Potencia en dBm en RTL2832U y em28xx: solo relación señal/ruido y errores.

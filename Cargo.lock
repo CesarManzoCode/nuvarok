@@ -1104,6 +1104,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-entrada-remoto"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
 name = "ctl-entrada-silead"
 version = "0.1.0"
 dependencies = [

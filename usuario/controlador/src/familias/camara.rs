@@ -544,6 +544,8 @@ pub enum Suceso {
     Ts { frontal: u8, datos: Vec<u8> },
     /// Cambió la lista de cámaras o de frontales.
     Cambio,
+    /// Una tecla del mando a distancia, por su uso de HID.
+    Tecla { pagina: u16, uso: u16, presionada: bool },
 }
 
 pub trait ControladorCamara: Comun {
@@ -627,6 +629,11 @@ pub trait ControladorCamara: Comun {
 
     fn como_motor(&mut self) -> Option<&mut dyn MotorEnfoque> {
         None
+    }
+
+    /// Si da sucesos `Tecla`.
+    fn tiene_teclas(&self) -> bool {
+        false
     }
 
     /// Si sus cámaras van detrás de la gráfica (ISP4) y esperan su puerta.
