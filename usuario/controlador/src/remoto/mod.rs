@@ -48,6 +48,7 @@ pub mod acpi;
 pub mod gpio;
 pub mod hid;
 pub mod i2c;
+pub mod isp;
 pub mod sdio;
 pub mod serie;
 pub mod spi;

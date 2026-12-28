@@ -84,6 +84,11 @@ la quita (`REVOCAR`) al bajarse; una marcada no cambia el almacén, ni las regla
 configuración, ni delega.
 `Negar` corta lo que ese programa tenga abierto. El dueño suscrito recibe `EN_USO`.
 
+`PUERTA_ISP` (solo el dueño sin marca) le da el canal al ISP de la gráfica, que pasa a los
+controladores que lo esperan (`quiere_puerta_isp`). Además atiende la petición corta de
+`entorno::llamar::CONECTAR`, por la que `inicio` une la conexión que ya repartió
+([E-390](../errores/E-390.md)).
+
 ### Energía y retiro
 Al dormir se paran capturas y emisión, y después cada controlador; al despertar al revés, con
 los mismos búferes. Lo que no vuelve se cierra con un suceso `FALLO`. Un aparato que se va
@@ -101,8 +106,8 @@ cierra lo suyo igual y el gestor lo reintenta.
 - Televisión: se leen programas y nombres; no la guía (EIT), ni teletexto, subtítulos o
   descifrado. Quien quiera esos datos pide sus PID.
 - La cámara de los portátiles AMD con ISP4: su módulo está escrito
-  ([ctl-camara-isp4](ctl-camara-isp4.md)), pero el controlador de video de AMD no le ofrece
-  todavía el ISP (`PuertaIsp`).
+  ([ctl-camara-isp4](ctl-camara-isp4.md)) y el canal hasta la gráfica también, pero el
+  controlador de video de AMD no ofrece todavía el ISP.
 - Nombres DVB en otras tablas de caracteres que Latin-1 y UTF-8 salen aproximados.
 
 ## Se toca libremente

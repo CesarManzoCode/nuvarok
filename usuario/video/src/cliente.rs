@@ -497,6 +497,20 @@ impl Cliente {
             .ok_or_else(|| ErrorVideo { error: Error::FormatoInvalido, texto: String::from("respuesta de ENERGIA corta") })
     }
 
+    /// La conexión de `sistema`: como `conectar`, y puede ofrecer el ISP de
+    /// cámara. La pide quien tiene la primera.
+    pub fn conectar_de_sistema(&self) -> Res<Cliente> {
+        let (nuestro, suyo) = Canal::crear()?;
+        self.llamar(operacion::CONECTAR, 0, 1, 0, &[], Some(&suyo))?;
+        Ok(Cliente::nuevo(nuestro))
+    }
+
+    /// Ofrece por `canal` el ISP de cámara de la gráfica.
+    pub fn puerta_isp(&self, canal: &Canal) -> Res<()> {
+        self.llamar(operacion::PUERTA_ISP, 0, 0, 0, &[], Some(canal))?;
+        Ok(())
+    }
+
     /// Otra conexión con el servicio.
     pub fn conectar(&self) -> Res<Cliente> {
         let (nuestro, suyo) = Canal::crear()?;

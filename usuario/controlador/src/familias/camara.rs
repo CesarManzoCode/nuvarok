@@ -629,6 +629,15 @@ pub trait ControladorCamara: Comun {
         None
     }
 
+    /// Si sus cámaras van detrás de la gráfica (ISP4) y esperan su puerta.
+    fn quiere_puerta_isp(&self) -> bool {
+        false
+    }
+
+    /// La puerta al ISP, que llega después de arrancar el módulo; una nueva
+    /// reemplaza a la anterior.
+    fn dar_puerta_isp(&mut self, _puerta: Box<dyn PuertaIsp + Send>) {}
+
     fn sintonizador(&mut self) -> Option<&mut dyn Sintonizador> {
         None
     }
@@ -848,15 +857,26 @@ pub trait Sintonizador: Send {
 
 // --- La cámara detrás de la gráfica AMD -----------------------------------------------------
 
+/// Los registros del ISP4 que se pueden tocar por `PuertaIsp`, como
+/// desplazamientos en bytes dentro de la BAR de registros de la gráfica.
+pub const REGISTROS_ISP: core::ops::RangeInclusive<u32> = 0x6_0000..=0x6_29a4;
+
 /// Lo que la gráfica AMD ofrece para la cámara de su ISP4. El ISP no es un
 /// aparato PCI: está dentro de la gráfica, que es la dueña de sus registros, de
 /// su corriente, de su memoria y de la carga de su firmware. El sensor y el PHY
-/// los maneja el propio firmware del ISP.
-pub trait PuertaIsp: Send {
-    /// Un registro del ISP: `registro` es el desplazamiento en bytes dentro de
-    /// la BAR de registros de la gráfica, entre 0x60000 y 0x629a4.
-    fn leer(&self, registro: u32) -> u32;
-    fn escribir(&self, registro: u32, valor: u32);
+/// los maneja el propio firmware del ISP. La cámara vive en otro servicio y la
+/// usa por un canal (`remoto::isp`).
+pub trait PuertaIsp {
+    /// Un registro de `REGISTROS_ISP`, con el ISP encendido.
+    fn leer(&self, registro: u32) -> Result<u32, Fallo>;
+    /// Varios de una vez: por un canal es una sola vuelta.
+    fn leer_varios(&self, registros: &[u32], valores: &mut [u32]) -> Result<(), Fallo> {
+        for (r, v) in registros.iter().zip(valores) {
+            *v = self.leer(*r)?;
+        }
+        Ok(())
+    }
+    fn escribir(&self, registro: u32, valor: u32) -> Result<(), Fallo>;
     /// Pone los primeros `largo` bytes de la memoria en la GTT, coherentes con
     /// el procesador, y da la dirección con que los ve el ISP, alineada a 32 KiB.
     fn mapear(&mut self, memoria: &Memoria, largo: usize) -> Result<u64, Fallo>;
@@ -865,7 +885,9 @@ pub trait PuertaIsp: Send {
     /// cargado por el PSP, el ISP con corriente y sus relojes a 788 MHz, y el
     /// módulo del sensor encendido (GPIO 85 de `AMDI0030:00`).
     fn encender(&mut self) -> Result<(), Fallo>;
-    /// Lo contrario de `encender`. Tras apagar el módulo del sensor han de
-    /// pasar 20 ms antes de encenderlo otra vez.
+    /// Detiene el procesador del ISP y deshace `encender`. Tras apagar el módulo
+    /// del sensor pasan 20 ms antes de encenderlo otra vez.
     fn apagar(&mut self) -> Result<(), Fallo>;
+    /// La gráfica va a dormir: lo que tuviera cargado se pierde.
+    fn olvidar(&mut self) {}
 }

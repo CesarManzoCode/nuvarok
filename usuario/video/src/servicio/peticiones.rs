@@ -295,7 +295,18 @@ impl Servicio {
             operacion::ENERGIA => Contesta { datos: self.cuenta_energia.a_bytes().to_vec(), ..Contesta::default() },
             operacion::CONECTAR => {
                 let canal = canal(manijas)?;
-                self.agregar_conexion(canal).map_err(|e| Fallo::nucleo("observar la conexión nueva", e))?;
+                let marcada = p.a == 1;
+                if marcada && !self.da_puertas(clave) {
+                    return Err(Fallo::nuevo(Error::SinDerechos, String::from("eso es del sistema")));
+                }
+                self.agregar_conexion(canal, marcada).map_err(|e| Fallo::nucleo("observar la conexión nueva", e))?;
+                Contesta::default()
+            }
+            operacion::PUERTA_ISP => {
+                if !self.da_puertas(clave) {
+                    return Err(Fallo::nuevo(Error::SinDerechos, String::from("eso es del sistema")));
+                }
+                self.abrir_puerta_isp(canal(manijas)?)?;
                 Contesta::default()
             }
             operacion::GRAFICAS => Contesta::datos(&self.graficas()),

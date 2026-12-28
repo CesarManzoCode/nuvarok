@@ -1,6 +1,7 @@
 //! El bucle del servicio: los aparatos (por el gestor), los clientes, los
 //! permisos, la energía y el reparto de lo que dicen los controladores.
 
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::collections::VecDeque;
@@ -17,6 +18,7 @@ use controlador::familias::Comun;
 use controlador::familias::camara::{Camara, Consulta, Control, Suceso};
 use controlador::gestor::{ANCHO, Ajustes, Cambio, Clave, Gestor, Politica};
 use controlador::remoto::gpio::PorAdministrador;
+use controlador::remoto::isp;
 use controlador::remoto::{Escritor, Lector, acpi::FuenteGpio, acpi::SinGpio};
 use controlador::smbios::Equipo as Placa;
 use nv::canal::{Buzon, ManijaRecibida};
@@ -132,6 +134,8 @@ struct Servicio {
     notas: VecDeque<String>,
     /// Las capturas y los frontales parados al dormir.
     dormido: (Vec<u32>, Vec<u32>),
+    /// La puerta al ISP de la gráfica, para las cámaras que van detrás de ella.
+    puerta_isp: Option<isp::Cliente>,
 }
 
 /// Corre el servicio en el hilo que lo llama. `canal` es la conexión del dueño.
@@ -199,6 +203,7 @@ pub fn servir(canal: Canal, administrador: Canal, catalogo: Arc<Catalogo>, equip
         preguntado: Vec::new(),
         notas: VecDeque::new(),
         dormido: (Vec::new(), Vec::new()),
+        puerta_isp: None,
     };
     if let Err(e) = s.conectar(canal, String::new(), false, 0) {
         eprintln!("camara: no se pudo observar su canal: {} ({:?})", e.nombre(), e);
@@ -310,6 +315,11 @@ impl Servicio {
                     let nombre = format!("camara{}", id);
                     if let Some(p) = controlador.como_energia() {
                         p.equipo(&self.camaras.placa);
+                    }
+                    if controlador.quiere_puerta_isp()
+                        && let Some(p) = &self.puerta_isp
+                    {
+                        controlador.dar_puerta_isp(Box::new(p.clone()));
                     }
                     if !notas.is_empty() {
                         self.anotar(format!("{} arrancó mientras el sistema dormía: {}", nombre, notas.join("; ")));
@@ -511,6 +521,18 @@ impl Servicio {
         }
     }
 
+    /// La puerta al ISP, para las cámaras que la esperan, las de ahora y las que
+    /// aparezcan.
+    fn dar_puerta_isp(&mut self, canal: Canal) {
+        let puerta = isp::Cliente::nuevo(canal);
+        for e in &mut self.equipos {
+            if e.controlador.quiere_puerta_isp() {
+                e.controlador.dar_puerta_isp(Box::new(puerta.clone()));
+            }
+        }
+        self.puerta_isp = Some(puerta);
+    }
+
     fn fijar_permiso(&mut self, programa: &str, clase: Clase, decision: Option<Decision>) -> Result<(), Negado> {
         if !self.permisos.fijar(programa, clase, decision) {
             return Err(Negado::nuevo(Error::SinRecursos, "no caben más reglas, o ese nombre no vale"));
@@ -579,6 +601,16 @@ impl Servicio {
         manijas: Vec<ManijaRecibida>,
     ) -> Result<Respuesta, Negado> {
         let mal = || Negado::nuevo(Error::FormatoInvalido, "una petición mal formada");
+        // `inicio` une así las conexiones que repartió antes de lanzar el servicio.
+        if datos.len() < PETICION && datos.first_chunk::<4>() == Some(&operacion::UNIR.to_le_bytes()) {
+            let canal = manijas.into_iter().find(|m| m.tipo == Some(TipoObjeto::Canal));
+            let canal = canal.ok_or_else(|| Negado::nuevo(Error::TipoIncorrecto, "falta el canal de la conexión"))?;
+            // La conexión nueva tiene la identidad de la que la pide.
+            let marca = self.marca_de(conexion);
+            self.conectar(Canal::desde_manija(canal.manija), String::from(programa), delegada, marca)
+                .map_err(|e| Negado::nuevo(e, "no se pudo abrir la conexión"))?;
+            return Ok(Respuesta::default());
+        }
         if datos.len() < PETICION {
             return Err(mal());
         }
@@ -746,6 +778,14 @@ impl Servicio {
                     m => m,
                 };
                 self.conectar(canal, nombre, false, marca).map_err(|e| Negado::nuevo(e, "no se pudo abrir la conexión"))?;
+                Respuesta::default()
+            }
+            operacion::PUERTA_ISP => {
+                dueno()?;
+                if self.marca_de(conexion) != 0 {
+                    return Err(Negado::nuevo(Error::SinDerechos, "eso es del sistema"));
+                }
+                self.dar_puerta_isp(canal()?);
                 Respuesta::default()
             }
             operacion::REVOCAR => {
