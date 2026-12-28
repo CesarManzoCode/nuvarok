@@ -11,7 +11,7 @@ use controlador::Fallo;
 use controlador::fallo::Causa;
 use controlador::familias::wifi::{AccionBa, Banda, EstadoEstacion, Evento};
 use intel_wifi::tasas::{Escala, Pareja};
-use intel_wifi::Arma;
+use intel_wifi::{Arma, Paq, en32};
 
 use crate::chip::{Chip, Esta, Interna, TID_GESTION};
 use crate::enlaces::ancho_fw;
@@ -36,6 +36,8 @@ pub(super) const FIFO_GRUPO: u8 = 5;
 
 /// Tramas de una agregación que pueden ir en el aire a la vez.
 const VENTANA: u8 = 64;
+/// Lo más que se da por abierto un periodo de U-APSD cuyo fin no se avisó.
+const PLAZO_SERVICIO: i64 = 500_000_000;
 /// Lo que admite la tabla de tasas.
 const LOTE_MAX: u16 = 63;
 
@@ -486,7 +488,6 @@ impl Chip {
 
     // --- Las que duermen -----------------------------------------------------------------------
 
-    /// Deja salir una trama hacia una estación dormida.
     /// Deja salir una trama más hacia una estación que duerme.
     pub fn dejar_salir(&mut self, k: usize, tid: usize, fin: bool) -> Result<(), Fallo> {
         let ac = acceso_de(tid) as u8;
@@ -495,20 +496,63 @@ impl Chip {
         let cambio = self.cambio_de(k)?;
         // La cuenta incluye las que se soltaron y todavía no salen.
         let sueltas = self.estaciones[k].sueltas.saturating_add(1);
-        let alta = Alta { que: cambia::DORMIDA, despiertas: 1 << ac, sueltas, sueno: modo, ..cambio };
-        if self.nuevo() {
-            // De las órdenes de estación viejas, es la única que siguen atendiendo.
-            let a = self.escribir_alta(&alta);
-            self.t.orden_suelta(0, 0x18, &a.0)?;
-        } else {
-            self.dar_alta(&alta)?;
-        }
+        self.soltar_dormida(&Alta { que: cambia::DORMIDA, despiertas: 1 << ac, sueltas, sueno: modo, ..cambio })?;
         self.estaciones[k].sueltas = sueltas;
+        if por_uapsd {
+            self.estaciones[k].servicio = monotonico().saturating_add(PLAZO_SERVICIO);
+        }
         Ok(())
+    }
+
+    fn soltar_dormida(&mut self, alta: &Alta) -> Result<(), Fallo> {
+        if !self.nuevo() {
+            return self.dar_alta(alta).map(drop);
+        }
+        // De las órdenes de estación viejas, es la única que siguen atendiendo.
+        let a = self.escribir_alta(alta);
+        self.t.orden_suelta(0, 0x18, &a.0)
+    }
+
+    /// Una estación dormida pide su periodo de U-APSD. Dice si hay que pedirle al
+    /// servicio lo guardado: no con uno abierto, ni si quedaron tramas en el chip
+    /// de uno cortado, que salen primero.
+    pub fn pide_servicio(&mut self, k: usize) -> bool {
+        let ahora = monotonico();
+        if self.estaciones[k].servicio > ahora {
+            return false;
+        }
+        let quedaron = self.estaciones[k].servicio == 0 && self.estaciones[k].sueltas != 0;
+        if !quedaron {
+            return true;
+        }
+        let sueltas = self.estaciones[k].sueltas;
+        let despiertas = self.estaciones[k].uapsd_fw();
+        let hecho = self
+            .cambio_de(k)
+            .and_then(|cambio| self.soltar_dormida(&Alta { que: cambia::DORMIDA, despiertas, sueltas, sueno: sueno::UAPSD, ..cambio }));
+        match hecho {
+            Ok(()) => {
+                self.estaciones[k].servicio = ahora.saturating_add(PLAZO_SERVICIO);
+                false
+            }
+            Err(f) => {
+                self.diario.avisar(format!("soltar lo que quedó para la estación {}: {}", self.estaciones[k].e.id, f));
+                true
+            }
+        }
+    }
+
+    /// `EOSP_NOTIFICATION`: terminó un periodo de U-APSD.
+    pub fn aviso_fin_servicio(&mut self, p: &Paq) {
+        let Some(k) = u8::try_from(en32(&p.datos, 4)).ok().and_then(|sta| self.de_fw(sta)) else { return };
+        self.estaciones[k].servicio = 0;
+        // Lo que no salió porque el punto dejó el canal; lo demás ya no espera.
+        self.estaciones[k].sueltas = u16::try_from(en32(&p.datos, 0)).unwrap_or(u16::MAX).min(self.estaciones[k].sueltas);
     }
 
     pub fn despertar_vieja(&mut self, k: usize) -> Result<(), Fallo> {
         self.estaciones[k].sueltas = 0;
+        self.estaciones[k].servicio = 0;
         if self.nuevo() {
             return Ok(());
         }
@@ -541,7 +585,7 @@ impl Chip {
             return;
         }
         let dispara = c.datos() && c.tid.is_some_and(|t| self.estaciones[k].uapsd_fw() & 1 << acceso_de(usize::from(t)) as u8 != 0);
-        if pide || dispara {
+        if pide || dispara && self.pide_servicio(k) {
             self.evento(Evento::PideGuardadas { estacion, uapsd: !pide, tid: c.tid.unwrap_or(0) });
         }
     }

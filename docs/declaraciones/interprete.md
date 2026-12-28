@@ -61,7 +61,7 @@ aparatos y configuración; `emparejar`, `desemparejar`, `giro`, `embrague` y `po
 
 La orden `wifi` (`wifi_ordenes.rs`) hace todo lo de [wifi](wifi.md): ver, buscar, conectar
 (también redes ocultas y 802.1X, con certificados por ruta), guardadas y sus ajustes,
-detalles, punto de acceso, país y ahorro. La contraseña no se ve al teclearla salvo con
+detalles, punto de acceso, país, ahorro y despertar. La contraseña no se ve al teclearla salvo con
 `--mostrar`. Sin tarjeta, lo dice. No hay completado de sus subórdenes.
 
 La orden `modem` (`modem_ordenes.rs`) pasa cada línea a la familia [modem](modem.md), pide el

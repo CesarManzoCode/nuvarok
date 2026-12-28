@@ -73,7 +73,7 @@ impl Ih {
         self.apagar(mmio);
         let b = self.base;
         if let Some(t) = self.bloque.tramos() {
-            t.escribir32(ESCRITO, 0);
+            t.escribir::<u32>(ESCRITO, 0);
         }
         mmio.escribir(reg::INTERRUPT_CNTL2, (perdida >> 8) as u32);
         // Sin lectura de relleno propia ni pedidos que no miren la caché.

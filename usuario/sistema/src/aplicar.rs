@@ -331,7 +331,8 @@ impl Aplicador {
         let encendido = self.leer("wifi.encendido")?;
         let pais = self.leer("wifi.pais")?;
         let ahorro = self.leer("wifi.ahorro")?;
-        if encendido == "como_quedo" && pais.is_empty() && ahorro == "como_quedo" {
+        let despertar = self.leer("wifi.despertar")?;
+        if encendido == "como_quedo" && pais.is_empty() && ahorro == "como_quedo" && despertar == "como_quedo" {
             return Ok(());
         }
         let w = self.wifi.as_ref().ok_or_else(|| String::from("wifi.*: el servicio de Wi-Fi no corre"))?;
@@ -342,6 +343,9 @@ impl Aplicador {
         if ahorro != "como_quedo" {
             let nivel = wifi::mando::AHORROS.iter().position(|a| *a == ahorro).ok_or_else(|| format!("wifi.ahorro: no hay un nivel «{}»", ahorro))?;
             w.ahorro(nivel as u32).map_err(|f| de("wifi.ahorro", f))?;
+        }
+        if despertar != "como_quedo" {
+            w.despertar(u32::from(despertar == "si")).map_err(|f| de("wifi.despertar", f))?;
         }
         if encendido != "como_quedo" {
             let mut tarjetas = w.tarjetas().map_err(|f| de("wifi.encendido", f))?;

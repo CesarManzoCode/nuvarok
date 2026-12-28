@@ -43,7 +43,7 @@ compilar ni probar en la máquina real**. Módulos:
 | `wifi/src/servicio.rs` | Tarjetas (`controlador::gestor`), clientes, interfaces en [red](red.md) y energía. Un solo hilo. |
 | `radio`, `buscar`, `conexion`, `estancia`, `propio`, `datos`, `llavero`, `vista` | Una tarjeta. |
 | `guardadas` | Las redes guardadas y sus ajustes. |
-| `del_equipo` | Las variables UEFI y el aparato de ACPI de las tarjetas cuyo módulo los pide (`pci-con-firmware`); los demás módulos no los reciben. |
+| `del_equipo` | Las variables UEFI y el aparato de ACPI de las tarjetas cuyo módulo los pide (`pci-con-firmware`); los demás módulos no los reciben. Las variables llegan al lanzar el servicio o, si la tarjeta se conecta en marcha, se le piden entonces a [sistema](sistema.md) por el canal de `LECTOR_DEL_EQUIPO`: el servicio nunca tiene el recurso, y sin una tarjeta Intel no se llama al firmware. |
 | `direccion` | Lo de cada red que se le pone a la interfaz en `red`. |
 | `mando` | Cómo se le dicen las cosas a una persona (consola, ventana e indicador). |
 | `protocolo` y `cliente` | Lo que usan los demás programas. |
@@ -64,7 +64,8 @@ compilar ni probar en la máquina real**. Módulos:
 - En una red de empresa sin raíces ni huella no se conecta: dice la huella que mostró el
   servidor para que la persona decida.
 - Al dormir el equipo suelta la conexión. Con `despertar` en 1 (de fábrica, 0) la conserva
-  en las tarjetas que saben, y un paquete mágico lo despierta.
+  en las tarjetas que saben, y un paquete mágico lo despierta. Se pone con `wifi despertar si`,
+  en «Energía» de la ventana o con `wifi.despertar`; [red](red.md) no tiene una opción igual.
 - Las contraseñas no salen: `guardadas()` no las devuelve.
 - Las redes se guardan en `/sistema/wifi`: `redes`, cifrado con ChaCha20-Poly1305, y su
   clave aparte en `llave`, que solo lee el dueño. Sin almacén, quedan en memoria.
@@ -79,7 +80,8 @@ almacén cuando el disco está montado.
 - **Consola**: orden `wifi` ([interprete](interprete.md)).
 - **Escritorio**: ventana «Wi-Fi» ([aplicaciones](aplicaciones.md)) e indicador en la barra
   ([escritorio](escritorio.md)).
-- **Configuración**: `wifi.encendido`, `wifi.pais`, `wifi.ahorro` y `wifi.mac_aleatoria`
+- **Configuración**: `wifi.encendido`, `wifi.pais`, `wifi.ahorro`, `wifi.despertar` y
+  `wifi.mac_aleatoria`
   ([configuracion](configuracion.md)). Las redes y sus contraseñas no van en el archivo de
   configuración, que lo puede leer cualquiera.
 
@@ -87,7 +89,8 @@ Los programas piden la conexión a `sistema` (`CANAL` con `sesion::WIFI`) y usan
 `wifi::Cliente`: `tarjetas`, `buscar`, `redes`, `conectar`, `conectar_guardada`,
 `desconectar`, `guardadas`, `guardar` (el secreto vacío conserva el que había), `olvidar`,
 `prioridad`, `ajustes`, `fijar_ajustes`, `estado` (con dirección, puerta y DNS), `encender`,
-`punto`, `quitar_punto`, `estaciones`, `expulsar`, `monitor`, `pais`, `ahorro`, `despertar`, `detalle`,
+`punto`, `quitar_punto`, `estaciones`, `expulsar`, `monitor`, `pais`, `ahorro`, `despertar`, `preferencias` (lo
+puesto con esos dos), `detalle`,
 `suscribir` y, sin esperar, `pedir_panel` y `mirar_panel`.
 
 Toda conexión puede todo, salvo dar el almacén, que es solo de la de arranque y de las
@@ -150,9 +153,8 @@ cambiarlo los reconstruye todos.
 - **Agregación**: ventana de 1024 de 802.11be (queda en 512) y A-MSDU de más de 1500 bytes de datos.
 - **Búsqueda por software**: usa la dirección de la tarjeta, no una al azar.
 - **Medidas 802.11k**: solo la de balizas, con lo ya oído, y la del enlace; las demás se niegan.
-- **Despertar al equipo por Wi-Fi**: solo con paquete mágico y solo desde el cliente
-  (`despertar`): faltan la orden de consola, el interruptor de la ventana y la opción de
-  configuración. Los demás motivos del trait nadie los pide.
+- **Despertar al equipo por Wi-Fi**: solo con paquete mágico. Los demás motivos del trait
+  nadie los pide.
 
 ## Pruebas
 La sección `wifi` de [inicio](inicio.md): lanza el servicio, lista las tarjetas, guarda y

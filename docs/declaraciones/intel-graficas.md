@@ -60,16 +60,21 @@ el video, [I-126](../investigacion/externa/I-126.md). No se ha probado en ningun
   (`dibujo.rs`): GPGPU_WALKER hasta gen 12, COMPUTE_WALKER desde DG2. Color, textura, textura con
   alfa, mezclas, profundidad (D32F lineal), descarte, ventana y recorte. Los sombreadores están en
   `sombreadores/`: fuente GLSL, binario por generación y `generar.py`, que los rehace.
-- **Video** (`codec/`). Decodificar a búferes NV12 o P010: H.264 (hasta 4096, 8 bits), HEVC Main y
-  Main 10, VP9 perfiles 0 y 2, VP8 (hasta 4096), MPEG-2 y JPEG base (hasta 8192). Skylake no tiene
-  HEVC de 10 bits ni VP9; Broxton no tiene VP9 de 10 bits; VP8 no está en DG1, DG2 ni en gen 12
-  salvo Tiger Lake. Cada códec lee las cabeceras de su flujo, decodifica en cuadros propios en
+- **Video** (`codec/`). Decodificar a búferes NV12 o P010: H.264 (cuadros y campos, hasta 4096, 8
+  bits), HEVC Main y Main 10, VP9 perfiles 0 y 2, VP8 (hasta 4096), MPEG-2, JPEG base (hasta 8192) y,
+  desde gen 12, AV1 principal de 8 y 10 bits (hasta 8192). Skylake no tiene HEVC de 10 bits ni VP9;
+  Broxton no tiene VP9 de 10 bits; VP8 no está en DG1, DG2 ni en gen 12 salvo Tiger Lake. Cada códec lee las cabeceras de su flujo, decodifica en cuadros propios en
   mosaico y la VEBOX deja el resultado lineal en el búfer pedido. Usa todos los VDBOX (HEVC y VP9,
-  solo el primero) y la primera VEBOX. Tras dormir una tarjeta, cada códec empieza de nuevo en un
+  y AV1, solo el primero) y la primera VEBOX. Tras dormir una tarjeta, cada códec empieza de nuevo en un
   cuadro clave.
-  En gen 9 codifica además H.264 (VDEnc, de 64×32 a 4096×2304, lados pares): perfil principal con
-  CABAC, una porción por cuadro, cuadros I a petición y P con una referencia, cuantizador fijo
-  (10 a 51; 26 si no se pide). El resultado se toma con `tomar_codificado` (hasta 8 sin tomar).
+  En gen 9, 11 y 12 (DG1 incluida) codifica además H.264 (VDEnc, de 64×32 a 4096×2304, lados
+  pares): perfil principal con CABAC, una porción por cuadro, cuadros I a petición y P con una
+  referencia. Cuantizador fijo (10 a 51; 26 si no se pide) o tasa constante o variable, que lleva el
+  controlador (`tasa.rs`) suponiendo 30 cuadros por segundo, porque la interfaz no los dice. El
+  resultado se toma con `tomar_codificado` (hasta 8 sin tomar).
+  `operar` con `Convertir` o `Escalar` y un origen NV12 o P010 lo hacen la VEBOX y el SFC (`sfc.rs`,
+  gen 9 a 12): a XRGB, ARGB, XBGR o ABGR de 8 bits, de un octavo a ocho veces, lados de 128 a 4096,
+  con BT.709 por encima de 576 líneas y BT.601 hasta ahí, de rango limitado.
   Los trabajos de video se esperan antes de volver.
 - **Comprobaciones.** «Aceleración» llena, copia y mezcla; «Dibujo» pinta un triángulo; las dos miran
   los píxeles.
@@ -87,13 +92,17 @@ el video, [I-126](../investigacion/externa/I-126.md). No se ha probado en ningun
 | Lo que el GuC copia de un motor colgado, y su registro | no se muestra; el fallo da cabeza y cola |
 | Caché en lo que la gráfica comparte con el procesador | todo sin caché: correcto, más lento |
 | LMEM por encima de lo que enseña el BAR 2 (sin BAR grande) | no se reparte |
-| Codificar HEVC, VP9 y AV1; codificar H.264 desde gen 11 | no están en `codecs`; `NoSoportado` |
-| Tasa constante o variable (programa de tasa del HuC), cuadros B, varias porciones o referencias, zonas | `NoSoportado` |
-| Decodificar AV1 (AVP), VC-1 y MPEG-4 | no están en `codecs`; `NoSoportado` |
+| Codificar HEVC, VP9 y AV1; codificar H.264 desde DG2 | no están en `codecs`; `NoSoportado` |
+| Control de tasa con el programa del HuC; cuadros B, varias porciones o referencias, zonas | la tasa la lleva el controlador; lo demás, `NoSoportado` |
+| Decodificar VC-1 y MPEG-4 | no están en `codecs`; `NoSoportado` |
+| AV1: grano de película | se decodifica sin aplicarlo |
+| AV1: superresolución, baldosas a gran escala, perfiles alto y profesional, 12 bits y sin color | `NoSoportado` |
 | HEVC de 12 bits y los perfiles de rango (4:2:2, 4:4:4) | `NoSoportado` |
-| H.264: campos sueltos, FMO, partición de datos, recorte que empieza fuera de la esquina | `NoSoportado` |
+| H.264: FMO, partición de datos, recorte que empieza fuera de la esquina | `NoSoportado` |
 | MPEG-2 entrelazado por campos y MPEG-1; JPEG progresivo, aritmético o de 12 bits | `NoSoportado` |
-| Desentrelazar, escalar y convertir color con VEBOX y SFC (la interfaz de video no lo pide) | la VEBOX solo pasa entre mosaico y lineal |
+| Desentrelazar (la interfaz de video no tiene la operación) | un video por campos queda con los dos entretejidos |
+| Convertir video a RGB desde DG2; a RGB de 10 bits; elegir matriz y rango de color | `NoSoportado`; la matriz sale del alto |
+| Forzar el candado del SFC antes de reiniciar un motor que lo tenía tomado | se reinicia sin él |
 | Video en gen 4 a 8 | sin `codecs` |
 | HDMI 2.1 FRL propio de la gráfica; VRR y YCbCr por HDMI | TMDS; `NoSoportado` |
 | DSC: YCbCr, más de 2 compresores por tubería, tuberías unidas, con MST o con 128b/132b | `NoSoportado` (RGB, SST, cortes 1, 2 o 4) |

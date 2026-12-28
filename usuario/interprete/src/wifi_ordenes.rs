@@ -233,6 +233,12 @@ impl Shell {
                 let n = posicion(&mando::AHORROS, n, "wifi ahorro")?;
                 w.ahorro(n).map_err(mal)
             }
+            ["despertar"] => {
+                let (_, nivel) = w.preferencias().map_err(mal)?;
+                self.linea(es, if nivel == 0 { "no: con el equipo dormido no se hace caso de la red" } else { "si: un paquete mágico despierta al equipo, si la tarjeta sabe" });
+                Ok(())
+            }
+            ["despertar", v] => w.despertar(u32::from(si_no(v)?)).map_err(mal),
             _ => Err(String::from("no se entiende (ver «ayuda wifi»)")),
         }
     }

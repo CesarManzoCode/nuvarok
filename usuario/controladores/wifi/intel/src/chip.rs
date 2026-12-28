@@ -133,6 +133,9 @@ pub struct Esta {
     pub dormida: bool,
     /// Tramas que se dejaron salir mientras duerme y no han salido.
     pub sueltas: u16,
+    /// Hasta cuándo se da por abierto su periodo de U-APSD (0: cerrado). Mientras
+    /// dura, otra petición suya no cuenta.
+    pub servicio: i64,
     /// Cuándo se le dijo al servicio que sigue ahí, sin que lo pidiera.
     pub avisada: i64,
     pub m: MedidasEstacion,

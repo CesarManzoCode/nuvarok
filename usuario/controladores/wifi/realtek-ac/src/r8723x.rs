@@ -1,7 +1,7 @@
 //! La banda base y la radio de los RTL8723D y RTL8703B (una cadena, 2,4 GHz).
 //! Comparten casi todo; las diferencias van por chip.
 
-use controlador::espera::{self, pausa_us};
+use controlador::espera::{self, pausa_ms, pausa_us};
 use controlador::fallo::{Causa, Fallo};
 
 use crate::canal::{self, SUB_ARRIBA, Sintonia};
@@ -124,15 +124,44 @@ pub fn preparar(e: &mut Equipo, r: &mut Radio) -> Result<(), Fallo> {
     e.regs.comprobar("preparar la banda base")
 }
 
-/// Quita el filtro de espurios. El fabricante lo pone en los canales 5 a 8, 13
-/// y 14 solo si mide el espurio; esa medida no está hecha.
-fn sin_filtro_de_espurios(e: &mut Equipo) {
-    campo(e, 0x0c40, 0x1f00_0000, 0x1f);
-    campo(e, 0x0c40, 1 << 9, 0);
-    for d in [0x0d40, 0x0d44, 0x0d48, 0x0d4c] {
-        e.regs.e32(d, 0);
+/// Potencia medida a partir de la que un espurio se filtra.
+const UMBRAL_DE_ESPURIO: u32 = 0x16;
+
+/// Mide la potencia en una frecuencia de la banda base, con la radio callada.
+fn hay_espurio(e: &mut Equipo, frecuencia: u32) -> bool {
+    e.regs.e32(0x088c, 0xccf0_00c0);
+    e.regs.e32(0x0808, frecuencia);
+    e.regs.e32(0x0808, 0x0040_0000 | frecuencia);
+    pausa_ms(30);
+    let medida = e.regs.l32(0x08b4);
+    e.regs.e32(0x0808, frecuencia);
+    e.regs.e32(0x088c, 0xccc0_00c0);
+    medida >= UMBRAL_DE_ESPURIO
+}
+
+/// En los canales que pisa un armónico del cristal, si el espurio se mide, se
+/// filtra esa portadora; en los demás se quita el filtro.
+fn filtro_de_espurios(e: &mut Equipo, canal: u8) {
+    // Dónde se mide, la ventana del filtro y las portadoras que se descartan.
+    let caso: Option<(u32, u32, [u32; 4])> = match (e.chip(), canal) {
+        (Chip::R8723d, 13) => Some((0xfccd, 0x0b, [0x0400_0000, 0, 0, 0])),
+        (Chip::R8723d, 14) => Some((0xff9a, 0x05, [0, 0, 0, 0x0008_0000])),
+        (Chip::R8703b, 5) => Some((0xfccd, 0x0b, [0x0600_0000, 0, 0, 0])),
+        (Chip::R8703b, 6) => Some((0xfc4d, 0x04, [0x0000_0600, 0, 0, 0])),
+        (Chip::R8703b, 7) => Some((0xffcd, 0x03, [0, 0, 0, 0x0600_0000])),
+        (Chip::R8703b, 8) => Some((0xff4d, 0x0a, [0, 0, 0, 0x0000_0380])),
+        (Chip::R8703b, 13) => Some((0xfccd, 0x0b, [0x0600_0000, 0, 0, 0])),
+        (Chip::R8703b, 14) => Some((0xff9a, 0x05, [0, 0, 0, 0x0018_0000])),
+        _ => None,
+    };
+    let caso = caso.filter(|&(frecuencia, ..)| hay_espurio(e, frecuencia));
+    let (ventana, portadoras) = caso.map_or((0x1f, [0; 4]), |(_, v, p)| (v, p));
+    campo(e, 0x0c40, 0x1f00_0000, ventana);
+    campo(e, 0x0c40, 1 << 9, u32::from(caso.is_some()));
+    for (registro, v) in [0x0d40, 0x0d44, 0x0d48, 0x0d4c].into_iter().zip(portadoras) {
+        e.regs.e32(registro, v);
     }
-    campo(e, 0x0d2c, 1 << 28, 0);
+    campo(e, 0x0d2c, 1 << 28, u32::from(caso.is_some()));
 }
 
 fn radio(e: &mut Equipo, s: &Sintonia) {
@@ -148,7 +177,7 @@ fn radio(e: &mut Equipo, s: &Sintonia) {
     if e.chip() == Chip::R8703b {
         escribir_rf(e, 0, 0x1e, RF_TODO, if s.ancho == 0 { 0x0c08 } else { 0x0c4c });
     }
-    sin_filtro_de_espurios(e);
+    filtro_de_espurios(e, s.central);
 }
 
 fn banda_base(e: &mut Equipo, s: &Sintonia) {
