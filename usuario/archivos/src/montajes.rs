@@ -624,7 +624,7 @@ impl Servicio {
     ) -> Result<Box<dyn VolumenMontado>, ErrorArchivos> {
         let conocidos: Vec<&'static str> = self.formatos.iter().map(|f| f.nombre).collect();
         let elegido = if formato.is_empty() {
-            let nombres = reconocer_entre(&self.formatos, cache);
+            let nombres = reconocer_entre(&self.formatos, cache, &opciones);
             if cache.falto() {
                 return Err(ErrorArchivos::Bloques(ErrorBloques::Pendiente));
             }

@@ -106,11 +106,18 @@ fn otra_copia<T>(r: R<T>) -> R<Option<T>> {
 
 /// Busca el ancla y devuelve (tamaño de sector, extensiones de la secuencia de
 /// descriptores principal y de reserva).
-fn ancla<B: AparatoBloques>(aparato: &mut B) -> R<Option<(u64, [(u64, u64); 2])>> {
+///
+/// `sesion` es el primer sector (de 2048) de la última sesión: su ancla va 256
+/// después, o 512 si el disco quedó abierto. Las direcciones que da siguen
+/// contando desde el principio del disco (I-129).
+fn ancla<B: AparatoBloques>(aparato: &mut B, sesion: u64) -> R<Option<(u64, [(u64, u64); 2])>> {
     let total = aparato.cantidad_bloques().saturating_mul(aparato.tamano_bloque() as u64);
     for sector in [2048u64, 512, 4096, 1024] {
         let ultimo = (total / sector).saturating_sub(1);
-        for lugar in [ANCLA, ultimo.saturating_sub(ANCLA), ultimo] {
+        // Solo un disco óptico, de sectores de 2048, tiene sesiones.
+        let desde = if sector == 2048 { sesion } else { 0 };
+        let abierto = if desde == 0 { ANCLA } else { desde + 2 * ANCLA };
+        for lugar in [desde + ANCLA, ultimo.saturating_sub(ANCLA), ultimo, abierto] {
             let mut b = vec![0u8; 512];
             if otra_copia(leer_en(aparato, lugar.saturating_mul(sector), &mut b))?.is_none() {
                 continue;
@@ -125,7 +132,12 @@ fn ancla<B: AparatoBloques>(aparato: &mut B) -> R<Option<(u64, [(u64, u64); 2])>
 }
 
 pub fn reconocer<B: AparatoBloques>(aparato: &mut B) -> bool {
-    ancla(aparato).is_ok_and(|a| a.is_some())
+    reconocer_sesion(aparato, 0)
+}
+
+/// Como `reconocer`, en la sesión que empieza en ese sector.
+pub fn reconocer_sesion<B: AparatoBloques>(aparato: &mut B, sesion: u32) -> bool {
+    ancla(aparato, u64::from(sesion)).is_ok_and(|a| a.is_some())
 }
 
 /// Lo que se junta de la secuencia de descriptores.
@@ -160,9 +172,9 @@ fn secuencia<B: AparatoBloques>(aparato: &mut B, sector: u64, (lugar, bytes): (u
     Ok(s)
 }
 
-pub fn montar<B: AparatoBloques>(mut aparato: B, _opciones: OpcionesMontaje) -> R<Volumen<B>> {
-    let Some((sector, secuencias)) = ancla(&mut aparato)? else {
-        return Err(corrupto("no hay ancla de UDF", ANCLA));
+pub fn montar<B: AparatoBloques>(mut aparato: B, opciones: OpcionesMontaje) -> R<Volumen<B>> {
+    let Some((sector, secuencias)) = ancla(&mut aparato, u64::from(opciones.sesion))? else {
+        return Err(corrupto("no hay ancla de UDF", u64::from(opciones.sesion) + ANCLA));
     };
     let completa = |s: &Secuencia| s.logico.is_some() && !s.particiones.is_empty();
     let mut s = otra_copia(secuencia(&mut aparato, sector, secuencias[0]))?.unwrap_or_default();

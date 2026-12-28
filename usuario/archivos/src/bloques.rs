@@ -923,11 +923,6 @@ impl CacheBloques {
         i.malos.clear();
     }
 
-    /// Los fallos de su lector son la respuesta: no se repite nada esperando.
-    pub(crate) fn lee_aparte(&self) -> bool {
-        self.interno.borrow().aparte
-    }
-
     /// Si faltó algo desde `esperar_lecturas(false)`. Lo que haya contestado un
     /// formato con eso no vale: pudo tomar lo que faltaba por un daño.
     pub(crate) fn falto(&self) -> bool {
