@@ -35,7 +35,7 @@ use crate::efuse::Fabrica;
 use crate::envio;
 use crate::mac::FILTRO_RECEPCION;
 use crate::ordenes::{Ordenes, confirma_ahorro};
-use crate::recepcion::{C2H, INFORME, Paquetes, TRAMA, informe_de_entrega, paquete_be};
+use crate::recepcion::{C2H, INFORME, Paquetes, TRAMA, informe_de_entrega, informe_de_entrega_be, paquetes_be};
 use crate::red::Firmware;
 use crate::sintonia::{Ajuste, Sintonia, Sintonizador};
 use crate::transporte::Bus;
@@ -304,7 +304,11 @@ impl Radio {
             be::descarga::cargar(r, par, corte, &self.imagen, &banda_base).con("cargar el firmware")?;
             be::mac::preparar(r, corte).con("preparar el MAC")?;
             Firmware { r: &mut *r, par, ordenes: &mut ordenes }.preparar_acuses()?;
-            be::enlace::abrir(r)?;
+            if r.via() == Via::Usb {
+                be::enlace::usb_despues(r)?;
+            } else {
+                be::enlace::abrir(r)?;
+            }
             ordenes.ajustar_descarga(r, par)?;
             ordenes.confirma_ahorro = confirma_ahorro(chip, self.imagen.numero);
             let ganancias = phy::encender(r, par, &self.archivo, &mut ordenes, &self.fabrica, corte)
@@ -719,11 +723,10 @@ impl Radio {
     }
 
     fn bloque(&mut self, bloque: &[u8], pendientes: &mut Vec<((u8, u8), Trama)>, n: &mut Novedades) {
-        // Los 802.11be traen un paquete por búfer.
         let be = self.par.chip.es_be();
-        let unico = if be { paquete_be(bloque) } else { None };
-        let varios = (!be).then(|| Paquetes(bloque));
-        for p in unico.into_iter().chain(varios.into_iter().flatten()) {
+        let de_be = be.then(|| paquetes_be(bloque, self.regs.via() == Via::Usb));
+        let de_ax = (!be).then(|| Paquetes(bloque));
+        for p in de_be.into_iter().flatten().chain(de_ax.into_iter().flatten()) {
             match p.tipo {
                 TRAMA => {
                     let mhz = self.partido.filter(|_| p.banda == 1).map_or(self.canal.primario, |c| c.primario);
@@ -754,7 +757,8 @@ impl Radio {
                     }
                 }
                 C2H => {
-                    if let Some((numero, acusada)) = informe_de_entrega(p.datos) {
+                    let leer = if self.par.chip == Chip::R8922a { informe_de_entrega_be } else { informe_de_entrega };
+                    if let Some((numero, acusada)) = leer(p.datos) {
                         self.regs.bus.informe_usb(numero, acusada, &mut self.por_contar);
                     }
                 }

@@ -2,6 +2,7 @@
 //! vigilantes del bus, el ahorro del enlace y la latencia tolerada. Los anillos
 //! los monta el transporte.
 
+use controlador::buses::usb::Velocidad;
 use controlador::fallo::Fallo;
 use realtek_wifi::Regs;
 
@@ -165,6 +166,16 @@ pub(crate) fn mitigacion(r: &mut Regs<Bus>) {
     r.poner_campo32(0x3330, 0x30, 0);
     let v = r.l32(0x3334);
     r.e32(0x3334, (v & !0xff00_ff00) | 128 << 24 | 2 << 8);
+}
+
+/// Por USB, con el MAC ya preparado: cómo junta el chip lo recibido en cada
+/// transferencia (hasta 20 KB, o el plazo que toca según la velocidad).
+pub fn usb_despues(r: &mut Regs<Bus>) -> Result<(), Fallo> {
+    let rapido = r.bus.velocidad().is_some_and(|v| v >= Velocidad::Super);
+    let plazo: u32 = if rapido { 1 } else { 32 };
+    r.e32(0x6000, 1 << 31 | 255 << 16 | plazo << 8 | 20);
+    r.e32(0x6004, 0x1f);
+    r.comprobar("juntar la recepción por USB")
 }
 
 /// Con el MAC ya preparado: se abren todos los canales y se agrupan las

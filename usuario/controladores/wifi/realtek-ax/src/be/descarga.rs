@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 
 use controlador::espera;
 use controlador::fallo::{Causa, Fallo};
-use realtek_wifi::Regs;
+use realtek_wifi::{Regs, Via};
 
 use crate::archivo::Imagen;
 use crate::chip::Parametros;
@@ -96,9 +96,16 @@ fn memoria_de_carga(r: &mut Regs<Bus>) -> Result<(), Fallo> {
 pub fn preparar_mac(r: &mut Regs<Bus>, par: &Parametros, corte: u8) -> Result<(), Fallo> {
     r.poner32(0x7880, 0x3);
     preparar_banda_base(r);
-    // Las funciones del motor: sin procesador de datos, todos los canales
-    // abiertos y las tablas del MAC por dirección.
-    r.poner_campo32(0xb000, 0x700, 0);
+    // Las funciones del motor: sin procesador de datos (o por USB, que además
+    // lo pone en marcha), todos los canales abiertos y las tablas del MAC por
+    // dirección.
+    if r.via() == Via::Usb {
+        r.poner_campo32(0xb000, 0x700, 4);
+        r.quitar32(0xb000, 1 << 7);
+        r.poner32(0xb000, 1 << 4 | 1 << 5);
+    } else {
+        r.poner_campo32(0xb000, 0x700, 0);
+    }
     r.quitar32(0xb010, 0x7fff);
     r.poner32(0x8420, 1 << 12);
     r.comprobar("encender el motor de envío")?;

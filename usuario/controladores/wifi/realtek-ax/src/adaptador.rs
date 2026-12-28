@@ -77,8 +77,8 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
         AparatoModulo::Usb(a) => transporte::usb(a, avisos)?,
         otro => return Err(Fallo::nuevo(Causa::Argumento, format!("{} no llega por el bus {}", par.nombre, otro.bus()))),
     };
-    if chip.es_be() && bus.via() == Via::Usb {
-        return Err(Fallo::no_soportado("los 802.11be por USB"));
+    if chip == Chip::R8922d && bus.via() == Via::Usb {
+        return Err(Fallo::no_soportado("el 8922D por USB"));
     }
     let via = if bus.via() == Via::Usb { "USB" } else { "PCIe" };
     let mut regs = Regs::nuevo(Box::new(bus));

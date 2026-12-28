@@ -556,10 +556,13 @@ impl UsbAx {
     /// Una trama con su descriptor delante, por el punto de salida de su canal.
     fn enviar(&mut self, chip: Chip, d: &Descriptor, trama: &[u8], para: Marca) -> Result<(), Fallo> {
         let dos = matches!(chip, Chip::R8852a | Chip::R8852c);
-        // Gestión, alta, órdenes (tercero) y las cuatro de acceso.
+        // Gestión, alta, órdenes (tercero) y las cuatro de acceso. En los
+        // 802.11be, gestión y alta de cada banda por un solo punto: la primera
+        // y la segunda.
         let n = match d.canal {
             8 => 0,
-            9 if dos => 0,
+            10 if chip.es_be() => 1,
+            9 if dos || chip.es_be() => 0,
             9 => 1,
             c => 3 + usize::from(c),
         };
@@ -592,6 +595,8 @@ impl Bus {
     pub fn preparar(r: &mut Regs<Bus>, chip: Chip, corte: u8) -> Result<(), Fallo> {
         match r.via() {
             Via::Pcie => Pcie::preparar(r, chip, corte),
+            // En los 802.11be no hay nada propio del enlace USB que preparar.
+            _ if chip.es_be() => Ok(()),
             _ => {
                 let v1 = chip == Chip::R8852c;
                 r.poner32(if v1 { 0x5078 } else { 0x1078 }, 1 << 4);
@@ -732,18 +737,21 @@ impl Bus {
         }
     }
 
-    /// Atiende un aviso: cada bloque son uno o más paquetes con su descriptor de
-    /// recepción delante. Contesta `true` si algún canal de envío pudo quedar
-    /// con lugar.
     /// Recoge a mano lo que haya llegado, para las órdenes cuya contestación
-    /// se espera antes de seguir (solo PCIe, que es por donde van los BE).
+    /// se espera antes de seguir.
     pub fn recibir(&mut self, bloques: &mut Vec<Vec<u8>>, entregas: &mut Vec<Entrega>) -> Result<(), Fallo> {
         match self {
             Bus::Pcie(p) => p.recoger(bloques, entregas),
-            Bus::Usb(_) => Err(Fallo::no_soportado("esperar una contestación del firmware por USB")),
+            Bus::Usb(u) => {
+                u.usb.recoger_lecturas(&mut |b| bloques.push(b.to_vec()));
+                Ok(())
+            }
         }
     }
 
+    /// Atiende un aviso: cada bloque son uno o más paquetes con su descriptor de
+    /// recepción delante. Contesta `true` si algún canal de envío pudo quedar
+    /// con lugar.
     pub fn atender(
         &mut self,
         numero: u32,

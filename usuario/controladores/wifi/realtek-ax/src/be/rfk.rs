@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 
 use controlador::espera;
 use controlador::fallo::{Causa, Con, Fallo};
-use realtek_wifi::Regs;
+use realtek_wifi::{Regs, Via};
 
 use super::{d, phy};
 use crate::anillos::Entrega;
@@ -14,7 +14,7 @@ use crate::archivo::Archivo;
 use crate::chip::{Chip, Parametros};
 use crate::efuse::Fabrica;
 use crate::ordenes::{CATEGORIA_EXTERNA, Orden, Ordenes};
-use crate::recepcion::{C2H, paquete_be};
+use crate::recepcion::{C2H, paquetes_be};
 use crate::sintonia::Sintonia;
 use crate::transporte::Bus;
 use crate::tssi::{filas_de_deriva, grupo_cck, grupos_ofdm, grupos_ofdm_6};
@@ -75,19 +75,25 @@ impl Calibrador<'_> {
         self.mandar(r, CLASE_CALIBRAR, funcion, carga)?;
         let mut nuevos = Vec::new();
         let mut estado = None;
-        // Plazo holgado: el triple de lo que suele tardar.
-        let mut queda = ms * 30;
+        // Plazo holgado: el triple de lo que suele tardar, y cuatro veces más
+        // por USB.
+        let usb = r.via() == Via::Usb;
+        let mut queda = ms * if usb { 120 } else { 30 };
         while estado.is_none() && queda > 0 {
             r.bus.recibir(&mut nuevos, &mut self.apartados.entregas)?;
             for bloque in nuevos.drain(..) {
                 // El aviso es un C2H de la categoría externa, clase 9,
                 // función 0, con el resultado tras su cabecera de ocho bytes.
-                let aviso = paquete_be(&bloque)
+                let aviso = paquetes_be(&bloque, usb)
                     .filter(|p| p.tipo == C2H && p.datos.first() == Some(&0x26) && p.datos.get(1) == Some(&0))
-                    .and_then(|p| p.datos.get(8).copied());
-                match aviso {
-                    Some(v) => estado = Some(v),
-                    None => self.apartados.bloques.push(bloque),
+                    .find_map(|p| p.datos.get(8).copied());
+                if aviso.is_some() {
+                    estado = aviso;
+                }
+                // Por USB el bloque puede traer además tramas; el aviso en sí
+                // no le interesa a nadie más.
+                if usb || aviso.is_none() {
+                    self.apartados.bloques.push(bloque);
                 }
             }
             if estado.is_none() {

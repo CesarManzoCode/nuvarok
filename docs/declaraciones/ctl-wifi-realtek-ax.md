@@ -41,7 +41,7 @@ prepara el MAC, carga las tablas de banda base, radio y NCTL del archivo y calib
   para el 8922A y el 8922D.
 - Suspender apaga el chip y reanudar lo vuelve a encender en el canal que tenía.
 
-**RTL8922A (802.11be), por PCIe: estación, punto de acceso o monitor**,
+**RTL8922A (802.11be), por PCIe o USB: estación, punto de acceso o monitor**,
 en 2,4, 5 y 6 GHz, hasta 160 MHz en 5 y 6, con HE y EHT hasta 4096-QAM. Si el ejemplar
 llega a 4096-QAM lo dice el firmware: al tomar el aparato se carga, se pregunta y se apaga, y
 si no contesta se anuncia hasta 1024-QAM. Carga las dos imágenes del
@@ -51,6 +51,11 @@ el árbitro de antena con el Bluetooth. Las
 calibraciones (DACK, continua de recepción, ganancia de envío, IQK, TSSI y DPK) las hace el
 firmware y se piden con órdenes; si una no termina, queda dicho y la radio sigue. Pide
 firmware 0.35.49 o posterior.
+
+Por USB cambian el reparto de la memoria de paquetes (uno para USB 3 y otro para USB 2), el
+motor, que no hay anillos (cada trama va por un punto de salida y lo recibido llega junto en
+cada transferencia), los informes de entrega, que los manda el firmware mezclados con lo
+recibido, y la dirección MAC. Las calibraciones esperan cuatro veces más.
 
 Como estación de un punto Wi-Fi 7 usa **dos enlaces a la vez (MLO)**, en bandas distintas, si el
 ejemplar tiene dos cadenas. El enlace de la asociación va en la primera banda base con la cadena A
@@ -102,7 +107,8 @@ editan a mano.
   las balizas duplicadas (se supone que van en 20 MHz).
 - 8922D: un cambio de país rehace el filtro de CCK de 2,4 GHz al cambiar de canal, no antes.
 - 8922D: 160 MHz, dos enlaces y 4096-QAM, que sí hace el 8922A.
-- 8922A: USB y el conformado de haz. El 8922AE-VS (10ec:892b) no se reconoce.
+- 8922A: el conformado de haz. El 8922AE-VS (10ec:892b) no se reconoce. Un adaptador USB 3
+  que se presenta como USB 2 no se cambia de modo (en ningún chip).
 - Con dos enlaces: la caída de uno solo no la detecta el módulo (la conexión la da por perdida
   el servicio); quitar o añadir enlaces sin volver a asociarse (reconfiguración) y el reparto
   de tráfico por TID entre ellos (TTLM) no están; el ajuste de ganancia por ruido (DIG) solo

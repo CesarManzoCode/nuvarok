@@ -167,6 +167,7 @@ impl Descriptor {
             | 1 << 22
             | u32::from(self.canal & 0x0f) << 16
             | u32::from(self.cabecera / 2 & 0x1f) << 11
+            | si(via == Via::Usb, 10)
             | si(via == Via::Pcie, 7);
         cuerpo[1] = u32::from(direcciones & 0x3f) << 26;
         if let Some(c) = self.cifrado {
@@ -209,6 +210,11 @@ impl Descriptor {
             info[2] |= 1 << if d { 10 } else { 8 } | u32::from(c.entrada);
         }
         info[4] = 1 << 31 | si(self.individual, 27);
+        // Por USB el firmware avisa de la entrega de las que lo piden.
+        if let Some(n) = self.informe {
+            info[1] |= u32::from(n & 0x0f) << 28;
+            info[2] |= 1 << 30;
+        }
 
         for v in cuerpo.iter().chain(info.iter()) {
             salida.extend_from_slice(&v.to_le_bytes());
@@ -220,6 +226,16 @@ impl Descriptor {
 /// Por qué canal de envío sale una cola. El 8852A y el 8852C por USB reparten
 /// las cuatro de acceso en dos canales.
 pub fn canal_de(chip: Chip, via: Via, cola: u8) -> u8 {
+    // Por USB, el 8922A junta las colas de acceso de dos en dos: fondo y vídeo
+    // por un canal, normal y voz por el otro.
+    if via == Via::Usb && chip == Chip::R8922a {
+        return match cola {
+            COLA_GESTION | COLA_ALTA => CANAL_GESTION,
+            COLA_GESTION_1 => CANAL_GESTION_1,
+            0 | 3 => 0,
+            _ => 2,
+        };
+    }
     let dos = via == Via::Usb && matches!(chip, Chip::R8852a | Chip::R8852c);
     // El 8922D junta las colas de acceso de dos en dos y manda la alta con la
     // gestión.
