@@ -21,8 +21,8 @@ zonas_protegidas:
 # ctl-video-amdgpu
 
 Módulo de las gráficas de AMD desde Vega hasta RDNA 4. Las integradas Renoir, Lucienne, Cezanne
-(`1002:1638`, la de la máquina de César) y Barceló van enteras; las demás dan imagen en el modo que
-dejó el firmware, medidas y operaciones 2D por el procesador. Sus partes: [video-pantalla](video-pantalla.md),
+(`1002:1638`, la de la máquina de César) y Barceló van enteras; las demás tienen la pantalla entera,
+medidas y operaciones 2D por el procesador. Sus partes: [video-pantalla](video-pantalla.md),
 [video-gpu](video-gpu.md), [video-aceleracion](video-aceleracion.md),
 [video-dibujo](video-dibujo.md), [video-atom](video-atom.md) y el audio de la salida
 ([sonido](sonido.md)). Investigación: [I-048](../investigacion/propia/I-048.md) e
@@ -31,7 +31,7 @@ dejó el firmware, medidas y operaciones 2D por el procesador. Sus partes: [vide
 ## Qué hace y qué promete
 
 ### Orden del código (`src/`)
-Por bloque de hardware y versión: `dcn/v2_1` (pantalla), `gfx/v9` (gráficos, cómputo, 2D y
+Por bloque de hardware y versión: `dcn` (pantalla; `v2_1` sirve a todas con las tablas de `dcn`), `gfx/v9` (gráficos, cómputo, 2D y
 dibujo), `gmc/v9` (memoria), `sdma/v4` (copias), `psp/v12`, `smu/v12`, `ih/v4`. Común a
 todas: `base` (aparato, tabla de descubrimiento, BIOS, memoria), `atom` y `gpu` (anillos,
 paquetes, sucesos). `arranque` los pone en marcha y `controlador_video` los presenta como
@@ -42,21 +42,21 @@ paquetes, sucesos). `arranque` los pone en marcha y `controlador_video` los pres
 otra gráfica AMD, por `arranque_general`, que la reconoce por la versión de su bloque de gráficos
 (`base/chips.rs`), de Vega 10 a Navi 48.
 - Lo desconocido, y toda AMD anterior a Vega, se rechaza sin haber escrito nada en el aparato: sigue
-  la imagen básica. También si el firmware no dejó ninguna salida encendida o no se entiende.
+  la imagen básica. También si no hay forma de mostrar nada.
 - **Una versión nueva** agrega su carpeta junto a la que hay (`gfx/v10`…) y se elige por la tabla de
   descubrimiento. No se cambia una versión que ya anda para que sirva a otra.
 
 ### Las que no son Renoir ni Cezanne (`arranque_general.rs`)
-- **Pantalla:** las salidas que dejó encendidas el firmware, en su modo, con cambio de superficie,
-  vsync, EDID y conectores; puntero por hardware hasta 64×64 en DCN 2.0 a 4.1 si cada salida usa una
-  tubería. Ver [video-pantalla](video-pantalla.md).
+- **Pantalla:** la misma de la Cezanne: modos, conectores apagados, varias pantallas, MST, DSC, HDMI 2.1,
+  frecuencia variable, HDR, brillo, planos, cursor y sonido. Ver [video-pantalla](video-pantalla.md). Si no se puede
+  tomar entera, queda la señal del firmware, y el informe dice por qué.
 - **2D:** por el procesador. No hay motor gráfico, dibujo ni interrupción.
 - **Medidas** (`smu/energia.rs`): tabla del procesador de energía en Van Gogh, Rembrandt, Raphael,
   Mendocino, Phoenix y Strix; sensor y dos mensajes en Raven y Picasso; en las tarjetas, temperatura,
   y vueltas del ventilador solo con SMU 11.
 - **Desconexión:** una tarjeta que se lee todo unos se da por `ausente`.
-- **Dormir:** al volver, si la memoria de video no se conservó, se vuelve a leer la pantalla. Una
-  tarjeta que perdió la energía no recupera la imagen: no se sabe iniciarla ni ponerle modo.
+- **Dormir:** al volver, si la memoria de video no se conservó, se inicia la tarjeta con su BIOS de video y cada
+  salida se enciende de cero con lo que mostraba.
 
 ### Decodificador JPEG (`vcn/`)
 Solo en las cuatro integradas de `arranque`, con el motor gráfico en marcha. JPEG básico de 8 bits, 4:2:0, a un búfer
@@ -120,18 +120,16 @@ Textos, plazos, y agregar versiones de bloques.
   mapeado puede ver lo que después se reparta en ese tramo.
 
 ### Lo que falta
-- La mudanza al módulo (2026-12-25), las demás AMD y el JPEG (2026-12-26) no se han compilado ni probado.
+- La mudanza al módulo (2026-12-25), las demás AMD y el JPEG (2026-12-26) y la pantalla de todas (2026-12-28) no se
+  han compilado ni probado.
 - **En toda gráfica que no sea Renoir, Lucienne, Cezanne o Barceló:**
-  - Cambiar de modo, encender un conector apagado, apagar una pantalla, segundo plano, curva de color y
-    sonido por el cable: `NoSoportado`, antes de tocar nada.
+  - Sin interrupción de la gráfica: avisar cuándo entra un cambio y avisar de lo enchufado. El servicio tiene que preguntar.
   - Motor gráfico, copias por la gráfica, dibujo, MES y PSP: `motores` vacío; las órdenes y el dibujo contestan que no están.
   - Relojes, consumo, topes, ventilador y reposo (GFXOFF, BACO, BOCO) de las tarjetas; vueltas del ventilador en
     Vega, Navi 3x y 4x: no aparecen en `medidas`.
   - Reinicio tras un cuelgue: no hay motor que se cuelgue; `reiniciar` contesta `NoSoportado`.
-  - DCN 2.0.1, 2.0.3, 3.1.3 y 4.2, una salida que junta más de dos partes, más de cuatro tuberías en uso, el BIOS por la tabla VFCT y la
-    tabla de descubrimiento en memoria del sistema: no arranca y sigue la imagen básica.
-- Varias pantallas a la vez, matriz de color, HDR, frecuencia variable, DSC, MST y brillo:
-  `aplicar` y lo demás contestan `NoSoportado`.
+  - DCN 2.0.1, 2.0.3, 3.1.3 y 4.2, el BIOS por la tabla VFCT y la tabla de descubrimiento en memoria del sistema: no arranca y sigue la imagen básica.
+- De la pantalla: lo que dice «Lo que falta» de [video-pantalla](video-pantalla.md).
 - Video comprimido: `NoSoportado` todo lo que no sea leer JPEG 4:2:0 en las cuatro integradas. Un JPEG progresivo, sin sus
   tablas de Huffman o con otro muestreo falla con su motivo.
 - El servicio `video` todavía no ofrece los códecs a los programas.
