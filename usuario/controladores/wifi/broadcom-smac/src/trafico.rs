@@ -67,6 +67,20 @@ impl Transporte {
         }
     }
 
+    /// Pone una trama de un A-MPDU sin echarla a andar todavía (`avisar`).
+    pub fn poner(&mut self, cola: usize, cabecera: &[u8], datos: &[u8], cookie: u16) -> bool {
+        match self {
+            Transporte::Dma(a) => a.poner(cola, cabecera, datos, cookie),
+            Transporte::Pio(_) => false,
+        }
+    }
+
+    pub fn avisar(&mut self, d: &D11, cola: usize) {
+        if let Transporte::Dma(a) = self {
+            a.avisar(d, cola);
+        }
+    }
+
     pub fn terminada(&mut self, cola: usize, cookie: u16) {
         match self {
             Transporte::Dma(a) => a.terminada(cola, cookie),

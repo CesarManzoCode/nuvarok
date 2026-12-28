@@ -2923,6 +2923,51 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-wifi-mt7601u"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "mediatek-wifi",
+]
+
+[[package]]
+name = "ctl-wifi-mt76x"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "mediatek-wifi",
+]
+
+[[package]]
+name = "ctl-wifi-mt7915"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "mediatek-wifi",
+]
+
+[[package]]
+name = "ctl-wifi-mt792x"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "mediatek-wifi",
+]
+
+[[package]]
+name = "ctl-wifi-ralink"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "mediatek-wifi",
+]
+
+[[package]]
 name = "ctl-wifi-realtek-ac"
 version = "0.1.0"
 dependencies = [
@@ -3385,6 +3430,14 @@ dependencies = [
 
 [[package]]
 name = "marcas"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
+name = "mediatek-wifi"
 version = "0.1.0"
 dependencies = [
  "biblioteca",

@@ -6,6 +6,7 @@
 //! - Sin flujos puede quedar apagada entera (`fijar_ahorro`).
 //! - Al despertar se vuelve a tomar siempre: nada del bloque se supone vivo.
 
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -22,7 +23,8 @@ use controlador::familias::sonido::{
 };
 use controlador::pci::Dma;
 use controlador::reglas::Identidad;
-use controlador::{Avisos, Causa, Contexto, Diario, Fallo, Firmware};
+use controlador::modulo::Diario;
+use controlador::{Avisos, Causa, Contexto, Fallo, Firmware};
 use soundwire::bus::{PedidoSdw, Suceso};
 
 use crate::acp::Acp;

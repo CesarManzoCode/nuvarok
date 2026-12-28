@@ -382,6 +382,8 @@ administrador. El módulo no nota la diferencia.
 - `ctl-video-radeon-gcn`: gráficas AMD GCN, con el BIOS de video por `atom`.
 - `ctl-camara-isp4`: cámaras MIPI de AMD: [ctl-camara-isp4](ctl-camara-isp4.md).
 - `ctl-wifi-ath6kl`, `-ath10k`, `-ath11k` y `-ath12k`: wifi Qualcomm, sobre [comun-qualcomm-wifi](comun-qualcomm-wifi.md).
+- `ctl-wifi-mt7601u`, `-mt76x`, `-mt7915`, `-mt792x` y `-ralink`: wifi MediaTek y Ralink, sobre
+  [mediatek-wifi](mediatek-wifi.md) los de MediaTek.
 - `ctl-sonido-intel-dsp` y `-amd-acp`: sonido por DSP, sobre [sof](sof.md), [soundwire](soundwire.md) y
   [codecs-soc](codecs-soc.md).
 - `ctl-integracion-*`: lo que ofrece la máquina anfitriona: [integracion](integracion.md).
