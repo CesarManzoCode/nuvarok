@@ -43,7 +43,7 @@ Investigación: [I-084](../investigacion/externa/I-084.md).
 - Copias de respaldo: no se pueden congelar los sistemas de archivos y se le dice al anfitrión.
 - Intercambio de datos: sin consultar ni fijar direcciones IP (se contesta fallo).
 - La hora no descuenta el viaje del mensaje.
-- Sin servicio de copia de archivos del anfitrión al huésped.
+- La copia de archivos del anfitrión la atiende [ctl-integracion-hyperv](ctl-integracion-hyperv.md).
 - Sin compilar ni probar.
 
 ## Se toca libremente

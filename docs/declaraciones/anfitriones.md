@@ -22,7 +22,7 @@ Lo de dentro de una máquina virtual que solo puede hacer el núcleo. Sin el bit
   duerme y corre otro, hasta la interrupción de «página lista».
 - **Hyper-V**: identidad del huésped, página de hiperllamadas, SynIC y SINT2 en la CPU 0, `HvCallPostMessage`, `HvCallSignalEvent`, fin de mensaje.
 - **Xen (HVM)**: página de hiperllamadas, `shared_info`, sucesos por vector, puertos sin conectar, anillo de XenStore, marcos de la tabla de permisos. Desenchufa los discos y las redes emulados antes de enumerar el PCI y al volver de S3. Presta y recupera páginas para el globo (quedan fijadas en el núcleo aunque muera quien las prestó).
-- **VMware**: la puerta trasera, solo con las órdenes de sus servicios.
+- **VMware**: la puerta trasera, solo con las órdenes de sus servicios (entre ellas las cuatro del portapapeles de texto).
 
 ## Llamadas
 `Anfitrion` (292, escalar) y `AnfitrionObjetos` (293, entrega manijas), con el recurso `Anfitrion` (20) y las operaciones de `comun::llamadas::{operacion_anfitrion, objetos_anfitrion}`. En el espacio de usuario, `biblioteca::anfitrion`. El recurso lo recibe el servicio `buses`.

@@ -22,10 +22,14 @@ Investigación: [I-084](../investigacion/externa/I-084.md).
 - Ofrece dos canales del anfitrión ([buses](buses.md)):
   - `raton-vmware`: operación 1 activa el puntero absoluto (vmmouse) y 2 lo apaga. Suceso: `x`
     y `y` (u16, 0 a 65535), botones, rueda, rueda horizontal y «los botones valen».
-  - `vmware`: operación 1 manda un pedido al anfitrión y devuelve su respuesta entera. Sucesos:
+  - `vmware`: operación 1 manda un pedido al anfitrión y devuelve su respuesta entera; 2 lee
+    el portapapeles por la puerta trasera (`[1, texto…]` si hay algo nuevo), 3 lo escribe y 4
+    contesta el pedido `f` en espera. Sucesos:
     los pedidos del anfitrión que no atiende este controlador (`Resolution_Set`,
     `DisplayTopology_Set`, `dnd.transport`, `copypaste.transport`, `Set_Option`, `f` y el aviso
-    `Capabilities_Register`), a los que ya se contestó que sí.
+    `Capabilities_Register`), a los que ya se contestó que sí salvo `f` (copia de archivos):
+    ese espera la operación 4 hasta 3 s, y mientras hay copia se mira cada 10 ms.
+- Los usa [ctl-integracion-vmware](ctl-integracion-vmware.md).
 - Socket de VMware (vSockets sobre VMCI): datagramas, el protocolo de flujo como servidor en el
   puerto 1024 y los datos por un par de colas de hasta 64 KiB. La conexión del anfitrión (CID 2)
   se ofrece como puerto serie `vsock1024`, como la de virtio; poner DTR en falso la cierra.
