@@ -92,7 +92,7 @@ pub fn activar_banda_base(r: &mut Regs<Bus>) -> Result<(), Fallo> {
     r.comprobar("encender la banda base")
 }
 
-fn encender_mac(r: &mut Regs<Bus>, banda: u32) {
+pub(crate) fn encender_mac(r: &mut Regs<Bus>, banda: u32) {
     // La alimentación del MAC, su aislamiento y su reinicio.
     let (alimentacion, aislamiento, activo) =
         if banda == 0 { (0x1f00_0000, 1 << 24, 1 << 16) } else { (0x0000_001f, 1 << 25, 1 << 17) };
@@ -160,7 +160,9 @@ fn control_de_flujo(r: &mut Regs<Bus>) {
 }
 
 /// El planificador de estaciones, el proceso de las tramas y el cifrado.
-fn motores(r: &mut Regs<Bus>) -> Result<(), Fallo> {
+/// `paginas` son las enlazadas de recepción: detrás guarda el chip la
+/// información de cada trama.
+pub(crate) fn motores(r: &mut Regs<Bus>, paginas: u32) -> Result<(), Fallo> {
     r.poner8(0xa310, 1);
     esperar(r, "arrancar el planificador de estaciones", 2_000, 0xa310, 1 << 31, 1 << 31)?;
     r.poner32(0xa310, 1 << 29);
@@ -182,7 +184,7 @@ fn motores(r: &mut Regs<Bus>) -> Result<(), Fallo> {
 
     // Dónde guarda la información de cada trama que envía.
     let v = r.l32(0x9f10);
-    r.e32(0x9f10, (v & !(0x0fff_0000 | 0x3f)) | PAGINAS_PLE << 16 | 0x12 | 1 << 31);
+    r.e32(0x9f10, (v & !(0x0fff_0000 | 0x3f)) | paginas << 16 | 0x12 | 1 << 31);
 
     // Las tablas de varios enlaces.
     let v = r.l32(0xa114) | 1 << 23;
@@ -193,9 +195,25 @@ fn motores(r: &mut Regs<Bus>) -> Result<(), Fallo> {
     r.comprobar("preparar los motores del MAC")
 }
 
+/// Lo que no es igual en los dos chips al preparar cada MAC.
+pub(crate) struct Ajustes {
+    /// El 8922D no toca los plazos de envío del 8922A, ni su límite de
+    /// subcanal, ni el segundo umbral de protección.
+    pub a: bool,
+    /// Lo más que dura un agregado.
+    pub duracion_agregado: u32,
+    /// (primera página, páginas) de la información de canal de este MAC.
+    pub canal_medido: (u32, u32),
+}
+
+fn ajustes_8922a(banda: u32) -> Ajustes {
+    let pagina = PAGINAS_PLE + 2 + if banda == 0 { 0 } else { 107 };
+    Ajustes { a: true, duracion_agregado: 0x9e, canal_medido: (pagina, 108) }
+}
+
 /// Uno de los dos MAC: planificador, direcciones, filtros, esperas y
 /// respuestas.
-fn preparar_mac(r: &mut Regs<Bus>, banda: u32, corte: u8) -> Result<(), Fallo> {
+pub(crate) fn preparar_mac(r: &mut Regs<Bus>, banda: u32, corte: u8, ajustes: &Ajustes) -> Result<(), Fallo> {
     let base = banda * SEGUNDA_BANDA;
     let d = |registro: u32| registro + base;
 
@@ -234,8 +252,10 @@ fn preparar_mac(r: &mut Regs<Bus>, banda: u32, corte: u8) -> Result<(), Fallo> {
 
     // Envío.
     r.quitar32(d(0x1_080c), 1 << 3);
-    r.poner_campo32(d(0x1_0e2c), 0x1f00_0000, 0x12);
-    r.poner_campo32(d(0x1_0e2c), 0x001f_0000, 0xe);
+    if ajustes.a {
+        r.poner_campo32(d(0x1_0e2c), 0x1f00_0000, 0x12);
+        r.poner_campo32(d(0x1_0e2c), 0x001f_0000, 0xe);
+    }
 
     // Protocolo: sin bucle interno, tiempos entre tramas y respuestas.
     let v = r.l32(d(0x1_1020));
@@ -252,7 +272,7 @@ fn preparar_mac(r: &mut Regs<Bus>, banda: u32, corte: u8) -> Result<(), Fallo> {
     r.quitar32(d(0x1_1008), 1 << 12);
     r.quitar32(d(0x1_0090), !0x1fcf);
     // El primer corte limita el subcanal de las respuestas.
-    if corte == 0 {
+    if ajustes.a && corte == 0 {
         r.poner_campo32(d(0x1_0090), 0xc0, 1);
     }
 
@@ -270,9 +290,9 @@ fn preparar_mac(r: &mut Regs<Bus>, banda: u32, corte: u8) -> Result<(), Fallo> {
     r.poner16(d(0x1_1514), 1 << 8);
 
     // Páginas reservadas para las respuestas con información del canal.
-    let pagina = PAGINAS_PLE + 2 + if banda == 0 { 0 } else { 107 };
+    let (pagina, paginas) = ajustes.canal_medido;
     r.poner_campo32(d(0x1_1810), 0x0fff, pagina);
-    r.poner_campo32(d(0x1_1810), 0x0fff_0000, 108);
+    r.poner_campo32(d(0x1_1810), 0x0fff_0000, paginas);
 
     // Qué subcanales usa cada ancho.
     let (registro, valor) = if banda == 0 { (0x1_0088, 0x1248) } else { (0x1_4088, 0x0012) };
@@ -280,12 +300,13 @@ fn preparar_mac(r: &mut Regs<Bus>, banda: u32, corte: u8) -> Result<(), Fallo> {
 
     // Transmisión: protección propia, plazos y largo de los agregados.
     let v = r.l32(d(0x1_0824));
-    r.e32(d(0x1_0824), (v & !(0xff00_0000 | 0x00fc_0000)) | 4 << 24 | 1 << 18 | 1 << 16);
+    let segundo = if ajustes.a { (0x00fc_0000, 1 << 18) } else { (0, 0) };
+    r.e32(d(0x1_0824), (v & !(0xff00_0000 | segundo.0)) | 4 << 24 | segundo.1 | 1 << 16);
     let v = r.l32(d(0x1_08e8));
     r.e32(d(0x1_08e8), (v & !0x7f) | 0x3f);
     let v = r.l8(d(0x1_0800));
     r.e8(d(0x1_0800), (v | 0x3) & !0x1c);
-    r.poner_campo32(d(0x1_0810), 0xff00_0000, 0x9e);
+    r.poner_campo32(d(0x1_0810), 0xff00_0000, ajustes.duracion_agregado);
 
     // Los informes del firmware vuelven a su cola.
     r.poner_campo32(d(0x1_0c0c), 0x7e00_0000, 0xa);
@@ -305,12 +326,12 @@ fn segunda_banda(r: &mut Regs<Bus>, corte: u8) -> Result<(), Fallo> {
     }
     precarga(r, 1);
     encender_mac(r, 1);
-    preparar_mac(r, 1, corte)?;
+    preparar_mac(r, 1, corte, &ajustes_8922a(1))?;
     r.poner32(0x0084, 0x300);
     Ok(())
 }
 
-fn avisos(r: &mut Regs<Bus>, tabla: &[(u32, u32, u32)], base: u32) {
+pub(crate) fn avisos(r: &mut Regs<Bus>, tabla: &[(u32, u32, u32)], base: u32) {
     for &(registro, quitar, poner) in tabla {
         let v = r.l32(registro + base);
         r.e32(registro + base, (v & !quitar) | poner);
@@ -324,8 +345,8 @@ pub fn preparar(r: &mut Regs<Bus>, corte: u8) -> Result<(), Fallo> {
     memoria(r)?;
     precarga(r, 0);
     control_de_flujo(r);
-    motores(r)?;
-    preparar_mac(r, 0, corte)?;
+    motores(r, PAGINAS_PLE)?;
+    preparar_mac(r, 0, corte, &ajustes_8922a(0))?;
     segunda_banda(r, corte)?;
 
     avisos(r, &AVISOS_MEMORIA, 0);

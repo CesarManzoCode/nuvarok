@@ -9,6 +9,7 @@
 mod carga;
 pub mod encendido;
 pub mod enlace;
+pub mod mac;
 
 use alloc::format;
 use alloc::string::String;
