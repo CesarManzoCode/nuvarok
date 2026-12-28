@@ -96,6 +96,12 @@ Las tres zonas protegidas de arriba.
 Nada se ha compilado ni probado en una gráfica.
 
 **Contesta `NoSoportado`:**
+- Fijar el ventilador (salvo pedir el automático, que es como está), el límite de consumo,
+  su lectura, el rango y los topes de los relojes. En `open-gpu-kernel-modules` 570.144 las
+  cabeceras de ventilador, temperatura y relojes (`ctrl2080fan.h`, `ctrl2080thermal.h`,
+  `ctrl2080clk.h`) no traen ninguna orden y `ctrl2080pmgr.h` solo da la identificación del
+  módulo; `PERF_RATED_TDP_SET_CONTROL` no fija vatios ni topes. Sin orden ni estructura
+  publicadas no se escribe nada.
 - Modos que necesiten DSC o HDMI FRL.
 - Frecuencia variable por HDMI o detrás de un concentrador MST; tampoco hay G-SYNC.
 - Sonido por MST o DVI. I²C con un monitor que no esté directo en un DisplayPort.
@@ -109,7 +115,8 @@ Nada se ha compilado ni probado en una gráfica.
 - H.264 partido en campos, con grupos de trozos, de más de 8 bits o que no sea 4:2:0, y trozos SP y SI.
 
 **No se hace y no se nota en la respuesta:**
-- Temperatura fuera de Turing, relojes, consumo y ventiladores: no salen en `medidas`.
+- Temperatura fuera de Turing, relojes, consumo y ventiladores: no salen en `medidas`, por lo
+  mismo: no hay orden publicada que los dé.
 - La colorimetría por DisplayPort no va en un paquete VSC.
 - Un concentrador que el firmware encendió con un solo monitor sigue así hasta apagarse.
 - La tabla de brillo del ACPI no se usa.
