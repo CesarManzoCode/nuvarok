@@ -151,8 +151,13 @@ impl Guardia {
         let lugar = ABIERTAS.iter().position(|a| {
             a.compare_exchange(ptr::null_mut(), puntero, Ordering::AcqRel, Ordering::Relaxed).is_ok()
         });
-        biblioteca::panico::al_morir(al_morir);
-        Ok(Guardia { compartido, hilo: Some(hilo), lugar, mapeo: Some(Rc::clone(mmio)) })
+        let avisada = biblioteca::panico::al_morir(al_morir) && lugar.is_some();
+        let guardia = Guardia { compartido, hilo: Some(hilo), lugar, mapeo: Some(Rc::clone(mmio)) };
+        if !avisada {
+            guardia.olvidar();
+            return Err(Falla::nueva("la guardia del ventilador no tiene lugar entre lo que corre ante un pánico"));
+        }
+        Ok(guardia)
     }
 
     /// El latido. `true` si por silencio ya lo había devuelto y hay que

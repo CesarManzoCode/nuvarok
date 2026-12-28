@@ -203,9 +203,7 @@ Textos, plazos, y agregar versiones de bloques.
   - Los relojes de la memoria y de la pantalla quedan en su máximo hasta que la pantalla avise cuándo
     cambiarlos; las curvas propias de reloj y voltaje (overdrive) no se tocan.
   - Perfiles, ventilador, límite de consumo y topes de reloj en las integradas: `NoSoportado`.
-  - La guardia del ventilador comparte con la de otros módulos el único aviso de pánico del programa
-    (`biblioteca::panico::al_morir`): con dos tarjetas de módulos distintos tomadas a la vez, solo una se
-    devuelve si el programa muere. Si el proceso se termina desde fuera no corre nada.
+  - Si el proceso se termina desde fuera, nadie devuelve el ventilador tomado.
 - **Video comprimido:**
   - JPEG a otro muestreo, progresivo o sin tablas: falla con su motivo.
   - Solo la primera instancia de VCN; VCN 2.5, 2.6, 4.0.3 y 5.0.1 (de centro de datos) no se manejan.

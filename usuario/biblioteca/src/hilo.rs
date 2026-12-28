@@ -147,7 +147,7 @@ pub fn creados() -> &'static AtomicUsize {
 
 /// `true` si algo del proceso puede volver a llamar a código que esté en el
 /// rango de direcciones dado: un destructor de `Local`, el manejador de avisos
-/// o la función de `panico::al_morir`.
+/// o una función de `panico::al_morir`.
 pub fn hay_llamadas_a(inicio: usize, fin: usize) -> bool {
     propios().destructores.iter().any(|d| (inicio..fin).contains(&d.load(Ordering::Acquire)))
         || avisos::registrado_en(inicio, fin)

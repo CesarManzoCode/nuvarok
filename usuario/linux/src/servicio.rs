@@ -111,7 +111,9 @@ fn armar_contexto(inicio: &mut nv::Inicio) -> Result<(), String> {
     {
         return Err(String::from("el contexto ya estaba iniciado"));
     }
-    nv::panico::al_morir(al_morir);
+    if !nv::panico::al_morir(al_morir) {
+        return Err(String::from("no quedan lugares para lo que corre ante un pánico"));
+    }
     Ok(())
 }
 

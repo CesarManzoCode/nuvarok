@@ -185,8 +185,10 @@ mismo código, las mismas variables y las mismas manijas:
   tomado quedan así: se terminan haciendo que sus hilos salgan.
 - Los rangos de reparo, los avisos y los puertos son de cada proceso.
 - Un pánico termina el proceso de quien lo tuvo y el primero, después de correr
-  lo registrado con `panico::al_morir(fn())`, que es donde el programa termina
-  los demás (sin tomar ningún `Mutex` ni reservar memoria).
+  todo lo registrado con `panico::al_morir(fn())` (hasta 16 funciones, en orden;
+  contesta `false` si no cabe), que es donde el programa termina los demás y un
+  módulo devuelve su aparato (sin tomar ningún `Mutex` ni reservar memoria). Un
+  módulo con una función ahí no se descarga.
 
 ### `dinamico`
 - Lo que el cargador dinámico le pasa a un programa enlazado con bibliotecas
