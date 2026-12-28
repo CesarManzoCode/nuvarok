@@ -104,8 +104,16 @@ pub const NOMBRE_CANAL_CATALOGO: &str = "catalogo";
 /// El recurso con que se le conceden sus puertos fijos a un IDE en modo
 /// compatible.
 pub const RECURSO_PUERTOS: &str = "puertos-disco";
+/// El que le concede las interrupciones 14 y 15.
+pub const RECURSO_INTERRUPCIONES: &str = "interrupciones-disco";
+/// Solo para leer al arrancar a qué líneas van esas dos; se cierra enseguida.
+pub const RECURSO_ACPI: &str = "acpi-disco";
 /// Los recursos que pide el servicio (`papel::RECURSO`).
-pub const RECURSOS: [(nv::interfaz::TipoRecurso, &str); 1] = [(nv::interfaz::TipoRecurso::PuertosEs, RECURSO_PUERTOS)];
+pub const RECURSOS: [(nv::interfaz::TipoRecurso, &str); 3] = [
+    (nv::interfaz::TipoRecurso::PuertosEs, RECURSO_PUERTOS),
+    (nv::interfaz::TipoRecurso::Interrupciones, RECURSO_INTERRUPCIONES),
+    (nv::interfaz::TipoRecurso::Acpi, RECURSO_ACPI),
+];
 
 /// Operaciones.
 pub mod operacion {

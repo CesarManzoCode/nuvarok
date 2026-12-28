@@ -254,12 +254,12 @@ impl Servicio {
     /// pone en marcha un hilo para cada uno. Los clientes se atienden cuando
     /// terminaron de arrancar.
     ///
-    /// `puertos`: el recurso con que se conceden los de un IDE en modo compatible.
+    /// `recursos`: los de `RECURSOS`, para un IDE en modo compatible.
     pub fn iniciar(
         canal: Canal,
         administrador: Canal,
         catalogo: Option<Arc<Catalogo>>,
-        puertos: Option<Recurso>,
+        recursos: Vec<(String, Recurso)>,
     ) -> Result<Servicio, (&'static str, Error)> {
         let puerto = Puerto::crear().map_err(|e| ("PuertoCrear", e))?;
         let energia = Self::oyente_de_energia(&puerto);
@@ -272,7 +272,7 @@ impl Servicio {
             let r = administrador.conectar();
             r.inspect_err(|e| eprintln!("disco: sin otra conexión con el administrador para {}: {} ({:?})", para, e.nombre(), e)).ok()
         };
-        let concesionario = puertos.and_then(|p| Some(Concesionario::nuevo(p, otra("los puertos de los IDE")?)));
+        let concesionario = Concesionario::nuevo(recursos, || otra("los puertos de los IDE"));
         let del_gestor = otra("lo que no es PCI");
         let publicador = otra("publicar funciones SDIO");
         let mut servicio = Servicio {
@@ -534,7 +534,7 @@ impl Servicio {
                 return Some(None);
             }
         };
-        let concesion = match Concesionario::toca(catalogo, e) {
+        let concesion = match Concesionario::toca(catalogo, e, &candidato.modulo) {
             Ok(toca) => self.concesionario.clone().filter(|_| toca),
             Err(f) => {
                 eprintln!("disco: {}: no se sabe si necesita puertos fuera de sus BAR: {}", e.nombre(), f);

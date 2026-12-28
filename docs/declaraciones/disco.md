@@ -27,7 +27,7 @@ ningún chip: eso es de los módulos de la familia `almacenamiento` de
 ## Qué hace y qué promete
 
 ### Arranque (`servicio.rs`)
-`disco::servir(canal, administrador, catalogo, puertos) -> i64` es todo el servicio; la llama
+`disco::servir(canal, administrador, catalogo, recursos) -> i64` es todo el servicio; la llama
 `main.rs` o el [anfitrion](anfitrion.md) ([E-045](../errores/E-045.md),
 [E-046](../errores/E-046.md)). De la lista del [administrador](administrador.md)
 toma los aparatos cuyo mejor candidato en el [catálogo](catalogo.md) es de la familia
@@ -41,9 +41,12 @@ catálogo no maneja ningún disco, y lo dice.
 - **Lo que no es PCI** (USB, SDIO, ACPI, virtio, VMBus) lo toma y lo sigue el gestor
   común de [controlador](controlador.md), al arrancar y en marcha. Los PCI siguen por el
   camino de siempre (2026-12-26).
-- **IDE en modo compatible** (`concesion.rs`): si el catálogo también tiene esa función
-  como `pci-puertos`, se le conceden los puertos fijos de los canales y ninguno más, del
-  recurso `puertos-disco`. Sin el recurso, el módulo arranca con lo que dan sus BAR.
+- **IDE en modo compatible** (`concesion.rs`): si el módulo que le toca también está en
+  el catálogo como `pci-puertos`, se le conceden los puertos fijos de los canales y las
+  interrupciones ISA 14 y 15, y nada más, de los recursos `puertos-disco` e
+  `interrupciones-disco`. A qué línea va cada una lo dice la MADT, que se lee al arrancar
+  con `acpi-disco`; ese recurso se cierra enseguida. Sin los recursos, el módulo arranca
+  con lo que dan sus BAR (2026-12-27).
 - **Funciones SDIO** (`ofrecidos.rs`): las que ofrece un lector de tarjetas se publican en
   el administrador y cada cliente se atiende en un hilo propio, que habla con la tarjeta.
   Al dormir se espera 2 s a que estén quietas.

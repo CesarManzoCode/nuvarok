@@ -14,6 +14,7 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use biblioteca::manija::Interrupcion;
 use biblioteca::{Aparato, Memoria};
 
 use crate::buses::acpi::{AparatoAcpi, PuertosEs};
@@ -27,6 +28,11 @@ pub trait Concesion: Send {
     fn puertos(&self, base: u16, cantidad: u16) -> Result<Box<dyn PuertosEs>, Fallo>;
     /// Los registros que están en la dirección física `base`.
     fn memoria(&self, base: u64, largo: u64) -> Result<Memoria, Fallo>;
+    /// La interrupción ISA `irq` (la de un canal IDE en modo compatible, que no es
+    /// la INTx de la función). Es solo de quien la pide.
+    fn interrupcion_isa(&self, irq: u8) -> Result<Interrupcion, Fallo> {
+        Err(Fallo::no_soportado(&alloc::format!("conceder la interrupción ISA {}", irq)))
+    }
     /// Si el equipo tiene la función PCI `fabricante:aparato`, para los que se
     /// configuran según el puente que tengan al lado.
     fn hay_pci(&self, _fabricante: u16, _aparato: u16) -> Result<bool, Fallo> {
