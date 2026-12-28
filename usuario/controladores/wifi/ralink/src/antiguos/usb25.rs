@@ -501,7 +501,6 @@ impl Circuito for Chip {
     fn filtrar(&mut self, f: &Filtrado) {
         let mut v = u16::from(!f.fcs_mal) << 1 | u16::from(!f.fcs_mal) << 2 | u16::from(!f.control) << 3;
         v |= u16::from(!f.monitor) << 4 | u16::from(!f.monitor && !f.punto) << 5 | 1 << 6;
-        v |= u16::from(!f.grupos) << 9;
         self.escribir(TXRX_CSR2, v);
     }
 
@@ -572,10 +571,6 @@ impl Circuito for Chip {
             self.esperando = 0;
         }
         l
-    }
-
-    fn hay_pendientes(&self) -> bool {
-        !self.vuelos.is_empty()
     }
 
     fn ausente(&self) -> bool {

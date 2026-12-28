@@ -232,7 +232,6 @@ pub fn filtrar(bus: &mut dyn Bus, f: &Filtrado) {
         | u32::from(!f.monitor) << 20
         | u32::from(!f.monitor && !f.punto) << 21
         | 1 << 22
-        | u32::from(!f.grupos) << 23
         | u32::from(!f.monitor && !f.control) << 25;
     bus.cambiar(TXRX_CSR0, 0x03ff_0000, v);
 }

@@ -62,16 +62,17 @@ pub struct Erp {
     pub intervalo: u16,
 }
 
+/// Qué deja pasar el chip. Las de grupo pasan siempre.
 #[derive(Clone, Copy, Default)]
 pub struct Filtrado {
     pub monitor: bool,
     pub punto: bool,
     pub fcs_mal: bool,
     pub control: bool,
-    pub grupos: bool,
 }
 
 /// Una trama por mandar.
+#[derive(Clone, Copy)]
 pub struct Salida<'a> {
     /// Cabecera 802.11 y cuerpo, sin FCS.
     pub trama: &'a [u8],
@@ -117,9 +118,6 @@ pub trait Circuito: Send {
     /// Deja la baliza que el chip repite, o la quita.
     fn baliza(&mut self, b: Option<&Salida<'_>>) -> Result<(), Fallo>;
     fn recoger(&mut self, numero: u32) -> Llegada;
-    fn hay_pendientes(&self) -> bool {
-        false
-    }
     fn ausente(&self) -> bool;
     fn fallo(&self) -> Option<String>;
     fn despertar_bus(&mut self) -> Result<(), Fallo> {

@@ -657,9 +657,6 @@ impl Circuito for Chip {
     fn filtrar(&mut self, f: &Filtrado) {
         let mut v = u32::from(!f.fcs_mal) << 1 | u32::from(!f.fcs_mal) << 2 | u32::from(!f.control) << 3;
         v |= u32::from(!f.monitor) << 4 | u32::from(!f.monitor && !f.punto) << 5 | 1 << 6;
-        if !self.es_2400 {
-            v |= u32::from(!f.grupos) << 9;
-        }
         self.pcie.escribir(RXCSR0, v);
     }
 
