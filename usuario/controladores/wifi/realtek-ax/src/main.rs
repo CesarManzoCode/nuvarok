@@ -1,6 +1,7 @@
 //! Módulo del wifi Realtek 802.11ax y 802.11be (familia `rtw89` de su
 //! firmware). Los 802.11ax (8852A, 8852B, 8852BT, 8852C y 8851B) son estación y
-//! punto de acceso; los 802.11be solo se reconocen.
+//! punto de acceso; el 8922A también; del 8922D solo se llega al firmware en
+//! marcha.
 
 #![no_std]
 #![no_main]
@@ -68,8 +69,8 @@ controlador::modulo! {
         Regla::pci(0x10ec, 0xb851).dato(4),
         Regla::pci(0x10ec, 0x8922).dato(5),
         Regla::pci(0x10ec, 0x892b).dato(5),
-        Regla::pci(0x10ec, 0x892d).dato(6),
-        Regla::pci(0x10ec, 0x882d).dato(6),
+        Regla::pci(0x10ec, 0x892d).dato(7),
+        Regla::pci(0x10ec, 0x882d).dato(7),
         Regla::pci(0x10ec, 0x895d).dato(6),
         Regla::usb(0x0411, 0x0312).interfaz_usb(0xff, 0xff, 0xff).dato(0),
         Regla::usb(0x056e, 0x4020).interfaz_usb(0xff, 0xff, 0xff).dato(0),
@@ -159,6 +160,8 @@ controlador::modulo! {
         "rtw89/rtw8922a_fw.bin",
         "rtw89/rtw8922d_fw-1.bin",
         "rtw89/rtw8922d_fw.bin",
+        "rtw89/rtw8922ds_fw-1.bin",
+        "rtw89/rtw8922ds_fw.bin",
     ],
     iniciar: iniciar,
 }

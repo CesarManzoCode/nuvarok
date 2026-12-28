@@ -4,6 +4,7 @@
 
 pub mod aparato;
 pub mod bios;
+pub mod chips;
 pub mod descubrimiento;
 pub mod memoria;
 pub mod registros;

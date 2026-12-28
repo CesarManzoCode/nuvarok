@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/sistema
 depende_de: [comun, biblioteca, nucleo, entorno, teclado, archivos, usuarios, ancla, configuracion, instalador, interprete, usb, entrada, disco, video, red, hora, sonido, bluetooth, politica-energia, respaldo, dibujo, distribuciones, linux, wifi, impresion, modem, buses]
 decisiones: [D-012, D-025, D-028, D-029, D-032, D-033, D-034, D-035, D-044, D-055, D-057, D-059]
-errores: [E-270, E-275, E-282, E-288, E-420]
+errores: [E-270, E-275, E-282, E-288, E-389, E-420]
 zonas_protegidas:
   - ruta: usuario/sistema/src/levantar.rs#montar_disco
     huella: ""
@@ -33,11 +33,17 @@ máquina se apaga. El contrato con los programas está en `entorno::sistema`.
   vínculos (no en las pruebas). Al volver a levantar
   lleva lo sucio al medio, termina todos los servicios a la vez ([E-275](../errores/E-275.md)) y desmonta
   todo lo que haya sobre el aparato USB, también lo montado por `ancla`.
+- **Emparejamientos de la red** (2026-12-28, escrito, sin compilar ni probar): con la
+  partición montada le da a [red](red.md) una conexión con `archivos` (no en las pruebas).
 - **Volúmenes de varios discos** (2026-12-27, escrito, sin compilar ni probar): con servicio
   `disco` lanza [capas](capas.md) en un grupo propio y le da al `ancla` una conexión. Al soltar
-  los servicios lo cierra después de desmontar. En modo de prueba no se lanza.
+  los servicios lo cierra después de desmontar. En modo de prueba no se lanza. Si cae
+  estando en uso, se levanta otra, hasta tres veces, y se le da al `ancla` sin tocar los
+  demás servicios ni la sesión; lo que se perdió se dice en la consola.
 - **Wi-Fi**: `base.wifi` es la conexión que da `inicio`. Al levantar, y con los directorios
-  puestos, le pasa a [wifi](wifi.md) una conexión con `archivos` para guardar las redes;
+  puestos, le pasa a [wifi](wifi.md) una conexión con `archivos` para guardar las redes y un
+  canal que atiende el hilo «equipo-wifi», que lee las variables de UEFI si se conecta una
+  tarjeta Intel en marcha;
   en modo de prueba, no.
 - **Disco que no sirve**: partición dañada, sin terminar de instalar o que no
   monta: se dice por qué y se elige seguir en memoria, reinstalar o reiniciar.
@@ -76,13 +82,27 @@ máquina se apaga. El contrato con los programas está en `entorno::sistema`.
   cualquier programa, también el intérprete. Con el disco montado le pasa además una conexión
   con `archivos` para guardar lo negado. Todo se pide sin esperar respuesta.
 - **Lo que pide el super sudo** (`concesiones.rs`, 2026-12-27, escrito, sin compilar ni
-  probar): `CANAL` `buses.entero`, `modem.entero` y `red`. El derecho es de la sesión, no del
+  probar): `CANAL` `buses.entero`, `modem.entero`, `camara.entero` y `red`. El derecho es de la sesión, no del
   programa ([E-420](../errores/E-420.md)): con la conexión de la sesión con [ancla](ancla.md)
   pide `VIGIA` de `aparatos`, que falla si no está abierto y da un canal que el ancla cierra
   al bajar, vencer o irse la sesión. Entonces, y al cerrar la sesión, `sistema` quita lo dado
-  (`REVOCAR` en `buses` y en [red](red.md), por una marca). Si la configuración deja
+  (`REVOCAR` en `buses`, en [red](red.md) y en [camara](camara.md), por una marca). Si la configuración deja
   `aparatos` sin proteger, se dan sin levantar nada. A la vez lleva 32; al pasarse quita la
   más vieja.
+- **Cámara detrás de la gráfica**: al levantar, si [video](video.md) ofrece el ISP de una
+  gráfica, `sistema` crea un canal, le da un extremo a `video` y el otro a
+  [camara](camara.md), que se arranca solo entonces. Su conexión con `video` es la única,
+  con la primera, que puede pedirlo. (2026-12-28, escrito, sin compilar ni probar.)
+- **Audio por el cable de la gráfica**: al levantar, si [video](video.md) ofrece la puerta del
+  sonido (gráficas que la necesitan, o una dedicada con sonido), `sistema` crea un canal y da un
+  extremo a `video` y el otro a [sonido](sonido.md). Si no la ofrece, a `sonido` no se le dice
+  nada, y se vuelve a preguntar cada vez que `video` avisa `GRAFICAS`; al volver a levantar los
+  servicios se da de nuevo. Su conexión con `sonido` es la de mando. (2026-12-28,
+  escrito, sin compilar ni probar.)
+- **Cámaras**: `CANAL` `camara` da una conexión a nombre de quien la pide, nunca la del
+  dueño ([E-389](../errores/E-389.md)). De cada programa se recuerda por cuenta de cuál
+  corre: el primero de quienes lo lanzaron que no sea el intérprete, las aplicaciones ni el
+  escritorio; esos tres hacen lo que se les pide, y su conexión va a nombre de ese.
 - **Programas**: cada uno recibe su `entorno::sesion` en el grupo de la sesión,
   con conexiones que ya llevan la identidad de la persona; si no se pudo
   identificar la de `ancla` o la de `configuracion`, la recibe muerta. Los
@@ -125,13 +145,20 @@ máquina se apaga. El contrato con los programas está en `entorno::sistema`.
 
 Las respuestas y el primer tamaño de la consola van por la misma cola que las teclas. El aplicador espera a que el principal tenga lugar. ([E-288](../errores/E-288.md); 2026-12-23, escrito, sin probar en la máquina real).
 
-Da a los programas la conexión con [entrada](entrada.md) (`CANAL` con `sesion::ENTRADA`).
+`CANAL` con `sesion::SONIDO` da una conexión con [sonido](sonido.md) solo para tocar.
+Da a los programas la conexión con [entrada](entrada.md) (`CANAL` con `sesion::ENTRADA`). Al levantar, con el disco montado, le da a `entrada` y a la familia
+`thunderbolt` de `buses` dónde guardar lo suyo (2026-12-28, escrito, sin probar).
 Da a los programas la conexión con [wifi](wifi.md) (`CANAL` con `sesion::WIFI`) y aplica las
 claves `wifi.*`. Lo mismo con los [módems](modem.md) (`sesion::MODEM` y `modem.*`; la de
 `CANAL` va sin PIN ni eSIM). `red` al lanzarse solo la reciben `linux.elf` y
 `distribuciones.elf`; los demás la piden con el super sudo, como el intérprete para descargar
 perfiles eSIM. Al volver `red.direccion` a automática no toca las direcciones fijas de las
 redes Wi-Fi ni el punto de acceso compartido.
+- Dentro de una máquina virtual le dice a [integracion](integracion.md) quién entra al
+  escritorio y le da sus conexiones con `archivos`.
+
+**Gráficas.** El aplicador lleva las claves `grafica.*` al servicio [video](video.md) por una
+conexión con mando; con todo de fábrica y sin nada fijado antes no le dice nada.
 
 **Teclado.** Las claves `teclado.*` llegan por el aplicador. Las teclas de la
 máquina las cumple un hilo aparte (`teclas.rs`), también con el escritorio
@@ -169,7 +196,16 @@ sin teclado ni ratón (de fábrica 0, nunca) y al suspender
 - a esa sesión no le da programas ni conexiones;
 - lo que escriba la consola se guarda sin mostrarse;
 - si el escritorio o el programa de la consola terminan, se atiende al abrir: no
-  vuelve la consola con la sesión abierta.
+  vuelve la consola con la sesión abierta;
+- si la cuenta activó entrar con huella, también abre su dedo (2026-12-28,
+  escrito, sin compilar ni probar). Es la entrada con huella de
+  [usuarios](usuarios.md) con el origen `consola`: los mismos intentos y
+  esperas que la contraseña, que sigue valiendo. La sesión que abre solo sirve
+  para comprobar y se cierra. La lectura va por una conexión propia; se cancela
+  al escribir la contraseña, al dormir y al abrir, y se pide al bloquear, al
+  fallar la contraseña, un segundo después de despertar y al teclear si ya no
+  había ninguna (venció o no coincidió). Sin haberla activado se pregunta una
+  vez por bloqueo (y con Esc) y no se dice nada.
 Sin instalación o sin [usuarios](usuarios.md) no hay contraseña y no se bloquea.
 
 Lo que falta: la inactividad no cuenta táctil ni mandos, y un programa que

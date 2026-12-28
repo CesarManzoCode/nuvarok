@@ -17,7 +17,7 @@ use controlador::familias::video::{
     AudioMonitor, BuferCreado, CambioPantalla, CambioPlano, Capacidades, CapacidadCodec, ClasePlano, Codificado, Codificar, Colorimetria,
     Comprobacion, ControladorVideo, Cuando, Decodificar, Donde, EnPantalla, Encendida, EstadoConector, EstadoMemoria, EstadoTrabajo, Forma,
     Formato, FormatoPixel, Giro, INICIO_CLIENTE, Medidas, Modo, Motor, Norma, Operacion2d, Parte, PedidoBufer, PedidoCodec, PedidoImportar, Perfil, Que2d, Reanudacion, Senal,
-    Suceso, Superficie, Zona2d,
+    Suceso, Superficie, Zona2d, LimitePotencia, Reloj, Ventilacion,
 };
 use controlador::modulo::Diario;
 use controlador::pci::irq::Vectores;
@@ -28,6 +28,7 @@ use nv::tiempo::Instante;
 
 use crate::arranque::{Arranque, Informe, atender_gsp, habilitar_aviso};
 use crate::base::Base;
+use crate::chip::VERSION;
 use crate::clientes::{Almacen, Clientes, Equipo};
 use crate::codec::{self, Salida, prueba};
 use crate::cola::{Compartido, Motores, PLAZO_US, Tipo};
@@ -107,6 +108,13 @@ fn argumento(texto: String) -> Fallo {
 
 fn falta(que: &str) -> Fallo {
     Fallo::no_soportado(&format!("{} no está: el detalle de la gráfica dice por qué", que))
+}
+
+/// Lo que pediría órdenes del RM que NVIDIA no publica para la versión de
+/// firmware del módulo: sus encabezados de ventilador, temperatura y relojes
+/// vienen sin ninguna.
+fn sin_orden_publica(que: &str) -> Fallo {
+    Fallo::no_soportado(&format!("{que}: NVIDIA no publica la orden del RM para el firmware {VERSION}"))
 }
 
 /// Lo que muestra el firmware, antes de tocar nada.
@@ -1263,6 +1271,31 @@ impl ControladorVideo for Nvidia {
         self.partes.energia.as_mut().ok_or_else(|| falta("el manejo de energía"))?.fijar_perfil(perfil)?;
         self.perfil = perfil;
         Ok(())
+    }
+
+    // Sin una orden publicada no se escribe nada: lo lleva el GSP.
+
+    fn fijar_ventilador(&mut self, como: &Ventilacion) -> Result<(), Fallo> {
+        match como {
+            Ventilacion::Automatica => Ok(()),
+            _ => Err(sin_orden_publica("gobernar el ventilador de la gráfica")),
+        }
+    }
+
+    fn limite_potencia(&mut self) -> Result<LimitePotencia, Fallo> {
+        Err(sin_orden_publica("leer el límite de consumo de la gráfica"))
+    }
+
+    fn fijar_limite_potencia(&mut self, _vatios: u32) -> Result<(), Fallo> {
+        Err(sin_orden_publica("cambiar el límite de consumo de la gráfica"))
+    }
+
+    fn rango_reloj(&mut self, _reloj: Reloj) -> Result<(u32, u32), Fallo> {
+        Err(sin_orden_publica("saber el rango de los relojes de la gráfica"))
+    }
+
+    fn fijar_reloj(&mut self, _reloj: Reloj, _minimo: u32, _maximo: u32) -> Result<(), Fallo> {
+        Err(sin_orden_publica("poner topes a los relojes de la gráfica"))
     }
 
     fn probar(&mut self, parte: Parte) -> Vec<Comprobacion> {

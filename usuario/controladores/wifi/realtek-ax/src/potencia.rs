@@ -119,6 +119,11 @@ impl Tablas {
     }
 
     /// La norma de un país en la banda (0 la de 2,4 GHz, 1 la de 5, 2 la de 6).
+    /// Si en 2,4 GHz el país sigue la norma de Estados Unidos.
+    pub fn es_fcc(&self, pais: [u8; 2]) -> bool {
+        self.norma(pais, 0) == 2
+    }
+
     fn norma(&self, pais: [u8; 2], banda: usize) -> u8 {
         if let Some(f) = self.normas.iter().find(|f| f[..2] == pais) {
             return f[2 + banda];
@@ -498,8 +503,11 @@ pub fn poner_be(r: &mut Regs<Bus>, t: &Tablas, s: &Sintonia, pedido: &Pedido, ma
         descuentos |= (t.tasa(canal.banda, 0, DESPLAZAMIENTO, indice, 0, 0) as u32 & 0xf) << (4 * lugar);
     }
     r.e32(0x0001_1a30 + paso, descuentos);
-    // La página 0x6c de la segunda banda base está 0x1000 más allá.
-    phy::poner_campo(r, 0x6c04 + 0x1000 * u32::from(mac), 0x3, u32::from(canal.forma(OFDM) != 0));
+    let ds = pedido.chip == Chip::R8922d;
+    if !ds {
+        // La página 0x6c de la segunda banda base está 0x1000 más allá.
+        phy::poner_campo(r, 0x6c04 + 0x1000 * u32::from(mac), 0x3, u32::from(canal.forma(OFDM) != 0));
+    }
 
     let (mut dir, mut de_tonos) = (0x0001_1fac + paso, 0x0001_2048 + paso);
     for cadenas in 0..2u8 {
@@ -512,6 +520,15 @@ pub fn poner_be(r: &mut Regs<Bus>, t: &Tablas, s: &Sintonia, pedido: &Pedido, ma
     // dB de referencia en el primer corte.
     let referencia = if pedido.corte == 0 { 64 } else { 0 };
     for cadena in [0, 0x100] {
+        // El 8922D: 16 dB de referencia en todos sus cortes, sin corrimiento
+        // del lazo, y el mismo «sin tope».
+        if ds {
+            r.poner_campo32(0x2_2528 + cadena, 0x1ff, 64);
+            r.poner_campo32(0x2_2528 + cadena, 0x3_fe00, 64);
+            r.poner_campo32(0x2_25a0 + cadena, 0x3ff0_0000, 0);
+            r.poner_campo32(0x2_251c + cadena, 0x001f_f000, 126);
+            continue;
+        }
         phy::poner_campo(r, 0xe628 + cadena, 0x1ff, referencia);
         phy::poner_campo(r, 0xe628 + cadena, 0x3_fe00, referencia);
         phy::poner_campo(r, 0xe6a0 + cadena, 0x3ff0_0000, 0x12);

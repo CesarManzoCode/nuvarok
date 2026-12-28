@@ -1,21 +1,26 @@
 //! Temperatura, ventilador y relojes, y poner en marcha una placa que no
 //! arrancó (tras dormir o en una secundaria). Registros y formatos: I-091.
 //!
-//! El ventilador sigue la curva del VBIOS y pasado el umbral va al máximo
-//! (`Termico`). Los relojes se cambian en `relojes`.
+//! El ventilador sigue la curva del VBIOS o lo que fije quien usa la máquina, y
+//! pasado el umbral va al máximo (`Termico`). Los relojes se cambian en `relojes`.
+
+mod guardia;
 
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use controlador::familias::video::Ventilacion;
 use controlador::pci::mmio::Registros;
-use controlador::{Fallo, espera};
+use controlador::{Causa, Fallo, espera};
 
 use crate::bios::dcb::{Dcb, Gpio, funcion};
 use crate::bios::guiones::{self, Soporte as _};
 use crate::bios::Bios;
 use crate::chip::{Chip, Familia};
 use crate::soporte::Soporte;
+
+use guardia::Guardia;
 
 /// Los umbrales si el VBIOS no dice otros, en grados.
 const PLENO: u32 = 90;
@@ -136,9 +141,14 @@ impl Ventilador {
         }
     }
 
-    fn poner(self, regs: &Registros, divisor: u32, porcentaje: u32) {
+    /// El ciclo que se escribe para `porcentaje`.
+    fn crudo(self, divisor: u32, porcentaje: u32) -> u32 {
         let c = (u64::from(divisor) * u64::from(porcentaje.min(100)) / 100) as u32;
-        self.escribir(regs, divisor, if self.invertido { divisor - c } else { c });
+        if self.invertido { divisor - c } else { c }
+    }
+
+    fn poner(self, regs: &Registros, divisor: u32, porcentaje: u32) {
+        self.escribir(regs, divisor, self.crudo(divisor, porcentaje));
     }
 
     /// Si el PWM toma lo que se le escribe. Lo deja al máximo o casi.
@@ -282,6 +292,48 @@ impl Curva {
     }
 }
 
+/// El ciclo que pide la curva del usuario a `t` milésimas: entre dos puntos se
+/// interpola, bajo el primero vale el primero y sobre el último va al 100.
+fn segun_puntos(puntos: &[(i32, u8)], t: i32) -> u32 {
+    let mut antes: Option<(i32, u8)> = None;
+    for &(temperatura, porciento) in puntos {
+        if t <= temperatura {
+            let Some((t0, p0)) = antes else { return u32::from(porciento) };
+            let tramo = i64::from(temperatura.saturating_sub(t0)).max(1);
+            let dentro = i64::from(t.saturating_sub(t0));
+            let p = i64::from(p0) + (i64::from(porciento) - i64::from(p0)) * dentro / tramo;
+            return p.clamp(0, 100) as u32;
+        }
+        antes = Some((temperatura, porciento));
+    }
+    100
+}
+
+/// Que lo pedido quepa en los ciclos que admite la tabla del VBIOS.
+fn comprobar(como: &Ventilacion, curva: &Curva) -> Result<(), Fallo> {
+    let mal = |texto: String| Err(Fallo::nuevo(Causa::Argumento, texto));
+    let admite = curva.minimo..=curva.maximo;
+    let fuera = |p: u8| {
+        mal(format!("el ventilador al {p} %: esta placa admite de {} a {} %", curva.minimo, curva.maximo))
+    };
+    match como {
+        Ventilacion::Automatica => Ok(()),
+        Ventilacion::Fija { porciento } if !admite.contains(&u32::from(*porciento)) => fuera(*porciento),
+        Ventilacion::Fija { .. } => Ok(()),
+        Ventilacion::Curva(puntos) => {
+            if puntos.is_empty() || puntos.windows(2).any(|p| p[0].0 >= p[1].0 || p[0].1 > p[1].1) {
+                return mal(String::from(
+                    "la curva del ventilador pide temperaturas en orden creciente y ciclos que no bajen",
+                ));
+            }
+            match puntos.iter().find(|p| !admite.contains(&u32::from(p.1))) {
+                Some(p) => fuera(p.1),
+                None => Ok(()),
+            }
+        }
+    }
+}
+
 /// Lo que se cambia el ciclo por vez.
 const PASO: u32 = 3;
 
@@ -307,6 +359,10 @@ pub struct Termico {
     ciego: bool,
     /// El ciclo que la curva pedía la vez anterior.
     pedido: u32,
+    /// Lo que fijó quien usa la máquina (nunca `Automatica`).
+    usuario: Option<Ventilacion>,
+    /// Se arma la primera vez que se fija.
+    guardia: Option<Guardia>,
 }
 
 /// Si en el PMU no hay ningún programa corriendo.
@@ -330,6 +386,8 @@ impl Termico {
             critico: false,
             ciego: false,
             pedido: 0,
+            usuario: None,
+            guardia: None,
         }
     }
 
@@ -352,6 +410,8 @@ impl Termico {
                 None => self.propio |= perdido,
             }
         }
+        // Lo que hubiera fijado se perdió; el servicio lo vuelve a poner.
+        self.soltar();
         self.antes = None;
         self.peligro = false;
         self.critico = false;
@@ -385,6 +445,79 @@ impl Termico {
         Ok(())
     }
 
+    /// Fija el ventilador, o lo devuelve a su automático. Se aplica en la
+    /// siguiente `mirar`.
+    pub fn fijar(&mut self, regs: &Registros, chip: &Chip, como: &Ventilacion) -> Result<(), Fallo> {
+        if matches!(como, Ventilacion::Automatica) {
+            self.usuario = None;
+            return Ok(());
+        }
+        let falta = |que: &str| Fallo::no_soportado(&format!("fijar el ventilador: {que}"));
+        if !self.con_ventilador {
+            return Err(falta("la placa no tiene línea de ventilador"));
+        }
+        let v = self.ventilador.ok_or_else(|| falta("su línea no es un PWM que el módulo sepa manejar"))?;
+        let curva = self.curva.as_ref().ok_or_else(|| {
+            falta("el VBIOS no trae la tabla que dice qué ciclos admite")
+        })?;
+        comprobar(como, curva)?;
+        if chip.familia >= Familia::Maxwell2 && !self.propio {
+            return Err(falta(
+                "lo lleva el programa del VBIOS en el PMU, al que no se le sabe pedir un valor; se puede desde \
+                 que el módulo lo toma, al encender el motor de gráficos",
+            ));
+        }
+        if temperatura(regs, chip).is_none() {
+            return Err(falta("no se puede leer la temperatura"));
+        }
+        if self.critico {
+            return Err(Fallo::nuevo(Causa::Rechazado, "la GPU está en su temperatura crítica: manda el cuidado del calor"));
+        }
+        let divisor = v.divisor(regs, chip, self.frecuencia);
+        if divisor == 0 {
+            return Err(falta("no se sabe el periodo de su PWM"));
+        }
+        if self.guardia.is_none() {
+            self.guardia = Some(Guardia::nueva(regs, v)?);
+        }
+        let antes = *self.antes.get_or_insert(v.leer(regs));
+        // Si el módulo todavía no lo llevaba, se comprueba que obedezca.
+        if !self.propio && self.usuario.is_none() && !v.obedece(regs, divisor) {
+            if antes.0 != 0 {
+                v.escribir(regs, antes.0, antes.1);
+            }
+            return Err(falta("su PWM no obedece lo que se le escribe"));
+        }
+        // Donde ya solo lo cuida el módulo (o no estaba puesto), soltarlo es al máximo.
+        let (d, c) = if self.propio || antes.0 == 0 { (divisor, v.crudo(divisor, 100)) } else { antes };
+        if let Some(g) = &self.guardia {
+            g.armar(d, c);
+        }
+        self.usuario = Some(como.clone());
+        Ok(())
+    }
+
+    /// Deja el ventilador en su rescate sin olvidar lo fijado: antes de algo
+    /// que puede tardar más que la guardia (reiniciar el chip).
+    pub fn pausar(&mut self) {
+        if let Some(g) = &self.guardia {
+            g.soltar();
+        }
+    }
+
+    /// Lo devuelve y olvida lo fijado: al dormir.
+    pub fn soltar(&mut self) {
+        self.pausar();
+        // Sin fijar nada más, la guardia se cierra.
+        self.guardia = None;
+        self.usuario = None;
+    }
+
+    /// Lo que hay fijado.
+    pub fn fijado(&self) -> Option<&Ventilacion> {
+        self.usuario.as_ref()
+    }
+
     fn poner(&mut self, regs: &Registros, chip: &Chip, porcentaje: u32) {
         let Some(v) = self.ventilador else { return };
         let divisor = v.divisor(regs, chip, self.frecuencia);
@@ -399,7 +532,10 @@ impl Termico {
     pub fn mirar(&mut self, regs: &Registros, chip: &Chip) -> Option<String> {
         // Si el ventilador lo lleva el módulo: desde que el PMU no lo cuida, y
         // antes de Maxwell 2 siempre que haya curva que seguir.
-        let lleva = self.propio || chip.familia < Familia::Maxwell2 && self.curva.is_some();
+        let lleva =
+            self.propio || chip.familia < Familia::Maxwell2 && (self.curva.is_some() || self.usuario.is_some());
+        // Se soltó por silencio: lo fijado se vuelve a poner abajo.
+        let callado = self.guardia.as_ref().is_some_and(Guardia::latir);
         let Some(t) = temperatura(regs, chip) else {
             if !lleva {
                 return None;
@@ -412,13 +548,17 @@ impl Termico {
         self.ciego = false;
         let grados = t / 1000;
         let segura = SEGURA.min(self.pleno - 10_000);
-        let mut aviso = None;
+        let mut aviso = callado
+            .then(|| String::from("el módulo dejó de atender un momento: el ventilador se había soltado"));
         if t >= self.critico_desde && !self.critico {
             self.critico = true;
             aviso = Some(format!("la GPU llegó a {grados} °C, su temperatura crítica"));
         } else if self.critico && t <= segura {
             self.critico = false;
             aviso = Some(format!("la GPU bajó a {grados} °C: ya no está en crítico"));
+        }
+        if self.critico && self.usuario.take().is_some() {
+            aviso = Some(format!("la GPU llegó a {grados} °C: se suelta lo fijado al ventilador, vuelve a automático"));
         }
         if t >= self.pleno && !self.peligro {
             self.peligro = true;
@@ -431,17 +571,27 @@ impl Termico {
             self.poner(regs, chip, 100);
             return aviso;
         }
-        let curva = lleva.then(|| self.curva.clone().unwrap_or_else(Curva::prudente));
-        let Some(curva) = curva else {
-            // Lo que había antes del peligro.
-            if let (Some((d, c)), Some(v)) = (self.antes.take(), self.ventilador)
-                && d != 0
-            {
-                v.escribir(regs, d, c);
-            }
-            return aviso;
+        let fijado = match &self.usuario {
+            Some(Ventilacion::Fija { porciento }) => Some(u32::from(*porciento)),
+            Some(Ventilacion::Curva(puntos)) => Some(segun_puntos(puntos, t)),
+            _ => None,
         };
-        self.pedido = curva.ciclo(grados, self.pedido);
+        self.pedido = match fijado {
+            Some(ciclo) => ciclo,
+            None => {
+                let curva = lleva.then(|| self.curva.clone().unwrap_or_else(Curva::prudente));
+                let Some(curva) = curva else {
+                    // Lo que había antes del peligro o de fijarlo.
+                    if let (Some((d, c)), Some(v)) = (self.antes.take(), self.ventilador)
+                        && d != 0
+                    {
+                        v.escribir(regs, d, c);
+                    }
+                    return aviso;
+                };
+                curva.ciclo(grados, self.pedido)
+            }
+        };
         let ahora = self.ciclo(regs).unwrap_or(100);
         if ahora.abs_diff(self.pedido) >= 2 {
             let siguiente = if self.pedido > ahora {

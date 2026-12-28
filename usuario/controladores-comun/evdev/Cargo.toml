@@ -1,0 +1,15 @@
+[package]
+name = "evdev"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Los códigos de evdev con que hablan algunos aparatos virtuales (virtio-input,
+# el teclado de Xen) y su traducción a teclas y botones.
+[lib]
+path = "src/lib.rs"
+test = false
+bench = false
+
+[dependencies]
+controlador = { path = "../../controlador" }

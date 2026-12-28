@@ -5,10 +5,10 @@
 //! - **Cámara completa** (UVC): `camaras`, controles y flujo, con los métodos de
 //!   `ControladorCamara`.
 //! - **Piezas de una cámara** (portátiles con procesador de imagen): el
-//!   receptor CSI-2 (`como_receptor`), el sensor por I²C (`como_sensor`) y quien
-//!   le da energía (`como_energia`) son aparatos distintos, con módulos
-//!   distintos. El servicio los junta por lo que dice el ACPI y los presenta
-//!   como una cámara más.
+//!   receptor CSI-2 (`como_receptor`), el sensor por I²C (`como_sensor`), su
+//!   motor de enfoque (`como_motor`) y quien le da energía (`como_energia`) son
+//!   aparatos distintos. El servicio los junta por lo que dice el ACPI y los
+//!   presenta como una cámara más.
 //! - **Sintonizador de TV** (`sintonizador`).
 //!
 //! # El flujo
@@ -31,6 +31,7 @@ use biblioteca::interfaz::{Paquete, mapeo};
 use crate::fallo::{Con, Fallo};
 use crate::familias::Comun;
 use crate::modulo::Familia;
+use crate::smbios::Equipo;
 
 /// La familia, para `modulo!`.
 pub struct Camara;
@@ -543,6 +544,8 @@ pub enum Suceso {
     Ts { frontal: u8, datos: Vec<u8> },
     /// Cambió la lista de cámaras o de frontales.
     Cambio,
+    /// Una tecla del mando a distancia, por su uso de HID.
+    Tecla { pagina: u16, uso: u16, presionada: bool },
 }
 
 pub trait ControladorCamara: Comun {
@@ -624,6 +627,24 @@ pub trait ControladorCamara: Comun {
         None
     }
 
+    fn como_motor(&mut self) -> Option<&mut dyn MotorEnfoque> {
+        None
+    }
+
+    /// Si da sucesos `Tecla`.
+    fn tiene_teclas(&self) -> bool {
+        false
+    }
+
+    /// Si sus cámaras van detrás de la gráfica (ISP4) y esperan su puerta.
+    fn quiere_puerta_isp(&self) -> bool {
+        false
+    }
+
+    /// La puerta al ISP, que llega después de arrancar el módulo; una nueva
+    /// reemplaza a la anterior.
+    fn dar_puerta_isp(&mut self, _puerta: Box<dyn PuertaIsp + Send>) {}
+
     fn sintonizador(&mut self) -> Option<&mut dyn Sintonizador> {
         None
     }
@@ -693,15 +714,38 @@ pub trait Receptor: Send {
     fn detener(&mut self, puerto: u8);
 }
 
+/// El motor de enfoque de un módulo de cámara: la bobina que mueve la lente.
+/// Otra pieza del mismo aparato del ACPI que el sensor, con su propia dirección.
+pub trait MotorEnfoque: Send {
+    /// La ruta en el ACPI de su sensor.
+    fn ruta(&self) -> String;
+    /// Con la energía del sensor ya puesta.
+    fn encender(&mut self) -> Result<(), Fallo>;
+    /// Posiciones de 0 (reposo) a `maximo`.
+    fn maximo(&self) -> u32;
+    fn posicion(&self) -> u32;
+    fn mover(&mut self, posicion: u32) -> Result<(), Fallo>;
+    /// Devuelve la lente al reposo sin golpes, antes de cortar la energía.
+    fn apagar(&mut self);
+}
+
 /// Quien gobierna la energía, el reloj y la luz de un sensor.
 pub trait EnergiaSensor: Send {
     /// Su ruta en el ACPI: la que un sensor nombra en `_DEP`.
     fn ruta(&self) -> String;
     /// Enciende reloj, alimentaciones y suelta el reinicio del sensor `hid`, en orden.
     fn encender(&mut self, hid: &str, reloj_hz: u32) -> Result<(), Fallo>;
-    fn apagar(&mut self);
+    /// Apaga lo del sensor `hid`; lo que otro sensor encendido comparte, queda.
+    fn apagar(&mut self, hid: &str);
     /// La luz indicadora de cámara en uso, si la tiene.
     fn luz(&mut self, si: bool);
+    /// La placa del equipo, antes del primer `encender`: de ella sale el cableado
+    /// que el ACPI no dice.
+    fn equipo(&mut self, _equipo: &Equipo) {}
+    /// Si por el cableado de la placa alimenta a `hid` aunque su `_DEP` no la nombre.
+    fn alimenta(&self, _hid: &str) -> bool {
+        false
+    }
 }
 
 // --- Sintonizadores de TV -------------------------------------------------------------------
@@ -816,4 +860,41 @@ pub trait Sintonizador: Send {
     /// Empieza a entregar el transporte en `Suceso::Ts`.
     fn empezar_ts(&mut self, frontal: u8) -> Result<(), Fallo>;
     fn parar_ts(&mut self, frontal: u8);
+}
+
+// --- La cámara detrás de la gráfica AMD -----------------------------------------------------
+
+/// Los registros del ISP4 que se pueden tocar por `PuertaIsp`, como
+/// desplazamientos en bytes dentro de la BAR de registros de la gráfica.
+pub const REGISTROS_ISP: core::ops::RangeInclusive<u32> = 0x6_0000..=0x6_29a4;
+
+/// Lo que la gráfica AMD ofrece para la cámara de su ISP4. El ISP no es un
+/// aparato PCI: está dentro de la gráfica, que es la dueña de sus registros, de
+/// su corriente, de su memoria y de la carga de su firmware. El sensor y el PHY
+/// los maneja el propio firmware del ISP. La cámara vive en otro servicio y la
+/// usa por un canal (`remoto::isp`).
+pub trait PuertaIsp {
+    /// Un registro de `REGISTROS_ISP`, con el ISP encendido.
+    fn leer(&self, registro: u32) -> Result<u32, Fallo>;
+    /// Varios de una vez: por un canal es una sola vuelta.
+    fn leer_varios(&self, registros: &[u32], valores: &mut [u32]) -> Result<(), Fallo> {
+        for (r, v) in registros.iter().zip(valores) {
+            *v = self.leer(*r)?;
+        }
+        Ok(())
+    }
+    fn escribir(&self, registro: u32, valor: u32) -> Result<(), Fallo>;
+    /// Pone los primeros `largo` bytes de la memoria en la GTT, coherentes con
+    /// el procesador, y da la dirección con que los ve el ISP, alineada a 32 KiB.
+    fn mapear(&mut self, memoria: &Memoria, largo: usize) -> Result<u64, Fallo>;
+    fn desmapear(&mut self, direccion: u64);
+    /// Deja el ISP listo para arrancar su firmware: `amdgpu/isp_4_1_1.bin`
+    /// cargado por el PSP, el ISP con corriente y sus relojes a 788 MHz, y el
+    /// módulo del sensor encendido (GPIO 85 de `AMDI0030:00`).
+    fn encender(&mut self) -> Result<(), Fallo>;
+    /// Detiene el procesador del ISP y deshace `encender`. Tras apagar el módulo
+    /// del sensor pasan 20 ms antes de encenderlo otra vez.
+    fn apagar(&mut self) -> Result<(), Fallo>;
+    /// La gráfica va a dormir: lo que tuviera cargado se pierde.
+    fn olvidar(&mut self) {}
 }

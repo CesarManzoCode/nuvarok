@@ -104,8 +104,12 @@ pub fn frecuencia_tsc() -> Option<u64> {
 /// En cada CPU, al arrancar y al volver de S3: lo que el anfitrión lleva por
 /// CPU.
 pub fn iniciar_cpu() {
-    if tipo() == Tipo::Kvm {
-        kvm::iniciar_cpu();
+    match tipo() {
+        Tipo::Kvm => kvm::iniciar_cpu(),
+        // Una vez, en la CPU de arranque: antes de enumerar el PCI y de nuevo
+        // al volver de S3, cuando los aparatos emulados reaparecen.
+        Tipo::Xen if crate::cpu::percpu::indice() == 0 => xen::desenchufar_emulados(),
+        _ => {}
     }
 }
 
@@ -138,4 +142,11 @@ fn pagina_hiperllamadas() -> Option<DirFisica> {
 fn pagina_para_anfitrion() -> Result<(DirFisica, *mut u8), comun::llamadas::Error> {
     let fisica = memoria::fisica::reservar_pagina_cero()?;
     Ok((fisica, memoria::fisica_a_virtual(fisica)))
+}
+
+/// Si el fallo de página de usuario en curso es de una página que el anfitrión
+/// está trayendo (`async-pf` de KVM), la espera y devuelve `true`. Con las
+/// interrupciones apagadas.
+pub fn esperar_pagina(cr2: u64) -> bool {
+    tipo() == Tipo::Kvm && kvm::esperar_pagina(cr2)
 }

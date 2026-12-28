@@ -19,7 +19,7 @@ use controlador::pci::{Dma, Registros};
 use controlador::{Causa, Fallo};
 use scsi::unidad::{Accion, Ejecutor, Rarezas, Resultado, Traslado, UnidadScsi};
 
-use crate::anfitrion::{Anfitrion, Modo};
+use crate::anfitrion::{Anfitrion, Modo, Qcom};
 use crate::aparato::{self, bandera, be32, descriptor, octeto};
 use crate::cola::{Cola, MAX_DATOS, RESPUESTA, Via};
 use crate::reg;
@@ -171,14 +171,14 @@ pub struct Ufs {
     firmware_ahit: u32,
     ida: bool,
     /// Si vino del ACPI: se devuelve después de soltar el anfitrión.
-    _acpi: Option<Box<dyn AparatoAcpi>>,
+    acpi: Option<Box<dyn AparatoAcpi>>,
 }
 
 impl Drop for Ufs {
     /// A un aparato ACPI nadie le corta el bus al soltarlo, como a los de PCI:
     /// se detiene aquí, antes de que su memoria sea de otro.
     fn drop(&mut self) {
-        if self._acpi.is_some() {
+        if self.acpi.is_some() {
             self.motor.anf.detener();
         }
     }
@@ -194,10 +194,15 @@ impl Ufs {
         acpi: Option<Box<dyn AparatoAcpi>>,
     ) -> Result<Ufs, Fallo> {
         let firmware_ahit = r.leer32(reg::AHIT);
-        let anf = Anfitrion::nuevo(r, sin_ahit, intel);
+        // De los que anuncia el ACPI solo se conocen los de Qualcomm.
+        let qcom = match &acpi {
+            Some(a) if a.hid().starts_with("QCOM") => Some(Qcom::leer(&r)?),
+            _ => None,
+        };
+        let anf = Anfitrion::nuevo(r, sin_ahit, intel || qcom.is_some(), qcom);
         let cola = Cola::nueva(&dma)?;
         let motor = Motor { anf, cola, dma, intel, modo: Modo::default(), recuperaciones: 0, hibernado: false };
-        let mut u = Ufs { motor, unidades: Vec::new(), novedades: Novedades::default(), diario, descripcion: String::new(), firmware_ahit, ida: false, _acpi: acpi };
+        let mut u = Ufs { motor, unidades: Vec::new(), novedades: Novedades::default(), diario, descripcion: String::new(), firmware_ahit, ida: false, acpi };
         u.motor.iniciar(&mut u.diario)?;
         u.reconocer()?;
         Ok(u)
@@ -452,10 +457,18 @@ impl Comun for Ufs {
             Ok(()) => self.motor.hibernado = true,
             Err(f) => notas.push(format!("el enlace no entró en hibern8: {}", f)),
         }
+        // A un aparato PCI lo apaga quien lo entregó; a este, nadie más.
+        if let Some(a) = &self.acpi {
+            self.motor.anf.detener();
+            let _ = a.fijar_energia(3);
+        }
         notas
     }
 
     fn reanudar(&mut self) -> Result<Reanudacion, Fallo> {
+        if let Some(a) = &self.acpi {
+            let _ = a.fijar_energia(0);
+        }
         // Al volver de dormir no se sabe qué conservó: se empieza de cero.
         self.motor.iniciar(&mut self.diario)?;
         self.motor.ssu(ACTIVO).map_err(|f| Fallo::protocolo(f.texto))?;

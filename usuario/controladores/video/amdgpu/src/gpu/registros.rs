@@ -7,7 +7,7 @@ use crate::interfaz::{Bloque, Bufer, R, Registros};
 use core::sync::atomic::{Ordering, fence};
 
 /// Un registro con su lugar.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Reg(pub Bloque, pub usize, pub u32);
 
 impl Reg {

@@ -72,7 +72,8 @@ con el lote, el motor y la última tarea que el motor marcó como cumplida
 ([D-035](../decisiones/D-035.md)).
 
 **Interfaz con las otras partes.** `Aceleracion::nueva(gpu, memoria)`, donde
-`gpu` implementa `aceleracion::Anillos` (`anillo(Motor) -> Option<&dyn Anillo>`);
+`gpu` implementa `aceleracion::Anillos` (`anillo(Motor) -> Option<&dyn Anillo>` y `generacion()`, que elige los sombreadores
+y los paquetes; `None` es Renoir o Cezanne);
 cada operación recibe `Equipo { anillos, memoria }`. `probar(gpu, memoria)` es
 lo que corre el servicio con `PROBAR`.
 
@@ -85,7 +86,10 @@ atajos, las pruebas.
   -mcpu=gfx90c` y desensamblando con `llvm-objdump -d`; la construcción de la
   imagen no ensambla nada. Al cambiar un sombreador se cambian las palabras, los
   registros que usa y, en `pm4.rs`, sus datos de usuario.
-- `cpu.rs`: cambia a la vez que los sombreadores.
+- `sombreadores_rdna.rs` (RDNA 1 y 2), `sombreadores_rdna3.rs` y `sombreadores_rdna4.rs`: las mismas cuentas y los mismos datos de
+  usuario que los de GCN 5, en ondas de 64, con su fuente comentada. Los datos de [I-123](../investigacion/externa/I-123.md).
+  Escritos el 2026-12-27, sin compilar ni probar.
+- `cpu.rs`: cambia a la vez que los sombreadores, los cuatro juegos.
 - `mod.rs#lote`: el orden entre motores.
 
 ## Dónde tener más cuidado

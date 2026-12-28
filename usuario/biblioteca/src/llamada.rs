@@ -1699,6 +1699,12 @@ pub fn aparato_reiniciar(aparato: Bruta) -> Result<(), Error> {
     sys!(Llamada::AparatoReiniciar, aparato as u64).nada()
 }
 
+/// Antes (`volvio` falso) y después de que el aparato se reinicie con sus propios
+/// registros: el núcleo guarda y repone su configuración PCI.
+pub fn aparato_reinicio_propio(aparato: Bruta, volvio: bool) -> Result<(), Error> {
+    sys!(Llamada::AparatoReinicioPropio, aparato as u64, volvio as u64).nada()
+}
+
 /// Cantidad de vectores disponibles en un modo de interrupción.
 pub fn aparato_capacidad_interrupciones(
     aparato: Bruta,

@@ -2,18 +2,18 @@
 id: video-atom
 tipo: declaracion
 capa: pieza
-codigo: usuario/controladores/video/amdgpu/src/atom
-depende_de: [biblioteca]
+codigo: usuario/controladores-comun/atom
+depende_de: [biblioteca, pantalla]
 decisiones: [D-011, D-017, D-029, D-035, D-045]
 errores: []
 zonas_protegidas:
-  - ruta: usuario/controladores/video/amdgpu/src/atom/interprete.rs#tabla
+  - ruta: usuario/controladores-comun/atom/src/interprete.rs#tabla
     huella: ""
     motivo: "Los topes (instrucciones, tiempo, anidamiento) y el rastro. Sin ellos una tabla que espera un registro que no cambia cuelga el servicio de video sin decir por qué."
-  - ruta: usuario/controladores/video/amdgpu/src/atom/instruccion.rs#instruccion
+  - ruta: usuario/controladores-comun/atom/src/instruccion.rs#instruccion
     huella: ""
     motivo: "El largo de cada instrucción. Un byte de más o de menos hace ejecutar datos como órdenes, y esas órdenes escriben registros de la pantalla."
-  - ruta: usuario/controladores/video/amdgpu/src/atom/ordenes.rs#enviar
+  - ruta: usuario/controladores-comun/atom/src/ordenes.rs#enviar
     huella: ""
     motivo: "Solo se envían parámetros a la revisión de tabla para la que están escritos; con otra, los mismos bytes piden otra cosa al transmisor o al reloj."
 ---
@@ -21,9 +21,9 @@ zonas_protegidas:
 # video-atom
 
 Lectura del BIOS de video (formato ATOM de AMD) e intérprete de sus tablas de
-órdenes, dentro de la pieza de video (`usuario/video`). Lo usan la pantalla y
-el resto del manejador. Lo aprendido del formato está en
-[I-049](../investigacion/externa/I-049.md).
+órdenes. Biblioteca que comparten los módulos de las gráficas AMD
+([ctl-video-amdgpu](ctl-video-amdgpu.md), ctl-video-radeon-gcn). Lo aprendido del
+formato está en [I-049](../investigacion/externa/I-049.md).
 
 ## Qué hace y qué promete
 
@@ -35,6 +35,8 @@ el resto del manejador. Lo aprendido del formato está en
   video, lo que el firmware se reserva de ella), `conectores()` (tipo,
   codificador, PHY, línea DDC, pin de conexión, capacidades), `pin_gpio()`,
   `pantalla()`, `smu()`, `integrado()` y `tabla_datos(indice)` para lo demás.
+  Lee también los conectores 1.4 y 1.5 y la memoria reservada 2.2, de las gráficas posteriores
+  ([I-087](../investigacion/externa/I-087.md)).
   Una revisión de tabla que no se conoce es un error con su número.
 - **Órdenes** (`ejecutar` y los envíos tipados: `codificador`, `transmisor`,
   `reloj_pixel`, `tiempos_crtc`, `encender_crtc`, `blanquear_crtc`,
@@ -43,6 +45,10 @@ el resto del manejador. Lo aprendido del formato está en
   las llamadas entre tablas, las esperas y la E/S indirecta. Los códigos de
   repetir, guardar y reponer registro no tienen formato conocido y son un
   error, no se saltan.
+- **Iniciar una tarjeta** (`iniciar_tarjeta`): la tabla de encendido, tras perder la energía.
+- **Transmisor:** con la revisión 1.7 dice además qué enlace de alta velocidad lo alimenta (`hpo`; las anteriores no lo
+  miran), y conoce la señal HDMI 2.1 (`ModoSenal::Frl`) y las acciones de luz del panel.
+- **Datos de pantalla** 4.1 a 4.5: relojes de referencia y si el BIOS puede poner los tiempos (`enciende_pantallas`).
 - **Nunca queda en un ciclo:** como máximo 4 000 000 de instrucciones, 5 s y
   16 tablas anidadas. El error trae las últimas 24 instrucciones con los
   registros que leyeron y escribieron (D-035).

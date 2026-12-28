@@ -63,6 +63,26 @@ pub struct Ordenes {
     secuencia: u8,
     por_registros: u8,
     contestadas: u8,
+    /// El firmware en marcha confirma por registros la salida del ahorro y la
+    /// red la recoge sola.
+    pub confirma_ahorro: bool,
+}
+
+/// Desde qué firmware cada chip confirma por registros que salió del ahorro.
+/// El 8922D lo atiende aparte, junto a lo demás de despertar.
+pub fn confirma_ahorro(chip: Chip, version: u32) -> bool {
+    let desde = match chip {
+        Chip::R8852b | Chip::R8852bt => 0x001d_7f00,
+        Chip::R8852c => 0x001b_8000,
+        Chip::R8922a => 0x0023_4c00,
+        _ => return false,
+    };
+    version >= desde
+}
+
+/// Los registros por los que se habla con el firmware.
+fn registros(chip: Chip) -> u32 {
+    if chip == Chip::R8852c || chip.es_be() { 0x7140 } else { 0x8140 }
 }
 
 /// Qué orden es.
@@ -106,8 +126,8 @@ impl Ordenes {
         palabras: u32,
         datos: [u32; 2],
     ) -> Result<[u32; 4], Fallo> {
-        let base = if chip == Chip::R8852c || chip.es_be() { 0x7140 } else { 0x8140 };
-        let (manda, llega) = (base + 0x20, base + 0x24);
+        let base = registros(chip);
+        let manda = base + 0x20;
         r.esperar8("esperar a que el firmware atienda la orden anterior", 5_000, manda, 0xff, 0)?;
         // Cabecera: función y largo en palabras, en los primeros 16 bits.
         let palabra0 = (datos[0] & !0xffff) | funcion | palabras << 8;
@@ -117,6 +137,34 @@ impl Ordenes {
         self.por_registros = self.por_registros.wrapping_add(1);
         r.poner_campo8(0x01f5, 0x0f, self.por_registros & 0x0f);
         r.e8(manda, 0x1);
+        self.recoger(r, base, funcion)
+    }
+
+    /// Una contestación que el firmware deja en los registros sin que se le
+    /// mandara orden por ellos; `funcion` es la que debe decir.
+    pub fn contestacion(&mut self, r: &mut Regs<Bus>, chip: Chip, funcion: u32) -> Result<[u32; 4], Fallo> {
+        let base = registros(chip);
+        let vuelta = self.recoger(r, base, funcion)?;
+        if vuelta[0] & 0x7f != funcion {
+            return Err(Fallo::protocolo(format!("el firmware contestó {:#010x} en lugar de {funcion:#x}", vuelta[0])));
+        }
+        Ok(vuelta)
+    }
+
+    /// Recoge la confirmación de que `macid` salió del ahorro.
+    pub fn confirmar_despertar(&mut self, r: &mut Regs<Bus>, chip: Chip, macid: u8) -> Result<(), Fallo> {
+        let vuelta = self.contestacion(r, chip, 0xd).con("confirmar la salida del ahorro")?;
+        if (vuelta[0] >> 16) != u32::from(macid) || vuelta[1] & 0xff != 0 {
+            return Err(Fallo::protocolo(format!(
+                "el firmware no salió del ahorro: contestó {:#010x} {:#010x}",
+                vuelta[0], vuelta[1],
+            )));
+        }
+        Ok(())
+    }
+
+    fn recoger(&mut self, r: &mut Regs<Bus>, base: u32, funcion: u32) -> Result<[u32; 4], Fallo> {
+        let llega = base + 0x24;
         let plazo = if r.via() == Via::Usb { 4_000 } else { 1_000_000 };
         let contestada = espera::hasta(plazo, || r.l8(llega) != 0);
         r.comprobar("esperar la contestación del firmware")?;

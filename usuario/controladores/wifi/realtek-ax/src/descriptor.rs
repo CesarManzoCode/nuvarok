@@ -84,7 +84,7 @@ impl Descriptor {
     /// se declaran aparte (solo lo mira el 8852C por PCIe).
     pub fn armar(&self, chip: Chip, via: Via, direcciones: u8, salida: &mut Vec<u8>) {
         if chip.es_be() {
-            self.armar_be(via, direcciones, salida);
+            self.armar_be(chip == Chip::R8922d, via, direcciones, salida);
             return;
         }
         let v1 = chip == Chip::R8852c;
@@ -156,8 +156,9 @@ impl Descriptor {
     }
 
     /// El descriptor de los 802.11be: ocho palabras de cuerpo y ocho de
-    /// información, con la tasa en doce bits.
-    fn armar_be(&self, via: Via, direcciones: u8, salida: &mut Vec<u8>) {
+    /// información, con la tasa en doce bits. El 8922D (`d`) mueve la cola, la
+    /// estación, el corte del agregado y la entrada de claves.
+    fn armar_be(&self, d: bool, via: Via, direcciones: u8, salida: &mut Vec<u8>) {
         let numero = self.cifrado.and_then(|c| c.numero);
         let mut cuerpo = [0u32; 8];
         // Con información de envío y, por PCIe, en su propia página. Donde el
@@ -171,14 +172,18 @@ impl Descriptor {
         if let Some(c) = self.cifrado {
             cuerpo[1] |= u32::from(c.indice & 3) << 16 | u32::from(c.tipo & 0x0f) << 12;
         }
-        cuerpo[2] = u32::from(self.macid) << 24
-            | si(self.indicador_tid, 23)
-            | u32::from(self.cola & 0x3f) << 17
+        let (estacion, indicador, cola) = if d { (22, 21, 15) } else { (24, 23, 17) };
+        cuerpo[2] = u32::from(self.macid) << estacion
+            | si(self.indicador_tid, indicador)
+            | u32::from(self.cola & 0x3f) << cola
             | si(self.agregar.is_some(), 14)
-            | si(self.cortar, 15)
+            | si(self.cortar && !d, 15)
             | u32::from(self.largo & 0x3fff);
         // La secuencia del equipo y, entre MLD, quién elige el enlace.
-        cuerpo[3] = u32::from(self.secuencia & 0x0fff) | si(self.mld, 12) | si(!self.mld || self.enlace_fijo, 13);
+        cuerpo[3] = u32::from(self.secuencia & 0x0fff)
+            | si(self.cortar && d, 14)
+            | si(self.mld, 12)
+            | si(!self.mld || self.enlace_fijo, 13);
         cuerpo[6] = si(self.mld, 13);
         if let Some(n) = numero {
             let n = n.to_le_bytes();
@@ -201,7 +206,7 @@ impl Descriptor {
         info[1] = u32::from(tramas) | u32::from(self.tasa_minima & 0x0fff) << 16;
         info[2] = u32::from(densidad & 0x7) << 18;
         if let Some(c) = self.cifrado {
-            info[2] |= 1 << 8 | u32::from(c.entrada);
+            info[2] |= 1 << if d { 10 } else { 8 } | u32::from(c.entrada);
         }
         info[4] = 1 << 31 | si(self.individual, 27);
 
@@ -216,6 +221,15 @@ impl Descriptor {
 /// las cuatro de acceso en dos canales.
 pub fn canal_de(chip: Chip, via: Via, cola: u8) -> u8 {
     let dos = via == Via::Usb && matches!(chip, Chip::R8852a | Chip::R8852c);
+    // El 8922D junta las colas de acceso de dos en dos y manda la alta con la
+    // gestión.
+    if chip == Chip::R8922d {
+        return match cola {
+            COLA_GESTION | COLA_ALTA => CANAL_GESTION,
+            0 | 1 => 0,
+            _ => 2,
+        };
+    }
     match cola {
         COLA_GESTION => CANAL_GESTION,
         COLA_GESTION_1 => CANAL_GESTION_1,

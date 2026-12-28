@@ -4,6 +4,7 @@
 //! `unidades.rs` lo presenta como `ControladorAlmacenamiento`.
 //! - `atapi`: las órdenes PACKET de una óptica o una cinta.
 //! - `multiplicador`: varios aparatos detrás de un puerto.
+//! - `fbs`: varios de esos aparatos a la vez.
 //! - `sueltas`: descarte, SMART, órdenes crudas y ahorro del enlace.
 //! - `caliente`: aparatos que llegan y se van.
 //!
@@ -74,6 +75,7 @@ use crate::rarezas::{self, Rarezas};
 
 pub mod atapi;
 pub mod caliente;
+pub mod fbs;
 pub mod multiplicador;
 pub mod sueltas;
 

@@ -15,9 +15,11 @@ use controlador::modulo::Diario;
 use controlador::{Avisos, Fallo};
 
 use crate::arranque::Marcha;
-use crate::d11::D11;
+use crate::d11::{D11, shm};
 use crate::firmware::Imagenes;
-use crate::fisica::PlacaG;
+use crate::agregacion::{Sesion, VENTANA};
+use crate::fisica::Placa;
+use crate::trama::{self, Radio};
 use crate::placa;
 use crate::punto::{CambioDeCanal, Punto};
 use crate::sprom::Sprom;
@@ -48,7 +50,7 @@ pub struct Conocida {
 pub struct Broadcom {
     pub d: D11,
     pub comun: placa::Comun,
-    pub placa_g: PlacaG,
+    pub placa_fisica: Placa,
     pub sprom: Sprom,
     pub imagenes: Imagenes,
     pub vectores: Vectores,
@@ -71,6 +73,10 @@ pub struct Broadcom {
     pub rts: Option<u16>,
     pub punto: Punto,
     pub cambio: Option<CambioDeCanal>,
+    /// Las sesiones de A-MPDU de envío.
+    pub sesiones: Vec<Sesion>,
+    /// Lo de la capa física que cambia la cabecera de envío y lo que se ofrece.
+    pub radio: Radio,
 
     /// Los motores DMA fallaron: se sigue por los puertos.
     pub usar_pio: bool,
@@ -91,18 +97,19 @@ impl Broadcom {
     pub fn nuevo(
         d: D11,
         comun: placa::Comun,
-        placa_g: PlacaG,
+        placa_fisica: Placa,
         sprom: Sprom,
         imagenes: Imagenes,
         vectores: Vectores,
         avisos: Avisos,
         diario: Diario,
+        radio: Radio,
     ) -> Broadcom {
         let nombre_del_chip = format!("Broadcom {}", d.chip.nombre());
         Broadcom {
             d,
             comun,
-            placa_g,
+            placa_fisica,
             sprom,
             imagenes,
             vectores,
@@ -122,6 +129,8 @@ impl Broadcom {
             rts: None,
             punto: Punto::nuevo(),
             cambio: None,
+            sesiones: Vec::new(),
+            radio,
             usar_pio: false,
             suspendido: false,
             caido: false,
@@ -141,7 +150,7 @@ impl Broadcom {
 
     fn sintonizar(&mut self, canal: u8) -> Result<(), Fallo> {
         let Some(m) = self.marcha.as_mut() else { return Ok(()) };
-        if m.fisica.canal != canal {
+        if m.fisica.canal() != canal {
             m.fisica.sintonizar(&self.d, canal)?;
         }
         Ok(())
@@ -157,7 +166,7 @@ impl Broadcom {
     /// La potencia a pedirle al chip: la menor entre la pedida, la del canal y
     /// la del enlace.
     fn potencia_deseada(&self) -> Option<i8> {
-        let canal = self.marcha.as_ref().map(|m| m.fisica.canal)?;
+        let canal = self.marcha.as_ref().map(|m| m.fisica.canal())?;
         let mhz = mhz_de(Banda::G2, canal)?;
         let de_region = self.region.canales.iter().find(|c| c.mhz == mhz).map(|c| c.potencia_max);
         let de_enlace = self.enlaces.iter().map(|(_, e)| e.potencia).filter(|p| *p > 0).min();
@@ -180,6 +189,7 @@ impl Broadcom {
         self.estaciones.clear();
         self.punto = Punto::nuevo();
         self.cambio = None;
+        self.sesiones.clear();
         self.filtro = Filtro::default();
         self.recorriendo = false;
     }
@@ -248,12 +258,11 @@ impl Broadcom {
     fn describir_estado(&self) -> String {
         if let Some(m) = &self.marcha {
             format!(
-                "encendida en el canal {}, microcódigo {}.{}, capa G rev {} con radio 2050 rev {}, {}",
-                m.fisica.canal,
+                "encendida en el canal {}, microcódigo {}.{}, {}, {}",
+                m.fisica.canal(),
                 m.version[0],
                 m.version[1],
-                m.fisica.rev,
-                m.fisica.radio_rev,
+                m.fisica.describir(),
                 m.transporte.nombre()
             )
         } else if self.caido {
@@ -286,6 +295,7 @@ impl Comun for Broadcom {
     fn suspender(&mut self) -> Vec<String> {
         let mut notas = Vec::new();
         if self.marcha.is_some() {
+            self.abandonar_retenidas();
             self.parar();
             self.olvidar();
             notas.push(String::from("núcleo 802.11 y cristal apagados"));
@@ -301,6 +311,7 @@ impl Comun for Broadcom {
             return Err(Fallo::ausente("la tarjeta Broadcom tras dormir"));
         }
         self.d.t.cristal(true)?;
+        placa::iniciar_pmu(&self.d.t, &self.d.chip)?;
         self.comun = placa::Comun::nuevo(&self.d.t, &self.d.chip)?;
         self.d.t.cristal(false)?;
         self.suspendido = false;
@@ -325,7 +336,8 @@ impl ControladorWifi for Broadcom {
             .filter_map(|n| mhz_de(Banda::G2, n))
             .map(|mhz| CanalChip { mhz, potencia_max, limites: 0 })
             .collect();
-        let banda = CapacidadesBanda { banda: Banda::G2, canales, tasas: 0x0FFF, ..CapacidadesBanda::default() };
+        let ht = self.con_ht().then(|| capacidad_ht(self.radio.cadenas));
+        let banda = CapacidadesBanda { banda: Banda::G2, canales, tasas: 0x0FFF, ht, ..CapacidadesBanda::default() };
         Capacidades {
             reparto: Reparto::Equipo,
             descarga: descarga::BALIZA,
@@ -336,8 +348,10 @@ impl ControladorWifi for Broadcom {
                 Combinacion { estaciones: 1, puntos: 0, total: 1, canales: 1 },
                 Combinacion { estaciones: 0, puntos: 1, total: 1, canales: 1 },
             ],
-            antenas_tx: 1,
-            antenas_rx: 1,
+            antenas_tx: self.radio.cadenas.count_ones() as u8,
+            antenas_rx: self.radio.cadenas.count_ones() as u8,
+            ventana_rx: if self.con_ht() { VENTANA } else { 0 },
+            ventana_tx: if self.con_ht() { VENTANA } else { 0 },
             hueco: 0,
             intentos_tasa: 2,
             mtu_maximo: 1500,
@@ -454,7 +468,22 @@ impl ControladorWifi for Broadcom {
         Ok(())
     }
 
-    fn fijar_antenas(&mut self, _tx: u8, rx: u8) -> Result<(), Fallo> {
+    fn fijar_antenas(&mut self, tx: u8, rx: u8) -> Result<(), Fallo> {
+        // La de envío, solo en las capas anteriores a N: en las demás esos bits
+        // dicen con qué cadenas se envía.
+        if !self.radio.n {
+            self.radio.antena = match tx & 3 {
+                1 => 0x0000,
+                2 => 0x0040,
+                _ => trama::FISICA_ANTENA_AUTO,
+            };
+            if self.marcha.is_some() {
+                for donde in [shm::FISICA_BALIZA, shm::FISICA_ACK, shm::FISICA_SONDA] {
+                    let v = self.d.leer_compartida(donde);
+                    self.d.escribir_compartida(donde, v & !trama::FISICA_ANTENA | self.radio.antena);
+                }
+            }
+        }
         self.antena = match rx & 3 {
             1 => Some(0),
             2 => Some(1),
@@ -516,6 +545,7 @@ impl ControladorWifi for Broadcom {
     fn quitar_estacion(&mut self, id: u16) -> Result<(), Fallo> {
         let Some(k) = self.estaciones.iter().position(|c| c.estacion.id == id) else { return Ok(()) };
         let c = self.estaciones.remove(k);
+        self.sesiones.retain(|s| s.estacion != id);
         if let Some(m) = self.marcha.as_mut() {
             for indice in 0..4 {
                 m.claves.quitar(&self.d, c.estacion.interfaz, Some(id), indice);
@@ -551,7 +581,16 @@ impl ControladorWifi for Broadcom {
         })
     }
 
-    fn vaciar(&mut self, _interfaz: u8, _tirar: bool) {
+    fn agregacion(&mut self, estacion: u16, tid: u8, que: AccionBa) -> Result<u16, Fallo> {
+        self.acuses_por_bloques(estacion, tid, que)
+    }
+
+    fn vaciar(&mut self, _interfaz: u8, tirar: bool) {
+        if tirar {
+            self.abandonar_retenidas();
+        } else {
+            self.soltar_retenidas();
+        }
         // Lo que ya está en las colas del chip no se puede retirar de a una: se
         // espera a que salga o a que agote sus reintentos.
         self.esperar_envios();
@@ -616,4 +655,19 @@ impl Drop for Broadcom {
             self.parar();
         }
     }
+}
+
+/// El elemento de capacidades de HT: 20 MHz, guarda corta solo al recibir, sin
+/// ahorro por antenas, A-MPDU de hasta 64 KiB y los MCS de las cadenas que hay.
+fn capacidad_ht(cadenas: u8) -> [u8; 26] {
+    let mut e = [0u8; 26];
+    e[0..2].copy_from_slice(&0x002Cu16.to_le_bytes());
+    // Exponente 3 y separación mínima 6.
+    e[2] = 3 | 6 << 2;
+    for flujo in 0..cadenas.count_ones().min(2) as usize {
+        e[3 + flujo] = 0xFF;
+    }
+    // El juego de envío es el mismo que el de recepción.
+    e[15] = 0x01;
+    e
 }

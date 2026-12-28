@@ -10,7 +10,7 @@ use biblioteca::Memoria;
 use biblioteca::sinc::Mutex;
 use controlador::buses::vmbus::{CanalVmbus, PaqueteVmbus, RangoVmbus, TramoMmio};
 use controlador::pci::dma::Fijada;
-use controlador::pci::{Tramo, Tramos};
+use controlador::pci::{Dma, Tramo, Tramos};
 use controlador::{Avisos, Causa, Fallo, espera};
 use nv::interfaz::mapeo;
 
@@ -296,6 +296,10 @@ impl CanalVmbus for Canal {
             self.bus.tomar().senalar(self.instancia, self.subindice)?;
         }
         Ok(())
+    }
+
+    fn dma(&self) -> Result<Dma, Fallo> {
+        Ok(self.bus.tomar().dma.clone())
     }
 
     fn completar(&self, transaccion: u64, datos: &[u8]) -> Result<(), Fallo> {

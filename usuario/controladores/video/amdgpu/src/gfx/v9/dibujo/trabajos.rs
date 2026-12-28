@@ -18,6 +18,7 @@ use super::cuadro::{self, Cuadro, Sombreado, Uso};
 use super::pm4::{self, Ordenes};
 use super::recursos::Zona;
 use super::sombreadores;
+use super::rdna::TRAMO_ANILLO;
 use super::{Grafica, escribir, estado, revisor};
 use crate::interfaz::{Bufer, Clase, EspacioGpu, Falla, MemoriaVideo, Motor, R, Valla};
 
@@ -26,6 +27,8 @@ use crate::interfaz::{Bufer, Clase, EspacioGpu, Falla, MemoriaVideo, Motor, R, V
 pub use controlador::familias::video::{FIN_CLIENTE, INICIO_CLIENTE};
 const LUGAR_INCLUIDOS: u64 = 0x10_0000;
 const LUGAR_RANURAS: u64 = 0x20_0000;
+/// Donde un cliente de RDNA 3 y 4 ve sus anillos de geometría.
+const LUGAR_ANILLOS: u64 = 0x100_0000;
 const PAGINA: u64 = 4096;
 
 /// Cada ranura guarda las órdenes de un trabajo y detrás sus tablas.
@@ -72,6 +75,9 @@ struct Ranura {
 struct Cliente {
     // Se suelta antes que la memoria que tiene mapeada.
     espacio: Option<Box<dyn EspacioGpu>>,
+    /// Por donde sus vértices pasan los atributos en RDNA 3 y 4, y su dirección
+    /// en ese espacio.
+    anillos: Option<(Box<dyn Bufer>, u64)>,
     mapas: Vec<Mapa>,
     ranuras: Vec<Ranura>,
     perdido: Option<Falla>,
@@ -80,6 +86,10 @@ struct Cliente {
 impl Cliente {
     fn vmid(&self) -> u32 {
         self.espacio.as_ref().map_or(0, |e| e.vmid())
+    }
+
+    fn anillos(&self) -> u64 {
+        self.anillos.as_ref().map_or(0, |&(_, direccion)| direccion)
     }
 
     fn vivo(&self) -> R<()> {
@@ -112,6 +122,7 @@ pub struct Dibujo {
     /// su memoria, así que no se suelta hasta que el motor vuelva.
     retenidos: Vec<Cliente>,
     incluidos: Rc<dyn Bufer>,
+    forma: estado::Forma,
     siguiente_trabajo: u64,
     siguiente_cliente: u32,
 }
@@ -123,6 +134,14 @@ fn ranuras(mem: &dyn MemoriaVideo, cuantas: usize) -> R<Vec<Ranura>> {
             Ok(Ranura { direccion: bufer.direccion(), bufer, trabajo: None })
         })
         .collect()
+}
+
+fn anillos(mem: &dyn MemoriaVideo, forma: &estado::Forma) -> R<Option<Box<dyn Bufer>>> {
+    let largo = forma.rdna.map_or(0, |r| r.largo_anillos());
+    if largo == 0 {
+        return Ok(None);
+    }
+    mem.reservar(Clase::Video, largo as usize, TRAMO_ANILLO as usize).map(Some)
 }
 
 fn comprobar_usos(usos: &[Uso], zonas: &[(Zona, bool, bool)]) -> R<()> {
@@ -147,14 +166,20 @@ impl Dibujo {
         if gpu.anillo(Motor::Graficos).is_none() {
             return Err(Falla::nueva("dibujo: el anillo de gráficos no está en marcha"));
         }
-        let servicio = Cliente { espacio: None, mapas: Vec::new(), ranuras: ranuras(mem, RANURAS_SERVICIO)?, perdido: None };
+        let forma = gpu.forma()?;
+        let anillos = anillos(mem, &forma)?.map(|b| {
+            let direccion = b.direccion();
+            (b, direccion)
+        });
+        let servicio = Cliente { espacio: None, anillos, mapas: Vec::new(), ranuras: ranuras(mem, RANURAS_SERVICIO)?, perdido: None };
         Ok(Dibujo {
             clientes: BTreeMap::from([(SERVICIO, servicio)]),
             en_vuelo: Vec::new(),
             resultados: BTreeMap::new(),
             caidos: Vec::new(),
             retenidos: Vec::new(),
-            incluidos: Rc::from(sombreadores::cargar(mem)?),
+            incluidos: Rc::from(sombreadores::cargar(mem, forma)?),
+            forma,
             siguiente_trabajo: 1,
             siguiente_cliente: SERVICIO + 1,
         })
@@ -177,6 +202,7 @@ impl Dibujo {
     /// Abre un cliente con un espacio vacío y devuelve su número.
     pub fn abrir(&mut self, gpu: &dyn Grafica, mem: &dyn MemoriaVideo) -> R<u32> {
         let mut ranuras = ranuras(mem, RANURAS)?;
+        let anillos = anillos(mem, &self.forma)?;
         let espacio = gpu.espacio_nuevo()?;
         // Fallos del dueño anterior de este VMID.
         gpu.fallos_de(espacio.vmid());
@@ -187,10 +213,18 @@ impl Dibujo {
             // ejecución: el CP pide las órdenes con ese permiso (E-205).
             espacio.mapear(r.direccion, &*r.bufer, false, true)?;
         }
+        if let Some(a) = &anillos {
+            espacio.mapear(LUGAR_ANILLOS, &**a, true, false)?;
+        }
+        let anillos = anillos.map(|a| (a, LUGAR_ANILLOS));
         let id = self.siguiente_cliente;
         self.siguiente_cliente += 1;
-        self.clientes.insert(id, Cliente { espacio: Some(espacio), mapas: Vec::new(), ranuras, perdido: None });
+        self.clientes.insert(id, Cliente { espacio: Some(espacio), anillos, mapas: Vec::new(), ranuras, perdido: None });
         Ok(id)
+    }
+
+    pub fn forma(&self) -> estado::Forma {
+        self.forma
     }
 
     fn cliente(&mut self, id: u32) -> R<&mut Cliente> {
@@ -269,22 +303,24 @@ impl Dibujo {
     /// Manda órdenes en crudo de un cliente. Se revisan y se copian: el cliente
     /// ya no las puede cambiar. En gráficos y cómputo parten de estado limpio.
     pub fn ordenar(&mut self, gpu: &dyn Grafica, mem: &dyn MemoriaVideo, id: u32, motor: Motor, palabras: &[u32]) -> R<u64> {
-        self.cliente(id)?.vivo()?;
+        let c = self.cliente(id)?;
+        c.vivo()?;
+        let anillos = c.anillos();
         if palabras.len() > PALABRAS_MAXIMAS {
             return Err(Falla::nueva(format!("dibujo: {} palabras en una orden y caben {}", palabras.len(), PALABRAS_MAXIMAS)));
         }
         // Se revisa la copia: el original puede estar en memoria del cliente.
         let palabras = palabras.to_vec();
-        revisor::revisar(motor, &palabras)?;
+        revisor::revisar(motor, &palabras, self.forma.rdna.as_ref())?;
         let mut o = Ordenes::nueva();
         match motor {
             Motor::Graficos => {
-                estado::limpiar_graficos(&mut o);
+                estado::limpiar_graficos(&mut o, self.forma, anillos);
                 o.palabras.extend_from_slice(&palabras);
-                estado::cerrar_graficos(&mut o);
+                estado::cerrar_graficos(&mut o, self.forma);
             }
             Motor::Computo => {
-                estado::limpiar_computo(&mut o);
+                estado::limpiar_computo(&mut o, self.forma);
                 o.palabras.extend_from_slice(&palabras);
                 estado::cerrar_computo(&mut o);
             }
@@ -300,8 +336,9 @@ impl Dibujo {
 
     fn mandar_cuadro(&mut self, gpu: &dyn Grafica, mem: &dyn MemoriaVideo, id: u32, cuadro: &Cuadro, incluidos: u64) -> R<u64> {
         let n = self.apartar(gpu, id)?;
-        let tablas = self.clientes[&id].ranuras[n].direccion + LARGO_ORDENES as u64;
-        let c = cuadro::componer(cuadro, incluidos, tablas)?;
+        let c = &self.clientes[&id];
+        let tablas = c.ranuras[n].direccion + LARGO_ORDENES as u64;
+        let c = cuadro::componer(cuadro, self.forma, incluidos, tablas, c.anillos())?;
         self.mandar(gpu, mem, id, n, Motor::Graficos, &c.ordenes, &c.tablas)
     }
 

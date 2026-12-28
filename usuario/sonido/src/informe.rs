@@ -30,6 +30,9 @@ pub fn generar(s: &Servicio) -> String {
         s.flujos.len(),
         s.lectores.len()
     );
+    for l in s.informe_grafica() {
+        let _ = writeln!(t, "{}", l);
+    }
     for c in &s.candidatos {
         let _ = writeln!(t, "candidato: {}", c);
     }

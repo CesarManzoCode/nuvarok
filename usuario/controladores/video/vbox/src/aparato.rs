@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 
 use biblioteca::{self as nv, Recurso};
 use controlador::buses::acpi::PuertosEs;
-use controlador::familias::video::{Encendida, EstadoConector, Formato, Modo, Reanudacion};
+use controlador::familias::video::{Encendida, EstadoConector, Formato, Modo, Reanudacion, Suceso};
 use controlador::{Causa, Con, Fallo};
 use video_marco::dispi::{self, Registros};
 use video_marco::{Bloque, Chip, Imagen, Mapeada, Vram, conector_virtual, encendida_virtual, modos_virtuales};
@@ -50,6 +50,8 @@ pub struct Vbox {
     vram: Vram,
     pantallas: Vec<Pantalla>,
     antes: dispi::Estado,
+    /// Las últimas pistas vistas, para avisar cuando cambia la ventana.
+    vistas: Option<Vec<Option<(u32, u32)>>>,
 }
 
 impl Vbox {
@@ -86,7 +88,7 @@ impl Vbox {
             return Err(Fallo::nuevo(Causa::NoSoportado, format!("ni HGSMI ni DISPI contestan (identificador {:#06x})", id)));
         }
         let vram = Vram::de_bar(&aparato, 0, desde, 0)?;
-        Ok(Vbox { aparato, dispi, ordenes, vram, pantallas: alloc::vec![Pantalla::default(); cuantas], antes })
+        Ok(Vbox { aparato, dispi, ordenes, vram, pantallas: alloc::vec![Pantalla::default(); cuantas], antes, vistas: None })
     }
 
     fn indice(&self, conector: u32) -> Result<usize, Fallo> {
@@ -181,6 +183,18 @@ impl Chip for Vbox {
         let pedido = self.pistas().and_then(|p| p.get(i).copied().flatten());
         let preferido = pedido.map(|(a, h)| (a & !7, h));
         Ok(Some(modos_virtuales((dispi::ANCHO_MAXIMO, dispi::ALTO_MAXIMO), self.vram.total(), preferido)))
+    }
+
+    /// El anfitrión no avisa que cambió su ventana: se le pregunta.
+    fn vigilar(&mut self) -> Vec<Suceso> {
+        let Some(ahora) = self.pistas() else { return Vec::new() };
+        if self.vistas.as_ref() == Some(&ahora) {
+            return Vec::new();
+        }
+        match self.vistas.replace(ahora) {
+            None => Vec::new(),
+            Some(_) => alloc::vec![Suceso::Conectores],
+        }
     }
 
     fn firmware(&self) -> Vec<Encendida> {

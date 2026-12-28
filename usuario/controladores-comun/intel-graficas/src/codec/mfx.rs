@@ -25,13 +25,27 @@ pub(crate) const fn mfx(grupo: u32, a: u32, b: u32) -> u32 {
     cabecera(2, grupo, a, b)
 }
 
+/// Los pozos que se encienden.
+pub(crate) const POZO_HCP: u32 = 1 << 8;
+pub(crate) const POZO_MFX: u32 = 1 << 9;
+
 /// Enciende el pozo de MFX (`mfx`) o el de HEVC desde gen 12.
 pub(crate) fn despertar_pozo(l: &mut Lote, chip: &Chip, mfx: bool) {
+    despertar_pozos(l, chip, if mfx { POZO_MFX } else { POZO_HCP });
+}
+
+/// Codificar con HCP o AVP usa los dos.
+pub(crate) fn despertar_pozos(l: &mut Lote, chip: &Chip, cuales: u32) {
     if chip.graficos >= 1200 {
-        let o = l.orden(MI_FORCE_WAKEUP, 2);
-        // El pozo que se pide y las dos máscaras.
-        o[1] = if mfx { 1 << 9 } else { 1 << 8 } | 1 << 24 | 1 << 25;
+        // Los que se piden y las dos máscaras.
+        l.orden(MI_FORCE_WAKEUP, 2)[1] = cuales | 1 << 24 | 1 << 25;
     }
+}
+
+/// Lo que lleva la palabra 1 de todo `VD_CONTROL_STATE` desde Meteor Lake: el
+/// remedio 16021867713 apaga un ahorro de reloj del VDBOX.
+pub(crate) fn sin_ahorro_de_reloj(chip: &Chip) -> u32 {
+    u32::from(chip.graficos >= 1270) << 1
 }
 
 /// `MFX_PIPE_MODE_SELECT` para decodificar (VLD, formato largo).

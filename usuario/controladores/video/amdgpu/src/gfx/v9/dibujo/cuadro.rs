@@ -6,6 +6,7 @@
 //! | Desde | Qué |
 //! |---|---|
 //! | 0x00 | descriptor del búfer de vértices (4 palabras) |
+//! | 0x10 | en RDNA 3 y 4, descriptor del anillo de atributos (4) |
 //! | 0x20 | muestreador (4) |
 //! | 0x40 | textura (8) |
 //! | 0x80 | matriz por columnas (16 `f32`) |
@@ -16,8 +17,9 @@ use alloc::format;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::estado;
+use super::estado::{self, SalidaColor};
 use super::pm4::{self, Ordenes, alta, baja};
+use super::rdna::{self, Rdna};
 use super::recursos::{self, LADO_MAXIMO, Textura, Zona};
 use super::registros::*;
 use super::sombreadores::{Incluido, Programa, ProgramaGfx9 as _};
@@ -43,6 +45,7 @@ pub struct Uso {
 }
 
 const TABLA_VERTICES: usize = 0x00;
+const TABLA_ANILLO: usize = 0x10;
 const TABLA_MUESTREADOR: usize = 0x20;
 const TABLA_TEXTURA: usize = 0x40;
 const TABLA_MATRIZ: usize = 0x80;
@@ -131,20 +134,21 @@ pub fn usos(cuadro: &Cuadro) -> R<Vec<Uso>> {
 }
 
 /// Traduce el cuadro. `incluidos` es la dirección de los sombreadores incluidos y
-/// `tablas`, la de la memoria donde se va a copiar `Compuesto::tablas`.
-pub fn componer(cuadro: &Cuadro, incluidos: u64, tablas: u64) -> R<Compuesto> {
-    let mut c = Compositor { ordenes: Ordenes::nueva(), tablas: Vec::new(), base: tablas, incluidos, cuadro };
-    estado::limpiar_graficos(&mut c.ordenes);
-    estado::destino(&mut c.ordenes, &cuadro.destino);
+/// `tablas`, la de la memoria donde se va a copiar `Compuesto::tablas`; `anillos`,
+/// la de los anillos de RDNA, si los lleva.
+pub fn componer(cuadro: &Cuadro, forma: estado::Forma, incluidos: u64, tablas: u64, anillos: u64) -> R<Compuesto> {
+    let mut c = Compositor { ordenes: Ordenes::nueva(), tablas: Vec::new(), base: tablas, incluidos, anillos, forma, cuadro };
+    estado::limpiar_graficos(&mut c.ordenes, forma, anillos);
+    estado::destino(&mut c.ordenes, forma, &cuadro.destino);
     if let Some(p) = &cuadro.profundidad {
         let zona = Zona::nueva(p.direccion, 0);
-        estado::profundidad(&mut c.ordenes, zona, cuadro.destino.ancho, cuadro.destino.alto);
+        estado::profundidad(&mut c.ordenes, forma, zona, cuadro.destino.ancho, cuadro.destino.alto);
     }
     c.limpiar()?;
     for d in &cuadro.dibujos {
         c.dibujar(d)?;
     }
-    estado::cerrar_graficos(&mut c.ordenes);
+    estado::cerrar_graficos(&mut c.ordenes, forma);
     Ok(Compuesto { ordenes: c.ordenes.palabras, tablas: c.tablas })
 }
 
@@ -153,6 +157,8 @@ struct Compositor<'a> {
     tablas: Vec<u32>,
     base: u64,
     incluidos: u64,
+    anillos: u64,
+    forma: estado::Forma,
     cuadro: &'a Cuadro,
 }
 
@@ -205,14 +211,16 @@ impl Compositor<'_> {
         self.dibujar(&d)
     }
 
-    fn tabla(&mut self, d: &Llamada, paso: u32, textura: Option<&Textura>, propios: &[Recurso]) -> R<u64> {
+    /// `parametros`: los que exporta el programa de vértices.
+    fn tabla(&mut self, d: &Llamada, paso: u32, textura: Option<&Textura>, propios: &[Recurso], parametros: u8) -> R<u64> {
+        let forma = self.forma;
         let mut largo = TABLA_PROPIOS;
         let mut valores: Vec<(u32, Vec<u32>)> = Vec::new();
         for r in propios {
             let v = match &r.valor {
-                ValorRecurso::Bufer { zona, paso } => recursos::bufer(*zona, *paso)?.to_vec(),
-                ValorRecurso::Textura(s) => recursos::textura(s)?.to_vec(),
-                ValorRecurso::Muestreador { filtro, borde } => recursos::muestreador(*filtro, *borde).to_vec(),
+                ValorRecurso::Bufer { zona, paso } => recursos::bufer(forma, *zona, *paso)?.to_vec(),
+                ValorRecurso::Textura(s) => recursos::textura(forma, s)?.to_vec(),
+                ValorRecurso::Muestreador { filtro, borde } => recursos::muestreador(forma, *filtro, *borde).to_vec(),
                 ValorRecurso::Direccion(z) => vec![baja(z.direccion), alta(z.direccion)],
                 ValorRecurso::Constantes(c) => c.clone(),
             };
@@ -227,12 +235,16 @@ impl Compositor<'_> {
             valores.push((r.desplazamiento, v));
         }
         let t = self.apartar(largo as usize);
+        let anillos = self.anillos;
         let tabla = &mut self.tablas[t..];
         let mut poner = |byte: usize, v: &[u32]| tabla[byte / 4..][..v.len()].copy_from_slice(v);
-        poner(TABLA_VERTICES, &recursos::bufer(d.vertices, paso)?);
+        poner(TABLA_VERTICES, &recursos::bufer(forma, d.vertices, paso)?);
+        if let Some(r) = forma.rdna.as_ref().filter(|r| r.con_anillos()) {
+            poner(TABLA_ANILLO, &rdna::recursos::anillo(r, anillos, parametros));
+        }
         if let Some(x) = textura {
-            poner(TABLA_MUESTREADOR, &recursos::muestreador(x.filtro, x.borde));
-            poner(TABLA_TEXTURA, &recursos::textura(&x.superficie)?);
+            poner(TABLA_MUESTREADOR, &recursos::muestreador(forma, x.filtro, x.borde));
+            poner(TABLA_TEXTURA, &recursos::textura(forma, &x.superficie)?);
         }
         poner(TABLA_MATRIZ, &d.matriz.map(f32::to_bits));
         poner(TABLA_COLOR, &d.color.map(f32::to_bits));
@@ -244,31 +256,42 @@ impl Compositor<'_> {
 
     fn dibujar(&mut self, d: &Llamada) -> R<()> {
         let Some(recorte) = self.recorte(d) else { return Ok(()) };
-        let incluido = |i: Incluido| i.programa(self.incluidos);
+        let incluido = |i: Incluido| i.programa(self.forma, self.incluidos);
         let (vertices, pixeles, tabla) = match &d.sombreado {
             Sombreado::Color => {
                 let p = (incluido(Incluido::Vertices), incluido(Incluido::Color));
-                (p.0, p.1, self.tabla(d, LARGO_VERTICE, None, &[])?)
+                (p.0, p.1, self.tabla(d, LARGO_VERTICE, None, &[], p.0.parametros)?)
             }
             Sombreado::Textura(t) => {
                 let p = (incluido(Incluido::Vertices), incluido(Incluido::Textura));
-                (p.0, p.1, self.tabla(d, LARGO_VERTICE, Some(t), &[])?)
+                (p.0, p.1, self.tabla(d, LARGO_VERTICE, Some(t), &[], p.0.parametros)?)
             }
             Sombreado::TexturaAlfa(t) => {
                 let p = (incluido(Incluido::Vertices), incluido(Incluido::TexturaAlfa));
-                (p.0, p.1, self.tabla(d, LARGO_VERTICE, Some(t), &[])?)
+                (p.0, p.1, self.tabla(d, LARGO_VERTICE, Some(t), &[], p.0.parametros)?)
             }
-            Sombreado::Propios(p) => (p.vertices, p.pixeles, self.tabla(d, p.paso_vertices, p.textura.as_ref(), &p.recursos)?),
+            Sombreado::Propios(p) => {
+                let tabla = self.tabla(d, p.paso_vertices, p.textura.as_ref(), &p.recursos, p.vertices.parametros)?;
+                (p.vertices, p.pixeles, tabla)
+            }
         };
-        self.programas(&vertices, &pixeles, tabla);
+        let rdna = self.forma.rdna;
+        match &rdna {
+            Some(r) => rdna::estado::programas(&mut self.ordenes, r, &vertices, &pixeles, tabla),
+            None => self.programas(&vertices, &pixeles, tabla),
+        }
         self.salida(d, pixeles.descarta);
         self.ventana(d)?;
         let o = &mut self.ordenes;
         const SIN_DESPLAZAR: u32 = 1 << 31;
         let r = recorte;
-        o.contexto(SC_RECORTE0, &[r.x | r.y << 16 | SIN_DESPLAZAR, (r.x + r.ancho) | (r.y + r.alto) << 16]);
+        match &rdna {
+            Some(k) => rdna::estado::recorte(o, k, r.x, r.y, r.ancho, r.alto),
+            None => o.contexto(SC_RECORTE0, &[r.x | r.y << 16 | SIN_DESPLAZAR, (r.x + r.ancho) | (r.y + r.alto) << 16]),
+        }
 
-        o.usuario_indice(VGT_TIPO_INDICE, 2, if d.ancho_indice == AnchoIndice::Bits16 { 0 } else { 1 });
+        let tipo_indice = rdna.map_or(VGT_TIPO_INDICE, |k: Rdna| k.tabla.lugar.vgt_tipo_indice);
+        o.usuario_indice(tipo_indice, 2, if d.ancho_indice == AnchoIndice::Bits16 { 0 } else { 1 });
         o.paquete(pm4::REPETICIONES, &[1]);
         let caben = u32::try_from(d.indices.largo / d.ancho_indice.bytes()).unwrap_or(u32::MAX);
         const INDICES_POR_DMA: u32 = 0;
@@ -326,10 +349,7 @@ impl Compositor<'_> {
             Mezcla::Recta => mezcla((ALFA, UNO_MENOS_ALFA), (UNO, UNO_MENOS_ALFA)),
             Mezcla::Suma => mezcla((UNO, UNO), (UNO, UNO)),
         };
-        let o = &mut self.ordenes;
-        o.contexto(CB_MEZCLA0, &[m]);
-        o.contexto(CB_MASCARA_DESTINO, &[if d.escribir_color { 0xF } else { 0 }, 0xF]);
-
+        let mascara = if d.escribir_color { 0xF } else { 0 };
         // Escribir sin prueba también exige la prueba encendida: pasa siempre.
         let z = if d.prueba.is_some() || d.escribir_z {
             1 << 1 | u32::from(d.escribir_z) << 2 | (d.prueba.unwrap_or(Comparacion::Siempre) as u32) << 4
@@ -342,23 +362,29 @@ impl Compositor<'_> {
         const COPIAR: u32 = 0xCC << 16;
         const Z_TEMPRANA_LUEGO_TARDIA: u32 = 1 << 4;
         const DB_SIN_CUADROS_DOBLES: u32 = 1 << 15;
-        o.contexto(
-            DB_CONTROL_PROFUNDIDAD,
-            &[
-                z,
-                1 << 16,
-                SIN_CUADROS_DOBLES | MODO_NORMAL | COPIAR,
-                Z_TEMPRANA_LUEGO_TARDIA | u32::from(descarta) << 6 | DB_SIN_CUADROS_DOBLES,
-            ],
-        );
-        debug_assert!(DB_CONTROL_SOMBREADOR == DB_CONTROL_PROFUNDIDAD + 3);
         let caras = match d.descarte {
             Descarte::Ninguno => 0,
             Descarte::Frontales => 1,
             Descarte::Traseras => 2,
         };
-        // Frontal: sentido del reloj. Los dos lados se rellenan como triángulos.
-        o.contexto(SU_MODO, &[caras | 1 << 2 | 2 << 5 | 2 << 8]);
+        let salida = SalidaColor {
+            mezcla: m,
+            mascara,
+            control_color: SIN_CUADROS_DOBLES | MODO_NORMAL | COPIAR,
+            profundidad: z,
+            control_sombreador: Z_TEMPRANA_LUEGO_TARDIA | u32::from(descarta) << 6 | DB_SIN_CUADROS_DOBLES,
+            // Frontal: sentido del reloj. Los dos lados se rellenan como triángulos.
+            caras: caras | 1 << 2 | 2 << 5 | 2 << 8,
+        };
+        let o = &mut self.ordenes;
+        if let Some(r) = &self.forma.rdna {
+            return rdna::estado::salida(o, r, &salida);
+        }
+        o.contexto(CB_MEZCLA0, &[salida.mezcla]);
+        o.contexto(CB_MASCARA_DESTINO, &[salida.mascara, 0xF]);
+        o.contexto(DB_CONTROL_PROFUNDIDAD, &[salida.profundidad, 1 << 16, salida.control_color, salida.control_sombreador]);
+        debug_assert!(DB_CONTROL_SOMBREADOR == DB_CONTROL_PROFUNDIDAD + 3);
+        o.contexto(SU_MODO, &[salida.caras]);
     }
 
     fn ventana(&mut self, d: &Llamada) -> R<()> {
@@ -385,8 +411,7 @@ impl Compositor<'_> {
         }
         let (sx, sy) = (v.ancho / 2.0, v.alto / 2.0);
         let (tx, ty) = (v.x + sx, v.y + sy);
-        let o = &mut self.ordenes;
-        o.contexto(CL_VENTANA, &[sx, tx, sy, ty, v.z_lejos - v.z_cerca, v.z_cerca].map(f32::to_bits));
+        let escalas = [sx, tx, sy, ty, v.z_lejos - v.z_cerca, v.z_cerca].map(f32::to_bits);
         // Banda de guarda: hasta dónde se pinta fuera de la ventana sin partir el
         // triángulo, dentro de los 16 bits que tiene una posición con signo.
         const POSICION_MAXIMA: f32 = 32767.0;
@@ -394,9 +419,17 @@ impl Compositor<'_> {
             let t = if t < 0.0 { -t } else { t };
             (POSICION_MAXIMA - t) / s
         };
+        let bandas = [banda(ty, sy), 1.0, banda(tx, sx), 1.0].map(f32::to_bits);
+        let o = &mut self.ordenes;
+        if let Some(r) = &self.forma.rdna {
+            let (menor, mayor) = if v.z_cerca <= v.z_lejos { (v.z_cerca, v.z_lejos) } else { (v.z_lejos, v.z_cerca) };
+            rdna::estado::ventana(o, r, escalas, [menor, mayor].map(f32::to_bits), bandas);
+            return Ok(());
+        }
+        o.contexto(CL_VENTANA, &escalas);
         // Centro de píxel en el medio, redondeo al par, 8 bits de fracción.
         let vertice = 1 | 2 << 1 | 5 << 3;
-        o.contexto(SU_VERTICE, &[vertice, banda(ty, sy).to_bits(), 1f32.to_bits(), banda(tx, sx).to_bits(), 1f32.to_bits()]);
+        o.contexto(SU_VERTICE, &[vertice, bandas[0], bandas[1], bandas[2], bandas[3]]);
         Ok(())
     }
 }

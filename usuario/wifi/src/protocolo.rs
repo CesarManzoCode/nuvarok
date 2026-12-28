@@ -73,6 +73,14 @@ pub mod operacion {
     pub const FIJAR_AJUSTES: u32 = 24;
     /// → `Panel`: lo que cabe en un indicador, en una sola pregunta.
     pub const PANEL: u32 = 25;
+    /// `u32`: con el equipo dormido, no hacer caso de la red (0) o que lo despierte un
+    /// paquete mágico (1), en las tarjetas que saben.
+    pub const DESPERTAR: u32 = 26;
+    /// → `u32` del ahorro y `u32` de `DESPERTAR`: lo puesto para todas las tarjetas.
+    pub const PREFERENCIAS: u32 = 27;
+    /// Un canal por el que pedir lo que el firmware del equipo dice de una tarjeta que
+    /// se conecte en marcha (`del_equipo::atender`). Solo las conexiones de `ALMACEN`.
+    pub const LECTOR_DEL_EQUIPO: u32 = 28;
 }
 
 /// Lo que dice un `Aviso`.

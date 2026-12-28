@@ -372,6 +372,13 @@ pub fn ajustar_ganancia(r: &mut Regs<Bus>, chip: Chip, corte: u8, ancho: u8, sen
     let descuento = 16 + if chip.es_be() { 0 } else { 7 } + 3 * i32::from(ancho.min(3));
     let umbral = (senal.clamp(8 + descuento, 70 + descuento) - descuento - 8) >> 1;
     let cck = (senal - descuento).max(-18) - 110;
+    if chip == Chip::R8922d {
+        r.poner_campo32(0x2_6210, 0x07c0, umbral as u32);
+        r.poner32(0x2_6210, 1 << 30);
+        r.poner32(0x2_6050, 1 << 30);
+        r.poner_campo32(0x2_6040, 0xff00_0000, cck as u32 & 0xff);
+        return;
+    }
     if chip.es_be() {
         r.poner_campo32(0x2_6a74, 0x07c0, umbral as u32);
         r.poner32(0x2_6a74, 1 << 30);

@@ -1049,10 +1049,17 @@ pub enum Llamada {
     /// `ESCRIBIR`) y la de una memoria contigua (derecho `LEER`): solo dice dónde
     /// está lo que quien llama ya tiene. `NoSoportado` si no es contigua.
     AparatoDireccionFisica = 297,
+    /// (aparato, volvio) -> 0. Para el aparato que se reinicia con sus propios
+    /// registros y al hacerlo pierde su configuración PCI, con sus BAR. Con 0,
+    /// antes de pedírselo: revoca sus interrupciones, apaga su bus maestro y guarda
+    /// la configuración, también la de las demás funciones del mismo dispositivo.
+    /// Con 1, después: espera a que conteste y la repone. La memoria de sus BAR ya
+    /// entregada sigue valiendo; mientras tanto no se toca.
+    AparatoReinicioPropio = 298,
 }
 
 /// Cantidad de entradas de la tabla de llamadas (mayor número + 1).
-pub const CANTIDAD_LLAMADAS: usize = 298;
+pub const CANTIDAD_LLAMADAS: usize = 299;
 
 /// Bytes que se toman o se entregan como mucho en un `DepuracionIntercambiar`.
 pub const MAX_INTERCAMBIO_DEPURACION: usize = 8192;
@@ -1125,6 +1132,9 @@ pub const CLON_REBANADA: u32 = 1 << 1;
 /// Opciones de `MemoriaContigua`: por debajo de 4 GiB, para aparatos que solo
 /// direccionan 32 bits (sin IOMMU, la dirección de bus es la física).
 pub const CONTIGUA_BAJA: u32 = 1 << 0;
+/// Opciones de `MemoriaContigua`: por debajo de 2 GiB, para aparatos de 31 bits.
+/// Va sola, no con `CONTIGUA_BAJA`.
+pub const CONTIGUA_BAJA_2G: u32 = 1 << 1;
 
 /// Opciones de `DominioFijar`.
 pub const FIJAR_CONTIGUO: u32 = 1 << 0;
@@ -2459,6 +2469,11 @@ pub mod operacion_anfitrion {
     pub const XEN_NOTIFICAR: u64 = 0x200;
     /// Xen: cierra el puerto `a` que este proceso abrió.
     pub const XEN_CERRAR: u64 = 0x201;
+    /// Xen: le entrega las páginas de la memoria anónima `a` (hasta 256), que
+    /// quedan fijadas. Devuelve con qué número pedirlas de vuelta.
+    pub const XEN_PRESTAR: u64 = 0x202;
+    /// Xen: pide de vuelta el bloque prestado `a`.
+    pub const XEN_RECUPERAR: u64 = 0x203;
     /// VMware: la puerta trasera. `a` = puntero a `[u32; 6]` (EAX, EBX, ECX, EDX,
     /// ESI, EDI), que entran y salen. Solo las órdenes que usan sus servicios.
     pub const VMWARE_PUERTA: u64 = 0x300;

@@ -20,8 +20,10 @@ use controlador::{Fallo, Firmware};
 use intel_wifi::tasas::{Escala, Escrita};
 use intel_wifi::{Arma, Familia, Ficha, Transporte, Ucode};
 
+use crate::dicho::Dicho;
 use crate::modelos::{Modelo, Radio};
 use crate::nvm::Nvm;
+use crate::plataforma::Plataforma;
 
 /// Contextos de canal, MAC y enlaces que lleva el firmware.
 pub const CONTEXTOS: usize = 3;
@@ -129,6 +131,13 @@ pub struct Esta {
     /// Con qué número recibe el firmware cada agregación.
     pub baids: [Option<u8>; 8],
     pub dormida: bool,
+    /// Tramas que se dejaron salir mientras duerme y no han salido.
+    pub sueltas: u16,
+    /// Hasta cuándo se da por abierto su periodo de U-APSD (0: cerrado). Mientras
+    /// dura, otra petición suya no cuenta.
+    pub servicio: i64,
+    /// Cuándo se le dijo al servicio que sigue ahí, sin que lo pidiera.
+    pub avisada: i64,
     pub m: MedidasEstacion,
     pub ultima: i64,
     /// Las claves puestas (índice y banderas) y la que se usa para enviar.
@@ -143,6 +152,12 @@ pub struct Esta {
     /// Las claves con que se cifra cada trama (trato viejo).
     pub cifra: Vec<crate::viejo::claves::Cifra>,
     pub fallos_seguidos: u32,
+    /// Lo que se le dijo al servicio que junte: los TID y hasta cuántos bytes.
+    pub junta: (u8, u16),
+    /// Lo que dijo el firmware de cada número de estación: TID y bytes.
+    pub juntas: Vec<(u8, u8, u32)>,
+    /// Los TID con un `BlockAck` que admite A-MSDU (trato viejo).
+    pub acordados: u8,
 }
 
 impl Esta {
@@ -172,6 +187,8 @@ pub struct Chip {
     pub diario: Diario,
     pub u: Ucode,
     pub nvm: Nvm,
+    /// Lo que el fabricante del equipo le fija.
+    pub plataforma: Plataforma,
     pub caps: Capacidades,
     /// Cómo escribe este firmware las tasas al recibir y al enviar.
     pub escrita: Escrita,
@@ -200,6 +217,13 @@ pub struct Chip {
     pub interfaces: Vec<Inter>,
     pub estaciones: Vec<Esta>,
     pub busca: Option<Busca>,
+    /// Lo que dijo en su baliza cada punto oído.
+    pub dichos: Vec<Dicho>,
+    pub fifos: crate::amsdu::Fifos,
+    /// Con qué despertar al equipo la próxima vez que duerma.
+    pub vela: Option<controlador::familias::wifi::Despertar>,
+    /// El firmware quedó velando mientras la máquina duerme.
+    pub en_vela: bool,
     pub sin_ebs: bool,
     pub filtro: Filtro,
     pub antenas_tx: u8,
@@ -217,6 +241,8 @@ pub struct Chip {
     pub fisica: Vec<u8>,
     pub ampdu: u32,
     pub ampdu_bit: Option<bool>,
+    /// El ahorro por antenas como estación.
+    pub antenas: crate::antenas::Antenas,
     pub viejo: crate::viejo::Viejo,
     pub cuenta: Contadores,
     pub aire: Novedades,
@@ -333,7 +359,9 @@ impl Chip {
         for f in fichas {
             self.cuenta.tx_errores = self.cuenta.tx_errores.wrapping_add(1);
             let (marca, estacion, _) = abrir(f.ficha);
-            if marca != 0 {
+            if marca == crate::antenas::MARCA {
+                self.antenas_dichas(false);
+            } else if marca != 0 {
                 self.aire.enviadas.push(Enviada { marca, estacion, tramas: 1, ..Enviada::default() });
             }
         }
@@ -353,6 +381,7 @@ impl Chip {
         self.fisica.clear();
         self.ampdu_bit = None;
         self.llenas = 0;
+        self.antenas = Default::default();
         self.viejo.olvidar();
     }
 

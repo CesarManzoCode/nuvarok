@@ -9,6 +9,7 @@ extern crate alloc;
 
 mod almacen;
 mod aparato;
+mod globo;
 mod permisos;
 
 use alloc::boxed::Box;
@@ -148,6 +149,7 @@ fn ofrecer_apagado(almacen: &mut Almacen) -> Result<(), Fallo> {
 
 struct Modulo {
     nucleo: Arc<Mutex<Nucleo>>,
+    globo: globo::Prestamo,
     /// Los publicados, por lugar.
     publicados: Vec<String>,
     suspendido: bool,
@@ -209,6 +211,7 @@ impl Modulo {
             return false;
         }
         let mut aparatos = false;
+        let mut memoria = false;
         let mut fallos = Vec::new();
         for (_, marca) in core::mem::take(&mut n.almacen.sucesos) {
             if marca == MARCA_APAGADO {
@@ -217,11 +220,16 @@ impl Modulo {
                 }
             } else if marca == MARCA_APARATOS {
                 aparatos = true;
+            } else if marca == globo::MARCA {
+                memoria = true;
             } else if let Some(v) = n.vigias.iter().find(|v| v.lugar == marca)
                 && let Err(f) = v.avisos.avisar(v.aviso, [0; 4])
             {
                 fallos.push(f);
             }
+        }
+        if memoria && let Err(f) = self.globo.ajustar(&mut n.almacen) {
+            fallos.push(f);
         }
         drop(n);
         for f in fallos {
@@ -234,7 +242,13 @@ impl Modulo {
 impl Comun for Modulo {
     fn describir(&self) -> String {
         let n = self.nucleo.tomar();
-        format!("Xen: {} aparatos ({}), {} puertos de sucesos", self.publicados.len(), self.publicados.join(", "), n.puertos.len())
+        format!(
+            "Xen: {} aparatos ({}), {} puertos de sucesos, {}",
+            self.publicados.len(),
+            self.publicados.join(", "),
+            n.puertos.len(),
+            self.globo.describir()
+        )
     }
 
     fn diario(&self) -> Vec<String> {
@@ -258,6 +272,7 @@ impl Comun for Modulo {
         n.avisos.vincular(AVISO_ALMACEN, &interrupcion)?;
         // Las vigilancias se van con la máquina.
         almacen.vigilar("device", MARCA_APARATOS)?;
+        almacen.vigilar(globo::OBJETIVO, globo::MARCA)?;
         ofrecer_apagado(&mut almacen)?;
         for v in &n.vigias {
             almacen.vigilar(&v.ruta, &v.lugar)?;
@@ -319,6 +334,7 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorBuses>, Fallo> {
     let (mut almacen, interrupcion, permisos) = abrir_xen()?;
     avisos.vincular(AVISO_ALMACEN, &interrupcion)?;
     almacen.vigilar("device", MARCA_APARATOS)?;
+    almacen.vigilar(globo::OBJETIVO, globo::MARCA)?;
     ofrecer_apagado(&mut almacen)?;
     let nucleo = Nucleo {
         almacen,
@@ -330,5 +346,6 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorBuses>, Fallo> {
         vigias: Vec::new(),
         retirados: Vec::new(),
     };
-    Ok(Box::new(Modulo { nucleo: Arc::new(Mutex::new(nucleo)), publicados: Vec::new(), suspendido: false, diario }))
+    let nucleo = Arc::new(Mutex::new(nucleo));
+    Ok(Box::new(Modulo { nucleo, globo: globo::Prestamo::default(), publicados: Vec::new(), suspendido: false, diario }))
 }

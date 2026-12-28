@@ -36,9 +36,8 @@ Lo de [intel-graficas](intel-graficas.md), y además:
 - Activar la memoria y la pantalla de una tarjeta que el firmware no encendió.
 - Sin cotejar en hardware: la base del PHY del puerto USB-C de DG2 y el divisor HDMI calculado de
   C20 (se trunca a 8 bits).
-- Activar la memoria y la pantalla de una tarjeta que el firmware no encendió.
-- Sin cotejar en hardware: la base del PHY del puerto USB-C de DG2 y el divisor HDMI calculado de
-  C20 (se trunca a 8 bits).
+- En video, convertir a RGB no está escrito para estas gráficas; lo que codifica cada una está en
+  [intel-graficas](intel-graficas.md).
 
 ## Se toca libremente
 Los nombres de las familias.

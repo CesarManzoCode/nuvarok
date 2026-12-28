@@ -112,6 +112,9 @@ pub struct Formato {
     /// (`ErrorBloques::Pendiente`) y repetir entero: el error sale tal cual, sin
     /// tomarse por un daño ni probar con otra copia, y no queda nada a medias.
     pub repetible: bool,
+    /// Un disco que no es óptico también se lee con un hilo aparte (solo si es
+    /// `repetible`).
+    pub lector: bool,
     /// Solo se prueba si ningún otro lo reconoce, y gana el primero de la lista:
     /// los discos que traen ISO 9660 y UDF a la vez, o lo que quedó de una
     /// imagen bajo un formato nuevo.
@@ -200,6 +203,7 @@ macro_rules! formato_de_crate {
                 )) as ::alloc::boxed::Box<dyn $crate::formatos::VolumenMontado>)
             },
             repetible: false,
+            lector: false,
             cede: false,
         }
     };
@@ -210,14 +214,18 @@ macro_rules! formato_de_crate {
 /// solo lectura.
 pub fn formatos_del_sistema() -> Vec<Formato> {
     alloc::vec![
-        formato_de_crate!(
-            "fat",
-            fat,
-            |aparato, opciones| fat::montar(aparato, opciones).map_err(FalloMontaje::sin_motivo),
-            |v| Explicacion::de(v.motivo_solo_lectura(), v.avisos())
-        ),
         Formato {
             repetible: true,
+            ..formato_de_crate!(
+                "fat",
+                fat,
+                |aparato, opciones| fat::montar(aparato, opciones).map_err(FalloMontaje::sin_motivo),
+                |v| Explicacion::de(v.motivo_solo_lectura(), v.avisos())
+            )
+        },
+        Formato {
+            repetible: true,
+            lector: true,
             ..formato_de_crate!(
                 "ext4",
                 ext4,
@@ -226,29 +234,37 @@ pub fn formatos_del_sistema() -> Vec<Formato> {
                 |v| Explicacion::de(v.motivo_solo_lectura(), v.avisos())
             )
         },
-        formato_de_crate!(
-            "btrfs",
-            btrfs,
-            |aparato, opciones| btrfs::montar_explicado(aparato, opciones)
-                .map_err(|f| FalloMontaje { error: f.error, motivo: f.motivo }),
-            |v| Explicacion::de(v.motivo_solo_lectura(), v.avisos())
-        ),
-        formato_de_crate!(
-            "ntfs",
-            ntfs,
-            |aparato, opciones| ntfs::Volumen::montar_detallado(aparato, opciones)
-                .map_err(|f| FalloMontaje { error: f.error, motivo: f.detalle }),
-            |v| Explicacion::de(v.motivo_solo_lectura(), &[])
-        ),
+        Formato {
+            repetible: true,
+            ..formato_de_crate!(
+                "btrfs",
+                btrfs,
+                |aparato, opciones| btrfs::montar_explicado(aparato, opciones)
+                    .map_err(|f| FalloMontaje { error: f.error, motivo: f.motivo }),
+                |v| Explicacion::de(v.motivo_solo_lectura(), v.avisos())
+            )
+        },
+        Formato {
+            repetible: true,
+            ..formato_de_crate!(
+                "ntfs",
+                ntfs,
+                |aparato, opciones| ntfs::Volumen::montar_detallado(aparato, opciones)
+                    .map_err(|f| FalloMontaje { error: f.error, motivo: f.detalle }),
+                |v| Explicacion::de(v.motivo_solo_lectura(), &[])
+            )
+        },
         Formato {
             cede: true,
             repetible: true,
+            lector: true,
             reconocer: |aparato, o| udf::reconocer_sesion(aparato, o.sesion),
             ..formato_de_crate!("udf", udf)
         },
         Formato {
             cede: true,
             repetible: true,
+            lector: true,
             reconocer: |aparato, o| iso9660::reconocer_sesion(aparato, o.sesion),
             ..formato_de_crate!("iso9660", iso9660)
         },

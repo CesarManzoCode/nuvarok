@@ -1,0 +1,21 @@
+[package]
+name = "ctl-sonido-intel-dsp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "../../enlace.rs"
+
+[[bin]]
+name = "ctl-sonido-intel-dsp"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+biblioteca = { path = "../../../biblioteca" }
+controlador = { path = "../../../controlador" }
+codec-hda = { path = "../../../controladores-comun/codec-hda" }
+hda-comun = { path = "../../../controladores-comun/hda" }
+sof = { path = "../../../controladores-comun/sof" }
+soundwire = { path = "../../../controladores-comun/soundwire" }
+codecs-soc = { path = "../../../controladores-comun/codecs-soc" }

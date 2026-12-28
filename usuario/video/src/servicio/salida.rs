@@ -68,6 +68,8 @@ pub struct Salida {
     audio_fallo: String,
     /// Los conectores y si tenían monitor la última vez.
     conectados: Vec<(u32, bool)>,
+    /// El tamaño que prefería la última vez cada pantalla virtual.
+    preferidos: Vec<(u32, u32, u32)>,
 }
 
 impl Salida {
@@ -82,7 +84,11 @@ impl Salida {
     /// Se perdió la gráfica: nadie es dueño de nada. Los conectores se quedan
     /// para poder decir cuáles se fueron.
     pub fn vaciar(&mut self) {
-        *self = Salida { conectados: core::mem::take(&mut self.conectados), ..Salida::default() };
+        *self = Salida {
+            conectados: core::mem::take(&mut self.conectados),
+            preferidos: core::mem::take(&mut self.preferidos),
+            ..Salida::default()
+        };
     }
 
     pub fn olvidar_conectores(&mut self) -> Vec<(u32, bool)> {
@@ -287,6 +293,26 @@ impl Servicio {
                 self.reponer_puesta(principal, id);
             }
         }
+        for k in c.iter().filter(|k| k.tipo == TipoConector::Virtual && k.conectado) {
+            self.revisar_preferido(k.id);
+        }
+    }
+
+    /// Una pantalla virtual dice con su modo preferido el tamaño de la ventana
+    /// del anfitrión: si cambió, se avisa como un cambio de monitor para que
+    /// quien tiene la pantalla vuelva a elegir su modo.
+    fn revisar_preferido(&mut self, id: u32) {
+        let Ok(controlador) = self.controlador() else { return };
+        let Ok(Some(modos)) = controlador.modos(id) else { return };
+        let Some(m) = modos.iter().find(|m| m.preferido) else { return };
+        let ahora = (id, m.ancho, m.alto);
+        match self.salida.preferidos.iter().position(|p| p.0 == id) {
+            Some(i) if self.salida.preferidos[i] == ahora => return,
+            Some(i) => self.salida.preferidos[i] = ahora,
+            None => self.salida.preferidos.push(ahora),
+        }
+        self.avisar(evento::CONEXION, id, 1);
+        self.avisar_conexion(None, id, true);
     }
 
     pub fn conectores(&mut self) -> Result<Vec<ConectorRed>, Fallo> {
@@ -530,7 +556,10 @@ impl Servicio {
             (None, Ok((_, m))) => m.modos().iter().any(igual),
             (None, Err(_)) => false,
         };
-        if !declarado && !puesto.as_ref().is_some_and(igual) {
+        // Una pantalla virtual toma cualquier medida que admita su controlador,
+        // que la comprueba al encender: es la de la ventana del anfitrión.
+        let libre = controlador.conectores()?.iter().any(|c| c.id == conector && c.tipo == TipoConector::Virtual);
+        if !libre && !declarado && !puesto.as_ref().is_some_and(igual) {
             let motivo = match &monitor {
                 Err(e) if propios.is_none() => format!("no se pudo leer el monitor: {}", e.texto),
                 _ => String::from("el monitor no lo declara"),

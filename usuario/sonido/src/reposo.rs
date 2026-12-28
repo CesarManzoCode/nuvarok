@@ -52,7 +52,7 @@ impl Servicio {
     }
 
     /// Anota en el registro de energía (acotado).
-    fn anotar_energia(&mut self, texto: String) {
+    pub(crate) fn anotar_energia(&mut self, texto: String) {
         if self.registro_energia.len() >= MAX_REGISTRO {
             self.registro_energia.remove(0);
         }
@@ -89,6 +89,11 @@ impl Servicio {
             }
         }
         self.gestor.dormidos();
+        // Con códecs y tarjetas quietos, la gráfica ya se puede dormir.
+        self.soltar_audio_grafica();
+        for t in self.tarjetas.iter_mut() {
+            t.enumerada = false;
+        }
         for n in notas {
             self.anotar_energia(format!("SUSPENDIENDO: {}", n));
         }
@@ -99,6 +104,8 @@ impl Servicio {
     fn reanudar(&mut self) {
         self.en_reposo = false;
         self.gestor.despertar();
+        // Antes de tocar ninguna tarjeta: la gráfica contesta cuando ya volvió.
+        self.pedir_audio_grafica();
         let (mut retomados, mut fallidos) = (0u32, 0u32);
         let mut fallo_suelto = Vec::new();
         for s in self.sueltos.iter_mut() {
@@ -150,6 +157,9 @@ impl Servicio {
                 self.arrancar_tarjeta(ci);
             }
         }
+        for ci in 0..self.tarjetas.len() {
+            self.buscar_codec_grafica(ci);
+        }
         // Los de clientes que se fueron mientras se dormía.
         if let Err(e) = self.soltar_mezclas_vacias().and(self.soltar_capturas_vacias()) {
             self.anotar_fallo(format!("al reanudar: {}", e));
@@ -160,7 +170,7 @@ impl Servicio {
     }
 
     /// Lo que se había hecho en los códecs de una tarjeta que se volvió a tomar.
-    fn reponer(&mut self, ci: usize, notas: &mut Vec<String>) {
+    pub(crate) fn reponer(&mut self, ci: usize, notas: &mut Vec<String>) {
         for c in self.tarjetas[ci].codecs.iter_mut().flatten() {
             let puerto = c.puerto;
             let Some(m) = c.mando() else { continue };

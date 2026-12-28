@@ -130,10 +130,12 @@ impl Radio {
         let o = &self.otras[k];
         let tkip = o.clave.as_ref().is_some_and(|p| p.llave.cifrado() == Cifrado::Tkip);
         let Some(e) = o.e.enlaces.first() else { return };
-        if tkip || !o.sesiones.get(usize::from(tid)).is_some_and(|s| s.activa() && s.amsdu()) {
+        let acordado = o.sesiones.get(usize::from(tid)).is_some_and(|s| s.activa() && s.amsdu());
+        let (si, tope) = o.junta.map_or((acordado, usize::MAX), |(tids, largo)| (tids >> (tid & 7) & 1 != 0, usize::from(largo)));
+        if tkip || !si {
             return;
         }
-        let mut cabe = Topes(e).amsdu();
+        let mut cabe = Topes(e).amsdu().min(tope);
         if e.vht.is_none() && e.he.is_none() {
             // Con HT, dentro de un A-MPDU la trama no pasa de 4095 bytes.
             cabe = cabe.min(3839);

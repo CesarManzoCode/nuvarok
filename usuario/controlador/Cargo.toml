@@ -19,3 +19,4 @@ biblioteca = { path = "../biblioteca" }
 cargador-dinamico = { path = "../cargador-dinamico" }
 paquete-controladores = { path = "../paquete-controladores" }
 administrador = { path = "../administrador" }
+entorno = { path = "../entorno" }

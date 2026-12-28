@@ -98,7 +98,9 @@ impl Cola {
             return Err(Fallo::no_soportado("UFS: la configuración de colas queda fuera del BAR"));
         }
         // SQ: LBA 04, UBA 08, DAO 0c, ISAO 10, ATTR 00. CQ: lo mismo desde 20.
-        let dao = if intel { [0x2800u32, 0x2814, 0x281c, 0x2824] } else { [r.leer32(cfg + 0x0c), r.leer32(cfg + 0x10), r.leer32(cfg + 0x2c), r.leer32(cfg + 0x30)] };
+        let dao = if anf.qcom.is_some() {
+            reg::qcom::COLAS
+        } else if intel { [0x2800u32, 0x2814, 0x281c, 0x2824] } else { [r.leer32(cfg + 0x0c), r.leer32(cfg + 0x10), r.leer32(cfg + 0x2c), r.leer32(cfg + 0x30)] };
         let (sqd, cqd, cqis) = (dao[0] as usize, dao[2] as usize, dao[3] as usize);
         if [sqd, cqd, cqis].iter().any(|&d| d == 0 || d % 4 != 0 || d + 8 > largo) {
             return Err(Fallo::protocolo(format!("UFS: registros de colas en {:#x?}", dao)));

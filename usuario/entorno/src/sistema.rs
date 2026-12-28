@@ -43,6 +43,9 @@ pub mod recibe {
     pub const BLUETOOTH: &str = "bluetooth";
     /// El servicio de impresión y escaneo: arranca con el primer pedido.
     pub const IMPRESION: &str = "impresion";
+    /// La integración con la máquina anfitriona; solo dentro de una máquina
+    /// virtual, y arranca con el primer pedido.
+    pub const INTEGRACION: &str = "integracion";
     pub const ENERGIA: &str = "politica-energia";
     /// Conexión con `disco` que puede escribir.
     pub const DISCO: &str = "disco";
@@ -86,8 +89,8 @@ pub mod orden {
     pub const ESCRITORIO: u32 = 9;
     /// Texto nombre (`sesion::LINUX`, `sesion::DISTRIBUCIONES`, `sesion::WIFI`, `sesion::MODEM`, `sesion::IMPRESION`
     /// o `sesion::BUSES`) →
-    /// otra conexión. `sesion::BUSES_ENTERO`, `sesion::MODEM_ENTERO` y
-    /// `sesion::RED` solo se dan con el super sudo de la sesión levantado y se
+    /// otra conexión. `sesion::BUSES_ENTERO`, `sesion::MODEM_ENTERO`,
+    /// `sesion::CAMARA_ENTERO` y `sesion::RED` solo se dan con el super sudo de la sesión levantado y se
     /// cierran al dejar de estarlo. Contesta levantando el servicio si es de los de Linux y murió. Al instalador, una vez
     /// hecho `INSTALADO`, `sesion::ANCLA` y `sesion::DISTRIBUCIONES` de la
     /// sesión recién creada; desde que las pide se espera a que termine.

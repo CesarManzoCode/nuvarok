@@ -33,6 +33,7 @@
 
 use alloc::boxed::Box;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use biblioteca::Memoria;
@@ -40,6 +41,8 @@ use biblioteca::interfaz::{InfoPantalla, Paquete};
 
 use crate::fallo::Fallo;
 use crate::familias::Comun;
+use crate::familias::camara::PuertaIsp;
+use crate::remoto::acpi::FuenteGpio;
 pub use crate::familias::Reanudacion;
 use crate::modulo::Familia;
 
@@ -57,6 +60,38 @@ pub struct Video;
 impl Familia for Video {
     const NOMBRE: &'static str = "video";
     type Controlador = Box<dyn ControladorVideo>;
+}
+
+/// Una salida que la gráfica tiene encendida con sonido.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SalidaConSonido {
+    pub conector: u32,
+    pub displayport: bool,
+    /// El ELD puesto en la gráfica: monitor, altavoces y formatos.
+    pub eld: Vec<u8>,
+}
+
+/// Cómo quedó la alimentación del audio al pedirla.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CorrienteAudio {
+    /// Reloj de la pantalla (CDCLK) en kHz, del que sale el BCLK del HD Audio
+    /// de Haswell y Broadwell; 0: no se sabe o no importa.
+    pub reloj_pantalla_khz: u32,
+}
+
+/// Las gráficas cuyo códec de HDMI/DisplayPort necesita que ellas enciendan su
+/// parte del audio (Intel desde Haswell).
+pub trait SonidoGrafica {
+    fn salidas(&self) -> Vec<SalidaConSonido>;
+    /// Enciende lo del audio y lo deja así hasta `soltar_corriente` o
+    /// `suspender`.
+    fn pedir_corriente(&mut self) -> Result<CorrienteAudio, Fallo>;
+    fn soltar_corriente(&mut self);
+    /// Mientras esté puesto, el códec pide que el controlador de HD Audio lo
+    /// vuelva a enumerar: se pone antes de reiniciarlo y se quita después.
+    fn despertar_codec(&mut self, _si: bool) -> Result<(), Fallo> {
+        Ok(())
+    }
 }
 
 pub trait ControladorVideo: Comun {
@@ -162,6 +197,11 @@ pub trait ControladorVideo: Comun {
         Err(Fallo::no_soportado("el sonido por la salida de video"))
     }
     fn apagar_audio(&mut self, _conector: u32) {}
+    /// Lo que el códec de sonido necesita de esta gráfica por un canal con el
+    /// servicio `sonido`; `None`: no necesita nada (lee todo del códec).
+    fn sonido_grafica(&mut self) -> Option<&mut dyn SonidoGrafica> {
+        None
+    }
 
     /// Brillo de un panel propio, de 0 a 65535.
     fn brillo(&mut self, _conector: u32) -> Result<u16, Fallo> {
@@ -169,6 +209,23 @@ pub trait ControladorVideo: Comun {
     }
     fn fijar_brillo(&mut self, _conector: u32, _brillo: u16) -> Result<(), Fallo> {
         Err(Fallo::no_soportado("el brillo"))
+    }
+
+    // --- El procesador de imagen de la cámara ----------------------------------------------
+
+    /// Si necesita tomar líneas GPIO que no son suyas (la del módulo del sensor
+    /// de la cámara).
+    fn quiere_gpio(&self) -> bool {
+        false
+    }
+
+    fn dar_gpio(&mut self, _gpio: Arc<dyn FuenteGpio>) {}
+
+    /// Usa la puerta al ISP de cámara de esta gráfica (ISP4), si lo tiene y el
+    /// módulo lo maneja; si no, no llama a `usar` y da `false`. La puerta vale
+    /// lo que dura la llamada.
+    fn con_puerta_isp(&mut self, _usar: &mut dyn FnMut(&mut dyn PuertaIsp)) -> bool {
+        false
     }
 
     // --- Operaciones 2D del servicio ------------------------------------------------------
@@ -261,6 +318,29 @@ pub trait ControladorVideo: Comun {
     }
     fn fijar_perfil(&mut self, _perfil: Perfil) -> Result<(), Fallo> {
         Err(Fallo::no_soportado("elegir cuánto rinde la gráfica"))
+    }
+
+    // --- Lo que se le fija -----------------------------------------------------------------
+    //
+    // El servicio lo vuelve a poner tras un reinicio y al despertar. Si el
+    // módulo deja de atender o muere, el ventilador vuelve a su automático.
+
+    fn fijar_ventilador(&mut self, _como: &Ventilacion) -> Result<(), Fallo> {
+        Err(Fallo::no_soportado("gobernar el ventilador de la gráfica"))
+    }
+    fn limite_potencia(&mut self) -> Result<LimitePotencia, Fallo> {
+        Err(Fallo::no_soportado("el límite de consumo de la gráfica"))
+    }
+    fn fijar_limite_potencia(&mut self, _vatios: u32) -> Result<(), Fallo> {
+        Err(Fallo::no_soportado("el límite de consumo de la gráfica"))
+    }
+    /// Lo mínimo y lo máximo que admite un reloj, en MHz.
+    fn rango_reloj(&mut self, _reloj: Reloj) -> Result<(u32, u32), Fallo> {
+        Err(Fallo::no_soportado("poner topes a los relojes de la gráfica"))
+    }
+    /// Topes de un reloj, en MHz.
+    fn fijar_reloj(&mut self, _reloj: Reloj, _minimo: u32, _maximo: u32) -> Result<(), Fallo> {
+        Err(Fallo::no_soportado("poner topes a los relojes de la gráfica"))
     }
     /// Las comprobaciones que trae de una parte. `Parte::Pantalla` puede apagar
     /// la imagen unos segundos y termina en `restaurar`; el servicio repone lo

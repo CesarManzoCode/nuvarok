@@ -13,6 +13,11 @@
 //! se apaga el bus maestro, se revocan sus interrupciones, el aparato vuelve
 //! a lo de arranque en la IOMMU y se le quitan los puertos al proceso. Sin
 //! dormir: el reinicio se hace al entregarlo la vez siguiente.
+//!
+//! Hay aparatos que se reinician con sus propios registros y pierden con eso su
+//! configuración PCI: el dueño lo avisa antes y después
+//! (`AparatoReinicioPropio`), y el núcleo la guarda y la repone. Si el dueño se va
+//! a medias, se le repone antes de entregarlo otra vez.
 
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
@@ -67,6 +72,11 @@ pub(super) struct EstadoFuncion {
     pub saliendo: bool,
     /// El objeto `Aparato` de la entrega en curso (para su señal `RETIRADO`).
     pub objeto: Option<Weak<Aparato>>,
+    /// Lo guardado mientras se reinicia con sus propios registros.
+    propio: Option<ReinicioPropio>,
+    /// Su dueño pasó PME_En de 0 a 1 (ver `despertar`). No cuenta el que dejó
+    /// puesto el firmware.
+    pub pide_despertar: bool,
 }
 
 impl EstadoFuncion {
@@ -84,6 +94,8 @@ impl EstadoFuncion {
             retirado: false,
             saliendo: false,
             objeto: None,
+            propio: None,
+            pide_despertar: false,
         }
     }
 
@@ -184,6 +196,12 @@ impl Aparato {
             } else {
                 (valor & !mascara) | (super::ecam::leer(f.direccion, registro, ancho) & mascara)
             };
+            // La mitad alta de PMCSR: ¿cambia PME_En?
+            let pme = f.caps.pm.map(|o| o + pm::CONTROL + 1).filter(|r| *r >= registro && *r < registro + u16::from(ancho));
+            if let Some(r) = pme {
+                let pide = (final_ >> (8 * (r - registro))) as u16 & (pm::PME_HABILITADA >> 8) != 0;
+                est.pide_despertar = pide && (est.pide_despertar || f.leer16(r - 1) & pm::PME_HABILITADA == 0);
+            }
             super::ecam::escribir(f.direccion, registro, ancho, final_);
             guardada
         };
@@ -361,6 +379,44 @@ impl Aparato {
             super::caliente::pedir_revision();
         }
         resultado
+    }
+
+    /// `AparatoReinicioPropio`, antes: revoca sus interrupciones, apaga el bus
+    /// maestro y guarda la configuración del dispositivo entero.
+    pub fn antes_de_reinicio_propio(&self) -> Result<(), Error> {
+        let f = self.funcion();
+        {
+            let mut est = f.estado.lock();
+            est.vigente(self.id)?;
+            if est.propio.is_some() {
+                return Err(Error::EstadoIncorrecto);
+            }
+            interrupcion::revocar_todas(f, &mut est);
+            f.apagar_bus_maestro();
+        }
+        let guardado = ReinicioPropio::de(f)?;
+        let mut est = f.estado.lock();
+        est.vigente(self.id)?;
+        est.propio = Some(guardado);
+        Ok(())
+    }
+
+    /// `AparatoReinicioPropio`, después: espera a que conteste y le repone lo
+    /// guardado. Si no contesta, se puede volver a pedir.
+    pub fn despues_de_reinicio_propio(&self) -> Result<(), Error> {
+        let f = self.funcion();
+        let guardado = {
+            let mut est = f.estado.lock();
+            est.vigente(self.id)?;
+            est.propio.take().ok_or(Error::EstadoIncorrecto)?
+        };
+        let r = esperar_lista(f);
+        if r.is_ok() {
+            guardado.reponer(f);
+        } else {
+            f.estado.lock().propio = Some(guardado);
+        }
+        r
     }
 }
 
@@ -540,6 +596,14 @@ pub(crate) fn entregar(indice: usize, proceso: &Arc<Proceso>) -> Result<Arc<Apar
         est.sucio
     };
     if reiniciar {
+        // El dueño anterior se fue con el aparato reiniciándose solo.
+        let propio = f.estado.lock().propio.take();
+        if let Some(guardado) = propio {
+            dormir_ns(ESPERA_REINICIO_NS);
+            if esperar_lista(f).is_ok() {
+                guardado.reponer(f);
+            }
+        }
         let resultado = reiniciar_funcion(f);
         if f.caps.sriov.is_some() {
             // El reinicio de una función física deshace sus virtuales.
@@ -600,6 +664,7 @@ fn soltar(f: &'static Funcion, aparato: u64) {
         est.entregado = false;
         est.sucio = true;
         est.objeto = None;
+        est.pide_despertar = false;
         (core::mem::take(&mut est.puertos), est.dominio.take(), est.proceso)
     };
     // La entrada de la IOMMU vuelve a lo de arranque, o al dominio de otra
@@ -645,6 +710,7 @@ pub(super) fn desligar(f: &'static Funcion) {
     let (dominio, objeto) = {
         let mut est = f.estado.lock();
         est.retirado = true;
+        est.propio = None;
         // Desde aquí ningún acceso suyo llega al bus: en su dirección puede
         // responder ya el aparato nuevo.
         f.marcar_ida(true);
@@ -732,6 +798,71 @@ impl ConfigGuardada {
         // maestro antes de guardar.)
         f.modificar16(reg::COMANDO, !0, self.cabecera[1] as u16 | comando::SIN_INTX);
     }
+}
+
+/// Lo que se le repone a un dispositivo que se reinició con sus propios
+/// registros: su función y las demás que lo componen (el sonido de una gráfica),
+/// que pierden lo mismo.
+struct ReinicioPropio {
+    propia: ConfigGuardada,
+    otras: Vec<(&'static Funcion, ConfigGuardada, [u32; PALABRAS_MSI])>,
+}
+
+/// La capacidad MSI más larga: 64 bits con máscara.
+const PALABRAS_MSI: usize = 6;
+
+impl ReinicioPropio {
+    fn de(f: &'static Funcion) -> Result<ReinicioPropio, Error> {
+        let d = &f.direccion;
+        let mut otras = Vec::new();
+        for g in funciones() {
+            let e = &g.direccion;
+            let mismo = (e.segmento, e.bus, e.dispositivo) == (d.segmento, d.bus, d.dispositivo) && e.funcion != d.funcion;
+            if mismo && !g.ida() && responde(g) {
+                otras.try_reserve(1).map_err(|_| Error::SinMemoria)?;
+                otras.push((g, ConfigGuardada::de(g), leer_msi(g)));
+            }
+        }
+        Ok(ReinicioPropio { propia: ConfigGuardada::de(f), otras })
+    }
+
+    fn reponer(&self, f: &Funcion) {
+        self.propia.restaurar(f);
+        for (g, guardada, msi) in &self.otras {
+            if g.ida() || !responde(g) {
+                continue;
+            }
+            guardada.restaurar(g);
+            // Sus interrupciones no se revocaron: sigue con las que tenía.
+            for i in (0..palabras_msi(g)).rev() {
+                if let Some(o) = g.caps.msi {
+                    g.escribir32(o + 4 * i as u16, msi[i]);
+                }
+            }
+            g.modificar16(reg::COMANDO, !0, guardada.cabecera[1] as u16);
+        }
+    }
+}
+
+/// Las palabras de la capacidad MSI que se guardan.
+fn palabras_msi(f: &Funcion) -> usize {
+    match (f.caps.msi, f.caps.msi_64, f.caps.msi_mascara) {
+        (None, _, _) => 0,
+        (_, true, true) => 6,
+        (_, false, true) => 5,
+        (_, true, false) => 4,
+        (_, false, false) => 3,
+    }
+}
+
+fn leer_msi(f: &Funcion) -> [u32; PALABRAS_MSI] {
+    let mut palabras = [0; PALABRAS_MSI];
+    if let Some(o) = f.caps.msi {
+        for (i, p) in palabras.iter_mut().enumerate().take(palabras_msi(f)) {
+            *p = f.leer32(o + 4 * i as u16);
+        }
+    }
+    palabras
 }
 
 /// La función contesta a la configuración. Una función virtual lee todo unos

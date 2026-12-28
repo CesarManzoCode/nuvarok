@@ -3,17 +3,17 @@ id: ctl-sonido-hda
 tipo: declaracion
 capa: pieza
 codigo: usuario/controladores/sonido/hda
-depende_de: [comun, biblioteca, controlador, codec-hda]
+depende_de: [comun, biblioteca, controlador, codec-hda, hda-comun]
 decisiones: [D-011, D-021, D-029, D-035, D-045, D-061]
 errores: [E-189, E-190]
 zonas_protegidas:
-  - ruta: usuario/controladores/sonido/hda/src/controlador_hda.rs#reiniciar
+  - ruta: usuario/controladores-comun/hda/src/controlador_hda.rs#reiniciar
     huella: ""
     motivo: "Orden de reinicio del controlador: CORB, RIRB e interrupciones apagados, CRST en 0 y esperar a que lea 0, CRST en 1 y esperar a que lea 1, esperar a los códecs (STATESTS) y recién entonces encender UNSOL. Cambiar el orden deja códecs sin avisar o respuestas que llegan a un CORB y un RIRB que todavía no están armados."
-  - ruta: usuario/controladores/sonido/hda/src/flujo.rs#actualizar
+  - ruta: usuario/controladores-comun/hda/src/flujo.rs#actualizar
     huella: ""
     motivo: "Mantiene la posición del DMA, cuenta los vacíos, pone a cero lo ya sonado (detrás de la guarda), devuelve la escritura delante del DMA en un límite de cuadro tras un vacío y detecta el DMA atascado. Si se limpia delante de la guarda se pisa lo que el FIFO del controlador todavía está trayendo; si no se limpia, un cliente atrasado produce un eco del búfer; si la escritura queda en medio de un cuadro, los canales se cruzan (E-190)."
-  - ruta: usuario/controladores/sonido/hda/src/memoria_dma.rs#vaciar_cache
+  - ruta: usuario/controladores-comun/hda/src/memoria_dma.rs#vaciar_cache
     huella: ""
     motivo: "El DMA del controlador no se supone coherente con la caché del procesador (el aparato puede ir sin espionaje): lo que se escribe para el aparato se vacía de la caché después, y lo que el aparato escribió se invalida antes de leerlo. Quitarlo hace que el aparato lea muestras viejas o que se lea una respuesta vieja del RIRB."
 ---
@@ -22,7 +22,9 @@ zonas_protegidas:
 
 Módulo de la familia `sonido`: el controlador de HD Audio (especificación 1.0a)
 de cualquier fabricante, por su clase PCI (0x04, 0x03). Lo usa
-[sonido](sonido.md). Los códecs son de [codec-hda](codec-hda.md) o de módulos
+[sonido](sonido.md). Del controlador (`controlador_hda.rs`, `enlace.rs`,
+`flujo.rs`, `memoria_dma.rs`, `rarezas.rs`, `registros.rs`) se ocupa
+[hda-comun](hda-comun.md); aquí queda la tarjeta. Los códecs son de [codec-hda](codec-hda.md) o de módulos
 propios. Investigación: [I-029](../investigacion/externa/I-029.md),
 [I-074](../investigacion/externa/I-074.md).
 
@@ -78,6 +80,9 @@ rarezas (con su fuente).
   códec solo puede usarse mientras la tarjeta viva.
 
 ### Lo que falta
+- El controlador de la pantalla de Haswell y Broadwell recibe por la puerta de
+  [sonido](sonido.md) el reloj de pantalla y ajusta EM4 y EM5 (2026-12-28, sin compilar ni
+  probar). Sin la puerta queda lo que dejó el firmware.
 - Ahorro de energía del controlador (contesta que no está soportado).
 - La memoria de DMA por debajo de 4 GiB para los que no hacen 64 bits depende de
   lo que dé el núcleo: si cae arriba, falla con la causa.

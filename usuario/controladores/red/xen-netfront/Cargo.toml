@@ -14,3 +14,4 @@ bench = false
 [dependencies]
 biblioteca = { path = "../../../biblioteca" }
 controlador = { path = "../../../controlador" }
+xen-anillo = { path = "../../../controladores-comun/xen-anillo" }

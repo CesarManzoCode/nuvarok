@@ -329,6 +329,22 @@ impl<F: Familia> DerefMut for Cargado<F> {
 /// Los módulos cargados en este proceso: dos aparatos iguales comparten uno.
 pub struct Modulos {
     cargados: Mutex<Vec<(String, Weak<Modulo>)>>,
+    datos: Mutex<Vec<Dado>>,
+    memorias: Mutex<Vec<MemoriaDada>>,
+}
+
+/// Algo ya leído que el servicio entrega a algunos de sus módulos.
+struct Dado {
+    modulos: &'static [&'static str],
+    nombre: &'static str,
+    datos: Vec<u8>,
+}
+
+/// Una memoria que el servicio entrega a algunos de sus módulos.
+struct MemoriaDada {
+    modulos: &'static [&'static str],
+    nombre: &'static str,
+    memoria: Memoria,
 }
 
 fn presente(cargados: &[(String, Weak<Modulo>)], nombre: &str) -> Option<Arc<Modulo>> {
@@ -337,7 +353,37 @@ fn presente(cargados: &[(String, Weak<Modulo>)], nombre: &str) -> Option<Arc<Mod
 
 impl Modulos {
     pub const fn nuevos() -> Modulos {
-        Modulos { cargados: Mutex::new(Vec::new()) }
+        Modulos { cargados: Mutex::new(Vec::new()), datos: Mutex::new(Vec::new()), memorias: Mutex::new(Vec::new()) }
+    }
+
+    /// Desde ahora los módulos de `modulos` reciben en `Contexto::datos`, con el
+    /// nombre `nombre`, una copia de `datos`.
+    pub fn dar_datos(&self, modulos: &'static [&'static str], nombre: &'static str, datos: Vec<u8>) {
+        self.datos.tomar().push(Dado { modulos, nombre, datos });
+    }
+
+    fn datos_para(&self, modulo: &str) -> Vec<(String, Vec<u8>)> {
+        self.datos
+            .tomar()
+            .iter()
+            .filter(|d| d.modulos.contains(&modulo))
+            .map(|d| (String::from(d.nombre), d.datos.clone()))
+            .collect()
+    }
+
+    /// Desde ahora los módulos de `modulos` reciben en `Contexto::memorias`, con
+    /// el nombre `nombre`, otra manija de `memoria`.
+    pub fn dar_memoria(&self, modulos: &'static [&'static str], nombre: &'static str, memoria: Memoria) {
+        self.memorias.tomar().push(MemoriaDada { modulos, nombre, memoria });
+    }
+
+    fn memorias_para(&self, modulo: &str) -> Result<Vec<(String, Memoria)>, Fallo> {
+        let mut lista = Vec::new();
+        for d in self.memorias.tomar().iter().filter(|d| d.modulos.contains(&modulo)) {
+            let manija = d.memoria.manija().duplicar_igual().con("ManijaDuplicar de la memoria de un módulo")?;
+            lista.push((String::from(d.nombre), Memoria::desde_manija(manija)));
+        }
+        Ok(lista)
     }
 
     /// El módulo `nombre`, ya cargado o cargado ahora con lo que dé `pedir`.
@@ -422,6 +468,8 @@ pub fn arrancar<F: Familia>(catalogo: Arc<catalogo::Cliente>, modulos: &Modulos,
         firmware: Firmware::de(catalogo),
         diario,
         recursos: Vec::new(),
+        datos: modulos.datos_para(&candidato.modulo),
+        memorias: modulos.memorias_para(&candidato.modulo)?,
     };
     modulo.iniciar::<F>(contexto).map_err(|f| f.en(&candidato.modulo))
 }

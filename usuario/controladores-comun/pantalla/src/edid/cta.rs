@@ -8,6 +8,7 @@ use alloc::vec::Vec;
 
 const OUI_HDMI: u32 = 0x00_0c03;
 const OUI_HDMI_FORUM: u32 = 0xc4_5dd8;
+const OUI_AMD: u32 = 0x00_001a;
 
 const BLOQUE_AUDIO: u8 = 1;
 const BLOQUE_VIDEO: u8 = 2;
@@ -48,6 +49,8 @@ pub struct HdmiForum {
     pub aleatorizado_bajo_340: bool,
     /// Velocidad de enlace FRL más alta (0: sin FRL).
     pub frl: u8,
+    /// Entre qué frecuencias, en Hz, puede variar (VRR); el máximo 0 es sin tope propio.
+    pub vrr: Option<(u8, u16)>,
 }
 
 /// Bits de colorimetría admitida, como los dos bytes de su bloque.
@@ -80,6 +83,8 @@ pub struct Cta {
     pub hdmi_forum: Option<HdmiForum>,
     pub colorimetria: Option<Colorimetria>,
     pub hdr: Option<Hdr>,
+    /// Las frecuencias entre las que se mueve por HDMI (bloque de AMD), en Hz.
+    pub freesync: Option<(u8, u8)>,
     pub capacidad_video: Option<u8>,
     /// Qué VIC de la lista admiten además 4:2:0 (vacío: todos).
     pub mapa_420: Option<Vec<u8>>,
@@ -165,6 +170,12 @@ pub(super) fn bloques_de_datos(e: &mut Edid, mut resto: &[u8]) {
                 match oui {
                     OUI_HDMI => hdmi(e, &datos[3..]),
                     OUI_HDMI_FORUM => foro(e, &datos[3..]),
+                    // La versión en dos bytes, la mínima y la máxima.
+                    OUI_AMD => {
+                        if let Some(&[minima, maxima]) = datos.get(5..7) {
+                            e.cta.freesync = (minima > 0 && maxima > minima).then_some((minima, maxima));
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -240,6 +251,7 @@ fn foro(e: &mut Edid, d: &[u8]) {
         scdc: dato(2) & 0x80 != 0,
         aleatorizado_bajo_340: dato(2) & 0x08 != 0,
         frl: dato(3) >> 4,
+        vrr: Some((dato(5) & 0x3f, u16::from(dato(5) >> 6) << 8 | u16::from(dato(6)))).filter(|v| v.0 > 0),
     });
 }
 

@@ -2,8 +2,9 @@
 //! cuatro niveles de 512 entradas (48 bits). Las tablas salen de una reserva en
 //! memoria de video que solo toca el manejador.
 
-use super::concentrador::{GENERAL, GRAFICO, Vaciado};
-use super::gart::{Gart, PAGINA, PTE_DIRECCION, PTE_EJECUTAR, PTE_ESCRIBIR, PTE_ESPIADA, PTE_HOJA, PTE_LEER, PTE_SISTEMA, PTE_VALIDA};
+use super::concentrador::Vaciado;
+use super::gart::{Gart, PAGINA, PTE_DIRECCION, PTE_EJECUTAR, PTE_ESCRIBIR, PTE_ESPIADA, PTE_LEER, PTE_SISTEMA, PTE_VALIDA};
+use crate::gpu::generacion::{Generacion, Parte};
 use crate::gpu::registros::{limpiar, poner64};
 use crate::interfaz::{Bufer, Clase, EspacioGpu, Falla, R, Registros};
 use alloc::boxed::Box;
@@ -22,13 +23,6 @@ const ENTRADAS: u64 = 512;
 const LIMITE: u64 = 1 << 47;
 const NIVEL_RAIZ: u32 = 3;
 
-/// Una entrada sin nada. En cero, el aparato la toma por una tabla rota: el fallo
-/// sale sin reintento y el CP se queda detenido aunque después haya página
-/// (E-208). Así la toma por una página que falta, y repite el acceso.
-fn vacia(nivel: u32) -> u64 {
-    if nivel == 0 { PTE_EJECUTAR } else { PTE_HOJA }
-}
-
 /// Lo que comparten todos los espacios y los anillos.
 pub struct Espacios {
     regs: Rc<dyn Registros>,
@@ -43,6 +37,10 @@ impl Espacios {
     pub fn nuevo(regs: Rc<dyn Registros>, gart: Rc<Gart>, reserva: Box<dyn Bufer>) -> Rc<Espacios> {
         let n = (reserva.largo() as u64 / PAGINA) as u32;
         Rc::new(Espacios { regs, gart, reserva, libres: RefCell::new((0..n).rev().collect()), arboles: RefCell::default() })
+    }
+
+    pub fn generacion(&self) -> &Rc<dyn Generacion> {
+        self.gart.generacion()
     }
 
     pub fn vivo(&self, vmid: u32) -> bool {
@@ -124,9 +122,9 @@ impl Espacios {
 
     fn fijar(&self, vmid: u32, raiz: u32) {
         let fisica = self.fisica(raiz);
-        GENERAL.fijar_tabla(&*self.regs, vmid, fisica);
+        self.generacion().fijar_tabla(&*self.regs, Parte::General, vmid, fisica);
         if self.gart.estado_grafico().is_ok() {
-            GRAFICO.fijar_tabla(&*self.regs, vmid, fisica);
+            self.generacion().fijar_tabla(&*self.regs, Parte::Grafico, vmid, fisica);
         }
     }
 
@@ -138,7 +136,7 @@ impl Espacios {
     fn tomar_tabla(&self, nivel: u32) -> R<u32> {
         let t = self.tomar_pagina()?;
         for e in 0..ENTRADAS {
-            self.poner(t, e, vacia(nivel));
+            self.poner(t, e, self.generacion().pte_vacia(nivel));
         }
         Ok(t)
     }
@@ -216,7 +214,7 @@ impl Arbol {
     fn poner(&self, comun: &Espacios, t: &mut Tabla, direccion: u64, nivel: u32, hoja: Hoja, pte: u64) -> R<()> {
         let e = entrada(direccion, nivel);
         if nivel == 0 {
-            comun.poner(t.pagina, e, pte);
+            comun.poner(t.pagina, e, comun.generacion().pte(pte));
             t.hijas.insert(e, Hija::Pagina(hoja));
             return Ok(());
         }
@@ -252,7 +250,7 @@ impl Arbol {
         };
         if quedo_vacia {
             t.hijas.remove(&e);
-            comun.poner(t.pagina, e, vacia(nivel));
+            comun.poner(t.pagina, e, comun.generacion().pte_vacia(nivel));
         }
     }
 }
@@ -359,9 +357,9 @@ impl EspacioGpu for Espacio {
 
 impl Drop for Espacio {
     fn drop(&mut self) {
-        GENERAL.quitar_tabla(&*self.comun.regs, self.arbol.vmid);
+        self.comun.generacion().quitar_tabla(&*self.comun.regs, Parte::General, self.arbol.vmid);
         if self.comun.gart.estado_grafico().is_ok() {
-            GRAFICO.quitar_tabla(&*self.comun.regs, self.arbol.vmid);
+            self.comun.generacion().quitar_tabla(&*self.comun.regs, Parte::Grafico, self.arbol.vmid);
         }
         // Sin confirmación, el VMID y sus tablas no se vuelven a repartir.
         if self.comun.gart.vaciar_vmid(self.arbol.vmid, Vaciado::Completo).is_err() {

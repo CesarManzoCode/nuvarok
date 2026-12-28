@@ -92,7 +92,7 @@ pub fn pid_de(p: &[u8; PAQUETE]) -> u16 {
 }
 
 /// La carga de un paquete y si en ella empieza una sección o un PES.
-fn carga(p: &[u8; PAQUETE]) -> Option<(&[u8], bool)> {
+pub fn carga(p: &[u8; PAQUETE]) -> Option<(&[u8], bool)> {
     // Con error de transporte o sin carga no sirve.
     if p[1] & 0x80 != 0 || p[3] & 0x10 == 0 {
         return None;

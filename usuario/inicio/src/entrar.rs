@@ -39,6 +39,8 @@ pub struct Vivos<'a> {
     pub impresion: Option<&'a Canal>,
     pub buses: Option<&'a Canal>,
     pub camara: Option<&'a Canal>,
+    /// Solo dentro de una máquina virtual.
+    pub integracion: Option<&'a Canal>,
 }
 
 fn canal(c: Canal, nombre: &str) -> Entrega {
@@ -78,15 +80,19 @@ pub fn conexiones(
     let error = |e: Error| format!("{} ({:?})", e.nombre(), e);
     dar(recibe::USB, vivos.usb.map(|p| p.cliente().conectar_canal().map_err(error)));
     dar(recibe::ENTRADA, vivos.entrada.map(|c| c.conectar_canal().map_err(error)));
-    dar(recibe::VIDEO, vivos.video.map(|p| p.conectar_canal().map_err(|f| format!("{}", f))));
+    dar(recibe::VIDEO, vivos.video.map(|p| p.conectar_canal_con_mando().map_err(|f| format!("{}", f))));
     dar(recibe::RED, vivos.red.map(|p| p.conectar_canal().map_err(|f| format!("{}", f))));
     dar(recibe::WIFI, vivos.wifi.map(|p| p.cliente().conectar_canal().map_err(|f| format!("{}", f))));
     dar(recibe::HORA, hora.map(|c| c.conectar_canal().map_err(error)));
-    dar(recibe::SONIDO, vivos.sonido.map(|c| c.conectar().map(|c| c.en_canal()).map_err(|e| e.texto)));
+    dar(recibe::SONIDO, vivos.sonido.map(|c| c.conectar_con_mando().map(|c| c.en_canal()).map_err(|e| e.texto)));
     dar(recibe::BLUETOOTH, vivos.bluetooth.map(|c| c.conectar_otro().map(|c| c.en_canal()).map_err(|f| f.texto)));
     dar(recibe::IMPRESION, vivos.impresion.map(|c| c.manija().duplicar_igual().map(Canal::desde_manija).map_err(error)));
     dar(recibe::BUSES, vivos.buses.map(|c| c.manija().duplicar_igual().map(Canal::desde_manija).map_err(error)));
     dar(recibe::CAMARA, vivos.camara.map(|c| c.manija().duplicar_igual().map(Canal::desde_manija).map_err(error)));
+    // Fuera de una máquina virtual no hay nada que dar ni nada que echar en falta.
+    if let Some(c) = vivos.integracion {
+        dar(recibe::INTEGRACION, Some(c.manija().duplicar_igual().map(Canal::desde_manija).map_err(error)));
+    }
     dar(recibe::ENERGIA, vivos.energia.map(|c| {
         c.conectar().and_then(|otra| otra.canal().duplicar_igual()).map(Canal::desde_manija).map_err(error)
     }));

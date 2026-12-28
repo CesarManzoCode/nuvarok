@@ -109,7 +109,7 @@ pub static ORDENES: &[Ficha] = &[
     ficha!("fido", [], "periféricos", "llaves de seguridad: datos, PIN, credenciales y huellas", "fido [info|pin|credenciales|borrar <id>|huellas …|guiño|restablecer] [llave]", ["fido", "fido pin", "fido credenciales", "fido borrar 3fa2"]),
     ficha!("bluetooth", ["bt"], "equipo", "buscar, emparejar, conectar y olvidar aparatos Bluetooth, ver su batería, pasarles archivos, compartir la red y las difusiones de audio (Auracast)", "bluetooth [estado] | encender | apagar | visible si|no | nombre <nombre>\n     | buscar [segundos] | aparatos | bateria | esperar\n     | emparejar|conectar|desconectar|olvidar|confiar|desconfiar|ver <aparato>\n     | enviar <aparato> <archivo…> | recibir <aparato> [carpeta]\n     | explorar <aparato> [carpeta] | bajar <aparato> <remoto> [carpeta] | subir <aparato> <archivo> [carpeta]\n     | quitar-remoto <aparato> <remoto> | carpeta-remota <aparato> <nombre>\n     | contestar|colgar <teléfono> | marcar <teléfono> <número>\n     | red <aparato> [conectar|desconectar|compartir|no-compartir|estado]\n     | difusiones | difusion difundir [alta] [clave=…] [nombre] | difusion escuchar <nombre> [clave=…] | difusion parar\n     | agenda <aparato> <archivo> | mensajes <aparato> [carpeta] | mensaje <aparato> <id> <archivo>\n     (<aparato>: su número en la lista, su dirección o el comienzo de su nombre)", ["bluetooth buscar", "bluetooth emparejar 1", "bluetooth enviar teléfono foto.jpg"]),
     ficha!("estado", [], "equipo", "memoria, procesador y tiempo encendido", "estado", ["estado"]),
-    ficha!("pantallas", ["monitores"], "equipo", "las gráficas y los monitores, con sus modos", "pantallas [monitor]\n     (cómo va cada uno se decide con «configuracion fijar pantalla.monitores …»)", ["pantallas", "pantallas HDMI-1"]),
+    ficha!("pantallas", ["monitores"], "equipo", "las gráficas y los monitores, con sus modos", "pantallas [monitor]\n     (cómo va cada uno se decide con «configuracion fijar pantalla.monitores …»; el ventilador, el consumo y los relojes de la gráfica con «super-sudo configuracion fijar grafica.ventilador|potencia|reloj_graficos|reloj_memoria …»)", ["pantallas", "pantallas HDMI-1", "super-sudo configuracion fijar grafica.ventilador 40:30, 70:60, 85:100"]),
     ficha!("fecha", ["date"], "equipo", "fecha y hora en su zona", "fecha", ["fecha"]),
     ficha!("apagar", ["poweroff"], "equipo", "apaga la máquina", "apagar", ["apagar"]),
     ficha!("reiniciar", ["reboot"], "equipo", "reinicia", "reiniciar", ["reiniciar"]),
@@ -125,7 +125,7 @@ pub static ORDENES: &[Ficha] = &[
         [],
         "equipo",
         "redes Wi-Fi: verlas, conectarse, guardarlas y compartir la conexión",
-        "wifi [estado|detalles|tarjetas|encender|apagar|buscar|redes|desconectar|guardadas] [--tarjeta wifi0]\n     wifi conectar <red> [--oculta] [--mostrar] [--no-guardar] [--preguntar] [--abierta|--wep] [--banda 2|5|6] [--bssid mac]\n       802.1X: --usuario u [--anonima u] [--metodo auto|tls|ttls|peap] [--interno mschapv2|pap|gtc|md5]\n       [--certificado archivo.pem] [--raices archivo.pem] [--servidor nombre] [--huella sha256]\n     wifi olvidar <red> | prioridad <red> <n> | auto <red> si|no | medida <red> si|no | mac <red> aleatoria|fabrica\n     wifi ip <red> auto | <dirección/bits> [puerta]      wifi dns <red> auto | <dirección…>\n     wifi punto iniciar <nombre> [--mostrar] [--abierta] [--oculta] [--aislar] [--banda b] [--canal MHz] [--ancho MHz] [--seguridad wpa2+wpa3|wpa2|wpa3]\n     wifi punto parar | estaciones | expulsar <mac>\n     wifi pais [XX|auto]      wifi ahorro apagado|normal|maximo",
+        "wifi [estado|detalles|tarjetas|encender|apagar|buscar|redes|desconectar|guardadas] [--tarjeta wifi0]\n     wifi conectar <red> [--oculta] [--mostrar] [--no-guardar] [--preguntar] [--abierta|--wep] [--banda 2|5|6] [--bssid mac]\n       802.1X: --usuario u [--anonima u] [--metodo auto|tls|ttls|peap] [--interno mschapv2|pap|gtc|md5]\n       [--certificado archivo.pem] [--raices archivo.pem] [--servidor nombre] [--huella sha256]\n     wifi olvidar <red> | prioridad <red> <n> | auto <red> si|no | medida <red> si|no | mac <red> aleatoria|fabrica\n     wifi ip <red> auto | <dirección/bits> [puerta]      wifi dns <red> auto | <dirección…>\n     wifi punto iniciar <nombre> [--mostrar] [--abierta] [--oculta] [--aislar] [--banda b] [--canal MHz] [--ancho MHz] [--seguridad wpa2+wpa3|wpa2|wpa3]\n     wifi punto parar | estaciones | expulsar <mac>\n     wifi pais [XX|auto]      wifi ahorro apagado|normal|maximo\n     wifi despertar [si|no]",
         ["wifi buscar", "wifi conectar casa", "wifi conectar oficina --usuario ana --huella …", "wifi punto iniciar mired"]
     ),
     ficha!(
@@ -136,13 +136,14 @@ pub static ORDENES: &[Ficha] = &[
         "modem [modemN] [estado|senal|bandas|operadores|usado|fcc|reiniciar]\n     modem pin [PIN [recordar]] | puk | pin-cambiar VIEJO NUEVO | pin-exigir si|no PIN | pin-olvidar\n     modem radio si|no | operador auto|MCCMNC | itinerancia si|no | despertar si|no\n     modem conectar [apn A] [usuario U] [clave C] [auth pap|chap] [tipo v4|v6|v4v6] | desconectar\n     modem sms listar | enviar NUMERO TEXTO | borrar INDICE…\n     modem esim eid|perfiles|habilitar ICCID|deshabilitar ICCID|borrar ICCID|apodar ICCID TEXTO\n     modem esim descargar 'LPA:1$servidor$codigo' [--confirmacion C] [--raices archivo.pem]\n     (lo que cambia el PIN o la eSIM pide el super sudo)",
         ["modem", "modem conectar apn internet", "modem sms listar"]
     ),
+    ficha!("iphone", [], "equipo", "olvidar los iPhone y iPad emparejados para anclar por USB", "super-sudo iphone olvidar", ["super-sudo iphone olvidar"]),
     ficha!(
         "camara",
         ["cámara", "camaras"],
         "equipo",
         "cámaras: verlas, tomar fotos, ajustar controles y decidir qué programa las usa",
-        "camara [lista] | informe | controles [n] | control <n> <nombre> <valor> | foto [n] [archivo.bmp]\n     camara permisos | pedidos | permitir|negar|preguntar|olvidar <programa>|--todos [camara|tv]",
-        ["camara", "camara foto ~/yo.bmp", "camara control 1 brillo 140", "camara negar linux:zoom"]
+        "camara [lista] | informe | controles [n] | control <n> <nombre> <valor> | foto [n] [archivo.bmp|.jpg]\n     super-sudo camara permisos | pedidos | permitir|negar|preguntar|olvidar <programa>|--todos [camara|tv]",
+        ["camara", "camara foto ~/yo.bmp", "camara control 1 brillo 140", "super-sudo camara negar linux:zoom"]
     ),
     ficha!(
         "tv",

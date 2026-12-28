@@ -24,8 +24,14 @@ const VS_FORMAT_UNCOMPRESSED: u8 = 0x04;
 const VS_FRAME_UNCOMPRESSED: u8 = 0x05;
 const VS_FORMAT_MJPEG: u8 = 0x06;
 const VS_FRAME_MJPEG: u8 = 0x07;
+const VS_FORMAT_MPEG2TS: u8 = 0x0a;
+const VS_FORMAT_DV: u8 = 0x0c;
 const VS_FORMAT_FRAME_BASED: u8 = 0x10;
 const VS_FRAME_FRAME_BASED: u8 = 0x11;
+const VS_FORMAT_STREAM_BASED: u8 = 0x12;
+const VS_FORMAT_H264: u8 = 0x13;
+const VS_FRAME_H264: u8 = 0x14;
+const VS_FORMAT_H264_SIMULCAST: u8 = 0x15;
 
 /// Terminal de entrada que es la cámara.
 pub const ITT_CAMERA: u16 = 0x0201;
@@ -246,8 +252,39 @@ pub struct FormatoUvc {
     pub bpp: u8,
     pub comprimido: bool,
     pub cuadros: Vec<Cuadro>,
-    /// Tamaños de foto fija (método 2); el índice del aparato es la posición + 1.
+    /// Tamaños de foto fija; el índice del aparato es la posición + 1.
     pub fotos: Vec<(u32, u32)>,
+    /// Un descriptor H.264 de la clase (0x13): su negociación dice para qué es.
+    pub h264: bool,
+    /// Un chorro de bytes sin cuadros: cada búfer sale al llenarse.
+    pub continuo: bool,
+    /// En MPEG-2 TS con relleno: dónde empieza el paquete, cuánto mide y cada
+    /// cuánto se repite.
+    pub relleno: Option<(u8, u8, u8)>,
+}
+
+impl FormatoUvc {
+    fn nuevo(indice: u8, formato: Formato) -> FormatoUvc {
+        FormatoUvc {
+            indice,
+            formato,
+            bpp: 0,
+            comprimido: true,
+            cuadros: Vec::new(),
+            fotos: Vec::new(),
+            h264: false,
+            continuo: false,
+            relleno: None,
+        }
+    }
+
+    /// Un formato sin descriptores de cuadro: se le pone uno sin medidas, que
+    /// se negocia con el índice 0 y sin intervalo.
+    fn sin_cuadros(mut self) -> FormatoUvc {
+        let intervalos = Intervalos::Lista(Vec::new());
+        self.cuadros.push(Cuadro { indice: 0, ancho: 0, alto: 0, maximo: 0, defecto: 0, intervalos });
+        self
+    }
 }
 
 /// Una interfaz de flujo.
@@ -257,6 +294,8 @@ pub struct Flujo {
     /// La terminal de salida a la que va.
     pub terminal: u8,
     pub metodo_foto: u8,
+    /// El punto bulk por el que salen las fotos (método 3).
+    pub punto_foto: u8,
     pub disparador: bool,
     pub formatos: Vec<FormatoUvc>,
 }
@@ -302,18 +341,62 @@ impl Flujo {
                 }
                 // En los basados en cuadros, el último byte dice si cada uno tiene largo propio.
                 let comprimido = formato.comprimido() || (tipo == VS_FORMAT_FRAME_BASED && d.get(27) != Some(&0));
-                self.formatos.push(FormatoUvc { indice, formato, bpp, comprimido, cuadros: Vec::new(), fotos: Vec::new() });
+                self.formatos.push(FormatoUvc { bpp, comprimido, ..FormatoUvc::nuevo(indice, formato) });
             }
             VS_FORMAT_MJPEG if self.formatos.len() < MAX_FORMATOS => {
                 let indice = *d.get(3)?;
-                self.formatos.push(FormatoUvc {
-                    indice,
-                    formato: Formato::Mjpeg,
-                    bpp: 0,
-                    comprimido: true,
-                    cuadros: Vec::new(),
-                    fotos: Vec::new(),
-                });
+                self.formatos.push(FormatoUvc::nuevo(indice, Formato::Mjpeg));
+            }
+            tipo @ (VS_FORMAT_H264 | VS_FORMAT_H264_SIMULCAST) if self.formatos.len() < MAX_FORMATOS => {
+                let mut f = FormatoUvc::nuevo(*d.get(3)?, Formato::H264);
+                f.h264 = true;
+                // El de varias codificaciones a la vez no se usa; queda sin índice
+                // para que sus cuadros no caigan en el anterior.
+                if tipo == VS_FORMAT_H264_SIMULCAST {
+                    f.indice = 0;
+                }
+                self.formatos.push(f);
+            }
+            VS_FRAME_H264 => {
+                let formato = self.formatos.last_mut()?;
+                if !formato.h264 || formato.indice == 0 || formato.cuadros.len() >= MAX_CUADROS {
+                    return None;
+                }
+                let indice = *d.get(3)?;
+                let (ancho, alto) = (u32::from(u16_en(d, 4)?), u32::from(u16_en(d, 6)?));
+                let defecto = u32_en(d, 39)?;
+                let cuantos = usize::from(*d.get(43)?);
+                let lista: Vec<u32> = (0..cuantos.min(64)).filter_map(|i| u32_en(d, 44 + 4 * i).filter(|&v| v != 0)).collect();
+                if lista.is_empty() || ancho == 0 || alto == 0 {
+                    return None;
+                }
+                let maximo = ancho.saturating_mul(alto).saturating_mul(2);
+                let intervalos = Intervalos::Lista(lista);
+                formato.cuadros.push(Cuadro { indice, ancho, alto, maximo, defecto: defecto.max(1), intervalos });
+            }
+            VS_FORMAT_MPEG2TS if self.formatos.len() < MAX_FORMATOS => {
+                let mut f = FormatoUvc::nuevo(*d.get(3)?, Formato::Otro(u32::from_le_bytes(*b"MPEG"))).sin_cuadros();
+                f.continuo = true;
+                // Desde 1.1: dónde va cada paquete dentro de su tramo.
+                if let (Some(&desde), Some(&largo), Some(&paso)) = (d.get(4), d.get(5), d.get(6))
+                    && largo != 0
+                    && paso > largo
+                    && u16::from(desde) + u16::from(largo) <= u16::from(paso)
+                {
+                    f.relleno = Some((desde, largo, paso));
+                }
+                self.formatos.push(f);
+            }
+            VS_FORMAT_DV if self.formatos.len() < MAX_FORMATOS => {
+                let f = FormatoUvc::nuevo(*d.get(3)?, Formato::Otro(u32::from_le_bytes(*b"dvsd")));
+                self.formatos.push(f.sin_cuadros());
+            }
+            VS_FORMAT_STREAM_BASED if self.formatos.len() < MAX_FORMATOS => {
+                let mut guid = [0u8; 16];
+                guid.copy_from_slice(d.get(4..20)?);
+                let mut f = FormatoUvc::nuevo(*d.get(3)?, formato_de(&guid)).sin_cuadros();
+                f.continuo = true;
+                self.formatos.push(f);
             }
             tipo @ (VS_FRAME_UNCOMPRESSED | VS_FRAME_MJPEG | VS_FRAME_FRAME_BASED) => {
                 let basado = tipo == VS_FRAME_FRAME_BASED;
@@ -356,6 +439,10 @@ impl Flujo {
                 formato.cuadros.push(Cuadro { indice, ancho, alto, maximo, defecto: defecto.max(1), intervalos });
             }
             VS_STILL_IMAGE_FRAME => {
+                let punto = *d.get(3)?;
+                if punto != 0 {
+                    self.punto_foto = punto;
+                }
                 let formato = self.formatos.last_mut()?;
                 let n = usize::from(*d.get(4)?);
                 for i in 0..n.min(MAX_CUADROS) {

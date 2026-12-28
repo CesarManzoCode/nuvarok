@@ -3,13 +3,10 @@ id: archivos
 tipo: declaracion
 capa: pieza
 codigo: usuario/archivos
-depende_de: [comun, biblioteca, fat, ext4, btrfs, ntfs, udf, iso9660, usb, disco]
+depende_de: [comun, biblioteca, archivos-cliente, fat, ext4, btrfs, ntfs, udf, iso9660, usb, disco, archivos-remotos]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045, D-058, D-059]
 errores: [E-081, E-076, E-077, E-118, E-100, E-135, E-243, E-244, E-265, E-271, E-274, E-276, E-279, E-283, E-289, E-293, E-306, E-311]
 zonas_protegidas:
-  - ruta: usuario/archivos/src/protocolo.rs#formas
-    huella: ""
-    motivo: "La forma en bytes de las peticiones, respuestas, atributos, cambios, credenciales, montajes y estadísticas la comparten el servicio, su biblioteca cliente y cualquier programa que le hable por el canal (el servicio de usuarios, el intérprete de órdenes, la sección de pruebas de inicio). Los tamaños se comprueban al compilar; cambiar un campo, un número de operación o un código de error rompe a todos sin que el compilador lo note."
   - ruta: usuario/archivos/src/nombres.rs#caminar
     huella: ""
     motivo: "La resolución de rutas: pide permiso de buscar en cada directorio recorrido, sigue enlaces simbólicos con su límite y cruza los puntos de montaje en los dos sentidos. Es por donde pasa toda operación con un nombre; una regla de permisos omitida aquí deja a una credencial ver o tocar lo que no es suyo, y un error en el cruce de montajes deja salir de un espacio de nombres o apuntar al volumen equivocado."
@@ -157,6 +154,8 @@ pierde nada. Un montaje de solo lectura (de la opción o del enlazado) da
 `SoloLectura` a lo que cambia algo. `MONTAJES` lista los del espacio de nombres
 de la conexión (número, padre, volumen, banderas, abiertos, hijos, formato,
 punto y origen).
+- `origen::REMOTO` monta un sistema que atiende otro proceso
+  ([archivos-remotos](archivos-remotos.md)).
 
 ### Permisos y conexiones
 - Cada conexión lleva su **`Credencial`** (de `comun::archivos`); el servicio
@@ -264,14 +263,16 @@ en un envío posterior. El escritor los lleva en orden.
 
 **Leer sin detenerse** (`lector.rs`, 2026-12-23, E-306): con lector, `esperar_lecturas(false)` hace que lo que no está en la
 caché dé `ErrorBloques::Pendiente`. `pedir_falta` lo encarga y `recoger_lecturas` dice qué llegó; lo que se escribió mientras
-tanto no se pisa con lo leído. Solo lo tienen los formatos `repetible` (ext4, udf e iso9660): Btrfs, ante un error de lectura, prueba la
-otra copia y lo anota, así que sigue leyendo como antes, y NTFS y FAT también.
+tanto no se pisa con lo leído. En un disco normal lo tienen los formatos con `Formato::lector` (ext4, udf e iso9660);
+FAT, NTFS y Btrfs siguen leyendo ahí como antes.
 
 **Discos ópticos** (2026-12-27, escrito, sin compilar ni probar): montar, reconocer y leer uno va por su propio lector,
 también el montaje mismo, que se repite hasta que está todo lo que necesita. Un sector que falló se recuerda 10 s
-(`MALO_NS`) y contesta el error sin volver a pedirlo. Al desmontar se cortan las lecturas en curso. Los formatos no
-repetibles (FAT, NTFS, Btrfs) sobre una óptica sí esperan al aparato una vez montados, y también la petición que tras 64
-intentos sigue sin caber en la caché.
+(`MALO_NS`) y contesta el error sin volver a pedirlo; si la operación se topa con otro, el plazo se alarga hasta diez
+minutos (`alargar_malos`): con dos sectores malos lentos nunca acabaría. Al desmontar se cortan las lecturas en curso.
+Todos los formatos del sistema son `repetible`, también FAT, NTFS y Btrfs (2026-12-27): `Pendiente` les sale tal cual, sin
+que lo tomen por un sector malo ni prueben la otra copia. Lo de una óptica no se espera nunca en el hilo del servicio: el
+tope de 64 intentos no cuenta para ella (`DE_OPTICA`); el suyo es de 65 536.
 
 ### Escritura diferida
 Lo escrito se queda sucio en la caché y llega al aparato por cuatro vías:
@@ -388,6 +389,8 @@ escribir se cambia el tamaño sin volver a pedir permiso
 ([E-244](../errores/E-244.md)).
 
 ### Biblioteca cliente (`cliente.rs`)
+Desde el 2026-12-28 `cliente.rs`, `protocolo.rs` y `codec.rs` están en
+[archivos-cliente](archivos-cliente.md) y aquí se reexportan en las mismas rutas.
 `Cliente::nuevo(canal)` (con `con_plazo`; por omisión espera lo que el medio
 tarde, [E-276](../errores/E-276.md)) y por ruta: `abrir`, `abrir_lectura`,
 `abrir_escritura`, `crear`, `crear_nuevo`, `abrir_directorio`, `leer_todo`,
@@ -502,6 +505,8 @@ servicio consigo mismo.
 - **El servicio no monta ningún disco por su cuenta**: lo hace quien se lo
   pide. Un disco USB montado que se desconecta deja de leerse y escribirse
   aunque otro aparato reciba su número.
+- **`desmontar::PERDIDO` tira lo que no llegó al medio**: solo para un montaje cuyo disco
+  ya no existe ni va a volver (`desmontar_perdido`; lo usa el `ancla` si cae `capas`).
 - **Un volumen montado de solo lectura no escribe nada** (ni al desmontar);
   una imagen de solo lectura (objeto de memoria sin derecho de escribir) se
   monta así sola.

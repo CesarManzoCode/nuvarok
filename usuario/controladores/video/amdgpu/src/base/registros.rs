@@ -12,7 +12,9 @@ use biblioteca as nv;
 use nv::tiempo::{Duracion, Instante};
 
 use super::{Mapa, sfence};
-use crate::interfaz::{Bloque, Registros};
+use crate::dcn::generacion::{self, Generacion};
+use crate::dcn::vista::{TAL_CUAL, Vista};
+use crate::interfaz::{Bloque, Registros, RegistrosAbsolutos};
 
 /// Palabra absoluta del índice indirecto de NBIF (recibe una dirección en
 /// bytes) y la de su dato.
@@ -27,7 +29,7 @@ const INDICE_MM_ALTO: u32 = 0x06;
 const MM_EN_VIDEO: u32 = 1 << 31;
 
 /// Cantidad de bloques de `Bloque`.
-pub const BLOQUES: usize = 16;
+pub const BLOQUES: usize = 17;
 /// Todos los bloques, en el orden de su discriminante.
 pub const TODOS: [Bloque; BLOQUES] = [
     Bloque::Gc,
@@ -46,6 +48,7 @@ pub const TODOS: [Bloque; BLOQUES] = [
     Bloque::Smuio,
     Bloque::Df,
     Bloque::Fuse,
+    Bloque::Vcn,
 ];
 
 /// Cuántos accesos a bloques que no existen se guardan para el informe.
@@ -60,16 +63,52 @@ pub struct Mmio {
     /// está en la tabla de descubrimiento.
     bases: [Vec<u32>; BLOQUES],
     faltas: RefCell<Vec<String>>,
+    /// En las gráficas que no son DCN 2.1, dónde está cada registro de pantalla.
+    vista: Option<Vista>,
 }
 
 impl Mmio {
     pub fn nuevo(registros: Mapa, campanas: Mapa) -> Mmio {
-        Mmio { registros, campanas, bases: Default::default(), faltas: RefCell::new(Vec::new()) }
+        Mmio { registros, campanas, bases: Default::default(), faltas: RefCell::new(Vec::new()), vista: None }
     }
 
     /// Fija las bases de cada bloque (después de leer la tabla de descubrimiento).
     pub fn fijar_bases(&mut self, bases: [Vec<u32>; BLOQUES]) {
         self.bases = bases;
+    }
+
+    /// Desde aquí la pantalla se ve como una DCN 2.1. Lo anterior (la ROM del
+    /// BIOS por SMUIO) ya debe estar leído. `cristal_khz`: la referencia de la
+    /// pantalla según ese BIOS.
+    pub fn poner_vista(&mut self, mut vista: Vista, cristal_khz: u32) {
+        vista.medir(self, cristal_khz);
+        self.vista = Some(vista);
+    }
+
+    /// Lee un registro del aparato sin pasar por la vista.
+    pub fn leer_directo(&self, bloque: Bloque, segmento: usize, registro: u32) -> u32 {
+        match self.palabra(bloque, segmento, registro) {
+            Some(p) => self.leer_absoluto(p),
+            None => u32::MAX,
+        }
+    }
+
+    pub fn escribir_directo(&self, bloque: Bloque, segmento: usize, registro: u32, valor: u32) {
+        if let Some(p) = self.palabra(bloque, segmento, registro) {
+            self.escribir_absoluto(p, valor);
+        }
+    }
+
+    /// El BAR de registros (dirección y largo en bytes), para quien lo use
+    /// desde otro hilo mientras conserve este `Mmio`.
+    pub fn vista_del_bar(&self) -> (usize, usize) {
+        let largo = self.registros.largo();
+        (self.registros.en(0, largo) as usize, largo)
+    }
+
+    /// Dónde está un registro dentro del BAR, en bytes, si se alcanza directo.
+    pub fn en_bar(&self, bloque: Bloque, segmento: usize, registro: u32) -> Option<usize> {
+        self.palabra(bloque, segmento, registro).and_then(|p| self.directo(p))
     }
 
     pub fn bases(&self, bloque: Bloque) -> &[u32] {
@@ -108,20 +147,7 @@ impl Mmio {
     }
 }
 
-impl Registros for Mmio {
-    fn leer(&self, bloque: Bloque, segmento: usize, registro: u32) -> u32 {
-        match self.palabra(bloque, segmento, registro) {
-            Some(p) => self.leer_absoluto(p),
-            None => u32::MAX,
-        }
-    }
-
-    fn escribir(&self, bloque: Bloque, segmento: usize, registro: u32, valor: u32) {
-        if let Some(p) = self.palabra(bloque, segmento, registro) {
-            self.escribir_absoluto(p, valor);
-        }
-    }
-
+impl RegistrosAbsolutos for Mmio {
     fn leer_absoluto(&self, palabra: u32) -> u32 {
         match self.directo(palabra) {
             Some(d) => self.registros.leer32(d),
@@ -146,6 +172,35 @@ impl Registros for Mmio {
         }
     }
 
+    fn pausa_us(&self, us: u64) {
+        if us >= PAUSA_DORMIDA_US {
+            nv::hilo::dormir(Duracion::desde_us(us));
+            return;
+        }
+        let fin = Instante::ahora().mas(Duracion::desde_us(us));
+        while !fin.vencido() {
+            core::hint::spin_loop();
+        }
+    }
+}
+
+impl Registros for Mmio {
+    // Sin vista (Renoir y Cezanne) las direcciones ya son las suyas, y `TAL_CUAL`
+    // solo se quita del segmento.
+    fn leer(&self, bloque: Bloque, segmento: usize, registro: u32) -> u32 {
+        match self.vista.as_ref().filter(|v| v.atiende(bloque)) {
+            Some(v) => v.leer(self, bloque, segmento, registro),
+            None => self.leer_directo(bloque, segmento & !TAL_CUAL, registro),
+        }
+    }
+
+    fn escribir(&self, bloque: Bloque, segmento: usize, registro: u32, valor: u32) {
+        match self.vista.as_ref().filter(|v| v.atiende(bloque)) {
+            Some(v) => v.escribir(self, bloque, segmento, registro, valor),
+            None => self.escribir_directo(bloque, segmento & !TAL_CUAL, registro, valor),
+        }
+    }
+
     fn campana32(&self, indice: u32, valor: u32) {
         let d = indice as usize * 4;
         if d + 4 <= self.campanas.largo() {
@@ -162,15 +217,8 @@ impl Registros for Mmio {
         }
     }
 
-    fn pausa_us(&self, us: u64) {
-        if us >= PAUSA_DORMIDA_US {
-            nv::hilo::dormir(Duracion::desde_us(us));
-            return;
-        }
-        let fin = Instante::ahora().mas(Duracion::desde_us(us));
-        while !fin.vencido() {
-            core::hint::spin_loop();
-        }
+    fn generacion(&self) -> &Generacion {
+        self.vista.as_ref().map_or(&generacion::CEZANNE, Vista::generacion)
     }
 
     fn dormir_us(&self, us: u64) {

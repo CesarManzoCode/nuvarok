@@ -72,7 +72,7 @@ pub struct Intel {
     /// Los motores de copias, dibujo y cómputo, si arrancaron.
     pub(crate) copias: Option<Copias>,
     /// Los motores de video, donde se saben usar.
-    video: Option<Video>,
+    pub(crate) video: Option<Video>,
     /// El conector `n` es `enchufes[n - 1]`.
     enchufes: Vec<Enchufe>,
     conectados: Vec<bool>,
@@ -82,6 +82,10 @@ pub struct Intel {
     sin_mst: Vec<bool>,
     ramas: Vec<Rama>,
     siguiente_rama: u32,
+    /// Las salidas a las que se les puso el sonido.
+    con_sonido: Vec<SalidaConSonido>,
+    /// Lo que va en `AUD_FREQ_CNTRL`.
+    frecuencia_audio: u32,
     pantallas: Vec<Pantalla>,
     /// Lo que había al arrancar, para `restaurar`.
     firmware: Vec<Pantalla>,
@@ -161,6 +165,8 @@ pub fn iniciar(
         sin_mst: Vec::new(),
         ramas: Vec::new(),
         siguiente_rama: PRIMERA_RAMA,
+        con_sonido: Vec::new(),
+        frecuencia_audio: 0,
         firmware: pantallas.clone(),
         pantallas,
         bufers: BTreeMap::new(),
@@ -176,6 +182,7 @@ pub fn iniciar(
         ahorro: false,
         nucleo: Cell::new(None),
     };
+    intel.frecuencia_audio = audio::frecuencia(&intel.hw.mmio, &intel.hw.chip);
     match Interrupciones::nuevas(&intel.aparato, &avisos, &intel.hw.mmio, &intel.hw.chip) {
         Ok(i) => {
             intel.diario.anotar(format!("interrupciones de pantalla por {}", i.nombre()));
@@ -1104,6 +1111,7 @@ impl Comun for Intel {
                 notas.push(format!("FALLO al apagar la tubería {tuberia}: {f}"));
             }
         }
+        self.con_sonido.clear();
         // El concentrador pierde su estado al dormir: se vuelve a abrir.
         self.redes.clear();
         self.sin_mst.clear();
@@ -1169,6 +1177,27 @@ impl Comun for Intel {
         self.conectados.resize(self.enchufes.len(), false);
         self.pantallas = ahora;
         Ok(Reanudacion { retomado: true, perdidas: 0, notas })
+    }
+}
+
+impl SonidoGrafica for Intel {
+    fn salidas(&self) -> Vec<SalidaConSonido> {
+        self.con_sonido.iter().filter(|s| self.pantallas.iter().any(|p| p.conector == s.conector && !p.en_negro)).cloned().collect()
+    }
+
+    fn pedir_corriente(&mut self) -> Result<CorrienteAudio, Fallo> {
+        let khz = audio::dar_corriente(&self.hw.mmio, &self.hw.chip, self.frecuencia_audio)?;
+        Ok(CorrienteAudio { reloj_pantalla_khz: khz })
+    }
+
+    /// Los pozos de la pantalla no se apagan nunca (`pozos`): no hay qué soltar.
+    fn soltar_corriente(&mut self) {
+        audio::despertar(&self.hw.mmio, false);
+    }
+
+    fn despertar_codec(&mut self, si: bool) -> Result<(), Fallo> {
+        audio::despertar(&self.hw.mmio, si);
+        Ok(())
     }
 }
 
@@ -1418,12 +1447,21 @@ impl ControladorVideo for Intel {
             return Err(Fallo::no_soportado("sonido por una señal sin audio"));
         }
         let dp = p.senal == TipoSenal::DisplayPort;
-        let eld = pantalla::edid::eld(monitor, !dp);
-        audio::encender(&self.hw.mmio, &self.hw.chip, n, dp, p.modo.reloj_khz, &eld);
+        let (khz, eld) = (p.modo.reloj_khz, pantalla::edid::eld(monitor, !dp));
+        // El búfer del ELD vive en el pozo del audio.
+        pozos::audio(&self.hw.mmio, &self.hw.chip)?;
+        audio::encender(&self.hw.mmio, &self.hw.chip, n, dp, khz, &eld);
+        self.con_sonido.retain(|s| s.conector != conector);
+        self.con_sonido.push(SalidaConSonido { conector, displayport: dp, eld });
         Ok(())
     }
 
+    fn sonido_grafica(&mut self) -> Option<&mut dyn SonidoGrafica> {
+        Some(self)
+    }
+
     fn apagar_audio(&mut self, conector: u32) {
+        self.con_sonido.retain(|s| s.conector != conector);
         if let Ok(p) = self.pantalla(conector)
             && let Some(n) = salidas::numero(p.trans)
         {

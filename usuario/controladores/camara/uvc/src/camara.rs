@@ -109,11 +109,21 @@ impl Uvc {
             for f in &desc.formatos {
                 diario.anotar(format!("interfaz {n}: {} en {} tamaños", f.formato.nombre(), f.cuadros.len()));
             }
-            if desc.metodo_foto == 3 {
-                diario.anotar("foto fija por un punto aparte (método 3): no está soportada; las fotos salen del flujo");
+            let punto_foto = if desc.metodo_foto == 3 {
+                interfaces
+                    .iter()
+                    .filter(|i| i.numero == n)
+                    .flat_map(|i| i.puntos.iter())
+                    .find(|p| p.direccion == desc.punto_foto && p.tipo == TipoPunto::Bulk)
+                    .copied()
+            } else {
+                None
+            };
+            if desc.metodo_foto == 3 && punto_foto.is_none() {
+                diario.avisar(format!("la interfaz {n} dice sacar fotos por un punto que no tiene: salen del flujo"));
             }
             let numero = camaras.len() as u8;
-            let flujo = Flujo::nuevo(numero, n, desc, alternativas, control.version, rareza.rarezas);
+            let flujo = Flujo::nuevo(numero, n, desc, alternativas, punto_foto, control.version, rareza.rarezas);
             camaras.push(Camara { flujo, mandos, cadena });
         }
         if camaras.is_empty() {

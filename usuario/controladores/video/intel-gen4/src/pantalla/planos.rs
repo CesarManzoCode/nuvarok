@@ -6,6 +6,7 @@ use controlador::familias::video::tipos::{Formato, Gama};
 
 use crate::chip::{Arquitectura, Chip, Plataforma};
 use crate::mmio::Mmio;
+use crate::pantalla::color;
 
 // Dentro del bloque de la tubería.
 const DSPCNTR: usize = 0x180;
@@ -150,6 +151,25 @@ pub fn mostrar(
     }
     regs.asentar(b + DSPSURF);
     Ok(())
+}
+
+/// Desde Ironlake: hace que el plano principal y el puntero de la tubería pasen
+/// por la matriz de color.
+pub fn con_matriz(chip: &Chip, regs: &Mmio, t: usize) {
+    let b = chip.tuberia(t);
+    let control = regs.leer(b + DSPCNTR);
+    if control & ENCENDIDO != 0 {
+        regs.escribir(b + DSPCNTR, control | color::PLANO_CON_MATRIZ);
+        let superficie = regs.leer(b + DSPSURF);
+        regs.escribir(b + DSPSURF, superficie);
+    }
+    let c = chip.cursor(t);
+    let control = regs.leer(c + CURCNTR);
+    if control & 0x3f != 0 {
+        regs.escribir(c + CURCNTR, control | color::PLANO_CON_MATRIZ);
+        let base = regs.leer(c + CURBASE);
+        regs.escribir(c + CURBASE, base);
+    }
 }
 
 pub fn apagar(chip: &Chip, regs: &Mmio, t: usize) {

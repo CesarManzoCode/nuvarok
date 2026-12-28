@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 use biblioteca::canal::Adjunto;
 use biblioteca::interfaz::TipoObjeto;
 use biblioteca::sinc::Mutex;
-use biblioteca::{Canal, Memoria};
+use biblioteca::{Canal, DominioDma, Memoria};
 
 use biblioteca as nv;
 
@@ -23,6 +23,7 @@ use super::{
 use crate::avisos::Avisos;
 use crate::buses::vmbus::{CanalVmbus, PaqueteVmbus, RangoVmbus, TramoMmio};
 use crate::fallo::{Causa, Con, Fallo};
+use crate::pci::Dma;
 
 const ABRIR: u32 = PRIMERA_ORDEN;
 const CERRAR: u32 = PRIMERA_ORDEN + 1;
@@ -37,6 +38,7 @@ const RETIRADO: u32 = PRIMERA_ORDEN + 9;
 const TRAMO_MMIO: u32 = PRIMERA_ORDEN + 10;
 const SUBCANAL: u32 = PRIMERA_ORDEN + 11;
 const ENVIAR_CARGA: u32 = PRIMERA_ORDEN + 12;
+const DOMINIO: u32 = PRIMERA_ORDEN + 13;
 /// La pila del hilo que atiende un subcanal.
 const PILA: usize = 128 * 1024;
 
@@ -130,6 +132,13 @@ impl CanalVmbus for Cliente {
         let mut p = Escritor::nuevo();
         p.u64(transaccion).bytes(datos);
         self.enlace.escribir(ENVIAR_CARGA, &mut p, carga, PLAZO_CORTO_MS).map(drop)
+    }
+
+    fn dma(&self) -> Result<Dma, Fallo> {
+        let mut r = self.enlace.pedir(DOMINIO, &Escritor::nuevo(), PLAZO_CORTO_MS)?;
+        let dominio = core::mem::take(&mut r.manijas).into_iter().find(|m| m.tipo == Some(TipoObjeto::DominioDma));
+        let dominio = dominio.ok_or_else(|| Fallo::protocolo("el VMBus no dio su dominio de DMA"))?;
+        Ok(Dma::de(DominioDma::desde_manija(dominio.manija), 64))
     }
 
     fn completar(&self, transaccion: u64, datos: &[u8]) -> Result<(), Fallo> {
@@ -383,6 +392,11 @@ impl Servidor for Atendido {
                 let tramo = self.canal.tomar().pedir_tramo_mmio(bytes)?;
                 e.u64(tramo.fisica).u64(tramo.largo as u64);
                 return Ok(Salida { datos: e, manijas: alloc::vec![tramo.memoria.en_manija()] });
+            }
+            DOMINIO => {
+                let dma = self.canal.tomar().dma()?;
+                let dominio = dma.dominio().duplicar_igual().con("ManijaDuplicar del dominio de DMA")?;
+                return Ok(Salida { datos: e, manijas: alloc::vec![dominio] });
             }
             SUBCANAL => {
                 let sub = self.canal.tomar().subcanal(p.u16()?)?;

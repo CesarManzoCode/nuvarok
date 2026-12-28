@@ -21,9 +21,7 @@ use alloc::vec::Vec;
 use core::fmt::Write;
 
 use biblioteca as nv;
-use codec_hda::verbos::{
-    GRUPO_AUDIO, INTENTOS, NODO_RAIZ, P_NODOS, P_REVISION, P_TIPO_GRUPO, P_VENDEDOR, V_LEER_SUBSISTEMA, formato_hda,
-};
+use codec_hda::verbos::formato_hda;
 use codec_hda::{CodecGenerico, hardware};
 use controlador::familias::Comun;
 use controlador::familias::sonido::{
@@ -31,24 +29,43 @@ use controlador::familias::sonido::{
     Sentido, TarjetaSonido,
 };
 use controlador::reglas::Identidad;
-use controlador::{AparatoModulo, Avisos, Bus, Causa, Contexto, Fallo};
+use controlador::{AparatoModulo, Avisos, Causa, Contexto, Fallo};
 use nv::Error;
 use nv::interfaz::Paquete;
 use nv::sinc::Mutex;
-use nv::tiempo::Duracion;
 
+use crate::codecs::{self, DIRECCIONES, identificar};
 use crate::controlador_hda::{AVISO_IRQ, Controlador};
 use crate::enlace;
 use crate::flujo::FlujoHw;
 use crate::registros::{CORBCTL, GCTL, INTCTL, RIRBCTL};
 
-/// Direcciones que puede haber en el enlace (bits de `STATESTS`).
-const DIRECCIONES: u8 = 15;
-
 struct Flujo {
     hw: FlujoHw,
     /// Corría al dormir: `continuar` lo vuelve a arrancar.
     corria: bool,
+}
+
+const INTEL: u16 = 0x8086;
+/// Los controladores de HD Audio de la pantalla de Haswell y Broadwell: su
+/// reloj de enlace (BCLK de 24 MHz) sale del reloj de la pantalla.
+const DE_PANTALLA_HSW: [u16; 4] = [0x0a0c, 0x0c0c, 0x0d0c, 0x160c];
+/// `EM4` (M) y `EM5` (N): BCLK = CDCLK × M / N.
+const HSW_EM4: usize = 0x100c;
+const HSW_EM5: usize = 0x1010;
+
+fn reloj_del_enlace(ctl: &Controlador, cdclk_khz: u32) {
+    if cdclk_khz == 0 || ctl.fabricante != INTEL || !DE_PANTALLA_HSW.contains(&ctl.dispositivo) {
+        return;
+    }
+    let (m, n) = match cdclk_khz {
+        337_500 => (16, 225),
+        540_000 => (4, 90),
+        675_000 => (8, 225),
+        _ => (4, 75),
+    };
+    ctl.w16(HSW_EM4, m);
+    ctl.w16(HSW_EM5, n);
 }
 
 pub struct Tarjeta {
@@ -60,39 +77,11 @@ pub struct Tarjeta {
     publicados: u16,
     /// Se volvió a tomar en el último `reanudar`.
     retomado: bool,
+    /// Entre los códecs publicados hay uno de gráfica de Intel.
+    codec_grafica: bool,
+    /// El reloj de la pantalla que dio `video`; 0 si no lo dio.
+    reloj_grafica_khz: u32,
     fallos: Vec<String>,
-}
-
-/// `_HID` de los amplificadores sueltos que acompañan a un códec de HD Audio.
-const AMPLIFICADORES: [&str; 6] = ["CSC3551", "CLSA0100", "CLSA0101", "CSC3554", "CSC3556", "CSC3557"];
-
-/// Vendedor, revisión y subsistema del códec en `direccion`; 0 lo que no diga
-/// (quien lo recorra da la causa).
-fn identificar(ctl: &mut Controlador, direccion: u8) -> (u32, u32, u32) {
-    let mut vendedor = 0;
-    for _ in 0..INTENTOS * 2 {
-        match ctl.parametro(direccion, NODO_RAIZ, P_VENDEDOR) {
-            Ok(v) if v != 0 && v != 0xffff_ffff => {
-                vendedor = v;
-                break;
-            }
-            _ => nv::hilo::dormir(Duracion::desde_ms(10)),
-        }
-    }
-    if vendedor == 0 {
-        return (0, 0, 0);
-    }
-    let revision = ctl.parametro(direccion, NODO_RAIZ, P_REVISION).unwrap_or(0);
-    let nodos = ctl.parametro(direccion, NODO_RAIZ, P_NODOS).unwrap_or(0);
-    let (primero, cantidad) = (((nodos >> 16) & 0xff) as u16, (nodos & 0xff) as u16);
-    let mut subsistema = 0;
-    for grupo in primero..primero.saturating_add(cantidad) {
-        if ctl.parametro(direccion, grupo, P_TIPO_GRUPO).is_ok_and(|t| (t & 0xff) as u8 == GRUPO_AUDIO) {
-            subsistema = ctl.v12(direccion, grupo, V_LEER_SUBSISTEMA, 0).unwrap_or(0);
-            break;
-        }
-    }
-    (vendedor, revision, subsistema)
 }
 
 impl Tarjeta {
@@ -112,6 +101,8 @@ impl Tarjeta {
             flujos: Vec::new(),
             publicados: 0,
             retomado: false,
+            codec_grafica: false,
+            reloj_grafica_khz: 0,
             fallos,
         })
     }
@@ -210,6 +201,7 @@ impl Comun for Tarjeta {
     fn reanudar(&mut self) -> Result<Reanudacion, Fallo> {
         let mut ctl = self.ctl.tomar();
         self.retomado = false;
+        reloj_del_enlace(&ctl, self.reloj_grafica_khz);
         for f in &mut self.flujos {
             f.corria = f.hw.corriendo || f.hw.pausado || f.hw.interrumpido;
         }
@@ -233,6 +225,7 @@ impl TarjetaSonido for Tarjeta {
         let mut hijos = Vec::new();
         for direccion in (0..DIRECCIONES).filter(|d| presentes & (1 << d) != 0) {
             let (identificador, revision, subsistema) = identificar(&mut self.ctl.tomar(), direccion);
+            self.codec_grafica |= identificador >> 16 == u32::from(INTEL);
             let aparato = enlace::Enlace {
                 ctl: self.ctl.clone(),
                 direccion,
@@ -254,15 +247,10 @@ impl TarjetaSonido for Tarjeta {
     /// Los amplificadores de altavoces por I²C o SPI van cableados al I²S del
     /// códec analógico de la placa; las tarjetas solo de HDMI no tienen.
     fn puerto_para(&self, identidad: &Identidad) -> Option<u32> {
-        if identidad.bus != Bus::Acpi || !identidad.textos.first().is_some_and(|h| AMPLIFICADORES.contains(&h.as_str())) {
+        if !codecs::es_amplificador(identidad) {
             return None;
         }
-        let mut ctl = self.ctl.tomar();
-        let presentes = ctl.codecs;
-        (0..DIRECCIONES)
-            .filter(|d| presentes & (1 << d) != 0)
-            .find(|d| !matches!(identificar(&mut ctl, *d).0 >> 16, 0 | 0x1002 | 0x10de | 0x8086))
-            .map(u32::from)
+        codecs::analogico(&mut self.ctl.tomar()).map(u32::from)
     }
 
     fn codec_incluido(&mut self, hijo: Hijo, avisos: Avisos) -> Result<Box<dyn CodecSonido>, Fallo> {
@@ -272,6 +260,26 @@ impl TarjetaSonido for Tarjeta {
     fn revisar(&mut self) -> Result<Vec<Novedad>, Fallo> {
         let nuevos = self.ctl.tomar().codecs & !self.publicados != 0;
         Ok(if nuevos { alloc::vec![Novedad::Hijos] } else { Vec::new() })
+    }
+
+    /// Los controladores de Intel llevan el códec de la gráfica de Intel.
+    fn falta_codec_grafica(&self) -> bool {
+        !self.codec_grafica && self.ctl.tomar().fabricante == INTEL
+    }
+
+    fn enumerar_de_nuevo(&mut self) -> Result<(), Fallo> {
+        if !self.flujos.is_empty() {
+            return Err(Fallo::nuevo(Causa::Sistema(Error::Ocupado), "hay flujos abiertos en el controlador"));
+        }
+        self.retomado = false;
+        self.ctl.tomar().retomar().map_err(|f| f.en("volver a enumerar los códecs"))?;
+        self.retomado = true;
+        Ok(())
+    }
+
+    fn fijar_reloj_grafica(&mut self, khz: u32) {
+        self.reloj_grafica_khz = khz;
+        reloj_del_enlace(&self.ctl.tomar(), khz);
     }
 
     fn tomar_fallos(&mut self) -> Vec<String> {

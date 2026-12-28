@@ -245,6 +245,8 @@ fn largo_de_reserva(desde_seccion: &[u8], largo: usize, suma: bool) -> Result<us
 pub struct Archivo {
     datos: Vec<u8>,
     elementos: usize,
+    /// La variante analógica cuyos elementos valen además de los comunes.
+    variante: u16,
 }
 
 impl Archivo {
@@ -252,7 +254,7 @@ impl Archivo {
         if datos.first() != Some(&FIRMA_CONTENEDOR) {
             return Err(Fallo::protocolo("el firmware no tiene el formato de contenedor de rtw89"));
         }
-        let mut a = Archivo { datos, elementos: 0 };
+        let mut a = Archivo { datos, elementos: 0, variante: 0 };
         let n = a.entradas()?;
         let (desde, largo) = a.entrada(n - 1)?.2;
         a.elementos = desde.saturating_add(largo).saturating_add(15) & !15;
@@ -281,6 +283,11 @@ impl Archivo {
     /// chip. `con_ce` prueba antes la de la clase recortada.
     pub fn elegir(&self, corte: u8, con_ce: bool) -> Result<Imagen, Fallo> {
         let clases: &[u8] = if con_ce { &[CLASE_NORMAL_CE, CLASE_NORMAL] } else { &[CLASE_NORMAL] };
+        self.elegir_clases(corte, clases)
+    }
+
+    /// Lo mismo con las clases de imagen dadas, de la preferida a la otra.
+    pub fn elegir_clases(&self, corte: u8, clases: &[u8]) -> Result<Imagen, Fallo> {
         for &clase in clases {
             let mut mejor: Option<(u8, (usize, usize))> = None;
             for i in 0..self.entradas()? {
@@ -297,6 +304,17 @@ impl Archivo {
         Err(Fallo::nuevo(Causa::FaltaFirmware, format!("el archivo de firmware no trae imagen para el corte {}", corte)))
     }
 
+    /// Desde ahora valen también los elementos marcados para esa variante.
+    pub fn elegir_variante(&mut self, variante: u16) {
+        self.variante = variante;
+    }
+
+    /// El elemento `id` cuyo tipo de placa (primer byte de su cabecera propia)
+    /// es el de esta o el de cualquiera.
+    pub fn compensacion(&self, id: u32, rfe: u8) -> Option<&[u8]> {
+        self.elementos().find(|e| e.0 == id && e.1.get(24).is_some_and(|&t| t == 0 || t == rfe)).map(|e| e.2)
+    }
+
     /// Los elementos de este chip: (número, cabecera, contenido).
     fn elementos(&self) -> impl Iterator<Item = (u32, &[u8], &[u8])> {
         let mut i = self.elementos;
@@ -305,12 +323,12 @@ impl Archivo {
                 let cabecera = self.datos.get(i..i.checked_add(32)?)?;
                 let largo = u32_en(cabecera, 4)? as usize;
                 let contenido = self.datos.get(i + 32..(i + 32).checked_add(largo)?)?;
-                // Los de otra variante (`aid` distinto de cero) no son de este
-                // chip.
+                // Los de otra variante (`aid` distinto de cero y del elegido)
+                // no son de este chip.
                 let aid = u16::from_le_bytes([cabecera[12], cabecera[13]]);
                 let visto = (u32_en(cabecera, 0)?, cabecera, contenido);
                 i = (i + 32 + largo + 15) & !15;
-                if aid == 0 {
+                if aid == 0 || aid == self.variante {
                     return Some(visto);
                 }
             }

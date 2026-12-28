@@ -12,13 +12,14 @@ zonas_protegidas: []
 # ctl-buses-virtio-console
 
 ## Qué hace y qué promete
-La consola virtio (virtio 1.3, 5.3). Cada puerto se ofrece como puerto serie (`puertoN`): el 0 siempre y, con `MULTIPORT`, hasta 16 que el anfitrión anuncia, pone y quita en caliente. Fuentes: [I-084](../investigacion/externa/I-084.md).
+La consola virtio (virtio 1.3, 5.3). Cada puerto se ofrece como puerto serie (`puertoN`): el 0 siempre y, con `MULTIPORT`, hasta 16 que el anfitrión anuncia, pone y quita en caliente. El puerto `com.redhat.spice.0` no es un puerto serie: se ofrece como servicio del anfitrión (`spice`) y lo usa [ctl-integracion-spice](ctl-integracion-spice.md). Fuentes: [I-084](../investigacion/externa/I-084.md).
 
 ## Se toca libremente
 Los búferes y lo que se guarda sin leer (64 KiB por puerto).
 
 ## No tocar sin revisar
 - Las colas de todos los puertos se arman antes de `DRIVER_OK`; la numeración salta las dos de control.
+- El nombre de un puerto llega después de anunciarlo: al saberse que es el de SPICE se retira y se ofrece de nuevo.
 
 ## Dónde tener más cuidado
 - Lo ofrecido sobrevive al módulo en manos de otro: al soltarlo se reinicia el aparato ya.

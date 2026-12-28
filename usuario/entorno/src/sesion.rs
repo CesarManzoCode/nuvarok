@@ -42,6 +42,8 @@ pub const IMPRESION: &str = "impresion";
 /// solo `linux.elf`: conexión con `sonido`. Los demás piden `red` al `sistema`
 /// (`CANAL`), que la da como las enteras: mientras el super sudo siga levantado.
 pub const RED: &str = "red";
+/// Los demás piden `sonido` al `sistema` (`CANAL`), que la da solo para tocar:
+/// sin grabar ni cambiar volúmenes.
 pub const SONIDO: &str = "sonido";
 /// Se pide al `sistema` (`CANAL`): conexión con `wifi`.
 pub const WIFI: &str = "wifi";
@@ -57,10 +59,14 @@ pub const BUSES_ENTERO: &str = "buses.entero";
 pub const MODEM: &str = "modem";
 /// Como `MODEM`, entera: con la misma regla que `BUSES_ENTERO`.
 pub const MODEM_ENTERO: &str = "modem.entero";
-/// Se pide al `sistema` (`CANAL`): conexión con `camara`. Los programas del
-/// sistema reciben la del dueño; los demás, una a su nombre, y la personalidad
-/// de Linux una desde la que abre las de sus programas.
+/// Se pide al `sistema` (`CANAL`): conexión con `camara` a nombre de quien la
+/// pide, y sus permisos deciden. La del intérprete o las aplicaciones lanzados
+/// por otro programa va a nombre de ese otro; la personalidad de Linux recibe
+/// una desde la que abre las de sus programas. Ninguna es la del dueño.
 pub const CAMARA: &str = "camara";
+/// Se pide al `sistema` (`CANAL`): la conexión del dueño con `camara` (ver y
+/// cambiar los permisos), con la misma regla que `BUSES_ENTERO`.
+pub const CAMARA_ENTERO: &str = "camara.entero";
 /// Se pide a `sistema` (`Sistema::canal`): conexión con `bluetooth`.
 pub const BLUETOOTH: &str = "bluetooth";
 /// Canal con un solo mensaje: los argumentos (`Escritor::textos`).
@@ -72,6 +78,9 @@ pub const USB: &str = "usb";
 pub const ENTRADA: &str = "entrada";
 /// Lo que `sistema` le dice al escritorio (`crate::bloqueo`).
 pub const BLOQUEO: &str = "bloqueo";
+/// Solo `escritorio.elf` y solo dentro de una máquina virtual: el canal con
+/// `integracion` (`entorno::integracion::Mensaje`).
+pub const INTEGRACION: &str = "integracion";
 
 /// Las conexiones de un programa de la sesión.
 #[derive(Debug)]

@@ -261,6 +261,21 @@ fn preparar_directorios(archivos: &archivos::Cliente, montado: bool, avisos: &mu
     }
 }
 
+/// Un hilo que lee del firmware lo que pida el wifi, que no tiene ese recurso. Sin
+/// una tarjeta que lo necesite no se pide nada. Termina cuando el servicio lo suelta.
+fn leer_para_wifi(base: &Base, w: &wifi::Cliente) -> Result<(), String> {
+    let mal = |que: &str, e: nv::Error| format!("{}: {} ({:?})", que, e.nombre(), e);
+    let raiz = base.raiz.as_ref().ok_or_else(|| String::from("el mensaje inicial no trajo el recurso raíz"))?;
+    let raiz = nv::Recurso::desde_manija(raiz.duplicar_igual().map_err(|e| mal("duplicar el recurso raíz", e))?);
+    let (nuestro, suyo) = base::par()?;
+    nv::hilo::lanzar("equipo-wifi", move || {
+        wifi::del_equipo::atender(&nuestro, &raiz);
+        0
+    })
+    .map_err(|e| mal("crear el hilo", e))?;
+    w.lector_del_equipo(&suyo).map_err(|f| f.texto)
+}
+
 /// Otra conexión con `archivos` con la credencial de esta.
 pub fn conexion_archivos(archivos: &archivos::Cliente) -> Result<Canal, String> {
     let (credencial, _) = archivos.credencial().map_err(|e| format!("credencial de archivos: {}", e))?;
@@ -295,7 +310,7 @@ fn lanzar_usuarios(base: &Base, grupo: &Grupo, archivos: &archivos::Cliente) -> 
     Ok((usuarios::Cliente::nuevo(nuestro).con_plazo(ESPERA), l.proceso))
 }
 
-fn lanzar_capas(base: &Base) -> Result<(capas::Cliente, Proceso, Grupo), String> {
+pub fn lanzar_capas(base: &Base) -> Result<(capas::Cliente, Proceso, Grupo), String> {
     let grupo = base.grupo_hijo()?;
     let (nuestro, suyo) = base::par()?;
     let entregas = vec![base::entrega(suyo, capas::NOMBRE_CANAL), base.entrega_recurso(TipoRecurso::Energia, nv::energia::NOMBRE_ENTREGA)?];
@@ -378,6 +393,14 @@ pub fn levantar(base: &Base, archivos: &archivos::Cliente, para: Para) -> Maquin
     {
         avisos.push(format!("bluetooth: {}", t));
     }
+    // `red` guarda ahí lo emparejado con los teléfonos que anclan por USB.
+    if montado
+        && para != Para::Prueba
+        && let Some(r) = &base.red
+        && let Err(t) = conexion_archivos(archivos).and_then(|c| r.almacen(&c).map_err(|e| String::from(e.nombre())))
+    {
+        avisos.push(format!("darle a red dónde guardar los emparejamientos: {}", t));
+    }
     // Lo que mande un teléfono por Bluetooth suena por `sonido`.
     if para != Para::Prueba
         && let (Some(b), Some(s)) = (&base.bluetooth, &base.sonido)
@@ -392,12 +415,25 @@ pub fn levantar(base: &Base, archivos: &archivos::Cliente, para: Para) -> Maquin
     {
         avisos.push(format!("bluetooth: sin red personal: {}", t));
     }
+    // La cámara que va detrás de la gráfica (ISP4).
+    if para != Para::Prueba
+        && let (Some(v), Some(c)) = (&base.video, &base.camara)
+        && let Err(t) = dar_puerta_isp(v, c)
+    {
+        avisos.push(format!("la cámara detrás de la gráfica: {}", t));
+    }
     // Ya se sabe dónde está `/sistema`: ahí van las redes guardadas.
     if para != Para::Prueba
         && let Some(w) = &base.wifi
         && let Err(t) = conexion_archivos(archivos).and_then(|c| w.almacen(&c).map_err(|f| format!("{}", f)))
     {
         avisos.push(format!("darle al wifi dónde guardar sus redes: {}", t));
+    }
+    if para != Para::Prueba
+        && let Some(w) = &base.wifi
+        && let Err(t) = leer_para_wifi(base, w)
+    {
+        avisos.push(format!("wifi: una tarjeta conectada en marcha no sabrá los límites del equipo: {}", t));
     }
     // La impresión se arranca aquí solo si tiene algo que recordar (equipos o
     // trabajos sin imprimir); si no, cuando un programa la pida.
@@ -421,9 +457,24 @@ pub fn levantar(base: &Base, archivos: &archivos::Cliente, para: Para) -> Maquin
     if montado
         && para != Para::Prueba
         && let Some(b) = &base.buses
-        && let Err(t) = dar_almacen_periferico(b, archivos)
+        && let Err(t) = dar_almacen_buses(b, "periferico", archivos)
     {
         avisos.push(format!("darle a los periféricos dónde guardar lo negado: {}", t));
+    }
+    if montado
+        && para != Para::Prueba
+        && let Some(b) = &base.buses
+        && let Err(t) = dar_almacen_buses(b, "thunderbolt", archivos)
+    {
+        avisos.push(format!("darle a Thunderbolt dónde guardar lo aprobado: {}", t));
+    }
+    // Y lo que se fijó de teclados, ratones y demás.
+    if montado
+        && para != Para::Prueba
+        && let Some(e) = &base.entrada
+        && let Err(t) = dar_almacen_entrada(e, archivos)
+    {
+        avisos.push(format!("darle a la entrada dónde guardar sus ajustes: {}", t));
     }
     let mut m = Maquina {
         grupo: None,
@@ -495,12 +546,48 @@ pub fn dar_almacen_impresion(primera: &Canal, archivos: &archivos::Cliente) -> R
     impresion::dar_almacen(primera, conexion_archivos(archivos)?)
 }
 
-/// Le dice a la familia `periferico` de `buses` dónde guardar lo que se niega,
-/// sin esperar respuesta.
-fn dar_almacen_periferico(buses: &Canal, archivos: &archivos::Cliente) -> Result<(), String> {
+/// Si alguna gráfica necesita avisarse con el sonido, le da a `sonido` el canal
+/// con `video` (`true`). En otro caso a `sonido` no se le habla.
+pub fn dar_puerta_sonido(video: &video::cliente::Cliente, sonido: &sonido::Cliente) -> Result<bool, String> {
+    let (de_video, de_sonido) = Canal::crear().map_err(|e| format!("CanalCrear: {} ({:?})", e.nombre(), e))?;
+    match video.puerta_sonido(&de_video) {
+        Ok(()) => {}
+        // Lo corriente: ninguna gráfica lo necesita.
+        Err(e) if e.error == nv::Error::NoSoportado => return Ok(false),
+        Err(e) => return Err(format!("video: {}", e.texto)),
+    }
+    sonido.puerta_grafica(&de_sonido).map(|()| true).map_err(|e| format!("sonido: {}", e.texto))
+}
+
+/// Si `video` ofrece el ISP de cámara de su gráfica, le da a `camara`, y solo a
+/// ella, el canal para usarlo. A `camara` se le habla solo en ese caso: hacerlo
+/// la arranca.
+fn dar_puerta_isp(video: &video::cliente::Cliente, camara: &Canal) -> Result<(), String> {
+    let (de_video, de_camara) = Canal::crear().map_err(|e| format!("CanalCrear: {} ({:?})", e.nombre(), e))?;
+    match video.puerta_isp(&de_video) {
+        Ok(()) => {}
+        // Lo corriente: ninguna gráfica tiene ISP.
+        Err(e) if e.error == nv::Error::NoSoportado => return Ok(()),
+        Err(e) => return Err(format!("video: {}", e.texto)),
+    }
+    let camara = camara.duplicar_igual().map_err(|e| format!("ManijaDuplicar: {} ({:?})", e.nombre(), e))?;
+    camara::Cliente::nuevo(Canal::desde_manija(camara)).encargar_puerta_isp(de_camara).map_err(|f| format!("camara: {}", f.texto))
+}
+
+/// Le da a `entrada` dónde guardar lo que se fije. Solo acepta la primera vez.
+fn dar_almacen_entrada(entrada: &usb::Cliente, archivos: &archivos::Cliente) -> Result<(), String> {
+    let canal = entrada.conectar_canal().map_err(|e| format!("otra conexión: {} ({:?})", e.nombre(), e))?;
+    ::entrada::Cliente::nuevo(canal)
+        .almacen(&conexion_archivos(archivos)?)
+        .map_err(|e| format!("{} ({:?})", e.nombre(), e))
+}
+
+/// Le dice a una familia de `buses` dónde guardar lo suyo, sin esperar
+/// respuesta.
+fn dar_almacen_buses(buses: &Canal, familia: &str, archivos: &archivos::Cliente) -> Result<(), String> {
     // Las respuestas de las veces anteriores.
     while buses.leer().is_ok() {}
-    let pedido = buses::protocolo::sin_esperar(buses::protocolo::operacion::ALMACEN, "periferico");
+    let pedido = buses::protocolo::sin_esperar(buses::protocolo::operacion::ALMACEN, familia);
     buses
         .escribir_moviendo(&pedido, alloc::vec![conexion_archivos(archivos)?.en_manija()])
         .map_err(|e| format!("CanalEscribir: {} ({:?})", e.error.nombre(), e.error))

@@ -89,6 +89,7 @@ impl Chip {
             (0, 0xc2) => self.aviso_ventana(&p),
             (5, 0xf7) => self.aviso_tasa(&p),
             (5, 0xfd) => self.aviso_sueno(&p),
+            (0, 0x9e) => self.aviso_fin_servicio(&p),
             (5, 0xf3) => self.aviso_emlsr(&p),
             (3, 0xf7) => {
                 if let Some((i, _)) = self.de_enlace(en8(d, 0)) {
@@ -107,6 +108,7 @@ impl Chip {
             (0, 0xc9) => self.aviso_pais(&p),
             (0, 0xce) => self.aviso_bluetooth(en32(d, 32) != 0),
             (9, 0xff) => self.aviso_bluetooth(d.iter().any(|b| *b != 0)),
+            (5, 0xf6) => self.aviso_antenas(en32(d, 0)),
             (4, 0xfe) => self.aviso_calor(&p),
             (4, 0xff) | (0, 0xdd) => self.aviso_temperatura(&p),
             (0, 0x02) => self.diario.avisar(format!(
@@ -247,6 +249,19 @@ impl Chip {
         datos.extend_from_slice(&l.datos[..cabeza]);
         datos.extend_from_slice(&l.datos[cabeza + l.relleno..fin]);
         let mut marcas = d.marcas;
+        if self.nuevo() && self.interfaces.iter().any(|x| x.i.modo == Modo::PuntoAcceso) {
+            // El `PS-Poll` lo contesta el firmware o llega como aviso.
+            if c.control & 0xfc == 0xa4 && !self.hay_monitor() {
+                return;
+            }
+            // En wifi 7 el firmware guarda lo de las que duermen: para el servicio
+            // están siempre despiertas.
+            if self.siete() && c.control & 0x300 == 0x100 && !self.hay_monitor()
+                && let Some(b) = datos.get_mut(1)
+            {
+                *b &= !0x10;
+            }
+        }
         if let Some(ultima) = l.parte
             && c.datos()
             && c.tid.is_some()
@@ -313,6 +328,9 @@ impl Chip {
             } else if let Some(k) = k {
                 self.mirar_sueno(k, c);
             }
+        }
+        if buena && self.nuevo() && c.gestion() && matches!(c.subtipo(), 5 | 8) {
+            self.oir_dicho(&datos, l.banda);
         }
         if self.busca.is_some() {
             let propio = interfaz.zip(enlace).and_then(|(i, e)| self.donde(i, e).ok()).and_then(|(i, e)| self.canal_de(i, e));
@@ -399,7 +417,7 @@ impl Chip {
             self.estaciones[k].dormida = dormida;
             self.evento(Evento::Durmio { estacion, dormida });
         }
-        if que >= 2 {
+        if que > 2 || que == 2 && self.pide_servicio(k) {
             self.evento(Evento::PideGuardadas { estacion, uapsd: que == 2, tid: 0 });
         }
     }

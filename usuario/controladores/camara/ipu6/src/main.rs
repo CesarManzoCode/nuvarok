@@ -127,6 +127,7 @@ controlador::modulo! {
         Regla::pci(0x8086, 0x7d19).dato(4),
         Regla::pci(0x8086, 0x645d).dato(5),
         Regla::pci(0x8086, 0xb05d).dato(6),
+        Regla::pci(0x8086, 0xd719).dato(7),
     ],
     firmware: &[
         "intel/ipu/ipu6_fw.bin",
@@ -136,6 +137,7 @@ controlador::modulo! {
         "intel/ipu/ipu6epmtl_fw.bin",
         "intel/ipu/ipu7_fw.bin",
         "intel/ipu/ipu7ptl_fw.bin",
+        "intel/ipu/ipu8_fw.bin",
     ],
     iniciar: iniciar,
 }
@@ -148,10 +150,22 @@ struct Marco {
     _bufer: Arc<Bufer>,
 }
 
+/// Cada flujo mapea sus búferes en su propia ventana de la MMU, para
+/// soltarlos aunque los demás sigan capturando.
+const VENTANA: u32 = 0x4000_0000;
+const LARGO_VENTANA: u32 = 0x1000_0000;
+
+/// Dónde empiezan y acaban los mapeos del flujo `n`.
+fn ventana(n: usize) -> (u32, u32) {
+    let inicio = VENTANA.saturating_add((n as u32).saturating_mul(LARGO_VENTANA));
+    (inicio, inicio.saturating_add(LARGO_VENTANA))
+}
+
 struct Captura {
     enlace: Enlace,
     marcos: Vec<Marco>,
-    marca_mmu: u32,
+    /// Hasta dónde llegan sus mapeos en la ventana del flujo.
+    fin_mmu: u32,
     bytes: usize,
     comienzo_ns: i64,
     secuencia: u32,
@@ -176,7 +190,10 @@ struct Ipu6 {
     guardian: u32,
     entrada: Entrada,
     receptor: ReceptorCsi,
-    captura: Option<Captura>,
+    /// Un lugar por flujo del firmware.
+    capturas: [Option<Captura>; entrada::SIMULTANEAS],
+    /// Flujos que no se cerraron: no se reusan hasta apagar la entrada.
+    inservibles: u8,
     diario: Diario,
     cuadros: u64,
     ultimo_error: u32,
@@ -251,7 +268,8 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorCamara>, Fallo> {
         guardian,
         entrada,
         receptor,
-        captura: None,
+        capturas: Default::default(),
+        inservibles: 0,
         diario,
         cuadros: 0,
         ultimo_error: 0,
@@ -263,18 +281,26 @@ fn paso(ancho: u32) -> u32 {
     ancho.saturating_mul(10).div_ceil(8).next_multiple_of(64)
 }
 
-/// Fija cada búfer en la memoria del sistema y lo mapea en la del IPU.
-fn fijar(dma: &Dma, mmu: &mut Mmu, buferes: Vec<Arc<Bufer>>, largo: usize) -> Result<Vec<Marco>, Fallo> {
+/// Fija cada búfer en la memoria del sistema y lo mapea en la del IPU, en la
+/// ventana del flujo `n`. Da también dónde acaban.
+fn fijar(dma: &Dma, mmu: &mut Mmu, n: usize, buferes: Vec<Arc<Bufer>>, largo: usize) -> Result<(Vec<Marco>, u32), Fallo> {
+    let (mut fin, limite) = ventana(n);
     let mut marcos = Vec::with_capacity(buferes.len());
     for b in buferes {
         if b.largo() < largo {
             return Err(Fallo::nuevo(Causa::Argumento, format!("un búfer de {} bytes para cuadros de {}", b.largo(), largo)));
         }
         let fijada = dma.fijar(b.memoria(), 0, largo, mapeo::ESCRIBIR)?;
-        let direccion = mmu.mapear(dma, fijada.tramos())?;
+        let direccion = match mmu.mapear_en(dma, &mut fin, limite, fijada.tramos()) {
+            Ok(d) => d,
+            Err(f) => {
+                mmu.quitar(dma, ventana(n).0, fin);
+                return Err(f);
+            }
+        };
         marcos.push(Marco { _fijada: fijada, direccion, en_cola: true, _bufer: b });
     }
-    Ok(marcos)
+    Ok((marcos, fin))
 }
 
 /// Lo que entrega un puerto para un modo de sensor: RAW10 como llega del enlace.
@@ -302,20 +328,35 @@ fn abierto(puerto: u8, puertos: u8, modo: &ModoSensor) -> Result<Abierto, Fallo>
 }
 
 impl Ipu6 {
-    fn encender(&mut self, enlace: Enlace, flujo: &Flujo, marcos: &[Marco]) -> Result<(), Fallo> {
+    fn capturando(&self) -> bool {
+        self.capturas.iter().any(Option::is_some)
+    }
+
+    /// El flujo que captura del puerto.
+    fn flujo_de(&self, puerto: u8) -> Option<usize> {
+        self.capturas.iter().position(|c| c.as_ref().is_some_and(|c| c.enlace.puerto == puerto))
+    }
+
+    /// Da energía a la entrada y arranca su firmware: antes del primer flujo.
+    fn encender_entrada(&mut self) -> Result<(), Fallo> {
+        self.receptor.olvidar();
+        self.inservibles = 0;
         contrafuerte::energia(&self.regs, Subsistema::Entrada, true)?;
         self.mmu.encender(&self.regs);
         contrafuerte::arbitraje(&self.regs);
         contrafuerte::sincronizar_reloj(&self.regs, &contrafuerte::SEIS)?;
         contrafuerte::latencia(&self.regs, true);
-        self.entrada.abrir(&self.regs)?;
-        self.entrada.abrir_flujo(&self.regs, flujo)?;
+        self.entrada.abrir(&self.regs)
+    }
+
+    /// Empieza a capturar en el flujo `n`, ya abierto.
+    fn encender_flujo(&mut self, n: usize, enlace: Enlace, marcos: &[Marco]) -> Result<(), Fallo> {
         for (i, m) in marcos.iter().enumerate() {
-            self.entrada.preparar_juego(i, m.direccion);
+            self.entrada.preparar_juego(n, i, m.direccion);
         }
-        self.entrada.empezar(&self.regs, 0)?;
+        self.entrada.empezar(&self.regs, n, 0)?;
         for i in 1..marcos.len() {
-            self.entrada.capturar(&self.regs, i)?;
+            self.entrada.capturar(&self.regs, n, i)?;
         }
         self.receptor.encender(&self.regs, enlace, self.v.chip.puertos)?;
         contrafuerte::avisar_entrada(&self.regs, true);
@@ -335,37 +376,94 @@ impl Ipu6 {
         }
     }
 
-    fn soltar(&mut self, c: Captura) {
-        if self.apagar() {
-            self.mmu.volver(&self.dma, c.marca_mmu);
+    /// Suelta los búferes de un flujo ya retirado de `capturas`. `cerrado` si
+    /// el firmware lo dio por cerrado.
+    fn soltar(&mut self, n: usize, c: Captura, cerrado: bool) {
+        let (inicio, _) = ventana(n);
+        if self.capturando() {
+            // Otra cámara sigue: solo este flujo pierde sus direcciones.
+            self.mmu.quitar(&self.dma, inicio, c.fin_mmu);
+            self.mmu.invalidar(&self.regs);
+            if !cerrado {
+                self.inservibles |= 1 << n;
+                core::mem::forget(c.marcos);
+            }
+        } else if self.apagar() {
+            self.mmu.quitar(&self.dma, inicio, c.fin_mmu);
         } else {
             // Puede seguir escribiendo: los búferes no se sueltan.
             core::mem::forget(c.marcos);
         }
     }
 
-    fn parar(&mut self) {
-        let Some(c) = self.captura.take() else { return };
+    fn parar(&mut self, n: usize) {
+        let Some(c) = self.capturas.get_mut(n).and_then(Option::take) else { return };
         // El orden del firmware: vaciar, callar el receptor, cerrar y parar.
-        let anotar = |r: Result<(), Fallo>, diario: &mut Diario| {
-            if let Err(f) = r {
+        let anotar = |r: Result<(), Fallo>, diario: &mut Diario| match r {
+            Ok(()) => true,
+            Err(f) => {
                 diario.avisar(f.texto);
+                false
             }
         };
-        anotar(self.entrada.vaciar(&self.regs), &mut self.diario);
+        anotar(self.entrada.vaciar(&self.regs, n), &mut self.diario);
         anotar(self.receptor.apagar(&self.regs, c.enlace), &mut self.diario);
-        anotar(self.entrada.cerrar_flujo(&self.regs), &mut self.diario);
-        anotar(self.entrada.cerrar(&self.regs), &mut self.diario);
-        self.soltar(c);
+        let cerrado = anotar(self.entrada.cerrar_flujo(&self.regs, n), &mut self.diario);
+        if !self.capturando() {
+            anotar(self.entrada.cerrar(&self.regs), &mut self.diario);
+        }
+        self.soltar(n, c, cerrado);
+    }
+
+    /// Lo que el firmware dice de los flujos.
+    fn entregar(&mut self, respuestas: Vec<entrada::Respuesta>, sucesos: &mut Vec<Suceso>) {
+        let ahora = monotonico();
+        for r in respuestas {
+            if r.error != 0 && r.error != entrada::DESBORDE {
+                self.diario.avisar(format!("el firmware del IPU6 avisa el error {} ({})", r.error, r.detalle));
+            }
+            let Some(c) = self.capturas.get_mut(usize::from(r.flujo)).and_then(Option::as_mut) else { continue };
+            match r.tipo {
+                entrada::R_COMIENZO => c.comienzo_ns = ahora,
+                entrada::R_DATOS => {
+                    let indice = r.juego.wrapping_sub(1);
+                    let Some(m) = usize::try_from(indice).ok().and_then(|i| c.marcos.get_mut(i)) else { continue };
+                    if !m.en_cola || m.direccion != r.direccion {
+                        continue;
+                    }
+                    m.en_cola = false;
+                    sucesos.push(Suceso::Cuadro {
+                        camara: c.enlace.puerto,
+                        indice: indice as u32,
+                        largo: c.bytes,
+                        marca_ns: c.comienzo_ns,
+                        secuencia: c.secuencia,
+                        defectuoso: r.error == entrada::DESBORDE || c.errores_csi != c.errores_vistos,
+                    });
+                    c.errores_vistos = c.errores_csi;
+                    c.secuencia = c.secuencia.wrapping_add(1);
+                    c.plazo = ahora.saturating_add(SIN_CUADROS_NS);
+                    self.cuadros = self.cuadros.saturating_add(1);
+                }
+                _ => {}
+            }
+        }
     }
 }
 
 impl Comun for Ipu6 {
     fn describir(&self) -> String {
-        let estado = match &self.captura {
-            Some(c) => format!("capturando del puerto CSI-2 {} ({} errores de enlace)", c.enlace.puerto, c.errores_csi),
-            None => String::from("en reposo"),
-        };
+        let mut estado = String::new();
+        for c in self.capturas.iter().flatten() {
+            let uno = format!("capturando del puerto CSI-2 {} ({} errores de enlace)", c.enlace.puerto, c.errores_csi);
+            if !estado.is_empty() {
+                estado.push_str(" y ");
+            }
+            estado.push_str(&uno);
+        }
+        if estado.is_empty() {
+            estado.push_str("en reposo");
+        }
         format!("{}, {}; {} cuadros; último error de enlace {:#x}", self.v.nombre, estado, self.cuadros, self.ultimo_error)
     }
 
@@ -378,8 +476,10 @@ impl Comun for Ipu6 {
     }
 
     fn suspender(&mut self) -> Vec<String> {
-        let capturaba = self.captura.is_some();
-        self.parar();
+        let capturaba = self.capturando();
+        for n in 0..self.capturas.len() {
+            self.parar(n);
+        }
         if capturaba { alloc::vec![String::from("captura detenida")] } else { Vec::new() }
     }
 
@@ -400,35 +500,36 @@ impl Receptor for Ipu6 {
     }
 
     fn preparar(&mut self, puerto: u8, modo: &ModoSensor) -> Result<Abierto, Fallo> {
-        abierto(puerto, self.v.chip.puertos, modo)
+        let salida = abierto(puerto, self.v.chip.puertos, modo)?;
+        self.receptor.conocer(puerto, modo.carriles);
+        Ok(salida)
     }
 
     fn iniciar(&mut self, puerto: u8, modo: &ModoSensor, buferes: Vec<Arc<Bufer>>) -> Result<(), Fallo> {
-        if let Some(c) = &self.captura {
-            return Err(Fallo::nuevo(Causa::Lleno, format!("el IPU6 ya captura del puerto {}", c.enlace.puerto)));
+        if self.flujo_de(puerto).is_some() {
+            return Err(Fallo::nuevo(Causa::Lleno, format!("el IPU6 ya captura del puerto {puerto}")));
         }
+        let Some(n) = (0..self.entrada.simultaneas())
+            .find(|&n| self.inservibles & (1 << n) == 0 && self.capturas.get(n).is_some_and(Option::is_none))
+        else {
+            return Err(Fallo::nuevo(Causa::Lleno, "el IPU6 no tiene un flujo libre"));
+        };
         let abierto = Receptor::preparar(self, puerto, modo)?;
         if buferes.is_empty() || buferes.len() > entrada::MAXIMO_BUFERES {
             return Err(Fallo::nuevo(Causa::Argumento, format!("{} búferes", buferes.len())));
         }
-        if !contrafuerte::autenticado(&self.regs, &contrafuerte::SEIS) {
+        let primero = !self.capturando();
+        if primero && !contrafuerte::autenticado(&self.regs, &contrafuerte::SEIS) {
             autenticar(&self.regs, &self.proceso, self.directorio_en, self.guardian)?;
         }
-        let marca_mmu = self.mmu.marcar();
-        let marcos = match fijar(&self.dma, &mut self.mmu, buferes, abierto.largo) {
-            Ok(m) => m,
-            Err(f) => {
-                self.mmu.volver(&self.dma, marca_mmu);
-                return Err(f);
-            }
-        };
+        let (marcos, fin_mmu) = fijar(&self.dma, &mut self.mmu, n, buferes, abierto.largo)?;
         let enlace = Enlace { puerto, carriles: modo.carriles, hz: modo.enlace_hz };
         let flujo = Flujo { puerto, ancho: modo.ancho, alto: modo.alto, paso: abierto.linea };
         let ahora = monotonico();
         let captura = Captura {
             enlace,
             marcos,
-            marca_mmu,
+            fin_mmu,
             bytes: (abierto.linea as usize).saturating_mul(modo.alto as usize),
             comienzo_ns: ahora,
             secuencia: 0,
@@ -436,26 +537,45 @@ impl Receptor for Ipu6 {
             errores_vistos: 0,
             plazo: ahora.saturating_add(SIN_CUADROS_NS),
         };
-        if let Err(f) = self.encender(enlace, &flujo, &captura.marcos) {
-            self.soltar(captura);
+        let encendido = if primero {
+            self.encender_entrada()
+        } else {
+            // La MMU ya traduce: que olvide lo que hubiera de estas direcciones.
+            self.mmu.invalidar(&self.regs);
+            Ok(())
+        };
+        if let Err(f) = encendido.and_then(|()| self.entrada.abrir_flujo(&self.regs, n, &flujo)) {
+            self.soltar(n, captura, true);
             return Err(f);
         }
-        self.captura = Some(captura);
+        if let Err(f) = self.encender_flujo(n, enlace, &captura.marcos) {
+            if let Err(g) = self.receptor.apagar(&self.regs, enlace) {
+                self.diario.avisar(g.texto);
+            }
+            // Con la entrada apagándose entera no hace falta cerrar el flujo.
+            let cerrado = primero || self.entrada.cerrar_flujo(&self.regs, n).is_ok();
+            self.soltar(n, captura, cerrado);
+            return Err(f);
+        }
+        if let Some(lugar) = self.capturas.get_mut(n) {
+            *lugar = Some(captura);
+        }
         Ok(())
     }
 
     fn devolver(&mut self, puerto: u8, indice: u32) {
-        let Some(c) = self.captura.as_mut().filter(|c| c.enlace.puerto == puerto) else { return };
+        let Some(n) = self.flujo_de(puerto) else { return };
+        let Some(c) = self.capturas.get_mut(n).and_then(Option::as_mut) else { return };
         let Some(m) = c.marcos.get_mut(indice as usize).filter(|m| !m.en_cola) else { return };
-        match self.entrada.capturar(&self.regs, indice as usize) {
+        match self.entrada.capturar(&self.regs, n, indice as usize) {
             Ok(()) => m.en_cola = true,
             Err(f) => self.diario.avisar(f.texto),
         }
     }
 
     fn detener(&mut self, puerto: u8) {
-        if self.captura.as_ref().is_some_and(|c| c.enlace.puerto == puerto) {
-            self.parar();
+        if let Some(n) = self.flujo_de(puerto) {
+            self.parar(n);
         }
     }
 }
@@ -469,48 +589,21 @@ impl ControladorCamara for Ipu6 {
         let causas = self.regs.leer32(contrafuerte::ESTADO_IRQ);
         self.regs.escribir32(contrafuerte::BORRAR_IRQ, causas);
         let mut sucesos = Vec::new();
-        if let Some(c) = &mut self.captura
-            && causas & contrafuerte::IRQ_ENTRADA != 0
-        {
+        if self.capturando() && causas & contrafuerte::IRQ_ENTRADA != 0 {
             let (regs, receptor, ultimo) = (&self.regs, &self.receptor, &mut self.ultimo_error);
-            let puerto = c.enlace.puerto;
-            let respuestas = self.entrada.atender(regs, |p| {
+            let capturas = &mut self.capturas;
+            let nuevas = self.entrada.atender(regs, |p| {
                 let errores = receptor.causas(regs, p);
-                if errores != 0 && p == puerto {
+                if errores != 0
+                    && let Some(c) = capturas.iter_mut().flatten().find(|c| c.enlace.puerto == p)
+                {
                     c.errores_csi = c.errores_csi.saturating_add(1);
                     *ultimo = errores;
                 }
             });
-            let ahora = monotonico();
-            for r in respuestas {
-                if r.error != 0 && r.error != entrada::DESBORDE {
-                    self.diario.avisar(format!("el firmware del IPU6 avisa el error {} ({})", r.error, r.detalle));
-                }
-                match r.tipo {
-                    entrada::R_COMIENZO => c.comienzo_ns = ahora,
-                    entrada::R_DATOS => {
-                        let indice = r.juego.wrapping_sub(1);
-                        let Some(m) = usize::try_from(indice).ok().and_then(|i| c.marcos.get_mut(i)) else { continue };
-                        if !m.en_cola || m.direccion != r.direccion {
-                            continue;
-                        }
-                        m.en_cola = false;
-                        sucesos.push(Suceso::Cuadro {
-                            camara: puerto,
-                            indice: indice as u32,
-                            largo: c.bytes,
-                            marca_ns: c.comienzo_ns,
-                            secuencia: c.secuencia,
-                            defectuoso: r.error == entrada::DESBORDE || c.errores_csi != c.errores_vistos,
-                        });
-                        c.errores_vistos = c.errores_csi;
-                        c.secuencia = c.secuencia.wrapping_add(1);
-                        c.plazo = ahora.saturating_add(SIN_CUADROS_NS);
-                        self.cuadros = self.cuadros.saturating_add(1);
-                    }
-                    _ => {}
-                }
-            }
+            let mut respuestas = self.entrada.pendientes();
+            respuestas.extend(nuevas);
+            self.entregar(respuestas, &mut sucesos);
         }
         if let Err(f) = self.vectores.confirmar(0) {
             self.diario.avisar(format!("la interrupción del IPU6: {f}"));
@@ -519,19 +612,27 @@ impl ControladorCamara for Ipu6 {
     }
 
     fn proximo_plazo(&self) -> Option<i64> {
-        self.captura.as_ref().map(|c| c.plazo)
+        if self.entrada.hay_pendientes() {
+            return Some(monotonico());
+        }
+        self.capturas.iter().flatten().map(|c| c.plazo).min()
     }
 
     fn vencer(&mut self) -> Vec<Suceso> {
+        let mut sucesos = Vec::new();
+        let guardadas = self.entrada.pendientes();
+        self.entregar(guardadas, &mut sucesos);
         let ahora = monotonico();
-        let Some(c) = self.captura.as_mut().filter(|c| c.plazo <= ahora) else { return Vec::new() };
-        c.plazo = i64::MAX;
-        let puerto = c.enlace.puerto;
-        let texto = format!(
-            "el puerto CSI-2 {} no entrega cuadros ({} errores de enlace, último {:#x})",
-            puerto, c.errores_csi, self.ultimo_error
-        );
-        self.diario.avisar(texto.clone());
-        alloc::vec![Suceso::Fallo { camara: puerto, texto }]
+        for c in self.capturas.iter_mut().flatten().filter(|c| c.plazo <= ahora) {
+            c.plazo = i64::MAX;
+            let puerto = c.enlace.puerto;
+            let texto = format!(
+                "el puerto CSI-2 {} no entrega cuadros ({} errores de enlace, último {:#x})",
+                puerto, c.errores_csi, self.ultimo_error
+            );
+            self.diario.avisar(texto.clone());
+            sucesos.push(Suceso::Fallo { camara: puerto, texto });
+        }
+        sucesos
     }
 }

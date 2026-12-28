@@ -19,3 +19,5 @@ archivos = { path = "../archivos" }
 usuarios = { path = "../usuarios" }
 red = { path = "../red" }
 sonido = { path = "../sonido" }
+camara = { path = "../camara" }
+controlador = { path = "../controlador" }

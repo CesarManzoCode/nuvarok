@@ -1,5 +1,5 @@
 //! `escritorio.elf`: recibe la sesión y las conexiones con `video`, `usb` y, si
-//! la hay, `entrada`.
+//! las hay, `entrada` e `integracion`.
 
 #![no_std]
 #![no_main]
@@ -23,13 +23,14 @@ fn principal(mut inicio: nv::Inicio) -> i64 {
     let usb = sesion::tomar_canal(&mut inicio, sesion::USB);
     let entrada = sesion::tomar_canal(&mut inicio, sesion::ENTRADA);
     let bloqueo = sesion::tomar_canal(&mut inicio, sesion::BLOQUEO);
+    let integracion = sesion::tomar_canal(&mut inicio, sesion::INTEGRACION);
     let sesion = match Sesion::tomar(&mut inicio) {
         Ok(s) => s,
         Err(cual) => return sesion::falta("escritorio", cual),
     };
     let Some(video) = video else { return sesion::falta("escritorio", sesion::VIDEO) };
     let Some(usb) = usb else { return sesion::falta("escritorio", sesion::USB) };
-    match escritorio::principal::correr(sesion, video, usb, entrada, bloqueo) {
+    match escritorio::principal::correr(sesion, video, usb, entrada, bloqueo, integracion) {
         Ok(()) => 0,
         Err(causa) => {
             // La pantalla ya volvió a la consola, pero `sistema` la limpia

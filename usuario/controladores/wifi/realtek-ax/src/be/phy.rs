@@ -148,16 +148,23 @@ fn pausa_de_tabla(dir: u32) -> bool {
     true
 }
 
-fn elemento<'a>(archivo: &'a Archivo, id: u32, que: &str) -> Result<&'a [u8], Fallo> {
+pub(crate) fn elemento<'a>(archivo: &'a Archivo, id: u32, que: &str) -> Result<&'a [u8], Fallo> {
     archivo
         .elemento(id)
         .ok_or_else(|| Fallo::nuevo(Causa::FaltaFirmware, format!("el archivo de firmware no trae la tabla {que}")))
 }
 
-fn cargar_registros(r: &mut Regs<Bus>, tabla: &[u8], rfe: u8, corte: u8, segunda: bool) -> Result<(), Fallo> {
+/// Escribe una tabla de registros; `en` dice en qué dirección está cada uno.
+pub(crate) fn cargar_registros(
+    r: &mut Regs<Bus>,
+    tabla: &[u8],
+    rfe: u8,
+    corte: u8,
+    en: impl Fn(u32) -> u32,
+) -> Result<(), Fallo> {
     recorrer(tabla, rfe, corte, |dir, dato| {
         if !pausa_de_tabla(dir) && dato != SALTAR {
-            escribir(r, if segunda { en_la_segunda(dir) } else { dir }, dato);
+            r.e32(en(dir), dato);
         }
         Ok(())
     })?;
@@ -167,11 +174,18 @@ fn cargar_registros(r: &mut Regs<Bus>, tabla: &[u8], rfe: u8, corte: u8, segunda
 /// La tabla de ganancias de recepción de la placa: (qué es, cuatro valores).
 pub struct Ganancias(Vec<(u32, u32)>);
 
-fn ganancias(r: &mut Regs<Bus>, tabla: &[u8], rfe: u8, corte: u8) -> Result<Ganancias, Fallo> {
+impl Ganancias {
+    pub(crate) fn entradas(&self) -> &[(u32, u32)] {
+        &self.0
+    }
+}
+
+/// `base` es donde empiezan los registros que la tabla escribe directos.
+pub(crate) fn ganancias(r: &mut Regs<Bus>, tabla: &[u8], rfe: u8, corte: u8, base: u32) -> Result<Ganancias, Fallo> {
     let mut v = Vec::new();
     recorrer(tabla, rfe, corte, |dir, dato| {
         if dir >> 24 == 15 {
-            escribir(r, dir & 0xf_ffff, dato);
+            r.e32(base + (dir & 0xf_ffff), dato);
         } else {
             v.push((dir, dato));
         }
@@ -232,7 +246,7 @@ const RPL: [&[(u32, u32)]; 4] = [
 
 /// El tramo de banda de las tablas de ganancia: 0 para 2,4 GHz, 1 a 3 para 5 y
 /// 4 a 11 para 6.
-fn tramo(s: &Sintonia) -> u32 {
+pub(crate) fn tramo(s: &Sintonia) -> u32 {
     if s.seis {
         4 + u32::from(s.central.saturating_sub(1) / 32).min(7)
     } else if !s.cinco {
@@ -246,7 +260,7 @@ fn tramo(s: &Sintonia) -> u32 {
     }
 }
 
-fn poner_ganancias(r: &mut Regs<Bus>, g: &Ganancias, s: &Sintonia, base: u8) {
+pub(crate) fn poner_ganancias(r: &mut Regs<Bus>, g: &Ganancias, s: &Sintonia, base: u8) {
     let banda = tramo(s);
     // Un juego para 20 y 40 MHz y otro para los anchos mayores.
     let ancho = u32::from(s.ancho >= 2);
@@ -400,6 +414,16 @@ fn envoltura_de_potencia(r: &mut Regs<Bus>) {
         r.e32(0xe500 + 4 * i, 0);
         r.e32(0xed00 + 4 * i, 0);
     }
+    envoltura_por_banda(r);
+    for banda in [0, 0x4000] {
+        r.e32(banda + 0x1_1a84, 0x0201_fe00);
+        r.e32(banda + 0x1_1a78, 0x00ff_ec7e);
+    }
+}
+
+/// La parte de [`envoltura_de_potencia`] que no depende del chip: lo de cada
+/// MAC y el camino de escucha del segundo.
+pub(crate) fn envoltura_por_banda(r: &mut Regs<Bus>) {
     for banda in [0, 0x4000] {
         r.poner_campo32(banda + 0x1_1b04, 0x0c00_0000, 0x3);
         for (desde, hasta) in [(0x1_1e00, 0x1_2044), (0x1_2048, 0x1_20e4), (0x1_1a30, 0x1_1a38)] {
@@ -425,10 +449,6 @@ fn envoltura_de_potencia(r: &mut Regs<Bus>) {
         r.poner_campo32(banda + 0x1_1b04, 0x7, 0);
     }
     r.poner_campo32(0x1_5988, 0xf000_0000, 0x2);
-    for banda in [0, 0x4000] {
-        r.e32(banda + 0x1_1a84, 0x0201_fe00);
-        r.e32(banda + 0x1_1a78, 0x00ff_ec7e);
-    }
 }
 
 /// Las cadenas de envío y recepción: las dos en las dos bandas base.
@@ -600,9 +620,9 @@ pub fn encender(
 
     r.quitar8(0x0084, 0x03);
     super::mac::activar_banda_base(r)?;
-    cargar_registros(r, banda_base, rfe, corte, false).con("cargar la banda base")?;
-    cargar_registros(r, banda_base, rfe, corte, true).con("cargar la segunda banda base")?;
-    let tabla = ganancias(r, ganancia, rfe, corte)?;
+    cargar_registros(r, banda_base, rfe, corte, |d| BASE + d).con("cargar la banda base")?;
+    cargar_registros(r, banda_base, rfe, corte, |d| BASE + en_la_segunda(d)).con("cargar la segunda banda base")?;
+    let tabla = ganancias(r, ganancia, rfe, corte, BASE)?;
     despues_de_tablas(r);
     for cadena in 0..2 {
         cargar_radio(r, par, archivo, ordenes, cadena, rfe, corte)?;
@@ -626,7 +646,7 @@ pub fn encender(
 }
 
 /// El número de un canal como lo guarda la banda base: tramo y posición.
-fn indice_de_canal(s: &Sintonia, canal: u8) -> u32 {
+pub(crate) fn indice_de_canal(s: &Sintonia, canal: u8) -> u32 {
     if !s.cinco {
         return u32::from(canal & 0xf);
     }
@@ -639,7 +659,7 @@ fn indice_de_canal(s: &Sintonia, canal: u8) -> u32 {
 }
 
 /// Qué trozo de 20 MHz, de 40 y de 80 del canal es el primario.
-fn subcanal(s: &Sintonia) -> (u32, u32, u32) {
+pub(crate) fn subcanal(s: &Sintonia) -> (u32, u32, u32) {
     let (p, c) = (i32::from(s.primario), i32::from(s.central));
     let arriba = u32::from(p > c);
     match s.ancho {
@@ -650,8 +670,9 @@ fn subcanal(s: &Sintonia) -> (u32, u32, u32) {
     }
 }
 
-/// La parte del cambio de canal que toca al MAC `mac`.
-fn canal_del_mac(r: &mut Regs<Bus>, s: &Sintonia, mac: u8) {
+/// Lo del cambio de canal que el MAC `mac` escribe igual en todos los
+/// 802.11be: anchura, subcanales y la comprobación de tasas.
+pub(crate) fn canal_del_mac_comun(r: &mut Regs<Bus>, s: &Sintonia, mac: u8) {
     let paso = 0x4000 * u32::from(mac);
     let (de_20, de_40, de_80) = subcanal(s);
     let (modo, reparto) = match s.ancho {
@@ -664,17 +685,23 @@ fn canal_del_mac(r: &mut Regs<Bus>, s: &Sintonia, mac: u8) {
     r.e32(0x1_0088 + paso, reparto | (1 << de_20) << 16);
     r.quitar8(0x1_0828 + paso, 0x13);
     r.poner8(0x1_0828 + paso, if s.cinco { 0x03 } else { 0x10 });
+}
+
+/// La parte del cambio de canal que toca al MAC `mac`.
+fn canal_del_mac(r: &mut Regs<Bus>, s: &Sintonia, mac: u8) {
+    let paso = 0x4000 * u32::from(mac);
+    canal_del_mac_comun(r, s, mac);
     let (normal, por_turnos) = if s.ancho > 0 { (0x41, 0x41) } else { (0x3f, 0x3e) };
     r.poner_campo32(0x1_033c + paso, 0x7f, normal);
     r.poner_campo32(0x1_0370 + paso, 0x007f_0000, por_turnos);
 }
 
 /// Los factores de corrección de portadora de cada canal de 2,4 GHz.
-const BARKER: [u32; 14] = [
+pub(crate) const BARKER: [u32; 14] = [
     0x1fe4f, 0x1ff5e, 0x2006c, 0x2017b, 0x2028a, 0x20399, 0x204a8, 0x205b6, 0x206c5, 0x207d4, 0x208e3, 0x209f2,
     0x20b00, 0x20d8a,
 ];
-const CCK: [u32; 14] = [
+pub(crate) const CCK: [u32; 14] = [
     0x2bdac, 0x2bf21, 0x2c095, 0x2c209, 0x2c37e, 0x2c4f2, 0x2c666, 0x2c7db, 0x2c94f, 0x2cac3, 0x2cc38, 0x2cdac,
     0x2cf21, 0x2d29e,
 ];

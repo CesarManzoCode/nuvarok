@@ -442,7 +442,7 @@ impl Hilo {
                 Pedido::Conectar(c, limitada, marca) => self.clientes.agregar(&self.nucleo.borrow().puerto, c, limitada, marca),
                 Pedido::Revocar(marca) => self.clientes.revocar(&self.nucleo.borrow().puerto, marca),
                 Pedido::Almacen(c) => {
-                    let r = self.guardado.borrow_mut().abrir(archivos::Cliente::nuevo(c));
+                    let r = self.guardado.borrow_mut().abrir(archivos_cliente::Cliente::nuevo(c));
                     match r {
                         Ok(()) => {
                             for a in &mut self.aparatos {

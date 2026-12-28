@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/controladores/wifi/realtek-ax
 depende_de: [biblioteca, controlador, realtek-wifi]
 decisiones: [D-011, D-017, D-021, D-029, D-035, D-061]
-errores: []
+errores: [E-428]
 zonas_protegidas: []
 ---
 
@@ -13,7 +13,7 @@ zonas_protegidas: []
 
 Módulo de la familia `wifi` para los Realtek 802.11ax y 802.11be; lo común está en
 [realtek-wifi](realtek-wifi.md). Investigación: [I-094](../investigacion/externa/I-094.md) e
-[I-137](../investigacion/externa/I-137.md).
+[I-137](../investigacion/externa/I-137.md) (el 8922D, en [I-136](../investigacion/externa/I-136.md)).
 
 ## Qué hace y qué promete
 **RTL8852A, 8852B, 8852BT, 8852C y 8851B, por PCIe o USB: estación, punto de acceso o
@@ -38,7 +38,7 @@ prepara el MAC, carga las tablas de banda base, radio y NCTL del archivo y calib
   del MAC se curan reiniciando con él el envío y la recepción, sin perder la asociación (lo que
   estaba en vuelo se da por no entregado); si eso no termina, o el aviso es grave, el chip se
   apaga y se enciende entero. Cada aviso queda dicho con sus registros de error. Vale también
-  para el 8922A.
+  para el 8922A y el 8922D.
 - Suspender apaga el chip y reanudar lo vuelve a encender en el canal que tenía.
 
 **RTL8922A (802.11be), por PCIe: estación, punto de acceso o monitor**,
@@ -61,8 +61,17 @@ servicio. Los datos salen con el MACID principal y el chip elige el enlace; la g
 dice el servicio. El ahorro duerme y despierta los dos. Si el segundo no se puede poner en
 marcha queda dicho y la conexión sigue con uno; el punto lo da por dormido. No se usa EMLSR.
 
-**RTL8922D (802.11be):** se reconoce y se responde «no soportado» sin tocarlo. No se anuncia
-como radio.
+**RTL8922D (802.11be), por PCIe: estación, punto de acceso o monitor**, con un solo enlace,
+en 2,4, 5 y 6 GHz hasta 80 MHz, con HE y EHT hasta 1024-QAM y por el mismo camino de red que
+el 8922A ([I-136](../investigacion/externa/I-136.md)). Elige el firmware de su variante
+(`rtw8922ds` para 0x892d y 0x882d, `rtw8922d` para 0x895d), la imagen y las tablas de su
+parte analógica. Lo suyo (`src/be/d/`) es el encendido, el enlace y sus anillos, el MAC, la
+banda base, la radio, la sintonía y sus ganancias; las calibraciones las hace su firmware con
+sus órdenes. Potencia con los límites por región y del usuario. Ahorro: al dormir le da al
+firmware las ganancias para oír las balizas y al despertar espera su confirmación y repone la
+compensación. Cada segundo, despierto, ajusta la detección y, si la radio cambió mucho de
+temperatura, vuelve a enganchar el oscilador. Los fallos del chip, la suspensión, la
+reanudación y la retirada, como en los demás. Sin probar en un aparato.
 
 ## Dónde tener más cuidado
 La cola de órdenes CH12 en PCIe y las secciones del archivo de firmware con juegos de
@@ -84,13 +93,23 @@ editan a mano.
 - El reparto de tiempos con Bluetooth según lo que esté haciendo.
 - Varias interfaces a la vez y despertar por la red.
 - SDIO (8852BS y compañía): el camino entero.
-- 8922D, entero: su MAC, su enlace PCIe, sus descriptores, sus tablas y su sintonía son
-  otra variante de la del 8922A.
+- 8922D, no se escriben (cuánto pesan no se sabe sin probar en un aparato): las
+  tablas que corrigen el envío en las QAM altas, la supresión de la espuria de 6400 MHz de
+  la parte analógica 0x7060 y los ajustes de información de canal y de detección de energía.
+- 8922D, Bluetooth: al firmware no se le manda la información de coexistencia (como en los
+  demás) y no se cambia la recepción cuando el Bluetooth tiene antena aparte.
+- 8922D, ahorro: no se le dan al firmware los parámetros avanzados de ahorro ni dónde caen
+  las balizas duplicadas (se supone que van en 20 MHz).
+- 8922D: un cambio de país rehace el filtro de CCK de 2,4 GHz al cambiar de canal, no antes.
+- 8922D: 160 MHz, dos enlaces y 4096-QAM, que sí hace el 8922A.
 - 8922A: USB y el conformado de haz. El 8922AE-VS (10ec:892b) no se reconoce.
 - Con dos enlaces: la caída de uno solo no la detecta el módulo (la conexión la da por perdida
   el servicio); quitar o añadir enlaces sin volver a asociarse (reconfiguración) y el reparto
   de tráfico por TID entre ellos (TTLM) no están; el ajuste de ganancia por ruido (DIG) solo
   mueve la primera banda base; un punto de acceso propio no ofrece varios enlaces.
+
+El informe de estado físico de los 802.11be declara su largo sin los 8 bytes de la
+cabecera; el de los ax, con ellos ([E-428](../errores/E-428.md)).
 
 ## Se toca libremente
 Todo.
@@ -100,4 +119,4 @@ Sin zonas protegidas.
 
 ## Pruebas
 Ninguna todavía: sin compilar ni probar en hardware. Todo lo de arriba está escrito contra
-las fuentes de I-094 y ningún chip lo ha ejecutado.
+las fuentes de I-094, I-136 e I-137 y ningún chip lo ha ejecutado.

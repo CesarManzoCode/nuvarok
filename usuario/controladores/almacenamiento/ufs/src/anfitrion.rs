@@ -18,8 +18,36 @@ pub struct Anfitrion {
     pub cap: u32,
     /// Los Intel EHL, LKF y ADL fallan con el hibern8 automático.
     pub sin_ahit: bool,
-    /// Hay que apagar la señal LCC antes del enlace (Intel).
+    /// Hay que apagar la señal LCC antes del enlace (Intel y Qualcomm).
     pub sin_lcc: bool,
+    pub qcom: Option<Qcom>,
+}
+
+/// Un anfitrión de Qualcomm. Los relojes y el PHY los deja andando el firmware; al
+/// reiniciarse, el anfitrión olvida lo que se guarda aquí.
+#[derive(Clone, Copy, Debug)]
+pub struct Qcom {
+    pub mayor: u32,
+    pub menor: u32,
+    ciclos_us: u32,
+    arranque: Option<u32>,
+}
+
+impl Qcom {
+    pub fn leer(r: &Registros) -> Result<Qcom, Fallo> {
+        if r.largo() < 0x100 {
+            return Err(Fallo::protocolo(format!("UFS: solo {:#x} bytes de registros", r.largo())));
+        }
+        let v = r.leer32(reg::qcom::VERSION);
+        let (mayor, menor) = (v >> 28, v >> 16 & 0xfff);
+        let guarda = (mayor, menor) >= (6, 2) && r.largo() >= reg::qcom::ARRANQUE + 4;
+        Ok(Qcom {
+            mayor,
+            menor,
+            ciclos_us: r.leer32(reg::qcom::CICLOS_US),
+            arranque: guarda.then(|| r.leer32(reg::qcom::ARRANQUE)),
+        })
+    }
 }
 
 /// El engranaje y los carriles en uso.
@@ -63,10 +91,11 @@ impl Modo {
 }
 
 impl Anfitrion {
-    pub fn nuevo(r: Registros, sin_ahit: bool, sin_lcc: bool) -> Anfitrion {
-        let version = r.leer32(reg::VER);
+    pub fn nuevo(r: Registros, sin_ahit: bool, sin_lcc: bool, qcom: Option<Qcom>) -> Anfitrion {
+        // La versión 2 de Qualcomm anuncia mal la suya.
+        let version = if qcom.is_some_and(|q| q.mayor == 2) { 0x200 } else { r.leer32(reg::VER) };
         let cap = r.leer32(reg::CAP);
-        Anfitrion { r, version, cap, sin_ahit, sin_lcc }
+        Anfitrion { r, version, cap, sin_ahit, sin_lcc, qcom }
     }
 
     pub fn ausente(&self) -> bool {
@@ -101,6 +130,12 @@ impl Anfitrion {
                 r.escribir32(reg::HCE, 0);
                 if !espera::hasta(100_000, || r.leer32(reg::HCE) & 1 == 0) {
                     return Err(Fallo::plazo("UFS: el anfitrión no se apaga"));
+                }
+            }
+            if let Some(q) = &self.qcom {
+                r.cambiar32(reg::qcom::CFG1, 0, reg::qcom::UNIPRO);
+                if q.mayor >= 5 {
+                    r.cambiar32(reg::qcom::CFG0, reg::qcom::UNIPRO_G4, 0);
                 }
             }
             r.escribir32(reg::HCE, 1);
@@ -157,6 +192,14 @@ impl Anfitrion {
     pub fn enlazar(&self) -> Result<(), Fallo> {
         let mut ultimo = 0;
         for intento in 0..4 {
+            if let Some(q) = &self.qcom {
+                if q.ciclos_us != 0 {
+                    self.r.escribir32(reg::qcom::CICLOS_US, q.ciclos_us);
+                }
+                if let Some(v) = q.arranque {
+                    self.r.escribir32(reg::qcom::ARRANQUE, v);
+                }
+            }
             if self.sin_lcc && self.leer(pa::LCC).is_ok_and(|v| v != 0) {
                 self.fijar(pa::LCC, 0)?;
             }

@@ -179,6 +179,10 @@ su código ([D-035](../decisiones/D-035.md)).
   física con `LEER`, desplazamiento en páginas y largo → dirección física). Para lo que un
   coprocesador del aparato lee sin pasar por la IOMMU. `NoSoportado` si la memoria puede
   moverse. Está en `PRIVILEGIADAS`.
+- `aparatos.rs`: `AparatoReinicioPropio` (298; aparato con `ADMINISTRAR`, 0 antes y 1
+  después): guarda y repone la configuración PCI de un dispositivo que se reinicia con sus
+  propios registros. Dos veces 0, o 1 sin 0, es `EstadoIncorrecto`. Está en `PRIVILEGIADAS`.
+  `CANTIDAD_LLAMADAS` = 299.
 
 - `respaldo.rs`: respaldo de la memoria anónima (declaración
   [memoria](memoria.md)). `RespaldoCrear` (260; recurso, puerto con `ESCRIBIR`,

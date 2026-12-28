@@ -153,20 +153,28 @@ impl Mmu {
         Ok(inicio)
     }
 
-    pub fn marcar(&self) -> u32 {
-        self.siguiente
+    /// Como `mapear`, pero en una ventana aparte del reparto general: desde
+    /// `*direccion` y sin pasar de `limite`. Deja `*direccion` donde acaba.
+    pub fn mapear_en(&mut self, dma: &Dma, direccion: &mut u32, limite: u32, tramos: &[Tramo]) -> Result<u32, Fallo> {
+        let largo = tramos.iter().fold(PAGINA as u64, |l, t| l.saturating_add(t.largo.next_multiple_of(PAGINA) as u64));
+        if u64::from(*direccion).saturating_add(largo) > u64::from(limite) {
+            return Err(Fallo::nuevo(Causa::Lleno, "los búferes no caben en la ventana de su flujo"));
+        }
+        let general = core::mem::replace(&mut self.siguiente, *direccion);
+        let r = self.mapear(dma, tramos);
+        *direccion = core::mem::replace(&mut self.siguiente, general);
+        r
     }
 
-    /// Deshace los mapeos hechos desde la marca.
-    pub fn volver(&mut self, dma: &Dma, marca: u32) {
+    /// Deshace los mapeos de `desde` a `hasta`: vuelven a la página de descarte.
+    pub fn quitar(&mut self, dma: &Dma, desde: u32, hasta: u32) {
         let descarte = marco(self.descarte.bus());
-        let mut direccion = marca;
-        while direccion < self.siguiente {
+        let mut direccion = desde;
+        while direccion < hasta {
             // Las hojas de este rango ya existen: no puede fallar.
             let _ = self.poner(dma, direccion, descarte);
             let Some(d) = direccion.checked_add(PAGINA as u32) else { break };
             direccion = d;
         }
-        self.siguiente = marca;
     }
 }

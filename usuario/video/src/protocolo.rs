@@ -40,7 +40,9 @@
 //! | `AUDIO` | — | `AudioRed`, el ELD y los descriptores de 3 bytes |
 //! | `PROBAR` | `a` = `parte::*` o 0 (todas) | texto: una línea «parte · nombre · bien|FALLO: …» por comprobación |
 //! | `ENERGIA` | — | 40 bytes de `biblioteca::energia::InformeEnergia` |
-//! | `CONECTAR` | una manija de canal (copia) | ese canal queda como otra conexión |
+//! | `CONECTAR` | una manija de canal (copia); `a` = 1: con mando, que puede `PUERTA_ISP` y `AJUSTAR_GRAFICAS` (solo lo da una que ya lo tenga) | ese canal queda como otra conexión |
+//! | `PUERTA_SONIDO` | una manija de canal (pide una conexión con mando) | por ese canal, el audio de las gráficas para `sonido` (`controlador::remoto::audio_grafica`); `NoSoportado` si ninguna lo necesita |
+//! | `PUERTA_ISP` | una manija de canal (pide una conexión con mando) | por ese canal, el ISP de cámara de la gráfica (`controlador::remoto::isp`); `NoSoportado` si ninguna lo ofrece |
 //!
 //! Todo lo anterior trabaja con la gráfica principal y con una pantalla, la que
 //! sigue el núcleo; lo de varias gráficas y varias pantallas está en `varias`.
@@ -119,6 +121,9 @@ pub mod operacion {
     pub const DECODIFICAR: u32 = 56;
     pub const CODIFICAR: u32 = 57;
     pub const TOMAR_CODIFICADO: u32 = 58;
+    pub const AJUSTAR_GRAFICAS: u32 = 59;
+    pub const PUERTA_ISP: u32 = 60;
+    pub const PUERTA_SONIDO: u32 = 61;
 }
 
 /// Eventos a los suscriptores (bits de la máscara y `EventoVideo::tipo`).

@@ -488,6 +488,23 @@ pub trait TarjetaSonido: Comun {
         Vec::new()
     }
 
+    /// Si no ve el códec de sonido de una gráfica que debería tener: con ella
+    /// ya alimentándolo, `enumerar_de_nuevo` puede encontrarlo.
+    fn falta_codec_grafica(&self) -> bool {
+        false
+    }
+
+    /// Reinicia su enlace y vuelve a ver qué códecs hay; solo sin flujos
+    /// abiertos. Después el servicio repone los códecs que ya tenía, como al
+    /// despertar (`reprogramar` y `continuar`).
+    fn enumerar_de_nuevo(&mut self) -> Result<(), Fallo> {
+        Err(Fallo::no_soportado("volver a enumerar los códecs sin reiniciar la tarjeta"))
+    }
+
+    /// El reloj de la gráfica en kHz, de la que sale el reloj del enlace en
+    /// algunos controladores.
+    fn fijar_reloj_grafica(&mut self, _khz: u32) {}
+
     /// Enciende la ruta de un punto propio con ese volumen. Devuelve las décimas
     /// de decibelio que quedaron, si tiene volumen por hardware.
     fn preparar(&mut self, punto: u32, volumen: u32, silencio: bool) -> Result<Option<i32>, Fallo> {

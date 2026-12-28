@@ -23,7 +23,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use administrador::EntradaAparato;
-use archivos::Cliente as Archivos;
+use archivos_cliente::Cliente as Archivos;
 use biblioteca as nv;
 use comun::archivos::ErrorArchivos;
 use controlador::cargador::{Cargado, Modulos};

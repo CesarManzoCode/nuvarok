@@ -17,7 +17,9 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use administrador::Cliente as Administrador;
+use archivos_cliente::Cliente as Archivos;
 use biblioteca as nv;
+use comun::archivos::ErrorArchivos;
 use controlador::cargador::Modulos;
 use controlador::catalogo::Cliente as Catalogo;
 use controlador::familias::thunderbolt::Thunderbolt;
@@ -58,6 +60,79 @@ pub trait Guardado: Send {
     fn leer(&mut self) -> Result<Option<String>, Fallo>;
     /// Lleva las llaves: solo lo debe leer el administrador del equipo.
     fn guardar(&mut self, texto: &str) -> Result<(), Fallo>;
+}
+
+const CARPETA: &str = "/sistema/thunderbolt";
+const AUTORIZACIONES: &str = "/sistema/thunderbolt/autorizaciones";
+const AUTORIZACIONES_NUEVAS: &str = "/sistema/thunderbolt/autorizaciones.nuevo";
+
+/// El `Guardado` en el disco del sistema: un archivo que solo lee el sistema,
+/// reemplazado entero. Las llaves quedan protegidas por el cifrado del disco
+/// cuando el disco está cifrado.
+struct EnArchivos(Archivos);
+
+impl Guardado for EnArchivos {
+    fn leer(&mut self) -> Result<Option<String>, Fallo> {
+        match self.0.leer_todo(AUTORIZACIONES) {
+            Ok(b) => String::from_utf8(b).map(Some).map_err(|_| Fallo::protocolo(format!("{AUTORIZACIONES} no es texto: no se toca"))),
+            Err(e) if e.es(ErrorArchivos::NoExiste) => Ok(None),
+            Err(e) => Err(Fallo::protocolo(format!("leer {AUTORIZACIONES}: {e}"))),
+        }
+    }
+
+    fn guardar(&mut self, texto: &str) -> Result<(), Fallo> {
+        for d in ["/sistema", CARPETA] {
+            match self.0.crear_directorio(d, 0o700) {
+                Err(e) if !e.es(ErrorArchivos::YaExiste) => return Err(Fallo::protocolo(format!("crear {d}: {e}"))),
+                _ => {}
+            }
+        }
+        let fallo = |que: &str, e: &dyn core::fmt::Display| Fallo::protocolo(format!("{que}: {e}"));
+        self.0.escribir_archivo(AUTORIZACIONES_NUEVAS, texto.as_bytes(), 0o600).map_err(|e| fallo("escribir las autorizaciones", &e))?;
+        self.0.vaciar_todo().map_err(|e| fallo("llevar las autorizaciones al medio", &e))?;
+        self.0.renombrar(AUTORIZACIONES_NUEVAS, AUTORIZACIONES).map_err(|e| fallo("poner las autorizaciones", &e))
+    }
+}
+
+/// El `Guardado` del disco visto desde el hilo de Thunderbolt: manda el texto
+/// al que escribe y no espera. `archivos` puede estar detenido en un disco o una
+/// red que llegan por Thunderbolt, y este hilo es el que los conecta.
+struct PorHilo(Canal);
+
+impl Guardado for PorHilo {
+    fn leer(&mut self) -> Result<Option<String>, Fallo> {
+        // Lo leído llega como `Pedido::Leido`.
+        Ok(None)
+    }
+
+    fn guardar(&mut self, texto: &str) -> Result<(), Fallo> {
+        self.0.escribir(texto.as_bytes()).map_err(|e| Fallo::protocolo(format!("mandar a guardar las autorizaciones: {}", e.nombre())))
+    }
+}
+
+/// El hilo del disco: lee una vez, avisa por la cola y luego escribe.
+fn guardador(mut disco: EnArchivos, textos: Canal, familia: Servicio) -> i64 {
+    match disco.leer() {
+        Ok(t) => familia.pedir(Pedido::Leido(t.unwrap_or_default())),
+        Err(f) => {
+            eprintln!("thunderbolt: no se pudieron leer las autorizaciones guardadas: {}", f);
+            return 0;
+        }
+    }
+    loop {
+        let mut datos = match textos.esperar_mensaje(nv::interfaz::PLAZO_INFINITO) {
+            Ok(m) => m.datos,
+            Err(Error::Interrumpido) => continue,
+            Err(_) => return 0,
+        };
+        // Solo vale lo último.
+        while let Ok(m) = textos.leer() {
+            datos = m.datos;
+        }
+        if let Err(f) = core::str::from_utf8(&datos).map_err(|_| Fallo::protocolo("no es texto")).and_then(|t| disco.guardar(t)) {
+            eprintln!("thunderbolt: no se guardó lo decidido: {}", f);
+        }
+    }
 }
 
 /// Lo que le da el programa que aloja el servicio, además del `Entorno`.
@@ -141,6 +216,10 @@ enum Pedido {
     Despertar(Arc<Espera<AlDespertar>>),
     Describir(Arc<Espera<String>>),
     Orden(String, Responder),
+    /// La conexión con `archivos` donde guardar las autorizaciones.
+    Almacen(Canal),
+    /// Lo que había guardado.
+    Leido(String),
 }
 
 /// `None` cuando el hilo terminó: ya nadie contesta.
@@ -161,6 +240,7 @@ impl Pedido {
             Pedido::Despertar(e) => e.dar(AlDespertar::default()),
             Pedido::Describir(e) => e.dar(String::from(APAGADO)),
             Pedido::Orden(_, r) => r.dar(APAGADO),
+            Pedido::Almacen(_) | Pedido::Leido(_) => {}
         }
     }
 }
@@ -250,6 +330,10 @@ impl Hospedada for Servicio {
     fn orden(&mut self, linea: &str, responder: Responder) {
         self.pedir(Pedido::Orden(String::from(linea), responder));
     }
+
+    fn almacen(&mut self, archivos: Canal) {
+        self.pedir(Pedido::Almacen(archivos));
+    }
 }
 
 // --- El hilo -------------------------------------------------------------------------------------
@@ -285,6 +369,8 @@ struct Familia {
     opciones: Opciones,
     llavero: Llavero,
     guardado: Option<Box<dyn Guardado>>,
+    /// El del disco, hasta que llega lo que había guardado.
+    por_estrenar: Option<Box<dyn Guardado>>,
     red: Option<Red>,
     nombre: String,
     iommu: Option<Box<dyn Fn(u32) -> bool + Send>>,
@@ -352,6 +438,7 @@ impl Familia {
             opciones,
             llavero,
             guardado,
+            por_estrenar: None,
             red: red.map(Red::nuevo),
             nombre: if nombre.is_empty() { String::from("Nuvarok") } else { nombre },
             iommu,
@@ -590,6 +677,51 @@ impl Familia {
         eprintln!("thunderbolt: {}: {}", self.puestos[n].nombre, texto);
     }
 
+    /// Arranca el hilo que lee y escribe las autorizaciones.
+    fn lanzar_guardador(&mut self, archivos: Canal) {
+        let hecho = self.puerto.duplicar_igual().and_then(|p| {
+            let familia = Servicio { puerto: Puerto::desde_manija(p), cola: Arc::clone(&self.cola) };
+            let (nuestro, suyo) = Canal::crear()?;
+            let disco = EnArchivos(Archivos::nuevo(archivos));
+            hilo::lanzar("thunderbolt-guardado", move || guardador(disco, suyo, familia))?;
+            Ok(nuestro)
+        });
+        match hecho {
+            Ok(c) => self.por_estrenar = Some(Box::new(PorHilo(c))),
+            Err(e) => eprintln!("thunderbolt: sin hilo para guardar lo decidido: {} ({:?})", e.nombre(), e),
+        }
+    }
+
+    /// Junta lo aprobado antes y desde ahora guarda ahí. Lo decidido antes de
+    /// tenerlo vale más que lo leído.
+    fn usar_guardado(&mut self, texto: &str, guardado: Box<dyn Guardado>) {
+        let decidido_antes = self.llavero.todas().next().is_some();
+        let (llavero, malas) = Llavero::leer(&format!("{}\n{}", texto, self.llavero.guardar()));
+        if !malas.is_empty() {
+            eprintln!("thunderbolt: {} líneas de las autorizaciones guardadas no se entienden", malas.len());
+        }
+        self.llavero = llavero;
+        self.guardado = Some(guardado);
+        let negados: Vec<[u8; 16]> = self.llavero.todas().filter(|(_, f)| !f.permitido).map(|(u, _)| *u).collect();
+        for p in &mut self.puestos {
+            p.dominio.poner_llavero(self.llavero.clone());
+            // A lo ya conectado que estaba negado se le quita.
+            for uuid in &negados {
+                if p.dominio.aparatos().iter().any(|a| a.uuid == *uuid)
+                    && let Err(f) = p.dominio.resolver(uuid, Decision::Nunca)
+                {
+                    eprintln!("thunderbolt: {}: no se pudo negar lo que estaba negado: {}", p.nombre, f);
+                }
+            }
+        }
+        // Lo que esperaba permiso se vuelve a mirar con lo guardado.
+        self.repartir_opciones();
+        if decidido_antes {
+            self.escribir_llavero();
+        }
+        self.novedades();
+    }
+
     fn guardar_llavero(&mut self, de: usize) {
         self.llavero = self.puestos[de].dominio.llavero().clone();
         for (n, p) in self.puestos.iter_mut().enumerate() {
@@ -773,6 +905,12 @@ impl Familia {
                 let r = self.orden(&linea);
                 self.novedades();
                 responder.dar(&r.unwrap_or_else(|t| t));
+            }
+            Pedido::Almacen(c) => self.lanzar_guardador(c),
+            Pedido::Leido(t) => {
+                if let Some(g) = self.por_estrenar.take() {
+                    self.usar_guardado(&t, g);
+                }
             }
         }
     }

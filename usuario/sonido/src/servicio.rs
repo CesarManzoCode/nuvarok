@@ -27,6 +27,7 @@ use crate::captura::{LectorSrv, MotorCaptura};
 use crate::fallo::Fallo;
 use crate::mezcla::{FlujoSrv, Mezcla};
 use crate::midi::{AbiertoMidi, PuertoSrv};
+use crate::puerta_grafica::PuertaGrafica;
 use crate::tarjetas::{BASE_GESTOR, Carga, Conocido, Listos, MODULOS, Quien, REINTENTOS, Suelto, TarjetaSrv};
 
 /// Clase y subclase PCI de un controlador de audio (multimedia, HD Audio).
@@ -94,6 +95,10 @@ pub struct EntradaSrv {
 pub struct Conexion {
     pub clave: u64,
     pub canal: Canal,
+    /// Para un programa cualquiera: toca, y no graba ni mueve lo de los demás.
+    pub solo_tocar: bool,
+    /// Puede abrir la puerta de la gráfica: la primera y las que ella marque.
+    pub mando: bool,
 }
 
 /// Un `REVISAR` que espera a que terminen las cargas en curso.
@@ -148,6 +153,8 @@ pub struct Servicio {
     /// Los eventos de energía de este proceso (`biblioteca::energia`); `None`
     /// si el proceso no recibió el recurso de energía.
     pub energia: Option<Oyente>,
+    /// El canal con `video` para el audio de sus gráficas, si alguna lo necesita.
+    pub puerta_grafica: Option<PuertaGrafica>,
     /// Entre `SUSPENDIENDO` y `REANUDADO`: el servicio no toca el hardware.
     pub en_reposo: bool,
     /// Lo que pasó con la energía (SUSPENDIENDO y REANUDADO), del más viejo al más nuevo.
@@ -256,11 +263,12 @@ impl Servicio {
             fallos: Vec::new(),
             candidatos: Vec::new(),
             energia: None,
+            puerta_grafica: None,
             en_reposo: false,
             registro_energia: Vec::new(),
         };
         s.energia = s.oyente_de_energia();
-        s.agregar_conexion(canal).map_err(|e| ("PuertoObservar", e))?;
+        s.agregar_conexion(canal, false, true).map_err(|e| ("PuertoObservar", e))?;
         s.descubrir();
         Ok(s)
     }
@@ -289,12 +297,12 @@ impl Servicio {
         }
     }
 
-    pub fn agregar_conexion(&mut self, canal: Canal) -> Result<(), Error> {
+    pub fn agregar_conexion(&mut self, canal: Canal, solo_tocar: bool, mando: bool) -> Result<(), Error> {
         use nv::interfaz::{modo_espera, senales};
         let clave = self.siguiente_clave;
         self.puerto.observar(&canal, clave, senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL)?;
         self.siguiente_clave += 1;
-        self.conexiones.push(Conexion { clave, canal });
+        self.conexiones.push(Conexion { clave, canal, solo_tocar, mando });
         Ok(())
     }
 

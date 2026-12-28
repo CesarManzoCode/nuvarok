@@ -497,10 +497,31 @@ impl Cliente {
             .ok_or_else(|| ErrorVideo { error: Error::FormatoInvalido, texto: String::from("respuesta de ENERGIA corta") })
     }
 
+    /// Ofrece por `canal` a `sonido` el audio de las gráficas que lo necesitan.
+    pub fn puerta_sonido(&self, canal: &Canal) -> Res<()> {
+        self.llamar(operacion::PUERTA_SONIDO, 0, 0, 0, &[], Some(canal))?;
+        Ok(())
+    }
+
+    /// Ofrece por `canal` el ISP de cámara de la gráfica.
+    pub fn puerta_isp(&self, canal: &Canal) -> Res<()> {
+        self.llamar(operacion::PUERTA_ISP, 0, 0, 0, &[], Some(canal))?;
+        Ok(())
+    }
+
     /// Otra conexión con el servicio.
     pub fn conectar(&self) -> Res<Cliente> {
         let (nuestro, suyo) = Canal::crear()?;
         self.llamar(operacion::CONECTAR, 0, 0, 0, &[], Some(&suyo))?;
+        Ok(Cliente::nuevo(nuestro))
+    }
+
+    /// Otra conexión que además puede fijar lo de la energía
+    /// (`ajustar_graficas`) y ofrecer el ISP de cámara (`puerta_isp`). Solo la da una que ya pueda: la primera y las que
+    /// salgan de ella así.
+    pub fn conectar_con_mando(&self) -> Res<Cliente> {
+        let (nuestro, suyo) = Canal::crear()?;
+        self.llamar(operacion::CONECTAR, 0, 1, 0, &[], Some(&suyo))?;
         Ok(Cliente::nuevo(nuestro))
     }
 }

@@ -1,0 +1,19 @@
+[package]
+name = "ctl-sonido-amd-acp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "../../enlace.rs"
+
+[[bin]]
+name = "ctl-sonido-amd-acp"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+biblioteca = { path = "../../../biblioteca" }
+controlador = { path = "../../../controlador" }
+codecs-soc = { path = "../../../controladores-comun/codecs-soc" }
+soundwire = { path = "../../../controladores-comun/soundwire" }
+sof = { path = "../../../controladores-comun/sof" }

@@ -3,14 +3,14 @@ id: sonido
 tipo: declaracion
 capa: pieza
 codigo: usuario/sonido
-depende_de: [comun, biblioteca, aparatos, administrador, programas, llamadas, energia, video, controlador, catalogo, codec-hda, ctl-sonido-hda]
+depende_de: [comun, biblioteca, aparatos, administrador, programas, llamadas, energia, video, controlador, catalogo, codec-hda, ctl-sonido-hda, hda-comun]
 decisiones: [D-011, D-012, D-021, D-029, D-030, D-035, D-045, D-052, D-059, D-061]
 errores: [E-009, E-023, E-045, E-046, E-186, E-187, E-188, E-189, E-190, E-288, E-314]
 zonas_protegidas:
-  - ruta: usuario/controladores/sonido/hda/src/controlador_hda.rs#reiniciar
+  - ruta: usuario/controladores-comun/hda/src/controlador_hda.rs#reiniciar
     huella: ""
     motivo: "Orden de reinicio del controlador: CORB, RIRB e interrupciones apagados, CRST en 0 y esperar a que lea 0, CRST en 1 y esperar a que lea 1, esperar a los códecs (STATESTS) y recién entonces encender UNSOL. Cambiar el orden deja códecs sin avisar o respuestas que llegan a un CORB y un RIRB que todavía no están armados."
-  - ruta: usuario/controladores/sonido/hda/src/flujo.rs#actualizar
+  - ruta: usuario/controladores-comun/hda/src/flujo.rs#actualizar
     huella: ""
     motivo: "Mantiene la posición del DMA, cuenta los vacíos, pone a cero lo ya sonado (detrás de la guarda), devuelve la escritura delante del DMA en un límite de cuadro tras un vacío y detecta el DMA atascado. Si se limpia delante de la guarda se pisa lo que el FIFO del controlador todavía está trayendo; si no se limpia, un cliente atrasado produce un eco del búfer; si la escritura queda en medio de un cuadro, los canales se cruzan (E-190)."
   - ruta: usuario/sonido/src/mezcla.rs#mezclar
@@ -22,7 +22,7 @@ zonas_protegidas:
   - ruta: usuario/controladores-comun/codec-hda/src/ruta.rs#aplicar_volumen
     huella: ""
     motivo: "Tope de volumen: el amplificador que lleva el volumen nunca pasa de 0 dB (el valor crudo máximo es el desplazamiento del amplificador) y los demás van a 0 dB. Subir el tope deja pasar ganancia positiva a los audífonos y altavoces de César."
-  - ruta: usuario/controladores/sonido/hda/src/memoria_dma.rs#vaciar_cache
+  - ruta: usuario/controladores-comun/hda/src/memoria_dma.rs#vaciar_cache
     huella: ""
     motivo: "El DMA del controlador no se supone coherente con la caché del procesador (el aparato puede ir sin espionaje): lo que se escribe para el aparato se vacía de la caché después, y lo que el aparato escribió se invalida antes de leerlo. Quitarlo hace que el aparato lea muestras viejas o que se lea una respuesta vieja del RIRB."
 ---
@@ -41,7 +41,9 @@ sonido es un módulo de la familia `sonido` ([controlador](controlador.md),
 (`ctl-sonido-{realtek,conexant,cirrus,idt,via,analog,creative,cmedia,senarytech,hdmi-intel,hdmi-nvidia}`)
 y del amplificador [ctl-sonido-cs35l](ctl-sonido-cs35l.md) ([I-110](../investigacion/externa/I-110.md)), el de [USB Audio](ctl-sonido-usb-audio.md)
 y los de MIDI ([USB](ctl-sonido-usb-midi.md) y [serie](ctl-sonido-midi-serie.md)).
-No usa llamadas nuevas. Investigación:
+No tiene los recursos del ACPI ni de las variables de UEFI
+([E-423](../errores/E-423.md)): lo que sus módulos usan del equipo se lo lee
+quien lo lanza (`del_equipo`, abajo). No usa llamadas nuevas. Investigación:
 [I-029](../investigacion/externa/I-029.md), [I-074](../investigacion/externa/I-074.md),
 [I-113](../investigacion/externa/I-113.md).
 
@@ -63,7 +65,7 @@ HDMI o DisplayPort y que llama el servicio de [video](video.md)
 
 ### Arranque
 Todo el servicio es la función de biblioteca `sonido::servir(canal, aparatos,
-catalogo, vecino_propio) -> i64` (`manejador.rs`; el bucle `atender` vive ahí): no vuelve
+catalogo, del_equipo, vecino_propio) -> i64` (`manejador.rs`; el bucle `atender` vive ahí): no vuelve
 mientras el servicio viva y devuelve `-(Error)` si no puede arrancar. La llama
 `main.rs` (el programa `sonido.elf`, sin `vecino_propio`) o, si los controladores de audio comparten
 grupo de aislamiento con los aparatos de otro manejador, el
@@ -81,6 +83,22 @@ Como programa propio lo lanza `inicio`. Su mensaje inicial trae tres canales
 [catálogo](catalogo.md), y `sonido`, su primera conexión con un cliente. Sin los
 de aparatos o sonido termina con `-(NoEncontrado)`; sin el del catálogo corre sin
 ningún controlador y lo anota.
+
+### Lo del equipo (`del_equipo`)
+Quien lanza el servicio (`inicio`) llama a `sonido::del_equipo::reunir` y le
+pasa el resultado como el archivo `sonido-del-equipo` (`papel::PROGRAMA`): el
+SMBIOS, la tabla NHLT y, solo si el ACPI describe un CS35L56 o CS35L63, un
+TAS2781 o un TAS2563, sus variables de calibración (la lista fija de
+`codecs_soc::calibracion`). En las demás máquinas no se llama al firmware por
+variables. En un Bay Trail o Cherry Trail cuyo ACPI describe un ES8316 da además
+el archivo `sonido-reloj`: solo la página de registros del PMC (con MCFG halla el
+puente 00:1f.0 y su base), que el servicio pasa a `ctl-sonido-intel-dsp` en
+`Contexto::memorias` (`reloj`); en las demás máquinas no se toca memoria física.
+Los amplificadores van soldados: se lee una vez, al lanzar. El
+servicio lo entrega en `Contexto::datos` (`equipo`) a `ctl-sonido-codecs`,
+`ctl-sonido-intel-dsp` y `ctl-sonido-amd-acp`, y muestra lo que no se pudo leer.
+La lectura es la pieza `controlador::del_equipo`, la misma del
+[wifi](wifi.md).
 
 ### Módulos y componentes (`tarjetas.rs`)
 El contrato está en `usuario/controlador/src/familias/sonido.rs`: un módulo es
@@ -188,6 +206,20 @@ el borrado de la línea no se anuncian) y, al final, presencia y muestras.
 `audio::apagar` deshace. No guarda estado: qué extremo usa cada codificador lo
 lee de la gráfica. Un DVI (sin HDMI ni flujo DisplayPort) devuelve error.
 
+**La puerta de la gráfica** (`puerta_grafica.rs`; 2026-12-28, escrito, sin compilar ni probar):
+con las gráficas de Intel, `PUERTA_GRAFICA` entrega el canal de [video](video.md) que da
+`sistema`. Se pide la corriente del audio al abrirlo y antes de reanudar las tarjetas, se suelta
+después de suspenderlas, y el reloj de pantalla se le pasa a la tarjeta que saca de él el reloj
+de su enlace. Si a una tarjeta le faltaba el códec de la gráfica, una vez por arranque o
+despertar, sin flujos abiertos, lo despierta y vuelve a enumerar. Cada aviso de conexión hace
+revisar las salidas, y uno de una gráfica que arrancó después vuelve a pedir el reloj y el códec
+que faltara. Sin puerta o si `video` muere, todo sigue como sin ella. Solo la abre una conexión
+**con mando**: la primera y las que ella marque (`conectar_con_mando`, la de `sistema`).
+
+Por ella `video` pide soltar el sonido de una gráfica que va a apagar: si no suena ni graba nada
+por él, se suelta la tarjeta y el gestor no la vuelve a tomar hasta que `video` la devuelve o
+cierra el canal; entonces se toma sola. Si no, se contesta por qué.
+
 Sin presencia la salida figura `utilizable = 0` y su aviso trae el valor crudo
 del sensor; `ABRIR` devuelve `NoSoportado` con ese texto.
 
@@ -229,7 +261,7 @@ bytes) y, en `ESCRIBIR`, las muestras (hasta 16 KiB). Cada respuesta con
 | `CERRAR` (8) | `id` flujo | — |
 | `INFORME` (9) | `valor` = byte desde el que seguir | trozo de hasta 12 KiB; `total` = largo del informe |
 | `SUSCRIBIR` (10) | una manija de canal | —; un `EventoSalida` por cambio de conexión |
-| `CONECTAR` (11) | una manija de canal | —; otra conexión |
+| `CONECTAR` (11) | una manija de canal; `valor` 1: solo para tocar | —; otra conexión |
 | `ENERGIA` (12) | — | 40 bytes de `biblioteca::energia::InformeEnergia` tras la cabecera (`suscrito`, suspensiones, reanudaciones, retomados, fallidos) |
 | `REVISAR` (13) | — | `cantidad` de cambios |
 | `ENTRADAS` (14) | — | `cantidad` × `Entrada` (72 bytes) |
@@ -253,6 +285,12 @@ módulo (`controlador::fallo::Causa`), `Ocupado` también entre
 conexión), todos
 con el texto completo. Un flujo queda ligado a la conexión que lo abrió: al
 cerrarse, se cierran sus flujos.
+
+Una conexión **solo para tocar** (la que `sistema` da a un programa que la pide) lista,
+abre, escribe, mira la posición, vacía y cierra flujos de salida, cambia el volumen de los
+suyos, se suscribe y da otra igual; lo demás (grabar, MIDI, volumen y silencio de las
+salidas, informe, energía, revisar) es `SinDerechos` (2026-12-28, escrito, sin compilar ni
+probar). `FlujoPropio` es un flujo que guarda su conexión y `conectar_para_tocar` saca una.
 
 El **informe** (`informe.rs`) lista candidatos y, por cada tarjeta, lo que dicen
 ella y sus códecs de sí mismos y de su arranque, salidas con su ruta, ELD y
@@ -347,10 +385,10 @@ declaración `ctl-sonido-<nombre>.md`.
   manejador, el servicio corre en el [anfitrion](anfitrion.md) con él.
 
 ### Lo que falta
-- **DSP de Intel (SOF) y AMD (ACP), códecs I²S por I²C o SPI, SoundWire y Bluetooth**: el
-  servicio los toma y los une; de ellos solo hay el amplificador CS35L por I²C. Sin
-  módulo, un aparato PCI de clase 0x0403 queda como «el catálogo no tiene
-  controlador de sonido para él»; los demás no se ven.
+- **DSP de Intel ([SOF](ctl-sonido-intel-dsp.md)) y AMD
+  ([ACP](ctl-sonido-amd-acp.md)), códecs I²S por I²C o SPI
+  ([ctl-sonido-codecs](ctl-sonido-codecs.md)) y SoundWire**: escritos, sin
+  probar en ningún aparato.
 - **SoundWire**: los periféricos llegan como hijos de su tarjeta; no hay cliente
   para uno publicado en el administrador.
 - **Aparato con dos candidatos de familias distintas**: el gestor solo toma el
@@ -360,6 +398,9 @@ declaración `ctl-sonido-<nombre>.md`.
   sigue en el genérico o, con su módulo cargado, por el mismo camino.
 - **Ahorro de energía del controlador**: contesta que no está soportado; apagar
   algo suyo (su enlace o sus anillos) perdería los avisos de conexión.
+- **Puerta de la gráfica**: la tarjeta del DSP de Intel no vuelve a enumerar el códec de la
+  gráfica. Un controlador de Haswell o Broadwell que no arrancó por estar apagado su pozo solo
+  se vuelve a intentar con los reintentos del gestor (sin probar).
 - **Cambiar de formato una salida abierta** (un monitor que cambia sus
   capacidades mientras suena): la mezcla sigue en el formato con que se abrió.
 

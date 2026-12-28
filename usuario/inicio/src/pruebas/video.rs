@@ -183,6 +183,11 @@ impl Prueba {
         Ok(self.cliente.conectar().map_err(|e| falla("CONECTAR", e))?.en_canal())
     }
 
+    /// La de `sistema`: es quien pone la energía que diga la configuración.
+    pub fn conectar_canal_con_mando(&self) -> Result<nv::Canal, Falla> {
+        Ok(self.cliente.conectar_con_mando().map_err(|e| falla("CONECTAR", e))?.en_canal())
+    }
+
     /// Suelta la pantalla y comprueba que volvió lo que había.
     pub fn soltar(&self, informe: &mut Informe, ctx: &Ctx) {
         let c = &self.cliente;

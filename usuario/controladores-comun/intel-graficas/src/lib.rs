@@ -10,6 +10,7 @@ extern crate alloc;
 
 pub mod audio;
 pub mod cache;
+mod candado_sfc;
 pub mod chip;
 mod codec;
 pub mod color;

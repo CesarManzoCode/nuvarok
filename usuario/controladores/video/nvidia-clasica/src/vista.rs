@@ -34,7 +34,7 @@ use crate::conectores::{self, Conector};
 use crate::dp;
 use crate::ramas::Ramas;
 use crate::mem;
-use crate::modo::{Canales, Capa, Color, Imagen, PUNTERO_MAXIMO, Tiempos, formato};
+use crate::modo::{Canales, Capa, Color, Encaje, Imagen, MatrizColor, PUNTERO_MAXIMO, Tiempos, formato};
 use crate::motor;
 use crate::sor::{self, Sor};
 use crate::soporte::Soporte;
@@ -68,6 +68,9 @@ struct Activa {
     dp: Option<(Enlace, bool)>,
     /// El búfer (0 si es la del firmware) y su imagen.
     imagen: Option<(u32, Imagen)>,
+    /// Recorte y escalado de esa imagen; `None` si va tal cual.
+    encaje: Option<Encaje>,
+    matriz: Option<MatrizColor>,
     /// El plano superpuesto: su búfer y cómo va.
     superpuesto: Option<(u32, Capa)>,
     cursor: Option<FormaCursor>,
@@ -164,6 +167,27 @@ fn curva(g: Option<&Gama>, i: usize) -> [u16; 3] {
         let b = u64::from(c.get(n + 1).copied().unwrap_or(a as u16));
         ((a * (1023 - resto) + b * resto) / 1023) as u16
     })
+}
+
+/// Lo que de un encaje pasa por el escalador: cambiarlo pide volver a encender.
+fn escalado(a: &Activa) -> Option<((u32, u32), (u32, u32), (u32, u32))> {
+    a.encaje.filter(|e| e.usa_escalador(&a.tiempos)).map(|e| (e.fuente, e.posicion, e.tamano))
+}
+
+/// La matriz de la familia (3×3, 32 bits de fracción) como la piden las clases.
+fn matriz_de(m: &[i64; 9]) -> Result<MatrizColor, Fallo> {
+    let mut salida = [0u32; 12];
+    for (i, &v) in m.iter().enumerate() {
+        // De 32 bits de fracción a 16, redondeando; en S3.16 va de -4 a 4.
+        let c = v.saturating_add(0x8000) >> 16;
+        if !(-0x4_0000..0x4_0000).contains(&c) {
+            return Err(argumento("un coeficiente de la matriz de color está fuera de -4 a 4"));
+        }
+        if let Some(lugar) = salida.get_mut(i / 3 * 4 + i % 3) {
+            *lugar = c as u32 & 0x7_ffff;
+        }
+    }
+    Ok(salida)
 }
 
 /// El raster que la cabeza `h` tiene armado, leído de vuelta.
@@ -313,8 +337,9 @@ impl Vista {
         escribir: &[u8],
         leer: &mut [u8],
     ) -> Result<(), Fallo> {
-        if self.ramas.rama(id).is_some() {
-            return Err(Fallo::no_soportado("el I²C de un monitor detrás de un concentrador MST"));
+        if let Some(padre) = self.ramas.rama(id).map(|r| r.padre) {
+            let c = self.conector(padre)?.clone();
+            return self.ramas.i2c(s, &c, id, direccion, escribir, leer);
         }
         let c = self.conector(id)?;
         if c.es_displayport(s.regs, s.chip)
@@ -513,9 +538,13 @@ impl Vista {
         let nvdisplay = self.canales.generacion == Generacion::NvDisplay;
         let hdmi = senal == TipoSenal::Hdmi;
         let cta = monitor.map(|m| &m.cta);
+        let dp = senal == TipoSenal::DisplayPort;
         if let Some(m) = &pedido.hdr {
-            if !hdmi {
-                return Err(Fallo::no_soportado("HDR fuera de HDMI: el enlace no marca la colorimetría"));
+            if !hdmi && !(dp && nvdisplay) {
+                return Err(Fallo::no_soportado("HDR por esta salida en este chip: no hay cómo mandar el paquete"));
+            }
+            if dp && matches!(pedido.colorimetria, Colorimetria::Bt2020 | Colorimetria::DciP3) {
+                return Err(Fallo::no_soportado("HDR por DisplayPort con BT.2020 o DCI-P3: el enlace no lo marca"));
             }
             let curva = match m.transferencia {
                 Transferencia::Pq => 0x04,
@@ -524,14 +553,14 @@ impl Vista {
             if cta.and_then(|c| c.hdr).is_none_or(|h| h.curvas & curva == 0) {
                 return Err(argumento("el monitor no declara esa curva de HDR"));
             }
-            if !nvdisplay && infoframe::vic_hdmi(&pedido.modo) != 0 {
+            if hdmi && !nvdisplay && infoframe::vic_hdmi(&pedido.modo) != 0 {
                 return Err(Fallo::no_soportado("HDR en un modo 4K de HDMI en este chip: los dos paquetes no caben"));
             }
         }
         let admite_422 = cta.is_some_and(|c| c.ycbcr_422);
         let codificacion = match pedido.codificacion {
             // 10 bits por HDMI van en 4:2:2; si no, RGB.
-            Codificacion::Automatica if pedido.hdr.is_some() && pedido.bits != 8 && admite_422 && nvdisplay => {
+            Codificacion::Automatica if hdmi && pedido.hdr.is_some() && pedido.bits != 8 && admite_422 && nvdisplay => {
                 Codificacion::Ycc422
             }
             Codificacion::Automatica => Codificacion::Rgb,
@@ -539,11 +568,11 @@ impl Vista {
         };
         let (ycc, medio) = match codificacion {
             Codificacion::Automatica | Codificacion::Rgb => (false, false),
-            Codificacion::Ycc420 => return Err(Fallo::no_soportado("mandar YCbCr 4:2:0")),
+            Codificacion::Ycc420 => return Err(Fallo::no_soportado("mandar YCbCr 4:2:0: la pantalla de este chip no lo hace")),
             Codificacion::Ycc444 | Codificacion::Ycc422 => {
                 let medio = codificacion == Codificacion::Ycc422;
-                if !hdmi {
-                    return Err(Fallo::no_soportado("mandar YCbCr fuera de HDMI"));
+                if !hdmi && !(dp && !medio) {
+                    return Err(Fallo::no_soportado("esa codificación YCbCr por esta salida"));
                 }
                 if cta.is_none_or(|c| if medio { !c.ycbcr_422 } else { !c.ycbcr_444 }) {
                     return Err(argumento("el monitor no declara esa codificación YCbCr"));
@@ -573,6 +602,9 @@ impl Vista {
             _ if !ycc => 0,
             Colorimetria::Bt601 => 1,
             Colorimetria::Bt709 => 2,
+            Colorimetria::Bt2020 if dp => {
+                return Err(Fallo::no_soportado("YCbCr BT.2020 por DisplayPort: el enlace no lo marca"));
+            }
             Colorimetria::Bt2020 if nvdisplay => 3,
             Colorimetria::Bt2020 => return Err(Fallo::no_soportado("YCbCr BT.2020 en este chip")),
             // La del modo: 601 para definición estándar.
@@ -588,35 +620,65 @@ impl Vista {
         Ok(Color { bits, ycc: matriz, medio })
     }
 
-    /// La imagen principal de un cambio, comprobada contra el modo.
-    fn imagen_de(&self, e: &EstadoPlano, modo: &Modo, bufers: Bufers<'_>) -> Result<(u32, Imagen), Fallo> {
+    /// La imagen principal de un cambio, comprobada contra el modo, con su
+    /// recorte y escalado si los tiene.
+    fn imagen_de(
+        &self,
+        e: &EstadoPlano,
+        modo: &Modo,
+        bufers: Bufers<'_>,
+    ) -> Result<(u32, Imagen, Option<Encaje>), Fallo> {
         if e.alfa != 255 || e.giro != Giro::Ninguno {
             return Err(Fallo::no_soportado("opacidad o giro del plano principal"));
         }
         let b = bufers(e.bufer)?;
         let f = b.formato.ok_or_else(|| argumento(format!("el búfer {} no es una imagen", e.bufer)))?;
-        if let Some(o) = e.origen
-            && (o.x != 0 || o.y != 0 || o.ancho != modo.ancho || o.alto != modo.alto)
-        {
-            return Err(Fallo::no_soportado("recortar o desplazar el plano principal"));
-        }
-        if let Some(d) = e.destino
-            && (d.x != 0 || d.y != 0 || d.ancho != modo.ancho || d.alto != modo.alto)
-        {
-            return Err(Fallo::no_soportado("mover o escalar el plano principal"));
-        }
-        if b.ancho < modo.ancho || b.alto < modo.alto {
+        let pantalla = EnPantalla { x: 0, y: 0, ancho: modo.ancho, alto: modo.alto };
+        let d = e.destino.unwrap_or(pantalla);
+        let llena = (d.x, d.y, d.ancho, d.alto) == (0, 0, modo.ancho, modo.alto);
+        // Sin origen: la esquina del tamaño del modo si llena la pantalla, y
+        // la superficie entera si va a otra zona.
+        let o = e.origen.unwrap_or(if llena {
+            Zona2d { x: 0, y: 0, ancho: modo.ancho, alto: modo.alto }
+        } else {
+            Zona2d { x: 0, y: 0, ancho: b.ancho, alto: b.alto }
+        });
+        let dentro = |desde: u32, largo: u32, tope: u32| largo > 0 && desde.checked_add(largo).is_some_and(|f| f <= tope);
+        if !dentro(o.x, o.ancho, b.ancho) || !dentro(o.y, o.alto, b.alto) {
             return Err(argumento(format!(
-                "una imagen de {}×{} no cubre el modo {}×{}",
+                "una imagen de {}×{} no cubre lo que se pide mostrar en el modo {}×{}",
                 b.ancho, b.alto, modo.ancho, modo.alto
             )));
+        }
+        let (Ok(x), Ok(y)) = (u32::try_from(d.x), u32::try_from(d.y)) else {
+            return Err(Fallo::no_soportado("un plano principal que sale de la pantalla"));
+        };
+        if !dentro(x, d.ancho, modo.ancho) || !dentro(y, d.alto, modo.alto) {
+            return Err(Fallo::no_soportado("un plano principal que sale de la pantalla"));
         }
         if b.paso % 256 != 0 || b.direccion % 256 != 0 {
             return Err(argumento("la imagen tiene que estar alineada a 256 bytes"));
         }
-        let imagen =
+        let mut imagen =
             Imagen { direccion: b.direccion, ancho: modo.ancho, alto: modo.alto, paso: b.paso, formato: codigo(f)? };
-        Ok((e.bufer, imagen))
+        if llena && (o.x, o.y, o.ancho, o.alto) == (0, 0, modo.ancho, modo.alto) {
+            return Ok((e.bufer, imagen, None));
+        }
+        let encaje = Encaje { origen: (o.x, o.y), fuente: (o.ancho, o.alto), posicion: (x, y), tamano: (d.ancho, d.alto) };
+        if [o.ancho, o.alto, d.ancho, d.alto, b.ancho, b.alto].iter().any(|&v| v > 8192) || o.x > 0x7fff || o.y > 0x7fff {
+            return Err(Fallo::no_soportado("recortar o escalar imágenes de más de 8192 puntos de lado"));
+        }
+        // Sin el cálculo de ancho de banda no se achica más que a la mitad.
+        if o.ancho > d.ancho.saturating_mul(2) || o.alto > d.alto.saturating_mul(2) {
+            return Err(Fallo::no_soportado("achicar el plano principal a menos de la mitad"));
+        }
+        let t = Tiempos::de(modo)?;
+        if t.entrelazado && encaje.usa_escalador(&t) {
+            return Err(Fallo::no_soportado("escalar en un modo entrelazado"));
+        }
+        imagen.ancho = b.ancho;
+        imagen.alto = b.alto;
+        Ok((e.bufer, imagen, Some(encaje)))
     }
 
     /// El plano superpuesto de un cambio, comprobado y recortado a la
@@ -763,16 +825,30 @@ impl Vista {
             && !e.modos().iter().any(|m| mismo_modo(m, &modo))
             && !puesto.is_some_and(|m| mismo_modo(&m, &modo))
         {
+            if e.modos_420().iter().any(|m| mismo_modo(m, &modo)) {
+                return Err(Fallo::no_soportado(
+                    "ese modo: el monitor solo lo admite en YCbCr 4:2:0 y la pantalla de este chip no lo manda",
+                ));
+            }
             return Err(argumento(format!(
                 "el monitor del conector {id} no declara {}×{} a {} kHz",
                 modo.ancho, modo.alto, modo.reloj_khz
             )));
         }
         self.limitar(s, &c, &salida, &modo, senal, leido.as_ref())?;
+        // Con HDR y sin pedir bits, 10 donde el monitor llegue. En MST, 10 solo
+        // si se piden (o por HDR); si no, 8.
+        let pedidos_bits = if pedido.bits == 0 && pedido.hdr.is_some() { 10 } else { pedido.bits };
+        let bits = match padre {
+            Some(_) if pedidos_bits >= 10 && leido.as_ref().is_some_and(|m| m.bits_por_color >= 10) => 10,
+            Some(_) => 8,
+            None => self.bits_para(&c, &salida, pedidos_bits, leido.as_ref(), modo.reloj_khz),
+        };
+        let color = self.color_para(pedido, senal, leido.as_ref(), bits)?;
         // Los monitores de una red comparten el SOR y el enlace.
         let mut compartido = None;
         if let Some(padre) = padre {
-            let mut pedidos = Vec::from([(id, modo.reloj_khz)]);
+            let mut pedidos = Vec::from([(id, modo.reloj_khz, color.bits)]);
             compartido = self.ramas.tronco(padre).map(|t| t.sor);
             for (j, a) in obra.nuevas.iter().enumerate() {
                 if let Some(a) = a
@@ -780,7 +856,7 @@ impl Vista {
                     && a.conector != id
                     && self.ramas.rama(a.conector).is_some_and(|r| r.padre == padre)
                 {
-                    pedidos.push((a.conector, a.modo.reloj_khz));
+                    pedidos.push((a.conector, a.modo.reloj_khz, a.bits));
                     compartido = compartido.or(Some(a.conexion.codificador));
                 }
             }
@@ -812,12 +888,6 @@ impl Vista {
                 return Err(argumento("esas dos salidas comparten cables: no pueden ir a la vez"));
             }
         }
-        // Las ranuras de MST se piden con 8 bits por color.
-        let bits = match padre {
-            Some(_) => 8,
-            None => self.bits_para(&c, &salida, pedido.bits, leido.as_ref(), modo.reloj_khz),
-        };
-        let color = self.color_para(pedido, senal, leido.as_ref(), bits)?;
         let previa = obra.nuevas[i].take().filter(|a| a.conector == id);
         // Los planos se miden en la pantalla: con otro tamaño no valen.
         let igual = previa.as_ref().is_some_and(|a| (a.modo.ancho, a.modo.alto) == (modo.ancho, modo.alto));
@@ -832,7 +902,9 @@ impl Vista {
             colorimetria: pedido.colorimetria,
             hdr: pedido.hdr,
             dp: None,
-            imagen: previa.as_ref().and_then(|a| a.imagen),
+            imagen: previa.as_ref().filter(|a| igual || a.encaje.is_none()).and_then(|a| a.imagen),
+            encaje: previa.as_ref().filter(|_| igual).and_then(|a| a.encaje),
+            matriz: previa.as_ref().and_then(|a| a.matriz),
             superpuesto: previa.as_ref().filter(|_| igual).and_then(|a| a.superpuesto),
             cursor: previa.as_ref().and_then(|a| a.cursor),
             posicion: previa.as_ref().map_or((0, 0), |a| a.posicion),
@@ -861,9 +933,6 @@ impl Vista {
         for cambio in cambios {
             let id = cambio.conector;
             self.fisico(id)?;
-            if matches!(cambio.matriz, Some(Some(_))) {
-                return Err(Fallo::no_soportado("una matriz de color"));
-            }
             if cambio.variable == Some(true) {
                 return Err(Fallo::no_soportado("la frecuencia variable"));
             }
@@ -897,11 +966,14 @@ impl Vista {
             for plano in &cambio.planos {
                 match (plano.plano, &plano.estado) {
                     (ClasePlano::Primario, Some(e)) => {
-                        activa.imagen = Some(self.imagen_de(e, &activa.modo, bufers)?);
+                        let (bufer, imagen, encaje) = self.imagen_de(e, &activa.modo, bufers)?;
+                        activa.imagen = Some((bufer, imagen));
+                        activa.encaje = encaje;
                         obra.imagen |= 1 << h;
                     }
                     (ClasePlano::Primario, None) => {
                         activa.imagen = None;
+                        activa.encaje = None;
                         obra.imagen |= 1 << h;
                     }
                     (ClasePlano::Superpuesto(0), estado) => {
@@ -934,6 +1006,34 @@ impl Vista {
                 activa.gama = gama.clone();
                 obra.color |= 1 << h;
             }
+            if let Some(matriz) = &cambio.matriz {
+                activa.matriz = matriz.as_ref().map(matriz_de).transpose()?;
+                obra.color |= 1 << h;
+                // En NVDisplay la lleva cada ventana: se vuelven a poner.
+                if self.canales.generacion == Generacion::NvDisplay {
+                    obra.imagen |= 1 << h;
+                }
+                if activa.superpuesto.is_some() {
+                    obra.superpuesto |= 1 << h;
+                }
+            }
+            if activa.superpuesto.is_some_and(|(_, capa)| capa.ycc != 0) && activa.matriz.is_some() {
+                return Err(Fallo::no_soportado("una matriz de color con un plano YCbCr"));
+            }
+            if activa.superpuesto.is_some() && escalado(activa).is_some() {
+                return Err(Fallo::no_soportado(
+                    "un plano superpuesto con el principal escalado: el escalador es de toda la pantalla",
+                ));
+            }
+            // Cambiar lo que pasa por el escalador es como cambiar de modo.
+            if let Some(antes) = &self.activas[i]
+                && obra.encender & (1 << h) == 0
+                && escalado(antes) != escalado(activa)
+            {
+                activa.sonido = false;
+                obra.encender |= 1 << h;
+                obra.soltar |= 1 << h;
+            }
             if obra.encender & (1 << h) != 0 && activa.imagen.is_none() {
                 return Err(argumento("para encender una pantalla hace falta su imagen"));
             }
@@ -941,8 +1041,31 @@ impl Vista {
         Ok(obra)
     }
 
+    /// Si el escalador de cada cabeza que se enciende filtra líneas de ese
+    /// ancho. En EVO solo se puede preguntar con los canales abiertos.
+    fn validar_escala(&mut self, s: &mut Soporte<'_>, obra: &Obra) -> Result<(), Fallo> {
+        if self.canales.generacion != Generacion::NvDisplay && !self.canales.abiertos() {
+            return Ok(());
+        }
+        for h in (0..4u8).filter(|h| obra.encender & (1 << h) != 0) {
+            let Some(e) = obra.nuevas[usize::from(h)].as_ref().and_then(|a| a.encaje) else { continue };
+            if e.fuente == e.tamano {
+                continue;
+            }
+            let lineas = self.canales.lineas_escalador(s.regs, h)?;
+            if e.fuente.0.min(e.tamano.0) > lineas {
+                return Err(Fallo::no_soportado(&format!(
+                    "escalar líneas de {} puntos: el escalador de la cabeza {h} filtra hasta {lineas}",
+                    e.fuente.0.min(e.tamano.0)
+                )));
+            }
+        }
+        Ok(())
+    }
+
     pub fn comprobar(&mut self, s: &mut Soporte<'_>, cambios: &[CambioPantalla], bufers: Bufers<'_>) -> Result<(), Fallo> {
-        self.armar(s, cambios, bufers).map(|_| ())
+        let obra = self.armar(s, cambios, bufers)?;
+        self.validar_escala(s, &obra)
     }
 
     // --- Hacerlo --------------------------------------------------------------------------
@@ -996,7 +1119,10 @@ impl Vista {
             if self.conectores.iter().any(|x| x.panel() && x.salidas.iter().any(|o| o.indice == c.salida.indice)) {
                 self.luz(s, false);
             }
-            self.canales.imagen(s.regs, h, None)?;
+            if c.salida.tipo == TipoSalida::Dp && self.activas[i].as_ref().is_some_and(|a| a.hdr.is_some()) {
+                sor::dp_paquete_hdr(s.regs, h, None);
+            }
+            self.canales.imagen(s.regs, h, None, None)?;
             self.canales.puntero(s.regs, h, None)?;
             if self.activas[i].as_ref().is_some_and(|a| a.superpuesto.is_some()) {
                 self.canales.superpuesto(s.regs, h, None)?;
@@ -1088,7 +1214,7 @@ impl Vista {
         if let Some(padre) = self.ramas.rama(a.conector).map(|r| r.padre) {
             let x = self.conector(padre)?.clone();
             let volta = self.canales.generacion == Generacion::NvDisplay;
-            return self.ramas.encender(s, volta, &x, a.conector, c.codificador, h, a.modo.reloj_khz);
+            return self.ramas.encender(s, volta, &x, a.conector, c.codificador, h, a.modo.reloj_khz, a.bits);
         }
         self.encender_panel(s, a.conector)?;
         let conector = self
@@ -1159,6 +1285,13 @@ impl Vista {
                 }
             }
         }
+        // HDR por DisplayPort: `color_para` solo lo deja en NVDisplay.
+        if c.salida.tipo == TipoSalida::Dp
+            && volta
+            && let Some(m) = &a.hdr
+        {
+            sor::dp_paquete_hdr(s.regs, h, Some(infoframe::hdr_dp(Some(m))));
+        }
         if let Some(padre) = self.ramas.rama(a.conector).map(|r| r.padre) {
             let x = self.conector(padre)?.clone();
             return self.ramas.confirmar(s, &x, a.conector);
@@ -1182,10 +1315,12 @@ impl Vista {
             self.preparar_salida(s, h, &mut a)?;
             self.canales.tabla(s.regs, h, &|n| curva(a.gama.as_ref(), n))?;
             self.canales.modo(s.regs, h, &a.tiempos, Color { bits: a.bits, ..a.color })?;
+            self.canales.encaje(s.regs, h, &a.tiempos, a.encaje.as_ref())?;
+            self.canales.matriz(s.regs, h, a.matriz)?;
             if a.superpuesto.is_some() {
                 self.canales.reservar_superpuesto(s.regs, h, true)?;
             }
-            self.canales.imagen(s.regs, h, a.imagen.as_ref().map(|x| &x.1))?;
+            self.canales.imagen(s.regs, h, a.imagen.as_ref().map(|x| &x.1), a.encaje.as_ref())?;
             let c = a.conexion;
             if c.salida.tipo == TipoSalida::Analogica {
                 self.canales.salida_analogica(s.regs, c.codificador.id, 1 << h)?;
@@ -1245,8 +1380,18 @@ impl Vista {
         let Some(a) = &self.activas[usize::from(h)] else { return };
         let Some(f) = a.cursor else { return };
         if let Some(c) = self.canales.cursores.get(usize::from(h)) {
-            let x = a.posicion.0.saturating_sub(f.punta.0 as i32);
-            let y = a.posicion.1.saturating_sub(f.punta.1 as i32);
+            let (mut x, mut y) = a.posicion;
+            // Con el escalador, el puntero va en la zona que se escala.
+            if let Some(e) = a.encaje.filter(|e| e.usa_escalador(&a.tiempos)) {
+                let llevar = |p: i32, desde: u32, mide: u32, fuente: u32| {
+                    let v = (i64::from(p) - i64::from(desde)) * i64::from(fuente) / i64::from(mide.max(1));
+                    v.clamp(-32_768, 32_767) as i32
+                };
+                x = llevar(x, e.posicion.0, e.tamano.0, e.fuente.0);
+                y = llevar(y, e.posicion.1, e.tamano.1, e.fuente.1);
+            }
+            let x = x.saturating_sub(f.punta.0 as i32);
+            let y = y.saturating_sub(f.punta.1 as i32);
             c.mover(s.regs, x, y);
         }
     }
@@ -1268,10 +1413,11 @@ impl Vista {
             let encendida = obra.encender & bit != 0;
             if obra.color & bit != 0 && !encendida {
                 self.canales.tabla(s.regs, h, &|n| curva(a.gama.as_ref(), n))?;
+                self.canales.matriz(s.regs, h, a.matriz)?;
                 tocadas |= bit;
             }
             if obra.imagen & bit != 0 && !encendida {
-                self.canales.imagen(s.regs, h, a.imagen.as_ref().map(|x| &x.1))?;
+                self.canales.imagen(s.regs, h, a.imagen.as_ref().map(|x| &x.1), a.encaje.as_ref())?;
                 tocadas |= bit;
             }
             if obra.superpuesto & bit != 0 && !encendida {
@@ -1284,6 +1430,8 @@ impl Vista {
             }
             if let Some(vieja) = self.activas[i].as_mut() {
                 vieja.imagen = a.imagen;
+                vieja.encaje = a.encaje;
+                vieja.matriz = a.matriz;
                 vieja.superpuesto = a.superpuesto;
                 vieja.gama = a.gama;
                 vieja.cursor = a.cursor;
@@ -1343,6 +1491,10 @@ impl Vista {
             Cuando::Inmediato => return Err(Fallo::no_soportado("cambiar en medio de un cuadro")),
         };
         let obra = self.armar(s, cambios, bufers)?;
+        if obra.nuevas.iter().flatten().any(|a| a.encaje.is_some_and(|e| e.fuente != e.tamano)) {
+            self.abrir(s)?;
+            self.validar_escala(s, &obra)?;
+        }
         let (soltar, encender) = (obra.soltar, obra.encender);
         let antes = self.activas.clone();
         // Si nada era del módulo, volver es volver a lo del firmware.
@@ -1530,6 +1682,8 @@ impl Vista {
                 hdr: None,
                 dp: None,
                 imagen: Some((0, imagen)),
+                encaje: None,
+                matriz: None,
                 superpuesto: None,
                 cursor: None,
                 posicion: (0, 0),

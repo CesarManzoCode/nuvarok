@@ -194,8 +194,10 @@ impl Firmware<'_> {
         let dispersa = |m: &Mac| m.iter().fold(0u8, |a, &b| a ^ b);
         let mac4 = |m: &Mac| u32::from_le_bytes([m[0], m[1], m[2], m[3]]);
         let mut w = [0u32; 15];
-        // Índice, desplazamiento 0 y 64 bytes.
-        w[1] = u32::from(d.indice) | 0x40 << 16;
+        // Índice, desplazamiento 0 y 64 bytes. El 8922D tiene campos más
+        // anchos.
+        let ancha = self.par.chip == Chip::R8922d;
+        w[1] = u32::from(d.indice) | 0x40 << if ancha { 24 } else { 16 };
         w[2] = u32::from(d.valida)
             | (p.red & 3) << 1
             | u32::from(d.banda) << 7
@@ -205,7 +207,7 @@ impl Firmware<'_> {
         w[4] = mac4(&d.propia);
         w[5] = u32::from_le_bytes([d.propia[4], d.propia[5], d.otra[0], d.otra[1]]);
         w[6] = u32::from_le_bytes([d.otra[2], d.otra[3], d.otra[4], d.otra[5]]);
-        w[8] = u32::from(p.macid) | u32::from(p.disparo) << 14;
+        w[8] = u32::from(p.macid) | u32::from(p.disparo) << if ancha { 22 } else { 14 };
         // Los huecos de claves van repartidos: dos de pareja, tres de grupo y
         // dos de integridad.
         w[9] = u32::from(d.aid & 0x0fff) | 2 << 16;
@@ -397,8 +399,14 @@ impl Firmware<'_> {
         // último estado pedido a la potencia.
         let w0 = u32::from(macid) | u32::from(dormir) << 8 | 1 << 16 | 1 << 20 | 1 << 24;
         let rpwm: u32 = if dormir { 0x0 } else { 0x6 };
-        // Los 802.11be no piden el aviso de cumplido al salir.
-        let avisar = !dormir && !self.par.chip.es_be();
-        self.palabras(0x2, 0x0, avisar, &[w0, rpwm << 8])
+        // Ni los 802.11be ni el firmware que confirma por registros piden el
+        // aviso de cumplido al salir.
+        let confirmar = !dormir && self.ordenes.confirma_ahorro;
+        let avisar = !dormir && !self.par.chip.es_be() && !confirmar;
+        self.palabras(0x2, 0x0, avisar, &[w0, rpwm << 8])?;
+        if confirmar {
+            self.ordenes.confirmar_despertar(self.r, self.par.chip, macid)?;
+        }
+        Ok(())
     }
 }

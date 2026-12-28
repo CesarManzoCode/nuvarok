@@ -9,8 +9,8 @@ use video_flujo::Huecos;
 use video_flujo::bits::{Lector, unidades};
 
 use super::{
-    Direcciones, Estado as De, Interno, NORMA_MPEG2, REFERENCIAS, SALIDA_SIN_FILTRO, Sesion, Trabajo, cabecera, leido,
-    matriz,
+    Direcciones, Estado as De, Interno, NORMA_MPEG2, Ordenes, REFERENCIAS, SALIDA_SIN_FILTRO, Sesion, Trabajo, cabecera,
+    leido, matriz,
 };
 use crate::memoria::Bufers;
 use crate::mmio::Mmio;
@@ -20,6 +20,8 @@ pub const HUECOS: usize = 4;
 
 const PIC_STATE: u32 = 0x7300_0000;
 const BSD_OBJECT: u32 = 0x7328_0000;
+/// La orden de matrices de Sandy Bridge, propia de la norma.
+const QM_DE_SANDY: u32 = 0x7301_0000;
 
 /// Lo más que cabe en un lote.
 const REBANADAS: usize = 3000;
@@ -251,7 +253,7 @@ pub fn preparar(
     cuadro: &Decodificar<'_>,
     datos: u64,
 ) -> Result<Vec<Trabajo>, Fallo> {
-    let (marco, cortas) = (s.marco, s.cortas);
+    let (marco, ordenes) = (s.marco, s.ordenes);
     let De::Mpeg2(estado) = &mut s.estado else { return Err(Fallo::protocolo("la sesión no es de MPEG-2")) };
     let mut imagenes: Vec<(Imagen, Vec<Rebanada>)> = Vec::new();
     let mut imagen: Option<Imagen> = None;
@@ -387,11 +389,13 @@ pub fn preparar(
             fila_filtro: 0,
             fila_bsd: filas.direccion,
             fila_mpr: 0,
+            planos: 0,
             datos,
         };
-        cabecera(&mut c, cortas, NORMA_MPEG2, SALIDA_SIN_FILTRO, &marco, &d);
+        cabecera(&mut c, ordenes, NORMA_MPEG2, SALIDA_SIN_FILTRO, &marco, &d);
 
-        c.push(PIC_STATE | 11);
+        let sandy = ordenes == Ordenes::Sandy;
+        c.push(PIC_STATE | if sandy { 2 } else { 11 });
         let [f00, f01, f10, f11] = p.f_code;
         c.push(
             f11 << 28
@@ -408,11 +412,19 @@ pub fn preparar(
                 | u32::from(p.barrido_alterno) << 6,
         );
         c.push(p.tipo << 9);
-        // Sin forzar la ocultación de la rebanada siguiente.
-        c.push(1 << 31 | (alto - 1) << 16 | (marco.ancho - 1));
-        c.extend_from_slice(&[0; 9]);
-        matriz(&mut c, 0, &intra);
-        matriz(&mut c, 1, &no_intra);
+        if sandy {
+            c.push(alto << 16 | marco.ancho);
+            for (cual, m) in [(0u32, &intra), (1, &no_intra)] {
+                c.extend_from_slice(&[QM_DE_SANDY | 16, cual]);
+                c.extend(m.as_chunks::<4>().0.iter().map(|p| u32::from_le_bytes(*p)));
+            }
+        } else {
+            // Sin forzar la ocultación de la rebanada siguiente.
+            c.push(1 << 31 | (alto - 1) << 16 | (marco.ancho - 1));
+            c.extend_from_slice(&[0; 9]);
+            matriz(&mut c, 0, &intra);
+            matriz(&mut c, 1, &no_intra);
+        }
 
         let filas_de_imagen = if p.estructura == CUADRO { alto } else { alto / 2 };
         for (i, r) in rebanadas.iter().enumerate() {
@@ -428,7 +440,8 @@ pub fn preparar(
             c.push(r.largo);
             c.push(r.desde);
             c.push(r.columna << 24 | r.fila << 16 | cuantos << 8 | ultima << 5 | ultima << 3 | r.bit);
-            c.push(r.cuantizador << 24 | (sf.min(0x1ff)) << 8 | sc);
+            // La posición siguiente, que Sandy Bridge no lleva.
+            c.push(r.cuantizador << 24 | if sandy { 0 } else { sf.min(0x1ff) << 8 | sc });
         }
         trabajos.push(Trabajo { ordenes: c, hueco });
     }

@@ -38,6 +38,9 @@ grupo de aislamiento de la IOMMU sigue con un solo dueño
 ## Qué hace y qué promete
 - `Concesion::indexado` da un par índice/dato compartido entre módulos, con cerrojo del servicio.
 - `Termometro` entrega además la temperatura de cada CPU y la energía de RAPL.
+- `ControladorVideo::sonido_grafica` (`None` de fábrica) da el `SonidoGrafica` de una gráfica que tiene que
+  alimentar el audio de su cable: `SalidaConSonido` y `CorrienteAudio`. En `TarjetaSonido`, su otro lado:
+  `falta_codec_grafica`, `enumerar_de_nuevo` y `fijar_reloj_grafica`.
 - `ControladorEntrada::zonas_de_color` y `fijar_color`: las luces de un aparato de entrada las pone
   el módulo que tiene su interfaz; quien no tiene, no contesta zonas.
 
@@ -58,6 +61,7 @@ grupo de aislamiento de la IOMMU sigue con un solo dueño
 | `catalogo` | el cliente del catálogo: para el servicio |
 | `gestor` | `Gestor<F>`: el ciclo de los aparatos de una familia, para todo servicio |
 | `remoto` | los traits de `buses` por un canal: el cliente y quien los atiende |
+| `remoto::audio_grafica` | entre [video](video.md) y [sonido](sonido.md): la corriente y el reloj del audio por el cable, las salidas con su ELD, y soltar o devolver el sonido de una gráfica que se apaga |
 
 ### Cómo se elige
 Cada regla nombra un bus y los campos que compara. Gana la que compara cosas más
@@ -86,6 +90,9 @@ en otro hilo y devuelve `Cambio`s que el servicio aplica: `Nuevo` (se `adopta` o
 - Claves: `ANCHO` desde `Ajustes::base`; `clave()` dice de quién es cada paquete.
 - `Politica`: reintento con espera creciente (de 0.5 a 60 s, 16 veces) o fija.
 - Suspensión: `dormir`, suspender los controladores, `dormidos`; al volver, `despertar`.
+- `con_avisos`: los controladores reciben los avisos de otra fuente, para un servicio que atiende cada uno en
+  su hilo; va antes de `descubrir`.
+- `ceder`: el servicio ya soltó un aparato y no lo vuelve a tomar hasta `recuperar`.
 - `grupo_seguro`: no toma una función PCI cuyo grupo tenga almacenamiento, pantalla o USB
   de otro dueño.
 - `Ajustes::entregar`: lo que el servicio agrega antes de dárselo al módulo.
@@ -318,7 +325,7 @@ administrador. El módulo no nota la diferencia.
 - `ctl-thunderbolt-intel-discreto`, `ctl-thunderbolt-intel-integrado` y
   `ctl-thunderbolt-generico` (clase 0C0340: AMD, ASMedia y los que vengan), sobre
   `usuario/controladores-comun/nhi`. Lo que hacen: [usb4](usb4.md).
-- `ctl-video-amdgpu`: la Radeon Cezanne (`1002:1638`): [ctl-video-amdgpu](ctl-video-amdgpu.md).
+- `ctl-video-amdgpu`: las Radeon de Vega a RDNA 4, integradas y tarjetas: [ctl-video-amdgpu](ctl-video-amdgpu.md).
 - `ctl-red-tg3`, `-bnx2`, `-bnx2x` y `-bnxt`: Ethernet Broadcom, sobre [comun-broadcom](comun-broadcom.md).
 - `ctl-plataforma-nuvoton`, `-ite`, `-fintek`, `-sensores-i2c`, `-sensores-cpu`, `-movimiento-luz`,
   `-vigilantes`, `-ipmi` y `-rgb`: [plataforma](plataforma.md). `Termometro` (en `buses/concesion`)
@@ -370,7 +377,8 @@ administrador. El módulo no nota la diferencia.
   `-virtio-vsock`, `-hv-vmbus`, `-vmware`, `-vbox` y `-xen`, y `ctl-red-virtio-net`, `-vmxnet3`,
   `-hv-netvsc` y `-xen-netfront`: máquinas virtuales: [virtio](virtio.md), [anfitriones](anfitriones.md).
 - `ctl-entrada-ithc` y `-ipts`: pantallas táctiles de Surface: [entrada](entrada.md).
-- `ctl-wifi-intel` y `-intel-dvm`: wifi Intel, sobre [intel-wifi](intel-wifi.md).
+- `ctl-wifi-intel` y `-intel-dvm`: wifi Intel, sobre [intel-wifi](intel-wifi.md). El primero pide su aparato
+  como `pci-con-firmware`: la función PCI, su aparato del ACPI y las variables de UEFI del wifi.
 - `ctl-video-intel-gen9` y `-intel-xe`: gráficas Intel de generación 9 a Xe2, sobre
   [intel-graficas](intel-graficas.md).
 - `ctl-entrada-bluetooth` y `ctl-sonido-bluetooth`: lo que llega por Bluetooth: [bluetooth](bluetooth.md).
@@ -378,6 +386,20 @@ administrador. El módulo no nota la diferencia.
   [plataforma](plataforma.md), [lector-huella](lector-huella.md).
 - `ctl-wifi-ath5k`, `-ath9k`, `-ath9k-htc` y `-carl9170`: wifi Atheros, sobre [atheros-hal](atheros-hal.md).
 - `ctl-wifi-realtek-ac` y `-realtek-ax`: wifi Realtek nuevos, sobre [realtek-wifi](realtek-wifi.md).
+- `ctl-video-radeon-gcn`: gráficas AMD GCN, con el BIOS de video por `atom`.
+- `ctl-camara-isp4`: cámaras MIPI de AMD: [ctl-camara-isp4](ctl-camara-isp4.md).
+- `ctl-wifi-ath6kl`, `-ath10k`, `-ath11k` y `-ath12k`: wifi Qualcomm, sobre [comun-qualcomm-wifi](comun-qualcomm-wifi.md).
+- `ctl-wifi-mt7601u`, `-mt76x`, `-mt7915`, `-mt792x` y `-ralink`: wifi MediaTek y Ralink, sobre
+  [mediatek-wifi](mediatek-wifi.md) los de MediaTek.
+- `ctl-sonido-intel-dsp` y `-amd-acp`: sonido por DSP, sobre [sof](sof.md), [soundwire](soundwire.md) y
+  [codecs-soc](codecs-soc.md).
+- `ctl-integracion-*`: lo que ofrece la máquina anfitriona: [integracion](integracion.md).
+
+### Lo del equipo, sin sus recursos (E-423)
+Un servicio no recibe el recurso de las variables de UEFI, el del ACPI ni el de la memoria física para leer un dato:
+quien lo lanza lee solo lo pedido (`del_equipo::reunir`) y se lo pasa como archivo (`del_equipo::abrir`,
+`Leido::de_bytes`). El servicio se lo da a los módulos que lo usan con `Modulos::dar_datos` y `dar_memoria`, y ellos lo
+encuentran en `Contexto::datos` y `Contexto::memorias`.
 
 ## Se toca libremente
 Los módulos (menos lo protegido), los textos, y agregar reglas, ayudas o familias.

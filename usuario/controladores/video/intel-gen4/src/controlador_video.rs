@@ -10,8 +10,12 @@ use biblioteca as nv;
 use biblioteca::interfaz::Paquete;
 use biblioteca::tiempo::Instante;
 use biblioteca::{Aparato, Memoria};
+use controlador::familias::video::cuadro::Cuadro;
 use controlador::familias::video::tipos::*;
-use controlador::familias::video::{ControladorVideo, Decodificar, PedidoCodec, Reanudacion};
+use controlador::familias::video::{
+    Codificado, Codificar, ControladorVideo, CorrienteAudio, Decodificar, PedidoCodec, Reanudacion, SalidaConSonido,
+    SonidoGrafica,
+};
 use controlador::familias::Comun;
 use controlador::pci::{Dma, Registros};
 use controlador::modulo::Diario;
@@ -45,8 +49,8 @@ struct Intel {
     diario: Diario,
     notas: Vec<String>,
     origen_vbt: String,
-    /// Conectores con el sonido puesto.
-    con_sonido: Vec<u32>,
+    /// Las salidas con el sonido puesto.
+    con_sonido: Vec<SalidaConSonido>,
     /// Sin motores la pantalla funciona igual.
     motores: Result<Motores, Fallo>,
     /// Búferes ya destruidos que algún cliente todavía tiene mapeados.
@@ -173,6 +177,9 @@ impl Intel {
         let (usados, libres): (Vec<u32>, Vec<u32>) = core::mem::take(&mut self.retenidos).into_iter().partition(|&b| m.usa(b));
         self.retenidos = usados;
         for b in libres {
+            if let Ok(m) = &mut self.motores {
+                m.olvidar_bufer(&self.regs, &self.bufers, b)?;
+            }
             self.bufers.destruir(&self.regs, b)?;
         }
         Ok(())
@@ -285,8 +292,8 @@ impl Comun for Intel {
     }
 
     fn suspender(&mut self) -> Vec<String> {
-        for id in core::mem::take(&mut self.con_sonido) {
-            self.pantalla.apagar_audio(&self.regs, id);
+        for s in core::mem::take(&mut self.con_sonido) {
+            self.pantalla.apagar_audio(&self.regs, s.conector);
         }
         let notas = match &mut self.motores {
             Ok(m) => m.suspender(&self.regs),
@@ -316,6 +323,20 @@ impl Comun for Intel {
     }
 }
 
+impl SonidoGrafica for Intel {
+    fn salidas(&self) -> Vec<SalidaConSonido> {
+        self.con_sonido.iter().filter(|s| self.pantalla.encendido_en(s.conector).is_some()).cloned().collect()
+    }
+
+    fn pedir_corriente(&mut self) -> Result<CorrienteAudio, Fallo> {
+        crate::pantalla::audio::dar_corriente(&self.regs)?;
+        Ok(CorrienteAudio { reloj_pantalla_khz: crate::pantalla::audio::reloj_pantalla_khz(&self.chip, &self.regs) })
+    }
+
+    /// El pozo lleva también las tuberías: no se apaga.
+    fn soltar_corriente(&mut self) {}
+}
+
 impl ControladorVideo for Intel {
     fn grafica(&self) -> String {
         String::from(self.chip.nombre())
@@ -331,6 +352,7 @@ impl ControladorVideo for Intel {
             formatos: FORMATOS.to_vec(),
             vsync: false,
             gama: 256,
+            matriz: crate::pantalla::color::sirve(&self.chip),
             bits: 8,
             sonido: self.chip.plataforma != chip::Plataforma::I965,
             mst: self.pantalla.hay_mst(),
@@ -340,8 +362,13 @@ impl ControladorVideo for Intel {
         };
         if let Ok(m) = &self.motores {
             c.codecs = self.codecs.capacidades();
-            c.operaciones = operaciones::LLENAR | operaciones::COPIAR | operaciones::CONVERTIR;
+            c.operaciones = operaciones::LLENAR
+                | operaciones::COPIAR
+                | operaciones::CONVERTIR
+                | operaciones::MEZCLAR
+                | operaciones::ESCALAR;
             if m.admite_clientes() {
+                c.dibuja = true;
                 c.motores = alloc::vec![Motor::Graficos, Motor::Computo, Motor::Copias];
                 c.arquitectura = String::from(match self.chip.plataforma {
                     chip::Plataforma::SandyBridge => "intel-gen6",
@@ -387,6 +414,9 @@ impl ControladorVideo for Intel {
         if self.motores.as_ref().is_ok_and(|m| m.usa(bufer)) {
             self.retenidos.push(bufer);
             return Ok(());
+        }
+        if let Ok(m) = &mut self.motores {
+            m.olvidar_bufer(&self.regs, &self.bufers, bufer)?;
         }
         self.bufers.destruir(&self.regs, bufer)
     }
@@ -449,8 +479,8 @@ impl ControladorVideo for Intel {
     }
 
     fn restaurar(&mut self) -> Vec<Fallo> {
-        for id in core::mem::take(&mut self.con_sonido) {
-            self.pantalla.apagar_audio(&self.regs, id);
+        for s in core::mem::take(&mut self.con_sonido) {
+            self.pantalla.apagar_audio(&self.regs, s.conector);
         }
         self.pantalla.restaurar(&self.regs)
     }
@@ -459,14 +489,17 @@ impl ControladorVideo for Intel {
         let hdmi = self.pantalla.salida(conector).is_some_and(|s| !s.dp);
         let eld = edid::eld(monitor, hdmi);
         self.pantalla.encender_audio(&self.regs, conector, &eld)?;
-        if !self.con_sonido.contains(&conector) {
-            self.con_sonido.push(conector);
-        }
+        self.con_sonido.retain(|s| s.conector != conector);
+        self.con_sonido.push(SalidaConSonido { conector, displayport: !hdmi, eld });
         Ok(())
     }
 
+    fn sonido_grafica(&mut self) -> Option<&mut dyn SonidoGrafica> {
+        if crate::pantalla::audio::necesita_corriente(&self.chip) { Some(self) } else { None }
+    }
+
     fn apagar_audio(&mut self, conector: u32) {
-        self.con_sonido.retain(|&c| c != conector);
+        self.con_sonido.retain(|s| s.conector != conector);
         self.pantalla.apagar_audio(&self.regs, conector);
     }
 
@@ -484,6 +517,12 @@ impl ControladorVideo for Intel {
         self.reinicio_pendiente()?;
         let (m, regs, bufers) = self.motores()?;
         m.operar(regs, bufers, operacion)
+    }
+
+    fn dibujar(&mut self, cliente: u32, cuadro: &Cuadro) -> Result<u64, Fallo> {
+        self.reinicio_pendiente()?;
+        let (m, regs, bufers) = self.motores()?;
+        m.dibujar(regs, bufers, cliente, cuadro)
     }
 
     fn esperar_valla(&mut self, _motor: Option<Motor>, valla: u64, plazo_us: u64) -> Result<(), Fallo> {
@@ -528,6 +567,15 @@ impl ControladorVideo for Intel {
     fn decodificar(&mut self, codec: u32, cuadro: &Decodificar<'_>) -> Result<u64, Fallo> {
         let motores = self.motores.as_mut().map_err(|f| f.clone())?;
         self.codecs.decodificar(&self.regs, &mut self.bufers, motores, codec, cuadro)
+    }
+
+    fn codificar(&mut self, codec: u32, cuadro: &Codificar) -> Result<u64, Fallo> {
+        let motores = self.motores.as_mut().map_err(|f| f.clone())?;
+        self.codecs.codificar(&self.regs, &mut self.bufers, motores, codec, cuadro)
+    }
+
+    fn tomar_codificado(&mut self, codec: u32, trabajo: u64) -> Result<Codificado, Fallo> {
+        self.codecs.tomar_codificado(codec, trabajo)
     }
 
     /// Estas generaciones no distinguen en sus páginas lo que se puede ejecutar.
@@ -616,6 +664,9 @@ impl ControladorVideo for Intel {
     }
 
     fn fijar_perfil(&mut self, perfil: Perfil) -> Result<(), Fallo> {
+        // El autorrefresco del panel repinta lo que se escribe sin avisar con
+        // medio segundo de retraso: en rendimiento no se usa.
+        self.pantalla.permitir_psr(&self.regs, perfil != Perfil::Rendimiento);
         let (m, regs, _) = self.motores()?;
         m.fijar_perfil(regs, perfil)
     }
@@ -635,7 +686,8 @@ impl ControladorVideo for Intel {
                 alloc::vec![comprobacion("aceleración", "llenar y copiar", r)]
             }
             Parte::Dibujo => {
-                alloc::vec![comprobacion("módulo", "dibujo", Err(Fallo::no_soportado("el dibujo con sombreadores")))]
+                let r = self.motores().and_then(|(m, regs, bufers)| m.probar_dibujo(regs, bufers));
+                alloc::vec![comprobacion("dibujo", "dibujar una imagen", r)]
             }
         }
     }

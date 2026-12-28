@@ -18,6 +18,7 @@ use alloc::vec::Vec;
 use biblioteca::interfaz::Paquete;
 
 use crate::buses::acpi::AparatoAcpi;
+use crate::buses::anfitrion::CanalAnfitrion;
 use crate::buses::gpio::Gpio;
 use crate::buses::i2c::BusI2c;
 use crate::buses::sdio::AparatoSdio;
@@ -49,6 +50,8 @@ pub enum Ofrecido {
     Vmbus(Box<dyn CanalVmbus>),
     /// Un aparato paravirtual de Xen (`Identidad::otro("xen", [tipo])`).
     Xen(Box<dyn AparatoXen>),
+    /// Un servicio de la máquina anfitriona (`Identidad::otro("anfitrion", [tipo])`).
+    Anfitrion(Box<dyn CanalAnfitrion>),
 }
 
 /// Algo que apareció o se fue de un controlador.

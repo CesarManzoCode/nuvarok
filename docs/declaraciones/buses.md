@@ -3,7 +3,7 @@ id: buses
 tipo: declaracion
 capa: pieza
 codigo: usuario/buses
-depende_de: [comun, biblioteca, administrador, controlador, catalogo, anfitrion, aparatos, usbc, wmi, modem, comun-periferico]
+depende_de: [comun, biblioteca, administrador, controlador, catalogo, anfitrion, aparatos, usbc, wmi, modem, comun-periferico, archivos-cliente]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-031, D-035, D-061]
 errores: [E-045, E-314, E-420]
 zonas_protegidas:
@@ -18,7 +18,7 @@ zonas_protegidas:
 # buses
 
 Servicio de los buses del equipo que no son PCI ni USB (`buses.elf`): I²C, SMBus, SPI,
-GPIO, serie, SDIO, virtio y VMBus. Carga sus módulos (familia `buses` de
+GPIO, serie, SDIO, virtio, VMBus, Xen y los servicios de la máquina anfitriona. Carga sus módulos (familia `buses` de
 [controlador](controlador.md)), publica lo que cuelga de cada uno en el
 [administrador](administrador.md) y atiende por ellos al AML. Aloja además la familia
 `periferico`: puertos serie y paralelo, lectores de tarjetas y de NFC, llaves FIDO y aparatos
@@ -58,6 +58,8 @@ familias (`Cuando::ConAparato` en [anfitrion](anfitrion.md)). Pide los recursos 
 | controlador GPIO | `gpio:` y su ruta del ACPI, o la suya | `gpio/controlador` |
 | puerto serie sin nada | `serie:<controlador>/<lugar>` | `serie/puerto` |
 | función SDIO, virtio, VMBus | `sdio:`, `virtio:`, `vmbus:` | sus identificadores (en SDIO, con el número de función) |
+| aparato de Xen (`Ofrecido::Xen`) | `xen:<controlador>/<lugar>` | `xen/<tipo>` |
+| servicio del anfitrión (`Ofrecido::Anfitrion`) | `anfitrion:<controlador>/<lugar>` | `anfitrion/<tipo>` |
 | memoria SPD | `i2c:<controlador>/<lugar>/<dirección>` | `i2c/spd5118`, `i2c/ee1004`, `i2c/spd` |
 | sensor de una DDR3 o DDR4, y luces ENE, del SMBus del chipset | igual | `i2c/jc42`, `i2c/ene-rgb` |
 
@@ -127,6 +129,8 @@ protocolo (hoy `plataforma`).
   `limitada` solo vale para la familia que lo sabe hacer (`conectar_con`: hoy `modem`); las
   demás contestan `NoSoportado`.
 - Las llaves FIDO avisan sus KEEPALIVE; `cancelar` va por otra conexión.
+- Thunderbolt recibe su almacén igual (`ALMACEN` con el nombre `thunderbolt`, 2026-12-28,
+  escrito, sin compilar ni probar): [usb4](usb4.md).
 
 ### Órdenes de los periféricos
 `periferico lista`, `negar`, `permitir`, `cancelar <nombre>`, `diario <nombre>`. Desde el

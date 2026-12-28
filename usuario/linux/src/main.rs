@@ -21,6 +21,7 @@ mod aplicaciones;
 mod archivo;
 mod archivos;
 mod buses;
+mod camara;
 mod contexto;
 mod descriptores;
 mod despacho;

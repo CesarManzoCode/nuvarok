@@ -12,6 +12,9 @@ mod pm4;
 mod pruebas;
 mod sdma;
 mod sombreadores;
+mod sombreadores_rdna;
+mod sombreadores_rdna3;
+mod sombreadores_rdna4;
 
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
@@ -20,6 +23,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::interfaz::{Anillo, Bufer, Clase, Falla, MemoriaVideo, Motor, R, Valla};
+use crate::motor::perfil::Gen;
 
 pub use imagen::{Imagen, LADO_MAXIMO, Nv12, PASO_MAXIMO, Rect};
 pub use plan::{Composicion, ConversionNv12, Filtro, Giro, Matriz, Operacion, Orientacion, pixel};
@@ -27,9 +31,14 @@ pub use pruebas::probar;
 
 use plan::{Intermedio, Tarea};
 
-/// De dónde salen los anillos (la gráfica en marcha, `gpu::Gpu`).
+/// De dónde salen los anillos (la gráfica en marcha, `motor::motores`).
 pub trait Anillos {
     fn anillo(&self, motor: Motor) -> Option<&dyn Anillo>;
+
+    /// Generación de los motores generales; `None` son los de Renoir y Cezanne.
+    fn generacion(&self) -> Option<Gen> {
+        None
+    }
 }
 
 /// Lo que hace falta de la gráfica en cada operación.
@@ -130,14 +139,20 @@ fn reservar_cualquiera(mem: &dyn MemoriaVideo, largo: usize) -> R<Box<dyn Bufer>
 
 /// Copia los sombreadores a la memoria de video, cada uno alineado a 256 y con
 /// margen detrás para la lectura adelantada de instrucciones.
-fn cargar_codigo(mem: &dyn MemoriaVideo) -> R<(Box<dyn Bufer>, pm4::Codigo)> {
-    use sombreadores as s;
-    let lista = [&s::RELLENAR, &s::COPIAR, &s::COMPONER, &s::NV12];
+fn cargar_codigo(mem: &dyn MemoriaVideo, gen_: Option<Gen>) -> R<(Box<dyn Bufer>, pm4::Codigo)> {
+    use {sombreadores as s, sombreadores_rdna as s1, sombreadores_rdna3 as s3, sombreadores_rdna4 as s4};
+    let (lista, margen) = match gen_ {
+        None | Some(Gen::G9) => ([&s::RELLENAR, &s::COPIAR, &s::COMPONER, &s::NV12], 256),
+        // La lectura adelantada de RDNA llega más lejos.
+        Some(Gen::G10 | Gen::G103) => ([&s1::RELLENAR, &s1::COPIAR, &s1::COMPONER, &s1::NV12], 512),
+        Some(Gen::G11) => ([&s3::RELLENAR, &s3::COPIAR, &s3::COMPONER, &s3::NV12], 512),
+        Some(Gen::G12) => ([&s4::RELLENAR, &s4::COPIAR, &s4::COMPONER, &s4::NV12], 512),
+    };
     let mut desde = [0usize; 4];
     let mut largo = 0;
     for (k, sombreador) in lista.iter().enumerate() {
         desde[k] = largo;
-        largo += (sombreador.palabras.len() * 4 + 256).next_multiple_of(256);
+        largo += (sombreador.palabras.len() * 4 + margen).next_multiple_of(256);
     }
     let bufer = mem.reservar(Clase::Video, largo, 4096)?;
     for (k, sombreador) in lista.iter().enumerate() {
@@ -164,6 +179,7 @@ fn cargar_codigo(mem: &dyn MemoriaVideo) -> R<(Box<dyn Bufer>, pm4::Codigo)> {
     }
     let base = bufer.direccion();
     let donde = pm4::Codigo {
+        gen_,
         rellenar: base + desde[0] as u64,
         copiar: base + desde[1] as u64,
         componer: base + desde[2] as u64,
@@ -175,8 +191,8 @@ fn cargar_codigo(mem: &dyn MemoriaVideo) -> R<(Box<dyn Bufer>, pm4::Codigo)> {
 impl Aceleracion {
     /// Prepara los sombreadores y los IB. Sirve aunque `gpu` no tenga ningún
     /// anillo: entonces todo va por el procesador.
-    pub fn nueva<G: Anillos + ?Sized>(_gpu: &G, mem: &dyn MemoriaVideo) -> R<Aceleracion> {
-        let (codigo, donde) = cargar_codigo(mem)?;
+    pub fn nueva<G: Anillos + ?Sized>(gpu: &G, mem: &dyn MemoriaVideo) -> R<Aceleracion> {
+        let (codigo, donde) = cargar_codigo(mem, gpu.generacion())?;
         let mut ranuras = Vec::with_capacity(RANURAS);
         for _ in 0..RANURAS {
             ranuras.push(Ranura {
@@ -227,7 +243,7 @@ impl Aceleracion {
             r.en_uso = None;
         }
         self.intermedio = None;
-        let (codigo, donde) = cargar_codigo(mem)?;
+        let (codigo, donde) = cargar_codigo(mem, self.donde.gen_)?;
         self.codigo = codigo;
         self.donde = donde;
         Ok(())
@@ -392,8 +408,8 @@ impl Aceleracion {
         for (k, tarea) in tareas.iter().enumerate() {
             let marca = (self.numero as u32) << 12 | (k as u32 + 1).min(0xfff);
             if copias {
-                sdma::codificar(&mut ordenes, tarea);
-                sdma::marca(&mut ordenes, marca_en, marca);
+                sdma::codificar(&mut ordenes, self.donde.gen_, tarea);
+                sdma::marca(&mut ordenes, self.donde.gen_, marca_en, marca);
             } else {
                 pm4::codificar(&mut ordenes, &self.donde, tarea);
                 pm4::marca(&mut ordenes, marca_en, marca);
@@ -406,7 +422,7 @@ impl Aceleracion {
         };
         let mut preambulo = Ordenes::default();
         if !copias {
-            pm4::preparar(&mut preambulo);
+            pm4::preparar(&mut preambulo, self.donde.gen_);
         }
         let mut ib = preambulo.palabras.clone();
         let mut desde = 0;

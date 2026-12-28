@@ -240,7 +240,9 @@ impl Paquete<'_> {
             return None;
         }
         let (w0, w1) = (palabra(informe, 0), palabra(informe, 4));
-        if w0 & 1 << 7 == 0 || ((w0 >> 8) & 0xff) as usize * 8 != informe.len() {
+        // El largo que declara; en los 802.11be no cuenta los 8 de la cabecera.
+        let cabecera = if self.be { 8 } else { 0 };
+        if w0 & 1 << 7 == 0 || ((w0 >> 8) & 0xff) as usize * 8 + cabecera != informe.len() {
             return None;
         }
         // El chip mide en medios decibelios sobre -110 dBm.
