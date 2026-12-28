@@ -845,3 +845,27 @@ pub trait Sintonizador: Send {
     fn empezar_ts(&mut self, frontal: u8) -> Result<(), Fallo>;
     fn parar_ts(&mut self, frontal: u8);
 }
+
+// --- La cámara detrás de la gráfica AMD -----------------------------------------------------
+
+/// Lo que la gráfica AMD ofrece para la cámara de su ISP4. El ISP no es un
+/// aparato PCI: está dentro de la gráfica, que es la dueña de sus registros, de
+/// su corriente, de su memoria y de la carga de su firmware. El sensor y el PHY
+/// los maneja el propio firmware del ISP.
+pub trait PuertaIsp: Send {
+    /// Un registro del ISP: `registro` es el desplazamiento en bytes dentro de
+    /// la BAR de registros de la gráfica, entre 0x60000 y 0x629a4.
+    fn leer(&self, registro: u32) -> u32;
+    fn escribir(&self, registro: u32, valor: u32);
+    /// Pone los primeros `largo` bytes de la memoria en la GTT, coherentes con
+    /// el procesador, y da la dirección con que los ve el ISP, alineada a 32 KiB.
+    fn mapear(&mut self, memoria: &Memoria, largo: usize) -> Result<u64, Fallo>;
+    fn desmapear(&mut self, direccion: u64);
+    /// Deja el ISP listo para arrancar su firmware: `amdgpu/isp_4_1_1.bin`
+    /// cargado por el PSP, el ISP con corriente y sus relojes a 788 MHz, y el
+    /// módulo del sensor encendido (GPIO 85 de `AMDI0030:00`).
+    fn encender(&mut self) -> Result<(), Fallo>;
+    /// Lo contrario de `encender`. Tras apagar el módulo del sensor han de
+    /// pasar 20 ms antes de encenderlo otra vez.
+    fn apagar(&mut self) -> Result<(), Fallo>;
+}
