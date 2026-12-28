@@ -8,6 +8,7 @@ use controlador::fallo::{Causa, Fallo};
 use realtek_wifi::Regs;
 
 use crate::banda_base::{self, TODO_RF, rf_escribir};
+use crate::be::phy;
 use crate::chip::Chip;
 use crate::transporte::Bus;
 
@@ -143,5 +144,30 @@ fn iniciar_8852c(r: &mut Regs<Bus>, rfe: u8) -> Result<(), Fallo> {
     r.poner32(0xda10, 1 | 1 << 1);
     // Ninguna concesión forzada.
     r.e32(0xda48, 0);
+    r.comprobar("encender el árbitro de antena con el Bluetooth")
+}
+
+/// El árbitro del 8922A: qué hace cada cadena mientras la antena es del
+/// Bluetooth, qué tramas del wifi van por delante y las tablas de corte. Las
+/// concesiones quedan en manos del hardware.
+pub fn iniciar_be(r: &mut Regs<Bus>, rfe: u8, corte: u8) -> Result<(), Fallo> {
+    // Con antena compartida el Bluetooth entra por la cadena B.
+    let compartida = corte == 0 || rfe == 0 || rfe % 2 == 1;
+    for cadena in 0..2u8 {
+        phy::rf_escribir(r, cadena, 0xef, TODO_RF, 0x20000)?;
+        let envio = if compartida && cadena == 1 { 0x55f } else { 0x5ff };
+        // Grupos 0 (espectro ensanchado), 3 (recepción) y 2 (envío).
+        for (grupo, valor) in [(0, 0x5ff), (3, 0x5df), (2, envio)] {
+            phy::rf_escribir(r, cadena, 0x33, TODO_RF, grupo)?;
+            phy::rf_escribir(r, cadena, 0x3f, TODO_RF, valor)?;
+        }
+        phy::rf_escribir(r, cadena, 0xef, TODO_RF, 0)?;
+    }
+    // Acuses, balizas, tramas de disparo y nulas con prioridad.
+    r.e32(0xe324, 1 << 10 | 1 << 17 | 1 << 22 | 1 << 23);
+    r.e32(0xe344, 0xf0ff_ffff);
+    r.e32(0xe328, 0xda5a_5a5a);
+    r.e32(0xe32c, 0xda5a_5a5a);
+    r.e32(0xe350, 0xf0ff_ffff);
     r.comprobar("encender el árbitro de antena con el Bluetooth")
 }
