@@ -18,6 +18,10 @@ const MAXIMO: usize = 64;
 /// Clases de un estado (`usClassification`).
 const CLASE_UI: u16 = 0x0007;
 const CLASE_RENDIMIENTO: u16 = 5;
+const CLASE_BATERIA: u16 = 1;
+/// `ulCapsAndSettings` de una clase de estado: las líneas, menos una.
+const CAPACIDADES_DE_CLASE: usize = 4;
+const LINEAS_DE_CLASE: u32 = 0xf8;
 const CLASE_ARRANQUE: u16 = 0x0008;
 const CLASE_APARTE: u16 = 0x0010 | 0x0080 | 0x0200 | 0x0400 | 0x1000;
 
@@ -34,6 +38,8 @@ pub struct Nivel {
 #[derive(Default)]
 pub struct Estado {
     pub clase: u16,
+    /// Líneas PCIe del estado, en PPLib; 0 si la tabla no las da.
+    pub lineas: u8,
     pub niveles: Vec<Nivel>,
 }
 
@@ -79,6 +85,15 @@ impl Tablas {
             .iter()
             .find(|e| e.clase & CLASE_ARRANQUE != 0)
             .and_then(|e| e.niveles.iter().copied().max_by_key(|n| n.khz10))
+    }
+
+    /// Las líneas PCIe del estado de batería, si la tabla trae uno.
+    pub fn lineas_de_ahorro(&self) -> Option<u8> {
+        self.estados
+            .iter()
+            .filter(|e| e.clase & CLASE_UI == CLASE_BATERIA && e.lineas != 0)
+            .map(|e| e.lineas)
+            .min()
     }
 
     /// Los niveles de los estados de trabajo (los de máximo rendimiento si la
@@ -242,8 +257,13 @@ fn leer_pplib(l: &Lector<'_>, chip: Chip, formato: u8) -> Result<Tablas, Fallo> 
         if clase >= clases {
             return Err(Fallo::protocolo("PowerPlay: un estado sin clase"));
         }
-        let mut estado =
-            Estado { clase: l.u16(en_clases + 2 + clase * largo_de_clase)?, niveles: Vec::with_capacity(n) };
+        let de_la_clase = en_clases + 2 + clase * largo_de_clase;
+        let lineas = if largo_de_clase >= CAPACIDADES_DE_CLASE + 4 {
+            (((l.u32(de_la_clase + CAPACIDADES_DE_CLASE)? & LINEAS_DE_CLASE) >> 3) + 1) as u8
+        } else {
+            0
+        };
+        let mut estado = Estado { clase: l.u16(de_la_clase)?, lineas, niveles: Vec::with_capacity(n) };
         for i in 0..n {
             estado.niveles.push(nivel(usize::from(l.u8(en + 2 + i)?))?);
         }
@@ -312,7 +332,7 @@ fn leer_tonga(l: &Lector<'_>) -> Result<Tablas, Fallo> {
         let r = en_estados + 2 + i * 20;
         let (alto, bajo) = (usize::from(l.u8(r)?), usize::from(l.u8(r + 1)?));
         let niveles = tablas.dependencia.get(bajo..=alto).map(<[Nivel]>::to_vec).unwrap_or_default();
-        tablas.estados.push(Estado { clase: l.u16(r + 8)?, niveles });
+        tablas.estados.push(Estado { clase: l.u16(r + 8)?, lineas: 0, niveles });
     }
 
     let ventilador = usize::from(l.u16(37)?);

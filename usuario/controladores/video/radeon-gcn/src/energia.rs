@@ -6,21 +6,28 @@
 //! ventilador solo con el de rendimiento.
 //!
 //! Quién gobierna los relojes depende del chip: en las integradas, su SMU o
-//! SMC; en Fiji y Polaris 10 a 12, el SMC con las tablas que se arman aquí; en
-//! Southern Islands y Sea Islands con tarjeta, las órdenes del BIOS. En Topaz,
+//! SMC; en Fiji, Polaris 10 a 12, Southern Islands y Sea Islands con tarjeta,
+//! el SMC con las tablas que se arman aquí; en los dos últimos, sin su
+//! firmware o si no arranca, el motor va por las órdenes del BIOS. En Topaz,
 //! Tonga y Vega M hacen falta otras tablas del SMC, que este módulo no arma:
 //! quedan como los dejó el arranque.
 
+pub mod aspm;
+pub mod ci;
 pub mod compuertas;
 pub mod dpm_kv;
+pub mod gddr;
 pub mod guardia;
 pub mod pcie;
 pub mod powerplay;
+pub mod pplib;
 pub mod relojes;
+pub mod si;
 pub mod smc;
 pub mod smu8;
 pub mod ventilador;
 pub mod vi;
+pub mod voltajes;
 
 use alloc::format;
 use alloc::rc::Rc;
@@ -29,13 +36,15 @@ use alloc::vec::Vec;
 
 use biblioteca::Aparato;
 use controlador::familias::video::Perfil;
-use controlador::{Causa, Fallo};
+use controlador::{Causa, Fallo, Firmware};
 
 use self::dpm_kv::Kv;
 use self::vi::{Pcie, RepartoVi, Variante};
 use self::relojes::{Escalon, Relojes};
 use self::smu8::Smu8;
 use crate::ordenes::Ordenes;
+use self::ci::RepartoCi;
+use self::si::RepartoSi;
 use crate::chip::{Chip, Familia};
 use crate::mmio::Mmio;
 
@@ -129,6 +138,10 @@ enum Clase {
     Smu8,
     /// Kaveri, Kabini y Mullins.
     Kv,
+    /// Bonaire y Hawaii.
+    Ci,
+    /// Southern Islands.
+    Si,
     /// Fiji y Polaris 10, 11 y 12.
     Vi(Variante),
 }
@@ -137,6 +150,8 @@ enum Reparto {
     Smu8(Smu8),
     Kv(Kv),
     Vi(RepartoVi),
+    Ci(RepartoCi),
+    Si(RepartoSi),
 }
 
 impl Reparto {
@@ -145,6 +160,8 @@ impl Reparto {
             Reparto::Smu8(s) => s.maximo,
             Reparto::Kv(k) => k.maximo,
             Reparto::Vi(p) => p.maximo,
+            Reparto::Ci(c) => c.maximo,
+            Reparto::Si(s) => s.maximo,
         }
     }
 
@@ -153,6 +170,8 @@ impl Reparto {
             Reparto::Smu8(s) => s.limitar(mmio, desde, hasta),
             Reparto::Kv(k) => k.limitar(mmio, desde, hasta),
             Reparto::Vi(p) => p.limitar(mmio, desde, hasta),
+            Reparto::Ci(c) => c.limitar(mmio, desde, hasta),
+            Reparto::Si(s) => s.limitar(mmio, desde, hasta),
         }
     }
 
@@ -161,6 +180,8 @@ impl Reparto {
             Reparto::Smu8(s) => s.apagar(mmio),
             Reparto::Kv(k) => k.apagar(mmio),
             Reparto::Vi(p) => p.apagar(mmio),
+            Reparto::Ci(c) => c.apagar(mmio),
+            Reparto::Si(s) => s.apagar(mmio),
         }
     }
 
@@ -168,6 +189,8 @@ impl Reparto {
     fn memoria(&self, mmio: &Mmio, alta: bool) -> Result<(), Fallo> {
         match self {
             Reparto::Vi(p) => p.memoria(mmio, alta),
+            Reparto::Ci(c) => c.memoria(mmio, alta),
+            Reparto::Si(s) => s.memoria(mmio, alta),
             _ => Ok(()),
         }
     }
@@ -188,7 +211,16 @@ pub struct Energia {
     /// El reloj de arranque del motor, en kHz.
     motor_khz: u32,
     ventilador: Option<ventilador::Ventilador>,
+    /// Los niveles de video y el puente norte de Kaveri, Kabini y Mullins.
+    kv: Option<dpm_kv::Datos>,
+    /// El firmware del SMC de Sea Islands con tarjeta.
+    ci: Option<ci::Datos>,
+    /// El de Southern Islands, y la revisión de la placa.
+    si: Option<(si::Datos, u8)>,
     enlace: Option<pcie::Enlace>,
+    aspm: Option<aspm::Aspm>,
+    /// Si el ahorro de los bloques de dibujo está puesto.
+    ahorro_de_dibujo: bool,
     /// El enlace como estaba al abrir, para las tablas del SMC.
     enlace_al_abrir: Pcie,
     /// Los registros, para la guardia del ventilador.
@@ -210,11 +242,16 @@ fn gobierno(
     mmio: &Mmio,
     ordenes: &mut Ordenes,
     placa: (u16, u8),
+    con_smc: bool,
 ) -> (Gobierno, Option<String>) {
     let por_niveles = |clase| Ok((Gobierno::Smc { clase, activo: None }, None));
     let resultado = match (chip.familia(), chip.integrada()) {
         (Familia::Vi, true) => por_niveles(Clase::Smu8),
         (Familia::Ci, true) => por_niveles(Clase::Kv),
+        (Familia::Ci, false) if con_smc => por_niveles(Clase::Ci),
+        (Familia::Si, false) if con_smc => por_niveles(Clase::Si),
+        _ if chip == Chip::Topaz => por_niveles(Clase::Vi(Variante::Topaz { identificador: placa.0 })),
+        _ if chip == Chip::Tonga => por_niveles(Clase::Vi(Variante::Tonga)),
         _ if chip == Chip::Fiji => por_niveles(Clase::Vi(Variante::Fiji)),
         _ if matches!(chip, Chip::Polaris10 | Chip::Polaris11 | Chip::Polaris12) => {
             por_niveles(Clase::Vi(Variante::polaris(chip, placa.0, placa.1)))
@@ -237,6 +274,7 @@ impl Energia {
         ordenes: &mut Ordenes,
         aparato: &Aparato,
         motor_khz: u32,
+        firmware: &Firmware,
     ) -> (Energia, Vec<String>) {
         let mut avisos = Vec::new();
         let tablas = powerplay::leer(ordenes.atom(), chip).unwrap_or_else(|f| {
@@ -246,7 +284,31 @@ impl Energia {
         // El identificador y la revisión distinguen placas de Polaris.
         let identificador = aparato.config_leer(2, 2).ok().and_then(|v| u16::try_from(v).ok()).unwrap_or(0);
         let revision = aparato.config_leer(8, 1).ok().and_then(|v| u8::try_from(v).ok()).unwrap_or(0);
-        let (gobierno, nota) = gobierno(chip, &tablas, motor_khz, mmio, ordenes, (identificador, revision));
+        let ci = if chip.familia() == Familia::Ci && !chip.integrada() {
+            ci::Datos::leer(firmware, chip, identificador, revision)
+                .map_err(|f| avisos.push(format!("energía: sin el SMC, los relojes van por el BIOS: {f}")))
+                .ok()
+        } else {
+            None
+        };
+        let kv = if chip.familia() == Familia::Ci && chip.integrada() {
+            let fabricante = aparato.config_leer(0x2c, 2).ok().and_then(|v| u16::try_from(v).ok()).unwrap_or(0);
+            dpm_kv::Datos::leer(ordenes.atom(), chip, fabricante)
+                .map_err(|f| avisos.push(format!("energía: sin niveles de video ni reparto del puente norte: {f}")))
+                .ok()
+        } else {
+            None
+        };
+        let si = if chip.familia() == Familia::Si {
+            si::Datos::leer(firmware, chip, identificador, revision)
+                .map_err(|f| avisos.push(format!("energía: sin el SMC, los relojes van por el BIOS: {f}")))
+                .ok()
+                .map(|d| (d, revision))
+        } else {
+            None
+        };
+        let con_smc = ci.is_some() || si.is_some();
+        let (gobierno, nota) = gobierno(chip, &tablas, motor_khz, mmio, ordenes, (identificador, revision), con_smc);
         if let Some(n) = &nota {
             avisos.push(format!("energía: {n}"));
         }
@@ -261,6 +323,10 @@ impl Energia {
             avisos.push(format!("energía: enlace PCIe: {f}"));
             None
         });
+        let aspm = aspm::Aspm::abrir(chip, aparato, identificador, revision).unwrap_or_else(|f| {
+            avisos.push(format!("energía: ASPM: {f}"));
+            None
+        });
         compuertas::encender(chip, mmio);
         let estado = pcie::estado(aparato).unwrap_or_else(|f| {
             avisos.push(format!("energía: estado del enlace PCIe: {f}"));
@@ -273,7 +339,12 @@ impl Energia {
             gobierno,
             motor_khz,
             ventilador,
+            ci,
+            si,
+            kv,
             enlace,
+            aspm,
+            ahorro_de_dibujo: false,
             enlace_al_abrir: Pcie { generacion, lineas },
             mmio: Rc::clone(mmio),
             perfil: Perfil::Automatico,
@@ -311,24 +382,61 @@ impl Energia {
             Gobierno::Smc { .. } if !self.pedido => Ok(()),
             Gobierno::Smc { clase, activo } => {
                 if activo.is_none() {
+                    let clase = *clase;
+                    let mut sin_memoria = None;
                     let encendido = match clase {
                         Clase::Smu8 => Smu8::encender(mmio, self.tablas.dependencia.len()).map(Reparto::Smu8),
                         Clase::Kv => {
-                            Kv::encender(&self.tablas, self.motor_khz, mmio, ordenes).map(Reparto::Kv)
+                            Kv::encender(&self.tablas, self.kv.as_ref(), self.motor_khz, mmio, ordenes).map(Reparto::Kv)
                         }
-                        Clase::Vi(variante) => {
-                            RepartoVi::encender(*variante, mmio, ordenes, self.enlace_al_abrir).map(Reparto::Vi)
-                        }
+                        Clase::Vi(variante) => RepartoVi::encender(variante, mmio, ordenes, self.enlace_al_abrir).map(
+                            |mut r| {
+                                sin_memoria = r.sin_memoria.take();
+                                Reparto::Vi(r)
+                            },
+                        ),
+                        Clase::Ci => match &self.ci {
+                            Some(d) => RepartoCi::encender(d, self.chip, mmio, ordenes, self.enlace_al_abrir).map(
+                                |(r, aviso)| {
+                                    sin_memoria = aviso;
+                                    Reparto::Ci(r)
+                                },
+                            ),
+                            None => Err(Fallo::protocolo("falta el firmware del SMC")),
+                        },
+                        Clase::Si => match &self.si {
+                            Some((d, revision)) => {
+                                RepartoSi::encender(d, self.chip, *revision, mmio, ordenes, self.enlace_al_abrir).map(
+                                    |(r, aviso)| {
+                                        sin_memoria = aviso;
+                                        Reparto::Si(r)
+                                    },
+                                )
+                            }
+                            None => Err(Fallo::protocolo("falta el firmware del SMC")),
+                        },
                     };
                     match encendido {
                         Ok(r) => *activo = Some(r),
                         Err(f) => {
-                            // No se reintenta a cada pasada.
+                            // No se reintenta a cada pasada. En Southern y Sea
+                            // Islands queda el motor por las órdenes del BIOS.
                             self.gobierno = Gobierno::Ninguno(f.texto.clone());
+                            if matches!(clase, Clase::Ci | Clase::Si) {
+                                if let Ok((r, _)) = Relojes::nuevos(self.chip, &self.tablas, self.motor_khz, mmio, ordenes)
+                                {
+                                    self.gobierno = Gobierno::Bios(r);
+                                    self.nota = Some(format!("los relojes van por el BIOS: {f}"));
+                                }
+                            }
                             return Err(f);
                         }
                     }
+                    if let Some(f) = sin_memoria {
+                        self.nota = Some(format!("la memoria queda en su reloj de arranque: {f}"));
+                    }
                 }
+                let Gobierno::Smc { activo, .. } = &self.gobierno else { return Ok(()) };
                 let Some(r) = activo else { return Ok(()) };
                 let maximo = r.maximo();
                 let (desde, hasta) = match self.perfil {
@@ -398,6 +506,30 @@ impl Energia {
         ocupada: bool,
     ) -> Result<(), Fallo> {
         self.aplicar(mmio, ordenes, ocupada)?;
+        self.poner_enlace(mmio, aparato)?;
+        self.poner_anchura(mmio)?;
+        // El sueño del enlace va al final: cambiarlo de velocidad o de anchura
+        // lo despierta.
+        if let Some(a) = &self.aspm {
+            a.poner(self.perfil != Perfil::Rendimiento, mmio);
+        }
+        if !ocupada {
+            self.poner_ahorro_de_dibujo(mmio)?;
+        }
+        Ok(())
+    }
+
+    /// Con un perfil pedido, ahorro y automático cortan el reloj de los bloques
+    /// de dibujo parados; rendimiento no. Se cambia con el motor sin trabajo.
+    fn poner_ahorro_de_dibujo(&mut self, mmio: &Mmio) -> Result<(), Fallo> {
+        let quiere = self.perfil != Perfil::Rendimiento;
+        if quiere != self.ahorro_de_dibujo && compuertas::graficos(self.chip, mmio, quiere)? {
+            self.ahorro_de_dibujo = quiere;
+        }
+        Ok(())
+    }
+
+    fn poner_enlace(&self, mmio: &Mmio, aparato: &Aparato) -> Result<(), Fallo> {
         match &self.enlace {
             Some(e) => {
                 let generacion = match self.perfil {
@@ -408,6 +540,27 @@ impl Energia {
                 e.poner(generacion, mmio, aparato)
             }
             None => Ok(()),
+        }
+    }
+
+    /// En las tarjetas de Southern Islands, ahorro estrecha el enlace a las
+    /// líneas del estado de batería; los demás perfiles lo dejan como estaba.
+    fn poner_anchura(&self, mmio: &Mmio) -> Result<(), Fallo> {
+        if self.chip.familia() != Familia::Si {
+            return Ok(());
+        }
+        let de_arranque = self.enlace_al_abrir.lineas;
+        let (Some(ahorro), Some(actuales)) = (self.tablas.lineas_de_ahorro(), pcie::anchura(mmio)) else {
+            return Ok(());
+        };
+        let pedidas = if self.perfil == Perfil::Ahorro { ahorro.min(de_arranque) } else { de_arranque };
+        if pedidas == actuales || !matches!(pedidas, 1 | 2 | 4 | 8 | 16) {
+            return Ok(());
+        }
+        let quedaron = pcie::poner_anchura(pedidas, mmio)?;
+        match &self.gobierno {
+            Gobierno::Smc { activo: Some(Reparto::Si(r)), .. } => r.avisar_anchura(quedaron, mmio),
+            _ => Ok(()),
         }
     }
 
@@ -471,6 +624,13 @@ impl Energia {
             // Sin temperatura, o con los relojes fallando, lo lleva el chip.
             _ => self.soltar_ventilador(),
         }
+        // Lo que quedó pendiente por haber trabajo al poner el perfil.
+        if self.pedido && !ocupada {
+            if let Err(f) = self.poner_ahorro_de_dibujo(mmio) {
+                avisos.push(format!("FALLO compuertas de dibujo: {f}"));
+                self.ahorro_de_dibujo = self.perfil != Perfil::Rendimiento;
+            }
+        }
         avisos
     }
 
@@ -492,6 +652,7 @@ impl Energia {
     pub fn reanudar(&mut self, mmio: &Mmio, ordenes: &mut Ordenes, aparato: &Aparato) -> Vec<String> {
         let mut notas = Vec::new();
         compuertas::encender(self.chip, mmio);
+        self.ahorro_de_dibujo = false;
         if let Some(v) = self.ventilador.as_mut() {
             v.olvidar();
         }
@@ -511,12 +672,14 @@ impl Energia {
     }
 
     /// El reloj del motor más bajo que se puede llegar a poner, en kHz, para
-    /// que las marcas de agua de la pantalla no queden cortas. El de la
-    /// memoria no se cambia nunca.
+    /// que las marcas de agua de la pantalla no queden cortas.
     pub fn reloj_minimo_del_motor(&self) -> Option<u32> {
         let khz10 = match &self.gobierno {
             Gobierno::Bios(r) => Some(r.reloj(Escalon::Bajo)),
-            Gobierno::Smc { .. } => self.tablas.dependencia.iter().map(|n| n.khz10).filter(|&k| k != 0).min(),
+            Gobierno::Smc { .. } => {
+                let estados = self.tablas.niveles();
+                self.tablas.dependencia.iter().chain(&estados).map(|n| n.khz10).filter(|&k| k != 0).min()
+            }
             Gobierno::Ninguno(_) => None,
         };
         khz10.map(|k| k.saturating_mul(10))
@@ -554,6 +717,9 @@ impl Energia {
         }
         if let Some(e) = &self.enlace {
             t.push_str(&format!(", PCIe hasta la generación {}", e.maxima));
+        }
+        if let Some(a) = &self.aspm {
+            t.push_str(&format!(", enlace en reposo a {}", a.describir()));
         }
         if let Some(ciclo) = self.ventilador.as_ref().and_then(ventilador::Ventilador::puesto) {
             t.push_str(&format!(", ventilador con la curva al {ciclo} %"));

@@ -207,7 +207,7 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
         }
     };
     let (energia, avisos_de_energia) =
-        energia::Energia::abrir(chip, &mmio, &mut ordenes, &aparato, relojes.motor_khz);
+        energia::Energia::abrir(chip, &mmio, &mut ordenes, &aparato, relojes.motor_khz, &firmware);
     for a in avisos_de_energia {
         diario.avisar(a);
     }

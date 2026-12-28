@@ -82,6 +82,18 @@ pub mod accion_tx {
 /// Parámetros de una orden, como bytes.
 type Parametros = [u8; 32];
 
+/// Lo que el BIOS contesta para el PLL de memoria.
+#[derive(Clone, Copy, Debug)]
+pub struct PllDeMemoria {
+    pub clkf: u16,
+    pub clkfrac: u16,
+    pub vco_mode: u8,
+    pub post_div: u8,
+    pub yclk_sel: bool,
+    pub dll_speed: u8,
+    pub bwcntl: u8,
+}
+
 /// El intérprete con lo que necesita para ejecutar.
 pub struct Ordenes {
     atom: Atom,
@@ -335,6 +347,25 @@ impl Ordenes {
         Ok(salida)
     }
 
+    /// Los divisores de referencia y de salida de la PLL del motor de Southern
+    /// Islands para un reloj (`ComputeMemoryEnginePLL`, formatos 3 y 5). La
+    /// realimentación la calcula quien llama.
+    pub fn pll_del_motor_si(&mut self, regs: &Mmio, khz10: u32) -> Result<(u8, u8), Fallo> {
+        /// `COMPUTE_ENGINE_PLL_PARAM`, en el byte alto del reloj.
+        const PARA_EL_MOTOR: u32 = 2 << 24;
+        let (formato, revision) = self.revision(RELOJ_MOTORES, "reloj de los motores")?;
+        if !matches!(revision, 3 | 5) {
+            return Err(Fallo::nuevo(
+                Causa::NoSoportado,
+                format!("el BIOS de video trae «reloj de los motores» en el formato {formato}.{revision}, sin soporte"),
+            ));
+        }
+        let mut p = [0u8; 32];
+        p[..4].copy_from_slice(&(khz10 & 0x00ff_ffff | PARA_EL_MOTOR).to_le_bytes());
+        self.ejecutar(regs, RELOJ_MOTORES, &mut p)?;
+        Ok((p[4], p[5]))
+    }
+
     /// Deja en los registros del árbitro de memoria los tiempos para un par de
     /// relojes (`DynamicMemorySettings`), en decenas de kHz.
     pub fn tiempos_de_memoria(&mut self, regs: &Mmio, motor: u32, memoria: u32) -> Result<(), Fallo> {
@@ -375,14 +406,53 @@ impl Ordenes {
         Ok(p[3])
     }
 
+    /// Los divisores del PLL de memoria de Southern y Sea Islands con tarjeta
+    /// (`ComputeMemoryClockParam`, formato 2.1), en decenas de kHz. `estrobo`
+    /// pide el modo de relojes bajos.
+    pub fn pll_de_memoria(&mut self, regs: &Mmio, khz10: u32, estrobo: bool) -> Result<PllDeMemoria, Fallo> {
+        let (formato, revision) = self.revision(PLL_DE_MEMORIA, "PLL de la memoria")?;
+        if (formato, revision) != (2, 1) {
+            return Err(Fallo::nuevo(
+                Causa::NoSoportado,
+                format!("el BIOS de video trae «PLL de la memoria» en el formato {formato}.{revision}, sin soporte"),
+            ));
+        }
+        let mut p = [0u8; 32];
+        p[..4].copy_from_slice(&(khz10 & 0x00ff_ffff).to_le_bytes());
+        p[6] = u8::from(estrobo);
+        self.ejecutar(regs, PLL_DE_MEMORIA, &mut p)?;
+        let banderas = p[6];
+        Ok(PllDeMemoria {
+            clkfrac: u16::from_le_bytes([p[0], p[1]]),
+            clkf: u16::from_le_bytes([p[2], p[3]]),
+            dll_speed: p[4],
+            post_div: p[5],
+            bwcntl: p[7],
+            vco_mode: banderas & 3,
+            yclk_sel: banderas & 4 != 0,
+        })
+    }
+
     /// Como `voltaje_de_fuga_por_reloj` en Tonga y Fiji, que contestan en
     /// milivoltios.
     pub fn voltaje_de_fuga_en_mv(&mut self, regs: &Mmio, identificador: u16, khz10: u32) -> Result<u32, Fallo> {
+        /// `VOLTAGE_TYPE_VDDC`.
         const VDDC: u8 = 1;
+        self.fuga_en_mv(regs, VDDC, identificador, khz10)
+    }
+
+    /// Lo mismo para el riel VDDGFX de las Tonga que lo tienen aparte.
+    pub fn voltaje_de_fuga_de_vddgfx(&mut self, regs: &Mmio, identificador: u16, khz10: u32) -> Result<u32, Fallo> {
+        /// `VOLTAGE_TYPE_VDDGFX`.
+        const VDDGFX: u8 = 5;
+        self.fuga_en_mv(regs, VDDGFX, identificador, khz10)
+    }
+
+    fn fuga_en_mv(&mut self, regs: &Mmio, riel: u8, identificador: u16, khz10: u32) -> Result<u32, Fallo> {
         const EVV: u8 = 9;
         self.revision(INFORME_DE_VOLTAJE, "informe de voltaje")?;
         let mut p = [0u8; 32];
-        p[0] = VDDC;
+        p[0] = riel;
         p[1] = EVV;
         p[2..4].copy_from_slice(&identificador.to_le_bytes());
         p[4..8].copy_from_slice(&khz10.to_le_bytes());
