@@ -9,8 +9,8 @@ use alloc::vec::Vec;
 use biblioteca::interfaz::Paquete;
 use controlador::fallo::{Causa, Con, Fallo};
 use controlador::familias::wifi::{
-    AccionBa, Ahorro, Ancho, Baliza, Banda, Canal, Capacidades, Clave, Contadores, ControladorWifi, Enlace, Envio,
-    Enviada, ErrorTx, Estacion, EstadoEstacion, Evento, Filtro, Interfaz, Mac, Modo, Novedades, Trama, UsoClave,
+    AccionBa, Ahorro, Ancho, Baliza, Banda, Canal, CanalPermitido, Capacidades, Clave, Contadores, ControladorWifi, Enlace, Envio,
+    Enviada, ErrorTx, Estacion, EstadoEstacion, Evento, Filtro, Interfaz, Mac, Modo, Novedades, Region, Trama, UsoClave,
     recibida,
 };
 use controlador::familias::{Comun, Reanudacion};
@@ -21,6 +21,7 @@ use crate::archivo::{Archivo, Imagen};
 use crate::capacidades::{self, Cadenas};
 use crate::chip::Parametros;
 use crate::conexion::{Conexion, Medio};
+use crate::potencia::{self, Pedido, Tablas};
 use crate::efuse::Fabrica;
 use crate::envio;
 use crate::mac::FILTRO_RECEPCION;
@@ -56,6 +57,11 @@ pub struct Radio {
     /// Las que tiene este ejemplar; dos mientras no se le haya preguntado.
     cadenas: Cadenas,
     recorriendo: bool,
+    tablas: Tablas,
+    /// El país y sus canales como los dio el servicio.
+    pais: [u8; 2],
+    permitidos: Vec<CanalPermitido>,
+    potencia_del_usuario: Option<i8>,
     contextos: Vec<(u8, Canal)>,
     canal: Canal,
     filtro: Filtro,
@@ -78,7 +84,12 @@ impl Radio {
         corte: u8,
         diario: Vec<String>,
     ) -> Radio {
+        let tablas = Tablas::nuevas(&archivo, fabrica.rfe);
         Radio {
+            tablas,
+            pais: *b"00",
+            permitidos: Vec::new(),
+            potencia_del_usuario: None,
             regs,
             par,
             archivo,
@@ -111,6 +122,9 @@ impl Radio {
 
     fn levantar(&mut self) -> Result<Encendido, Fallo> {
         let (chip, corte) = (self.par.chip, self.corte);
+        if !self.tablas.completas() {
+            return Err(Fallo::nuevo(Causa::FaltaFirmware, "el archivo de firmware no trae las tablas de potencia"));
+        }
         let r = &mut self.regs;
         encendido::encender(r, chip, corte, None).con("encender el MAC")?;
         // El ajuste del cristal de fábrica.
@@ -130,6 +144,7 @@ impl Radio {
         banda_base::encender(r, self.par, &self.archivo, &mut ordenes, self.fabrica.rfe, corte).con("encender la radio")?;
         calibracion::al_encender(r, chip).con("calibrar la radio")?;
         coexistencia::iniciar(r, chip, self.fabrica.rfe)?;
+        potencia::iniciar(r)?;
         let base = self.par.phycap_dir;
         let capacidades = |d: u32| {
             let i = (d as usize).checked_sub(base);
@@ -137,7 +152,15 @@ impl Radio {
         };
         let ajuste = Ajuste::nuevo(self.fabrica.ganancia_rx, capacidades);
         let sintonizador = Sintonizador::nuevo(r, &self.archivo, ajuste, self.fabrica.rfe, corte)?;
-        sintonizador.sintonizar(r, chip, &Sintonia::de(&self.canal)?, &mut ordenes, true).con("sintonizar el canal")?;
+        let s = Sintonia::de(&self.canal)?;
+        sintonizador.sintonizar(r, chip, &s, &mut ordenes, true).con("sintonizar el canal")?;
+        let pedido = Pedido {
+            pais: self.pais,
+            primario_mhz: self.canal.primario,
+            permitidos: &self.permitidos,
+            del_usuario: self.potencia_del_usuario,
+        };
+        potencia::poner(r, &self.tablas, &s, &pedido)?;
         calibracion::en_el_canal(r, chip, &mut ordenes).con("calibrar el canal")?;
         aplicar_filtro(r, &self.filtro, None, false)?;
         r.bus.escuchar().con("empezar a recibir")?;
@@ -180,8 +203,27 @@ impl Radio {
         };
         e.sintonizador.sintonizar(&mut self.regs, self.par.chip, &s, &mut e.ordenes, true)?;
         self.canal = *canal;
+        self.poner_potencia()?;
+        let Some(e) = &mut self.encendido else {
+            return Ok(());
+        };
         calibracion::en_el_canal(&mut self.regs, self.par.chip, &mut e.ordenes).con("calibrar el canal")?;
         Ok(())
+    }
+
+    /// Recalcula las potencias del canal puesto; apagada no hay nada que hacer.
+    fn poner_potencia(&mut self) -> Result<(), Fallo> {
+        if self.encendido.is_none() {
+            return Ok(());
+        }
+        let s = Sintonia::de(&self.canal)?;
+        let pedido = Pedido {
+            pais: self.pais,
+            primario_mhz: self.canal.primario,
+            permitidos: &self.permitidos,
+            del_usuario: self.potencia_del_usuario,
+        };
+        potencia::poner(&mut self.regs, &self.tablas, &s, &pedido)
     }
 
     fn medio(&self) -> Medio {
@@ -584,6 +626,17 @@ impl ControladorWifi for Radio {
             return None;
         }
         puerto::tsf(&mut self.regs)
+    }
+
+    fn fijar_region(&mut self, region: &Region) -> Result<(), Fallo> {
+        self.pais = region.pais;
+        self.permitidos = region.canales.clone();
+        self.poner_potencia()
+    }
+
+    fn fijar_potencia(&mut self, _interfaz: u8, dbm: i8) -> Result<(), Fallo> {
+        self.potencia_del_usuario = Some(dbm);
+        self.poner_potencia()
     }
 
     fn recorriendo(&mut self, _interfaz: u8, si: bool) {

@@ -25,6 +25,8 @@ mod enlace;
 mod envio;
 mod mac;
 mod ordenes;
+mod paises;
+mod potencia;
 mod puerto;
 mod radio;
 mod recepcion;

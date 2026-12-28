@@ -203,9 +203,8 @@ impl Archivo {
         Err(Fallo::nuevo(Causa::FaltaFirmware, format!("el archivo de firmware no trae imagen para el corte {}", corte)))
     }
 
-    /// Los elementos de este chip: (número, cadena de las tablas de radio,
-    /// contenido).
-    fn elementos(&self) -> impl Iterator<Item = (u32, u8, &[u8])> {
+    /// Los elementos de este chip: (número, cabecera, contenido).
+    fn elementos(&self) -> impl Iterator<Item = (u32, &[u8], &[u8])> {
         let mut i = self.elementos;
         core::iter::from_fn(move || {
             loop {
@@ -215,7 +214,7 @@ impl Archivo {
                 // Los de otra variante (`aid` distinto de cero) no son de este
                 // chip.
                 let aid = u16::from_le_bytes([cabecera[12], cabecera[13]]);
-                let visto = (u32_en(cabecera, 0)?, cabecera[24], contenido);
+                let visto = (u32_en(cabecera, 0)?, cabecera, contenido);
                 i = (i + 32 + largo + 15) & !15;
                 if aid == 0 {
                     return Some(visto);
@@ -232,7 +231,20 @@ impl Archivo {
     /// La tabla de radio de una cadena. El número del elemento no la dice (en
     /// el 8852C van cruzados): la dice su cabecera.
     pub fn radio(&self, cadena: u8) -> Option<&[u8]> {
-        self.elementos().find(|e| (ELEMENTO_RADIO_A..=ELEMENTO_RADIO_D).contains(&e.0) && e.1 == cadena).map(|e| e.2)
+        self.elementos()
+            .find(|e| (ELEMENTO_RADIO_A..=ELEMENTO_RADIO_D).contains(&e.0) && e.1.get(24) == Some(&cadena))
+            .map(|e| e.2)
+    }
+
+    /// Las variantes de una tabla de potencia: (tipo de placa, largo de cada
+    /// fila, filas). La cabecera del elemento dice cuántas filas trae.
+    pub fn variantes(&self, id: u32) -> impl Iterator<Item = (u8, usize, &[u8])> {
+        self.elementos().filter(move |e| e.0 == id).filter_map(|(_, cabecera, contenido)| {
+            let h = cabecera.get(24..32)?;
+            let (tipo, fila) = (h[2], usize::from(h[3]));
+            let largo = (u32_en(h, 4)? as usize).checked_mul(fila)?;
+            Some((tipo, fila, contenido.get(..largo.min(contenido.len()))?))
+        })
     }
 }
 
