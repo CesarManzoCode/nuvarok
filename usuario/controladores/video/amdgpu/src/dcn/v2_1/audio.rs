@@ -263,7 +263,9 @@ fn capacidad_de_linea(regs: &dyn Registros, salida: &SalidaActiva) -> Option<(u3
     let total = (regs.leer(Bloque::Dmu, SEG, inst(H_TOTAL, PASO_SINC, salida.otg)) & 0x7fff) + 1;
     let borrado = regs.leer(Bloque::Dmu, SEG, inst(H_BORRADO, PASO_SINC, salida.otg));
     let activos = (borrado & 0x7fff).checked_sub((borrado >> 16) & 0x7fff)?;
-    let libres = total.checked_sub(activos)?.checked_sub(74)?;
+    // En 4:2:0 el borrado del cable tiene la mitad de relojes.
+    let borrado_cable = total.checked_sub(activos)? / if salida.medio_reloj { 2 } else { 1 };
+    let libres = borrado_cable.checked_sub(74)?;
     Some((libres / 32, salida.reloj_khz * 1000 / total))
 }
 
@@ -367,7 +369,8 @@ fn reloj_de_muestras(regs: &dyn Registros, salida: &SalidaActiva, dp: bool, suen
         }
         regs.cambiar(Bloque::Dmu, SEG_RELOJ, RELOJ_ORIGEN, RELOJ0_SINCRONIZADOR | elegido, salida.otg as u32);
         // Del reloj de píxel salen 24 MHz: fase sobre módulo.
-        regs.escribir(Bloque::Dmu, SEG_RELOJ, RELOJ0_MODULO, salida.reloj_khz * 10);
+        let pixel_khz = if salida.medio_reloj { salida.reloj_khz / 2 } else { salida.reloj_khz };
+        regs.escribir(Bloque::Dmu, SEG_RELOJ, RELOJ0_MODULO, pixel_khz * 10);
         regs.escribir(Bloque::Dmu, SEG_RELOJ, RELOJ0_FASE, FASE_24_MHZ);
         return Ok(());
     }

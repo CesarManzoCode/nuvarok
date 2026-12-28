@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 use core::cell::Cell;
 
 use crate::gfx::v9::aceleracion::Anillos;
-use controlador::familias::video::{EnPantalla, EstadoConector, FormaCursor, TipoConector, Zona2d};
+use controlador::familias::video::{Codificacion, EnPantalla, EstadoConector, FormaCursor, TipoConector, Zona2d};
 
 use crate::atom::{Atom, TipoConector as TipoAtom};
 use crate::gfx::v9::dibujo::{Forma, Grafica};
@@ -173,10 +173,11 @@ impl Pantalla {
     /// Si `fijar_modo` con esto podría hacerse, sin tocar la pantalla.
     pub fn revisar_modo(&self, regs: &dyn Registros, conector: usize, modo: &Modo, monitor: &Edid, colores: &Colores) -> R<()> {
         if self.1 {
-            return if colores.bits <= 8 && *colores == (Colores { bits: colores.bits, ..Colores::default() }) {
+            let rgb = matches!(colores.codificacion, Codificacion::Automatica | Codificacion::Rgb);
+            return if rgb && colores.bits <= 8 && *colores == (Colores { bits: colores.bits, codificacion: colores.codificacion, ..Colores::default() }) {
                 Ok(())
             } else {
-                self.entera("más de 8 bits por color, HDR u otra colorimetría")
+                self.entera("más de 8 bits por color, HDR, YCbCr u otra colorimetría")
             };
         }
         self.0.revisar_modo(regs, conector, modo, monitor, colores)

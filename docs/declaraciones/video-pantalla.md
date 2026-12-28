@@ -90,6 +90,12 @@ sabe volver. Sirve de DCE 12 a DCN 4.1. Lo aprendido del aparato está en
   reparte el enlace, y un modo que no cabe con los demás se rechaza antes de tocar nada.
 - **Color:** 8, 10 o 12 bits por color, colorimetría BT.2020 y P3, metadatos de HDR (PQ y HLG), matriz y curva. Solo lo que
   el EDID declara. En HDR, sin bits pedidos, se prueba 10.
+- **Codificación en el cable** (escrito, sin compilar ni probar; [I-132](../investigacion/externa/I-132.md)): RGB, o YCbCr
+  4:4:4, 4:2:2 y 4:2:0 de rango limitado por HDMI y DisplayPort, con la matriz de salida, el submuestreo y el paquete AVI o los
+  atributos y el VSC. 4:2:0 lleva el reloj a la mitad. Sin pedir codificación va RGB; solo si el modo no cabe así se prueba
+  4:2:0 (si el EDID lo admite para ese modo) y 4:2:2. Un modo que el EDID admite solo en 4:2:0 se pone en 4:2:0, y pedirlo en
+  otra es un error. La colorimetría sin pedir es BT.601 hasta 576 líneas y BT.709 desde ahí. 4:4:4 en DCN 2.0 a 3.6; 4:2:2 en
+  DCN 2.0 a 3.6, salvo por HDMI en 3.5 y 3.6; 4:2:0 en DCN 2.0 y 2.1.
 - **Frecuencia variable:** por DisplayPort (Adaptive-Sync), por HDMI con el bloque de AMD (FreeSync) y, si no lo trae, con el de
   HDMI 2.1 (VRR, desde la DCN 3.0). Cada cuadro dura hasta que llega la imagen siguiente, con tope en el mínimo del monitor.
 - **Panel fijo** (`panel.rs`): energía, espera de 500 ms entre apagado y encendido, luz al final, y brillo por AUX o por la pata PWM.
@@ -97,7 +103,7 @@ sabe volver. Sirve de DCE 12 a DCN 4.1. Lo aprendido del aparato está en
   entrena otra vez (`atender_llamada`).
 - **Despertar** (`despertar`): si la pantalla perdió la energía, prepara los transmisores con el BIOS de video y enciende cada
   salida con lo que mostraba. Una que falla no impide las demás.
-- **No hace:** entrelazado ni YCbCr. Lo pedido fuera de esto es un error con su causa.
+- **No hace:** entrelazado. Lo pedido fuera de esto es un error con su causa.
 
 ## Se toca libremente
 
@@ -144,7 +150,10 @@ debe dar 1 exacto) y los márgenes hacia arriba.
 - **DMUB:** no se usa. Sus órdenes de transmisor, codificador y reloj son las mismas del BIOS de video, con los mismos
   parámetros. En la Cezanne el PSP carga su microcódigo y nadie lo arranca; en las demás no se carga: falta darle sus ventanas de
   memoria, soltarlo y hablarle por su buzón. Sin él no hay ahorro del panel (PSR, Replay) ni apagado de la pantalla en reposo (IPS).
-- **YCbCr** y el muestreo 4:2:0: por el cable va siempre RGB; pedirlos contesta `NoSoportado`.
+- **YCbCr:** ninguno en DCN 1.0, DCE 12 ni DCN 4.1, ni con la pantalla del firmware; 4:2:0 tampoco en DCN 3.0 en adelante;
+  4:2:2 por HDMI tampoco en 3.5 y 3.6. No va por HDMI 2.1, por 128b/132b, comprimido ni a los monitores de una red MST. 4:2:0
+  por HDMI solo con 8 bits por color. No se comprobó que la lista de modos que ve el usuario traiga los que son solo de 4:2:0.
+  Una salida que el firmware deje en YCbCr se toma como RGB.
 - **Tabla de color de tres dimensiones (3DLUT):** la familia `video` no tiene con qué pedirla.
 - **Una tubería por salida.** Un modo que pide dos no se pone: el tope es el reloj de la gráfica, 720 MHz de píxel en la DCN 1.0, y
   por el camino de alta velocidad 730 MHz en la 3.0 y 600 MHz en la 3.1.2, 3.1.5 y 3.1.6.
@@ -178,4 +187,4 @@ la imagen se apaga unos segundos.
   tamaños distintos se ponen, con su reloj medido.
 - **volver a lo del firmware.**
 
-DisplayPort no se prueba: no hay monitor DP en la máquina. Tampoco HDMI 2.1, MST, DSC, HDR ni la frecuencia variable.
+DisplayPort no se prueba: no hay monitor DP en la máquina. Tampoco HDMI 2.1, MST, DSC, HDR, YCbCr ni la frecuencia variable.

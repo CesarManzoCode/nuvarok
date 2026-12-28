@@ -44,10 +44,12 @@ use crate::motor::perfil::Perfil;
 use crate::motor::tarjeta;
 use crate::motor::hubs;
 use crate::smu::encendido::{self, Preparado};
-use crate::smu::energia::Energia;
+use crate::smu::energia::{Buzon, Energia, buzon_de};
 
 /// Identificador del bloque de pantalla en la tabla de descubrimiento.
 const PANTALLA: u16 = 271;
+/// El del procesador de imagen de cámara (ISP).
+const ISP: u16 = 44;
 /// Identificador del bloque de video en la tabla de descubrimiento.
 const VIDEO: u16 = 12;
 
@@ -289,6 +291,8 @@ pub struct General {
     /// En las tarjetas, lo que hace falta para encender las funciones de su
     /// procesador de energía.
     funciones: Option<R<Preparado>>,
+    /// El ISP 4.1.1 está y no viene apagado de fábrica.
+    con_isp: bool,
     fase: Fase,
     /// La máquina duerme: no se arranca nada.
     dormida: bool,
@@ -308,6 +312,7 @@ impl General {
             avisos: avisos.duplicar().map_err(Falla::from)?,
             identidad: *identidad,
             funciones: None,
+            con_isp: tabla.por_identificador(ISP, 0).is_some_and(|i| i.version == (4, 1, 1)) && !tabla.cosechado(ISP, 0),
             fase: Fase::Terminada,
             dormida: false,
         };
@@ -346,6 +351,13 @@ impl General {
     /// Si la tarjeta se sabe reiniciar entera.
     pub fn se_reinicia(&self, regs: &dyn Registros, atom: &Atom) -> R<()> {
         tarjeta::se_reinicia(regs, &self.generacion.perfil, atom)
+    }
+
+    /// El buzón de la SMU por el que se da corriente al ISP4 de la cámara.
+    /// `None`: este chip no tiene uno que se maneje.
+    pub fn isp(&self) -> Option<Buzon> {
+        let mp1 = self.generacion.perfil.mp1;
+        (self.con_isp && matches!(mp1, (14, 0, 0 | 1 | 4 | 5))).then(|| buzon_de(mp1))
     }
 
     /// Pide otra llamada a `avanzar`.

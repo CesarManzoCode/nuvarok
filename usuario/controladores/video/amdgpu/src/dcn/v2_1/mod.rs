@@ -30,7 +30,7 @@ use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
 use crate::atom::{Atom, TipoConector};
-use controlador::familias::video::{Colorimetria, Transferencia};
+use controlador::familias::video::{Codificacion, Colorimetria, Transferencia};
 use pantalla::canal_aux::DdcPorAux;
 use pantalla::ddc;
 use pantalla::edid::Edid;
@@ -73,6 +73,8 @@ pub struct SalidaActiva {
     pub reloj_khz: u32,
     /// El reloj del cable en HDMI: el de píxel, o más con color profundo.
     pub tmds_khz: u32,
+    /// HDMI en YCbCr 4:2:0: el cable y el reloj de los tiempos van a la mitad.
+    pub medio_reloj: bool,
     pub hdmi: bool,
     /// Es DisplayPort. Sin `hdmi` ni `dp` la señal es DVI, que no lleva sonido.
     pub dp: bool,
@@ -131,6 +133,7 @@ impl Cabeza {
             dig: self.camino.fe,
             reloj_khz: self.camino.modo.reloj_khz,
             tmds_khz: self.camino.simbolo_khz(),
+            medio_reloj: self.camino.hdmi && self.camino.colores.es_420(),
             hdmi: self.camino.hdmi,
             dp: self.camino.dp,
             alto: self.camino.alto.is_some(),
@@ -472,7 +475,9 @@ impl MotorPantalla {
         };
         // El modo que dejó el firmware ya se está viendo: vale aunque no figure.
         let visto = |c: &Cabeza| c.conector == conector && iguales(&c.camino.modo, modo);
-        if !edid.modos().iter().any(|m| iguales(m, modo)) && !self.firmware.iter().any(visto) {
+        // Los que solo se admiten en 4:2:0 vienen aparte.
+        let declarado = edid.modos().iter().chain(edid.modos_420().iter()).any(|m| iguales(m, modo));
+        if !declarado && !self.firmware.iter().any(visto) {
             return Err(falla!("el monitor {} no declara el modo {:?}", edid.nombre(), modo));
         }
         self.poner_modo(regs, atom, conector, modo, superficie, Some(edid), colores)
@@ -490,7 +495,8 @@ impl MotorPantalla {
         hdmi: Option<&Edid>,
     ) -> R<SalidaActiva> {
         let edid = hdmi.cloned().or_else(|| Edid::leer(&self.leer_edid(regs, conector).ok()?).ok());
-        self.poner_modo(regs, atom, conector, modo, superficie, edid, &Colores::default())
+        let libres = Colores { codificacion: Codificacion::Automatica, ..Colores::default() };
+        self.poner_modo(regs, atom, conector, modo, superficie, edid, &libres)
     }
 
     /// Si `modo` con esos colores cabe por el conector, sin tocar la pantalla.
@@ -536,11 +542,13 @@ impl MotorPantalla {
         let sonido = edid.as_ref().is_some_and(|e| e.cta.audio_basico || !e.cta.audio.is_empty());
         let mst = self.flujo_para(conector, modo, colores.bits, sonido);
         let alto = match (dp, hdmi, &edid) {
+            // YCbCr va solo por el codificador y el enlace de siempre.
+            _ if colores.es_ycbcr() => None,
             (true, ..) if mst.is_none() => self.dp_alto(p, conector, modo, colores.bits)?,
             (false, true, Some(e)) => self.hdmi_alto(p, conector, modo, e, colores.bits)?,
             _ => None,
         };
-        let compresion = if dp && mst.is_none() && alto.is_none() { self.comprimida(p, conector, modo, colores.bits)? } else { None };
+        let compresion = if dp && mst.is_none() && alto.is_none() && !colores.es_ycbcr() { self.comprimida(p, conector, modo, colores.bits)? } else { None };
         let plano = Plano::completo(superficie, modo.ancho, modo.alto);
 
         let lugar = self.cabezas.iter().position(|c| c.conector == conector);
@@ -1425,8 +1433,9 @@ fn refresco(m: &Modo) -> u32 {
 }
 
 impl MotorPantalla {
-    /// Los colores con los bits ya decididos, si caben en el cable y el monitor
-    /// los entiende.
+    /// Los colores con la codificación y los bits ya decididos, si caben en el
+    /// cable y el monitor los entiende. Sin pedir codificación va RGB, y solo
+    /// si el modo no cabe así, lo que el monitor admita.
     fn elegir_colores(&self, p: Puerto, conector: usize, m: &Modo, dp: bool, hdmi: bool, edid: Option<&Edid>, pedidos: &Colores) -> R<Colores> {
         let c = self.conexion(conector)?;
         let rama = conector >= PRIMERA_RAMA;
@@ -1434,52 +1443,117 @@ impl MotorPantalla {
             true => self.dpcd_de_rama(p, conector, 0x2210).is_ok_and(|v| v & 1 << 3 != 0),
             false => dp::entiende_colorimetria(p, c),
         };
-        let probar = |bits: u8| -> R<Colores> {
-            let k = Colores { bits, ..*pedidos };
+        let en_420 = edid.is_some_and(|e| e.modos_420().iter().any(|x| iguales(x, m)));
+        let solo_420 = en_420 && !edid.is_some_and(|e| e.modos().iter().any(|x| iguales(x, m)));
+        let probar = |codificacion: Codificacion, bits: u8| -> R<Colores> {
+            let mut k = Colores { bits, codificacion, ..*pedidos };
+            if k.es_ycbcr() {
+                if rama {
+                    return Err(falla!("no soportado: YCbCr a un monitor de una cadena o concentrador"));
+                }
+                revisar_motor(p, codificacion, hdmi)?;
+                if k.colorimetria == Colorimetria::Normal {
+                    k.colorimetria = if m.alto <= 576 { Colorimetria::Bt601 } else { Colorimetria::Bt709 };
+                }
+            }
+            if solo_420 && !k.es_420() {
+                return Err(falla!("no soportado: el monitor solo admite ese modo en YCbCr 4:2:0"));
+            }
+            if k.es_420() {
+                if !en_420 {
+                    return Err(falla!("no soportado: el monitor no admite ese modo en YCbCr 4:2:0"));
+                }
+                if m.ancho % 2 != 0 || m.h_total % 2 != 0 {
+                    return Err(falla!("no soportado: 4:2:0 pide anchos pares y el modo tiene {} de {}", m.ancho, m.h_total));
+                }
+            }
             revisar_colores(dp, hdmi, edid, &k, &entiende)?;
-            revisar_reloj(p, c, m, dp, hdmi, edid, bits)?;
+            revisar_reloj(p, c, m, dp, hdmi, edid, &k)?;
             if rama {
                 self.cabe_en_la_red(p, conector, m, bits)?;
             }
             Ok(k)
         };
-        match pedidos.bits {
+        let en = |codificacion: Codificacion| match pedidos.bits {
             // En HDR 8 bits dejan escalones a la vista.
-            0 if pedidos.hdr.is_some() => probar(10).or_else(|_| probar(8)),
-            0 => probar(8),
-            n => probar(n),
+            0 if pedidos.hdr.is_some() => probar(codificacion, 10).or_else(|_| probar(codificacion, 8)),
+            0 => probar(codificacion, 8),
+            n => probar(codificacion, n),
+        };
+        match pedidos.codificacion {
+            Codificacion::Automatica if solo_420 => en(Codificacion::Ycc420),
+            Codificacion::Automatica => en(Codificacion::Rgb).or_else(|f| en(Codificacion::Ycc420).or_else(|_| en(Codificacion::Ycc422)).map_err(|_| f)),
+            pedida => en(pedida),
         }
     }
 }
 
-/// El monitor admite esos bits, esa colorimetría y esa curva por este cable.
+/// Qué muestreos de YCbCr sabe armar este motor de pantalla (I-132).
+fn revisar_motor(p: Puerto, codificacion: Codificacion, hdmi: bool) -> R<()> {
+    let version = p.g.version.0;
+    let sabe = !uno::es(p)
+        && !doce::es(p)
+        && match codificacion {
+            Codificacion::Ycc444 => version <= 3,
+            // Desde la 3.5 el muestreo TMDS no está en el mismo registro.
+            Codificacion::Ycc422 => version <= 3 && !(hdmi && p.g.desde((3, 5, 0))),
+            Codificacion::Ycc420 => version == 2,
+            Codificacion::Automatica | Codificacion::Rgb => true,
+        };
+    if sabe { Ok(()) } else { Err(falla!("no soportado: este motor de pantalla todavía no saca {:?}", codificacion)) }
+}
+
+/// El monitor admite esa codificación, esos bits, esa colorimetría y esa curva
+/// por este cable.
 fn revisar_colores(dp: bool, hdmi: bool, edid: Option<&Edid>, k: &Colores, entiende: &dyn Fn() -> bool) -> R<()> {
     if *k == Colores::default() {
         return Ok(());
     }
     if !dp && !hdmi {
-        return Err(falla!("no soportado: una señal DVI solo lleva 8 bits por color, sin HDR"));
+        return Err(falla!("no soportado: una señal DVI solo lleva RGB de 8 bits por color, sin HDR"));
     }
     let edid = edid.ok_or_else(|| falla!("sin el EDID del monitor no se sabe si admite {:?}", k))?;
+    let admite = match k.codificacion {
+        Codificacion::Ycc444 => edid.cta.ycbcr_444,
+        Codificacion::Ycc422 => edid.cta.ycbcr_422,
+        // 4:2:0 lo dice cada modo, ya revisado.
+        Codificacion::Ycc420 | Codificacion::Rgb | Codificacion::Automatica => true,
+    };
+    if !admite {
+        return Err(falla!("no soportado: el monitor no admite {:?}", k.codificacion));
+    }
+    let hondo_hdmi = |n: u8| {
+        edid.cta.hdmi.is_some_and(|h| {
+            let admite = if n == 10 { h.color_10_bits } else { h.color_12_bits };
+            admite && (k.codificacion != Codificacion::Ycc444 || h.color_profundo_444)
+        })
+    };
     let bits = match k.bits {
         8 => true,
         n @ (10 | 12) if dp => edid.bits_por_color >= n,
-        10 => edid.cta.hdmi.is_some_and(|h| h.color_10_bits),
-        12 => edid.cta.hdmi.is_some_and(|h| h.color_12_bits),
+        // 4:2:2 siempre lleva sitio para 12.
+        10 | 12 if k.codificacion == Codificacion::Ycc422 => true,
+        // Color profundo en 4:2:0 se anuncia aparte y no se lee todavía.
+        10 | 12 if k.es_420() => false,
+        n @ (10 | 12) => hondo_hdmi(n),
         n => return Err(falla!("no soportado: {} bits por color en el cable; son 8, 10 o 12", n)),
     };
     if !bits {
-        return Err(falla!("no soportado: el monitor no admite {} bits por color", k.bits));
+        return Err(falla!("no soportado: el monitor no admite {} bits por color en {:?}", k.bits, k.codificacion));
     }
     let tiene = edid.cta.colorimetria.unwrap_or_default();
     let color = match k.colorimetria {
         Colorimetria::Normal => true,
-        Colorimetria::Bt2020 => tiene.0 & 1 << 7 != 0,
-        Colorimetria::DciP3 => tiene.1 & 1 << 7 != 0,
-        otra => return Err(falla!("no soportado: {:?} es de YCbCr y por el cable va RGB", otra)),
+        Colorimetria::Bt2020 => tiene.0 & (if k.es_ycbcr() { 1 << 6 } else { 1 << 7 }) != 0,
+        Colorimetria::DciP3 if !k.es_ycbcr() => tiene.1 & 1 << 7 != 0,
+        Colorimetria::Bt601 | Colorimetria::Bt709 if k.es_ycbcr() => true,
+        otra => return Err(falla!("no soportado: {:?} no va con {:?}", otra, k.codificacion)),
     };
-    if !color || dp && k.colorimetria != Colorimetria::Normal && !entiende() {
+    if !color {
         return Err(falla!("no soportado: el monitor no admite la colorimetría {:?}", k.colorimetria));
+    }
+    if dp && dp::con_paquete(k) && !entiende() {
+        return Err(falla!("no soportado: el monitor no lee el paquete VSC que piden {:?} y {:?}", k.codificacion, k.colorimetria));
     }
     if let Some(h) = &k.hdr {
         let curva = match h.transferencia {
@@ -1494,7 +1568,19 @@ fn revisar_colores(dp: bool, hdmi: bool, edid: Option<&Edid>, k: &Colores, entie
 }
 
 /// El reloj del modo cabe en lo que aguantan el monitor, el cable y el transmisor.
-fn revisar_reloj(p: Puerto, c: &Conexion, m: &Modo, dp: bool, hdmi: bool, edid: Option<&Edid>, bits: u8) -> R<()> {
+fn revisar_reloj(p: Puerto, c: &Conexion, m: &Modo, dp: bool, hdmi: bool, edid: Option<&Edid>, k: &Colores) -> R<()> {
+    let bits = k.bits;
+    if k.es_ycbcr() {
+        if !dp {
+            let puntos = Modo { reloj_khz: k.reloj_pixel_khz(m.reloj_khz), ..*m };
+            return revisar_tmds(p, c, &puntos, hdmi, edid, k.bits_tmds());
+        }
+        let maximo = dp::capacidades(p, c)?.maximo;
+        if !maximo.alcanza(m.reloj_khz, k.bpp_16(), false) {
+            return Err(falla!("{} kHz en {:?} de {} bits no caben en el enlace DP más rápido posible ({:?})", m.reloj_khz, k.codificacion, bits, maximo));
+        }
+        return Ok(());
+    }
     if dp {
         return comprimir::necesaria(p, c, m, bits, true).map(drop);
     }

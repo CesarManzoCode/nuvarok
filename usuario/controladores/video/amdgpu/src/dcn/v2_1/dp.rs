@@ -8,7 +8,7 @@ use super::salida::Colores;
 use crate::atom::{AccionTransmisor, Atom, ModoSenal, Transmisor};
 use alloc::vec::Vec;
 use crate::interfaz::R;
-use controlador::familias::video::Colorimetria;
+use controlador::familias::video::{Codificacion, Colorimetria};
 use pantalla::infoframe;
 
 /// En `DP_FISICO`: la corrección de errores.
@@ -322,7 +322,12 @@ pub fn sano(p: Puerto, c: &Conexion, e: &Enlace) -> R<()> {
 /// La colorimetría no es la normal: solo se puede decir con un paquete, y el
 /// monitor tiene que saber leerlo.
 pub fn con_paquete(k: &Colores) -> bool {
-    k.colorimetria != Colorimetria::Normal
+    // BT.601 y BT.709 de YCbCr caben en los atributos del flujo.
+    k.es_420() || match k.colorimetria {
+        Colorimetria::Normal => false,
+        Colorimetria::Bt601 | Colorimetria::Bt709 => !k.es_ycbcr(),
+        Colorimetria::Bt2020 | Colorimetria::DciP3 => true,
+    }
 }
 
 /// El monitor entiende la colorimetría dicha por paquete.
@@ -336,12 +341,23 @@ pub fn que_paquetes(k: &Colores) -> Vec<(u32, [u8; 4], [u8; 32])> {
     let mut van = Vec::new();
     if con_paquete(k) {
         let mut datos = [0u8; 32];
-        datos[16] = match k.colorimetria {
-            Colorimetria::Bt2020 => 6,
-            Colorimetria::DciP3 => 4,
-            _ => 0,
+        // Bits 7:4 la codificación, 3:0 la colorimetría de esa codificación.
+        let codificacion = match k.codificacion {
+            Codificacion::Ycc444 => 1,
+            Codificacion::Ycc422 => 2,
+            Codificacion::Ycc420 => 3,
+            Codificacion::Automatica | Codificacion::Rgb => 0,
         };
-        datos[17] = (k.bits.saturating_sub(6)) / 2;
+        datos[16] = codificacion << 4
+            | match (k.es_ycbcr(), k.colorimetria) {
+                (false, Colorimetria::Bt2020) => 6,
+                (false, Colorimetria::DciP3) => 4,
+                (false, _) | (true, Colorimetria::Bt601) => 0,
+                (true, Colorimetria::Bt2020) => 7,
+                (true, _) => 1,
+            };
+        // El bit 7 dice rango limitado.
+        datos[17] = (k.bits.saturating_sub(6)) / 2 | u8::from(k.es_ycbcr()) << 7;
         van.push((0, [0, 7, 5, 0x13], datos));
     }
     if let Some(m) = &k.hdr {
@@ -373,8 +389,22 @@ pub fn describir(p: Puerto, fe: usize, t: &Tiempos, h_positivo: bool, v_positivo
     let d = |r| inst(r, PASO_DIG, fe);
     // 1 son 8 bits por color, 2 son 10 y 3 son 12.
     let hondo = u32::from(k.bits.saturating_sub(6) / 2);
-    p.c(d(DP_PIXELES), 7 | 7 << 24, hondo << 24);
-    p.c(d(DP_COLORIMETRIA), 0xff << 24, hondo << 29);
+    let pixeles = match k.codificacion {
+        Codificacion::Ycc422 => 1,
+        Codificacion::Ycc444 => 2,
+        Codificacion::Ycc420 => 5,
+        Codificacion::Automatica | Codificacion::Rgb => 0,
+    };
+    p.c(d(DP_PIXELES), 7 | 7 << 24, pixeles | hondo << 24);
+    // Sin paquete VSC la colorimetría de YCbCr va aquí: rango limitado (bit 3),
+    // BT.709 (bit 4) y el muestreo (bits 2:1).
+    let ycbcr = if k.es_ycbcr() && !con_paquete(k) {
+        let norma = u32::from(k.colorimetria != Colorimetria::Bt601) << 4;
+        1 << 3 | norma | if k.codificacion == Codificacion::Ycc422 { 1 << 1 } else { 1 << 2 }
+    } else {
+        0
+    };
+    p.c(d(DP_COLORIMETRIA), 0xff << 24, hondo << 29 | ycbcr << 24);
     p.e(d(DP_MISC), if con_paquete(k) { 0x40 } else { 0 });
     let (ancho, alto) = (t.h_borrado - t.h_activo, t.v_borrado - t.v_activo);
     p.e(d(DP_TIEMPOS1), t.v_total | t.h_total << 16);
