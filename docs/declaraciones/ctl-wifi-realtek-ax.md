@@ -18,7 +18,7 @@ Módulo de la familia `wifi` para los Realtek 802.11ax y 802.11be; lo común est
 ## Qué hace y qué promete
 **RTL8852A, 8852B, 8852BT, 8852C y 8851B, por PCIe o USB: estación, punto de acceso o
 monitor**, una interfaz a la vez, en 2,4 y 5 GHz (el 8852C también en 6 GHz) con 20, 40 y
-80 MHz, cifrando en el chip con CCMP y GCMP de 128 y 256 bits y con agregación. Al tomarlo
+80 MHz (el 8852C hasta 160 MHz en 5 y 6), cifrando en el chip con CCMP y GCMP de 128 y 256 bits y con agregación. Al tomarlo
 lee la memoria de fábrica y lo deja apagado; al encenderlo carga el firmware (`rtw89/`),
 prepara el MAC, carga las tablas de banda base, radio y NCTL del archivo y calibra.
 
@@ -77,7 +77,7 @@ editan a mano.
 - El reinicio por niveles de error del chip (SER): hoy, ante una caída, se rearranca
   entero.
 - El reparto de tiempos con Bluetooth según lo que esté haciendo.
-- 160 MHz (8852C), varias interfaces a la vez y despertar por la red.
+- Varias interfaces a la vez y despertar por la red.
 - SDIO (8852BS y compañía): el camino entero.
 - 8922D, entero: su MAC, su enlace PCIe, sus descriptores, sus tablas y su sintonía son
   otra variante de la del 8922A.

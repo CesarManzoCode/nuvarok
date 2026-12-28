@@ -465,7 +465,12 @@ pub fn poner_canal(r: &mut Regs<Bus>, chip: Chip, datos: &Datos, s: &Sintonia, c
         }
         if chip == Chip::R8852c {
             // El reloj del convertidor del lazo sigue a la anchura.
-            poner_campo(r, 0x566c + u32::from(cadena) * 0x2000, 0x0003_0000, u32::from(s.ancho == 2));
+            let reloj = match s.ancho {
+                3 => 2,
+                2 => 1,
+                _ => 0,
+            };
+            poner_campo(r, 0x566c + u32::from(cadena) * 0x2000, 0x0003_0000, reloj);
         }
         let de = |par: &[Pasos; 2]| par.get(n).copied().unwrap_or(&[]);
         cargar(r, chip, de(if s.cinco { &t.sistema_5g } else { &t.sistema_2g }))?;

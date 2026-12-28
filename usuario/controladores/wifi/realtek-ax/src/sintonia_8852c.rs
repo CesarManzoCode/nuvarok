@@ -1,6 +1,6 @@
 //! La sintonía de canal del RTL8852C, en 2,4, 5 y 6 GHz: ganancias de
 //! recepción, frecuencia y anchura en la banda base, espurios, por qué cadenas
-//! se envía y la radio. Hasta 80 MHz.
+//! se envía y la radio. Hasta 160 MHz.
 
 use controlador::espera;
 use controlador::fallo::Fallo;
@@ -122,13 +122,18 @@ fn frecuencia(r: &mut Regs<Bus>, sint: &Sintonizador, s: &Sintonia) {
 
 fn anchura(r: &mut Regs<Bus>, s: &Sintonia) {
     let lugar = if s.ancho == 0 { 0 } else { u32::from(s.lugar) };
-    let ochenta = s.ancho == 2;
+    // Retardo de muestreo y filtro de cada cadena.
+    let (retardo, filtro) = match s.ancho {
+        3 => (0x1, 0xb),
+        2 => (0x2, 0xd),
+        _ => (0x3, 0xf),
+    };
     poner_campo(r, 0x4974, 0xc000_0000, u32::from(s.ancho));
     poner_campo(r, 0x4978, 0x3000, 0);
     poner_campo(r, 0x4978, 0x0f00, lugar);
     for base in [0u32, 0x100] {
-        poner_campo(r, 0xc0d4 + base, 0x0c00_0000, if ochenta { 0x2 } else { 0x3 });
-        poner_campo(r, 0xc0d8 + base, 0x1e0, if ochenta { 0xd } else { 0xf });
+        poner_campo(r, 0xc0d4 + base, 0x0c00_0000, retardo);
+        poner_campo(r, 0xc0d8 + base, 0x1e0, filtro);
     }
     let cuarenta = u32::from(s.ancho == 1);
     poner_campo(r, 0x4e30, 1 << 26, cuarenta);
@@ -171,19 +176,49 @@ fn espurios(r: &mut Regs<Bus>, s: &Sintonia) {
         }
         None => quitar(r, 0x42c4, 1 << 23),
     }
+    // A 160 MHz con el primario en los extremos la muesca es fija, haya
+    // armónico o no.
+    let fija = match (s.ancho, s.lugar) {
+        (3, 2 | 7) => Some(0xe7f),
+        (3, 1 | 8) => Some(0x280),
+        _ => None,
+    };
     for (una, otra) in [(0x4c14u32, 0x4c20u32), (0x4cd8, 0x4ce4)] {
+        if let Some(v) = fija {
+            for d in [una, otra] {
+                poner_campo(r, d, 0x1fff, v);
+                poner(r, d, 0x1000);
+            }
+            continue;
+        }
         let Some(mhz) = mhz else {
             quitar(r, una, 0x1000);
             continue;
         };
-        let (tono, fraccion) = tono_de_muesca(mhz, s);
-        poner_campo(r, una, 0xff, tono);
-        poner_campo(r, una, 0xc00, fraccion);
-        quitar(r, una, 0x1000);
-        poner(r, una, 0x1000);
-        quitar(r, otra, 0x1000);
+        // A 160 MHz la muesca se mide desde 40 MHz hacia el armónico, y según
+        // el lado del primario va en la segunda.
+        let mut desde = *s;
+        let mut segunda = false;
+        if s.ancho == 3 {
+            let centro = i32::from(s.centro_mhz);
+            let fc = if mhz > centro { centro + 40 } else { centro - 40 };
+            desde.centro_mhz = fc as u16;
+            segunda = (fc > mhz && s.central < s.primario) || (fc < mhz && s.central > s.primario);
+        }
+        let (tono, fraccion) = tono_de_muesca(mhz, &desde);
+        let (puesta, libre) = if segunda { (otra, una) } else { (una, otra) };
+        poner_campo(r, puesta, 0xff, tono);
+        poner_campo(r, puesta, 0xc00, fraccion);
+        quitar(r, puesta, 0x1000);
+        poner(r, puesta, 0x1000);
+        quitar(r, libre, 0x1000);
     }
-    poner(r, 0x49e8, 0x80);
+    // La ayuda a la detección se quita con el primario en los extremos.
+    if matches!(s.lugar, 7 | 8) {
+        quitar(r, 0x49e8, 0x80);
+    } else {
+        poner(r, 0x49e8, 0x80);
+    }
 }
 
 /// En 2,4 GHz la cadena B comparte la entrada con el Bluetooth.
@@ -249,7 +284,18 @@ fn banda_base_de(r: &mut Regs<Bus>, sint: &Sintonizador, s: &Sintonia) -> Result
     espurios(r, s);
     antena_compartida(r, s);
     mascara_de_5_mhz(r, CHIP, s);
-    poner(r, 0x46c0, 1);
+    // A 160 MHz (salvo el primer corte) se dice en qué mitad cae el primario.
+    if s.ancho == 3 && sint.corte != 0 {
+        let alta = u32::from(s.primario > s.central);
+        quitar(r, 0x09d8, 1 << 26);
+        poner_campo(r, 0x2410, 1 << 13, alta);
+        r.poner_campo32(0xd848, 1 << 28, alta);
+    }
+    if s.seis && s.ancho == 3 {
+        quitar(r, 0x46c0, 1);
+    } else {
+        poner(r, 0x46c0, 1);
+    }
     for d in [0x58dc, 0x78dc] {
         poner_campo(r, d, 0xc000_0000, 1);
         poner_campo(r, d, 0xc000_0000, 3);
@@ -280,7 +326,8 @@ fn radio(r: &mut Regs<Bus>, corte: u8, s: &Sintonia) -> Result<(), Fallo> {
     let codigo: u32 = match s.ancho {
         0 => 3,
         1 => 2,
-        _ => 1,
+        2 => 1,
+        _ => 0,
     };
     for cadena in 0..2u8 {
         for dir in [0x18, 0x1_0018] {
@@ -301,10 +348,12 @@ fn radio(r: &mut Regs<Bus>, corte: u8, s: &Sintonia) -> Result<(), Fallo> {
     let filtro = match s.ancho {
         0 => 0x1b,
         1 => 0x13,
-        _ => 0xb,
+        2 => 0xb,
+        _ => 0x3,
     };
+    let amplificador = if s.ancho == 3 { 0 } else { 2 };
     for cadena in 0..2 {
-        for (d, mascara, v) in [(0xee, 0x4, 1), (0x33, 0x1f, 0xa), (0x3f, 0x3f, filtro), (0xee, 0x4, 0), (0x8f, 0x60, 0x2)] {
+        for (d, mascara, v) in [(0xee, 0x4, 1), (0x33, 0x1f, 0xa), (0x3f, 0x3f, filtro), (0xee, 0x4, 0), (0x8f, 0x60, amplificador)] {
             rf_escribir(r, CHIP, cadena, d, mascara, v)?;
         }
     }
