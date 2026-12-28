@@ -12,7 +12,7 @@ use biblioteca::sinc::Mutex;
 use controlador::buses::anfitrion::CanalAnfitrion;
 use controlador::{Avisos, Fallo};
 
-use crate::{mensajes, puntero};
+use crate::{mensajes, puerta, puntero};
 
 /// El aviso al módulo para que mire cuándo tiene que volver a despertar.
 pub const AVISO_CAMBIO: u32 = 1;
@@ -23,6 +23,9 @@ const ACTIVAR: u32 = 1;
 const DESACTIVAR: u32 = 2;
 /// Operaciones de `vmware`.
 const PEDIR: u32 = 1;
+/// Contesta `[1, texto…]` si el anfitrión copió algo nuevo y nada si no.
+const LEER_PORTAPAPELES: u32 = 2;
+const ESCRIBIR_PORTAPAPELES: u32 = 3;
 
 pub struct Compartido {
     modulo: Avisos,
@@ -143,6 +146,19 @@ impl CanalAnfitrion for Mensajeria {
         match operacion {
             // Sin tomar lo compartido: un pedido largo no detiene al puntero.
             PEDIR => mensajes::consultar(carga),
+            // La selección va en varias órdenes seguidas: nadie más en medio.
+            LEER_PORTAPAPELES => {
+                let _c = self.0.tomar();
+                Ok(puerta::leer_seleccion()?.map_or_else(Vec::new, |t| {
+                    let mut r = alloc::vec![1u8];
+                    r.extend_from_slice(&t);
+                    r
+                }))
+            }
+            ESCRIBIR_PORTAPAPELES => {
+                let _c = self.0.tomar();
+                puerta::poner_seleccion(carga).map(|()| Vec::new())
+            }
             _ => Err(Fallo::no_soportado("esa operación en la mensajería de VMware")),
         }
     }

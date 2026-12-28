@@ -1,12 +1,18 @@
 //! La puerta trasera de VMware: seis registros entran y salen (EAX, EBX, ECX,
 //! EDX, ESI, EDI). El núcleo pone el puerto y solo deja pasar estas órdenes.
 
+use alloc::vec::Vec;
+
 use biblioteca as nv;
 use controlador::{Con, Fallo};
 
 pub const MAGIA: u32 = 0x564D_5868;
 pub const MAGIA_GLOBO: u32 = 0x456C_6D6F;
 pub const VERSION: u32 = 10;
+pub const LARGO_SELECCION: u32 = 6;
+pub const TROZO_SELECCION: u32 = 7;
+pub const PONER_LARGO: u32 = 8;
+pub const PONER_TROZO: u32 = 9;
 pub const MENSAJE: u32 = 30;
 pub const HORA_COMPLETA: u32 = 46;
 pub const HORA_CON_ATRASO: u32 = 55;
@@ -33,6 +39,46 @@ pub fn llamar(r: Registros) -> Result<Registros, Fallo> {
 /// Una orden sin más argumentos que su número.
 pub fn orden(numero: u32) -> Result<Registros, Fallo> {
     llamar(Registros { a: MAGIA, b: 0, c: numero, d: 0, si: 0, di: 0 })
+}
+
+/// Lo que mide como mucho un texto del portapapeles en cualquier sentido.
+const MAX_SELECCION: usize = 59 * 1024;
+
+fn con_dato(numero: u32, dato: u32) -> Result<(), Fallo> {
+    llamar(Registros { a: MAGIA, b: dato, c: numero, d: 0, si: 0, di: 0 }).map(drop)
+}
+
+/// El texto nuevo del portapapeles del anfitrión; `None` si no hay (o si no se
+/// comparte). Cada cambio se entrega una sola vez.
+pub fn leer_seleccion() -> Result<Option<Vec<u8>>, Fallo> {
+    // −1 cuando no hay nada nuevo.
+    let largo = orden(LARGO_SELECCION)?.a as i32;
+    let Ok(largo) = usize::try_from(largo) else { return Ok(None) };
+    if largo == 0 || largo > MAX_SELECCION {
+        return Ok(None);
+    }
+    let mut texto = Vec::with_capacity(largo + 4);
+    for _ in 0..largo.div_ceil(4) {
+        texto.extend_from_slice(&orden(TROZO_SELECCION)?.a.to_le_bytes());
+    }
+    texto.truncate(largo);
+    Ok(Some(texto))
+}
+
+/// Deja `texto` en el portapapeles del anfitrión.
+pub fn poner_seleccion(texto: &[u8]) -> Result<(), Fallo> {
+    if texto.len() > MAX_SELECCION {
+        return Err(Fallo::no_soportado("un texto tan largo en el portapapeles"));
+    }
+    con_dato(PONER_LARGO, texto.len() as u32)?;
+    for trozo in texto.chunks(4) {
+        let mut palabra = [0u8; 4];
+        for (d, o) in palabra.iter_mut().zip(trozo) {
+            *d = *o;
+        }
+        con_dato(PONER_TROZO, u32::from_le_bytes(palabra))?;
+    }
+    Ok(())
 }
 
 /// La hora del anfitrión en nanosegundos desde 1970.
