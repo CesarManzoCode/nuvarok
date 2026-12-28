@@ -13,14 +13,16 @@ use core::cell::Cell;
 use core::fmt::Write;
 
 use biblioteca::interfaz::Paquete;
+use codecs_soc::Medios;
+use codecs_soc::maquina::Maquina;
 use controlador::familias::Comun;
 use controlador::familias::sonido::{
-    Destino, Hijo, hijo_soundwire, Enlace, EnlaceDigital, EnlaceI2s, FlujoAbierto, Formato, FormatoI2s, Modo, Novedad, PedidoFlujo, Posicion,
+    CodecSonido, Destino, Hijo, hijo_soundwire, soundwire, Enlace, EnlaceDigital, EnlaceI2s, FlujoAbierto, Formato, FormatoI2s, Modo, Novedad, PedidoFlujo, Posicion,
     Presencia, Punto, Reanudacion, Sentido, TarjetaSonido, TipoPunto,
 };
 use controlador::pci::Dma;
 use controlador::reglas::Identidad;
-use controlador::{Causa, Contexto, Diario, Fallo};
+use controlador::{Avisos, Causa, Contexto, Diario, Fallo, Firmware};
 use soundwire::bus::{PedidoSdw, Suceso};
 
 use crate::acp::Acp;
@@ -64,11 +66,15 @@ pub struct Tarjeta {
     siguiente: u32,
     dormida: bool,
     diario: Diario,
+    /// Para los códecs SoundWire: sus archivos y lo que identifica a la máquina.
+    firmware: Firmware,
+    maquina: Maquina,
 }
 
 impl Tarjeta {
     pub fn nueva(contexto: Contexto) -> Result<Tarjeta, Fallo> {
-        let Contexto { nombre, aparato, identidad, mut diario, .. } = contexto;
+        let Contexto { nombre, aparato, identidad, mut diario, firmware, recursos, .. } = contexto;
+        let maquina = Maquina::de(&recursos).con_sistema(identidad.valores[2] as u16, identidad.valores[3] as u16);
         let mut acp = Acp::abrir(aparato.pci()?, identidad.revision as u8)?;
         diario.anotar(format!("{}, revisión {:#04x}", acp.chip.nombre(), acp.chip.revision));
         acp.encender()?;
@@ -115,6 +121,8 @@ impl Tarjeta {
             siguiente: 1,
             dormida: false,
             diario,
+            firmware,
+            maquina,
         })
     }
 
@@ -318,6 +326,18 @@ impl TarjetaSonido for Tarjeta {
             }
         }
         hijos
+    }
+
+    fn codec_incluido(&mut self, hijo: Hijo, avisos: Avisos) -> Result<Box<dyn CodecSonido>, Fallo> {
+        // El puerto lleva el enlace: ver `sdw::puerto_de`.
+        let enlace = (hijo.puerto >> 4).saturating_sub(1);
+        let medios = Medios {
+            avisos,
+            firmware: self.firmware.clone(),
+            diario: Diario::nuevo(&self.nombre),
+            maquina: self.maquina.en_enlace(enlace as u8),
+        };
+        codecs_soc::codec_soundwire(soundwire(hijo.aparato)?, medios)
     }
 
     fn necesita_sondeo(&self) -> bool {

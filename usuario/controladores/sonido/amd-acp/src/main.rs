@@ -28,7 +28,8 @@ controlador::modulo! {
     nombre: "ctl-sonido-amd-acp",
     familia: Sonido,
     reglas: &[Regla::pci(0x1022, 0x15e2)],
-    firmware: &[],
+    // Lo que piden los códecs SoundWire que la tarjeta trae.
+    firmware: &["cs42l43.bin", "dsm_param.bin", "cirrus/cs35l5*", "cirrus/cs35l6*", "cs35l5*", "cs35l6*"],
     iniciar: iniciar,
 }
 

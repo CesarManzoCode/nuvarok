@@ -28,8 +28,10 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use codec_hda::verbos::{NODO_RAIZ, P_VENDEDOR};
+use codecs_soc::maquina::Maquina;
 use controlador::familias::sonido::{Componente, Sonido};
 use controlador::pci::Registros;
+use controlador::smbios;
 use controlador::{Contexto, Fallo, Regla};
 use hda_comun::{codecs, controlador_hda, enlace, flujo, memoria_dma, registros};
 
@@ -80,6 +82,10 @@ fn iniciar(contexto: Contexto) -> Result<Componente, Fallo> {
     let tabla = recursos.iter().find(|(n, _)| n == "acpi").and_then(|(_, r)| r.acpi_tabla(b"NHLT", 0).ok());
     let eleccion = eleccion::decidir(v[4], tabla.as_deref().map(nhlt::Nhlt::leer).as_ref(), analogico);
     let mut motivo = eleccion.motivo;
+    // El nombre del equipo, para saber de qué máquina es lo que se informa.
+    if let Some(e) = recursos.iter().find(|(n, _)| n == "acpi").and_then(|(_, r)| r.smbios().ok()).map(|b| smbios::leer(&b)) {
+        motivo = format!("{motivo}. Equipo: {} {} (placa {} {})", e.fabricante, e.producto, e.placa_fabricante, e.placa);
+    }
 
     let mut imagen = None;
     let mut ipc = 3;
@@ -125,6 +131,7 @@ fn iniciar(contexto: Contexto) -> Result<Componente, Fallo> {
         imagen,
         nhlt: tabla,
         motivo,
+        maquina: Maquina::de(&recursos).con_sistema(v[2] as u16, v[3] as u16),
     };
     Ok(Componente::Tarjeta(Box::new(tarjeta_dsp::TarjetaDsp::nueva(piezas)?)))
 }

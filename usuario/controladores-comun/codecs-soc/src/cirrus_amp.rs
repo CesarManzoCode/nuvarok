@@ -1,5 +1,6 @@
 //! Cirrus Logic CS35L56 y CS35L63: amplificador con DSP que arranca solo desde
-//! su ROM. Por SoundWire, I²C o SPI; registros y valores de 32 bits.
+//! su ROM y admite el firmware y la calibración de cada máquina (`cirrus_fw`).
+//! Por SoundWire, I²C o SPI; registros y valores de 32 bits.
 
 use alloc::format;
 use alloc::string::String;
@@ -11,6 +12,7 @@ use nv::tiempo::Duracion;
 
 use crate::acceso::Acceso;
 use crate::chip::{A_48K, Admite, CORRIENTES, Chip, DefPunto, Entorno, Escala, i2s, sin_reloj};
+use crate::cirrus_fw::{self, BUZON, Registros};
 
 const DEVID: u32 = 0x0000;
 const REVID: u32 = 0x0004;
@@ -18,8 +20,6 @@ const RELOJ_ASP: u32 = 0x4804;
 const FORMATO_ASP: u32 = 0x4808;
 const HABILITAR_ASP: u32 = 0x4800;
 const PALABRA_ASP: u32 = 0x4840;
-/// Buzón de órdenes al DSP: vuelve a cero cuando la orden se cumplió.
-const BUZON: u32 = 0x1_1020;
 const SONAR: u32 = 0x0b00_0001;
 const PAUSAR: u32 = 0x0b00_0002;
 const ARRANCADO: u32 = 2;
@@ -88,11 +88,8 @@ impl Chip for Cs35l56 {
         // Tras salir del reinicio, el puerto de control tarda un poco.
         nv::hilo::dormir(Duracion::desde_ms(3));
         let revision = a.leer(REVID).con("leer la revisión del amplificador")? & 0xff;
-        let estado = match (self.l63, revision) {
-            (true, _) => 0x0280_3c04,
-            (false, 0xb0) => 0x0280_21e0,
-            (false, _) => 0x0280_3d20,
-        };
+        let mut registros = Registros { l63: self.l63, revision, identidad: 0 };
+        let estado = registros.estado_dsp();
         let mut arrancado = false;
         for _ in 0..250 {
             let v = a.leer(estado)?;
@@ -109,13 +106,12 @@ impl Chip for Cs35l56 {
         if !matches!(id, 0x35_a54 | 0x35_a56 | 0x35_a57 | 0x35_a630 | 0x35_a620) {
             return Err(Fallo::no_soportado(&format!("no es un CS35L56: identidad {:#x}", id)));
         }
+        registros.identidad = id;
+        let nota = cirrus_fw::cargar(a, e, registros)?;
         // El reinicio suave no borra estos dos.
         a.escribir(self.silencio_usuario(), 0)?;
         a.escribir(self.volumen_usuario(), 0)?;
-        e.diario.anotar(format!(
-            "revisión {:#x}; suena con el ajuste de la ROM: el firmware y la calibración de la máquina no se cargan",
-            revision
-        ));
+        e.diario.anotar(format!("revisión {:#x}; {}", revision, nota));
         Ok(())
     }
 

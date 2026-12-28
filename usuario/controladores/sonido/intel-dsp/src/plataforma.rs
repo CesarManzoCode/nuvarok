@@ -104,6 +104,11 @@ pub const FIRMWARE: &[&str] = &[
     "intel/avs-tplg/*.tplg",
     // Los que piden los códecs SoundWire incluidos.
     "cs42l43.bin",
+    "dsm_param.bin",
+    "cirrus/cs35l5*",
+    "cirrus/cs35l6*",
+    "cs35l5*",
+    "cs35l6*",
 ];
 
 impl Plataforma {

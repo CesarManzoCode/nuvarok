@@ -27,6 +27,7 @@ use biblioteca::interfaz::Paquete;
 use codec_hda::verbos::formato_hda;
 use codec_hda::{CodecGenerico, hardware};
 use codecs_soc::Medios;
+use codecs_soc::maquina::Maquina;
 use controlador::familias::Comun;
 use controlador::familias::sonido::{
     CodecSonido, Destino, Enlace, EnlaceDigital, EnlaceI2s, FRECUENCIAS, FlujoAbierto, Formato, FormatoI2s, Hijo, Modo,
@@ -113,6 +114,8 @@ pub struct Piezas {
     /// El firmware del DSP; `None` para quedarse en HD Audio simple.
     pub imagen: Option<Vec<u8>>,
     pub nhlt: Option<Vec<u8>>,
+    /// Lo que identifica a la máquina para los códecs.
+    pub maquina: Maquina,
     /// Por qué se eligió una cosa o la otra.
     pub motivo: String,
 }
@@ -134,6 +137,7 @@ pub struct TarjetaDsp {
     topologia: String,
     version: String,
     nhlt: Option<Vec<u8>>,
+    maquina: Maquina,
     sdw: Option<Sdw>,
     /// Los códecs I²S por los que el servicio preguntó, y si falta mirar la
     /// topología con ellos.
@@ -223,7 +227,7 @@ fn enlace_i2s(c: &ConfigHw, captura: bool) -> EnlaceI2s {
 
 impl TarjetaDsp {
     pub fn nueva(piezas: Piezas) -> Result<TarjetaDsp, Fallo> {
-        let Piezas { ctl, nombre, subsistema, plat, ventana, ipc, firmware, imagen, nhlt, motivo } = piezas;
+        let Piezas { ctl, nombre, subsistema, plat, ventana, ipc, firmware, imagen, nhlt, motivo, maquina } = piezas;
         // Sin la capacidad de proceso o sin un firmware que se entienda no hay
         // DSP, pero el HD Audio sigue por DMA directo: fallar aquí dejaría la
         // máquina muda.
@@ -267,6 +271,7 @@ impl TarjetaDsp {
             topologia: String::new(),
             version,
             nhlt,
+            maquina,
             sdw: None,
             codecs: Mutex::new((Vec::new(), false)),
             vendedores: [0; 15],
@@ -947,7 +952,13 @@ impl TarjetaSonido for TarjetaDsp {
         if hijo.puerto < PUERTO_SDW {
             return Ok(Box::new(CodecGenerico::nuevo(hijo.aparato.hda()?, avisos, &[])?));
         }
-        let medios = Medios { avisos, firmware: self.archivo.clone(), diario: Diario::nuevo(&self.nombre) };
+        let enlace = (hijo.puerto - PUERTO_SDW) / 16;
+        let medios = Medios {
+            avisos,
+            firmware: self.archivo.clone(),
+            diario: Diario::nuevo(&self.nombre),
+            maquina: self.maquina.en_enlace(enlace as u8),
+        };
         codecs_soc::codec_soundwire(soundwire(hijo.aparato)?, medios)
     }
 

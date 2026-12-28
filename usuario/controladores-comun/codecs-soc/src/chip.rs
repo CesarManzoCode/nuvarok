@@ -10,6 +10,7 @@ use controlador::modulo::Diario;
 use controlador::{Fallo, Firmware};
 
 use crate::acceso::Acceso;
+use crate::maquina::Maquina;
 
 /// Lo que el chip recibe además de sus registros.
 pub struct Entorno {
@@ -19,6 +20,7 @@ pub struct Entorno {
     pub ids: Vec<String>,
     /// Cuál es entre los iguales: la dirección I²C o el número único SoundWire.
     pub indice: u8,
+    pub maquina: Maquina,
 }
 
 /// Una salida o entrada de un chip.

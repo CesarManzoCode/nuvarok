@@ -304,6 +304,20 @@ impl Acceso {
             .con(&format!("escribir {:#010x} = {:#x}", registro, valor))
     }
 
+    /// Un registro de la OTP de Cirrus. Por SoundWire hay que pedirlo y
+    /// recogerlo aparte.
+    pub(crate) fn leer_otp(&self, registro: u32) -> Result<u32, Fallo> {
+        let Some(a) = self.soundwire() else { return self.leer(registro) };
+        diferido_libre(a, 0x04, 0)?;
+        a.leer(self.forma.base_sdw.wrapping_add(registro))?;
+        diferido_libre(a, 0x01, 0x01)?;
+        let mut b = [0u8; 4];
+        for (r, x) in (0xd8u32..).zip(b.iter_mut()) {
+            *x = a.leer(r)?;
+        }
+        Ok(u32::from_le_bytes(b))
+    }
+
     /// Cambia los bits de `mascara`.
     pub fn cambiar(&self, registro: u32, mascara: u32, valor: u32) -> Result<(), Fallo> {
         let v = self.leer(registro)?;

@@ -74,6 +74,8 @@ struct Interno {
     flujos: Vec<Option<Flujo>>,
     notas: Vec<String>,
     detenido: bool,
+    /// Sucesos vistos fuera de `atender`, que los entrega en su próxima vuelta.
+    pendientes: Vec<Suceso>,
 }
 
 /// Un bus SoundWire con su maestro. Las copias son el mismo bus.
@@ -192,7 +194,7 @@ impl Interno {
 
 impl Bus {
     pub fn nuevo(maestro: Box<dyn Maestro>) -> Bus {
-        Bus(Arc::new(Mutex::new(Interno { maestro, nodos: Vec::new(), flujos: Vec::new(), notas: Vec::new(), detenido: false })))
+        Bus(Arc::new(Mutex::new(Interno { maestro, nodos: Vec::new(), flujos: Vec::new(), notas: Vec::new(), detenido: false, pendientes: Vec::new() })))
     }
 
     /// Arranca el maestro y enumera. Sin periféricos no es un error.
@@ -219,10 +221,10 @@ impl Bus {
     /// altas y bajas.
     pub fn atender(&self) -> (Vec<Suceso>, Vec<String>) {
         let mut b = self.0.tomar();
-        let mut sucesos = Vec::new();
         if b.detenido {
-            return (sucesos, Vec::new());
+            return (Vec::new(), Vec::new());
         }
+        let mut sucesos = core::mem::take(&mut b.pendientes);
         let s = b.maestro.atender();
         if !s.estados {
             return (sucesos, s.errores);
@@ -461,15 +463,39 @@ struct Aparato {
 }
 
 impl Aparato {
-    fn con_nodo<T>(&self, f: impl FnOnce(&mut Interno) -> Result<T, Fallo>) -> Result<T, Fallo> {
-        let mut b = self.bus.tomar();
-        if !b.nodo(self.p.numero).is_some_and(|n| n.conectado) {
-            return Err(Fallo::ausente(&format!("periférico SoundWire {}", self.p.id.texto())));
+    /// Un periférico que se reinicia (lo pide su códec al cambiarle el
+    /// firmware) se suelta del bus y vuelve como número 0: se le devuelve el
+    /// suyo sin esperar a `atender`. Dice si volvió.
+    fn recuperar(&self, b: &mut Interno) -> bool {
+        let pings = b.maestro.pings();
+        let ausente = pings.get(usize::from(self.p.numero)).copied().unwrap_or_default() == EstadoEsclavo::Ausente;
+        if pings[0] != EstadoEsclavo::Conectado || !ausente {
+            return false;
         }
+        if let Some(n) = b.nodos.iter_mut().find(|n| n.p.numero == self.p.numero) {
+            n.conectado = false;
+        }
+        let mut sucesos = Vec::new();
+        b.enumerar(&mut sucesos);
+        // Quien lo reinició ya sabe que perdió su configuración.
+        let propio = Suceso::Reconectado(self.p);
+        b.pendientes.extend(sucesos.into_iter().filter(|s| *s != propio));
+        b.nodo(self.p.numero).is_some_and(|n| n.conectado)
+    }
+
+    fn con_nodo<T>(&self, mut f: impl FnMut(&mut Interno) -> Result<T, Fallo>) -> Result<T, Fallo> {
+        let mut b = self.bus.tomar();
         if b.detenido {
             return Err(Fallo::nuevo(Causa::Suspendido, "el bus SoundWire tiene el reloj detenido"));
         }
-        f(&mut b)
+        if !b.nodo(self.p.numero).is_some_and(|n| n.conectado) && !self.recuperar(&mut b) {
+            return Err(Fallo::ausente(&format!("periférico SoundWire {}", self.p.id.texto())));
+        }
+        let r = f(&mut b);
+        if r.is_err() && self.recuperar(&mut b) {
+            return f(&mut b);
+        }
+        r
     }
 }
 

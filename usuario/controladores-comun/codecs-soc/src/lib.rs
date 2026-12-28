@@ -12,6 +12,7 @@ extern crate alloc;
 
 pub mod acceso;
 pub mod chip;
+pub mod maquina;
 pub mod motor;
 
 use alloc::boxed::Box;
@@ -19,6 +20,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use controlador::buses::acpi::Valor;
 use controlador::buses::i2c::AparatoI2c;
 use controlador::buses::spi::AparatoSpi;
 use controlador::familias::sonido::{AparatoSoundWire, CodecSonido};
@@ -27,12 +29,14 @@ use controlador::{Avisos, Fallo, Firmware, Identidad};
 
 use acceso::{Acceso, Forma, Via};
 use chip::{Chip, Entorno};
+use maquina::Maquina;
 
 /// Lo que se le pasa a un códec además de sus registros.
 pub struct Medios {
     pub avisos: Avisos,
     pub firmware: Firmware,
     pub diario: Diario,
+    pub maquina: Maquina,
 }
 
 /// Un chip reconocido: cómo son sus registros y cómo se maneja.
@@ -54,12 +58,18 @@ fn armar(r: Reconocido, via: Via, ids: Vec<String>, indice: u8, medios: Medios) 
         Some(reinicio) => Acceso::nueve_bits(via, reinicio),
         None => Acceso::nuevo(via, r.forma),
     };
-    let entorno = Entorno { firmware: medios.firmware, diario: medios.diario, ids, indice };
+    let entorno = Entorno { firmware: medios.firmware, diario: medios.diario, ids, indice, maquina: medios.maquina };
     Ok(Box::new(motor::Codec::nuevo(r.chip, acceso, entorno, medios.avisos)?))
 }
 
 /// El códec de un aparato I²C elegido por sus nombres ACPI.
-pub fn codec_i2c(aparato: Box<dyn AparatoI2c>, identidad: &Identidad, medios: Medios) -> Result<Box<dyn CodecSonido>, Fallo> {
+pub fn codec_i2c(aparato: Box<dyn AparatoI2c>, identidad: &Identidad, mut medios: Medios) -> Result<Box<dyn CodecSonido>, Fallo> {
+    // Sin tarjeta que lo diga, el subsistema de la placa es su `_SUB`.
+    if medios.maquina.sistema.is_none()
+        && let Some(Ok(Valor::Texto(s))) = aparato.acpi().map(|a| a.evaluar("_SUB", &[]))
+    {
+        medios.maquina.sistema = Some(s);
+    }
     let ids = identidad.textos.clone();
     let direccion = aparato.direccion();
     let r = ids
@@ -105,6 +115,8 @@ mod catalogo;
 mod cs42l42;
 mod cs42l43;
 mod cirrus_amp;
+mod cirrus_fw;
+mod cs_dsp;
 mod dialog;
 mod everest;
 mod maxim;
