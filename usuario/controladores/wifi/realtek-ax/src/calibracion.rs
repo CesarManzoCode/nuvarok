@@ -368,8 +368,17 @@ fn continua_de_radio(r: &mut Regs<Bus>, chip: Chip) -> Result<(), Fallo> {
 pub fn ajustar_ganancia(r: &mut Regs<Bus>, chip: Chip, corte: u8, ancho: u8, senal: Option<i8>) {
     // La escala es la señal más 110; sin enlace vale 22.
     let senal = senal.map_or(22, |dbm| (i32::from(dbm) + 110).clamp(0, 110));
-    let descuento = 16 + 7 + 3 * i32::from(ancho.min(2));
+    // Los 802.11ax descuentan además 7 por su filtro de banda lateral.
+    let descuento = 16 + if chip.es_be() { 0 } else { 7 } + 3 * i32::from(ancho.min(3));
     let umbral = (senal.clamp(8 + descuento, 70 + descuento) - descuento - 8) >> 1;
+    let cck = (senal - descuento).max(-18) - 110;
+    if chip.es_be() {
+        r.poner_campo32(0x2_6a74, 0x07c0, umbral as u32);
+        r.poner32(0x2_6a74, 1 << 30);
+        r.poner32(0x2_6718, 1 << 30);
+        r.poner_campo32(0x2_6708, 0xff00_0000, cck as u32 & 0xff);
+        return;
+    }
     let (registro, activar) =
         if matches!(chip, Chip::R8852a | Chip::R8852c) { (0x481c, 1 << 29) } else { (0x4860, 1 << 30) };
     poner_campo(r, registro, 0x07c0, umbral as u32);
@@ -382,7 +391,6 @@ pub fn ajustar_ganancia(r: &mut Regs<Bus>, chip: Chip, corte: u8, ancho: u8, sen
         _ => true,
     };
     if con_cck {
-        let cck = (senal - descuento).max(-18) - 110;
         poner(r, 0x4b74, 1 << 30);
         poner_campo(r, 0x4b64, 0xff00_0000, cck as u32 & 0xff);
     }

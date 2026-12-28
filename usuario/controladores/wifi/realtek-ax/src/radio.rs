@@ -685,8 +685,7 @@ impl ControladorWifi for Radio {
         if let Err(f) = self.en_red(|c, fw, _| c.revisar(fw)) {
             self.anotar(format!("revisar la red: {}", f.texto));
         }
-        // Los 802.11be llevan estos seguimientos en el firmware.
-        if self.encendido.is_some() && !self.recorriendo && !self.par.chip.es_be() {
+        if self.encendido.is_some() && !self.recorriendo {
             let ancho = self.medio().ancho;
             calibracion::ajustar_ganancia(&mut self.regs, self.par.chip, self.corte, ancho, self.conexion.mas_debil());
             if let Some(curva) = &self.predistorsion
