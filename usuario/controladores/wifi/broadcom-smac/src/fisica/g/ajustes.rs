@@ -40,7 +40,7 @@ impl FisicaG {
             for (i, v) in tablas::FRECUENCIA_FINA.into_iter().enumerate() {
                 self.tabla_ofdm(d, FRECUENCIA, i as u16, v);
             }
-            self.ruido(d);
+            self.tabla_de_ruido(d);
             for (i, v) in tablas::ROTOR.into_iter().enumerate() {
                 self.tabla_ofdm_32(d, ROTOR, i as u16, v);
             }
@@ -56,7 +56,7 @@ impl FisicaG {
             for i in 0..64 {
                 self.tabla_ofdm(d, RSSI, i, i);
             }
-            self.ruido(d);
+            self.tabla_de_ruido(d);
             self.escala_de_ruido(d);
             for (i, v) in tablas::SIGMA_2.into_iter().enumerate() {
                 self.tabla_ofdm(d, SIGMA, i as u16, v);
@@ -95,7 +95,7 @@ impl FisicaG {
         }
     }
 
-    fn ruido(&mut self, d: &D11) {
+    fn tabla_de_ruido(&mut self, d: &D11) {
         let t = if self.rev == 1 { tablas::RUIDO_1 } else { tablas::RUIDO_2 };
         for (i, v) in t.into_iter().enumerate() {
             self.tabla_ofdm(d, AGC2, i as u16, v);

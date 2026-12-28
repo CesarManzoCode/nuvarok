@@ -17,7 +17,8 @@ use controlador::familias::sonido::{
 };
 use controlador::familias::Comun;
 use controlador::pci::Coherente;
-use controlador::{Causa, Contexto, Diario, Fallo};
+use controlador::modulo::Diario;
+use controlador::{Causa, Contexto, Fallo};
 use sof::bytes::Escritor;
 use sof::ipc3;
 use sof::motor::{Anfitrion, Dai, Dai3, FormatoPcm, Motor, Plataforma, tipo_dai};
