@@ -113,7 +113,7 @@ fn juego_1_en_uso(mmio: &Mmio) -> bool {
 
 /// Copia los tiempos en uso al otro juego del árbitro y pasa a él: así el
 /// juego libre puede recibir los de cada nivel sin tocar la memoria en marcha.
-fn pasar_de_juego(mmio: &Mmio, al_1: bool) {
+pub(in crate::energia) fn pasar_de_juego(mmio: &Mmio, al_1: bool) {
     if juego_1_en_uso(mmio) == al_1 {
         return;
     }

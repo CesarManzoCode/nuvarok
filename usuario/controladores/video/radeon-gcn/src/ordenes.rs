@@ -82,6 +82,18 @@ pub mod accion_tx {
 /// Parámetros de una orden, como bytes.
 type Parametros = [u8; 32];
 
+/// Lo que el BIOS contesta para el PLL de memoria.
+#[derive(Clone, Copy, Debug)]
+pub struct PllDeMemoria {
+    pub clkf: u16,
+    pub clkfrac: u16,
+    pub vco_mode: u8,
+    pub post_div: u8,
+    pub yclk_sel: bool,
+    pub dll_speed: u8,
+    pub bwcntl: u8,
+}
+
 /// El intérprete con lo que necesita para ejecutar.
 pub struct Ordenes {
     atom: Atom,
@@ -373,6 +385,33 @@ impl Ordenes {
         p[..4].copy_from_slice(&(khz10 & 0x00ff_ffff).to_le_bytes());
         self.ejecutar(regs, PLL_DE_MEMORIA, &mut p)?;
         Ok(p[3])
+    }
+
+    /// Los divisores del PLL de memoria de Southern y Sea Islands con tarjeta
+    /// (`ComputeMemoryClockParam`, formato 2.1), en decenas de kHz. `estrobo`
+    /// pide el modo de relojes bajos.
+    pub fn pll_de_memoria(&mut self, regs: &Mmio, khz10: u32, estrobo: bool) -> Result<PllDeMemoria, Fallo> {
+        let (formato, revision) = self.revision(PLL_DE_MEMORIA, "PLL de la memoria")?;
+        if (formato, revision) != (2, 1) {
+            return Err(Fallo::nuevo(
+                Causa::NoSoportado,
+                format!("el BIOS de video trae «PLL de la memoria» en el formato {formato}.{revision}, sin soporte"),
+            ));
+        }
+        let mut p = [0u8; 32];
+        p[..4].copy_from_slice(&(khz10 & 0x00ff_ffff).to_le_bytes());
+        p[6] = u8::from(estrobo);
+        self.ejecutar(regs, PLL_DE_MEMORIA, &mut p)?;
+        let banderas = p[6];
+        Ok(PllDeMemoria {
+            clkfrac: u16::from_le_bytes([p[0], p[1]]),
+            clkf: u16::from_le_bytes([p[2], p[3]]),
+            dll_speed: p[4],
+            post_div: p[5],
+            bwcntl: p[7],
+            vco_mode: banderas & 3,
+            yclk_sel: banderas & 4 != 0,
+        })
     }
 
     /// Como `voltaje_de_fuga_por_reloj` en Tonga y Fiji, que contestan en

@@ -166,23 +166,23 @@ fn corta(e: atom::Falla) -> Fallo {
     Fallo::protocolo(format!("BIOS de video: {}", e.texto))
 }
 
-struct Lector<'a>(Imagen<'a>, &'static str);
+pub(in crate::energia) struct Lector<'a>(Imagen<'a>, &'static str);
 
 impl<'a> Lector<'a> {
-    fn de(atom: &'a Atom, indice: usize, nombre: &'static str) -> Result<(Lector<'a>, usize), Fallo> {
+    pub(in crate::energia) fn de(atom: &'a Atom, indice: usize, nombre: &'static str) -> Result<(Lector<'a>, usize), Fallo> {
         let t = atom.tabla_datos(indice).map_err(corta)?;
         Ok((Lector(Imagen(t.bytes), nombre), t.bytes.len()))
     }
 
-    fn u8(&self, en: usize) -> Result<u8, Fallo> {
+    pub(in crate::energia) fn u8(&self, en: usize) -> Result<u8, Fallo> {
         self.0.u8(en).map_err(corta)
     }
 
-    fn u16(&self, en: usize) -> Result<u16, Fallo> {
+    pub(in crate::energia) fn u16(&self, en: usize) -> Result<u16, Fallo> {
         self.0.u16(en).map_err(corta)
     }
 
-    fn u32(&self, en: usize) -> Result<u32, Fallo> {
+    pub(in crate::energia) fn u32(&self, en: usize) -> Result<u32, Fallo> {
         self.0.u32(en).map_err(corta)
     }
 
@@ -224,7 +224,7 @@ fn hasta(mv: u16, maximo: u16, que: &str) -> Result<u16, Fallo> {
 }
 
 /// El objeto de `VoltageObjectInfo` de un tipo y un modo: su desplazamiento.
-fn objeto(l: &Lector<'_>, largo: usize, tipo: u8, modo: u8) -> Result<Option<usize>, Fallo> {
+pub(in crate::energia) fn objeto(l: &Lector<'_>, largo: usize, tipo: u8, modo: u8) -> Result<Option<usize>, Fallo> {
     let mut en = 4;
     while en + 4 <= largo {
         let tam = usize::from(l.u16(en + 2)?);
@@ -263,7 +263,7 @@ fn control(l: &Lector<'_>, largo: usize, tipo: u8, preferido: u8) -> Result<Cont
     Ok(Control::Fijo)
 }
 
-fn pata(atom: &Atom, id: u8) -> Option<u8> {
+pub(in crate::energia) fn pata(atom: &Atom, id: u8) -> Option<u8> {
     let (l, largo) = Lector::de(atom, GPIO_PIN_LUT, "GPIO_Pin_LUT").ok()?;
     (4..largo.saturating_sub(3)).step_by(4).find_map(|en| {
         (l.u8(en + 3).ok()? == id).then(|| l.u8(en + 2).ok()).flatten().filter(|&bit| bit < 32)
