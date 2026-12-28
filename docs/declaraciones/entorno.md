@@ -32,6 +32,8 @@ el servicio y quien lo usa los toman de este crate.
   contrato y cliente de cada uno.
 - `pantallas`: las preferencias de cada monitor (`pantalla.monitores`) y lo que `sistema` cuenta
   de los que hay (`orden::PANTALLAS`); 2026-12-26, escrito, sin compilar ni probar.
+- `bloqueo`: lo que `sistema` dice al escritorio (sesión bloqueada o abierta, y
+  las acciones de las teclas que él no ve).
 - `terminal`: el canal entre una terminal y su programa (texto con secuencias de
   xterm hacia la terminal; teclas, tamaño, ratón, foco, pegado y respuestas
   hacia el programa, los últimos solo si los pidió).

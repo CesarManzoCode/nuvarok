@@ -86,8 +86,8 @@ fn cbc_descifrar(aes: &Aes, iv: [u8; 16], datos: &mut [u8]) {
 }
 
 /// El secreto compartido de un intercambio y nuestra clave pública.
-struct Secreto {
-    protocolo: u8,
+pub(crate) struct Secreto {
+    pub(crate) protocolo: u8,
     /// Protocolo 1: 32 bytes. Protocolo 2: la de HMAC y la de AES.
     clave: Vec<u8>,
     publica: Vec<u8>,
@@ -106,7 +106,7 @@ impl Secreto {
     }
 
     /// `datos` mide un múltiplo de 16.
-    fn cifrar(&self, datos: &[u8]) -> Result<Vec<u8>, Fallo> {
+    pub(crate) fn cifrar(&self, datos: &[u8]) -> Result<Vec<u8>, Fallo> {
         let mut iv = [0u8; 16];
         let mut salida = datos.to_vec();
         if self.protocolo == 2 {
@@ -119,7 +119,7 @@ impl Secreto {
         Ok(salida)
     }
 
-    fn descifrar(&self, datos: &[u8]) -> Result<Vec<u8>, Fallo> {
+    pub(crate) fn descifrar(&self, datos: &[u8]) -> Result<Vec<u8>, Fallo> {
         let mal = || Fallo::protocolo("la llave mandó un cifrado de mal tamaño");
         let (iv, cifrado) = if self.protocolo == 2 {
             let (iv, r) = datos.split_first_chunk::<16>().ok_or_else(mal)?;
@@ -135,12 +135,12 @@ impl Secreto {
         Ok(claro)
     }
 
-    fn autenticar(&self, mensaje: &[u8]) -> Vec<u8> {
+    pub(crate) fn autenticar(&self, mensaje: &[u8]) -> Vec<u8> {
         autenticar(self.protocolo, &self.clave, mensaje)
     }
 
     /// Nuestra clave como COSE_Key.
-    fn cose(&self) -> Valor {
+    pub(crate) fn cose(&self) -> Valor {
         let (x, y) = self.publica.get(1..65).map_or((&[][..], &[][..]), |p| p.split_at(32));
         Valor::Mapa(alloc::vec![
             (Valor::Entero(1), Valor::Entero(2)),
@@ -153,7 +153,7 @@ impl Secreto {
 }
 
 /// El protocolo PIN/UV que prefiere la llave de los que aquí se hablan.
-fn protocolo(info: &Informacion) -> u8 {
+pub(crate) fn protocolo(info: &Informacion) -> u8 {
     info.protocolos_pin.iter().find_map(|&p| u8::try_from(p).ok().filter(|p| matches!(p, 1 | 2))).unwrap_or(1)
 }
 
@@ -164,7 +164,7 @@ fn sub(llave: &dyn LlaveFido, protocolo: u8, suborden: i64, mut mas: Vec<(i64, O
 }
 
 /// Acuerda una clave con la llave (ECDH P-256).
-fn acordar(llave: &dyn LlaveFido, p: u8) -> Result<Secreto, Fallo> {
+pub(crate) fn acordar(llave: &dyn LlaveFido, p: u8) -> Result<Secreto, Fallo> {
     let r = sub(llave, p, CLAVE, Vec::new(), PLAZO_MS)?;
     let suya = r.clave(1).ok_or_else(|| Fallo::protocolo("la llave no mandó su clave"))?;
     let (Some(x), Some(y)) = (suya.clave(-2).and_then(Valor::como_bytes), suya.clave(-3).and_then(Valor::como_bytes)) else {

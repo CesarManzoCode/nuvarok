@@ -15,28 +15,30 @@ zonas_protegidas: []
 
 Llaves FIDO: CTAPHID sobre los reportes HID (canal, mensajes repartidos, KEEPALIVE, CANCEL,
 errores). Lo que va dentro lo arma [fido2](fido2.md) en el programa.
-- Una regla por llave conocida (fabricante y producto) sobre su interfaz 3/0/0, y al arrancar
-  se exige el uso HID `F1D0:0001` en el descriptor de reporte.
+- Toma cualquier llave, sea de quien sea: `usb` lee el descriptor de reporte de cada interfaz
+  HID y anota en su identidad la página de uso común; la regla `Regla::usb_hid_fido()` elige la
+  página `F1D0` (el mismo mecanismo que el concentrador de sensores). Al arrancar se exige además
+  el uso `F1D0:0001`.
 - Cada KEEPALIVE se avisa a quien lo pida; una transacción a la vez; `cancelar` desde
   cualquier hilo.
 
 Investigación: [I-109](../investigacion/externa/I-109.md).
 
 ## Se toca libremente
-La lista de llaves (`llaves.rs`).
+Los mensajes y los plazos.
 
 ## No tocar sin revisar
 Ninguna zona protegida.
 
 ## Dónde tener más cuidado
 - Lo que se copia de un cerrojo para pasarlo a quien lo vuelve a tomar va en su propio `let` (E-393).
-- La publicación USB no dice el uso HID: no hay regla para «cualquier llave FIDO» sin
-  quitarle las demás HID a `hid-usb`. La solución general es que `usb` publique el uso.
+- La elección por uso depende de que `usb` pueda leer el descriptor de reporte al publicar; si
+  no puede, lo dice y la llave queda para `hid-usb`.
 - Necesita que `usb` deje libres las HID que no son teclado ni ratón de arranque.
 
 ### Lo que falta
 - Nada se compiló ni se probó.
-- Las llaves que no estén en la lista.
+- Una llave cuya interfaz HID mezcle colecciones de otras páginas (no se conoce ninguna).
 - CTAPHID por NFC o Bluetooth.
 
 ## Pruebas

@@ -46,6 +46,8 @@ pub mod recibe {
     pub const ENERGIA: &str = "politica-energia";
     /// Conexión con `disco` que puede escribir.
     pub const DISCO: &str = "disco";
+    /// Conexión con `capas` que puede escribir; solo la recibe `ancla`.
+    pub const CAPAS: &str = "capas";
     /// Canal con un solo mensaje: el disco de arranque, USB o interno, como lo
     /// da `archivos::discos::Origen::numeros` (`u32` clase y `u32` número).
     pub const ARRANQUE: &str = "arranque";
@@ -82,14 +84,19 @@ pub mod orden {
     pub const INSTALADO: u32 = 8;
     /// Entra al escritorio; contesta en cuanto lo lanza.
     pub const ESCRITORIO: u32 = 9;
-    /// Texto nombre (`sesion::LINUX`, `sesion::DISTRIBUCIONES`, `sesion::WIFI`, `sesion::MODEM` o `sesion::IMPRESION`) →
-    /// otra conexión, levantando el servicio si es de los de Linux y murió. Al instalador, una vez
+    /// Texto nombre (`sesion::LINUX`, `sesion::DISTRIBUCIONES`, `sesion::WIFI`, `sesion::MODEM`, `sesion::IMPRESION`
+    /// o `sesion::BUSES`) →
+    /// otra conexión. `sesion::BUSES_ENTERO`, `sesion::MODEM_ENTERO` y
+    /// `sesion::RED` solo se dan con el super sudo de la sesión levantado y se
+    /// cierran al dejar de estarlo. Contesta levantando el servicio si es de los de Linux y murió. Al instalador, una vez
     /// hecho `INSTALADO`, `sesion::ANCLA` y `sesion::DISTRIBUCIONES` de la
     /// sesión recién creada; desde que las pide se espera a que termine.
     pub const CANAL: u32 = 10;
     /// → `pantallas::Equipo`: las gráficas y los monitores que hay. Lee cada
     /// monitor: tarda decenas de milisegundos.
     pub const PANTALLAS: u32 = 11;
+    /// Bloquea la sesión que está a la vista.
+    pub const BLOQUEAR: u32 = 12;
 }
 
 pub mod energia {
@@ -215,6 +222,10 @@ impl Sistema {
     /// Lo pedido con `pedir_estado`; `None` si todavía no llegó.
     pub fn mirar_estado(&self, p: &Pendiente) -> Option<R<Estado>> {
         Some(self.0.mirar(p)?.and_then(|v| Ok(Estado::leer(&mut v.lector())?)))
+    }
+
+    pub fn bloquear(&self) -> R<()> {
+        self.0.orden(orden::BLOQUEAR).map(drop)
     }
 
     pub fn pantallas(&self) -> R<Equipo> {

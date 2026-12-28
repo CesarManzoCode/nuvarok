@@ -5,6 +5,9 @@
 mod cable;
 mod gestor;
 mod seleccion;
+mod xim;
+
+pub use xim::NOMBRE as METODO_DE_ENTRADA;
 
 use alloc::format;
 use alloc::string::String;
@@ -242,17 +245,20 @@ impl Servidor {
     }
 
     /// Lo que el escritorio dice de una ventana de X, además de lo común.
-    pub fn suceso_x11(&mut self, c: &mut Cliente, ventana: usize, suceso: &Suceso) {
+    /// `true` si ya quedó atendido.
+    pub fn suceso_x11(&mut self, c: &mut Cliente, ventana: usize, suceso: &Suceso) -> bool {
         if !self.es_xwayland(c.id) {
-            return;
+            return false;
         }
-        let Some(mut x) = self.x11.take() else { return };
+        let Some(mut x) = self.x11.take() else { return false };
+        let mut atendido = false;
         if let Some(m) = &mut x.marcha
             && let Some(v) = self.ventanas.get(ventana)
         {
             let superficie = v.superficie;
-            m.gestor.suceso_del_escritorio(self, superficie, suceso);
+            atendido = m.gestor.suceso_del_escritorio(self, superficie, suceso);
         }
         self.x11 = Some(x);
+        atendido
     }
 }

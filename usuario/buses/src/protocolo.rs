@@ -19,10 +19,13 @@ pub mod operacion {
     /// Una orden: `<familia> <orden…>`; `<familia> ayuda` las lista.
     pub const ORDEN: u32 = 2;
     /// Otra conexión: el canal va adjunto. Con clases de periférico en el texto
-    /// (`serie fido`), la nueva queda limitada a ellas.
+    /// (`serie fido`), la nueva queda limitada a ellas; con `=N`, lleva la
+    /// marca N y se le puede quitar (`REVOCAR`). Las que salen de ella heredan
+    /// las dos cosas.
     pub const CONECTAR: u32 = 3;
     /// Una conexión con el protocolo propio de una familia: su nombre y el canal
-    /// adjunto.
+    /// adjunto. Tras el nombre pueden ir `limitada` (sin lo que la familia
+    /// reserva) y `=N`.
     pub const CONECTAR_FAMILIA: u32 = 4;
     /// Los periféricos que hay, uno por línea (`periferico::Entrada`).
     pub const PERIFERICOS: u32 = 5;
@@ -36,10 +39,42 @@ pub mod operacion {
     /// Dónde guarda lo suyo una familia: su nombre y un canal con `archivos`
     /// adjunto.
     pub const ALMACEN: u32 = 9;
+    /// Una conexión con `plataforma` que puede manejar las huellas, con el canal
+    /// adjunto. Solo se atiende por la primera conexión con el servicio: es para
+    /// `usuarios`.
+    pub const CONECTAR_HUELLA: u32 = 10;
+    /// Cierra las conexiones con la marca que dice el texto, también las de las
+    /// familias. No la puede pedir una conexión limitada ni marcada.
+    pub const REVOCAR: u32 = 11;
+}
+
+/// Saca de las palabras de `texto` la marca (`=N`): lo demás y ella.
+pub(crate) fn sin_marca(texto: &str) -> Result<(String, Option<u32>), Error> {
+    let (mut resto, mut marca) = (String::new(), None);
+    for p in texto.split_whitespace() {
+        match p.strip_prefix('=') {
+            Some(n) => marca = Some(n.parse().map_err(|_| Error::ArgumentoInvalido)?),
+            None => {
+                resto.push_str(p);
+                resto.push(' ');
+            }
+        }
+    }
+    Ok((resto, marca))
 }
 
 /// Bytes de texto de una respuesta como mucho.
 pub const MAX_TEXTO: usize = 32 * 1024;
+
+/// Una petición escrita sin esperar respuesta, para quien guarda la primera
+/// conexión y no puede quedarse esperando (`sistema`): sin número de
+/// transacción, la operación y su texto.
+pub fn sin_esperar(operacion: u32, texto: &str) -> Vec<u8> {
+    let mut b = 0u32.to_le_bytes().to_vec();
+    b.extend_from_slice(&operacion.to_le_bytes());
+    b.extend_from_slice(texto.as_bytes());
+    b
+}
 
 /// Las órdenes esperan al aparato.
 const PLAZO: Duracion = Duracion::desde_s(20);

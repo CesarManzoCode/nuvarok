@@ -16,6 +16,7 @@ pub enum Clic {
     Espacio(usize),
     Lanzador,
     Menu,
+    Bluetooth,
     Wifi,
     Movil,
 }
@@ -71,6 +72,8 @@ pub struct DatosBarra<'a> {
     pub wifi: Option<Senal>,
     /// Lo que se dice del módem celular, si hay uno.
     pub movil: Option<&'a str>,
+    /// El rótulo de Bluetooth; `None` si no hay o está apagado.
+    pub bluetooth: Option<&'a str>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -127,6 +130,9 @@ pub fn armar_barra(estilo: &Estilo, rect: Rect, datos: &DatosBarra<'_>) -> Barra
     let mut derecha = Vec::new();
     if datos.levantado {
         derecha.push(rotulo(String::from("super"), None, Clase::Activo, Icono::Ninguno));
+    }
+    if let Some(t) = datos.bluetooth {
+        derecha.push(rotulo(String::from(t), Some(Clic::Bluetooth), Clase::Texto, Icono::Ninguno));
     }
     for (i, p) in estilo.partes.iter().enumerate() {
         let va_izquierda = corte.map_or(*p == Parte::Espacios, |c| i < c);

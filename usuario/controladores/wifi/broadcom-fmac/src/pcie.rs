@@ -627,21 +627,21 @@ impl Pcie {
 }
 
 impl Transporte for Pcie {
-    fn orden(&mut self, orden: u32, _escribir: bool, datos: &[u8], respuesta: usize) -> Result<Vec<u8>, Fallo> {
+    fn orden(&mut self, interfaz: u8, orden: u32, _escribir: bool, datos: &[u8], respuesta: usize) -> Result<Vec<u8>, Fallo> {
         if self.detenido {
             return Err(Fallo::nuevo(Causa::Ausente, "el firmware está detenido"));
         }
         let anillos = self.anillos.as_mut().ok_or_else(|| Fallo::nuevo(Causa::Ausente, "el firmware no está cargado"))?;
-        let r = anillos.orden(&self.chapa, orden, datos, respuesta, &mut self.pendiente);
+        let r = anillos.orden(&self.chapa, interfaz, orden, datos, respuesta, &mut self.pendiente);
         if !self.pendiente.vacio() {
             let _ = self.avisos.avisar(AVISO_PENDIENTE, [0; 4]);
         }
         r
     }
 
-    fn transmitir(&mut self, trama: &[u8], prioridad: u8, marca: u32) -> Result<(), ErrorTx> {
+    fn transmitir(&mut self, interfaz: u8, trama: &[u8], prioridad: u8, marca: u32) -> Result<(), ErrorTx> {
         match &mut self.anillos {
-            Some(a) if !self.detenido => a.transmitir(&self.chapa, trama, prioridad, marca),
+            Some(a) if !self.detenido => a.transmitir(&self.chapa, interfaz, trama, prioridad, marca),
             _ => Err(ErrorTx::Ausente),
         }
     }
@@ -671,16 +671,24 @@ impl Transporte for Pcie {
         }
     }
 
-    fn modo_punto(&mut self, si: bool) {
+    fn sondear(&mut self, salida: &mut Recogido) {
+        self.revisar(salida);
+    }
+
+    fn modo_punto(&mut self, interfaz: u8, si: bool) {
         if let Some(a) = &mut self.anillos {
-            a.modo_punto(si);
+            a.modo_punto(interfaz, si);
         }
     }
 
-    fn soltar_destinos(&mut self) {
+    fn soltar_destinos(&mut self, interfaz: Option<u8>) {
         if let Some(a) = &mut self.anillos {
-            a.soltar_flujos(&self.chapa, None);
+            a.soltar_flujos(&self.chapa, interfaz);
         }
+    }
+
+    fn da_monitor(&self) -> bool {
+        true
     }
 
     fn clm(&mut self) -> Option<(String, Vec<u8>)> {

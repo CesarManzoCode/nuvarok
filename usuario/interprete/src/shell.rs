@@ -44,8 +44,6 @@ pub struct Shell {
     pub ancla: Ancla,
     pub configuracion: Configuracion,
     pub sistema: Sistema,
-    /// La conexión con `red`, si `sistema` la dio.
-    pub red: Option<red::cliente::Cliente>,
     /// Faltan si esa pieza no corre; se piden otra vez a `sistema` al usarlas.
     pub linux: Option<Linux>,
     pub distribuciones: Option<Distribuciones>,
@@ -83,7 +81,6 @@ impl Shell {
             ancla: s.ancla,
             configuracion: s.configuracion,
             sistema: s.sistema,
-            red: None,
             linux: s.linux,
             distribuciones: s.distribuciones,
             escritorio: s.escritorio,
@@ -277,8 +274,7 @@ impl Shell {
         {
             palabras = &palabras[1..];
             if self.ancla.estado().map_err(|f| format!("super-sudo: {}", f))?.levantadas != proteccion::TODAS {
-                let clave = self.consola.clave("clave del super sudo: ")?;
-                self.ancla.levantar(proteccion::TODAS, 0, &clave.0).map_err(|f| format!("super-sudo: {}", f))?;
+                self.levantar_llave(proteccion::TODAS, 0).map_err(|t| format!("super-sudo: {}", t))?;
                 bajar = true;
                 self.refrescar_llave();
             }

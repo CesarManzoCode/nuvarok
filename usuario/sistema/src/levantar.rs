@@ -16,7 +16,7 @@ use entorno::ancla::{self, Ancla};
 use entorno::codec::Escritor;
 use entorno::configuracion::{self, Configuracion};
 use entorno::{distribuciones, sesion, sistema};
-use nv::interfaz::senales;
+use nv::interfaz::{TipoRecurso, senales};
 use nv::tiempo::{Duracion, plazo_en};
 use nv::{Canal, Grupo, Proceso};
 
@@ -58,6 +58,9 @@ pub struct Maquina {
     /// La primera conexión con `usuarios`, sin sesión.
     pub usuarios: Option<usuarios::Cliente>,
     pub ancla: Option<Ancla>,
+    /// El servicio que arma volúmenes con varios discos. Va en su propio grupo:
+    /// termina después de que se desmonte lo suyo.
+    pub capas: Option<(capas::Cliente, Proceso, Grupo)>,
     pub configuracion: Option<Configuracion>,
     /// La primera conexión con `distribuciones` y su proceso. No es de los tres
     /// de arriba: si cae, no se cierra nada y se vuelve a levantar al usarla.
@@ -116,6 +119,7 @@ fn conexiones_de_discos(base: &Base) -> Result<discos::Discos, String> {
     Ok(discos::Discos {
         usb: base.usb.as_ref().map(|c| c.conectar()).transpose().map_err(|e| otra("usb", e))?,
         internos: base.disco.as_ref().map(|c| c.conectar(false)).transpose().map_err(|e| otra("disco", e))?,
+        armados: None,
     })
 }
 
@@ -276,12 +280,27 @@ pub fn sesion_dueno(
 
 fn lanzar_usuarios(base: &Base, grupo: &Grupo, archivos: &archivos::Cliente) -> Result<(usuarios::Cliente, Proceso), String> {
     let (nuestro, suyo) = base::par()?;
-    let entregas = vec![
+    let mut entregas = vec![
         base::entrega(suyo, usuarios::NOMBRE_CANAL),
         base::entrega(conexion_archivos(archivos)?, usuarios::NOMBRE_ARCHIVOS),
     ];
+    // Sin ella `usuarios` corre igual, sin huella.
+    if let Some(b) = &base.buses {
+        match base::conectar_huellas(b) {
+            Ok(c) => entregas.push(base::entrega(c, usuarios::NOMBRE_PLATAFORMA)),
+            Err(t) => nv::println!("sistema: usuarios corre sin huella: {}", t),
+        }
+    }
     let l = base.lanzar(grupo, "usuarios.elf", entregas)?;
     Ok((usuarios::Cliente::nuevo(nuestro).con_plazo(ESPERA), l.proceso))
+}
+
+fn lanzar_capas(base: &Base) -> Result<(capas::Cliente, Proceso, Grupo), String> {
+    let grupo = base.grupo_hijo()?;
+    let (nuestro, suyo) = base::par()?;
+    let entregas = vec![base::entrega(suyo, capas::NOMBRE_CANAL), base.entrega_recurso(TipoRecurso::Energia, nv::energia::NOMBRE_ENTREGA)?];
+    let l = base.lanzar(&grupo, "capas.elf", entregas)?;
+    Ok((capas::Cliente::nuevo(nuestro), l.proceso, grupo))
 }
 
 fn lanzar_ancla(
@@ -289,6 +308,7 @@ fn lanzar_ancla(
     grupo: &Grupo,
     archivos: &archivos::Cliente,
     usuarios: &usuarios::Cliente,
+    capas: Option<&capas::Cliente>,
 ) -> Result<(Ancla, Proceso), String> {
     let (nuestro, suyo) = base::par()?;
     let mut entregas = vec![
@@ -304,6 +324,10 @@ fn lanzar_ancla(
     if let Some(d) = &base.disco {
         let c = d.conectar_canal(false).map_err(|e| format!("otra conexión con disco: {} ({:?})", e.nombre(), e))?;
         entregas.push(base::entrega(c, sistema::recibe::DISCO));
+    }
+    if let Some(c) = capas {
+        let c = c.conectar_canal(false).map_err(|e| format!("otra conexión con capas: {}", e))?;
+        entregas.push(base::entrega(c, sistema::recibe::CAPAS));
     }
     if let Some(origen) = base.arranque {
         let (clase, numero) = origen.numeros();
@@ -354,6 +378,20 @@ pub fn levantar(base: &Base, archivos: &archivos::Cliente, para: Para) -> Maquin
     {
         avisos.push(format!("bluetooth: {}", t));
     }
+    // Lo que mande un teléfono por Bluetooth suena por `sonido`.
+    if para != Para::Prueba
+        && let (Some(b), Some(s)) = (&base.bluetooth, &base.sonido)
+        && let Err(t) = s.conectar().map_err(|e| e.texto).and_then(|c| b.sonido(&c.en_canal()).map_err(|f| f.texto))
+    {
+        avisos.push(format!("bluetooth: sin audio de un teléfono: {}", t));
+    }
+    // La red personal de Bluetooth es una interfaz más de `red`.
+    if para != Para::Prueba
+        && let (Some(b), Some(r)) = (&base.bluetooth, &base.red)
+        && let Err(t) = r.conectar_canal().map_err(|e| format!("{}", e)).and_then(|c| b.red(&c).map_err(|f| f.texto))
+    {
+        avisos.push(format!("bluetooth: sin red personal: {}", t));
+    }
     // Ya se sabe dónde está `/sistema`: ahí van las redes guardadas.
     if para != Para::Prueba
         && let Some(w) = &base.wifi
@@ -379,11 +417,20 @@ pub fn levantar(base: &Base, archivos: &archivos::Cliente, para: Para) -> Maquin
     {
         avisos.push(format!("darle a los módems dónde guardar lo suyo: {}", t));
     }
+    // Y lo que se negó de los periféricos.
+    if montado
+        && para != Para::Prueba
+        && let Some(b) = &base.buses
+        && let Err(t) = dar_almacen_periferico(b, archivos)
+    {
+        avisos.push(format!("darle a los periféricos dónde guardar lo negado: {}", t));
+    }
     let mut m = Maquina {
         grupo: None,
         procesos: Vec::new(),
         usuarios: None,
         ancla: None,
+        capas: None,
         configuracion: None,
         distribuciones: None,
         instalada: montado && archivos.atributos(CLAVE_DUENO).is_ok(),
@@ -404,8 +451,15 @@ pub fn levantar(base: &Base, archivos: &archivos::Cliente, para: Para) -> Maquin
         }
         Err(t) => m.avisos.push(t),
     }
+    // Solo sirve para lo que se arme con discos internos.
+    if para != Para::Prueba && base.disco.is_some() {
+        match lanzar_capas(base) {
+            Ok(c) => m.capas = Some(c),
+            Err(t) => m.avisos.push(t),
+        }
+    }
     if let Some(u) = &m.usuarios {
-        match lanzar_ancla(base, &grupo, archivos, u) {
+        match lanzar_ancla(base, &grupo, archivos, u, m.capas.as_ref().map(|c| &c.0)) {
             Ok((c, p)) => {
                 m.ancla = Some(c);
                 m.procesos.push(("ancla", p));
@@ -439,6 +493,17 @@ pub fn levantar(base: &Base, archivos: &archivos::Cliente, para: Para) -> Maquin
 
 pub fn dar_almacen_impresion(primera: &Canal, archivos: &archivos::Cliente) -> Result<(), String> {
     impresion::dar_almacen(primera, conexion_archivos(archivos)?)
+}
+
+/// Le dice a la familia `periferico` de `buses` dónde guardar lo que se niega,
+/// sin esperar respuesta.
+fn dar_almacen_periferico(buses: &Canal, archivos: &archivos::Cliente) -> Result<(), String> {
+    // Las respuestas de las veces anteriores.
+    while buses.leer().is_ok() {}
+    let pedido = buses::protocolo::sin_esperar(buses::protocolo::operacion::ALMACEN, "periferico");
+    buses
+        .escribir_moviendo(&pedido, alloc::vec![conexion_archivos(archivos)?.en_manija()])
+        .map_err(|e| format!("CanalEscribir: {} ({:?})", e.error.nombre(), e.error))
 }
 
 /// Una conexión con `buses` que solo lista y abre puertos paralelo, para la
@@ -530,6 +595,16 @@ pub fn soltar(m: Maquina, archivos: &archivos::Cliente) -> Vec<String> {
         avisos.push(format!("llevar al disco lo pendiente: {}", e));
     }
     desmontar_discos(archivos, &mut avisos);
+    if let Some((c, p, _grupo)) = &m.capas {
+        // Deja anotado en los discos que sus volúmenes quedaron bien cerrados.
+        if let Err(e) = c.apagar() {
+            avisos.push(format!("cerrar los volúmenes armados: {}", e));
+        }
+        if let Err(e) = p.esperar(senales::TERMINADO, plazo_en(Duracion::desde_s(3))) {
+            avisos.push(format!("capas no terminó: {} ({:?})", e.nombre(), e));
+            let _ = p.terminar(0);
+        }
+    }
     avisos
 }
 

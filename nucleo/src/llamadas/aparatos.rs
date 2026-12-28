@@ -199,6 +199,14 @@ pub fn aparato_dominio_dma(marco: &mut MarcoInterrupcion) -> Resultado {
     Ok(Salida::uno(u64::from(agregar_manija(d)?)))
 }
 
+/// `AparatoDireccionFisica(aparato, memoria, desplazamiento, largo) -> dirección`.
+pub fn aparato_direccion_fisica(marco: &mut MarcoInterrupcion) -> Resultado {
+    let [a, m, desplazamiento, largo, ..] = argumentos(marco);
+    let a = aparato(a, derechos::ESCRIBIR)?;
+    let memoria = proceso_actual()?.manijas().obtener_como::<ObjetoMemoria>(manija(m)?, derechos::LEER)?;
+    Ok(Salida::uno(a.direccion_fisica(&memoria, desplazamiento, largo)?))
+}
+
 /// `AparatoBusMaestro(aparato, habilitar) -> 0`.
 pub fn aparato_bus_maestro(marco: &mut MarcoInterrupcion) -> Resultado {
     let [a, habilitar, ..] = argumentos(marco);

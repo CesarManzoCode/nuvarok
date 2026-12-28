@@ -1,0 +1,52 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "comun.glsl"
+// Operaciones 2D: llenar, copiar, convertir, escalar y mezclar un rectángulo.
+layout(local_size_x = 8, local_size_y = 8) in;
+
+const uint LLENAR = 0, COPIAR = 1, MEZCLAR = 2;
+
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Pedido {
+    uint64_t destino;
+    uint64_t origen;
+    uint paso_destino, paso_origen;
+    uint formato_destino, formato_origen;
+    uvec4 hasta;       // x, y, ancho, alto en el destino
+    uvec4 desde;       // x, y, ancho, alto en el origen
+    vec2 escala;       // píxeles del origen por píxel del destino
+    float alfa;        // opacidad global de MEZCLAR
+    uint que;
+    uvec2 color;       // LLENAR: el píxel ya en el formato del destino
+    uint bilineal;
+};
+layout(push_constant) uniform Datos { Pedido p; };
+
+vec4 texel(ivec2 q) {
+    ivec2 tope = ivec2(p.desde.zw) - 1;
+    return leer(p.origen, p.paso_origen, p.formato_origen, p.desde.xy + uvec2(clamp(q, ivec2(0), tope)));
+}
+
+void main() {
+    uvec2 g = gl_GlobalInvocationID.xy;
+    if (any(greaterThanEqual(g, p.hasta.zw))) return;
+    uvec2 d = p.hasta.xy + g;
+    if (p.que == LLENAR) {
+        guardar(p.destino, p.paso_destino, p.formato_destino, d, p.color);
+        return;
+    }
+    vec2 s = (vec2(g) + 0.5) * p.escala;
+    vec4 c;
+    if (p.bilineal != 0) {
+        s -= 0.5;
+        ivec2 q = ivec2(floor(s));
+        vec2 r = s - vec2(q);
+        c = mix(mix(texel(q), texel(q + ivec2(1, 0)), r.x), mix(texel(q + ivec2(0, 1)), texel(q + ivec2(1, 1)), r.x), r.y);
+    } else {
+        c = texel(ivec2(s));
+    }
+    if (p.que == MEZCLAR) {
+        c *= p.alfa;
+        c += leer(p.destino, p.paso_destino, p.formato_destino, d) * (1.0 - c.a);
+    }
+    guardar(p.destino, p.paso_destino, p.formato_destino, d, cerrar(p.formato_destino, c));
+}

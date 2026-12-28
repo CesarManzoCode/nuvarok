@@ -1,5 +1,6 @@
 //! Lectores NFC: PN533 y SCL3711, el PaSoRi con PN533, el ACR122U, el Sony
-//! RC-S380 y los NXP NCI (PN547, PN7150…) por I²C.
+//! RC-S380, los NXP NCI (PN547, PN7150…) por I²C y el PN532 de placa por I²C o
+//! SPI.
 //!
 //! Declaración: `docs/declaraciones/ctl-periferico-nfc.md`.
 
@@ -8,6 +9,7 @@
 
 extern crate alloc;
 
+mod bus53x;
 mod nci;
 mod pn533;
 mod port100;
@@ -21,7 +23,7 @@ use alloc::vec::Vec;
 use biblioteca::interfaz::Paquete;
 use controlador::familias::periferico::{CambioPeriferico, ControladorPeriferico, Funcion, LectorNfc, Periferico};
 use controlador::familias::{Comun, Reanudacion};
-use controlador::modulo::Diario;
+use controlador::modulo::{AparatoModulo, Diario};
 use controlador::{Contexto, Fallo, Regla};
 use nfc::pn53x::{Chip, Pn53x};
 
@@ -30,11 +32,12 @@ const PASORI: u64 = 2;
 const ACR122: u64 = 3;
 const PORT100: u64 = 4;
 const NXP: u64 = 5;
+const PN532: u64 = 6;
 
 /// El aviso de que el aparato USB se fue.
 const RETIRO: u32 = 0;
 
-const LECTORES: [Regla; 9] = [
+const LECTORES: [Regla; 12] = [
     Regla::usb(0x04cc, 0x2533).dato(PN533),
     Regla::usb(0x04e6, 0x5591).dato(PN533),
     Regla::usb(0x054c, 0x02e1).dato(PASORI),
@@ -44,6 +47,10 @@ const LECTORES: [Regla; 9] = [
     Regla::acpi("NXP1001").dato(NXP),
     Regla::acpi("NXP1002").dato(NXP),
     Regla::acpi("NXP7471").dato(NXP),
+    // Los `compatible` de un `PRP0001`: de qué bus cuelga lo dice el aparato.
+    Regla::acpi("nxp,pn532").dato(PN532),
+    Regla::acpi("nxp,pn532-i2c").dato(PN532),
+    Regla::acpi("nxp,pn533-i2c").dato(PN532),
 ];
 
 controlador::modulo! {
@@ -114,6 +121,16 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPeriferico>, Fallo> 
     let Contexto { nombre, aparato, avisos, dato, mut diario, .. } = contexto;
     let lector: Arc<dyn Lector> = match dato {
         NXP => Arc::new(nci::Nci::nuevo(aparato.i2c()?, &mut diario)?),
+        PN532 => match aparato {
+            AparatoModulo::Spi(a) => {
+                let cable = bus53x::Bus53x::nuevo(bus53x::PorSpi::nuevo(a)?)?;
+                Arc::new(pn533::Pn533::nuevo(Pn53x::nuevo(cable, Chip::Pn532)?))
+            }
+            otro => {
+                let cable = bus53x::Bus53x::nuevo(bus53x::PorI2c(otro.i2c()?))?;
+                Arc::new(pn533::Pn533::nuevo(Pn53x::nuevo(cable, Chip::Pn532)?))
+            }
+        },
         PORT100 => {
             let usb = pn533::Puntos::abrir(aparato.usb()?, &avisos, RETIRO)?;
             Arc::new(port100::Port100::nuevo(usb, &mut diario)?)

@@ -260,6 +260,7 @@ tabla_de_llamadas! {
     AparatoVirtuales => aparatos::aparato_virtuales,
     Anfitrion => anfitrion::anfitrion,
     AnfitrionObjetos => anfitrion::anfitrion_objetos,
+    AparatoDireccionFisica => aparatos::aparato_direccion_fisica,
 }
 
 /// Atiende una llamada al núcleo (la llama `cpu::llamada_sistema` con
@@ -298,6 +299,7 @@ const PRIVILEGIADAS: &[Llamada] = &[
     Llamada::AparatoObtener,
     Llamada::AparatoConfigEscribir,
     Llamada::AparatoDominioDma,
+    Llamada::AparatoDireccionFisica,
     Llamada::AparatoBusMaestro,
     Llamada::AparatoReiniciar,
     Llamada::AparatoRanura,

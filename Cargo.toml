@@ -62,6 +62,7 @@ members = [
     "usuario/controladores-comun/nvme",
     "usuario/controladores-comun/bluetooth-transporte",
     "usuario/controladores-comun/modem-usb",
+    "usuario/controladores-comun/puente-bluetooth",
     "usuario/bluetooth-pila",
     "usuario/bluetooth",
     "usuario/controladores-comun/wmi",
@@ -116,6 +117,12 @@ members = [
     "usuario/controladores-comun/marcas",
     "usuario/controladores-comun/virtio",
     "usuario/controladores-comun/globo",
+    "usuario/controladores-comun/intel-graficas",
+    "usuario/huella",
+    "usuario/controladores-comun/lector-huella",
+    "usuario/controladores-comun/intel-wifi",
+    "usuario/controladores-comun/atheros-hal",
+    "usuario/controladores-comun/realtek-wifi",
 ]
 
 [workspace.package]

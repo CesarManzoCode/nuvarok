@@ -16,6 +16,7 @@ use comun::bloques::AparatoBloques;
 
 use crate::armado::{borrar_viejos, uuid_nuevo};
 use crate::conjunto::{Comprobacion, Conjunto, Cual, TRAMO, calcular};
+use crate::firmware::{Disco, miembro};
 use crate::geometria::Geometria;
 use crate::miembro::Miembro;
 use crate::superbloque::{self as sbq};
@@ -41,6 +42,10 @@ impl<D: AparatoBloques + ?Sized> Conjunto<D> {
         if self.solo_lectura || !self.geo.nivel.redundante() {
             return;
         }
+        if self.externo.is_some() {
+            self.activar_del_grupo();
+            return;
+        }
         for lugar in 0..self.geo.lugares {
             if self.en_lugar(lugar).is_some() {
                 continue;
@@ -53,6 +58,51 @@ impl<D: AparatoBloques + ?Sized> Conjunto<D> {
             self.meta_pendiente = true;
             self.avisar(format!("el repuesto {} entra en el lugar {}", i, lugar));
         }
+    }
+
+    /// Pone en un lugar vacío un disco de repuesto del grupo del firmware. De uno en
+    /// uno y sin nada por sincronizar: es lo que los metadatos saben decir.
+    fn activar_del_grupo(&mut self) {
+        let Some((grupo, v)) = self.externo.as_ref().map(|e| (e.grupo.clone(), e.v)) else { return };
+        if self.pendiente.is_some() || self.miembros.iter().flatten().any(|m| m.presente() && m.hasta.is_some()) {
+            return;
+        }
+        let Some(lugar) = (0..self.geo.lugares).find(|&l| self.en_lugar(l).is_none()) else { return };
+        let g = grupo.borrow();
+        let Some((disco, ap, desde)) = g.tomar_repuesto(v, self.geo.dev) else { return };
+        let Some(modelo) = self.miembros.iter().flatten().find(|m| m.al_dia()) else { return };
+        let mut m = miembro(ap, disco, lugar, desde, self.geo.dev, "", 0);
+        m.sb = modelo.sb.clone();
+        m.sb.0[sbq::BANDERAS] = 0;
+        m.malos_tope = modelo.malos_tope;
+        m.hasta = Some(0);
+        m.super_sector = g.sector_mapa(v, disco);
+        drop(g);
+        if let Some(mapa) = &mut self.mapa {
+            mapa.ensuciar();
+        }
+        let i = self.miembros.iter().position(|m| m.is_none()).unwrap_or(self.miembros.len());
+        if i == self.miembros.len() {
+            self.miembros.push(Some(m));
+        } else {
+            self.miembros[i] = Some(m);
+        }
+        self.meta_pendiente = true;
+        self.avisar(format!("el disco de repuesto {} entra en el lugar {} como miembro {}", disco, lugar, i));
+    }
+
+    /// Suma un disco al grupo del firmware: entra donde falte uno, o queda de
+    /// repuesto para todos los volúmenes del grupo. Lo que tuviera se pierde.
+    pub fn agregar_disco(&mut self, disco: Disco<D>) -> Result<(), ErrorRaid> {
+        if self.solo_lectura {
+            return Err(ErrorRaid::SoloLectura);
+        }
+        let Some(grupo) = self.externo.as_ref().map(|e| e.grupo.clone()) else {
+            return Err(ErrorRaid::Argumento(String::from("el conjunto no es de un firmware")));
+        };
+        grupo.borrow_mut().agregar(disco)?;
+        self.activar_repuestos();
+        self.guardar()
     }
 
     /// Cuánto procesar de una vez desde `en`.
@@ -272,6 +322,12 @@ impl<D: AparatoBloques + ?Sized> Conjunto<D> {
         self.pendiente = (en < total).then_some(en);
         if self.pendiente.is_none() {
             self.por_sincronizar = None;
+            if self.externo.is_some() {
+                // Las copias ya coinciden: se puede leer de cualquiera.
+                for m in self.miembros.iter_mut().flatten() {
+                    m.sb.0[sbq::BANDERAS] = 0;
+                }
+            }
         }
         self.punto_si_toca(hecho, en >= total)?;
         Ok(self.avance(Operacion::Resincronizacion, en, total, 0, perdidos))
@@ -360,6 +416,7 @@ impl<D: AparatoBloques + ?Sized> Conjunto<D> {
         if self.solo_lectura {
             return Ok(Avance { operacion: Operacion::Nada, hecho: 0, total: 0, terminado: true, diferencias: 0, perdidos: 0 });
         }
+        self.revisar_grupo();
         self.activar_repuestos();
         if self.meta_pendiente {
             self.guardar()?;
@@ -379,7 +436,13 @@ impl<D: AparatoBloques + ?Sized> Conjunto<D> {
         if let Err(e) = &r {
             self.ultimo_error = Some(e.clone());
         }
-        r
+        let mut a = r?;
+        if a.terminado {
+            // Un repuesto del firmware espera a que no quede otra cosa por hacer.
+            self.activar_repuestos();
+            a.terminado = !self.miembros.iter().flatten().any(|m| m.hasta.is_some());
+        }
+        Ok(a)
     }
 
     /// Empieza a comprobar que las copias o la paridad coinciden con los
@@ -457,6 +520,7 @@ impl<D: AparatoBloques + ?Sized> Conjunto<D> {
             datos_desde,
             datos_sectores: 0,
             malos: Vec::new(),
+            malos_tope: 0,
             malos_sucios: con_malos,
             corregidas: 0,
         };
@@ -482,6 +546,9 @@ impl<D: AparatoBloques + ?Sized> Conjunto<D> {
         if self.solo_lectura {
             return Err(ErrorRaid::SoloLectura);
         }
+        if self.externo.is_some() {
+            return Err(ErrorRaid::Argumento(String::from("a un volumen del firmware se le suma un disco entero, con `agregar_disco`")));
+        }
         if !self.geo.nivel.redundante() {
             return Err(ErrorRaid::Argumento(format!("{:?} no admite repuestos; el lineal se agranda con `crecer`", self.geo.nivel)));
         }
@@ -497,7 +564,7 @@ impl<D: AparatoBloques + ?Sized> Conjunto<D> {
         if self.solo_lectura {
             return Err(ErrorRaid::SoloLectura);
         }
-        if self.externo {
+        if self.externo.is_some() {
             return Err(ErrorRaid::NoSoportado(String::from("cambiar un volumen que hizo el firmware")));
         }
         let nivel = self.geo.nivel;

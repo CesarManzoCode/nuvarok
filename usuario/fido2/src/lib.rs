@@ -9,9 +9,11 @@
 extern crate alloc;
 
 pub mod atestacion;
+pub mod blobs;
 pub mod cbor;
 pub mod ctap2;
 pub mod gestion;
+pub mod huellas;
 pub mod pin;
 pub mod u2f;
 

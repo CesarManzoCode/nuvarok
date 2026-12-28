@@ -11,7 +11,7 @@ use biblioteca as nv;
 use entorno::codec::{Escritor, Lector};
 use entorno::llamar::{CONECTAR, borrar};
 use modem::esim::ISD_R;
-use modem::mando::{leer_apn, operacion};
+use modem::mando::{leer_apn, operacion, pin};
 use modem::{Clase, ErrorModem};
 use nv::canal::ManijaRecibida;
 use nv::interfaz::{TipoObjeto, modo_espera, senales};
@@ -24,9 +24,17 @@ use super::ordenes;
 /// Programas conectados a la vez como mucho.
 const TOPE: usize = 64;
 
+struct Conectado {
+    clave: u64,
+    canal: Canal,
+    /// Sin lo que cambia el PIN o la eSIM.
+    limitado: bool,
+    marca: Option<u32>,
+}
+
 #[derive(Default)]
 pub struct Clientes {
-    lista: Vec<(u64, Canal)>,
+    lista: Vec<Conectado>,
     siguiente: u64,
 }
 
@@ -60,25 +68,37 @@ fn esperar(puerto: &Puerto, clave: u64, canal: &Canal) -> bool {
 }
 
 impl Clientes {
-    pub fn agregar(&mut self, puerto: &Puerto, canal: Canal) {
+    pub fn agregar(&mut self, puerto: &Puerto, canal: Canal, limitado: bool, marca: Option<u32>) {
         if self.lista.len() >= TOPE {
             return eprintln!("modem: hay {} programas conectados; no se acepta otro", TOPE);
         }
         let clave = CLAVES_CLIENTE + self.siguiente;
         self.siguiente = self.siguiente.wrapping_add(1);
         if esperar(puerto, clave, &canal) {
-            self.lista.push((clave, canal));
+            self.lista.push(Conectado { clave, canal, limitado, marca });
         }
+    }
+
+    /// Cierra las de esa marca.
+    pub fn revocar(&mut self, puerto: &Puerto, marca: u32) {
+        self.lista.retain(|c| {
+            let va = c.marca == Some(marca);
+            if va {
+                let _ = puerto.cancelar_espera(c.clave);
+            }
+            !va
+        });
     }
 
     /// Atiende una petición de la conexión de `clave`.
     pub fn atender(&mut self, clave: u64, aparatos: &mut [Aparato], nucleo: &Rc<RefCell<Nucleo>>) {
-        let Some(i) = self.lista.iter().position(|c| c.0 == clave) else { return };
-        let peticion = self.lista[i].1.leer_peticion();
+        let Some(i) = self.lista.iter().position(|c| c.clave == clave) else { return };
+        let (limitado, marca) = (self.lista[i].limitado, self.lista[i].marca);
+        let peticion = self.lista[i].canal.leer_peticion();
         let mut p = match peticion {
             Ok(p) => p,
             Err(Error::DebeEsperar | Error::FormatoInvalido | Error::Interrumpido) => {
-                esperar(&nucleo.borrow().puerto, clave, &self.lista[i].1);
+                esperar(&nucleo.borrow().puerto, clave, &self.lista[i].canal);
                 return;
             }
             Err(_) => {
@@ -97,7 +117,7 @@ impl Clientes {
                 }
                 _ => Err(mal(Error::TipoIncorrecto)),
             },
-            Ok(op) => contestar(aparatos, nucleo, op, &mut l),
+            Ok(op) => contestar(aparatos, nucleo, op, &mut l, limitado),
             Err(e) => Err(mal(e)),
         };
         // Pudo traer un PIN o la clave de un APN.
@@ -114,12 +134,12 @@ impl Clientes {
             }
         }
         // Si ya cerró, la próxima lectura lo dice.
-        let _ = self.lista[i].1.responder(p.id, &respuesta);
-        if !esperar(&nucleo.borrow().puerto, clave, &self.lista[i].1) {
+        let _ = self.lista[i].canal.responder(p.id, &respuesta);
+        if !esperar(&nucleo.borrow().puerto, clave, &self.lista[i].canal) {
             self.lista.remove(i);
         }
         if let Some(c) = nueva {
-            self.agregar(&nucleo.borrow().puerto, c);
+            self.agregar(&nucleo.borrow().puerto, c, limitado, marca);
         }
     }
 }
@@ -133,9 +153,14 @@ fn sesion(l: &mut Lector<'_>) -> Result<u8, Fallo> {
     u8::try_from(l.u32().map_err(mal)?).map_err(|_| mal(Error::FormatoInvalido))
 }
 
-fn contestar(aparatos: &mut [Aparato], nucleo: &Rc<RefCell<Nucleo>>, op: u32, l: &mut Lector<'_>) -> Result<Escritor, Fallo> {
+fn sin_derecho() -> Fallo {
+    (Error::SinDerechos, String::from("cambiar el PIN o la eSIM pide el super sudo: «super-sudo modem …» desde el intérprete"))
+}
+
+fn contestar(aparatos: &mut [Aparato], nucleo: &Rc<RefCell<Nucleo>>, op: u32, l: &mut Lector<'_>, limitado: bool) -> Result<Escritor, Fallo> {
     let mut e = Escritor::default();
     match op {
+        operacion::ESIM_ABRIR | operacion::ESIM_APDU | operacion::ESIM_CERRAR if limitado => return Err(sin_derecho()),
         operacion::ESTADO => {
             e.u32(aparatos.len() as u32);
             for a in aparatos {
@@ -144,6 +169,9 @@ fn contestar(aparatos: &mut [Aparato], nucleo: &Rc<RefCell<Nucleo>>, op: u32, l:
         }
         operacion::ORDEN => {
             let linea = l.texto().map_err(mal)?;
+            if limitado && ordenes::pide_derecho(aparatos, &linea) {
+                return Err(sin_derecho());
+            }
             e.texto(&ordenes::ejecutar(aparatos, nucleo, &linea));
         }
         operacion::PIN => {
@@ -151,7 +179,8 @@ fn contestar(aparatos: &mut [Aparato], nucleo: &Rc<RefCell<Nucleo>>, op: u32, l:
             let que = l.u32().map_err(mal)?;
             let (uno, otro) = (l.texto().map_err(mal)?, l.texto().map_err(mal)?);
             let recordar = l.u32().map_err(mal)? != 0;
-            let r = a.pin(que, &uno, &otro, recordar).map_err(de_modem);
+            // Ingresarlo es usar la SIM; lo demás la cambia.
+            let r = if limitado && que != pin::INGRESAR { Err(sin_derecho()) } else { a.pin(que, &uno, &otro, recordar).map_err(de_modem) };
             for t in [uno, otro] {
                 borrar(&mut t.into_bytes());
             }

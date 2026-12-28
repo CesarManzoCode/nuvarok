@@ -416,6 +416,9 @@ pub mod sabe {
     pub const AMSDU_EN_AMPDU: u64 = 1 << 13;
     /// En `Reparto::Firmware`: OWE y SAE los admite el firmware en la asociación.
     pub const OWE: u64 = 1 << 14;
+    /// En `Reparto::Firmware`: el servicio autentica con FT (las tramas van por
+    /// `transmitir`) y `conectar` reasocia con los elementos del cambio rápido.
+    pub const AUTENTICA_FT: u64 = 1 << 15;
 }
 
 /// Las capacidades de una banda, en los bytes con que van en sus elementos: el

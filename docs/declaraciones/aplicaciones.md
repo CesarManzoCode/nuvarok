@@ -3,7 +3,7 @@ id: aplicaciones
 tipo: declaracion
 capa: pieza
 codigo: usuario/aplicaciones
-depende_de: [comun, biblioteca, entorno, dibujo, archivos, linux, distribuciones, wifi, disco, modem, impresion]
+depende_de: [comun, biblioteca, entorno, dibujo, archivos, linux, distribuciones, wifi, disco, modem, impresion, bluetooth, bluetooth-pila]
 decisiones: [D-015, D-019, D-028, D-029, D-035, D-044, D-057]
 errores: [E-235, E-280]
 zonas_protegidas:
@@ -18,11 +18,17 @@ zonas_protegidas:
 
 `aplicaciones.elf`, los programas con ventana del escritorio. El primer
 argumento de la sesión dice cuál: `terminal`, `archivos` (con carpeta
-opcional), `editor` (con ruta opcional), `monitor`, `pantallas`, `wifi`, `modem` o `impresoras`. Hablan con el escritorio
+opcional), `editor` (con ruta opcional), `monitor`, `pantallas`, `wifi`, `modem`, `impresoras`,
+`bluetooth` o `huellas`. Hablan con el escritorio
 por `entorno::ventanas`, se dibujan con `dibujo` con los colores, la escala y
 el radio del tema, y corren en la sesión de la persona: un permiso negado se
 muestra entero y el programa sigue.
 
+- **huellas** (2026-12-27, escrito, sin compilar ni probar): las de la propia cuenta:
+  registrar (avisa cada toque), listar, borrar, y si con ellas se entra o se levanta el super
+  sudo. Las de otra cuenta, por el intérprete con `super-sudo`.
+- Los diálogos de super sudo del editor y de distribuciones aceptan además el dedo, si la
+  persona lo permitió (`dedo.rs`).
 - **terminal:** lanza `interprete.elf` con un canal de terminal y la muestra
   con `dibujo::rejilla`. Rueda y Mayús+RePág para lo pasado, selección con el
   ratón, Ctrl+Mayús+C y V. Si el programa pide el ratón, es suyo. El título que
@@ -48,6 +54,10 @@ muestra entero y el programa sigue.
   configuración. No se actualiza sola al conectar un monitor (está «Actualizar») ni los coloca
   con el ratón, y no deshace sola un modo que no se vea (2026-12-26, escrito, sin compilar ni probar).
 
+- **raid** (`ventana_raid.rs`, 2026-12-27, escrito, sin compilar ni probar): los volúmenes de RAID
+  del firmware y cómo va cada uno; armar, armar para leer, soltar, dar un disco, sacar un miembro
+  y comprobar. Si una protección lo niega pide la clave del super sudo (sin dedo todavía) y la
+  baja al terminar. Se abre desde el lanzador.
 - **distribuciones:** el catálogo con su estado; instalar (queda estrenada) y quitar (con
   confirmación), barra de avance y, si una protección lo niega, el super sudo.
   Se abre desde el lanzador y desde el editor con la configuración abierta.
@@ -76,6 +86,8 @@ en «Detalles»; sin tarjeta, lo dice. Ver [wifi](wifi.md).
 **Datos móviles** (`ventana_modem.rs`): estado, operador y señal; PIN y PUK, conectar con su
 APN, desconectar, operador, buscar redes, radio, itinerancia, leer, borrar y enviar SMS. Ver
 [modem](modem.md). Mientras el módem busca redes o conecta, la ventana espera.
+«Bluetooth» (`ventana_bluetooth.rs`): encender, visible, buscar, emparejar (ella
+contesta los códigos), conectar, olvidar, batería, enviar y recibir archivos.
 
 ## Se toca libremente
 
