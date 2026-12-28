@@ -25,12 +25,10 @@ use controlador::{Contexto, Fallo, Regla};
 use crate::hid::{LLEGO, Llave, RETIRO};
 
 /// Cualquier llave: la interfaz HID cuya colección es de la página de FIDO.
-const REGLAS: [Regla; 1] = [Regla::usb_hid_fido()];
-
 controlador::modulo! {
     nombre: "ctl-periferico-fido",
     familia: Periferico,
-    reglas: &REGLAS,
+    reglas: &[Regla::usb_hid_fido()],
     firmware: &[],
     iniciar: iniciar,
 }

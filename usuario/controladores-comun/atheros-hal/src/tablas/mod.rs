@@ -3,7 +3,6 @@
 pub mod ar9002;
 pub mod ar9003;
 pub mod dominios;
-pub mod dominios;
 
 /// Una tabla `{registro, valor por modo…}`.
 #[derive(Clone, Copy, Debug)]

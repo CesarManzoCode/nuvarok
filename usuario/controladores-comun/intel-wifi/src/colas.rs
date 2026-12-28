@@ -585,16 +585,16 @@ impl Transporte {
             self.nota(format!("el firmware dice haber mandado hasta {} de la cola {}, que va de {} a {}", hasta, cola, lee, escribe));
             return Vec::new();
         }
-        self.soltar(cola, pasos)
+        self.soltar_hechas(cola, pasos)
     }
 
     /// Da por perdido todo lo que quede en la cola.
     pub fn vaciar_cola(&mut self, cola: usize) -> Vec<Ficha> {
         let n = self.ocupados(cola);
-        self.soltar(cola, n)
+        self.soltar_hechas(cola, n)
     }
 
-    fn soltar(&mut self, cola: usize, pasos: usize) -> Vec<Ficha> {
+    fn soltar_hechas(&mut self, cola: usize, pasos: usize) -> Vec<Ficha> {
         let mac = self.mac;
         let mut fichas = Vec::with_capacity(pasos);
         let Some(c) = self.colas.get_mut(&cola) else { return fichas };
