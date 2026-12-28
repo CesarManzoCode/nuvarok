@@ -1,8 +1,8 @@
 //! Codificar H.264 con VDEnc y el PAK de MFX en gen 9: perfil principal con
 //! CABAC, una porción por cuadro, un cuadro I a petición y los demás P sobre el
-//! anterior, con cuantizador fijo (la tasa constante o variable pide el
-//! programa de tasa del HuC, que no está). La secuencia de órdenes y los
-//! valores son los de `gen9_vdenc.c` de intel-vaapi-driver (MIT).
+//! anterior, con cuantizador fijo o el que ponga el control de tasa por
+//! programa. La secuencia de órdenes y los valores son los de `gen9_vdenc.c`
+//! de intel-vaapi-driver (MIT).
 //!
 //! El origen lineal pasa a mosaico Y por la VEBOX; el motor deja el cuadro
 //! reconstruido y su copia a un cuarto, que son la referencia del siguiente.
@@ -14,12 +14,13 @@ use alloc::format;
 use alloc::vec::Vec;
 
 use controlador::fallo::{Con, Fallo};
-use controlador::familias::video::codec::Codificado;
+use controlador::familias::video::codec::{Codificado, Tasa};
 
 use self::tablas::{
     COSTE_HME, COSTE_VECTORES, LAMBDA_I, LAMBDA_P, MODOS, SALTO_P, UMBRAL_0_P, UMBRAL_1_P, UMBRAL_2_P, UMBRAL_3_P,
 };
 use super::Mesa;
+use super::tasa::Control;
 use super::lote::{Lote, direccion};
 use super::mfx::{self, mfx};
 use super::superficie::{self, Forma, Lineal};
@@ -47,11 +48,12 @@ const fn vdenc(codigo: u32, a: u32, b: u32) -> u32 {
     3 << 29 | 2 << 27 | codigo << 23 | a << 21 | b << 16
 }
 
-#[derive(Default)]
 pub(crate) struct Codificador {
     ancho: u32,
     alto: u32,
-    qp: u32,
+    control: Control,
+    /// El cuantizador de la última cabecera de imagen escrita.
+    qp_de_imagen: u32,
     /// Los búferes de fila y las estadísticas, en un solo búfer.
     filas: Option<Bufer>,
     origen: Option<Bufer>,
@@ -116,9 +118,25 @@ fn a_un_cuarto(mbs_ancho: u32, mbs_alto: u32) -> Forma {
 }
 
 impl Codificador {
-    pub fn nuevo(ancho: u32, alto: u32, qp: u8) -> Codificador {
+    pub fn nuevo(ancho: u32, alto: u32, tasa: Option<Tasa>) -> Codificador {
         // Por debajo de 10 y por encima de 51 los umbrales no alcanzan.
-        Codificador { ancho, alto, qp: u32::from(qp).clamp(10, 51), ..Codificador::default() }
+        let control = Control::nuevo(tasa, u64::from(ancho) * u64::from(alto), (10, 51));
+        Codificador {
+            ancho,
+            alto,
+            control,
+            qp_de_imagen: 26,
+            filas: None,
+            origen: None,
+            reconstruidos: [None, None],
+            reducidos: [None, None],
+            flujo: None,
+            estado: None,
+            turno: 0,
+            numero: 0,
+            idr: 0,
+            hay_referencia: false,
+        }
     }
 
     /// Lo que se perdió al dormir: el siguiente cuadro vuelve a ser clave.
@@ -160,9 +178,10 @@ impl Codificador {
 
         superficie::convertir(mesa, vebox, (fuente, forma), origen, false)?;
 
+        let qp = self.control.qp(clave);
         let cuadro = Cuadro {
             tipo,
-            qp: self.qp,
+            qp,
             mbs: (mbw, mbh),
             origen: (fuente, forma),
             reconstruido,
@@ -184,9 +203,10 @@ impl Codificador {
             insertar(&mut l, &cabeceras::secuencia(self.ancho, self.alto, cuadro.nivel), Insercion::Cabecera);
             insertar(&mut l, &cabeceras::imagen(cuadro.qp), Insercion::Cabecera);
         }
+        let qp_de_imagen = if clave { qp } else { self.qp_de_imagen };
         // Un byte cero aparte y la cabecera de la porción sin el suyo.
         insertar(&mut l, &cabeceras::Escrito::de_bytes(&[0]), Insercion::Cero);
-        insertar(&mut l, &cabeceras::porcion(clave, numero, idr), Insercion::Porcion);
+        insertar(&mut l, &cabeceras::porcion(clave, numero, idr, qp as i32 - qp_de_imagen as i32), Insercion::Porcion);
         terminar_porcion(&mut l, &cuadro);
 
         let o = l.orden(MI_FLUSH_DW, 4);
@@ -216,6 +236,8 @@ impl Codificador {
             b.memoria.leer(0, &mut datos).con("leer el cuadro codificado")?;
         }
 
+        self.control.anotar(clave, datos.len());
+        self.qp_de_imagen = qp_de_imagen;
         self.turno = 1 - turno;
         self.hay_referencia = true;
         self.numero = (numero + 1) & 0xff;

@@ -19,6 +19,7 @@ mod lote;
 mod mfx;
 mod mpeg2;
 mod superficie;
+mod tasa;
 mod vp8;
 mod vp9;
 
@@ -292,12 +293,10 @@ impl Video {
         if p.ancho < ancho_minimo || p.alto < alto_minimo || p.ancho % 2 != 0 || p.alto % 2 != 0 {
             return Err(argumento(format!("codificar {}×{}: lados pares desde {ancho_minimo}×{alto_minimo}", p.ancho, p.alto)));
         }
-        let qp = match p.tasa {
-            None => 26,
-            Some(Tasa::Fija { cuantizador }) => cuantizador,
-            Some(_) => return Err(Fallo::no_soportado("la tasa constante o variable: falta el programa de tasa del HuC")),
-        };
-        let codificador = Box::new(Codificador::nuevo(p.ancho, p.alto, qp));
+        if matches!(p.tasa, Some(Tasa::Constante { bits_por_segundo: 0 } | Tasa::Variable { bits_por_segundo: 0, .. })) {
+            return Err(argumento(String::from("una tasa de cero bits por segundo")));
+        }
+        let codificador = Box::new(Codificador::nuevo(p.ancho, p.alto, p.tasa));
         Ok(Tarea::Escribe { codificador, ancho: p.ancho, alto: p.alto, listos: BTreeMap::new() })
     }
 
