@@ -17,6 +17,7 @@ use crate::calibracion_8852c;
 use crate::chip::Chip;
 use crate::iqk_8852b;
 use crate::iqk_8852bt;
+use crate::iqk_8852c;
 use crate::ordenes::Ordenes;
 use crate::sintonia::Sintonia;
 use crate::transporte::Bus;
@@ -278,8 +279,9 @@ pub fn al_encender(r: &mut Regs<Bus>, chip: Chip, rfe: u8) -> Result<(), Fallo> 
     }
 }
 
-/// Las que se repiten en cada canal: la continua de recepción y, en el 8852B y
-/// el 8852BT, la de fase y cuadratura y el lazo de potencia (`lazo`). El envío queda detenido mientras duran.
+/// Las que se repiten en cada canal: la continua de recepción, la de fase y
+/// cuadratura en los chips que la tienen escrita y el lazo de potencia
+/// (`lazo`). El envío queda detenido mientras duran.
 /// Con `completa` en falso (mientras se recorren canales) solo la primera.
 pub fn en_el_canal(
     r: &mut Regs<Bus>,
@@ -302,6 +304,7 @@ pub fn en_el_canal(
         resultado = match chip {
             Chip::R8852b => iqk_8852b::calibrar(r, s.cinco, s.ancho),
             Chip::R8852bt => iqk_8852bt::calibrar(r, s.cinco, s.ancho, rfe),
+            Chip::R8852c => iqk_8852c::calibrar(r, s),
             _ => Ok(()),
         };
     }

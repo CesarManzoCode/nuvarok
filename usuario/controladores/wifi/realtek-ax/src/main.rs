@@ -28,6 +28,7 @@ mod enlace;
 mod envio;
 mod iqk_8852b;
 mod iqk_8852bt;
+mod iqk_8852c;
 mod mac;
 mod ordenes;
 mod paises;
