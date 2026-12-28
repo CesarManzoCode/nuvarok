@@ -101,7 +101,22 @@ fn he(c: Cadenas, banda: Banda) -> Vec<u8> {
 /// diagrama de antena al enviar y al recibir.
 const HE_6GHZ: u16 = 7 << 3 | 2 << 6 | 3 << 9 | 0x1000 | 0x2000;
 
-fn banda(banda: Banda, c: Cadenas) -> CapacidadesBanda {
+/// El elemento `EHT Capabilities` de los 802.11be, hasta 80 MHz (lo que se
+/// anuncia en HE): sin conformado de haz y hasta 1024-QAM.
+fn eht(c: Cadenas) -> Vec<u8> {
+    // MAC: MPDU de 7991. PHY: factor de potencia y relleno nominal de 20 µs.
+    let mac = [1u8 << 6, 0];
+    let phy = [0, 0, 0, 0, 0x04, 3 << 4, 0, 0, 0];
+    // Flujos para MCS 0 a 9, 10 y 11, y 12 y 13 (que no se anuncian).
+    let flujos = c.rx | c.tx << 4;
+    let mut v = Vec::with_capacity(14);
+    v.extend_from_slice(&mac);
+    v.extend_from_slice(&phy);
+    v.extend_from_slice(&[flujos, flujos, 0]);
+    v
+}
+
+fn banda(banda: Banda, c: Cadenas, be: bool) -> CapacidadesBanda {
     let g5 = banda == Banda::G5;
     let seis = banda == Banda::G6;
     let numeros: Vec<u8> = if g5 {
@@ -124,16 +139,16 @@ fn banda(banda: Banda, c: Cadenas) -> CapacidadesBanda {
         vht: g5.then(|| vht(c)),
         he: Some(he(c, banda)),
         he_6ghz: seis.then_some(HE_6GHZ),
-        eht: None,
+        eht: be.then(|| eht(c)),
     }
 }
 
 /// Las de los chips que llegan a enviar: estación o punto de acceso. `seis`
-/// dice si el chip tiene la banda de 6 GHz.
-pub fn de_radio(c: Cadenas, seis: bool) -> Capacidades {
-    let mut bandas = alloc::vec![banda(Banda::G2, c), banda(Banda::G5, c)];
+/// dice si el chip tiene la banda de 6 GHz y `be` si es 802.11be.
+pub fn de_radio(c: Cadenas, seis: bool, be: bool) -> Capacidades {
+    let mut bandas = alloc::vec![banda(Banda::G2, c, be), banda(Banda::G5, c, be)];
     if seis {
-        bandas.push(banda(Banda::G6, c));
+        bandas.push(banda(Banda::G6, c, be));
     }
     let antenas = |n: u8| if n >= 2 { 3 } else { 2 };
     Capacidades {
@@ -176,6 +191,34 @@ fn par(b: &[u8], i: usize) -> u16 {
     u16::from_le_bytes([b.get(i).copied().unwrap_or(0), b.get(i + 1).copied().unwrap_or(0)])
 }
 
+/// Cuánto ocupan los mapas de MCS del EHT de la otra punta, según los anchos
+/// que anuncia en HE (20 MHz solos: 4 bytes; si no, 3 por cada ancho).
+fn largo_de_mapas_eht(he: &[u8], eht: &[u8]) -> usize {
+    let anchos = he.get(6).copied().unwrap_or(0);
+    if anchos & 0x02 != 0 {
+        return 3;
+    }
+    let extra = eht.get(2).is_some_and(|&b| b & 0x02 != 0);
+    let n = usize::from(anchos & 0x04 != 0) + usize::from(anchos & 0x08 != 0) + usize::from(extra);
+    if n == 0 { 4 } else { 3 * n }
+}
+
+/// Los MCS de EHT que la otra punta recibe a 80 MHz o menos: dieciséis bits
+/// por flujo desde el 12.
+fn mascara_eht(he: &[u8], eht: &[u8]) -> u64 {
+    let solo_20 = he.get(6).is_some_and(|&b| b & 0x1e == 0) && largo_de_mapas_eht(he, eht) == 4;
+    // El mayor MCS de cada byte del mapa.
+    let topes: &[u32] = if solo_20 { &[7, 9, 11, 13] } else { &[9, 11, 13] };
+    let mapas = eht.get(11..).unwrap_or(&[]);
+    let mut m = 0u64;
+    for (&tope, &b) in topes.iter().zip(mapas) {
+        for flujo in 0..u32::from(b & 0x0f).min(3) {
+            m |= ((1u64 << (tope + 1)) - 1) << (12 + 16 * flujo);
+        }
+    }
+    m
+}
+
 /// Las tasas entre las que el firmware puede elegir para una estación.
 pub fn tasas_para(e: &EnlaceEstacion, macid: u8, banda: Banda, c: Cadenas, ancho_del_canal: u8) -> Tasas {
     const CCK: u64 = 0x00f;
@@ -211,14 +254,20 @@ pub fn tasas_para(e: &EnlaceEstacion, macid: u8, banda: Banda, c: Cadenas, ancho
     let mut altas = None;
     let he = e.he.as_deref().filter(|h| h.len() >= 21);
     if let Some(h) = he {
-        modos |= 1 << 4;
         t.he = true;
-        mascara |= mascara_mcs(par(h, 17), 11, 2);
-        altas = Some(bloques(0xfff << 12));
         let phy = |i: usize| h.get(6 + i).copied().unwrap_or(0);
-        t.ldpc = phy(1) & 0x20 != 0;
-        t.stbc = phy(2) & 0x08 != 0;
         t.dcm = phy(3) & 0x18 != 0;
+        if let Some(x) = e.eht.as_deref().filter(|x| x.len() >= 14) {
+            modos |= 1 << 5;
+            mascara |= mascara_eht(h, x);
+            altas = Some((0..cadenas).fold(0u64, |m, f| m | 0xfff << (12 + 16 * f)));
+        } else {
+            modos |= 1 << 4;
+            mascara |= mascara_mcs(par(h, 17), 11, 2);
+            altas = Some(bloques(0xfff << 12));
+            t.ldpc = phy(1) & 0x20 != 0;
+            t.stbc = phy(2) & 0x08 != 0;
+        }
     } else if let Some(v) = &e.vht {
         modos |= 1 << 3;
         let cap = u32::from_le_bytes([v[0], v[1], v[2], v[3]]);
@@ -264,10 +313,50 @@ pub fn tasas_para(e: &EnlaceEstacion, macid: u8, banda: Banda, c: Cadenas, ancho
     t
 }
 
-/// El relleno de paquete que pide una estación HE por ancho (0: nada, 1: 8 µs,
-/// 2: 16 µs).
+/// Lee un par de umbrales de relleno: 16 µs solo, 8 µs o ninguno.
+fn umbral(ppe: &[u8], bit: usize) -> u8 {
+    let palabra = par(ppe, bit >> 3) >> (bit & 7);
+    let (de_16, de_8) = (palabra & 7, (palabra >> 3) & 7);
+    if de_16 != 7 && de_8 == 7 {
+        2
+    } else if de_8 != 7 {
+        1
+    } else {
+        0
+    }
+}
+
+/// El relleno que pide una estación EHT (además de los de HE, 3: 20 µs).
+fn relleno_eht(he: &[u8], eht: &[u8], flujos: usize) -> [u8; 4] {
+    // PHY: byte 5, bit 3 (hay umbrales) y bits 4 y 5 (relleno nominal).
+    let nominal = eht.get(7).copied().unwrap_or(0);
+    if nominal & 0x08 == 0 {
+        return [(nominal >> 4) & 3; 4];
+    }
+    let Some(ppe) = eht.get(11 + largo_de_mapas_eht(he, eht)..).filter(|p| p.len() >= 2) else { return [0; 4] };
+    // Cabecera de 4 bits de flujos y 5 de tamaños; luego, por flujo, dos
+    // umbrales de 3 bits por cada tamaño.
+    let unidades = (par(ppe, 0) >> 4) & 0x1f;
+    let mut bit = 9 + unidades.count_ones() as usize * 6 * flujos;
+    let mut relleno = [1u8; 4];
+    for (i, r) in relleno.iter_mut().enumerate() {
+        if unidades & 1 << i == 0 {
+            continue;
+        }
+        *r = umbral(ppe, bit);
+        bit += 6;
+    }
+    relleno
+}
+
+/// El relleno de paquete que pide una estación HE o EHT por ancho (0: nada,
+/// 1: 8 µs, 2: 16 µs, 3: 20 µs).
 pub fn relleno_de(e: &EnlaceEstacion, c: Cadenas) -> [u8; 4] {
     let Some(h) = e.he.as_deref().filter(|h| h.len() >= 21) else { return [0; 4] };
+    let flujos = usize::from(e.flujos.max(1).min(c.tx.max(1)) - 1);
+    if let Some(x) = e.eht.as_deref().filter(|x| x.len() >= 14) {
+        return relleno_eht(h, x, flujos);
+    }
     let byte = |i: usize| h.get(i).copied().unwrap_or(0);
     // PHY: byte 6 (bit 7, hay umbrales) y byte 9 (relleno nominal).
     if byte(6 + 6) & 0x80 == 0 {
@@ -277,7 +366,6 @@ pub fn relleno_de(e: &EnlaceEstacion, c: Cadenas) -> [u8; 4] {
     // de 160 que admita.
     let donde = 21 + if byte(6) & 0x08 != 0 { 4 } else { 0 } + if byte(6) & 0x10 != 0 { 4 } else { 0 };
     let Some(ppe) = h.get(donde..).filter(|p| !p.is_empty()) else { return [0; 4] };
-    let flujos = usize::from(e.flujos.max(1).min(c.tx.max(1)) - 1);
     let unidades = (ppe[0] >> 3) & 0x0f;
     // Cabecera de 7 bits y, por flujo, dos umbrales de 3 bits por cada tamaño.
     let mut bit = 7 + unidades.count_ones() as usize * 6 * flujos;
@@ -286,16 +374,8 @@ pub fn relleno_de(e: &EnlaceEstacion, c: Cadenas) -> [u8; 4] {
         if unidades & 1 << i == 0 {
             continue;
         }
-        let palabra = par(ppe, bit >> 3) >> (bit & 7);
+        *r = umbral(ppe, bit);
         bit += 6;
-        let (de_16, de_8) = (palabra & 7, (palabra >> 3) & 7);
-        *r = if de_16 != 7 && de_8 == 7 {
-            2
-        } else if de_8 != 7 {
-            1
-        } else {
-            0
-        };
     }
     relleno
 }

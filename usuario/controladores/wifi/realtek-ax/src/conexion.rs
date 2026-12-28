@@ -426,6 +426,9 @@ impl Conexion {
         fw.unir(&self.papel_propio(), true)?;
         self.direcciones(fw, None, true)?;
         fw.tasas(&tasas).con("pasar las tasas al firmware")?;
+        if fw.par.chip.es_be() {
+            puerto::disparo_eht(fw.r, tabla.generacion == 1)?;
+        }
         let (color, aid, bssid) = self.enlace.as_ref().map_or((0, 0, e.mac), |x| (x.color, x.aid, x.bssid));
         if color != 0 {
             puerto::color_bss(fw.r, fw.par.chip.es_be(), color, aid)?;

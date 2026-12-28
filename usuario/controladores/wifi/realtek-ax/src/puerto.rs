@@ -181,6 +181,13 @@ pub fn limpiar_tablas(r: &mut Regs<Bus>, macid: u8) -> Result<(), Fallo> {
     r.comprobar("limpiar las tablas de envío de un MACID")
 }
 
+/// En los 802.11be: si la red es HE y no EHT, se apagan las respuestas EHT a
+/// las tramas de disparo.
+pub fn disparo_eht(r: &mut Regs<Bus>, solo_he: bool) -> Result<(), Fallo> {
+    r.poner_campo32(0x1_1040, 1 << 24, u32::from(solo_he));
+    r.comprobar("ajustar las respuestas a las tramas de disparo")
+}
+
 /// El color de la red y el AID propio, que la banda base mira en HE.
 pub fn color_bss(r: &mut Regs<Bus>, be: bool, color: u8, aid: u16) -> Result<(), Fallo> {
     // Registro de la banda base: válido, color y AID. En los 802.11be la marca

@@ -626,7 +626,7 @@ impl ControladorWifi for Radio {
         let pais = self.fabrica.pais;
         Capacidades {
             pais: pais.iter().all(u8::is_ascii_uppercase).then_some(pais),
-            ..capacidades::de_radio(self.cadenas, matches!(self.par.chip, Chip::R8852c | Chip::R8922a))
+            ..capacidades::de_radio(self.cadenas, matches!(self.par.chip, Chip::R8852c | Chip::R8922a), self.par.chip.es_be())
         }
     }
 
