@@ -1259,7 +1259,8 @@ pub struct Despertar {
     pub grupo: Option<(Vec<u8>, Vec<u8>, u64)>,
     /// Las de datos en uso, para que el chip no acepte repetidas ni repita números.
     pub pareja: Option<ClaveDormida>,
-    /// Las de grupo que valen; la última es la más nueva.
+    /// Las de grupo que valen, de todos los enlaces; la última de cada uno es la más
+    /// nueva.
     pub grupos: Vec<ClaveDormida>,
     /// Con qué se firman la gestión de grupo y las balizas, si se protegen.
     pub gestion: Option<Cifrado>,
@@ -1273,6 +1274,8 @@ pub struct Despertar {
 /// Por dónde va una clave de datos cuando el equipo se duerme.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClaveDormida {
+    /// De qué enlace es, si es de grupo.
+    pub enlace: u8,
     pub cifrado: Cifrado,
     pub indice: u8,
     /// El último número mandado.

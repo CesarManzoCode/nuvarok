@@ -905,17 +905,17 @@ impl Radio {
         if self.hace(descarga::GRUPO_DORMIDO) {
             que.grupo = u.sup.as_ref().and_then(|s| s.para_dormir());
         }
-        let dormida = |p: &Puesta| {
+        let dormida = |enlace: u8, p: &Puesta| {
             let (enviado, vistos) = p.llave.cuentas();
-            ClaveDormida { cifrado: p.llave.cifrado(), indice: p.llave.indice(), enviado, vistos }
+            ClaveDormida { enlace, cifrado: p.llave.cifrado(), indice: p.llave.indice(), enviado, vistos }
         };
-        que.pareja = self.indice_de(u.estacion).and_then(|k| self.otras[k].clave.as_ref()).map(dormida);
-        if let Some((_, g)) = self.grupos.iter().find(|g| g.0 == ESTACION) {
+        que.pareja = self.indice_de(u.estacion).and_then(|k| self.otras[k].clave.as_ref()).map(|p| dormida(0, p));
+        for (_, g) in self.grupos.iter().filter(|g| g.0 == ESTACION) {
             // La que está en uso, al final.
             let orden = (1..=g.datos.len()).map(|n| (g.manda + n) % g.datos.len());
-            que.grupos = orden.filter_map(|n| g.datos[n].as_ref()).map(dormida).collect();
-            que.gestion = g.integridad[..2].iter().flatten().next().map(|l| l.cifrado());
-            que.balizas = g.integridad[2..].iter().flatten().next().map(|l| l.cifrado());
+            que.grupos.extend(orden.filter_map(|n| g.datos[n].as_ref()).map(|p| dormida(g.enlace, p)));
+            que.gestion = que.gestion.or(g.integridad[..2].iter().flatten().next().map(|l| l.cifrado()));
+            que.balizas = que.balizas.or(g.integridad[2..].iter().flatten().next().map(|l| l.cifrado()));
         }
         self.chip.despertar_con(&que).map_err(|f| format!("{}", f))
     }

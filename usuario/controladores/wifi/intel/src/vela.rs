@@ -95,10 +95,18 @@ impl Chip {
         let k = self.estaciones.iter().position(|s| s.estado == EstadoEstacion::Autorizada);
         let k = k.ok_or_else(|| Fallo::no_soportado("despertar al equipo sin conexión"))?;
         let i = self.inter(self.estaciones[k].e.interfaz)?;
-        let sta = match &self.estaciones[k].fw[..] {
-            [(_, sta)] => *sta,
+        // El firmware vela en un solo enlace.
+        self.volver_a_uno(i, "la máquina se duerme");
+        let (enlace, sta) = match &self.estaciones[k].fw[..] {
+            [(enlace, sta)] => (*enlace, *sta),
             _ => return Err(Fallo::no_soportado("despertar al equipo con varios enlaces a la vez")),
         };
+        // Un enlace no puede tener más de dos claves de grupo en uso.
+        let mut que = que.clone();
+        que.grupos.retain(|g| g.enlace == enlace);
+        let sobran = que.grupos.len().saturating_sub(2);
+        que.grupos.drain(..sobran);
+        let que = &que;
         // La cola por la que contesta mientras vela.
         self.cola_de(k, 0)?;
 

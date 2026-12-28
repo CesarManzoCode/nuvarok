@@ -68,8 +68,7 @@ Sin pruebas en hardware ni compilación.
   canales no se ofrece una red y el servicio dice por qué.
 - **TWT**: `twt` contesta que no está soportado (I-093).
 - **Despertar al equipo**: no en los firmware sin imagen única (parte de los 7000 y
-  8000), con TKIP o WEP, con varios enlaces a la vez ni siendo también punto o
-  monitor: contesta que no está soportado y se apaga como siempre. No contesta por
+  8000), con TKIP o WEP, ni siendo también punto o monitor: contesta que no está soportado y se apaga como siempre. No contesta por
   IPv6. Dice si despertó al equipo, no con qué trama. Arma el `_PRW` de su propio
   aparato; si está en el puente del que cuelga, nadie lo arma.
 - **A-MSDU al enviar**: no antes de los 9000, a propósito.
