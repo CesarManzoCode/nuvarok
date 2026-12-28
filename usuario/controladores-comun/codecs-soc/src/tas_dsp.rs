@@ -38,6 +38,38 @@ struct Bloque {
 pub(crate) struct Programa {
     programa: Vec<Bloque>,
     ajuste: Vec<Bloque>,
+    /// La versión de la herramienta que hizo el archivo.
+    herramienta: u32,
+    /// Dónde dice el programa que van los cinco valores de calibración.
+    pub parametros: Option<[u32; 5]>,
+}
+
+/// Lo que sigue a los ajustes: 40 bytes reservados y hasta 20 registros con
+/// nombre (20 bytes de nombre, libro, página, registro y presente).
+fn parametros(l: &mut Lector, faltan: u32, herramienta: u32) -> Result<[u32; 5], Fallo> {
+    const NOMBRES: [&[u8]; 5] = [b"iks_E0", b"yep_LsqM0", b"oyz_U0_ujx", b"umg_SsmKEGCye", b"iks_GC_GMgq"];
+    for _ in 0..faltan {
+        l.saltar(80)?;
+        datos_por_tramos(l, herramienta)?;
+    }
+    l.saltar(40)?;
+    let mut hallados = [None; 5];
+    for _ in 0..20 {
+        let nombre = l.bytes(20)?;
+        let &[libro, pagina, reg, presente] = l.bytes(4)? else { return Err(malo()) };
+        if presente != 1 {
+            break;
+        }
+        let corto = nombre.split(|&c| c == 0).next().unwrap_or(&[]);
+        if let Some(x) = NOMBRES.iter().position(|&n| n == corto).and_then(|i| hallados.get_mut(i)) {
+            *x = Some(registro(libro, pagina, reg));
+        }
+    }
+    let mut salida = [0; 5];
+    for (s, h) in salida.iter_mut().zip(hallados) {
+        *s = h.ok_or_else(malo)?;
+    }
+    Ok(salida)
 }
 
 /// Cinco parámetros del altavoz: su registro y su valor de 32 bits.
@@ -166,7 +198,7 @@ impl Programa {
             0x100 if herramienta == 0 => false,
             _ => return Err(Fallo::no_soportado(&format!("un programa del amplificador de la versión {version:#x}"))),
         };
-        let mut salida = Programa { programa: Vec::new(), ajuste: Vec::new() };
+        let mut salida = Programa { programa: Vec::new(), ajuste: Vec::new(), herramienta, parametros: None };
         if tramos {
             if l.u16()? != 0 {
                 return Err(malo());
@@ -191,9 +223,11 @@ impl Programa {
                     salida.programa = datos;
                 }
             }
-            // Solo hace falta el primer ajuste.
+            // Solo hace falta el primer ajuste; tras el último van los
+            // registros de calibración, y sin ellos el programa sirve igual.
             l.saltar(80)?;
             salida.ajuste = datos_por_tramos(&mut l, herramienta)?;
+            salida.parametros = parametros(&mut l, ajustes - 1, herramienta).ok();
         } else {
             variable(&mut l)?;
             let programas = l.u16()?;
@@ -214,6 +248,12 @@ impl Programa {
             }
         }
         Ok(salida)
+    }
+
+    /// Los programas básicos no traen dónde va la calibración: usan los
+    /// registros de siempre.
+    pub(crate) fn basico(&self) -> bool {
+        self.herramienta < 0x4a00 || (0x14600..0x19400).contains(&self.herramienta)
     }
 
     /// Escribe el programa y su primer ajuste.
@@ -285,6 +325,11 @@ fn bloque(a: &Acceso, b: &Bloque) -> Result<(), Fallo> {
 }
 
 impl Calibracion {
+    /// Los cinco valores, con la resistencia primero.
+    pub(crate) fn de(valores: [(u32, [u8; 4]); 5]) -> Calibracion {
+        Calibracion { valores }
+    }
+
     pub(crate) fn leer(imagen: &[u8]) -> Result<Calibracion, Fallo> {
         let mut l = Lector { d: imagen, p: 0 };
         let (version, _) = cabecera(&mut l)?;

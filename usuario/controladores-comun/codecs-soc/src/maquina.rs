@@ -13,12 +13,14 @@ use nv::interfaz::GuidEfi;
 /// Con qué nombre entrega el servicio de sonido las variables de UEFI.
 const RECURSO: &str = "efi";
 
-#[derive(Default)]
 pub struct Maquina {
     /// El subsistema de la placa, «vvvvpppp».
     pub sistema: Option<String>,
     /// El enlace SoundWire del que cuelga el periférico.
     pub enlace: Option<u8>,
+    /// Entre los chips iguales de un mismo aparato del ACPI, cuál es este y
+    /// cuántos son.
+    pub posicion: (usize, usize),
     uefi: Option<Recurso>,
 }
 
@@ -30,7 +32,7 @@ impl Maquina {
             .find(|r| r.0 == RECURSO)
             .and_then(|r| r.1.duplicar_igual().ok())
             .map(Recurso::desde_manija);
-        Maquina { sistema: None, enlace: None, uefi }
+        Maquina { sistema: None, enlace: None, posicion: (0, 1), uefi }
     }
 
     /// El subsistema PCI de la tarjeta.
@@ -44,7 +46,7 @@ impl Maquina {
     /// La misma, para el periférico del enlace `enlace`.
     pub fn en_enlace(&self, enlace: u8) -> Maquina {
         let uefi = self.uefi.as_ref().and_then(|r| r.duplicar_igual().ok()).map(Recurso::desde_manija);
-        Maquina { sistema: self.sistema.clone(), enlace: Some(enlace), uefi }
+        Maquina { sistema: self.sistema.clone(), enlace: Some(enlace), posicion: self.posicion, uefi }
     }
 
     pub fn hay_uefi(&self) -> bool {

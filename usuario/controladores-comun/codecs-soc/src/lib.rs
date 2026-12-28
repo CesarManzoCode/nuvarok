@@ -20,7 +20,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use controlador::buses::acpi::Valor;
+use controlador::buses::acpi::{Recurso, Valor};
 use controlador::buses::i2c::AparatoI2c;
 use controlador::buses::spi::AparatoSpi;
 use controlador::familias::sonido::{AparatoSoundWire, CodecSonido};
@@ -69,6 +69,20 @@ pub fn codec_i2c(aparato: Box<dyn AparatoI2c>, identidad: &Identidad, mut medios
         && let Some(Ok(Valor::Texto(s))) = aparato.acpi().map(|a| a.evaluar("_SUB", &[]))
     {
         medios.maquina.sistema = Some(s);
+    }
+    // Un aparato del ACPI puede traer varios amplificadores iguales: cuál es
+    // este lo dice el lugar de su dirección entre las suyas.
+    if let Some(Ok(recursos)) = aparato.acpi().map(|a| a.recursos()) {
+        let direcciones: Vec<u16> = recursos
+            .iter()
+            .filter_map(|r| match r {
+                Recurso::I2c { direccion, .. } => Some(*direccion),
+                _ => None,
+            })
+            .collect();
+        if let Some(i) = direcciones.iter().position(|&d| d == aparato.direccion()) {
+            medios.maquina.posicion = (i, direcciones.len());
+        }
     }
     let ids = identidad.textos.clone();
     let direccion = aparato.direccion();
@@ -122,6 +136,7 @@ mod everest;
 mod maxim;
 mod nuvoton;
 mod tas;
+mod tas_cal;
 mod tas_dsp;
 mod wolfson;
 mod realtek_amp;

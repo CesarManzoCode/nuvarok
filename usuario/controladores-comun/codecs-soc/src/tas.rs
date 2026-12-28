@@ -14,6 +14,7 @@ use nv::tiempo::Duracion;
 
 use crate::acceso::Acceso;
 use crate::chip::{Chip, DefPunto, Entorno, Escala};
+use crate::tas_cal;
 use crate::tas_dsp::{Calibracion, Programa};
 
 const REINICIO: u32 = 0x01;
@@ -190,6 +191,16 @@ impl Tas {
             }
         };
         programa.cargar(a).con(&nombre)?;
+        // Primero lo que la fábrica dejó en UEFI; si no, el archivo.
+        let (posicion, cuantos) = e.maquina.posicion;
+        let de_fabrica = if self.nuevo {
+            tas_cal::tas2781(&e.maquina, posicion, cuantos, programa.basico(), programa.parametros)
+        } else {
+            tas_cal::tas2563(&e.maquina, posicion)
+        };
+        if let Some(c) = de_fabrica {
+            return c.aplicar(a, self.nuevo).con("calibración de UEFI");
+        }
         let nombre = format!("{base}_cal_0x{:02x}.bin", e.indice);
         match e.firmware.leer(&nombre).and_then(|i| Calibracion::leer(&i)) {
             Ok(c) => c.aplicar(a, self.nuevo).con(&nombre),
