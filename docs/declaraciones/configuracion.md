@@ -42,8 +42,9 @@ cada cambio se aplica sin reconstruir (D-033).
   archivo sin fin de línea final se lee una vuelta después.
 - Cambiar por una conexión: la primera y las que salgan de ella, hasta que se
   identifiquen; identificadas, el dueño o quien tenga `sistema.configurar`.
-- Las claves protegidas (`ancla.*`, `sistema.entrada_automatica`) piden super
-  sudo, también a la primera conexión. Lo aprobado está en
+- Las claves protegidas (`ancla.*`, `sistema.entrada_automatica`, `grafica.*`) piden super
+  sudo, también a la primera conexión. Las de `grafica` miran la protección de los aparatos
+  (`ancla.aparatos`); las demás, la del sistema. Lo aprobado está en
   `/sistema/ancla/configuracion-aprobada.txt`; si no existe, se aprueba lo que
   haya en el archivo.
 

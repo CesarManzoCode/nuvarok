@@ -75,17 +75,27 @@ procesador de energía (MP1):
   en 4x y donde el PSP las protege, ninguna), se le dice qué puede encender, se calibra y se encienden sus
   funciones. La memoria y el reloj con que la lee la pantalla quedan en su máximo, porque la pantalla
   todavía no avisa cuándo se puede cambiar. Si falla a medias, el ventilador queda automático.
+- **Vega** (`vega`, SMU 9 y 11.0.2): a Vega 10 se le arma la tabla de potencia con lo del BIOS y lo que
+  dan sus órdenes de divisores de reloj (`vega10`); Vega 12 y 20 la traen y se le pone lo de la placa.
+  Después se encienden sus funciones; UVD y VCE se encienden y apagan con las suyas.
+- **GFXOFF de Raven:** por sus dos mensajes; al negarlo se espera a que el motor gráfico diga que volvió.
 - **Un solo buzón** (`energia::buzon_de`): el de `motor/energia.rs` es el mismo.
 - **Ventilador:** automático desde que el procesador de energía contesta; fijo o curva de temperatura y
   por ciento solo por orden, por el bloque térmico, quitándoselo antes. Vuelve al automático al pasar de
   95 grados, si el sensor no contesta, si tomarlo falla a medias, al dormir y al cerrar. La curva la sigue
-  `atender`.
+  `atender`. Mientras está tomado lo vigila un hilo (`guardia`): sin latido por 5 segundos lo devuelve al
+  automático, y también si el programa muere por un pánico.
+- **Lo que se le fija** (ventilador, límite de consumo, topes de reloj) llega por los métodos de
+  `ControladorVideo` desde el servicio [video](video.md), que lo repone al despertar y tras un reinicio.
+  GFXOFF, BACO y BOCO no se piden desde fuera.
 
 ### Video comprimido (`vcn/`)
 Se anuncia en `Capacidades.codecs` lo que el chip trae y el módulo puede encender. **Todo lo que no es
-JPEG necesita que el PSP cargue el microcódigo** (`vcn/carga.rs#psp_cargar_video`): se hace en cuanto su
-anillo está abierto y el archivo se puede leer, y otra vez si el PSP se vuelve a abrir (al despertar, tras
-un reinicio). Esas normas se anuncian solo cuando la carga salió bien, también en la Cezanne.
+JPEG necesita que el PSP cargue el microcódigo** (`vcn/carga.rs#psp_cargar_video`). Las normas se anuncian
+si el archivo se puede leer y el PSP tiene su anillo abierto; la carga se hace **con el primer códec que se
+abre**, no al arrancar. Si falla, ese pedido contesta el fallo entero y las normas de video dejan de
+anunciarse, sin tocar la pantalla ni el JPEG. Al despertar o tras un reinicio se vuelve a cargar solo si
+ya se había cargado. Igual en todos los chips.
 
 | Motor | Chips | Decodifica | Codifica |
 |---|---|---|---|
@@ -176,17 +186,25 @@ Textos, plazos, y agregar versiones de bloques.
   - DCN 2.0.1, 2.0.3, 3.1.3 y 4.2, una salida que junta más de dos partes, más de cuatro tuberías en uso, el BIOS por la tabla VFCT y la
     tabla de descubrimiento en memoria del sistema: no arranca y sigue la imagen básica.
 - **Energía:**
-  - Las funciones del procesador de energía de Vega 10, 12 y 20 (SMU 9) no se ponen en marcha: quedan los
-    relojes de arranque. Lo de Navi está escrito sin compilar ni probar en una tarjeta.
+  - La puesta en marcha de Vega y de Navi está escrita sin compilar ni probar en una tarjeta.
+  - En Vega 10 no se corrige el AVFS de placas concretas, no se ponen el límite PCC, DIDT, el tope de la
+    plataforma PCIe, las luces por nivel, el aviso de reloj bajo ni el tacómetro, y una tabla con
+    tensiones virtuales (identificadores desde 0xff01) falla. En Vega 20 se respeta la temperatura
+    objetivo del ventilador que dice el BIOS.
+  - BACO y BOCO: nada del módulo los pide solo. Apagar una gráfica sin uso la deja en D3, donde la
+    plataforma puede cortarle la corriente y al volver la enciende su BIOS; entrar en BACO o mandar la
+    preparación de descarga al soltarla queda sin hacer porque no está confirmado que el módulo la
+    levante después sin corte de corriente.
+  - GFXOFF en las tarjetas queda negado: permitirlo cuando no trabajan pide negarlo antes de cada acceso
+    a los registros gráficos.
   - En la tabla de potencia no se corrigen los relojes de memoria de las Navi 14 de Apple.
   - Los relojes de la memoria y de la pantalla quedan en su máximo hasta que la pantalla avise cuándo
     cambiarlos; las curvas propias de reloj y voltaje (overdrive) no se tocan.
-  - `ControladorVideo` no tiene métodos para el ventilador, el límite de consumo, los topes de reloj,
-    GFXOFF, BACO ni la descarga: existen en `smu/tarjeta.rs` y nada del módulo los llama salvo el perfil
-    de carga y las medidas.
-  - Perfiles en las integradas y GFXOFF de Raven: `NoSoportado`.
+  - Perfiles, ventilador, límite de consumo y topes de reloj en las integradas: `NoSoportado`.
+  - La guardia del ventilador comparte con la de otros módulos el único aviso de pánico del programa
+    (`biblioteca::panico::al_morir`): con dos tarjetas de módulos distintos tomadas a la vez, solo una se
+    devuelve si el programa muere. Si el proceso se termina desde fuera no corre nada.
 - **Video comprimido:**
-  - UVD y VCE de Vega se dan por encendidos.
   - JPEG a otro muestreo, progresivo o sin tablas: falla con su motivo.
   - Solo la primera instancia de VCN; VCN 2.5, 2.6, 4.0.3 y 5.0.1 (de centro de datos) no se manejan.
     Sin modo de energía dinámica (DPG), interrupciones ni timbres: se consulta.
