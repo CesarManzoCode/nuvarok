@@ -20,6 +20,23 @@ impl Variante {
         }
     }
 
+    /// El número que la calibración grabada lleva al principio.
+    pub fn id(self) -> u16 {
+        match self {
+            Variante::Mt7996 => 0x7990,
+            Variante::Mt7992 => 0x7992,
+            Variante::Mt7990 => 0x7993,
+        }
+    }
+
+    /// Las bandas de MAC que tiene.
+    pub fn bandas(self) -> usize {
+        match self {
+            Variante::Mt7996 => 3,
+            Variante::Mt7992 | Variante::Mt7990 => 2,
+        }
+    }
+
     pub fn traductor(self) -> mediatek_wifi::pcie::Traductor {
         match self {
             Variante::Mt7996 => traducir_7996,
@@ -196,6 +213,9 @@ pub const SUBSYS_RST: u32 = 0x7002_8600;
 pub const L05_RST: u32 = 0x7002_8550;
 pub const L05_RST_WF: u32 = 0x1f;
 pub const PAD_GPIO: u32 = 0x7000_56f0;
+/// El PLL de cada banda, que el MT7992 trae con un bit de más.
+pub const AFE_PLL03: u32 = 0x1804_302c;
+pub const AFE_PLL03_MSB_EN: u32 = 1 << 1;
 pub const SWDEF_MODE: u32 = 0x0040_1400 + 0x3c;
 pub const HW_REV: u32 = 0x7001_0204;
 

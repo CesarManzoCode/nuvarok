@@ -14,11 +14,13 @@ pub mod id {
     pub const ESTACION: u16 = 0x03;
     pub const EDCA: u16 = 0x04;
     pub const BANDA: u16 = 0x08;
+    pub const ENERGIA: u16 = 0x0f;
     pub const REGISTRO: u16 = 0x0d;
     pub const CHIP: u16 = 0x0e;
     pub const TRADUCCION_RX: u16 = 0x12;
     pub const EFUSE: u16 = 0x2d;
     pub const CANAL: u16 = 0x34;
+    pub const TERMICO: u16 = 0x35;
     pub const AIRE: u16 = 0x37;
     pub const TASA_FIJA: u16 = 0x40;
     pub const RRO: u16 = 0x57;
@@ -46,6 +48,36 @@ pub const CANAL_CONMUTAR: u16 = 0;
 pub const CANAL_RECEPCION: u16 = 1;
 
 // --- Capacidades, memoria de fábrica y radio -----------------------------------
+
+/// Que el firmware deje de correr y el procesador vuelva a su código de ROM.
+pub const APAGAR_MCU: [u8; 12] = [0, 0, 0, 0, 0, 0, 8, 0, 1, 0, 0, 0];
+
+/// Qué BSSID usa cada banda en el MT7992 y el MT7990: la primera dirección.
+pub fn mapa_de_bssid(banda: u8) -> Vec<u8> {
+    let mut e = Escritor::nuevo();
+    e.u8(banda).ceros(3).le16(0x12).le16(8).u8(0).ceros(3);
+    e.fin()
+}
+
+/// Cuánto puede transmitir una banda en un nivel de calor (`ciclo`: tanto por
+/// ciento).
+pub fn ciclo_termico(banda: u8, nivel: u8, ciclo: u8) -> Vec<u8> {
+    let mut e = Escritor::nuevo();
+    e.ceros(4).le16(8).le16(8).u8(0).u8(banda).u8(nivel).u8(ciclo);
+    e.fin()
+}
+
+/// La protección térmica de una banda: apagarla, o encenderla para que entre
+/// a 120 grados y salga a 110.
+pub fn termico(banda: u8, encender: bool) -> Vec<u8> {
+    let mut e = Escritor::nuevo();
+    // Protege bajando el tiempo de aire, al subir.
+    e.ceros(4).le16(if encender { 6 } else { 7 }).le16(if encender { 20 } else { 8 }).u8(0).u8(banda).u8(1).u8(1);
+    if encender {
+        e.le32(120).le32(110).le16(10).ceros(2);
+    }
+    e.fin()
+}
 
 /// Pide las capacidades grabadas en el chip.
 pub fn capacidades() -> Vec<u8> {

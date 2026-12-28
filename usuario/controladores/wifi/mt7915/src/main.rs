@@ -1,9 +1,6 @@
 //! Módulo de los Wi-Fi MediaTek de puntos de acceso, por PCIe: MT7915 y
-//! MT7916 (MT7906), con control de tasas en el firmware, y los anteriores
-//! MT7615, MT7663 y MT7611 (en `connac1`). El MLME es del servicio `wifi`.
-//!
-//! Los MT7996 hablan otro idioma y no se manejan: sus reglas están para
-//! decirlo con claridad.
+//! MT7916 (MT7906), los anteriores MT7615, MT7663 y MT7611 (en `connac1`) y
+//! los MT7996, MT7992 y MT7990 (en `connac3`). El MLME es del servicio `wifi`.
 
 #![no_std]
 #![no_main]
@@ -12,6 +9,7 @@ extern crate alloc;
 
 mod chip;
 mod connac1;
+mod connac3;
 mod control;
 mod ordenes;
 mod regs;
@@ -26,9 +24,8 @@ use controlador::{Contexto, Fallo, Regla};
 use chip::Chip;
 use tarjeta::Tarjeta;
 
-/// Marcas de las reglas de lo que se reconoce y no se maneja.
+/// La marca de las reglas de la segunda función PCIe de un chip.
 const SEGUNDA_FUNCION: u64 = 1;
-const MT7996: u64 = 7996;
 
 controlador::modulo! {
     nombre: "ctl-wifi-mt7915",
@@ -42,12 +39,12 @@ controlador::modulo! {
         Regla::pci(0x14c3, 0x7615).dato(0x7615),
         Regla::pci(0x14c3, 0x7663).dato(0x7663),
         Regla::pci(0x14c3, 0x7611).dato(0x7611),
-        Regla::pci(0x14c3, 0x7990).dato(MT7996),
-        Regla::pci(0x14c3, 0x7991).dato(MT7996),
-        Regla::pci(0x14c3, 0x7992).dato(MT7996),
-        Regla::pci(0x14c3, 0x799a).dato(MT7996),
-        Regla::pci(0x14c3, 0x7993).dato(MT7996),
-        Regla::pci(0x14c3, 0x799b).dato(MT7996),
+        Regla::pci(0x14c3, 0x7990).dato(0x7990),
+        Regla::pci(0x14c3, 0x7992).dato(0x7992),
+        Regla::pci(0x14c3, 0x7993).dato(0x7993),
+        Regla::pci(0x14c3, 0x7991).dato(SEGUNDA_FUNCION),
+        Regla::pci(0x14c3, 0x799a).dato(SEGUNDA_FUNCION),
+        Regla::pci(0x14c3, 0x799b).dato(SEGUNDA_FUNCION),
     ],
     firmware: &[
         "mediatek/mt7915_rom_patch.bin",
@@ -64,23 +61,50 @@ controlador::modulo! {
         "mediatek/mt7615_cr4.bin",
         "mediatek/mt7663pr2h_rebb.bin",
         "mediatek/mt7663_n9_rebb.bin",
+        "mediatek/mt7996/mt7996_rom_patch.bin",
+        "mediatek/mt7996/mt7996_wm.bin",
+        "mediatek/mt7996/mt7996_dsp.bin",
+        "mediatek/mt7996/mt7996_wa.bin",
+        "mediatek/mt7996/mt7996_rom_patch_233.bin",
+        "mediatek/mt7996/mt7996_wm_233.bin",
+        "mediatek/mt7996/mt7996_wa_233.bin",
+        "mediatek/mt7996/mt7992_rom_patch.bin",
+        "mediatek/mt7996/mt7992_wm.bin",
+        "mediatek/mt7996/mt7992_dsp.bin",
+        "mediatek/mt7996/mt7992_wa.bin",
+        "mediatek/mt7996/mt7992_rom_patch_23.bin",
+        "mediatek/mt7996/mt7992_wm_23.bin",
+        "mediatek/mt7996/mt7992_dsp_23.bin",
+        "mediatek/mt7996/mt7992_wa_23.bin",
+        "mediatek/mt7996/mt7990_rom_patch.bin",
+        "mediatek/mt7996/mt7990_wm.bin",
+        "mediatek/mt7996/mt7996_eeprom.bin",
+        "mediatek/mt7996/mt7996_eeprom_2i5i6i.bin",
+        "mediatek/mt7996/mt7996_eeprom_233.bin",
+        "mediatek/mt7996/mt7996_eeprom_233_2i5i6i.bin",
+        "mediatek/mt7996/mt7992_eeprom.bin",
+        "mediatek/mt7996/mt7992_eeprom_2i5i.bin",
+        "mediatek/mt7996/mt7992_eeprom_2i5e.bin",
+        "mediatek/mt7996/mt7992_eeprom_23.bin",
+        "mediatek/mt7996/mt7992_eeprom_23_2i5i.bin",
+        "mediatek/mt7996/mt7990_eeprom.bin",
+        "mediatek/mt7996/mt7990_eeprom_2i5i.bin",
     ],
     iniciar: iniciar,
 }
 
 fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
     let Contexto { nombre, aparato, dato, avisos, firmware, diario, .. } = contexto;
-    let sin = match dato {
-        SEGUNDA_FUNCION => Some("la segunda función PCIe de un MT7916 (la primera maneja el chip)"),
-        MT7996 => Some("el Wi-Fi 7 de punto de acceso de MediaTek (MT7996, MT7992, MT7990)"),
-        _ => None,
-    };
-    if let Some(que) = sin {
+    if dato == SEGUNDA_FUNCION {
+        let que = "la segunda función PCIe del chip (la primera lo maneja)";
         return Err(Fallo::no_soportado(&format!("{}: {}", nombre, que)));
     }
     let aparato = aparato.pci()?;
     if matches!(dato, 0x7615 | 0x7663 | 0x7611) {
         return connac1::iniciar(aparato, dato as u16, avisos, diario, firmware);
+    }
+    if matches!(dato, 0x7990 | 0x7992 | 0x7993) {
+        return connac3::iniciar(aparato, dato as u16, avisos, diario, firmware);
     }
     let tarjeta = Tarjeta::abrir(aparato, &avisos, dato as u16)?;
     let mut chip = Chip::nuevo(tarjeta, avisos, diario, firmware);
