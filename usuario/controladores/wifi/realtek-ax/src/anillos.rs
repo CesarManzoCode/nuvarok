@@ -68,12 +68,21 @@ struct Registro {
     numero: u32,
     indice: u32,
     base: u32,
-    reparto: u32,
-    paginas: u32,
+    /// Reparto de la memoria de descriptores: (registro, valor). Los 802.11be
+    /// no lo llevan.
+    reparto: Option<(u32, u32)>,
 }
 
 fn registro(chip: Chip, canal: u8) -> Registro {
     let c = u32::from(canal);
+    if chip.es_be() {
+        let (numero, indice, base) = match canal {
+            0..=3 => (0xb030 + 2 * c, 0xb100 + 4 * c, 0xb200 + 8 * c),
+            8 => (0xb040, 0xb120, 0xb240),
+            _ => (0xb042, 0xb124, 0xb248),
+        };
+        return Registro { numero, indice, base, reparto: None };
+    }
     let v1 = chip == Chip::R8852c;
     // Los chips con una sola banda a la vez tienen menos memoria de
     // descriptores: (desde, máximo, mínimo).
@@ -92,8 +101,7 @@ fn registro(chip: Chip, canal: u8) -> Registro {
         numero,
         indice,
         base: if v1 { 0x1230 } else { 0x1110 } + 8 * c,
-        reparto: if v1 { 0x1300 } else { 0x1200 } + 4 * c,
-        paginas: desde | maximo << 8 | minimo << 16,
+        reparto: Some((if v1 { 0x1300 } else { 0x1200 } + 4 * c, desde | maximo << 8 | minimo << 16)),
     }
 }
 
@@ -123,7 +131,9 @@ impl Salidas {
             c.anillo.poner_cero(0, ENTRADAS * 8);
             let r = registro(chip, c.numero);
             mmio.escribir(r.numero, 2, ENTRADAS as u32)?;
-            mmio.escribir(r.reparto, 4, r.paginas)?;
+            if let Some((registro, valor)) = r.reparto {
+                mmio.escribir(registro, 4, valor)?;
+            }
             mmio.escribir(r.base, 4, c.anillo.bus() as u32)?;
             mmio.escribir(r.base + 4, 4, 0)?;
         }
@@ -147,7 +157,8 @@ impl Salidas {
         c.datos.copiar_a(desde_datos, trama);
         let dir = c.datos.bus_en(desde_datos) as u32;
 
-        let v1 = chip == Chip::R8852c;
+        // El 8852C y los 802.11be declaran los datos en trozos.
+        let v1 = chip == Chip::R8852c || chip.es_be();
         let trozos = if v1 { trama.len().div_ceil(TROZO_V1).max(1) } else { 1 };
         let mut pagina = Vec::with_capacity(PAGINA);
         d.armar(chip, Via::Pcie, trozos as u8, &mut pagina);

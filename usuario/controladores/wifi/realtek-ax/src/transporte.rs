@@ -22,7 +22,7 @@ use realtek_wifi::{Camino, Regs, Via};
 use crate::anillos::{self, Entrega, Marca, Salidas, TRAMA_MAXIMA};
 use crate::chip::Chip;
 use crate::descriptor::Descriptor;
-use crate::{enlace, recepcion};
+use crate::{be, enlace, recepcion};
 
 const BAR: u32 = 2;
 /// Hasta el puerto de acceso indirecto (`0x40000`).
@@ -48,6 +48,8 @@ struct Mapa {
     /// Hasta dónde escribió el chip (mitad alta) y hasta dónde se leyó.
     rx_indice: u32,
     rpq_indice: u32,
+    ch12_numero: u32,
+    ch12_indice: u32,
     ch12_base: u32,
     ch12_bdram: u32,
     txhci: u32,
@@ -65,6 +67,26 @@ fn parada_total(chip: Chip) -> (u32, u32) {
 }
 
 fn mapa(chip: Chip) -> Mapa {
+    if chip.es_be() {
+        // Sin reparto de la memoria de descriptores ni los bits de los AX.
+        return Mapa {
+            rx_numero: 0xb050,
+            rpq_numero: 0xb052,
+            rx_base: 0xb300,
+            rpq_base: 0xb308,
+            rx_indice: be::enlace::RX_INDICE,
+            rpq_indice: be::enlace::RPQ_INDICE,
+            ch12_numero: 0xb048,
+            ch12_indice: 0xb130,
+            ch12_base: 0xb260,
+            ch12_bdram: 0,
+            txhci: 0,
+            rxhci: 0,
+            rx_modo: 0,
+            canales: 0,
+            bdram: (0, 0, 0),
+        };
+    }
     let doble = matches!(chip, Chip::R8852a | Chip::R8852c);
     let v1 = chip == Chip::R8852c;
     Mapa {
@@ -74,6 +96,8 @@ fn mapa(chip: Chip) -> Mapa {
         rpq_base: if v1 { 0x1228 } else { 0x1108 },
         rx_indice: if v1 { 0x1218 } else { 0x1050 },
         rpq_indice: if v1 { 0x121c } else { 0x1054 },
+        ch12_numero: 0x1038,
+        ch12_indice: 0x1080,
         ch12_base: if v1 { 0x1280 } else { 0x1160 },
         ch12_bdram: if v1 { 0x1328 } else { 0x1228 },
         txhci: if v1 { 1 << 7 } else { 1 << 11 },
@@ -84,8 +108,6 @@ fn mapa(chip: Chip) -> Mapa {
     }
 }
 
-const CH12_NUMERO: u32 = 0x1038;
-const CH12_INDICE: u32 = 0x1080;
 const CANAL_ORDENES: u32 = 1 << 18;
 
 /// Máscaras y estados de interrupción.
@@ -96,6 +118,19 @@ const HISR_PCIE: u32 = 0x10b4;
 const HIMR_PCIE_10: u32 = 0x13b0;
 /// El interruptor general de las interrupciones del 8852C.
 const HIMR_V1: u32 = 0x30b0;
+/// Las de los 802.11be: la del indicador general, el motor y las dos colas.
+const HIMR_BE: u32 = 0x30b0;
+const HISR_BE: u32 = 0x30b4;
+const HIMR_MOTOR_BE: u32 = 0xb0b0;
+const HISR_MOTOR_BE: u32 = 0xb0b4;
+const HIMR_COLAS_BE: u32 = 0x30b8;
+const HISR_COLAS_BE: u32 = 0x30bc;
+/// Del indicador general, la del motor de envío.
+const IND_MOTOR: u32 = 1 << 5;
+/// Del motor, los anillos sin búferes; de las colas, lo recibido y los informes.
+const SIN_BUFERES_BE: u32 = 1 << 25 | 1 << 26;
+const COLAS_BE: u32 = 1 << 16 | 1 << 17;
+
 /// Recepción, segunda cola, informes de envío y anillo sin búferes.
 const INTERRUPCIONES: u32 = 1 | 1 << 1 | 1 << 2 | 1 << 19;
 
@@ -109,6 +144,10 @@ pub struct Pcie {
     escuchando: bool,
     rx_lee: usize,
     rpq_lee: usize,
+    /// En los 802.11be, la marca de orden que debe traer el búfer siguiente de
+    /// cada anillo de recepción.
+    rx_marca: u32,
+    rpq_marca: u32,
     /// Recepciones de largo imposible.
     rx_malas: u64,
     anillo: Coherente,
@@ -183,6 +222,8 @@ pub fn pcie(aparato: Aparato, chip: Chip, avisos: &Avisos) -> Result<Bus, Fallo>
         escuchando: false,
         rx_lee: 0,
         rpq_lee: 0,
+        rx_marca: 1,
+        rpq_marca: 1,
         rx_malas: 0,
         anillo,
         ranuras: asignador.coherente(ENTRADAS * TAMANO_RANURA)?,
@@ -206,10 +247,56 @@ pub fn usb(aparato: Box<dyn AparatoUsb>, avisos: Avisos) -> Result<Bus, Fallo> {
 }
 
 impl Pcie {
+    /// Deja los anillos vacíos y les da al chip su número y su dirección. Los
+    /// canales tienen que estar parados.
+    fn montar(&mut self) -> Result<(), Fallo> {
+        let Pcie { mmio, anillo, escribe, rx_lee, rpq_lee, rx_marca, rpq_marca, rx_anillo, rpq_anillo, rx_buferes, mapa, salidas, chip, .. } = self;
+        *escribe = 0;
+        *rx_lee = 0;
+        *rpq_lee = 0;
+        *rx_marca = 1;
+        *rpq_marca = 1;
+        anillo.poner_cero(0, ENTRADAS * 8);
+        for (i, b) in rx_buferes.iter().enumerate() {
+            let (cola, n) = if i < ENTRADAS_RX { (&*rx_anillo, i) } else { (&*rpq_anillo, i - ENTRADAS_RX) };
+            // La primera palabra del búfer se borra para no leer lo viejo.
+            b.escribir::<u32>(0, 0);
+            cola.escribir::<u32>(n * 8, TAMANO_RX as u32);
+            cola.escribir::<u32>(n * 8 + 4, b.bus() as u32);
+        }
+        dma::publicar();
+        mmio.escribir(mapa.ch12_numero, 2, ENTRADAS as u32)?;
+        if mapa.ch12_bdram != 0 {
+            let (desde, maximo, minimo) = mapa.bdram;
+            mmio.escribir(mapa.ch12_bdram, 4, desde | maximo << 8 | minimo << 16)?;
+        }
+        mmio.escribir(mapa.ch12_base, 4, anillo.bus() as u32)?;
+        mmio.escribir(mapa.ch12_base + 4, 4, 0)?;
+        mmio.escribir(mapa.rx_numero, 2, ENTRADAS_RX as u32)?;
+        mmio.escribir(mapa.rpq_numero, 2, ENTRADAS_RX as u32)?;
+        mmio.escribir(mapa.rx_base, 4, rx_anillo.bus() as u32)?;
+        mmio.escribir(mapa.rx_base + 4, 4, 0)?;
+        mmio.escribir(mapa.rpq_base, 4, rpq_anillo.bus() as u32)?;
+        mmio.escribir(mapa.rpq_base + 4, 4, 0)?;
+        if chip.es_be() {
+            // Con el anillo lleno marcado por índices iguales, todos libres es
+            // señalar el último.
+            mmio.escribir(mapa.rx_indice, 2, ENTRADAS_RX as u32 - 1)?;
+            mmio.escribir(mapa.rpq_indice, 2, ENTRADAS_RX as u32 - 1)?;
+        }
+        salidas.montar(mmio, *chip)
+    }
+
     /// Deja quietos todos los canales menos el de órdenes y monta los anillos.
     fn preparar(r: &mut Regs<Bus>, chip: Chip, corte: u8) -> Result<(), Fallo> {
-        let (m_hci, m_rx, m_modo, m_canales, m_bdram) = match &*r.bus {
-            Bus::Pcie(p) => (p.mapa.txhci, p.mapa.rxhci, p.mapa.rx_modo, p.mapa.canales, p.mapa.bdram),
+        if chip.es_be() {
+            be::enlace::antes(r, ENTRADAS_RX as u16)?;
+            let Bus::Pcie(p) = &mut *r.bus else { return Ok(()) };
+            p.montar()?;
+            return be::enlace::despues(r, corte);
+        }
+        let (m_hci, m_rx, m_modo, m_canales) = match &*r.bus {
+            Bus::Pcie(p) => (p.mapa.txhci, p.mapa.rxhci, p.mapa.rx_modo, p.mapa.canales),
             Bus::Usb(_) => return Ok(()),
         };
         let (dir_total, total) = parada_total(chip);
@@ -231,28 +318,7 @@ impl Pcie {
         r.comprobar("preparar el enlace PCIe")?;
 
         let Bus::Pcie(p) = &mut *r.bus else { return Ok(()) };
-        let Pcie { mmio, anillo, escribe, rx_lee, rpq_lee, rx_anillo, rpq_anillo, rx_buferes, mapa, salidas, .. } = &mut **p;
-        *escribe = 0;
-        *rx_lee = 0;
-        *rpq_lee = 0;
-        anillo.poner_cero(0, ENTRADAS * 8);
-        for (i, b) in rx_buferes.iter().enumerate() {
-            let (cola, n) = if i < ENTRADAS_RX { (&*rx_anillo, i) } else { (&*rpq_anillo, i - ENTRADAS_RX) };
-            cola.escribir::<u32>(n * 8, TAMANO_RX as u32);
-            cola.escribir::<u32>(n * 8 + 4, b.bus() as u32);
-        }
-        dma::publicar();
-        mmio.escribir(CH12_NUMERO, 2, ENTRADAS as u32)?;
-        mmio.escribir(mapa.ch12_bdram, 4, m_bdram.0 | m_bdram.1 << 8 | m_bdram.2 << 16)?;
-        mmio.escribir(mapa.ch12_base, 4, anillo.bus() as u32)?;
-        mmio.escribir(mapa.ch12_base + 4, 4, 0)?;
-        mmio.escribir(mapa.rx_numero, 2, ENTRADAS_RX as u32)?;
-        mmio.escribir(mapa.rpq_numero, 2, ENTRADAS_RX as u32)?;
-        mmio.escribir(mapa.rx_base, 4, rx_anillo.bus() as u32)?;
-        mmio.escribir(mapa.rx_base + 4, 4, 0)?;
-        mmio.escribir(mapa.rpq_base, 4, rpq_anillo.bus() as u32)?;
-        mmio.escribir(mapa.rpq_base + 4, 4, 0)?;
-        salidas.montar(mmio, chip)?;
+        p.montar()?;
 
         // Poner a cero la memoria de descriptores.
         r.poner32(0x1000, 1 << 3);
@@ -281,11 +347,12 @@ impl Pcie {
         dma::publicar();
         self.escribe = (i + 1) % ENTRADAS;
         let destino = self.escribe as u32;
-        self.mmio.escribir(CH12_INDICE, 2, destino)?;
+        let indice = self.mapa.ch12_indice;
+        self.mmio.escribir(indice, 2, destino)?;
         // Se espera a que el chip la recoja antes de reutilizar la ranura.
         let mmio = &self.mmio;
         let mut falla = None;
-        let listo = espera::hasta(200_000, || match mmio.leer(CH12_INDICE, 4) {
+        let listo = espera::hasta(200_000, || match mmio.leer(indice, 4) {
             Ok(v) => (v >> 16) & 0xfff == destino,
             Err(f) => {
                 falla = Some(f);
@@ -300,6 +367,12 @@ impl Pcie {
 
     fn interrupciones(&self, si: bool) -> Result<(), Fallo> {
         let de = |v| if si { v } else { 0 };
+        if self.chip.es_be() {
+            self.mmio.escribir(HIMR0, 4, 0)?;
+            self.mmio.escribir(HIMR_MOTOR_BE, 4, de(SIN_BUFERES_BE))?;
+            self.mmio.escribir(HIMR_COLAS_BE, 4, de(COLAS_BE))?;
+            return self.mmio.escribir(HIMR_BE, 4, de(IND_MOTOR));
+        }
         if self.chip == Chip::R8852c {
             self.mmio.escribir(HIMR_V1, 4, de(1 << 29))?;
         } else {
@@ -312,39 +385,50 @@ impl Pcie {
 
     /// Recoge los dos anillos: lo recibido y los informes de liberación.
     fn recoger(&mut self, bloques: &mut Vec<Vec<u8>>, entregas: &mut Vec<Entrega>) -> Result<(), Fallo> {
-        let estado = self.mmio.leer(HISR0, 4)?;
-        if estado != u32::MAX && estado != 0 {
-            self.mmio.escribir(HISR0, 4, estado)?;
-        }
-        let estado = self.mmio.leer(HISR_PCIE, 4)?;
-        if estado != u32::MAX && estado != 0 {
-            self.mmio.escribir(HISR_PCIE, 4, estado & INTERRUPCIONES)?;
+        let be = self.chip.es_be();
+        // Se borra lo que avisó antes de vaciar los anillos.
+        let avisos: &[(u32, u32)] = if be {
+            &[(HISR0, u32::MAX), (HISR_MOTOR_BE, SIN_BUFERES_BE), (HISR_COLAS_BE, COLAS_BE), (HISR_BE, IND_MOTOR)]
+        } else {
+            &[(HISR0, u32::MAX), (HISR_PCIE, INTERRUPCIONES)]
+        };
+        for &(registro, bits) in avisos {
+            let estado = self.mmio.leer(registro, 4)?;
+            if estado != u32::MAX && estado & bits != 0 {
+                self.mmio.escribir(registro, 4, estado & bits)?;
+            }
         }
 
-        let Pcie { mmio, mapa, rx_buferes, rx_lee, rx_malas, .. } = self;
+        let Pcie { mmio, mapa, rx_buferes, rx_lee, rx_marca, rx_malas, .. } = self;
         let rx = rx_buferes.get(..ENTRADAS_RX).unwrap_or(&[]);
-        vaciar_anillo(mmio, mapa.rx_indice, rx, rx_lee, rx_malas, &mut |v| bloques.push(v))?;
+        let marca = be.then_some(rx_marca);
+        vaciar_anillo(mmio, mapa.rx_indice, rx, rx_lee, marca, rx_malas, &mut |v| bloques.push(v))?;
         self.recoger_informes(entregas)
     }
 
     /// El anillo RPQ: cada bloque trae una palabra por trama liberada.
     fn recoger_informes(&mut self, entregas: &mut Vec<Entrega>) -> Result<(), Fallo> {
-        let Pcie { mmio, mapa, rx_buferes, rpq_lee, rx_malas, salidas, chip, .. } = self;
+        let Pcie { mmio, mapa, rx_buferes, rpq_lee, rpq_marca, rx_malas, salidas, chip, .. } = self;
         let rpq = rx_buferes.get(ENTRADAS_RX..).unwrap_or(&[]);
-        vaciar_anillo(mmio, mapa.rpq_indice, rpq, rpq_lee, rx_malas, &mut |v| {
-            for p in recepcion::tras_descriptor(&v).chunks_exact(4) {
+        let marca = chip.es_be().then_some(rpq_marca);
+        vaciar_anillo(mmio, mapa.rpq_indice, rpq, rpq_lee, marca, rx_malas, &mut |v| {
+            let informes = if chip.es_be() { recepcion::tras_descriptor_be(&v) } else { recepcion::tras_descriptor(&v) };
+            for p in informes.chunks_exact(4) {
                 salidas.informe(*chip, palabra(p, 0), entregas);
             }
         })
     }
 }
 
-/// Lee los búferes que el chip llenó desde la última vez y le devuelve el índice.
+/// Lee los búferes que el chip llenó desde la última vez y le devuelve el
+/// índice. Con `marca` (802.11be) cada búfer trae un número de orden que dice
+/// que ya está escrito, y el índice que se devuelve es el del último leído.
 fn vaciar_anillo(
     mmio: &Mmio,
     indice: u32,
     buferes: &[Coherente],
     lee: &mut usize,
+    mut marca: Option<&mut u32>,
     malas: &mut u64,
     entregar: &mut dyn FnMut(Vec<u8>),
 ) -> Result<(), Fallo> {
@@ -357,9 +441,22 @@ fn vaciar_anillo(
         if let Some(b) = buferes.get(*lee) {
             // Delante va una palabra con lo escrito (contando la propia
             // palabra) y si el paquete empieza y acaba en este búfer.
-            let info = b.leer32(0);
+            let mut info = b.leer32(0);
+            if let Some(esperada) = marca.as_deref_mut() {
+                // El índice puede adelantarse a los datos: se espera un poco a
+                // que la marca sea la que toca.
+                espera::hasta(100, || {
+                    dma::recoger();
+                    info = b.leer32(0);
+                    (info >> 16) & 0x1fff == *esperada
+                });
+                *esperada = ((info >> 16) & 0x1fff) + 1;
+            }
             let largo = (info & 0x3fff) as usize;
-            if info & (3 << 14) == 3 << 14 && (4..=TAMANO_RX).contains(&largo) {
+            // Los AX marcan el principio y el final del paquete; los BE solo el
+            // final.
+            let entero = if marca.is_some() { 1 << 14 } else { 3 << 14 };
+            if info & entero == entero && (4..=TAMANO_RX).contains(&largo) {
                 let mut v = alloc::vec![0u8; largo - 4];
                 b.copiar_de(4, &mut v);
                 entregar(v);
@@ -370,7 +467,8 @@ fn vaciar_anillo(
         *lee = (*lee + 1) % ENTRADAS_RX;
     }
     dma::publicar();
-    mmio.escribir(indice, 2, *lee as u32)
+    let devuelto = if marca.is_some() { (*lee + ENTRADAS_RX - 1) % ENTRADAS_RX } else { *lee };
+    mmio.escribir(indice, 2, devuelto as u32)
 }
 
 impl UsbAx {
@@ -605,7 +703,11 @@ impl Bus {
     }
 
     pub fn parar(r: &mut Regs<Bus>, chip: Chip) {
-        if r.via() == Via::Pcie {
+        if chip.es_be() {
+            if r.via() == Via::Pcie {
+                be::enlace::cerrar(r, ENTRADAS_RX as u16);
+            }
+        } else if r.via() == Via::Pcie {
             let (dir, total) = parada_total(chip);
             r.poner32(dir, total);
             r.poner32(0x0074, 1 << 5);
