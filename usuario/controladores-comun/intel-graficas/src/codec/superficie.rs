@@ -54,7 +54,7 @@ pub(crate) struct Lineal {
 }
 
 /// `VEBOX_SURFACE_STATE`: `salida` 0 es la de entrada y 1 la de salida.
-fn estado_vebox(l: &mut Lote, chip: &Chip, salida: u32, f: &Forma, paso: u32, filas: u32, en_mosaico: bool) {
+pub(super) fn estado_vebox(l: &mut Lote, chip: &Chip, salida: u32, f: &Forma, paso: u32, filas: u32, en_mosaico: bool) {
     let o = l.orden(lote::cabecera(2, 4, 0, 0), 9);
     o[1] = salida;
     o[2] = (f.ancho - 1) << 4 | (f.alto - 1) << 18;

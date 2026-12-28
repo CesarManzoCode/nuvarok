@@ -130,7 +130,7 @@ pub(super) fn imagen(qp: u32) -> Escrito {
 
 /// La cabecera de la única porción, sin el primer cero de su código de inicio,
 /// que va aparte. Los datos siguen en el bit donde acaba.
-pub(super) fn porcion(clave: bool, numero: u32, idr: u32) -> Escrito {
+pub(super) fn porcion(clave: bool, numero: u32, idr: u32, delta_qp: i32) -> Escrito {
     let mut e = Escrito::de_bytes(&[0, 0, 1]);
     e.u(if clave { 3 << 5 | 5 } else { 2 << 5 | 1 }, 8);
     e.ue(0); // first_mb_in_slice
@@ -145,7 +145,7 @@ pub(super) fn porcion(clave: bool, numero: u32, idr: u32) -> Escrito {
         e.u(0, 3);
         e.ue(0); // cabac_init_idc
     }
-    e.se(0); // slice_qp_delta
+    e.se(delta_qp); // slice_qp_delta
     e.ue(0); // disable_deblocking_filter_idc
     e.se(0); // slice_alpha_c0_offset_div2
     e.se(0); // slice_beta_offset_div2

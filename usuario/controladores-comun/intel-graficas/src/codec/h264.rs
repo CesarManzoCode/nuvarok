@@ -1,5 +1,5 @@
-//! H.264 de 8 bits 4:2:0 (cuadros progresivos y MBAFF) en MFX, formato largo:
-//! las cabeceras, las referencias y las órdenes de cada porción.
+//! H.264 de 8 bits 4:2:0 (cuadros progresivos, MBAFF y por campos) en MFX,
+//! formato largo: las cabeceras, las referencias y las órdenes de cada porción.
 
 mod cabeceras;
 mod matrices;
@@ -13,7 +13,7 @@ use controlador::fallo::Fallo;
 use controlador::familias::video::codec::Decodificar;
 
 use self::cabeceras::{Porcion, Pps, Sps, Tipo};
-use self::referencias::Dpb;
+use self::referencias::{ABAJO, CUADRO, Dpb};
 use super::almacen::Almacen;
 use super::bits::{mal, nales};
 use super::lote::{Lote, direccion};
@@ -58,7 +58,8 @@ struct Trozo {
 
 impl H264 {
     /// Lee los conjuntos de parámetros y las cabeceras de las porciones.
-    fn leer(&mut self, datos: &[u8]) -> Result<Vec<Trozo>, Fallo> {
+    /// Devuelve las imágenes de la petición: un cuadro, un campo o los dos.
+    fn leer(&mut self, datos: &[u8]) -> Result<Vec<Vec<Trozo>>, Fallo> {
         let mut trozos: Vec<Trozo> = Vec::new();
         for (desde, nal) in nales(datos) {
             match nal.first().map_or(0, |b| b & 31) {
@@ -84,27 +85,43 @@ impl H264 {
                 _ => {}
             }
         }
-        let Some(primero) = trozos.first() else {
+        let Some(campo) = trozos.first().map(|t| t.p.campo) else {
             return Err(mal("el cuadro no trae porciones"));
         };
-        if primero.p.primer_mb != 0 {
-            return Err(mal("al cuadro le faltan porciones del principio"));
-        }
-        let mut anterior = None;
-        for t in &trozos {
-            if anterior.is_some_and(|a| t.p.primer_mb <= a) {
-                return Err(Fallo::no_soportado("más de un cuadro H.264 en una petición, o porciones en desorden"));
+        let mut imagenes = Vec::new();
+        if let Some(corte) = trozos.iter().position(|t| t.p.campo != campo) {
+            let otro = trozos.split_off(corte);
+            if campo == CUADRO || otro.iter().any(|t| t.p.campo != campo ^ CUADRO) {
+                return Err(Fallo::no_soportado("más de un cuadro H.264 en una petición"));
             }
-            if t.p.pps != primero.p.pps || t.p.frame_num != primero.p.frame_num {
-                return Err(mal("las porciones de un cuadro no coinciden"));
-            }
-            anterior = Some(t.p.primer_mb);
+            imagenes.push(trozos);
+            imagenes.push(otro);
+        } else {
+            imagenes.push(trozos);
         }
-        Ok(trozos)
+        for trozos in &imagenes {
+            let Some(primero) = trozos.first() else {
+                return Err(mal("el cuadro no trae porciones"));
+            };
+            if primero.p.primer_mb != 0 {
+                return Err(mal("al cuadro le faltan porciones del principio"));
+            }
+            let mut anterior = None;
+            for t in trozos {
+                if anterior.is_some_and(|a| t.p.primer_mb <= a) {
+                    return Err(Fallo::no_soportado("más de un cuadro H.264 en una petición, o porciones en desorden"));
+                }
+                if t.p.pps != primero.p.pps || t.p.frame_num != primero.p.frame_num {
+                    return Err(mal("las porciones de un cuadro no coinciden"));
+                }
+                anterior = Some(t.p.primer_mb);
+            }
+        }
+        Ok(imagenes)
     }
 
     /// `MFD_AVC_PICID_STATE`, `MFX_AVC_IMG_STATE` y las matrices.
-    fn cuadro_de_la_norma(l: &mut Lote, c: &Comun, referencia: bool) {
+    fn cuadro_de_la_norma(l: &mut Lote, c: &Comun, primera: &Porcion) {
         let (s, p) = (&c.sps, &c.pps);
         let m = &p.matrices;
         mfx::matriz(l, 0, m.de_4x4[..3].concat().as_slice());
@@ -118,15 +135,27 @@ impl H264 {
         let o = l.orden(mfx(1, 0, 0), 21);
         o[1] = s.ancho_mbs * s.alto_mbs;
         o[2] = (s.alto_mbs - 1) << 16 | (s.ancho_mbs - 1);
-        o[3] = (p.desfase_croma_2 as u32 & 0x1f) << 24 | (p.desfase_croma as u32 & 0x1f) << 16 | u32::from(p.pesos) << 12 | p.pesos_bi << 10;
+        // La estructura: 0 un cuadro, 1 el campo de arriba, 3 el de abajo.
+        let campo = primera.campo != CUADRO;
+        let estructura = match primera.campo {
+            CUADRO => 0,
+            ABAJO => 3,
+            _ => 1,
+        };
+        o[3] = (p.desfase_croma_2 as u32 & 0x1f) << 24
+            | (p.desfase_croma as u32 & 0x1f) << 16
+            | u32::from(p.pesos) << 12
+            | p.pesos_bi << 10
+            | estructura << 8;
         o[4] = s.croma << 10
             | u32::from(p.cabac) << 7
-            | u32::from(!referencia) << 6
+            | u32::from(!primera.referencia) << 6
             | u32::from(p.intra_restringida) << 5
             | u32::from(s.inferencia_8x8) << 4
             | u32::from(p.transformada_8x8) << 3
             | u32::from(s.solo_cuadros) << 2
-            | u32::from(s.mbaff) << 1;
+            | u32::from(s.mbaff && !campo) << 1
+            | u32::from(campo);
     }
 
     /// Las órdenes de una porción.
@@ -152,11 +181,14 @@ impl H264 {
             o[1] = n as u32;
             o[2..10].fill(u32::MAX);
             for (i, r) in lista.iter().enumerate().take(32) {
-                let Some(r) = r.and_then(|i| self.dpb.referencias.get(i)) else {
+                let Some((e, r)) = r.and_then(|e| Some((e, self.dpb.referencias.get(e.de)?))) else {
                     continue;
                 };
-                // Cuadro entero; de largo plazo si lo es.
-                let entrada = u32::from(r.larga.is_some()) << 6 | 1 << 5 | u32::from(r.sitio) << 1;
+                // Largo plazo, cuadro entero, sitio y, de un campo, el de abajo.
+                let entrada = u32::from(r.largos & e.campos != 0) << 6
+                    | u32::from(e.campos == CUADRO) << 5
+                    | u32::from(r.sitio) << 1
+                    | u32::from(e.campos == ABAJO);
                 let corrida = 8 * (i % 4);
                 o[2 + i / 4] = o[2 + i / 4] & !(0xff << corrida) | entrada << corrida;
             }
@@ -180,10 +212,13 @@ impl H264 {
         }
 
         let ancho = c.sps.ancho_mbs;
-        // En MBAFF los macrobloques van de dos en dos, uno sobre otro.
-        let por_fila = |mb: u32| (mb % ancho, (mb / ancho) << u32::from(c.sps.mbaff));
+        // En MBAFF los macrobloques van de dos en dos, uno sobre otro; un
+        // campo tiene la mitad de filas.
+        let mbaff = c.sps.mbaff && p.campo == CUADRO;
+        let por_fila = |mb: u32| (mb % ancho, (mb / ancho) << u32::from(mbaff));
         let (x, y) = por_fila(p.primer_mb);
-        let (sx, sy) = siguiente.map_or((0, c.sps.alto_mbs), |s| por_fila(s.primer_mb));
+        let filas = c.sps.alto_mbs >> u32::from(p.campo != CUADRO);
+        let (sx, sy) = siguiente.map_or((0, filas), |s| por_fila(s.primer_mb));
         let tipo = match p.tipo {
             Tipo::P => 0,
             Tipo::B => 1,
@@ -211,13 +246,17 @@ impl H264 {
     }
 }
 
-impl Lector for H264 {
-    fn cuadro(&mut self, mesa: &mut Mesa<'_>, d: &Decodificar<'_>, flujo: u64, l: &mut Lote) -> Result<Salida, Fallo> {
-        let trozos = self.leer(d.datos)?;
-        let primera = &trozos[0].p;
+impl H264 {
+    /// Un cuadro o un campo: su estado y sus órdenes.
+    fn imagen(&mut self, mesa: &mut Mesa<'_>, d: &Decodificar<'_>, flujo: u64, trozos: &[Trozo], l: &mut Lote) -> Result<Salida, Fallo> {
+        let primera = &trozos.first().ok_or_else(|| mal("el cuadro no trae porciones"))?.p;
         let pps = self.pps.get(&primera.pps).ok_or_else(|| mal("falta el PPS"))?.clone();
         let sps = self.sps.get(&pps.sps).ok_or_else(|| mal("falta el SPS"))?.clone();
-        let total = sps.ancho_mbs * sps.alto_mbs / (1 + u32::from(sps.mbaff));
+        let campo = primera.campo != CUADRO;
+        if campo && sps.alto_mbs % 2 != 0 {
+            return Err(mal("un campo de un cuadro de alto impar en macrobloques"));
+        }
+        let total = sps.ancho_mbs * sps.alto_mbs / (1 + u32::from(sps.mbaff || campo));
         if trozos.iter().any(|t| t.p.primer_mb >= total) {
             return Err(mal("una porción empieza fuera del cuadro"));
         }
@@ -236,12 +275,17 @@ impl Lector for H264 {
         }
         almacen.cambiar_forma(mesa, forma);
         almacen.podar(mesa, d.destino, d.referencias);
-        self.dpb.podar(d.destino, d.referencias);
+        let pareja = self.dpb.pareja_de(d.destino, primera);
+        self.dpb.podar(d.destino, d.referencias, pareja.is_some());
         self.dpb.referencias.retain(|r| almacen.cuadros.contains_key(&r.bufer));
         if self.dpb.referencias.is_empty() && trozos.iter().any(|t| t.p.tipo != Tipo::I) {
             return Err(mal("faltan los cuadros de referencia: hay que empezar en un cuadro clave"));
         }
-        let poc = self.dpb.poc(&sps, primera);
+        let mut poc = self.dpb.poc(&sps, primera);
+        if let Some(primero) = pareja {
+            let otro = usize::from(primera.campo != ABAJO);
+            poc[otro] = primero[otro];
+        }
 
         // Los vectores de movimiento de cada cuadro, para la predicción directa.
         let vectores = u64::from(sps.ancho_mbs * sps.alto_mbs) * 128;
@@ -281,7 +325,7 @@ impl Lector for H264 {
         }
         mfx::buferes(l, mesa.chip, &direcciones);
         mfx::buferes_de_analisis(l, filas[2], filas[3]);
-        H264::cuadro_de_la_norma(l, &comun, primera.referencia);
+        H264::cuadro_de_la_norma(l, &comun, primera);
         mfx::flujo(l, flujo);
         for (i, t) in trozos.iter().enumerate() {
             self.porcion(l, &comun, t, trozos.get(i + 1).map(|s| &s.p), mesa.chip.graficos >= 1100);
@@ -291,6 +335,21 @@ impl Lector for H264 {
         let alto = forma.alto - abajo;
         self.dpb.marcar(&comun.sps, primera, d.destino, comun.poc);
         Ok(Salida { va, forma, ancho, alto })
+    }
+}
+
+impl Lector for H264 {
+    fn cuadro(&mut self, mesa: &mut Mesa<'_>, d: &Decodificar<'_>, flujo: u64, l: &mut Lote) -> Result<Salida, Fallo> {
+        let mut imagenes = self.leer(d.datos)?;
+        let ultima = imagenes.pop().ok_or_else(|| mal("el cuadro no trae porciones"))?;
+        // Con los dos campos en la petición, el segundo lee lo que dejó el
+        // primero: cada uno va en su lote.
+        for primera in imagenes {
+            let mut antes = Lote::default();
+            self.imagen(mesa, d, flujo, &primera, &mut antes)?;
+            mesa.ejecutar(mesa.motor, &antes.palabras, "decodificar un campo H.264")?;
+        }
+        self.imagen(mesa, d, flujo, &ultima, l)
     }
 
     fn soltar(&mut self, mesa: &mut Mesa<'_>) {
