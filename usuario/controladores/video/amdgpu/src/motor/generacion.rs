@@ -28,6 +28,8 @@ use core::fmt::Write;
 const PTE_ES_PAGINA: u64 = 1 << 63;
 /// RDNA 3 y 4: el motor gráfico avisa como un cliente aparte.
 const CLIENTE_GRAFICO: u8 = 0x0a;
+/// La segunda instancia del SDMA antes de RDNA 3.
+const CLIENTE_SDMA1: u8 = 0x09;
 const FALLO_GRAFICO: u8 = 0;
 const FIN_DE_COPIAS: u8 = 49;
 
@@ -201,6 +203,7 @@ impl Generacion for General {
         let mut s = format!("Estado: {}; escrito {escrito:#x}, leído {leido:#x}; ", anillo.informe());
         let a = self.acceso(regs);
         if anillo.motor() == Motor::Copias {
+            let copiador = sdma::Copiador::nuevo(a, &self.perfil, anillo.instancia());
             for (nombre, r) in [
                 ("SDMA0_STATUS_REG", gc::SDMA0_STATUS_REG),
                 ("SDMA0_F32_CNTL", gc::SDMA0_F32_CNTL),
@@ -211,7 +214,7 @@ impl Generacion for General {
                 ("SDMA0_GFX_RB_WPTR", gc::SDMA0_GFX_RB_WPTR),
             ] {
                 if r.existe(a.gen_) {
-                    let _ = write!(s, "{nombre}={:#x} ", a.leer(r));
+                    let _ = write!(s, "{nombre}={:#x} ", copiador.leer(r));
                 }
             }
         } else {
@@ -225,6 +228,9 @@ impl Generacion for General {
 
     fn aviso(&self, e: &Entrada) -> Aviso {
         if self.perfil.gen_ < Gen::G11 {
+            if (e.cliente, e.fuente) == (CLIENTE_SDMA1, ih::SDMA_AVISO) {
+                return Aviso::Fin(Motor::Copias);
+            }
             return aviso_soc15(e);
         }
         match (e.cliente, e.fuente) {

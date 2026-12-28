@@ -65,6 +65,13 @@ impl Motores {
         a_los_dos!(self, m => m.anillo(motor))
     }
 
+    fn anillo_de_clientes(&self, motor: Motor) -> Option<&dyn Anillo> {
+        match self {
+            Motores::Renoir(m) => m.anillo(motor),
+            Motores::General(m) => m.anillo_de_clientes(motor),
+        }
+    }
+
     pub fn espacio_nuevo(&self) -> R<Box<dyn EspacioGpu>> {
         a_los_dos!(self, m => m.espacio_nuevo())
     }
@@ -125,7 +132,7 @@ impl Anillos for Motores {
 
 impl Grafica for Motores {
     fn anillo(&self, motor: Motor) -> Option<&dyn Anillo> {
-        Motores::anillo(self, motor)
+        self.anillo_de_clientes(motor)
     }
 
     fn espacio_nuevo(&self) -> R<Box<dyn EspacioGpu>> {

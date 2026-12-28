@@ -93,6 +93,9 @@ fn reparto_de_tabla(d: &[u8]) -> Option<Reparto> {
     bien.then_some(r)
 }
 
+/// Identificadores de hardware de las instancias del SDMA.
+const COPIADORES: [u16; 4] = [42, 43, 68, 69];
+
 #[derive(Clone, Copy, Debug)]
 pub struct Perfil {
     pub nombre: &'static str,
@@ -106,6 +109,8 @@ pub struct Perfil {
     pub hdp: Version,
     pub nbif: Version,
     pub sdma: Version,
+    /// Cuántas instancias del SDMA trae.
+    pub copiadores: u32,
     pub mp0: Version,
     pub mp1: Version,
     /// `None`: ni la tabla del chip ni los datos de AMD lo dicen.
@@ -138,6 +143,7 @@ impl Perfil {
             hdp: version(Bloque::Hdp)?,
             nbif: version(Bloque::Nbif)?,
             sdma: version(Bloque::Sdma0)?,
+            copiadores: tabla.ips.iter().filter(|i| COPIADORES.contains(&i.identificador)).count().max(1) as u32,
             mp0: version(Bloque::Mp0)?,
             mp1: version(Bloque::Mp1)?,
             reparto: reparto_de_tabla(&tabla.crudo).or_else(|| reparto_fijo(gc)),
@@ -167,8 +173,8 @@ impl Perfil {
 
     pub fn texto(&self) -> String {
         format!(
-            "{} ({:?}): GC {:?}, MMHUB {:?}, SDMA {:?}, MP0 {:?}, MP1 {:?}, NBIF {:?}, OSSSYS {:?}, HDP {:?}",
-            self.nombre, self.gen_, self.gc, self.mmhub, self.sdma, self.mp0, self.mp1, self.nbif, self.osssys, self.hdp
+            "{} ({:?}): GC {:?}, MMHUB {:?}, SDMA {:?} ({}), MP0 {:?}, MP1 {:?}, NBIF {:?}, OSSSYS {:?}, HDP {:?}",
+            self.nombre, self.gen_, self.gc, self.mmhub, self.sdma, self.copiadores, self.mp0, self.mp1, self.nbif, self.osssys, self.hdp
         )
     }
 }

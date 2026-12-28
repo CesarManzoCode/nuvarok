@@ -13,7 +13,7 @@ use super::microcodigo;
 use super::paquetes;
 use super::perfil::{Gen, Perfil};
 use super::psp::Psp;
-use super::sdma;
+use super::sdma::{self, Copiador};
 use super::tablas::gc;
 use crate::gfx::v9::computo::{self, Lugar};
 use crate::gfx::v9::dibujo::Forma;
@@ -95,6 +95,11 @@ pub struct Conjunto {
     graficos: AnilloMotor,
     computo: AnilloMotor,
     copias: AnilloMotor,
+    /// La segunda instancia del SDMA, si el chip la trae.
+    otras: Option<AnilloMotor>,
+    /// Si los clientes copian en la segunda. Se decide en el primer arranque y no
+    /// cambia: las vallas que guardan son de ese anillo.
+    clientes_aparte: Cell<Option<bool>>,
     configuracion: RefCell<String>,
     etapas: RefCell<Vec<(&'static str, R<String>)>>,
     /// Recuperaciones seguidas de cada motor y la última valla cumplida al
@@ -136,6 +141,8 @@ impl Conjunto {
             graficos: anillo(Motor::Graficos)?,
             computo: anillo(Motor::Computo)?,
             copias: anillo(Motor::Copias)?,
+            otras: if p.copiadores > 1 { Some(anillo(Motor::Copias)?.otro(1, sdma::campanas(&p).1)) } else { None },
+            clientes_aparte: Cell::new(None),
             configuracion: RefCell::new(String::new()),
             etapas: RefCell::new(Vec::new()),
             intentos: Default::default(),
@@ -333,11 +340,59 @@ impl Conjunto {
     }
 
     fn arrancar_copias(&self) {
-        self.copias.poner_vivo(false);
+        self.levantar_copias(&core::iter::once(&self.copias).chain(&self.otras).collect::<Vec<_>>());
+        if self.clientes_aparte.get().is_none() && self.copias.vivo() {
+            self.clientes_aparte.set(Some(self.otras.as_ref().is_some_and(AnilloMotor::vivo)));
+        }
+    }
+
+    /// Arranca esas instancias del SDMA. La etapa falla si no arranca una que
+    /// alguien usa.
+    fn levantar_copias(&self, cuales: &[&AnilloMotor]) {
+        cuales.iter().for_each(|a| a.poner_vivo(false));
         self.etapa(COPIAS, &[REPARTO], || {
-            sdma::arrancar(&self.acceso(), &self.perfil(), &self.generacion.puente, &self.copias)
+            let (p, mut hecho, mut falla) = (self.perfil(), Vec::new(), None);
+            for a in cuales {
+                match sdma::arrancar(&self.copiador(a), &p, &self.generacion.puente, a) {
+                    Ok(t) => {
+                        a.poner_vivo(true);
+                        hecho.push(t);
+                    }
+                    Err(e) if a.instancia() == 0 || self.clientes_aparte.get() == Some(true) => falla = falla.or(Some(e)),
+                    Err(e) => hecho.push(format!("la instancia {} no arrancó y no se usa: {e}", a.instancia())),
+                }
+            }
+            falla.map_or_else(|| Ok(hecho.join("; ")), Err)
         });
-        self.copias.poner_vivo(self.etapa_bien(COPIAS));
+    }
+
+    fn copiador(&self, anillo: &AnilloMotor) -> Copiador<'_> {
+        Copiador::nuevo(self.acceso(), &self.perfil(), anillo.instancia())
+    }
+
+    /// Los anillos de un motor en los que alguien trabaja.
+    fn en_uso(&self, motor: Motor) -> Vec<&AnilloMotor> {
+        let segunda = self.otras.as_ref().filter(|_| motor == Motor::Copias && self.clientes_aparte.get() == Some(true));
+        core::iter::once(self.motor(motor)).chain(segunda).collect()
+    }
+
+    /// De ellos, los que tienen trabajo sin terminar o no están en marcha; si
+    /// ninguno, todos.
+    fn malos(&self, motor: Motor) -> Vec<&AnilloMotor> {
+        let mut v = self.en_uso(motor);
+        if v.iter().any(|a| !a.vivo() || !a.ocioso()) {
+            v.retain(|a| !a.vivo() || !a.ocioso());
+        }
+        v
+    }
+
+    fn vivo(&self, motor: Motor) -> bool {
+        self.en_uso(motor).iter().all(|a| a.vivo())
+    }
+
+    /// Trabajos cumplidos por un motor.
+    fn cumplidos(&self, motor: Motor) -> u64 {
+        self.en_uso(motor).iter().map(|a| a.completada()).sum()
     }
 
     /// Lo que va entre el microcódigo y las colas.
@@ -437,14 +492,23 @@ impl Conjunto {
         }
     }
 
-    fn motores(&self) -> [&AnilloMotor; 3] {
-        [&self.graficos, &self.computo, &self.copias]
+    fn motores(&self) -> Vec<&AnilloMotor> {
+        [&self.graficos, &self.computo, &self.copias].into_iter().chain(&self.otras).collect()
     }
 
     /// El anillo de un motor, si está en marcha.
     pub fn anillo(&self, motor: Motor) -> Option<&dyn Anillo> {
         let a = self.motor(motor);
         a.vivo().then_some(a as &dyn Anillo)
+    }
+
+    /// El anillo de un motor para los clientes, que copian aparte del servicio
+    /// donde hay dos instancias.
+    pub fn anillo_de_clientes(&self, motor: Motor) -> Option<&dyn Anillo> {
+        match &self.otras {
+            Some(a) if motor == Motor::Copias && self.clientes_aparte.get() == Some(true) => a.vivo().then_some(a as &dyn Anillo),
+            _ => self.anillo(motor),
+        }
     }
 
     /// Un espacio de direcciones nuevo y vacío. Se devuelve al soltarlo.
@@ -483,20 +547,20 @@ impl Conjunto {
     /// Busca anillos colgados y los recupera, uno por llamada; devuelve lo que
     /// hubo que hacer.
     pub fn vigilar(&self, ahora_us: u64) -> Option<String> {
-        let colgados = self.motores().map(|a| a.detenido(ahora_us, LIMITE_COLGADO_US));
-        let a = self.motores().into_iter().zip(colgados).find_map(|(a, colgado)| (colgado || self.a_medias(a)).then_some(a))?;
-        Some(self.recuperar(a.motor()).unwrap_or_else(|e| e.texto))
+        // Se mira a todos aunque ya haya uno: cada uno lleva su cuenta.
+        let colgados: Vec<bool> = self.motores().iter().map(|a| a.detenido(ahora_us, LIMITE_COLGADO_US)).collect();
+        let motor = self.motores().iter().zip(colgados).find_map(|(a, colgado)| (colgado || self.a_medias(a.motor())).then_some(a.motor()))?;
+        Some(self.recuperar(motor).unwrap_or_else(|e| e.texto))
     }
 
     /// Un motor que no volvió con el primer intento y al que le falta el segundo.
-    fn a_medias(&self, a: &AnilloMotor) -> bool {
-        !a.vivo() && self.intentos[a.motor() as usize].get().0 == 1
+    fn a_medias(&self, motor: Motor) -> bool {
+        !self.vivo(motor) && self.intentos[motor as usize].get().0 == 1
     }
 
     /// Para las pruebas: si `motor` quedó con trabajo sin terminar, lo recupera.
     pub fn recuperar_si_quedo(&self, motor: Motor) -> Option<String> {
-        let a = self.motor(motor);
-        let quedo = a.vivo() && !a.ocioso() || self.a_medias(a);
+        let quedo = self.en_uso(motor).iter().any(|a| a.vivo() && !a.ocioso()) || self.a_medias(motor);
         quedo.then(|| self.recuperar(motor).unwrap_or_else(|e| e.texto))
     }
 
@@ -507,7 +571,7 @@ impl Conjunto {
     pub fn recuperar(&self, motor: Motor) -> R<String> {
         let cuenta = &self.intentos[motor as usize];
         let paso = self.seguidas(motor);
-        let antes = format!("{motor:?} colgado. {}", self.generacion.volcado(&*self.regs, self.motor(motor)));
+        let antes = format!("{motor:?} colgado. {}", self.malos(motor).iter().map(|a| self.generacion.volcado(&*self.regs, a)).collect::<Vec<_>>().join("\n"));
         if motor != Motor::Copias && self.matar(motor) {
             return Ok(format!("{antes}\nRecuperado: trabajos matados en los sombreadores; el motor siguió"));
         }
@@ -517,15 +581,16 @@ impl Conjunto {
         } else if paso == 1 && self.perfil().integrada {
             self.reiniciar_todo()
         } else if motor == Motor::Copias {
-            sdma::reiniciar(&self.acceso());
-            self.arrancar_copias();
+            let malos = self.malos(motor);
+            malos.iter().for_each(|a| sdma::reiniciar(&self.copiador(a)));
+            self.levantar_copias(&malos);
             String::from("motor de copias reiniciado")
         } else if self.perfil().gen_ == Gen::G12 {
             self.reiniciar_cola(motor)
         } else {
             self.reiniciar_grafico()
         };
-        cuenta.set((paso.saturating_add(1), self.motor(motor).completada()));
+        cuenta.set((paso.saturating_add(1), self.cumplidos(motor)));
         let hermanos = self.revisar_hermanos(motor);
         match self.falla_de(motor) {
             Some(e) => Err(Falla::nueva(format!("{antes}\nNo se recuperó ({hecho}): {e}{hermanos}"))),
@@ -539,7 +604,7 @@ impl Conjunto {
         [Motor::Graficos, Motor::Computo, Motor::Copias]
             .into_iter()
             .filter(|_| !self.perfil().integrada)
-            .find(|&m| !self.motor(m).vivo() && self.intentos[m as usize].get().0 >= 2)
+            .find(|&m| !self.vivo(m) && self.intentos[m as usize].get().0 >= 2)
     }
 
     /// Reinicia por orden de quien usa la máquina los motores de una integrada.
@@ -563,7 +628,7 @@ impl Conjunto {
     /// Recuperaciones seguidas de un motor sin que haya vuelto a trabajar bien.
     fn seguidas(&self, motor: Motor) -> u32 {
         let (seguidas, marca) = self.intentos[motor as usize].get();
-        let desde = self.motor(motor).completada().saturating_sub(marca);
+        let desde = self.cumplidos(motor).saturating_sub(marca);
         if desde >= TRABAJOS_DE_CONFIANZA { 0 } else { seguidas }
     }
 
@@ -580,7 +645,7 @@ impl Conjunto {
         for otro in [Motor::Graficos, Motor::Computo, Motor::Copias] {
             let Some(e) = self.falla_de(otro).filter(|_| otro != motor) else { continue };
             if self.seguidas(otro) == 0 {
-                self.intentos[otro as usize].set((1, self.motor(otro).completada()));
+                self.intentos[otro as usize].set((1, self.cumplidos(otro)));
             }
             s += &format!("\nPero {otro:?} no está en marcha: {e}");
         }
@@ -591,8 +656,11 @@ impl Conjunto {
     /// procesador.
     fn retirar(&self, motor: Motor) {
         if motor == Motor::Copias {
-            sdma::parar(&self.acceso());
-            self.copias.vaciar();
+            for a in self.malos(motor) {
+                sdma::parar(&self.copiador(a));
+                a.vaciar();
+                a.poner_vivo(false);
+            }
         } else {
             // Lo atorado se suelta con el reinicio; el otro motor vuelve.
             self.reiniciar_grafico();
@@ -600,8 +668,8 @@ impl Conjunto {
                 // Ya no recibirá nada: que la cola no salga no cambia el resultado.
                 let _ = self.sacar_cola(motor);
             }
+            self.motor(motor).poner_vivo(false);
         }
-        self.motor(motor).poner_vivo(false);
         self.etapa(nombre_etapa(motor), &[], || Err(Falla::nueva("retirado: se colgaba una y otra vez")));
     }
 
@@ -761,7 +829,9 @@ impl Conjunto {
                     mes.apagar(&a);
                 }
             }
-            sdma::parar(&a);
+            for m in core::iter::once(&self.copias).chain(&self.otras) {
+                sdma::parar(&self.copiador(m));
+            }
             gfx::detener(&a, self.rs64().unwrap_or(false));
             if p.gen_ == Gen::G9 && self.etapa_bien(RLC) {
                 fallas.extend(grafico::detener_rlc(a.regs).err());

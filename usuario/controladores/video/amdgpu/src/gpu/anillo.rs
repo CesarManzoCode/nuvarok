@@ -40,6 +40,10 @@ const VALLA: usize = 0x80;
 
 pub struct AnilloMotor {
     motor: Motor,
+    /// Cuál de los motores iguales, y cuántas palabras pasa su campana de la del
+    /// primero.
+    instancia: u32,
+    salto: u32,
     regs: Rc<dyn Registros>,
     espacios: Rc<Espacios>,
     sucesos: Rc<Sucesos>,
@@ -71,6 +75,8 @@ impl AnilloMotor {
     ) -> R<AnilloMotor> {
         Ok(AnilloMotor {
             motor,
+            instancia: 0,
+            salto: 0,
             regs,
             espacios,
             sucesos,
@@ -87,8 +93,18 @@ impl AnilloMotor {
         })
     }
 
+    /// El mismo anillo para otro motor igual. Solo hay más de uno del de copias,
+    /// cuyo lugar en la página de control es el último.
+    pub fn otro(self, instancia: u32, salto: u32) -> AnilloMotor {
+        AnilloMotor { instancia, salto, ..self }
+    }
+
+    pub fn instancia(&self) -> u32 {
+        self.instancia
+    }
+
     fn ranura(&self, campo: usize) -> usize {
-        self.motor as usize * RANURA + campo
+        (self.motor as usize + self.instancia as usize) * RANURA + campo
     }
 
     pub fn direccion(&self) -> u64 {
@@ -112,7 +128,7 @@ impl AnilloMotor {
     }
 
     fn campana(&self) -> u32 {
-        self.generacion().campana(self.motor)
+        self.generacion().campana(self.motor) + self.salto
     }
 
     /// Deja el anillo vacío para un motor detenido. Lo que estaba en vuelo se
@@ -249,8 +265,9 @@ impl AnilloMotor {
 
     pub fn informe(&self) -> String {
         format!(
-            "anillo de {:?}: {}, valla {} de {}, {} palabras escritas, {} avisos por interrupción, {} reinicios",
+            "anillo de {:?}{}: {}, valla {} de {}, {} palabras escritas, {} avisos por interrupción, {} reinicios",
             self.motor,
+            if self.instancia == 0 { "" } else { " (segunda instancia)" },
             if self.vivo.get() { "en marcha" } else { "detenido" },
             self.completada(),
             self.emitida.get(),

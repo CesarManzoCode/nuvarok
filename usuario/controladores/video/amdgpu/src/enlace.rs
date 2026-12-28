@@ -260,7 +260,7 @@ pub struct Vigilada<'a> {
 
 impl Grafica for Vigilada<'_> {
     fn anillo(&self, motor: Motor) -> Option<&dyn Anillo> {
-        self.gpu.anillo(motor)
+        Grafica::anillo(self.gpu, motor)
     }
 
     fn espacio_nuevo(&self) -> R<Box<dyn EspacioGpu>> {

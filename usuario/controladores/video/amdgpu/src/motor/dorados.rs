@@ -2,9 +2,10 @@
 //! gráfico y de copias y en los concentradores. Listas sacadas por guion de los
 //! archivos de AMD (I-123); la elección está al final.
 
-use super::acceso::Acceso;
+use super::acceso::{Acceso, desempacar};
 use super::gfx::dorar;
 use super::perfil::{Gen, Perfil};
+use super::sdma::Copiador;
 use crate::gpu::registros::{Dorado as DoradoDeBloque, Reg, aplicar_dorados};
 use crate::interfaz::{Bloque, Falla, R, Registros};
 use alloc::format;
@@ -667,6 +668,66 @@ const SDMA_4_2: &[Dorado] = &[
     (0x80000047, 0xffffffff, 0x00010001), // SDMA0_UTCL1_TIMEOUT
 ];
 
+// Los de la segunda instancia, con los números de la primera.
+const SDMA1_4_0: &[Dorado] = &[
+    (0x8000001b, 0xffffffff, 0x3f000100), // SDMA1_CLK_CTRL
+    (0x8000008a, 0x800f0100, 0x00000100), // SDMA1_GFX_IB_CNTL
+    (0x80000087, 0x0000fff0, 0x00403000), // SDMA1_GFX_RB_WPTR_POLL_CNTL
+    (0x800000ea, 0x800f0100, 0x00000100), // SDMA1_PAGE_IB_CNTL
+    (0x800000e7, 0x0000fff0, 0x00403000), // SDMA1_PAGE_RB_WPTR_POLL_CNTL
+    (0x8000001a, 0x003ff000, 0x0003c000), // SDMA1_POWER_CNTL
+    (0x8000014a, 0x800f0100, 0x00000100), // SDMA1_RLC0_IB_CNTL
+    (0x80000147, 0x0000fff0, 0x00403000), // SDMA1_RLC0_RB_WPTR_POLL_CNTL
+    (0x800001aa, 0x800f0100, 0x00000100), // SDMA1_RLC1_IB_CNTL
+    (0x800001a7, 0x0000fff0, 0x00403000), // SDMA1_RLC1_RB_WPTR_POLL_CNTL
+    (0x80000048, 0x000003ff, 0x000003c0), // SDMA1_UTCL1_PAGE
+    (0x8000003d, 0xfc000000, 0x00000000), // SDMA1_UTCL1_WATERMK
+];
+
+const SDMA1_VEGA10: &[Dorado] = &[
+    (0x8000001d, 0xfe931f07, 0x02831d07), // SDMA1_CHICKEN_BITS
+    (0x8000001e, 0x0018773f, 0x00104002), // SDMA1_GB_ADDR_CONFIG
+    (0x8000001f, 0x0018773f, 0x00104002), // SDMA1_GB_ADDR_CONFIG_READ
+    (0x80000047, 0xffffffff, 0x00010001), // SDMA1_UTCL1_TIMEOUT
+];
+
+const SDMA1_VEGA12: &[Dorado] = &[
+    (0x8000001d, 0xfe931f07, 0x02831d07), // SDMA1_CHICKEN_BITS
+    (0x8000001e, 0x0018773f, 0x00104001), // SDMA1_GB_ADDR_CONFIG
+    (0x8000001f, 0x0018773f, 0x00104001), // SDMA1_GB_ADDR_CONFIG_READ
+    (0x80000047, 0xffffffff, 0x00010001), // SDMA1_UTCL1_TIMEOUT
+];
+
+const SDMA1_4_2: &[Dorado] = &[
+    (0x8000001d, 0xfe931f07, 0x02831f07), // SDMA1_CHICKEN_BITS
+    (0x8000001b, 0xffffffff, 0x3f000100), // SDMA1_CLK_CTRL
+    (0x8000001e, 0x0000773f, 0x00004002), // SDMA1_GB_ADDR_CONFIG
+    (0x8000001f, 0x0000773f, 0x00004002), // SDMA1_GB_ADDR_CONFIG_READ
+    (0x80000089, 0xfffffffd, 0x00000001), // SDMA1_GFX_RB_RPTR_ADDR_LO
+    (0x80000087, 0xfffffff7, 0x00403000), // SDMA1_GFX_RB_WPTR_POLL_CNTL
+    (0x800000e9, 0xfffffffd, 0x00000001), // SDMA1_PAGE_RB_RPTR_ADDR_LO
+    (0x800000e7, 0xfffffff7, 0x00403000), // SDMA1_PAGE_RB_WPTR_POLL_CNTL
+    (0x80000027, 0x0000000f, 0x00000003), // SDMA1_RD_BURST_CNTL
+    (0x80000149, 0xfffffffd, 0x00000001), // SDMA1_RLC0_RB_RPTR_ADDR_LO
+    (0x80000147, 0xfffffff0, 0x00403000), // SDMA1_RLC0_RB_WPTR_POLL_CNTL
+    (0x800001a9, 0xfffffffd, 0x00000001), // SDMA1_RLC1_RB_RPTR_ADDR_LO
+    (0x800001a7, 0xfffffff7, 0x00403000), // SDMA1_RLC1_RB_WPTR_POLL_CNTL
+    (0x80000209, 0xfffffffd, 0x00000001), // SDMA1_RLC2_RB_RPTR_ADDR_LO
+    (0x80000207, 0xfffffff7, 0x00403000), // SDMA1_RLC2_RB_WPTR_POLL_CNTL
+    (0x80000269, 0xfffffffd, 0x00000001), // SDMA1_RLC3_RB_RPTR_ADDR_LO
+    (0x80000267, 0xfffffff7, 0x00403000), // SDMA1_RLC3_RB_WPTR_POLL_CNTL
+    (0x800002c9, 0xfffffffd, 0x00000001), // SDMA1_RLC4_RB_RPTR_ADDR_LO
+    (0x800002c7, 0xfffffff7, 0x00403000), // SDMA1_RLC4_RB_WPTR_POLL_CNTL
+    (0x80000329, 0xfffffffd, 0x00000001), // SDMA1_RLC5_RB_RPTR_ADDR_LO
+    (0x80000327, 0xfffffff7, 0x00403000), // SDMA1_RLC5_RB_WPTR_POLL_CNTL
+    (0x80000389, 0xfffffffd, 0x00000001), // SDMA1_RLC6_RB_RPTR_ADDR_LO
+    (0x80000387, 0xfffffff7, 0x00403000), // SDMA1_RLC6_RB_WPTR_POLL_CNTL
+    (0x800003e9, 0xfffffffd, 0x00000001), // SDMA1_RLC7_RB_RPTR_ADDR_LO
+    (0x800003e7, 0xfffffff7, 0x00403000), // SDMA1_RLC7_RB_WPTR_POLL_CNTL
+    (0x80000048, 0x000003ff, 0x000003c0), // SDMA1_UTCL1_PAGE
+    (0x80000047, 0xffffffff, 0x00010001), // SDMA1_UTCL1_TIMEOUT
+];
+
 const SDMA_RAVEN: &[Dorado] = &[
     (0x8000001e, 0x0018773f, 0x00000002), // SDMA0_GB_ADDR_CONFIG
     (0x8000001f, 0x0018773f, 0x00000002), // SDMA0_GB_ADDR_CONFIG_READ
@@ -750,22 +811,32 @@ pub fn graficos(a: &Acceso, p: &Perfil) -> R<()> {
     Ok(())
 }
 
-/// Los del SDMA, de su primera instancia. Desde la versión 5.2 no hay.
-pub fn copias(a: &Acceso, p: &Perfil) -> R<()> {
+/// Los de una instancia del SDMA. Desde la versión 5.2 no hay.
+pub fn copias(m: &Copiador, p: &Perfil) -> R<()> {
+    let segunda = m.numero > 0;
     let listas: &[&[Dorado]] = match p.sdma {
+        (4, 0, 0) if segunda => &[SDMA1_4_0, SDMA1_VEGA10],
+        (4, 0, 1) if segunda => &[SDMA1_4_0, SDMA1_VEGA12],
+        (4, 2, 0) if segunda => &[SDMA1_4_2],
         (4, 0, 0) => &[SDMA_4_0, SDMA_VEGA10],
         (4, 0, 1) => &[SDMA_4_0, SDMA_VEGA12],
         (4, 2, 0) => &[SDMA_4_2_ANTES, SDMA_4_2],
         (4, 1, 0 | 1) if p.gc == (9, 2, 2) => &[SDMA_4_1, SDMA_RAVEN2],
         (4, 1, 0 | 1) => &[SDMA_4_1, SDMA_RAVEN],
+        // Aquí las dos instancias llevan los mismos.
         (5, 0, 0) => &[SDMA_5_0, SDMA_NAVI10],
         (5, 0, 2) => &[SDMA_5_0, SDMA_NAVI14],
         (5, 0, 5) => &[SDMA_5_0, SDMA_NAVI12],
         (5, 2, _) | (6, _, _) | (7, _, _) => &[],
         v => return Err(Falla::nueva(format!("no soportado: SDMA {v:?}"))),
     };
-    for lista in listas {
-        dorar(a, lista);
+    for &(r, mascara, valor) in listas.iter().copied().flatten() {
+        let r = m.mover(desempacar(r));
+        if mascara == u32::MAX {
+            r.escribir(m.a.regs, valor);
+        } else {
+            r.cambiar(m.a.regs, mascara, valor);
+        }
     }
     Ok(())
 }

@@ -102,6 +102,7 @@ enum Tipo {
 
 pub struct Mes {
     gen_: Gen,
+    copiadores: u32,
     bases: Bases,
     anillos: [Box<dyn Bufer>; 2],
     control: Box<dyn Bufer>,
@@ -122,6 +123,7 @@ impl Mes {
     pub fn nuevo(p: &Perfil, bases: Bases, mem: &dyn MemoriaVideo) -> R<Mes> {
         Ok(Mes {
             gen_: p.gen_,
+            copiadores: p.copiadores,
             bases,
             anillos: [mem.reservar(Clase::Sistema, LARGO_ANILLO, 4096)?, mem.reservar(Clase::Sistema, LARGO_ANILLO, 4096)?],
             control: mem.reservar(Clase::Sistema, 4096, 4096)?,
@@ -228,8 +230,8 @@ impl Mes {
             if self.gen_ == Gen::G12 {
                 t.u32(52, 0xfe);
             }
-            // Del SDMA solo corre la primera instancia.
-            t.lista(60, &[0xfc, 0]);
+            // Del SDMA, todas menos las dos del manejador en cada instancia.
+            t.lista(60, &[0xfc, if self.copiadores > 1 { 0xfc } else { 0 }]);
             for i in 0..NIVELES {
                 t.u32(68 + i as usize * 4, CAMPANAS_POR_NIVEL + i * 2);
             }

@@ -107,11 +107,13 @@ impl Puente {
         }
     }
 
-    /// Las del motor de copias: desde la palabra `desde`, `largo` palabras.
-    pub fn abrir_copias(&self, regs: &dyn Registros, desde: u32, largo: u32) {
+    /// Las de una instancia del motor de copias: desde la palabra `desde`, `largo`
+    /// palabras. Donde hay un solo rango para todas, lo pone la primera.
+    pub fn abrir_copias(&self, regs: &dyn Registros, instancia: u32, desde: u32, largo: u32) {
         match self.reparto {
+            Reparto::Rangos { largo: LARGO_DE_COPIAS, .. } | Reparto::Tabla(_) if instancia > 0 => {}
             Reparto::Rangos { copias, largo: bits, .. } => {
-                copias.cambiar(regs, RANGO_DESDE | bits, desde << 2 & RANGO_DESDE | largo << 16 & bits);
+                copias.mas(instancia).cambiar(regs, RANGO_DESDE | bits, desde << 2 & RANGO_DESDE | largo << 16 & bits);
             }
             Reparto::Tabla(t) => t.mas(ENTRADA_COPIAS).escribir(regs, entrada(0xe, desde, largo)),
         }
