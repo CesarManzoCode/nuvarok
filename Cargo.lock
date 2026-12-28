@@ -17,6 +17,7 @@ version = "0.1.0"
 dependencies = [
  "archivos",
  "biblioteca",
+ "capas",
  "comun",
  "cripto",
  "disco",
@@ -359,6 +360,7 @@ dependencies = [
  "ata",
  "biblioteca",
  "controlador",
+ "disco-ata",
  "nvme-oculto",
  "scsi",
 ]
@@ -2641,6 +2643,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-wifi-realtek-ac"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "realtek-wifi",
+]
+
+[[package]]
+name = "ctl-wifi-realtek-ax"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "realtek-wifi",
+]
+
+[[package]]
 name = "ctl-wifi-realtek-g"
 version = "0.1.0"
 dependencies = [
@@ -3221,11 +3241,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "realtek-wifi"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
 name = "realtek-wifi-n"
 version = "0.1.0"
 dependencies = [
  "biblioteca",
  "controlador",
+ "realtek-wifi",
 ]
 
 [[package]]
@@ -3290,6 +3319,7 @@ dependencies = [
  "bluetooth",
  "buses",
  "camara",
+ "capas",
  "comun",
  "controlador",
  "dibujo",

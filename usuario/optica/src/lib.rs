@@ -3,7 +3,9 @@
 //!
 //! - Aquí: el disco puesto, su índice y sesiones, datos y audio, la bandeja, la
 //!   velocidad y lo que dice de su protección contra copia.
-//! - `grabar`: borrar, dar formato, grabar y verificar.
+//! - `grabar`: borrar, dar formato, grabar por pistas y verificar.
+//! - `sesion`: grabar todo de una vez (SAO y DAO), con `texto` (CD-TEXT) y `cue`
+//!   (planos `.cue`).
 //! - `aparato`: el disco como `AparatoBloques`, para montar ISO 9660 y UDF.
 //!
 //! La autenticación de CSS y AACS no está: exige secretos con licencia (I-104).
@@ -13,7 +15,10 @@
 extern crate alloc;
 
 mod aparato;
+mod cue;
 mod grabar;
+mod sesion;
+mod texto;
 
 use alloc::format;
 use alloc::string::String;
@@ -28,7 +33,10 @@ use scsi::unidad::{PLAZO_CORTO_MS, PLAZO_DATOS_MS, PLAZO_LARGO_MS, fallo_de};
 use scsi::{Ejecutor, Resultado, Traslado, cdb, estado};
 
 pub use aparato::DiscoOptico;
+pub use cue::{ArchivoCue, Cue, FormatoCue, TramoCue};
 pub use grabar::{Formato, Grabacion, TipoPista};
+pub use sesion::{MIN_PISTA, PistaEntera, SesionEntera};
+pub use texto::{CLASES, Textos, TextosDisco};
 
 /// Bytes de datos de un sector y de uno de audio.
 pub const SECTOR: usize = 2048;

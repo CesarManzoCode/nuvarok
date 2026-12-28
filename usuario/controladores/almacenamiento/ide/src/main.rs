@@ -26,7 +26,7 @@ use controlador::familias::almacenamiento::{Almacenamiento, ControladorAlmacenam
 use controlador::modulo::Diario;
 use controlador::pci::Dma;
 use controlador::{AparatoModulo, Con, Contexto, Fallo, Regla};
-use disco_ata::Servidor;
+use disco_ata::{Reparto, Servidor};
 use disco_ata::sff::{Puertos, Sff};
 
 use ajuste::Cfg;
@@ -49,6 +49,9 @@ controlador::modulo! {
     firmware: &[],
     iniciar: iniciar,
 }
+
+/// El aviso con que el hilo de un canal dice que terminó algo.
+const AVISO_CANAL: u32 = 0;
 
 /// Puertos de órdenes y de control de cada canal en modo compatible.
 const COMPATIBLE: [(u16, u16); 2] = [(0x1f0, 0x3f6), (0x170, 0x376)];
@@ -81,7 +84,7 @@ fn abrir(
 }
 
 fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorAlmacenamiento>, Fallo> {
-    let Contexto { aparato, mut diario, .. } = contexto;
+    let Contexto { nombre, aparato, avisos, mut diario, .. } = contexto;
     let (aparato, concesion) = match aparato {
         AparatoModulo::Otro { conexion, .. } => {
             let Ok(c) = conexion.downcast::<PciConcedido>() else {
@@ -116,6 +119,12 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorAlmacenamiento>, Fal
     }
     aparato.bus_maestro(true).con("AparatoBusMaestro")?;
     let sata = intel::es_sata(id) && fabricante == 0x8086;
-    let chip = Ide::nuevo(aparato, canales, ajuste, sata, concesion);
-    Ok(Box::new(Servidor::nuevo(chip, diario)))
+    let chips = Ide::canales(aparato, canales, ajuste, sata, concesion);
+    let mut diario = Some(diario);
+    let crear = |_, chip: Ide, primera, paso| {
+        // Lo anotado hasta aquí queda con el primer canal.
+        let suyo = diario.take().unwrap_or_else(|| Diario::nuevo(&format!("{} canal {}", nombre, chip.canal())));
+        Servidor::numerado(chip, suyo, primera, paso)
+    };
+    Ok(Box::new(Reparto::nuevo(&nombre, chips, &avisos, AVISO_CANAL, crear)?))
 }

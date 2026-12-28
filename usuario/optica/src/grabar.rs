@@ -15,7 +15,7 @@ use crate::{Medio, Optica, SECTOR, SECTOR_AUDIO, TANDA};
 
 /// Formatear o borrar un disco entero puede tardar más de una hora.
 const PLAZO_FORMATO_MS: u64 = 4 * 3600 * 1000;
-const PLAZO_CIERRE_MS: u64 = 30 * 60 * 1000;
+pub(crate) const PLAZO_CIERRE_MS: u64 = 30 * 60 * 1000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TipoPista {
@@ -49,7 +49,16 @@ pub struct Formato {
     pub parametro: u32,
 }
 
-fn argumento(texto: &str) -> FalloOrden {
+/// Cómo entrega los datos la página de grabación.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Escritura {
+    /// Pista por pista.
+    PorPistas,
+    /// Toda la sesión de una vez.
+    Entera { tipo_bloque: u8 },
+}
+
+pub(crate) fn argumento(texto: &str) -> FalloOrden {
     FalloOrden::nuevo(ClaseFallo::Argumento, texto)
 }
 
@@ -91,7 +100,7 @@ impl<E: Ejecutor> Optica<E> {
     }
 
     /// La página de modo 5 (parámetros de grabación), que solo usan CD y DVD-R/RW.
-    fn parametros(&mut self, m: &Medio, tipo: TipoPista, g: &Grabacion) -> Result<(), FalloOrden> {
+    pub(crate) fn parametros(&mut self, m: &Medio, tipo: TipoPista, g: &Grabacion, como: Escritura) -> Result<(), FalloOrden> {
         let b = self.preguntar("parámetros de grabación", &cdb::modo10(0x05, 0, cdb::Valores::Actuales, true, 128), 128)?;
         let descriptores = b.get(6..8).map_or(0, |l| usize::from(u16::from_be_bytes([l[0], l[1]])));
         let pagina = b
@@ -110,6 +119,14 @@ impl<E: Ejecutor> Optica<E> {
         let comun = 1 << 6 | u8::from(g.simular) << 4;
         let sesion = if g.seguir { 3 << 6 } else { 0 };
         match m.perfil {
+            // DVD-R/RW de una vez: queda cerrado.
+            0x11 | 0x14 | 0x15 if como != Escritura::PorPistas => {
+                p[2] = comun | 2;
+                p[3] = 5;
+                p[4] = 8;
+                p[5] = 0;
+                p[13] = 0;
+            }
             // DVD-RW de sobrescritura: paquetes fijos.
             0x13 => {
                 p[2] = 1 << 6;
@@ -125,11 +142,15 @@ impl<E: Ejecutor> Optica<E> {
                 p[5] = 16;
                 p[13] = 16;
             }
-            // CD: una pista por vez (TAO).
             _ => {
-                p[2] = comun | 1;
-                p[3] = sesion | if tipo == TipoPista::Datos { 4 } else { 0 };
-                p[4] = if tipo == TipoPista::Datos { 8 } else { 0 };
+                // CD: una pista por vez (TAO) o la sesión entera (SAO).
+                p[2] = comun | if como == Escritura::PorPistas { 1 } else { 2 };
+                p[3] = sesion | if tipo == TipoPista::Datos && como == Escritura::PorPistas { 4 } else { 0 };
+                p[4] = match como {
+                    Escritura::Entera { tipo_bloque } => tipo_bloque,
+                    Escritura::PorPistas if tipo == TipoPista::Datos => 8,
+                    Escritura::PorPistas => 0,
+                };
                 p[14] = 0;
                 p[15] = 150;
             }
@@ -160,7 +181,7 @@ impl<E: Ejecutor> Optica<E> {
             return Err(argumento("este tipo de disco no permite simular la grabación"));
         }
         if matches!(m.perfil, 0x09 | 0x0a | 0x11 | 0x13 | 0x14 | 0x15) {
-            self.parametros(&m, tipo, g)?;
+            self.parametros(&m, tipo, g, Escritura::PorPistas)?;
         }
         // No todas las unidades dejan elegirla en todo disco.
         let _ = self.velocidad(0xffff, g.velocidad);
@@ -207,7 +228,7 @@ impl<E: Ejecutor> Optica<E> {
     }
 
     /// Escribe; con el búfer de la unidad lleno contesta «en curso» y se repite.
-    fn escribir_sectores(&mut self, lba: u32, datos: &[u8], sectores: u32) -> Result<(), FalloOrden> {
+    pub(crate) fn escribir_sectores(&mut self, lba: u32, datos: &[u8], sectores: u32) -> Result<(), FalloOrden> {
         let c = cdb::escribir(u64::from(lba), sectores, false, false);
         for _ in 0..600 {
             let r = self.ej.ejecutar(&c, Traslado::Escribir(datos), PLAZO_LARGO_MS)?;

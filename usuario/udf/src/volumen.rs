@@ -8,7 +8,7 @@ use comun::archivos::{
     Aparato, Atributos, Cambios, Capacidades, Desenlace, EntradaDirectorio, ErrorArchivos, Etiqueta, InfoVolumen, LecturaDirectorio,
     Nodo, NodoNuevo, OpcionesMontaje, Permisos, SistemaArchivos, Tiempo, TipoNodo,
 };
-use comun::bloques::AparatoBloques;
+use comun::bloques::{AparatoBloques, ErrorBloques};
 
 use crate::formato::{cs0, dstring, entidad, etiqueta, fecha, id, u16_en, u32_en, u64_en};
 
@@ -94,28 +94,50 @@ struct Ficha {
     atributos: Vec<u8>,
 }
 
+/// Un fallo de lectura, para probar con otra copia. Lo que todavía no llegó
+/// (`Pendiente`) no es un fallo: sale tal cual, y todo se repite.
+fn otra_copia<T>(r: R<T>) -> R<Option<T>> {
+    match r {
+        Ok(v) => Ok(Some(v)),
+        Err(e @ ErrorArchivos::Bloques(ErrorBloques::Pendiente)) => Err(e),
+        Err(_) => Ok(None),
+    }
+}
+
 /// Busca el ancla y devuelve (tamaño de sector, extensiones de la secuencia de
 /// descriptores principal y de reserva).
-fn ancla<B: AparatoBloques>(aparato: &mut B) -> Option<(u64, [(u64, u64); 2])> {
+///
+/// `sesion` es el primer sector (de 2048) de la última sesión: su ancla va 256
+/// después, o 512 si el disco quedó abierto. Las direcciones que da siguen
+/// contando desde el principio del disco (I-129).
+fn ancla<B: AparatoBloques>(aparato: &mut B, sesion: u64) -> R<Option<(u64, [(u64, u64); 2])>> {
     let total = aparato.cantidad_bloques().saturating_mul(aparato.tamano_bloque() as u64);
     for sector in [2048u64, 512, 4096, 1024] {
         let ultimo = (total / sector).saturating_sub(1);
-        for lugar in [ANCLA, ultimo.saturating_sub(ANCLA), ultimo] {
+        // Solo un disco óptico, de sectores de 2048, tiene sesiones.
+        let desde = if sector == 2048 { sesion } else { 0 };
+        let abierto = if desde == 0 { ANCLA } else { desde + 2 * ANCLA };
+        for lugar in [desde + ANCLA, ultimo.saturating_sub(ANCLA), ultimo, abierto] {
             let mut b = vec![0u8; 512];
-            if leer_en(aparato, lugar.saturating_mul(sector), &mut b).is_err() {
+            if otra_copia(leer_en(aparato, lugar.saturating_mul(sector), &mut b))?.is_none() {
                 continue;
             }
             if etiqueta(&b) == Some(id::ANCLA) && u64::from(u32_en(&b, 12)) == lugar {
                 let tramo = |d| (u64::from(u32_en(&b, d + 4)), u64::from(u32_en(&b, d)));
-                return Some((sector, [tramo(16), tramo(24)]));
+                return Ok(Some((sector, [tramo(16), tramo(24)])));
             }
         }
     }
-    None
+    Ok(None)
 }
 
 pub fn reconocer<B: AparatoBloques>(aparato: &mut B) -> bool {
-    ancla(aparato).is_some()
+    reconocer_sesion(aparato, 0)
+}
+
+/// Como `reconocer`, en la sesión que empieza en ese sector.
+pub fn reconocer_sesion<B: AparatoBloques>(aparato: &mut B, sesion: u32) -> bool {
+    ancla(aparato, u64::from(sesion)).is_ok_and(|a| a.is_some())
 }
 
 /// Lo que se junta de la secuencia de descriptores.
@@ -150,12 +172,12 @@ fn secuencia<B: AparatoBloques>(aparato: &mut B, sector: u64, (lugar, bytes): (u
     Ok(s)
 }
 
-pub fn montar<B: AparatoBloques>(mut aparato: B, _opciones: OpcionesMontaje) -> R<Volumen<B>> {
-    let Some((sector, secuencias)) = ancla(&mut aparato) else {
-        return Err(corrupto("no hay ancla de UDF", ANCLA));
+pub fn montar<B: AparatoBloques>(mut aparato: B, opciones: OpcionesMontaje) -> R<Volumen<B>> {
+    let Some((sector, secuencias)) = ancla(&mut aparato, u64::from(opciones.sesion))? else {
+        return Err(corrupto("no hay ancla de UDF", u64::from(opciones.sesion) + ANCLA));
     };
     let completa = |s: &Secuencia| s.logico.is_some() && !s.particiones.is_empty();
-    let mut s = secuencia(&mut aparato, sector, secuencias[0]).unwrap_or_default();
+    let mut s = otra_copia(secuencia(&mut aparato, sector, secuencias[0]))?.unwrap_or_default();
     if !completa(&s) {
         s = secuencia(&mut aparato, sector, secuencias[1])?;
     }
@@ -211,7 +233,10 @@ pub fn montar<B: AparatoBloques>(mut aparato: B, _opciones: OpcionesMontaje) -> 
             .ok_or_else(|| corrupto("una partición virtual sin física debajo", u64::from(numero)))?;
         let nueva = if metadatos {
             // El archivo de metadatos y, si no sirve, su espejo.
-            let principal = v.ficha(base as u16, u32_en(&mapa, 40)).or_else(|_| v.ficha(base as u16, u32_en(&mapa, 44)))?;
+            let principal = match otra_copia(v.ficha(base as u16, u32_en(&mapa, 40)))? {
+                Some(f) => f,
+                None => v.ficha(base as u16, u32_en(&mapa, 44))?,
+            };
             Particion::Metadatos { base, trozos: principal.trozos }
         } else {
             Particion::Virtual { base, tabla: v.tabla_virtual(base as u16, sectores)? }
@@ -297,7 +322,7 @@ impl<B: AparatoBloques> Volumen<B> {
         }
         for i in 0..cuantas {
             let mut t = vec![0u8; largo as usize];
-            if leer_en(&mut self.aparato, u64::from(u32_en(mapa, 48 + 4 * i)) * self.bloque, &mut t).is_err() {
+            if otra_copia(leer_en(&mut self.aparato, u64::from(u32_en(mapa, 48 + 4 * i)) * self.bloque, &mut t))?.is_none() {
                 continue;
             }
             if etiqueta(&t) != Some(0) || entidad(&t[16..48]) != b"*UDF Sparing Table" {
@@ -322,7 +347,7 @@ impl<B: AparatoBloques> Volumen<B> {
         let ultimo = total.saturating_sub(inicio).min(sectores).saturating_sub(1);
         // Tras el último dato puede haber sectores de enlace que no se leen.
         for bloque in (ultimo.saturating_sub(512)..=ultimo).rev() {
-            let Ok(ficha) = self.ficha(base, bloque as u32) else { continue };
+            let Some(ficha) = otra_copia(self.ficha(base, bloque as u32))? else { continue };
             // Tipo 248: VAT. La de UDF 1.50 (tipo 0) no se lee.
             if ficha.tipo != 248 {
                 continue;

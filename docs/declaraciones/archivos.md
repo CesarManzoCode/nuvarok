@@ -264,8 +264,14 @@ en un envío posterior. El escritor los lleva en orden.
 
 **Leer sin detenerse** (`lector.rs`, 2026-12-23, E-306): con lector, `esperar_lecturas(false)` hace que lo que no está en la
 caché dé `ErrorBloques::Pendiente`. `pedir_falta` lo encarga y `recoger_lecturas` dice qué llegó; lo que se escribió mientras
-tanto no se pisa con lo leído. Solo lo tienen los formatos `repetible` (hoy ext4): Btrfs, ante un error de lectura, prueba la
+tanto no se pisa con lo leído. Solo lo tienen los formatos `repetible` (ext4, udf e iso9660): Btrfs, ante un error de lectura, prueba la
 otra copia y lo anota, así que sigue leyendo como antes, y NTFS y FAT también.
+
+**Discos ópticos** (2026-12-27, escrito, sin compilar ni probar): montar, reconocer y leer uno va por su propio lector,
+también el montaje mismo, que se repite hasta que está todo lo que necesita. Un sector que falló se recuerda 10 s
+(`MALO_NS`) y contesta el error sin volver a pedirlo. Al desmontar se cortan las lecturas en curso. Los formatos no
+repetibles (FAT, NTFS, Btrfs) sobre una óptica sí esperan al aparato una vez montados, y también la petición que tras 64
+intentos sigue sin caber en la caché.
 
 ### Escritura diferida
 Lo escrito se queda sucio en la caché y llega al aparato por cuatro vías:
@@ -404,7 +410,8 @@ Un `Formato` tiene un nombre, `reconocer` (lee solo lo mínimo y dice sí o
 no) y `montar` (da un `VolumenMontado`). `formatos_del_sistema()` es el
 registro por omisión: `fat`, `ext4`, `btrfs`, `ntfs`, `udf` e `iso9660`, en ese orden. Los dos últimos
 **ceden** (`Formato::cede`): solo se prueban si ningún otro reconoce el volumen, y gana el
-primero, porque muchos discos traen los dos a la vez. **Sumar un
+primero, porque muchos discos traen los dos a la vez. Esos dos se buscan en la última sesión del disco
+(`OpcionesMontaje::sesion`). **Sumar un
 formato**: agregar su crate a las dependencias de `usuario/archivos/Cargo.toml`
 y una entrada `formato_de_crate!` en `formatos_del_sistema()`; el crate debe
 cumplir el contrato de montaje de `comun::archivos` (`reconocer`, `montar`,

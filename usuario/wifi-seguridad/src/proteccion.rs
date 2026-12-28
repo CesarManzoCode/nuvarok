@@ -158,6 +158,11 @@ impl Llave {
         self.indice
     }
 
+    /// El último número mandado y el último recibido de cada TID.
+    pub fn cuentas(&self) -> (u64, [u64; 16]) {
+        (self.enviado, core::array::from_fn(|t| self.vistos[t].unwrap_or(0)))
+    }
+
     /// El número para la próxima trama.
     pub fn siguiente(&mut self) -> Result<u64, ErrorTrama> {
         // WEP repite sus 24 bits; los demás no pueden repetir nunca.
@@ -488,6 +493,10 @@ impl LlaveGestion {
             _ => return Err(ErrorTrama::Clave),
         };
         Ok(LlaveGestion { motor, cifrado, indice, enviado: ipn, visto: Some(ipn).filter(|i| *i != 0) })
+    }
+
+    pub fn cifrado(&self) -> Cifrado {
+        self.cifrado
     }
 
     pub fn indice(&self) -> u8 {

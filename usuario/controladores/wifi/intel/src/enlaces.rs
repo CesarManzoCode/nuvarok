@@ -272,12 +272,16 @@ impl Chip {
             a.h(q.cw_min).h(q.cw_max).b(q.aifsn).b(1 << (n + fifo)).h(q.txop.saturating_mul(32));
         }
         a.ceros(8);
-        a.ceros(4).ceros(32);
+        a.ceros(4);
+        let mu = if he { self.mu_edca(i, e) } else { None };
+        for v in mu.unwrap_or_default().iter().flatten() {
+            a.h(*v);
+        }
         a.w(u32::from(d.intervalo)).w(u32::from(d.intervalo) * u32::from(d.dtim.max(1)));
         a.h(if cambios & parte::EHT != 0 { canal.map_or(0, |c| c.perforado) } else { 0 });
         a.h(if he && version < 9 { d.rts_he } else { 0 });
         let sin_color = he && d.color == 0;
-        a.w(u32::from(sin_color)).w(if version < 6 && he { 1 } else { 0 });
+        a.w(u32::from(sin_color) | u32::from(mu.is_some()) << 1).w(if version < 6 && he { 1 } else { 0 });
         if he && d.bssid_total != 0 {
             a.bytes(&d.bssid_transmisor).h(0).b(d.bssid_indice);
         } else {
@@ -425,6 +429,13 @@ impl Chip {
             // Solo cambia el ancho: nadie se entera.
             self.mandar_contexto(r, &canal, CAMBIAR)?;
             self.contextos[r].puesto = Some(canal);
+            for id in self.contextos[r].usan.iter().map(|u| u.0).collect::<Vec<_>>() {
+                for (i, e) in self.enlaces_de(id) {
+                    if self.interfaces[i].enlaces[e].activo {
+                        self.limitar_6ghz(i, e)?;
+                    }
+                }
+            }
             return self.actualizar_anchos(r);
         }
         // Otro canal: los enlaces se sueltan mientras cambia.
@@ -447,7 +458,7 @@ impl Chip {
     }
 
     /// `PHY_CONTEXT`, y cuántas antenas escuchan en él.
-    fn mandar_contexto(&mut self, r: usize, c: &Canal, accion: u32) -> Result<(), Fallo> {
+    pub fn mandar_contexto(&mut self, r: usize, c: &Canal, accion: u32) -> Result<(), Fallo> {
         if !self.nuevo() {
             return self.mandar_contexto_viejo(r, c, accion);
         }
@@ -475,8 +486,8 @@ impl Chip {
 
     /// Con cuántas antenas escuchar, en reposo y recibiendo.
     pub fn cadenas(&self) -> u32 {
-        let n = self.antenas_rx.count_ones().clamp(1, 3);
-        u32::from(self.antenas_rx) << 1 | n << 10 | n << 12
+        let (reposo, recibe) = self.cuantas_antenas();
+        u32::from(self.antenas_rx) << 1 | reposo << 10 | recibe << 12
     }
 
     pub fn deshacer_contexto(&mut self, id: u8) -> Result<(), Fallo> {
@@ -568,7 +579,7 @@ impl Chip {
         if cambios & cambio::POTENCIA != 0 {
             self.poner_potencia(i, e, d.potencia)?;
         }
-        if cambios & cambio::HE != 0 {
+        if cambios & (cambio::HE | cambio::POTENCIA) != 0 {
             self.limitar_6ghz(i, e)?;
         }
         if estacion && (antes != ahora || cambios & (cambio::BALIZA | cambio::ASOCIADO) != 0) {
@@ -733,28 +744,6 @@ impl Chip {
         };
         self.orden(0, 0x9f, Arma::nueva().w(0).w(u32::from(quien)).h(octavos).hasta(largo)).map(drop)
     }
-
-    /// En 6 GHz el límite depende de qué clase de punto sea.
-    fn limitar_6ghz(&mut self, i: usize, e: usize) -> Result<(), Fallo> {
-        if !self.nuevo() || self.v(4, 0x0c, 0) == 0 || self.canal_de(i, e).is_none_or(|c| c.banda != Banda::G6) {
-            return Ok(());
-        }
-        let l = &self.interfaces[i].enlaces[e];
-        let clase = match self.interfaces[i].i.modo {
-            // De potencia muy baja, que vale en todos lados.
-            Modo::PuntoAcceso => 2,
-            Modo::Estacion => match clase_6ghz(&l.datos.operacion_he) {
-                Some(0 | 3) => 0,
-                Some(1 | 4) => 1,
-                Some(2) => 2,
-                _ => return Ok(()),
-            },
-            Modo::Monitor => return Ok(()),
-        };
-        let mut a = Arma::nueva();
-        a.h(u16::from(l.fw)).h(clase).bytes(&[0x7f; 21]).ceros(3);
-        self.orden(4, 0x0c, &a).map(drop)
-    }
 }
 
 /// Bytes de `LINK_CONFIG`, igual en todas sus versiones, y dónde va el número que
@@ -770,14 +759,4 @@ pub fn proteccion(d: &Enlace, canal: Option<&Canal>) -> u32 {
         p |= 2 | 4;
     }
     p
-}
-
-/// La clase de punto de 6 GHz que dice su `HE Operation`.
-fn clase_6ghz(he: &[u8]) -> Option<u8> {
-    let p = u32::from_le_bytes([*he.first()?, *he.get(1)?, *he.get(2)?, 0]);
-    if p & 1 << 17 == 0 {
-        return None;
-    }
-    let en = 6 + if p & 1 << 14 != 0 { 3 } else { 0 } + if p & 1 << 15 != 0 { 1 } else { 0 };
-    he.get(en + 1).map(|c| c >> 3 & 7)
 }

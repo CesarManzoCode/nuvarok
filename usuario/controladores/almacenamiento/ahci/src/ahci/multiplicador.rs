@@ -163,6 +163,7 @@ impl PuertoSata {
             ncq: false,
             profundidad: 1,
             caido: false,
+            corte: None,
             sucio: false,
             comandos: 0,
             errores: 0,
@@ -337,7 +338,7 @@ impl PuertoSata {
     fn reponer_puerto(&mut self) -> Result<(), String> {
         let (lista, fis) = self.direcciones_programadas().ok_or_else(|| String::from("sin memoria de DMA"))?;
         self.detener(true);
-        self.comp.bus_maestro.set(false);
+        self.comp.bus_maestro.store(false, Ordering::SeqCst);
         self.comp.encender_bus_maestro().map_err(|f| format!("{}", f))?;
         self.wr(preg::CLB, lista as u32);
         self.wr(preg::CLBU, (lista >> 32) as u32);
