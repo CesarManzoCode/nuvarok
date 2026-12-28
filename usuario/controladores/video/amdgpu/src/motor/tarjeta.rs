@@ -1,13 +1,15 @@
 //! Reinicio de la tarjeta entera y encendido desde cero. Se pierden la imagen y
-//! lo que hubiera en la memoria de video: nada de aquí se llama solo por un
-//! motor colgado.
+//! lo que hubiera en la memoria de video: solo se llega aquí por orden de quien
+//! usa la máquina o cuando un motor ya no vuelve de otra manera.
 
 use super::perfil::Perfil;
 use crate::atom::{Atom, Orden};
+use crate::base::Con;
 use crate::gpu::registros::Reg;
 use crate::interfaz::{Bloque, Falla, R, Registros};
 use alloc::format;
 use alloc::string::String;
+use biblioteca::Aparato;
 
 /// RCC_CONFIG_MEMSIZE, en palabras: cero si nadie ha encendido la tarjeta.
 const MEMORIA_EN_MIB: u32 = 0xde3;
@@ -154,23 +156,126 @@ fn ciclo_baco(regs: &dyn Registros, p: &Perfil, avisar: impl FnOnce() -> R<()>) 
     Ok(())
 }
 
-/// Reinicia la tarjeta entera y la vuelve a encender. Los motores tienen que
-/// estar suspendidos. Solo Vega 10 y 12, por BACO: el modo 1 de las demás borra
-/// las direcciones del aparato en el bus, y un módulo no puede reponerlas.
-pub fn reiniciar(regs: &dyn Registros, p: &Perfil, atom: &mut Atom) -> R<String> {
-    let mensaje = match p.gc {
-        (9, 0, 1) => 0x1e,
-        (9, 2, 1) => 0x25,
-        _ => {
-            return Err(Falla::nueva(format!(
-                "no soportado: reiniciar entera una {}; su modo 1 borra las direcciones del bus, que la base no deja reponer",
-                p.nombre
-            )));
+/// Cómo se reinicia entera una tarjeta.
+enum Forma {
+    /// Quitándole la corriente; la cifra es el mensaje con que lo sabe su SMU.
+    Baco(u32),
+    /// Modo 1 pedido al PSP.
+    Seguridad,
+    /// Modo 1 pedido a la SMU por su buzón de depuración, que no contesta.
+    Energia { segmento: usize, desde: u32, espera_us: u64 },
+}
+
+impl Forma {
+    fn de(regs: &dyn Registros, p: &Perfil, atom: &Atom) -> R<Forma> {
+        let baco = match p.gc {
+            (9, 0, 1) => Some(0x1e),
+            (9, 2, 1) => Some(0x25),
+            _ => None,
+        };
+        if let Some(mensaje) = baco {
+            if con_baco(regs, atom)? {
+                return Ok(Forma::Baco(mensaje));
+            }
         }
-    };
-    if !con_baco(regs, atom)? {
-        return Err(Falla::nueva("no soportado: esta tarjeta no se puede apagar dejando vivo el bus (BACO)"));
+        match (p.mp1, p.mp0.0) {
+            _ if p.integrada => Err(Falla::nueva("una gráfica integrada no se reinicia aparte del procesador")),
+            ((13, 0, 0 | 7 | 10), _) => Ok(Forma::Energia { segmento: 0, desde: 0x240, espera_us: 500_000 }),
+            ((14, 0, 2 | 3), _) => Ok(Forma::Energia { segmento: 1, desde: 0x40, espera_us: 1_000_000 }),
+            (_, 9 | 11) => Ok(Forma::Seguridad),
+            _ => Err(Falla::nueva(format!("no soportado: reiniciar entera una {} (SMU {:?}, PSP {:?})", p.nombre, p.mp1, p.mp0))),
+        }
     }
-    ciclo_baco(regs, p, || super::energia::avisar_baco(regs, mensaje))?;
-    encender(regs, atom)
+}
+
+// Buzones del PSP: 31 dice que está listo, 0..16 el resultado.
+const LISTO: u32 = 1 << 31;
+const LISTO_Y_RESULTADO: u32 = 0x8000_ffff;
+
+fn buzon_psp(n: u32) -> Reg {
+    Reg(Bloque::Mp0, 0, 0x40 + n)
+}
+
+/// Pide el modo 1. Desde aquí el aparato no contesta: no se le lee nada hasta
+/// que se le repone la configuración del bus.
+fn modo_1(regs: &dyn Registros, p: &Perfil, forma: &Forma) -> R<()> {
+    const REINICIO: u32 = 7 << 16;
+    const DE_DEPURACION: u32 = 2;
+    match *forma {
+        Forma::Energia { segmento, desde, espera_us } => {
+            let buzon = |n| Reg(Bloque::Mp1, segmento, desde + n);
+            buzon(53).escribir(regs, 0);
+            buzon(75).escribir(regs, DE_DEPURACION);
+            buzon(54).escribir(regs, 0);
+            regs.dormir_us(espera_us);
+        }
+        _ => {
+            let mascara = if p.mp0.0 == 9 { LISTO_Y_RESULTADO } else { LISTO };
+            buzon_psp(64).esperar(regs, "PSP listo para el reinicio de modo 1", mascara, LISTO, PLAZO_US)?;
+            buzon_psp(64).escribir(regs, REINICIO);
+            regs.dormir_us(500_000);
+        }
+    }
+    Ok(())
+}
+
+/// Tras el modo 1: el cargador del PSP otra vez en marcha y la memoria con
+/// respuesta.
+fn esperar_vuelta(regs: &dyn Registros, p: &Perfil) -> R<()> {
+    const PLAZO_CARGADOR_US: u64 = 2_000_000;
+    let (buzon, mascara) = match p.mp0.0 {
+        9 => (33, LISTO),
+        11 => (35, LISTO_Y_RESULTADO),
+        13 => (35, u32::MAX),
+        _ => (35, LISTO),
+    };
+    buzon_psp(buzon).esperar(regs, "PSP de vuelta del reinicio de modo 1", mascara, LISTO, PLAZO_CARGADOR_US)?;
+    let limite = regs.ahora_ns().saturating_add(PLAZO_US * 1000);
+    while regs.leer_absoluto(MEMORIA_EN_MIB) == u32::MAX {
+        if regs.ahora_ns() >= limite {
+            return Err(Falla::nueva(format!("RCC_CONFIG_MEMSIZE=0xffffffff {PLAZO_US} us después del reinicio")));
+        }
+        regs.pausa_us(10);
+    }
+    Ok(())
+}
+
+/// Deja dicho en los marcadores del BIOS si el motor está colgado.
+fn marcar_colgado(regs: &dyn Registros, atom: &Atom, si: bool) {
+    const COLGADO: u32 = 1 << 29;
+    if let Some(r) = atom.firmware().ok().map(|f| f.registro_marcadores).filter(|&r| r != 0) {
+        let r = r.saturating_add(3);
+        let v = regs.leer_absoluto(r);
+        regs.escribir_absoluto(r, if si { v | COLGADO } else { v & !COLGADO });
+    }
+}
+
+/// Si esta tarjeta tiene una forma conocida de reiniciarse entera.
+pub fn se_reinicia(regs: &dyn Registros, p: &Perfil, atom: &Atom) -> R<()> {
+    Forma::de(regs, p, atom).map(|_| ())
+}
+
+/// Reinicia la tarjeta entera y la vuelve a encender con su BIOS. Los motores
+/// tienen que estar suspendidos; después no queda nada de lo que hubiera en ella
+/// ni su interrupción.
+pub fn reiniciar(regs: &dyn Registros, aparato: &Aparato, p: &Perfil, atom: &mut Atom) -> R<String> {
+    let forma = Forma::de(regs, p, atom)?;
+    marcar_colgado(regs, atom, true);
+    aparato
+        .reinicio_propio(|| match forma {
+            Forma::Baco(mensaje) => ciclo_baco(regs, p, || super::energia::avisar_baco(regs, mensaje)),
+            _ => modo_1(regs, p, &forma),
+        })
+        .con("AparatoReinicioPropio")??;
+    aparato.bus_maestro(true).con("AparatoBusMaestro(true)")?;
+    if !matches!(forma, Forma::Baco(_)) {
+        esperar_vuelta(regs, p)?;
+    }
+    marcar_colgado(regs, atom, false);
+    let como = match forma {
+        Forma::Baco(_) => "sin corriente un momento (BACO)",
+        Forma::Seguridad => "en modo 1 por el PSP",
+        Forma::Energia { .. } => "en modo 1 por la SMU",
+    };
+    encender(regs, atom).map(|e| format!("reiniciada {como}; {e}"))
 }

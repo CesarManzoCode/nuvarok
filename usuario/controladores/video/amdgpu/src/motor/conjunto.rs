@@ -502,8 +502,8 @@ impl Conjunto {
 
     /// Recupera un motor colgado con un solo paso, de lo que menos rompe a lo
     /// que más: matar el trabajo, reiniciar el motor, repetirlo desde más abajo
-    /// (modo 2, en las integradas) y retirarlo. Nunca reinicia la tarjeta
-    /// entera: eso apagaría la pantalla (`motor::tarjeta`).
+    /// (modo 2, en las integradas) y retirarlo. La tarjeta entera no se reinicia
+    /// aquí: quien tiene la pantalla y la memoria mira `perdido`.
     pub fn recuperar(&self, motor: Motor) -> R<String> {
         let cuenta = &self.intentos[motor as usize];
         let paso = self.seguidas(motor);
@@ -529,6 +529,33 @@ impl Conjunto {
             Some(e) => Err(Falla::nueva(format!("{antes}\nNo se recuperó ({hecho}): {e}{hermanos}"))),
             None => Ok(format!("{antes}\nRecuperado: {hecho}{hermanos}")),
         }
+    }
+
+    /// En una tarjeta, un motor que ya no volvió de ninguna manera: solo queda
+    /// reiniciarla entera.
+    pub fn perdido(&self) -> Option<Motor> {
+        [Motor::Graficos, Motor::Computo, Motor::Copias]
+            .into_iter()
+            .filter(|_| !self.perfil().integrada)
+            .find(|&m| !self.motor(m).vivo() && self.intentos[m as usize].get().0 >= 2)
+    }
+
+    /// Reinicia por orden de quien usa la máquina los motores de una integrada.
+    pub fn reiniciar_integrada(&self) -> R<String> {
+        let s = self.reiniciar_todo();
+        self.intentos.iter().for_each(|i| i.set((0, 0)));
+        match [Motor::Graficos, Motor::Computo, Motor::Copias].into_iter().find_map(|m| self.falla_de(m)) {
+            Some(e) => Err(Falla::nueva(format!("{s}: {e}"))),
+            None => Ok(s),
+        }
+    }
+
+    /// La tarjeta se reinició entera: nada de lo entregado a sus procesadores
+    /// sigue ahí, y al soltar esto no hay que devolverlo.
+    pub fn olvidar(&self) {
+        self.motores().iter().for_each(|m| m.poner_vivo(false));
+        self.etapas.borrow_mut().clear();
+        self.psp.olvidar();
     }
 
     /// Recuperaciones seguidas de un motor sin que haya vuelto a trabajar bien.

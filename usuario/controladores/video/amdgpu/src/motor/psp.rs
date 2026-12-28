@@ -20,7 +20,6 @@ const LISTO: u32 = 1 << 31;
 const LISTO_Y_RESULTADO: u32 = 0x8000_ffff;
 const ABRIR_ANILLO: u32 = 2 << 16;
 const CERRAR_ANILLOS: u32 = 3 << 16;
-const REINICIO_MODO1: u32 = 7 << 16;
 const DESVIAR_AVISOS: u32 = 8 << 16;
 const PLAZO_ANILLO_US: u64 = 1_000_000;
 /// El cargador verifica firmas de cientos de KiB.
@@ -435,24 +434,6 @@ impl Psp {
         }
         self.cerrar_anillo()?;
         falla.map_or(Ok(()), Err)
-    }
-
-    /// Reinicio de la gráfica entera por el PSP (3.1 y 11). Se pierde la imagen
-    /// y todo lo cargado; los demás PSP dejan esto a la SMU.
-    pub fn reiniciar_todo(&self) -> R<()> {
-        let regs = &*self.regs;
-        if !matches!(self.perfil.mp0.0, 9 | 11) || self.perfil.integrada {
-            return Err(Falla::nueva(format!("no soportado: reinicio de modo 1 por el PSP {:?}", self.perfil.mp0)));
-        }
-        let mascara = if self.perfil.mp0.0 == 9 { LISTO_Y_RESULTADO } else { LISTO };
-        self.buzon(64).esperar(regs, "PSP listo para el reinicio de modo 1", mascara, LISTO, PLAZO_ANILLO_US)?;
-        self.buzon(64).escribir(regs, REINICIO_MODO1);
-        regs.dormir_us(500_000);
-        if self.perfil.mp0.0 == 9 {
-            self.buzon(33).esperar(regs, "PSP de vuelta del reinicio de modo 1", LISTO, LISTO, PLAZO_CARGADOR_US)?;
-        }
-        self.olvidar();
-        Ok(())
     }
 
     /// Tras un reinicio entero no queda nada de lo entregado.

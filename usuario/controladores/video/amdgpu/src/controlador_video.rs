@@ -35,6 +35,7 @@ use crate::enlace::{Pantalla, SinMotores, Vigilada, falta};
 use crate::gfx::v9::aceleracion::{self, Anillos, Equipo as EquipoAcel, Filtro, Imagen, Rect};
 use crate::gfx::v9::dibujo::{self, Dibujo, Estado};
 use crate::gpu::Evento;
+use crate::motor::conjunto::Conjunto;
 use crate::motor::motores::Motores;
 use crate::motor::tarjeta;
 use crate::interfaz::{Bloque, Bufer, Falla, FormatoPixel, MemoriaVideo, Modo, Motor, R, Superficie, Valla};
@@ -128,6 +129,8 @@ struct Radeon {
     tabla_gart: Option<Vec<u8>>,
     /// Con el primer códec que se abre.
     jpeg: Option<Jpeg>,
+    /// La última vez que se reinició la tarjeta entera.
+    ultimo_reinicio: Option<Instante>,
 }
 
 // SEGURIDAD: lo que no es `Send` son los `Rc` y las celdas que comparten las
@@ -165,6 +168,7 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
         vallas_perdidas: 0,
         tabla_gart: None,
         jpeg: None,
+        ultimo_reinicio: None,
     }))
 }
 
@@ -646,6 +650,61 @@ impl Radeon {
             Err(f) => fallos.push(format!("el motor gráfico: {}", f)),
         }
         fallos
+    }
+
+    /// Reinicia la tarjeta entera. Los motores arrancan después, por partes; los
+    /// espacios de los clientes y sus imágenes en la memoria de video se pierden.
+    fn reiniciar_tarjeta(&mut self) -> Result<Vec<Suceso>, Fallo> {
+        if self.solo_firmware() {
+            return Err(Fallo::no_soportado("reiniciar una gráfica cuya imagen solo la sabe encender el firmware"));
+        }
+        if let (Some(g), Some(atom)) = (&self.e.general, &self.e.atom) {
+            g.se_reinicia(&*self.e.regs, atom)?;
+        }
+        self.ultimo_reinicio = Some(Instante::ahora());
+        let mut sucesos = Vec::new();
+        let mut avisar = |que: &str, f: Falla| sucesos.push(Suceso::Aviso(format!("al reiniciar la gráfica, {}: {}", que, f)));
+        let e = &mut self.e;
+        if let Some(f) = e.motores.as_ref().and_then(|m| m.suspender().err()) {
+            avisar("los motores no se detuvieron", f);
+        }
+        let copia = e.memorias.copiar_gart();
+        let hecho = arranque_general::reiniciar_tarjeta(e, copia.as_deref())?;
+        self.ultima_valla = 0;
+        self.vallas_perdidas = 0;
+        self.motor_recuperado.set(false);
+        self.audio = None;
+        if let (Some(_), Some(atom)) = (&e.pantalla, e.atom.as_mut()) {
+            match Pantalla::tomar(&*e.regs, atom) {
+                Ok(p) => e.pantalla = Some(p),
+                Err(f) => avisar("la pantalla no volvió", f),
+            }
+        }
+        sucesos.push(Suceso::Aviso(format!("la gráfica quedó {}", hecho)));
+        sucesos.push(Suceso::Recuperado { perdio_memoria: true });
+        Ok(sucesos)
+    }
+
+    /// Un motor que no vuelve de otra manera pide reiniciar la tarjeta, si con
+    /// eso no se pierde la imagen para siempre y no se acaba de hacer.
+    fn ultimo_recurso(&mut self) -> Vec<Suceso> {
+        /// Si vuelve a fallar antes de esto, el motor se queda retirado: lo suyo
+        /// lo hace el procesador.
+        const ENTRE_REINICIOS_NS: i64 = 600_000_000_000;
+        let Some(motor) = self.e.motores.as_ref().and_then(Motores::general).and_then(Conjunto::perdido) else {
+            return Vec::new();
+        };
+        let ahora = Instante::ahora().como_ns();
+        let reciente = self.ultimo_reinicio.is_some_and(|t| ahora.saturating_sub(t.como_ns()) < ENTRE_REINICIOS_NS);
+        if reciente || self.solo_firmware() {
+            return Vec::new();
+        }
+        let mut sucesos = alloc::vec![Suceso::Aviso(format!("{:?} no volvió: se reinicia la tarjeta entera", motor))];
+        match self.reiniciar_tarjeta() {
+            Ok(s) => sucesos.extend(s),
+            Err(f) => sucesos.push(Suceso::Aviso(format!("FALLO al reiniciar la tarjeta: {}", f))),
+        }
+        sucesos
     }
 
     fn probar_pantalla(&mut self) -> Vec<Comprobacion> {
@@ -1307,7 +1366,29 @@ impl ControladorVideo for Radeon {
             d.motores_repuestos();
         }
         self.tras_recuperar();
-        alloc::vec![Suceso::Aviso(format!("aviso de la gráfica: {}", hecho)), Suceso::Recuperado { perdio_memoria: false }]
+        let mut sucesos = alloc::vec![Suceso::Aviso(format!("aviso de la gráfica: {}", hecho)), Suceso::Recuperado { perdio_memoria: false }];
+        sucesos.extend(self.ultimo_recurso());
+        sucesos
+    }
+
+    fn reiniciar(&mut self) -> Result<Vec<Suceso>, Fallo> {
+        if self.e.general.is_none() {
+            return Err(Fallo::no_soportado("reiniciar la gráfica"));
+        }
+        if !self.e.chip.integrada {
+            return self.reiniciar_tarjeta();
+        }
+        let Some(m) = self.e.motores.as_ref().and_then(Motores::general) else {
+            return Err(falta("el motor gráfico").into());
+        };
+        let hecho = m.reiniciar_integrada()?;
+        self.motor_recuperado.set(true);
+        if let (Some(d), Some(gpu)) = (self.e.dibujo.as_mut(), self.e.motores.as_ref()) {
+            d.atender(&Vigilada { gpu, recuperado: &self.motor_recuperado });
+            d.motores_repuestos();
+        }
+        self.tras_recuperar();
+        Ok(alloc::vec![Suceso::Aviso(format!("la gráfica: {}", hecho)), Suceso::Recuperado { perdio_memoria: false }])
     }
 
     fn medidas(&mut self) -> Medidas {

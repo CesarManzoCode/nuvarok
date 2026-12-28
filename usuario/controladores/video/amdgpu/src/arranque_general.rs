@@ -22,6 +22,7 @@ use nv::sinc::Mutex;
 use nv::tiempo::Duracion;
 use nv::{Aparato, Error, Recurso};
 
+use crate::atom::Atom;
 use crate::arranque::{AVISO_INTERRUPCION, Equipo, Etapas, apartar};
 use crate::base::descubrimiento::Tabla;
 use crate::base::memoria::{Memorias, Vram};
@@ -309,6 +310,11 @@ impl General {
         matches!(self.fase, Fase::Leyendo(_))
     }
 
+    /// Si la tarjeta se sabe reiniciar entera.
+    pub fn se_reinicia(&self, regs: &dyn Registros, atom: &Atom) -> R<()> {
+        tarjeta::se_reinicia(regs, &self.generacion.perfil, atom)
+    }
+
     /// Pide otra llamada a `avanzar`.
     pub fn pedir_paso(&self) -> R<()> {
         Ok(self.avisos.avisar(AVISO_PASO, [0; 4])?)
@@ -444,6 +450,33 @@ fn rematar(e: &mut Equipo, etapas: &mut Etapas, motores: Motores) -> R<()> {
     }
     e.motores = Some(motores);
     if malas == 0 { Ok(()) } else { Err(Falla::nueva(format!("{malas} etapas de los motores fallaron (ver el informe)"))) }
+}
+
+/// Reinicia la tarjeta entera con sus motores ya suspendidos y los pone a arrancar
+/// otra vez, por partes. La GART vuelve a la tabla `copia`. Lo que hubiera en la
+/// memoria de video se perdió, y la pantalla hay que tomarla de nuevo.
+pub fn reiniciar_tarjeta(e: &mut Equipo, copia: Option<&[u8]>) -> R<String> {
+    let (Some(g), Some(atom)) = (e.general.as_mut(), e.atom.as_mut()) else {
+        return Err(Falla::nueva("no soportado: reiniciar esta gráfica"));
+    };
+    // El núcleo la revoca con el reinicio.
+    e.interrupcion = None;
+    let hecho = tarjeta::reiniciar(&*e.regs, &e.aparato, &g.generacion.perfil, atom)?;
+    let interrupcion = g.avisos.clave(AVISO_INTERRUPCION).map_err(Falla::from);
+    e.interrupcion = Some(interrupcion.and_then(|clave| aparato::interrupcion(&e.aparato, g.avisos.puerto(), clave))?);
+    if let Some(copia) = copia {
+        e.memorias.reponer_gart(copia)?;
+    }
+    if let Some(m) = e.motores.as_ref().and_then(Motores::general) {
+        m.olvidar();
+    }
+    e.dibujo = None;
+    e.motores = None;
+    e.aceleracion = Some(Aceleracion::nueva(&SinMotores, &e.memorias)?);
+    let leido = (core::mem::take(&mut e.microcodigo), String::from("el que ya se había leído"));
+    g.fase = Fase::Leido(Ok(leido));
+    g.pedir_paso()?;
+    Ok(hecho)
 }
 
 /// Antes de dormir: lo que estuviera a medias se detiene y al despertar empieza

@@ -37,6 +37,14 @@ impl Motores {
         }
     }
 
+    /// Lo contrario de `renoir`.
+    pub fn general(&self) -> Option<&Conjunto> {
+        match self {
+            Motores::Renoir(_) => None,
+            Motores::General(m) => Some(m),
+        }
+    }
+
     /// La arquitectura de los sombreadores, como la llama LLVM; solo si el
     /// dibujo la sabe usar.
     pub fn arquitectura(&self) -> Option<&'static str> {
