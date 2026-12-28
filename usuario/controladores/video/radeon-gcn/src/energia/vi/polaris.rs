@@ -1,4 +1,4 @@
-//! La tabla de niveles del SMC 7.4 (`SMU74_Discrete_DpmTable`), la de tiempos
+//! La tabla de niveles del SMC 7.4 de Polaris (`SMU74_Discrete_DpmTable`), la de tiempos
 //! del árbitro de memoria y los fusibles de PowerTune, armados con lo que
 //! declara la placa. Los desplazamientos son los de las estructuras
 //! empaquetadas; fuentes en `I-130`.
@@ -124,7 +124,7 @@ pub struct Pcie {
 
 impl Pcie {
     /// El código de líneas de la tabla.
-    fn codigo_de_lineas(self) -> u8 {
+    pub fn codigo_de_lineas(self) -> u8 {
         match self.lineas {
             1 => 1,
             2 => 2,
@@ -144,11 +144,11 @@ pub struct Armada {
     pub permitir_mvdd: bool,
 }
 
-fn byte(n: usize) -> u8 {
+pub(super) fn byte(n: usize) -> u8 {
     u8::try_from(n).unwrap_or(u8::MAX)
 }
 
-fn cercano(valores: impl Iterator<Item = u16> + Clone, pedido: u16) -> Option<u16> {
+pub(super) fn cercano(valores: impl Iterator<Item = u16> + Clone, pedido: u16) -> Option<u16> {
     valores.clone().filter(|&v| v >= pedido).min().or_else(|| valores.max())
 }
 
@@ -224,7 +224,7 @@ fn reloj_del_motor(t: &mut Tabla, en: usize, khz10: u32, ordenes: &mut Ordenes, 
     Ok(())
 }
 
-fn divisor(ordenes: &mut Ordenes, mmio: &Mmio, khz10: u32) -> Result<u8, Fallo> {
+pub(super) fn divisor(ordenes: &mut Ordenes, mmio: &Mmio, khz10: u32) -> Result<u8, Fallo> {
     if khz10 == 0 {
         return Ok(0);
     }
@@ -386,9 +386,8 @@ pub fn armar(
     t.p16(LIMITE_PUNTO, potencia.punto_caliente.saturating_mul(256));
     t.p16(TEMPERATURA_ALTA, potencia.temperatura.saturating_mul(256));
     t.p16(TEMPERATURA_BAJA, potencia.temperatura.saturating_sub(1).saturating_mul(256));
-    let ganancia = |g: u16| u16::try_from(u32::from(g) * 4096 / 100).unwrap_or(u16::MAX);
-    t.p16(GANANCIA_BORDE, ganancia(placa.ganancia_borde));
-    t.p16(GANANCIA_PUNTO, ganancia(placa.ganancia_punto_caliente));
+    t.p16(GANANCIA_BORDE, ganancia(placa.ganancias[0]));
+    t.p16(GANANCIA_PUNTO, ganancia(placa.ganancias[1]));
     for (n, (&r, &rc)) in BAPMTI_R.iter().zip(BAPMTI_RC.iter()).enumerate() {
         t.p16(BAPM_R + n * 2, r);
         t.p16(BAPM_RC + n * 2, rc);
@@ -463,10 +462,15 @@ pub fn armar(
     Ok(Armada { dpm: t.0, arbitro: arbitro.0, permitir_mvdd })
 }
 
+/// La ganancia del ventilador en el formato del SMC.
+pub(super) fn ganancia(g: u16) -> u16 {
+    u16::try_from(u32::from(g) * 4096 / 100).unwrap_or(u16::MAX)
+}
+
 /// Los fusibles de PowerTune. `del_firmware` es la palabra de los bytes 32 a
 /// 35, de la que se conservan las temperaturas que el firmware ya trae.
-pub fn fusibles(placa: &Placa, del_firmware: u32) -> Vec<u8> {
-    let mut t = Tabla::de(LARGO_FUSIBLES);
+pub fn fusibles(placa: &Placa, del_firmware: u32, largo: usize) -> Vec<u8> {
+    let mut t = Tabla::de(largo);
     let potencia = placa.potencia;
     // La línea de carga por SVI2 y el tope de corriente.
     t.p8(24, 1);

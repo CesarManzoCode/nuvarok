@@ -6,21 +6,21 @@
 //! ventilador solo con el de rendimiento.
 //!
 //! Quién gobierna los relojes depende del chip: en las integradas, su SMU o
-//! SMC; en Polaris 10 a 12, el SMC con las tablas que se arman aquí; en
+//! SMC; en Fiji y Polaris 10 a 12, el SMC con las tablas que se arman aquí; en
 //! Southern Islands y Sea Islands con tarjeta, las órdenes del BIOS. En Topaz,
-//! Tonga, Fiji y Vega M hacen falta otras tablas del SMC, que este módulo no
-//! arma: quedan como los dejó el arranque.
+//! Tonga y Vega M hacen falta otras tablas del SMC, que este módulo no arma:
+//! quedan como los dejó el arranque.
 
 pub mod compuertas;
 pub mod dpm_kv;
 pub mod guardia;
 pub mod pcie;
-pub mod polaris;
 pub mod powerplay;
 pub mod relojes;
 pub mod smc;
 pub mod smu8;
 pub mod ventilador;
+pub mod vi;
 
 use alloc::format;
 use alloc::rc::Rc;
@@ -32,7 +32,7 @@ use controlador::familias::video::Perfil;
 use controlador::{Causa, Fallo};
 
 use self::dpm_kv::Kv;
-use self::polaris::{Pcie, Polaris};
+use self::vi::{Pcie, RepartoVi, Variante};
 use self::relojes::{Escalon, Relojes};
 use self::smu8::Smu8;
 use crate::ordenes::Ordenes;
@@ -129,14 +129,14 @@ enum Clase {
     Smu8,
     /// Kaveri, Kabini y Mullins.
     Kv,
-    /// Polaris 10, 11 y 12.
-    Polaris,
+    /// Fiji y Polaris 10, 11 y 12.
+    Vi(Variante),
 }
 
 enum Reparto {
     Smu8(Smu8),
     Kv(Kv),
-    Polaris(Polaris),
+    Vi(RepartoVi),
 }
 
 impl Reparto {
@@ -144,7 +144,7 @@ impl Reparto {
         match self {
             Reparto::Smu8(s) => s.maximo,
             Reparto::Kv(k) => k.maximo,
-            Reparto::Polaris(p) => p.maximo,
+            Reparto::Vi(p) => p.maximo,
         }
     }
 
@@ -152,7 +152,7 @@ impl Reparto {
         match self {
             Reparto::Smu8(s) => s.limitar(mmio, desde, hasta),
             Reparto::Kv(k) => k.limitar(mmio, desde, hasta),
-            Reparto::Polaris(p) => p.limitar(mmio, desde, hasta),
+            Reparto::Vi(p) => p.limitar(mmio, desde, hasta),
         }
     }
 
@@ -160,14 +160,14 @@ impl Reparto {
         match self {
             Reparto::Smu8(s) => s.apagar(mmio),
             Reparto::Kv(k) => k.apagar(mmio),
-            Reparto::Polaris(p) => p.apagar(mmio),
+            Reparto::Vi(p) => p.apagar(mmio),
         }
     }
 
     /// La memoria, donde la reparte este módulo: alta salvo en ahorro.
     fn memoria(&self, mmio: &Mmio, alta: bool) -> Result<(), Fallo> {
         match self {
-            Reparto::Polaris(p) => p.memoria(mmio, alta),
+            Reparto::Vi(p) => p.memoria(mmio, alta),
             _ => Ok(()),
         }
     }
@@ -209,12 +209,16 @@ fn gobierno(
     motor_khz: u32,
     mmio: &Mmio,
     ordenes: &mut Ordenes,
+    placa: (u16, u8),
 ) -> (Gobierno, Option<String>) {
     let por_niveles = |clase| Ok((Gobierno::Smc { clase, activo: None }, None));
     let resultado = match (chip.familia(), chip.integrada()) {
         (Familia::Vi, true) => por_niveles(Clase::Smu8),
         (Familia::Ci, true) => por_niveles(Clase::Kv),
-        _ if matches!(chip, Chip::Polaris10 | Chip::Polaris11 | Chip::Polaris12) => por_niveles(Clase::Polaris),
+        _ if chip == Chip::Fiji => por_niveles(Clase::Vi(Variante::Fiji)),
+        _ if matches!(chip, Chip::Polaris10 | Chip::Polaris11 | Chip::Polaris12) => {
+            por_niveles(Clase::Vi(Variante::polaris(chip, placa.0, placa.1)))
+        }
         (Familia::Si, false) | (Familia::Ci, false) => Relojes::nuevos(chip, tablas, motor_khz, mmio, ordenes)
             .map(|(r, motivo)| (Gobierno::Bios(r), motivo.map(|m| format!("no sube del reloj de arranque: {m}")))),
         _ => Err(Fallo::nuevo(
@@ -239,7 +243,10 @@ impl Energia {
             avisos.push(format!("energía: {f}"));
             powerplay::Tablas::default()
         });
-        let (gobierno, nota) = gobierno(chip, &tablas, motor_khz, mmio, ordenes);
+        // El identificador y la revisión distinguen placas de Polaris.
+        let identificador = aparato.config_leer(2, 2).ok().and_then(|v| u16::try_from(v).ok()).unwrap_or(0);
+        let revision = aparato.config_leer(8, 1).ok().and_then(|v| u8::try_from(v).ok()).unwrap_or(0);
+        let (gobierno, nota) = gobierno(chip, &tablas, motor_khz, mmio, ordenes, (identificador, revision));
         if let Some(n) = &nota {
             avisos.push(format!("energía: {n}"));
         }
@@ -309,8 +316,8 @@ impl Energia {
                         Clase::Kv => {
                             Kv::encender(&self.tablas, self.motor_khz, mmio, ordenes).map(Reparto::Kv)
                         }
-                        Clase::Polaris => {
-                            Polaris::encender(mmio, ordenes, self.enlace_al_abrir).map(Reparto::Polaris)
+                        Clase::Vi(variante) => {
+                            RepartoVi::encender(*variante, mmio, ordenes, self.enlace_al_abrir).map(Reparto::Vi)
                         }
                     };
                     match encendido {

@@ -33,6 +33,7 @@ const LEER_RELOJ_MOTOR: u8 = 48;
 const VOLTAJE: u8 = 67;
 const AJUSTES_DE_MEMORIA: u8 = 63;
 const INFORME_DE_VOLTAJE: u8 = 80;
+const PLL_DE_MEMORIA: u8 = 70;
 /// `ucVoltageType` del voltaje del motor y `ucVoltageMode` para leer el de un
 /// identificador de fuga.
 const VOLTAJE_DEL_MOTOR: u8 = 1;
@@ -362,6 +363,31 @@ impl Ordenes {
         p[..4].copy_from_slice(&(memoria & 0x00ff_ffff | AJUSTAR).to_le_bytes());
         p[4] = nivel;
         self.ejecutar(regs, AJUSTES_DE_MEMORIA, &mut p)
+    }
+
+    /// El divisor posterior del PLL de memoria para un reloj
+    /// (`ComputeMemoryClockParam`, formato de Volcanic Islands).
+    pub fn divisor_de_memoria(&mut self, regs: &Mmio, khz10: u32) -> Result<u8, Fallo> {
+        self.revision(PLL_DE_MEMORIA, "PLL de la memoria")?;
+        let mut p = [0u8; 32];
+        p[..4].copy_from_slice(&(khz10 & 0x00ff_ffff).to_le_bytes());
+        self.ejecutar(regs, PLL_DE_MEMORIA, &mut p)?;
+        Ok(p[3])
+    }
+
+    /// Como `voltaje_de_fuga_por_reloj` en Tonga y Fiji, que contestan en
+    /// milivoltios.
+    pub fn voltaje_de_fuga_en_mv(&mut self, regs: &Mmio, identificador: u16, khz10: u32) -> Result<u32, Fallo> {
+        const VDDC: u8 = 1;
+        const EVV: u8 = 9;
+        self.revision(INFORME_DE_VOLTAJE, "informe de voltaje")?;
+        let mut p = [0u8; 32];
+        p[0] = VDDC;
+        p[1] = EVV;
+        p[2..4].copy_from_slice(&identificador.to_le_bytes());
+        p[4..8].copy_from_slice(&khz10.to_le_bytes());
+        self.ejecutar(regs, INFORME_DE_VOLTAJE, &mut p)?;
+        Ok(u32::from(u16::from_le_bytes([p[2], p[3]])))
     }
 
     /// Los milivoltios que Polaris necesita para un identificador de fuga a un

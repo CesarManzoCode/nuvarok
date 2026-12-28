@@ -1,31 +1,33 @@
-//! El reparto de reloj y voltaje de Polaris 10, 11 y 12 por su SMC (SMU 7.4).
-//! El firmware del SMC ya está cargado; aquí se arma su tabla de niveles con
+//! El reparto de reloj y voltaje de Fiji (SMU 7.3) y de Polaris 10, 11 y 12
+//! (SMU 7.4) por su SMC. El firmware del SMC ya está cargado; aquí se arma su tabla de niveles con
 //! lo que declara la placa, se le da y se enciende. Los voltajes son los de la
 //! tabla PowerPlay de esa tarjeta, nunca más; el SMC sube el voltaje antes que
 //! el reloj. Los topes de vatios y amperios también son los de la placa.
 //!
-//! Quedan apagados AVFS, el estirador de reloj, el sueño profundo, ULV, el
-//! detector de picos (EDC) y el cambio de velocidad del enlace por el SMC.
+//! Quedan apagados AVFS, el estirador de reloj, el sueño profundo, ULV y el
+//! cambio de velocidad del enlace por el SMC.
 
 pub mod bios;
-pub mod tabla;
+pub mod fiji;
+pub mod polaris;
 
 use controlador::{Fallo, espera};
 
 use self::bios::Placa;
-pub use self::tabla::Pcie;
+pub use self::polaris::Pcie;
 use crate::ancho;
+use crate::chip::Chip;
 use crate::energia::pcie;
 use crate::energia::smc;
 use crate::mmio::Mmio;
 use crate::ordenes::Ordenes;
 
-/// `SMU74_Firmware_Header`.
+/// `SMU73_Firmware_Header` y `SMU74_Firmware_Header`.
 const CABECERA_REGISTROS: u32 = 48;
 const CABECERA_TABLA: u32 = 52;
 const CABECERA_ARBITRO: u32 = 72;
 const CABECERA_FUSIBLES: u32 = 76;
-/// `SMU74_SoftRegisters`.
+/// `SMU73_SoftRegisters` y `SMU74_SoftRegisters`; el último, solo Polaris.
 const HUECO_ANTES_DE_VBLANK: u32 = 12;
 const PLAZO_DE_VBLANK: u32 = 16;
 const PLAZO_DE_VOLTAJE: u32 = 44;
@@ -129,7 +131,33 @@ fn pasar_de_juego(mmio: &Mmio, al_1: bool) {
     mmio.cambiar(MC_ARB_CG, 0xff, if al_1 { JUEGO_1 } else { JUEGO_0 });
 }
 
-pub struct Polaris {
+/// Qué SMC es y lo que cambia de una placa a otra.
+#[derive(Clone, Copy)]
+pub enum Variante {
+    Fiji,
+    Polaris {
+        /// El detector de picos (EDC) queda como lo deja el firmware.
+        con_detector: bool,
+        /// Placas que no admiten los topes por el SMC.
+        sin_topes: bool,
+    },
+}
+
+impl Variante {
+    pub fn polaris(chip: Chip, identificador: u16, revision: u8) -> Variante {
+        let kicker = match chip {
+            Chip::Polaris12 => true,
+            Chip::Polaris10 => matches!(
+                (identificador, revision),
+                (0x67df, 0xe1 | 0xe3 | 0xe4 | 0xe5 | 0xe7 | 0xef | 0xf7) | (0x6fdf, 0xe7 | 0xef | 0xff)
+            ),
+            _ => matches!((identificador, revision), (0x67ef, 0xe0 | 0xe2 | 0xe5) | (0x67ff, 0xcf | 0xef | 0xff)),
+        };
+        Variante::Polaris { con_detector: kicker, sin_topes: (identificador, revision) == (0x699f, 0xcf) }
+    }
+}
+
+pub struct RepartoVi {
     /// El nivel más alto del motor.
     pub maximo: u32,
     motor_arranque: u32,
@@ -137,21 +165,28 @@ pub struct Polaris {
     memoria_arranque: u32,
 }
 
-impl Polaris {
-    pub fn encender(mmio: &Mmio, ordenes: &mut Ordenes, enlace: Pcie) -> Result<Polaris, Fallo> {
+impl RepartoVi {
+    pub fn encender(variante: Variante, mmio: &Mmio, ordenes: &mut Ordenes, enlace: Pcie) -> Result<RepartoVi, Fallo> {
         mmio.cambiar(SMC_IND_ACCESS_CNTL, AVANZA_11, 0);
-        let mut placa = bios::leer(ordenes.atom())?;
-        placa.resolver(|identificador, khz10| ordenes.voltaje_de_fuga_por_reloj(mmio, identificador, khz10))?;
+        let es_polaris = matches!(variante, Variante::Polaris { .. });
+        let mut placa = bios::leer(ordenes.atom(), es_polaris)?;
+        placa.resolver(|identificador, khz10| {
+            if es_polaris {
+                ordenes.voltaje_de_fuga_por_reloj(mmio, identificador, khz10)
+            } else {
+                ordenes.voltaje_de_fuga_en_mv(mmio, identificador, khz10)
+            }
+        })?;
         let nivel = |relojes: &mut dyn Iterator<Item = u32>, pedido: u32| {
             u32::try_from(relojes.position(|k| k >= pedido).unwrap_or(0)).unwrap_or(0)
         };
-        let este = Polaris {
+        let este = RepartoVi {
             maximo: u32::try_from(placa.motor.len().saturating_sub(1)).unwrap_or(0),
             motor_arranque: nivel(&mut placa.motor.iter().map(|m| m.khz10), placa.arranque.motor_khz10),
             memoria_maxima: u32::try_from(placa.memoria.len().saturating_sub(1)).unwrap_or(0),
             memoria_arranque: nivel(&mut placa.memoria.iter().map(|m| m.khz10), placa.arranque.memoria_khz10),
         };
-        match este.pasos(&placa, mmio, ordenes, enlace) {
+        match este.pasos(variante, &placa, mmio, ordenes, enlace) {
             Ok(()) => Ok(este),
             Err(f) => {
                 // Lo que se llegó a encender se apaga; el fallo que vale es el primero.
@@ -161,7 +196,14 @@ impl Polaris {
         }
     }
 
-    fn pasos(&self, placa: &Placa, mmio: &Mmio, ordenes: &mut Ordenes, enlace: Pcie) -> Result<(), Fallo> {
+    fn pasos(
+        &self,
+        variante: Variante,
+        placa: &Placa,
+        mmio: &Mmio,
+        ordenes: &mut Ordenes,
+        enlace: Pcie,
+    ) -> Result<(), Fallo> {
         let registros = smc::puntero(mmio, CABECERA_REGISTROS)?;
         let en_tabla = smc::puntero(mmio, CABECERA_TABLA)?;
         let en_arbitro = smc::puntero(mmio, CABECERA_ARBITRO)?;
@@ -180,22 +222,39 @@ impl Polaris {
 
         pasar_de_juego(mmio, true);
         let gddr5 = mmio.leer(MC_SEQ_MISC0) & 0xf000_0000 == TIPO_GDDR5;
-        let canal = if mmio.leer(MC_ARB_RAMCFG) & CANAL_DE_64 != 0 { 64 } else { 32 };
-        let bits = ancho::canales(mmio).saturating_mul(canal);
-        let armada = tabla::armar(placa, ordenes, mmio, enlace, bits, gddr5)?;
-        if armada.permitir_mvdd {
+        let armada = match variante {
+            Variante::Fiji => fiji::armar(placa, ordenes, mmio, enlace, gddr5)?,
+            Variante::Polaris { .. } => {
+                let canal = if mmio.leer(MC_ARB_RAMCFG) & CANAL_DE_64 != 0 { 64 } else { 32 };
+                let bits = ancho::canales(mmio).saturating_mul(canal);
+                polaris::armar(placa, ordenes, mmio, enlace, bits, gddr5)?
+            }
+        };
+        let es_polaris = matches!(variante, Variante::Polaris { .. });
+        if es_polaris && armada.permitir_mvdd {
             escribir_palabra(mmio, registros + CAMBIAR_MVDD, 1)?;
         }
         smc::escribir(mmio, en_arbitro, &armada.arbitro)?;
-        smc::escribir(mmio, en_tabla + tabla::DESDE as u32, armada.dpm.get(tabla::DESDE..).unwrap_or_default())?;
+        let desde = polaris::DESDE;
+        smc::escribir(mmio, en_tabla + desde as u32, armada.dpm.get(desde..).unwrap_or_default())?;
+        let largo_de_fusibles = if es_polaris {
+            polaris::LARGO_FUSIBLES
+        } else {
+            // Fiji: su juego de tiempos en uso va en el byte alto de la primera palabra.
+            let primera = smc::leer(mmio, en_arbitro)?;
+            escribir_palabra(mmio, en_arbitro, primera & 0x00ff_ffff | JUEGO_1 << 24)?;
+            fiji::LARGO_FUSIBLES
+        };
         let del_firmware = smc::leer(mmio, en_fusibles + 32)?;
-        smc::escribir(mmio, en_fusibles, &tabla::fusibles(placa, del_firmware))?;
+        smc::escribir(mmio, en_fusibles, &polaris::fusibles(placa, del_firmware, largo_de_fusibles))?;
 
         if placa.pata_vrhot.is_some() {
             smc::mensaje(mmio, MSG_AVISO_DE_REGULADOR, 0)?;
         }
         smc::mensaje(mmio, MSG_HAY_PANTALLA, 0)?;
-        smc::mensaje(mmio, MSG_APAGAR_EDC, 0)?;
+        if matches!(variante, Variante::Polaris { con_detector: false, .. }) {
+            smc::mensaje(mmio, MSG_APAGAR_EDC, 0)?;
+        }
         cambiar_smc(mmio, SCLK_PWRMGT_CNTL, 1, 0);
         cambiar_smc(mmio, PWR_SVI2_PLANE1_LOAD, PSI, 0);
         smc::mensaje(mmio, MSG_ENCENDER_VOLTAJE, 0)?;
@@ -207,14 +266,17 @@ impl Polaris {
         escribir_palabra(mmio, registros + PLAZO_DE_VOLTAJE, 0x1000)?;
         let control = pcie::leer(mmio, PCIE_SWRST_COMMAND_1);
         pcie::escribir(mmio, PCIE_SWRST_COMMAND_1, control & !REINICIAR_LC);
-        let sin_avisos = smc::leer(mmio, registros + SIN_AVISOS)? | SIN_AVISO_VCE;
+        let sin_vce = if es_polaris { SIN_AVISO_VCE } else { 0 };
+        let sin_avisos = smc::leer(mmio, registros + SIN_AVISOS)? | sin_vce;
         escribir_palabra(mmio, registros + SIN_AVISOS, sin_avisos)?;
         smc::mensaje(mmio, MSG_ENCENDER, 0)?;
         escribir_palabra(mmio, registros + SIN_AVISOS, sin_avisos | SIN_AVISO_UVD)?;
         smc::mensaje(mmio, MSG_ENCENDER_MEMORIA, 0)?;
         self.limitar(mmio, self.motor_arranque, self.motor_arranque)?;
         smc::mensaje(mmio, MSG_MEMORIA_PERMITIDA, 1 << self.memoria_arranque.min(31))?;
-        mmio.cambiar(MC_SEQ_CNTL_3, 0, CONTAR_ENERGIA);
+        if es_polaris {
+            mmio.cambiar(MC_SEQ_CNTL_3, 0, CONTAR_ENERGIA);
+        }
         for (registro, valor) in LCAC.into_iter().zip([0x5, 0x5, 0x10_0005]) {
             mmio.escribir_smc(registro, valor);
         }
@@ -226,9 +288,11 @@ impl Polaris {
 
         // Los topes de la placa: sin ellos no se sigue.
         smc::mensaje(mmio, MSG_ENCENDER_CAC, 0)?;
-        smc::mensaje(mmio, MSG_ENCENDER_TOPE_A, 0)?;
-        smc::mensaje(mmio, MSG_ENCENDER_TOPE_W, 0)?;
-        smc::mensaje(mmio, MSG_FIJAR_TOPE_W, u32::from(placa.potencia.tope_w) << 8)?;
+        if !matches!(variante, Variante::Polaris { sin_topes: true, .. }) {
+            smc::mensaje(mmio, MSG_ENCENDER_TOPE_A, 0)?;
+            smc::mensaje(mmio, MSG_ENCENDER_TOPE_W, 0)?;
+            smc::mensaje(mmio, MSG_FIJAR_TOPE_W, u32::from(placa.potencia.tope_w) << 8)?;
+        }
         cambiar_smc(mmio, CG_THERMAL_CTRL, 0x7, EVENTO_DIGITAL);
         cambiar_smc(mmio, GENERAL_PWRMGT, SIN_PROTECCION_TERMICA, 0);
         Ok(())

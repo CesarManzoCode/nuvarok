@@ -1,5 +1,5 @@
-//! Lo que el BIOS de video declara de una placa Polaris para armar las tablas
-//! del SMC: la tabla PowerPlay (formato de Tonga), cómo se controla cada
+//! Lo que el BIOS de video declara de una placa Fiji o Polaris para armar las
+//! tablas del SMC: la tabla PowerPlay (formato de Tonga), cómo se controla cada
 //! voltaje, los rangos del PLL y las patas de GPIO. Todo se comprueba: de aquí
 //! salen los voltajes que se le dan al chip.
 
@@ -72,6 +72,7 @@ pub struct Multimedia {
     pub dclk: u32,
     pub vclk: u32,
     pub eclk: u32,
+    pub aclk: u32,
     pub samclk: u32,
 }
 
@@ -85,6 +86,13 @@ pub struct Potencia {
     pub fuga_alta: u16,
     pub temperatura: u16,
     pub punto_caliente: u16,
+    /// Límites de los demás sensores, en °C: los dos circuitos de líquido, los
+    /// reguladores del motor y de la memoria, y el puente PCIe. 0: no hay.
+    pub otros: [u16; 5],
+    /// Direcciones I²C de los sensores: líquido 1 y 2, regulador y puente.
+    pub direcciones: [u8; 4],
+    /// Líneas I²C de líquido, regulador y puente.
+    pub lineas: [u8; 3],
 }
 
 /// Una entrada de la tabla de un voltaje que se pone por patas.
@@ -148,8 +156,9 @@ pub struct Placa {
     pub pata_vrhot: Option<u8>,
     pub nivel_vrhot: u8,
     pub pata_ca_cc: Option<u8>,
-    pub ganancia_borde: u16,
-    pub ganancia_punto_caliente: u16,
+    /// Ganancias del ventilador: borde, punto caliente, líquido, reguladores
+    /// del motor y la memoria, puente y memoria apilada.
+    pub ganancias: [u16; 7],
     pub arranque: Arranque,
 }
 
@@ -283,8 +292,9 @@ fn rangos(atom: &Atom) -> ([Rango; 8], u8) {
     leidos().unwrap_or((de_fabrica, 0))
 }
 
-/// Lee la placa. Los identificadores de fuga quedan por resolver.
-pub fn leer(atom: &Atom) -> Result<Placa, Fallo> {
+/// Lee la placa. Los identificadores de fuga quedan por resolver. `polaris`
+/// elige los formatos de la tabla de PowerTune y del enlace.
+pub fn leer(atom: &Atom, polaris: bool) -> Result<Placa, Fallo> {
     let (l, _) = Lector::de(atom, POWERPLAY_INFO, "PowerPlay")?;
     let capacidades = l.u32(19)?;
 
@@ -330,6 +340,7 @@ pub fn leer(atom: &Atom) -> Result<Placa, Fallo> {
             dclk: l.u32(r + 3)?,
             vclk: l.u32(r + 7)?,
             eclk: l.u32(r + 11)?,
+            aclk: l.u32(r + 15)?,
             samclk: l.u32(r + 19)?,
         });
     }
@@ -354,17 +365,18 @@ pub fn leer(atom: &Atom) -> Result<Placa, Fallo> {
         let r = en_enlace + 2 + i * largo_de_enlace;
         enlace.push(if largo_de_enlace == 8 { l.u32(r + 4)? } else { 0 });
     }
-    if enlace.len() < 2 || enlace.iter().any(|&k| k == 0) {
+    if enlace.len() < 2 || polaris && enlace.iter().any(|&k| k == 0) {
         return Err(Fallo::protocolo("PowerPlay: la tabla PCIe no da los relojes del SMC"));
     }
 
     let p = l.subtabla(57)?;
-    if l.u8(p)? < 4 {
-        return Err(Fallo::no_soportado("la tabla de PowerTune anterior a la de Polaris"));
+    let revision = l.u8(p)?;
+    if polaris && revision < 4 || !polaris && revision != 3 {
+        return Err(Fallo::protocolo(format!("la tabla de PowerTune en la revisión {revision} no es de este chip")));
     }
     let temperatura = l.u16(p + 17)?;
     let punto_caliente = l.u16(p + 27)?;
-    let potencia = Potencia {
+    let mut potencia = Potencia {
         tdp_w: l.u16(p + 1)?,
         tdc_a: l.u16(p + 5)?,
         tope_w: l.u16(p + 15)?,
@@ -372,7 +384,15 @@ pub fn leer(atom: &Atom) -> Result<Placa, Fallo> {
         fuga_alta: l.u16(p + 13)?,
         temperatura: if (60..=125).contains(&temperatura) { temperatura } else { 90 },
         punto_caliente: if (60..=125).contains(&punto_caliente) { punto_caliente } else { 105 },
+        ..Potencia::default()
     };
+    if !polaris {
+        for (n, otro) in potencia.otros.iter_mut().enumerate() {
+            *otro = l.u16(p + 29 + n * 2)?.min(150);
+        }
+        potencia.direcciones = [l.u8(p + 39)?, l.u8(p + 40)?, l.u8(p + 42)?, l.u8(p + 44)?];
+        potencia.lineas = [l.u8(p + 41)?, l.u8(p + 43)?, l.u8(p + 45)?];
+    }
     // Una tarjeta de escritorio no pasa de estos topes.
     if !(10..=400).contains(&potencia.tdp_w)
         || !(10..=400).contains(&potencia.tope_w)
@@ -384,10 +404,20 @@ pub fn leer(atom: &Atom) -> Result<Placa, Fallo> {
         )));
     }
 
-    let (ganancia_borde, ganancia_punto_caliente) = match usize::from(l.u16(37)?) {
-        0 => (0, 0),
-        v => (l.u16(v + 29).unwrap_or(0), l.u16(v + 31).unwrap_or(0)),
-    };
+    // La tabla de ventilador trae ganancias desde la revisión 8 (Fiji), y dos
+    // desde la 9 (Polaris).
+    let mut ganancias = [0u16; 7];
+    let en_ventilador = usize::from(l.u16(37)?);
+    if en_ventilador != 0 {
+        let cuantas = match l.u8(en_ventilador)? {
+            8 => 7,
+            9.. => 2,
+            _ => 0,
+        };
+        for (n, g) in ganancias.iter_mut().enumerate().take(cuantas) {
+            *g = l.u16(en_ventilador + 29 + n * 2)?;
+        }
+    }
     let nivel_vrhot = match usize::from(l.u16(63)?) {
         0 => 0,
         g => l.u8(g + 1)?,
@@ -426,8 +456,7 @@ pub fn leer(atom: &Atom) -> Result<Placa, Fallo> {
         pata_vrhot: pata(atom, PATA_VRHOT),
         nivel_vrhot,
         pata_ca_cc: pata(atom, PATA_CA_CC),
-        ganancia_borde,
-        ganancia_punto_caliente,
+        ganancias,
         arranque,
     })
 }
