@@ -294,7 +294,7 @@ pub fn en_el_canal(
     lazo: Option<&tssi::Datos>,
     corte: u8,
     completa: bool,
-) -> Result<(), Fallo> {
+) -> Result<Option<dpd::Seguimiento>, Fallo> {
     let activas = r.l16(0xc348);
     ordenes.colas_de_envio(r, chip, 0)?;
     let mut resultado = match chip {
@@ -317,11 +317,12 @@ pub fn en_el_canal(
     if let Some(datos) = lazo.filter(|_| resultado.is_ok()) {
         resultado = tssi::poner_canal(r, chip, datos, s, completa);
     }
+    let mut predistorsion = None;
     if completa && resultado.is_ok() && matches!(chip, Chip::R8852b | Chip::R8852bt) {
-        resultado = dpd::calibrar(r, chip, s, lazo.is_some(), corte);
+        resultado = dpd::calibrar(r, chip, s, lazo.is_some(), corte).map(|d| predistorsion = Some(d));
     }
     let vuelta = ordenes.colas_de_envio(r, chip, activas);
-    resultado.and(vuelta)
+    resultado.and(vuelta).map(|()| predistorsion)
 }
 
 fn continua_de_radio(r: &mut Regs<Bus>, chip: Chip) -> Result<(), Fallo> {

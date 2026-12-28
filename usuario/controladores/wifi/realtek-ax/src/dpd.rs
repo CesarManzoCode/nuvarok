@@ -4,7 +4,7 @@
 //! empieza a comprimir y arma la curva que lo compensa. Si una medida no sale,
 //! esa cadena envía sin predistorsión.
 //!
-//! La corrección no se ajusta con la temperatura entre un canal y otro.
+//! Entre un canal y otro la curva se corre con la temperatura (`seguir`).
 
 use alloc::vec::Vec;
 
@@ -162,6 +162,66 @@ enum Orden {
     GananciaDeRecepcion = 0x15,
     Preparar = 0x16,
     PotenciaDeEnvio = 0x19,
+}
+
+/// La ganancia de salida de la curva recién armada.
+const GANANCIA_DE_SALIDA: u32 = 0x78;
+
+/// Lo que hay que recordar de la calibración para seguir a la temperatura.
+pub struct Seguimiento {
+    cinco: bool,
+    lazo: bool,
+    /// La temperatura de cada cadena cuando se armó su curva, si se armó.
+    termica: [Option<u32>; 2],
+}
+
+/// Lee el termómetro de la radio de una cadena.
+fn temperatura(r: &mut Regs<Bus>, chip: Chip, n: u8) -> Result<u32, Fallo> {
+    for v in [1, 0, 1] {
+        rf_escribir(r, chip, n, 0x42, 1 << 19, v)?;
+    }
+    espera::pausa_us(200);
+    rf_leer(r, chip, n, 0x42, 0x7e)
+}
+
+/// Corre la salida de cada curva según cuánto cambió la temperatura.
+pub fn seguir(r: &mut Regs<Bus>, chip: Chip, de: &Seguimiento) -> Result<(), Fallo> {
+    for (n, al_calibrar) in (0u8..).zip(de.termica) {
+        let Some(al_calibrar) = al_calibrar else { continue };
+        let ahora = temperatura(r, chip, n)?;
+        if ahora == 0 {
+            continue;
+        }
+        let cambio = al_calibrar as i32 - ahora as i32;
+        let cambio = if de.cinco { cambio * 5 / 2 } else { cambio * 3 / 2 };
+        let cadena = u32::from(n);
+        let potencias = 0x1c60 + (cadena << 13);
+        let indice = campo(r, potencias, 0x3f);
+        let salida = GANANCIA_DE_SALIDA as i32
+            + if !de.lazo {
+                cambio
+            } else {
+                let de_banda_base = i32::from((campo(r, potencias, 0x00ff_0000) as u8) as i8);
+                let de_punto = campo(r, 0x1c04 + (cadena << 13), 0x7) as i32;
+                let mut desvio = i32::from((campo(r, potencias, 0xff00_0000) as u8) as i8);
+                if campo(r, 0x81c8 + (cadena << 8), 1 << 15) == 1 {
+                    desvio = 0;
+                }
+                let termico = if indice != 0 { desvio + cambio } else { 0 };
+                if campo(r, 0x58d4 + (cadena << 13), 0xf000_0000) == 0 {
+                    de_punto - de_banda_base + termico
+                } else {
+                    termico
+                }
+            };
+        if campo(r, 0x80f0, 1 << 31) == 0 && indice != 0 {
+            let salida = salida as u32 & 0x1ff;
+            let d = 0x81b4 + (cadena << 8);
+            poner_campo(r, d, 0x0000_01ff, salida);
+            poner_campo(r, d, 0x01ff_0000, salida);
+        }
+    }
+    r.comprobar("seguir la predistorsión con la temperatura")
 }
 
 /// El motor puesto en una cadena.
@@ -446,7 +506,7 @@ impl Motor<'_> {
 
         self.c.bb(0x8104, 1 << 8, 0);
         self.c.bb(0x81c4, 0x3f00, potencia);
-        self.c.bb(0x81b4, 0x01ff_0000, 0x78);
+        self.c.bb(0x81b4, 0x01ff_0000, GANANCIA_DE_SALIDA);
         self.c.bb(0x81dc, 1 << 16, 1);
         self.c.bb(0x81dc, 1 << 16, 0);
         self.c.bb(0x81bc, TODO, if escala == 0x7f { 0x007f_7f7f } else { 0x005b_5b5b });
@@ -487,7 +547,8 @@ fn apagar(r: &mut Regs<Bus>, bt: bool, n: u8) {
     }
 }
 
-fn medir_las_dos(r: &mut Regs<Bus>, chip: Chip, s: &Sintonia, escala: u32) -> Result<(), Fallo> {
+fn medir_las_dos(r: &mut Regs<Bus>, chip: Chip, s: &Sintonia, escala: u32) -> Result<[Option<u32>; 2], Fallo> {
+    let mut termica = [None; 2];
     let bt = chip == Chip::R8852bt;
     let ancho_80 = s.ancho == 2;
     if bt {
@@ -533,19 +594,22 @@ fn medir_las_dos(r: &mut Regs<Bus>, chip: Chip, s: &Sintonia, escala: u32) -> Re
         }
     }
 
-    for n in 0..2u8 {
+    for (n, t) in (0u8..).zip(termica.iter_mut()) {
+        let ahora = temperatura(r, chip, n)?;
         let mut motor = Motor { c: Cadena { r: &mut *r, chip, n, cinco: s.cinco, ancho: s.ancho }, bt, ancho_80 };
-        if !motor.calibrar(escala)? {
+        if motor.calibrar(escala)? {
+            *t = Some(ahora);
+        } else {
             apagar(r, bt, n);
         }
     }
-    Ok(())
+    Ok(termica)
 }
 
 /// Calibra las dos cadenas en el canal puesto. `lazo` dice si el lazo de
 /// potencia está andando (se lo detiene mientras tanto) y `corte` es la
 /// revisión del chip. No puede haber envíos en curso.
-pub fn calibrar(r: &mut Regs<Bus>, chip: Chip, s: &Sintonia, lazo: bool, corte: u8) -> Result<(), Fallo> {
+pub fn calibrar(r: &mut Regs<Bus>, chip: Chip, s: &Sintonia, lazo: bool, corte: u8) -> Result<Seguimiento, Fallo> {
     let bt = chip == Chip::R8852bt;
     // Si entre el retroceso de OFDM y la escala de envío ya hay lugar de sobra,
     // el retroceso de la predistorsión lo hace la banda base.
@@ -611,6 +675,7 @@ pub fn calibrar(r: &mut Regs<Bus>, chip: Chip, s: &Sintonia, lazo: bool, corte: 
             poner_campo(r, d, 1 << 30, 0);
         }
     }
-    salio?;
-    r.comprobar("calibrar la predistorsión del amplificador")
+    let termica = salio?;
+    r.comprobar("calibrar la predistorsión del amplificador")?;
+    Ok(Seguimiento { cinco: s.cinco, lazo, termica })
 }

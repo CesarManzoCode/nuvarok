@@ -31,7 +31,7 @@ use crate::recepcion::{C2H, INFORME, Paquetes, TRAMA, informe_de_entrega};
 use crate::red::Firmware;
 use crate::sintonia::{Ajuste, Sintonia, Sintonizador};
 use crate::transporte::Bus;
-use crate::{banda_base, calibracion, coexistencia, descarga, encendido, mac, puerto};
+use crate::{banda_base, calibracion, coexistencia, descarga, dpd, encendido, mac, puerto};
 
 /// El canal en que se queda la radio mientras no se pida otro.
 const PRIMERO: Canal =
@@ -62,6 +62,8 @@ pub struct Radio {
     tablas: Tablas,
     /// Lo del lazo de potencia, en los chips que lo tienen escrito.
     lazo: Option<tssi::Datos>,
+    /// La predistorsión del canal puesto, para seguirla con la temperatura.
+    predistorsion: Option<dpd::Seguimiento>,
     /// El país y sus canales como los dio el servicio.
     pais: [u8; 2],
     permitidos: Vec<CanalPermitido>,
@@ -92,6 +94,7 @@ impl Radio {
         let lazo = tssi::Datos::nuevos(par.chip, &archivo, &fabrica, par.phycap_dir);
         Radio {
             lazo,
+            predistorsion: None,
             tablas,
             pais: *b"00",
             permitidos: Vec::new(),
@@ -178,7 +181,8 @@ impl Radio {
             chip,
         };
         potencia::poner(r, &self.tablas, &s, &pedido)?;
-        calibracion::en_el_canal(r, chip, &mut ordenes, &s, self.fabrica.rfe, self.lazo.as_ref(), self.corte, true).con("calibrar el canal")?;
+        self.predistorsion = calibracion::en_el_canal(r, chip, &mut ordenes, &s, self.fabrica.rfe, self.lazo.as_ref(), self.corte, true)
+            .con("calibrar el canal")?;
         aplicar_filtro(r, &self.filtro, None, false)?;
         r.bus.escuchar().con("empezar a recibir")?;
         Ok(Encendido { ordenes, sintonizador })
@@ -201,6 +205,7 @@ impl Radio {
 
     fn detener(&mut self) -> Result<(), Fallo> {
         self.encendido = None;
+        self.predistorsion = None;
         self.sin_lugar = 0;
         self.recorriendo = false;
         self.conexion.olvidar();
@@ -225,7 +230,7 @@ impl Radio {
             return Ok(());
         };
         self.sin_calibrar = self.recorriendo;
-        calibracion::en_el_canal(&mut self.regs, self.par.chip, &mut e.ordenes, &s, self.fabrica.rfe, self.lazo.as_ref(), self.corte, !self.sin_calibrar)
+        self.predistorsion = calibracion::en_el_canal(&mut self.regs, self.par.chip, &mut e.ordenes, &s, self.fabrica.rfe, self.lazo.as_ref(), self.corte, !self.sin_calibrar)
             .con("calibrar el canal")?;
         Ok(())
     }
@@ -240,7 +245,9 @@ impl Radio {
             return Ok(());
         };
         self.sin_calibrar = false;
-        calibracion::en_el_canal(&mut self.regs, self.par.chip, &mut e.ordenes, &s, self.fabrica.rfe, self.lazo.as_ref(), self.corte, true).con("calibrar el canal")
+        self.predistorsion = calibracion::en_el_canal(&mut self.regs, self.par.chip, &mut e.ordenes, &s, self.fabrica.rfe, self.lazo.as_ref(), self.corte, true)
+            .con("calibrar el canal")?;
+        Ok(())
     }
 
     /// Recalcula las potencias del canal puesto; apagada no hay nada que hacer.
@@ -544,6 +551,11 @@ impl ControladorWifi for Radio {
         if self.encendido.is_some() && !self.recorriendo {
             let ancho = self.medio().ancho;
             calibracion::ajustar_ganancia(&mut self.regs, self.par.chip, self.corte, ancho, self.conexion.mas_debil());
+            if let Some(curva) = &self.predistorsion
+                && let Err(f) = dpd::seguir(&mut self.regs, self.par.chip, curva)
+            {
+                self.anotar(f.texto);
+            }
         }
         // El firmware avisa de que se cayó dejando el motivo en un registro.
         let caido = self.regs.l32(0x0164);
