@@ -47,7 +47,7 @@ enum Para {
     Editar(u32),
     Punto,
     Pais,
-    Ahorro,
+    Energia,
 }
 
 struct Formulario {
@@ -285,7 +285,7 @@ enum Accion {
     PararPunto,
     Detalles,
     Pais,
-    Ahorro,
+    Energia,
     OtraTarjeta,
     Conectar,
     Opciones,
@@ -385,7 +385,7 @@ impl Ventana<'_> {
             (if self.estado.punto.is_some() { "Parar punto" } else { "Punto de acceso" }, if self.estado.punto.is_some() { Accion::PararPunto } else { Accion::Punto }),
             ("Detalles", Accion::Detalles),
             ("País", Accion::Pais),
-            ("Ahorro", Accion::Ahorro),
+            ("Energía", Accion::Energia),
         ];
         if self.estado.punto.is_some() {
             arriba.push((if self.vista == Vista::Punto { "Redes" } else { "Quién está unido" }, Accion::Ver(if self.vista == Vista::Punto { Vista::Redes } else { Vista::Punto })));
@@ -715,7 +715,10 @@ impl Ventana<'_> {
                 hecho.map_err(|x| x.texto)
             }
             Para::Pais => self.w.pais(f.valor("pais").trim()).map_err(|x| x.texto),
-            Para::Ahorro => self.w.ahorro(f.elegido("ahorro") as u32).map_err(|x| x.texto),
+            Para::Energia => {
+                self.w.ahorro(f.elegido("ahorro") as u32).map_err(|x| x.texto)?;
+                self.w.despertar(u32::from(f.marcado("despertar"))).map_err(|x| x.texto)
+            }
         }
     }
 
@@ -734,9 +737,16 @@ impl Ventana<'_> {
                 let filas = vec![texto("pais", "Dos letras (vacío: deducir)", &pais)];
                 self.formulario = Some(Formulario::nuevo(Para::Pais, "País", filas));
             }
-            Accion::Ahorro => {
-                let filas = vec![opcion("ahorro", "Ahorro de energía", &mando::AHORROS, 1)];
-                self.formulario = Some(Formulario::nuevo(Para::Ahorro, "Ahorro de energía de la radio", filas));
+            Accion::Energia => {
+                let (ahorro, despertar) = match self.w.preferencias() {
+                    Ok(p) => p,
+                    Err(f) => return self.fallo("No se pudo leer lo que está puesto", &f.texto),
+                };
+                let filas = vec![
+                    opcion("ahorro", "Ahorro de energía", &mando::AHORROS, ahorro as usize),
+                    marca("despertar", "Despertar el equipo por la red", despertar != 0),
+                ];
+                self.formulario = Some(Formulario::nuevo(Para::Energia, "Energía de la radio", filas));
             }
             Accion::Olvidar => {
                 let ids: Vec<u32> = match self.vista {

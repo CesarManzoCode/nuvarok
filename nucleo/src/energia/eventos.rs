@@ -301,6 +301,12 @@ pub fn armar_despertador(ruta: &str, gpe: u32, mas_hondo: u8) -> Result<(), Erro
     Ok(())
 }
 
+/// El estado de reposo más hondo desde el que despierta `ruta`, si está armado
+/// con `armar_despertador`.
+pub fn alcance_despertador(ruta: &str) -> Option<u8> {
+    ARMADOS.lock().iter().find(|d| d.ruta == ruta).map(|d| d.mas_hondo)
+}
+
 /// Deshace `armar_despertador`.
 pub fn desarmar_despertador(ruta: &str) {
     let (quitado, otro) = {

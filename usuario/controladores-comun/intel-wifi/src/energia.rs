@@ -360,7 +360,10 @@ impl Transporte {
         self.firmware_vivo = false;
         // PME habilitada y D3; un PME viejo se borra escribiéndole un uno.
         let c = Capacidades::de(&self.aparato);
-        let control = c.leer16(en + 4)?;
+        let control = c.leer16(en + 4)? & !(PME_HABILITADA | PME_ESTADO);
+        // Primero en 0: el núcleo toma el paso a 1 como el pedido de despertar,
+        // y el firmware pudo dejarla puesta.
+        c.escribir16(en + 4, control)?;
         c.escribir16(en + 4, control | PME_ESTADO | PME_HABILITADA | 3)
     }
 

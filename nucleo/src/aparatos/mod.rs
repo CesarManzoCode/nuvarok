@@ -16,6 +16,7 @@ pub mod caliente;
 pub mod clases;
 pub mod dma;
 pub mod ecam;
+pub mod despertar;
 mod enumeracion;
 pub mod errores_pcie;
 mod firmware;

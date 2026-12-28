@@ -193,9 +193,21 @@ impl Cliente {
         self.hacer(operacion::DESPERTAR, &de(nivel))
     }
 
+    /// Lo puesto con `ahorro` y con `despertar`.
+    pub fn preferencias(&self) -> R<(u32, u32)> {
+        let r = self.c.pedir(operacion::PREFERENCIAS, &Escritor::default(), &[])?;
+        let mut l = r.lector();
+        Ok((l.u32()?, l.u32()?))
+    }
+
     /// Le da una conexión con `archivos` para guardar las redes.
     pub fn almacen(&self, archivos: &Canal) -> R<()> {
         self.c.pedir(operacion::ALMACEN, &Escritor::default(), &[archivos]).map(drop)
+    }
+
+    /// Le da el canal que atiende `del_equipo::atender`.
+    pub fn lector_del_equipo(&self, canal: &Canal) -> R<()> {
+        self.c.pedir(operacion::LECTOR_DEL_EQUIPO, &Escritor::default(), &[canal]).map(drop)
     }
 
     pub fn detalle(&self, tarjeta: u32) -> R<String> {

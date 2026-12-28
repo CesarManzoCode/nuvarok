@@ -261,6 +261,21 @@ fn preparar_directorios(archivos: &archivos::Cliente, montado: bool, avisos: &mu
     }
 }
 
+/// Un hilo que lee del firmware lo que pida el wifi, que no tiene ese recurso. Sin
+/// una tarjeta que lo necesite no se pide nada. Termina cuando el servicio lo suelta.
+fn leer_para_wifi(base: &Base, w: &wifi::Cliente) -> Result<(), String> {
+    let mal = |que: &str, e: nv::Error| format!("{}: {} ({:?})", que, e.nombre(), e);
+    let raiz = base.raiz.as_ref().ok_or_else(|| String::from("el mensaje inicial no trajo el recurso raíz"))?;
+    let raiz = nv::Recurso::desde_manija(raiz.duplicar_igual().map_err(|e| mal("duplicar el recurso raíz", e))?);
+    let (nuestro, suyo) = base::par()?;
+    nv::hilo::lanzar("equipo-wifi", move || {
+        wifi::del_equipo::atender(&nuestro, &raiz);
+        0
+    })
+    .map_err(|e| mal("crear el hilo", e))?;
+    w.lector_del_equipo(&suyo).map_err(|f| f.texto)
+}
+
 /// Otra conexión con `archivos` con la credencial de esta.
 pub fn conexion_archivos(archivos: &archivos::Cliente) -> Result<Canal, String> {
     let (credencial, _) = archivos.credencial().map_err(|e| format!("credencial de archivos: {}", e))?;
@@ -398,6 +413,12 @@ pub fn levantar(base: &Base, archivos: &archivos::Cliente, para: Para) -> Maquin
         && let Err(t) = conexion_archivos(archivos).and_then(|c| w.almacen(&c).map_err(|f| format!("{}", f)))
     {
         avisos.push(format!("darle al wifi dónde guardar sus redes: {}", t));
+    }
+    if para != Para::Prueba
+        && let Some(w) = &base.wifi
+        && let Err(t) = leer_para_wifi(base, w)
+    {
+        avisos.push(format!("wifi: una tarjeta conectada en marcha no sabrá los límites del equipo: {}", t));
     }
     // La impresión se arranca aquí solo si tiene algo que recordar (equipos o
     // trabajos sin imprimir); si no, cuando un programa la pida.

@@ -35,7 +35,7 @@ use red::ofrecida::AVISO;
 
 use crate::buscar::Motivo;
 use crate::conexion::{Meta, validar};
-use crate::del_equipo::DelEquipo;
+use crate::del_equipo::Fuente;
 use crate::guardadas::{Guardadas, sin_secretos};
 use crate::protocolo::{
     AjustesRed, Aviso, Clase, Estado, Fase, Guardada, NOMBRE_CANAL, Panel, Perfil, PuntoAcceso, Tarjeta, Viaja, ancho_de, aviso, leer_mac, operacion, poner_lista,
@@ -81,6 +81,7 @@ struct Servicio {
     /// La conexión con que arrancó y las que se abrieron desde ella: solo esas dan
     /// el almacén.
     duenas: Vec<u64>,
+    del_equipo: Arc<Fuente>,
 }
 
 fn mal(texto: impl Into<String>) -> Fallo {
@@ -105,7 +106,7 @@ fn oyente(s: &Servidor) -> Option<Oyente> {
 
 /// A la tarjeta cuyo módulo pide lo que el equipo dice de ella (`PCI_CON_FIRMWARE`)
 /// se le da junto con la función; las demás la reciben sola.
-fn al_entregar(administrador: Administrador, catalogo: Arc<Catalogo>, gpio: Arc<dyn FuenteGpio>, dicho: DelEquipo) -> Entregar {
+fn al_entregar(administrador: Administrador, catalogo: Arc<Catalogo>, gpio: Arc<dyn FuenteGpio>, fuente: Arc<Fuente>) -> Entregar {
     Arc::new(move |_id: u32, e: &EntradaAparato, que: Obtenido| -> Result<Entrega, Falla> {
         let aparato = match que {
             Obtenido::Pci(a) => a,
@@ -115,7 +116,8 @@ fn al_entregar(administrador: Administrador, catalogo: Arc<Catalogo>, gpio: Arc<
         if !catalogo.candidatos(&id)?.iter().any(|c| c.familia == Wifi::NOMBRE) {
             return Ok(Entrega::Igual(Obtenido::Pci(aparato)));
         }
-        let mut fallos = dicho.fallos.clone();
+        let dicho = fuente.para(e);
+        let mut fallos = dicho.fallos;
         let acpi = match administrador.acompanante(e) {
             Ok(a) => a.map(|a| Box::new(Local::nuevo(a, None, Arc::clone(&gpio))) as Box<dyn AparatoAcpi>),
             Err(x) => {
@@ -123,7 +125,7 @@ fn al_entregar(administrador: Administrador, catalogo: Arc<Catalogo>, gpio: Arc<
                 None
             }
         };
-        let conexion = PciConFirmware { aparato, acpi, equipo: dicho.equipo.clone(), variables: dicho.variables.clone(), fallos };
+        let conexion = PciConFirmware { aparato, acpi, equipo: dicho.equipo, variables: dicho.variables, fallos };
         Ok(Entrega::Modulo(AparatoModulo::Otro { bus: String::from(PCI_CON_FIRMWARE), conexion: Box::new(conexion) }))
     })
 }
@@ -149,8 +151,9 @@ pub fn correr(
         Some(Ok(a)) => Arc::new(PorAdministrador::nuevo(a)),
         _ => Arc::new(SinGpio),
     };
+    let del_equipo = Arc::new(Fuente::nueva(del_equipo.as_ref()));
     let entregar = match (administrador.as_ref().map(Administrador::conectar), &catalogo) {
-        (Some(Ok(a)), Some(c)) => Some(al_entregar(a, Arc::clone(c), Arc::clone(&gpio), DelEquipo::leer(del_equipo.as_ref()))),
+        (Some(Ok(a)), Some(c)) => Some(al_entregar(a, Arc::clone(c), Arc::clone(&gpio), Arc::clone(&del_equipo))),
         (Some(Err(e)), _) => {
             eprintln!("wifi: sin otra conexión con el administrador: {} ({:?}); las tarjetas no sabrán los límites de potencia del equipo", e.nombre(), e);
             None
@@ -174,6 +177,7 @@ pub fn correr(
         suscriptores: Vec::new(),
         energia: oyente(&s),
         duenas: Vec::new(),
+        del_equipo,
     };
     s.atender(canal, &mut quien)
 }
@@ -716,11 +720,22 @@ impl Atender for Servicio {
                 self.guardadas.borrow_mut().despertar = nivel;
                 self.escribir_guardadas()?;
             }
+            operacion::PREFERENCIAS => {
+                let g = self.guardadas.borrow();
+                e.u32(g.ahorro);
+                e.u32(g.despertar);
+            }
             operacion::ALMACEN => {
                 if !self.duenas.contains(&conexion) {
                     return Err(Fallo::nuevo(Error::SinDerechos, "el almacén solo lo da quien arrancó el servicio"));
                 }
                 self.almacen(manijas)?;
+            }
+            operacion::LECTOR_DEL_EQUIPO => {
+                if !self.duenas.contains(&conexion) {
+                    return Err(Fallo::nuevo(Error::SinDerechos, "quién lee lo del equipo solo lo dice quien arrancó el servicio"));
+                }
+                self.del_equipo.poner_lector(canal_adjunto(manijas)?);
             }
             operacion::DETALLE => {
                 e.texto(&self.detalle(l, ahora)?);
