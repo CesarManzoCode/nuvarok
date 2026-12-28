@@ -21,7 +21,7 @@ biblioteca = { path = "../biblioteca" }
 administrador = { path = "../administrador" }
 controlador = { path = "../controlador" }
 bluetooth-pila = { path = "../bluetooth-pila" }
-archivos = { path = "../archivos" }
+archivos-cliente = { path = "../archivos-cliente" }
 cripto = { path = "../cripto" }
 puente-bluetooth = { path = "../controladores-comun/puente-bluetooth" }
 hid = { path = "../controladores-comun/hid" }

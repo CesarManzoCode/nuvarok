@@ -24,17 +24,23 @@ use controlador::catalogo::Cliente as Catalogo;
 use controlador::familias::Comun;
 use controlador::familias::bluetooth::{ErrorEnvio, FormatoVoz, Novedades};
 use controlador::gestor::Clave;
-use nv::canal::{Buzon, ManijaRecibida};
+use nv::canal::{Buzon, ManijaRecibida, Peticion};
 use nv::energia::{self, Oyente, REANUDADO, SUSPENDIENDO};
 use nv::interfaz::{Paquete, TipoObjeto, modo_espera, senales};
 use nv::tiempo::monotonico;
 use nv::{Canal, Error, Puerto, eprintln};
 
 use crate::adaptador::{Adaptador, Paso};
-use crate::almacen::Almacen;
+use crate::almacen::{Almacen, Cargado, Hecho};
 
 const CLAVE_ENERGIA: u64 = 5 << 16;
 const CLAVE_SALIDA: u64 = 9 << 16;
+/// El hilo del disco terminó algo.
+const CLAVE_DISCO: u64 = 7 << 16;
+/// Peticiones que esperan a que lleguen los vínculos.
+const MAX_RETENIDAS: usize = 32;
+/// Lo que se espera al disco antes de dormir.
+const PLAZO_DISCO_MS: u64 = 1_000;
 /// Dos claves por aparato publicado: la del proveedor y la del cliente.
 const BASE_PUENTES: u64 = 1 << 56;
 /// Las esperas que ponen los perfiles; cada uno tiene su tramo.
@@ -118,6 +124,13 @@ struct Servicio {
     suscriptores: Vec<Suscriptor>,
     vistos: BTreeMap<Direccion, Visto>,
     almacen: Option<Almacen>,
+    /// Lo guardado aún no llegó: no se escribe ni se toca un vínculo.
+    cargando: bool,
+    /// Quién dio el almacén y espera saber si sirve.
+    esperan_almacen: Vec<(u64, u32)>,
+    retenidas: Vec<(u64, Peticion)>,
+    /// La petición en curso se contesta después.
+    aplazar: bool,
     /// El último guardado no se pudo.
     almacen_falla: bool,
     /// Hay vínculos sin guardar.
@@ -176,6 +189,10 @@ pub fn servir(primero: Canal, administrador: Option<Canal>, catalogo: Option<Arc
         suscriptores: Vec::new(),
         vistos: BTreeMap::new(),
         almacen: None,
+        cargando: false,
+        esperan_almacen: Vec::new(),
+        retenidas: Vec::new(),
+        aplazar: false,
         almacen_falla: false,
         cambiado: false,
         averias: 0,
@@ -301,6 +318,7 @@ impl Servicio {
             Clave::Ajena => match p.clave {
                 CLAVE_ENERGIA => self.atender_energia(),
                 CLAVE_SALIDA => {}
+                CLAVE_DISCO => self.atender_disco(),
                 clave if clave >= BASE_PUENTES => self.atender_puente(clave - BASE_PUENTES),
                 clave if clave >= BASE_PERFILES => self.atender_perfil(clave - BASE_PERFILES),
                 clave => self.atender_conexion(clave),
@@ -427,25 +445,85 @@ impl Servicio {
         self.paso(paso);
     }
 
+    /// Lo manda a escribir; cómo fue llega por `atender_disco`.
     fn persistir(&mut self) {
-        let Some(a) = &self.almacen else { return };
+        let Some(a) = self.almacen.as_ref().filter(|_| !self.cargando) else { return };
         // Los datos de los perfiles: si no se pueden guardar, se dice y se
         // vuelve a intentar con el próximo cambio.
         for nombre in core::mem::take(&mut self.guardado.sucios) {
-            let Some(datos) = self.guardado.datos.get(&nombre) else { continue };
-            if let Err(t) = a.guardar_de(&nombre, datos) {
-                eprintln!("bluetooth: no se guardó lo de «{nombre}»: {t}");
+            if let Some(datos) = self.guardado.datos.get(&nombre) {
+                a.guardar_de(nombre.clone(), datos.clone());
             }
         }
-        if !core::mem::take(&mut self.cambiado) {
-            return;
+        if core::mem::take(&mut self.cambiado) {
+            a.guardar(self.pila.guardar_vinculos());
         }
-        let hecho = a.guardar(&self.pila.guardar_vinculos());
-        self.almacen_falla = hecho.is_err();
-        if let Err(t) = hecho {
-            eprintln!("bluetooth: no se guardaron los vínculos: {t}");
-            self.contar(&Aviso::Texto(format!("Bluetooth: no se guardaron los vínculos: {t}")));
+    }
+
+    fn atender_disco(&mut self) {
+        let Some(a) = &self.almacen else { return };
+        for hecho in a.tomar() {
+            match hecho {
+                Hecho::Cargado(r) => self.cargado(r),
+                Hecho::Vinculos(r) => {
+                    self.almacen_falla = r.is_err();
+                    if let Err(t) = r {
+                        eprintln!("bluetooth: no se guardaron los vínculos: {t}");
+                        self.contar(&Aviso::Texto(format!("Bluetooth: no se guardaron los vínculos: {t}")));
+                    }
+                }
+                Hecho::Perfil(nombre, r) => {
+                    if let Err(t) = r {
+                        eprintln!("bluetooth: no se guardó lo de «{nombre}»: {t}");
+                    }
+                }
+            }
         }
+    }
+
+    /// Aplica lo leído, contesta a quien dio el almacén y sigue con lo retenido.
+    fn cargado(&mut self, leido: Result<Cargado, String>) {
+        self.cargando = false;
+        let hecho = leido.and_then(|c| self.aplicar(c));
+        if let Err(t) = &hecho {
+            eprintln!("bluetooth: {t}");
+            self.almacen = None;
+        }
+        for (clave, id) in core::mem::take(&mut self.esperan_almacen) {
+            self.responder(clave, id, hecho.clone().map(|()| Vec::new()));
+        }
+        for (clave, peticion) in core::mem::take(&mut self.retenidas) {
+            self.contestar(clave, peticion);
+        }
+    }
+
+    fn aplicar(&mut self, c: Cargado) -> Result<(), String> {
+        let ahora = monotonico();
+        for (n, leido) in c.perfiles {
+            match leido {
+                Ok(Some(d)) => {
+                    self.guardado.datos.entry(String::from(n)).or_insert(d);
+                }
+                Ok(None) => {}
+                Err(t) => eprintln!("bluetooth: no se leyó lo de «{n}»: {t}"),
+            }
+        }
+        if let Some(c) = self.guardado.leer("gatt").and_then(Cache::de_bytes) {
+            self.gatt = c;
+        }
+        if let Some(g) = c.vinculos
+            && !self.pila.cargar_vinculos(&g, ahora)
+        {
+            // No se pisa lo que no se entiende.
+            return Err(String::from("los vínculos guardados no se entienden; no se tocan"));
+        }
+        self.almacen_falla = false;
+        self.cambiado = !self.pila.vinculos().0.is_empty();
+        let mut ctx = contexto!(self, ahora);
+        for p in &mut self.perfiles {
+            p.cargado(&mut ctx);
+        }
+        Ok(())
     }
 
     // ----- Avisos -----
@@ -955,22 +1033,45 @@ impl Servicio {
                     return;
                 }
             };
-            let mut salida = Escritor::default();
-            match self.operar(&peticion.datos, peticion.manijas) {
-                Ok(datos) => {
-                    salida.u32(0);
-                    salida.0.extend_from_slice(&datos);
-                }
-                Err(t) => {
-                    salida.u32(1).texto(&t);
-                }
+            self.contestar(clave, peticion);
+        }
+    }
+
+    fn contestar(&mut self, clave: u64, peticion: Peticion) {
+        // Antes de saber lo guardado, tocar un vínculo decidiría sobre nada.
+        let de_vinculos = [operacion::EMPAREJAR, operacion::CONFIAR, operacion::OLVIDAR];
+        if self.cargando && Lector::nuevo(&peticion.datos).u32().is_some_and(|op| de_vinculos.contains(&op)) {
+            if self.retenidas.len() < MAX_RETENIDAS {
+                self.retenidas.push((clave, peticion));
+            } else {
+                self.responder(clave, peticion.id, Err(String::from("todavía se están leyendo los vínculos")));
             }
-            if let Some(c) = self.conexiones.iter().find(|c| c.clave == clave)
-                && let Err(e) = c.canal.responder(peticion.id, &salida.0)
-            {
-                eprintln!("bluetooth: no se pudo responder: {} ({:?})", e.nombre(), e);
+            return;
+        }
+        let hecho = self.operar(&peticion.datos, peticion.manijas);
+        if core::mem::take(&mut self.aplazar) {
+            self.esperan_almacen.push((clave, peticion.id));
+            return;
+        }
+        self.responder(clave, peticion.id, hecho);
+        self.sucesos();
+    }
+
+    fn responder(&mut self, clave: u64, id: u32, hecho: Result<Vec<u8>, String>) {
+        let mut salida = Escritor::default();
+        match hecho {
+            Ok(datos) => {
+                salida.u32(0);
+                salida.0.extend_from_slice(&datos);
             }
-            self.sucesos();
+            Err(t) => {
+                salida.u32(1).texto(&t);
+            }
+        }
+        if let Some(c) = self.conexiones.iter().find(|c| c.clave == clave)
+            && let Err(e) = c.canal.responder(id, &salida.0)
+        {
+            eprintln!("bluetooth: no se pudo responder: {} ({:?})", e.nombre(), e);
         }
     }
 
@@ -1110,37 +1211,19 @@ impl Servicio {
                 let canal = canal_recibido(manijas)?;
                 // Un almacén que funciona no se cambia: ningún cliente puede
                 // desviar las claves a otro lado.
+                if self.cargando {
+                    self.aplazar = true;
+                    return Ok(r.0);
+                }
                 if self.almacen.is_some() && !self.almacen_falla {
                     return Ok(r.0);
                 }
-                let (almacen, guardado) = Almacen::abrir(canal)?;
                 let nombres: Vec<&'static str> =
                     self.perfiles.iter().map(|p| p.nombre()).chain(["gatt"]).collect();
-                for n in nombres {
-                    match almacen.leer_de(n) {
-                        Ok(Some(d)) => {
-                            self.guardado.datos.entry(String::from(n)).or_insert(d);
-                        }
-                        Ok(None) => {}
-                        Err(t) => eprintln!("bluetooth: no se leyó lo de «{n}»: {t}"),
-                    }
-                }
-                if let Some(c) = self.guardado.leer("gatt").and_then(Cache::de_bytes) {
-                    self.gatt = c;
-                }
-                if let Some(g) = guardado
-                    && !self.pila.cargar_vinculos(&g, ahora)
-                {
-                    // No se pisa lo que no se entiende.
-                    return Err(String::from("los vínculos guardados no se entienden; no se tocan"));
-                }
-                self.almacen = Some(almacen);
-                self.almacen_falla = false;
-                self.cambiado = !self.pila.vinculos().0.is_empty();
-                let mut ctx = contexto!(self, ahora);
-                for p in &mut self.perfiles {
-                    p.cargado(&mut ctx);
-                }
+                let puerto = self.puerto.duplicar_igual().map_err(|e| format!("duplicar el puerto: {}", e.nombre()))?;
+                self.almacen = Some(Almacen::abrir(canal, Puerto::desde_manija(puerto), CLAVE_DISCO, nombres)?);
+                self.cargando = true;
+                self.aplazar = true;
             }
             operacion::DETALLE => {
                 let d = direccion(&mut l)?;
@@ -1202,6 +1285,12 @@ impl Servicio {
         };
         if mascara & SUSPENDIENDO != 0 {
             self.energia_de_perfiles(true);
+            self.persistir();
+            if let Some(a) = &self.almacen
+                && !a.terminar(PLAZO_DISCO_MS)
+            {
+                eprintln!("bluetooth: queda por guardar");
+            }
             self.adaptador.dormir();
             if let Some(c) = &mut self.adaptador.control {
                 for n in c.suspender() {

@@ -4,9 +4,12 @@
 
 use alloc::format;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::cell::RefCell;
 
-use archivos::Cliente as Archivos;
+use archivos_cliente::{Anotado, Aparte, Cliente as Archivos};
+use biblioteca::sinc::Mutex;
 use comun::archivos::ErrorArchivos;
 use controlador::familias::wifi::Mac;
 use entorno::codec::{Escritor, Lector};
@@ -39,7 +42,51 @@ pub struct Guardadas {
     /// De aquí salen las direcciones propias de cada red.
     semilla: [u8; 32],
     siguiente: u32,
-    almacen: Option<(Archivos, [u8; 32])>,
+    /// El hilo del disco; `None` sin almacén.
+    disco: Option<Aparte>,
+    llave: Option<[u8; 32]>,
+    llegando: Option<Arc<Mutex<Option<Leido>>>>,
+    /// Las escrituras mandadas y sin contestar.
+    pendiente: RefCell<Option<Anotado>>,
+}
+
+/// La llave y, si había archivo, lo descifrado.
+type Leido = Result<([u8; 32], Option<Vec<u8>>), String>;
+
+fn leer_del_disco(a: &Archivos) -> Leido {
+    for d in ["/sistema", DIRECTORIO] {
+        match a.crear_directorio(d, 0o700) {
+            Err(e) if !e.es(ErrorArchivos::YaExiste) => return Err(format!("crear {}: {}", d, e)),
+            _ => {}
+        }
+    }
+    let llave = match a.leer_todo(LLAVE) {
+        Ok(mut b) => {
+            let l = <[u8; 32]>::try_from(&b[..]).map_err(|_| format!("{} no mide 32 bytes: no se toca", LLAVE));
+            entorno::llamar::borrar(&mut b);
+            l?
+        }
+        Err(e) if e.es(ErrorArchivos::NoExiste) => {
+            let l: [u8; 32] = azar().ok_or("el sistema no da azar: no se pueden guardar redes")?;
+            a.escribir_archivo(LLAVE, &l, 0o600).map_err(|e| format!("escribir {}: {}", LLAVE, e))?;
+            l
+        }
+        Err(e) => return Err(format!("leer {}: {}", LLAVE, e)),
+    };
+    let leido = match a.leer_todo(REDES) {
+        Ok(b) => Some(descifrar(&llave, &b).ok_or_else(|| format!("{} está dañado o no es de {}: no se toca", REDES, LLAVE))?),
+        Err(e) if e.es(ErrorArchivos::NoExiste) => None,
+        Err(e) => return Err(format!("leer {}: {}", REDES, e)),
+    };
+    Ok((llave, leido))
+}
+
+/// Primero el nuevo entero y luego el cambio de nombre: un corte de energía
+/// deja uno o el otro.
+fn escribir_en_disco(a: &Archivos, archivo: &[u8]) -> Result<(), String> {
+    a.escribir_archivo(REDES_NUEVO, archivo, 0o600).map_err(|e| format!("escribir {}: {}", REDES_NUEVO, e))?;
+    a.vaciar_todo().map_err(|e| format!("llevar {} al medio: {}", REDES_NUEVO, e))?;
+    a.renombrar(REDES_NUEVO, REDES).map_err(|e| format!("poner {}: {}", REDES, e))
 }
 
 fn misma_red(a: &Perfil, b: &Perfil) -> bool {
@@ -79,50 +126,81 @@ impl Guardadas {
             ajustes: Vec::new(),
             semilla: azar().unwrap_or_default(),
             siguiente: 1,
-            almacen: None,
+            disco: None,
+            llave: None,
+            llegando: None,
+            pendiente: RefCell::new(None),
         }
     }
 
-    /// Lee lo guardado y desde ahora escribe ahí. Lo que se haya guardado antes de
-    /// tener dónde se conserva. Contesta lo que haya que decir.
+    /// Manda leer lo guardado, sin esperar: `archivos` puede estar esperando a
+    /// la red que da esta tarjeta. Lo recoge `estrenar`. El primero vale.
     pub fn abrir(&mut self, a: Archivos) -> Result<(), String> {
-        for d in ["/sistema", DIRECTORIO] {
-            match a.crear_directorio(d, 0o700) {
-                Err(e) if !e.es(ErrorArchivos::YaExiste) => return Err(format!("crear {}: {}", d, e)),
-                _ => {}
-            }
+        if self.disco.is_some() {
+            return Ok(());
         }
-        let llave = match a.leer_todo(LLAVE) {
-            Ok(mut b) => {
-                let l = <[u8; 32]>::try_from(&b[..]).map_err(|_| format!("{} no mide 32 bytes: no se toca", LLAVE));
-                entorno::llamar::borrar(&mut b);
-                l?
+        let disco = Aparte::lanzar("wifi-disco", a).map_err(|e| format!("sin hilo para guardar: {} ({:?})", e.nombre(), e))?;
+        let llega = Arc::new(Mutex::new(None));
+        let suyo = Arc::clone(&llega);
+        disco.hacer(move |a| *suyo.tomar() = Some(leer_del_disco(a)));
+        self.disco = Some(disco);
+        self.llegando = Some(llega);
+        Ok(())
+    }
+
+    /// Falta que llegue lo leído.
+    pub fn cargando(&self) -> bool {
+        self.llegando.is_some()
+    }
+
+    /// Si ya llegó lo leído, lo junta y desde ahora escribe ahí. Lo que se haya
+    /// guardado antes se conserva. `None` mientras no llega.
+    pub fn estrenar(&mut self) -> Option<Result<(), String>> {
+        let leido = self.llegando.as_ref()?.tomar().take()?;
+        self.llegando = None;
+        Some(self.juntar(leido))
+    }
+
+    fn juntar(&mut self, leido: Leido) -> Result<(), String> {
+        let (llave, leido) = match leido {
+            Ok(x) => x,
+            Err(t) => {
+                self.disco = None;
+                return Err(t);
             }
-            Err(e) if e.es(ErrorArchivos::NoExiste) => {
-                let l: [u8; 32] = azar().ok_or("el sistema no da azar: no se pueden guardar redes")?;
-                a.escribir_archivo(LLAVE, &l, 0o600).map_err(|e| format!("escribir {}: {}", LLAVE, e))?;
-                l
-            }
-            Err(e) => return Err(format!("leer {}: {}", LLAVE, e)),
-        };
-        let leido = match a.leer_todo(REDES) {
-            Ok(b) => Some(descifrar(&llave, &b).ok_or_else(|| format!("{} está dañado o no es de {}: no se toca", REDES, LLAVE))?),
-            Err(e) if e.es(ErrorArchivos::NoExiste) => None,
-            Err(e) => return Err(format!("leer {}: {}", REDES, e)),
         };
         let antes = core::mem::take(&mut self.redes);
         let ajustes_antes = core::mem::take(&mut self.ajustes);
+        let pais = core::mem::take(&mut self.pais);
+        let (ahorro, despertar) = (self.ahorro, self.despertar);
+        let apagadas = core::mem::take(&mut self.apagadas);
         if let Some(mut b) = leido {
             let r = self.leer(&mut Lector(&b));
             entorno::llamar::borrar(&mut b);
             if r.is_err() {
                 self.redes = antes;
                 self.ajustes = ajustes_antes;
+                self.disco = None;
                 return Err(format!("{} no se entiende: no se toca", REDES));
             }
         }
-        self.almacen = Some((a, llave));
-        let habia = !antes.is_empty();
+        self.llave = Some(llave);
+        // Lo cambiado mientras se leía vale más que lo leído.
+        let habia = !antes.is_empty() || !pais.is_empty() || ahorro != 1 || despertar != 0 || !apagadas.is_empty();
+        if !pais.is_empty() {
+            self.pais = pais;
+        }
+        if ahorro != 1 {
+            self.ahorro = ahorro;
+        }
+        if despertar != 0 {
+            self.despertar = despertar;
+        }
+        for m in apagadas {
+            if !self.apagadas.contains(&m) {
+                self.apagadas.push(m);
+            }
+        }
         for g in antes {
             let id = self.guardar(g.perfil);
             if let Some((_, a)) = ajustes_antes.iter().find(|a| a.0 == g.id) {
@@ -130,6 +208,18 @@ impl Guardadas {
             }
         }
         if habia { self.escribir() } else { Ok(()) }
+    }
+
+    /// Si hay algo mandado a escribir y sin contestar, el hilo tras el que va
+    /// la contestación.
+    pub fn por_contestar(&self) -> Option<(Aparte, Anotado)> {
+        let anotado = self.pendiente.borrow_mut().take()?;
+        Some((self.disco.clone()?, anotado))
+    }
+
+    /// Espera, con plazo, a que no quede nada por escribir.
+    pub fn terminar(&self, plazo_ms: u64) -> bool {
+        self.disco.as_ref().is_none_or(|d| d.esperar(plazo_ms))
     }
 
     fn leer(&mut self, l: &mut Lector<'_>) -> Result<(), biblioteca::Error> {
@@ -151,9 +241,10 @@ impl Guardadas {
         Ok(())
     }
 
-    /// Lo escribe todo. Sin almacén no hace nada: vive mientras el servicio.
+    /// Lo manda a escribir todo y vuelve. Sin almacén no hace nada: vive
+    /// mientras el servicio.
     pub fn escribir(&self) -> Result<(), String> {
-        let Some((a, llave)) = &self.almacen else { return Ok(()) };
+        let (Some(disco), Some(llave)) = (&self.disco, &self.llave) else { return Ok(()) };
         let mut e = Escritor::default();
         e.u32(self.siguiente);
         poner_lista(&mut e, &self.redes);
@@ -168,11 +259,14 @@ impl Guardadas {
         let mut datos = e.0;
         let etiqueta = cripto::chacha::cifrar(llave, &nonce, MAGIA, &mut datos);
         let archivo = [&MAGIA[..], &nonce, &etiqueta[..], &datos].concat();
-        // Primero el nuevo entero y luego el cambio de nombre: un corte de energía
-        // deja uno o el otro.
-        a.escribir_archivo(REDES_NUEVO, &archivo, 0o600).map_err(|e| format!("escribir {}: {}", REDES_NUEVO, e))?;
-        a.vaciar_todo().map_err(|e| format!("llevar {} al medio: {}", REDES_NUEVO, e))?;
-        a.renombrar(REDES_NUEVO, REDES).map_err(|e| format!("poner {}: {}", REDES, e))
+        let anotado = self.pendiente.borrow_mut().get_or_insert_with(Anotado::default).clone();
+        disco.hacer(move |a| {
+            if let Err(t) = escribir_en_disco(a, &archivo) {
+                biblioteca::eprintln!("wifi: las redes no se guardaron: {}", t);
+                anotado.anotar(t);
+            }
+        });
+        Ok(())
     }
 
     pub fn de(&self, id: u32) -> Option<&Guardada> {

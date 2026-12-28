@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/entorno
 depende_de: [comun, biblioteca]
 decisiones: [D-029, D-035]
-errores: [E-288]
+errores: [E-288, E-430]
 zonas_protegidas: []
 ---
 
@@ -39,6 +39,11 @@ el servicio y quien lo usa los toman de este crate.
   hacia el programa, los últimos solo si los pidió).
 - `integracion`: los mensajes entre el servicio de integración con el anfitrión, `sistema` y
   el escritorio, y si hay anfitrión.
+
+`servidor::Servidor::aplazar` (2026-12-28, escrito, sin compilar ni probar): quien atiende
+puede dejar que su contestación salga más tarde y desde otro hilo, sin detener al servicio
+([E-430](../errores/E-430.md)). Lo aplazado puede acabar en fallo, que cambia un
+éxito por él. No vale para contestaciones con manijas.
 
 ## Se toca libremente
 Ayudas de los clientes.

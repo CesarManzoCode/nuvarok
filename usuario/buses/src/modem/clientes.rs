@@ -18,6 +18,7 @@ use nv::interfaz::{TipoObjeto, modo_espera, senales};
 use nv::{Canal, Error, Puerto, eprintln};
 
 use super::aparato::Aparato;
+use super::guardado::Guardado;
 use super::nucleo::{CLAVES_CLIENTE, Nucleo};
 use super::ordenes;
 
@@ -91,7 +92,7 @@ impl Clientes {
     }
 
     /// Atiende una petición de la conexión de `clave`.
-    pub fn atender(&mut self, clave: u64, aparatos: &mut [Aparato], nucleo: &Rc<RefCell<Nucleo>>) {
+    pub fn atender(&mut self, clave: u64, aparatos: &mut [Aparato], nucleo: &Rc<RefCell<Nucleo>>, guardado: &Rc<RefCell<Guardado>>) {
         let Some(i) = self.lista.iter().position(|c| c.clave == clave) else { return };
         let (limitado, marca) = (self.lista[i].limitado, self.lista[i].marca);
         let peticion = self.lista[i].canal.leer_peticion();
@@ -109,6 +110,8 @@ impl Clientes {
         let mut l = Lector(&p.datos);
         let op = l.u32();
         let mut nueva = None;
+        // Solo se espera por lo que escriba esta petición.
+        guardado.borrow().despues(|_| {});
         let resultado = match op {
             Ok(CONECTAR) => match p.manijas.pop() {
                 Some(ManijaRecibida { manija, tipo: Some(TipoObjeto::Canal), .. }) => {
@@ -133,8 +136,27 @@ impl Clientes {
                 respuesta.extend_from_slice(texto.as_bytes());
             }
         }
-        // Si ya cerró, la próxima lectura lo dice.
-        let _ = self.lista[i].canal.responder(p.id, &respuesta);
+        // Lo que mandó a guardar se contesta cuando está en su sitio. Si ya
+        // cerró, la próxima lectura lo dice.
+        let id = p.id;
+        let guardado = guardado.borrow();
+        let copia = if guardado.escribio() { self.lista[i].canal.duplicar_igual().ok().map(Canal::desde_manija) } else { None };
+        match copia {
+            Some(c) => guardado.despues(move |fallo| {
+                let mut respuesta = respuesta;
+                // Lo que no se guardó no se contesta como hecho.
+                if let Some(t) = fallo
+                    && respuesta.starts_with(&0i32.to_le_bytes())
+                {
+                    respuesta = (-(Error::Hardware as i64) as i32).to_le_bytes().to_vec();
+                    respuesta.extend_from_slice(format!("no se guardó: {t}").as_bytes());
+                }
+                let _ = c.responder(id, &respuesta);
+            }),
+            None => {
+                let _ = self.lista[i].canal.responder(id, &respuesta);
+            }
+        }
         if !esperar(&nucleo.borrow().puerto, clave, &self.lista[i].canal) {
             self.lista.remove(i);
         }

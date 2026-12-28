@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/entrada
 depende_de: [comun, biblioteca, administrador, controlador, catalogo, usb, archivos-cliente]
 decisiones: [D-011, D-021, D-029, D-035, D-045, D-061]
-errores: []
+errores: [E-430]
 zonas_protegidas:
   - ruta: usuario/entrada/src/servicio.rs#basica_completa
     huella: ""
@@ -77,8 +77,10 @@ superficie, botones, giro, embrague, color por zona, ganancia de fuerza y desper
 se reconoce por fabricante, producto, conexión y nombre (dos iguales comparten). Se aplica al
 leerlo, al llegar o reconectarse el aparato y al despertar; un `volante.giro` para todos olvida
 el de cada volante. Las luces de bloqueo no se guardan: son estado. Lo que se cambia sigue
-pudiéndolo quien ya tenía el canal; ahora además dura. Escribe otro hilo, para que el servicio no
-espere al disco.
+pudiéndolo quien ya tenía el canal; ahora además dura. Lee y escribe otro hilo
+([archivos-cliente](archivos-cliente.md)), para que el servicio no espere al disco, y si se
+juntan varios cambios escribe solo lo último; antes de
+dormir se espera 1 s a lo pendiente.
 
 ### Ajustes de un aparato y la orden `entrada`
 `AJUSTAR` lleva resolución, emparejar (segundos; 0 lo corta), desemparejar, giro de un volante y

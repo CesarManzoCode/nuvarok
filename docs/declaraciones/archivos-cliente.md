@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/archivos-cliente
 depende_de: [comun, biblioteca]
 decisiones: [D-011, D-021, D-029, D-035]
-errores: []
+errores: [E-430]
 zonas_protegidas:
   - ruta: usuario/archivos-cliente/src/protocolo.rs#formas
     huella: ""
@@ -16,7 +16,8 @@ zonas_protegidas:
 
 El cliente del servicio de [archivos](archivos.md) y lo que viaja por sus canales
 (`cliente.rs`, `protocolo.rs`, `codec.rs`, y con qué se nombra un disco en
-`discos.rs`), en un paquete aparte del servicio. Escrito el 2026-12-28, sin
+`discos.rs`), en un paquete aparte del servicio. `aparte.rs` (2026-12-28) es el hilo
+de disco de quien no puede esperar a `archivos`. Escrito el 2026-12-28, sin
 compilar.
 
 ## Qué hace y qué promete
@@ -26,6 +27,14 @@ Lo que dice [archivos](archivos.md) de la biblioteca cliente y del protocolo.
 Existe para que quien está debajo del servicio pueda hablarle: `archivos` depende
 de `usb` y `usb` de [red](red.md), así que `red` no puede depender de `archivos`.
 La usan `red`, [buses](buses.md) y [entrada](entrada.md).
+
+**`Aparte`** (escrito, sin compilar ni probar): un hilo que tiene la conexión y cumple en
+orden las tareas que se le dejan; `esperar` aguarda, con plazo, a que no quede ninguna.
+`Anotado` lleva el fallo de una escritura hasta la contestación de quien la pidió.
+Regla ([E-430](../errores/E-430.md)): un servicio del que `archivos` pueda depender
+(`red`, `wifi`, los módems, Thunderbolt, `buses`, `entrada`) no llama a `archivos` desde su
+hilo; lo hace por aquí o por un hilo propio, y lo que deba contestarse después de guardar
+se contesta desde él.
 
 ## Se toca libremente
 Métodos nuevos del cliente.

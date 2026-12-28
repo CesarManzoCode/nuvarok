@@ -23,7 +23,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use administrador::EntradaAparato;
-use archivos_cliente::Cliente as Archivos;
+use archivos_cliente::{Aparte, Cliente as Archivos};
 use biblioteca as nv;
 use comun::archivos::ErrorArchivos;
 use controlador::cargador::{Cargado, Modulos};
@@ -34,6 +34,7 @@ use controlador::remoto::acpi::FuenteGpio;
 use controlador::remoto::{Compuerta, servir};
 use controlador::{Con, Fallo};
 use nv::interfaz::Paquete;
+use nv::sinc::Mutex;
 use nv::{Canal, Error, eprintln};
 
 use crate::familias::{AlDespertar, Entorno, Hospedada, Responder};
@@ -44,10 +45,41 @@ static MODULOS: Modulos = Modulos::nuevos();
 const PILA: usize = 128 * 1024;
 const MAX_DIARIO: usize = 128;
 const MAX_SUSCRIPTORES: usize = 16;
+/// Peticiones que esperan a que llegue lo negado.
+const MAX_RETENIDOS: usize = 64;
+const MIRAR_LECTURA_NS: i64 = 50_000_000;
+/// Lo que se espera al disco antes de dormir.
+const PLAZO_DISCO_MS: u64 = 1_000;
 /// Lo que el usuario negó, una decisión por renglón.
 const DIRECTORIO: &str = "/sistema/periferico";
 const NEGADOS: &str = "/sistema/periferico/negados";
 const NEGADOS_NUEVO: &str = "/sistema/periferico/negados.nuevo";
+
+enum Retenido {
+    Orden(String, Responder),
+    Pedido(u32, String, Option<Canal>, Option<Vec<Clase>>, Responder),
+}
+
+fn leer_negados(a: &Archivos) -> Result<Vec<String>, String> {
+    for d in ["/sistema", DIRECTORIO] {
+        match a.crear_directorio(d, 0o700) {
+            Err(e) if !e.es(ErrorArchivos::YaExiste) => return Err(format!("crear {}: {}", d, e)),
+            _ => {}
+        }
+    }
+    match a.leer_todo(NEGADOS) {
+        Ok(b) => Ok(String::from_utf8_lossy(&b).lines().filter(|l| !l.is_empty()).map(String::from).collect()),
+        Err(e) if e.es(ErrorArchivos::NoExiste) => Ok(Vec::new()),
+        Err(e) => Err(format!("leer {}: {}", NEGADOS, e)),
+    }
+}
+
+/// Primero el nuevo entero y luego el cambio de nombre.
+fn escribir_negados(a: &Archivos, texto: &str) -> Result<(), String> {
+    a.escribir_archivo(NEGADOS_NUEVO, texto.as_bytes(), 0o600).map_err(|e| format!("escribir {}: {}", NEGADOS_NUEVO, e))?;
+    a.vaciar_todo().map_err(|e| format!("llevar {} al medio: {}", NEGADOS_NUEVO, e))?;
+    a.renombrar(NEGADOS_NUEVO, NEGADOS).map_err(|e| format!("poner {}: {}", NEGADOS, e))
+}
 
 struct Conocido {
     id: u32,
@@ -89,7 +121,12 @@ struct Familia {
     /// Clases, sitios o aparatos que el usuario negó.
     negados: Vec<String>,
     /// Donde se guarda `negados`; hasta que llega, solo en memoria.
-    almacen: Option<Archivos>,
+    almacen: Option<Aparte>,
+    /// Por donde llega lo guardado mientras se lee.
+    cargando: Option<Arc<Mutex<Option<Result<Vec<String>, String>>>>>,
+    /// Cuándo mirar si ya llegó.
+    mirar: i64,
+    retenidos: Vec<Retenido>,
     suscriptores: Vec<Suscriptor>,
     diario: VecDeque<String>,
 }
@@ -115,6 +152,9 @@ pub(crate) fn crear(e: &mut Entorno<'_>) -> Result<Box<dyn Hospedada>, Fallo> {
         numeros: Vec::new(),
         negados: Vec::new(),
         almacen: None,
+        cargando: None,
+        mirar: 0,
+        retenidos: Vec::new(),
         suscriptores: Vec::new(),
         diario: VecDeque::new(),
     };
@@ -340,7 +380,7 @@ impl Familia {
 
     /// `que`: una clase, el nombre de una función (se guarda su sitio, que no
     /// cambia entre arranques) o un aparato.
-    fn negar(&mut self, que: &str, negar: bool) -> String {
+    fn negar(&mut self, que: &str, negar: bool, responder: Responder) {
         let publicada = self.publicadas.iter().find(|p| p.nombre == que);
         let clave = publicada.map_or_else(|| String::from(que), |p| p.sitio.clone());
         let existe = publicada.is_some()
@@ -348,6 +388,7 @@ impl Familia {
             || self.conocidos.iter().any(|c| c.entrada.nombre() == que)
             || self.negados.iter().any(|n| n == que);
         let mut texto = String::new();
+        let mut cambio = false;
         if !que.is_empty() && !existe {
             texto.push_str(&format!("no hay un periférico, una clase ni un aparato «{}»\n", que));
         } else if !que.is_empty() {
@@ -355,50 +396,84 @@ impl Familia {
             if negar {
                 self.negados.push(clave);
             }
-            if let Err(t) = self.guardar_negados() {
-                texto.push_str(&format!("vale hasta apagar, porque no se pudo guardar: {}\n", t));
-                self.anotar(t);
-            }
+            cambio = true;
         }
         let todos = if self.negados.is_empty() { String::from("ninguno") } else { self.negados.join(", ") };
         texto.push_str(&format!("negados: {}", todos));
         if self.almacen.is_none() {
             texto.push_str("\n(sin disco donde guardarlo: vale hasta apagar)");
         }
-        texto
+        if cambio {
+            self.guardar_negados(Some((texto, responder)));
+        } else {
+            responder.dar(&texto);
+        }
     }
 
-    /// Lee lo negado y desde ahora lo escribe ahí. Lo negado antes se conserva.
-    fn abrir_almacen(&mut self, a: Archivos) -> Result<(), String> {
-        for d in ["/sistema", DIRECTORIO] {
-            match a.crear_directorio(d, 0o700) {
-                Err(e) if !e.es(ErrorArchivos::YaExiste) => return Err(format!("crear {}: {}", d, e)),
-                _ => {}
-            }
-        }
-        let antes = !self.negados.is_empty();
-        match a.leer_todo(NEGADOS) {
-            Ok(b) => {
-                for l in String::from_utf8_lossy(&b).lines().filter(|l| !l.is_empty()) {
-                    if !self.negados.iter().any(|n| n == l) {
-                        self.negados.push(String::from(l));
+    /// Llegó lo guardado: se junta con lo negado antes y se atiende lo retenido.
+    fn recibir(&mut self) {
+        let Some(leido) = self.cargando.as_ref().and_then(|c| c.tomar().take()) else { return };
+        self.cargando = None;
+        match leido {
+            Ok(lineas) => {
+                let antes = !self.negados.is_empty();
+                for l in lineas {
+                    if !self.negados.contains(&l) {
+                        self.negados.push(l);
                     }
                 }
+                if antes {
+                    self.guardar_negados(None);
+                }
             }
-            Err(e) if e.es(ErrorArchivos::NoExiste) => {}
-            Err(e) => return Err(format!("leer {}: {}", NEGADOS, e)),
+            Err(t) => {
+                eprintln!("buses: periferico: {}", t);
+                self.anotar(t);
+                self.almacen = None;
+            }
         }
-        self.almacen = Some(a);
-        if antes { self.guardar_negados() } else { Ok(()) }
+        for r in core::mem::take(&mut self.retenidos) {
+            match r {
+                Retenido::Orden(linea, responder) => self.orden(&linea, responder),
+                Retenido::Pedido(operacion, texto, canal, limite, responder) => {
+                    let _ = self.pedido(operacion, &texto, canal, limite.as_deref(), responder);
+                }
+            }
+        }
     }
 
-    /// Primero el nuevo entero y luego el cambio de nombre.
-    fn guardar_negados(&self) -> Result<(), String> {
-        let Some(a) = &self.almacen else { return Ok(()) };
-        let texto: String = self.negados.iter().flat_map(|n| [n.as_str(), "\n"]).collect();
-        a.escribir_archivo(NEGADOS_NUEVO, texto.as_bytes(), 0o600).map_err(|e| format!("escribir {}: {}", NEGADOS_NUEVO, e))?;
-        a.vaciar_todo().map_err(|e| format!("llevar {} al medio: {}", NEGADOS_NUEVO, e))?;
-        a.renombrar(NEGADOS_NUEVO, NEGADOS).map_err(|e| format!("poner {}: {}", NEGADOS, e))
+    fn retener(&mut self, r: Retenido) {
+        if self.retenidos.len() < MAX_RETENIDOS {
+            return self.retenidos.push(r);
+        }
+        match r {
+            Retenido::Orden(_, responder) | Retenido::Pedido(.., responder) => {
+                responder.fallar(Error::Ocupado, "todavía se está leyendo lo negado")
+            }
+        }
+    }
+
+    /// Lo manda a escribir; con quién preguntó, se le contesta al terminar.
+    fn guardar_negados(&self, contestar: Option<(String, Responder)>) {
+        let Some(a) = &self.almacen else {
+            if let Some((texto, responder)) = contestar {
+                responder.dar(&texto);
+            }
+            return;
+        };
+        let datos: String = self.negados.iter().flat_map(|n| [n.as_str(), "\n"]).collect();
+        a.hacer(move |a| {
+            let hecho = escribir_negados(a, &datos);
+            if let Err(t) = &hecho {
+                eprintln!("buses: periferico: {}", t);
+            }
+            if let Some((texto, responder)) = contestar {
+                match hecho {
+                    Ok(()) => responder.dar(&texto),
+                    Err(t) => responder.dar(&format!("vale hasta apagar, porque no se pudo guardar: {}\n{}", t, texto)),
+                }
+            }
+        });
     }
 
     /// Manda CANCEL a la llave `nombre`, si quien lo pide puede con ella.
@@ -433,19 +508,39 @@ impl Hospedada for Familia {
         }
     }
 
+    /// Lee lo negado y desde ahora lo escribe ahí, sin esperar al disco.
     fn almacen(&mut self, archivos: Canal) {
-        if let Err(t) = self.abrir_almacen(Archivos::nuevo(archivos)) {
-            eprintln!("buses: periferico: {}", t);
-            self.anotar(t);
+        if self.almacen.is_some() {
+            return;
+        }
+        match Aparte::lanzar("periferico-disco", Archivos::nuevo(archivos)) {
+            Ok(disco) => {
+                let llega = Arc::new(Mutex::new(None));
+                let suyo = Arc::clone(&llega);
+                disco.hacer(move |a| *suyo.tomar() = Some(leer_negados(a)));
+                self.almacen = Some(disco);
+                self.cargando = Some(llega);
+                self.mirar = nv::tiempo::monotonico().saturating_add(MIRAR_LECTURA_NS);
+            }
+            Err(e) => {
+                let t = format!("sin hilo para guardar lo negado: {} ({:?})", e.nombre(), e);
+                eprintln!("buses: periferico: {}", t);
+                self.anotar(t);
+            }
         }
     }
 
     fn proximo_plazo(&self) -> i64 {
         let de_controladores = self.en_marcha.iter().map(|m| m.controlador.proximo_plazo());
-        de_controladores.chain([self.gestor.proximo_plazo()]).min().unwrap_or(i64::MAX)
+        let lectura = self.cargando.as_ref().map(|_| self.mirar);
+        de_controladores.chain([self.gestor.proximo_plazo()]).chain(lectura).min().unwrap_or(i64::MAX)
     }
 
     fn vencer(&mut self) {
+        self.recibir();
+        if self.cargando.is_some() {
+            self.mirar = nv::tiempo::monotonico().saturating_add(MIRAR_LECTURA_NS);
+        }
         let cambios = self.gestor.vencer();
         self.aplicar(cambios);
         let ahora = nv::tiempo::monotonico();
@@ -467,6 +562,11 @@ impl Hospedada for Familia {
             m.compuerta.cerrar(0);
             let hechas = m.controlador.suspender();
             notas.push((m.id, format!("antes de dormir: {}", hechas.join("; "))));
+        }
+        if let Some(a) = &self.almacen
+            && !a.esperar(PLAZO_DISCO_MS)
+        {
+            eprintln!("buses: periferico: queda por guardar lo negado");
         }
         self.gestor.dormidos();
         for (id, n) in notas {
@@ -523,10 +623,13 @@ impl Hospedada for Familia {
     fn orden(&mut self, linea: &str, responder: Responder) {
         let (verbo, resto) = linea.split_once(char::is_whitespace).unwrap_or((linea, ""));
         let resto = resto.trim();
+        if self.cargando.is_some() && matches!(verbo, "" | "lista" | "negar" | "permitir") {
+            return self.retener(Retenido::Orden(String::from(linea), responder));
+        }
         let texto = match verbo {
             "" | "lista" => self.describir(),
-            "negar" => self.negar(resto, true),
-            "permitir" => self.negar(resto, false),
+            "negar" => return self.negar(resto, true, responder),
+            "permitir" => return self.negar(resto, false, responder),
             "cancelar" => match self.cancelar(resto, None) {
                 Ok(()) => String::from("cancelado"),
                 Err((_, texto)) => format!("error: {}", texto),
@@ -550,6 +653,11 @@ impl Hospedada for Familia {
         limite: Option<&[Clase]>,
         responder: Responder,
     ) -> Option<(Option<Canal>, Responder)> {
+        // Abrir o listar antes de saber lo negado daría lo que no se debe.
+        if self.cargando.is_some() && matches!(operacion, operacion::PERIFERICOS | operacion::ABRIR) {
+            self.retener(Retenido::Pedido(operacion, String::from(texto), canal, limite.map(<[Clase]>::to_vec), responder));
+            return None;
+        }
         match (operacion, canal) {
             (operacion::PERIFERICOS, _) => responder.dar(&self.lista(limite)),
             (operacion::ABRIR, Some(canal)) => self.abrir(texto, canal, limite, responder),

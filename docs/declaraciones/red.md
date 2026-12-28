@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/red
 depende_de: [comun, biblioteca, administrador, controlador, catalogo, aparatos, programas, llamadas, archivos-cliente]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045, D-059, D-061]
-errores: [E-045, E-046, E-055, E-056, E-057, E-058, E-085, E-086, E-125, E-126, E-127, E-128, E-129, E-130, E-136, E-138, E-139, E-202, E-212, E-288, E-420]
+errores: [E-045, E-046, E-055, E-056, E-057, E-058, E-085, E-086, E-125, E-126, E-127, E-128, E-129, E-130, E-136, E-138, E-139, E-202, E-212, E-288, E-420, E-430]
 zonas_protegidas:
   - ruta: usuario/red/src/protocolo.rs#formas
     huella: ""

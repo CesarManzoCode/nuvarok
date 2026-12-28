@@ -56,6 +56,10 @@ const TRAMAS_POR_TANDA: usize = 64;
 /// Lo que cabe en una contestación, con margen.
 const MAX_TEXTO: usize = 56 * 1024;
 const MAX_NOTAS: usize = 32;
+/// Cada cuánto se mira si ya llegó lo guardado.
+const MIRAR_LECTURA: i64 = SEGUNDO / 20;
+/// Lo que se espera al disco antes de dormir.
+const PLAZO_DISCO_MS: u64 = 1_000;
 
 /// Los módulos de controlador cargados en este proceso.
 static MODULOS: Modulos = Modulos::nuevos();
@@ -380,6 +384,9 @@ impl Servicio {
                 r.suspender(direccion);
             }
             self.gestor.dormidos();
+            if !self.guardadas.borrow().terminar(PLAZO_DISCO_MS) {
+                eprintln!("wifi: quedan redes por guardar");
+            }
             if let Some(o) = &self.energia {
                 o.confirmar();
             }
@@ -489,7 +496,16 @@ impl Servicio {
 
     fn almacen(&mut self, manijas: Vec<ManijaRecibida>) -> R<()> {
         let canal = canal_adjunto(manijas)?;
-        let r = self.guardadas.borrow_mut().abrir(archivos::Cliente::nuevo(canal));
+        let r = self.guardadas.borrow_mut().abrir(archivos_cliente::Cliente::nuevo(canal));
+        r.map_err(|t| Fallo::nuevo(Error::Hardware, t))
+    }
+
+    /// Cuando llega lo guardado, se aplica a lo que ya estaba en marcha.
+    fn estrenar_guardadas(&mut self) {
+        let Some(r) = self.guardadas.borrow_mut().estrenar() else { return };
+        if let Err(t) = r {
+            eprintln!("wifi: lo guardado no se usa: {}", t);
+        }
         // Lo que se dejó apagado se apaga, aunque ya hubiera encendido.
         let apagadas = self.guardadas.borrow().apagadas.clone();
         let ahorro = self.guardadas.borrow().ahorro;
@@ -516,7 +532,6 @@ impl Servicio {
         drop(g);
         self.apurar_solas();
         self.avisar(Aviso { tipo: aviso::GUARDADAS, ..Aviso::default() });
-        r.map_err(|t| Fallo::nuevo(Error::Hardware, t))
     }
 
     fn tarjetas(&self) -> Vec<Tarjeta> {
@@ -617,6 +632,8 @@ impl Atender for Servicio {
     fn peticion(&mut self, s: &mut Servidor, conexion: u64, op: u32, l: &mut Lector<'_>, manijas: Vec<ManijaRecibida>) -> R<Contestacion> {
         let ahora = monotonico();
         let mut e = Escritor::default();
+        // Solo se aplaza por lo que escriba esta petición.
+        drop(self.guardadas.borrow().por_contestar());
         match op {
             operacion::TARJETAS => poner_lista(&mut e, &self.tarjetas()),
             operacion::BUSCAR => self.radio(l)?.buscar(Motivo::Pedida, None, ahora).map_err(no_puede)?,
@@ -766,6 +783,12 @@ impl Atender for Servicio {
             }
             _ => return Err(Fallo::nuevo(Error::NoSoportado, format!("`wifi` no tiene la operación {}", op))),
         }
+        // Lo que mandó a guardar se contesta cuando está en su sitio.
+        if let Some((disco, anotado)) = self.guardadas.borrow().por_contestar() {
+            s.aplazar = Some(Box::new(move |contestar| {
+                disco.hacer(move |_| contestar(anotado.tomar().map_or(Ok(()), |t| Err(Fallo::nuevo(Error::Hardware, t)))));
+            }));
+        }
         Ok(e.into())
     }
 
@@ -816,6 +839,9 @@ impl Atender for Servicio {
 
     fn plazo(&self) -> Instante {
         let mut m = self.gestor.proximo_plazo();
+        if self.guardadas.borrow().cargando() {
+            m = m.min(monotonico().saturating_add(MIRAR_LECTURA));
+        }
         for r in self.puestos.iter().filter_map(|p| p.radio.as_ref()) {
             m = m.min(r.plazo());
             if self.red.is_some() && r.bocas.iter().any(|b| b.quiere.is_some() && b.ofrecida.is_none()) {
@@ -826,6 +852,7 @@ impl Atender for Servicio {
     }
 
     fn vuelta(&mut self, s: &mut Servidor) {
+        self.estrenar_guardadas();
         let ahora = monotonico();
         let cambios = self.gestor.vencer();
         self.aplicar(s, cambios);

@@ -7,15 +7,13 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use archivos::Cliente as Archivos;
-use bluetooth_pila::datos::Direccion;
+use archivos_cliente::Cliente as Archivos;
 
 use super::obex::{self, Armador, Paquete, cabecera, codigo};
 use super::xml;
-use crate::perfil::Contexto;
 
 /// El teléfono suele preguntar a su dueño antes de aceptar.
-const PLAZO: i64 = 60_000_000_000;
+pub const PLAZO: i64 = 60_000_000_000;
 /// Lo que se guarda de un listado como mucho.
 const MAX_LISTADO: usize = 256 * 1024;
 
@@ -76,21 +74,21 @@ struct Abierto {
     total: u64,
 }
 
+/// Lo que una tarea del disco puede usar y lo que deja para mandar.
+pub struct Efectos<'a> {
+    pub archivos: &'a Archivos,
+    pub paquetes: Vec<Vec<u8>>,
+}
+
+/// Vive en el hilo de su disco; el servicio solo ve lo que le informa.
 pub struct Trabajo {
-    pub servicio: Servicio,
-    /// Canal de RFCOMM del otro, y si ya se pidió abrirlo.
-    pub canal: u8,
-    pub pedido: bool,
-    pub dlci: Option<u8>,
     armador: Armador,
     ops: VecDeque<Op>,
     actual: Option<Op>,
-    archivos: Archivos,
     conexion: Option<[u8; 4]>,
     maximo: usize,
     pub texto: String,
     pub terminado: bool,
-    plazo: i64,
     fichero: Option<Abierto>,
     memoria: Vec<u8>,
     resultado: Vec<String>,
@@ -227,21 +225,15 @@ impl Tarea<'_> {
 }
 
 impl Trabajo {
-    pub fn nuevo(tarea: &Tarea, archivos: Archivos, ahora: i64) -> Result<Trabajo, String> {
+    pub fn nuevo(tarea: &Tarea) -> Result<Trabajo, String> {
         Ok(Trabajo {
-            servicio: tarea.servicio(),
-            canal: 0,
-            pedido: false,
-            dlci: None,
             armador: Armador::default(),
             ops: tarea.ops()?,
             actual: None,
-            archivos,
             conexion: None,
             maximo: obex::MINIMO,
             texto: String::from("conectando…"),
             terminado: false,
-            plazo: ahora.saturating_add(PLAZO),
             fichero: None,
             memoria: Vec::new(),
             resultado: Vec::new(),
@@ -249,21 +241,17 @@ impl Trabajo {
         })
     }
 
-    pub fn plazo(&self) -> Option<i64> {
-        (!self.terminado).then_some(self.plazo)
-    }
-
-    /// Cierra lo local y el canal. Con `fallo`, se borra lo que quedó a medias.
-    fn acabar(&mut self, ctx: &mut Contexto, d: Direccion, fallo: Option<String>) {
+    /// Cierra lo local. Con `fallo`, se borra lo que quedó a medias.
+    fn acabar(&mut self, ef: &mut Efectos, fallo: Option<String>) {
         if self.terminado {
             return;
         }
         self.terminado = true;
         if let Some(f) = self.fichero.take() {
-            let _ = self.archivos.cerrar(f.manija);
+            let _ = ef.archivos.cerrar(f.manija);
             // Lo que se estaba bajando no sirve a medias.
             if fallo.is_some() && matches!(self.actual, Some(Op::Traer { .. })) {
-                let _ = self.archivos.borrar(&f.ruta);
+                let _ = ef.archivos.borrar(&f.ruta);
             }
         }
         if let Some(t) = fallo {
@@ -273,21 +261,14 @@ impl Trabajo {
             self.resultado.push(String::from("hecho"));
         }
         self.texto = self.resultado.join("\n");
-        if let Some(dlci) = self.dlci {
-            ctx.pila.rfcomm_cerrar(d, dlci, ctx.ahora);
-        }
     }
 
-    pub fn fallar(&mut self, ctx: &mut Contexto, d: Direccion, texto: &str) {
-        self.acabar(ctx, d, Some(String::from(texto)));
+    pub fn fallar(&mut self, ef: &mut Efectos, texto: &str) {
+        self.acabar(ef, Some(String::from(texto)));
     }
 
-    fn enviar(&mut self, ctx: &mut Contexto, d: Direccion, paquete: Vec<u8>) {
-        self.plazo = ctx.ahora.saturating_add(PLAZO);
-        let Some(dlci) = self.dlci else { return };
-        if let Err(t) = ctx.pila.rfcomm_enviar(d, dlci, &paquete, ctx.ahora) {
-            self.fallar(ctx, d, t);
-        }
+    fn enviar(&mut self, ef: &mut Efectos, paquete: Vec<u8>) {
+        ef.paquetes.push(paquete);
     }
 
     /// Un paquete con el identificador de conexión delante, si lo hay.
@@ -300,12 +281,12 @@ impl Trabajo {
     }
 
     /// Empieza la siguiente operación.
-    fn siguiente(&mut self, ctx: &mut Contexto, d: Direccion) {
+    fn siguiente(&mut self, ef: &mut Efectos) {
         self.actual = self.ops.pop_front();
         self.decimo = 0;
         self.memoria.clear();
         let Some(op) = &self.actual else {
-            self.acabar(ctx, d, None);
+            self.acabar(ef, None);
             return;
         };
         let paquete = match op {
@@ -339,18 +320,18 @@ impl Trabajo {
             Op::Desconectar => self.paquete(codigo::DESCONECTAR).cerrar(),
             Op::Poner { local, .. } => {
                 let local = local.clone();
-                match self.abrir_local(&local) {
-                    Ok(()) => self.trozo(ctx, d, true),
-                    Err(t) => self.fallar(ctx, d, &t),
+                match self.abrir_local(ef, &local) {
+                    Ok(()) => self.trozo(ef, true),
+                    Err(t) => self.fallar(ef, &t),
                 }
                 return;
             }
         };
-        self.enviar(ctx, d, paquete);
+        self.enviar(ef, paquete);
     }
 
-    fn abrir_local(&mut self, ruta: &str) -> Result<(), String> {
-        let a = self.archivos.abrir_lectura(ruta).map_err(|e| format!("{ruta}: {e}"))?;
+    fn abrir_local(&mut self, ef: &mut Efectos, ruta: &str) -> Result<(), String> {
+        let a = ef.archivos.abrir_lectura(ruta).map_err(|e| format!("{ruta}: {e}"))?;
         let abierto = Abierto { manija: a.numero(), ruta: String::from(ruta), posicion: 0, total: a.atributos.tamano };
         core::mem::forget(a);
         self.fichero = Some(abierto);
@@ -358,7 +339,7 @@ impl Trabajo {
     }
 
     /// Manda el siguiente trozo del archivo.
-    fn trozo(&mut self, ctx: &mut Contexto, d: Direccion, primero: bool) {
+    fn trozo(&mut self, ef: &mut Efectos, primero: bool) {
         let (Some(f), Some(Op::Poner { nombre, .. })) = (&self.fichero, &self.actual) else { return };
         let (manija, posicion, total) = (f.manija, f.posicion, f.total);
         let mut p = self.paquete(codigo::PONER);
@@ -368,11 +349,11 @@ impl Trabajo {
         let cabe = self.maximo.saturating_sub(p.len() + 3).max(1);
         let mut datos = Vec::new();
         datos.resize(usize::try_from(total.saturating_sub(posicion)).map_or(cabe, |r| r.min(cabe)), 0);
-        let leidos = match self.archivos.prestar(manija).leer_en(posicion, &mut datos) {
+        let leidos = match ef.archivos.prestar(manija).leer_en(posicion, &mut datos) {
             Ok(n) => n,
             Err(e) => {
                 let t = e.to_string();
-                return self.fallar(ctx, d, &t);
+                return self.fallar(ef, &t);
             }
         };
         datos.truncate(leidos);
@@ -388,7 +369,7 @@ impl Trabajo {
             f.posicion = posicion.saturating_add(leidos as u64);
         }
         self.progreso("enviando", &nombre, posicion, total);
-        self.enviar(ctx, d, bytes);
+        self.enviar(ef, bytes);
     }
 
     fn progreso(&mut self, que: &str, nombre: &str, hecho: u64, total: u64) {
@@ -404,24 +385,22 @@ impl Trabajo {
     }
 
     /// El canal RFCOMM quedó abierto.
-    pub fn abierto(&mut self, ctx: &mut Contexto, d: Direccion, dlci: u8) {
-        self.dlci = Some(dlci);
-        self.siguiente(ctx, d);
+    pub fn abierto(&mut self, ef: &mut Efectos) {
+        self.siguiente(ef);
     }
 
-    pub fn datos(&mut self, ctx: &mut Contexto, d: Direccion, datos: &[u8]) {
+    pub fn datos(&mut self, ef: &mut Efectos, datos: &[u8]) {
         self.armador.agregar(datos);
         while !self.terminado {
             match self.armador.siguiente() {
-                Ok(Some((c, cuerpo))) => self.respuesta(ctx, d, c, &cuerpo),
+                Ok(Some((c, cuerpo))) => self.respuesta(ef, c, &cuerpo),
                 Ok(None) => break,
-                Err(t) => self.fallar(ctx, d, t),
+                Err(t) => self.fallar(ef, t),
             }
         }
     }
 
-    fn respuesta(&mut self, ctx: &mut Contexto, d: Direccion, c: u8, cuerpo: &[u8]) {
-        self.plazo = ctx.ahora.saturating_add(PLAZO);
+    fn respuesta(&mut self, ef: &mut Efectos, c: u8, cuerpo: &[u8]) {
         let fallo = |que: &str| {
             let motivo = match c {
                 0xc1 => "pide autenticación",
@@ -436,61 +415,61 @@ impl Trabajo {
             Some(Op::Conectar(_)) => {
                 let (true, Some((fijos, cabeceras))) = (c == codigo::BIEN, cuerpo.split_first_chunk::<4>()) else {
                     let t = fallo("conectar");
-                    return self.fallar(ctx, d, &t);
+                    return self.fallar(ef, &t);
                 };
                 self.maximo = usize::from(u16::from_be_bytes([fijos[2], fijos[3]])).clamp(obex::MINIMO, obex::MAXIMO);
                 self.conexion = obex::buscar(cabeceras, cabecera::CONEXION).and_then(|v| v.try_into().ok());
-                self.siguiente(ctx, d);
+                self.siguiente(ef);
             }
             Some(Op::Poner { nombre, .. }) => {
                 let enviado = self.fichero.as_ref().is_some_and(|f| f.posicion >= f.total);
                 match c {
-                    codigo::CONTINUA if !enviado => self.trozo(ctx, d, false),
+                    codigo::CONTINUA if !enviado => self.trozo(ef, false),
                     codigo::BIEN => {
                         self.resultado.push(format!("enviado {nombre}"));
                         if let Some(f) = self.fichero.take() {
-                            let _ = self.archivos.cerrar(f.manija);
+                            let _ = ef.archivos.cerrar(f.manija);
                         }
-                        self.siguiente(ctx, d);
+                        self.siguiente(ef);
                     }
                     _ => {
                         let t = fallo(nombre);
-                        self.fallar(ctx, d, &t);
+                        self.fallar(ef, &t);
                     }
                 }
             }
             Some(Op::Traer { .. }) => {
                 if c != codigo::BIEN && c != codigo::CONTINUA {
                     let t = fallo("traer");
-                    return self.fallar(ctx, d, &t);
+                    return self.fallar(ef, &t);
                 }
-                if let Err(t) = self.recibido(cuerpo) {
-                    return self.fallar(ctx, d, &t);
+                if let Err(t) = self.recibido(ef, cuerpo) {
+                    return self.fallar(ef, &t);
                 }
                 if c == codigo::CONTINUA {
                     let p = self.paquete(codigo::TRAER | codigo::FINAL).cerrar();
-                    self.enviar(ctx, d, p);
+                    self.enviar(ef, p);
                 } else {
-                    if let Err(t) = self.completo() {
-                        return self.fallar(ctx, d, &t);
+                    if let Err(t) = self.completo(ef) {
+                        return self.fallar(ef, &t);
                     }
-                    self.siguiente(ctx, d);
+                    self.siguiente(ef);
                 }
             }
-            Some(Op::Desconectar) => self.siguiente(ctx, d),
+            Some(Op::Desconectar) => self.siguiente(ef),
             Some(_) => {
                 if c != codigo::BIEN {
                     let t = fallo("la carpeta o el archivo del aparato");
-                    return self.fallar(ctx, d, &t);
+                    return self.fallar(ef, &t);
                 }
-                self.siguiente(ctx, d);
+                self.siguiente(ef);
             }
             None => {}
         }
     }
 
     /// Los datos de una respuesta de GET.
-    fn recibido(&mut self, cuerpo: &[u8]) -> Result<(), String> {
+    fn recibido(&mut self, ef: &mut Efectos, cuerpo: &[u8]) -> Result<(), String> {
         let total = obex::buscar(cuerpo, cabecera::LARGO).and_then(|v| <[u8; 4]>::try_from(v).ok()).map(u32::from_be_bytes);
         if let Some(t) = total
             && let Some(f) = &mut self.fichero
@@ -508,14 +487,14 @@ impl Trabajo {
                 }
                 Some(Op::Traer { destino: Destino::Archivo(ruta, pisar), .. }) => {
                     if self.fichero.is_none() {
-                        let a = if *pisar { self.archivos.crear(ruta, 0o600) } else { self.archivos.crear_nuevo(ruta, 0o600) };
+                        let a = if *pisar { ef.archivos.crear(ruta, 0o600) } else { ef.archivos.crear_nuevo(ruta, 0o600) };
                         let a = a.map_err(|e| format!("{ruta}: {e}"))?;
                         let abierto = Abierto { manija: a.numero(), ruta: ruta.clone(), posicion: 0, total: total.map_or(0, u64::from) };
                         core::mem::forget(a);
                         self.fichero = Some(abierto);
                     }
                     let Some(f) = &mut self.fichero else { continue };
-                    let n = self.archivos.prestar(f.manija).escribir_en(f.posicion, datos).map_err(|e| format!("{}: {e}", f.ruta))?;
+                    let n = ef.archivos.prestar(f.manija).escribir_en(f.posicion, datos).map_err(|e| format!("{}: {e}", f.ruta))?;
                     if n != datos.len() {
                         return Err(format!("{}: no se escribió entero (¿disco lleno?)", f.ruta));
                     }
@@ -530,7 +509,7 @@ impl Trabajo {
     }
 
     /// Terminó un GET.
-    fn completo(&mut self) -> Result<(), String> {
+    fn completo(&mut self, ef: &mut Efectos) -> Result<(), String> {
         match &self.actual {
             Some(Op::Traer { destino: Destino::Memoria(que), .. }) => {
                 let texto = String::from_utf8_lossy(&self.memoria);
@@ -565,17 +544,11 @@ impl Trabajo {
             }
             Some(Op::Traer { destino: Destino::Archivo(ruta, _), .. }) => {
                 let Some(f) = self.fichero.take() else { return Err(format!("{ruta}: el aparato no mandó nada")) };
-                let _ = self.archivos.cerrar(f.manija);
+                let _ = ef.archivos.cerrar(f.manija);
                 self.resultado.push(format!("guardado {} ({} bytes)", f.ruta, f.posicion));
             }
             _ => {}
         }
         Ok(())
-    }
-
-    pub fn tic(&mut self, ctx: &mut Contexto, d: Direccion) {
-        if !self.terminado && ctx.ahora >= self.plazo {
-            self.fallar(ctx, d, "el aparato no contestó a tiempo");
-        }
     }
 }

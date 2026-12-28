@@ -7,7 +7,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use archivos::Cliente as Archivos;
+use archivos_cliente::Cliente as Archivos;
 use comun::archivos::{ErrorArchivos, TipoNodo};
 
 use super::obex::{self, Armador, Paquete, cabecera, codigo};
@@ -18,7 +18,7 @@ pub const CANAL_ARCHIVOS: u8 = 10;
 
 const FTP: [u8; 16] = [0xf9, 0xec, 0x7b, 0xc4, 0x95, 0x3c, 0x11, 0xd2, 0x98, 0x4e, 0x52, 0x54, 0x00, 0xdc, 0x9e, 0x09];
 /// Sin nada del otro durante este tiempo, una transferencia a medias se deja.
-const PLAZO: i64 = 60_000_000_000;
+pub const PLAZO: i64 = 60_000_000_000;
 
 struct Abierto {
     manija: u32,
@@ -44,8 +44,6 @@ pub struct Sesion {
     tipo: Vec<u8>,
     entrada: Option<Abierto>,
     salida: Option<Salida>,
-    /// Con algo a medias, hasta cuándo se espera.
-    pub plazo: Option<i64>,
 }
 
 impl Sesion {
@@ -60,14 +58,13 @@ impl Sesion {
             tipo: Vec::new(),
             entrada: None,
             salida: None,
-            plazo: None,
         }
     }
 }
 
+/// Vive en el hilo de su disco: la conexión con `archivos` la trae cada tarea.
 pub struct Recepcion {
     pub carpeta: String,
-    pub archivos: Archivos,
     pub sesiones: BTreeMap<u8, Sesion>,
     /// Las últimas cosas que pasaron, para quien sigue la recepción.
     hechos: Vec<String>,
@@ -78,12 +75,22 @@ fn solo(c: u8) -> Vec<u8> {
 }
 
 impl Recepcion {
-    pub fn nueva(carpeta: String, archivos: Archivos) -> Result<Recepcion, String> {
-        let a = archivos.atributos(&carpeta).map_err(|e| format!("{carpeta}: {e}"))?;
+    pub fn nueva(carpeta: String) -> Recepcion {
+        Recepcion { carpeta, sesiones: BTreeMap::new(), hechos: Vec::new() }
+    }
+
+    pub fn comprobar(&self, archivos: &Archivos) -> Result<(), String> {
+        let carpeta = &self.carpeta;
+        let a = archivos.atributos(carpeta).map_err(|e| format!("{carpeta}: {e}"))?;
         if a.tipo != TipoNodo::Directorio {
             return Err(format!("{carpeta} no es una carpeta"));
         }
-        Ok(Recepcion { carpeta, archivos, sesiones: BTreeMap::new(), hechos: Vec::new() })
+        Ok(())
+    }
+
+    /// Alguna sesión tiene algo a medias.
+    pub fn a_medias(&self, dlci: u8) -> bool {
+        self.sesiones.get(&dlci).is_some_and(|s| s.entrada.is_some() || s.salida.is_some())
     }
 
     fn contar(&mut self, texto: String) {
@@ -98,47 +105,45 @@ impl Recepcion {
     }
 
     /// Deja una sesión: lo que estaba a medias de llegar se borra.
-    pub fn cerrar_sesion(&mut self, dlci: u8) {
+    pub fn cerrar_sesion(&mut self, archivos: &Archivos, dlci: u8) {
         let Some(mut s) = self.sesiones.remove(&dlci) else { return };
-        self.soltar(&mut s);
+        self.soltar(archivos, &mut s);
     }
 
-    pub fn cerrar_todo(&mut self) {
+    pub fn cerrar_todo(&mut self, archivos: &Archivos) {
         let dlcis: Vec<u8> = self.sesiones.keys().copied().collect();
         for d in dlcis {
-            self.cerrar_sesion(d);
+            self.cerrar_sesion(archivos, d);
         }
     }
 
-    fn soltar(&mut self, s: &mut Sesion) {
+    fn soltar(&mut self, archivos: &Archivos, s: &mut Sesion) {
         if let Some(a) = s.entrada.take() {
-            let _ = self.archivos.cerrar(a.manija);
-            let _ = self.archivos.borrar(&a.ruta);
+            let _ = archivos.cerrar(a.manija);
+            let _ = archivos.borrar(&a.ruta);
             self.contar(format!("quedó a medias y se borró: {}", a.ruta));
         }
         if let Some(Salida::Fichero(a)) = s.salida.take() {
-            let _ = self.archivos.cerrar(a.manija);
+            let _ = archivos.cerrar(a.manija);
         }
         s.nombre.clear();
         s.tipo.clear();
-        s.plazo = None;
     }
 
     /// Lo que llega por una sesión: las respuestas que hay que mandar.
-    pub fn datos(&mut self, dlci: u8, datos: &[u8], ahora: i64) -> Result<Vec<Vec<u8>>, &'static str> {
+    pub fn datos(&mut self, archivos: &Archivos, dlci: u8, datos: &[u8]) -> Result<Vec<Vec<u8>>, &'static str> {
         let Some(mut s) = self.sesiones.remove(&dlci) else { return Ok(Vec::new()) };
         s.armador.agregar(datos);
         let mut respuestas = Vec::new();
         let resultado = loop {
             match s.armador.siguiente() {
-                Ok(Some((c, cuerpo))) => respuestas.push(self.paquete(&mut s, c, &cuerpo)),
+                Ok(Some((c, cuerpo))) => respuestas.push(self.paquete(archivos, &mut s, c, &cuerpo)),
                 Ok(None) => break Ok(()),
                 Err(t) => break Err(t),
             }
         };
-        s.plazo = (s.entrada.is_some() || s.salida.is_some()).then(|| ahora.saturating_add(PLAZO));
         if let Err(t) = resultado {
-            self.soltar(&mut s);
+            self.soltar(archivos, &mut s);
             self.sesiones.insert(dlci, s);
             return Err(t);
         }
@@ -146,26 +151,26 @@ impl Recepcion {
         Ok(respuestas)
     }
 
-    fn paquete(&mut self, s: &mut Sesion, c: u8, cuerpo: &[u8]) -> Vec<u8> {
+    fn paquete(&mut self, archivos: &Archivos, s: &mut Sesion, c: u8, cuerpo: &[u8]) -> Vec<u8> {
         let fin = c & codigo::FINAL != 0;
         match c {
-            codigo::CONECTAR => self.conectar(s, cuerpo),
+            codigo::CONECTAR => self.conectar(archivos, s, cuerpo),
             codigo::DESCONECTAR => {
-                self.soltar(s);
+                self.soltar(archivos, s);
                 s.conectado = false;
                 solo(codigo::BIEN)
             }
             codigo::ABORTAR => {
-                self.soltar(s);
+                self.soltar(archivos, s);
                 solo(codigo::BIEN)
             }
             // FTP exige la conexión; empujar un objeto, no.
             _ if s.ftp && !s.conectado => solo(codigo::PROHIBIDO),
-            codigo::RUTA if s.ftp => self.cambiar_ruta(s, cuerpo),
-            _ if c & !codigo::FINAL == codigo::PONER => match self.poner(s, cuerpo, fin) {
+            codigo::RUTA if s.ftp => self.cambiar_ruta(archivos, s, cuerpo),
+            _ if c & !codigo::FINAL == codigo::PONER => match self.poner(archivos, s, cuerpo, fin) {
                 Ok(c) => solo(c),
                 Err((c, t)) => {
-                    self.soltar(s);
+                    self.soltar(archivos, s);
                     self.contar(t);
                     solo(c)
                 }
@@ -175,10 +180,10 @@ impl Recepcion {
                 if !s.ftp {
                     return solo(codigo::NO_ENCONTRADO);
                 }
-                match self.traer(s, cuerpo, fin) {
+                match self.traer(archivos, s, cuerpo, fin) {
                     Ok(r) => r,
                     Err((c, t)) => {
-                        self.soltar(s);
+                        self.soltar(archivos, s);
                         self.contar(t);
                         solo(c)
                     }
@@ -188,12 +193,12 @@ impl Recepcion {
         }
     }
 
-    fn conectar(&mut self, s: &mut Sesion, cuerpo: &[u8]) -> Vec<u8> {
+    fn conectar(&mut self, archivos: &Archivos, s: &mut Sesion, cuerpo: &[u8]) -> Vec<u8> {
         let Some((fijos, cabeceras)) = cuerpo.split_first_chunk::<4>() else { return solo(codigo::MAL_PEDIDO) };
         if s.ftp && obex::buscar(cabeceras, cabecera::DESTINO) != Some(&FTP[..]) {
             return solo(codigo::PROHIBIDO);
         }
-        self.soltar(s);
+        self.soltar(archivos, s);
         s.maximo = usize::from(u16::from_be_bytes([fijos[2], fijos[3]])).clamp(obex::MINIMO, obex::MAXIMO);
         s.conectado = true;
         s.ruta.clear();
@@ -216,15 +221,15 @@ impl Recepcion {
     }
 
     /// El tipo de lo que hay en una ruta, sin seguir enlaces.
-    fn tipo(&self, ruta: &str) -> Result<Option<(TipoNodo, u64)>, String> {
-        match self.archivos.atributos_sin_seguir(ruta) {
+    fn tipo(&self, archivos: &Archivos, ruta: &str) -> Result<Option<(TipoNodo, u64)>, String> {
+        match archivos.atributos_sin_seguir(ruta) {
             Ok(a) => Ok(Some((a.tipo, a.tamano))),
             Err(e) if e.archivos() == Some(ErrorArchivos::NoExiste) => Ok(None),
             Err(e) => Err(format!("{ruta}: {e}")),
         }
     }
 
-    fn cambiar_ruta(&mut self, s: &mut Sesion, cuerpo: &[u8]) -> Vec<u8> {
+    fn cambiar_ruta(&mut self, archivos: &Archivos, s: &mut Sesion, cuerpo: &[u8]) -> Vec<u8> {
         let Some((&[banderas, _], cabeceras)) = cuerpo.split_first_chunk::<2>() else { return solo(codigo::MAL_PEDIDO) };
         let nombre = obex::buscar(cabeceras, cabecera::NOMBRE).map(obex::texto);
         // Bit 0: subir un nivel antes; bit 1: no crear.
@@ -244,9 +249,9 @@ impl Recepcion {
         };
         let Some(nombre) = obex::nombre_seguro(&nombre) else { return solo(codigo::PROHIBIDO) };
         let destino = self.local(&s.ruta, Some(nombre));
-        let c = match self.tipo(&destino) {
+        let c = match self.tipo(archivos, &destino) {
             Ok(Some((TipoNodo::Directorio, _))) => codigo::BIEN,
-            Ok(None) if banderas & 2 == 0 => match self.archivos.crear_directorio(&destino, 0o700) {
+            Ok(None) if banderas & 2 == 0 => match archivos.crear_directorio(&destino, 0o700) {
                 Ok(()) => codigo::BIEN,
                 Err(e) => {
                     self.contar(format!("{destino}: {e}"));
@@ -268,7 +273,7 @@ impl Recepcion {
 
     /// Crea el archivo de algo que llega. Con OPP nunca se pisa lo que hay: se
     /// le pone un número; con FTP se reemplaza, como pide quien sube.
-    fn crear(&mut self, s: &Sesion, nombre: &str, total: u64) -> Result<Abierto, (u8, String)> {
+    fn crear(&mut self, archivos: &Archivos, s: &Sesion, nombre: &str, total: u64) -> Result<Abierto, (u8, String)> {
         let (base, extension) = match nombre.rfind('.') {
             Some(i) if i > 0 => nombre.split_at(i),
             _ => (nombre, ""),
@@ -277,13 +282,13 @@ impl Recepcion {
             let propio = if n == 1 { String::from(nombre) } else { format!("{base} ({n}){extension}") };
             let ruta = self.local(&s.ruta, Some(&propio));
             let creado = if s.ftp {
-                match self.tipo(&ruta) {
-                    Ok(None | Some((TipoNodo::Archivo, _))) => self.archivos.crear(&ruta, 0o600),
+                match self.tipo(archivos, &ruta) {
+                    Ok(None | Some((TipoNodo::Archivo, _))) => archivos.crear(&ruta, 0o600),
                     Ok(Some(_)) => return Err((codigo::PROHIBIDO, format!("{ruta}: ahí no se escribe"))),
                     Err(t) => return Err((codigo::FALLO_PROPIO, t)),
                 }
             } else {
-                self.archivos.crear_nuevo(&ruta, 0o600)
+                archivos.crear_nuevo(&ruta, 0o600)
             };
             match creado {
                 Ok(a) => {
@@ -298,7 +303,7 @@ impl Recepcion {
         Err((codigo::FALLO_PROPIO, format!("{nombre}: ya hay demasiados con ese nombre")))
     }
 
-    fn poner(&mut self, s: &mut Sesion, cuerpo: &[u8], fin: bool) -> Result<u8, (u8, String)> {
+    fn poner(&mut self, archivos: &Archivos, s: &mut Sesion, cuerpo: &[u8], fin: bool) -> Result<u8, (u8, String)> {
         let trozos = || obex::cabeceras(cuerpo).filter(|(i, _)| *i == cabecera::CUERPO || *i == cabecera::FIN_DE_CUERPO);
         if s.entrada.is_none() {
             let nombre = obex::buscar(cuerpo, cabecera::NOMBRE).map(obex::texto);
@@ -316,9 +321,9 @@ impl Recepcion {
                     return Err((codigo::PROHIBIDO, String::from("quiso borrar algo al empujar")));
                 }
                 let ruta = self.local(&s.ruta, Some(corto));
-                let hecho = match self.tipo(&ruta) {
-                    Ok(Some((TipoNodo::Directorio, _))) => self.archivos.quitar_directorio(&ruta),
-                    Ok(Some(_)) => self.archivos.borrar(&ruta),
+                let hecho = match self.tipo(archivos, &ruta) {
+                    Ok(Some((TipoNodo::Directorio, _))) => archivos.quitar_directorio(&ruta),
+                    Ok(Some(_)) => archivos.borrar(&ruta),
                     Ok(None) => return Err((codigo::NO_ENCONTRADO, format!("{ruta}: no existe"))),
                     Err(t) => return Err((codigo::FALLO_PROPIO, t)),
                 };
@@ -327,11 +332,11 @@ impl Recepcion {
                 return Ok(codigo::BIEN);
             }
             let total = obex::buscar(cuerpo, cabecera::LARGO).and_then(|v| <[u8; 4]>::try_from(v).ok());
-            s.entrada = Some(self.crear(s, corto, total.map_or(0, |v| u32::from_be_bytes(v).into()))?);
+            s.entrada = Some(self.crear(archivos, s, corto, total.map_or(0, |v| u32::from_be_bytes(v).into()))?);
         }
         let Some(a) = &mut s.entrada else { return Ok(codigo::FALLO_PROPIO) };
         for (_, datos) in trozos() {
-            let manija = self.archivos.prestar(a.manija);
+            let manija = archivos.prestar(a.manija);
             let n = manija.escribir_en(a.posicion, datos).map_err(|e| (codigo::FALLO_PROPIO, format!("{}: {e}", a.ruta)))?;
             if n != datos.len() {
                 return Err((codigo::FALLO_PROPIO, format!("{}: no se escribió entero (¿disco lleno?)", a.ruta)));
@@ -353,7 +358,7 @@ impl Recepcion {
             return Ok(codigo::CONTINUA);
         }
         if let Some(a) = s.entrada.take() {
-            self.archivos.cerrar(a.manija).map_err(|e| (codigo::FALLO_PROPIO, format!("{}: {e}", a.ruta)))?;
+            archivos.cerrar(a.manija).map_err(|e| (codigo::FALLO_PROPIO, format!("{}: {e}", a.ruta)))?;
             if self.hechos.last().is_some_and(|h| h.starts_with("recibiendo ")) {
                 self.hechos.pop();
             }
@@ -362,9 +367,9 @@ impl Recepcion {
         Ok(codigo::BIEN)
     }
 
-    fn listado(&mut self, ruta: &[String]) -> Result<Vec<u8>, String> {
+    fn listado(&mut self, archivos: &Archivos, ruta: &[String]) -> Result<Vec<u8>, String> {
         let carpeta = self.local(ruta, None);
-        let entradas = self.archivos.directorio(&carpeta).map_err(|e| format!("{carpeta}: {e}"))?;
+        let entradas = archivos.directorio(&carpeta).map_err(|e| format!("{carpeta}: {e}"))?;
         let mut t = String::from(
             "<?xml version=\"1.0\"?>\n<!DOCTYPE folder-listing SYSTEM \"obex-folder-listing.dtd\">\n<folder-listing version=\"1.0\">\n",
         );
@@ -379,7 +384,7 @@ impl Recepcion {
             match e.tipo {
                 TipoNodo::Directorio => t.push_str(&format!("<folder name=\"{}\"/>\n", xml::escapar(nombre))),
                 TipoNodo::Archivo => {
-                    let tamano = self.tipo(&format!("{carpeta}/{nombre}"))?.map_or(0, |(_, n)| n);
+                    let tamano = self.tipo(archivos, &format!("{carpeta}/{nombre}"))?.map_or(0, |(_, n)| n);
                     t.push_str(&format!("<file name=\"{}\" size=\"{tamano}\"/>\n", xml::escapar(nombre)));
                 }
                 _ => {}
@@ -389,7 +394,7 @@ impl Recepcion {
         Ok(t.into_bytes())
     }
 
-    fn preparar(&mut self, s: &Sesion) -> Result<Salida, (u8, String)> {
+    fn preparar(&mut self, archivos: &Archivos, s: &Sesion) -> Result<Salida, (u8, String)> {
         let nombre = match s.nombre.as_str() {
             "" => None,
             n => Some(obex::nombre_seguro(n).ok_or_else(|| (codigo::PROHIBIDO, format!("«{n}» no es un nombre válido")))?),
@@ -398,27 +403,27 @@ impl Recepcion {
             let mut ruta = s.ruta.clone();
             if let Some(n) = nombre {
                 let destino = self.local(&ruta, Some(n));
-                if !matches!(self.tipo(&destino), Ok(Some((TipoNodo::Directorio, _)))) {
+                if !matches!(self.tipo(archivos, &destino), Ok(Some((TipoNodo::Directorio, _)))) {
                     return Err((codigo::NO_ENCONTRADO, format!("{destino}: no es una carpeta")));
                 }
                 ruta.push(n.to_string());
             }
-            return Ok(Salida::Memoria(self.listado(&ruta).map_err(|t| (codigo::FALLO_PROPIO, t))?, 0));
+            return Ok(Salida::Memoria(self.listado(archivos, &ruta).map_err(|t| (codigo::FALLO_PROPIO, t))?, 0));
         }
         let nombre = nombre.ok_or_else(|| (codigo::MAL_PEDIDO, String::from("pidió un archivo sin nombre")))?;
         let ruta = self.local(&s.ruta, Some(nombre));
-        let total = match self.tipo(&ruta) {
+        let total = match self.tipo(archivos, &ruta) {
             Ok(Some((TipoNodo::Archivo, n))) => n,
             Ok(_) => return Err((codigo::NO_ENCONTRADO, format!("{ruta}: no es un archivo"))),
             Err(t) => return Err((codigo::FALLO_PROPIO, t)),
         };
-        let a = self.archivos.abrir_lectura(&ruta).map_err(|e| (codigo::PROHIBIDO, format!("{ruta}: {e}")))?;
+        let a = archivos.abrir_lectura(&ruta).map_err(|e| (codigo::PROHIBIDO, format!("{ruta}: {e}")))?;
         let abierto = Abierto { manija: a.numero(), ruta: ruta.clone(), posicion: 0, total };
         core::mem::forget(a);
         Ok(Salida::Fichero(abierto))
     }
 
-    fn traer(&mut self, s: &mut Sesion, cuerpo: &[u8], fin: bool) -> Result<Vec<u8>, (u8, String)> {
+    fn traer(&mut self, archivos: &Archivos, s: &mut Sesion, cuerpo: &[u8], fin: bool) -> Result<Vec<u8>, (u8, String)> {
         if let Some(n) = obex::buscar(cuerpo, cabecera::NOMBRE) {
             s.nombre = obex::texto(n);
         }
@@ -430,7 +435,7 @@ impl Recepcion {
         }
         let primero = s.salida.is_none();
         if primero {
-            s.salida = Some(self.preparar(s)?);
+            s.salida = Some(self.preparar(archivos, s)?);
         }
         // Tras la cabecera del paquete y la del cuerpo.
         let cabe = s.maximo.saturating_sub(16).max(1);
@@ -444,7 +449,7 @@ impl Recepcion {
             Some(Salida::Fichero(a)) => {
                 let mut datos = Vec::new();
                 datos.resize(usize::try_from(a.total.saturating_sub(a.posicion)).map_or(cabe, |r| r.min(cabe)), 0);
-                let manija = self.archivos.prestar(a.manija);
+                let manija = archivos.prestar(a.manija);
                 let n = manija.leer_en(a.posicion, &mut datos).map_err(|e| (codigo::FALLO_PROPIO, format!("{}: {e}", a.ruta)))?;
                 datos.truncate(n);
                 a.posicion = a.posicion.saturating_add(n as u64);
@@ -461,7 +466,7 @@ impl Recepcion {
         let respuesta = p.bytes(if ultimo { cabecera::FIN_DE_CUERPO } else { cabecera::CUERPO }, &datos).cerrar();
         if ultimo {
             if let Some(Salida::Fichero(a)) = s.salida.take() {
-                let _ = self.archivos.cerrar(a.manija);
+                let _ = archivos.cerrar(a.manija);
                 self.contar(format!("se llevó {}", a.ruta));
             }
             s.salida = None;

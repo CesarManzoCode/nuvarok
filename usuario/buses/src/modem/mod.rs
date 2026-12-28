@@ -46,6 +46,8 @@ use nucleo::{CLAVE_COLA, Nucleo, Parte};
 const APAGADO: &str = "los módems no están en marcha: la consola dice por qué";
 const PLAZO_ENERGIA_MS: u64 = 20_000;
 const PLAZO_ESTADO_MS: u64 = 2_000;
+/// Lo que se espera al disco antes de dormir.
+const PLAZO_DISCO_MS: u64 = 1_000;
 /// Lo que se espera a que aparezcan las demás funciones de un aparato.
 const JUNTAR_NS: i64 = 700_000_000;
 
@@ -69,6 +71,8 @@ enum Pedido {
     Conectar(Canal, bool, Option<u32>),
     Revocar(u32),
     Almacen(Canal),
+    /// Lo que había guardado.
+    Leido(Result<Guardado, String>),
 }
 
 impl Pedido {
@@ -79,7 +83,7 @@ impl Pedido {
             Pedido::Describir(e) => e.dar(String::from(APAGADO)),
             Pedido::Orden(_, r) => r.dar(APAGADO),
             // El programa ve su canal cerrado.
-            Pedido::Conectar(..) | Pedido::Revocar(_) | Pedido::Almacen(_) => {}
+            Pedido::Conectar(..) | Pedido::Revocar(_) | Pedido::Almacen(_) | Pedido::Leido(_) => {}
         }
     }
 }
@@ -249,6 +253,9 @@ struct Hilo {
     siguiente: u32,
     clientes: Clientes,
     guardado: Rc<RefCell<Guardado>>,
+    /// Órdenes y programas que esperan a lo leído.
+    retenidos: Vec<Pedido>,
+    en_espera: Vec<u64>,
     /// Para `_RST`: el recurso del ACPI y la función PCI de cada aparato PCI.
     acpi: Option<Recurso>,
     funciones: Vec<(u32, u64)>,
@@ -263,6 +270,8 @@ impl Hilo {
             siguiente: 0,
             clientes: Clientes::default(),
             guardado: Rc::default(),
+            retenidos: Vec::new(),
+            en_espera: Vec::new(),
             acpi: None,
             funciones: Vec::new(),
         }
@@ -286,8 +295,11 @@ impl Hilo {
             self.novedades();
             self.pedidos();
             let listos = core::mem::take(&mut self.nucleo.borrow_mut().clientes_listos);
-            for clave in listos {
-                self.clientes.atender(clave, &mut self.aparatos, &self.nucleo);
+            self.en_espera.extend(listos);
+            if !self.guardado.borrow().cargando() {
+                for clave in core::mem::take(&mut self.en_espera) {
+                    self.clientes.atender(clave, &mut self.aparatos, &self.nucleo, &self.guardado);
+                }
             }
             let ahora = monotonico();
             for i in 0..self.aparatos.len() {
@@ -426,30 +438,63 @@ impl Hilo {
         }
     }
 
+    /// Manda leer lo guardado; llega como `Pedido::Leido`.
+    fn abrir_guardado(&mut self, archivos: Canal) -> Result<(), String> {
+        let puerto = self.nucleo.borrow().puerto.duplicar_igual().map_err(|e| format!("duplicar el puerto: {} ({:?})", e.nombre(), e))?;
+        let familia = Servicio { puerto: Puerto::desde_manija(puerto), cola: Arc::clone(&self.cola) };
+        let archivos = archivos_cliente::Cliente::nuevo(archivos);
+        self.guardado.borrow_mut().abrir(archivos, move |leido| familia.pedir(Pedido::Leido(leido)))
+    }
+
     fn pedidos(&mut self) {
         self.nucleo.borrow_mut().hay_pedidos = false;
         loop {
             let p = self.cola.tomar().as_mut().and_then(VecDeque::pop_front);
             let Some(p) = p else { return };
+            // Antes de saber lo guardado, una orden decidiría sobre nada.
+            if matches!(p, Pedido::Orden(..)) && self.guardado.borrow().cargando() {
+                self.retenidos.push(p);
+                continue;
+            }
             match p {
                 Pedido::Dormir(e) => {
                     self.dormir();
+                    if !self.guardado.borrow().terminar(PLAZO_DISCO_MS) {
+                        eprintln!("modem: queda por guardar");
+                    }
                     e.dar(());
                 }
                 Pedido::Despertar(e) => e.dar(self.despertar()),
                 Pedido::Describir(e) => e.dar(ordenes::describir(&mut self.aparatos, &self.nucleo)),
-                Pedido::Orden(linea, r) => r.dar(&ordenes::ejecutar(&mut self.aparatos, &self.nucleo, &linea)),
+                Pedido::Orden(linea, r) => {
+                    // Solo se espera por lo que escriba esta orden.
+                    self.guardado.borrow().despues(|_| {});
+                    let texto = ordenes::ejecutar(&mut self.aparatos, &self.nucleo, &linea);
+                    self.guardado.borrow().despues(move |fallo| match fallo {
+                        None => r.dar(&texto),
+                        Some(t) => r.fallar(nv::Error::Hardware, &format!("{}\nno se guardó: {}", texto, t)),
+                    });
+                }
                 Pedido::Conectar(c, limitada, marca) => self.clientes.agregar(&self.nucleo.borrow().puerto, c, limitada, marca),
                 Pedido::Revocar(marca) => self.clientes.revocar(&self.nucleo.borrow().puerto, marca),
                 Pedido::Almacen(c) => {
-                    let r = self.guardado.borrow_mut().abrir(archivos_cliente::Cliente::nuevo(c));
-                    match r {
-                        Ok(()) => {
-                            for a in &mut self.aparatos {
-                                a.aplicar_guardado();
-                            }
+                    if let Err(t) = self.abrir_guardado(c) {
+                        eprintln!("modem: lo guardado no se usa: {}", t);
+                    }
+                }
+                Pedido::Leido(leido) => {
+                    let r = self.guardado.borrow_mut().estrenar(leido);
+                    if let Err(t) = r {
+                        eprintln!("modem: lo guardado no se usa: {}", t);
+                    }
+                    for a in &mut self.aparatos {
+                        a.aplicar_guardado();
+                    }
+                    // Lo retenido vuelve delante, en su orden.
+                    if let Some(c) = self.cola.tomar().as_mut() {
+                        for p in core::mem::take(&mut self.retenidos).into_iter().rev() {
+                            c.push_front(p);
                         }
-                        Err(t) => eprintln!("modem: lo guardado no se usa: {}", t),
                     }
                 }
             }
