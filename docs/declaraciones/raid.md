@@ -54,15 +54,20 @@ simétrica y asimétrica), de uno a 1920 miembros, con repuestos. Superbloque
 - `firmware`: los volúmenes que hizo el firmware de la máquina, en Intel RST
   (IMSM), DDF de SNIA y Promise (el de los chips AMD y ATI anteriores a
   RAIDXpert2), según [I-129](../investigacion/externa/I-129.md). `reconocer(ap)`
-  → `Formato`; `volumenes(&mut discos)` → los volúmenes que hay en ellos;
-  `armar(volumen, tomar, &OpcionesArmar)` → `Conjunto`. IMSM reconoce cada disco
-  por su número de serie, que da quien llama.
+  → `Formato`; `claves(ap)` → con qué se juntan los discos de un grupo;
+  `Grupo::abrir` → el contenedor, con sus volúmenes y repuestos, y `Grupo::armar` → un
+  `Conjunto` por volumen. IMSM reconoce cada disco por su número de serie, que da quien
+  llama. Los volúmenes de un mismo grupo comparten el contenedor: un disco que uno da por
+  fallido no sale si otro lo necesita (2026-12-27, escrito, sin compilar ni probar).
 
 **Promesas**:
-- Los metadatos del firmware no se escriben nunca. Un volumen suyo con
-  redundancia queda de solo lectura; uno en franjas o lineal se puede escribir.
-  No se usan los discos que el firmware dio por fallidos, atrasados o a medio
-  reconstruir.
+- Un volumen del firmware con RAID 1, 5 o 10 se escribe: se anota en sus metadatos que
+  está en uso, los discos que fallan y por dónde va la reconstrucción. Las regiones con
+  escrituras a medias se anotan en un mapa propio, que solo vale si es de la misma
+  generación que los metadatos; si el firmware u otro sistema los tocó, se sincroniza todo.
+- Un disco de reemplazo entra al grupo con `agregar_disco`; el que falta se rehace solo, de
+  uno en uno y sin otra sincronización pendiente. No se usan los discos que el firmware dio
+  por fallidos o atrasados. Abrir un grupo no escribe nada.
 - Un miembro que falla una escritura sale del conjunto y queda anotado en los
   demás antes de que la escritura se dé por buena. El que tiene la última copia
   de algo no sale: el error va a quien pidió la operación.
@@ -102,8 +107,12 @@ disposiciones de paridad que no son las cuatro de arriba. No arma superbloques
 
 ## Lo que falta
 
-- Escribir en los volúmenes de firmware con redundancia: exige marcarlos en uso y
-  anotar fallos y bloques malos en sus metadatos. Hoy, `SoloLectura`.
+- Del firmware, solo se leen: RAID 5 de IMSM con el diario en otro disco, y DDF con lista
+  de sectores malos. Promise va sin registro de regiones: tras un corte se sincroniza entero.
+- IMSM: mientras se rehace un disco, la pantalla del firmware mostraría 0 % (no se le anota
+  el avance), y un disco sin número de serie no puede entrar al grupo. El diario PPL que
+  hubiera dejado otro sistema se invalida la primera vez que se escribe, no se repite.
+- Promise: el bit que marca la reconstrucción se tomó solo de FreeBSD.
 - RAIDXpert2 (AMD Ryzen): no hay descripción pública de su formato; sus discos no
   se reconocen.
 - De IMSM: volúmenes a medio cambiar de forma, con caché en NVM, partidos entre

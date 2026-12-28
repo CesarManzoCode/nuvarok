@@ -1257,6 +1257,31 @@ pub struct Despertar {
     pub patrones: Vec<(u16, Vec<u8>, Vec<u8>)>,
     /// Para `descarga::GRUPO_DORMIDO`: KEK, KCK y el contador de repetición.
     pub grupo: Option<(Vec<u8>, Vec<u8>, u64)>,
+    /// Las de datos en uso, para que el chip no acepte repetidas ni repita números.
+    pub pareja: Option<ClaveDormida>,
+    /// Las de grupo que valen, de todos los enlaces; la última de cada uno es la más
+    /// nueva.
+    pub grupos: Vec<ClaveDormida>,
+    /// Con qué se firman la gestión de grupo y las balizas, si se protegen.
+    pub gestion: Option<Cifrado>,
+    pub balizas: Option<Cifrado>,
+    /// El selector de la autenticación (`Akm::selector`).
+    pub akm: u32,
+    /// La dirección IPv4 propia, para contestar ARP.
+    pub direccion: Option<[u8; 4]>,
+}
+
+/// Por dónde va una clave de datos cuando el equipo se duerme.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClaveDormida {
+    /// De qué enlace es, si es de grupo.
+    pub enlace: u8,
+    pub cifrado: Cifrado,
+    pub indice: u8,
+    /// El último número mandado.
+    pub enviado: u64,
+    /// El último recibido por TID.
+    pub vistos: [u64; 16],
 }
 
 /// Lo ocupado que se vio un canal.
@@ -1336,6 +1361,10 @@ pub enum Evento {
     PideAgregar { estacion: u16, tid: u8, empezar: bool },
     /// El firmware ya envía o recibe agregado sin que el servicio lo pidiera.
     Agrega { estacion: u16, tid: u8, ventana: u16 },
+    /// Hasta cuántos bytes conviene juntar en un A-MSDU hacia una estación y en qué
+    /// TID (un bit por cada uno); 0: no juntar. Vale hasta el siguiente. De un chip
+    /// que nunca lo manda se juntan en los `BlockAck` que lo acordaron.
+    JuntaHasta { estacion: u16, tids: u8, largo: u16 },
     /// Una estación del punto de acceso se durmió o despertó.
     Durmio { estacion: u16, dormida: bool },
     /// Mandó un `PS-Poll` o una trama que abre un periodo de U-APSD.

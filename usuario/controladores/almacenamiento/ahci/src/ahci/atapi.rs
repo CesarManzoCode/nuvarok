@@ -1,6 +1,11 @@
 //! Aparatos ATAPI: órdenes SCSI dentro de la orden PACKET. La unidad detiene el
 //! puerto con cada `CHECK CONDITION`; se lo vuelve a arrancar sin tocar el
 //! enlace y se le piden los datos de sentido.
+//!
+//! Una orden puede durar minutos (buscar en un disco dañado, borrar uno
+//! regrabable). Para que los demás puertos no la esperen, este se cede a otro
+//! hilo mientras la hace: allí no pide interrupciones, porque las del
+//! controlador las espera el hilo de los discos, y se le puede cortar.
 
 use controlador::familias::almacenamiento::{ClaseFallo, FalloOrden};
 use scsi::{Ejecutor, Resultado, Traslado, cdb, estado};
@@ -9,7 +14,68 @@ use super::*;
 
 const LARGO_SENTIDO: usize = 18;
 
+/// Entre dos miradas a una orden en otro hilo: al principio, seguido.
+const PASOS: [(Duracion, Duracion); 3] = [
+    (Duracion::desde_ms(20), Duracion::desde_us(500)),
+    (Duracion::desde_ms(500), Duracion::desde_ms(2)),
+    (Duracion::desde_s(5), Duracion::desde_ms(10)),
+];
+const PASO_LARGO: Duracion = Duracion::desde_ms(25);
+
+impl Controlador {
+    /// Saca el puerto de una unidad para trabajar con él en otro hilo. Detrás de
+    /// un multiplicador no: lo comparte con los demás.
+    pub fn ceder(&mut self, unidad: u32, corte: &Corte) -> Option<PuertoSata> {
+        let i = self.puertos.iter().position(|p| p.unidad == unidad && p.pmp.is_none())?;
+        let mut p = self.puertos.remove(i);
+        self.cedidos.push(p.numero);
+        p.corte = Some(corte.clone());
+        p.wr(preg::IE, 0);
+        Some(p)
+    }
+
+    pub fn recobrar(&mut self, mut p: PuertoSata) {
+        p.corte = None;
+        if p.motor.is_some() {
+            self.comp.atender_puerto(p.numero as usize);
+            p.wr(preg::IE, is::ACTIVOS);
+        }
+        self.cedidos.retain(|n| *n != p.numero);
+        self.puertos.push(p);
+    }
+}
+
 impl PuertoSata {
+    pub(super) fn termina(&self) -> bool {
+        self.corte.as_ref().is_some_and(|c| c.termina())
+    }
+
+    /// Recoge lo que avisó el controlador; en otro hilo, solo lo de este puerto.
+    pub(super) fn atender(&self) {
+        match self.corte {
+            Some(_) => self.comp.atender_puerto(self.numero as usize),
+            None => self.comp.atender_is(),
+        }
+    }
+
+    /// Espera un poco a la orden en curso, que empezó en `inicio`. `Err`: hay que
+    /// dejarla.
+    pub(super) fn esperar_algo(&self, inicio: Instante) -> Result<(), String> {
+        let Some(corte) = &self.corte else {
+            self.comp.esperar_aviso();
+            return Ok(());
+        };
+        if corte.corta() {
+            return Err(String::from("se dejó de esperar la orden"));
+        }
+        if self.rd(preg::SSTS) & 0xF == 0 {
+            return Err(format!("se perdió el enlace con la orden en curso: {}", self.detalle_registros()));
+        }
+        let va = inicio.transcurrido();
+        pausa(PASOS.iter().find(|(hasta, _)| va < *hasta).map_or(PASO_LARGO, |(_, paso)| *paso));
+        Ok(())
+    }
+
     pub(super) fn identificar_paquete(&mut self) -> Result<(), Fallo> {
         self.comp.mmio.modificar(self.base() + preg::CMD, 0, cmd::ATAPI);
         let tramo = self.tramo_bufer(ata::LARGO_IDENTIFICAR)?;
@@ -84,7 +150,7 @@ impl PuertoSata {
     /// Vuelve a arrancar el puerto detenido por un error del aparato, sin
     /// reiniciar el enlace. `false` si hace falta más que eso.
     pub(super) fn soltar_error(&mut self) -> bool {
-        let vistos = self.comp.pendiente[self.numero as usize].get();
+        let vistos = self.comp.pendiente[self.numero as usize].load(Ordering::SeqCst);
         let solo_aparato = vistos & is::TFES != 0 && vistos & self.comp.fatales & !is::TFES == 0;
         if !solo_aparato || self.rd(preg::TFD) & (TFD_BSY | TFD_DRQ) != 0 || !self.detener(false) {
             return false;
@@ -111,12 +177,19 @@ impl PuertoSata {
         let dma = con_dma && largo != 0 && largo % 16 == 0;
         let limite_pio = largo.clamp(2, 0xfffe) as u16;
         let o = Orden { fis: ata::mas::fis_paquete(dma, dmadir, !escribir, limite_pio), escribir, prd, lba: 0, sectores: 0, cdb: Some(entero) };
-        let Err(detalle) = self.correr(core::slice::from_ref(&o), false, Duracion::desde_ms(u64::from(plazo_ms))) else {
+        let corte = self.corte.clone().unwrap_or_default();
+        let fin = corte.durante(|| self.correr(core::slice::from_ref(&o), false, Duracion::desde_ms(u64::from(plazo_ms))));
+        let Err(detalle) = fin else {
             self.comandos += 1;
             return Ok(Resultado { estado: estado::BIEN, sentido: Vec::new(), resto: largo.saturating_sub(self.movidos()) });
         };
         let resto = largo.saturating_sub(self.movidos());
         if !self.soltar_error() {
+            if corte.pedido() || corte.termina() {
+                // El aparato sigue con ella: solo un reinicio lo saca de ahí.
+                self.recuperar(&detalle)?;
+                return Err(FalloOrden::nuevo(ClaseFallo::Cancelada, detalle));
+            }
             self.errores += 1;
             self.fallo_completo(detalle.clone());
             self.recuperar(&detalle)?;

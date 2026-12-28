@@ -2,6 +2,8 @@
 //!
 //! - `Chip`: lo que pone cada controlador (mandar una orden a un puerto).
 //! - `servidor`: el `ControladorAlmacenamiento` común sobre un `Chip`.
+//! - `reparto`: varios `Servidor` del mismo aparato, cada uno en su hilo.
+//! - `obrero`: ese hilo, y cómo se corta lo que está esperando.
 //! - `sff`: el canal de registros heredado (con o sin DMA de bus maestro).
 //!
 //! Los datos llegan en `Datos::Bytes`: cada `Chip` usa su propia memoria de DMA.
@@ -10,6 +12,8 @@
 
 extern crate alloc;
 
+pub mod obrero;
+pub mod reparto;
 pub mod sata;
 pub mod servidor;
 pub mod sff;
@@ -24,6 +28,8 @@ use controlador::familias::almacenamiento::{
     ClaseFallo, FalloOrden, Lugar, RegistrosAta, RespuestaCruda, Sentido, Transporte,
 };
 
+pub use obrero::Corte;
+pub use reparto::Reparto;
 pub use servidor::Servidor;
 
 /// Bytes de datos de una orden, como mucho.
@@ -120,6 +126,10 @@ pub trait Chip: Send {
     /// PACKET de ATAPI con su CDB.
     fn paquete(&mut self, _puerto: usize, _cdb: &[u8], _sentido: Sentido, _datos: &mut [u8], _dma: bool, _plazo_ms: u32) -> Result<Final, FalloOrden> {
         Err(FalloOrden::no_soportado("órdenes de paquete (ATAPI) en este controlador"))
+    }
+    /// Con qué se corta una orden de paquete desde otro hilo, si el chip sabe.
+    fn corte(&self) -> Option<Corte> {
+        None
     }
     /// Programa el modo de transferencia del puerto según el IDENTIFY.
     fn preparar(&mut self, _puerto: usize, _identificacion: &[u8], _clase: Clase) -> Vec<String> {

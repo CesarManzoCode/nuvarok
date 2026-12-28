@@ -35,10 +35,11 @@ fn principal(mut inicio: Inicio) -> i64 {
         Origen::de_numeros(l.u32().ok()?, l.u32().ok()?)
     });
     let disco = tomar_canal(&mut inicio, recibe::DISCO);
+    let capas = tomar_canal(&mut inicio, recibe::CAPAS);
     for (cual, falta) in [(sesion::USB, usb.is_none()), (recibe::DISCO, disco.is_none())] {
         if falta {
             eprintln!("ancla: sin el canal «{}»: no se ven sus discos", cual);
         }
     }
-    servir(Entregas { canal, archivos, usuarios, raiz, usb, disco, arranque })
+    servir(Entregas { canal, archivos, usuarios, raiz, usb, disco, capas, arranque })
 }

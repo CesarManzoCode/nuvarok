@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/wifi, usuario/controlador/src/familias/wifi.rs
 depende_de: [comun, biblioteca, administrador, archivos, controlador, cripto, entorno, paquetes, red, wifi-80211, wifi-seguridad]
 decisiones: [D-011, D-017, D-021, D-029, D-031, D-035, D-041, D-061]
-errores: [E-314, E-415]
+errores: [E-314, E-415, E-421]
 zonas_protegidas:
   - ruta: usuario/wifi/src/conexion.rs
     huella: ""
@@ -43,6 +43,7 @@ compilar ni probar en la máquina real**. Módulos:
 | `wifi/src/servicio.rs` | Tarjetas (`controlador::gestor`), clientes, interfaces en [red](red.md) y energía. Un solo hilo. |
 | `radio`, `buscar`, `conexion`, `estancia`, `propio`, `datos`, `llavero`, `vista` | Una tarjeta. |
 | `guardadas` | Las redes guardadas y sus ajustes. |
+| `del_equipo` | Las variables UEFI y el aparato de ACPI de las tarjetas cuyo módulo los pide (`pci-con-firmware`); los demás módulos no los reciben. |
 | `direccion` | Lo de cada red que se le pone a la interfaz en `red`. |
 | `mando` | Cómo se le dicen las cosas a una persona (consola, ventana e indicador). |
 | `protocolo` y `cliente` | Lo que usan los demás programas. |
@@ -62,6 +63,8 @@ compilar ni probar en la máquina real**. Módulos:
 - El fallo de una conexión queda completo en `Estado::fallo` y en la red guardada.
 - En una red de empresa sin raíces ni huella no se conecta: dice la huella que mostró el
   servidor para que la persona decida.
+- Al dormir el equipo suelta la conexión. Con `despertar` en 1 (de fábrica, 0) la conserva
+  en las tarjetas que saben, y un paquete mágico lo despierta.
 - Las contraseñas no salen: `guardadas()` no las devuelve.
 - Las redes se guardan en `/sistema/wifi`: `redes`, cifrado con ChaCha20-Poly1305, y su
   clave aparte en `llave`, que solo lee el dueño. Sin almacén, quedan en memoria.
@@ -84,7 +87,7 @@ Los programas piden la conexión a `sistema` (`CANAL` con `sesion::WIFI`) y usan
 `wifi::Cliente`: `tarjetas`, `buscar`, `redes`, `conectar`, `conectar_guardada`,
 `desconectar`, `guardadas`, `guardar` (el secreto vacío conserva el que había), `olvidar`,
 `prioridad`, `ajustes`, `fijar_ajustes`, `estado` (con dirección, puerta y DNS), `encender`,
-`punto`, `quitar_punto`, `estaciones`, `expulsar`, `monitor`, `pais`, `ahorro`, `detalle`,
+`punto`, `quitar_punto`, `estaciones`, `expulsar`, `monitor`, `pais`, `ahorro`, `despertar`, `detalle`,
 `suscribir` y, sin esperar, `pedir_panel` y `mirar_panel`.
 
 Toda conexión puede todo, salvo dar el almacén, que es solo de la de arranque y de las
@@ -107,6 +110,9 @@ Familia `wifi`, `Box<dyn ControladorWifi>`, por PCIe, USB o SDIO. La cabecera de
 - Ninguna función espera al aire: lo que tarda contesta con un `Evento` desde `atender`.
 - Los contextos de canal los numera el servicio. El 15 es el del punto propio y puede
   llevar el mismo canal que otro: un chip de un solo canal lo acepta si coinciden.
+- `Evento::JuntaHasta` dice hasta cuánto juntar en un A-MSDU; el chip que nunca lo manda
+  junta en los `BlockAck` que lo acordaron. `Evento::Durmio`, una vez mandado, reemplaza a
+  los bits de ahorro de las tramas.
 - Si el firmware se cae, el módulo lo rearranca y avisa `Evento::Rearrancado`; el servicio
   vuelve a poner todo.
 - `poner_clave` contesta `UsoClave`: quién pone la cabecera, el MIC y la gestión.
@@ -144,7 +150,9 @@ cambiarlo los reconstruye todos.
 - **Agregación**: ventana de 1024 de 802.11be (queda en 512) y A-MSDU de más de 1500 bytes de datos.
 - **Búsqueda por software**: usa la dirección de la tarjeta, no una al azar.
 - **Medidas 802.11k**: solo la de balizas, con lo ya oído, y la del enlace; las demás se niegan.
-- **Despertar al equipo por Wi-Fi**: está en el trait (`despertar_con`); nadie lo pide.
+- **Despertar al equipo por Wi-Fi**: solo con paquete mágico y solo desde el cliente
+  (`despertar`): faltan la orden de consola, el interruptor de la ventana y la opción de
+  configuración. Los demás motivos del trait nadie los pide.
 
 ## Pruebas
 La sección `wifi` de [inicio](inicio.md): lanza el servicio, lista las tarjetas, guarda y

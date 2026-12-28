@@ -15,7 +15,8 @@ use controlador::familias::wifi::{
     Ahorro, Baliza, Banda, Buscar, Canal, Capacidades, Cifrado, Clave, Contadores, Enlace, Enviada, Estacion, EstadoEstacion, Evento, Filtro, Interfaz, MedidasEstacion,
     Modo, Novedades, Region,
 };
-use controlador::{Diario, Fallo};
+use controlador::modulo::Diario;
+use controlador::{Fallo};
 use intel_wifi::tasas::Escala;
 use intel_wifi::{Arma, Ficha, Transporte, Ucode};
 

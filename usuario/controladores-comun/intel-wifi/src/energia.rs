@@ -7,6 +7,7 @@ use alloc::format;
 use alloc::string::String;
 
 use controlador::espera;
+use controlador::pci::capacidades::{Capacidades, id};
 use controlador::Fallo;
 
 use crate::acceso::es_basura;
@@ -304,6 +305,76 @@ impl Transporte {
         self.abrir(Mascara::Radio);
         self.caido = false;
         Ok(())
+    }
+
+    /// Puede levantar la señal PCI que despierta a la máquina (PME desde D3).
+    pub fn puede_despertar(&self) -> bool {
+        self.pme().is_ok_and(|(_, puede)| puede & PME_D3_CALIENTE != 0)
+    }
+
+    /// Dónde está la capacidad de energía de PCI y desde qué estados da PME.
+    fn pme(&self) -> Result<(u32, u16), Fallo> {
+        let c = Capacidades::de(&self.aparato);
+        let en = c.buscar(id::ENERGIA)?.ok_or_else(|| Fallo::no_soportado("PME (sin capacidad de energía PCI)"))?;
+        Ok((en, c.leer16(en + 2)?))
+    }
+
+    /// Lo deja dormido con el firmware despierto, ya con la orden `D3_CONFIG`
+    /// contestada. Su memoria sigue prestada hasta `parar`.
+    pub fn velar(&mut self) -> Result<(), Fallo> {
+        // Que el reinicio de PCI al salir de D3 no se lleve al firmware.
+        self.r.cambiar32(HW_IF_CONFIG, 0, IF_PERSISTENCE);
+        let hecho = self.dormir_velando();
+        if hecho.is_err() {
+            self.r.cambiar32(HW_IF_CONFIG, IF_PERSISTENCE, 0);
+        }
+        hecho
+    }
+
+    fn dormir_velando(&mut self) -> Result<(), Fallo> {
+        let (en, puede) = self.pme()?;
+        if self.mac.familia >= Familia::Ax210 {
+            if self.mac.familia == Familia::Ax210 {
+                self.escribir_umac(UREG_DOORBELL, DOORBELL_SUSPEND)?;
+            } else {
+                self.r.escribir32(IPC_SLEEP_CONTROL, IPC_SLEEP_SUSPEND);
+            }
+            let listo = espera::hasta(2_000_000, || {
+                self.mirar();
+                self.sueno() == Some(SUENO_DORMIDO) || self.vistas.error() || self.ausente
+            });
+            if self.vistas.error() {
+                return Err(Fallo::protocolo("el firmware falló al quedarse velando"));
+            }
+            if !listo || self.ausente {
+                return Err(Fallo::plazo("que el firmware quede velando"));
+            }
+        }
+        if self.mac.apmg && puede & PME_D3_FRIO != 0 {
+            self.modificar_prph(APMG_PS_CTRL, APMG_PWR_SRC, APMG_PWR_VAUX)?;
+        }
+        self.cerrar();
+        self.tomas = 0;
+        let soltar = if self.mac.familia >= Familia::Bz { GP_BZ_ACCESS_REQ | GP_BZ_MAC_INIT } else { GP_ACCESS_REQ | GP_INIT_DONE };
+        self.r.cambiar32(GP_CNTRL, soltar, 0);
+        self.firmware_vivo = false;
+        // PME habilitada y D3; un PME viejo se borra escribiéndole un uno.
+        let c = Capacidades::de(&self.aparato);
+        let control = c.leer16(en + 4)?;
+        c.escribir16(en + 4, control | PME_ESTADO | PME_HABILITADA | 3)
+    }
+
+    /// La máquina volvió: lo saca de D3 y dice si fue él quien la despertó. Falta
+    /// reiniciarlo.
+    pub fn dejar_vela(&mut self) -> Result<bool, Fallo> {
+        let (en, _) = self.pme()?;
+        let c = Capacidades::de(&self.aparato);
+        let control = c.leer16(en + 4)?;
+        c.escribir16(en + 4, control & !PME_HABILITADA | PME_ESTADO)?;
+        c.despertar()?;
+        self.r.cambiar32(HW_IF_CONFIG, IF_PERSISTENCE, 0);
+        self.quitar_persistencia()?;
+        Ok(control != u16::MAX && control & PME_ESTADO != 0)
     }
 
     /// Lo suelta del todo: para quitar el módulo o dormir la máquina.

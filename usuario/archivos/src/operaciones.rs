@@ -1243,7 +1243,9 @@ impl Servicio {
             | op::CREAR_SIN_NOMBRE
             | op::FIJAR_EXTENDIDO
             | op::BORRAR
-            | op::QUITAR_DIRECTORIO => None,
+            | op::QUITAR_DIRECTORIO
+            | op::MONTAR
+            | op::DESMONTAR => None,
             op::ESCRIBIR => return self.calentar_escritura(c, p.manija, p.a, l.resto().len() as u64),
             op::ESCRIBIR_MEMORIA => return self.calentar_escritura(c, p.manija, p.a, p.b),
             op::MAPEAR | op::POSICION | op::VACIAR | op::CAMBIAR if p.manija != 0 => {

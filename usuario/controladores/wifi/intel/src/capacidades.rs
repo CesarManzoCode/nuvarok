@@ -265,6 +265,10 @@ impl Chip {
         if self.m.mac.familia >= Familia::S9000 {
             puede |= sabe::AMSDU_EN_AMPDU;
         }
+        if self.sabe_velar() {
+            puede |= sabe::DESPERTAR;
+            hace |= descarga::GRUPO_DORMIDO;
+        }
         if varios {
             puede |= sabe::MULTIENLACE;
         }

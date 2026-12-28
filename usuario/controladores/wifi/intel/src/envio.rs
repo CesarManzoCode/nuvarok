@@ -25,6 +25,9 @@ const AMSDU: u32 = 1 << 14;
 /// Lugares libres con los que una cola llena vuelve a aceptar.
 const HOLGURA: usize = 8;
 
+/// Cada cuánto se avisa que un cliente del punto acusa lo que se le manda.
+const AVISO_VIVA: i64 = 5_000_000_000;
+
 /// Lo que hace falta saber de la cabecera 802.11.
 #[derive(Clone, Copy, Debug)]
 pub struct Cabeza {
@@ -100,11 +103,13 @@ impl Chip {
         if !self.nuevo() {
             return self.enviar_viejo(e, c);
         }
-        // Las nulas son cosa del firmware: no las toma del equipo.
-        if c.nula() {
+        let (cola, estacion) = self.elegir_cola(e, c)?;
+        // Los de wifi 7 no toman nulas del equipo, ni los demás para una estación con
+        // HE: esas salen dentro de lo que ordena el punto y las hace el firmware.
+        let con_he = |k: usize| self.estaciones[k].e.enlaces.iter().any(|l| l.he.is_some());
+        if c.nula() && (self.siete() || estacion.is_none_or(con_he)) {
             return Err(ErrorTx::NoSoportado);
         }
-        let (cola, estacion) = self.elegir_cola(e, c)?;
         if self.t.lugares(cola) == 0 {
             self.llenas |= 1 << e.acceso as u8;
             return Err(ErrorTx::ColaLlena);
@@ -137,6 +142,15 @@ impl Chip {
             a.h(banderas as u16).w(ayuda).ceros(8).w(tasa).ceros(8);
         } else {
             a.h(ayuda as u16).w(banderas).ceros(8).w(tasa);
+        }
+        // En wifi 7 el firmware lleva solo a las que duermen.
+        if e.a_dormida
+            && !self.siete()
+            && let Some(k) = estacion
+            && let Err(f) = self.dejar_salir(k, usize::from(c.tid.unwrap_or(0)), e.fin_de_servicio)
+        {
+            self.diario.avisar(format!("contestar a la estación dormida {}: {}", self.estaciones[k].e.id, f));
+            return Err(ErrorTx::Desconocida);
         }
         let s = Salida {
             cola,
@@ -255,7 +269,9 @@ impl Chip {
         let n = fichas.len();
         for (i, f) in fichas.into_iter().enumerate() {
             let (marca, estacion, acceso) = abrir(f.ficha);
-            if marca != 0 {
+            if marca == crate::antenas::MARCA {
+                self.antenas_dichas(como(n - 1 - i).acusada);
+            } else if marca != 0 {
                 self.aire.enviadas.push(Enviada { marca, estacion, tramas: 1, ..como(n - 1 - i) });
             }
             let bit = 1u8.checked_shl(u32::from(acceso)).unwrap_or(0);
@@ -305,7 +321,15 @@ impl Chip {
             self.cuenta.tx_errores = self.cuenta.tx_errores.wrapping_add(u64::from(tramas - acusadas));
         }
         let Some(k) = self.de_fw(sta) else { return };
+        let ahora = biblioteca::tiempo::monotonico();
+        let de_punto = self.inter(self.estaciones[k].e.interfaz).is_ok_and(|i| self.interfaces[i].i.modo == Modo::PuntoAcceso);
         let s = &mut self.estaciones[k];
+        s.sueltas = s.sueltas.saturating_sub(tramas);
+        if de_punto && acusadas > 0 && ahora.saturating_sub(s.avisada) >= AVISO_VIVA {
+            // Sus acuses dicen que sigue ahí aunque nadie haya marcado la trama.
+            s.avisada = ahora;
+            self.aire.enviadas.push(Enviada { estacion: Some(s.e.id), acusada: true, tramas: 1, acusadas: 1, intentos: 1, ..Enviada::default() });
+        }
         s.m.tx_reintentos = s.m.tx_reintentos.wrapping_add(u64::from(reintentos));
         s.m.tx_fallidas = s.m.tx_fallidas.wrapping_add(u64::from(tramas.saturating_sub(acusadas)));
         if tasa.is_some() {

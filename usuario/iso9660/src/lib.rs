@@ -9,4 +9,4 @@ extern crate alloc;
 mod registro;
 mod volumen;
 
-pub use volumen::{Volumen, montar, montar_sesion, reconocer};
+pub use volumen::{Volumen, montar, montar_sesion, reconocer, reconocer_sesion};
