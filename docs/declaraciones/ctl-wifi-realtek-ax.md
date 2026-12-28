@@ -36,8 +36,16 @@ prepara el MAC, carga las tablas de banda base, radio y NCTL del archivo y calib
 - Si el firmware avisa de que se cayó, se apaga y se enciende entero. Suspender apaga el
   chip y reanudar lo vuelve a encender en el canal que tenía.
 
-**RTL8922A y 8922D (802.11be):** se reconocen y se responde «no soportado» sin tocarlos.
-No se anuncian como radio.
+**RTL8922A (802.11be), por PCIe: estación, punto de acceso o monitor**, con un solo enlace,
+en 2,4, 5 y 6 GHz hasta 80 MHz, con HE y EHT hasta 1024-QAM. Carga las dos imágenes del
+firmware (la del MAC y la de banda base), prepara su MAC y su enlace, carga las tablas del
+archivo, sintoniza, pone la potencia con sus límites y ajusta el umbral de detección. Las
+calibraciones (DACK, continua de recepción, ganancia de envío, IQK, TSSI y DPK) las hace el
+firmware y se piden con órdenes; si una no termina, queda dicho y la radio sigue. Pide
+firmware 0.35.49 o posterior.
+
+**RTL8922D (802.11be):** se reconoce y se responde «no soportado» sin tocarlo. No se anuncia
+como radio.
 
 ## Dónde tener más cuidado
 La cola de órdenes CH12 en PCIe y las secciones del archivo de firmware con juegos de
@@ -52,13 +60,16 @@ cada una guarda lo que toca y lo devuelve. Hay tres motores de DPK: el del 8852A
 editan a mano.
 
 ### Lo que falta
-- El alineado fino del TSSI, que se hace enviando tramas de prueba, en todos.
+- El alineado fino del TSSI, que se hace enviando tramas de prueba, en los ax.
 - El reinicio por niveles de error del chip (SER): hoy, ante una caída, se rearranca
   entero.
 - El reparto de tiempos con Bluetooth según lo que esté haciendo.
 - 160 MHz (8852C), varias interfaces a la vez y despertar por la red.
 - SDIO (8852BS y compañía): el camino entero.
-- 8922A y 8922D: encendido, firmware de cabecera versión 1 y todo lo demás.
+- 8922D, entero: su MAC, su enlace PCIe, sus descriptores, sus tablas y su sintonía son
+  otra variante de la del 8922A.
+- 8922A: USB, varios enlaces a la vez (MLO), 160 MHz, 4096-QAM y el conformado de haz. La
+  segunda banda base queda preparada y sin usar.
 
 ## Se toca libremente
 Todo.
