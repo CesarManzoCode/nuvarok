@@ -55,7 +55,7 @@ fn cortada() -> Fallo {
 
 impl Respuesta {
     fn leer(d: &[u8]) -> Result<Respuesta, Fallo> {
-        let mut en = 0;
+        let mut en = 0usize;
         let mut toma = |n: usize| -> Result<&[u8], Fallo> {
             let t = d.get(en..en.checked_add(n).ok_or_else(cortada)?).ok_or_else(cortada)?;
             en += n;
