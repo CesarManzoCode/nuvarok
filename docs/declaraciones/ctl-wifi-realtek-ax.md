@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/controladores/wifi/realtek-ax
 depende_de: [biblioteca, controlador, realtek-wifi]
 decisiones: [D-011, D-017, D-021, D-029, D-035, D-061]
-errores: []
+errores: [E-428]
 zonas_protegidas: []
 ---
 
@@ -45,8 +45,17 @@ calibraciones (DACK, continua de recepción, ganancia de envío, IQK, TSSI y DPK
 firmware y se piden con órdenes; si una no termina, queda dicho y la radio sigue. Pide
 firmware 0.35.49 o posterior.
 
-**RTL8922D (802.11be):** se reconoce y se responde «no soportado» sin tocarlo. No se anuncia
-como radio.
+**RTL8922D (802.11be), por PCIe: estación, punto de acceso o monitor**, con un solo enlace,
+en 2,4, 5 y 6 GHz hasta 80 MHz, con HE y EHT hasta 1024-QAM y por el mismo camino de red que
+el 8922A ([I-136](../investigacion/externa/I-136.md)). Elige el firmware de su variante
+(`rtw8922ds` para 0x892d y 0x882d, `rtw8922d` para 0x895d), la imagen y las tablas de su
+parte analógica. Lo suyo (`src/be/d/`) es el encendido, el enlace y sus anillos, el MAC, la
+banda base, la radio, la sintonía y sus ganancias; las calibraciones las hace su firmware con
+sus órdenes. Potencia con los límites por región y del usuario. Ahorro: al dormir le da al
+firmware las ganancias para oír las balizas y al despertar espera su confirmación y repone la
+compensación. Cada segundo, despierto, ajusta la detección y, si la radio cambió mucho de
+temperatura, vuelve a enganchar el oscilador. Caída, suspensión, reanudación y retirada,
+como los demás: apagar y encender entero. Sin probar en un aparato.
 
 ## Dónde tener más cuidado
 La cola de órdenes CH12 en PCIe y las secciones del archivo de firmware con juegos de
@@ -67,10 +76,20 @@ editan a mano.
 - El reparto de tiempos con Bluetooth según lo que esté haciendo.
 - 160 MHz (8852C), varias interfaces a la vez y despertar por la red.
 - SDIO (8852BS y compañía): el camino entero.
-- 8922D, entero: su MAC, su enlace PCIe, sus descriptores, sus tablas y su sintonía son
-  otra variante de la del 8922A.
+- 8922D, no se escriben (cuánto pesan no se sabe sin probar en un aparato): las
+  tablas que corrigen el envío en las QAM altas, la supresión de la espuria de 6400 MHz de
+  la parte analógica 0x7060 y los ajustes de información de canal y de detección de energía.
+- 8922D, Bluetooth: al firmware no se le manda la información de coexistencia (como en los
+  demás) y no se cambia la recepción cuando el Bluetooth tiene antena aparte.
+- 8922D, ahorro: no se le dan al firmware los parámetros avanzados de ahorro ni dónde caen
+  las balizas duplicadas (se supone que van en 20 MHz).
+- 8922D: un cambio de país rehace el filtro de CCK de 2,4 GHz al cambiar de canal, no antes.
+- 8922D, 160 MHz, MLO y 4096-QAM: como el 8922A.
 - 8922A: USB, varios enlaces a la vez (MLO), 160 MHz, 4096-QAM y el conformado de haz. La
   segunda banda base queda preparada y sin usar.
+
+El informe de estado físico de los 802.11be declara su largo sin los 8 bytes de la
+cabecera; el de los ax, con ellos ([E-428](../errores/E-428.md)).
 
 ## Se toca libremente
 Todo.

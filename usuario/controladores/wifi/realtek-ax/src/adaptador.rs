@@ -1,6 +1,5 @@
-//! Toma el aparato. Los chips 802.11ax y el 8922A ofrecen la interfaz
-//! (estación, punto de acceso o monitor); el 8922D se reconoce y no se anuncia
-//! como radio.
+//! Toma el aparato: lo identifica, lee su memoria de fábrica y ofrece la
+//! interfaz (estación, punto de acceso o monitor).
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -12,16 +11,16 @@ use controlador::{Contexto, Firmware};
 use realtek_wifi::{Camino, Regs, Via};
 
 use crate::archivo::{Archivo, Imagen};
-use crate::chip::{Chip, Parametros};
+use crate::chip::{Chip, DATO_8922DS, Parametros};
 use crate::transporte::{self, Bus};
 use crate::efuse::Fabrica;
 use crate::radio::Radio;
 use crate::{be, efuse, encendido};
 
 /// El archivo de firmware más nuevo que esté instalado.
-fn pedir_firmware(archivos: &Firmware, par: &Parametros) -> Result<Archivo, Fallo> {
+fn pedir_firmware(archivos: &Firmware, nombres: &[&str]) -> Result<Archivo, Fallo> {
     let mut ultimo = Fallo::nuevo(Causa::Ausente, "el chip no tiene firmware");
-    for nombre in par.firmware {
+    for nombre in nombres {
         match archivos.leer(nombre) {
             Ok(datos) => return Archivo::nuevo(datos),
             Err(f) => ultimo = f,
@@ -71,30 +70,41 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
     let Contexto { aparato, dato, avisos, firmware: archivos, mut diario, .. } = contexto;
     let chip = Chip::de_dato(dato).ok_or_else(|| Fallo::nuevo(Causa::Argumento, "regla sin chip"))?;
     let par = chip.parametros();
-    if chip == Chip::R8922d {
-        return Err(Fallo::nuevo(
-            Causa::NoSoportado,
-            format!("{}: el aparato se reconoce, pero el controlador de este chip no está escrito", par.nombre),
-        ));
-    }
-    let archivo = pedir_firmware(&archivos, par)?;
+    let vs = dato == DATO_8922DS;
+    let mut archivo = pedir_firmware(&archivos, if vs { be::d::FIRMWARE_VS } else { par.firmware })?;
     let bus = match aparato {
         AparatoModulo::Pci(a) => transporte::pcie(a, chip, &avisos)?,
         AparatoModulo::Usb(a) => transporte::usb(a, avisos)?,
         otro => return Err(Fallo::nuevo(Causa::Argumento, format!("{} no llega por el bus {}", par.nombre, otro.bus()))),
     };
     if chip.es_be() && bus.via() == Via::Usb {
-        return Err(Fallo::no_soportado("el 8922A por USB"));
+        return Err(Fallo::no_soportado("los 802.11be por USB"));
     }
     let via = if bus.via() == Via::Usb { "USB" } else { "PCIe" };
     let mut regs = Regs::nuevo(Box::new(bus));
     let corte = leer_corte(&mut regs, chip)?;
     let (fabrica, corte) = leer_fabrica(&mut regs, par, corte)?;
-    let imagen = imagen_de(&archivo, chip, corte)?;
+    // En el 8922D la variante analógica decide la imagen y las tablas.
+    let silicio = if chip == Chip::R8922d { Some(be::d::silicio(&mut regs, vs)?) } else { None };
+    let imagen = match silicio {
+        Some(s) => {
+            archivo.elegir_variante(s.aid);
+            be::d::imagen(&archivo, s, corte)?
+        }
+        None => imagen_de(&archivo, chip, corte)?,
+    };
     let m = fabrica.mac;
     diario.anotar(format!(
         "{} corte {} por {}, placa {:#04x}, MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}, firmware {}",
         par.nombre, corte, via, fabrica.rfe, m[0], m[1], m[2], m[3], m[4], m[5], imagen.version,
     ));
-    Ok(Box::new(Radio::nueva(regs, par, archivo, imagen, fabrica, corte, diario.lineas().to_vec())))
+    let mut radio = Radio::nueva(regs, par, archivo, imagen, fabrica, corte, diario.lineas().to_vec());
+    if let Some(s) = silicio {
+        radio.anotar(format!(
+            "variante {:#04x}, parte analógica {:#06x} corte {}{}",
+            s.cid, s.aid, s.acv, if s.vs { ", de una sola palabra" } else { "" },
+        ));
+        radio.silicio = Some(s);
+    }
+    Ok(Box::new(radio))
 }

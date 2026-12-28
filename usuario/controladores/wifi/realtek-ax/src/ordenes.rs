@@ -107,7 +107,7 @@ impl Ordenes {
         datos: [u32; 2],
     ) -> Result<[u32; 4], Fallo> {
         let base = if chip == Chip::R8852c { 0x7140 } else { 0x8140 };
-        let (manda, llega) = (base + 0x20, base + 0x24);
+        let manda = base + 0x20;
         r.esperar8("esperar a que el firmware atienda la orden anterior", 5_000, manda, 0xff, 0)?;
         // Cabecera: función y largo en palabras, en los primeros 16 bits.
         let palabra0 = (datos[0] & !0xffff) | funcion | palabras << 8;
@@ -117,6 +117,22 @@ impl Ordenes {
         self.por_registros = self.por_registros.wrapping_add(1);
         r.poner_campo8(0x01f5, 0x0f, self.por_registros & 0x0f);
         r.e8(manda, 0x1);
+        self.recoger(r, base, funcion)
+    }
+
+    /// Una contestación que el firmware deja en los registros sin que se le
+    /// mandara orden por ellos; `funcion` es la que debe decir.
+    pub fn contestacion(&mut self, r: &mut Regs<Bus>, chip: Chip, funcion: u32) -> Result<[u32; 4], Fallo> {
+        let base = if chip == Chip::R8852c { 0x7140 } else { 0x8140 };
+        let vuelta = self.recoger(r, base, funcion)?;
+        if vuelta[0] & 0x7f != funcion {
+            return Err(Fallo::protocolo(format!("el firmware contestó {:#010x} en lugar de {funcion:#x}", vuelta[0])));
+        }
+        Ok(vuelta)
+    }
+
+    fn recoger(&mut self, r: &mut Regs<Bus>, base: u32, funcion: u32) -> Result<[u32; 4], Fallo> {
+        let llega = base + 0x24;
         let plazo = if r.via() == Via::Usb { 4_000 } else { 1_000_000 };
         let contestada = espera::hasta(plazo, || r.l8(llega) != 0);
         r.comprobar("esperar la contestación del firmware")?;

@@ -154,7 +154,7 @@ fn motivo(estado: u32) -> &'static str {
 
 /// Espera a que el registro de control cumpla `listo`; si no, dice en qué
 /// estado quedó.
-fn esperar_estado(r: &mut Regs<Bus>, que: &str, listo: impl Fn(u32) -> bool) -> Result<(), Fallo> {
+pub(crate) fn esperar_estado(r: &mut Regs<Bus>, que: &str, listo: impl Fn(u32) -> bool) -> Result<(), Fallo> {
     let mut v = 0;
     let bien = espera::hasta(400_000, || {
         v = r.l32(CONTROL);
@@ -172,7 +172,7 @@ fn esperar_estado(r: &mut Regs<Bus>, que: &str, listo: impl Fn(u32) -> bool) -> 
     ))
 }
 
-fn mandar_imagen(r: &mut Regs<Bus>, par: &Parametros, imagen: &Imagen) -> Result<(), Fallo> {
+pub(crate) fn mandar_imagen(r: &mut Regs<Bus>, par: &Parametros, imagen: &Imagen) -> Result<(), Fallo> {
     r.esperar32("esperar la cola de órdenes del firmware", 1_000_000, CONTROL, 0x2, 0x2)?;
 
     // Cabecera de orden: categoría MAC, clase de carga, función «cabecera».

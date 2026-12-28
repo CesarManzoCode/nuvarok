@@ -20,7 +20,7 @@ const CANALES: u32 = 0x0fff;
 
 /// Los vigilantes que recuperan el bus si un acceso se queda a medias: a 172 µs
 /// los de la parte siempre encendida y a 1 ms los del MAC.
-fn vigilantes(r: &mut Regs<Bus>) {
+pub(crate) fn vigilantes(r: &mut Regs<Bus>) {
     for d in [0x306c, 0x3090, 0x309c, 0x3144, 0x3150, 0x315c, 0x3164, 0x316c] {
         r.e32(d, 0x800);
     }
@@ -108,16 +108,17 @@ fn activar_motor(r: &mut Regs<Bus>) {
     r.poner_campo32(0xb02c, 0x1f, 4);
 }
 
-/// La latencia que el enlace tolera al equipo, dormido y despierto.
-fn latencia(r: &mut Regs<Bus>) -> Result<(), Fallo> {
+/// La latencia que el enlace tolera al equipo, dormido y despierto: `reposo` y
+/// `activo` son los valores propios del chip.
+pub(crate) fn latencia(r: &mut Regs<Bus>, reposo: u32, activo: u32) -> Result<(), Fallo> {
     let valores = [0x8410, 0x8414, 0x8418, 0x3610].map(|d| r.l32(d));
     r.comprobar("leer la latencia del enlace")?;
     if valores.contains(&u32::MAX) || valores.contains(&0xeaea_eaea) {
         return Err(Fallo::protocolo("el chip no deja ajustar la latencia del enlace"));
     }
     let [control, ajuste, umbral, decision] = valores;
-    r.e32(0x3620, 0x9003_9003);
-    r.e32(0x3618, 0x880b_880b);
+    r.e32(0x3620, reposo);
+    r.e32(0x3618, activo);
     r.e32(0x3614, 0);
     r.e32(0x3610, ((decision | 1 << 31 | 1 << 4) & !(0x3 | 0x300)) | 0x2);
     // Reposo a los 3,2 ms; los índices de latencia activa y en reposo.
@@ -127,17 +128,21 @@ fn latencia(r: &mut Regs<Bus>) -> Result<(), Fallo> {
     r.comprobar("ajustar la latencia del enlace")
 }
 
-/// Con el MAC ya preparado: se abren todos los canales y se agrupan las
-/// interrupciones de recepción.
-pub fn abrir(r: &mut Regs<Bus>) -> Result<(), Fallo> {
-    latencia(r)?;
-    activar_motor(r);
-    r.quitar32(PARADAS, 1 << 31);
-    r.quitar32(PARADAS, CANALES | CANAL_FIRMWARE);
-    // Una interrupción cada 128 paquetes o cada 2 ms.
+/// Una interrupción cada 128 paquetes o cada 2 ms.
+pub(crate) fn mitigacion(r: &mut Regs<Bus>) {
     r.poner_campo32(0x3330, 0x30, 0);
     let v = r.l32(0x3334);
     r.e32(0x3334, (v & !0xff00_ff00) | 128 << 24 | 2 << 8);
+}
+
+/// Con el MAC ya preparado: se abren todos los canales y se agrupan las
+/// interrupciones de recepción.
+pub fn abrir(r: &mut Regs<Bus>) -> Result<(), Fallo> {
+    latencia(r, 0x9003_9003, 0x880b_880b)?;
+    activar_motor(r);
+    r.quitar32(PARADAS, 1 << 31);
+    r.quitar32(PARADAS, CANALES | CANAL_FIRMWARE);
+    mitigacion(r);
     r.comprobar("abrir las colas de envío")
 }
 

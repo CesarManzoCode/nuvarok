@@ -10,7 +10,7 @@ use controlador::espera;
 use controlador::fallo::{Causa, Fallo};
 use realtek_wifi::Regs;
 
-use crate::chip::Parametros;
+use crate::chip::{Chip, Parametros};
 use crate::efuse::Fabrica;
 use crate::transporte::Bus;
 
@@ -19,8 +19,12 @@ const PEDIR: u32 = 0x0030;
 const DATO: u32 = 0x0034;
 /// Página de cada bloque lógico y sus bytes.
 const BLOQUE_RADIO: (u32, usize) = (1, 0x240);
-/// La MAC por PCIe no está en la memoria lógica: el chip la deja en registros.
+/// La MAC por PCIe del 8922A no está en la memoria lógica: el chip la deja en
+/// registros. El 8922D la trae en el bloque lógico del bus.
 const MAC_PCIE: u32 = 0x3104;
+/// Página de ese bloque, sus bytes y dónde va en él la MAC.
+const BLOQUE_BUS_8922D: (u32, usize) = (2, 0x4800);
+const MAC_8922D: usize = 0x4104;
 const ARRANQUE_SEGURO: u32 = 0x1580;
 const CORTE: u32 = 0x17c8;
 
@@ -120,18 +124,27 @@ fn expandir(fisica: &[u8], pagina: u32, largo: usize) -> Result<Vec<u8>, Fallo> 
 /// Lo que se lee de la memoria: los ajustes y el corte del silicio, si está
 /// escrito.
 pub fn leer(r: &mut Regs<Bus>, par: &Parametros, corte: u8) -> Result<(Fabrica, Option<u8>), Fallo> {
-    let fisica = volcar(r, corte, 0, par.efuse_fisico)?;
-    let seguro = volcar(r, corte, ARRANQUE_SEGURO, 4)?;
-    let escrito = volcar(r, corte, CORTE, 4)?;
-    let capacidades = volcar(r, corte, par.phycap_dir as u32, par.phycap_largo)?;
+    // El 8922D lleva los pasos analógicos en todos sus cortes.
+    let de_memoria = if par.chip == Chip::R8922d { corte.max(1) } else { corte };
+    let fisica = volcar(r, de_memoria, 0, par.efuse_fisico)?;
+    let seguro = volcar(r, de_memoria, ARRANQUE_SEGURO, 4)?;
+    let escrito = volcar(r, de_memoria, CORTE, 4)?;
+    let capacidades = volcar(r, de_memoria, par.phycap_dir as u32, par.phycap_largo)?;
     let radio = expandir(&fisica, BLOQUE_RADIO.0, BLOQUE_RADIO.1)?;
 
     let mut mac = [0u8; 6];
-    for (k, par_de_bytes) in mac.chunks_mut(2).enumerate() {
-        let v = r.l16(MAC_PCIE + 2 * k as u32).to_le_bytes();
-        par_de_bytes.copy_from_slice(&v);
+    if par.chip == Chip::R8922d {
+        let bus = expandir(&fisica, BLOQUE_BUS_8922D.0, BLOQUE_BUS_8922D.1)?;
+        if let Some(v) = bus.get(MAC_8922D..MAC_8922D + 6) {
+            mac.copy_from_slice(v);
+        }
+    } else {
+        for (k, par_de_bytes) in mac.chunks_mut(2).enumerate() {
+            let v = r.l16(MAC_PCIE + 2 * k as u32).to_le_bytes();
+            par_de_bytes.copy_from_slice(&v);
+        }
+        r.comprobar("leer la dirección MAC")?;
     }
-    r.comprobar("leer la dirección MAC")?;
     if mac == [0; 6] || mac[0] & 1 != 0 {
         return Err(Fallo::protocolo("el chip no trae una dirección MAC válida"));
     }
@@ -169,6 +182,11 @@ pub fn leer(r: &mut Regs<Bus>, par: &Parametros, corte: u8) -> Result<(Fabrica, 
         arranque_seguro: seguro.get(2..4) != Some(&[0xff, 0xff][..]),
         ganancia_rx: ganancia([0xd5, 0xd4, 0xd6, 0xd7, 0xd8], 0x1a8),
         ganancia_rx_b: ganancia([0xda, 0xd9, 0xdb, 0xdc, 0xdd], 0x1b0),
+        ganancia_rx_segunda: if par.chip == Chip::R8922d {
+            [ganancia([0xf7, 0xf6, 0xf8, 0xf9, 0xfa], 0x212), ganancia([0xfc, 0xfb, 0xfd, 0xfe, 0xff], 0x21a)]
+        } else {
+            [[0xff; 13]; 2]
+        },
         tssi,
         tssi_6,
         termica: [byte(0xd0), byte(0xd1)],

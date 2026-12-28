@@ -54,11 +54,17 @@ struct Encendido {
 enum Canalizador {
     Ax(Sintonizador),
     Be {
-        ganancias: Box<phy::Ganancias>,
+        base: BandaBase,
         lazo: Box<Lazo>,
         /// La banda en que quedó ajustado el lazo de potencia.
         banda: u8,
     },
+}
+
+/// Lo que la sintonía de los 802.11be toma de las tablas al encender.
+enum BandaBase {
+    R8922a(Box<phy::Ganancias>),
+    R8922d(Box<be::d::phy::Banda>),
 }
 
 pub struct Radio {
@@ -98,6 +104,8 @@ pub struct Radio {
     sin_lugar: u8,
     /// Lo que llegó mientras se esperaba una calibración (802.11be).
     apartados: Apartados,
+    /// Qué silicio es un 8922D; los demás no lo necesitan.
+    pub silicio: Option<be::d::Silicio>,
 }
 
 impl Radio {
@@ -142,6 +150,7 @@ impl Radio {
             por_contar: Vec::new(),
             sin_lugar: 0,
             apartados: Apartados::default(),
+            silicio: None,
         }
     }
 
@@ -218,24 +227,33 @@ impl Radio {
     /// de la banda base) y las calibraciones a cargo de la primera.
     fn levantar_be(&mut self) -> Result<Encendido, Fallo> {
         let (chip, corte, par) = (self.par.chip, self.corte, self.par);
-        let lazo = Lazo::nuevo(&self.archivo, &self.fabrica).ok_or_else(|| {
+        let mut lazo = Lazo::nuevo(&self.archivo, &self.fabrica).ok_or_else(|| {
             Fallo::nuevo(Causa::FaltaFirmware, "el archivo de firmware no trae la deriva térmica de las dos cadenas")
         })?;
-        let banda_base = self.archivo.banda_base_mcu(corte)?;
         let r = &mut self.regs;
-        encendido::encender(r, chip, corte, None).con("encender el MAC")?;
-        be::descarga::cargar(r, par, corte, &self.imagen, &banda_base).con("cargar el firmware")?;
-        be::mac::preparar(r, corte).con("preparar el MAC")?;
         let mut ordenes = Ordenes::default();
-        Firmware { r: &mut *r, par, ordenes: &mut ordenes }.preparar_acuses()?;
-        be::enlace::abrir(r)?;
-        ordenes.ajustar_descarga(r, par)?;
         self.cadenas = Cadenas { tx: banda_base::cadenas(chip), rx: banda_base::cadenas(chip) };
-        let ganancias = phy::encender(r, par, &self.archivo, &mut ordenes, &self.fabrica, corte)
-            .con("encender la radio")?;
-        coexistencia::iniciar_be(r, self.fabrica.rfe, corte)?;
         let s = Sintonia::de(&self.canal)?;
-        phy::sintonizar(r, &ganancias, &self.fabrica, &s, corte).con("sintonizar el canal")?;
+        let base = if let Some(silicio) = self.silicio {
+            let banda =
+                be::d::arrancar(r, par, &self.archivo, &self.imagen, &mut ordenes, &self.fabrica, corte, silicio)?;
+            be::d::phy::sintonizar(r, &banda, &self.fabrica, &s, self.tablas.es_fcc(self.pais))
+                .con("sintonizar el canal")?;
+            BandaBase::R8922d(Box::new(banda))
+        } else {
+            let banda_base = self.archivo.banda_base_mcu(corte)?;
+            encendido::encender(r, chip, corte, None).con("encender el MAC")?;
+            be::descarga::cargar(r, par, corte, &self.imagen, &banda_base).con("cargar el firmware")?;
+            be::mac::preparar(r, corte).con("preparar el MAC")?;
+            Firmware { r: &mut *r, par, ordenes: &mut ordenes }.preparar_acuses()?;
+            be::enlace::abrir(r)?;
+            ordenes.ajustar_descarga(r, par)?;
+            let ganancias = phy::encender(r, par, &self.archivo, &mut ordenes, &self.fabrica, corte)
+                .con("encender la radio")?;
+            coexistencia::iniciar_be(r, self.fabrica.rfe, corte)?;
+            phy::sintonizar(r, &ganancias, &self.fabrica, &s, corte).con("sintonizar el canal")?;
+            BandaBase::R8922a(Box::new(ganancias))
+        };
         r.bus.escuchar().con("empezar a recibir")?;
         let pedido = Pedido {
             pais: self.pais,
@@ -253,15 +271,16 @@ impl Radio {
             apartados: &mut self.apartados,
             version: self.imagen.numero,
             corte,
+            silicio: self.silicio.map(|s| (s.aid, s.acv)),
         };
         // Una calibración que no acaba no impide usar la radio: queda dicho.
-        let fallos = [calibrador.al_encender(r, &s), calibrador.en_el_canal(r, &s, &lazo)];
+        let fallos = [calibrador.al_encender(r, &s), calibrador.en_el_canal(r, &s, &mut lazo)];
         for f in fallos.into_iter().filter_map(Result::err) {
             self.anotar(f.texto);
         }
         Ok(Encendido {
             ordenes,
-            canalizador: Canalizador::Be { ganancias: Box::new(ganancias), lazo: Box::new(lazo), banda: banda_de(&s) },
+            canalizador: Canalizador::Be { base, lazo: Box::new(lazo), banda: banda_de(&s) },
         })
     }
 
@@ -277,8 +296,10 @@ impl Radio {
             apartados: &mut self.apartados,
             version: self.imagen.numero,
             corte: self.corte,
+            silicio: self.silicio.map(|s| (s.aid, s.acv)),
         };
-        let otra = core::mem::replace(banda, banda_de(s)) != banda_de(s);
+        // El 8922D quita sus correcciones en cualquier canal que recorra.
+        let otra = core::mem::replace(banda, banda_de(s)) != banda_de(s) || self.par.chip == Chip::R8922d;
         let hecho = if !self.recorriendo {
             calibrador.en_el_canal(&mut self.regs, s, lazo)
         } else if otra {
@@ -331,8 +352,12 @@ impl Radio {
             Canalizador::Ax(sintonizador) => {
                 sintonizador.sintonizar(&mut self.regs, self.par.chip, &s, &mut e.ordenes, true)?;
             }
-            Canalizador::Be { ganancias, .. } => {
+            Canalizador::Be { base: BandaBase::R8922a(ganancias), .. } => {
                 phy::sintonizar(&mut self.regs, ganancias, &self.fabrica, &s, self.corte)?;
+            }
+            Canalizador::Be { base: BandaBase::R8922d(banda), .. } => {
+                let fcc = self.tablas.es_fcc(self.pais);
+                be::d::phy::sintonizar(&mut self.regs, banda, &self.fabrica, &s, fcc)?;
             }
         }
         self.canal = *canal;
@@ -410,13 +435,41 @@ impl Radio {
             return Err(Fallo::nuevo(Causa::Suspendido, "el chip está suspendido"));
         }
         let medio = self.medio();
+        let dormia = self.conexion.dormido();
         let Some(e) = &mut self.encendido else {
             return Err(Fallo::nuevo(Causa::Argumento, "la radio está apagada"));
         };
         let mut fw = Firmware { r: &mut self.regs, par: self.par, ordenes: &mut e.ordenes };
         let v = que(&mut self.conexion, &mut fw, &medio)?;
+        self.tras_ahorro(dormia)?;
         self.regs.comprobar("llevar la red")?;
         Ok(v)
+    }
+
+    /// Lo que el 8922D necesita al entrar o salir del ahorro.
+    fn tras_ahorro(&mut self, dormia: bool) -> Result<(), Fallo> {
+        if dormia == self.conexion.dormido() {
+            return Ok(());
+        }
+        let Some(Encendido { ordenes, canalizador: Canalizador::Be { base: BandaBase::R8922d(banda), .. } }) =
+            &mut self.encendido
+        else {
+            return Ok(());
+        };
+        let canal = Sintonia::de(&self.canal)?;
+        if dormia {
+            // La red propia es siempre el MACID 0.
+            return be::d::ahorro::despertar(&mut self.regs, self.par, ordenes, banda, &canal, 0);
+        }
+        let red = be::d::ahorro::Red {
+            fabrica: &self.fabrica,
+            canal,
+            color: self.conexion.color(),
+            fcc: self.tablas.es_fcc(self.pais),
+            senal: self.conexion.mas_debil(),
+            version: self.imagen.numero,
+        };
+        be::d::ahorro::dormir(&mut self.regs, self.par, ordenes, banda, &red)
     }
 
     fn filtro_del_chip(&mut self) -> Result<(), Fallo> {
@@ -626,7 +679,7 @@ impl ControladorWifi for Radio {
         let pais = self.fabrica.pais;
         Capacidades {
             pais: pais.iter().all(u8::is_ascii_uppercase).then_some(pais),
-            ..capacidades::de_radio(self.cadenas, matches!(self.par.chip, Chip::R8852c | Chip::R8922a), self.par.chip.es_be())
+            ..capacidades::de_radio(self.cadenas, matches!(self.par.chip, Chip::R8852c | Chip::R8922a | Chip::R8922d), self.par.chip.es_be())
         }
     }
 
@@ -693,6 +746,14 @@ impl ControladorWifi for Radio {
             {
                 self.anotar(f.texto);
             }
+        }
+        if !self.recorriendo
+            && !self.conexion.dormido()
+            && let Some(Encendido { canalizador: Canalizador::Be { base: BandaBase::R8922d(banda), .. }, .. }) =
+                &mut self.encendido
+            && let Err(f) = banda.seguir_oscilador(&mut self.regs)
+        {
+            self.anotar(f.texto);
         }
         // El firmware avisa de que se cayó dejando el motivo en un registro.
         let caido = self.regs.l32(0x0164);

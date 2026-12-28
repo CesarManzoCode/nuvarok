@@ -14,6 +14,13 @@ use crate::chip::Chip;
 use crate::descriptor::{self, Descriptor};
 
 const CANALES: [u8; 6] = [0, 1, 2, 3, 8, 9];
+/// El 8922D no tiene los canales impares.
+const CANALES_8922D: [u8; 6] = [0, 2, 4, 6, 8, 10];
+/// Bytes del anillo de un canal.
+const BYTES_ANILLO: usize = ENTRADAS * 8;
+/// Sitio para el anillo de órdenes detrás de los de datos (hasta 64
+/// descriptores): el 8922D exige que esté en el mismo bloque que el canal 8.
+const BYTES_ORDENES: usize = 512;
 /// Los bits de parada de estos canales en el registro de paradas.
 pub const BITS_DE_PARADA: u32 = 0x0003_0f00;
 /// El doble que páginas: el anillo nunca se llena.
@@ -49,7 +56,8 @@ struct EnVuelo {
 
 struct Canal {
     numero: u8,
-    anillo: Coherente,
+    /// Dónde empieza su anillo dentro del bloque.
+    desde: usize,
     paginas: Coherente,
     datos: Coherente,
     escribe: usize,
@@ -59,6 +67,8 @@ struct Canal {
 
 pub struct Salidas {
     canales: Vec<Canal>,
+    /// Los anillos de todos los canales seguidos y, al final, el de órdenes.
+    pub anillos: Coherente,
     /// Informes que no corresponden a nada enviado.
     pub raros: u64,
 }
@@ -67,7 +77,8 @@ pub struct Salidas {
 struct Registro {
     numero: u32,
     indice: u32,
-    base: u32,
+    /// `None` si comparte la base de su grupo.
+    base: Option<u32>,
     /// Reparto de la memoria de descriptores: (registro, valor). Los 802.11be
     /// no lo llevan.
     reparto: Option<(u32, u32)>,
@@ -75,13 +86,22 @@ struct Registro {
 
 fn registro(chip: Chip, canal: u8) -> Registro {
     let c = u32::from(canal);
+    if chip == Chip::R8922d {
+        // Solo el primero de cada grupo tiene registro de base.
+        let base = match canal {
+            0 => Some(0xb200),
+            8 => Some(0xb240),
+            _ => None,
+        };
+        return Registro { numero: 0xb030 + 2 * c, indice: 0xb100 + 4 * c, base, reparto: None };
+    }
     if chip.es_be() {
         let (numero, indice, base) = match canal {
             0..=3 => (0xb030 + 2 * c, 0xb100 + 4 * c, 0xb200 + 8 * c),
             8 => (0xb040, 0xb120, 0xb240),
             _ => (0xb042, 0xb124, 0xb248),
         };
-        return Registro { numero, indice, base, reparto: None };
+        return Registro { numero, indice, base: Some(base), reparto: None };
     }
     let v1 = chip == Chip::R8852c;
     // Los chips con una sola banda a la vez tienen menos memoria de
@@ -100,18 +120,26 @@ fn registro(chip: Chip, canal: u8) -> Registro {
     Registro {
         numero,
         indice,
-        base: if v1 { 0x1230 } else { 0x1110 } + 8 * c,
+        base: Some(if v1 { 0x1230 } else { 0x1110 } + 8 * c),
         reparto: Some((if v1 { 0x1300 } else { 0x1200 } + 4 * c, desde | maximo << 8 | minimo << 16)),
     }
 }
 
+/// Número de descriptores y desplazamiento en el grupo como los pide el
+/// 8922D: la potencia de dos (64 es 1) y bloques de 512 bytes.
+pub fn reparto_de_grupo(entradas: usize, desplazamiento: usize) -> u16 {
+    let potencia = entradas.max(64).trailing_zeros().saturating_sub(5) as u16;
+    potencia | ((desplazamiento / 512) as u16) << 4
+}
+
 impl Salidas {
-    pub fn nuevas(asignador: &Dma) -> Result<Salidas, Fallo> {
-        let mut canales = Vec::with_capacity(CANALES.len());
-        for numero in CANALES {
+    pub fn nuevas(asignador: &Dma, chip: Chip) -> Result<Salidas, Fallo> {
+        let numeros = if chip == Chip::R8922d { CANALES_8922D } else { CANALES };
+        let mut canales = Vec::with_capacity(numeros.len());
+        for (i, numero) in numeros.into_iter().enumerate() {
             canales.push(Canal {
                 numero,
-                anillo: asignador.coherente(ENTRADAS * 8)?,
+                desde: i * BYTES_ANILLO,
                 paginas: asignador.coherente(PAGINAS * PAGINA)?,
                 datos: asignador.coherente(PAGINAS * TRAMA_MAXIMA)?,
                 escribe: 0,
@@ -119,23 +147,46 @@ impl Salidas {
                 en_vuelo: [None; PAGINAS],
             });
         }
-        Ok(Salidas { canales, raros: 0 })
+        let anillos = asignador.coherente(numeros.len() * BYTES_ANILLO + BYTES_ORDENES)?;
+        Ok(Salidas { canales, anillos, raros: 0 })
+    }
+
+    /// Dónde empieza el anillo de órdenes dentro del bloque.
+    pub fn ordenes_desde(&self) -> usize {
+        self.canales.len() * BYTES_ANILLO
+    }
+
+    /// Dónde empieza el anillo del canal 8, el primero del grupo al que
+    /// pertenece el de órdenes en el 8922D.
+    pub fn gestion_desde(&self) -> usize {
+        self.canales.iter().find(|c| c.numero == 8).map_or(0, |c| c.desde)
     }
 
     /// Escribe los anillos en el chip, con los canales parados y vacíos.
     pub fn montar(&mut self, mmio: &Mmio, chip: Chip) -> Result<(), Fallo> {
+        let mut grupo = 0;
         for c in &mut self.canales {
             c.escribe = 0;
             c.libres = (0..PAGINAS as u8).rev().collect();
             c.en_vuelo = [None; PAGINAS];
-            c.anillo.poner_cero(0, ENTRADAS * 8);
+            self.anillos.poner_cero(c.desde, BYTES_ANILLO);
             let r = registro(chip, c.numero);
-            mmio.escribir(r.numero, 2, ENTRADAS as u32)?;
+            if r.base.is_some() {
+                grupo = c.desde;
+            }
+            let numero = if chip == Chip::R8922d {
+                u32::from(reparto_de_grupo(ENTRADAS, c.desde - grupo))
+            } else {
+                ENTRADAS as u32
+            };
+            mmio.escribir(r.numero, 2, numero)?;
             if let Some((registro, valor)) = r.reparto {
                 mmio.escribir(registro, 4, valor)?;
             }
-            mmio.escribir(r.base, 4, c.anillo.bus() as u32)?;
-            mmio.escribir(r.base + 4, 4, 0)?;
+            if let Some(base) = r.base {
+                mmio.escribir(base, 4, self.anillos.bus_en(c.desde) as u32)?;
+                mmio.escribir(base + 4, 4, 0)?;
+            }
         }
         Ok(())
     }
@@ -185,8 +236,9 @@ impl Salidas {
         c.paginas.copiar_a(i * PAGINA, &pagina);
 
         // {largo u16, opciones u16 (bit 14: último)}, dirección.
-        c.anillo.escribir::<u32>(c.escribe * 8, pagina.len() as u32 | 1 << 30);
-        c.anillo.escribir::<u32>(c.escribe * 8 + 4, c.paginas.bus_en(i * PAGINA) as u32);
+        let entrada = c.desde + c.escribe * 8;
+        self.anillos.escribir::<u32>(entrada, pagina.len() as u32 | 1 << 30);
+        self.anillos.escribir::<u32>(entrada + 4, c.paginas.bus_en(i * PAGINA) as u32);
         if let Some(v) = c.en_vuelo.get_mut(i) {
             *v = Some(EnVuelo { para, edad: 0 });
         }
@@ -202,6 +254,16 @@ impl Salidas {
         let estado = (palabra >> 13) & 0x7;
         let cola = ((palabra >> 8) & 0x1f) as u8;
         let canal = descriptor::canal_de(chip, Via::Pcie, cola);
+        self.liberar(canal, pagina, estado, entregas);
+    }
+
+    /// El informe de dos palabras del 8922D, por la primera: `[31:17]` la
+    /// página, `[16:14]` cómo acabó, `[13:10]` el canal.
+    pub fn informe_8922d(&mut self, palabra: u32, entregas: &mut Vec<Entrega>) {
+        self.liberar(((palabra >> 10) & 0x0f) as u8, palabra >> 17, (palabra >> 14) & 0x7, entregas);
+    }
+
+    fn liberar(&mut self, canal: u8, pagina: u32, estado: u32, entregas: &mut Vec<Entrega>) {
         let hecho = self.canales.iter_mut().find(|c| c.numero == canal).and_then(|c| {
             let v = c.en_vuelo.get_mut(pagina as usize)?.take()?;
             c.libres.push(pagina as u8);

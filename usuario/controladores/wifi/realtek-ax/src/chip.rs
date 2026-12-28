@@ -1,6 +1,9 @@
 //! Lo que distingue a cada chip 802.11ax y 802.11be: firmware, memoria de
 //! fábrica y reparto de los búferes mientras se carga el firmware.
 
+/// El dato de las reglas del 8922D de una palabra (PCI 0x892d y 0x882d).
+pub const DATO_8922DS: u64 = 7;
+
 /// Los chips que se reconocen; el número es el dato de sus reglas.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Chip {
@@ -22,7 +25,8 @@ impl Chip {
             3 => Chip::R8852c,
             4 => Chip::R8851b,
             5 => Chip::R8922a,
-            6 => Chip::R8922d,
+            // El 7 es la variante del 8922D con otro firmware.
+            6 | DATO_8922DS => Chip::R8922d,
             _ => return None,
         })
     }
@@ -187,13 +191,13 @@ static R8922D: Parametros = Parametros {
     chip: Chip::R8922d,
     nombre: "RTL8922D",
     firmware: &["rtw89/rtw8922d_fw-1.bin", "rtw89/rtw8922d_fw.bin"],
-    efuse_fisico: 0,
-    efuse_logico: 0,
-    efuse_seguro: 0,
+    efuse_fisico: 0x1300,
+    efuse_logico: 0x70000,
+    efuse_seguro: 4,
     dav_fisico: 0,
     dav_logico: 0,
-    phycap_dir: 0,
-    phycap_largo: 0,
+    phycap_dir: 0x1700,
+    phycap_largo: 0x60,
     orden_corta: true,
     carga: None,
 };
