@@ -28,10 +28,12 @@ No tiene zonas protegidas.
 - `anillos.rs`: los índices los mueve el chip.
 - `mcu.rs`: secuencias, semáforo del parche y formato de las imágenes; lo usan
   varias generaciones.
-- `connac.rs`: el descriptor de envío lo comparten chips de la generación 2.
+- `connac.rs` y `connac3.rs`: los descriptores de las generaciones 2 y 3, que
+  comparten varios módulos; el MT7996 ajusta el de la 3 en el suyo.
 
 ## Pruebas
 Sin pruebas. Ni compilado ni probado en hardware.
 
 ## Lo que falta
-- El formato de órdenes y descriptores de la generación 1 y de la 3.
+- El formato de órdenes y descriptores de la generación 1: lo lleva su único
+  usuario, `ctl-wifi-mt7915`.

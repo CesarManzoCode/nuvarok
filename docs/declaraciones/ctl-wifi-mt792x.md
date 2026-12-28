@@ -40,7 +40,8 @@ Ni compilado ni probado en hardware.
 - MT7925: EHT y multienlace (se anuncia y se usa HE); no se cargan las tablas
   de región del firmware (CLC).
 - MT7927 y MT7928: se reconocen y contestan que no están soportados.
-- MT7663 (generación 1), por cualquier bus.
+- MT7663 (generación 1): por PCIe lo maneja `ctl-wifi-mt7915`; por USB y SDIO,
+  nadie.
 - Potencias por tabla de región y SAR.
 - Convivencia con Bluetooth: la lleva el firmware; no se le mandan preferencias.
 - Claves de integridad (BIP): las usa el servicio.
