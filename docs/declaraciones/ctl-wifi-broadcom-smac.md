@@ -21,6 +21,7 @@ con estas capas físicas:
 | **LP**, revisiones 0 y 1 | 2062 | BCM4312 (14e4:4315) |
 | **N**, revisiones 3 a 6 | 2056 | BCM43224, 43225; BCM4322 y 43222 de esas revisiones |
 | **LCN**, revisión 1 | 2064 | BCM4313 |
+| **HT**, revisión 1 | 2059 | BCM4331 (tres cadenas; se envía con dos flujos como mucho) |
 
 Reparto `Equipo`, solo 2,4 GHz y canales de 20 MHz, un canal y una interfaz
 (estación o punto de acceso, y aparte monitor).
@@ -31,7 +32,7 @@ con capa N y 24 con LCN) o, en los demás, de los archivos `b43/`. Si falta, dic
 cuál.
 
 Arranca el núcleo, sintoniza, envía y recibe por DMA (puertos si el DMA falla);
-tasas con respaldo, RTS, colas EDCA, 802.11n con A-MPDU en las capas N y LCN,
+tasas con respaldo, RTS, colas EDCA, 802.11n con A-MPDU en las capas N, LCN y HT,
 claves CCMP y WEP en el chip (TKIP lo hace el servicio), baliza y TIM del punto
 de acceso, cambio de canal anunciado, filtro y monitor, tecla de radio, reinicio
 tras fallos, suspender y reanudar y desconexión en caliente.
@@ -41,11 +42,17 @@ tras fallos, suspender y reanudar y desconexión en caliente.
   potencia fija.
 - Capa LCN: calibra envío y recepción y regula la potencia con el detector o por
   temperatura.
+- Capa HT: calibra la resistencia y los filtros de la radio y deja la potencia
+  al control del chip con los coeficientes por cadena de la SPROM.
 - Capa N: potencia fija (índice 40 de la tabla de ganancias), sin
   calibraciones.
 
 Las demás capas se reconocen y terminan con «no está soportado» diciendo cuál
 llevan.
+
+La BCM4331 necesita además, en `broadcom-bus`, soltar las líneas del
+amplificador de fuera mientras se lee la SPROM (comparten patillas) y, en
+`placa.rs`, dejarlas puestas para transmitir; y va con una sola cola de envío.
 
 ## Se toca libremente
 La lista de identificadores, contra la fuente.
@@ -57,8 +64,9 @@ No tiene zonas protegidas.
 - Las secuencias y tablas de `fisica/` y de `arranque.rs` son datos del hardware
   ([I-127](../investigacion/externa/I-127.md)): el orden importa y no se
   «ordena».
-- `fisica/lcn/tablas.rs` y `fisica/n/tablas.rs` no se editan a mano: los escribe
-  `extraer-tablas.py` desde los archivos de brcmsmac (y, la LP, de b43).
+- Los `tablas.rs` de `fisica/{lcn,n,lp,ht}/` no se editan a mano: los escribe
+  `extraer-tablas.py` desde los archivos de brcmsmac (las LCN y N) y de b43 (las
+  LP y HT).
 - Todo acceso a la radio o a la tabla OFDM va con la MAC detenida donde ya lo
   está; `D11::detener` cuenta las veces y cada una se suelta.
 - Los motores DMA se detienen antes de soltar su memoria; después de crearlos,
@@ -71,6 +79,10 @@ No tiene zonas protegidas.
   `phy_lp.c` de b43 (GPL: solo los números); brcmsmac no trae esta capa. El
   orden de los pasos de `fisica/lp/` es el del aparato tal como lo documentan
   b43 y sus especificaciones de ingeniería inversa; el código es propio.
+- HT y radio 2059 (`fisica/ht/tablas.rs`): los números de `tables_phy_ht.c` y
+  `radio_2059.c` de b43 (GPL: solo los números); los registros y el orden de los
+  pasos de `fisica/ht/` son los del aparato tal como los usa b43; el código es
+  propio.
 - LCN y radio 2064 (`fisica/lcn/tablas.rs`): `phytbl_lcn.c`, `phy_lcn.c` y
   `phy_cmn.c` de brcmsmac (licencia ISC, Copyright (c) 2010 Broadcom
   Corporation).
@@ -89,7 +101,7 @@ dejarlo en `/usr/lib/firmware/b43`.
 Con estas capas, `iniciar` contesta que no está soportado:
 - **N** de revisiones 1 y 2 con la radio 2055 (BCM4321) y 7 en adelante.
 - **LP** de revisión 2 en adelante con la radio 2063 (BCM4325 y otros chips
-  integrados por SDIO), **HT** con la radio 2059 (BCM4331), **A** y **B**
+  integrados por SDIO), **HT** de revisión 2 en adelante, **A** y **B**
   (BCM4301, 4303).
 - **LCN** de revisiones 0 y 2.
 
@@ -109,6 +121,12 @@ De la capa LP:
 - El repaso de las tablas que pide la revisión 0 cuando el control de potencia
   estaba encendido (no se enciende).
 - Calibración de portadora y de I/Q en envío, y 5 GHz.
+
+De la capa HT:
+- Las calibraciones de I/Q y de portadora, y el arreglo de espurios (cambiar de
+  reloj el chip).
+- Potencia por tasa según la SPROM y el país: se limita la total.
+- Tres flujos espaciales, 5 GHz y canales de 40 MHz.
 
 De la capa LCN:
 - Las calibraciones por programa y 5 GHz.
