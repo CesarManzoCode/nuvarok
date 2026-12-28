@@ -14,6 +14,7 @@ mod dedo;
 mod imprimir;
 mod linux;
 mod tv;
+mod tv_sonido;
 mod ventana_archivos;
 mod ventana_bluetooth;
 mod ventana_camara;

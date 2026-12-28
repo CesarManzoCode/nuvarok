@@ -206,6 +206,20 @@ el borrado de la línea no se anuncian) y, al final, presencia y muestras.
 `audio::apagar` deshace. No guarda estado: qué extremo usa cada codificador lo
 lee de la gráfica. Un DVI (sin HDMI ni flujo DisplayPort) devuelve error.
 
+**La puerta de la gráfica** (`puerta_grafica.rs`; 2026-12-28, escrito, sin compilar ni probar):
+con las gráficas de Intel, `PUERTA_GRAFICA` entrega el canal de [video](video.md) que da
+`sistema`. Se pide la corriente del audio al abrirlo y antes de reanudar las tarjetas, se suelta
+después de suspenderlas, y el reloj de pantalla se le pasa a la tarjeta que saca de él el reloj
+de su enlace. Si a una tarjeta le faltaba el códec de la gráfica, una vez por arranque o
+despertar, sin flujos abiertos, lo despierta y vuelve a enumerar. Cada aviso de conexión hace
+revisar las salidas, y uno de una gráfica que arrancó después vuelve a pedir el reloj y el códec
+que faltara. Sin puerta o si `video` muere, todo sigue como sin ella. Solo la abre una conexión
+**con mando**: la primera y las que ella marque (`conectar_con_mando`, la de `sistema`).
+
+Por ella `video` pide soltar el sonido de una gráfica que va a apagar: si no suena ni graba nada
+por él, se suelta la tarjeta y el gestor no la vuelve a tomar hasta que `video` la devuelve o
+cierra el canal; entonces se toma sola. Si no, se contesta por qué.
+
 Sin presencia la salida figura `utilizable = 0` y su aviso trae el valor crudo
 del sensor; `ABRIR` devuelve `NoSoportado` con ese texto.
 
@@ -247,7 +261,7 @@ bytes) y, en `ESCRIBIR`, las muestras (hasta 16 KiB). Cada respuesta con
 | `CERRAR` (8) | `id` flujo | — |
 | `INFORME` (9) | `valor` = byte desde el que seguir | trozo de hasta 12 KiB; `total` = largo del informe |
 | `SUSCRIBIR` (10) | una manija de canal | —; un `EventoSalida` por cambio de conexión |
-| `CONECTAR` (11) | una manija de canal | —; otra conexión |
+| `CONECTAR` (11) | una manija de canal; `valor` 1: solo para tocar | —; otra conexión |
 | `ENERGIA` (12) | — | 40 bytes de `biblioteca::energia::InformeEnergia` tras la cabecera (`suscrito`, suspensiones, reanudaciones, retomados, fallidos) |
 | `REVISAR` (13) | — | `cantidad` de cambios |
 | `ENTRADAS` (14) | — | `cantidad` × `Entrada` (72 bytes) |
@@ -271,6 +285,12 @@ módulo (`controlador::fallo::Causa`), `Ocupado` también entre
 conexión), todos
 con el texto completo. Un flujo queda ligado a la conexión que lo abrió: al
 cerrarse, se cierran sus flujos.
+
+Una conexión **solo para tocar** (la que `sistema` da a un programa que la pide) lista,
+abre, escribe, mira la posición, vacía y cierra flujos de salida, cambia el volumen de los
+suyos, se suscribe y da otra igual; lo demás (grabar, MIDI, volumen y silencio de las
+salidas, informe, energía, revisar) es `SinDerechos` (2026-12-28, escrito, sin compilar ni
+probar). `FlujoPropio` es un flujo que guarda su conexión y `conectar_para_tocar` saca una.
 
 El **informe** (`informe.rs`) lista candidatos y, por cada tarjeta, lo que dicen
 ella y sus códecs de sí mismos y de su arranque, salidas con su ruta, ELD y
@@ -378,6 +398,9 @@ declaración `ctl-sonido-<nombre>.md`.
   sigue en el genérico o, con su módulo cargado, por el mismo camino.
 - **Ahorro de energía del controlador**: contesta que no está soportado; apagar
   algo suyo (su enlace o sus anillos) perdería los avisos de conexión.
+- **Puerta de la gráfica**: la tarjeta del DSP de Intel no vuelve a enumerar el códec de la
+  gráfica. Un controlador de Haswell o Broadwell que no arrancó por estar apagado su pozo solo
+  se vuelve a intentar con los reintentos del gestor (sin probar).
 - **Cambiar de formato una salida abierta** (un monitor que cambia sus
   capacidades mientras suena): la mezcla sigue en el formato con que se abrió.
 

@@ -8,11 +8,15 @@ extern crate alloc;
 
 mod ceroif;
 mod comun;
+mod cxd2820r;
 mod em28xx;
 mod fc001x;
 mod lg;
+mod mando;
+mod mandotablas;
 mod montage;
 mod montagetablas;
+mod nxp;
 mod panasonic;
 mod r820t;
 mod rtl;
@@ -20,6 +24,8 @@ mod rtltablas;
 mod siano;
 mod silabs;
 mod sony;
+mod tda18271;
+mod tda18271tablas;
 mod tele;
 
 use alloc::boxed::Box;
@@ -120,6 +126,8 @@ controlador::modulo! {
         Regla::usb(0x2040, 0x826f).dato(EM28XX),
         Regla::usb(0x2040, 0x8270).dato(EM28XX),
         Regla::usb(0x2040, 0x8271).dato(EM28XX),
+        Regla::usb(0x2013, 0x024c).dato(EM28XX),
+        Regla::usb(0x2013, 0x024f).dato(EM28XX),
         Regla::usb(0x2013, 0x0258).dato(EM28XX),
         Regla::usb(0x2013, 0x8258).dato(EM28XX),
         Regla::usb(0x2013, 0x0461).dato(EM28XX),
@@ -138,6 +146,7 @@ controlador::modulo! {
         "dvb-demod-m88ds3103.fw",
         "dvb-demod-m88ds3103b.fw",
         "dvb-demod-m88ds3103c.fw",
+        "dvb-fe-tda10071.fw",
         "dvb_driver_si2146_rom11.fw",
         "dvb_driver_si2157_rom50.fw",
         "dvb-tuner-si2157-a30-01.fw",

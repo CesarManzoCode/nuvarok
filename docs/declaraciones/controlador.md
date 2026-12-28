@@ -38,6 +38,9 @@ grupo de aislamiento de la IOMMU sigue con un solo dueño
 ## Qué hace y qué promete
 - `Concesion::indexado` da un par índice/dato compartido entre módulos, con cerrojo del servicio.
 - `Termometro` entrega además la temperatura de cada CPU y la energía de RAPL.
+- `ControladorVideo::sonido_grafica` (`None` de fábrica) da el `SonidoGrafica` de una gráfica que tiene que
+  alimentar el audio de su cable: `SalidaConSonido` y `CorrienteAudio`. En `TarjetaSonido`, su otro lado:
+  `falta_codec_grafica`, `enumerar_de_nuevo` y `fijar_reloj_grafica`.
 - `ControladorEntrada::zonas_de_color` y `fijar_color`: las luces de un aparato de entrada las pone
   el módulo que tiene su interfaz; quien no tiene, no contesta zonas.
 
@@ -58,6 +61,7 @@ grupo de aislamiento de la IOMMU sigue con un solo dueño
 | `catalogo` | el cliente del catálogo: para el servicio |
 | `gestor` | `Gestor<F>`: el ciclo de los aparatos de una familia, para todo servicio |
 | `remoto` | los traits de `buses` por un canal: el cliente y quien los atiende |
+| `remoto::audio_grafica` | entre [video](video.md) y [sonido](sonido.md): la corriente y el reloj del audio por el cable, las salidas con su ELD, y soltar o devolver el sonido de una gráfica que se apaga |
 
 ### Cómo se elige
 Cada regla nombra un bus y los campos que compara. Gana la que compara cosas más
@@ -86,6 +90,9 @@ en otro hilo y devuelve `Cambio`s que el servicio aplica: `Nuevo` (se `adopta` o
 - Claves: `ANCHO` desde `Ajustes::base`; `clave()` dice de quién es cada paquete.
 - `Politica`: reintento con espera creciente (de 0.5 a 60 s, 16 veces) o fija.
 - Suspensión: `dormir`, suspender los controladores, `dormidos`; al volver, `despertar`.
+- `con_avisos`: los controladores reciben los avisos de otra fuente, para un servicio que atiende cada uno en
+  su hilo; va antes de `descubrir`.
+- `ceder`: el servicio ya soltó un aparato y no lo vuelve a tomar hasta `recuperar`.
 - `grupo_seguro`: no toma una función PCI cuyo grupo tenga almacenamiento, pantalla o USB
   de otro dueño.
 - `Ajustes::entregar`: lo que el servicio agrega antes de dárselo al módulo.
@@ -318,7 +325,7 @@ administrador. El módulo no nota la diferencia.
 - `ctl-thunderbolt-intel-discreto`, `ctl-thunderbolt-intel-integrado` y
   `ctl-thunderbolt-generico` (clase 0C0340: AMD, ASMedia y los que vengan), sobre
   `usuario/controladores-comun/nhi`. Lo que hacen: [usb4](usb4.md).
-- `ctl-video-amdgpu`: la Radeon Cezanne (`1002:1638`): [ctl-video-amdgpu](ctl-video-amdgpu.md).
+- `ctl-video-amdgpu`: las Radeon de Vega a RDNA 4, integradas y tarjetas: [ctl-video-amdgpu](ctl-video-amdgpu.md).
 - `ctl-red-tg3`, `-bnx2`, `-bnx2x` y `-bnxt`: Ethernet Broadcom, sobre [comun-broadcom](comun-broadcom.md).
 - `ctl-plataforma-nuvoton`, `-ite`, `-fintek`, `-sensores-i2c`, `-sensores-cpu`, `-movimiento-luz`,
   `-vigilantes`, `-ipmi` y `-rgb`: [plataforma](plataforma.md). `Termometro` (en `buses/concesion`)

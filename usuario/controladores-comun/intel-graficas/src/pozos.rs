@@ -81,6 +81,16 @@ pub fn tuberia(m: &Mmio, chip: &Chip, tuberia: u8) -> Result<(), Fallo> {
     }
 }
 
+/// El pozo del audio de la pantalla (su códec y sus registros): en Ice Lake a
+/// Alder Lake S, el tercero; en los demás entra en los de `base`.
+pub fn audio(m: &Mmio, chip: &Chip) -> Result<(), Fallo> {
+    base(m, chip)?;
+    match chip.pantalla {
+        11 | 12 => general(m, chip, 2, 3),
+        _ => Ok(()),
+    }
+}
+
 /// El pozo de las señales y el del canal AUX de un puerto.
 pub fn puerto(m: &Mmio, chip: &Chip, puerto: u8) -> Result<(), Fallo> {
     base(m, chip)?;

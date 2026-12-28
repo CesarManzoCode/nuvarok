@@ -19,14 +19,13 @@ use alloc::vec::Vec;
 
 use crate::interfaz::{AudioMonitor, Bloque, Falla, R, Registros};
 use crate::dcn::v2_1::SalidaActiva;
+use crate::dcn::v2_1::registros::{Puerto, inst};
+use crate::dcn::v2_1::{frl, hpo};
 
 /// Segmento de los registros de reloj y el del resto.
 const SEG_RELOJ: usize = 1;
 const SEG: usize = 2;
 
-/// Codificadores y sincronizadores de salida que tiene DCN 2.1.
-const CODIFICADORES: usize = 5;
-const SINCRONIZADORES: usize = 4;
 /// Extremos de audio (cada uno es un pin del códec).
 const EXTREMOS: usize = 4;
 
@@ -39,11 +38,11 @@ const RELOJ1_MODULO: u32 = 0xaf;
 const RELOJ0_SINCRONIZADOR: u32 = 0x7;
 /// 0: el divisor 0 (HDMI); 1: el divisor 1 (DisplayPort).
 const RELOJ_ELEGIDO: u32 = 0x30;
+/// Desde la 3.1.2 es un bit más ancho, y 4 es el de alta velocidad.
+const RELOJ_ELEGIDO_ANCHO: u32 = 0x70;
 const RELOJ_DP_DE_512: u32 = 0x0010_0000;
 /// 24 MHz en unidades de 100 Hz: la fase de los dos divisores.
 const FASE_24_MHZ: u32 = 240_000;
-/// Reloj de referencia de DisplayPort (600 MHz) en unidades de 100 Hz.
-const REFERENCIA_DP: u32 = 6_000_000;
 
 /// Sincronizador de salida: cada uno a `PASO_SINC` del anterior.
 const PASO_SINC: u32 = 0x80;
@@ -142,11 +141,11 @@ const PAUSA_PRESENCIA_US: u64 = 1_000;
 const PLAZO_RELOJ_US: u64 = 1_000;
 
 fn en_codificador(regs: &dyn Registros, dig: usize, registro: u32) -> u32 {
-    regs.leer(Bloque::Dmu, SEG, registro + dig as u32 * PASO_COD)
+    regs.leer(Bloque::Dmu, SEG, inst(registro, PASO_COD, dig))
 }
 
 fn cambiar_codificador(regs: &dyn Registros, dig: usize, registro: u32, mascara: u32, valor: u32) {
-    regs.cambiar(Bloque::Dmu, SEG, registro + dig as u32 * PASO_COD, mascara, valor);
+    regs.cambiar(Bloque::Dmu, SEG, inst(registro, PASO_COD, dig), mascara, valor);
 }
 
 fn az_leer(regs: &dyn Registros, extremo: usize, indice: u32) -> u32 {
@@ -174,15 +173,32 @@ fn presente(regs: &dyn Registros, extremo: usize) -> bool {
     az_leer(regs, extremo, AZ_PRESENCIA) & AUDIO_PRESENTE != 0
 }
 
-/// El extremo para el codificador `dig`: el que ya tiene, o uno que no use
-/// otro, prefiriendo los que el códec muestra como conectables.
-fn elegir_extremo(regs: &dyn Registros, dig: usize) -> R<usize> {
-    if let Some(e) = origen_de(regs, dig)
+/// Lo mismo para una salida, vaya por donde vaya.
+fn origen_de_salida(regs: &dyn Registros, salida: &SalidaActiva) -> Option<usize> {
+    let p = Puerto::nuevo(regs);
+    match (salida.alto, salida.hdmi) {
+        (false, _) => origen_de(regs, salida.dig),
+        (true, true) => frl::extremo(p),
+        (true, false) => hpo::extremo(p, salida.otg),
+    }
+    .filter(|&e| e < EXTREMOS)
+}
+
+/// El extremo para una salida: el que ya tiene, o uno que no use otra,
+/// prefiriendo los que el códec muestra como conectables.
+fn elegir_extremo(regs: &dyn Registros, salida: &SalidaActiva, suenan: &[SalidaActiva]) -> R<usize> {
+    if let Some(e) = origen_de_salida(regs, salida)
         && presente(regs, e)
     {
         return Ok(e);
     }
-    let ocupados: Vec<usize> = (0..CODIFICADORES).filter(|&d| d != dig).filter_map(|d| origen_de(regs, d)).filter(|&e| presente(regs, e)).collect();
+    let altas = suenan.iter().filter(|s| s.alto && s.otg != salida.otg).filter_map(|s| origen_de_salida(regs, s));
+    let ocupados: Vec<usize> = (0..regs.generacion().codificadores)
+        .filter(|&d| d != salida.dig)
+        .filter_map(|d| origen_de(regs, d))
+        .chain(altas)
+        .filter(|&e| presente(regs, e))
+        .collect();
     let libre = |e: &usize| !ocupados.contains(e);
     let conectable = |e: &usize| az_leer(regs, *e, AZ_CONFIGURACION) & CONECTIVIDAD != CONECTIVIDAD_NINGUNA;
     let extremo = (0..EXTREMOS)
@@ -198,7 +214,7 @@ fn elegir_extremo(regs: &dyn Registros, dig: usize) -> R<usize> {
     Ok(extremo)
 }
 
-/// N y CTS de las familias de 32, 44,1 y 48 kHz para un reloj de píxel (tabla
+/// N y CTS de las familias de 32, 44,1 y 48 kHz para un reloj de cable (tabla
 /// de la especificación HDMI; los relojes fuera de ella usan el N normal).
 fn n_y_cts(reloj_khz: u32) -> [(u32, u32); 3] {
     match reloj_khz {
@@ -244,11 +260,12 @@ fn mascara_de_canales(altavoces: u8) -> u32 {
 /// Paquetes de audio que caben en el borrado horizontal de una línea, y las
 /// líneas por segundo. `None` si el sincronizador no dice su línea.
 fn capacidad_de_linea(regs: &dyn Registros, salida: &SalidaActiva) -> Option<(u32, u32)> {
-    let paso = salida.otg as u32 * PASO_SINC;
-    let total = (regs.leer(Bloque::Dmu, SEG, H_TOTAL + paso) & 0x7fff) + 1;
-    let borrado = regs.leer(Bloque::Dmu, SEG, H_BORRADO + paso);
+    let total = (regs.leer(Bloque::Dmu, SEG, inst(H_TOTAL, PASO_SINC, salida.otg)) & 0x7fff) + 1;
+    let borrado = regs.leer(Bloque::Dmu, SEG, inst(H_BORRADO, PASO_SINC, salida.otg));
     let activos = (borrado & 0x7fff).checked_sub((borrado >> 16) & 0x7fff)?;
-    let libres = total.checked_sub(activos)?.checked_sub(74)?;
+    // En 4:2:0 el borrado del cable tiene la mitad de relojes.
+    let borrado_cable = total.checked_sub(activos)? / if salida.medio_reloj { 2 } else { 1 };
+    let libres = borrado_cable.checked_sub(74)?;
     Some((libres / 32, salida.reloj_khz * 1000 / total))
 }
 
@@ -337,30 +354,52 @@ fn apagar_extremo(regs: &dyn Registros, extremo: usize) {
     az_escribir(regs, extremo, AZ_PRESENCIA, presencia);
 }
 
-/// El divisor que da el reloj de muestras.
-fn reloj_de_muestras(regs: &dyn Registros, salida: &SalidaActiva, dp: bool) {
+/// El divisor que da el reloj de muestras. Es uno para todas las salidas: si
+/// otra ya suena por HDMI se queda el suyo, que vale igual.
+fn reloj_de_muestras(regs: &dyn Registros, salida: &SalidaActiva, dp: bool, suenan: &[SalidaActiva]) -> R<()> {
+    let elegido = if regs.generacion().desde((3, 1, 2)) && regs.generacion().version.0 == 3 { RELOJ_ELEGIDO_ANCHO } else { RELOJ_ELEGIDO };
+    let otro_hdmi = suenan.iter().any(|s| s.hdmi && s.dig != salida.dig);
     if !dp {
-        regs.cambiar(Bloque::Dmu, SEG_RELOJ, RELOJ_ORIGEN, RELOJ0_SINCRONIZADOR | RELOJ_ELEGIDO, salida.otg as u32);
+        if otro_hdmi {
+            return Ok(());
+        }
+        if salida.alto && frl::reloj_de_muestras(Puerto::nuevo(regs))? {
+            regs.cambiar(Bloque::Dmu, SEG_RELOJ, RELOJ_ORIGEN, elegido, 4 << 4);
+            return Ok(());
+        }
+        regs.cambiar(Bloque::Dmu, SEG_RELOJ, RELOJ_ORIGEN, RELOJ0_SINCRONIZADOR | elegido, salida.otg as u32);
         // Del reloj de píxel salen 24 MHz: fase sobre módulo.
-        regs.escribir(Bloque::Dmu, SEG_RELOJ, RELOJ0_MODULO, salida.reloj_khz * 10);
+        let pixel_khz = if salida.medio_reloj { salida.reloj_khz / 2 } else { salida.reloj_khz };
+        regs.escribir(Bloque::Dmu, SEG_RELOJ, RELOJ0_MODULO, pixel_khz * 10);
         regs.escribir(Bloque::Dmu, SEG_RELOJ, RELOJ0_FASE, FASE_24_MHZ);
-        return;
+        return Ok(());
     }
-    regs.escribir(Bloque::Dmu, SEG_RELOJ, RELOJ1_MODULO, REFERENCIA_DP);
+    regs.escribir(Bloque::Dmu, SEG_RELOJ, RELOJ1_MODULO, regs.generacion().ref_dp_khz * 10);
     regs.escribir(Bloque::Dmu, SEG_RELOJ, RELOJ1_FASE, FASE_24_MHZ);
     regs.cambiar(Bloque::Dmu, SEG_RELOJ, RELOJ_ORIGEN, RELOJ_DP_DE_512, RELOJ_DP_DE_512);
     // La elección es una para todos: si otro codificador ya suena por HDMI,
     // se le deja la suya.
-    let otro_suena = (0..CODIFICADORES).any(|d| d != salida.dig && origen_de(regs, d).is_some_and(|e| presente(regs, e)) && en_codificador(regs, d, DP_VIDEO) & DP_VIDEO_ENCENDIDO == 0);
-    if !otro_suena {
-        regs.cambiar(Bloque::Dmu, SEG_RELOJ, RELOJ_ORIGEN, RELOJ_ELEGIDO, 1 << 4);
+    let otro_suena = (0..regs.generacion().codificadores).any(|d| d != salida.dig && origen_de(regs, d).is_some_and(|e| presente(regs, e)) && en_codificador(regs, d, DP_VIDEO) & DP_VIDEO_ENCENDIDO == 0);
+    // Un HDMI 2.1 no se ve en los codificadores normales.
+    if !otro_suena && !suenan.iter().any(|s| s.alto && s.hdmi && s.otg != salida.otg) {
+        regs.cambiar(Bloque::Dmu, SEG_RELOJ, RELOJ_ORIGEN, elegido, 1 << 4);
+    }
+    Ok(())
+}
+
+/// Tras apagar una: si era la que daba el reloj a las que siguen sonando, lo
+/// da otra.
+pub fn repartir_reloj(regs: &dyn Registros, suenan: &[SalidaActiva]) {
+    if let Some(s) = suenan.iter().find(|s| s.hdmi).or_else(|| suenan.first()) {
+        // Ya sonaba: si algo no contesta sigue con el reloj que tenía.
+        let _ = reloj_de_muestras(regs, s, !s.hdmi, &[]);
     }
 }
 
 /// `true` si la salida es DisplayPort; falla si no lleva audio (DVI).
 fn es_displayport(regs: &dyn Registros, salida: &SalidaActiva) -> R<bool> {
-    if salida.hdmi {
-        return Ok(false);
+    if salida.hdmi || salida.alto {
+        return Ok(!salida.hdmi);
     }
     let video = en_codificador(regs, salida.dig, DP_VIDEO);
     if video & DP_VIDEO_ENCENDIDO != 0 {
@@ -373,28 +412,31 @@ fn es_displayport(regs: &dyn Registros, salida: &SalidaActiva) -> R<bool> {
 }
 
 /// Enciende el audio de una salida que ya muestra su modo. `monitor`: lo que
-/// el EDID dice de su audio.
-pub fn encender(regs: &dyn Registros, salida: &SalidaActiva, monitor: &AudioMonitor) -> R<()> {
+/// el EDID dice de su audio; `suenan`: las demás salidas que ya llevan sonido.
+pub fn encender(regs: &dyn Registros, salida: &SalidaActiva, monitor: &AudioMonitor, suenan: &[SalidaActiva]) -> R<()> {
     let dig = salida.dig;
-    if dig >= CODIFICADORES || salida.otg >= SINCRONIZADORES || salida.reloj_khz == 0 {
+    if dig >= regs.generacion().codificadores || salida.otg >= regs.generacion().tuberias || salida.reloj_khz == 0 {
         return Err(Falla::nueva(format!(
             "audio: salida imposible: codificador {}, sincronizador {}, reloj de píxel {} kHz",
             dig, salida.otg, salida.reloj_khz
         )));
     }
     let dp = es_displayport(regs, salida)?;
-    let extremo = elegir_extremo(regs, dig)?;
+    let extremo = elegir_extremo(regs, salida, suenan)?;
 
     let anunciadas = regs.leer(Bloque::Dmu, SEG, CODEC_FRECUENCIAS);
     if anunciadas & FRECUENCIAS_ANUNCIADAS == 0 {
         regs.escribir(Bloque::Dmu, SEG, CODEC_FRECUENCIAS, anunciadas | FRECUENCIAS_BASICAS);
     }
 
-    reloj_de_muestras(regs, salida, dp);
+    reloj_de_muestras(regs, salida, dp, suenan)?;
+    if salida.alto {
+        return encender_alto(regs, salida, extremo, monitor);
+    }
     cambiar_codificador(regs, dig, FORMATO_RELOJ, RELOJ_PEDIDO, RELOJ_PEDIDO);
     // En esta gráfica el bit de «en marcha» no siempre aparece aunque el reloj
     // ande: se le da tiempo y se sigue.
-    let _ = regs.esperar("reloj del formateador de audio", Bloque::Dmu, SEG, FORMATO_RELOJ + dig as u32 * PASO_COD, RELOJ_EN_MARCHA, RELOJ_EN_MARCHA, PLAZO_RELOJ_US);
+    let _ = regs.esperar("reloj del formateador de audio", Bloque::Dmu, SEG, inst(FORMATO_RELOJ, PASO_COD, dig), RELOJ_EN_MARCHA, RELOJ_EN_MARCHA, PLAZO_RELOJ_US);
     cambiar_codificador(regs, dig, FORMATO_CONTROL, ENVIAR_MUESTRAS, 0);
 
     cambiar_codificador(regs, dig, FORMATO_CONTROL, ESTADO_CANAL_NUEVO, ESTADO_CANAL_NUEVO);
@@ -405,7 +447,7 @@ pub fn encender(regs: &dyn Registros, salida: &SalidaActiva, monitor: &AudioMoni
     } else {
         cambiar_codificador(regs, dig, HDMI_PAQUETE_AUDIO, RETRASO_AUDIO, 1 << 4);
         cambiar_codificador(regs, dig, HDMI_ACR, ACR_ORIGEN_PROGRAMA | ACR_AUTOMATICO | ACR_PRIORIDAD, ACR_AUTOMATICO);
-        for (i, (n, cts)) in n_y_cts(salida.reloj_khz).into_iter().enumerate() {
+        for (i, (n, cts)) in n_y_cts(salida.tmds_khz).into_iter().enumerate() {
             let registro = ACR_32_CTS + i as u32 * 2;
             cambiar_codificador(regs, dig, registro, ACR_CTS, cts << 12);
             cambiar_codificador(regs, dig, registro + 1, ACR_N, n);
@@ -439,12 +481,46 @@ pub fn encender(regs: &dyn Registros, salida: &SalidaActiva, monitor: &AudioMoni
     Ok(())
 }
 
+/// Lo mismo por el camino de alta velocidad, que tiene su propio formateador.
+fn encender_alto(regs: &dyn Registros, salida: &SalidaActiva, extremo: usize, monitor: &AudioMonitor) -> R<()> {
+    let p = Puerto::nuevo(regs);
+    if salida.hdmi {
+        frl::preparar_sonido(p, salida.tmds_khz, extremo, mascara_de_canales(monitor.altavoces));
+    } else {
+        hpo::preparar_sonido(p, salida.otg, extremo);
+    }
+    if let Err(f) = configurar_extremo(regs, extremo, salida, !salida.hdmi, monitor) {
+        callar_alto(p, salida);
+        apagar_extremo(regs, extremo);
+        return Err(f);
+    }
+    if salida.hdmi {
+        frl::sonar(p, true);
+    } else {
+        hpo::sonar(p, salida.otg);
+    }
+    Ok(())
+}
+
+fn callar_alto(p: Puerto, salida: &SalidaActiva) {
+    if salida.hdmi {
+        frl::sonar(p, false);
+    } else {
+        hpo::callar_sonido(p, salida.otg);
+    }
+}
+
 /// Apaga el audio de una salida: silencia, quita la presencia del extremo (el
 /// códec avisa) y para el reloj del formateador.
 pub fn apagar(regs: &dyn Registros, salida: &SalidaActiva) {
     let dig = salida.dig;
-    if dig >= CODIFICADORES {
+    if dig >= regs.generacion().codificadores {
         return;
+    }
+    if salida.alto {
+        let extremo = origen_de_salida(regs, salida);
+        callar_alto(Puerto::nuevo(regs), salida);
+        return extremo.into_iter().for_each(|e| apagar_extremo(regs, e));
     }
     let extremo = origen_de(regs, dig);
     cambiar_codificador(regs, dig, FORMATO_CONTROL, ENVIAR_MUESTRAS, 0);

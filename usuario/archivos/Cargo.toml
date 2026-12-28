@@ -17,6 +17,7 @@ bench = false
 
 [dependencies]
 comun = { path = "../../comun" }
+archivos-cliente = { path = "../archivos-cliente" }
 archivos-remotos = { path = "../archivos-remotos" }
 biblioteca = { path = "../biblioteca" }
 fat = { path = "../fat" }

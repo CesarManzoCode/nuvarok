@@ -15,6 +15,7 @@
 
 extern crate alloc;
 
+pub mod audio;
 pub mod bmp;
 pub mod canales;
 mod camaras;
@@ -25,6 +26,7 @@ pub mod mjpeg;
 pub mod permisos;
 pub mod protocolo;
 mod servicio;
+mod teclas;
 pub mod ts;
 mod tv;
 

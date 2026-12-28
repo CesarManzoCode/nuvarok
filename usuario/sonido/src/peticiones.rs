@@ -76,7 +76,21 @@ impl Servicio {
                 | operacion::MIDI_ABRIR
                 | operacion::MIDI_ESCRIBIR
         );
-        let resultado = if self.en_reposo && usa_hardware { Err(self.error_en_reposo()) } else { match cabecera.operacion {
+        let de_tocar = matches!(
+            cabecera.operacion,
+            operacion::LISTAR
+                | operacion::ABRIR
+                | operacion::ESCRIBIR
+                | operacion::POSICION
+                | operacion::VACIAR
+                | operacion::CERRAR
+                | operacion::VOLUMEN_FLUJO
+                | operacion::SUSCRIBIR
+                | operacion::CONECTAR
+        );
+        let resultado = if self.conexiones[posicion].solo_tocar && !de_tocar {
+            Err(Fallo::nuevo(Error::SinDerechos, "esta conexión solo sirve para tocar"))
+        } else if self.en_reposo && usa_hardware { Err(self.error_en_reposo()) } else { match cabecera.operacion {
             operacion::LISTAR => self.listar(posicion, id),
             operacion::ABRIR => self.op_abrir(posicion, id, clave, &cabecera),
             operacion::ESCRIBIR => self.op_escribir(posicion, id, clave, &cabecera, cuerpo),
@@ -87,8 +101,9 @@ impl Servicio {
             operacion::CERRAR => self.op_cerrar(posicion, id, clave, &cabecera),
             operacion::INFORME => self.op_informe(posicion, id, &cabecera),
             operacion::SUSCRIBIR => self.op_suscribir(posicion, id, p.manijas),
-            operacion::CONECTAR => self.op_conectar(posicion, id, p.manijas),
+            operacion::CONECTAR => self.op_conectar(posicion, id, cabecera.valor, p.manijas),
             operacion::ENERGIA => self.op_energia(posicion, id),
+            operacion::PUERTA_GRAFICA => self.op_puerta_grafica(posicion, id, p.manijas),
             operacion::REVISAR => self.op_revisar(posicion, id),
             operacion::ENTRADAS => self.op_entradas(posicion, id),
             operacion::ABRIR_CAPTURA => self.op_abrir_captura(posicion, id, clave, &cabecera),
@@ -194,9 +209,32 @@ impl Servicio {
         self.responder(posicion, id, Respuesta::default(), "", &[])
     }
 
-    fn op_conectar(&mut self, posicion: usize, id: u32, manijas: Vec<ManijaRecibida>) -> Result<(), Fallo> {
+    /// Responde antes de pedir nada a `video`: la corriente puede tardar.
+    fn op_puerta_grafica(&mut self, posicion: usize, id: u32, manijas: Vec<ManijaRecibida>) -> Result<(), Fallo> {
+        // Por ella se pide soltar el sonido de una gráfica que se apaga.
+        if !self.conexiones[posicion].mando {
+            return Err(Fallo::nuevo(Error::SinDerechos, "la puerta de la gráfica solo la abre quien manda en el servicio"));
+        }
         let canal = Self::canal_recibido(manijas)?;
-        self.agregar_conexion(canal).map_err(|e| Fallo::nuevo(e, "PuertoObservar de la conexión nueva"))?;
+        self.abrir_puerta_grafica(canal)?;
+        self.responder(posicion, id, Respuesta::default(), "", &[])?;
+        if !self.en_reposo {
+            self.pedir_audio_grafica();
+            for ci in 0..self.tarjetas.len() {
+                self.buscar_codec_grafica(ci);
+            }
+        }
+        Ok(())
+    }
+
+    fn op_conectar(&mut self, posicion: usize, id: u32, valor: u32, manijas: Vec<ManijaRecibida>) -> Result<(), Fallo> {
+        let canal = Self::canal_recibido(manijas)?;
+        let solo_tocar = valor == 1 || self.conexiones[posicion].solo_tocar;
+        let mando = valor == 2;
+        if mando && !self.conexiones[posicion].mando {
+            return Err(Fallo::nuevo(Error::SinDerechos, "solo quien tiene el mando puede darlo"));
+        }
+        self.agregar_conexion(canal, solo_tocar, mando).map_err(|e| Fallo::nuevo(e, "PuertoObservar de la conexión nueva"))?;
         self.responder(posicion, id, Respuesta::default(), "", &[])
     }
 

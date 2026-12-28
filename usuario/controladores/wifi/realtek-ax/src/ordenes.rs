@@ -22,6 +22,17 @@ const LARGO_MAXIMO: usize = 0x3fff - 8;
 
 /// Pone delante el descriptor de la cola de órdenes.
 pub fn con_descriptor(r: &Regs<Bus>, par: &Parametros, carga: &[u8], es_firmware: bool) -> Vec<u8> {
+    if par.chip.es_be() {
+        // Descriptor corto de 24 bytes: el largo y la clase de paquete (13,
+        // orden; 14, parte de la imagen). Los BE solo van por PCIe.
+        let tipo: u32 = if es_firmware { 14 } else { 13 };
+        let mut p = alloc::vec![0u8; 24];
+        if let Some(b) = p.get_mut(..4) {
+            b.copy_from_slice(&((carga.len() as u32 & 0x3fff) | tipo << 24).to_le_bytes());
+        }
+        p.extend_from_slice(carga);
+        return p;
+    }
     let largo_desc = if par.orden_corta { 16 } else { 24 };
     let mut largo = carga.len();
     // Por USB, una transferencia múltiplo de 512 bytes no se termina sola.
@@ -92,13 +103,14 @@ impl Ordenes {
         r: &mut Regs<Bus>,
         chip: Chip,
         funcion: u32,
+        palabras: u32,
         datos: [u32; 2],
     ) -> Result<[u32; 4], Fallo> {
         let base = if chip == Chip::R8852c { 0x7140 } else { 0x8140 };
         let (manda, llega) = (base + 0x20, base + 0x24);
         r.esperar8("esperar a que el firmware atienda la orden anterior", 5_000, manda, 0xff, 0)?;
         // Cabecera: función y largo en palabras, en los primeros 16 bits.
-        let palabra0 = (datos[0] & !0xffff) | funcion | 2 << 8;
+        let palabra0 = (datos[0] & !0xffff) | funcion | palabras << 8;
         for (i, v) in [palabra0, datos[1], 0, 0].into_iter().enumerate() {
             r.e32(base + 4 * i as u32, v);
         }
@@ -124,12 +136,23 @@ impl Ordenes {
 
     /// Para o suelta las colas del planificador (`activas`, un bit por cola).
     pub fn colas_de_envio(&mut self, r: &mut Regs<Bus>, chip: Chip, activas: u16) -> Result<(), Fallo> {
-        let vuelta = self.por_registros(r, chip, 5, [u32::from(activas) << 16, 0xffff])?;
+        let vuelta = self.por_registros(r, chip, 5, 2, [u32::from(activas) << 16, 0xffff])?;
         // La contestación es el aviso de colas paradas.
         if vuelta[0] & 0x7f != 4 {
             return Err(Fallo::protocolo(format!("el firmware contestó {:#010x} al cambiar las colas de envío", vuelta[0])));
         }
         Ok(())
+    }
+
+    /// Las cadenas de envío y de recepción que tiene este ejemplar, según el
+    /// firmware (0 donde no lo dice).
+    pub fn cadenas(&mut self, r: &mut Regs<Bus>, chip: Chip) -> Result<(u8, u8), Fallo> {
+        // Función 3 (qué trae el chip), primera parte.
+        let vuelta = self.por_registros(r, chip, 3, 1, [0, 0])?;
+        if vuelta[0] & 0x7f != 3 {
+            return Err(Fallo::protocolo(format!("el firmware contestó {:#010x} al preguntar las cadenas", vuelta[0])));
+        }
+        Ok((vuelta[1] as u8, (vuelta[0] >> 16) as u8))
     }
 
     /// La primera orden que espera el firmware tras preparar el MAC: cómo quiere

@@ -5,11 +5,9 @@
 //! Las direcciones que entran son de bus: las que da el dominio de DMA del
 //! aparato. La gráfica las pide así y la IOMMU las traduce.
 
-use super::concentrador::{GENERAL, GRAFICO, Vaciado, Video};
-use crate::gpu::registros::{
-    CAMPANAS_ABIERTAS, HDP_BASE, HDP_BASE_ALTA, HDP_VARIOS, NBIF_AJUSTE_FUNCION6, invalidar_hdp, limpiar, poner64, sacar64,
-    vaciar_hdp,
-};
+use super::concentrador::{Vaciado, Video};
+use crate::gpu::generacion::{Generacion, Mapa, Parte, Renoir};
+use crate::gpu::registros::{limpiar, poner64, sacar64};
 use crate::interfaz::{Bufer, Clase, Falla, R, Registros};
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -35,11 +33,12 @@ pub const PTE_HOJA: u64 = 1 << 54;
 const PTE_SIN_CACHE: u64 = 3 << 57;
 pub const PTE_DIRECCION: u64 = 0x0000_ffff_ffff_f000;
 
-const PTE_GART: u64 =
+pub const PTE_GART: u64 =
     PTE_VALIDA | PTE_SISTEMA | PTE_ESPIADA | PTE_EJECUTAR | PTE_LEER | PTE_ESCRIBIR | PTE_SIN_CACHE;
 
 pub struct Gart {
     regs: Rc<dyn Registros>,
+    generacion: Rc<dyn Generacion>,
     tabla: Box<dyn Bufer>,
     entradas: u64,
     video: Video,
@@ -57,6 +56,16 @@ impl Gart {
     /// `descarte` es la dirección de bus de una página del sistema que la
     /// gráfica puede escribir mientras viva: ahí va lo que falla al traducirse.
     pub fn iniciar(regs: Rc<dyn Registros>, tabla: Box<dyn Bufer>, descarte: u64) -> R<Gart> {
+        Self::iniciar_con(regs, tabla, descarte, Rc::new(Renoir))
+    }
+
+    /// Lo mismo, con los concentradores de otra generación.
+    pub fn iniciar_con(
+        regs: Rc<dyn Registros>,
+        tabla: Box<dyn Bufer>,
+        descarte: u64,
+        generacion: Rc<dyn Generacion>,
+    ) -> R<Gart> {
         let largo = tabla.largo() as u64;
         if tabla.clase() != Clase::Video || tabla.direccion() % PAGINA != 0 || largo % PAGINA != 0 || largo < 2 * PAGINA {
             return Err(Falla::nueva(format!(
@@ -66,7 +75,7 @@ impl Gart {
                 largo
             )));
         }
-        let video = GENERAL.video(&*regs)?;
+        let video = generacion.video(&*regs)?;
         if !video.contiene(tabla.direccion()) || !video.contiene(tabla.direccion() + largo - 1) {
             return Err(Falla::nueva(format!(
                 "GART: la tabla {:#x} (+{largo:#x}) cae fuera de la memoria de video {:#x}-{:#x}",
@@ -87,6 +96,7 @@ impl Gart {
         }
         let gart = Gart {
             regs,
+            generacion,
             tabla,
             entradas,
             video,
@@ -107,42 +117,34 @@ impl Gart {
 
     fn encender(&self) -> R<()> {
         let regs = &*self.regs;
-        NBIF_AJUSTE_FUNCION6.cambiar(regs, 1 << 23, 0);
-        CAMPANAS_ABIERTAS.cambiar(regs, 1, 1);
-        HDP_VARIOS.cambiar(regs, 1, 1);
-        HDP_BASE.escribir(regs, (self.video.desde >> 8) as u32);
-        HDP_BASE_ALTA.escribir(regs, (self.video.desde >> 40) as u32);
-        vaciar_hdp(regs);
-        invalidar_hdp(regs);
-
-        let (tramo, fuera) = self.tramo();
-        GENERAL.programar(regs, &self.video, tramo, fuera, self.descarte)?;
+        self.generacion.preparar_bus(regs, &self.video);
+        self.generacion.programar(regs, Parte::General, &self.mapa())?;
         // Su fallo queda guardado: la pantalla solo necesita el MMHUB.
         let _ = self.encender_grafico();
         Ok(())
     }
 
-    /// Tabla, primera y última dirección de la GART, y la página para lo que
-    /// cae fuera de las aperturas.
-    fn tramo(&self) -> ((u64, u64, u64), u64) {
+    pub fn generacion(&self) -> &Rc<dyn Generacion> {
+        &self.generacion
+    }
+
+    fn mapa(&self) -> Mapa {
         let tabla = self.video.a_fisica(self.tabla.direccion());
         // Esta página el aparato la toma por su dirección física en la memoria
         // de video; la de los fallos, por la de bus. Con una de video en las
         // dos, la IOMMU rechazaba lo desviado y el motor se colgaba (E-200).
-        ((tabla, 0, self.entradas * PAGINA - 1), tabla + self.entradas * 8)
+        Mapa {
+            video: self.video,
+            gart: (tabla, 0, self.entradas * PAGINA - 1),
+            fuera: tabla + self.entradas * 8,
+            descarte: self.descarte,
+        }
     }
 
     /// Programa (o vuelve a programar, tras un reinicio) el concentrador del
     /// motor gráfico.
     pub fn encender_grafico(&self) -> R<()> {
-        let regs = &*self.regs;
-        let (tramo, fuera) = self.tramo();
-        let r = GRAFICO.video(regs).and_then(|v| {
-            if v != self.video {
-                return Err(Falla::nueva(format!("GFXHUB ve la memoria de video en {v:x?} y el MMHUB en {:x?}", self.video)));
-            }
-            GRAFICO.programar(regs, &v, tramo, fuera, self.descarte)
-        });
+        let r = self.generacion.programar(&*self.regs, Parte::Grafico, &self.mapa());
         *self.grafico.borrow_mut() = r.clone();
         r
     }
@@ -178,8 +180,9 @@ impl Gart {
             }
             desde
         };
+        let permisos = self.generacion.pte_gart();
         for (i, &p) in paginas_bus.iter().enumerate() {
-            poner64(&*self.tabla, (primera as usize + i) * 8, p | PTE_GART);
+            poner64(&*self.tabla, (primera as usize + i) * 8, p | permisos);
         }
         if let Err(e) = self.vaciar(Vaciado::Ligero) {
             for i in primera..primera + n {
@@ -244,10 +247,10 @@ impl Gart {
     /// Vacía la TLB de `vmid` en los dos concentradores, después de llevar las
     /// tablas a la memoria.
     pub fn vaciar_vmid(&self, vmid: u32, modo: Vaciado) -> R<()> {
-        vaciar_hdp(&*self.regs);
-        GENERAL.vaciar(&*self.regs, vmid, modo)?;
+        self.generacion.vaciar_hdp(&*self.regs);
+        self.generacion.vaciar(&*self.regs, Parte::General, vmid, modo)?;
         if self.grafico.borrow().is_ok() {
-            if let Err(e) = GRAFICO.vaciar(&*self.regs, vmid, modo) {
+            if let Err(e) = self.generacion.vaciar(&*self.regs, Parte::Grafico, vmid, modo) {
                 // Un motor gráfico muerto no puede dejar a la pantalla sin
                 // memoria: se aparta hasta que se reinicie.
                 *self.grafico.borrow_mut() = Err(e.clone());
@@ -262,7 +265,7 @@ impl Gart {
     pub fn informe(&self) -> String {
         let libres: u64 = self.libres.borrow().values().sum();
         let grafico = match &*self.grafico.borrow() {
-            Ok(()) => GRAFICO.informe(&*self.regs),
+            Ok(()) => self.generacion.informe(&*self.regs, Parte::Grafico),
             Err(e) => format!("GFXHUB sin iniciar: {e}"),
         };
         format!(
@@ -272,7 +275,7 @@ impl Gart {
             self.video.desde,
             self.video.hasta,
             self.video.fisica,
-            GENERAL.informe(&*self.regs)
+            self.generacion.informe(&*self.regs, Parte::General)
         )
     }
 }

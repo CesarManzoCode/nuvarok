@@ -29,6 +29,7 @@ Investigación: [I-107](../investigacion/externa/I-107.md).
 | `servicio` | el bucle: aparatos, clientes, permisos, energía |
 | `camaras` | las cámaras de los programas, sus capturas, flujos y fotos |
 | `tv` | sintonizadores, tablas del múltiplex y reparto del transporte |
+| `teclas` | los mandos a distancia, publicados para [entrada](entrada.md) |
 | `imagen`, `mjpeg` | conversión de formatos y decodificador JPEG propio |
 | `crudo` | revelado de sensores Bayer y sus automáticos |
 | `ts` | paquetes de 188 bytes, PAT, PMT, SDT y VCT |
@@ -37,6 +38,12 @@ Investigación: [I-107](../investigacion/externa/I-107.md).
 ### Cuándo corre
 Si la lista tiene un aparato que el catálogo da a la familia `camara`, o cuando un programa
 le habla (`Cuando::ConAparatoOPedido` en [anfitrion](anfitrion.md)).
+
+### Mandos a distancia
+Si un sintonizador tiene mando, publica en el [administrador](administrador.md) un aparato
+del bus `teclas-remotas`; lo toma `entrada` con [ctl-entrada-remoto](ctl-entrada-remoto.md)
+y recibe cada tecla en un mensaje de cinco octetos (página, uso, apretada). Al irse el
+sintonizador se suelta lo apretado y, sin ninguno con mando, se retira.
 
 ### La placa
 Lee una vez el SMBIOS con el recurso ACPI (`RECURSOS`) y lo pasa a quien da energía a un
@@ -66,6 +73,11 @@ sensor crudo que declare 180° le gira la imagen convertida (la cruda sale como 
 - Cada programa recibe un programa del múltiplex, una lista de PID o todo; al aparato se le
   pide filtrar la unión. Sin nadie escuchando, se deja de emitir.
 
+`camara::audio` es la biblioteca con la que quien reproduce decodifica el sonido, a PCM de
+16 bits en estéreo: MPEG capa II (ISO 11172-3, con las frecuencias bajas de 13818-3) y AC-3
+(ATSC A/52, mezclado a dos canales y con su `dynrng`); busca las tramas en el flujo
+elemental, así que entra cortado como llegue (2026-12-28, escrito, sin compilar ni probar).
+
 ### Permisos
 Lo que configura el sistema (`camara.*`, `television.*`) manda sobre lo guardado por el
 dueño; las decisiones tomadas en caliente se guardan por el almacén de `archivos`. El canal
@@ -84,6 +96,11 @@ la quita (`REVOCAR`) al bajarse; una marcada no cambia el almacén, ni las regla
 configuración, ni delega.
 `Negar` corta lo que ese programa tenga abierto. El dueño suscrito recibe `EN_USO`.
 
+`PUERTA_ISP` (solo el dueño sin marca) le da el canal al ISP de la gráfica, que pasa a los
+controladores que lo esperan (`quiere_puerta_isp`). Además atiende la petición corta de
+`entorno::llamar::CONECTAR`, por la que `inicio` une la conexión que ya repartió
+([E-390](../errores/E-390.md)).
+
 ### Energía y retiro
 Al dormir se paran capturas y emisión, y después cada controlador; al despertar al revés, con
 los mismos búferes. Lo que no vuelve se cierra con un suceso `FALLO`. Un aparato que se va
@@ -100,9 +117,13 @@ cierra lo suyo igual y el gestor lo reintenta.
   Va en el procesador; a resoluciones grandes puede no alcanzar los cuadros del modo.
 - Televisión: se leen programas y nombres; no la guía (EIT), ni teletexto, subtítulos o
   descifrado. Quien quiera esos datos pide sus PID.
+- Audio de televisión: AAC (ADTS o LATM) y E-AC-3 no se decodifican; no se elige entre los
+  audios de un programa (idiomas, descripción): suena el primero que se sepa; el AC-3 no
+  se entrega en sus 5.1 canales ni sin decodificar a un receptor; la comprobación CRC del
+  MPEG capa II no se mira.
 - La cámara de los portátiles AMD con ISP4: su módulo está escrito
-  ([ctl-camara-isp4](ctl-camara-isp4.md)), pero el controlador de video de AMD no le ofrece
-  todavía el ISP (`PuertaIsp`).
+  ([ctl-camara-isp4](ctl-camara-isp4.md)) y el canal hasta la gráfica también, pero el
+  controlador de video de AMD no ofrece todavía el ISP.
 - Nombres DVB en otras tablas de caracteres que Latin-1 y UTF-8 salen aproximados.
 
 ## Se toca libremente

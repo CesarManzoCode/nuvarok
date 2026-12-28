@@ -1,8 +1,10 @@
-//! Estado de la tubería gráfica de GFX9. Cada lista de órdenes lo pone entero:
+//! Estado de la tubería gráfica de GFX9; el de RDNA está en `rdna::estado` y se
+//! llega a él por aquí. Cada lista de órdenes lo pone entero:
 //! ninguna depende de lo que dejó la anterior ni del estado de limpieza que el
 //! manejador haya cargado al arrancar el motor.
 
 use super::pm4::{self, Ordenes, alta, baja};
+use super::rdna::{self, Rdna};
 use super::recursos::Zona;
 use super::registros::*;
 use crate::interfaz::{FormatoPixel, Superficie};
@@ -20,11 +22,45 @@ fn tomar_memoria(o: &mut Ordenes, computo: bool) {
     }
 }
 
+/// Todas las ondas que caben, para una etapa.
+pub const TODAS_LAS_ONDAS: u32 = 0x3F << 16;
 /// Todas las unidades de cómputo y todas las ondas para una etapa.
-const TODAS_LAS_UNIDADES: u32 = 0xFFFF | 0x3F << 16;
+const TODAS_LAS_UNIDADES: u32 = 0xFFFF | TODAS_LAS_ONDAS;
 
-/// Estado limpio de gráficos y de cómputo en el anillo de gráficos.
-pub fn limpiar_graficos(o: &mut Ordenes) {
+/// Lo que el estado depende de cuánto trae el chip.
+#[derive(Clone, Copy, Debug)]
+pub struct Forma {
+    /// Motores de sombreado.
+    pub motores: u32,
+    /// Tuberías de la memoria de video.
+    pub tuberias: u32,
+    /// En RDNA, su tubería; lo demás de aquí es de GFX9.
+    pub rdna: Option<Rdna>,
+}
+
+impl Default for Forma {
+    /// Renoir y Cezanne.
+    fn default() -> Forma {
+        Forma { motores: 1, tuberias: 4, rdna: None }
+    }
+}
+
+/// Registros de mezcla, profundidad y caras de un dibujo.
+pub struct SalidaColor {
+    pub mezcla: u32,
+    pub mascara: u32,
+    pub control_color: u32,
+    pub profundidad: u32,
+    pub control_sombreador: u32,
+    pub caras: u32,
+}
+
+/// Estado limpio de gráficos y de cómputo en el anillo de gráficos. `anillos` es
+/// la memoria de `Rdna::largo_anillos`, donde los lleva.
+pub fn limpiar_graficos(o: &mut Ordenes, forma: Forma, anillos: u64) {
+    if let Some(r) = &forma.rdna {
+        return rdna::estado::limpiar_graficos(o, r, anillos);
+    }
     // Sin cargar ni guardar registros en memoria de sombra.
     o.paquete(pm4::CONTROL_CONTEXTO, &[1 << 31, 1 << 31]);
     tomar_memoria(o, false);
@@ -45,8 +81,10 @@ pub fn limpiar_graficos(o: &mut Ordenes) {
     // Triángulos vacíos de píxeles fuera: el borde derecho y el de abajo no entran.
     o.contexto(SU_FILTRO_PRIMITIVAS, &[3 << 30, 1]);
     // Ventana con recorte propio, y los RB alternados por casilla. El segundo
-    // es el recorrido de casillas para cuatro tuberías.
-    o.contexto(SC_MODO0, &[1 << 1 | 1 << 5, 0x0602_01B8]);
+    // es el recorrido de casillas para cuatro tuberías o más; con dos, la
+    // cerca es menor.
+    let casillas = if forma.tuberias == 2 { 0x0602_01A8 } else { 0x0602_01B8 };
+    o.contexto(SC_MODO0, &[1 << 1 | 1 << 5, casillas]);
     o.contexto(VGT_REPETIDAS0, &[1]);
     o.contexto(VGT_ELEMENTO_ANILLO, &[1]);
     // Solo vértices y píxeles, con dos grupos de primitivas por onda.
@@ -59,9 +97,10 @@ pub fn limpiar_graficos(o: &mut Ordenes) {
     o.usuario(SU_PUNTEADO, &[0, 0]);
     o.usuario_indice(VGT_PRIMITIVA, 1, LISTA_TRIANGULOS);
     o.usuario_indice(VGT_TIPO_INDICE, 2, 0);
-    // Grupos de 128 primitivas; cambio al fin del paquete, que exige una
-    // gráfica de un solo motor de sombreado.
-    o.usuario_indice(IA_GRUPOS, 4, 127 | 1 << 20 | 1 << 21 | 1 << 22);
+    // Grupos de 128 primitivas; cambio al fin del paquete. Con cuatro motores
+    // de sombreado se reparte sin ese cambio y se corta al fin de la repetición.
+    let cambio = if forma.motores > 2 { 1 << 19 } else { 1 << 20 };
+    o.usuario_indice(IA_GRUPOS, 4, 127 | cambio | 1 << 21 | 1 << 22);
 
     const CEROS: [u32; DATOS_POR_ETAPA as usize] = [0; DATOS_POR_ETAPA as usize];
     o.sombreado(PIXELES_RECURSOS3, &[TODAS_LAS_UNIDADES]);
@@ -104,14 +143,20 @@ fn registros_computo(o: &mut Ordenes) {
 }
 
 /// Estado limpio en un anillo de cómputo.
-pub fn limpiar_computo(o: &mut Ordenes) {
+pub fn limpiar_computo(o: &mut Ordenes, forma: Forma) {
+    if let Some(r) = &forma.rdna {
+        return rdna::estado::limpiar_computo(o, r);
+    }
     tomar_memoria(o, true);
     registros_computo(o);
 }
 
 /// Lo último de una lista de gráficos: las etapas terminan y los búferes de
 /// color y profundidad bajan a la L2. La valla del anillo hace el resto.
-pub fn cerrar_graficos(o: &mut Ordenes) {
+pub fn cerrar_graficos(o: &mut Ordenes, forma: Forma) {
+    if forma.rdna.is_some() {
+        return rdna::estado::cerrar_graficos(o);
+    }
     o.paquete(pm4::EVENTO, &[pm4::EVENTO_FIN_COMPUTO | pm4::INDICE_ESPERA]);
     o.paquete(pm4::EVENTO, &[pm4::EVENTO_FIN_PIXELES | pm4::INDICE_ESPERA]);
     o.paquete(pm4::EVENTO, &[pm4::EVENTO_VACIAR_COLOR_Z]);
@@ -124,7 +169,10 @@ pub fn cerrar_computo(o: &mut Ordenes) {
 }
 
 /// Superficie de color 0, lineal.
-pub fn destino(o: &mut Ordenes, s: &Superficie) {
+pub fn destino(o: &mut Ordenes, forma: Forma, s: &Superficie) {
+    if let Some(r) = &forma.rdna {
+        return rdna::estado::destino(o, r, s);
+    }
     const DATOS_8888: u32 = 10;
     const DATOS_2_10_10_10: u32 = 9;
     let (datos, sin_alfa) = match s.formato {
@@ -171,7 +219,10 @@ pub const LARGO_CASILLA: u64 = 65536;
 
 /// Superficie de profundidad de 32 bits en coma flotante, en casillas de 64 KiB
 /// de orden Z (el motor no acepta profundidad lineal), sin datos comprimidos.
-pub fn profundidad(o: &mut Ordenes, zona: Zona, ancho: u32, alto: u32) {
+pub fn profundidad(o: &mut Ordenes, forma: Forma, zona: Zona, ancho: u32, alto: u32) {
+    if let Some(r) = &forma.rdna {
+        return rdna::estado::profundidad(o, r, zona, ancho, alto);
+    }
     const Z32_FLOTANTE: u32 = 3;
     const CASILLAS_64K_Z: u32 = 8;
     /// Más precisión cerca del uno, que es el valor con que se suele limpiar.

@@ -1385,6 +1385,7 @@ impl Servicio {
                 if let Some(e) = cambio {
                     self.cambio_enlace(idx, e);
                 }
+                self.guardar_recuerdo(idx);
                 self.revisar_ausencia(idx);
             }
         }

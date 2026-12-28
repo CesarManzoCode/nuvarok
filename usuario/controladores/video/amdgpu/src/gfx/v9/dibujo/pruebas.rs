@@ -10,12 +10,15 @@ use alloc::vec::Vec;
 
 use super::cuadro::{AnchoIndice, Comparacion, Cuadro, Llamada, Mezcla, Profundidad, Propios, Rectangulo, Recurso, Sombreado, ValorRecurso, Vertice, largo_profundidad};
 use super::pm4::{self, Ordenes, alta, baja};
+use super::rdna;
 use super::recursos::{self, Borde, Filtro, Textura, Zona};
 use super::registros::*;
 use super::sombreadores::{ENTRADA_CENTRO, Incluido, Programa, ProgramaGfx9 as _};
 use super::trabajos::{Dibujo, INICIO_CLIENTE};
 use super::{Grafica, escribir, leer, revisor};
 use crate::interfaz::{Bufer, Clase, Falla, FormatoPixel, MemoriaVideo, Motor, R, Superficie};
+use crate::motor::paquetes;
+use crate::motor::perfil::Gen;
 
 const LADO: u32 = 64;
 const PASO: u32 = 256;
@@ -319,7 +322,8 @@ fn escribir_dato(direccion: u64, valores: &[u32]) -> Vec<u32> {
     o.palabras
 }
 
-fn rechazos(_: &mut Banco) -> R<String> {
+fn rechazos(b: &mut Banco) -> R<String> {
+    let rdna = b.d.forma().rdna;
     let paquete = |orden: u8, cuerpo: &[u32]| {
         let mut o = Ordenes::nueva();
         o.paquete(orden, cuerpo);
@@ -345,10 +349,10 @@ fn rechazos(_: &mut Banco) -> R<String> {
         ("registro por el motor de copias", Motor::Copias, vec![14, 0, 0]),
     ];
     for (que, motor, palabras) in &malas {
-        exigir(revisor::revisar(*motor, palabras).is_err(), || format!("se aceptó: {} ({:x?})", que, palabras))?;
+        exigir(revisor::revisar(*motor, palabras, rdna.as_ref()).is_err(), || format!("se aceptó: {} ({:x?})", que, palabras))?;
     }
     let buena = escribir_dato(INICIO_CLIENTE, &[1]);
-    revisor::revisar(Motor::Graficos, &buena)?;
+    revisor::revisar(Motor::Graficos, &buena, rdna.as_ref())?;
     Ok(format!("{} rechazadas y una correcta aceptada", malas.len()))
 }
 
@@ -359,15 +363,20 @@ fn cliente_dibuja(b: &mut Banco) -> R<String> {
     // píxeles que pinta el color que lee de un recurso propio.
     const DE_VERTICES: usize = EN_CODIGO;
     const DE_PIXELES: usize = EN_CODIGO + 1024;
-    escribir(&*m, DE_VERTICES, Incluido::Vertices.codigo())?;
-    escribir(&*m, DE_PIXELES, &PIXELES_CONSTANTE)?;
+    let forma = b.d.forma();
+    let (constante, vectoriales) = forma.rdna.map_or((&PIXELES_CONSTANTE as &[_], 4), |r| {
+        let p = &r.programas.constante;
+        (p.codigo, p.vectoriales as u16)
+    });
+    escribir(&*m, DE_VERTICES, Incluido::Vertices.codigo(forma))?;
+    escribir(&*m, DE_PIXELES, constante)?;
     let base = INICIO_CLIENTE;
-    let vertices = Programa { direccion: base + DE_VERTICES as u64, ..Incluido::Vertices.programa(0) };
+    let vertices = Programa { direccion: base + DE_VERTICES as u64, ..Incluido::Vertices.programa(forma, 0) };
     let pixeles = Programa {
         direccion: base + DE_PIXELES as u64,
-        largo: size_of_val(&PIXELES_CONSTANTE) as u32,
+        largo: size_of_val(constante) as u32,
         escalares: 8,
-        vectoriales: 4,
+        vectoriales,
         parametros: 0,
         entradas: ENTRADA_CENTRO,
         descarta: false,
@@ -407,15 +416,18 @@ const SUMANDO: u32 = 0x5000;
 
 fn cliente_computo(b: &mut Banco) -> R<String> {
     let m: Rc<dyn Bufer> = Rc::from(b.escena()?);
-    escribir(&*m, EN_CODIGO, &CUENTA)?;
+    let forma = b.d.forma();
+    let cuenta = forma.rdna.map_or(&CUENTA as &[_], |r| r.programas.cuenta.codigo);
+    escribir(&*m, EN_CODIGO, cuenta)?;
     let codigo = INICIO_CLIENTE + EN_CODIGO as u64;
-    let v = recursos::bufer(Zona::nueva(INICIO_CLIENTE, u64::from(HILOS) * 4), 4)?;
-    let programa = Programa { direccion: codigo, largo: size_of_val(&CUENTA) as u32, escalares: 5, vectoriales: 2, parametros: 1, entradas: 0, descarta: false };
+    let v = recursos::bufer(forma, Zona::nueva(INICIO_CLIENTE, u64::from(HILOS) * 4), 4)?;
+    let programa = Programa { direccion: codigo, largo: size_of_val(cuenta) as u32, escalares: 5, vectoriales: 2, parametros: 1, entradas: 0, descarta: false };
     let mut o = Ordenes::nueva();
     o.sombreado(COMPUTO_HILOS, &[HILOS, 1, 1]);
     o.sombreado(COMPUTO_CODIGO, &[baja(codigo >> 8), alta(codigo >> 8)]);
     const CINCO_DATOS: u32 = 5 << 1;
-    o.sombreado(COMPUTO_RECURSOS1, &[programa.recursos1(), CINCO_DATOS]);
+    let recursos1 = forma.rdna.map_or_else(|| programa.recursos1(), |r| rdna::estado::recursos1_computo(&r, r.programas.cuenta.vectoriales));
+    o.sombreado(COMPUTO_RECURSOS1, &[recursos1, CINCO_DATOS]);
     o.sombreado(COMPUTO_DATOS, &[v[0], v[1], v[2], v[3], SUMANDO]);
     const ENCENDER_DESDE_CERO: u32 = 1 | 1 << 2;
     o.paquete_computo(pm4::DESPACHAR, &[1, 1, 1, ENCENDER_DESDE_CERO]);
@@ -446,8 +458,8 @@ fn cliente_copia(b: &mut Banco) -> R<String> {
     escribir(&*m, 0, &patron)?;
     escribir(&*m, LARGO, &[0; LARGO / 4])?;
     let (de, a) = (INICIO_CLIENTE, INICIO_CLIENTE + LARGO as u64);
-    // Copia lineal: orden, bytes menos uno, sin intercambio, origen, destino.
-    let copia = [1, LARGO as u32 - 1, 0, baja(de), alta(de), baja(a), alta(a)];
+    let mut copia = Vec::new();
+    paquetes::copiar(&mut copia, b.d.forma().rdna.map_or(Gen::G9, |r| r.gen_), de, a, LARGO as u32);
     b.con_cliente(&m, |b, id| b.ordenar(id, Motor::Copias, &copia))?;
     for (n, p) in patron.iter().enumerate() {
         let hay = leer(&*m, LARGO + n * 4)?;

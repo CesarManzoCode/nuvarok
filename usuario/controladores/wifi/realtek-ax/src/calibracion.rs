@@ -1,6 +1,7 @@
-//! Calibraciones de la radio que solo tocan la recepción y los convertidores:
-//! la constante RC del filtro (RCK), la continua de los convertidores de envío
-//! (DACK, solo 8852B) y la continua de recepción (RXDCK, en cada canal).
+//! Cuándo se hace cada calibración. Acá están las cortas del 8852B y el 8852BT:
+//! la constante RC del filtro (RCK), la continua de los convertidores (DACK,
+//! la del 8852BT está aparte) y la continua de recepción (RXDCK, en cada canal).
+//! Las de los demás chips están en sus módulos.
 
 use alloc::format;
 
@@ -8,14 +9,28 @@ use controlador::espera;
 use controlador::fallo::{Causa, Fallo};
 use realtek_wifi::Regs;
 
-use crate::banda_base::{TODO_RF, campo, poner, poner_campo, quitar, rf_escribir, rf_leer};
+use crate::banda_base::{self, TODO_RF, campo, poner, poner_campo, quitar, rf_escribir, rf_leer};
+use crate::calibracion_8851b;
+use crate::calibracion_8852a;
+use crate::calibracion_8852bt;
+use crate::calibracion_8852c;
 use crate::chip::Chip;
+use crate::dpd;
+use crate::dpd_8852a;
+use crate::dpd_juegos;
+use crate::iqk_8851b;
+use crate::iqk_8852a;
+use crate::iqk_8852b;
+use crate::iqk_8852bt;
+use crate::iqk_8852c;
 use crate::ordenes::Ordenes;
+use crate::sintonia::Sintonia;
 use crate::transporte::Bus;
+use crate::tssi;
 
 /// Espera a que un registro de la radio cumpla `listo`; los fallos de lectura
 /// cortan la espera.
-fn esperar_rf(
+pub(crate) fn esperar_rf(
     r: &mut Regs<Bus>,
     chip: Chip,
     cadena: u8,
@@ -34,9 +49,52 @@ fn esperar_rf(
     falla.map_or(Ok(bien), Err)
 }
 
+/// Lo que se mide de los convertidores de envío de una cadena: por cada
+/// componente (I y Q), dieciséis correcciones de sus bits altos, su sesgo y su
+/// continua.
+pub(crate) struct Medidas {
+    bits: [[u8; 16]; 2],
+    sesgo: [u32; 2],
+    continua: [u8; 2],
+}
+
+/// Lee lo que midió la DACK (8852BT y 8851B), con el banco de la cadena
+/// abierto; `suma` se añade a la continua leída.
+pub(crate) fn leer_medidas(r: &mut Regs<Bus>, cadena: u8, suma: u8) -> Medidas {
+    let base = 0xc000 + u32::from(cadena) * 0x100;
+    let mut bits = [[0u8; 16]; 2];
+    for i in 0..16 {
+        poner_campo(r, base, 0x1e, i as u32);
+        bits[0][i] = campo(r, base + 0x5c, 0xff00_0000) as u8;
+        poner_campo(r, base + 0x20, 0x1e, i as u32);
+        bits[1][i] = campo(r, base + 0x80, 0xff00_0000) as u8;
+    }
+    let sesgo = [campo(r, base + 0x48, 0xffc), campo(r, base + 0x6c, 0xffc)];
+    let continua = [base + 0x60, base + 0x84].map(|d| (campo(r, d, 0xff00_0000) as u8).wrapping_add(suma));
+    Medidas { bits, sesgo, continua }
+}
+
+/// Fija lo medido, para que el convertidor lo use sin volver a calibrarse.
+pub(crate) fn cargar_medidas(r: &mut Regs<Bus>, cadena: u8, m: &Medidas) {
+    for (componente, medidos) in m.bits.iter().enumerate() {
+        let desfase = componente as u32 * 0x14 + u32::from(cadena) * 0x28;
+        for d in [0xc004, 0xc024, 0xc104, 0xc124] {
+            poner(r, d, 1 << 17);
+        }
+        // Los grupos van del más alto al más bajo.
+        for (grupo, cuatro) in medidos.chunks_exact(4).rev().enumerate() {
+            let v = u32::from_le_bytes([cuatro[0], cuatro[1], cuatro[2], cuatro[3]]);
+            banda_base::escribir(r, 0xc200 + desfase + 4 * grupo as u32, v);
+        }
+        let v = m.sesgo[componente] << 22 | u32::from(m.continua[componente]) << 14;
+        banda_base::escribir(r, 0xc210 + desfase, v);
+        poner(r, 0xc210 + desfase, 0x1);
+    }
+}
+
 /// Ajusta la constante RC de cada cadena.
 fn rck(r: &mut Regs<Bus>, chip: Chip) -> Result<(), Fallo> {
-    for cadena in 0..2 {
+    for cadena in 0..banda_base::cadenas(chip) {
         let encendida = rf_leer(r, chip, cadena, 0x05, TODO_RF)?;
         rf_escribir(r, chip, cadena, 0x05, 0x1, 0)?;
         rf_escribir(r, chip, cadena, 0x00, 0xf_0000, 0x3)?;
@@ -205,22 +263,80 @@ fn dack(r: &mut Regs<Bus>, chip: Chip) -> Result<(), Fallo> {
 }
 
 /// Las que se hacen una vez al encender.
-pub fn al_encender(r: &mut Regs<Bus>, chip: Chip) -> Result<(), Fallo> {
-    rck(r, chip)?;
-    // La DACK del 8852BT es otra y no está escrita.
-    if chip == Chip::R8852b {
-        dack(r, chip)?;
+pub fn al_encender(r: &mut Regs<Bus>, chip: Chip, rfe: u8) -> Result<(), Fallo> {
+    if chip == Chip::R8851b {
+        calibracion_8851b::aack(r)?;
+        rck(r, chip)?;
+        return calibracion_8851b::dack(r);
     }
-    Ok(())
+    if chip == Chip::R8852a {
+        calibracion_8852a::rck(r)?;
+        return calibracion_8852a::dack(r);
+    }
+    if chip == Chip::R8852c {
+        return calibracion_8852c::al_encender(r);
+    }
+    rck(r, chip)?;
+    if chip == Chip::R8852bt {
+        calibracion_8852bt::dack(r, rfe)
+    } else {
+        dack(r, chip)
+    }
 }
 
-/// La continua de recepción, que se repite en cada canal.
-pub fn en_el_canal(r: &mut Regs<Bus>, chip: Chip, ordenes: &mut Ordenes) -> Result<(), Fallo> {
+/// Las que se repiten en cada canal: la continua de recepción, la de fase y
+/// cuadratura y el lazo de potencia (`lazo`). El envío queda detenido mientras duran.
+/// Con `completa` en falso (mientras se recorren canales) solo la primera.
+pub fn en_el_canal(
+    r: &mut Regs<Bus>,
+    chip: Chip,
+    ordenes: &mut Ordenes,
+    s: &Sintonia,
+    rfe: u8,
+    lazo: Option<&tssi::Datos>,
+    corte: u8,
+    completa: bool,
+) -> Result<Option<dpd::Seguimiento>, Fallo> {
     let activas = r.l16(0xc348);
     ordenes.colas_de_envio(r, chip, 0)?;
-    let resultado = continua_de_radio(r, chip);
+    let mut resultado = match chip {
+        Chip::R8851b => calibracion_8851b::continua_de_recepcion(r),
+        Chip::R8852a => calibracion_8852a::continua_de_recepcion(r),
+        Chip::R8852c => calibracion_8852c::continua_de_recepcion(r),
+        _ => continua_de_radio(r, chip),
+    };
+    if completa && resultado.is_ok() {
+        resultado = match chip {
+            Chip::R8852b => iqk_8852b::calibrar(r, s.cinco, s.ancho),
+            Chip::R8852bt => iqk_8852bt::calibrar(r, s.cinco, s.ancho, rfe),
+            Chip::R8852c => iqk_8852c::calibrar(r, s),
+            Chip::R8852a => iqk_8852a::calibrar(r, s),
+            Chip::R8851b => iqk_8851b::calibrar(r, s),
+            _ => Ok(()),
+        };
+    }
+    // El lazo de potencia se prepara en cada canal, también al recorrerlos.
+    if let Some(datos) = lazo.filter(|_| resultado.is_ok()) {
+        resultado = tssi::poner_canal(r, chip, datos, s, completa);
+    }
+    let mut predistorsion = None;
+    if completa && resultado.is_ok() {
+        resultado = match chip {
+            Chip::R8852a => dpd_8852a::calibrar(r, s, lazo.is_some(), rfe, corte).map(|d| predistorsion = Some(d)),
+            Chip::R8852b | Chip::R8852bt => {
+                dpd::calibrar(r, chip, s, lazo.is_some(), corte).map(|d| predistorsion = Some(d))
+            }
+            Chip::R8851b => dpd_juegos::calibrar(r, chip, s, lazo.is_some(), corte)
+                .map(|[t, _]| predistorsion = t.map(dpd::Seguimiento::Una)),
+            // Solo el primer corte corre la curva con la temperatura.
+            Chip::R8852c => dpd_juegos::calibrar(r, chip, s, lazo.is_some(), corte).map(|t| {
+                predistorsion = (corte == 0).then_some(dpd::Seguimiento::PrimerCorte(t));
+            }),
+            _ => Ok(()),
+        };
+    }
     let vuelta = ordenes.colas_de_envio(r, chip, activas);
-    resultado.and(vuelta)
+    resultado.and(vuelta).map(|()| predistorsion)
 }
 
 fn continua_de_radio(r: &mut Regs<Bus>, chip: Chip) -> Result<(), Fallo> {
@@ -244,4 +360,38 @@ fn continua_de_radio(r: &mut Regs<Bus>, chip: Chip) -> Result<(), Fallo> {
         rf_escribir(r, chip, cadena, 0x05, TODO_RF, encendida)?;
     }
     r.comprobar("calibrar la continua de recepción de la radio")
+}
+
+/// El umbral de detección según la señal de quien está más lejos (DIG): con
+/// enlace, lo que llegue mucho más débil que eso no ocupa la radio. `senal` en
+/// dBm; `None` sin enlace.
+pub fn ajustar_ganancia(r: &mut Regs<Bus>, chip: Chip, corte: u8, ancho: u8, senal: Option<i8>) {
+    // La escala es la señal más 110; sin enlace vale 22.
+    let senal = senal.map_or(22, |dbm| (i32::from(dbm) + 110).clamp(0, 110));
+    // Los 802.11ax descuentan además 7 por su filtro de banda lateral.
+    let descuento = 16 + if chip.es_be() { 0 } else { 7 } + 3 * i32::from(ancho.min(3));
+    let umbral = (senal.clamp(8 + descuento, 70 + descuento) - descuento - 8) >> 1;
+    let cck = (senal - descuento).max(-18) - 110;
+    if chip.es_be() {
+        r.poner_campo32(0x2_6a74, 0x07c0, umbral as u32);
+        r.poner32(0x2_6a74, 1 << 30);
+        r.poner32(0x2_6718, 1 << 30);
+        r.poner_campo32(0x2_6708, 0xff00_0000, cck as u32 & 0xff);
+        return;
+    }
+    let (registro, activar) =
+        if matches!(chip, Chip::R8852a | Chip::R8852c) { (0x481c, 1 << 29) } else { (0x4860, 1 << 30) };
+    poner_campo(r, registro, 0x07c0, umbral as u32);
+    poner(r, registro, activar);
+    // El de las tasas de 2,4 GHz (CCK), que no tienen los primeros cortes del
+    // 8852A ni del 8852B.
+    let con_cck = match chip {
+        Chip::R8852a => corte > 1,
+        Chip::R8852b => corte > 0,
+        _ => true,
+    };
+    if con_cck {
+        poner(r, 0x4b74, 1 << 30);
+        poner_campo(r, 0x4b64, 0xff00_0000, cck as u32 & 0xff);
+    }
 }

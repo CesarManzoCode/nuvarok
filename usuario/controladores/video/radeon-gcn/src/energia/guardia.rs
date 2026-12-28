@@ -9,10 +9,11 @@ use alloc::sync::Arc;
 use core::ptr;
 use core::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 
+use biblioteca::Error;
 use biblioteca::hilo::{self, HiloUnido};
 use biblioteca::sinc::{Condvar, GuardaMutex, Mutex};
 use biblioteca::tiempo::{Duracion, Instante};
-use controlador::fallo::{Con, Fallo};
+use controlador::fallo::{Causa, Con, Fallo};
 
 use crate::mmio::Mmio;
 
@@ -136,8 +137,13 @@ impl Guardia {
         let lugar = ABIERTAS.iter().position(|a| {
             a.compare_exchange(ptr::null_mut(), puntero, Ordering::AcqRel, Ordering::Relaxed).is_ok()
         });
-        biblioteca::panico::al_morir(al_morir);
-        Ok(Guardia { compartido, hilo: Some(hilo), lugar, mapeo: Some(Rc::clone(mmio)) })
+        let avisada = biblioteca::panico::al_morir(al_morir) && lugar.is_some();
+        let guardia = Guardia { compartido, hilo: Some(hilo), lugar, mapeo: Some(Rc::clone(mmio)) };
+        if !avisada {
+            let texto = "la guardia del ventilador no tiene lugar entre lo que corre ante un pánico";
+            return Err(Fallo::nuevo(Causa::Sistema(Error::SinMemoria), texto));
+        }
+        Ok(guardia)
     }
 
     /// Los registros del ventilador, con el turno tomado y el latido al día.

@@ -152,6 +152,11 @@ impl Cliente {
         self.llamar(&Self::orden(operacion::DESPERTAR, aparato, u32::from(si), 0), &[], None).map(drop)
     }
 
+    /// Le da la conexión con `archivos` donde guardar lo que se fije.
+    pub fn almacen(&self, archivos: &Canal) -> Result<(), Error> {
+        self.llamar(&Self::orden(operacion::ALMACEN, 0, 0, 0), &[], Some(archivos)).map(drop)
+    }
+
     /// Cambia un ajuste del servicio (`clave=valor`).
     pub fn configurar(&self, clave_valor: &str) -> Result<(), Error> {
         self.llamar(&Self::orden(operacion::CONFIGURAR, 0, 0, 0), clave_valor.as_bytes(), None).map(drop)

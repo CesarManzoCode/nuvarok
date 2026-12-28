@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 
 use super::calculo::Eje;
 use super::registros::*;
-use super::{relojes, tuberia};
+use super::{doce, gama, relojes, tuberia};
 use crate::interfaz::R;
 
 /// Rangos (primero, último) de configuración de una tubería, por bloque. Las
@@ -30,7 +30,7 @@ const DE_DPP: [(u32, u32); 14] = [
     (ESC_AUTO, ESC_SOBRE_TB),
     (ESC_DEST_INICIO, LB_MEMORIA),
     (COLOR_CONTROL, COLOR_ICSC),
-    (COLOR_GAMUT, COLOR_GAMUT),
+    (COLOR_GAMUT, COLOR_GAMUT + 6),
     (COLOR_DGAM, COLOR_DGAM),
     (COLOR_BLND, COLOR_BLND),
     (COLOR_HDR, COLOR_HDR),
@@ -69,6 +69,8 @@ pub struct FotoTuberia {
     direccion: u64,
     control: u32,
     modo_escala: u32,
+    /// En DCE 12, donde lo anterior no existe.
+    propia: Option<doce::Foto>,
 }
 
 impl FotoTuberia {
@@ -83,12 +85,16 @@ impl FotoTuberia {
             direccion: u64::from(h(HUBP_DIR_ALTA) & 0xffff) << 32 | u64::from(h(HUBP_DIR_BAJA)),
             control: h(HUBP_CONTROL),
             modo_escala: p.l(inst(ESC_MODO, PASO_DPP, i)),
+            propia: doce::es(p).then(|| doce::Foto::tomar(p, i)),
         }
     }
 
     /// Vuelve a dejar la tubería como estaba. Con la salida bloqueada.
     pub fn poner(&self, p: Puerto) -> R<()> {
         let i = self.cual;
+        if let Some(f) = &self.propia {
+            return f.poner(p, i);
+        }
         tuberia::energizar(p, i, None)?;
         reponer(p, &self.configuracion);
         let g = |r| p.l(inst(r, PASO_DPP, i));
@@ -103,7 +109,7 @@ impl FotoTuberia {
         }
         p.e(inst(ESC_MODO, PASO_DPP, i), modo);
         // La curva de salida que hubiera puesto este manejador se quita.
-        p.e(inst(OGAM_MODO, PASO_OGAM, i), 0);
+        gama::poner(p, i, None)?;
         tuberia::direccion(p, i, self.direccion, false);
         p.e(inst(HUBP_CONTROL, PASO_HUBP, i), self.control & !(HUBP_AGOTADO | HUBP_AGOTADO_LIMPIAR));
         Ok(())
@@ -155,6 +161,9 @@ pub struct FotoComun {
     pub disp_khz: u32,
     pub dpp_khz: u32,
     divisores: Vec<(u32, u32)>,
+    /// Bases de tiempo: solo se pierden con la energía.
+    bases: Vec<(u32, u32)>,
+    base_lector: u32,
 }
 
 impl FotoComun {
@@ -165,8 +174,16 @@ impl FotoComun {
         }
         marcas.extend(guardar(p, &[(FRACCION_URGENTE, FRACCION_URGENTE + 7)], 0, 0));
         let (disp_khz, dpp_khz) = relojes::actuales(p);
-        let divisores = (0..TUBERIAS as u32).map(|i| DPPCLK_DTO + i).chain([DPPCLK_DTO_CONTROL]).map(|r| (r, p.lr(r))).collect();
-        FotoComun { marcas, disp_khz, dpp_khz, divisores }
+        let divisores = p.tuberias().map(|i| DPPCLK_DTO + i as u32).chain([DPPCLK_DTO_CONTROL]).map(|r| (r, p.lr(r))).collect();
+        let bases = [BASE_MICROSEGUNDO, CAMBIO_DISPCLK, REFERENCIA].map(|r| (r, p.lr(r))).to_vec();
+        FotoComun { marcas, disp_khz, dpp_khz, divisores, bases, base_lector: p.l(BASE_HUBBUB) }
+    }
+
+    /// Lo que hace falta antes de encender nada si se perdió la energía.
+    pub fn poner_bases(&self, p: Puerto) {
+        self.bases.iter().for_each(|&(r, v)| p.er(r, v));
+        p.e(BASE_HUBBUB, self.base_lector);
+        reponer(p, &self.marcas);
     }
 
     /// El valor de una marca de agua del juego A que dejó el firmware.

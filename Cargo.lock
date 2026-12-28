@@ -63,6 +63,7 @@ dependencies = [
  "entorno",
  "impresion",
  "modem",
+ "sonido",
  "usuarios",
  "video",
  "video-flujo",
@@ -73,6 +74,7 @@ dependencies = [
 name = "archivos"
 version = "0.1.0"
 dependencies = [
+ "archivos-cliente",
  "archivos-remotos",
  "biblioteca",
  "btrfs",
@@ -84,6 +86,14 @@ dependencies = [
  "ntfs",
  "udf",
  "usb",
+]
+
+[[package]]
+name = "archivos-cliente"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "comun",
 ]
 
 [[package]]
@@ -186,7 +196,7 @@ name = "buses"
 version = "0.1.0"
 dependencies = [
  "administrador",
- "archivos",
+ "archivos-cliente",
  "biblioteca",
  "comun",
  "comun-superio",
@@ -1212,6 +1222,14 @@ dependencies = [
  "biblioteca",
  "controlador",
  "tactil",
+]
+
+[[package]]
+name = "ctl-entrada-remoto"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
 ]
 
 [[package]]
@@ -2644,6 +2662,7 @@ dependencies = [
  "biblioteca",
  "controlador",
  "pantalla",
+ "video-flujo",
 ]
 
 [[package]]
@@ -2923,6 +2942,51 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-wifi-mt7601u"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "mediatek-wifi",
+]
+
+[[package]]
+name = "ctl-wifi-mt76x"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "mediatek-wifi",
+]
+
+[[package]]
+name = "ctl-wifi-mt7915"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "mediatek-wifi",
+]
+
+[[package]]
+name = "ctl-wifi-mt792x"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "mediatek-wifi",
+]
+
+[[package]]
+name = "ctl-wifi-ralink"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "mediatek-wifi",
+]
+
+[[package]]
 name = "ctl-wifi-realtek-ac"
 version = "0.1.0"
 dependencies = [
@@ -3043,6 +3107,7 @@ name = "entrada"
 version = "0.1.0"
 dependencies = [
  "administrador",
+ "archivos-cliente",
  "biblioteca",
  "comun",
  "controlador",
@@ -3392,6 +3457,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "mediatek-wifi"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
 name = "modem"
 version = "0.1.0"
 dependencies = [
@@ -3581,6 +3654,7 @@ name = "red"
 version = "0.1.0"
 dependencies = [
  "administrador",
+ "archivos-cliente",
  "biblioteca",
  "comun",
  "controlador",

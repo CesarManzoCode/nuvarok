@@ -17,6 +17,8 @@ use controlador::{Fallo, Firmware, espera};
 use crate::ceroif::CeroIf;
 use crate::comun::{self, Bus, argumento, log10_q24};
 use crate::fc001x::Fc001x;
+use crate::mando::{self, Lectura};
+use crate::mandotablas::{self, Mapa};
 use crate::panasonic::{Modelo, Panasonic};
 use crate::r820t::R820t;
 use crate::rtltablas as tablas;
@@ -33,6 +35,22 @@ const GPIO_VALOR: u16 = 0x3001;
 const GPIO_SALIDA: u16 = 0x3003;
 const GPIO_DIRECCION: u16 = 0x3004;
 const DEMOD_CTL1: u16 = 0x300b;
+const USB_CTRL: u16 = 0x2010;
+/// El receptor infrarrojo: su bandera, su control, lo guardado y cuánto hay.
+const IR_AVISO: u16 = 0xfd01;
+const IR_CONTROL: u16 = 0xfd02;
+const IR_BUFER_CONTROL: u16 = 0xfd09;
+const IR_CUANTOS: u16 = 0xfd0b;
+const IR_BUFER: u16 = 0xfc00;
+/// (registro, valor, bits) con que se enciende el receptor: su patilla, sus
+/// tiempos (en pasos de 51 µs), su reloj y el arranque.
+const IR_INICIALES: [(u16, u8, u8); 19] = [
+    (DEMOD_CTL1, 0x00, 0x04), (DEMOD_CTL1, 0x00, 0x08), (USB_CTRL, 0x20, 0x20), (GPIO_DIRECCION, 0x00, 0x08),
+    (GPIO_SALIDA, 0x08, 0x08), (GPIO_VALOR, 0x08, 0x08), (0xfd04, 0xd0, 0xff), (0xfd05, 0x07, 0xff),
+    (0xfd06, 0xc0, 0xff), (0xfd07, 0x00, 0xff), (0xfd08, 0x03, 0xff), (0xfd0c, 0x09, 0xff), (0xfd03, 0x1c, 0xff),
+    (0xfd14, 0x1e, 0xff), (0xfd15, 0x1e, 0xff), (IR_CONTROL, 0x80, 0xff), (IR_AVISO, 0x03, 0xff),
+    (IR_BUFER_CONTROL, 0x80, 0xff), (IR_CONTROL, 0x80, 0xff),
+];
 const PUNTO_TS: u8 = 0x81;
 const CRISTAL: u64 = 28_800_000;
 
@@ -144,6 +162,25 @@ pub struct Rtl {
     /// El puente está dejando pasar su transporte.
     pasando: bool,
     emitiendo: bool,
+    /// Las teclas del mando que trae, si se sabe cuál es.
+    mapa: Option<Mapa>,
+}
+
+/// El mando de los que traen uno conocido; los tres mandan NEC.
+fn mapa_del_mando(fabricante: u16, producto: u16) -> Option<Mapa> {
+    match (fabricante, producto) {
+        (0x0ccd, 0x00a9) => Some(mandotablas::TERRATEC_SLIM),
+        (0x0413, 0x6f12) => Some(mandotablas::LEADTEK),
+        (0x15f4, 0x0131) => Some(mandotablas::ASTROMETA),
+        _ => None,
+    }
+}
+
+fn iniciar_mando(u: &dyn AparatoUsb) -> Result<(), Fallo> {
+    for (registro, valor, bits) in IR_INICIALES {
+        cambiar(u, registro, valor, bits)?;
+    }
+    Ok(())
 }
 
 fn paso(u: &dyn AparatoUsb, abierto: bool) -> Result<(), Fallo> {
@@ -294,8 +331,15 @@ impl Rtl {
             },
         };
         let ajeno = cable.is_some();
-        let mut rtl = Rtl { u, firmware, sintonia, cable, sistema: None, ajeno, pasando: false, emitiendo: false };
+        let mapa = mapa_del_mando(u.fabricante(), u.producto());
+        let mut rtl = Rtl { u, firmware, sintonia, cable, sistema: None, ajeno, pasando: false, emitiendo: false, mapa };
         rtl.preparar(diario)?;
+        if rtl.mapa.is_some()
+            && let Err(e) = iniciar_mando(rtl.u.as_ref())
+        {
+            diario.avisar(format!("el mando a distancia no se usa: {e}"));
+            rtl.mapa = None;
+        }
         diario.anotar(rtl.describir());
         Ok(rtl)
     }
@@ -673,7 +717,35 @@ impl Puente for Rtl {
         if matches!(self.cable, Some(Esclavo::Panasonic(_) | Esclavo::Sony(_))) {
             alimentar_esclavo(u)?;
         }
-        self.preparar(diario)
+        self.preparar(diario)?;
+        if self.mapa.is_some()
+            && let Err(e) = iniciar_mando(self.u.as_ref())
+        {
+            diario.avisar(format!("el mando a distancia no vuelve: {e}"));
+        }
+        Ok(())
+    }
+
+    fn mando(&self) -> Option<(Mapa, u64)> {
+        self.mapa.map(|m| (m, 200))
+    }
+
+    fn leer_mando(&mut self) -> Result<Lectura, Fallo> {
+        let u = self.u.as_ref();
+        if leer(u, IR_AVISO)? != 0x83 {
+            return Ok(Lectura::Nada);
+        }
+        let mut muestras = [0u8; 128];
+        let cuantas = usize::from(leer(u, IR_CUANTOS)?).min(muestras.len());
+        let trozo = muestras.get_mut(..cuantas).unwrap_or_default();
+        if !trozo.is_empty() {
+            comun::leer(u, 0, IR_BUFER, bloque(IR_BUFER), trozo)?;
+        }
+        // Lo leído se descarta y el receptor vuelve a escuchar.
+        escribir(u, IR_AVISO, &[0x03])?;
+        escribir(u, IR_BUFER_CONTROL, &[0x80])?;
+        escribir(u, IR_CONTROL, &[0x80])?;
+        Ok(mando::nec(trozo))
     }
 
     fn describir(&self) -> String {

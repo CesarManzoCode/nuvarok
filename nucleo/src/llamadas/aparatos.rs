@@ -228,6 +228,18 @@ pub fn aparato_reiniciar(marco: &mut MarcoInterrupcion) -> Resultado {
     Ok(Salida::NADA)
 }
 
+/// `AparatoReinicioPropio(aparato, volvio) -> 0`.
+pub fn aparato_reinicio_propio(marco: &mut MarcoInterrupcion) -> Resultado {
+    let [a, volvio, ..] = argumentos(marco);
+    let a = aparato(a, derechos::ADMINISTRAR)?;
+    match volvio {
+        0 => a.antes_de_reinicio_propio()?,
+        1 => a.despues_de_reinicio_propio()?,
+        _ => return Err(Error::ArgumentoInvalido),
+    }
+    Ok(Salida::NADA)
+}
+
 /// `AparatoCapacidadInterrupciones(aparato, modo) -> vectores`.
 pub fn aparato_capacidad_interrupciones(marco: &mut MarcoInterrupcion) -> Resultado {
     let [a, m, ..] = argumentos(marco);

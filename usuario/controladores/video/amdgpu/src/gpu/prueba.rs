@@ -4,8 +4,10 @@
 
 use super::paquetes::*;
 use super::registros::{invalidar_hdp, poner32, sacar32, vaciar_hdp};
+use super::anillo::AnilloMotor;
+use super::sucesos::Sucesos;
 use super::{FalloMemoria, Gpu};
-use crate::interfaz::{Anillo, Bufer, Clase, Falla, MemoriaVideo, Motor, R};
+use crate::interfaz::{Anillo, Bufer, Clase, EspacioGpu, Falla, MemoriaVideo, Motor, R, Registros};
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
@@ -23,7 +25,89 @@ const CLIENTE_CODIGO: u64 = 0x20_0000;
 const CLIENTE_DATOS: u64 = 0x4000_0000;
 const CLIENTE_SIN_MAPA: u64 = 0x7_0000_0000;
 
-fn motor(gpu: &Gpu, m: Motor) -> R<&dyn Anillo> {
+/// Lo que las pruebas usan de unos motores en marcha.
+pub trait Probada {
+    fn anillo(&self, m: Motor) -> Option<&dyn Anillo>;
+    /// El anillo aunque no esté en marcha.
+    fn propio(&self, m: Motor) -> &AnilloMotor;
+    fn falla_de(&self, m: Motor) -> Option<Falla>;
+    fn espacio_nuevo(&self) -> R<Box<dyn EspacioGpu>>;
+    fn tomar_fallos(&self, vmid: u32) -> Vec<FalloMemoria>;
+    fn regs(&self) -> &dyn Registros;
+    fn sucesos(&self) -> &Sucesos;
+    fn etapas(&self) -> Vec<(String, R<String>)>;
+    fn recuperar_si_quedo(&self, m: Motor) -> Option<String>;
+    /// Reinicia gráficos y cómputo; lo que se vio al hacerlo.
+    fn reiniciar(&self) -> String;
+    /// Una copia de su motor de copias.
+    fn copiar(&self, v: &mut Vec<u32>, origen: u64, destino: u64, largo: u32);
+    /// La instrucción que termina un sombreador.
+    fn terminar(&self) -> u32;
+    /// `None` si estos motores no miden.
+    fn medidas(&self) -> Option<R<String>>;
+}
+
+impl Probada for Gpu {
+    fn anillo(&self, m: Motor) -> Option<&dyn Anillo> {
+        Gpu::anillo(self, m)
+    }
+
+    fn propio(&self, m: Motor) -> &AnilloMotor {
+        self.motor(m)
+    }
+
+    fn falla_de(&self, m: Motor) -> Option<Falla> {
+        Gpu::falla_de(self, m)
+    }
+
+    fn espacio_nuevo(&self) -> R<Box<dyn EspacioGpu>> {
+        Gpu::espacio_nuevo(self)
+    }
+
+    fn tomar_fallos(&self, vmid: u32) -> Vec<FalloMemoria> {
+        Gpu::tomar_fallos(self, vmid)
+    }
+
+    fn regs(&self) -> &dyn Registros {
+        &*self.regs
+    }
+
+    fn sucesos(&self) -> &Sucesos {
+        &self.sucesos
+    }
+
+    fn etapas(&self) -> Vec<(String, R<String>)> {
+        Gpu::etapas(self)
+    }
+
+    fn recuperar_si_quedo(&self, m: Motor) -> Option<String> {
+        Gpu::recuperar_si_quedo(self, m)
+    }
+
+    fn reiniciar(&self) -> String {
+        self.reiniciar_grafico();
+        format!("{}; cómputo en {:?}", self.visto.borrow(), self.lugar.get())
+    }
+
+    fn copiar(&self, v: &mut Vec<u32>, origen: u64, destino: u64, largo: u32) {
+        sdma_copiar(v, origen, destino, largo);
+    }
+
+    fn terminar(&self) -> u32 {
+        0xbf81_0000
+    }
+
+    fn medidas(&self) -> Option<R<String>> {
+        Some(self.medir().and_then(|m| {
+            if !(500..12_000).contains(&m.temperatura_grafica) {
+                return Err(Falla::nueva(format!("temperatura imposible: {m:?}")));
+            }
+            Ok(format!("{m:?}"))
+        }))
+    }
+}
+
+fn motor(gpu: &dyn Probada, m: Motor) -> R<&dyn Anillo> {
     gpu.anillo(m).ok_or_else(|| {
         let causa = gpu.falla_de(m).map_or_else(|| String::from("su etapa salió bien"), |f| f.texto);
         Falla::nueva(format!("el motor de {m:?} no está en marcha: {causa}"))
@@ -52,7 +136,7 @@ fn completar(m: Motor, mut v: Vec<u32>) -> Vec<u32> {
 }
 
 /// Pone las órdenes en `ib` y las corre desde `direccion`, su lugar en `vmid`.
-fn correr(gpu: &Gpu, m: Motor, ib: &dyn Bufer, ordenes: &[u32], direccion: u64, vmid: u32) -> R<()> {
+fn correr(gpu: &dyn Probada, m: Motor, ib: &dyn Bufer, ordenes: &[u32], direccion: u64, vmid: u32) -> R<()> {
     for (i, &p) in ordenes.iter().enumerate() {
         poner32(ib, i * 4, p);
     }
@@ -62,11 +146,11 @@ fn correr(gpu: &Gpu, m: Motor, ib: &dyn Bufer, ordenes: &[u32], direccion: u64, 
 }
 
 /// Un valor escrito por paquetes puestos en el propio anillo.
-fn por_anillo(gpu: &Gpu, mem: &dyn MemoriaVideo, m: Motor) -> R<String> {
+fn por_anillo(gpu: &dyn Probada, mem: &dyn MemoriaVideo, m: Motor) -> R<String> {
     motor(gpu, m)?;
     let destino = mem.reservar(Clase::Sistema, 4096, 4096)?;
     poner32(&*destino, 0, ANTES);
-    let a = gpu.motor(m);
+    let a = gpu.propio(m);
     let valla = a.enviar_directo(escribir(m, destino.direccion(), MARCA))?;
     a.esperar(valla, PLAZO_US)?;
     igual("valor escrito por el anillo", sacar32(&*destino, 0), MARCA)?;
@@ -74,7 +158,7 @@ fn por_anillo(gpu: &Gpu, mem: &dyn MemoriaVideo, m: Motor) -> R<String> {
 }
 
 /// Muchos IB seguidos: que el anillo dé la vuelta y respete el orden.
-fn por_ib(gpu: &Gpu, mem: &dyn MemoriaVideo, m: Motor) -> R<String> {
+fn por_ib(gpu: &dyn Probada, mem: &dyn MemoriaVideo, m: Motor) -> R<String> {
     const VUELTAS: u32 = 600;
     const HUECO: usize = 32;
     let a = motor(gpu, m)?;
@@ -96,7 +180,7 @@ fn por_ib(gpu: &Gpu, mem: &dyn MemoriaVideo, m: Motor) -> R<String> {
 }
 
 /// Sistema → video → sistema, comparado por el procesador en las dos paradas.
-fn copias(gpu: &Gpu, mem: &dyn MemoriaVideo) -> R<String> {
+fn copias(gpu: &dyn Probada, mem: &dyn MemoriaVideo) -> R<String> {
     const LARGO: usize = 1 << 20;
     let origen = mem.reservar(Clase::Sistema, LARGO, 4096)?;
     let video = mem.reservar(Clase::Video, LARGO, 4096)?;
@@ -108,7 +192,7 @@ fn copias(gpu: &Gpu, mem: &dyn MemoriaVideo) -> R<String> {
     }
     for (de, a, que) in [(&origen, &video, "en memoria de video"), (&video, &vuelta, "de vuelta en el sistema")] {
         let mut v = Vec::new();
-        sdma_copiar(&mut v, de.direccion(), a.direccion(), LARGO as u32);
+        gpu.copiar(&mut v, de.direccion(), a.direccion(), LARGO as u32);
         correr(gpu, Motor::Copias, &*ib, &completar(Motor::Copias, v), ib.direccion(), 0)?;
         for i in 0..LARGO / 4 {
             let leido = sacar32(&**a, i * 4);
@@ -121,12 +205,12 @@ fn copias(gpu: &Gpu, mem: &dyn MemoriaVideo) -> R<String> {
 }
 
 /// Lo que el procesador escribe en memoria de video lo ve la gráfica, y al revés.
-fn coherencia_video(gpu: &Gpu, mem: &dyn MemoriaVideo) -> R<String> {
+fn coherencia_video(gpu: &dyn Probada, mem: &dyn MemoriaVideo) -> R<String> {
     let ib = mem.reservar(Clase::Video, 4096, 4096)?;
     let destino = mem.reservar(Clase::Video, 4096, 4096)?;
     for n in 0..16 {
         poner32(&*destino, 0, ANTES);
-        vaciar_hdp(&*gpu.regs);
+        vaciar_hdp(gpu.regs());
         correr(gpu, Motor::Copias, &*ib, &escribir(Motor::Copias, destino.direccion(), MARCA + n), ib.direccion(), 0)?;
         igual("valor en memoria de video", sacar32(&*destino, 0), MARCA + n)?;
     }
@@ -134,7 +218,7 @@ fn coherencia_video(gpu: &Gpu, mem: &dyn MemoriaVideo) -> R<String> {
 }
 
 /// El fallo de `vmid` en `direccion`, aunque el aparato lo anote un poco tarde.
-fn esperar_fallo(gpu: &Gpu, vmid: u32, direccion: u64) -> R<FalloMemoria> {
+fn esperar_fallo(gpu: &dyn Probada, vmid: u32, direccion: u64) -> R<FalloMemoria> {
     let mut vistos = Vec::new();
     for _ in 0..200 {
         for f in gpu.tomar_fallos(vmid) {
@@ -143,13 +227,13 @@ fn esperar_fallo(gpu: &Gpu, vmid: u32, direccion: u64) -> R<FalloMemoria> {
             }
             vistos.push(f.texto());
         }
-        gpu.regs.pausa_us(1000);
+        gpu.regs().pausa_us(1000);
     }
     Err(Falla::nueva(format!("no llegó el fallo del VMID {vmid} en {direccion:#x}; llegaron: [{}]", vistos.join("; "))))
 }
 
 /// Un cliente escribe donde se le mapeó, y no donde no.
-fn cliente(gpu: &Gpu, mem: &dyn MemoriaVideo, m: Motor) -> R<String> {
+fn cliente(gpu: &dyn Probada, mem: &dyn MemoriaVideo, m: Motor) -> R<String> {
     motor(gpu, m)?;
     let ib = mem.reservar(Clase::Sistema, 4096, 4096)?;
     let espacio = gpu.espacio_nuevo()?;
@@ -168,9 +252,9 @@ fn cliente(gpu: &Gpu, mem: &dyn MemoriaVideo, m: Motor) -> R<String> {
 
         // Ya sin mapa, la misma escritura no debe llegar.
         poner32(&*datos, lejos, ANTES);
-        vaciar_hdp(&*gpu.regs);
+        vaciar_hdp(gpu.regs());
         correr(gpu, m, &*ib, &escribir(m, CLIENTE_DATOS + lejos as u64, MARCA), CLIENTE_IB, vmid)?;
-        invalidar_hdp(&*gpu.regs);
+        invalidar_hdp(gpu.regs());
         igual("memoria ya quitada al cliente", sacar32(&*datos, lejos), ANTES)?;
         esperar_fallo(gpu, vmid, CLIENTE_DATOS + 2 * 4096)?;
     }
@@ -180,7 +264,7 @@ fn cliente(gpu: &Gpu, mem: &dyn MemoriaVideo, m: Motor) -> R<String> {
 }
 
 /// Escribir en lo que se mapeó solo para leer falla y no cambia nada.
-fn solo_lectura(gpu: &Gpu, mem: &dyn MemoriaVideo) -> R<String> {
+fn solo_lectura(gpu: &dyn Probada, mem: &dyn MemoriaVideo) -> R<String> {
     let m = Motor::Copias;
     motor(gpu, m)?;
     let ib = mem.reservar(Clase::Sistema, 4096, 4096)?;
@@ -199,8 +283,8 @@ fn solo_lectura(gpu: &Gpu, mem: &dyn MemoriaVideo) -> R<String> {
 }
 
 /// Los VMID se reparten, se agotan con un error y se recuperan.
-fn reparto(gpu: &Gpu) -> R<String> {
-    let mut v: Vec<Box<dyn crate::interfaz::EspacioGpu>> = Vec::new();
+fn reparto(gpu: &dyn Probada) -> R<String> {
+    let mut v: Vec<Box<dyn EspacioGpu>> = Vec::new();
     let error = loop {
         match gpu.espacio_nuevo() {
             Ok(e) if v.iter().any(|o| o.vmid() == e.vmid()) || !(1..16).contains(&e.vmid()) => {
@@ -223,7 +307,7 @@ fn reparto(gpu: &Gpu) -> R<String> {
 /// volver, correr un sombreador y conservar el espacio de un cliente que ya estaba.
 /// Un reinicio más que tuberías tiene el cómputo: ninguna puede quedar inservible
 /// al usarla (E-214).
-fn reinicio(gpu: &Gpu, mem: &dyn MemoriaVideo, recuperado: &Cell<bool>) -> R<String> {
+fn reinicio(gpu: &dyn Probada, mem: &dyn MemoriaVideo, recuperado: &Cell<bool>) -> R<String> {
     const JUNTOS: [Motor; 2] = [Motor::Graficos, Motor::Computo];
     for m in JUNTOS {
         motor(gpu, m)?;
@@ -231,9 +315,8 @@ fn reinicio(gpu: &Gpu, mem: &dyn MemoriaVideo, recuperado: &Cell<bool>) -> R<Str
     let ib = mem.reservar(Clase::Sistema, 4096, 4096)?;
     let datos = mem.reservar(Clase::Sistema, 4096, 4096)?;
     let codigo = mem.reservar(Clase::Video, 4096, 4096)?;
-    const TERMINAR: u32 = 0xbf81_0000; // s_endpgm
-    poner32(&*codigo, 0, TERMINAR);
-    vaciar_hdp(&*gpu.regs);
+    poner32(&*codigo, 0, gpu.terminar());
+    vaciar_hdp(gpu.regs());
     let espacio = gpu.espacio_nuevo()?;
     espacio.mapear(CLIENTE_IB, &*ib, false, true)?;
     espacio.mapear(CLIENTE_CODIGO, &*codigo, false, true)?;
@@ -255,10 +338,8 @@ fn reinicio(gpu: &Gpu, mem: &dyn MemoriaVideo, recuperado: &Cell<bool>) -> R<Str
     };
     let mut visto = String::new();
     for n in 1..=super::computo::TUBERIAS + 1 {
-        gpu.reiniciar_grafico();
         // Cada intento dice cómo quedó, salga bien o mal.
-        visto += &format!("; reinicio {n}: {}", gpu.visto.borrow());
-        visto += &format!("; cómputo en {:?}", gpu.lugar.get());
+        visto += &format!("; reinicio {n}: {}", gpu.reiniciar());
         if let Err(e) = comprobar() {
             return Err(Falla::nueva(format!("después del reinicio {n}: {e}{visto}")));
         }
@@ -266,21 +347,21 @@ fn reinicio(gpu: &Gpu, mem: &dyn MemoriaVideo, recuperado: &Cell<bool>) -> R<Str
     Ok(format!("gráficos y cómputo volvieron de cada reinicio, con el cliente que ya estaba{visto}"))
 }
 
-fn interrupciones(gpu: &Gpu, mem: &dyn MemoriaVideo) -> R<String> {
+fn interrupciones(gpu: &dyn Probada, mem: &dyn MemoriaVideo) -> R<String> {
     let ib = mem.reservar(Clase::Sistema, 4096, 4096)?;
     let mut s = String::new();
     for m in MOTORES {
         let Some(_) = gpu.anillo(m) else { continue };
-        gpu.sucesos.apartar();
-        let antes = gpu.motor(m).avisos();
+        gpu.sucesos().apartar();
+        let antes = gpu.propio(m).avisos();
         correr(gpu, m, &*ib, &escribir(m, ib.direccion() + 2048, MARCA), ib.direccion(), 0)?;
         let mut intentos = 0;
-        while gpu.motor(m).avisos() == antes {
+        while gpu.propio(m).avisos() == antes {
             if intentos == 200 {
-                return Err(Falla::nueva(format!("{m:?} terminó sin avisar. {}", gpu.sucesos.interrupciones.informe())));
+                return Err(Falla::nueva(format!("{m:?} terminó sin avisar. {}", gpu.sucesos().interrupciones.informe())));
             }
-            gpu.regs.pausa_us(1000);
-            gpu.sucesos.apartar();
+            gpu.regs().pausa_us(1000);
+            gpu.sucesos().apartar();
             intentos += 1;
         }
         s += &format!("{m:?} avisó; ");
@@ -288,21 +369,13 @@ fn interrupciones(gpu: &Gpu, mem: &dyn MemoriaVideo) -> R<String> {
     if s.is_empty() {
         return Err(Falla::nueva("ningún motor en marcha"));
     }
-    Ok(s + &format!("{} entradas en total", gpu.sucesos.interrupciones.recibidas()))
-}
-
-fn medidas(gpu: &Gpu) -> R<String> {
-    let m = gpu.medir()?;
-    if !(500..12_000).contains(&m.temperatura_grafica) {
-        return Err(Falla::nueva(format!("temperatura imposible: {m:?}")));
-    }
-    Ok(format!("{m:?}"))
+    Ok(s + &format!("{} entradas en total", gpu.sucesos().interrupciones.recibidas()))
 }
 
 /// Corre todas las pruebas. Un motor que una deje colgado se recupera antes de
 /// la siguiente, para que ninguna falle por otra; `recuperado` queda en
 /// verdadero si hubo que hacerlo.
-pub fn probar(gpu: &Gpu, mem: &dyn MemoriaVideo, recuperado: &Cell<bool>) -> Vec<(String, R<String>)> {
+pub fn probar(gpu: &dyn Probada, mem: &dyn MemoriaVideo, recuperado: &Cell<bool>) -> Vec<(String, R<String>)> {
     let mut v: Vec<(String, R<String>)> =
         gpu.etapas().into_iter().map(|(n, r)| (format!("arranque: {n}"), r)).collect();
     let mut poner = |nombre: String, r: R<String>| {
@@ -317,7 +390,9 @@ pub fn probar(gpu: &Gpu, mem: &dyn MemoriaVideo, recuperado: &Cell<bool>) -> Vec
         }
         v.push((nombre, r));
     };
-    poner(String::from("medidas de la SMU"), medidas(gpu));
+    if let Some(r) = gpu.medidas() {
+        poner(String::from("medidas de la SMU"), r);
+    }
     for m in MOTORES {
         poner(format!("{m:?}: valor por el anillo"), por_anillo(gpu, mem, m));
         poner(format!("{m:?}: valores por IB"), por_ib(gpu, mem, m));

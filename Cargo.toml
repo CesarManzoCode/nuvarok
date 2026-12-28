@@ -20,6 +20,7 @@ members = [
     "usuario/wifi-seguridad",
     "usuario/wifi",
     "usuario/archivos",
+    "usuario/archivos-cliente",
     "usuario/archivos-remotos",
     "usuario/usuarios",
     "usuario/usb",

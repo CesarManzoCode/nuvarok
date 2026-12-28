@@ -1049,10 +1049,17 @@ pub enum Llamada {
     /// `ESCRIBIR`) y la de una memoria contigua (derecho `LEER`): solo dice dónde
     /// está lo que quien llama ya tiene. `NoSoportado` si no es contigua.
     AparatoDireccionFisica = 297,
+    /// (aparato, volvio) -> 0. Para el aparato que se reinicia con sus propios
+    /// registros y al hacerlo pierde su configuración PCI, con sus BAR. Con 0,
+    /// antes de pedírselo: revoca sus interrupciones, apaga su bus maestro y guarda
+    /// la configuración, también la de las demás funciones del mismo dispositivo.
+    /// Con 1, después: espera a que conteste y la repone. La memoria de sus BAR ya
+    /// entregada sigue valiendo; mientras tanto no se toca.
+    AparatoReinicioPropio = 298,
 }
 
 /// Cantidad de entradas de la tabla de llamadas (mayor número + 1).
-pub const CANTIDAD_LLAMADAS: usize = 298;
+pub const CANTIDAD_LLAMADAS: usize = 299;
 
 /// Bytes que se toman o se entregan como mucho en un `DepuracionIntercambiar`.
 pub const MAX_INTERCAMBIO_DEPURACION: usize = 8192;

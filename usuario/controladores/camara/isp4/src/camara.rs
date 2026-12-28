@@ -66,8 +66,8 @@ fn entregar(isp: &mut Isp, abierto: &Abierto, gpu: u64) -> Result<(), Fallo> {
 }
 
 impl CamaraIsp {
-    pub fn nueva(puerta: Box<dyn PuertaIsp>, diario: Diario) -> CamaraIsp {
-        CamaraIsp { isp: Isp::nuevo(puerta), diario, preparado: None, flujo: None }
+    pub fn nueva(diario: Diario) -> CamaraIsp {
+        CamaraIsp { isp: Isp::nuevo(), diario, preparado: None, flujo: None }
     }
 
     fn empezar(&mut self, buferes: Vec<Arc<Bufer>>) -> Result<(), Fallo> {
@@ -126,7 +126,10 @@ impl CamaraIsp {
         if self.isp.encendido() {
             for (clase, datos) in [(isp::HABILITAR_SALIDA, &[0, 0][..]), (isp::PARAR, &[][..])] {
                 if let Err(e) = self.isp.orden_y_esperar(clase, datos) {
-                    fallos.push(e.en("parar el flujo").to_string());
+                    // Si la gráfica ya se durmió, ella lo apagó.
+                    if e.causa != Causa::Suspendido {
+                        fallos.push(e.en("parar el flujo").to_string());
+                    }
                     break;
                 }
             }
@@ -134,9 +137,9 @@ impl CamaraIsp {
         // Con el firmware parado ya nadie escribe en los búferes.
         let apagado = self.isp.apagar();
         for i in f.imagenes {
-            self.isp.puerta.desmapear(i.gpu);
+            self.isp.desmapear(i.gpu);
         }
-        if let Some(e) = apagado {
+        if let Some(e) = apagado.filter(|e| e.causa != Causa::Suspendido) {
             fallos.push(e.en("apagar el ISP").to_string());
         }
         fallos
@@ -205,7 +208,8 @@ impl Comun for CamaraIsp {
                 f.abierto.formato.nombre(),
                 f.secuencia
             ),
-            None => String::from("apagada"),
+            None if self.isp.tiene_puerta() => String::from("apagada"),
+            None => String::from("sin el ISP: el servicio de video no lo ofrece"),
         };
         format!("Cámara integrada por el ISP4 de AMD: {estado}")
     }
@@ -234,6 +238,16 @@ impl Comun for CamaraIsp {
 }
 
 impl ControladorCamara for CamaraIsp {
+    fn quiere_puerta_isp(&self) -> bool {
+        true
+    }
+
+    fn dar_puerta_isp(&mut self, puerta: Box<dyn PuertaIsp + Send>) {
+        // Lo que hubiera era de la puerta anterior.
+        self.cerrar();
+        self.isp.dar(puerta);
+    }
+
     fn camaras(&self) -> Vec<InfoCamara> {
         let modos = TAMANOS
             .iter()

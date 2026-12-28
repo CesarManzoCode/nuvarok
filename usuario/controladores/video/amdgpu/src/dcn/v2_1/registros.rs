@@ -2,6 +2,9 @@
 //! desplazamiento dentro de su segmento; la base la pone `Registros` con la
 //! tabla de descubrimiento. Lo que se repite por instancia lleva su paso.
 
+use crate::dcn::generacion::Generacion;
+pub use crate::dcn::tabla::Sitio;
+use crate::dcn::vista::TAL_CUAL;
 use crate::interfaz::{Bloque, Registros, R};
 
 /// Una `Falla` con su texto armado.
@@ -15,19 +18,19 @@ pub const SEG_RELOJES: usize = 1;
 /// Segmento del resto del motor de pantalla.
 pub const SEG_PANTALLA: usize = 2;
 
-pub const TUBERIAS: usize = 4;
-pub const CODIFICADORES: usize = 5;
-
 /// Acceso corto a los registros de pantalla: `l`, `e`, `c` para el segmento
-/// general y `lr`, `er`, `cr` para el de los relojes.
+/// general y `lr`, `er`, `cr` para el de los relojes, con las direcciones de
+/// DCN 2.1 en todas las versiones; `lx`, `ex`, `cx` para los que la 2.1 no
+/// tiene (`generacion`).
 #[derive(Clone, Copy)]
 pub struct Puerto<'a> {
     pub regs: &'a dyn Registros,
+    pub g: &'a Generacion,
 }
 
 impl<'a> Puerto<'a> {
     pub fn nuevo(regs: &'a dyn Registros) -> Puerto<'a> {
-        Puerto { regs }
+        Puerto { regs, g: regs.generacion() }
     }
     pub fn l(&self, r: u32) -> u32 {
         self.regs.leer(Bloque::Dmu, SEG_PANTALLA, r)
@@ -47,6 +50,27 @@ impl<'a> Puerto<'a> {
     pub fn cr(&self, r: u32, mascara: u32, v: u32) {
         self.regs.cambiar(Bloque::Dmu, SEG_RELOJES, r, mascara, v);
     }
+    /// El registro `mas` después de `s` en la instancia `i`.
+    pub fn lx(&self, s: Sitio, mas: u32, i: usize) -> u32 {
+        self.regs.leer(Bloque::Dmu, usize::from(s.0) | TAL_CUAL, s.1 + mas + s.2 * i as u32)
+    }
+    pub fn ex(&self, s: Sitio, mas: u32, i: usize, v: u32) {
+        self.regs.escribir(Bloque::Dmu, usize::from(s.0) | TAL_CUAL, s.1 + mas + s.2 * i as u32, v);
+    }
+    pub fn cx(&self, s: Sitio, mas: u32, i: usize, mascara: u32, v: u32) {
+        self.ex(s, mas, i, self.lx(s, mas, i) & !mascara | v & mascara);
+    }
+    pub fn esperax(&self, que: &str, s: Sitio, mas: u32, i: usize, mascara: u32, v: u32, plazo_us: u64) -> R<u32> {
+        self.regs.esperar(que, Bloque::Dmu, usize::from(s.0) | TAL_CUAL, s.1 + mas + s.2 * i as u32, mascara, v, plazo_us)
+    }
+    /// Las tuberías que este chip tiene, con sus tiempos y su ajuste final.
+    pub fn tuberias(&self) -> impl Iterator<Item = usize> + use<'a> {
+        let g = self.g;
+        (0..g.tuberias).filter(move |&i| g.sirve(i))
+    }
+    pub fn codificadores(&self) -> core::ops::Range<usize> {
+        0..self.g.codificadores
+    }
     pub fn espera(&self, que: &str, r: u32, mascara: u32, v: u32, plazo_us: u64) -> R<u32> {
         self.regs.esperar(que, Bloque::Dmu, SEG_PANTALLA, r, mascara, v, plazo_us)
     }
@@ -61,9 +85,15 @@ impl<'a> Puerto<'a> {
     }
 }
 
-/// Registro de la instancia `i`.
+/// Registro de la instancia `i`. La DCN 2.1 tiene cuatro tuberías y cinco
+/// conectores; las instancias que otras versiones tienen de más no caben en
+/// sus direcciones y van marcadas en los bits 31:24, que `dcn::vista` entiende.
 pub const fn inst(base: u32, paso: u32, i: usize) -> u32 {
-    base + paso * i as u32
+    // Lo anterior al HUBP, los pares de I2C y las patas van en fila con sitio
+    // para seis.
+    let en_fila = base < HUBP_FORMATO || matches!(base, I2C_CONTROL..=I2C_DATO | PATA_SECUENCIA..=PATA_AUX_MODO);
+    let caben = if base < I2C_CONTROL { 4 } else { 5 };
+    if en_fila || i < caben { base + paso * i as u32 } else { base | (i as u32) << 24 }
 }
 
 // ---- Relojes (segmento 1) ----
@@ -77,6 +107,9 @@ pub const DTO_MODULO: u32 = 0x82;
 pub const DTO_HABILITADO: u32 = 1 << 4;
 /// Base de tiempo del cristal: divisor en 14:8 (MHz del cristal con base de 1 µs).
 pub const BASE_MICROSEGUNDO: u32 = 0x7b;
+/// Cómo sube y baja DISPCLK, y de dónde sale el reloj de referencia.
+pub const CAMBIO_DISPCLK: u32 = 0x71;
+pub const REFERENCIA: u32 = 0x49;
 pub const DPPCLK_DTO: u32 = 0x99;
 pub const DPPCLK_DTO_CONTROL: u32 = 0xb6;
 
@@ -99,6 +132,8 @@ pub const MARCA_CAMBIO_DRAM: u32 = 0x50d;
 pub const PASO_MARCAS: u32 = 5;
 /// Fracción de ancho de banda urgente, nominal y en cambio inmediato; paso 2 por juego.
 pub const FRACCION_URGENTE: u32 = 0x53f;
+/// Divisor (3:0) y encendido (12) de la base de tiempo del lector.
+pub const BASE_HUBBUB: u32 = 0x51f;
 
 // ---- HUBP: lee la superficie de la memoria ----
 pub const PASO_HUBP: u32 = 0xdc;
@@ -209,6 +244,11 @@ pub const COLOR_BLND: u32 = 0xd63;
 pub const COLOR_HDR: u32 = 0xda1;
 pub const COLOR_SHAPER: u32 = 0xda7;
 pub const COLOR_3D: u32 = 0xde0;
+/// Deshacer y rehacer el alfa premultiplicado y la curva de entrada (3.0 en
+/// adelante).
+pub const SIN_ALFA: Sitio = Sitio(2, 0xcde, PASO_DPP);
+pub const ANTES_GAMA: Sitio = Sitio(2, 0xced, PASO_DPP);
+pub const CON_ALFA: Sitio = Sitio(2, 0xcee, PASO_DPP);
 
 // ---- MPC: mezcla de planos ----
 pub const PASO_MPCC: u32 = 0x1b;
@@ -255,6 +295,7 @@ pub const FMT_EXPANSION: u32 = 0x183f;
 pub const FMT_CONTROL: u32 = 0x1840;
 pub const FMT_BITS: u32 = 0x1841;
 pub const FMT_LIMITE: u32 = 0x1845;
+pub const FMT_MAP420: u32 = 0x1847;
 pub const DPG_CONTROL: u32 = 0x1854;
 pub const DPG_TAMANO: u32 = 0x1856;
 pub const DPG_ROJO: u32 = 0x1857;
@@ -270,6 +311,8 @@ pub const DPG_NEGRO: u32 = 1 | 4 << 4 | 1 << 12;
 pub const PASO_ODM: u32 = 0x10;
 pub const OPTC_ENTRADA: u32 = 0x1aca;
 pub const OPTC_ORIGEN: u32 = 0x1acb;
+/// El mismo sin traducir: desde la 3.0 puede juntar cuatro partes.
+pub const ORIGEN_CRUDO: Sitio = Sitio(2, 0x1acb, PASO_ODM);
 pub const OPTC_RELOJ: u32 = 0x1acf;
 pub const OPTC_MEMORIA: u32 = 0x1ad0;
 pub const VTG_CONTROL: u32 = 0x528;
@@ -288,6 +331,9 @@ pub const OTG_V_BORRADO: u32 = 0x1b36;
 pub const OTG_V_SINC: u32 = 0x1b37;
 pub const OTG_V_SINC_POL: u32 = 0x1b38;
 pub const OTG_CONTROL: u32 = 0x1b41;
+/// El disparo A: de dónde sale y cómo se da a mano.
+pub const OTG_DISPARO: u32 = 0x1b39;
+pub const OTG_DISPARO_A_MANO: u32 = 0x1b3a;
 pub const OTG_BORRAR: u32 = 0x1b42;
 pub const OTG_ENTRELAZADO: u32 = 0x1b44;
 pub const OTG_POSICION: u32 = 0x1b4a;
@@ -353,6 +399,35 @@ pub const DP_FISICO: u32 = 0x2117;
 pub const DP_PATRON: u32 = 0x2118;
 pub const DP_PRBS: u32 = 0x211d;
 pub const DP_ALEATORIO: u32 = 0x211e;
+/// Qué paquetes van con el video de DisplayPort.
+pub const DP_SECUNDARIOS: u32 = 0x212b;
+/// Con varios monitores por el enlace: la parte de cada codificador y cuándo
+/// entra, y en el transmisor de quién es cada ranura y el cambio con aviso.
+pub const DP_RITMO: u32 = 0x2137;
+/// Video comprimido: el codificador, el paquete con sus parámetros y el aviso.
+pub const DP_COMPRIMIDO: u32 = 0x2152;
+pub const DP_COMPRIMIDO_BYTES: u32 = 0x215c;
+pub const DP_SECUNDARIOS2: u32 = 0x2153;
+pub const DP_SECUNDARIOS6: u32 = 0x2157;
+pub const DP_AVISO_VBID: u32 = 0x215a;
+/// El origen de los tiempos, si le llega comprimido.
+pub const OPTC_FORMATO: u32 = 0x1acc;
+pub const OPTC_BYTES: u32 = 0x1acd;
+pub const OPTC_ANCHO: u32 = 0x1ace;
+/// Los compresores.
+pub const PASO_COMPRESOR: u32 = 0x5c;
+pub const COMPRESOR_CONTROL: u32 = 0x3000;
+pub const COMPRESOR_DEPURAR: u32 = 0x3001;
+pub const COMPRESOR_ENTRADA: u32 = 0x3005;
+pub const COMPRESOR_CORTES: u32 = 0x300a;
+pub const COMPRESOR_PPS: u32 = 0x300e;
+pub const COMPRESOR_MEMORIA: u32 = 0x3025;
+pub const COMPRESOR_DE_QUIEN: u32 = 0x1a64;
+/// En el segmento de los relojes.
+pub const COMPRESOR_DTO_CONTROL: u32 = 0xa7;
+pub const DP_RITMO_ESTADO: u32 = 0x2139;
+pub const DP_RANURAS: u32 = 0x213a;
+pub const DP_RANURAS_CAMBIAR: u32 = 0x213d;
 pub const DP_TIEMPOS1: u32 = 0x214c;
 pub const DP_TIEMPOS2: u32 = 0x214d;
 pub const DP_TIEMPOS3: u32 = 0x214e;
@@ -366,11 +441,17 @@ pub const PASO_FISICO: u32 = 0xd8;
 pub const FISICO_RESULTADO: u32 = 0x2937;
 pub const FISICO_CONTROL6: u32 = 0x2946;
 pub const FISICO_REF_DP: u32 = 1 << 19;
+/// En un USB-C: los cuatro pares son de DisplayPort, y el modo alterno está quitado.
+pub const FISICO_USBC_CUATRO: u32 = 1 << 16;
+pub const FISICO_USBC_SIN_DP: u32 = 1 << 17;
 
 // ---- Conectores ----
 pub const PASO_HPD: u32 = 8;
 pub const HPD_ESTADO: u32 = 0x1f14;
 pub const HPD_CONTROL: u32 = 0x1f16;
+/// Avisos por interrupción: el de presencia y el pulso corto con que llama un
+/// monitor DisplayPort.
+pub const HPD_AVISO: u32 = 0x1f15;
 pub const HPD_PRESENTE: u32 = 1 << 1;
 
 pub const PASO_AUX: u32 = 0x1c;
@@ -396,3 +477,9 @@ pub const PASO_PATA_DDC: u32 = 4;
 pub const PATA_DDC: u32 = 0x28d0;
 pub const PATA_AUX_RX: u32 = 0x28ff;
 pub const PATA_AUX_MODO: u32 = 0x291d;
+/// Secuencia de energía del panel, la primera de las patas.
+pub const PATA_SECUENCIA: u32 = 0x2883;
+/// La pata que da el brillo: cuánto está encendida, su período y su cerrojo.
+pub const BRILLO_CONTROL: u32 = 0x2888;
+pub const BRILLO_PERIODO: u32 = 0x288a;
+pub const BRILLO_CERROJO: u32 = 0x288b;

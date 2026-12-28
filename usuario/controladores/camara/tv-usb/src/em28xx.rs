@@ -1,8 +1,9 @@
 //! Los puentes em28xx de eMPIA (EM28174 y EM28178) de los sintonizadores
 //! digitales. Lo que cuelga de cada uno es una cadena: Si2168 con Si2157 o
-//! Si2146 (DVB-T, T2 y C), LGDT3306A con Si2157 (ATSC y cable de América) o
-//! M88DS3103 con TS2022 y A8293 (satélite). El sintonizador cuelga del
-//! demodulador, que le abre el paso.
+//! Si2146, o CXD2820R con TDA18271 (DVB-T, T2 y C), LGDT3306A con Si2157 (ATSC y
+//! cable de América), o M88DS3103 con TS2022, o TDA10071 con CX24118A, los dos con
+//! un A8293 (satélite). El sintonizador cuelga del demodulador, que le abre el
+//! paso.
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -15,9 +16,14 @@ use controlador::modulo::Diario;
 use controlador::{Causa, Fallo, Firmware, espera};
 
 use crate::comun::{self, Bus, argumento};
+use crate::cxd2820r::Cxd2820;
 use crate::lg::Lg3306;
+use crate::mando::{self, Lectura};
+use crate::mandotablas::{self, Mapa};
 use crate::montage::{Revision, Satelite};
+use crate::nxp::Tda10071;
 use crate::silabs::{Si2157, Si2168, TS_PARALELO, TS_SERIE};
+use crate::tda18271::Tda18271;
 use crate::tele::{Forma, PAQUETES_ISO, Puente, Toma};
 
 const I2C_RELOJ: u8 = 0x06;
@@ -27,6 +33,10 @@ const TS1_TAMANO: u8 = 0x5d;
 const TS2_TAMANO: u8 = 0x5e;
 const TS_HABILITA: u8 = 0x5f;
 const GPIO: u8 = 0x80;
+/// El receptor infrarrojo: qué protocolo descifra y lo que leyó (cinco
+/// registros: bit alterno y cuenta, dirección, orden y sus complementos).
+const IR_CONFIGURA: u8 = 0x50;
+const IR_DATOS: u8 = 0x51;
 /// Paquetes de 188 bytes de cada lectura bulk.
 const PAQUETES_BULK: usize = 94;
 
@@ -51,11 +61,33 @@ const PATILLAS_461E: &[Paso] = &[
     (TS_HABILITA, 0x84, 0),
 ];
 
+const PATILLAS_460E: &[Paso] = &[
+    (GPIO, 0x01, 50), (0x0d, 0xff, 50), (GPIO, 0x41, 50), (0x0d, 0x42, 50), (GPIO, 0x61, 50),
+];
+
+const PATILLAS_290E: &[Paso] = &[(GPIO, 0x00, 80), (GPIO, 0x40, 80), (GPIO, 0xc0, 80)];
+
+/// El reloj I²C del puente: esperando al chip, en el segundo bus, a 400 o 100 kHz.
+const RELOJ_400: u8 = 0x45;
+const RELOJ_100: u8 = 0x44;
+
+/// El mando que viene con la placa.
+#[derive(Clone, Copy)]
+enum Control {
+    Rc5(Mapa),
+    Nec(Mapa),
+}
+
+const PINNACLE: Option<Control> = Some(Control::Rc5(mandotablas::PINNACLE));
+const HAUPPAUGE: Option<Control> = Some(Control::Rc5(mandotablas::HAUPPAUGE));
+
 /// Los chips de un frontal, con sus direcciones I²C.
 enum Chips {
     Silicio { demodulador: u8, sintonizador: u8 },
     Atsc { demodulador: u8, sintonizador: u8 },
     Satelite { demodulador: u8, revision: Revision },
+    SateliteNxp { demodulador: u8 },
+    Sony { demodulador: u8, sintonizador: u8 },
 }
 
 pub struct Placa {
@@ -65,6 +97,8 @@ pub struct Placa {
     invertido: bool,
     puerto_fi: u8,
     es_2146: bool,
+    reloj_i2c: u8,
+    control: Option<Control>,
     /// Un frontal por cada cadena.
     chips: &'static [Chips],
 }
@@ -76,6 +110,8 @@ const PCTV_292E: Placa = Placa {
     invertido: true,
     puerto_fi: 1,
     es_2146: false,
+    reloj_i2c: RELOJ_400,
+    control: PINNACLE,
     chips: &[Chips::Silicio { demodulador: 0x64, sintonizador: 0x60 }],
 };
 const T2_STICK_HD: Placa = Placa {
@@ -85,6 +121,8 @@ const T2_STICK_HD: Placa = Placa {
     invertido: false,
     puerto_fi: 0,
     es_2146: true,
+    reloj_i2c: RELOJ_400,
+    control: Some(Control::Nec(mandotablas::TERRATEC_SLIM_2)),
     chips: &[Chips::Silicio { demodulador: 0x64, sintonizador: 0x60 }],
 };
 const DUALHD: Placa = Placa {
@@ -94,6 +132,8 @@ const DUALHD: Placa = Placa {
     invertido: true,
     puerto_fi: 1,
     es_2146: false,
+    reloj_i2c: RELOJ_400,
+    control: HAUPPAUGE,
     chips: &[
         Chips::Silicio { demodulador: 0x64, sintonizador: 0x60 },
         Chips::Silicio { demodulador: 0x67, sintonizador: 0x63 },
@@ -106,6 +146,8 @@ const DUALHD_ATSC: Placa = Placa {
     invertido: true,
     puerto_fi: 1,
     es_2146: false,
+    reloj_i2c: RELOJ_400,
+    control: HAUPPAUGE,
     chips: &[
         Chips::Atsc { demodulador: 0x59, sintonizador: 0x60 },
         Chips::Atsc { demodulador: 0x0e, sintonizador: 0x62 },
@@ -122,6 +164,8 @@ const fn pctv_461e(chips: &'static [Chips]) -> Placa {
         invertido: false,
         puerto_fi: 0,
         es_2146: false,
+        reloj_i2c: RELOJ_400,
+        control: PINNACLE,
         chips,
     }
 }
@@ -129,12 +173,38 @@ const PCTV_461E: Placa = pctv_461e(&[Chips::Satelite { demodulador: 0x68, revisi
 const PCTV_461E_V2: Placa = pctv_461e(&[Chips::Satelite { demodulador: 0x6a, revision: Revision::B }]);
 const PCTV_461E_V3: Placa = pctv_461e(&[Chips::Satelite { demodulador: 0x6a, revision: Revision::C }]);
 
+const PCTV_460E: Placa = Placa {
+    nombre: "PCTV DVB-S2 Stick 460e",
+    patillas: PATILLAS_460E,
+    modo_ts: TS_SERIE,
+    invertido: false,
+    puerto_fi: 0,
+    es_2146: false,
+    reloj_i2c: RELOJ_400,
+    control: PINNACLE,
+    chips: &[Chips::SateliteNxp { demodulador: 0x55 }],
+};
+
+const PCTV_290E: Placa = Placa {
+    nombre: "PCTV nanoStick T2 290e",
+    patillas: PATILLAS_290E,
+    modo_ts: TS_SERIE,
+    invertido: false,
+    puerto_fi: 0,
+    es_2146: false,
+    reloj_i2c: RELOJ_100,
+    control: PINNACLE,
+    chips: &[Chips::Sony { demodulador: 0x6c, sintonizador: 0x60 }],
+};
+
 pub fn placa(fabricante: u16, producto: u16) -> Option<&'static Placa> {
     match (fabricante, producto) {
         (0x2013, 0x025f | 0x0264) | (0x2040, 0x0264 | 0x8264 | 0x8268) => Some(&PCTV_292E),
         (0xeb1a, 0x8179) => Some(&T2_STICK_HD),
         (0x2040, 0x0265 | 0x8265 | 0x8269 | 0x8278) => Some(&DUALHD),
         (0x2040, 0x026d | 0x826d..=0x8271) => Some(&DUALHD_ATSC),
+        (0x2013, 0x024c) => Some(&PCTV_460E),
+        (0x2013, 0x024f) => Some(&PCTV_290E),
         (0x2013, 0x0258 | 0x8258) => Some(&PCTV_461E),
         (0x2013, 0x0461 | 0x8461 | 0x0259) => Some(&PCTV_461E_V2),
         (0x2013, 0x0462 | 0x8462) => Some(&PCTV_461E_V3),
@@ -243,6 +313,8 @@ enum Cadena {
     Silicio(Si2168, Si2157),
     Atsc(Lg3306, Si2157),
     Satelite(Satelite),
+    SateliteNxp(Tda10071),
+    Sony(Cxd2820, Tda18271),
 }
 
 impl Cadena {
@@ -268,6 +340,14 @@ impl Cadena {
                 Ok(Cadena::Atsc(d, s))
             }
             Chips::Satelite { demodulador, revision } => Ok(Cadena::Satelite(Satelite::buscar(bus, demodulador, revision)?)),
+            Chips::SateliteNxp { demodulador } => Ok(Cadena::SateliteNxp(Tda10071::buscar(bus, demodulador)?)),
+            Chips::Sony { demodulador, sintonizador } => {
+                let mut d = Cxd2820::buscar(bus, demodulador)?;
+                d.paso(bus, true)?;
+                let s = Tda18271::buscar(bus, sintonizador);
+                d.paso(bus, false)?;
+                Ok(Cadena::Sony(d, s?))
+            }
         }
     }
 
@@ -293,6 +373,24 @@ impl Cadena {
                 s.iniciar(bus, firmware, diario)?;
                 s.sintonizar(bus, p)
             }
+            Cadena::SateliteNxp(d) => {
+                d.iniciar(bus, firmware, diario)?;
+                d.sintonizar(bus, p)
+            }
+            Cadena::Sony(d, s) => {
+                let cable = p.sistema == Sistema::DvbC;
+                let ancho = if p.ancho_hz == 0 || cable { 8_000_000 } else { p.ancho_hz };
+                let hz = u32::try_from(p.frecuencia_hz)
+                    .ok()
+                    .filter(|h| (45_000_000..=864_000_000).contains(h))
+                    .ok_or_else(|| argumento("la frecuencia va de 45 a 864 MHz"))?;
+                let norma = s.norma(cable, ancho);
+                d.paso(bus, true)?;
+                let r = s.sintonizar(bus, hz, ancho, norma);
+                d.paso(bus, false)?;
+                r?;
+                d.sintonizar(bus, p, ancho, norma.fi_khz * 1000)
+            }
         }
     }
 
@@ -301,6 +399,8 @@ impl Cadena {
             Cadena::Silicio(d, _) => d.estado(bus),
             Cadena::Atsc(d, _) => d.estado(bus),
             Cadena::Satelite(s) => s.estado(bus),
+            Cadena::SateliteNxp(d) => d.estado(bus),
+            Cadena::Sony(d, _) => d.estado(bus),
         }
     }
 
@@ -319,6 +419,13 @@ impl Cadena {
                 r.and_then(|()| d.dormir(bus))
             }
             Cadena::Satelite(s) => s.dormir(bus),
+            Cadena::SateliteNxp(d) => d.dormir(bus),
+            Cadena::Sony(d, s) => {
+                d.paso(bus, true)?;
+                let r = s.dormir(bus);
+                d.paso(bus, false)?;
+                r.and_then(|()| d.dormir(bus))
+            }
         }
     }
 
@@ -333,14 +440,22 @@ impl Cadena {
                 s.olvidar();
             }
             Cadena::Satelite(s) => s.olvidar(),
+            Cadena::SateliteNxp(d) => d.olvidar(),
+            Cadena::Sony(d, s) => {
+                d.olvidar();
+                s.olvidar();
+            }
         }
     }
 
     fn informe(&self, nombre: String) -> InfoFrontal {
         let (sistemas, frecuencia_min_hz, frecuencia_max_hz) = match self {
             Cadena::Silicio(..) => (alloc::vec![Sistema::DvbT, Sistema::DvbT2, Sistema::DvbC], 48_000_000, 870_000_000),
+            Cadena::Sony(..) => (alloc::vec![Sistema::DvbT, Sistema::DvbT2, Sistema::DvbC], 45_000_000, 864_000_000),
             Cadena::Atsc(..) => (alloc::vec![Sistema::Atsc, Sistema::ClearQam], 54_000_000, 858_000_000),
-            Cadena::Satelite(_) => (alloc::vec![Sistema::DvbS, Sistema::DvbS2], 950_000_000, 2_150_000_000),
+            Cadena::Satelite(_) | Cadena::SateliteNxp(_) => {
+                (alloc::vec![Sistema::DvbS, Sistema::DvbS2], 950_000_000, 2_150_000_000)
+            }
         };
         InfoFrontal { nombre, sistemas, frecuencia_min_hz, frecuencia_max_hz }
     }
@@ -358,16 +473,23 @@ pub struct Em {
     firmware: Firmware,
     placa: &'static Placa,
     canales: Vec<Canal>,
+    /// La cuenta de teclas en la última lectura del mando.
+    cuenta: Option<u8>,
 }
 
 fn preparar(u: &dyn AparatoUsb, placa: &Placa) -> Result<(), Fallo> {
-    escribir(u, XCLK, 0x27)?;
-    // 400 kHz, esperando al chip, en el segundo bus.
-    escribir(u, I2C_RELOJ, 0x45)?;
+    // El bit 5 del reloj elige entre RC5 y NEC en el receptor infrarrojo.
+    let nec = matches!(placa.control, Some(Control::Nec(_)));
+    escribir(u, XCLK, if nec { 0x07 } else { 0x27 })?;
+    escribir(u, I2C_RELOJ, placa.reloj_i2c)?;
     espera::pausa_ms(50);
     for &(registro, valor, ms) in placa.patillas {
         escribir(u, registro, valor)?;
         espera::pausa_ms(ms);
+    }
+    if placa.control.is_some() {
+        // NEC sin comprobar paridad: los complementos se comprueban aquí.
+        escribir(u, IR_CONFIGURA, if nec { 0x01 } else { 0x04 })?;
     }
     Ok(())
 }
@@ -395,7 +517,7 @@ impl Em {
             return Err(Fallo::protocolo("ningún demodulador de la placa responde"));
         }
         diario.anotar(format!("{}: {} frontales", placa.nombre, canales.len()));
-        Ok(Em { u, firmware, placa, canales })
+        Ok(Em { u, firmware, placa, canales, cuenta: None })
     }
 
     fn canal(&mut self, frontal: usize) -> Result<(&dyn AparatoUsb, &mut Canal, &Firmware), Fallo> {
@@ -484,8 +606,35 @@ impl Puente for Em {
         for c in &mut self.canales {
             c.cadena.olvidar();
         }
+        self.cuenta = None;
         // El firmware se vuelve a cargar al sintonizar.
         preparar(self.u.as_ref(), self.placa)
+    }
+
+    fn mando(&self) -> Option<(Mapa, u64)> {
+        self.placa.control.map(|c| match c {
+            Control::Rc5(mapa) | Control::Nec(mapa) => (mapa, 100),
+        })
+    }
+
+    fn leer_mando(&mut self) -> Result<Lectura, Fallo> {
+        let mut b = [0u8; 5];
+        comun::leer(self.u.as_ref(), 0, 0, u16::from(IR_DATOS), &mut b)?;
+        let [estado, b1, b2, b3, b4] = b;
+        let cuenta = estado & 0x7f;
+        // La primera lectura solo dice desde dónde se cuenta.
+        if self.cuenta.replace(cuenta).is_none_or(|antes| antes == cuenta) || cuenta == 0 {
+            return Ok(Lectura::Nada);
+        }
+        Ok(match self.placa.control {
+            // En RC5 los dos primeros son el sistema y la orden.
+            Some(Control::Rc5(_)) => Lectura::Codigo {
+                codigo: u32::from(b1) << 8 | u32::from(b2),
+                alterna: estado & 0x80 != 0,
+            },
+            Some(Control::Nec(_)) => mando::codigo_nec([b1, b2, b3, b4]),
+            None => Lectura::Nada,
+        })
     }
 
     fn describir(&self) -> String {

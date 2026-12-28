@@ -18,6 +18,10 @@ const MAXIMO: usize = 64;
 /// Clases de un estado (`usClassification`).
 const CLASE_UI: u16 = 0x0007;
 const CLASE_RENDIMIENTO: u16 = 5;
+const CLASE_BATERIA: u16 = 1;
+/// `ulCapsAndSettings` de una clase de estado: las líneas, menos una.
+const CAPACIDADES_DE_CLASE: usize = 4;
+const LINEAS_DE_CLASE: u32 = 0xf8;
 const CLASE_ARRANQUE: u16 = 0x0008;
 const CLASE_APARTE: u16 = 0x0010 | 0x0080 | 0x0200 | 0x0400 | 0x1000;
 
@@ -34,6 +38,8 @@ pub struct Nivel {
 #[derive(Default)]
 pub struct Estado {
     pub clase: u16,
+    /// Líneas PCIe del estado, en PPLib; 0 si la tabla no las da.
+    pub lineas: u8,
     pub niveles: Vec<Nivel>,
 }
 
@@ -70,15 +76,35 @@ pub struct Tablas {
     pub limites: Limites,
     pub curva: Option<Curva>,
     pub sin_ventilador: bool,
+    /// `ucType` del controlador térmico; 0 si no lo declara.
+    pub controlador_termico: u8,
 }
 
+/// Los `ATOM_PP_THERMALCONTROLLER_*` que son el sensor del propio chip, que
+/// mueve el ventilador por `CG_FDO` (los demás son otro integrado).
+const INTERNOS: [u8; 10] = [7, 8, 12, 15, 16, 18, 20, 21, 22, 23];
+
 impl Tablas {
+    /// El ventilador lo mueve el propio chip.
+    pub fn ventilador_propio(&self) -> bool {
+        !self.sin_ventilador && INTERNOS.contains(&self.controlador_termico)
+    }
+
     /// El reloj y voltaje con que arranca la placa.
     pub fn arranque(&self) -> Option<Nivel> {
         self.estados
             .iter()
             .find(|e| e.clase & CLASE_ARRANQUE != 0)
             .and_then(|e| e.niveles.iter().copied().max_by_key(|n| n.khz10))
+    }
+
+    /// Las líneas PCIe del estado de batería, si la tabla trae uno.
+    pub fn lineas_de_ahorro(&self) -> Option<u8> {
+        self.estados
+            .iter()
+            .filter(|e| e.clase & CLASE_UI == CLASE_BATERIA && e.lineas != 0)
+            .map(|e| e.lineas)
+            .min()
     }
 
     /// Los niveles de los estados de trabajo (los de máximo rendimiento si la
@@ -197,8 +223,11 @@ fn leer_pplib(l: &Lector<'_>, chip: Chip, formato: u8) -> Result<Tablas, Fallo> 
     let en_estados = usize::from(l.u16(9)?);
     let en_relojes = usize::from(l.u16(11)?);
     let en_clases = usize::from(l.u16(13)?);
-    let mut tablas =
-        Tablas { sin_ventilador: l.u8(28)? & 0x80 != 0, ..Tablas::default() };
+    let mut tablas = Tablas {
+        sin_ventilador: l.u8(28)? & 0x80 != 0,
+        controlador_termico: l.u8(25)?,
+        ..Tablas::default()
+    };
 
     // Carrizo y Stoney dan índices a la tabla de dependencia; Sea Islands
     // saca de ella el voltaje.
@@ -242,8 +271,13 @@ fn leer_pplib(l: &Lector<'_>, chip: Chip, formato: u8) -> Result<Tablas, Fallo> 
         if clase >= clases {
             return Err(Fallo::protocolo("PowerPlay: un estado sin clase"));
         }
-        let mut estado =
-            Estado { clase: l.u16(en_clases + 2 + clase * largo_de_clase)?, niveles: Vec::with_capacity(n) };
+        let de_la_clase = en_clases + 2 + clase * largo_de_clase;
+        let lineas = if largo_de_clase >= CAPACIDADES_DE_CLASE + 4 {
+            (((l.u32(de_la_clase + CAPACIDADES_DE_CLASE)? & LINEAS_DE_CLASE) >> 3) + 1) as u8
+        } else {
+            0
+        };
+        let mut estado = Estado { clase: l.u16(de_la_clase)?, lineas, niveles: Vec::with_capacity(n) };
         for i in 0..n {
             estado.niveles.push(nivel(usize::from(l.u8(en + 2 + i)?))?);
         }
@@ -312,7 +346,7 @@ fn leer_tonga(l: &Lector<'_>) -> Result<Tablas, Fallo> {
         let r = en_estados + 2 + i * 20;
         let (alto, bajo) = (usize::from(l.u8(r)?), usize::from(l.u8(r + 1)?));
         let niveles = tablas.dependencia.get(bajo..=alto).map(<[Nivel]>::to_vec).unwrap_or_default();
-        tablas.estados.push(Estado { clase: l.u16(r + 8)?, niveles });
+        tablas.estados.push(Estado { clase: l.u16(r + 8)?, lineas: 0, niveles });
     }
 
     let ventilador = usize::from(l.u16(37)?);
@@ -322,6 +356,7 @@ fn leer_tonga(l: &Lector<'_>) -> Result<Tablas, Fallo> {
     let controlador = usize::from(l.u16(39)?);
     if controlador != 0 {
         tablas.sin_ventilador = l.u8(controlador + 4)? & 0x80 != 0;
+        tablas.controlador_termico = l.u8(controlador + 1)?;
     }
     let potencia = usize::from(l.u16(57)?);
     if potencia != 0 {

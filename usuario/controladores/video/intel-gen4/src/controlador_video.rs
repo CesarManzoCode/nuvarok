@@ -12,7 +12,10 @@ use biblioteca::tiempo::Instante;
 use biblioteca::{Aparato, Memoria};
 use controlador::familias::video::cuadro::Cuadro;
 use controlador::familias::video::tipos::*;
-use controlador::familias::video::{Codificado, Codificar, ControladorVideo, Decodificar, PedidoCodec, Reanudacion};
+use controlador::familias::video::{
+    Codificado, Codificar, ControladorVideo, CorrienteAudio, Decodificar, PedidoCodec, Reanudacion, SalidaConSonido,
+    SonidoGrafica,
+};
 use controlador::familias::Comun;
 use controlador::pci::{Dma, Registros};
 use controlador::modulo::Diario;
@@ -46,8 +49,8 @@ struct Intel {
     diario: Diario,
     notas: Vec<String>,
     origen_vbt: String,
-    /// Conectores con el sonido puesto.
-    con_sonido: Vec<u32>,
+    /// Las salidas con el sonido puesto.
+    con_sonido: Vec<SalidaConSonido>,
     /// Sin motores la pantalla funciona igual.
     motores: Result<Motores, Fallo>,
     /// Búferes ya destruidos que algún cliente todavía tiene mapeados.
@@ -289,8 +292,8 @@ impl Comun for Intel {
     }
 
     fn suspender(&mut self) -> Vec<String> {
-        for id in core::mem::take(&mut self.con_sonido) {
-            self.pantalla.apagar_audio(&self.regs, id);
+        for s in core::mem::take(&mut self.con_sonido) {
+            self.pantalla.apagar_audio(&self.regs, s.conector);
         }
         let notas = match &mut self.motores {
             Ok(m) => m.suspender(&self.regs),
@@ -318,6 +321,20 @@ impl Comun for Intel {
         // La memoria de las gráficas integradas es la del sistema: se conserva.
         Ok(Reanudacion { retomado: false, perdidas: 0, notas })
     }
+}
+
+impl SonidoGrafica for Intel {
+    fn salidas(&self) -> Vec<SalidaConSonido> {
+        self.con_sonido.iter().filter(|s| self.pantalla.encendido_en(s.conector).is_some()).cloned().collect()
+    }
+
+    fn pedir_corriente(&mut self) -> Result<CorrienteAudio, Fallo> {
+        crate::pantalla::audio::dar_corriente(&self.regs)?;
+        Ok(CorrienteAudio { reloj_pantalla_khz: crate::pantalla::audio::reloj_pantalla_khz(&self.chip, &self.regs) })
+    }
+
+    /// El pozo lleva también las tuberías: no se apaga.
+    fn soltar_corriente(&mut self) {}
 }
 
 impl ControladorVideo for Intel {
@@ -462,8 +479,8 @@ impl ControladorVideo for Intel {
     }
 
     fn restaurar(&mut self) -> Vec<Fallo> {
-        for id in core::mem::take(&mut self.con_sonido) {
-            self.pantalla.apagar_audio(&self.regs, id);
+        for s in core::mem::take(&mut self.con_sonido) {
+            self.pantalla.apagar_audio(&self.regs, s.conector);
         }
         self.pantalla.restaurar(&self.regs)
     }
@@ -472,14 +489,17 @@ impl ControladorVideo for Intel {
         let hdmi = self.pantalla.salida(conector).is_some_and(|s| !s.dp);
         let eld = edid::eld(monitor, hdmi);
         self.pantalla.encender_audio(&self.regs, conector, &eld)?;
-        if !self.con_sonido.contains(&conector) {
-            self.con_sonido.push(conector);
-        }
+        self.con_sonido.retain(|s| s.conector != conector);
+        self.con_sonido.push(SalidaConSonido { conector, displayport: !hdmi, eld });
         Ok(())
     }
 
+    fn sonido_grafica(&mut self) -> Option<&mut dyn SonidoGrafica> {
+        if crate::pantalla::audio::necesita_corriente(&self.chip) { Some(self) } else { None }
+    }
+
     fn apagar_audio(&mut self, conector: u32) {
-        self.con_sonido.retain(|&c| c != conector);
+        self.con_sonido.retain(|s| s.conector != conector);
         self.pantalla.apagar_audio(&self.regs, conector);
     }
 

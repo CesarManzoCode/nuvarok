@@ -8,11 +8,15 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use biblioteca::interfaz::Paquete;
+use biblioteca::tiempo::monotonico;
 use controlador::buses::usb::{AparatoUsb, Terminada, Transferencia};
 use controlador::familias::camara::{ControladorCamara, EstadoSenal, InfoFrontal, Parametros, Sintonizador, Suceso};
 use controlador::familias::{Comun, Reanudacion};
 use controlador::modulo::Diario;
 use controlador::{Avisos, Causa, Fallo, espera};
+
+use crate::mando::{Lectura, Mando};
+use crate::mandotablas::Mapa;
 
 const AVISO_RETIRO: u32 = 1;
 const AVISO_TS: u32 = 16;
@@ -57,6 +61,14 @@ pub trait Puente: Send {
     fn recibir(&mut self, datos: Vec<u8>) -> Vec<u8> {
         datos
     }
+    /// Las teclas de su mando a distancia y cada cuántos milisegundos se mira;
+    /// `None`: sin mando conocido.
+    fn mando(&self) -> Option<(Mapa, u64)> {
+        None
+    }
+    fn leer_mando(&mut self) -> Result<Lectura, Fallo> {
+        Ok(Lectura::Nada)
+    }
     fn dormir(&mut self) -> Result<(), Fallo>;
     fn despertar(&mut self, diario: &mut Diario) -> Result<(), Fallo>;
     fn describir(&self) -> String;
@@ -77,6 +89,7 @@ pub struct Tele {
     diario: Diario,
     flujos: Vec<Option<Corriente>>,
     ausente: bool,
+    mando: Option<Mando>,
 }
 
 fn encolar(u: &dyn AparatoUsb, avisos: &Avisos, frontal: usize, c: &mut Corriente) -> Result<(), Fallo> {
@@ -115,7 +128,8 @@ impl Tele {
     pub fn nuevo(puente: Box<dyn Puente>, avisos: Avisos, diario: Diario) -> Result<Tele, Fallo> {
         puente.usb().avisar_retiro(&avisos, AVISO_RETIRO)?;
         let flujos = puente.frontales().iter().map(|_| None).collect();
-        Ok(Tele { puente, avisos, diario, flujos, ausente: false })
+        let mando = puente.mando().map(|(mapa, ritmo)| Mando::nuevo(mapa, ritmo, monotonico()));
+        Ok(Tele { puente, avisos, diario, flujos, ausente: false, mando })
     }
 
     fn parar(&mut self, frontal: usize) {
@@ -279,6 +293,35 @@ impl ControladorCamara for Tele {
 
     fn sintonizador(&mut self) -> Option<&mut dyn Sintonizador> {
         Some(self)
+    }
+
+    fn tiene_teclas(&self) -> bool {
+        self.mando.is_some()
+    }
+
+    fn proximo_plazo(&self) -> Option<i64> {
+        self.mando.as_ref().filter(|_| !self.ausente()).and_then(Mando::plazo)
+    }
+
+    fn vencer(&mut self) -> Vec<Suceso> {
+        let mut sucesos = Vec::new();
+        if self.ausente() {
+            return sucesos;
+        }
+        let Some(mando) = &mut self.mando else { return sucesos };
+        let ahora = monotonico();
+        if mando.toca(ahora) {
+            match self.puente.leer_mando() {
+                Ok(lectura) => mando.leido(ahora, lectura, &mut sucesos),
+                Err(e) => {
+                    if mando.fallo(ahora) {
+                        self.diario.avisar(format!("el mando a distancia se deja de leer: {e}"));
+                    }
+                }
+            }
+        }
+        mando.vencer(ahora, &mut sucesos);
+        sucesos
     }
 }
 

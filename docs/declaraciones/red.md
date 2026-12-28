@@ -3,7 +3,7 @@ id: red
 tipo: declaracion
 capa: pieza
 codigo: usuario/red
-depende_de: [comun, biblioteca, administrador, controlador, catalogo, aparatos, programas, llamadas]
+depende_de: [comun, biblioteca, administrador, controlador, catalogo, aparatos, programas, llamadas, archivos-cliente]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-030, D-031, D-035, D-045, D-059, D-061]
 errores: [E-045, E-046, E-055, E-056, E-057, E-058, E-085, E-086, E-125, E-126, E-127, E-128, E-129, E-130, E-136, E-138, E-139, E-202, E-212, E-288, E-420]
 zonas_protegidas:
@@ -775,6 +775,24 @@ familias prueba una dirección tras otra (3 s cada una), no varias a la vez.
 **Mediciones** ([medicion](medicion.md), opción de arranque `medir`): los contadores de cada interfaz y de TCP cada 5 s.
 
 Los avisos a un suscriptor lento se guardan en su buzón y salen cuando hay lugar; solo se le quita si cierra o si su buzón está en el tope. Los datagramas y los avisos de error de un socket se siguen perdiendo con la cola llena, como en UDP. ([E-288](../errores/E-288.md); 2026-12-23, escrito, sin probar en la máquina real).
+
+**Lo que un controlador recuerda** (`recuerdos.rs`, 2026-12-28, escrito, sin
+compilar ni probar). Un controlador puede pedir que se conserve algo de su
+aparato entre arranques (hoy, el emparejamiento de un
+[iPhone](ctl-red-usb-iphone.md)). Queda en `/sistema/red-emparejados`, un archivo
+por aparato (`0o600`), protegido por el cifrado del disco si lo hay. El contenido
+no sale en el detalle ni en los diarios. `ALMACEN` (44) adjunta la conexión con
+`archivos` y solo la acepta de quien arrancó el servicio o de quien él conectó:
+quien la diera recibiría los secretos. `OLVIDAR_EMPAREJADOS` (45) borra todo;
+además lo puede pedir una conexión dada con el super sudo. Sin almacén lo
+pendiente queda en el controlador.
+
+El disco lo toca el hilo `red-recuerdos`, no el de la red: `archivos` puede estar
+esperando a `red` (una carpeta de red) y los dos quedarían detenidos. El servicio
+le manda leer, guardar, borrar u olvidar todo, y recibe lo hecho por su puerto;
+`ALMACEN` contesta enseguida y `OLVIDAR_EMPAREJADOS` cuando el hilo termina. El
+controlador espera lo leído con un plazo y, si vence, empareja como si no hubiera
+nada.
 
 ## Se toca libremente
 - Los textos de los diarios y de los fallos.

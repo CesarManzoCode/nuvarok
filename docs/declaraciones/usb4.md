@@ -45,7 +45,7 @@ USB4 v1 y v2 y Thunderbolt 3, 4 y 5 en modo usuario. Investigación:
 - **Permisos.** Solo PCIe los necesita; monitores y USB funcionan siempre. `Automatica`
   (por omisión) lo da si la IOMMU aísla, si ya estaba permitido o si venía del
   arranque; si no, avisa y espera. El usuario puede aceptar todo, preguntar siempre,
-  exigir llave o quitar PCIe. Lo decidido se guarda si el anfitrión da un `Guardado`.
+  exigir llave o quitar PCIe. Lo decidido se guarda si hay un `Guardado`.
 - **Red entre equipos**: aparece como una interfaz más de [red](red.md). Los paquetes
   mayores que su MTU se parten al recibirlos.
 - **Dormir y despertar**: conserva los túneles; si la cadena cambió, la rehace.
@@ -58,6 +58,16 @@ USB4 v1 y v2 y Thunderbolt 3, 4 y 5 en modo usuario. Investigación:
 `thunderbolt::preparar(Externas)` antes de `servir`: canal de red, `Guardado`, opciones,
 nombre y si la IOMMU traduce a una función. Todo es opcional. El recurso `acpi` llega
 entre los del servicio; sin él se supone cedido el USB4.
+
+El `Guardado` del disco (2026-12-28, escrito, sin compilar ni probar) lee y
+escribe en un hilo aparte (`thunderbolt-guardado`), porque `archivos` puede estar
+detenido en un disco o una red que llegan por Thunderbolt y este hilo es el que
+los conecta. Lo arma el hilo de la familia con la conexión con `archivos` que [sistema](sistema.md) le da a
+[buses](buses.md) (`ALMACEN` `thunderbolt`, solo conexiones sin límite ni marca):
+`/sistema/thunderbolt/autorizaciones`, `0o600`, por identificador de aparato. Al
+llegar se junta con lo decidido antes, que vale más; se quita PCIe a lo conectado
+que estaba negado y se vuelve a mirar lo que esperaba permiso. Si no se puede
+leer, no se pisa. `olvidar ID` lo borra.
 
 ## Se toca libremente
 Textos, órdenes, identificadores nuevos en los módulos y rarezas de aparatos.

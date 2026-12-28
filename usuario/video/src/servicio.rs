@@ -7,10 +7,14 @@
 //!
 //! Todo corre en un hilo, salvo el arranque de cada gráfica, que tiene el suyo.
 
+mod ajustes;
 mod codecs;
+mod alimentacion;
 mod graficas;
 mod heredada;
 mod peticiones;
+mod puerta_isp;
+mod puerta_sonido;
 mod salida;
 mod trabajos;
 mod varias;
@@ -38,9 +42,9 @@ use self::graficas::{Activo, Grafica, Listos, MODULOS};
 use self::codecs::Codec;
 use self::salida::{Salida, Superficie};
 use self::varias::Puesta;
-use crate::protocolo::varias::{EventoPantalla, HEREDADA};
+use crate::protocolo::varias::{AjustesGrafica, EventoPantalla, HEREDADA};
 use crate::protocolo::{EventoVideo, evento};
-use crate::{Entregas, RECURSO_MEMORIA_FISICA, RECURSO_PANTALLA, RECURSO_PUERTOS};
+use crate::{Entregas, RECURSO_ACPI, RECURSO_MEMORIA_FISICA, RECURSO_PANTALLA, RECURSO_PUERTOS};
 
 const CLAVE_ENERGIA: u64 = 0;
 /// Una gráfica terminó de arrancar.
@@ -80,6 +84,9 @@ enum Vsync {
 struct Conexion {
     clave: u64,
     canal: Canal,
+    /// Es de `sistema`: puede fijar la energía de las gráficas y ofrecer el ISP
+    /// de cámara.
+    mando: bool,
     /// Con qué gráfica trabaja (`TRABAJAR_EN`); `None`: con la principal.
     grafica: Option<u32>,
     /// Su espacio en ella, si ya lo abrió: la gráfica y el cliente.
@@ -100,18 +107,26 @@ pub(crate) struct Servicio {
     memoria_fisica: Option<Recurso>,
     /// Los puertos de E/S, para las VGA.
     puertos: Option<Recurso>,
+    /// El ACPI (`alimentacion`).
+    acpi: Option<Recurso>,
     archivos: Arc<Vec<(String, Memoria)>>,
     principal: Option<Activo>,
     graficas: Vec<Grafica>,
     siguiente_grafica: u32,
     /// La principal que eligió la persona.
     preferida: Option<u32>,
+    /// Lo fijado de la energía: se repone tras despertar o reiniciarse.
+    ajustes: AjustesGrafica,
     /// Las que llegan por otros buses.
     gestor: Option<Gestor<Video>>,
     /// Lo fijado en cada pantalla por `CAMBIAR`: gráfica y conector.
     puestas: BTreeMap<(u32, u32), Puesta>,
     codecs: BTreeMap<u32, Codec>,
     siguiente_codec: u32,
+    /// El canal por el que `camara` usa el ISP de una gráfica.
+    puerta_isp: Option<puerta_isp::PuertaCamara>,
+    /// El canal por el que `sonido` pide el audio de las gráficas.
+    puerta_sonido: Option<puerta_sonido::PuertaSonido>,
     listos: Arc<Mutex<Listos>>,
     /// Avisos de gráficas que todavía arrancan: gráfica, número y paquete.
     avisos_guardados: Vec<(u32, u32, Paquete)>,
@@ -155,11 +170,13 @@ impl Servicio {
         let mut recurso_pantalla = None;
         let mut memoria_fisica = None;
         let mut puertos = None;
+        let mut acpi = None;
         for (nombre, recurso) in entregas.recursos {
             match nombre.as_str() {
                 RECURSO_PANTALLA => recurso_pantalla = Some(recurso),
                 RECURSO_MEMORIA_FISICA => memoria_fisica = Some(recurso),
                 RECURSO_PUERTOS => puertos = Some(recurso),
+                RECURSO_ACPI => acpi = Some(recurso),
                 _ => eprintln!("video: recurso inicial desconocido «{}»", nombre),
             }
         }
@@ -172,15 +189,19 @@ impl Servicio {
             catalogo,
             memoria_fisica,
             puertos,
+            acpi,
             archivos: Arc::new(entregas.archivos),
             principal: None,
             graficas: Vec::new(),
             siguiente_grafica: 0,
             preferida: None,
+            ajustes: AjustesGrafica::default(),
             gestor: None,
             puestas: BTreeMap::new(),
             codecs: BTreeMap::new(),
             siguiente_codec: 1,
+            puerta_isp: None,
+            puerta_sonido: None,
             listos: Arc::new(Mutex::new(Vec::new())),
             avisos_guardados: Vec::new(),
             arrancado: false,
@@ -206,7 +227,8 @@ impl Servicio {
         // El firmware deja la imagen sin audio: se enciende en la salida que
         // ya está a la vista.
         s.encender_audio();
-        s.agregar_conexion(canal)?;
+        // La primera es la de quien levantó el servicio.
+        s.agregar_conexion(canal, true)?;
         Ok(s)
     }
 
@@ -267,11 +289,11 @@ impl Servicio {
         }
     }
 
-    fn agregar_conexion(&mut self, canal: Canal) -> Result<(), Error> {
+    fn agregar_conexion(&mut self, canal: Canal, mando: bool) -> Result<(), Error> {
         let clave = self.siguiente_clave;
         self.puerto.observar(&canal, clave, senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL)?;
         self.siguiente_clave += 1;
-        self.conexiones.push(Conexion { clave, canal, grafica: None, dibujo: None, trabajos: Vec::new(), suscripcion: None });
+        self.conexiones.push(Conexion { clave, canal, mando, grafica: None, dibujo: None, trabajos: Vec::new(), suscripcion: None });
         Ok(())
     }
 
@@ -324,7 +346,8 @@ impl Servicio {
                 Some(p) if !self.dormido => plazo.min(p),
                 _ => plazo,
             };
-            let buzones = self.conexiones.iter_mut().filter_map(|c| c.suscripcion.as_mut().map(|s| &mut s.0));
+            let de_sonido = self.puerta_sonido.as_mut().and_then(|p| p.avisos.as_mut());
+            let buzones = self.conexiones.iter_mut().filter_map(|c| c.suscripcion.as_mut().map(|s| &mut s.0)).chain(de_sonido);
             nv::canal::vaciar_buzones(&self.puerto, CLAVE_SALIDA, buzones);
             match self.puerto.esperar_varios(64, plazo) {
                 Ok(paquetes) => {
@@ -353,7 +376,12 @@ impl Servicio {
                     self.revisar_otras();
                     self.vigilar_motores();
                     self.vigilar_otras();
+                    // Al conectar un monitor no todas avisan.
+                    self.adoptar();
                 }
+            }
+            if !self.dormido {
+                self.avisar_sonido();
             }
         }
     }
@@ -385,6 +413,8 @@ impl Servicio {
             BASE_RETIRO.. => self.atender_retiro((p.clave - BASE_RETIRO) as u32),
             // Hay lugar en el canal de un suscriptor: lo usa `vaciar_buzones`.
             CLAVE_SALIDA.. => {}
+            clave if self.puerta_isp.as_ref().is_some_and(|p| p.clave == clave) => self.atender_puerta_isp(),
+            clave if self.puerta_sonido.as_ref().is_some_and(|p| p.clave == clave) => self.atender_puerta_sonido(),
             clave => self.atender_conexion(clave),
         }
     }
@@ -403,6 +433,7 @@ impl Servicio {
                     self.avisar_cuadro(principal, conector, instante);
                 }
                 Suceso::Recuperado { perdio_memoria } => {
+                    self.reponer_ajustes(principal);
                     if perdio_memoria {
                         self.olvidar_espacios(principal);
                         self.reponer_pantalla();
@@ -423,10 +454,15 @@ impl Servicio {
     fn atender_sucesos_de(&mut self, id: u32, sucesos: Vec<Suceso>) {
         for suceso in sucesos {
             match suceso {
-                Suceso::Conectores => self.revisar_otras(),
+                Suceso::Conectores => {
+                    self.revisar_otras();
+                    // Puede ser la primera con un monitor.
+                    self.adoptar();
+                }
                 Suceso::Vsync { conector, instante } => self.avisar_cuadro(id, conector, instante),
                 Suceso::Entro { conector, marca, instante } => self.avisar_pantalla(evento::ENTRO, id, conector, marca, instante),
                 Suceso::Recuperado { perdio_memoria } => {
+                    self.reponer_ajustes(id);
                     if perdio_memoria {
                         self.olvidar_espacios(id);
                         self.reponer_puestas(id);
@@ -564,6 +600,7 @@ impl Servicio {
         if mascara & nv::energia::REANUDADO != 0 {
             self.cuenta_energia.reanudaciones += 1;
             self.reanudar();
+            self.despertar_puerta_sonido();
         }
     }
 
@@ -572,6 +609,8 @@ impl Servicio {
         self.rearmar_vsync();
         self.terminar_aceleracion();
         self.apagar_audio();
+        self.dormir_puerta_isp();
+        self.dormir_puerta_sonido();
         if let Ok(c) = self.controlador() {
             let notas = c.suspender();
             notas.into_iter().for_each(|n| self.anotar_nota(n));
@@ -613,6 +652,9 @@ impl Servicio {
         }
         bien &= self.reponer_pantalla();
         self.reponer_puestas(principal);
+        for id in self.en_marcha() {
+            self.reponer_ajustes(id);
+        }
         if bien {
             self.cuenta_energia.retomados += 1;
         } else {

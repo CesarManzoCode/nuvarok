@@ -13,7 +13,7 @@ use controlador::familias::Comun;
 use controlador::familias::video::{
     AudioMonitor, BuferCreado, CambioPantalla, Capacidades, Comprobacion, ControladorVideo, Cuando, Donde, Encendida,
     Cuadro, EstadoConector, EstadoMemoria, EstadoTrabajo, Formato, Medidas, Motor, Operacion2d, Parte, PedidoBufer, Perfil, Que2d,
-    PedidoCodec, Reanudacion, Suceso, Zona2d, operaciones,
+    PedidoCodec, Reanudacion, Suceso, Zona2d, LimitePotencia, Reloj, Ventilacion, operaciones,
 };
 use controlador::modulo::Diario;
 use controlador::pci::mmio::Registros;
@@ -152,6 +152,13 @@ impl Reservado {
     }
 }
 
+/// El consumo no tiene límite que se pueda pedir en estas placas.
+fn sin_limite() -> Fallo {
+    Fallo::no_soportado(
+        "el límite de consumo: no hay fuente pública de cómo lo hace valer el firmware en estas placas",
+    )
+}
+
 struct Nvidia {
     /// El bus maestro es suyo.
     aparato: Aparato,
@@ -166,6 +173,8 @@ struct Nvidia {
     termico: Termico,
     /// El perfil que pidió quien usa la máquina.
     perfil: Perfil,
+    /// Los topes que puso al reloj de GPC, en MHz.
+    topes: Option<(u32, u32)>,
     /// Las tablas de relojes y tensión, leídas al primer cambio de perfil.
     perfiles: Option<Perfiles>,
     regs: Registros,
@@ -266,6 +275,7 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
         termico,
         perfiles: None,
         perfil: Perfil::Automatico,
+        topes: None,
         regs,
         chip,
         bios,
@@ -479,15 +489,15 @@ impl Nvidia {
         }
     }
 
-    fn poner_perfil(&mut self, perfil: Perfil) -> Result<(), Fallo> {
+    fn poner_perfil(&mut self, perfil: Perfil, topes: Option<(u32, u32)>) -> Result<(), Fallo> {
         if self.perfiles.is_none() {
-            if perfil == Perfil::Automatico {
+            if perfil == Perfil::Automatico && topes.is_none() {
                 return Ok(());
             }
             self.perfiles = Some(Perfiles::leer(&self.regs, &self.bios, &self.chip, &self.dcb)?);
         }
         let Some(p) = self.perfiles.as_mut() else { return Ok(()) };
-        p.fijar(&self.regs, &self.bios, &self.chip, perfil).map_err(|f| f.en("cambiar los relojes"))
+        p.fijar(&self.regs, &self.bios, &self.chip, perfil, topes).map_err(|f| f.en("cambiar los relojes"))
     }
 
     /// El ventilador y, en el umbral crítico, bajar relojes y apagar los
@@ -499,12 +509,12 @@ impl Nvidia {
         if ahora && !antes {
             self.apagar_motores("la gráfica llegó a su temperatura crítica");
             avisos.push(String::from("los motores de la gráfica se apagan hasta que se enfríe"));
-            if let Err(f) = self.poner_perfil(Perfil::Ahorro) {
+            if let Err(f) = self.poner_perfil(Perfil::Ahorro, None) {
                 avisos.push(format!("los relojes no se bajaron (queda la protección del chip): {}", f.texto));
             }
         } else if antes && !ahora {
             self.motores.perdonar();
-            if let Err(f) = self.poner_perfil(self.perfil) {
+            if let Err(f) = self.poner_perfil(self.perfil, self.topes) {
                 avisos.push(format!("los relojes no volvieron a como estaban: {}", f.texto));
             }
         }
@@ -588,6 +598,14 @@ impl Comun for Nvidia {
         if let Some(c) = self.termico.ciclo(&self.regs) {
             lineas.push(format!("ventilador al {c} %"));
         }
+        match self.termico.fijado() {
+            Some(Ventilacion::Fija { porciento }) => lineas.push(format!("ventilador fijado al {porciento} %")),
+            Some(Ventilacion::Curva(_)) => lineas.push(String::from("ventilador con la curva fijada")),
+            _ => {}
+        }
+        if let Some((minimo, maximo)) = self.topes {
+            lineas.push(format!("reloj de GPC entre {minimo} y {maximo} MHz"));
+        }
         lineas.extend(self.avisos.iter().map(|a| format!("aviso: {a}")));
         lineas.join("\n")
     }
@@ -602,6 +620,8 @@ impl Comun for Nvidia {
 
     fn suspender(&mut self) -> Vec<String> {
         let mut extra = Vec::new();
+        // El ventilador vuelve a su automático mientras duerme.
+        self.termico.soltar();
         if let Some(c) = self.copias.as_mut() {
             if let Err(f) = c.terminar(&self.regs) {
                 extra.push(format!("FALLO al terminar las copias: {}", f.texto));
@@ -644,6 +664,7 @@ impl Comun for Nvidia {
         }
         // Los relojes volvieron a ser los del arranque.
         self.perfiles = None;
+        self.topes = None;
         self.vista.reanudar(&mut s);
         self.dormido = false;
         // La VRAM se perdió con la energía: los búferes siguen, sin contenido.
@@ -1060,9 +1081,58 @@ impl ControladorVideo for Nvidia {
         self.comprobar_presente()?;
         // En crítico los relojes quedan bajos; lo pedido se pone al enfriarse.
         if !self.termico.critico() {
-            self.poner_perfil(perfil)?;
+            self.poner_perfil(perfil, self.topes)?;
         }
         self.perfil = perfil;
+        Ok(())
+    }
+
+    fn fijar_ventilador(&mut self, como: &Ventilacion) -> Result<(), Fallo> {
+        self.comprobar_presente()?;
+        self.termico.fijar(&self.regs, &self.chip, como)
+    }
+
+    fn limite_potencia(&mut self) -> Result<LimitePotencia, Fallo> {
+        Err(sin_limite())
+    }
+
+    fn fijar_limite_potencia(&mut self, _vatios: u32) -> Result<(), Fallo> {
+        Err(sin_limite())
+    }
+
+    fn rango_reloj(&mut self, reloj: Reloj) -> Result<(u32, u32), Fallo> {
+        self.comprobar_presente()?;
+        if matches!(reloj, Reloj::Memoria) {
+            return Err(Fallo::no_soportado("topes al reloj de la memoria: cambiarlo pide reentrenarla"));
+        }
+        if self.perfiles.is_none() {
+            self.perfiles = Some(Perfiles::leer(&self.regs, &self.bios, &self.chip, &self.dcb)?);
+        }
+        let p = self.perfiles.as_ref().ok_or_else(|| Fallo::no_soportado("sin estados de rendimiento"))?;
+        p.rango(&self.regs, &self.bios, &self.chip)
+    }
+
+    fn fijar_reloj(&mut self, reloj: Reloj, minimo: u32, maximo: u32) -> Result<(), Fallo> {
+        let (menor, mayor) = self.rango_reloj(reloj)?;
+        let mal = |texto: String| Err(Fallo::nuevo(Causa::Argumento, texto));
+        if minimo > maximo || minimo < menor || maximo > mayor {
+            return mal(format!("topes de {minimo} a {maximo} MHz: la placa admite de {menor} a {mayor} MHz"));
+        }
+        if let Some(p) = &self.perfiles
+            && !p.caben(&self.regs, &self.bios, &self.chip, (minimo, maximo))?
+        {
+            return mal(format!("ningún escalón queda entre {minimo} y {maximo} MHz"));
+        }
+        // Pedir todo el rango es quitar los topes.
+        let topes = ((minimo, maximo) != (menor, mayor)).then_some((minimo, maximo));
+        // En crítico los relojes quedan bajos; lo pedido se pone al enfriarse.
+        if !self.termico.critico()
+            && let Err(f) = self.poner_perfil(self.perfil, topes)
+        {
+            let _ = self.poner_perfil(self.perfil, self.topes);
+            return Err(f);
+        }
+        self.topes = topes;
         Ok(())
     }
 
@@ -1078,6 +1148,8 @@ impl ControladorVideo for Nvidia {
         self.apagar_motores("se reinició la gráfica");
         let mut s = soporte!(self);
         let mut notas = self.vista.suspender(&mut s);
+        // Rearmar puede tardar más que la guardia del ventilador.
+        self.termico.pausar();
         if let Err(e) = self.aparato.reiniciar() {
             // Sin reinicio del chip: se rearman la pantalla y el motor de copia.
             self.vista.reanudar(&mut s);
@@ -1112,6 +1184,7 @@ impl ControladorVideo for Nvidia {
         // Lo guardado del arranque anterior ya no vale.
         self.perfiles = None;
         self.perfil = Perfil::Automatico;
+        self.topes = None;
         self.caido = false;
         let mut sucesos: Vec<Suceso> = notas.into_iter().map(Suceso::Aviso).collect();
         sucesos.push(Suceso::Recuperado { perdio_memoria: true });

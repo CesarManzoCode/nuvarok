@@ -1,5 +1,5 @@
-//! El reparto de reloj y voltaje de Fiji (SMU 7.3) y de Polaris 10, 11 y 12
-//! (SMU 7.4) por su SMC. El firmware del SMC ya está cargado; aquí se arma su tabla de niveles con
+//! El reparto de reloj y voltaje de Topaz (SMU 7.1), de Tonga (SMU 7.2), de
+//! Fiji (SMU 7.3) y de Polaris 10, 11 y 12 (SMU 7.4) por su SMC. El firmware del SMC ya está cargado; aquí se arma su tabla de niveles con
 //! lo que declara la placa, se le da y se enciende. Los voltajes son los de la
 //! tabla PowerPlay de esa tarjeta, nunca más; el SMC sube el voltaje antes que
 //! el reloj. Los topes de vatios y amperios también son los de la placa.
@@ -10,10 +10,12 @@
 pub mod bios;
 pub mod fiji;
 pub mod polaris;
+pub mod tonga;
+pub mod topaz;
 
 use controlador::{Fallo, espera};
 
-use self::bios::Placa;
+use self::bios::{Familia, Placa};
 pub use self::polaris::Pcie;
 use crate::ancho;
 use crate::chip::Chip;
@@ -25,6 +27,8 @@ use crate::ordenes::Ordenes;
 /// `SMU73_Firmware_Header` y `SMU74_Firmware_Header`.
 const CABECERA_REGISTROS: u32 = 48;
 const CABECERA_TABLA: u32 = 52;
+/// Solo Tonga recibe la tabla del controlador de memoria.
+const CABECERA_MEMORIA: u32 = 68;
 const CABECERA_ARBITRO: u32 = 72;
 const CABECERA_FUSIBLES: u32 = 76;
 /// `SMU73_SoftRegisters` y `SMU74_SoftRegisters`; el último, solo Polaris.
@@ -96,6 +100,7 @@ const MSG_APAGAR_TOPE_A: u32 = 0x16a;
 const MSG_ENCENDER_TOPE_W: u32 = 0x185;
 const MSG_APAGAR_TOPE_W: u32 = 0x186;
 const MSG_FIJAR_TOPE_W: u32 = 0x187;
+const MSG_FIJAR_TDP: u32 = 0x188;
 const MSG_APAGAR_SUENO: u32 = 0x190;
 const MSG_APAGAR_EDC: u32 = 0x317;
 
@@ -113,7 +118,7 @@ fn juego_1_en_uso(mmio: &Mmio) -> bool {
 
 /// Copia los tiempos en uso al otro juego del árbitro y pasa a él: así el
 /// juego libre puede recibir los de cada nivel sin tocar la memoria en marcha.
-fn pasar_de_juego(mmio: &Mmio, al_1: bool) {
+pub(in crate::energia) fn pasar_de_juego(mmio: &Mmio, al_1: bool) {
     if juego_1_en_uso(mmio) == al_1 {
         return;
     }
@@ -131,9 +136,41 @@ fn pasar_de_juego(mmio: &Mmio, al_1: bool) {
     mmio.cambiar(MC_ARB_CG, 0xff, if al_1 { JUEGO_1 } else { JUEGO_0 });
 }
 
+/// Lo que se pone antes de armar las tablas: protección térmica, muestreo,
+/// ventanas de voto y el juego de tiempos 1 del árbitro.
+fn preparar(mmio: &Mmio, registros: u32) -> Result<(), Fallo> {
+    cambiar_smc(mmio, GENERAL_PWRMGT, SIN_PROTECCION_TERMICA, CONTROL_DE_VOLTAJE);
+    cambiar_smc(mmio, CG_STATIC_SCREEN_PARAMETER, 0xf_ffff, 0xc8);
+    // El cambio de reloj de memoria espera al borrado vertical.
+    cambiar_smc(mmio, CG_DISPLAY_GAP_CNTL, 0x0300_0003, 1 << 24);
+    escribir_palabra(mmio, registros + HUECO_ANTES_DE_VBLANK, 0x64)?;
+    escribir_palabra(mmio, registros + PLAZO_DE_VBLANK, 200)?;
+    cambiar_smc(mmio, SCLK_PWRMGT_CNTL, REINICIAR_CUENTAS, 0);
+    for (registro, votante) in (CG_VOTOS..).step_by(4).zip(VOTANTES) {
+        mmio.escribir_smc(registro, votante);
+    }
+    pasar_de_juego(mmio, true);
+    Ok(())
+}
+
+/// Lo que cambia de un encendido a otro.
+struct Encendido {
+    aviso_de_regulador: bool,
+    /// El detector de picos (EDC) se apaga.
+    sin_edc: bool,
+    con_vce: bool,
+    contar_energia: bool,
+    /// El tope de vatios; sin él no se encienden los topes por el SMC.
+    tope_w: Option<u16>,
+    /// El objetivo de consumo (SMU 7.1).
+    tdp_w: Option<u16>,
+}
+
 /// Qué SMC es y lo que cambia de una placa a otra.
 #[derive(Clone, Copy)]
 pub enum Variante {
+    Topaz { identificador: u16 },
+    Tonga,
     Fiji,
     Polaris {
         /// El detector de picos (EDC) queda como lo deja el firmware.
@@ -163,20 +200,35 @@ pub struct RepartoVi {
     motor_arranque: u32,
     memoria_maxima: u32,
     memoria_arranque: u32,
+    /// Sin los ajustes del controlador de memoria, su reloj no se cambia.
+    reparte_memoria: bool,
+    pub sin_memoria: Option<Fallo>,
 }
 
 impl RepartoVi {
     pub fn encender(variante: Variante, mmio: &Mmio, ordenes: &mut Ordenes, enlace: Pcie) -> Result<RepartoVi, Fallo> {
         mmio.cambiar(SMC_IND_ACCESS_CNTL, AVANZA_11, 0);
+        if let Variante::Topaz { identificador } = variante {
+            return topaz::encender(identificador, mmio, ordenes, enlace);
+        }
         let es_polaris = matches!(variante, Variante::Polaris { .. });
-        let mut placa = bios::leer(ordenes.atom(), es_polaris)?;
-        placa.resolver(|identificador, khz10| {
-            if es_polaris {
-                ordenes.voltaje_de_fuga_por_reloj(mmio, identificador, khz10)
-            } else {
-                ordenes.voltaje_de_fuga_en_mv(mmio, identificador, khz10)
-            }
-        })?;
+        let familia = match variante {
+            Variante::Tonga => Familia::Tonga,
+            Variante::Fiji => Familia::Fiji,
+            // Topaz ya salió por su lado.
+            Variante::Polaris { .. } | Variante::Topaz { .. } => Familia::Polaris,
+        };
+        let mut placa = bios::leer(ordenes.atom(), familia)?;
+        // Tonga resuelve sus fugas al armar: con VDDGFX aparte son de ese riel.
+        if familia != Familia::Tonga {
+            placa.resolver(|identificador, khz10| {
+                if es_polaris {
+                    ordenes.voltaje_de_fuga_por_reloj(mmio, identificador, khz10)
+                } else {
+                    ordenes.voltaje_de_fuga_en_mv(mmio, identificador, khz10)
+                }
+            })?;
+        }
         let nivel = |relojes: &mut dyn Iterator<Item = u32>, pedido: u32| {
             u32::try_from(relojes.enumerate().find(|(_, k)| *k >= pedido).map_or(0, |(i, _)| i)).unwrap_or(0)
         };
@@ -185,6 +237,8 @@ impl RepartoVi {
             motor_arranque: nivel(&mut placa.motor.iter().map(|m| m.khz10), placa.arranque.motor_khz10),
             memoria_maxima: u32::try_from(placa.memoria.len().saturating_sub(1)).unwrap_or(0),
             memoria_arranque: nivel(&mut placa.memoria.iter().map(|m| m.khz10), placa.arranque.memoria_khz10),
+            reparte_memoria: true,
+            sin_memoria: None,
         };
         match este.pasos(variante, &placa, mmio, ordenes, enlace) {
             Ok(()) => Ok(este),
@@ -209,21 +263,17 @@ impl RepartoVi {
         let en_arbitro = smc::puntero(mmio, CABECERA_ARBITRO)?;
         let en_fusibles = smc::puntero(mmio, CABECERA_FUSIBLES)?;
 
-        cambiar_smc(mmio, GENERAL_PWRMGT, SIN_PROTECCION_TERMICA, CONTROL_DE_VOLTAJE);
-        cambiar_smc(mmio, CG_STATIC_SCREEN_PARAMETER, 0xf_ffff, 0xc8);
-        // El cambio de reloj de memoria espera al borrado vertical.
-        cambiar_smc(mmio, CG_DISPLAY_GAP_CNTL, 0x0300_0003, 1 << 24);
-        escribir_palabra(mmio, registros + HUECO_ANTES_DE_VBLANK, 0x64)?;
-        escribir_palabra(mmio, registros + PLAZO_DE_VBLANK, 200)?;
-        cambiar_smc(mmio, SCLK_PWRMGT_CNTL, REINICIAR_CUENTAS, 0);
-        for (registro, votante) in (CG_VOTOS..).step_by(4).zip(VOTANTES) {
-            mmio.escribir_smc(registro, votante);
-        }
-
-        pasar_de_juego(mmio, true);
+        preparar(mmio, registros)?;
         let gddr5 = mmio.leer(MC_SEQ_MISC0) & 0xf000_0000 == TIPO_GDDR5;
+        let mut ajustes_mc = None;
         let armada = match variante {
+            Variante::Tonga => {
+                let armada = tonga::armar(placa, ordenes, mmio, enlace, gddr5)?;
+                ajustes_mc = Some(armada.memoria_mc);
+                polaris::Armada { dpm: armada.dpm, arbitro: armada.arbitro, permitir_mvdd: false }
+            }
             Variante::Fiji => fiji::armar(placa, ordenes, mmio, enlace, gddr5)?,
+            Variante::Topaz { .. } => return Err(Fallo::protocolo("Topaz no usa estas tablas")),
             Variante::Polaris { .. } => {
                 let canal = if mmio.leer(MC_ARB_RAMCFG) & CANAL_DE_64 != 0 { 64 } else { 32 };
                 let bits = ancho::canales(mmio).saturating_mul(canal);
@@ -237,22 +287,42 @@ impl RepartoVi {
         smc::escribir(mmio, en_arbitro, &armada.arbitro)?;
         let desde = polaris::DESDE;
         smc::escribir(mmio, en_tabla + desde as u32, armada.dpm.get(desde..).unwrap_or_default())?;
-        let largo_de_fusibles = if es_polaris {
-            polaris::LARGO_FUSIBLES
-        } else {
-            // Fiji: su juego de tiempos en uso va en el byte alto de la primera palabra.
+        if !es_polaris {
+            // Tonga y Fiji: el juego de tiempos en uso va en el byte alto de la
+            // primera palabra.
             let primera = smc::leer(mmio, en_arbitro)?;
             escribir_palabra(mmio, en_arbitro, primera & 0x00ff_ffff | JUEGO_1 << 24)?;
-            fiji::LARGO_FUSIBLES
+        }
+        if let Some(ajustes) = ajustes_mc {
+            smc::escribir(mmio, smc::puntero(mmio, CABECERA_MEMORIA)?, &ajustes)?;
+        }
+        let fusibles = match variante {
+            Variante::Tonga => tonga::fusibles(placa),
+            _ => {
+                let largo = if es_polaris { polaris::LARGO_FUSIBLES } else { fiji::LARGO_FUSIBLES };
+                polaris::fusibles(placa, smc::leer(mmio, en_fusibles + 32)?, largo)
+            }
         };
-        let del_firmware = smc::leer(mmio, en_fusibles + 32)?;
-        smc::escribir(mmio, en_fusibles, &polaris::fusibles(placa, del_firmware, largo_de_fusibles))?;
+        smc::escribir(mmio, en_fusibles, &fusibles)?;
 
-        if placa.pata_vrhot.is_some() {
+        let con_topes = !matches!(variante, Variante::Polaris { sin_topes: true, .. });
+        self.encender_smc(mmio, registros, &Encendido {
+            aviso_de_regulador: placa.pata_vrhot.is_some(),
+            sin_edc: matches!(variante, Variante::Polaris { con_detector: false, .. }),
+            con_vce: es_polaris,
+            contar_energia: matches!(variante, Variante::Tonga | Variante::Polaris { .. }),
+            tope_w: con_topes.then_some(placa.potencia.tope_w),
+            tdp_w: None,
+        })
+    }
+
+    /// Los mensajes que encienden el reparto, con las tablas ya puestas.
+    fn encender_smc(&self, mmio: &Mmio, registros: u32, e: &Encendido) -> Result<(), Fallo> {
+        if e.aviso_de_regulador {
             smc::mensaje(mmio, MSG_AVISO_DE_REGULADOR, 0)?;
         }
         smc::mensaje(mmio, MSG_HAY_PANTALLA, 0)?;
-        if matches!(variante, Variante::Polaris { con_detector: false, .. }) {
+        if e.sin_edc {
             smc::mensaje(mmio, MSG_APAGAR_EDC, 0)?;
         }
         cambiar_smc(mmio, SCLK_PWRMGT_CNTL, 1, 0);
@@ -266,32 +336,39 @@ impl RepartoVi {
         escribir_palabra(mmio, registros + PLAZO_DE_VOLTAJE, 0x1000)?;
         let control = pcie::leer(mmio, PCIE_SWRST_COMMAND_1);
         pcie::escribir(mmio, PCIE_SWRST_COMMAND_1, control & !REINICIAR_LC);
-        let sin_vce = if es_polaris { SIN_AVISO_VCE } else { 0 };
+        let sin_vce = if e.con_vce { SIN_AVISO_VCE } else { 0 };
         let sin_avisos = smc::leer(mmio, registros + SIN_AVISOS)? | sin_vce;
         escribir_palabra(mmio, registros + SIN_AVISOS, sin_avisos)?;
         smc::mensaje(mmio, MSG_ENCENDER, 0)?;
         escribir_palabra(mmio, registros + SIN_AVISOS, sin_avisos | SIN_AVISO_UVD)?;
-        smc::mensaje(mmio, MSG_ENCENDER_MEMORIA, 0)?;
+        if self.reparte_memoria {
+            smc::mensaje(mmio, MSG_ENCENDER_MEMORIA, 0)?;
+        }
         self.limitar(mmio, self.motor_arranque, self.motor_arranque)?;
-        smc::mensaje(mmio, MSG_MEMORIA_PERMITIDA, 1 << self.memoria_arranque.min(31))?;
-        if es_polaris {
-            mmio.cambiar(MC_SEQ_CNTL_3, 0, CONTAR_ENERGIA);
-        }
-        for (registro, valor) in LCAC.into_iter().zip([0x5, 0x5, 0x10_0005]) {
-            mmio.escribir_smc(registro, valor);
-        }
-        espera::pausa_us(10);
-        for (registro, valor) in LCAC.into_iter().zip([0x40_0005, 0x40_0005, 0x50_0005]) {
-            mmio.escribir_smc(registro, valor);
+        if self.reparte_memoria {
+            smc::mensaje(mmio, MSG_MEMORIA_PERMITIDA, 1 << self.memoria_arranque.min(31))?;
+            if e.contar_energia {
+                mmio.cambiar(MC_SEQ_CNTL_3, 0, CONTAR_ENERGIA);
+            }
+            for (registro, valor) in LCAC.into_iter().zip([0x5, 0x5, 0x10_0005]) {
+                mmio.escribir_smc(registro, valor);
+            }
+            espera::pausa_us(10);
+            for (registro, valor) in LCAC.into_iter().zip([0x40_0005, 0x40_0005, 0x50_0005]) {
+                mmio.escribir_smc(registro, valor);
+            }
         }
         smc::mensaje(mmio, MSG_APAGAR_PCIE, 0)?;
 
         // Los topes de la placa: sin ellos no se sigue.
         smc::mensaje(mmio, MSG_ENCENDER_CAC, 0)?;
-        if !matches!(variante, Variante::Polaris { sin_topes: true, .. }) {
+        if let Some(tope) = e.tope_w {
             smc::mensaje(mmio, MSG_ENCENDER_TOPE_A, 0)?;
             smc::mensaje(mmio, MSG_ENCENDER_TOPE_W, 0)?;
-            smc::mensaje(mmio, MSG_FIJAR_TOPE_W, u32::from(placa.potencia.tope_w) << 8)?;
+            smc::mensaje(mmio, MSG_FIJAR_TOPE_W, u32::from(tope) << 8)?;
+        }
+        if let Some(tdp) = e.tdp_w {
+            smc::mensaje(mmio, MSG_FIJAR_TDP, u32::from(tdp))?;
         }
         cambiar_smc(mmio, CG_THERMAL_CTRL, 0x7, EVENTO_DIGITAL);
         cambiar_smc(mmio, GENERAL_PWRMGT, SIN_PROTECCION_TERMICA, 0);
@@ -310,9 +387,21 @@ impl RepartoVi {
     /// La memoria a su reloj más alto o al del arranque: nunca por debajo, que
     /// las marcas de agua de la pantalla se cuentan con ese.
     pub fn memoria(&self, mmio: &Mmio, alta: bool) -> Result<(), Fallo> {
+        if !self.reparte_memoria {
+            return Ok(());
+        }
         let nivel = if alta { self.memoria_maxima } else { self.memoria_arranque };
         smc::mensaje(mmio, MSG_MEMORIA_PERMITIDA, 1 << nivel.min(31))?;
         Ok(())
+    }
+
+    pub fn reparte_memoria(&self) -> bool {
+        self.reparte_memoria
+    }
+
+    /// El tope de consumo de la placa que vigila el SMC, en W.
+    pub fn fijar_potencia(&self, mmio: &Mmio, vatios: u16) -> Result<(), Fallo> {
+        smc::mensaje(mmio, MSG_FIJAR_TOPE_W, u32::from(vatios) << 8).map(drop)
     }
 
     /// Apaga el reparto. Da todos los pasos y devuelve el primer fallo.
@@ -331,7 +420,9 @@ impl RepartoVi {
         cambiar_smc(mmio, GENERAL_PWRMGT, REPARTO_GLOBAL, 0);
         cambiar_smc(mmio, SCLK_PWRMGT_CNTL, REPARTO_DINAMICO, 0);
         mandar(MSG_APAGAR);
-        mandar(MSG_APAGAR_MEMORIA);
+        if self.reparte_memoria {
+            mandar(MSG_APAGAR_MEMORIA);
+        }
         mandar(MSG_APAGAR_VOLTAJE);
         // La protección térmica queda puesta.
         cambiar_smc(mmio, GENERAL_PWRMGT, SIN_PROTECCION_TERMICA, 0);

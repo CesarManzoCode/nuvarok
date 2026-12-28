@@ -318,4 +318,22 @@ pub trait ControladorRed: Comun {
     fn despertar_con(&mut self, _que: Despertar) -> Result<(), Fallo> {
         Err(Fallo::no_soportado("despertar al equipo"))
     }
+
+    /// El nombre con que el servicio conserva entre arranques algo de este
+    /// aparato (letras, cifras y «-»); `None` si no recuerda nada.
+    fn recuerdo(&self) -> Option<String> {
+        None
+    }
+
+    /// Lo que había guardado con ese nombre, o nada.
+    fn recordar(&mut self, _guardado: Option<&[u8]>) {}
+
+    /// Lo pendiente de guardar (`Some(Some)`) o de borrar (`Some(None)`). Es un
+    /// secreto: no va al diario ni a `describir`.
+    fn por_recordar(&mut self) -> Option<Option<Vec<u8>>> {
+        None
+    }
+
+    /// El usuario pidió olvidar lo guardado.
+    fn olvidar(&mut self) {}
 }

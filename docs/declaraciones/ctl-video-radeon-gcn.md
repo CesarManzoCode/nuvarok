@@ -131,20 +131,31 @@ Oland, Hainan), Sea Islands (Bonaire, Hawaii, Kaveri, Kabini, Mullins), Volcanic
 - **De fábrica** no se cambia ningún voltaje ni se toca el ventilador: relojes y voltajes
   se gobiernan desde que se pide un perfil.
 - **Relojes**: en Carrizo y Stoney reparte su SMU, en Kaveri, Kabini y Mullins su SMC
-  (`energia/dpm_kv.rs`) y en Fiji y Polaris 10, 11 y 12 su SMC con las tablas que se
-  arman en `energia/vi/`; el perfil le pone los niveles. El reparto se enciende al pedir el
-  primer perfil; si no se puede, se apaga lo encendido, se dice por qué y no se reintenta.
-  En Fiji y Polaris, además, la memoria va a su reloj más alto salvo en ahorro, donde queda en el
-  del arranque. En Southern y Sea Islands con
-  tarjeta, las órdenes del BIOS (`SetEngineClock`, `SetVoltage`) con los
-  niveles de PowerPlay; en automático sube al haber trabajo y baja tras unos segundos sin
-  él. El voltaje solo se cambia donde se puede releer (Sea Islands con tarjeta), nunca
-  por encima del máximo de la tabla de la placa, antes que el reloj al subir y después al
-  bajar, y nunca por debajo del de arranque porque la memoria queda como estaba. Cada
-  cambio se relee; si no quedó lo pedido se deshace y no se vuelve a subir.
-- **Topes de la placa** (Fiji y Polaris): los vatios, los amperios y las temperaturas de la
-  tabla PowerTune de esa tarjeta se programan en el SMC, y los voltajes son los de su
-  tabla (los identificadores de fuga, los que dé su BIOS), entre 500 y 1300 mV.
+  (`energia/dpm_kv.rs`) y en las tarjetas su SMC con las tablas que se arman aquí: Southern
+  Islands en `energia/si/`, Bonaire y Hawaii en `energia/ci/`, y Topaz, Tonga, Fiji y
+  Polaris 10, 11 y 12 en `energia/vi/`. El perfil le pone los niveles. El reparto se enciende al pedir el primer
+  perfil; si no se puede, se apaga lo encendido, se dice por qué y no se reintenta.
+  La memoria va a su reloj más alto salvo en ahorro. Sin la tabla de registros de memoria
+  del BIOS, su reloj no se toca y se dice.
+- **Kaveri, Kabini y Mullins**: con el perfil, su SMC reparte además los relojes de UVD y
+  VCE por los niveles de PowerPlay (con desvío del divisor donde el BIOS lo declara) y, si
+  `IntegratedSystemInfo` lo permite y la placa no es ASRock, los estados del puente norte
+  (en Kaveri sin bajar al más lento, por las pantallas). Sin esas tablas, queda el reparto
+  del motor y se avisa.
+- **Southern y Sea Islands con tarjeta**: ningún nivel pasa de la tabla PowerPlay ni baja
+  del voltaje de arranque (los relojes de video se ponen aparte y están probados a ese
+  voltaje). Si el firmware del SMC no está o el reparto no arranca, el motor va por las
+  órdenes del BIOS (`SetEngineClock`, `SetVoltage`) con los niveles de PowerPlay; ahí la
+  memoria no se cambia, el voltaje solo se cambia donde se puede releer (Sea Islands),
+  nunca por encima del máximo de la tabla, antes que el reloj al subir y después al bajar,
+  y cada cambio se relee: si no quedó lo pedido se deshace y no se vuelve a subir.
+- **Topaz y Tonga**: la memoria se reparte por su PLL, con los ajustes de su controlador
+  para cada reloj; en las Tonga que lo declaran, VDDGFX va como riel aparte, con el
+  desfase respecto a VDDC que da la tabla. Topaz usa las tablas de Sea Islands (PowerPlay
+  de PPLib) sin bloques de video.
+- **Topes de la placa** (Topaz, Tonga, Fiji, Polaris, Bonaire y Hawaii): los vatios, los amperios y las
+  temperaturas de la tabla PowerTune de esa tarjeta se programan en el SMC, y los voltajes
+  son los de su tabla (los identificadores de fuga, los que dé su BIOS).
 - **Límite de temperatura** de la tabla (90 °C si no lo da): frena el reloj hasta enfriar
   10 °C (sin tocar el voltaje si no se pidió perfil).
 - **Ventilador** de tarjeta con curva en PowerPlay: lo lleva el chip. Con el perfil de
@@ -153,11 +164,32 @@ Oland, Hainan), Sea Islands (Bonaire, Hawaii, Kaveri, Kabini, Mullins), Volcanic
   (`energia/guardia.rs`): sin atención durante 3 s (servicio sin suscriptores, detenido o
   colgado) vuelve al chip. También vuelve al soltar el controlador, al suspender, al
   reiniciar, ante un fallo de relojes o de lectura de la temperatura y al morir el
-  programa por un pánico (`panico::al_morir`, que es uno solo para todo el programa).
+  programa por un pánico (`panico::al_morir`).
+- **Ventilador fijado** (ciclo o curva del usuario): solo tarjetas cuyo PowerPlay declara
+  que lo mueve el sensor del chip y que al abrir no estaba ya en ciclo fijo; más de 100 % o
+  una curva desordenada se rechazan. Manda sobre la del perfil. En el crítico de PowerPlay
+  (90 °C si no lo da) se suelta y se olvida, con aviso. Tiene la guardia de arriba; al
+  dormir se olvida y lo vuelve a poner el servicio. Fuentes: [I-133](../investigacion/externa/I-133.md).
+- **Límite de consumo** (`energia/mando.rs`; Bonaire, Hawaii, Topaz, Tonga, Fiji y Polaris
+  salvo 699f:cf): de 1 W al de fábrica de su tabla; subirlo sobre el de fábrica se rechaza.
+  Lo aplica el SMC, así que pedirlo enciende el reparto.
+- **Topes de reloj** (solo donde reparte el SMC o el SMU): lo que no deje ningún nivel
+  dentro, o salga del rango del BIOS, se rechaza. En Southern Islands el mínimo del motor
+  solo puede ser el más bajo o el más alto; la memoria tiene dos estados. El calor manda
+  sobre los topes; al dormir se olvidan y tras un reinicio interno se vuelven a poner.
 - **PCIe**: ahorro lo lleva a la generación 1, rendimiento a la mayor, automático a la de
-  arranque.
+  arranque. En Southern Islands ahorro además lo estrecha a las líneas del estado de
+  batería de PowerPlay, si trae uno.
+- **Sueño del enlace (ASPM)** en tarjetas Southern y Sea Islands, Polaris y Vega M
+  (`energia/aspm.rs`): solo si el firmware de la máquina habilitó L0s o L1 en la
+  capacidad PCIe de la tarjeta, y solo desde que se pide un perfil; ahorro y automático
+  la dejan dormir, rendimiento la mantiene despierta.
 - **Compuertas de reloj**: controlador de memoria (tarjetas), HDP y motores de copia; no
   en Topaz ni Vega M. UVD y VCE ponen las suyas.
+- **Compuertas de dibujo** en Southern y Sea Islands: el grano medio (MGCG) y el sueño de
+  la memoria del procesador de órdenes, como de fábrica en Linux, desde que se pide
+  ahorro o automático; rendimiento lo quita. Se cambia con el RLC parado un instante y
+  solo sin trabajo en marcha (si lo hay, al quedar libre).
 
 ## Órdenes de los programas
 `Capacidades::arquitectura` es `gfx6`, `gfx7` o `gfx8`.
@@ -194,17 +226,30 @@ Cada punto contesta `NoSoportado` (o no se anuncia en `Capacidades`).
   tasa supone 30 cuadros por segundo. Ningún trabajo de video es asíncrono y no se
   espera solo a lo que un programa tenga en las colas sobre los mismos búferes.
 - **Energía**:
-  - No se arman las tablas del SMC de Topaz, Tonga ni Vega M: quedan a los relojes
-    de arranque, y `fijar_perfil` de ahorro o rendimiento contesta `NoSoportado`. En
-    Southern y Sea Islands con tarjeta no hay reparto por el SMC ni cambia el reloj de la
-    memoria.
-  - Fiji y Polaris: sin AVFS, estirador de reloj, ULV, sueño profundo ni cambio del
-    enlace por el SMC; con varios monitores el cambio del reloj de memoria puede
+  - No se arman las tablas del SMC de Vega M: queda a los relojes de arranque, y `fijar_perfil` de ahorro o rendimiento contesta `NoSoportado`.
+  - Southern Islands: sin contención de potencia, CAC ni DTE (la placa queda protegida por
+    los relojes de su tabla y el freno térmico), sin ULV, sin rampa del SQ, sin recorte de
+    fases del regulador, sin espectro ensanchado ni cambio del enlace por el SMC; el SMC no
+    ve el intervalo vertical de cada pantalla, así que cambiar de perfil puede parpadear.
+  - Bonaire y Hawaii con tarjeta: sin ULV ni cambio del enlace por el SMC.
+  - Topaz, Tonga, Fiji y Polaris: sin AVFS, estirador de reloj, ULV, sueño profundo ni
+    cambio del enlace por el SMC; Tonga además sin el estado de ahorro de la memoria al
+    pintar (stutter). Con varios monitores el cambio del reloj de memoria puede
     parpadear.
-  - Kaveri, Kabini y Mullins: sin los niveles de UVD y VCE en la tabla del SMC, sin
-    reparto del puente norte ni sueño profundo.
-  - Fuera de Fiji y Polaris, los topes de potencia y corriente se informan y no se programan; el
-    trait no tiene cómo cambiar topes ni curva.
+  - Kaveri, Kabini y Mullins: sin sueño profundo ni niveles de SAMU y ACP; el puente
+    norte no sigue el número de pantallas ni el uso de video (la memoria se mira solo al
+    abrir) y no hay estado propio de batería.
+  - Compuertas: Volcanic Islands sin las de dibujo; sin grano grueso (CGCG, que Linux no
+    enciende en estos chips) ni corte de energía de bloques.
+  - Enlace PCIe: sin CLKREQ (el corte del reloj de referencia) ni los subestados de L1;
+    Tonga, Fiji y Topaz sin programar ASPM; la anchura solo se cambia en Southern Islands.
+  - En Southern Islands y en las integradas los topes de potencia y corriente se informan y
+    no se programan, y `limite_potencia` contesta `NoSoportado`; lo mismo en Vega M, en
+    Polaris sin topes (699f:cf) y donde no hay reparto. No se sube el consumo sobre el de
+    fábrica.
+  - Topes de reloj sin reparto del SMC (órdenes del BIOS o sin tablas) y de la memoria en
+    las integradas; ventilador fijado en las integradas y donde PowerPlay declara otro
+    controlador.
   - Compuertas de reloj de gráficos y cómputo, y compuertas de energía de los bloques;
     anchura del enlace PCIe y ASPM.
   - No se reprograma el reloj del bloque de pantalla: un modo que lo pase se rechaza.

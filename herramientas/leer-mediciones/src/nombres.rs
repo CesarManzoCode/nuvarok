@@ -11,7 +11,7 @@ use comun::medicion::{LINUX_FALLO, OPERACIONES, cuenta};
 const PROTOCOLOS: [(&str, &str); 18] = [
     ("administrador", "usuario/administrador/src/lib.rs"),
     ("ancla", "usuario/entorno/src/ancla.rs"),
-    ("archivos", "usuario/archivos/src/protocolo.rs"),
+    ("archivos", "usuario/archivos-cliente/src/protocolo.rs"),
     ("capas", "usuario/capas/src/lib.rs"),
     ("configuracion", "usuario/entorno/src/configuracion.rs"),
     ("disco", "usuario/disco/src/lib.rs"),

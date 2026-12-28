@@ -80,6 +80,9 @@ rarezas (con su fuente).
   códec solo puede usarse mientras la tarjeta viva.
 
 ### Lo que falta
+- El controlador de la pantalla de Haswell y Broadwell recibe por la puerta de
+  [sonido](sonido.md) el reloj de pantalla y ajusta EM4 y EM5 (2026-12-28, sin compilar ni
+  probar). Sin la puerta queda lo que dejó el firmware.
 - Ahorro de energía del controlador (contesta que no está soportado).
 - La memoria de DMA por debajo de 4 GiB para los que no hacen 64 bits depende de
   lo que dé el núcleo: si cae arriba, falla con la causa.

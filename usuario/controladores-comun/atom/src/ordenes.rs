@@ -72,6 +72,8 @@ pub enum ModoSenal {
     Lvds = 1,
     Dvi = 2,
     Hdmi = 3,
+    /// HDMI con enlace de velocidad fija.
+    Frl = 4,
     DpMst = 5,
 }
 
@@ -98,6 +100,9 @@ pub enum AccionCodificador {
 pub enum AccionTransmisor {
     Apagar = 0,
     Encender = 1,
+    /// La luz de un panel.
+    ApagarLuz = 2,
+    EncenderLuz = 3,
     Iniciar = 7,
     ApagarSalida = 8,
     EncenderSalida = 9,
@@ -139,6 +144,9 @@ pub struct Transmisor {
     pub digs: u8,
     /// Número de objeto del conector (`Conector::id_objeto`).
     pub conector: u8,
+    /// Qué enlace de alta velocidad lo alimenta, con las señales que van por
+    /// ellos; en las demás, 0.
+    pub hpo: u8,
 }
 
 /// Reloj de píxel (revisión 1.7).
@@ -159,7 +167,7 @@ pub struct RelojPixel {
     pub color_profundo: u8,
 }
 
-/// Tiempos de un CRTC, como los pide la orden de la revisión 1.1.
+/// Tiempos de un CRTC, como los pide la orden en su contenido 3.
 #[derive(Clone, Copy, Debug)]
 pub struct TiemposCrtc {
     pub crtc: u8,
@@ -171,7 +179,7 @@ pub struct TiemposCrtc {
     pub h_sinc_ancho: u16,
     pub v_sinc_desde: u16,
     pub v_sinc_ancho: u16,
-    /// Polaridades y entrelazado.
+    /// 2, sincronía horizontal negativa; 4, vertical negativa.
     pub banderas: u16,
     pub senal: ModoSenal,
 }
@@ -211,7 +219,7 @@ impl Transmisor {
         let mut p = [0; 8];
         p[0] = palabra([self.phy, self.accion as u8, self.modo_o_ajuste, self.carriles]);
         p[1] = self.reloj_simbolo_khz / 10;
-        p[2] = palabra([self.hpd, self.digs, self.conector, 0]);
+        p[2] = palabra([self.hpd, self.digs, self.conector, self.hpo]);
         p
     }
 }
@@ -256,12 +264,48 @@ impl Atom {
         Ok(p)
     }
 
+    /// La revisión que trae el BIOS de una orden cuyos parámetros dependen solo
+    /// de su contenido (el segundo número).
+    fn con_contenido(&self, orden: Orden, contenido: u8) -> R<(u8, u8)> {
+        let hay = self.revision_orden(orden);
+        hay.filter(|r| r.1 == contenido).ok_or_else(|| {
+            Falla::nueva(alloc::format!("no soportado: orden {} del BIOS de video en la revisión {:?}; se conoce la x.{}", orden.nombre(), hay, contenido))
+        })
+    }
+
+    /// El BIOS trae las órdenes que hacen falta para encender una pantalla, en
+    /// revisiones conocidas. `tiempos`: también las de los tiempos y el reloj
+    /// de pantalla, que en DCE 12 no se ponen de otra forma.
+    pub fn enciende_pantallas(&self, tiempos: bool) -> R<()> {
+        if tiempos {
+            for (orden, contenido) in [(Orden::TiemposCrtc, 3), (Orden::EncenderCrtc, 1), (Orden::RelojPantalla, 1)] {
+                self.con_contenido(orden, contenido)?;
+            }
+        }
+        for (orden, conocidas) in
+            [(Orden::CodificadorDig, &[(1, 5)][..]), (Orden::Transmisor, &[(1, 6), (1, 7)]), (Orden::RelojPixel, &[(1, 7)])]
+        {
+            let hay = self.revision_orden(orden);
+            if !hay.is_some_and(|r| conocidas.contains(&r)) {
+                return Err(Falla::nueva(alloc::format!(
+                    "no soportado: orden {} del BIOS de video en la revisión {:?}; se conocen {:?}",
+                    orden.nombre(),
+                    hay,
+                    conocidas
+                )));
+            }
+        }
+        Ok(())
+    }
+
     pub fn codificador(&mut self, regs: &dyn Registros, c: &Codificador) -> R<()> {
         self.enviar(regs, Orden::CodificadorDig, (1, 5), c.palabras()).map(drop)
     }
 
     pub fn transmisor(&mut self, regs: &dyn Registros, t: &Transmisor) -> R<()> {
-        self.enviar(regs, Orden::Transmisor, (1, 6), t.palabras()).map(drop)
+        // La 1.7 agrega después el enlace de alta velocidad; la otra no lo mira.
+        let revision = self.revision_orden(Orden::Transmisor).filter(|r| *r == (1, 7)).unwrap_or((1, 6));
+        self.enviar(regs, Orden::Transmisor, revision, t.palabras()).map(drop)
     }
 
     pub fn reloj_pixel(&mut self, regs: &dyn Registros, r: &RelojPixel) -> R<()> {
@@ -269,13 +313,15 @@ impl Atom {
     }
 
     pub fn tiempos_crtc(&mut self, regs: &dyn Registros, t: &TiemposCrtc) -> R<()> {
-        self.enviar(regs, Orden::TiemposCrtc, (1, 1), t.palabras()).map(drop)
+        let revision = self.con_contenido(Orden::TiemposCrtc, 3)?;
+        self.enviar(regs, Orden::TiemposCrtc, revision, t.palabras()).map(drop)
     }
 
     pub fn encender_crtc(&mut self, regs: &dyn Registros, crtc: u8, encender: bool) -> R<()> {
         let mut p = [0; 8];
         p[0] = palabra([crtc, u8::from(encender), 0, 0]);
-        self.enviar(regs, Orden::EncenderCrtc, (1, 1), p).map(drop)
+        let revision = self.con_contenido(Orden::EncenderCrtc, 1)?;
+        self.enviar(regs, Orden::EncenderCrtc, revision, p).map(drop)
     }
 
     pub fn blanquear_crtc(&mut self, regs: &dyn Registros, crtc: u8, blanquear: bool) -> R<()> {
@@ -298,7 +344,8 @@ impl Atom {
         let mut p = [0; 8];
         p[0] = khz / 10;
         p[1] = palabra([tipo, fuente, 0, 0]);
-        let p = self.enviar(regs, Orden::RelojPantalla, (2, 2), p)?;
+        let revision = self.con_contenido(Orden::RelojPantalla, 1)?;
+        let p = self.enviar(regs, Orden::RelojPantalla, revision, p)?;
         Ok(p[0].saturating_mul(10))
     }
 

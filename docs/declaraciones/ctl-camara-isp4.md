@@ -24,16 +24,19 @@ Módulo de la familia `camara` para la cámara integrada de los equipos AMD con 
   escribe directamente en los búferes del servicio; con menos de cuatro añade propios.
 - Enciende el ISP al empezar a capturar y lo apaga al detener y al dormir.
 - Lo que es de la gráfica (registros, memoria en la GTT, corriente, firmware, módulo del
-  sensor) llega por `PuertaIsp`, de la familia `camara`.
+  sensor) llega por `PuertaIsp`, de la familia `camara`. La ofrece el servicio
+  [video](video.md) por un canal (`controlador::remoto::isp`) que `sistema` le da solo a
+  `camara` al levantar. Sin ella, iniciar una captura dice por qué no hay cámara.
 - Si el firmware rechaza una orden o pasan 3 s sin cuadros, se corta y el fallo lleva lo
   último de su diario.
 
 ## Lo que falta
-- El controlador de video de AMD no ofrece todavía `PuertaIsp`: hasta entonces el módulo dice
-  por qué no hay cámara y no hace nada más. Además vive en otro proceso que este módulo, así
-  que la interfaz tiene que ir por un canal entre los dos servicios, como los buses de
-  `controlador::remoto`; ese transporte tampoco está (la memoria se pasa como objeto, para
-  que pueda cruzar).
+- La parte de la gráfica (`controladores/video/amdgpu/src/isp.rs`) está enganchada en
+  [ctl-video-amdgpu](ctl-video-amdgpu.md): solo en los chips cuya tabla de descubrimiento trae el ISP 4.1.1 y con la SMU 14.0
+  ([I-132](../investigacion/externa/I-132.md)). El ISP 4.1.0 no se maneja: no hay firmware suyo a mano. Sin compilar ni probar.
+- La ruta del controlador de la línea del sensor se da por `\_SB.GPIO`, sin comprobar en un
+  equipo con ISP4.
+- Si `video` se reinicia, o el equipo arranca sin `sistema`, no hay quien dé la puerta.
 - El firmware se consulta cada 5 ms en vez de atender sus interrupciones.
 - Controles de imagen (brillo, exposición): no hay órdenes conocidas para ellos.
 - Volver a arrancar el firmware tras un fallo sin apagar y encender.

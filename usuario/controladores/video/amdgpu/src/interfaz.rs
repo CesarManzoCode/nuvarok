@@ -10,6 +10,8 @@ pub use controlador::familias::video::{AudioMonitor, FormatoPixel, Modo, Motor, 
 pub use atom::Registros as RegistrosAbsolutos;
 pub use pantalla::{Falla, R};
 
+use crate::dcn::generacion::{self, Generacion};
+
 /// Los bloques de la gráfica con registros propios. Las bases de cada segmento
 /// salen de la tabla de descubrimiento de la propia gráfica.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -36,6 +38,8 @@ pub enum Bloque {
     Smuio,
     Df,
     Fuse,
+    /// Video comprimido (VCN), con el JPEG.
+    Vcn,
 }
 
 /// Registros de la gráfica. `segmento` es el índice de base del registro
@@ -51,6 +55,11 @@ pub trait Registros: RegistrosAbsolutos {
     fn dormir_us(&self, us: u64);
     /// Reloj monotónico en nanosegundos, para calcular cuánto falta.
     fn ahora_ns(&self) -> u64;
+
+    /// Con qué motor de pantalla se habla.
+    fn generacion(&self) -> &Generacion {
+        &generacion::CEZANNE
+    }
 
     /// Cambia solo los bits de `mascara` (el valor ya desplazado).
     fn cambiar(&self, bloque: Bloque, segmento: usize, registro: u32, mascara: u32, valor: u32) {

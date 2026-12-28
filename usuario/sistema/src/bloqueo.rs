@@ -11,6 +11,7 @@ use entorno::terminal::tecla;
 use nv::print;
 
 use biblioteca as nv;
+use nv::tiempo::Instante;
 
 use crate::pantalla::LIMPIAR;
 
@@ -18,7 +19,22 @@ use crate::pantalla::LIMPIAR;
 /// crecer.
 const MAXIMO: usize = 256;
 
+/// La lectura de huella que corre junto a la contraseña, por su propia conexión
+/// con `usuarios`: al soltarse el bloqueo se cierra y el servicio la abandona.
+pub struct Lectura {
+    pub usuarios: usuarios::Cliente,
+    /// Cuándo volver a preguntar cómo va.
+    pub proxima: Instante,
+}
+
 pub struct Bloqueo {
+    /// La huella que se está leyendo, si la hay.
+    pub huella: Option<Lectura>,
+    /// La cuenta no entra con huella o el lector no sirve: no se vuelve a
+    /// preguntar al teclear.
+    pub sin_huella: bool,
+    /// Cuándo pedir la lectura que quedó aplazada.
+    pub huella_en: Option<Instante>,
     pub sesion: u32,
     pub persona: String,
     clave: Vec<char>,
@@ -29,7 +45,30 @@ pub struct Bloqueo {
 
 impl Bloqueo {
     pub fn nuevo(sesion: u32, persona: String) -> Bloqueo {
-        Bloqueo { sesion, persona, clave: Vec::with_capacity(MAXIMO), mensaje: String::new(), aplazados: Vec::new() }
+        Bloqueo {
+            huella: None,
+            sin_huella: false,
+            huella_en: None,
+            sesion,
+            persona,
+            clave: Vec::with_capacity(MAXIMO),
+            mensaje: String::new(),
+            aplazados: Vec::new(),
+        }
+    }
+
+    /// Cancela la lectura en curso y la aplazada.
+    pub fn soltar_huella(&mut self) {
+        self.huella_en = None;
+        if let Some(h) = self.huella.take() {
+            // Si ya terminó, no hay nada que cancelar.
+            let _ = h.usuarios.huella_cancelar();
+        }
+    }
+
+    /// Cuándo hay que volver a atender la huella.
+    pub fn plazo_huella(&self) -> Option<Instante> {
+        self.huella.as_ref().map(|h| h.proxima).into_iter().chain(self.huella_en).min_by_key(|i| i.plazo())
     }
 
     /// Con Enter entrega lo escrito, para comprobarlo.

@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 
 use controlador::familias::video::Perfil;
 use controlador::pci::mmio::Registros;
-use controlador::{Fallo, espera};
+use controlador::{Causa, Fallo, espera};
 
 use crate::bios::Bios;
 use crate::bios::dcb::{Dcb, Gpio};
@@ -73,6 +73,20 @@ struct Tension {
 struct Arranque {
     dominios: [Option<Dominio>; 16],
     tension: Option<u32>,
+    /// El reloj de GPC (0: no se pudo leer).
+    khz: u32,
+}
+
+/// Si `khz` cae entre los topes, en MHz.
+fn dentro(khz: u32, (minimo, maximo): (u32, u32)) -> bool {
+    (minimo..=maximo).contains(&(khz / 1000))
+}
+
+/// La temperatura en grados, que hace falta para elegir la tensión.
+fn grados(regs: &Registros, chip: &Chip) -> Result<i64, Fallo> {
+    energia::temperatura(regs, chip)
+        .map(|m| i64::from(m / 1000))
+        .ok_or_else(|| Fallo::no_soportado("cambiar la tensión sin saber la temperatura"))
 }
 
 /// Lo que se sabe para cambiar de relojes, leído la primera vez que se pide.
@@ -569,14 +583,45 @@ impl Perfiles {
         })
     }
 
+    /// El punto y la tensión que pide, si cabe en los techos.
+    fn tensar(&self, bios: &Bios, nivel: &Nivel, p: &Punto, grados: i64) -> Option<(Punto, u32)> {
+        let base = self.tension.microvoltios(bios, nivel.base.tension, grados, 4).unwrap_or(0);
+        let uv = self.tension.microvoltios(bios, p.tension, grados, 4)?.max(base);
+        (uv <= self.tension.techo(bios, grados)).then_some((*p, uv))
+    }
+
+    /// Todos los puntos que se pueden poner a `grados`, de menor a mayor GPC.
+    fn candidatos(&self, bios: &Bios, grados: i64) -> Vec<(Punto, u32)> {
+        let mut lista = Vec::new();
+        for nivel in &self.niveles {
+            let base = nivel.escalones.is_empty().then_some(&nivel.base);
+            for p in nivel.escalones.iter().chain(base) {
+                if self.base_khz == 0 || p.khz[0] <= self.base_khz {
+                    lista.extend(self.tensar(bios, nivel, p, grados));
+                }
+            }
+        }
+        lista.sort_by_key(|c| c.0.khz[0]);
+        lista
+    }
+
+    /// El menor y el mayor reloj de GPC que admite la placa, en MHz.
+    pub fn rango(&self, regs: &Registros, bios: &Bios, chip: &Chip) -> Result<(u32, u32), Fallo> {
+        let lista = self.candidatos(bios, grados(regs, chip)?);
+        match (lista.first(), lista.last()) {
+            (Some(a), Some(b)) => Ok((a.0.khz[0] / 1000, b.0.khz[0] / 1000)),
+            _ => Err(Fallo::no_soportado("ningún escalón cabe en los límites de tensión")),
+        }
+    }
+
+    /// Si algún escalón cae entre los topes (MHz).
+    pub fn caben(&self, regs: &Registros, bios: &Bios, chip: &Chip, topes: (u32, u32)) -> Result<bool, Fallo> {
+        Ok(self.candidatos(bios, grados(regs, chip)?).iter().any(|c| dentro(c.0.khz[0], topes)))
+    }
+
     /// El escalón más alto del nivel que cabe en los techos, y su tensión.
     fn elegir(&self, bios: &Bios, nivel: &Nivel, grados: i64) -> Result<(Punto, u32), Fallo> {
-        let techo = self.tension.techo(bios, grados);
-        let base = self.tension.microvoltios(bios, nivel.base.tension, grados, 4).unwrap_or(0);
-        let tensa = |p: &Punto| {
-            let uv = self.tension.microvoltios(bios, p.tension, grados, 4)?.max(base);
-            (uv <= techo).then_some((*p, uv))
-        };
+        let tensa = |p: &Punto| self.tensar(bios, nivel, p, grados);
         nivel
             .escalones
             .iter()
@@ -605,27 +650,52 @@ impl Perfiles {
         Ok(())
     }
 
-    /// Aplica el perfil. `Automatico` vuelve a como arrancó la placa.
+    /// Aplica el perfil sin salirse de los topes de GPC (MHz). `Automatico`
+    /// vuelve a como arrancó la placa, si eso cabe en ellos.
     pub fn fijar(
         &mut self,
         regs: &Registros,
         bios: &Bios,
         chip: &Chip,
         perfil: Perfil,
+        topes: Option<(u32, u32)>,
     ) -> Result<(), Fallo> {
+        let gpc = || {
+            energia::relojes(regs, chip).into_iter().find(|r| r.0 == "GPC").map_or(0, |r| r.1)
+        };
         let nivel = match perfil {
-            Perfil::Automatico => {
-                let Some(a) = self.arranque else { return Ok(()) };
-                return self.pasar(regs, &a.dominios, a.tension);
-            }
+            Perfil::Automatico => None,
             Perfil::Ahorro => self.niveles.first(),
             Perfil::Rendimiento => self.niveles.last(),
         };
-        let nivel = nivel.ok_or_else(|| Fallo::no_soportado("sin estados de rendimiento"))?;
-        let grados = energia::temperatura(regs, chip)
-            .map(|m| i64::from(m / 1000))
-            .ok_or_else(|| Fallo::no_soportado("cambiar la tensión sin saber la temperatura"))?;
-        let (punto, uv) = self.elegir(bios, nivel, grados)?;
+        let de_arranque = self.arranque.map_or_else(gpc, |a| a.khz);
+        if perfil == Perfil::Automatico && topes.is_none_or(|t| dentro(de_arranque, t)) {
+            let Some(a) = self.arranque else { return Ok(()) };
+            return self.pasar(regs, &a.dominios, a.tension);
+        }
+        if perfil != Perfil::Automatico && nivel.is_none() {
+            return Err(Fallo::no_soportado("sin estados de rendimiento"));
+        }
+        let grados = grados(regs, chip)?;
+        let preferido = match nivel {
+            Some(n) => Some(self.elegir(bios, n, grados)?),
+            None => None,
+        };
+        let (punto, uv) = match topes {
+            None => preferido.ok_or_else(|| Fallo::no_soportado("sin estados de rendimiento"))?,
+            Some(t) => match preferido {
+                Some(p) if dentro(p.0.khz[0], t) => p,
+                _ => {
+                    let lista = self.candidatos(bios, grados);
+                    let mut caben = lista.iter().filter(|c| dentro(c.0.khz[0], t));
+                    let quiere = preferido.map_or(de_arranque, |p| p.0.khz[0]);
+                    let hallado = if quiere / 1000 < t.0 { caben.next() } else { caben.next_back() };
+                    *hallado.ok_or_else(|| {
+                        Fallo::nuevo(Causa::Argumento, format!("ningún escalón queda entre {} y {} MHz", t.0, t.1))
+                    })?
+                }
+            },
+        };
         let mut plan = [None; 16];
         for (d, h, _) in DOMINIOS {
             if punto.khz[d] != 0 {
@@ -639,7 +709,7 @@ impl Perfiles {
                     dominios[h] = Some(puesto(regs, h));
                 }
             }
-            self.arranque = Some(Arranque { dominios, tension: self.tension.actual(regs) });
+            self.arranque = Some(Arranque { dominios, tension: self.tension.actual(regs), khz: de_arranque });
         }
         self.pasar(regs, &plan, Some(uv))
     }

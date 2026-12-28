@@ -6,11 +6,12 @@
 //! pantalla, así que un motor que no arranca deja la imagen como estaba.
 
 pub mod anillo;
+pub mod generacion;
 pub mod microcodigo;
 pub mod paquetes;
 mod prueba;
 pub mod registros;
-mod sucesos;
+pub mod sucesos;
 mod volcado;
 
 use crate::gfx::v9::{computo, foto, grafico};
@@ -23,7 +24,7 @@ use crate::smu::v12 as smu;
 pub use concentrador::FalloMemoria;
 pub use grafico::Configuracion;
 pub use interrupciones::Entrada;
-pub use prueba::probar;
+pub use prueba::{Probada, probar};
 pub use sucesos::Evento;
 
 use crate::interfaz::{Anillo, Bufer, Clase, EspacioGpu, Falla, MemoriaVideo, Microcodigo, Motor, R, Registros};
@@ -242,6 +243,16 @@ impl Gpu {
 
     fn psp(&self) -> R<&Psp> {
         self.psp.as_ref().map_err(Clone::clone)
+    }
+
+    /// La sesión del PSP (ver `Psp::sesion`).
+    pub fn sesion_psp(&self) -> Option<u32> {
+        self.psp().ok()?.sesion()
+    }
+
+    /// El PSP carga una pieza que no va en el arranque.
+    pub fn cargar_aparte(&self, mem: &dyn MemoriaVideo, tipo: u32, datos: &[u8]) -> R<(u64, u32)> {
+        self.psp()?.cargar_aparte(mem, tipo, datos)
     }
 
     fn cargar(&self, piezas: fn(&[Microcodigo]) -> R<Vec<Trozo<'_>>>) -> R<String> {
