@@ -3,7 +3,7 @@ id: buses
 tipo: declaracion
 capa: pieza
 codigo: usuario/buses
-depende_de: [comun, biblioteca, administrador, controlador, catalogo, anfitrion, aparatos, usbc, wmi, modem, comun-periferico]
+depende_de: [comun, biblioteca, administrador, controlador, catalogo, anfitrion, aparatos, usbc, wmi, modem, comun-periferico, archivos-cliente]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-031, D-035, D-061]
 errores: [E-045, E-314, E-420]
 zonas_protegidas:
