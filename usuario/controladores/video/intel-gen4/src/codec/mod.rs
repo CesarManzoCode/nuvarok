@@ -7,6 +7,7 @@
 //! | Haswell (de la revisión B0 en adelante) | MPEG-2 y H.264 | direcciones de 64 bits |
 //! | Broadwell, Cherryview | MPEG-2 y H.264 | direcciones de 64 bits |
 //!
+//! JPEG, de Ivy Bridge en adelante.
 //! En G4x e Ironlake la unidad solo lee el flujo: la transformada y la
 //! compensación de movimiento las hacen programas de las unidades de ejecución,
 //! que este módulo no tiene.
@@ -24,6 +25,7 @@
 mod h264;
 mod h264_cab;
 mod h264_listas;
+mod jpeg;
 mod mpeg2;
 
 use alloc::collections::BTreeMap;
@@ -50,6 +52,7 @@ const QM_STATE: u32 = 0x7007_0000;
 
 const NORMA_MPEG2: u32 = 0;
 const NORMA_H264: u32 = 2;
+const NORMA_JPEG: u32 = 3;
 const SALIDA_SIN_FILTRO: u32 = 1 << 8;
 const SALIDA_FILTRADA: u32 = 1 << 9;
 
@@ -229,6 +232,7 @@ fn leido(e: &'static str) -> Fallo {
 enum Estado {
     Mpeg2(mpeg2::Estado),
     H264(h264::Estado),
+    Jpeg(jpeg::Estado),
 }
 
 struct Sesion {
@@ -262,7 +266,11 @@ impl Sesion {
     }
 
     fn soltar(self, regs: &Mmio, bufers: &mut Bufers) {
-        for i in self.imagenes.into_iter().chain(self.vectores).chain([self.filas, self.datos]).flatten() {
+        let lineal = match self.estado {
+            Estado::Jpeg(e) => e.lineal,
+            _ => None,
+        };
+        for i in self.imagenes.into_iter().chain(self.vectores).chain([self.filas, self.datos, lineal]).flatten() {
             let _ = bufers.destruir(regs, i.id);
         }
     }
@@ -287,9 +295,10 @@ impl Codecs {
         let h264 = CapacidadCodec { norma: Norma::H264, codifica: false, ancho_maximo: 4096, alto_maximo: 2304, bits: 8 };
         // La unidad de Sandy Bridge llega a menos.
         let chica = CapacidadCodec { ancho_maximo: 1920, alto_maximo: 1152, ..h264 };
+        let jpeg = CapacidadCodec { norma: Norma::Jpeg, ancho_maximo: 4096, alto_maximo: 4096, ..mpeg2 };
         match self.ordenes() {
             Some(Ordenes::Sandy) => alloc::vec![mpeg2, chica],
-            Some(_) => alloc::vec![mpeg2, h264],
+            Some(_) => alloc::vec![mpeg2, h264, jpeg],
             None => Vec::new(),
         }
     }
@@ -326,7 +335,9 @@ impl Codecs {
         // En MPEG-2 entrelazado el alto va de dos en dos macrobloques.
         let (estado, huecos, alto) = match p.norma {
             Norma::Mpeg2 => (Estado::Mpeg2(mpeg2::Estado::nuevo()), mpeg2::HUECOS, 2 * p.alto.div_ceil(32)),
-            _ => (Estado::H264(h264::Estado::nuevo()), h264::HUECOS, p.alto.div_ceil(16)),
+            Norma::H264 => (Estado::H264(h264::Estado::nuevo()), h264::HUECOS, p.alto.div_ceil(16)),
+            Norma::Jpeg => (Estado::Jpeg(jpeg::Estado::default()), 1, p.alto.div_ceil(16)),
+            n => return Err(Fallo::no_soportado(&format!("decodificar {:?} en esta gráfica", n))),
         };
         let marco = Marco { ancho, alto };
         let ordenes = self.ordenes().ok_or_else(|| Fallo::no_soportado("decodificar video en esta gráfica"))?;
@@ -391,11 +402,10 @@ impl Codecs {
         // SEGURIDAD: el búfer propio mide al menos 4096 bytes más que los datos.
         unsafe { core::ptr::copy_nonoverlapping(cuadro.datos.as_ptr(), cpu as *mut u8, cuadro.datos.len()) };
 
-        let es_mpeg2 = matches!(s.estado, Estado::Mpeg2(_));
-        let trabajos = if es_mpeg2 {
-            mpeg2::preparar(s, regs, bufers, cuadro, datos.direccion)?
-        } else {
-            h264::preparar(s, regs, bufers, cuadro, datos.direccion)?
+        let trabajos = match s.estado {
+            Estado::Mpeg2(_) => mpeg2::preparar(s, regs, bufers, cuadro, datos.direccion)?,
+            Estado::H264(_) => h264::preparar(s, regs, bufers, cuadro, datos.direccion)?,
+            Estado::Jpeg(_) => jpeg::preparar(s, regs, bufers, cuadro, datos.direccion)?,
         };
         let mut hueco = None;
         for t in trabajos {
@@ -405,6 +415,9 @@ impl Codecs {
             hueco = Some(t.hueco);
         }
         let hueco = hueco.ok_or_else(|| Fallo::nuevo(Causa::Argumento, "el cuadro no trae ninguna imagen"))?;
+        if matches!(s.estado, Estado::Jpeg(_)) {
+            return jpeg::sacar(s, regs, bufers, motores, cuadro.destino, paso);
+        }
         let origen = s.imagen(regs, bufers, hueco)?;
         let ancho = forma.ancho.next_multiple_of(4).min(paso);
         motores.sacar_de_mosaico(

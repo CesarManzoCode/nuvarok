@@ -153,6 +153,27 @@ impl Motores {
         self.enviar(regs, bufers, i, DEL_MODULO, &c)
     }
 
+    /// Pasa `lineas` líneas enteras de un búfer en mosaico Y a uno lineal.
+    pub(crate) fn aplanar(
+        &mut self,
+        regs: &Mmio,
+        bufers: &mut Bufers,
+        (destino, paso): (u64, u32),
+        (origen, paso_origen): (u64, u32),
+        lineas: u32,
+    ) -> Result<u64, Fallo> {
+        let generacion = self.chip.generacion();
+        let lineal = Plana { direccion: destino, paso, bytes: 4 };
+        let mosaico = Plana { direccion: origen, paso: paso_origen, bytes: 4 };
+        let mut c = Vec::new();
+        ordenes::origen_en_mosaico_y(&mut c, true);
+        ordenes::copiar_de_mosaico(&mut c, generacion >= 8, &lineal, &mosaico, 0, (paso_origen.min(paso) / 4, lineas))?;
+        let i = self.indice_copias()?;
+        ordenes::invalidar(&mut c, ordenes::Clase::Copias, generacion, true, self.borrador(i)?);
+        ordenes::origen_en_mosaico_y(&mut c, false);
+        self.enviar(regs, bufers, i, DEL_MODULO, &c)
+    }
+
     /// Manda una operación 2D y da su valla (el número del trabajo).
     pub fn operar(&mut self, regs: &Mmio, bufers: &mut Bufers, o: &Operacion2d) -> Result<u64, Fallo> {
         let gen8 = self.chip.generacion() >= 8;
