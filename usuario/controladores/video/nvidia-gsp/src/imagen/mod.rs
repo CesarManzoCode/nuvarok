@@ -537,17 +537,41 @@ impl Pantalla {
     }
 
     /// Con frecuencia variable, cuánto puede esperar la pantalla un cuadro nuevo.
-    fn espera_maxima(&self, d: &Deseo) -> Result<u32, Fallo> {
+    fn espera_maxima(&mut self, d: &Deseo) -> Result<u32, Fallo> {
         let no = |que: &str| Err(Fallo::no_soportado(&format!("frecuencia variable en el conector {}: {}", d.conector, que)));
         let (toma, camino) = self.lugar(d.conector)?;
-        let v = &self.tomas[toma].vias[self.via(toma)];
-        if !v.es_dp() || camino.is_some() {
-            return no("solo en un DisplayPort directo");
+        let via = self.via(toma);
+        let interno = self.tomas[toma].tipo.interno();
+        let numero = self.tomas[toma].numero;
+        let v = &self.tomas[toma].vias[via];
+        let mut hdmi = None;
+        if v.es_dp() {
+            if let Some(camino) = &camino {
+                let red = self.redes.get_mut(&numero).ok_or_else(|| Fallo::ausente("el concentrador"))?;
+                let mut aux = v.aux(&self.o);
+                // El monitor y, si cuelga de otro aparato, también ese tienen
+                // que decir que pueden no mirar los tiempos.
+                for hasta in (1..=camino.len()).rev().take(2) {
+                    let mut b = [0];
+                    red.leer_dpcd(&mut aux, &camino[..hasta], 0x007, &mut b)?;
+                    if b[0] & 0x40 == 0 {
+                        return no("el camino por el concentrador no la admite");
+                    }
+                }
+            } else if !v.capacidades_dp(&self.o, interno)?.variable {
+                return no("el monitor no la admite");
+            }
+        } else {
+            if !d.senal.hdmi {
+                return no("por una DVI no hay");
+            }
+            // La trae HDMI 2.1, y Volta y anteriores no la mandan.
+            hdmi = d.senal.monitor.as_ref().and_then(|m| m.cta.hdmi_forum).and_then(|f| f.vrr).map(|(minimo, _)| u32::from(minimo));
+            if hdmi.is_none() {
+                return no("el monitor no la declara");
+            }
         }
-        if !v.capacidades_dp(&self.o, self.tomas[toma].tipo.interno())?.variable {
-            return no("el monitor no la admite");
-        }
-        let minimo = d.senal.monitor.as_ref().and_then(|m| m.rangos).map_or(0, |r| r.v_minimo_hz);
+        let minimo = hdmi.unwrap_or_else(|| d.senal.monitor.as_ref().and_then(|m| m.rangos).map_or(0, |r| r.v_minimo_hz));
         // Hace falta un margen de un décimo sobre la frecuencia mínima.
         if minimo == 0 || d.senal.modo.milihertz() < minimo * 1100 {
             return no("el modo no va más rápido que el mínimo del monitor");
@@ -645,6 +669,9 @@ impl Pantalla {
                 anotar(self.tomas[e.toma].vias[e.via].apagar_sonido(&self.o, e.id, e.cabeza));
             }
             if e.deseo.variable {
+                if !self.tomas[e.toma].vias[e.via].es_dp() {
+                    anotar(paquetes::quitar_variable(&self.c.rm.b.r, self.generacion(), e.cabeza));
+                }
                 anotar(self.anunciar_variable(e, false));
             }
             if e.reparto.is_some() {
@@ -819,7 +846,9 @@ impl Pantalla {
         mst::esperar_cambio(&mut aux)?;
         let red = self.redes.get_mut(&t.numero).ok_or_else(|| Fallo::ausente("el concentrador"))?;
         red.energia(&mut aux, camino, true)?;
-        red.reservar_camino(&mut aux, camino, r.canal, r.pbn, false)
+        // Si el monitor suena, el flujo lleva sonido desde que se reserva.
+        let sonido = e.deseo.senal.monitor.as_ref().is_some_and(|m| m.audio().is_some());
+        red.reservar_camino(&mut aux, camino, r.canal, r.pbn, sonido)
     }
 
     /// Los paquetes que dicen qué imagen es.
@@ -1013,16 +1042,38 @@ impl Pantalla {
         self.o.dar(0x73_012f, &p).map(|_| ())
     }
 
+    /// El monitor deja de medir los tiempos y sigue al blanqueo, o vuelve a
+    /// medirlos.
+    fn ignorar_tiempos(&mut self, n: usize, si: bool) -> Result<(), Fallo> {
+        let e = &self.encendidos[n];
+        let (toma, via, rama) = (e.toma, e.via, e.reparto.map(|_| e.deseo.conector));
+        let v = &self.tomas[toma].vias[via];
+        let mut aux = v.aux(&self.o);
+        let Some(conector) = rama else { return pantalla::enlace::variable(&mut aux, si) };
+        let camino = self.ramas.iter().find(|r| r.id == conector).map(|r| r.camino.clone()).ok_or_else(|| Fallo::ausente("el monitor del concentrador"))?;
+        let red = self.redes.get_mut(&self.tomas[toma].numero).ok_or_else(|| Fallo::ausente("el concentrador"))?;
+        let mut b = [0];
+        red.leer_dpcd(&mut aux, &camino, 0x107, &mut b)?;
+        b[0] = b[0] & !0x80 | u8::from(si) << 7;
+        red.escribir_dpcd(&mut aux, &camino, 0x107, &b)
+    }
+
     fn fijar_variable(&mut self, n: usize, d: &Deseo) -> Result<(), Fallo> {
         let si = d.variable;
         let us = if si { Some(self.espera_maxima(d)?) } else { None };
         let e = &self.encendidos[n];
-        let cabeza = e.cabeza;
+        let (cabeza, id, dp) = (e.cabeza, e.id, self.tomas[e.toma].vias[e.via].es_dp());
+        let g = self.generacion();
         if si {
-            // El monitor deja de medir los tiempos y sigue al blanqueo.
-            pantalla::enlace::variable(&mut self.tomas[e.toma].vias[e.via].aux(&self.o), true)?;
-            self.anunciar_variable(e, true)?;
+            if dp {
+                self.ignorar_tiempos(n, true)?;
+            }
+            self.anunciar_variable(&self.encendidos[n], true)?;
+            if !dp {
+                paquetes::variable(&self.o, g, cabeza, id, true)?;
+            }
         }
+        let e = &self.encendidos[n];
         self.esperar_variable(e, si, true)?;
         let Some(m) = self.motor.as_mut() else { return Ok(()) };
         m.nucleo.variable(cabeza, us);
@@ -1031,8 +1082,13 @@ impl Pantalla {
         let e = &self.encendidos[n];
         self.esperar_variable(e, si, false)?;
         if !si {
+            if !dp {
+                paquetes::variable(&self.o, g, cabeza, id, false)?;
+            }
             self.anunciar_variable(e, false)?;
-            pantalla::enlace::variable(&mut self.tomas[e.toma].vias[e.via].aux(&self.o), false)?;
+            if dp {
+                self.ignorar_tiempos(n, false)?;
+            }
         }
         self.encendidos[n].deseo.variable = si;
         Ok(())
@@ -1291,8 +1347,9 @@ impl Pantalla {
         if !v.es_dp() && !e.deseo.senal.hdmi {
             return Err(Fallo::no_soportado("el sonido por una DVI"));
         }
-        if e.reparto.is_some() {
-            return Err(Fallo::no_soportado("el sonido detrás de un concentrador DisplayPort"));
+        if e.reparto.is_some() && !e.deseo.senal.monitor.as_ref().is_some_and(|m| m.audio().is_some()) {
+            // El camino se reservó sin sonido.
+            return Err(Fallo::no_soportado("el sonido detrás de un concentrador a un monitor que no lo declara"));
         }
         let datos = edid::eld(monitor, e.deseo.senal.hdmi);
         v.encender_sonido(&self.o, e.id, e.cabeza, &datos)?;
