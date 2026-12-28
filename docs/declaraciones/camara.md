@@ -66,6 +66,11 @@ sensor crudo que declare 180° le gira la imagen convertida (la cruda sale como 
 - Cada programa recibe un programa del múltiplex, una lista de PID o todo; al aparato se le
   pide filtrar la unión. Sin nadie escuchando, se deja de emitir.
 
+`camara::audio` es la biblioteca con la que quien reproduce decodifica el sonido, a PCM de
+16 bits en estéreo: MPEG capa II (ISO 11172-3, con las frecuencias bajas de 13818-3) y AC-3
+(ATSC A/52, mezclado a dos canales y con su `dynrng`); busca las tramas en el flujo
+elemental, así que entra cortado como llegue (2026-12-28, escrito, sin compilar ni probar).
+
 ### Permisos
 Lo que configura el sistema (`camara.*`, `television.*`) manda sobre lo guardado por el
 dueño; las decisiones tomadas en caliente se guardan por el almacén de `archivos`. El canal
@@ -105,6 +110,10 @@ cierra lo suyo igual y el gestor lo reintenta.
   Va en el procesador; a resoluciones grandes puede no alcanzar los cuadros del modo.
 - Televisión: se leen programas y nombres; no la guía (EIT), ni teletexto, subtítulos o
   descifrado. Quien quiera esos datos pide sus PID.
+- Audio de televisión: AAC (ADTS o LATM) y E-AC-3 no se decodifican; no se elige entre los
+  audios de un programa (idiomas, descripción): suena el primero que se sepa; el AC-3 no
+  se entrega en sus 5.1 canales ni sin decodificar a un receptor; la comprobación CRC del
+  MPEG capa II no se mira.
 - La cámara de los portátiles AMD con ISP4: su módulo está escrito
   ([ctl-camara-isp4](ctl-camara-isp4.md)) y el canal hasta la gráfica también, pero el
   controlador de video de AMD no ofrece todavía el ISP.

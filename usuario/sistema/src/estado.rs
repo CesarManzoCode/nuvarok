@@ -699,6 +699,9 @@ impl Estado {
             }
             entorno::sesion::CAMARA => self.canal_camara(programa),
             entorno::sesion::VIDEO => self.base.video.as_ref().and_then(|v| v.conectar().ok()).map(|c| c.en_canal()),
+            entorno::sesion::SONIDO => {
+                self.base.sonido.as_ref().and_then(|x| x.conectar_para_tocar().ok()).map(|c| c.en_canal())
+            }
             entorno::sesion::ENTRADA => self.base.entrada.as_ref().and_then(|e| e.conectar_canal().ok()),
             entorno::sesion::MODEM => self.base.buses.as_ref().and_then(|b| {
                 modem::mando::desde_buses(b, None)

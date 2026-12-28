@@ -25,6 +25,7 @@ wifi = { path = "../wifi" }
 modem = { path = "../modem" }
 disco = { path = "../disco" }
 camara = { path = "../camara" }
+sonido = { path = "../sonido" }
 controlador = { path = "../controlador" }
 video = { path = "../video" }
 video-flujo = { path = "../controladores-comun/video-flujo" }

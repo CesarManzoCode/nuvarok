@@ -137,6 +137,7 @@ máquina se apaga. El contrato con los programas está en `entorno::sistema`.
 
 Las respuestas y el primer tamaño de la consola van por la misma cola que las teclas. El aplicador espera a que el principal tenga lugar. ([E-288](../errores/E-288.md); 2026-12-23, escrito, sin probar en la máquina real).
 
+`CANAL` con `sesion::SONIDO` da una conexión con [sonido](sonido.md) solo para tocar.
 Da a los programas la conexión con [entrada](entrada.md) (`CANAL` con `sesion::ENTRADA`).
 Da a los programas la conexión con [wifi](wifi.md) (`CANAL` con `sesion::WIFI`) y aplica las
 claves `wifi.*`. Lo mismo con los [módems](modem.md) (`sesion::MODEM` y `modem.*`; la de

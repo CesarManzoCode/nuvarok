@@ -25,6 +25,7 @@ use crate::base::{App, Escena, Imagen};
 use crate::controles::{Campo, Dialogo, IZQUIERDO, Lista, Raton, boton, botonera};
 use crate::dedo::{self, Dedo, Mirada};
 use crate::tv::Reproductor;
+use crate::tv_sonido::{self, Sonido};
 
 const SISTEMAS: [(Sistema, &str); 8] = [
     (Sistema::DvbT, "DVB-T"),
@@ -109,6 +110,7 @@ struct Ventana<'a> {
     programas: Vec<Programa>,
     ts: Option<(u32, Sucesos)>,
     tv: Option<Reproductor>,
+    sonido: Option<Sonido>,
     permisos: Vec<Permiso>,
     dialogo: Option<(Dialogo, Para)>,
     /// La lectura de huella que acompaña al diálogo.
@@ -376,7 +378,7 @@ impl<'a> Ventana<'a> {
     }
 
     fn parar_tv(&mut self) {
-        self.tv = None;
+        (self.tv, self.sonido) = (None, None);
         if let Some((flujo, _)) = self.ts.take() {
             if let Err(r) = self.c.cerrar(flujo) {
                 self.estado = r.texto;
@@ -389,41 +391,67 @@ impl<'a> Ventana<'a> {
     fn ver_programa(&mut self, i: usize) {
         self.parar_tv();
         let (Some(&(n, _)), Some(p)) = (self.frontales.get(self.frontal), self.programas.get(i)) else { return };
-        // El video que se sabe leer: MPEG-2 o H.264.
-        let Some(video) = p.flujos.iter().find(|f| matches!(f.tipo, 1 | 2 | 0x1b | 0x24)) else {
-            self.estado = String::from("Ese programa no trae video (¿es una radio?)");
+        // El video que se sabe leer: MPEG-2 o H.264. La radio va sin él.
+        let video = p.flujos.iter().find(|f| matches!(f.tipo, 1 | 2 | 0x1b | 0x24)).map(|v| (v.tipo, v.pid));
+        let audio = tv_sonido::elegir(&p.flujos);
+        if video.is_none() && audio.is_none() {
+            self.estado = String::from("Ese programa no trae video ni un audio que se sepa tocar");
             return;
-        };
-        let (tipo, pid, numero) = (video.tipo, video.pid, p.numero);
-        let reproductor = self
-            .s
-            .sistema
-            .canal(sesion::VIDEO)
-            .map_err(|f| format!("el servicio de video no se alcanza: {}", f))
-            .and_then(|c| Reproductor::nuevo(Video::nuevo(c), tipo, pid));
-        let reproductor = match reproductor {
+        }
+        let numero = p.numero;
+        let reproductor = video.map(|(tipo, pid)| {
+            self.s
+                .sistema
+                .canal(sesion::VIDEO)
+                .map_err(|f| format!("el servicio de video no se alcanza: {}", f))
+                .and_then(|c| Reproductor::nuevo(Video::nuevo(c), tipo, pid))
+        });
+        let reproductor = match reproductor.transpose() {
             Ok(r) => r,
             Err(t) => return self.estado = t,
         };
+        // Sin sonido se sigue viendo, diciendo por qué.
+        let mut aviso = String::from(if audio.is_none() {
+            "Viendo sin sonido: el audio de este programa (AAC o E-AC-3) no se decodifica"
+        } else if reproductor.is_none() {
+            "Escuchando"
+        } else {
+            "Viendo"
+        });
+        let sonido = audio.and_then(|(norma, pid)| match self.s.sistema.canal(sesion::SONIDO) {
+            Ok(c) => Some(Sonido::nuevo(sonido::Cliente::nuevo(c), norma, pid)),
+            Err(f) => {
+                aviso = format!("Sin sonido: el servicio de sonido no se alcanza: {}", f);
+                None
+            }
+        });
+        if reproductor.is_none() && sonido.is_none() {
+            return self.estado = aviso;
+        }
         match self.c.abrir_ts(n, numero, &[]).map_err(mal) {
             Ok(ts) => {
                 self.ts = Some(ts);
-                self.tv = Some(reproductor);
+                (self.tv, self.sonido) = (reproductor, sonido);
                 self.fuentes = true;
-                self.estado = String::from("Viendo sin sonido: el audio todavía no se decodifica");
+                self.estado = aviso;
             }
             Err(t) => self.negado(t, Clase::Television, Reintento::VerPrograma(i)),
         }
     }
 
     fn transporte(&mut self) {
-        let (Some((_, sucesos)), Some(tv)) = (&self.ts, &mut self.tv) else { return };
+        let Some((_, sucesos)) = &self.ts else { return };
         let mut fallo = None;
         // Con tope: la ventana no deja de atenderse.
         for _ in 0..64 {
             match sucesos.esperar(Instante::ahora().plazo()) {
                 Ok(Aviso::Ts { datos, .. }) => {
-                    if let Err(t) = tv.alimentar(&datos) {
+                    if let Some(s) = &mut self.sonido {
+                        s.alimentar(&datos);
+                    }
+                    if let Some(tv) = &mut self.tv
+                        && let Err(t) = tv.alimentar(&datos)
+                    {
                         fallo = Some(t);
                         break;
                     }
@@ -440,6 +468,18 @@ impl<'a> Ventana<'a> {
         if let Some(t) = fallo {
             self.parar_tv();
             self.estado = t;
+        }
+    }
+
+    /// El sonido va con el reloj de la imagen; sin imagen, con el suyo.
+    fn turno_de_sonido(&mut self) {
+        let Some(s) = &mut self.sonido else { return };
+        let reloj = self.tv.as_ref().and_then(Reproductor::reloj);
+        if self.tv.is_none() || reloj.is_some() {
+            s.sonar(monotonico(), reloj);
+        }
+        if !s.fallo.is_empty() {
+            self.estado = core::mem::take(&mut s.fallo);
         }
     }
 
@@ -880,6 +920,7 @@ pub fn correr(s: &Sesion, esc: Escritorio) -> Result<(), String> {
         programas: Vec::new(),
         ts: None,
         tv: None,
+        sonido: None,
         permisos: Vec::new(),
         dialogo: None,
         dedo: None,
@@ -906,7 +947,7 @@ pub fn correr(s: &Sesion, esc: Escritorio) -> Result<(), String> {
             x.fuentes = false;
         }
         // Con cuadros de televisión esperando su momento se despierta a menudo.
-        let plazo = if x.tv.as_ref().is_some_and(Reproductor::esperando) {
+        let plazo = if x.tv.as_ref().is_some_and(Reproductor::esperando) || x.sonido.as_ref().is_some_and(Sonido::esperando) {
             Instante::ahora().mas(Duracion::desde_ms(5)).plazo()
         } else {
             x.dedo.as_ref().map_or_else(|| proxima.plazo(), Dedo::plazo)
@@ -930,5 +971,6 @@ pub fn correr(s: &Sesion, esc: Escritorio) -> Result<(), String> {
         x.llego_foto();
         x.transporte();
         x.turno_de_imagen();
+        x.turno_de_sonido();
     }
 }

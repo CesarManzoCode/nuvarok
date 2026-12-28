@@ -15,6 +15,7 @@
 
 extern crate alloc;
 
+pub mod audio;
 pub mod bmp;
 pub mod canales;
 mod camaras;

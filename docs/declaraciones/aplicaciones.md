@@ -68,13 +68,16 @@ muestra entero y el programa sigue.
 
 Todo se maneja con ratón y con teclado.
 
-**Cámara y TV** (`ventana_camara.rs`, `tv.rs`): elegir cámara y formato, ver, tomar foto (JPEG
+**Cámara y TV** (`ventana_camara.rs`, `tv.rs`, `tv_sonido.rs`): elegir cámara y formato, ver, tomar foto (JPEG
 si la cámara la da así; si no, BMP, en la carpeta de quien está y sin pisar nombres), buscar y
 ver canales de televisión, y decidir qué programa usa qué. Si para la propia aplicación o para
 otro programa falta decidir, pregunta a quien está delante y con la clave del super sudo lo deja
 guardado ([camara](camara.md), permisos). La televisión se ve cuando es MPEG-2 o H.264 y alguna
-gráfica lo decodifica; si no, dice por qué. No suena: el audio de la televisión no se
-reproduce. El firmware que le falte a un sintonizador sale nombrado.
+gráfica lo decodifica; si no, dice por qué. Suena cuando su audio es MPEG capa II o AC-3
+([camara](camara.md)): los dos canales, al compás de la imagen; la radio, sola. El sonido
+se pide al `sistema` (`CANAL` `sonido`, solo para tocar) y sale por la salida preferida
+(2026-12-28, escrito, sin compilar ni probar). Si el audio es otro, se ve sin sonido y lo
+dice; si la imagen no se decodifica, el programa no se abre ni para oírlo. El firmware que le falte a un sintonizador sale nombrado.
 
 **Impresoras y escáneres** (`ventana_impresion.rs`): las impresoras, los escáneres y la cola de
 [impresion](impresion.md); buscar, agregar, quitar, elegir la predeterminada, ajustar, ver el

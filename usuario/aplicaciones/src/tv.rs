@@ -1,7 +1,7 @@
 //! La imagen de la televisión: del transporte al video del programa elegido
 //! (PES de ISO/IEC 13818-1), partido en cuadros, decodificado por la gráfica y
 //! mostrado según su marca de tiempo. MPEG-2 y H.264, que es lo que alguna
-//! gráfica decodifica; el audio no se reproduce.
+//! gráfica decodifica. El sonido va aparte (`tv_sonido`), con el mismo reloj.
 
 use alloc::collections::VecDeque;
 use alloc::format;
@@ -62,14 +62,88 @@ struct Referencia {
     larga: bool,
 }
 
-pub struct Reproductor {
-    video: Video,
-    norma: Norma,
+/// Junta los PES de un PID a partir de los paquetes de transporte.
+#[derive(Default)]
+pub struct Armador {
     pid: u16,
-    cortador: Cortador,
     pes: Vec<u8>,
     en_pes: bool,
     continuidad: Option<u8>,
+}
+
+impl Armador {
+    pub fn nuevo(pid: u16) -> Armador {
+        Armador { pid, ..Armador::default() }
+    }
+
+    /// Un paquete: el PES que quedó entero, y si se perdió algo.
+    pub fn paquete(&mut self, p: &[u8; PAQUETE]) -> (Option<Vec<u8>>, bool) {
+        let (mut entero, mut perdido) = (None, false);
+        if pid_de(p) != self.pid {
+            return (entero, perdido);
+        }
+        let Some((carga, inicio)) = carga(p) else { return (entero, perdido) };
+        let n = p[3] & 0x0f;
+        if let Some(antes) = self.continuidad {
+            if n == antes {
+                return (entero, perdido);
+            }
+            if n != (antes + 1) & 0x0f {
+                (self.en_pes, perdido) = (false, true);
+                self.pes.clear();
+            }
+        }
+        self.continuidad = Some(n);
+        if inicio {
+            if self.en_pes && !self.pes.is_empty() {
+                entero = Some(core::mem::take(&mut self.pes));
+            }
+            self.pes.clear();
+            self.en_pes = true;
+        }
+        if self.en_pes {
+            if self.pes.len() + carga.len() > TOPE {
+                (self.en_pes, perdido) = (false, true);
+                self.pes.clear();
+            } else {
+                self.pes.extend_from_slice(carga);
+            }
+        }
+        (entero, perdido)
+    }
+}
+
+/// La marca de presentación de un PES, si la trae, y dónde empieza su carga.
+pub fn partes_pes(pes: &[u8]) -> Option<(u8, Option<u64>, &[u8])> {
+    let [0, 0, 1, id, _, _, _, banderas, cabecera, ..] = *pes else { return None };
+    let carga = pes.get(9 + usize::from(cabecera)..)?;
+    let mut marca = None;
+    if banderas & 0x80 != 0
+        && cabecera >= 5
+        && let Some(&[a, b, c, d, e]) = pes.get(9..14)
+    {
+        marca = Some(
+            u64::from(a >> 1 & 7) << 30
+                | u64::from(b) << 22
+                | u64::from(c >> 1) << 15
+                | u64::from(d) << 7
+                | u64::from(e >> 1),
+        );
+    }
+    Some((id, marca, carga))
+}
+
+/// La distancia con signo entre dos marcas de 33 bits.
+pub fn desde(a: u64, b: u64) -> i64 {
+    let d = (a.wrapping_sub(b) % MARCAS) as i64;
+    if d > (MARCAS / 2) as i64 { d - MARCAS as i64 } else { d }
+}
+
+pub struct Reproductor {
+    video: Video,
+    norma: Norma,
+    cortador: Cortador,
+    armador: Armador,
     /// El flujo elemental que falta partir, y en qué byte empieza cada marca.
     es: Vec<u8>,
     marcas: VecDeque<(usize, u64)>,
@@ -102,11 +176,8 @@ impl Reproductor {
         Ok(Reproductor {
             video,
             norma,
-            pid,
             cortador: Cortador::default(),
-            pes: Vec::new(),
-            en_pes: false,
-            continuidad: None,
+            armador: Armador::nuevo(pid),
             es: Vec::new(),
             marcas: VecDeque::new(),
             motor: None,
@@ -125,39 +196,11 @@ impl Reproductor {
     /// sale (no hay quien decodifique).
     pub fn alimentar(&mut self, datos: &[u8]) -> Result<(), String> {
         let mut enteros = Vec::new();
-        let (pid, pes, en_pes, continuidad, perdido) =
-            (self.pid, &mut self.pes, &mut self.en_pes, &mut self.continuidad, &mut self.perdido);
+        let (armador, perdido) = (&mut self.armador, &mut self.perdido);
         self.cortador.paquetes(datos, |p: &[u8; PAQUETE]| {
-            if pid_de(p) != pid {
-                return;
-            }
-            let Some((carga, inicio)) = carga(p) else { return };
-            let n = p[3] & 0x0f;
-            if let Some(antes) = *continuidad {
-                if n == antes {
-                    return;
-                }
-                if n != (antes + 1) & 0x0f {
-                    (*en_pes, *perdido) = (false, true);
-                    pes.clear();
-                }
-            }
-            *continuidad = Some(n);
-            if inicio {
-                if *en_pes && !pes.is_empty() {
-                    enteros.push(core::mem::take(pes));
-                }
-                pes.clear();
-                *en_pes = true;
-            }
-            if *en_pes {
-                if pes.len() + carga.len() > TOPE {
-                    (*en_pes, *perdido) = (false, true);
-                    pes.clear();
-                } else {
-                    pes.extend_from_slice(carga);
-                }
-            }
+            let (entero, perdio) = armador.paquete(p);
+            enteros.extend(entero);
+            *perdido |= perdio;
         });
         for pes in enteros {
             self.paquete(&pes)?;
@@ -165,22 +208,18 @@ impl Reproductor {
         Ok(())
     }
 
+    /// Cuándo (en el reloj de la máquina) toca qué marca.
+    pub fn reloj(&self) -> Option<(u64, i64)> {
+        self.reloj
+    }
+
     /// Un PES entero: su marca y su carga.
     fn paquete(&mut self, pes: &[u8]) -> Result<(), String> {
-        let [0, 0, 1, id, _, _, _, banderas, cabecera, ..] = *pes else { return Ok(()) };
+        let Some((id, marca, carga)) = partes_pes(pes) else { return Ok(()) };
         if !(0xe0..=0xef).contains(&id) {
             return Ok(());
         }
-        let Some(carga) = pes.get(9 + usize::from(cabecera)..) else { return Ok(()) };
-        if banderas & 0x80 != 0
-            && cabecera >= 5
-            && let Some(&[a, b, c, d, e]) = pes.get(9..14)
-        {
-            let marca = u64::from(a >> 1 & 7) << 30
-                | u64::from(b) << 22
-                | u64::from(c >> 1) << 15
-                | u64::from(d) << 7
-                | u64::from(e >> 1);
+        if let Some(marca) = marca {
             self.marcas.push_back((self.es.len(), marca));
         }
         self.es.extend_from_slice(carga);
@@ -363,11 +402,6 @@ impl Reproductor {
 
     /// El cuadro que toca mostrar en `ahora`, en BGRX, con sus medidas.
     pub fn imagen(&mut self, ahora: i64) -> Option<(Vec<u32>, u32, u32)> {
-        // La distancia con signo entre dos marcas de 33 bits.
-        let desde = |a: u64, b: u64| {
-            let d = (a.wrapping_sub(b) % MARCAS) as i64;
-            if d > (MARCAS / 2) as i64 { d - MARCAS as i64 } else { d }
-        };
         let primera = self.listos.first()?.0;
         let base = self.listos.iter().map(|x| x.0).min_by_key(|&m| desde(m, primera))?;
         let (marca, momento) = *self.reloj.get_or_insert((base, ahora + COLCHON_NS));

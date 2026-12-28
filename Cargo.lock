@@ -62,6 +62,7 @@ dependencies = [
  "entorno",
  "impresion",
  "modem",
+ "sonido",
  "usuarios",
  "video",
  "video-flujo",

@@ -30,7 +30,7 @@
 //! | `CERRAR` | `id` = flujo | — |
 //! | `INFORME` | `valor` = desde (byte) | `total` = bytes del informe, texto del trozo |
 //! | `SUSCRIBIR` | una manija de canal (copia) | —; un `EventoSalida` por mensaje |
-//! | `CONECTAR` | una manija de canal (copia) | —; ese canal queda como otra conexión |
+//! | `CONECTAR` | una manija de canal (copia); `valor` = 1: solo para tocar | —; ese canal queda como otra conexión; una de solo tocar no graba, no usa MIDI ni cambia volúmenes de las salidas |
 //! | `ENERGIA` | — | 40 bytes de `biblioteca::energia::InformeEnergia` tras la cabecera |
 //! | `REVISAR` | — | `cantidad` = cambios vistos; vuelve a preguntar a cada pin |
 //! | `ENTRADAS` | — | `cantidad` × `Entrada` después del texto |
@@ -747,11 +747,59 @@ impl Cliente {
         Ok(())
     }
 
+    /// Otra conexión que solo sirve para tocar: la de un programa cualquiera.
+    pub fn conectar_para_tocar(&self) -> Result<Cliente, ErrorSonido> {
+        let (nuestro, suyo) = Canal::crear()?;
+        self.llamar(&Peticion { operacion: operacion::CONECTAR, valor: 1, ..Peticion::default() }, &[], Some(&suyo))?;
+        Ok(Cliente::nuevo(nuestro))
+    }
+
     /// Abre otra conexión con el servicio.
     pub fn conectar(&self) -> Result<Cliente, ErrorSonido> {
         let (nuestro, suyo) = Canal::crear()?;
         self.llamar(&Peticion { operacion: operacion::CONECTAR, ..Peticion::default() }, &[], Some(&suyo))?;
         Ok(Cliente::nuevo(nuestro))
+    }
+}
+
+/// Un flujo de salida que es dueño de su conexión, para quien lo guarda. Al
+/// soltarlo se cierran los dos.
+#[derive(Debug)]
+pub struct FlujoPropio {
+    cliente: Cliente,
+    id: u32,
+    formato: FormatoPcm,
+    bytes_bufer: u64,
+    bytes_fragmento: u64,
+}
+
+impl FlujoPropio {
+    pub fn abrir(cliente: Cliente, salida: u32, formato: FormatoPcm) -> Result<FlujoPropio, ErrorSonido> {
+        let (id, bytes_bufer, bytes_fragmento) = {
+            let mut f = cliente.abrir(salida, formato)?;
+            f.cerrado = true;
+            (f.id, f.bytes_bufer, f.bytes_fragmento)
+        };
+        Ok(FlujoPropio { cliente, id, formato, bytes_bufer, bytes_fragmento })
+    }
+
+    /// El flujo, para usarlo; soltar esta vista no lo cierra.
+    pub fn flujo(&self) -> Flujo<'_> {
+        Flujo {
+            cliente: &self.cliente,
+            id: self.id,
+            formato: self.formato,
+            bytes_bufer: self.bytes_bufer,
+            bytes_fragmento: self.bytes_fragmento,
+            cerrado: true,
+        }
+    }
+}
+
+impl Drop for FlujoPropio {
+    fn drop(&mut self) {
+        let peticion = Peticion { operacion: operacion::CERRAR, id: self.id, ..Peticion::default() };
+        let _ = self.cliente.llamar(&peticion, &[], None);
     }
 }
 
@@ -768,6 +816,11 @@ pub struct Flujo<'a> {
 }
 
 impl Flujo<'_> {
+    /// El tamaño de su búfer en el servicio.
+    pub fn bytes_bufer(&self) -> u64 {
+        self.bytes_bufer
+    }
+
     /// Escribe cuantas muestras quepan ahora (cuadros enteros); devuelve los
     /// bytes aceptados, que pueden ser 0 si el búfer está lleno.
     pub fn escribir(&self, muestras: &[u8]) -> Result<usize, ErrorSonido> {
