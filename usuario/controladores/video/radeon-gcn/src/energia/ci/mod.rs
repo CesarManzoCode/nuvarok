@@ -12,14 +12,13 @@ pub mod potencia;
 pub mod tabla;
 
 use alloc::format;
-use alloc::vec::Vec;
 
 use controlador::{Causa, Fallo, Firmware, espera};
 
 use self::tabla::{Armada, Placa};
 use crate::chip::Chip;
 use crate::energia::gddr::{self, Registros, TablaMc};
-use crate::energia::pplib::{self, CAP_EVV, CAP_MVDD, CAP_REGULADOR_CALIENTE, CAP_VDDCI};
+use crate::energia::pplib::{self, CAP_MVDD, CAP_REGULADOR_CALIENTE, CAP_VDDCI};
 use crate::energia::vi::{self, Pcie, bios::pata};
 use crate::energia::smc;
 use crate::energia::voltajes::{self, Riel};
@@ -164,53 +163,6 @@ fn arrancar(mmio: &Mmio) -> Result<(), Fallo> {
     Ok(())
 }
 
-/// Cambia los identificadores de fuga por sus milivoltios y comprueba todo.
-fn resolver(t: &mut pplib::Extendida, mmio: &Mmio, ordenes: &mut Ordenes) -> Result<(), Fallo> {
-    let evv = t.capacidades & CAP_EVV != 0;
-    let mut conocidos: Vec<(u16, u16)> = Vec::new();
-    for p in &t.motor {
-        if p.mv >= 0xff00 {
-            let mv = if evv {
-                u16::try_from(ordenes.voltaje_de_fuga_en_mv(mmio, p.mv, p.khz10)?).unwrap_or(0)
-            } else {
-                ordenes.voltaje_de_fuga(mmio, p.mv)?
-            };
-            conocidos.push((p.mv, mv));
-        }
-    }
-    let mut fuga = |mv: &mut u16, maximo: u16| -> Result<(), Fallo> {
-        if *mv >= 0xff00 {
-            *mv = match conocidos.iter().find(|c| c.0 == *mv) {
-                Some(c) => c.1,
-                None => ordenes.voltaje_de_fuga(mmio, *mv)?,
-            };
-        }
-        if !(500..=maximo).contains(mv) {
-            return Err(Fallo::protocolo(format!("PowerPlay: {mv} mV, fuera de 500 a {maximo}")));
-        }
-        Ok(())
-    };
-    for p in t.motor.iter_mut().chain(t.memoria.iter_mut()).chain(t.vddci.iter_mut()) {
-        fuga(&mut p.mv, 1400)?;
-    }
-    for p in &mut t.mvdd {
-        fuga(&mut p.mv, 1700)?;
-    }
-    for v in t.uvd.iter_mut().chain(t.vce.iter_mut()) {
-        fuga(&mut v.mv, 1400)?;
-    }
-    for f in &mut t.fugas {
-        // Sin EVV, lo que sigue al primer voltaje es una corriente de fuga.
-        let voltajes = if evv { 3 } else { 1 };
-        for mv in [&mut f.0, &mut f.1, &mut f.2].into_iter().take(voltajes) {
-            if *mv >= 0xff00 {
-                fuga(mv, 1400)?;
-            }
-        }
-    }
-    Ok(())
-}
-
 pub struct RepartoCi {
     /// El nivel más alto del motor.
     pub maximo: u32,
@@ -234,7 +186,7 @@ impl RepartoCi {
         }
         cambiar_smc(mmio, GENERAL_PWRMGT, 0, 1 << 10);
         let mut tablas = pplib::leer(ordenes.atom())?;
-        resolver(&mut tablas, mmio, ordenes)?;
+        pplib::resolver(&mut tablas, mmio, ordenes)?;
         let riel = |ordenes: &Ordenes, tipo: u8, pedido: bool| {
             if pedido { voltajes::riel(ordenes.atom(), tipo) } else { Ok(Riel::Fijo) }
         };
@@ -245,7 +197,7 @@ impl RepartoCi {
         let gddr5 = gddr::es_gddr5(mmio);
         let hawaii = chip == Chip::Hawaii;
         let hynix = matches!(datos.identificador, 0x67b0 | 0x67b1) && mmio.leer(MC_SEQ_MISC0) & 0xf00 == 0x300;
-        let (memoria_mc, sin_mc) = match TablaMc::leer(ordenes.atom(), mmio, gddr5, hynix) {
+        let (memoria_mc, sin_mc) = match TablaMc::leer(ordenes.atom(), mmio, gddr5, hynix, false) {
             Ok(t) => (Some(t), None),
             Err(f) => (None, Some(f)),
         };

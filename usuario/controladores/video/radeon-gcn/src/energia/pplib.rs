@@ -9,6 +9,9 @@ use alloc::vec::Vec;
 use atom::{Atom, Imagen};
 use controlador::Fallo;
 
+use crate::mmio::Mmio;
+use crate::ordenes::Ordenes;
+
 const POWERPLAY_INFO: usize = 15;
 const MAXIMO: usize = 32;
 
@@ -49,6 +52,8 @@ pub struct Potencia {
 #[derive(Default)]
 pub struct Extendida {
     pub capacidades: u32,
+    /// Lo que tarda el regulador en cambiar de voltaje, en microsegundos.
+    pub respuesta_us: u16,
     /// El voltaje del estado de muy poco consumo; 0 si la placa no lo tiene.
     pub ulv_mv: u16,
     pub motor: Vec<Par>,
@@ -149,7 +154,8 @@ pub fn leer(atom: &Atom) -> Result<Extendida, Fallo> {
         return Err(Fallo::no_soportado(&format!("PowerPlay en el formato {}", t.formato)));
     }
     let largo = usize::from(l.u16(19)?);
-    let mut e = Extendida { capacidades: l.u32(21)?, ulv_mv: l.u16(15)?, ..Extendida::default() };
+    let mut e =
+        Extendida { capacidades: l.u32(21)?, ulv_mv: l.u16(15)?, respuesta_us: l.u16(17)?, ..Extendida::default() };
     if largo >= 66 {
         e.motor = l.dependencia(54)?;
         e.vddci = l.dependencia(56)?;
@@ -200,4 +206,51 @@ pub fn leer(atom: &Atom) -> Result<Extendida, Fallo> {
         });
     }
     Ok(e)
+}
+
+/// Cambia los identificadores de fuga por sus milivoltios y comprueba todo.
+pub fn resolver(t: &mut Extendida, mmio: &Mmio, ordenes: &mut Ordenes) -> Result<(), Fallo> {
+    let evv = t.capacidades & CAP_EVV != 0;
+    let mut conocidos: Vec<(u16, u16)> = Vec::new();
+    for p in &t.motor {
+        if p.mv >= 0xff00 {
+            let mv = if evv {
+                u16::try_from(ordenes.voltaje_de_fuga_en_mv(mmio, p.mv, p.khz10)?).unwrap_or(0)
+            } else {
+                ordenes.voltaje_de_fuga(mmio, p.mv)?
+            };
+            conocidos.push((p.mv, mv));
+        }
+    }
+    let mut fuga = |mv: &mut u16, maximo: u16| -> Result<(), Fallo> {
+        if *mv >= 0xff00 {
+            *mv = match conocidos.iter().find(|c| c.0 == *mv) {
+                Some(c) => c.1,
+                None => ordenes.voltaje_de_fuga(mmio, *mv)?,
+            };
+        }
+        if !(500..=maximo).contains(mv) {
+            return Err(Fallo::protocolo(format!("PowerPlay: {mv} mV, fuera de 500 a {maximo}")));
+        }
+        Ok(())
+    };
+    for p in t.motor.iter_mut().chain(t.memoria.iter_mut()).chain(t.vddci.iter_mut()) {
+        fuga(&mut p.mv, 1400)?;
+    }
+    for p in &mut t.mvdd {
+        fuga(&mut p.mv, 1700)?;
+    }
+    for v in t.uvd.iter_mut().chain(t.vce.iter_mut()) {
+        fuga(&mut v.mv, 1400)?;
+    }
+    for f in &mut t.fugas {
+        // Sin EVV, lo que sigue al primer voltaje es una corriente de fuga.
+        let voltajes = if evv { 3 } else { 1 };
+        for mv in [&mut f.0, &mut f.1, &mut f.2].into_iter().take(voltajes) {
+            if *mv >= 0xff00 {
+                fuga(mv, 1400)?;
+            }
+        }
+    }
+    Ok(())
 }

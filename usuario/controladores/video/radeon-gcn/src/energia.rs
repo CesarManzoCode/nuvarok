@@ -6,8 +6,9 @@
 //! ventilador solo con el de rendimiento.
 //!
 //! Quién gobierna los relojes depende del chip: en las integradas, su SMU o
-//! SMC; en Fiji y Polaris 10 a 12, el SMC con las tablas que se arman aquí; en
-//! Southern Islands y Sea Islands con tarjeta, las órdenes del BIOS. En Topaz,
+//! SMC; en Fiji, Polaris 10 a 12, Southern Islands y Sea Islands con tarjeta,
+//! el SMC con las tablas que se arman aquí; en los dos últimos, sin su
+//! firmware o si no arranca, el motor va por las órdenes del BIOS. En Topaz,
 //! Tonga y Vega M hacen falta otras tablas del SMC, que este módulo no arma:
 //! quedan como los dejó el arranque.
 
@@ -20,6 +21,7 @@ pub mod pcie;
 pub mod powerplay;
 pub mod pplib;
 pub mod relojes;
+pub mod si;
 pub mod smc;
 pub mod smu8;
 pub mod ventilador;
@@ -41,6 +43,7 @@ use self::relojes::{Escalon, Relojes};
 use self::smu8::Smu8;
 use crate::ordenes::Ordenes;
 use self::ci::RepartoCi;
+use self::si::RepartoSi;
 use crate::chip::{Chip, Familia};
 use crate::mmio::Mmio;
 
@@ -136,6 +139,8 @@ enum Clase {
     Kv,
     /// Bonaire y Hawaii.
     Ci,
+    /// Southern Islands.
+    Si,
     /// Fiji y Polaris 10, 11 y 12.
     Vi(Variante),
 }
@@ -145,6 +150,7 @@ enum Reparto {
     Kv(Kv),
     Vi(RepartoVi),
     Ci(RepartoCi),
+    Si(RepartoSi),
 }
 
 impl Reparto {
@@ -154,6 +160,7 @@ impl Reparto {
             Reparto::Kv(k) => k.maximo,
             Reparto::Vi(p) => p.maximo,
             Reparto::Ci(c) => c.maximo,
+            Reparto::Si(s) => s.maximo,
         }
     }
 
@@ -163,6 +170,7 @@ impl Reparto {
             Reparto::Kv(k) => k.limitar(mmio, desde, hasta),
             Reparto::Vi(p) => p.limitar(mmio, desde, hasta),
             Reparto::Ci(c) => c.limitar(mmio, desde, hasta),
+            Reparto::Si(s) => s.limitar(mmio, desde, hasta),
         }
     }
 
@@ -172,6 +180,7 @@ impl Reparto {
             Reparto::Kv(k) => k.apagar(mmio),
             Reparto::Vi(p) => p.apagar(mmio),
             Reparto::Ci(c) => c.apagar(mmio),
+            Reparto::Si(s) => s.apagar(mmio),
         }
     }
 
@@ -180,6 +189,7 @@ impl Reparto {
         match self {
             Reparto::Vi(p) => p.memoria(mmio, alta),
             Reparto::Ci(c) => c.memoria(mmio, alta),
+            Reparto::Si(s) => s.memoria(mmio, alta),
             _ => Ok(()),
         }
     }
@@ -202,6 +212,8 @@ pub struct Energia {
     ventilador: Option<ventilador::Ventilador>,
     /// El firmware del SMC de Sea Islands con tarjeta.
     ci: Option<ci::Datos>,
+    /// El de Southern Islands, y la revisión de la placa.
+    si: Option<(si::Datos, u8)>,
     enlace: Option<pcie::Enlace>,
     /// El enlace como estaba al abrir, para las tablas del SMC.
     enlace_al_abrir: Pcie,
@@ -231,6 +243,7 @@ fn gobierno(
         (Familia::Vi, true) => por_niveles(Clase::Smu8),
         (Familia::Ci, true) => por_niveles(Clase::Kv),
         (Familia::Ci, false) if con_smc => por_niveles(Clase::Ci),
+        (Familia::Si, false) if con_smc => por_niveles(Clase::Si),
         _ if chip == Chip::Fiji => por_niveles(Clase::Vi(Variante::Fiji)),
         _ if matches!(chip, Chip::Polaris10 | Chip::Polaris11 | Chip::Polaris12) => {
             por_niveles(Clase::Vi(Variante::polaris(chip, placa.0, placa.1)))
@@ -270,8 +283,16 @@ impl Energia {
         } else {
             None
         };
-        let (gobierno, nota) =
-            gobierno(chip, &tablas, motor_khz, mmio, ordenes, (identificador, revision), ci.is_some());
+        let si = if chip.familia() == Familia::Si {
+            si::Datos::leer(firmware, chip, identificador, revision)
+                .map_err(|f| avisos.push(format!("energía: sin el SMC, los relojes van por el BIOS: {f}")))
+                .ok()
+                .map(|d| (d, revision))
+        } else {
+            None
+        };
+        let con_smc = ci.is_some() || si.is_some();
+        let (gobierno, nota) = gobierno(chip, &tablas, motor_khz, mmio, ordenes, (identificador, revision), con_smc);
         if let Some(n) = &nota {
             avisos.push(format!("energía: {n}"));
         }
@@ -299,6 +320,7 @@ impl Energia {
             motor_khz,
             ventilador,
             ci,
+            si,
             enlace,
             enlace_al_abrir: Pcie { generacion, lineas },
             mmio: Rc::clone(mmio),
@@ -356,14 +378,25 @@ impl Energia {
                             ),
                             None => Err(Fallo::protocolo("falta el firmware del SMC")),
                         },
+                        Clase::Si => match &self.si {
+                            Some((d, revision)) => {
+                                RepartoSi::encender(d, self.chip, *revision, mmio, ordenes, self.enlace_al_abrir).map(
+                                    |(r, aviso)| {
+                                        sin_memoria = aviso;
+                                        Reparto::Si(r)
+                                    },
+                                )
+                            }
+                            None => Err(Fallo::protocolo("falta el firmware del SMC")),
+                        },
                     };
                     match encendido {
                         Ok(r) => *activo = Some(r),
                         Err(f) => {
-                            // No se reintenta a cada pasada. En Sea Islands
-                            // queda el motor por las órdenes del BIOS.
+                            // No se reintenta a cada pasada. En Southern y Sea
+                            // Islands queda el motor por las órdenes del BIOS.
                             self.gobierno = Gobierno::Ninguno(f.texto.clone());
-                            if matches!(clase, Clase::Ci) {
+                            if matches!(clase, Clase::Ci | Clase::Si) {
                                 if let Ok((r, _)) = Relojes::nuevos(self.chip, &self.tablas, self.motor_khz, mmio, ordenes)
                                 {
                                     self.gobierno = Gobierno::Bios(r);
@@ -564,7 +597,10 @@ impl Energia {
     pub fn reloj_minimo_del_motor(&self) -> Option<u32> {
         let khz10 = match &self.gobierno {
             Gobierno::Bios(r) => Some(r.reloj(Escalon::Bajo)),
-            Gobierno::Smc { .. } => self.tablas.dependencia.iter().map(|n| n.khz10).filter(|&k| k != 0).min(),
+            Gobierno::Smc { .. } => {
+                let estados = self.tablas.niveles();
+                self.tablas.dependencia.iter().chain(&estados).map(|n| n.khz10).filter(|&k| k != 0).min()
+            }
             Gobierno::Ninguno(_) => None,
         };
         khz10.map(|k| k.saturating_mul(10))

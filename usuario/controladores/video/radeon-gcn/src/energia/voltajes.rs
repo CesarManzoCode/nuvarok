@@ -60,6 +60,24 @@ pub fn riel(atom: &Atom, tipo: u8) -> Result<Riel, Fallo> {
     Ok(if objeto(&l, largo, tipo, POR_SVI2)?.is_some() { Riel::Svi2 } else { Riel::Fijo })
 }
 
+/// Los bits de las patas que mueven un riel por patas.
+pub fn mascara(atom: &Atom, tipo: u8) -> Result<u32, Fallo> {
+    let (l, largo) = Lector::de(atom, VOLTAGE_OBJECT_INFO, "VoltageObjectInfo")?;
+    let en = objeto(&l, largo, tipo, POR_GPIO)?.ok_or_else(|| Fallo::protocolo("un riel sin su objeto"))?;
+    l.u32(en + 8)
+}
+
+/// Las patas de la gráfica (SVD y SVC) que hablan con el regulador SVI2.
+pub fn patas_de_svi2(atom: &Atom, tipo: u8) -> Result<(u8, u8), Fallo> {
+    let (l, largo) = Lector::de(atom, VOLTAGE_OBJECT_INFO, "VoltageObjectInfo")?;
+    let en = objeto(&l, largo, tipo, POR_SVI2)?.ok_or_else(|| Fallo::protocolo("un riel sin su objeto"))?;
+    let (svd, svc) = (l.u8(en + 6)?, l.u8(en + 7)?);
+    if svd > 31 || svc > 31 {
+        return Err(Fallo::protocolo(format!("VoltageObjectInfo: patas {svd} y {svc}")));
+    }
+    Ok((svd, svc))
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Arranque {
     pub motor_khz10: u32,

@@ -347,6 +347,25 @@ impl Ordenes {
         Ok(salida)
     }
 
+    /// Los divisores de referencia y de salida de la PLL del motor de Southern
+    /// Islands para un reloj (`ComputeMemoryEnginePLL`, formatos 3 y 5). La
+    /// realimentación la calcula quien llama.
+    pub fn pll_del_motor_si(&mut self, regs: &Mmio, khz10: u32) -> Result<(u8, u8), Fallo> {
+        /// `COMPUTE_ENGINE_PLL_PARAM`, en el byte alto del reloj.
+        const PARA_EL_MOTOR: u32 = 2 << 24;
+        let (formato, revision) = self.revision(RELOJ_MOTORES, "reloj de los motores")?;
+        if !matches!(revision, 3 | 5) {
+            return Err(Fallo::nuevo(
+                Causa::NoSoportado,
+                format!("el BIOS de video trae «reloj de los motores» en el formato {formato}.{revision}, sin soporte"),
+            ));
+        }
+        let mut p = [0u8; 32];
+        p[..4].copy_from_slice(&(khz10 & 0x00ff_ffff | PARA_EL_MOTOR).to_le_bytes());
+        self.ejecutar(regs, RELOJ_MOTORES, &mut p)?;
+        Ok((p[4], p[5]))
+    }
+
     /// Deja en los registros del árbitro de memoria los tiempos para un par de
     /// relojes (`DynamicMemorySettings`), en decenas de kHz.
     pub fn tiempos_de_memoria(&mut self, regs: &Mmio, motor: u32, memoria: u32) -> Result<(), Fallo> {

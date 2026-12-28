@@ -196,9 +196,11 @@ fn corta(e: atom::Falla) -> Fallo {
 impl TablaMc {
     /// Copia los tiempos en uso a las copias de bajo consumo y lee la tabla del
     /// módulo de memoria de la placa. Con `hawaii_con_hynix`, además, el ajuste
-    /// de esas memorias.
-    pub fn leer(atom: &Atom, mmio: &Mmio, gddr5: bool, hawaii_con_hynix: bool) -> Result<TablaMc, Fallo> {
-        for (registro, copia) in PARES {
+    /// de esas memorias. Southern Islands (`si`) no tiene todas las copias.
+    pub fn leer(atom: &Atom, mmio: &Mmio, gddr5: bool, hawaii_con_hynix: bool, si: bool) -> Result<TablaMc, Fallo> {
+        // Los de la DLL en reposo y la salida de G5 son de Sea Islands.
+        let pares = PARES.iter().enumerate().filter(|&(n, _)| !si || !(2..8).contains(&n)).map(|(_, p)| *p);
+        for (registro, copia) in pares.clone() {
             mmio.escribir(u32::from(copia), mmio.leer(u32::from(registro)));
         }
         let modulo = mmio.leer(BIOS_SCRATCH_4) >> 16 & 0xff;
@@ -267,7 +269,7 @@ impl TablaMc {
         let mut tabla = TablaMc {
             direcciones: registros
                 .iter()
-                .map(|&(r, _)| (PARES.iter().find(|p| p.0 == r).map_or(r, |p| p.1), r))
+                .map(|&(r, _)| (pares.clone().find(|p| p.0 == r).map_or(r, |p| p.1), r))
                 .collect(),
             tramos,
             cambian: Vec::new(),
