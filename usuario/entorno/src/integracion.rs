@@ -9,6 +9,13 @@ use crate::codec::{Escritor, Lector};
 /// El canal del escritorio (y el de `sistema`) con el servicio.
 pub const NOMBRE_CANAL: &str = "integracion";
 
+/// Si Nuvarok corre dentro de una máquina virtual: el procesador lo dice
+/// (`CPUID` 1, bit 31 de `ECX`). Fuera de una no hay con quién integrarse y el
+/// servicio ni se prepara.
+pub fn hay_anfitrion() -> bool {
+    core::arch::x86_64::__cpuid(1).ecx & (1 << 31) != 0
+}
+
 mod que {
     pub const ARCHIVOS: u32 = 1;
     pub const SESION: u32 = 2;

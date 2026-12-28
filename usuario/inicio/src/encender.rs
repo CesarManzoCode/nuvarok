@@ -39,6 +39,8 @@ pub struct Encendidos {
     entrada: Option<::entrada::Cliente>,
     /// La conexión con `impresion`, que arranca cuando hace falta.
     impresion: Option<Canal>,
+    /// La de `integracion`, igual; solo dentro de una máquina virtual.
+    integracion: Option<Canal>,
 }
 
 impl Encendidos {
@@ -54,6 +56,7 @@ impl Encendidos {
             bluetooth: self.bluetooth.as_ref(),
             entrada: self.entrada.as_ref(),
             impresion: self.impresion.as_ref(),
+            integracion: self.integracion.as_ref(),
         }
     }
 }
@@ -106,6 +109,7 @@ pub fn encender(ctx: &Ctx, inicio: &Inicio) -> Encendidos {
         bluetooth: None,
         entrada: None,
         impresion: None,
+        integracion: None,
     };
     let Some(admin) = dado("administrador de aparatos", administrador::encender(ctx, programas)) else { return e };
     let cat = dado("catálogo de controladores", catalogo::encender(ctx, inicio));
@@ -134,6 +138,9 @@ pub fn encender(ctx: &Ctx, inicio: &Inicio) -> Encendidos {
         e.sonido = dado("sonido", sonido::encender(ctx, programas, &admin, &mut m));
         let m = en_caliente::empezar(ctx, programas, &admin, m);
         e.impresion = dado("impresión", en_caliente::a_pedido(ctx, programas, &admin, &m, recibe::IMPRESION));
+        if entorno::integracion::hay_anfitrion() {
+            e.integracion = dado("integración", en_caliente::a_pedido(ctx, programas, &admin, &m, recibe::INTEGRACION));
+        }
         e._manejadores = Some(m);
     }
     e.bluetooth = dado("bluetooth", bluetooth::encender(ctx, programas, &admin, cat.as_ref()));

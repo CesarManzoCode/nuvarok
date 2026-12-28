@@ -51,6 +51,9 @@ pub const VIDEO: &str = "video";
 pub const USB: &str = "usb";
 /// `entrada`: se lee como `usb` (su vista básica); sin él se usa `USB`.
 pub const ENTRADA: &str = "entrada";
+/// Solo `escritorio.elf` y solo dentro de una máquina virtual: el canal con
+/// `integracion` (`entorno::integracion::Mensaje`).
+pub const INTEGRACION: &str = "integracion";
 
 /// Las conexiones de un programa de la sesión.
 #[derive(Debug)]
