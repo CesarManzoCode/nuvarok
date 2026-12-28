@@ -83,7 +83,10 @@ impl Fisica {
             Fisica::Lcn(f) => format!("capa física LCN rev {}, radio 2064 rev {}", f.rev, f.radio_rev),
             Fisica::Lp(f) => format!("capa física LP rev {}, radio 2062 rev {}", f.rev, f.radio_rev),
             Fisica::Ht(f) => format!("capa física HT rev {}, radio 2059 rev {}", f.rev, f.radio_rev),
-            Fisica::N(f) => format!("capa física N rev {}, radio 2056 rev {}", f.rev, f.radio_rev),
+            Fisica::N(f) => {
+                let radio = if f.rev < 3 { "2055" } else { "2056" };
+                format!("capa física N rev {}, radio {radio} rev {}", f.rev, f.radio_rev)
+            }
         }
     }
 

@@ -300,6 +300,54 @@ def n(directorio, destino):
         ]
         partes.append("static CANALES_%d: [Canal; 14] = [\n%s\n];\n" % (i, "\n".join(lineas)))
     partes.append("pub static CANALES: [&[Canal; 14]; 7] = [%s];\n" % ", ".join("&CANALES_%d" % i for i in range(7)))
+
+    # Las revisiones 1 y 2, con la radio 2055.
+    antiguas = []
+    for lista in ["mimophytbl_info_rev0", "mimophytbl_info_rev0_volatile"]:
+        for m in re.finditer(
+            r"\{\s*&(\w+),\s*ARRAY_SIZE\(\w+\),\s*(\d+),\s*(\d+),\s*(\d+)\s*\}",
+            bloque(tablas, lista),
+        ):
+            nombre, ident, desde, _ = m.groups()
+            antiguas.append("    (%s, %s, %s)," % (ident, desde, datos(nombre)))
+    partes.append(
+        "/// Las tablas de las revisiones 1 y 2.\n"
+        "pub static ESTATICAS_REV0: [(u16, u16, Datos); %d] = [\n%s\n];\n" % (len(antiguas), "\n".join(antiguas))
+    )
+    partes.append(arreglo("GANANCIAS_REV0", "u32", numeros(bloque(fisica, "nphy_tpc_txgain"))))
+    valores = []
+    for f in filas(bloque(fisica, "regs_2055")):
+        registro, _, en_2g, _, escribe_2g = numeros(f)
+        if registro != 0xFFFF and escribe_2g:
+            valores.append("(0x%02X, 0x%02X)" % (registro, en_2g))
+    lineas = ["    " + ", ".join(valores[j : j + 6]) + "," for j in range(0, len(valores), 6)]
+    partes.append(
+        "/// Valores de partida de la radio 2055 en 2,4 GHz.\n"
+        "pub static RADIO_2055: [(u16, u16); %d] = [\n%s\n];\n" % (len(valores), "\n".join(lineas))
+    )
+    canales = []
+    for f in filas(bloque(fisica, "chan_info_nphy_2055")):
+        v = numeros(f)
+        if 2412 <= v[1] <= 2484:
+            if len(v) != 31:
+                raise SystemExit("fila de canal inesperada de la radio 2055")
+            r = v[3:25]
+            # En el orden en que se escriben: MOD0 antes que MOD1.
+            r[1], r[2] = r[2], r[1]
+            canales.append((v[0], r, v[25:]))
+    if [c[0] for c in canales] != list(range(1, 15)):
+        raise SystemExit("faltan canales de la radio 2055")
+    partes.append(
+        "/// Un canal de la radio 2055: sus 22 registros, en el orden de escritura, y\n"
+        "/// los 6 de ancho de banda de la capa.\n"
+        "pub struct Canal2055 {\n    pub radio: [u8; 22],\n    pub banda: [u16; 6],\n}\n"
+    )
+    lineas = [
+        "    Canal2055 { radio: [%s], banda: [%s] },"
+        % (", ".join("0x%02X" % x for x in r), ", ".join("0x%04X" % x for x in b))
+        for _, r, b in canales
+    ]
+    partes.append("pub static CANALES_2055: [Canal2055; 14] = [\n%s\n];\n" % "\n".join(lineas))
     escribir(destino, partes, CABECERA_N)
 
 

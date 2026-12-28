@@ -1,13 +1,16 @@
-//! La capa física N de las revisiones 3 a 6 con la radio 2056, en 2,4 GHz y
-//! canales de 20 MHz: la de las BCM43224 y BCM43225 y la de las BCM4322 y
-//! BCM43222 cuya capa es de esas revisiones. Los registros y las secuencias son
-//! los que usa brcmsmac (licencia ISC); las tablas están en `tablas.rs`.
+//! La capa física N en 2,4 GHz y canales de 20 MHz: las revisiones 3 a 6 con la
+//! radio 2056 (BCM43224, BCM43225 y las BCM4322 y BCM43222 cuya capa es de esas
+//! revisiones) y, en `rev12.rs`, las 1 y 2 con la radio 2055 (BCM4321). Los
+//! registros y las secuencias son los que usa brcmsmac (licencia ISC); las
+//! tablas están en `tablas.rs`.
 //!
-//! La potencia de envío es fija (índice 40 de la tabla de ganancias) y no se
-//! hacen las calibraciones de I/Q, de portadora ni del medidor de señal.
+//! La potencia de envío es fija (índice 40 de la tabla de ganancias; 91 en las
+//! revisiones 1 y 2) y no se hacen las calibraciones de I/Q, de portadora ni del
+//! medidor de señal.
 
 mod ajustes;
 mod radio;
+mod rev12;
 mod tablas;
 
 use alloc::format;
@@ -19,6 +22,7 @@ use crate::fisica::Datos;
 use crate::sprom::Sprom;
 
 const TIPO: u16 = 4;
+const RADIO_2055: u16 = 0x2055;
 const RADIO_2056: u16 = 0x2056;
 /// El bit con que se lee un registro de la radio 2056.
 const LECTURA: u16 = 0x100;
@@ -62,10 +66,12 @@ pub struct PlacaN {
     conmutador: u8,
     cadenas_de_envio: u8,
     cadenas_de_recepcion: u8,
+    /// El modelo de la placa.
+    modelo: u16,
 }
 
 impl PlacaN {
-    pub fn de(s: &Sprom) -> Result<PlacaN, Fallo> {
+    pub fn de(s: &Sprom, modelo: u16) -> Result<PlacaN, Fallo> {
         if !matches!(s.revision, 4 | 5 | 8..=11) {
             return Err(Fallo::no_soportado(&format!("la capa N con una SPROM de revisión {}", s.revision)));
         }
@@ -88,6 +94,7 @@ impl PlacaN {
             conmutador: ((frontal & 0xF800) >> 11) as u8,
             cadenas_de_envio: cadenas_de(cadenas),
             cadenas_de_recepcion: cadenas_de(cadenas >> 4),
+            modelo,
         })
     }
 }
@@ -111,15 +118,18 @@ impl FisicaN {
         if tipo != TIPO {
             return Err(Fallo::protocolo(format!("se esperaba la capa N y la versión de la capa es {v:#06x}")));
         }
-        if !(3..=6).contains(&rev) {
+        if !(1..=6).contains(&rev) {
             return Err(Fallo::no_soportado(&format!(
-                "la capa física N de revisión {rev}: están escritas las 3 a 6"
+                "la capa física N de revisión {rev}: están escritas las 1 a 6"
             )));
         }
         let id = d.id_de_radio();
         let (radio, radio_rev) = (((id >> 12) & 0xFFFF) as u16, (id >> 28) as u8);
-        if radio != RADIO_2056 {
-            return Err(Fallo::no_soportado(&format!("la radio {radio:#06x} con la capa física N (se conoce la 2056)")));
+        let esperada = if rev < 3 { RADIO_2055 } else { RADIO_2056 };
+        if radio != esperada {
+            return Err(Fallo::no_soportado(&format!(
+                "la radio {radio:#06x} con la capa física N de revisión {rev} (se conoce la {esperada:04x})"
+            )));
         }
         if rev >= 5 && !matches!(radio_rev, 5..=9 | 11) {
             return Err(Fallo::no_soportado(&format!("la radio 2056 de revisión {radio_rev}")));
@@ -154,6 +164,9 @@ impl FisicaN {
     pub fn iniciar(&mut self, d: &D11, canal: u8) -> Result<(), Fallo> {
         self.canal = canal.clamp(1, 14);
         self.sorda = 0;
+        if self.rev < 3 {
+            return self.iniciar_rev12(d);
+        }
         // Primero la radio; la capa se sintoniza entera al final, con sus
         // tablas ya cargadas.
         self.encender_radio(d)?;
@@ -423,6 +436,9 @@ impl FisicaN {
             return Err(Fallo::no_soportado(&format!("el canal {canal} con la capa N: solo la banda de 2,4 GHz")));
         }
         self.canal = canal;
+        if self.rev < 3 {
+            return self.sintonizar_rev12(d, canal);
+        }
         let banda = self.sintonizar_radio(d, canal)?;
         // Si la capa quedó en 5 GHz, se pasa a 2,4 con su parte CCK parada.
         if d.fis(0x09) & 0x0001 != 0 {
@@ -454,12 +470,20 @@ impl FisicaN {
     pub fn radio(&mut self, d: &D11, encender: bool) -> Result<(), Fallo> {
         if encender {
             if !self.encendida {
-                self.encender_radio(d)?;
+                if self.rev < 3 {
+                    self.encender_2055(d)?;
+                } else {
+                    self.encender_radio(d)?;
+                }
                 self.encendida = true;
             }
             self.sintonizar(d, self.canal)
         } else {
-            self.apagar_radio(d);
+            if self.rev < 3 {
+                self.apagar_2055(d);
+            } else {
+                self.apagar_radio(d);
+            }
             self.encendida = false;
             Ok(())
         }

@@ -5,7 +5,7 @@
 //! radio 2056 (BCM43224, 43225 y parientes), LCN con la radio 2064 (BCM4313) y
 //! HT con la radio 2059 (BCM4331).
 //!
-//! Los chips con otra capa física (B, N de revisiones 1 y 2 o LP desde la 2) se
+//! Los chips con otra capa física (B, N desde la revisión 7 o LP desde la 2) se
 //! reconocen y se rechazan diciendo cuál llevan: esas capas no están escritas.
 
 #![no_std]
@@ -162,7 +162,7 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
         TIPO_HT => Placa::Ht(PlacaHt::de(&sprom)?),
         TIPO_LCN => Placa::Lcn(PlacaLcn::de(&sprom)?),
         TIPO_LP => Placa::Lp(PlacaLp::de(&sprom, (subsistema >> 16) as u16)?),
-        TIPO_N => Placa::N(PlacaN::de(&sprom)?),
+        TIPO_N => Placa::N(PlacaN::de(&sprom, (subsistema >> 16) as u16)?),
         _ => {
             let _ = d.apagar_nucleo();
             return Err(Fallo::no_soportado(&format!(

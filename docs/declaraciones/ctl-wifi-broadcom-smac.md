@@ -19,6 +19,7 @@ con estas capas físicas:
 | --- | --- | --- |
 | **G**, revisiones 1, 2 y 6 a 9 | 2050 | BCM4306, 4311 b/g, 4318, 4320 y parientes |
 | **LP**, revisiones 0 y 1 | 2062 | BCM4312 (14e4:4315) |
+| **N**, revisiones 1 y 2 | 2055 | BCM4321 |
 | **N**, revisiones 3 a 6 | 2056 | BCM43224, 43225; BCM4322 y 43222 de esas revisiones |
 | **LCN**, revisión 1 | 2064 | BCM4313 |
 | **HT**, revisión 1 | 2059 | BCM4331 (tres cadenas; se envía con dos flujos como mucho) |
@@ -44,8 +45,8 @@ tras fallos, suspender y reanudar y desconexión en caliente.
   temperatura.
 - Capa HT: calibra la resistencia y los filtros de la radio y deja la potencia
   al control del chip con los coeficientes por cadena de la SPROM.
-- Capa N: potencia fija (índice 40 de la tabla de ganancias), sin
-  calibraciones.
+- Capa N: potencia fija (índice 40 de la tabla de ganancias; 91 en las
+  revisiones 1 y 2), sin calibraciones.
 
 Las demás capas se reconocen y terminan con «no está soportado» diciendo cuál
 llevan.
@@ -86,9 +87,9 @@ No tiene zonas protegidas.
 - LCN y radio 2064 (`fisica/lcn/tablas.rs`): `phytbl_lcn.c`, `phy_lcn.c` y
   `phy_cmn.c` de brcmsmac (licencia ISC, Copyright (c) 2010 Broadcom
   Corporation).
-- N y radio 2056 (`fisica/n/tablas.rs`): `phytbl_n.c` y `phy_n.c` de brcmsmac
-  (la misma licencia). Las ganancias de recepción de `fisica/n/ajustes.rs` son
-  de `phy_n.c`.
+- N, radios 2055 y 2056 (`fisica/n/tablas.rs`): `phytbl_n.c` y `phy_n.c` de
+  brcmsmac (la misma licencia). Las ganancias de recepción y las secuencias de
+  `fisica/n/ajustes.rs` y `rev12.rs` son de `phy_n.c`.
 - El código es propio; brcmsmac se publica dentro del árbol de Linux con su
   licencia ISC.
 
@@ -99,7 +100,7 @@ dejarlo en `/usr/lib/firmware/b43`.
 
 ## Lo que falta
 Con estas capas, `iniciar` contesta que no está soportado:
-- **N** de revisiones 1 y 2 con la radio 2055 (BCM4321) y 7 en adelante.
+- **N** de revisión 7 en adelante.
 - **LP** de revisión 2 en adelante con la radio 2063 (BCM4325 y otros chips
   integrados por SDIO), **HT** de revisión 2 en adelante, **A** y **B**
   (BCM4301, 4303).
