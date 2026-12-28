@@ -1,5 +1,5 @@
 //! Las conexiones que solo valen con el super sudo: la entera con `buses`, la
-//! entera de los módems y la de `red`. El derecho es de la sesión, no del
+//! entera de los módems, la de `red` y la del dueño con `camara`. El derecho es de la sesión, no del
 //! programa: se comprueba con su conexión con `ancla`, que entrega un canal que
 //! cierra en cuanto el super sudo se baja, vence o la sesión se va, y entonces
 //! se le quita lo dado a quien lo tenga (`REVOCAR` en el servicio).
@@ -21,6 +21,14 @@ use crate::estado::Estado;
 /// Las que se llevan a la vez como mucho; al pasarlo se quita la más vieja.
 const TOPE: usize = 32;
 
+/// El servicio que la dio y al que se le quita.
+#[derive(Clone, Copy)]
+enum De {
+    Red,
+    Buses,
+    Camara,
+}
+
 /// Una conexión dada por un rato.
 pub struct Concesion {
     /// La clave con que se vigila `_vigia`.
@@ -28,8 +36,7 @@ pub struct Concesion {
     pub sesion: u32,
     /// Con la que el servicio la conoce.
     marca: u32,
-    /// Es de `red`; si no, de `buses`.
-    red: bool,
+    de: De,
     /// El canal de `ancla`: se observa hasta que lo cierre.
     _vigia: Canal,
 }
@@ -39,7 +46,7 @@ fn sin_servicio(que: &str) -> Fallo {
 }
 
 impl Estado {
-    /// `nombre`: `BUSES_ENTERO`, `MODEM_ENTERO` o `RED`.
+    /// `nombre`: `BUSES_ENTERO`, `MODEM_ENTERO`, `CAMARA_ENTERO` o `RED`.
     pub(crate) fn canal_concedido(&mut self, s: &mut Servidor, sesion: u32, nombre: &str) -> Result<Canal, Fallo> {
         let ancla = self.sesion(sesion).and_then(|x| x.ancla.as_ref()).ok_or_else(|| {
             Fallo::nuevo(Error::SinDerechos, "la sesión no tiene ancla: no hay con qué comprobar el super sudo")
@@ -57,7 +64,14 @@ impl Estado {
             .map_err(|e| Fallo::nuevo(e, "no se pudo vigilar el super sudo"))?;
         let canal = self.dar(nombre, marca);
         match &canal {
-            Ok(_) => self.concesiones.push(Concesion { clave, sesion, marca, red: nombre == sesion::RED, _vigia: vigia }),
+            Ok(_) => {
+                let de = match nombre {
+                    sesion::RED => De::Red,
+                    sesion::CAMARA_ENTERO => De::Camara,
+                    _ => De::Buses,
+                };
+                self.concesiones.push(Concesion { clave, sesion, marca, de, _vigia: vigia });
+            }
             Err(_) => {
                 let _ = s.puerto.cancelar_espera(clave);
             }
@@ -69,6 +83,12 @@ impl Estado {
         if nombre == sesion::RED {
             let red = self.base.red.as_ref().ok_or_else(|| sin_servicio("red"))?;
             return red.conectar_canal_marcado(marca).map_err(|e| sin_servicio(&format!("otra conexión con red ({})", e.nombre())));
+        }
+        if nombre == sesion::CAMARA_ENTERO {
+            let primera = self.camara_primera().ok_or_else(|| sin_servicio("camara"))?;
+            return primera
+                .encargar_conexion_marcada(marca)
+                .map_err(|f| sin_servicio(&format!("otra conexión con camara ({})", f.texto)));
         }
         let buses = self.base.buses.as_ref().ok_or_else(|| sin_servicio("buses"))?;
         if nombre == sesion::MODEM_ENTERO {
@@ -86,11 +106,13 @@ impl Estado {
         let Some(i) = self.concesiones.iter().position(|c| c.clave == clave) else { return false };
         let c = self.concesiones.remove(i);
         let _ = s.puerto.cancelar_espera(clave);
-        let hecho = if c.red {
-            self.base.red.as_ref().map_or(Ok(()), |r| r.revocar(c.marca).map_err(|e| String::from(e.nombre())))
-        } else {
-            let texto = format!("{}", c.marca);
-            self.base.buses.as_ref().map_or(Ok(()), |b| a_buses(b, buses::protocolo::operacion::REVOCAR, &texto, None))
+        let hecho = match c.de {
+            De::Red => self.base.red.as_ref().map_or(Ok(()), |r| r.revocar(c.marca).map_err(|e| String::from(e.nombre()))),
+            De::Buses => {
+                let texto = format!("{}", c.marca);
+                self.base.buses.as_ref().map_or(Ok(()), |b| a_buses(b, buses::protocolo::operacion::REVOCAR, &texto, None))
+            }
+            De::Camara => self.camara_primera().map_or(Ok(()), |p| p.encargar_revocar(c.marca).map_err(|f| f.texto)),
         };
         if let Err(t) = hecho {
             println!("sistema: NO se pudo quitar una conexión que pedía el super sudo: {}", t);

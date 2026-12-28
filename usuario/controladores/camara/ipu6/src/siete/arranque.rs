@@ -18,6 +18,7 @@ const CONTROL_RELOJ_SELLO: usize = 0x2018;
 const SELLO_VALIDO: usize = 0x2038;
 const ESTADO_ENERGIA: usize = 0x2114;
 const CONTROL_NDE: usize = 0x21a4;
+const CONTROL_NDE_OCHO: usize = 0x21a8;
 const SUENO_CONF: usize = 0x21b0;
 const SUENO_ESTADO: usize = 0x21b4;
 const CONTROL_D2D: usize = 0x21d4;
@@ -84,14 +85,17 @@ fn sin_ajuste_de_escrituras() -> bool {
 }
 
 /// Ajustes que se pierden con cada suspensión.
-pub fn preparar(regs: &Registros, pb: &Registros, siete_cinco: bool) {
+pub fn preparar(regs: &Registros, pb: &Registros, siete_cinco: bool, ocho: bool) {
     pb.escribir32(PB_MASCARA_IRQ, 0);
     let mut varios = 0x100;
     if siete_cinco && !sin_ajuste_de_escrituras() {
         varios |= 0xf << 19 | 1 << 18;
     }
     pb.cambiar32(PB_VARIOS, 0, varios);
-    if siete_cinco {
+    if ocho {
+        pb.escribir32(PB_HASH_63_32, 1 << 13);
+        pb.escribir32(PB_HASH_95_64, 1 << 9);
+    } else if siete_cinco {
         pb.escribir32(PB_HASH_63_32, 1 << 14);
         pb.escribir32(PB_HASH_95_64, 1 << 9);
     } else {
@@ -134,18 +138,22 @@ fn d2d(regs: &Registros, encender: bool) -> Result<(), Fallo> {
     espera::exigir("el enlace interno del IPU7", 200_000, || regs.leer32(CONTROL_D2D) & 1 << 4 == quiero)
 }
 
-fn nde(regs: &Registros, activo: bool) {
+fn nde(regs: &Registros, activo: bool, ocho: bool) {
     let (valor, valido) = if activo { (48u32, 1u32) } else { (1023, 0) };
-    regs.escribir32(CONTROL_NDE, valor | 2 << 10 | valido << 13 | 0xe << 16);
+    let (registro, reserva) = if ocho { (CONTROL_NDE_OCHO, 0x2) } else { (CONTROL_NDE, 0xe) };
+    regs.escribir32(registro, valor | 2 << 10 | valido << 13 | reserva << 16);
 }
 
-pub fn energia(regs: &Registros, cual: Subsistema, encender: bool) -> Result<(), Fallo> {
+pub fn energia(regs: &Registros, cual: Subsistema, encender: bool, ocho: bool) -> Result<(), Fallo> {
     let entrada = cual == Subsistema::Entrada;
-    let (registro, proporcion, desde, reloj, visto) = if entrada {
+    let (registro, mut proporcion, desde, reloj, visto) = if entrada {
         (0x2104, 0x1bu32, 0u32, 1u32 << 1, 1u32 << 9)
     } else {
         (0x2100, 0x14, 4, 1 << 2, 1 << 10)
     };
+    if ocho {
+        proporcion = 0x10;
+    }
     let quiero = if encender { 3 } else { 0 };
     let cambiado = || regs.leer32(ESTADO_ENERGIA) >> desde & 3 == quiero;
     let fallo = || {
@@ -159,7 +167,7 @@ pub fn energia(regs: &Registros, cual: Subsistema, encender: bool) -> Result<(),
     if encender {
         if entrada {
             d2d(regs, true)?;
-            nde(regs, true);
+            nde(regs, true, ocho);
         }
         regs.cambiar32(SUENO_CONF, 0, reloj);
         espera::exigir("el reloj propio del IPU7", 200_000, || regs.leer32(SUENO_ESTADO) & visto != 0)?;
@@ -175,18 +183,21 @@ pub fn energia(regs: &Registros, cual: Subsistema, encender: bool) -> Result<(),
         }
         if entrada {
             d2d(regs, false)?;
-            nde(regs, false);
+            nde(regs, false, ocho);
         }
     }
     Ok(())
 }
 
 /// Pone en hora el contador de tiempo.
-pub fn sincronizar_reloj(regs: &Registros, siete_cinco: bool) -> Result<(), Fallo> {
+pub fn sincronizar_reloj(regs: &Registros, siete_cinco: bool, ocho: bool) -> Result<(), Fallo> {
     if !siete_cinco {
         return contrafuerte::sincronizar_reloj(regs, &CANAL);
     }
-    regs.cambiar32(CONTROL_RELOJ_SELLO, 0, 1 << 9);
+    // El IPU8 ya toma el sello del otro lado: solo hay que esperarlo.
+    if !ocho {
+        regs.cambiar32(CONTROL_RELOJ_SELLO, 0, 1 << 9);
+    }
     espera::exigir("el sello de tiempo del IPU7", 100_000, || regs.leer32(SELLO_VALIDO) == 1)
 }
 
@@ -233,7 +244,7 @@ pub struct Enlace {
 }
 
 impl Enlace {
-    pub fn nuevo(dma: &Dma, mmu: &mut Mmu) -> Result<Enlace, Fallo> {
+    pub fn nuevo(dma: &Dma, mmu: &mut Mmu, ocho: bool) -> Result<Enlace, Fallo> {
         let conf = dma.coherente(4096)?;
         let colas = dma.coherente(PAGINAS_COLAS * 4096)?;
         let conf_en = mmu.mapear(dma, &[controlador::pci::dma::Tramo { bus: conf.bus(), largo: 4096 }])?;
@@ -247,7 +258,8 @@ impl Enlace {
         pieza(0, LARGO_ARRANQUE as u32);
         pieza(4, uno);
         pieza(8, 1);
-        pieza(12, uno);
+        // La versión de los mensajes: la 2 en el IPU8.
+        pieza(12, if ocho { u32::from_le_bytes([0, 0, 0, 2]) } else { uno });
         pieza(28, conf_en.wrapping_add(CONF_ENTRADA as u32));
         pieza(272, u32::from_le_bytes([SALIDAS as u8, 0, (COLAS - SALIDAS) as u8, 0]));
         let mut desde = [0; COLAS];

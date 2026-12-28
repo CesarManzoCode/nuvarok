@@ -19,6 +19,7 @@ use controlador::buses::acpi::{AparatoAcpi, Valor};
 use controlador::familias::camara::{Camara, ControladorCamara, EnergiaSensor};
 use controlador::familias::{Comun, Reanudacion};
 use controlador::modulo::Diario;
+use controlador::smbios::Equipo;
 use controlador::{AparatoModulo, Contexto, Fallo, Regla};
 
 controlador::modulo! {
@@ -104,7 +105,7 @@ impl Comun for Energia {
         if !self.encendida {
             return Vec::new();
         }
-        self.apagar();
+        self.apagar_todo();
         alloc::vec![String::from("sensor apagado")]
     }
 
@@ -114,6 +115,19 @@ impl Comun for Energia {
             t.preparar()?;
         }
         Ok(Reanudacion { retomado: false, perdidas: 0, notas: Vec::new() })
+    }
+}
+
+impl Energia {
+    fn apagar_todo(&mut self) {
+        let r = match &mut self.forma {
+            Forma::Discreta(d) => d.apagar(),
+            Forma::Tps(t) => t.apagar_todo(),
+        };
+        if let Err(f) = r {
+            self.diario.avisar(format!("al apagar los sensores: {f}"));
+        }
+        self.encendida = false;
     }
 }
 
@@ -140,21 +154,42 @@ impl EnergiaSensor for Energia {
             }
             Err(f) => {
                 self.diario.avisar(format!("no se pudo encender el sensor {hid}: {f}"));
-                self.apagar();
+                self.apagar(hid);
                 Err(f)
             }
         }
     }
 
-    fn apagar(&mut self) {
+    fn apagar(&mut self, hid: &str) {
         let r = match &mut self.forma {
             Forma::Discreta(d) => d.apagar(),
-            Forma::Tps(t) => t.apagar(),
+            Forma::Tps(t) => t.apagar(hid),
         };
         if let Err(f) = r {
-            self.diario.avisar(format!("al apagar el sensor: {f}"));
+            self.diario.avisar(format!("al apagar el sensor {hid}: {f}"));
         }
-        self.encendida = false;
+        self.encendida = match &self.forma {
+            Forma::Discreta(_) => false,
+            Forma::Tps(t) => t.alguno(),
+        };
+    }
+
+    fn equipo(&mut self, equipo: &Equipo) {
+        if let Forma::Tps(t) = &mut self.forma
+            && !t.placa(equipo)
+        {
+            self.diario.avisar(format!(
+                "TPS68470 en una placa que no se conoce («{}», «{}», placa «{}»): no se le ponen voltajes a sus sensores",
+                equipo.fabricante, equipo.producto, equipo.placa
+            ));
+        }
+    }
+
+    fn alimenta(&self, hid: &str) -> bool {
+        match &self.forma {
+            Forma::Discreta(_) => false,
+            Forma::Tps(t) => t.alimenta(hid),
+        }
     }
 
     fn luz(&mut self, si: bool) {

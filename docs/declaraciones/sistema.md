@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/sistema
 depende_de: [comun, biblioteca, nucleo, entorno, teclado, archivos, usuarios, ancla, configuracion, instalador, interprete, usb, entrada, disco, video, red, hora, sonido, bluetooth, politica-energia, respaldo, dibujo, distribuciones, linux, wifi, impresion, modem, buses]
 decisiones: [D-012, D-025, D-028, D-029, D-032, D-033, D-034, D-035, D-044, D-055, D-057, D-059]
-errores: [E-270, E-275, E-282, E-288, E-420]
+errores: [E-270, E-275, E-282, E-288, E-389, E-420]
 zonas_protegidas:
   - ruta: usuario/sistema/src/levantar.rs#montar_disco
     huella: ""
@@ -76,13 +76,17 @@ máquina se apaga. El contrato con los programas está en `entorno::sistema`.
   cualquier programa, también el intérprete. Con el disco montado le pasa además una conexión
   con `archivos` para guardar lo negado. Todo se pide sin esperar respuesta.
 - **Lo que pide el super sudo** (`concesiones.rs`, 2026-12-27, escrito, sin compilar ni
-  probar): `CANAL` `buses.entero`, `modem.entero` y `red`. El derecho es de la sesión, no del
+  probar): `CANAL` `buses.entero`, `modem.entero`, `camara.entero` y `red`. El derecho es de la sesión, no del
   programa ([E-420](../errores/E-420.md)): con la conexión de la sesión con [ancla](ancla.md)
   pide `VIGIA` de `aparatos`, que falla si no está abierto y da un canal que el ancla cierra
   al bajar, vencer o irse la sesión. Entonces, y al cerrar la sesión, `sistema` quita lo dado
-  (`REVOCAR` en `buses` y en [red](red.md), por una marca). Si la configuración deja
+  (`REVOCAR` en `buses`, en [red](red.md) y en [camara](camara.md), por una marca). Si la configuración deja
   `aparatos` sin proteger, se dan sin levantar nada. A la vez lleva 32; al pasarse quita la
   más vieja.
+- **Cámaras**: `CANAL` `camara` da una conexión a nombre de quien la pide, nunca la del
+  dueño ([E-389](../errores/E-389.md)). De cada programa se recuerda por cuenta de cuál
+  corre: el primero de quienes lo lanzaron que no sea el intérprete, las aplicaciones ni el
+  escritorio; esos tres hacen lo que se les pide, y su conexión va a nombre de ese.
 - **Programas**: cada uno recibe su `entorno::sesion` en el grupo de la sesión,
   con conexiones que ya llevan la identidad de la persona; si no se pudo
   identificar la de `ancla` o la de `configuracion`, la recibe muerta. Los

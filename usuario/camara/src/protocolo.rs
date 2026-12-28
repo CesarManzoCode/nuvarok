@@ -28,7 +28,8 @@
 //! | `SUSCRIBIR` | un canal | — |
 //! | `PERMISOS` | — | `valor` reglas: clase, decisión y programa (solo el dueño) |
 //! | `FIJAR_PERMISO` | `a` = clase, `b` = decisión (3 = sin regla), el programa (solo el dueño) | — |
-//! | `CONECTAR` | el nombre del programa y un canal (el dueño o un delegado) | el canal queda como otra conexión de ese programa (nombre vacío: del dueño; la de un delegado, `delegado:nombre`) |
+//! | `CONECTAR` | `a` = marca (0: ninguna), el nombre del programa y un canal (el dueño o un delegado) | el canal queda como otra conexión de ese programa (nombre vacío: del dueño; la de un delegado, `delegado:nombre`); las que salen de una marcada llevan su marca |
+//! | `REVOCAR` | `a` = marca (dueño sin marca) | cierra las conexiones con ella |
 //! | `ALMACEN` | un canal con `archivos` (solo el dueño) | — (lee y desde ahora guarda ahí las reglas) |
 //! | `DELEGAR` | el nombre y un canal (solo el dueño) | el canal queda como conexión que puede `CONECTAR` programas suyos |
 //! | `CONFIGURAR` | las reglas de la configuración, una por línea (solo el dueño) | — |
@@ -75,6 +76,7 @@ pub mod operacion {
     pub const DELEGAR: u32 = 24;
     pub const CONFIGURAR: u32 = 25;
     pub const PEDIDOS: u32 = 26;
+    pub const REVOCAR: u32 = 27;
 }
 
 pub mod suceso {
