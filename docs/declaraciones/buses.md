@@ -129,6 +129,8 @@ protocolo (hoy `plataforma`).
   `limitada` solo vale para la familia que lo sabe hacer (`conectar_con`: hoy `modem`); las
   demás contestan `NoSoportado`.
 - Las llaves FIDO avisan sus KEEPALIVE; `cancelar` va por otra conexión.
+- Thunderbolt recibe su almacén igual (`ALMACEN` con el nombre `thunderbolt`, 2026-12-28,
+  escrito, sin compilar ni probar): [usb4](usb4.md).
 
 ### Órdenes de los periféricos
 `periferico lista`, `negar`, `permitir`, `cancelar <nombre>`, `diario <nombre>`. Desde el

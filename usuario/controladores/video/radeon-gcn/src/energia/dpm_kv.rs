@@ -29,7 +29,7 @@ const FRENO_TERMICO: u32 = 754;
 const CAMBIO_DE_VOLTAJE: u32 = 755;
 /// `SMU7_Fusion_GraphicsLevel` y cuántos caben.
 const LARGO_DE_NIVEL: usize = 28;
-const MAXIMO: usize = 8;
+pub const MAXIMO: usize = 8;
 // Los niveles de los bloques de video.
 const CUANTOS_UVD: u32 = 78;
 const CUANTOS_VCE: u32 = 79;

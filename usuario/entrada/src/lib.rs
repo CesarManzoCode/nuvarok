@@ -34,6 +34,7 @@
 //! | `DESPERTAR` | `aparato`, `valor` = 0 o 1 | — |
 //! | `COLOR` | `aparato`, `valor` = zona, `extra` = `0x00RRGGBB` | — |
 //! | `ZONAS_DE_COLOR` | `aparato` | texto, una zona por línea |
+//! | `ALMACEN` | un canal con `archivos` | — (solo la primera vez) |
 
 #![no_std]
 
@@ -45,6 +46,7 @@ mod gestos;
 mod manejador;
 mod peticiones;
 mod puntero;
+mod recuerdo;
 pub mod red;
 mod servicio;
 mod teclado;
@@ -90,6 +92,8 @@ pub mod operacion {
     pub const COLOR: u32 = 113;
     /// Contesta los nombres de las zonas de color, una por línea.
     pub const ZONAS_DE_COLOR: u32 = 114;
+    /// La conexión con `archivos` donde los ajustes sobreviven al reinicio.
+    pub const ALMACEN: u32 = 115;
 }
 
 /// Qué pide un suscriptor de `SUCESOS`.

@@ -1,10 +1,8 @@
 //! Lo que la gráfica pone para la cámara de su ISP4 (`PuertaIsp`): los registros
 //! de su ventana, la memoria en la GART, el firmware por el PSP, la corriente y
 //! los relojes por la SMU y la línea del módulo del sensor. Investigación: I-107.
-//!
-//! No está enganchado al módulo: lo que falta está en la declaración
-//! `ctl-camara-isp4`. Las bases de MP1 y la SMU son las de los chips con ISP4
-//! (SMU 14.0), que el módulo todavía no maneja.
+//! Solo lo tienen los chips cuya tabla de bloques nombra el ISP 4.1.1
+//! (`arranque_general::General::isp`); el buzón de la SMU es el del módulo.
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -20,7 +18,14 @@ use nv::Memoria;
 use nv::manija::Fijacion;
 
 use crate::gmc::v9::gart::{Gart, PAGINA};
-use crate::interfaz::{Bloque, Falla, R, Registros};
+use crate::interfaz::{Falla, R, Registros, RegistrosAbsolutos as _};
+use crate::smu::energia::Buzon;
+use crate::smu::v12::hablar;
+
+/// El archivo del microcódigo del ISP 4.1.1.
+pub const FIRMWARE: &str = "amdgpu/isp_4_1_1.bin";
+/// El número de tipo del ISP en la orden de cargar del PSP (`GFX_FW_TYPE_ISP`).
+pub const TIPO_PSP: u32 = 16;
 
 /// Alineación de lo que el ISP tiene en la GART.
 const ALINEACION: u64 = 32 * 1024;
@@ -31,15 +36,11 @@ const REINICIO_CCPU: u32 = 1;
 const CCPU: u32 = 0x6_2054;
 const CCPU_DETENIDA: u32 = 0x0004_0000;
 
-// Buzón de la SMU 14.0 (MP1, base 0; en palabras).
-const SMU_MENSAJE: usize = 0x0282;
-const SMU_ARGUMENTO: usize = 0x0292;
-const SMU_RESPUESTA: usize = 0x029a;
+// Mensajes de la SMU 14.0.
 const SMU_QUITAR_ISP: u32 = 0x29;
 const SMU_DAR_ISP: u32 = 0x2a;
 const SMU_MINIMO_ICLK: u32 = 0x2b;
 const SMU_MINIMO_XCLK: u32 = 0x2c;
-const SMU_PLAZO_US: u64 = 2_000_000;
 /// Todas las partes (*tiles*) del ISP.
 const PARTES: u32 = 0x7ff;
 const RELOJ_MHZ: u32 = 788;
@@ -53,15 +54,18 @@ const SENSOR_APAGADO_US: u64 = 20_000;
 /// Lo que pide al resto del módulo en cada llamada.
 pub struct Piezas<'a> {
     pub regs: &'a dyn Registros,
-    pub gart: &'a Gart,
+    /// `None` hasta que los motores arrancan.
+    pub gart: Option<&'a Gart>,
     /// Fija para DMA los primeros bytes (páginas enteras) de una memoria ajena y
     /// escribe la dirección de bus de cada página.
     pub fijar: &'a dyn Fn(&Memoria, u64, &mut [u64]) -> R<Fijacion>,
-    /// Carga por el PSP el microcódigo del ISP (pieza `Isp`).
-    pub cargar: &'a dyn Fn(&[u8]) -> R<()>,
-    /// El archivo `amdgpu/isp_4_1_1.bin` entero.
-    pub firmware: &'a [u8],
-    pub gpio: &'a dyn FuenteGpio,
+    /// Lee `FIRMWARE` y lo carga por el PSP.
+    pub cargar: &'a dyn Fn() -> R<()>,
+    /// La sesión del PSP: lo cargado solo vale mientras no cambie.
+    pub sesion: Option<u32>,
+    pub gpio: Option<&'a dyn FuenteGpio>,
+    /// El de la SMU: el mismo del resto del módulo.
+    pub buzon: Buzon,
 }
 
 /// Lo que dura entre llamadas. Vive en el módulo.
@@ -70,7 +74,8 @@ pub struct Isp {
     mapas: Vec<Mapa>,
     /// Lo que la GART no confirmó haber soltado: sigue fijado.
     retenidas: Vec<Fijacion>,
-    cargado: bool,
+    /// En qué sesión del PSP se cargó el firmware.
+    cargado: Option<u32>,
     linea: Option<Box<dyn LineaGpio>>,
     encendido: bool,
 }
@@ -84,6 +89,26 @@ struct Mapa {
     fijacion: Fijacion,
 }
 
+impl Isp {
+    /// La gráfica perdió lo cargado (sueño o reinicio).
+    pub fn olvidar(&mut self) {
+        self.cargado = None;
+        self.encendido = false;
+    }
+
+    /// Al cerrar la gráfica, ya con el ISP apagado: quita de la GART lo suyo.
+    /// Con `sigue_vivo` (no se pudo apagar) la memoria se queda fijada.
+    pub fn soltar(&mut self, gart: Option<&Gart>, sigue_vivo: bool) {
+        for m in self.mapas.drain(..) {
+            if sigue_vivo || gart.is_none_or(|g| g.desmapear(m.base, m.paginas).is_err()) {
+                self.retenidas.push(m.fijacion);
+            }
+        }
+        // Lo retenido no vuelve al reparto mientras viva el proceso.
+        core::mem::forget(core::mem::take(&mut self.retenidas));
+    }
+}
+
 /// La puerta, mientras dura la llamada del servicio.
 pub struct Puerta<'a> {
     pub isp: &'a mut Isp,
@@ -92,20 +117,6 @@ pub struct Puerta<'a> {
 
 fn fallo(f: Falla) -> Fallo {
     Fallo::nuevo(Causa::Protocolo, f.texto)
-}
-
-/// El microcódigo dentro del archivo de AMD: la cabecera común dice dónde empieza
-/// (byte 24) y cuánto mide (byte 20).
-fn microcodigo(archivo: &[u8]) -> Result<&[u8], Fallo> {
-    let campo = |en: usize| archivo.get(en..en + 4).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes);
-    campo(24)
-        .zip(campo(20))
-        .and_then(|(desde, largo)| {
-            let desde = desde as usize;
-            archivo.get(desde..desde.checked_add(largo as usize)?)
-        })
-        .filter(|d| !d.is_empty())
-        .ok_or_else(|| Fallo::protocolo("amdgpu/isp_4_1_1.bin: la cabecera no cuadra con el archivo"))
 }
 
 /// Mapea `bus` de modo que su primera página caiga en una dirección alineada a
@@ -150,32 +161,9 @@ impl Puerta<'_> {
         regs.escribir_absoluto(registro / 4, v | bits);
     }
 
-    /// Un mensaje a la SMU. El buzón es uno solo: primero debe haber contestado
-    /// el anterior.
     fn smu(&self, mensaje: u32, argumento: u32) -> Result<(), Fallo> {
-        let regs = self.piezas.regs;
-        let esperar = || {
-            let mut pasado = 0;
-            loop {
-                let v = regs.leer(Bloque::Mp1, 0, SMU_RESPUESTA);
-                if v != 0 {
-                    return Ok(v);
-                }
-                if pasado >= SMU_PLAZO_US {
-                    return Err(Fallo::plazo(&format!("SMU: mensaje {mensaje:#x} ({argumento:#x})")));
-                }
-                regs.pausa_us(10);
-                pasado += 10;
-            }
-        };
-        esperar()?;
-        regs.escribir(Bloque::Mp1, 0, SMU_RESPUESTA, 0);
-        regs.escribir(Bloque::Mp1, 0, SMU_ARGUMENTO, argumento);
-        regs.escribir(Bloque::Mp1, 0, SMU_MENSAJE, mensaje);
-        match esperar()? {
-            1 => Ok(()),
-            r => Err(Fallo::nuevo(Causa::Rechazado, format!("SMU: el mensaje {mensaje:#x} ({argumento:#x}) respondió {r:#x}"))),
-        }
+        let p = &self.piezas;
+        hablar(p.regs, p.buzon, "ISP de la cámara", mensaje, argumento).map(drop).map_err(fallo)
     }
 
     fn dar_corriente(&self) -> Result<(), Fallo> {
@@ -201,9 +189,12 @@ impl PuertaIsp for Puerta<'_> {
         let paginas = (largo as u64).div_ceil(PAGINA);
         let n = usize::try_from(paginas).ok().filter(|&n| n != 0);
         let n = n.ok_or_else(|| Fallo::nuevo(Causa::Argumento, "ISP: un largo sin sentido"))?;
+        let gart = self.piezas.gart.ok_or_else(|| {
+            Fallo::nuevo(Causa::Suspendido, "ISP: los motores de la gráfica todavía no arrancaron y no hay GART")
+        })?;
         let mut bus = alloc::vec![0u64; n];
         let fijacion = (self.piezas.fijar)(memoria, paginas * PAGINA, &mut bus).map_err(fallo)?;
-        match alinear(self.piezas.gart, &bus) {
+        match alinear(gart, &bus) {
             Ok((base, paginas, direccion)) => {
                 self.isp.mapas.push(Mapa { direccion, base, paginas, fijacion });
                 Ok(direccion)
@@ -220,7 +211,7 @@ impl PuertaIsp for Puerta<'_> {
     fn desmapear(&mut self, direccion: u64) {
         let Some(i) = self.isp.mapas.iter().position(|m| m.direccion == direccion) else { return };
         let m = self.isp.mapas.swap_remove(i);
-        if self.piezas.gart.desmapear(m.base, m.paginas).is_err() {
+        if self.piezas.gart.is_none_or(|g| g.desmapear(m.base, m.paginas).is_err()) {
             self.isp.retenidas.push(m.fijacion);
         }
     }
@@ -229,12 +220,15 @@ impl PuertaIsp for Puerta<'_> {
         if self.isp.encendido {
             return Ok(());
         }
-        if !self.isp.cargado {
-            (self.piezas.cargar)(microcodigo(self.piezas.firmware)?).map_err(|e| fallo(e).en("cargar el firmware del ISP"))?;
-            self.isp.cargado = true;
+        if self.piezas.sesion.is_none() || self.isp.cargado != self.piezas.sesion {
+            (self.piezas.cargar)().map_err(|e| fallo(e).en("cargar el firmware del ISP"))?;
+            self.isp.cargado = self.piezas.sesion;
         }
         if self.isp.linea.is_none() {
-            let linea = self.piezas.gpio.tomar(&[String::from(GPIO_CONTROLADOR)], GPIO_SENSOR);
+            let gpio = self.piezas.gpio.ok_or_else(|| {
+                Fallo::nuevo(Causa::Ausente, "no hay quien dé la línea GPIO que enciende el sensor")
+            })?;
+            let linea = gpio.tomar(&[String::from(GPIO_CONTROLADOR)], GPIO_SENSOR);
             let linea = linea.map_err(|e| e.en("la línea que enciende el sensor"))?;
             linea.escribir(false)?;
             self.piezas.regs.dormir_us(SENSOR_APAGADO_US);
@@ -271,7 +265,6 @@ impl PuertaIsp for Puerta<'_> {
     }
 
     fn olvidar(&mut self) {
-        self.isp.cargado = false;
-        self.isp.encendido = false;
+        self.isp.olvidar();
     }
 }

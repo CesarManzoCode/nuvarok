@@ -13,6 +13,19 @@ use modem::mando::{Cliente, cambia_pin_o_esim, pin};
 use crate::shell::{Es, Hecho, Shell};
 
 impl Shell {
+    /// `iphone olvidar`: el próximo anclaje vuelve a pedir «Confiar».
+    pub fn orden_iphone(&mut self, args: &[String], es: &mut Es) -> Hecho {
+        if !matches!(args, [a] if a == "olvidar") {
+            return Err(String::from("uso: super-sudo iphone olvidar"));
+        }
+        let red = self.sistema.canal(sesion::RED).map_err(|f| format!("sin la conexión con la red: {}", f))?;
+        red::cliente::Cliente::nuevo(red)
+            .olvidar_emparejados()
+            .map_err(|e| format!("no se pudieron olvidar: {}", e.nombre()))?;
+        self.linea(es, "olvidados: el próximo anclaje vuelve a pedir «Confiar»");
+        Ok(())
+    }
+
     /// `entero`: para cambiar el PIN o la eSIM, que `sistema` solo da con el
     /// super sudo levantado.
     fn modem_cliente(&self, entero: bool) -> Result<Cliente, String> {

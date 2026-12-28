@@ -26,7 +26,7 @@ use usuarios::PasoHuella;
 
 use crate::aplicar::{self, Aplicador};
 use crate::base::{self, Base};
-use crate::bloqueo::Bloqueo;
+use crate::bloqueo::{Bloqueo, Lectura};
 use crate::levantar::{self, DUENO, Disco, Maquina, Para};
 use crate::pantalla::{self, Hecho, LIMPIAR, Renglon, Terminal};
 use crate::sesion::{self, Pedido, Sesion};
@@ -1356,8 +1356,88 @@ impl Estado {
         let persona = self.sesion(sesion).map(|x| x.persona.clone()).ok_or_else(|| String::from("la sesión ya no está"))?;
         self.bloqueo = Some(Bloqueo::nuevo(sesion, persona));
         self.confirmar_reinicio = false;
+        self.pedir_huella_de_bloqueo();
         self.mostrar_bloqueo();
         Ok(())
+    }
+
+    /// Lee el dedo si la cuenta bloqueada activó entrar con huella. Es la misma
+    /// operación que entrar: cuenta los mismos intentos y respeta sus esperas.
+    fn pedir_huella_de_bloqueo(&mut self) {
+        let Some(b) = &mut self.bloqueo else { return };
+        if b.sin_huella || b.huella.is_some() {
+            return;
+        }
+        b.huella_en = None;
+        let Some(primera) = self.maquina.as_ref().and_then(|m| m.usuarios.as_ref()) else { return };
+        let empezada = primera.abrir_conexion().and_then(|c| {
+            let c = c.con_origen("consola");
+            c.huella_entrar(&b.persona).map(|()| c)
+        });
+        match empezada {
+            Ok(usuarios) => {
+                b.huella = Some(Lectura { usuarios, proxima: Instante::ahora() });
+                if b.mensaje.is_empty() {
+                    b.mensaje = String::from("ponga el dedo o escriba la contraseña");
+                }
+            }
+            // Sin haberla activado no hay nada que decir.
+            Err(e) if e.es(usuarios::ErrorUsuarios::NoExiste) => b.sin_huella = true,
+            // La espera la dice la contraseña con la que se probó.
+            Err(e) if matches!(e.usuarios(), Some(usuarios::ErrorUsuarios::Esperar(_))) => {}
+            // Se dice una vez; vuelve a probarse con Esc o al despertar.
+            Err(e) => {
+                b.sin_huella = true;
+                let texto = format!("sin huella: {e}");
+                if !b.mensaje.contains(&texto) {
+                    let antes = if b.mensaje.is_empty() { String::new() } else { format!("{} · ", b.mensaje) };
+                    b.mensaje = antes + &texto;
+                }
+            }
+        }
+    }
+
+    fn mirar_huella_de_bloqueo(&mut self, s: &mut Servidor) {
+        let Some(b) = &mut self.bloqueo else { return };
+        if b.huella_en.is_some_and(Instante::vencido) {
+            self.pedir_huella_de_bloqueo();
+            self.mostrar_bloqueo();
+            return;
+        }
+        if !b.huella.as_ref().is_some_and(|h| h.proxima.vencido()) {
+            return;
+        }
+        let Some(mut h) = b.huella.take() else { return };
+        let (texto, sigue) = match h.usuarios.huella_estado() {
+            Ok((_, Some(_))) => {
+                // Esa sesión solo sirvió para comprobar.
+                let _ = h.usuarios.salir();
+                self.desbloquear(s);
+                return;
+            }
+            Ok((estado, None)) => match estado.paso {
+                PasoHuella::Repetir => (estado.texto, true),
+                PasoHuella::NoCoincide => (format!("{}: escriba la contraseña", estado.texto), false),
+                PasoHuella::Fallo => (format!("sin huella: {}", estado.texto), false),
+                _ => (String::new(), true),
+            },
+            Err(e) => (format!("sin huella: {}", e), false),
+        };
+        if sigue {
+            h.proxima = Instante::ahora().mas(Duracion::desde_ms(200));
+            b.huella = Some(h);
+        }
+        if !texto.is_empty() && texto != b.mensaje {
+            b.mensaje = texto;
+            self.mostrar_bloqueo();
+        }
+    }
+
+    /// Antes de dormir se suelta el lector: al despertar se vuelve a pedir.
+    fn soltar_huella_al_dormir(&mut self) {
+        if let Some(b) = &mut self.bloqueo {
+            b.soltar_huella();
+        }
     }
 
     /// Lo pinta quien esté a la vista: el escritorio o, sin él, la consola.
@@ -1373,10 +1453,19 @@ impl Estado {
 
     fn tecla_bloqueada(&mut self, s: &mut Servidor, t: Tecla) {
         let Some(b) = &mut self.bloqueo else { return };
+        // Esc vuelve a probar el lector aunque antes no se pudiera.
+        if t.codigo == tecla::ESCAPE {
+            b.sin_huella = false;
+        }
         let Some(mut clave) = b.tecla(&t) else {
+            // Una lectura que venció o no sirvió se vuelve a pedir al teclear.
+            if b.huella.is_none() && b.huella_en.is_none() {
+                self.pedir_huella_de_bloqueo();
+            }
             self.mostrar_bloqueo();
             return;
         };
+        b.soltar_huella();
         let persona = b.persona.clone();
         let hecho = self.identificar(&persona, &clave);
         borrar(&mut clave);
@@ -1390,13 +1479,15 @@ impl Estado {
                 if let Some(b) = &mut self.bloqueo {
                     b.mensaje = t;
                 }
+                self.pedir_huella_de_bloqueo();
                 self.mostrar_bloqueo();
             }
         }
     }
 
     fn desbloquear(&mut self, s: &mut Servidor) {
-        let Some(b) = self.bloqueo.take() else { return };
+        let Some(mut b) = self.bloqueo.take() else { return };
+        b.soltar_huella();
         self.ultima_actividad = Instante::ahora();
         if let Some(c) = &self.al_escritorio {
             drop(c.escribir(&AvisoDeBloqueo::Abierta { instante_ns: self.instante_tecla }.bytes()));
@@ -1438,9 +1529,20 @@ impl Estado {
 
     fn suspender(&mut self) -> Result<(), Fallo> {
         self.bloquear_al_suspender();
+        self.soltar_huella_al_dormir();
         self.vaciar();
-        let e = self.base.energia.as_ref().ok_or_else(|| fallo("no hay servicio de política de energía"))?;
-        e.accion(accion::SUSPENDER, false).map_err(|x| Fallo::nuevo(x, format!("suspender: {}", x.nombre())))
+        let hecho = self
+            .base
+            .energia
+            .as_ref()
+            .ok_or_else(|| fallo("no hay servicio de política de energía"))
+            .and_then(|e| {
+                e.accion(accion::SUSPENDER, false).map_err(|x| Fallo::nuevo(x, format!("suspender: {}", x.nombre())))
+            });
+        if hecho.is_err() {
+            self.pedir_huella_de_bloqueo();
+        }
+        hecho
     }
 
     // ---- Teclado ------------------------------------------------------------
@@ -1916,6 +2018,7 @@ impl Atender for Estado {
                         Ok(x) if x.tipo == aviso::ACCION => {
                             if x.dato == accion::SUSPENDER {
                                 self.bloquear_al_suspender();
+                                self.soltar_huella_al_dormir();
                             }
                             self.vaciar();
                         }
@@ -1925,7 +2028,15 @@ impl Atender for Estado {
                             }
                         }
                         // Lo que se escribiera en la consola al reanudar tapó el pedido.
-                        Ok(x) if x.tipo == aviso::REANUDADO => self.mostrar_bloqueo(),
+                        Ok(x) if x.tipo == aviso::REANUDADO => {
+                            // El lector tarda un poco en volver: se pide en un momento.
+                            if let Some(b) = &mut self.bloqueo {
+                                b.soltar_huella();
+                                b.sin_huella = false;
+                                b.huella_en = Some(Instante::ahora().mas(Duracion::desde_s(1)));
+                            }
+                            self.mostrar_bloqueo();
+                        }
                         Ok(_) => {}
                         Err(Error::DebeEsperar) => return,
                         Err(_) => break,
@@ -1963,6 +2074,7 @@ impl Atender for Estado {
             propio = propio.min(self.proxima_inactividad.plazo());
         }
         let propio = self.huella_entrada.as_ref().map_or(propio, |h| propio.min(h.proxima.plazo()));
+        let propio = self.bloqueo.as_ref().and_then(Bloqueo::plazo_huella).map_or(propio, |i| propio.min(i.plazo()));
         self.teclado.proximo_plazo().map_or(propio, |t| propio.min(t.plazo()))
     }
 
@@ -2005,5 +2117,6 @@ impl Atender for Estado {
                 self.soltar_huella();
             }
         }
+        self.mirar_huella_de_bloqueo(s);
     }
 }

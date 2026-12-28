@@ -254,6 +254,13 @@ pub mod operacion {
     /// `valor` = una marca de `CONECTAR`: cierra las conexiones que la llevan.
     /// No la puede pedir una conexión marcada.
     pub const REVOCAR: u32 = 43;
+    /// Adjunta una conexión con `archivos` para lo que los controladores
+    /// recuerdan de sus aparatos. Solo quien arrancó el servicio o a quien él
+    /// conectó.
+    pub const ALMACEN: u32 = 44;
+    /// Olvida los aparatos emparejados. Quien arrancó el servicio o una conexión
+    /// dada con marca (super sudo).
+    pub const OLVIDAR_EMPAREJADOS: u32 = 45;
 }
 
 /// En `CabeceraDatagramaIp::valor` al enviar: los 8 bits bajos son el límite de

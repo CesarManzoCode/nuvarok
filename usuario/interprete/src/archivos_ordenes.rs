@@ -116,6 +116,7 @@ impl Shell {
             "huella" => self.orden_huella(args, es),
             "wifi" => self.orden_wifi(args, es),
             "modem" => self.orden_modem(args, es),
+            "iphone" => self.orden_iphone(args, es),
             "camara" => self.orden_camara(args, es),
             "tv" => self.orden_tv(args, es),
             "entrada" => self.orden_entrada(args, es),

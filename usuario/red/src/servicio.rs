@@ -297,6 +297,8 @@ pub struct Conexion {
     pub canal: Canal,
     /// 0, o con lo que se le quita a quien la recibió (`REVOCAR`).
     pub marca: u32,
+    /// La de quien arrancó el servicio o una que él conectó.
+    pub principal: bool,
 }
 
 /// Por qué falla una operación.
@@ -381,6 +383,8 @@ pub struct Servicio {
     pub compartidos: Compartidos,
     /// Lo que pasó al buscar las Ethernet integradas.
     pub diario: Vec<String>,
+    /// Donde queda lo que un controlador recuerda de su aparato (`recuerdos.rs`).
+    pub almacen: Option<archivos::Cliente>,
 }
 
 pub(crate) fn cuerpo_de<T: administrador::Plano>(p: &PeticionCanal) -> Result<T, Fallo> {
@@ -462,10 +466,12 @@ impl Servicio {
             proximo_sondeo: ahora + PERIODO_SONDEO,
             compartidos: Compartidos::default(),
             diario: Vec::new(),
+            almacen: None,
         };
         s.secreto6 = s.tcp.azar.clave();
         s.agregar_conexion(canal, 0).map_err(|e| ("ObjetoEsperarAsincrono", e))?;
         s.clave_inicial = s.conexiones[0].clave;
+        s.conexiones[0].principal = true;
         // Las conexiones que el anfitrión le da de otros manejadores de su
         // proceso (por ejemplo `usb`) son clientes como cualquier otro.
         for propia in conexiones_propias {
@@ -506,7 +512,7 @@ impl Servicio {
         let clave = BASE_CONEXION + self.siguiente_conexion;
         self.puerto.observar(&canal, clave, senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL)?;
         self.siguiente_conexion += 1;
-        self.conexiones.push(Conexion { clave, canal, marca });
+        self.conexiones.push(Conexion { clave, canal, marca, principal: false });
         Ok(())
     }
 
@@ -660,6 +666,7 @@ impl Servicio {
         }
         i.medio = Medio::Integrada(c);
         i.anotar(format!("manejador arrancado: MAC {}", red::cliente::texto_mac(&i.mac)));
+        self.dar_recuerdo(idx);
         self.cambio_enlace(idx, enlace);
     }
 
@@ -1126,7 +1133,11 @@ impl Servicio {
         self.tcp_conexion_cerrada(clave);
     }
 
-    fn marca_de(&self, clave: u64) -> u32 {
+    pub(crate) fn es_principal(&self, clave: u64) -> bool {
+        self.conexiones.iter().any(|c| c.clave == clave && c.principal)
+    }
+
+    pub(crate) fn marca_de(&self, clave: u64) -> u32 {
         self.conexiones.iter().find(|c| c.clave == clave).map_or(0, |c| c.marca)
     }
 
@@ -1149,6 +1160,8 @@ impl Servicio {
             operacion::PING => self.op_ping(clave, id, &p),
             operacion::CONECTAR => self.op_conectar(clave, cabecera.valor, manijas),
             operacion::REVOCAR => self.op_revocar(clave, cabecera.valor),
+            operacion::ALMACEN => self.op_almacen(clave, manijas),
+            operacion::OLVIDAR_EMPAREJADOS => self.op_olvidar_emparejados(clave),
             operacion::DHCP => self.op_dhcp(cabecera.interfaz),
             operacion::METRICA => self.op_metrica(cabecera.interfaz, cabecera.valor),
             operacion::FIJAR => self.op_fijar(cabecera.interfaz, &p),
@@ -1552,6 +1565,11 @@ impl Servicio {
             suya => suya,
         };
         self.agregar_conexion(canal, marca)?;
+        if clave == self.clave_inicial
+            && let Some(c) = self.conexiones.last_mut()
+        {
+            c.principal = true;
+        }
         Ok(Some(Salida::default()))
     }
 

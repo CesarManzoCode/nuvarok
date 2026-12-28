@@ -295,6 +295,7 @@ pub const FMT_EXPANSION: u32 = 0x183f;
 pub const FMT_CONTROL: u32 = 0x1840;
 pub const FMT_BITS: u32 = 0x1841;
 pub const FMT_LIMITE: u32 = 0x1845;
+pub const FMT_MAP420: u32 = 0x1847;
 pub const DPG_CONTROL: u32 = 0x1854;
 pub const DPG_TAMANO: u32 = 0x1856;
 pub const DPG_ROJO: u32 = 0x1857;

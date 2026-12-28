@@ -436,6 +436,14 @@ impl Memorias {
         })
     }
 
+    /// Fija para DMA los primeros `largo` bytes (páginas enteras) de una memoria
+    /// ajena, sin ponerla en la GART, y da la dirección de bus de cada página.
+    pub fn fijar_ajena(&self, ajena: &Memoria, largo: u64, bus: &mut [u64]) -> R<Fijacion> {
+        let sistema = self.sistema.borrow();
+        let s = sistema.as_ref().ok_or_else(|| Falla::nueva("usar memoria ajena: la GART no está encendida"))?;
+        s.dominio.fijar(ajena, 0, largo, mapeo::LEER | mapeo::ESCRIBIR, 0, bus).con("DominioFijar(memoria ajena)")
+    }
+
     /// Pone al alcance de la gráfica memoria que ya existe: la de otra gráfica
     /// o la de un programa. `desde` y `largo` van en páginas enteras.
     pub fn importar(&self, ajena: &Memoria, desde: u64, largo: u64) -> R<BuferSistema> {
