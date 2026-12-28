@@ -2054,7 +2054,7 @@ impl ControladorVideo for Radeon {
         if let Some(estandar) = estandar.filter(|_| !pedido.codifica) {
             return self.abrir_video(cliente, pedido, estandar);
         }
-        if pedido.codifica && matches!(pedido.norma, Norma::H264 | Norma::H265) {
+        if pedido.codifica && matches!(pedido.norma, Norma::H264 | Norma::H265 | Norma::Av1) {
             return self.abrir_codificador(cliente, pedido);
         }
         if !self.hay_jpeg() {
