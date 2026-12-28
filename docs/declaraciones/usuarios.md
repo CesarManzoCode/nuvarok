@@ -247,8 +247,8 @@ Errores (`ErrorUsuarios`, con texto): `Credenciales`, `Esperar(ms)`,
 ## Lo que falta
 - La llave de las huellas está junto al archivo: solo protege si el volumen va cifrado.
 - La huella no se compiló ni se probó, ni con un lector.
-- La entrada con huella está en la consola ([sistema](sistema.md)); el escritorio no tiene
-  pantalla de bloqueo propia.
+- La entrada con huella y el desbloqueo con ella están en [sistema](sistema.md), que guarda
+  el bloqueo aunque lo pinte el escritorio.
 
 ## Se toca libremente
 - Los textos de los avisos, de los errores y de la pantalla.

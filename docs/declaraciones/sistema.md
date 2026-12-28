@@ -187,7 +187,16 @@ sin teclado ni ratón (de fábrica 0, nunca) y al suspender
 - a esa sesión no le da programas ni conexiones;
 - lo que escriba la consola se guarda sin mostrarse;
 - si el escritorio o el programa de la consola terminan, se atiende al abrir: no
-  vuelve la consola con la sesión abierta.
+  vuelve la consola con la sesión abierta;
+- si la cuenta activó entrar con huella, también abre su dedo (2026-12-28,
+  escrito, sin compilar ni probar). Es la entrada con huella de
+  [usuarios](usuarios.md) con el origen `consola`: los mismos intentos y
+  esperas que la contraseña, que sigue valiendo. La sesión que abre solo sirve
+  para comprobar y se cierra. La lectura va por una conexión propia; se cancela
+  al escribir la contraseña, al dormir y al abrir, y se pide al bloquear, al
+  fallar la contraseña, un segundo después de despertar y al teclear si ya no
+  había ninguna (venció o no coincidió). Sin haberla activado se pregunta una
+  vez por bloqueo (y con Esc) y no se dice nada.
 Sin instalación o sin [usuarios](usuarios.md) no hay contraseña y no se bloquea.
 
 Lo que falta: la inactividad no cuenta táctil ni mandos, y un programa que
