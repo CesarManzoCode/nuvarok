@@ -22,6 +22,8 @@ pub mod cmd {
     pub const FW_SCATTER: u8 = 0xee;
 }
 
+/// La cabecera de un evento de connac1: 16 bytes de descriptor y 12 propios.
+pub const CABECERA_EVENTO_1: usize = 28;
 /// La cabecera de un evento de connac2: 24 bytes de descriptor y 12 propios.
 pub const CABECERA_EVENTO: usize = 36;
 /// La dirección de parche con la que se usa `PATCH_START_REQ` (además de 0x900000).
@@ -50,15 +52,18 @@ pub enum Orden {
 /// En qué difiere la cabecera de la orden según la generación.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Generacion {
+    /// MT7615, MT7663 y MT7611.
+    Connac1,
     Connac2,
     Connac3,
 }
 
 impl Generacion {
-    /// Los bytes de un evento antes de su cuerpo: el descriptor (24 u 32) y los
-    /// 12 propios.
+    /// Los bytes de un evento antes de su cuerpo: el descriptor (16, 24 o 32) y
+    /// los 12 propios.
     pub fn cabecera_evento(self) -> usize {
         match self {
+            Generacion::Connac1 => CABECERA_EVENTO_1,
             Generacion::Connac2 => CABECERA_EVENTO,
             Generacion::Connac3 => CABECERA_EVENTO + 8,
         }
@@ -67,17 +72,29 @@ impl Generacion {
 
 /// Arma el mensaje completo de una orden.
 pub fn armar(generacion: Generacion, orden: Orden, secuencia: u8, cuerpo: &[u8]) -> Vec<u8> {
-    // Los trozos de firmware van crudos.
-    if orden == Orden::Simple(cmd::FW_SCATTER) {
+    // Los trozos de firmware van crudos, salvo en connac1.
+    let descarga = orden == Orden::Simple(cmd::FW_SCATTER);
+    if descarga && generacion != Generacion::Connac1 {
         return cuerpo.to_vec();
     }
     let uni = matches!(orden, Orden::Uni(_) | Orden::UniConsulta(_));
     let cabecera = if uni { 48 } else { 64 };
     let total = cabecera + cuerpo.len();
     let mut e = Escritor::nuevo();
-    // TXD: largo, tipo «orden» y cola de recepción del MCU.
-    e.le32((total as u32 & 0xffff) | 2 << 23 | 0x20 << 25);
+    // La cola de recepción del MCU; en connac1 la de descarga es otra.
+    let cola: u32 = match generacion {
+        Generacion::Connac1 if descarga => 0x1e,
+        Generacion::Connac1 => 0,
+        _ => 0x20,
+    };
+    // TXD: largo, tipo «orden» y cola.
     e.le32(match generacion {
+        Generacion::Connac1 => (total as u32 & 0xffff) | 1 << 31 | cola << 26,
+        _ => (total as u32 & 0xffff) | 2 << 23 | cola << 25,
+    });
+    e.le32(match generacion {
+        // Formato largo, cabecera «orden» y el tipo de paquete (orden o firmware).
+        Generacion::Connac1 => 1 << 15 | 1 << 13 | if descarga { 3 } else { 2 } << 24,
         // Formato largo y cabecera «orden».
         Generacion::Connac2 => 1 << 31 | 1 << 16,
         Generacion::Connac3 => 1 << 14,
@@ -105,8 +122,8 @@ pub fn armar(generacion: Generacion, orden: Orden, secuencia: u8, cuerpo: &[u8])
                 Orden::Uni(_) | Orden::UniConsulta(_) => (0, 0, false, false),
             };
             let fijar = if !con_marca { 3 } else if consulta { 0 } else { 1 };
-            // pq_id: puerto del MCU, cola 0.
-            e.le16(1 << 15 | 0x20 << 10);
+            // pq_id: puerto del MCU y cola.
+            e.le16(1 << 15 | (cola as u16) << 10);
             e.u8(cid).u8(0xa0).u8(fijar).u8(secuencia);
             e.u8(0).u8(ext).u8(0).u8(u8::from(ext != 0));
             e.ceros(20);
@@ -137,10 +154,12 @@ pub struct Evento {
 
 pub fn leer_evento(generacion: Generacion, paquete: &[u8]) -> Option<Evento> {
     let cuerpo = generacion.cabecera_evento();
+    // En connac1 no hay byte de opción.
+    let opcion = if generacion == Generacion::Connac1 { 0 } else { bytes::byte(paquete, cuerpo - 6)? };
     Some(Evento {
         eid: bytes::byte(paquete, cuerpo - 8)?,
         secuencia: bytes::byte(paquete, cuerpo - 7)?,
-        opcion: bytes::byte(paquete, cuerpo - 6)?,
+        opcion,
         ext: bytes::byte(paquete, cuerpo - 4).unwrap_or(0),
     })
 }
@@ -189,6 +208,12 @@ impl Mcu {
     pub fn mandar(&mut self, t: &mut dyn Mensajero, orden: Orden, cuerpo: &[u8]) -> Result<(), Fallo> {
         let s = self.siguiente();
         t.mandar_mcu(armar(self.generacion, orden, s, cuerpo), false)
+    }
+
+    /// Un trozo de firmware, por la cola de descarga.
+    pub fn trozo(&mut self, t: &mut dyn Mensajero, datos: &[u8]) -> Result<(), Fallo> {
+        let s = self.siguiente();
+        t.mandar_mcu(armar(self.generacion, Orden::Simple(cmd::FW_SCATTER), s, datos), true)
     }
 
     /// Manda y devuelve el evento que contesta, entero.
@@ -253,8 +278,7 @@ impl Mcu {
 
     fn repartir(&mut self, t: &mut dyn Mensajero, datos: &[u8], trozo: usize) -> Result<(), Fallo> {
         for parte in datos.chunks(trozo.max(4)) {
-            let s = self.siguiente();
-            t.mandar_mcu(armar(self.generacion, Orden::Simple(cmd::FW_SCATTER), s, parte), true)?;
+            self.trozo(t, parte)?;
         }
         Ok(())
     }
