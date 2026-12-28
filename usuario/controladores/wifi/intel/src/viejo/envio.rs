@@ -181,8 +181,8 @@ impl Chip {
         if c.datos() && c.tid.is_some() {
             return match (acceso_de(usize::from(tid.min(7))), fina) {
                 (Acceso::Normal, true) => 1,
-                (Acceso::Video2, true) => 2,
-                (Acceso::Video2, false) | (Acceso::Voz, _) => 3,
+                (Acceso::Video, true) => 2,
+                (Acceso::Video, false) | (Acceso::Voz, _) => 3,
                 _ => 0,
             };
         }
