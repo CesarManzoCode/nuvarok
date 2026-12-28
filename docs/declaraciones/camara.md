@@ -100,10 +100,9 @@ cierra lo suyo igual y el gestor lo reintenta.
   Va en el procesador; a resoluciones grandes puede no alcanzar los cuadros del modo.
 - Televisión: se leen programas y nombres; no la guía (EIT), ni teletexto, subtítulos o
   descifrado. Quien quiera esos datos pide sus PID.
-- La cámara de los portátiles AMD con ISP4 no tiene módulo: ese procesador de imagen no es
-  un aparato PCI aparte sino parte de la gráfica, que le da la memoria, le carga el firmware
-  por el procesador de seguridad y lo enciende. Hace falta que el controlador de video de AMD
-  lo ofrezca como aparato.
+- La cámara de los portátiles AMD con ISP4: su módulo está escrito
+  ([ctl-camara-isp4](ctl-camara-isp4.md)), pero el controlador de video de AMD no le ofrece
+  todavía el ISP (`PuertaIsp`).
 - Nombres DVB en otras tablas de caracteres que Latin-1 y UTF-8 salen aproximados.
 
 ## Se toca libremente
