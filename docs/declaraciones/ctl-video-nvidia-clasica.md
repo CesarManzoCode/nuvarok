@@ -49,6 +49,21 @@ usa el firmware firmado de `nvidia/<chip>/`; lo demás funciona sin él.
 `motores` (motor de gráficos), `energia` (calor y arranque), `relojes` y
 `controlador_video` (lo que ve el servicio).
 
+### Lo que se le fija
+- **Ventilador** (ciclo fijo o curva; [I-133](../investigacion/externa/I-133.md)): solo donde la placa tiene línea con PWM que el módulo
+  maneja, el VBIOS trae su tabla (de ella salen el ciclo mínimo y máximo que se admiten: fuera
+  se rechaza) y el ventilador lo puede llevar el módulo: antes de Maxwell 2 siempre; desde
+  Maxwell 2 solo después de que lo tomó del PMU (al encender el motor de gráficos). En el
+  crítico se suelta lo fijado y se avisa; pasado el umbral de calor va al 100 % por encima de
+  lo fijado. Al dormir y al reiniciar la gráfica se olvida (lo vuelve a poner el servicio).
+- **Guardia** (`energia/guardia`): desde que se fija, si el módulo pasa 3 s sin atender, se
+  suelta o muere por un pánico, el ventilador queda como estaba antes de tocarlo (antes de
+  Maxwell 2) o al 100 % (donde ya no lo cuida el PMU). Tras un silencio se vuelve a poner.
+- **Topes del reloj de GPC** (Kepler y Maxwell 1): entre el menor y el mayor escalón que cabe
+  en el reloj de base y en la tensión. Solo se pide un reloj quieto (no sigue la carga), así
+  que los topes mueven el del perfil al escalón más cercano que quepa; `Automatico` se queda
+  en el del arranque si cabe. Pedir todo el rango los quita. En crítico se ignoran.
+
 ### Arranque
 - Lee el VBIOS de la PROM de la placa o de la copia que dejó el firmware.
 - Si la placa no está en marcha (secundaria sin arrancar, o tras dormir) corre sus
@@ -163,7 +178,8 @@ editan a mano.
 - El arranque seguro deja sin su programa al PMU (al cargar en Maxwell 2 y GP100, al
   descargar en los demás) y desde ahí el ventilador depende del módulo: hay que mirar
   temperatura y ventilador la primera vez que se use el motor en una placa así. Si el
-  servicio muere, el ventilador se queda como estaba y solo queda la protección del chip.
+  servicio muere sin que nadie haya fijado el ventilador (no hay guardia), se queda como
+  estaba y solo queda la protección del chip.
 - Que desde Maxwell 2 el PWM del ventilador obedezca fuera del firmware no está
   confirmado: se comprueba leyendo lo escrito y, si no, no se enciende el motor.
 - El reloj de GPC desde Maxwell 2 se lee con los registros de Fermi en adelante, sin
@@ -204,4 +220,7 @@ compartida, mirado píxel por píxel, más el rechazo de memoria ajena (`Dibujo`
 | Mostrar memoria de otra gráfica | `importar`: `NoSoportado` |
 | Volver a la imagen del firmware si no está en los primeros 64 MiB de la VRAM o usa máscaras propias | `restaurar` usa la imagen leída del motor (EVO) o dice que no sabe dónde está |
 | Cambiar de estado solo según la carga, y apagar relojes de motores sin uso | El perfil lo elige quien usa la máquina |
+| Límite de consumo y lectura del consumo: no hay fuente pública de cómo lo hace valer el firmware | `limite_potencia` y `fijar_limite_potencia`: `NoSoportado` |
+| Topes al reloj de la memoria, y a cualquier reloj desde Maxwell 2 | `rango_reloj` y `fijar_reloj`: `NoSoportado` |
+| Fijar el ventilador desde Maxwell 2 mientras lo lleva el PMU, o sin tabla de ventilador en el VBIOS | `fijar_ventilador`: `NoSoportado` con su porqué |
 | Ventiladores de un controlador externo por I²C | No se tocan |

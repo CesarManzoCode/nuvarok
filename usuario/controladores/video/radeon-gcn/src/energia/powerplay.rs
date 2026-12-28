@@ -76,9 +76,20 @@ pub struct Tablas {
     pub limites: Limites,
     pub curva: Option<Curva>,
     pub sin_ventilador: bool,
+    /// `ucType` del controlador térmico; 0 si no lo declara.
+    pub controlador_termico: u8,
 }
 
+/// Los `ATOM_PP_THERMALCONTROLLER_*` que son el sensor del propio chip, que
+/// mueve el ventilador por `CG_FDO` (los demás son otro integrado).
+const INTERNOS: [u8; 10] = [7, 8, 12, 15, 16, 18, 20, 21, 22, 23];
+
 impl Tablas {
+    /// El ventilador lo mueve el propio chip.
+    pub fn ventilador_propio(&self) -> bool {
+        !self.sin_ventilador && INTERNOS.contains(&self.controlador_termico)
+    }
+
     /// El reloj y voltaje con que arranca la placa.
     pub fn arranque(&self) -> Option<Nivel> {
         self.estados
@@ -212,8 +223,11 @@ fn leer_pplib(l: &Lector<'_>, chip: Chip, formato: u8) -> Result<Tablas, Fallo> 
     let en_estados = usize::from(l.u16(9)?);
     let en_relojes = usize::from(l.u16(11)?);
     let en_clases = usize::from(l.u16(13)?);
-    let mut tablas =
-        Tablas { sin_ventilador: l.u8(28)? & 0x80 != 0, ..Tablas::default() };
+    let mut tablas = Tablas {
+        sin_ventilador: l.u8(28)? & 0x80 != 0,
+        controlador_termico: l.u8(25)?,
+        ..Tablas::default()
+    };
 
     // Carrizo y Stoney dan índices a la tabla de dependencia; Sea Islands
     // saca de ella el voltaje.
@@ -342,6 +356,7 @@ fn leer_tonga(l: &Lector<'_>) -> Result<Tablas, Fallo> {
     let controlador = usize::from(l.u16(39)?);
     if controlador != 0 {
         tablas.sin_ventilador = l.u8(controlador + 4)? & 0x80 != 0;
+        tablas.controlador_termico = l.u8(controlador + 1)?;
     }
     let potencia = usize::from(l.u16(57)?);
     if potencia != 0 {

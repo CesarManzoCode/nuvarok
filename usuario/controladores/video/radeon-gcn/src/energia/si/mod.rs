@@ -269,6 +269,8 @@ pub struct RepartoSi {
     direcciones: Direcciones,
     bajo: Vec<u8>,
     alto: Vec<u8>,
+    /// El reloj de motor de cada nivel, en decenas de kHz.
+    pub motor: Vec<u32>,
     /// Con qué memoria está el estado puesto.
     alta: Cell<bool>,
     limites: Cell<(u32, u32)>,
@@ -376,6 +378,7 @@ impl RepartoSi {
             maximo: u32::try_from(armada.niveles.saturating_sub(1)).unwrap_or(0),
             direcciones,
             reparte_memoria: armada.mc.is_some(),
+            motor: armada.motor,
             bajo: armada.bajo,
             alto: armada.alto,
             alta: Cell::new(false),
@@ -427,6 +430,10 @@ impl RepartoSi {
         mmio.cambiar(SCLK_PWRMGT_CNTL, 1, 0);
         mmio.cambiar(GENERAL_PWRMGT, 0, 1);
         self.poner_estado(false, mmio)
+    }
+
+    pub fn reparte_memoria(&self) -> bool {
+        self.reparte_memoria
     }
 
     /// Le dice al SMC que el enlace quedó con otra anchura.
