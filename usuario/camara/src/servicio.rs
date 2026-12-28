@@ -784,6 +784,9 @@ impl Servicio {
             }
             operacion::CONFIGURAR => {
                 dueno()?;
+                if self.marca_de(conexion) != 0 {
+                    return Err(Negado::nuevo(Error::SinDerechos, "eso es del sistema"));
+                }
                 let mut reglas = Vec::new();
                 for linea in protocolo::texto_de(cuerpo).lines() {
                     let mut partes = linea.splitn(3, '\t');
