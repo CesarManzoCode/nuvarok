@@ -191,9 +191,9 @@ Textos, plazos, y agregar versiones de bloques.
     plataforma PCIe, las luces por nivel, el aviso de reloj bajo ni el tacómetro, y una tabla con
     tensiones virtuales (identificadores desde 0xff01) falla. En Vega 20 se respeta la temperatura
     objetivo del ventilador que dice el BIOS.
-  - BACO y BOCO: nada del módulo los pide solo. Apagar una gráfica sin uso la deja en D3, donde la
-    plataforma puede cortarle la corriente y al volver la enciende su BIOS; entrar en BACO o mandar la
-    preparación de descarga al soltarla queda sin hacer porque no está confirmado que el módulo la
+  - BACO y BOCO: el módulo no los usa solo para ahorrar. Están los mensajes en `smu/tarjeta.rs`, pero
+    una gráfica apagada por el servicio queda en D3 con alimentación (ver [video](video.md)): entrar en
+    BACO o preparar la descarga al soltarla queda sin hacer porque no está confirmado que el módulo la
     levante después sin corte de corriente.
   - GFXOFF en las tarjetas queda negado: permitirlo cuando no trabajan pide negarlo antes de cada acceso
     a los registros gráficos.
