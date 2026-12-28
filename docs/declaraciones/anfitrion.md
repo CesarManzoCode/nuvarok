@@ -52,7 +52,7 @@ controlador y los otros recibían `Ocupado` ([E-045](../errores/E-045.md)).
   solo con un aparato suyo, como [camara](camara.md), o además cuando un cliente le habla, como `impresion` y
   `buses`),
   los `recursos` de más que pide (el video: `pantalla`, `memoria-fisica` y `puertos-video`; `disco`: `puertos-disco`; `buses`: `puertos` y
-  `memoria-chipset`; en un mismo proceso se reparten por su nombre, que no se repite), qué
+  `memoria-chipset`; `camara`: el ACPI `equipo-camara`, para leer el SMBIOS; en un mismo proceso se reparten por su nombre, que no se repite), qué
   `archivos` usa (el video: su microcódigo `gpu-*.bin`), `cliente_de` (el
   nombre del canal de servicio de otro manejador del que este es cliente:
   `usb` lo es de `red`, para registrar las interfaces RNDIS, y `wifi` también, para ofrecer

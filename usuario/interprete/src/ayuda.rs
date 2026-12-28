@@ -141,8 +141,8 @@ pub static ORDENES: &[Ficha] = &[
         ["cámara", "camaras"],
         "equipo",
         "cámaras: verlas, tomar fotos, ajustar controles y decidir qué programa las usa",
-        "camara [lista] | informe | controles [n] | control <n> <nombre> <valor> | foto [n] [archivo.bmp]\n     camara permisos | pedidos | permitir|negar|preguntar|olvidar <programa>|--todos [camara|tv]",
-        ["camara", "camara foto ~/yo.bmp", "camara control 1 brillo 140", "camara negar linux:zoom"]
+        "camara [lista] | informe | controles [n] | control <n> <nombre> <valor> | foto [n] [archivo.bmp|.jpg]\n     super-sudo camara permisos | pedidos | permitir|negar|preguntar|olvidar <programa>|--todos [camara|tv]",
+        ["camara", "camara foto ~/yo.bmp", "camara control 1 brillo 140", "super-sudo camara negar linux:zoom"]
     ),
     ficha!(
         "tv",

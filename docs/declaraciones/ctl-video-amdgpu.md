@@ -28,7 +28,8 @@ máquina de César). Sus partes: [video-pantalla](video-pantalla.md),
 ### Orden del código (`src/`)
 Por bloque de hardware y versión: `dcn/v2_1` (pantalla), `gfx/v9` (gráficos, cómputo, 2D y
 dibujo), `gmc/v9` (memoria), `sdma/v4` (copias), `psp/v12`, `smu/v12`, `ih/v4`. Común a
-todas: `base` (aparato, tabla de descubrimiento, BIOS, memoria), `atom` y `gpu` (anillos,
+todas: `base` (aparato, tabla de descubrimiento, BIOS, memoria), la biblioteca
+[video-atom](video-atom.md) y `gpu` (anillos,
 paquetes, sucesos). `arranque` los pone en marcha y `controlador_video` los presenta como
 `ControladorVideo`.
 

@@ -18,11 +18,12 @@ use controlador::familias::camara::{Camara, Consulta, Control, Suceso};
 use controlador::gestor::{ANCHO, Ajustes, Cambio, Clave, Gestor, Politica};
 use controlador::remoto::gpio::PorAdministrador;
 use controlador::remoto::{Escritor, Lector, acpi::FuenteGpio, acpi::SinGpio};
+use controlador::smbios::Equipo as Placa;
 use nv::canal::{Buzon, ManijaRecibida};
 use nv::energia::{self, Oyente, REANUDADO, SUSPENDIENDO};
 use nv::interfaz::{Paquete, TipoObjeto, derechos, modo_espera, senales};
 use nv::tiempo::monotonico;
-use nv::{Canal, Error, Manija, Puerto, eprintln};
+use nv::{Canal, Error, Manija, Puerto, Recurso, eprintln};
 
 use crate::camaras::{Aviso, Camaras, Equipo, Negado};
 use crate::permisos::{self, Clase, Decision, Permisos};
@@ -62,6 +63,8 @@ struct Conexion {
     programa: String,
     /// Puede abrir conexiones para programas suyos (`linux` para los de Linux).
     delegada: bool,
+    /// Con la que se le quita a quien la recibió (`REVOCAR`); 0: con nada.
+    marca: u32,
 }
 
 /// Dónde se guardan las reglas.
@@ -133,7 +136,21 @@ struct Servicio {
 
 /// Corre el servicio en el hilo que lo llama. `canal` es la conexión del dueño.
 /// Solo vuelve si no puede seguir.
-pub fn servir(canal: Canal, administrador: Canal, catalogo: Arc<Catalogo>) -> i64 {
+/// La placa según SMBIOS; el recurso se suelta al leerla.
+fn leer_placa(recurso: Option<Recurso>) -> Placa {
+    let Some(recurso) = recurso else { return Placa::default() };
+    match recurso.smbios() {
+        Ok(tabla) => controlador::smbios::leer(&tabla),
+        // Sin SMBIOS 3 en este equipo.
+        Err(Error::NoEncontrado) => Placa::default(),
+        Err(e) => {
+            eprintln!("camara: no se pudo leer el SMBIOS: {} ({:?}); el cableado que depende de la placa no se aplica", e.nombre(), e);
+            Placa::default()
+        }
+    }
+}
+
+pub fn servir(canal: Canal, administrador: Canal, catalogo: Arc<Catalogo>, equipo: Option<Recurso>) -> i64 {
     let puerto = match Puerto::crear() {
         Ok(p) => p,
         Err(e) => {
@@ -172,7 +189,7 @@ pub fn servir(canal: Canal, administrador: Canal, catalogo: Arc<Catalogo>) -> i6
         energia,
         gestor,
         equipos: Vec::new(),
-        camaras: Camaras::default(),
+        camaras: Camaras { placa: leer_placa(equipo), ..Camaras::default() },
         tv: Television::default(),
         conexiones: Vec::new(),
         suscriptores: Vec::new(),
@@ -183,7 +200,7 @@ pub fn servir(canal: Canal, administrador: Canal, catalogo: Arc<Catalogo>) -> i6
         notas: VecDeque::new(),
         dormido: (Vec::new(), Vec::new()),
     };
-    if let Err(e) = s.conectar(canal, String::new(), false) {
+    if let Err(e) = s.conectar(canal, String::new(), false, 0) {
         eprintln!("camara: no se pudo observar su canal: {} ({:?})", e.nombre(), e);
         return -(e as i64);
     }
@@ -201,7 +218,7 @@ fn oyente(puerto: &Puerto) -> Option<Oyente> {
 }
 
 impl Servicio {
-    fn conectar(&mut self, canal: Canal, programa: String, delegada: bool) -> Result<(), Error> {
+    fn conectar(&mut self, canal: Canal, programa: String, delegada: bool, marca: u32) -> Result<(), Error> {
         if self.conexiones.len() >= MAX_CONEXIONES {
             return Err(Error::SinRecursos);
         }
@@ -209,7 +226,7 @@ impl Servicio {
         self.puerto.observar(&canal, clave, senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL)?;
         // Nunca llegan a las claves del gestor.
         self.siguiente = self.siguiente.wrapping_add(1).clamp(CONEXIONES, BASE_GESTOR - 1);
-        self.conexiones.push(Conexion { clave, canal, programa, delegada });
+        self.conexiones.push(Conexion { clave, canal, programa, delegada, marca });
         Ok(())
     }
 
@@ -289,8 +306,11 @@ impl Servicio {
                     let cambios = self.gestor.adoptar(&n, &nombre);
                     self.aplicar(cambios);
                 }
-                Cambio::Arrancado { id, controlador, notas } => {
+                Cambio::Arrancado { id, mut controlador, notas } => {
                     let nombre = format!("camara{}", id);
+                    if let Some(p) = controlador.como_energia() {
+                        p.equipo(&self.camaras.placa);
+                    }
                     if !notas.is_empty() {
                         self.anotar(format!("{} arrancó mientras el sistema dormía: {}", nombre, notas.join("; ")));
                     }
@@ -426,18 +446,17 @@ impl Servicio {
                     self.preguntado.push((String::from(programa), clase));
                 }
                 let m = mensaje(suceso::PEDIDO_PERMISO, 0, u64::from(clase.numero()), 0, 0, programa.as_bytes());
-                if self.publicar(&m, true) {
-                    Err(Negado::nuevo(Error::DebeEsperar, "se le preguntó al dueño"))
-                } else {
-                    Err(Negado::nuevo(
-                        Error::SinDerechos,
-                        format!(
-                            "hay que preguntarle al dueño si «{}» puede usar {}: se contesta con «camara permitir» o «camara negar»",
-                            programa,
-                            clase.nombre()
-                        ),
-                    ))
-                }
+                // Con quién lo conteste mirando, se puede esperar la respuesta.
+                let error = if self.publicar(&m, true) { Error::DebeEsperar } else { Error::SinDerechos };
+                Err(Negado::nuevo(
+                    error,
+                    format!(
+                        "{}{programa}» puede usar {}: «super-sudo camara permitir {programa} {}» lo deja dicho",
+                        permisos::PREGUNTA,
+                        clase.nombre(),
+                        clase.palabra()
+                    ),
+                ))
             }
         }
     }
@@ -502,6 +521,10 @@ impl Servicio {
     }
 
     // --- Clientes -------------------------------------------------------------------------------
+
+    fn marca_de(&self, clave: u64) -> u32 {
+        self.conexiones.iter().find(|c| c.clave == clave).map_or(0, |c| c.marca)
+    }
 
     fn cerrar_conexion(&mut self, clave: u64) {
         let _ = self.puerto.cancelar_espera(clave);
@@ -655,7 +678,7 @@ impl Servicio {
             operacion::FOTO => {
                 self.permitir(programa, Clase::Camara)?;
                 let pedido = protocolo::leer_pedido(&mut l)?;
-                self.camaras.foto(&mut self.equipos, conexion, programa, id, &pedido, canal()?)?;
+                self.camaras.foto(&mut self.equipos, conexion, programa, id, &pedido, canal()?, avisos)?;
                 Respuesta::default()
             }
             operacion::FRONTALES => {
@@ -717,27 +740,53 @@ impl Servicio {
                 // puede hacerse pasar por el dueño ni por otro.
                 let nombre = if delegada { format!("{}:{}", programa, pedido) } else { pedido };
                 let canal = canal()?;
-                self.conectar(canal, nombre, false).map_err(|e| Negado::nuevo(e, "no se pudo abrir la conexión"))?;
+                // La marca de quien la pide no se puede soltar.
+                let marca = match self.marca_de(conexion) {
+                    0 => pequeno()?,
+                    m => m,
+                };
+                self.conectar(canal, nombre, false, marca).map_err(|e| Negado::nuevo(e, "no se pudo abrir la conexión"))?;
+                Respuesta::default()
+            }
+            operacion::REVOCAR => {
+                dueno()?;
+                let marca = pequeno()?;
+                if self.marca_de(conexion) != 0 || marca == 0 {
+                    return Err(Negado::nuevo(Error::SinDerechos, "eso es del sistema"));
+                }
+                let suyas: Vec<u64> = self.conexiones.iter().filter(|c| c.marca == marca).map(|c| c.clave).collect();
+                for clave in suyas {
+                    self.cerrar_conexion(clave);
+                }
                 Respuesta::default()
             }
             operacion::DELEGAR => {
                 dueno()?;
+                if self.marca_de(conexion) != 0 {
+                    return Err(Negado::nuevo(Error::SinDerechos, "eso es del sistema"));
+                }
                 let nombre = protocolo::texto_de(cuerpo);
                 if nombre.is_empty() || !permisos::nombre_valido(&nombre) {
                     return Err(mal());
                 }
                 let canal = canal()?;
-                self.conectar(canal, nombre, true).map_err(|e| Negado::nuevo(e, "no se pudo abrir la conexión"))?;
+                self.conectar(canal, nombre, true, 0).map_err(|e| Negado::nuevo(e, "no se pudo abrir la conexión"))?;
                 Respuesta::default()
             }
             operacion::ALMACEN => {
                 dueno()?;
+                if self.marca_de(conexion) != 0 {
+                    return Err(Negado::nuevo(Error::SinDerechos, "eso es del sistema"));
+                }
                 let canal = canal()?;
                 self.usar_almacen(Archivos::nuevo(canal))?;
                 Respuesta::default()
             }
             operacion::CONFIGURAR => {
                 dueno()?;
+                if self.marca_de(conexion) != 0 {
+                    return Err(Negado::nuevo(Error::SinDerechos, "eso es del sistema"));
+                }
                 let mut reglas = Vec::new();
                 for linea in protocolo::texto_de(cuerpo).lines() {
                     let mut partes = linea.splitn(3, '\t');

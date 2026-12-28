@@ -5,7 +5,7 @@
 use controlador::familias::camara::OrdenBayer;
 
 use crate::tablas::*;
-use crate::{Campo, Curva, Ganancia, Modelo, Modo, Paginas, Tabla};
+use crate::{Campo, Curva, Ganancia, Modelo, Modo, Paginas, Propio, Tabla};
 
 const TRANSMITIR: Tabla = &[(0x0100, 0x01)];
 const PARAR: Tabla = &[(0x0100, 0x00)];
@@ -15,11 +15,15 @@ const fn campo(registro: u16, bytes: u8, corrimiento: u8) -> Campo {
 }
 
 const fn lineal(registro: u16, uno: u32, minimo: u32, maximo: u32) -> Option<Ganancia> {
-    Some(Ganancia { campo: campo(registro, 2, 0), curva: Curva::Lineal(uno), minimo, maximo })
+    ganancia(registro, 0, &[], Curva::Lineal(uno), minimo, maximo)
 }
 
 const fn inversa(base: u32, maximo: u32) -> Option<Ganancia> {
-    Some(Ganancia { campo: campo(0x0204, 2, 0), curva: Curva::Inversa(base), minimo: 0, maximo })
+    ganancia(0x0204, 0, &[], Curva::Inversa(base), 0, maximo)
+}
+
+const fn ganancia(registro: u16, corrimiento: u8, otros: &'static [u16], curva: Curva, minimo: u32, maximo: u32) -> Option<Ganancia> {
+    Some(Ganancia { campo: campo(registro, 2, corrimiento), otros, curva, minimo, maximo })
 }
 
 const fn modo(
@@ -54,6 +58,7 @@ static OV2740: Modelo = Modelo {
     margen: 8,
     minima: 4,
     paginas: None,
+    propio: None,
 };
 
 // ----- OV5693 -----
@@ -87,6 +92,7 @@ static OV5693: Modelo = Modelo {
     margen: 8,
     minima: 1,
     paginas: None,
+    propio: None,
 };
 
 // ----- OV8865 -----
@@ -167,6 +173,7 @@ static OV8865: Modelo = Modelo {
     margen: 8,
     minima: 2,
     paginas: None,
+    propio: None,
 };
 
 // ----- OV13858 -----
@@ -191,6 +198,7 @@ static OV13858: Modelo = Modelo {
     margen: 8,
     minima: 4,
     paginas: None,
+    propio: None,
 };
 
 // ----- OV5670 -----
@@ -218,6 +226,7 @@ static OV5670: Modelo = Modelo {
     margen: 8,
     minima: 4,
     paginas: None,
+    propio: None,
 };
 
 // ----- OV5675 -----
@@ -242,6 +251,7 @@ static OV5675: Modelo = Modelo {
     margen: 4,
     minima: 4,
     paginas: None,
+    propio: None,
 };
 
 // ----- OV9734 -----
@@ -263,6 +273,7 @@ static OV9734: Modelo = Modelo {
     margen: 4,
     minima: 4,
     paginas: None,
+    propio: None,
 };
 
 // ----- OV01A10 y su gemelo sin color, OV01A1B -----
@@ -295,6 +306,7 @@ const fn ov01a10(nombre: &'static str, hids: &'static [&'static str], orden: Ord
         margen: 8,
         minima: 4,
         paginas: None,
+        propio: None,
     }
 }
 
@@ -325,11 +337,12 @@ static OV02C10: Modelo = Modelo {
     transmitir: TRANSMITIR,
     parar: PARAR,
     exposicion: campo(0x3501, 2, 0),
-    ganancia: Some(Ganancia { campo: campo(0x3508, 2, 4), curva: Curva::Lineal(16), minimo: 16, maximo: 248 }),
+    ganancia: ganancia(0x3508, 4, &[], Curva::Lineal(16), 16, 248),
     vts: campo(0x380e, 2, 0),
     margen: 8,
     minima: 4,
     paginas: None,
+    propio: None,
 };
 
 // ----- OV02E10 -----
@@ -346,11 +359,12 @@ static OV02E10: Modelo = Modelo {
     transmitir: &[(0xfd, 0x00), (0xa0, 0x01), (0xfd, 0x01), (0x01, 0x02)],
     parar: &[(0xfd, 0x00), (0xa0, 0x00), (0xfd, 0x01), (0x01, 0x02)],
     exposicion: campo(0x03, 2, 0),
-    ganancia: Some(Ganancia { campo: campo(0x24, 1, 0), curva: Curva::Lineal(16), minimo: 16, maximo: 248 }),
+    ganancia: Some(Ganancia { campo: campo(0x24, 1, 0), otros: &[], curva: Curva::Lineal(16), minimo: 16, maximo: 248 }),
     vts: campo(0x35, 2, 0),
     margen: 2,
     minima: 1,
     paginas: Some(Paginas { registro: 0xfd, control: 1, retener: 0xe7 }),
+    propio: None,
 };
 
 // ----- OV08X40 -----
@@ -369,11 +383,50 @@ static OV08X40: Modelo = Modelo {
     transmitir: TRANSMITIR,
     parar: PARAR,
     exposicion: campo(0x3500, 3, 0),
-    ganancia: Some(Ganancia { campo: campo(0x3508, 2, 1), curva: Curva::Lineal(128), minimo: 128, maximo: 0x07c0 }),
+    ganancia: ganancia(0x3508, 1, &[], Curva::Lineal(128), 128, 0x07c0),
     vts: campo(0x380e, 2, 0),
     margen: 8,
     minima: 4,
     paginas: None,
+    propio: None,
+};
+
+// ----- OV08D10 -----
+
+static OV08D10_PROPIO: Propio = Propio {
+    // Reinicio por programa.
+    secuencia: &[(0xfd, 0x00, 0), (0x20, 0x0e, 3_000), (0x20, 0x0b, 0)],
+    un_byte: true,
+    cuadro_en_blanco: true,
+    exposicion: Some((0x37, 66 * 36_000)),
+    confirma_despues: true,
+};
+
+const OV08D10_MODOS: &[Modo] = &[
+    modo(3280, 2460, 2, 720_000_000, 1840, 2504, 144_000_000, &[ov08d10::ENLACE_720, ov08d10::M3280]),
+    modo(3264, 2448, 2, 720_000_000, 1840, 2504, 144_000_000, &[ov08d10::ENLACE_720, ov08d10::M3264]),
+    modo(1632, 1224, 2, 360_000_000, 1912, 3736, 144_000_000, &[ov08d10::ENLACE_360, ov08d10::M1632]),
+];
+
+static OV08D10: Modelo = Modelo {
+    nombre: "OV08D10",
+    hids: &["OVTI08D1"],
+    direccion: 1,
+    valor: 1,
+    orden: OrdenBayer::Bggr,
+    identidad: (0x00, 2, 0x5608),
+    reinicio: None,
+    modos: OV08D10_MODOS,
+    transmitir: &[(0xfd, 0x00), (0xa0, 0x01), (0xfd, 0x01)],
+    parar: &[(0xfd, 0x00), (0xa0, 0x00), (0xfd, 0x01)],
+    exposicion: campo(0x02, 3, 0),
+    // El registro lleva la ganancia en dieciseisavos.
+    ganancia: Some(Ganancia { campo: campo(0x24, 1, 0), otros: &[], curva: Curva::Lineal(16), minimo: 16, maximo: 255 }),
+    vts: campo(0x05, 2, 0),
+    margen: 6,
+    minima: 6,
+    paginas: Some(Paginas { registro: 0xfd, control: 1, retener: 0x01 }),
+    propio: Some(&OV08D10_PROPIO),
 };
 
 // ----- OV7251 (infrarrojo) -----
@@ -401,12 +454,13 @@ static OV7251: Modelo = Modelo {
     margen: 20,
     minima: 1,
     paginas: None,
+    propio: None,
 };
 
 // ----- OV2680 -----
 
-/// El multiplicador del PLL (69) y la ganancia de fábrica (250), que no se
-/// cambia: su escala no está documentada.
+/// El multiplicador del PLL (69) y la ganancia de fábrica (250). La escala de
+/// esta no está documentada: se la toma por ×1 y se sube desde ahí.
 const OV2680_PLL: Tabla = &[(0x3081, 0x00), (0x3082, 69), (0x350a, 0x00), (0x350b, 250)];
 const OV2680_ENTERO: Tabla = &[
     (0x370a, 0x21), (0x3800, 0), (0x3801, 8), (0x3802, 0), (0x3803, 8),
@@ -438,11 +492,12 @@ static OV2680: Modelo = Modelo {
     transmitir: TRANSMITIR,
     parar: PARAR,
     exposicion: campo(0x3500, 3, 4),
-    ganancia: None,
+    ganancia: lineal(0x350a, 250, 250, 1023),
     vts: campo(0x380e, 2, 0),
     margen: 8,
     minima: 1,
     paginas: None,
+    propio: None,
 };
 
 // ----- HI556 -----
@@ -462,11 +517,13 @@ static HI556: Modelo = Modelo {
     transmitir: &[(0x0a00, 0x0100)],
     parar: &[(0x0a00, 0x0000)],
     exposicion: campo(0x0074, 2, 0),
-    ganancia: None,
+    // La digital de cada color, hasta ×8.
+    ganancia: ganancia(0x0078, 0, &[0x007a, 0x007c, 0x007e], Curva::Lineal(256), 256, 2048),
     vts: campo(0x0006, 2, 0),
     margen: 2,
     minima: 6,
     paginas: None,
+    propio: None,
 };
 
 // ----- Sony -----
@@ -489,11 +546,13 @@ static IMX208: Modelo = Modelo {
     transmitir: TRANSMITIR,
     parar: PARAR,
     exposicion: campo(0x0202, 2, 0),
-    ganancia: None,
+    // La digital de cada color, de ×1 a ×16 en potencias de dos.
+    ganancia: ganancia(0x020e, 0, &[0x0210, 0x0212, 0x0214], Curva::Potencias, 256, 4096),
     vts: campo(0x0340, 2, 0),
     margen: 8,
     minima: 4,
     paginas: None,
+    propio: None,
 };
 
 /// El reloj del enlace queda continuo.
@@ -529,6 +588,7 @@ static IMX258: Modelo = Modelo {
     margen: 10,
     minima: 4,
     paginas: None,
+    propio: None,
 };
 
 /// Ganancia digital global.
@@ -549,11 +609,13 @@ static IMX319: Modelo = Modelo {
     transmitir: TRANSMITIR,
     parar: PARAR,
     exposicion: campo(0x0202, 2, 0),
-    ganancia: None,
+    // La digital global, en 8.8.
+    ganancia: ganancia(0x020e, 0, &[], Curva::Lineal(256), 256, 4095),
     vts: campo(0x0340, 2, 0),
     margen: 18,
     minima: 1,
     paginas: None,
+    propio: None,
 };
 
 /// El reloj de entrada, la ganancia digital global y sin espejos.
@@ -608,12 +670,13 @@ static IMX355: Modelo = Modelo {
     margen: 10,
     minima: 1,
     paginas: None,
+    propio: None,
 };
 
 /// Todos los que se saben gobernar.
 pub static MODELOS: &[&Modelo] = &[
     &OV2740, &OV5693, &OV8865, &OV13858, &OV5670, &OV5675, &OV9734, &OV01A10, &OV01A1B, &OV02C10,
-    &OV02E10, &OV08X40, &OV7251, &OV2680, &HI556, &IMX208, &IMX258, &IMX319, &IMX355,
+    &OV02E10, &OV08D10, &OV08X40, &OV7251, &OV2680, &HI556, &IMX208, &IMX258, &IMX319, &IMX355,
 ];
 
 /// El modelo de un identificador de ACPI.

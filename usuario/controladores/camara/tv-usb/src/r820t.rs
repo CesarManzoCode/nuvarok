@@ -3,11 +3,16 @@
 //! Sus registros no se leen de vuelta donde se escriben: se guarda lo escrito.
 //! Las lecturas salen siempre desde el registro 0 y con los bits al revés.
 
+mod ajuste;
+
 use alloc::format;
 
+use controlador::familias::camara::Sistema;
+use controlador::modulo::Diario;
 use controlador::{Fallo, espera};
 
 use crate::comun::Bus;
+use ajuste::Correccion;
 
 const PRIMERO: u8 = 5;
 const REGISTROS: usize = 27;
@@ -18,24 +23,34 @@ const INICIALES: [u8; REGISTROS] = [
 ];
 
 /// Desde qué MHz vale cada fila: drenador, multiplexor de entrada, filtro de
-/// seguimiento y condensador del cristal.
-const BANDAS: [(u32, u8, u8, u8, u8); 21] = [
-    (0, 0x08, 0x02, 0xdf, 0x00), (50, 0x08, 0x02, 0xbe, 0x00), (55, 0x08, 0x02, 0x8b, 0x00),
-    (60, 0x08, 0x02, 0x7b, 0x00), (65, 0x08, 0x02, 0x69, 0x00), (70, 0x08, 0x02, 0x58, 0x00),
-    (75, 0x00, 0x02, 0x44, 0x00), (80, 0x00, 0x02, 0x44, 0x00), (90, 0x00, 0x02, 0x34, 0x00),
-    (100, 0x00, 0x02, 0x34, 0x00), (110, 0x00, 0x02, 0x24, 0x00), (120, 0x00, 0x02, 0x24, 0x00),
-    (140, 0x00, 0x02, 0x14, 0x00), (180, 0x00, 0x02, 0x13, 0x00), (220, 0x00, 0x02, 0x13, 0x00),
-    (250, 0x00, 0x02, 0x11, 0x00), (280, 0x00, 0x02, 0x00, 0x00), (310, 0x00, 0x41, 0x00, 0x00),
-    (450, 0x00, 0x41, 0x00, 0x00), (588, 0x00, 0x40, 0x00, 0x00), (650, 0x00, 0x40, 0x00, 0x00),
+/// seguimiento, condensadores del cristal de 20 y de 10 pF (el de 0 pF es
+/// siempre cero) y tramo de la corrección de imagen.
+const BANDAS: [(u32, u8, u8, u8, u8, u8, u8); 21] = [
+    (0, 0x08, 0x02, 0xdf, 2, 1, 0), (50, 0x08, 0x02, 0xbe, 2, 1, 0), (55, 0x08, 0x02, 0x8b, 2, 1, 0),
+    (60, 0x08, 0x02, 0x7b, 2, 1, 0), (65, 0x08, 0x02, 0x69, 2, 1, 0), (70, 0x08, 0x02, 0x58, 2, 1, 0),
+    (75, 0x00, 0x02, 0x44, 2, 1, 0), (80, 0x00, 0x02, 0x44, 2, 1, 0), (90, 0x00, 0x02, 0x34, 1, 1, 0),
+    (100, 0x00, 0x02, 0x34, 1, 1, 0), (110, 0x00, 0x02, 0x24, 1, 1, 1), (120, 0x00, 0x02, 0x24, 1, 1, 1),
+    (140, 0x00, 0x02, 0x14, 1, 1, 1), (180, 0x00, 0x02, 0x13, 0, 0, 1), (220, 0x00, 0x02, 0x13, 0, 0, 2),
+    (250, 0x00, 0x02, 0x11, 0, 0, 2), (280, 0x00, 0x02, 0x00, 0, 0, 2), (310, 0x00, 0x41, 0x00, 0, 0, 2),
+    (450, 0x00, 0x41, 0x00, 0, 0, 3), (588, 0x00, 0x40, 0x00, 0, 0, 3), (650, 0x00, 0x40, 0x00, 0, 0, 4),
 ];
+/// Los condensadores del cristal, por orden de medida.
+const BAJO_20P: u8 = 1;
+const BAJO_10P: u8 = 2;
+const BAJO_0P: u8 = 3;
+const ALTO_0P: u8 = 4;
 
 pub struct R820t {
     dir: u8,
     cristal: u32,
     es_828d: bool,
     copia: [u8; REGISTROS],
-    /// El código de calibración del filtro y para qué ancho se sacó.
+    /// El código de calibración del filtro y a qué frecuencia se sacó.
     filtro: Option<(u32, u8)>,
+    condensador: u8,
+    imagen: Option<[Correccion; 5]>,
+    /// Los ajustes de una sola vez ya se intentaron.
+    ajustado: bool,
 }
 
 /// Cómo queda el filtro de canal según el ancho.
@@ -43,20 +58,26 @@ struct Canal {
     fi_khz: u32,
     calibrar_khz: u32,
     paso_alto: u8,
+    ampliado: u8,
 }
 
-fn canal_de(ancho_hz: u32) -> Canal {
-    match ancho_hz {
-        0..=6_000_000 => Canal { fi_khz: 3570, calibrar_khz: 56_000, paso_alto: 0x6b },
-        6_000_001..=7_000_000 => Canal { fi_khz: 4570, calibrar_khz: 63_000, paso_alto: 0x2a },
-        _ => Canal { fi_khz: 4570, calibrar_khz: 68_500, paso_alto: 0x0b },
+fn canal_de(ancho_hz: u32, sistema: Sistema) -> Canal {
+    if sistema == Sistema::DvbC {
+        return Canal { fi_khz: 5070, calibrar_khz: 73_500, paso_alto: 0x0b, ampliado: 0x40 };
     }
+    let (fi_khz, calibrar_khz, paso_alto) = match ancho_hz {
+        0..=6_000_000 => (3570, 56_000, 0x6b),
+        6_000_001..=7_000_000 => (4570, 63_000, 0x2a),
+        _ => (4570, 68_500, 0x0b),
+    };
+    Canal { fi_khz, calibrar_khz, paso_alto, ampliado: 0x60 }
 }
 
 impl R820t {
     pub fn nuevo(es_828d: bool) -> R820t {
         let (dir, cristal) = if es_828d { (0x3a, 16_000_000) } else { (0x1a, 28_800_000) };
-        R820t { dir, cristal, es_828d, copia: INICIALES, filtro: None }
+        let condensador = if es_828d { BAJO_0P } else { ALTO_0P };
+        R820t { dir, cristal, es_828d, copia: INICIALES, filtro: None, condensador, imagen: None, ajustado: false }
     }
 
     pub fn nombre(&self) -> &'static str {
@@ -85,26 +106,42 @@ impl R820t {
         Ok(())
     }
 
-    pub fn iniciar(&mut self, bus: &mut dyn Bus) -> Result<(), Fallo> {
+    pub fn iniciar(&mut self, bus: &mut dyn Bus, diario: &mut Diario) -> Result<(), Fallo> {
         self.filtro = None;
-        for (i, v) in INICIALES.into_iter().enumerate() {
-            self.escribir(bus, PRIMERO + i as u8, v)?;
+        if !self.ajustado {
+            self.ajustado = true;
+            // Solo el R828D trae el cristal por averiguar.
+            if self.es_828d {
+                match self.medir_cristal(bus) {
+                    Ok(c) => self.condensador = c,
+                    Err(e) => diario.avisar(format!("R828D: el cristal queda sin medir: {e}")),
+                }
+            }
+            match self.medir_imagen(bus) {
+                Ok(m) => self.imagen = Some(m),
+                Err(e) => diario.avisar(format!("{}: la imagen queda sin corregir: {e}", self.nombre())),
+            }
         }
-        Ok(())
+        self.escribir_inicio(bus)
     }
 
     fn entrada(&mut self, bus: &mut dyn Bus, oscilador_hz: u32) -> Result<(), Fallo> {
         let mhz = oscilador_hz / 1_000_000;
-        let (_, drenador, mux, seguimiento, condensador) =
+        let (_, drenador, mux, seguimiento, c20, c10, tramo) =
             BANDAS.iter().rev().find(|b| mhz >= b.0).copied().unwrap_or(BANDAS[0]);
         self.poner(bus, 0x17, drenador, 0x08)?;
         self.poner(bus, 0x1a, mux, 0xc3)?;
         self.escribir(bus, 0x1b, seguimiento)?;
-        // Sin medir el cristal: el R820T usa los 0 pF altos y el R828D los bajos.
-        let cristal = if self.es_828d { condensador | 0x08 } else { condensador };
+        let cristal = match self.condensador {
+            ..=BAJO_20P => c20 | 0x08,
+            BAJO_10P => c10 | 0x08,
+            ALTO_0P => 0x00,
+            _ => 0x08,
+        };
         self.poner(bus, 0x10, cristal, 0x0b)?;
-        self.poner(bus, 0x08, 0, 0x3f)?;
-        self.poner(bus, 0x09, 0, 0x3f)
+        let c = self.imagen.and_then(|m| m.get(usize::from(tramo)).copied()).unwrap_or_default();
+        self.poner(bus, 0x08, c.ganancia, 0x3f)?;
+        self.poner(bus, 0x09, c.fase, 0x3f)
     }
 
     /// Engancha el oscilador en `hz`.
@@ -193,9 +230,9 @@ impl R820t {
         Err(Fallo::plazo(&format!("el enganche del oscilador del {} en {hz} Hz", self.nombre())))
     }
 
-    fn calibrar(&mut self, bus: &mut dyn Bus, ancho_hz: u32, canal: &Canal) -> Result<u8, Fallo> {
-        if let Some((ancho, codigo)) = self.filtro
-            && ancho == ancho_hz
+    fn calibrar(&mut self, bus: &mut dyn Bus, canal: &Canal) -> Result<u8, Fallo> {
+        if let Some((khz, codigo)) = self.filtro
+            && khz == canal.calibrar_khz
         {
             return Ok(codigo);
         }
@@ -219,22 +256,21 @@ impl R820t {
         if codigo == 0x0f {
             codigo = 0;
         }
-        self.filtro = Some((ancho_hz, codigo));
+        self.filtro = Some((canal.calibrar_khz, codigo));
         Ok(codigo)
     }
 
     /// Los ajustes de ganancia y corrientes según el sistema y la frecuencia.
-    fn ganancias(&mut self, bus: &mut dyn Bus, hz: u32, t2: bool) -> Result<(), Fallo> {
-        let (mezclador, bomba, divisor) = if !t2 && matches!(hz, 506_000_000 | 666_000_000 | 818_000_000) {
-            (0x14, 0x28, 0x20)
-        } else {
-            (0x24, 0x38, 0x30)
-        };
+    fn ganancias(&mut self, bus: &mut dyn Bus, hz: u32, sistema: Sistema) -> Result<(), Fallo> {
+        let raras = sistema == Sistema::DvbT && matches!(hz, 506_000_000 | 666_000_000 | 818_000_000);
+        let (mezclador, bomba, divisor) = if raras { (0x14, 0x28, 0x20) } else { (0x24, 0x38, 0x30) };
+        // El umbral de la entrada y qué conector de antena usa el R828D.
+        let (umbral, conector) = if sistema == Sistema::DvbC { (0x62, 0x60) } else { (0x53, 0x00) };
         self.poner(bus, 0x1d, 0xe5, 0xc7)?;
         self.poner(bus, 0x1c, mezclador, 0xf8)?;
-        self.escribir(bus, 0x0d, 0x53)?;
+        self.escribir(bus, 0x0d, umbral)?;
         self.escribir(bus, 0x0e, 0x75)?;
-        self.poner(bus, 0x05, 0x00, 0x60)?;
+        self.poner(bus, 0x05, conector, 0x60)?;
         self.poner(bus, 0x06, 0x00, 0x08)?;
         self.poner(bus, 0x11, bomba, 0x38)?;
         self.poner(bus, 0x17, divisor, 0x30)?;
@@ -251,19 +287,20 @@ impl R820t {
     }
 
     /// Deja `hz` en la frecuencia intermedia, que devuelve.
-    pub fn sintonizar(&mut self, bus: &mut dyn Bus, hz: u32, ancho_hz: u32, t2: bool) -> Result<u32, Fallo> {
-        let canal = canal_de(ancho_hz);
+    pub fn sintonizar(&mut self, bus: &mut dyn Bus, hz: u32, ancho_hz: u32, sistema: Sistema) -> Result<u32, Fallo> {
+        let canal = canal_de(ancho_hz, sistema);
         self.copia = INICIALES;
-        self.poner(bus, 0x0c, 0x00, 0x0f)?;
+        let marca = if self.imagen.is_some() { 0x01 | self.condensador << 1 } else { 0x00 };
+        self.poner(bus, 0x0c, marca, 0x0f)?;
         self.poner(bus, 0x13, 49, 0x3f)?;
         self.poner(bus, 0x1d, 0x00, 0x38)?;
         espera::pausa_ms(1);
-        let codigo = self.calibrar(bus, ancho_hz, &canal)?;
+        let codigo = self.calibrar(bus, &canal)?;
         self.poner(bus, 0x0a, 0x10 | codigo, 0x1f)?;
         self.poner(bus, 0x0b, canal.paso_alto, 0xef)?;
         self.poner(bus, 0x07, 0x00, 0x80)?;
         self.poner(bus, 0x06, 0x10, 0x30)?;
-        self.poner(bus, 0x1e, 0x60, 0x60)?;
+        self.poner(bus, 0x1e, canal.ampliado, 0x60)?;
         self.poner(bus, 0x05, 0x00, 0x80)?;
         self.poner(bus, 0x1f, 0x00, 0x80)?;
         self.poner(bus, 0x0f, 0x00, 0x80)?;
@@ -272,7 +309,7 @@ impl R820t {
         let oscilador = hz.checked_add(fi).ok_or_else(|| crate::comun::argumento("frecuencia fuera de rango"))?;
         self.entrada(bus, oscilador)?;
         self.oscilador(bus, oscilador)?;
-        self.ganancias(bus, hz, t2)?;
+        self.ganancias(bus, hz, sistema)?;
         Ok(fi)
     }
 

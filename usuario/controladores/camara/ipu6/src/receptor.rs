@@ -4,7 +4,7 @@
 use alloc::format;
 
 use controlador::pci::Registros;
-use controlador::{Fallo, espera};
+use controlador::{Causa, Fallo, espera};
 
 use crate::tablas;
 
@@ -41,6 +41,8 @@ pub struct Enlace {
     pub hz: u64,
 }
 
+const PUERTOS_MAXIMOS: usize = 8;
+
 pub struct ReceptorCsi {
     pub phy: Phy,
     /// Errores que puede avisar este chip.
@@ -49,6 +51,13 @@ pub struct ReceptorCsi {
     pub acceso_firmware: usize,
     /// Calibración de terminación medida por el PHY DWC.
     calibracion: u32,
+    /// Carriles del sensor de cada puerto (0, sin saber): el PHY doble se
+    /// configura entero al encenderlo, también para quien empiece después.
+    carriles: [u8; PUERTOS_MAXIMOS],
+    /// Con qué carriles quedó cada puerto en el PHY doble encendido.
+    configurados: [u8; PUERTOS_MAXIMOS],
+    /// Puertos que capturan, un bit por cada uno.
+    en_uso: u8,
 }
 
 /// `a` ns más `b` intervalos de bit, en pasos de 0,125 ns.
@@ -59,7 +68,27 @@ fn temporizador(a: i64, b: i64, hz: u64) -> u32 {
 
 impl ReceptorCsi {
     pub fn nuevo(phy: Phy, mascara: u32, acceso_firmware: usize) -> ReceptorCsi {
-        ReceptorCsi { phy, mascara, acceso_firmware, calibracion: 0 }
+        ReceptorCsi {
+            phy,
+            mascara,
+            acceso_firmware,
+            calibracion: 0,
+            carriles: [0; PUERTOS_MAXIMOS],
+            configurados: [0; PUERTOS_MAXIMOS],
+            en_uso: 0,
+        }
+    }
+
+    /// Anota el sensor que hay en un puerto.
+    pub fn conocer(&mut self, puerto: u8, carriles: u8) {
+        if let Some(c) = self.carriles.get_mut(usize::from(puerto)) {
+            *c = carriles;
+        }
+    }
+
+    /// El subsistema se quedó sin energía: ningún PHY sigue configurado.
+    pub fn olvidar(&mut self) {
+        self.en_uso = 0;
     }
 
     pub fn encender(&mut self, r: &Registros, e: Enlace, puertos: u8) -> Result<(), Fallo> {
@@ -86,10 +115,42 @@ impl ReceptorCsi {
         r.escribir32(b + PPI_ENCENDIDO, 1);
         r.escribir32(b + FE_ENCENDIDO, 1);
         match self.phy {
-            Phy::Doble => doble_encender(r, e),
-            Phy::Jasper => jasper_encender(r, e),
-            Phy::Dwc => self.dwc_encender(r, e),
+            Phy::Doble => self.doble(r, e)?,
+            Phy::Jasper => jasper_encender(r, e)?,
+            Phy::Dwc => self.dwc_encender(r, e)?,
         }
+        self.en_uso |= 1 << (e.puerto % PUERTOS_MAXIMOS as u8);
+        Ok(())
+    }
+
+    /// El PHY doble sirve a cuatro puertos y configurarlo lo reinicia: solo se
+    /// hace con el primero que captura, y para todos los sensores conocidos.
+    fn doble(&mut self, r: &Registros, e: Enlace) -> Result<(), Fallo> {
+        let grupo = e.puerto / 4;
+        let mio = usize::from(e.puerto) % PUERTOS_MAXIMOS;
+        if self.en_uso & (0xf << (4 * grupo)) != 0 {
+            if self.configurados.get(mio) != Some(&e.carriles) {
+                return Err(Fallo::nuevo(
+                    Causa::Lleno,
+                    format!("el PHY del puerto CSI-2 {} ya está en marcha sin él: cierre la otra cámara", e.puerto),
+                ));
+            }
+            return Ok(());
+        }
+        let mut puertos = alloc::vec![e];
+        for p in 4 * grupo..4 * grupo + 4 {
+            let carriles = self.carriles.get(usize::from(p)).copied().unwrap_or(0);
+            if p != e.puerto && carriles != 0 {
+                puertos.push(Enlace { puerto: p, carriles, hz: e.hz });
+            }
+        }
+        doble_encender(r, grupo, &puertos)?;
+        for p in usize::from(4 * grupo)..usize::from(4 * grupo) + 4 {
+            if let Some(c) = self.configurados.get_mut(p) {
+                *c = puertos.iter().find(|q| usize::from(q.puerto) == p).map_or(0, |q| q.carriles);
+            }
+        }
+        Ok(())
     }
 
     pub fn apagar(&mut self, r: &Registros, e: Enlace) -> Result<(), Fallo> {
@@ -100,7 +161,10 @@ impl ReceptorCsi {
         r.escribir32(b + IRQ_CSI + I_BORRAR, self.mascara);
         r.escribir32(b + IRQ_SINCRONIA + I_ENCENDER, 0);
         r.escribir32(b + IRQ_SINCRONIA + I_BORRAR, u32::MAX);
+        self.en_uso &= !(1 << (e.puerto % PUERTOS_MAXIMOS as u8));
         let phy = match self.phy {
+            // Se apaga cuando ya no lo usa ningún puerto suyo.
+            Phy::Doble if self.en_uso & (0xf << (4 * (e.puerto / 4))) != 0 => Ok(()),
             Phy::Doble => doble_apagar(r, e.puerto / 4),
             Phy::Jasper => Ok(()),
             Phy::Dwc => {
@@ -200,8 +264,8 @@ impl ReceptorCsi {
 const DOBLE_CONTROL: usize = BASE + 0x1_8008;
 const DOBLE_ESTADO: usize = BASE + 0x1_800c;
 
-fn doble_encender(r: &Registros, e: Enlace) -> Result<(), Fallo> {
-    let n = usize::from(e.puerto / 4);
+/// La configuración de un puerto dentro de su PHY.
+fn doble_puerto(e: Enlace) -> Result<&'static [(u16, u32)], Fallo> {
     // Los puertos 0 y 1 de cada PHY van cruzados.
     let interno = match e.puerto % 4 {
         0 => 1,
@@ -214,14 +278,28 @@ fn doble_encender(r: &Registros, e: Enlace) -> Result<(), Fallo> {
         4 if interno == 0 || interno == 2 => 2,
         c => return Err(Fallo::no_soportado(&format!("{c} carriles en el puerto CSI-2 {}", e.puerto))),
     };
+    Ok(tablas::PUERTOS.get(ancho).and_then(|a| a.get(interno)).copied().unwrap_or(&[]))
+}
+
+/// Enciende el PHY `grupo` para estos puertos; el primero es el que va a capturar.
+fn doble_encender(r: &Registros, grupo: u8, puertos: &[Enlace]) -> Result<(), Fallo> {
+    let n = usize::from(grupo);
+    let mut configuraciones = alloc::vec::Vec::with_capacity(puertos.len());
+    for (i, e) in puertos.iter().enumerate() {
+        match doble_puerto(*e) {
+            Ok(c) => configuraciones.push(c),
+            Err(f) if i == 0 => return Err(f),
+            // Ese otro sensor no puede funcionar en ese puerto de ningún modo.
+            Err(_) => {}
+        }
+    }
     let control = DOBLE_CONTROL + 8 * n;
     let estado = DOBLE_ESTADO + 8 * n;
     r.cambiar32(control, 0, 1);
     espera::exigir("la energía del PHY CSI-2", 200_000, || r.leer32(estado) & 1 != 0)?;
     r.cambiar32(control, 1 << 4, 0);
     let phy = 0x1_0000 + n * 0x4000;
-    let puerto = tablas::PUERTOS.get(ancho).and_then(|a| a.get(interno)).copied().unwrap_or(&[]);
-    for (registro, valor) in tablas::COMUNES.iter().chain(puerto) {
+    for (registro, valor) in tablas::COMUNES.iter().chain(configuraciones.into_iter().flatten()) {
         r.escribir32(phy + usize::from(*registro), *valor);
     }
     r.cambiar32(control, 0, 1 << 4);

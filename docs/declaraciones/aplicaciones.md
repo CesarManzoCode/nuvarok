@@ -19,7 +19,7 @@ zonas_protegidas:
 `aplicaciones.elf`, los programas con ventana del escritorio. El primer
 argumento de la sesión dice cuál: `terminal`, `archivos` (con carpeta
 opcional), `editor` (con ruta opcional), `monitor`, `pantallas`, `wifi`, `modem`, `impresoras`,
-`bluetooth` o `huellas`. Hablan con el escritorio
+`bluetooth`, `huellas` o `camara`. Hablan con el escritorio
 por `entorno::ventanas`, se dibujan con `dibujo` con los colores, la escala y
 el radio del tema, y corren en la sesión de la persona: un permiso negado se
 muestra entero y el programa sigue.
@@ -67,6 +67,14 @@ muestra entero y el programa sigue.
   terminal, que se queda abierta si no salió con 0.
 
 Todo se maneja con ratón y con teclado.
+
+**Cámara y TV** (`ventana_camara.rs`, `tv.rs`): elegir cámara y formato, ver, tomar foto (JPEG
+si la cámara la da así; si no, BMP, en la carpeta de quien está y sin pisar nombres), buscar y
+ver canales de televisión, y decidir qué programa usa qué. Si para la propia aplicación o para
+otro programa falta decidir, pregunta a quien está delante y con la clave del super sudo lo deja
+guardado ([camara](camara.md), permisos). La televisión se ve cuando es MPEG-2 o H.264 y alguna
+gráfica lo decodifica; si no, dice por qué. No suena: el audio de la televisión no se
+reproduce. El firmware que le falte a un sintonizador sale nombrado.
 
 **Impresoras y escáneres** (`ventana_impresion.rs`): las impresoras, los escáneres y la cola de
 [impresion](impresion.md); buscar, agregar, quitar, elegir la predeterminada, ajustar, ver el

@@ -860,6 +860,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-camara-isp4"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
 name = "ctl-camara-sensor"
 version = "0.1.0"
 dependencies = [

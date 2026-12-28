@@ -8,10 +8,11 @@ use alloc::vec::Vec;
 use archivos::protocolo::abrir;
 use biblioteca as nv;
 use camara::cliente::{Cliente, Rechazo, Suceso};
-use camara::permisos::{Clase, Decision};
+use camara::permisos::{Clase, Decision, quien_pregunta};
 use controlador::familias::camara::{
     Control, Fec, Formato, InfoControl, Intervalos, Lnb, Modulacion, Parametros, Pedido, SEGUNDO_100NS, Sistema, TipoControl,
 };
+use entorno::ancla::proteccion;
 use entorno::sesion;
 use nv::Error;
 use nv::tiempo::{Duracion, monotonico, plazo_en};
@@ -138,24 +139,21 @@ fn fec_de(t: &str) -> Result<Fec, String> {
 fn parametros(args: &mut Vec<&str>, frecuencia: &str) -> Result<Parametros, String> {
     let sistema = opcion(args, "--sistema")?.map_or(Ok(Sistema::DvbT), |t| sistema_de(&t))?;
     let satelite = matches!(sistema, Sistema::DvbS | Sistema::DvbS2);
-    let cable = matches!(sistema, Sistema::DvbC | Sistema::ClearQam);
-    let ancho = match opcion(args, "--ancho")? {
-        Some(t) => u32::try_from(hercios(&t)?).map_err(|_| format!("«{}» MHz no es un ancho de canal", t))?,
-        None if satelite => 0,
-        None if matches!(sistema, Sistema::Atsc | Sistema::IsdbT | Sistema::ClearQam) => 6_000_000,
-        None => 8_000_000,
-    };
-    let simbolos = match opcion(args, "--simbolos")? {
-        Some(t) => numero::<u32>(&t, "una velocidad en kBd")?.saturating_mul(1000),
-        None if satelite => 27_500_000,
-        None if cable => 6_900_000,
-        None => 0,
-    };
-    let modulacion = opcion(args, "--modulacion")?.map_or(Ok(Modulacion::Auto), |t| modulacion_de(&t))?;
-    let fec = opcion(args, "--fec")?.map_or(Ok(Fec::Auto), |t| fec_de(&t))?;
-    let flujo = opcion(args, "--flujo")?.map(|t| numero(&t, "un flujo de 0 a 255")).transpose()?;
-    let frecuencia_hz = hercios(frecuencia)?;
-    let lnb = if satelite {
+    let mut p = camara::canales::parametros(sistema, hercios(frecuencia)?);
+    if let Some(t) = opcion(args, "--ancho")? {
+        p.ancho_hz = u32::try_from(hercios(&t)?).map_err(|_| format!("«{}» MHz no es un ancho de canal", t))?;
+    }
+    if let Some(t) = opcion(args, "--simbolos")? {
+        p.simbolos = numero::<u32>(&t, "una velocidad en kBd")?.saturating_mul(1000);
+    }
+    if let Some(t) = opcion(args, "--modulacion")? {
+        p.modulacion = modulacion_de(&t)?;
+    }
+    if let Some(t) = opcion(args, "--fec")? {
+        p.fec = fec_de(&t)?;
+    }
+    p.flujo = opcion(args, "--flujo")?.map(|t| numero(&t, "un flujo de 0 a 255")).transpose()?;
+    if satelite {
         let voltios = match opcion(args, "--polarizacion")?.as_deref() {
             None | Some("h" | "horizontal") => 18,
             Some("v" | "vertical") => 13,
@@ -171,19 +169,17 @@ fn parametros(args: &mut Vec<&str>, frecuencia: &str) -> Result<Parametros, Stri
         };
         let puerto: Option<u8> = opcion(args, "--puerto")?.map(|t| numero(&t, "un puerto de 1 a 4")).transpose()?;
         let diseqc = match puerto {
-            Some(p @ 1..=4) => {
+            Some(n @ 1..=4) => {
                 // DiSEqC 1.0, orden 0x38 al conmutador: puerto, polarización y banda.
-                let dato = 0xf0 | (p - 1) << 2 | u8::from(voltios == 18) << 1 | u8::from(banda_alta);
+                let dato = 0xf0 | (n - 1) << 2 | u8::from(voltios == 18) << 1 | u8::from(banda_alta);
                 alloc::vec![alloc::vec![0xe0, 0x10, 0x38, dato]]
             }
-            Some(p) => return Err(format!("el puerto DiSEqC va de 1 a 4, no {}", p)),
+            Some(n) => return Err(format!("el puerto DiSEqC va de 1 a 4, no {}", n)),
             None => Vec::new(),
         };
-        Some(Lnb { voltios, tono: banda_alta, diseqc })
-    } else {
-        None
-    };
-    Ok(Parametros { sistema, frecuencia_hz, ancho_hz: ancho, simbolos, modulacion, fec, flujo, lnb })
+        p.lnb = Some(Lnb { voltios, tono: banda_alta, diseqc });
+    }
+    Ok(p)
 }
 
 impl Shell {
@@ -192,7 +188,60 @@ impl Shell {
         Ok(Cliente::nuevo(canal))
     }
 
+    /// La conexión del dueño, para ver y cambiar permisos: solo con super sudo.
+    fn camaras_dueno(&self, orden: &str) -> Result<Cliente, String> {
+        let canal = self.sistema.canal(sesion::CAMARA_ENTERO).map_err(|f| format!("{} (con «super-sudo {}»)", f, orden))?;
+        Ok(Cliente::nuevo(canal))
+    }
+
+    /// Si la orden no se hizo porque el dueño aún no decidió, se le pregunta a
+    /// quien está delante; la respuesta pide el super sudo y queda guardada.
+    /// `true`: se permitió y hay que repetirla.
+    fn camara_preguntar(&mut self, hecho: &Hecho, clase: Clase) -> Result<bool, String> {
+        let Err(texto) = hecho else { return Ok(false) };
+        let Some(programa) = quien_pregunta(texto).map(String::from) else { return Ok(false) };
+        if self.consola.terminal.is_none() {
+            return Ok(false);
+        }
+        let pregunta =
+            format!("«{}» quiere usar {}. ¿Permitirlo y recordarlo? (s = sí, n = no, otra cosa = ahora no) ", programa, clase.nombre());
+        let decision = match self.consola.preguntar(&pregunta)?.as_str() {
+            "s" | "si" | "sí" => Decision::Permitir,
+            "n" | "no" => Decision::Negar,
+            _ => return Ok(false),
+        };
+        let levantadas = self.ancla.estado().map_err(|f| format!("super-sudo: {}", f))?.levantadas;
+        let bajar = levantadas & proteccion::APARATOS == 0;
+        if bajar {
+            self.levantar_llave(proteccion::APARATOS, 0).map_err(|t| format!("super-sudo: {}", t))?;
+        }
+        let fijado = self
+            .camaras_dueno(&format!("camara permitir {} {}", programa, clase.palabra()))
+            .and_then(|c| c.fijar_permiso(&programa, clase, Some(decision)).map_err(mal));
+        if bajar && let Err(f) = self.ancla.bajar() {
+            self.aviso(&format!("super-sudo: NO se pudo bajar: {}", f));
+        }
+        fijado?;
+        Ok(decision == Decision::Permitir)
+    }
+
     pub fn orden_camara(&mut self, args: &[String], es: &mut Es) -> Hecho {
+        let hecho = self.camara_orden(args, es);
+        if self.camara_preguntar(&hecho, Clase::Camara)? {
+            return self.camara_orden(args, es);
+        }
+        hecho
+    }
+
+    pub fn orden_tv(&mut self, args: &[String], es: &mut Es) -> Hecho {
+        let hecho = self.tv_orden(args, es);
+        if self.camara_preguntar(&hecho, Clase::Television)? {
+            return self.tv_orden(args, es);
+        }
+        hecho
+    }
+
+    fn camara_orden(&mut self, args: &[String], es: &mut Es) -> Hecho {
         let c = self.camaras_cliente()?;
         let mut a: Vec<&str> = args.iter().map(String::as_str).collect();
         match a.first().copied() {
@@ -234,6 +283,7 @@ impl Shell {
                 self.camara_foto(&c, n, &destino, es)
             }
             Some("permisos") => {
+                let c = self.camaras_dueno("camara permisos")?;
                 for (programa, clase, decision) in c.permisos().map_err(mal)? {
                     let quien = if programa.is_empty() { "(los demás)" } else { &programa };
                     self.linea(es, &format!("{:28} {:6} {}", quien, clase.palabra(), decision.palabra()));
@@ -241,7 +291,7 @@ impl Shell {
                 Ok(())
             }
             Some("pedidos") => {
-                let pedidos = c.pedidos().map_err(mal)?;
+                let pedidos = self.camaras_dueno("camara pedidos")?.pedidos().map_err(mal)?;
                 if pedidos.is_empty() {
                     self.linea(es, "nadie está esperando permiso");
                 }
@@ -261,7 +311,8 @@ impl Shell {
                     None => Clase::Camara,
                     Some(x) => Clase::de_palabra(x).ok_or_else(uso)?,
                 };
-                c.fijar_permiso(programa, clase, Decision::de_palabra(que)).map_err(mal)
+                let dueno = self.camaras_dueno(&format!("camara {}", a.join(" ")))?;
+                dueno.fijar_permiso(programa, clase, Decision::de_palabra(que)).map_err(mal)
             }
             Some(x) => Err(format!("no hay «camara {}» (ver «ayuda camara»)", x)),
         }
@@ -294,8 +345,11 @@ impl Shell {
     }
 
     fn camara_foto(&mut self, c: &Cliente, n: u32, destino: &str, es: &mut Es) -> Hecho {
-        // La más grande que dé, ya convertida.
-        let pedido = Pedido { formato: Formato::Bgrx32, ancho: 0, alto: 0, intervalo: 0 };
+        // La más grande que dé: tal cual en JPEG si se pide un .jpg, y si no
+        // convertida para guardarla como BMP.
+        let jpeg = destino.ends_with(".jpg") || destino.ends_with(".jpeg");
+        let formato = if jpeg { Formato::Mjpeg } else { Formato::Bgrx32 };
+        let pedido = Pedido { formato, ancho: 0, alto: 0, intervalo: 0 };
         let sucesos = c.foto(n, &pedido).map_err(mal)?;
         let plazo = plazo_en(PLAZO_FOTO);
         loop {
@@ -303,9 +357,13 @@ impl Shell {
                 Suceso::Foto { abierto, datos, .. } => {
                     let mut pixeles = alloc::vec![0; datos.largo()];
                     datos.leer(&mut pixeles);
-                    let bmp = camara::bmp::de_bgrx(abierto.ancho, abierto.alto, abierto.linea, &pixeles)
-                        .ok_or_else(|| String::from("la foto llegó más corta que sus medidas"))?;
-                    self.fs().escribir_archivo(destino, &bmp, 0o644).map_err(|e| format!("escribir {}: {}", destino, e))?;
+                    let archivo = if abierto.formato == Formato::Mjpeg {
+                        camara::mjpeg::con_tablas(&pixeles)
+                    } else {
+                        camara::bmp::de_bgrx(abierto.ancho, abierto.alto, abierto.linea, &pixeles)
+                            .ok_or_else(|| String::from("la foto llegó más corta que sus medidas"))?
+                    };
+                    self.fs().escribir_archivo(destino, &archivo, 0o644).map_err(|e| format!("escribir {}: {}", destino, e))?;
                     self.linea(es, &format!("{}: {}×{}", destino, abierto.ancho, abierto.alto));
                     return Ok(());
                 }
@@ -315,7 +373,7 @@ impl Shell {
         }
     }
 
-    pub fn orden_tv(&mut self, args: &[String], es: &mut Es) -> Hecho {
+    fn tv_orden(&mut self, args: &[String], es: &mut Es) -> Hecho {
         let c = self.camaras_cliente()?;
         let mut a: Vec<&str> = args.iter().map(String::as_str).collect();
         let frontal = opcion(&mut a, "--frontal")?.map(|t| numero::<u32>(&t, "un número de sintonizador")).transpose()?;
