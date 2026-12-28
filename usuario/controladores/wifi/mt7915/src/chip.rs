@@ -11,7 +11,8 @@ use controlador::familias::wifi::{
     Acceso, Baliza, Banda, Canal, Capacidades, CapacidadesBanda, Cifrado, Combinacion, Contadores, Enlace, Enviada, Estacion,
     EstadoEstacion, Evento, Filtro, Mac, Modo, Novedades, Region, Reparto, TASAS_LEGADAS, Tasa, descarga, limite, recibida, sabe,
 };
-use controlador::{Avisos, Diario, Fallo, Firmware};
+use controlador::modulo::Diario;
+use controlador::{Avisos, Fallo, Firmware};
 use mediatek_wifi::connac::{self, COLA_GESTION, paquete};
 use mediatek_wifi::mcu::{CABECERA_EVENTO, Generacion, Mcu, Orden, PLAZO, PLAZO_ARRANQUE, cmd};
 use mediatek_wifi::recorrido::Recorrido;

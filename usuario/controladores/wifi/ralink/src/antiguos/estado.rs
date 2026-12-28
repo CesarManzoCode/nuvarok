@@ -15,7 +15,8 @@ use controlador::familias::wifi::{
     Trama, cambio, limite, sabe,
 };
 use controlador::familias::{Comun, Reanudacion};
-use controlador::{Avisos, Causa, Diario, Fallo};
+use controlador::modulo::Diario;
+use controlador::{Avisos, Causa, Fallo};
 use mediatek_wifi::recorrido::baliza_con_tim;
 use mediatek_wifi::{tasas, trama};
 

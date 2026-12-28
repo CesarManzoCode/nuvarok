@@ -3,7 +3,8 @@
 use alloc::format;
 
 use controlador::familias::wifi::Mac;
-use controlador::{Diario, Fallo};
+use controlador::modulo::Diario;
+use controlador::Fallo;
 use mediatek_wifi::registros::{Bus, esperar};
 
 use crate::bus::Llave;

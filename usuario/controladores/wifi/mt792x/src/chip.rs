@@ -10,7 +10,8 @@ use controlador::familias::wifi::{
     Acceso, Baliza, Banda, Buscar, Canal, CanalChip, Capacidades, CapacidadesBanda, Cifrado, Combinacion, Contadores, Enlace, Enviada, Estacion,
     EstadoEstacion, Evento, Mac, Modo, Novedades, Region, Reparto, Tasa, descarga, recibida, sabe,
 };
-use controlador::{Avisos, Diario, Fallo, Firmware};
+use controlador::modulo::Diario;
+use controlador::{Avisos, Fallo, Firmware};
 use mediatek_wifi::connac::{self, paquete};
 use mediatek_wifi::connac3;
 use mediatek_wifi::mcu::{Generacion, Mcu, Orden, PLAZO, PLAZO_ARRANQUE, leer_evento};

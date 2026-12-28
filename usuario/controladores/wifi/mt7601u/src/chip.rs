@@ -9,7 +9,8 @@ use controlador::familias::wifi::{
     Banda, Canal, Capacidades, CapacidadesBanda, Cifrado, Combinacion, Contadores, Enlace, Enviada, Estacion, Evento, Mac, Modo,
     Novedades, Region, Reparto, TASAS_LEGADAS, Tasa, limite, recibida, sabe,
 };
-use controlador::{Avisos, Causa, Diario, Fallo, Firmware};
+use controlador::modulo::Diario;
+use controlador::{Avisos, Causa, Fallo, Firmware};
 use mediatek_wifi::recorrido::Recorrido;
 use mediatek_wifi::registros::{Bus, esperar, hubo};
 use mediatek_wifi::tablas::{MEDIATEK, direccion};

@@ -19,7 +19,8 @@ use controlador::familias::wifi::{
     recibida,
 };
 use controlador::pci::Aparato;
-use controlador::{Avisos, Diario, Fallo, Firmware};
+use controlador::modulo::Diario;
+use controlador::{Avisos, Fallo, Firmware};
 use mediatek_wifi::bytes::{Escritor, le32};
 use mediatek_wifi::recorrido::{Recorrido, baliza_con_tim};
 use mediatek_wifi::registros::{Bus, esperar};

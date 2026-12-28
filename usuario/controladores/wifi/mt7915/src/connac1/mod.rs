@@ -13,7 +13,8 @@ use alloc::boxed::Box;
 
 use biblioteca::Aparato;
 use controlador::familias::wifi::ControladorWifi;
-use controlador::{Avisos, Diario, Fallo, Firmware};
+use controlador::modulo::Diario;
+use controlador::{Avisos, Fallo, Firmware};
 
 /// Arranca un chip connac1.
 pub fn iniciar(
