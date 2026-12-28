@@ -218,7 +218,7 @@ impl Radio {
     /// de la banda base) y las calibraciones a cargo de la primera.
     fn levantar_be(&mut self) -> Result<Encendido, Fallo> {
         let (chip, corte, par) = (self.par.chip, self.corte, self.par);
-        let lazo = Lazo::nuevo(&self.archivo, &self.fabrica).ok_or_else(|| {
+        let mut lazo = Lazo::nuevo(&self.archivo, &self.fabrica).ok_or_else(|| {
             Fallo::nuevo(Causa::FaltaFirmware, "el archivo de firmware no trae la deriva térmica de las dos cadenas")
         })?;
         let banda_base = self.archivo.banda_base_mcu(corte)?;
@@ -253,9 +253,10 @@ impl Radio {
             apartados: &mut self.apartados,
             version: self.imagen.numero,
             corte,
+            silicio: None,
         };
         // Una calibración que no acaba no impide usar la radio: queda dicho.
-        let fallos = [calibrador.al_encender(r, &s), calibrador.en_el_canal(r, &s, &lazo)];
+        let fallos = [calibrador.al_encender(r, &s), calibrador.en_el_canal(r, &s, &mut lazo)];
         for f in fallos.into_iter().filter_map(Result::err) {
             self.anotar(f.texto);
         }
@@ -277,8 +278,10 @@ impl Radio {
             apartados: &mut self.apartados,
             version: self.imagen.numero,
             corte: self.corte,
+            silicio: None,
         };
-        let otra = core::mem::replace(banda, banda_de(s)) != banda_de(s);
+        // El 8922D quita sus correcciones en cualquier canal que recorra.
+        let otra = core::mem::replace(banda, banda_de(s)) != banda_de(s) || self.par.chip == Chip::R8922d;
         let hecho = if !self.recorriendo {
             calibrador.en_el_canal(&mut self.regs, s, lazo)
         } else if otra {

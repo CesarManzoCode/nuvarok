@@ -692,3 +692,38 @@ pub fn sintonizar(r: &mut Regs<Bus>, b: &Banda, f: &Fabrica, s: &Sintonia, fcc: 
     juego_de_calibracion(r)?;
     r.comprobar("sintonizar el canal")
 }
+
+/// Quita (o repone) lo que corrige el envío y la recepción del canal
+/// calibrado: el lazo de potencia y las dos correcciones I/Q. Al recorrer otros
+/// canales no valen. `guardadas` son las del envío mientras están quitadas.
+pub fn compensaciones(r: &mut Regs<Bus>, activas: bool, guardadas: &mut Option<[u32; 2]>) -> Result<(), Fallo> {
+    if activas != guardadas.is_some() {
+        return Ok(());
+    }
+    let mut envio = guardadas.unwrap_or_default();
+    for (cadena, guardada) in (0u32..).zip(envio.iter_mut()) {
+        let paso = 0x100 * cadena;
+        let (promedio, seguimiento, lazo) = (0x2_25cc + paso, 0x2_2534 + paso, 0x2_2510 + paso);
+        let (filtros, iq_envio, iq_recepcion) = (0x3_8124 + paso, 0x3_8138 + paso, 0x3_813c + paso);
+        if activas {
+            r.poner_campo32(promedio, 0x1c0, 0x4);
+            r.quitar32(seguimiento, 1 << 22);
+            r.poner32(seguimiento, 1 << 22);
+            r.quitar32(lazo, 0xf);
+            r.poner_campo32(lazo, 0xf, 0x3);
+            r.poner32(filtros, 1 << 8 | 1);
+            r.e32(iq_envio, *guardada);
+            r.e32(iq_recepcion, 0x4000_0000);
+        } else {
+            r.quitar32(promedio, 0x1c0);
+            r.quitar32(seguimiento, 1 << 22);
+            r.quitar32(lazo, 0xf);
+            r.quitar32(filtros, 1 << 8 | 1);
+            *guardada = r.l32(iq_envio);
+            r.e32(iq_envio, 0x4000_0002);
+            r.e32(iq_recepcion, 0x4000_0002);
+        }
+    }
+    *guardadas = (!activas).then_some(envio);
+    r.comprobar("cambiar las correcciones del canal")
+}

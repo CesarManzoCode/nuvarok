@@ -8,10 +8,10 @@ use controlador::espera;
 use controlador::fallo::{Causa, Con, Fallo};
 use realtek_wifi::Regs;
 
-use super::phy;
+use super::{d, phy};
 use crate::anillos::Entrega;
 use crate::archivo::Archivo;
-use crate::chip::Parametros;
+use crate::chip::{Chip, Parametros};
 use crate::efuse::Fabrica;
 use crate::ordenes::{CATEGORIA_EXTERNA, Orden, Ordenes};
 use crate::recepcion::{C2H, paquete_be};
@@ -45,6 +45,8 @@ pub struct Calibrador<'a> {
     /// La versión del firmware en marcha.
     pub version: u32,
     pub corte: u8,
+    /// La variante analógica y su corte; solo el 8922D los manda.
+    pub silicio: Option<(u16, u8)>,
 }
 
 impl Calibrador<'_> {
@@ -85,9 +87,13 @@ impl Calibrador<'_> {
         }
     }
 
-    /// Le cuenta al firmware en qué canal va a calibrar. Con un solo enlace,
-    /// sus resultados van siempre al primer juego de tablas.
-    fn avisar_canal(&mut self, r: &mut Regs<Bus>, s: &Sintonia) -> Result<(), Fallo> {
+    fn es_8922d(&self) -> bool {
+        self.par.chip == Chip::R8922d
+    }
+
+    /// Le cuenta al firmware en qué canal va a calibrar la banda base `banda_base`.
+    /// Con un solo enlace, sus resultados van siempre al primer juego de tablas.
+    fn avisar_canal(&mut self, r: &mut Regs<Bus>, s: &Sintonia, banda_base: u8) -> Result<(), Fallo> {
         if self.version < VERSION_MINIMA {
             return Err(Fallo::nuevo(Causa::NoSoportado, "el firmware es anterior al 0.35.49"));
         }
@@ -128,7 +134,12 @@ impl Calibrador<'_> {
         };
         let mut carga: Vec<u8> = v.iter().flat_map(|v| v.to_le_bytes()).collect();
         if nuevo {
+            carga.extend_from_slice(&[banda_base, 0]);
+        }
+        if let Some((variante, corte)) = self.silicio {
             carga.extend_from_slice(&[0, 0]);
+            carga.extend_from_slice(&u32::from(variante).to_le_bytes());
+            carga.extend_from_slice(&[corte, 0, 0, 0]);
         }
         self.mandar(r, CLASE_AVISAR, 0xf, &carga)
     }
@@ -136,14 +147,34 @@ impl Calibrador<'_> {
     /// Las que se hacen una vez al encender: los convertidores y la continua de
     /// recepción.
     pub fn al_encender(&mut self, r: &mut Regs<Bus>, s: &Sintonia) -> Result<(), Fallo> {
-        self.avisar_canal(r, s)?;
-        self.pedir(r, 0x5, &[3, 0, 0], 58, "de los convertidores")?;
-        self.continua_de_recepcion(r, s, false, 128)
+        const CONVERTIDORES: (u32, &str) = (0x5, "de los convertidores");
+        if self.es_8922d() {
+            // Primero la continua, en las dos bandas base, y los
+            // convertidores una vez.
+            for banda_base in 0..2 {
+                self.avisar_canal(r, s, banda_base)?;
+                self.continua_de_recepcion(r, s, banda_base, false, 128)?;
+                if banda_base == 0 {
+                    self.pedir(r, CONVERTIDORES.0, &[3, 0, 0], 58, CONVERTIDORES.1)?;
+                }
+            }
+            return Ok(());
+        }
+        self.avisar_canal(r, s, 0)?;
+        self.pedir(r, CONVERTIDORES.0, &[3, 0, 0], 58, CONVERTIDORES.1)?;
+        self.continua_de_recepcion(r, s, 0, false, 128)
     }
 
-    fn continua_de_recepcion(&mut self, r: &mut Regs<Bus>, s: &Sintonia, del_canal: bool, ms: u64) -> Result<(), Fallo> {
+    fn continua_de_recepcion(
+        &mut self,
+        r: &mut Regs<Bus>,
+        s: &Sintonia,
+        banda_base: u8,
+        del_canal: bool,
+        ms: u64,
+    ) -> Result<(), Fallo> {
         let banda = if s.seis { 2 } else { u8::from(s.cinco) };
-        let mut p = [8, 0, 0, 3, banda, s.ancho, s.central, 0, u8::from(del_canal)];
+        let mut p = [8, banda_base, 0, 3, banda, s.ancho, s.central, 0, u8::from(del_canal)];
         // Los firmware viejos no llevan el último dato.
         let largo = if self.version < 0x0023_2a00 { 8 } else { 9 };
         p[0] = largo as u8;
@@ -156,8 +187,11 @@ impl Calibrador<'_> {
         &mut self,
         r: &mut Regs<Bus>,
         s: &Sintonia,
-        lazo: &Lazo,
+        lazo: &mut Lazo,
     ) -> Result<(), Fallo> {
+        if self.es_8922d() {
+            d::phy::compensaciones(r, true, &mut lazo.sin_compensar)?;
+        }
         let abiertas = r.l32(0x1_0398);
         r.e32(0x1_0398, abiertas & !0x3_ffff);
         let hecho = self.calibrar(r, s, lazo);
@@ -168,28 +202,42 @@ impl Calibrador<'_> {
 
     fn calibrar(&mut self, r: &mut Regs<Bus>, s: &Sintonia, lazo: &Lazo) -> Result<(), Fallo> {
         // Las dos cadenas fuera del modo de envío.
+        let ds = self.es_8922d();
         for cadena in 0..2 {
             let mut modo = 2;
             espera::hasta(5_000, || {
-                modo = phy::rf_leer(r, cadena, 0x00, 0xf_0000).unwrap_or(2);
+                let leer = if ds { d::phy::rf_leer } else { phy::rf_leer };
+                modo = leer(r, cadena, 0x00, 0xf_0000).unwrap_or(2);
                 modo != 2
             });
         }
         let banda = if s.seis { 2 } else { u8::from(s.cinco) };
-        self.avisar_canal(r, s)?;
+        self.avisar_canal(r, s, 0)?;
         let comun = [8, 2, 0, 3, banda, s.ancho, s.central, self.corte];
         self.pedir(r, 0x4, &comun, 54, "de la ganancia de envío")?;
+        if ds {
+            let envio = [10, 0, 1, 1, 3, banda, s.ancho, s.central, 0, 0];
+            self.pedir(r, 0xc, &envio, 45, "del desequilibrio I/Q de envío")?;
+        }
         let iq = [8, 0, 0, 3, banda, s.ancho, s.central, self.corte];
         self.pedir(r, 0x1, &iq, 84, "del desequilibrio I/Q")?;
-        self.pedir(r, 0x0, &lazo.orden(s, false, self.corte), 20, "del lazo de potencia")?;
+        self.pedir(r, 0x0, &lazo.orden(s, false, self.corte, ds), 20, "del lazo de potencia")?;
+        if ds {
+            let intermodulacion = [11, 0, 0, 0, 0, 0, 3, banda, s.ancho, s.central, 0];
+            self.pedir(r, 0xe, &intermodulacion, 44, "de la intermodulación de tercer orden")?;
+        }
         let dpd = [8, 0, 1, 3, banda, s.ancho, s.central, 0];
         self.pedir(r, 0x3, &dpd, 34, "de la predistorsión")?;
-        self.continua_de_recepcion(r, s, true, 32)
+        self.continua_de_recepcion(r, s, 0, true, 32)
     }
 
-    /// El ajuste rápido del lazo al recorrer otra banda.
-    pub fn al_recorrer(&mut self, r: &mut Regs<Bus>, s: &Sintonia, lazo: &Lazo) -> Result<(), Fallo> {
-        self.pedir(r, 0x0, &lazo.orden(s, true, self.corte), 6, "del lazo de potencia al recorrer")
+    /// El ajuste rápido del lazo al recorrer otra banda. El 8922D quita las
+    /// correcciones del canal mientras recorre.
+    pub fn al_recorrer(&mut self, r: &mut Regs<Bus>, s: &Sintonia, lazo: &mut Lazo) -> Result<(), Fallo> {
+        if self.es_8922d() {
+            return d::phy::compensaciones(r, false, &mut lazo.sin_compensar);
+        }
+        self.pedir(r, 0x0, &lazo.orden(s, true, self.corte, false), 6, "del lazo de potencia al recorrer")
             .con("ajustar la potencia en la banda nueva")
     }
 }
@@ -203,6 +251,8 @@ pub struct Lazo {
     termica: [u8; 2],
     rfe: u8,
     deriva: [[[i8; 30]; 4]; 16],
+    /// Las correcciones de envío del 8922D mientras están quitadas.
+    sin_compensar: Option<[u32; 2]>,
 }
 
 impl Lazo {
@@ -223,6 +273,7 @@ impl Lazo {
             termica: fabrica.termica,
             rfe: fabrica.rfe,
             deriva: filas_de_deriva(mapa, contenido),
+            sin_compensar: None,
         };
         for cadena in 0..2 {
             for (v, &b) in lazo.cck[cadena].iter_mut().zip(ajuste(cadena, 0)) {
@@ -240,12 +291,14 @@ impl Lazo {
 
     /// La orden del lazo: los ajustes de fábrica del canal y las tablas de
     /// cuánto cambia la potencia con la temperatura.
-    fn orden(&self, s: &Sintonia, al_recorrer: bool, corte: u8) -> Vec<u8> {
+    /// El 8922D pone sus ajustes en otros campos, no usa el envío por la
+    /// radio y quiere la deriva con el signo cambiado.
+    fn orden(&self, s: &Sintonia, al_recorrer: bool, corte: u8, ds: bool) -> Vec<u8> {
         const LARGO: usize = 300;
         let mut p = alloc::vec![0u8; LARGO];
         let banda = if s.seis { 2 } else { u8::from(s.cinco) };
         let cabecera =
-            [LARGO as u8, (LARGO >> 8) as u8, 0, s.central, s.ancho, banda, 1, corte];
+            [LARGO as u8, (LARGO >> 8) as u8, 0, s.central, s.ancho, banda, u8::from(!ds), corte];
         for (d, v) in p.iter_mut().zip(cabecera) {
             *d = v;
         }
@@ -266,12 +319,15 @@ impl Lazo {
                 ((de(a) + de(b)) / 2) as i8
             };
             let (cck, ofdm) = (cck as u8, ofdm as u8);
-            // CCK de 20 y 40 MHz y su valor de fábrica.
-            poner(10 + cadena, cck);
-            poner(12 + cadena, cck);
-            poner(14 + cadena, cck);
-            // OFDM de 20 a 320 MHz y su valor de fábrica.
-            for d in [18, 20, 22, 24, 26, 28] {
+            // CCK y OFDM: el 8922D los quiere en el campo común; el 8922A,
+            // en los de cada ancho (20 y 40 MHz en CCK, 20 a 320 en OFDM). Los
+            // dos, además, en el de su valor de fábrica.
+            let (de_cck, de_ofdm): (&[usize], &[usize]) =
+                if ds { (&[8, 14], &[16, 28]) } else { (&[10, 12, 14], &[18, 20, 22, 24, 26, 28]) };
+            for &d in de_cck {
+                poner(d + cadena, cck);
+            }
+            for &d in de_ofdm {
                 poner(d + cadena, ofdm);
             }
         }
@@ -311,6 +367,9 @@ impl Lazo {
                 } else {
                     abajo[(128 - j).min(29)].wrapping_neg()
                 };
+                if ds {
+                    *v = v.wrapping_neg();
+                }
             }
             for (i, grupo) in tabla.chunks_exact(4).enumerate() {
                 for (k, &v) in grupo.iter().rev().enumerate() {
