@@ -1761,7 +1761,8 @@ impl Radio for RadioSrng {
                 | sabe::OCUPACION
                 | sabe::AMSDU_EN_AMPDU
                 | sabe::OWE
-                | if self.varios_enlaces() { sabe::MULTIENLACE } else { 0 },
+                | if self.varios_enlaces() { sabe::MULTIENLACE } else { 0 }
+                | if self.eq.monitor { sabe::MONITOR } else { 0 },
             bandas,
             cifrados: alloc::vec![
                 Cifrado::Wep40,
@@ -1869,9 +1870,13 @@ impl Radio for RadioSrng {
 
     fn borrar_vdev(&mut self, vdev: u8) -> Result<(), Fallo> {
         let Some(v) = self.vdevs.get(usize::from(vdev)).filter(|v| v.usado) else { return Ok(()) };
-        if v.modo == Modo::PuntoAcceso {
+        let era = v.modo;
+        if era == Modo::PuntoAcceso {
             let mac = v.mac;
             self.borrar_par(vdev, mac)?;
+        }
+        if era == Modo::Monitor {
+            self.ver_todo(false)?;
         }
         if let Some(v) = self.vdevs.get_mut(usize::from(vdev)) {
             *v = Vdev::default();
