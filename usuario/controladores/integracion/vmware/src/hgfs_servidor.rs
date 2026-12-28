@@ -101,6 +101,15 @@ fn atributos(directorio: bool, tamano: u64) -> Vec<u8> {
     a
 }
 
+/// Número de pedido, operación, sesión y cuerpo de un paquete con la cabecera
+/// nueva.
+fn leer_cabecera(paquete: &[u8]) -> Result<(u32, u32, u64, &[u8]), u32> {
+    let total = u32_en(paquete, 12)? as usize;
+    let cabecera = u32_en(paquete, 16)? as usize;
+    let cuerpo = paquete.get(cabecera..total).filter(|_| cabecera >= LARGO_CABECERA).ok_or(PROTOCOLO)?;
+    Ok((u32_en(paquete, 20)?, u32_en(paquete, 24)?, u64_en(paquete, 44)?, cuerpo))
+}
+
 impl Servidor {
     /// Empieza una copia y devuelve el nombre de su carpeta como lo espera el
     /// anfitrión: partes separadas por ceros.
@@ -292,13 +301,7 @@ impl Servidor {
             r.extend_from_slice(&cuerpo);
             return r;
         }
-        let campos = (|| {
-            let total = u32_en(paquete, 12)? as usize;
-            let cabecera = u32_en(paquete, 16)? as usize;
-            let cuerpo = paquete.get(cabecera..total).filter(|_| cabecera >= LARGO_CABECERA).ok_or(PROTOCOLO)?;
-            Ok::<_, u32>((u32_en(paquete, 20)?, u32_en(paquete, 24)?, u64_en(paquete, 44)?, cuerpo))
-        })();
-        let (pedido, operacion, sesion, resultado) = match campos {
+        let (pedido, operacion, sesion, resultado) = match leer_cabecera(paquete) {
             Ok((pedido, operacion, sesion, cuerpo)) => {
                 (pedido, operacion, sesion, self.operar(operacion, cuerpo, sucesos))
             }
