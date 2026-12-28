@@ -12,6 +12,7 @@
 //! | `salida`, `paquetes` | monitores, enlaces y lo que va en el blanqueo |
 //! | `firmware` | la imagen que había al llegar |
 //! | `pedido` | lo que se quiere ver, revisado |
+//! | `compresion`, `frl` | lo que no cabe entero: DSC y HDMI 2.1 |
 
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -30,8 +31,10 @@ use pantalla::enlace::Capacidades;
 use pantalla::{infoframe, mst, panel};
 
 pub mod canal;
+pub mod compresion;
 pub mod curva;
 pub mod firmware;
+pub mod frl;
 pub mod instancia;
 pub mod nucleo;
 pub mod paquetes;
@@ -45,7 +48,7 @@ use instancia::Instancia;
 use nucleo::{Nucleo, Senal, bits, ventanas_de};
 use pedido::{Cable, Deseo, Eleccion, Fuente, Plano};
 use salida::{COMUN, Carga, Ordenes, Toma};
-use ventana::{Entrada, Imagen, Puesta, Ventana};
+use ventana::{Entrada, Escala, Imagen, Puesta, Ventana};
 
 use crate::chip::{ClasesPantalla, Generacion};
 use crate::datos::Datos;
@@ -92,6 +95,8 @@ struct Encendido {
     /// Lo que se veía antes en cada ventana, hasta que entre lo nuevo.
     detras: [Option<Fuente>; 2],
     ycc: [bool; 2],
+    /// Lo que se le dejó escalar a cada ventana.
+    escalas: [Escala; 2],
     sonido: bool,
     /// Dónde está la punta del puntero.
     punta: (i32, i32),
@@ -401,7 +406,8 @@ impl Pantalla {
             if pantalla::enlace::sano(&mut aux, &t.enlace).is_ok() {
                 continue;
             }
-            let r = v.entrenar(&self.o, interno, eleccion.modo.reloj_khz, eleccion.bits, t.mst);
+            let comprimido = eleccion.dsc_dp.is_some();
+            let r = v.entrenar(&self.o, interno, eleccion.modo.reloj_khz, eleccion.bpp_16(), comprimido, t.mst);
             sucesos.push(Suceso::Aviso(match r {
                 Ok(_) => format!("el conector {} perdió el enlace y se entrenó otra vez", self.tomas[toma].numero),
                 Err(f) => format!("FALLO: el conector {} perdió el enlace: {}", self.tomas[toma].numero, f),
@@ -430,18 +436,31 @@ impl Pantalla {
                 Err(f) => return Err(f),
             },
         };
-        let monitor = leido.map(|b| Edid::leer(&b)).transpose()?;
+        let monitor = leido.as_deref().map(Edid::leer).transpose()?;
         let interno = self.tomas[toma].tipo.interno();
         let v = &self.tomas[toma].vias[self.via(toma)];
+        // HDMI FRL, desde Ampere y con los dos extremos.
+        let foro = leido.as_deref().filter(|_| !v.es_dp() && self.generacion() >= Generacion::Ampere).and_then(frl::foro);
+        let gpu_frl = if foro.is_some() { frl::velocidad_gpu(&self.o)? } else { 0 };
         let cable = Cable {
             dp: v.es_dp(),
             tmds_maximo_khz: v.tmds_maximo_khz(monitor.as_ref()),
             hace_420: self.generacion() >= Generacion::Ampere,
+            frl: gpu_frl != 0,
             firmware,
         };
-        let s = pedido::elegir(e, monitor, &cable)?;
-        if v.es_dp() && camino.is_none() && !v.alcanza_dp(&self.o, interno, s.modo.reloj_khz, s.bits)? {
-            return Err(Fallo::no_soportado(&format!("{}×{} a {} kHz: no cabe en el DisplayPort", s.modo.ancho, s.modo.alto, s.modo.reloj_khz)));
+        let tmds_maximo_khz = cable.tmds_maximo_khz;
+        let mut s = pedido::elegir(e, monitor, &cable)?;
+        if v.es_dp() {
+            if camino.is_none() && !v.alcanza_dp(&self.o, interno, s.modo.reloj_khz, u32::from(s.bits) * 48, false)? {
+                s.dsc_dp = Some(compresion::dp(&self.o, v, interno, &s)?);
+            }
+        } else if let Some(f) = foro.filter(|_| s.hdmi && s.tmds_khz() > tmds_maximo_khz) {
+            // El núcleo cuenta los puntos por segundo en 31 bits hasta GB20x.
+            if s.modo.reloj_khz > 0x7fff_ffff / 1000 && self.generacion() < Generacion::Gb20x {
+                return Err(Fallo::no_soportado(&format!("un reloj de {} kHz en esta gráfica", s.modo.reloj_khz)));
+            }
+            s.frl = Some(frl::planear(&self.o, &s, &f, gpu_frl)?);
         }
         Ok(s)
     }
@@ -455,6 +474,7 @@ impl Pantalla {
             for (n, p) in d.planos.iter().enumerate() {
                 if let Some(p) = p {
                     pedido::revisar_plano(p, &d.senal.modo, n == 0)?;
+                    self.revisar_ventana(p, n as u32)?;
                 }
             }
             if let Some(g) = &d.gama {
@@ -484,23 +504,92 @@ impl Pantalla {
                 modo: d.senal.modo,
                 en_420: d.senal.en_420(),
                 ycc: d.planos.iter().flatten().any(|p| ventana::es_ycc(p.fuente.imagen.formato)),
+                escalas: self.escalas(d),
+                dsc: d.senal.dsc(),
             })
             .collect();
         if cargas.is_empty() { Ok(()) } else { salida::caben(&self.c, &cargas) }
     }
 
+    /// Que la ventana de un plano pueda escalarlo y girarlo como se pide.
+    fn revisar_ventana(&self, p: &Plano, plano: u32) -> Result<(), Fallo> {
+        // Lo que dicen de sí mismos el aparato y cada ventana.
+        const CAPACIDADES: usize = 0x64_0000;
+        let r = &self.c.rm.b.r;
+        if p.volteado && (self.generacion() < Generacion::Ampere || r.leer32(CAPACIDADES + 0x18) >> 12 & 1 == 0) {
+            return Err(Fallo::no_soportado("girar 180° un plano: la gráfica no lee las superficies al revés"));
+        }
+        if p.escala() == Escala::IGUAL {
+            return Ok(());
+        }
+        let (o, d) = (&p.origen, &p.destino);
+        let no = |que: &str| Err(Fallo::no_soportado(&format!("escalar un plano de {}×{} a {}×{}: {}", o.ancho, o.alto, d.ancho, d.alto, que)));
+        if o.ancho.max(o.alto).max(d.ancho).max(d.alto) > 8192 {
+            return no("el filtro llega a 8192 puntos");
+        }
+        // Con dos tomas se achica hasta la mitad.
+        if u64::from(o.ancho) > u64::from(d.ancho) * 2 || u64::from(o.alto) > u64::from(d.alto) * 2 {
+            return no("no achica a menos de la mitad");
+        }
+        for h in bits(self.cabezas) {
+            let en = CAPACIDADES + (h * nucleo::VENTANAS + plano) as usize * 32;
+            if r.leer32(en + 0x780) >> 19 & 1 == 0 {
+                return no("la ventana no tiene filtro");
+            }
+            // Las líneas que el filtro vertical guarda para dos tomas.
+            if o.ancho.min(d.ancho) > r.leer32(en + 0x794) & 0xffff {
+                return no("la línea es más ancha que lo que guarda el filtro");
+            }
+        }
+        Ok(())
+    }
+
+    /// Lo que hay que reservar para escalar: lo que se pide y lo que ya se
+    /// tiene, que no se baja sin volver a encender.
+    fn escalas(&self, d: &Deseo) -> [Escala; 2] {
+        let ya = self.encendidos.iter().find(|e| e.deseo.conector == d.conector && Rc::ptr_eq(&e.deseo.senal, &d.senal));
+        core::array::from_fn(|k| {
+            let pide = d.planos[k].as_ref().map_or(Escala::IGUAL, Plano::escala);
+            ya.map_or(pide, |e| pide.junta(e.escalas[k]))
+        })
+    }
+
     /// Con frecuencia variable, cuánto puede esperar la pantalla un cuadro nuevo.
-    fn espera_maxima(&self, d: &Deseo) -> Result<u32, Fallo> {
+    fn espera_maxima(&mut self, d: &Deseo) -> Result<u32, Fallo> {
         let no = |que: &str| Err(Fallo::no_soportado(&format!("frecuencia variable en el conector {}: {}", d.conector, que)));
         let (toma, camino) = self.lugar(d.conector)?;
-        let v = &self.tomas[toma].vias[self.via(toma)];
-        if !v.es_dp() || camino.is_some() {
-            return no("solo en un DisplayPort directo");
+        let via = self.via(toma);
+        let interno = self.tomas[toma].tipo.interno();
+        let numero = self.tomas[toma].numero;
+        let v = &self.tomas[toma].vias[via];
+        let mut hdmi = None;
+        if v.es_dp() {
+            if let Some(camino) = &camino {
+                let red = self.redes.get_mut(&numero).ok_or_else(|| Fallo::ausente("el concentrador"))?;
+                let mut aux = v.aux(&self.o);
+                // El monitor y, si cuelga de otro aparato, también ese tienen
+                // que decir que pueden no mirar los tiempos.
+                for hasta in (1..=camino.len()).rev().take(2) {
+                    let mut b = [0];
+                    red.leer_dpcd(&mut aux, &camino[..hasta], 0x007, &mut b)?;
+                    if b[0] & 0x40 == 0 {
+                        return no("el camino por el concentrador no la admite");
+                    }
+                }
+            } else if !v.capacidades_dp(&self.o, interno)?.variable {
+                return no("el monitor no la admite");
+            }
+        } else {
+            if !d.senal.hdmi {
+                return no("por una DVI no hay");
+            }
+            // La trae HDMI 2.1, y Volta y anteriores no la mandan.
+            hdmi = d.senal.monitor.as_ref().and_then(|m| m.cta.hdmi_forum).and_then(|f| f.vrr).map(|(minimo, _)| u32::from(minimo));
+            if hdmi.is_none() {
+                return no("el monitor no la declara");
+            }
         }
-        if !v.capacidades_dp(&self.o, self.tomas[toma].tipo.interno())?.variable {
-            return no("el monitor no la admite");
-        }
-        let minimo = d.senal.monitor.as_ref().and_then(|m| m.rangos).map_or(0, |r| r.v_minimo_hz);
+        let minimo = hdmi.unwrap_or_else(|| d.senal.monitor.as_ref().and_then(|m| m.rangos).map_or(0, |r| r.v_minimo_hz));
         // Hace falta un margen de un décimo sobre la frecuencia mínima.
         if minimo == 0 || d.senal.modo.milihertz() < minimo * 1100 {
             return no("el modo no va más rápido que el mínimo del monitor");
@@ -598,6 +687,9 @@ impl Pantalla {
                 anotar(self.tomas[e.toma].vias[e.via].apagar_sonido(&self.o, e.id, e.cabeza));
             }
             if e.deseo.variable {
+                if !self.tomas[e.toma].vias[e.via].es_dp() {
+                    anotar(paquetes::quitar_variable(&self.c.rm.b.r, self.generacion(), e.cabeza));
+                }
                 anotar(self.anunciar_variable(e, false));
             }
             if e.reparto.is_some() {
@@ -616,6 +708,7 @@ impl Pantalla {
         for e in &idos {
             m.nucleo.cursor(e.cabeza, None);
             m.nucleo.variable(e.cabeza, None);
+            m.nucleo.compresion(e.cabeza, None);
             m.nucleo.pantalla(e.cabeza, 0);
             let otras = self.encendidos.iter().filter(|x| x.codificador == e.codificador).fold(0, |m, x| m | 1u32 << x.cabeza);
             let protocolo = if otras == 0 { 0 } else { self.tomas[e.toma].vias[e.via].senal_nucleo(0, false) };
@@ -625,6 +718,9 @@ impl Pantalla {
         for e in &idos {
             let (b, g) = (&self.c.rm.b, self.c.rm.b.chip.generacion);
             anotar(paquetes::quitar(&b.r, g, e.cabeza));
+            if e.deseo.senal.frl.is_some() {
+                anotar(frl::configurar(&self.o, e.id, 0));
+            }
             if e.reparto.is_some() {
                 anotar(self.soltar_rama(e));
             }
@@ -675,18 +771,18 @@ impl Pantalla {
             if !v.es_dp() {
                 if s.hdmi {
                     if let Some(m) = &s.monitor {
-                        v.encender_hdmi(&self.o, m)?;
+                        v.encender_hdmi(&self.o, m, s.frl.map_or(0, |f| f.capacidades))?;
                     }
                 }
                 return Ok((v.id, None));
             }
             if camino.is_none() {
-                v.entrenar(&self.o, interno, s.modo.reloj_khz, s.bits, false)?;
-                v.configurar_flujo(&self.o, cabeza, &s.modo, s.bits)?;
+                v.entrenar(&self.o, interno, s.modo.reloj_khz, s.bpp_16(), s.dsc_dp.is_some(), false)?;
+                v.configurar_flujo(&self.o, cabeza, &s.modo, s.bpp_16(), s.dsc_dp.is_some())?;
                 return Ok((v.id, None));
             }
             if !ya {
-                v.entrenar(&self.o, interno, 0, 8, true)?;
+                v.entrenar(&self.o, interno, 0, 8 * 48, false, true)?;
             }
             let id = v.pedir_rama(&self.o)?;
             Ok((id, Some(self.repartir_rama(toma, via, cabeza, &s)?)))
@@ -712,22 +808,30 @@ impl Pantalla {
             curva: curva.clone(),
             detras: [None, None],
             ycc: [false; 2],
+            escalas: [Escala::IGUAL; 2],
             sonido: false,
             punta: (0, 0),
         });
         let n = self.encendidos.len() - 1;
         self.mandar_paquetes(n)?;
-        let protocolo = self.tomas[toma].vias[via].senal_nucleo(s.modo.reloj_khz, s.hdmi);
+        let protocolo = match s.frl {
+            Some(_) => frl::PROTOCOLO,
+            None => self.tomas[toma].vias[via].senal_nucleo(s.modo.reloj_khz, s.hdmi),
+        };
         let juntas = self.encendidos.iter().filter(|e| e.codificador == codificador).fold(0, |m, e| m | 1u32 << e.cabeza);
         let matriz = d.matriz.as_ref().map(curva::matriz).transpose()?;
         let Some(m) = self.motor.as_mut() else { return Ok(()) };
         let mas_fina = d.planos.iter().flatten().any(|p| p.fuente.imagen.formato.bits() > s.bits);
         m.nucleo.senal(cabeza, &Senal { modo: s.modo, bits: s.bits, trama: mas_fina, salida: s.salida() });
         m.nucleo.curva(cabeza, &curva, matriz.as_ref());
+        m.nucleo.compresion(cabeza, s.dsc().as_ref());
         for (k, p) in d.planos.iter().enumerate() {
             let ycc = p.as_ref().is_some_and(|p| ventana::es_ycc(p.fuente.imagen.formato));
             m.nucleo.formatos(cabeza * nucleo::VENTANAS + k as u32, ycc);
             self.encendidos[n].ycc[k] = ycc;
+            let escala = p.as_ref().map_or(Escala::IGUAL, Plano::escala);
+            m.nucleo.escala(cabeza * nucleo::VENTANAS + k as u32, escala);
+            self.encendidos[n].escalas[k] = escala;
         }
         m.nucleo.pantalla(cabeza, id);
         m.nucleo.codificador(codificador, juntas, protocolo);
@@ -737,6 +841,10 @@ impl Pantalla {
         let Some(m) = self.motor.as_mut() else { return Ok(()) };
         m.nucleo.actualizar(ventanas, 0, true)?;
         m.nucleo.termino().map_err(|f| f.en(&format!("encender el conector {}", d.conector)))?;
+        // FRL se entrena con la cabeza ya dando la señal.
+        if let Some(f) = s.frl {
+            frl::configurar(&self.o, id, f.velocidad)?;
+        }
         self.confirmar_rama(n, camino.as_deref())?;
         if d.variable { self.fijar_variable(n, d) } else { Ok(()) }
     }
@@ -768,7 +876,9 @@ impl Pantalla {
         mst::esperar_cambio(&mut aux)?;
         let red = self.redes.get_mut(&t.numero).ok_or_else(|| Fallo::ausente("el concentrador"))?;
         red.energia(&mut aux, camino, true)?;
-        red.reservar_camino(&mut aux, camino, r.canal, r.pbn, false)
+        // Si el monitor suena, el flujo lleva sonido desde que se reserva.
+        let sonido = e.deseo.senal.monitor.as_ref().is_some_and(|m| m.audio().is_some());
+        red.reservar_camino(&mut aux, camino, r.canal, r.pbn, sonido)
     }
 
     /// Los paquetes que dicen qué imagen es.
@@ -811,6 +921,8 @@ impl Pantalla {
                 completo: p.completo,
                 // La de encima está más cerca.
                 fondo: if k == 0 { 255 } else { 128 },
+                colorimetria: p.colorimetria,
+                volteada: p.volteado,
             });
             if puesta == w.puesta {
                 continue;
@@ -874,7 +986,7 @@ impl Pantalla {
 
     /// Un cambio sin volver a encender.
     fn cambiar(&mut self, n: usize, d: &Deseo, entrada: Entrada) -> Result<(), Fallo> {
-        let mut formatos = false;
+        let mut permisos = false;
         {
             let e = &mut self.encendidos[n];
             let Some(m) = self.motor.as_mut() else { return Ok(()) };
@@ -884,10 +996,16 @@ impl Pantalla {
                 if ycc && !e.ycc[k] {
                     m.nucleo.formatos(e.cabeza * nucleo::VENTANAS + k as u32, true);
                     e.ycc[k] = true;
-                    formatos = true;
+                    permisos = true;
+                }
+                let escala = e.escalas[k].junta(p.as_ref().map_or(Escala::IGUAL, Plano::escala));
+                if escala != e.escalas[k] {
+                    m.nucleo.escala(e.cabeza * nucleo::VENTANAS + k as u32, escala);
+                    e.escalas[k] = escala;
+                    permisos = true;
                 }
             }
-            if formatos {
+            if permisos {
                 m.nucleo.actualizar(0, 0, true)?;
                 m.nucleo.termino()?;
             }
@@ -954,16 +1072,38 @@ impl Pantalla {
         self.o.dar(0x73_012f, &p).map(|_| ())
     }
 
+    /// El monitor deja de medir los tiempos y sigue al blanqueo, o vuelve a
+    /// medirlos.
+    fn ignorar_tiempos(&mut self, n: usize, si: bool) -> Result<(), Fallo> {
+        let e = &self.encendidos[n];
+        let (toma, via, rama) = (e.toma, e.via, e.reparto.map(|_| e.deseo.conector));
+        let v = &self.tomas[toma].vias[via];
+        let mut aux = v.aux(&self.o);
+        let Some(conector) = rama else { return pantalla::enlace::variable(&mut aux, si) };
+        let camino = self.ramas.iter().find(|r| r.id == conector).map(|r| r.camino.clone()).ok_or_else(|| Fallo::ausente("el monitor del concentrador"))?;
+        let red = self.redes.get_mut(&self.tomas[toma].numero).ok_or_else(|| Fallo::ausente("el concentrador"))?;
+        let mut b = [0];
+        red.leer_dpcd(&mut aux, &camino, 0x107, &mut b)?;
+        b[0] = b[0] & !0x80 | u8::from(si) << 7;
+        red.escribir_dpcd(&mut aux, &camino, 0x107, &b)
+    }
+
     fn fijar_variable(&mut self, n: usize, d: &Deseo) -> Result<(), Fallo> {
         let si = d.variable;
         let us = if si { Some(self.espera_maxima(d)?) } else { None };
         let e = &self.encendidos[n];
-        let cabeza = e.cabeza;
+        let (cabeza, id, dp) = (e.cabeza, e.id, self.tomas[e.toma].vias[e.via].es_dp());
+        let g = self.generacion();
         if si {
-            // El monitor deja de medir los tiempos y sigue al blanqueo.
-            pantalla::enlace::variable(&mut self.tomas[e.toma].vias[e.via].aux(&self.o), true)?;
-            self.anunciar_variable(e, true)?;
+            if dp {
+                self.ignorar_tiempos(n, true)?;
+            }
+            self.anunciar_variable(&self.encendidos[n], true)?;
+            if !dp {
+                paquetes::variable(&self.o, g, cabeza, id, true)?;
+            }
         }
+        let e = &self.encendidos[n];
         self.esperar_variable(e, si, true)?;
         let Some(m) = self.motor.as_mut() else { return Ok(()) };
         m.nucleo.variable(cabeza, us);
@@ -972,8 +1112,13 @@ impl Pantalla {
         let e = &self.encendidos[n];
         self.esperar_variable(e, si, false)?;
         if !si {
+            if !dp {
+                paquetes::variable(&self.o, g, cabeza, id, false)?;
+            }
             self.anunciar_variable(e, false)?;
-            pantalla::enlace::variable(&mut self.tomas[e.toma].vias[e.via].aux(&self.o), false)?;
+            if dp {
+                self.ignorar_tiempos(n, false)?;
+            }
         }
         self.encendidos[n].deseo.variable = si;
         Ok(())
@@ -1167,7 +1312,7 @@ impl Pantalla {
                 conector: e.deseo.conector,
                 modo: s.modo,
                 senal: senal(&self.tomas[e.toma], dp, s.hdmi),
-                reloj_khz: if dp { s.modo.reloj_khz } else { s.tmds_khz() },
+                reloj_khz: if dp || s.frl.is_some() { s.modo.reloj_khz } else { s.tmds_khz() },
                 superficie: e.deseo.planos[0].as_ref().and_then(|p| superficie(&p.fuente.imagen)),
             }
         };
@@ -1200,6 +1345,8 @@ impl Pantalla {
                 hdr: None,
                 monitor,
                 hdmi,
+                frl: None,
+                dsc_dp: None,
             };
             let plano = f.puesta.imagen.map(|imagen| Plano {
                 fuente: Fuente { imagen, sosten: None },
@@ -1208,6 +1355,8 @@ impl Pantalla {
                 alfa: 255,
                 mezcla: MezclaPlano::Ignorar,
                 completo: true,
+                colorimetria: Default::default(),
+                volteado: false,
             });
             lista.push(Deseo {
                 conector: t.numero,
@@ -1230,8 +1379,9 @@ impl Pantalla {
         if !v.es_dp() && !e.deseo.senal.hdmi {
             return Err(Fallo::no_soportado("el sonido por una DVI"));
         }
-        if e.reparto.is_some() {
-            return Err(Fallo::no_soportado("el sonido detrás de un concentrador DisplayPort"));
+        if e.reparto.is_some() && !e.deseo.senal.monitor.as_ref().is_some_and(|m| m.audio().is_some()) {
+            // El camino se reservó sin sonido.
+            return Err(Fallo::no_soportado("el sonido detrás de un concentrador a un monitor que no lo declara"));
         }
         let datos = edid::eld(monitor, e.deseo.senal.hdmi);
         v.encender_sonido(&self.o, e.id, e.cabeza, &datos)?;

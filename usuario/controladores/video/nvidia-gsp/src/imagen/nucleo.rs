@@ -6,11 +6,14 @@ use alloc::rc::Rc;
 
 use controlador::familias::video::Modo;
 use controlador::{Fallo, espera};
+use pantalla::dsc;
 
 use crate::chip::{ClasesPantalla, Generacion};
 use crate::imagen::canal::{Canal, Cual};
+use crate::imagen::compresion::Compresion;
 use crate::imagen::curva::{self, Curva, Matriz, Salida};
 use crate::imagen::instancia;
+use crate::imagen::ventana::Escala;
 use crate::memoria::BuferVideo;
 use crate::rm::Cliente;
 
@@ -108,6 +111,11 @@ pub struct Nucleo {
     /// Lo que mide el grupo de métodos de una cabeza.
     paso: u32,
     avisos: Rc<BuferVideo>,
+    /// Las ventanas a las que se les dejó escalar, un bit por cada una.
+    escaladas: u32,
+    /// Las cabezas con la compresión puesta, y con el blanqueo alargado.
+    comprimidas: u32,
+    alargadas: u32,
 }
 
 impl Nucleo {
@@ -120,6 +128,9 @@ impl Nucleo {
             empaqueta_420: generacion >= Generacion::Ampere,
             paso: if directo { 0x800 } else { 0x400 },
             avisos: avisos.clone(),
+            escaladas: 0,
+            comprimidas: 0,
+            alargadas: 0,
         })
     }
 
@@ -174,7 +185,62 @@ impl Nucleo {
         self.canal.poner(0x1004 + ventana * 0x80, &[RGB | if ycc { YCC } else { 0 }]);
     }
 
+    /// Cuánto puede escalar una ventana; como los formatos, cuesta ancho de
+    /// banda reservado. Sin haber escalado nunca no se escribe nada.
+    pub fn escala(&mut self, ventana: u32, e: Escala) {
+        if e == Escala::IGUAL && self.escaladas >> ventana & 1 == 0 {
+            return;
+        }
+        self.escaladas |= 1 << ventana;
+        let puntos = if e == Escala::IGUAL { 0x7fff } else { e.puntos };
+        let g = 0x1000 + ventana * 0x80;
+        self.canal.poner(g + 0x0c, &[e.v << 16 | e.h]);
+        // Con curva de entrada, dos tomas y, si hace falta, agrandando.
+        self.canal.poner(g + 0x10, &[puntos | 1 << 16 | 1 << 20 | u32::from(e.agranda) << 24]);
+    }
+
     /// Los tiempos y los colores de una cabeza.
+    /// Con qué se comprime lo que sale de una cabeza.
+    pub fn compresion(&mut self, h: u32, c: Option<&Compresion>) {
+        // GB20x corre un bit los campos del paquete y cambia el sentido de dónde va.
+        let nuevo = self.directo;
+        let Some(c) = c else {
+            // Sin haber comprimido nunca no se escribe nada.
+            if self.comprimidas >> h & 1 != 0 {
+                self.cabeza(h, 0x2d4, &[0]);
+                self.cabeza(h, 0x2d8, &[0]);
+                if self.alargadas >> h & 1 != 0 {
+                    self.cabeza(h, 0x364, &[0]);
+                }
+                self.comprimidas &= !(1 << h);
+                self.alargadas &= !(1 << h);
+            }
+            return;
+        };
+        self.comprimidas |= 1 << h;
+        let umbral = 2u32 << u32::from(c.bits.saturating_sub(8)).min(8);
+        // Encendido y con precisión entera en el historial; por DisplayPort se
+        // fuerza su reinicio y por HDMI se reinicia solo.
+        let reinicio = if c.hdmi.is_some() { 1 << 3 } else { 1 << 5 };
+        self.cabeza(h, 0x2d4, &[1 | 1 << 4 | reinicio | umbral << 6]);
+        let (en_vblank, medida) = match c.hdmi {
+            Some(_) => (true, 0x21),
+            None => (false, 0x1f),
+        };
+        let lugar = u32::from(en_vblank != nuevo);
+        self.cabeza(h, 0x2d8, &[1 | lugar << 1 | medida << if nuevo { 3 } else { 2 }]);
+        let cabecera = match c.hdmi {
+            Some(_) => 0x7f,
+            None => u32::from_le_bytes(dsc::CABECERA_DP),
+        };
+        self.cabeza(h, 0x2dc, &[cabecera]);
+        self.cabeza(h, 0x2e0, &c.pps);
+        if let Some(x) = c.hdmi {
+            self.alargadas |= 1 << h;
+            self.cabeza(h, 0x364, &[x.retraso.0 | x.retraso.1 << 16, x.activos_bytes | x.activos_tri << 16, x.blanqueo_tri]);
+        }
+    }
+
     pub fn senal(&mut self, h: u32, s: &Senal) {
         let m = &s.modo;
         let t = Tiempos::de(m);
