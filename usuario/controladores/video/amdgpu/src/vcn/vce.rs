@@ -6,9 +6,8 @@
 use alloc::format;
 
 use super::anillo::{Anillo, BYTES};
-use super::carga::{self, Pieza};
+use super::carga;
 use crate::base::memoria::{BuferVideo, Memorias};
-use crate::motor::motores::Motores;
 use crate::gpu::registros::{Reg, invalidar_hdp, poner32};
 use crate::interfaz::{Bloque, Bufer, Falla, R, Registros};
 use crate::smu::video::CorrienteVideo;
@@ -66,7 +65,7 @@ pub struct Motor {
 impl Motor {
     pub fn nuevo(
         memorias: &Memorias,
-        motores: Option<&Motores>,
+        lugar: u64,
         nombre: &str,
         archivo: &[u8],
         corriente: CorrienteVideo,
@@ -79,11 +78,10 @@ impl Motor {
         if codigo.len() > VENTANA_CODIGO as usize {
             return Err(Falla::nueva(format!("video: «{nombre}» no cabe en su ventana")));
         }
-        let codigo = carga::psp_cargar_video(motores, Pieza::Vce, codigo)?;
         Ok(Motor {
             memoria: memorias.reservar_video((PILA + DATOS) as usize, 4096)?,
             anillo: Anillo::nuevo(memorias)?,
-            codigo,
+            codigo: lugar,
             corriente,
             encendido: false,
         })
@@ -91,6 +89,11 @@ impl Motor {
 
     pub fn encendido(&self) -> bool {
         self.encendido
+    }
+
+    /// El PSP volvió a cargar su microcódigo: lo toma al encender.
+    pub fn fijar_codigo(&mut self, lugar: u64) {
+        self.codigo = lugar;
     }
 
     pub fn estado(&self, regs: &dyn Registros) -> alloc::string::String {

@@ -626,6 +626,19 @@ impl Video {
 
     /// Apaga el motor; el cuadro que tuviera se da por perdido. Las sesiones
     /// siguen: el próximo cuadro lo enciende otra vez.
+    /// El PSP volvió a cargar el microcódigo en otro lugar: los motores se
+    /// apagan y lo toman al encender; las sesiones se abren de nuevo en ellos.
+    pub fn recargar(&mut self, regs: &dyn Registros, lugar: u64, codificador: Option<R<u64>>) -> R<()> {
+        let apagado = self.apagar(regs, "se volvió a cargar su microcódigo");
+        self.motor.fijar_codigo(lugar);
+        match (&mut self.vce, codificador) {
+            (Some(Ok(v)), Some(Ok(l))) => v.fijar_codigo(l),
+            (suyo @ Some(Ok(_)), Some(Err(f))) => *suyo = Some(Err(f)),
+            _ => {}
+        }
+        apagado
+    }
+
     pub fn apagar(&mut self, regs: &dyn Registros, motivo: &str) -> R<()> {
         if let Some(v) = self.en_vuelo.take() {
             self.anotar(v.trabajo, Some(Falla::nueva(format!("video: {motivo}"))));

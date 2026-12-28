@@ -97,6 +97,17 @@ impl Motores {
         a_los_dos!(self, m => m.informe())
     }
 
+    /// La sesión del PSP con anillo abierto; lo que cargó solo vale mientras
+    /// no cambie. `None`: no se le puede pedir nada.
+    pub fn sesion_psp(&self) -> Option<u32> {
+        a_los_dos!(self, m => m.sesion_psp())
+    }
+
+    /// El PSP carga una pieza que no va en el arranque: su lugar y su estado.
+    pub fn cargar_aparte(&self, mem: &dyn MemoriaVideo, tipo: u32, datos: &[u8]) -> R<(u64, u32)> {
+        a_los_dos!(self, m => m.cargar_aparte(mem, tipo, datos))
+    }
+
     pub fn probar(&self, mem: &dyn MemoriaVideo, recuperado: &Cell<bool>) -> Vec<(String, R<String>)> {
         a_los_dos!(self, m => gpu::probar(&**m, mem, recuperado))
     }

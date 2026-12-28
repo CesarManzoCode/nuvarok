@@ -7,12 +7,11 @@ use alloc::format;
 use alloc::string::String;
 
 use super::anillo::{para_la_cola, Anillo, BYTES, Clase, Internos};
-use super::carga::{self, Pieza};
+use super::carga;
 use super::generacion::Generacion;
 use super::registros::Registros as Mapa;
 use crate::base::chips::Version;
 use crate::base::memoria::{BuferVideo, Memorias};
-use crate::motor::motores::Motores;
 use crate::gpu::registros::{Reg, invalidar_hdp, limpiar, poner32, sacar32};
 use crate::interfaz::{Bloque, Bufer, Falla, R, Registros};
 use crate::smu::video::CorrienteVideo;
@@ -117,7 +116,7 @@ impl Motor {
     pub fn nuevo(
         base: Option<u32>,
         memorias: &Memorias,
-        motores: Option<&Motores>,
+        lugar: u64,
         modelo: &Modelo<'_>,
         corriente: CorrienteVideo,
     ) -> R<Motor> {
@@ -133,7 +132,6 @@ impl Motor {
             largo_codigo -= UVD_SIN_CABECERA;
         }
         let memoria = if uvd { UVD_MONTICULO + UVD_PILA + UVD_SESIONES * UVD_SESION } else { PILA + CONTEXTO + COMPARTIDA };
-        let direccion = carga::psp_cargar_video(motores, if uvd { Pieza::Uvd } else { Pieza::Vcn }, codigo)?;
         Ok(Motor {
             base,
             generacion: modelo.generacion,
@@ -144,7 +142,7 @@ impl Motor {
             memoria: memorias.reservar_video(memoria as usize, 4096)?,
             anillo: Anillo::nuevo(memorias)?,
             anillo_cod: if modelo.generacion.cola_unica() { None } else { Some(Anillo::nuevo(memorias)?) },
-            codigo: direccion,
+            codigo: lugar,
             largo_codigo,
             corriente,
             encendido: false,
@@ -153,6 +151,11 @@ impl Motor {
 
     pub fn encendido(&self) -> bool {
         self.encendido
+    }
+
+    /// El PSP volvió a cargar su microcódigo: lo toma al encender.
+    pub fn fijar_codigo(&mut self, lugar: u64) {
+        self.codigo = lugar;
     }
 
     /// Lo que dicen sus registros, para los fallos.

@@ -738,6 +738,16 @@ impl Conjunto {
         if malas.is_empty() { Ok(()) } else { Err(Falla::nueva(format!("al reanudar la gráfica: {}", malas.join("; ")))) }
     }
 
+    /// La sesión del PSP (ver `Psp::sesion`).
+    pub fn sesion_psp(&self) -> Option<u32> {
+        self.psp.sesion()
+    }
+
+    /// El PSP carga una pieza que no va en el arranque.
+    pub fn cargar_aparte(&self, mem: &dyn MemoriaVideo, tipo: u32, datos: &[u8]) -> R<(u64, u32)> {
+        self.psp.cargar_aparte(mem, tipo, datos)
+    }
+
     pub fn informe(&self) -> String {
         let mut s = format!("Motores de la gráfica: {}\n", self.perfil().texto());
         for (nombre, r) in &*self.etapas.borrow() {

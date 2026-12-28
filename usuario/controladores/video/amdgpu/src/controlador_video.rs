@@ -21,7 +21,7 @@ use controlador::familias::video::{
     operaciones,
 };
 use controlador::modulo::Diario;
-use controlador::{Causa, Contexto, Fallo};
+use controlador::{Causa, Contexto, Fallo, Firmware};
 use nv::interfaz::{CLON_REBANADA, Paquete};
 use nv::tiempo::Instante;
 use nv::{Error, Memoria};
@@ -42,7 +42,7 @@ use crate::motor::tarjeta;
 use crate::interfaz::{Bloque, Bufer, Falla, FormatoPixel, MemoriaVideo, Modo, Motor, R, Superficie, Valla};
 use crate::arranque_general::DelVideo;
 use crate::smu::video::CorrienteVideo;
-use crate::vcn::carga;
+use crate::vcn::carga::{self, Cargado, Pieza};
 use crate::vcn::codificacion::{CUANTIZADOR, CUANTIZADOR_AV1, Control};
 use crate::vcn::codificador::{Origen, Pedido as PedidoCodificar};
 use crate::vcn::generacion::{self, Generacion};
@@ -144,6 +144,8 @@ struct Radeon {
     jpeg: Option<Jpeg>,
     /// El video comprimido del motor VCN o UVD: se prepara con el primer códec.
     video: Option<Video>,
+    /// Su microcódigo en el PSP, con la sesión del PSP en que se le entregó.
+    video_fw: Option<(u32, R<Cargado>)>,
     del_video: DelVideo,
     numero_pci: u16,
     firmware: Firmware,
@@ -172,7 +174,7 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
         etapas.informe(&mut texto);
         return Err(hardware(texto));
     };
-    Ok(Box::new(Radeon {
+    let mut radeon = Box::new(Radeon {
         e,
         etapas,
         diario,
@@ -186,10 +188,24 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
         tabla_gart: None,
         jpeg: None,
         video: None,
+        video_fw: None,
         del_video,
         numero_pci: numero,
         firmware,
-    }))
+    });
+    if let Some(Err(f)) = radeon.cargar_video() {
+        radeon.diario.anotar(format!("{}", f));
+    }
+    Ok(radeon)
+}
+
+/// `None`: el paquete que trae el archivo todavía no se abrió.
+fn leer_ya(firmware: &Firmware, nombre: &str) -> Option<R<Vec<u8>>> {
+    match firmware.leer_ya(nombre) {
+        Ok(datos) => Some(Ok(datos)),
+        Err(f) if f.causa == Causa::Sistema(Error::DebeEsperar) => None,
+        Err(f) => Some(Err(Falla::nueva(format!("video: {f}")))),
+    }
 }
 
 fn hardware(texto: String) -> Fallo {
@@ -331,11 +347,69 @@ impl Radeon {
         hay.then_some((lugares, corriente))
     }
 
-    /// El motor de video del chip, si el módulo lo maneja y hay quien le
-    /// cargue el microcódigo.
+    /// El motor de video del chip, si el módulo lo maneja y el PSP ya tiene su
+    /// microcódigo.
     fn hay_video(&self) -> Option<Generacion> {
-        let generacion = Generacion::de(self.del_video.motor?)?;
-        carga::psp_disponible(self.e.motores.as_ref()).then_some(generacion)
+        let sesion = self.e.motores.as_ref().and_then(Motores::sesion_psp)?;
+        self.video_fw.as_ref().filter(|(s, cargado)| *s == sesion && cargado.is_ok())?;
+        Generacion::de(self.del_video.motor?)
+    }
+
+    /// Entrega al PSP el microcódigo del video en cuanto está abierto y el
+    /// archivo se puede leer; hasta entonces sus normas no se anuncian. Si el
+    /// PSP se volvió a abrir, lo carga otra vez. `None`: nada que hacer ahora.
+    fn cargar_video(&mut self) -> Option<R<()>> {
+        let version = self.del_video.motor?;
+        let generacion = Generacion::de(version)?;
+        if !carga::psp_disponible(self.e.motores.as_ref()) {
+            return None;
+        }
+        let sesion = self.e.motores.as_ref().and_then(Motores::sesion_psp)?;
+        if self.video_fw.as_ref().is_some_and(|&(s, _)| s == sesion) {
+            return None;
+        }
+        // Los archivos leídos la vez anterior sirven; si no, se piden.
+        let leidos = match self.video_fw.take() {
+            Some((_, Ok(c))) => {
+                let codificador = c.codificador.map(|r| r.map(|(nombre, archivo, _)| (nombre, archivo)));
+                Ok((c.nombre, c.archivo, codificador))
+            }
+            _ => {
+                let nombre = generacion::firmware(version, self.e.chip.nombre, self.numero_pci);
+                let archivo = leer_ya(&self.firmware, &nombre)?;
+                let codificador = match generacion::firmware_codificador(version, self.e.chip.nombre) {
+                    Some(n) => Some(leer_ya(&self.firmware, n)?.map(|a| (n, a))),
+                    None => None,
+                };
+                archivo.map(|a| (nombre, a, codificador))
+            }
+        };
+        let pieza = if generacion == Generacion::Uvd7 { Pieza::Uvd } else { Pieza::Vcn };
+        let cargado = leidos.and_then(|(nombre, archivo, codificador)| {
+            Cargado::entregar(self.e.motores.as_ref(), &self.e.memorias, pieza, nombre, archivo, codificador)
+        });
+        let hecho = match &cargado {
+            Ok(c) => {
+                let codificador = c.codificador.as_ref().map(|r| r.as_ref().map(|&(_, _, l)| l).map_err(Clone::clone));
+                self.video.as_mut().map_or(Ok(()), |v| v.recargar(&*self.e.regs, c.lugar, codificador))
+            }
+            Err(f) => {
+                let apagado = self.video.as_mut().map_or(Ok(()), |v| v.apagar(&*self.e.regs, "se perdió su microcódigo"));
+                self.video = None;
+                apagado.and(Err(f.clone()))
+            }
+        };
+        self.video_fw = Some((sesion, cargado));
+        Some(hecho)
+    }
+
+    /// Lo que se cuenta al servicio cuando el microcódigo del video cambió.
+    fn sucesos_del_video(&mut self) -> Option<Vec<Suceso>> {
+        Some(match self.cargar_video()? {
+            // Las normas que se anuncian son otras.
+            Ok(()) => alloc::vec![Suceso::Recuperado { perdio_memoria: false }],
+            Err(f) => alloc::vec![Suceso::Aviso(format!("{}", f))],
+        })
     }
 
     fn codecs(&self) -> Vec<CapacidadCodec> {
@@ -343,6 +417,12 @@ impl Radeon {
             (Some(g), Some(v)) => video::capacidades(g, v),
             _ => Vec::new(),
         };
+        // El H.264 de Vega lo codifica el VCE, con su propio microcódigo.
+        if let Some((_, Ok(c))) = &self.video_fw {
+            if matches!(c.codificador, Some(Err(_))) {
+                codecs.retain(|n| !(n.codifica && n.norma == Norma::H264));
+            }
+        }
         if self.hay_jpeg() {
             let lado = jpeg::LADO_MAXIMO;
             codecs.push(CapacidadCodec { norma: Norma::Jpeg, codifica: false, ancho_maximo: lado, alto_maximo: lado, bits: 8 });
@@ -350,38 +430,41 @@ impl Radeon {
         codecs
     }
 
-    /// Prepara el motor de video: su microcódigo, su memoria y su energía.
+    /// Prepara el motor de video: su memoria y su energía. Su microcódigo ya
+    /// lo tiene el PSP.
     fn preparar_video(&mut self) -> Result<(), Fallo> {
+        if let Some(Err(f)) = self.cargar_video() {
+            return Err(f.into());
+        }
         if self.video.is_some() {
             return Ok(());
         }
         let sin = || Fallo::no_soportado("el video comprimido en esta gráfica");
         let generacion = self.hay_video().ok_or_else(sin)?;
         let version = self.del_video.motor.ok_or_else(sin)?;
-        let nombre = generacion::firmware(version, self.e.chip.nombre, self.numero_pci);
-        let archivo = self.firmware.leer(&nombre)?;
         // Con `arranque` la energía la gobierna la SMU 12 de Cezanne.
         let corriente = match &self.e.energia {
             _ if self.de_cezanne() => CorrienteVideo::V12,
             Some(e) => e.video(),
             None => CorrienteVideo::Ninguna,
         };
+        let Some((_, Ok(c))) = &self.video_fw else { return Err(sin()) };
         let modelo = Modelo {
             version,
             generacion,
             integrada: self.e.chip.integrada,
             graficos9: self.del_video.graficos.0 == 9,
-            nombre: &nombre,
-            archivo: &archivo,
+            nombre: &c.nombre,
+            archivo: &c.archivo,
         };
         let base = self.e.regs.bases(Bloque::Vcn).get(1).copied();
-        let motor = MotorVideo::nuevo(base, &self.e.memorias, self.e.motores.as_ref(), &modelo, corriente)?;
-        let version_del_archivo = carga::version(&nombre, &archivo)?;
+        let motor = MotorVideo::nuevo(base, &self.e.memorias, c.lugar, &modelo, corriente)?;
+        let version_del_archivo = carga::version(&c.nombre, &c.archivo)?;
         // El codificador de Vega lleva su microcódigo; si falta, se decodifica
         // igual y codificar dice por qué no.
-        let vce = generacion::firmware_codificador(version, self.e.chip.nombre).map(|nombre| -> R<vce::Motor> {
-            let archivo = self.firmware.leer(nombre).map_err(|f| Falla::nueva(format!("video: {f}")))?;
-            vce::Motor::nuevo(&self.e.memorias, self.e.motores.as_ref(), nombre, &archivo, corriente)
+        let vce = c.codificador.as_ref().map(|r| -> R<vce::Motor> {
+            let (nombre, archivo, lugar) = r.as_ref().map_err(Clone::clone)?;
+            vce::Motor::nuevo(&self.e.memorias, *lugar, nombre, archivo, corriente)
         });
         self.video = Some(Video::nuevo(motor, generacion, version, version_del_archivo, vce));
         Ok(())
@@ -711,7 +794,11 @@ impl Radeon {
                 Ok(()) => String::from("los motores de la gráfica ya están en marcha"),
                 Err(f) => format!("FALLO al encender los motores de la gráfica: {}", f),
             };
-            return alloc::vec![Suceso::Aviso(texto), Suceso::Recuperado { perdio_memoria: false }];
+            // Antes de `Recuperado`: con él se vuelven a leer las capacidades.
+            let video = self.cargar_video().and_then(Result::err).map(|f| Suceso::Aviso(format!("{}", f)));
+            let mut sucesos: Vec<Suceso> = video.into_iter().collect();
+            sucesos.extend([Suceso::Aviso(texto), Suceso::Recuperado { perdio_memoria: false }]);
+            return sucesos;
         }
     }
 
@@ -860,6 +947,9 @@ impl Comun for Radeon {
             s.push_str(&v.informe(&*e.regs));
             s.push('\n');
         }
+        if let Some((_, Err(f))) = &self.video_fw {
+            s.push_str(&format!("video comprimido: {}\n", f));
+        }
         for f in e.regs.faltas() {
             s.push_str(&format!("aviso registros: {}\n", f));
         }
@@ -908,8 +998,15 @@ impl Comun for Radeon {
             // Las referencias y la memoria del motor de video se perdieron: sus
             // códecs dejan de existir y el que los usa los abre de nuevo.
             self.video = None;
+            // Los motores se crean de nuevo y su PSP cuenta desde el principio.
+            if let Some(f) = &mut self.video_fw {
+                f.0 = 0;
+            }
         }
         let mut fallos = if conservado { self.reanudar_motores() } else { self.rehacer_grafica() };
+        if let Some(Err(f)) = self.cargar_video() {
+            fallos.push(format!("{}", f));
+        }
         if let Some(a) = self.e.aceleracion.as_mut() {
             if let Err(f) = a.reanudar(&self.e.memorias) {
                 fallos.push(format!("la aceleración: {}", f));
@@ -1559,6 +1656,9 @@ impl ControladorVideo for Radeon {
         }
         if self.e.general.as_ref().is_some_and(General::leyendo) {
             return self.seguir_arranque();
+        }
+        if let Some(sucesos) = self.sucesos_del_video() {
+            return sucesos;
         }
         let Some(m) = &self.e.motores else { return Vec::new() };
         let ahora = Instante::ahora().como_ns() as u64 / 1000;

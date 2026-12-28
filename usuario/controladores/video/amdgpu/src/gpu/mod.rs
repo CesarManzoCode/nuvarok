@@ -245,6 +245,16 @@ impl Gpu {
         self.psp.as_ref().map_err(Clone::clone)
     }
 
+    /// La sesión del PSP (ver `Psp::sesion`).
+    pub fn sesion_psp(&self) -> Option<u32> {
+        self.psp().ok()?.sesion()
+    }
+
+    /// El PSP carga una pieza que no va en el arranque.
+    pub fn cargar_aparte(&self, mem: &dyn MemoriaVideo, tipo: u32, datos: &[u8]) -> R<(u64, u32)> {
+        self.psp()?.cargar_aparte(mem, tipo, datos)
+    }
+
     fn cargar(&self, piezas: fn(&[Microcodigo]) -> R<Vec<Trozo<'_>>>) -> R<String> {
         self.psp()?.cargar_todas(&piezas(&self.microcodigo)?)
     }

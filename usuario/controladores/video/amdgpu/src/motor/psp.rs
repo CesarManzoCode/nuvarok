@@ -65,6 +65,8 @@ pub struct Psp {
     abierto: Cell<bool>,
     con_tmr: Cell<bool>,
     sesion_asd: Cell<Option<u32>>,
+    /// Las veces que quedó abierto con su TMR.
+    aperturas: Cell<u32>,
     avisos: RefCell<Vec<String>>,
 }
 
@@ -92,6 +94,7 @@ impl Psp {
             abierto: Cell::new(false),
             con_tmr: Cell::new(false),
             sesion_asd: Cell::new(None),
+            aperturas: Cell::new(0),
             avisos: RefCell::new(Vec::new()),
         })
     }
@@ -337,11 +340,40 @@ impl Psp {
             hecho += &self.cargar_energia(todos)?;
         }
         if self.tmr_de_arranque() && autocarga {
+            self.aperturas.set(self.aperturas.get().wrapping_add(1));
             return Ok(hecho + "; TMR puesta por el firmware");
         }
         self.entregar_tmr(mem, largo)?;
         hecho += &format!("; TMR de {largo:#x} bytes");
+        self.aperturas.set(self.aperturas.get().wrapping_add(1));
         Ok(hecho)
+    }
+
+    /// Cambia cada vez que se abre: lo cargado antes se perdió con la TMR.
+    /// `None` con el anillo cerrado.
+    pub fn sesion(&self) -> Option<u32> {
+        (self.abierto.get() && self.aperturas.get() != 0).then(|| self.aperturas.get())
+    }
+
+    /// Carga una pieza que no va en el arranque, desde un búfer propio de su
+    /// tamaño, y devuelve su lugar en la TMR y el estado que dio el PSP.
+    pub fn cargar_aparte(&self, mem: &dyn MemoriaVideo, tipo: u32, datos: &[u8]) -> R<(u64, u32)> {
+        if !self.abierto.get() {
+            return Err(Falla::nueva(format!("PSP: cargar el tipo {tipo} sin anillo abierto")));
+        }
+        let bufer = mem.reservar(Clase::Video, datos.len().next_multiple_of(PAGINA), PAGINA)?;
+        poner_bytes(&*bufer, 0, datos);
+        let d = bufer.direccion();
+        let nombre = format!("cargar el tipo {tipo}");
+        let r = self.mandar(&nombre, ORDEN_CARGAR, &[d as u32, (d >> 32) as u32, datos.len() as u32, tipo]);
+        match r {
+            Ok(r) => Ok((u64::from(r[3]) << 32 | u64::from(r[2]), r[0])),
+            Err(e) => {
+                // La orden no terminó: el PSP todavía puede estar leyéndolo.
+                core::mem::forget(bufer);
+                Err(e)
+            }
+        }
     }
 
     fn autocarga(&self) -> bool {
