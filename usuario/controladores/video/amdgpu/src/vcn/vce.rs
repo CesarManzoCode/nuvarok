@@ -9,7 +9,7 @@ use super::anillo::{Anillo, BYTES};
 use super::carga;
 use crate::base::memoria::{BuferVideo, Memorias};
 use crate::gpu::registros::{Reg, invalidar_hdp, poner32};
-use crate::interfaz::{Bloque, Bufer, Falla, R, Registros};
+use crate::interfaz::{Bloque, Bufer, Falla, MemoriaVideo, R, Registros};
 use crate::smu::video::CorrienteVideo;
 
 const fn vce(registro: u32) -> Reg {

@@ -13,7 +13,7 @@ use super::registros::Registros as Mapa;
 use crate::base::chips::Version;
 use crate::base::memoria::{BuferVideo, Memorias};
 use crate::gpu::registros::{Reg, invalidar_hdp, limpiar, poner32, sacar32};
-use crate::interfaz::{Bloque, Bufer, Falla, R, Registros};
+use crate::interfaz::{Bloque, Bufer, Falla, MemoriaVideo, R, Registros};
 use crate::smu::video::CorrienteVideo;
 
 const PILA: u64 = 128 << 10;

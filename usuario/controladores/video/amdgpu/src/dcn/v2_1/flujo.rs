@@ -6,7 +6,7 @@
 use super::doce;
 use super::registros::*;
 use super::salida::Camino;
-use crate::interfaz::R;
+use crate::interfaz::{Bloque, R};
 
 /// Relojes de símbolo de cada transmisor y codificador (3.5 en adelante).
 const SIMBOLO: Sitio = Sitio(1, 0xa0, 1);

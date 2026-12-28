@@ -553,15 +553,15 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
 - [ ] 36. Video
   - [~] Interfaz común y Cezanne ([video](docs/declaraciones/video.md), [ctl-video-amdgpu](docs/declaraciones/ctl-video-amdgpu.md))
   - [~] AMD GCN: pantalla, dibujo, UVD, VCE y energía; en curso los relojes por SMC de las de 2012 a 2015 ([radeon-gcn](docs/declaraciones/ctl-video-radeon-gcn.md))
-  - [ ] AMD Vega
-  - [ ] AMD RDNA
+  - [~] AMD Vega: motores, pantalla, dibujo, video y energía ([ctl-video-amdgpu](docs/declaraciones/ctl-video-amdgpu.md), [motores](docs/declaraciones/video-motores.md))
+  - [~] AMD RDNA 1 a 4: motores, pantalla, dibujo, video y energía ([ctl-video-amdgpu](docs/declaraciones/ctl-video-amdgpu.md), [motores](docs/declaraciones/video-motores.md))
   - [~] Intel generaciones 4 a 8: pantalla, dibujo, decodificación, codificación H.264 y energía ([ctl-video-intel-gen4](docs/declaraciones/ctl-video-intel-gen4.md))
   - [~] Intel generaciones 9 a 12: pantalla, dibujo y energía ([intel-gen9](docs/declaraciones/ctl-video-intel-gen9.md), [intel-graficas](docs/declaraciones/intel-graficas.md))
   - [~] Intel Xe, Arc y Xe2: pantalla, dibujo y energía ([intel-xe](docs/declaraciones/ctl-video-intel-xe.md), [intel-graficas](docs/declaraciones/intel-graficas.md))
   - [~] NVIDIA Kepler, Maxwell, Pascal y Volta; faltan el dibujo 3D, el reloj de memoria y la frecuencia variable ([nvidia-clasica](docs/declaraciones/ctl-video-nvidia-clasica.md))
   - [~] NVIDIA Turing en adelante con GSP; faltan DSC, HDMI FRL, y consumo y ventiladores; Volta va con las anteriores ([nvidia-gsp](docs/declaraciones/ctl-video-nvidia-gsp.md))
-  - [ ] DisplayPort MST, eDP, brillo, frecuencia variable y HDR
-  - [ ] Decodificación y codificación AMD
+  - [~] DisplayPort MST, eDP, brillo, frecuencia variable y HDR en AMD; falta YCbCr y 4:2:0 ([pantalla](docs/declaraciones/video-pantalla.md))
+  - [~] Decodificación AMD (H.264, HEVC, VP9, AV1, JPEG) y codificación H.264, HEVC y AV1 ([ctl-video-amdgpu](docs/declaraciones/ctl-video-amdgpu.md))
   - [~] Decodificación Intel (H.264, HEVC, VP9, VP8, MPEG-2, JPEG, AV1) y codificación H.264 hasta DG1; en curso codificar HEVC, VP9 y AV1, y H.264 en las nuevas ([intel-graficas](docs/declaraciones/intel-graficas.md))
   - [~] Decodificación H.264 de NVIDIA en Turing, Ampere y Ada; sin fuente pública para codificar, ni firmware distribuido para las anteriores ([nvidia-gsp](docs/declaraciones/ctl-video-nvidia-gsp.md))
   - [~] Varias pantallas y equipos con dos gráficas; falta encender y apagar la dedicada por ACPI ([video](docs/declaraciones/video.md))

@@ -318,7 +318,7 @@ administrador. El módulo no nota la diferencia.
 - `ctl-thunderbolt-intel-discreto`, `ctl-thunderbolt-intel-integrado` y
   `ctl-thunderbolt-generico` (clase 0C0340: AMD, ASMedia y los que vengan), sobre
   `usuario/controladores-comun/nhi`. Lo que hacen: [usb4](usb4.md).
-- `ctl-video-amdgpu`: la Radeon Cezanne (`1002:1638`): [ctl-video-amdgpu](ctl-video-amdgpu.md).
+- `ctl-video-amdgpu`: las Radeon de Vega a RDNA 4, integradas y tarjetas: [ctl-video-amdgpu](ctl-video-amdgpu.md).
 - `ctl-red-tg3`, `-bnx2`, `-bnx2x` y `-bnxt`: Ethernet Broadcom, sobre [comun-broadcom](comun-broadcom.md).
 - `ctl-plataforma-nuvoton`, `-ite`, `-fintek`, `-sensores-i2c`, `-sensores-cpu`, `-movimiento-luz`,
   `-vigilantes`, `-ipmi` y `-rgb`: [plataforma](plataforma.md). `Termometro` (en `buses/concesion`)

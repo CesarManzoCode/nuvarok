@@ -54,7 +54,7 @@ impl Avc {
                     }
                 }
                 // Lo que deja de ser referencia lo dice el que llama.
-                Orden::TopeLargo(_) => {}
+                Orden::CortaFuera { .. } | Orden::TopeLargo(_) => {}
                 Orden::Todo => {
                     if let Some(r) = self.huecos.datos_mut(actual) {
                         // La cuenta vuelve a empezar en este cuadro.

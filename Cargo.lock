@@ -2644,6 +2644,7 @@ dependencies = [
  "biblioteca",
  "controlador",
  "pantalla",
+ "video-flujo",
 ]
 
 [[package]]
