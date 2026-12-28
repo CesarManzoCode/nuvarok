@@ -210,6 +210,11 @@ impl Bluetooth {
         ordenes::casilla(e, [PEDIR_INFO, 1, 0, 0, 0, 0, 0, 0])
     }
 
+    /// Hay un Bluetooth encendido compartiendo la placa.
+    pub fn presente(&self) -> bool {
+        self.casos.is_some() && !self.ausente
+    }
+
     /// El ritmo puesto reparte el tiempo a través del firmware y necesita el
     /// wifi despierto.
     pub fn exige_despierto(&self) -> bool {

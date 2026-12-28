@@ -34,7 +34,10 @@ ocho chips (y recalibración si el termómetro se mueve 8 grados), ganancia inic
 las falsas alarmas y la señal, umbral de detección de CCK, umbral de canal ocupado según
 la norma del país (8822B y 8822C), tasas de respuesta y máscara de tasas según la señal
 de cada estación y, en el 8822C, la cadena por la que sale un solo flujo. Al recorrer
-canales la ganancia inicial se pone en la de mayor alcance.
+canales la ganancia inicial se pone en la de mayor alcance. Conectado como estación, en
+8812A, 8821A, 8814A y 8822C el cristal se corre hacia la frecuencia del punto según lo
+que se desvían sus tramas (en el 8822C no con el Bluetooth encendido), y el 8812A que
+oye menos de la mitad de las balizas abre la recepción del todo.
 
 Energía: conectado, ahorro LPS; encendida pero sin ningún canal puesto (sin conexión ni
 búsqueda, red propia o monitor) durante 3 segundos, el chip se apaga entero y vuelve a
@@ -58,8 +61,6 @@ placa mal leída se cargan ganancias de otra.
 ### Lo que falta
 - En los 8723, el filtro del espurio según el canal; en el 8814A, el tercer flujo.
 - No se guarda el resultado de la calibración de continua del 8822C para no repetirla.
-- El ajuste del cristal según el desvío de frecuencia de lo recibido (8822C, 8812A,
-  8821A y 8814A) y la ganancia inicial especial del 8812A cuando pierde balizas.
 - Elegir las antenas a mano fuera de 8822B y 8822C.
 - Formación de haces.
 - De la convivencia con Bluetooth: el ritmo especial para mandos de juego (identificarlos),

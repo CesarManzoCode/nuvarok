@@ -331,6 +331,20 @@ fn senales(phy: &[u8], chip: Chip, cck: bool) -> [i8; 4] {
     s
 }
 
+/// Cuánto se desvía en frecuencia lo recibido, por cadena y en pasos de
+/// 2,5 kHz, donde el chip lo informa: solo las tramas OFDM de los chips que
+/// siguen el cristal así.
+pub fn desvio(phy: &[u8], chip: Chip, tasa: u32) -> Option<[i8; 2]> {
+    let desde = match chip {
+        Chip::R8812a | Chip::R8821a | Chip::R8814a if tasa > 3 => 9,
+        // El informe por páginas: la 1 es la de OFDM.
+        Chip::R8822c if phy.first().is_some_and(|&b| b & 0x0f == 1) => 20,
+        _ => return None,
+    };
+    let v = phy.get(desde..desde + 2)?;
+    Some([v[0] as i8, v[1] as i8])
+}
+
 /// Lo recibido como lo quiere el servicio; `None` si no es una trama entera.
 pub fn recibir(r: &Recibido<'_>, mhz: u16, chip: Chip, cadenas: usize) -> Option<Trama> {
     // El chip entrega las tramas con su FCS.

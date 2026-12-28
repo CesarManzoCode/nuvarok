@@ -74,6 +74,11 @@ pub struct Modulo {
     bt: Bluetooth,
     /// El Bluetooth contó algo y falta decidir de nuevo.
     bt_cambio: bool,
+    /// Balizas del punto oídas en la ventana de dos segundos en curso, segundos
+    /// que lleva y si la anterior se quedó corta.
+    balizas: u16,
+    segundos_de_balizas: u8,
+    sin_balizas: bool,
     pais: [u8; 2],
 
     interfaz: Option<Interfaz>,
@@ -189,6 +194,9 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
         dinamico: Dinamico::default(),
         bt: Bluetooth::default(),
         bt_cambio: false,
+        balizas: 0,
+        segundos_de_balizas: 0,
+        sin_balizas: false,
         pais,
         interfaz: None,
         enlace: Enlace::default(),
@@ -472,6 +480,22 @@ impl Modulo {
 
     /// Lo que se hace una vez por segundo con un canal puesto: compensar la
     /// temperatura y ajustar la recepción y las tasas a lo que se oye.
+    /// Cada dos segundos, si llegaron menos de la mitad de las balizas del
+    /// punto. Fuera del canal no se cuenta.
+    fn contar_balizas(&mut self) {
+        if !self.enlace.asociado || self.recorriendo || self.enlace.intervalo == 0 {
+            (self.balizas, self.segundos_de_balizas, self.sin_balizas) = (0, 0, false);
+            return;
+        }
+        self.segundos_de_balizas += 1;
+        if self.segundos_de_balizas >= 2 {
+            // Dos segundos son 1953 unidades de 1024 µs.
+            let esperadas = 1953u16.div_ceil(self.enlace.intervalo);
+            self.sin_balizas = self.balizas < esperadas / 2;
+            (self.balizas, self.segundos_de_balizas) = (0, 0);
+        }
+    }
+
     fn ajustar_al_entorno(&mut self) {
         let (r1, r2) = norma_de(self.pais);
         let norma = if self.sintonia.g5 { r2 } else { r1 };
@@ -500,6 +524,10 @@ impl Modulo {
             g5: self.sintonia.g5,
             norma,
             dos_cadenas: self.radio.antena_tx == 3 && self.radio.antena_rx == 3,
+            unica: self.enlace.asociado && self.estaciones.len() == 1 && self.interfaz.is_some_and(|i| i.modo == Modo::Estacion),
+            cristal_de_fabrica: self.radio.efuse.cristal,
+            bluetooth: self.bt.presente(),
+            sin_balizas: self.sin_balizas,
         };
         let r = self.dinamico.vuelta(&mut self.e, self.radio.caminos, &oido);
         self.anotar_fallo("ajustar la recepción", r);
@@ -665,6 +693,22 @@ impl Modulo {
         }
     }
 
+    /// Lo que se mide de las tramas del punto al que se está conectado: sus
+    /// balizas y su desvío de frecuencia.
+    fn del_punto(&mut self, r: &descriptor::Recibido<'_>, trama: &[u8], chip: Chip) {
+        let Some(&control) = trama.first() else { return };
+        // Las de control no llevan quién las manda donde las demás.
+        if !self.enlace.asociado || control & 0x0c == 0x04 || trama.get(10..16) != Some(&self.enlace.bssid[..]) {
+            return;
+        }
+        if control == 0x80 {
+            self.balizas = self.balizas.saturating_add(1);
+        }
+        if let Some(d) = r.phy.and_then(|phy| tramas::desvio(phy, chip, r.tasa)) {
+            self.dinamico.desvio(d);
+        }
+    }
+
     fn bloque_recibido(&mut self, bloque: &[u8], n: &mut Novedades) {
         let desc = self.e.par.desc_rx;
         let chip = self.e.chip();
@@ -679,6 +723,9 @@ impl Modulo {
                     self.cuentas.rx_errores += 1;
                 }
                 t.interfaz = self.interfaz.map(|i| i.id);
+                if !r.crc_mal && !r.icv_mal {
+                    self.del_punto(&r, &t.datos, chip);
+                }
                 if let Some(origen) = t.datos.get(10..16) {
                     if let Some(p) = self.estaciones.iter_mut().find(|p| p.estacion.mac == origen) {
                         t.estacion = Some(p.estacion.id);
@@ -991,6 +1038,7 @@ impl ControladorWifi for Modulo {
             }
             return n;
         }
+        self.contar_balizas();
         if !self.recorriendo && self.activo.is_some() {
             self.ajustar_al_entorno();
         }

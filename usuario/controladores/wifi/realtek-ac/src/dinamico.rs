@@ -1,7 +1,8 @@
 //! Los ajustes que siguen a lo que se oye, una vez por segundo: la ganancia
 //! inicial según las falsas alarmas y la señal (DIG), el umbral de detección de
-//! CCK, el umbral de canal ocupado (EDCCA), las tasas de respuesta y, en el
-//! 8822C, por qué cadena sale un solo flujo.
+//! CCK, el umbral de canal ocupado (EDCCA), las tasas de respuesta, en el
+//! 8822C por qué cadena sale un solo flujo y, en 8812A, 8821A, 8814A y 8822C, el
+//! ajuste del cristal al desvío de frecuencia de lo que manda el punto.
 
 use controlador::fallo::Fallo;
 
@@ -22,6 +23,14 @@ const PD_TIPO_1: [u8; 5] = [0x40, 0x83, 0xcd, 0xdd, 0xed];
 /// Umbrales CCK de tipo 2, por nivel.
 const PD_TIPO_2: [u32; 5] = [3, 7, 13, 13, 13];
 
+/// Desvío (kHz) a partir del que se empieza a corregir el cristal, en el que se
+/// deja de hacerlo y que ha de superar cada paso.
+const DESVIO_EMPEZAR: u32 = 20;
+const DESVIO_PARAR: u32 = 10;
+const DESVIO_PASO: i32 = 10;
+/// Falsas alarmas hasta las que, perdiendo balizas, se abre la recepción.
+const FALSAS_SIN_BALIZAS: u32 = 750;
+
 /// Lo que se sabe del enlace en esta vuelta.
 pub struct Enlace {
     /// La señal más débil entre las estaciones, de 0 a 100 (dBm + 100).
@@ -33,6 +42,14 @@ pub struct Enlace {
     pub norma: u8,
     /// Se transmite y se recibe con las dos cadenas.
     pub dos_cadenas: bool,
+    /// Conectado como estación a un punto, sin más.
+    pub unica: bool,
+    /// El valor del cristal grabado de fábrica.
+    pub cristal_de_fabrica: u8,
+    /// Hay un Bluetooth encendido en la placa.
+    pub bluetooth: bool,
+    /// Llegan menos de la mitad de las balizas del punto.
+    pub sin_balizas: bool,
 }
 
 #[derive(Default)]
@@ -51,6 +68,11 @@ pub struct Dinamico {
     /// Suma y cuenta de la señal de cada cadena en las tramas de las estaciones.
     senal_cadena: [(u32, u32); 2],
     por_la_b: bool,
+    /// El valor del cristal puesto; `None`, el de fábrica.
+    cristal: Option<u8>,
+    ajustando: bool,
+    /// Suma y cuenta del desvío de cada cadena desde la vuelta anterior.
+    desvios: [(i32, u32); 2],
 }
 
 fn escribir_igi(e: &mut Equipo, caminos: usize, igi: u8) {
@@ -219,7 +241,7 @@ impl Dinamico {
             }
             _ => {}
         }
-        Dinamico { igi: [igi; 4], cck_de_fabrica: u32::from(e.regs.l8(0x0aaa) & 0x1f), ..Dinamico::default() }
+        Dinamico { igi: [igi; 4], cck_de_fabrica: u32::from(e.regs.l8(0x0aaa) & 0x1f), ajustando: true, ..Dinamico::default() }
     }
 
     /// Vuelve a escribir la ganancia tras sintonizar, que la pisa con la de las
@@ -240,6 +262,78 @@ impl Dinamico {
                 acumulado.0 = acumulado.0.saturating_add((i16::from(dbm) + 100).clamp(0, 100) as u32);
                 acumulado.1 = acumulado.1.saturating_add(1);
             }
+        }
+    }
+
+    /// El desvío de frecuencia de una trama del punto.
+    pub fn desvio(&mut self, por_cadena: [i8; 2]) {
+        for (acumulado, &v) in self.desvios.iter_mut().zip(&por_cadena) {
+            acumulado.0 = acumulado.0.saturating_add(i32::from(v));
+            acumulado.1 = acumulado.1.saturating_add(1);
+        }
+    }
+
+    /// Lleva el cristal hacia la frecuencia del punto, un paso por vuelta. Sin
+    /// un punto al que seguir vuelve al de fábrica; en el 8822C también con el
+    /// Bluetooth encendido, que comparte el cristal.
+    fn cristal(&mut self, e: &mut Equipo, caminos: usize, x: &Enlace) {
+        let chip = e.chip();
+        let maximo: u8 = match chip {
+            Chip::R8822c => 0x7f,
+            Chip::R8812a | Chip::R8821a | Chip::R8814a => 0x3f,
+            _ => return,
+        };
+        let desvios = core::mem::take(&mut self.desvios);
+        let fabrica = x.cristal_de_fabrica & maximo;
+        let puesto = self.cristal.unwrap_or(fabrica);
+        let nuevo = if !x.unica {
+            self.ajustando = true;
+            match puesto.cmp(&fabrica) {
+                core::cmp::Ordering::Greater => puesto - 1,
+                core::cmp::Ordering::Less => puesto + 1,
+                core::cmp::Ordering::Equal => puesto,
+            }
+        } else {
+            if desvios[0].1 == 0 {
+                return;
+            }
+            // El informe cuenta en pasos de 2,5 kHz.
+            let n = caminos.clamp(1, 2);
+            let suma: i32 = desvios
+                .iter()
+                .take(n)
+                .map(|&(suma, cuantas)| {
+                    let khz = suma.saturating_mul(2).saturating_add(suma >> 1);
+                    khz.checked_div(cuantas.min(i32::MAX as u32) as i32).unwrap_or(0)
+                })
+                .fold(0i32, |a, b| a.saturating_add(b));
+            let media = suma / n as i32;
+            if self.ajustando {
+                self.ajustando = media.unsigned_abs() > DESVIO_PARAR;
+            } else {
+                self.ajustando = media.unsigned_abs() > DESVIO_EMPEZAR;
+            }
+            if chip == Chip::R8822c && x.bluetooth {
+                self.ajustando = false;
+                fabrica
+            } else if self.ajustando && media > DESVIO_PASO {
+                puesto.saturating_add(1).min(maximo)
+            } else if self.ajustando && media < -DESVIO_PASO {
+                puesto.saturating_sub(1)
+            } else {
+                puesto
+            }
+        };
+        if nuevo == puesto {
+            return;
+        }
+        self.cristal = Some(nuevo);
+        let v = u32::from(nuevo);
+        match chip {
+            Chip::R8812a => campo(e, 0x002c, 0x7ff8_0000, v | v << 6),
+            Chip::R8821a => campo(e, 0x002c, 0x00ff_f000, v | v << 6),
+            Chip::R8814a => campo(e, 0x002c, 0x07ff_8000, v | v << 6),
+            _ => campo(e, 0x1040, 0x00ff_fc00, v | v << 7),
         }
     }
 
@@ -267,7 +361,7 @@ impl Dinamico {
         oscila
     }
 
-    fn ganancia(&mut self, e: &mut Equipo, caminos: usize, senal: Option<u8>, falsas: u32) {
+    fn ganancia(&mut self, e: &mut Equipo, caminos: usize, senal: Option<u8>, falsas: u32, sin_balizas: bool) {
         if self.oscila(senal.unwrap_or(u8::MAX)) {
             return;
         }
@@ -294,7 +388,12 @@ impl Dinamico {
             }
             None => (0x1c, 0x2a),
         };
-        let nueva = propuesta.clamp(piso, techo.max(piso));
+        let mut nueva = propuesta.clamp(piso, techo.max(piso));
+        // Al 8812A que pierde balizas, sobre todo en 5 GHz, se le abre la
+        // recepción del todo.
+        if e.chip() == Chip::R8812a && sin_balizas && senal.is_some() && falsas < FALSAS_SIN_BALIZAS {
+            nueva = IGI_COBERTURA;
+        }
         self.subidas = (self.subidas << 1) | u8::from(nueva > anterior);
         self.igi = [nueva, self.igi[0], self.igi[1], self.igi[2]];
         self.falsas = [falsas, self.falsas[0], self.falsas[1], self.falsas[2]];
@@ -437,7 +536,8 @@ impl Dinamico {
 
     pub fn vuelta(&mut self, e: &mut Equipo, caminos: usize, x: &Enlace) -> Result<(), Fallo> {
         let (falsas, falsas_cck) = falsas_alarmas(e);
-        self.ganancia(e, caminos, x.senal_min, falsas);
+        self.ganancia(e, caminos, x.senal_min, falsas, x.sin_balizas);
+        self.cristal(e, caminos, x);
         if !x.g5 {
             self.deteccion_cck(e, x.senal_min, falsas_cck);
         }
