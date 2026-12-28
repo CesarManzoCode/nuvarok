@@ -58,9 +58,6 @@ DMA antes de soltar su memoria.
 
 ## Lo que falta
 - Bay Trail, Cherry Trail y Broadwell:
-  - El núcleo solo ofrece memoria de DMA baja de 4 GiB y este DSP alcanza 2 GiB:
-    en un equipo con más, abrir un flujo puede contestar `NoSoportado` con la
-    dirección que tocó.
   - No se enciende el reloj maestro de la plataforma (del PMC): los códecs que
     sacan su reloj del de bit (Realtek) no lo necesitan; uno que lo pida puede
     quedar mudo.

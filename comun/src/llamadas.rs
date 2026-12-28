@@ -1125,6 +1125,9 @@ pub const CLON_REBANADA: u32 = 1 << 1;
 /// Opciones de `MemoriaContigua`: por debajo de 4 GiB, para aparatos que solo
 /// direccionan 32 bits (sin IOMMU, la dirección de bus es la física).
 pub const CONTIGUA_BAJA: u32 = 1 << 0;
+/// Opciones de `MemoriaContigua`: por debajo de 2 GiB, para aparatos de 31 bits.
+/// Va sola, no con `CONTIGUA_BAJA`.
+pub const CONTIGUA_BAJA_2G: u32 = 1 << 1;
 
 /// Opciones de `DominioFijar`.
 pub const FIJAR_CONTIGUO: u32 = 1 << 0;

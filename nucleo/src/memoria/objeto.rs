@@ -690,8 +690,9 @@ impl ObjetoMemoria {
         Self::construir(Clase::Fisica { base, paginas, solo_lectura }, paginas, false, cache, None, 0, estado)
     }
 
-    /// Memoria físicamente contigua de `largo` bytes, en cero, para DMA.
-    pub fn nueva_contigua(largo: u64, zona: fisica::Zona) -> Result<Arc<ObjetoMemoria>, Error> {
+    /// Memoria físicamente contigua de `largo` bytes, en cero, para DMA, en
+    /// `zona` y por debajo de `tope` (`u64::MAX`: toda la zona).
+    pub fn nueva_contigua(largo: u64, zona: fisica::Zona, tope: u64) -> Result<Arc<ObjetoMemoria>, Error> {
         if largo == 0 {
             return Err(Error::ArgumentoInvalido);
         }
@@ -702,7 +703,7 @@ impl ObjetoMemoria {
             presion::registrar_grupo(g)?;
             g.cargar_memoria(paginas * PAGINA)?;
         }
-        let base = match fisica::reservar_contiguas(cantidad, zona, PAGINA) {
+        let base = match fisica::reservar_contiguas_bajo(cantidad, zona, PAGINA, tope) {
             Ok(b) => b,
             Err(e) => {
                 if let Some(g) = &grupo {
