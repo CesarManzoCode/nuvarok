@@ -42,7 +42,7 @@ use crate::motor::tarjeta;
 use crate::interfaz::{Bloque, Bufer, Falla, FormatoPixel, MemoriaVideo, Modo, Motor, R, Superficie, Valla};
 use crate::arranque_general::DelVideo;
 use crate::smu::video::CorrienteVideo;
-use crate::vcn::carga::{self, Cargado, Pieza};
+use crate::vcn::carga::{self, Archivos, Cargado, Pieza};
 use crate::vcn::codificacion::{CUANTIZADOR, CUANTIZADOR_AV1, Control};
 use crate::vcn::codificador::{Origen, Pedido as PedidoCodificar};
 use crate::vcn::generacion::{self, Generacion};
@@ -144,8 +144,10 @@ struct Radeon {
     jpeg: Option<Jpeg>,
     /// El video comprimido del motor VCN o UVD: se prepara con el primer códec.
     video: Option<Video>,
-    /// Su microcódigo en el PSP, con la sesión del PSP en que se le entregó.
-    video_fw: Option<(u32, R<Cargado>)>,
+    video_fw: MicrocodigoVideo,
+    /// Un cambio en lo que se anuncia del video, para contarlo en la próxima
+    /// vuelta de `vigilar`.
+    video_cambio: Option<String>,
     del_video: DelVideo,
     numero_pci: u16,
     firmware: Firmware,
@@ -156,6 +158,17 @@ struct Radeon {
 // hilo a otro. El servicio llama al controlador desde un solo hilo a la vez, y
 // los punteros son a memoria mapeada en el proceso entero.
 unsafe impl Send for Radeon {}
+
+/// El microcódigo del motor de video.
+enum MicrocodigoVideo {
+    /// El chip no lo lleva, o el paquete que lo trae todavía no se abrió.
+    SinLeer,
+    Leido(Archivos),
+    /// En el PSP desde esa sesión; `None`: hay que entregarlo otra vez.
+    Entregado(Option<u32>, Cargado),
+    /// Falta o no cargó: sus normas no se anuncian.
+    Fallido(Falla),
+}
 
 pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
     let Contexto { aparato, avisos, firmware, diario, recursos, .. } = contexto;
@@ -188,12 +201,14 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorVideo>, Fallo> {
         tabla_gart: None,
         jpeg: None,
         video: None,
-        video_fw: None,
+        video_fw: MicrocodigoVideo::SinLeer,
+        video_cambio: None,
         del_video,
         numero_pci: numero,
         firmware,
     });
-    if let Some(Err(f)) = radeon.cargar_video() {
+    // Solo se lee: al PSP va con el primer códec que se abra.
+    if let Some(Err(f)) = radeon.leer_video() {
         radeon.diario.anotar(format!("{}", f));
     }
     Ok(radeon)
@@ -393,69 +408,128 @@ impl Radeon {
         }
     }
 
-    /// El motor de video del chip, si el módulo lo maneja y el PSP ya tiene su
-    /// microcódigo.
+    /// El motor de video del chip, si el módulo lo maneja: su microcódigo está
+    /// y el PSP admite cargarlo. No dice que ya lo tenga.
     fn hay_video(&self) -> Option<Generacion> {
-        let sesion = self.e.motores.as_ref().and_then(Motores::sesion_psp)?;
-        self.video_fw.as_ref().filter(|(s, cargado)| *s == sesion && cargado.is_ok())?;
-        Generacion::de(self.del_video.motor?)
+        self.e.motores.as_ref().and_then(Motores::sesion_psp)?;
+        match self.video_fw {
+            MicrocodigoVideo::Leido(_) | MicrocodigoVideo::Entregado(..) => Generacion::de(self.del_video.motor?),
+            MicrocodigoVideo::SinLeer | MicrocodigoVideo::Fallido(_) => None,
+        }
     }
 
-    /// Entrega al PSP el microcódigo del video en cuanto está abierto y el
-    /// archivo se puede leer; hasta entonces sus normas no se anuncian. Si el
-    /// PSP se volvió a abrir, lo carga otra vez. `None`: nada que hacer ahora.
-    fn cargar_video(&mut self) -> Option<R<()>> {
+    /// Lee los archivos del microcódigo, para saber qué anunciar; al PSP no se
+    /// le entrega nada. `None`: nada que hacer ahora (el chip no lo lleva, ya se
+    /// leyeron o el paquete que los trae todavía no se abrió).
+    fn leer_video(&mut self) -> Option<R<()>> {
+        if !matches!(self.video_fw, MicrocodigoVideo::SinLeer) {
+            return None;
+        }
         let version = self.del_video.motor?;
-        let generacion = Generacion::de(version)?;
-        if !carga::psp_disponible(self.e.motores.as_ref()) {
-            return None;
-        }
-        let sesion = self.e.motores.as_ref().and_then(Motores::sesion_psp)?;
-        if self.video_fw.as_ref().is_some_and(|&(s, _)| s == sesion) {
-            return None;
-        }
-        // Los archivos leídos la vez anterior sirven; si no, se piden.
-        let leidos = match self.video_fw.take() {
-            Some((_, Ok(c))) => {
-                let codificador = c.codificador.map(|r| r.map(|(nombre, archivo, _)| (nombre, archivo)));
-                Ok((c.nombre, c.archivo, codificador))
+        Generacion::de(version)?;
+        let nombre = generacion::firmware(version, self.e.chip.nombre, self.numero_pci);
+        let archivo = leer_ya(&self.firmware, &nombre)?;
+        let codificador = match generacion::firmware_codificador(version, self.e.chip.nombre) {
+            Some(n) => Some(leer_ya(&self.firmware, n)?.map(|a| (n, a))),
+            None => None,
+        };
+        let archivos = archivo.and_then(|archivo| -> R<Archivos> {
+            carga::codigo(&nombre, &archivo)?;
+            Ok(Archivos { nombre, archivo, codificador })
+        });
+        Some(match archivos {
+            Ok(a) => {
+                self.video_fw = MicrocodigoVideo::Leido(a);
+                Ok(())
             }
-            _ => {
-                let nombre = generacion::firmware(version, self.e.chip.nombre, self.numero_pci);
-                let archivo = leer_ya(&self.firmware, &nombre)?;
-                let codificador = match generacion::firmware_codificador(version, self.e.chip.nombre) {
-                    Some(n) => Some(leer_ya(&self.firmware, n)?.map(|a| (n, a))),
-                    None => None,
-                };
-                archivo.map(|a| (nombre, a, codificador))
+            Err(f) => {
+                self.video_fw = MicrocodigoVideo::Fallido(f.clone());
+                Err(f)
+            }
+        })
+    }
+
+    /// Entrega al PSP el microcódigo del video si no lo tiene en esta sesión:
+    /// con el primer códec que se abre. Si no carga, sus normas dejan de
+    /// anunciarse; la pantalla y el JPEG propio no se tocan.
+    fn entregar_video(&mut self) -> R<()> {
+        let sesion = self.e.motores.as_ref().and_then(Motores::sesion_psp);
+        if matches!(&self.video_fw, MicrocodigoVideo::Entregado(s, _) if sesion.is_some() && *s == sesion) {
+            return Ok(());
+        }
+        let generacion = self.del_video.motor.and_then(Generacion::de);
+        let generacion = generacion.ok_or_else(|| Falla::nueva("video: esta gráfica no tiene un motor de video que se maneje"))?;
+        if let MicrocodigoVideo::Fallido(f) = &self.video_fw {
+            return Err(f.clone());
+        }
+        if !carga::psp_disponible(self.e.motores.as_ref()) {
+            return Err(Falla::nueva("video: el PSP no tiene su anillo abierto y no puede cargar el microcódigo del video"));
+        }
+        let archivos = match core::mem::replace(&mut self.video_fw, MicrocodigoVideo::SinLeer) {
+            MicrocodigoVideo::Leido(a) => a,
+            MicrocodigoVideo::Entregado(_, c) => c.archivos(),
+            MicrocodigoVideo::SinLeer | MicrocodigoVideo::Fallido(_) => {
+                return Err(Falla::nueva("video: el paquete con su microcódigo todavía no se abrió"));
             }
         };
         let pieza = if generacion == Generacion::Uvd7 { Pieza::Uvd } else { Pieza::Vcn };
-        let cargado = leidos.and_then(|(nombre, archivo, codificador)| {
-            Cargado::entregar(self.e.motores.as_ref(), &self.e.memorias, pieza, nombre, archivo, codificador)
-        });
-        let hecho = match &cargado {
+        match Cargado::entregar(self.e.motores.as_ref(), &self.e.memorias, pieza, archivos) {
             Ok(c) => {
+                let lugar = c.lugar;
                 let codificador = c.codificador.as_ref().map(|r| r.as_ref().map(|&(_, _, l)| l).map_err(Clone::clone));
-                self.video.as_mut().map_or(Ok(()), |v| v.recargar(&*self.e.regs, c.lugar, codificador))
+                if let Some(Err(f)) = &codificador {
+                    self.video_cambio = Some(format!("FALLO al cargar el microcódigo del codificador de video: {f}"));
+                }
+                self.video_fw = MicrocodigoVideo::Entregado(sesion, c);
+                match self.video.as_mut() {
+                    Some(v) => v.recargar(&*self.e.regs, lugar, codificador),
+                    None => Ok(()),
+                }
             }
             Err(f) => {
                 let apagado = self.video.as_mut().map_or(Ok(()), |v| v.apagar(&*self.e.regs, "se perdió su microcódigo"));
                 self.video = None;
-                apagado.and(Err(f.clone()))
+                self.video_fw = MicrocodigoVideo::Fallido(f.clone());
+                self.video_cambio = Some(format!("FALLO al cargar el microcódigo del video; sus normas dejan de anunciarse: {f}"));
+                apagado.and(Err(f))
             }
-        };
-        self.video_fw = Some((sesion, cargado));
-        Some(hecho)
+        }
     }
 
-    /// Lo que se cuenta al servicio cuando el microcódigo del video cambió.
+    /// Tras despertar o reiniciar la gráfica: si el PSP ya había recibido el
+    /// microcódigo y su sesión es otra, se le vuelve a dar.
+    fn recargar_video(&mut self) -> Option<R<()>> {
+        let sesion = self.e.motores.as_ref().and_then(Motores::sesion_psp)?;
+        let otra = matches!(&self.video_fw, MicrocodigoVideo::Entregado(s, _) if *s != Some(sesion));
+        otra.then(|| self.entregar_video())
+    }
+
+    /// Lo que se cuenta al servicio cuando cambió lo que se anuncia del video.
     fn sucesos_del_video(&mut self) -> Option<Vec<Suceso>> {
-        Some(match self.cargar_video()? {
-            // Las normas que se anuncian son otras.
-            Ok(()) => alloc::vec![Suceso::Recuperado { perdio_memoria: false }],
-            Err(f) => alloc::vec![Suceso::Aviso(format!("{}", f))],
-        })
+        let mut avisos = Vec::new();
+        let mut cambio = false;
+        match self.leer_video() {
+            Some(Ok(())) => cambio = true,
+            Some(Err(f)) => avisos.push(format!("{}", f)),
+            None => {}
+        }
+        match self.recargar_video() {
+            Some(Ok(())) => cambio = true,
+            Some(Err(f)) if self.video_cambio.is_none() => avisos.push(format!("{}", f)),
+            _ => {}
+        }
+        if let Some(texto) = self.video_cambio.take() {
+            avisos.push(texto);
+            cambio = true;
+        }
+        if !cambio && avisos.is_empty() {
+            return None;
+        }
+        let mut sucesos: Vec<Suceso> = avisos.into_iter().map(Suceso::Aviso).collect();
+        if cambio {
+            sucesos.push(Suceso::Recuperado { perdio_memoria: false });
+        }
+        Some(sucesos)
     }
 
     fn codecs(&self) -> Vec<CapacidadCodec> {
@@ -464,10 +538,13 @@ impl Radeon {
             _ => Vec::new(),
         };
         // El H.264 de Vega lo codifica el VCE, con su propio microcódigo.
-        if let Some((_, Ok(c))) = &self.video_fw {
-            if matches!(c.codificador, Some(Err(_))) {
-                codecs.retain(|n| !(n.codifica && n.norma == Norma::H264));
-            }
+        let sin_vce = match &self.video_fw {
+            MicrocodigoVideo::Leido(a) => matches!(a.codificador, Some(Err(_))),
+            MicrocodigoVideo::Entregado(_, c) => matches!(c.codificador, Some(Err(_))),
+            _ => false,
+        };
+        if sin_vce {
+            codecs.retain(|n| !(n.codifica && n.norma == Norma::H264));
         }
         if self.hay_jpeg() {
             let lado = jpeg::LADO_MAXIMO;
@@ -476,12 +553,9 @@ impl Radeon {
         codecs
     }
 
-    /// Prepara el motor de video: su memoria y su energía. Su microcódigo ya
-    /// lo tiene el PSP.
+    /// Prepara el motor de video: su microcódigo, su memoria y su energía.
     fn preparar_video(&mut self) -> Result<(), Fallo> {
-        if let Some(Err(f)) = self.cargar_video() {
-            return Err(f.into());
-        }
+        self.entregar_video()?;
         if self.video.is_some() {
             return Ok(());
         }
@@ -494,7 +568,7 @@ impl Radeon {
             Some(e) => e.video(),
             None => CorrienteVideo::Ninguna,
         };
-        let Some((_, Ok(c))) = &self.video_fw else { return Err(sin()) };
+        let MicrocodigoVideo::Entregado(_, c) = &self.video_fw else { return Err(sin()) };
         let modelo = Modelo {
             version,
             generacion,
@@ -843,7 +917,7 @@ impl Radeon {
                 Err(f) => format!("FALLO al encender los motores de la gráfica: {}", f),
             };
             // Antes de `Recuperado`: con él se vuelven a leer las capacidades.
-            let video = self.cargar_video().and_then(Result::err).map(|f| Suceso::Aviso(format!("{}", f)));
+            let video = self.recargar_video().and_then(Result::err).map(|f| Suceso::Aviso(format!("{}", f)));
             let mut sucesos: Vec<Suceso> = video.into_iter().collect();
             sucesos.extend([Suceso::Aviso(texto), Suceso::Recuperado { perdio_memoria: false }]);
             return sucesos;
@@ -995,7 +1069,7 @@ impl Comun for Radeon {
             s.push_str(&v.informe(&*e.regs));
             s.push('\n');
         }
-        if let Some((_, Err(f))) = &self.video_fw {
+        if let MicrocodigoVideo::Fallido(f) = &self.video_fw {
             s.push_str(&format!("video comprimido: {}\n", f));
         }
         for f in e.regs.faltas() {
@@ -1047,12 +1121,12 @@ impl Comun for Radeon {
             // códecs dejan de existir y el que los usa los abre de nuevo.
             self.video = None;
             // Los motores se crean de nuevo y su PSP cuenta desde el principio.
-            if let Some(f) = &mut self.video_fw {
-                f.0 = 0;
+            if let MicrocodigoVideo::Entregado(sesion, _) = &mut self.video_fw {
+                *sesion = None;
             }
         }
         let mut fallos = if conservado { self.reanudar_motores() } else { self.rehacer_grafica() };
-        if let Some(Err(f)) = self.cargar_video() {
+        if let Some(Err(f)) = self.recargar_video() {
             fallos.push(format!("{}", f));
         }
         if let Some(a) = self.e.aceleracion.as_mut() {
@@ -1571,6 +1645,10 @@ impl ControladorVideo for Radeon {
         let lado = jpeg::LADO_MAXIMO;
         if pedido.ancho == 0 || pedido.alto == 0 || pedido.ancho > lado || pedido.alto > lado {
             return Err(argumento(format!("códec de {}×{}: cada lado va de 1 a {}", pedido.ancho, pedido.alto, lado)));
+        }
+        // En VCN 1 el JPEG va dentro del motor de video y pide su microcódigo.
+        if matches!(self.jpeg_de(), Some((jpeg::Forma::DeVideo(_), _))) {
+            self.entregar_video()?;
         }
         self.soltar_jpeg_colgado()?;
         let sin = || Fallo::no_soportado("el video comprimido en esta gráfica");

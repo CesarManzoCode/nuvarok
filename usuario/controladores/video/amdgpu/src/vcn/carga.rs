@@ -46,6 +46,14 @@ pub fn psp_cargar_video(motores: Option<&Motores>, mem: &dyn MemoriaVideo, pieza
     Ok(lugar)
 }
 
+/// Los archivos del microcódigo, leídos y sin entregar.
+pub struct Archivos {
+    pub nombre: String,
+    pub archivo: Vec<u8>,
+    /// El del codificador aparte, el VCE de Vega.
+    pub codificador: Option<R<(&'static str, Vec<u8>)>>,
+}
+
 /// El microcódigo del video ya entregado al PSP.
 pub struct Cargado {
     pub nombre: String,
@@ -59,14 +67,8 @@ pub struct Cargado {
 impl Cargado {
     /// Le entrega al PSP el decodificador y, si el chip lo lleva, el
     /// codificador. Sin el segundo se decodifica igual.
-    pub fn entregar(
-        motores: Option<&Motores>,
-        mem: &dyn MemoriaVideo,
-        pieza: Pieza,
-        nombre: String,
-        archivo: Vec<u8>,
-        codificador: Option<R<(&'static str, Vec<u8>)>>,
-    ) -> R<Cargado> {
+    pub fn entregar(motores: Option<&Motores>, mem: &dyn MemoriaVideo, pieza: Pieza, archivos: Archivos) -> R<Cargado> {
+        let Archivos { nombre, archivo, codificador } = archivos;
         let lugar = psp_cargar_video(motores, mem, pieza, codigo(&nombre, &archivo)?)?;
         let codificador = codificador.map(|c| -> R<(&'static str, Vec<u8>, u64)> {
             let (nombre, archivo) = c?;
@@ -74,6 +76,12 @@ impl Cargado {
             Ok((nombre, archivo, lugar))
         });
         Ok(Cargado { nombre, archivo, lugar, codificador })
+    }
+
+    /// Los archivos, para entregarlos otra vez.
+    pub fn archivos(self) -> Archivos {
+        let codificador = self.codificador.map(|r| r.map(|(nombre, archivo, _)| (nombre, archivo)));
+        Archivos { nombre: self.nombre, archivo: self.archivo, codificador }
     }
 }
 
