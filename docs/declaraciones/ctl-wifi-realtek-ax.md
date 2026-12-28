@@ -12,7 +12,8 @@ zonas_protegidas: []
 # ctl-wifi-realtek-ax
 
 Módulo de la familia `wifi` para los Realtek 802.11ax y 802.11be; lo común está en
-[realtek-wifi](realtek-wifi.md). Investigación: [I-094](../investigacion/externa/I-094.md).
+[realtek-wifi](realtek-wifi.md). Investigación: [I-094](../investigacion/externa/I-094.md) e
+[I-137](../investigacion/externa/I-137.md).
 
 ## Qué hace y qué promete
 **RTL8852A, 8852B, 8852BT, 8852C y 8851B, por PCIe o USB: estación, punto de acceso o
@@ -36,7 +37,7 @@ prepara el MAC, carga las tablas de banda base, radio y NCTL del archivo y calib
 - Si el firmware avisa de que se cayó, se apaga y se enciende entero. Suspender apaga el
   chip y reanudar lo vuelve a encender en el canal que tenía.
 
-**RTL8922A (802.11be), por PCIe: estación, punto de acceso o monitor**, con un solo enlace,
+**RTL8922A (802.11be), por PCIe: estación, punto de acceso o monitor**,
 en 2,4, 5 y 6 GHz, hasta 160 MHz en 5 y 6, con HE y EHT hasta 4096-QAM. Si el ejemplar
 llega a 4096-QAM lo dice el firmware: al tomar el aparato se carga, se pregunta y se apaga, y
 si no contesta se anuncia hasta 1024-QAM. Carga las dos imágenes del
@@ -46,6 +47,15 @@ el árbitro de antena con el Bluetooth. Las
 calibraciones (DACK, continua de recepción, ganancia de envío, IQK, TSSI y DPK) las hace el
 firmware y se piden con órdenes; si una no termina, queda dicho y la radio sigue. Pide
 firmware 0.35.49 o posterior.
+
+Como estación de un punto Wi-Fi 7 usa **dos enlaces a la vez (MLO)**, en bandas distintas, si el
+ejemplar tiene dos cadenas. El enlace de la asociación va en la primera banda base con la cadena A
+y el otro en la segunda con la B, cada uno con su MAC, su puerto, su MACID, sus direcciones y su
+canal; la radio se reparte al activar los enlaces y vuelve a las dos cadenas al dejar la red. Las
+claves de pareja valen para los dos; las de grupo, que son de cada enlace, las descifra el
+servicio. Los datos salen con el MACID principal y el chip elige el enlace; la gestión, por el que
+dice el servicio. El ahorro duerme y despierta los dos. Si el segundo no se puede poner en
+marcha queda dicho y la conexión sigue con uno; el punto lo da por dormido. No se usa EMLSR.
 
 **RTL8922D (802.11be):** se reconoce y se responde «no soportado» sin tocarlo. No se anuncia
 como radio.
@@ -71,8 +81,11 @@ editan a mano.
 - SDIO (8852BS y compañía): el camino entero.
 - 8922D, entero: su MAC, su enlace PCIe, sus descriptores, sus tablas y su sintonía son
   otra variante de la del 8922A.
-- 8922A: USB, varios enlaces a la vez (MLO) y el conformado de haz. La segunda banda base
-  queda preparada y sin usar. El 8922AE-VS (10ec:892b) no se reconoce.
+- 8922A: USB y el conformado de haz. El 8922AE-VS (10ec:892b) no se reconoce.
+- Con dos enlaces: la caída de uno solo no la detecta el módulo (la conexión la da por perdida
+  el servicio); quitar o añadir enlaces sin volver a asociarse (reconfiguración) y el reparto
+  de tráfico por TID entre ellos (TTLM) no están; el ajuste de ganancia por ruido (DIG) solo
+  mueve la primera banda base; un punto de acceso propio no ofrece varios enlaces.
 
 ## Se toca libremente
 Todo.
