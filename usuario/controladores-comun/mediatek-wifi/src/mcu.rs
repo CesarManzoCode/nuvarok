@@ -18,6 +18,8 @@ pub mod cmd {
     pub const PATCH_START_REQ: u8 = 0x05;
     pub const PATCH_FINISH_REQ: u8 = 0x07;
     pub const PATCH_SEM_CONTROL: u8 = 0x10;
+    /// Parámetros del procesador de datos (WA).
+    pub const WA_PARAM: u8 = 0xc4;
     pub const EXT_CID: u8 = 0xed;
     pub const FW_SCATTER: u8 = 0xee;
 }
@@ -47,6 +49,20 @@ pub enum Orden {
     /// Unificada.
     Uni(u16),
     UniConsulta(u16),
+    /// Unificada para otro destino del chip (`destino::*`), en connac3.
+    UniA(u16, u8),
+    /// Un parámetro que se le fija al procesador de datos (WA) del MT7996.
+    Wa(u8),
+}
+
+/// Quién atiende una orden dentro del chip (`s2d_index`).
+pub mod destino {
+    /// El procesador de la radio (WM).
+    pub const RADIO: u8 = 0;
+    /// El de datos (WA).
+    pub const DATOS: u8 = 2;
+    /// Los dos.
+    pub const AMBOS: u8 = 3;
 }
 
 /// En qué difiere la cabecera de la orden según la generación.
@@ -77,7 +93,7 @@ pub fn armar(generacion: Generacion, orden: Orden, secuencia: u8, cuerpo: &[u8])
     if descarga && generacion != Generacion::Connac1 {
         return cuerpo.to_vec();
     }
-    let uni = matches!(orden, Orden::Uni(_) | Orden::UniConsulta(_));
+    let uni = matches!(orden, Orden::Uni(_) | Orden::UniConsulta(_) | Orden::UniA(..));
     let cabecera = if uni { 48 } else { 64 };
     let total = cabecera + cuerpo.len();
     let mut e = Escritor::nuevo();
@@ -102,7 +118,7 @@ pub fn armar(generacion: Generacion, orden: Orden, secuencia: u8, cuerpo: &[u8])
     e.ceros(24);
     e.le16((total - 32) as u16);
     match orden {
-        Orden::Uni(id) | Orden::UniConsulta(id) => {
+        Orden::Uni(id) | Orden::UniConsulta(id) | Orden::UniA(id, _) => {
             let consulta = matches!(orden, Orden::UniConsulta(_));
             // Acuse | unificada | fijar.
             let mut opcion: u8 = if consulta { 0x03 } else { 0x07 };
@@ -110,7 +126,11 @@ pub fn armar(generacion: Generacion, orden: Orden, secuencia: u8, cuerpo: &[u8])
             if generacion == Generacion::Connac3 && !consulta && (id == 0x07 || id == 0x0e) {
                 opcion &= !1;
             }
-            e.le16(id).u8(0).u8(0xa0).u8(0).u8(secuencia).le16(0).u8(0).u8(opcion).ceros(4);
+            let a = match orden {
+                Orden::UniA(_, a) => a,
+                _ => destino::RADIO,
+            };
+            e.le16(id).u8(0).u8(0xa0).u8(0).u8(secuencia).le16(0).u8(a).u8(opcion).ceros(4);
         }
         _ => {
             let (cid, ext, consulta, con_marca) = match orden {
@@ -119,13 +139,15 @@ pub fn armar(generacion: Generacion, orden: Orden, secuencia: u8, cuerpo: &[u8])
                 Orden::ExtConsulta(x) => (cmd::EXT_CID, x, true, true),
                 Orden::Ce(c) => (c, 0, false, true),
                 Orden::CeConsulta(c) => (c, 0, true, true),
-                Orden::Uni(_) | Orden::UniConsulta(_) => (0, 0, false, false),
+                Orden::Wa(p) => (cmd::WA_PARAM, p, false, true),
+                Orden::Uni(_) | Orden::UniConsulta(_) | Orden::UniA(..) => (0, 0, false, false),
             };
             let fijar = if !con_marca { 3 } else if consulta { 0 } else { 1 };
             // pq_id: puerto del MCU y cola.
             e.le16(1 << 15 | (cola as u16) << 10);
             e.u8(cid).u8(0xa0).u8(fijar).u8(secuencia);
-            e.u8(0).u8(ext).u8(0).u8(u8::from(ext != 0));
+            let a = if matches!(orden, Orden::Wa(_)) { destino::DATOS } else { destino::RADIO };
+            e.u8(0).u8(ext).u8(a).u8(u8::from(ext != 0));
             e.ceros(20);
         }
     }
@@ -176,11 +198,14 @@ pub struct Mcu {
     pub sueltos: Vec<Vec<u8>>,
     /// Órdenes que no contestaron a tiempo desde el último arranque.
     pub sin_respuesta: u32,
+    /// El MT7996 y parientes dicen la clave de cifrado de su parche de otra
+    /// manera.
+    pub parche_7996: bool,
 }
 
 impl Mcu {
     pub fn nuevo(generacion: Generacion) -> Mcu {
-        Mcu { generacion, secuencia: 0, sueltos: Vec::new(), sin_respuesta: 0 }
+        Mcu { generacion, secuencia: 0, sueltos: Vec::new(), sin_respuesta: 0, parche_7996: false }
     }
 
     pub fn reiniciar(&mut self) {
@@ -241,7 +266,12 @@ impl Mcu {
     /// Una orden unificada cuyo acuse trae `{cid, estado}`: falla si el estado
     /// no es 0. Las que contestan otra cosa se dan por buenas.
     pub fn uni(&mut self, t: &mut dyn Mensajero, id: u16, cuerpo: &[u8]) -> Result<(), Fallo> {
-        let r = self.pedir(t, Orden::Uni(id), cuerpo, PLAZO)?;
+        self.uni_a(t, id, destino::RADIO, cuerpo)
+    }
+
+    /// Como `uni`, para otro destino del chip.
+    pub fn uni_a(&mut self, t: &mut dyn Mensajero, id: u16, a: u8, cuerpo: &[u8]) -> Result<(), Fallo> {
+        let r = self.pedir(t, Orden::UniA(id, a), cuerpo, PLAZO)?;
         let cuerpo = self.generacion.cabecera_evento();
         let (cid, estado) = (bytes::byte(&r, cuerpo), bytes::le32(&r, cuerpo + 4));
         match (cid, estado) {
@@ -320,7 +350,17 @@ impl Mcu {
             let datos = desde.checked_add(largo as usize).and_then(|fin| imagen.get(desde..fin)).ok_or_else(|| mal("una sección que se sale del archivo"))?;
             // Pedir respuesta, y si la sección va cifrada, cómo.
             let mut modo: u32 = 1 << 31;
-            if cifrado != u32::MAX {
+            if cifrado != u32::MAX && self.parche_7996 {
+                let clave = match cifrado >> 24 {
+                    0 => None,
+                    1 => Some(cifrado),
+                    2 => Some(cifrado >> 8),
+                    otro => return Err(mal(&alloc::format!("cifrado de sección {} desconocido", otro))),
+                };
+                if let Some(k) = clave {
+                    modo |= 1 | (k & 3) << 1 | 1 << 3;
+                }
+            } else if cifrado != u32::MAX {
                 match cifrado >> 24 {
                     0 => {}
                     1 => modo |= 1 | (cifrado & 3) << 1 | 1 << 3,
@@ -343,6 +383,17 @@ impl Mcu {
     /// Carga una imagen de RAM (con su cola de regiones) y la arranca. `wa`: es
     /// la del procesador de datos (MT7915).
     pub fn cargar_ram(&mut self, t: &mut dyn Mensajero, nombre: &str, imagen: &[u8], trozo: usize, wa: bool) -> Result<String, Fallo> {
+        // Modo de descarga y opción de arranque del procesador de datos.
+        let (modo, opcion) = if wa { (1 << 4, 1 << 2) } else { (0, 0) };
+        self.cargar_imagen(t, nombre, imagen, trozo, modo, opcion)
+    }
+
+    /// El firmware del procesador de señal del MT7996.
+    pub fn cargar_dsp(&mut self, t: &mut dyn Mensajero, nombre: &str, imagen: &[u8], trozo: usize) -> Result<String, Fallo> {
+        self.cargar_imagen(t, nombre, imagen, trozo, 1 << 4, 1 << 3)
+    }
+
+    fn cargar_imagen(&mut self, t: &mut dyn Mensajero, nombre: &str, imagen: &[u8], trozo: usize, modo_extra: u32, opcion_extra: u32) -> Result<String, Fallo> {
         const COLA: usize = 36;
         const REGION: usize = 40;
         let mal = |que: &str| Fallo::protocolo(alloc::format!("{}: {}", nombre, que));
@@ -371,16 +422,14 @@ impl Mcu {
                 if rasgos & 0x10 != 0 {
                     modo |= 1 << 6;
                 }
-                if wa {
-                    modo |= 1 << 4;
-                }
+                modo |= modo_extra;
                 self.preparar(t, direccion, largo, modo)?;
                 self.repartir(t, &imagen[desde..fin], trozo)?;
             }
             desde = fin;
         }
         let mut e = Escritor::nuevo();
-        let opcion = u32::from(arranque != 0) | if wa { 1 << 2 } else { 0 };
+        let opcion = u32::from(arranque != 0) | opcion_extra;
         e.le32(opcion).le32(arranque);
         self.pedir(t, Orden::Simple(cmd::FW_START_REQ), &e.fin(), PLAZO_ARRANQUE)?;
         Ok(alloc::format!("{}: versión {} de {}", nombre, version, fecha))
