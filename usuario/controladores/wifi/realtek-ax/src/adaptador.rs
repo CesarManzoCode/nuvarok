@@ -96,5 +96,7 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
         "{} corte {} por {}, placa {:#04x}, MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}, firmware {}",
         par.nombre, corte, via, fabrica.rfe, m[0], m[1], m[2], m[3], m[4], m[5], imagen.version,
     ));
-    Ok(Box::new(Radio::nueva(regs, par, archivo, imagen, fabrica, corte, diario.lineas().to_vec())))
+    let mut radio = Radio::nueva(regs, par, archivo, imagen, fabrica, corte, diario.lineas().to_vec());
+    radio.preguntar_alcance();
+    Ok(Box::new(radio))
 }

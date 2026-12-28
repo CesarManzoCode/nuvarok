@@ -21,7 +21,7 @@ use crate::anillos::{Entrega, Marca};
 use crate::be::rfk::{Apartados, Calibrador, Lazo};
 use crate::be::{self, phy};
 use crate::archivo::{Archivo, Imagen};
-use crate::capacidades::{self, Cadenas};
+use crate::capacidades::{self, Alcance, Cadenas};
 use crate::chip::{Chip, Parametros};
 use crate::conexion::{Conexion, Medio};
 use crate::potencia::{self, Pedido, Tablas};
@@ -76,6 +76,8 @@ pub struct Radio {
     conexion: Conexion,
     /// Las que tiene este ejemplar; dos mientras no se le haya preguntado.
     cadenas: Cadenas,
+    /// Si el firmware dijo que este ejemplar llega a 4096-QAM.
+    qam_4096: bool,
     recorriendo: bool,
     sin_calibrar: bool,
     tablas: Tablas,
@@ -132,6 +134,7 @@ impl Radio {
             ausente: false,
             conexion: Conexion::default(),
             cadenas: Cadenas { tx: banda_base::cadenas(par.chip), rx: banda_base::cadenas(par.chip) },
+            qam_4096: false,
             recorriendo: false,
             sin_calibrar: false,
             contextos: Vec::new(),
@@ -150,6 +153,38 @@ impl Radio {
             self.diario.remove(0);
         }
         self.diario.push(texto);
+    }
+
+    /// Lo que solo dice el firmware y hay que saber antes de anunciarse: en el
+    /// 8922A, si llega a 4096-QAM. Carga el firmware, pregunta y apaga; si no
+    /// sale, queda dicho y no se anuncia.
+    pub fn preguntar_alcance(&mut self) {
+        if self.par.chip != Chip::R8922a {
+            return;
+        }
+        match self.preguntar_modulacion() {
+            Ok(v) => self.qam_4096 = v,
+            Err(f) => self.anotar(format!("no se anuncia 4096-QAM: {}", f.texto)),
+        }
+    }
+
+    fn preguntar_modulacion(&mut self) -> Result<bool, Fallo> {
+        let (chip, corte, par) = (self.par.chip, self.corte, self.par);
+        let banda_base = self.archivo.banda_base_mcu(corte)?;
+        let r = &mut self.regs;
+        encendido::encender(r, chip, corte, None).con("encender el MAC")?;
+        let respuesta = be::descarga::cargar(r, par, corte, &self.imagen, &banda_base)
+            .con("cargar el firmware")
+            .and_then(|()| {
+                be::efuse::activar(r, true);
+                let v = Ordenes::default().llega_a_4096(r, chip);
+                be::efuse::activar(r, false);
+                v
+            });
+        Bus::parar(r, chip);
+        let apagado = encendido::apagar(r, chip, corte);
+        let _ = self.regs.comprobar("apagar tras preguntar");
+        apagado.and(respuesta)
     }
 
     fn levantar(&mut self) -> Result<Encendido, Fallo> {
@@ -324,6 +359,9 @@ impl Radio {
 
     fn sintonizar(&mut self, canal: &Canal) -> Result<(), Fallo> {
         let s = Sintonia::de(canal)?;
+        if s.ancho > self.par.chip.ancho_maximo() {
+            return Err(Fallo::no_soportado("anchos de más de 80 MHz en este chip"));
+        }
         let Some(e) = &mut self.encendido else {
             return Err(Fallo::nuevo(Causa::Argumento, "la radio está apagada"));
         };
@@ -391,6 +429,7 @@ impl Radio {
             ancho: match self.canal.ancho {
                 Ancho::M40 => 1,
                 Ancho::M80 => 2,
+                Ancho::M160 => 3,
                 _ => 0,
             },
             seguro: self.fabrica.arranque_seguro,
@@ -626,7 +665,15 @@ impl ControladorWifi for Radio {
         let pais = self.fabrica.pais;
         Capacidades {
             pais: pais.iter().all(u8::is_ascii_uppercase).then_some(pais),
-            ..capacidades::de_radio(self.cadenas, matches!(self.par.chip, Chip::R8852c | Chip::R8922a), self.par.chip.es_be())
+            ..capacidades::de_radio(
+                self.cadenas,
+                Alcance {
+                    seis: matches!(self.par.chip, Chip::R8852c | Chip::R8922a),
+                    be: self.par.chip.es_be(),
+                    a_160: self.par.chip.ancho_maximo() >= 3,
+                    qam_4096: self.qam_4096,
+                },
+            )
         }
     }
 

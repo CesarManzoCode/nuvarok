@@ -204,8 +204,8 @@ struct Canal<'a> {
 }
 
 impl Canal<'_> {
-    /// El tope de una clase de tasa de `ancho` (0 para 20 MHz, 1 para 40 y 2
-    /// para 80) centrada a `corrido` canales del centro, sin y con formación de
+    /// El tope de una clase de tasa de `ancho` (0 para 20 MHz, 1 para 40, 2
+    /// para 80 y 3 para 160) centrada a `corrido` canales del centro, sin y con formación de
     /// haz.
     fn tope(&self, cadenas: u8, ancho: u8, rs: u8, canal: i16) -> [u8; 2] {
         let mut v = [0; 2];
@@ -224,10 +224,10 @@ impl Canal<'_> {
     }
 
     /// Los registros de topes por tasa de una cantidad de cadenas. `bases` son
-    /// los lugares de los tramos de MCS de 40 y 80 MHz y del de 40 corrido,
-    /// que cambian con la generación.
-    fn pagina(&self, cadenas: u8, ancho: u8, bases: [usize; 3]) -> [u8; LARGO_TOPES] {
-        let [de_40, de_80, corrido_40] = bases;
+    /// los lugares de los tramos de MCS de 40, 80 y 160 MHz y del de 40
+    /// corrido, que cambian con la generación.
+    fn pagina(&self, cadenas: u8, ancho: u8, bases: [usize; 4]) -> [u8; LARGO_TOPES] {
+        let [de_40, de_80, de_160, corrido_40] = bases;
         // CCK de 20 y 40 MHz, OFDM, los tramos de MCS de 20, 40, 80 y más y
         // los de 40 corridos.
         let mut p = [0u8; LARGO_TOPES];
@@ -237,6 +237,7 @@ impl Canal<'_> {
             }
         };
         let (c, pri) = (self.centro, self.primario);
+        let menor = |a: [u8; 2], b: [u8; 2]| [0, 1].map(|i| (a[i] as i8).min(b[i] as i8) as u8);
         match ancho {
             0 => {
                 poner(0, self.tope(cadenas, 0, CCK, c));
@@ -252,7 +253,7 @@ impl Canal<'_> {
                 poner(8, self.tope(cadenas, 0, MCS, c + 2));
                 poner(de_40, self.tope(cadenas, 1, MCS, c));
             }
-            _ => {
+            2 => {
                 poner(4, self.tope(cadenas, 0, OFDM, pri));
                 for (i, corrido) in (0..).zip([-6, -2, 2, 6]) {
                     poner(6 + i * 2, self.tope(cadenas, 0, MCS, c + corrido));
@@ -261,8 +262,23 @@ impl Canal<'_> {
                 poner(de_40, abajo);
                 poner(de_40 + 2, arriba);
                 poner(de_80, self.tope(cadenas, 2, MCS, c));
-                let menor = |i: usize| (abajo[i] as i8).min(arriba[i] as i8) as u8;
-                poner(corrido_40, [menor(0), menor(1)]);
+                poner(corrido_40, menor(abajo, arriba));
+            }
+            _ => {
+                poner(4, self.tope(cadenas, 0, OFDM, pri));
+                for (i, corrido) in (0..).zip([-14, -10, -6, -2, 2, 6, 10, 14]) {
+                    poner(6 + i * 2, self.tope(cadenas, 0, MCS, c + corrido));
+                }
+                let de_40_en = [-12, -4, 4, 12].map(|d| self.tope(cadenas, 1, MCS, c + d));
+                for (i, v) in (0..).zip(de_40_en) {
+                    poner(de_40 + i * 2, v);
+                }
+                poner(de_80, self.tope(cadenas, 2, MCS, c - 8));
+                poner(de_80 + 2, self.tope(cadenas, 2, MCS, c + 8));
+                poner(de_160, self.tope(cadenas, 3, MCS, c));
+                // Los de 40 corridos, en cada mitad.
+                poner(corrido_40, menor(de_40_en[0], de_40_en[1]));
+                poner(corrido_40 + 2, menor(de_40_en[2], de_40_en[3]));
             }
         }
         p
@@ -275,7 +291,8 @@ impl Canal<'_> {
         let tramos: &[i16] = match ancho {
             0 => &[0],
             1 => &[-2, 2],
-            _ => &[-6, -2, 2, 6],
+            2 => &[-6, -2, 2, 6],
+            _ => &[-14, -10, -6, -2, 2, 6, 10, 14],
         };
         for tonos in 0..tipos {
             for (i, corrido) in tramos.iter().enumerate() {
@@ -421,7 +438,7 @@ pub fn poner(r: &mut Regs<Bus>, t: &Tablas, s: &Sintonia, pedido: &Pedido) -> Re
 
     let (mut dir, mut de_tonos) = (0xd2ec, 0xd33c);
     for cadenas in 0..2u8 {
-        tira(r, &mut dir, canal.pagina(cadenas, s.ancho, [22, 30, 36]).get(..40).unwrap_or(&[]));
+        tira(r, &mut dir, canal.pagina(cadenas, s.ancho, [22, 30, 34, 36]).get(..40).unwrap_or(&[]));
         tira(r, &mut de_tonos, canal.pagina_de_tonos(cadenas, s.ancho, 3, 8).get(..24).unwrap_or(&[]));
     }
 
@@ -483,7 +500,7 @@ pub fn poner_be(r: &mut Regs<Bus>, t: &Tablas, s: &Sintonia, pedido: &Pedido) ->
 
     let (mut dir, mut de_tonos) = (0x0001_1fac, 0x0001_2048);
     for cadenas in 0..2u8 {
-        tira(r, &mut dir, &canal.pagina(cadenas, s.ancho, [38, 54, 68]));
+        tira(r, &mut dir, &canal.pagina(cadenas, s.ancho, [38, 54, 62, 68]));
         tira(r, &mut de_tonos, &canal.pagina_de_tonos(cadenas, s.ancho, 5, 16));
     }
 

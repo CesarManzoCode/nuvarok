@@ -25,7 +25,7 @@ const ARRANQUE_SEGURO: u32 = 0x1580;
 const CORTE: u32 = 0x17c8;
 
 /// Activa o deja en reposo la memoria.
-fn activar(r: &mut Regs<Bus>, si: bool) {
+pub fn activar(r: &mut Regs<Bus>, si: bool) {
     if si {
         r.quitar32(0x0068, 1 << 16);
         // Si el estado no llega a cambiar, las lecturas lo dirán.

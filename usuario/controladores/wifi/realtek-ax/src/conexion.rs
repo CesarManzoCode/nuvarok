@@ -76,7 +76,7 @@ pub struct Conexion {
 pub struct Medio {
     pub cadenas: Cadenas,
     pub banda: Banda,
-    /// 0: 20 MHz, 1: 40, 2: 80.
+    /// 0: 20 MHz, 1: 40, 2: 80, 3: 160.
     pub ancho: u8,
     /// Con arranque seguro las tablas de envío las lleva el chip.
     pub seguro: bool,

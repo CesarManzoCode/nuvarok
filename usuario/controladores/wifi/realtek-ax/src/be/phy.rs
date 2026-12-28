@@ -609,24 +609,26 @@ fn indice_de_canal(s: &Sintonia, canal: u8) -> u32 {
     }
 }
 
-/// Qué trozo de 20 MHz (o de 40) del canal es el primario.
-fn subcanal(s: &Sintonia) -> (u32, u32) {
+/// Qué trozo de 20 MHz, de 40 y de 80 del canal es el primario.
+fn subcanal(s: &Sintonia) -> (u32, u32, u32) {
     let (p, c) = (i32::from(s.primario), i32::from(s.central));
     let arriba = u32::from(p > c);
     match s.ancho {
-        0 => (0, 0),
-        1 => (arriba, 0),
-        _ => (((p - c + 6) / 4).clamp(0, 3) as u32, arriba),
+        0 => (0, 0, 0),
+        1 => (arriba, 0, 0),
+        2 => (((p - c + 6) / 4).clamp(0, 3) as u32, arriba, 0),
+        _ => (((p - c + 14) / 4).clamp(0, 7) as u32, ((p - c + 12) / 8).clamp(0, 3) as u32, arriba),
     }
 }
 
 /// La parte del cambio de canal que toca al MAC.
 fn canal_del_mac(r: &mut Regs<Bus>, s: &Sintonia) {
-    let (de_20, de_40) = subcanal(s);
+    let (de_20, de_40, de_80) = subcanal(s);
     let (modo, reparto) = match s.ancho {
         0 => (0, 0),
         1 => (1, de_20),
-        _ => (2, de_20 | de_40 << 4),
+        2 => (2, de_20 | de_40 << 4),
+        _ => (3, de_20 | de_40 << 4 | de_80 << 8),
     };
     r.poner_campo8(0x1_0010, 0x7, modo);
     r.e32(0x1_0088, reparto | (1 << de_20) << 16);
@@ -676,7 +678,7 @@ fn canal_de_banda_base(r: &mut Regs<Bus>, g: &Ganancias, f: &Fabrica, s: &Sinton
     poner_campo(r, 0x0734, 0x00ff_0000, indice_de_canal(s, s.primario));
 
     // El ancho.
-    let (de_20, _) = subcanal(s);
+    let (de_20, ..) = subcanal(s);
     poner_campo(r, 0x6b54, 0x7000, u32::from(s.ancho));
     poner_campo(r, 0x6b50, 0xc000_0000, 0);
     poner_campo(r, 0x6b54, 0x0f00, if s.ancho == 0 { 0 } else { de_20 });

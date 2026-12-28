@@ -37,7 +37,9 @@ prepara el MAC, carga las tablas de banda base, radio y NCTL del archivo y calib
   chip y reanudar lo vuelve a encender en el canal que tenía.
 
 **RTL8922A (802.11be), por PCIe: estación, punto de acceso o monitor**, con un solo enlace,
-en 2,4, 5 y 6 GHz hasta 80 MHz, con HE y EHT hasta 1024-QAM. Carga las dos imágenes del
+en 2,4, 5 y 6 GHz, hasta 160 MHz en 5 y 6, con HE y EHT hasta 4096-QAM. Si el ejemplar
+llega a 4096-QAM lo dice el firmware: al tomar el aparato se carga, se pregunta y se apaga, y
+si no contesta se anuncia hasta 1024-QAM. Carga las dos imágenes del
 firmware (la del MAC y la de banda base), prepara su MAC y su enlace, carga las tablas del
 archivo, sintoniza, pone la potencia con sus límites, ajusta el umbral de detección y enciende
 el árbitro de antena con el Bluetooth. Las
@@ -69,8 +71,8 @@ editan a mano.
 - SDIO (8852BS y compañía): el camino entero.
 - 8922D, entero: su MAC, su enlace PCIe, sus descriptores, sus tablas y su sintonía son
   otra variante de la del 8922A.
-- 8922A: USB, varios enlaces a la vez (MLO), 160 MHz, 4096-QAM y el conformado de haz. La
-  segunda banda base queda preparada y sin usar.
+- 8922A: USB, varios enlaces a la vez (MLO) y el conformado de haz. La segunda banda base
+  queda preparada y sin usar. El 8922AE-VS (10ec:892b) no se reconoce.
 
 ## Se toca libremente
 Todo.

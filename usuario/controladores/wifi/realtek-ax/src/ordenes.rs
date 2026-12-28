@@ -106,7 +106,7 @@ impl Ordenes {
         palabras: u32,
         datos: [u32; 2],
     ) -> Result<[u32; 4], Fallo> {
-        let base = if chip == Chip::R8852c { 0x7140 } else { 0x8140 };
+        let base = if chip == Chip::R8852c || chip.es_be() { 0x7140 } else { 0x8140 };
         let (manda, llega) = (base + 0x20, base + 0x24);
         r.esperar8("esperar a que el firmware atienda la orden anterior", 5_000, manda, 0xff, 0)?;
         // Cabecera: función y largo en palabras, en los primeros 16 bits.
@@ -153,6 +153,17 @@ impl Ordenes {
             return Err(Fallo::protocolo(format!("el firmware contestó {:#010x} al preguntar las cadenas", vuelta[0])));
         }
         Ok((vuelta[1] as u8, (vuelta[0] >> 16) as u8))
+    }
+
+    /// Si este ejemplar llega a 4096-QAM, según el firmware (802.11be). Lo que
+    /// no sea 256 ni 1024 se toma por 4096.
+    pub fn llega_a_4096(&mut self, r: &mut Regs<Bus>, chip: Chip) -> Result<bool, Fallo> {
+        // Función 3 (qué trae el chip), segunda parte.
+        let vuelta = self.por_registros(r, chip, 3, 1, [1 << 16, 0])?;
+        if vuelta[0] & 0x7f != 0xc {
+            return Err(Fallo::protocolo(format!("el firmware contestó {:#010x} al preguntar la modulación", vuelta[0])));
+        }
+        Ok(!matches!(vuelta[2] & 0xff, 1 | 2))
     }
 
     /// La primera orden que espera el firmware tras preparar el MAC: cómo quiere

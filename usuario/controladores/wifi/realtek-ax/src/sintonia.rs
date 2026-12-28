@@ -27,7 +27,7 @@ pub struct Sintonia {
     /// El centro de todo el ancho y el primario de 20 MHz, en números de canal.
     pub central: u8,
     pub primario: u8,
-    /// 0 para 20 MHz, 1 para 40 y 2 para 80.
+    /// 0 para 20 MHz, 1 para 40, 2 para 80 y 3 para 160.
     pub ancho: u8,
     /// Dónde cae el primario dentro del ancho.
     pub lugar: u8,
@@ -45,7 +45,8 @@ impl Sintonia {
             Ancho::M20SinHt | Ancho::M20 => 0,
             Ancho::M40 => 1,
             Ancho::M80 => 2,
-            _ => return Err(Fallo::no_soportado("anchos de más de 80 MHz en este chip")),
+            Ancho::M160 => 3,
+            _ => return Err(Fallo::no_soportado("canales de 320 MHz o de 80+80")),
         };
         let numero = |mhz| {
             numero_de(mhz).ok_or_else(|| Fallo::nuevo(Causa::Argumento, format!("{mhz} MHz no es el centro de un canal")))
@@ -58,7 +59,7 @@ impl Sintonia {
                 if p > c { 1 } else { 2 }
             }
             _ => {
-                let lejos = ((p - c).abs() - 10).clamp(0, 30) / 20;
+                let lejos = ((p - c).abs() - 10).clamp(0, 60) / 20;
                 (if p > c { 1 } else { 2 } + lejos * 2) as u8
             }
         };
