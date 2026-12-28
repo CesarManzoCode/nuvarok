@@ -34,7 +34,10 @@ Bay Trail, Cherry Trail y Broadwell (`atom.rs`, `tarjeta_atom.rs`) son un
 aparato ACPI aparte, sin HD Audio: IPC 3, carga directa en la memoria del DSP,
 buzón y timbres mirados sin interrupción, DMA por debajo de 2 GiB, posición por
 el buzón, y los códecs y amplificadores I²S por SSP. La topología se carga al
-aparecer el códec (en Bay Trail CR, primero la de SSP0).
+aparecer el códec (en Bay Trail CR, primero la de SSP0). Con un ES8316, que no
+saca su reloj del de bit, enciende el reloj 3 del PMC a 19,2 MHz (`reloj.rs`)
+con la página de registros que le da el servicio; lo apaga al dormir y al
+soltar la tarjeta.
 
 El servicio le entrega leídas la tabla NHLT, el nombre del equipo y la
 calibración de las variables UEFI (`Contexto::datos`); no recibe recursos del
@@ -58,9 +61,8 @@ DMA antes de soltar su memoria.
 
 ## Lo que falta
 - Bay Trail, Cherry Trail y Broadwell:
-  - No se enciende el reloj maestro de la plataforma (del PMC): los códecs que
-    sacan su reloj del de bit (Realtek) no lo necesitan; uno que lo pida puede
-    quedar mudo.
+  - El reloj maestro del PMC se enciende solo para el ES8316; los demás códecs
+    de estas placas lo sacan del de bit.
   - Bay Trail CR se reconoce solo por sus interrupciones, sin preguntar al PMC.
   - Sin detección de clavija desde el DSP ni su interrupción.
 - El firmware SOF de Intel y sus topologías (paquete `sof-firmware`) no están en

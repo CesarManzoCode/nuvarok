@@ -102,7 +102,7 @@ fn leer_xid(aparato: &biblioteca::Aparato) -> Option<u32> {
 }
 
 fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorRed>, Fallo> {
-    let Contexto { nombre, aparato, identidad, dato, avisos, firmware, diario, recursos, datos } = contexto;
+    let Contexto { nombre, aparato, identidad, dato, avisos, firmware, diario, recursos, datos, memorias } = contexto;
     let aparato = aparato.pci()?;
     let ids = aparato.config_leer(0, 4).map_err(|e| Fallo::sistema("leer los identificadores del aparato", e))? as u32;
     let (fabricante, dispositivo) = (ids as u16, (ids >> 16) as u16);
@@ -120,7 +120,7 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorRed>, Fallo> {
         return Err(Fallo::no_soportado("el RTL8116AF (con fibra SFP): su serdes no está manejado"));
     }
     let tabla = if dispositivo == 0x8136 { versiones::CIEN_MEGAS } else { versiones::GIGABIT };
-    let contexto = Contexto { nombre, aparato: AparatoModulo::Pci(aparato), identidad, dato, avisos, firmware, diario, recursos, datos };
+    let contexto = Contexto { nombre, aparato: AparatoModulo::Pci(aparato), identidad, dato, avisos, firmware, diario, recursos, datos, memorias };
     realtek::iniciar(contexto, tabla, &[])
 }
 

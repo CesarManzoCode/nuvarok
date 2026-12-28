@@ -18,6 +18,7 @@ mod maquinas;
 mod nhlt;
 mod plataforma;
 mod puerta;
+mod reloj;
 mod sdw;
 mod tarjeta_atom;
 mod tarjeta_dsp;
@@ -60,12 +61,13 @@ controlador::modulo! {
 }
 
 fn iniciar(contexto: Contexto) -> Result<Componente, Fallo> {
-    let Contexto { nombre, aparato, identidad, avisos, firmware, datos, diario, .. } = contexto;
+    let Contexto { nombre, aparato, identidad, avisos, firmware, datos, memorias, diario, .. } = contexto;
     if let Some(plat) = plataforma::Plataforma::de_acpi(&identidad.textos) {
         let AparatoModulo::Acpi(acpi) = aparato else {
             return Err(Fallo::protocolo("el DSP de Bay Trail, Cherry Trail y Broadwell llega como aparato ACPI"));
         };
-        let tarjeta = tarjeta_atom::TarjetaAtom::nueva(nombre, acpi, plat, firmware, diario)?;
+        let reloj = memorias.into_iter().find(|(n, _)| n == "reloj").map(|(_, m)| m);
+        let tarjeta = tarjeta_atom::TarjetaAtom::nueva(nombre, acpi, plat, firmware, reloj, diario)?;
         return Ok(Componente::Tarjeta(Box::new(tarjeta)));
     }
     let v = identidad.valores;

@@ -18,11 +18,14 @@ use controlador::fallo::Con;
 use controlador::gestor::{Clave, VecinoPropio};
 use nv::interfaz::{Paquete, paquete};
 use nv::tiempo::{Duracion, Instante};
-use nv::{Canal, Error, Memoria, eprintln};
+use nv::{Canal, Error, eprintln};
 
+use crate::del_equipo::Recibido;
 use crate::servicio::{CLAVE_COMPONENTES, CLAVE_ENERGIA, CLAVE_LISTO, CLAVE_SALIDA, Servicio};
 use crate::tarjetas::{MODULOS, Quien};
 
+/// El módulo que recibe la página del reloj de la plataforma.
+const CON_RELOJ: [&str; 1] = ["ctl-sonido-intel-dsp"];
 /// Los módulos que reciben lo del equipo (`del_equipo`).
 const CON_EQUIPO: [&str; 3] = ["ctl-sonido-codecs", "ctl-sonido-intel-dsp", "ctl-sonido-amd-acp"];
 
@@ -30,15 +33,15 @@ const CON_EQUIPO: [&str; 3] = ["ctl-sonido-codecs", "ctl-sonido-intel-dsp", "ctl
 /// por `canal` (su primera conexión) desde el principio y, mientras, pide a
 /// `aparatos` (una conexión con el administrador de aparatos) cada aparato de
 /// sonido y carga sus módulos de `catalogo`. `vecino_propio` dice qué aparatos
-/// maneja este mismo proceso. `del_equipo` es lo del firmware que leyó quien lo
-/// lanzó (`del_equipo::reunir`), si lo leyó. No vuelve mientras el servicio viva. Si no puede
+/// maneja este mismo proceso. `del_equipo` es lo que le dio quien lo lanzó
+/// (`del_equipo::reunir`). No vuelve mientras el servicio viva. Si no puede
 /// arrancar o el puerto falla, lo escribe completo en pantalla y devuelve
 /// `-(Error)`.
 pub fn servir(
     canal: Canal,
     aparatos: Canal,
     catalogo: Option<Arc<catalogo::Cliente>>,
-    del_equipo: Option<Memoria>,
+    del_equipo: Recibido,
     vecino_propio: Option<VecinoPropio>,
 ) -> i64 {
     entregar_a_modulos(del_equipo);
@@ -53,8 +56,11 @@ pub fn servir(
 
 /// Entrega a los módulos lo que leyó del equipo quien lanzó el servicio, y
 /// muestra lo que no se pudo leer (D-035).
-fn entregar_a_modulos(del_equipo: Option<Memoria>) {
-    let Some(m) = del_equipo else { return };
+fn entregar_a_modulos(del_equipo: Recibido) {
+    if let Some(reloj) = del_equipo.reloj {
+        MODULOS.dar_memoria(&CON_RELOJ, "reloj", reloj);
+    }
+    let Some(m) = del_equipo.datos else { return };
     let leido = abrir(&m).and_then(|d| Leido::de_bytes(&d).con("están mal formadas").map(|l| (d, l)));
     match leido {
         Ok((d, l)) => {

@@ -90,7 +90,11 @@ pasa el resultado como el archivo `sonido-del-equipo` (`papel::PROGRAMA`): el
 SMBIOS, la tabla NHLT y, solo si el ACPI describe un CS35L56 o CS35L63, un
 TAS2781 o un TAS2563, sus variables de calibración (la lista fija de
 `codecs_soc::calibracion`). En las demás máquinas no se llama al firmware por
-variables. Los amplificadores van soldados: se lee una vez, al lanzar. El
+variables. En un Bay Trail o Cherry Trail cuyo ACPI describe un ES8316 da además
+el archivo `sonido-reloj`: solo la página de registros del PMC (con MCFG halla el
+puente 00:1f.0 y su base), que el servicio pasa a `ctl-sonido-intel-dsp` en
+`Contexto::memorias` (`reloj`); en las demás máquinas no se toca memoria física.
+Los amplificadores van soldados: se lee una vez, al lanzar. El
 servicio lo entrega en `Contexto::datos` (`equipo`) a `ctl-sonido-codecs`,
 `ctl-sonido-intel-dsp` y `ctl-sonido-amd-acp`, y muestra lo que no se pudo leer.
 La lectura es la pieza `controlador::del_equipo`, la misma del

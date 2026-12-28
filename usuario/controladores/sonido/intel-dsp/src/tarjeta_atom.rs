@@ -9,6 +9,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use biblioteca as nv;
+use biblioteca::Memoria;
 use biblioteca::interfaz::Paquete;
 use biblioteca::tiempo::{Duracion, Instante};
 use controlador::buses::acpi::{AparatoAcpi, Recurso};
@@ -28,6 +29,7 @@ use sof::tplg::Topologia;
 use crate::atom::{self, Atom, Chip};
 use crate::dai::Enlaces;
 use crate::plataforma::{Gen, Plataforma};
+use crate::reloj::Reloj;
 use crate::tarjeta_dsp::{AMPLIFICADORES, PUERTO_AMPLIFICADOR, PUERTO_I2S, enlace_i2s};
 use crate::topologias::{self, Equipo};
 
@@ -115,6 +117,8 @@ pub struct TarjetaAtom {
     dsp: Atom,
     dma: Dma,
     _acpi: Box<dyn AparatoAcpi>,
+    /// El reloj maestro de la plataforma, si el códec lo pide.
+    reloj: Option<Reloj>,
     archivo: Firmware,
     imagen: Vec<u8>,
     motor: Option<Motor>,
@@ -209,6 +213,7 @@ impl TarjetaAtom {
         acpi: Box<dyn AparatoAcpi>,
         plat: Plataforma,
         archivo: Firmware,
+        reloj: Option<Memoria>,
         mut diario: Diario,
     ) -> Result<TarjetaAtom, Fallo> {
         let chip = if plat.gen_ == Gen::Broadwell { Chip::Bdw } else { Chip::Byt };
@@ -233,6 +238,17 @@ impl TarjetaAtom {
         // Los Bay Trail CR no listan las seis interrupciones de los demás.
         let interrupciones = recursos.iter().filter(|r| matches!(r, Recurso::Interrupcion { .. })).count();
         let ssp0 = plat.nombre == "byt" && interrupciones < 6;
+        // Llega solo si el códec lo pide. En Bay Trail los 19,2 MHz salen del
+        // PLL; en Cherry Trail, del cristal.
+        let reloj = match reloj {
+            Some(m) => {
+                let r = Reloj::nuevo(m, plat.nombre == "byt")?;
+                r.encender();
+                diario.anotar("reloj maestro de la plataforma encendido a 19,2 MHz");
+                Some(r)
+            }
+            None => None,
+        };
         let dma = acpi.dma(BITS_DMA)?;
         let (_, ruta) = plat.firmwares().into_iter().next().ok_or_else(|| Fallo::protocolo("sin firmware para este DSP"))?;
         let imagen = archivo.leer(&ruta)?;
@@ -248,6 +264,7 @@ impl TarjetaAtom {
             dsp,
             dma,
             _acpi: acpi,
+            reloj,
             archivo,
             imagen,
             motor: None,
@@ -452,6 +469,9 @@ impl Comun for TarjetaAtom {
             }
         }
         self.dormida = true;
+        if let Some(r) = &self.reloj {
+            r.apagar();
+        }
         let mut notas = alloc::vec![format!("{detenidos} flujos detenidos")];
         if self.dsp.encendido && !self.dsp.caido {
             if let Err(f) = ipc3::pedir(&mut self.dsp, &ipc3::guardar_contexto()) {
@@ -463,6 +483,9 @@ impl Comun for TarjetaAtom {
     }
 
     fn reanudar(&mut self) -> Result<Reanudacion, Fallo> {
+        if let Some(r) = &self.reloj {
+            r.encender();
+        }
         self.dsp.arrancar(&self.imagen).map_err(|f| f.en("volver a cargar el DSP"))?;
         self.dormida = false;
         let mut notas = alloc::vec![String::from("DSP vuelto a cargar")];
