@@ -266,6 +266,8 @@ pub fn baja(p: &Propia, fila: u16, mac: [u8; 6]) -> Vec<u8> {
 /// El código del MCU de cada cifrado que hace el chip.
 pub fn codigo_de_cifrado(c: Cifrado) -> Option<u8> {
     match c {
+        Cifrado::Wep40 => Some(1),
+        Cifrado::Wep104 => Some(2),
         Cifrado::Tkip => Some(4),
         Cifrado::Ccmp128 => Some(5),
         Cifrado::Ccmp256 => Some(6),

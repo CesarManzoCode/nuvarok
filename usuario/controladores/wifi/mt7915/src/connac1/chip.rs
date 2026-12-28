@@ -71,6 +71,9 @@ pub struct Vif {
     pub baliza: Option<Baliza>,
     /// Los AID con tramas esperando, un bit por cada uno.
     pub tim: [u8; 251],
+    /// La estación cifra con WEP: la clave va también en la fila del punto y por
+    /// ella salen las tramas para él.
+    pub wep: bool,
 }
 
 impl Vif {
@@ -671,7 +674,15 @@ impl Chip {
             reparto: Reparto::Equipo,
             sabe: sabe::PUNTO_ACCESO | sabe::MONITOR,
             bandas,
-            cifrados: alloc::vec![Cifrado::Tkip, Cifrado::Ccmp128, Cifrado::Ccmp256, Cifrado::Gcmp128, Cifrado::Gcmp256],
+            cifrados: alloc::vec![
+                Cifrado::Wep40,
+                Cifrado::Wep104,
+                Cifrado::Tkip,
+                Cifrado::Ccmp128,
+                Cifrado::Ccmp256,
+                Cifrado::Gcmp128,
+                Cifrado::Gcmp256,
+            ],
             combinaciones: alloc::vec![Combinacion { estaciones: 1, puntos: 1, total: 2, canales: 1 }],
             antenas_tx: antenas,
             antenas_rx: antenas,

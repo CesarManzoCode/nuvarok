@@ -31,6 +31,8 @@ fn ausente_de_interfaz(id: u8) -> Fallo {
 /// El código del chip para cada cifrado.
 fn cifrado_chip(c: Cifrado) -> Option<u8> {
     match c {
+        Cifrado::Wep40 => Some(1),
+        Cifrado::Wep104 => Some(5),
         Cifrado::Tkip => Some(2),
         Cifrado::Ccmp128 => Some(4),
         Cifrado::Ccmp256 => Some(10),
@@ -154,8 +156,9 @@ impl Chip {
         // Con la clave de grupo, o antes de estar en la tabla, va por la fila de
         // la interfaz.
         let de_grupo = matches!(envio.clave, Some((_, false)));
+        // Con WEP la clave «de grupo» también es la de las tramas para el punto.
         let fila = match par.and_then(|n| self.pares.get(n)) {
-            Some(p) if !de_grupo && p.puesta => p.fila,
+            Some(p) if (!de_grupo || v.wep) && p.puesta => p.fila,
             _ => self.fila_propia(indice),
         };
         let pedida = envio.tasas.first();
@@ -312,7 +315,7 @@ impl ControladorWifi for Chip {
             enlace.bssid = i.mac;
         }
         self.vifs[indice] =
-            Some(Vif { id: i.id, modo: i.modo, mac: i.mac, enlace, contexto: None, bss: false, baliza: None, tim: [0; 251] });
+            Some(Vif { id: i.id, modo: i.modo, mac: i.mac, enlace, contexto: None, bss: false, baliza: None, tim: [0; 251], wep: false });
         self.aplicar_filtro();
         self.avisarse();
         Ok(())
@@ -503,6 +506,12 @@ impl ControladorWifi for Chip {
         };
         let n = self.vif(c.interfaz)?;
         let punto = self.vifs[n].as_ref().is_some_and(|v| v.modo == Modo::PuntoAcceso);
+        let wep = matches!(c.cifrado, Cifrado::Wep40 | Cifrado::Wep104);
+        // Cada fila guarda una clave: las WEP que no son la de envío las hace el
+        // servicio.
+        if wep && !c.para_enviar {
+            return Err(Fallo::no_soportado("una clave WEP que no es la de envío"));
+        }
         let fila = match c.estacion {
             Some(e) => {
                 self.pares
@@ -520,7 +529,16 @@ impl ControladorWifi for Chip {
         if c.cifrado == Cifrado::Tkip && punto {
             material[16..32].rotate_left(8);
         }
-        let r = self.clave_en_fila(fila, Some((codigo, c.indice, &material)));
+        let mut r = self.clave_en_fila(fila, Some((codigo, c.indice, &material)));
+        if wep && !punto {
+            let filas: Vec<u16> = self.pares.iter().filter(|p| p.datos.interfaz == c.interfaz && p.puesta).map(|p| p.fila).collect();
+            for f in filas {
+                r = r.and(self.clave_en_fila(f, Some((codigo, c.indice, &material))));
+            }
+        }
+        if let Some(v) = self.vifs[n].as_mut() {
+            v.wep = wep && !punto;
+        }
         material.fill(0);
         r.map_err(|f| f.en("instalar la clave"))?;
         Ok(UsoClave::default())
@@ -536,6 +554,12 @@ impl ControladorWifi for Chip {
             },
             None => self.fila_propia(n),
         };
+        if estacion.is_none() && self.vifs[n].as_mut().is_some_and(|v| core::mem::take(&mut v.wep)) {
+            let filas: Vec<u16> = self.pares.iter().filter(|p| p.datos.interfaz == interfaz && p.puesta).map(|p| p.fila).collect();
+            for f in filas {
+                self.clave_en_fila(f, None)?;
+            }
+        }
         self.clave_en_fila(fila, None)
     }
 

@@ -39,6 +39,8 @@ const MODO_WPA3_SAE: u8 = 11;
 pub fn codigo_de_cifrado(c: controlador::familias::wifi::Cifrado) -> Option<u8> {
     use controlador::familias::wifi::Cifrado;
     match c {
+        Cifrado::Wep40 => Some(1),
+        Cifrado::Wep104 => Some(5),
         Cifrado::Tkip => Some(2),
         Cifrado::Ccmp128 => Some(4),
         Cifrado::Ccmp256 => Some(10),

@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 
 use biblioteca::interfaz::Paquete;
 use controlador::familias::wifi::{
+    Cifrado,
     Acceso, AccionBa, Ahorro, Baliza, Banda, Buscar, Canal, Capacidades, Clave, Contadores, ControladorWifi, Enlace, Envio, ErrorTx, Estacion,
     EstadoEstacion, Filtro, Formato, Interfaz, Mac, MedidasEstacion, Modo, Novedades, Region, TASAS_LEGADAS, Tasa, UsoClave, cambio,
 };
@@ -72,6 +73,7 @@ impl<T: Transporte> Chip<T> {
             baliza: None,
             cifrado: 0,
             tim: [0; 251],
+            wep: false,
             omac,
             mld: mld.map(|m| m.0),
             enlace_id,
@@ -468,7 +470,7 @@ impl<T: Transporte> Chip<T> {
         // Con la clave de grupo va por la fila de la interfaz.
         let de_grupo = matches!(envio.clave, Some((_, false)));
         let fila = match par.and_then(|n| self.pares.get(n)) {
-            Some(p) if !de_grupo => p.fila,
+            Some(p) if !de_grupo || self.vifs[indice].as_ref().is_some_and(|v| v.wep) => p.fila,
             _ => Self::fila_propia(indice),
         };
         let tasa = (gestion || grupo || !c.es_datos()).then(|| self.tasa_fija(indice, envio.tasas.first().map(|i| &i.tasa)));
@@ -871,7 +873,23 @@ impl<T: Transporte> ControladorWifi for Chip<T> {
             // La de grupo, en la interfaz de su enlace.
             None => {
                 let n = self.vif_de(c.interfaz, c.enlace)?;
+                let wep = matches!(c.cifrado, Cifrado::Wep40 | Cifrado::Wep104);
+                // Cada fila guarda una clave: las WEP que no son la de envío las
+                // hace el servicio.
+                if wep && !c.para_enviar {
+                    return Err(Fallo::no_soportado("una clave WEP que no es la de envío"));
+                }
                 self.instalar(n, Self::fila_propia(n), None, c)?;
+                let estacion = self.vifs[n].as_ref().is_some_and(|v| v.modo == Modo::Estacion);
+                if wep && estacion {
+                    let suyos: Vec<(u16, u16)> = self.pares.iter().filter(|p| p.bss == n).map(|p| (p.datos.id, p.fila)).collect();
+                    for (e, fila) in suyos {
+                        self.instalar(n, fila, Some(e), c)?;
+                    }
+                }
+                if let Some(v) = self.vifs[n].as_mut() {
+                    v.wep = wep && estacion;
+                }
             }
         }
         Ok(UsoClave::default())
@@ -879,11 +897,19 @@ impl<T: Transporte> ControladorWifi for Chip<T> {
 
     fn quitar_clave(&mut self, interfaz: u8, estacion: Option<u16>, enlace: u8, _indice: u8) -> Result<(), Fallo> {
         self.listo()?;
-        let destinos: Vec<(usize, u16)> = match estacion {
-            Some(e) => self.pares.iter().filter(|p| p.datos.id == e).map(|p| (p.bss, p.fila)).collect(),
-            None => self.vif_de(interfaz, enlace).map(|n| alloc::vec![(n, Self::fila_propia(n))]).unwrap_or_default(),
+        // (interfaz, fila, de qué estación)
+        let mut destinos: Vec<(usize, u16, Option<u16>)> = match estacion {
+            Some(e) => self.pares.iter().filter(|p| p.datos.id == e).map(|p| (p.bss, p.fila, estacion)).collect(),
+            None => self.vif_de(interfaz, enlace).map(|n| alloc::vec![(n, Self::fila_propia(n), None)]).unwrap_or_default(),
         };
-        for (n, fila) in destinos {
+        // La WEP estaba también en la fila del punto.
+        if estacion.is_none()
+            && let Ok(n) = self.vif_de(interfaz, enlace)
+            && self.vifs[n].as_mut().is_some_and(|v| core::mem::take(&mut v.wep))
+        {
+            destinos.extend(self.pares.iter().filter(|p| p.bss == n).map(|p| (n, p.fila, Some(p.datos.id))));
+        }
+        for (n, fila, estacion) in destinos {
             let Some(omac) = self.vifs[n].as_ref().map(|v| v.omac) else { continue };
             let muar = if estacion.is_some() { omac } else { 0xe };
             if self.siete {

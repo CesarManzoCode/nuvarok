@@ -72,6 +72,9 @@ pub struct Vif {
     /// La dirección del MLD, si es un enlace de una conexión de varios, y su número.
     pub mld: Option<Mac>,
     pub enlace_id: u8,
+    /// La estación cifra con WEP: la clave va también en la fila del punto y por
+    /// ella salen las tramas para él.
+    pub wep: bool,
 }
 
 /// Otra estación puesta.
@@ -441,7 +444,15 @@ impl<T: Transporte> Chip<T> {
             // Dos enlaces, sin EMLSR (pediría tramas de cambio de modo).
             enlaces: if self.mlo { 2 } else { 1 },
             bandas,
-            cifrados: alloc::vec![Cifrado::Tkip, Cifrado::Ccmp128, Cifrado::Ccmp256, Cifrado::Gcmp128, Cifrado::Gcmp256],
+            cifrados: alloc::vec![
+                Cifrado::Wep40,
+                Cifrado::Wep104,
+                Cifrado::Tkip,
+                Cifrado::Ccmp128,
+                Cifrado::Ccmp256,
+                Cifrado::Gcmp128,
+                Cifrado::Gcmp256,
+            ],
             combinaciones: alloc::vec![Combinacion { estaciones: 1, puntos: 1, total: 2, canales: 1 }],
             antenas_tx: antenas,
             antenas_rx: antenas,
