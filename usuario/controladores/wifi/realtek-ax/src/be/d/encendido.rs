@@ -41,7 +41,8 @@ const ANALOGICA: [Paso; 17] = [
 
 pub fn encender<T: Camino + ?Sized>(r: &mut Regs<T>, corte: u8) -> Result<(), Fallo> {
     let fase = "encender el MAC del 8922D";
-    let s = silicio(r)?;
+    // Aquí solo se miran `cid` y `aid`; la variante de una palabra no cambia nada.
+    let s = silicio(r, false)?;
     // Los dos primeros cortes de una de las variantes fuerzan la modulación de
     // los reguladores.
     if s.cid == CID_7025 && corte <= 1 {

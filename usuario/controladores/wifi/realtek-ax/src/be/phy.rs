@@ -545,7 +545,7 @@ fn preparar_calibracion(r: &mut Regs<Bus>, tabla: &[u8], rfe: u8, corte: u8) -> 
     if !listo {
         return Err(Fallo::nuevo(Causa::PlazoVencido, "el bloque de calibración no contestó"));
     }
-    cargar_registros(r, tabla, rfe, corte, false).con("cargar el programa de calibración")
+    cargar_registros(r, tabla, rfe, corte, |d| BASE + d).con("cargar el programa de calibración")
 }
 
 /// Los relojes de la radio que dependen del cristal.
