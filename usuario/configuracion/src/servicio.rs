@@ -388,13 +388,13 @@ impl Configuracion {
         }
     }
 
-    /// Si la conexión de `ancla` adjunta tiene abierto lo del sistema.
-    fn con_super_sudo(&self, manijas: Vec<ManijaRecibida>) -> R<bool> {
+    /// Si la conexión de `ancla` adjunta tiene abierta la protección `que`.
+    fn con_super_sudo(&self, manijas: Vec<ManijaRecibida>, que: u32) -> R<bool> {
         if manijas.is_empty() {
             return Ok(false);
         }
         let prueba = canal_adjunto(manijas)?;
-        Ok(self.ancla.verificar(proteccion::SISTEMA, Some(&prueba))? & proteccion::SISTEMA != 0)
+        Ok(self.ancla.verificar(que, Some(&prueba))? & que != 0)
     }
 
     /// `FIJAR` (con `valor`) y `QUITAR` (sin él).
@@ -408,7 +408,9 @@ impl Configuracion {
             }
             None => (esquema::nombre_canonico(nombre).map_err(invalido)?, None),
         };
-        let super_sudo = self.con_super_sudo(manijas)?;
+        // Lo de la gráfica toca el aparato; lo demás protegido es del sistema.
+        let que = if clave.starts_with("grafica.") { proteccion::APARATOS } else { proteccion::SISTEMA };
+        let super_sudo = self.con_super_sudo(manijas, que)?;
         // Antes de editar, lo que se haya cambiado por fuera.
         self.revisar(true, None)?;
         if !self.utf8 {
@@ -490,7 +492,7 @@ impl Atender for Configuracion {
                 self.cambiar(conexion, &nombre, None, manijas)?;
             }
             orden::APLICAR => {
-                let super_sudo = self.con_super_sudo(manijas)?;
+                let super_sudo = self.con_super_sudo(manijas, proteccion::SISTEMA)?;
                 self.revisar(true, None)?;
                 if super_sudo {
                     self.aprobar_archivo()?;

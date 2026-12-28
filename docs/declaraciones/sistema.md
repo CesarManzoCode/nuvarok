@@ -139,6 +139,9 @@ claves `wifi.*`. Lo mismo con los [módems](modem.md) (`sesion::MODEM` y `modem.
 perfiles eSIM. Al volver `red.direccion` a automática no toca las direcciones fijas de las
 redes Wi-Fi ni el punto de acceso compartido.
 
+**Gráficas.** El aplicador lleva las claves `grafica.*` al servicio [video](video.md) por una
+conexión con mando; con todo de fábrica y sin nada fijado antes no le dice nada.
+
 **Teclado.** Las claves `teclado.*` llegan por el aplicador. Las teclas de la
 máquina las cumple un hilo aparte (`teclas.rs`), también con el escritorio
 abierto; suspender y apagar, el anfitrión. En la terminal, la ventana de

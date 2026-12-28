@@ -26,6 +26,7 @@ use crate::gpu::registros::vaciar_hdp;
 use crate::gpu::sucesos::Sucesos;
 use crate::gpu::{Evento, FalloMemoria, Probada};
 use crate::ih::v4::Interrupciones;
+use crate::smu::encendido::{LARGO_BUFER, Preparado};
 use crate::interfaz::{Anillo, Bufer, Clase, EspacioGpu, Falla, MemoriaVideo, Microcodigo, Motor, R, Registros, Valla};
 use alloc::boxed::Box;
 use alloc::format;
@@ -51,6 +52,7 @@ const ESTADO_LIMPIO: usize = 8192;
 // Las etapas de las que dependen otras.
 const ENERGIA: &str = "energía";
 const PSP: &str = "PSP";
+const FUNCIONES: &str = "funciones del procesador de energía";
 const CARGA: &str = "microcódigo";
 const REPARTO: &str = "reparto del microcódigo";
 const MEMORIA: &str = "memoria del motor gráfico";
@@ -81,6 +83,9 @@ enum Paso {
 }
 
 pub struct Conjunto {
+    /// Lo del procesador de energía de una tarjeta, y por dónde se le pasan las tablas.
+    funciones: Option<R<Preparado>>,
+    tablas_energia: Option<Box<dyn Bufer>>,
     regs: Rc<dyn Registros>,
     gart: Rc<Gart>,
     generacion: Rc<General>,
@@ -122,6 +127,7 @@ impl Conjunto {
         bases: Bases,
         mem: &dyn MemoriaVideo,
         microcodigo: &[Microcodigo],
+        funciones: Option<R<Preparado>>,
     ) -> R<Conjunto> {
         let p = generacion.perfil;
         let reserva = mem.reservar(Clase::Video, espacios::RESERVA_TABLAS, 4096)?;
@@ -133,7 +139,13 @@ impl Conjunto {
         let anillo = |motor| AnilloMotor::nuevo(motor, regs.clone(), espacios.clone(), sucesos.clone(), control.clone(), mem);
         // Ninguna pieza es mayor que el archivo del que sale.
         let mayor = microcodigo.iter().map(|m| m.datos.len()).max().unwrap_or(0);
+        let tablas_energia = match &funciones {
+            Some(Ok(_)) => Some(mem.reservar(Clase::Video, LARGO_BUFER, 4096)?),
+            _ => None,
+        };
         Ok(Conjunto {
+            funciones,
+            tablas_energia,
             limpio: mem.reservar(Clase::Video, ESTADO_LIMPIO, 4096)?,
             fijo: mem.reservar(Clase::Video, FIJO.max(computo::LARGO_FIJO), 4096)?,
             psp: Psp::nuevo(regs.clone(), generacion.clone(), p, mem, gart.video(), mayor)?,
@@ -258,6 +270,13 @@ impl Conjunto {
             }
             Paso::EnergiaCargada => {
                 if !p.integrada {
+                    if let Some(funciones) = &self.funciones {
+                        self.etapa(FUNCIONES, &[CARGA], || {
+                            let funciones = funciones.as_ref().map_err(Clone::clone)?;
+                            let tablas = self.tablas_energia.as_deref().ok_or_else(|| Falla::nueva("sin búfer para sus tablas"))?;
+                            funciones.encender(regs, &*self.generacion, tablas)
+                        });
+                    }
                     self.etapa(ENERGIA, &[CARGA], || energia::encender(regs, &p));
                 } else if p.gen_ >= Gen::G11 {
                     self.etapa(ENERGIA, &[CARGA], || energia::encender_por_imu(regs, &p));
@@ -866,6 +885,16 @@ impl Conjunto {
         let malas: Vec<String> =
             self.etapas.borrow().iter().filter_map(|(n, r)| r.as_ref().err().map(|e| format!("{n}: {e}"))).collect();
         if malas.is_empty() { Ok(()) } else { Err(Falla::nueva(format!("al reanudar la gráfica: {}", malas.join("; ")))) }
+    }
+
+    /// La sesión del PSP (ver `Psp::sesion`).
+    pub fn sesion_psp(&self) -> Option<u32> {
+        self.psp.sesion()
+    }
+
+    /// El PSP carga una pieza que no va en el arranque.
+    pub fn cargar_aparte(&self, mem: &dyn MemoriaVideo, tipo: u32, datos: &[u8]) -> R<(u64, u32)> {
+        self.psp.cargar_aparte(mem, tipo, datos)
     }
 
     pub fn informe(&self) -> String {

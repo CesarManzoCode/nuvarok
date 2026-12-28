@@ -604,6 +604,7 @@ impl Servicio {
         }
         g.lugar = Lugar::Lista(c);
         notas.into_iter().for_each(|n| self.guardar(n));
+        self.reponer_ajustes(id);
         // Lo que avisó mientras arrancaba: sin atenderlo no vuelve a avisar.
         let (suyos, otros) = core::mem::take(&mut self.avisos_guardados).into_iter().partition(|(de, _, _)| *de == id);
         self.avisos_guardados = otros;

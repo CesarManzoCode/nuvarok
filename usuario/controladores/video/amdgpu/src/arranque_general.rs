@@ -24,6 +24,7 @@ use nv::{Aparato, Error, Recurso};
 
 use crate::atom::Atom;
 use crate::arranque::{AVISO_INTERRUPCION, Equipo, Etapas, apartar};
+use crate::base::chips::Version;
 use crate::base::descubrimiento::Tabla;
 use crate::base::memoria::{Memorias, Vram};
 use crate::base::registros::Mmio;
@@ -42,10 +43,21 @@ use crate::motor::motores::Motores;
 use crate::motor::perfil::Perfil;
 use crate::motor::tarjeta;
 use crate::motor::hubs;
+use crate::smu::encendido::{self, Preparado};
 use crate::smu::energia::Energia;
 
 /// Identificador del bloque de pantalla en la tabla de descubrimiento.
 const PANTALLA: u16 = 271;
+/// Identificador del bloque de video en la tabla de descubrimiento.
+const VIDEO: u16 = 12;
+
+/// Lo que la tabla del chip dice para el video comprimido.
+pub struct DelVideo {
+    /// La versión del motor, si el chip lo trae entero.
+    pub motor: Option<Version>,
+    pub graficos: Version,
+}
+
 /// Lo del final de la memoria de video que se deja para el firmware: la tabla
 /// de descubrimiento y las zonas de sus procesadores. Es más de lo que ocupan;
 /// la medida exacta no se le pregunta al microcódigo.
@@ -60,7 +72,7 @@ pub fn arrancar(
     memoria_fisica: Option<&Recurso>,
     firmware: &Firmware,
     avisos: &Avisos,
-) -> Option<Equipo> {
+) -> Option<(Equipo, DelVideo)> {
     let aparato::Abierto { aparato, identidad, bar0, registros, campanas } = etapas.anotar(
         "aparato",
         aparato::abrir(aparato).map(|abierto| {
@@ -89,6 +101,10 @@ pub fn arrancar(
             .ok_or_else(|| Falla::nueva(format!("no soportado: una gráfica con el bloque de gráficos {:?}", gc))),
     )?;
     regs.fijar_bases(tabla.bases());
+    let video = DelVideo {
+        motor: tabla.version(Bloque::Vcn).filter(|_| !tabla.cosechado(VIDEO, 0)),
+        graficos: gc.unwrap_or_default(),
+    };
 
     // La ROM se lee antes de poner la vista, que toma para sí el SMUIO.
     let rom = tabla.version(Bloque::Smuio).and_then(chips::registros_rom).filter(|_| !chip.integrada);
@@ -182,7 +198,7 @@ pub fn arrancar(
         tabla
             .version(Bloque::Mp1)
             .ok_or_else(|| Falla::nueva("la tabla no nombra el procesador de energía"))
-            .and_then(|v| Energia::nueva(&*regs, &memorias, v)),
+            .and_then(|v| Energia::nueva(&*regs, &memorias, v, gc.unwrap_or_default())),
     );
     let aceleracion = etapas.anotar(
         "aceleración",
@@ -231,7 +247,7 @@ pub fn arrancar(
             Err(f) => etapas.resultado("microcódigo", Err(f)),
         }
     }
-    Some(equipo)
+    Some((equipo, video))
 }
 
 /// El aviso con que el módulo sigue con el arranque de los motores.
@@ -269,6 +285,10 @@ pub struct General {
     generacion: Rc<generacion::General>,
     bases: Bases,
     avisos: Avisos,
+    identidad: aparato::Identidad,
+    /// En las tarjetas, lo que hace falta para encender las funciones de su
+    /// procesador de energía.
+    funciones: Option<R<Preparado>>,
     fase: Fase,
     /// La máquina duerme: no se arranca nada.
     dormida: bool,
@@ -286,6 +306,8 @@ impl General {
             generacion: Rc::new(generacion::General::nueva(perfil)?),
             bases: Bases { graficos: cinco(Bloque::Gc), memoria: cinco(Bloque::Mmhub), avisos: cinco(Bloque::Osssys) },
             avisos: avisos.duplicar().map_err(Falla::from)?,
+            identidad: *identidad,
+            funciones: None,
             fase: Fase::Terminada,
             dormida: false,
         };
@@ -296,7 +318,9 @@ impl General {
         let compartidos: Rc<dyn Registros> = regs.clone();
         // Tras perder la corriente, el motor gráfico no contesta hasta el reparto.
         self.generacion.abrir_grafico(false);
-        Ok(Box::new(Conjunto::nuevo(compartidos, gart, self.generacion.clone(), self.bases, memorias, microcodigo)?))
+        let funciones = self.funciones.clone();
+        let conjunto = Conjunto::nuevo(compartidos, gart, self.generacion.clone(), self.bases, memorias, microcodigo, funciones)?;
+        Ok(Box::new(conjunto))
     }
 
     /// Reserva y arranca los motores, enteros, sobre la GART ya encendida.
@@ -437,8 +461,33 @@ fn reservar(e: &mut Equipo, etapas: &mut Etapas, leido: R<Leido>) -> Option<Box<
     let gart = gart.map(|g| (g, String::from("memoria del sistema al alcance de la gráfica")));
     let gart = etapas.anotar("GART", gart)?;
     e.microcodigo = microcodigo;
+    preparar_energia(e);
+    let general = e.general.as_ref()?;
     let conjunto = general.reservar(&e.regs, gart, &e.memorias, &e.microcodigo);
     etapas.anotar("motor gráfico", conjunto.map(|c| (c, String::from("memoria reservada; sus etapas siguen"))))
+}
+
+/// En una tarjeta, lee del BIOS y del microcódigo la tabla de potencia y lo que
+/// su procesador de energía puede encender.
+fn preparar_energia(e: &mut Equipo) {
+    let Some(general) = e.general.as_mut() else { return };
+    let p = general.generacion.perfil;
+    if p.integrada || general.funciones.is_some() {
+        return;
+    }
+    let protegida = descubrimiento::memoria_de_video(&e.regs).is_ok_and(|v| encendido::tablas_protegidas(&e.regs, v));
+    let funciones = encendido::preparar(encendido::Placa {
+        mp1: p.mp1,
+        gc: p.gc,
+        identidad: &general.identidad,
+        // RCC_DEV0_EPF0_STRAP0, ATI_REV_ID.
+        revision_chip: e.regs.leer(Bloque::Nbif, 2, 0) >> 24 & 0xf,
+        atom: e.atom.as_mut(),
+        regs: &*e.regs,
+        microcodigo: e.microcodigo.iter().find(|m| m.nombre == "smc").map(|m| m.datos.as_slice()),
+        protegida,
+    });
+    general.funciones = Some(funciones);
 }
 
 /// Con los motores ya arrancados, lo que trabaja con ellos.
@@ -458,6 +507,12 @@ fn rematar(e: &mut Equipo, etapas: &mut Etapas, motores: Motores) -> R<()> {
         e.dibujo = etapas.anotar("dibujo", dibujo);
     }
     e.motores = Some(motores);
+    // En una tarjeta, su procesador de energía puede contestar recién ahora.
+    if let Some(energia) = e.energia.as_mut() {
+        if let Some(r) = energia.reconectar(&*e.regs, &e.memorias) {
+            etapas.resultado("procesador de energía, medidas", r);
+        }
+    }
     if malas == 0 { Ok(()) } else { Err(Falla::nueva(format!("{malas} etapas de los motores fallaron (ver el informe)"))) }
 }
 

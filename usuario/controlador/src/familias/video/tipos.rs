@@ -613,6 +613,35 @@ pub enum Perfil {
     Rendimiento,
 }
 
+/// Cómo se gobierna el ventilador de una gráfica.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Ventilacion {
+    /// Lo gobierna la gráfica, o su módulo, por la temperatura.
+    #[default]
+    Automatica,
+    /// Siempre a este tanto por ciento.
+    Fija { porciento: u8 },
+    /// Puntos de temperatura (milésimas de grado) y tanto por ciento, de menor
+    /// a mayor temperatura. Entre dos puntos se interpola; sobre el último va
+    /// al 100.
+    Curva(Vec<(i32, u8)>),
+}
+
+/// Un reloj al que se le pueden poner topes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reloj {
+    Graficos,
+    Memoria,
+}
+
+/// El consumo que se le deja a una gráfica, en W.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LimitePotencia {
+    pub puesto: u32,
+    /// Con el que arrancó, si se sabe.
+    pub fabrica: Option<u32>,
+}
+
 /// Lo que sabe hacer un módulo con su gráfica. Lo que no esté aquí no se le pide.
 #[derive(Clone, Debug, Default)]
 pub struct Capacidades {

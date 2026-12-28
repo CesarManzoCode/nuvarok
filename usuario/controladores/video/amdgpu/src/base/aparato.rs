@@ -30,6 +30,7 @@ const CONFIG_ID: u32 = 0x00;
 const CONFIG_REVISION: u32 = 0x08;
 const CONFIG_SUBSISTEMA: u32 = 0x2c;
 
+#[derive(Clone, Copy)]
 pub struct Identidad {
     pub fabricante: u16,
     pub aparato: u16,

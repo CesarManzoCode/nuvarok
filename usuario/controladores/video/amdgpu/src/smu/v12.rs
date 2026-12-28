@@ -17,6 +17,8 @@ pub enum Mensaje {
     Version = 0x02,
     VersionInterfaz = 0x03,
     NegarGfxoff = 0x08,
+    ApagarVcn = 0x0b,
+    EncenderVcn = 0x0c,
     ApagarSdma = 0x0d,
     EncenderSdma = 0x0e,
     TablaAlta = 0x1a,
@@ -59,7 +61,7 @@ fn resultado(codigo: u32) -> &'static str {
     }
 }
 
-pub(super) fn hablar(regs: &dyn Registros, buzon: (Reg, Reg, Reg), que: &str, mensaje: u32, argumento: u32) -> R<u32> {
+pub(crate) fn hablar(regs: &dyn Registros, buzon: (Reg, Reg, Reg), que: &str, mensaje: u32, argumento: u32) -> R<u32> {
     let (orden, dato, respuesta) = buzon;
     let esperar = |cuando: &str| -> R<u32> {
         let mut pasado = 0;

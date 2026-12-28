@@ -116,6 +116,11 @@ compilar ni probar.)
   ella a la suya; y si no, la copia el procesador (2026-12-27, sin compilar ni probar).
 - `BRILLO` (paneles), `MEDIDAS`, `PERFIL`, `REINICIAR` y `VSYNC_DE`. Avisos: `PANTALLAS`,
   `GRAFICAS`, `CUADRO`, `ENTRO`, `RECUPERADA`.
+- `AJUSTAR_GRAFICAS` fija ventilador, límite de consumo y topes de reloj en todas las gráficas
+  cuyo módulo lo admita, y devuelve lo que alguna no pudo. Se vuelve a poner al arrancar una
+  gráfica, al despertar y tras un reinicio (`servicio/ajustes.rs`). Solo vale por una conexión
+  **con mando**: la primera y las que salgan de ella pidiéndolo, que son `inicio` y `sistema`;
+  `sistema` lo toma de las claves `grafica.*`, que piden super sudo.
 - `CORRIENTE` apaga una PCI que no sea la principal y que nadie use: suelta su módulo y la deja
   en D3 con alimentación. Encenderla la arranca de nuevo.
 
@@ -184,6 +189,8 @@ Textos del informe, operaciones nuevas del protocolo y plazos.
 - Un cuadro codificado que no cabe en la cinta se pierde: el trabajo se toma una vez.
 - Con la pantalla del firmware, escribir en la superficie a la vista no se ve hasta el
   siguiente `MOSTRAR`.
+- Lo fijado de la energía vale igual para todas las gráficas (no se elige una), no llega a las
+  de otros buses que lleva el gestor, y no hay orden que diga cómo quedó cada límite.
 
 ## Pruebas
 La sección «video» de [inicio](inicio.md) ejercita el servicio por su canal y

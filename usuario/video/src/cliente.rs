@@ -503,4 +503,13 @@ impl Cliente {
         self.llamar(operacion::CONECTAR, 0, 0, 0, &[], Some(&suyo))?;
         Ok(Cliente::nuevo(nuestro))
     }
+
+    /// Otra conexión que además puede fijar lo de la energía
+    /// (`ajustar_graficas`). Solo la da una que ya pueda: la primera y las que
+    /// salgan de ella así.
+    pub fn conectar_con_mando(&self) -> Res<Cliente> {
+        let (nuestro, suyo) = Canal::crear()?;
+        self.llamar(operacion::CONECTAR, 0, 1, 0, &[], Some(&suyo))?;
+        Ok(Cliente::nuevo(nuestro))
+    }
 }

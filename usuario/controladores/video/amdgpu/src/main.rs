@@ -17,7 +17,7 @@
 //! | `smu` | energía, relojes y temperatura |
 //! | `ih` | interrupciones |
 //! | `motor` | los motores de todas las que no son Renoir ni Cezanne |
-//! | `vcn` | video comprimido: el decodificador JPEG |
+//! | `vcn` | video comprimido: leer JPEG, H.264, H.265, VP9 y AV1; codificar H.264, H.265 y AV1 |
 //!
 //! Lo que no es de una versión: `base` (aparato, tabla de descubrimiento, BIOS,
 //! memoria), `atom` (el BIOS de video), `gpu` (junta los bloques de un chip:
@@ -70,8 +70,8 @@ controlador::modulo! {
     firmware: &[
         "amdgpu/green_sardine_*.bin",
         "amdgpu/renoir_*.bin",
-        // Los motores de las demás (`motor::microcodigo::archivos`), sin el de
-        // video ni el de la pantalla.
+        // Los motores de las demás (`motor::microcodigo::archivos`), sin el de la
+        // pantalla.
         "amdgpu/vega10_ce.bin", "amdgpu/vega10_me.bin", "amdgpu/vega10_pfp.bin", "amdgpu/vega10_mec.bin", "amdgpu/vega10_mec2.bin",
         "amdgpu/vega10_rlc.bin", "amdgpu/vega10_sdma.bin", "amdgpu/vega10_sdma1.bin", "amdgpu/vega10_sos.bin", "amdgpu/vega10_asd.bin",
         "amdgpu/vega10_smc.bin", "amdgpu/vega10_acg_smc.bin",
@@ -136,6 +136,11 @@ controlador::modulo! {
         "amdgpu/smu_13_0_7.bin",
         "amdgpu/smu_13_0_10.bin",
         "amdgpu/smu_14_0_*.bin",
+        // El video (`vcn::generacion`).
+        "amdgpu/*_vcn.bin",
+        "amdgpu/vcn_*.bin",
+        "amdgpu/vega*_uvd.bin",
+        "amdgpu/vega*_vce.bin",
     ],
     iniciar: controlador_video::iniciar,
 }

@@ -99,6 +99,18 @@ impl Mmio {
         }
     }
 
+    /// El BAR de registros (dirección y largo en bytes), para quien lo use
+    /// desde otro hilo mientras conserve este `Mmio`.
+    pub fn vista_del_bar(&self) -> (usize, usize) {
+        let largo = self.registros.largo();
+        (self.registros.en(0, largo) as usize, largo)
+    }
+
+    /// Dónde está un registro dentro del BAR, en bytes, si se alcanza directo.
+    pub fn en_bar(&self, bloque: Bloque, segmento: usize, registro: u32) -> Option<usize> {
+        self.palabra(bloque, segmento, registro).and_then(|p| self.directo(p))
+    }
+
     pub fn bases(&self, bloque: Bloque) -> &[u32] {
         &self.bases[bloque as usize]
     }

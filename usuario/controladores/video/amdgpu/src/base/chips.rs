@@ -83,7 +83,7 @@ pub fn reconocer(gc: Version) -> Option<Chip> {
 /// Versión de un bloque de un chip sin tabla, y su identificador de hardware.
 type Fija = (u16, Version);
 
-const VEGA10: [Fija; 13] = [
+const VEGA10: [Fija; 14] = [
     (11, (9, 0, 1)),
     (34, (9, 0, 0)),
     (35, (9, 0, 0)),
@@ -96,9 +96,10 @@ const VEGA10: [Fija; 13] = [
     (1, (9, 0, 0)),
     (3, (9, 0, 0)),
     (4, (9, 0, 0)),
+    (12, (7, 0, 0)),
     (271, (12, 0, 0)),
 ];
-const VEGA12: [Fija; 13] = [
+const VEGA12: [Fija; 14] = [
     (11, (9, 2, 1)),
     (34, (9, 3, 0)),
     (35, (9, 3, 0)),
@@ -111,9 +112,10 @@ const VEGA12: [Fija; 13] = [
     (1, (9, 0, 0)),
     (3, (9, 0, 0)),
     (4, (9, 0, 1)),
+    (12, (7, 0, 0)),
     (271, (12, 0, 1)),
 ];
-const VEGA20: [Fija; 13] = [
+const VEGA20: [Fija; 14] = [
     (11, (9, 4, 0)),
     (34, (9, 4, 0)),
     (35, (9, 4, 0)),
@@ -126,6 +128,7 @@ const VEGA20: [Fija; 13] = [
     (1, (11, 0, 2)),
     (3, (11, 0, 2)),
     (4, (11, 0, 2)),
+    (12, (7, 2, 0)),
     (271, (12, 1, 0)),
 ];
 const RAVEN1: [Fija; 13] = [
