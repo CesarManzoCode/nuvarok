@@ -225,6 +225,8 @@ impl Ancla {
                 }
             }
         }
+        // Al soltar el canal, quien vigila retira lo que dio.
+        s.dado.vigias.retain(|(p, _)| abiertas & p == *p);
         if abiertas & proteccion::BASE == 0 {
             for (_, p) in core::mem::take(&mut s.dado.procesos) {
                 // `EstadoIncorrecto`: el proceso ya terminó.
@@ -648,6 +650,19 @@ impl Ancla {
                     self.anotar(conexion, &format!("tomó la unidad {}", id));
                 }
                 return Ok(canal.into());
+            }
+            orden::VIGIA => {
+                let p = l.u32()?;
+                if p == 0 || p & !proteccion::TODAS != 0 {
+                    return Err(Fallo::nuevo(Error::ArgumentoInvalido, format!("no hay protecciones {:#x} que vigilar", p)));
+                }
+                self.exigir(conexion, p, "esto")?;
+                let (suyo, mio) = Canal::crear().map_err(Fallo::from)?;
+                let sesion = self.sesiones.de(conexion);
+                let vigias = &mut self.sesiones.sesion(sesion).dado.vigias;
+                vigias.retain(|v| v.1.leer().err() != Some(Error::ParCerrado));
+                vigias.push((p, mio));
+                return Ok(suyo.into());
             }
             orden::CONFIGURACION => {
                 if self.primera != Some(conexion) {

@@ -192,7 +192,7 @@ impl FisicaG {
     }
 
     /// El promedio de las cuatro últimas medidas en `donde`, si están las cuatro.
-    fn medida(d: &D11, donde: u16, ofdm: bool) -> Option<u32> {
+    fn tssi(d: &D11, donde: u16, ofdm: bool) -> Option<u32> {
         let (bajas, altas) = (d.leer_compartida(donde), d.leer_compartida(donde + 2));
         let mut v = [bajas & 0xFF, bajas >> 8, altas & 0xFF, altas >> 8];
         if v.iter().any(|&x| x == 0 || x == 0x7F) {
@@ -227,8 +227,8 @@ impl FisicaG {
         if !self.encendida || self.tssi.reposo == 0 {
             return Ok(());
         }
-        let cck = Self::medida(d, shm::TSSI_CCK, false);
-        let ofdm = Self::medida(d, shm::TSSI_OFDM_G, true);
+        let cck = Self::tssi(d, shm::TSSI_CCK, false);
+        let ofdm = Self::tssi(d, shm::TSSI_OFDM_G, true);
         let mut medido = match (cck, ofdm) {
             (Some(a), Some(b)) => (a + b) / 2,
             (Some(a), None) | (None, Some(a)) => a,

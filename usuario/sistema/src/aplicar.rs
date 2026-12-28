@@ -122,7 +122,7 @@ impl Aplicador {
             red: base.red.as_ref().and_then(|c| c.conectar_canal().ok()).map(red::Cliente::nuevo),
             fijada: None,
             wifi: base.wifi.as_ref().and_then(|c| c.conectar_canal().ok()).map(wifi::Cliente::nuevo),
-            modem: base.buses.as_ref().and_then(|b| modem::mando::desde_buses(b).ok()).map(modem::mando::Cliente::nuevo),
+            modem: base.buses.as_ref().and_then(|b| modem::mando::desde_buses(b, None).ok()).map(modem::mando::Cliente::nuevo),
             camara: base.camara.as_ref().and_then(|c| c.duplicar_igual().ok()).map(|m| camara::Cliente::nuevo(Canal::desde_manija(m))),
             camara_propia: None,
             sonido: base.sonido.as_ref().and_then(|c| c.conectar().ok()),

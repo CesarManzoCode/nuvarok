@@ -14,8 +14,9 @@ zonas_protegidas: []
 ## Qué hace y qué promete
 
 Las UART 8250, 16450, 16550A, 16650, 16750, 16850 y 16950 de la placa (ACPI `PNP0500`,
-`PNP0501`) y de tarjetas PCI y PCIe (genéricas de clase 07 00, Oxford, Exar, MosChip/NetMos
-y WCH), con FIFO y RS-485. Las tarjetas con puerto paralelo en la misma función las lleva
+`PNP0501`, en puertos de E/S o en memoria) y de tarjetas PCI y PCIe (genéricas de clase
+07 00 y 07 02, Oxford, Exar, MosChip/NetMos, ASIX, WCH, Titan, SIIG, Timedia, Sunix,
+Brainboxes, Advantech y Moxa, cada una con su reloj), con FIFO y RS-485. Las tarjetas con puerto paralelo en la misma función las lleva
 [ctl-periferico-paralelo](ctl-periferico-paralelo.md).
 
 Investigación: [I-109](../investigacion/externa/I-109.md).
@@ -32,9 +33,11 @@ Ninguna zona protegida.
 
 ### Lo que falta
 - Nada se compiló ni se probó.
-- Tarjetas con reloj propio (SIIG, Timedia, Titan, Sunix, Brainboxes, Moxa, Advantech):
-  solo por la regla genérica y a 115200 como base.
-- Multiserie de clase 07 02; DesignWare (LPSS de Intel); UART del ACPI en memoria.
+- DesignWare (LPSS de Intel y las del ACPI de AMD): no es una tarjeta ni un puente; nadie
+  publica todavía esas UART, que la familia `buses` necesitaría para Bluetooth por serie.
+- Las Moxa quedan en el modo eléctrico con que arrancan (RS-232, 422 o 485) y sin su modo
+  mejorado.
+- Las UART del ACPI en memoria se suponen con un byte por registro.
 
 ## Pruebas
 Ninguna propia.

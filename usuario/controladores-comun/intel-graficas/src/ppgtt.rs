@@ -7,13 +7,12 @@ use alloc::format;
 
 use controlador::fallo::{Causa, Fallo};
 
-use crate::memoria::{Gestor, PAGINA, Suelta, Vista};
+use crate::memoria::{Gestor, PAGINA, PAGINA_GRANDE, Suelta, Vista};
 
 const PRESENTE: u64 = 1 << 0;
 const ESCRIBIBLE: u64 = 1 << 1;
-/// PWT y PCD: la entrada 3 de la tabla PAT, sin caché (lo que pide la
-/// pantalla). Desde gen12 son los dos bits bajos del índice PAT: el mismo.
-const SIN_CACHE: u64 = 1 << 3 | 1 << 4;
+/// Esta entrada es parte de una página de 64 KiB.
+const DE_64K: u64 = 1 << 8;
 /// La página está en la memoria propia de la tarjeta (gen12).
 const EN_LMEM: u64 = 1 << 11;
 /// Donde acaba lo que alcanzan cuatro niveles sin extender el signo.
@@ -66,7 +65,7 @@ impl Tabla {
         }
         if !self.hijas.contains_key(&i) {
             let hija = Tabla::nueva(gestor)?;
-            self.vista.escribir64(i * 8, hija.pagina.fisica | PRESENTE | ESCRIBIBLE);
+            self.vista.escribir64(i * 8, hija.pagina.fisica | PRESENTE | ESCRIBIBLE | gestor.entradas.tabla);
             self.hijas.insert(i, Box::new(hija));
             self.puestas += 1;
         }
@@ -109,16 +108,22 @@ impl Tabla {
 
 pub struct Espacio {
     raiz: Tabla,
+    /// Bits de una entrada que apunta a una tabla.
+    bits: u64,
 }
 
 impl Espacio {
     pub fn nuevo(gestor: &mut Gestor) -> Result<Espacio, Fallo> {
-        Ok(Espacio { raiz: Tabla::nueva(gestor)? })
+        Ok(Espacio { raiz: Tabla::nueva(gestor)?, bits: gestor.entradas.tabla })
     }
 
-    /// La dirección del primer nivel, como la pide el contexto.
+    /// La dirección del primer nivel, como la pide el contexto: desde DG2, con
+    /// los bits de una entrada.
     pub fn raiz(&self) -> u64 {
-        self.raiz.pagina.fisica
+        match self.bits {
+            0 => self.raiz.pagina.fisica,
+            bits => self.raiz.pagina.fisica | PRESENTE | ESCRIBIBLE | bits,
+        }
     }
 
     /// Pone las `paginas` seguidas desde `va`. Si alguna no se puede, no queda
@@ -128,7 +133,11 @@ impl Espacio {
         if va % PAGINA != 0 || largo == 0 || va.checked_add(largo).is_none_or(|f| f > FIN) {
             return Err(Fallo::nuevo(Causa::Argumento, format!("no se puede mapear {largo} bytes en {va:#x}")));
         }
-        let bits = PRESENTE | SIN_CACHE | if escribir { ESCRIBIBLE } else { 0 } | if en_lmem { EN_LMEM } else { 0 };
+        let grandes = gestor.entradas.grandes && en_lmem;
+        if grandes && (va % PAGINA_GRANDE != 0 || largo % PAGINA_GRANDE != 0) {
+            return Err(Fallo::nuevo(Causa::Argumento, format!("la memoria de esta gráfica se mapea de 64 KiB en 64 KiB, no {largo} bytes en {va:#x}")));
+        }
+        let bits = PRESENTE | gestor.entradas.hoja | if grandes { DE_64K } else { 0 } | if escribir { ESCRIBIBLE } else { 0 } | if en_lmem { EN_LMEM } else { 0 };
         for (n, &fisica) in paginas.iter().enumerate() {
             if let Err(f) = self.raiz.poner(gestor, 3, va + n as u64 * PAGINA, fisica | bits) {
                 self.desmapear(gestor, va, n as u64 * PAGINA);

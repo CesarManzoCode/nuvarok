@@ -3,8 +3,11 @@
 //! `entorno::llamar`, y el cliente que lo habla.
 //!
 //! El canal lo abre quien tiene la conexión con `buses` (`desde_buses`):
-//! `sistema` se lo da a cada programa que lo pide (`sesion::MODEM`).
+//! `sistema` se lo da limitado a cada programa que lo pide (`sesion::MODEM`):
+//! no cambia el PIN de la SIM ni toca la eSIM. El entero
+//! (`sesion::MODEM_ENTERO`), solo mientras el super sudo siga levantado.
 
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -75,6 +78,16 @@ pub mod sim {
     pub const PIDE_PUK: u32 = 3;
     pub const LISTA: u32 = 4;
     pub const OTRA: u32 = 5;
+}
+
+/// Si una orden `modem` (sin el nombre del módem delante) cambia el PIN de la
+/// SIM o la eSIM: pide la conexión entera.
+pub fn cambia_pin_o_esim(palabras: &[&str]) -> bool {
+    match palabras {
+        ["puk" | "pin-cambiar" | "pin-exigir" | "pin-olvidar", ..] => true,
+        ["esim", que, ..] => !matches!(*que, "eid" | "perfiles" | "avisos"),
+        _ => false,
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -208,26 +221,31 @@ pub fn leer_apn(l: &mut Lector<'_>) -> Result<Apn, Error> {
 
 /// Le manda a `buses` una operación con una manija, sin esperar respuesta: si
 /// todavía no corre, espera en el canal hasta que lo lancen.
-fn a_buses(buses: &Canal, operacion: u32, adjunta: &Canal) -> Result<(), Error> {
+fn a_buses(buses: &Canal, operacion: u32, texto: &str, adjunta: &Canal) -> Result<(), Error> {
     // Las respuestas de las veces anteriores.
     while buses.leer().is_ok() {}
     let mut pedido = Vec::from([0u8; 4]);
     pedido.extend_from_slice(&operacion.to_le_bytes());
-    pedido.extend_from_slice(FAMILIA.as_bytes());
+    pedido.extend_from_slice(texto.as_bytes());
     buses.escribir_duplicando(&pedido, &[Adjunto::igual(adjunta)])
 }
 
 /// Un canal nuevo con la familia, desde una conexión con `buses`.
-pub fn desde_buses(buses: &Canal) -> Result<Canal, Error> {
+/// Con `marca` es la entera, que se quita con `REVOCAR`; sin ella, limitada.
+pub fn desde_buses(buses: &Canal, marca: Option<u32>) -> Result<Canal, Error> {
     let (nuestro, suyo) = Canal::crear()?;
-    a_buses(buses, BUSES_CONECTAR_FAMILIA, &suyo)?;
+    let texto = match marca {
+        Some(n) => format!("{} ={}", FAMILIA, n),
+        None => format!("{} limitada", FAMILIA),
+    };
+    a_buses(buses, BUSES_CONECTAR_FAMILIA, &texto, &suyo)?;
     Ok(nuestro)
 }
 
 /// Le da a la familia dónde guardar APN, preferencias y PIN. Solo puede quien
 /// tiene la conexión con `buses`.
 pub fn dar_almacen(buses: &Canal, archivos: &Canal) -> Result<(), Error> {
-    a_buses(buses, BUSES_ALMACEN, archivos)
+    a_buses(buses, BUSES_ALMACEN, FAMILIA, archivos)
 }
 
 /// Buscar redes o conectar tarda minutos.
