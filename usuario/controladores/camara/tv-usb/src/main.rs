@@ -1,5 +1,5 @@
 //! Módulo de sintonizadores de TV por USB: RTL2832U, Siano SMS1xxx y em28xx
-//! con Si2168. Entrega el transporte al servicio de cámaras.
+//! con su demodulador. Entrega el transporte al servicio de cámaras.
 
 #![no_std]
 #![no_main]
@@ -10,11 +10,13 @@ mod ceroif;
 mod comun;
 mod em28xx;
 mod fc001x;
+mod panasonic;
 mod r820t;
 mod rtl;
 mod rtltablas;
 mod siano;
 mod silabs;
+mod sony;
 mod tele;
 
 use alloc::boxed::Box;
@@ -115,6 +117,8 @@ controlador::modulo! {
         "dvb-demod-si2168-a30-01.fw",
         "dvb-demod-si2168-b40-01.fw",
         "dvb-demod-si2168-d60-01.fw",
+        "dvb-demod-mn88472-02.fw",
+        "dvb-demod-mn88473-01.fw",
         "dvb_driver_si2146_rom11.fw",
         "dvb_driver_si2157_rom50.fw",
         "dvb-tuner-si2157-a30-01.fw",

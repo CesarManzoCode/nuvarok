@@ -42,3 +42,25 @@ pub trait Bus {
 pub fn argumento(que: impl Into<alloc::string::String>) -> Fallo {
     Fallo::nuevo(Causa::Argumento, que)
 }
+
+/// log10(x) en partes de 2^24, para x ≥ 1.
+pub fn log10_q24(x: u32) -> u32 {
+    let entero = 31u32.saturating_sub(x.leading_zeros());
+    let mut m = (u64::from(x) << 30) >> entero;
+    let mut fraccion = 0u32;
+    for i in (0..24).rev() {
+        m = (m * m) >> 30;
+        if m >= 1 << 31 {
+            m >>= 1;
+            fraccion |= 1 << i;
+        }
+    }
+    let log2 = u64::from(entero << 24 | fraccion);
+    // log10(2) en partes de 2^24.
+    ((log2 * 5_050_445) >> 24) as u32
+}
+
+/// 10000·log10(x): con x una razón de potencias, milésimas de dB.
+pub fn decibelios(x: u32) -> i64 {
+    (i64::from(log10_q24(x.max(1))) * 10_000) >> 24
+}

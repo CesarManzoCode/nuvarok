@@ -1,6 +1,8 @@
 //! El puente RTL2832U de Realtek: sus registros USB, el maestro I²C y su
 //! demodulador DVB-T. Con él van un sintonizador (R820T, R828D, FC0012,
-//! FC0013 o Si2157) y, en los de DVB-T2 y cable, un Si2168 aparte.
+//! FC0013, FC2580, E4000, TUA9001 o Si2157) y, en los de DVB-T2 y cable, un
+//! demodulador aparte: Si2168 con el Si2157; MN88472, MN88473 o CXD2837ER con
+//! el R828D.
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -13,11 +15,13 @@ use controlador::modulo::Diario;
 use controlador::{Fallo, Firmware, espera};
 
 use crate::ceroif::CeroIf;
-use crate::comun::{self, Bus, argumento};
+use crate::comun::{self, Bus, argumento, log10_q24};
 use crate::fc001x::Fc001x;
+use crate::panasonic::{Modelo, Panasonic};
 use crate::r820t::R820t;
 use crate::rtltablas as tablas;
 use crate::silabs::{Si2157, Si2168, TS_SERIE, no_esta};
+use crate::sony::Sony;
 use crate::tele::{Forma, Puente, Toma};
 
 const SYSCTL: u16 = 0x2000;
@@ -111,13 +115,35 @@ enum Sintonia {
     CeroIf(CeroIf),
 }
 
+/// El demodulador que va además del del puente.
+enum Esclavo {
+    Silabs(Si2168),
+    Panasonic(Panasonic),
+    Sony(Sony),
+}
+
+impl Esclavo {
+    fn nombre(&self) -> &'static str {
+        match self {
+            Esclavo::Silabs(_) => "Si2168",
+            Esclavo::Panasonic(d) => d.nombre(),
+            Esclavo::Sony(_) => "CXD2837ER",
+        }
+    }
+}
+
 pub struct Rtl {
     u: Box<dyn AparatoUsb>,
     firmware: Firmware,
     sintonia: Sintonia,
-    cable: Option<Si2168>,
+    cable: Option<Esclavo>,
     /// El sistema sintonizado.
     sistema: Option<Sistema>,
+    /// Lo recibe el segundo demodulador.
+    ajeno: bool,
+    /// El puente está dejando pasar su transporte.
+    pasando: bool,
+    emitiendo: bool,
 }
 
 fn paso(u: &dyn AparatoUsb, abierto: bool) -> Result<(), Fallo> {
@@ -166,43 +192,71 @@ fn patillas_tua(u: &dyn AparatoUsb, reinicio: bool, recibe: bool) -> Result<(), 
     cambiar(u, GPIO_VALOR, v, 0x12)
 }
 
+/// Enciende, tras apagarlo para reiniciarlo, el demodulador que cuelga de la
+/// patilla 0 en las placas con R828D.
+fn alimentar_esclavo(u: &dyn AparatoUsb) -> Result<(), Fallo> {
+    cambiar(u, GPIO_VALOR, 0x00, 0x01)?;
+    cambiar(u, GPIO_SALIDA, 0x00, 0x01)?;
+    espera::pausa_ms(50);
+    cambiar(u, GPIO_VALOR, 0x01, 0x01)?;
+    cambiar(u, GPIO_DIRECCION, 0x00, 0x01)?;
+    cambiar(u, GPIO_SALIDA, 0x01, 0x01)?;
+    espera::pausa_ms(20);
+    Ok(())
+}
+
 /// Lee un registro de un chip del bus, si es que hay alguno ahí.
 fn mirar(bus: &mut I2c<'_>, dir: u8, registro: u8) -> Option<u8> {
     let mut b = [0u8; 1];
     bus.preguntar(dir, registro, &mut b).ok().map(|()| b[0])
 }
 
+/// Qué segundo demodulador se ha visto. El Si2168 se termina de reconocer con
+/// el paso ya cerrado.
+enum Hay {
+    Nada,
+    Si2168,
+    Otro(Esclavo),
+}
+
 /// Mira qué sintonizador y qué segundo demodulador hay. Con el paso abierto.
-fn reconocer(u: &dyn AparatoUsb) -> Result<(Sintonia, bool), Fallo> {
+fn reconocer(u: &dyn AparatoUsb) -> Result<(Sintonia, Hay), Fallo> {
     let mut bus = I2c { u, directa: false };
     if mirar(&mut bus, 0x63, 0x00) == Some(0xa1) {
-        return Ok((Sintonia::Fc001x(Fc001x { es_0013: false }), false));
+        return Ok((Sintonia::Fc001x(Fc001x { es_0013: false }), Hay::Nada));
     }
     if mirar(&mut bus, 0x63, 0x00) == Some(0xa3) {
-        return Ok((Sintonia::Fc001x(Fc001x { es_0013: true }), false));
+        return Ok((Sintonia::Fc001x(Fc001x { es_0013: true }), Hay::Nada));
     }
     if mirar(&mut bus, 0x56, 0x01) == Some(0x56) {
-        return Ok((Sintonia::CeroIf(CeroIf::Fc2580), false));
+        return Ok((Sintonia::CeroIf(CeroIf::Fc2580), Hay::Nada));
     }
     let mut id = [0u8; 2];
     if bus.preguntar(0x60, 0x7e, &mut id).is_ok() && id == [0x23, 0x28] {
         salidas_tua(u)?;
-        return Ok((Sintonia::CeroIf(CeroIf::Tua9001), false));
+        return Ok((Sintonia::CeroIf(CeroIf::Tua9001), Hay::Nada));
     }
     if mirar(&mut bus, 0x64, 0x02) == Some(0x40) {
-        return Ok((Sintonia::CeroIf(CeroIf::E4000), false));
+        return Ok((Sintonia::CeroIf(CeroIf::E4000), Hay::Nada));
     }
     if mirar(&mut bus, 0x1a, 0x00) == Some(0x69) {
-        return Ok((Sintonia::R820t(R820t::nuevo(false)), false));
+        return Ok((Sintonia::R820t(R820t::nuevo(false)), Hay::Nada));
     }
     if mirar(&mut bus, 0x3a, 0x00) == Some(0x69) {
-        return Ok((Sintonia::R820t(R820t::nuevo(true)), false));
+        alimentar_esclavo(u)?;
+        let esclavo = match (mirar(&mut bus, 0x1c, 0xff), mirar(&mut bus, 0x6c, 0xfd)) {
+            (Some(0x02), _) => Some(Esclavo::Panasonic(Panasonic::nuevo(Modelo::Mn88472))),
+            (Some(0x03), _) => Some(Esclavo::Panasonic(Panasonic::nuevo(Modelo::Mn88473))),
+            (_, Some(0xb1)) => Some(Esclavo::Sony(Sony::nuevo())),
+            _ => None,
+        };
+        return Ok((Sintonia::R820t(R820t::nuevo(true)), esclavo.map_or(Hay::Nada, Hay::Otro)));
     }
     reiniciar_silabs(u)?;
     if mirar(&mut bus, 0x60, 0x00).is_some_and(|v| v & 0x80 != 0) {
         let si = Si2157::buscar(&mut bus, 0x60, 0)?;
-        let con_cable = mirar(&mut bus, 0x64, 0x00).is_some_and(|v| v & 0x80 != 0);
-        return Ok((Sintonia::Si2157(si), con_cable));
+        let hay = if mirar(&mut bus, 0x64, 0x00).is_some_and(|v| v & 0x80 != 0) { Hay::Si2168 } else { Hay::Nada };
+        return Ok((Sintonia::Si2157(si), hay));
     }
     Err(Fallo::no_soportado(
         "el sintonizador de este RTL2832U (no es R820T, R828D, FC0012, FC0013, FC2580, E4000, TUA9001 ni Si2157)",
@@ -223,24 +277,24 @@ impl Rtl {
         paso(a, true)?;
         let visto = reconocer(a);
         paso(a, false)?;
-        let (sintonia, con_cable) = visto?;
-        let cable = if con_cable {
-            let mut bus = I2c { u: a, directa: true };
-            match Si2168::buscar(&mut bus, 0x64, TS_SERIE) {
+        let (sintonia, hay) = visto?;
+        let cable = match hay {
+            Hay::Nada => None,
+            Hay::Otro(d) => Some(d),
+            Hay::Si2168 => match Si2168::buscar(&mut I2c { u: a, directa: true }, 0x64, TS_SERIE) {
                 Ok(mut d) => {
                     d.reloj_ts_a_saltos = true;
-                    Some(d)
+                    Some(Esclavo::Silabs(d))
                 }
                 Err(e) if no_esta(&e) => None,
                 Err(e) => {
                     diario.avisar(format!("el segundo demodulador no se usa: {e}"));
                     None
                 }
-            }
-        } else {
-            None
+            },
         };
-        let mut rtl = Rtl { u, firmware, sintonia, cable, sistema: None };
+        let ajeno = cable.is_some();
+        let mut rtl = Rtl { u, firmware, sintonia, cable, sistema: None, ajeno, pasando: false, emitiendo: false };
         rtl.preparar(diario)?;
         diario.anotar(rtl.describir());
         Ok(rtl)
@@ -400,6 +454,44 @@ impl Rtl {
         Ok(e)
     }
 
+    /// Pone la frecuencia en el sintonizador y programa el otro demodulador.
+    fn por_el_otro(&mut self, p: &Parametros, hz: u32, diario: &mut Diario) -> Result<(), Fallo> {
+        let u = self.u.as_ref();
+        cambiar(u, DEMOD_CTL, 0x00, 0x48)?;
+        let mut bus = I2c { u, directa: true };
+        match (&mut self.cable, &mut self.sintonia) {
+            (Some(Esclavo::Silabs(d)), Sintonia::Si2157(s)) => {
+                s.iniciar(&mut bus, &self.firmware, diario)?;
+                d.iniciar(&mut bus, &self.firmware, diario)?;
+                s.sintonizar(&mut bus, p)?;
+                d.sintonizar(&mut bus, p)
+            }
+            (Some(Esclavo::Panasonic(d)), Sintonia::R820t(s)) => {
+                d.iniciar(&mut bus, &self.firmware, diario)?;
+                paso(u, true)?;
+                let r = s.sintonizar(&mut I2c { u, directa: false }, hz, p.ancho_hz, p.sistema);
+                paso(u, false)?;
+                d.sintonizar(&mut bus, p, r?)
+            }
+            (Some(Esclavo::Sony(d)), Sintonia::R820t(s)) => {
+                d.iniciar(&mut bus)?;
+                paso(u, true)?;
+                let r = s.sintonizar(&mut I2c { u, directa: false }, hz, p.ancho_hz, p.sistema);
+                paso(u, false)?;
+                d.sintonizar(&mut bus, p, r?)
+            }
+            _ => Err(Fallo::no_soportado("ese segundo demodulador con ese sintonizador")),
+        }
+    }
+
+    fn dejar_pasar(&mut self, pasar: bool) -> Result<(), Fallo> {
+        if self.pasando != pasar {
+            self.transporte_ajeno(pasar)?;
+            self.pasando = pasar;
+        }
+        Ok(())
+    }
+
     /// Hace pasar por el puente el transporte del segundo demodulador.
     fn transporte_ajeno(&self, encendido: bool) -> Result<(), Fallo> {
         let u = self.u.as_ref();
@@ -417,23 +509,6 @@ impl Rtl {
             campo(u, (0x101, 2, 2, 1))
         }
     }
-}
-
-/// log10(x) en partes de 2^24, para x ≥ 1.
-fn log10_q24(x: u32) -> u32 {
-    let entero = 31u32.saturating_sub(x.leading_zeros());
-    let mut m = (u64::from(x) << 30) >> entero;
-    let mut fraccion = 0u32;
-    for i in (0..24).rev() {
-        m = (m * m) >> 30;
-        if m >= 1 << 31 {
-            m >>= 1;
-            fraccion |= 1 << i;
-        }
-    }
-    let log2 = u64::from(entero << 24 | fraccion);
-    // log10(2) en partes de 2^24.
-    ((log2 * 5_050_445) >> 24) as u32
 }
 
 impl Puente for Rtl {
@@ -462,17 +537,22 @@ impl Puente for Rtl {
     fn sintonizar(&mut self, _frontal: usize, p: &Parametros, diario: &mut Diario) -> Result<(), Fallo> {
         let hz = u32::try_from(p.frecuencia_hz).map_err(|_| argumento("frecuencia fuera de rango"))?;
         self.sistema = None;
-        if let (Some(d), Sintonia::Si2157(s)) = (&mut self.cable, &mut self.sintonia) {
-            let mut bus = I2c { u: self.u.as_ref(), directa: true };
-            s.iniciar(&mut bus, &self.firmware, diario)?;
-            d.iniciar(&mut bus, &self.firmware, diario)?;
-            s.sintonizar(&mut bus, p)?;
-            d.sintonizar(&mut bus, p)?;
-        } else {
+        // La televisión terrestre de primera la recibe el propio puente cuando
+        // el otro demodulador no la necesita para nada más.
+        self.ajeno = match &self.cable {
+            Some(Esclavo::Silabs(_)) => true,
+            Some(_) => p.sistema != Sistema::DvbT,
+            None => false,
+        };
+        if !self.ajeno {
             if p.sistema != Sistema::DvbT {
                 return Err(Fallo::no_soportado(&format!("{:?} sin un segundo demodulador", p.sistema)));
             }
+            self.dejar_pasar(false)?;
             self.dvbt(p, hz)?;
+        } else {
+            self.por_el_otro(p, hz, diario)?;
+            self.dejar_pasar(self.emitiendo)?;
         }
         self.sistema = Some(p.sistema);
         Ok(())
@@ -482,16 +562,22 @@ impl Puente for Rtl {
         if self.sistema.is_none() {
             return Ok(EstadoSenal::default());
         }
+        if !self.ajeno {
+            return self.estado_dvbt();
+        }
+        let mut bus = I2c { u: self.u.as_ref(), directa: true };
         match &mut self.cable {
-            Some(d) => d.estado(&mut I2c { u: self.u.as_ref(), directa: true }),
-            None => self.estado_dvbt(),
+            Some(Esclavo::Silabs(d)) => d.estado(&mut bus),
+            Some(Esclavo::Panasonic(d)) => d.estado(&mut bus),
+            Some(Esclavo::Sony(d)) => d.estado(&mut bus),
+            None => Ok(EstadoSenal::default()),
         }
     }
 
     fn filtrar(&mut self, _frontal: usize, pids: Option<&[u16]>) -> Result<bool, Fallo> {
         let u = self.u.as_ref();
         // Con el transporte del otro demodulador, el filtro es otro juego de registros.
-        let base: u16 = if self.cable.is_some() { 0x020 } else { 0x060 };
+        let base: u16 = if self.ajeno { 0x020 } else { 0x060 };
         let control = base + 1;
         let lista = pids.filter(|l| l.len() <= 32);
         if let Some(lista) = lista {
@@ -518,16 +604,14 @@ impl Puente for Rtl {
         let u = self.u.as_ref();
         escribir(u, EPA_CTL, &[0x10, 0x02])?;
         let _ = u.despejar(PUNTO_TS);
-        if self.cable.is_some() {
-            self.transporte_ajeno(true)?;
-        }
+        self.emitiendo = true;
+        self.dejar_pasar(self.ajeno)?;
         escribir(self.u.as_ref(), EPA_CTL, &[0x00, 0x00])
     }
 
     fn apagar(&mut self, _frontal: usize) -> Result<(), Fallo> {
-        if self.cable.is_some() {
-            self.transporte_ajeno(false)?;
-        }
+        self.emitiendo = false;
+        self.dejar_pasar(false)?;
         escribir(self.u.as_ref(), EPA_CTL, &[0x10, 0x02])
     }
 
@@ -535,8 +619,11 @@ impl Puente for Rtl {
         self.sistema = None;
         let u = self.u.as_ref();
         let mut bus = I2c { u, directa: self.cable.is_some() };
-        if let Some(d) = &mut self.cable {
-            d.dormir(&mut bus)?;
+        match &mut self.cable {
+            Some(Esclavo::Silabs(d)) => d.dormir(&mut bus)?,
+            Some(Esclavo::Panasonic(d)) => d.dormir(&mut bus)?,
+            Some(Esclavo::Sony(d)) => d.dormir(&mut bus)?,
+            None => {}
         }
         match &mut self.sintonia {
             Sintonia::R820t(s) => {
@@ -562,9 +649,14 @@ impl Puente for Rtl {
     }
 
     fn despertar(&mut self, diario: &mut Diario) -> Result<(), Fallo> {
-        if let Some(d) = &mut self.cable {
-            d.olvidar();
+        match &mut self.cable {
+            Some(Esclavo::Silabs(d)) => d.olvidar(),
+            Some(Esclavo::Panasonic(d)) => d.olvidar(),
+            Some(Esclavo::Sony(d)) => d.olvidar(),
+            None => {}
         }
+        self.pasando = false;
+        self.emitiendo = false;
         let u = self.u.as_ref();
         iniciar_puente(u)?;
         corriente(u, true)?;
@@ -578,6 +670,9 @@ impl Puente for Rtl {
             Sintonia::CeroIf(CeroIf::Tua9001) => salidas_tua(u)?,
             _ => {}
         }
+        if matches!(self.cable, Some(Esclavo::Panasonic(_) | Esclavo::Sony(_))) {
+            alimentar_esclavo(u)?;
+        }
         self.preparar(diario)
     }
 
@@ -587,7 +682,7 @@ impl Puente for Rtl {
             self.u.fabricante(),
             self.u.producto(),
             self.nombre_sintonizador(),
-            if self.cable.is_some() { " y demodulador Si2168" } else { "" }
+            self.cable.as_ref().map(|d| format!(" y demodulador {}", d.nombre())).unwrap_or_default()
         )
     }
 }
