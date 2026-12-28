@@ -468,6 +468,14 @@ pub fn levantar(base: &Base, archivos: &archivos::Cliente, para: Para) -> Maquin
     {
         avisos.push(format!("darle a Thunderbolt dónde guardar lo aprobado: {}", t));
     }
+    // Y lo que se fijó de teclados, ratones y demás.
+    if montado
+        && para != Para::Prueba
+        && let Some(e) = &base.entrada
+        && let Err(t) = dar_almacen_entrada(e, archivos)
+    {
+        avisos.push(format!("darle a la entrada dónde guardar sus ajustes: {}", t));
+    }
     let mut m = Maquina {
         grupo: None,
         procesos: Vec::new(),
@@ -551,6 +559,14 @@ fn dar_puerta_isp(video: &video::cliente::Cliente, camara: &Canal) -> Result<(),
     }
     let camara = camara.duplicar_igual().map_err(|e| format!("ManijaDuplicar: {} ({:?})", e.nombre(), e))?;
     camara::Cliente::nuevo(Canal::desde_manija(camara)).encargar_puerta_isp(de_camara).map_err(|f| format!("camara: {}", f.texto))
+}
+
+/// Le da a `entrada` dónde guardar lo que se fije. Solo acepta la primera vez.
+fn dar_almacen_entrada(entrada: &usb::Cliente, archivos: &archivos::Cliente) -> Result<(), String> {
+    let canal = entrada.conectar_canal().map_err(|e| format!("otra conexión: {} ({:?})", e.nombre(), e))?;
+    ::entrada::Cliente::nuevo(canal)
+        .almacen(&conexion_archivos(archivos)?)
+        .map_err(|e| format!("{} ({:?})", e.nombre(), e))
 }
 
 /// Le dice a una familia de `buses` dónde guardar lo suyo, sin esperar
