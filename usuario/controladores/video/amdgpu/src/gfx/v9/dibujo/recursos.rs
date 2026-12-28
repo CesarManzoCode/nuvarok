@@ -1,8 +1,10 @@
 //! Descriptores que leen los sombreadores: búferes, texturas y muestreadores
-//! de GFX9.
+//! de GFX9. Los de RDNA los arma `rdna::recursos` con lo que aquí se comprueba.
 
 use alloc::format;
 
+use super::estado::Forma;
+use super::rdna;
 use crate::interfaz::{Falla, FormatoPixel, R, Superficie};
 
 /// Lado máximo de una superficie en el motor gráfico.
@@ -31,24 +33,31 @@ pub fn zona_de(s: &Superficie) -> R<Zona> {
 
 /// Descriptor de búfer. Con `paso` distinto de cero se lee por índice y lo que
 /// pase del último elemento se lee como cero.
-pub fn bufer(zona: Zona, paso: u32) -> R<[u32; 4]> {
+pub fn bufer(forma: Forma, zona: Zona, paso: u32) -> R<[u32; 4]> {
     if zona.fin().is_none() || zona.direccion % 4 != 0 || paso >= 1 << 14 || paso % 4 != 0 {
         return Err(Falla::nueva(format!("dibujo: búfer {:x?} con paso {} no válido", zona, paso)));
     }
     let cuenta = if paso == 0 { zona.largo } else { zona.largo / u64::from(paso) };
+    let cuenta = u32::try_from(cuenta).unwrap_or(u32::MAX);
+    if let Some(r) = &forma.rdna {
+        return Ok(rdna::recursos::bufer(r.gen_, zona.direccion, cuenta, paso));
+    }
     const FORMATO_32: u32 = 4;
     const NUMERO_ENTERO: u32 = 4;
     Ok([
         zona.direccion as u32,
         (zona.direccion >> 32) as u32 & 0xFFFF | paso << 16,
-        u32::try_from(cuenta).unwrap_or(u32::MAX),
+        cuenta,
         // Componentes x, y, z, w en su orden.
         4 | 5 << 3 | 6 << 6 | 7 << 9 | NUMERO_ENTERO << 12 | FORMATO_32 << 15,
     ])
 }
 
-pub fn textura(s: &Superficie) -> R<[u32; 8]> {
+pub fn textura(forma: Forma, s: &Superficie) -> R<[u32; 8]> {
     zona_de(s)?;
+    if let Some(r) = &forma.rdna {
+        return rdna::recursos::textura(r.gen_, s);
+    }
     const DATOS_8888: u32 = 10;
     const DATOS_2_10_10_10: u32 = 9;
     const COMPONENTE_UNO: u32 = 1;
@@ -72,7 +81,7 @@ pub fn textura(s: &Superficie) -> R<[u32; 8]> {
     ])
 }
 
-pub fn muestreador(filtro: Filtro, borde: Borde) -> [u32; 4] {
+pub fn muestreador(forma: Forma, filtro: Filtro, borde: Borde) -> [u32; 4] {
     let b = match borde {
         Borde::Repetir => 0,
         Borde::Espejo => 1,
@@ -82,6 +91,9 @@ pub fn muestreador(filtro: Filtro, borde: Borde) -> [u32; 4] {
         Filtro::Vecino => (0, 1 << 27),
         Filtro::Bilineal => (1, 0),
     };
+    if forma.rdna.is_some() {
+        return rdna::recursos::muestreador(b, f, truncar);
+    }
     const COMPATIBLE: u32 = 1 << 31;
     const PRECISION_FILTRO: u32 = 1 << 30;
     const SIN_ANISOTROPIA: u32 = 1 << 31;

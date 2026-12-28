@@ -5,6 +5,7 @@
 //! - `estado`: el estado completo de la tubería.
 //! - `sombreadores`: los incluidos y la descripción de los propios.
 //! - `revisor`: qué órdenes se aceptan de un cliente.
+//! - `rdna`: lo que cambia en RDNA 1 a 4.
 //! - `trabajos`: espacios de clientes, cola, fallos y cuelgues (`Dibujo`).
 
 use alloc::boxed::Box;
@@ -19,6 +20,7 @@ mod estado;
 pub mod pm4;
 mod pruebas;
 pub mod recursos;
+pub mod rdna;
 pub mod registros;
 pub mod revisor;
 pub mod sombreadores;
@@ -45,8 +47,8 @@ pub trait Grafica {
     /// los motores que cayeron con él, queda perdido: sus vallas cuentan como
     /// terminadas y `Anillo::esperar` da error con ellas.
     fn recuperar(&self, motor: Motor) -> R<String>;
-    /// `None` si la tubería gráfica no es la de GFX9.
-    fn forma(&self) -> Option<Forma>;
+    /// Lo que la tubería gráfica depende del chip.
+    fn forma(&self) -> R<Forma>;
 }
 
 /// Copia palabras a un búfer que ve la gráfica.

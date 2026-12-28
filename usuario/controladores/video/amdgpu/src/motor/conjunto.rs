@@ -17,6 +17,7 @@ use super::sdma::{self, Copiador};
 use super::tablas::gc;
 use crate::gfx::v9::computo::{self, Lugar};
 use crate::gfx::v9::dibujo::Forma;
+use crate::gfx::v9::dibujo::rdna::{Medidas, Rdna};
 use crate::gfx::v9::grafico;
 use crate::gmc::v9::espacios::{self, Espacios};
 use crate::gmc::v9::gart::Gart;
@@ -106,6 +107,9 @@ pub struct Conjunto {
     /// cambia: las vallas que guardan son de ese anillo.
     clientes_aparte: Cell<Option<bool>>,
     configuracion: RefCell<String>,
+    /// En RDNA. Se leen con el motor recién repartido, antes de que pueda
+    /// apagarse solo.
+    medidas: RefCell<Option<R<Medidas>>>,
     etapas: RefCell<Vec<(&'static str, R<String>)>>,
     /// Recuperaciones seguidas de cada motor y la última valla cumplida al
     /// hacer la más reciente.
@@ -156,6 +160,7 @@ impl Conjunto {
             otras: if p.copiadores > 1 { Some(anillo(Motor::Copias)?.otro(1, sdma::campanas(&p).1)) } else { None },
             clientes_aparte: Cell::new(None),
             configuracion: RefCell::new(String::new()),
+            medidas: RefCell::new(None),
             etapas: RefCell::new(Vec::new()),
             intentos: Default::default(),
             microcodigo: microcodigo.to_vec(),
@@ -355,6 +360,7 @@ impl Conjunto {
             gfx::preparar_rs64(&a, &self.microcodigo)?;
             s += ", procesadores RS64";
         }
+        *self.medidas.borrow_mut() = Some(gfx::medidas(&a, &p));
         Ok(s)
     }
 
@@ -540,11 +546,16 @@ impl Conjunto {
         &self.generacion
     }
 
-    /// Lo que el dibujo de GFX9 necesita saber del chip.
-    pub fn forma(&self) -> Option<Forma> {
+    /// Lo que el dibujo necesita saber del chip.
+    pub fn forma(&self) -> R<Forma> {
         let p = self.perfil();
+        if p.gen_ != Gen::G9 {
+            let medidas = self.medidas.borrow().clone();
+            let medidas = medidas.unwrap_or_else(|| Err(Falla::nueva("dibujo: el motor gráfico no llegó a repartirse")))?;
+            return Ok(Forma { rdna: Some(Rdna::nueva(p.gen_, p.gc, p.integrada, medidas)?), ..Forma::default() });
+        }
         let c = self.acceso().leer(gc::GB_ADDR_CONFIG);
-        (p.gen_ == Gen::G9).then_some(Forma { motores: 1 << (c >> 19 & 3), tuberias: 1 << (c & 7) })
+        Ok(Forma { motores: 1 << (c >> 19 & 3), tuberias: 1 << (c & 7), rdna: None })
     }
 
     /// Resultado de cada etapa del último arranque.

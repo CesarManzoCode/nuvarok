@@ -57,8 +57,6 @@ pub struct Medidas {
     pub tuberias: u32,
     /// CU encendidas del arreglo que menos tiene.
     pub unidades: u32,
-    /// Reparto de la pantalla (PA_SC_TILE_STEERING_OVERRIDE).
-    pub pantalla: u32,
 }
 
 impl Rdna {

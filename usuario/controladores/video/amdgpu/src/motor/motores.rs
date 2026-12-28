@@ -56,6 +56,26 @@ impl Motores {
                 (9, 2, 1) => Some("gfx904"),
                 (9, 2, 2) => Some("gfx909"),
                 (9, 4, 0) => Some("gfx906"),
+                (10, 1, 10) => Some("gfx1010"),
+                (10, 1, 2) => Some("gfx1011"),
+                (10, 1, 1) => Some("gfx1012"),
+                (10, 3, 0) => Some("gfx1030"),
+                (10, 3, 2) => Some("gfx1031"),
+                (10, 3, 4) => Some("gfx1032"),
+                (10, 3, 1) => Some("gfx1033"),
+                (10, 3, 5) => Some("gfx1034"),
+                (10, 3, 3) => Some("gfx1035"),
+                (10, 3, 6 | 7) => Some("gfx1036"),
+                (11, 0, 0) => Some("gfx1100"),
+                (11, 0, 3) => Some("gfx1101"),
+                (11, 0, 2) => Some("gfx1102"),
+                (11, 0, 1 | 4) => Some("gfx1103"),
+                (11, 5, 0) => Some("gfx1150"),
+                (11, 5, 1) => Some("gfx1151"),
+                (11, 5, 2) => Some("gfx1152"),
+                (11, 5, 3) => Some("gfx1153"),
+                (12, 0, 0) => Some("gfx1200"),
+                (12, 0, 1) => Some("gfx1201"),
                 _ => None,
             },
         }
@@ -158,9 +178,9 @@ impl Grafica for Motores {
         Motores::recuperar(self, motor)
     }
 
-    fn forma(&self) -> Option<Forma> {
+    fn forma(&self) -> R<Forma> {
         match self {
-            Motores::Renoir(_) => Some(Forma::default()),
+            Motores::Renoir(_) => Ok(Forma::default()),
             Motores::General(m) => m.forma(),
         }
     }

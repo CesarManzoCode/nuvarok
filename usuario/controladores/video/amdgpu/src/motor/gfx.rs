@@ -7,6 +7,7 @@ use super::microcodigo::{self, FIN_DE_GRUPO, ListaRlc};
 use super::nbio::Puente;
 use super::perfil::{Gen, Perfil};
 use super::tablas::gc;
+use crate::gfx::v9::dibujo::rdna::Medidas;
 use crate::gpu::anillo::{AnilloMotor, CAMPANA_GRAFICOS, CAMPANA_ULTIMA_COMPUTO, LARGO};
 use crate::gpu::paquetes::pm4;
 use crate::gpu::registros::{Reg, poner32};
@@ -89,6 +90,33 @@ pub fn configuracion(a: &Acceso, p: &Perfil) -> String {
     a.todas();
     let _ = write!(s, ", {total} de {} {unidad}", r.motores * r.arreglos * r.unidades);
     s
+}
+
+/// Lo que el dibujo de RDNA necesita saber de las unidades que hay.
+pub fn medidas(a: &Acceso, p: &Perfil) -> R<Medidas> {
+    let r = p.reparto.ok_or_else(|| Falla::nueva("la tabla del chip no dice cuántas unidades tiene: sin eso no se dibuja"))?;
+    let mut menos = u32::MAX;
+    for se in 0..r.motores {
+        for sa in 0..r.arreglos {
+            a.unidad(se, sa);
+            let quedan = (!apagadas(a) & mascara(r.unidades)).count_ones();
+            // Un arreglo apagado entero no cuenta.
+            if quedan > 0 {
+                menos = menos.min(quedan);
+            }
+        }
+    }
+    a.todas();
+    if menos == u32::MAX {
+        return Err(Falla::nueva("ningún arreglo del motor gráfico tiene unidades encendidas"));
+    }
+    Ok(Medidas {
+        motores: r.motores,
+        salidas: r.motores * r.salidas,
+        tuberias: 1 << (a.leer(gc::GB_ADDR_CONFIG) & 7),
+        // Cada par son dos.
+        unidades: 2 * menos,
+    })
 }
 
 fn avisos_de_ahorro(a: &Acceso, puestos: bool) {

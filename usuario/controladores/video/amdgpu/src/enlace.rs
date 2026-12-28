@@ -378,7 +378,7 @@ impl Grafica for Vigilada<'_> {
         self.gpu.recuperar(motor)
     }
 
-    fn forma(&self) -> Option<Forma> {
+    fn forma(&self) -> R<Forma> {
         self.gpu.forma()
     }
 }
