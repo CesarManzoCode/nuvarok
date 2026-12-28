@@ -179,6 +179,7 @@ impl Radio {
             permitidos: &self.permitidos,
             del_usuario: self.potencia_del_usuario,
             chip,
+            corte: self.corte,
         };
         potencia::poner(r, &self.tablas, &s, &pedido)?;
         self.predistorsion = calibracion::en_el_canal(r, chip, &mut ordenes, &s, self.fabrica.rfe, self.lazo.as_ref(), self.corte, true)
@@ -262,6 +263,7 @@ impl Radio {
             permitidos: &self.permitidos,
             del_usuario: self.potencia_del_usuario,
             chip: self.par.chip,
+            corte: self.corte,
         };
         potencia::poner(&mut self.regs, &self.tablas, &s, &pedido)
     }

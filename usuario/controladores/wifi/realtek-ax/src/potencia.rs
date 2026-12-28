@@ -1,5 +1,6 @@
-//! Potencia de envío de los chips 802.11ax de primera generación: por cada tasa, los topes de la
-//! norma del país (con y sin reparto por tonos) y la forma del espectro. Las
+//! Potencia de envío: por cada tasa, los topes de la norma del país (con y
+//! sin reparto por tonos) y la forma del espectro, en los 802.11ax y en los
+//! 802.11be, que las reparten en otros registros. Las
 //! tablas vienen como elementos del archivo de firmware, con variantes según el
 //! tipo de placa. Las potencias de registro van en medios dBm.
 
@@ -11,6 +12,7 @@ use realtek_wifi::Regs;
 
 use crate::archivo::Archivo;
 use crate::banda_base::{self, escribir, poner_campo};
+use crate::be::phy;
 use crate::chip::Chip;
 use crate::paises::PAISES;
 use crate::sintonia::Sintonia;
@@ -128,15 +130,17 @@ impl Tablas {
             .map_or(MUNDO, |v| v as u8)
     }
 
-    /// La potencia de una tasa antes de topes. `rs` es la clase de tasa.
-    fn tasa(&self, banda: usize, flujos: u8, rs: u8, indice: u8) -> i8 {
+    /// La potencia de una tasa antes de topes. `rs` es la clase de tasa,
+    /// `ancho` el de la transmisión y `reparto` si va por tonos (los dos
+    /// últimos solo los distinguen los 802.11be).
+    fn tasa(&self, banda: usize, flujos: u8, rs: u8, indice: u8, ancho: u8, reparto: u8) -> i8 {
         // Banda, flujos, clase, primer índice, cuántos, cuatro valores, ancho
         // y reparto.
         let banda = if rs == CCK { 0 } else { banda as u8 };
         self.tasas
             .iter()
             .rev()
-            .filter(|f| f[0] == banda && f[1] == flujos && f[2] == rs && f[9] == 0 && f[10] == 0)
+            .filter(|f| f[0] == banda && f[1] == flujos && f[2] == rs && f[9] == ancho && f[10] == reparto)
             .find(|f| indice >= f[3] && indice - f[3] < f[4].min(4))
             .map_or(0, |f| f[5 + usize::from(indice - f[3])] as i8 >> 1)
     }
@@ -185,6 +189,10 @@ fn lugar_de_canal(banda: usize, canal: i16) -> Option<u8> {
     u8::try_from(v).ok()
 }
 
+/// Lo que ocupan las páginas de topes más largas, las de los 802.11be.
+const LARGO_TOPES: usize = 76;
+const LARGO_TONOS: usize = 80;
+
 /// Lo que hace falta para calcular los topes del canal puesto.
 struct Canal<'a> {
     t: &'a Tablas,
@@ -215,11 +223,14 @@ impl Canal<'_> {
         (t >> 1).min(self.techo) as u8
     }
 
-    /// Los veinte registros de topes por tasa de una cantidad de cadenas.
-    fn pagina(&self, cadenas: u8, ancho: u8) -> [u8; 40] {
-        // CCK de 20 y 40 MHz, OFDM, ocho tramos de MCS de 20 MHz, cuatro de
-        // 40, dos de 80, uno de 160 y los dos de 40 corridos.
-        let mut p = [0u8; 40];
+    /// Los registros de topes por tasa de una cantidad de cadenas. `bases` son
+    /// los lugares de los tramos de MCS de 40 y 80 MHz y del de 40 corrido,
+    /// que cambian con la generación.
+    fn pagina(&self, cadenas: u8, ancho: u8, bases: [usize; 3]) -> [u8; LARGO_TOPES] {
+        let [de_40, de_80, corrido_40] = bases;
+        // CCK de 20 y 40 MHz, OFDM, los tramos de MCS de 20, 40, 80 y más y
+        // los de 40 corridos.
+        let mut p = [0u8; LARGO_TOPES];
         let mut poner = |lugar: usize, v: [u8; 2]| {
             if let Some(d) = p.get_mut(lugar..lugar + 2) {
                 d.copy_from_slice(&v);
@@ -239,7 +250,7 @@ impl Canal<'_> {
                 poner(4, self.tope(cadenas, 0, OFDM, pri));
                 poner(6, self.tope(cadenas, 0, MCS, c - 2));
                 poner(8, self.tope(cadenas, 0, MCS, c + 2));
-                poner(22, self.tope(cadenas, 1, MCS, c));
+                poner(de_40, self.tope(cadenas, 1, MCS, c));
             }
             _ => {
                 poner(4, self.tope(cadenas, 0, OFDM, pri));
@@ -247,28 +258,28 @@ impl Canal<'_> {
                     poner(6 + i * 2, self.tope(cadenas, 0, MCS, c + corrido));
                 }
                 let (abajo, arriba) = (self.tope(cadenas, 1, MCS, c - 4), self.tope(cadenas, 1, MCS, c + 4));
-                poner(22, abajo);
-                poner(24, arriba);
-                poner(30, self.tope(cadenas, 2, MCS, c));
+                poner(de_40, abajo);
+                poner(de_40 + 2, arriba);
+                poner(de_80, self.tope(cadenas, 2, MCS, c));
                 let menor = |i: usize| (abajo[i] as i8).min(arriba[i] as i8) as u8;
-                poner(36, [menor(0), menor(1)]);
+                poner(corrido_40, [menor(0), menor(1)]);
             }
         }
         p
     }
 
-    /// Los seis registros de topes por tonos (26, 52 y 106) de una cantidad de
-    /// cadenas.
-    fn pagina_de_tonos(&self, cadenas: u8, ancho: u8) -> [u8; 24] {
-        let mut p = [0u8; 24];
+    /// Los registros de topes por tonos de una cantidad de cadenas: `tipos`
+    /// tamaños de reparto, cada uno con sitio para `paso` tramos de 20 MHz.
+    fn pagina_de_tonos(&self, cadenas: u8, ancho: u8, tipos: u8, paso: usize) -> [u8; LARGO_TONOS] {
+        let mut p = [0u8; LARGO_TONOS];
         let tramos: &[i16] = match ancho {
             0 => &[0],
             1 => &[-2, 2],
             _ => &[-6, -2, 2, 6],
         };
-        for tonos in 0..3u8 {
+        for tonos in 0..tipos {
             for (i, corrido) in tramos.iter().enumerate() {
-                if let Some(d) = p.get_mut(usize::from(tonos) * 8 + i) {
+                if let Some(d) = p.get_mut(usize::from(tonos) * paso + i) {
                     *d = self.de_tonos(cadenas, tonos, self.centro + corrido);
                 }
             }
@@ -286,6 +297,8 @@ pub struct Pedido<'a> {
     /// El tope que puso el usuario, en dBm.
     pub del_usuario: Option<i8>,
     pub chip: Chip,
+    /// El corte del chip.
+    pub corte: u8,
 }
 
 /// Los coeficientes del filtro que da forma al espectro en 2,4 GHz: plano,
@@ -336,14 +349,40 @@ fn forma_8852c(r: &mut Regs<Bus>, s: &Sintonia, agudo: bool) {
     }
 }
 
-/// Carga en el chip las potencias del canal puesto.
-pub fn poner(r: &mut Regs<Bus>, t: &Tablas, s: &Sintonia, pedido: &Pedido) -> Result<(), Fallo> {
+/// Los topes del canal puesto según el país, la regla y el usuario.
+fn canal_de<'a>(t: &'a Tablas, s: &Sintonia, pedido: &Pedido) -> Canal<'a> {
     let banda = if s.seis { 2 } else { usize::from(s.cinco) };
     let norma = t.norma(pedido.pais, banda);
     let regla = pedido.permitidos.iter().find(|c| c.mhz == pedido.primario_mhz).map(|c| c.potencia_max);
     let dbm = [regla, pedido.del_usuario].into_iter().flatten().min();
     let techo = dbm.map_or(63, |d| d.saturating_mul(2).clamp(-64, 63));
-    let canal = Canal { t, banda, norma, centro: i16::from(s.central), primario: i16::from(s.primario), techo };
+    Canal { t, banda, norma, centro: i16::from(s.central), primario: i16::from(s.primario), techo }
+}
+
+impl Canal<'_> {
+    /// El valor de la tabla de forma del espectro para una clase de tasa.
+    fn forma(&self, rs: u8) -> u8 {
+        self.t
+            .forma
+            .iter()
+            .rev()
+            .find(|f| usize::from(f[0]) == self.banda && f[1] == rs && f[2] == self.norma)
+            .map_or(0, |f| f[3])
+    }
+}
+
+/// Escribe una tira de registros seguidos a partir de `dir`.
+fn tira(r: &mut Regs<Bus>, dir: &mut u32, bytes: &[u8]) {
+    for v in bytes.chunks_exact(4) {
+        r.e32(*dir, u32::from_le_bytes([v[0], v[1], v[2], v[3]]));
+        *dir += 4;
+    }
+}
+
+/// Carga en el chip las potencias del canal puesto.
+pub fn poner(r: &mut Regs<Bus>, t: &Tablas, s: &Sintonia, pedido: &Pedido) -> Result<(), Fallo> {
+    let canal = canal_de(t, s, pedido);
+    let banda = canal.banda;
 
     // Por tasa: en cada flujo, las clases que lo admiten, de a cuatro tasas
     // por registro.
@@ -354,7 +393,7 @@ pub fn poner(r: &mut Regs<Bus>, t: &Tablas, s: &Sintonia, pedido: &Pedido) -> Re
                 continue;
             }
             for primera in (0..cuantas).step_by(4) {
-                let v = [0, 1, 2, 3].map(|i| t.tasa(banda, flujos, rs, primera + i) as u8);
+                let v = [0, 1, 2, 3].map(|i| t.tasa(banda, flujos, rs, primera + i, 0, 0) as u8);
                 r.e32(dir, u32::from_le_bytes(v));
                 dir += 4;
             }
@@ -363,41 +402,27 @@ pub fn poner(r: &mut Regs<Bus>, t: &Tablas, s: &Sintonia, pedido: &Pedido) -> Re
     // Lo que se descuenta según la modulación: HE, VHT, HT, OFDM y CCK.
     let mut descuentos = 0u32;
     for i in 0..5u8 {
-        descuentos |= (t.tasa(banda, 0, DESPLAZAMIENTO, i) as u32 & 0xf) << (4 * i);
+        descuentos |= (t.tasa(banda, 0, DESPLAZAMIENTO, i, 0, 0) as u32 & 0xf) << (4 * i);
     }
     r.poner_campo32(0xd204, 0x000f_ffff, descuentos);
 
-    // La forma del espectro.
-    let forma = |rs: u8| {
-        t.forma
-            .iter()
-            .rev()
-            .find(|f| usize::from(f[0]) == banda && f[1] == rs && f[2] == norma)
-            .map_or(0, |f| f[3])
-    };
     // El 8852A se queda con el filtro que pone la sintonía.
     if pedido.chip == Chip::R8852c {
-        forma_8852c(r, s, forma(CCK) != 0);
+        forma_8852c(r, s, canal.forma(CCK) != 0);
     } else if pedido.chip != Chip::R8852a {
         if !s.cinco {
-            let cual = if s.central == 14 { 2 } else { usize::from(forma(CCK) != 0) };
+            let cual = if s.central == 14 { 2 } else { usize::from(canal.forma(CCK) != 0) };
             for (dir, v) in (0x2300u32..).step_by(4).zip(FILTROS[cual]) {
                 escribir(r, dir, v);
             }
         }
-        poner_campo(r, 0x4494, 3 << 24, u32::from(forma(OFDM)));
+        poner_campo(r, 0x4494, 3 << 24, u32::from(canal.forma(OFDM)));
     }
 
     let (mut dir, mut de_tonos) = (0xd2ec, 0xd33c);
     for cadenas in 0..2u8 {
-        for v in canal.pagina(cadenas, s.ancho).chunks_exact(4) {
-            r.e32(dir, u32::from_le_bytes([v[0], v[1], v[2], v[3]]));
-            dir += 4;
-        }
-        for v in canal.pagina_de_tonos(cadenas, s.ancho).chunks_exact(4) {
-            r.e32(de_tonos, u32::from_le_bytes([v[0], v[1], v[2], v[3]]));
-            de_tonos += 4;
-        }
+        tira(r, &mut dir, canal.pagina(cadenas, s.ancho, [22, 30, 36]).get(..40).unwrap_or(&[]));
+        tira(r, &mut de_tonos, canal.pagina_de_tonos(cadenas, s.ancho, 3, 8).get(..24).unwrap_or(&[]));
     }
 
     // La referencia de la banda base, sin corrimiento entre cadenas: 0 dB en
@@ -409,5 +434,69 @@ pub fn poner(r: &mut Regs<Bus>, t: &Tablas, s: &Sintonia, pedido: &Pedido) -> Re
             poner_campo(r, dir, 0x07ff_ffff, referencia);
         }
     }
+    r.comprobar("cargar la potencia de envío del canal")
+}
+
+/// Los registros por tasa de los 802.11be para un ancho y una cantidad de
+/// flujos: CCK, OFDM, las dos tasas de doble portadora y los MCS y HEDCM, sin
+/// y con reparto por tonos.
+fn tasas_be(t: &Tablas, banda: usize, ancho: u8, flujos: u8) -> Vec<u8> {
+    let mut v = Vec::with_capacity(52);
+    let mut poner = |rs: u8, desde: u8, cuantas: u8, reparto: u8| {
+        v.extend((desde..desde + cuantas).map(|i| t.tasa(banda, flujos, rs, i, ancho, reparto) as u8));
+    };
+    if flujos == 0 {
+        if ancho <= 1 {
+            // Las de CCK solo están en las tablas de 2,4 GHz.
+            poner(CCK, 0, 4, 0);
+        }
+        poner(OFDM, 0, 8, 0);
+        poner(MCS, 14, 2, 0);
+        poner(MCS, 14, 2, 1);
+    }
+    for reparto in 0..2 {
+        poner(MCS, 0, 14, reparto);
+        poner(HEDCM, 0, 4, reparto);
+    }
+    v
+}
+
+/// Lo mismo que [`poner`] en los 802.11be.
+pub fn poner_be(r: &mut Regs<Bus>, t: &Tablas, s: &Sintonia, pedido: &Pedido) -> Result<(), Fallo> {
+    let canal = canal_de(t, s, pedido);
+
+    // Por tasa: los cinco anchos, con uno y dos flujos.
+    let mut dir = 0x0001_1e00;
+    for ancho in 0..5u8 {
+        for flujos in 0..2u8 {
+            tira(r, &mut dir, &tasas_be(t, canal.banda, ancho, flujos));
+        }
+    }
+    // Lo que se descuenta según la modulación, en el orden del registro: CCK,
+    // OFDM, HT, VHT, HE, EHT y los dos de reparto.
+    let mut descuentos = 0u32;
+    for (lugar, indice) in (0u32..).zip([4u8, 3, 2, 1, 0, 7, 6, 5]) {
+        descuentos |= (t.tasa(canal.banda, 0, DESPLAZAMIENTO, indice, 0, 0) as u32 & 0xf) << (4 * lugar);
+    }
+    r.e32(0x0001_1a30, descuentos);
+    phy::poner_campo(r, 0x6c04, 0x3, u32::from(canal.forma(OFDM) != 0));
+
+    let (mut dir, mut de_tonos) = (0x0001_1fac, 0x0001_2048);
+    for cadenas in 0..2u8 {
+        tira(r, &mut dir, &canal.pagina(cadenas, s.ancho, [38, 54, 68]));
+        tira(r, &mut de_tonos, &canal.pagina_de_tonos(cadenas, s.ancho, 5, 16));
+    }
+
+    // Las referencias de la banda base, sin corrimiento entre cadenas (no se
+    // aplica ganancia de antena) y sin tope de SAR: las del primer juego, o 16
+    // dB de referencia en el primer corte.
+    let referencia = if pedido.corte == 0 { 64 } else { 0 };
+    for cadena in [0, 0x100] {
+        phy::poner_campo(r, 0xe628 + cadena, 0x1ff, referencia);
+        phy::poner_campo(r, 0xe628 + cadena, 0x3_fe00, referencia);
+        phy::poner_campo(r, 0xe6a0 + cadena, 0x3ff0_0000, 0x12);
+        phy::poner_campo(r, 0xe61c + cadena, 0x001f_f000, 126);
+    }
+    r.poner_campo32(0x0001_1a20, 0x0007_fffe, 0);
     r.comprobar("cargar la potencia de envío del canal")
 }
