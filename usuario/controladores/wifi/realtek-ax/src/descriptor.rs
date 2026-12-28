@@ -1,5 +1,6 @@
-//! El descriptor de envío de los chips 802.11ax (el «WD»): un cuerpo de seis
-//! palabras (ocho en el 8852C) y seis de información. Va delante de la trama por
+//! El descriptor de envío (el «WD»). En los chips 802.11ax es un cuerpo de seis
+//! palabras (ocho en el 8852C) y seis de información; en los 802.11be, ocho y
+//! ocho. Va delante de la trama por
 //! USB y en una página propia por PCIe.
 
 use alloc::vec::Vec;
@@ -74,6 +75,10 @@ impl Descriptor {
     /// Añade el descriptor a `salida`. `direcciones` es cuántos trozos de datos
     /// se declaran aparte (solo lo mira el 8852C por PCIe).
     pub fn armar(&self, chip: Chip, via: Via, direcciones: u8, salida: &mut Vec<u8>) {
+        if chip.es_be() {
+            self.armar_be(via, direcciones, salida);
+            return;
+        }
         let v1 = chip == Chip::R8852c;
         let numero = self.cifrado.and_then(|c| c.numero);
         let mut cuerpo = [0u32; 8];
@@ -138,6 +143,60 @@ impl Descriptor {
 
         let palabras = if v1 { 8 } else { 6 };
         for v in cuerpo.iter().take(palabras).chain(info.iter()) {
+            salida.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+
+    /// El descriptor de los 802.11be: ocho palabras de cuerpo y ocho de
+    /// información, con la tasa en doce bits.
+    fn armar_be(&self, via: Via, direcciones: u8, salida: &mut Vec<u8>) {
+        let numero = self.cifrado.and_then(|c| c.numero);
+        let mut cuerpo = [0u32; 8];
+        // Con información de envío y, por PCIe, en su propia página. Donde el
+        // chip mete la cabecera de cifrado se le deja sitio.
+        cuerpo[0] = u32::from(numero.is_some()) << 24
+            | 1 << 22
+            | u32::from(self.canal & 0x0f) << 16
+            | u32::from(self.cabecera / 2 & 0x1f) << 11
+            | si(via == Via::Pcie, 7);
+        cuerpo[1] = u32::from(direcciones & 0x3f) << 26;
+        if let Some(c) = self.cifrado {
+            cuerpo[1] |= u32::from(c.indice & 3) << 16 | u32::from(c.tipo & 0x0f) << 12;
+        }
+        cuerpo[2] = u32::from(self.macid) << 24
+            | si(self.indicador_tid, 23)
+            | u32::from(self.cola & 0x3f) << 17
+            | si(self.agregar.is_some(), 14)
+            | si(self.cortar, 15)
+            | u32::from(self.largo & 0x3fff);
+        // La secuencia del equipo, y sin reparto entre enlaces.
+        cuerpo[3] = u32::from(self.secuencia & 0x0fff) | 1 << 13;
+        if let Some(n) = numero {
+            let n = n.to_le_bytes();
+            cuerpo[4] = u32::from(n[0]) << 16 | u32::from(n[1]) << 24;
+            cuerpo[5] = u32::from_le_bytes([n[2], n[3], n[4], n[5]]);
+        }
+        if let Some(t) = self.tasa {
+            cuerpo[7] = 1 << 31 | u32::from(self.ancho & 7) << 28 | u32::from(t & 0x0fff) << 16;
+        }
+
+        let mut info = [0u32; 8];
+        info[0] = si(self.stbc, 12)
+            | si(self.ldpc, 11)
+            | si(self.sin_bajar, 10)
+            | u32::from(self.puerto & 0x7) << 4;
+        if let Some(n) = self.intentos {
+            info[0] |= 1 << 22 | u32::from(n & 0x3f) << 16;
+        }
+        let (tramas, densidad) = self.agregar.unwrap_or((0, 0));
+        info[1] = u32::from(tramas) | u32::from(self.tasa_minima & 0x0fff) << 16;
+        info[2] = u32::from(densidad & 0x7) << 18;
+        if let Some(c) = self.cifrado {
+            info[2] |= 1 << 8 | u32::from(c.entrada);
+        }
+        info[4] = 1 << 31 | si(self.individual, 27);
+
+        for v in cuerpo.iter().chain(info.iter()) {
             salida.extend_from_slice(&v.to_le_bytes());
         }
     }

@@ -22,6 +22,17 @@ const LARGO_MAXIMO: usize = 0x3fff - 8;
 
 /// Pone delante el descriptor de la cola de órdenes.
 pub fn con_descriptor(r: &Regs<Bus>, par: &Parametros, carga: &[u8], es_firmware: bool) -> Vec<u8> {
+    if par.chip.es_be() {
+        // Descriptor corto de 24 bytes: el largo y la clase de paquete (13,
+        // orden; 14, parte de la imagen). Los BE solo van por PCIe.
+        let tipo: u32 = if es_firmware { 14 } else { 13 };
+        let mut p = alloc::vec![0u8; 24];
+        if let Some(b) = p.get_mut(..4) {
+            b.copy_from_slice(&((carga.len() as u32 & 0x3fff) | tipo << 24).to_le_bytes());
+        }
+        p.extend_from_slice(carga);
+        return p;
+    }
     let largo_desc = if par.orden_corta { 16 } else { 24 };
     let mut largo = carga.len();
     // Por USB, una transferencia múltiplo de 512 bytes no se termina sola.
