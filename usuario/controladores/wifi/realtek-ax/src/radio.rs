@@ -747,6 +747,14 @@ impl ControladorWifi for Radio {
                 self.anotar(f.texto);
             }
         }
+        if !self.recorriendo
+            && !self.conexion.dormido()
+            && let Some(Encendido { canalizador: Canalizador::Be { base: BandaBase::R8922d(banda), .. }, .. }) =
+                &mut self.encendido
+            && let Err(f) = banda.seguir_oscilador(&mut self.regs)
+        {
+            self.anotar(f.texto);
+        }
         // El firmware avisa de que se cayó dejando el motivo en un registro.
         let caido = self.regs.l32(0x0164);
         if caido != 0 && caido != u32::MAX {

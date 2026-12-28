@@ -47,6 +47,8 @@ pub struct Banda {
     /// La compensación de potencia digital de la placa.
     compensacion: Vec<u8>,
     cid: u8,
+    /// La temperatura de cada cadena cuando se enganchó el oscilador.
+    termica: [u8; 2],
 }
 
 /// El mismo registro en la segunda banda base.
@@ -459,8 +461,19 @@ pub fn encender(
         reiniciar_potencia(r);
         seguir(r, segunda, abiertas);
     }
+    recepcion_junto_al_bluetooth(r);
     r.comprobar("encender la banda base y la radio")?;
-    Ok(Banda { ganancias, base_ofdm, base_cck, compensacion: compensacion(archivo, rfe), cid })
+    Ok(Banda { ganancias, base_ofdm, base_cck, compensacion: compensacion(archivo, rfe), cid, termica: [0; 2] })
+}
+
+/// Por dónde entra lo que el Bluetooth concede a la recepción: las dos cadenas
+/// por su camino compartido, en las dos bandas base. El reparto de la antena lo
+/// lleva el firmware.
+fn recepcion_junto_al_bluetooth(r: &mut Regs<Bus>) {
+    r.poner_campo32(0x2_010c, 0x00f, 0x3);
+    r.poner_campo32(0x2_010c, 0xf00, 0x3);
+    r.poner_campo32(0x2_079c, 0xf00, 0);
+    r.poner_campo32(en_la_segunda(0x2_079c), 0xf00, 0);
 }
 
 /// La corrección de la ganancia de recepción grabada en la fábrica para este
@@ -740,4 +753,43 @@ pub fn compensaciones(r: &mut Regs<Bus>, activas: bool, guardadas: &mut Option<[
     }
     *guardadas = (!activas).then_some(envio);
     r.comprobar("cambiar las correcciones del canal")
+}
+
+/// El termómetro de la radio de una cadena.
+fn termometro(r: &mut Regs<Bus>, cadena: u8) -> Result<u8, Fallo> {
+    for v in [1, 0, 1] {
+        rf_escribir(r, cadena, 0x42, 1 << 19, v)?;
+    }
+    espera::pausa_us(200);
+    Ok(rf_leer(r, cadena, 0x42, 0xff)? as u8)
+}
+
+impl Banda {
+    /// Se llama cada tanto: si la radio cambió mucho de temperatura, vuelve a
+    /// enganchar el oscilador de la cadena que lo lleva. Contesta si lo hizo.
+    pub fn seguir_oscilador(&mut self, r: &mut Regs<Bus>) -> Result<bool, Fallo> {
+        const UMBRAL: u8 = 16;
+        let mut cambio = false;
+        for (cadena, antes) in (0u8..).zip(self.termica) {
+            cambio |= termometro(r, cadena)?.abs_diff(antes) >= UMBRAL;
+        }
+        if !cambio {
+            return Ok(false);
+        }
+        // Con un solo enlace el oscilador es el de la primera cadena.
+        let canal = rf_leer(r, 0, 0x18, TODO_RF)?;
+        let reinicio = rf_leer(r, 0, 0x05, TODO_RF)?;
+        rf_escribir(r, 0, 0x00, TODO_RF, 0x1_0000)?;
+        rf_escribir(r, 0, 0x05, TODO_RF, 0)?;
+        rf_escribir(r, 0, 0xd3, 1 << 8, 1)?;
+        rf_escribir(r, 0, 0x18, TODO_RF, canal)?;
+        rf_escribir(r, 0, 0xd3, 1 << 8, 0)?;
+        espera::pausa_us(400);
+        rf_escribir(r, 0, 0x05, TODO_RF, reinicio)?;
+        for (cadena, t) in (0u8..).zip(self.termica.iter_mut()) {
+            *t = termometro(r, cadena)?;
+        }
+        r.comprobar("volver a enganchar el oscilador")?;
+        Ok(true)
+    }
 }
