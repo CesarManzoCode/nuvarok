@@ -28,6 +28,11 @@ pub const MAX_DATOS: usize = 200 * 1024;
 const TIPO_32: u32 = 1;
 const TIPO_64: u32 = 2;
 const TIPO_PAGINAS: u32 = 10;
+/// Un puntero vacío no puede ir como lista de páginas (el anfitrión exige al
+/// menos una): va como puntero lineal de largo cero, según su sentido.
+const TIPO_VACIO_AMBOS: u32 = 4;
+const TIPO_VACIO_ENTRA: u32 = 5;
+const TIPO_VACIO_SALE: u32 = 6;
 const AL_ANFITRION: u32 = 1;
 const DEL_ANFITRION: u32 = 2;
 
@@ -177,7 +182,13 @@ impl Llamada {
                 }
                 _ => {
                     let largo = valor as usize;
-                    p[0..4].copy_from_slice(&TIPO_PAGINAS.to_le_bytes());
+                    let tipo = match clase {
+                        _ if largo > 0 => TIPO_PAGINAS,
+                        P_ENTRA => TIPO_VACIO_ENTRA,
+                        P_SALE => TIPO_VACIO_SALE,
+                        _ => TIPO_VACIO_AMBOS,
+                    };
+                    p[0..4].copy_from_slice(&tipo.to_le_bytes());
                     p[4..8].copy_from_slice(&(largo as u32).to_le_bytes());
                     if largo > 0 {
                         p[8..12].copy_from_slice(&(lista as u32).to_le_bytes());
