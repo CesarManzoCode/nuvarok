@@ -161,3 +161,22 @@ pub const INT_TODAS_7925: u32 = INT_RX_MCU | INT_RX_DATOS | INT_TX_DATOS | 1 << 
 pub const CBTOP_WF_SUBSYS_RST_7925: u32 = 0x7002_8600;
 pub const WFSYS_HECHO_7925: u32 = 0x184c_1604;
 pub const WFSYS_HECHO_7925_VALOR: u32 = 0x0000_1d1e;
+
+// --- Lo propio del MT7927 -----------------------------------------------------
+
+pub const GLO_CSR_LBK_RX_Q_SEL_EN: u32 = 1 << 20;
+pub const GLO_ADDR_EXT_EN: u32 = 1 << 26;
+/// La precarga de los anillos.
+pub const PREFETCH_CTRL: u32 = 0xd_7030;
+pub const PREFETCH_CFG0: u32 = 0xd_70f0;
+/// El reinicio de la radio y lo que se mira alrededor (desplazamientos del BAR).
+pub const CBINFRA_RGU_WF_RST: u32 = 0x1f_8600;
+pub const CBINFRA_WF_SUBSYS: u32 = 1 << 4;
+pub const CBINFRA_MCU_OWN_SET: u32 = 0x1f_5034;
+pub const ROMCODE_INDEX: u32 = 0xc_1604;
+pub const MCU_OCIOSO: u32 = 0x1d1e;
+pub const PCIE2AP_REMAP_WF_0_54: u32 = 0x2_1008;
+pub const SEMA_OWN_STA: u32 = 0x4_0000;
+pub const SEMA_OWN_STA_REP: u32 = 0x4_0400;
+/// Eventos en el anillo 6 y datos en el 4 y el 7.
+pub const INT_TODAS_7927: u32 = 1 << 12 | 1 << 14 | 1 << 15 | INT_TX_DATOS | 1 << 25 | INT_TX_DESCARGA | INT_TX_MCU | INT_MCU;

@@ -59,3 +59,8 @@ pub trait Transporte: Bus + Mensajero + Send + 'static {
     /// Estado para el diario.
     fn resumen(&self) -> String;
 }
+
+/// Los que hablan como el MT7925 (connac3): él y el MT7927.
+pub fn es_siete(chip: u16) -> bool {
+    matches!(chip, 0x7925 | 0x7927)
+}

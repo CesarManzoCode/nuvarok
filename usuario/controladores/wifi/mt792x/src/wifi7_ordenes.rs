@@ -14,6 +14,7 @@ pub mod id {
     pub const ESTACION: u16 = 0x03;
     pub const EDCA: u16 = 0x04;
     pub const RADIO: u16 = 0x08;
+    pub const DOS_RADIOS: u16 = 0x28;
     pub const CHIP: u16 = 0x0e;
     pub const CANALES: u16 = 0x15;
     pub const BUSQUEDA: u16 = 0x16;
@@ -65,9 +66,9 @@ pub fn efuse() -> Vec<u8> {
 }
 
 /// La MAC propia: se pone antes del BSS y se quita después.
-pub fn aparato(omac: u8, activo: bool, mac: &[u8; 6]) -> Vec<u8> {
+pub fn aparato(omac: u8, radio: u8, activo: bool, mac: &[u8; 6]) -> Vec<u8> {
     let mut e = Escritor::nuevo();
-    e.u8(omac).u8(0).le16(0);
+    e.u8(omac).u8(radio).le16(0);
     e.tlv(0, |e| {
         e.u8(u8::from(activo)).u8(omac).bytes(mac);
     });
@@ -79,6 +80,8 @@ pub struct Bss {
     pub indice: u8,
     /// El número de la MAC propia.
     pub omac: u8,
+    /// La radio del chip que lo lleva.
+    pub radio: u8,
     /// Con varios enlaces: el índice del principal y el número de este.
     pub multi: Option<(u8, u8)>,
     pub eht: bool,
@@ -125,7 +128,7 @@ pub fn bss(b: &Bss) -> Vec<u8> {
         _ => 0,
     };
     e.tlv(0, |e| {
-        e.u8(u8::from(b.activo)).u8(b.omac).u8(b.omac).u8(0);
+        e.u8(u8::from(b.activo)).u8(b.omac).u8(b.omac).u8(b.radio);
         e.le32(b.conexion).u8(u8::from(!b.conectado)).u8(wmm).bytes(&b.bssid);
         e.le16(b.fila).le16(b.intervalo).u8(b.dtim).u8(modos);
         e.le16(b.fila).le16(if b.banda == Banda::G2 { 1 } else { 3 });
@@ -343,7 +346,7 @@ pub fn estacion(o: &Otra<'_>) -> Vec<u8> {
             // Relleno de paquete de 16 µs.
             e.bytes(&p).u8(2);
             let de = |i: usize| le16(h, i).unwrap_or(0xffff);
-            let ancho_160 = matches!(enl.ancho, Ancho::M160 | Ancho::M80Mas80);
+            let ancho_160 = matches!(enl.ancho, Ancho::M160 | Ancho::M80Mas80 | Ancho::M320);
             let mas_80_80 = h.get(6).is_some_and(|b| b & 0x10 != 0);
             e.le16(de(17));
             e.le16(if ancho_160 { de(21) } else { 0 });
@@ -374,7 +377,8 @@ pub fn estacion(o: &Otra<'_>) -> Vec<u8> {
             Ancho::M20SinHt | Ancho::M20 => 0,
             Ancho::M40 => 1,
             Ancho::M80 => 2,
-            _ => 3,
+            Ancho::M320 => 4,
+            Ancho::M160 | Ancho::M80Mas80 => 3,
         };
         ancho | enl.flujos.min(7) << 4
     } else {
@@ -514,6 +518,16 @@ pub fn cancelar_busqueda(secuencia: u8, bss: u8) -> Vec<u8> {
     e.u8(secuencia).u8(bss).ceros(2);
     e.tlv(2, |e| {
         e.u8(0).ceros(3);
+    });
+    e.fin()
+}
+
+/// Reparte las dos radios del MT7927 por banda.
+pub fn dos_radios() -> Vec<u8> {
+    let mut e = Escritor::nuevo();
+    e.ceros(4);
+    e.tlv(0, |e| {
+        e.u8(1).u8(0).ceros(2);
     });
     e.fin()
 }

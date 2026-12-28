@@ -58,7 +58,7 @@ impl<T: Transporte> Chip<T> {
         // Los enlaces de una conexión de varios comparten la MAC propia 0.
         let omac = if mld.is_some() { 0 } else { indice as u8 };
         if self.siete {
-            self.w7_aparato(omac, true, &mac)?;
+            self.w7_aparato(omac, 0, true, &mac)?;
         } else {
             self.uni(id::UNI_APARATO, &ordenes::aparato(omac, true, &mac))?;
         }
@@ -79,6 +79,7 @@ impl<T: Transporte> Chip<T> {
             tim: [0; 251],
             wep: false,
             omac,
+            radio: 0,
             mld: mld.map(|m| m.0),
             enlace_id,
         });
@@ -106,6 +107,11 @@ impl<T: Transporte> Chip<T> {
         self.esperan.retain(|e| e.0 != enlace.id);
         if let Some(v) = self.vifs[n].as_mut() {
             v.contexto = contexto;
+        }
+        if let Some(c) = self.canal_de(n)
+            && self.siete
+        {
+            self.w7_radio_de(n, c.banda)?;
         }
         Ok(n)
     }
@@ -366,7 +372,7 @@ impl<T: Transporte> Chip<T> {
 
     fn quitar_vif(&mut self, indice: usize) -> Result<(), Fallo> {
         let Some(v) = self.vifs.get(indice).and_then(Option::as_ref) else { return Ok(()) };
-        let (id_servicio, modo, mac, bss, omac) = (v.id, v.modo, v.mac, v.bss, v.omac);
+        let (id_servicio, modo, mac, bss, omac, radio) = (v.id, v.modo, v.mac, v.bss, v.omac, v.radio);
         while let Some(n) = self.pares.iter().position(|p| p.bss == indice) {
             if let Err(f) = self.soltar_estacion(n) {
                 self.diario.avisar(format!("quitar una estación: {}", f));
@@ -385,7 +391,7 @@ impl<T: Transporte> Chip<T> {
         }
         if self.siete {
             self.w7_bss_suelto(indice, false)?;
-            self.w7_aparato(omac, false, &mac)?;
+            self.w7_aparato(omac, radio, false, &mac)?;
             self.vifs[indice] = None;
             return Ok(());
         }
@@ -407,11 +413,18 @@ impl<T: Transporte> Chip<T> {
     fn aplicar_canal(&mut self, indice: usize) -> Result<(), Fallo> {
         let Some(canal) = self.canal_de(indice) else { return Ok(()) };
         let flujos = self.flujos;
+        let mudada = self.siete && self.w7_radio_de(indice, canal.banda)?;
         let Some(v) = self.vifs.get(indice).and_then(Option::as_ref) else { return Ok(()) };
         if v.modo == Modo::Monitor {
-            self.uni(id::UNI_FISGON, &ordenes::fisgon_en(&canal, true))?;
+            let mut cuerpo = ordenes::fisgon_en(&canal, true);
+            if let Some(radio) = cuerpo.first_mut() {
+                *radio = v.radio;
+            }
+            self.uni(id::UNI_FISGON, &cuerpo)?;
         } else if v.bss {
-            if self.siete {
+            if mudada {
+                self.w7_poner_bss(indice, true)?;
+            } else if self.siete {
                 self.w7_canal(indice, &canal)?;
             } else {
                 self.uni(id::UNI_BSS, &ordenes::bss_canal(indice as u8, &canal, flujos))?;

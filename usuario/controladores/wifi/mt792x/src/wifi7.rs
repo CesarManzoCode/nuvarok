@@ -85,6 +85,7 @@ impl<T: Transporte> Chip<T> {
         let cuerpo = w7::bss(&w7::Bss {
             indice: indice as u8,
             omac: v.omac,
+            radio: v.radio,
             multi: self.multi_de(indice),
             eht,
             // El de estación nunca se desactiva; el del punto de acceso, sí.
@@ -126,10 +127,11 @@ impl<T: Transporte> Chip<T> {
     pub fn w7_bss_suelto(&mut self, indice: usize, activo: bool) -> Result<(), Fallo> {
         let Some(v) = self.vifs.get(indice).and_then(Option::as_ref) else { return Ok(()) };
         let punto = v.modo == Modo::PuntoAcceso;
-        let (mac, propia, omac) = (v.mac, v.mld.unwrap_or(v.mac), v.omac);
+        let (mac, propia, omac, radio) = (v.mac, v.mld.unwrap_or(v.mac), v.omac, v.radio);
         let cuerpo = w7::bss(&w7::Bss {
             indice: indice as u8,
             omac,
+            radio,
             multi: self.multi_de(indice),
             eht: false,
             activo,
@@ -252,7 +254,13 @@ impl<T: Transporte> Chip<T> {
 
     /// Una tanda de búsqueda; no se espera el acuse, solo el aviso de que terminó.
     pub fn w7_buscar(&mut self, b: &ordenes::Busqueda<'_>) -> Result<(), Fallo> {
-        self.mcu.mandar(&mut self.t, Orden::Uni(id::BUSQUEDA), &w7::buscar(b))
+        let mut cuerpo = w7::buscar(b);
+        // El bit alto de la secuencia dice la radio de la interfaz.
+        let radio = self.vifs.get(usize::from(b.bss)).and_then(Option::as_ref).map_or(0, |v| v.radio);
+        if let Some(s) = cuerpo.first_mut() {
+            *s |= radio << 7;
+        }
+        self.mcu.mandar(&mut self.t, Orden::Uni(id::BUSQUEDA), &cuerpo)
     }
 
     pub fn w7_cancelar_busqueda(&mut self, secuencia: u8, bss: u8) -> Result<(), Fallo> {
@@ -288,8 +296,33 @@ impl<T: Transporte> Chip<T> {
     }
 
     /// La orden de quitar la MAC propia, tras el BSS.
-    pub fn w7_aparato(&mut self, omac: u8, activo: bool, mac: &[u8; 6]) -> Result<(), Fallo> {
-        self.uni(id::APARATO, &w7::aparato(omac, activo, mac))
+    pub fn w7_aparato(&mut self, omac: u8, radio: u8, activo: bool, mac: &[u8; 6]) -> Result<(), Fallo> {
+        self.uni(id::APARATO, &w7::aparato(omac, radio, activo, mac))
+    }
+
+    /// El MT7927 reparte sus dos radios por banda (MBMC).
+    pub fn w7_dos_radios(&mut self) -> Result<(), Fallo> {
+        self.uni(id::DOS_RADIOS, &w7::dos_radios())
+    }
+
+    /// En el MT7927 la interfaz se muda a la radio de la banda de su canal: hay
+    /// que quitar su MAC propia de una y ponerla en la otra. Dice si se mudó.
+    pub fn w7_radio_de(&mut self, indice: usize, banda: Banda) -> Result<bool, Fallo> {
+        if self.t.chip().0 != 0x7927 {
+            return Ok(false);
+        }
+        let radio = u8::from(banda != Banda::G2);
+        let Some(v) = self.vifs.get(indice).and_then(Option::as_ref) else { return Ok(false) };
+        if v.radio == radio {
+            return Ok(false);
+        }
+        let (omac, antes, mac) = (v.omac, v.radio, v.mac);
+        self.w7_aparato(omac, antes, false, &mac)?;
+        self.w7_aparato(omac, radio, true, &mac)?;
+        if let Some(v) = self.vifs.get_mut(indice).and_then(Option::as_mut) {
+            v.radio = radio;
+        }
+        Ok(true)
     }
 
     /// La fila de la propia interfaz y la baja de una estación.
@@ -309,12 +342,5 @@ impl<T: Transporte> Chip<T> {
 
     pub fn w7_efuse(&mut self) -> Result<(), Fallo> {
         self.mcu.pedir(&mut self.t, Orden::Uni(id::EFUSE), &w7::efuse(), mediatek_wifi::mcu::PLAZO_ARRANQUE).map(|_| ())
-    }
-
-    pub fn w7_fisgon(&mut self, activar: bool, canal: Option<&Canal>) -> Result<(), Fallo> {
-        match canal {
-            Some(c) => self.uni(id::FISGON, &ordenes::fisgon_en(c, true)),
-            None => self.uni(id::FISGON, &ordenes::fisgon(activar)),
-        }
     }
 }

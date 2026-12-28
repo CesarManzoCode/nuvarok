@@ -18,7 +18,7 @@ use mediatek_wifi::mcu::{Generacion, Mcu, Orden, PLAZO, PLAZO_ARRANQUE, leer_eve
 use mediatek_wifi::registros::{esperar, hubo};
 use mediatek_wifi::{aire, bytes, trama};
 
-use crate::bus::Transporte;
+use crate::bus::{Transporte, es_siete};
 use crate::ordenes::{self, id};
 use crate::regs;
 
@@ -48,6 +48,7 @@ fn firmware_de(chip: u16) -> Option<(&'static str, &'static str)> {
         0x7922 => ("mediatek/WIFI_MT7922_patch_mcu_1_1_hdr.bin", "mediatek/WIFI_RAM_CODE_MT7922_1.bin"),
         0x7902 => ("mediatek/WIFI_MT7902_patch_mcu_1_1_hdr.bin", "mediatek/WIFI_RAM_CODE_MT7902_1.bin"),
         0x7925 => ("mediatek/mt7925/WIFI_MT7925_PATCH_MCU_1_1_hdr.bin", "mediatek/mt7925/WIFI_RAM_CODE_MT7925_1_1.bin"),
+        0x7927 => ("mediatek/mt7927/WIFI_MT6639_PATCH_MCU_2_1_hdr.bin", "mediatek/mt7927/WIFI_RAM_CODE_MT6639_2_1.bin"),
         _ => return None,
     })
 }
@@ -69,6 +70,8 @@ pub struct Vif {
     pub tim: [u8; 251],
     /// El número con que la conoce el chip como MAC propia.
     pub omac: u8,
+    /// La radio del chip que la lleva: en el MT7927, 1 en 5 y 6 GHz.
+    pub radio: u8,
     /// La dirección del MLD, si es un enlace de una conexión de varios, y su número.
     pub mld: Option<Mac>,
     pub enlace_id: u8,
@@ -169,7 +172,7 @@ pub struct Chip<T: Transporte> {
 
 impl<T: Transporte> Chip<T> {
     pub fn nuevo(t: T, avisos: Avisos, diario: Diario, firmware: Firmware) -> Chip<T> {
-        let siete = t.chip().0 == 0x7925;
+        let siete = es_siete(t.chip().0);
         Chip {
             t,
             siete,
@@ -233,7 +236,7 @@ impl<T: Transporte> Chip<T> {
         let (chip, rev) = self.t.chip();
         let trozo = self.t.trozo();
         let Some((parche, ram)) = firmware_de(chip) else {
-            return Err(Fallo::no_soportado(&format!("el MediaTek {:04x} (no es un MT7902, MT7920, MT7921, MT7922 ni MT7925)", chip)));
+            return Err(Fallo::no_soportado(&format!("el MediaTek {:04x} (no es un MT7902, MT7920, MT7921, MT7922, MT7925 ni MT7927)", chip)));
         };
         self.t.preparar().map_err(|f| f.en("preparar el chip"))?;
         self.mcu.reiniciar();
@@ -257,6 +260,9 @@ impl<T: Transporte> Chip<T> {
         }
         .map_err(|f| f.en("cargar la calibración del chip"))?;
         if self.siete { self.w7_iniciar_mac(FILA_RESERVADA + 1)? } else { self.iniciar_mac()? }
+        if chip == 0x7927 {
+            self.w7_dos_radios().map_err(|f| f.en("repartir las dos radios"))?;
+        }
         Ok(())
     }
 
@@ -314,7 +320,7 @@ impl<T: Transporte> Chip<T> {
         if self.mac == [0; 6] || trama::es_grupo(&self.mac) {
             return Err(Fallo::protocolo("el firmware no dio una dirección MAC válida"));
         }
-        self.ancho160 = matches!(self.t.chip().0, 0x7922 | 0x7925);
+        self.ancho160 = matches!(self.t.chip().0, 0x7922 | 0x7925 | 0x7927);
         Ok(())
     }
 
@@ -428,7 +434,7 @@ impl<T: Transporte> Chip<T> {
             vht,
             he: Some(aire::He { banda, flujos, ancho160 }.armar()),
             he_6ghz: (banda == Banda::G6).then(aire::he_6ghz),
-            eht: self.siete.then(|| aire::Eht { banda, flujos, ancho160, ancho320: false }.armar()),
+            eht: self.siete.then(|| aire::Eht { banda, flujos, ancho160, ancho320: self.t.chip().0 == 0x7927 }.armar()),
         }
     }
 
