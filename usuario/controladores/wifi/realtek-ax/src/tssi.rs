@@ -48,7 +48,7 @@ fn capacidad(fabrica: &Fabrica, base: usize, direccion: usize) -> u8 {
     direccion.checked_sub(base).and_then(|i| fabrica.capacidades.get(i)).copied().unwrap_or(0xff)
 }
 
-fn filas_de_deriva(mapa: u32, bytes: &[u8]) -> [[[i8; PUNTOS]; 4]; 16] {
+pub(crate) fn filas_de_deriva(mapa: u32, bytes: &[u8]) -> [[[i8; PUNTOS]; 4]; 16] {
     let mut deriva = [[[0i8; PUNTOS]; 4]; 16];
     let mut filas = bytes.chunks_exact(PUNTOS);
     for (tipo, destino) in (0..TIPOS).zip(deriva.iter_mut()) {
@@ -151,7 +151,7 @@ impl Datos {
 }
 
 /// El grupo de canal del ajuste de CCK.
-fn grupo_cck(canal: u8) -> usize {
+pub(crate) fn grupo_cck(canal: u8) -> usize {
     match canal {
         3..=5 => 1,
         6..=8 => 2,
@@ -164,7 +164,7 @@ fn grupo_cck(canal: u8) -> usize {
 
 /// El grupo de canal del ajuste de OFDM; entre dos grupos se promedia, y por
 /// eso se devuelven los dos (iguales si el canal cae en uno).
-fn grupos_ofdm(canal: u8) -> (usize, usize) {
+pub(crate) fn grupos_ofdm(canal: u8) -> (usize, usize) {
     let de = |primero: u8, base: usize| {
         // Cada ocho canales, cinco del grupo y tres a mitad de camino.
         let i = canal - primero;
@@ -187,7 +187,7 @@ fn grupos_ofdm(canal: u8) -> (usize, usize) {
 
 /// Los grupos del ajuste de OFDM en 6 GHz: cada 32 canales, cuatro grupos de
 /// ocho.
-fn grupos_ofdm_6(canal: u8) -> (usize, usize) {
+pub(crate) fn grupos_ofdm_6(canal: u8) -> (usize, usize) {
     let i = usize::from(canal.saturating_sub(1));
     let (bloque, dentro) = (i / 32, i % 32);
     let g = bloque * 4 + dentro / 8;

@@ -662,6 +662,15 @@ impl Bus {
     /// Atiende un aviso: cada bloque son uno o más paquetes con su descriptor de
     /// recepción delante. Contesta `true` si algún canal de envío pudo quedar
     /// con lugar.
+    /// Recoge a mano lo que haya llegado, para las órdenes cuya contestación
+    /// se espera antes de seguir (solo PCIe, que es por donde van los BE).
+    pub fn recibir(&mut self, bloques: &mut Vec<Vec<u8>>, entregas: &mut Vec<Entrega>) -> Result<(), Fallo> {
+        match self {
+            Bus::Pcie(p) => p.recoger(bloques, entregas),
+            Bus::Usb(_) => Err(Fallo::no_soportado("esperar una contestación del firmware por USB")),
+        }
+    }
+
     pub fn atender(
         &mut self,
         numero: u32,

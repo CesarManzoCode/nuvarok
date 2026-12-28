@@ -45,6 +45,9 @@ pub struct Imagen {
     pub cabecera: Vec<u8>,
     pub secciones: Vec<Seccion>,
     pub version: String,
+    /// La misma versión como número comparable: un byte por cada parte, la
+    /// mayor arriba.
+    pub numero: u32,
     /// Bytes de cada parte en la que se mandan las secciones.
     pub parte: usize,
 }
@@ -175,7 +178,7 @@ fn imagen_v1(datos: Vec<u8>) -> Result<Imagen, Fallo> {
         b.copy_from_slice(&quedan.to_le_bytes());
     }
     let version = version_de(w1, w5 & 0xffff, w4);
-    Ok(Imagen { datos, cabecera, secciones, version, parte })
+    Ok(Imagen { datos, cabecera, secciones, version, numero: w1.swap_bytes(), parte })
 }
 
 /// Lee la cabecera de versión 0 (la de los chips AX) y sus secciones.
@@ -209,7 +212,7 @@ fn imagen(mut datos: Vec<u8>) -> Result<Imagen, Fallo> {
         b.copy_from_slice(&anunciado.to_le_bytes());
     }
     datos.shrink_to_fit();
-    Ok(Imagen { datos, cabecera, secciones, version, parte: PARTE_AX })
+    Ok(Imagen { datos, cabecera, secciones, version, numero: w1.swap_bytes(), parte: PARTE_AX })
 }
 
 /// Largo de las firmas en el formato de «reserva de claves»: una cabecera, una
