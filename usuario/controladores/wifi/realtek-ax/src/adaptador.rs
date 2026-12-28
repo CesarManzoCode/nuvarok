@@ -74,7 +74,7 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
     if chip == Chip::R8922d {
         return Err(Fallo::nuevo(
             Causa::NoSoportado,
-            format!("{}: el aparato se reconoce, pero no hay firmware publicado para este chip", par.nombre),
+            format!("{}: el aparato se reconoce, pero el controlador de este chip no está escrito", par.nombre),
         ));
     }
     let archivo = pedir_firmware(&archivos, par)?;
