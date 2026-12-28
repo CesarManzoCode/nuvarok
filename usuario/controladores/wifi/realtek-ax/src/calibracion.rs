@@ -20,6 +20,7 @@ use crate::iqk_8852bt;
 use crate::ordenes::Ordenes;
 use crate::sintonia::Sintonia;
 use crate::transporte::Bus;
+use crate::tssi;
 
 /// Espera a que un registro de la radio cumpla `listo`; los fallos de lectura
 /// cortan la espera.
@@ -278,7 +279,7 @@ pub fn al_encender(r: &mut Regs<Bus>, chip: Chip, rfe: u8) -> Result<(), Fallo> 
 }
 
 /// Las que se repiten en cada canal: la continua de recepción y, en el 8852B y
-/// el 8852BT, la de fase y cuadratura. El envío queda detenido mientras duran.
+/// el 8852BT, la de fase y cuadratura y el lazo de potencia (`lazo`). El envío queda detenido mientras duran.
 /// Con `completa` en falso (mientras se recorren canales) solo la primera.
 pub fn en_el_canal(
     r: &mut Regs<Bus>,
@@ -286,6 +287,7 @@ pub fn en_el_canal(
     ordenes: &mut Ordenes,
     s: &Sintonia,
     rfe: u8,
+    lazo: Option<&tssi::Datos>,
     completa: bool,
 ) -> Result<(), Fallo> {
     let activas = r.l16(0xc348);
@@ -302,6 +304,10 @@ pub fn en_el_canal(
             Chip::R8852bt => iqk_8852bt::calibrar(r, s.cinco, s.ancho, rfe),
             _ => Ok(()),
         };
+    }
+    // El lazo de potencia se prepara en cada canal, también al recorrerlos.
+    if let Some(datos) = lazo.filter(|_| resultado.is_ok()) {
+        resultado = tssi::poner_canal(r, chip, datos, s, completa);
     }
     let vuelta = ordenes.colas_de_envio(r, chip, activas);
     resultado.and(vuelta)

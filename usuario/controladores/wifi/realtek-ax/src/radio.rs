@@ -22,6 +22,7 @@ use crate::capacidades::{self, Cadenas};
 use crate::chip::{Chip, Parametros};
 use crate::conexion::{Conexion, Medio};
 use crate::potencia::{self, Pedido, Tablas};
+use crate::tssi;
 use crate::efuse::Fabrica;
 use crate::envio;
 use crate::mac::FILTRO_RECEPCION;
@@ -59,6 +60,8 @@ pub struct Radio {
     recorriendo: bool,
     sin_calibrar: bool,
     tablas: Tablas,
+    /// Lo del lazo de potencia, en los chips que lo tienen escrito.
+    lazo: Option<tssi::Datos>,
     /// El país y sus canales como los dio el servicio.
     pais: [u8; 2],
     permitidos: Vec<CanalPermitido>,
@@ -86,7 +89,9 @@ impl Radio {
         diario: Vec<String>,
     ) -> Radio {
         let tablas = Tablas::nuevas(&archivo, fabrica.rfe);
+        let lazo = tssi::Datos::nuevos(par.chip, &archivo, &fabrica, par.phycap_dir);
         Radio {
+            lazo,
             tablas,
             pais: *b"00",
             permitidos: Vec::new(),
@@ -173,7 +178,7 @@ impl Radio {
             chip,
         };
         potencia::poner(r, &self.tablas, &s, &pedido)?;
-        calibracion::en_el_canal(r, chip, &mut ordenes, &s, self.fabrica.rfe, true).con("calibrar el canal")?;
+        calibracion::en_el_canal(r, chip, &mut ordenes, &s, self.fabrica.rfe, self.lazo.as_ref(), true).con("calibrar el canal")?;
         aplicar_filtro(r, &self.filtro, None, false)?;
         r.bus.escuchar().con("empezar a recibir")?;
         Ok(Encendido { ordenes, sintonizador })
@@ -220,7 +225,7 @@ impl Radio {
             return Ok(());
         };
         self.sin_calibrar = self.recorriendo;
-        calibracion::en_el_canal(&mut self.regs, self.par.chip, &mut e.ordenes, &s, self.fabrica.rfe, !self.sin_calibrar)
+        calibracion::en_el_canal(&mut self.regs, self.par.chip, &mut e.ordenes, &s, self.fabrica.rfe, self.lazo.as_ref(), !self.sin_calibrar)
             .con("calibrar el canal")?;
         Ok(())
     }
@@ -235,7 +240,7 @@ impl Radio {
             return Ok(());
         };
         self.sin_calibrar = false;
-        calibracion::en_el_canal(&mut self.regs, self.par.chip, &mut e.ordenes, &s, self.fabrica.rfe, true).con("calibrar el canal")
+        calibracion::en_el_canal(&mut self.regs, self.par.chip, &mut e.ordenes, &s, self.fabrica.rfe, self.lazo.as_ref(), true).con("calibrar el canal")
     }
 
     /// Recalcula las potencias del canal puesto; apagada no hay nada que hacer.

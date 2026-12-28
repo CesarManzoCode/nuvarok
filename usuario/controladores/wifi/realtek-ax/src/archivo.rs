@@ -223,6 +223,11 @@ impl Archivo {
         })
     }
 
+    /// El primer elemento de número `id`, con su cabecera.
+    pub fn con_cabecera(&self, id: u32) -> Option<(u32, &[u8], &[u8])> {
+        self.elementos().find(|e| e.0 == id)
+    }
+
     /// El contenido del primer elemento de número `id`.
     pub fn elemento(&self, id: u32) -> Option<&[u8]> {
         self.elementos().find(|e| e.0 == id).map(|e| e.2)

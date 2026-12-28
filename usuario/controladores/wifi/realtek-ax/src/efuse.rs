@@ -23,6 +23,11 @@ pub struct Fabrica {
     /// 2,4 GHz, los tres tramos de 5 GHz y los ocho de 6 (solo el 8852C; en
     /// los demás van sin escribir).
     pub ganancia_rx: [u8; 13],
+    /// Por cadena, el ajuste de fábrica del lazo de potencia: 6 grupos de CCK,
+    /// 5 de OFDM de 2,4 GHz y 14 de 5 GHz.
+    pub tssi: [[u8; 25]; 2],
+    /// La temperatura a la que se calibró cada cadena (`0xff` sin escribir).
+    pub termica: [u8; 2],
     /// La zona de capacidades de la memoria física, desde `phycap_dir`.
     pub capacidades: Vec<u8>,
 }
@@ -129,6 +134,13 @@ pub fn leer(r: &mut Regs<Bus>, par: &Parametros, corte: u8) -> Result<Fabrica, F
             _ => 0xff,
         };
     }
+    let mut tssi = [[0u8; 25]; 2];
+    for (filas, base) in tssi.iter_mut().zip([0x210, 0x23a]) {
+        // Entre el OFDM de 2,4 GHz y el de 5 hay siete bytes sin uso.
+        for (i, v) in filas.iter_mut().enumerate() {
+            *v = byte(base + i + if i < 11 { 0 } else { 7 });
+        }
+    }
     let mut mac = [0u8; 6];
     for (i, b) in mac.iter_mut().enumerate() {
         *b = byte(donde_mac + i);
@@ -140,6 +152,8 @@ pub fn leer(r: &mut Regs<Bus>, par: &Parametros, corte: u8) -> Result<Fabrica, F
         pais: [byte(0x2cb), byte(0x2cc)],
         arranque_seguro: arranque != [0xff, 0xff],
         ganancia_rx,
+        tssi,
+        termica: [byte(0x2d0), byte(0x2d1)],
         capacidades,
     })
 }
