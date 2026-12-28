@@ -52,8 +52,6 @@ puede dañar altavoces u oídos.
 Chips sin controlador (`codec_i2c` y `codec_soundwire` contestan `NoSoportado`):
 - AW88261 y AW88395: solo se describen por árbol de dispositivos, no por ACPI.
 - CS42L43B.
-- CS35L41: se reconoce y no se enciende, porque faltan los datos del elevador de
-  tensión de la placa, que están en sus propiedades ACPI.
 - MAX98357A y MAX98360A no tienen registros: no hay nada que manejar aquí; su
   pata de encendido queda como la deja el firmware.
 
