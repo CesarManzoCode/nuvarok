@@ -15,7 +15,7 @@ Los motores de gráficos, cómputo y copias de las AMD que no son Renoir, Lucien
 de Vega 10 a Navi 48. Los de esas cuatro siguen siendo los de [video-gpu](video-gpu.md). Parte de
 [ctl-video-amdgpu](ctl-video-amdgpu.md). Investigación: [I-123](../investigacion/externa/I-123.md).
 
-**Escrito el 2026-12-27, sin compilar ni probar en ninguna máquina.**
+**Escrito entre el 2026-12-26 y el 2026-12-28, sin compilar ni probar en ninguna máquina.**
 
 ## Qué hace y qué promete
 
@@ -33,7 +33,7 @@ Una pieza por bloque con tablas por generación; ninguna copia por chip.
 | `gfx`, `dorados`, `limpio` | RLC, CP (F32 y RS64), valores dorados y estado limpio |
 | `colas`, `mes` | descriptores de cola (MQD/HQD) y el planificador de RDNA 3 y 4 |
 | `sdma`, `paquetes` | motor de copias 4 a 7 y los paquetes que cambian de RDNA en adelante |
-| `tarjeta` | encender una tarjeta que se quedó sin corriente, BACO y modo 1 |
+| `tarjeta` | encender una tarjeta que nadie encendió o que se quedó sin corriente, y reiniciarla entera |
 | `generacion` | `General`: contesta lo que las piezas compartidas preguntan (`gpu::generacion::Generacion`) |
 | `conjunto`, `motores` | `Conjunto`, los motores en marcha; `Motores`, estos o los de Renoir con los mismos pedidos |
 
@@ -41,17 +41,22 @@ La GART, los espacios de clientes, los anillos, los sucesos y el IH son los de [
 `Generacion` lo que cambia, y con `Renoir` hacen lo de siempre.
 
 ### Arranque
-`Conjunto::iniciar` corre etapas; cada una dice de cuáles depende y guarda su resultado. Interrupciones, energía (en las
-integradas), PSP, microcódigo, ASD, energía (en las tarjetas, cuya SMU recibe entonces su microcódigo), reparto, GFXHUB, RLC,
+`Conjunto::avanzar` hace una parte cada vez, y ninguna espera más que a un motor; `Conjunto::arrancar`, todas seguidas. Cada etapa dice
+de cuáles depende y guarda su resultado. Van en este orden: interrupciones, energía (en las integradas), PSP, microcódigo, ASD, energía (en las tarjetas, cuya SMU recibe entonces su microcódigo), reparto, GFXHUB, RLC,
 MES (RDNA 3 y 4), cómputo, gráficos y copias. Un motor que no arranca deja su anillo en `None` y su trabajo va por el procesador.
 - **GCN 5:** el PSP pone cada pieza en su procesador. **RDNA:** las deja en su memoria y el RLC las reparte solo.
 - **Phoenix, Hawk Point, Strix y Krackan:** la IMU enciende el motor por orden de la SMU.
 - El GFXHUB no se programa en RDNA 3 y 4 hasta terminado el reparto: antes no contesta.
 
 ### Cuándo arrancan
-El microcódigo está en el paquete con todos los controladores, que se abre después que la pantalla. `arranque_general` lo pide sin
-esperar; si aún no se puede leer, la imagen sigue y `vigilar` lo intenta cada vez. Al quedar en marcha se emite `Recuperado`, y con
-él cambian las capacidades. Se intenta una sola vez: un fallo queda en el informe.
+Sin detener al servicio: un hilo espera a que se abra el paquete del microcódigo, lo lee y avisa; con ese aviso el servicio hace una
+parte del arranque y pide la siguiente (`AVISO_PASO`), y entre una y otra atiende lo demás. Al quedar en marcha se emite `Recuperado`,
+y con él cambian las capacidades. Se intenta una sola vez: un fallo queda en el informe. Si la máquina se duerme a medias, al
+despertar empieza otra vez con lo ya leído.
+
+### Tarjetas que nadie encendió
+La segunda tarjeta de la máquina puede llegar sin iniciar: lo dice el marcador 7 del BIOS o la memoria sin tamaño. Se corre la orden de
+encendido de su BIOS antes de leer nada más.
 
 ### Microcódigo
 `microcodigo::archivos` dice qué archivos necesita cada chip y cuáles son opcionales; los patrones están en `main.rs`. Entran 332
@@ -59,8 +64,21 @@ archivos y 13,8 MB comprimidos en total; 1,1 MB son los de Renoir y Cezanne, que
 chip usa entre 146 y 762 KiB. No están ahí los del video (VCN), la pantalla (DMCUB) ni las tarjetas de solo cálculo.
 
 ### Cuelgues
-Un paso por llamada: matar los trabajos en los sombreadores; reiniciar el motor (CP y tuberías, o el SDMA); en las integradas, modo 2
-y arranque entero; retirar el motor. Nunca se hacen solos el modo 1 ni BACO: apagan la pantalla.
+Un paso por llamada: matar los trabajos en los sombreadores; reiniciar el motor (CP y tuberías, o el SDMA; en RDNA 4, solo la cola o
+su tubería, si el microcódigo sabe); en las integradas, modo 2 y arranque entero; retirar el motor. Cuando un motor se retira en una
+tarjeta, el módulo la reinicia entera, como mucho una vez cada 10 minutos y nunca si la imagen solo la sabe encender el firmware.
+- **Reinicio entero** (`tarjeta::reiniciar`, también por `ControladorVideo::reiniciar`): BACO en Vega 10 y 12 si el BIOS y el fusible
+  lo permiten; modo 1 por el PSP 9 y 11; modo 1 por la SMU en 13.0.0, 13.0.7, 13.0.10, 14.0.2 y 14.0.3. El núcleo guarda y repone la
+  configuración PCI alrededor (`AparatoReinicioPropio`). Después la enciende su BIOS, vuelve la pantalla y los motores arrancan por
+  partes; los espacios de clientes, los códecs y las imágenes en la memoria de video se pierden.
+
+### Copias
+Donde hay dos instancias del SDMA, el servicio copia en la primera y los clientes en la segunda; si la segunda no arranca, todos van
+por la primera. Se decide en el primer arranque.
+
+### Registros que guarda el RLC
+En Raven 2 y Vega 12 el manejador le escribe al RLC la lista de registros que guarda y repone (`microcodigo::lista_rlc`); en las demás
+la carga el PSP o el propio RLC.
 
 ### Dormir y despertar
 `suspender` saca las colas, detiene los procesadores, devuelve la TMR, cierra el PSP y permite GFXOFF en las integradas; `reanudar`
@@ -84,15 +102,10 @@ Textos, plazos y versiones nuevas en las tablas, con su fuente en I-123.
 - `tablas.rs`, `dorados.rs` y `limpio.rs` salieron por guion de las cabeceras de AMD: no se retocan a mano.
 
 ### Lo que falta
-- **BACO** solo en Vega 10 y 12, y nada lo llama. En Vega 20, Navi y siguientes pide la tabla de energía de la SMU: contesta «no soportado».
-- **Modo 1:** solo por el PSP 3.1 y 11, y sin la vuelta: el núcleo no deja reponer los BAR. En los demás PSP lo hace la SMU: contesta «no soportado».
-- **RDNA 4 no reinicia solo su motor gráfico:** si matar los trabajos no basta, el motor se retira.
-- **Tarjetas:** los motores trabajan con los relojes de arranque; subirlos es de `smu/`.
-- **Una tarjeta sin ninguna salida encendida por el firmware no entra,** ni para dibujar. El servicio elegiría como principal una
-  gráfica sin imagen antes que la del firmware; primero tiene que dejar de hacerlo.
-- **Triángulos y clientes en RDNA:** no se ofrecen; van las copias, los rellenos y la composición. En GCN 5 sí se ofrecen.
-- Solo trabaja la primera instancia del SDMA. Sin guardar y reponer registros (SRM) en Raven 2 y Vega 12, sin LBPW y sin compuertas
-  de reloj finas. Las cachés del SDMA 5.2 a 7 van con la política de siempre: solo afecta la velocidad.
+- **Reinicio entero** en Vega 20 y Navi 1x por BACO (lo hace la SMU con su mensaje, y no está cotejado el ciclo entero): van por
+  modo 1. En Navi 2x el modo 1 va por el PSP, no por el mensaje de la SMU. Las demás contestan «no soportado».
+- La tercera y la cuarta instancia del SDMA de Navi 21 y 22 quedan detenidas.
+- Sin LBPW y sin compuertas de reloj finas. Las cachés del SDMA 5.2 a 7 van con la política de siempre: solo afecta la velocidad.
 - El reparto de unidades de Vega 20 no está publicado: el informe no cuenta sus unidades.
 - No se le pregunta al PSP 14 cuánta memoria aparta su firmware: se dejan 64 MiB. Tampoco se hace el entrenamiento de memoria en frío.
 - Un defecto de Navi 1x al vaciar la TLB mientras copia el SDMA no tiene su rodeo.

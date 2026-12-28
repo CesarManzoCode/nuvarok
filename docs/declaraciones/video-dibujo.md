@@ -3,7 +3,7 @@ id: video-dibujo
 tipo: declaracion
 capa: pieza
 codigo: usuario/controladores/video/amdgpu/src/gfx/v9/dibujo
-depende_de: [controlador, ctl-video-amdgpu, video-gpu]
+depende_de: [controlador, ctl-video-amdgpu, video-gpu, video-motores]
 decisiones: [D-011, D-017, D-021, D-029, D-031, D-035, D-045, D-052]
 errores: [E-205, E-206]
 zonas_protegidas:
@@ -31,7 +31,7 @@ Triángulos con sombreadores y trabajos de clientes dentro del servicio
 Vive en modo usuario ([D-021](../decisiones/D-021.md),
 [D-031](../decisiones/D-031.md)), en Rust y sin código de Linux
 ([D-011](../decisiones/D-011.md), [D-029](../decisiones/D-029.md)).
-Investigación: [I-054](../investigacion/externa/I-054.md).
+Investigación: [I-054](../investigacion/externa/I-054.md) y, para RDNA, [I-123](../investigacion/externa/I-123.md).
 
 ## Qué hace y qué promete
 
@@ -66,9 +66,27 @@ Investigación: [I-054](../investigacion/externa/I-054.md).
   alcanza toda la memoria de la gráfica.
 - **Lo que pide al motor** está en el rasgo `Grafica`, que cumple `motor::motores::Motores`: anillos, espacios, los fallos de memoria
   de un VMID, recuperar un motor y `forma`.
-- **Qué gráficas:** toda la GFX9. `Forma` (motores de sombreado y tuberías) ajusta en `estado` el recorrido de casillas y el corte de los
-  grupos; en Renoir y Cezanne da las mismas palabras de siempre. En RDNA, `forma` es `None` y `nuevo` falla con «no soportado».
-  Escrito el 2026-12-27, sin compilar ni probar.
+- **Qué gráficas:** de Vega a RDNA 4. `Forma` dice qué depende del chip: en GFX9, motores de sombreado y tuberías (en Renoir y Cezanne
+  da las mismas palabras de siempre); en RDNA, `Forma::rdna`. Lo de fuera de Renoir está escrito el 2026-12-27 y el 2026-12-28, sin
+  compilar ni probar.
+
+### RDNA (`rdna/`)
+El cuadro, las tablas y los trabajos son los mismos. `estado`, `recursos`, `sombreadores` y `revisor` preguntan por `Forma::rdna` y, si
+está, siguen por aquí:
+- `tablas`: por generación, el estado limpio, dónde está cada registro y qué puede escribir un cliente. Sale de un guion.
+- `estado`, `recursos`: los registros de cada dibujo y los descriptores.
+- `programas`: los incluidos y los de las pruebas, ensamblados para RDNA 1, 2, 3 y 4.
+- `Medidas` (motores de sombreado, salidas de color, tuberías y CU del arreglo que menos tiene) las lee `motor::gfx::medidas` al
+  repartirse el motor. Sin la tabla de unidades del chip no hay dibujo, y se dice.
+- **Anillos:** desde RDNA 3 los atributos de los vértices pasan por memoria, y en RDNA 4 también las posiciones y las primitivas. Cada
+  cliente y el servicio tienen los suyos (de 0,75 a 10,5 MiB); el cliente los ve en `LUGAR_ANILLOS`.
+
+Contrato de los sombreadores propios en RDNA, además de la tabla en `s[0:1]`:
+- **Vértices:** geometría nueva (NGG) de paso directo en ondas de 32, hasta 32 vértices por onda. La tabla llega en `s[8:9]`, los datos del grupo en `s2` y `s3`,
+  el desplazamiento del anillo de atributos en `s5` (RDNA 3 y 4) y el número de vértice en `v5` (`v3` en RDNA 4). En RDNA 1 y 2 pide su
+  sitio con `GS_ALLOC_REQ`; en RDNA 3 y 4 no. Desde RDNA 3 los atributos se escriben por el descriptor de `0x10` de la tabla.
+- **Píxeles:** ondas de 64, con la máscara de primitiva en `s2`. **Cómputo:** de 64, o de 32 si lo pide el despacho.
+- En RDNA 1 una textura tiene que llevar el paso que sale de su ancho redondeado a 64 píxeles.
 
 ## Se toca libremente
 
@@ -100,12 +118,16 @@ Investigación: [I-054](../investigacion/externa/I-054.md).
 - La profundidad no puede ser lineal: va en casillas de 64 KiB alineadas a 64 KiB.
 - El destino y las texturas llevan un paso múltiplo de 256 bytes.
 
+### Lo que falta
+- En RDNA 4 con el procesador de órdenes de versión 2680 o posterior Mesa pone además el plazo del resumen de profundidad: no se pone.
+- En RDNA, cachés de compresión de color (DCC) y de profundidad (HTILE): apagadas, como en GFX9.
+
 ## Pruebas
 
 `dibujo::probar` corre en la gráfica y devuelve una línea por prueba: triángulo con
 regla de bordes y recorte, color interpolado, textura bilineal, textura con alfa,
 las cuatro mezclas, profundidad dentro de un cuadro y entre cuadros, 14 órdenes
-privilegiadas rechazadas, un cliente que dibuja con sus sombreadores, uno de
+privilegiadas rechazadas (en RDNA con sus listas), un cliente que dibuja con sus sombreadores, uno de
 cómputo (en los dos anillos), uno de copias, y uno que toca memoria ajena: falla con
 su informe, la memoria queda intacta y su vecino sigue. Ninguna cuelga un motor a
 propósito: la recuperación de un cuelgue no tiene prueba.

@@ -54,11 +54,13 @@ otra gráfica AMD, por `arranque_general`, que la reconoce por la versión de su
   tomar entera, queda la señal del firmware, y el informe dice por qué. Si tampoco hay señal, o el chip no tiene motor de
   pantalla, entra sin conectores: sirve para trabajar y no para mostrar.
 - **Motores:** arrancan en cuanto se puede leer su microcódigo ([video-motores](video-motores.md)). Con ellos, el 2D va por la
-  gráfica; en Vega y Raven, también el dibujo. Mientras tanto, o si fallan, el 2D va por el procesador.
+  gráfica, y también el dibujo y los trabajos de clientes. Mientras tanto, o si fallan, el 2D va por el procesador.
 - **Avisos de la pantalla** (blanqueo, monitor que se enchufa o que llama): los trae el anillo de interrupciones de los
   motores, así que empiezan cuando ellos terminan de arrancar; entonces se dice una vez que miren los conectores. Sin motores, el servicio
   tiene que preguntar.
 - **Energía:** ver «Energía».
+- **Reinicio entero de una tarjeta**, a pedido o cuando un motor ya no vuelve: ver [video-motores](video-motores.md). Antes se sueltan el
+  ventilador, el JPEG y el video.
 - **Desconexión:** una tarjeta que se lee todo unos se da por `ausente`.
 - **Dormir:** al volver, si la memoria de video no se conservó, una tarjeta sin iniciar se enciende con la orden de su BIOS,
   cada salida se enciende de cero con lo que mostraba y los motores arrancan otra vez.
@@ -183,8 +185,7 @@ Textos, plazos, y agregar versiones de bloques.
 - La mudanza al módulo (2026-12-25), las demás AMD y el JPEG (2026-12-26), la energía y el video
   comprimido (2026-12-27) y la pantalla de todas (2026-12-28) no se han compilado ni probado.
 - **En toda gráfica que no sea Renoir, Lucienne, Cezanne o Barceló:**
-  - Triángulos y órdenes de clientes en RDNA: `motores` vacío y contestan que no están. Lo demás de los motores, en
-    [video-motores](video-motores.md). Escritos el 2026-12-27, sin compilar ni probar.
+  - De los motores y el dibujo: lo que dicen [video-motores](video-motores.md) y [video-dibujo](video-dibujo.md).
   - DCN 2.0.1, 2.0.3, 3.1.3 y 4.2, el BIOS por la tabla VFCT y la tabla de descubrimiento en memoria del sistema: no arranca y sigue la imagen básica.
 - De la pantalla: lo que dice «Lo que falta» de [video-pantalla](video-pantalla.md).
 - **Energía:**
