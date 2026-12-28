@@ -219,6 +219,8 @@ pub struct Energia {
     si: Option<(si::Datos, u8)>,
     enlace: Option<pcie::Enlace>,
     aspm: Option<aspm::Aspm>,
+    /// Si el ahorro de los bloques de dibujo está puesto.
+    ahorro_de_dibujo: bool,
     /// El enlace como estaba al abrir, para las tablas del SMC.
     enlace_al_abrir: Pcie,
     /// Los registros, para la guardia del ventilador.
@@ -342,6 +344,7 @@ impl Energia {
             kv,
             enlace,
             aspm,
+            ahorro_de_dibujo: false,
             enlace_al_abrir: Pcie { generacion, lineas },
             mmio: Rc::clone(mmio),
             perfil: Perfil::Automatico,
@@ -510,6 +513,19 @@ impl Energia {
         if let Some(a) = &self.aspm {
             a.poner(self.perfil != Perfil::Rendimiento, mmio);
         }
+        if !ocupada {
+            self.poner_ahorro_de_dibujo(mmio)?;
+        }
+        Ok(())
+    }
+
+    /// Con un perfil pedido, ahorro y automático cortan el reloj de los bloques
+    /// de dibujo parados; rendimiento no. Se cambia con el motor sin trabajo.
+    fn poner_ahorro_de_dibujo(&mut self, mmio: &Mmio) -> Result<(), Fallo> {
+        let quiere = self.perfil != Perfil::Rendimiento;
+        if quiere != self.ahorro_de_dibujo && compuertas::graficos(self.chip, mmio, quiere)? {
+            self.ahorro_de_dibujo = quiere;
+        }
         Ok(())
     }
 
@@ -608,6 +624,13 @@ impl Energia {
             // Sin temperatura, o con los relojes fallando, lo lleva el chip.
             _ => self.soltar_ventilador(),
         }
+        // Lo que quedó pendiente por haber trabajo al poner el perfil.
+        if self.pedido && !ocupada {
+            if let Err(f) = self.poner_ahorro_de_dibujo(mmio) {
+                avisos.push(format!("FALLO compuertas de dibujo: {f}"));
+                self.ahorro_de_dibujo = self.perfil != Perfil::Rendimiento;
+            }
+        }
         avisos
     }
 
@@ -629,6 +652,7 @@ impl Energia {
     pub fn reanudar(&mut self, mmio: &Mmio, ordenes: &mut Ordenes, aparato: &Aparato) -> Vec<String> {
         let mut notas = Vec::new();
         compuertas::encender(self.chip, mmio);
+        self.ahorro_de_dibujo = false;
         if let Some(v) = self.ventilador.as_mut() {
             v.olvidar();
         }

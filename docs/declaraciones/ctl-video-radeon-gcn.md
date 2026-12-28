@@ -174,6 +174,10 @@ Oland, Hainan), Sea Islands (Bonaire, Hawaii, Kaveri, Kabini, Mullins), Volcanic
   la dejan dormir, rendimiento la mantiene despierta.
 - **Compuertas de reloj**: controlador de memoria (tarjetas), HDP y motores de copia; no
   en Topaz ni Vega M. UVD y VCE ponen las suyas.
+- **Compuertas de dibujo** en Southern y Sea Islands: el grano medio (MGCG) y el sueño de
+  la memoria del procesador de órdenes, como de fábrica en Linux, desde que se pide
+  ahorro o automático; rendimiento lo quita. Se cambia con el RLC parado un instante y
+  solo sin trabajo en marcha (si lo hay, al quedar libre).
 
 ## Órdenes de los programas
 `Capacidades::arquitectura` es `gfx6`, `gfx7` o `gfx8`.
@@ -223,6 +227,8 @@ Cada punto contesta `NoSoportado` (o no se anuncia en `Capacidades`).
   - Kaveri, Kabini y Mullins: sin sueño profundo ni niveles de SAMU y ACP; el puente
     norte no sigue el número de pantallas ni el uso de video (la memoria se mira solo al
     abrir) y no hay estado propio de batería.
+  - Compuertas: Volcanic Islands sin las de dibujo; sin grano grueso (CGCG, que Linux no
+    enciende en estos chips) ni corte de energía de bloques.
   - Enlace PCIe: sin CLKREQ (el corte del reloj de referencia) ni los subestados de L1;
     Tonga, Fiji y Topaz sin programar ASPM; la anchura solo se cambia en Southern Islands.
   - En Southern Islands y en las integradas los topes de potencia y corriente se informan y
