@@ -457,9 +457,16 @@ pub fn levantar(base: &Base, archivos: &archivos::Cliente, para: Para) -> Maquin
     if montado
         && para != Para::Prueba
         && let Some(b) = &base.buses
-        && let Err(t) = dar_almacen_periferico(b, archivos)
+        && let Err(t) = dar_almacen_buses(b, "periferico", archivos)
     {
         avisos.push(format!("darle a los periféricos dónde guardar lo negado: {}", t));
+    }
+    if montado
+        && para != Para::Prueba
+        && let Some(b) = &base.buses
+        && let Err(t) = dar_almacen_buses(b, "thunderbolt", archivos)
+    {
+        avisos.push(format!("darle a Thunderbolt dónde guardar lo aprobado: {}", t));
     }
     let mut m = Maquina {
         grupo: None,
@@ -546,12 +553,12 @@ fn dar_puerta_isp(video: &video::cliente::Cliente, camara: &Canal) -> Result<(),
     camara::Cliente::nuevo(Canal::desde_manija(camara)).encargar_puerta_isp(de_camara).map_err(|f| format!("camara: {}", f.texto))
 }
 
-/// Le dice a la familia `periferico` de `buses` dónde guardar lo que se niega,
-/// sin esperar respuesta.
-fn dar_almacen_periferico(buses: &Canal, archivos: &archivos::Cliente) -> Result<(), String> {
+/// Le dice a una familia de `buses` dónde guardar lo suyo, sin esperar
+/// respuesta.
+fn dar_almacen_buses(buses: &Canal, familia: &str, archivos: &archivos::Cliente) -> Result<(), String> {
     // Las respuestas de las veces anteriores.
     while buses.leer().is_ok() {}
-    let pedido = buses::protocolo::sin_esperar(buses::protocolo::operacion::ALMACEN, "periferico");
+    let pedido = buses::protocolo::sin_esperar(buses::protocolo::operacion::ALMACEN, familia);
     buses
         .escribir_moviendo(&pedido, alloc::vec![conexion_archivos(archivos)?.en_manija()])
         .map_err(|e| format!("CanalEscribir: {} ({:?})", e.error.nombre(), e.error))
