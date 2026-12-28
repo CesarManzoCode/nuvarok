@@ -36,6 +36,12 @@ la norma del país (8822B y 8822C), tasas de respuesta y máscara de tasas segú
 de cada estación y, en el 8822C, la cadena por la que sale un solo flujo. Al recorrer
 canales la ganancia inicial se pone en la de mayor alcance.
 
+Energía: conectado, ahorro LPS; encendida pero sin ningún canal puesto (sin conexión ni
+búsqueda, red propia o monitor) durante 3 segundos, el chip se apaga entero y vuelve a
+encenderse solo, con la interfaz, el filtro y las antenas como estaban, en cuanto algo lo
+necesite. Por PCIe se mira el interruptor de radio del equipo (`W_DISABLE#`, GPIO 9) y se
+avisa al servicio cuando cambia; por USB y SDIO no hay interruptor.
+
 Reparto fijo de antena con Bluetooth en 8822B, 8822C, 8821C, 8723D, 8703B y 8821A. Para
 el 8812A el fabricante no trae tabla de reparto: en las placas que declaran Bluetooth solo
 se dan las prioridades a sus respuestas y balizas.
@@ -53,8 +59,9 @@ placa mal leída se cargan ganancias de otra.
 - Formación de haces.
 - La convivencia con Bluetooth no sigue lo que el Bluetooth esté haciendo: el reparto es
   fijo.
-- Fijar la potencia a mano, escaneo por el chip, apagado IPS automático e interruptor de
-  radio.
+- Fijar la potencia a mano y escaneo por el chip.
+- El interruptor de radio se lee como en los Realtek PCIe anteriores y posteriores a
+  estos; en estos chips no está comprobado con hardware.
 
 ## Se toca libremente
 Todo.
