@@ -87,13 +87,11 @@ const PLAZO_ESPERA: u32 = 0x0140_0200;
 const DESPERTAR: (u32, u32, u32) = (0x6_8e04, 0x8001_0000, 0x1_0000);
 const AVISO_DE_VALLA: u32 = 0x3fbc;
 
-const ESCRIBIR: u32 = 0;
 /// El segundo paquete con que se descarta lo pendiente.
 const CLASE_1: u32 = 1;
 const ESPERAR_IB: u32 = 2;
 const ESPERAR: u32 = 3;
 const ESPERAR_VALLA: u32 = 4;
-const NADA: u32 = 6;
 const AVISAR: u32 = 7;
 const IGUAL: u32 = 3;
 
