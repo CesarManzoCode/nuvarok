@@ -82,8 +82,8 @@ impl Sfc {
         op: &Operacion2d,
         bufers: &BTreeMap<u32, Guardado>,
     ) -> Result<(), Fallo> {
-        let gen = mesa.chip.graficos;
-        if gen >= 1255 {
+        let version = mesa.chip.graficos;
+        if version >= 1255 {
             return Err(Fallo::no_soportado("convertir video a RGB desde DG2"));
         }
         let buscar = |id: u32| {
@@ -144,14 +144,14 @@ impl Sfc {
         let ief = mesa.asegurar(&mut self.lineas_ief, (u64::from(hh) * 16).next_multiple_of(4096))?;
 
         let mut l = Lote::default();
-        let o = l.orden(VEBOX_STATE, if gen < 1100 { 16 } else { 19 });
+        let o = l.orden(VEBOX_STATE, if version < 1100 { 16 } else { 19 });
         // Con IECP global (lo pide la salida al SFC) y sin estadísticas de
         // codificación; en gen 9, además, en una sola rodaja.
-        o[1] = 1 << 2 | 1 << 17 | if gen < 1100 { 1 << 14 } else { 0 };
+        o[1] = 1 << 2 | 1 << 17 | if version < 1100 { 1 << 14 } else { 0 };
         for i in 0..5 {
             direccion(o, 2 + 2 * i, tablas + i as u64 * TABLA);
         }
-        if gen >= 1100 {
+        if version >= 1100 {
             // Sin subir ni bajar la crominancia en la VEBOX.
             o[18] = 1 << 10 | 1 << 11;
         }
@@ -160,13 +160,13 @@ impl Sfc {
 
         let factor = |de: u32, a: u32| {
             let a = u64::from(a);
-            if gen >= 1200 {
+            if version >= 1200 {
                 ((((u64::from(de) << 19) + a / 2) / a) as u32) << 5
             } else {
                 (((u64::from(de) << 17) + a / 2) / a) as u32
             }
         };
-        let o = l.orden(SFC_STATE, if gen >= 1200 { 50 } else { 34 });
+        let o = l.orden(SFC_STATE, if version >= 1200 { 50 } else { 34 });
         // Desde la VEBOX, 4:2:0, en columnas de 4×8.
         o[1] = 1 | 1 << 4;
         o[2] = (ancho - 1) | (alto - 1) << 16;

@@ -51,7 +51,7 @@ const fn vdenc(codigo: u32, a: u32, b: u32) -> u32 {
 
 pub(crate) struct Codificador {
     /// La versión de los motores y dónde empiezan los registros del VDBOX.
-    gen: u32,
+    version: u32,
     registros: u32,
     ancho: u32,
     alto: u32,
@@ -74,7 +74,7 @@ pub(crate) struct Codificador {
 
 /// Lo de un cuadro que comparten las órdenes.
 struct Cuadro {
-    gen: u32,
+    version: u32,
     /// El tamaño del video, sin redondear a macrobloques.
     ancho: u32,
     tipo: usize,
@@ -125,11 +125,11 @@ fn a_un_cuarto(mbs_ancho: u32, mbs_alto: u32) -> Forma {
 }
 
 impl Codificador {
-    pub fn nuevo(gen: u32, registros: u32, ancho: u32, alto: u32, tasa: Option<Tasa>) -> Codificador {
+    pub fn nuevo(version: u32, registros: u32, ancho: u32, alto: u32, tasa: Option<Tasa>) -> Codificador {
         // Por debajo de 10 y por encima de 51 los umbrales no alcanzan.
         let control = Control::nuevo(tasa, u64::from(ancho) * u64::from(alto), (10, 51));
         Codificador {
-            gen,
+            version,
             registros,
             ancho,
             alto,
@@ -189,7 +189,7 @@ impl Codificador {
 
         let qp = self.control.qp(clave);
         let cuadro = Cuadro {
-            gen: self.gen,
+            version: self.version,
             ancho: self.ancho,
             tipo,
             qp,
@@ -205,7 +205,7 @@ impl Codificador {
 
         let mut l = Lote::default();
         mfx::despertar_pozo(&mut l, mesa.chip, true);
-        if self.gen >= 1200 {
+        if self.version >= 1200 {
             // `VDENC_CONTROL_STATE`: pone en marcha la tubería de VDEnc.
             l.orden(vdenc(1, 0, 0xb), 2)[1] = 1 << 1;
         }
@@ -292,8 +292,8 @@ fn superficie_de(l: &mut Lote, orden: u32, palabra_1: u32, f: &Forma) {
 
 /// Las tres de VDEnc (`cual`: 1 el origen, 2 la referencia, 3 la reducida).
 /// Desde gen 11 el formato va un bit más abajo y la reducida admite dos.
-fn superficie_vdenc(l: &mut Lote, gen: u32, cual: u32, f: &Forma) {
-    if gen < 1100 {
+fn superficie_vdenc(l: &mut Lote, version: u32, cual: u32, f: &Forma) {
+    if version < 1100 {
         return superficie_de(l, vdenc(1, 0, cual), 0, f);
     }
     let o = l.orden(vdenc(1, 0, cual), if cual == 3 { 10 } else { 6 });
@@ -315,13 +315,13 @@ fn preparar_mfx(l: &mut Lote, c: &Cuadro, filas: u64, flujo: u64, largo_flujo: u
     let o = l.orden(mfx(0, 0, 0), 5);
     // Formato largo, VDEnc, sale filtrado, con copia reducida y estadísticas,
     // codificando H.264. El bit 29 solo está en gen 9.
-    o[1] = u32::from(c.gen < 1100) << 29 | 1 << 17 | 1 << 13 | 1 << 9 | 1 << 7 | 1 << 6 | 1 << 4 | mfx::AVC;
+    o[1] = u32::from(c.version < 1100) << 29 | 1 << 17 | 1 << 13 | 1 << 9 | 1 << 7 | 1 << 6 | 1 << 4 | mfx::AVC;
     l.palabra(mfx::MFX_WAIT);
     superficie_de(l, mfx(0, 0, 1), 0, &c.origen.1);
     superficie_de(l, mfx(0, 0, 1), 4, &c.origen.1);
     superficie_de(l, mfx(0, 0, 1), 5, &c.reducido.1);
 
-    let o = l.orden(mfx(0, 0, 2), if c.gen < 1100 { 65 } else { 68 });
+    let o = l.orden(mfx(0, 0, 2), if c.version < 1100 { 65 } else { 68 });
     direccion(o, 4, c.reconstruido);
     direccion(o, 7, c.origen.0);
     direccion(o, 10, pak);
@@ -345,21 +345,21 @@ fn preparar_vdenc(l: &mut Lote, c: &Cuadro, filas: u64) {
     let [_, _, _, fila, _, estadisticas] = sitios(c.mbs.0, filas);
     // `VDENC_PIPE_MODE_SELECT`: H.264 con estadísticas y la TLB adelantada.
     let modo = 1 << 7 | 1 << 5 | 2;
-    if c.gen >= 1200 {
+    if c.version >= 1200 {
         let o = l.orden(vdenc(1, 0, 0), 6);
         o[1] = modo | 1 << 17 | 1 << 21 | 2 << 23;
         // Lo que se lee por adelantado de las referencias y del origen.
         o[2] = 1 << 1 | 1 << 3 | 3 << 8 | 11 << 16 | 2 << 20;
         o[3] = 1 | 1 << 1 | 3 << 8 | 7 << 24;
     } else {
-        l.orden(vdenc(1, 0, 0), 2)[1] = modo | u32::from(c.gen >= 1100) << 17;
+        l.orden(vdenc(1, 0, 0), 2)[1] = modo | u32::from(c.version >= 1100) << 17;
     }
-    superficie_vdenc(l, c.gen, 1, &c.origen.1);
-    superficie_vdenc(l, c.gen, 2, &c.origen.1);
-    superficie_vdenc(l, c.gen, 3, &c.reducido.1);
+    superficie_vdenc(l, c.version, 1, &c.origen.1);
+    superficie_vdenc(l, c.version, 2, &c.origen.1);
+    superficie_vdenc(l, c.version, 3, &c.reducido.1);
 
     // `VDENC_PIPE_BUF_ADDR_STATE`: crece en cada generación por el final.
-    let largo = match c.gen {
+    let largo = match c.version {
         ..1100 => 37,
         ..1200 => 62,
         _ => 71,
@@ -416,7 +416,7 @@ fn estados_de_imagen(l: &mut Lote, c: &Cuadro) {
     let inter = |m: usize, maximo: u8| if c.tipo == P { modo(m, maximo) } else { 0 };
     let o = l.orden(vdenc(1, 0, 5), 35);
     // Desde gen 11 el PAK recibe la orden extendida.
-    o[1] = u32::from(c.gen >= 1100) << 6;
+    o[1] = u32::from(c.version >= 1100) << 6;
     // Ajuste de la medida intra, particiones y comprobación de salto.
     o[4] = 1 << 17 | 2 << 22 | 0x70 << 24;
     // Precarga, sin partición 8×8 de la transformada.
@@ -437,7 +437,7 @@ fn estados_de_imagen(l: &mut Lote, c: &Cuadro) {
     o[27] = 0x2000 | vertical << 16;
     o[33] = 0x33 | 0x0a << 8 | 0x0f << 24;
     // En gen 9, que mande el QP de la imagen.
-    o[34] = u32::from(c.gen < 1100) << 14;
+    o[34] = u32::from(c.version < 1100) << 14;
     o[3] = mbw << 16;
     if c.tipo == P {
         o[2] = 0x20 << 16;
@@ -524,21 +524,21 @@ fn insertar(l: &mut Lote, que: &cabeceras::Escrito, como: Insercion) {
 /// Los pesos, el recorrido de VDEnc y el vaciado de la tubería.
 fn terminar_porcion(l: &mut Lote, c: &Cuadro) {
     // Gen 11 lleva además los pesos de HEVC y VP9, a cero en H.264.
-    let o = l.orden(vdenc(1, 0, 8), if (1100..1200).contains(&c.gen) { 5 } else { 3 });
+    let o = l.orden(vdenc(1, 0, 8), if (1100..1200).contains(&c.version) { 5 } else { 3 });
     o[1] = 1 << 16 | 1;
     o[2] = 1;
     // `VDENC_WALKER_STATE`: hasta la última fila de macrobloques.
-    let largo = match c.gen {
+    let largo = match c.version {
         ..1100 => 4,
         ..1200 => 10,
         _ => 27,
     };
     let o = l.orden(vdenc(1, 0, 7), largo);
     o[2] = c.mbs.1;
-    if c.gen >= 1100 {
+    if c.version >= 1100 {
         o[5] = c.ancho - 1;
     }
-    if c.gen >= 1200 {
+    if c.version >= 1200 {
         o[14] = 0x3f40_0000;
         o[16] = 0x003f_3f3f;
     }
