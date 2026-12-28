@@ -38,7 +38,8 @@ claves CCMP y WEP en el chip (TKIP lo hace el servicio), baliza y TIM del punto
 de acceso, cambio de canal anunciado, filtro y monitor, tecla de radio, reinicio
 tras fallos, suspender y reanudar y desconexión en caliente.
 
-- Capa G: calibra (oscilador, señal) y regula la potencia por software.
+- Capa G: calibra (oscilador, señal), regula la potencia por software y mide
+  el ruido de fondo. En las capas G y LP la antena de envío se puede elegir.
 - Capa LP: calibra los filtros de la radio y la compensación I/Q en recepción;
   potencia fija.
 - Capa LCN: calibra envío y recepción y regula la potencia con el detector o por
@@ -133,14 +134,16 @@ De la capa LCN:
 - Las calibraciones por programa y 5 GHz.
 
 De la capa G:
-- Control de potencia por hardware (se usa el de software).
-- Mitigación de interferencias (queda apagada).
-- Medida de ruido: las tramas llegan sin ella.
-- Elegir la antena de envío (va automática).
+- Control de potencia por hardware (se usa el de software). `b43` lo trae
+  apagado de fábrica y sin probar.
+- Mitigación de interferencias: `b43` tiene sus secuencias pero nunca las
+  enciende, y no se conoce con qué criterio hacerlo.
 
 De todas:
 - Los chips integrados (BCM4328, 5354) con sus particularidades de energía.
-- Ahorro de energía del chip: queda despierto; `ahorro` contesta que no.
+- Ahorro de energía del chip: queda despierto; `ahorro` contesta que no. `b43`
+  también lo fuerza despierto: falta una secuencia conocida para dormirlo y
+  despertarlo a tiempo.
 - Dos canales o dos interfaces a la vez, envío fuera de canal y buscar en el
   aparato (el servicio busca cambiando de canal).
 - Fragmentar al enviar: `fijar_umbrales` contesta que no.
