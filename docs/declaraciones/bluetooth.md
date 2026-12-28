@@ -3,7 +3,7 @@ id: bluetooth
 tipo: declaracion
 capa: pieza
 codigo: usuario/bluetooth
-depende_de: [comun, biblioteca, administrador, controlador, catalogo, archivos, bluetooth-pila, cripto, puente-bluetooth, hid, red, sonido]
+depende_de: [comun, biblioteca, administrador, controlador, catalogo, archivos-cliente, bluetooth-pila, cripto, puente-bluetooth, hid, red, sonido]
 decisiones: [D-011, D-021, D-029, D-033, D-061]
 errores: [E-430]
 zonas_protegidas:
@@ -83,6 +83,15 @@ conjunto. El flujo se arma al empezar a sonar o grabar y se suelta tras 2 s sin
 uso. Las difusiones se manejan con `bluetooth difusiones` y
 `bluetooth difusion …`.
 
+**El disco, fuera del hilo del servicio** (2026-12-28, escrito, sin compilar ni probar;
+[E-430](../errores/E-430.md)): el PAN puede servir una carpeta de red. Los vínculos y lo de
+los perfiles los lee y escribe `bluetooth-disco`; `ALMACEN` se contesta al llegar lo leído,
+y emparejar, confiar y olvidar esperan hasta entonces. Si un vínculo no se pudo guardar, se
+avisa a los suscritos. Antes de dormir se espera 1 s a lo pendiente. Cada trabajo y cada
+recepción de `objetos` tiene su hilo: la respuesta OBEX sale cuando el disco acaba, así que
+el otro aparato espera su turno; lo que pueda juntarse está limitado a 64 KiB por sesión, y
+mientras se espera al disco no corre el plazo del otro.
+
 ## Cómo se agrega un perfil
 
 1. Un archivo en `usuario/bluetooth/src/perfiles/` que implemente `Perfil`.
@@ -132,9 +141,6 @@ y sus archivos de firmware en `modulo!`. No toca el servicio.
 
 ## Lo que falta
 
-- Los vínculos y OBEX aún llaman a `archivos` en el hilo del servicio; con una carpeta de
-  red servida por el PAN pueden esperarse uno al otro ([E-430](../errores/E-430.md)). Con la
-  corrección: leer y escribir por `Aparte` ([archivos-cliente](archivos-cliente.md)).
 | Falta | Lo que contesta el código |
 |---|---|
 | Varios adaptadores a la vez | usa el primero |

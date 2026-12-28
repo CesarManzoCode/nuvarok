@@ -17,7 +17,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use administrador::Cliente as Administrador;
-use archivos_cliente::{Aparte, Cliente as Archivos};
+use archivos_cliente::{Anotado, Aparte, Cliente as Archivos};
 use biblioteca as nv;
 use comun::archivos::ErrorArchivos;
 use controlador::cargador::Modulos;
@@ -62,9 +62,9 @@ pub trait Guardado: Send {
     fn leer(&mut self) -> Result<Option<String>, Fallo>;
     /// Lleva las llaves: solo lo debe leer el administrador del equipo.
     fn guardar(&mut self, texto: &str) -> Result<(), Fallo>;
-    /// Llama a `f` cuando lo mandado a guardar esté en su sitio.
-    fn despues(&mut self, f: Box<dyn FnOnce() + Send>) {
-        f();
+    /// Llama a `f` cuando lo mandado a guardar esté hecho, con lo que falló.
+    fn despues(&mut self, f: Box<dyn FnOnce(Option<String>) + Send>) {
+        f(None);
     }
     /// Espera, con plazo, a que no quede nada por escribir.
     fn terminar(&mut self) {}
@@ -102,8 +102,8 @@ fn escribir_en_disco(a: &Archivos, texto: &str) -> Result<(), Fallo> {
 /// Thunderbolt, y este hilo es el que los conecta.
 struct EnDisco {
     disco: Aparte,
-    /// Hay algo mandado a escribir que aún no se ha contestado.
-    escribio: bool,
+    /// Las escrituras mandadas y sin contestar.
+    pendiente: Option<Anotado>,
 }
 
 impl Guardado for EnDisco {
@@ -114,20 +114,20 @@ impl Guardado for EnDisco {
 
     fn guardar(&mut self, texto: &str) -> Result<(), Fallo> {
         let texto = String::from(texto);
+        let anotado = self.pendiente.get_or_insert_with(Anotado::default).clone();
         self.disco.hacer(move |a| {
             if let Err(f) = escribir_en_disco(a, &texto) {
                 eprintln!("thunderbolt: no se guardó lo decidido: {}", f);
+                anotado.anotar(format!("{}", f));
             }
         });
-        self.escribio = true;
         Ok(())
     }
 
-    fn despues(&mut self, f: Box<dyn FnOnce() + Send>) {
-        if core::mem::take(&mut self.escribio) {
-            self.disco.hacer(move |_| f());
-        } else {
-            f();
+    fn despues(&mut self, f: Box<dyn FnOnce(Option<String>) + Send>) {
+        match self.pendiente.take() {
+            Some(anotado) => self.disco.hacer(move |_| f(anotado.tomar())),
+            None => f(None),
         }
     }
 
@@ -701,7 +701,7 @@ impl Familia {
             Ok(disco)
         });
         match hecho {
-            Ok(disco) => self.por_estrenar = Some(Box::new(EnDisco { disco, escribio: false })),
+            Ok(disco) => self.por_estrenar = Some(Box::new(EnDisco { disco, pendiente: None })),
             Err(e) => eprintln!("thunderbolt: sin hilo para guardar lo decidido: {} ({:?})", e.nombre(), e),
         }
     }
@@ -924,13 +924,16 @@ impl Familia {
                 }
                 // Solo se espera por lo que escriba esta orden.
                 if let Some(g) = &mut self.guardado {
-                    g.despues(Box::new(|| {}));
+                    g.despues(Box::new(|_| {}));
                 }
                 let r = self.orden(&linea);
                 self.novedades();
                 let texto = r.unwrap_or_else(|t| t);
                 match &mut self.guardado {
-                    Some(g) => g.despues(Box::new(move || responder.dar(&texto))),
+                    Some(g) => g.despues(Box::new(move |fallo| match fallo {
+                        None => responder.dar(&texto),
+                        Some(t) => responder.fallar(Error::Hardware, &format!("{texto}\nno se guardó: {t}")),
+                    })),
                     None => responder.dar(&texto),
                 }
             }

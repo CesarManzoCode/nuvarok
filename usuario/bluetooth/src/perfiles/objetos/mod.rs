@@ -5,6 +5,7 @@
 //! `archivos` de quien lo pidió.
 
 mod cliente;
+mod disco;
 mod obex;
 mod servidor;
 mod xml;
@@ -15,7 +16,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use archivos::Cliente as Archivos;
+use archivos_cliente::Cliente as Archivos;
 use biblioteca::Canal;
 use biblioteca::canal::ManijaRecibida;
 use biblioteca::interfaz::TipoObjeto;
@@ -24,6 +25,7 @@ use bluetooth_pila::datos::{Direccion, Lector, Uuid};
 use bluetooth_pila::sdp::{ATRIBUTO_CLASES, ATRIBUTO_NOMBRE, ATRIBUTO_PERFILES, Elemento, Registro, UUID_L2CAP};
 
 use self::cliente::{Servicio, Tarea, Trabajo};
+use self::disco::{Buzon, Encargo, Informe, Receptor, Vista};
 use self::servidor::{CANAL_ARCHIVOS, CANAL_ENVIO, Recepcion, Sesion};
 use super::registros;
 use crate::objetos::{Estado, PERFIL, op};
@@ -60,8 +62,12 @@ fn canal_recibido(manijas: Vec<ManijaRecibida>) -> Result<Canal, String> {
 pub struct Objetos {
     /// Canal de RFCOMM de cada servicio de cada aparato.
     canales: BTreeMap<(Direccion, u16), u8>,
-    trabajos: BTreeMap<Direccion, Trabajo>,
-    recepciones: BTreeMap<Direccion, Recepcion>,
+    trabajos: BTreeMap<Direccion, Encargo>,
+    recepciones: BTreeMap<Direccion, Receptor>,
+    /// Por donde informan los hilos del disco.
+    buzon: Option<Buzon>,
+    /// El último número dado a un trabajo, una recepción o una sesión.
+    numero: u64,
 }
 
 fn registros_propios() -> [Registro; 3] {
@@ -106,7 +112,10 @@ impl Objetos {
             return Err(String::from("ya hay un trabajo en curso con ese aparato"));
         }
         let archivos = Archivos::nuevo(canal_recibido(manijas)?);
-        self.trabajos.insert(d, Trabajo::nuevo(tarea, archivos, ctx.ahora)?);
+        let trabajo = Trabajo::nuevo(tarea)?;
+        self.numero += 1;
+        let encargo = Encargo::nuevo(tarea.servicio(), trabajo, archivos, self.numero, ctx.ahora)?;
+        self.trabajos.insert(d, encargo);
         ctx.pila.conectar(d, ctx.ahora);
         self.abrir(ctx, d);
         // Sin emparejar, nadie pregunta por sus servicios: se pregunta aquí.
@@ -118,7 +127,7 @@ impl Objetos {
 
     fn estado(&self, d: Direccion) -> Estado {
         if let Some(r) = self.recepciones.get(&d) {
-            return Estado { ocupado: true, texto: r.texto() };
+            return Estado { ocupado: !r.fallida, texto: r.texto.clone() };
         }
         match self.trabajos.get(&d) {
             Some(t) => Estado { ocupado: !t.terminado, texto: t.texto.clone() },
@@ -132,6 +141,63 @@ impl Objetos {
             ctx.pila.rfcomm_cerrar(d, dlci, ctx.ahora);
         }
         r.cerrar_todo();
+    }
+
+    fn fallar(&mut self, ctx: &mut Contexto, d: Direccion, texto: &str) {
+        if let (Some(t), Some(b)) = (self.trabajos.get_mut(&d), &self.buzon) {
+            t.fallar(ctx, b, d, texto);
+        }
+    }
+
+    /// Lo que un hilo del disco terminó de hacer.
+    fn informado(&mut self, ctx: &mut Contexto, i: Informe) {
+        let d = i.de;
+        if let Some(t) = self.trabajos.get_mut(&d).filter(|t| t.numero == i.numero) {
+            t.en_vuelo = t.en_vuelo.saturating_sub(1);
+            t.bytes = t.bytes.saturating_sub(i.bytes);
+            t.plazo = ctx.ahora.saturating_add(cliente::PLAZO);
+            t.texto = i.texto;
+            if t.terminado {
+                return;
+            }
+            let mut fallo = None;
+            if let Some(dlci) = t.dlci {
+                fallo = i.paquetes.iter().try_for_each(|p| ctx.pila.rfcomm_enviar(d, dlci, p, ctx.ahora)).err();
+            }
+            if let Some(f) = fallo {
+                self.fallar(ctx, d, f);
+            } else if i.terminado {
+                t.terminado = true;
+                if let Some(dlci) = t.dlci {
+                    ctx.pila.rfcomm_cerrar(d, dlci, ctx.ahora);
+                }
+            }
+            return;
+        }
+        let Some(r) = self.recepciones.get_mut(&d) else { return };
+        if r.numero == i.numero {
+            // La carpeta no sirve.
+            if let Some(t) = i.fallo {
+                r.fallida = true;
+                r.texto = t;
+                for &dlci in r.sesiones.keys() {
+                    ctx.pila.rfcomm_cerrar(d, dlci, ctx.ahora);
+                }
+                r.cerrar_todo();
+            }
+            return;
+        }
+        let Some((&dlci, v)) = r.sesiones.iter_mut().find(|(_, v)| v.numero == i.numero) else { return };
+        v.en_vuelo = v.en_vuelo.saturating_sub(1);
+        v.bytes = v.bytes.saturating_sub(i.bytes);
+        v.plazo = i.a_medias.then(|| ctx.ahora.saturating_add(servidor::PLAZO));
+        r.texto = i.texto;
+        let enviado = i.paquetes.iter().try_for_each(|p| ctx.pila.rfcomm_enviar(d, dlci, p, ctx.ahora));
+        if let Some(t) = i.fallo.or_else(|| enviado.err().map(String::from)) {
+            ctx.avisos.push(format!("{d}: {t}"));
+            ctx.pila.rfcomm_cerrar(d, dlci, ctx.ahora);
+            r.cerrar_sesion(dlci);
+        }
     }
 }
 
@@ -156,11 +222,23 @@ impl Perfil for Objetos {
     }
 
     fn desconectado(&mut self, ctx: &mut Contexto, d: Direccion) {
-        if let Some(t) = self.trabajos.get_mut(&d) {
-            t.fallar(ctx, d, "se perdió la conexión");
-        }
+        self.fallar(ctx, d, "se perdió la conexión");
         if let Some(r) = self.recepciones.get_mut(&d) {
             r.cerrar_todo();
+        }
+    }
+
+    fn observar(&mut self, puerto: &biblioteca::Puerto, base: u64) {
+        if self.buzon.is_none() {
+            self.buzon = disco::buzon(puerto, base);
+        }
+    }
+
+    fn listo(&mut self, ctx: &mut Contexto, _ficha: u64) {
+        let Some(b) = &self.buzon else { return };
+        let informes = core::mem::take(&mut b.tomar().0);
+        for i in informes {
+            self.informado(ctx, i);
         }
     }
 
@@ -170,12 +248,12 @@ impl Perfil for Objetos {
                 self.canales.insert((d, c), canal);
             }
         }
-        if let Some(t) = self.trabajos.get_mut(&d).filter(|t| !t.terminado && !t.pedido) {
+        if let Some(t) = self.trabajos.get(&d).filter(|t| !t.terminado && !t.pedido) {
             if self.canales.contains_key(&(d, clase(t.servicio))) {
                 self.abrir(ctx, d);
             } else {
                 let texto = format!("ese aparato no ofrece {}", t.servicio.nombre());
-                t.fallar(ctx, d, &texto);
+                self.fallar(ctx, d, &texto);
             }
         }
     }
@@ -186,11 +264,14 @@ impl Perfil for Objetos {
                 if !matches!(*canal, CANAL_ENVIO | CANAL_ARCHIVOS) {
                     return false;
                 }
-                match self.recepciones.get_mut(de) {
-                    Some(r) => {
-                        r.sesiones.insert(*dlci, Sesion::nueva(*canal == CANAL_ARCHIVOS));
+                match (self.recepciones.get_mut(de).filter(|r| !r.fallida), &self.buzon) {
+                    (Some(r), Some(_)) => {
+                        self.numero += 1;
+                        r.sesiones.insert(*dlci, Vista::nueva(self.numero));
+                        let (dlci, ftp) = (*dlci, *canal == CANAL_ARCHIVOS);
+                        r.abrir_sesion(dlci, Sesion::nueva(ftp));
                     }
-                    None => {
+                    _ => {
                         ctx.pila.rfcomm_cerrar(*de, *dlci, ctx.ahora);
                         ctx.avisos.push(format!("{de} quiere mandar o ver archivos: hay que pedir antes recibirlos"));
                     }
@@ -202,20 +283,23 @@ impl Perfil for Objetos {
                 if t.terminado || !t.pedido || t.dlci.is_some() || t.canal != *canal {
                     return false;
                 }
-                t.abierto(ctx, *de, *dlci);
+                if let Some(b) = &self.buzon {
+                    t.abierto(ctx, b, *de, *dlci);
+                }
                 true
             }
             Suceso::RfcommDatos { de, dlci, datos } => {
+                let Some(b) = self.buzon.clone() else { return false };
+                let b = &b;
                 if let Some(t) = self.trabajos.get_mut(de).filter(|t| !t.terminado && t.dlci == Some(*dlci)) {
-                    t.datos(ctx, *de, datos);
+                    if !t.datos(b, *de, datos) {
+                        self.fallar(ctx, *de, "el aparato mandó sin esperar respuesta");
+                    }
                     return true;
                 }
                 let Some(r) = self.recepciones.get_mut(de).filter(|r| r.sesiones.contains_key(dlci)) else { return false };
-                let resultado = r.datos(*dlci, datos, ctx.ahora).and_then(|respuestas| {
-                    respuestas.iter().try_for_each(|p| ctx.pila.rfcomm_enviar(*de, *dlci, p, ctx.ahora))
-                });
-                if let Err(t) = resultado {
-                    ctx.avisos.push(format!("{de}: {t}"));
+                if !r.datos(b, *de, *dlci, datos) {
+                    ctx.avisos.push(format!("{de}: mandó sin esperar respuesta"));
                     ctx.pila.rfcomm_cerrar(*de, *dlci, ctx.ahora);
                     r.cerrar_sesion(*dlci);
                 }
@@ -226,7 +310,7 @@ impl Perfil for Objetos {
                     && (t.dlci == Some(*dlci) || (t.dlci.is_none() && t.canal == *dlci >> 1))
                 {
                     t.dlci = None;
-                    t.fallar(ctx, *de, "el aparato cerró el canal");
+                    self.fallar(ctx, *de, "el aparato cerró el canal");
                     return true;
                 }
                 let Some(r) = self.recepciones.get_mut(de).filter(|r| r.sesiones.contains_key(dlci)) else { return false };
@@ -251,9 +335,7 @@ impl Perfil for Objetos {
         let tarea = match que {
             op::ESTADO => return Ok(self.estado(d).escribir()),
             op::CANCELAR => {
-                if let Some(t) = self.trabajos.get_mut(&d) {
-                    t.fallar(ctx, d, "cancelado");
-                }
+                self.fallar(ctx, d, "cancelado");
                 return Ok(Vec::new());
             }
             op::DEJAR => {
@@ -262,7 +344,10 @@ impl Perfil for Objetos {
             }
             op::RECIBIR => {
                 let archivos = Archivos::nuevo(canal_recibido(manijas)?);
-                let r = Recepcion::nueva(String::from(uno(0)?), archivos)?;
+                let carpeta = String::from(uno(0)?);
+                let Some(b) = &self.buzon else { return Err(String::from("sin cómo atender al disco")) };
+                self.numero += 1;
+                let r = Receptor::nuevo(b, d, Recepcion::nueva(carpeta), archivos, self.numero)?;
                 self.dejar(ctx, d);
                 self.trabajos.remove(&d);
                 self.recepciones.insert(d, r);
@@ -284,17 +369,19 @@ impl Perfil for Objetos {
     }
 
     fn plazo(&self) -> Option<i64> {
-        let trabajos = self.trabajos.values().filter_map(Trabajo::plazo);
-        let sesiones = self.recepciones.values().flat_map(|r| r.sesiones.values().filter_map(|s| s.plazo));
+        let trabajos = self.trabajos.values().filter_map(Encargo::plazo);
+        let sesiones = self.recepciones.values().flat_map(|r| r.sesiones.values().filter_map(Vista::plazo));
         trabajos.chain(sesiones).min()
     }
 
     fn tic(&mut self, ctx: &mut Contexto) {
-        for (&d, t) in &mut self.trabajos {
-            t.tic(ctx, d);
+        let vencidos: Vec<Direccion> =
+            self.trabajos.iter().filter(|(_, t)| t.plazo().is_some_and(|p| ctx.ahora >= p)).map(|(&d, _)| d).collect();
+        for d in vencidos {
+            self.fallar(ctx, d, "el aparato no contestó a tiempo");
         }
         for (&d, r) in &mut self.recepciones {
-            let vencidas: Vec<u8> = r.sesiones.iter().filter(|(_, s)| s.plazo.is_some_and(|p| ctx.ahora >= p)).map(|(&k, _)| k).collect();
+            let vencidas: Vec<u8> = r.sesiones.iter().filter(|(_, v)| v.plazo().is_some_and(|p| ctx.ahora >= p)).map(|(&k, _)| k).collect();
             for dlci in vencidas {
                 ctx.pila.rfcomm_cerrar(d, dlci, ctx.ahora);
                 r.cerrar_sesion(dlci);

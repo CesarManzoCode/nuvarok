@@ -5,6 +5,7 @@
 
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
+use alloc::string::String;
 use alloc::sync::Arc;
 
 use biblioteca::sinc::{Condvar, Mutex};
@@ -35,6 +36,22 @@ impl Drop for Asa {
     fn drop(&mut self) {
         self.0.cola.tomar().cerrada = true;
         self.0.hay.avisar_todos();
+    }
+}
+
+/// Lo que salió mal en las escrituras de una petición, para contestárselo a
+/// quien la hizo. Lo anota la tarea que escribe y lo lee la que contesta, que va
+/// detrás en la cola.
+#[derive(Clone, Default)]
+pub struct Anotado(Arc<Mutex<Option<String>>>);
+
+impl Anotado {
+    pub fn anotar(&self, fallo: String) {
+        *self.0.tomar() = Some(fallo);
+    }
+
+    pub fn tomar(&self) -> Option<String> {
+        self.0.tomar().take()
     }
 }
 

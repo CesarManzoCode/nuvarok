@@ -67,7 +67,8 @@ los conecta. Lo arma el hilo de la familia con la conexión con `archivos` que [
 `/sistema/thunderbolt/autorizaciones`, `0o600`, por identificador de aparato. Al
 llegar se junta con lo decidido antes, que vale más; se quita PCIe a lo conectado
 que estaba negado y se vuelve a mirar lo que esperaba permiso. Las órdenes esperan a lo
-leído, lo decidido se contesta ya guardado y antes de dormir se espera 1 s a lo pendiente. Si no se puede
+leído, una orden se contesta ya guardada
+(con el fallo si no se pudo) y antes de dormir se espera 1 s a lo pendiente. Si no se puede
 leer, no se pisa. `olvidar ID` lo borra.
 
 ## Se toca libremente

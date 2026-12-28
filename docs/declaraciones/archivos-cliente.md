@@ -30,6 +30,7 @@ La usan `red`, [buses](buses.md) y [entrada](entrada.md).
 
 **`Aparte`** (escrito, sin compilar ni probar): un hilo que tiene la conexión y cumple en
 orden las tareas que se le dejan; `esperar` aguarda, con plazo, a que no quede ninguna.
+`Anotado` lleva el fallo de una escritura hasta la contestación de quien la pidió.
 Regla ([E-430](../errores/E-430.md)): un servicio del que `archivos` pueda depender
 (`red`, `wifi`, los módems, Thunderbolt, `buses`, `entrada`) no llama a `archivos` desde su
 hilo; lo hace por aquí o por un hilo propio, y lo que deba contestarse después de guardar

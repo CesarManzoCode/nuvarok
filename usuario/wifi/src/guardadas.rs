@@ -6,9 +6,9 @@ use alloc::format;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::cell::Cell;
+use core::cell::RefCell;
 
-use archivos_cliente::{Aparte, Cliente as Archivos};
+use archivos_cliente::{Anotado, Aparte, Cliente as Archivos};
 use biblioteca::sinc::Mutex;
 use comun::archivos::ErrorArchivos;
 use controlador::familias::wifi::Mac;
@@ -46,7 +46,8 @@ pub struct Guardadas {
     disco: Option<Aparte>,
     llave: Option<[u8; 32]>,
     llegando: Option<Arc<Mutex<Option<Leido>>>>,
-    escribio: Cell<bool>,
+    /// Las escrituras mandadas y sin contestar.
+    pendiente: RefCell<Option<Anotado>>,
 }
 
 /// La llave y, si había archivo, lo descifrado.
@@ -128,7 +129,7 @@ impl Guardadas {
             disco: None,
             llave: None,
             llegando: None,
-            escribio: Cell::new(false),
+            pendiente: RefCell::new(None),
         }
     }
 
@@ -211,8 +212,9 @@ impl Guardadas {
 
     /// Si hay algo mandado a escribir y sin contestar, el hilo tras el que va
     /// la contestación.
-    pub fn por_contestar(&self) -> Option<Aparte> {
-        self.disco.clone().filter(|_| self.escribio.replace(false))
+    pub fn por_contestar(&self) -> Option<(Aparte, Anotado)> {
+        let anotado = self.pendiente.borrow_mut().take()?;
+        Some((self.disco.clone()?, anotado))
     }
 
     /// Espera, con plazo, a que no quede nada por escribir.
@@ -257,12 +259,13 @@ impl Guardadas {
         let mut datos = e.0;
         let etiqueta = cripto::chacha::cifrar(llave, &nonce, MAGIA, &mut datos);
         let archivo = [&MAGIA[..], &nonce, &etiqueta[..], &datos].concat();
+        let anotado = self.pendiente.borrow_mut().get_or_insert_with(Anotado::default).clone();
         disco.hacer(move |a| {
             if let Err(t) = escribir_en_disco(a, &archivo) {
                 biblioteca::eprintln!("wifi: las redes no se guardaron: {}", t);
+                anotado.anotar(t);
             }
         });
-        self.escribio.set(true);
         Ok(())
     }
 

@@ -42,7 +42,8 @@ el servicio y quien lo usa los toman de este crate.
 
 `servidor::Servidor::aplazar` (2026-12-28, escrito, sin compilar ni probar): quien atiende
 puede dejar que su contestación salga más tarde y desde otro hilo, sin detener al servicio
-([E-430](../errores/E-430.md)). No vale para contestaciones con manijas.
+([E-430](../errores/E-430.md)). Lo aplazado puede acabar en fallo, que cambia un
+éxito por él. No vale para contestaciones con manijas.
 
 ## Se toca libremente
 Ayudas de los clientes.

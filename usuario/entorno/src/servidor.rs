@@ -74,7 +74,7 @@ pub struct Servidor {
     pub aplazar: Option<Aplazar>,
 }
 
-pub type Aplazar = Box<dyn FnOnce(Box<dyn FnOnce() + Send>)>;
+pub type Aplazar = Box<dyn FnOnce(Box<dyn FnOnce(Result<(), Fallo>) + Send>)>;
 
 impl Servidor {
     pub fn nuevo(nombre: &'static str) -> Result<Servidor, Error> {
@@ -169,15 +169,17 @@ impl Servidor {
                 && let Ok(copia) = canal.duplicar_igual()
             {
                 let (copia, id) = (Canal::desde_manija(copia), p.id);
-                let bytes = match hecho {
-                    Ok(c) => [&0i32.to_le_bytes()[..], &c.cuerpo.0].concat(),
-                    Err(f) => {
-                        let texto = if f.texto.is_empty() { String::from(f.error.nombre()) } else { f.texto };
-                        [&(-(f.error as i64) as i32).to_le_bytes()[..], texto.as_bytes()].concat()
-                    }
+                let (bien, bytes) = match hecho {
+                    Ok(c) => (true, [&0i32.to_le_bytes()[..], &c.cuerpo.0].concat()),
+                    Err(f) => (false, de_fallo(f)),
                 };
-                // Si ya cerró, la próxima lectura lo dice.
-                aplazar(Box::new(move || {
+                // Lo que falle después cambia un éxito por su fallo. Si ya
+                // cerró, la próxima lectura lo dice.
+                aplazar(Box::new(move |despues| {
+                    let bytes = match despues {
+                        Err(f) if bien => de_fallo(f),
+                        _ => bytes,
+                    };
                     let _ = copia.responder(id, &bytes);
                 }));
                 continue;
@@ -189,9 +191,7 @@ impl Servidor {
                     canal.responder_con_manijas(p.id, &bytes, c.manijas).map_err(|e| e.error)
                 }
                 Err(f) => {
-                    bytes.extend_from_slice(&(-(f.error as i64) as i32).to_le_bytes());
-                    let texto = if f.texto.is_empty() { String::from(f.error.nombre()) } else { f.texto };
-                    bytes.extend_from_slice(texto.as_bytes());
+                    bytes = de_fallo(f);
                     canal.responder(p.id, &bytes)
                 }
             };
@@ -209,6 +209,12 @@ impl Servidor {
         quien.abierta(self, nueva, Some(de));
         Ok(Contestacion::default())
     }
+}
+
+/// Cómo viaja un fallo en la contestación.
+fn de_fallo(f: Fallo) -> Vec<u8> {
+    let texto = if f.texto.is_empty() { String::from(f.error.nombre()) } else { f.texto };
+    [&(-(f.error as i64) as i32).to_le_bytes()[..], texto.as_bytes()].concat()
 }
 
 /// La primera manija de una petición, que tiene que ser un canal.

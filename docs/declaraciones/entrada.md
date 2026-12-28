@@ -78,7 +78,8 @@ se reconoce por fabricante, producto, conexión y nombre (dos iguales comparten)
 leerlo, al llegar o reconectarse el aparato y al despertar; un `volante.giro` para todos olvida
 el de cada volante. Las luces de bloqueo no se guardan: son estado. Lo que se cambia sigue
 pudiéndolo quien ya tenía el canal; ahora además dura. Lee y escribe otro hilo
-([archivos-cliente](archivos-cliente.md)), para que el servicio no espere al disco; antes de
+([archivos-cliente](archivos-cliente.md)), para que el servicio no espere al disco, y si se
+juntan varios cambios escribe solo lo último; antes de
 dormir se espera 1 s a lo pendiente.
 
 ### Ajustes de un aparato y la orden `entrada`

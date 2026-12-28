@@ -468,9 +468,12 @@ impl Hilo {
                 Pedido::Describir(e) => e.dar(ordenes::describir(&mut self.aparatos, &self.nucleo)),
                 Pedido::Orden(linea, r) => {
                     // Solo se espera por lo que escriba esta orden.
-                    self.guardado.borrow().despues(|| {});
+                    self.guardado.borrow().despues(|_| {});
                     let texto = ordenes::ejecutar(&mut self.aparatos, &self.nucleo, &linea);
-                    self.guardado.borrow().despues(move || r.dar(&texto));
+                    self.guardado.borrow().despues(move |fallo| match fallo {
+                        None => r.dar(&texto),
+                        Some(t) => r.fallar(nv::Error::Hardware, &format!("{}\nno se guardó: {}", texto, t)),
+                    });
                 }
                 Pedido::Conectar(c, limitada, marca) => self.clientes.agregar(&self.nucleo.borrow().puerto, c, limitada, marca),
                 Pedido::Revocar(marca) => self.clientes.revocar(&self.nucleo.borrow().puerto, marca),

@@ -72,8 +72,8 @@ que [buses](buses.md) aloja (`usuario/buses/src/modem`), el trait de sus control
 El disco de lo recordado lo toca el hilo `modem-disco` (2026-12-28, escrito, sin compilar
 ni probar; [E-430](../errores/E-430.md)): `archivos` puede estar esperando datos de un
 módem. Las órdenes y los programas esperan a que llegue lo leído, sin detener a los
-módems; lo que mandan a guardar se contesta cuando está en el disco (un fallo al escribir
-sale en la consola), y antes de dormir se espera 1 s a lo pendiente.
+módems; lo que mandan a guardar se contesta cuando está en el disco, con el fallo si no se
+pudo escribir, y antes de dormir se espera 1 s a lo pendiente.
 
 ## Se toca libremente
 Mensajes, textos y órdenes nuevas que solo lean.

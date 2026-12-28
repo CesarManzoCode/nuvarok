@@ -111,7 +111,7 @@ impl Clientes {
         let op = l.u32();
         let mut nueva = None;
         // Solo se espera por lo que escriba esta petición.
-        guardado.borrow().despues(|| {});
+        guardado.borrow().despues(|_| {});
         let resultado = match op {
             Ok(CONECTAR) => match p.manijas.pop() {
                 Some(ManijaRecibida { manija, tipo: Some(TipoObjeto::Canal), .. }) => {
@@ -142,7 +142,15 @@ impl Clientes {
         let guardado = guardado.borrow();
         let copia = if guardado.escribio() { self.lista[i].canal.duplicar_igual().ok().map(Canal::desde_manija) } else { None };
         match copia {
-            Some(c) => guardado.despues(move || {
+            Some(c) => guardado.despues(move |fallo| {
+                let mut respuesta = respuesta;
+                // Lo que no se guardó no se contesta como hecho.
+                if let Some(t) = fallo
+                    && respuesta.starts_with(&0i32.to_le_bytes())
+                {
+                    respuesta = (-(Error::Hardware as i64) as i32).to_le_bytes().to_vec();
+                    respuesta.extend_from_slice(format!("no se guardó: {t}").as_bytes());
+                }
                 let _ = c.responder(id, &respuesta);
             }),
             None => {

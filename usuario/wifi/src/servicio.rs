@@ -784,8 +784,10 @@ impl Atender for Servicio {
             _ => return Err(Fallo::nuevo(Error::NoSoportado, format!("`wifi` no tiene la operación {}", op))),
         }
         // Lo que mandó a guardar se contesta cuando está en su sitio.
-        if let Some(disco) = self.guardadas.borrow().por_contestar() {
-            s.aplazar = Some(Box::new(move |contestar| disco.hacer(move |_| contestar())));
+        if let Some((disco, anotado)) = self.guardadas.borrow().por_contestar() {
+            s.aplazar = Some(Box::new(move |contestar| {
+                disco.hacer(move |_| contestar(anotado.tomar().map_or(Ok(()), |t| Err(Fallo::nuevo(Error::Hardware, t)))));
+            }));
         }
         Ok(e.into())
     }

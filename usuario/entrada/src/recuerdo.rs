@@ -5,6 +5,7 @@
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::{String, ToString};
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use archivos_cliente::{Aparte, Cliente as Archivos};
@@ -13,6 +14,7 @@ use comun::archivos::ErrorArchivos;
 use controlador::Fallo;
 use controlador::familias::entrada::{Ajuste, ControladorEntrada, InfoAparato};
 use nv::interfaz::{modo_espera, senales};
+use nv::sinc::Mutex;
 use nv::{Canal, Error, eprintln};
 
 use crate::servicio::{CLAVE_LEIDO, Servicio};
@@ -37,6 +39,9 @@ pub struct Recuerdo {
     disco: Option<Aparte>,
     /// Por donde llega lo guardado mientras se lee; hasta entonces no se escribe.
     llegando: Option<Canal>,
+    /// Lo que falta por escribir: solo lo último, que un control arrastrado
+    /// manda muchos seguidos.
+    ultimo: Arc<Mutex<Option<String>>>,
 }
 
 impl Recuerdo {
@@ -73,8 +78,13 @@ impl Recuerdo {
 
     fn escribir(&self) {
         let Some(disco) = self.disco.as_ref().filter(|_| self.llegando.is_none()) else { return };
-        let texto = self.texto();
+        // Con algo ya en espera, hay una tarea que se llevará esto.
+        if self.ultimo.tomar().replace(self.texto()).is_some() {
+            return;
+        }
+        let ultimo = Arc::clone(&self.ultimo);
         disco.hacer(move |a| {
+            let Some(texto) = ultimo.tomar().take() else { return };
             if let Err(t) = guardar(a, texto.as_bytes()) {
                 eprintln!("entrada: los ajustes no se guardaron: {}", t);
             }

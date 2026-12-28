@@ -78,8 +78,8 @@ almacén cuando el disco está montado.
 El disco lo toca el hilo `wifi-disco`, no el del servicio (2026-12-28, escrito, sin compilar
 ni probar; [E-430](../errores/E-430.md)): una carpeta de red puede llegar por esta tarjeta.
 Lo leído se aplica al llegar, sobre lo cambiado mientras tanto, que vale más; lo que un
-programa manda a guardar se contesta cuando está en el disco (un fallo al escribir sale en
-la consola) y antes de dormir se espera 1 s a lo pendiente.
+programa manda a guardar se contesta cuando está en el disco, con el fallo si no se pudo
+escribir, y antes de dormir se espera 1 s a lo pendiente.
 
 ### Cómo se usa desde el escritorio, la consola o la configuración
 - **Consola**: orden `wifi` ([interprete](interprete.md)).

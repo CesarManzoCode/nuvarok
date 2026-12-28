@@ -10,9 +10,9 @@
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cell::Cell;
+use core::cell::RefCell;
 
-use archivos_cliente::{Aparte, Cliente as Archivos};
+use archivos_cliente::{Anotado, Aparte, Cliente as Archivos};
 use biblioteca as nv;
 use nv::eprintln;
 use comun::archivos::ErrorArchivos;
@@ -60,7 +60,8 @@ pub struct Guardado {
     disco: Option<Aparte>,
     /// Llega con lo leído; hasta entonces no se escribe.
     llave: Option<[u8; 32]>,
-    escribio: Cell<bool>,
+    /// Las escrituras mandadas y sin contestar.
+    pendiente: RefCell<Option<Anotado>>,
     modems: Vec<Ajustes>,
     /// (ICCID, PIN).
     pines: Vec<(String, Vec<u8>)>,
@@ -182,15 +183,15 @@ impl Guardado {
 
     /// Hay algo mandado a escribir que aún no se ha contestado.
     pub fn escribio(&self) -> bool {
-        self.escribio.get()
+        self.pendiente.borrow().is_some()
     }
 
-    /// Llama a `f` cuando lo mandado a escribir esté en su sitio; enseguida si
-    /// no hay nada.
-    pub fn despues(&self, f: impl FnOnce() + Send + 'static) {
-        match &self.disco {
-            Some(d) if self.escribio.replace(false) => d.hacer(move |_| f()),
-            _ => f(),
+    /// Llama a `f` cuando lo mandado a escribir esté hecho, con lo que falló;
+    /// enseguida si no hay nada.
+    pub fn despues(&self, f: impl FnOnce(Option<String>) + Send + 'static) {
+        match (&self.disco, self.pendiente.borrow_mut().take()) {
+            (Some(d), Some(anotado)) => d.hacer(move |_| f(anotado.tomar())),
+            _ => f(None),
         }
     }
 
@@ -238,12 +239,13 @@ impl Guardado {
         };
         let etiqueta = cripto::chacha::cifrar(llave, &nonce, MAGIA, &mut datos);
         let archivo = [&MAGIA[..], &nonce, &etiqueta[..], &datos].concat();
+        let anotado = self.pendiente.borrow_mut().get_or_insert_with(Anotado::default).clone();
         disco.hacer(move |a| {
             if let Err(t) = escribir_en_disco(a, &archivo) {
                 eprintln!("modem: no se guardó: {}", t);
+                anotado.anotar(t);
             }
         });
-        self.escribio.set(true);
         Ok(())
     }
 
