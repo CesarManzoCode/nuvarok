@@ -40,6 +40,10 @@ canales la ganancia inicial se pone en la de mayor alcance. Conectado como estac
 que se desvían sus tramas (en el 8822C no con el Bluetooth encendido), y el 8812A que
 oye menos de la mitad de las balizas abre la recepción del todo.
 
+Formación de haces, del lado que la recibe: con un punto que la ofrezca, el chip contesta
+sus sondeos; un usuario a la vez en 8812A, 8821A, 8814A, 8822B, 8822C y 8821C, y además
+varios a la vez en los tres últimos, con la tabla de grupos que manda el punto.
+
 Energía: conectado, ahorro LPS; encendida pero sin ningún canal puesto (sin conexión ni
 búsqueda, red propia o monitor) durante 3 segundos, el chip se apaga entero y vuelve a
 encenderse solo, con la interfaz, el filtro y las antenas como estaban, en cuanto algo lo
@@ -66,7 +70,8 @@ placa mal leída se cargan ganancias de otra.
 - La búsqueda por el chip pregunta por dos nombres como mucho (el de cualquiera y una red
   oculta): las demás redes ocultas guardadas no se sondean en esa búsqueda. No se hace
   siendo punto de acceso.
-- Formación de haces.
+- La formación de haces del lado que emite (siendo punto de acceso), que rtw88 tampoco
+  hace.
 - De la convivencia con Bluetooth: el ritmo especial para mandos de juego (identificarlos),
   el modo sin reparto y la potencia recortada de las placas con dos antenas, el nivel de
   ruido en CCK al elegir tabla y el alargue del turno del wifi cuando el acuse cae a CCK.

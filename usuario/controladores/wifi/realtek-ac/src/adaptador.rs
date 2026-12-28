@@ -22,6 +22,7 @@ use crate::chip::{self, Chip, Parametros};
 use crate::claves::{self, Claves};
 use crate::efuse::{self, Efuse};
 use crate::equipo::{Equipo, Memoria};
+use crate::haces::{self, Formador};
 use crate::ordenes::{self, Mensaje, Ordenes};
 use crate::phy::Radio;
 use crate::potencia::norma_de;
@@ -78,6 +79,8 @@ pub struct Modulo {
     fin_de_busqueda: Option<(u8, bool)>,
     seguimiento: Seguimiento,
     dinamico: Dinamico,
+    /// El punto al que se le contestan los sondeos para formar haces.
+    formador: Option<Formador>,
     bt: Bluetooth,
     /// El Bluetooth contó algo y falta decidir de nuevo.
     bt_cambio: bool,
@@ -201,6 +204,7 @@ pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
         fin_de_busqueda: None,
         seguimiento: Seguimiento::default(),
         dinamico: Dinamico::default(),
+        formador: None,
         bt: Bluetooth::default(),
         bt_cambio: false,
         balizas: 0,
@@ -289,6 +293,7 @@ impl Modulo {
         self.mapa_control = e.regs.l16(reg::RXFLTMAP1);
         self.seguimiento = Seguimiento::nuevo(e, &self.radio);
         self.dinamico = Dinamico::nuevo(e);
+        self.formador = None;
         // El chip arranca en 2,4 GHz: la próxima sintonía tiene que ver el
         // cambio de banda.
         self.sintonia.g5 = false;
@@ -395,6 +400,7 @@ impl Modulo {
         self.pendientes.clear();
         self.informes.clear();
         self.dormido = false;
+        self.formador = None;
         if let Some(b) = self.busqueda.take() {
             self.fin_de_busqueda = Some((b.interfaz, true));
             self.recorriendo = false;
@@ -498,6 +504,30 @@ impl Modulo {
             (None, None) => Ok(()),
         };
         self.anotar_fallo("volver de buscar", r);
+    }
+
+    /// Pone o quita la formación de haces según el punto al que se está
+    /// conectado.
+    fn revisar_haces(&mut self) {
+        let estacion = self.interfaz.is_some_and(|i| i.modo == Modo::Estacion);
+        let punto = self.estaciones.iter().find(|p| p.estacion.mac == self.enlace.bssid);
+        let debido = punto.filter(|_| estacion && self.enlace.asociado).and_then(|p| {
+            let vht = p.estacion.enlaces.first()?.vht?;
+            haces::formador(self.e.chip(), &vht, self.enlace.bssid, self.enlace.aid)
+        });
+        if debido == self.formador {
+            return;
+        }
+        if let Some(f) = self.formador.take() {
+            haces::quitar(&mut self.e, &f);
+        }
+        if let Some(f) = debido {
+            haces::poner(&mut self.e, &f, self.radio.antena_rx.count_ones() as u8);
+            self.formador = debido;
+        }
+        // El sondeo de varios pide además sus tramas de control.
+        let r = self.aplicar_filtro();
+        self.anotar_fallo("preparar la formación de haces", r);
     }
 
     fn avisar_fin_de_busqueda(&mut self, n: &mut Novedades) {
@@ -616,6 +646,9 @@ impl Modulo {
         };
         let r = self.dinamico.vuelta(&mut self.e, self.radio.caminos, &oido);
         self.anotar_fallo("ajustar la recepción", r);
+        if self.formador.is_some() {
+            haces::ritmo(&mut self.e, oido.senal_min.is_some_and(|s| s >= 40));
+        }
         for i in 0..self.estaciones.len() {
             let Some(p) = self.estaciones.get_mut(i) else { continue };
             let Some(senal) = de_0_a_100(p.medidas.senal) else { continue };
@@ -691,7 +724,10 @@ impl Modulo {
             v &= !reg::RCR_CBSSID_BCN;
         }
         self.e.regs.e32(reg::RCR, v);
-        let control = if monitor || self.filtro.control { 0xffff } else { self.mapa_control };
+        let mut control = if monitor || self.filtro.control { 0xffff } else { self.mapa_control };
+        if self.formador.is_some_and(|f| f.multiple) {
+            control |= haces::FILTRO_DE_SONDEO;
+        }
         self.e.regs.e16(reg::RXFLTMAP1, control);
         self.e.regs.comprobar("elegir qué tramas recibir")
     }
@@ -795,6 +831,13 @@ impl Modulo {
         if control == 0x80 {
             self.balizas = self.balizas.saturating_add(1);
         }
+        // Acción VHT «Group ID Management»: la tabla de grupos para sondeos de
+        // varios.
+        if control == 0xd0 && self.formador.is_some_and(|f| f.multiple) && trama.get(24..26) == Some(&[21, 1][..]) {
+            if let Some(tabla) = trama.get(26..50).and_then(|t| <&[u8; 24]>::try_from(t).ok()) {
+                haces::grupos(&mut self.e, tabla);
+            }
+        }
         if let Some(d) = r.phy.and_then(|phy| tramas::desvio(phy, chip, r.tasa)) {
             self.dinamico.desvio(d);
         }
@@ -893,6 +936,7 @@ impl Modulo {
             if cadenas > 1 {
                 cap |= 0x0000_0080;
             }
+            cap |= haces::capacidad(chip, cadenas);
             v[..4].copy_from_slice(&cap.to_le_bytes());
             let mut mapa = 0u16;
             for i in 0..8 {
@@ -1143,6 +1187,7 @@ impl ControladorWifi for Modulo {
             }
             return n;
         }
+        self.revisar_haces();
         self.contar_balizas();
         if !self.recorriendo && self.activo.is_some() {
             self.ajustar_al_entorno();
@@ -1471,6 +1516,7 @@ impl ControladorWifi for Modulo {
                 self.e.regs.poner_campo32(reg::AID, reg::AID_MASK, 0);
             }
             self.repartir_con_bt();
+            self.revisar_haces();
         }
         self.e.regs.comprobar("configurar el enlace")
     }
