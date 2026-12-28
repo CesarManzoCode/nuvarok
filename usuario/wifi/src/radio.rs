@@ -949,9 +949,9 @@ impl Radio {
         self.anotar(format!("reanudada: {}{}", if r.retomado { "volvió a tomar el chip; " } else { "" }, r.notas.join("; ")));
         if r.retomado {
             let punto = self.punto.take().map(|p| p.pedido.clone());
+            self.olvidar_puesto();
             // La que se conservó para despertar al equipo ya no está en el chip.
             self.soltar_conexion(None, "el equipo durmió");
-            self.olvidar_puesto();
             self.region = Region::default();
             if self.encendida {
                 self.encendida = false;
