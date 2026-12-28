@@ -64,19 +64,28 @@ La de Renoir y Cezanne es `v12`. Las demás entran por `energia`, que elige por 
 procesador de energía (MP1):
 - **Integradas** (Van Gogh, Rembrandt, Raphael, Mendocino, Phoenix, Strix): la tabla de medidas
   (temperaturas, relojes, consumo), GFXOFF y el encendido del video y del JPEG, por mensajes. Raven,
-  Picasso y Raven 2: su sensor y dos mensajes de reloj. Lo demás lo gobierna el firmware de la máquina.
+  Picasso y Raven 2: su sensor, dos mensajes de reloj y el encendido del video. Lo demás lo gobierna el
+  firmware de la máquina.
 - **Tarjetas** (`tarjeta`, con los datos de SMU 9 a 14 en `familias`): sensor y vueltas del ventilador
-  por el bloque térmico, que andan sin nada más. Si el procesador de energía contesta (su microcódigo lo
-  carga quien maneje el PSP): tabla de medidas, perfiles de carga, límite de consumo, topes de reloj,
-  GFXOFF, encendido del video, BACO y preparar la descarga (BOCO).
-- **Ventilador:** automático, fijo o curva de temperatura y por ciento, por el bloque térmico. Se guarda
-  lo que había; vuelve al automático al pasar de 95 grados, si el sensor no contesta, al dormir y al
-  cerrar. La curva la sigue `atender`.
+  por el bloque térmico, que andan sin nada más. Con el microcódigo del procesador de energía cargado
+  (lo carga el PSP al arrancar los motores): tabla de medidas, perfiles de carga, límite de consumo, topes
+  de reloj, GFXOFF, encendido del video, BACO y preparar la descarga (BOCO).
+- **Puesta en marcha en las tarjetas** (`encendido`, de Navi 1x a 4x), antes de tocar el motor gráfico: se
+  le sube su tabla de potencia (en Navi 1x y 2x armada con lo del BIOS; en 3x, la suya con lo de la placa;
+  en 4x y donde el PSP las protege, ninguna), se le dice qué puede encender, se calibra y se encienden sus
+  funciones. La memoria y el reloj con que la lee la pantalla quedan en su máximo, porque la pantalla
+  todavía no avisa cuándo se puede cambiar. Si falla a medias, el ventilador queda automático.
+- **Un solo buzón** (`energia::buzon_de`): el de `motor/energia.rs` es el mismo.
+- **Ventilador:** automático desde que el procesador de energía contesta; fijo o curva de temperatura y
+  por ciento solo por orden, por el bloque térmico, quitándoselo antes. Vuelve al automático al pasar de
+  95 grados, si el sensor no contesta, si tomarlo falla a medias, al dormir y al cerrar. La curva la sigue
+  `atender`.
 
 ### Video comprimido (`vcn/`)
 Se anuncia en `Capacidades.codecs` lo que el chip trae y el módulo puede encender. **Todo lo que no es
-JPEG necesita que el PSP cargue el microcódigo** (`vcn/carga.rs#psp_cargar_video`), que hoy contesta que
-no: mientras tanto esas normas no se anuncian en ninguna gráfica.
+JPEG necesita que el PSP cargue el microcódigo** (`vcn/carga.rs#psp_cargar_video`): se hace en cuanto su
+anillo está abierto y el archivo se puede leer, y otra vez si el PSP se vuelve a abrir (al despertar, tras
+un reinicio). Esas normas se anuncian solo cuando la carga salió bien, también en la Cezanne.
 
 | Motor | Chips | Decodifica | Codifica |
 |---|---|---|---|
@@ -86,7 +95,9 @@ no: mientras tanto esas normas no se anuncian en ninguna gráfica.
 | VCN 3 | Navi 2x, Van Gogh, Rembrandt, Raphael, Mendocino | y AV1 (menos 3.0.33) | igual (3.0.33 no trae codificador) |
 | VCN 4 y 5 | Navi 3x y 4x, Phoenix, Strix | igual | y AV1 (8 y 10 bits) |
 
-- El JPEG (VCN 2.0 a 5.0) no lleva microcódigo: anda en los dos caminos de arranque.
+- El JPEG no lleva microcódigo. De VCN 2.0 a 5.0 tiene energía y anillo propios y anda en los dos
+  caminos de arranque. El de VCN 1 (`jpeg1`) va dentro del motor de video: necesita su microcódigo, no
+  trabaja a la vez que el video (cada uno espera al otro) y, si se cuelga, se apaga el motor entero.
 - Sesiones: cada códec de decodificar tiene su contexto, sus mensajes y sus referencias; el motor se
   enciende con el primero y se apaga con el último o al dormir. Un trabajo a la vez, con plazo; si no
   termina, el motor se apaga, las sesiones se abren otra vez y falla con los registros.
@@ -165,18 +176,18 @@ Textos, plazos, y agregar versiones de bloques.
   - DCN 2.0.1, 2.0.3, 3.1.3 y 4.2, una salida que junta más de dos partes, más de cuatro tuberías en uso, el BIOS por la tabla VFCT y la
     tabla de descubrimiento en memoria del sistema: no arranca y sigue la imagen básica.
 - **Energía:**
-  - El microcódigo del procesador de energía de las tarjetas no se carga: sin él, solo sensor y
-    ventilador, y lo demás contesta que no está. Tampoco se sube la tabla de potencia ni se encienden
-    sus funciones (la tabla de medidas puede llegar en cero).
+  - Las funciones del procesador de energía de Vega 10, 12 y 20 (SMU 9) no se ponen en marcha: quedan los
+    relojes de arranque. Lo de Navi está escrito sin compilar ni probar en una tarjeta.
+  - En la tabla de potencia no se corrigen los relojes de memoria de las Navi 14 de Apple.
+  - Los relojes de la memoria y de la pantalla quedan en su máximo hasta que la pantalla avise cuándo
+    cambiarlos; las curvas propias de reloj y voltaje (overdrive) no se tocan.
   - `ControladorVideo` no tiene métodos para el ventilador, el límite de consumo, los topes de reloj,
     GFXOFF, BACO ni la descarga: existen en `smu/tarjeta.rs` y nada del módulo los llama salvo el perfil
     de carga y las medidas.
   - Perfiles en las integradas y GFXOFF de Raven: `NoSoportado`.
 - **Video comprimido:**
-  - La carga del microcódigo por el PSP (`vcn/carga.rs#psp_cargar_video`). En Raven no se conocen los
-    mensajes para encender el video, y UVD y VCE de Vega se dan por encendidos.
-  - JPEG de VCN 1 (su anillo pide un parche que reinicia el puntero de lectura y comparte la energía con
-    el video) y JPEG a otro muestreo, progresivo o sin tablas: no se anuncia o falla con su motivo.
+  - UVD y VCE de Vega se dan por encendidos.
+  - JPEG a otro muestreo, progresivo o sin tablas: falla con su motivo.
   - Solo la primera instancia de VCN; VCN 2.5, 2.6, 4.0.3 y 5.0.1 (de centro de datos) no se manejan.
     Sin modo de energía dinámica (DPG), interrupciones ni timbres: se consulta.
   - Decodificar: el grano de película de AV1 no se aplica y repetir un cuadro ya decodificado falla.
@@ -185,7 +196,6 @@ Textos, plazos, y agregar versiones de bloques.
     mirar la versión del firmware: si no la admite, abrir falla.
 - Varias pantallas a la vez, matriz de color, HDR, frecuencia variable, DSC, MST y brillo:
   `aplicar` y lo demás contestan `NoSoportado`.
-- El servicio `video` todavía no ofrece los códecs a los programas.
 - La pantalla no lee la memoria importada de otra gráfica: hay que copiarla. El servicio `video` todavía no usa `importar`.
 
 ## Pruebas
