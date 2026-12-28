@@ -393,6 +393,14 @@ pub fn levantar(base: &Base, archivos: &archivos::Cliente, para: Para) -> Maquin
     {
         avisos.push(format!("bluetooth: {}", t));
     }
+    // `red` guarda ahí lo emparejado con los teléfonos que anclan por USB.
+    if montado
+        && para != Para::Prueba
+        && let Some(r) = &base.red
+        && let Err(t) = conexion_archivos(archivos).and_then(|c| r.almacen(&c).map_err(|e| String::from(e.nombre())))
+    {
+        avisos.push(format!("darle a red dónde guardar los emparejamientos: {}", t));
+    }
     // Lo que mande un teléfono por Bluetooth suena por `sonido`.
     if para != Para::Prueba
         && let (Some(b), Some(s)) = (&base.bluetooth, &base.sonido)

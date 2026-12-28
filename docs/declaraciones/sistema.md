@@ -33,6 +33,8 @@ máquina se apaga. El contrato con los programas está en `entorno::sistema`.
   vínculos (no en las pruebas). Al volver a levantar
   lleva lo sucio al medio, termina todos los servicios a la vez ([E-275](../errores/E-275.md)) y desmonta
   todo lo que haya sobre el aparato USB, también lo montado por `ancla`.
+- **Emparejamientos de la red** (2026-12-28, escrito, sin compilar ni probar): con la
+  partición montada le da a [red](red.md) una conexión con `archivos` (no en las pruebas).
 - **Volúmenes de varios discos** (2026-12-27, escrito, sin compilar ni probar): con servicio
   `disco` lanza [capas](capas.md) en un grupo propio y le da al `ancla` una conexión. Al soltar
   los servicios lo cierra después de desmontar. En modo de prueba no se lanza. Si cae

@@ -898,6 +898,18 @@ impl Cliente {
         Ok(nuestro)
     }
 
+    /// Le da al servicio su conexión con `archivos` para lo que recuerda.
+    pub fn almacen(&self, archivos: &Canal) -> Result<(), ErrorRed> {
+        let p = Peticion { operacion: operacion::ALMACEN, ..Peticion::default() };
+        self.llamar(&p, &[], Some(archivos), Duracion::CERO).map(drop)
+    }
+
+    /// Olvida los aparatos emparejados (los teléfonos).
+    pub fn olvidar_emparejados(&self) -> Result<(), ErrorRed> {
+        let p = Peticion { operacion: operacion::OLVIDAR_EMPAREJADOS, ..Peticion::default() };
+        self.llamar(&p, &[], None, Duracion::CERO).map(drop)
+    }
+
     /// Cierra las conexiones con esa marca.
     pub fn revocar(&self, marca: u32) -> Result<(), ErrorRed> {
         let p = Peticion { operacion: operacion::REVOCAR, valor: marca, ..Peticion::default() };

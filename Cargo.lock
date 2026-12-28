@@ -3644,6 +3644,7 @@ name = "red"
 version = "0.1.0"
 dependencies = [
  "administrador",
+ "archivos",
  "biblioteca",
  "comun",
  "controlador",
