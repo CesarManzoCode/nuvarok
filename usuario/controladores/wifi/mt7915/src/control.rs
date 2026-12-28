@@ -628,7 +628,7 @@ impl ControladorWifi for Chip {
         if !radar::hay_region(self.region.as_ref()) {
             return Err(Fallo::no_soportado("buscar radares sin saber la región"));
         }
-        self.detener_busqueda(false);
+        self.detener_busqueda(true);
         let n = self.sintonizar(canal, radar::CAMBIO_RADAR)?;
         self.empezar_a_vigilar(n, *canal, Some(ahora().saturating_add(i64::from(ms) * 1_000_000)))
     }

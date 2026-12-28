@@ -232,6 +232,7 @@ impl<M: Medio + LeerEeprom> Comun for Chip<M> {
     }
 
     fn suspender(&mut self) -> Vec<String> {
+        self.dejar_de_vigilar();
         if self.encendida {
             self.apagar_mac();
         }
@@ -292,6 +293,7 @@ impl<M: Medio + LeerEeprom> ControladorWifi for Chip<M> {
         }
         self.recorrido = None;
         self.permanencia = None;
+        self.dejar_de_vigilar();
         self.contextos.clear();
         self.canal = None;
         if self.encendida {
@@ -418,6 +420,19 @@ impl<M: Medio + LeerEeprom> ControladorWifi for Chip<M> {
         if let Some(c) = self.canal {
             self.poner_potencia(&c);
         }
+        Ok(())
+    }
+
+    fn buscar_radar(&mut self, _interfaz: u8, canal: &Canal, ms: u32) -> Result<(), Fallo> {
+        self.listo()?;
+        if !self.encendida {
+            return Err(Fallo::nuevo(Causa::Suspendido, "la radio está apagada"));
+        }
+        if let Some(x) = self.recorrido.take() {
+            self.eventos.push(Evento::FinBusqueda { interfaz: x.que.interfaz, cancelada: true });
+        }
+        self.oir_radar(canal, ms)?;
+        self.programar_reloj();
         Ok(())
     }
 

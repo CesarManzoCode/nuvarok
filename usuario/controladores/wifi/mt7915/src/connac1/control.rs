@@ -450,7 +450,7 @@ impl ControladorWifi for Chip {
         if self.capacidades().descarga & descarga::RADAR == 0 {
             return Err(Fallo::no_soportado("buscar radares con este chip"));
         }
-        self.detener_busqueda(false);
+        self.detener_busqueda(true);
         self.sintonizar(canal, radar::CAMBIO_RADAR)?;
         self.empezar_a_vigilar(0, *canal, Some(ahora().saturating_add(i64::from(ms) * 1_000_000)))
     }

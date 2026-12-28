@@ -4,7 +4,8 @@
 use alloc::vec::Vec;
 
 use controlador::Fallo;
-use controlador::familias::wifi::{Canal, Region, limite};
+use controlador::familias::wifi::Canal;
+pub use mediatek_wifi::radar::{hay_region, pide_vigilar};
 use mediatek_wifi::bytes::Escritor;
 
 /// El motivo del cambio de canal mientras todavía no se puede emitir en él.
@@ -46,17 +47,6 @@ pub struct Vigia {
     pub hasta: Option<i64>,
     /// Se vio un radar: el detector está parado hasta que se deje el canal.
     pub visto: bool,
-}
-
-/// Las regiones que sabe el chip, con el número de `Region::radar`.
-pub fn hay_region(region: Option<&Region>) -> bool {
-    region.is_some_and(|r| (1..=3).contains(&r.radar))
-}
-
-/// Si en ese canal hay que comprobar que no haya radares.
-pub fn pide_vigilar(region: Option<&Region>, canal: &Canal) -> bool {
-    hay_region(region)
-        && region.is_some_and(|r| canal.de_20_mhz().iter().any(|m| r.canales.iter().any(|c| c.mhz == *m && c.limites & limite::RADAR != 0)))
 }
 
 /// La región como la numera el firmware: ETSI 0, FCC 1, Japón 2.
