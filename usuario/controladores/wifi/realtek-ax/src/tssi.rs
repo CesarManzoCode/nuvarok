@@ -1,9 +1,8 @@
 //! TSSI: el lazo con el que el chip mide la potencia que emite y la corrige.
 //! Se prepara en cada canal con las tablas del fabricante, la deriva térmica de
-//! la placa y las correcciones de fábrica de cada unidad. Acá está la del 8852B,
-//! el 8852BT, el 8852C y el 8851B; la del 8852A no está escrita. El
-//! alineamiento queda con los valores de tabla: no se mide emitiendo tramas de
-//! prueba.
+//! la placa y las correcciones de fábrica de cada unidad. El 8852A, que es
+//! anterior, tiene sus propios pasos. El alineamiento queda con los valores de
+//! tabla: no se mide emitiendo tramas de prueba.
 
 use controlador::fallo::Fallo;
 use realtek_wifi::Regs;
@@ -14,7 +13,9 @@ use crate::chip::Chip;
 use crate::efuse::Fabrica;
 use crate::sintonia::Sintonia;
 use crate::transporte::Bus;
-use crate::tssi_tablas::{DERIVA_8852B, Pasos, RTL8851B, RTL8852B, RTL8852BT, RTL8852C, Tablas};
+use crate::tssi_tablas::{
+    DERIVA_8852A, DERIVA_8852B, Pasos, RTL8851B, RTL8852A, RTL8852B, RTL8852BT, RTL8852C, Tablas,
+};
 
 /// El elemento del archivo de firmware con la deriva térmica.
 const ELEMENTO_DERIVA: u32 = 18;
@@ -95,9 +96,17 @@ fn con_signo<const N: usize>(bytes: &[u8]) -> [i8; N] {
 
 impl Datos {
     /// `None` en los chips cuyo lazo no está escrito o si el archivo no trae la
-    /// deriva de la placa.
+    /// deriva de la placa que hace falta.
     pub fn nuevos(chip: Chip, archivo: &Archivo, fabrica: &Fabrica, base: usize) -> Option<Datos> {
         let deriva = match chip {
+            // El 8852A usa la de su archivo y, si no la trae, la de las fuentes.
+            Chip::R8852a => archivo
+                .con_cabecera(ELEMENTO_DERIVA)
+                .and_then(|(_, cabecera, contenido)| {
+                    let mapa = cabecera.get(24..28).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes)?;
+                    (mapa & 0x0ff0 == 0x0ff0).then(|| filas_de_deriva(mapa, contenido))
+                })
+                .unwrap_or_else(|| filas_de_deriva(0x0ff0, &DERIVA_8852A.map(|v| v as u8))),
             // El 8852B la trae en las fuentes; los demás, en su archivo.
             Chip::R8852b => filas_de_deriva(0x0ff0, &DERIVA_8852B.map(|v| v as u8)),
             Chip::R8852bt | Chip::R8852c | Chip::R8851b => {
@@ -380,11 +389,53 @@ fn correcciones(r: &mut Regs<Bus>, chip: Chip, datos: &Datos, s: &Sintonia, cade
     }
 }
 
+/// El lazo del 8852A. Con `completa` en falso (mientras se recorren canales)
+/// solo se carga lo que depende del canal. No sigue a la temperatura por
+/// programa: eso es para potencias de más de 36 dBm, que ninguna regla admite.
+fn poner_canal_8852a(r: &mut Regs<Bus>, datos: &Datos, s: &Sintonia, completa: bool) -> Result<(), Fallo> {
+    let chip = Chip::R8852a;
+    let t = &RTL8852A;
+    let banda = if !s.cinco { 0 } else { 1 + tramo_5(s.central) };
+    cargar(r, chip, t.apagado)?;
+    for cadena in 0..2u8 {
+        let n = usize::from(cadena);
+        let de = |par: &[Pasos; 2]| par.get(n).copied().unwrap_or(&[]);
+        // La ganancia de envío de la radio queda bajo el control del lazo.
+        rf_escribir(r, chip, cadena, 0x7f, if s.cinco { 1 << 8 } else { 1 << 1 }, 1)?;
+        cargar(r, chip, t.sistema)?;
+        cargar(r, chip, if s.cinco { t.sistema_5g } else { t.sistema_2g })?;
+        if completa {
+            cargar(r, chip, de(&t.potencia))?;
+            cargar(r, chip, if s.cinco { t.potencia_5g } else { t.potencia_2g })?;
+            cargar(r, chip, de(&t.potencia_tb))?;
+            cargar(r, chip, de(&t.continua))?;
+        }
+        termica(r, datos, n, s);
+        if completa {
+            for pasos in [&t.convertidor, &t.curva, &t.escalones, &t.pendiente] {
+                cargar(r, chip, de(pasos))?;
+            }
+        }
+        cargar(r, chip, t.ajuste.get(n).and_then(|a| a.get(banda)).copied().unwrap_or(&[]))?;
+    }
+    for n in 0..2 {
+        for pasos in [&t.seguimiento, &t.promedio, &t.encendido] {
+            cargar(r, chip, pasos.get(n).copied().unwrap_or(&[]))?;
+        }
+    }
+    correcciones(r, chip, datos, s, 2);
+    if completa {
+        cargar(r, chip, t.marcha)?;
+    }
+    r.comprobar("preparar el lazo de potencia")
+}
+
 /// Prepara el lazo de las cadenas para el canal puesto. No puede haber envíos
 /// en curso. Con `completa` en falso (mientras se recorren canales) no se
 /// vuelven a cargar las tablas que no dependen del canal.
 pub fn poner_canal(r: &mut Regs<Bus>, chip: Chip, datos: &Datos, s: &Sintonia, completa: bool) -> Result<(), Fallo> {
     let t: &Tablas = match chip {
+        Chip::R8852a => return poner_canal_8852a(r, datos, s, completa),
         Chip::R8852bt => &RTL8852BT,
         Chip::R8852c => &RTL8852C,
         Chip::R8851b => &RTL8851B,
