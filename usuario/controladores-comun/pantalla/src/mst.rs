@@ -47,6 +47,7 @@ mod pedido {
     pub const LEER_DPCD: u8 = 0x20;
     pub const ESCRIBIR_DPCD: u8 = 0x21;
     pub const LEER_I2C: u8 = 0x22;
+    pub const ESCRIBIR_I2C: u8 = 0x23;
     pub const ENCENDER_PUERTO: u8 = 0x24;
     pub const APAGAR_PUERTO: u8 = 0x25;
 }
@@ -437,6 +438,41 @@ impl Red {
             let leido = c.tomar(largo)?;
             <[u8; 128]>::try_from(leido).map_err(|_| Fallo::protocolo(format!("MST: un bloque de EDID de {} bytes", leido.len())))
         })
+    }
+
+    /// Una transacción I²C con el monitor de ese camino: escribe y después lee,
+    /// lo que haya de cada cosa. Falla si no cabe en un pedido: hasta 32 bytes
+    /// escritos y 128 leídos.
+    pub fn i2c(&mut self, aux: &mut dyn Aux, camino: &[u8], direccion: u8, escribir: &[u8], leer: &mut [u8]) -> Result<(), Fallo> {
+        let (arriba, puerto) = Self::partir(camino)?;
+        if escribir.len() > 32 || leer.len() > 128 || direccion > 0x7f {
+            return Err(Fallo::no_soportado("una transacción I²C tan larga a través de un concentrador MST"));
+        }
+        let largo = escribir.len() as u8;
+        if leer.is_empty() {
+            let mut m = alloc::vec![pedido::ESCRIBIR_I2C, puerto << 4, direccion, largo];
+            m.extend_from_slice(escribir);
+            self.pedir(aux, arriba, false, false, &m)?;
+            return Ok(());
+        }
+        let mut m = alloc::vec![pedido::LEER_I2C, puerto << 4 | u8::from(!escribir.is_empty())];
+        if !escribir.is_empty() {
+            m.extend_from_slice(&[direccion, largo]);
+            m.extend_from_slice(escribir);
+            // No suelta el bus antes de leer.
+            m.push(1 << 4);
+        }
+        m.extend_from_slice(&[direccion, leer.len() as u8]);
+        let r = self.pedir(aux, arriba, false, false, &m)?;
+        let mut c = Campos(&r);
+        c.byte()?;
+        let cuantos = usize::from(c.byte()?);
+        let leido = c.tomar(cuantos)?;
+        if leido.len() != leer.len() {
+            return Err(Fallo::protocolo(format!("MST: I²C devolvió {} bytes de {}", leido.len(), leer.len())));
+        }
+        leer.copy_from_slice(leido);
+        Ok(())
     }
 
     pub fn leer_dpcd(&mut self, aux: &mut dyn Aux, camino: &[u8], direccion: u32, destino: &mut [u8]) -> Result<(), Fallo> {

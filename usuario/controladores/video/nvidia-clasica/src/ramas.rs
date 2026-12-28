@@ -24,7 +24,7 @@ use crate::dp;
 use crate::sor::{self, Sor};
 use crate::soporte::Soporte;
 
-/// Los monitores de una red van a 24 bits por píxel.
+/// El ancho por píxel, en 1/16 de bit, con el que se elige el enlace.
 const BPP_16: u32 = 24 * 16;
 
 /// Un monitor de una red.
@@ -75,9 +75,9 @@ fn aux_de<'a>(conector: &Conector, s: &Soporte<'a>) -> Result<CanalAux<'a>, Fall
     conector.aux(s.regs, s.chip).ok_or_else(|| Fallo::protocolo("MST sin canal AUX"))
 }
 
-/// El PBN y las ranuras de un modo en ese enlace.
-fn pedido(khz: u32, enlace: &Enlace) -> Result<(u16, u8), Fallo> {
-    let pbn = mst::ancho(khz, BPP_16);
+/// El PBN y las ranuras de un modo en ese enlace, con `bits` por color.
+fn pedido(khz: u32, bits: u8, enlace: &Enlace) -> Result<(u16, u8), Fallo> {
+    let pbn = mst::ancho(khz, u32::from(bits) * 3 * 16);
     let ranuras = mst::ranuras(pbn, enlace)
         .ok_or_else(|| Fallo::no_soportado(&format!("{khz} kHz no caben en el enlace MST")))?;
     Ok((pbn, ranuras))
@@ -243,8 +243,24 @@ impl Ramas {
         })
     }
 
-    /// Si los modos de `pedidos` (rama, reloj) caben a la vez en el enlace.
-    pub fn comprobar(&self, chip: &Chip, conector: &Conector, pedidos: &[(u32, u32)]) -> Result<(), Fallo> {
+    /// Una transacción I²C con el monitor de una rama.
+    #[allow(clippy::too_many_arguments)]
+    pub fn i2c(
+        &mut self,
+        s: &Soporte<'_>,
+        conector: &Conector,
+        rama: u32,
+        direccion: u8,
+        escribir: &[u8],
+        leer: &mut [u8],
+    ) -> Result<(), Fallo> {
+        let (n, r) = self.del_padre_de(rama)?;
+        self.concentradores[n].red.i2c(&mut aux_de(conector, s)?, &r.camino, direccion, escribir, leer)
+    }
+
+    /// Si los modos de `pedidos` (rama, reloj, bits por color) caben a la vez en
+    /// el enlace.
+    pub fn comprobar(&self, chip: &Chip, conector: &Conector, pedidos: &[(u32, u32, u8)]) -> Result<(), Fallo> {
         let c = self.concentrador(conector.id).ok_or_else(|| Fallo::protocolo("el concentrador MST ya no está"))?;
         let salida = conector.salida(TipoSalida::Dp).ok_or_else(|| Fallo::protocolo("MST sin salida DisplayPort"))?;
         let enlace = match c.tronco {
@@ -252,8 +268,8 @@ impl Ramas {
             None => c.maximo(chip, salida)?,
         };
         let mut total = 0u32;
-        for &(_, khz) in pedidos {
-            total += u32::from(pedido(khz, &enlace)?.1);
+        for &(_, khz, bits) in pedidos {
+            total += u32::from(pedido(khz, bits, &enlace)?.1);
         }
         if total > u32::from(mst::RANURAS) {
             return Err(Fallo::nuevo(
@@ -276,6 +292,7 @@ impl Ramas {
         sor: Sor,
         h: u8,
         khz: u32,
+        bits: u8,
     ) -> Result<(), Fallo> {
         let (n, r) = self.del_padre_de(rama)?;
         let salida = *conector.salida(TipoSalida::Dp).ok_or_else(|| Fallo::protocolo("MST sin salida DisplayPort"))?;
@@ -284,7 +301,7 @@ impl Ramas {
             let (enlace, _) = dp::encender(s, conector, &salida, sor, h, 1, 8, true)?;
             self.concentradores[n].tronco = Some(Tronco { enlace, sor, salida });
         }
-        let r = self.cargar_flujo(s, volta, conector, n, &r, h, khz);
+        let r = self.cargar_flujo(s, volta, conector, n, &r, h, khz, bits);
         // Si el primero no entró, el enlace no queda encendido.
         if r.is_err()
             && self.concentradores[n].flujos.is_empty()
@@ -307,10 +324,11 @@ impl Ramas {
         r: &Rama,
         h: u8,
         khz: u32,
+        bits: u8,
     ) -> Result<(), Fallo> {
         let c = &mut self.concentradores[n];
         let tronco = c.tronco.ok_or_else(|| Fallo::protocolo("MST sin enlace"))?;
-        let (pbn, ranuras) = pedido(khz, &tronco.enlace)?;
+        let (pbn, ranuras) = pedido(khz, bits, &tronco.enlace)?;
         if u32::from(c.ocupadas()) + u32::from(ranuras) > u32::from(mst::RANURAS) {
             return Err(Fallo::no_soportado("no quedan ranuras en el enlace MST"));
         }
