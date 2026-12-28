@@ -412,8 +412,13 @@ impl Hevc {
     }
 }
 
+/// `HCP_QM_STATE` con las listas planas, también al codificar.
+pub(super) fn matrices_planas(l: &mut Lote) {
+    Hevc::matrices(l, &Listas::planas());
+}
+
 /// Los bytes de los vectores de movimiento que un cuadro deja al siguiente.
-fn vectores(ancho: u32, alto: u32) -> u64 {
+pub(super) fn vectores(ancho: u32, alto: u32) -> u64 {
     let por_16 = (u64::from(ancho.div_ceil(64)) * u64::from(alto.div_ceil(16))).next_multiple_of(2);
     let por_32 = (u64::from(ancho.div_ceil(32)) * u64::from(alto.div_ceil(32))).next_multiple_of(2);
     por_16.max(por_32) * 64

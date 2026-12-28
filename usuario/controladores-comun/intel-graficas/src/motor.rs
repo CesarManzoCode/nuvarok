@@ -18,6 +18,7 @@ use controlador::familias::video::{EstadoTrabajo, Motor, Perfil};
 use controlador::pci::dma;
 use nv::tiempo::monotonico;
 
+use crate::candado_sfc;
 use crate::cache;
 use crate::chip::Chip;
 use crate::computo::{self, Taller};
@@ -633,7 +634,7 @@ impl Copias {
                 let (chip, u) = (self.chip, v.unidad);
                 let gt = Gt::principal(mmio, &chip);
                 gt.despierto(|| {
-                    gt.con_motor(&u, || reiniciar_anillo(mmio, u.base, grdom(&chip, &u), u.clase.nombre()))?;
+                    reiniciar_motor(&gt, &chip, &u)?;
                     cache::mocs(&gt, &chip);
                     Ok(())
                 })?;
@@ -1044,10 +1045,11 @@ impl Copias {
                 let mut salida = Ok(());
                 let gt = Gt::principal(mmio, &chip);
                 for u in self.unidades.values().copied().chain(self.de_video.iter().map(|h| h.unidad)) {
-                    let r = gt.con_motor(&u, || reiniciar_anillo(mmio, u.base, grdom(&chip, &u), u.clase.nombre()));
+                    let r = reiniciar_motor(&gt, &chip, &u);
                     salida = salida.and(r);
                 }
-                salida
+                // Lo que un motor suelto no suelta, lo suelta el GT entero.
+                salida.or_else(|_| gt.reiniciar())
             }),
             Envio::Guc(g) => {
                 g.principal.apagado();
@@ -1377,24 +1379,28 @@ pub(crate) fn lanzar_contexto(mmio: &Mmio, chip: &Chip, base: u32, bajo: u32, al
     })
 }
 
-/// Reinicia el motor de `base` por su dominio `grdom`: deja de ejecutar y de
-/// tocar memoria. Con los motores despiertos.
-pub(crate) fn reiniciar_anillo(mmio: &Mmio, base: u32, grdom: u32, cual: &str) -> Result<(), Fallo> {
-    let ctl = base + RING_RESET_CTL;
-    let estado = mmio.leer(ctl);
-    // Ante un fallo catastrófico se salta el pedido de listo.
-    let (pedido, mascara, esperado) = if estado & RESET_CATASTROFE != 0 {
-        (RESET_CATASTROFE, RESET_CATASTROFE, 0)
-    } else {
-        (RESET_PEDIDO, RESET_LISTO, RESET_LISTO)
-    };
-    mmio.escribir(ctl, con_mascara(pedido));
-    // Si no contesta se reinicia igual.
-    let _ = mmio.esperar("el motor listo para reiniciarse", ctl, mascara, esperado, 700);
-    mmio.escribir(GDRST, grdom);
-    let fin = mmio.esperar(&format!("el reinicio del motor {cual}"), GDRST, grdom, 0, 100_000);
-    mmio.escribir(ctl, sin_mascara(RESET_PEDIDO));
-    fin.map(|_| ())
+/// Reinicia un motor por su dominio: deja de ejecutar y de tocar memoria. Hay
+/// que estar despierto.
+fn reiniciar_motor(gt: &Gt, chip: &Chip, u: &Unidad) -> Result<(), Fallo> {
+    gt.con_motor(u, || {
+        let ctl = u.base + RING_RESET_CTL;
+        // Ante un fallo catastrófico se salta el pedido de listo.
+        let (pedido, mascara, esperado) = if gt.leer(ctl) & RESET_CATASTROFE != 0 {
+            (RESET_CATASTROFE, RESET_CATASTROFE, 0)
+        } else {
+            (RESET_PEDIDO, RESET_LISTO, RESET_LISTO)
+        };
+        gt.escribir(ctl, con_mascara(pedido));
+        // Si no contesta se reinicia igual.
+        let _ = gt.esperar("el motor listo para reiniciarse", ctl, mascara, esperado, 700);
+        let fin = candado_sfc::con_candado(gt, chip, u, |ademas| {
+            let dominios = grdom(chip, u) | ademas;
+            gt.escribir(GDRST, dominios);
+            gt.esperar(&format!("el reinicio del motor {}", u.clase.nombre()), GDRST, dominios, 0, 100_000).map(|_| ())
+        });
+        gt.escribir(ctl, sin_mascara(RESET_PEDIDO));
+        fin
+    })
 }
 
 /// Los parámetros del sombreador que compone, como los lee él.
