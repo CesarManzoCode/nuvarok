@@ -98,6 +98,8 @@ pub struct Enlaces<'n, 'a> {
     pub etiqueta_enlace: u8,
     /// El identificador ALH del flujo SoundWire.
     pub alh: Option<u32>,
+    /// El anfitrión no tiene DMA propio del que leer la posición.
+    pub continua: bool,
 }
 
 fn sin_config(dai: &Dai<'_>) -> Fallo {
@@ -111,6 +113,10 @@ impl Enlaces<'_, '_> {
 }
 
 impl Plataforma for Enlaces<'_, '_> {
+    fn posicion_continua(&self) -> bool {
+        self.continua
+    }
+
     fn dai3(&mut self, dai: &Dai<'_>, formato: &FormatoPcm) -> Result<Dai3, Fallo> {
         let tipo = tipo_dai(&dai.tipo)?;
         let enlace: Option<&Enlace> = dai.enlace;

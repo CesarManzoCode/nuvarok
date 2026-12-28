@@ -61,8 +61,8 @@ use crate::sdw::Sdw;
 use crate::topologias::{self, Equipo};
 
 const PUERTO_SDW: u32 = 0x100;
-const PUERTO_I2S: u32 = 0x200;
-const PUERTO_AMPLIFICADOR: u32 = 0x201;
+pub(crate) const PUERTO_I2S: u32 = 0x200;
+pub(crate) const PUERTO_AMPLIFICADOR: u32 = 0x201;
 const VENDEDOR_INTEL: u16 = 0x8086;
 const REINICIOS_MAXIMOS: u32 = 3;
 const PLAZO_LISTO_MS: u64 = 3000;
@@ -75,7 +75,7 @@ const EXT_VENTANAS: u32 = 1;
 const VENTANA_BAJADA: u32 = 0;
 const VENTANA_SUBIDA: u32 = 1;
 /// Amplificadores I²S que la topología trata como tales.
-const AMPLIFICADORES: &[&str] = &[
+pub(crate) const AMPLIFICADORES: &[&str] = &[
     "MX98357A", "MX98360A", "MX98373", "MX98390", "10EC1011", "10EC1015", "RTL1015", "RTL1019", "CSC3541", "CLSA3541", "CSC355C", "CSC356C",
     "TXNW2781", "TIAS2781", "TXNW2563", "AWDZ8399",
 ];
@@ -177,7 +177,7 @@ fn ventanas(puerta: &mut Puerta, m: &[u8]) {
     }
 }
 
-fn enlace_i2s(c: &ConfigHw, captura: bool) -> EnlaceI2s {
+pub(crate) fn enlace_i2s(c: &ConfigHw, captura: bool) -> EnlaceI2s {
     let formato = match c.formato & 0xf {
         3 => FormatoI2s::JustificadoIzquierda,
         4 => FormatoI2s::DspA,
@@ -427,7 +427,7 @@ impl TarjetaDsp {
     fn motor_abrir(&mut self, c: &Camino, etiqueta_enlace: u8) -> Result<usize, Fallo> {
         let motor = self.motor.as_mut().ok_or_else(|| Fallo::protocolo("no hay topología cargada"))?;
         let nhlt = self.nhlt.as_deref().map(Nhlt::leer);
-        let mut enlaces = Enlaces { nhlt: nhlt.as_ref(), etiqueta_enlace, alh: c.alh };
+        let mut enlaces = Enlaces { nhlt: nhlt.as_ref(), etiqueta_enlace, alh: c.alh, continua: false };
         motor.abrir(&mut self.canal, &mut enlaces, c.pcm, c.captura, c.formato, c.anfitrion)
     }
 

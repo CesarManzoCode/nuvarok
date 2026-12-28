@@ -9,6 +9,7 @@
 extern crate alloc;
 
 mod arranque;
+mod atom;
 mod dai;
 mod eleccion;
 mod enlace_dma;
@@ -18,6 +19,7 @@ mod nhlt;
 mod plataforma;
 mod puerta;
 mod sdw;
+mod tarjeta_atom;
 mod tarjeta_dsp;
 mod topologias;
 
@@ -32,7 +34,7 @@ use codecs_soc::maquina::Maquina;
 use controlador::familias::sonido::{Componente, Sonido};
 use controlador::pci::Registros;
 use controlador::smbios;
-use controlador::{Contexto, Fallo, Regla};
+use controlador::{AparatoModulo, Contexto, Fallo, Regla};
 use hda_comun::{codecs, controlador_hda, enlace, flujo, memoria_dma, registros};
 
 /// El BAR de los registros y la memoria del DSP.
@@ -59,12 +61,13 @@ controlador::modulo! {
 }
 
 fn iniciar(contexto: Contexto) -> Result<Componente, Fallo> {
-    let Contexto { nombre, aparato, identidad, avisos, firmware, recursos, .. } = contexto;
-    if plataforma::Plataforma::de_acpi(&identidad.textos).is_some() {
-        // Sin dominio de DMA para un aparato ACPI no hay de dónde sacar el audio.
-        return Err(Fallo::no_soportado(
-            "el DSP de Bay Trail, Cherry Trail y Broadwell: es un aparato ACPI y el sistema no le da un dominio de DMA",
-        ));
+    let Contexto { nombre, aparato, identidad, avisos, firmware, recursos, diario, .. } = contexto;
+    if let Some(plat) = plataforma::Plataforma::de_acpi(&identidad.textos) {
+        let AparatoModulo::Acpi(acpi) = aparato else {
+            return Err(Fallo::protocolo("el DSP de Bay Trail, Cherry Trail y Broadwell llega como aparato ACPI"));
+        };
+        let tarjeta = tarjeta_atom::TarjetaAtom::nueva(nombre, acpi, plat, firmware, diario)?;
+        return Ok(Componente::Tarjeta(Box::new(tarjeta)));
     }
     let v = identidad.valores;
     let plat = plataforma::Plataforma::de_pci(v[1] as u16)

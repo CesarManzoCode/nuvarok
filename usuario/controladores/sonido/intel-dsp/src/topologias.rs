@@ -22,6 +22,9 @@ pub struct Equipo {
 /// Las plataformas cuyas tablas sirven para `nombre`, la propia primero.
 fn parientes(nombre: &str) -> &[&str] {
     match nombre {
+        "byt" => &["byt"],
+        "cht" => &["cht"],
+        "bdw" => &["hsw-bdw"],
         "apl" => &["bxt"],
         "glk" => &["glk", "bxt"],
         "cfl" => &["cfl", "cnl", "cml"],
