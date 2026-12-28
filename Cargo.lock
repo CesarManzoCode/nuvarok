@@ -271,6 +271,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "codecs-soc"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+ "soundwire",
+]
+
+[[package]]
 name = "compresion"
 version = "0.1.0"
 
@@ -2334,6 +2343,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-sonido-amd-acp"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "codecs-soc",
+ "controlador",
+ "sof",
+ "soundwire",
+]
+
+[[package]]
 name = "ctl-sonido-analog"
 version = "0.1.0"
 dependencies = [
@@ -2370,6 +2390,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctl-sonido-codecs"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "codecs-soc",
+ "controlador",
+]
+
+[[package]]
 name = "ctl-sonido-conexant"
 version = "0.1.0"
 dependencies = [
@@ -2402,6 +2431,7 @@ dependencies = [
  "biblioteca",
  "codec-hda",
  "controlador",
+ "hda-comun",
 ]
 
 [[package]]
@@ -2429,6 +2459,19 @@ dependencies = [
  "biblioteca",
  "codec-hda",
  "controlador",
+]
+
+[[package]]
+name = "ctl-sonido-intel-dsp"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "codec-hda",
+ "codecs-soc",
+ "controlador",
+ "hda-comun",
+ "sof",
+ "soundwire",
 ]
 
 [[package]]
@@ -3073,6 +3116,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hda-comun"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "codec-hda",
+ "controlador",
+]
+
+[[package]]
 name = "hibernar"
 version = "0.1.0"
 dependencies = [
@@ -3608,6 +3660,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sof"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
+ "controlador",
+]
+
+[[package]]
 name = "sonido"
 version = "0.1.0"
 dependencies = [
@@ -3615,6 +3675,14 @@ dependencies = [
  "biblioteca",
  "codecs-soc",
  "comun",
+ "controlador",
+]
+
+[[package]]
+name = "soundwire"
+version = "0.1.0"
+dependencies = [
+ "biblioteca",
  "controlador",
 ]
 

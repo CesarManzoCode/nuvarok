@@ -109,7 +109,7 @@ impl Codec {
         let Some(reloj) = &self.reloj else { return };
         self.avisos.cancelar(AVISO_TIEMPO);
         let armado = reloj
-            .armar(Instante::ahora().mas(Duracion::desde_ms(ms)), 1_000_000)
+            .armar(Instante::ahora().mas(Duracion::desde_ms(ms)).plazo(), 1_000_000)
             .map_err(|e| format!("{:?}", e))
             .and_then(|()| {
                 self.avisos.observar(AVISO_TIEMPO, reloj, senales::VENCIDO, modo_espera::UNA_VEZ).map_err(|f| format!("{}", f))
