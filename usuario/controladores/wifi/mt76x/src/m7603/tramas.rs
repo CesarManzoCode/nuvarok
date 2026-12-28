@@ -85,7 +85,7 @@ pub fn armar(e: &Envio, datos: &[u8]) -> Option<Vec<u8>> {
     if let Some(pn) = e.pn {
         w[3] |= 1 << 30;
         w[4] = pn as u32;
-        w[5] |= (pn >> 32 & 0xffff) as u32 << 16;
+        w[5] |= ((pn >> 32 & 0xffff) as u32) << 16;
     }
     w[6] = 1 << 10 | u32::from(ancho) << 8 | u32::from(tasa & 0xfff) << 18 | u32::from(gi_corto) << 31;
     let mut v = Vec::with_capacity(TXD + datos.len());

@@ -72,7 +72,7 @@ pub fn sintetizar(bus: &mut dyn Bus, bits: u32, [rf1, rf2, rf3, rf4]: [u32; 4], 
                 bus.escribir(PHY_CSR4, v & 0x00ff_ffff | bits << 24 | 1 << 31);
             }
         }
-        controlador::espera::pausa_us(pausa_us);
+        controlador::espera::pausa_us(u64::from(pausa_us));
     }
 }
 
