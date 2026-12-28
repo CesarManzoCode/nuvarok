@@ -146,7 +146,33 @@ pub struct Capa {
     pub completo: bool,
 }
 
+/// Qué parte de la imagen principal se ve y dónde: recorte y escalado.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Encaje {
+    /// El primer punto que se ve, en la superficie.
+    pub origen: (u32, u32),
+    /// Cuánto se toma de la superficie.
+    pub fuente: (u32, u32),
+    /// Dónde va en la pantalla y cuánto mide.
+    pub posicion: (u32, u32),
+    pub tamano: (u32, u32),
+}
+
+impl Encaje {
+    /// Si hace falta el escalador de la cabeza (no basta con mover el origen).
+    pub fn usa_escalador(&self, t: &Tiempos) -> bool {
+        self.posicion != (0, 0) || self.tamano != (t.ancho, t.alto) || self.fuente != self.tamano
+    }
+}
+
+/// Una matriz de color como la piden las clases: tres filas de cuatro
+/// coeficientes S3.16 en 19 bits; la cuarta columna es el término constante.
+pub type MatrizColor = [u32; 12];
+
+const IDENTIDAD: MatrizColor = [0x1_0000, 0, 0, 0, 0, 0x1_0000, 0, 0, 0, 0, 0x1_0000, 0];
+
 /// Lo que se sabe de cada cabeza: sus búferes propios de color y puntero.
+#[derive(Default)]
 struct Cabeza {
     /// Dos tablas de color, que se turnan.
     tablas: [u64; 2],
@@ -154,6 +180,14 @@ struct Cabeza {
     /// Dos imágenes del puntero de 256×256, que se turnan.
     punteros: [u64; 2],
     puntero: usize,
+    matriz: Option<MatrizColor>,
+    /// Lo que quedó escrito en el hardware y hay que deshacer si ya no va.
+    matriz_evo: bool,
+    matriz_superpuesto: bool,
+    encajada: bool,
+    origen_movido: bool,
+    /// Píxeles por línea que filtra el escalador con 2 tomas, leídos del chip.
+    lineas_escalador: u32,
 }
 
 /// Entradas de la tabla de color más la que sirve para interpolar la última.
@@ -212,6 +246,12 @@ impl Canales {
                 tabla: 0,
                 punteros: [vram.reservar(puntero, 0x1000)?, vram.reservar(puntero, 0x1000)?],
                 puntero: 0,
+                matriz: None,
+                matriz_evo: false,
+                matriz_superpuesto: false,
+                encajada: false,
+                origen_movido: false,
+                lineas_escalador: 0,
             });
         }
         Ok(Canales {
@@ -264,6 +304,9 @@ impl Canales {
         }
         mem::asentar(regs)?;
         self.nucleo.abrir(regs)?;
+        for c in &mut self.cabezas {
+            (c.matriz_evo, c.matriz_superpuesto, c.encajada, c.origen_movido) = (false, false, false, false);
+        }
         let core = &mut self.nucleo;
         match self.generacion {
             Generacion::NvDisplay => {
@@ -395,9 +438,123 @@ impl Canales {
         Ok(())
     }
 
+    // --- Recorte, escalado y matriz -------------------------------------------------------
+
+    /// El escalador de la cabeza `h`, después de `modo`. Sin encaje que lo use,
+    /// deja la pantalla entera sin escalar.
+    pub fn encaje(&mut self, regs: &Registros, h: u8, t: &Tiempos, encaje: Option<&Encaje>) -> Result<(), Fallo> {
+        let generacion = self.generacion;
+        let cabeza = self
+            .cabezas
+            .get_mut(usize::from(h))
+            .ok_or_else(|| Fallo::protocolo(format!("no hay cabeza {h}")))?;
+        let encaje = encaje.filter(|e| e.usa_escalador(t));
+        if encaje.is_none() && !cabeza.encajada {
+            return Ok(());
+        }
+        cabeza.encajada = encaje.is_some();
+        let entero = Encaje { origen: (0, 0), fuente: (t.ancho, t.alto), posicion: (0, 0), tamano: (t.ancho, t.alto) };
+        let e = encaje.copied().unwrap_or(entero);
+        let fuente = e.fuente.0 | e.fuente.1 << 16;
+        let salida = e.tamano.0 | e.tamano.1 << 16;
+        // El desplazamiento es respecto de la zona centrada, con signo.
+        let ajuste = |posicion: u32, total: u32, mide: u32| {
+            (i64::from(posicion) - i64::from(total.saturating_sub(mide) / 2)) as u32 & 0xffff
+        };
+        let corrido =
+            ajuste(e.posicion.0, t.ancho, e.tamano.0) | ajuste(e.posicion.1, t.alto, e.tamano.1) << 16;
+        let escala = e.fuente != e.tamano;
+        let core = &mut self.nucleo;
+        match generacion {
+            Generacion::NvDisplay => {
+                let base = u32::from(h) * 0x400;
+                let factor = |de: u32, a: u32| de.saturating_mul(1024).div_ceil(a.max(1)).clamp(1024, 0xffff);
+                core.metodo(regs, 0x2014 + base, &[1 | 1 << 4])?;
+                core.metodo(regs, 0x202c + base, &[factor(e.fuente.0, e.tamano.0) | factor(e.fuente.1, e.tamano.1) << 16])?;
+                core.metodo(regs, 0x204c + base, &[fuente])?;
+                core.metodo(regs, 0x2058 + base, &[salida])?;
+                core.metodo(regs, 0x205c + base, &[corrido])
+            }
+            _ => {
+                let base = u32::from(h) * 0x300;
+                // Con escalado, 2 tomas en las dos direcciones; sin él, 1.
+                core.metodo(regs, 0x494 + base, &[if escala { 1 | 1 << 3 } else { 0 }])?;
+                core.metodo(regs, 0x4b8 + base, &[fuente])?;
+                core.metodo(regs, 0x4bc + base, &[corrido])?;
+                core.metodo(regs, 0x4c0 + base, &[salida, salida, salida])
+            }
+        }
+    }
+
+    /// Cuántos píxeles por línea filtra el escalador de la cabeza `h` con 2
+    /// tomas. En EVO se le piden las capacidades al canal del núcleo (tiene que
+    /// estar abierto); en NVDisplay están en los registros.
+    pub fn lineas_escalador(&mut self, regs: &Registros, h: u8) -> Result<u32, Fallo> {
+        let n = usize::from(h);
+        let sin_cabeza = || Fallo::protocolo(format!("no hay cabeza {h}"));
+        let sabido = self.cabezas.get(n).ok_or_else(sin_cabeza)?.lineas_escalador;
+        if sabido != 0 {
+            return Ok(sabido);
+        }
+        let lineas = match self.generacion {
+            Generacion::NvDisplay => {
+                let v = regs.leer32(0x64_003c + n * 32);
+                if v == u32::MAX { 0 } else { (v >> 16).max(v & 0xffff) }
+            }
+            _ => {
+                // La palabra 4 dice que terminó.
+                mem::escribir32(regs, self.aviso + 16, 0);
+                mem::asentar(regs)?;
+                self.nucleo.metodo(regs, 0x84, &[0x8000_0000])?;
+                self.nucleo.metodo(regs, 0x8c, &[0])?;
+                self.nucleo.metodo(regs, 0x84, &[0])?;
+                self.nucleo.lanzar(regs)?;
+                let aviso = self.aviso;
+                if !espera::hasta(2_000_000, || mem::leer32(regs, aviso + 16) & 1 != 0) {
+                    return Err(Fallo::plazo(&format!(
+                        "la pantalla no dio sus capacidades ({})",
+                        self.describir(regs)
+                    )));
+                }
+                // Las palabras 55, 63, 71 y 79: el máximo de 4:4:4 y 4:2:2.
+                let v = mem::leer32(regs, aviso + (55 + 8 * n as u64) * 4);
+                (v & 0x7fff).max((v >> 16) & 0x7fff)
+            }
+        };
+        if lineas == 0 {
+            return Err(Fallo::no_soportado("escalar en este chip: no dice cuánto filtra su escalador"));
+        }
+        self.cabezas.get_mut(n).ok_or_else(sin_cabeza)?.lineas_escalador = lineas;
+        Ok(lineas)
+    }
+
+    /// La matriz de color de la cabeza `h`. En EVO entra con el próximo cambio
+    /// del núcleo; la del plano principal de NVDisplay y la del superpuesto,
+    /// al volver a ponerlos.
+    pub fn matriz(&mut self, regs: &Registros, h: u8, matriz: Option<MatrizColor>) -> Result<(), Fallo> {
+        let generacion = self.generacion;
+        let cabeza = self
+            .cabezas
+            .get_mut(usize::from(h))
+            .ok_or_else(|| Fallo::protocolo(format!("no hay cabeza {h}")))?;
+        cabeza.matriz = matriz;
+        if generacion == Generacion::NvDisplay || (matriz.is_none() && !cabeza.matriz_evo) {
+            return Ok(());
+        }
+        cabeza.matriz_evo = matriz.is_some();
+        self.nucleo.metodo(regs, 0x4f0 + u32::from(h) * 0x300, &matriz.unwrap_or(IDENTIDAD))
+    }
+
     /// La imagen de la cabeza `h`, o ninguna. En NVDisplay va por su ventana y
-    /// se aplica al llamar a `aplicar_ventana`.
-    pub fn imagen(&mut self, regs: &Registros, h: u8, imagen: Option<&Imagen>) -> Result<(), Fallo> {
+    /// se aplica al llamar a `aplicar_ventana`. `encaje` dice desde dónde y
+    /// cuánto se toma; el escalador lo pone `encaje`.
+    pub fn imagen(
+        &mut self,
+        regs: &Registros,
+        h: u8,
+        imagen: Option<&Imagen>,
+        encaje: Option<&Encaje>,
+    ) -> Result<(), Fallo> {
         match self.generacion {
             Generacion::NvDisplay => {
                 let v = self
@@ -411,13 +568,20 @@ impl Canales {
                 let tamano = i.ancho | i.alto << 16;
                 // Un cuadro como mínimo, sin cortar.
                 v.metodo(regs, 0x308, &[1])?;
+                let matriz = self.cabezas.get(usize::from(h)).and_then(|c| c.matriz);
+                let parametros = i.formato | u32::from(matriz.is_some()) << 17;
                 // Lineal, con su paso en unidades de 64 bytes.
-                v.metodo(regs, 0x224, &[tamano, 1 << 4, i.formato, i.paso >> 6])?;
+                v.metodo(regs, 0x224, &[tamano, 1 << 4, parametros, i.paso >> 6])?;
                 v.metodo(regs, 0x240, &[asa::IMAGEN])?;
                 v.metodo(regs, 0x260, &[(i.direccion >> 8) as u32])?;
-                v.metodo(regs, 0x290, &[0])?;
-                v.metodo(regs, 0x298, &[tamano])?;
-                v.metodo(regs, 0x2a4, &[tamano])?;
+                let origen = encaje.map_or(0, |e| e.origen.0 | e.origen.1 << 16);
+                let visto = encaje.map_or(tamano, |e| e.fuente.0 | e.fuente.1 << 16);
+                v.metodo(regs, 0x290, &[origen])?;
+                v.metodo(regs, 0x298, &[visto])?;
+                v.metodo(regs, 0x2a4, &[visto])?;
+                if let Some(m) = &matriz {
+                    v.metodo(regs, 0x2bc, m)?;
+                }
                 // Opaca, al fondo: origen × 1 y destino × 0.
                 v.metodo(regs, 0x2ec, &[255 << 4, 0xff, 2 | 2 << 4 | 4 << 8 | 4 << 12])?;
                 v.metodo(regs, 0x2f8, &[0xffff_0000; 4])
@@ -430,7 +594,15 @@ impl Canales {
                 };
                 core.metodo(regs, 0x460 + base, &[(i.direccion >> 8) as u32])?;
                 let lineal = (i.paso >> 8) << 8 | 1 << 24;
-                core.metodo(regs, 0x468 + base, &[i.ancho | i.alto << 16, lineal, i.formato << 8, asa::IMAGEN])
+                core.metodo(regs, 0x468 + base, &[i.ancho | i.alto << 16, lineal, i.formato << 8, asa::IMAGEN])?;
+                let origen = encaje.map_or(0, |e| e.origen.0 | e.origen.1 << 16);
+                if let Some(c) = self.cabezas.get_mut(usize::from(h))
+                    && (origen != 0 || c.origen_movido)
+                {
+                    c.origen_movido = origen != 0;
+                    core.metodo(regs, 0x4b0 + base, &[origen])?;
+                }
+                Ok(())
             }
         }
     }
@@ -573,6 +745,8 @@ impl Canales {
             return Ok(());
         }
         canal.abrir(regs)?;
+        let mut sin_matriz = Cabeza::default();
+        let cabeza = self.cabezas.get_mut(n).unwrap_or(&mut sin_matriz);
         match self.generacion {
             Generacion::NvDisplay => {
                 let Some(c) = capa else {
@@ -591,7 +765,10 @@ impl Canales {
                     (_, false) => 1,
                     (_, true) => 2,
                 };
-                let parametros = i.formato | u32::from(c.ycc) << 8 | rango << 12;
+                // La matriz no va en los planos YCbCr: `vista` no los junta.
+                let matriz = cabeza.matriz.filter(|_| c.ycc == 0);
+                let parametros =
+                    i.formato | u32::from(c.ycc) << 8 | rango << 12 | u32::from(matriz.is_some()) << 17;
                 // Factores de mezcla del color: cuánto del plano y cuánto de
                 // lo de abajo (K1 es la opacidad).
                 let (de_este, de_abajo) = match c.mezcla {
@@ -607,6 +784,9 @@ impl Canales {
                 canal.metodo(regs, 0x290, &[c.origen.0 | c.origen.1 << 16])?;
                 canal.metodo(regs, 0x298, &[tamano])?;
                 canal.metodo(regs, 0x2a4, &[tamano])?;
+                if let Some(m) = &matriz {
+                    canal.metodo(regs, 0x2bc, m)?;
+                }
                 // Profundidad 254: encima del primario (255).
                 canal.metodo(regs, 0x2ec, &[254 << 4, u32::from(c.alfa), factores])?;
                 canal.metodo(regs, 0x2f8, &[0xffff_0000; 4])?;
@@ -633,6 +813,11 @@ impl Canales {
                 canal.metodo(regs, 0x400, &[(i.direccion >> 8) as u32])?;
                 let lineal = (i.paso >> 8) << 8 | 1 << 24;
                 canal.metodo(regs, 0x408, &[i.ancho | i.alto << 16, lineal, i.formato << 8 | u32::from(c.ycc)])?;
+                let matriz = cabeza.matriz.filter(|_| c.ycc == 0);
+                if matriz.is_some() || cabeza.matriz_superpuesto {
+                    cabeza.matriz_superpuesto = matriz.is_some();
+                    canal.metodo(regs, 0x140, &matriz.unwrap_or(IDENTIDAD))?;
+                }
                 canal.metodo(regs, 0x80, &[0])?;
                 canal.lanzar(regs)?;
                 let posicion = self.posiciones_evo.get_mut(n).ok_or_else(sin_canal)?;

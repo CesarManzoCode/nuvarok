@@ -346,6 +346,20 @@ pub fn infoframe_generico(regs: &Registros, volta: bool, h: u8, paquete: Option<
     regs.cambiar32(base, 1, 1);
 }
 
+/// El paquete secundario de DisplayPort con los metadatos de HDR (cabecera y 32
+/// bytes de datos), o ninguno. Solo NVDisplay: en EVO no hay registros
+/// confirmados.
+pub fn dp_paquete_hdr(regs: &Registros, h: u8, paquete: Option<([u8; 4], [u8; 32])>) {
+    let base = 0x6f_0300 + usize::from(h) * 0x400;
+    regs.cambiar32(base, 0x0000_0007, 0);
+    let Some((cabecera, datos)) = paquete else { return };
+    regs.escribir32(base + 0x04, u32::from_le_bytes(cabecera));
+    for (i, p) in datos.chunks_exact(4).enumerate() {
+        regs.escribir32(base + 0x08 + i * 4, p.iter().rev().fold(0, |v, &b| v << 8 | u32::from(b)));
+    }
+    regs.cambiar32(base, 0x0000_0001, 0x0000_0001);
+}
+
 // --- Sonido (el enlace con el códec HDA) -------------------------------------------------------
 
 /// Le dice al códec de la gráfica que en la cabeza `h` del SOR `sor` hay una

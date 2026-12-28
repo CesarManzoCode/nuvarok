@@ -37,7 +37,8 @@ Módulo de las gráficas NVIDIA sin GSP: **Kepler** (GK104, GK106, GK107, GK110,
 GP107, GP108) y **Volta** (GV100). La generación se lee de `NV_PMC_BOOT_0`; las reglas
 cubren sus identificadores PCI de clase 03.00 y 03.02. Investigación:
 [I-091](../investigacion/externa/I-091.md) (pantalla, memoria, copias, energía) e
-[I-128](../investigacion/externa/I-128.md) (motores). Desde Maxwell 2 el motor de gráficos
+[I-128](../investigacion/externa/I-128.md) (motores),
+[I-139](../investigacion/externa/I-139.md) (color y escalado). Desde Maxwell 2 el motor de gráficos
 usa el firmware firmado de `nvidia/<chip>/`; lo demás funciona sin él.
 
 ## Qué hace y qué promete
@@ -83,11 +84,20 @@ usa el firmware firmado de `nvidia/<chip>/`; lo demás funciona sin él.
   DisplayPort y eDP (entrenamiento de [pantalla](pantalla.md), vuelto a entrenar si se
   cae), VGA y DVI-A por DAC en EVO. Un VGA sin EDID se detecta por la carga del DAC.
 - MST: recorre los concentradores, cada monitor es un conector propio, reparte las
-  ranuras y comprueba el ancho; hasta 8 bits por color.
+  ranuras y comprueba el ancho; 8 bits por color, o 10 si se piden (o con HDR) y el monitor
+  llega. El I²C del monitor va por el concentrador (hasta 32 bytes escritos y 128 leídos).
+- Plano principal: recorte y escalado hasta la mitad, a una zona dentro de la pantalla. El
+  recorte solo mueve el origen; lo demás usa el escalador de la cabeza, con 2 tomas, y
+  cambiarlo es volver a encender la cabeza. El ancho que filtra se le pregunta al chip. El
+  puntero se lleva a la zona escalada y se escala con ella.
+- Matriz de color 3×3 (coeficientes de -4 a 4), antes de la tabla de color, sobre el plano
+  principal y el superpuesto RGB; el puntero no pasa por ella.
 - Un plano superpuesto por pantalla (RGB y YUYV/UYVY), sin escalar ni girar; en EVO va
   opaco.
-- HDR por HDMI (metadatos), BT.2020 y DCI-P3, salida de 10 bits por el difuminado, y
-  YCbCr 4:4:4 y 4:2:2 por HDMI. Modos entrelazados en VGA, DVI y HDMI.
+- HDR por HDMI (metadatos) y, en Volta, por DisplayPort (paquete secundario; sin BT.2020
+  ni DCI-P3, y con 10 bits si el monitor y el enlace llegan). BT.2020 y DCI-P3, salida de
+  10 bits por el difuminado, YCbCr 4:4:4 por HDMI y DisplayPort y 4:2:2 por HDMI. Por HDMI
+  en RGB o 4:4:4 van 8 bits aunque se pidan más. Modos entrelazados en VGA, DVI y HDMI.
 - Solo acepta modos que el monitor declare, o el que ya muestra.
 - Puntero hasta 256×256, gama de 1024 entradas, superficies de 8 y 10 bits y RGB565.
 - Conexión en caliente por las señales GPIO, que el servicio sondea; sin interrupciones.
@@ -208,16 +218,19 @@ compartida, mirado píxel por píxel, más el rechazo de memoria ajena (`Dibujo`
 | Escalar bilineal un trozo: por arriba y por la izquierda el filtro puede tomar un píxel de fuera del trozo | Se hace con ese borde |
 | Avisos del motor por interrupción | Se sondea: un cuelgue se nota al esperar o en `vigilar` |
 | Frecuencia variable: NVDisplay tiene métodos para parar el refresco, pero cómo se suelta no está publicado | `NoSoportado` |
-| Escalado, giro y recorte del plano principal, matriz de color, DSC, más de un plano superpuesto, escalarlo o girarlo, mezclarlo en EVO | `aplicar` y `comprobar`: `NoSoportado` |
-| HDR y YCbCr por DisplayPort, color profundo por HDMI, YCbCr 4:2:0 | `NoSoportado`; la salida va en RGB de 8 bits |
-| Entrelazados por DisplayPort y por el panel | `NoSoportado` |
-| MST a 10 bits, y leer por I²C un monitor detrás de un concentrador | 8 bits; `NoSoportado` |
+| Giro y opacidad del plano principal, achicarlo a menos de la mitad, sacarlo de la pantalla, escalar en entrelazado | `aplicar` y `comprobar`: `NoSoportado` |
+| Plano superpuesto junto con el principal escalado o movido, matriz con un superpuesto YCbCr | `NoSoportado` |
+| Más de un plano superpuesto (EVO solo tiene uno), escalarlo (EVO no puede; Volta sin confirmar) o girarlo, mezclarlo en EVO, DSC | `NoSoportado` |
+| HDR por DisplayPort y HDMI 4K en EVO; BT.2020 y DCI-P3 en HDR o YCbCr por DisplayPort | `NoSoportado` |
+| Color profundo de 10 y 12 bits por HDMI en RGB y 4:4:4: el reloj no está publicado | La salida va a 8 bits |
+| YCbCr 4:2:0 (no lo hace la pantalla de estos chips) y sus modos; 4:2:2 por DisplayPort | `NoSoportado`, diciendo que el modo solo entra en 4:2:0 |
+| Entrelazados por DisplayPort y por el panel (NVIDIA los rechaza) | `NoSoportado` |
 | Cambiar el reloj de la memoria en Kepler y Maxwell 1 (hay que reentrenarla) | Queda el del arranque |
 | Cambiar relojes y tensión desde Maxwell 2: solo puede el firmware firmado, y NVIDIA no publica uno que lo ofrezca | `fijar_perfil`: `NoSoportado` con su porqué |
 | Reloj de la memoria desde Maxwell 2 | `medidas` no lo trae |
 | Cambio en medio de un cuadro y aviso de cuándo entra; aviso de blanqueo por interrupción | `Inmediato` y `ConAviso`: `NoSoportado`; `avisar_vsync` falso |
 | Codificadores externos y salidas de TV | El conector no aparece; queda en el diario |
-| Mostrar memoria de otra gráfica | `importar`: `NoSoportado` |
+| Mostrar memoria de otra gráfica (sin fuente de que la pantalla la lea) | `importar`: `NoSoportado` |
 | Volver a la imagen del firmware si no está en los primeros 64 MiB de la VRAM o usa máscaras propias | `restaurar` usa la imagen leída del motor (EVO) o dice que no sabe dónde está |
 | Cambiar de estado solo según la carga, y apagar relojes de motores sin uso | El perfil lo elige quien usa la máquina |
 | Límite de consumo y lectura del consumo: no hay fuente pública de cómo lo hace valer el firmware | `limite_potencia` y `fijar_limite_potencia`: `NoSoportado` |
