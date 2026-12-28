@@ -7,6 +7,7 @@ use alloc::vec::Vec;
 use controlador::fallo::Fallo;
 
 use super::matrices::{POR_OMISION_4X4, POR_OMISION_8X8, ZIGZAG_4X4};
+use super::referencias::{ABAJO, ARRIBA, CUADRO};
 use crate::codec::bits::{Bits, mal};
 use crate::codec::mfx::ZIGZAG;
 
@@ -288,6 +289,8 @@ pub(super) struct Porcion {
     pub primer_mb: u32,
     pub pps: u32,
     pub frame_num: u32,
+    /// `ARRIBA`, `ABAJO` o `CUADRO`.
+    pub campo: u8,
     pub idr: bool,
     pub referencia: bool,
     pub poc_lsb: u32,
@@ -394,21 +397,23 @@ pub(super) fn porcion<'a>(nal: &[u8], de: impl Fn(u32) -> Option<(&'a Pps, &'a S
     let id = b.ue_hasta(255, "pic_parameter_set_id")?;
     let (pps, sps) = de(id).ok_or_else(|| mal(&format!("una porción usa el PPS {id}, que no llegó")))?;
     let frame_num = b.u(sps.log2_frame_num)?;
-    if !sps.solo_cuadros && b.si()? {
-        return Err(Fallo::no_soportado("H.264 entrelazado por campos (field_pic)"));
-    }
+    let campo = match !sps.solo_cuadros && b.si()? {
+        false => CUADRO,
+        true if b.si()? => ABAJO,
+        true => ARRIBA,
+    };
     if idr {
         b.ue()?;
     }
     let (mut poc_lsb, mut delta_abajo, mut delta_poc) = (0, 0, [0; 2]);
     if sps.tipo_poc == 0 {
         poc_lsb = b.u(sps.log2_poc_lsb)?;
-        if pps.poc_de_abajo {
+        if pps.poc_de_abajo && campo == CUADRO {
             delta_abajo = b.se()?;
         }
     } else if sps.tipo_poc == 1 && !sps.delta_siempre_cero {
         delta_poc[0] = b.se()?;
-        if pps.poc_de_abajo {
+        if pps.poc_de_abajo && campo == CUADRO {
             delta_poc[1] = b.se()?;
         }
     }
@@ -423,9 +428,10 @@ pub(super) fn porcion<'a>(nal: &[u8], de: impl Fn(u32) -> Option<(&'a Pps, &'a S
                 refs[1] = 1 + b.ue_hasta(31, "num_ref_idx_l1")?;
             }
         }
-        // En un cuadro, como mucho 16 por lista.
-        if refs[0] > 16 || refs[1] > 16 {
-            return Err(mal("más de 16 referencias en una lista"));
+        // En un cuadro, como mucho 16 por lista; en un campo, 32.
+        let tope = if campo == CUADRO { 16 } else { 32 };
+        if refs[0] > tope || refs[1] > tope {
+            return Err(mal(&format!("más de {tope} referencias en una lista")));
         }
     }
     let mut reorden = [Vec::new(), Vec::new()];
@@ -482,6 +488,7 @@ pub(super) fn porcion<'a>(nal: &[u8], de: impl Fn(u32) -> Option<(&'a Pps, &'a S
         primer_mb,
         pps: id,
         frame_num,
+        campo,
         idr,
         referencia,
         poc_lsb,
