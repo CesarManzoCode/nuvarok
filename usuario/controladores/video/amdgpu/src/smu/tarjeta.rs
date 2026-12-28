@@ -388,6 +388,11 @@ impl Tarjeta {
     }
 
     pub fn fijar_ventilador(&mut self, regs: &dyn Registros, como: Ventilacion) -> R<()> {
+        // Si ya estaba tomado, el procesador pudo haberlo recuperado al volver
+        // a ponerse en marcha: se le quita otra vez.
+        if self.antes.is_some() && como != Ventilacion::Automatica {
+            self.del_procesador(regs, false)?;
+        }
         match como {
             Ventilacion::Automatica => self.restaurar(regs),
             Ventilacion::Fija { porciento } => {
