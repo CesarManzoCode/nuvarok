@@ -25,6 +25,8 @@ pub mod id {
     pub const CE_CANCELAR_BUSQUEDA: u8 = 0x1b;
     pub const CE_EDCA: u8 = 0x1d;
     pub const CE_CAPACIDADES: u8 = 0x8a;
+    pub const CE_TABLA_DEL_PAIS: u8 = 0x5c;
+    pub const CE_POTENCIA_POR_TASA: u8 = 0x5d;
 }
 
 /// Tipos de conexión (`conn_type`).

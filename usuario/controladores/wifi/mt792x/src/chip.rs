@@ -120,13 +120,15 @@ pub struct Chip<T: Transporte> {
     firmware: Firmware,
     pub mac: Mac,
     pub flujos: u8,
-    g2: bool,
-    g5: bool,
-    g6: bool,
+    pub g2: bool,
+    pub g5: bool,
+    pub g6: bool,
     ancho160: bool,
     pub ldpc: bool,
     stbc: bool,
     pub region: Option<Region>,
+    /// Las tablas de potencia por país del firmware.
+    pub clc: Vec<Vec<u8>>,
     pub encendida: bool,
     pub suspendida: bool,
     pub vifs: [Option<Vif>; INTERFACES],
@@ -166,6 +168,7 @@ impl<T: Transporte> Chip<T> {
             ldpc: false,
             stbc: false,
             region: None,
+            clc: Vec::new(),
             encendida: false,
             suspendida: false,
             vifs: [None, None, None, None],
@@ -224,6 +227,7 @@ impl<T: Transporte> Chip<T> {
         esperar(&mut self.t, "que el firmware arranque", 1_500_000, regs::CONN_ON_MISC, regs::MISC_FW_N9_RDY, regs::MISC_FW_N9_RDY)?;
         self.t.firmware_listo();
         self.preguntar_capacidades().map_err(|f| f.en("pedir las capacidades al firmware"))?;
+        self.cargar_clc(&imagen).map_err(|f| f.en("leer las tablas del país"))?;
         // La calibración sale de la memoria del chip.
         if self.siete {
             self.w7_efuse()
@@ -340,12 +344,17 @@ impl<T: Transporte> Chip<T> {
         }
     }
 
+    /// La regla del país entera: sus tablas, sus canales y el tope de cada
+    /// tasa.
     pub fn mandar_canales(&mut self) -> Result<(), Fallo> {
-        if self.siete {
-            return self.w7_canales();
-        }
         let (pais, lista) = self.regla_de_canales();
-        self.ce(id::CE_CANALES, &ordenes::canales_permitidos(pais, &lista))
+        self.mandar_clc(pais)?;
+        if self.siete {
+            self.w7_canales()?;
+        } else {
+            self.ce(id::CE_CANALES, &ordenes::canales_permitidos(pais, &lista))?;
+        }
+        self.mandar_potencias(pais)
     }
 
     pub fn encender_radio(&mut self) -> Result<(), Fallo> {

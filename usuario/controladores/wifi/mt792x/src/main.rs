@@ -16,6 +16,7 @@ mod control;
 mod estaciones;
 mod llave;
 mod ordenes;
+mod potencia;
 mod regs;
 mod sdio;
 mod tarjeta;

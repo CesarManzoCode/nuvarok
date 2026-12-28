@@ -39,6 +39,33 @@ pub fn tope(region: Option<&Region>, canal: &Canal) -> i8 {
     r.canales.iter().filter(|c| dentro(c.mhz)).map(|c| c.potencia_max).fold(primario.potencia_max, i8::min)
 }
 
+/// El tope del país (dBm) de un número de canal de las tablas de potencia, que
+/// además de los de 20 MHz lleva los centros de 40, 80, 160 y 320: el menor de
+/// los canales que ese centro cubre.
+pub fn tope_de_numero(region: Option<&Region>, banda: Banda, numero: u8) -> i8 {
+    let Some(r) = region else { return 20 };
+    // Cuántos números a cada lado abarca el centro.
+    let medio: u8 = match banda {
+        Banda::G2 => 0,
+        Banda::G5 => {
+            let desde = if numero < 100 { 36 } else if numero < 149 { 100 } else { 149 };
+            let d = numero.saturating_sub(desde);
+            if d % 8 == 2 { 2 } else if d % 16 == 6 { 6 } else if d % 32 == 14 { 14 } else { 0 }
+        }
+        Banda::G6 => match () {
+            _ if numero % 8 == 3 => 2,
+            _ if numero % 16 == 7 => 6,
+            _ if numero % 32 == 15 => 14,
+            _ if numero % 64 == 31 => 30,
+            _ => 0,
+        },
+    };
+    let desde = mhz_de(banda, numero.saturating_sub(medio).max(1));
+    let hasta = mhz_de(banda, numero.saturating_add(medio));
+    let (Some(desde), Some(hasta)) = (desde, hasta) else { return 0 };
+    r.canales.iter().filter(|c| c.mhz >= desde && c.mhz <= hasta).map(|c| c.potencia_max).min().unwrap_or(0)
+}
+
 /// Lo que puede sacar cada cadena, en medios dBm, para que entre todas no pasen
 /// de `tope`: 3 dB menos con dos, 4,5 con tres, 6 con cuatro, 7 con cinco.
 pub fn por_cadena(tope: i8, cadenas: u8) -> i8 {
