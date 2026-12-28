@@ -22,7 +22,8 @@ zonas_protegidas:
 
 Módulo de las gráficas NVIDIA Turing, Ampere, Ada y Blackwell. El hardware lo maneja el RM, el
 programa de NVIDIA que corre en el GSP; el módulo lo arranca y le pide todo por mensajes.
-Investigación: [I-092](../investigacion/externa/I-092.md).
+Investigación: [I-092](../investigacion/externa/I-092.md) y, la señal de pantalla,
+[I-138](../investigacion/externa/I-138.md).
 
 ## Qué hace y qué promete
 
@@ -48,10 +49,20 @@ BAR 1 en identidad. `reservar` da memoria visible y en cero; `reservar_oculta`, 
 se le mapea a un programa**. Las tablas de páginas las escribe el módulo.
 
 ### Pantalla (`imagen/`)
-Modos por el canal de núcleo y un canal por plano: HDMI hasta 600 MHz con SCDC, DisplayPort con
-entrenamiento, MST, eDP con brillo, HDR, 10 bits, gama de 1024 pasos y matriz, frecuencia variable
-por DisplayPort, puntero, un plano superpuesto y sonido. Antes de poner un modo se pregunta al RM
-si alcanza el ancho de banda. Si `poner` falla, vuelve a lo anterior.
+Modos por el canal de núcleo y un canal por plano: HDMI, DisplayPort con entrenamiento, MST, eDP
+con brillo, HDR, 10 bits, gama de 1024 pasos y matriz, puntero, un plano superpuesto y sonido,
+también detrás de un concentrador. Antes de poner un modo se pregunta al RM si alcanza el ancho de
+banda. Si `poner` falla, vuelve a lo anterior.
+- **Lo que cabe entero se pone entero**: TMDS hasta 600 MHz con SCDC, o DisplayPort sin comprimir.
+  Lo siguiente solo se usa cuando eso no alcanza.
+- **HDMI 2.1 (FRL)**, desde Ampere (`imagen/frl`): el RM dice a qué velocidad cabe y la entrena.
+  Si sin comprimir no entra, se comprime (DSC). Si el entrenamiento falla, el modo falla.
+- **DSC por DisplayPort** (`imagen/compresion`): señal sola, RGB de 8 o 10 bits, a 12, 10 u 8 bits
+  por píxel, con corrección de errores (FEC), que un eDP no necesita.
+- **Frecuencia variable** por DisplayPort (también detrás de un concentrador que la deje pasar) y
+  por HDMI 2.1.
+- **Planos**: escalado hasta reducir a la mitad, YCbCr en BT.601, 709 y 2020, coma flotante de 16
+  bits y giro de 180° desde Ampere.
 
 ### Motores (`cola`, `graficos`, `copia`, `dibujo`, `clientes`)
 - Las operaciones 2D van en un canal propio, con el motor 2D y el de copia, o solo con copias.
@@ -102,10 +113,15 @@ Nada se ha compilado ni probado en una gráfica.
   `ctrl2080clk.h`) no traen ninguna orden y `ctrl2080pmgr.h` solo da la identificación del
   módulo; `PERF_RATED_TDP_SET_CONTROL` no fija vatios ni topes. Sin orden ni estructura
   publicadas no se escribe nada ([I-133](../investigacion/externa/I-133.md)).
-- Modos que necesiten DSC o HDMI FRL.
-- Frecuencia variable por HDMI o detrás de un concentrador MST; tampoco hay G-SYNC.
-- Sonido por MST o DVI. I²C con un monitor que no esté directo en un DisplayPort.
-- Planos girados, escalados, en BT.601 o BT.2020, de coma flotante o C8; más de uno superpuesto.
+- DSC detrás de un concentrador MST; por DisplayPort en YCbCr o 6 bits; comprimir 4:2:0; y con
+  dos cabezas o más de cuatro cortes en DisplayPort.
+- HDMI FRL en Turing, que no lo tiene; y un monitor sin «cualquier tasa» cuya primera tasa que
+  entra tiene fracción (los parámetros comunes solo dan 8, 10 y 12 bits por píxel).
+- G-SYNC.
+- Sonido por DVI. I²C con un monitor que no esté directo en un DisplayPort.
+- Planos girados 90° o 270° (la fuente no lo trae), C8, o más de uno superpuesto: la fuente fija
+  las ventanas 2N y 2N+1 a la cabeza N y deja el reparto libre como pendiente.
+- Escalar a menos de la mitad, o una ventana sin escalador.
 - Mostrar memoria del sistema o de otra gráfica: `importar` solo sirve para copiar.
 - `dibujar` con sombreadores del cliente, que el servicio describe para GCN y RDNA (`ordenar` sí
   los admite); con destino, vértices o índices más allá de 1 TiB; con profundidad fuera de la
@@ -120,7 +136,13 @@ Nada se ha compilado ni probado en una gráfica.
 - La colorimetría por DisplayPort no va en un paquete VSC.
 - Un concentrador que el firmware encendió con un solo monitor sigue así hasta apagarse.
 - La tabla de brillo del ACPI no se usa.
-- Escalar una parte de una superficie con filtro puede leer un punto fuera de ella.
+- Escalar una parte de una superficie con filtro (dos puntos) puede leer un punto fuera de ella. Se
+  escala sobre los valores de la superficie, sin las matrices de ICtCp que la fuente mete.
+- BT.601 y BT.2020 solo cambian la matriz de YCbCr a RGB: no se convierten los primarios.
+- El tope de frecuencia que declara el monitor para variar no se impone, igual que en la fuente.
+- Un enlace HDMI FRL perdido (el monitor se apagó sin desenchufarse) no se entrena solo, y lo que
+  el firmware dejó en FRL no se reconoce como tal.
+- Un enlace DisplayPort comprimido no revisa si el sonido cabe en el blanqueo.
 - No hay forma de comprobar que la imagen se ve.
 - El reloj de la memoria no se ajusta durante la frecuencia variable.
 - El limpiador de la región de video protegido no corre en Turing ni Ampere.

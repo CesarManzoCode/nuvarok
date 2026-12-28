@@ -52,7 +52,7 @@ fn unico(r: &Registros, cabeza: u32, p: Option<&Paquete>) {
 
 /// Uno de los lugares generales de Blackwell: 0 para DisplayPort, 1 el del
 /// fabricante y 2 el de HDR.
-fn general(r: &Registros, cabeza: u32, lugar: u32, p: Option<(&[u8], &[u8])>) -> Result<(), Fallo> {
+fn general(r: &Registros, cabeza: u32, lugar: u32, p: Option<(&[u8], &[u8])>, una: bool) -> Result<(), Fallo> {
     let en = base(cabeza);
     let control = en + 0x130 + lugar as usize * 8;
     r.cambiar32(control, 1, 0);
@@ -66,7 +66,8 @@ fn general(r: &Registros, cabeza: u32, lugar: u32, p: Option<(&[u8], &[u8])>) ->
         r.escribir32(en + 0x3f4, palabra(&trozo[..trozo.len().min(4)]));
     }
     r.escribir32(control + 4, 0);
-    r.escribir32(control, lugar << 6 | 1);
+    // En cada cuadro o una sola vez.
+    r.escribir32(control, lugar << 6 | u32::from(una) << 1 | 1);
     // Sin adelantar el sonido a estos paquetes.
     r.escribir32(en + 0x3f8, 2);
     Ok(())
@@ -79,15 +80,15 @@ pub fn extras(r: &Registros, g: Generacion, cabeza: u32, fabricante: Option<&Paq
         return Ok(());
     }
     // Aquí la suma es el primer dato, y la cabecera ocupa una palabra.
-    general(r, cabeza, 1, fabricante.map(|p| (&p[..3], &p[3..])))?;
-    general(r, cabeza, 2, hdr.map(|p| (&p[..3], &p[3..])))
+    general(r, cabeza, 1, fabricante.map(|p| (&p[..3], &p[3..])), false)?;
+    general(r, cabeza, 2, hdr.map(|p| (&p[..3], &p[3..])), false)
 }
 
 /// Los metadatos de HDR por DisplayPort; `sigue` en falso manda uno solo, el
 /// que dice que se volvió al rango normal.
 pub fn hdr_dp(o: &Ordenes, g: Generacion, cabeza: u32, id: u32, cabecera: &[u8; 4], datos: &[u8; 32], sigue: bool) -> Result<(), Fallo> {
     if g >= Generacion::Gb20x {
-        return general(&o.0.rm.b.r, cabeza, 0, Some((cabecera, datos)));
+        return general(&o.0.rm.b.r, cabeza, 0, Some((cabecera, datos)), false);
     }
     let control = 1 | u32::from(!sigue) << 2 | 1 << 8;
     let mut p = Datos::nuevos(0x3c).con(&[(4, id), (8, control), (0xc, 32), (0x10, cabeza)]);
@@ -100,5 +101,54 @@ pub fn hdr_dp(o: &Ordenes, g: Generacion, cabeza: u32, id: u32, cabecera: &[u8; 
 pub fn quitar(r: &Registros, g: Generacion, cabeza: u32) -> Result<(), Fallo> {
     avi(r, cabeza, None);
     extras(r, g, cabeza, None, None)?;
-    if g >= Generacion::Gb20x { general(r, cabeza, 0, None) } else { Ok(()) }
+    if g >= Generacion::Gb20x { general(r, cabeza, 0, None, false) } else { Ok(()) }
+}
+
+/// El paquete extendido con que HDMI 2.1 anuncia la frecuencia variable. Con
+/// `sigue` va en cada cuadro; sin él, una vez, diciendo que se terminó.
+pub fn variable(o: &Ordenes, g: Generacion, cabeza: u32, id: u32, sigue: bool) -> Result<(), Fallo> {
+    // Frecuencia variable, paquete nuevo y, al terminar, el último.
+    let mut datos = [0u8; 32];
+    datos[0] = if sigue { 0x84 } else { 0xc4 };
+    // La organización (la norma) y el número del juego de datos.
+    datos[2] = 1;
+    datos[4] = 1;
+    if sigue {
+        // Cuatro bytes de datos, y el primero la enciende.
+        datos[6] = 4;
+        datos[7] = 1;
+    }
+    let r = &o.0.rm.b.r;
+    // Tipo extendido, primero y último, secuencia 0.
+    let cabecera = [0x7f, 0xc0, 0, 0];
+    if g >= Generacion::Gb20x {
+        return general(r, cabeza, 0, Some((&cabecera, &datos)), !sigue);
+    }
+    let por_rm = o.dar(0x73_0101, &Datos::nuevos(2))?.n8(1) & 0x40 != 0;
+    if por_rm {
+        // Algunas Ampere usan el lugar general para el sonido: lo manda el RM.
+        let control = 1 | u32::from(!sigue) << 2;
+        let mut p = Datos::nuevos(0x3c).con(&[(4, id), (8, control), (0xc, 31)]);
+        p.poner(0x15, &cabecera[..3]);
+        p.poner(0x18, &datos[..28]);
+        o.dar(0x73_0288, &p)?;
+        // Va en el lugar de los metadatos de gama.
+        o.dar(0x73_0289, &Datos::nuevos(0x10).con(&[(4, id), (8, 0x0a), (0xc, control)]))?;
+        return Ok(());
+    }
+    let en = base(cabeza) + 0x40;
+    r.cambiar32(en, 1 << 8 | 1, 0);
+    r.escribir32(en + 8, palabra(&cabecera[..3]));
+    partes(r, en + 0xc, &datos[..28], 4);
+    r.cambiar32(en, 1 << 9, u32::from(!sigue) << 8 | 1);
+    Ok(())
+}
+
+/// Deja de mandar el de la frecuencia variable.
+pub fn quitar_variable(r: &Registros, g: Generacion, cabeza: u32) -> Result<(), Fallo> {
+    if g >= Generacion::Gb20x {
+        return general(r, cabeza, 0, None, false);
+    }
+    r.cambiar32(base(cabeza) + 0x40, 1 << 8 | 1, 0);
+    Ok(())
 }

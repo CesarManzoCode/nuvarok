@@ -16,7 +16,9 @@ use pantalla::{ddc, panel};
 
 use crate::chip::Generacion;
 use crate::datos::Datos;
+use crate::imagen::compresion::{self, Compresion};
 use crate::imagen::nucleo::Tiempos;
+use crate::imagen::ventana::Escala;
 use crate::rm::{Cliente, rechazo};
 
 /// El objeto de las órdenes comunes de pantalla.
@@ -24,6 +26,8 @@ pub const COMUN: u32 = 0x0073_0000;
 
 /// Con más reloj TMDS hace falta la señal de HDMI 2.1.
 const TMDS_MAXIMO_KHZ: u32 = 600_000;
+/// Donde se le anuncia al monitor la corrección de errores (DPCD).
+const FEC_LISTO: u32 = 0x120;
 /// Desde aquí una DVI necesita los dos enlaces.
 const TMDS_SENCILLO_KHZ: u32 = 165_000;
 
@@ -118,6 +122,8 @@ pub struct Entrenado {
     pub enlace: Enlace,
     pub mst: bool,
     pub mejorado: bool,
+    /// Se le encendió el descompresor al monitor.
+    pub comprimido: bool,
 }
 
 /// Lo que se sabe del monitor DisplayPort y del camino hasta él.
@@ -281,13 +287,14 @@ impl Via {
         }
     }
 
-    pub fn encender_hdmi(&self, o: &Ordenes, monitor: &Edid) -> Result<(), Fallo> {
+    /// `frl` es lo que se suma de HDMI 2.1; 0 en TMDS.
+    pub fn encender_hdmi(&self, o: &Ordenes, monitor: &Edid, frl: u32) -> Result<(), Fallo> {
         let foro = monitor.cta.hdmi_forum;
         // El aleatorizado lo negocia el RM con el monitor.
         let caps = foro.map_or(0, |f| {
             u32::from(f.scdc && f.tmds_maximo_khz > 340_000) | u32::from(f.aleatorizado_bajo_340) << 1 | u32::from(f.scdc) << 2
         });
-        o.dar(0x73_0293, &Datos::nuevos(0xc).con(&[(4, self.id), (8, caps)]))?;
+        o.dar(0x73_0293, &Datos::nuevos(0xc).con(&[(4, self.id), (8, caps | frl)]))?;
         let mut p = Datos::nuevos(0xc).con(&[(4, self.id)]);
         p.p8(8, 1);
         o.dar(0x73_0273, &p).map_err(|f| f.en("encender HDMI")).map(|_| ())
@@ -334,9 +341,9 @@ impl Via {
     }
 
     /// Si un enlace de esta salida alcanza para un modo.
-    pub fn alcanza_dp(&self, o: &Ordenes, interno: bool, reloj_khz: u32, bits: u8) -> Result<bool, Fallo> {
+    pub fn alcanza_dp(&self, o: &Ordenes, interno: bool, reloj_khz: u32, bpp_16: u32, fec: bool) -> Result<bool, Fallo> {
         let c = self.mirar(o, interno)?;
-        Ok(!enlace::candidatos(&c.capacidades, &c.limites, reloj_khz, u32::from(bits) * 48, false).is_empty())
+        Ok(!enlace::candidatos(&c.capacidades, &c.limites, reloj_khz, bpp_16, fec).is_empty())
     }
 
     /// Las capacidades del monitor, para decidir.
@@ -345,18 +352,27 @@ impl Via {
     }
 
     /// Entrena el enlace con el primero que alcance y funcione; con `mst`, el
-    /// más ancho que haya.
-    pub fn entrenar(&mut self, o: &Ordenes, interno: bool, reloj_khz: u32, bits: u8, mst: bool) -> Result<Entrenado, Fallo> {
+    /// más ancho que haya. `comprimido` pide además la corrección de errores y
+    /// enciende el descompresor del monitor.
+    pub fn entrenar(
+        &mut self,
+        o: &Ordenes,
+        interno: bool,
+        reloj_khz: u32,
+        bpp_16: u32,
+        comprimido: bool,
+        mst: bool,
+    ) -> Result<Entrenado, Fallo> {
         let mut aux = self.aux(o);
         enlace::despertar(&mut aux)?;
         let c = self.mirar(o, interno)?;
         let pedido = if mst { 0 } else { reloj_khz };
-        let candidatos = enlace::candidatos(&c.capacidades, &c.limites, pedido, u32::from(bits) * 48, false);
+        let candidatos = enlace::candidatos(&c.capacidades, &c.limites, pedido, bpp_16, comprimido);
         if candidatos.is_empty() {
             return Err(Fallo::no_soportado(&format!(
-                "{} kHz de {} bits por color por este DisplayPort ({})",
+                "{} kHz a {}/16 bits por píxel por este DisplayPort ({})",
                 reloj_khz,
-                bits,
+                bpp_16,
                 c.capacidades.describir()
             )));
         }
@@ -374,8 +390,16 @@ impl Via {
         for e in candidatos {
             match self.entrenar_uno(o, &c, &e, mst).and_then(|_| enlace::sano(&mut aux, &e)) {
                 Ok(()) => {
-                    let t = Entrenado { enlace: e, mst, mejorado: c.capacidades.mejorado };
+                    let t = Entrenado { enlace: e, mst, mejorado: c.capacidades.mejorado, comprimido };
                     self.entrenado = Some(t);
+                    // Desde aquí está encendido: apagarlo es de `soltar`.
+                    if e.fec {
+                        let p = Datos::nuevos(0xc).con(&[(4, self.id), (8, 1)]);
+                        o.dar(0x73_137a, &p).map_err(|f| f.en("encender la corrección de errores"))?;
+                    }
+                    if comprimido {
+                        enlace::descomprimir(&mut aux, true)?;
+                    }
                     return Ok(t);
                 }
                 Err(f) => fallos.push_str(&format!("\n{:?}: {}", e, f)),
@@ -386,10 +410,14 @@ impl Via {
     }
 
     fn entrenar_uno(&self, o: &Ordenes, c: &Camino, e: &Enlace, mst: bool) -> Result<(), Fallo> {
+        // La corrección de errores se le anuncia al monitor antes de entrenar.
+        if e.fec {
+            canal_aux::escribir(&mut self.aux(o), FEC_LISTO, &[1])?;
+        }
         // Del repetidor más lejano al monitor, que es el 0.
         for blanco in (0..=c.repetidores).rev() {
             let despues = blanco == 0 && c.ajuste_despues;
-            let orden = enlace_orden(mst, c.capacidades.mejorado, despues);
+            let orden = enlace_orden(mst, c.capacidades.mejorado, despues) | u32::from(e.fec) << 15;
             self.mandar_enlace(o, orden, e.carriles, e.velocidad.codigo(), blanco)
                 .map_err(|f| f.en(&format!("entrenar el tramo {} del cable", blanco)))?;
         }
@@ -409,9 +437,13 @@ impl Via {
     }
 
     /// Cómo se llena cada línea del enlace con una señal sola.
-    pub fn configurar_flujo(&self, o: &Ordenes, cabeza: u32, m: &Modo, bits: u8) -> Result<(), Fallo> {
+    pub fn configurar_flujo(&self, o: &Ordenes, cabeza: u32, m: &Modo, bpp_16: u32, comprimido: bool) -> Result<(), Fallo> {
         let t = self.entrenado.ok_or_else(|| Fallo::protocolo("el enlace no está entrenado"))?;
-        let (margen, h, v) = flujo(m, u32::from(bits) * 3, &t, self.mas_margen)?;
+        let (margen, h, v) = if comprimido {
+            compresion::flujo(m, bpp_16, &t, self.mas_margen)?
+        } else {
+            flujo(m, bpp_16 / 16, &t, self.mas_margen)?
+        };
         let mut p = self.flujo_base(cabeza)?;
         p.p32(0x18, h);
         p.p32(0x1c, v);
@@ -457,7 +489,14 @@ impl Via {
         let mut r = Ok(());
         if let Some(t) = self.entrenado.take() {
             // Un monitor que ya no está no contesta, y no hace falta que lo haga.
-            let _ = enlace::dormir(&mut self.aux(o));
+            let mut aux = self.aux(o);
+            if t.comprimido {
+                let _ = enlace::descomprimir(&mut aux, false);
+            }
+            if t.enlace.fec {
+                let _ = canal_aux::escribir(&mut aux, FEC_LISTO, &[0]);
+            }
+            let _ = enlace::dormir(&mut aux);
             let orden = enlace_orden(t.mst, t.mejorado, false);
             r = self.mandar_enlace(o, orden, 0, t.enlace.velocidad.codigo(), 0).map_err(|f| f.en("apagar el enlace DisplayPort"));
         }
@@ -589,6 +628,9 @@ pub struct Carga {
     pub en_420: bool,
     /// Si alguna de sus ventanas puede llevar YCbCr.
     pub ycc: bool,
+    /// Cuánto puede escalar cada una.
+    pub escalas: [Escala; 2],
+    pub dsc: Option<Compresion>,
 }
 
 const CALCULO: u32 = 0x0c37_2000;
@@ -639,20 +681,27 @@ pub fn caben(c: &Cliente, cargas: &[Carga]) -> Result<(), Fallo> {
             p.p8(d + 0x4a, 1 << g.cabeza);
         }
         p.p8(d + 0x58, u8::from(g.en_420));
-        for v in 0..2 {
+        if let Some(x) = &g.dsc {
+            p.p8(d + 0x4b, 1);
+            p.p16(d + 0x4c, x.bpp_16);
+            p.p32(d + 0x50, 1 << u32::from(x.cortes.saturating_sub(1)).min(31));
+            p.p32(d + 0x54, x.corte_ancho);
+        }
+        for (v, escala) in g.escalas.iter().enumerate() {
             let w = 0x2e8 + (n * 2 + v) * 0x24;
             for (lugar, x) in [
                 (0x00, g.cabeza * 2 + v as u32),
                 (0x04, g.cabeza),
                 (0x08, 0xf | if g.ycc { 0x10 | 0x80 | 0x2000 } else { 0 }),
                 // Lo que se lee de más a los lados, con lugar de sobra.
-                (0x10, g.modo.ancho + 22),
-                (0x14, UNO),
-                (0x18, UNO),
+                (0x10, if *escala == Escala::IGUAL { g.modo.ancho + 22 } else { escala.puntos }),
+                (0x14, escala.h.max(UNO)),
+                (0x18, escala.v.max(UNO)),
             ] {
                 p.p32(w + lugar, x);
             }
             p.p8(w + 0x1c, 2);
+            p.p8(w + 0x1d, u8::from(escala.agranda));
             p.p8(w + 0x1f, 2);
             p.p8(w + 0x20, 2);
         }
