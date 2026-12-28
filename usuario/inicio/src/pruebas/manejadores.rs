@@ -75,6 +75,8 @@ pub struct Manejadores {
     /// Los extremos de los que todavía no corren: sus clientes van en un anfitrión
     /// que arrancó antes.
     por_unir: Vec<(&'static str, Canal)>,
+    /// Hay una tarjeta Wi-Fi con límites en las variables de UEFI (`wifi::del_equipo`).
+    wifi_del_equipo: bool,
 }
 
 /// Lo que recibe una sección cuando pide su manejador.
@@ -105,8 +107,14 @@ fn conexion(administrador: Option<&Administrador>) -> Result<Option<Canal>, Fall
 
 /// Agrega lo que el manejador pide además de sus canales: sus recursos y sus
 /// archivos del paquete de arranque.
-fn entregar_lo_suyo(ctx: &Ctx, programas: &[ProgramaInicial], indice: usize, entregas: &mut Vec<Entrega>) -> Result<(), Falla> {
+fn entregar_lo_suyo(ctx: &Ctx, programas: &[ProgramaInicial], indice: usize, wifi_del_equipo: bool, entregas: &mut Vec<Entrega>) -> Result<(), Falla> {
     let m = &MANEJADORES[indice];
+    if wifi_del_equipo && m.nombre == wifi::NOMBRE_CANAL {
+        // Solo lo leído: el servicio no recibe el recurso de las variables de UEFI.
+        let raiz = ctx.raiz()?;
+        let memoria = wifi::del_equipo::reunir(raiz.derivar(TipoRecurso::VariablesEfi), raiz.derivar(TipoRecurso::Acpi)).en("reunir lo que el equipo dice del Wi-Fi")?;
+        entregas.push(Entrega { manija: memoria.en_manija(), papel: papel::PROGRAMA, indice: 0, nombre: String::from(wifi::del_equipo::ARCHIVO) });
+    }
     for &(tipo, nombre) in m.recursos {
         let recurso = ctx.raiz()?.derivar(tipo).en("RecursoDerivar")?;
         entregas.push(Entrega { manija: recurso.en_manija(), papel: papel::RECURSO, indice: tipo as u32, nombre: String::from(nombre) });
@@ -129,6 +137,7 @@ impl Manejadores {
             catalogo,
             servicios: Vec::new(),
             por_unir: Vec::new(),
+            wifi_del_equipo: false,
         }
     }
 
@@ -137,6 +146,7 @@ impl Manejadores {
         let (lista, _) = administrador.listar_actual()?;
         let mut m = Manejadores::sueltos(catalogo);
         m.plan = planificar(&lista, &m.asignador);
+        m.wifi_del_equipo = wifi::del_equipo::hace_falta(&lista);
         Ok(m)
     }
 
@@ -167,6 +177,7 @@ impl Manejadores {
                 detalle.push(format!("{}: {}", manejador.nombre, texto.join("; ")));
             }
             m.plan = planificar(&lista, &m.asignador);
+            m.wifi_del_equipo = wifi::del_equipo::hace_falta(&lista);
             let mut juntos = 0;
             for conjunto in &m.plan {
                 if conjunto.len() > 1 {
@@ -433,7 +444,7 @@ impl Manejadores {
             }
             None => false,
         };
-        entregar_lo_suyo(ctx, programas, indice, &mut entregas)?;
+        entregar_lo_suyo(ctx, programas, indice, self.wifi_del_equipo, &mut entregas)?;
         self.entregar_catalogo(&[indice], &mut entregas)?;
         // La conexión con el servicio del que es cliente (`usb` de `red`), si la hay.
         let con_servicio = match (m.cliente_de, conectar_servicio()?) {
@@ -509,7 +520,7 @@ impl Manejadores {
             nombre: String::from(nv::energia::NOMBRE_ENTREGA),
         });
         for &i in &conjunto {
-            entregar_lo_suyo(ctx, programas, i, &mut entregas)?;
+            entregar_lo_suyo(ctx, programas, i, self.wifi_del_equipo, &mut entregas)?;
         }
         self.entregar_catalogo(&conjunto, &mut entregas)?;
         // Los que son clientes de un servicio que corre en otro proceso.

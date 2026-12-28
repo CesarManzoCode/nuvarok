@@ -17,7 +17,7 @@ use crate::chip::{Chip, Esta, Interna, TID_GESTION};
 use crate::enlaces::ancho_fw;
 use crate::envio::{Cabeza, acceso_de};
 use crate::estaciones::{Clase, bit};
-use crate::tlc::{ampdu, flujos, smps};
+use crate::tlc::{ampdu, flujos, ht_info, smps, vht_info};
 
 /// Las clases de estación de estos firmware.
 const PAREJA: u8 = 0;
@@ -112,6 +112,16 @@ impl Esta {
 impl Chip {
     /// `ADD_STA`. Devuelve lo que contestó, ya comprobado.
     pub(super) fn dar_alta(&mut self, d: &Alta) -> Result<u32, Fallo> {
+        let a = self.escribir_alta(d);
+        let r = self.t.orden_estado(0, 0x18, &a.0)?;
+        match r & 0xff {
+            1 => Ok(r),
+            4 => Err(Fallo::nuevo(Causa::Lleno, "el firmware no lleva más agregaciones")),
+            otro => Err(Fallo::nuevo(Causa::Rechazado, format!("el firmware no tomó la estación {} ({:#x})", d.sta, otro))),
+        }
+    }
+
+    fn escribir_alta(&self, d: &Alta) -> Arma {
         // Con las clases de estación la orden creció cuatro bytes.
         let clases = self.u.api(30);
         let larga = clases || self.u.capa(68);
@@ -122,12 +132,7 @@ impl Chip {
         if larga {
             a.h(d.ba_ventana).b(d.por_servicio).b(d.uapsd);
         }
-        let r = self.t.orden_estado(0, 0x18, &a.0)?;
-        match r & 0xff {
-            1 => Ok(r),
-            4 => Err(Fallo::nuevo(Causa::Lleno, "el firmware no lleva más agregaciones")),
-            otro => Err(Fallo::nuevo(Causa::Rechazado, format!("el firmware no tomó la estación {} ({:#x})", d.sta, otro))),
-        }
+        a
     }
 
     /// Lo que identifica a una estación ya puesta, para cambiarle algo.
@@ -364,7 +369,7 @@ impl Chip {
                 self.estaciones[k].secuencias[t] = desde;
                 Ok(desde)
             }
-            AccionBa::Enviar { ventana, .. } => {
+            AccionBa::Enviar { ventana, amsdu } => {
                 let cola = self.cola_de(k, t)?;
                 if !DE_DATOS.contains(&cola) {
                     return Err(Fallo::nuevo(Causa::Lleno, "ese TID no tiene una cola que agregue"));
@@ -383,9 +388,11 @@ impl Chip {
                     return Err(f);
                 }
                 self.mandar_tabla(k, true)?;
+                self.junta_vieja(k, tid, amsdu);
                 Ok(self.estaciones[k].secuencias[t])
             }
             AccionBa::DejarDeEnviar => {
+                self.junta_vieja(k, tid, false);
                 if self.estaciones[k].agrega[t].take().is_some() {
                     self.decir_agregados(k)?;
                     self.mandar_tabla(k, true)?;
@@ -465,7 +472,10 @@ impl Chip {
         for r in t.tasas {
             a.w(r);
         }
-        a.w(if self.u.api(18) { 1 << 31 } else { 0 });
+        // Con un flujo y dos antenas, el firmware puede repetirlo por las dos (STBC).
+        let recibe = s.e.enlaces.first().is_some_and(|l| vht_info(l) & 0x700 != 0 || ht_info(l) & 0x300 != 0);
+        let stbc = recibe && self.antenas_tx.count_ones() > 1 && !(g2 && self.bluetooth);
+        a.w(if self.u.api(18) { 1 << 31 | u32::from(stbc) } else { 0 });
         if espera { self.orden(0, 0x4e, &a).map(drop) } else { self.t.orden_suelta(0, 0x4e, &a.0) }
     }
 
@@ -477,15 +487,28 @@ impl Chip {
     // --- Las que duermen -----------------------------------------------------------------------
 
     /// Deja salir una trama hacia una estación dormida.
-    pub(super) fn dejar_salir(&mut self, k: usize, tid: usize, fin: bool) -> Result<(), Fallo> {
+    /// Deja salir una trama más hacia una estación que duerme.
+    pub fn dejar_salir(&mut self, k: usize, tid: usize, fin: bool) -> Result<(), Fallo> {
         let ac = acceso_de(tid) as u8;
         let por_uapsd = self.estaciones[k].uapsd_fw() & 1 << ac != 0;
         let modo = if por_uapsd { sueno::UAPSD } else { sueno::POR_PEDIDO } | if fin { 0 } else { sueno::QUEDAN };
         let cambio = self.cambio_de(k)?;
-        self.dar_alta(&Alta { que: cambia::DORMIDA, despiertas: 1 << ac, sueltas: 1, sueno: modo, ..cambio }).map(drop)
+        // La cuenta incluye las que se soltaron y todavía no salen.
+        let sueltas = self.estaciones[k].sueltas.saturating_add(1);
+        let alta = Alta { que: cambia::DORMIDA, despiertas: 1 << ac, sueltas, sueno: modo, ..cambio };
+        if self.nuevo() {
+            // De las órdenes de estación viejas, es la única que siguen atendiendo.
+            let a = self.escribir_alta(&alta);
+            self.t.orden_suelta(0, 0x18, &a.0)?;
+        } else {
+            self.dar_alta(&alta)?;
+        }
+        self.estaciones[k].sueltas = sueltas;
+        Ok(())
     }
 
     pub fn despertar_vieja(&mut self, k: usize) -> Result<(), Fallo> {
+        self.estaciones[k].sueltas = 0;
         if self.nuevo() {
             return Ok(());
         }

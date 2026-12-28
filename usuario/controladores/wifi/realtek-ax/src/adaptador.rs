@@ -10,7 +10,7 @@ use controlador::familias::wifi::ControladorWifi;
 use controlador::fallo::{Causa, Con, Fallo};
 use controlador::modulo::AparatoModulo;
 use controlador::{Contexto, Firmware};
-use realtek_wifi::{Regs, Via};
+use realtek_wifi::{Camino, Regs, Via};
 
 use crate::archivo::{Archivo, Imagen};
 use crate::chip::{Chip, Parametros};

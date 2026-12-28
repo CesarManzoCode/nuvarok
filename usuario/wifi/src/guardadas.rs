@@ -30,6 +30,8 @@ pub struct Guardadas {
     pub pais: String,
     /// 0 apagado, 1 normal, 2 el máximo (con TWT).
     pub ahorro: u32,
+    /// 0: el equipo dormido no hace caso de la red; 1: lo despierta un paquete mágico.
+    pub despertar: u32,
     /// Tarjetas que se dejaron apagadas, por su dirección.
     pub apagadas: Vec<Mac>,
     /// La dirección, el DNS y el uso medido de las que lo tienen, por su id.
@@ -72,6 +74,7 @@ impl Guardadas {
             redes: Vec::new(),
             pais: String::new(),
             ahorro: 1,
+            despertar: 0,
             apagadas: Vec::new(),
             ajustes: Vec::new(),
             semilla: azar().unwrap_or_default(),
@@ -144,6 +147,7 @@ impl Guardadas {
                 self.ajustes.push((id, AjustesRed::leer(l)?));
             }
         }
+        self.despertar = if l.0.is_empty() { 0 } else { l.u32()?.min(1) };
         Ok(())
     }
 
@@ -159,6 +163,7 @@ impl Guardadas {
             e.u32(*id);
             a.escribir(&mut e);
         }
+        e.u32(self.despertar);
         let nonce: [u8; 12] = azar().ok_or("el sistema no da azar: no se guardó")?;
         let mut datos = e.0;
         let etiqueta = cripto::chacha::cifrar(llave, &nonce, MAGIA, &mut datos);

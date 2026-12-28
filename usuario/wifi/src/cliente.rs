@@ -188,6 +188,11 @@ impl Cliente {
         self.hacer(operacion::AHORRO, &de(nivel))
     }
 
+    /// 0: el equipo dormido no hace caso de la red; 1: lo despierta un paquete mágico.
+    pub fn despertar(&self, nivel: u32) -> R<()> {
+        self.hacer(operacion::DESPERTAR, &de(nivel))
+    }
+
     /// Le da una conexión con `archivos` para guardar las redes.
     pub fn almacen(&self, archivos: &Canal) -> R<()> {
         self.c.pedir(operacion::ALMACEN, &Escritor::default(), &[archivos]).map(drop)
