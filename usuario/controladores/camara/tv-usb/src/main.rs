@@ -8,6 +8,7 @@ extern crate alloc;
 
 mod ceroif;
 mod comun;
+mod cxd2820r;
 mod em28xx;
 mod fc001x;
 mod lg;
@@ -21,6 +22,8 @@ mod rtltablas;
 mod siano;
 mod silabs;
 mod sony;
+mod tda18271;
+mod tda18271tablas;
 mod tele;
 
 use alloc::boxed::Box;
@@ -122,6 +125,7 @@ controlador::modulo! {
         Regla::usb(0x2040, 0x8270).dato(EM28XX),
         Regla::usb(0x2040, 0x8271).dato(EM28XX),
         Regla::usb(0x2013, 0x024c).dato(EM28XX),
+        Regla::usb(0x2013, 0x024f).dato(EM28XX),
         Regla::usb(0x2013, 0x0258).dato(EM28XX),
         Regla::usb(0x2013, 0x8258).dato(EM28XX),
         Regla::usb(0x2013, 0x0461).dato(EM28XX),

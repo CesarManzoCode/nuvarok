@@ -36,11 +36,15 @@ Módulo de la familia `camara`: los sintonizadores de TV por USB. Investigación
   con 13 o 18 V en la antena (subiendo por escalones), tono y órdenes DiSEqC.
 - em28xx con TDA10071, CX24118A y A8293: PCTV 460e: DVB-S y S2, con tensión, tono y
   DiSEqC (2026-12-28, escrito, sin compilar ni probar).
+- em28xx con CXD2820R y TDA18271HD (C1 o C2): PCTV nanoStick T2 290e: DVB-T, T2 y cable
+  europeo. La C2 calibra sus filtros la primera vez que sintoniza (varios segundos) y
+  corrige por temperatura; la C1, en cada canal (2026-12-28, escrito, sin compilar ni
+  probar).
 - El filtro de identificadores lo hace el aparato en el RTL2832U (hasta 32) y en Siano;
   en los em28xx llega todo.
 - El firmware se pide por su nombre; si no está, el fallo dice cuál. Los de Si2168,
   Si2157/2158, MN8847x, M88DS3103 y TDA10071 no vienen en `linux-firmware`. El LGDT3306A y el
-  CXD2837ER no piden.
+  CXD2837ER, el CXD2820R ni el TDA18271 piden.
 - Ocho errores seguidos de lectura detienen el transporte y se avisa.
 
 ## Se toca libremente
@@ -70,7 +74,10 @@ No hay pruebas automáticas ni máquina de prueba con estos aparatos.
   (27,5 millones si no se dicen), no se buscan.
 - TDA10071: sin tasa de errores de bit; el factor de caída de DVB-S2 se pide siempre de
   0,35 (los parámetros no lo dicen).
-- Otras placas em28xx (las de DRX-K, CXD2820R, ZL10353, LGDT3305, MxL692) y la parte analógica y de video de los em28xx.
+- CXD2820R: sin tasa de errores de bit ni potencia; no pasa solo de DVB-T a T2 si no
+  engancha (se pide el sistema), y el amplificador de antena del 290e queda apagado.
+- TDA18271: sin radio ni televisión analógica.
+- Otras placas em28xx (las de DRX-K, ZL10353, LGDT3305, MxL692) y la parte analógica y de video de los em28xx.
 - Otros sintonizadores de satélite y ATSC por USB que no son RTL2832U ni em28xx.
 - Siano: CMMB, DAB/T-DMB, ATSC-M/H, FM, las tarjetas de datos de ZTE y ONDA, los GPIO
   (antena activa y luces) y los segmentos de 13 en los Nova (reciben uno).
