@@ -8,7 +8,7 @@ use controlador::{Causa, Fallo};
 
 use crate::atestacion::{self, ES256};
 use crate::cbor::{self, Valor};
-use crate::pin::Permiso;
+use crate::pin::{self, Permiso, Secreto};
 use crate::{CTAPHID_CBOR, LlaveFido, PLAZO_MS, PLAZO_TOQUE_MS, fallo_estado};
 
 const CREAR: u8 = 0x01;
@@ -68,6 +68,8 @@ pub struct Informacion {
     pub pin_minimo: Option<u64>,
     pub firmware: Option<u64>,
     pub credenciales_libres: Option<u64>,
+    /// Lo más que mide el arreglo de blobs grandes.
+    pub blobs_maximo: Option<u64>,
 }
 
 impl Informacion {
@@ -94,6 +96,7 @@ pub fn informacion(llave: &dyn LlaveFido) -> Result<Informacion, Fallo> {
         pin_minimo: n(0x0d),
         firmware: n(0x0e),
         credenciales_libres: n(0x14),
+        blobs_maximo: n(0x0b),
         ..Informacion::default()
     };
     if let Some(a) = r.clave(3).and_then(Valor::como_bytes).and_then(|a| a.first_chunk::<16>()) {
@@ -214,6 +217,10 @@ pub struct Creacion {
     pub residente: bool,
     /// Protección `credProtect` (1 a 3).
     pub proteccion: Option<u8>,
+    /// Que sirva para derivar secretos (`hmac-secret`).
+    pub secreto_hmac: bool,
+    /// Que tenga clave para un blob grande (`largeBlobKey`); pide residente.
+    pub blob_grande: bool,
     /// Pedir la atestación de empresa (1 o 2).
     pub atestacion_de_empresa: Option<u8>,
 }
@@ -224,6 +231,23 @@ pub struct Credencial {
     /// Los datos del autenticador, crudos: es lo firmado.
     pub datos: Vec<u8>,
     pub atestacion: Valor,
+    /// La clave de su blob grande, si se pidió.
+    pub clave_blob: Option<Vec<u8>>,
+}
+
+/// Las extensiones pedidas, en el orden canónico (largo y después bytes).
+fn extensiones_al_crear(c: &Creacion) -> Option<Valor> {
+    let mut e = Vec::new();
+    if let Some(p) = c.proteccion {
+        e.push((Valor::texto("credProtect"), Valor::Entero(i64::from(p))));
+    }
+    if c.secreto_hmac {
+        e.push((Valor::texto("hmac-secret"), Valor::Logico(true)));
+    }
+    if c.blob_grande {
+        e.push((Valor::texto("largeBlobKey"), Valor::Logico(true)));
+    }
+    (!e.is_empty()).then_some(Valor::Mapa(e))
 }
 
 /// Crea una credencial. Sin `permiso` la llave solo acepta si no tiene PIN ni
@@ -246,7 +270,7 @@ pub fn crear(llave: &dyn LlaveFido, c: &Creacion, permiso: Option<&Permiso>) -> 
         (3, Some(c.usuario.a_valor())),
         (4, Some(parametros)),
         (5, (!c.excluir.is_empty()).then(|| Valor::Lista(c.excluir.iter().map(|i| descriptor(i)).collect()))),
-        (6, c.proteccion.map(|p| Valor::Mapa(alloc::vec![(Valor::texto("credProtect"), Valor::Entero(i64::from(p)))]))),
+        (6, extensiones_al_crear(c)),
         (7, c.residente.then(|| Valor::Mapa(alloc::vec![(Valor::texto("rk"), Valor::Logico(true))]))),
         (8, permiso.map(|p| Valor::Bytes(p.autorizar(&c.resumen_cliente)))),
         (9, permiso.map(|p| Valor::Entero(p.protocolo()))),
@@ -265,6 +289,7 @@ pub fn crear(llave: &dyn LlaveFido, c: &Creacion, permiso: Option<&Permiso>) -> 
         formato: String::from(formato),
         datos: datos.to_vec(),
         atestacion: r.clave(3).cloned().unwrap_or(Valor::Nulo),
+        clave_blob: r.clave(5).and_then(Valor::como_bytes).map(<[u8]>::to_vec),
     };
     atestacion::verificar(&credencial, &autenticador, &c.resumen_cliente)?;
     Ok((credencial, autenticador))
@@ -278,6 +303,20 @@ pub struct Asercion {
     pub datos: Vec<u8>,
     pub firma: Vec<u8>,
     pub usuario: Option<Usuario>,
+    /// Lo que salió de las sales de `hmac-secret`, ya descifrado: 32 bytes por
+    /// sal.
+    pub secreto: Vec<u8>,
+    /// La clave de su blob grande, si se pidió y la tiene.
+    pub clave_blob: Option<Vec<u8>>,
+}
+
+/// Lo que se le pide a una aserción además de firmar.
+#[derive(Clone, Copy, Default)]
+pub struct Pedidos<'a> {
+    /// `hmac-secret`: una sal y, si se quiere cambiar de secreto, otra.
+    pub sales: Option<(&'a [u8; 32], Option<&'a [u8; 32]>)>,
+    /// La clave de su blob grande.
+    pub clave_de_blob: bool,
 }
 
 impl Asercion {
@@ -293,18 +332,27 @@ impl Asercion {
     }
 }
 
-fn asercion(r: &Valor, pedida: Option<&[u8]>) -> Result<Asercion, Fallo> {
+fn asercion(r: &Valor, pedida: Option<&[u8]>, secreto: Option<&Secreto>) -> Result<Asercion, Fallo> {
     let credencial = r.clave(1).and_then(|c| c.campo("id")).and_then(Valor::como_bytes).or(pedida);
     let (Some(credencial), Some(datos), Some(firma)) =
         (credencial, r.clave(2).and_then(Valor::como_bytes), r.clave(3).and_then(Valor::como_bytes))
     else {
         return Err(Fallo::protocolo("la aserción llegó incompleta"));
     };
+    let mut salida = Vec::new();
+    if let Some(s) = secreto {
+        let d = DatosAutenticador::leer(datos)?;
+        let cifrado = d.extensiones.as_ref().and_then(|e| e.campo("hmac-secret")).and_then(Valor::como_bytes);
+        let cifrado = cifrado.ok_or_else(|| Fallo::protocolo("la llave firmó sin dar el secreto: la credencial no tiene hmac-secret"))?;
+        salida = s.descifrar(cifrado)?;
+    }
     Ok(Asercion {
         credencial: credencial.to_vec(),
         datos: datos.to_vec(),
         firma: firma.to_vec(),
         usuario: r.clave(4).map(Usuario::de_valor),
+        secreto: salida,
+        clave_blob: r.clave(7).and_then(Valor::como_bytes).map(<[u8]>::to_vec),
     })
 }
 
@@ -319,10 +367,52 @@ pub fn firmar(
     toque: bool,
     permiso: Option<&Permiso>,
 ) -> Result<Vec<Asercion>, Fallo> {
+    firmar_con(llave, rp, resumen_cliente, permitidas, toque, permiso, Pedidos::default())
+}
+
+/// Como [`firmar`], con las extensiones de la aserción.
+pub fn firmar_con(
+    llave: &dyn LlaveFido,
+    rp: &str,
+    resumen_cliente: &[u8; 32],
+    permitidas: &[Vec<u8>],
+    toque: bool,
+    permiso: Option<&Permiso>,
+    pedidos: Pedidos<'_>,
+) -> Result<Vec<Asercion>, Fallo> {
+    let mut extensiones = Vec::new();
+    let mut secreto = None;
+    if let Some((una, otra)) = pedidos.sales {
+        // Las sales viajan cifradas con una clave acordada aparte del permiso.
+        let info = informacion(llave)?;
+        let s = pin::acordar(llave, pin::protocolo(&info))?;
+        let mut sales = una.to_vec();
+        if let Some(o) = otra {
+            sales.extend_from_slice(o);
+        }
+        let cifradas = s.cifrar(&sales);
+        cripto::borrar(&mut sales);
+        let cifradas = cifradas?;
+        let firma = s.autenticar(&cifradas);
+        extensiones.push((
+            Valor::texto("hmac-secret"),
+            mapa(alloc::vec![
+                (1, Some(s.cose())),
+                (2, Some(Valor::Bytes(cifradas))),
+                (3, Some(Valor::Bytes(firma))),
+                (4, Some(Valor::Entero(i64::from(s.protocolo)))),
+            ]),
+        ));
+        secreto = Some(s);
+    }
+    if pedidos.clave_de_blob {
+        extensiones.push((Valor::texto("largeBlobKey"), Valor::Logico(true)));
+    }
     let m = mapa(alloc::vec![
         (1, Some(Valor::texto(rp))),
         (2, Some(Valor::bytes(resumen_cliente))),
         (3, (!permitidas.is_empty()).then(|| Valor::Lista(permitidas.iter().map(|i| descriptor(i)).collect()))),
+        (4, (!extensiones.is_empty()).then_some(Valor::Mapa(extensiones))),
         (5, (!toque).then(|| Valor::Mapa(alloc::vec![(Valor::texto("up"), Valor::Logico(false))]))),
         (6, permiso.map(|p| Valor::Bytes(p.autorizar(resumen_cliente)))),
         (7, permiso.map(|p| Valor::Entero(p.protocolo()))),
@@ -333,11 +423,11 @@ pub fn firmar(
         [u] => Some(&u[..]),
         _ => None,
     };
-    let mut todas = alloc::vec![asercion(&r, unica)?];
+    let mut todas = alloc::vec![asercion(&r, unica, secreto.as_ref())?];
     let cuantas = r.clave(5).and_then(Valor::entero).unwrap_or(1);
     for _ in 1..cuantas.min(64) {
         let r = pedir(llave, SIGUIENTE, None, PLAZO_MS)?;
-        todas.push(asercion(&r, unica)?);
+        todas.push(asercion(&r, unica, secreto.as_ref())?);
     }
     Ok(todas)
 }

@@ -363,12 +363,20 @@ administrador. El módulo no nota la diferencia.
   `-alienware`, `-hp`, `-acer`, `-msi`, `-msi-ec`, `-samsung`, `-toshiba`, `-huawei`, `-framework`,
   `-surface`, `-surface-botones`, `-lg`, `-sony`, `-sony-spic`, `-fujitsu`, `-gigabyte`, `-apple` y
   `-apple-gmux`, y `ctl-entrada-hid-sam`: marcas de equipos: [plataforma](plataforma.md).
-- `ctl-video-nvidia-gsp`, `-displaylink`, `-virtio-gpu`, `-qxl`, `-bochs`, `-vmware-svga`, `-vbox` y
+- `ctl-video-nvidia-clasica`, `-nvidia-gsp`, `-displaylink`, `-virtio-gpu`, `-qxl`, `-bochs`, `-vmware-svga`, `-vbox` y
   `-hyperv`: [video](video.md).
 - `ctl-camara-uvc`, `-int3472`, `-sensor`, `-ipu3`, `-ipu6` y `-tv-usb`: [camara](camara.md).
 - `ctl-buses-virtio-pci`, `-virtio-mmio`, `-virtio-balloon`, `-virtio-rng`, `-virtio-console`,
   `-virtio-vsock`, `-hv-vmbus`, `-vmware`, `-vbox` y `-xen`, y `ctl-red-virtio-net`, `-vmxnet3`,
   `-hv-netvsc` y `-xen-netfront`: máquinas virtuales: [virtio](virtio.md), [anfitriones](anfitriones.md).
+- `ctl-entrada-ithc` y `-ipts`: pantallas táctiles de Surface: [entrada](entrada.md).
+- `ctl-wifi-intel` y `-intel-dvm`: wifi Intel, sobre [intel-wifi](intel-wifi.md).
+- `ctl-video-intel-gen9` y `-intel-xe`: gráficas Intel de generación 9 a Xe2, sobre
+  [intel-graficas](intel-graficas.md).
+- `ctl-entrada-bluetooth` y `ctl-sonido-bluetooth`: lo que llega por Bluetooth: [bluetooth](bluetooth.md).
+- `ctl-plataforma-npu-intel`, `-npu-amd` y `-huella-*`: aceleradores y lectores de huella:
+  [plataforma](plataforma.md), [lector-huella](lector-huella.md).
+- `ctl-wifi-ath5k`, `-ath9k`, `-ath9k-htc` y `-carl9170`: wifi Atheros, sobre [atheros-hal](atheros-hal.md).
 
 ## Se toca libremente
 Los módulos (menos lo protegido), los textos, y agregar reglas, ayudas o familias.

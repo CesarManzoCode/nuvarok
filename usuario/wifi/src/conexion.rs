@@ -342,8 +342,9 @@ impl Radio {
                 o.akms.retain(|k| *k != Akm::Owe);
             }
         }
-        // El firmware que se cambia solo de punto lleva su propio FT.
-        let ft = !self.firmware() && r.movilidad().is_some();
+        // El firmware que se cambia solo de punto lleva su propio FT; con el que
+        // deja autenticar al equipo, lo lleva el servicio.
+        let ft = (!self.firmware() || self.sabe(sabe::AUTENTICA_FT)) && r.movilidad().is_some();
         let mut s = rsn::elegir(&a, con, ft, self.sabe(sabe::GESTION_PROTEGIDA) || !self.firmware()).map_err(|e| match e {
             NoSePuede::OtraCredencial(t) => String::from(t),
             NoSePuede::SinComunes => String::from("la red no ofrece ningún método o cifrado que este equipo tenga"),
@@ -696,7 +697,18 @@ impl Radio {
     // --- Con el firmware ----------------------------------------------------------------------------------
 
     fn conectar_con_firmware(&mut self, ahora: i64) -> Result<(), String> {
+        // Con la jerarquía de la conexión anterior, el cambio rápido: primero
+        // autentica el servicio.
+        if self.sabe(sabe::AUTENTICA_FT)
+            && self.union.as_ref().is_some_and(|u| u.jerarquia.is_some() && !u.de_pmksa && u.seg.akm.is_some_and(|a| a.es_ft()))
+        {
+            return self.autenticar(ahora);
+        }
         let elementos = self.elementos_de_seguridad()?;
+        self.pedir_al_firmware(elementos, ahora)
+    }
+
+    fn pedir_al_firmware(&mut self, elementos: Vec<u8>, ahora: i64) -> Result<(), String> {
         let cuatro = self.hace(descarga::CUATRO_VIAS);
         let sae = self.hace(descarga::SAE);
         let Some(u) = &mut self.union else { return Ok(()) };
@@ -724,6 +736,13 @@ impl Radio {
     pub fn firmware_conecto(&mut self, estado: u16, bssid: Mac, mhz: u16, pedidos: &[u8], respuesta: &[u8], autorizada: bool, itinerancia: bool, ahora: i64) {
         let cuatro = self.hace(descarga::CUATRO_VIAS);
         let Some(u) = &mut self.union else { return };
+        if estado == owe::GRUPO_NO_ADMITIDO && u.owe.is_some() {
+            u.grupo_owe += 1;
+            if let Err(e) = self.conectar_con_firmware(ahora) {
+                self.fallar(&e, Culpa::Punto, ahora);
+            }
+            return;
+        }
         if estado != 0 {
             let culpa = if estado == estado::RETO { Culpa::Secreto } else { Culpa::Punto };
             return self.fallar(&texto_estado(estado), culpa, ahora);
@@ -754,8 +773,18 @@ impl Radio {
         if let Some(x) = self.otras[k].e.enlaces.first_mut() {
             x.mac = bssid;
         }
+        // Tras el cambio rápido las claves vienen en la respuesta.
+        if let Some(c) = u.cambio.take() {
+            if let Err(e) = self.terminar_cambio(k, c, respuesta, ahora) {
+                self.fallar(&e, Culpa::Punto, ahora);
+            }
+            return;
+        }
         if autorizada || (cuatro && !u.dot1x()) || u.seg.akm.is_none() {
             return self.lista(k, ahora);
+        }
+        if let Err(e) = self.terminar_owe(respuesta) {
+            return self.fallar(&e, Culpa::Punto, ahora);
         }
         self.empezar_claves(respuesta, ahora);
     }
@@ -898,7 +927,8 @@ impl Radio {
                     // El punto no tiene la clave: se entra como a uno nuevo.
                     u.cambio = None;
                     self.anotar(format!("el punto no aceptó el cambio rápido: {}; se entra completo", texto_estado(a.estado)));
-                    if let Err(e) = self.preparar_claves(ahora).and_then(|()| self.autenticar(ahora)) {
+                    let entrar = if self.firmware() { Radio::conectar_con_firmware } else { Radio::autenticar };
+                    if let Err(e) = self.preparar_claves(ahora).and_then(|()| entrar(self, ahora)) {
                         self.fallar(&e, Culpa::Punto, ahora);
                     }
                     return;
@@ -994,6 +1024,17 @@ impl Radio {
     }
 
     fn autenticada_bien(&mut self, de_ft: Option<Vec<u8>>, ahora: i64) {
+        // Con el firmware, solo se llega con el cambio rápido: reasocia él.
+        if self.firmware() {
+            let r = match de_ft {
+                Some(e) => self.pedir_al_firmware(e, ahora),
+                None => self.conectar_con_firmware(ahora),
+            };
+            if let Err(e) = r {
+                self.fallar(&e, Culpa::Punto, ahora);
+            }
+            return;
+        }
         let r = self.union.as_ref().and_then(|u| self.indice_de(u.estacion)).ok_or(String::from("la estación desapareció"));
         let r = r.and_then(|k| self.estado_de(k, EstadoEstacion::Autenticada)).and_then(|()| self.asociar(de_ft, ahora));
         if let Err(e) = r {
@@ -1151,37 +1192,10 @@ impl Radio {
         if varios {
             self.chip.activar_enlaces(ESTACION, quedan).map_err(|f| mal(format!("activar los enlaces: {}", f)))?;
         }
+        self.terminar_owe(elementos).map_err(mal)?;
         let Some(u) = &mut self.union else { return Ok(()) };
-        if let Some(o) = u.owe.take() {
-            let suyo = elemento_extendido(elementos, owe::ELEMENTO).ok_or_else(|| mal(String::from("el punto no mandó su clave de OWE")))?;
-            let (pmk, nombre) = o.terminar(suyo, true).ok_or_else(|| mal(String::from("la clave de OWE del punto no vale")))?;
-            u.pmk = pmk;
-            u.pmkid = Some(nombre);
-        }
         if let Some(c) = u.cambio.take() {
-            // Con el cambio rápido las claves ya están.
-            let fin = c.terminar(elementos).map_err(|e| mal(format!("la respuesta del cambio rápido no cuadra: {:?}", e)))?;
-            let seg = u.seg;
-            let mut config = self.config(&fin.jerarquia, elementos).ok_or_else(|| mal(String::from("la conexión desapareció")))?;
-            config.fte = fin.fte;
-            if config.pmk.is_empty()
-                && let Some(u) = &self.union
-            {
-                config.pmk = u.pmk_anterior.clone();
-            }
-            let pareja = seg.pareja.ok_or_else(|| mal(String::from("la red no tiene cifrado")))?;
-            self.poner_pareja(k, pareja, &fin.ptk.tk).map_err(mal)?;
-            for g in &fin.grupo {
-                if let Some(c) = cifrado_de(g.indice, seg.grupo, seg.gestion_grupo) {
-                    self.poner_grupo(ESTACION, c, g).map_err(mal)?;
-                }
-            }
-            if let Some(u) = &mut self.union {
-                u.sup = Suplicante::nuevo(config).map(|s| s.con_clave(fin.ptk, fin.grupo));
-                u.jerarquia = Some(fin.jerarquia);
-            }
-            self.lista(k, ahora);
-            return Ok(());
+            return self.terminar_cambio(k, c, elementos, ahora).map_err(mal);
         }
         if u.seg.akm.is_none() {
             if let Some((cifrado, clave)) = clave_wep(&u.perfil.contrasena).filter(|_| u.perfil.clase == Clase::Wep) {
@@ -1196,6 +1210,44 @@ impl Radio {
     }
 
     // --- Claves -------------------------------------------------------------------------------------------
+
+    /// Con OWE, la PMK sale de la clave que el punto mandó en la respuesta.
+    fn terminar_owe(&mut self, elementos: &[u8]) -> Result<(), String> {
+        let Some(u) = &mut self.union else { return Ok(()) };
+        let Some(o) = u.owe.take() else { return Ok(()) };
+        let suyo = elemento_extendido(elementos, owe::ELEMENTO).ok_or_else(|| String::from("el punto no mandó su clave de OWE"))?;
+        let (pmk, nombre) = o.terminar(suyo, true).ok_or_else(|| String::from("la clave de OWE del punto no vale"))?;
+        u.pmk = pmk;
+        u.pmkid = Some(nombre);
+        Ok(())
+    }
+
+    /// Con el cambio rápido las claves ya están: se ponen con lo que trae la
+    /// respuesta de la reasociación.
+    fn terminar_cambio(&mut self, k: usize, c: Cambio, elementos: &[u8], ahora: i64) -> Result<(), String> {
+        let fin = c.terminar(elementos).map_err(|e| format!("la respuesta del cambio rápido no cuadra: {:?}", e))?;
+        let seg = self.union.as_ref().ok_or_else(|| String::from("la conexión desapareció"))?.seg;
+        let mut config = self.config(&fin.jerarquia, elementos).ok_or_else(|| String::from("la conexión desapareció"))?;
+        config.fte = fin.fte;
+        if config.pmk.is_empty()
+            && let Some(u) = &self.union
+        {
+            config.pmk = u.pmk_anterior.clone();
+        }
+        let pareja = seg.pareja.ok_or_else(|| String::from("la red no tiene cifrado"))?;
+        self.poner_pareja(k, pareja, &fin.ptk.tk)?;
+        for g in &fin.grupo {
+            if let Some(c) = cifrado_de(g.indice, seg.grupo, seg.gestion_grupo) {
+                self.poner_grupo(ESTACION, c, g)?;
+            }
+        }
+        if let Some(u) = &mut self.union {
+            u.sup = Suplicante::nuevo(config).map(|s| s.con_clave(fin.ptk, fin.grupo));
+            u.jerarquia = Some(fin.jerarquia);
+        }
+        self.lista(k, ahora);
+        Ok(())
+    }
 
     /// Lo que necesita el saludo de 4 vías, con los elementos de la respuesta.
     fn config(&self, jerarquia: &Jerarquia, elementos: &[u8]) -> Option<Config> {

@@ -391,6 +391,13 @@ pub enum OrdenHuella {
     Cancelar,
     Borrar { id: u32 },
     BorrarTodas,
+    /// Contesta `Bytes`: la huella en la forma en que se guarda fuera del
+    /// controlador (lo que identifica a la del lector, o la plantilla si se
+    /// compara en el equipo).
+    Exportar { id: u32 },
+    /// Vuelve a dar a conocer una huella exportada y contesta `Id`. Falla si el
+    /// lector ya no la tiene.
+    Importar { nombre: String, datos: Vec<u8> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -423,6 +430,20 @@ pub struct InfoAcelerador {
     pub colas_por_contexto: u32,
 }
 
+/// Dónde tiene que quedar, en las direcciones del acelerador, un búfer. Quien
+/// compiló el programa sabe cuál pide cada cosa; la que un acelerador no
+/// distingue vale como `General`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZonaAcelerador {
+    General,
+    /// La que alcanzan también los núcleos de direcciones cortas (SHAVE).
+    Baja,
+    /// La del motor de copia (DMA).
+    Alta,
+    /// La de instrucciones y configuración que lee el propio acelerador.
+    Programa,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OrdenAcelerador {
     /// Contesta `Id`.
@@ -431,6 +452,8 @@ pub enum OrdenAcelerador {
     DestruirContexto { contexto: u32 },
     /// Contesta `Memoria`.
     Reservar { contexto: u32, bytes: u64 },
+    /// Como `Reservar`, en la zona de direcciones que el programa necesite.
+    ReservarEn { contexto: u32, bytes: u64, zona: ZonaAcelerador },
     Liberar { contexto: u32, bufer: u32 },
     /// Contesta `Id`. Mayor `prioridad`, antes.
     CrearCola { contexto: u32, prioridad: u8 },
@@ -439,6 +462,17 @@ pub enum OrdenAcelerador {
     Enviar { contexto: u32, cola: u32, bufer: u32, desplazamiento: u64, largo: u64 },
     /// Aborta lo que la cola tiene en curso.
     Cancelar { contexto: u32, cola: u32 },
+    /// Como `CrearContexto`, con ese número de columnas de cómputo en los
+    /// aceleradores que se reparten por columnas. Contesta `Id`.
+    CrearContextoColumnas { columnas: u32 },
+    /// Declara una unidad de cómputo del contexto: dónde está su configuración
+    /// (dirección que dio `Memoria`, en la zona `Programa`) y qué función hace.
+    /// Todas antes del primer `Ejecutar`.
+    ConfigurarUnidad { contexto: u32, unidad: u32, configuracion: u64, funcion: u8 },
+    /// Ejecuta en una unidad el programa de `instrucciones` (dirección en la
+    /// zona `Programa`) con `palabras` de argumentos tomadas del principio del
+    /// búfer `argumentos` (ninguno si `palabras` es 0). Contesta `Secuencia`.
+    Ejecutar { contexto: u32, cola: u32, unidad: u32, instrucciones: u64, bytes: u32, argumentos: u32, palabras: u32 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -534,6 +568,9 @@ pub enum Orden {
     Acelerador(OrdenAcelerador),
     /// Encender o apagar un `Interruptor`.
     Interruptor(bool),
+    /// La respuesta a `Novedad::PideSoltar`: lo que sigue en uso, o nada si ya
+    /// está todo suelto.
+    Soltado(Vec<String>),
 }
 
 pub enum Respuesta {
@@ -553,8 +590,25 @@ pub struct Suceso {
     pub que: Novedad,
 }
 
+/// Qué hay que soltar o comprobar en el resto del sistema antes de que una
+/// parte haga algo. Quien pueda (`sistema`) contesta con `Orden::Soltado`; sin
+/// respuesta, no se hace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Soltar {
+    /// Lo que vive en la base que se va a separar: discos y monitores de su
+    /// gráfica.
+    Base,
+    /// La pantalla va a quedar en la gráfica integrada o en la dedicada: que
+    /// esa esté en marcha y la otra no lleve monitores.
+    Grafica { integrada: bool },
+    /// Tras el cambio: que la pantalla interna tenga imagen en esa gráfica.
+    Imagen { integrada: bool },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Novedad {
+    /// Pide soltar o comprobar algo (ver `Soltar`).
+    PideSoltar(Soltar),
     /// Cambió lo que se lee de ella: hay que volver a leerla.
     Cambio,
     Tapa {

@@ -125,6 +125,7 @@ pub fn preparar(mundo: &Mundo, escritorio: Canal) -> Res<Vec<String>> {
     }
     if let Some(n) = servidor.pantalla {
         v.push(format!("DISPLAY=:{}", n));
+        v.push(format!("XMODIFIERS=@im={}", x11::METODO_DE_ENTRADA));
     }
     Ok(v)
 }

@@ -27,4 +27,5 @@ El brillo de `FUJ02B1` es del brillo del ACPI.
 Ninguna: sin compilar ni probar en hardware (2026-12-26).
 
 ## Lo que falta
+- El interruptor de las radios es físico y solo se lee; la lámpara de radios no se manda. No hay fuente para apagar la cámara.
 - Luces del logotipo, de radio y de ahorro: no se ofrecen.

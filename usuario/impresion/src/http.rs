@@ -19,8 +19,12 @@ pub struct Respuesta {
 }
 
 impl Respuesta {
-    pub fn cabecera(&self, nombre: &str) -> Option<&str> {
-        self.cabeceras.iter().find(|(n, _)| n.eq_ignore_ascii_case(nombre)).map(|(_, v)| v.as_str())
+    pub fn cabecera<'a>(&'a self, nombre: &'a str) -> Option<&'a str> {
+        self.cabeceras_de(nombre).next()
+    }
+
+    pub fn cabeceras_de<'a>(&'a self, nombre: &'a str) -> impl Iterator<Item = &'a str> {
+        self.cabeceras.iter().filter(move |(n, _)| n.eq_ignore_ascii_case(nombre)).map(|(_, v)| v.as_str())
     }
 }
 
@@ -72,6 +76,8 @@ pub struct Pedido<'a> {
     pub cerrar: bool,
     /// Lo más que se admite de respuesta.
     pub tope: usize,
+    /// El valor de `Authorization`.
+    pub autorizacion: Option<&'a str>,
 }
 
 struct Lector<'a> {
@@ -210,6 +216,9 @@ fn leer_respuesta(flujo: &mut dyn Flujo, metodo: &str, tope: usize) -> Result<Re
 /// contesta (rechazó el trabajo a mitad), se devuelve lo que contestó.
 pub fn pedir(flujo: &mut dyn Flujo, pedido: &Pedido<'_>, cuerpo: Option<&mut Escritor<'_>>) -> Result<Respuesta, String> {
     let mut cabecera = format!("{} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: impresion\r\n", pedido.metodo, pedido.ruta, pedido.equipo);
+    if let Some(a) = pedido.autorizacion {
+        cabecera.push_str(&format!("Authorization: {}\r\n", a));
+    }
     if pedido.cerrar {
         cabecera.push_str("Connection: close\r\n");
     }

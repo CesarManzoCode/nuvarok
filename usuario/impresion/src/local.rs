@@ -175,6 +175,49 @@ impl Enlace {
     }
 }
 
+/// El canal de impresora como flujo, para preguntarle su estado.
+pub struct Charla<'a> {
+    enlace: &'a Enlace,
+    espera: Duracion,
+}
+
+impl<'a> Charla<'a> {
+    pub fn nueva(enlace: &'a Enlace) -> Charla<'a> {
+        // Lo que hubiera sin recoger no contesta a esta pregunta.
+        let mut basura = [0u8; 512];
+        for _ in 0..4096 {
+            if enlace.recibido(&mut basura) == 0 {
+                break;
+            }
+        }
+        Charla { enlace, espera: PLAZO_NORMAL }
+    }
+}
+
+impl Flujo for Charla<'_> {
+    fn leer(&mut self, destino: &mut [u8]) -> Result<usize, String> {
+        let limite = Instante::ahora().mas(self.espera);
+        loop {
+            let n = self.enlace.con(|c| c.recibir(destino))?.map_err(|f| format!("{}", f))?;
+            if n > 0 {
+                return Ok(n);
+            }
+            if limite.vencido() {
+                return Err(String::from("la impresora no contestó a tiempo"));
+            }
+            self.enlace.esperar();
+        }
+    }
+
+    fn escribir(&mut self, datos: &[u8]) -> Result<(), String> {
+        self.enlace.mandar(datos, &AtomicBool::new(false), &mut |_| ())
+    }
+
+    fn plazo(&mut self, espera: Duracion) {
+        self.espera = espera;
+    }
+}
+
 /// Un canal HTTP por USB, reservado mientras exista.
 pub struct UsbFlujo {
     enlace: Arc<Enlace>,

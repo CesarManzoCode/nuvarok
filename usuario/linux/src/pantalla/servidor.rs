@@ -33,6 +33,16 @@ const MAXIMO_SALIDA: usize = 8 << 20;
 /// Objetos que crea el servidor.
 const PRIMER_PROPIO: u32 = 0xff00_0000;
 
+/// Un `zwp_text_input_v3`.
+#[derive(Clone, Copy, Default)]
+pub struct CampoDeTexto {
+    /// Los `commit` que lleva, que es la serie de `done`.
+    pub serie: u32,
+    /// Lo último que pidió (`enable` o `disable`) y lo que ya rige.
+    pub pedido: bool,
+    pub activo: bool,
+}
+
 /// Las interfaces que se anuncian, en el orden de sus nombres.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Global {
@@ -113,7 +123,7 @@ pub enum Que {
     Relativo,
     Restriccion(Restriccion),
     /// Cuántos `commit` van.
-    Texto(u32),
+    Texto(CampoDeTexto),
     /// Ya se usó.
     Ficha(bool),
     Inhibidor,
@@ -670,12 +680,20 @@ impl Servidor {
             Que::Restriccion(_) => self.de_restriccion(c, id, op, a)?,
             Que::Texto(_) => match op {
                 0 => c.borrar(id),
-                // Sin método de entrada: los datos de la aplicación no se usan.
-                1..=6 => {}
+                // Abrir o cerrar un campo vale al confirmar (`commit`).
+                1 | 2 => {
+                    if let Some((_, Que::Texto(x))) = c.objetos.get_mut(&id) {
+                        x.pedido = op == 1;
+                    }
+                }
+                // La ventana de candidatas la pone el escritorio: el resto de
+                // lo que dice el programa no se usa.
+                3..=6 => {}
                 7 => {
-                    if let Some((_, Que::Texto(n))) = c.objetos.get_mut(&id) {
-                        *n = n.wrapping_add(1);
-                        let n = *n;
+                    if let Some((_, Que::Texto(x))) = c.objetos.get_mut(&id) {
+                        x.serie = x.serie.wrapping_add(1);
+                        x.activo = x.pedido;
+                        let n = x.serie;
                         c.enviar(Mensaje::nuevo(id, 5).u32(n));
                     }
                 }
@@ -927,7 +945,7 @@ impl Servidor {
                 0 => c.borrar(id),
                 1 => {
                     let nuevo = a.u32()?;
-                    c.nuevo(nuevo, version, Que::Texto(0))?;
+                    c.nuevo(nuevo, version, Que::Texto(CampoDeTexto::default()))?;
                 }
                 _ => return Err(metodo),
             },

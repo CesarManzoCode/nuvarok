@@ -35,6 +35,38 @@ impl Shell {
         self.configuracion.leer("hora.zona").ok().and_then(|z| zona(&z)).unwrap_or(0)
     }
 
+    pub fn orden_teclado(&mut self, args: &[String], es: &mut Es) -> Hecho {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        match args[..] {
+            [] => {
+                let puesta = self.configuracion.leer("teclado.distribucion").map_err(|f| f.to_string())?;
+                self.linea(es, &puesta);
+            }
+            ["lista"] | ["lista", _] => {
+                let buscado = args.get(1).map_or_else(String::new, |t| t.to_lowercase());
+                let mut hubo = false;
+                for (nombre, descripcion) in teclado::catalogo() {
+                    if nombre.to_lowercase().contains(&buscado) || descripcion.to_lowercase().contains(&buscado) {
+                        hubo = true;
+                        self.linea(es, &format!("{:<28} {}", nombre, descripcion));
+                    }
+                }
+                if !hubo {
+                    return Err(format!("ninguna distribución dice «{}» (las descripciones están en inglés)", buscado));
+                }
+            }
+            ["poner", nombre] => {
+                if !teclado::existe(nombre) {
+                    return Err(format!("no hay una distribución «{}»: «teclado lista» las da", nombre));
+                }
+                self.configuracion.fijar("teclado.distribucion", nombre, Some(&self.ancla)).map_err(|f| f.to_string())?;
+                self.configuracion.quitar("teclado.activa", Some(&self.ancla)).map_err(|f| f.to_string())?;
+            }
+            _ => return Err(String::from("ver «ayuda teclado»")),
+        }
+        Ok(())
+    }
+
     pub fn ordenes_configuracion(&mut self, args: &[String], es: &mut Es) -> Hecho {
         let c = &self.configuracion;
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -130,8 +162,7 @@ impl Shell {
                     mascara = proteccion::TODAS;
                 }
                 let minutos = minutos.unwrap_or_else(|| self.configuracion.entero("ancla.minutos").map_or(15, |m| m.clamp(0, i64::from(u32::MAX)) as u32));
-                let clave = self.consola.clave("clave del super sudo: ")?;
-                self.ancla.levantar(mascara, minutos, &clave.0).map_err(|f| f.to_string())?;
+                self.levantar_llave(mascara, minutos)?;
                 self.refrescar_llave();
                 let cuanto = if minutos == 0 { String::from("hasta «super-sudo bajar»") } else { format!("por {} min", minutos) };
                 self.linea(es, &format!("levantado {}: {}", cuanto, nombres(mascara)));
@@ -267,6 +298,7 @@ impl Shell {
                 return self.sistema.salir().map_err(|f| f.to_string());
             }
             "escritorio" => return self.sistema.escritorio().map_err(|f| f.to_string()),
+            "bloquear" => return self.sistema.bloquear().map_err(|f| f.to_string()),
             "limpiar" => self.consola.escribir("\x1b[2J"),
             otra => return Err(format!("«{}» está en la ayuda y no se atiende", otra)),
         }

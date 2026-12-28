@@ -21,7 +21,8 @@ use crate::base::{self, Base};
 /// Lo que este hilo le manda al principal: textos `que`, `valor`.
 pub const PROBLEMA: &str = "problema";
 pub const NOMBRE: &str = "sistema.nombre";
-pub const DISTRIBUCION: &str = "teclado.distribucion";
+/// Todas las claves `teclado.*`, un `clave=valor` por renglón.
+pub const TECLADO: &str = "teclado";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Grupos {
@@ -121,7 +122,7 @@ impl Aplicador {
             red: base.red.as_ref().and_then(|c| c.conectar_canal().ok()).map(red::Cliente::nuevo),
             fijada: None,
             wifi: base.wifi.as_ref().and_then(|c| c.conectar_canal().ok()).map(wifi::Cliente::nuevo),
-            modem: base.buses.as_ref().and_then(|b| modem::mando::desde_buses(b).ok()).map(modem::mando::Cliente::nuevo),
+            modem: base.buses.as_ref().and_then(|b| modem::mando::desde_buses(b, None).ok()).map(modem::mando::Cliente::nuevo),
             camara: base.camara.as_ref().and_then(|c| c.duplicar_igual().ok()).map(|m| camara::Cliente::nuevo(Canal::desde_manija(m))),
             camara_propia: None,
             sonido: base.sonido.as_ref().and_then(|c| c.conectar().ok()),
@@ -179,7 +180,7 @@ impl Aplicador {
     fn aplicar_y_decir(&mut self, g: Grupos) {
         let hecho = match g {
             Grupos::Nombre => self.leer(NOMBRE).map(|v| self.decir(NOMBRE, &v)),
-            Grupos::Teclado => self.leer(DISTRIBUCION).map(|v| self.decir(DISTRIBUCION, &v)),
+            Grupos::Teclado => self.teclado(),
             Grupos::Energia => self.energia(),
             Grupos::Hora => self.hora(),
             Grupos::Red => self.red(),
@@ -188,7 +189,7 @@ impl Aplicador {
             Grupos::Memoria => self.memoria(),
             Grupos::Cuentas => self.cuentas(),
             Grupos::Wifi => self.wifi(),
-            modem: base.buses.as_ref().and_then(|b| modem::mando::desde_buses(b).ok()).map(modem::mando::Cliente::nuevo),
+            Grupos::Modem => self.modem(),
             Grupos::Camaras => self.camaras(),
         };
         if let Err(t) = hecho {
@@ -198,6 +199,16 @@ impl Aplicador {
 
     fn leer(&self, clave: &str) -> Result<String, String> {
         self.configuracion.leer(clave).map_err(|f| format!("leer {}: {}", clave, f))
+    }
+
+    fn teclado(&self) -> Result<(), String> {
+        let mut texto = String::new();
+        for clave in teclado::opciones::CLAVES {
+            let v = self.leer(clave)?;
+            texto.push_str(&format!("{}={}\n", clave, v));
+        }
+        self.decir(TECLADO, &texto);
+        Ok(())
     }
 
     fn entero(&self, clave: &str) -> Result<u64, String> {
@@ -387,6 +398,8 @@ impl Aplicador {
             }
         }
         Ok(())
+    }
+
     /// Las claves `camara.*` y `television.*`: las reglas de permiso que mandan
     /// sobre lo decidido a mano.
     fn camaras(&mut self) -> Result<(), String> {

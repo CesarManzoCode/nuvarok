@@ -66,6 +66,8 @@ pub struct Mos7840 {
     /// El puerto físico, de 1 a 4.
     fisico: u16,
     dos_puertos: bool,
+    /// El MCS7810 trae un indicador luminoso.
+    luz: bool,
     sombra: Mutex<Sombra>,
 }
 
@@ -86,7 +88,19 @@ impl Mos7840 {
     pub fn nuevo(indice: usize, puertos: usize) -> Mos7840 {
         let dos = puertos == 2;
         let fisico = if dos && indice != 0 { 3 } else { indice as u16 + 1 };
-        Mos7840 { fisico, dos_puertos: dos, sombra: Mutex::new(Sombra { lcr: 3, mcr: 8 }) }
+        Mos7840 { fisico, dos_puertos: dos, luz: false, sombra: Mutex::new(Sombra { lcr: 3, mcr: 8 }) }
+    }
+
+    pub fn con_luz(mut self, luz: bool) -> Mos7840 {
+        self.luz = luz;
+        self
+    }
+
+    fn encender(&self, usb: &Usb, encendida: bool) -> Result<(), Fallo> {
+        if self.luz {
+            poner(usb, 0x0300, MCR, u8::from(encendida))?;
+        }
+        Ok(())
     }
 
     fn uart(&self) -> u16 {
@@ -178,10 +192,11 @@ impl Chip for Mos7840 {
         cambiar(usb, control, 0x20, 0)?;
         cambiar(usb, control, 0, 0x10)?;
         *self.sombra.tomar() = Sombra { lcr: 0x03, mcr: 0x08 };
-        Ok(())
+        self.encender(usb, true)
     }
 
     fn cerrar(&self, usb: &Usb) {
+        let _ = self.encender(usb, false);
         let _ = poner(usb, self.uart(), MCR, 0);
         let _ = poner(usb, self.uart(), IER, 0);
     }

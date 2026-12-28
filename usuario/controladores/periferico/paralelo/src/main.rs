@@ -71,6 +71,8 @@ struct Tarjeta {
     regla: Regla,
     traza: Traza,
     rarezas: Rarezas,
+    /// La velocidad con divisor 1 de sus puertos serie.
+    base: u32,
 }
 
 const NINGUNA: Rarezas = Rarezas { ecr_mascara: 0, sin_fifo_compatible: false, sin_fifo_ecp: false, sin_epp: false };
@@ -79,19 +81,49 @@ const OXFORD_952: Rarezas = Rarezas { ecr_mascara: 0xe0, sin_fifo_compatible: tr
 const OXFORD_954: Rarezas = Rarezas { ecr_mascara: 0xe0, sin_fifo_compatible: true, sin_fifo_ecp: true, sin_epp: false };
 
 const fn puertos(regla: Regla, lugares: &'static [Lugar]) -> Tarjeta {
-    Tarjeta { regla, traza: Traza::Puertos(lugares), rarezas: NINGUNA }
+    Tarjeta { regla, traza: Traza::Puertos(lugares), rarezas: NINGUNA, base: BASE_SERIE }
 }
 
 const fn oxford(aparato: u16, rarezas: Rarezas) -> Tarjeta {
-    Tarjeta { regla: Regla::pci(OXFORD, aparato), traza: Traza::Puertos(UNO_01), rarezas }
+    Tarjeta { regla: Regla::pci(OXFORD, aparato), traza: Traza::Puertos(UNO_01), rarezas, base: BASE_SERIE }
 }
 
 const fn netmos(aparato: u16, paralelos: &'static [Lugar], serie: u32) -> Tarjeta {
-    Tarjeta { regla: Regla::pci(NETMOS, aparato), traza: Traza::Netmos { paralelos, serie }, rarezas: NINGUNA }
+    Tarjeta {
+        regla: Regla::pci(NETMOS, aparato),
+        traza: Traza::Netmos { paralelos, serie },
+        rarezas: NINGUNA,
+        base: BASE_SERIE,
+    }
 }
 
 const fn mezcla(regla: Regla, paralelos: &'static [Lugar], serie: Forma) -> Tarjeta {
-    Tarjeta { regla, traza: Traza::Mezcla { paralelos, serie }, rarezas: NINGUNA }
+    Tarjeta { regla, traza: Traza::Mezcla { paralelos, serie }, rarezas: NINGUNA, base: BASE_SERIE }
+}
+
+/// Una combinada cuyos puertos serie tienen reloj propio.
+const fn mezcla_a(base: u32, regla: Regla, paralelos: &'static [Lugar], serie: Forma) -> Tarjeta {
+    Tarjeta { regla, traza: Traza::Mezcla { paralelos, serie }, rarezas: NINGUNA, base }
+}
+
+const fn timedia(subsistema: u16, paralelos: &'static [Lugar]) -> Tarjeta {
+    let regla = Regla::pci(TIMEDIA, 0x7168).subsistema(TIMEDIA, subsistema);
+    mezcla_a(921_600, regla, paralelos, Forma::Seguidos { bar: 0, primero: 0, cuantos: 1 })
+}
+
+/// Las de la serie 0x7268 de Timedia solo traen paralelos.
+const fn timedia_par(subsistema: u16, paralelos: &'static [Lugar]) -> Tarjeta {
+    puertos(Regla::pci(TIMEDIA, 0x7268).subsistema(TIMEDIA, subsistema), paralelos)
+}
+
+const fn sunix(subsistema: u16, serie: u8) -> Tarjeta {
+    let regla = Regla::pci(SUNIX, 0x1999).subsistema(SUNIX, subsistema);
+    mezcla_a(921_600, regla, UNO_12, Forma::Seguidos { bar: 0, primero: 0, cuantos: serie })
+}
+
+const fn brainboxes(aparato: u16, serie: u8, base: u32) -> Tarjeta {
+    let regla = Regla::pci(BRAINBOXES, aparato);
+    mezcla_a(base, regla, PAR_3, Forma::Seguidos { bar: 2, primero: 0, cuantos: serie })
 }
 
 const OXFORD: u16 = 0x1415;
@@ -104,6 +136,9 @@ const SYBA: u16 = 0x1592;
 const AVLAB: u16 = 0x14db;
 const WCHCN: u16 = 0x4348;
 const WCHIC: u16 = 0x1c00;
+const TITAN: u16 = 0x14d2;
+const TIMEDIA: u16 = 0x1409;
+const SUNIX: u16 = 0x1fd4;
 
 const UNO_01: &[Lugar] = &[lugar(0, 1)];
 const UNO_0: &[Lugar] = &[sin_ecp(0)];
@@ -117,6 +152,11 @@ const UNO_23: &[Lugar] = &[lugar(2, 3)];
 const UNO_34: &[Lugar] = &[lugar(3, 4)];
 const DOS_2345: &[Lugar] = &[lugar(2, 3), lugar(4, 5)];
 const DOS_0134: &[Lugar] = &[lugar(0, 1), lugar(3, 4)];
+const UNO_12: &[Lugar] = &[lugar(1, 2)];
+const UNO_45: &[Lugar] = &[lugar(4, 5)];
+const DOS_1234: &[Lugar] = &[lugar(1, 2), lugar(3, 4)];
+const PAR_24: &[Lugar] = &[sin_ecp(2), sin_ecp(4)];
+const PAR_45: &[Lugar] = &[sin_ecp(4), sin_ecp(5)];
 const SYBA_DOS: &[Lugar] = &[fijo(0x78), fijo(0x178)];
 const SYBA_UNO: &[Lugar] = &[fijo(0x78)];
 
@@ -154,7 +194,7 @@ const TARJETAS: &[Tarjeta] = &[
     puertos(Regla::pci(SYBA, 0x0782), SYBA_DOS),
     puertos(Regla::pci(SYBA, 0x0783), SYBA_UNO),
     // Titan, AVLab, Mobility, Aladdin, Quatech, ASIX.
-    puertos(Regla::pci(0x14d2, 0x8001), PAR_3),
+    puertos(Regla::pci(TITAN, 0x8001), PAR_3),
     puertos(Regla::pci(AVLAB, 0x2120), UNO_01),
     puertos(Regla::pci(AVLAB, 0x2121), DOS_0123),
     puertos(Regla::pci(0x14f2, 0x0121), UNO_01),
@@ -188,6 +228,79 @@ const TARJETAS: &[Tarjeta] = &[
     mezcla(Regla::pci(NETMOS, 0x9855).subsistema(0x1000, 0x0022), PAR_02, Forma::PorBar(&[4, 5])),
     mezcla(Regla::pci(NETMOS, 0x9900).subsistema(NETMOS_SUB, 0x3011), UNO_34, Forma::PorBar(&[0])),
     mezcla(Regla::pci(NETMOS, 0x9900).subsistema(NETMOS_SUB, 0x3012), UNO_34, Forma::PorBar(&[0])),
+    // Titan con serie.
+    mezcla_a(921_600, Regla::pci(TITAN, 0x8011), PAR_3, Forma::PorBar(&[1])),
+    mezcla_a(921_600, Regla::pci(TITAN, 0x8021), PAR_3, Forma::PorBar(&[1, 2])),
+    // AVLab con serie.
+    mezcla(Regla::pci(AVLAB, 0x2110), UNO_12, Forma::PorBar(&[0])),
+    mezcla(Regla::pci(AVLAB, 0x2111), UNO_12, Forma::PorBar(&[0])),
+    mezcla(Regla::pci(AVLAB, 0x2112), UNO_12, Forma::PorBar(&[0])),
+    mezcla(Regla::pci(AVLAB, 0x2140), DOS_1234, Forma::PorBar(&[0])),
+    mezcla(Regla::pci(AVLAB, 0x2141), DOS_1234, Forma::PorBar(&[0])),
+    mezcla(Regla::pci(AVLAB, 0x2142), DOS_1234, Forma::PorBar(&[0])),
+    mezcla(Regla::pci(AVLAB, 0x2160), UNO_23, Forma::PorBar(&[0, 1])),
+    mezcla(Regla::pci(AVLAB, 0x2161), UNO_23, Forma::PorBar(&[0, 1])),
+    mezcla(Regla::pci(AVLAB, 0x2162), UNO_23, Forma::PorBar(&[0, 1])),
+    // SIIG con serie: 1S1P, 2S1P y 2P1S en sus tres variantes de chip. De los
+    // 2S1P se ofrece un puerto serie.
+    mezcla_a(460_800, Regla::pci(SIIG, 0x1010), UNO_34, Forma::PorBar(&[2])),
+    mezcla_a(460_800, Regla::pci(SIIG, 0x1011), UNO_34, Forma::PorBar(&[2])),
+    mezcla_a(460_800, Regla::pci(SIIG, 0x1012), UNO_34, Forma::PorBar(&[2])),
+    mezcla_a(921_600, Regla::pci(SIIG, 0x1034), UNO_45, Forma::PorBar(&[2])),
+    mezcla_a(921_600, Regla::pci(SIIG, 0x1035), UNO_45, Forma::PorBar(&[2])),
+    mezcla_a(921_600, Regla::pci(SIIG, 0x1036), UNO_45, Forma::PorBar(&[2])),
+    mezcla_a(921_600, Regla::pci(SIIG, 0x2040), DOS_1234, Forma::PorBar(&[0])),
+    mezcla_a(921_600, Regla::pci(SIIG, 0x2041), DOS_1234, Forma::PorBar(&[0])),
+    mezcla_a(921_600, Regla::pci(SIIG, 0x2042), DOS_1234, Forma::PorBar(&[0])),
+    mezcla_a(921_600, Regla::pci(SIIG, 0x2010), UNO_23, Forma::PorBar(&[0])),
+    mezcla_a(921_600, Regla::pci(SIIG, 0x2011), UNO_12, Forma::PorBar(&[0])),
+    mezcla_a(921_600, Regla::pci(SIIG, 0x2012), UNO_12, Forma::PorBar(&[0])),
+    mezcla_a(921_600, Regla::pci(SIIG, 0x2060), UNO_23, Forma::PorBar(&[0])),
+    mezcla_a(921_600, Regla::pci(SIIG, 0x2061), UNO_23, Forma::PorBar(&[0])),
+    mezcla_a(921_600, Regla::pci(SIIG, 0x2062), UNO_23, Forma::PorBar(&[0])),
+    // Timedia con serie y paralelo.
+    timedia(0x4078, PAR_2),
+    timedia(0x5078, PAR_2),
+    timedia(0x4079, UNO_23),
+    timedia(0x5079, UNO_23),
+    timedia(0x6079, UNO_23),
+    timedia(0x7079, UNO_23),
+    timedia(0x8079, UNO_23),
+    timedia(0x9079, UNO_23),
+    timedia(0xa079, UNO_23),
+    timedia(0xb079, UNO_23),
+    timedia(0xc079, UNO_23),
+    timedia(0xd079, UNO_23),
+    timedia(0x4085, PAR_24),
+    timedia(0x5085, PAR_24),
+    timedia(0x4088, DOS_2345),
+    timedia(0x4089, DOS_2345),
+    timedia(0x4095, DOS_2345),
+    timedia(0x4096, DOS_2345),
+    // Timedia solo paralelo, y la Exsys sobre PLX 9050.
+    timedia_par(0x0101, PAR_0),
+    timedia_par(0x0102, PAR_02),
+    timedia_par(0x0103, UNO_01),
+    timedia_par(0x0104, DOS_0123),
+    timedia_par(0x9018, DOS_0123),
+    puertos(Regla::pci(0x10b5, 0x9050).subsistema(0xd84d, 0x4014), PAR_45),
+    // Sunix.
+    puertos(Regla::pci(SUNIX, 0x1999).subsistema(SUNIX, 0x0100), UNO_12),
+    sunix(0x0101, 1),
+    sunix(0x0102, 2),
+    sunix(0x0104, 4),
+    // Brainboxes con serie.
+    mezcla_a(921_600, Regla::pci(BRAINBOXES, 0x4100), PAR_3, Forma::Seguidos { bar: 2, primero: 0, cuantos: 5 }),
+    brainboxes(0x0bc1, 2, 115_200),
+    brainboxes(0x0bc2, 2, 115_200),
+    brainboxes(0x0861, 2, 115_200),
+    brainboxes(0x0862, 2, 115_200),
+    brainboxes(0x0863, 2, 115_200),
+    brainboxes(0x0981, 2, 115_200),
+    brainboxes(0x0982, 2, 115_200),
+    brainboxes(0x0e61, 4, 115_200),
+    brainboxes(0x0da0, 1, 115_200),
+    brainboxes(0x402c, 4, 921_600),
 ];
 
 const CUANTAS: usize = TARJETAS.len();
@@ -221,7 +334,7 @@ const IRQ: u32 = 0;
 const ABIERTO: u32 = 1;
 const MIRADA_NS: i64 = 1_000_000;
 const REPASO_NS: i64 = 100_000_000;
-/// La velocidad base de las UART de estas tarjetas.
+/// La velocidad base de las UART cuando la tarjeta no tiene reloj propio.
 const BASE_SERIE: u32 = 115_200;
 /// En este puerto no hay registros de EPP.
 const PUERTO_SIN_EPP: u16 = 0x3bc;
@@ -362,7 +475,8 @@ fn agregar(lista: &mut Vec<Arc<Paralelo>>, base: BancoPuertos, alto: Option<Banc
 /// Los paralelos y los serie de una tarjeta.
 fn de_tarjeta(aparato: &Aparato, tarjeta: Option<&Tarjeta>, diario: &mut Diario) -> Result<(Vec<Arc<Paralelo>>, Placa), Fallo> {
     // Sin entrada en la tabla: la disposición de casi todas, BAR 0 y BAR 1.
-    let (traza, rarezas) = tarjeta.map_or((Traza::Puertos(UNO_01), NINGUNA), |t| (t.traza, t.rarezas));
+    let (traza, rarezas, base_serie) =
+        tarjeta.map_or((Traza::Puertos(UNO_01), NINGUNA, BASE_SERIE), |t| (t.traza, t.rarezas, t.base));
     let (lugares, forma) = match traza {
         Traza::Puertos(l) => (l, None),
         Traza::Mezcla { paralelos, serie } => (paralelos, Some(serie)),
@@ -390,10 +504,15 @@ fn de_tarjeta(aparato: &Aparato, tarjeta: Option<&Tarjeta>, diario: &mut Diario)
     }
     let serie = match forma {
         // Si los serie fallan, los paralelos siguen.
-        Some(f) => placa::armar(aparato, f, BASE_SERIE, None, diario).unwrap_or_else(|e| {
-            diario.anotar(format!("los puertos serie de la tarjeta: {}", e));
-            sin_serie()
-        }),
+        Some(f) => {
+            if matches!(aparato.config_leer(0, 2), Ok(v) if v == u64::from(SIIG)) {
+                placa::preparar_siig(aparato, diario);
+            }
+            placa::armar(aparato, f, base_serie, None, diario).unwrap_or_else(|e| {
+                diario.anotar(format!("los puertos serie de la tarjeta: {}", e));
+                sin_serie()
+            })
+        }
         None => sin_serie(),
     };
     Ok((paralelos, serie))

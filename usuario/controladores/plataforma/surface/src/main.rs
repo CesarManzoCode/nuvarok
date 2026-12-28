@@ -3,7 +3,9 @@
 //! generación en adelante no salen por el ACPI), perfil de rendimiento,
 //! temperaturas, ventilador, el modo tableta por la funda o la postura, el
 //! desacople de la base de las Book y, publicados como aparatos HID, el teclado
-//! y el panel táctil que van por el SAM. Fuentes: I-116.
+//! y el panel táctil que van por el SAM (y el portalápiz y los sensores),
+//! por los que se pregunta de a uno después de arrancar; y la línea con que el
+//! SAM despierta al equipo. Fuentes: I-116.
 
 #![no_std]
 #![no_main]
@@ -14,14 +16,20 @@ mod aparatos;
 mod sam;
 
 use alloc::boxed::Box;
+use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use biblioteca::interfaz::Paquete;
+use biblioteca::manija::Interrupcion;
+use biblioteca::tiempo::monotonico;
+use controlador::avisos::Avisos;
+use controlador::buses::acpi::Recurso;
+use controlador::buses::serie::PuertoSerie;
 use controlador::familias::plataforma::{
     Bateria, Clase, ControladorPlataforma, EstadoCarga, Hijo, Lectura, Novedad, Orden, Perfil, Plataforma, Respuesta,
-    Suceso, Tecla, UnidadCarga,
+    Soltar, Suceso, Tecla, UnidadCarga,
 };
 use controlador::modulo::Diario;
 use controlador::remoto::hid::PedidoHid;
@@ -52,6 +60,14 @@ const BUS: &str = "sam-hid";
 const INFORMES_EN_COLA: usize = 128;
 const EL_SAM: u8 = 0x01;
 const EL_TECLADO: u8 = 0x02;
+/// Los aparatos que puede llevar cada uno: teclado, panel y portalápiz; los
+/// sensores solo cuelgan del SAM.
+const INSTANCIAS: [u8; 3] = [1, 3, 2];
+const SENSORES: u8 = 6;
+/// Entre una pregunta por un aparato y la siguiente.
+const PAUSA_ENTRE_PREGUNTAS_NS: i64 = 10_000_000;
+/// El aviso de la línea de despertar (`AVISO` es el del puerto serie).
+const DESPERTADOR: u32 = AVISO + 1;
 
 const fn destino(categoria: u8, quien: u8, instancia: u8, orden: u8) -> Destino {
     Destino { categoria, quien, instancia, orden }
@@ -76,6 +92,11 @@ const CAMBIO_DE_POSTURA: u8 = 0x03;
 const CONFIRMAR_DESACOPLE: Destino = destino(DESACOPLE, EL_SAM, 0, 0x09);
 const PEDIR_DESACOPLE: Destino = destino(DESACOPLE, EL_SAM, 0, 0x08);
 const CANCELAR_DESACOPLE: Destino = destino(DESACOPLE, EL_SAM, 0, 0x0b);
+/// Mientras no se confirma hay que decirle que se sigue en ello.
+const LATIDO_DE_DESACOPLE: Destino = destino(DESACOPLE, EL_SAM, 0, 0x0a);
+const PERIODO_DE_LATIDO_NS: i64 = 2_500_000_000;
+/// Lo que se espera a que el sistema conteste que soltó todo.
+const PLAZO_DE_SOLTAR_NS: i64 = 60_000_000_000;
 const ESTADO_DE_BASE: Destino = destino(DESACOPLE, EL_SAM, 0, 0x0c);
 const ESTADO_DEL_PESTILLO: Destino = destino(DESACOPLE, EL_SAM, 0, 0x11);
 const SUCESO_DE_CONEXION: u8 = 0x0c;
@@ -165,6 +186,18 @@ struct Surface {
     /// Si el equipo dice su postura; si no, vale la funda.
     con_postura: bool,
     funda_puesta: Option<bool>,
+    /// Aparatos por los que falta preguntar: quién, cuál y si con las órdenes
+    /// viejas. Se hace de a uno para no detener el arranque.
+    por_probar: VecDeque<(u8, u8, bool)>,
+    proxima_prueba: i64,
+    /// La línea con que el SAM avisa de que tiene algo estando en reposo. Se
+    /// deja sin confirmar (tapada) salvo mientras el equipo duerme.
+    despertador: Option<Interrupcion>,
+    /// Un desacople pedido y sin confirmar: hasta cuándo se espera y cuándo
+    /// toca el próximo latido.
+    desacople: Option<(i64, i64)>,
+    /// Lo que decir en la próxima vuelta.
+    por_decir: Vec<Suceso>,
 }
 
 impl Surface {
@@ -245,24 +278,36 @@ impl Surface {
         Ok(())
     }
 
-    /// El teclado y el panel que lleve `quien`.
-    fn buscar_aparatos(&mut self, quien: u8, diario: &mut Diario) {
-        for instancia in [1, 3] {
-            match Aparato::buscar(&mut self.sam, quien, instancia, false) {
-                Ok(a) => {
-                    diario.anotar(format!("{} por el SAM ({}/{})", a.nombre(), quien, instancia));
-                    self.aparatos.push(a);
-                }
-                Err(f) => diario.anotar(format!("aparato {}/{} del SAM: {}", quien, instancia, f)),
+    /// Pregunta por un aparato y, si está, lo suma.
+    fn probar(&mut self, quien: u8, instancia: u8, viejo: bool, diario: &mut Diario) {
+        match Aparato::buscar(&mut self.sam, quien, instancia, viejo) {
+            Ok(a) => {
+                diario.anotar(format!("{} por el SAM ({}/{})", a.nombre(), quien, instancia));
+                self.aparatos.push(a);
             }
+            Err(f) => diario.anotar(format!("aparato {}/{} del SAM: {}", quien, instancia, f)),
         }
+    }
+
+    /// La siguiente pregunta pendiente. Al acabar, si no apareció un teclado,
+    /// queda el de las Laptop 1 y 2.
+    fn probar_siguiente(&mut self, diario: &mut Diario) {
+        let Some((quien, instancia, viejo)) = self.por_probar.pop_front() else { return };
+        self.probar(quien, instancia, viejo, diario);
+        if self.por_probar.is_empty() && !viejo && !self.aparatos.iter().any(|a| a.instancia == 1) {
+            self.por_probar.push_back((EL_TECLADO, 0, true));
+        }
+        self.proxima_prueba = monotonico().saturating_add(PAUSA_ENTRE_PREGUNTAS_NS);
     }
 
     fn rebuscar(&mut self, diario: &mut Diario) {
         let antes: Vec<Aparato> = core::mem::take(&mut self.aparatos);
         let (de_la_base, resto): (Vec<_>, Vec<_>) = antes.into_iter().partition(|a| a.quien == EL_TECLADO && !a.viejo);
         self.aparatos = resto;
-        self.buscar_aparatos(EL_TECLADO, diario);
+        self.por_probar.retain(|(quien, ..)| *quien != EL_TECLADO);
+        for instancia in INSTANCIAS {
+            self.probar(EL_TECLADO, instancia, false, diario);
+        }
         for viejo in de_la_base {
             let e = Escucha::de_aparato(&viejo);
             self.escuchadas.retain(|x| *x != e);
@@ -324,6 +369,50 @@ impl Surface {
         }
     }
 
+    /// Un suceso de la parte del desacople.
+    fn decir(&self, v: &mut Vec<Suceso>, que: Novedad) {
+        if let Some(p) = self.partes.primera(Clase::Interruptor) {
+            v.push(suceso(p, que));
+        }
+    }
+
+    /// Lo que contestó el sistema al pedirle que suelte la base.
+    fn soltado(&mut self, en_uso: &[String]) -> Result<(), Fallo> {
+        if self.desacople.take().is_none() {
+            return Err(Fallo::no_soportado("no hay un desacople esperando"));
+        }
+        if en_uso.is_empty() {
+            // El teclado de la base se retira antes de soltarla.
+            self.aparatos.retain(|a| a.quien != EL_TECLADO || a.viejo);
+            self.sam.pedir(CONFIRMAR_DESACOPLE, &[], false)?;
+        } else {
+            self.sam.pedir(CANCELAR_DESACOPLE, &[], false)?;
+            let mut v = Vec::new();
+            self.decir(&mut v, Novedad::Fallo(format!("la base no se suelta: {}", en_uso.join("; "))));
+            self.por_decir.append(&mut v);
+        }
+        // Para que se publique y se diga en la vuelta siguiente.
+        self.proxima_prueba = 0;
+        Ok(())
+    }
+
+    fn latir(&mut self, v: &mut Vec<Suceso>, diario: &mut Diario) {
+        let Some((plazo, latido)) = self.desacople else { return };
+        let ahora = monotonico();
+        if ahora >= plazo {
+            self.desacople = None;
+            if let Err(f) = self.sam.pedir(CANCELAR_DESACOPLE, &[], false) {
+                diario.avisar(format!("cancelar el desacople: {}", f));
+            }
+            self.decir(v, Novedad::Fallo("la base no se suelta: el sistema no confirmó que lo suyo esté desmontado".into()));
+        } else if ahora >= latido {
+            if let Err(f) = self.sam.pedir(LATIDO_DE_DESACOPLE, &[], false) {
+                diario.avisar(format!("latido del desacople: {}", f));
+            }
+            self.desacople = Some((plazo, ahora.saturating_add(PERIODO_DE_LATIDO_NS)));
+        }
+    }
+
     fn modo(&self, v: &mut Vec<Suceso>, tableta: bool) {
         if let Some(p) = self.partes.primera(Clase::Teclas) {
             v.push(suceso(p, Novedad::Tecla(Tecla::ModoTableta(tableta))));
@@ -351,13 +440,17 @@ impl Surface {
                     Ok(t) => self.modo(&mut v, t),
                     Err(f) => diario.avisar(format!("postura: {}", f)),
                 },
-                // Se pidió soltar la base (su botón o la orden): se confirma.
+                // Se pidió soltar la base (su botón o la orden): antes de
+                // confirmar, el sistema desmonta lo que hay en ella.
                 (DESACOPLE, SUCESO_DE_PEDIDO) => {
-                    if let Err(f) = self.sam.pedir(CONFIRMAR_DESACOPLE, &[], false) {
-                        diario.avisar(format!("confirmar el desacople: {}", f));
-                    }
+                    let ahora = monotonico();
+                    self.desacople = Some((ahora.saturating_add(PLAZO_DE_SOLTAR_NS), ahora.saturating_add(PERIODO_DE_LATIDO_NS)));
+                    self.decir(&mut v, Novedad::PideSoltar(Soltar::Base));
                 }
                 (DESACOPLE, SUCESO_DE_CANCELADO) => {
+                    self.desacople = None;
+                    // Puede haberse retirado ya el teclado de la base.
+                    self.rebuscar = true;
                     diario.avisar(format!("desacople cancelado, motivo {:?}", m.datos.first()));
                 }
                 (DESACOPLE, SUCESO_DEL_PESTILLO) => self.cambian(&mut v, |c| matches!(c, Clave::Desacople)),
@@ -410,7 +503,14 @@ impl Equipo for Surface {
 
     fn ordenar(&mut self, clave: Clave, orden: &Orden) -> Result<Respuesta, Fallo> {
         match (clave, orden) {
+            (Clave::Desacople, Orden::Soltado(en_uso)) => {
+                self.soltado(en_uso)?;
+                Ok(Respuesta::Hecho)
+            }
             (Clave::Desacople, Orden::Interruptor(si)) => {
+                if !*si {
+                    self.desacople = None;
+                }
                 self.sam.pedir(if *si { PEDIR_DESACOPLE } else { CANCELAR_DESACOPLE }, &[], false)?;
                 Ok(Respuesta::Hecho)
             }
@@ -427,6 +527,7 @@ impl Equipo for Surface {
     }
 
     fn atender(&mut self, numero: u32, _paquete: &Paquete, diario: &mut Diario) -> Vec<Suceso> {
+        // El de la línea de despertar no se confirma aquí: seguiría activa.
         if numero != AVISO {
             return Vec::new();
         }
@@ -437,6 +538,25 @@ impl Equipo for Surface {
         if core::mem::take(&mut self.rebuscar) {
             self.rebuscar(diario);
         }
+        v
+    }
+
+    fn proximo_plazo(&self) -> i64 {
+        // `proxima_prueba` a 0 pide una vuelta ya.
+        let prueba = if self.por_probar.is_empty() && self.proxima_prueba != 0 { i64::MAX } else { self.proxima_prueba };
+        self.desacople.map_or(prueba, |(plazo, latido)| prueba.min(plazo).min(latido))
+    }
+
+    fn vencer(&mut self, diario: &mut Diario) -> Vec<Suceso> {
+        let mut v = core::mem::take(&mut self.por_decir);
+        self.latir(&mut v, diario);
+        if self.proxima_prueba <= monotonico() {
+            // Sin pendientes no vuelve a vencer por esto.
+            self.proxima_prueba = i64::MAX;
+            self.probar_siguiente(diario);
+        }
+        // Mientras tanto pudieron llegar sucesos.
+        v.append(&mut self.contar(diario));
         v
     }
 
@@ -472,9 +592,22 @@ impl Equipo for Surface {
             }
         }
         self.avisar_energia([PANTALLA_APAGADA, SALIR_DE_D0], diario);
+        if let Some(irq) = &self.despertador {
+            if let Err(e) = irq.confirmar() {
+                diario.avisar(format!("línea de despertar: {:?}", e));
+            }
+            if let Some(Err(f)) = self.sam.puerto().acpi().map(|a| a.despertar(true)) {
+                diario.avisar(format!("línea de despertar: {}", f));
+            }
+        }
     }
 
     fn despertar(&mut self, diario: &mut Diario) -> Result<(), Fallo> {
+        if self.despertador.is_some()
+            && let Some(Err(f)) = self.sam.puerto().acpi().map(|a| a.despertar(false))
+        {
+            diario.avisar(format!("línea de despertar: {}", f));
+        }
         self.sam.puerto().vaciar()?;
         self.avisar_energia([ENTRAR_EN_D0, PANTALLA_ENCENDIDA], diario);
         for e in self.escuchadas.clone() {
@@ -484,6 +617,16 @@ impl Equipo for Surface {
         }
         Ok(())
     }
+}
+
+/// La interrupción por pin que el `_CRS` del SAM declara para despertar.
+fn linea_de_despertar(puerto: &dyn PuertoSerie, avisos: &Avisos) -> Result<Interrupcion, Fallo> {
+    let acpi = puerto.acpi().ok_or_else(|| Fallo::no_soportado("el puerto no da su aparato del ACPI"))?;
+    let n = acpi.recursos()?.iter().position(|r| matches!(r, Recurso::InterrupcionGpio { .. }));
+    let n = n.ok_or_else(|| Fallo::ausente("la interrupción por pin del SAM"))?;
+    let irq = acpi.interrupcion(n)?;
+    avisos.vincular(DESPERTADOR, &irq)?;
+    Ok(irq)
 }
 
 fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPlataforma>, Fallo> {
@@ -499,6 +642,12 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPlataforma>, Fallo> 
         rebuscar: false,
         con_postura: false,
         funda_puesta: None,
+        por_probar: VecDeque::new(),
+        // La primera pregunta, en la primera vuelta.
+        proxima_prueba: 1,
+        despertador: None,
+        desacople: None,
+        por_decir: Vec::new(),
     };
     s.sam.puerto().avisar_lectura(&avisos, AVISO)?;
     s.sam.puerto().vaciar()?;
@@ -572,13 +721,17 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPlataforma>, Fallo> 
             diario.avisar(format!("sin avisos de {:#04x}: {}", e.categoria, f));
         }
     }
-    s.buscar_aparatos(EL_SAM, &mut diario);
-    s.buscar_aparatos(EL_TECLADO, &mut diario);
-    if !s.aparatos.iter().any(|a| a.instancia == 1) {
-        match Aparato::buscar(&mut s.sam, EL_TECLADO, 0, true) {
-            Ok(a) => s.aparatos.push(a),
-            Err(f) => diario.anotar(format!("teclado de las Laptop 1 y 2: {}", f)),
-        }
+    match linea_de_despertar(s.sam.puerto(), &avisos) {
+        Ok(irq) => s.despertador = Some(irq),
+        Err(f) => diario.anotar(format!("sin línea de despertar: {}", f)),
+    }
+    for quien in [EL_SAM, EL_TECLADO] {
+        s.por_probar.extend(INSTANCIAS.map(|i| (quien, i, false)));
+    }
+    s.por_probar.push_back((EL_SAM, SENSORES, false));
+    // Sin ninguna otra parte no hay de qué arrancar: se pregunta ya.
+    while s.partes.vacia() && !s.por_probar.is_empty() && s.aparatos.is_empty() {
+        s.probar_siguiente(&mut diario);
     }
     marcas::controlador(s, diario)
 }

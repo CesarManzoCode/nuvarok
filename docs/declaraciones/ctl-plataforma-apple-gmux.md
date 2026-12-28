@@ -21,12 +21,13 @@ Textos.
 Los identificadores, registros, números de función y bits: son del hardware o del firmware y están cotejados en I-116.
 
 ## Dónde tener más cuidado
-Cambiar de gráfica con el equipo andando puede dejar la pantalla en negro mientras los controladores de gráficos no lo acompañen. Lo mismo apagar la dedicada si es la que muestra.
+Antes de cambiar de gráfica o apagar la dedicada se pide a [sistema](sistema.md) que compruebe que la de destino está en marcha y que la otra no lleva monitores; si no, se niega y se dice. Tras cambiar se comprueba que la pantalla interna tenga imagen y, si no o si nadie contesta, se vuelve a la anterior. La integrada se reconoce porque su nombre dice «Intel».
 
 ## Pruebas
 Ninguna: sin compilar ni probar en hardware (2026-12-27).
 
 ## Lo que falta
-- Los gmux en memoria (los más nuevos).
+- El de memoria (16 bytes en el recurso que el ACPI declara de 8) no se ha probado, como ninguno.
+- En los equipos con dos gráficas NVIDIA no se sabe cuál es la integrada: el cambio se niega.
 - Leer si la dedicada tiene corriente.
-- Coordinar el cambio con la familia de vídeo.
+- Que la familia de vídeo mueva la imagen a la gráfica de destino por sí misma: aquí solo se comprueba.

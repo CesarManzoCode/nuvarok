@@ -42,6 +42,7 @@ pub enum Accion {
     SalirDelEscritorio,
     Apagar,
     Reiniciar,
+    Bloquear,
     Suspender,
     /// Cerrar el menú sin hacer nada.
     Nada,
@@ -131,6 +132,7 @@ pub fn accion(texto: &str) -> Option<Accion> {
     Some(match verbo {
         "abrir" if !resto.is_empty() => Accion::Abrir(String::from(resto)),
         "lanzador" => Accion::Lanzador,
+        "bloquear" => Accion::Bloquear,
         "cerrar" => Accion::Cerrar,
         "pantalla_completa" => Accion::PantallaCompleta,
         "flotante" => Accion::Flotante,

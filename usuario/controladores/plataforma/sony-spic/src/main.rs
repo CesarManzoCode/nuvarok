@@ -16,16 +16,19 @@ use biblioteca::manija::Interrupcion;
 use biblioteca::tiempo::monotonico;
 use controlador::avisos::Avisos;
 use controlador::buses::acpi::{AparatoAcpi, PuertosEs, Recurso, Valor};
-use controlador::familias::plataforma::{Clase, ControladorPlataforma, Lectura, Novedad, Orden, Plataforma, Respuesta, Suceso, Tecla};
+use controlador::buses::concesion::{Concesion, Embebido};
+use controlador::familias::plataforma::{
+    Clase, ControladorPlataforma, Lectura, Mando, Novedad, Orden, Plataforma, Rescate, Respuesta, Suceso, Tecla, Ventilador,
+};
 use controlador::modulo::Diario;
 use controlador::remoto::acpi::recursos_de;
-use controlador::{Causa, Contexto, Fallo, Regla, espera};
+use controlador::{AparatoModulo, Causa, Contexto, Fallo, Regla, espera};
 use marcas::{Equipo, Partes, fuera, no_admite, suceso};
 
 controlador::modulo! {
     nombre: "ctl-plataforma-sony-spic",
     familia: Plataforma,
-    reglas: &[Regla::acpi("SNY6001")],
+    reglas: &[Regla::otro("acpi-concedido", "SNY6001"), Regla::acpi("SNY6001")],
     firmware: &[],
     iniciar: iniciar,
 }
@@ -39,6 +42,8 @@ const CLASE_DE_SUCESO: u16 = 0x12;
 const PLAZO_NS: i64 = 100_000_000;
 const BLUETOOTH: u8 = 0x96;
 const RED_MOVIL: u8 = 0xb0;
+/// En el controlador embebido: la velocidad del ventilador, de 0 a 255.
+const VENTILADOR: u8 = 0x93;
 
 #[derive(Clone, Copy)]
 enum De {
@@ -94,6 +99,7 @@ enum Clave {
     Teclas,
     Tapa,
     Radio(u8),
+    Ventilador,
 }
 
 struct Spic {
@@ -106,6 +112,9 @@ struct Spic {
     abierta: bool,
     /// Lo mandado a cada radio: no se puede preguntar.
     mandado: Vec<(u8, bool)>,
+    /// El controlador embebido y lo que tenía el ventilador al empezar, que es
+    /// lo que se le devuelve.
+    ventilador: Option<(Box<dyn Embebido>, u8)>,
 }
 
 impl Spic {
@@ -197,6 +206,17 @@ impl Equipo for Spic {
         Ok(match clave {
             Clave::Teclas => Lectura::Nada,
             Clave::Tapa => Lectura::Tapa(self.abierta),
+            Clave::Ventilador => {
+                let (ec, al_empezar) = self.ventilador.as_ref().ok_or_else(no_admite)?;
+                let v = ec.leer(VENTILADOR)?;
+                Lectura::Ventilador(Ventilador {
+                    rpm: None,
+                    porciento: Some((u16::from(v) * 100 / 255) as u8),
+                    encendido: v != 0,
+                    manual: v != *al_empezar,
+                    niveles: Vec::new(),
+                })
+            }
             Clave::Radio(orden) => match self.mandado.iter().find(|m| m.0 == orden) {
                 Some(m) => Lectura::Interruptor(m.1),
                 None => return Err(Fallo::nuevo(Causa::NoSoportado, "el equipo no dice cómo está; se puede mandar")),
@@ -214,6 +234,16 @@ impl Equipo for Spic {
                 self.orden(0x82)?;
                 self.mandado.retain(|m| m.0 != cual);
                 self.mandado.push((cual, *si));
+            }
+            (Clave::Ventilador, Orden::Ventilador(mando)) => {
+                let (ec, al_empezar) = self.ventilador.as_ref().ok_or_else(no_admite)?;
+                let v = match mando {
+                    // Pararlo del todo no se ofrece.
+                    Mando::Fijo(0) => return Err(fuera("velocidad del ventilador (de 1 a 100)")),
+                    Mando::Fijo(p) => (u16::from((*p).min(100)) * 255 / 100) as u8,
+                    Mando::Firmware => *al_empezar,
+                };
+                ec.escribir(VENTILADOR, v)?;
             }
             _ => return Err(no_admite()),
         }
@@ -235,6 +265,10 @@ impl Equipo for Spic {
                 Vec::new()
             }
         }
+    }
+
+    fn rescate(&self) -> Vec<Rescate> {
+        self.ventilador.iter().map(|(_, v)| Rescate::Embebido { direccion: VENTILADOR, valor: *v }).collect()
     }
 
     fn dormir(&mut self, diario: &mut Diario) {
@@ -297,10 +331,33 @@ fn configurar(acpi: &dyn AparatoAcpi, siempre: bool) -> Result<(), Fallo> {
 
 fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorPlataforma>, Fallo> {
     let Contexto { aparato, avisos, diario, .. } = contexto;
-    arrancar(aparato.acpi()?, &avisos, diario)
+    match aparato {
+        AparatoModulo::Otro { .. } => {
+            let c = marcas::concedido(aparato)?;
+            arrancar(c.aparato, Some(c.concesion.as_ref()), &avisos, diario)
+        }
+        otro => arrancar(otro.acpi()?, None, &avisos, diario),
+    }
 }
 
-fn arrancar(acpi: Box<dyn AparatoAcpi>, avisos: &Avisos, diario: Diario) -> Result<Box<dyn ControladorPlataforma>, Fallo> {
+/// El controlador embebido y el valor de ahora del ventilador, solo si el
+/// equipo es de Sony.
+fn ventilador_de(concesion: &dyn Concesion) -> Result<(Box<dyn Embebido>, u8), Fallo> {
+    let equipo = marcas::equipo_smbios(concesion)?;
+    if !equipo.fabricante.starts_with("Sony") {
+        return Err(Fallo::no_soportado(&alloc::format!("el ventilador en un equipo de «{}»", equipo.fabricante)));
+    }
+    let ec = concesion.embebido()?;
+    let v = ec.leer(VENTILADOR)?;
+    Ok((ec, v))
+}
+
+fn arrancar(
+    acpi: Box<dyn AparatoAcpi>,
+    concesion: Option<&dyn Concesion>,
+    avisos: &Avisos,
+    mut diario: Diario,
+) -> Result<Box<dyn ControladorPlataforma>, Fallo> {
     configurar(acpi.as_ref(), false)?;
     let lista = acpi.recursos()?;
     let mut rangos = lista.iter().enumerate().filter(|(_, r)| matches!(r, Recurso::Puertos { .. })).map(|(n, _)| n);
@@ -313,12 +370,21 @@ fn arrancar(acpi: Box<dyn AparatoAcpi>, avisos: &Avisos, diario: Diario) -> Resu
         .ok_or_else(|| Fallo::protocolo("el SPIC sin interrupción"))?;
     let irq = acpi.interrupcion(linea)?;
     avisos.vincular(IRQ, &irq)?;
-    let mut s = Spic { acpi, puertos, segundos, irq, partes: Partes::default(), abierta: true, mandado: Vec::new() };
+    let mut s = Spic { acpi, puertos, segundos, irq, partes: Partes::default(), abierta: true, mandado: Vec::new(), ventilador: None };
     s.encender()?;
     s.partes.agregar(Clase::Teclas, "teclas especiales", Clave::Teclas);
     s.partes.agregar(Clase::Tapa, "tapa", Clave::Tapa);
     for (orden, nombre) in [(BLUETOOTH, "bluetooth"), (RED_MOVIL, "red móvil")] {
         s.partes.agregar(Clase::Interruptor, nombre, Clave::Radio(orden));
+    }
+    if let Some(c) = concesion {
+        match ventilador_de(c) {
+            Ok(v) => {
+                s.ventilador = Some(v);
+                s.partes.agregar(Clase::Ventilador, "ventilador", Clave::Ventilador);
+            }
+            Err(f) => diario.anotar(alloc::format!("ventilador: {}", f)),
+        }
     }
     marcas::controlador(s, diario)
 }

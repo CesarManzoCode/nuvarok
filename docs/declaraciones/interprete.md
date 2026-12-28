@@ -3,9 +3,9 @@ id: interprete
 tipo: declaracion
 capa: pieza
 codigo: usuario/interprete
-depende_de: [comun, biblioteca, entorno, archivos, usuarios, disco, ext4, ntfs, fat, linux, distribuciones, wifi, impresion, entrada, optica, cinta, scsi, controlador, modem]
+depende_de: [comun, biblioteca, entorno, archivos, usuarios, disco, ext4, ntfs, fat, linux, distribuciones, wifi, impresion, entrada, optica, cinta, scsi, controlador, modem, teclado, bluetooth, bluetooth-pila, buses, fido2, nfc, tarjetas]
 decisiones: [D-025, D-026, D-028, D-032, D-033, D-035, D-044, D-058, D-060]
-errores: [E-288]
+errores: [E-288, E-420]
 zonas_protegidas: []
 ---
 
@@ -65,7 +65,9 @@ detalles, punto de acceso, país y ahorro. La contraseña no se ve al teclearla 
 `--mostrar`. Sin tarjeta, lo dice. No hay completado de sus subórdenes.
 
 La orden `modem` (`modem_ordenes.rs`) pasa cada línea a la familia [modem](modem.md), pide el
-PIN y el PUK sin que se vean y descarga perfiles eSIM por la red del sistema.
+PIN y el PUK sin que se vean y descarga perfiles eSIM por la red del sistema. Lo que cambia
+el PIN o la eSIM pide `super-sudo`: la conexión entera de los módems y la de `red` se piden a
+`sistema` en ese momento ([E-420](../errores/E-420.md)).
 
 Las unidades ópticas y de cinta (`unidades_ordenes.rs`, 2026-12-27, escrito, sin compilar
 ni probar): `unidades`, `expulsar`, `optica` (ver, copiar a imagen, extraer audio a WAV),
@@ -74,6 +76,31 @@ ni probar): `unidades`, `expulsar`, `optica` (ver, copiar a imagen, extraer audi
 y `cambiador`. Sin `--unidad` usan la única que haya. Lo que destruye exige «si», también
 grabar; una copia no pisa un archivo que ya existe. Menos `unidades`, `expulsar`, `optica
 copiar`, `bloquear` y `soltar`, piden `super-sudo`.
+
+Los periféricos (`perifericos_ordenes.rs`, 2026-12-27, escrito, sin compilar ni probar):
+`periferico` (lista, `negar`, `permitir`, `cancelar`, `diario`; ver [buses](buses.md);
+`negar`, `permitir` y `diario` piden `super-sudo`, y sin él la lista no muestra los
+diarios),
+`serie` (una terminal en un puerto serie con velocidad, formato y flujo; se sale con ctrl+a
+y x; con `|` manda la entrada y muestra lo que contesta), `tarjeta` (lectura, APDU, PIV y
+OpenPGP, ver [tarjetas](tarjetas.md)), `nfc` (leer, escribir y emular NDEF, ver
+[nfc](nfc.md)) y `fido` (datos, PIN, credenciales, borrar, huellas, guiño y restablecer,
+ver [fido2](fido2.md)). Cada una abre la función en `buses`, la usa y la suelta.
+
+**`huella`** (`huella_ordenes.rs`, 2026-12-27, escrito, sin compilar ni probar): `listar`,
+`registrar <nombre>`, `borrar <número>` (con una cuenta al final, las de otra, con
+`super-sudo` delante), `entrar si|no` y `super-sudo si|no`. `super-sudo orden…` y
+`super-sudo levantar` leen el dedo si la persona lo permitió; Enter pasa a la clave.
+
+**`teclado`.** Dice la distribución puesta, las lista (`lista [texto]`) y pone
+una (`poner <nombre>`).
+La orden `bluetooth` (`orden_bluetooth.rs`) usa el servicio con una conexión que
+pide a `sistema`; encender, visible y nombre los guarda en la configuración; los
+archivos van con una conexión propia con `archivos`, con la credencial de quien
+los pide. Las difusiones de audio (`difusiones`, `difusion difundir|escuchar|parar`)
+van al perfil `le-audio` con una dirección nula.
+
+`bloquear` pide a [sistema](sistema.md) que bloquee la sesión.
 
 ## Se toca libremente
 Órdenes, textos de ayuda y colores.

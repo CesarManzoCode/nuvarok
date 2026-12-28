@@ -69,7 +69,7 @@ impl Ofrecidos {
     }
 
     fn publicar(&mut self, lugar: String, f: Box<dyn AparatoSdio>, administrador: &Administrador, puerto: &Puerto) -> Result<(), Fallo> {
-        let identidad = Identidad::sdio(f.fabricante(), f.aparato(), f.clase());
+        let identidad = Identidad::sdio(f.fabricante(), f.aparato(), f.clase()).en_funcion(f.funcion());
         let que = AparatoPublicado {
             padre: self.padre,
             ..AparatoPublicado::nuevo(BusAparato::Sdio, identidad, &format!("sdio:{}/{}", self.ruta, lugar), "sdio")
