@@ -122,6 +122,8 @@ SCSI o NVMe tal cual), `MEDIO`, `AHORRAR`, `REINICIAR`, `BUSCAR` y `SUSCRIBIR` (
   Hasta 32 KiB van en el mensaje; hasta 4 MiB (`MAX_BYTES_CRUDA`), por memoria. Una orden
   cruda que falla devuelve también los datos que llegaron
   ([E-417](../errores/E-417.md)).
+- **Cortar** (`Cliente::conectar_cortable`, 2026-12-27, sin compilar ni probar): al cerrarse esa
+  conexión se cancelan sus lecturas de medio extraíble en curso.
 - `Cliente::bloques(objetivo)` da un `AparatoBloques` para montar encima un sistema de
   archivos.
 - Una escritura está en el medio cuando vuelve `vaciar`, o si llevaba `FUA`. Una que
@@ -178,11 +180,11 @@ mensaje de canal de 64 KiB).
   ninguna prueba escribe.
 
 ### Lo que falta
-- Ningún cliente puede cancelar un pedido: `cancelar` del trait existe y no se llama.
+- Cancelar un pedido de un disco común: solo se cortan los de medio extraíble.
 - De lo que ofrece un controlador (`Novedades::ofrecidos`) solo se publican las funciones
   SDIO; lo demás contesta «no está soportado».
 - Una orden larga a una óptica o una cinta detiene a los otros discos del mismo
-  controlador si su módulo no la hace aparte (AHCI con ATAPI).
+  controlador si su módulo no la hace aparte (AHCI e IDE sí, salvo tras un multiplicador).
 
 ## Pruebas
 La sección `gpt` de [inicio](inicio.md) prueba `TablaGpt` sobre discos en memoria.

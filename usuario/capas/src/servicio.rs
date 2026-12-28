@@ -81,6 +81,7 @@ impl Servicio {
     pub fn atender(&mut self) -> i64 {
         let mut ultimo_paso = Instante::ahora();
         while !self.terminar && !self.conexiones.is_empty() {
+            self.tabla.nodos.values_mut().for_each(|n| n.capa.revisar());
             let pendiente = self.hay_trabajo();
             let plazo = if pendiente { plazo_en(REPOSO) } else { PLAZO_INFINITO };
             match self.puerto.esperar_varios(64, plazo) {

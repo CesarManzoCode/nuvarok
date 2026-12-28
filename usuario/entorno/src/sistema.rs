@@ -46,6 +46,8 @@ pub mod recibe {
     pub const ENERGIA: &str = "politica-energia";
     /// Conexión con `disco` que puede escribir.
     pub const DISCO: &str = "disco";
+    /// Conexión con `capas` que puede escribir; solo la recibe `ancla`.
+    pub const CAPAS: &str = "capas";
     /// Canal con un solo mensaje: el disco de arranque, USB o interno, como lo
     /// da `archivos::discos::Origen::numeros` (`u32` clase y `u32` número).
     pub const ARRANQUE: &str = "arranque";

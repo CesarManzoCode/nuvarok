@@ -35,11 +35,12 @@ use alloc::vec::Vec;
 use biblioteca::interfaz::{TipoObjeto, derechos};
 use biblioteca::{Canal, Memoria, eprintln};
 use comun::archivos::{Credencial, ErrorArchivos, OpcionesMontaje, Permisos, TipoNodo};
+use comun::bloques::ErrorBloques;
 
 use crate::bloques::{AparatoMemoria, CacheBloques};
 use crate::codec::{Escritor, Lector};
-use crate::discos::Origen;
-use crate::estado::{ClaveVolumen, Ctx, Espacio, Fallo, IdEspacio, IdMontaje, Montaje, Propiedad, Salida, Ubicacion, Volumen, Zona};
+use crate::discos::{Origen, Tramo};
+use crate::estado::{ClaveVolumen, Ctx, Espacio, Fallo, IdEspacio, IdMontaje, Montaje, Montando, Propiedad, Salida, Ubicacion, Volumen, Zona};
 use crate::formatos::{Envoltura, Explicacion, Formato, VolumenMontado, reconocer_entre};
 use crate::memfs::MemFs;
 use crate::paginas::IdVolumen;
@@ -557,40 +558,35 @@ impl Servicio {
                 let tamano_bloque = l.u32()?;
                 let primero = l.u64()?;
                 let cantidad = l.u64()?;
-                let recibida = manijas.pop().ok_or(biblioteca::Error::ArgumentoInvalido)?;
-                if recibida.tipo != Some(TipoObjeto::Canal) {
-                    return Err(biblioteca::Error::TipoIncorrecto.into());
-                }
-                let canal = Canal::desde_manija(recibida.manija);
-                let aparato = match TramoDisco::abrir(canal, del_disco, tamano_bloque, primero, cantidad, solo_lectura) {
-                    Ok(a) => a,
-                    Err(motivo) => {
-                        self.motivo_montaje = motivo;
-                        return Err(ErrorArchivos::ArgumentoInvalido.into());
+                let suyo = |m: &Montando| (m.conexion, m.peticion) == (c.clave, c.peticion);
+                let empezado = match self.montando.iter().position(suyo) {
+                    Some(i) => Ok(self.montando.swap_remove(i)),
+                    None => {
+                        let recibida = manijas.pop().ok_or(biblioteca::Error::ArgumentoInvalido)?;
+                        if recibida.tipo != Some(TipoObjeto::Canal) {
+                            return Err(biblioteca::Error::TipoIncorrecto.into());
+                        }
+                        let canal = Canal::desde_manija(recibida.manija);
+                        match TramoDisco::abrir(canal, del_disco, tamano_bloque, primero, cantidad, solo_lectura) {
+                            Ok(a) if a.corte().is_some() => Ok(self.empezar_aparte(c, a)),
+                            Ok(a) => Err(a),
+                            Err(motivo) => {
+                                self.motivo_montaje = motivo;
+                                return Err(ErrorArchivos::ArgumentoInvalido.into());
+                            }
+                        }
                     }
                 };
-                let (origen_texto, tramo) = (aparato.texto(), aparato.tramo());
-                let para_escribir = if solo_lectura { None } else { Some(aparato.otra_conexion()) };
-                let para_leer = aparato.otra_conexion();
-                let cache = CacheBloques::nueva(Box::new(aparato), self.config.maximo_bloques_bytes as usize);
-                let volumen = self.montar_formato(&formato, &cache, opciones)?;
-                if let Some(otra) = para_escribir {
-                    let puesto = otra.and_then(|a| {
-                        cache.poner_escritor(Box::new(a), self.puerto.clone(), CLAVE_ESCRITO).map_err(|e| alloc::format!("{:?}", e))
-                    });
-                    if let Err(motivo) = puesto {
-                        eprintln!("archivos: se escribirá en «{}» deteniendo a los clientes: {}", origen_texto, motivo);
+                let optico = empezado.is_ok();
+                let (volumen, cache, origen_texto, tramo) = match empezado {
+                    Ok(m) => {
+                        let (v, m) = self.montar_aparte(m, &formato, OpcionesMontaje { solo_lectura: true, ..opciones })?;
+                        (v, m.cache, m.texto, m.tramo)
                     }
-                }
-                let nombre = volumen.formato();
-                if self.formatos.iter().any(|f| f.nombre == nombre && f.repetible) {
-                    let puesto = para_leer.and_then(|a| {
-                        cache.poner_lector(Box::new(a), self.puerto.clone(), CLAVE_LEIDO).map_err(|e| alloc::format!("{:?}", e))
-                    });
-                    if let Err(motivo) = puesto {
-                        eprintln!("archivos: se leerá de «{}» deteniendo a los clientes: {}", origen_texto, motivo);
-                    }
-                }
+                    Err(aparato) => self.montar_esperando(aparato, &formato, opciones)?,
+                };
+                let pedido = solo_lectura;
+                let solo_lectura = solo_lectura || optico;
                 let (id, explicacion) =
                     self.montar_volumen(c, volumen, Some(cache), destino, solo_lectura, propiedad, punto_texto, origen_texto)?;
                 if let Some(v) = self.montajes.get(&id).and_then(|m| self.volumenes.get_mut(&m.volumen)) {
@@ -598,7 +594,11 @@ impl Servicio {
                 }
                 resultado = ResultadoMontaje {
                     solo_lectura: self.montajes.get(&id).map(|m| m.solo_lectura).unwrap_or(solo_lectura),
-                    motivo_solo_lectura: explicacion.solo_lectura.filter(|_| !solo_lectura).unwrap_or_default(),
+                    motivo_solo_lectura: match explicacion.solo_lectura {
+                        _ if pedido => String::new(),
+                        None if optico => String::from("un disco óptico no se escribe por bloques sueltos: se graba entero"),
+                        m => m.unwrap_or_default(),
+                    },
                     avisos: explicacion.avisos,
                 };
                 id
@@ -624,7 +624,10 @@ impl Servicio {
     ) -> Result<Box<dyn VolumenMontado>, ErrorArchivos> {
         let conocidos: Vec<&'static str> = self.formatos.iter().map(|f| f.nombre).collect();
         let elegido = if formato.is_empty() {
-            let nombres = reconocer_entre(&self.formatos, cache);
+            let nombres = reconocer_entre(&self.formatos, cache, &opciones);
+            if cache.falto() {
+                return Err(ErrorArchivos::Bloques(ErrorBloques::Pendiente));
+            }
             match nombres.len() {
                 0 => {
                     self.motivo_montaje = alloc::format!(
@@ -654,7 +657,11 @@ impl Servicio {
             }
         };
         let f = *self.formatos.iter().find(|f| f.nombre == elegido).ok_or(ErrorArchivos::NoSoportado)?;
-        self.comprobar_no_montado(&f, cache)?;
+        let libre = self.comprobar_no_montado(&f, cache);
+        if cache.falto() {
+            return Err(ErrorArchivos::Bloques(ErrorBloques::Pendiente));
+        }
+        libre?;
         match (f.montar)(cache.clone(), opciones) {
             Ok(v) => Ok(v),
             Err(fallo) => {
@@ -662,6 +669,90 @@ impl Servicio {
                 Err(fallo.error)
             }
         }
+    }
+
+    /// Monta un tramo de disco esperando sus lecturas y, ya montado, le pone los hilos
+    /// que escriben y leen aparte.
+    fn montar_esperando(
+        &mut self,
+        aparato: TramoDisco,
+        formato: &str,
+        opciones: OpcionesMontaje,
+    ) -> Result<(Box<dyn VolumenMontado>, CacheBloques, String, Tramo), ErrorArchivos> {
+        let (origen_texto, tramo) = (aparato.texto(), aparato.tramo());
+        let para_escribir = if opciones.solo_lectura { None } else { Some(aparato.otra_conexion()) };
+        let para_leer = aparato.otra_conexion();
+        let cache = CacheBloques::nueva(Box::new(aparato), self.config.maximo_bloques_bytes as usize);
+        let volumen = self.montar_formato(formato, &cache, opciones)?;
+        if let Some(otra) = para_escribir {
+            let puesto = otra.and_then(|a| {
+                cache.poner_escritor(Box::new(a), self.puerto.clone(), CLAVE_ESCRITO).map_err(|e| alloc::format!("{:?}", e))
+            });
+            if let Err(motivo) = puesto {
+                eprintln!("archivos: se escribirá en «{}» deteniendo a los clientes: {}", origen_texto, motivo);
+            }
+        }
+        let nombre = volumen.formato();
+        if self.formatos.iter().any(|f| f.nombre == nombre && f.repetible) {
+            let puesto = para_leer.and_then(|a| {
+                cache.poner_lector(Box::new(a), None, self.puerto.clone(), CLAVE_LEIDO).map_err(|e| alloc::format!("{:?}", e))
+            });
+            if let Err(motivo) = puesto {
+                eprintln!("archivos: se leerá de «{}» deteniendo a los clientes: {}", origen_texto, motivo);
+            }
+        }
+        Ok((volumen, cache, origen_texto, tramo))
+    }
+
+    /// Reconoce y monta un disco óptico sin esperarlo. Con `Pendiente`, `m` vuelve a
+    /// `montando` y se repite cuando llegue lo que faltó.
+    fn montar_aparte(&mut self, m: Montando, formato: &str, opciones: OpcionesMontaje) -> Result<(Box<dyn VolumenMontado>, Montando), ErrorArchivos> {
+        m.cache.esperar_lecturas(false);
+        let r = self.montar_formato(formato, &m.cache, opciones);
+        if m.cache.falto() {
+            // El formato pudo tomar lo que faltaba por otra cosa: no vale nada de lo
+            // que haya dicho.
+            drop(r);
+            self.motivo_montaje.clear();
+            self.montando.push(m);
+            return Err(ErrorArchivos::Bloques(ErrorBloques::Pendiente));
+        }
+        m.cache.esperar_lecturas(true);
+        match r {
+            Ok(volumen) => {
+                m.cache.montada();
+                if !self.formatos.iter().any(|f| f.nombre == volumen.formato() && f.repetible) {
+                    m.cache.quitar_lector();
+                }
+                Ok((volumen, m))
+            }
+            Err(e) => {
+                if let Some((bloque, fallo)) = m.cache.ultimo_malo() {
+                    if !self.motivo_montaje.is_empty() {
+                        self.motivo_montaje.push_str("; ");
+                    }
+                    self.motivo_montaje.push_str(&alloc::format!("el disco no se pudo leer entero: bloque {}: {:?}", bloque, fallo));
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// Lo que hace falta para montar un disco óptico: su lector va antes que nada.
+    fn empezar_aparte(&mut self, c: &Ctx, aparato: TramoDisco) -> Montando {
+        let (texto, tramo) = (aparato.texto(), aparato.tramo());
+        let para_leer = aparato.otra_conexion();
+        let cache = CacheBloques::nueva(Box::new(aparato), self.config.maximo_bloques_bytes as usize);
+        let puesto = para_leer.and_then(|a| {
+            let corte = a.corte();
+            cache.poner_lector(Box::new(a), corte, self.puerto.clone(), CLAVE_LEIDO).map_err(|e| alloc::format!("{:?}", e))
+        });
+        if let Err(motivo) = puesto {
+            eprintln!("archivos: se leerá de «{}» deteniendo a los clientes: {}", texto, motivo);
+        }
+        let id = self.siguiente_volumen;
+        self.siguiente_volumen += 1;
+        Montando { conexion: c.clave, peticion: c.peticion, id, cache, texto, tramo }
     }
 
     /// Rechaza con `Ocupado` (y el texto de dónde está) montar un volumen que

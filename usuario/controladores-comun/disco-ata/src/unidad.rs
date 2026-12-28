@@ -548,7 +548,12 @@ impl Ejecutor for Paquetes<'_> {
         let pedido = b.len();
         // Las transferencias cortas o impares van por PIO: muchas lectoras las hacen mal por DMA.
         let dma = self.dma && pedido >= 2048 && pedido % 4 == 0;
-        let f = self.chip.paquete(self.puerto, paquete, sentido, b, dma, plazo_ms)?;
+        let corte = self.chip.corte();
+        let mut mandar = || self.chip.paquete(self.puerto, paquete, sentido, b, dma, plazo_ms);
+        let f = match &corte {
+            Some(c) => c.durante(mandar)?,
+            None => mandar()?,
+        };
         let resto = pedido.saturating_sub(f.movidos) as u32;
         if f.estado & crate::estado::ERR == 0 {
             return Ok(Resultado { estado: 0, sentido: Vec::new(), resto });

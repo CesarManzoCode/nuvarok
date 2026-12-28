@@ -224,6 +224,8 @@ impl Instalador<'_> {
 
     fn disco(&self) -> Result<Disco, String> {
         let mut discos = self.s.ancla.discos().map_err(|f| format!("no se pudieron ver los discos: {}", f))?;
+        // En uno armado con varios no se podría arrancar.
+        discos.retain(|d| !d.armado);
         if discos.is_empty() {
             return Err(String::from("no hay ningún disco"));
         }

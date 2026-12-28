@@ -115,6 +115,13 @@ El hilo que sigue la configuración espera lugar en vez de dejar de seguirla con
   (grabar, cintas) pide `discos`. Dura lo que la sesión, aunque se baje la protección:
   cortar una grabación arruina el disco. Un disco común nunca se da así. Escrito, sin
   compilar ni probar.
+- **RAID del firmware** (`discos/raid.rs`, 2026-12-27, escrito, sin compilar ni probar): `RAID`
+  dice qué hay, sin escribir. `RAID_ARMAR`, `RAID_SOLTAR`, `RAID_AGREGAR`, `RAID_SACAR` y
+  `RAID_COMPROBAR` piden `discos`; dar un disco que arranca una máquina, también `arranque`.
+  Lo arma [capas](capas.md). Un volumen armado es un disco más, y los que lo forman no se
+  escriben ni montan aparte (`libre_de_montajes`). No se toma un disco con algo montado o a
+  medio escribir, ni se suelta un volumen montado. Solo discos internos.
+  `Disco::armado` lo distingue: el instalador no lo ofrece, porque no se podría arrancar.
 
 ## Se toca libremente
 

@@ -15,7 +15,7 @@ pub const CABECERA: usize = 256;
 pub const PAGINA: usize = 4096;
 
 const UUID: usize = 8;
-const EVENTOS: usize = 24;
+pub const EVENTOS: usize = 24;
 const EVENTOS_LIMPIO: usize = 32;
 const TOTAL: usize = 40;
 const TROZO: usize = 52;
@@ -28,6 +28,9 @@ const MAGIA_PUNTO: u32 = 0x5043_564e; // "NVCP"
 #[derive(Clone)]
 pub struct Mapa {
     cabecera: [u8; CABECERA],
+    /// Byte donde empiezan los bits: tras la cabecera en md, en la página
+    /// siguiente en un volumen de Intel.
+    inicio: usize,
     bits: Vec<u8>,
     /// Sectores que cubre cada bit.
     pub trozo: u64,
@@ -43,35 +46,52 @@ pub struct Mapa {
 
 /// Bits que caben en un área de `sectores`.
 pub fn caben(sectores: u64) -> u64 {
-    (sectores * 512).saturating_sub(CABECERA as u64) * 8
+    caben_en(CABECERA, sectores)
+}
+
+pub fn caben_en(inicio: usize, sectores: u64) -> u64 {
+    (sectores * 512).saturating_sub(inicio as u64) * 8
 }
 
 impl Mapa {
     pub fn nuevo(uuid: [u8; 16], total: u64, trozo: u64, desde_sb: i32, area: u64) -> Mapa {
+        Mapa::nuevo_en(CABECERA, uuid, total, trozo, desde_sb, area)
+    }
+
+    /// Como `nuevo`, con los bits desde el byte `inicio`.
+    pub fn nuevo_en(inicio: usize, uuid: [u8; 16], total: u64, trozo: u64, desde_sb: i32, area: u64) -> Mapa {
         let mut cabecera = [0u8; CABECERA];
         cabecera[0..4].copy_from_slice(&MAGIA_MAPA.to_le_bytes());
         cabecera[4..8].copy_from_slice(&VERSION.to_le_bytes());
         cabecera[UUID..UUID + 16].copy_from_slice(&uuid);
         cabecera[ESPERA..ESPERA + 4].copy_from_slice(&5u32.to_le_bytes());
-        let mut m = Mapa { cabecera, bits: Vec::new(), trozo, total: 0, desde_sb, area, sucias: Vec::new() };
+        let mut m = Mapa { cabecera, inicio, bits: Vec::new(), trozo, total: 0, desde_sb, area, sucias: Vec::new() };
         m.medir(total);
         m
     }
 
     /// Lee la cabecera de una imagen; `None` si no es un mapa de `uuid`.
     pub fn interpretar(primera: &[u8], uuid: &[u8; 16], total: u64, desde_sb: i32, area: u64) -> Option<Mapa> {
+        Mapa::interpretar_en(CABECERA, primera, uuid, total, desde_sb, area)
+    }
+
+    /// Como `interpretar`, con los bits desde el byte `inicio`.
+    pub fn interpretar_en(inicio: usize, primera: &[u8], uuid: &[u8; 16], total: u64, desde_sb: i32, area: u64) -> Option<Mapa> {
+        if primera.len() < CABECERA {
+            return None;
+        }
         let u32_en = |en: usize| u32::from_le_bytes([primera[en], primera[en + 1], primera[en + 2], primera[en + 3]]);
         let version = u32_en(4);
         let trozo_bytes = u64::from(u32_en(TROZO));
         if u32_en(0) != MAGIA_MAPA || !(version == VERSION || version == VERSION_VIEJA) || &primera[UUID..UUID + 16] != uuid {
             return None;
         }
-        if trozo_bytes < 512 || !trozo_bytes.is_power_of_two() || total.div_ceil(trozo_bytes / 512) > caben(area) {
+        if trozo_bytes < 512 || !trozo_bytes.is_power_of_two() || total.div_ceil(trozo_bytes / 512) > caben_en(inicio, area) {
             return None;
         }
         let mut cabecera = [0u8; CABECERA];
         cabecera.copy_from_slice(&primera[..CABECERA]);
-        let mut m = Mapa { cabecera, bits: Vec::new(), trozo: trozo_bytes / 512, total: 0, desde_sb, area, sucias: Vec::new() };
+        let mut m = Mapa { cabecera, inicio, bits: Vec::new(), trozo: trozo_bytes / 512, total: 0, desde_sb, area, sucias: Vec::new() };
         m.medir(total);
         Some(m)
     }
@@ -79,14 +99,14 @@ impl Mapa {
     fn medir(&mut self, total: u64) {
         self.total = total;
         self.bits.resize(self.cantidad().div_ceil(8) as usize, 0);
-        self.sucias = vec![true; (CABECERA + self.bits.len()).div_ceil(PAGINA)];
+        self.sucias = vec![true; (self.inicio + self.bits.len()).div_ceil(PAGINA)];
         self.cabecera[TOTAL..TOTAL + 8].copy_from_slice(&total.to_le_bytes());
         self.cabecera[TROZO..TROZO + 4].copy_from_slice(&((self.trozo * 512) as u32).to_le_bytes());
     }
 
     /// Cubre `total` sectores, agrandando el tramo de cada bit si no caben.
     pub fn redimensionar(&mut self, total: u64) {
-        while total.div_ceil(self.trozo) > caben(self.area) {
+        while total.div_ceil(self.trozo) > caben_en(self.inicio, self.area) {
             let viejos: Vec<u64> = (0..self.cantidad()).filter(|&i| self.puesto(i)).collect();
             self.trozo *= 2;
             self.bits.iter_mut().for_each(|b| *b = 0);
@@ -110,7 +130,7 @@ impl Mapa {
             return false;
         }
         self.bits[(i / 8) as usize] ^= 1 << (i % 8);
-        self.sucias[(CABECERA + (i / 8) as usize) / PAGINA] = true;
+        self.sucias[(self.inicio + (i / 8) as usize) / PAGINA] = true;
         true
     }
 
@@ -146,14 +166,14 @@ impl Mapa {
 
     /// Suma los bits de la imagen leída del disco (cabecera incluida).
     pub fn sumar(&mut self, imagen: &[u8]) {
-        for (b, v) in self.bits.iter_mut().zip(imagen.iter().skip(CABECERA)) {
+        for (b, v) in self.bits.iter_mut().zip(imagen.iter().skip(self.inicio)) {
             *b |= *v;
         }
     }
 
     /// Bytes de cabecera y bits.
     pub fn largo(&self) -> usize {
-        CABECERA + self.bits.len()
+        self.inicio + self.bits.len()
     }
 
     fn u64_en(&self, en: usize) -> u64 {
@@ -164,6 +184,11 @@ impl Mapa {
 
     pub fn eventos(&self) -> u64 {
         self.u64_en(EVENTOS)
+    }
+
+    /// La cabecera tal como va al medio.
+    pub fn cabecera(&self) -> [u8; CABECERA] {
+        self.cabecera
     }
 
     /// Anota la cuenta de eventos; `limpia` si no falta ningún miembro, que
@@ -203,7 +228,7 @@ impl Mapa {
             let mut pagina = vec![0u8; PAGINA.min(fin - desde)];
             for (i, b) in pagina.iter_mut().enumerate() {
                 let en = desde + i;
-                *b = if en < CABECERA { self.cabecera[en] } else { self.bits.get(en - CABECERA).copied().unwrap_or(0) };
+                *b = if en < self.inicio { self.cabecera.get(en).copied().unwrap_or(0) } else { self.bits.get(en - self.inicio).copied().unwrap_or(0) };
             }
             v.push((desde, pagina));
         }

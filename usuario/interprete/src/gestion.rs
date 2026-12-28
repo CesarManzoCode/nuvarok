@@ -192,7 +192,7 @@ impl Shell {
         match (orden, &args[..]) {
             ("discos", []) => {
                 for d in self.ancla.discos().map_err(|f| f.to_string())? {
-                    let marcas = format!("{}{}", if d.interno { " interno" } else { " USB" }, if d.arranque { " arranque" } else { "" });
+                    let marcas = format!("{}{}", if d.armado { " RAID" } else if d.interno { " interno" } else { " USB" }, if d.arranque { " arranque" } else { "" });
                     self.linea(es, &format!("{:>3}  {:<32} {:>12}{}", d.id, d.nombre, tamano(d.bytes()), marcas));
                 }
                 let fs: alloc::rc::Rc<Archivos> = self.fs();
