@@ -36,6 +36,8 @@ pub const FISICA_0: usize = 0x3E6;
 pub const ANTENA: usize = 0x3E8;
 pub const CANAL: usize = 0x3F0;
 pub const CANAL_EXT: usize = 0x3F4;
+/// La parte de la capa física que gobierna el microcódigo (reloj forzado).
+pub const PARAMETRO_DE_CABECERA: usize = 0x492;
 pub const RADIO_CONTROL: usize = 0x3F6;
 pub const RADIO_ALTO: usize = 0x3F8;
 pub const RADIO_BAJO: usize = 0x3FA;
@@ -574,6 +576,12 @@ impl D11 {
         self.t.de_nucleo(cc, direccion)?;
         let v = self.t.de_nucleo(cc, direccion + 4)?;
         self.t.a_nucleo(cc, direccion + 4, (v & deja) | pone)
+    }
+
+    /// El encapsulado, del registro de identificación del chip.
+    pub fn paquete_del_chip(&self) -> Result<u32, Fallo> {
+        let Some(cc) = self.chip.nucleo(broadcom_bus::nucleo::COMUN) else { return Ok(0) };
+        Ok((self.t.de_nucleo(cc, 0)? >> 20) & 0xF)
     }
 
     /// Un registro directo de ChipCommon.

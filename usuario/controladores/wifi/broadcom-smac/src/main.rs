@@ -1,9 +1,11 @@
 //! Módulo de las Wi-Fi de Broadcom con la radio gobernada por el equipo
-//! (SoftMAC): el núcleo 802.11 «d11» con su microcódigo y la capa física G con
-//! la radio 2050 (BCM4306, 4311, 4318, 4320 y parientes).
+//! (SoftMAC): el núcleo 802.11 «d11» con su microcódigo y las capas físicas G
+//! con la radio 2050 (BCM4306, 4311, 4318, 4320 y parientes), N de revisiones
+//! 3 a 6 con la radio 2056 (BCM43224, 43225 y parientes) y LCN con la radio
+//! 2064 (BCM4313).
 //!
-//! Los chips con capa física B, N, LP, LCN o HT se reconocen y se rechazan
-//! diciendo cuál llevan: esas capas no están escritas.
+//! Los chips con otra capa física (B, N de revisiones 1 y 2, LP o HT) se
+//! reconocen y se rechazan diciendo cuál llevan: esas capas no están escritas.
 
 #![no_std]
 #![no_main]
@@ -36,11 +38,12 @@ use controlador::{AparatoModulo, Contexto, Fallo, Regla};
 
 use crate::broadcom::Broadcom;
 use crate::d11::{D11, VERSION_FISICA};
-use crate::firmware::{Imagenes, TIPO_G, TIPO_LCN};
+use crate::firmware::{Imagenes, TIPO_G, TIPO_LCN, TIPO_N};
 use crate::trama::Radio;
 use crate::fisica::Placa;
 use crate::fisica::g::PlacaG;
 use crate::fisica::lcn::PlacaLcn;
+use crate::fisica::n::PlacaN;
 use crate::placa::Tarjeta;
 
 const BRCM: u16 = 0x14e4;
@@ -153,6 +156,7 @@ fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
             potencia_maxima: sprom.potencia_maxima,
         }),
         TIPO_LCN => Placa::Lcn(PlacaLcn::de(&sprom)?),
+        TIPO_N => Placa::N(PlacaN::de(&sprom)?),
         _ => {
             let _ = d.apagar_nucleo();
             return Err(Fallo::no_soportado(&format!(
