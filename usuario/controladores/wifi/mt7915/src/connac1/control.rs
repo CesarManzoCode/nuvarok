@@ -228,7 +228,7 @@ impl Chip {
 
 impl Comun for Chip {
     fn describir(&self) -> String {
-        format!("{} (PCIe)", self.nombre())
+        format!("{} ({})", self.nombre(), self.t.bus())
     }
 
     fn diario(&self) -> Vec<String> {
@@ -634,7 +634,7 @@ impl ControladorWifi for Chip {
             AccionBa::DejarDeEnviar => (nada(true), 0),
         };
         let tabla = ordenes::agregacion_tabla(fila, mac_par, &a);
-        let r = if self.t.mapa.es_7663 {
+        let r = if self.t.mapa().es_7663 {
             self.ext(chip::ESTACION, &ordenes::agregacion_estacion(&propia, fila, &a, Some(&tabla)))
         } else {
             let registro = ordenes::agregacion_estacion(&propia, fila, &a, None);

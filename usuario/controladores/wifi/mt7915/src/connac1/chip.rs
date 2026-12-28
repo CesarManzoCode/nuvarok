@@ -22,7 +22,8 @@ use mediatek_wifi::{aire, bytes, trama};
 use super::mac::{self, COLA_GESTION};
 use super::ordenes::{self, id};
 use super::regs::{self as r};
-use super::tarjeta::{self, DatosEnvio, Tarjeta};
+use super::enlace::Enlace;
+use super::tarjeta::{self, DatosEnvio};
 use super::firmware;
 use crate::ordenes as comunes;
 
@@ -105,7 +106,7 @@ pub struct Par {
 }
 
 pub struct Chip {
-    pub t: Tarjeta,
+    pub t: Enlace,
     pub mcu: Mcu,
     pub avisos: Avisos,
     pub diario: Diario,
@@ -139,7 +140,7 @@ pub struct Chip {
 }
 
 impl Chip {
-    pub fn nuevo(t: Tarjeta, avisos: Avisos, diario: Diario, firmware: Firmware) -> Chip {
+    pub fn nuevo(t: Enlace, avisos: Avisos, diario: Diario, firmware: Firmware) -> Chip {
         Chip {
             t,
             mcu: Mcu::nuevo(Generacion::Connac1),
@@ -174,7 +175,7 @@ impl Chip {
     }
 
     pub fn nombre(&self) -> &'static str {
-        match self.t.chip {
+        match self.t.chip() {
             0x7663 => "MediaTek MT7663",
             0x7611 => "MediaTek MT7611",
             _ => "MediaTek MT7615",
@@ -182,7 +183,7 @@ impl Chip {
     }
 
     fn es_7663(&self) -> bool {
-        self.t.mapa.es_7663
+        self.t.mapa().es_7663
     }
 
     // --- La tabla -----------------------------------------------------------------
@@ -203,7 +204,7 @@ impl Chip {
 
     /// Vacía los contadores de una fila.
     pub fn actualizar_fila(&mut self, fila: u16) {
-        let registro = self.t.mapa.wtbl_off + r::WTBL_UPDATE;
+        let registro = self.t.mapa().wtbl_off + r::WTBL_UPDATE;
         self.t.escribir(registro, u32::from(fila) | r::UPDATE_AIRE);
         let _ = hubo(&mut self.t, 5_000, registro, r::UPDATE_OCUPADO, 0);
     }
@@ -218,13 +219,13 @@ impl Chip {
     // --- Arranque -----------------------------------------------------------------
 
     fn cargar(&mut self) -> Result<(), Fallo> {
-        let nombres = archivos(self.t.chip);
+        let nombres = archivos(self.t.chip());
         if self.es_7663() {
-            if self.t.leer(r::CONN_ON_MISC) & r::FW_N9_LISTO != 0 {
+            let estado = self.t.mapa().conn_on_misc;
+            if self.t.leer(estado) & r::FW_N9_LISTO != 0 {
                 self.mcu.mandar(&mut self.t, Orden::Simple(REINICIAR_FIRMWARE), &[])?;
-                espera::exigir("que el firmware del MT7663 vuelva a su ROM", 1_000_000, || {
-                    self.t.leer(r::CONN_ON_MISC) & r::FW_N9_LISTO == 0
-                })?;
+                espera::exigir("que el firmware del MT7663 vuelva a su ROM", 1_000_000, || self.t.leer(estado) & r::FW_N9_LISTO == 0)?;
+                self.t.tras_reinicio()?;
             }
         } else if self.t.leer(r::TOP_MISC2) & r::FW_ESTADO != r::FW_DESCARGA {
             self.mcu.mandar(&mut self.t, Orden::Simple(REINICIAR_FIRMWARE), &[])?;
@@ -244,18 +245,18 @@ impl Chip {
             self.diario.anotar(texto.map_err(|f| f.en("cargar el firmware"))?);
         }
         if self.es_7663() {
-            esperar(&mut self.t, "que el firmware del MT7663 arranque", 1_500_000, r::CONN_ON_MISC, r::FW_N9_LISTO, r::FW_N9_LISTO)?;
+            let estado = self.t.mapa().conn_on_misc;
+            esperar(&mut self.t, "que el firmware del MT7663 arranque", 1_500_000, estado, r::FW_N9_LISTO, r::FW_N9_LISTO)?;
         } else {
             esperar(&mut self.t, "que el firmware del MT7615 arranque", 500_000, r::TOP_MISC2, r::FW_ESTADO, r::FW_LISTO)?;
         }
-        self.t.firmware_listo();
-        Ok(())
+        self.t.firmware_listo()
     }
 
     /// La memoria de fábrica entera, leída por sus registros.
     fn leer_efuse(&mut self) -> Result<Vec<u8>, Fallo> {
         let largo = if self.es_7663() { 1536 } else { 1024 };
-        let base = self.t.mapa.efuse;
+        let base = self.t.mapa().efuse;
         let ctrl = base + r::EFUSE_CTRL;
         let mut datos = alloc::vec![0u8; largo];
         if self.t.leer(base + r::EFUSE_BASE_CTRL) & r::EFUSE_VACIA != 0 {
@@ -284,7 +285,7 @@ impl Chip {
         let ee = self.leer_efuse()?;
         let byte = |i: usize| ee.get(i).copied().unwrap_or(0);
         self.mac = bytes::mac_en(&ee, 4).unwrap_or([0; 6]);
-        let tres = self.t.leer(self.t.mapa.hw + r::HW_STRAP) & r::STRAP_TRES_CADENAS != 0;
+        let tres = self.t.leer(self.t.mapa().hw + r::HW_STRAP) & r::STRAP_TRES_CADENAS != 0;
         let (pedidas, maximo) = if self.es_7663() {
             (byte(0x1b0) & 7, 2)
         } else {
@@ -293,8 +294,8 @@ impl Chip {
         self.cadenas = if pedidas == 0 || pedidas > maximo { maximo } else { pedidas };
         // 1: 5 GHz; 2: 2,4 GHz; si no, las dos.
         let bandas = if self.es_7663() { 0 } else { (byte(0x3e) >> 4) & 3 };
-        self.g2 = bandas != 1 && self.t.chip != 0x7611;
-        self.g5 = bandas != 2 || self.t.chip == 0x7611;
+        self.g2 = bandas != 1 && self.t.chip() != 0x7611;
+        self.g5 = bandas != 2 || self.t.chip() == 0x7611;
         let cuerpo = ordenes::calibracion(self.es_7663(), &ee);
         self.mcu
             .pedir(&mut self.t, Orden::Ext(CALIBRACION), &cuerpo, PLAZO_ARRANQUE)
@@ -304,7 +305,7 @@ impl Chip {
 
     /// Los registros del MAC que el firmware no pone.
     fn iniciar_mac(&mut self) -> Result<(), Fallo> {
-        let m = self.t.mapa;
+        let m = self.t.mapa();
         let t = &mut self.t;
         t.poner(m.cfg + r::CFG_CCR, if m.es_7663 { r::CCR_BANDA0 } else { r::CCR_BANDA0 | r::CCR_BANDA1 });
         t.cambiar(m.tmac + r::TMAC_TRCR0, 0xf << 28, 2 << 30);
@@ -340,7 +341,7 @@ impl Chip {
     pub fn arrancar(&mut self) -> Result<(), Fallo> {
         self.t.preparar().map_err(|f| f.en("preparar el chip"))?;
         self.mcu.reiniciar();
-        let revision = self.t.leer(self.t.mapa.hw + r::HW_REV) as u8;
+        let revision = self.t.leer(self.t.mapa().hw + r::HW_REV) as u8;
         self.diario.anotar(format!("{} revisión {:#04x}", self.nombre(), revision));
         self.cargar()?;
         self.calibrar()?;
@@ -369,7 +370,7 @@ impl Chip {
     }
 
     fn tiempos(&mut self, canal: &Canal) {
-        let m = self.t.mapa;
+        let m = self.t.mapa();
         let cinco = canal.banda != Banda::G2;
         let corta = cinco || self.vifs.iter().flatten().all(|v| v.enlace.ranura_corta);
         let ranura: u32 = if corta { 9 } else { 20 };
@@ -441,7 +442,7 @@ impl Chip {
         if !f.sondas && !punto && !monitor {
             v |= r::RFCR_PROBEREQ;
         }
-        let base = self.t.mapa.rmac;
+        let base = self.t.mapa().rmac;
         self.t.escribir(base + r::RFCR, v);
         if f.control || monitor {
             self.t.quitar(base + r::RFCR1, r::RFCR1_CONTROL);
@@ -596,9 +597,9 @@ impl Chip {
     /// Escribe la clave de una fila en la tabla (`None` la quita). El chip pone
     /// y quita la cabecera y los números de paquete.
     pub fn clave_en_fila(&mut self, fila: u16, material: Option<(u8, u8, &[u8; 32])>) -> Result<(), Fallo> {
-        let m = self.t.mapa;
+        let m = self.t.mapa();
         let actualizar = m.wtbl_off + r::WTBL_UPDATE;
-        let base = r::WTBL + u32::from(fila) * r::WTBL_FILA;
+        let base = self.t.mapa().wtbl + u32::from(fila) * r::WTBL_FILA;
         esperar(&mut self.t, "que la tabla de estaciones esté libre", 5_000, actualizar, r::UPDATE_OCUPADO, 0)?;
         let (cifrado, indice, datos) = material.map_or((0, 0, &[0u8; 32]), |(c, i, d)| (c, i, d));
         self.t.cambiar(base + 8, r::W2_TIPO_CLAVE, u32::from(cifrado) << 4);
@@ -621,9 +622,9 @@ impl Chip {
     /// dos veces en cada puesto. La primera va dos puestos (el de prueba y el
     /// suyo) y las demás, dos cada una.
     pub fn poner_tasas(&mut self, fila: u16, cadena: &[(u16, u8); 4]) -> Result<(), Fallo> {
-        let m = self.t.mapa;
+        let m = self.t.mapa();
         let actualizar = m.wtbl_off + r::WTBL_UPDATE;
-        let base = r::WTBL + u32::from(fila) * r::WTBL_FILA;
+        let base = self.t.mapa().wtbl + u32::from(fila) * r::WTBL_FILA;
         esperar(&mut self.t, "que la tabla de estaciones esté libre", 5_000, actualizar, r::UPDATE_OCUPADO, 0)?;
         let [a, b, c, d] = cadena.map(|x| u64::from(x.0 & 0xfff));
         let ancho = u32::from(cadena[3].1);

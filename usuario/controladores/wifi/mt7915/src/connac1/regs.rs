@@ -1,5 +1,5 @@
 //! Registros de la generación connac1. El MT7663 tiene los mismos bloques que el
-//! MT7615 en otras direcciones.
+//! MT7615 en otras direcciones; por USB y SDIO se le habla con las del chip.
 
 /// Dónde está cada bloque.
 #[derive(Clone, Copy)]
@@ -19,6 +19,9 @@ pub struct Mapa {
     pub mib: u32,
     /// La memoria de fábrica.
     pub efuse: u32,
+    /// La tabla de estaciones y el estado del firmware del MT7663.
+    pub wtbl: u32,
+    pub conn_on_misc: u32,
 }
 
 pub const MAPA_7615: Mapa = Mapa {
@@ -35,6 +38,8 @@ pub const MAPA_7615: Mapa = Mapa {
     wtbl_off: 0x2_3400,
     mib: 0x2_4800,
     efuse: 0x8107_0000,
+    wtbl: 0x3_0000,
+    conn_on_misc: 0xc_1140,
 };
 
 pub const MAPA_7663: Mapa = Mapa {
@@ -51,6 +56,27 @@ pub const MAPA_7663: Mapa = Mapa {
     wtbl_off: 0x2_9800,
     mib: 0x2_d000,
     efuse: 0x7801_1000,
+    wtbl: 0x3_0000,
+    conn_on_misc: 0xc_1140,
+};
+
+/// El MT7663 por USB y SDIO: sin ventanas, las direcciones del chip.
+pub const MAPA_7663_USB: Mapa = Mapa {
+    es_7663: true,
+    hw: 0x8000_0000,
+    arb: 0x820f_3000,
+    cfg: 0x820f_0000,
+    agg: 0x820f_2000,
+    tmac: 0x820f_4000,
+    rmac: 0x820f_5000,
+    wf_dma: 0x820f_7000,
+    pf: 0x820f_8000,
+    wtbl_on: 0x820f_9000,
+    wtbl_off: 0x820f_9800,
+    mib: 0x820f_d000,
+    efuse: 0x7801_1000,
+    wtbl: 0x820e_0000,
+    conn_on_misc: 0x8102_1140,
 };
 
 pub const HW_REV: u32 = 0x000;
@@ -64,7 +90,6 @@ pub const TOP_MISC2: u32 = 0x1134;
 pub const FW_ESTADO: u32 = 7;
 pub const FW_DESCARGA: u32 = 1;
 pub const FW_LISTO: u32 = 7;
-pub const CONN_ON_MISC: u32 = 0xc_1140;
 pub const FW_N9_LISTO: u32 = 1 << 2;
 
 /// Quién tiene el chip.
@@ -179,8 +204,7 @@ pub const MIB_SCR0: u32 = 0x000;
 
 // --- WTBL -------------------------------------------------------------------------
 
-/// La tabla de estaciones: 256 bytes por fila.
-pub const WTBL: u32 = 0x3_0000;
+/// La tabla de estaciones: 256 bytes por fila, desde `Mapa::wtbl`.
 pub const WTBL_FILA: u32 = 256;
 pub const W0_INDICE_CLAVE: u32 = 3 << 23;
 pub const W0_CLAVE_RX: u32 = 1 << 26;
@@ -212,3 +236,30 @@ pub const EFUSE_AIN: u32 = 0x3ff << 16;
 pub const EFUSE_VALIDA: u32 = 1 << 29;
 pub const EFUSE_LEER: u32 = 1 << 30;
 pub const EFUSE_RDATA: u32 = 0x030;
+
+// --- MT7663 por USB y SDIO --------------------------------------------------------
+
+/// El reparto de colas visto por el chip y sus registros propios de USB.
+pub const SHDL_USB: u32 = 0x5000_a000;
+pub const SHDL_PAGINA: u32 = 0x00c;
+pub const HIF_RST_USB: u32 = 0x5000_0100;
+pub const HIF_LOGICA: u32 = 1 << 4;
+pub const UDMA_TX_QSEL: u32 = 0x7c00_0008;
+pub const UDMA_FW_DL_EN: u32 = 1 << 3;
+pub const UDMA_WLCFG_1: u32 = 0x7c00_000c;
+pub const UDMA_WLCFG_0: u32 = 0x7c00_0018;
+pub const WL_RX_AGG_TO_LMT: u32 = 0xffff;
+pub const WL_TX_TMOUT_FUNC_EN: u32 = 1 << 16;
+pub const WL_RX_MPSZ_PAD0: u32 = 1 << 18;
+pub const WL_RX_FLUSH: u32 = 1 << 19;
+pub const WL_TICK_1US_EN: u32 = 1 << 20;
+pub const WL_RX_AGG_EN: u32 = 1 << 21;
+pub const WL_RX_EN: u32 = 1 << 22;
+pub const WL_TX_EN: u32 = 1 << 23;
+/// El bit que dice que el chip está encendido (en `conn_on_misc`).
+pub const FW_ENCENDIDO: u32 = 1 << 1;
+/// El reparto de páginas, para el SDIO.
+pub const PLE_HIF0: u32 = 0x8206_0110;
+pub const PSE_HIF0: u32 = 0x8206_8110;
+pub const PSE_HIF1: u32 = 0x8206_8118;
+pub const PP_TXDWCNT: u32 = 0x8206_c000;

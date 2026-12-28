@@ -24,6 +24,7 @@ pub mod mcu;
 pub mod pcie;
 pub mod recorrido;
 pub mod registros;
+pub mod sdio;
 pub mod tablas;
 pub mod tasas;
 pub mod trama;

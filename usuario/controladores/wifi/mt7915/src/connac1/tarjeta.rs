@@ -148,7 +148,7 @@ impl Tarjeta {
         let p = &mut self.pcie;
         let registro = if self.mapa.es_7663 {
             p.escribir(r::TIMBRE_PCIE, r::LPCR_DRV_OWN);
-            let _ = hubo(p, 3_000_000, r::CONN_ON_MISC, r::LPCR_FW_OWN, 0);
+            let _ = hubo(p, 3_000_000, self.mapa.conn_on_misc, r::LPCR_FW_OWN, 0);
             r::LPCR_CONN
         } else {
             r::LPCR_HOST
@@ -243,10 +243,11 @@ impl Tarjeta {
         r::INT_RX | r::INT_TX | if self.mapa.es_7663 { r::INT_MCU_7663 } else { r::INT_MCU_7615 }
     }
 
-    pub fn firmware_listo(&mut self) {
+    pub fn firmware_listo(&mut self) -> Result<(), Fallo> {
         if self.mapa.es_7663 {
             self.pcie.quitar(r::GLO_CFG, r::GLO_SIN_PLANIFICADOR);
         }
+        Ok(())
     }
 
     pub fn transmitir(&mut self, txd: &[u32; 8], trama: &[u8], datos: &DatosEnvio) -> Result<(), ErrorTx> {
