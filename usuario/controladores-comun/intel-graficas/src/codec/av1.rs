@@ -20,7 +20,7 @@ use self::cabecera::{Cabecera, Cuadro, Referencia, SIN_PRINCIPAL, Secuencia, dis
 use self::tablas::{PROBABILIDADES, RELLENO_ANTES, RELLENO_DESPUES, RELLENO_FLUJO, contexto_q, probabilidades};
 use super::bits::{Bits, mal};
 use super::lote::{Lote, cabecera as orden_de, direccion};
-use super::mfx::{MFX_WAIT, despertar_pozo};
+use super::mfx::{self, MFX_WAIT, despertar_pozo};
 use super::superficie::Forma;
 use super::{Lector, Mesa, Salida};
 use crate::chip::Chip;

@@ -18,6 +18,7 @@ use controlador::familias::video::{EstadoTrabajo, Motor, Perfil};
 use controlador::pci::dma;
 use nv::tiempo::monotonico;
 
+use crate::candado_sfc;
 use crate::cache;
 use crate::chip::Chip;
 use crate::computo::{self, Taller};
