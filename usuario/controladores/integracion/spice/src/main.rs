@@ -43,8 +43,8 @@ const ARCHIVO_ESTADO: u32 = 11;
 const ARCHIVO_DATOS: u32 = 12;
 const CLIENTE_FUERA: u32 = 13;
 /// `VD_AGENT_CAP_*`: monitores, respuesta, portapapeles a pedido, monitores
-/// salteados, fin de línea LF y tamaño máximo del portapapeles.
-const RASGOS: u32 = 1 << 1 | 1 << 2 | 1 << 5 | 1 << 7 | 1 << 8 | 1 << 10;
+/// salteados y fin de línea LF.
+const RASGOS: u32 = 1 << 1 | 1 << 2 | 1 << 5 | 1 << 7 | 1 << 8;
 /// `VD_AGENT_CLIPBOARD_*`.
 const NADA: u32 = 0;
 const TEXTO: u32 = 1;
