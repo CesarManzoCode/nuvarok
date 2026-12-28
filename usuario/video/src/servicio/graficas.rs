@@ -25,6 +25,7 @@ use nv::interfaz::{Paquete, evento_aparato, modo_espera, senales};
 use nv::tiempo::{Duracion, Instante};
 use nv::{Aparato, Error, Manija, Memoria, Recurso, eprintln};
 
+use super::alimentacion::{self, Corte};
 use super::heredada::Heredada;
 use super::{BASE_CONTROLADOR, BASE_RETIRO, CLAVE_APARATOS, CLAVE_LISTOS, POR_APARATO, Servicio};
 use crate::protocolo::evento;
@@ -61,6 +62,8 @@ mod pci {
     /// Capacidades que caben en los 256 bytes.
     pub const MAX_CAPACIDADES: usize = 48;
 }
+/// La clase PCI de las gráficas.
+const CLASE_PANTALLA: u8 = 0x03;
 /// Lo que tarda una función en contestar tras pasar de D3 a D0.
 const ESPERA_D0: Duracion = Duracion::desde_ms(10);
 
@@ -155,8 +158,9 @@ enum Lugar {
     Principal,
     /// En marcha, sin ser la principal.
     Lista(Cargado<Video>),
-    /// Sin controlador y en D3. La manija la conserva para poder encenderla.
-    Apagada(Aparato),
+    /// Sin controlador y en D3; con `Corte`, además sin alimentación. La manija
+    /// la conserva para poder encenderla.
+    Apagada(Aparato, Option<Corte>),
 }
 
 /// Una gráfica de la lista del administrador con módulo de esta familia.
@@ -174,6 +178,8 @@ pub struct Grafica {
     vigia: Option<Manija>,
     /// El sistema se durmió mientras arrancaba.
     durmio: bool,
+    /// Se le devolvió la alimentación para dormir: al despertar se le quita.
+    recortar: bool,
     intentos: u32,
     pub proximo: Option<Instante>,
 }
@@ -228,7 +234,7 @@ impl Servicio {
         match &mut g.lugar {
             Lugar::Lista(c) => Ok(&mut ***c),
             Lugar::Arrancando => Err(F::nuevo(Error::DebeEsperar, format!("la gráfica «{}» todavía arranca", g.aparato))),
-            Lugar::Apagada(_) => Err(F::nuevo(Error::EstadoIncorrecto, format!("la gráfica «{}» está apagada (CORRIENTE)", g.aparato))),
+            Lugar::Apagada(..) => Err(F::nuevo(Error::EstadoIncorrecto, format!("la gráfica «{}» está apagada (CORRIENTE)", g.aparato))),
             _ => Err(F::nuevo(Error::Hardware, format!("la gráfica «{}» no está en marcha (ver el informe)", g.aparato))),
         }
     }
@@ -247,7 +253,7 @@ impl Servicio {
         match self.graficas.iter().find(|g| g.id == id).map(|g| &g.lugar) {
             Some(Lugar::Lista(_) | Lugar::Principal) => estado_grafica::EN_MARCHA,
             Some(Lugar::Arrancando) => estado_grafica::ARRANCANDO,
-            Some(Lugar::Apagada(_)) => estado_grafica::APAGADA,
+            Some(Lugar::Apagada(..)) => estado_grafica::APAGADA,
             _ => estado_grafica::SIN_CONTROLADOR,
         }
     }
@@ -326,6 +332,7 @@ impl Servicio {
             conectados: Vec::new(),
             vigia: None,
             durmio: false,
+            recortar: false,
             intentos: 0,
             proximo: None,
         });
@@ -353,7 +360,7 @@ impl Servicio {
         };
         let g = &mut self.graficas[i];
         match &g.lugar {
-            Lugar::Apagada(_) => return Ok(()),
+            Lugar::Apagada(..) => return Ok(()),
             Lugar::Lista(_) if g.gestion.is_none() => {}
             Lugar::Lista(_) => return Err(F::nuevo(Error::NoSoportado, String::from("solo se apagan las gráficas PCI"))),
             _ => return Err(F::nuevo(Error::EstadoIncorrecto, format!("la gráfica «{}» no está en marcha", g.aparato))),
@@ -375,8 +382,9 @@ impl Servicio {
         let _ = aparato.bus_maestro(false);
         match fijar_nivel(&aparato, pci::D3) {
             Ok(()) => {
-                g.lugar = Lugar::Apagada(aparato);
-                let linea = format!("la gráfica «{}» quedó apagada", g.aparato);
+                let nombre = g.aparato.clone();
+                let (corte, linea) = self.cortar_alimentacion(&aparato, &nombre);
+                self.graficas[i].lugar = Lugar::Apagada(aparato, corte);
                 self.guardar(linea);
                 self.avisar_grafica(id);
                 Ok(())
@@ -389,17 +397,43 @@ impl Servicio {
         }
     }
 
+    /// Le quita la alimentación a una que acaba de quedar en D3, si la máquina
+    /// lo permite. Devuelve lo que queda en el informe.
+    fn cortar_alimentacion(&self, aparato: &Aparato, nombre: &str) -> (Option<Corte>, String) {
+        let apagada = format!("la gráfica «{}» quedó apagada", nombre);
+        let Some(acpi) = &self.acpi else { return (None, apagada) };
+        let hecho = match self.aparatos.listar() {
+            Ok((lista, _)) => alimentacion::cortar(acpi, &lista, nombre, aparato),
+            Err(e) => Err(format!("LISTAR del administrador: {} ({:?})", e.nombre(), e)),
+        };
+        match hecho {
+            Ok(Some(corte)) => (Some(corte), format!("{} y sin alimentación", apagada)),
+            Ok(None) => (None, apagada),
+            Err(t) => (None, format!("{}, en D3 con alimentación: {}", apagada, t)),
+        }
+    }
+
     /// Enciende una apagada y pide su controlador de nuevo: arranca en su hilo, y
     /// `evento::GRAFICAS` dice cuándo está.
     pub fn encender_grafica(&mut self, id: u32) -> Result<(), super::peticiones::Fallo> {
         let Some(g) = self.graficas.iter_mut().find(|g| g.id == id) else {
             return Err(super::peticiones::Fallo::argumento(format!("no hay ninguna gráfica {}", id)));
         };
-        if !matches!(g.lugar, Lugar::Apagada(_)) {
+        if !matches!(g.lugar, Lugar::Apagada(..)) {
             return Ok(());
         }
         let hecho = match core::mem::replace(&mut g.lugar, Lugar::Quieta) {
-            Lugar::Apagada(a) => fijar_nivel(&a, pci::D0),
+            Lugar::Apagada(a, corte) => {
+                if let Some(c) = &corte
+                    && let Err(t) = alimentacion::devolver(&a, c)
+                {
+                    let texto = format!("la gráfica «{}» sigue apagada: {}", g.aparato, t);
+                    // Sin alimentación no se puede tomar: queda para pedirlo otra vez.
+                    g.lugar = Lugar::Apagada(a, corte);
+                    return Err(super::peticiones::Fallo::nuevo(Error::Hardware, texto));
+                }
+                fijar_nivel(&a, pci::D0)
+            }
             _ => Ok(()),
         };
         // El aparato ya se soltó: aunque haya fallado, tomarlo otra vez lo reinicia.
@@ -453,6 +487,8 @@ impl Servicio {
             }
         };
         let conocida = |s: &Servicio, e: &EntradaAparato| s.graficas.iter().any(|g| g.aparato == e.nombre());
+        // Solo con más de una gráfica puede haber quedado una sin alimentación.
+        let varias = lista.iter().filter(|e| e.es_pci() && e.clase == CLASE_PANTALLA).count() > 1;
         for e in lista.iter().filter(|e| e.es_pci() && !e.desconocido() && !e.retirado()) {
             if conocida(self, e) {
                 continue;
@@ -460,6 +496,13 @@ impl Servicio {
             match catalogo.candidatos(&e.identidad()) {
                 Ok(c) => {
                     let Some(candidato) = c.into_iter().next().filter(|c| c.familia == Video::NOMBRE) else { continue };
+                    if varias && let Some(acpi) = &self.acpi {
+                        match alimentacion::recuperar(acpi, &lista, e.nombre()) {
+                            Ok(false) => {}
+                            Ok(true) => self.guardar(format!("«{}» estaba sin alimentación: se le devolvió", e.nombre())),
+                            Err(t) => self.anotar(format!("FALLO «{}» pudo quedar sin alimentación: {}", e.nombre(), t)),
+                        }
+                    }
                     let id = self.siguiente_grafica;
                     self.siguiente_grafica = id.wrapping_add(1);
                     self.graficas.push(Grafica {
@@ -471,6 +514,7 @@ impl Servicio {
                         conectados: Vec::new(),
                         vigia: None,
                         durmio: false,
+                        recortar: false,
                         intentos: 0,
                         proximo: None,
                     });
@@ -929,6 +973,19 @@ impl Servicio {
         let mut notas = Vec::new();
         for g in &mut self.graficas {
             match &mut g.lugar {
+                // Se duerme con alimentación: al despertar el firmware la da y
+                // el núcleo seguiría creyendo que no la tiene.
+                Lugar::Apagada(a, corte) => {
+                    if let Some(c) = corte {
+                        match alimentacion::devolver(a, c) {
+                            Ok(()) => {
+                                *corte = None;
+                                g.recortar = true;
+                            }
+                            Err(t) => notas.push(format!("FALLO la gráfica «{}» se duerme sin alimentación: {}", g.aparato, t)),
+                        }
+                    }
+                }
                 Lugar::Lista(c) => notas.extend(c.suspender()),
                 // De las suyas se encarga el gestor.
                 Lugar::Arrancando => g.durmio = g.gestion.is_none(),
@@ -955,12 +1012,25 @@ impl Servicio {
                 }
             }
         }
-        for g in &self.graficas {
+        let mut recortar = Vec::new();
+        for (i, g) in self.graficas.iter_mut().enumerate() {
             // Al dormir pudo quedar sin alimentación, y despierta encendida.
-            if let Lugar::Apagada(a) = &g.lugar
+            if let Lugar::Apagada(a, None) = &g.lugar
                 && let Err(f) = fijar_nivel(a, pci::D3)
             {
                 notas.push(format!("la gráfica «{}» no volvió a quedar apagada: {}", g.aparato, f));
+            }
+            if core::mem::take(&mut g.recortar) {
+                recortar.push(i);
+            }
+        }
+        for i in recortar {
+            let Some(g) = self.graficas.get(i) else { continue };
+            let Lugar::Apagada(a, _) = &g.lugar else { continue };
+            let (corte, linea) = self.cortar_alimentacion(a, &g.aparato);
+            notas.push(linea);
+            if let Lugar::Apagada(_, c) = &mut self.graficas[i].lugar {
+                *c = corte;
             }
         }
         notas.into_iter().for_each(|n| self.anotar_nota(n));
@@ -981,7 +1051,8 @@ impl Servicio {
                 Lugar::Arrancando => ("arrancando", String::new()),
                 Lugar::Principal => ("en uso", String::new()),
                 Lugar::Lista(c) => ("en marcha", c.describir()),
-                Lugar::Apagada(_) => ("apagada", String::new()),
+                Lugar::Apagada(_, None) => ("apagada", String::new()),
+                Lugar::Apagada(_, Some(_)) => ("apagada y sin alimentación", String::new()),
             };
             s.push_str(&format!("gráfica «{}», módulo «{}»: {}\n{}", g.aparato, g.candidato.modulo, que, detalle));
         }

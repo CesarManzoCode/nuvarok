@@ -9,6 +9,7 @@
 
 mod ajustes;
 mod codecs;
+mod alimentacion;
 mod graficas;
 mod heredada;
 mod peticiones;
@@ -43,7 +44,7 @@ use self::salida::{Salida, Superficie};
 use self::varias::Puesta;
 use crate::protocolo::varias::{AjustesGrafica, EventoPantalla, HEREDADA};
 use crate::protocolo::{EventoVideo, evento};
-use crate::{Entregas, RECURSO_MEMORIA_FISICA, RECURSO_PANTALLA, RECURSO_PUERTOS};
+use crate::{Entregas, RECURSO_ACPI, RECURSO_MEMORIA_FISICA, RECURSO_PANTALLA, RECURSO_PUERTOS};
 
 const CLAVE_ENERGIA: u64 = 0;
 /// Una gráfica terminó de arrancar.
@@ -106,6 +107,8 @@ pub(crate) struct Servicio {
     memoria_fisica: Option<Recurso>,
     /// Los puertos de E/S, para las VGA.
     puertos: Option<Recurso>,
+    /// El ACPI (`alimentacion`).
+    acpi: Option<Recurso>,
     archivos: Arc<Vec<(String, Memoria)>>,
     principal: Option<Activo>,
     graficas: Vec<Grafica>,
@@ -167,11 +170,13 @@ impl Servicio {
         let mut recurso_pantalla = None;
         let mut memoria_fisica = None;
         let mut puertos = None;
+        let mut acpi = None;
         for (nombre, recurso) in entregas.recursos {
             match nombre.as_str() {
                 RECURSO_PANTALLA => recurso_pantalla = Some(recurso),
                 RECURSO_MEMORIA_FISICA => memoria_fisica = Some(recurso),
                 RECURSO_PUERTOS => puertos = Some(recurso),
+                RECURSO_ACPI => acpi = Some(recurso),
                 _ => eprintln!("video: recurso inicial desconocido «{}»", nombre),
             }
         }
@@ -184,6 +189,7 @@ impl Servicio {
             catalogo,
             memoria_fisica,
             puertos,
+            acpi,
             archivos: Arc::new(entregas.archivos),
             principal: None,
             graficas: Vec::new(),
