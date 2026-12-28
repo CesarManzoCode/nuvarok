@@ -309,6 +309,46 @@ pub fn rlc_guarda(todos: &[Microcodigo]) -> R<bool> {
     Ok(cabecera(&Archivo::abrir(todos, "rlc")?)? >= (2, 1))
 }
 
+/// Los registros que el RLC de Vega 12 y Raven 2 guarda y repone, que el
+/// manejador le escribe a mano, y dónde los quiere en su memoria.
+pub struct ListaRlc {
+    /// Primero las entradas directas y después grupos de ternas (la tercera
+    /// palabra es un registro de índice) terminados en `FIN_DE_GRUPO`.
+    pub formato: Vec<u32>,
+    pub directas: usize,
+    pub registros: Vec<u32>,
+    pub lugar_formato: u32,
+    pub lugar_largo: u32,
+    pub lugar_inicios: u32,
+}
+
+pub const FIN_DE_GRUPO: u32 = u32::MAX;
+
+pub fn lista_rlc(todos: &[Microcodigo]) -> R<ListaRlc> {
+    let a = Archivo::abrir(todos, "rlc")?;
+    let lista = |largo: usize, lugar: usize| -> R<Vec<u32>> {
+        let (n, desde) = (a.palabra(largo)? as usize / 4, a.palabra(lugar)? as usize);
+        (0..n).map(|i| a.palabra(desde.saturating_add(i * 4))).collect()
+    };
+    let l = ListaRlc {
+        formato: lista(72, 76)?,
+        registros: lista(80, 84)?,
+        directas: a.palabra(104)? as usize,
+        lugar_largo: a.palabra(56)?,
+        lugar_formato: a.palabra(60)?,
+        lugar_inicios: a.palabra(68)?,
+    };
+    if l.directas > l.formato.len() || l.registros.is_empty() {
+        return Err(Falla::nueva(format!(
+            "microcódigo «rlc»: lista de registros de {} entradas, {} directas y {} valores",
+            l.formato.len(),
+            l.directas,
+            l.registros.len()
+        )));
+    }
+    Ok(l)
+}
+
 /// La dirección donde empieza a correr un procesador RS64.
 pub fn inicio_rs64(todos: &[Microcodigo], papel: &str) -> R<u64> {
     let a = Archivo::abrir(todos, papel)?;

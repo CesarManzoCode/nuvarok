@@ -3,14 +3,14 @@
 
 use super::acceso::{Acceso, desempacar};
 use super::limpio;
-use super::microcodigo;
+use super::microcodigo::{self, FIN_DE_GRUPO, ListaRlc};
 use super::nbio::Puente;
 use super::perfil::{Gen, Perfil};
 use super::tablas::gc;
 use crate::gpu::anillo::{AnilloMotor, CAMPANA_GRAFICOS, CAMPANA_ULTIMA_COMPUTO, LARGO};
 use crate::gpu::paquetes::pm4;
-use crate::gpu::registros::poner32;
-use crate::interfaz::{Anillo, Bufer, Falla, Microcodigo, Motor, R};
+use crate::gpu::registros::{Reg, poner32};
+use crate::interfaz::{Anillo, Bloque, Bufer, Falla, Microcodigo, Motor, R};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -262,16 +262,68 @@ pub fn arrancar_rlc_gcn(a: &Acceso, p: &Perfil, todos: &[Microcodigo], memoria: 
     }
     a.escribir(gc::RLC_CGCG_CGLS_CTRL, 0);
     dar_estado_limpio(a, 0, memoria)?;
-    // Raven2 y Vega 12 necesitan además una lista de registros que no se les
-    // carga: sin ella, guardar y reponer se queda apagado.
-    let sin_lista = p.gc == (9, 2, 2) || p.gc == (9, 2, 1);
-    if microcodigo::rlc_guarda(todos)? && !sin_lista {
+    if microcodigo::rlc_guarda(todos)? {
+        if matches!(p.gc, (9, 2, 1 | 2)) {
+            dar_lista_rlc(a, &microcodigo::lista_rlc(todos)?)?;
+        }
         a.cambiar(gc::RLC_SRM_CNTL, 1, 1);
     }
     a.cambiar(gc::RLC_SPM_MC_CNTL, 0xf, 0xf);
     a.cambiar(gc::RLC_CNTL, 1, 1);
     a.pausa_us(50);
     Ok(aviso)
+}
+
+/// Vega 12 y Raven 2: los registros que el RLC guarda y repone. Los que están
+/// detrás de un índice van aparte: cada índice distinto ocupa un lugar.
+fn dar_lista_rlc(a: &Acceso, l: &ListaRlc) -> R<()> {
+    const fn rlc(r: u32) -> Reg {
+        Reg(Bloque::Gc, 1, r)
+    }
+    const MEMORIA: (Reg, Reg) = (rlc(0x4c83), rlc(0x4c84));
+    const APUNTES: (Reg, Reg) = (rlc(0x4c6c), rlc(0x4c6d));
+    const INDICES: usize = 8;
+    const INICIOS: usize = 10;
+    const AVANZAR_SOLO: u32 = 1 << 1;
+
+    let mal = |que: &str| Falla::nueva(format!("lista de registros del RLC: {que}"));
+    let mut formato = l.formato.clone();
+    let mut indices: Vec<u32> = Vec::new();
+    let mut inicios: Vec<u32> = Vec::new();
+    let mut i = l.directas;
+    while i < formato.len() {
+        inicios.push(i as u32);
+        while *formato.get(i).ok_or_else(|| mal("un grupo sin final"))? != FIN_DE_GRUPO {
+            let indice = formato.get_mut(i + 2).ok_or_else(|| mal("una entrada cortada"))?;
+            let lugar = indices.iter().position(|x| x == indice).unwrap_or(indices.len());
+            if lugar == indices.len() {
+                indices.push(*indice);
+            }
+            *indice = lugar as u32;
+            i += 3;
+        }
+        i += 1;
+    }
+    if indices.len() > INDICES || inicios.len() > INICIOS {
+        return Err(mal(&format!("{} índices y {} grupos; caben {INDICES} y {INICIOS}", indices.len(), inicios.len())));
+    }
+    inicios.resize(INICIOS, 0);
+
+    let poner = |(lugar, dato): (Reg, Reg), desde: u32, valores: &[u32]| {
+        lugar.escribir(a.regs, desde);
+        valores.iter().for_each(|&v| dato.escribir(a.regs, v));
+    };
+    a.cambiar(gc::RLC_SRM_CNTL, AVANZAR_SOLO, AVANZAR_SOLO);
+    poner(MEMORIA, 0, &l.registros);
+    poner(APUNTES, l.lugar_formato, &formato);
+    // Van de dos en dos.
+    poner(APUNTES, l.lugar_largo, &[l.registros.len() as u32 / 2]);
+    poner(APUNTES, l.lugar_inicios, &inicios);
+    for (n, &x) in (0u32..).zip(&indices).filter(|&(_, &x)| x != 0) {
+        rlc(0x4c8b + n).escribir(a.regs, x & 0x3_ffff);
+        rlc(0x4c93 + n).escribir(a.regs, x >> 20);
+    }
+    Ok(())
 }
 
 /// El RLC de RDNA ya corre desde la autocarga: solo se le da el estado.
