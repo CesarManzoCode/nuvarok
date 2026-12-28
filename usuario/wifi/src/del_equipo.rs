@@ -105,7 +105,8 @@ pub fn atender(canal: &Canal, raiz: &Recurso) -> Error {
             Ok(p) => p,
             Err(e) => return e,
         };
-        let hecho = match reunir(raiz.derivar(TipoRecurso::VariablesEfi), raiz.derivar(TipoRecurso::Acpi)) {
+        let con_variables = p.datos.first() == Some(&1);
+        let hecho = match reunir(raiz.derivar(TipoRecurso::VariablesEfi), raiz.derivar(TipoRecurso::Acpi), con_variables) {
             Ok(m) => canal.responder_con_manijas(p.id, &0u32.to_le_bytes(), vec![m.en_manija()]).map_err(|f| f.error),
             Err(e) => canal.responder(p.id, &(-(e as i32)).to_le_bytes()),
         };
@@ -135,24 +136,29 @@ impl Fuente {
     /// Lo del equipo para la tarjeta `e`. Puede esperar al firmware: solo desde el
     /// hilo donde arranca su módulo.
     pub fn para(&self, e: &EntradaAparato) -> DelEquipo {
+        let con_variables = hace_falta(core::slice::from_ref(e));
         let mut dicho = self.dicho.tomar();
-        if let Some(d) = &*dicho {
+        // Lo ya reunido sirve, salvo que a esta tarjeta le falten las variables.
+        if let Some(d) = &*dicho
+            && (!con_variables || !d.variables.is_empty())
+        {
             return d.clone();
         }
-        if !hace_falta(core::slice::from_ref(e)) {
-            return DelEquipo::default();
-        }
-        match self.pedir() {
+        match self.pedir(con_variables) {
             Ok(m) => dicho.insert(DelEquipo::leer(&m)).clone(),
             // No se guarda: la próxima tarjeta lo vuelve a pedir.
-            Err(f) => DelEquipo { fallos: vec![format!("las variables de UEFI: {}", f)], ..DelEquipo::default() },
+            Err(f) => {
+                let mut d = dicho.clone().unwrap_or_default();
+                d.fallos.push(format!("lo que el equipo dice del Wi-Fi: {}", f));
+                d
+            }
         }
     }
 
-    fn pedir(&self) -> Result<Memoria, Fallo> {
+    fn pedir(&self, con_variables: bool) -> Result<Memoria, Fallo> {
         let lector = self.lector.tomar();
         let canal = lector.as_ref().ok_or_else(|| Fallo::protocolo("no se leyeron al arrancar y `sistema` todavía no dio por dónde pedirlas"))?;
-        let r = canal.llamar(&[], plazo_en(PLAZO_LECTOR)).con("pedírselas a `sistema`")?;
+        let r = canal.llamar(&[u8::from(con_variables)], plazo_en(PLAZO_LECTOR)).con("pedírselas a `sistema`")?;
         let codigo = r.datos.first_chunk::<4>().map_or(-(Error::FormatoInvalido as i32), |b| i32::from_le_bytes(*b));
         if codigo != 0 {
             return Err(Error::desde_codigo(i64::from(codigo)).unwrap_or(Error::FormatoInvalido)).con("`sistema` no pudo reunirlas");

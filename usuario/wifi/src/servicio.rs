@@ -113,7 +113,7 @@ fn al_entregar(administrador: Administrador, catalogo: Arc<Catalogo>, gpio: Arc<
         let aparato = match que {
             Obtenido::Pci(a) => a,
             Obtenido::Remoto(canal) if e.bus == codigo_bus::SDIO => {
-                return con_equipo(&administrador, &catalogo, e, canal, &dicho);
+                return con_equipo(&administrador, &catalogo, e, canal, &fuente);
             }
             otro => return Ok(Entrega::Igual(otro)),
         };
@@ -136,7 +136,7 @@ fn al_entregar(administrador: Administrador, catalogo: Arc<Catalogo>, gpio: Arc<
 }
 
 /// Una función SDIO con el nombre del equipo, si su módulo la pide así.
-fn con_equipo(administrador: &Administrador, catalogo: &Catalogo, e: &EntradaAparato, canal: Canal, dicho: &DelEquipo) -> Result<Entrega, Falla> {
+fn con_equipo(administrador: &Administrador, catalogo: &Catalogo, e: &EntradaAparato, canal: Canal, fuente: &Fuente) -> Result<Entrega, Falla> {
     let identidad = administrador.identidad(e).con("administrador: IDENTIDAD")?;
     let (Some(fabricante), Some(aparato)) = (identidad.valores.first(), identidad.valores.get(1)) else {
         return Ok(Entrega::Igual(Obtenido::Remoto(canal)));
@@ -146,7 +146,11 @@ fn con_equipo(administrador: &Administrador, catalogo: &Catalogo, e: &EntradaApa
         return Ok(Entrega::Igual(Obtenido::Remoto(canal)));
     }
     let sdio = Box::new(remoto::sdio::Cliente::nuevo(canal)?);
-    let conexion = SdioConEquipo { sdio, equipo: dicho.equipo.clone() };
+    let dicho = fuente.para(e);
+    for f in &dicho.fallos {
+        eprintln!("wifi: {}", f);
+    }
+    let conexion = SdioConEquipo { sdio, equipo: dicho.equipo };
     Ok(Entrega::Modulo(AparatoModulo::Otro { bus: String::from(SDIO_CON_EQUIPO), conexion: Box::new(conexion) }))
 }
 
