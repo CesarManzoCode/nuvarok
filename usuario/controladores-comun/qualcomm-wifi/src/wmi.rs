@@ -56,6 +56,7 @@ mod orden {
     pub const REANUDAR: u32 = 0x11002;
     pub const PAIS_ACTUAL: u32 = 0x3a001;
     pub const PAIS_INICIAL: u32 = 0x3a004;
+    pub const DETECTAR_RADAR: u32 = 0xa005;
 }
 
 mod aviso {
@@ -75,10 +76,13 @@ mod aviso {
     pub const GESTION: u32 = 0x7001;
     pub const GESTION_ENVIADA: u32 = 0x7006;
     pub const REGION: u32 = 0x3a001;
+    pub const RADAR: u32 = 0xa001;
 }
 
 /// Las etiquetas TLV.
 mod e {
+    pub const DETECTAR_RADAR: u16 = 0x250;
+    pub const RADAR: u16 = 0x254;
     pub const INICIAR: u16 = 0x4a;
     pub const RECURSOS: u16 = 0x4b;
     pub const BUSCAR: u16 = 0x4d;
@@ -556,6 +560,13 @@ pub fn vdev_arrancar(g: Generacion, v: &Arranque<'_>, reinicio: bool) -> Orden {
     Orden { id: if reinicio { orden::VDEV_REARRANCAR } else { orden::VDEV_ARRANCAR }, datos: t.terminar() }
 }
 
+/// El firmware busca radares por su cuenta y avisa.
+pub fn detectar_radar(radio: u32) -> Orden {
+    plana(orden::DETECTAR_RADAR, e::DETECTAR_RADAR, |a| {
+        a.u32(radio);
+    })
+}
+
 pub fn vdev_ajuste(vdev: u32, que: u32, valor: u32) -> Orden {
     plana(orden::VDEV_AJUSTE, e::VDEV_AJUSTE, |a| {
         a.u32(vdev).u32(que).u32(valor);
@@ -903,7 +914,10 @@ pub enum Aviso {
     Expulsada { mac: Mac },
     Gestion { canal: u32, mhz: u32, snr: u32, tasa: u32, estado: u32, radio: u32, trama: Vec<u8> },
     GestionEnviada { descriptor: u32, estado: u32 },
-    Region { pais: [u8; 2], estado: u32, reglas: Vec<Regla> },
+    /// `radar`: la región de radares (0 ninguna, 1 FCC, 2 ETSI, 3 Japón).
+    Region { pais: [u8; 2], estado: u32, radar: u32, reglas: Vec<Regla> },
+    /// Se vio un radar.
+    Radar { radio: u32, mhz: u16 },
     Otro(u32),
 }
 
@@ -1097,8 +1111,13 @@ pub fn leer(id: u32, d: &[u8]) -> Aviso {
                     });
                 }
             }
-            Aviso::Region { pais: [pais[0], pais[1]], estado: o32(v, 0), reglas }
+            Aviso::Region { pais: [pais[0], pais[1]], estado: o32(v, 0), radar: o32(v, 24), reglas }
         }
+        // {radio, modo, frecuencia, ancho, …}.
+        aviso::RADAR => match cuerpo(e::RADAR) {
+            Some(v) => Aviso::Radar { radio: o32(v, 0), mhz: o32(v, 8) as u16 },
+            None => Aviso::Otro(id),
+        },
         _ => Aviso::Otro(id),
     }
 }

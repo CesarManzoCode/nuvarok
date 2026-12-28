@@ -296,6 +296,8 @@ pub struct RadioSrng {
     lleno: bool,
     corriendo: bool,
     caidas: u32,
+    /// La región de radares que dijo el firmware.
+    region_radar: u32,
     cuentas: Contadores,
 }
 
@@ -383,6 +385,7 @@ impl RadioSrng {
             lleno: false,
             corriendo: false,
             caidas: 0,
+            region_radar: 0,
             cuentas: Contadores::default(),
         };
         a.arrancar()?;
@@ -694,7 +697,8 @@ impl RadioSrng {
             self.orden(wmi::ajuste_radio(self.radio, de_radio::REPOSO, 1))?;
         }
         self.orden(wmi::ajuste_radio(self.radio, de_radio::CADENAS_TX, (1 << self.cadenas_tx) - 1))?;
-        self.orden(wmi::ajuste_radio(self.radio, de_radio::CADENAS_RX, (1 << self.cadenas_rx) - 1))
+        self.orden(wmi::ajuste_radio(self.radio, de_radio::CADENAS_RX, (1 << self.cadenas_rx) - 1))?;
+        self.orden(wmi::detectar_radar(self.radio))
     }
 
     fn detener(&mut self) -> Result<(), Fallo> {
@@ -901,10 +905,18 @@ impl RadioSrng {
                     }
                 }
             }
-            Aviso::Region { pais, estado, .. } => {
+            Aviso::Region { pais, estado, radar, .. } => {
+                if estado == 0 {
+                    self.region_radar = radar;
+                }
                 // Solo si el firmware impone otro país que el pedido.
                 if estado == 0 && pais != self.pais && pais != *b"00" && pais != [0; 2] {
                     self.cola.push(Suceso::Region { pais });
+                }
+            }
+            Aviso::Radar { radio, mhz } => {
+                if radio == self.radio {
+                    self.cola.push(Suceso::Radar { mhz });
                 }
             }
             Aviso::Extendido2(_) | Aviso::VdevParado { .. } | Aviso::VdevBorrado { .. } | Aviso::ParAsociado { .. } | Aviso::Otro(_) => {}
@@ -1420,7 +1432,13 @@ impl Radio for RadioSrng {
         let pares = if self.eq.perfil == Perfil::Portatil { 14 } else { 126 };
         Capacidades {
             reparto: RepartoFamilia::Equipo,
-            descarga: descarga::BUSQUEDA | descarga::TASA | descarga::NUMERA | descarga::REORDENA | descarga::AHORRO | descarga::DUPLICADAS,
+            descarga: descarga::BUSQUEDA
+                | descarga::TASA
+                | descarga::NUMERA
+                | descarga::REORDENA
+                | descarga::AHORRO
+                | descarga::DUPLICADAS
+                | descarga::RADAR,
             sabe: sabe::PUNTO_ACCESO | sabe::GESTION_PROTEGIDA | sabe::UAPSD | sabe::OCUPACION | sabe::AMSDU_EN_AMPDU | sabe::OWE,
             bandas,
             cifrados: alloc::vec![
@@ -1576,7 +1594,7 @@ impl Radio for RadioSrng {
                 oculto: enlace.ssid_oculto,
                 pmf: false,
                 flujos: u32::from(self.cadenas_tx),
-                regulacion: 0,
+                regulacion: self.region_radar,
                 he_ops: 0,
                 eht_ops: 0,
                 perforado: 0,

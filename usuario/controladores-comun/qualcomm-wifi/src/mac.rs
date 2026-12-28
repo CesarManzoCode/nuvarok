@@ -6,12 +6,13 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use biblioteca::interfaz::Paquete;
+use biblioteca::tiempo::monotonico;
 use controlador::{Causa, Fallo};
 use controlador::familias::Comun;
 use controlador::familias::wifi::{
     AccionBa, Acceso, Ahorro, Baliza, Buscar, CabeceraClave, Canal, Capacidades, Cifrado, Clave, Contadores, ControladorWifi, Despertar, Edca, Enlace,
     Envio, ErrorTx, EstadoEstacion, Estacion, Evento, Formato, Interfaz, Mac, Modo, Novedades, Ocupacion, Reanudacion, Region, Trama, UsoClave,
-    cambio, recibida,
+    cambio, descarga, recibida,
 };
 
 /// Lo que un radio cuenta, ya sin el formato de su firmware.
@@ -153,6 +154,8 @@ pub struct Wifi<R: Radio> {
     pendientes: Vec<Suceso>,
     ocupaciones: Vec<Ocupacion>,
     encendido: bool,
+    /// El canal que se oye antes de usarlo: hasta cuándo y su frecuencia.
+    oyendo: Option<(i64, u16)>,
 }
 
 const TIPO_GESTION: u8 = 0;
@@ -184,6 +187,7 @@ impl<R: Radio> Wifi<R> {
             pendientes: Vec::new(),
             ocupaciones: Vec::new(),
             encendido: false,
+            oyendo: None,
         }
     }
 
@@ -221,6 +225,7 @@ impl<R: Radio> Wifi<R> {
     }
 
     fn parar(&mut self, n: u8) -> Result<(), Fallo> {
+        self.oyendo = None;
         let v = self.vdev(n)?;
         let (arriba, arrancado) = (v.arriba, v.arrancado);
         v.arriba = false;
@@ -257,6 +262,7 @@ impl<R: Radio> Wifi<R> {
         self.contextos.clear();
         self.pares.clear();
         self.claves.clear();
+        self.oyendo = None;
     }
 
     /// Al quitar la cabecera del cifrado, el chip se lleva el índice de la clave.
@@ -305,7 +311,10 @@ impl<R: Radio> Wifi<R> {
                     self.ocupaciones.retain(|x| x.mhz != o.mhz);
                     self.ocupaciones.push(o);
                 }
-                Suceso::Radar { mhz } => n.eventos.push(Evento::Radar { mhz }),
+                Suceso::Radar { mhz } => {
+                    self.oyendo = None;
+                    n.eventos.push(Evento::Radar { mhz });
+                }
                 Suceso::Caido { motivo } => {
                     self.olvidar_todo();
                     n.eventos.push(Evento::Rearrancado { motivo });
@@ -376,7 +385,14 @@ impl<R: Radio> ControladorWifi for Wifi<R> {
         if self.encendido {
             self.radio.revisar(&mut self.pendientes);
         }
-        self.entregar()
+        let mut n = self.entregar();
+        if let Some((plazo, mhz)) = self.oyendo
+            && monotonico() >= plazo
+        {
+            self.oyendo = None;
+            n.eventos.push(Evento::CanalLibre { mhz });
+        }
+        n
     }
 
     fn transmitir(&mut self, envio: &Envio<'_>) -> Result<(), ErrorTx> {
@@ -502,6 +518,22 @@ impl<R: Radio> ControladorWifi for Wifi<R> {
             Some(_) => self.arrancar(n),
             None => self.parar(n),
         }
+    }
+
+    fn buscar_radar(&mut self, interfaz: u8, canal: &Canal, ms: u32) -> Result<(), Fallo> {
+        if self.radio.capacidades().descarga & descarga::RADAR == 0 {
+            return Err(Fallo::no_soportado("buscar radares con este chip"));
+        }
+        // El firmware escucha en el canal del vdev ya arrancado, sin balizas.
+        let n = self.numero_de(interfaz)?;
+        if !self.vdev(n)?.arrancado {
+            self.arrancar(n)?;
+        }
+        if !self.vdev(n)?.arrancado {
+            return Err(Fallo::protocolo("no hay canal en que oír"));
+        }
+        self.oyendo = Some((monotonico().saturating_add(i64::from(ms) * 1_000_000), canal.primario));
+        Ok(())
     }
 
     fn fijar_region(&mut self, region: &Region) -> Result<(), Fallo> {
