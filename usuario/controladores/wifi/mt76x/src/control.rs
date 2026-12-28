@@ -12,6 +12,7 @@ use controlador::familias::wifi::{
 };
 use controlador::familias::{Comun, Reanudacion};
 use controlador::{Causa, Fallo};
+use mediatek_wifi::junta;
 use mediatek_wifi::recorrido::{Recorrido, baliza_con_tim};
 use mediatek_wifi::registros::Bus;
 use mediatek_wifi::tablas::{MEDIATEK, bssid, edca, proteccion, ranura_y_preambulo, umbral_rts};
@@ -22,6 +23,9 @@ use crate::eeprom::LeerEeprom;
 use crate::mac;
 use crate::medio::{INFO_80211, INFO_EDCA, INFO_SIN_IV, Medio, cola_de};
 use crate::regs as r;
+
+/// Lo más que se deja juntar en un A-MSDU: lo que cabe en un envío.
+const JUNTA: u16 = 3839;
 
 /// El máximo de una baliza con su TXWI.
 const BALIZA_MAXIMA: usize = 1024;
@@ -486,7 +490,10 @@ impl<M: Medio + LeerEeprom> ControladorWifi for Chip<M> {
         mac::clave_de_fila(&mut self.m, fila, None);
         mac::poner_fila(&mut self.m, fila, bss, &dir);
         mac::retener_fila(&mut self.m, fila, false);
+        self.eventos.push(junta::inicial(e.id, JUNTA));
+        self.avisarse();
         self.pares.push(Par {
+            junta: 0,
             fila,
             datos: e.clone(),
             senal: 0,
@@ -558,6 +565,12 @@ impl<M: Medio + LeerEeprom> ControladorWifi for Chip<M> {
 
     fn agregacion(&mut self, estacion: u16, tid: u8, accion: AccionBa) -> Result<u16, Fallo> {
         self.listo()?;
+        if let Some(p) = self.pares.iter_mut().find(|p| p.datos.id == estacion)
+            && let Some(aviso) = junta::aviso(estacion, &mut p.junta, tid, &accion, JUNTA)
+        {
+            self.eventos.push(aviso);
+            self.avisarse();
+        }
         let tid = usize::from(tid & 7);
         let p = self.pares.iter_mut().find(|p| p.datos.id == estacion).ok_or_else(|| Fallo::nuevo(Causa::Argumento, "la estación no está puesta"))?;
         let siguiente = (p.secuencia[tid] + 1) & 0xfff;

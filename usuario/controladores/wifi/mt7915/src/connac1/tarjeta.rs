@@ -20,7 +20,12 @@ use super::regs::{self as r, Mapa};
 
 /// Tramas en poder del firmware a la vez y lo que cabe en cada una.
 const FICHAS: usize = 256;
-const TAM_FICHA: usize = 2560;
+/// Lo que se reserva para la trama de cada uno: un A-MSDU de 7935 bytes.
+const TAM_FICHA: usize = 8192;
+/// Fichas por bloque contiguo de memoria (512 KiB cada bloque).
+const POR_BLOQUE: usize = 64;
+/// Lo más que cabe en un trozo de la lista del hardware, múltiplo de cuatro.
+const TROZO_MAXIMO: usize = 4092;
 /// El descriptor y la lista de búferes que lee el firmware.
 const TXD: usize = 32;
 const TXWI: usize = TXD + 44;
@@ -57,7 +62,7 @@ pub struct Tarjeta {
     descarga: Envios,
     rx_datos: Recepciones,
     rx_mcu: Recepciones,
-    cuerpos: Coherente,
+    cuerpos: Vec<Coherente>,
     libres: Vec<u16>,
     ocupada: [bool; FICHAS],
     pendientes: VecDeque<Vec<u8>>,
@@ -117,7 +122,7 @@ impl Tarjeta {
         let descarga = Envios::nuevo(&dma, 64, 4096, tx(3))?;
         let rx_datos = Recepciones::nuevo(&dma, 256, 4096, r::ANILLO_RX)?;
         let rx_mcu = Recepciones::nuevo(&dma, 64, 4096, r::ANILLO_RX + 0x10)?;
-        let cuerpos = dma.coherente(FICHAS * TAM_FICHA)?;
+        let cuerpos = (0..FICHAS / POR_BLOQUE).map(|_| dma.coherente(POR_BLOQUE * TAM_FICHA)).collect::<Result<Vec<_>, _>>()?;
         Ok(Tarjeta {
             pcie,
             vectores,
@@ -270,17 +275,25 @@ impl Tarjeta {
                 return Err(ErrorTx::ColaLlena);
             }
         };
-        let o = usize::from(ficha) * TAM_FICHA;
-        self.cuerpos.copiar_a(o, trama);
-        let direccion = self.cuerpos.bus_en(o) as u32;
+        let o = usize::from(ficha) % POR_BLOQUE * TAM_FICHA;
+        let Some(cuerpos) = self.cuerpos.get(usize::from(ficha) / POR_BLOQUE) else { return Err(ErrorTx::Medida) };
+        cuerpos.copiar_a(o, trama);
+        let direccion = cuerpos.bus_en(o) as u32;
         let mut e = Escritor::nuevo();
         for p in txd {
             e.le32(*p);
         }
         if es_7663 {
-            // Lista de búferes que lee el hardware: la ficha y un solo tramo.
+            // Lista de búferes que lee el hardware: la ficha y un tramo, o dos si
+            // la trama no cabe en los 12 bits del largo.
+            let primero = trama.len().min(TROZO_MAXIMO);
+            let resto = trama.len() - primero;
             e.le16(ficha | 1 << 15).ceros(6);
-            e.le32(direccion).le16(trama.len() as u16 | 1 << 15).le16(0).le32(0).ceros(12);
+            if resto == 0 {
+                e.le32(direccion).le16(primero as u16 | 1 << 15).le16(0).le32(0).ceros(12);
+            } else {
+                e.le32(direccion).le16(primero as u16).le16(resto as u16 | 1 << 15).le32(direccion + primero as u32).ceros(12);
+            }
             e.ceros(12);
         } else {
             // Lista de búferes que lee el firmware.

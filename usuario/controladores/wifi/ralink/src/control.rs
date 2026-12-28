@@ -12,6 +12,7 @@ use controlador::familias::wifi::{
 };
 use controlador::familias::{Comun, Reanudacion};
 use controlador::{Causa, Fallo};
+use mediatek_wifi::junta;
 use mediatek_wifi::recorrido::Recorrido;
 use mediatek_wifi::registros::Bus;
 use mediatek_wifi::tablas::{
@@ -22,6 +23,9 @@ use mediatek_wifi::{tasas, trama};
 use crate::estado::{ESTACIONES, PRIMERA_FILA, Par, Ralink, SIN_FILA, Vif, ahora};
 use crate::mac;
 use crate::regs as r;
+
+/// Lo más que se deja juntar en un A-MSDU: lo que cabe en un envío.
+const JUNTA: u16 = 3839;
 
 /// No entregar FCS mala, errores de PHY ni versiones desconocidas.
 const FILTRO_MONITOR: u32 = 1 | 2 | 0x10;
@@ -480,7 +484,10 @@ impl ControladorWifi for Ralink {
         let dir = e.enlaces.first().map(|x| x.mac).unwrap_or(e.mac);
         RALINK.clave_de_fila(&mut *self.chip.m, fila, None);
         RALINK.poner_fila(&mut *self.chip.m, fila, 0, &dir);
+        self.eventos.push(junta::inicial(e.id, JUNTA));
+        self.avisarse();
         self.pares.push(Par {
+            junta: 0,
             fila,
             datos: e.clone(),
             senal: 0,
@@ -549,6 +556,12 @@ impl ControladorWifi for Ralink {
 
     fn agregacion(&mut self, estacion: u16, tid: u8, accion: AccionBa) -> Result<u16, Fallo> {
         self.prendido()?;
+        if let Some(p) = self.pares.iter_mut().find(|p| p.datos.id == estacion)
+            && let Some(aviso) = junta::aviso(estacion, &mut p.junta, tid, &accion, JUNTA)
+        {
+            self.eventos.push(aviso);
+            self.avisarse();
+        }
         let tid = usize::from(tid & 7);
         let p = self.pares.iter_mut().find(|p| p.datos.id == estacion).ok_or_else(sin_estacion)?;
         let siguiente = (p.secuencia[tid] + 1) & 0xfff;

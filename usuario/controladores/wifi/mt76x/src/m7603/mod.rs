@@ -103,6 +103,8 @@ pub(crate) struct Par {
     secuencia: [u16; 8],
     /// Ventana de agregación por TID (0: sin agregar).
     ventanas: [u16; 8],
+    /// Los TID en que se acordó juntar en A-MSDU al enviarle.
+    pub junta: u8,
 }
 
 /// Una clave puesta y su número de paquete.

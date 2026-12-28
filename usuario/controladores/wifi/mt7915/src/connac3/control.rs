@@ -12,6 +12,7 @@ use controlador::familias::wifi::{
 };
 use controlador::familias::{Comun, Reanudacion};
 use controlador::{Causa, Fallo};
+use mediatek_wifi::junta;
 use mediatek_wifi::aire;
 use mediatek_wifi::connac::{self, COLA_BALIZA, COLA_GESTION};
 use mediatek_wifi::recorrido::{Recorrido, baliza_con_tim};
@@ -21,6 +22,9 @@ use mediatek_wifi::trama;
 use super::chip::{Chip, Descriptor, ESTACIONES, Par, RADIOS, Vif, ahora};
 use super::ordenes::{self, id};
 use super::tarjeta::Salida;
+
+/// Lo más que se deja juntar en un A-MSDU: lo que cabe en un envío.
+const JUNTA: u16 = 7935;
 
 /// Largo máximo de la baliza, con su descriptor, que acepta el firmware.
 const BALIZA_MAXIMA: usize = 1520;
@@ -296,7 +300,10 @@ impl Chip {
                     return Err(Fallo::nuevo(Causa::Lleno, "la tabla de estaciones del chip está llena"));
                 };
                 self.actualizar_fila(fila);
+                self.eventos.push(junta::inicial(e.id, JUNTA));
+                self.avisarse();
                 self.pares.push(Par {
+                    junta: 0,
                     bss: indice,
                     fila,
                     datos: e.clone(),
@@ -947,6 +954,12 @@ impl ControladorWifi for Chip {
 
     fn agregacion(&mut self, estacion: u16, tid: u8, accion: AccionBa) -> Result<u16, Fallo> {
         self.listo()?;
+        if let Some(p) = self.pares.iter_mut().find(|p| p.datos.id == estacion)
+            && let Some(aviso) = junta::aviso(estacion, &mut p.junta, tid, &accion, JUNTA)
+        {
+            self.eventos.push(aviso);
+            self.avisarse();
+        }
         let tid = tid & 7;
         // Con varios enlaces, en el par de cada uno.
         let suyos: Vec<(usize, u16)> = self.pares.iter().filter(|p| p.datos.id == estacion && p.puesta).map(|p| (p.bss, p.fila)).collect();

@@ -20,8 +20,12 @@ use crate::regs;
 
 /// Envíos que el firmware puede tener en su poder a la vez.
 const FICHAS: usize = 256;
-/// Lo que se reserva para la trama de cada uno.
-const TAM_FICHA: usize = 2560;
+/// Lo que se reserva para la trama de cada uno: un A-MSDU de 7935 bytes.
+const TAM_FICHA: usize = 8192;
+/// Fichas por bloque contiguo de memoria (512 KiB cada bloque).
+const POR_BLOQUE: usize = 64;
+/// Lo más que cabe en un trozo de la lista del hardware, múltiplo de cuatro.
+const TROZO_MAXIMO: usize = 4092;
 /// El identificador de envío va marcado como válido; y el último trozo también.
 const FICHA_VALIDA: u16 = 1 << 15;
 const ULTIMO_TROZO: u16 = 1 << 15;
@@ -178,7 +182,7 @@ pub struct Tarjeta {
     rx_mcu_2: Option<Recepciones>,
     rx_datos: Recepciones,
     /// Las tramas en poder del firmware.
-    cuerpos: Coherente,
+    cuerpos: Vec<Coherente>,
     libres: Vec<u16>,
     ocupada: [bool; FICHAS],
     pendientes: VecDeque<Vec<u8>>,
@@ -237,7 +241,7 @@ impl Tarjeta {
         let rx_mcu = Recepciones::nuevo(&dma, if solo_uno { 512 } else { 64 }, 2048, en(regs::RX_RING, 0))?;
         let rx_mcu_2 = if solo_uno { None } else { Some(Recepciones::nuevo(&dma, 256, 2048, en(regs::RX_RING, 4))?) };
         let rx_datos = Recepciones::nuevo(&dma, 512, 2048, en(regs::RX_RING, 2))?;
-        let cuerpos = dma.coherente(FICHAS * TAM_FICHA)?;
+        let cuerpos = (0..FICHAS / POR_BLOQUE).map(|_| dma.coherente(POR_BLOQUE * TAM_FICHA)).collect::<Result<Vec<_>, _>>()?;
         Ok(Tarjeta {
             pcie,
             siete,
@@ -520,7 +524,6 @@ impl Transporte for Tarjeta {
         if self.pcie.ausente() {
             return Err(ErrorTx::Ausente);
         }
-        // El largo del trozo va en 12 bits.
         if trama.len() > TAM_FICHA {
             return Err(ErrorTx::Medida);
         }
@@ -534,16 +537,27 @@ impl Transporte for Tarjeta {
             return Err(ErrorTx::ColaLlena);
         };
         self.ocupada[usize::from(ficha)] = true;
-        let o = usize::from(ficha) * TAM_FICHA;
-        self.cuerpos.copiar_a(o, trama);
+        let o = usize::from(ficha) % POR_BLOQUE * TAM_FICHA;
+        let Some(cuerpos) = self.cuerpos.get(usize::from(ficha) / POR_BLOQUE) else { return Err(ErrorTx::Medida) };
+        cuerpos.copiar_a(o, trama);
+        let bus = cuerpos.bus_en(o) as u32;
         // El descriptor (8 palabras) y la lista de trozos.
         let mut d = [0u8; 64];
         for (i, palabra) in txd.iter().take(8).enumerate() {
             d[i * 4..i * 4 + 4].copy_from_slice(&palabra.to_le_bytes());
         }
         d[32..34].copy_from_slice(&(ficha | FICHA_VALIDA).to_le_bytes());
-        d[40..44].copy_from_slice(&(self.cuerpos.bus_en(o) as u32).to_le_bytes());
-        d[44..46].copy_from_slice(&(trama.len() as u16 | ULTIMO_TROZO).to_le_bytes());
+        // El largo de cada trozo va en 12 bits: una trama larga va en dos.
+        let primero = trama.len().min(TROZO_MAXIMO);
+        let resto = trama.len() - primero;
+        d[40..44].copy_from_slice(&bus.to_le_bytes());
+        if resto == 0 {
+            d[44..46].copy_from_slice(&(primero as u16 | ULTIMO_TROZO).to_le_bytes());
+        } else {
+            d[44..46].copy_from_slice(&(primero as u16).to_le_bytes());
+            d[46..48].copy_from_slice(&(resto as u16 | ULTIMO_TROZO).to_le_bytes());
+            d[48..52].copy_from_slice(&(bus + primero as u32).to_le_bytes());
+        }
         self.datos.poner_datos(&d);
         self.datos.empujar(&mut self.pcie);
         Ok(())

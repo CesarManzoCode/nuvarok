@@ -165,6 +165,8 @@ pub struct Par {
     pub fallidas: u64,
     /// La última secuencia enviada de cada TID.
     pub secuencia: [u16; 8],
+    /// Los TID en que se acordó juntar en A-MSDU al enviarle.
+    pub junta: u8,
 }
 
 pub struct Chip {
