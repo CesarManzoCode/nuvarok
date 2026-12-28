@@ -10,9 +10,11 @@
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::Cell;
 
-use archivos_cliente::Cliente as Archivos;
+use archivos_cliente::{Aparte, Cliente as Archivos};
 use biblioteca as nv;
+use nv::eprintln;
 use comun::archivos::ErrorArchivos;
 use entorno::codec::{Escritor, Lector};
 use entorno::llamar::borrar;
@@ -54,7 +56,11 @@ pub struct Ajustes {
 
 #[derive(Default)]
 pub struct Guardado {
-    almacen: Option<(Archivos, [u8; 32])>,
+    /// El hilo del disco: `archivos` puede estar esperando datos de un módem.
+    disco: Option<Aparte>,
+    /// Llega con lo leído; hasta entonces no se escribe.
+    llave: Option<[u8; 32]>,
+    escribio: Cell<bool>,
     modems: Vec<Ajustes>,
     /// (ICCID, PIN).
     pines: Vec<(String, Vec<u8>)>,
@@ -88,57 +94,81 @@ fn leer_ajustes(l: &mut Lector<'_>) -> Result<Ajustes, nv::Error> {
     Ok(a)
 }
 
+/// Lo leído del disco, con su llave; corre en el hilo del disco.
+fn leer_del_disco(a: &Archivos) -> Result<Guardado, String> {
+    for d in ["/sistema", DIRECTORIO] {
+        match a.crear_directorio(d, 0o700) {
+            Err(e) if !e.es(ErrorArchivos::YaExiste) => return Err(format!("crear {}: {}", d, e)),
+            _ => {}
+        }
+    }
+    let llave = match a.leer_todo(LLAVE) {
+        Ok(mut b) => {
+            let l = <[u8; 32]>::try_from(&b[..]).map_err(|_| format!("{} no mide 32 bytes: no se toca", LLAVE));
+            borrar(&mut b);
+            l?
+        }
+        Err(e) if e.es(ErrorArchivos::NoExiste) => {
+            let l: [u8; 32] = azar().ok_or("el sistema no da azar: no se puede guardar")?;
+            a.escribir_archivo(LLAVE, &l, 0o600).map_err(|e| format!("escribir {}: {}", LLAVE, e))?;
+            l
+        }
+        Err(e) => return Err(format!("leer {}: {}", LLAVE, e)),
+    };
+    let mut leido = Guardado::default();
+    leido.llave = Some(llave);
+    match a.leer_todo(AJUSTES) {
+        Ok(b) => {
+            let mut claro = descifrar(&llave, &b).ok_or_else(|| format!("{} está dañado o no es de {}: no se toca", AJUSTES, LLAVE))?;
+            let r = leido.leer(&mut Lector(&claro));
+            borrar(&mut claro);
+            r.map_err(|_| format!("{} no se entiende: no se toca", AJUSTES))?;
+        }
+        Err(e) if e.es(ErrorArchivos::NoExiste) => {}
+        Err(e) => return Err(format!("leer {}: {}", AJUSTES, e)),
+    }
+    Ok(leido)
+}
+
+/// Primero el nuevo entero y luego el cambio de nombre.
+fn escribir_en_disco(a: &Archivos, archivo: &[u8]) -> Result<(), String> {
+    a.escribir_archivo(AJUSTES_NUEVO, archivo, 0o600).map_err(|e| format!("escribir {}: {}", AJUSTES_NUEVO, e))?;
+    a.vaciar_todo().map_err(|e| format!("llevar {} al medio: {}", AJUSTES_NUEVO, e))?;
+    a.renombrar(AJUSTES_NUEVO, AJUSTES).map_err(|e| format!("poner {}: {}", AJUSTES, e))
+}
+
 impl Guardado {
-    /// Lee lo guardado y desde ahora escribe ahí. Lo anotado antes de tener
-    /// dónde queda por encima de lo leído.
-    pub fn abrir(&mut self, a: Archivos) -> Result<(), String> {
-        // El primero vale: quien llegue después no se lleva lo guardado a otro sitio.
-        if self.almacen.is_some() {
+    /// Manda leer lo guardado; `avisar` lo lleva de vuelta al hilo de los
+    /// módems, que lo pasa a `estrenar`. El primer almacén vale: quien llegue
+    /// después no se lleva lo guardado a otro sitio.
+    pub fn abrir(&mut self, a: Archivos, avisar: impl FnOnce(Result<Guardado, String>) + Send + 'static) -> Result<(), String> {
+        if self.disco.is_some() {
             return Ok(());
         }
-        for d in ["/sistema", DIRECTORIO] {
-            match a.crear_directorio(d, 0o700) {
-                Err(e) if !e.es(ErrorArchivos::YaExiste) => return Err(format!("crear {}: {}", d, e)),
-                _ => {}
+        let disco = Aparte::lanzar("modem-disco", a).map_err(|e| format!("sin hilo para guardar: {} ({:?})", e.nombre(), e))?;
+        disco.hacer(move |a| avisar(leer_del_disco(a)));
+        self.disco = Some(disco);
+        Ok(())
+    }
+
+    /// Falta que llegue lo leído.
+    pub fn cargando(&self) -> bool {
+        self.disco.is_some() && self.llave.is_none()
+    }
+
+    /// Desde ahora escribe. Lo anotado antes de tener dónde queda por encima de
+    /// lo leído.
+    pub fn estrenar(&mut self, leido: Result<Guardado, String>) -> Result<(), String> {
+        let mut leido = match leido {
+            Ok(g) => g,
+            Err(t) => {
+                self.disco = None;
+                return Err(t);
             }
-        }
-        let llave = match a.leer_todo(LLAVE) {
-            Ok(mut b) => {
-                let l = <[u8; 32]>::try_from(&b[..]).map_err(|_| format!("{} no mide 32 bytes: no se toca", LLAVE));
-                borrar(&mut b);
-                l?
-            }
-            Err(e) if e.es(ErrorArchivos::NoExiste) => {
-                let l: [u8; 32] = azar().ok_or("el sistema no da azar: no se puede guardar")?;
-                a.escribir_archivo(LLAVE, &l, 0o600).map_err(|e| format!("escribir {}: {}", LLAVE, e))?;
-                l
-            }
-            Err(e) => return Err(format!("leer {}: {}", LLAVE, e)),
         };
-        let antes_modems = core::mem::take(&mut self.modems);
-        let antes_pines = core::mem::take(&mut self.pines);
-        match a.leer_todo(AJUSTES) {
-            Ok(b) => {
-                let claro = descifrar(&llave, &b).ok_or_else(|| format!("{} está dañado o no es de {}: no se toca", AJUSTES, LLAVE));
-                let leido = claro.and_then(|mut c| {
-                    let r = self.leer(&mut Lector(&c));
-                    borrar(&mut c);
-                    r.map_err(|_| format!("{} no se entiende: no se toca", AJUSTES))
-                });
-                if let Err(t) = leido {
-                    self.modems = antes_modems;
-                    self.pines = antes_pines;
-                    return Err(t);
-                }
-            }
-            Err(e) if e.es(ErrorArchivos::NoExiste) => {}
-            Err(e) => {
-                self.modems = antes_modems;
-                self.pines = antes_pines;
-                return Err(format!("leer {}: {}", AJUSTES, e));
-            }
-        }
-        self.almacen = Some((a, llave));
+        let antes_modems = core::mem::replace(&mut self.modems, core::mem::take(&mut leido.modems));
+        let antes_pines = core::mem::replace(&mut self.pines, core::mem::take(&mut leido.pines));
+        self.llave = leido.llave;
         let habia = !antes_modems.is_empty() || !antes_pines.is_empty();
         for m in antes_modems {
             self.poner(m);
@@ -148,6 +178,25 @@ impl Guardado {
             borrar(&mut pin);
         }
         if habia { self.escribir() } else { Ok(()) }
+    }
+
+    /// Hay algo mandado a escribir que aún no se ha contestado.
+    pub fn escribio(&self) -> bool {
+        self.escribio.get()
+    }
+
+    /// Llama a `f` cuando lo mandado a escribir esté en su sitio; enseguida si
+    /// no hay nada.
+    pub fn despues(&self, f: impl FnOnce() + Send + 'static) {
+        match &self.disco {
+            Some(d) if self.escribio.replace(false) => d.hacer(move |_| f()),
+            _ => f(),
+        }
+    }
+
+    /// Espera, con plazo, a que no quede nada por escribir.
+    pub fn terminar(&self, plazo_ms: u64) -> bool {
+        self.disco.as_ref().is_none_or(|d| d.esperar(plazo_ms))
     }
 
     fn leer(&mut self, l: &mut Lector<'_>) -> Result<(), nv::Error> {
@@ -161,9 +210,9 @@ impl Guardado {
         Ok(())
     }
 
-    /// Sin almacén no hace nada.
+    /// Sin almacén no hace nada. Vuelve sin esperar al disco.
     pub fn escribir(&self) -> Result<(), String> {
-        let Some((a, llave)) = &self.almacen else { return Ok(()) };
+        let (Some(disco), Some(llave)) = (&self.disco, &self.llave) else { return Ok(()) };
         // Con sitio de sobra desde el principio: al crecer quedarían copias de
         // claves sin borrar.
         let mut e = Escritor(Vec::with_capacity(64 * 1024));
@@ -189,10 +238,13 @@ impl Guardado {
         };
         let etiqueta = cripto::chacha::cifrar(llave, &nonce, MAGIA, &mut datos);
         let archivo = [&MAGIA[..], &nonce, &etiqueta[..], &datos].concat();
-        // Primero el nuevo entero y luego el cambio de nombre.
-        a.escribir_archivo(AJUSTES_NUEVO, &archivo, 0o600).map_err(|e| format!("escribir {}: {}", AJUSTES_NUEVO, e))?;
-        a.vaciar_todo().map_err(|e| format!("llevar {} al medio: {}", AJUSTES_NUEVO, e))?;
-        a.renombrar(AJUSTES_NUEVO, AJUSTES).map_err(|e| format!("poner {}: {}", AJUSTES, e))
+        disco.hacer(move |a| {
+            if let Err(t) = escribir_en_disco(a, &archivo) {
+                eprintln!("modem: no se guardó: {}", t);
+            }
+        });
+        self.escribio.set(true);
+        Ok(())
     }
 
     pub fn de(&self, modem: &str) -> Option<&Ajustes> {

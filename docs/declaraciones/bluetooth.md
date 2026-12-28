@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/bluetooth
 depende_de: [comun, biblioteca, administrador, controlador, catalogo, archivos, bluetooth-pila, cripto, puente-bluetooth, hid, red, sonido]
 decisiones: [D-011, D-021, D-029, D-033, D-061]
-errores: []
+errores: [E-430]
 zonas_protegidas:
   - ruta: usuario/bluetooth/src/servicio.rs#ALMACEN
     huella: ""
@@ -131,6 +131,10 @@ y sus archivos de firmware en `modulo!`. No toca el servicio.
 - Toda petición de un cliente se trata como dato no confiable.
 
 ## Lo que falta
+
+- Los vínculos y OBEX aún llaman a `archivos` en el hilo del servicio; con una carpeta de
+  red servida por el PAN pueden esperarse uno al otro ([E-430](../errores/E-430.md)). Con la
+  corrección: leer y escribir por `Aparte` ([archivos-cliente](archivos-cliente.md)).
 | Falta | Lo que contesta el código |
 |---|---|
 | Varios adaptadores a la vez | usa el primero |

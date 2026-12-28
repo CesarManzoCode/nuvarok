@@ -7,14 +7,15 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use archivos_cliente::Cliente as Archivos;
+use archivos_cliente::{Aparte, Cliente as Archivos};
 use biblioteca as nv;
 use comun::archivos::ErrorArchivos;
 use controlador::Fallo;
 use controlador::familias::entrada::{Ajuste, ControladorEntrada, InfoAparato};
-use nv::{Canal, Error, eprintln, hilo};
+use nv::interfaz::{modo_espera, senales};
+use nv::{Canal, Error, eprintln};
 
-use crate::servicio::Servicio;
+use crate::servicio::{CLAVE_LEIDO, Servicio};
 use crate::{ajuste, operacion};
 
 const CARPETA: &str = "/sistema/entrada";
@@ -23,6 +24,8 @@ const NUEVO: &str = "/sistema/entrada/ajustes.nuevo";
 /// Ajustes de aparatos que se guardan como mucho: el texto cabe en un mensaje.
 const MAX_GUARDADOS: usize = 256;
 const MAX_NOMBRE: usize = 64;
+/// Lo que se espera al disco antes de dormir.
+const PLAZO_DISCO_MS: u64 = 1_000;
 
 #[derive(Default)]
 pub struct Recuerdo {
@@ -30,8 +33,10 @@ pub struct Recuerdo {
     config: BTreeMap<String, String>,
     /// (aparato, operación, cuál) → valor.
     aparatos: BTreeMap<(String, u32, u32), u32>,
-    /// Por donde va el texto al hilo que lo escribe; `None` sin almacén.
-    escritor: Option<Canal>,
+    /// El hilo del disco; `None` sin almacén.
+    disco: Option<Aparte>,
+    /// Por donde llega lo guardado mientras se lee; hasta entonces no se escribe.
+    llegando: Option<Canal>,
 }
 
 impl Recuerdo {
@@ -67,11 +72,13 @@ impl Recuerdo {
     }
 
     fn escribir(&self) {
-        if let Some(c) = &self.escritor
-            && let Err(e) = c.escribir(self.texto().as_bytes())
-        {
-            eprintln!("entrada: no se pudo mandar a guardar los ajustes: {} ({:?})", e.nombre(), e);
-        }
+        let Some(disco) = self.disco.as_ref().filter(|_| self.llegando.is_none()) else { return };
+        let texto = self.texto();
+        disco.hacer(move |a| {
+            if let Err(t) = guardar(a, texto.as_bytes()) {
+                eprintln!("entrada: los ajustes no se guardaron: {}", t);
+            }
+        });
     }
 }
 
@@ -125,49 +132,65 @@ fn guardar(a: &Archivos, datos: &[u8]) -> Result<(), String> {
     a.renombrar(NUEVO, ARCHIVO).map_err(|e| format!("poner {}: {}", ARCHIVO, e))
 }
 
-/// El hilo que escribe: el disco puede tardar y el servicio no espera por él.
-fn escritor(a: Archivos, c: Canal) -> i64 {
-    loop {
-        let mut datos = match c.esperar_mensaje(nv::interfaz::PLAZO_INFINITO) {
-            Ok(m) => m.datos,
-            Err(Error::Interrumpido) => continue,
-            Err(_) => return 0,
-        };
-        // Solo vale lo último.
-        while let Ok(m) = c.leer() {
-            datos = m.datos;
-        }
-        if let Err(t) = guardar(&a, &datos) {
-            eprintln!("entrada: los ajustes no se guardaron: {}", t);
-        }
-    }
+/// Lee en el hilo del disco y contesta `[1]` y el texto, o `[0]` y el fallo.
+fn leer(a: &Archivos) -> Vec<u8> {
+    let (bien, datos) = match a.leer_todo(ARCHIVO) {
+        Ok(b) => (1, b),
+        Err(e) if e.es(ErrorArchivos::NoExiste) => (1, Vec::new()),
+        Err(e) => (0, format!("{}", e).into_bytes()),
+    };
+    let mut m = Vec::from([bien]);
+    m.extend(datos);
+    m
 }
 
 impl Servicio {
-    /// Toma la conexión con `archivos`, lee lo guardado y lo aplica. Solo la
-    /// primera vez: después nadie puede cambiar dónde se guarda.
+    /// Toma la conexión con `archivos` y manda leer lo guardado, sin esperar:
+    /// `archivos` puede estar esperando a otro. Solo la primera vez: después
+    /// nadie puede cambiar dónde se guarda.
     pub fn usar_almacen(&mut self, archivos: Canal) -> Result<(), (Error, String)> {
-        if self.recuerdo.escritor.is_some() {
+        if self.recuerdo.disco.is_some() {
             return Err((Error::YaExiste, String::from("los ajustes ya tienen dónde guardarse")));
         }
-        let a = Archivos::nuevo(archivos);
-        let texto = match a.leer_todo(ARCHIVO) {
-            Ok(b) => String::from_utf8_lossy(&b).into_owned(),
-            Err(e) if e.es(ErrorArchivos::NoExiste) => String::new(),
-            Err(e) => {
-                let t = format!("los ajustes guardados no se pudieron leer y no se tocan: {}", e);
-                self.fallo(t.clone());
-                return Err((Error::NoSoportado, t));
+        let seco = |que: &'static str| move |e: Error| (e, String::from(que));
+        let (nuestro, suyo) = Canal::crear().map_err(seco("sin canal para leer"))?;
+        self.puerto
+            .observar(&nuestro, CLAVE_LEIDO, senales::LEGIBLE | senales::PAR_CERRADO, modo_espera::NIVEL)
+            .map_err(seco("sin esperar lo leído"))?;
+        let disco = Aparte::lanzar("entrada-ajustes", Archivos::nuevo(archivos)).map_err(seco("sin hilo para guardar"))?;
+        disco.hacer(move |a| {
+            if let Err(e) = suyo.escribir(&leer(a)) {
+                eprintln!("entrada: no llegó lo leído: {} ({:?})", e.nombre(), e);
             }
+        });
+        self.recuerdo.disco = Some(disco);
+        self.recuerdo.llegando = Some(nuestro);
+        Ok(())
+    }
+
+    /// Llegó lo guardado: lo fijado antes de leer vale más.
+    pub fn atender_leido(&mut self) {
+        let m = match self.recuerdo.llegando.as_ref().map(Canal::leer) {
+            Some(Err(Error::DebeEsperar)) => return,
+            m => m,
         };
+        let _ = self.puerto.cancelar_espera(CLAVE_LEIDO);
+        self.recuerdo.llegando = None;
+        let Some(Ok(m)) = m else {
+            self.recuerdo.disco = None;
+            return self.fallo(String::from("se perdió la lectura de los ajustes guardados"));
+        };
+        let Some((&1, datos)) = m.datos.split_first() else {
+            self.recuerdo.disco = None;
+            let t = String::from_utf8_lossy(m.datos.get(1..).unwrap_or_default()).into_owned();
+            return self.fallo(format!("los ajustes guardados no se pudieron leer y no se tocan: {}", t));
+        };
+        let texto = String::from_utf8_lossy(datos);
         let fijado_antes = !self.recuerdo.config.is_empty() || !self.recuerdo.aparatos.is_empty();
         let malas = self.recuerdo.juntar(&texto);
         if malas != 0 {
             self.fallo(format!("{} líneas de {} no se entienden", malas, ARCHIVO));
         }
-        let (nuestro, suyo) = Canal::crear().map_err(|e| (e, String::from("sin canal para guardar")))?;
-        hilo::lanzar("entrada-ajustes", move || escritor(a, suyo)).map_err(|e| (e, String::from("sin hilo para guardar")))?;
-        self.recuerdo.escritor = Some(nuestro);
         let lineas: Vec<String> = self.recuerdo.config.iter().map(|(c, v)| format!("{}={}", c, v)).collect();
         for l in lineas {
             if let Err(t) = self.config.fijar(&l) {
@@ -179,7 +202,15 @@ impl Servicio {
         if fijado_antes {
             self.recuerdo.escribir();
         }
-        Ok(())
+    }
+
+    /// Antes de dormir: que no quede nada por escribir.
+    pub fn terminar_de_guardar(&mut self) {
+        if let Some(d) = &self.recuerdo.disco
+            && !d.esperar(PLAZO_DISCO_MS)
+        {
+            self.fallo(String::from("quedan ajustes por guardar"));
+        }
     }
 
     /// Anota un ajuste del servicio que ya se aceptó.

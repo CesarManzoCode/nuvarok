@@ -8,7 +8,7 @@ use controlador::gestor::Clave;
 use nv::interfaz::{Paquete, paquete};
 use nv::{Canal, Error, eprintln};
 
-use crate::servicio::{CLAVE_ENERGIA, CLAVE_SALIDA, CLAVE_USB, Servicio};
+use crate::servicio::{CLAVE_ENERGIA, CLAVE_LEIDO, CLAVE_SALIDA, CLAVE_USB, Servicio};
 
 /// Corre el servicio en el hilo que lo llama: atiende a sus clientes por
 /// `canal`, toma de `aparatos` (una conexión con el administrador) cada aparato
@@ -34,6 +34,7 @@ fn despachar(s: &mut Servicio, p: &Paquete) {
         Clave::Ajena => match p.clave {
             CLAVE_ENERGIA if p.tipo == paquete::SENAL => s.atender_energia(),
             CLAVE_USB => s.atender_usb(),
+            CLAVE_LEIDO => s.atender_leido(),
             // Solo despierta: los buzones se vacían antes de dormir.
             CLAVE_SALIDA => {}
             clave => s.atender_conexion(clave),

@@ -3911,7 +3911,7 @@ name = "wifi"
 version = "0.1.0"
 dependencies = [
  "administrador",
- "archivos",
+ "archivos-cliente",
  "biblioteca",
  "comun",
  "controlador",

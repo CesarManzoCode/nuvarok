@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/usb4
 depende_de: [biblioteca, controlador, cripto, red, aparatos, acpi]
 decisiones: [D-011, D-017, D-021, D-029, D-031, D-035]
-errores: []
+errores: [E-430]
 zonas_protegidas:
   - ruta: usuario/usb4/src/seguridad.rs#decidir
     huella: ""
@@ -66,7 +66,8 @@ los conecta. Lo arma el hilo de la familia con la conexión con `archivos` que [
 [buses](buses.md) (`ALMACEN` `thunderbolt`, solo conexiones sin límite ni marca):
 `/sistema/thunderbolt/autorizaciones`, `0o600`, por identificador de aparato. Al
 llegar se junta con lo decidido antes, que vale más; se quita PCIe a lo conectado
-que estaba negado y se vuelve a mirar lo que esperaba permiso. Si no se puede
+que estaba negado y se vuelve a mirar lo que esperaba permiso. Las órdenes esperan a lo
+leído, lo decidido se contesta ya guardado y antes de dormir se espera 1 s a lo pendiente. Si no se puede
 leer, no se pisa. `olvidar ID` lo borra.
 
 ## Se toca libremente

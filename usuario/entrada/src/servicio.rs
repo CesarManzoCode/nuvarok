@@ -39,6 +39,8 @@ static MODULOS: Modulos = Modulos::nuevos();
 pub const CLAVE_ENERGIA: u64 = 0;
 pub const CLAVE_USB: u64 = 1;
 pub const CLAVE_SALIDA: u64 = 2;
+/// Lo guardado, cuando termina de leerse.
+pub const CLAVE_LEIDO: u64 = 3;
 /// Las conexiones con clientes, desde aquí.
 const PRIMERA_CONEXION: u64 = 16;
 /// Las del gestor, por encima de todas.
@@ -684,6 +686,7 @@ impl Servicio {
             for i in 0..self.aparatos.len() {
                 self.soltar_todo(i);
             }
+            self.terminar_de_guardar();
             if let Some(o) = &self.energia {
                 o.confirmar();
             }

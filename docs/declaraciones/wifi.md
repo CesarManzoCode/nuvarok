@@ -3,9 +3,9 @@ id: wifi
 tipo: declaracion
 capa: pieza
 codigo: usuario/wifi, usuario/controlador/src/familias/wifi.rs
-depende_de: [comun, biblioteca, administrador, archivos, controlador, cripto, entorno, paquetes, red, wifi-80211, wifi-seguridad]
+depende_de: [comun, biblioteca, administrador, archivos-cliente, controlador, cripto, entorno, paquetes, red, wifi-80211, wifi-seguridad]
 decisiones: [D-011, D-017, D-021, D-029, D-031, D-035, D-041, D-061]
-errores: [E-314, E-415, E-421]
+errores: [E-314, E-415, E-421, E-430]
 zonas_protegidas:
   - ruta: usuario/wifi/src/conexion.rs
     huella: ""
@@ -75,6 +75,11 @@ compilar ni probar en la máquina real**. Módulos:
 Corre dentro del [anfitrion](anfitrion.md) si la tarjeta comparte grupo de aislamiento con
 otro manejador. [sistema](sistema.md) recibe una conexión (`recibe::WIFI`) y le da el
 almacén cuando el disco está montado.
+El disco lo toca el hilo `wifi-disco`, no el del servicio (2026-12-28, escrito, sin compilar
+ni probar; [E-430](../errores/E-430.md)): una carpeta de red puede llegar por esta tarjeta.
+Lo leído se aplica al llegar, sobre lo cambiado mientras tanto, que vale más; lo que un
+programa manda a guardar se contesta cuando está en el disco (un fallo al escribir sale en
+la consola) y antes de dormir se espera 1 s a lo pendiente.
 
 ### Cómo se usa desde el escritorio, la consola o la configuración
 - **Consola**: orden `wifi` ([interprete](interprete.md)).

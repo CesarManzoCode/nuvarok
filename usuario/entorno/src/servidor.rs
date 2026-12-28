@@ -1,6 +1,7 @@
 //! El lado del servicio: un puerto, sus conexiones y un solo hilo que atiende
 //! una petición entera antes de la siguiente.
 
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -67,11 +68,17 @@ pub struct Servidor {
     siguiente: u64,
     /// Con `true`, `atender` termina al acabar la vuelta.
     pub terminar: bool,
+    /// Lo deja `Atender::peticion` para que su contestación salga más tarde:
+    /// recibe el envío y lo llama cuando toque, desde el hilo que sea. No vale
+    /// para una contestación con manijas.
+    pub aplazar: Option<Aplazar>,
 }
+
+pub type Aplazar = Box<dyn FnOnce(Box<dyn FnOnce() + Send>)>;
 
 impl Servidor {
     pub fn nuevo(nombre: &'static str) -> Result<Servidor, Error> {
-        Ok(Servidor { nombre, puerto: Puerto::crear()?, conexiones: Vec::new(), siguiente: BASE_CONEXION, terminar: false })
+        Ok(Servidor { nombre, puerto: Puerto::crear()?, conexiones: Vec::new(), siguiente: BASE_CONEXION, terminar: false, aplazar: None })
     }
 
     /// Atiende `canal` como una conexión más y devuelve su número.
@@ -154,8 +161,27 @@ impl Servidor {
             };
             // Puede haber traído una clave: no se queda en la memoria del servicio.
             borrar(&mut p.datos);
+            let aplazar = self.aplazar.take();
             let Some(canal) = self.canal(clave) else { return };
             let mut bytes = Vec::new();
+            if let Some(aplazar) = aplazar
+                && hecho.as_ref().map_or(true, |c| c.manijas.is_empty())
+                && let Ok(copia) = canal.duplicar_igual()
+            {
+                let (copia, id) = (Canal::desde_manija(copia), p.id);
+                let bytes = match hecho {
+                    Ok(c) => [&0i32.to_le_bytes()[..], &c.cuerpo.0].concat(),
+                    Err(f) => {
+                        let texto = if f.texto.is_empty() { String::from(f.error.nombre()) } else { f.texto };
+                        [&(-(f.error as i64) as i32).to_le_bytes()[..], texto.as_bytes()].concat()
+                    }
+                };
+                // Si ya cerró, la próxima lectura lo dice.
+                aplazar(Box::new(move || {
+                    let _ = copia.responder(id, &bytes);
+                }));
+                continue;
+            }
             let enviado = match hecho {
                 Ok(c) => {
                     bytes.extend_from_slice(&0i32.to_le_bytes());

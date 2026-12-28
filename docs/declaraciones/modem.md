@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/modem
 depende_de: [controlador, biblioteca, buses, red]
 decisiones: [D-011, D-017, D-029, D-031, D-035]
-errores: [E-314, E-420]
+errores: [E-314, E-420, E-430]
 zonas_protegidas:
   - ruta: usuario/modem/src/fcc.rs
     huella: ""
@@ -68,6 +68,12 @@ que [buses](buses.md) aloja (`usuario/buses/src/modem`), el trait de sus control
   no puede hablar con el resto de la SIM.
 - El desbloqueo FCC se elige por el fabricante y producto del módem y, donde el
   procedimiento lo pide, por el dato del fabricante del equipo en el SMBIOS.
+
+El disco de lo recordado lo toca el hilo `modem-disco` (2026-12-28, escrito, sin compilar
+ni probar; [E-430](../errores/E-430.md)): `archivos` puede estar esperando datos de un
+módem. Las órdenes y los programas esperan a que llegue lo leído, sin detener a los
+módems; lo que mandan a guardar se contesta cuando está en el disco (un fallo al escribir
+sale en la consola), y antes de dormir se espera 1 s a lo pendiente.
 
 ## Se toca libremente
 Mensajes, textos y órdenes nuevas que solo lean.

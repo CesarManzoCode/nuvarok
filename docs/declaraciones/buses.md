@@ -5,7 +5,7 @@ capa: pieza
 codigo: usuario/buses
 depende_de: [comun, biblioteca, administrador, controlador, catalogo, anfitrion, aparatos, usbc, wmi, modem, comun-periferico, archivos-cliente]
 decisiones: [D-011, D-012, D-017, D-021, D-029, D-031, D-035, D-061]
-errores: [E-045, E-314, E-420]
+errores: [E-045, E-314, E-420, E-430]
 zonas_protegidas:
   - ruta: usuario/buses/src/concesion.rs#puertos
     huella: ""
@@ -129,6 +129,11 @@ protocolo (hoy `plataforma`).
   `limitada` solo vale para la familia que lo sabe hacer (`conectar_con`: hoy `modem`); las
   demás contestan `NoSoportado`.
 - Las llaves FIDO avisan sus KEEPALIVE; `cancelar` va por otra conexión.
+- Ni `periferico` ni Thunderbolt ni los módems esperan al disco en su hilo (2026-12-28,
+  escrito, sin compilar ni probar; [archivos-cliente](archivos-cliente.md),
+  [E-430](../errores/E-430.md)). Hasta que llega lo leído, abrir, listar, negar y permitir
+  esperan sin detener a las demás familias. `negar` y `permitir` se contestan cuando lo
+  negado está en el disco. Antes de dormir se espera 1 s a lo pendiente.
 - Thunderbolt recibe su almacén igual (`ALMACEN` con el nombre `thunderbolt`, 2026-12-28,
   escrito, sin compilar ni probar): [usb4](usb4.md).
 
