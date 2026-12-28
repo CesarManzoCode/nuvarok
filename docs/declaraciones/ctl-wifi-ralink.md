@@ -13,7 +13,7 @@ zonas_protegidas: []
 
 ## Qué hace y qué promete
 La familia RT2800 de Ralink: PCI y PCIe (RT2760 a RT2890, RT3060 a RT3092,
-RT3290, RT3390, RT5390, RT5392, RT5592) y USB (RT2870, RT3070, RT3370, RT3572,
+RT3290, RT3390, RT3593 de tres cadenas, RT5390, RT5392, RT5592) y USB (RT2870, RT3070, RT3370, RT3572,
 RT5370, RT5372, RT5572). Firmware, EEPROM y eFuse, sintonía de cada radio,
 2,4 y 5 GHz hasta 40 MHz, estación, punto de acceso y monitor, claves WEP,
 TKIP y CCMP, agregación, búsqueda, región, reinicio, suspender y reanudar,
@@ -46,7 +46,9 @@ Ni compilado ni probado en hardware.
 - Balizas de más de 232 bytes en RT2561, RT2661 y RT2573: contestan error.
 - En RT2570 y RT2573, «acusada» en un envío marcado solo dice que se entregó al
   chip.
-- RT3593, RT3883, RT3352, RT5350 y RT6352, y las radios que solo usan.
+- RT3573 (USB), RT3883, RT3352, RT5350 y RT6352, y las radios que solo usan.
+- En el RT3593: compensación de potencia por temperatura, conformación de haz y
+  tasas de respaldo de la tercera cadena (MCS 16 a 23).
 - Interruptor físico de la radio (GPIO 2), luces de banda del RT3572.
 - A-MSDU, cuenta de reintentos del chip, ajustes de convivencia con Bluetooth,
   ahorro de energía con el punto.

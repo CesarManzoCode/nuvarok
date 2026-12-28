@@ -1,5 +1,6 @@
 //! La configuración de fábrica: 256 palabras de 16 bits, en eFuse o en una
 //! EEPROM aparte (93Cx6 por las patas del chip en PCI, por el aparato en USB).
+//! Los chips de tres cadenas (RT3593) la ordenan de otra forma.
 
 use controlador::{Fallo, espera};
 use mediatek_wifi::registros::{campo, en, hubo};
@@ -14,25 +15,58 @@ const CHIP_ID: usize = 0x00;
 const MAC: usize = 0x02;
 const NIC_CONF0: usize = 0x1a;
 const NIC_CONF1: usize = 0x1b;
-const FRECUENCIA: usize = 0x1d;
-const LED_AG: usize = 0x1e;
-const LED_ACT: usize = 0x1f;
-const LED_POLARIDAD: usize = 0x20;
-const LNA: usize = 0x22;
-const RSSI_BG: usize = 0x23;
-const RSSI_BG2: usize = 0x24;
-const RSSI_A: usize = 0x25;
-const RSSI_A2: usize = 0x26;
-const EIRP: usize = 0x27;
 pub const DELTA_POTENCIA: usize = 0x28;
-const POTENCIA_BG1: usize = 0x29;
-const POTENCIA_BG2: usize = 0x30;
 const TSSI_BG1: usize = 0x37;
-const POTENCIA_A1: usize = 0x3c;
-const POTENCIA_A2: usize = 0x53;
 const TSSI_A1: usize = 0x6a;
-pub const POTENCIA_POR_TASA: usize = 0x6f;
 pub const BBP_DE_FABRICA: usize = 0x78;
+
+/// Dónde está cada cosa: cambia entre los de una y dos cadenas y los de tres.
+struct Mapa {
+    frecuencia: usize,
+    leds: usize,
+    lna: usize,
+    rssi_bg: usize,
+    rssi_bg2: usize,
+    rssi_a: usize,
+    rssi_a2: usize,
+    eirp: usize,
+    potencia_bg: [usize; 2],
+    potencia_a: [usize; 2],
+    potencia_por_tasa: usize,
+}
+
+const MAPA: Mapa = Mapa {
+    frecuencia: 0x1d,
+    leds: 0x1e,
+    lna: 0x22,
+    rssi_bg: 0x23,
+    rssi_bg2: 0x24,
+    rssi_a: 0x25,
+    rssi_a2: 0x26,
+    eirp: 0x27,
+    potencia_bg: [0x29, 0x30],
+    potencia_a: [0x3c, 0x53],
+    potencia_por_tasa: 0x6f,
+};
+
+const MAPA_TRES: Mapa = Mapa {
+    frecuencia: 0x22,
+    leds: 0x23,
+    lna: 0x26,
+    rssi_bg: 0x28,
+    rssi_bg2: 0x29,
+    rssi_a: 0x2a,
+    rssi_a2: 0x2b,
+    eirp: 0x20,
+    potencia_bg: [0x30, 0x37],
+    potencia_a: [0x4b, 0x65],
+    potencia_por_tasa: 0xa0,
+};
+
+/// Lo propio del mapa de tres cadenas: la tercera potencia y los LNA altos.
+const TERCERA_BG: usize = 0x3e;
+const TERCERA_A: usize = 0x7f;
+const LNA_ALTOS: usize = 0x27;
 
 /// Canales de 5 GHz en el orden en que la EEPROM da su potencia.
 pub const CANALES_5G: [u16; 35] = [
@@ -41,6 +75,8 @@ pub const CANALES_5G: [u16; 35] = [
 
 pub struct Eeprom {
     p: [u16; PALABRAS],
+    /// Está ordenada como la de los chips de tres cadenas.
+    tres: bool,
 }
 
 /// Lee la memoria de un 93Cx6 moviendo sus patas por `E2PROM_CSR`.
@@ -85,7 +121,7 @@ impl Patas<'_> {
 
 impl Eeprom {
     /// Lee la memoria de fábrica por donde la tenga el chip.
-    pub fn leer(m: &mut dyn Medio, es_3290: bool) -> Result<Eeprom, Fallo> {
+    pub fn leer(m: &mut dyn Medio, es_3290: bool, tres: bool) -> Result<Eeprom, Fallo> {
         let mut p = [0xffffu16; PALABRAS];
         let control = if es_3290 { r::EFUSE_CTRL_3290 } else { r::EFUSE_CTRL };
         if m.leer(control) & r::EFUSE_CTRL_PRESENT != 0 {
@@ -121,7 +157,16 @@ impl Eeprom {
         if p.iter().all(|&v| v == 0 || v == 0xffff) {
             return Err(Fallo::protocolo("la memoria de fábrica del adaptador está vacía"));
         }
-        Ok(Eeprom { p })
+        Ok(Eeprom { p, tres })
+    }
+
+    fn mapa(&self) -> &'static Mapa {
+        if self.tres { &MAPA_TRES } else { &MAPA }
+    }
+
+    /// La primera palabra de la tabla de potencia por tasa.
+    pub fn potencia_por_tasa(&self) -> usize {
+        self.mapa().potencia_por_tasa
     }
 
     pub fn palabra(&self, i: usize) -> u16 {
@@ -188,7 +233,7 @@ impl Eeprom {
 
     /// El ajuste de frecuencia del cristal.
     pub fn frecuencia(&self) -> u8 {
-        match self.byte(FRECUENCIA, 0) {
+        match self.byte(self.mapa().frecuencia, 0) {
             0xff => 0,
             v => v,
         }
@@ -196,28 +241,37 @@ impl Eeprom {
 
     /// Las tres palabras de los LED para el MCU.
     pub fn leds(&self) -> (u16, u16, u16) {
-        if self.byte(FRECUENCIA, 1) == 0xff {
+        let m = self.mapa();
+        if self.byte(m.frecuencia, 1) == 0xff {
             (0x5555, 0x2221, 0xa9f8)
         } else {
-            (self.palabra(LED_AG), self.palabra(LED_ACT), self.palabra(LED_POLARIDAD))
+            (self.palabra(m.leds), self.palabra(m.leds + 1), self.palabra(m.leds + 2))
         }
     }
 
     /// La ganancia del LNA para el canal `numero`.
     pub fn lna(&self, numero: u16) -> u8 {
-        let a0 = self.byte(LNA, 1);
+        let m = self.mapa();
+        let a0 = self.byte(m.lna, 1);
         let o_a0 = |v: u8| if v == 0 || v == 0xff { a0 } else { v };
+        // Los dos de arriba van aparte según el mapa.
+        let (a1, a2) = if self.tres {
+            (self.byte(LNA_ALTOS, 0), self.byte(LNA_ALTOS, 1))
+        } else {
+            (self.byte(m.rssi_bg2, 1), self.byte(m.rssi_a2, 1))
+        };
         match numero {
-            0..=14 => self.byte(LNA, 0),
+            0..=14 => self.byte(m.lna, 0),
             15..=64 => a0,
-            65..=128 => o_a0(self.byte(RSSI_BG2, 1)),
-            _ => o_a0(self.byte(RSSI_A2, 1)),
+            65..=128 => o_a0(a1),
+            _ => o_a0(a2),
         }
     }
 
     /// La corrección del medidor de señal de cada cadena.
     pub fn correccion_rssi(&self, es_5g: bool) -> [i8; 3] {
-        let (a, b) = if es_5g { (RSSI_A, RSSI_A2) } else { (RSSI_BG, RSSI_BG2) };
+        let m = self.mapa();
+        let (a, b) = if es_5g { (m.rssi_a, m.rssi_a2) } else { (m.rssi_bg, m.rssi_bg2) };
         [self.byte(a, 0), self.byte(a, 1), self.byte(b, 0)].map(|v| {
             let v = v as i8;
             if v.unsigned_abs() > 10 { 0 } else { v }
@@ -226,25 +280,49 @@ impl Eeprom {
 
     /// La ganancia del mezclador de envío.
     pub fn mezclador(&self, es_5g: bool) -> u8 {
-        let v = self.palabra(if es_5g { RSSI_A2 } else { RSSI_BG2 });
+        let v = self.palabra(if es_5g { self.mapa().rssi_a2 } else { self.mapa().rssi_bg2 });
         if v & 0xff == 0xff { 0 } else { (v & 7) as u8 }
     }
 
-    /// Las potencias de fábrica de las dos cadenas para el canal.
-    pub fn potencia(&self, numero: u16) -> (i8, i8) {
-        let (b1, b2, i) = if numero <= 14 {
-            (POTENCIA_BG1, POTENCIA_BG2, usize::from(numero.saturating_sub(1)))
+    /// El lugar del canal en las tablas de potencia.
+    fn lugar_de_potencia(numero: u16) -> usize {
+        if numero <= 14 {
+            usize::from(numero.saturating_sub(1))
         } else {
-            (POTENCIA_A1, POTENCIA_A2, CANALES_5G.iter().position(|&c| c == numero).unwrap_or(0))
-        };
-        let (min, max) = if numero <= 14 { (0, 31) } else { (-7, 15) };
-        ((self.byte(b1, i) as i8).clamp(min, max), (self.byte(b2, i) as i8).clamp(min, max))
+            CANALES_5G.iter().position(|&c| c == numero).unwrap_or(0)
+        }
+    }
+
+    /// Un valor de las tablas de potencia: en los de tres cadenas solo cuentan
+    /// los cinco bits bajos.
+    fn potencia_en(&self, base: usize, numero: u16) -> i8 {
+        let v = self.byte(base, Self::lugar_de_potencia(numero));
+        if self.tres {
+            (v & 0x1f) as i8
+        } else if numero <= 14 {
+            (v as i8).clamp(0, 31)
+        } else {
+            (v as i8).clamp(-7, 15)
+        }
+    }
+
+    /// Las potencias de fábrica de las dos primeras cadenas para el canal.
+    pub fn potencia(&self, numero: u16) -> (i8, i8) {
+        let m = self.mapa();
+        let [a, b] = if numero <= 14 { m.potencia_bg } else { m.potencia_a };
+        (self.potencia_en(a, numero), self.potencia_en(b, numero))
+    }
+
+    /// La de la tercera cadena (solo el mapa de tres).
+    pub fn potencia_tercera(&self, numero: u16) -> i8 {
+        self.potencia_en(if numero <= 14 { TERCERA_BG } else { TERCERA_A }, numero)
     }
 
     /// El máximo radiado de fábrica, si la EEPROM declara uno.
     pub fn eirp(&self, es_5g: bool) -> Option<u8> {
-        let v = self.byte(EIRP, usize::from(es_5g));
-        (self.byte(EIRP, 0) < 0x50).then_some(v)
+        let base = self.mapa().eirp;
+        let v = self.byte(base, usize::from(es_5g));
+        (self.byte(base, 0) < 0x50).then_some(v)
     }
 
     /// Las fronteras del medidor de temperatura (-4..+4) y su paso.

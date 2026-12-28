@@ -17,7 +17,7 @@ use mediatek_wifi::tablas::escribir_bytes;
 use mediatek_wifi::trama::es_grupo;
 use mediatek_wifi::{aire, tasas};
 
-use crate::chip::{Chip, RF2020, RT2860, RT2872, RT5592};
+use crate::chip::{Chip, RF2020, RT2860, RT2872, RT3593, RT5592};
 use crate::mac;
 use crate::radio::{POTENCIA_MAXIMA, Sintonia};
 use crate::regs as r;
@@ -153,7 +153,11 @@ impl Ralink {
 
     /// Largos del TXWI y del RXWI.
     pub fn descriptores(&self) -> (usize, usize) {
-        if self.chip.rt == RT5592 { (20, 24) } else { (16, 16) }
+        match self.chip.rt {
+            RT5592 => (20, 24),
+            RT3593 => (16, 20),
+            _ => (16, 16),
+        }
     }
 
     /// Firmware, MAC, BBP y radio: ya se puede recibir y enviar.

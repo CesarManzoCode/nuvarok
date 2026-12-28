@@ -22,6 +22,7 @@ pub const RT3090: u16 = 0x3090;
 pub const RT3290: u16 = 0x3290;
 pub const RT3390: u16 = 0x3390;
 pub const RT3572: u16 = 0x3572;
+pub const RT3593: u16 = 0x3593;
 pub const RT5390: u16 = 0x5390;
 pub const RT5392: u16 = 0x5392;
 pub const RT5592: u16 = 0x5592;
@@ -36,6 +37,7 @@ pub const RF2020: u16 = 0x6;
 pub const RF3021: u16 = 0x7;
 pub const RF3022: u16 = 0x8;
 pub const RF3052: u16 = 0x9;
+pub const RF3053: u16 = 0xd;
 pub const RF3320: u16 = 0xb;
 pub const RF5592: u16 = 0xf;
 pub const RF3070: u16 = 0x3070;
@@ -116,10 +118,10 @@ impl Chip {
         let csr0 = if pci_3290 { r::MAC_CSR0_3290 } else { r::MAC_CSR0 };
         let v = esperar_registros(&mut *m, csr0)?;
         let (rt, rev) = ((v >> 16) as u16, v as u16);
-        if !matches!(rt, RT2860 | RT2872 | RT3070 | RT3071 | RT3090 | RT3290 | RT3390 | RT3572 | RT5390 | RT5392 | RT5592) {
+        if !matches!(rt, RT2860 | RT2872 | RT3070 | RT3071 | RT3090 | RT3290 | RT3390 | RT3572 | RT3593 | RT5390 | RT5392 | RT5592) {
             return Err(Fallo::no_soportado(&format!("el chip Ralink {:04x} revisión {:04x}", rt, rev)));
         }
-        let ee = Eeprom::leer(&mut *m, rt == RT3290)?;
+        let ee = Eeprom::leer(&mut *m, rt == RT3290, rt == RT3593)?;
         let (rx, tx, tipo) = ee.antenas();
         let rf = match rt {
             RT3290 | RT5390 | RT5392 => ee.identificador(),
@@ -128,7 +130,7 @@ impl Chip {
         };
         if !matches!(
             rf,
-            RF2820 | RF2850 | RF2720 | RF2750 | RF3020 | RF2020 | RF3021 | RF3022 | RF3052 | RF3320 | RF3070 | RF3290 | RF5360 | RF5362 | RF5370 | RF5372 | RF5390 | RF5392 | RF5592
+            RF2820 | RF2850 | RF2720 | RF2750 | RF3020 | RF2020 | RF3021 | RF3022 | RF3052 | RF3053 | RF3320 | RF3070 | RF3290 | RF5360 | RF5362 | RF5370 | RF5372 | RF5390 | RF5392 | RF5592
         ) {
             return Err(Fallo::no_soportado(&format!("la radio Ralink {:#06x} (chip {:04x})", rf, rt)));
         }
@@ -142,7 +144,7 @@ impl Chip {
 
     /// Las radios que además alcanzan 5 GHz.
     pub fn dos_bandas(&self) -> bool {
-        matches!(self.rf, RF2850 | RF2750 | RF3052 | RF5592)
+        matches!(self.rf, RF2850 | RF2750 | RF3052 | RF3053 | RF5592)
     }
 
     fn despertar_wlan_3290(&mut self) -> Result<(), Fallo> {
@@ -174,7 +176,7 @@ impl Chip {
     }
 
     fn reloj_pcie_forzado(&mut self) {
-        if matches!(self.rt, RT3090 | RT3390 | RT3572 | RT3290 | RT5390 | RT5392 | RT5592) && self.m.es_pcie() {
+        if matches!(self.rt, RT3090 | RT3390 | RT3572 | RT3593 | RT3290 | RT5390 | RT5392 | RT5592) && self.m.es_pcie() {
             self.m.poner(r::AUX_CTRL, r::AUX_CTRL_FORCE_PCIE_CLK | r::AUX_CTRL_WAKE_PCIE_EN);
         }
     }
@@ -265,6 +267,7 @@ impl Chip {
             RT3070 if rev < 0x0201 => (0x400, Some(0), Some(0x2c)),
             RT3070 => (0x400, Some(0x80606), Some(0)),
             RT3572 => (0x400, Some(0x80606), None),
+            RT3593 => (0x402, Some(0), Some(if rev >= 0x0211 { 0 } else if dac { 0x1f } else { 0x0f })),
             RT5390 | RT5392 => (0x404, Some(0x80606), Some(0)),
             RT5592 => (0x404, Some(0), Some(0)),
             _ => (0, Some(0x80606), None),
@@ -414,6 +417,15 @@ impl Chip {
                 bbp_tabla(m, t::BBP_30XX);
                 bbp_escribir(m, 103, 0xc0);
                 self.apagar_dac_adc();
+            }
+            RT3593 => {
+                bbp_tabla(m, t::BBP_TEMPRANO);
+                bbp_tabla(m, &[(79, 0x13), (80, 0x05), (81, 0x33), (137, 0x0f), (84, 0x19)]);
+                if rev >= 0x0211 {
+                    bbp_escribir(m, 103, 0xc0);
+                }
+                // Tampoco toma los ajustes de BBP de la EEPROM.
+                return;
             }
             RT3290 => {
                 bbp_cambiar(m, 4, 0, 0x40);
@@ -566,6 +578,38 @@ impl Chip {
         }
     }
 
+    /// El arranque de la radio de tres cadenas (RF3053).
+    fn iniciar_radio_3593(&mut self) {
+        let rx = self.rx;
+        let m = &mut *self.m;
+        // GPIO 4 y 7 pasan a gobernar los amplificadores de recepción.
+        m.quitar(r::GPIO_SWITCH, 0x10 | 0x80);
+        rf_tabla(m, t::RF_3593);
+        rf_cambiar(m, 2, 0, 0x80);
+        self.ajustar_frecuencia();
+        let m = &mut *self.m;
+        rf_cambiar(m, 18, 0, 0x40);
+        m.cambiar(r::LDO_CFG0, 0x1f00_0000, 1 << 24 | 3 << 26);
+        espera::pausa_ms(1);
+        m.cambiar(r::LDO_CFG0, 0x1c00_0000, 0);
+        // El filtro de recepción no se mide: valores fijos para 20 y 40 MHz.
+        self.filtro = [0x1f, 0x2f];
+        let m = &mut *self.m;
+        self.bbp25_26 = [bbp_leer(m, 25), bbp_leer(m, 26)];
+        m.poner(r::OPT_14_CSR, 1);
+        // Modo normal.
+        rf_cambiar(m, 50, 0x10, 0);
+        rf_cambiar(m, 51, 0x1c, 0);
+        rf_cambiar(m, 38, 0x20, 0);
+        rf_cambiar(m, 39, 0x80, 0);
+        rf_cambiar(m, 1, 0, 0x03);
+        rf_cambiar(m, 30, 0x18, 0x10);
+        // Lo del BBP que va después de la radio.
+        bbp_cambiar(m, 105, 0x04, if rx == 1 { 0 } else { 0x04 });
+        bbp_cambiar(m, 4, 0, 0x40);
+        bbp_tabla(m, t::BBP_3593_DESPUES);
+    }
+
     fn modo_normal_5xxx(&mut self) {
         let (rx, tx) = (self.rx, self.tx);
         let m = &mut *self.m;
@@ -615,6 +659,7 @@ impl Chip {
                 self.m.poner(r::OPT_14_CSR, 1);
                 self.modo_normal_3xxx();
             }
+            RT3593 => self.iniciar_radio_3593(),
             RT3290 => {
                 self.calibrar_radio(2);
                 let m = &mut *self.m;
