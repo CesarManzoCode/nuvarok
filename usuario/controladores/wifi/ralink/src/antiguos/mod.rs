@@ -125,6 +125,50 @@ pub trait Circuito: Send {
     }
 }
 
+/// Los chips por USB de estas familias no dicen si una trama llegó, así que el
+/// servicio no tiene con qué bajar la tasa. Lo hace el equipo con la señal de lo
+/// que recibe de cada otro extremo: la sensibilidad que la norma exige a cada
+/// tasa OFDM (802.11, 17.3.10.1) y a la de 11 Mb/s deja margen de sobra sobre la
+/// de un chip; las más lentas de CCK van escalonadas por debajo.
+#[derive(Default)]
+struct Tasador {
+    senales: Vec<(Mac, i8)>,
+}
+
+/// La señal mínima, en dBm, de cada tasa de `TASAS_LEGADAS`.
+const SENSIBILIDAD: [i8; 12] = [-90, -84, -80, -76, -82, -81, -79, -77, -74, -70, -66, -65];
+
+impl Tasador {
+    /// Las que se recuerdan a la vez.
+    const MAXIMO: usize = 32;
+
+    fn oida(&mut self, trama: &[u8], senal: i8) {
+        let Some(de) = bytes::mac_en(trama, 10) else { return };
+        match self.senales.iter_mut().find(|s| s.0 == de) {
+            // Media móvil: una trama suelta no cambia la tasa.
+            Some(s) => s.1 = ((i16::from(s.1) * 7 + i16::from(senal)) / 8) as i8,
+            None => {
+                if self.senales.len() >= Tasador::MAXIMO {
+                    self.senales.remove(0);
+                }
+                self.senales.push((de, senal));
+            }
+        }
+    }
+
+    /// La que se pide o, si la señal no da, la más rápida que sí.
+    fn tasa(&self, trama: &[u8], pedida: usize) -> usize {
+        let para = bytes::mac_en(trama, 4);
+        let Some(&(_, senal)) = para.and_then(|p| self.senales.iter().find(|s| s.0 == p)) else { return pedida };
+        let tope = TASAS_LEGADAS.get(pedida).copied().unwrap_or(10);
+        (0..TASAS_LEGADAS.len())
+            .filter(|&i| TASAS_LEGADAS[i] <= tope && SENSIBILIDAD[i] <= senal && (i >= 4) == (pedida >= 4))
+            .max_by_key(|&i| TASAS_LEGADAS[i])
+            // Ni la más lenta de su clase: se queda en ella (6 o 1 Mb/s).
+            .unwrap_or(if pedida >= 4 { 4 } else { 0 })
+    }
+}
+
 /// Abre el aparato según el dato de su regla.
 pub fn iniciar(contexto: Contexto) -> Result<Box<dyn ControladorWifi>, Fallo> {
     let Contexto { aparato, dato, avisos, firmware, diario, .. } = contexto;
