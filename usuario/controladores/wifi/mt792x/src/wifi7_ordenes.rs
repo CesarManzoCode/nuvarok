@@ -75,6 +75,11 @@ pub fn aparato(omac: u8, activo: bool, mac: &[u8; 6]) -> Vec<u8> {
 /// Lo que describe un BSS.
 pub struct Bss {
     pub indice: u8,
+    /// El número de la MAC propia.
+    pub omac: u8,
+    /// Con varios enlaces: el índice del principal y el número de este.
+    pub multi: Option<(u8, u8)>,
+    pub eht: bool,
     /// Estaciones: siempre; punto de acceso: mientras emite.
     pub activo: bool,
     pub conectado: bool,
@@ -107,13 +112,22 @@ pub fn bss(b: &Bss) -> Vec<u8> {
         Banda::G2 => 1 << 1 | 1 << 2 | 1 << 3 | 1 << 6,
         Banda::G5 | Banda::G6 => 1 | 1 << 4 | 1 << 5 | 1 << 7,
     };
+    // Los enlaces de una conexión de varios comparten el conjunto WMM.
+    let wmm = if b.multi.is_some() { 0 } else { b.indice % 4 };
+    // Bits de `phymode_ext`: AX en 6 GHz y BE en cada banda.
+    let mas: u8 = match (b.banda, b.eht) {
+        (Banda::G2, true) => 1 << 1,
+        (Banda::G5, true) => 1 << 2,
+        (Banda::G6, true) => 1 | 1 << 3,
+        (Banda::G6, false) => 1,
+        _ => 0,
+    };
     e.tlv(0, |e| {
-        // El índice del BSS es también el de la MAC propia y el conjunto WMM.
-        e.u8(u8::from(b.activo)).u8(b.indice).u8(b.indice).u8(0);
-        e.le32(b.conexion).u8(u8::from(!b.conectado)).u8(b.indice % 4).bytes(&b.bssid);
+        e.u8(u8::from(b.activo)).u8(b.omac).u8(b.omac).u8(0);
+        e.le32(b.conexion).u8(u8::from(!b.conectado)).u8(wmm).bytes(&b.bssid);
         e.le16(b.fila).le16(b.intervalo).u8(b.dtim).u8(modos);
         e.le16(b.fila).le16(if b.banda == Banda::G2 { 1 } else { 3 });
-        e.u8(u8::from(b.banda == Banda::G6)).u8(b.indice);
+        e.u8(mas).u8(b.multi.map_or(b.indice, |m| u8::from(b.indice != m.0)));
     });
     e.tlv(16, |e| {
         let (modo, estado) = match b.cifrado {
@@ -133,9 +147,10 @@ pub fn bss(b: &Bss) -> Vec<u8> {
     e.tlv(15, |e| {
         e.u8(u8::from(b.qos)).ceros(3);
     });
-    // Sin multienlace: el grupo y el enlace van en 0xff.
+    // Sin varios enlaces, el grupo y el enlace van en 0xff.
+    let (grupo, enlace) = b.multi.unwrap_or((0xff, 0xff));
     e.tlv(26, |e| {
-        e.u8(0xff).u8(b.indice.saturating_add(32)).bytes(&b.mac).u8(0xff).u8(0xff).u8(0).u8(0).u8(0).ceros(3);
+        e.u8(grupo).u8(b.indice.saturating_add(32)).bytes(&b.mac).u8(0xff).u8(enlace).u8(0).u8(0).u8(0).ceros(3);
     });
     e.tlv(23, |e| {
         // Solo la ranura: larga en 2,4 GHz si la red no admite la corta.
@@ -243,7 +258,17 @@ fn legadas(banda: Banda, tasas: u16) -> u16 {
 pub type Ficha = ordenes::Ficha;
 
 /// Lo que se sabe de la otra estación.
+pub struct Multi {
+    /// La dirección del MLD de la otra.
+    pub mld: [u8; 6],
+    /// El BSS y la fila de cada enlace, el principal primero.
+    pub enlaces: Vec<(u8, u16)>,
+}
+
 pub struct Otra<'a> {
+    /// El número de la MAC propia del BSS.
+    pub muar: u8,
+    pub multi: Option<Multi>,
     pub mac: [u8; 6],
     pub aid: u16,
     pub wmm: bool,
@@ -268,7 +293,8 @@ pub fn estacion(o: &Otra<'_>) -> Vec<u8> {
     let ht = enl.ht.as_ref();
     let vht = enl.vht.as_ref().filter(|_| o.banda != Banda::G2);
     let he = enl.he.as_deref().filter(|h| h.len() >= 21);
-    let mut f = Ficha::nueva(o.bss, o.fila, o.bss);
+    let eht = enl.eht.as_deref().filter(|e| e.len() >= 14 && he.is_some());
+    let mut f = Ficha::nueva(o.bss, o.fila, o.muar);
     f.tlv(0, |e| {
         e.le32(o.conexion).u8(2).u8(u8::from(o.wmm)).le16(o.aid);
         e.bytes(&o.mac).le16(1 | if o.nueva { 2 } else { 0 });
@@ -283,7 +309,7 @@ pub fn estacion(o: &Otra<'_>) -> Vec<u8> {
         factor = (s >> 3 & 7) as u8;
         densidad = (s & 7) as u8;
     }
-    let phy = crate::estaciones::tipos_phy(o.banda, ht.is_some(), vht.is_some(), he.is_some());
+    let phy = crate::estaciones::tipos_phy(o.banda, ht.is_some(), vht.is_some(), he.is_some()) | u8::from(eht.is_some()) << 7;
     let basicas = if o.banda == Banda::G2 { o.basicas } else { o.basicas >> 4 };
     f.tlv(0x15, |e| {
         e.le16(basicas).u8(phy).u8((factor & 3) | densidad << 2).u8(0).u8(0).u8(factor).u8(0);
@@ -327,6 +353,14 @@ pub fn estacion(o: &Otra<'_>) -> Vec<u8> {
             });
         }
     }
+    if let (Some(e_ht), Some(h)) = (eht, he) {
+        let dos = o.banda == Banda::G2;
+        f.tlv(0x22, |e| {
+            // Todos los TID; capacidades MAC, los 8 primeros bytes de PHY y el 9.º.
+            e.u8(0xff).u8(0).bytes(&e_ht[..2]).bytes(&e_ht[2..10]).u8(e_ht[10]).ceros(7);
+            eht_mapas(e, e_ht, h, dos);
+        });
+    }
     let mut mcs = [0u8; 10];
     if let Some(h) = ht {
         mcs.copy_from_slice(&h[3..13]);
@@ -349,17 +383,67 @@ pub fn estacion(o: &Otra<'_>) -> Vec<u8> {
         e.u8(o.estado).ceros(3).le32(0).u8(modo_vht).u8(0).ceros(2);
     });
     if o.estado != 0 {
-        // Un enlace solo: la estación y su fila.
-        f.tlv(0x20, |e| {
-            e.bytes(&o.mac).le16(o.fila).le16(0).le16(o.fila).u8(1).ceros(3);
-            e.le16(o.fila).u8(o.bss).u8(0).ceros(4);
-        });
+        match &o.multi {
+            // Un enlace solo: la estación y su fila.
+            None => {
+                f.tlv(0x20, |e| {
+                    e.bytes(&o.mac).le16(o.fila).le16(0).le16(o.fila).u8(1).ceros(3);
+                    e.le16(o.fila).u8(o.bss).u8(0).ceros(4);
+                });
+            }
+            Some(m) => {
+                let primera = m.enlaces.first().map_or(o.fila, |e| e.1);
+                let segunda = m.enlaces.get(1).map_or(0, |e| e.1);
+                f.tlv(0x20, |e| {
+                    let cuantos = m.enlaces.len().min(2);
+                    e.bytes(&m.mld).le16(primera).le16(segunda).le16(primera).u8(cuantos as u8).ceros(3);
+                    for i in 0..2 {
+                        let (bss, fila) = m.enlaces.get(i).copied().unwrap_or((0, 0));
+                        e.le16(fila).u8(bss).u8(0);
+                    }
+                });
+                // Sin EMLSR: los dos enlaces cada uno por su cuenta.
+                f.tlv(0x21, |e| {
+                    e.u8(0).u8(0xff).u8(0).u8(1 << 1).ceros(2).ceros(3).ceros(3);
+                });
+            }
+        }
     }
     // Sin traducir cabeceras: las tramas van y vienen en 802.11.
     f.tlv(0x2b, |e| {
         e.u8(u8::from(o.punto_de_acceso)).u8(u8::from(!o.punto_de_acceso)).u8(1).u8(0);
     });
     f.fin()
+}
+
+/// Los mapas de MCS de EHT: 4 bytes en 20 MHz y 3 por 80, 160 y 320 MHz.
+fn eht_mapas(e: &mut Escritor, eht: &[u8], he: &[u8], dos: bool) {
+    let anchos = he.get(6).copied().unwrap_or(0);
+    let mapas = eht.get(11..).unwrap_or(&[]);
+    // Solo de 20 MHz: ni 40 en 2,4 GHz ni 40, 80 o 160 en las otras.
+    let solo_20 = anchos & (0x02 | 0x04 | 0x08) == 0;
+    let mut en_20 = [0u8; 4];
+    let mut en_80 = [0u8; 3];
+    let mut en_160 = [0u8; 3];
+    let mut en_320 = [0u8; 3];
+    let copiar = |a: &mut [u8], desde: usize| {
+        if let Some(t) = mapas.get(desde..desde + a.len()) {
+            a.copy_from_slice(t);
+        }
+    };
+    if solo_20 {
+        copiar(&mut en_20, 0);
+    } else {
+        copiar(&mut en_80, 0);
+        let hay_160 = !dos && anchos & 0x08 != 0;
+        if hay_160 {
+            copiar(&mut en_160, 3);
+        }
+        if eht.get(2).is_some_and(|f| f & 0x02 != 0) {
+            copiar(&mut en_320, if hay_160 { 6 } else { 3 });
+        }
+    }
+    e.bytes(&en_20).bytes(&en_80).bytes(&en_160).bytes(&en_320).ceros(3);
 }
 
 /// La fila de la propia interfaz (tramas de grupo).
@@ -372,8 +456,8 @@ pub fn propia(bss: u8, fila: u16, punto_de_acceso: bool) -> Vec<u8> {
 }
 
 /// La baja de una estación.
-pub fn baja(bss: u8, fila: u16) -> Vec<u8> {
-    let mut f = Ficha::nueva(bss, fila, bss);
+pub fn baja(bss: u8, muar: u8, fila: u16) -> Vec<u8> {
+    let mut f = Ficha::nueva(bss, fila, muar);
     f.tlv(0x25, |e| {
         e.u8(0).ceros(3);
     });
@@ -395,8 +479,8 @@ pub fn clave(bss: u8, fila: u16, muar: u8, de_estacion: bool, par: &[u8; 6], ind
 }
 
 /// Abre o cierra una agregación.
-pub fn agregacion(bss: u8, fila: u16, a: &crate::estaciones::Agregacion) -> Vec<u8> {
-    let mut f = Ficha::nueva(bss, fila, bss);
+pub fn agregacion(bss: u8, muar: u8, fila: u16, a: &crate::estaciones::Agregacion) -> Vec<u8> {
+    let mut f = Ficha::nueva(bss, fila, muar);
     f.tlv(6, |e| {
         e.u8(a.tid).u8(if a.envio { 1 } else { 2 }).u8(u8::from(a.amsdu)).u8(u8::from(a.poner) << (a.tid & 7));
         e.le16(a.secuencia).le16(a.ventana).u8(0).ceros(3);

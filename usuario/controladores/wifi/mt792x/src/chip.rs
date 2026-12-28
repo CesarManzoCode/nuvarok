@@ -6,7 +6,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use controlador::familias::wifi::{
+use controlador::familias::wifi::{Interfaz, 
     Acceso, Baliza, Banda, Buscar, Canal, CanalChip, Capacidades, CapacidadesBanda, Cifrado, Combinacion, Contadores, Enlace, Enviada, Estacion,
     EstadoEstacion, Evento, Mac, Modo, Novedades, Region, Reparto, Tasa, descarga, recibida, sabe,
 };
@@ -67,10 +67,17 @@ pub struct Vif {
     pub cifrado: u8,
     /// Los AID con tramas esperando, un bit por cada uno.
     pub tim: [u8; 251],
+    /// El número con que la conoce el chip como MAC propia.
+    pub omac: u8,
+    /// La dirección del MLD, si es un enlace de una conexión de varios, y su número.
+    pub mld: Option<Mac>,
+    pub enlace_id: u8,
 }
 
 /// Otra estación puesta.
 pub struct Par {
+    /// La interfaz del chip (índice en `vifs`) por la que habla con ella.
+    pub bss: usize,
     pub fila: u16,
     pub datos: Estacion,
     pub estado: EstadoEstacion,
@@ -132,6 +139,12 @@ pub struct Chip<T: Transporte> {
     pub encendida: bool,
     pub suspendida: bool,
     pub vifs: [Option<Vif>; INTERFACES],
+    /// La interfaz de varios enlaces: sus `vifs` nacen con cada enlace.
+    pub varias: Option<Interfaz>,
+    /// Contextos ya ligados a enlaces que aún no tienen interfaz del chip.
+    pub esperan: Vec<(u8, u8)>,
+    /// El firmware sabe unirse por varios enlaces.
+    pub mlo: bool,
     pub pares: Vec<Par>,
     pub contextos: Vec<(u8, Canal)>,
     pub busqueda: Option<Busqueda>,
@@ -172,6 +185,9 @@ impl<T: Transporte> Chip<T> {
             encendida: false,
             suspendida: false,
             vifs: [None, None, None, None],
+            varias: None,
+            esperan: Vec::new(),
+            mlo: false,
             pares: Vec::new(),
             contextos: Vec::new(),
             busqueda: None,
@@ -259,6 +275,8 @@ impl<T: Transporte> Chip<T> {
                 self.g5 = dato[10] & 2 != 0;
             }
             0x18 => self.g6 = dato.first().is_some_and(|v| *v != 0),
+            // Capacidades del chip (MT7925): el bit 8 es el multienlace.
+            0x20 if self.siete && dato.len() >= 8 => self.mlo = bytes::le32(dato, 0).is_some_and(|v| v & 1 << 8 != 0),
             _ => {}
         }
     }
@@ -377,6 +395,8 @@ impl<T: Transporte> Chip<T> {
     /// Olvida todo lo puesto en el firmware (tras reiniciarlo).
     pub fn olvidar(&mut self) {
         self.vifs = [None, None, None, None];
+        self.varias = None;
+        self.esperan.clear();
         self.pares.clear();
         self.contextos.clear();
         self.busqueda = None;
@@ -403,7 +423,7 @@ impl<T: Transporte> Chip<T> {
             vht,
             he: Some(aire::He { banda, flujos, ancho160 }.armar()),
             he_6ghz: (banda == Banda::G6).then(aire::he_6ghz),
-            eht: None,
+            eht: self.siete.then(|| aire::Eht { banda, flujos, ancho160, ancho320: false }.armar()),
         }
     }
 
@@ -417,7 +437,9 @@ impl<T: Transporte> Chip<T> {
         Capacidades {
             reparto: Reparto::Equipo,
             descarga: descarga::BUSQUEDA | descarga::TASA | descarga::AHORRO,
-            sabe: sabe::PUNTO_ACCESO | sabe::MONITOR,
+            sabe: sabe::PUNTO_ACCESO | sabe::MONITOR | if self.mlo { sabe::MULTIENLACE } else { 0 },
+            // Dos enlaces, sin EMLSR (pediría tramas de cambio de modo).
+            enlaces: if self.mlo { 2 } else { 1 },
             bandas,
             cifrados: alloc::vec![Cifrado::Tkip, Cifrado::Ccmp128, Cifrado::Ccmp256, Cifrado::Gcmp128, Cifrado::Gcmp256],
             combinaciones: alloc::vec![Combinacion { estaciones: 1, puntos: 1, total: 2, canales: 1 }],
@@ -585,10 +607,16 @@ impl<T: Transporte> Chip<T> {
         }
         let destino = trama::Cabecera::de(&r.trama.datos).map(|c| (c.direccion1(), c.direccion2()));
         // La fila de la tabla dice de quién es; si no, la dirección.
-        let par = self.pares.iter_mut().find(|x| x.fila == r.wcid || destino.is_some_and(|(_, de)| de == x.datos.mac));
+        let par = self.pares.iter_mut().find(|x| {
+            x.fila == r.wcid || destino.is_some_and(|(_, de)| de == x.datos.mac || x.datos.enlaces.first().is_some_and(|e| e.mac == de))
+        });
         if let Some(x) = par {
             r.trama.estacion = Some(x.datos.id);
             r.trama.interfaz = Some(x.datos.interfaz);
+            // Con varios enlaces, de cuál llegó (por él se eligen las claves de grupo).
+            if x.datos.multienlace {
+                r.trama.enlace = x.datos.enlaces.first().map(|e| e.enlace);
+            }
             x.ultima = ahora();
             if r.trama.senal != 0 {
                 // Promedio móvil: la nueva pesa un octavo.
@@ -598,7 +626,7 @@ impl<T: Transporte> Chip<T> {
                 x.tasa_rx = r.trama.tasa;
             }
         } else if let Some((a, _)) = destino {
-            r.trama.interfaz = self.vifs.iter().flatten().find(|v| v.mac == a).map(|v| v.id);
+            r.trama.interfaz = self.vifs.iter().flatten().find(|v| v.mac == a || v.mld == Some(a)).map(|v| v.id);
         }
         if monitor.is_some() {
             r.trama.interfaz = monitor;

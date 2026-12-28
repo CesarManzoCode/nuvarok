@@ -80,13 +80,18 @@ impl<T: Transporte> Chip<T> {
         let Some(v) = self.vifs.get(indice).and_then(Option::as_ref) else { return Ok(()) };
         let punto = v.modo == Modo::PuntoAcceso;
         let banda = canal.as_ref().map(|c| c.banda).unwrap_or(Banda::G2);
+        // EHT: el punto, si el chip lo da; la estación, si su punto lo da.
+        let eht = punto || self.pares.iter().any(|p| p.bss == indice && p.datos.enlaces.first().is_some_and(|e| e.eht.is_some()));
         let cuerpo = w7::bss(&w7::Bss {
             indice: indice as u8,
+            omac: v.omac,
+            multi: self.multi_de(indice),
+            eht,
             // El de estación nunca se desactiva; el del punto de acceso, sí.
             activo: activo || !punto,
             conectado: activo,
             conexion: if punto { ordenes::CONEXION_DE_PUNTO } else { ordenes::CONEXION_DE_ESTACION },
-            mac: v.mac,
+            mac: v.mld.unwrap_or(v.mac),
             bssid: v.enlace.bssid,
             fila: Self::fila_propia(indice),
             intervalo: v.enlace.intervalo,
@@ -109,15 +114,28 @@ impl<T: Transporte> Chip<T> {
         Ok(())
     }
 
+    /// Con varios enlaces: el índice del primero (el grupo) y el número de este.
+    fn multi_de(&self, indice: usize) -> Option<(u8, u8)> {
+        let v = self.vifs.get(indice)?.as_ref()?;
+        v.mld?;
+        let grupo = self.vifs.iter().position(|x| x.as_ref().is_some_and(|x| x.id == v.id && x.mld.is_some()))?;
+        Some((grupo as u8, v.enlace_id))
+    }
+
     /// El BSS de una interfaz sin conexión: al ponerla (activo) y al quitarla.
-    pub fn w7_bss_suelto(&mut self, indice: usize, modo: Modo, mac: [u8; 6], activo: bool) -> Result<(), Fallo> {
-        let punto = modo == Modo::PuntoAcceso;
+    pub fn w7_bss_suelto(&mut self, indice: usize, activo: bool) -> Result<(), Fallo> {
+        let Some(v) = self.vifs.get(indice).and_then(Option::as_ref) else { return Ok(()) };
+        let punto = v.modo == Modo::PuntoAcceso;
+        let (mac, propia, omac) = (v.mac, v.mld.unwrap_or(v.mac), v.omac);
         let cuerpo = w7::bss(&w7::Bss {
             indice: indice as u8,
+            omac,
+            multi: self.multi_de(indice),
+            eht: false,
             activo,
             conectado: false,
             conexion: if punto { ordenes::CONEXION_DE_PUNTO } else { ordenes::CONEXION_DE_ESTACION },
-            mac,
+            mac: propia,
             bssid: if punto { mac } else { [0; 6] },
             fila: Self::fila_propia(indice),
             intervalo: 0,
@@ -151,7 +169,7 @@ impl<T: Transporte> Chip<T> {
     /// El registro de la estación `n`, con lo que se sabe de ella.
     pub fn w7_estacion(&mut self, n: usize, estado: u8, nueva: bool) -> Result<(), Fallo> {
         let Some(par) = self.pares.get(n) else { return Ok(()) };
-        let Some(indice) = self.indice(par.datos.interfaz) else { return Ok(()) };
+        let indice = par.bss;
         let banda = self.canal_de(indice).map(|c| c.banda).unwrap_or(Banda::G2);
         let ldpc = self.ldpc;
         let Some(v) = self.vifs.get(indice).and_then(Option::as_ref) else { return Ok(()) };
@@ -159,7 +177,16 @@ impl<T: Transporte> Chip<T> {
         let Some(enlace) = par.datos.enlaces.first() else {
             return Err(Fallo::nuevo(controlador::Causa::Argumento, "una estación sin ningún enlace"));
         };
+        // Con varios enlaces: el MLD de la otra y la fila de cada enlace, el de
+        // este BSS principal primero.
+        let multi = par.datos.multienlace.then(|| {
+            let mut enlaces: Vec<(usize, u16)> = self.pares.iter().filter(|p| p.datos.id == par.datos.id).map(|p| (p.bss, p.fila)).collect();
+            enlaces.sort_unstable();
+            w7::Multi { mld: par.datos.mac, enlaces: enlaces.into_iter().map(|(b, f)| (b as u8, f)).collect() }
+        });
         let cuerpo = w7::estacion(&w7::Otra {
+            muar: v.omac,
+            multi,
             mac: enlace.mac,
             aid: if punto { par.datos.aid } else { v.enlace.aid },
             wmm: par.datos.wmm,
@@ -202,8 +229,8 @@ impl<T: Transporte> Chip<T> {
         r
     }
 
-    pub fn w7_agregacion(&mut self, bss: u8, fila: u16, a: &Agregacion) -> Result<(), Fallo> {
-        self.uni(id::ESTACION, &w7::agregacion(bss, fila, a))
+    pub fn w7_agregacion(&mut self, bss: u8, muar: u8, fila: u16, a: &Agregacion) -> Result<(), Fallo> {
+        self.uni(id::ESTACION, &w7::agregacion(bss, muar, fila, a))
     }
 
     /// La baliza del punto de acceso: el firmware pone la cabecera.
@@ -252,7 +279,7 @@ impl<T: Transporte> Chip<T> {
                 if let Some(v) = v
                     && v.bss
                 {
-                    self.eventos.push(Evento::SinBalizas { interfaz: v.id, enlace: 0 });
+                    self.eventos.push(Evento::SinBalizas { interfaz: v.id, enlace: v.enlace_id });
                 }
             }
             evento::CAIDA => self.rearrancar = Some(alloc::string::String::from("el firmware volcó su memoria (se cayó)")),
@@ -261,8 +288,8 @@ impl<T: Transporte> Chip<T> {
     }
 
     /// La orden de quitar la MAC propia, tras el BSS.
-    pub fn w7_aparato(&mut self, indice: usize, activo: bool, mac: &[u8; 6]) -> Result<(), Fallo> {
-        self.uni(id::APARATO, &w7::aparato(indice as u8, activo, mac))
+    pub fn w7_aparato(&mut self, omac: u8, activo: bool, mac: &[u8; 6]) -> Result<(), Fallo> {
+        self.uni(id::APARATO, &w7::aparato(omac, activo, mac))
     }
 
     /// La fila de la propia interfaz y la baja de una estación.
@@ -271,7 +298,8 @@ impl<T: Transporte> Chip<T> {
     }
 
     pub fn w7_baja(&mut self, indice: usize, fila: u16) -> Result<(), Fallo> {
-        self.uni(id::ESTACION, &w7::baja(indice as u8, fila))
+        let omac = self.vifs.get(indice).and_then(Option::as_ref).map(|v| v.omac).unwrap_or(indice as u8);
+        self.uni(id::ESTACION, &w7::baja(indice as u8, omac, fila))
     }
 
     pub fn w7_pedir_capacidades(&mut self) -> Result<Vec<u8>, Fallo> {

@@ -154,6 +154,50 @@ impl Vht {
     }
 }
 
+/// El cuerpo de `EHT Capabilities`, sin conformado de haces ni umbrales PPE.
+pub struct Eht {
+    pub banda: Banda,
+    pub flujos: u8,
+    pub ancho160: bool,
+    pub ancho320: bool,
+}
+
+impl Eht {
+    pub fn armar(&self) -> Vec<u8> {
+        let ancho160 = self.ancho160 && self.banda != Banda::G2;
+        let ancho320 = self.ancho320 && self.banda == Banda::G6;
+        // MAC: acceso prioritario de emergencia y control del modo de operación.
+        let mac = [0x03, 0];
+        let mut phy = [0u8; 9];
+        // NDP con 4x EHT-LTF, y 320 MHz en 6 GHz.
+        phy[0] = 0x08 | if ancho320 { 0x02 } else { 0 };
+        // Relleno nominal de 16 us y EHT-LTF de más; hasta 5 EHT-LTF.
+        phy[5] = 0x20 | 0x40;
+        // MCS 15 en los anchos que se dan.
+        let anchos: u8 = match (self.banda, ancho160, ancho320) {
+            (_, _, true) => 0x0f,
+            (_, true, false) => 0x07,
+            (Banda::G2, ..) => 0x01,
+            _ => 0x03,
+        };
+        phy[6] = 0x04 | anchos << 3;
+        // Un byte por tramo de MCS (hasta 9, 11 y 13): flujos al recibir y al enviar.
+        let n = self.flujos.clamp(1, 8);
+        let tramos = [n | n << 4; 3];
+        let mut e = Vec::with_capacity(20);
+        e.extend_from_slice(&mac);
+        e.extend_from_slice(&phy);
+        e.extend_from_slice(&tramos);
+        if ancho160 {
+            e.extend_from_slice(&tramos);
+        }
+        if ancho320 {
+            e.extend_from_slice(&tramos);
+        }
+        e
+    }
+}
+
 /// El mapa de MCS 0 a 11 de HE para `flujos`.
 pub fn mapa_he(flujos: u8) -> u16 {
     (0..8u16).fold(0u16, |m, n| m | (if n < u16::from(flujos) { 2 } else { 3 }) << (2 * n))
