@@ -168,7 +168,7 @@ pub(crate) fn secuencia(datos: &[u8]) -> Result<Secuencia, Fallo> {
 }
 
 /// Lo que de un cuadro de referencia miran las cabeceras siguientes.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(crate) struct Referencia {
     pub tipo: u32,
     pub ancho: u32,
@@ -187,8 +187,8 @@ pub(crate) struct Referencia {
 pub(crate) struct Baldosas {
     pub columnas: u32,
     pub filas: u32,
-    bits_columnas: u32,
-    bits_filas: u32,
+    pub bits_columnas: u32,
+    pub bits_filas: u32,
     /// El primer superbloque de cada columna y fila, y al final el total.
     pub columna: Vec<u32>,
     pub fila: Vec<u32>,
@@ -606,7 +606,7 @@ fn movimiento_global(b: &mut Bits<'_>, c: &mut Cabecera, principal: Option<&Refe
         let antes = principal.map_or([0, 0, 1 << 16, 0, 0, 1 << 16], |p| p.globales[referencia]);
         let alta = c.alta_precision;
         let p = &mut c.globales[referencia];
-        let mut leer = |b: &mut Bits<'_>, p: &mut [i32; 6], i: usize| -> Result<(), Fallo> {
+        let leer = |b: &mut Bits<'_>, p: &mut [i32; 6], i: usize| -> Result<(), Fallo> {
             p[i] = global(b, antes[i], i, tipo, alta)?;
             Ok(())
         };

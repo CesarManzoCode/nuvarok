@@ -8,6 +8,7 @@
 //! `docs/declaraciones/intel-graficas.md`.
 
 mod almacen;
+mod av1;
 mod bits;
 mod h264;
 mod h264_codificar;
@@ -60,6 +61,8 @@ pub(crate) struct Mesa<'a> {
     pub chip: &'a Chip,
     pub gestor: &'a mut Gestor,
     pub motores: &'a mut Copias,
+    /// El VDBOX del códec en curso.
+    pub motor: usize,
     /// El lote de los trabajos de video, el mismo para todos.
     lote: (&'a Bufer, &'a Vista),
 }
@@ -178,6 +181,7 @@ fn lector(norma: Norma) -> Option<Box<dyn Lector>> {
         Norma::H265 => Box::new(hevc::Hevc::default()),
         Norma::Vp8 => Box::new(vp8::Vp8::nuevo()),
         Norma::Vp9 => Box::new(vp9::Vp9::nuevo()),
+        Norma::Av1 => Box::new(av1::Av1::default()),
         Norma::Jpeg => Box::new(jpeg::Jpeg::nuevo()),
         Norma::Mpeg2 => Box::new(mpeg2::Mpeg2::nuevo()),
         _ => return None,
@@ -240,6 +244,10 @@ impl Video {
         if self.chip.graficos < 1200 || self.chip.graficos >= 1270 || self.chip.familia == Familia::TigerLake {
             v.push(lee(Norma::Vp8, 4096, 8));
         }
+        // AVP llega con gen 12.
+        if self.chip.graficos >= 1200 {
+            v.extend([lee(Norma::Av1, 8192, 8), lee(Norma::Av1, 8192, 10)]);
+        }
         // Las órdenes de VDEnc escritas son las de gen 9.
         if self.chip.graficos < 1100 {
             let (ancho_maximo, alto_maximo) = (h264_codificar::ANCHO_MAXIMO, h264_codificar::ALTO_MAXIMO);
@@ -270,7 +278,7 @@ impl Video {
         } else {
             let lector = lector(p.norma).ok_or_else(|| Fallo::no_soportado(&format!("decodificar {:?}", p.norma)))?;
             // En gen 9 solo el primer VDBOX lleva HCP.
-            let motor = if matches!(p.norma, Norma::H265 | Norma::Vp9) { 0 } else { self.turno % self.vdbox.len().max(1) };
+            let motor = if matches!(p.norma, Norma::H265 | Norma::Vp9 | Norma::Av1) { 0 } else { self.turno % self.vdbox.len().max(1) };
             self.turno = self.turno.wrapping_add(1);
             (motor, Tarea::Lee { flujo: None, lector })
         };
@@ -320,7 +328,7 @@ impl Video {
         }
         let lineal = Lineal { va: origen.b.ggtt, paso: origen.paso, ancho: *ancho, alto: *alto, filas: forma.alto };
         let motor = *self.vdbox.get(a.motor).ok_or_else(|| Fallo::protocolo("el códec quedó sin motor"))?;
-        let mut mesa = Mesa { mmio, chip: &self.chip, gestor, motores, lote: (&self.lote, &self.vista_lote) };
+        let mut mesa = Mesa { mmio, chip: &self.chip, gestor, motores, motor, lote: (&self.lote, &self.vista_lote) };
         let hecho = codificador.cuadro(&mut mesa, motor, self.vebox, &lineal, c.clave)?;
         self.ultimo += 1;
         listos.insert(TRABAJO | self.ultimo, hecho);
@@ -340,7 +348,7 @@ impl Video {
         let Some(mut a) = self.codecs.remove(&id) else {
             return;
         };
-        let mut mesa = Mesa { mmio, chip: &self.chip, gestor, motores, lote: (&self.lote, &self.vista_lote) };
+        let mut mesa = Mesa { mmio, chip: &self.chip, gestor, motores, motor: 0, lote: (&self.lote, &self.vista_lote) };
         a.soltar(&mut mesa);
     }
 
@@ -372,7 +380,8 @@ impl Video {
         if c.datos.is_empty() || c.datos.len() > FLUJO_MAXIMO {
             return Err(Fallo::nuevo(Causa::Argumento, format!("un cuadro de {} bytes", c.datos.len())));
         }
-        let mut mesa = Mesa { mmio, chip: &self.chip, gestor, motores, lote: (&self.lote, &self.vista_lote) };
+        let motor = *self.vdbox.get(a.motor).ok_or_else(|| Fallo::protocolo("el códec quedó sin motor"))?;
+        let mut mesa = Mesa { mmio, chip: &self.chip, gestor, motores, motor, lote: (&self.lote, &self.vista_lote) };
 
         // El flujo, con ceros detrás: el motor lee un poco de más.
         let largo = c.datos.len() as u64;
@@ -384,7 +393,6 @@ impl Video {
 
         let mut l = Lote::default();
         let salida = lector.cuadro(&mut mesa, c, flujo, &mut l)?;
-        let motor = *self.vdbox.get(a.motor).ok_or_else(|| Fallo::protocolo("el códec quedó sin motor"))?;
         mesa.ejecutar(motor, &l.palabras, "decodificar un cuadro")?;
 
         // El flujo dice su profundidad; el búfer de quien pide ha de ser la misma.
@@ -425,7 +433,7 @@ impl Video {
         if !self.chip.discreta {
             return;
         }
-        let mut mesa = Mesa { mmio, chip: &self.chip, gestor, motores, lote: (&self.lote, &self.vista_lote) };
+        let mut mesa = Mesa { mmio, chip: &self.chip, gestor, motores, motor: 0, lote: (&self.lote, &self.vista_lote) };
         for a in self.codecs.values_mut() {
             if let Tarea::Lee { lector: actual, .. } = &mut a.tarea
                 && let Some(nuevo) = lector(a.norma)
