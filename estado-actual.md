@@ -491,7 +491,7 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] IDE/PATA y SATA de otros fabricantes ([ide](docs/declaraciones/ctl-almacenamiento-ide.md), [sata-propia](docs/declaraciones/ctl-almacenamiento-sata-propia.md)); falta que `disco` les conceda sus puertos en modo compatible
   - [~] SD, eMMC y SDIO por SDHCI y lectores Realtek y Alcor; falta UHS-II ([sdmmc](docs/declaraciones/sdmmc.md))
   - [~] Lectores Realtek por PCI y USB ([rtsx-pci](docs/declaraciones/ctl-almacenamiento-rtsx-pci.md), [rtsx-usb](docs/declaraciones/ctl-almacenamiento-rtsx-usb.md))
-  - [~] UFS por PCI ([ufs](docs/declaraciones/ctl-almacenamiento-ufs.md)); falta el que llega por ACPI
+  - [~] UFS por PCI ([ufs](docs/declaraciones/ctl-almacenamiento-ufs.md)) y por ACPI
   - [~] USB con UAS y Bulk-Only ([uas](docs/declaraciones/ctl-almacenamiento-usb-uas.md), [masa](docs/declaraciones/ctl-almacenamiento-usb-masa.md))
   - [~] Broadcom/LSI MPT y MPI3 ([lsi](docs/declaraciones/lsi.md))
   - [~] Broadcom/LSI MegaRAID; la vía rápida de los volúmenes está escrita y apagada hasta probarla en una tarjeta real, y falta administrar volúmenes ([ctl-almacenamiento-megaraid](docs/declaraciones/ctl-almacenamiento-megaraid.md))
@@ -576,9 +576,9 @@ César ordenó estos doce bloques el 2026-12-25. Cada familia de chips va por se
   - [~] VIA ([ctl-sonido-via](docs/declaraciones/ctl-sonido-via.md))
   - [~] Analog Devices ([ctl-sonido-analog](docs/declaraciones/ctl-sonido-analog.md))
   - [~] Arreglos por modelo de equipo ([codec-hda](docs/declaraciones/codec-hda.md))
-  - [ ] DSP de Intel (SOF)
-  - [ ] DSP de AMD (ACP)
-  - [ ] SoundWire, micrófonos digitales y amplificadores
+  - [~] DSP de Intel (SOF), de Bay Trail en adelante ([ctl-sonido-intel-dsp](docs/declaraciones/ctl-sonido-intel-dsp.md), [sof](docs/declaraciones/sof.md))
+  - [~] DSP de AMD (ACP); faltan los altavoces y la clavija por SoundWire de la serie 7 ([ctl-sonido-amd-acp](docs/declaraciones/ctl-sonido-amd-acp.md))
+  - [~] SoundWire, micrófonos digitales y amplificadores ([soundwire](docs/declaraciones/soundwire.md), [codecs-soc](docs/declaraciones/codecs-soc.md), [ctl-sonido-codecs](docs/declaraciones/ctl-sonido-codecs.md), [ctl-sonido-cs35l](docs/declaraciones/ctl-sonido-cs35l.md))
   - [~] USB Audio 1, 2, 3 y 4 ([ctl-sonido-usb-audio](docs/declaraciones/ctl-sonido-usb-audio.md))
   - [~] MIDI por USB y serie ([usb-midi](docs/declaraciones/ctl-sonido-usb-midi.md), [midi-serie](docs/declaraciones/ctl-sonido-midi-serie.md))
   - [~] HDMI y DisplayPort de Intel y NVIDIA; falta el aviso entre gráfica y sonido ([hdmi-intel](docs/declaraciones/ctl-sonido-hdmi-intel.md), [hdmi-nvidia](docs/declaraciones/ctl-sonido-hdmi-nvidia.md))
