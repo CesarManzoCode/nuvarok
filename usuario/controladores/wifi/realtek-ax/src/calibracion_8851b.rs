@@ -182,6 +182,24 @@ pub fn dack(r: &mut Regs<Bus>) -> Result<(), Fallo> {
     rf(r, 0x05, 0x1, 1)
 }
 
+/// Mide la continua de recepción y la copia a la tabla del modo `modo` de la
+/// radio. Contesta si la medida terminó.
+pub(crate) fn continua_de_un_modo(r: &mut Regs<Bus>, modo: u32) -> Result<bool, Fallo> {
+    rf(r, 0x92, 0x1, 0)?;
+    rf(r, 0x92, 0x1, 1)?;
+    let terminada = esperar_rf(r, CHIP, 0, (0x92, 0x100), 2_000, |v| v != 0)?;
+    rf(r, 0x92, 0x1, 0)?;
+    if terminada {
+        let i = rf_leer(r, CHIP, 0, 0x92, 0xf_0000)?;
+        let q = rf_leer(r, CHIP, 0, 0x93, 0xf_0000)?;
+        rf(r, 0xee, 0x40, 1)?;
+        rf(r, 0x33, TODO_RF, modo)?;
+        rf(r, 0x3f, TODO_RF, q << 4 | i)?;
+        rf(r, 0xee, 0x40, 0)?;
+    }
+    Ok(terminada)
+}
+
 /// La continua de recepción, en cada canal. El resultado se copia a la tabla
 /// del modo de recepción.
 pub fn continua_de_recepcion(r: &mut Regs<Bus>) -> Result<(), Fallo> {
@@ -191,18 +209,7 @@ pub fn continua_de_recepcion(r: &mut Regs<Bus>) -> Result<(), Fallo> {
     let encendida = rf_leer(r, CHIP, 0, 0x05, TODO_RF)?;
     rf(r, 0x05, 0x1, 0)?;
     rf(r, 0x00, 0xf_0000, 0x3)?;
-    rf(r, 0x92, 0x1, 0)?;
-    rf(r, 0x92, 0x1, 1)?;
-    let terminada = esperar_rf(r, CHIP, 0, (0x92, 0x100), 2_000, |v| v != 0)?;
-    rf(r, 0x92, 0x1, 0)?;
-    if terminada {
-        let i = rf_leer(r, CHIP, 0, 0x92, 0xf_0000)?;
-        let q = rf_leer(r, CHIP, 0, 0x93, 0xf_0000)?;
-        rf(r, 0xee, 0x40, 1)?;
-        rf(r, 0x33, TODO_RF, 0x3)?;
-        rf(r, 0x3f, TODO_RF, q << 4 | i)?;
-        rf(r, 0xee, 0x40, 0)?;
-    }
+    let terminada = continua_de_un_modo(r, 0x3)?;
     rf(r, 0x05, TODO_RF, encendida)?;
     if !terminada {
         return Err(Fallo::nuevo(Causa::PlazoVencido, "la continua de recepción de la radio no terminó"));
