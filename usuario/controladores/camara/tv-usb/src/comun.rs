@@ -33,7 +33,11 @@ pub trait Bus {
     fn pedir(&mut self, dir: u8, destino: &mut [u8]) -> Result<(), Fallo>;
     /// Escribe el número de un registro y lee desde él.
     fn preguntar(&mut self, dir: u8, registro: u8, destino: &mut [u8]) -> Result<(), Fallo> {
-        self.enviar(dir, &[registro])?;
+        self.preguntar_largo(dir, &[registro], destino)
+    }
+    /// Como `preguntar`, con un número de registro de varios bytes.
+    fn preguntar_largo(&mut self, dir: u8, registro: &[u8], destino: &mut [u8]) -> Result<(), Fallo> {
+        self.enviar(dir, registro)?;
         self.pedir(dir, destino)
     }
 }

@@ -10,6 +10,9 @@ mod ceroif;
 mod comun;
 mod em28xx;
 mod fc001x;
+mod lg;
+mod montage;
+mod montagetablas;
 mod panasonic;
 mod r820t;
 mod rtl;
@@ -111,6 +114,19 @@ controlador::modulo! {
         Regla::usb(0x2040, 0x8269).dato(EM28XX),
         Regla::usb(0x2040, 0x8278).dato(EM28XX),
         Regla::usb(0xeb1a, 0x8179).dato(EM28XX),
+        Regla::usb(0x2040, 0x026d).dato(EM28XX),
+        Regla::usb(0x2040, 0x826d).dato(EM28XX),
+        Regla::usb(0x2040, 0x826e).dato(EM28XX),
+        Regla::usb(0x2040, 0x826f).dato(EM28XX),
+        Regla::usb(0x2040, 0x8270).dato(EM28XX),
+        Regla::usb(0x2040, 0x8271).dato(EM28XX),
+        Regla::usb(0x2013, 0x0258).dato(EM28XX),
+        Regla::usb(0x2013, 0x8258).dato(EM28XX),
+        Regla::usb(0x2013, 0x0461).dato(EM28XX),
+        Regla::usb(0x2013, 0x8461).dato(EM28XX),
+        Regla::usb(0x2013, 0x0259).dato(EM28XX),
+        Regla::usb(0x2013, 0x0462).dato(EM28XX),
+        Regla::usb(0x2013, 0x8462).dato(EM28XX),
     ],
     firmware: &[
         "dvb-demod-si2168-a20-01.fw",
@@ -119,6 +135,9 @@ controlador::modulo! {
         "dvb-demod-si2168-d60-01.fw",
         "dvb-demod-mn88472-02.fw",
         "dvb-demod-mn88473-01.fw",
+        "dvb-demod-m88ds3103.fw",
+        "dvb-demod-m88ds3103b.fw",
+        "dvb-demod-m88ds3103c.fw",
         "dvb_driver_si2146_rom11.fw",
         "dvb_driver_si2157_rom50.fw",
         "dvb-tuner-si2157-a30-01.fw",
