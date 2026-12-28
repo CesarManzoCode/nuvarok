@@ -190,6 +190,13 @@ pub const WTBL_CLAVE: u32 = 30 * 4;
 pub const WTBL_RICR0: u32 = 0x010;
 pub const WTBL_RICR1: u32 = 0x014;
 pub const WTBL_UPDATE: u32 = 0x030;
+/// La ficha de las tasas de una fila: cuatro palabras, desde `WTBL_ON`.
+pub const WTBL_RIUCR0: u32 = 0x020;
+/// W5: desde qué puesto se baja a 20 MHz (7:5), el ancho (13:12) y las cuentas
+/// (31:23). W27: el ancho de las de control (6:5).
+pub const W5_CUENTAS_Y_ANCHO: u32 = 0xff80_30e0;
+pub const UPDATE_TASAS: u32 = 1 << 13;
+pub const UPDATE_CUENTA: u32 = 1 << 14;
 pub const UPDATE_RXINFO: u32 = 1 << 11;
 pub const UPDATE_AIRE: u32 = 1 << 12;
 pub const UPDATE_OCUPADO: u32 = 1 << 31;

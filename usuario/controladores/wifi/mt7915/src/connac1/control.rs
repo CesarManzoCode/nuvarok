@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 
 use biblioteca::interfaz::Paquete;
 use controlador::familias::wifi::{
+    Intento,
     Acceso, AccionBa, Ahorro, Baliza, Banda, Buscar, Canal, Capacidades, Cifrado, Clave, Contadores, ControladorWifi, Enlace, Envio, ErrorTx,
     Estacion, EstadoEstacion, Evento, Filtro, Formato, Interfaz, Mac, MedidasEstacion, Modo, Novedades, Region, UsoClave, cambio,
 };
@@ -93,6 +94,26 @@ impl Chip {
     }
 
     /// La baliza del punto de acceso, con su TIM, al firmware.
+    /// Deja en la fila del par `n` la cadena pedida. `false`: el par aún no está
+    /// en la tabla.
+    fn encadenar(&mut self, n: usize, banda: Banda, basicas: u16, intentos: &[Intento]) -> Result<bool, Fallo> {
+        let Some(p) = self.pares.get(n).filter(|p| p.puesta) else { return Ok(false) };
+        let (fila, antes) = (p.fila, p.cadena);
+        let mut cadena = [(0u16, 0u8); 4];
+        for (i, puesto) in cadena.iter_mut().enumerate() {
+            // Faltando, se repite la última.
+            let cual = intentos.get(i).or_else(|| intentos.last());
+            *puesto = mac::tasa(banda, basicas, cual.map(|c| &c.tasa)).en_tabla();
+        }
+        if antes != Some(cadena) {
+            self.poner_tasas(fila, &cadena)?;
+            if let Some(p) = self.pares.get_mut(n) {
+                p.cadena = Some(cadena);
+            }
+        }
+        Ok(true)
+    }
+
     fn mandar_baliza(&mut self, indice: usize) -> Result<(), Fallo> {
         let banda = self.canal_de(indice).map(|c| c.banda).unwrap_or(Banda::G2);
         let Some(v) = self.vifs.get(indice).and_then(Option::as_ref) else { return Ok(()) };
@@ -164,6 +185,12 @@ impl Chip {
         let pedida = envio.tasas.first();
         let tasa = mac::tasa(banda, basicas, pedida.map(|i| &i.tasa));
         let veces = if pedida.is_some() { mac::veces(envio.tasas) } else { 15 };
+        // Con varias tasas, los datos a una estación bajan por la tabla de su
+        // fila; lo demás sale a una tasa fija.
+        let en_tabla = match par.filter(|_| !gestion && !de_grupo && envio.tasas.len() > 1) {
+            Some(n) => self.encadenar(n, banda, basicas, envio.tasas).map_err(|_| ErrorTx::Ausente)?,
+            None => false,
+        };
         let marca = self.marcar(envio.marca, envio.estacion);
         let conexion = mac::Envio {
             wcid: fila,
@@ -174,7 +201,8 @@ impl Chip {
             bip: false,
             sin_acuse: envio.sin_acuse,
             agregable: envio.agregable,
-            tasa: Some((&tasa, veces)),
+            tasa: (!en_tabla).then_some((&tasa, veces)),
+            cadena: if en_tabla { veces } else { 0 },
             rts: pedida.is_some_and(|i| i.rts),
             ldpc: false,
             marca,
@@ -477,6 +505,7 @@ impl ControladorWifi for Chip {
                     ultima: ahora(),
                     fallidas: 0,
                     reintentos: 0,
+                    cadena: None,
                     secuencia: [0; 8],
                 });
                 self.pares.len() - 1
@@ -485,6 +514,8 @@ impl ControladorWifi for Chip {
         let Some(p) = self.pares.get_mut(n) else { return Ok(()) };
         p.datos = e.clone();
         p.estado = estado;
+        // El registro puede haber reescrito la fila: las tasas se ponen de nuevo.
+        p.cadena = None;
         let r = self.mandar_estacion(n);
         if estado == EstadoEstacion::Autorizada && !punto && self.permanencia.is_some_and(|(i, _)| i == e.interfaz) {
             self.dejar_de_permanecer();

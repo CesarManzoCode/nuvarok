@@ -96,6 +96,8 @@ pub struct Par {
     pub ultima: i64,
     pub fallidas: u64,
     pub reintentos: u64,
+    /// La cadena de tasas que tiene su fila: número y ancho de cada una.
+    pub cadena: Option<[(u16, u8); 4]>,
     /// La última secuencia enviada de cada TID.
     pub secuencia: [u16; 8],
 }
@@ -613,6 +615,48 @@ impl Chip {
         esperar(&mut self.t, "que la tabla tome la clave", 5_000, actualizar, r::UPDATE_OCUPADO, 0).map(|_| ())
     }
 
+    /// Pone la cadena de tasas de una fila: el chip baja por ella al reintentar,
+    /// dos veces en cada puesto. La primera va dos puestos (el de prueba y el
+    /// suyo) y las demás, dos cada una.
+    pub fn poner_tasas(&mut self, fila: u16, cadena: &[(u16, u8); 4]) -> Result<(), Fallo> {
+        let m = self.t.mapa;
+        let actualizar = m.wtbl_off + r::WTBL_UPDATE;
+        let base = r::WTBL + u32::from(fila) * r::WTBL_FILA;
+        esperar(&mut self.t, "que la tabla de estaciones esté libre", 5_000, actualizar, r::UPDATE_OCUPADO, 0)?;
+        let [a, b, c, d] = cadena.map(|x| u64::from(x.0 & 0xfff));
+        let ancho = u32::from(cadena[3].1);
+        // El puesto en que el ancho deja de ser el de las primeras.
+        let (mut cambio, mut antes) = (0u32, cadena[0].1);
+        for (i, puesto) in [(1usize, 3u32), (2, 5), (3, 7)] {
+            if antes != 0 {
+                cambio = puesto;
+                antes = cadena[i].1;
+            }
+        }
+        // Ocho puestos de doce bits: prueba, primera, segunda dos veces, y así.
+        let puestos = [a, a, b, b, c, c, d, d];
+        let mut palabras = [0u32; 3];
+        for (i, v) in puestos.into_iter().enumerate() {
+            let bit = i * 12;
+            let corrido = v << (bit % 32);
+            if let Some(p) = palabras.get_mut(bit / 32) {
+                *p |= corrido as u32;
+            }
+            if let Some(p) = palabras.get_mut(bit / 32 + 1) {
+                *p |= (corrido >> 32) as u32;
+            }
+        }
+        let w5 = self.t.leer(base + 5 * 4) & !r::W5_CUENTAS_Y_ANCHO;
+        let w5 = w5 | ancho << 12 | if cambio > 0 { cambio - 1 } else { 7 } << 5;
+        self.t.escribir(m.wtbl_on + r::WTBL_RIUCR0, w5);
+        for (i, p) in palabras.into_iter().enumerate() {
+            self.t.escribir(m.wtbl_on + r::WTBL_RIUCR0 + 4 + 4 * i as u32, p);
+        }
+        self.t.escribir(actualizar, u32::from(fila) | r::UPDATE_TASAS | r::UPDATE_CUENTA);
+        self.t.cambiar(base + 27 * 4, 3 << 5, ancho << 5);
+        esperar(&mut self.t, "que la tabla tome las tasas", 5_000, actualizar, r::UPDATE_OCUPADO, 0).map(|_| ())
+    }
+
     // --- Envíos -------------------------------------------------------------------
 
     /// Pide el estado de un envío: devuelve el número con que volverá.
@@ -639,6 +683,7 @@ impl Chip {
             sin_acuse: true,
             agregable: false,
             tasa: Some((&tasa, 1)),
+            cadena: 0,
             rts: false,
             ldpc: false,
             marca: 0,
@@ -686,7 +731,7 @@ impl Chip {
             combinaciones: alloc::vec![Combinacion { estaciones: 1, puntos: 1, total: 2, canales: 1 }],
             antenas_tx: antenas,
             antenas_rx: antenas,
-            intentos_tasa: 1,
+            intentos_tasa: 4,
             nombres_por_busqueda: 4,
             extra_busqueda: 300,
             ventana_rx: 64,
