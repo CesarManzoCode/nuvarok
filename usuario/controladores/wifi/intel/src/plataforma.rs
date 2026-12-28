@@ -161,7 +161,8 @@ pub struct Plataforma {
 }
 
 impl Plataforma {
-    /// Arma o desarma que su aparato de ACPI despierte al equipo. `None` si no tiene.
+    /// Arma o desarma que su aparato de ACPI despierte al equipo. `None` si no trae
+    /// `_PRW`: el de su puente lo arma el núcleo al ver la PME habilitada.
     pub fn despertar(&self, si: bool) -> Option<Result<(), Fallo>> {
         self.acpi.as_ref().filter(|a| a.tiene("_PRW")).map(|a| a.despertar(si))
     }
@@ -776,7 +777,7 @@ impl Chip {
     }
 
     /// `REDUCE_TX_POWER` con el límite de cada cadena y subbanda. Rige el primer
-    /// perfil: los demás los elegiría el equipo al cambiar de postura.
+    /// perfil: ninguna vía conocida del equipo dice cuándo tocan los demás (I-093).
     fn mandar_sar(&mut self) -> Result<(), Fallo> {
         let Some(sar) = self.plataforma.sar.clone() else { return Ok(()) };
         if !sar.perfiles[0].rige {

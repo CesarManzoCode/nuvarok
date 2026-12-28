@@ -11,9 +11,9 @@ use alloc::sync::Arc;
 use biblioteca as nv;
 use controlador::catalogo;
 use nv::interfaz::{TipoObjeto, papel};
-use nv::{Canal, Error, Inicio, eprintln};
+use nv::{Canal, Error, Inicio, Recurso, eprintln};
 
-use camara::{NOMBRE_CANAL, NOMBRE_CANAL_ADMINISTRADOR, servir};
+use camara::{NOMBRE_CANAL, NOMBRE_CANAL_ADMINISTRADOR, RECURSO_EQUIPO, servir};
 
 nv::programa!(principal);
 
@@ -31,5 +31,12 @@ fn principal(mut inicio: Inicio) -> i64 {
     else {
         return -(Error::NoEncontrado as i64);
     };
-    servir(propio, administrador, Arc::new(catalogo::Cliente::nuevo(catalogo)))
+    let equipo = match inicio.tomar_papel(papel::RECURSO, Some(RECURSO_EQUIPO)) {
+        Some(m) if m.tipo == Some(TipoObjeto::Recurso) => Some(Recurso::desde_manija(m.manija)),
+        _ => {
+            eprintln!("camara: el mensaje inicial no trae el recurso «{}»: sin los datos de la placa", RECURSO_EQUIPO);
+            None
+        }
+    };
+    servir(propio, administrador, Arc::new(catalogo::Cliente::nuevo(catalogo)), equipo)
 }

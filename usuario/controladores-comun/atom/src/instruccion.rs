@@ -1,7 +1,7 @@
 //! El juego de instrucciones de las tablas de órdenes: descifra una
 //! instrucción sin ejecutarla. Lo usan el intérprete y el verificador.
 
-use crate::interfaz::{Falla, R};
+use crate::{Falla, R};
 
 use super::Imagen;
 

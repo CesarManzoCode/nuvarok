@@ -1,13 +1,15 @@
 //! El regulador TPS68470 de TI: su reloj, sus alimentaciones y sus líneas.
-//! Cómo está cableado a cada sensor no lo dice el ACPI; se sabe por el `_HID`
-//! del sensor en las máquinas conocidas.
+//! Cómo está cableado a cada sensor no lo dice el ACPI: lo dice la placa, que se
+//! reconoce por SMBIOS. En una placa que no se conoce no se pone ningún voltaje.
 
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
+use alloc::vec::Vec;
 
 use controlador::buses::i2c::AparatoI2c;
 use controlador::modulo::Diario;
+use controlador::smbios::Equipo;
 use controlador::{Fallo, espera, fallo::Con};
 
 const PLAZO_MS: u32 = 100;
@@ -68,28 +70,59 @@ struct Perfil {
     puente: bool,
 }
 
-const PERFILES: &[Perfil] = &[
-    // Surface Go: la trasera, la infrarroja.
-    Perfil { hid: "INT347A", rieles: &[(VSIO, V1_8), (NUCLEO, V1_2_NUCLEO), (ANALOGICA, V2_815), (MOTOR, V2_815)], lineas: &[9, 7], puente: false },
-    Perfil { hid: "INT347E", rieles: &[(VSIO, V1_8), (AUX1, V2_815), (AUX2, V1_8)], lineas: &[5], puente: false },
-    // Dell Latitude 7212 y 5285.
-    Perfil { hid: "INT3479", rieles: &[(VSIO, V1_8), (AUX1, V1_213), (AUX2, V1_8)], lineas: &[3, 4], puente: false },
-    Perfil { hid: "INT3477", rieles: &[(VSIO, V1_8), (NUCLEO, V1_2_NUCLEO), (ANALOGICA, V2_815)], lineas: &[9, 7], puente: false },
-    // MSI Prestige AI+ Evo.
-    Perfil { hid: "OVTI5675", rieles: &[(VSIO, V1_8), (NUCLEO, V1_2_NUCLEO), (ANALOGICA, V2_815)], lineas: &[9], puente: true },
-    // Plataforma de referencia Nova Lake.
-    Perfil { hid: "OVTI13B1", rieles: &[(VSIO, V1_8), (NUCLEO, V1_2_NUCLEO), (ANALOGICA, V2_815), (MOTOR, V2_815)], lineas: &[9], puente: true },
+const fn perfil(hid: &'static str, rieles: &'static [(Riel, u8)], lineas: &'static [u8], puente: bool) -> Perfil {
+    Perfil { hid, rieles, lineas, puente }
+}
+
+/// Trasera (INT347A) e infrarroja (INT347E).
+const SURFACE_GO: &[Perfil] = &[
+    perfil("INT347A", &[(VSIO, V1_8), (NUCLEO, V1_2_NUCLEO), (ANALOGICA, V2_815), (MOTOR, V2_815)], &[9, 7], false),
+    perfil("INT347E", &[(VSIO, V1_8), (AUX1, V2_815), (AUX2, V1_8)], &[5], false),
+];
+const FRONTAL_DELL: Perfil = perfil("INT3479", &[(VSIO, V1_8), (AUX1, V1_213), (AUX2, V1_8)], &[3, 4], false);
+const LATITUDE_7212: &[Perfil] = &[FRONTAL_DELL];
+const LATITUDE_5285: &[Perfil] =
+    &[FRONTAL_DELL, perfil("INT3477", &[(VSIO, V1_8), (NUCLEO, V1_2_NUCLEO), (ANALOGICA, V2_815)], &[9, 7], false)];
+const PRESTIGE: &[Perfil] = &[perfil("OVTI5675", &[(VSIO, V1_8), (NUCLEO, V1_2_NUCLEO), (ANALOGICA, V2_815)], &[9], true)];
+const NOVA_LAKE: &[Perfil] =
+    &[perfil("OVTI13B1", &[(VSIO, V1_8), (NUCLEO, V1_2_NUCLEO), (ANALOGICA, V2_815), (MOTOR, V2_815)], &[9], true)];
+
+struct Placa {
+    fabricante: &'static str,
+    producto: &'static str,
+    /// El nombre de la placa base, donde hay que mirarlo.
+    base: Option<&'static str>,
+    perfiles: &'static [Perfil],
+}
+
+const MSI: &str = "Micro-Star International Co., Ltd.";
+
+const PERFILES: &[Placa] = &[
+    Placa { fabricante: "Microsoft Corporation", producto: "Surface Go", base: None, perfiles: SURFACE_GO },
+    Placa { fabricante: "Microsoft Corporation", producto: "Surface Go 2", base: None, perfiles: SURFACE_GO },
+    Placa { fabricante: "Microsoft Corporation", producto: "Surface Go 3", base: None, perfiles: SURFACE_GO },
+    Placa { fabricante: "Dell Inc.", producto: "Latitude 7212 Rugged Extreme Tablet", base: None, perfiles: LATITUDE_7212 },
+    Placa { fabricante: "Dell Inc.", producto: "Latitude 5285", base: None, perfiles: LATITUDE_5285 },
+    Placa { fabricante: MSI, producto: "Prestige 13 AI+ Evo A2VMG", base: Some("MS-13Q3"), perfiles: PRESTIGE },
+    Placa { fabricante: MSI, producto: "Prestige 13 AI+ Ukiyoe Edition A2VMG", base: Some("MS-13Q3"), perfiles: PRESTIGE },
+    Placa { fabricante: MSI, producto: "Prestige 14 AI+ Evo C2VMG", base: Some("MS-14N3"), perfiles: PRESTIGE },
+    Placa { fabricante: MSI, producto: "Prestige 16 AI+ Evo B2VMG", base: Some("MS-15A3"), perfiles: PRESTIGE },
+    Placa { fabricante: "Intel Corporation", producto: "Nova Lake Client Platform", base: None, perfiles: NOVA_LAKE },
 ];
 
 pub struct Tps {
     i2c: Box<dyn AparatoI2c>,
     revision: u8,
-    encendido: Option<&'static Perfil>,
+    /// Los sensores de esta placa; vacío si no se la conoce.
+    perfiles: &'static [Perfil],
+    encendidos: Vec<&'static Perfil>,
+    /// El reloj que está saliendo: uno solo para todos.
+    reloj_hz: u32,
 }
 
 impl Tps {
     pub fn abrir(i2c: Box<dyn AparatoI2c>, diario: &mut Diario) -> Result<Tps, Fallo> {
-        let mut t = Tps { i2c, revision: 0, encendido: None };
+        let mut t = Tps { i2c, revision: 0, perfiles: &[], encendidos: Vec::new(), reloj_hz: 0 };
         t.preparar()?;
         diario.anotar(format!("TPS68470 revisión {:#04x}", t.revision));
         Ok(t)
@@ -110,14 +143,42 @@ impl Tps {
 
     /// Reinicio por programa y la alimentación de entrada y salida, que queda puesta.
     pub fn preparar(&mut self) -> Result<(), Fallo> {
-        self.encendido = None;
+        self.encendidos.clear();
         self.escribir(RESET, 0xff)?;
         self.revision = self.leer(REVID)?;
         self.escribir(VIOVAL, V1_8)
     }
 
     pub fn describir(&self) -> String {
-        format!("TPS68470 {:#04x}, {}", self.revision, self.encendido.map_or("sin sensor encendido", |p| p.hid))
+        let mut t = format!("TPS68470 {:#04x}", self.revision);
+        if self.perfiles.is_empty() {
+            t.push_str(", placa sin cableado conocido");
+        }
+        if self.encendidos.is_empty() {
+            t.push_str(", sin sensor encendido");
+        }
+        for p in &self.encendidos {
+            t.push_str(", ");
+            t.push_str(p.hid);
+        }
+        t
+    }
+
+    /// Elige el cableado de la placa; `false` si no se la conoce.
+    pub fn placa(&mut self, equipo: &Equipo) -> bool {
+        let placa = PERFILES.iter().find(|p| {
+            p.fabricante == equipo.fabricante && p.producto == equipo.producto && p.base.is_none_or(|b| b == equipo.placa)
+        });
+        self.perfiles = placa.map_or(&[], |p| p.perfiles);
+        placa.is_some()
+    }
+
+    pub fn alimenta(&self, hid: &str) -> bool {
+        self.perfiles.iter().any(|p| p.hid == hid)
+    }
+
+    pub fn alguno(&self) -> bool {
+        !self.encendidos.is_empty()
     }
 
     /// El reloj: divisores para la frecuencia, salidas y PLL.
@@ -159,11 +220,20 @@ impl Tps {
     }
 
     pub fn encender(&mut self, hid: &str, reloj_hz: u32) -> Result<(), Fallo> {
-        let perfil = PERFILES
-            .iter()
-            .find(|p| p.hid == hid)
-            .ok_or_else(|| Fallo::no_soportado(&format!("el sensor {hid} con TPS68470: no se sabe cómo está cableado")))?;
-        self.encendido = Some(perfil);
+        let perfil = self.perfiles.iter().find(|p| p.hid == hid).ok_or_else(|| {
+            Fallo::no_soportado(&format!("el sensor {hid} con TPS68470: no se sabe cómo está cableado en esta placa"))
+        })?;
+        if self.encendidos.iter().any(|p| p.hid == hid) {
+            return Ok(());
+        }
+        if !self.encendidos.is_empty() && self.reloj_hz != reloj_hz {
+            return Err(Fallo::no_soportado(&format!(
+                "el sensor {hid} a {reloj_hz} Hz mientras otro usa el reloj del TPS68470 a {} Hz",
+                self.reloj_hz
+            )));
+        }
+        let primero = self.encendidos.is_empty();
+        self.encendidos.push(perfil);
         if perfil.puente {
             for n in [1u8, 2] {
                 self.cambiar(GPCTL0A + 2 * n, MODO_MASCARA, 0)?;
@@ -173,7 +243,10 @@ impl Tps {
             self.linea(n, false)?;
         }
         // El regulador del núcleo necesita el PLL andando: el reloj va primero.
-        self.reloj(reloj_hz)?;
+        if primero {
+            self.reloj(reloj_hz)?;
+            self.reloj_hz = reloj_hz;
+        }
         for &(riel, selector) in perfil.rieles {
             self.escribir(riel.voltaje, selector)?;
             self.cambiar(riel.control, riel.mascara, riel.mascara)?;
@@ -186,16 +259,31 @@ impl Tps {
         Ok(())
     }
 
-    pub fn apagar(&mut self) -> Result<(), Fallo> {
-        let Some(perfil) = self.encendido.take() else { return Ok(()) };
+    pub fn apagar(&mut self, hid: &str) -> Result<(), Fallo> {
+        let Some(i) = self.encendidos.iter().position(|p| p.hid == hid) else { return Ok(()) };
+        let perfil = self.encendidos.remove(i);
         let mut primero = Ok(());
         for &n in perfil.lineas {
             primero = primero.and(self.linea(n, false));
         }
         for &(riel, _) in perfil.rieles.iter().rev() {
-            primero = primero.and(self.cambiar(riel.control, riel.mascara, 0));
+            let compartido = self.encendidos.iter().any(|p| p.rieles.iter().any(|(r, _)| r.control == riel.control));
+            if !compartido {
+                primero = primero.and(self.cambiar(riel.control, riel.mascara, 0));
+            }
         }
-        primero = primero.and(self.cambiar(PLLCTL, 0x01, 0));
-        primero.and(self.escribir(CLKCFG1, 0))
+        if self.encendidos.is_empty() {
+            primero = primero.and(self.cambiar(PLLCTL, 0x01, 0));
+            primero = primero.and(self.escribir(CLKCFG1, 0));
+        }
+        primero
+    }
+
+    pub fn apagar_todo(&mut self) -> Result<(), Fallo> {
+        let mut primero = Ok(());
+        while let Some(hid) = self.encendidos.last().map(|p| p.hid) {
+            primero = primero.and(self.apagar(hid));
+        }
+        primero
     }
 }

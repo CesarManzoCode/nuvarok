@@ -28,9 +28,6 @@ fn errores(puerto: u8) -> usize {
 fn sincronia(puerto: u8) -> usize {
     BASE + 0x4_0d00 + 0x2000 * usize::from(puerto)
 }
-fn generales(puerto: u8) -> usize {
-    BASE + 0x5_3400 + 0x1000 * usize::from(puerto)
-}
 
 // Del controlador CSI-2.
 const CARRILES: usize = 0x04;
@@ -85,8 +82,10 @@ pub struct Enlace {
 }
 
 pub struct Phy {
-    /// Panther Lake; si no, Lunar Lake.
+    /// Panther Lake en adelante; si no, Lunar Lake.
     pub siete_cinco: bool,
+    /// Nova Lake: los registros generales de cada puerto están en otro sitio.
+    ocho: bool,
     /// La resistencia medida por el primer puerto, que copian los demás.
     resistencia: u16,
 }
@@ -137,8 +136,17 @@ impl Bloque<'_> {
 }
 
 impl Phy {
-    pub fn nuevo(siete_cinco: bool) -> Phy {
-        Phy { siete_cinco, resistencia: 0 }
+    pub fn nuevo(siete_cinco: bool, ocho: bool) -> Phy {
+        Phy { siete_cinco, ocho, resistencia: 0 }
+    }
+
+    /// Los registros generales del PHY de un puerto.
+    fn generales(&self, puerto: u8) -> usize {
+        if self.ocho {
+            BASE + 0x4_0e00 + 0x2000 * usize::from(puerto)
+        } else {
+            BASE + 0x5_3400 + 0x1000 * usize::from(puerto)
+        }
     }
 
     /// El bit de cada puerto en el controlador que las junta.
@@ -168,8 +176,8 @@ impl Phy {
         for d in [APAGADO_PHY, REINICIO_DPHY, REINICIO_CSI] {
             regs.escribir32(anfitrion(puerto) + d, 0);
         }
-        regs.escribir32(generales(puerto) + G_REINICIO, 0);
-        regs.escribir32(generales(puerto) + G_APAGADO, 0);
+        regs.escribir32(self.generales(puerto) + G_REINICIO, 0);
+        regs.escribir32(self.generales(puerto) + G_APAGADO, 0);
     }
 
     /// El primer puerto de Panther Lake con cuatro carriles usa el PHY del segundo.
@@ -192,7 +200,7 @@ impl Phy {
         regs.escribir32(adaptador(e.puerto), 0);
         regs.escribir32(adaptador(e.puerto) + 4, 1);
         self.reiniciar(regs, e.puerto);
-        let g = generales(e.puerto);
+        let g = self.generales(e.puerto);
         regs.escribir32(g + G_RELOJ, 1);
         regs.escribir32(g + G_FORZAR_RELOJ, 2);
         regs.escribir32(g + G_CARRILES, (1 << carriles) - 1);
@@ -200,7 +208,7 @@ impl Phy {
         regs.escribir32(g + G_MODO, 0);
         if une {
             self.reiniciar(regs, 1);
-            let g = generales(1);
+            let g = self.generales(1);
             regs.escribir32(g + G_RELOJ, 0);
             regs.escribir32(g + G_CARRILES, 0x3);
             regs.escribir32(g + G_FORZAR_RELOJ, 2);
@@ -233,12 +241,16 @@ impl Phy {
         Ok(())
     }
 
-    pub fn apagar(&self, regs: &Registros, e: Enlace) {
+    /// Apaga el PHY de un puerto. `ultimo` si ningún otro puerto captura: solo
+    /// entonces se toca el reloj que comparten.
+    pub fn apagar(&self, regs: &Registros, e: Enlace, ultimo: bool) {
         self.reiniciar(regs, e.puerto);
         if self.une(e) {
             self.reiniciar(regs, 1);
         }
-        regs.escribir32(COMUNES + RELOJ_APB, 0x4);
+        if ultimo {
+            regs.escribir32(COMUNES + RELOJ_APB, 0x4);
+        }
         let err = errores(e.puerto);
         regs.escribir32(err + IRQ_BORRAR, ERRORES_CSI);
         regs.escribir32(err + IRQ_MASCARA, 0);
@@ -247,7 +259,7 @@ impl Phy {
 
     /// Saca de reinicio el PHY ya configurado y espera a que esté listo.
     fn soltar(&mut self, regs: &Registros, puerto: u8) -> Result<(), Fallo> {
-        let (g, host) = (generales(puerto), anfitrion(puerto));
+        let (g, host) = (self.generales(puerto), anfitrion(puerto));
         regs.escribir32(g + G_REINICIO, 1);
         regs.escribir32(g + G_APAGADO, 1);
         for d in [REINICIO_DPHY, APAGADO_PHY, REINICIO_CSI] {

@@ -55,7 +55,7 @@ con la sesión y los canales `video` y `usb`; al salir vuelve la consola.
   `pantalla.dedicada = apagada` baja la corriente de las que no muestran nada.
 - Lanzador que filtra al escribir (los programas con ventana y los del
   sistema; estos últimos en una terminal propia del escritorio, y «Huellas») y menú de salir,
-  suspender, reiniciar y apagar.
+  suspender, reiniciar y apagar. Entre ellos, «Cámara y TV» de [aplicaciones](aplicaciones.md).
 - Con la personalidad de Linux elegida, el lanzador lista además sus aplicaciones con su distribución y
   «Distribuciones de Linux…». No llama él a `EJECUTAR`: abre `aplicaciones.elf`,
   que lo hace, para no esperar a quien se conecta con él.

@@ -379,6 +379,8 @@ administrador. El módulo no nota la diferencia.
   [plataforma](plataforma.md), [lector-huella](lector-huella.md).
 - `ctl-wifi-ath5k`, `-ath9k`, `-ath9k-htc` y `-carl9170`: wifi Atheros, sobre [atheros-hal](atheros-hal.md).
 - `ctl-wifi-realtek-ac` y `-realtek-ax`: wifi Realtek nuevos, sobre [realtek-wifi](realtek-wifi.md).
+- `ctl-video-radeon-gcn`: gráficas AMD GCN, con el BIOS de video por `atom`.
+- `ctl-camara-isp4`: cámaras MIPI de AMD: [ctl-camara-isp4](ctl-camara-isp4.md).
 
 ## Se toca libremente
 Los módulos (menos lo protegido), los textos, y agregar reglas, ayudas o familias.

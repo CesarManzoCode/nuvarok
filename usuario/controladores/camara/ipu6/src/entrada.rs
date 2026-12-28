@@ -1,6 +1,6 @@
 //! El subsistema de entrada (ISYS): sus registros, los mensajes que entiende su
-//! firmware y las causas de interrupción. Se usa un solo flujo, con RAW10
-//! empaquetado como llega por CSI-2.
+//! firmware y las causas de interrupción. Un flujo por cámara que captura a la
+//! vez, con RAW10 empaquetado como llega por CSI-2.
 
 use alloc::format;
 use alloc::vec::Vec;
@@ -43,6 +43,10 @@ pub const DESBORDE: u32 = 8;
 const RAW10: u8 = 21;
 const TIPO_CSI_RAW10: u8 = 0x2b;
 
+/// Cámaras que capturan a la vez: todos los chips declaran al menos 4 flujos.
+pub const SIMULTANEAS: usize = 4;
+/// La memoria de órdenes de cada flujo: su configuración y sus juegos.
+const POR_FLUJO: usize = 8192;
 /// Cola de envío del flujo 0 (antes van la de registros y la de dispositivo).
 const COLA_FLUJO: usize = 2;
 const COLA_RESPUESTA: usize = 1;
@@ -83,6 +87,8 @@ pub struct Entrada {
     mensajes: Tramos,
     direccion: u32,
     chip: Chip,
+    /// Respuestas de otros flujos que llegaron mientras se esperaba una.
+    pendientes: Vec<Respuesta>,
 }
 
 fn irq_puertos(puertos: u8) -> u32 {
@@ -104,14 +110,15 @@ impl Entrada {
             destino.copy_from_slice(&v.to_le_bytes());
         }
         let colas = Colas::nuevas(dma, mmu, &envio, &respuesta, &particular)?;
-        let mensajes = dma.tramos(8192)?;
+        let mensajes = dma.tramos(SIMULTANEAS * POR_FLUJO)?;
         mensajes.poner_cero(0, mensajes.largo());
         let direccion = mmu.mapear(dma, mensajes.tramos())?;
-        Ok(Entrada { colas, mensajes, direccion, chip })
+        Ok(Entrada { colas, mensajes, direccion, chip, pendientes: Vec::new() })
     }
 
     /// Programa los registros tras dar energía y arranca el firmware.
-    pub fn abrir(&self, r: &Registros) -> Result<(), Fallo> {
+    pub fn abrir(&mut self, r: &Registros) -> Result<(), Fallo> {
+        self.pendientes.clear();
         let csi = irq_puertos(self.chip.puertos);
         let b = self.chip.irq_csi;
         for d in [I_FLANCO, I_NIVEL, I_MASCARA, I_ENCENDER] {
@@ -137,12 +144,17 @@ impl Entrada {
         self.colas.cerrar(r)
     }
 
-    fn enviar(&self, r: &Registros, tipo: u16, carga: u32, marca: u64) -> Result<(), Fallo> {
+    /// Cuántos flujos se pueden abrir a la vez en este chip.
+    pub fn simultaneas(&self) -> usize {
+        self.chip.flujos.min(SIMULTANEAS)
+    }
+
+    fn enviar(&self, r: &Registros, flujo: usize, tipo: u16, carga: u32, marca: u64) -> Result<(), Fallo> {
         let mut f = [0u8; 16];
         f[0..8].copy_from_slice(&marca.to_le_bytes());
         f[8..12].copy_from_slice(&carga.to_le_bytes());
         f[12..14].copy_from_slice(&tipo.to_le_bytes());
-        self.colas.enviar(r, COLA_FLUJO, &f)
+        self.colas.enviar(r, COLA_FLUJO + flujo, &f)
     }
 
     pub fn respuesta(&self, r: &Registros) -> Option<Respuesta> {
@@ -161,18 +173,25 @@ impl Entrada {
         })
     }
 
-    /// Espera la respuesta de una orden; las demás se descartan.
-    fn esperar(&self, r: &Registros, tipo: u8, que: &str) -> Result<(), Fallo> {
+    /// Espera la respuesta de una orden de `flujo`. Las de los demás flujos se
+    /// guardan para `atender`; las otras de este se descartan.
+    fn esperar(&mut self, r: &Registros, flujo: usize, tipo: u8, que: &str) -> Result<(), Fallo> {
         let mut llegada = None;
+        let mut ajenas = Vec::new();
         espera::hasta(2_000_000, || {
             while let Some(p) = self.respuesta(r) {
-                if p.tipo == tipo && p.flujo == 0 {
+                if usize::from(p.flujo) != flujo {
+                    if ajenas.len() < 4 * MAXIMO_BUFERES {
+                        ajenas.push(p);
+                    }
+                } else if p.tipo == tipo {
                     llegada = Some((p.error, p.detalle));
                     return true;
                 }
             }
             false
         });
+        self.pendientes.append(&mut ajenas);
         match llegada {
             Some((0, _)) => Ok(()),
             Some((e, d)) => Err(Fallo::protocolo(format!("el firmware del IPU6 dio el error {e} ({d}) al {que}"))),
@@ -180,8 +199,17 @@ impl Entrada {
         }
     }
 
-    /// Configura el flujo 0: de un puerto CSI-2 a memoria, sin proceso.
-    pub fn abrir_flujo(&mut self, r: &Registros, f: &Flujo) -> Result<(), Fallo> {
+    pub fn hay_pendientes(&self) -> bool {
+        !self.pendientes.is_empty()
+    }
+
+    /// Las respuestas guardadas mientras se esperaba la de otro flujo.
+    pub fn pendientes(&mut self) -> Vec<Respuesta> {
+        core::mem::take(&mut self.pendientes)
+    }
+
+    /// Configura el flujo `n`: de un puerto CSI-2 a memoria, sin proceso.
+    pub fn abrir_flujo(&mut self, r: &Registros, n: usize, f: &Flujo) -> Result<(), Fallo> {
         let mut c = [0u8; 376];
         let mut poner = |en: usize, v: u32| c[en..en + 4].copy_from_slice(&v.to_le_bytes());
         // Entrada: tamaño; tipo de dato, sin la cabecera larga, 10 bits y
@@ -203,15 +231,16 @@ impl Entrada {
         poner(364, u32::from_le_bytes([1, 1, 0, 0]));
         // Puerto de origen, canal virtual 0.
         poner(368, u32::from_le_bytes([0, 0, f.puerto, 0]));
-        self.mensajes.copiar_a(0, &c);
-        self.mensajes.vaciar_cache(0, c.len());
-        self.enviar(r, ABRIR, self.direccion, 1)?;
-        self.esperar(r, R_ABIERTO, "abrir el flujo")
+        let desde = n * POR_FLUJO;
+        self.mensajes.copiar_a(desde, &c);
+        self.mensajes.vaciar_cache(desde, c.len());
+        self.enviar(r, n, ABRIR, self.direccion.wrapping_add(desde as u32), 1)?;
+        self.esperar(r, n, R_ABIERTO, "abrir el flujo")
     }
 
-    /// Prepara el juego del búfer `indice`, que el IPU ve en `bufer`.
-    pub fn preparar_juego(&mut self, indice: usize, bufer: u32) {
-        if indice >= MAXIMO_BUFERES {
+    /// Prepara el juego del búfer `indice` del flujo `n`, que el IPU ve en `bufer`.
+    pub fn preparar_juego(&mut self, n: usize, indice: usize, bufer: u32) {
+        if n >= SIMULTANEAS || indice >= MAXIMO_BUFERES {
             return;
         }
         let mut j = [0u8; 96];
@@ -221,35 +250,35 @@ impl Entrada {
         j[80] = 1;
         j[82] = 1;
         j[84] = 1;
-        let d = 4096 + indice * JUEGO;
+        let d = n * POR_FLUJO + 4096 + indice * JUEGO;
         self.mensajes.copiar_a(d, &j);
         self.mensajes.vaciar_cache(d, j.len());
     }
 
-    fn juego(&self, indice: usize) -> (u32, u64) {
-        (self.direccion.wrapping_add((4096 + indice * JUEGO) as u32), indice as u64 + 1)
+    fn juego(&self, n: usize, indice: usize) -> (u32, u64) {
+        (self.direccion.wrapping_add((n * POR_FLUJO + 4096 + indice * JUEGO) as u32), indice as u64 + 1)
     }
 
     /// Empieza el flujo con su primer búfer.
-    pub fn empezar(&self, r: &Registros, indice: usize) -> Result<(), Fallo> {
-        let (carga, marca) = self.juego(indice);
-        self.enviar(r, EMPEZAR_Y_CAPTURAR, carga, marca)?;
-        self.esperar(r, R_EMPEZADO, "empezar la captura")
+    pub fn empezar(&mut self, r: &Registros, n: usize, indice: usize) -> Result<(), Fallo> {
+        let (carga, marca) = self.juego(n, indice);
+        self.enviar(r, n, EMPEZAR_Y_CAPTURAR, carga, marca)?;
+        self.esperar(r, n, R_EMPEZADO, "empezar la captura")
     }
 
-    pub fn capturar(&self, r: &Registros, indice: usize) -> Result<(), Fallo> {
-        let (carga, marca) = self.juego(indice);
-        self.enviar(r, CAPTURAR, carga, marca)
+    pub fn capturar(&self, r: &Registros, n: usize, indice: usize) -> Result<(), Fallo> {
+        let (carga, marca) = self.juego(n, indice);
+        self.enviar(r, n, CAPTURAR, carga, marca)
     }
 
-    pub fn vaciar(&self, r: &Registros) -> Result<(), Fallo> {
-        self.enviar(r, VACIAR, 0, 0)?;
-        self.esperar(r, R_VACIADO, "vaciar el flujo")
+    pub fn vaciar(&mut self, r: &Registros, n: usize) -> Result<(), Fallo> {
+        self.enviar(r, n, VACIAR, 0, 0)?;
+        self.esperar(r, n, R_VACIADO, "vaciar el flujo")
     }
 
-    pub fn cerrar_flujo(&self, r: &Registros) -> Result<(), Fallo> {
-        self.enviar(r, CERRAR, 0, 0)?;
-        self.esperar(r, R_CERRADO, "cerrar el flujo")
+    pub fn cerrar_flujo(&mut self, r: &Registros, n: usize) -> Result<(), Fallo> {
+        self.enviar(r, n, CERRAR, 0, 0)?;
+        self.esperar(r, n, R_CERRADO, "cerrar el flujo")
     }
 
     /// Atiende las causas: llama a `puerto` por cada puerto CSI con algo y
